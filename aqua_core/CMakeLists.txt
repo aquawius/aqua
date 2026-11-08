@@ -77,6 +77,7 @@ endif ()
 if (AQUA_BUILD_CLIENT_CORE)
     add_library(aqua_client_core STATIC
             src/net/control/control_client.cpp
+        src/net/control/tcp_media_client.cpp
             src/net/udp/udp_client.cpp
             src/audio/playback/audio_playback_factory.cpp
             src/audio/playback/playback_manager.cpp

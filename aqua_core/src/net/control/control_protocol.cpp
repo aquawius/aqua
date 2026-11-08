@@ -39,6 +39,12 @@ namespace {
             return true;
         }
 
+        // 原样追加（Media 帧的 body 就是 RTP 字节，不再包一层长度前缀）。
+        void raw(std::span<const std::byte> bytes) noexcept
+        {
+            buf_.insert(buf_.end(), bytes.begin(), bytes.end());
+        }
+
         [[nodiscard]] const std::vector<std::byte>& bytes() const noexcept { return buf_; }
 
     private:
@@ -97,6 +103,14 @@ namespace {
             out.assign(reinterpret_cast<const char*>(body_.data() + pos_), len);
             pos_ += len;
             return true;
+        }
+
+        // 取走剩余全部字节（Media 的 body 是裸帧）。
+        [[nodiscard]] std::span<const std::byte> rest() noexcept
+        {
+            const auto out = body_.subspan(pos_);
+            pos_ = body_.size();
+            return out;
         }
 
         // 严格消费：尾部有多余字节说明两侧版本/字段不一致，拒绝。
@@ -386,4 +400,62 @@ bool decode_message(std::span<const std::byte> body, ErrorMessage& out)
     return true;
 }
 
+// ---- TCP 媒体通道（S8）----
+
+std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg)
+{
+    Writer w;
+    w.u32(msg.session_id);
+    return finish(message_type_of(msg), w, true);
+}
+
+bool decode_message(std::span<const std::byte> body, MediaSubscribeRequest& out)
+{
+    Reader r(body);
+    MediaSubscribeRequest msg;
+    if (!r.u32(msg.session_id) || msg.session_id == 0 || !r.empty()) {
+        return false;
+    }
+    out = msg;
+    return true;
+}
+
+std::vector<std::byte> encode_message(const MediaReadyResponse& msg)
+{
+    Writer w;
+    write_status(w, msg.status);
+    w.u16(msg.max_frame_bytes);
+    const bool ok = w.str(msg.detail, kMaxDetailBytes);
+    return finish(message_type_of(msg), w, ok);
+}
+
+bool decode_message(std::span<const std::byte> body, MediaReadyResponse& out)
+{
+    Reader r(body);
+    MediaReadyResponse msg;
+    if (!read_status(r, msg.status) || !r.u16(msg.max_frame_bytes)
+        || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
+        return false;
+    }
+    out = std::move(msg);
+    return true;
+}
+
+std::vector<std::byte> encode_message(const MediaFrame& msg)
+{
+    Writer w;
+    w.raw(msg.frame);
+    return finish(message_type_of(msg), w, !msg.frame.empty());
+}
+
+bool decode_message(std::span<const std::byte> body, MediaFrame& out)
+{
+    if (body.empty()) {
+        return false; // 媒体帧不允许空 body（源静默由 PT=98 表达，而不是零字节）
+    }
+    MediaFrame msg;
+    msg.frame.assign(body.begin(), body.end());
+    out = std::move(msg);
+    return true;
+}
 } // namespace aqua::control

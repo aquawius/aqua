@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace aqua::control {
 
@@ -65,6 +66,8 @@ struct ControlServerConfig {
     std::uint16_t udp_port = 0;
     // 本次运行的会话 profile（格式 / codec / F / filler）。所有连接共享它。
     session::StreamProfile profile;
+    // TCP 媒体通道的单帧上限（= RTP 头 + UDP payload 预算）。0 = 拒绝服务。
+    std::uint16_t max_media_frame_bytes = 0;
 };
 
 class ControlServer final {
@@ -84,6 +87,25 @@ public:
     // 通知 run() 返回（线程安全、幂等）。
     void shutdown() noexcept;
 
+    // ---- TCP 媒体通道（S8）----
+    // 客户端在第二条 TCP 连接上发 MediaSubscribe 后，这条连接转为推送模式：
+    // 服务端按"每帧一次 broadcast"把 RTP 帧推给它。线程安全：可从 dispatcher
+    // 线程（或任意线程）调用，内部 post 到 io_context 线程再触碰连接状态。
+    // 返回值是"这次广播投递到的订阅者数"（0 = 当前没有 TCP 客户端，正常）。
+    std::size_t broadcast_media(std::shared_ptr<const std::vector<std::byte>> frame);
+    [[nodiscard]] std::uint64_t media_frames_pushed() const noexcept
+    {
+        return media_frames_pushed_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t media_frames_dropped() const noexcept
+    {
+        return media_frames_dropped_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::size_t media_subscribers() const noexcept
+    {
+        return media_subscribers_.load(std::memory_order_relaxed);
+    }
+
     [[nodiscard]] bool is_started() const noexcept { return started_.load(std::memory_order_acquire); }
     [[nodiscard]] bool serves(net::IpFamily family) const noexcept;
     // 实际监听的端口（配置为 0 时为内核分配的端口）；未启动返回 0。
@@ -96,6 +118,8 @@ private:
     void handle_frame(const std::shared_ptr<Connection>& connection, MessageType type,
         std::span<const std::byte> body);
     void close_all() noexcept;
+    void attach_media(const std::shared_ptr<Connection>& connection, std::uint32_t session_id);
+    void detach_media(const Connection* connection) noexcept;
 
     session::SessionManager& sessions_;
     ControlServerConfig config_;
@@ -106,6 +130,13 @@ private:
     std::atomic<std::uint16_t> bound_port_ { 0 };
     std::atomic<bool> started_ { false };
     std::atomic<bool> stopping_ { false };
+    // 媒体订阅者（**强引用**：进入媒体模式后连接上没有任何在途操作，用 weak_ptr
+    // 会在 MediaReady 写完后立刻析构）。close() 负责从列表里摘除自己。
+    // 只在 io_context 线程里被读写。
+    std::vector<std::shared_ptr<Connection>> media_connections_;
+    std::atomic<std::uint64_t> media_frames_pushed_ { 0 };
+    std::atomic<std::uint64_t> media_frames_dropped_ { 0 };
+    std::atomic<std::size_t> media_subscribers_ { 0 };
 };
 
 } // namespace aqua::control

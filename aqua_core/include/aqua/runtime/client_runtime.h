@@ -20,6 +20,7 @@
 #include "aqua/diagnostics/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
+#include "aqua/net/control/tcp_media_client.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"
@@ -45,7 +46,19 @@ namespace aqua::runtime {
 
 // 回放设备在 start() 时按 playback.device 起步解析；运行期切换经
 // set_playback_device() 走 PlaybackManager 事务链（playback_switching_design.md）。
+// 媒体（音频）走哪条通道。控制面始终是 TCP；这里只选数据面。
+enum class MediaTransportKind : std::uint8_t {
+    Udp = 0, // 默认：低延迟、无头阻塞，丢包由 JB 掩盖
+    Tcp = 1, // 可靠但有头阻塞：NAT/防火墙不放行 UDP 时用
+};
+
+[[nodiscard]] constexpr const char* media_transport_kind_name(MediaTransportKind kind) noexcept
+{
+    return kind == MediaTransportKind::Tcp ? "tcp" : "udp";
+}
+
 struct ClientRuntimeConfig {
+    MediaTransportKind media_transport = MediaTransportKind::Udp;
     std::uint32_t jb_capacity_slots = config::JB_DEFAULT_CAPACITY_SLOTS;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
@@ -360,6 +373,8 @@ private:
     std::unique_ptr<audio::PlaybackManager> playback_;
     control::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
+    // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。
+    control::TcpMediaClient tcp_media_;
     mutable diagnostics::LeadTrend lead_trend_;
     // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
     std::vector<std::byte> silence_slot_;

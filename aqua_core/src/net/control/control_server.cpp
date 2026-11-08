@@ -1,6 +1,8 @@
 #include "aqua/net/control/control_server.h"
 
 #include "aqua/logger/logger.h"
+#include <deque>
+#include <algorithm>
 
 #include <utility>
 
@@ -33,6 +35,31 @@ public:
     // 最近一次 Connect 建立的会话（Disconnect 后清空；仅诊断用）。
     std::uint32_t session_id = 0;
 
+    // ---- TCP 媒体推送模式（S8）----
+    // MediaSubscribe 之后这条连接不再挂读，只按帧推送。状态全部由 io_context
+    // 线程访问（broadcast_media 通过 post 进入）。
+    static constexpr std::size_t kMaxQueuedMediaFrames = 8;
+
+    void enter_media_mode(std::uint32_t bound_session)
+    {
+        media_mode_ = true;
+        media_session_id_ = bound_session;
+        log_debug_fmt("control server: media channel bound to session 0x{:08X}", bound_session);
+    }
+
+    [[nodiscard]] std::uint32_t media_session_id() const noexcept { return media_session_id_; }
+
+    void push_media(const std::shared_ptr<const std::vector<std::byte>>& frame)
+    {
+        if (media_queue_.size() >= kMaxQueuedMediaFrames) {
+            // 音频不能等：队列满时丢最旧的，接收端看到 seq 缺口走 concealment。
+            media_queue_.pop_front();
+            owner_.media_frames_dropped_.fetch_add(1, std::memory_order_relaxed);
+        }
+        media_queue_.push_back(frame);
+        write_next_media();
+    }
+
     void send(std::vector<std::byte> wire)
     {
         if (wire.empty()) {
@@ -41,25 +68,57 @@ public:
         }
         auto self = shared_from_this();
         auto buffer = std::make_shared<std::vector<std::byte>>(std::move(wire));
+        write_in_flight_ = true;
         asio::async_write(socket_, asio::buffer(buffer->data(), buffer->size()),
             [self, buffer](std::error_code ec, std::size_t) {
+                self->write_in_flight_ = false;
                 if (ec) {
                     self->close();
                     return;
                 }
                 // 回复写完才重新挂读：同一连接上永远只有一个在途写。
-                self->read_header();
+                // 媒体通道例外：MediaReady 写完后转为推送，不再读请求。
+                if (self->media_mode_) {
+                    self->write_next_media();
+                } else {
+                    self->read_header();
+                }
             });
     }
 
     void close() noexcept
     {
+        // 摘掉媒体订阅的强引用（可能正是最后一个持有者）；之后不再被 broadcast 触达。
+        owner_.detach_media(this);
         std::error_code ignored;
         socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
         socket_.close(ignored);
     }
 
 private:
+    void write_next_media()
+    {
+        if (write_in_flight_ || media_queue_.empty()) {
+            return;
+        }
+        auto self = shared_from_this();
+        auto frame = media_queue_.front();
+        write_in_flight_ = true;
+        asio::async_write(socket_, asio::buffer(frame->data(), frame->size()),
+            [self, frame](std::error_code ec, std::size_t) {
+                self->write_in_flight_ = false;
+                if (ec) {
+                    self->close();
+                    return;
+                }
+                if (!self->media_queue_.empty()) {
+                    self->media_queue_.pop_front();
+                }
+                self->owner_.media_frames_pushed_.fetch_add(1, std::memory_order_relaxed);
+                self->write_next_media();
+            });
+    }
+
     void read_header()
     {
         auto self = shared_from_this();
@@ -98,6 +157,13 @@ private:
                     std::span<const std::byte>(self->body_.data(), transferred));
             });
     }
+
+    bool media_mode_ = false;
+    std::uint32_t media_session_id_ = 0;
+    std::deque<std::shared_ptr<const std::vector<std::byte>>> media_queue_;
+    // 同一连接上永远只有一个在途 async_write：MediaReady 与媒体帧若并发写，
+    // 客户端会读到交错的字节流（实测：媒体连接首帧就 malformed）。
+    bool write_in_flight_ = false;
 
     asio::ip::tcp::socket socket_;
     net::IpFamily family_;
@@ -295,6 +361,26 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         connection->send(encode_message(ack));
         return;
     }
+    case MessageType::MediaSubscribe: {
+        MediaSubscribeRequest request;
+        MediaReadyResponse ready;
+        if (!decode_message(body, request)) {
+            ready.status = StatusCode::InvalidArgument;
+            ready.detail = "malformed media_subscribe";
+        } else if (!sessions_.touch_session_liveness(request.session_id)) {
+            // 会话已被 reaper 清理：拒绝订阅，客户端应重新 Connect 而不是重试。
+            ready.status = StatusCode::SessionNotFound;
+            ready.detail = "unknown or expired session";
+        } else {
+            ready.status = StatusCode::Ok;
+            ready.max_frame_bytes = config_.max_media_frame_bytes;
+            // 先切模式再发 ready：send() 的完成回调据此改为推送而不是继续读。
+            connection->enter_media_mode(request.session_id);
+            attach_media(connection, request.session_id);
+        }
+        connection->send(encode_message(ready));
+        return;
+    }
     default: {
         ErrorMessage error;
         error.status = StatusCode::InvalidArgument;
@@ -305,6 +391,45 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         return;
     }
     }
+}
+
+void ControlServer::attach_media(const std::shared_ptr<Connection>& connection, std::uint32_t)
+{
+    // 只在 io_context 线程里调用。
+    media_connections_.push_back(connection);
+    media_subscribers_.store(media_connections_.size(), std::memory_order_relaxed);
+}
+
+void ControlServer::detach_media(const Connection* connection) noexcept
+{
+    // 连接在自己的 close() 里调用（io_context 线程）：把强引用摘掉，让它能析构。
+    std::erase_if(media_connections_, [connection](const std::shared_ptr<Connection>& c) {
+        return c.get() == connection;
+    });
+    media_subscribers_.store(media_connections_.size(), std::memory_order_relaxed);
+}
+
+
+std::size_t ControlServer::broadcast_media(std::shared_ptr<const std::vector<std::byte>> frame)
+{
+    if (!frame || frame->empty()) {
+        return 0;
+    }
+    // 快速路径：没有订阅者时连 post 都不做（UDP 客户端的常态，零开销）。
+    const auto subscribers = media_subscribers_.load(std::memory_order_relaxed);
+    if (subscribers == 0) {
+        return 0;
+    }
+    // 传进来的只是 RTP 帧（与 UDP datagram 逐字节相同）。媒体连接上要按控制帧
+    // 发（8 字节头 + 裸帧），这里包一次；帧本身在订阅者之间共享。
+    auto wire = std::make_shared<const std::vector<std::byte>>(
+        encode_message(MediaFrame { std::vector<std::byte>(frame->begin(), frame->end()) }));
+    asio::post(ioc_, [this, wire = std::move(wire)] {
+        for (const auto& connection : media_connections_) {
+            connection->push_media(wire);
+        }
+    });
+    return subscribers;
 }
 
 void ControlServer::run()

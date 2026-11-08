@@ -134,3 +134,14 @@ Server 应通过 `--udp-advertise-ipv4` / `--udp-advertise-ipv6` 正确提供客
 → Runtime 停止
 → 进程退出
 ```
+
+## `--media-transport udp|tcp`（S8）
+
+音频走哪条通道。控制面恒为 TCP，与这个开关无关。
+
+- `udp`（默认）：低延迟、无头阻塞，丢包由 jitter buffer 掩盖。
+- `tcp`：与控制面共用 `--rpc-port`，在第二条连接上收同一批帧（`MediaSubscribe` →
+  `MediaReady` → `Media`）。逐字节相同的 RTP 帧，可靠但**有头阻塞**：丢一个段会卡住
+  后续所有帧。UDP 被网络拦掉时用它，不要指望它更低延迟。
+
+服务端无需配置：两条通道始终同时可用，客户端选哪条就往哪条送。

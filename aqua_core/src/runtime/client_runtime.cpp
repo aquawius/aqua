@@ -29,6 +29,30 @@ namespace aqua::runtime {
 
 namespace {
 
+// 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → JitterBuffer"路径。
+// 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
+// 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
+void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
+    audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
+    std::span<const std::byte> silence) noexcept
+{
+    // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让播放头
+    // 正常前进——不欠载、不 conceal、不抬 target（S6）。
+    if (payload.empty()) {
+        (void)jb->push(audio::AudioFrame { sequence, frame_count, silence });
+        return;
+    }
+    const auto pcm = decoder->decode(payload, frame_count);
+    if (pcm.empty()) {
+        return; // 几何不符：JB 只接受与 F 完全匹配的帧
+    }
+    (void)jb->push(audio::AudioFrame { sequence, frame_count, pcm });
+}
+
+} // namespace
+
+namespace {
+
     // push strand 事件日志的节流状态（#7 reject / #9 reanchor 共用模式）：
     // 首次即时，之后每秒最多一行；行内给出与上次打印之间的增量（累计计数器
     // 的差分）。只在 arrival observer（push strand）内读写，无并发。
@@ -279,68 +303,96 @@ bool ClientRuntime::start()
     log_debug_fmt("ClientRuntime playback/JitterBuffer pipeline ready: frame_count={} frame_bytes={} jb_slots={}",
         frame_count_, frame_bytes_, config_.jb_capacity_slots);
 
-    const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
-    if (config_.udp_force_port) {
-        log_info_fmt("ClientRuntime: overriding Server-advertised UDP port {} with forced port {}",
-            connect_result_.udp_port, *config_.udp_force_port);
-    }
-    if (const auto remote = udp_.set_remote(connect_result_.udp_address, effective_udp_port);
-        !remote) {
-        log_error_fmt("ClientRuntime: failed to configure UDP remote {}: {}",
-            aqua::net::format_host_port(connect_result_.udp_address, effective_udp_port),
-            aqua::net::net_error_name(remote.error()));
-        stop_locked();
-        return false;
-    }
-
-    log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
-    if (const auto started = udp_.start_receive(expected_payload_bytes,
-            [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
-                frame_count = frame_count_,
-                silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
-                std::uint64_t sequence, std::span<const std::byte> payload) {
-                // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让
-                // 播放头正常前进——不欠载、不 conceal、不抬 target（S6）。
-                if (payload.empty()) {
-                    (void)jb->push(audio::AudioFrame { sequence, frame_count, silence });
-                    return;
-                }
-                // 解码边界：payload（PCM 字节 / 未来的 Opus 包）→ F 帧 PCM。
-                // 失败即丢弃：JB 只接受与几何完全匹配的帧，不能把半截数据当音频。
-                const auto pcm = decoder->decode(payload, frame_count);
-                if (pcm.empty()) {
-                    return;
-                }
-                const audio::AudioFrame frame { sequence, frame_count, pcm };
-                (void)jb->push(frame);
-                const auto rejected = jb->take_reanchor_sanity_rejections();
-                if (rejected != 0) {
-                    gate->invoke([rejected](ClientRuntime& owner) noexcept {
-                        owner.on_reanchor_sanity_failure(rejected);
-                    });
-                }
-            },
-            exact_payload);
-        !started) {
-        log_error_fmt("ClientRuntime: failed to start UDP receive loop: {}",
-            aqua::net::net_error_name(started.error()));
-        stop_locked();
-        return false;
-    }
-    log_debug("ClientRuntime UDP receive loop started");
-    log_debug_fmt("ClientRuntime: starting heartbeat, handshake interval={}ms",
-        config_.heartbeat_handshake_interval.count());
-    if (!udp_.start_heartbeat(connect_result_.session_id, config_.heartbeat_handshake_interval,
-            [gate = callback_gate_](std::uint32_t misses) noexcept {
-                gate->invoke([misses](ClientRuntime& owner) noexcept {
-                    owner.on_network_liveness_failure(misses);
+    // ---- 数据面：两种传输，二选一 ----
+    // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → JB"helper，
+    // 因此 marker / 解码 / 几何校验的语义不会分叉。
+    if (config_.media_transport == MediaTransportKind::Tcp) {
+        log_debug_fmt("ClientRuntime: media transport=tcp, control endpoint {}:{}",
+            config_.rpc_ip, config_.rpc_port);
+        if (config_.udp_force_port) {
+            log_warn("ClientRuntime: --udp-force-port is meaningless on the TCP media transport");
+        }
+        const auto subscribed = tcp_media_.subscribe(
+            config_.rpc_ip, config_.rpc_port, connect_result_.session_id);
+        if (!subscribed) {
+            log_error_fmt("ClientRuntime: failed to open TCP media channel: {}",
+                control::tcp_media_error_name(subscribed.error()));
+            stop_locked();
+            return false;
+        }
+        if (const auto started = tcp_media_.start(
+                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
+                    frame_count = frame_count_,
+                    silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
+                    std::uint64_t sequence, std::span<const std::byte> payload) {
+                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence);
+                    const auto rejected = jb->take_reanchor_sanity_rejections();
+                    if (rejected != 0) {
+                        gate->invoke([rejected](ClientRuntime& owner) noexcept {
+                            owner.on_reanchor_sanity_failure(rejected);
+                        });
+                    }
                 });
-            })) {
-        log_error("ClientRuntime: failed to start heartbeat");
-        stop_locked();
-        return false;
+            !started) {
+            log_error_fmt("ClientRuntime: failed to start TCP media reader: {}",
+                control::tcp_media_error_name(started.error()));
+            stop_locked();
+            return false;
+        }
+        // TCP 没有 UDP 数据面：heartbeat 与"从首包学 endpoint"都不适用，
+        // 存活由控制面 keepalive + TCP 连接本身负责。
+        log_debug("ClientRuntime TCP media channel started");
+    } else {
+        const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
+        if (config_.udp_force_port) {
+            log_info_fmt("ClientRuntime: overriding Server-advertised UDP port {} with forced port {}",
+                connect_result_.udp_port, *config_.udp_force_port);
+        }
+        if (const auto remote = udp_.set_remote(connect_result_.udp_address, effective_udp_port);
+            !remote) {
+            log_error_fmt("ClientRuntime: failed to configure UDP remote {}: {}",
+                aqua::net::format_host_port(connect_result_.udp_address, effective_udp_port),
+                aqua::net::net_error_name(remote.error()));
+            stop_locked();
+            return false;
+        }
+
+        log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
+        if (const auto started = udp_.start_receive(expected_payload_bytes,
+                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
+                    frame_count = frame_count_,
+                    silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
+                    std::uint64_t sequence, std::span<const std::byte> payload) {
+                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence);
+                    const auto rejected = jb->take_reanchor_sanity_rejections();
+                    if (rejected != 0) {
+                        gate->invoke([rejected](ClientRuntime& owner) noexcept {
+                            owner.on_reanchor_sanity_failure(rejected);
+                        });
+                    }
+                },
+                exact_payload);
+            !started) {
+            log_error_fmt("ClientRuntime: failed to start UDP receive loop: {}",
+                aqua::net::net_error_name(started.error()));
+            stop_locked();
+            return false;
+        }
+        log_debug("ClientRuntime UDP receive loop started");
+        log_debug_fmt("ClientRuntime: starting heartbeat, handshake interval={}ms",
+            config_.heartbeat_handshake_interval.count());
+        if (!udp_.start_heartbeat(connect_result_.session_id, config_.heartbeat_handshake_interval,
+                [gate = callback_gate_](std::uint32_t misses) noexcept {
+                    gate->invoke([misses](ClientRuntime& owner) noexcept {
+                        owner.on_network_liveness_failure(misses);
+                    });
+                })) {
+            log_error("ClientRuntime: failed to start heartbeat");
+            stop_locked();
+            return false;
+        }
+        log_debug("ClientRuntime heartbeat started");
     }
-    log_debug("ClientRuntime heartbeat started");
 
     auto pb_cfg = config_.playback;
     pb_cfg.format = connect_result_.audio_format;
@@ -450,6 +502,8 @@ void ClientRuntime::stop_locked() noexcept
         playback_->stop();
     }
     log_debug("ClientRuntime stopping UDP transport");
+    // 两条传输都停；未启动的那条是幂等空操作。
+    tcp_media_.stop();
     udp_.stop();
     // 控制面已死时跳过 Disconnect：对端不可达，RPC 必超时，只会白白拖延退出
     // （正常路径仍 best-effort 清理）。

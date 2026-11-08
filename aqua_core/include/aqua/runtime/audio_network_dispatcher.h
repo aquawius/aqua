@@ -13,6 +13,9 @@
 #include "aqua/net/udp/udp_server.h"
 
 #include <atomic>
+#include <functional>
+#include <memory>
+#include <vector>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -69,6 +72,11 @@ public:
     // should_notify 是 producer 的唤醒提示，不是并发后的队列状态事实。
     // generation 解决 load→wait 竞态，notify_one() 唤醒已经阻塞的 worker。
     void publish_from_realtime(bool should_notify) noexcept;
+
+    // TCP 媒体通道的投递口（S8）：与 UDP 广播公用同一份编码后的帧。
+    // 空 = 没有 TCP 订阅者，热路径上只多一次指针判空。
+    using MediaFanout = std::function<std::size_t(std::shared_ptr<const std::vector<std::byte>>)>;
+    void set_media_fanout(MediaFanout fanout) noexcept { media_fanout_ = std::move(fanout); }
 
     // 诊断：frame 已从 handoff queue 取出并交给 network layer 的次数。
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept
@@ -169,6 +177,7 @@ private:
     std::atomic<std::uint64_t> dispatch_failures_ { 0 };
     std::jthread worker_;
     // pacing 间隔（0 = 关闭）。start 前设定，运行期只读。
+    MediaFanout media_fanout_;
     std::chrono::nanoseconds pacing_interval_ { 0 };
     std::chrono::steady_clock::time_point pacing_anchor_wall_ { };
     std::uint64_t pacing_anchor_ts_ = 0;

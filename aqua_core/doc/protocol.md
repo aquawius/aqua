@@ -28,6 +28,9 @@ Data plane    = UDP：RTP 音频 + Heartbeat/HeartbeatAck
 | 5 Keepalive | C→S | session_id(u32) |
 | 6 KeepaliveAck | S→C | status(u8) + session_valid(u8) |
 | 7 Error | S→C | status(u8) + detail(str) |
+| 8 MediaSubscribe | C→S | session_id(u32)，媒体连接首帧（见 §3.2） |
+| 9 MediaReady | S→C | status(u8) + max_frame_bytes(u16) + detail(str) |
+| 10 Media | S→C | 完整 RTP 帧字节（与 UDP datagram 逐字节相同） |
 
 - **严格解码**：字段不足、长度越界、枚举未知、尾部多余字节一律拒绝。这是控制面唯一的输入边界。
 - **一请求一回复**：服务端在回复写完（`async_write` 完成）之后才重新挂读，同一连接上永远只有一个在途写；
@@ -84,6 +87,29 @@ payload    空（12 字节头）
   时间戳跳变表达这段，不补发（否则会在客户端多压一段静音 lead）。
 - 零负载是关键：PCM 模式下用静音 PCM 占位，静默期要持续烧 1.4KB/包。
 
+## 3.2 TCP 媒体通道（可选，S8）
+
+默认数据面是 UDP。NAT/防火墙不放行 UDP 时，客户端可以改用 TCP 媒体通道：
+
+```text
+客户端                                   服务端
+  │ TCP connect (addr, tcp_port)            │  同一端口上的第二条连接
+  ├── MediaSubscribe{session_id} ─────────▶│  绑定到握手拿到的会话
+  │◀── MediaReady{Ok, max_frame_bytes} ────┤
+  │◀──────────── Media{RTP 帧} ────────────┤  持续推送，无逐帧应答
+```
+
+- **帧格式完全相同**：`Media` 的 body 就是 UDP datagram 的字节（12 字节 RTP 头 + payload，
+  含 PT 96/97/98）。因此 `NetworkFrame::decode()` 与全部时序语义在两种传输上一致，
+  只有"送信方式"不同。
+- **为什么用第二条连接**：控制面是严格的一请求一应答；把持续推送混进去会让 keepalive
+  排在音频后面（头阻塞），把"网络慢"误判成"对端失联"。
+- **背压**：每会话一个 8 帧的有界发送队列，满了丢最旧并计 `media_frames_dropped`。
+  客户端看到 seq 缺口即按丢包处理（concealment）——语义是"传输跟不上"，
+  与 PT=98 的"源没有数据"互补。
+- **没有额外握手字段**：仍然是"一个地址、两个端口"，`ConnectAck` 不需要增加 transport。
+- **头阻塞**：TCP 不丢包但会在丢段时卡住后续所有帧，所以延迟上界不如 UDP。
+  UDP 仍是默认；TCP 是"UDP 不通时的可用性选项"，不是低延迟选项。
 ## 4. Heartbeat
 
 ```text

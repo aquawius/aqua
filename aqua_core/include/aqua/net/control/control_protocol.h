@@ -51,6 +51,16 @@ enum class MessageType : std::uint8_t {
     Keepalive = 5,
     KeepaliveAck = 6,
     Error = 7,
+    // ---- TCP 媒体通道（S8）----
+    // MediaSubscribe：客户端在**第二条** TCP 连接（同一 tcp_port）上的首帧，
+    //   声明自己属于哪个会话；之后这条连接只承载 Media 帧。
+    // MediaReady：服务端确认订阅，并告知单帧上限（与 UDP 的 payload 预算同源）。
+    // Media：服务端 → 客户端推送的媒体帧，body 就是与 UDP 完全相同的 RTP 帧字节
+    //   （12 字节头 + payload，含 PT 96/97/98）。因此 NetworkFrame 的解析/语义
+    //   在两种传输上完全一致，只有"送信的方式"不同。
+    MediaSubscribe = 8,
+    MediaReady = 9,
+    Media = 10,
 };
 
 [[nodiscard]] constexpr const char* message_type_name(MessageType type) noexcept
@@ -70,6 +80,12 @@ enum class MessageType : std::uint8_t {
         return "keepalive_ack";
     case MessageType::Error:
         return "error";
+    case MessageType::MediaSubscribe:
+        return "media_subscribe";
+    case MessageType::MediaReady:
+        return "media_ready";
+    case MessageType::Media:
+        return "media";
     case MessageType::Invalid:
         break;
     }
@@ -78,7 +94,7 @@ enum class MessageType : std::uint8_t {
 
 [[nodiscard]] constexpr bool is_known_message_type(MessageType type) noexcept
 {
-    return type >= MessageType::Connect && type <= MessageType::Error;
+    return type >= MessageType::Connect && type <= MessageType::Media;
 }
 
 // 失败的语义（成功恒为 Ok）。与旧的 gRPC StatusCode 一一对应，方便移植既有测试：
@@ -147,6 +163,25 @@ struct ConnectAck {
     std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
 };
 
+// ---- TCP 媒体通道（S8）----
+
+// 客户端在媒体连接上的第一帧：把自己绑定到握手拿到的 session_id。
+struct MediaSubscribeRequest {
+    std::uint32_t session_id = 0;
+};
+
+struct MediaReadyResponse {
+    StatusCode status { StatusCode::Ok };
+    // 服务端单帧上限（= 12 + UDP_AUDIO_PAYLOAD_BYTES）。客户端据此预分配读缓冲。
+    std::uint16_t max_frame_bytes = 0;
+    std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
+};
+
+// 服务端下发的媒体帧：body 是完整 RTP 帧（与 UDP datagram 逐字节相同）。
+// 不引入第二个帧格式——两种传输共用 NetworkFrame::decode()。
+struct MediaFrame {
+    std::vector<std::byte> frame;
+};
 struct DisconnectRequest {
     std::uint32_t session_id = 0;
 };
@@ -207,7 +242,13 @@ struct FrameView {
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, ConnectRequest& out);
 
 [[nodiscard]] std::vector<std::byte> encode_message(const ConnectAck& msg);
+[[nodiscard]] std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg);
+[[nodiscard]] std::vector<std::byte> encode_message(const MediaReadyResponse& msg);
+[[nodiscard]] std::vector<std::byte> encode_message(const MediaFrame& msg);
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, ConnectAck& out);
+[[nodiscard]] bool decode_message(std::span<const std::byte> body, MediaSubscribeRequest& out);
+[[nodiscard]] bool decode_message(std::span<const std::byte> body, MediaReadyResponse& out);
+[[nodiscard]] bool decode_message(std::span<const std::byte> body, MediaFrame& out);
 
 [[nodiscard]] std::vector<std::byte> encode_message(const DisconnectRequest& msg);
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, DisconnectRequest& out);
@@ -249,6 +290,21 @@ struct FrameView {
 {
     return MessageType::KeepaliveAck;
 }
+[[nodiscard]] constexpr MessageType message_type_of(const MediaSubscribeRequest&) noexcept
+{
+    return MessageType::MediaSubscribe;
+}
+
+[[nodiscard]] constexpr MessageType message_type_of(const MediaReadyResponse&) noexcept
+{
+    return MessageType::MediaReady;
+}
+
+[[nodiscard]] constexpr MessageType message_type_of(const MediaFrame&) noexcept
+{
+    return MessageType::Media;
+}
+
 [[nodiscard]] constexpr MessageType message_type_of(const ErrorMessage&) noexcept
 {
     return MessageType::Error;

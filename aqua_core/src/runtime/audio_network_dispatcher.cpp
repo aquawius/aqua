@@ -374,6 +374,10 @@ bool AudioNetworkDispatcher::send_one() noexcept
                 log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
                     frame.sequence, payload_bytes);
             }
+            // TCP 订阅者先拿到同一份帧（packet 之后会被 move 给 UDP 广播）。
+            if (media_fanout_) {
+                (void)media_fanout_(packet);
+            }
             const auto recipients = udp_.broadcast(std::move(packet));
             if (!recipients.has_value()) {
                 dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
