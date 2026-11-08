@@ -1605,7 +1605,6 @@ void draw_about_window(ServerUiState& s)
             { "SDL3", "https://github.com/libsdl-org/SDL" },
             { "spdlog", "https://github.com/gabime/spdlog" },
             { "Asio", "https://github.com/chriskohlhoff/asio" },
-            { "gRPC / Protocol Buffers", "https://github.com/grpc/grpc" },
             { "vcpkg", "https://github.com/microsoft/vcpkg" },
         };
         constexpr int kCreditCount = static_cast<int>(sizeof(credits) / sizeof(credits[0]));

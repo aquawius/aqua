@@ -609,7 +609,7 @@ bool ServerRuntime::start()
     }
     log_debug("ServerRuntime control server constructed and ready; starting worker thread");
     try {
-        grpc_thread_ = std::jthread([this](std::stop_token st) {
+        control_thread_ = std::jthread([this](std::stop_token st) {
             // stop 请求 → shutdown：run() 阻塞在 io_context 上，不打断就永不返回
             // （jthread 析构的 auto-join 会挂死）。control_ 声明在线程之前，析构安全。
             std::stop_callback cb(st, [this] { control_->shutdown(); });
@@ -851,9 +851,9 @@ void ServerRuntime::stop_locked() noexcept
         control_->shutdown();
     }
     // jthread：request_stop 触发线程体内 stop_callback（shutdown 幂等）；析构仍兜底。
-    grpc_thread_.request_stop();
-    if (grpc_thread_.joinable()) {
-        grpc_thread_.join();
+    control_thread_.request_stop();
+    if (control_thread_.joinable()) {
+        control_thread_.join();
     }
     sessions_->clear();
     enter_stopped();

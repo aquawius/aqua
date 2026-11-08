@@ -110,7 +110,7 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     char* end = nullptr;
     const long rpc_port = std::strtol(s.rpc_port, &end, 10);
     if (end == s.rpc_port || *end != '\0' || rpc_port <= 0 || rpc_port > 65535) {
-        error = "gRPC 端口非法（应为 1–65535）";
+        error = "控制端口非法（应为 1–65535）";
         return false;
     }
     out.rpc_ip = s.rpc_ip;
@@ -303,7 +303,7 @@ void draw_connection_card(UiState& s)
     }
     ImGui::BeginDisabled(locked);
 
-    // ---- 服务器地址 + gRPC 端口 + UDP 端口（标签一行、输入框一行）----
+    // ---- 服务器地址 + 控制端口 + UDP 端口（标签一行、输入框一行）----
     // 两行三列：第一行三个标签、第二行三个输入框；列宽 3:1:1.3 等距拉伸，
     // IP 列最宽、端口列收窄。
     // 为什么拆两行而不是"每格 标签+输入框"的单行：imgui 表格会把单元格里
@@ -327,7 +327,7 @@ void draw_connection_card(UiState& s)
         ImGui::TableNextColumn();
         ImGui::Text("服务器地址");
         ImGui::TableNextColumn();
-        ImGui::Text("gRPC 端口");
+        ImGui::Text("控制端口");
         ImGui::TableNextColumn();
         ImGui::Text("UDP 端口");
 
@@ -344,7 +344,7 @@ void draw_connection_card(UiState& s)
         ImGui::InputTextWithHint("##rpc_port", "50051", s.rpc_port, sizeof(s.rpc_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("控制面（gRPC）端口，要和服务端启动时一致，默认 50051。\n"
+            ImGui::SetTooltip("控制面（TCP）端口，要和服务端启动时一致，默认 50051。\n"
                               "连不上时先看这里，再看运行日志里的具体错误。");
         }
         ImGui::TableNextColumn();

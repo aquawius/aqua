@@ -202,7 +202,7 @@ bool ClientSession::connect(const SessionConfig& config)
     active_.store(true, std::memory_order_release);
     publish(UiPhase::Connecting, "正在连接 " + endpoint_text(config));
     // 不再额外写 "client: connecting"：core 自己会打
-    // "ClientRuntime: connecting to gRPC server …"，两行说同一件事是噪音。
+    // "ClientRuntime: connecting to control plane …"，两行说同一件事是噪音。
     // std::thread 构造会抛（线程资源耗尽 / OS 拒绝）；此时 active_ 与
     // "正在连接"已经发布，若让异常穿到 ImGui 回调里，界面会永久卡在连接中，
     // 而且没有任何线程会再把 active_ 复位。与 server_session::start 同口径：
@@ -240,7 +240,7 @@ void ClientSession::disconnect()
         ioc = io_context_;
     }
     // 已连接时 stop() 很快（取消 I/O），可以从 UI 线程调。
-    // 握手期（start 阻塞在 gRPC 上）不能调：stop() 会等 start() 让出
+    // 握手期（start 阻塞在 TCP 握手上）不能调：stop() 会等 start() 让出
     // lifecycle_mutex_，UI 就冻住了——那种情况只置 stop_requested_，由 worker
     // 在 start() 返回后自己收尾。这里只压 io_context，让已排队的 handler 立刻
     // 退出（不会打断正在跑的 start()）。

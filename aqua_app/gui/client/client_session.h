@@ -5,7 +5,7 @@
 //
 // 线程模型（GUI 线程永不阻塞）：
 //   UI 线程     —— connect() / disconnect() / poll()，全部立即返回；
-//   worker 线程 —— 持有 io_context + ClientRuntime，跑 start()（会阻塞在 gRPC
+//   worker 线程 —— 持有 io_context + ClientRuntime，跑 start()（会阻塞在 TCP 握手
 //                  握手上）、周期 poll_control、发布诊断快照；
 //   两侧只通过本类里互斥保护的 SessionSnapshot 交换数据（值拷贝，无共享）。
 //
@@ -140,7 +140,7 @@ private:
     std::thread worker_;
     std::atomic<bool> active_ { false };
     std::atomic<bool> stop_requested_ { false };
-    // worker 是否正在 start()（阻塞在 gRPC 握手）：此时 disconnect() 不能调
+    // worker 是否正在 start()（阻塞在 TCP 握手）：此时 disconnect() 不能调
     // runtime->stop()（会等 start() 让出 lifecycle_mutex_，UI 就冻了）。
     std::atomic<bool> handshaking_ { false };
     // 到达速率的基线（只在 publish_diagnostics 里用，worker 线程独占）。

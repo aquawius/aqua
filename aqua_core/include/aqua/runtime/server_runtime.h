@@ -227,7 +227,7 @@ private:
     audio::AudioFrameQueue frame_queue_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<control::ControlServer> control_;
-    std::jthread grpc_thread_;
+    std::jthread control_thread_;
     struct ReapState {
         using Strand = asio::strand<asio::io_context::executor_type>;
         explicit ReapState(asio::io_context& ioc)
