@@ -1,0 +1,190 @@
+#include "aqua/audio/buffer/stream_resampler.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace aqua::audio {
+
+namespace {
+
+    // Catmull-Rom：p0..p3 是等距的四个点，t ∈ [0,1) 位于 p1 与 p2 之间。
+    [[nodiscard]] inline float cubic(float p0, float p1, float p2, float p3, float t) noexcept
+    {
+        const float a = -0.5F * p0 + 1.5F * p1 - 1.5F * p2 + 0.5F * p3;
+        const float b = p0 - 2.5F * p1 + 2.0F * p2 - 0.5F * p3;
+        const float c = -0.5F * p0 + 0.5F * p2;
+        return ((a * t + b) * t + c) * t + p1;
+    }
+
+} // namespace
+
+void StreamResampler::reset(std::uint32_t channels) noexcept
+{
+    channels_ = std::clamp<std::uint32_t>(channels, 1, 8);
+    buffer_.clear();
+    size_ = 0;
+    head_ = 0.0;
+    primed_ = false;
+}
+
+void StreamResampler::reset() noexcept
+{
+    buffer_.clear();
+    size_ = 0;
+    head_ = 0.0;
+    primed_ = false;
+}
+
+std::uint32_t StreamResampler::usable_frames() const noexcept
+{
+    if (size_ == 0) {
+        return 0;
+    }
+    const auto consumed = static_cast<std::uint32_t>(head_);
+    return consumed >= size_ ? 0 : size_ - consumed;
+}
+
+std::uint32_t StreamResampler::frames_needed(
+    std::uint32_t out_frames, double ratio) const noexcept
+{
+    if (channels_ == 0 || out_frames == 0) {
+        return 0;
+    }
+    const double speed = ratio > 0.0 ? ratio : 1.0;
+    // 需要的源帧数（向上取整）+ 3 帧历史/前瞻，再扣掉缓冲里还没消费的。
+    const auto wanted = static_cast<std::uint32_t>(
+        std::ceil(static_cast<double>(out_frames) / speed)) + 3u;
+    const auto have = usable_frames();
+    return wanted > have ? wanted - have : 0;
+}
+
+void StreamResampler::push_f32(std::span<const float> in, std::uint32_t frames) noexcept
+{
+    if (channels_ == 0 || frames == 0) {
+        return;
+    }
+    const auto need = static_cast<std::size_t>(size_ + frames) * channels_;
+    if (buffer_.size() < need) {
+        buffer_.resize(need);
+    }
+    const auto count = static_cast<std::size_t>(frames) * channels_;
+    std::copy_n(in.begin(), std::min(count, in.size()), buffer_.begin() + static_cast<std::size_t>(size_) * channels_);
+    size_ += frames;
+}
+
+void StreamResampler::push_s16(std::span<const std::int16_t> in, std::uint32_t frames) noexcept
+{
+    if (channels_ == 0 || frames == 0) {
+        return;
+    }
+    const auto need = static_cast<std::size_t>(size_ + frames) * channels_;
+    if (buffer_.size() < need) {
+        buffer_.resize(need);
+    }
+    const auto count = static_cast<std::size_t>(frames) * channels_;
+    const auto n = std::min(count, in.size());
+    auto* dst = buffer_.data() + static_cast<std::size_t>(size_) * channels_;
+    for (std::size_t i = 0; i < n; ++i) {
+        dst[i] = static_cast<float>(in[i]) * (1.0F / 32768.0F);
+    }
+    size_ += frames;
+}
+
+void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept
+{
+    if (channels_ == 0 || out_frames == 0) {
+        return;
+    }
+    out_frames = std::min(out_frames, kMaxFramesPerProcess);
+    const std::size_t out_count = static_cast<std::size_t>(out_frames) * channels_;
+    if (out.size() < out_count) {
+        return;
+    }
+    const double speed = ratio > 0.0 ? ratio : 1.0;
+    const double step = 1.0 / speed;
+
+    // 历史：从第 1 帧开始读（需要 p0），因此先确认至少 3 帧。
+    if (!primed_) {
+        if (size_ < 3) {
+            std::fill_n(out.begin(), out_count, 0.0F);
+            return;
+        }
+        head_ = 1.0;
+        primed_ = true;
+    }
+
+    std::uint32_t produced = 0;
+    while (produced < out_frames) {
+        const auto i = static_cast<std::uint32_t>(head_);
+        if (i + 2 >= size_) {
+            break; // 输入不足：调用方应多推几帧（frames_needed 会算进去）
+        }
+        const auto t = static_cast<float>(head_ - static_cast<double>(i));
+        const auto base = static_cast<std::size_t>(i) * channels_;
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            const float p0 = buffer_[base - channels_ + ch];
+            const float p1 = buffer_[base + ch];
+            const float p2 = buffer_[base + channels_ + ch];
+            const float p3 = buffer_[base + 2 * channels_ + ch];
+            out[static_cast<std::size_t>(produced) * channels_ + ch] = cubic(p0, p1, p2, p3, t);
+        }
+        head_ += step;
+        ++produced;
+    }
+    // 输入耗尽时用最后一个样本补齐（正常情况下不会发生：调用方按 frames_needed 推）。
+    if (produced < out_frames && size_ != 0) {
+        const auto last = static_cast<std::size_t>(size_ - 1) * channels_;
+        for (auto i = produced; i < out_frames; ++i) {
+            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                out[static_cast<std::size_t>(i) * channels_ + ch] = buffer_[last + ch];
+            }
+        }
+    }
+    compact();
+}
+
+void StreamResampler::pull_s16(std::span<std::int16_t> out, std::uint32_t out_frames, double ratio) noexcept
+{
+    if (channels_ == 0 || out_frames == 0) {
+        return;
+    }
+    out_frames = std::min(out_frames, kMaxFramesPerProcess);
+    const std::size_t out_count = static_cast<std::size_t>(out_frames) * channels_;
+    if (out.size() < out_count) {
+        return;
+    }
+    // 复用 float 路径：先是浮点输出，再量化回 s16（clamp + 四舍五入）。
+    float_scratch_.resize(out_count);
+    pull_f32(std::span<float>(float_scratch_.data(), out_count), out_frames, ratio);
+    for (std::size_t i = 0; i < out_count; ++i) {
+        const float clamped = std::clamp(float_scratch_[i], -1.0F, 1.0F);
+        out[i] = static_cast<std::int16_t>(std::lround(clamped * 32767.0F));
+    }
+}
+
+void StreamResampler::compact() noexcept
+{
+    // 保留读取位置之前的 3 帧作为历史（cubic 需要 p0/p1），其余丢弃。
+    if (size_ == 0) {
+        return;
+    }
+    const auto consumed = static_cast<std::uint32_t>(head_);
+    if (consumed <= 3) {
+        return;
+    }
+    const auto drop = consumed - 3;
+    if (drop >= size_) {
+        size_ = 0;
+        head_ = 0.0;
+        return;
+    }
+    const auto drop_samples = static_cast<std::size_t>(drop) * channels_;
+    const auto remain_samples = static_cast<std::size_t>(size_ - drop) * channels_;
+    std::copy(buffer_.begin() + static_cast<std::ptrdiff_t>(drop_samples),
+        buffer_.begin() + static_cast<std::ptrdiff_t>(drop_samples + remain_samples),
+        buffer_.begin());
+    size_ -= drop;
+    head_ -= static_cast<double>(drop);
+}
+
+} // namespace aqua::audio

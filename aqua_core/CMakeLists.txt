@@ -84,6 +84,8 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/buffer/jitter_buffer.cpp
             src/audio/buffer/jitter_estimator.cpp
             src/audio/buffer/target_controller.cpp
+            src/audio/buffer/rate_actuator.cpp
+            src/audio/buffer/stream_resampler.cpp
             src/runtime/client_runtime.cpp
     )
     if (WIN32)

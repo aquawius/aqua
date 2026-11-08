@@ -85,6 +85,10 @@ struct JitterBufferConfig {
     // 容量：优先用 capacity_ms（毫秒口径，跨 codec 一致）；为 0 时才用下面的槽值。
     // 换算在构造期完成（需要 format.sample_rate 与 frame_count），存储仍按槽。
     double capacity_ms = 0.0;
+    // 连续速率控制（RateActuator）在生效时，水位带只保留"兜底"职责：
+    // normal_high 不再触发 DROP，只有 lead 越过 warning_high（deadline-high）才跳槽。
+    // 小/中偏差交给速率执行器平滑修正——跳一整个槽永远听得见。
+    bool rate_control_active = false;
     std::uint32_t capacity_slots = config::JB_DEFAULT_CAPACITY_SLOTS;
     AudioFormat format; // 权威格式（必填）
     std::uint32_t frame_count = 0; // F：每 AudioFrame 的 sample frame 数（必填，来自 server）
@@ -356,6 +360,7 @@ private:
     // 水位带高侧的绝对余量（槽）：由 JB_BAND_MIN_HIGH_MARGIN_MS 在构造期换算，
     // 保证 PCM 与 Opus 得到相同的物理余量。
     std::uint32_t band_min_high_margin_slots_ = 1;
+    bool rate_control_active_ = false;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     std::byte silence_byte_ { 0 };

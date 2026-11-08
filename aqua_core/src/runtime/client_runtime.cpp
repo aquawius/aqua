@@ -626,8 +626,30 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         : config::slots_for_ms(config_.jb_min_target_ms, frame_count, format.sample_rate);
     resolved_capacity_slots_ = resolved_capacity_slots;
     resolved_min_target_slots_ = resolved_min_target_slots;
+    // ---- 连续速率执行器（S5）----
+    // 只支持 f32 / s16：其余编码走原来的直通路径（比率恒等），并在调试日志里说明。
+    rate_control_enabled_ = config_.jb_rate_control
+        && (format.encoding == audio::AudioEncoding::PCM_F32LE
+            || format.encoding == audio::AudioEncoding::PCM_S16LE);
+    if (config_.jb_rate_control && !rate_control_enabled_) {
+        log_warn_fmt("ClientRuntime: rate control requires f32/s16 PCM (encoding={}), disabled",
+            static_cast<int>(format.encoding));
+    }
+    packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
+    rate_actuator_.set_config(config_.jb_rate_actuator);
+    rate_actuator_.reset();
+    rate_resampler_.reset(static_cast<std::uint32_t>(format.channels));
+    last_rate_pull_ = std::chrono::steady_clock::time_point { };
+    {
+        // 预分配 scratch：一次 pull 最多要 frames_per_buffer 帧 + 8 帧余量。
+        const auto max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
+            config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess))
+            + 8u;
+        rate_scratch_.assign(max_frames * frame_bytes_, std::byte { 0 });
+    }
     audio::JitterBufferConfig cfg;
     cfg.capacity_slots = resolved_capacity_slots;
+    cfg.rate_control_active = rate_control_enabled_;
     cfg.format = format;
     cfg.frame_count = frame_count;
     // Phase 2：concealment 由 Runtime 配置决定（组件默认关，产品默认开）。
@@ -1381,19 +1403,73 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
     if (jb_ == nullptr) {
         return 0;
     }
-    const auto result = jb_->pull(output);
+    // ---- 速率执行器（S5）----
+    // 水位误差 → 播放速度倍率 → 从 JB 取 k/ratio 帧、重采样成恰好 k 帧。
+    // ratio 恒等时结果与直通逐样本相同（除了重采样器的 1 帧群延迟）。
+    std::uint32_t frames_filled = 0;
+    std::uint32_t silence_frames = 0;
+    if (!rate_control_enabled_ || frame_bytes_ == 0) {
+        const auto result = jb_->pull(output);
+        frames_filled = result.frames_filled;
+        silence_frames = result.silence_frames;
+    } else {
+        const auto now = std::chrono::steady_clock::now();
+        double dt_ms = packet_ms_;
+        if (last_rate_pull_ != std::chrono::steady_clock::time_point { }) {
+            dt_ms = std::chrono::duration<double, std::milli>(now - last_rate_pull_).count();
+            dt_ms = std::clamp(dt_ms, 0.1, 100.0);
+        }
+        last_rate_pull_ = now;
+
+        const double lead_ms = static_cast<double>(jb_->lead_slots()) * packet_ms_;
+        const double target_ms = static_cast<double>(jb_->target_slots()) * packet_ms_;
+        const double ratio = rate_actuator_.update(lead_ms, target_ms, dt_ms);
+
+        const auto k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
+        const auto want = rate_resampler_.frames_needed(k, ratio);
+        if (want != 0) {
+            const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
+            if (rate_scratch_.size() < bytes) {
+                rate_scratch_.resize(bytes);
+            }
+            const auto result = jb_->pull(std::span<std::byte>(rate_scratch_.data(), bytes));
+            silence_frames += result.silence_frames;
+            if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
+                rate_resampler_.push_f32(
+                    std::span<const float>(reinterpret_cast<const float*>(rate_scratch_.data()),
+                        static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
+                    want);
+            } else {
+                rate_resampler_.push_s16(
+                    std::span<const std::int16_t>(reinterpret_cast<const std::int16_t*>(rate_scratch_.data()),
+                        static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
+                    want);
+            }
+        }
+        if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
+            rate_resampler_.pull_f32(
+                std::span<float>(reinterpret_cast<float*>(output.data()),
+                    static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
+                k, ratio);
+        } else {
+            rate_resampler_.pull_s16(
+                std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
+                    static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
+                k, ratio);
+        }
+        frames_filled = k;
+    }
     playback_pull_calls_.fetch_add(1, std::memory_order_relaxed);
-    playback_pull_frames_.fetch_add(result.frames_filled, std::memory_order_relaxed);
-    playback_pull_silence_frames_.fetch_add(result.silence_frames, std::memory_order_relaxed);
+    playback_pull_frames_.fetch_add(frames_filled, std::memory_order_relaxed);
+    playback_pull_silence_frames_.fetch_add(silence_frames, std::memory_order_relaxed);
 #if AQUA_CLIENT_RT_DEBUG_LOG
     // 消费侧节拍（约 100Hz）：请求/吐出/静音 + 当时水位。到达侧 JBT 给的是
     // "包到了"，这行给的是"播走了"——两边对上才能看见 10ms/10.667ms 拍频。
     log_trace_fmt("ClientRT pull: req={}fr filled={} sil={} lead={} target={} skipped={}",
-        output.size() / (frame_bytes_ != 0 ? frame_bytes_ : 1), result.frames_filled,
-        result.silence_frames, jb_->lead_slots(), jb_->target_slots(),
-        result.skipped_slots);
+        output.size() / (frame_bytes_ != 0 ? frame_bytes_ : 1), frames_filled,
+        silence_frames, jb_->lead_slots(), jb_->target_slots(), 0);
 #endif
-    return result.frames_filled;
+    return frames_filled;
 }
 
 aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_snapshot() const noexcept

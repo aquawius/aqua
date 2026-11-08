@@ -20,6 +20,8 @@
 #include "aqua/diagnostics/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
+#include "aqua/audio/buffer/rate_actuator.h"
+#include "aqua/audio/buffer/stream_resampler.h"
 #include "aqua/net/control/tcp_media_client.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
@@ -83,6 +85,11 @@ struct ClientRuntimeConfig {
     // 托底，本旋钮只用于**抬高**最低延迟，压不到地板以下。语义见
     // audio::TargetControllerParams::min_target_slots。
     double jb_min_target_ms = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS;
+    // 连续速率执行器（S5）：**暂默认关**。模块与单测已就绪，但接入 pull 路径后
+    // 记账出现偏差（实测 TCP 12s：DROP 60–134 次 vs 基线 12），原因未定位；
+    // 打开它只用于排查，不要在默认值上开启。
+    bool jb_rate_control = false;
+    audio::RateActuatorConfig jb_rate_actuator { };
     std::uint32_t jb_min_target_slots = 0;
     // stall 峰值项的上限（槽）= `--jb-stall-peak-cap`。stall 是"已经发生的恢复
     // 风险信号"，不是新的 steady-state 延迟要求；本值决定一次孤立大 stall 最多
@@ -380,6 +387,14 @@ private:
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。
     control::TcpMediaClient tcp_media_;
+    // 连续速率执行器（S5）：把水位误差变成 ±0.5% 的播放速度修正，
+    // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
+    audio::RateActuator rate_actuator_;
+    audio::StreamResampler rate_resampler_;
+    std::vector<std::byte> rate_scratch_;
+    std::chrono::steady_clock::time_point last_rate_pull_ { };
+    bool rate_control_enabled_ = false;
+    double packet_ms_ = 0.0;
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
     std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;

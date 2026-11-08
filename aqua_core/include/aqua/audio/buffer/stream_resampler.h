@@ -1,0 +1,68 @@
+#ifndef AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
+#define AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
+
+// StreamResampler：流式分数重采样器（Catmull-Rom 三次插值），供 RateActuator 使用。
+//
+// 为什么是三次插值而不是 WSOLA / 相位声码器：修正量本来就在 ±0.5% 量级，听感上等价于
+// 一个缓慢移动的分数延迟；三次插值在 ±1% 内足以保持 ~-60dB 的带内失真，CPU 是每输出
+// 帧 4 次乘加。WSOLA 是为"整段变速不变调"设计的，CPU 高、音乐上有金属感。
+//
+// 为什么是流式：一次 pull 只拿 k 帧（7ms），重采样必须跨 pull 保持相位与 3 帧历史，
+// 否则每个 pull 边界都会产生一个不连续点——那比跳槽还糟。
+//
+// 用法（调用方负责"拉多少源帧"）：
+//     const auto want = resampler.frames_needed(k, ratio);
+//     jb.pull(scratch.subspan(0, want * frame_bytes));
+//     resampler.push(scratch, want);
+//     resampler.pull(output, k, ratio);
+// `frames_needed` 会扣掉缓冲里还没消费的帧，所以多推/少推一帧都会在下一拍自动纠正，
+// 不会积累成系统性漂移。
+//
+// 线程契约：只在 pull（消费）线程使用；push/pull 可能分配（仅扩容），不持锁。
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace aqua::audio {
+
+class StreamResampler final {
+public:
+    // 单次 pull 的输出帧数上限（一次 playback callback 的帧数远小于它）。
+    static constexpr std::uint32_t kMaxFramesPerProcess = 8192;
+
+    StreamResampler() = default;
+
+    // 初始化声道数。采样率只用于诊断，不参与计算（比例是相对的）。
+    void reset(std::uint32_t channels) noexcept;
+    void reset() noexcept;
+
+    void push_f32(std::span<const float> in, std::uint32_t frames) noexcept;
+    void push_s16(std::span<const std::int16_t> in, std::uint32_t frames) noexcept;
+
+    // 产出 out_frames 帧（交错）。ratio = 播放速度倍率（>1 表示消耗更少源帧）。
+    void pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept;
+    void pull_s16(std::span<std::int16_t> out, std::uint32_t out_frames, double ratio) noexcept;
+
+    // 为了产出 out_frames 帧，还需要多少源帧（已扣除缓冲区里尚未消费的部分）。
+    [[nodiscard]] std::uint32_t frames_needed(std::uint32_t out_frames, double ratio) const noexcept;
+
+    [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
+    [[nodiscard]] std::uint32_t buffered_frames() const noexcept { return size_; }
+    [[nodiscard]] bool primed() const noexcept { return primed_; }
+
+private:
+    [[nodiscard]] std::uint32_t usable_frames() const noexcept;
+    void compact() noexcept;
+
+    std::vector<float> buffer_; // 交错，单声道则以帧为单位
+    std::vector<float> float_scratch_; // pull_s16 的中间缓冲（避免每次分配）
+    std::uint32_t channels_ = 0;
+    std::uint32_t size_ = 0; // 有效帧数
+    double head_ = 0.0; // 读取位置（帧，含小数）
+    bool primed_ = false;
+};
+
+} // namespace aqua::audio
+
+#endif // AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
