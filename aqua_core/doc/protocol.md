@@ -22,7 +22,7 @@ Data plane    = UDP：RTP 音频 + Heartbeat/HeartbeatAck
 | type | 方向 | body |
 |---|---|---|
 | 1 Connect | C→S | client_name(str) + capabilities(u32) |
-| 2 ConnectAck | S→C | status(u8) + session_id(u32) + udp_port(u16) + format(enc u8/ch u16/rate u32) + frame_count(u32) + detail(str) |
+| 2 ConnectAck | S→C | status(u8) + session_id(u32) + udp_port(u16) + format(enc u8/ch u16/rate u32) + frame_count(u32) + codec(u8) + timeline_filler(u8) + detail(str) |
 | 3 Disconnect | C→S | session_id(u32) |
 | 4 DisconnectAck | S→C | status(u8) |
 | 5 Keepalive | C→S | session_id(u32) |
@@ -40,7 +40,7 @@ Data plane    = UDP：RTP 音频 + Heartbeat/HeartbeatAck
 
 ```text
 ConnectRequest  = client_name + capabilities
-ConnectAck      = session_id + udp_port + format + frame_count
+ConnectAck      = session_id + udp_port + format + frame_count + codec + timeline_filler
 ```
 
 - **不包含数据面地址**：客户端用控制连接的 `remote_endpoint().address()` 作为 UDP 目的地址。
