@@ -32,6 +32,7 @@ add_executable(aqua_jitter_buffer_tests
         jitter_trace_replay_test.cpp
         rate_actuator_test.cpp
         stream_resampler_test.cpp
+        rate_control_harness_test.cpp
 )
 
 target_link_libraries(aqua_jitter_buffer_tests PRIVATE

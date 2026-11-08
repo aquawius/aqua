@@ -1293,27 +1293,6 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
     const std::uint32_t target = target_slots();
     const Bands band = bands_from(target);
 
-    // ---- 连续速率控制模式（S5）----
-    // 速率执行器能听不见地吸收 ±0.5% 的持续偏差；离散的 FILL/DROP 每次都要跳/重复
-    // 一整个槽（可闻）。所以这一模式下 decide() 只保留**兜底**职责：
-    //   · lead 越过 warning_high → 跳槽（重锚/切设备/大空洞级别的事件，速率来不及）
-    //   · 其余（含低水位）→ None，让执行器平滑拉回
-    // 见底（lead==0）不需要在这里处理：pull 循环的 `p > highest` 守卫会 conceal。
-    if (rate_control_active_) {
-        if (lead > band.warning_high) {
-            episode_dir_ = EpisodeDir::Dropping;
-            drop_episodes_.fetch_add(1, std::memory_order_relaxed);
-            consecutive_warning_ = 1;
-            skip_step = cap_step_by_target(clamp_step(step_fn_(step_params_, 1)), target);
-            return Action::Skip;
-        }
-        if (episode_dir_ != EpisodeDir::None) {
-            end_episode();
-        }
-        consecutive_warning_ = 0;
-        hold_until_target_ = false;
-        return Action::None;
-    }
     if (episode_dir_ == EpisodeDir::Filling) {
         if (lead >= target) {
             // for debug jitter buffer stat.

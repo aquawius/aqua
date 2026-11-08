@@ -40,7 +40,7 @@ public:
     void push_f32(std::span<const float> in, std::uint32_t frames) noexcept;
     void push_s16(std::span<const std::int16_t> in, std::uint32_t frames) noexcept;
 
-    // 产出 out_frames 帧（交错）。ratio = 播放速度倍率（>1 表示消耗更少源帧）。
+    // 产出 out_frames 帧（交错）。ratio = 播放速度倍率（>1 = 播快 = 每输出帧消耗更多源帧）。
     void pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept;
     void pull_s16(std::span<std::int16_t> out, std::uint32_t out_frames, double ratio) noexcept;
 

@@ -73,9 +73,10 @@ TEST(StreamResamplerTest, SlightlyFasterStaysContinuous)
     }
     // 斜坡每帧固有增量 1/kTotal；允许 3 倍以覆盖插值的局部斜率（无台阶/无咔哒）。
     EXPECT_LT(max_jump, 3.0F / static_cast<float>(kTotal));
-    // 更快 ⇒ 同样的输出帧数消耗更少的源帧，缓冲里还剩更多。
-    EXPECT_GT(resampler.buffered_frames(),
-        kTotal - static_cast<std::uint32_t>(static_cast<double>(produced) / ratio));
+    // 更快 ⇒ 消耗更多源帧：剩余量应接近 kTotal - produced×ratio。
+    EXPECT_NEAR(static_cast<double>(resampler.buffered_frames()),
+        static_cast<double>(kTotal) - static_cast<double>(produced) * ratio, 4.0);
+    // (旧断言方向已废弃)
 }
 
 TEST(StreamResamplerTest, ChannelsDoNotBleed)

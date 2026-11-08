@@ -50,6 +50,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<std::uint16_t>())
         ("client-name", "Client name sent to the server, used only for identification and logging (1..128 bytes). Default 'aqua-client'.",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_CLIENT_NAME))
+        ("jb-rate-control", "Enable the continuous rate actuator (default false while it is being validated): instead of skipping or repeating a whole slot to correct the water level, adjust playback speed by up to 0.5% (inaudible) through a cubic fractional resampler. Step corrections remain as the emergency fallback above warning_high and below normal_low, because a real capture/playback clock difference can exceed what 0.5% can absorb.",
+            cxxopts::value<bool>()->default_value("false"))
         ("jb-capacity-ms", "Playback jitter buffer capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=175, 3.65ms slots) or Opus (F=480, 10ms slots), so switching codec no longer silently changes how much buffer you have. Converted to slots at connect time with the session frame size. --jb-capacity overrides it in slots if you really want packet granularity.",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_DEFAULT_CAPACITY_MS)))
         ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning; --jb-min-target overrides it in slots.",
@@ -116,6 +118,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "missing required option --rpc-ip\n";
             return ParseOutcome::Error;
         }
+        config.jb_rate_control = result["jb-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
         config.jb_capacity_slots = result["jb-capacity"].as<std::uint32_t>();
         config.jb_adaptive_target = !result["jb-fixed-target"].as<bool>();

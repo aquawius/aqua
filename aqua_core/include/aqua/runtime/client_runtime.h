@@ -395,6 +395,10 @@ private:
     std::chrono::steady_clock::time_point last_rate_pull_ { };
     bool rate_control_enabled_ = false;
     double packet_ms_ = 0.0;
+    // 源帧积分器：每拍累加 k/ratio，取整后作为这一拍从 JB 拉的帧数。
+    // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
+    // 等于 0.9% 的消费抖动，比它要修正的时钟偏差还大。
+    double rate_source_accum_ = 0.0;
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
     std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;

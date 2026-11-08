@@ -1426,7 +1426,10 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
         const double ratio = rate_actuator_.update(lead_ms, target_ms, dt_ms);
 
         const auto k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
-        const auto want = rate_resampler_.frames_needed(k, ratio);
+        // 平滑的源帧预算：只由 ratio 决定，不受重采样器缓冲余量影响。
+        rate_source_accum_ += static_cast<double>(k) * ratio;
+        const auto want = static_cast<std::uint32_t>(rate_source_accum_);
+        rate_source_accum_ -= static_cast<double>(want);
         if (want != 0) {
             const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
             if (rate_scratch_.size() < bytes) {

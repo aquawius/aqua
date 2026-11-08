@@ -101,7 +101,8 @@ void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, d
         return;
     }
     const double speed = ratio > 0.0 ? ratio : 1.0;
-    const double step = 1.0 / speed;
+    // step = 每个输出帧前进多少源帧：speed>1 时前进更多（播快、消耗更多源）。
+    const double step = speed;
 
     // 历史：从第 1 帧开始读（需要 p0），因此先确认至少 3 帧。
     if (!primed_) {
