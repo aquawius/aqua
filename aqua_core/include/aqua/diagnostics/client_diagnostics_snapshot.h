@@ -14,6 +14,7 @@
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_manager.h"
 #include "aqua/audio/playback/playback_state.h"
+#include "aqua/diagnostics/lead_trend.h"
 #include "aqua/net/udp/udp_transport.h"
 #include "aqua/runtime/runtime_state.h"
 
@@ -321,6 +322,11 @@ struct ClientDiagnosticsSnapshot {
         std::uint32_t bitrate_kbps = 0;
         std::uint32_t frame_count = 0; // 每包采样帧数 F（槽→ms 换算的另一个输入）
     } remote;
+
+    // ---- lead 趋势（S3）：回答"水位为什么在慢慢变" ----
+    // 瞬时 lead 每拍都在抖；斜率才区分得开"时钟漂移"（单向、分钟级）、
+    // "网络丢包"（伴随 underrun）与"源暂停"（S6 之后不再产生 underrun）。
+    LeadTrend::Stats lead_trend;
 };
 
 } // namespace aqua::diagnostics

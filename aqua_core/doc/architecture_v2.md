@@ -187,7 +187,7 @@ I12 地址族只有两个；控制面与数据面共用绑定地址，地址只�
 | S0 | capture 契约 v2、`CaptureTimeline`、ts 贯通到 wire、estimator 区分源暂停 | 已发生 | 584 测试全绿 | ✅ 已完成 |
 | **S1** | **控制面替换 + 配置面收敛**：自有 TCP 协议、逐族监听（`--ipv4`/`--ipv6`/`--tcp-port`/`--udp-port`）、删除地址通告、ConnectAck 瘦身；删除 gRPC/protobuf/proto/`aqua_proto` target；vcpkg 去 grpc | 有（配置面收敛；语义等价） | 控制协议 32 项 + 服务端 CLI 契约 6 项 + 全量 CTest 绿；`vcpkg.json` 不再含 grpc | ✅ 已完成（client CLI 改名 `--server/--tcp-port` 并入 S2） |
 | S2 | `StreamProfile` 协商：codec / F / filler 进协议；两端只读 profile；payload 预算按 codec 分支 | 无（仍 PCM） | ✅ 已完成：PCM 行为零变化；非法 profile 在 Connect 期硬失败；`--codec opus` 启动期明确拒绝 | ✅ 已完成 |
-| S3 | 身份/时间面统一：`CaptureClock` 同时分配 seq+ts；`AudioFrame`→`MediaUnit{kind}`；客户端 ts 贯通到 playout；**可观测性**：`lead_ms`、lead 斜率（漂移速率）、修正次数/min、`source_silence_ms`、`underrun/min` | 无 | 五个指标可从诊断读到；零丢包 10 分钟纯音里能区分"漂移"与"丢包" | 待做 |
+| S3 | **可观测性**（已完成）：`lead_trend`（斜率 / 极值 / 去趋势残差）。剩余：客户端 ts 贯通到 playout；`AudioFrame`→`MediaUnit{kind}` | 无 | 零丢包 10 分钟纯音里能区分"漂移"与"丢包" | 🔶 部分完成（ts/kind 并入 S6：它们只有配合标记包才有消费者） |
 | S4 | JB 内部拆分：SlotStore / PlayoutController / ConcealmentPolicy；**阈值全部 ms 化**（PCM/Opus 共用一套） | 无 | 现有 JB 全量 + trace replay 保持绿；同一组 ms 参数在 F=175 与 F=480 下行为等价 | 待做 |
 | S5 | **执行器可替换**：`RateActuator{identity|asrc}`；FILL/DROP 降级为兜底（大缺口 / reanchor / 预滚） | 有（听感） | 零丢包 10 分钟纯音：lead 无可见台阶、无 FILL/DROP；速率修正稳定在 ±0.5% 内且不与其他控制环自激 | 待做 |
 | S6 | 源状态 + `TimelineFiller` + PT=98 标记 + 客户端静音槽 | 有 | 2s 源暂停：`underrun_events` 增量 ≤1、`concealed_saturated_slots` 增量 ≤6、target 10s 内回落地板 | 待做 |

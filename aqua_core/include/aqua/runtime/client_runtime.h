@@ -9,6 +9,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
+#include "aqua/diagnostics/lead_trend.h"
 #include "aqua/audio/buffer/jitter_buffer.h"
 #include "aqua/audio/buffer/jitter_estimator.h"
 #include "aqua/audio/buffer/target_controller.h"
@@ -358,6 +359,8 @@ private:
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
     control::ControlClient control_;
+    // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
+    mutable diagnostics::LeadTrend lead_trend_;
     net::UdpClient udp_;
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM，再交给 JitterBuffer。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。

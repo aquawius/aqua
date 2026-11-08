@@ -291,6 +291,8 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         .field("used", std::format("{}/{}", jb.used_slots, jb.capacity_slots))
         .field("lead", std::format("{}({:.1f}ms)", jb.lead_slots, jb.lead_ms))
         .field("tgt", std::format("{}({:.1f}ms)", jb.target_slots, jb.target_ms))
+        .field("drift", std::format("{:+.1f}ms/min", s.lead_trend.slope_ms_per_min))
+        .field("span", std::format("{:.1f}..{:.1f}ms", s.lead_trend.min_ms, s.lead_trend.max_ms))
         .field("play", jb.play_sequence)
         .field("high", jb.highest_received_sequence)
         .rate("reanc", jb_reanchor_, jb.reanchor_count)

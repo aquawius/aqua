@@ -544,6 +544,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             audio::media_codec_kind_name(connect_result_.codec), frame_count, frame_bytes);
         return false;
     }
+    lead_trend_.reset();
     audio::JitterBufferConfig cfg;
     cfg.capacity_slots = config_.jb_capacity_slots;
     cfg.format = format;
@@ -1400,6 +1401,9 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             : 0.0;
         jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
         jb.lead_ms = static_cast<double>(jb.lead_slots) * packet_ms;
+        // lead 趋势（S3）：只有这里采样，节奏与诊断 tick 一致。
+        lead_trend_.sample(std::chrono::steady_clock::now(), jb.lead_ms);
+        snapshot.lead_trend = lead_trend_.stats();
         jb.play_sequence = jb_->play_sequence();
         jb.highest_received_sequence = jb_->highest_received_sequence();
         jb.consecutive_silence_frames = jb_->consecutive_silence_frames();

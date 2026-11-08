@@ -5,6 +5,7 @@ add_executable(aqua_diagnostics_tests
         snapshot_line_test.cpp
         field_block_test.cpp
         snapshot_view_test.cpp
+        lead_trend_test.cpp
 )
 
 target_link_libraries(aqua_diagnostics_tests PRIVATE

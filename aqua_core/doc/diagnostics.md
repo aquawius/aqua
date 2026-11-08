@@ -92,6 +92,25 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
   `concealed_slots` / `concealed_saturated_slots`、以及迟到但有用的包 `late_useful_packets`
 - playback callback pull 统计
 
+### 4.0 lead 趋势（`lead_trend` 组，S3）
+
+瞬时 `lead_ms` 每拍都在抖，单看它分不清"正常抖动"和"水位在单向漂移"。这一组给的是**趋势**：
+
+| 字段 | 含义 | 怎么读 |
+|---|---|---|
+| `lead_trend.slope_ms_per_min` | 最近 180s 内 `lead_ms` 对时间的最小二乘斜率 | 正 = 水位在长（延迟在涨）；负 = 在缩（迟早欠载）。局域网零丢包时若有稳定斜率，就是两端**时钟漂移** |
+| `lead_trend.min_ms` / `max_ms` | 同一窗口内的极值 | 极差大而斜率≈0 = 水位在来回"喘"，通常来自槽级 FILL/DROP 修正（S5 的执行器要解决的事） |
+| `lead_trend.residual_std_ms` | 去掉线性趋势后的标准差 | 把"漂移"与"抖动"分开的量；漂移大而残差小 = 单向；残差大而斜率小 = 来回 |
+| `lead_trend.samples` / `window_seconds` | 实际参与统计的样本数与窗口长度 | 样本 < 2 说明刚启动/刚 reset，此时斜率无意义 |
+
+采样节奏：诊断 tick 上每 ≥500ms 一个点，窗口 180s，环容量 512；`setup_playback` 时 reset。
+它只观测、不参与任何控制决策 —— 控制律仍然只看瞬时量。
+
+判读入口：
+
+- **零丢包 + 斜率恒定** → 时钟漂移（该换连续速率执行器，S5）；
+- **斜率≈0 + 残差大** → 槽级修正的呼吸（同上）；
+- **斜率负 + `underrun_events` 同步增长** → 网络丢包或源暂停（S6 之后源暂停不再计 underrun，就能彻底分开）。
 ### 4.1 决策层观测（`jitter_control` 组）
 
 上面那批是"结果与累计计数"；这一组是"决策与阈值"，回答 **为什么** target / 水位 / 掩盖是现在这样。三部分来源不同：
