@@ -224,13 +224,8 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
         if (queue_.empty() && !st.stop_requested()) {
             wake_generation_.wait(observed, std::memory_order_acquire);
             worker_wakeups_.fetch_add(1, std::memory_order_relaxed);
-            if (paced) {
-                // 队列睡空后重新锚定时刻表：cv 睡眠期间没有产出可发的帧，
-                // 这段"欠账"不是真 backlog；若不锚定，唤醒时补发逻辑会把
-                // 每个 capture block 的头两包背靠背打出（成对突发），接收端
-                // 抖动估计被系统性抬高（实测 J≈3.2ms、target 高出地板 1~2 槽）。
-                next_send = std::chrono::steady_clock::now();
-            }
+            // 队列睡空**不**重置时刻表：媒体时间排程的相位必须跨 capture block
+            // 保持连续，否则接收端看到的到达间隔会随每个 block 漂移。
         }
     }
     drain();
@@ -241,6 +236,25 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
 // client 后堆积），一次性清空后重新起表；稳态 burst 深度低于阈值，不会误入。
 // 正常路径走绝对时刻表（next_send += interval）：<一个间隔的唤醒延迟不累积；
 // 欠账超过一个间隔时当拍补发（上限 DISPATCH_PACING_MAX_CATCHUP_SENDS 包）追平。
+std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_send_from_media(
+    std::chrono::steady_clock::time_point now) noexcept
+{
+    if (!pacing_anchored_ || ns_per_frame_ <= 0 || queue_.frame_count() == 0) {
+        return now + pacing_interval_;
+    }
+    const auto next_ts = last_sent_timestamp_ + queue_.frame_count();
+    const auto delta_frames = static_cast<std::int64_t>(next_ts - pacing_anchor_ts_);
+    const auto due = pacing_anchor_wall_ + std::chrono::nanoseconds(delta_frames * ns_per_frame_);
+    // 与当前时刻偏离过多 = 时钟跳变 / 长时间停顿：就地重锚，避免追赶风暴。
+    const auto slack = pacing_interval_ * config::DISPATCH_PACING_MAX_CATCHUP_SENDS;
+    if (due < now - slack || due > now + std::chrono::milliseconds(500)) {
+        pacing_anchor_wall_ = now;
+        pacing_anchor_ts_ = next_ts;
+        return now + pacing_interval_;
+    }
+    return due;
+}
+
 void AudioNetworkDispatcher::drain_paced(
     std::chrono::steady_clock::time_point& next_send) noexcept
 {
@@ -266,6 +280,8 @@ void AudioNetworkDispatcher::drain_paced(
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
             if (queue_.size_slots() <= config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS) {
                 catchup_active_.store(false, std::memory_order_relaxed);
+                // 追赶改变了节奏，回到正常表时以当前媒体时间重锚。
+                schedule_reanchor_ = true;
             }
             next_send = now
                 + pacing_interval_ / config::DISPATCH_PACING_CATCHUP_SPEEDUP;
@@ -296,7 +312,9 @@ void AudioNetworkDispatcher::drain_paced(
         if (!send_one()) {
             break; // 队列空：时刻表留在原地，新帧到达时按欠账上限补发
         }
-        next_send += pacing_interval_;
+        const auto sent_at = std::chrono::steady_clock::now();
+        next_send = schedule_reanchor_ ? (sent_at + pacing_interval_)
+                                     : next_send_from_media(sent_at);
         paced_sends_.fetch_add(1, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
         ++paced_batch;
@@ -363,6 +381,18 @@ bool AudioNetworkDispatcher::send_one() noexcept
                 frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
             } else {
                 frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
+
+            // 媒体时间排程：首帧 / 源断流（时间戳不连续）时重锚；连续帧沿用锚点。
+            const bool contiguous = have_last_sent_
+                && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
+            if (!contiguous) {
+                pacing_anchor_wall_ = std::chrono::steady_clock::now();
+                pacing_anchor_ts_ = frame.timestamp;
+                pacing_anchored_ = true;
+            }
+            schedule_reanchor_ = !contiguous;
+            last_sent_timestamp_ = frame.timestamp;
+            have_last_sent_ = true;
             }
 #if AQUA_SERVER_RT_DEBUG_LOG
             // 5) 发送给了谁：本包送达几个 session（端点列表见 broadcast 的

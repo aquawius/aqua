@@ -55,6 +55,13 @@ public:
     void set_pacing(std::chrono::nanoseconds packet_interval) noexcept
     {
         pacing_interval_ = packet_interval;
+        if (queue_.frame_count() != 0 && packet_interval.count() > 0) {
+            ns_per_frame_ = static_cast<std::int64_t>(packet_interval.count())
+                / static_cast<std::int64_t>(queue_.frame_count());
+        }
+        pacing_anchored_ = false;
+        have_last_sent_ = false;
+        schedule_reanchor_ = true;
     }
 
     // capture producer 在每次 queue.push() 成功后调用。每次推进 generation；
@@ -127,6 +134,12 @@ private:
     void run(std::stop_token st) noexcept;
     // 发送单包（队列为空返回 false）。drain / drain_paced 共用。
     bool send_one() noexcept;
+
+    // 媒体时间排程：下一包的发送时刻 = 锚点墙钟 + (下一包媒体时间 - 锚点媒体时间)。
+    // 锚点只在会话起点 / 源断流时更新；**队列排空不重置**——否则相位随每个
+    // capture block 漂移，接收端看到的到达间隔会在 3~4.5 个包周期之间游走。
+    [[nodiscard]] std::chrono::steady_clock::time_point next_send_from_media(
+        std::chrono::steady_clock::time_point now) noexcept;
     void drain() noexcept;
     // pacing 出队：未到发送时刻不动队列；积压 ≥ 追赶深度则按 SPEEDUP 倍速逐包
     // 排空（不再一次性清空，避免把突发整批搬到接收端）。
@@ -157,6 +170,13 @@ private:
     std::jthread worker_;
     // pacing 间隔（0 = 关闭）。start 前设定，运行期只读。
     std::chrono::nanoseconds pacing_interval_ { 0 };
+    std::chrono::steady_clock::time_point pacing_anchor_wall_ { };
+    std::uint64_t pacing_anchor_ts_ = 0;
+    std::uint64_t last_sent_timestamp_ = 0;
+    bool pacing_anchored_ = false;
+    bool have_last_sent_ = false;
+    bool schedule_reanchor_ = true;
+    std::int64_t ns_per_frame_ = 0;
     std::atomic<std::uint64_t> paced_sends_ { 0 };
     std::atomic<std::uint64_t> catchup_drains_ { 0 };
     // 追赶迟滞状态。语义见 runtime_config.h 的 DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS。
