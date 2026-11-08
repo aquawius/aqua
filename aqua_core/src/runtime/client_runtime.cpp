@@ -1409,7 +1409,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
         jb.lead_ms = static_cast<double>(jb.lead_slots) * packet_ms;
         // lead 趋势（S3）：只有这里采样，节奏与诊断 tick 一致。
-        lead_trend_.sample(std::chrono::steady_clock::now(), jb.lead_ms);
+        // 预滚（play_sequence==0）期间 lead 从 0 爬到 target，是启动瞬态而不是
+        // 漂移；把它算进斜率会让每次连接的 drift 都是几十 ms/min。
+        if (jb_->play_sequence() != 0) {
+            lead_trend_.sample(std::chrono::steady_clock::now(), jb.lead_ms);
+        }
         snapshot.lead_trend = lead_trend_.stats();
         jb.play_sequence = jb_->play_sequence();
         jb.highest_received_sequence = jb_->highest_received_sequence();

@@ -103,7 +103,7 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 | `lead_trend.residual_std_ms` | 去掉线性趋势后的标准差 | 把"漂移"与"抖动"分开的量；漂移大而残差小 = 单向；残差大而斜率小 = 来回 |
 | `lead_trend.samples` / `window_seconds` | 实际参与统计的样本数与窗口长度 | 样本 < 2 说明刚启动/刚 reset，此时斜率无意义 |
 
-采样节奏：诊断 tick 上每 ≥500ms 一个点，窗口 180s，环容量 512；`setup_playback` 时 reset。
+采样节奏：诊断 tick 上每 ≥500ms 一个点，窗口 180s，环容量 512；`setup_playback` 时 reset；**预滚期（play_sequence==0）不采样**——那段时间 lead 从 0 爬到 target，算进斜率会让每次连接的 drift 都是几十 ms/min。
 它只观测、不参与任何控制决策 —— 控制律仍然只看瞬时量。
 
 判读入口：
