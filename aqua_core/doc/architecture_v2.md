@@ -1,0 +1,218 @@
+# Aqua v2 架构改造大纲（规划文档）
+
+> 本文件是**唯一的规划性文档**：其它 `doc/` 文档只描述已实现的行为，本文件描述正在进行中的重构目标、
+> 阶段划分与验收口径。每完成一个阶段，对应阶段的实现细节要回写到相应模块文档，本文件只保留"路线图 +
+> 决策记录 + 不变量"。
+
+## 1. 目标与非目标
+
+目标（按优先级）：
+
+1. **codec 可替换**：PCM（passthrough）与 Opus 是同一个会话契约下的两种实现，由控制面协商决定，用户可见的
+   二选一开关（`--codec pcm|opus`）。
+2. **传输可替换**：UDP/RTP（默认，允许丢包）与 TCP/RTP（可靠有序，可选）实现同一个 transport 契约。
+3. **时间线诚实**：媒体时间戳、序列号、源状态三者各自只有一处权威来源，任何一层都不得互相推导。
+4. **可构建**：去掉 gRPC / protobuf 依赖（vcpkg 在 30GB 的 GitHub runner 上会爆盘），控制面改为自有
+   二进制协议，同时消除 protoc 代码生成与 Android 交叉编译的巨大成本。
+5. **配置面诚实**：地址族只有两个（IPv4 / IPv6），控制面与数据面共用；不再有"通告地址"这种第二权威。
+
+非目标（本阶段不做）：
+
+- 运行期热切换 codec / F / transport（一次会话一个 `StreamProfile`，要换就重建会话）。
+- per-client 码率自适应（先保持"编码一次、传输层 fan-out"；per-client codec 会消灭广播效率）。
+- 跨机时钟同步（NTP/PTP）；只做相对交付延迟估计。
+- 多声道 Opus（multistream）；见 §7 待决项。
+- 双向传输与回声抑制（未来方向；本阶段只在 S3/S4 预留 reference tap 的位置，不实现）。
+
+## 2. 根因诊断：四个平面被压缩成一个 `seq` 计数器
+
+```text
+平面            本应表达                      当前实际表达
+样本 plane      设备真实产生了什么              ✅ 已改对（S0）
+时间 plane      这些样本在媒体轴的哪一点         ⚠️ 服务端有 ts；客户端丢弃 ts，JB 无时间模型
+身份 plane      这是第几个单元                 ❌ seq 同时承担身份与时间
+状态 plane      源是 producing / paused / lost  ❌ 只进诊断，数据面靠 seq+ts 反推
+传输 plane      字节怎么走                     ❌ 单一实现，语义泄漏进 JB 与网层
+```
+
+因此"某个 slot 里没有音频"在模型里**没有合法表达**：源暂停只能伪装成缺槽（与丢包不可分），于是不断
+在 estimator / JB / capture 里打补丁。v2 的第一原则就是：**让"没有音频"成为一等数据（`kind`），
+让时间与身份各有唯一所有者。**
+
+## 3. 目标架构
+
+```text
+                    ┌──────────────── 控制面（自有 TCP 协议）────────────────┐
+                    │ Connect / Disconnect / Keepalive + StreamProfile      │
+                    │ StreamProfile{format, codec, F, PT, transport, filler}│
+                    └───────────────────┬───────────────────────────────────┘
+采集侧                                   │（唯一配置源）
+  CaptureBackend ──Event{Block(data,dev_pos,qpc,flags) | Paused | Resumed | Lost}
+       → FormatStage(identity|SRC)            ← 显式，禁止 backend 隐式转换
+       → CaptureClock ★ seq 与 ts 的唯一分配者；重切成 F 帧；gap → ts 跳变
+       → TimelineFiller（策略）              ← Paused 期间产出 kind=Silence 单元
+       → Encoder(PCM|Opus)                    ← kind=Pcm 才编码
+       → RtpFramer（无状态）                  ← seq→u16 / ts / PT / SSRC
+       → Transport{caps}                      ← UdpBroadcast | TcpPerSession
+接收侧
+  Transport → RtpParser → Decoder(PCM|Opus) → MediaUnit{seq,ts,F,kind,pcm}
+       → SlotStore（纯存储）→ PlayoutController（唯一策略点）→ RateActuator → PlaybackBackend
+       → MediaClock（只读观测：交付延迟 / lead 趋势）
+```
+
+契约（每层只做一件事，明确列出"不做什么"）：
+
+| 层 | 输入 | 输出 | 明确不做 |
+|---|---|---|---|
+| CaptureBackend | OS audio API | 真实 block + 设备位置 + QPC + 状态事件 | 不合成、不重采样、不打包、不懂网络 |
+| FormatStage | 设备格式 | 会话格式 | 不做策略决定；identity 时零开销 |
+| CaptureClock | block + 状态 | `MediaUnit{seq,ts,F,kind}` | 不懂 codec、不懂 socket |
+| TimelineFiller | Paused/Resumed | `kind=Silence` 单元 | 不产生 PCM、不自行分配 seq/ts |
+| Encoder | F 帧 PCM | payload | 不懂设备/网络；失败返回空 |
+| RtpFramer | payload + 元数据 | 字节 | 不分配 seq、不做流控 |
+| Transport | 字节 | 字节 | **不解释媒体几何**（payload 长度校验属 codec/session） |
+| Decoder | payload | 恰好 F 帧 PCM | 不碰 JB、不碰时钟 |
+| SlotStore | MediaUnit | 槽读写 | 无策略、无时间 |
+| PlayoutController | 槽状态 + 网络观测（ms） | 目标深度（ms）+ 速率修正（ppm） | 不直接改样本、不碰 codec |
+| RateActuator | PCM + 速率修正 | PCM（`identity` 或 `asrc`） | 不做策略决定；槽级 FILL/DROP 只作兜底 |
+| MediaClock | ts + 到达时刻 | 交付延迟 / lead 斜率（只读） | 不参与播放决策 |
+
+### 3.1 控制面地址族（S1 起）
+
+控制面与数据面使用**同一套逐族模型**，且**共用同一个地址**：
+
+```text
+--ipv4 / --ipv6   控制面 TCP 与数据面 UDP 共用的绑定地址；none = 关闭该族（两条面一起关）
+v6 socket 保持 v6_only=true ⇒ v4 监听器永不接受 v6 连接，反之亦然
+```
+
+由此得到三条比 gRPC 时代更强的性质：
+
+1. **peer 族 = 监听器族**，在 accept 时即确定；不需要解析对端地址，也不会出现 `::ffff:` 映射或"族未定"的
+   pending 桶（旧 `check_udp_receive_health` 的第三个探针可以直接删除）；
+2. **"能连上控制面 ⟹ 该族数据面在服务"由构造成立**（两条面同开同关），族准入从运行期判定退化为配置期判定；
+3. "控制面可达族 ⊆ 数据面服务族"（INV-B）在**启动期**校验，不再有"pin 到具体地址就失效"的例外。
+
+### 3.2 配置面（S1 起的最终形状）
+
+```text
+服务端
+  --ipv4 0.0.0.0        控制面 TCP + 数据面 UDP 共用绑定地址（none = 关闭该族）
+  --ipv6 ::             同上，socket 保持 v6_only=true
+  --tcp-port 50051      控制面端口；TCP 媒体与控制复用同一条连接（D11）
+  --udp-port 50000      RTP 媒体 + heartbeat
+  --codec pcm|opus      一次运行一个值（D12）
+
+客户端
+  --server 192.168.1.10 必填，具体 IP 字面量（不解析 DNS，D13）
+  --tcp-port 50051      可选，默认 50051
+  （udp 端口不配置：由 ConnectAck 下发；数据面地址由控制连接推导，见 D9）
+```
+
+握手响应（ConnectAck）只保留**客户端推不出来的东西**：
+
+```text
+session_id | udp_port | format | codec | F | codec 参数 | 服务端裁剪后的 capabilities
+```
+
+- **没有** `udp4` / `udp6` 两个槽，也没有 sentinel：客户端用控制连接的 `remote_endpoint().address()`
+  作为 UDP 目的地址（这正是 sentinel 想表达的语义，但客户端本来就知道）；
+- 数据面不可用（UDP 端口被占 / 该族绑定失败）⇒ **Connect 直接失败**，不下发一个用不了的端点。
+
+### 3.3 codec 在延迟控制中的位置
+
+codec **不在控制律旁边**，只在它下面提供两个量：
+
+```text
+             ┌──────── 延迟/水位控制律（唯一，与 codec 无关，口径恒为 ms）────────┐
+输入(ms)     │ 抖动分位、丢包/迟到率、lead 误差、漂移速率估计                        │
+输出         │ 目标缓冲深度（ms） + 播放速率修正（ppm）                              │
+             └───────────────────────────────────────────────────────────────────────┘
+                                    ▲                          │
+                     codec 只提供两个量                       ▼
+             ┌──────────────────────────────┐      ┌──────────────────────────┐
+             │ 1) 媒体单元时长 F              │      │ RateActuator: identity|asrc│
+             │ 2) 掩盖质量（PLC vs repeat）   │      └──────────────────────────┘
+             └──────────────────────────────┘
+```
+
+PCM 与 Opus 的真实差异只有三处，其余都是 F 的换算：
+
+| 差异 | 影响 | 处理 |
+|---|---|---|
+| F 不同（PCM ~3.65ms / Opus 10ms） | 槽的物理意义变 2.7 倍 | 所有阈值用 ms 表达，构造期换算成槽；`min_target` 也从"槽数"改成"≥ X ms" |
+| 掩盖质量不同（PLC 好于 repeat-last） | 丢一个槽的听感代价不同 | 控制律不分支；codec 声明 `conceal_quality`，进入"丢包代价"项 |
+| Opus lookahead（2.5–6.5ms） | 延迟地板被抬高 | 延迟预算按 codec 重算；Opus 会话的低延迟目标另行标定 |
+
+## 4. 不变量（实现阶段逐条落地，落地后写入 `AGENT.md`）
+
+```text
+I1 样本唯一来源：只有 backend 产生真实 PCM；其它产出必须带显式 kind
+   （Silence / Conceal / 播放端尾部填充），绝不伪装成 Pcm。
+I2 时间唯一来源：ts 只由 CaptureClock 产生；任何层禁止 ts = seq × F。
+I3 身份唯一来源：seq 只由 CaptureClock 分配；framer/transport 只做 16 位编码与展开。
+I4 传输不解释媒体：transport 只认 {bytes, seq, ts, PT, caps}。
+I5 存储与策略分离：SlotStore 无策略；PlayoutController 不存储样本。
+I6 源状态是一等公民：Producing | Paused | Lost，由 capture 事件驱动。
+I7 F 是媒体量子（一个媒体单元的时长），不是 MTU 包大小；同一会话内固定。
+I8 一个会话 = 一个 StreamProfile；设备可换，四元组不变。
+I9 conceal 的输入只能是"线上应有但没有"，永远不能是"源没产生"。
+I10 延迟/水位控制律的口径恒为 ms；槽只是实现细节，不得出现在任何阈值语义里。
+I11 codec 只向下提供"单元时长"与"掩盖质量"，不得向上分叉控制策略或播放路径。
+I12 地址族只有两个；控制面与数据面共用绑定地址，地址只在构造期确定一次。
+```
+
+## 5. 决策记录
+
+| ID | 决策 | 理由 |
+|---|---|---|
+| D1 | **移除 gRPC / protobuf**，控制面改为自有 TCP 二进制协议（8 字节帧头 + 定长小端字段） | vcpkg 构建 gRPC 在 30GB runner 上爆盘；控制面只有 3 个请求，协议自己写可控且可版本化；顺带消掉 Android 交叉编译成本 |
+| D2 | Opus 会话**强制 48k**；设备给不了 48k 就留在 PCM 会话 | 避免 AUTOCONVERTPCM 让"格式不可变"失效，且其 FIFO 会污染 QPC→帧数 1:1 映射 |
+| D3 | 源静音用**零负载时间线标记**（RTP PT=98），生成点必须在采集线程 | dispatcher 不拥有媒体时钟；第二个时钟权威必然漂移 |
+| D4 | 长停顿/系统睡眠**沿用 ts 跳变**（媒体钟不停），不在 wire 上重锚 | 重锚会重置 seq/SSRC，代价远大于收益；接收端按 >1s 重置 estimator 锚点即可 |
+| D5 | F 的语义改为**媒体量子**；MTU 只是 PCM 的上界（`packet budget` 策略） | 固定 F 是 JB 的资产；但常量要用 ms 表达并按 F 换算 |
+| D6 | JB **内部拆分**为 SlotStore + PlayoutController + ConcealmentPolicy | 现有 1846 行单类让每个新特性都要动 RT 核心路径 |
+| D7 | 控制面**逐族监听**（v4 socket + v6 socket，v6 侧 `v6_only=true`），不再用"通配双栈" | gRPC 绑定 `0.0.0.0` 会顺带收 IPv6 连接，导致"控制面可达族"无法与"数据面服务族"精确对齐（历史遗留的 `::ffff:`/族未定路径） |
+| D8 | 配置面收敛为**两个地址 + 两个端口**：`--ipv4` / `--ipv6` 同时是控制面 TCP 与数据面 UDP 的绑定地址；`--tcp-port` / `--udp-port` 区分两条面；`none` 关闭该族（两条面一起关） | 四个地址（rpc-ip / udp-ipv4 / udp-ipv6 / advertise-*）让"族"在两个面上各有一套语义。收敛后"能连上控制面 ⟹ 该族数据面在服务"由构造成立 |
+| D9 | **删除数据面地址通告**，只保留 `udp_port`；客户端用控制连接的 `remote_endpoint().address()` 作为 UDP 目的地址 | sentinel 想表达的正是这件事，而客户端本来就知道。地址通告只在"TCP/UDP 被转发到不同主机""必须指定数据面出口网卡"两种病态场景有价值，均不在 LAN 目标内 |
+| D10 | 延迟/水位控制律**以 ms 为唯一口径**，执行器可替换（`identity` / `asrc`）；codec 只向下提供 F 与掩盖质量 | 槽级 FILL/DROP 在 4 槽缓冲下是 25% 相位跳变，是极低延迟"喘动"的主要来源；ASRC 把修正变成 ±0.2% 连续速率 |
+| D11 | TCP 媒体与控制在**同一条 TCP 连接**上复用（帧头区分类型），不新增端口 | 省端口、省握手、天然按连接区分客户端；代价是同连接的 keepalive 会受媒体 HOL 影响，但 TCP 断连本身即可判死 |
+| D12 | codec 由**服务端一次运行决定**（`--codec`）；客户端只声明能力，不支持则 Connect 失败，**不静默降级**；广播模型下所有客户端共享同一 codec/F | 一份编码广播，per-client codec 会消灭广播效率；静默降级违反"不猜、不回落"原则 |
+| D13 | 客户端 `--server` 只接受**具体 IP 字面量**（不解析 DNS） | 客户端族在配置期确定，日志/诊断/选槽语义都更干净；需要名字时由用户在 hosts 解决 |
+
+## 6. 阶段划分与验收
+
+| 阶段 | 内容 | 行为变化 | 验收 | 状态 |
+|---|---|---|---|---|
+| S0 | capture 契约 v2、`CaptureTimeline`、ts 贯通到 wire、estimator 区分源暂停 | 已发生 | 584 测试全绿 | ✅ 已完成 |
+| **S1** | **控制面替换 + 配置面收敛**：自有 TCP 协议（S1a 已完成编解码）、逐族监听（`--ipv4`/`--ipv6`/`--tcp-port`/`--udp-port`）、删除地址通告、ConnectAck 瘦身；删除 gRPC/protobuf/proto/`aqua_proto` target；vcpkg 去 grpc | 有（配置面收敛；语义等价） | 控制协议单测 + 环回集成测试（v4 监听存在时 v6 连不上、UDP 目的地址推导、数据面不可用 ⇒ Connect 失败）；全量 CTest 绿；`vcpkg.json` 不再含 grpc | 进行中 |
+| S2 | `StreamProfile` 协商：codec / F 语义 / PT / transport / filler 进协议；两端只读 profile；`F×frame_bytes<=1400` 等校验按 codec 分支 | 无（仍 PCM） | PCM 行为零变化；非法 profile 在 Connect 期硬失败；`--codec opus` 未实现时 Connect 明确失败 | 待做 |
+| S3 | 身份/时间面统一：`CaptureClock` 同时分配 seq+ts；`AudioFrame`→`MediaUnit{kind}`；客户端 ts 贯通到 playout；**可观测性**：`lead_ms`、lead 斜率（漂移速率）、修正次数/min、`source_silence_ms`、`underrun/min` | 无 | 五个指标可从诊断读到；零丢包 10 分钟纯音里能区分"漂移"与"丢包" | 待做 |
+| S4 | JB 内部拆分：SlotStore / PlayoutController / ConcealmentPolicy；**阈值全部 ms 化**（PCM/Opus 共用一套） | 无 | 现有 JB 全量 + trace replay 保持绿；同一组 ms 参数在 F=175 与 F=480 下行为等价 | 待做 |
+| S5 | **执行器可替换**：`RateActuator{identity|asrc}`；FILL/DROP 降级为兜底（大缺口 / reanchor / 预滚） | 有（听感） | 零丢包 10 分钟纯音：lead 无可见台阶、无 FILL/DROP；速率修正稳定在 ±0.5% 内且不与其他控制环自激 | 待做 |
+| S6 | 源状态 + `TimelineFiller` + PT=98 标记 + 客户端静音槽 | 有 | 2s 源暂停：`underrun_events` 增量 ≤1、`concealed_saturated_slots` 增量 ≤6、target 10s 内回落地板 | 待做 |
+| S7 | Opus：encoder/decoder、F=480、vcpkg `opus`、Android triplet、codec 状态挂 switch 事务；PLC 挂在 S4 的 `ConcealmentPolicy` 后面（push 侧补洞），DTX 先关 | 有 | PCM↔Opus 会话可切；1% 丢包可听；延迟地板按 lookahead 重新标定 | 待做 |
+| S8 | Transport 抽象 + TCP 媒体（复用控制连接，帧头区分类型）、JB 按 `caps` 选 drop/hold；预留 AEC reference tap | 有 | TCP 下 200ms HOL 尖峰不丢音频且延迟可回落；UDP 不变 | 待做 |
+| S9 | FormatStage（SRC）+ 多声道边界 | 有 | 44.1k 设备可跑 48k Opus 会话 | 待做 |
+
+每个阶段必须：先写/更新单测 → 改实现 → Debug 全量构建 + CTest 全绿 → Release 编译通过 → 更新模块文档
+→ 单独提交。**任何阶段结束时不允许构建或测试为红。**
+
+## 7. 待决项
+
+- Opus 声道：mono/stereo 限定（不下混）vs multistream（暂定前者；loopback 多声道会话留在 PCM）。
+- S5 之后控制律的最终形态：保留"target 控制器 + 执行器"两级，还是合并成"lead 误差直接驱动速率"的单环
+  （暂定先保留两级，等 S3 的指标出来再定）。
+- AEC reference tap 的位置（S8 之后；本阶段只留接口位置，不实现）。
+- 双向传输是否需要独立的 MediaClock 共享时基（与 AEC 一起定）。
+
+## 8. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| S4 拆 JB 时 RT 路径回归 | 先"同文件内拆类、接口不变"，靠现有 trace replay 兜底；行为变化只允许发生在 S5 |
+| S5 引入 ASRC 后与其他控制环自激（与 jitter estimator 抢频段） | 控制环带宽钉在 0.1–0.5Hz、速率上限 ±0.5%，先用离线 trace 回放验证再上真机 |
+| S1 换控制面时 IPv4/IPv6 槽语义回归 | 把 `grpc_server_test` / `grpc_edge_cases_test` 的用例逐条移植到新协议测试，覆盖族准入、数据面不可用、地址推导 |
+| S6 标记包与老客户端不兼容 | 标记由 `capabilities` 控制；服务端一次性运行内全有或全无，不按客户端分叉 |
+| S7 引入 opus 后 CI 变慢 | opus 是纯 C 小 port；同时已删 grpc，总构建时间应显著下降 |
+| 大改期间分支漂移 | 每个阶段独立可回退；阶段之间保持"可运行 + 可测" |

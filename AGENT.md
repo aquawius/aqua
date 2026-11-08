@@ -6,6 +6,12 @@ Server 负责采集与 UDP 广播，Client 负责 UDP 接收、JitterBuffer 与�
 
 本文件定义维护者、自动化 Agent 和后续开发者必须遵守的工作边界。详细设计以 `aqua_core/doc/` 为准。
 
+> **进行中的 v2 重构**：`aqua_core/doc/architecture_v2.md` 是唯一允许描述"尚未实现目标"的文档（S0–S9 阶段、
+> D1–D13 决策、不变量 I1–I12）。它明确取代本文件的这几处条款：§4.1 的"控制面 = gRPC"、§6 的四地址模型
+> （`--rpc-ip` + `--udp-ipv4/ipv6` + advertise）、§7 的"不做隐式 resampling"的绝对性、§12 的
+> "codec / compression" 与 "automatic resampling / transcoding" 两条非目标。**在这些条款被同一阶段的提交
+> 改写之前，先看 roadmap 再动手**，不要按旧条款把新行为"修回去"。
+
 ## 1. 第一原则：源码、测试、Core 文档是唯一真相
 
 - 先看当前源码和测试，再修改文档或实现。

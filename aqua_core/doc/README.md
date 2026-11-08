@@ -28,7 +28,8 @@
 | Server handoff    | `AudioPacketizer` / `AudioFrameQueue` / Dispatcher         | `modules/server_audio_path.md`、`modules/packetizer.md`、`modules/audio_frame_queue.md` |
 | Codec             | `MediaEncoder` / `MediaDecoder`（PCM / Opus）              | `modules/media_codec.md`                                                                |
 | Session           | `SessionManager`                                           | `modules/session.md`                                                                    |
-| gRPC              | Connect / Disconnect                                       | `modules/grpc.md`                                                                       |
+| Control           | `control_protocol` / `ControlServer` / `ControlClient`     | `modules/control.md`（S1 起取代 gRPC）                                                  |
+| gRPC              | Connect / Disconnect                                       | `modules/grpc.md`（S1c-2 起删除）                                                       |
 | UDP               | wire / transport / client / server                         | `modules/udp.md`、`modules/udp_transport.md`                                            |
 | Transport         | UDP socket / queue / strand                                | `modules/udp_transport.md`                                                              |
 | Platform          | factories / WASAPI / AAudio                                | `modules/factories.md`、`modules/wasapi.md`                                             |
@@ -38,6 +39,8 @@
 
 ## 专题文档
 
+- `architecture_v2.md`：**规划文档**（v2 改造大纲：目标、四平面诊断、不变量 I1–I9、决策记录、S0–S8 阶段与验收）。
+  唯一允许描述"尚未实现"的文档；每个阶段落地后把细节回写到对应模块文档，本文件只留路线图
 - `architecture.md`：组件关系与端到端数据流
 - `flow_model.md`：连接建立、稳态、故障与关闭的端到端时序
 - `audio_design.md`：音频产品语义、格式、播放/采集原则
