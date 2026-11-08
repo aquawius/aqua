@@ -147,7 +147,7 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 包括：
 
 - capture events / packet queries / packets ready / GetBuffer
-- capture silent / synthetic silence / starved
+- capture silent / quiescent（源没有真实数据；不含任何合成输出）
 - packetizer input blocks/bytes/frames/un-aligned
 - handoff queue accept/consume/drop
 - dispatcher wakeups / encode / broadcast / no-clients / failures
@@ -156,7 +156,7 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 - Session created/connected/refreshed/removed/expired
 - **capture_switch**：state / route / active_device_id / requested_device_id / last_outcome / last_switch_error
 
-`capture_switch` 是管理级状态，与流级的 `capture.state`（active/silent/starved）正交：前者讲设备切换事务，后者讲采集时间轴。
+`capture_switch` 是管理级状态，与流级的 `capture.state`（active/silent/quiescent）正交：前者讲设备切换事务，后者讲采集时间轴。
 排障设备问题时以前者为准，见 `operations_and_troubleshooting.md` 第6节。
 
 ## 6. 快照口径
@@ -194,21 +194,20 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 `src` 采集源（0=input，1=loopback），`cstate` 采集状态，`sw` 切换状态，
 `route` 路由模式，`dev` 指定设备 ID（仅 route=preferred 且指定时出现），
 `ls` 最近切换结果/耗时，`cf`/`cb` 累计采集帧/字节，
-`pkt` 每包帧数 last/min/max，`stv` 当前/最大 starved 毫秒。
+`pkt` 每包帧数 last/min/max，`qst` 当前/最大 quiescent 毫秒。
 
 **capture**（采集回调层）：`ev` 音频事件，`pq` packet 查询，`pe` 空 packet，
 `pr` 就绪 packet，`gb` 取缓冲成功，`cbk` 回调次数，`scb` 静音回调，
-`ssb` 合成静音块，`gsf` 生成静音帧，`se` starved 事件，`stv_ms` starved 毫秒，
+`qe` 进入 quiescent 次数，`q_ms` 累计 quiescent 毫秒，
 `cf` 采集帧，`cby` 采集字节，`epbuf` 端点缓冲帧数（采集侧延迟的硬地板，
-WASAPI 实测 1056 帧 @48k ≈ 22ms），`stale` 事件归属契约丢弃数（非零说明
-provenance 过滤真的拦下了东西），`disc` **引擎断流事件数**
+WASAPI 实测 1056 帧 @48k ≈ 22ms），`stale` 错误事件归属丢弃数（非零说明
+provenance 过滤真的拦下了东西），`stale_st` 同样口径的状态事件丢弃数，
+`disc` **引擎断流事件数**
 （`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`：引擎重建渲染流、**切歌的典型场景**、
-xrun 的潜在来源。此前它只有一行 debug 日志且包在 `AQUA_SERVER_RT_DEBUG_LOG` 里
-⇒ Release 构建完全看不见；它会**成簇触发**，单行日志数不出次数）。
-第三轮（2026-10-20）：`deficit` 当前欠账帧数（还差多少真实数据；超过 grace 就开始
-合成静音，是 `starved` 的**触发量**），`srun` 当前连续合成静音轮数、`srun_max`
-本次运行最长的一轮（"一次爆音有多长"）。这三个值此前都只是 RT 线程的局部变量，
-`starved_ms` 只能告诉你总时长，说不出"是一百次短爆音还是一次长爆音"。
+xrun 的潜在来源；成簇触发，单行日志数不出次数）。
+`gap` 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少，
+由 `CaptureTimeline` 按块级 QPC 计算。backend 不再合成样本，因此没有
+`ssb/gsf/deficit/srun` 一类字段——服务端不制造音频。
 
 **pktz**（打包器）：`blk` 输入块，`by` 输入字节，`frm` 发出帧，
 `unal` 对齐错误拒绝，`disc` 待丢弃。

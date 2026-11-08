@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -75,7 +76,8 @@ WasapiAudioCapture::~WasapiAudioCapture()
 std::expected<void, AudioError> WasapiAudioCapture::start(
     const AudioCaptureConfig& config,
     AudioCaptureCallback frame_callback,
-    AudioCaptureEventCallback event_callback) noexcept
+    AudioCaptureEventCallback event_callback,
+    AudioCaptureStateCallback state_callback) noexcept
 {
     // 路由请求（devices/audio_route.h）：System = 由平台解析该 source 方向的
     // 默认端点；Application = 绑定到显式 endpoint。
@@ -147,6 +149,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
 
     frame_callback_ = std::move(frame_callback);
     event_callback_ = std::move(event_callback);
+    state_callback_ = std::move(state_callback);
     pending_error_.store(AudioError::None, std::memory_order_release);
     // 认领新流：事件线程按值捕获这个代号，manager 据此判别事件归属。
     // 代号取自单调计数器，stop() 的归零不会让它重号（见头文件注释）。
@@ -160,10 +163,9 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     get_buffer_success_.store(0, std::memory_order_relaxed);
     callbacks_.store(0, std::memory_order_relaxed);
     silent_callbacks_.store(0, std::memory_order_relaxed);
-    synthetic_silence_blocks_.store(0, std::memory_order_relaxed);
-    generated_silence_frames_.store(0, std::memory_order_relaxed);
-    starved_events_.store(0, std::memory_order_relaxed);
-    starved_ms_.store(0, std::memory_order_relaxed);
+    quiescent_events_.store(0, std::memory_order_relaxed);
+    quiescent_ms_.store(0, std::memory_order_relaxed);
+    last_resume_gap_frames_.store(0, std::memory_order_relaxed);
     // per-run 口径统一重置：切换复用同一 backend 实例，分母清零时分子必须同清，
     // 否则 captured_frames/callbacks 等派生口径跨流失真；min 恢复哨兵 MAX。
     captured_frames_.store(0, std::memory_order_relaxed);
@@ -171,12 +173,9 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     packet_frames_last_.store(0, std::memory_order_relaxed);
     packet_frames_min_.store((std::numeric_limits<std::uint32_t>::max)(), std::memory_order_relaxed);
     packet_frames_max_.store(0, std::memory_order_relaxed);
-    starved_since_ms_.store(0, std::memory_order_relaxed);
-    max_starved_ms_.store(0, std::memory_order_relaxed);
+    quiescent_since_ms_.store(0, std::memory_order_relaxed);
+    max_quiescent_ms_.store(0, std::memory_order_relaxed);
     data_discontinuity_events_.store(0, std::memory_order_relaxed);
-    deficit_frames_.store(0, std::memory_order_relaxed);
-    synth_run_rounds_.store(0, std::memory_order_relaxed);
-    max_synth_run_rounds_.store(0, std::memory_order_relaxed);
     capture_state_.store(AudioCaptureState::Active, std::memory_order_relaxed);
 
     const auto start_state = std::make_shared<StreamStartState>();
@@ -266,15 +265,15 @@ AudioCaptureStats WasapiAudioCapture::stats() const noexcept
     // packet_frames_min 以 UINT32_MAX 表示"尚无样本"（真实 packet 帧数远低于该值），
     // 对外折叠为 0，避免诊断出现无意义的巨大下界。
     const auto packet_min = packet_frames_min_.load(std::memory_order_relaxed);
-    // current starved 由"起点时间戳"在读取侧推导：实时循环无需每轮写原子。
-    const auto starved_since = starved_since_ms_.load(std::memory_order_acquire);
-    std::uint64_t current_starved_ms = 0;
-    if (starved_since != 0) {
+    // current quiescent 由"起点时间戳"在读取侧推导：实时循环无需每轮写原子。
+    const auto quiescent_since = quiescent_since_ms_.load(std::memory_order_acquire);
+    std::uint64_t current_quiescent_ms = 0;
+    if (quiescent_since != 0) {
         const auto now_ms = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
-        current_starved_ms = now_ms > starved_since ? now_ms - starved_since : 0;
+        current_quiescent_ms = now_ms > quiescent_since ? now_ms - quiescent_since : 0;
     }
     return AudioCaptureStats {
         .audio_events = audio_events_.load(std::memory_order_relaxed),
@@ -284,11 +283,10 @@ AudioCaptureStats WasapiAudioCapture::stats() const noexcept
         .get_buffer_success = get_buffer_success_.load(std::memory_order_relaxed),
         .callbacks = callbacks_.load(std::memory_order_relaxed),
         .silent_callbacks = silent_callbacks_.load(std::memory_order_relaxed),
-        .synthetic_silence_blocks = synthetic_silence_blocks_.load(std::memory_order_relaxed),
-        .generated_silence_frames = generated_silence_frames_.load(std::memory_order_relaxed),
-        .starved_events = starved_events_.load(std::memory_order_relaxed),
-        .starved_ms = starved_ms_.load(std::memory_order_relaxed),
+        .quiescent_events = quiescent_events_.load(std::memory_order_relaxed),
+        .quiescent_ms = quiescent_ms_.load(std::memory_order_relaxed),
         .state = capture_state_.load(std::memory_order_relaxed),
+        .last_resume_gap_frames = last_resume_gap_frames_.load(std::memory_order_relaxed),
         .captured_frames = captured_frames_.load(std::memory_order_relaxed),
         .captured_bytes = captured_bytes_.load(std::memory_order_relaxed),
         .packet_frames_last = packet_frames_last_.load(std::memory_order_relaxed),
@@ -296,12 +294,9 @@ AudioCaptureStats WasapiAudioCapture::stats() const noexcept
             ? 0U
             : packet_min,
         .packet_frames_max = packet_frames_max_.load(std::memory_order_relaxed),
-        .current_starved_ms = current_starved_ms,
-        .max_starved_ms = max_starved_ms_.load(std::memory_order_relaxed),
+        .current_quiescent_ms = current_quiescent_ms,
+        .max_quiescent_ms = max_quiescent_ms_.load(std::memory_order_relaxed),
         .data_discontinuity_events = data_discontinuity_events_.load(std::memory_order_relaxed),
-        .deficit_frames = deficit_frames_.load(std::memory_order_relaxed),
-        .synth_run_rounds = synth_run_rounds_.load(std::memory_order_relaxed),
-        .max_synth_run_rounds = max_synth_run_rounds_.load(std::memory_order_relaxed),
     };
 }
 
@@ -339,6 +334,9 @@ void WasapiAudioCapture::stop() noexcept
 
     frame_callback_ = nullptr;
     event_callback_ = nullptr;
+    state_callback_ = nullptr;
+    // 停机后不再存在"当前 quiescent episode"：累计值保留，瞬时值归零。
+    quiescent_since_ms_.store(0, std::memory_order_relaxed);
     pending_error_.store(AudioError::None, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     // 撤销认领：此后 manager 的 provenance 过滤会丢弃本世代的任何迟到事件。
@@ -660,15 +658,9 @@ void WasapiAudioCapture::audio_thread_main_impl(
     }
     ComPtr<IAudioCaptureClient> capture_client(raw_capture_client);
 
-    // 静音缓冲同时覆盖两类用途:SILENT flag packet(≤ buffer_frames)与
-    // 事件超时补偿的单次静音块上限(≤ kSynthSilenceMaxMs 对应帧数)。
-    const std::uint64_t synth_cap_frames = std::max<std::uint64_t>(
-        1, (std::uint64_t { actual_format->sample_rate } * kSynthSilenceMaxMs) / 1000);
-    // 欠账兑付宽限（帧）：≤ 该值的欠账挂账结转，不合成静音（见 header 注释）。
-    const std::uint64_t grace_frames = std::max<std::uint64_t>(
-        1, (std::uint64_t { actual_format->sample_rate } * kSynthSilenceGraceMs) / 1000);
-    const std::size_t silence_frames = std::max<std::size_t>(
-        buffer_frames, static_cast<std::size_t>(synth_cap_frames));
+    // 静音缓冲只服务 AUDCLNT_BUFFERFLAGS_SILENT packet（其 payload 内容未定义，
+    // 必须由调用方提供数字静音）。它**不再**用于时间线补偿——backend 不合成样本。
+    const std::size_t silence_frames = buffer_frames;
     const std::size_t silence_bytes = actual_format->bytes_for_frames(
         static_cast<std::uint32_t>(silence_frames));
     std::vector<std::byte> silence;
@@ -711,40 +703,48 @@ void WasapiAudioCapture::audio_thread_main_impl(
     HANDLE wait_handles[2] = { stop_event_, audio_event_ };
     bool stopping = false;
 
-    // ---- 欠账驱动的时间轴补偿状态（仅音频线程访问）----
-    // last_progress 为上次结算时刻；每轮（事件/超时唤醒统一）以墙钟欠账与本轮
-    // 真实交付对账：frame_balance>0 = 欠账（≤ 宽限挂账结转，> 宽限合成静音
-    // 补齐），<0 = 盈余（engine 暴发，留存抵扣未来欠账，下限为 -synth_cap）。
-    // frame_fraction 累积期望帧数的小数部分，避免整数截断造成长期漂移。
-    // 合成的时间轴不回写、不追历史（超 cap 丢弃），真实数据恢复后直接续接。
-    auto last_progress = std::chrono::steady_clock::now();
-    double frame_fraction = 0.0;
-    std::int64_t frame_balance = 0;
-    std::uint32_t consecutive_synth_rounds = 0;
-    std::uint64_t run_synth_frames = 0; // 本轮补偿 run 的累计合成帧数（诊断日志用）
-    std::chrono::steady_clock::time_point starved_started { };
+    // ---- 事件饥饿检测状态（仅音频线程访问）----
+    // 20ms 超时只用来发现"没有真实 packet"，不产生任何样本。判定为 quiescent
+    // 后上报一次状态；恢复时按 QPC 欠账算出 gap_frames 一并上报，供时间线层
+    // 推进媒体时间戳（CaptureTimeline 自己也会按块级 QPC 计算，二者互为校验）。
+    bool quiescent = false;
+    auto last_packet_time = std::chrono::steady_clock::now();
+    std::uint64_t last_end_qpc_ns = 0;
 
-    // ---- starvation 结束的统一收口（音频线程内）----
-    // 把本轮 starved 的时长计入累计、更新 max、并清除 current 起点，
-    // 保证 current/max 与 starved_ms 三者口径一致（同一时刻结算）。
-    const auto end_starvation = [this, &starved_started](
-                                    std::chrono::steady_clock::time_point end) noexcept {
-        const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
-            end - starved_started)
-                                  .count();
-        const auto ms = static_cast<std::uint64_t>(duration < 0 ? 0 : duration);
-        starved_ms_.fetch_add(ms, std::memory_order_relaxed);
-        auto current_max = max_starved_ms_.load(std::memory_order_relaxed);
+    const auto epoch_ms = [](std::chrono::steady_clock::time_point tp) noexcept {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count());
+    };
+
+    // 结束一轮 quiescent：累计时长、更新 max、清 current 起点。
+    const auto end_quiescence = [this](std::chrono::steady_clock::time_point end) noexcept {
+        const auto since = quiescent_since_ms_.load(std::memory_order_relaxed);
+        if (since == 0) {
+            return std::uint64_t { 0 };
+        }
+        const auto end_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(end.time_since_epoch()).count());
+        const auto ms = end_ms > since ? end_ms - since : 0;
+        quiescent_ms_.fetch_add(ms, std::memory_order_relaxed);
+        auto current_max = max_quiescent_ms_.load(std::memory_order_relaxed);
         while (ms > current_max
-            && !max_starved_ms_.compare_exchange_weak(current_max, ms,
+            && !max_quiescent_ms_.compare_exchange_weak(current_max, ms,
                 std::memory_order_relaxed, std::memory_order_relaxed)) {
         }
-        starved_since_ms_.store(0, std::memory_order_release);
+        quiescent_since_ms_.store(0, std::memory_order_release);
         return ms;
     };
 
+    // 状态事件只上报事实，不携带 AudioError。运行在音频线程 → 调用方必须 RT-safe。
+    const auto emit_state = [this](AudioCaptureState state, std::uint64_t gap_frames) noexcept {
+        if (state_callback_) {
+            state_callback_(AudioCaptureStateEvent {
+                state, gap_frames, generation_.load(std::memory_order_acquire) });
+        }
+    };
+
     // ---- packet 形状 / 吞吐量的每包结算（音频线程内）----
-    // 只统计真实 packet（合成静音不进这里），因此 captured_frames/callbacks
+    // 只统计真实 packet（SILENT 内容是真实样本），因此 captured_frames/callbacks
     // 即平均 packet 大小，packet_frames_min/max 反映 WASAPI 变长 packet 的抖动。
     const auto record_real_packet = [this](std::uint32_t frames,
                                         std::uint32_t frame_bytes) noexcept {
@@ -782,8 +782,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
             audio_events_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        // 一个事件可能对应多个 packet;超时探测也走同一条路径,把 client 缓冲完全排空。
-        std::uint32_t round_real_frames = 0;
+        // 一个事件可能对应多个 packet；超时探测也走同一条路径，把 client 缓冲排空。
         for (;;) {
             UINT32 packet_frames = 0;
             packet_queries_.fetch_add(1, std::memory_order_relaxed);
@@ -836,15 +835,11 @@ void WasapiAudioCapture::audio_thread_main_impl(
                 // 事件；未消费的 packet 留到下一轮，会话不受损。
                 break;
             }
-            round_real_frames += frames_to_read;
             record_real_packet(frames_to_read, actual_format->frame_bytes());
 
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-            // engine 官方断流信号（render 流重建/切歌等）：对账模型按墙钟欠账
-            // 已覆盖该窗口，这里**记一个计数**（2026-10-19 补：此前只有一行包在
-            // AQUA_SERVER_RT_DEBUG_LOG 里的日志 ⇒ Release 构建完全看不见；而它
-            // 会成簇触发，单行日志数不出断了几次）。
-            if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) {
+            const bool discontinuity = (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
+            if (discontinuity) {
                 data_discontinuity_events_.fetch_add(1, std::memory_order_relaxed);
                 // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
 #if AQUA_SERVER_RT_DEBUG_LOG
@@ -870,37 +865,53 @@ void WasapiAudioCapture::audio_thread_main_impl(
                     reinterpret_cast<const std::byte*>(data), byte_count);
             }
 
-            (void)device_position;
-            (void)qpc_position;
+            // QPC 是"该 packet 首样本"的墙钟（100ns 单位），是时间线层识别真实
+            // 断流的权威依据；device_position 一并交给上层，供诊断/后续使用。
+            const std::uint64_t qpc_ns = qpc_position != 0 ? qpc_position * 100ULL : 0;
+            const auto packet_now = std::chrono::steady_clock::now();
 
-            // 真实 packet 到达:engine 时间轴恢复推进,退出补偿状态。
-            if (consecutive_synth_rounds > 0) {
-                if (capture_state_.load(std::memory_order_relaxed) == AudioCaptureState::Starved) {
-                    const auto starved_total = end_starvation(std::chrono::steady_clock::now());
-                    // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
-#if AQUA_SERVER_RT_DEBUG_LOG
-                    log_debug_fmt("WASAPI capture: starvation episode ended after {}ms", starved_total);
-#else
-                    (void)starved_total;
-#endif
+            std::uint64_t resume_gap_frames = 0;
+            const bool resumed = quiescent;
+            if (resumed) {
+                if (qpc_ns != 0 && last_end_qpc_ns != 0 && qpc_ns > last_end_qpc_ns) {
+                    const auto gap_ns = qpc_ns - last_end_qpc_ns;
+                    resume_gap_frames = static_cast<std::uint64_t>(std::llround(
+                        static_cast<double>(gap_ns) * static_cast<double>(actual_format->sample_rate)
+                        / 1'000'000'000.0));
                 }
+                last_resume_gap_frames_.store(resume_gap_frames, std::memory_order_relaxed);
+                (void)end_quiescence(packet_now);
+                quiescent = false;
                 // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
 #if AQUA_SERVER_RT_DEBUG_LOG
-                log_debug_fmt("WASAPI capture: timeline compensation end ({} rounds, {} synth frames)",
-                    consecutive_synth_rounds, run_synth_frames);
+                log_debug_fmt("WASAPI capture: quiescence ended, gap_frames={}", resume_gap_frames);
 #endif
-                consecutive_synth_rounds = 0;
-                run_synth_frames = 0;
             }
-            capture_state_.store(silent ? AudioCaptureState::Silent : AudioCaptureState::Active,
-                std::memory_order_relaxed);
+            last_packet_time = packet_now;
 
+            const auto block_state = silent ? AudioCaptureState::Silent : AudioCaptureState::Active;
+            capture_state_.store(block_state, std::memory_order_relaxed);
             if (silent) {
                 silent_callbacks_.fetch_add(1, std::memory_order_relaxed);
             }
             callbacks_.fetch_add(1, std::memory_order_relaxed);
-            AudioBlock block { payload };
+
+            const std::uint32_t block_flags
+                = (silent ? static_cast<std::uint32_t>(AudioBlockFlag::Silent) : 0U)
+                | (discontinuity
+                        ? static_cast<std::uint32_t>(AudioBlockFlag::DataDiscontinuity)
+                        : 0U);
+            AudioBlock block { payload, device_position, qpc_ns, frames_to_read, block_flags };
             frame_callback_(block);
+
+            if (qpc_ns != 0) {
+                last_end_qpc_ns = qpc_ns + static_cast<std::uint64_t>(std::llround(
+                    static_cast<double>(frames_to_read) * 1'000'000'000.0
+                    / static_cast<double>(actual_format->sample_rate)));
+            }
+            if (resumed) {
+                emit_state(block_state, resume_gap_frames);
+            }
 
             hr = capture_client->ReleaseBuffer(frames_to_read);
             if (FAILED(hr)) {
@@ -917,88 +928,30 @@ void WasapiAudioCapture::audio_thread_main_impl(
             break;
         }
 
-        // ---- 每轮对账（事件/超时唤醒统一结算）----
-        // expected = 距上轮结算的墙钟欠账（小数累积防漂移）；balance = 欠账 − 本轮
-        // 真实交付。欠账 ≤ 宽限（grace_frames）时挂账结转：唤醒调度抖动造成的
-        // 小额欠账，其"缺失"的真实数据下一轮照常到达，挂账可被自然冲销；立即
-        // 兑付会把零样本硬拼接进连续波形（拼接点不连续 = 爆音）。欠账 > 宽限
-        // 判定为真实断流，一次性补齐：空事件（切歌时 engine 空 signal）、零星
-        // 小包（部分饥饿）、完全静默（quiescence）由同一公式覆盖；engine 暴发
-        // 的盈余留存抵扣，防止迟到的真实数据与已补静音重复计时。合成块走与
-        // 真实数据完全相同的 callback 路径。
-        const auto now = std::chrono::steady_clock::now();
-        const auto elapsed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            now - last_progress)
-                                    .count();
-        const double exact_frames = static_cast<double>(elapsed_ns) * actual_format->sample_rate / 1'000'000'000.0
-            + frame_fraction;
-        const auto expected_frames = static_cast<std::uint64_t>(exact_frames);
-        frame_fraction = exact_frames - static_cast<double>(expected_frames);
-        last_progress = now;
-
-        frame_balance += static_cast<std::int64_t>(expected_frames)
-            - static_cast<std::int64_t>(round_real_frames);
-        if (frame_balance > static_cast<std::int64_t>(grace_frames)) {
-            const auto synth_frames = static_cast<std::uint64_t>(std::min<std::int64_t>(
-                frame_balance, static_cast<std::int64_t>(synth_cap_frames)));
-            if (consecutive_synth_rounds == 0) {
-                starved_started = now;
+        // ---- 每轮探测：只发现"没有真实 packet"，不产生样本 ----
+        // 空事件（切歌时 engine 空 signal）、引擎 quiescence、驱动停滞都由这一个
+        // 判据覆盖。上报后由 CaptureTimeline / 接收端各自按契约处理。
+        if (!quiescent) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - last_packet_time)
+                                     .count();
+            if (idle_ms >= static_cast<std::chrono::milliseconds::rep>(kQuiescentAfterMs)) {
+                quiescent = true;
+                capture_state_.store(AudioCaptureState::Quiescent, std::memory_order_relaxed);
+                quiescent_events_.fetch_add(1, std::memory_order_relaxed);
+                quiescent_since_ms_.store(epoch_ms(now), std::memory_order_release);
+                emit_state(AudioCaptureState::Quiescent, 0);
                 // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
 #if AQUA_SERVER_RT_DEBUG_LOG
-                log_debug_fmt("WASAPI capture: timeline compensation start (deficit {} frames, synth {})",
-                    frame_balance, synth_frames);
+                log_debug("WASAPI capture: quiescent (no real packet)");
 #endif
             }
-            consecutive_synth_rounds += 1;
-            if (consecutive_synth_rounds >= kStarvedDeclareThreshold
-                && capture_state_.load(std::memory_order_relaxed) != AudioCaptureState::Starved) {
-                capture_state_.store(AudioCaptureState::Starved, std::memory_order_relaxed);
-                starved_events_.fetch_add(1, std::memory_order_relaxed);
-                // current starved 起点：只在"进入 starved"这一次跃迁时落时间戳，
-                // 因此 current_starved_ms 统计的是整个 episode 的时长（而非单轮补偿）。
-                starved_since_ms_.store(
-                    static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            now.time_since_epoch())
-                            .count()),
-                    std::memory_order_release);
-            }
-            synthetic_silence_blocks_.fetch_add(1, std::memory_order_relaxed);
-            generated_silence_frames_.fetch_add(synth_frames, std::memory_order_relaxed);
-            run_synth_frames += synth_frames;
-            const std::size_t byte_count = actual_format->bytes_for_frames(
-                static_cast<std::uint32_t>(synth_frames));
-            AudioBlock block { std::span<const std::byte>(silence.data(), byte_count) };
-            frame_callback_(block);
-            // 超出 cap 的欠账丢弃（系统挂起恢复不追历史）；本轮已补的清账。
-            frame_balance = 0;
-        } else if (frame_balance < -static_cast<std::int64_t>(synth_cap_frames)) {
-            // 盈余留存上限：防止异常暴发永久抵扣未来的正当补偿。
-            frame_balance = -static_cast<std::int64_t>(synth_cap_frames);
-        }
-        // 其余情形（0 < balance ≤ grace）：欠账挂账结转，待后续轮次对账冲销
-        // 或累计超宽限后一次性补齐。
-
-        // 诊断镜像（2026-10-20）：欠账帧数与连续合成轮数——"爆音"的两个形状量。
-        deficit_frames_.store(
-            frame_balance > 0 ? static_cast<std::uint32_t>(frame_balance) : 0U,
-            std::memory_order_relaxed);
-        synth_run_rounds_.store(consecutive_synth_rounds, std::memory_order_relaxed);
-        if (consecutive_synth_rounds > max_synth_run_rounds_.load(std::memory_order_relaxed)) {
-            max_synth_run_rounds_.store(consecutive_synth_rounds, std::memory_order_relaxed);
         }
     }
 
-    if (consecutive_synth_rounds > 0
-        && capture_state_.load(std::memory_order_relaxed) == AudioCaptureState::Starved) {
-        const auto starved_total = end_starvation(std::chrono::steady_clock::now());
-        // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
-#if AQUA_SERVER_RT_DEBUG_LOG
-        log_debug_fmt("WASAPI capture: starvation episode ended after {}ms (thread exit)",
-            starved_total);
-#else
-        (void)starved_total;
-#endif
+    if (quiescent) {
+        (void)end_quiescence(std::chrono::steady_clock::now());
     }
 
     (void)audio_client->Stop();

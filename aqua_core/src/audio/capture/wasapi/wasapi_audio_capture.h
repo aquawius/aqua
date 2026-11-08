@@ -19,29 +19,16 @@
 
 namespace aqua::audio::wasapi {
 
-// ---- 欠账驱动的时间轴补偿参数 ----
+// ---- 事件饥饿检测（只检测，不补偿）----
 // loopback endpoint 在最后一个 render client 退出后可能进入 quiescence，audio event
 // 不再触发；切歌等 render 流重建期间 engine 也可能反复 signal event 但不产出 packet。
-// 采集时间轴必须与 engine 的 event 行为解耦、恒以 1x 墙钟速率推进：
-//   - 每轮唤醒（事件或超时）统一对账：expected = 墙钟欠账（含小数累积），
-//     与本轮真实交付帧数对差：欠账超过宽限阈值才合成静音补齐；
-//     盈余（balance<0，engine 暴发）留存抵扣未来欠账。
-//   - 空事件、零星小包（部分饥饿）、完全静默三种情形由同一公式覆盖。
-// 20ms ≈ 2 个 loopback 周期（shared engine 默认 10ms），是唤醒/探测粒度（避免对正常抖动过敏）；
-// INPUT 采集走设备最小周期（本机 7ms）时约 3 个 period —— 只会更保守，不会更敏感。
+// 20ms 超时是**探测器**：发现"超过阈值没有真实 packet"后只上报 Quiescent 状态，
+// 绝不合成样本。时间轴推进归 CaptureTimeline，接收端欠载归 JitterBuffer concealment。
+// 20ms ≈ 2 个 loopback 周期（shared engine 默认 10ms），是唤醒/探测粒度；
+// INPUT 采集走设备最小周期（本机 7ms）时约 3 个 period —— 只会更保守。
 constexpr DWORD kCaptureEventTimeoutMs = 20;
-// 欠账兑付宽限：欠账 ≤ 该值时挂账结转、不合成静音，等下一轮真实交付自然冲销。
-// 唤醒相对墙钟有 ±数 ms 调度抖动，若小额欠账立即兑付，会把零样本硬拼接进
-// 连续波形（迟到真实数据下一轮照常到达），拼接点不连续 = 可闻爆音。
-// 30ms ≈ 3 个 loopback 周期（INPUT 最小周期下 ≈ 4 个），远大于正常唤醒抖动；
-// 真实断流的补偿最多晚 30ms 到账，远低于 client JitterBuffer 深度（300ms 量级），
-// 不违背"client JB 只负责网络抖动"的契约。
-constexpr std::uint32_t kSynthSilenceGraceMs = 30;
-// 连续 2 轮补偿才把诊断状态标为 starved；单轮补偿由宽限阈值门控（见上）。
-constexpr std::uint32_t kStarvedDeclareThreshold = 2;
-// 单轮补偿的静音帧上限，同时是盈余留存上限：防止调度延迟/系统挂起恢复后产生突发，
-// 超出上限的欠账丢弃（不追历史）。
-constexpr std::uint32_t kSynthSilenceMaxMs = 150;
+// 连续两个探测周期没有真实 packet 才判定 quiescent：单次超时可能只是调度抖动。
+constexpr std::uint32_t kQuiescentAfterMs = 2 * kCaptureEventTimeoutMs;
 
 class WasapiAudioCapture final : public AudioCapture {
 public:
@@ -54,7 +41,8 @@ public:
     std::expected<void, AudioError> start(
         const AudioCaptureConfig& config,
         AudioCaptureCallback frame_callback,
-        AudioCaptureEventCallback event_callback) noexcept override;
+        AudioCaptureEventCallback event_callback,
+        AudioCaptureStateCallback state_callback) noexcept override;
 
     [[nodiscard]] AudioCaptureInfo info() const noexcept override;
     [[nodiscard]] bool is_running() const noexcept override;
@@ -113,44 +101,37 @@ private:
     std::atomic<std::uint64_t> get_buffer_success_ { 0 };
     std::atomic<std::uint64_t> callbacks_ { 0 };
     std::atomic<std::uint64_t> silent_callbacks_ { 0 };
-    // 事件饥饿 fallback 统计（仅音频线程写，stats() 跨线程读，relaxed）。
-    std::atomic<std::uint64_t> synthetic_silence_blocks_ { 0 };
-    std::atomic<std::uint64_t> generated_silence_frames_ { 0 };
-    std::atomic<std::uint64_t> starved_events_ { 0 };
-    std::atomic<std::uint64_t> starved_ms_ { 0 };
+    // 事件饥饿检测（仅音频线程写，stats() 跨线程读，relaxed）：只记录"没有真实
+    // 数据"的事实，不记录任何合成输出（backend 不制造样本）。
+    std::atomic<std::uint64_t> quiescent_events_ { 0 };
+    std::atomic<std::uint64_t> quiescent_ms_ { 0 };
+    std::atomic<std::uint64_t> last_resume_gap_frames_ { 0 };
     std::atomic<AudioCaptureState> capture_state_ { AudioCaptureState::Active };
 
     // ---- 吞吐量 / packet 形状（仅音频线程写，stats() 跨线程 relaxed 读）----
     std::atomic<std::uint64_t> captured_frames_ { 0 };
     std::atomic<std::uint64_t> captured_bytes_ { 0 };
     std::atomic<std::uint32_t> packet_frames_last_ { 0 };
-    // 最小值以 UINT32_MAX 作为"无样本"哨兵：真实 packet 帧数不可能达到该值
-    // （受 kSynthSilenceMaxMs 与端点缓冲双重上界约束），stats() 折叠为 0。
+    // 最小值以 UINT32_MAX 作为"无样本"哨兵：真实 packet 帧数不可能达到该值。
     std::atomic<std::uint32_t> packet_frames_min_ { (std::numeric_limits<std::uint32_t>::max)() };
     std::atomic<std::uint32_t> packet_frames_max_ { 0 };
 
-    // ---- starvation 形状 ----
-    // starved_since_ms_：当前这一轮 starved 的起点（steady_clock epoch ms）；
-    // 0 = 当前未处于 starved。stats() 据此推导 current_starved_ms，无需在实时
-    // 循环里每轮写原子。max_starved_ms_ 在每轮 starved 结束时更新。
-    std::atomic<std::uint64_t> starved_since_ms_ { 0 };
-    std::atomic<std::uint64_t> max_starved_ms_ { 0 };
+    // ---- quiescence 形状 ----
+    // quiescent_since_ms_：当前这一轮的起点（steady_clock epoch ms）；0 = 当前
+    // 未处于 quiescent。stats() 据此推导 current_quiescent_ms，无需在实时循环里
+    // 每轮写原子。max_quiescent_ms_ 在每轮结束时更新。
+    std::atomic<std::uint64_t> quiescent_since_ms_ { 0 };
+    std::atomic<std::uint64_t> max_quiescent_ms_ { 0 };
 
-    // ---- 引擎断流信号（2026-10-19 补）----
+    // ---- 引擎断流信号 ----
     // AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：引擎重建渲染流、后续音频与之前不
-    // 连续（切歌的典型场景，xrun 的潜在来源）。此前只有一行 debug 日志，且包在
-    // AQUA_SERVER_RT_DEBUG_LOG 里 ⇒ Release 构建完全看不见；它还会成簇触发，
-    // 单行日志数不出次数。这个原子计数把它接进诊断快照。
+    // 连续（切歌的典型场景，xrun 的潜在来源）。成簇触发，单行日志数不出次数，
+    // 因此进原子计数与诊断快照。
     std::atomic<std::uint64_t> data_discontinuity_events_ { 0 };
-    // 时间轴对账的两个"形状"量（2026-10-20，此前只是 RT 线程的局部变量）：
-    // deficit = 还欠多少帧真实数据（> grace 就开始合成静音）；synth_run = 连续
-    // 合成静音轮数（最长的爆音来源）。每轮对账后镜像一次，诊断线程只读。
-    std::atomic<std::uint32_t> deficit_frames_ { 0 };
-    std::atomic<std::uint32_t> synth_run_rounds_ { 0 };
-    std::atomic<std::uint32_t> max_synth_run_rounds_ { 0 };
 
     AudioCaptureCallback frame_callback_;
     AudioCaptureEventCallback event_callback_;
+    AudioCaptureStateCallback state_callback_;
 
     std::jthread audio_thread_;
     std::jthread event_thread_;

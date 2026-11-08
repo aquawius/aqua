@@ -109,7 +109,7 @@ backend 事件回调运行在 backend 的 event 线程，只做标志置位，�
 | 其它（后端内部错误等） | 置 `last_audio_error_`，Runtime 状态迁 `Degraded`（CLI 下一 tick 停止）               |
 
 只用 `DeviceDisconnected` 作为切换触发源。静音、低能量、"长时间无音频"都不能用来推断设备故障——loopback 在没有 render client
-时静默并产出合成静音是合法稳态。事务窗口内被丢弃的新流真实错误由 silent_death 兜底 （管理状态 Running 但 backend 已停止 ->
+时静默是合法稳态（只产生 Quiescent 状态事件，不合成样本）。事务窗口内被丢弃的新流真实错误由 silent_death 兜底 （管理状态 Running 但 backend 已停止 ->
 下一 tick 按设备错误恢复）。
 
 ## 2. ClientRuntime

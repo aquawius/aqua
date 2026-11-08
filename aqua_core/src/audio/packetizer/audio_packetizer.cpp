@@ -33,6 +33,9 @@ bool AudioPacketizer::valid() const noexcept
 
 void AudioPacketizer::discard_pending() noexcept
 {
+    // pending 的时间戳基准随尾部一起作废：下一块（若带显式时间戳）会重建基准；
+    // 旧的两参 push 则退回 sequence × F 口径。
+    pending_timestamp_ = 0;
     if (pending_size_ == 0) {
         return;
     }
@@ -46,6 +49,7 @@ void AudioPacketizer::discard_pending() noexcept
 void AudioPacketizer::reset() noexcept
 {
     pending_size_ = 0;
+    pending_timestamp_ = 0;
     sequence_.store(0, std::memory_order_relaxed);
     input_blocks_.store(0, std::memory_order_relaxed);
     input_bytes_.store(0, std::memory_order_relaxed);

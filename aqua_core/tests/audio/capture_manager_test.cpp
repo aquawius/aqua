@@ -103,7 +103,8 @@ namespace {
 
         std::expected<void, AudioError> start(const AudioCaptureConfig& config,
             AudioCaptureCallback block_callback,
-            AudioCaptureEventCallback event_callback) noexcept override
+            AudioCaptureEventCallback event_callback,
+            AudioCaptureStateCallback state_callback) noexcept override
         {
             start_attempts_.fetch_add(1, std::memory_order_relaxed);
             // 路由请求回读（旧 config.device 语义）：nullopt = "跟随系统"候选。
@@ -126,6 +127,7 @@ namespace {
             }
             block_callback_ = std::move(block_callback);
             event_callback_ = std::move(event_callback);
+            state_callback_ = std::move(state_callback);
             info_.format = wrong_format_ ? make_wrong_format()
                                          : config.format.value_or(make_format());
             info_.frames_per_buffer = 480;
@@ -267,6 +269,7 @@ namespace {
         AudioCaptureInfo info_ { };
         AudioCaptureCallback block_callback_;
         AudioCaptureEventCallback event_callback_;
+        AudioCaptureStateCallback state_callback_;
         std::jthread thread_;
         std::atomic<bool> running_ { false };
         // 当前流代号（每次成功 start 递增；stop 归零；见 audio_stream_event.h）。

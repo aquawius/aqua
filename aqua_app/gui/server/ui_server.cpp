@@ -130,7 +130,7 @@ const char* capture_state_text(aqua::audio::AudioCaptureState state)
     switch (state) {
     case AudioCaptureState::Active:  return "采集中";
     case AudioCaptureState::Silent:  return "静音";
-    case AudioCaptureState::Starved: return "无数据";
+    case AudioCaptureState::Quiescent: return "无数据";
     }
     return "未知";
 }
@@ -707,9 +707,9 @@ void draw_runtime_card(ServerUiState& s)
     if (d.audio_format.sample_rate > 0) {
         state += "（期望 " + format_rate(d.audio_format.sample_rate) + "）";
     }
-    const bool starved = (d.capture.state == aqua::audio::AudioCaptureState::Starved)
-        || (d.capture.current_starved_ms > 0);
-    stat_line(s, "状态", text(state), tone(starved, tone_error()),
+    const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
+        || (d.capture.current_quiescent_ms > 0);
+    stat_line(s, "状态", text(state), tone(quiescent, tone_error()),
         "采集端现在有没有在干活。\n"
         "采集中 = 正常在录；静音 = 有数据但全是静音（系统没在放声音）；\n"
         "无数据 = 拿不到音频（设备被占用、被拔掉或驱动异常）。\n"
@@ -764,27 +764,26 @@ void draw_runtime_card(ServerUiState& s)
         "没有客户端时这里是 0（不发无用包，正常）；有客户端却是 0 才说明发不出去。\n"
         "最后一列可以和上面「音频格式」里的码率对一下：实测值应当差不多。");
 
-    const auto worst = std::max(d.capture.current_starved_ms, d.capture.max_starved_ms);
+    const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
     stat_line(s, "断流",
         text(fmt_text("%llu 次 · 当前 %llu ms / 最长 %llu ms",
-            static_cast<unsigned long long>(d.capture.starved_events),
-            static_cast<unsigned long long>(d.capture.current_starved_ms),
+            static_cast<unsigned long long>(d.capture.quiescent_events),
+            static_cast<unsigned long long>(d.capture.current_quiescent_ms),
             static_cast<unsigned long long>(worst))),
-        tone(starved, tone_warn()),
+        tone(quiescent, tone_warn()),
         "采集端没拿到数据的次数与时长。\n"
         "理想值是 0 次；出现次数说明采集被系统打断过（切设备、系统忙），\n"
-        "这期间客户端会听到空档。当前 > 0 表示此刻还在断流。");
+        "这期间客户端会自行掩盖/静音。当前 > 0 表示此刻还在断流。");
 
-    // 不在主页放"欠账帧数"：它是内部记账的瞬时量（常态就是几百帧），
-    // 放在这里只会让人以为出问题了。明细在 设置 → 统计。
-    stat_line(s, "合成 / 事件",
-        text(fmt_text("合成 %llu 块（最长 %u 轮）· 丢弃 %llu · 不连续 %llu",
-            static_cast<unsigned long long>(d.capture.synthetic_silence_blocks),
-            d.capture.max_synth_run_rounds,
+    stat_line(s, "时间线 / 事件",
+        text(fmt_text("恢复间隔 %llu 帧 · 丢弃 %llu / %llu · 不连续 %llu",
+            static_cast<unsigned long long>(d.capture.last_resume_gap_frames),
             static_cast<unsigned long long>(d.capture.stale_events_dropped),
+            static_cast<unsigned long long>(d.capture.stale_state_events_dropped),
             static_cast<unsigned long long>(d.capture.data_discontinuity_events))),
         nullptr,
-        "合成 = 没有真实数据时补进去的静音块；丢弃 = 被过滤掉的过期事件；\n"
+        "恢复间隔 = 源停顿后时间线前进了多少采样帧（接收端据此对齐）；\n"
+        "丢弃 = 被 provenance 过滤掉的过期错误/状态事件；\n"
         "不连续 = 系统告知音频流被重建的次数（切歌、切设备常见）。\n"
         "偶尔出现正常；持续增长说明采集跟不上，客户端会听到断续。");
 
@@ -975,11 +974,11 @@ void draw_stats_tab(ServerUiState& s)
     // ---- 采集 ----
     ImGui::SeparatorText("采集");
     if (begin_stat_table("##st_cap", 108.0f)) {
-        const bool starved = (d.capture.state == aqua::audio::AudioCaptureState::Starved)
-            || (d.capture.current_starved_ms > 0);
+        const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
+            || (d.capture.current_quiescent_ms > 0);
         stat_row(s, "状态", text(fmt_text("%s / %s 帧/秒", capture_state_text(d.capture.state),
                               format_rate(r.capture_fps).c_str())),
-            tone(starved, tone_error()));
+            tone(quiescent, tone_error()));
         stat_row(s, "回调", text(fmt_text("%llu 次（静音 %llu）",
                               static_cast<unsigned long long>(d.capture.callbacks),
                               static_cast<unsigned long long>(d.capture.silent_callbacks))));
@@ -989,19 +988,18 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "已采", text(fmt_text("%llu 帧 / %s",
                               static_cast<unsigned long long>(d.capture.captured_frames),
                               format_bytes(d.capture.captured_bytes).c_str())));
-        const auto worst = std::max(d.capture.current_starved_ms, d.capture.max_starved_ms);
+        const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
         stat_row(s, "断流", text(fmt_text("%llu 次 / 累计 %llu ms（当前 %llu / 最长 %llu）",
-                              static_cast<unsigned long long>(d.capture.starved_events),
-                              static_cast<unsigned long long>(d.capture.starved_ms),
-                              static_cast<unsigned long long>(d.capture.current_starved_ms),
+                              static_cast<unsigned long long>(d.capture.quiescent_events),
+                              static_cast<unsigned long long>(d.capture.quiescent_ms),
+                              static_cast<unsigned long long>(d.capture.current_quiescent_ms),
                               static_cast<unsigned long long>(worst))),
-            tone(starved, tone_warn()));
-        stat_row(s, "合成静音", text(fmt_text("%llu 块 / %llu 帧 / 欠账 %u 帧",
+            tone(quiescent, tone_warn()));
+        stat_row(s, "时间线", text(fmt_text("恢复间隔 %llu 帧 / 状态丢弃 %llu",
                                 static_cast<unsigned long long>(
-                                    d.capture.synthetic_silence_blocks),
+                                    d.capture.last_resume_gap_frames),
                                 static_cast<unsigned long long>(
-                                    d.capture.generated_silence_frames),
-                                d.capture.deficit_frames)));
+                                    d.capture.stale_state_events_dropped))));
         stat_row(s, "端点 / 事件", text(fmt_text("缓冲 %u 帧 / 丢弃 %llu / 不连续 %llu",
                                    d.capture.endpoint_buffer_frames,
                                    static_cast<unsigned long long>(

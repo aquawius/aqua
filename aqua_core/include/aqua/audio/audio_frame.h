@@ -7,6 +7,9 @@
 //   doc/buffer_design.md），data.size() == F × format.frame_bytes()。
 // - sequence 是 audio 层的单调序号，由 AudioPacketizer 唯一产生；
 //   网络乱序重排 / 丢包检测由 JitterBuffer 按 sequence 完成。
+// - timestamp 是该帧首样本的**媒体时间**（会话采样率下的采样帧计数），
+//   由 CaptureTimeline 产生；允许在真实断流后跳变（sequence 仍然连续）。
+//   上层不得再用 sequence × F 推导时间戳——源停顿不是丢包。
 // - data 为非拥有视图，仅在产生该帧的回调生命周期内有效。
 
 #include "aqua/audio/audio_format.h"
@@ -20,6 +23,7 @@ struct AudioFrame {
     std::uint64_t sequence = 0;
     std::uint32_t frame_count = 0; // 定长 F
     std::span<const std::byte> data; // F × frame_bytes 的 PCM，仅回调内有效
+    std::uint64_t timestamp = 0; // 首样本媒体时间（采样帧）；见文件头
 
     [[nodiscard]] bool is_well_formed(const AudioFormat& format) const noexcept
     {

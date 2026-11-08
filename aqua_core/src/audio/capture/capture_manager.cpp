@@ -112,8 +112,20 @@ std::expected<void, AudioError> CaptureManager::start_stream(
             bundle->event(event);
         };
     }
+    // 时间线状态事件走独立回调（state != error），同样按 generation 过滤：
+    // teardown 期间旧流的 Quiescent/Resumed 不得污染新流的状态。
+    AudioCaptureStateCallback wrapped_state;
+    if (bundle->state) {
+        wrapped_state = [bundle, this](const AudioCaptureStateEvent& event) noexcept {
+            if (event.generation != active_generation_.load(std::memory_order_acquire)) {
+                stale_state_events_dropped_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            bundle->state(event);
+        };
+    }
     const auto result = capture_->start(start_config,
-        std::move(wrapped_block), std::move(wrapped_event));
+        std::move(wrapped_block), std::move(wrapped_event), std::move(wrapped_state));
     if (!result) {
         return result;
     }
@@ -140,7 +152,8 @@ std::expected<void, AudioError> CaptureManager::start_stream(
 std::expected<void, AudioError> CaptureManager::start(
     const AudioCaptureConfig& config,
     AudioCaptureCallback block_callback,
-    AudioCaptureEventCallback event_callback) noexcept
+    AudioCaptureEventCallback event_callback,
+    AudioCaptureStateCallback state_callback) noexcept
 {
     if (!capture_) {
         return std::unexpected(AudioError::BackendFailed);
@@ -153,6 +166,7 @@ std::expected<void, AudioError> CaptureManager::start(
     auto bundle = std::make_shared<CallbackBundle>();
     bundle->block = std::move(block_callback);
     bundle->event = std::move(event_callback);
+    bundle->state = std::move(state_callback);
 
     state_.store(CaptureSwitchState::Starting, std::memory_order_release);
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);

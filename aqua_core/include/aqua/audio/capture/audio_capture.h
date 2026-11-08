@@ -56,11 +56,16 @@ struct AudioCaptureInfo {
     std::uint32_t frames_per_buffer = 0;
 };
 
-// Capture 时间轴状态（由 packet flags 与事件饥饿 fallback 推导）。
+// Capture 状态（时间线事实，不是错误）：
+//   Active    —— 最近一次真实 packet 非 SILENT；
+//   Silent    —— 最近一次真实 packet 带 SILENT flag，engine 时间轴仍在推进；
+//   Quiescent —— 超过阈值没有真实 packet（loopback quiescence 等）。
+// Quiescent 不是故障：backend 只上报事实，不合成样本；时间轴推进由
+// CaptureTimeline 负责，接收端欠载由 JitterBuffer concealment 负责。
 enum class AudioCaptureState : std::uint8_t {
-    Active, // 最近一次真实 packet 非 SILENT
-    Silent, // 最近一次真实 packet 带 SILENT flag，engine 时间轴仍在推进
-    Starved, // 事件超时且无 packet，backend 正在生成合成静音维持时间轴
+    Active,
+    Silent,
+    Quiescent,
 };
 
 [[nodiscard]] constexpr const char* capture_state_name(AudioCaptureState state) noexcept
@@ -70,11 +75,24 @@ enum class AudioCaptureState : std::uint8_t {
         return "active";
     case AudioCaptureState::Silent:
         return "silent";
-    case AudioCaptureState::Starved:
-        return "starved";
+    case AudioCaptureState::Quiescent:
+        return "quiescent";
     }
     return "unknown";
 }
+
+// 时间线状态事件（与错误事件分离：state 不是 error）。
+//   state == Quiescent —— 刚进入无数据状态；
+//   state == Active/Silent —— 刚从 quiescence 恢复，gap_frames 是这次静默按墙钟
+//                             折算的采样帧数（时间线据此推进媒体时间戳）。
+struct AudioCaptureStateEvent {
+    AudioCaptureState state = AudioCaptureState::Active;
+    std::uint64_t gap_frames = 0;
+    StreamGeneration generation = kNoStreamGeneration;
+};
+
+// 状态回调运行在后端实时线程上，必须 RT-safe（只允许原子写/有界内存操作）。
+using AudioCaptureStateCallback = compat::MoveOnlyFunction<void(const AudioCaptureStateEvent&) noexcept>;
 
 // Runtime diagnostics for the current capture run; intended for troubleshooting only.
 struct AudioCaptureStats {
@@ -85,16 +103,17 @@ struct AudioCaptureStats {
     std::uint64_t get_buffer_success = 0;
     std::uint64_t callbacks = 0;
     std::uint64_t silent_callbacks = 0;
-    // 事件饥饿 fallback（loopback quiescence 等）相关统计。
-    std::uint64_t synthetic_silence_blocks = 0;
-    std::uint64_t generated_silence_frames = 0;
-    std::uint64_t starved_events = 0; // 进入 starved 状态的次数（连续 2 次超时起算）
-    std::uint64_t starved_ms = 0; // 累计处于 starved 状态的时长
+    // ---- 事件饥饿（loopback quiescence 等）----
+    // 只统计"多久没有真实数据"，不统计任何合成输出：backend 不制造样本。
+    std::uint64_t quiescent_events = 0; // 进入 quiescent 的次数
+    std::uint64_t quiescent_ms = 0; // 累计处于 quiescent 的时长
     AudioCaptureState state = AudioCaptureState::Active;
+    // 最近一次恢复时按墙钟折算的 gap（采样帧）；0 = 尚未发生恢复。
+    std::uint64_t last_resume_gap_frames = 0;
 
     // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"）----
-    // 仅统计真实 packet 交付的帧（合成静音不计入），因此
-    // captured_frames / callbacks = 平均 packet 大小（帧）。
+    // 只统计真实 packet 交付的帧，因此 captured_frames / callbacks = 平均 packet
+    // 大小（帧）。
     std::uint64_t captured_frames = 0;
     std::uint64_t captured_bytes = 0;
 
@@ -105,28 +124,17 @@ struct AudioCaptureStats {
     std::uint32_t packet_frames_min = 0;
     std::uint32_t packet_frames_max = 0;
 
-    // ---- starvation 的"形状" ----
-    // starved_ms 累计值无法区分「100 次 50ms」与「1 次 5000ms」，这两个字段补齐该信息：
-    // current 为当前这一轮 starved 已持续的毫秒数（非 starved 时为 0），max 为本次
-    // 运行中最长的一次 starved 持续时长。
-    std::uint64_t current_starved_ms = 0;
-    std::uint64_t max_starved_ms = 0;
-    // ---- 引擎断流信号（2026-10-19 补）----
+    // ---- quiescence 的"形状" ----
+    // quiescent_ms 累计值无法区分「100 次 50ms」与「1 次 5000ms」，这两个字段补齐：
+    // current 为当前这一轮已持续的毫秒数（非 quiescent 时为 0），max 为本次运行
+    // 最长的一次 quiescent 持续时长。
+    std::uint64_t current_quiescent_ms = 0;
+    std::uint64_t max_quiescent_ms = 0;
+    // ---- 引擎断流信号 ----
     // GetBuffer 返回的 AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：Windows 官方在说
     // "引擎在底下重建了渲染流，紧随其后的音频与之前不连续"——**切歌的典型场景**，
     // 也是 xrun 的潜在来源（见 doc/modules/capture.md / threading_and_lifecycle.md）。
-    //
-    // 此前它只有一行包在 AQUA_SERVER_RT_DEBUG_LOG 里的日志 ⇒ **Release 构建连日志
-    // 都没有**，事件静默丢失；而且它**成簇触发**（一次切歌可能连来几下），单行日志
-    // 看不出断了几次。这个计数就是为了让它进得了快照。
     std::uint64_t data_discontinuity_events = 0;
-    // ---- 时间轴对账（2026-10-20）----
-    // deficit = 当前还欠多少帧真实数据（> grace 开始合成静音，是 starved 的
-    // 触发量）；synth_run = 当前连续合成静音轮数；max 是本次运行最长的一轮
-    // （"一次爆音有多长"）。三个值此前都只是 RT 线程的局部变量。
-    std::uint32_t deficit_frames = 0;
-    std::uint32_t synth_run_rounds = 0;
-    std::uint32_t max_synth_run_rounds = 0; // 断流事件次数（0 = 该后端不报此信号）
 };
 
 // 输入流抽象。跨平台接口，具体实现见 src/audio/capture/<backend>/。
@@ -138,10 +146,15 @@ public:
     // block_callback 为空或 config 非法 -> InvalidArgument。
     // config.format == nullopt 时由 backend 选择并报告实际 stream format；
     // 指定 format 时必须由 backend 原生支持，否则返回 FormatUnsupported。
+    //
+    // 输出契约：block_callback 只交付真实样本（可带 SILENT 内容），不合成静音；
+    // 时间线元数据随 AudioBlock 一起交付。时间轴连续性由 CaptureTimeline 负责。
+    // state_callback 只上报时间线状态事实（Quiescent / 恢复），不是错误。
     virtual std::expected<void, AudioError>
     start(const AudioCaptureConfig& config,
         AudioCaptureCallback block_callback,
-        AudioCaptureEventCallback event_callback = { }) noexcept = 0;
+        AudioCaptureEventCallback event_callback = { },
+        AudioCaptureStateCallback state_callback = { }) noexcept = 0;
 
     // start() 成功后返回当前音频流的实际信息（快照；AudioCaptureInfo 为小 POD，
     // 按值返回与 AudioPlayback::stream_info() 对齐，调用方不受 restart 重写影响）。

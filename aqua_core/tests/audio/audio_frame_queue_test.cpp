@@ -127,4 +127,18 @@ TEST(AudioFrameQueueTest, ConcurrentSingleProducerSingleConsumerPreservesOrder)
     EXPECT_EQ(queue.size_slots(), 0u);
 }
 
+TEST(AudioFrameQueueTest, TimestampIsCarriedWithTheFrame)
+{
+    AudioFrameQueue queue(2, 4, 4);
+    const auto bytes = payload(3);
+
+    ASSERT_TRUE(queue.push(AudioFrame { 7, 4, bytes, 12345 }).accepted);
+
+    std::uint64_t seen = 0;
+    ASSERT_TRUE(queue.consume_one([&](const AudioFrame& frame) noexcept {
+        seen = frame.timestamp;
+    }));
+    EXPECT_EQ(seen, 12345u);
+}
+
 } // namespace

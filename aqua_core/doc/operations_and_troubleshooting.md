@@ -39,7 +39,7 @@ Heartbeat ack count/misses
 
 Server 重点观察：
 
-- capture starved
+- capture quiescent（源没有真实数据；不是错误）
 - queue dropped
 - dispatcher encode/dispatch failures
 - UDP tx dropped / enqueue failures
@@ -196,7 +196,7 @@ AAudio playback error callback: ... stream_generation=N live_generation=M
                                                   原因（见 aaudio_backend_design.md 第5节 第 4 点）
 ```
 
-不要用"静音"或"低能量"判断设备故障：loopback 在没有 render client 时静默并产出合成静音是合法稳态。只有  
+不要用"静音"或"低能量"判断设备故障：loopback 在没有 render client 时静默是合法稳态（只上报 Quiescent 状态，不合成样本）。只有  
 `DeviceDisconnected` 与设备列表变化会触发切换。
 
 ## 7. 与 Degraded 的区分
@@ -221,7 +221,7 @@ JB 控制律造成的）。
 |-----------------------------|------------------------------------------------------|---------------------------------------------|  
 | LAN 也有 stall              | 发送端或接收端代码问题                               | 8.2（看 server 侧计数）                     |  
 | LAN 0 stall，Wi-Fi 有 stall | **链路层属性**（AP / 网卡 / 驱动 / 蓝牙共存 / 省电） | 8.4（只能靠缓冲深度换）                     |  
-| 两边都干净但听感差          | 不是网络问题                                         | 看 playback xrun、capture starved、格式协商 |
+| 两边都干净但听感差          | 不是网络问题                                         | 看 playback xrun、capture quiescent、格式协商 |
 
 ### 8.2 第二步：server 侧三件事定发送端责任
 

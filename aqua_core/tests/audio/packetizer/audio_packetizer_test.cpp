@@ -16,16 +16,27 @@ using aqua::audio::AudioPacketizer;
 
 struct Captured {
     std::uint64_t sequence;
+    std::uint64_t timestamp;
     std::vector<std::byte> pcm;
 };
 
 void push_capture(AudioPacketizer& pkt, std::span<const std::byte> pcm, std::vector<Captured>& out)
 {
     const auto handler = [&out](const aqua::audio::AudioFrame& frame) noexcept {
-        out.push_back(Captured { frame.sequence,
+        out.push_back(Captured { frame.sequence, frame.timestamp,
             std::vector<std::byte>(frame.data.begin(), frame.data.end()) });
     };
     pkt.push(pcm, handler);
+}
+
+void push_capture_at(AudioPacketizer& pkt, std::span<const std::byte> pcm,
+    std::uint64_t timestamp, std::vector<Captured>& out)
+{
+    const auto handler = [&out](const aqua::audio::AudioFrame& frame) noexcept {
+        out.push_back(Captured { frame.sequence, frame.timestamp,
+            std::vector<std::byte>(frame.data.begin(), frame.data.end()) });
+    };
+    pkt.push(pcm, timestamp, handler);
 }
 
 std::vector<std::byte> bytes_of(std::initializer_list<int> vals)
@@ -108,6 +119,44 @@ TEST(AudioPacketizerTest, MultiByteFrames)
     push_capture(pkt, bytes_of({ 7, 8 }), out); // +1 帧 = 凑满第 2 帧
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[1].pcm, bytes_of({ 5, 6, 7, 8 }));
+}
+
+TEST(AudioPacketizerTest, ExplicitTimestampAssignsAndAdvances)
+{
+    AudioPacketizer pkt(4, 1);
+    std::vector<Captured> out;
+
+    push_capture_at(pkt, bytes_of({ 1, 2, 3, 4 }), 1000, out);
+    push_capture_at(pkt, bytes_of({ 5, 6, 7, 8 }), 9999, out); // pending 为空 → 新基准
+
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_EQ(out[0].timestamp, 1000u);
+    EXPECT_EQ(out[1].timestamp, 9999u);
+}
+
+TEST(AudioPacketizerTest, PendingTailKeepsFirstTimestamp)
+{
+    AudioPacketizer pkt(4, 1);
+    std::vector<Captured> out;
+
+    push_capture_at(pkt, bytes_of({ 1, 2, 3 }), 1000, out); // pending 3 帧
+    push_capture_at(pkt, bytes_of({ 4, 5, 6 }), 5000, out); // 续接：忽略新基准
+
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].timestamp, 1000u);
+}
+
+TEST(AudioPacketizerTest, DiscardPendingRebuildsTimestamp)
+{
+    AudioPacketizer pkt(4, 1);
+    std::vector<Captured> out;
+
+    push_capture_at(pkt, bytes_of({ 1, 2 }), 1000, out);
+    pkt.discard_pending();
+    push_capture_at(pkt, bytes_of({ 1, 2, 3, 4 }), 2000, out);
+
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].timestamp, 2000u);
 }
 
 TEST(AudioPacketizerTest, FrameCountForBudget)

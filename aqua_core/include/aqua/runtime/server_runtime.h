@@ -6,8 +6,8 @@
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/audio_capture_config.h"
 #include "aqua/audio/capture/capture_manager.h"
+#include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
-#include "aqua/audio/packetizer/audio_packetizer.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
 #include "aqua/net/grpc/grpc_config.h"
@@ -137,7 +137,7 @@ public:
     }
     [[nodiscard]] std::uint64_t packetizer_rejected_unaligned_blocks() const noexcept
     {
-        return packetizer_.rejected_unaligned_blocks();
+        return timeline_.rejected_unaligned_blocks();
     }
     [[nodiscard]] std::uint64_t queue_accepted_frames() const noexcept { return frame_queue_.accepted_frames(); }
     [[nodiscard]] std::uint64_t queue_consumed_frames() const noexcept { return frame_queue_.consumed_frames(); }
@@ -146,13 +146,13 @@ public:
     [[nodiscard]] session::SessionManager::Stats session_stats() const noexcept { return sessions_->stats(); }
     // 存活 session 的一致性快照（GUI 的连接列表 / 排障用；冷路径，别在 RT 线程调）。
     [[nodiscard]] std::vector<session::SessionManager::SessionInfo> sessions_snapshot() const;
-    [[nodiscard]] std::uint64_t packetizer_input_blocks() const noexcept { return packetizer_.input_blocks(); }
+    [[nodiscard]] std::uint64_t packetizer_input_blocks() const noexcept { return timeline_.input_blocks(); }
     [[nodiscard]] audio::AudioCaptureStats capture_stats() const noexcept
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
-    [[nodiscard]] std::uint64_t packetizer_input_bytes() const noexcept { return packetizer_.input_bytes(); }
-    [[nodiscard]] std::uint64_t packetizer_frames_emitted() const noexcept { return packetizer_.frames_emitted(); }
+    [[nodiscard]] std::uint64_t packetizer_input_bytes() const noexcept { return timeline_.input_bytes(); }
+    [[nodiscard]] std::uint64_t packetizer_frames_emitted() const noexcept { return timeline_.frames_emitted(); }
     [[nodiscard]] std::uint64_t dispatcher_published_frames() const noexcept { return dispatcher_.published_frames(); }
     [[nodiscard]] std::uint64_t dispatcher_worker_wakeups() const noexcept { return dispatcher_.worker_wakeups(); }
 
@@ -195,6 +195,9 @@ private:
 
     void on_capture_block(const audio::AudioBlock& block) noexcept;
     void on_capture_event(const audio::AudioStreamEvent& event) noexcept;
+    // 时间线状态（Quiescent / Resumed）从 backend 实时线程到达：只允许原子写，
+    // 不得记录日志/加锁/分配（RT 契约）。
+    void on_capture_state(const audio::AudioCaptureStateEvent& event) noexcept;
     static void schedule_reap(const std::shared_ptr<ReapState>& reap,
         const std::weak_ptr<ServerRuntime>& weak_self,
         std::chrono::milliseconds interval, std::chrono::milliseconds timeout);
@@ -228,7 +231,7 @@ private:
     std::uint32_t rtp_timestamp_offset_ = 0;
     std::shared_ptr<session::SessionManager> sessions_;
     net::UdpServer udp_;
-    audio::AudioPacketizer packetizer_;
+    audio::CaptureTimeline timeline_;
     audio::AudioFrameQueue frame_queue_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<grpc::GrpcServer> grpc_;
@@ -268,6 +271,12 @@ private:
     // service_capture_switching（control tick，ioc 线程）执行——stop/join/start
     // 不得在回调线程执行。
     std::atomic<bool> capture_device_error_pending_ { false };
+    // capture 时间线状态（backend 实时线程写，快照/控制面读）：Quiescent 是
+    // "源没有数据"的事实，不是错误；last gap 是最近一次恢复时的时间线欠账。
+    std::atomic<bool> capture_quiescent_ { false };
+    std::atomic<std::uint64_t> capture_last_gap_frames_ { 0 };
+    // 控制线程的边沿日志状态（service_capture_switching 使用；RT 线程不碰）。
+    bool capture_quiescent_logged_ = false;
 };
 
 // ---- 控制面可达族 vs 数据面服务族（doc/network_design.md §3.3 / §7 INV-7）----

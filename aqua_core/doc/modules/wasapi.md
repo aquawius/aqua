@@ -66,19 +66,28 @@ JitterBuffer::pull()
 `WasapiAudioCapture` 以事件驱动方式读取 endpoint buffer（`WaitForMultipleObjects`，20ms 有界等待）。一次事件可产生多个
 packet，因此交给 Core 的 `AudioBlock` 是变长的，由 `AudioPacketizer` 重切成定长帧。
 
-## 4. Loopback 时间轴补偿（欠账驱动）
+每个 block 附带 `GetBuffer` 给出的 `device_position` / `qpc_position`（100ns → ns）以及 SILENT /
+DATA_DISCONTINUITY 标志。**backend 只交付真实样本**：SILENT packet 是真实数字静音，照常交付；没有任何 packet 时只上报
+`Quiescent` 状态，不合成静音。
 
-loopback 在 quiescence 期间不产生 audio event，切歌等场景还会出现空事件（signal 但不产包）或部分饥饿。当前实现不靠"超时
-且零包"这种窄条件，而是每轮唤醒统一对账：
+状态回调（`AudioCaptureStateCallback`）运行在实时音频线程上，只允许原子写；错误回调仍在独立的 error event 线程上。
+
+## 4. 事件饥饿检测与时间线
+
+loopback 在 quiescence 期间不产生 audio event，切歌等场景还会出现空事件（signal 但不产包）或部分饥饿。当前实现：
 
 ```text
-expected  = 距上轮结算的墙钟欠账（小数累积，防漂移）
-balance  += expected - 本轮真实交付帧数
-balance > 0  合成静音补齐
-balance < 0  记为盈余，抵扣后续欠账
+20ms 超时探测（事件或超时唤醒统一走 drain 路径）
+连续 40ms（2 个探测周期）没有真实 packet → state = Quiescent，上报一次状态
+真实 packet 恢复 → 上报 Resumed + gap_frames（首样本 QPC 欠账）
 ```
 
-单轮补偿上限 150ms（兼作盈余留存上限）。流级诊断状态连续 2 轮补偿后才置 `Starved`。细节见 `capture.md`。
+backend 不生成任何样本。媒体时间轴由下游 `CaptureTimeline` 负责：块级 QPC 识别真实断流，恢复时按墙钟推进
+`AudioFrame.timestamp`，并把变长 block 重切成定长帧。源停顿在 wire 上表现为 **sequence 连续 + timestamp 跳变**；
+接收端 JitterBuffer 在排空时停在 `highest+1` 并 conceal，恢复包一到就接上。
+
+`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`（engine 官方断流信号，切歌的典型场景）只计数（`data_discontinuity_events`），
+不触发任何补偿。
 
 ## 5. 设备生命周期
 

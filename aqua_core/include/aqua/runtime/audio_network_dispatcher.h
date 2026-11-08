@@ -33,8 +33,8 @@ public:
     // RTP 流参数（server 每 run 一组，由 ServerRuntime 在 start() 前一次性设定；
     // worker 启动后的 happens-before 由线程创建保证，运行期不再修改）：
     // ssrc = 发送流随机 ID；timestamp_offset = 首帧时间戳随机偏移（RFC 3550）。
-    // 时间戳按 timestamp = seq × F + offset 精确派生（F 固定，packetizer 序号
-    // 单调），无需跨线程状态；seq 取低 16 位截断（回绕由接收端展开）。
+    // 每帧的 media timestamp 由 CaptureTimeline 随 AudioFrame 交付（源停顿
+    // 允许跳变），dispatcher 只追加 offset 并截断到 32 位。
     void set_rtp_params(std::uint32_t ssrc, std::uint32_t timestamp_offset) noexcept
     {
         rtp_ssrc_ = ssrc;

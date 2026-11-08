@@ -51,12 +51,16 @@ session_id-only Heartbeat 是明确的 MVP 信任模型；后续如需公网必�
 `Format immutable` 为前提，因此并不削弱 D9 的几何保证。构造期解析出的 `effective_capture_device_` 只用于探测格式，不再钉给
 运行期流。
 
-## D10：loopback 静默时用欠账驱动的时间轴补偿
+## D10：采集只报告真实数据，时间线由 CaptureTimeline 负责
 
 WASAPI loopback 在最后一个 render client 退出后可能 quiescence、audio event 停发；切歌等场景还会出现"空事件"（signal 但不
-产包）与部分饥饿。capture 不使用"超时且零包"这种窄触发条件，而是每轮唤醒（事件或 20ms 超时）按墙钟欠账与本轮真实交付对账，
-欠多少立即补多少静音，盈余留存抵扣。真实数据恢复后直接续接，不追历史。契约归属明确：采集端保证时间轴以 1x 推进，client 的
-JitterBuffer 只负责网络抖动，不替采集端的停滞擦屁股。
+产包）与部分饥饿。早期实现用"墙钟欠账 + 合成静音"补偿，但带来三个问题：慢设备（如 100ppm）会周期性插入 30ms 静音；服务端
+补的静音到达时客户端已经 conceal，形成双补偿；合成静音抹掉了"源停顿"与"网络丢包"的区别。
+
+现契约：**backend 只交付真实样本 + 时间线元数据（device_position / qpc）**，并用独立状态事件上报 Quiescent / Resumed；
+`CaptureTimeline` 用块级 QPC 识别真实断流，在恢复时把媒体时间戳按墙钟推进；`AudioPacketizer` 只负责重切成定长帧。
+wire 上的源停顿表达为 **sequence 连续 + timestamp 跳变**。接收端 JitterBuffer 在排空时停在 `highest+1` 并 conceal，
+恢复包直接接上；采集端不制造样本，也不假装时间轴永不中断。细节见 `modules/capture.md`。
 
 ## D11：wake 通知是提示，不是正确性机制
 
@@ -79,7 +83,7 @@ Timeline continuous  切换允许 packet gap，禁止 seq 重置、时间轴重�
 ## D13：只用设备事件判断设备故障
 
 切换的触发源白名单是 `DeviceDisconnected` 与设备集合/默认设备变化。禁止用静音、低能量、"长时间无音频"推断设备失效——
-loopback 在没有 render client 时静默并产出合成静音是合法稳态，"活着但无声"不等于"设备坏了"。
+loopback 在没有 render client 时静默是合法稳态（只有状态事件 Quiescent，不是错误），"活着但无声"不等于"设备坏了"。
 
 ## D14：C API 只服务 Android，桌面端直链 core
 

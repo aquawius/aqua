@@ -46,11 +46,12 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t get_buffer_success = 0;
         std::uint64_t callbacks = 0;
         std::uint64_t silent_callbacks = 0;
-        std::uint64_t synthetic_silence_blocks = 0;
-        std::uint64_t generated_silence_frames = 0;
-        std::uint64_t starved_events = 0;
-        std::uint64_t starved_ms = 0;
+        // ---- 事件饥饿（只记录"没有真实数据"，不含任何合成输出）----
+        std::uint64_t quiescent_events = 0;
+        std::uint64_t quiescent_ms = 0;
         audio::AudioCaptureState state = audio::AudioCaptureState::Active;
+        // 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少。
+        std::uint64_t last_resume_gap_frames = 0;
 
         // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"；仅真实 packet）----
         std::uint64_t captured_frames = 0;
@@ -59,26 +60,19 @@ struct ServerDiagnosticsSnapshot {
         std::uint32_t packet_frames_last = 0;
         std::uint32_t packet_frames_min = 0;
         std::uint32_t packet_frames_max = 0;
-        // ---- starvation 形状（累计值分不出 100×50ms 与 1×5000ms）----
-        std::uint64_t current_starved_ms = 0; // 当前这一轮 starved 已持续 ms（非 starved = 0）
-        std::uint64_t max_starved_ms = 0; // 本次运行最长一轮 starved 时长
-        // ---- 端点几何（2026-10-19 补）----
+        // ---- quiescence 形状（累计值分不出 100×50ms 与 1×5000ms）----
+        std::uint64_t current_quiescent_ms = 0; // 当前这一轮已持续 ms（非 quiescent = 0）
+        std::uint64_t max_quiescent_ms = 0; // 本次运行最长一轮 quiescent 时长
+        // ---- 端点几何 ----
         // 端点缓冲帧数：采集侧延迟的**硬地板**（WASAPI 实测 1056 帧 @48k = 22ms）。
-        // AudioCaptureInfo::frames_per_buffer 一直是公开契约，却没进任何快照——
-        // 于是"我的采集延迟下限是多少"这个问题在 server 侧无法回答。
         std::uint32_t endpoint_buffer_frames = 0; // 0 = 未上报
-        // 事件归属契约的"唯一可观测量"（capture_manager 的同名计数器）：
+        // 事件归属契约的可观测量（capture_manager 的同名计数器）：
         // 非零说明 provenance 过滤真的拦下了东西。
         std::uint64_t stale_events_dropped = 0;
+        std::uint64_t stale_state_events_dropped = 0;
         // 引擎断流事件次数（AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：引擎重建渲染
-        // 流、切歌的典型场景，xrun 的潜在来源）。此前只有一行 debug 日志且包在
-        // AQUA_SERVER_RT_DEBUG_LOG 里 ⇒ Release 构建完全看不见；它会成簇触发，
-        // 单行日志数不出次数。
+        // 流、切歌的典型场景，xrun 的潜在来源）。
         std::uint64_t data_discontinuity_events = 0;
-        // 时间轴对账（2026-10-20）：欠账帧数与连续合成静音轮数（"爆音"的形状量）。
-        std::uint32_t deficit_frames = 0;
-        std::uint32_t synth_run_rounds = 0;
-        std::uint32_t max_synth_run_rounds = 0;
     } capture;
 
     // ---- capture_switch（CaptureManager 管理级状态，capture_switching_design.md §7）----

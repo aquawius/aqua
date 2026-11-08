@@ -10,15 +10,25 @@ OS -> AudioBlock 回调
 
 契约要点（见 `audio_capture.h` 头注释）：
 
+- **只交付真实样本**：block 回调可以带 SILENT 内容（真实数字静音），但 backend
+  **不合成**静音、不重采样、不打包、不懂网络；
+- block 携带时间线元数据：`device_position`、`qpc_ns`（首样本墙钟）、`frames`、
+  `flags`（Silent / DataDiscontinuity）；
 - block 回调运行在 backend 的实时音频线程上，必须 RT-safe；
 - `block.data` 仅在回调内有效；
 - 回调签名 `noexcept`，异常不得越界；
 - `start()` 成功前不会触发回调；`stop()` 返回时保证回调不再被调用（实现需 join 音频线程）；
 - `stop()` 之后可以再次 `start()`，同一实例复用——这是设备切换的基础；
-- 事件必须带 **stream generation**：`generation()` 是纯虚方法，每次成功 `start()` 单调递增，无流时为
-  `kNoStreamGeneration`；`AudioCaptureEventCallback` 即 `AudioStreamEventCallback` 的别名。正因为实例被复用，
-  一个不带来源的 `AudioError` 在上层不可判别（"刚起的流死了"与"上一条流的迟到讣告"要求相反的响应）；
-- 控制 API（`start` / `stop` / `is_running` / `info`）由同一控制线程调用； **禁止在 block / event 回调内调用它们**。
+- 错误事件必须带 **stream generation**（`audio_stream_event.h`），并且与**时间线状态
+  事件分离**：`AudioCaptureStateEvent`（Quiescent / Resumed + gap_frames）走独立
+  callback，不是 `AudioError`；
+- 控制 API（`start` / `stop` / `is_running` / `info`）由同一控制线程调用； **禁止在
+  block / event / state 回调内调用它们**。
+
+时间线连续性不由 backend 负责。backend 后面的 `CaptureTimeline`
+（`audio/capture/capture_timeline.h`）负责：用块级 QPC 识别真实断流、在恢复时按墙钟
+推进媒体时间戳、把变长 block 重切成定长 `AudioFrame`。接收端欠载由客户端
+JitterBuffer concealment 负责。
 
 ## CaptureManager
 
@@ -45,8 +55,9 @@ ServerRuntime --> CaptureManager --> AudioCapture --> WASAPI
 - **格式不可变**：首流成功后把 `info().format` 钉进配置，后续候选以显式格式启动；不支持即视为该候选失败。
 - **防抖**：错误驱动与默认跟随共用 10s / 3 次预算，超限直接 Fatal。**无** client 侧那套 settle 预算——它是为 Android
   的异步 AudioPolicy 重路由而生的，Android capture 未实现，WASAPI 的设备失效也没有对应窗口期。
-- **事件归属**：manager 只放行等于 `active_generation_` 的事件，其余计入 `stale_events_dropped()` 后丢弃；事务开头先退认，
-  因此 teardown 期间的临终错误在 manager 内即被拦下（`ServerRuntime::on_capture_event` 的 Switching gate 降为第二道防线）。
+- **事件归属**：manager 只放行等于 `active_generation_` 的事件；错误与状态各自计数
+  （`stale_events_dropped` / `stale_state_events_dropped`），事务开头先退认，因此
+  teardown 期间的临终错误/状态在 manager 内即被拦下。
 - **状态**：`CaptureSwitchState`（Inactive / Starting / Running / Switching / Fatal）。
 
 候选的实际设备由 `AudioDeviceManager::resolve()` 解析后交给 backend（capture 后端没有设备回读接口），解析失败即该候选失败。
@@ -87,32 +98,41 @@ IAudioClient3、对 loopback 只走旧式路径（`config.source` 前置分支�
    之后旧式 `Initialize` 依然可用。所以 loopback 连试都不能试，INPUT 才能安全地"试了再回退"。
 2. 回放侧的同类回退之所以成立，也是因为它的 flag 集恒为已确认受支持的 `EVENTCALLBACK`。
 
-## 事件饥饿 fallback（欠账驱动的时间轴补偿）
+## 事件饥饿检测与时间线（backend 只报告，不补偿）
 
 WASAPI loopback 在最后一个 render client 消失后可能进入 quiescence，audio event 可能长期不触发；切歌等 render 流重建期间
-engine 也可能反复 signal event 但不产出 packet（空事件），或零星吐小包（部分饥饿）。采集时间轴必须与 engine 的 event 行为
-解耦，恒以 1x 墙钟速率推进——这是 capture 组件的契约：client 的 JitterBuffer 只负责网络抖动，不替采集端的停滞擦屁股。
+engine 也可能反复 signal event 但不产出 packet（空事件），或零星吐小包（部分饥饿）。
 
-每轮唤醒（事件或 20ms 超时）统一对账：
+**backend 的职责到此为止：发现"没有真实数据"，上报状态，不制造样本。** 20ms 的 `WaitForMultipleObjects` 超时是探测器：
 
 ```text
-expected  = 距上轮结算的墙钟欠账（含小数累积，防漂移）
-balance  += expected - 本轮真实交付帧数
-balance > 宽限(30ms)  真实断流：一次性合成静音补齐（空事件 / 零星小包 / 完全静默同一公式）
-0 < balance ≤ 宽限    挂账结转，不合成静音（见下）
-balance < 0           盈余：engine 暴发，留存抵扣未来欠账（避免迟到真实数据与已补静音重复计时）
+连续 2 个探测周期（40ms）没有真实 packet → state = Quiescent，发一次 AudioCaptureStateEvent
+真实 packet 恢复                          → state = Active/Silent，发一次 Resumed + gap_frames
 ```
 
-宽限阈值（30ms ≈ 3 个 loopback 周期；INPUT 取设备最小周期时 ≈ 4 个）是必须的：唤醒相对墙钟有 ±数 ms 调度抖动，若小额欠账立即兑付，会把零样本
-硬拼接进连续波形——那部分"缺失"的真实数据下一轮照常到达——拼接点波形不连续即爆音。挂账结转让抖动欠账被下一轮
-真实交付自然冲销，正常播放下零合成静音、波形无损；真实断流的补偿最多晚 30ms 到账，远低于 client JitterBuffer
-深度，不违背"client JB 只负责网络抖动"的契约。
+- `gap_frames` 由块首 QPC 与"上一块最后样本的 QPC"之差按采样率折算，只作为时间线层的**交叉校验/诊断**；
+- SILENT packet（`AUDCLNT_BUFFERFLAGS_SILENT`）是**真实内容**，照常交付，不算 quiescence；
+- `DATA_DISCONTINUITY` 是引擎的断流提示，只计数（`data_discontinuity_events`），不触发补偿；
+- backend **不再**保留 `frame_balance / grace / synth cap` 这套对账状态，也不再生成任何静音块。
 
-连续 2 轮补偿才把流级状态标成 `Starved`；补偿 run 的开始/结束各记一条 debug 日志（含欠账/合成帧数）。单轮补偿 上限约
-150ms（同时是盈余留存上限），防止系统从长时间挂起恢复后瞬间制造巨大 burst；超出上限的欠账丢弃。
+时间线由 `CaptureTimeline` 负责（`audio/capture/capture_timeline.h`）：
 
-`GetBuffer` 的 `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`（engine 官方断流信号，切歌的典型场景）只记录 debug 日志——墙钟欠账
-模型已覆盖该窗口，无需特殊处理。
+```text
+每块:  gap_ns = block.qpc_ns − (上一块首样本 qpc + 上一块时长)
+       gap_ns ≥ 1ms → next_timestamp += round(gap_ns × sample_rate); 丢弃 pending 半帧
+       packetizer.push(block, next_timestamp)   // 产出的 AudioFrame 带 timestamp
+       next_timestamp += block.frames
+```
+
+设计要点：
+
+- **sequence 连续、timestamp 跳变**。源停顿时没有假包，接收端 JB 在排空时把 `play_seq` 停在 `highest+1` 并
+  conceal；恢复包一到就接上。客户端据此还能区分：`seq 连续 + timestamp 跳变 = 源停顿`，
+  `seq 缺口 + timestamp 正常 = 网络丢包`。
+- **不再用墙钟当样本主时钟**。正常样本由设备时钟产生；QPC 只用于识别"中间缺了多久"。这消除了原先慢设备被周期性插入
+  30ms 静音（约 100ppm 漂移每 5 分钟一次）以及服务端补静音与客户端 concealment 双补偿的问题。
+- 设备切换沿用同一模型：break-before-make 的时长就是一次 gap，由 `CaptureTimeline` 的 QPC 检测覆盖；
+  `producer_gap_hook` 仍负责丢弃旧设备的 pending 半帧。
 
 ## 运行期错误
 

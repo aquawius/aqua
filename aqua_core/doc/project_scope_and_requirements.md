@@ -23,8 +23,8 @@ session，通过 UDP 接收音频，经 JitterBuffer 重排后播放。
 **音频核心**
 
 - JitterBuffer：pre-roll、Fill、Drop、缺帧静音、reanchor
-- loopback quiescence 的欠账驱动时间轴补偿（合成静音）
-- capture 运行态诊断（Active / Silent / Starved 与相关计数）
+- loopback quiescence 的检测与时间线推进（capture 只报告真实数据；`CaptureTimeline` 用 QPC 欠账推进媒体时间戳，不合成样本）
+- capture 运行态诊断（Active / Silent / Quiescent 与相关计数）
 
 **设备切换（capture 与 playback 各自）**
 

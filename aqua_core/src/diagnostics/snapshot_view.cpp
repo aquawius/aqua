@@ -72,7 +72,7 @@ std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s)
         .field("cf", s.capture.captured_frames)
         .field("cb", s.capture.captured_bytes)
         .field("pkt", std::format("{}/{}/{}", s.capture.packet_frames_last, s.capture.packet_frames_min, s.capture.packet_frames_max))
-        .field("stv", std::format("{}/{}", s.capture.current_starved_ms, s.capture.max_starved_ms));
+        .field("qst", std::format("{}/{}", s.capture.current_quiescent_ms, s.capture.max_quiescent_ms));
     return b.str();
 }
 
@@ -87,22 +87,18 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .rate("gb", cap_get_buffer_, c.get_buffer_success)
         .rate("cbk", cap_callbacks_, c.callbacks)
         .rate("scb", cap_silent_callbacks_, c.silent_callbacks)
-        .rate("ssb", cap_synth_silence_, c.synthetic_silence_blocks)
-        .rate("gsf", cap_gen_silence_frames_, c.generated_silence_frames)
-        .rate("se", cap_starved_events_, c.starved_events)
-        .rate("stv_ms", cap_starved_ms_, c.starved_ms)
+        .rate("qe", cap_quiescent_events_, c.quiescent_events)
+        .rate("q_ms", cap_quiescent_ms_, c.quiescent_ms)
         .rate("cf", cap_captured_frames_, c.captured_frames)
         .rate("cby", cap_captured_bytes_, c.captured_bytes)
         // 端点几何：缓冲帧数 = 采集侧延迟的硬地板；stale = 事件归属契约的可观测量。
         .field("epbuf", c.endpoint_buffer_frames)
         .rate("stale", cap_stale_, c.stale_events_dropped)
+        .field("stale_st", c.stale_state_events_dropped)
         // 引擎断流（切歌的典型场景、xrun 的潜在来源）：此前只有 debug 日志。
         .rate("disc", cap_disc_, c.data_discontinuity_events)
-        // 对账形状（2026-10-20）：deficit = 还欠多少帧；srun/srun_max = 连续
-        // 合成静音轮数（当前/最长）——一次爆音有多长。
-        .field("deficit", c.deficit_frames)
-        .field("srun", c.synth_run_rounds)
-        .field("srun_max", c.max_synth_run_rounds);
+        // 时间线：最近一次恢复的墙钟欠账（采样帧）。
+        .field("gap", c.last_resume_gap_frames);
     return b.str();
 }
 

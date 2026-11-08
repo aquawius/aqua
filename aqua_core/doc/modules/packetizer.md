@@ -12,21 +12,27 @@
 
 ## 为什么需要它
 
-采集后端一次回调的块长度不保证等于网络槽尺寸（WASAPI 一次事件可能含多个 packet，loopback quiescence 时还会产出合成静音
-块）。协议要求一个 Audio datagram 恰好承载一个固定几何的 AudioFrame，因此 packetizer 必须留住尚未凑满一帧的尾部。
+采集后端一次回调的块长度不保证等于网络槽尺寸（WASAPI 一次事件可能含多个 packet）。协议要求一个 Audio datagram
+恰好承载一个固定几何的 AudioFrame，因此 packetizer 必须留住尚未凑满一帧的尾部。后端只交付真实样本；不存在
+"合成静音块"，源停顿由 `CaptureTimeline` 用时间戳跳变表达。
 
 ## 输入契约
 
-输入是 `std::span<const std::byte>`（`AudioBlock::data`，仅有 `data` 字段，不带格式信息——格式由 packetizer 构造时确定）：
+输入是 `std::span<const std::byte>`（`AudioBlock::data`，仅有 `data` 字段，不带格式信息——格式由 packetizer 构造时确定）
+以及可选的媒体时间戳：
 
 1. 字节数必须是 `frame_bytes` 的整数倍，否则整块拒绝；
 2. 空输入直接忽略；
-3. packetizer 必须已按会话格式与 `frame_count` 构造（`valid()`）。
+3. packetizer 必须已按会话格式与 `frame_count` 构造（`valid()`）；
+4. `push(pcm, timestamp, sink)` 的 timestamp 是 pcm 首样本的媒体时间；**仅当 pending 为空时生效**，
+   pending 非空表示该块与上一块连续，时间戳由 pending 基准 + 已缓存帧数决定。断流后由
+   `CaptureTimeline` 先 `discard_pending()` 再给新基准；
+5. 旧的两参 `push(pcm, sink)` 仍可用，时间戳按 `sequence × frame_count` 派生（历史口径）。
 
 ## 输出契约
 
 - 每个输出帧恰好 `frame_count` 个 sample frame；
-- 每输出一个完整帧 sequence 加一；
+- 每输出一个完整帧 sequence 加一，`timestamp` 是该帧首样本的媒体时间（采样帧）；
 - 不足一帧的输入不丢弃，留在内部 pending buffer 等下一次填满；
 - sink 在 `push()` 内被同步调用，因此 sink 必须 `noexcept`、非阻塞、不分配（packetizer 用 `static_assert` 强制检查）。
 

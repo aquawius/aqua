@@ -57,6 +57,7 @@ gtest_discover_tests(aqua_playback_manager_tests)
 add_executable(aqua_audio_packetizer_tests
         packetizer/audio_packetizer_test.cpp
         packetizer/audio_packetizer_boundary_test.cpp
+        capture_timeline_test.cpp
 )
 
 target_link_libraries(aqua_audio_packetizer_tests PRIVATE

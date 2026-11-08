@@ -77,7 +77,7 @@ TEST(AudioNetworkDispatcherTest, NotifyFromRealtimeEncodesAndBroadcasts)
     bytes.fill(std::byte { 0xAB }); // 4 帧 × 4 字节（F32LE 1ch）
 
     // 第一次 push 观察到 queue empty，因此应产生唤醒提示。
-    const auto r = queue.push(aqua::audio::AudioFrame { 42, 4, bytes });
+    const auto r = queue.push(aqua::audio::AudioFrame { 42, 4, bytes, 7777 });
     ASSERT_TRUE(r.accepted);
     // should_notify 是提示而非契约：worker 可能并发取走了这一帧 ⇒ 标志为 false
     // 也正确（详见 ConditionalWakeKeepsWorkerLive 里的说明）。真正要保的
@@ -97,6 +97,9 @@ TEST(AudioNetworkDispatcherTest, NotifyFromRealtimeEncodesAndBroadcasts)
     ASSERT_TRUE(nf.has_value());
     EXPECT_EQ(nf->type(), aqua::net::PacketType::Audio);
     EXPECT_EQ(nf->rtp_sequence(), 42u);
+    // AudioFrame 的媒体时间戳原样上线（此处未设 offset）：源断流后可跳变，
+    // 不能再由 seq × F 推导。
+    EXPECT_EQ(nf->timestamp(), 7777u);
     ASSERT_EQ(nf->payload().size(), 16u);
     EXPECT_EQ(std::to_integer<std::uint8_t>(nf->payload()[0]), 0xABu);
 

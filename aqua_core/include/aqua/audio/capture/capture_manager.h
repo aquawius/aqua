@@ -103,7 +103,8 @@ public:
     std::expected<void, AudioError>
     start(const AudioCaptureConfig& config,
         AudioCaptureCallback block_callback,
-        AudioCaptureEventCallback event_callback = { }) noexcept;
+        AudioCaptureEventCallback event_callback = { },
+        AudioCaptureStateCallback state_callback = { }) noexcept;
 
     // 错误驱动的自动 restart（设备拔出/失效，§6 路径 1）：
     // 目标由 RoutePolicy::restart_target 推导（None -> nullopt；User ->
@@ -195,6 +196,13 @@ public:
         return stale_events_dropped_.load(std::memory_order_relaxed);
     }
 
+    // 因 generation 不匹配被丢弃的时间线状态事件数（与错误事件分开计数：
+    // 两者语义不同，混在一个计数器里会让排障无法判断是"旧流错误"还是"旧流状态"）。
+    [[nodiscard]] std::uint64_t stale_state_events_dropped() const noexcept
+    {
+        return stale_state_events_dropped_.load(std::memory_order_relaxed);
+    }
+
     // 当前实际采集设备（成功 start 时缓存：候选解析结果；stop() 后 nullopt）。
     // 跟随系统默认用它比较「流当前设备」与「系统当前默认设备」。
     [[nodiscard]] std::optional<AudioDeviceId> active_device() const noexcept
@@ -225,6 +233,7 @@ private:
     struct CallbackBundle {
         AudioCaptureCallback block;
         AudioCaptureEventCallback event;
+        AudioCaptureStateCallback state;
     };
 
     // 以 bundle 包装回调并转发给后端（start/restart 共用）。事件按 generation
@@ -292,6 +301,7 @@ private:
     // kNoStreamGeneration，使 teardown 期间的事件在 manager 侧即被丢弃。
     std::atomic<StreamGeneration> active_generation_ { kNoStreamGeneration };
     std::atomic<std::uint64_t> stale_events_dropped_ { 0 };
+    std::atomic<std::uint64_t> stale_state_events_dropped_ { 0 };
 
     std::atomic<CaptureSwitchState> state_ { CaptureSwitchState::Inactive };
     std::atomic<SwitchResult> last_switch_result_ { };

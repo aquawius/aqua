@@ -278,7 +278,7 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
               : 0) // 0 = 非法标记，start() 据此直接拒绝
     , sessions_(std::make_shared<session::SessionManager>())
     , udp_(ioc, sessions_)
-    , packetizer_(effective_frame_count_, effective_format_.frame_bytes())
+    , timeline_(effective_frame_count_, effective_format_)
     , frame_queue_(effective_audio_queue_capacity_slots_, effective_frame_count_, effective_format_.frame_bytes())
     , dispatcher_(frame_queue_, udp_)
 {
@@ -432,7 +432,7 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (!packetizer_.valid() || !frame_queue_.valid() || frame_bytes == 0) {
+    if (!timeline_.valid() || !frame_queue_.valid() || frame_bytes == 0) {
         log_error("ServerRuntime: invalid audio/network queue geometry");
         stop_locked();
         return false;
@@ -569,9 +569,9 @@ bool ServerRuntime::start()
         return false;
     }
     // 切换事务的生产者空档：丢弃属于旧设备的半个 pending 帧（保留 sequence，
-    // 时间线不变式）。CaptureManager 不认识 packetizer，由 runtime 在此挂钩。
+    // 时间线不变式）。CaptureManager 不认识时间线，由 runtime 在此挂钩。
     capture_manager_->set_producer_gap_hook([this]() noexcept {
-        packetizer_.discard_pending();
+        timeline_.discard_pending();
     });
 
     // 逐族绑定：两个 socket 共用同一端口。v6 socket 保持 v6_only=true —— 这既是
@@ -644,7 +644,10 @@ bool ServerRuntime::start()
     // 只用于格式探测（packetizer 几何），不再钉给运行期流——设备故障/默认变化
     // 由 CaptureManager 候选链重建端点。首流若恰遇默认设备在探测与启动之间
     // 变化，下方格式校验会以明确错误拒绝（而非静默改变流几何）。
-    const auto capture_start = capture_manager_->start(capture_cfg, [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); }, [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); });
+    const auto capture_start = capture_manager_->start(capture_cfg,
+        [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); },
+        [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); },
+        [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
     if (!capture_start) {
         log_error_fmt("ServerRuntime: failed to start audio capture: {}",
             audio::audio_error_name(capture_start.error()));
@@ -663,6 +666,12 @@ bool ServerRuntime::start()
     log_debug_fmt("ServerRuntime capture started: format={}ch/{}Hz frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
         effective_frame_count_, static_cast<int>(capture_cfg.source));
+
+    // 新流的初始时间线状态：backend 在启动时不发 Active 事件（没有"恢复"语义），
+    // 这里显式清零，避免上一轮流下的 quiescent 标记污染本次会话。
+    capture_quiescent_.store(false, std::memory_order_release);
+    capture_last_gap_frames_.store(0, std::memory_order_release);
+    capture_quiescent_logged_ = false;
 
     // 逐族通告槽：槽存在 ⟺ 该族数据面绑定成功（INV-7 ⇒ "控制面可达族 ⊆ 数据面
     // 服务族"由构造成立）。空槽（未服务的族）在 wire 上表现为字段不存在，客户端
@@ -783,28 +792,25 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture.get_buffer_success = cap.get_buffer_success;
     snapshot.capture.callbacks = cap.callbacks;
     snapshot.capture.silent_callbacks = cap.silent_callbacks;
-    snapshot.capture.synthetic_silence_blocks = cap.synthetic_silence_blocks;
-    snapshot.capture.generated_silence_frames = cap.generated_silence_frames;
-    snapshot.capture.starved_events = cap.starved_events;
-    snapshot.capture.starved_ms = cap.starved_ms;
+    snapshot.capture.quiescent_events = cap.quiescent_events;
+    snapshot.capture.quiescent_ms = cap.quiescent_ms;
     snapshot.capture.state = cap.state;
+    snapshot.capture.last_resume_gap_frames = cap.last_resume_gap_frames;
     snapshot.capture.captured_frames = cap.captured_frames;
     snapshot.capture.captured_bytes = cap.captured_bytes;
     snapshot.capture.packet_frames_last = cap.packet_frames_last;
     snapshot.capture.packet_frames_min = cap.packet_frames_min;
     snapshot.capture.packet_frames_max = cap.packet_frames_max;
-    snapshot.capture.current_starved_ms = cap.current_starved_ms;
-    snapshot.capture.max_starved_ms = cap.max_starved_ms;
+    snapshot.capture.current_quiescent_ms = cap.current_quiescent_ms;
+    snapshot.capture.max_quiescent_ms = cap.max_quiescent_ms;
     snapshot.capture.data_discontinuity_events = cap.data_discontinuity_events;
-    snapshot.capture.deficit_frames = cap.deficit_frames;
-    snapshot.capture.synth_run_rounds = cap.synth_run_rounds;
-    snapshot.capture.max_synth_run_rounds = cap.max_synth_run_rounds;
 
     if (capture_manager_) {
         // 端点缓冲帧数（采集侧延迟的硬地板）+ 事件归属契约的可观测量。
         const auto cap_info = capture_manager_->info();
         snapshot.capture.endpoint_buffer_frames = cap_info.frames_per_buffer;
         snapshot.capture.stale_events_dropped = capture_manager_->stale_events_dropped();
+        snapshot.capture.stale_state_events_dropped = capture_manager_->stale_state_events_dropped();
 
         auto& cs = snapshot.capture_switch;
         cs.state = capture_manager_->state();
@@ -820,11 +826,11 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         cs.last_switch_duration_ms = switch_result ? switch_result->duration_ms : 0;
     }
 
-    snapshot.packetizer.input_blocks = packetizer_.input_blocks();
-    snapshot.packetizer.input_bytes = packetizer_.input_bytes();
-    snapshot.packetizer.frames_emitted = packetizer_.frames_emitted();
-    snapshot.packetizer.rejected_unaligned_blocks = packetizer_.rejected_unaligned_blocks();
-    snapshot.packetizer.pending_discards = packetizer_.pending_discards();
+    snapshot.packetizer.input_blocks = timeline_.input_blocks();
+    snapshot.packetizer.input_bytes = timeline_.input_bytes();
+    snapshot.packetizer.frames_emitted = timeline_.frames_emitted();
+    snapshot.packetizer.rejected_unaligned_blocks = timeline_.rejected_unaligned_blocks();
+    snapshot.packetizer.pending_discards = timeline_.pending_discards();
 
     snapshot.queue.accepted_frames = frame_queue_.accepted_frames();
     snapshot.queue.consumed_frames = frame_queue_.consumed_frames();
@@ -956,20 +962,29 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         return;
     }
 
+    // 真实数据到达 = 时间线已恢复。设备切换后新流的首个 block 也走这里，
+    // 不必等 backend 的 Resumed 事件（旧流可能停在 quiescent，新流不会再发
+    // 一次"进入"事件）。RT 线程只写原子。
+    if (capture_quiescent_.load(std::memory_order_relaxed)) {
+        capture_quiescent_.store(false, std::memory_order_release);
+    }
+
 #if AQUA_SERVER_RT_DEBUG_LOG
     // 1)+2) 包的产生与切包：本回调交付字节/帧数、本回调切出的包数、打包装不下
     // 剩下的半包字节。pending 快照必须在 push() 前后取——sink 回调里读到的
     // 永远是刚凑满的整包，不是剩余。
-    const auto emitted_before = packetizer_.frames_emitted();
-    const auto unaligned_before = packetizer_.rejected_unaligned_blocks();
+    const auto emitted_before = timeline_.frames_emitted();
+    const auto unaligned_before = timeline_.rejected_unaligned_blocks();
     {
         const auto bytes = block.data.size();
         const auto fb = effective_format_.frame_bytes();
-        log_trace_fmt("ServerRT capture block: bytes={} frames={}",
-            bytes, fb != 0 ? bytes / fb : 0);
+        log_trace_fmt("ServerRT capture block: bytes={} frames={} qpc_ns={}",
+            bytes, fb != 0 ? bytes / fb : 0, block.qpc_ns);
     }
 #endif
-    packetizer_.push(block.data, [this](const audio::AudioFrame& frame) noexcept {
+    // CaptureTimeline：块级 QPC 识别真实断流 → 媒体时间戳按墙钟推进；变长 block
+    // 重切成定长帧。它不合成样本，接收端欠载由客户端 JB concealment 承担。
+    timeline_.push(block, [this](const audio::AudioFrame& frame) noexcept {
         const auto result = frame_queue_.push(frame);
 #if AQUA_SERVER_RT_DEBUG_LOG
         // 3) 入队：每包的序号/字节、队列接受与否、入队后深度。
@@ -999,10 +1014,10 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     });
 #if AQUA_SERVER_RT_DEBUG_LOG
     log_trace_fmt("ServerRT packetized: cut={} packets pending_leftover={}B",
-        packetizer_.frames_emitted() - emitted_before, packetizer_.pending_size());
+        timeline_.frames_emitted() - emitted_before, timeline_.pending_size());
     // 未对齐块被整个丢弃：设备/格式几何配错时会持续丢全部音频，而 packetizer
     // 自身是静默的（只有 unal 计数器）。首条即时 + 按秒汇总，同 payload mismatch。
-    if (packetizer_.rejected_unaligned_blocks() != unaligned_before) {
+    if (timeline_.rejected_unaligned_blocks() != unaligned_before) {
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
                                 .count();
@@ -1011,7 +1026,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
                          "frame_bytes={} rejected_total={})",
                 unaligned_logged ? "throttled 1/s" : "first", block.data.size(),
                 effective_format_.frame_bytes(),
-                packetizer_.rejected_unaligned_blocks());
+                timeline_.rejected_unaligned_blocks());
             unaligned_logged = true;
             unaligned_log_ns = now_ns;
         }
@@ -1071,6 +1086,17 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
     }
 }
 
+void ServerRuntime::on_capture_state(const audio::AudioCaptureStateEvent& event) noexcept
+{
+    // 运行在 backend 实时音频线程：只做原子写，日志/锁/分配一律禁止。
+    // Quiescent 是时间线事实，不是错误——绝不能走 on_capture_event 的 Degraded 路径。
+    const bool quiescent = event.state == audio::AudioCaptureState::Quiescent;
+    capture_quiescent_.store(quiescent, std::memory_order_release);
+    if (!quiescent) {
+        capture_last_gap_frames_.store(event.gap_frames, std::memory_order_release);
+    }
+}
+
 ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() noexcept
 {
     // 快速路径：无待处理错误时仍需 tick（FollowSystem 默认跟随轮询），
@@ -1085,6 +1111,19 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
     // Starting 由 start() 自身负责首次打开。
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
         return CaptureServiceAction::None;
+    }
+
+    // 时间线状态迁移的日志落点：backend 的 state 回调运行在实时线程，只做原子
+    // 写；真正的 log 在这里（控制线程，500ms 一拍）做边沿触发。
+    const bool quiescent = capture_quiescent_.load(std::memory_order_acquire);
+    if (quiescent != capture_quiescent_logged_) {
+        capture_quiescent_logged_ = quiescent;
+        if (quiescent) {
+            log_info("server runtime: capture source quiescent (no real data; receiver conceals)");
+        } else {
+            log_info_fmt("server runtime: capture source resumed (timeline gap {} frames)",
+                capture_last_gap_frames_.load(std::memory_order_acquire));
+        }
     }
 
     const auto switch_state = capture_manager_->state();
