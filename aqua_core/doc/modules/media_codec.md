@@ -63,3 +63,34 @@ PCM 阶段 `UdpClient` 仍按 `expected_payload_bytes`（= F × frame_bytes）�
 
 `tests/audio/media_codec_test.cpp`：PCM 零拷贝 passthrough、几何拒绝、工厂拒绝非法几何与未实现的 Opus。
 `tests/net/runtime/audio_network_dispatcher_test.cpp`：经由 encoder 的线上 payload 与 seq/timestamp 断言。
+## 会话级协商：StreamProfile（S2）
+
+codec 不是"客户端自己猜"的东西，也不是"dispatcher 自己决定"的东西。一次会话的
+全部媒体形状由 `session::StreamProfile` 表达，控制面握手把它下发到客户端：
+
+```cpp
+struct StreamProfile {
+    audio::AudioFormat format;      // PCM 几何；Opus 会话恒 48k
+    audio::MediaCodecKind codec;    // Pcm | Opus
+    std::uint32_t frame_count;      // 媒体量子 F（一个媒体单元的 PCM 帧数）
+    bool timeline_filler;           // 源静默用零负载标记（S6）
+};
+```
+
+**合法性只有一个判定点**（`StreamProfile::is_valid`）：
+
+| codec | 约束 |
+|---|---|
+| PCM | `F × frame_bytes ≤ UDP_AUDIO_PAYLOAD_BYTES`（1400） |
+| Opus | 采样率必须 48k（不做隐式重采样）；F ∈ {120,240,480,960,1920,2880}；**不受 MTU 约束** |
+
+服务端在 `start()` 里构造 profile 并校验一次，之后 dispatcher、控制面握手、客户端都读它；
+客户端的控制面客户端在 `connect()` 里用同一个函数校验，所以"服务端能发、客户端能收"是
+同一条判定。
+
+**不做静默降级**（D12）：服务端用 `--codec` 一次运行定一个值，客户端声明能力但必须能解；
+服务端选定的 codec 客户端不支持 ⇒ Connect 失败。S7 之前只有 PCM 实现，`--codec opus`
+在启动期明确报错而不是回落到 PCM。
+
+握手字段：`ConnectAck` 新增 `codec(u8)` 与 `timeline_filler(u8)`；`ConnectAck` 的
+`format` / `frame_count` 就是 profile 的对应字段。

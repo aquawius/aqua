@@ -16,6 +16,7 @@
 // 连接上不会出现两个并发请求。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/address/ip_family.h"
 
@@ -66,6 +67,8 @@ struct ConnectResult {
     std::uint16_t udp_port = 0;
     net::IpFamily udp_family { net::IpFamily::Unknown };
     audio::AudioFormat audio_format;
+    audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
+    bool timeline_filler = false;
     std::uint32_t frame_count = 0;
 
     [[nodiscard]] bool is_valid() const noexcept

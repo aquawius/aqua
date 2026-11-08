@@ -4,6 +4,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/net_error.h"
+#include "aqua/session/stream_profile.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -282,7 +283,7 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , timeline_(effective_frame_count_, effective_format_)
     , frame_queue_(effective_audio_queue_capacity_slots_, effective_frame_count_, effective_format_.frame_bytes())
     , dispatcher_(frame_queue_, udp_,
-          audio::make_media_encoder(audio::MediaCodecKind::Pcm, effective_format_, effective_frame_count_))
+          audio::make_media_encoder(config_.codec, effective_format_, effective_frame_count_))
 {
     // RTP 流身份：ssrc 非零（0 留作"未定"哨兵，client 首包钉住后不再接受 0）；
     // timestamp 首帧偏移随机（RFC 3550，避免初值污染接收端延迟估计）。
@@ -384,6 +385,30 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
+    // 会话 profile：格式 / codec / F 只在这里解析一次，之后 dispatcher、控制面握手、
+    // 客户端都读同一个结构（S2：不允许任何一层自行推导）。
+    const session::StreamProfile profile {
+        .format = effective_format_,
+        .codec = config_.codec,
+        .frame_count = effective_frame_count_,
+        .timeline_filler = false,
+    };
+    if (config_.codec != audio::MediaCodecKind::Pcm) {
+        // S7 之前只有 PCM 实现。明确拒绝，不静默回落到 PCM（D12）。
+        log_error_fmt("ServerRuntime: codec '{}' is not implemented yet (only 'pcm' is available)",
+            audio::media_codec_kind_name(config_.codec));
+        stop_locked();
+        return false;
+    }
+    if (!profile.is_valid()) {
+        // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
+        // StreamProfile::is_valid 里，不会散落到 runtime。
+        log_error_fmt("ServerRuntime: invalid stream profile (codec={} F={} format={}ch/{}Hz)",
+            audio::media_codec_kind_name(config_.codec), effective_frame_count_,
+            effective_format_.channels, effective_format_.sample_rate);
+        stop_locked();
+        return false;
+    }
     if (effective_audio_queue_capacity_slots_ == 0) {
         log_error_fmt("ServerRuntime: audio_queue_capacity_slots must be {}..{}", config::MIN_AUDIO_QUEUE_CAPACITY_SLOTS, config::MAX_AUDIO_QUEUE_CAPACITY_SLOTS);
         stop_locked();
@@ -437,14 +462,6 @@ bool ServerRuntime::start()
     if (!v4_plane->bind && !v6_plane->bind) {
         log_error("ServerRuntime: both families are disabled (--ipv4 none --ipv6 none); "
                   "at least one is required");
-        stop_locked();
-        return false;
-    }
-
-    const auto payload_bytes = static_cast<std::size_t>(effective_frame_count_) * frame_bytes;
-    if (payload_bytes > aqua::config::UDP_AUDIO_PAYLOAD_BYTES) {
-        log_error_fmt("ServerRuntime: AudioFrame payload {} exceeds UDP safe payload budget {}",
-            payload_bytes, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
         stop_locked();
         return false;
     }
@@ -581,8 +598,7 @@ bool ServerRuntime::start()
     }
     control_config.tcp_port = config_.tcp_port;
     control_config.udp_port = config_.udp_port;
-    control_config.format = effective_format_;
-    control_config.frame_count = effective_frame_count_;
+    control_config.profile = profile;
     control_ = std::make_unique<control::ControlServer>(*sessions_, std::move(control_config));
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("ServerRuntime: control plane failed to start: {}",

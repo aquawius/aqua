@@ -265,6 +265,8 @@ std::vector<std::byte> encode_message(const ConnectAck& msg)
     w.u16(msg.udp_port);
     ok = write_format(w, msg.format) && ok;
     w.u32(msg.frame_count);
+    w.u8(msg.codec);
+    w.u8(msg.timeline_filler ? 1 : 0);
     ok = w.str(msg.detail, kMaxDetailBytes) && ok;
     return finish(message_type_of(msg), w, ok);
 }
@@ -273,11 +275,13 @@ bool decode_message(std::span<const std::byte> body, ConnectAck& out)
 {
     Reader r(body);
     ConnectAck msg;
+    std::uint8_t filler = 0;
     if (!read_status(r, msg.status) || !r.u32(msg.session_id) || !r.u16(msg.udp_port)
-        || !read_format(r, msg.format) || !r.u32(msg.frame_count)
-        || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
+        || !read_format(r, msg.format) || !r.u32(msg.frame_count) || !r.u8(msg.codec)
+        || !r.u8(filler) || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
         return false;
     }
+    msg.timeline_filler = filler != 0;
     out = std::move(msg);
     return true;
 }

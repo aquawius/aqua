@@ -144,8 +144,8 @@ std::expected<void, ControlError> ControlServer::start()
         log_error("control server: udp_port must be non-zero (it is what the handshake advertises)");
         return fail(ControlError::InvalidConfig);
     }
-    if (!config_.format.is_valid() || config_.frame_count == 0) {
-        log_error("control server: audio format / frame_count invalid");
+    if (!config_.profile.is_valid()) {
+        log_error("control server: stream profile invalid (format / codec / frame_count)");
         return fail(ControlError::InvalidConfig);
     }
     if (config_.ipv4.empty() && config_.ipv6.empty()) {
@@ -250,8 +250,10 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                 ack.status = StatusCode::Ok;
                 ack.session_id = *session_id;
                 ack.udp_port = config_.udp_port;
-                ack.format = config_.format;
-                ack.frame_count = config_.frame_count;
+                ack.format = config_.profile.format;
+                ack.frame_count = config_.profile.frame_count;
+                ack.codec = static_cast<std::uint8_t>(std::to_underlying(config_.profile.codec));
+                ack.timeline_filler = config_.profile.timeline_filler;
                 connection->session_id = *session_id;
                 log_debug_fmt("control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X})",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",

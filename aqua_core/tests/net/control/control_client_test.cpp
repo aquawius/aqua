@@ -32,8 +32,12 @@ struct Fixture {
         config.ipv4 = "127.0.0.1";
         config.tcp_port = 0;
         config.udp_port = 50000;
-        config.format = audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 };
-        config.frame_count = 175;
+        config.profile = aqua::session::StreamProfile {
+            audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
+            audio::MediaCodecKind::Pcm,
+            175,
+            false,
+        };
         server = std::make_unique<control::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();

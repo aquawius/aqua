@@ -1,0 +1,74 @@
+#ifndef AQUA_SESSION_STREAM_PROFILE_H
+#define AQUA_SESSION_STREAM_PROFILE_H
+
+// StreamProfile：一次会话里**所有**与"媒体长什么样"有关的决定，由控制面协商后下发。
+//
+// 它存在的原因：PCM 与 Opus、不同的 F、不同的 payload 预算，这些差异必须在**一个**
+// 地方被解析成确定值，而不是让 server / client / dispatcher / JB 各自推导一遍。
+// 两端只读这个结构，不再有第二处"F 是多少 / 这个编码能不能收"的判断。
+//
+// 不变量：
+//   - 一个会话 = 一个 profile，运行期不变（设备可换，profile 不可换）；
+//   - `frame_count` 是**媒体量子**（一个媒体单元的 PCM 帧数），不是 MTU 上限；
+//   - PCM 的 payload 受 UDP 预算约束，Opus 不受（编码器自己决定字节数）。
+
+#include "aqua/audio/audio_format.h"
+#include "aqua/audio/codec/media_codec.h"
+#include "aqua/net/udp/udp_config.h"
+
+#include <cstdint>
+
+namespace aqua::session {
+
+struct StreamProfile {
+    // 会话 PCM 几何。Opus 会话恒为 48k（codec 的输入时钟就是 48k）。
+    audio::AudioFormat format;
+    audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
+    // 每个媒体单元的 PCM 帧数（= F）。PCM 由 MTU/时长推导，Opus 由帧长决定。
+    std::uint32_t frame_count = 0;
+    // 源静默是否用零负载时间线标记表达（S6）。未实现前恒 false。
+    bool timeline_filler = false;
+
+    [[nodiscard]] bool is_valid() const noexcept
+    {
+        if (!format.is_valid() || frame_count == 0) {
+            return false;
+        }
+        switch (codec) {
+        case audio::MediaCodecKind::Pcm: {
+            // PCM：一个媒体单元的字节数必须装得进一个 UDP datagram。
+            const auto bytes = format.bytes_for_frames(frame_count);
+            if (bytes == 0 || bytes > config::UDP_AUDIO_PAYLOAD_BYTES) {
+                return false;
+            }
+            return true;
+        }
+        case audio::MediaCodecKind::Opus:
+            // Opus 的 payload 是变长的，MTU 不构成约束；约束来自 codec 本身。
+            if (format.sample_rate != 48000) {
+                return false; // 不做隐式重采样：Opus 会话必须原生 48k
+            }
+            return is_valid_opus_frame_count(frame_count);
+        }
+        return false;
+    }
+
+    // Opus 只接受这几种帧长（48k 下分别是 2.5/5/10/20/40/60 ms）。
+    [[nodiscard]] static constexpr bool is_valid_opus_frame_count(std::uint32_t frames) noexcept
+    {
+        return frames == 120 || frames == 240 || frames == 480 || frames == 960
+            || frames == 1920 || frames == 2880;
+    }
+
+    // 一个媒体单元的时长（ms）。延迟预算与 JB 阈值都按 ms 表达（I10）。
+    [[nodiscard]] double unit_ms() const noexcept
+    {
+        return format.duration_ms(frame_count);
+    }
+
+    [[nodiscard]] bool operator==(const StreamProfile&) const noexcept = default;
+};
+
+} // namespace aqua::session
+
+#endif // AQUA_SESSION_STREAM_PROFILE_H

@@ -2,6 +2,7 @@
 #include "aqua/audio/buffer/buffer_config.h"
 
 #include "aqua/logger/logger.h"
+#include "aqua/session/stream_profile.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/control/control_config.h"
@@ -235,29 +236,30 @@ bool ClientRuntime::start()
         return false;
     }
 
-    if (!connect_result_.audio_format.is_valid()) {
-        log_error("ClientRuntime: server returned invalid audio format");
+    // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级，D12）。
+    // S7 之前只有 PCM 实现。
+    if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
+        log_error_fmt("ClientRuntime: server codec '{}' is not implemented yet (only 'pcm' is available)",
+            audio::media_codec_kind_name(connect_result_.codec));
         stop_locked();
         return false;
     }
-    if (connect_result_.frame_count == 0) {
-        log_error("ClientRuntime: server returned frame_count=0");
+    const session::StreamProfile profile {
+        connect_result_.audio_format, connect_result_.codec, connect_result_.frame_count,
+        connect_result_.timeline_filler,
+    };
+    if (!profile.is_valid()) {
+        log_error_fmt("ClientRuntime: server announced an invalid stream profile "
+                      "(codec={} F={} {}ch/{}Hz)",
+            audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
+            connect_result_.audio_format.channels, connect_result_.audio_format.sample_rate);
         stop_locked();
         return false;
     }
-    const auto remote_frame_bytes = connect_result_.audio_format.frame_bytes();
-    if (remote_frame_bytes == 0
-        || static_cast<std::size_t>(connect_result_.frame_count)
-            > std::numeric_limits<std::size_t>::max() / remote_frame_bytes) {
-        log_error_fmt("ClientRuntime: remote frame geometry overflows (frame_count={} frame_bytes={})",
-            connect_result_.frame_count, remote_frame_bytes);
-        stop_locked();
-        return false;
-    }
-    const auto expected_payload_bytes = static_cast<std::size_t>(connect_result_.frame_count) * remote_frame_bytes;
-    if (expected_payload_bytes == 0 || expected_payload_bytes > aqua::config::UDP_AUDIO_PAYLOAD_BYTES) {
-        log_error_fmt("ClientRuntime: received frame payload {} bytes exceeds UDP safe payload budget {} bytes",
-            expected_payload_bytes, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+    const auto expected_payload_bytes = connect_result_.audio_format.bytes_for_frames(
+        connect_result_.frame_count);
+    if (expected_payload_bytes == 0) {
+        log_error("ClientRuntime: remote frame geometry overflows");
         stop_locked();
         return false;
     }
@@ -536,10 +538,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     frame_bytes_ = frame_bytes;
     // 解码边界：几何在构造期锁定，decode() 只做一次 O(1) 校验（PCM）或
     // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进 JB。
-    decoder_ = audio::make_media_decoder(audio::MediaCodecKind::Pcm, format, frame_count);
+    decoder_ = audio::make_media_decoder(connect_result_.codec, format, frame_count);
     if (!decoder_) {
         log_error_fmt("ClientRuntime::setup_playback: failed to create decoder (codec={} frame_count={} frame_bytes={})",
-            audio::media_codec_kind_name(audio::MediaCodecKind::Pcm), frame_count, frame_bytes);
+            audio::media_codec_kind_name(connect_result_.codec), frame_count, frame_bytes);
         return false;
     }
     audio::JitterBufferConfig cfg;

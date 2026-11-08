@@ -23,6 +23,7 @@ set(AQUA_NET_TEST_SOURCES
         control/control_server_test.cpp
         control/control_client_test.cpp
         session/session_manager_test.cpp
+        session/stream_profile_test.cpp
         runtime/audio_network_dispatcher_test.cpp
         runtime/runtime_state_test.cpp
         runtime/server_runtime_config_test.cpp

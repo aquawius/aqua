@@ -2,6 +2,7 @@
 
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_protocol.h"
+#include "aqua/session/stream_profile.h"
 
 #include <array>
 #include <cstring>
@@ -148,6 +149,12 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.udp_port = ack.udp_port;
     result.udp_family = remote.address().is_v6() ? net::IpFamily::V6 : net::IpFamily::V4;
     result.audio_format = ack.format;
+    result.timeline_filler = ack.timeline_filler;
+    if (ack.codec > static_cast<std::uint8_t>(audio::MediaCodecKind::Opus)) {
+        log_error_fmt("control client: server announced unknown codec {}", ack.codec);
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    result.codec = static_cast<audio::MediaCodecKind>(ack.codec);
     result.frame_count = ack.frame_count;
     if (!result.is_valid()) {
         log_error_fmt("control client: server returned an unusable handshake "
@@ -155,9 +162,19 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
             result.session_id, result.udp_port, result.frame_count, result.audio_format.is_valid());
         return std::unexpected(ControlClientError::MalformedReply);
     }
-    log_debug_fmt("control client: session 0x{:08X} data plane {}:{} (family {})",
-        result.session_id, result.udp_address, result.udp_port,
-        result.udp_family == net::IpFamily::V6 ? "v6" : "v4");
+    // profile 的合法性由**一个**函数判定（S2）：PCM 看 payload 预算，Opus 看 48k 与帧长。
+    const session::StreamProfile profile {
+        result.audio_format, result.codec, result.frame_count, result.timeline_filler };
+    if (!profile.is_valid()) {
+        log_error_fmt("control client: server announced an invalid stream profile "
+                      "(codec={} F={} {}ch/{}Hz)",
+            audio::media_codec_kind_name(result.codec), result.frame_count,
+            result.audio_format.channels, result.audio_format.sample_rate);
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    log_debug_fmt("control client: session 0x{:08X} codec={} data plane {}:{} (family {})",
+        result.session_id, audio::media_codec_kind_name(result.codec), result.udp_address,
+        result.udp_port, result.udp_family == net::IpFamily::V6 ? "v6" : "v4");
     return result;
 }
 

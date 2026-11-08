@@ -96,6 +96,19 @@ TEST(ServerCliContractTest, RejectsFamilyMismatch)
     expect_rejected({ "--ipv4", "::ffff:127.0.0.1" }, "--ipv4");
 }
 
+TEST(ServerCliContractTest, CodecOptionIsParsedAndValidated)
+{
+    const auto pcm = run_server_cli({});
+    ASSERT_EQ(pcm.outcome, aqua::cli::ParseOutcome::Run);
+    EXPECT_EQ(pcm.config.codec, aqua::audio::MediaCodecKind::Pcm);
+
+    const auto opus = run_server_cli({ "--codec", "opus" });
+    ASSERT_EQ(opus.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << opus.stderr_text;
+    EXPECT_EQ(opus.config.codec, aqua::audio::MediaCodecKind::Opus);
+
+    expect_rejected({ "--codec", "flac" }, "--codec");
+}
+
 TEST(ServerCliContractTest, RejectsZeroPorts)
 {
     expect_rejected({ "--tcp-port", "0" }, "--tcp-port");

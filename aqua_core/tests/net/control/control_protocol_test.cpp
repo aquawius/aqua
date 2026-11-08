@@ -247,6 +247,8 @@ TEST(ControlProtocolTest, ConnectAckRoundTripsHandshakeFields)
     ack.udp_port = 50000;
     ack.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
     ack.frame_count = 175;
+    ack.codec = 1; // Opus（仅验证字段透传，不代表已实现）
+    ack.timeline_filler = true;
 
     control::ConnectAck decoded;
     ASSERT_TRUE(round_trip(ack, decoded));
@@ -255,6 +257,8 @@ TEST(ControlProtocolTest, ConnectAckRoundTripsHandshakeFields)
     EXPECT_EQ(decoded.udp_port, 50000);
     EXPECT_EQ(decoded.format, ack.format);
     EXPECT_EQ(decoded.frame_count, 175u);
+    EXPECT_EQ(decoded.codec, 1);
+    EXPECT_TRUE(decoded.timeline_filler);
     EXPECT_TRUE(decoded.detail.empty());
 }
 

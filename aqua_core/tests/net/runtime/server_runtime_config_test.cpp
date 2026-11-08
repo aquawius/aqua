@@ -120,6 +120,13 @@ TEST(ServerRuntimeConfigTest, RejectsZeroPorts)
     expect_start_rejected(cfg);
 }
 
+TEST(ServerRuntimeConfigTest, RejectsUnimplementedCodec)
+{
+    auto cfg = make_valid_config();
+    cfg.codec = aqua::audio::MediaCodecKind::Opus;
+    expect_start_rejected(cfg);
+}
+
 TEST(ServerRuntimeConfigTest, RejectsInvalidGeometry)
 {
     auto cfg = make_valid_config();

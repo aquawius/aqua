@@ -140,6 +140,10 @@ struct ConnectAck {
     std::uint16_t udp_port = 0;
     audio::AudioFormat format;
     std::uint32_t frame_count = 0;
+    // StreamProfile 的编码相关部分：codec 与"源静默用时间线标记"。
+    // 客户端必须支持服务端选定的 codec，否则本次连接失败（不静默降级，D12）。
+    std::uint8_t codec = 0; // audio::MediaCodecKind 的线上取值
+    bool timeline_filler = false;
     std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
 };
 

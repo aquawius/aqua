@@ -18,6 +18,7 @@
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/control/control_protocol.h"
 #include "aqua/session/session_manager.h"
+#include "aqua/session/stream_profile.h"
 
 #include <asio.hpp>
 
@@ -62,8 +63,8 @@ struct ControlServerConfig {
     std::uint16_t tcp_port = 0;
     // 握手下发的数据面端口（D9：不再下发数据面地址）。0 = 配置非法。
     std::uint16_t udp_port = 0;
-    audio::AudioFormat format;
-    std::uint32_t frame_count = 0;
+    // 本次运行的会话 profile（格式 / codec / F / filler）。所有连接共享它。
+    session::StreamProfile profile;
 };
 
 class ControlServer final {

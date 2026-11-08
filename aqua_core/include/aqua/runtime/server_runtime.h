@@ -50,6 +50,8 @@ struct ServerRuntimeConfig {
     std::string ipv6 = config::DEFAULT_UDP_IPV6;
     // 控制面端口（TCP；TCP 媒体与之复用同一条连接）。
     std::uint16_t tcp_port = config::DEFAULT_TCP_PORT;
+    // 会话 codec（`--codec`）。一次运行一个值；广播模型下所有客户端共享它（D12）。
+    audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     // 两族共用的数据面端口。必须 > 0：临时端口一旦被握手通告出去就是错的
     // （本层校验，不依赖 CLI 是否拦过）。
     std::uint16_t udp_port = config::DEFAULT_UDP_PORT;

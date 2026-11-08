@@ -1,0 +1,67 @@
+#include "aqua/session/stream_profile.h"
+
+#include <gtest/gtest.h>
+
+namespace {
+
+using aqua::audio::AudioEncoding;
+using aqua::audio::AudioFormat;
+using aqua::audio::MediaCodecKind;
+using aqua::session::StreamProfile;
+
+constexpr AudioFormat kStereo48F32 { AudioEncoding::PCM_F32LE, 2, 48000 };
+
+} // namespace
+
+TEST(StreamProfileTest, PcmAcceptsAPacketThatFitsTheUdpBudget)
+{
+    // f32 stereo @48k：frame_bytes = 8 ⇒ 175 帧正好 1400 字节。
+    const StreamProfile profile { kStereo48F32, MediaCodecKind::Pcm, 175, false };
+    EXPECT_TRUE(profile.is_valid());
+    EXPECT_NEAR(profile.unit_ms(), 3.646, 0.01);
+}
+
+TEST(StreamProfileTest, PcmRejectsAPacketOverTheUdpBudget)
+{
+    // 176 帧 = 1408 字节 > 1400：不得上线（会在链路层分片）。
+    const StreamProfile profile { kStereo48F32, MediaCodecKind::Pcm, 176, false };
+    EXPECT_FALSE(profile.is_valid());
+}
+
+TEST(StreamProfileTest, InvalidGeometryIsRejectedForEveryCodec)
+{
+    EXPECT_FALSE((StreamProfile { AudioFormat { }, MediaCodecKind::Pcm, 175, false }).is_valid());
+    EXPECT_FALSE((StreamProfile { kStereo48F32, MediaCodecKind::Pcm, 0, false }).is_valid());
+    EXPECT_FALSE((StreamProfile { kStereo48F32, MediaCodecKind::Opus, 0, false }).is_valid());
+}
+
+TEST(StreamProfileTest, OpusRequiresNative48k)
+{
+    // 44.1k 不在 Opus 的原生采样率里：会话必须是 48k，不做隐式重采样。
+    const StreamProfile profile { AudioFormat { AudioEncoding::PCM_F32LE, 2, 44100 },
+        MediaCodecKind::Opus, 480, false };
+    EXPECT_FALSE(profile.is_valid());
+
+    const StreamProfile native { kStereo48F32, MediaCodecKind::Opus, 480, false };
+    EXPECT_TRUE(native.is_valid());
+    EXPECT_NEAR(native.unit_ms(), 10.0, 0.001);
+}
+
+TEST(StreamProfileTest, OpusAcceptsOnlyLegalFrameDurations)
+{
+    for (const std::uint32_t frames : { 120u, 240u, 480u, 960u, 1920u, 2880u }) {
+        EXPECT_TRUE((StreamProfile { kStereo48F32, MediaCodecKind::Opus, frames, false }).is_valid())
+            << frames;
+    }
+    for (const std::uint32_t frames : { 100u, 175u, 481u, 5000u }) {
+        EXPECT_FALSE((StreamProfile { kStereo48F32, MediaCodecKind::Opus, frames, false }).is_valid())
+            << frames;
+    }
+}
+
+TEST(StreamProfileTest, OpusIsNotConstrainedByThePcmBudget)
+{
+    // 60ms 的 Opus 帧在 PCM 口径下远超 1400 字节，但编码后只有几十~几百字节。
+    const StreamProfile profile { kStereo48F32, MediaCodecKind::Opus, 2880, false };
+    EXPECT_TRUE(profile.is_valid());
+}

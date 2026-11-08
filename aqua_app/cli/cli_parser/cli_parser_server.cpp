@@ -48,6 +48,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
         ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50000.",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
+        ("codec", "Session codec: pcm|opus. One value per run; every client shares it (broadcast model). A client that cannot decode it is rejected at Connect instead of being silently downgraded. Default pcm.",
+            cxxopts::value<std::string>()->default_value("pcm"))
         ("audio-encoding", "PCM sample encoding for the stream; allowed values: s16|s24|s32|f32|u8. Must be set together with --audio-channels and --audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
         ("audio-channels", "Number of audio channels in the stream. Must be set together with --audio-encoding and --audio-sample-rate; omit all three to use the capture device's default format.",
@@ -173,6 +175,15 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::Error;
         }
 
+        const auto codec_name = result["codec"].as<std::string>();
+        if (codec_name == "pcm") {
+            config.codec = aqua::audio::MediaCodecKind::Pcm;
+        } else if (codec_name == "opus") {
+            config.codec = aqua::audio::MediaCodecKind::Opus;
+        } else {
+            std::cerr << "invalid --codec: expected pcm|opus\n";
+            return ParseOutcome::Error;
+        }
         config.frame_count = requested_packet_frames;
         config.udp_port = result["udp-port"].as<std::uint16_t>();
         if (config.udp_port == 0) {

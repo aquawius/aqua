@@ -41,6 +41,7 @@ packet-frames：自动 = min(MTU 预算帧数, 5ms 帧数)；包时长 <0.5ms �
 --ipv6                控制面 + 数据面共用的 IPv6 绑定地址（或 none 关闭），默认 ::
 --tcp-port              控制面 TCP 端口，默认 50051
 --udp-port              两族共用的数据面 UDP 端口，默认 50000
+--codec                 pcm|opus，一次运行一个值；客户端不支持即 Connect 失败，默认 pcm
 --audio-encoding              s16|s24|s32|f32|u8；需与 channels/sample-rate 一起指定
 --audio-channels              声道数；需与 encoding/sample-rate 一起指定
 --audio-sample-rate           采样率 Hz；需与 encoding/channels 一起指定

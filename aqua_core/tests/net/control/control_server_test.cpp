@@ -137,8 +137,12 @@ struct ServerFixture {
         config.ipv6 = std::move(ipv6);
         config.tcp_port = 0; // 内核分配，避免端口冲突
         config.udp_port = udp_port;
-        config.format = audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 };
-        config.frame_count = kFrameCount;
+        config.profile = aqua::session::StreamProfile {
+            audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
+            audio::MediaCodecKind::Pcm,
+            kFrameCount,
+            false,
+        };
         server = std::make_unique<control::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();
@@ -277,8 +281,12 @@ TEST(ControlServerTest, StartRejectsInvalidConfig)
     control::ControlServerConfig config;
     config.ipv4 = "127.0.0.1";
     config.udp_port = 0; // 握手下发的数据面端口非法
-    config.format = audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 };
-    config.frame_count = kFrameCount;
+    config.profile = aqua::session::StreamProfile {
+        audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
+        audio::MediaCodecKind::Pcm,
+        kFrameCount,
+        false,
+    };
     control::ControlServer server(sessions, config);
     const auto started = server.start();
     ASSERT_FALSE(started.has_value());
