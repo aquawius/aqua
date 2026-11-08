@@ -39,8 +39,9 @@ std::uint32_t TargetController::floor_target(const TargetControllerParams& param
     // 返回后即调用，不必等 500ms 的 poll）。
     const std::uint32_t geometric_floor
         = params.geometric_floor_slots != 0 ? params.geometric_floor_slots + 1u : 0u;
-    const std::uint32_t floor = std::max<std::uint32_t>(
-        geometric_floor, std::max<std::uint32_t>(1, params.min_target_slots));
+    const auto min_slots = effective_min_target_slots(params.min_target_ms,
+        params.slot_ms, params.min_target_slots);
+    const std::uint32_t floor = std::max<std::uint32_t>(geometric_floor, min_slots);
     // 夹到容量之内：地板超过容量是病态配置（callback 一次要吃掉整个 buffer
     // 还多），此时可用的最小值就是容量本身。调用方（ClientRuntime 起步水位）
     // 拿到的必须是一个能直接用、且不会超过容量的值。
@@ -54,7 +55,8 @@ TargetController::TargetController(const TargetControllerParams& params) noexcep
     // 病态配置下会直接 fast-fail）。
     : packet_ms_(params.packet_ms > 0.0 ? params.packet_ms
                                         : config::JB_ADAPTIVE_DEFAULT_PACKET_MS)
-    , min_target_param_(std::max<std::uint32_t>(1, params.min_target_slots))
+    , min_target_param_(effective_min_target_slots(params.min_target_ms,
+          params.slot_ms, params.min_target_slots))
     , min_target_(std::min(floor_target(params),
           std::max<std::uint32_t>(1, params.capacity_slots)))
     , max_target_(std::max<std::uint32_t>(1, params.capacity_slots))

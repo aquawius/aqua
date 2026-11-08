@@ -118,9 +118,9 @@ enum class TargetPath : std::uint8_t {
     return "unknown";
 }
 
-// 结构下限（槽）=「一次 pull 要吃的槽数」+「一批到达（10ms 采集块）的槽数」- 1。
-// 减 1 是因为 floor_target() 自己会 +1 作为调度余量，合起来正好是一个 pull + 一个
-// 采集块。
+// 结构下限（槽）= ceil((一次 pull 的帧数 + 一批到达的帧数) / F)。
+// floor_target() 会再 +1 作为调度余量；换算用帧数而不是"槽数相加"，否则 Opus 的
+// 零头（pull 0.7 槽）会被抹掉。
 //
 // 为什么不能只算 pull：实测（同机环回，F=175、pull=336、10ms 采集块）只按 pull 算
 // 时结构下限只有 2 槽，水位被压到 3 槽，播放头消费速度比生产快约 20%，每 ~40ms
@@ -129,14 +129,26 @@ enum class TargetPath : std::uint8_t {
 //
 // 采集块按 10ms 名义值算：客户端不知道服务端的真实块大小，但 WASAPI 共享引擎、
 // AAudio 低延迟路径以及采集超时都是 10ms 量级，用它做结构下限是安全上界。
+// 硬下限的生效值：min_target_ms 优先（毫秒口径），否则用槽。
+[[nodiscard]] constexpr std::uint32_t effective_min_target_slots(
+    double min_target_ms, double slot_ms, std::uint32_t min_target_slots) noexcept
+{
+    if (min_target_ms > 0.0 && slot_ms > 0.0) {
+        const double slots = min_target_ms / slot_ms;
+        const auto rounded = static_cast<std::uint32_t>(slots);
+        const auto ceil_slots = rounded + (static_cast<double>(rounded) < slots ? 1u : 0u);
+        return ceil_slots != 0 ? ceil_slots : 1u;
+    }
+    return min_target_slots != 0 ? min_target_slots : 1u;
+}
+
 [[nodiscard]] constexpr std::uint32_t geometric_floor_slots(std::uint32_t pull_frames,
     std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
 {
     if (pull_frames == 0 || frame_count == 0) {
         return 0;
     }
-    const std::uint64_t pull_slots
-        = (static_cast<std::uint64_t>(pull_frames) + frame_count - 1) / frame_count;
+    // 一批到达 = 10ms 采集块；采样率未知时退化成"一个包"。
     std::uint64_t block_frames = frame_count;
     if (sample_rate != 0) {
         block_frames = static_cast<std::uint64_t>(sample_rate) / 100;
@@ -144,9 +156,13 @@ enum class TargetPath : std::uint8_t {
             block_frames = 1;
         }
     }
-    const std::uint64_t block_slots = (block_frames + frame_count - 1) / frame_count;
-    const std::uint64_t total = pull_slots + block_slots;
-    return static_cast<std::uint32_t>(total > 0 ? total - 1 : 0);
+    // 直接用帧数算总和再除以 F，而不是"pull 槽数 + 块槽数"：后者在 Opus
+    // （pull 0.7 槽、块 1 槽）上会把零头抹掉——实测 2 槽仍每 ~30ms 饿死一次，
+    // 3 槽才干净；用帧数总和向上取整正好给出 3。
+    const std::uint64_t total_frames
+        = static_cast<std::uint64_t>(pull_frames) + block_frames;
+    const std::uint64_t total_slots = (total_frames + frame_count - 1) / frame_count;
+    return static_cast<std::uint32_t>(total_slots);
 }
 
 struct TargetControllerParams {
@@ -158,6 +174,10 @@ struct TargetControllerParams {
     // target 硬下限。**有效下限 = max(本值, 几何地板 + 1)**——几何地板无条件
     // 托底，本值只能抬高、不能压低。默认 3，取值理由见
     // config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_SLOTS。
+    // 毫秒口径的硬下限：>0 时优先于 min_target_slots，跨 codec 得到相同物理下限。
+    double min_target_ms = 0.0;
+    // 一槽多少毫秒（1000 × F / 采样率）。换算 min_target_ms 用；0 = 未知。
+    double slot_ms = 0.0;
     std::uint32_t min_target_slots = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_SLOTS;
     std::uint32_t initial_target_slots
         = config::JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS; // 起步：快启与安全的折中

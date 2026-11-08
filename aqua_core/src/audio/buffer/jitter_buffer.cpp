@@ -107,6 +107,21 @@ namespace {
 // 这里给 correction 加一层"最多吃掉一半 target"的相对封顶：高 target 区间
 // （固定模式 / 大缓冲）max_step 仍然先绑定，行为逐值不变；只有低 target 区间
 // ——也就是 max_step 相对 target 失控的那个区间——才真正起作用。
+// 容量解析：capacity_ms > 0 时按毫秒换算（跨 codec 一致），否则用槽值。
+// 换算结果夹到 [JB_MIN_CAPACITY_SLOTS, JB_MAX_CAPACITY_SLOTS]。
+[[nodiscard]] std::uint32_t resolve_capacity_slots(const JitterBufferConfig& config) noexcept
+{
+    if (config.capacity_ms <= 0.0) {
+        return config.capacity_slots;
+    }
+    const auto converted = config::slots_for_ms(config.capacity_ms, config.frame_count,
+        config.format.sample_rate);
+    if (converted == 0) {
+        return config.capacity_slots; // 采样率未知：退回槽口径
+    }
+    return std::clamp(converted, config::JB_MIN_CAPACITY_SLOTS, config::JB_MAX_CAPACITY_SLOTS);
+}
+
 std::uint32_t cap_step_by_target(std::uint32_t step, std::uint32_t target) noexcept
 {
     const std::uint32_t relative_cap = std::max<std::uint32_t>(1u, target / 2u);
@@ -182,7 +197,7 @@ void apply_adaptive_bands(JitterBufferConfig& cfg, std::uint32_t capacity_slots,
 }
 
 JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
-    : capacity_(config.capacity_slots)
+    : capacity_(resolve_capacity_slots(config))
     , frame_count_(config.frame_count)
     , frame_bytes_(config.format.frame_bytes())
     , silence_byte_(config.format.silence_byte())
@@ -279,6 +294,14 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
     // 这 1 格两边）。去量化后倍率恒等于 ratio/0.6（固定模式的 band/target
     // 倍率），只与当前 target 有关，与启动历史、容量无关。
     const double target_base = static_cast<double>(target_slots_.load(std::memory_order_relaxed));
+    // 高侧余量：毫秒口径 → 槽（至少 1）。采样率未知时退回 2 槽的旧行为。
+    {
+        const auto margin = config.frame_count != 0 && config.format.sample_rate != 0
+            ? config::slots_for_ms(config::JB_BAND_MIN_HIGH_MARGIN_MS, config.frame_count,
+                  config.format.sample_rate)
+            : 0u;
+        band_min_high_margin_slots_ = margin != 0 ? margin : 2u;
+    }
     const double cap = static_cast<double>(capacity_);
     band_wl_per_target_ = (config.warning_low * cap) / target_base;
     band_nl_per_target_ = (config.normal_low * cap) / target_base;
@@ -299,11 +322,11 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
         // 绝对余量只在容量装得下时生效：{normal_high, warning_high} 上面还要留
         // 至少 1 槽，否则小容量（N=4）会把 warning 带压到 normal 上、改变原有
         // 行为。容量足够时（N>=8 的常见场景）余量才真正放开。
-        const auto margin_nh = (t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 1 <= capacity_)
-            ? t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS
+        const auto margin_nh = (t + band_min_high_margin_slots_ + 1 <= capacity_)
+            ? t + band_min_high_margin_slots_
             : normal_high_prop;
-        const auto margin_wh = (t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 2 <= capacity_)
-            ? t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 1
+        const auto margin_wh = (t + band_min_high_margin_slots_ + 2 <= capacity_)
+            ? t + band_min_high_margin_slots_ + 1
             : warning_high_prop;
         band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalHigh]
             = std::max(normal_high_prop, margin_nh);

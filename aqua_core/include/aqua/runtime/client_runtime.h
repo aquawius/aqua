@@ -59,7 +59,11 @@ enum class MediaTransportKind : std::uint8_t {
 
 struct ClientRuntimeConfig {
     MediaTransportKind media_transport = MediaTransportKind::Udp;
-    std::uint32_t jb_capacity_slots = config::JB_DEFAULT_CAPACITY_SLOTS;
+    // 容量/硬下限的**权威单位是毫秒**（S4-b）：槽不是无量纲的，同一个 3 槽在
+    // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
+    // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
+    double jb_capacity_ms = config::JB_DEFAULT_CAPACITY_MS;
+    std::uint32_t jb_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
     // Phase 1 自适应 target（默认开）：开 = JB 起步用小水位 + TargetController
@@ -78,7 +82,8 @@ struct ClientRuntimeConfig {
     // target 硬下限（槽）。有效下限 = max(本值, 几何地板 + 1)：几何地板无条件
     // 托底，本旋钮只用于**抬高**最低延迟，压不到地板以下。语义见
     // audio::TargetControllerParams::min_target_slots。
-    std::uint32_t jb_min_target_slots = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_SLOTS;
+    double jb_min_target_ms = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS;
+    std::uint32_t jb_min_target_slots = 0;
     // stall 峰值项的上限（槽）= `--jb-stall-peak-cap`。stall 是"已经发生的恢复
     // 风险信号"，不是新的 steady-state 延迟要求；本值决定一次孤立大 stall 最多
     // 把 target 推多高。
@@ -378,6 +383,9 @@ private:
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
     std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
+    // 解析后的几何（毫秒口径 → 槽），随会话固定；诊断与日志都读它。
+    std::uint32_t resolved_capacity_slots_ = 0;
+    std::uint32_t resolved_min_target_slots_ = 0;
     mutable diagnostics::LeadTrend lead_trend_;
     // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
     std::vector<std::byte> silence_slot_;

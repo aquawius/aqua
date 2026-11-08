@@ -424,6 +424,48 @@ inline constexpr double JB_CONTROL_LOG_REJECT_INTERVAL_MS = 1000.0;
 // 不节流就会在一次长断流里刷出成百上千行。同样是**日志节奏**。
 inline constexpr std::uint32_t JB_CONTROL_LOG_REANCHOR_PROBE_EVERY = 128;
 
+// ---- 毫秒口径（S4-b）----
+//
+// 槽不是无量纲的：F=175 时一槽 3.65ms，Opus F=480 时一槽 10ms。同一个"3 槽"
+// 在两种 codec 下差 2.7 倍。所以**水位参数的权威单位是毫秒**，槽只在构造期
+// 由采样率和 F 换算出来（存储仍按槽，因为那是环的物理单位）。
+//
+// 默认值取"今天的 f32 PCM（F=175@48k，3.645ms/槽）"的等价毫秒：
+//   30 槽 × 3.645ms = 109.4 → 110ms
+//   3 槽 × 3.645ms  = 10.9  → 11ms
+// 于是 PCM 侧换算回来仍是 30/3 槽（行为零变化），Opus 侧自动得到 110/11ms
+// 对应的 11/2 槽（而不是旧口径的 30/3 槽 = 300/30ms）。
+inline constexpr double JB_DEFAULT_CAPACITY_MS = 110.0;
+inline constexpr double JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11.0;
+
+// 水位带高侧的绝对最小余量：以前是"2 槽"，那是 F=175 时的经验值；换成 Opus
+// 就变成 20ms，等于换了一套调参。改成毫秒后两种 codec 得到同样的物理余量。
+inline constexpr double JB_BAND_MIN_HIGH_MARGIN_MS = 7.3;
+
+// 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
+//
+// 取整方向是有讲究的：默认毫秒值是按"30 槽 / 3 槽"反推出来的，四舍五入才能
+// 让 PCM 基线逐值不变（11ms / 3.645ms = 3.02 → 3）；向上取整会变成 4 槽，
+// 悄悄把最低延迟抬高一整包。需要"至少 N ms"语义的地方由 floor_target 的 +1
+// 与结构下限负责，不需要在这里再向上取整。
+[[nodiscard]] constexpr std::uint32_t slots_for_ms(
+    double ms, std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+{
+    if (ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
+        return 0;
+    }
+    const double slot_ms = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(sample_rate);
+    if (slot_ms <= 0.0) {
+        return 0;
+    }
+    const double slots = ms / slot_ms;
+    if (slots >= 0xFFFFFFFFu) {
+        return 0xFFFFFFFFu;
+    }
+    // 四舍五入：默认毫秒值是按"30 槽 / 3 槽"反推的，向上取整会变成 31/4。
+    const auto rounded = static_cast<std::uint32_t>(slots + 0.5);
+    return rounded != 0 ? rounded : 1u;
+}
 } // namespace aqua::config
 
 #endif // AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H

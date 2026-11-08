@@ -198,8 +198,9 @@ bool ClientRuntime::start()
         stop_locked();
         return false;
     }
-    if (config_.jb_capacity_slots < config::JB_MIN_CAPACITY_SLOTS
-        || config_.jb_capacity_slots > config::JB_MAX_CAPACITY_SLOTS) {
+    if (config_.jb_capacity_slots != 0
+        && (config_.jb_capacity_slots < config::JB_MIN_CAPACITY_SLOTS
+            || config_.jb_capacity_slots > config::JB_MAX_CAPACITY_SLOTS)) {
         log_error_fmt("ClientRuntime: jb_capacity_slots must be {}..{}",
             config::JB_MIN_CAPACITY_SLOTS, config::JB_MAX_CAPACITY_SLOTS);
         stop_locked();
@@ -286,7 +287,7 @@ bool ClientRuntime::start()
     }
 
     log_debug_fmt("ClientRuntime: validated remote stream geometry: payload_bytes={} jb_capacity={}",
-        expected_payload_bytes, config_.jb_capacity_slots);
+        expected_payload_bytes, resolved_capacity_slots_);
     // proto keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
     // 即 Degraded（supervision 观察到后 stop + 退出），不重试。
     control_.start_keepalive(connect_result_.session_id, config::CONTROL_KEEPALIVE_INTERVAL,
@@ -301,7 +302,7 @@ bool ClientRuntime::start()
         return false;
     }
     log_debug_fmt("ClientRuntime playback/JitterBuffer pipeline ready: frame_count={} frame_bytes={} jb_slots={}",
-        frame_count_, frame_bytes_, config_.jb_capacity_slots);
+        frame_count_, frame_bytes_, resolved_capacity_slots_);
 
     // ---- 数据面：两种传输，二选一 ----
     // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → JB"helper，
@@ -439,7 +440,7 @@ bool ClientRuntime::start()
             connect_result_.audio_format.channels,
             connect_result_.audio_format.sample_rate,
             connect_result_.frame_count,
-            config_.jb_capacity_slots);
+            resolved_capacity_slots_);
         // playback 已启动：若首 callback 已带出实际帧数，立即校正几何地板；
         // 否则（首回调未达）由 poll_control 的 500ms tick 兜底。
         sync_geometric_floor();
@@ -559,7 +560,7 @@ std::uint32_t ClientRuntime::jb_used_slots() const noexcept
 
 std::uint32_t ClientRuntime::jb_capacity_slots() const noexcept
 {
-    return jb_ ? jb_->capacity_slots() : 0;
+    return resolved_capacity_slots_;
 }
 
 std::uint64_t ClientRuntime::jb_reanchor_count() const noexcept
@@ -614,8 +615,19 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     lead_trend_.reset();
+    // 毫秒口径 → 槽（S4-b）：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
+    // PCM f32（F=175@48k）换算回 30/3 槽，与旧行为逐值一致；Opus（F=480）得到
+    // 11/2 槽 = 110/20ms，而不是旧口径的 300/30ms。
+    const auto resolved_capacity_slots = config_.jb_capacity_slots != 0
+        ? config_.jb_capacity_slots
+        : config::slots_for_ms(config_.jb_capacity_ms, frame_count, format.sample_rate);
+    const auto resolved_min_target_slots = config_.jb_min_target_slots != 0
+        ? config_.jb_min_target_slots
+        : config::slots_for_ms(config_.jb_min_target_ms, frame_count, format.sample_rate);
+    resolved_capacity_slots_ = resolved_capacity_slots;
+    resolved_min_target_slots_ = resolved_min_target_slots;
     audio::JitterBufferConfig cfg;
-    cfg.capacity_slots = config_.jb_capacity_slots;
+    cfg.capacity_slots = resolved_capacity_slots;
     cfg.format = format;
     cfg.frame_count = frame_count;
     // Phase 2：concealment 由 Runtime 配置决定（组件默认关，产品默认开）。
@@ -650,10 +662,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // busy≈25% rx、underrun≈30%，UDP 零丢包但声音全破）。上 1/3 留给
         // 抖动吸收，与固定模式的 0.6 target / 0.9 ceiling 是同一结构。
         controller_params.capacity_slots = std::max<std::uint32_t>(1,
-            static_cast<std::uint32_t>(static_cast<double>(config_.jb_capacity_slots)
+            static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
                 * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO));
         controller_params.packet_ms = packet_ms;
-        controller_params.min_target_slots = config_.jb_min_target_slots;
+        // 毫秒口径的硬下限（跨 codec 一致）+ 槽兜底：控制器内部仍按槽决策。
+        controller_params.min_target_ms = config_.jb_min_target_ms;
+        controller_params.slot_ms = packet_ms;
+        controller_params.min_target_slots = resolved_min_target_slots;
         // stall 峰值项上限与欠载惩罚步长透传（--jb-stall-peak-cap /
         // --jb-underrun-penalty）：两者都是"分离峰值项/反馈项各自贡献"的对照点。
         // 0 是合法极值（分别 = 关闭峰值项 / 关闭整条反馈闭环），语义见 buffer_config.h。
@@ -698,7 +713,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // 离线回放 harness（tests/audio/jitter_control_replay_test.cpp）必须与生产
         // 用同一份口径，否则"仿真里的带几何"和实际跑的会悄悄分叉。理由与不变量
         // 见该函数上方注释。
-        audio::apply_adaptive_bands(cfg, config_.jb_capacity_slots, adaptive_initial_target);
+        audio::apply_adaptive_bands(cfg, resolved_capacity_slots, adaptive_initial_target);
     }
     auto jb = audio::JitterBuffer::create(cfg);
     if (!jb) {

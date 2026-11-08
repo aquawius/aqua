@@ -646,16 +646,15 @@ TEST(TargetControllerTest, NearFieldKeepsSlowFall)
 // 这条公式是实测出来的：只按 pull 算会让播放头消费比生产快 ~20%，每 40ms 饿死一次。
 TEST(TargetControllerTest, GeometricFloorCountsOnePullPlusOneCaptureBlock)
 {
-    // 48k / F=175（3.65ms 包） / pull=336（7ms callback）
-    //   pull  = ceil(336/175) = 2
-    //   block = ceil(480/175) = 3
-    //   结果  = 2 + 3 - 1 = 4  → floor_target = 5 槽 = 18.2ms
-    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 48000), 4u);
-    // Opus（F=480，10ms 包）：pull=1、block=1 → 1 → floor_target = 2 槽 = 20ms
-    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 480, 48000), 1u);
+    // 48k / F=175 / pull=336 / 10ms 采集块（480 帧）：
+    //   ceil((336 + 480) / 175) = ceil(4.66) = 5 → floor_target = 6 槽 = 21.9ms
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 48000), 5u);
+    // Opus（F=480）：ceil(816/480) = 2 → floor_target = 3 槽 = 30ms
+    // （实测 2 槽仍每 ~30ms 饿死一次，3 槽才干净）
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 480, 48000), 2u);
     // 病态/未就绪输入
     EXPECT_EQ(aqua::audio::geometric_floor_slots(0, 175, 48000), 0u);
     EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 0, 48000), 0u);
     // 采样率未知时退化成"一个包作为一块"
-    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 0), 2u);
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 0), 3u);
 }

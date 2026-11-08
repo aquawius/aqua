@@ -291,3 +291,16 @@ JB 调优旋钮在 App 高级页的呈现约定（2026-09 起）：
   随机），session id 为 u32；
 - 一个 datagram 承载一个完整 AudioFrame；
 - Server 一次运行期间 `AudioFormat` 与 F 固定（设备可切换，格式不可变）。
+
+## 客户端抖动缓冲：毫秒口径（S4-b）
+
+| 选项 | 单位 | 默认 | 语义 |
+|---|---|---|---|
+| `--jb-capacity-ms` | ms | 110 | 缓冲容量（延迟/稳定性的主旋钮），跨 codec 一致 |
+| `--jb-min-target-ms` | ms | 11 | 自适应 target 的硬下限 |
+| `--jb-capacity` | 槽 | 0 | 显式槽覆盖；0 = 由 `--jb-capacity-ms` 推导 |
+| `--jb-min-target` | 槽 | 0 | 同上 |
+
+换算发生在连接建立时（需要会话的 F 与采样率）。PCM f32（F=175@48k）换算回 30/3 槽，
+与旧版本逐值一致；Opus（F=480）得到 11/2 槽，即同样的 110ms/20ms 物理含义，而不是旧口径
+的 300ms/30ms。
