@@ -15,6 +15,7 @@
 # 经各核心目标的 PUBLIC include 路径对外可见（#include <aqua/version.h>）。
 
 find_package(asio CONFIG REQUIRED)
+find_package(opus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 
 # ---- 控制面：自有 TCP 协议（net/control/），不再依赖 gRPC / protobuf ----
@@ -34,7 +35,7 @@ add_library(aqua_core_base STATIC
         src/session/session_manager.cpp
         src/net/address/address_utils.cpp
         src/net/address/ip_family.cpp
-        src/audio/codec/pcm_media_codec.cpp
+        src/audio/codec/media_codec.cpp
         src/audio/devices/audio_device_manager_factory.cpp
         src/audio/devices/device_set_poller.cpp
         src/net/udp/udp_transport.cpp
@@ -115,6 +116,7 @@ foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
     target_link_libraries(${core_target} PUBLIC
             asio::asio
             spdlog::spdlog
+            Opus::opus
     )
     if (WIN32)
         target_compile_definitions(${core_target} PUBLIC

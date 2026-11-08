@@ -94,3 +94,25 @@ struct StreamProfile {
 
 握手字段：`ConnectAck` 新增 `codec(u8)` 与 `timeline_filler(u8)`；`ConnectAck` 的
 `format` / `frame_count` 就是 profile 的对应字段。
+
+## Opus 实现（S7）
+
+| 项 | 取值 |
+|---|---|
+| 采样率 | 48k（`opus_encoder_create(48000, ...)`） |
+| 输入/输出 PCM | `s16` 或 `f32`（`opus_encode` / `opus_encode_float`），其它编码在工厂直接拒绝 |
+| 帧长 F | {120,240,480,960,1920,2880}；auto-F 在 Opus 会话里取 **480（10ms）**，与 MTU 无关 |
+| 码率 | 立体声 128 kbps / 单声道 64 kbps（构造期设一次） |
+| DTX | **关**。DTX 会在静音期产出 0 字节包，与"一包一个 F 帧媒体单元"冲突；源静默由 S6 的时间线标记表达 |
+| In-band FEC | 先关。开启后的"事后恢复上一包"需要 push 侧补洞 API，属于后续阶段 |
+| 复杂度 | 5（0..10） |
+
+契约不变：`encode()` 返回变长 payload、`decode()` 必须恰好还给 F 帧；解码器输出缓冲在构造期
+按 `F × frame_bytes` 预分配，`decode()` 不分配。解码失败（长度为 0、超过上限、产出帧数不等于 F）
+一律返回空 span，由调用方丢弃——绝不把半截 PCM 塞进 JB。
+
+**第一帧的能量会低于稳态**：Opus 有 lookahead，单帧往返会损失一部分能量，测试因此统计 10 帧里
+的后 9 帧（≥0.8×、≤1.2× 输入能量）。
+
+PT：PCM = 96，Opus = 97（wire 上唯一的区分）。`UdpClient` 对 PCM 做**精确** payload 校验，
+对 Opus 只校验上限（`exact_payload=false`）。

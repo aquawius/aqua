@@ -51,6 +51,8 @@ enum class PacketType : std::uint8_t {
 
 // RTP 音频负载类型（动态区）：96 = PCM-LE 裸流；97 预留给 Opus。
 inline constexpr std::uint8_t kRtpPayloadTypePcm = 96;
+// 97 = Opus 编码包（变长：媒体时长恒为 F，字节数由 codec 决定）。
+inline constexpr std::uint8_t kRtpPayloadTypeOpus = 97;
 
 inline constexpr std::size_t kPacketTypeBytes = 1;
 inline constexpr std::size_t kRtpHeaderBytes = 12;
@@ -123,7 +125,8 @@ class NetworkFrame {
 public:
     // 工厂：构造各类型帧。
     [[nodiscard]] static NetworkFrame audio(std::uint16_t sequence, std::uint32_t timestamp,
-        std::uint32_t ssrc, std::span<const std::byte> payload);
+        std::uint32_t ssrc, std::span<const std::byte> payload,
+        std::uint8_t payload_type = kRtpPayloadTypePcm);
     [[nodiscard]] static NetworkFrame heartbeat(std::uint32_t session_id);
     [[nodiscard]] static NetworkFrame heartbeat_ack(std::uint32_t session_id);
 

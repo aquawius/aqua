@@ -81,10 +81,18 @@ namespace {
     }
 
     [[nodiscard]] std::uint32_t resolve_effective_frame_count(
-        std::uint32_t requested, const audio::AudioFormat& format) noexcept
+        std::uint32_t requested, const audio::AudioFormat& format,
+        audio::MediaCodecKind codec) noexcept
     {
         if (!format.is_valid()) {
             return 0;
+        }
+        if (codec == audio::MediaCodecKind::Opus) {
+            // Opus 的 F 由 codec 帧长决定（默认 10ms = 480），与 MTU / 包时长上限无关。
+            if (requested == 0) {
+                return 480;
+            }
+            return session::StreamProfile::is_valid_opus_frame_count(requested) ? requested : 0;
         }
         std::uint32_t frames = 0;
         if (requested == 0) {
@@ -270,7 +278,7 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , device_mgr_(audio::create_device_manager())
     , effective_capture_device_(resolve_effective_capture_device(config_, device_mgr_.get()))
     , effective_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
-    , effective_frame_count_(resolve_effective_frame_count(config_.frame_count, effective_format_))
+    , effective_frame_count_(resolve_effective_frame_count(config_.frame_count, effective_format_, config_.codec))
     // 容量下限 MIN_AUDIO_QUEUE_CAPACITY_SLOTS（> pacing 追赶深度）：小于它时队列
     // 会先于追赶触发而丢最新帧，积压永远排不空、pacing 名存实亡。
     , effective_audio_queue_capacity_slots_(config_.audio_queue_capacity_slots
@@ -393,13 +401,6 @@ bool ServerRuntime::start()
         .frame_count = effective_frame_count_,
         .timeline_filler = false,
     };
-    if (config_.codec != audio::MediaCodecKind::Pcm) {
-        // S7 之前只有 PCM 实现。明确拒绝，不静默回落到 PCM（D12）。
-        log_error_fmt("ServerRuntime: codec '{}' is not implemented yet (only 'pcm' is available)",
-            audio::media_codec_kind_name(config_.codec));
-        stop_locked();
-        return false;
-    }
     if (!profile.is_valid()) {
         // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
         // StreamProfile::is_valid 里，不会散落到 runtime。

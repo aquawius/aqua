@@ -82,8 +82,10 @@ public:
     // datagram 的 payload 尺寸，为 0 时拒绝。net 层不关心音频 domain 的 frame_count。
     // socket 的打开是 set_remote() 的职责（按远端地址族选 IPv4/IPv6）；此处不再
     // 兜底 open()——UdpTransport::open() 硬编码 0.0.0.0，会把 v6 客户端锁死在 v4。
+    // exact_payload=true：payload 必须**恰好**等于 expected_payload_bytes（PCM 定长）；
+    // false：payload 只受 expected_payload_bytes 上限约束（Opus 变长包）。
     [[nodiscard]] std::expected<void, NetError> start_receive(std::size_t expected_payload_bytes,
-        FrameHandler on_frame);
+        FrameHandler on_frame, bool exact_payload = true);
 
     // 启动存活定时器并立即发送首个 heartbeat（须已 set_remote；one-shot，重复调用忽略）。
     // session_id 来自 gRPC ConnectResponse；handshake_interval 为握手期节奏

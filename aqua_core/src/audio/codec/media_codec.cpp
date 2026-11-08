@@ -1,0 +1,266 @@
+#include "aqua/audio/codec/media_codec.h"
+
+#include "aqua/logger/logger.h"
+
+#include <opus.h>
+
+#include <cstring>
+#include <vector>
+
+namespace aqua::audio {
+
+namespace {
+
+    // ---- PCM passthrough ----
+    // payload 就是 PCM 字节，不做拷贝。只校验几何（F 帧 × frame_bytes），把"这一帧
+    // 是不是我能解释的媒体单元"变成编解码层的统一约束——Opus 实现也要过同一道门。
+    class PcmMediaEncoder final : public MediaEncoder {
+    public:
+        PcmMediaEncoder(const AudioFormat& format, std::uint32_t frame_count)
+            : frame_count_(frame_count)
+            , frame_bytes_(format.bytes_for_frames(frame_count))
+        {
+        }
+
+        [[nodiscard]] MediaCodecKind codec() const noexcept override
+        {
+            return MediaCodecKind::Pcm;
+        }
+
+        [[nodiscard]] std::span<const std::byte> encode(const AudioFrame& frame) noexcept override
+        {
+            if (frame_bytes_ == 0 || frame.frame_count != frame_count_
+                || frame.data.size() != frame_bytes_) {
+                return { };
+            }
+            return frame.data;
+        }
+
+    private:
+        std::uint32_t frame_count_ = 0;
+        std::size_t frame_bytes_ = 0;
+    };
+
+    class PcmMediaDecoder final : public MediaDecoder {
+    public:
+        PcmMediaDecoder(const AudioFormat& format, std::uint32_t frame_count)
+            : frame_count_(frame_count)
+            , frame_bytes_(format.bytes_for_frames(frame_count))
+        {
+        }
+
+        [[nodiscard]] MediaCodecKind codec() const noexcept override
+        {
+            return MediaCodecKind::Pcm;
+        }
+
+        [[nodiscard]] std::span<const std::byte> decode(
+            std::span<const std::byte> payload, std::uint32_t frame_count) noexcept override
+        {
+            if (frame_bytes_ == 0 || frame_count != frame_count_
+                || payload.size() != frame_bytes_) {
+                return { };
+            }
+            return payload;
+        }
+
+    private:
+        std::uint32_t frame_count_ = 0;
+        std::size_t frame_bytes_ = 0;
+    };
+
+    // ---- Opus ----
+    //
+    // 编码器/解码器状态在**构造期**分配；encode()/decode() 不分配、不加锁、不打日志
+    // ——它们分别跑在 dispatcher worker 与 UDP receive strand 上。
+    //
+    // 会话 PCM 格式只允许 s16 或 f32（Opus 原生输入/输出），由 StreamProfile 保证；
+    // 这里再拒一次，避免工厂被直接调用时绕过约束。
+    [[nodiscard]] bool opus_supported_encoding(AudioEncoding encoding) noexcept
+    {
+        return encoding == AudioEncoding::PCM_S16LE || encoding == AudioEncoding::PCM_F32LE;
+    }
+
+    // opus_encode 的输出上界：官方保证单帧不超过 1275 字节/声道（20ms），
+    // 按 60ms 帧与多头开销留足余量。
+    constexpr std::size_t kMaxOpusPayloadBytes = 4096;
+
+    class OpusMediaEncoder final : public MediaEncoder {
+    public:
+        OpusMediaEncoder(const AudioFormat& format, std::uint32_t frame_count)
+            : format_(format)
+            , frame_count_(frame_count)
+            , frame_bytes_(format.bytes_for_frames(frame_count))
+            , payload_(kMaxOpusPayloadBytes)
+        {
+            int error = OPUS_OK;
+            encoder_ = opus_encoder_create(48000, static_cast<int>(format.channels),
+                OPUS_APPLICATION_AUDIO, &error);
+            if (encoder_ == nullptr || error != OPUS_OK) {
+                log_error_fmt("Opus encoder creation failed: {}",
+                    error == OPUS_OK ? "null encoder" : opus_strerror(error));
+                encoder_ = nullptr;
+                return;
+            }
+            // 128 kbps 立体声 / 64 kbps 单声道：局域网够用，也远低于 MTU。
+            const opus_int32 bitrate = format.channels >= 2 ? 128000 : 64000;
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(bitrate));
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(5));
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
+            // DTX 会在静音期产出 0 字节包，与"一个包承载 F 帧媒体单元"的契约冲突；
+            // 源静默由时间线标记表达（S6），不靠 codec 少发包。
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_DTX(0));
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_INBAND_FEC(0));
+        }
+
+        ~OpusMediaEncoder() override
+        {
+            if (encoder_ != nullptr) {
+                opus_encoder_destroy(encoder_);
+            }
+        }
+
+        OpusMediaEncoder(const OpusMediaEncoder&) = delete;
+        OpusMediaEncoder& operator=(const OpusMediaEncoder&) = delete;
+
+        [[nodiscard]] MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
+
+        [[nodiscard]] std::span<const std::byte> encode(const AudioFrame& frame) noexcept override
+        {
+            if (encoder_ == nullptr || frame.frame_count != frame_count_
+                || frame.data.size() != frame_bytes_) {
+                return { };
+            }
+            const int produced = format_.encoding == AudioEncoding::PCM_F32LE
+                ? opus_encode_float(encoder_, reinterpret_cast<const float*>(frame.data.data()),
+                      static_cast<int>(frame_count_), payload_.data(),
+                      static_cast<opus_int32>(payload_.size()))
+                : opus_encode(encoder_,
+                      reinterpret_cast<const std::int16_t*>(frame.data.data()),
+                      static_cast<int>(frame_count_), payload_.data(),
+                      static_cast<opus_int32>(payload_.size()));
+            if (produced <= 0) {
+                return { };
+            }
+            return std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(payload_.data()),
+                static_cast<std::size_t>(produced));
+        }
+
+    private:
+        AudioFormat format_;
+        std::uint32_t frame_count_ = 0;
+        std::size_t frame_bytes_ = 0;
+        std::vector<unsigned char> payload_;
+        ::OpusEncoder* encoder_ = nullptr;
+    };
+
+    class OpusMediaDecoder final : public MediaDecoder {
+    public:
+        OpusMediaDecoder(const AudioFormat& format, std::uint32_t frame_count)
+            : format_(format)
+            , frame_count_(frame_count)
+            , frame_bytes_(format.bytes_for_frames(frame_count))
+            , pcm_(frame_bytes_)
+        {
+            int error = OPUS_OK;
+            decoder_ = opus_decoder_create(48000, static_cast<int>(format.channels), &error);
+            if (decoder_ == nullptr || error != OPUS_OK) {
+                log_error_fmt("Opus decoder creation failed: {}",
+                    error == OPUS_OK ? "null decoder" : opus_strerror(error));
+                decoder_ = nullptr;
+            }
+        }
+
+        ~OpusMediaDecoder() override
+        {
+            if (decoder_ != nullptr) {
+                opus_decoder_destroy(decoder_);
+            }
+        }
+
+        OpusMediaDecoder(const OpusMediaDecoder&) = delete;
+        OpusMediaDecoder& operator=(const OpusMediaDecoder&) = delete;
+
+        [[nodiscard]] MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
+
+        [[nodiscard]] std::span<const std::byte> decode(
+            std::span<const std::byte> payload, std::uint32_t frame_count) noexcept override
+        {
+            if (decoder_ == nullptr || frame_count != frame_count_ || payload.empty()
+                || payload.size() > kMaxOpusPayloadBytes) {
+                return { };
+            }
+            const int produced = format_.encoding == AudioEncoding::PCM_F32LE
+                ? opus_decode_float(decoder_,
+                      reinterpret_cast<const unsigned char*>(payload.data()),
+                      static_cast<opus_int32>(payload.size()),
+                      reinterpret_cast<float*>(pcm_.data()), static_cast<int>(frame_count_), 0)
+                : opus_decode(decoder_,
+                      reinterpret_cast<const unsigned char*>(payload.data()),
+                      static_cast<opus_int32>(payload.size()),
+                      reinterpret_cast<std::int16_t*>(pcm_.data()),
+                      static_cast<int>(frame_count_), 0);
+            if (produced != static_cast<int>(frame_count_)) {
+                // 解码器给出的样本数必须恰好是 F：否则这一包不是"一个媒体单元"，
+                // 送进 JB 会让槽几何与时间轴同时错位。
+                return { };
+            }
+            return std::span<const std::byte>(pcm_.data(), frame_bytes_);
+        }
+
+    private:
+        AudioFormat format_;
+        std::uint32_t frame_count_ = 0;
+        std::size_t frame_bytes_ = 0;
+        std::vector<std::byte> pcm_;
+        ::OpusDecoder* decoder_ = nullptr;
+    };
+
+} // namespace
+
+std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
+    const AudioFormat& pcm_format, std::uint32_t frame_count)
+{
+    if (!pcm_format.is_valid() || frame_count == 0
+        || pcm_format.bytes_for_frames(frame_count) == 0) {
+        return nullptr;
+    }
+    switch (codec) {
+    case MediaCodecKind::Pcm:
+        return std::make_unique<PcmMediaEncoder>(pcm_format, frame_count);
+    case MediaCodecKind::Opus:
+        if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
+            || !is_valid_opus_frame_count(frame_count)) {
+            log_error_fmt("Opus encoder requires 48k s16/f32 PCM (got {}Hz enc={})",
+                pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
+            return nullptr;
+        }
+        return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count);
+    }
+    return nullptr;
+}
+
+std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
+    const AudioFormat& pcm_format, std::uint32_t frame_count)
+{
+    if (!pcm_format.is_valid() || frame_count == 0
+        || pcm_format.bytes_for_frames(frame_count) == 0) {
+        return nullptr;
+    }
+    switch (codec) {
+    case MediaCodecKind::Pcm:
+        return std::make_unique<PcmMediaDecoder>(pcm_format, frame_count);
+    case MediaCodecKind::Opus:
+        if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
+            || !is_valid_opus_frame_count(frame_count)) {
+            log_error_fmt("Opus decoder requires 48k s16/f32 PCM (got {}Hz enc={})",
+                pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
+            return nullptr;
+        }
+        return std::make_unique<OpusMediaDecoder>(pcm_format, frame_count);
+    }
+    return nullptr;
+}
+
+} // namespace aqua::audio

@@ -48,16 +48,21 @@ struct StreamProfile {
             if (format.sample_rate != 48000) {
                 return false; // 不做隐式重采样：Opus 会话必须原生 48k
             }
+            // Opus 原生输入/输出只有 s16 与 f32；其它 PCM 编码会在编解码器内部
+            // 变成一次隐式转换，直接拒绝。
+            if (format.encoding != audio::AudioEncoding::PCM_S16LE
+                && format.encoding != audio::AudioEncoding::PCM_F32LE) {
+                return false;
+            }
             return is_valid_opus_frame_count(frame_count);
         }
         return false;
     }
 
-    // Opus 只接受这几种帧长（48k 下分别是 2.5/5/10/20/40/60 ms）。
+    // 合法帧长由 codec 边界定义；这里只做转发，避免两处清单漂移。
     [[nodiscard]] static constexpr bool is_valid_opus_frame_count(std::uint32_t frames) noexcept
     {
-        return frames == 120 || frames == 240 || frames == 480 || frames == 960
-            || frames == 1920 || frames == 2880;
+        return audio::is_valid_opus_frame_count(frames);
     }
 
     // 一个媒体单元的时长（ms）。延迟预算与 JB 阈值都按 ms 表达（I10）。

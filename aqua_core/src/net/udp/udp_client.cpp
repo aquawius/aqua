@@ -39,7 +39,7 @@ std::expected<void, NetError> UdpClient::set_remote(const std::string& remote_ip
 }
 
 std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payload_bytes,
-    FrameHandler on_frame)
+    FrameHandler on_frame, bool exact_payload)
 {
     if (expected_payload_bytes == 0 || !on_frame) {
         log_error("UdpClient::start_receive rejected: payload size must be non-zero and handler must be set");
@@ -81,7 +81,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         expected_payload_bytes,
         format_host_port(remote.address().to_string(), remote.port()));
     const auto started = st->transport->start_receive(
-        [weak_st, expected_payload_bytes, handler,
+        [weak_st, expected_payload_bytes, exact_payload, handler,
             drop_logged = false, last_drop_log_ns = std::int64_t { 0 }](
             const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) mutable {
             const auto st = weak_st.lock();
@@ -136,7 +136,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             //   1. payload 尺寸（格式级，最先检查）；
             //   2. 来源 learned endpoint，或 SSRC 命中已钉住流（server 上游重定向：
             //      IPv6 临时地址轮换/网卡/VPN 抖动时源地址会变，重锁后继续接受）。
-            if (frame->payload().size() != expected_payload_bytes) {
+            const bool payload_ok = exact_payload
+                ? frame->payload().size() == expected_payload_bytes
+                : !frame->payload().empty() && frame->payload().size() <= expected_payload_bytes;
+            if (!payload_ok) {
                 st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
                 // 尺寸 mismatch 是配置错误（一旦错则每包都错）：首条即时，
                 // 之后按秒汇总，否则 274Hz 刷屏把真正的第一现场淹没。

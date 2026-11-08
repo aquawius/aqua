@@ -65,3 +65,17 @@ TEST(StreamProfileTest, OpusIsNotConstrainedByThePcmBudget)
     const StreamProfile profile { kStereo48F32, MediaCodecKind::Opus, 2880, false };
     EXPECT_TRUE(profile.is_valid());
 }
+
+TEST(StreamProfileTest, OpusRejectsNonNativeEncodings)
+{
+    // Opus 原生只有 s16 / f32：其它 PCM 编码会在编解码器里变成隐式转换。
+    for (const auto encoding : { AudioEncoding::PCM_S24LE, AudioEncoding::PCM_S32LE,
+             AudioEncoding::PCM_U8 }) {
+        const StreamProfile profile { AudioFormat { encoding, 2, 48000 }, MediaCodecKind::Opus,
+            480, false };
+        EXPECT_FALSE(profile.is_valid()) << static_cast<int>(encoding);
+    }
+    EXPECT_TRUE((StreamProfile { AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 },
+                    MediaCodecKind::Opus, 480, false })
+                    .is_valid());
+}

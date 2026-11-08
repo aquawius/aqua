@@ -332,7 +332,11 @@ bool AudioNetworkDispatcher::send_one() noexcept
             const auto timestamp = static_cast<std::uint32_t>(
                 frame.timestamp + rtp_timestamp_offset_);
             auto packet = std::make_shared<const std::vector<std::byte>>(
-                net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload).encode());
+                net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload,
+                    encoder_->codec() == audio::MediaCodecKind::Opus
+                        ? net::kRtpPayloadTypeOpus
+                        : net::kRtpPayloadTypePcm)
+                    .encode());
             if (packet->empty()) {
                 encode_failures_.fetch_add(1, std::memory_order_relaxed);
                 return;

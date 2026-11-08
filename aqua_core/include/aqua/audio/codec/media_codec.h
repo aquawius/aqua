@@ -42,6 +42,14 @@ enum class MediaCodecKind : std::uint8_t {
     return "unknown";
 }
 
+// Opus 只接受这几种帧长（48k 下分别是 2.5/5/10/20/40/60 ms）。
+// 帧长是 codec 的合法输入，不是会话策略，所以定义在 codec 边界而不是 StreamProfile。
+[[nodiscard]] constexpr bool is_valid_opus_frame_count(std::uint32_t frames) noexcept
+{
+    return frames == 120 || frames == 240 || frames == 480 || frames == 960
+        || frames == 1920 || frames == 2880;
+}
+
 class MediaEncoder {
 public:
     virtual ~MediaEncoder() = default;

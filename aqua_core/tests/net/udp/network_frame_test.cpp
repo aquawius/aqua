@@ -10,6 +10,7 @@
 
 namespace {
 
+using aqua::net::kRtpPayloadTypeOpus;
 using aqua::net::NetworkFrame;
 using aqua::net::PacketType;
 
@@ -84,9 +85,12 @@ TEST(NetworkFrameTest, DecodeRejectsBadRtpHeader)
     // M 位置位 → 非法（不断流语义）。
     wire[1] = std::byte { 0x80 | 96 };
     EXPECT_FALSE(NetworkFrame::decode(wire).has_value());
-    // PT 非 96 → 非法（Opus 预留 97，后续版本）。
-    wire[1] = std::byte { 97 };
+    // PT 不认识 → 非法（96 = PCM、97 = Opus 是已知类型）。
+    wire[1] = std::byte { 98 };
     EXPECT_FALSE(NetworkFrame::decode(wire).has_value());
+    // PT=97（Opus）是**合法**类型：能解出帧，但 payload 长度由 codec 决定。
+    wire[1] = std::byte { 97 };
+    EXPECT_TRUE(NetworkFrame::decode(wire).has_value());
     // 版本/P/X/CC 非 0x80 → 走控制面分支，长度不符 → 非法。
     wire[0] = std::byte { 0x00 };
     wire[1] = std::byte { 96 };
@@ -138,3 +142,29 @@ TEST(NetworkFrameTest, ExtendRtpSequence)
 }
 
 } // namespace
+
+TEST(NetworkFrameTest, OpusPayloadTypeRoundTrips)
+{
+    const std::array<std::byte, 3> payload { std::byte { 0x11 }, std::byte { 0x22 }, std::byte { 0x33 } };
+    const auto wire = NetworkFrame::audio(7, 1234, 0xABCDEF01, payload, kRtpPayloadTypeOpus).encode();
+    ASSERT_FALSE(wire.empty());
+    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[1]) & 0x7F, kRtpPayloadTypeOpus);
+
+    const auto decoded = NetworkFrame::decode(wire);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->payload_type(), kRtpPayloadTypeOpus);
+    EXPECT_EQ(decoded->rtp_sequence(), 7);
+    EXPECT_EQ(decoded->payload().size(), payload.size());
+}
+
+TEST(NetworkFrameTest, OpusPacketWithEmptyPayloadIsRejected)
+{
+    const auto wire = NetworkFrame::audio(1, 0, 0x1234, { }, kRtpPayloadTypeOpus).encode();
+    EXPECT_TRUE(wire.empty()) << "空 payload 的音频包在编码期就不该成立";
+
+    // 手工拼一个空 payload 的 PT=97 包：解码必须拒绝。
+    std::vector<std::byte> fake(aqua::net::kRtpHeaderBytes, std::byte { 0 });
+    fake[0] = std::byte { 0x80 };
+    fake[1] = std::byte { kRtpPayloadTypeOpus };
+    EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
+}

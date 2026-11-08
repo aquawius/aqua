@@ -238,12 +238,6 @@ bool ClientRuntime::start()
 
     // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级，D12）。
     // S7 之前只有 PCM 实现。
-    if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
-        log_error_fmt("ClientRuntime: server codec '{}' is not implemented yet (only 'pcm' is available)",
-            audio::media_codec_kind_name(connect_result_.codec));
-        stop_locked();
-        return false;
-    }
     const session::StreamProfile profile {
         connect_result_.audio_format, connect_result_.codec, connect_result_.frame_count,
         connect_result_.timeline_filler,
@@ -256,8 +250,11 @@ bool ClientRuntime::start()
         stop_locked();
         return false;
     }
-    const auto expected_payload_bytes = connect_result_.audio_format.bytes_for_frames(
-        connect_result_.frame_count);
+    // PCM 定长（精确校验）；Opus 变长（只校验上限）。
+    const bool exact_payload = connect_result_.codec == audio::MediaCodecKind::Pcm;
+    const auto expected_payload_bytes = exact_payload
+        ? connect_result_.audio_format.bytes_for_frames(connect_result_.frame_count)
+        : aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
     if (expected_payload_bytes == 0) {
         log_error("ClientRuntime: remote frame geometry overflows");
         stop_locked();
@@ -315,7 +312,8 @@ bool ClientRuntime::start()
                         owner.on_reanchor_sanity_failure(rejected);
                     });
                 }
-            });
+            },
+            exact_payload);
         !started) {
         log_error_fmt("ClientRuntime: failed to start UDP receive loop: {}",
             aqua::net::net_error_name(started.error()));

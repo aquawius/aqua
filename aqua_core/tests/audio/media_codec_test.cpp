@@ -11,7 +11,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <span>
+#include <vector>
 
 namespace {
 
@@ -82,9 +84,105 @@ TEST(MediaCodecTest, FactoryRejectsInvalidGeometryAndUnimplementedCodec)
     EXPECT_EQ(make_media_decoder(MediaCodecKind::Pcm, AudioFormat { }, kFrames), nullptr);
     EXPECT_EQ(make_media_encoder(MediaCodecKind::Pcm, kFormat, 0), nullptr);
 
-    // Opus 尚未接入：必须明确失败，不能静默回退成 PCM。
+    // Opus 的非法几何（这里是 kFrames=4，不是合法帧长）同样必须明确失败。
     EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, kFormat, kFrames), nullptr);
     EXPECT_EQ(make_media_decoder(MediaCodecKind::Opus, kFormat, kFrames), nullptr);
 }
 
 } // namespace
+
+// ---- Opus（S7）----
+
+TEST(MediaCodecTest, OpusRoundTripsAFrameOfAudio)
+{
+    constexpr std::uint32_t kOpusFrames = 480; // 10ms
+    auto encoder = make_media_encoder(MediaCodecKind::Opus, kFormat, kOpusFrames);
+    auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kOpusFrames);
+    ASSERT_NE(encoder, nullptr);
+    ASSERT_NE(decoder, nullptr);
+    EXPECT_EQ(encoder->codec(), MediaCodecKind::Opus);
+
+    // 单帧往返会被 codec 的 lookahead 吃掉一部分能量（第一帧还在预处理里），
+    // 所以喂 10 帧、只统计后 9 帧：这才是流上的稳态。
+    std::vector<std::byte> pcm(kFormat.bytes_for_frames(kOpusFrames));
+    auto* samples = reinterpret_cast<float*>(pcm.data());
+    double src_energy = 0.0;
+    double dst_energy = 0.0;
+    std::size_t payload_total = 0;
+    for (std::uint32_t frame_index = 0; frame_index < 10; ++frame_index) {
+        for (std::uint32_t i = 0; i < kOpusFrames; ++i) {
+            const auto n = frame_index * kOpusFrames + i;
+            const float v = 0.5F * std::sin(2.0F * 3.14159265F * 1000.0F
+                * static_cast<float>(n) / 48000.0F);
+            samples[2 * i] = v;
+            samples[2 * i + 1] = v;
+        }
+        const auto payload = encoder->encode(AudioFrame { frame_index, kOpusFrames, pcm });
+        ASSERT_FALSE(payload.empty()) << "frame " << frame_index;
+        payload_total += payload.size();
+        const auto decoded = decoder->decode(payload, kOpusFrames);
+        ASSERT_EQ(decoded.size(), pcm.size()) << "解码必须恰好还原 F 帧";
+        if (frame_index == 0) {
+            continue; // 第一帧含 lookahead，不计能量
+        }
+        const auto* out = reinterpret_cast<const float*>(decoded.data());
+        for (std::uint32_t i = 0; i < kOpusFrames; ++i) {
+            for (std::uint32_t ch = 0; ch < 2; ++ch) {
+                const double s = samples[2 * i + ch];
+                const double d = out[2 * i + ch];
+                src_energy += s * s;
+                dst_energy += d * d;
+            }
+        }
+    }
+    EXPECT_LT(payload_total / 10, 1400u) << "Opus payload 应远小于 PCM 的 3840 字节/帧";
+    EXPECT_GT(dst_energy, src_energy * 0.8) << "src=" << src_energy << " dst=" << dst_energy;
+    EXPECT_LT(dst_energy, src_energy * 1.2) << "src=" << src_energy << " dst=" << dst_energy;
+}
+
+TEST(MediaCodecTest, OpusSupportsS16AsWellAsF32)
+{
+    const AudioFormat s16 { AudioEncoding::PCM_S16LE, 2, 48000 };
+    auto encoder = make_media_encoder(MediaCodecKind::Opus, s16, 960);
+    auto decoder = make_media_decoder(MediaCodecKind::Opus, s16, 960);
+    ASSERT_NE(encoder, nullptr);
+    ASSERT_NE(decoder, nullptr);
+
+    std::vector<std::byte> pcm(s16.bytes_for_frames(960), std::byte { 0 });
+    auto* samples = reinterpret_cast<std::int16_t*>(pcm.data());
+    for (std::uint32_t i = 0; i < 960; ++i) {
+        const auto v = static_cast<std::int16_t>(8000.0 * std::sin(
+            2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 48000.0));
+        samples[2 * i] = v;
+        samples[2 * i + 1] = v;
+    }
+    const auto payload = encoder->encode(AudioFrame { 1, 960, pcm });
+    ASSERT_FALSE(payload.empty());
+    const auto decoded = decoder->decode(payload, 960);
+    ASSERT_EQ(decoded.size(), pcm.size());
+}
+
+TEST(MediaCodecTest, OpusRejectsForeignGeometry)
+{
+    // 44.1k：Opus 原生 48k，不做隐式重采样。
+    const AudioFormat rate44 { AudioEncoding::PCM_F32LE, 2, 44100 };
+    EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, rate44, 480), nullptr);
+    EXPECT_EQ(make_media_decoder(MediaCodecKind::Opus, rate44, 480), nullptr);
+
+    // s24：Opus 原生只有 s16/f32。
+    const AudioFormat s24 { AudioEncoding::PCM_S24LE, 2, 48000 };
+    EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, s24, 480), nullptr);
+
+    // 非法帧长（175 是 PCM 的 auto-F，不是 Opus 帧长）。
+    EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, kFormat, 175), nullptr);
+    EXPECT_NE(make_media_encoder(MediaCodecKind::Opus, kFormat, 960), nullptr);
+}
+
+TEST(MediaCodecTest, OpusDecoderRejectsEmptyAndBatGeometry)
+{
+    auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, 480);
+    ASSERT_NE(decoder, nullptr);
+    EXPECT_TRUE(decoder->decode({ }, 480).empty());
+    EXPECT_TRUE(decoder->decode(std::span<const std::byte>(reinterpret_cast<const std::byte*>("x"), 1), 480).empty());
+    EXPECT_TRUE(decoder->decode(std::span<const std::byte>(reinterpret_cast<const std::byte*>("x"), 1), 960).empty());
+}

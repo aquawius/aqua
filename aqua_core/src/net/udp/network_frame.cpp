@@ -70,14 +70,14 @@ namespace {
 } // namespace
 
 NetworkFrame NetworkFrame::audio(std::uint16_t sequence, std::uint32_t timestamp,
-    std::uint32_t ssrc, std::span<const std::byte> payload)
+    std::uint32_t ssrc, std::span<const std::byte> payload, std::uint8_t payload_type)
 {
     NetworkFrame f;
     f.type_ = PacketType::Audio;
     f.rtp_sequence_ = sequence;
     f.timestamp_ = timestamp;
     f.ssrc_ = ssrc;
-    f.payload_type_ = kRtpPayloadTypePcm;
+    f.payload_type_ = payload_type;
     f.payload_ = payload;
     return f;
 }
@@ -144,12 +144,13 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
         if ((b1 & 0x80) != 0) {
             return std::nullopt; // M 恒 0：不断流语义，不接受带外标记
         }
-        if ((b1 & 0x7F) != kRtpPayloadTypePcm) {
-            return std::nullopt; // 仅 PCM-LE（Opus 预留 97，后续版本）
+        const auto payload_type = static_cast<std::uint8_t>(b1 & 0x7F);
+        if (payload_type != kRtpPayloadTypePcm && payload_type != kRtpPayloadTypeOpus) {
+            return std::nullopt; // 仅 PCM-LE 与 Opus
         }
         NetworkFrame f;
         f.type_ = PacketType::Audio;
-        f.payload_type_ = static_cast<std::uint8_t>(b1 & 0x7F);
+        f.payload_type_ = payload_type;
         f.rtp_sequence_ = read_u16_be(wire.subspan<kRtpSequenceOffset, 2>());
         f.timestamp_ = read_u32_be(wire.subspan<kRtpTimestampOffset, 4>());
         f.ssrc_ = read_u32_be(wire.subspan<kRtpSsrcOffset, 4>());

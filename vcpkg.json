@@ -5,6 +5,7 @@
   "dependencies": [
     "spdlog",
     "cxxopts",
+    "opus",
     "asio"
   ],
   "default-features": [],
