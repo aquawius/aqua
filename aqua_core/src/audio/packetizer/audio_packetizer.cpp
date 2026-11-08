@@ -6,12 +6,16 @@
 
 namespace aqua::audio {
 
-AudioPacketizer::AudioPacketizer(std::uint32_t frame_count, std::uint32_t frame_bytes)
+AudioPacketizer::AudioPacketizer(std::uint32_t frame_count, std::uint32_t frame_bytes,
+    std::byte silence_byte)
     : frame_bytes_(frame_bytes)
     , frame_count_(frame_count)
 {
     if (is_valid_config(frame_count_, frame_bytes_)) {
-        pending_.resize(static_cast<std::size_t>(frame_count_) * frame_bytes_);
+        const auto slot_bytes = static_cast<std::size_t>(frame_count_) * frame_bytes_;
+        pending_.resize(slot_bytes);
+        // 时间线标记帧的内部填充（线上是零负载，这里只是让 Frame 的几何自洽）。
+        silence_.assign(slot_bytes, silence_byte);
     }
     log_debug_fmt("AudioPacketizer created: frame_count={} frame_bytes={} pending_bytes={} valid={}",
         frame_count_, frame_bytes_, pending_.size(), valid());

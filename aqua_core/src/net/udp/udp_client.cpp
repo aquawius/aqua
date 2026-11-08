@@ -136,9 +136,11 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             //   1. payload 尺寸（格式级，最先检查）；
             //   2. 来源 learned endpoint，或 SSRC 命中已钉住流（server 上游重定向：
             //      IPv6 临时地址轮换/网卡/VPN 抖动时源地址会变，重锁后继续接受）。
-            const bool payload_ok = exact_payload
+            // 时间线标记（PT 98）是零负载：它不参与音频 payload 尺寸校验。
+            const bool is_marker = frame->payload_type() == kRtpPayloadTypeTimelineMarker;
+            const bool payload_ok = is_marker || (exact_payload
                 ? frame->payload().size() == expected_payload_bytes
-                : !frame->payload().empty() && frame->payload().size() <= expected_payload_bytes;
+                : !frame->payload().empty() && frame->payload().size() <= expected_payload_bytes);
             if (!payload_ok) {
                 st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
                 // 尺寸 mismatch 是配置错误（一旦错则每包都错）：首条即时，

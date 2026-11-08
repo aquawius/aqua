@@ -89,3 +89,12 @@ packetizer 属于采集 RT 侧，只允许一个生产者顺序调用 `push()`�
 
 `tests/audio/packetizer/` 覆盖：单 block、多 block 拼帧、一次 push 产生多帧、尾部 pending、未对齐输入、sequence 连续性， 以及
 sink 不消费时 packetizer 自身行为保持确定。
+
+## 时间线标记帧（S6）
+
+`emit_silence(timestamp, slots, sink)` 是 packetizer 的第二个出口：从显式时间戳起交付
+`slots` 个 `kind=SilenceMarker` 的 F 帧（内部用构造期分配的零缓冲，`PCM_U8` 填 0x80）。
+它会先丢弃 pending 尾部——旧时间线的半帧不能和静默拼在一起。
+
+它只被 `CaptureTimeline` 在源静默期调用；sequence 与 `frames_emitted` 照常推进，因此
+"标记帧占 slot"这件事对下游完全透明。

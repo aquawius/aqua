@@ -27,7 +27,9 @@ namespace aqua::audio {
 
 class AudioPacketizer final {
 public:
-    AudioPacketizer(std::uint32_t frame_count, std::uint32_t frame_bytes);
+    // silence_byte：静音标记帧的填充字节（PCM_U8 是 0x80，其余 0x00）。
+    AudioPacketizer(std::uint32_t frame_count, std::uint32_t frame_bytes,
+        std::byte silence_byte = std::byte { 0x00 });
 
     [[nodiscard]] static bool is_valid_config(
         std::uint32_t frame_count, std::uint32_t frame_bytes) noexcept;
@@ -64,6 +66,33 @@ public:
     [[nodiscard]] std::uint64_t pending_discards() const noexcept
     {
         return pending_discards_.load(std::memory_order_relaxed);
+    }
+
+    // 时间线标记帧：从 timestamp 起连续交付 slots 个 F 帧静音（kind=SilenceMarker）。
+    // 丢弃 pending 尾部（旧时间线的半帧作废）。返回实际交付的采样帧数。
+    // 只由 CaptureTimeline 在源静默期调用。
+    template <typename Sink>
+    std::uint64_t emit_silence(std::uint64_t timestamp, std::uint32_t slots, Sink&& sink) noexcept
+    {
+        static_assert(std::is_nothrow_invocable_v<Sink&, const AudioFrame&>,
+            "AudioPacketizer sink must be noexcept");
+        if (!valid() || slots == 0) {
+            return 0;
+        }
+        discard_pending();
+        pending_timestamp_ = timestamp;
+        for (std::uint32_t i = 0; i < slots; ++i) {
+            sink(AudioFrame {
+                .sequence = sequence_.load(std::memory_order_relaxed),
+                .frame_count = frame_count_,
+                .data = std::span<const std::byte>(silence_.data(), silence_.size()),
+                .timestamp = pending_timestamp_,
+                .kind = AudioFrameKind::SilenceMarker,
+            });
+            sequence_.fetch_add(1, std::memory_order_relaxed);
+            pending_timestamp_ += frame_count_;
+        }
+        return static_cast<std::uint64_t>(slots) * frame_count_;
     }
 
     // 丢弃尚未凑满一帧的 pending 尾部，**保留 sequence 与全部计数器**。
@@ -145,6 +174,7 @@ private:
     std::uint32_t frame_bytes_;
     std::uint32_t frame_count_;
     std::vector<std::byte> pending_;
+    std::vector<std::byte> silence_;
     std::size_t pending_size_ = 0;
     std::uint64_t pending_timestamp_ = 0;
     std::atomic<std::uint64_t> sequence_ { 0 };

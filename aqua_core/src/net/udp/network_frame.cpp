@@ -82,6 +82,19 @@ NetworkFrame NetworkFrame::audio(std::uint16_t sequence, std::uint32_t timestamp
     return f;
 }
 
+NetworkFrame NetworkFrame::timeline_marker(std::uint16_t sequence, std::uint32_t timestamp,
+    std::uint32_t ssrc)
+{
+    NetworkFrame f;
+    f.type_ = PacketType::Audio;
+    f.rtp_sequence_ = sequence;
+    f.timestamp_ = timestamp;
+    f.ssrc_ = ssrc;
+    f.payload_type_ = kRtpPayloadTypeTimelineMarker;
+    // payload 保持空：标记包的语义就是"没有音频字节"。
+    return f;
+}
+
 NetworkFrame NetworkFrame::heartbeat(std::uint32_t session_id)
 {
     NetworkFrame f;
@@ -102,7 +115,12 @@ std::vector<std::byte> NetworkFrame::encode() const
 {
     switch (type_) {
     case PacketType::Audio: {
-        if (payload_.empty() || payload_.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
+        const bool marker = payload_type_ == kRtpPayloadTypeTimelineMarker;
+        if (marker) {
+            if (!payload_.empty()) {
+                return { };
+            }
+        } else if (payload_.empty() || payload_.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
             return { };
         }
         std::vector<std::byte> packet(kRtpHeaderBytes + payload_.size());
@@ -136,7 +154,8 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
 
     // RTP 音频包：首字节 0x80（V=2, P/X/CC=0）。
     if (std::to_integer<std::uint8_t>(wire[0]) == 0x80) {
-        if (wire.size() <= kRtpHeaderBytes
+        // 12 字节是硬下限：时间线标记包正好 12 字节（零负载）。
+        if (wire.size() < kRtpHeaderBytes
             || wire.size() - kRtpHeaderBytes > config::UDP_AUDIO_PAYLOAD_BYTES) {
             return std::nullopt;
         }
@@ -145,8 +164,9 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
             return std::nullopt; // M 恒 0：不断流语义，不接受带外标记
         }
         const auto payload_type = static_cast<std::uint8_t>(b1 & 0x7F);
-        if (payload_type != kRtpPayloadTypePcm && payload_type != kRtpPayloadTypeOpus) {
-            return std::nullopt; // 仅 PCM-LE 与 Opus
+        if (payload_type != kRtpPayloadTypePcm && payload_type != kRtpPayloadTypeOpus
+            && payload_type != kRtpPayloadTypeTimelineMarker) {
+            return std::nullopt;
         }
         NetworkFrame f;
         f.type_ = PacketType::Audio;
@@ -154,7 +174,12 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
         f.rtp_sequence_ = read_u16_be(wire.subspan<kRtpSequenceOffset, 2>());
         f.timestamp_ = read_u32_be(wire.subspan<kRtpTimestampOffset, 4>());
         f.ssrc_ = read_u32_be(wire.subspan<kRtpSsrcOffset, 4>());
-        f.payload_ = wire.subspan(kRtpPayloadOffset);
+        const auto payload_span = wire.subspan(kRtpPayloadOffset);
+        // 长度必须与 PT 自洽：音频包非空，标记包必须为空。
+        if (payload_type == kRtpPayloadTypeTimelineMarker ? !payload_span.empty() : payload_span.empty()) {
+            return std::nullopt;
+        }
+        f.payload_ = payload_span;
         return f;
     }
 

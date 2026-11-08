@@ -296,8 +296,15 @@ bool ClientRuntime::start()
     log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
     if (const auto started = udp_.start_receive(expected_payload_bytes,
             [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
-                frame_count = frame_count_](
+                frame_count = frame_count_,
+                silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                 std::uint64_t sequence, std::span<const std::byte> payload) {
+                // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让
+                // 播放头正常前进——不欠载、不 conceal、不抬 target（S6）。
+                if (payload.empty()) {
+                    (void)jb->push(audio::AudioFrame { sequence, frame_count, silence });
+                    return;
+                }
                 // 解码边界：payload（PCM 字节 / 未来的 Opus 包）→ F 帧 PCM。
                 // 失败即丢弃：JB 只接受与几何完全匹配的帧，不能把半截数据当音频。
                 const auto pcm = decoder->decode(payload, frame_count);
@@ -533,6 +540,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     frame_count_ = frame_count;
+    // 源静默标记的零填充槽：按会话格式的静音字节填充（PCM_U8 是 0x80）。
+    silence_slot_.assign(static_cast<std::size_t>(frame_count_) * frame_bytes_, format.silence_byte());
     frame_bytes_ = frame_bytes;
     // 解码边界：几何在构造期锁定，decode() 只做一次 O(1) 校验（PCM）或
     // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进 JB。

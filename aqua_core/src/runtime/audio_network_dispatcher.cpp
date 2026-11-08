@@ -321,30 +321,40 @@ bool AudioNetworkDispatcher::send_one() noexcept
 {
     return queue_.consume_one([this](const audio::AudioFrame& frame) noexcept {
         try {
-            // 编码边界：队列里是定长 PCM，payload 的字节数与编码由 encoder 决定；
-            // RTP 头仍只携带 seq + 媒体 timestamp（源停顿允许跳变，不得用 seq×F 推导）。
-            const auto payload = encoder_ ? encoder_->encode(frame) : std::span<const std::byte> { };
-            if (payload.empty()) {
-                encode_failures_.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
             const auto seq16 = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
             const auto timestamp = static_cast<std::uint32_t>(
                 frame.timestamp + rtp_timestamp_offset_);
-            auto packet = std::make_shared<const std::vector<std::byte>>(
-                net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload,
+            std::vector<std::byte> wire;
+            std::size_t payload_bytes = 0;
+            if (frame.kind == audio::AudioFrameKind::SilenceMarker) {
+                // 源静默：零负载时间线标记，**不经过编码器**——编码器不该见到假样本。
+                wire = net::NetworkFrame::timeline_marker(seq16, timestamp, rtp_ssrc_).encode();
+                silence_markers_.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                // 编码边界：队列里是定长 PCM，payload 的字节数与编码由 encoder 决定；
+                // RTP 头仍只携带 seq + 媒体 timestamp（源停顿允许跳变，不得用 seq×F 推导）。
+                const auto payload
+                    = encoder_ ? encoder_->encode(frame) : std::span<const std::byte> { };
+                if (payload.empty()) {
+                    encode_failures_.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+                payload_bytes = payload.size();
+                wire = net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload,
                     encoder_->codec() == audio::MediaCodecKind::Opus
                         ? net::kRtpPayloadTypeOpus
                         : net::kRtpPayloadTypePcm)
-                    .encode());
-            if (packet->empty()) {
+                           .encode();
+            }
+            if (wire.empty()) {
                 encode_failures_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
+            auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
             frames_encoded_.fetch_add(1, std::memory_order_relaxed);
             if (log_level_enabled(LogLevel::Trace)) {
                 log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
-                    frame.sequence, payload.size());
+                    frame.sequence, payload_bytes);
             }
             const auto recipients = udp_.broadcast(std::move(packet));
             if (!recipients.has_value()) {

@@ -168,3 +168,32 @@ TEST(NetworkFrameTest, OpusPacketWithEmptyPayloadIsRejected)
     fake[1] = std::byte { kRtpPayloadTypeOpus };
     EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
 }
+
+TEST(NetworkFrameTest, TimelineMarkerIsAZeroPayloadPacket)
+{
+    const auto wire = NetworkFrame::timeline_marker(9, 4242, 0xFEEDFACE).encode();
+    ASSERT_EQ(wire.size(), aqua::net::kRtpHeaderBytes) << "标记包必须恰好是 12 字节头";
+    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[1]) & 0x7F,
+        aqua::net::kRtpPayloadTypeTimelineMarker);
+
+    const auto decoded = NetworkFrame::decode(wire);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->payload_type(), aqua::net::kRtpPayloadTypeTimelineMarker);
+    EXPECT_TRUE(decoded->payload().empty());
+    EXPECT_EQ(decoded->rtp_sequence(), 9);
+    EXPECT_EQ(decoded->timestamp(), 4242u);
+}
+
+TEST(NetworkFrameTest, TimelineMarkerWithPayloadIsInvalid)
+{
+    const std::array<std::byte, 2> payload { std::byte { 1 }, std::byte { 2 } };
+    EXPECT_TRUE(NetworkFrame::audio(1, 2, 3, payload,
+                    aqua::net::kRtpPayloadTypeTimelineMarker)
+                    .encode()
+                    .empty());
+
+    // 手工拼一个"PT=98 但带 payload"的包：解码必须拒绝。
+    auto fake = NetworkFrame::audio(1, 2, 3, payload).encode();
+    fake[1] = std::byte { aqua::net::kRtpPayloadTypeTimelineMarker };
+    EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
+}

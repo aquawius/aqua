@@ -69,6 +69,7 @@ public:
                   ? capacity_slots
                   : 0,
               0)
+        , kinds_(valid_dimensions(capacity_slots, frame_count, frame_bytes) ? capacity_slots : 0, 0)
     {
     }
 
@@ -101,6 +102,7 @@ public:
         std::copy_n(frame.data.data(), slot_bytes_, dst);
         sequences_[index] = frame.sequence;
         timestamps_[index] = frame.timestamp;
+        kinds_[index] = static_cast<std::uint8_t>(frame.kind);
 
         // 只有当 payload 与元数据都可见后，才发布写完整的槽。
         head_.store(head + 1, std::memory_order_release);
@@ -149,6 +151,7 @@ public:
             .frame_count = frame_count_,
             .data = std::span<const std::byte>(src, slot_bytes_),
             .timestamp = timestamps_[index],
+            .kind = static_cast<AudioFrameKind>(kinds_[index]),
         };
 
         consumer(frame);
@@ -268,6 +271,7 @@ private:
     std::vector<std::byte> storage_;
     std::vector<std::uint64_t> sequences_;
     std::vector<std::uint64_t> timestamps_;
+    std::vector<std::uint8_t> kinds_;
 
     // head_/tail_ 各自独占一个缓存行，避免 producer/consumer 伪共享 —— 这份填充是**有意**的。
     // MSVC 会为每个包含本头的 TU 各报一次 C4324（"结构因对齐说明符被填充"）：那是预期噪音，

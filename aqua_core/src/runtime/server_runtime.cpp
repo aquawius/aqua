@@ -863,9 +863,12 @@ void ServerRuntime::stop_locked() noexcept
 void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
 {
     const auto state = state_.load(std::memory_order_acquire);
+    // 时间线 tick 合法地没有 data（源静默）；真实块仍然必须有数据。
+    const bool timeline_tick
+        = has_block_flag(block.flags, audio::AudioBlockFlag::TimelineTick);
     if ((state != RuntimeState::Starting && state != RuntimeState::Running
             && state != RuntimeState::Degraded)
-        || block.data.empty()) {
+        || (!timeline_tick && block.data.empty())) {
 #if AQUA_SERVER_RT_DEBUG_LOG
         // 静默丢弃也要留痕：停止/切换窗口期间采集仍在交付，这段“采到了但
         // 没进网络”的时长此前完全不可见。

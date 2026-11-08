@@ -175,3 +175,44 @@ TEST(AudioPacketizerTest, FrameCountForBudget)
 }
 
 } // namespace
+
+TEST(AudioPacketizerTest, EmitSilenceProducesMarkersWithExplicitTimestamps)
+{
+    aqua::audio::AudioPacketizer packetizer(4, 2); // F=4, frame_bytes=2
+    struct Emitted {
+        std::uint64_t seq;
+        std::uint64_t ts;
+        aqua::audio::AudioFrameKind kind;
+        std::size_t bytes;
+    };
+    std::vector<Emitted> out;
+    const auto emitted = packetizer.emit_silence(100, 3, [&out](const aqua::audio::AudioFrame& f) noexcept {
+        out.push_back(Emitted { f.sequence, f.timestamp, f.kind, f.data.size() });
+    });
+    EXPECT_EQ(emitted, 12u);
+    ASSERT_EQ(out.size(), 3u);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        EXPECT_EQ(out[i].seq, i);
+        EXPECT_EQ(out[i].ts, 100 + 4 * i);
+        EXPECT_EQ(out[i].kind, aqua::audio::AudioFrameKind::SilenceMarker);
+        EXPECT_EQ(out[i].bytes, 8u); // F × frame_bytes
+    }
+    EXPECT_EQ(packetizer.pending_timestamp(), 112u);
+    EXPECT_EQ(packetizer.frames_emitted(), 3u);
+}
+
+TEST(AudioPacketizerTest, EmitSilenceDiscardsAPendingTailOnTheOldTimeline)
+{
+    aqua::audio::AudioPacketizer packetizer(4, 2);
+    const std::vector<std::byte> pcm(4, std::byte { 1 }); // 2 帧，pending 里剩 2 帧
+    std::vector<std::uint64_t> ts;
+    packetizer.push(pcm, 0, [&ts](const aqua::audio::AudioFrame& f) noexcept { ts.push_back(f.timestamp); });
+    EXPECT_TRUE(ts.empty());
+
+    std::vector<std::uint64_t> marks;
+    packetizer.emit_silence(1000, 1, [&marks](const aqua::audio::AudioFrame& f) noexcept {
+        marks.push_back(f.timestamp);
+    });
+    ASSERT_EQ(marks.size(), 1u);
+    EXPECT_EQ(marks[0], 1000u); // 从显式时间戳重新起算，不继承 pending 的基准
+}

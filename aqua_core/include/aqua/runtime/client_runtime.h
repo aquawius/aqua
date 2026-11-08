@@ -361,6 +361,8 @@ private:
     control::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     mutable diagnostics::LeadTrend lead_trend_;
+    // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
+    std::vector<std::byte> silence_slot_;
     net::UdpClient udp_;
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM，再交给 JitterBuffer。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。

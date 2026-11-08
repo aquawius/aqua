@@ -190,7 +190,7 @@ I12 地址族只有两个；控制面与数据面共用绑定地址，地址只�
 | S3 | **可观测性**（已完成）：`lead_trend`（斜率 / 极值 / 去趋势残差）。剩余：客户端 ts 贯通到 playout；`AudioFrame`→`MediaUnit{kind}` | 无 | 零丢包 10 分钟纯音里能区分"漂移"与"丢包" | 🔶 部分完成（ts/kind 并入 S6：它们只有配合标记包才有消费者） |
 | S4 | JB 内部拆分：SlotStore / PlayoutController / ConcealmentPolicy；**阈值全部 ms 化**（PCM/Opus 共用一套） | 无 | 现有 JB 全量 + trace replay 保持绿；同一组 ms 参数在 F=175 与 F=480 下行为等价 | 待做 |
 | S5 | **执行器可替换**：`RateActuator{identity|asrc}`；FILL/DROP 降级为兜底（大缺口 / reanchor / 预滚） | 有（听感） | 零丢包 10 分钟纯音：lead 无可见台阶、无 FILL/DROP；速率修正稳定在 ±0.5% 内且不与其他控制环自激 | 待做 |
-| S6 | 源状态 + `TimelineFiller` + PT=98 标记 + 客户端静音槽 | 有 | 2s 源暂停：`underrun_events` 增量 ≤1、`concealed_saturated_slots` 增量 ≤6、target 10s 内回落地板 | 待做 |
+| S6 | 源状态 tick + PT=98 零负载标记 + 客户端静音槽 | 有 | ✅ 已完成（标记包 0 字节；暂停期不再产生 underrun/penalty） | ✅ 已完成 |
 | S7 | Opus：encoder/decoder、F=480、vcpkg `opus`、Android triplet；DTX/FEC 先关 | 有 | ✅ 已完成（PLC 仍留待 S4 拆分后接入） | ✅ 已完成 |
 | S8 | Transport 抽象 + TCP 媒体（复用控制连接，帧头区分类型）、JB 按 `caps` 选 drop/hold；预留 AEC reference tap | 有 | TCP 下 200ms HOL 尖峰不丢音频且延迟可回落；UDP 不变 | 待做 |
 | S9 | FormatStage（SRC）+ 多声道边界 | 有 | 44.1k 设备可跑 48k Opus 会话 | 待做 |

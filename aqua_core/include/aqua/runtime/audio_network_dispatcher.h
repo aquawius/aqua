@@ -147,6 +147,9 @@ private:
     // ---- worker /诊断组 ----
     std::atomic<std::uint64_t> worker_wakeups_ { 0 };
     std::atomic<std::uint64_t> frames_encoded_ { 0 };
+    // 源静默时间线标记（零负载包）的发送数；与 frames_encoded_ 分开计数，
+    // 但两者都计入"上线包数"。
+    std::atomic<std::uint64_t> silence_markers_ { 0 };
     std::atomic<std::uint64_t> frames_broadcast_ { 0 };
     std::atomic<std::uint64_t> frames_without_clients_ { 0 };
     std::atomic<std::uint64_t> encode_failures_ { 0 };

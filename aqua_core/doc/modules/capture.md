@@ -146,3 +146,10 @@ join，但在回调线程里拆流会推迟句柄与回调回收，也让本次�
 | 其它（后端内部错误） | 置 `last_audio_error_`，runtime 迁 `Degraded` → CLI 停止                             |
 
 backend 自身不换设备：重建端点是 `CaptureManager` 的事务，backend 只保证"同一实例 stop 后可再次 start"。
+
+## 源静默 tick（S6）
+
+后端在 quiescent 期间**每个超时周期**（20ms）额外交付一个 `AudioBlock`：`data` 为空、
+`qpc_ns` 是当前 QPC、`flags` 带 `TimelineTick`。它仍然不合成任何样本——tick 只说
+"这段时间源没有产生样本"，由 `CaptureTimeline` 翻译成等长的静音时间线标记（PT 98，
+零负载）。`frames` 字段在 tick 上没有意义（时间线自己按 QPC 算欠账）。

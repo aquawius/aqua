@@ -53,6 +53,8 @@ enum class PacketType : std::uint8_t {
 inline constexpr std::uint8_t kRtpPayloadTypePcm = 96;
 // 97 = Opus 编码包（变长：媒体时长恒为 F，字节数由 codec 决定）。
 inline constexpr std::uint8_t kRtpPayloadTypeOpus = 97;
+// 98 = 源静默时间线标记：零负载，seq/timestamp 仍按包节奏前进（S6）。
+inline constexpr std::uint8_t kRtpPayloadTypeTimelineMarker = 98;
 
 inline constexpr std::size_t kPacketTypeBytes = 1;
 inline constexpr std::size_t kRtpHeaderBytes = 12;
@@ -127,6 +129,9 @@ public:
     [[nodiscard]] static NetworkFrame audio(std::uint16_t sequence, std::uint32_t timestamp,
         std::uint32_t ssrc, std::span<const std::byte> payload,
         std::uint8_t payload_type = kRtpPayloadTypePcm);
+    // 源静默时间线标记：零负载，占一个 slot，代表"这段时间源没有样本"。
+    [[nodiscard]] static NetworkFrame timeline_marker(std::uint16_t sequence,
+        std::uint32_t timestamp, std::uint32_t ssrc);
     [[nodiscard]] static NetworkFrame heartbeat(std::uint32_t session_id);
     [[nodiscard]] static NetworkFrame heartbeat_ack(std::uint32_t session_id);
 

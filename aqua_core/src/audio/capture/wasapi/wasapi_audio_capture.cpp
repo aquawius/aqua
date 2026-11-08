@@ -711,6 +711,19 @@ void WasapiAudioCapture::audio_thread_main_impl(
     auto last_packet_time = std::chrono::steady_clock::now();
     std::uint64_t last_end_qpc_ns = 0;
 
+    // QPC 转 ns：先除后乘，避免 counter × 1e9 在长时间开机后溢出。
+    const auto qpc_now_ns = []() noexcept -> std::uint64_t {
+        LARGE_INTEGER counter { };
+        LARGE_INTEGER frequency { };
+        if (!::QueryPerformanceCounter(&counter) || !::QueryPerformanceFrequency(&frequency)
+            || frequency.QuadPart <= 0) {
+            return 0;
+        }
+        const auto ticks = static_cast<std::uint64_t>(counter.QuadPart);
+        const auto freq = static_cast<std::uint64_t>(frequency.QuadPart);
+        return (ticks / freq) * 1000000000ULL + ((ticks % freq) * 1000000000ULL) / freq;
+    };
+
     const auto epoch_ms = [](std::chrono::steady_clock::time_point tp) noexcept {
         return static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count());
@@ -947,6 +960,19 @@ void WasapiAudioCapture::audio_thread_main_impl(
                 log_debug("WASAPI capture: quiescent (no real packet)");
 #endif
             }
+        }
+
+        // 源静默：每轮超时发一个 tick（无样本、只有 QPC）。这是"源没有产生样本"的
+        // 权威信号，由 CaptureTimeline 翻译成等长的静音时间线标记；backend 仍然
+        // 不合成任何样本（AGENT.md §4.2）。
+        if (quiescent) {
+            AudioBlock tick { };
+            tick.data = { };
+            tick.device_position = 0;
+            tick.qpc_ns = qpc_now_ns();
+            tick.frames = 0;
+            tick.flags = static_cast<std::uint32_t>(AudioBlockFlag::TimelineTick);
+            frame_callback_(tick);
         }
     }
 

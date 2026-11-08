@@ -60,11 +60,29 @@ ConnectAck      = session_id + udp_port + format + frame_count
 [12..]  payload                完整 AudioFrame 的 PCM（F × frame_bytes）
 ```
 
-- PT=96 是 PCM-LE 裸流；97 留给 Opus；M 恒 0（不断流语义，不用带外标记）。
+- PT=96 是 PCM-LE 裸流；97 是 Opus 编码包；98 是**源静默时间线标记**（零负载，见 §3.1）；
+  M 恒 0（不断流语义，不用带外标记）。
 - 一个 datagram 恰好承载一个完整 `AudioFrame`，**不在 Aqua 协议层分片**。
 - payload 预算 1400 bytes（IPv6 1440 再让 40B 隧道余量）；`F × frame_bytes <= 1400` 由启动期校验保证。
 - wire sequence 16-bit，接收端按 RFC 3550 附录 A 展开成 u64；timestamp 是媒体时间，**只解析不判定**
   （estimator 阶段才用）。二者职责分离，禁止用 `seq × F` 推导 timestamp。
+
+## 3.1 源静默时间线标记（PT=98）
+
+源没有产生样本时（采集 quiescent），服务端**不伪造 PCM**，而是按包节奏发一个零负载标记：
+
+```text
+seq        仍然 +1（时间线连续，不制造空洞）
+timestamp  仍然按 F 前进（媒体时间跟着墙钟走）
+payload    空（12 字节头）
+```
+
+- 语义是"这个 slot 源没有产生样本"，不是"这里有一段静音音频"。
+- 接收端把它写成静音槽并推进播放头：**不计 underrun、不触发 concealment、不抬 target**。
+- 于是 `underrun` 从此只代表"线上丢了包"，诊断口径第一次干净。
+- 静默开始的那 40ms（quiescent 判据）收不到标记，接收端会自己输出静音；恢复时用一次
+  时间戳跳变表达这段，不补发（否则会在客户端多压一段静音 lead）。
+- 零负载是关键：PCM 模式下用静音 PCM 占位，静默期要持续烧 1.4KB/包。
 
 ## 4. Heartbeat
 
