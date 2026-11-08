@@ -349,41 +349,11 @@ void ServerRuntime::enter_stopped() noexcept
     log_debug("ServerRuntime state: -> Stopped");
 }
 
-// ---- 控制面可达族 / 覆盖判定（声明与理由见 server_runtime.h）----
-
-net::FamilySet control_plane_reachable_families(const std::string& rpc_ip)
-{
-    asio::ip::address address { };
-    try {
-        address = ::aqua::net::parse_ip_address(rpc_ip);
-    } catch (const std::exception&) {
-        // 调用方应已校验过字面量；返回空集表示"判不出来"，不参与 fatal 判定
-        // （与 Connect 期族准入的 fail-open 同一条约定）。
-        return { };
-    }
-    if (address.is_unspecified()) {
-        // 通配：gRPC 自带双栈（实测 0.0.0.0 与 :: 都监听 v4+v6 两个 TCP）。
-        return net::FamilySet { true, true };
-    }
-    // 必须按**原生形态**判族：`::ffff:a.b.c.d` 归一化后是 v4、文本形态却是 v6，用 is_v6() 会得出
-    // "v6 可达"——既不真也不假。`ServerRuntime::start()` 已在更早处拒绝它，但本函数是公开的
-    // （头文件导出、测试直调），直调者会拿到误导答案。判不出来 ⇒ 空集，与解析失败同一条 fail-open 约定。
-    if (!net::is_native_family(address, net::effective_family(address))) {
-        return { };
-    }
-    return net::FamilySet { address.is_v4(), address.is_v6() };
-}
-
-ControlPlaneCoverage check_control_plane_coverage(const std::string& rpc_ip, net::FamilySet served)
-{
-    ControlPlaneCoverage coverage;
-    coverage.reachable = control_plane_reachable_families(rpc_ip);
-    coverage.unserved = net::FamilySet { coverage.reachable.v4 && !served.v4,
-        coverage.reachable.v6 && !served.v6 };
-    coverage.idle = net::FamilySet { served.v4 && !coverage.reachable.v4,
-        served.v6 && !coverage.reachable.v6 };
-    return coverage;
-}
+// ---- 控制面可达族 / 覆盖判定 ----
+//
+// v2 起控制面与数据面**共用同一族绑定地址**（D8），所以"控制面可达族"恒等于
+// "数据面服务族"：某族没绑上，两条面就都不监听。这条曾经的运行期判定（以及它
+// 为 gRPC 双栈写的地址推断）因此整体删除。
 
 bool ServerRuntime::start()
 {
@@ -429,8 +399,8 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (config_.rpc_port == 0) {
-        log_error("ServerRuntime: rpc_port must be > 0");
+    if (config_.tcp_port == 0) {
+        log_error("ServerRuntime: tcp_port must be > 0");
         stop_locked();
         return false;
     }
@@ -446,78 +416,27 @@ bool ServerRuntime::start()
         return false;
     }
 
-    // 控制面（gRPC）绑定地址：只要求是可解析的 IP 字面量。通配时 gRPC 自身双栈
-    // （实测：0.0.0.0 与 :: 都产生 v4+v6 两个 TCP 监听），两族客户端都能连上控制面
-    // —— 这正是 Connect 期族准入检查得以成立的前提。
-    try {
-        const auto rpc_address = ::aqua::net::parse_ip_address(config_.rpc_ip);
-        // 控制面绑定同样要求**原生形态**：::ffff:a.b.c.d 会被 gRPC 当作 v6 监听地址，
-        // 与"这是一个 IPv4 绑定"的意图不符（同一个坑，只是发生在控制面）。
-        if (!net::is_native_family(rpc_address, net::effective_family(rpc_address))) {
-            log_error_fmt("ServerRuntime: --rpc-ip '{}' is a v4-mapped IPv6 literal; "
-                          "write it as a plain IPv4 address",
-                config_.rpc_ip);
-            stop_locked();
-            return false;
-        }
-        // 控制面绑定同样要"link-local 必须带自己的 zone"（与数据面 bind 一致）：缺了内核
-        // 不知道走哪块网卡，gRPC 只会抛一句难以归因的失败。
-        if (const auto scoped = net::apply_link_local_scope(config_.rpc_ip, config_.rpc_ip);
-            scoped.error.has_value()) {
-            log_error_fmt("ServerRuntime: --rpc-ip: {}", *scoped.error);
-            stop_locked();
-            return false;
-        }
-    } catch (const std::exception& e) {
-        log_error_fmt("ServerRuntime: invalid --rpc-ip '{}' - {}", config_.rpc_ip, format_exception_message(e));
-        stop_locked();
-        return false;
-    }
-    // 数据面端口必须显式 > 0：临时端口一旦被通告给客户端就是错的。本层自己守住
+    // 数据面端口必须显式 > 0：临时端口一旦被握手通告给客户端就是错的。本层自己守住
     // 这条不变量（Core 是公共入口，不依赖 CLI 是否拦过）。
     if (config_.udp_port == 0) {
         log_error("ServerRuntime: udp_port must be > 0 (an OS-chosen ephemeral port cannot be advertised)");
         stop_locked();
         return false;
     }
-    if (config_.advertised_udp_port.has_value() && *config_.advertised_udp_port == 0) {
-        log_error("ServerRuntime: advertised_udp_port must be > 0");
-        stop_locked();
-        return false;
-    }
-    // 逐族数据面：解析绑定地址与通告地址（含族一致性校验、INV-10 不带 zone、
-    // INV-5 的 pin 严格/默认宽松判定）。
-    const auto v4_plane = resolve_family_plane("--udp-ipv4", "--udp-advertise-ipv4",
-        config_.udp_ipv4, config_.advertised_udp_ipv4, net::IpFamily::V4);
+    // 逐族绑定地址（控制面与数据面共用，D8）：解析 + 族一致性校验 + link-local zone。
+    const auto v4_plane = resolve_family_plane("--ipv4", "", config_.ipv4, "", net::IpFamily::V4);
     if (!v4_plane) {
         stop_locked();
         return false;
     }
-    const auto v6_plane = resolve_family_plane("--udp-ipv6", "--udp-advertise-ipv6",
-        config_.udp_ipv6, config_.advertised_udp_ipv6, net::IpFamily::V6);
+    const auto v6_plane = resolve_family_plane("--ipv6", "", config_.ipv6, "", net::IpFamily::V6);
     if (!v6_plane) {
         stop_locked();
         return false;
     }
     if (!v4_plane->bind && !v6_plane->bind) {
-        log_error("ServerRuntime: both data-plane families are disabled "
-                  "(--udp-ipv4 none --udp-ipv6 none); at least one is required");
-        stop_locked();
-        return false;
-    }
-
-    // INV-7 的 pin 例外（doc/network_design.md §3.3）：--rpc-ip 决定控制面可达族，pin 到
-    // 具体地址后它可能根本不在服务族里 —— 那样 server 照常启动，却会拒绝每一个客户端
-    // （实测 --rpc-ip ::1 --udp-ipv6 none）。这里用**请求的**服务族先拒绝这种组合，
-    // 不碰任何 socket；bind 之后再拿实际绑定结果复核（见下面 coverage 的 warn/debug）。
-    const net::FamilySet requested_served { v4_plane->bind.has_value(), v6_plane->bind.has_value() };
-    if (const auto coverage = check_control_plane_coverage(config_.rpc_ip, requested_served);
-        coverage.fatal()) {
-        log_error_fmt("ServerRuntime: --rpc-ip '{}' makes the control plane reachable only over {} "
-                      "while the data plane serves {}; every client of the reachable family would be "
-                      "rejected at Connect (use a wildcard --rpc-ip, or enable the matching "
-                      "--udp-ipv4/--udp-ipv6)",
-            config_.rpc_ip, coverage.reachable.to_string(), requested_served.to_string());
+        log_error("ServerRuntime: both families are disabled (--ipv4 none --ipv6 none); "
+                  "at least one is required");
         stop_locked();
         return false;
     }
@@ -538,15 +457,10 @@ bool ServerRuntime::start()
         return false;
     }
 
-    const auto advertised_udp_port = config_.advertised_udp_port.value_or(config_.udp_port);
-    log_debug_fmt("ServerRuntime config: rpc_ip={} rpc_port={} udp_bind(v4)={} udp_bind(v6)={} udp_port={} advertise(v4)={} advertise(v6)={} advertise_port={} format={}ch/{}Hz/enc={} packet_frames={} audio_queue_capacity={} session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
-        config_.rpc_ip, config_.rpc_port,
+    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} audio_queue_capacity={} session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
-        config_.udp_port,
-        v4_plane->bind ? v4_plane->advertised_address : std::string { "<none>" },
-        v6_plane->bind ? v6_plane->advertised_address : std::string { "<none>" },
-        advertised_udp_port,
+        config_.tcp_port, config_.udp_port,
         effective_format_.channels, effective_format_.sample_rate, static_cast<int>(effective_format_.encoding),
         effective_frame_count_, config_.audio_queue_capacity_slots,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
@@ -594,31 +508,12 @@ bool ServerRuntime::start()
         return false;
     }
     if (bind_outcome.v4_error || bind_outcome.v6_error) {
-        log_warn_fmt("ServerRuntime: UDP data plane degraded to {} (v4_error={} v6_error={}) - "
-                     "clients of a missing family are rejected at Connect",
+        log_warn_fmt("ServerRuntime: family degraded to {} (v4_error={} v6_error={}) - "
+                     "the missing family serves neither control nor data plane",
             bind_outcome.served.to_string(),
             net_error_name_or_none(bind_outcome.v4_error), net_error_name_or_none(bind_outcome.v6_error));
     }
 
-    // 用**实际**绑定结果复核覆盖关系：请求了却没绑上的族同样服务不了，所以这里的
-    // unserved 比 bind 之前那次检查更宽（它把降级也算进去）。
-    {
-        const auto coverage = check_control_plane_coverage(config_.rpc_ip, bind_outcome.served);
-        if (!coverage.unserved.empty()) {
-            log_warn_fmt("ServerRuntime: control plane is reachable over {} while the data plane serves {} - "
-                         "clients of {} will be rejected at Connect (see doc/network_design.md §3.3)",
-                coverage.reachable.to_string(), bind_outcome.served.to_string(),
-                coverage.unserved.to_string());
-        }
-        if (!coverage.idle.empty()) {
-            // 空转 socket 不是错误（用户可能明知只有一族客户端），但"绑了却谁也连不上"
-            // 完全不可见时最难排查，所以留一行 debug。
-            log_debug_fmt("ServerRuntime: data plane serves {} while the control plane is reachable only "
-                          "over {} - the {} socket(s) will stay idle",
-                bind_outcome.served.to_string(), coverage.reachable.to_string(),
-                coverage.idle.to_string());
-        }
-    }
     if (const auto started = udp_.start(); !started) {
         log_error_fmt("ServerRuntime: failed to start UDP receive loop: {}",
             ::aqua::net::net_error_name(started.error()));
@@ -675,43 +570,46 @@ bool ServerRuntime::start()
     capture_last_gap_frames_.store(0, std::memory_order_release);
     capture_quiescent_logged_ = false;
 
-    // 逐族通告槽：槽存在 ⟺ 该族数据面绑定成功（INV-7 ⇒ "控制面可达族 ⊆ 数据面
-    // 服务族"由构造成立）。空槽（未服务的族）在 wire 上表现为字段不存在，客户端
-    // 据此硬失败；服务端也会在 Connect 期直接拒绝该族客户端。
-    grpc::UdpPlaneDescriptor udp_plane;
-    if (bind_outcome.served.v4) {
-        udp_plane.udp = grpc::AdvertisedUdpEndpoint { v4_plane->advertised_address, advertised_udp_port };
+    // 控制面：与数据面**共用每个族的绑定地址**（D8）。只对实际绑定成功的族开监听，
+    // 于是"能连上控制面 ⟹ 该族数据面在服务"由构造成立，不再需要运行期族准入。
+    control::ControlServerConfig control_config;
+    if (bind_outcome.served.v4 && v4_plane->bind) {
+        control_config.ipv4 = v4_plane->bind->address;
     }
-    if (bind_outcome.served.v6) {
-        udp_plane.udp6 = grpc::AdvertisedUdpEndpoint { v6_plane->advertised_address, advertised_udp_port };
+    if (bind_outcome.served.v6 && v6_plane->bind) {
+        control_config.ipv6 = v6_plane->bind->address;
     }
-    grpc_ = std::make_unique<grpc::GrpcServer>(
-        *sessions_, effective_format_, effective_frame_count_,
-        config_.rpc_ip, config_.rpc_port, std::move(udp_plane));
-    if (!grpc_->is_started()) {
-        log_error("ServerRuntime: gRPC server failed to start");
+    control_config.tcp_port = config_.tcp_port;
+    control_config.udp_port = config_.udp_port;
+    control_config.format = effective_format_;
+    control_config.frame_count = effective_frame_count_;
+    control_ = std::make_unique<control::ControlServer>(*sessions_, std::move(control_config));
+    if (const auto control_started = control_->start(); !control_started) {
+        log_error_fmt("ServerRuntime: control plane failed to start: {}",
+            control::control_error_name(control_started.error()));
         stop_locked();
         return false;
     }
-    log_debug("ServerRuntime gRPC server constructed and ready; starting worker thread");
+    log_debug("ServerRuntime control server constructed and ready; starting worker thread");
     try {
         grpc_thread_ = std::jthread([this](std::stop_token st) {
-            // stop 请求 → shutdown：run() 内部阻塞在 Wait()，不打断就永不返回
-            // （jthread 析构的 auto-join 会挂死）。grpc_ 声明在线程之前，析构安全。
-            std::stop_callback cb(st, [this] { grpc_->shutdown(); });
-            grpc_->run();
+            // stop 请求 → shutdown：run() 阻塞在 io_context 上，不打断就永不返回
+            // （jthread 析构的 auto-join 会挂死）。control_ 声明在线程之前，析构安全。
+            std::stop_callback cb(st, [this] { control_->shutdown(); });
+            control_->run();
         });
     } catch (const std::system_error& e) {
-        log_error_fmt("ServerRuntime: failed to start gRPC worker thread: code={} message={}",
+        log_error_fmt("ServerRuntime: failed to start control-plane worker thread: code={} message={}",
             e.code().value(), format_system_error_message(e.code()));
         stop_locked();
         return false;
     } catch (const std::exception& e) {
-        log_error_fmt("ServerRuntime: failed to start gRPC worker thread: {}", format_exception_message(e));
+        log_error_fmt("ServerRuntime: failed to start control-plane worker thread: {}",
+            format_exception_message(e));
         stop_locked();
         return false;
     } catch (...) {
-        log_error("ServerRuntime: failed to start gRPC worker thread");
+        log_error("ServerRuntime: failed to start control-plane worker thread");
         stop_locked();
         return false;
     }
@@ -739,16 +637,12 @@ bool ServerRuntime::start()
     const auto final_state = state_.load(std::memory_order_acquire);
     log_debug_fmt("ServerRuntime startup completed with state={}", runtime_state_name(final_state));
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
-        log_info_fmt("ServerRuntime started: rpc={} udp_port={} served={} advertise(v4)={} advertise(v6)={} audio={}ch/{}Hz packet_frames={} audio_queue_capacity={} slots",
-            ::aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port),
+        log_info_fmt("ServerRuntime started: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} served={} audio={}ch/{}Hz packet_frames={} audio_queue_capacity={} slots",
+            config_.ipv4.empty() ? std::string { "<none>" } : config_.ipv4,
+            config_.ipv6.empty() ? std::string { "<none>" } : config_.ipv6,
+            control_->bound_port(),
             udp_.local_endpoint().port(),
             udp_.served_families().to_string(),
-            bind_outcome.served.v4
-                ? ::aqua::net::format_host_port(v4_plane->advertised_address, advertised_udp_port)
-                : std::string { "<not served>" },
-            bind_outcome.served.v6
-                ? ::aqua::net::format_host_port(v6_plane->advertised_address, advertised_udp_port)
-                : std::string { "<not served>" },
             effective_format_.channels, effective_format_.sample_rate,
             effective_frame_count_, config_.audio_queue_capacity_slots);
         return true;
@@ -935,9 +829,9 @@ void ServerRuntime::stop_locked() noexcept
     dispatcher_.stop();
     log_debug("ServerRuntime stopping UDP transport");
     udp_.stop();
-    if (grpc_) {
-        log_debug("ServerRuntime shutting down gRPC server");
-        grpc_->shutdown();
+    if (control_) {
+        log_debug("ServerRuntime shutting down control plane");
+        control_->shutdown();
     }
     // jthread：request_stop 触发线程体内 stop_callback（shutdown 幂等）；析构仍兜底。
     grpc_thread_.request_stop();

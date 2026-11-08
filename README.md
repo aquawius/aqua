@@ -43,9 +43,9 @@ Two implementations are production-ready today:
 - Variable-length capture blocks repackaged into fixed-size `AudioFrame` slots; MTU-safe `frame_count` derived
   automatically
 - Quiescent WASAPI loopback compensated with synthetic silence, without creating a second Packetizer producer
-- gRPC control plane (`Connect` / `Disconnect`) + raw UDP data plane; no protobuf on the audio hot path
+- TCP control plane (`Connect` / `Disconnect`, own 8-byte-framed protocol) + raw UDP data plane; no gRPC/protobuf anywhere
 - UDP `Heartbeat` / `HeartbeatAck` session establishment, 1-second keepalive, session timeout and periodic reaping
-- **IPv4 / IPv6 dual-stack, per family**: the gRPC control plane and the UDP data plane bind separately, and the data
+- **IPv4 / IPv6 dual-stack, per family**: one TCP control plane and one UDP data plane share **the same address per family**, and the data
   plane runs one v4 socket plus one v6 socket on a **shared port** (the v6 socket is `v6_only`, so no `::ffff:` form ever
   appears). Both families work out of the box; each can also be pinned to a concrete address, and the advertised address
   is configured per family independently of the bind address
@@ -73,7 +73,7 @@ Two implementations are production-ready today:
 - C API (`aqua_capi`): opaque handle, poll-style state / diagnostics / connect_result queries, serial lifecycle contract
 - Kotlin/Compose app: user-level metric cards, foreground service with MediaStyle notification, audio focus, UI-layer
   auto-reconnect, advanced parameters at CLI parity
-- `libaqua.so` cross-compiled from the root CMake, with gRPC / protobuf / abseil statically linked into a single
+- `libaqua.so` cross-compiled from the root CMake, with no gRPC/protobuf/abseil dependency, into a single
   artifact including JNI dynamic registration
 
 ## Quick start
@@ -101,7 +101,7 @@ cmake --build cmake_build/windows-x64-release --config Release
 
 ### Run
 
-The Server starts with no arguments (captures the default output device's mix by default; gRPC `50051` / UDP
+The Server starts with no arguments (captures the default output device's mix by default; TCP `50051` / UDP
 `50000`):
 
 ```powershell
@@ -192,16 +192,16 @@ Aqua deliberately separates a **small control plane** from the **real-time audio
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C ->> S: gRPC Connect
+    C ->> S: TCP Connect
     S -->> C: session_id + UDP endpoint + AudioFormat + F
     C ->> S: UDP Heartbeat
     S -->> C: UDP HeartbeatAck
     S ->> C: UDP AudioFrame datagrams
     C ->> S: UDP Heartbeat (1s keepalive)
-    C ->> S: gRPC Disconnect (best effort)
+    C ->> S: TCP Disconnect (best effort)
 ```
 
-gRPC only establishes/tears down sessions and delivers parameters; each UDP datagram carries exactly one complete PCM
+The control plane only establishes/tears down sessions and delivers parameters; each UDP datagram carries exactly one complete PCM
 `AudioFrame` with no protobuf on the hot path; the Client's JitterBuffer turns irregular network arrivals into a
 continuous playback timeline.
 
@@ -225,7 +225,7 @@ Server
 ```
 
 **A device failure is a switch, not a shutdown.** Each end rebuilds its audio endpoint in place along a candidate chain
-(`CaptureManager` / `PlaybackManager`); the gRPC session, UDP session, negotiated format and sequence timeline all
+(`CaptureManager` / `PlaybackManager`); the control session, UDP session, negotiated format and sequence timeline all
 survive — a packet gap is allowed, a sequence reset is not. The switch transaction (stop → start) runs on the control
 thread, never on the real-time path; the gap is absorbed by the Client-side JitterBuffer's water-level mechanism.
 
@@ -239,7 +239,7 @@ Routing semantics are symmetric on both ends:
 
 ## Design notes (maintainers)
 
-- **Format is immutable**: `AudioFormat` and `frame_count = F` are fixed for one Server run, delivered via gRPC, and
+- **Format is immutable**: `AudioFormat` and `frame_count = F` are fixed for one Server run, delivered by the control-plane handshake, and
   never inferred by the Client. A candidate device that cannot natively satisfy the session format simply fails — no
   transcoding.
 - **One datagram, one frame**: 12-byte RTP audio wire header, 1400-byte PCM payload budget (IPv6-derived 1440 minus a
@@ -257,7 +257,7 @@ Routing semantics are symmetric on both ends:
   plug/unplug storms.
 - **Only device events count**: silence or low energy is never treated as "the device is broken" (a quiescent WASAPI
   loopback source is compensated with synthetic silence frames).
-- **Security boundary**: UDP Heartbeat carries no authentication, audio datagrams carry no identity, gRPC is plaintext —
+- **Security boundary**: UDP Heartbeat carries no authentication, audio datagrams carry no identity, the control plane is plaintext —
   Aqua is a trusted-LAN protocol. Do not expose it to the public internet. See
   `aqua_core/doc/security_and_deployment.md`.
 
@@ -272,7 +272,7 @@ maintaining this project (navigation: [aqua_core/doc/README.md](aqua_core/doc/RE
 | [flow_model.md](aqua_core/doc/flow_model.md)                                         | Connection, steady state, failure and shutdown flows           |
 | [audio_design.md](aqua_core/doc/audio_design.md)                                     | Audio units, format policy, capture/playback semantics and MTU |
 | [buffer_design.md](aqua_core/doc/buffer_design.md)                                   | JitterBuffer geometry, correction and recovery                 |
-| [protocol.md](aqua_core/doc/protocol.md)                                             | gRPC/UDP protocol, session and wire format                     |
+| [protocol.md](aqua_core/doc/protocol.md)                                             | control/UDP protocol, session and wire format                     |
 | [capture_switching_design.md](aqua_core/doc/capture_switching_design.md)             | Server-side capture device switching decisions                 |
 | [playback_switching_design.md](aqua_core/doc/playback_switching_design.md)           | Client-side playback device switching decisions                |
 | [devices_and_format.md](aqua_core/doc/devices_and_format.md)                         | Device value objects, routing and format relationships         |
@@ -300,7 +300,6 @@ aqua/
 ├── aqua_core/
 │   ├── include/aqua/       # public Core headers (c_api/ holds the stable C boundary)
 │   ├── src/                # Core implementation (c_api/ includes the Android JNI bridge)
-│   ├── proto/              # gRPC / protobuf schema
 │   ├── tests/              # GoogleTest suites
 │   └── doc/                # Core design and maintenance docs
 └── aqua_app/
@@ -310,7 +309,7 @@ aqua/
 
 Server and Client compile as separate targets (`aqua_server_core` / `aqua_client_core`) so platform backend dependencies
 never propagate to the other end. `aqua_capi` is off by default and enabled by the Android preset, producing a single
-`libaqua.so` with gRPC/protobuf/abseil statically linked.
+`libaqua.so` with no gRPC/protobuf dependency.
 
 ## Scope and non-goals
 

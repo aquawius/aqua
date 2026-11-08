@@ -68,14 +68,13 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
         const std::size_t eq = arg.find('=');
         const std::string_view name = arg.substr(2,
             eq == std::string_view::npos ? std::string_view::npos : eq - 2);
-        if (name == "rpc-ip") {
-            out.rpc_ip = true;
-        } else if (name == "rpc-port") {
-            out.rpc_port = true;
+
+        if (name == "tcp-port") {
+            out.tcp_port = true;
         } else if (name == "udp-ipv4") {
-            out.udp_ipv4 = true;
+            out.ipv4 = true;
         } else if (name == "udp-ipv6") {
-            out.udp_ipv6 = true;
+            out.ipv6 = true;
         } else if (name == "udp-port") {
             out.udp_port = true;
         } else if (name == "capture") {
@@ -164,22 +163,20 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
             copy_cstr_utf8(dst, cap, *v);
         }
     };
-    if (!overrides.rpc_ip) {
-        as_text("rpc_ip", s.rpc_ip, sizeof(s.rpc_ip));
-    }
-    if (!overrides.rpc_port) {
-        as_text("rpc_port", s.rpc_port, sizeof(s.rpc_port));
+
+    if (!overrides.tcp_port) {
+        as_text("tcp_port", s.tcp_port, sizeof(s.tcp_port));
     }
     if (!overrides.udp_port) {
         as_text("udp_port", s.udp_port, sizeof(s.udp_port));
     }
-    if (!overrides.udp_ipv4) {
-        as_text("udp_ipv4", s.udp_ipv4, sizeof(s.udp_ipv4));
-        as_bool("udp_ipv4_enabled", s.udp_ipv4_enabled);
+    if (!overrides.ipv4) {
+        as_text("ipv4", s.ipv4, sizeof(s.ipv4));
+        as_bool("ipv4_enabled", s.ipv4_enabled);
     }
-    if (!overrides.udp_ipv6) {
-        as_text("udp_ipv6", s.udp_ipv6, sizeof(s.udp_ipv6));
-        as_bool("udp_ipv6_enabled", s.udp_ipv6_enabled);
+    if (!overrides.ipv6) {
+        as_text("ipv6", s.ipv6, sizeof(s.ipv6));
+        as_bool("ipv6_enabled", s.ipv6_enabled);
     }
     if (!overrides.capture_source) {
         if (long v = 0; as_int("capture_source", v)) {
@@ -229,12 +226,13 @@ bool save_server_settings(const ServerUiState& s)
     appendf(text, "log_font_size=%d\n", s.log.font_size);
 
     // ---- 服务参数表单（"上次的表单"；优先级见文件头）----
-    appendf(text, "rpc_ip=%s\n", s.rpc_ip);
-    appendf(text, "rpc_port=%s\n", s.rpc_port);
-    appendf(text, "udp_ipv4=%s\n", s.udp_ipv4);
-    appendf(text, "udp_ipv6=%s\n", s.udp_ipv6);
-    appendf(text, "udp_ipv4_enabled=%d\n", s.udp_ipv4_enabled ? 1 : 0);
-    appendf(text, "udp_ipv6_enabled=%d\n", s.udp_ipv6_enabled ? 1 : 0);
+
+
+    appendf(text, "tcp_port=%s\n", s.tcp_port);
+    appendf(text, "ipv4=%s\n", s.ipv4);
+    appendf(text, "ipv6=%s\n", s.ipv6);
+    appendf(text, "ipv4_enabled=%d\n", s.ipv4_enabled ? 1 : 0);
+    appendf(text, "ipv6_enabled=%d\n", s.ipv6_enabled ? 1 : 0);
     appendf(text, "udp_port=%s\n", s.udp_port);
     appendf(text, "capture_source=%d\n", s.capture_source);
     appendf(text, "pin_device=%d\n", s.pin_device ? 1 : 0);

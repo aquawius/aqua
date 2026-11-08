@@ -28,14 +28,12 @@
 | Server handoff    | `AudioPacketizer` / `AudioFrameQueue` / Dispatcher         | `modules/server_audio_path.md`、`modules/packetizer.md`、`modules/audio_frame_queue.md` |
 | Codec             | `MediaEncoder` / `MediaDecoder`（PCM / Opus）              | `modules/media_codec.md`                                                                |
 | Session           | `SessionManager`                                           | `modules/session.md`                                                                    |
-| Control           | `control_protocol` / `ControlServer` / `ControlClient`     | `modules/control.md`（S1 起取代 gRPC）                                                  |
-| gRPC              | Connect / Disconnect                                       | `modules/grpc.md`（S1c-2 起删除）                                                       |
+| Control           | `control_protocol` / `ControlServer` / `ControlClient`     | `modules/control.md`（自有 TCP 协议，已取代 gRPC）                                       |
 | UDP               | wire / transport / client / server                         | `modules/udp.md`、`modules/udp_transport.md`                                            |
 | Transport         | UDP socket / queue / strand                                | `modules/udp_transport.md`                                                              |
 | Platform          | factories / WASAPI / AAudio                                | `modules/factories.md`、`modules/wasapi.md`                                             |
 | C API / JNI       | `aqua_capi` / Android JNI 桥                               | `../include/aqua/c_api/aqua_capi.h`、`android_roadmap.md`                               |
 | Diagnostics       | logger / diagnostics / 日志点位                            | `modules/observability.md`（日志点位全表）、`diagnostics.md`（字段口径）                |
-| Protocol boundary | protobuf / format conversion                               | `modules/proto_boundary.md`、`modules/audio_format_converter.md`                        |
 
 ## 专题文档
 

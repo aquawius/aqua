@@ -62,7 +62,7 @@ public:
 
     struct SessionInfo {
         session_id_t session_id = 0;
-        // 客户端在 Connect 里自报的显示名（协议已校验 1..GRPC_MAX_CLIENT_NAME_BYTES）。
+        // 客户端在 Connect 里自报的显示名（协议已校验 1..CONTROL_MAX_CLIENT_NAME_BYTES）。
         // 只用于展示与排障：服务端不据此做任何决策，重名也允许。
         // 空 = 不是经过 gRPC Connect 建立/没有上报（测试直接建会话时会这样）。
         std::string name;

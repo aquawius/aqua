@@ -29,10 +29,11 @@ struct ServerUiState;
 // `--udp-port 50000`（恰好等于默认值）与"没传"产生同一个结果，但前者必须赢过
 // 存档。这里只探测选项名是否出现，不解析值——值仍由 cli_parser_server 单一负责。
 struct ServerCliOverrides {
-    bool rpc_ip = false;
-    bool rpc_port = false;
-    bool udp_ipv4 = false;
-    bool udp_ipv6 = false;
+
+
+    bool tcp_port = false;
+    bool ipv4 = false;
+    bool ipv6 = false;
     bool udp_port = false;
     bool capture_source = false;
     bool capture_device = false;

@@ -30,14 +30,14 @@ std::string build_udp_bind(const aqua::runtime::ServerRuntimeConfig& config, std
 {
     const std::string port_text = std::to_string(port);
     std::string text;
-    if (!config.udp_ipv4.empty()) {
-        text += config.udp_ipv4 + ":" + port_text;
+    if (!config.ipv4.empty()) {
+        text += config.ipv4 + ":" + port_text;
     }
-    if (!config.udp_ipv6.empty()) {
+    if (!config.ipv6.empty()) {
         if (!text.empty()) {
             text += " / ";
         }
-        text += "[" + config.udp_ipv6 + "]:" + port_text;
+        text += "[" + config.ipv6 + "]:" + port_text;
     }
     return text.empty() ? std::string("关闭") : text;
 }
@@ -176,7 +176,7 @@ void ServerSession::publish_running(const aqua::runtime::ServerRuntimeConfig& co
     snapshot_.phase = ServerPhase::Running;
     snapshot_.live = true;
     snapshot_.status_detail = "运行中";
-    snapshot_.rpc_endpoint = config.rpc_ip + ":" + std::to_string(config.rpc_port);
+    snapshot_.rpc_endpoint = config.ipv4 + ":" + std::to_string(config.tcp_port);
     snapshot_.udp_bind = build_udp_bind(config, port != 0 ? port : config.udp_port);
     snapshot_.udp_port = port;
     snapshot_.served_families = served.to_string();

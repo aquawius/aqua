@@ -2,15 +2,13 @@
 
 Aqua 是一个低延迟局域网网络音频共享系统。当前可用的音频实现是 Windows/WASAPI（采集 + 播放）与 Android/AAudio（仅播放）：
 Server 负责采集与 UDP 广播，Client 负责 UDP 接收、JitterBuffer 与播放。两端的音频端点由 `CaptureManager` /
-`PlaybackManager` 托管，设备故障时在会话内切换而不是终止进程。项目使用 C++23、CMake、vcpkg、Asio、gRPC、spdlog 和 GoogleTest。
+`PlaybackManager` 托管，设备故障时在会话内切换而不是终止进程。项目使用 C++23、CMake、vcpkg、Asio、spdlog 和 GoogleTest。控制面是自有 TCP 二进制协议（不再依赖 gRPC/protobuf）。
 
 本文件定义维护者、自动化 Agent 和后续开发者必须遵守的工作边界。详细设计以 `aqua_core/doc/` 为准。
 
-> **进行中的 v2 重构**：`aqua_core/doc/architecture_v2.md` 是唯一允许描述"尚未实现目标"的文档（S0–S9 阶段、
-> D1–D13 决策、不变量 I1–I12）。它明确取代本文件的这几处条款：§4.1 的"控制面 = gRPC"、§6 的四地址模型
-> （`--rpc-ip` + `--udp-ipv4/ipv6` + advertise）、§7 的"不做隐式 resampling"的绝对性、§12 的
-> "codec / compression" 与 "automatic resampling / transcoding" 两条非目标。**在这些条款被同一阶段的提交
-> 改写之前，先看 roadmap 再动手**，不要按旧条款把新行为"修回去"。
+> **v2 重构进行中**：`aqua_core/doc/architecture_v2.md` 是路线图与决策记录（S0–S9、D1–D13、I1–I12）。
+> S0/S1 已落地：控制面已换成自有 TCP 协议、gRPC/protobuf 已删除、服务端地址模型已收敛为两地址两端口。
+> 尚未落地的条款（§12 的 codec / resampling 非目标、S2 之后的 StreamProfile/Opus/TCP 媒体）以 roadmap 为准。
 
 ## 1. 第一原则：源码、测试、Core 文档是唯一真相
 
@@ -28,7 +26,6 @@ aqua/
 ├── aqua_core/
 │   ├── include/aqua/          # Core 公共头（compat/ 为跨 STL 兼容层）
 │   ├── src/                   # Core 实现（c_api/ 为 C API 共享库实现）
-│   ├── proto/                 # gRPC / protobuf schema
 │   ├── tests/                 # GoogleTest
 │   └── doc/                   # Core 技术文档
 └── aqua_app/
@@ -43,17 +40,14 @@ aqua/
 ## 3. CMake targets
 
 ```text
-aqua_proto
-    protobuf / gRPC 生成代码与 AudioFormat proto 边界转换
-
 aqua_core_base
     logger / diagnostics / session / address / UDP transport / device manager
 
 aqua_server_core
-    gRPC server / UDP server / capture / CaptureManager / packetizer / queue / dispatcher / ServerRuntime
+    control server / UDP server / capture / CaptureManager / packetizer / queue / dispatcher / ServerRuntime
 
 aqua_client_core
-    gRPC client / UDP client / JitterBuffer / playback / PlaybackManager / ClientRuntime
+    control client / UDP client / JitterBuffer / playback / PlaybackManager / ClientRuntime
 
 aqua_capi (AQUA_BUILD_C_API, 默认 OFF)
     ClientRuntime 的 C API 共享库（<build>/bin 下 libaqua.so / aqua.dll），
@@ -85,7 +79,7 @@ Server core 与 Client core 有意拆开：Server 只编译 capture 路径，Cli
 ### 4.1 控制面 / 数据面
 
 ```text
-gRPC
+TCP control plane
     Connect / Disconnect / Keepalive
 
 UDP
@@ -93,7 +87,7 @@ UDP
     AudioFrame (RTP)
 ```
 
-gRPC 不承载音频，也不是 UDP 的保活通道；heartbeat 保活属于 UDP/session 层。
+控制面不承载音频，也不是 UDP 的保活通道；heartbeat 保活属于 UDP/session 层。
 
 ### 4.2 Server 音频路径
 
@@ -150,48 +144,35 @@ RT 路径禁止：
 
 ## 6. 网络与地址语义
 
-控制面（gRPC）与数据面（UDP）**分别绑定**，而数据面是**逐族**的：
+## 6. 网络与地址语义
+
+控制面（TCP）与数据面（UDP）**共用每个族的绑定地址**，只有端口分开：
 
 ```text
-rpc-ip                  控制面：gRPC 绑这一处。通配时 gRPC 自身双栈（两族客户端都能连上）
-udp-ipv4 / udp-ipv6     数据面：v4 socket（AF_INET）与 v6 socket（AF_INET6 + v6_only=true）
-                          共用 udp-port；取值 `none` = 关闭该族数据面
+ipv4 / ipv6      两条面共用的绑定地址；`none` = 关闭该族（控制面与数据面一起关）
+                 v6 socket 保持 AF_INET6 + v6_only=true
+tcp-port         控制面（自有二进制协议；TCP 媒体与之复用同一条连接）
+udp-port         数据面（RTP 音频 + Heartbeat），两族共用
 ```
 
-由此得到两条不变量（**完整清单 INV-1..INV-11 见 `aqua_core/doc/network_design.md` §7**，
-代码注释里的 `INV-n` 引用的是那里）：
+由此得到两条不变量：
 
 ```text
 INV-A  一个 socket 一族：v6 socket 保持 v6_only=true ⇒ ::ffff: 永不进入系统
-INV-B  控制面可达族 ⊆ 数据面服务族：客户端按自己的族选通告槽，选不到就在 Connect 期失败
+INV-B  能连上控制面 ⟹ 该族数据面在服务（两条面同开同关，由构造成立）
 ```
 
-通知 Client 的 UDP endpoint **按客户端族分槽**下发：
+**Client 不再收到数据面地址**：它用控制连接的 `remote_endpoint().address()` 作为 UDP
+目的地址；握手只下发它推不出来的 `udp_port`。地址族在 accept 时由监听器决定（来自哪条
+监听器就是哪族），不做地址解析、也没有"族未定"这回事。
 
-```text
-ConnectResponse.udp    给 IPv4 客户端的槽
-ConnectResponse.udp6   给 IPv6 客户端的槽
-```
-
-每个槽有三个状态：
-
-```text
-具体地址          client 直接拨它（必须与本槽族同族）
-通配 0.0.0.0/::   sentinel：client 改用自己连控制面时使用的地址
-字段不存在        本 server 不服务该族数据面 ⇒ client 硬失败（不静默回落）
-```
-
-未显式指定 advertise 时，槽值跟随对应族的绑定地址；绑定为通配 ⇒ 下发通配 sentinel。
-`--udp-advertise-ipv4` 必须是 v4、`--udp-advertise-ipv6` 必须是 v6（运行时不得跨族通告）：
-族不匹配是**启动期**错误，不是运行期风险。
-
-Client 默认使用 Server 下发的 endpoint；`--udp-force-port` 只在需要时覆盖 port。不要随意增加 force-ip，
-让 Server advertised endpoint 与 Client 本地覆盖形成双重权威。
+Client 的 `--rpc-ip` 必须是具体 IP 字面量（不解析 DNS），因此它的族在配置期就唯一确定。
+`--udp-force-port` 只覆盖端口，不覆盖地址。
 
 ## 7. 音频格式与 MTU
 
 - Server 一次运行固定 AudioFormat 与 `frame_count`。
-- Client 通过 gRPC ConnectResponse 获取二者，不自行猜测。
+- Client 通过控制面握手的 ConnectAck 获取二者，不自行猜测。
 - UDP Audio payload 必须是完整 AudioFrame，不能在 Aqua 协议层拆分成多个 datagram。
 - UDP audio PCM payload budget 为 1400 bytes（IPv6 1500 MTU 推导 1440，再让 40B 隧道/封装余量）。
 - `frame_count` 必须满足 `F × frame_bytes <= 1400`；auto-F 再与 5ms 包时长上限取小（`UDP_AUDIO_MAX_PACKET_MS`）。
@@ -201,7 +182,7 @@ Client 默认使用 Server 下发的 endpoint；`--udp-force-port` 只在需要�
 设备切换的四条不变式（两侧通用）：
 
 ```text
-Session alive        restart 不触碰 gRPC / UDP / session
+Session alive        restart 不触碰控制面 / UDP / session
 Format immutable     restart 后格式必须一致
 Endpoint replaceable 音频流生命周期独立于会话生命周期
 Timeline continuous  允许 packet gap，禁止 seq 重置 / 时间轴重置 / 会话重建
@@ -214,10 +195,9 @@ Timeline continuous  允许 packet gap，禁止 seq 重置 / 时间轴重置 / �
 无需参数即可启动：
 
 ```text
-rpc-ip             0.0.0.0
-rpc-port              50051
-udp-ipv4            0.0.0.0
-udp-ipv6                 ::
+ipv4                0.0.0.0
+ipv6                    ::
+tcp-port              50051
 udp-port              50000
 capture               loopback
 capture device         system default OUTPUT endpoint
@@ -249,13 +229,13 @@ capture device         system default OUTPUT endpoint
 
 ```text
 rpc-port             50051
-UDP                     从 gRPC 获取
+UDP                     从握手 ConnectAck 获取
 playback device          system default OUTPUT
 jb-capacity             30
 name                     aqua-client
 ```
 
-`--udp-force-port` 只覆盖 Server 下发的 UDP port，不覆盖 advertised IP。
+`--udp-force-port` 只覆盖 Server 下发的 UDP port，不覆盖数据面地址（地址恒为控制连接的对端地址）。
 
 `--playback-device-id` 指定播放设备（省略 = 跟随系统默认输出）。启动阶段若指定设备打不开，会沿降级链回退（且在诊断里留痕）；pin（钉住设备）与"设备回归自动切回"语义独立于本次降级，见 `aqua_core/doc/playback_switching_design.md` 第9节。
 

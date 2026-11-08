@@ -18,8 +18,8 @@
 #include "aqua/audio/playback/playback_manager.h"
 #include "aqua/diagnostics/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
-#include "aqua/net/grpc/grpc_client.h"
-#include "aqua/net/grpc/grpc_config.h"
+#include "aqua/net/control/control_client.h"
+#include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/runtime/runtime_config.h"
@@ -115,9 +115,12 @@ struct ClientRuntimeConfig {
     // （首流成功后钉住实际设备），false = FollowSystem
     // （跟随系统默认）。路由是连接属性，不持久化，每次连接按设置起步。
     bool playback_prefer_current = false;
+    // 控制面目标：具体 IP 字面量（不解析 DNS）。数据面地址由控制连接的
+    // remote_endpoint 推导（D9），因此 udp_force_port 只保留给调试用。
+    // （字段名 rpc_ip/rpc_port 是历史名，语义已经是"控制面 TCP 端点"；改名会
+    //  连带 C API / JNI / GUI 设置文件，单独一步做。）
     std::string rpc_ip = "127.0.0.1";
-    std::uint16_t rpc_port = config::DEFAULT_RPC_PORT;
-    // 仅覆盖 Server 通过 gRPC 下发的 UDP 端口；空值表示完全采用 Server 通告。
+    std::uint16_t rpc_port = config::DEFAULT_TCP_PORT;
     std::optional<std::uint16_t> udp_force_port;
     std::string client_name = config::DEFAULT_CLIENT_NAME;
 };
@@ -136,7 +139,7 @@ struct ClientRuntimeConfig {
 // 校验客户端身份字段（client_name）：返回 nullopt = 合法，否则返回原因。
 //
 // 为什么不变量必须由 Core 承担：client_name 不是自由文本，它是**协议约束** ——
-// 服务端 Connect 会硬拒空值与 >GRPC_MAX_CLIENT_NAME_BYTES 的名字
+// 服务端 Connect 会硬拒空值与 >CONTROL_MAX_CLIENT_NAME_BYTES 的名字
 //（grpc_server.cpp）。只在 CLI parser 校验意味着 C API / JNI 入口绕过它，调用方
 // 拿到的只是一个无信息量的"控制面连接失败"。同 validate_client_endpoint 的理由
 // （AGENT.md §8：CLI 只做消息转译）。
@@ -175,13 +178,13 @@ public:
     // 锁内按值拷贝：start() 在 lifecycle_mutex_ 下写，C API/JNI 轮询线程可
     // 在 start() 阻塞于 gRPC 时并发读；返回引用会造成 std::string 撕裂。
     // take_diagnostics_snapshot() 同样持锁，此处对称处理。
-    [[nodiscard]] grpc::ConnectResult connect_result() const noexcept
+    [[nodiscard]] control::ConnectResult connect_result() const noexcept
     {
         try {
             std::lock_guard lock(lifecycle_mutex_);
             return connect_result_;
         } catch (...) {
-            return grpc::ConnectResult { };
+            return control::ConnectResult { };
         }
     }
     [[nodiscard]] double jb_water_level() const noexcept;
@@ -339,7 +342,7 @@ private:
     void on_reanchor_sanity_failure(std::uint64_t rejections) noexcept;
     // 控制面死亡（proto keepalive 首次非 Ok：传输中断或会话已不在）：
     // 直接 Degraded（supervision 观察到后 stop + 退出），不重试。
-    void on_control_plane_dead(grpc::GrpcClient::KeepaliveStatus status) noexcept;
+    void on_control_plane_dead(control::ControlClient::KeepaliveStatus status) noexcept;
     // 设备事件合并窗口触发后的决策转发（ioc 线程；lifecycle_mutex_ 串行化）。
     void service_devices_changed() noexcept;
     // 错误通道维护：置位新错误 / 恢复清零，值变化时递增纪元（见 audio_error_state_）。
@@ -354,7 +357,7 @@ private:
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
-    grpc::GrpcClient grpc_;
+    control::ControlClient control_;
     net::UdpClient udp_;
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM，再交给 JitterBuffer。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
@@ -369,7 +372,7 @@ private:
     std::shared_ptr<audio::TargetController> controller_;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
-    grpc::ConnectResult connect_result_;
+    control::ConnectResult connect_result_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
     // 错误通道与事件纪元打包进同一个 64 位原子：低 8 位 = AudioError，

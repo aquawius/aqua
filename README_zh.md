@@ -37,9 +37,9 @@ PCM，不做转码，局域网下音质无损、延迟可控。
 - Windows WASAPI 采集（`input` / `loopback`）与播放；无压缩 PCM：S16LE / S24LE / S32LE / F32LE / U8
 - 变长 Capture Block 重切为定长 `AudioFrame`；按 MTU 自动推导安全的 `frame_count`
 - Loopback 静默（quiescence）时合成静音补偿时间轴，且不创建第二个 Packetizer producer
-- gRPC 控制面（`Connect` / `Disconnect`）+ 裸 UDP 数据面，音频热路径不使用 protobuf
+- TCP 控制面（`Connect` / `Disconnect`，自有 8 字节帧头协议）+ 裸 UDP 数据面，全项目不依赖 gRPC/protobuf
 - UDP `Heartbeat` / `HeartbeatAck` 握手建连，1 秒保活，session 超时自动回收
-- **IPv4 / IPv6 逐族双栈**：控制面（gRPC）与数据面（UDP）分别绑定，数据面 v4/v6 **各一条 socket、共用同一端口**
+- **IPv4 / IPv6 逐族双栈**：控制面（TCP）与数据面（UDP）**共用每族同一个地址**，数据面 v4/v6 **各一条 socket、共用同一端口**
   （v6 socket 为 `v6_only`，因此不会出现 `::ffff:` 表示法）；默认启动即两族都能用，也可逐族 pin 具体地址
   （多网卡场景各绑一个网段），通告地址与绑定地址逐族独立
 - `--udp-force-port` 适配 NAT / 端口映射部署
@@ -63,7 +63,7 @@ PCM，不做转码，局域网下音质无损、延迟可控。
   burst
 - C API（`aqua_capi`）：opaque handle、轮询式 state / diagnostics / connect_result 查询，生命周期串行契约
 - Kotlin/Compose App：主页用户级指标卡、前台服务 + MediaStyle 通知、音频焦点、UI 层自动重连， 高级参数与 CLI 对齐
-- `libaqua.so` 由根 CMake 交叉编译，gRPC / protobuf / abseil 静态链入单库交付，含 JNI 动态注册
+- `libaqua.so` 由根 CMake 交叉编译，不依赖 gRPC/protobuf，静态链入单库交付，含 JNI 动态注册
 
 ## 快速开始
 
@@ -90,7 +90,7 @@ cmake --build cmake_build/windows-x64-release --config Release
 
 ### 跑起来
 
-Server 无参数即可启动（默认采集系统默认输出设备的混音，gRPC `50051` / UDP `50000`）：
+Server 无参数即可启动（默认采集系统默认输出设备的混音，TCP `50051` / UDP `50000`）：
 
 ```powershell
 .\aqua_server_cli.exe
@@ -177,16 +177,16 @@ Aqua 把系统刻意拆成 **轻量控制面**和 **实时音频数据面**：
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C ->> S: gRPC Connect
+    C ->> S: TCP Connect
     S -->> C: session_id + UDP endpoint + AudioFormat + F
     C ->> S: UDP Heartbeat
     S -->> C: UDP HeartbeatAck
     S ->> C: UDP AudioFrame datagrams
     C ->> S: UDP Heartbeat（每 1 秒保活）
-    C ->> S: gRPC Disconnect（best effort）
+    C ->> S: TCP Disconnect（best effort）
 ```
 
-gRPC 只负责建/删会话和下发参数；UDP 每个 datagram 恰好承载一个完整 PCM `AudioFrame`，热路径上不用 protobuf； Client 的
+控制面只负责建/删会话和下发参数；UDP 每个 datagram 恰好承载一个完整 PCM `AudioFrame`，热路径上不用 protobuf； Client 的
 JitterBuffer 把不规则的网络到达重排成连续的播放时间轴。
 
 ```text
@@ -208,7 +208,7 @@ Server
                                             WASAPI / AAudio Playback   ← PlaybackManager 持有，故障时重建
 ```
 
-**设备故障是"切换"而不是"停机"。** 两端各自按候选链就地重建音频端点（`CaptureManager` / `PlaybackManager`）， gRPC 会话、UDP
+**设备故障是"切换"而不是"停机"。** 两端各自按候选链就地重建音频端点（`CaptureManager` / `PlaybackManager`）， 控制面会话、UDP
 会话、协商格式和 sequence 时间线全部保留——切换允许出现 packet gap，但禁止 sequence 重置。 切换事务（stop →
 start）在控制线程执行，不进入实时路径；切换间隙由 Client 侧 JitterBuffer 的水位机制吸收。
 
@@ -220,7 +220,7 @@ start）在控制线程执行，不进入实时路径；切换间隙由 Client �
 
 ## 设计要点（维护者）
 
-- **格式不可变**：一次 Server 运行期间 `AudioFormat` 与 `frame_count = F` 固定，由 gRPC 下发，Client 不自行推断；
+- **格式不可变**：一次 Server 运行期间 `AudioFormat` 与 `frame_count = F` 固定，由控制面握手下发，Client 不自行推断；
   候选设备不原生支持会话格式即视为候选失败，不做转码。
 - **一个 datagram 一个帧**：Audio wire header 12 字节（RTP），PCM payload 预算 1400 字节（IPv6 1500-byte MTU 推导 1440，再让
   40B 隧道/封装余量）。
@@ -232,7 +232,7 @@ start）在控制线程执行，不进入实时路径；切换间隙由 Client �
   软校正逐步增长且有上限；deadline correction 与 reanchor 提供硬恢复路径；缺帧输出静音而不是阻塞播放。
 - **有界重试**：10 秒窗口内最多 3 次自动 restart，超限才停止会话，防止插拔风暴。
 - **只认设备事件**：静音、低能量不作为"设备坏了"的判据（WASAPI loopback 静默时会合成静音帧补偿时间轴）。
-- **安全边界**：UDP Heartbeat 无认证、Audio datagram 无身份校验、gRPC 为明文——Aqua 是可信局域网协议， 不要直接暴露到公网。详见
+- **安全边界**：UDP Heartbeat 无认证、Audio datagram 无身份校验、控制面为明文——Aqua 是可信局域网协议， 不要直接暴露到公网。详见
   `aqua_core/doc/security_and_deployment.md`。
 
 ## 文档
@@ -246,7 +246,7 @@ Core 文档描述的是 **当前源码已经实现的系统**，是维护本项�
 | [flow_model.md](aqua_core/doc/flow_model.md)                                         | 连接、稳态、故障与关闭流程                    |
 | [audio_design.md](aqua_core/doc/audio_design.md)                                     | 音频单位、格式、采集/播放语义、MTU            |
 | [buffer_design.md](aqua_core/doc/buffer_design.md)                                   | JitterBuffer 几何、软校正、deadline、reanchor |
-| [protocol.md](aqua_core/doc/protocol.md)                                             | gRPC/UDP 协议、session、wire format           |
+| [protocol.md](aqua_core/doc/protocol.md)                                             | 控制面/UDP 协议、session、wire format           |
 | [capture_switching_design.md](aqua_core/doc/capture_switching_design.md)             | Server 采集设备切换设计决议                   |
 | [playback_switching_design.md](aqua_core/doc/playback_switching_design.md)           | Client 播放设备切换设计决议                   |
 | [devices_and_format.md](aqua_core/doc/devices_and_format.md)                         | 设备值对象、路由与格式的关系                  |
@@ -274,7 +274,6 @@ aqua/
 ├── aqua_core/
 │   ├── include/aqua/       # Core 公共头（c_api/ 为稳定 C 边界）
 │   ├── src/                # Core 实现（c_api/ 含 Android JNI 桥）
-│   ├── proto/              # gRPC / protobuf schema
 │   ├── tests/              # GoogleTest
 │   └── doc/                # Core 设计与维护文档
 └── aqua_app/
@@ -283,7 +282,7 @@ aqua/
 ```
 
 构建上 Server 与 Client 分开编译（`aqua_server_core` / `aqua_client_core`），平台后端依赖不会传播到另一端；
-`aqua_capi` 默认关闭，Android preset 打开，产物为单个静态链接了 gRPC/protobuf/abseil 的 `libaqua.so`。
+`aqua_capi` 默认关闭，Android preset 打开，产物为单个不依赖 gRPC/protobuf 的 `libaqua.so`。
 
 ## 范围与非目标
 

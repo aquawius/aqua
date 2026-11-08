@@ -37,25 +37,17 @@ namespace {
 ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfig& config,
     LogLevel& log_level, std::string& log_file)
 {
-    cxxopts::Options options("aqua_server", "Aqua audio server (gRPC control + UDP data plane)");
+    cxxopts::Options options("aqua_server", "Aqua audio server (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
     options.add_options()
-        ("rpc-ip", "Local IP address the gRPC control plane binds to. This is NOT the data-plane address - see --udp-ipv4 / --udp-ipv6. Use 0.0.0.0 to listen on all interfaces; a wildcard bind makes gRPC dual-stack, so IPv4 and IPv6 clients can both reach the control plane.",
-            cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_BIND_IP))
-        ("rpc-port", "TCP port (1..65535) for the gRPC control plane, where clients connect to start and stop sessions and where the server advertises its UDP endpoints. Default 50051.",
-            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
-        ("udp-ipv4", "IPv4 address the UDP data plane binds to, or 'none' to disable the IPv4 data plane. Default 0.0.0.0 (all IPv4 interfaces). The socket is AF_INET only, so it never accepts IPv6 senders.",
+        ("ipv4", "IPv4 address the server binds to. The **same address** serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV4))
-        ("udp-ipv6", "IPv6 address the UDP data plane binds to, or 'none' to disable the IPv6 data plane. Default :: (all IPv6 interfaces). The socket is IPv6-only, so it never accepts IPv4 senders and ::ffff: addresses never enter the system. A link-local address needs its own zone id here (e.g. fe80::1%24).",
+        ("ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV6))
-        ("udp-port", "UDP port (1..65535) for the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive. Clients learn it over gRPC; use --udp-advertise-port when a NAT maps it to something else. Default 50000.",
+        ("tcp-port", "TCP port (1..65535) of the control plane, where clients connect to start and stop sessions. Both families share it. Default 50051.",
+            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
+        ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50000.",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
-        ("udp-advertise-ipv4", "IPv4 address sent to IPv4 clients as the data-plane destination; must be a concrete IPv4 address. Defaults to --udp-ipv4, and when that is 0.0.0.0 the server sends the wildcard sentinel (each client then uses the address it reached the control plane with). Set it only when clients cannot reach the bind address directly (NAT, containers, port-forward).",
-            cxxopts::value<std::string>())
-        ("udp-advertise-ipv6", "IPv6 address sent to IPv6 clients as the data-plane destination; must be a concrete IPv6 address and must not carry a zone id ('%' is host-local and does not survive the wire). Defaults to --udp-ipv6, and when that is :: the server sends the wildcard sentinel. Note: it must be the same family as --udp-ipv6 - cross-family forwarding (pointing an IPv6 client at an IPv4 port-forward) is not supported.",
-            cxxopts::value<std::string>())
-        ("udp-advertise-port", "UDP port (1..65535) sent to clients as the data-plane destination. Defaults to the same port as --udp-port; set it only when a NAT or port-forward maps the external port to a different one.",
-            cxxopts::value<std::uint16_t>())
         ("audio-encoding", "PCM sample encoding for the stream; allowed values: s16|s24|s32|f32|u8. Must be set together with --audio-channels and --audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
         ("audio-channels", "Number of audio channels in the stream. Must be set together with --audio-encoding and --audio-sample-rate; omit all three to use the capture device's default format.",
@@ -168,12 +160,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::Error;
         }
 
-        const auto rpc_ip = result["rpc-ip"].as<std::string>();
-        if (!validate_ip_literal(rpc_ip, "--rpc-ip")) {
-            return ParseOutcome::Error;
-        }
-        if (result["rpc-port"].as<std::uint16_t>() == 0) {
-            std::cerr << "invalid --rpc-port: must be > 0\n";
+        if (result["tcp-port"].as<std::uint16_t>() == 0) {
+            std::cerr << "invalid --tcp-port: must be > 0\n";
             return ParseOutcome::Error;
         }
         if (result["session-timeout-ms"].as<std::uint32_t>() == 0) {
@@ -186,7 +174,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         }
 
         config.frame_count = requested_packet_frames;
-        config.rpc_ip = rpc_ip;
         config.udp_port = result["udp-port"].as<std::uint16_t>();
         if (config.udp_port == 0) {
             std::cerr << "invalid --udp-port: must be > 0\n";
@@ -220,64 +207,26 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         } else {
             config.capture.route = audio::AudioRoute::follow_system();
         }
-        config.rpc_port = result["rpc-port"].as<std::uint16_t>();
-        // 逐族数据面绑定：`none` = 关闭该族；否则必须是**本族原生**字面量
-        // （v4 槽不收 v6/v4-mapped，反之亦然）。
-        const auto udp_ipv4 = parse_family_bind_address(
-            result["udp-ipv4"].as<std::string>(), "--udp-ipv4", ::aqua::net::IpFamily::V4);
-        if (!udp_ipv4) {
+        config.tcp_port = result["tcp-port"].as<std::uint16_t>();
+        // 逐族绑定：`none` = 关闭该族（控制面与数据面一起关，D8）；否则必须是
+        // **本族原生**字面量（v4 槽不收 v6/v4-mapped，反之亦然）。
+        const auto ipv4 = parse_family_bind_address(
+            result["ipv4"].as<std::string>(), "--ipv4", ::aqua::net::IpFamily::V4);
+        if (!ipv4) {
             return ParseOutcome::Error;
         }
-        const auto udp_ipv6 = parse_family_bind_address(
-            result["udp-ipv6"].as<std::string>(), "--udp-ipv6", ::aqua::net::IpFamily::V6);
-        if (!udp_ipv6) {
+        const auto ipv6 = parse_family_bind_address(
+            result["ipv6"].as<std::string>(), "--ipv6", ::aqua::net::IpFamily::V6);
+        if (!ipv6) {
             return ParseOutcome::Error;
         }
-        if (udp_ipv4->empty() && udp_ipv6->empty()) {
-            std::cerr << "invalid --udp-ipv4/--udp-ipv6: at least one data-plane family must be enabled "
-                         "(both are 'none')\n";
+        if (ipv4->empty() && ipv6->empty()) {
+            std::cerr << "invalid --ipv4/--ipv6: at least one family must be enabled (both are 'none')\n";
             return ParseOutcome::Error;
         }
-        config.udp_ipv4 = *udp_ipv4;
-        config.udp_ipv6 = *udp_ipv6;
+        config.ipv4 = *ipv4;
+        config.ipv6 = *ipv6;
 
-        // 逐族通告地址：留空 = 跟随对应族的绑定地址（绑定为通配时下发 sentinel）。
-        // 显式值必须是与本族同族的**具体**地址（禁止跨族通告，见 doc/network_design.md §4.3），
-        // v6 不得带 zone（INV-10）。
-        config.advertised_udp_ipv4.clear();
-        if (result.count("udp-advertise-ipv4") != 0) {
-            config.advertised_udp_ipv4 = result["udp-advertise-ipv4"].as<std::string>();
-            if (!validate_family_advertise_address(config.advertised_udp_ipv4,
-                    "--udp-advertise-ipv4", ::aqua::net::IpFamily::V4)) {
-                return ParseOutcome::Error;
-            }
-            if (config.udp_ipv4.empty()) {
-                std::cerr << "invalid --udp-advertise-ipv4: --udp-ipv4 is 'none' (the IPv4 data plane is disabled)\n";
-                return ParseOutcome::Error;
-            }
-        }
-        config.advertised_udp_ipv6.clear();
-        if (result.count("udp-advertise-ipv6") != 0) {
-            config.advertised_udp_ipv6 = result["udp-advertise-ipv6"].as<std::string>();
-            if (!validate_family_advertise_address(config.advertised_udp_ipv6,
-                    "--udp-advertise-ipv6", ::aqua::net::IpFamily::V6)) {
-                return ParseOutcome::Error;
-            }
-            if (config.udp_ipv6.empty()) {
-                std::cerr << "invalid --udp-advertise-ipv6: --udp-ipv6 is 'none' (the IPv6 data plane is disabled)\n";
-                return ParseOutcome::Error;
-            }
-        }
-        if (result.count("udp-advertise-port") != 0) {
-            const auto port = result["udp-advertise-port"].as<std::uint16_t>();
-            if (port == 0) {
-                std::cerr << "invalid --udp-advertise-port: must be > 0\n";
-                return ParseOutcome::Error;
-            }
-            config.advertised_udp_port = port;
-        } else {
-            config.advertised_udp_port.reset();
-        }
         const auto parsed_log_level = aqua::string_to_log_level_enum(result["log-level"].as<std::string>());
         if (!parsed_log_level) {
             std::cerr << "invalid --log-level: expected trace|debug|info|warn|error|fatal\n";

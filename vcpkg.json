@@ -5,7 +5,6 @@
   "dependencies": [
     "spdlog",
     "cxxopts",
-    "grpc",
     "asio"
   ],
   "default-features": [],

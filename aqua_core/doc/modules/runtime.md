@@ -1,5 +1,7 @@
 # 模块：Runtime
 
+> **v2 说明**：控制面已换成自有 TCP 二进制协议（无 gRPC/protobuf），服务端地址模型收敛为"每族一个地址、两条面各一个端口"。本文中若出现 `gRPC` / `--rpc-ip` / `--udp-ipv4` / `--udp-advertise-*` / "按族分槽通告"，以 `network_design.md`、`protocol.md`、`modules/control.md` 为准。
+
 `ServerRuntime` 与 `ClientRuntime` 是两端的装配与生命周期边界：它们持有网络、会话、队列与音频组件，并把音频组件交给各自的
 切换管理器（`CaptureManager` / `PlaybackManager`）托管。本文档只描述编排与职责，切换事务细节见
 `capture_switching_design.md` / `playback_switching_design.md`，线程归属见 `threading_and_lifecycle.md`。

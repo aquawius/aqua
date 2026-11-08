@@ -5,7 +5,7 @@
 - `aqua_core/include/aqua/runtime/runtime_config.h`（server 控制面绑定地址、逐族数据面绑定地址与 server 音频路径）
 - `aqua_core/include/aqua/runtime/runtime_state.h`（control poll）
 - `aqua_core/include/aqua/net/udp/udp_config.h`（UDP 与 session）
-- `aqua_core/include/aqua/net/grpc/grpc_config.h`（gRPC，含默认端口与 client 名）
+- `aqua_core/include/aqua/net/control/control_config.h`（控制面，含默认端口与 client 名）
 - `aqua_core/include/aqua/diagnostics/diagnostics_config.h`（诊断节奏）
 - `aqua_core/include/aqua/audio/audio_format.h`（格式上限）
 - `aqua_core/include/aqua/audio/buffer/buffer_config.h`（Buffer 组件全部默认值与策略常量）
@@ -20,30 +20,27 @@ Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_desig
 
 | 常量                                     |            值 | 定义位置                                                  |
 |------------------------------------------|--------------:|-----------------------------------------------------------|
-| `DEFAULT_RPC_PORT`                       |         50051 | `grpc_config.h`                                           |
-| `DEFAULT_UDP_PORT`                       |         50000 | `udp_config.h`                                            |
-| `DEFAULT_BIND_IP`                        |     `0.0.0.0` | `runtime_config.h`（**控制面**/gRPC 默认绑定地址）        |
-| `DEFAULT_UDP_IPV4`                       |     `0.0.0.0` | `runtime_config.h`（IPv4 数据面默认绑定地址）             |
-| `DEFAULT_UDP_IPV6`                       |          `::` | `runtime_config.h`（IPv6 数据面默认绑定，`v6_only`）      |
-| `DEFAULT_CLIENT_NAME`                    | `aqua-client` | `grpc_config.h`                                           |
+| `DEFAULT_TCP_PORT`                       |         50051 | `control_config.h`（控制面 TCP 端口，两族共用） |
+| `DEFAULT_UDP_PORT`                       |         50000 | `udp_config.h`（数据面 UDP 端口，两族共用）     |
+| `DEFAULT_UDP_IPV4`                       |     `0.0.0.0` | `runtime_config.h`（**两条面共用**的 IPv4 绑定地址） |
+| `DEFAULT_UDP_IPV6`                       |          `::` | `runtime_config.h`（**两条面共用**的 IPv6 绑定，`v6_only=true`） |
+| `DEFAULT_CLIENT_NAME`                    | `aqua-client` | `control_config.h`                            |
 | `UDP_RECV_BUFFER_BYTES`                  |         65536 | `udp_config.h`                                            |
 | `UDP_SEND_BUFFER_BYTES`                  |         65536 | `udp_config.h`                                            |
 | `UDP_AUDIO_PAYLOAD_BYTES`                |          1400 | `udp_config.h`（IPv6 1440 再让 40B 隧道/封装余量）        |
 | `UDP_AUDIO_MAX_PACKET_MS`                |         5.0ms | `udp_config.h`（auto-F 包时长上限）                       |
 | `UDP_AUDIO_MIN_PACKET_MS`                |         0.5ms | `udp_config.h`（auto-F 包时长下限，≤2000 包/s）           |
 | `UDP_MAX_QUEUED_DATAGRAMS`               |            64 | `udp_config.h`                                            |
-| `SESSION_TIMEOUT`                        |       5000 ms | `udp_config.h`（只看 proto Keepalive 刷新的 last_seen）   |
+| `SESSION_TIMEOUT`                        |       5000 ms | `udp_config.h`（只看控制面 Keepalive 刷新的 last_seen）   |
 | `SESSION_REAP_INTERVAL`                  |        200 ms | `udp_config.h`                                            |
 | `HEARTBEAT_HANDSHAKE_INTERVAL`           |       1000 ms | `udp_config.h`（握手期 heartbeat 节奏）                   |
 | `HEARTBEAT_INTERVAL`                     |       1000 ms | `udp_config.h`（association 建立后）                      |
 | `HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD` |             3 | `udp_config.h`（握手期：连续 3 周期无 ACK 即建连失败）    |
 | `HEARTBEAT_ACK_MISS_THRESHOLD`           |             5 | `udp_config.h`（稳态：连续 5 周期无 ACK 即路径死亡）      |
-| `GRPC_CONNECT_DEADLINE`                  |       3000 ms | `grpc_config.h`                                           |
-| `GRPC_DISCONNECT_DEADLINE`               |       1000 ms | `grpc_config.h`                                           |
-| `GRPC_MAX_CLIENT_NAME_BYTES`             |           128 | `grpc_config.h`                                           |
-| `GRPC_KEEPALIVE_INTERVAL`                |       1000 ms | `grpc_config.h`（proto 探活节奏）                         |
-| `GRPC_KEEPALIVE_DEADLINE`                |        800 ms | `grpc_config.h`（单次超时；必须 < interval）              |
-| `GRPC_KEEPALIVE_MISS_THRESHOLD`          |             5 | `grpc_config.h`（传输连续失败阈值；SessionGone 立即上报） |
+| `CONTROL_IO_TIMEOUT`                     |       2000 ms | `control_config.h`（同步请求 IO 超时）         |
+| `CONTROL_MAX_CLIENT_NAME_BYTES`           |           128 | `control_config.h`                            |
+| `CONTROL_KEEPALIVE_INTERVAL`              |       1000 ms | `control_config.h`（探活节奏）                |
+| `CONTROL_KEEPALIVE_MISS_THRESHOLD`        |             5 | `control_config.h`（传输连续失败阈值）        |
 
 ## 2. 音频几何与缓冲
 

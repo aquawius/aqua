@@ -103,7 +103,7 @@ const char* channels_label(std::uint32_t channels)
 
 // 音频格式摘要（遥测面板第二行）。字段与 Android 的「音频格式」卡一致：
 //   采样率 · 声道 · 编码 · 位深 · 码率 · 帧长
-std::string audio_format_text(const aqua::grpc::ConnectResult& result)
+std::string audio_format_text(const aqua::control::ConnectResult& result)
 {
     const aqua::audio::AudioFormat& f = result.audio_format;
     if (!f.is_valid()) {
@@ -136,7 +136,7 @@ std::string audio_format_text(const aqua::grpc::ConnectResult& result)
 
 // 连接成功后的状态行：会话号 + 服务端通告的数据面地址 + 音频格式。
 std::string connected_text(const SessionConfig& config,
-    const aqua::grpc::ConnectResult& result)
+    const aqua::control::ConnectResult& result)
 {
     std::string text = "已连接 " + endpoint_text(config);
     if (result.session_id != 0) {
@@ -144,9 +144,9 @@ std::string connected_text(const SessionConfig& config,
         std::snprintf(hex, sizeof(hex), "%08X", result.session_id);
         text += "（会话 0x";
         text += hex;
-        if (!result.advertised_udp_address.empty()) {
+        if (!result.udp_address.empty()) {
             text += "，数据面 ";
-            text += result.advertised_udp_address + ":" + std::to_string(result.advertised_udp_port);
+            text += result.udp_address + ":" + std::to_string(result.udp_port);
         }
         if (result.audio_format.sample_rate != 0) {
             text += "，" + std::to_string(result.audio_format.sample_rate) + "Hz/"
@@ -451,10 +451,10 @@ void ClientSession::worker_main(SessionConfig config)
 
         // 会话固定信息先落到快照里（遥测面板直接读，不从 status_detail 反解析），
         // 再发布 Connected —— 同一条线程，UI 不可能看到半份状态。
-        const aqua::grpc::ConnectResult result = runtime->connect_result();
-        const std::string plane = result.advertised_udp_address.empty()
+        const aqua::control::ConnectResult result = runtime->connect_result();
+        const std::string plane = result.udp_address.empty()
             ? std::string()
-            : result.advertised_udp_address + ":" + std::to_string(result.advertised_udp_port);
+            : result.udp_address + ":" + std::to_string(result.udp_port);
         {
             const aqua::audio::AudioFormat& f = result.audio_format;
             const std::uint32_t bytes_per_sample = f.bytes_per_sample();

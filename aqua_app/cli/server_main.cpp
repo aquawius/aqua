@@ -44,14 +44,11 @@ int main(int argc, char** argv)
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
         aqua::log_debug_fmt(
-            "CLI config: log_level={} rpc_ip={} rpc_port={} udp_bind(v4)={} udp_bind(v6)={} udp_port={} advertise(v4)={} advertise(v6)={} advertise_port={} format={}ch/{}Hz/enc={} packet_frames={} queue_capacity={} capture_source={} capture_device={}",
-            aqua::log_level_name(log_level), cfg.rpc_ip, cfg.rpc_port,
-            cfg.udp_ipv4.empty() ? std::string { "none" } : cfg.udp_ipv4,
-            cfg.udp_ipv6.empty() ? std::string { "none" } : cfg.udp_ipv6,
-            cfg.udp_port,
-            cfg.advertised_udp_ipv4.empty() ? std::string { "<follow>" } : cfg.advertised_udp_ipv4,
-            cfg.advertised_udp_ipv6.empty() ? std::string { "<follow>" } : cfg.advertised_udp_ipv6,
-            cfg.advertised_udp_port.value_or(cfg.udp_port),
+            "CLI config: log_level={} bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} queue_capacity={} capture_source={} capture_device={}",
+            aqua::log_level_name(log_level),
+            cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
+            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
+            cfg.tcp_port, cfg.udp_port,
             cfg.format ? cfg.format->channels : 0, cfg.format ? cfg.format->sample_rate : 0,
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
             cfg.frame_count, cfg.audio_queue_capacity_slots,
@@ -65,40 +62,16 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        // 启动行必须让"控制面 + 数据面逐族绑定"一眼可见：--rpc-ip 只管控制面，数据面是
-        // 逐族的（--udp-ipv4 / --udp-ipv6），两者的族可以不同。
-        //
-        // 这里**刻意不打印 advertise 槽值**。槽值不是配置的回显：绑到带 zone 的
-        // link-local 时，zone 不能上 wire（INV-10），下发值会回落成通配 sentinel
-        // （server_runtime.cpp 的 resolve_family_plane）。若在这里按 cfg 回显，就会
-        // 打出 `[fe80::1%24]:50000` 而 wire 上其实是 `[::]:50000`——两行自相矛盾，
-        // 而且把主机本地的 zone id 印得像违反了 INV-10。曾经为了"两处口径一致"而
-        // 在这里复刻 sentinel 规则，恰恰制造了这个分歧。权威值由 ServerRuntime 自己的
-        // 启动行按**绑定结果**打印（bind_outcome），紧跟其后、不重复。
+        // 启动行：两族各自的绑定地址 + 两条面的端口。控制面与数据面共用地址（D8），
+        // 所以没有"两个面族不同"这回事了。
         const auto served_families = server->udp_served_families();
-        aqua::log_info_fmt("server: rpc {}:{} udp:{} served={} ({}ch/{}Hz/enc={}, F={})",
-            cfg.rpc_ip, cfg.rpc_port, server->udp_port(),
+        aqua::log_info_fmt("server: bind(v4)={} bind(v6)={} tcp:{} udp:{} served={} ({}ch/{}Hz/enc={}, F={})",
+            cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
+            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
+            cfg.tcp_port, server->udp_port(),
             served_families.to_string(),
             server->audio_format().channels, server->audio_format().sample_rate,
             static_cast<int>(server->audio_format().encoding), server->frame_count());
-        // 通配绑定的那一族下发的是 sentinel：客户端会改用它自己连控制面时用的地址。
-        // 单网卡场景这总是对的；多网卡 / NAT 下那个地址未必可达，需要显式通告。
-        if (!cfg.udp_ipv4.empty() && cfg.advertised_udp_ipv4.empty()
-            && cfg.udp_ipv4 == aqua::config::DEFAULT_UDP_IPV4) {
-            aqua::log_info_fmt(
-                "server: IPv4 data plane binds the wildcard {}; IPv4 clients are sent the wildcard "
-                "sentinel and use their own control-plane address (set --udp-advertise-ipv4 on "
-                "multi-homed/NAT hosts)",
-                cfg.udp_ipv4);
-        }
-        if (!cfg.udp_ipv6.empty() && cfg.advertised_udp_ipv6.empty()
-            && cfg.udp_ipv6 == aqua::config::DEFAULT_UDP_IPV6) {
-            aqua::log_info_fmt(
-                "server: IPv6 data plane binds the wildcard {}; IPv6 clients are sent the wildcard "
-                "sentinel and use their own control-plane address (set --udp-advertise-ipv6 on "
-                "multi-homed/NAT hosts)",
-                cfg.udp_ipv6);
-        }
         // 诊断源统一读聚合快照（aqua::diagnostics::ServerDiagnosticsSnapshot）：diag tick
         // 先刷新一次，保证同一行内各模块块来自同一份近似读值。每个模块由 ServerSnapshotView
         // 渲染成一段紧凑块（audio{...} capture{...} pktz{...} queue{...} dsp{...} net{...}

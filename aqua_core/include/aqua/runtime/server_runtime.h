@@ -10,8 +10,8 @@
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
-#include "aqua/net/grpc/grpc_config.h"
-#include "aqua/net/grpc/grpc_server.h"
+#include "aqua/net/control/control_config.h"
+#include "aqua/net/control/control_server.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/audio_network_dispatcher.h"
@@ -44,16 +44,13 @@ struct ServerRuntimeConfig {
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
     std::uint32_t frame_count = 0;
-    // 控制面（gRPC）本地绑定地址。通配时 gRPC 自身双栈 ⇒ 两族客户端都能连上控制面。
-    // 它**不**决定数据面的族（见 udp_ipv4 / udp_ipv6）。
-    std::string rpc_ip = config::DEFAULT_BIND_IP;
-    std::uint16_t rpc_port = config::DEFAULT_RPC_PORT;
-    // 数据面逐族绑定地址（IP 字面量，IPv6 可带 zone id）。**空字符串 = 关闭该族
-    // 数据面**（CLI 的 `none`）。注意与 advertised_udp_* 的空值语义不同：
-    // 那里空 = 跟随本族绑定地址。
-    std::string udp_ipv4 = config::DEFAULT_UDP_IPV4;
-    std::string udp_ipv6 = config::DEFAULT_UDP_IPV6;
-    // 两族共用的数据面端口。必须 > 0：临时端口一旦被通告出去就是错的
+    // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**（D8）。空字符串 = 关闭该族
+    // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。
+    std::string ipv4 = config::DEFAULT_UDP_IPV4;
+    std::string ipv6 = config::DEFAULT_UDP_IPV6;
+    // 控制面端口（TCP；TCP 媒体与之复用同一条连接）。
+    std::uint16_t tcp_port = config::DEFAULT_TCP_PORT;
+    // 两族共用的数据面端口。必须 > 0：临时端口一旦被握手通告出去就是错的
     // （本层校验，不依赖 CLI 是否拦过）。
     std::uint16_t udp_port = config::DEFAULT_UDP_PORT;
     std::chrono::milliseconds session_timeout { aqua::config::SESSION_TIMEOUT };
@@ -65,13 +62,6 @@ struct ServerRuntimeConfig {
         .format = std::nullopt,
         .frames_per_buffer = 0,
     };
-    // 逐族通告地址（连接 ConnectResponse 的 udp / udp6 槽）。留空表示跟随对应族的
-    // 绑定地址；绑定地址为通配时下发**通配 sentinel**（客户端改用自己连控制面时
-    // 用的地址，族由槽保证一致）。显式值必须是**具体**地址且与本族同族。
-    std::string advertised_udp_ipv4;
-    std::string advertised_udp_ipv6;
-    // 通告端口覆盖（默认 = udp_port）。
-    std::optional<std::uint16_t> advertised_udp_port;
 };
 
 class ServerRuntime final : public std::enable_shared_from_this<ServerRuntime> {
@@ -234,7 +224,7 @@ private:
     audio::CaptureTimeline timeline_;
     audio::AudioFrameQueue frame_queue_;
     AudioNetworkDispatcher dispatcher_;
-    std::unique_ptr<grpc::GrpcServer> grpc_;
+    std::unique_ptr<control::ControlServer> control_;
     std::jthread grpc_thread_;
     struct ReapState {
         using Strand = asio::strand<asio::io_context::executor_type>;
@@ -278,41 +268,6 @@ private:
     // 控制线程的边沿日志状态（service_capture_switching 使用；RT 线程不碰）。
     bool capture_quiescent_logged_ = false;
 };
-
-// ---- 控制面可达族 vs 数据面服务族（doc/network_design.md §3.3 / §7 INV-7）----
-//
-// INV-7 的后半句"控制面可达族 ⊆ 数据面服务族"**只在 `--rpc-ip` 通配时由构造成立**：
-// gRPC 对通配绑定自带双栈（实测 0.0.0.0 与 :: 都产生 v4+v6 两个 TCP 监听），可达族即
-// 两族，"槽的存在性 = 该族是否被服务"就够用了。pin 到具体地址后可达族收窄为那个地址
-// 的族，它可能根本没被服务 —— 此时 server 会照常启动、却拒绝掉每一个客户端（或反过来
-// 绑了一个谁也连不上的空转 socket）。这一层因此必须显式校验：CLI 不是公共入口，
-// 只有 Core 自己守住才覆盖全部调用方。
-struct ControlPlaneCoverage {
-    // 能连上控制面的族（由 `--rpc-ip` 决定）。
-    net::FamilySet reachable { };
-    // 可达但没有被服务 ⇒ 该族客户端连得上控制面，却在 Connect 期被拒（白连一次）。
-    net::FamilySet unserved { };
-    // 被服务但不可达 ⇒ 该族 socket 绑上了，却没有任何客户端能连上它（空转）。
-    net::FamilySet idle { };
-
-    // 可达族一个都没被服务 ⇒ server 起来也没有意义，必须拒绝启动。
-    // 可达族为空（地址解析失败）**不算**致命：与 Connect 期族准入的 fail-open 同一条
-    // 约定 —— 判不出来时不误拒。
-    [[nodiscard]] bool fatal() const noexcept
-    {
-        return !reachable.empty() && unserved.v4 == reachable.v4 && unserved.v6 == reachable.v6;
-    }
-};
-
-// 控制面可达族：通配（`0.0.0.0` / `::`）⇒ 两族；具体地址 ⇒ 该地址所属的族。
-// 地址解析失败 ⇒ 空集（调用方应已校验过字面量；空集不参与 fatal 判定，见上）。
-[[nodiscard]] net::FamilySet control_plane_reachable_families(const std::string& rpc_ip);
-
-// 可达族与服务族的覆盖判定。served 有两种用法：启动期先用**请求的**服务族做快速拒绝
-// （发生在 bind 之前，不碰任何 socket），bind 之后再用**实际绑定结果**复核并 warn/debug
-// ——请求了但没绑上的族，实际也服务不了。
-[[nodiscard]] ControlPlaneCoverage check_control_plane_coverage(const std::string& rpc_ip,
-    net::FamilySet served);
 
 } // namespace aqua::runtime
 

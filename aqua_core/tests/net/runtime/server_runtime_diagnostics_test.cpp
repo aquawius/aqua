@@ -10,11 +10,11 @@ aqua::runtime::ServerRuntimeConfig make_valid_config()
     aqua::runtime::ServerRuntimeConfig cfg;
     cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
     cfg.frame_count = 144;
-    cfg.rpc_ip = "127.0.0.1";
+    cfg.ipv4 = "127.0.0.1";
     cfg.udp_port = 50052;
-    cfg.rpc_port = 50052;
-    cfg.advertised_udp_ipv4 = "127.0.0.1";
-    cfg.advertised_udp_port = 50052;
+    cfg.tcp_port = 50052;
+    cfg.ipv4 = "127.0.0.1";
+    cfg.udp_port = 50052;
     return cfg;
 }
 
@@ -60,7 +60,7 @@ TEST(ServerRuntimeDiagnosticsTest, SnapshotReflectsFailedStartState)
 {
     asio::io_context io;
     auto cfg = make_valid_config();
-    cfg.advertised_udp_ipv4 = "not-an-ip";
+    cfg.ipv4 = "not-an-ip";
 
     auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
     EXPECT_FALSE(runtime->start());

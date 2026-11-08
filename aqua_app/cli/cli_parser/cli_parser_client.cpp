@@ -2,7 +2,7 @@
 
 #include <aqua_app/cli/cli_version.h>
 
-#include "aqua/net/grpc/grpc_config.h"
+#include "aqua/net/control/control_config.h"
 #include "aqua/runtime/client_runtime.h"
 
 #include <cxxopts.hpp>

@@ -194,29 +194,25 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return false;
     };
 
-    asio::ip::address rpc_address;
-    if (!parse_ip_literal(s.rpc_ip, rpc_address)) {
-        return fail("控制面地址必须是 IP 字面量（例如 0.0.0.0 / 127.0.0.1 / ::）");
-    }
-    std::uint16_t rpc_port = 0;
-    if (!parse_port(s.rpc_port, rpc_port)) {
+    std::uint16_t tcp_port = 0;
+    if (!parse_port(s.tcp_port, tcp_port)) {
         return fail("控制面端口必须是 1–65535");
     }
 
     // 勾选框 = 是否服务该族。未勾选等价于 CLI 的 --udp-ipv4/-ipv6 none。
-    if (!s.udp_ipv4_enabled && !s.udp_ipv6_enabled) {
+    if (!s.ipv4_enabled && !s.ipv6_enabled) {
         return fail("至少启用一个数据面族：勾选 IPv4 或 IPv6");
     }
-    if (s.udp_ipv4_enabled) {
+    if (s.ipv4_enabled) {
         asio::ip::address address;
-        if (!parse_ip_literal(s.udp_ipv4, address) || !address.is_v4()) {
+        if (!parse_ip_literal(s.ipv4, address) || !address.is_v4()) {
             return fail("IPv4 绑定地址不是合法的 IPv4 字面量（例如 0.0.0.0）；"
                         "不想服务 IPv4 请取消勾选");
         }
     }
-    if (s.udp_ipv6_enabled) {
+    if (s.ipv6_enabled) {
         asio::ip::address address;
-        if (!parse_ip_literal(s.udp_ipv6, address) || !address.is_v6()) {
+        if (!parse_ip_literal(s.ipv6, address) || !address.is_v6()) {
             return fail("IPv6 绑定地址不是合法的 IPv6 字面量（例如 ::）；"
                         "不想服务 IPv6 请取消勾选");
         }
@@ -229,10 +225,11 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     // 从 CLI 配置出发，只覆盖表单控制的字段：--audio-queue-capacity /
     // --session-timeout / advertise 等参数仍然生效。
     out = s.config;
-    out.rpc_ip = s.rpc_ip;
-    out.rpc_port = rpc_port;
-    out.udp_ipv4 = s.udp_ipv4_enabled ? s.udp_ipv4 : std::string();
-    out.udp_ipv6 = s.udp_ipv6_enabled ? s.udp_ipv6 : std::string();
+
+
+    out.tcp_port = tcp_port;
+    out.ipv4 = s.ipv4_enabled ? s.ipv4 : std::string();
+    out.ipv6 = s.ipv6_enabled ? s.ipv6 : std::string();
     out.udp_port = udp_port;
     out.frame_count = static_cast<std::uint32_t>(std::max(0, s.packet_frames));
 
@@ -398,36 +395,25 @@ void draw_config_card(ServerUiState& s)
 
     ImGui::BeginDisabled(!editable);
 
-    // ---- 控制地址 + 两个端口（标签一行、输入一行）----
-    // 拆两行的理由与 client 连接卡一致：imgui 表格会把单元格里第一个 framed
-    // 控件（InputText）的基线传播成整行基线，后续单元格的 Text 标签会被垫高
-    // 一个 FramePadding.y，三列输入框因此不在一条水平线上。
-    if (ImGui::BeginTable("##addr", 3, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("addr", ImGuiTableColumnFlags_WidthStretch, 2.6f);
-        ImGui::TableSetupColumn("rpc", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    // ---- 两个端口（标签一行、输入一行）----
+    // 地址不在这里：它按族在下面那张表里配，且**两条面共用同一个地址**（D8）。
+    if (ImGui::BeginTable("##ports", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("tcp", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("udp", ImGuiTableColumnFlags_WidthStretch, 1.0f);
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted("控制地址");
+        ImGui::TextUnformatted("TCP 端口（控制面）");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted("控制端口");
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted("数据端口");
+        ImGui::TextUnformatted("UDP 端口（数据面）");
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##rpc_ip", "0.0.0.0", s.rpc_ip, sizeof(s.rpc_ip));
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("gRPC 控制面绑定地址。0.0.0.0 / :: = 所有网卡（gRPC 对通配自带双栈）。");
-        }
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputText("##rpc_port", s.rpc_port, sizeof(s.rpc_port),
+        ImGui::InputText("##tcp_port", s.tcp_port, sizeof(s.tcp_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("控制面（gRPC）端口，客户端「连接」页填的就是它。默认 50051。");
+            ImGui::SetTooltip("控制面端口，客户端「连接」页填的就是它。默认 50051。");
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
@@ -448,14 +434,14 @@ void draw_config_card(ServerUiState& s)
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::Checkbox("IPv4", &s.udp_ipv4_enabled);
+        ImGui::Checkbox("IPv4", &s.ipv4_enabled);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("服务 IPv4 客户端。取消勾选 = 只开 IPv6（CLI 的 --udp-ipv4 none）。");
         }
         ImGui::TableNextColumn();
-        ImGui::BeginDisabled(!s.udp_ipv4_enabled);
+        ImGui::BeginDisabled(!s.ipv4_enabled);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##udp_v4", "0.0.0.0", s.udp_ipv4, sizeof(s.udp_ipv4));
+        ImGui::InputTextWithHint("##udp_v4", "0.0.0.0", s.ipv4, sizeof(s.ipv4));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("IPv4 socket 的绑定地址。0.0.0.0 = 所有 IPv4 网卡。");
@@ -463,14 +449,14 @@ void draw_config_card(ServerUiState& s)
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::Checkbox("IPv6", &s.udp_ipv6_enabled);
+        ImGui::Checkbox("IPv6", &s.ipv6_enabled);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("服务 IPv6 客户端（v6-only socket）。取消勾选 = 只开 IPv4。");
         }
         ImGui::TableNextColumn();
-        ImGui::BeginDisabled(!s.udp_ipv6_enabled);
+        ImGui::BeginDisabled(!s.ipv6_enabled);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##udp_v6", "::", s.udp_ipv6, sizeof(s.udp_ipv6));
+        ImGui::InputTextWithHint("##udp_v6", "::", s.ipv6, sizeof(s.ipv6));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("IPv6 socket 的绑定地址。:: = 所有 IPv6 网卡。");
@@ -1665,17 +1651,18 @@ const char* server_phase_label(ServerPhase phase)
 
 void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& config)
 {
-    std::snprintf(s.rpc_ip, sizeof(s.rpc_ip), "%s", config.rpc_ip.c_str());
-    std::snprintf(s.rpc_port, sizeof(s.rpc_port), "%u", static_cast<unsigned>(config.rpc_port));
+
+
+    std::snprintf(s.tcp_port, sizeof(s.tcp_port), "%u", static_cast<unsigned>(config.tcp_port));
 
     // CLI 的 "none" 在配置里就是空串：空 = 该族关闭。界面用勾选框表达，
     // 地址框保留一个可编辑的默认值（重新勾选时不用重新输入）。
-    s.udp_ipv4_enabled = !config.udp_ipv4.empty();
-    s.udp_ipv6_enabled = !config.udp_ipv6.empty();
-    std::snprintf(s.udp_ipv4, sizeof(s.udp_ipv4), "%s",
-        s.udp_ipv4_enabled ? config.udp_ipv4.c_str() : "0.0.0.0");
-    std::snprintf(s.udp_ipv6, sizeof(s.udp_ipv6), "%s",
-        s.udp_ipv6_enabled ? config.udp_ipv6.c_str() : "::");
+    s.ipv4_enabled = !config.ipv4.empty();
+    s.ipv6_enabled = !config.ipv6.empty();
+    std::snprintf(s.ipv4, sizeof(s.ipv4), "%s",
+        s.ipv4_enabled ? config.ipv4.c_str() : "0.0.0.0");
+    std::snprintf(s.ipv6, sizeof(s.ipv6), "%s",
+        s.ipv6_enabled ? config.ipv6.c_str() : "::");
     std::snprintf(s.udp_port, sizeof(s.udp_port), "%u", static_cast<unsigned>(config.udp_port));
 
     s.follow_format = !config.format.has_value();

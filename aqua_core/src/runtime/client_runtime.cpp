@@ -4,7 +4,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
-#include "aqua/net/grpc/grpc_config.h"
+#include "aqua/net/control/control_config.h"
 #include "aqua/net/net_error.h"
 #include "aqua/net/udp/udp_config.h"
 
@@ -59,7 +59,7 @@ ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& c
     : config_(config)
     , ioc_(ioc)
     , device_event_timer_(ioc)
-    , grpc_()
+    , control_()
     , udp_(ioc)
     , callback_gate_(std::make_shared<CallbackGate>(this))
 {
@@ -149,8 +149,8 @@ std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& c
     if (config.client_name.empty()) {
         return std::string { "client_name must not be empty" };
     }
-    if (config.client_name.size() > config::GRPC_MAX_CLIENT_NAME_BYTES) {
-        return std::format("client_name must be at most {} bytes, got {}", config::GRPC_MAX_CLIENT_NAME_BYTES,
+    if (config.client_name.size() > config::CONTROL_MAX_CLIENT_NAME_BYTES) {
+        return std::format("client_name must be at most {} bytes, got {}", config::CONTROL_MAX_CLIENT_NAME_BYTES,
             config.client_name.size());
     }
     return std::nullopt;
@@ -212,10 +212,23 @@ bool ClientRuntime::start()
     }
 
     connect_result_ = { };
-    log_info_fmt("ClientRuntime: connecting to gRPC server {}", aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
-    if (!grpc_.connect_to_server(config_.rpc_ip, config_.rpc_port)
-        || !grpc_.connect(config_.client_name, connect_result_)
-        || !connect_result_.is_valid()) {
+    log_info_fmt("ClientRuntime: connecting to control plane {}",
+        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
+    if (!control_.connect_to_server(config_.rpc_ip, config_.rpc_port)) {
+        log_error_fmt("ClientRuntime: control-plane connection to {} failed",
+            aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
+        stop_locked();
+        return false;
+    }
+    const auto handshake = control_.connect(config_.client_name, /*capabilities*/ 0);
+    if (!handshake) {
+        log_error_fmt("ClientRuntime: control-plane handshake failed: {}",
+            control::control_client_error_name(handshake.error()));
+        stop_locked();
+        return false;
+    }
+    connect_result_ = *handshake;
+    if (!connect_result_.is_valid()) {
         log_error_fmt("ClientRuntime: control-plane connection to {} failed",
             aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
         stop_locked();
@@ -253,8 +266,8 @@ bool ClientRuntime::start()
         expected_payload_bytes, config_.jb_capacity_slots);
     // proto keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
     // 即 Degraded（supervision 观察到后 stop + 退出），不重试。
-    grpc_.start_keepalive(connect_result_.session_id, config::GRPC_KEEPALIVE_INTERVAL,
-        [gate = callback_gate_](grpc::GrpcClient::KeepaliveStatus status) noexcept {
+    control_.start_keepalive(connect_result_.session_id, config::CONTROL_KEEPALIVE_INTERVAL,
+        [gate = callback_gate_](control::ControlClient::KeepaliveStatus status) noexcept {
             gate->invoke([status](ClientRuntime& owner) noexcept {
                 owner.on_control_plane_dead(status);
             });
@@ -267,15 +280,15 @@ bool ClientRuntime::start()
     log_debug_fmt("ClientRuntime playback/JitterBuffer pipeline ready: frame_count={} frame_bytes={} jb_slots={}",
         frame_count_, frame_bytes_, config_.jb_capacity_slots);
 
-    const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.advertised_udp_port);
+    const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
     if (config_.udp_force_port) {
         log_info_fmt("ClientRuntime: overriding Server-advertised UDP port {} with forced port {}",
-            connect_result_.advertised_udp_port, *config_.udp_force_port);
+            connect_result_.udp_port, *config_.udp_force_port);
     }
-    if (const auto remote = udp_.set_remote(connect_result_.advertised_udp_address, effective_udp_port);
+    if (const auto remote = udp_.set_remote(connect_result_.udp_address, effective_udp_port);
         !remote) {
         log_error_fmt("ClientRuntime: failed to configure UDP remote {}: {}",
-            aqua::net::format_host_port(connect_result_.advertised_udp_address, effective_udp_port),
+            aqua::net::format_host_port(connect_result_.udp_address, effective_udp_port),
             aqua::net::net_error_name(remote.error()));
         stop_locked();
         return false;
@@ -356,7 +369,7 @@ bool ClientRuntime::start()
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
         log_info_fmt("ClientRuntime started: session=0x{:08X} server={} audio={}ch/{}Hz F={} JB={} slots",
             connect_result_.session_id,
-            connect_result_.advertised_udp_address,
+            connect_result_.udp_address,
             connect_result_.audio_format.channels,
             connect_result_.audio_format.sample_rate,
             connect_result_.frame_count,
@@ -372,7 +385,7 @@ bool ClientRuntime::start()
 void ClientRuntime::stop() noexcept
 {
     // ---- 先停 keepalive 探活，且**不能持 lifecycle_mutex_** ----
-    // grpc_.stop_keepalive() 会 join ping 线程；而 ping 线程的失败回调经
+    // control_.stop_keepalive() 会 join ping 线程；而 ping 线程的失败回调经
     // callback_gate_ 投递（gate->invoke 要拿 gate.mutex）。与此同时 ioc 线程可能
     // 正持 gate.mutex 等 lifecycle_mutex_（service_devices_changed /
     // service_playback_recovery 都要这把锁）。于是：
@@ -384,7 +397,7 @@ void ClientRuntime::stop() noexcept
     // join 不是 UAF 安全的必要条件：迟到的 ping 回调由 gate 的 detach 丢弃
     // （见 stop_locked 里的注释），而 on_control_plane_dead 只碰原子量、不取
     // lifecycle_mutex_。所以把 join 移出临界区即可，且探活停止本身也不需要这把锁。
-    grpc_.stop_keepalive();
+    control_.stop_keepalive();
     std::lock_guard lock(lifecycle_mutex_);
     stop_locked();
 }
@@ -405,7 +418,7 @@ void ClientRuntime::stop_locked() noexcept
     // lifecycle_mutex_ 内）。那里的残余风险可以忽略：start_keepalive() 刚启动
     // ping 线程，而它要进 cb() 必须先发生一次探活失败（间隔是秒级），不可能
     // 与"start 刚失败"的瞬间重合。
-    grpc_.stop_keepalive();
+    control_.stop_keepalive();
 
     // 取消设备事件合并窗口（挂起的 handler 以 operation_aborted 返回，不决策）。
     // post 可能抛 std::bad_alloc；本函数是 noexcept，未捕获会直接 terminate
@@ -452,7 +465,7 @@ void ClientRuntime::stop_locked() noexcept
         && !ack_stale) {
         log_debug_fmt("ClientRuntime disconnecting session=0x{:08X}", connect_result_.session_id);
         try {
-            (void)grpc_.disconnect(connect_result_.session_id);
+            (void)control_.disconnect(connect_result_.session_id);
         } catch (const std::system_error& e) {
             log_debug_fmt("ClientRuntime disconnect threw during stop: code={} message={}",
                 e.code().value(), format_system_error_message(e.code()));
@@ -1222,7 +1235,7 @@ void ClientRuntime::on_network_liveness_failure(std::uint32_t consecutive_misses
     }
 }
 
-void ClientRuntime::on_control_plane_dead(grpc::GrpcClient::KeepaliveStatus status) noexcept
+void ClientRuntime::on_control_plane_dead(control::ControlClient::KeepaliveStatus status) noexcept
 {
     // 控制面死亡即 Degraded（supervision 观察到后 stop + 退出），不重试：
     // TCP 断了 ping 救不回来，会话没了重 ping 也没用。幂等 latch。
@@ -1233,7 +1246,7 @@ void ClientRuntime::on_control_plane_dead(grpc::GrpcClient::KeepaliveStatus stat
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
                 log_warn_fmt("client runtime degraded: control plane dead ({})",
-                    status == grpc::GrpcClient::KeepaliveStatus::SessionGone
+                    status == control::ControlClient::KeepaliveStatus::SessionGone
                         ? "session gone"
                         : "transport dead");
                 return;
@@ -1528,7 +1541,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         auto& ne = snapshot.net_ex;
         ne.rx_consecutive_errors = snapshot.net.transport.rx_consecutive_errors;
         ne.rx_last_error_code = snapshot.net.transport.rx_last_error_code;
-        ne.udp_address_from_sentinel = connect_result_.udp_address_from_sentinel;
+        ne.udp_address_from_sentinel = false; // v2：没有通告地址，也就没有 sentinel 回落
         ne.udp_family = static_cast<std::int32_t>(connect_result_.udp_family);
         // 实际对端（观测值）。**刻意不进 C API 的扁平诊断数组**：那边是标量数组，
         // 装不下字符串；而同一信息已经由 aqua_connect_result_t.learned_udp_address

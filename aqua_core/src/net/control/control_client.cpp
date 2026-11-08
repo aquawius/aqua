@@ -1,0 +1,244 @@
+#include "aqua/net/control/control_client.h"
+
+#include "aqua/logger/logger.h"
+#include "aqua/net/control/control_protocol.h"
+
+#include <array>
+#include <cstring>
+#include <utility>
+
+namespace aqua::control {
+
+namespace {
+
+    constexpr std::uint32_t kIoTimeoutMs = 2000;
+    // 连续失败多少次才判 TransportDead（容忍单次抖动）。
+    constexpr int kKeepaliveMissThreshold = 3;
+
+    void set_io_timeouts(asio::ip::tcp::socket& socket, std::uint32_t ms) noexcept
+    {
+#ifdef _WIN32
+        const DWORD value = ms;
+        ::setsockopt(static_cast<SOCKET>(socket.native_handle()), SOL_SOCKET, SO_RCVTIMEO,
+            reinterpret_cast<const char*>(&value), sizeof(value));
+        ::setsockopt(static_cast<SOCKET>(socket.native_handle()), SOL_SOCKET, SO_SNDTIMEO,
+            reinterpret_cast<const char*>(&value), sizeof(value));
+#else
+        const timeval value { static_cast<time_t>(ms / 1000),
+            static_cast<suseconds_t>((ms % 1000) * 1000) };
+        ::setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &value, sizeof(value));
+        ::setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &value, sizeof(value));
+#endif
+    }
+
+} // namespace
+
+ControlClient::~ControlClient()
+{
+    stop_keepalive();
+}
+
+bool ControlClient::is_connected() const noexcept
+{
+    std::lock_guard lock(io_mutex_);
+    return socket_.has_value() && socket_->is_open();
+}
+
+std::expected<void, ControlClientError> ControlClient::connect_to_server(const std::string& ip,
+    std::uint16_t port)
+{
+    std::error_code ec;
+    const auto address = asio::ip::make_address(ip, ec);
+    if (ec) {
+        log_error_fmt("control client: '{}' is not an IP literal ({})", ip, ec.message());
+        return std::unexpected(ControlClientError::InvalidAddress);
+    }
+    if (port == 0) {
+        return std::unexpected(ControlClientError::InvalidAddress);
+    }
+
+    std::lock_guard lock(io_mutex_);
+    socket_.reset();
+    socket_.emplace(ioc_);
+    socket_->connect(asio::ip::tcp::endpoint(address, port), ec);
+    if (ec) {
+        log_error_fmt("control client: failed to connect to {}:{}: {}", ip, port, ec.message());
+        socket_.reset();
+        return std::unexpected(ControlClientError::ConnectFailed);
+    }
+    // 同步 IO 的超时依赖 socket 选项（asio 的同步调用没有 deadline 参数）。
+    set_io_timeouts(*socket_, kIoTimeoutMs);
+    server_ip_ = ip;
+    server_port_ = port;
+    log_debug_fmt("control client: connected to {}:{}", ip, port);
+    return { };
+}
+
+std::expected<std::vector<std::byte>, ControlClientError> ControlClient::request(
+    std::span<const std::byte> wire)
+{
+    if (wire.empty()) {
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    std::lock_guard lock(io_mutex_);
+    if (!socket_ || !socket_->is_open()) {
+        return std::unexpected(ControlClientError::IoFailed);
+    }
+    std::error_code ec;
+    asio::write(*socket_, asio::buffer(wire.data(), wire.size()), ec);
+    if (ec) {
+        return std::unexpected(ControlClientError::IoFailed);
+    }
+    std::array<std::byte, kFrameHeaderBytes> header { };
+    asio::read(*socket_, asio::buffer(header.data(), header.size()), ec);
+    if (ec) {
+        return std::unexpected(ControlClientError::IoFailed);
+    }
+    const auto parsed = parse_header(
+        std::span<const std::byte, kFrameHeaderBytes>(header.data(), header.size()));
+    if (!parsed) {
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    std::vector<std::byte> frame(kFrameHeaderBytes + parsed->body_len);
+    std::memcpy(frame.data(), header.data(), header.size());
+    if (parsed->body_len != 0) {
+        asio::read(*socket_,
+            asio::buffer(frame.data() + kFrameHeaderBytes, parsed->body_len), ec);
+        if (ec) {
+            return std::unexpected(ControlClientError::IoFailed);
+        }
+    }
+    return frame;
+}
+
+std::expected<ConnectResult, ControlClientError> ControlClient::connect(
+    const std::string& client_name, std::uint32_t capabilities)
+{
+    ConnectRequest request_msg;
+    request_msg.client_name = client_name;
+    request_msg.capabilities = capabilities;
+
+    const auto reply = request(encode_message(request_msg));
+    if (!reply) {
+        return std::unexpected(reply.error());
+    }
+    const auto frame = split_frame(*reply);
+    if (!frame || frame->type != MessageType::ConnectAck) {
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    ConnectAck ack;
+    if (!decode_message(frame->body, ack)) {
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    if (ack.status != StatusCode::Ok) {
+        log_error_fmt("control client: server rejected connect: {} ({})",
+            status_code_name(ack.status), ack.detail);
+        return std::unexpected(ControlClientError::Rejected);
+    }
+
+    // 数据面地址 = 控制连接的 server 地址（D9：服务端不再下发地址）。
+    std::error_code ec;
+    const auto remote = socket_->remote_endpoint(ec);
+    if (ec) {
+        return std::unexpected(ControlClientError::IoFailed);
+    }
+    ConnectResult result;
+    result.session_id = ack.session_id;
+    result.udp_address = remote.address().to_string();
+    result.udp_port = ack.udp_port;
+    result.udp_family = remote.address().is_v6() ? net::IpFamily::V6 : net::IpFamily::V4;
+    result.audio_format = ack.format;
+    result.frame_count = ack.frame_count;
+    if (!result.is_valid()) {
+        log_error_fmt("control client: server returned an unusable handshake "
+                      "(session=0x{:08X} udp_port={} frame_count={} format_valid={})",
+            result.session_id, result.udp_port, result.frame_count, result.audio_format.is_valid());
+        return std::unexpected(ControlClientError::MalformedReply);
+    }
+    log_debug_fmt("control client: session 0x{:08X} data plane {}:{} (family {})",
+        result.session_id, result.udp_address, result.udp_port,
+        result.udp_family == net::IpFamily::V6 ? "v6" : "v4");
+    return result;
+}
+
+bool ControlClient::disconnect(std::uint32_t session_id)
+{
+    DisconnectRequest request_msg;
+    request_msg.session_id = session_id;
+    const auto reply = request(encode_message(request_msg));
+    if (!reply) {
+        log_debug("control client: disconnect failed (connection already gone)");
+        return false;
+    }
+    const auto frame = split_frame(*reply);
+    if (!frame || frame->type != MessageType::DisconnectAck) {
+        return false;
+    }
+    DisconnectAck ack;
+    if (!decode_message(frame->body, ack)) {
+        return false;
+    }
+    return ack.status == StatusCode::Ok;
+}
+
+void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,
+    KeepaliveHandler on_failure)
+{
+    stop_keepalive();
+    if (interval.count() <= 0) {
+        interval = std::chrono::milliseconds { 1000 };
+    }
+    keepalive_thread_ = std::jthread(
+        [this, session_id, interval, on_failure = std::move(on_failure)](
+            std::stop_token stop) mutable {
+            int misses = 0;
+            while (!stop.stop_requested()) {
+                // 可中断等待：stop 最多延迟一个 50ms 切片被观察到。
+                const auto deadline = std::chrono::steady_clock::now() + interval;
+                while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
+                }
+                if (stop.stop_requested()) {
+                    return;
+                }
+                KeepaliveRequest request_msg;
+                request_msg.session_id = session_id;
+                const auto reply = request(encode_message(request_msg));
+                if (!reply) {
+                    if (++misses >= kKeepaliveMissThreshold) {
+                        log_warn_fmt("control client: keepalive transport dead after {} misses",
+                            misses);
+                        on_failure(KeepaliveStatus::TransportDead);
+                        return;
+                    }
+                    continue;
+                }
+                misses = 0;
+                const auto frame = split_frame(*reply);
+                KeepaliveAck ack;
+                if (!frame || frame->type != MessageType::KeepaliveAck
+                    || !decode_message(frame->body, ack)) {
+                    continue; // 畸形回复不判死：下个周期重试
+                }
+                if (ack.status == StatusCode::Ok && !ack.session_valid) {
+                    log_warn("control client: keepalive reported the session is gone");
+                    on_failure(KeepaliveStatus::SessionGone);
+                    return;
+                }
+            }
+        });
+}
+
+void ControlClient::stop_keepalive() noexcept
+{
+    if (!keepalive_thread_.joinable()) {
+        return;
+    }
+    keepalive_thread_.request_stop();
+    if (keepalive_thread_.get_id() == std::this_thread::get_id()) {
+        return; // 自 join 守卫：由外部 stop/析构回收
+    }
+    keepalive_thread_.join();
+}
+
+} // namespace aqua::control

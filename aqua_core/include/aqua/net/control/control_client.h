@@ -1,0 +1,131 @@
+#ifndef AQUA_NET_CONTROL_CONTROL_CLIENT_H
+#define AQUA_NET_CONTROL_CONTROL_CLIENT_H
+
+// 控制面客户端（TCP，自有协议；见 control_protocol.h）。
+//
+// 与旧 gRPC 客户端保持同一套语义，方便 runtime 平移：
+//   connect_to_server(ip, port)  建立 TCP 连接（只接受 IP 字面量，不解析 DNS）
+//   connect(name, out)           Connect 往返，填充 session + 数据面参数
+//   disconnect(session_id)        best-effort，失败不阻塞退出
+//   start_keepalive(...)         独立探活线程：TransportDead / SessionGone 判死一次
+//
+// 数据面地址由**控制连接的 remote_endpoint**推导（D9）：服务端不再下发地址。
+//
+// 线程：connect_to_server / connect / disconnect 应在同一线程按序调用；探活线程
+// 是唯一例外（start_keepalive 内部创建）。所有请求串行化在同一把锁下，因此同一条
+// 连接上不会出现两个并发请求。
+
+#include "aqua/audio/audio_format.h"
+#include "aqua/compat/move_only_function.h"
+#include "aqua/net/address/ip_family.h"
+
+#include <asio.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace aqua::control {
+
+enum class ControlClientError {
+    InvalidAddress, // 不是 IP 字面量
+    ConnectFailed, // TCP 连接失败
+    IoFailed, // 写/读失败或超时
+    MalformedReply, // 对端回了不合法的帧
+    Rejected, // 服务端返回非 Ok 状态
+};
+
+[[nodiscard]] constexpr const char* control_client_error_name(ControlClientError error) noexcept
+{
+    switch (error) {
+    case ControlClientError::InvalidAddress:
+        return "invalid_address";
+    case ControlClientError::ConnectFailed:
+        return "connect_failed";
+    case ControlClientError::IoFailed:
+        return "io_failed";
+    case ControlClientError::MalformedReply:
+        return "malformed_reply";
+    case ControlClientError::Rejected:
+        return "rejected";
+    }
+    return "unknown";
+}
+
+// 握手结果：后续建立 UDP 数据面所需的全部信息（地址由控制连接推导）。
+struct ConnectResult {
+    std::uint32_t session_id = 0;
+    std::string udp_address; // = 控制连接的 server 地址
+    std::uint16_t udp_port = 0;
+    net::IpFamily udp_family { net::IpFamily::Unknown };
+    audio::AudioFormat audio_format;
+    std::uint32_t frame_count = 0;
+
+    [[nodiscard]] bool is_valid() const noexcept
+    {
+        return session_id != 0 && !udp_address.empty() && udp_port != 0
+            && udp_family != net::IpFamily::Unknown && audio_format.is_valid() && frame_count != 0;
+    }
+};
+
+class ControlClient final {
+public:
+    // 探活判死：TransportDead = 连续 N 次 IO 失败；SessionGone = 服务端明确说会话不在。
+    // handler 在内部探活线程上触发一次，之后线程退出（重连不是本类的职责）。
+    enum class KeepaliveStatus {
+        TransportDead,
+        SessionGone,
+    };
+    using KeepaliveHandler = compat::MoveOnlyFunction<void(KeepaliveStatus status)>;
+
+    ControlClient() = default;
+    ~ControlClient();
+
+    ControlClient(const ControlClient&) = delete;
+    ControlClient& operator=(const ControlClient&) = delete;
+
+    // 建立 TCP 连接（阻塞）。只接受 IP 字面量：客户端的族因此在配置期就唯一确定。
+    // 成功后可多次调用 connect()。
+    [[nodiscard]] std::expected<void, ControlClientError> connect_to_server(
+        const std::string& ip, std::uint16_t port);
+
+    // Connect 往返。成功时 out 携带 session 与数据面参数；服务端拒绝时返回 Rejected。
+    [[nodiscard]] std::expected<ConnectResult, ControlClientError> connect(
+        const std::string& client_name, std::uint32_t capabilities);
+
+    // best-effort：连接已断或超时都返回 false，不阻塞退出。
+    [[nodiscard]] bool disconnect(std::uint32_t session_id);
+
+    // 启动探活（Connect 成功后调用一次）。重复启动会先停掉旧循环。
+    void start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,
+        KeepaliveHandler on_failure);
+
+    // 停止探活并 join（幂等、noexcept）。析构自动调用。
+    void stop_keepalive() noexcept;
+
+    [[nodiscard]] bool is_connected() const noexcept;
+
+private:
+    // 一条请求/一条回复。调用方保证 socket_ 已连接。
+    [[nodiscard]] std::expected<std::vector<std::byte>, ControlClientError> request(
+        std::span<const std::byte> wire);
+
+    mutable std::mutex io_mutex_;
+    // 声明顺序：ioc_ 必须先于 socket_ 构造、后于它析构（socket 持有它的引用）。
+    asio::io_context ioc_;
+    std::optional<asio::ip::tcp::socket> socket_;
+    std::string server_ip_;
+    std::uint16_t server_port_ = 0;
+    std::jthread keepalive_thread_;
+};
+
+} // namespace aqua::control
+
+#endif // AQUA_NET_CONTROL_CONTROL_CLIENT_H

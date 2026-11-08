@@ -53,14 +53,15 @@ struct ServerUiState {
     // ---- 服务参数表单（停止时编辑；启动时固化进 config）----
     // 初始值来自命令行（parse_server_cli），所以"用参数启动"和"在界面里改"是同一套
     // 配置，不存在两套默认值。运行中整块禁用。
-    char rpc_ip[64] = "0.0.0.0";
-    char rpc_port[8] = "50051";
+
+
+    char tcp_port[8] = "50051";
     // 数据面逐族开关：勾选框 = 是否服务该族（等价 CLI 的 --udp-ipv4/-ipv6 none）。
     // 地址框始终保留一个可编辑的默认值，取消勾选再勾回来不用重新输入。
-    bool udp_ipv4_enabled = true;
-    bool udp_ipv6_enabled = true;
-    char udp_ipv4[64] = "0.0.0.0";
-    char udp_ipv6[64] = "::";
+    bool ipv4_enabled = true;
+    bool ipv6_enabled = true;
+    char ipv4[64] = "0.0.0.0";
+    char ipv6[64] = "::";
     char udp_port[8] = "50000";
     // ---- 高级设置（音频格式 / 分帧）：平时不改，只在「高级设置」弹窗里编辑 ----
     bool follow_format = true;  // true = 用采集设备默认格式（config.format = nullopt）

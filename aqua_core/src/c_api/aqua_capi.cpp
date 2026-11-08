@@ -193,7 +193,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
 
     aqua::runtime::ClientRuntimeConfig cfg;
     cfg.rpc_ip = config->rpc_ip;
-    cfg.rpc_port = config->rpc_port != 0 ? config->rpc_port : aqua::config::DEFAULT_RPC_PORT;
+    cfg.rpc_port = config->rpc_port != 0 ? config->rpc_port : aqua::config::DEFAULT_TCP_PORT;
     if (config->client_name != nullptr && config->client_name[0] != '\0') {
         cfg.client_name = config->client_name;
     }
@@ -617,8 +617,8 @@ int aqua_client_get_connect_result(const aqua_client_t* client,
         }
         out->session_id = cr.session_id;
         // 截断保护：地址缓冲 64 字节，含结尾 NUL。
-        std::snprintf(out->advertised_udp_address, sizeof(out->advertised_udp_address), "%s", cr.advertised_udp_address.c_str());
-        out->advertised_udp_port = cr.advertised_udp_port;
+        std::snprintf(out->advertised_udp_address, sizeof(out->advertised_udp_address), "%s", cr.udp_address.c_str());
+        out->advertised_udp_port = cr.udp_port;
         out->audio_encoding = static_cast<std::int32_t>(cr.audio_format.encoding);
         out->channels = cr.audio_format.channels;
         out->sample_rate = cr.audio_format.sample_rate;

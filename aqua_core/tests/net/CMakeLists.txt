@@ -1,11 +1,10 @@
 # tests/net/CMakeLists.txt
 #
-# net 模块测试：address_utils / UDP transport / gRPC（client、server、格式转换）。
+# net 模块测试：address_utils / UDP transport / control（协议、server、client）。
 # 由 aqua_core/tests/CMakeLists.txt 通过 add_subdirectory(net) 引入。
 #
-# 测试同时使用服务端与客户端（udp 环回、gRPC 往返），因此同时链接
+# 测试同时使用服务端与客户端（udp 环回、control 环回），因此同时链接
 # aqua_server_core 与 aqua_client_core；公共符号经两者传递的 aqua_core_base 提供。
-# asio / gRPC / protobuf / 生成的 pb 头文件均随其传递，无需额外 include 目录。
 
 find_package(Threads REQUIRED) # std::thread（Linux 需 -pthread）
 
@@ -20,11 +19,10 @@ set(AQUA_NET_TEST_SOURCES
         udp/udp_client_liveness_test.cpp
         udp/network_frame_test.cpp
         udp/network_frame_boundary_test.cpp
+        control/control_protocol_test.cpp
+        control/control_server_test.cpp
+        control/control_client_test.cpp
         session/session_manager_test.cpp
-        grpc/grpc_audio_format_converter_test.cpp
-        grpc/grpc_client_test.cpp
-        grpc/grpc_server_test.cpp
-        grpc/grpc_edge_cases_test.cpp
         runtime/audio_network_dispatcher_test.cpp
         runtime/runtime_state_test.cpp
         runtime/server_runtime_config_test.cpp
