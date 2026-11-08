@@ -12,6 +12,7 @@
 #include "aqua/audio/buffer/jitter_buffer.h"
 #include "aqua/audio/buffer/jitter_estimator.h"
 #include "aqua/audio/buffer/target_controller.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback_config.h"
 #include "aqua/audio/playback/playback_manager.h"
@@ -355,6 +356,9 @@ private:
     std::unique_ptr<audio::PlaybackManager> playback_;
     grpc::GrpcClient grpc_;
     net::UdpClient udp_;
+    // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM，再交给 JitterBuffer。
+    // 只被该 strand 使用，生命周期由 start/stop 串行化。
+    std::unique_ptr<audio::MediaDecoder> decoder_;
     std::shared_ptr<audio::JitterBuffer> jb_;
     // Phase 0 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留

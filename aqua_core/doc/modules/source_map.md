@@ -15,6 +15,7 @@
 
 | `audio/buffer/target_controller.*`           | `jitter_buffer_control_design.md`                         | 自适应 target 的决策层（margin → target）                         |
 | `audio/packetizer/*`                         | `packetizer.md`                                           | 变长 capture block → 定长 frame                                 |
+| `audio/codec/*`                              | `media_codec.md`                                          | F 帧 PCM ↔ 编码 payload（PCM/Opus 唯一边界）                     |
 | `audio/queue/audio_frame_queue.h`            | `audio_frame_queue.md`                                    | capture RT → network worker（仅头文件）                         |
 | `audio/capture/audio_capture.h`              | `capture.md`                                              | 采集后端抽象与回调契约                                          |
 | `audio/capture/capture_manager.*`            | `capture_switching_design.md`                             | Server 采集端点切换事务                                         |

@@ -26,6 +26,7 @@
 | Devices           | `AudioDeviceManager` + WASAPI + AAudio                     | `modules/devices.md`、`devices_and_format.md`                                           |
 | Jitter            | `JitterBuffer` + `JitterEstimator` / `TargetController`    | `modules/jitter_buffer.md`、`buffer_design.md`、`jitter_buffer_control_design.md`       |
 | Server handoff    | `AudioPacketizer` / `AudioFrameQueue` / Dispatcher         | `modules/server_audio_path.md`、`modules/packetizer.md`、`modules/audio_frame_queue.md` |
+| Codec             | `MediaEncoder` / `MediaDecoder`（PCM / Opus）              | `modules/media_codec.md`                                                                |
 | Session           | `SessionManager`                                           | `modules/session.md`                                                                    |
 | gRPC              | Connect / Disconnect                                       | `modules/grpc.md`                                                                       |
 | UDP               | wire / transport / client / server                         | `modules/udp.md`、`modules/udp_transport.md`                                            |

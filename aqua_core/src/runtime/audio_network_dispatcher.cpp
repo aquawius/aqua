@@ -116,12 +116,17 @@ namespace {
 } // namespace
 
 AudioNetworkDispatcher::AudioNetworkDispatcher(
-    audio::AudioFrameQueue& queue, net::UdpServer& udp) noexcept
+    audio::AudioFrameQueue& queue, net::UdpServer& udp,
+    std::unique_ptr<audio::MediaEncoder> encoder) noexcept
     : queue_(queue)
     , udp_(udp)
+    , encoder_(std::move(encoder))
 {
-    log_debug_fmt("AudioNetworkDispatcher configured: queue_capacity={} packet_frames={} frame_bytes={} slot_bytes={}",
-        queue_.capacity_slots(), queue_.frame_count(), queue_.frame_bytes(), queue_.slot_bytes());
+    // encoder 为空 = 格式/几何在构造期就非法：start() 之前上层会拒绝，
+    // 这里只留一条日志，worker 侧 encode 会全部计入 encode_failures。
+    log_debug_fmt("AudioNetworkDispatcher configured: queue_capacity={} packet_frames={} frame_bytes={} slot_bytes={} codec={}",
+        queue_.capacity_slots(), queue_.frame_count(), queue_.frame_bytes(), queue_.slot_bytes(),
+        encoder_ ? audio::media_codec_kind_name(encoder_->codec()) : "none");
 }
 
 AudioNetworkDispatcher::~AudioNetworkDispatcher()
@@ -316,14 +321,18 @@ bool AudioNetworkDispatcher::send_one() noexcept
 {
     return queue_.consume_one([this](const audio::AudioFrame& frame) noexcept {
         try {
-            // RTP 派生：seq 取低 16 位；timestamp 由 CaptureTimeline 给出（媒体
-            // 采样时间，源断流时允许跳变），只追加随机初值偏移。不得再用
-            // seq × F 推导——seq 连续 + timestamp 跳变正是"源停顿"的 wire 表达。
+            // 编码边界：队列里是定长 PCM，payload 的字节数与编码由 encoder 决定；
+            // RTP 头仍只携带 seq + 媒体 timestamp（源停顿允许跳变，不得用 seq×F 推导）。
+            const auto payload = encoder_ ? encoder_->encode(frame) : std::span<const std::byte> { };
+            if (payload.empty()) {
+                encode_failures_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
             const auto seq16 = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
             const auto timestamp = static_cast<std::uint32_t>(
                 frame.timestamp + rtp_timestamp_offset_);
             auto packet = std::make_shared<const std::vector<std::byte>>(
-                net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, frame.data).encode());
+                net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload).encode());
             if (packet->empty()) {
                 encode_failures_.fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -331,7 +340,7 @@ bool AudioNetworkDispatcher::send_one() noexcept
             frames_encoded_.fetch_add(1, std::memory_order_relaxed);
             if (log_level_enabled(LogLevel::Trace)) {
                 log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
-                    frame.sequence, frame.data.size());
+                    frame.sequence, payload.size());
             }
             const auto recipients = udp_.broadcast(std::move(packet));
             if (!recipients.has_value()) {

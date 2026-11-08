@@ -1,0 +1,71 @@
+#ifndef AQUA_AUDIO_CODEC_MEDIA_CODEC_H
+#define AQUA_AUDIO_CODEC_MEDIA_CODEC_H
+
+// 媒体编解码边界：时间轴之后、传输之前（编码）；传输之后、抖动缓冲之前（解码）。
+//
+// 契约：
+//   - 输入/输出的媒体时长恒为 F 个 sample frame；只有 payload 的字节数是编码器
+//     自己的事（PCM 定长，Opus 变长）。下游（JitterBuffer / TargetController /
+//     concealment）只认识"F 帧 PCM 槽"，换成 Opus 不应改动它们。
+//   - encode()/decode() 返回的 span 只在下一次调用或对象析构前有效。
+//   - 空 span = 失败（几何不符 / 编码器内部错误），调用方负责计数与丢弃。
+//   - 编码在 dispatcher worker 上调用，解码在 UDP receive strand 上调用；二者都
+//     不是音频 RT 线程，但仍要求无阻塞、无日志、无意外分配（Opus 解码器状态
+//     在构造期预分配）。
+//
+// 工厂对不支持的 codec / 非法几何返回 nullptr：不要静默回退到 PCM，那会把
+// 配置错误伪装成合法音频。
+
+#include "aqua/audio/audio_format.h"
+#include "aqua/audio/audio_frame.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+
+namespace aqua::audio {
+
+enum class MediaCodecKind : std::uint8_t {
+    Pcm = 0, // passthrough：payload 就是 pcm_format 的原始字节
+    Opus = 1, // 预留：Opus 编码包（尚未实现）
+};
+
+[[nodiscard]] constexpr const char* media_codec_kind_name(MediaCodecKind kind) noexcept
+{
+    switch (kind) {
+    case MediaCodecKind::Pcm:
+        return "pcm";
+    case MediaCodecKind::Opus:
+        return "opus";
+    }
+    return "unknown";
+}
+
+class MediaEncoder {
+public:
+    virtual ~MediaEncoder() = default;
+    [[nodiscard]] virtual MediaCodecKind codec() const noexcept = 0;
+    // frame.data 必须是 frame_count 个 sample frame 的 PCM。
+    [[nodiscard]] virtual std::span<const std::byte> encode(const AudioFrame& frame) noexcept = 0;
+};
+
+class MediaDecoder {
+public:
+    virtual ~MediaDecoder() = default;
+    [[nodiscard]] virtual MediaCodecKind codec() const noexcept = 0;
+    // 输出必须恰好是 frame_count 个 sample frame 的 PCM（字节数 = F × frame_bytes）。
+    [[nodiscard]] virtual std::span<const std::byte> decode(
+        std::span<const std::byte> payload, std::uint32_t frame_count) noexcept = 0;
+};
+
+// pcm_format 描述编解码器两侧的 PCM 格式（Opus 侧恒为 48k 输入/输出）；
+// frame_count = F，单个 payload 对应的媒体时长。
+[[nodiscard]] std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
+    const AudioFormat& pcm_format, std::uint32_t frame_count);
+[[nodiscard]] std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
+    const AudioFormat& pcm_format, std::uint32_t frame_count);
+
+} // namespace aqua::audio
+
+#endif // AQUA_AUDIO_CODEC_MEDIA_CODEC_H

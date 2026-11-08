@@ -1,5 +1,6 @@
 #include "aqua/runtime/server_runtime.h"
 
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/net_error.h"
@@ -280,7 +281,8 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , udp_(ioc, sessions_)
     , timeline_(effective_frame_count_, effective_format_)
     , frame_queue_(effective_audio_queue_capacity_slots_, effective_frame_count_, effective_format_.frame_bytes())
-    , dispatcher_(frame_queue_, udp_)
+    , dispatcher_(frame_queue_, udp_,
+          audio::make_media_encoder(audio::MediaCodecKind::Pcm, effective_format_, effective_frame_count_))
 {
     // RTP 流身份：ssrc 非零（0 留作"未定"哨兵，client 首包钉住后不再接受 0）；
     // timestamp 首帧偏移随机（RFC 3550，避免初值污染接收端延迟估计）。

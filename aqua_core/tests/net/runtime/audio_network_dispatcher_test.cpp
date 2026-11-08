@@ -5,6 +5,7 @@
 
 #include "aqua/runtime/audio_network_dispatcher.h"
 
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_server.h"
@@ -26,6 +27,13 @@
 namespace {
 
 using aqua::runtime::AudioNetworkDispatcher;
+
+// 测试几何固定为 F32LE 单声道 4 帧（16B），与下面每一处 AudioFrameQueue(.., 4, 4) 一致。
+std::unique_ptr<aqua::audio::MediaEncoder> make_pcm_encoder()
+{
+    return aqua::audio::make_media_encoder(aqua::audio::MediaCodecKind::Pcm,
+        aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 1, 48000 }, 4);
+}
 
 bool wait_until(std::function<bool()> predicate, std::chrono::milliseconds timeout)
 {
@@ -70,7 +78,7 @@ TEST(AudioNetworkDispatcherTest, NotifyFromRealtimeEncodesAndBroadcasts)
         aqua::session::SessionManager::HeartbeatOutcome::Established);
 
     aqua::audio::AudioFrameQueue queue(4, 4, 4);
-    AudioNetworkDispatcher dispatcher(queue, udp);
+    AudioNetworkDispatcher dispatcher(queue, udp, make_pcm_encoder());
     ASSERT_TRUE(dispatcher.start());
 
     std::array<std::byte, 16> bytes { };
@@ -116,7 +124,7 @@ TEST(AudioNetworkDispatcherTest, StopDrainsRemainingFrames)
     ASSERT_TRUE(udp.start().has_value());
 
     aqua::audio::AudioFrameQueue queue(8, 4, 4);
-    AudioNetworkDispatcher dispatcher(queue, udp);
+    AudioNetworkDispatcher dispatcher(queue, udp, make_pcm_encoder());
     ASSERT_TRUE(dispatcher.start());
 
     std::array<std::byte, 16> bytes { };
@@ -145,7 +153,7 @@ TEST(AudioNetworkDispatcherTest, ConditionalWakeKeepsWorkerLive)
     ASSERT_TRUE(udp.start().has_value());
 
     aqua::audio::AudioFrameQueue queue(8, 4, 4);
-    AudioNetworkDispatcher dispatcher(queue, udp);
+    AudioNetworkDispatcher dispatcher(queue, udp, make_pcm_encoder());
     ASSERT_TRUE(dispatcher.start());
 
     std::array<std::byte, 16> bytes { };
@@ -189,7 +197,7 @@ TEST(AudioNetworkDispatcherTest, PacingSpreadsBurstSends)
     ASSERT_TRUE(udp.start().has_value());
 
     aqua::audio::AudioFrameQueue queue(8, 4, 4);
-    AudioNetworkDispatcher dispatcher(queue, udp);
+    AudioNetworkDispatcher dispatcher(queue, udp, make_pcm_encoder());
     dispatcher.set_pacing(std::chrono::milliseconds(50));
     ASSERT_TRUE(dispatcher.start());
 
@@ -227,7 +235,7 @@ TEST(AudioNetworkDispatcherTest, PacingCatchUpDrainsBacklog)
     ASSERT_TRUE(udp.start().has_value());
 
     aqua::audio::AudioFrameQueue queue(12, 4, 4);
-    AudioNetworkDispatcher dispatcher(queue, udp);
+    AudioNetworkDispatcher dispatcher(queue, udp, make_pcm_encoder());
     dispatcher.set_pacing(std::chrono::milliseconds(50));
     ASSERT_TRUE(dispatcher.start());
 

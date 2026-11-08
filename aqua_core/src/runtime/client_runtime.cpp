@@ -283,8 +283,15 @@ bool ClientRuntime::start()
 
     log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
     if (const auto started = udp_.start_receive(expected_payload_bytes,
-            [gate = callback_gate_, jb = jb_, frame_count = frame_count_](
-                std::uint64_t sequence, std::span<const std::byte> pcm) {
+            [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
+                frame_count = frame_count_](
+                std::uint64_t sequence, std::span<const std::byte> payload) {
+                // 解码边界：payload（PCM 字节 / 未来的 Opus 包）→ F 帧 PCM。
+                // 失败即丢弃：JB 只接受与几何完全匹配的帧，不能把半截数据当音频。
+                const auto pcm = decoder->decode(payload, frame_count);
+                if (pcm.empty()) {
+                    return;
+                }
                 const audio::AudioFrame frame { sequence, frame_count, pcm };
                 (void)jb->push(frame);
                 const auto rejected = jb->take_reanchor_sanity_rejections();
@@ -514,6 +521,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     frame_count_ = frame_count;
     frame_bytes_ = frame_bytes;
+    // 解码边界：几何在构造期锁定，decode() 只做一次 O(1) 校验（PCM）或
+    // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进 JB。
+    decoder_ = audio::make_media_decoder(audio::MediaCodecKind::Pcm, format, frame_count);
+    if (!decoder_) {
+        log_error_fmt("ClientRuntime::setup_playback: failed to create decoder (codec={} frame_count={} frame_bytes={})",
+            audio::media_codec_kind_name(audio::MediaCodecKind::Pcm), frame_count, frame_bytes);
+        return false;
+    }
     audio::JitterBufferConfig cfg;
     cfg.capacity_slots = config_.jb_capacity_slots;
     cfg.format = format;

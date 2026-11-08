@@ -4,7 +4,8 @@
 // UDP 客户端数据面（协议层，对称于 grpc::GrpcClient 的组织方式）：
 //   - set_remote() 指定 server 数据面 endpoint（内部自动打开临时端口 socket）；
 //   - start_receive() 启动收包：内部 decode wire 帧，Heartbeat/HeartbeatAck 内部消化，
-//     Audio datagram 校验 SSRC、展开 16-bit 序号后以 extended sequence + PCM span 回调上交；
+//     Audio datagram 校验 SSRC、展开 16-bit 序号后以 extended sequence + 编码 payload
+//     span 回调上交（解码由上层 MediaDecoder 负责）；
 //   - start_heartbeat() 启动存活定时器：association 建立前按 handshake 节奏发 heartbeat
 //     等 ACK 建连；首个有效 ACK 后自动转 HEARTBEAT_INTERVAL 单向续命（NAT 维持）。
 //
@@ -41,11 +42,13 @@ namespace aqua::net {
 // 持有，可能在对象析构后短暂存活；它们只捕获共享 State，不捕获 this，无 UAF。
 class UdpClient {
 public:
-    // 解码后的 Audio datagram 回调（transport strand 上触发）。
-    // PCM 是非拥有视图，仅回调内有效；net 层不构造 audio-domain 对象。
+    // 校验后的 Audio datagram 回调（transport strand 上触发）。
+    // payload 是非拥有视图，仅回调内有效；它仍是**编码后的**媒体字节（PCM
+    // passthrough 时即 PCM，Opus 时是编码包），由上层 MediaDecoder 解码成
+    // F 帧 PCM——net 层不构造 audio-domain 对象。
     // 回调类型经 compat 别名声明（MSVC = move_only_function；libc++ 回退 std::function）。
     using FrameHandler = compat::MoveOnlyFunction<
-        void(std::uint64_t sequence, std::span<const std::byte> pcm)>;
+        void(std::uint64_t sequence, std::span<const std::byte> payload)>;
     // Phase 0 自适应延迟改造：arrival 观测 tap（transport strand 上触发）。
     // 每个解码成功的 Audio 包（无论下游接受与否——观测的是网络本身）上报
     // wire 序号/时间戳/SSRC + 到达时钟（steady ns），供 audio 域 JitterEstimator

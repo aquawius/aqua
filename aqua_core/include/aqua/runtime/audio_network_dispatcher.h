@@ -8,12 +8,14 @@
 // 采集侧不发生任何互斥、堆分配或 Asio 提交。
 
 #include "aqua/audio/audio_frame.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/net/udp/udp_server.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <stop_token>
 #include <thread>
 
@@ -21,7 +23,11 @@ namespace aqua::runtime {
 
 class AudioNetworkDispatcher final {
 public:
-    AudioNetworkDispatcher(audio::AudioFrameQueue& queue, net::UdpServer& udp) noexcept;
+    // encoder 在 start() 前一次性设定（独占所有权）；worker 线程只读。
+    // 编码发生在 wire 打包之前：队列里始终是定长 PCM，编码器决定 payload 的
+    // 字节数与编码格式（PCM 定长 / Opus 变长），RTP 头只关心 seq/timestamp。
+    AudioNetworkDispatcher(audio::AudioFrameQueue& queue, net::UdpServer& udp,
+        std::unique_ptr<audio::MediaEncoder> encoder) noexcept;
     ~AudioNetworkDispatcher();
 
     AudioNetworkDispatcher(const AudioNetworkDispatcher&) = delete;
@@ -128,6 +134,7 @@ private:
 
     audio::AudioFrameQueue& queue_;
     net::UdpServer& udp_;
+    std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;
     std::uint32_t rtp_timestamp_offset_ = 0;
     // ---- 缓存行隔离 ----
