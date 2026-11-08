@@ -375,6 +375,9 @@ private:
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。
     control::TcpMediaClient tcp_media_;
+    // 两条传输共用的到达观测链（estimator → controller → target）。
+    // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
+    std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
     mutable diagnostics::LeadTrend lead_trend_;
     // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
     std::vector<std::byte> silence_slot_;

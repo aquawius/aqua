@@ -242,6 +242,23 @@ dispatcher 原先在交接队列排空时把 `next_send` 重置为 `now`。队�
 而 capture 一个 block 是 2.74 槽——当 pull 恰好处在 block 间隙时就会少 1 槽。这不是
 排程问题，是**生产粒度 vs 消费粒度**，只能靠 target 抬高（控制器正在做的）或一次 pull
 取更大的块来吸收。S5 的连续速率执行器与 S4 的 pull 粒度一起解决。
+### 7.3 TCP 媒体的自适应用不了（已修）与剩余问题（2026-11-09）
+
+`JitterEstimator` 只由 `UdpClient` 的 arrival observer 喂。TCP 媒体通道接上后忘了接这条链，
+于是 TCP 会话里 `p99=-1 / tsamp=0 / desired=0`：自适应 target 完全没工作，target 冻结在
+硬下限 3 槽，12s 内 302 次欠载、**6.2% 的输出采样是掩盖帧**（能听出来）。
+
+修法：`ClientRuntime` 把 observer 存成成员，两条传输各持一份（互斥使用），TCP 的收帧回调
+先 `arrival_observer_(seq, ts, ssrc, arrival_ns)` 再入 JB。修完后 `tsamp=2048`、
+`p99=2.0ms`、`desired=4`，自适应回路恢复。
+
+**但 TCP 侧的掩盖只降到 4.4%**，且 `push_rej=0`、`gap=0`——**一个包都没丢**。
+也就是说这些欠载/跳槽完全是客户端水位管理自身产生的，不是传输问题。
+试过把几何地板从 `ceil(pull/F)+1` 抬到 `+2`：掩盖 6.2%→4.4%，但 target 被惩罚推高到
+9 槽（32.8ms），得不偿失，已回退（三个 `TargetControllerTest` 用例正确拦住了它）。
+
+下一个要查的是 JB 的 pull 路径：为什么"所有帧都在、lead 还有 6 槽"时一次 pull 仍会短 116 帧。
+这属于 S4 的拆分（SlotStore / PlayoutController / ConcealmentPolicy）要动的地方。
 ## 8. 风险与对策
 
 | 风险 | 对策 |

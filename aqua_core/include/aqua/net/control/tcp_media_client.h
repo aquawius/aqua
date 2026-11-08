@@ -67,7 +67,16 @@ class TcpMediaClient final {
 public:
     // 与 UdpClient::FrameHandler 相同的形状：seq + payload（PCM 字节 / Opus 包 /
     // 空 = 源静默标记）。
-    using FrameHandler = std::function<void(std::uint64_t sequence, std::span<const std::byte> payload)>;
+    // RTP 头信息 + arrival_ns：TCP 路径也要喂 JitterEstimator，否则自适应 target
+    // 永远不采样（实测 p99=-1、target 冻结在地板，掩盖量 6.6%）。时钟与 UdpClient
+    // 一致（steady_clock 的 ns）。
+    struct FrameInfo {
+        std::uint64_t sequence = 0;
+        std::uint32_t timestamp = 0;
+        std::uint32_t ssrc = 0;
+        std::int64_t arrival_ns = 0;
+    };
+    using FrameHandler = std::function<void(const FrameInfo& info, std::span<const std::byte> payload)>;
 
     TcpMediaClient() = default;
     ~TcpMediaClient();

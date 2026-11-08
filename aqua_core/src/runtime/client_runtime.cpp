@@ -321,11 +321,18 @@ bool ClientRuntime::start()
             return false;
         }
         if (const auto started = tcp_media_.start(
-                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
+                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
-                    std::uint64_t sequence, std::span<const std::byte> payload) {
-                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence);
+                    const control::TcpMediaClient::FrameInfo& info,
+                    std::span<const std::byte> payload) {
+                    // 先喂观测链（estimator → controller → target），再入 JB：
+                    // 与 UDP 路径的先后关系一致。
+                    if (arrival != nullptr && *arrival) {
+                        (*arrival)(static_cast<std::uint16_t>(info.sequence & 0xFFFF),
+                            info.timestamp, info.ssrc, info.arrival_ns);
+                    }
+                    push_received_frame(info.sequence, payload, jb.get(), decoder, frame_count, silence);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -723,7 +730,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）controller → jb.set_target_slots() 全链
     // 都在 push strand 上，无跨线程写（JB 侧读原子）。
-    udp_.set_arrival_observer(
+    auto arrival_observer = 
         [estimator = estimator_, controller = controller_, jb = jb_, packet_ms,
             conceal_on = config_.jb_pcm_concealment,
             last_stalls = std::uint64_t { 0 },
@@ -881,7 +888,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     jb->target_slots(), jb->lead_slots(), estimates.transit_ms,
                     estimates.transit_level_ms, estimates.transit_step_events);
             }
-        });
+        };
+    // UDP 与 TCP 各持一份（两条传输互斥，不共享可变状态；语义同一份实现）。
+    arrival_observer_ = arrival_observer;
+    udp_.set_arrival_observer(std::move(arrival_observer));
     return true;
 }
 

@@ -4,6 +4,7 @@
 #include "aqua/net/udp/network_frame.h"
 
 #include <array>
+#include <chrono>
 #include <utility>
 
 namespace aqua::control {
@@ -197,7 +198,15 @@ void TcpMediaClient::read_loop(std::stop_token stoken) noexcept
         }
         frames_received_.fetch_add(1, std::memory_order_relaxed);
         if (handler_) {
-            handler_(decoded->rtp_sequence(), decoded->payload());
+            const FrameInfo info {
+                .sequence = decoded->rtp_sequence(),
+                .timestamp = decoded->timestamp(),
+                .ssrc = decoded->ssrc(),
+                .arrival_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count(),
+            };
+            handler_(info, decoded->payload());
         }
     }
     running_.store(false, std::memory_order_release);
