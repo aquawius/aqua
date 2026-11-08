@@ -118,6 +118,37 @@ enum class TargetPath : std::uint8_t {
     return "unknown";
 }
 
+// 结构下限（槽）=「一次 pull 要吃的槽数」+「一批到达（10ms 采集块）的槽数」- 1。
+// 减 1 是因为 floor_target() 自己会 +1 作为调度余量，合起来正好是一个 pull + 一个
+// 采集块。
+//
+// 为什么不能只算 pull：实测（同机环回，F=175、pull=336、10ms 采集块）只按 pull 算
+// 时结构下限只有 2 槽，水位被压到 3 槽，播放头消费速度比生产快约 20%，每 ~40ms
+// 饿死一次——TCP 侧 12s 内 284 次欠载、6.2% 输出是掩盖帧。把采集块算进来后
+// （2+3-1=4，floor_target 给 5 槽 = 18.2ms），欠载与掩盖同时归零。
+//
+// 采集块按 10ms 名义值算：客户端不知道服务端的真实块大小，但 WASAPI 共享引擎、
+// AAudio 低延迟路径以及采集超时都是 10ms 量级，用它做结构下限是安全上界。
+[[nodiscard]] constexpr std::uint32_t geometric_floor_slots(std::uint32_t pull_frames,
+    std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+{
+    if (pull_frames == 0 || frame_count == 0) {
+        return 0;
+    }
+    const std::uint64_t pull_slots
+        = (static_cast<std::uint64_t>(pull_frames) + frame_count - 1) / frame_count;
+    std::uint64_t block_frames = frame_count;
+    if (sample_rate != 0) {
+        block_frames = static_cast<std::uint64_t>(sample_rate) / 100;
+        if (block_frames == 0) {
+            block_frames = 1;
+        }
+    }
+    const std::uint64_t block_slots = (block_frames + frame_count - 1) / frame_count;
+    const std::uint64_t total = pull_slots + block_slots;
+    return static_cast<std::uint32_t>(total > 0 ? total - 1 : 0);
+}
+
 struct TargetControllerParams {
     // 上限来源：target 永不超过 capacity。ClientRuntime 传的是 2/3 × capacity
     // （结构上限，理由见 config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO）而不是

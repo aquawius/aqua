@@ -601,6 +601,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     frame_count_ = frame_count;
+    sample_rate_ = format.sample_rate;
     // 源静默标记的零填充槽：按会话格式的静音字节填充（PCM_U8 是 0x80）。
     silence_slot_.assign(static_cast<std::size_t>(frame_count_) * frame_bytes_, format.silence_byte());
     frame_bytes_ = frame_bytes;
@@ -673,11 +674,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // u64 域运算：frames_per_buffer 是 u32（允许 0xFFFFFFFF 级病态请求，WASAPI
         // 侧会另行钳制到 engine 周期），u32 加法先回绕再除会算出 0，把起步 target
         // 拉到地板下。
+        // 结构下限：一次 pull + 一个采集块（见 geometric_floor_slots 的说明）。
         controller_params.geometric_floor_slots = config_.playback.frames_per_buffer == 0
             ? 0u
-            : static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                  (static_cast<std::uint64_t>(config_.playback.frames_per_buffer) + frame_count - 1) / frame_count,
-                  controller_params.capacity_slots));
+            : std::min<std::uint32_t>(
+                  audio::geometric_floor_slots(config_.playback.frames_per_buffer, frame_count,
+                      format.sample_rate),
+                  controller_params.capacity_slots);
         // 记录构造期用的地板口径：sync_geometric_floor 拿实际 callback 帧数
         // 比对，不同才更新（多数情况请求值即实际值，零额外动作）。
         applied_geometric_floor_slots_.store(controller_params.geometric_floor_slots,
@@ -1147,8 +1150,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
         return; // 尚无任何几何信息（playback 未起 / 后端未上报），下次 poll 再试
     }
     // u64 域运算：与构造期地板同口径（见上），避免 u32 加法回绕。
-    const auto floor = static_cast<std::uint32_t>(
-        (static_cast<std::uint64_t>(callback_frames) + frame_count_ - 1) / frame_count_);
+    const auto floor = audio::geometric_floor_slots(callback_frames, frame_count_, sample_rate_);
     if (floor == applied_geometric_floor_slots_.load(std::memory_order_relaxed)) {
         return; // 与已应用口径一致：幂等退出
     }

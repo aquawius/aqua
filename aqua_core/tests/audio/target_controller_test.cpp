@@ -641,3 +641,21 @@ TEST(TargetControllerTest, NearFieldKeepsSlowFall)
 }
 
 } // namespace
+
+// 结构下限的口径：一次 pull + 一个 10ms 采集块，再减 1（floor_target 会 +1）。
+// 这条公式是实测出来的：只按 pull 算会让播放头消费比生产快 ~20%，每 40ms 饿死一次。
+TEST(TargetControllerTest, GeometricFloorCountsOnePullPlusOneCaptureBlock)
+{
+    // 48k / F=175（3.65ms 包） / pull=336（7ms callback）
+    //   pull  = ceil(336/175) = 2
+    //   block = ceil(480/175) = 3
+    //   结果  = 2 + 3 - 1 = 4  → floor_target = 5 槽 = 18.2ms
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 48000), 4u);
+    // Opus（F=480，10ms 包）：pull=1、block=1 → 1 → floor_target = 2 槽 = 20ms
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 480, 48000), 1u);
+    // 病态/未就绪输入
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(0, 175, 48000), 0u);
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 0, 48000), 0u);
+    // 采样率未知时退化成"一个包作为一块"
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 0), 2u);
+}

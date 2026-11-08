@@ -395,6 +395,8 @@ private:
     std::shared_ptr<audio::TargetController> controller_;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
+    // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。
+    std::uint32_t sample_rate_ = 0;
     control::ConnectResult connect_result_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
