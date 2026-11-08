@@ -143,6 +143,11 @@ pull() (RT 线程，只读)
 
 **注意**：stall 只影响 J 与峰值，不影响 transit / base_delay —— 它们回答"这包多晚"的绝对量，不参与抖动统计。
 
+**源暂停（timeline gap）不是 stall**：采集静默时服务端不发包，恢复后 `CaptureTimeline` 按 QPC 缺口把 timestamp
+前跳（seq 连续）。此时**到达间隔与发送间隔一起变大**（`|到达 − 发送| ≈ 0`），与网络 stall 的"发送间隔不变、只有到达变晚"
+正好相反。判据是 **seq 连续 + `|diff| ≤ JB_TIMELINE_GAP_TOLERANCE_PACKETS × 包周期`**（seq 这条不可省：连续丢包同样让到达间隔与
+timestamp 跳变相等，只是它一定有序列号缺口）：命中则既不计 `stall_events`、不刷峰值，也不进 J 与尾部直方图。否则每次源停顿都会把峰值推到 12 槽 cap 并挂十几秒（`decay=5ms/s`），纯粹是延迟债务，还会误触发风暴判定。
+
 ### 4.3 stall 峰值跟踪与衰减
 
 被 stall 门剔除的到达间隙是"**buffer 必须独自挺过的最长时间**"，近期最坏值直接指示 target 需要的水位 （NetEq DelayManager

@@ -249,6 +249,49 @@ TEST(JitterEstimatorTest, StallIsExcludedFromJitter)
     EXPECT_LT(estimator.estimates().jitter_ms, 1.0);
 }
 
+// 源暂停（capture quiescence）：服务端静默期不发包，恢复后 timestamp 按 QPC
+// 缺口前跳（seq 连续，见 CaptureTimeline）。到达间隔与发送间隔一起变大，
+// |到达 − 发送| ≈ 0 ⇒ 这是时间轴跳变，不是网络断流：不进 stall/峰值/J。
+// 若误判为 stall，每次源停顿都会把 target 抬到峰值 cap 并挂十几秒。
+TEST(JitterEstimatorTest, SourcePauseIsNotCountedAsStall)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    for (int i = 0; i < 40; ++i) {
+        feeder.packet();
+    }
+    ASSERT_LT(estimator.estimates().jitter_ms, 0.5);
+
+    // 500ms 静默：到达 +510ms，timestamp 同步 +510ms（24000 + 480 frames）。
+    feeder.packet(500.0, kFrames + 24000);
+
+    const auto estimates = estimator.estimates();
+    EXPECT_EQ(estimates.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(estimates.stall_peak_ms, 0.0);
+    EXPECT_DOUBLE_EQ(estimates.last_stall_gap_ms, 0.0);
+    EXPECT_LT(estimates.jitter_ms, 0.5)
+        << "源暂停不是网络样本，不得进入 J";
+    EXPECT_GT(estimates.arrival_interval_ms, 400.0)
+        << "到达间隔本身仍如实上报（诊断口径）";
+}
+
+// 同一个到达间隔、但 timestamp 只前进一个包周期 = 包在路上晚了：
+// 这是真 stall，必须刷新峰值（与上一条的判据只差 timestamp 差）。
+TEST(JitterEstimatorTest, LatePacketWithNormalTimestampIsStillStall)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    for (int i = 0; i < 40; ++i) {
+        feeder.packet();
+    }
+
+    feeder.packet(500.0, kFrames); // 到达 +510ms，发送只 +10ms
+
+    const auto estimates = estimator.estimates();
+    EXPECT_EQ(estimates.stall_events, 1u);
+    EXPECT_DOUBLE_EQ(estimates.stall_peak_ms, 510.0);
+}
+
 TEST(JitterEstimatorTest, SubThresholdGapStillCountsAsJitter)
 {
     JitterEstimator estimator(kRate, kFrames);

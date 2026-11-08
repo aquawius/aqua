@@ -164,6 +164,14 @@ inline constexpr std::uint64_t JB_ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // 回到裸 RFC 3550）。
 inline constexpr double JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 
+// 源暂停（timeline gap）与网络 stall 的区分容差（**包周期**的倍数）。
+// 采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口前跳（seq 连续），
+// 于是到达间隔与发送间隔一起变大，|到达 − 发送| ≈ 0；网络 stall 则相反，
+// 发送间隔不变、只有到达变晚，差 ≈ 整个间隙。|差| ≤ 本容差才判为源暂停：
+// 容差覆盖两台机器 QPC 的晶振漂移与恢复包的调度延迟，又要远小于 stall 门，
+// 免得把"晚了半个门"的真丢包误判成源暂停。2 个包周期 = 7.3ms @F=175/48k。
+inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
+
 // stall 峰值的衰减速度（ms/s）。estimator 跟踪"近期最坏到达间隙"的衰减最大
 // 值（NetEq DelayManager 的 peak detection 思路：每次 stall 刷新为
 // max(峰值, 本次间隙)，无 stall 时按本速率线性回落），TargetController

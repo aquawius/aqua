@@ -132,6 +132,9 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     }
 
     const std::uint64_t ext = net::extend_rtp_sequence(max_ext_, seq);
+    // 连续丢包也会让"到达间隔 ≈ timestamp 跳变"（丢掉的包本来就不占到达时间），
+    // 唯一可靠的区分是序列号：源暂停时 seq 连续，丢包必有缺口。
+    const bool seq_contiguous = (ext == max_ext_ + 1);
 
     // ---- seq 分类（与 JB 接受与否无关，观测的是网络）----
     if (ext > max_ext_) {
@@ -196,8 +199,32 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     // 断流该由欠载反馈（penalty）和 reanchor 负责，不归 J 管（NetEq 的
     // DelayManager 同样把长延迟/间隙交给 peak handling 而非 IAT 均值）。
     // 注意：transit/base 仍照常更新——它们是"这包多晚"的绝对量，不污染。
-    const bool is_stall
+    //
+    // 到达间隔变大有两种成因，必须分开：
+    //   网络断流：发送间隔不变（timestamp 只前进一个包周期），只有到达变晚，
+    //             diff ≈ 整个间隙；
+    //   源时间轴暂停：采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口
+    //             前跳（见 CaptureTimeline），到达与发送一起变大，diff ≈ 0，
+    //             且 seq 连续。
+    // 后者不是网络事件。若把它计入 stall/峰值，每次源停顿都会把 target 抬到
+    // 峰值 cap 并挂十几秒（纯延迟债务），还会喂给风暴判定。
+    // seq 连续性不可省：连续丢包同样满足"到达间隔 ≈ timestamp 跳变"（丢掉的
+    // 包不占到达时间），把两者混同会让丢包风暴不再刷新峰值/触发风暴判定。
+    const bool arrival_gap
         = stall_threshold_ms_ > 0.0 && arrival_interval_ms > stall_threshold_ms_;
+    const double timeline_tolerance_ms
+        = packet_ms_ * config::JB_TIMELINE_GAP_TOLERANCE_PACKETS;
+    const bool is_timeline_gap
+        = arrival_gap && seq_contiguous && timeline_tolerance_ms > 0.0
+        && std::abs(diff_ms) <= timeline_tolerance_ms;
+    const bool is_stall = arrival_gap && !is_timeline_gap;
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+    if (is_timeline_gap) {
+        log_debug_fmt(
+            "JitterEstimator timeline gap (source pause): arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} -> excluded from stall/J",
+            arrival_interval_ms, sender_ms, diff_ms, seq);
+    }
+#endif
     // stall 峰值跟踪（NetEq DelayManager 的 peak detection 思路）：被 stall 门
     // 剔除出 J 的到达间隙是"buffer 必须独自挺过的最长时间"，近期最坏值直接
     // 指示 target 需要的水位。每包先按经过时间线性衰减（无新 stall 时缓慢
@@ -229,7 +256,7 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
             stall_events_.load(std::memory_order_relaxed), seq, jitter_ms_);
 #endif
-    } else {
+    } else if (!is_timeline_gap) {
         // RFC 3550 A.8：J += (|D| - J) / 16。stall 样本不入统计。
         const double abs_d = diff_ms >= 0.0 ? diff_ms : -diff_ms;
         jitter_ms_ += (abs_d - jitter_ms_) * kRfc3550Gain;
@@ -294,7 +321,8 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     // margin 只需覆盖网络抖动）。只进走到这里的包（按序 + 时间轴有效；
     // 乱序/迟到/重置包提前 return）。stall 包也进——它的 |D| 是合法尾部样本，
     // 只是密度不到 1% 时 P99 看不见（由 stall_peak 项负责它），分工明确。
-    {
+    // 源暂停不进：那不是网络样本，它的 |D|≈0 会毫无意义地稀释尾部窗口。
+    if (!is_timeline_gap) {
         double dev_ms = diff_ms >= 0.0 ? diff_ms : -diff_ms;
         if (!(dev_ms >= 0.0)) {
             dev_ms = 0.0; // NaN 防御，不应发生
