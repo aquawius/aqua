@@ -291,8 +291,24 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
         const double n = static_cast<double>(t);
         band_table_[static_cast<std::size_t>(t) * BandCount + BandWarningLow] = static_cast<std::uint32_t>(std::lround(n * band_wl_per_target_));
         band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalLow] = static_cast<std::uint32_t>(std::lround(n * band_nl_per_target_));
-        band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalHigh] = static_cast<std::uint32_t>(std::lround(n * band_nh_per_target_));
-        band_table_[static_cast<std::size_t>(t) * BandCount + BandWarningHigh] = static_cast<std::uint32_t>(std::lround(n * band_wh_per_target_));
+        // 高侧：比例带与"target + 绝对余量"取大。低 target 时后者生效（否则
+        // 1 槽的余量会让每一次 capture block 突发都触发 DROP）；高 target 时
+        // 比例带更宽，max() 不改变行为。
+        const auto normal_high_prop = static_cast<std::uint32_t>(std::lround(n * band_nh_per_target_));
+        const auto warning_high_prop = static_cast<std::uint32_t>(std::lround(n * band_wh_per_target_));
+        // 绝对余量只在容量装得下时生效：{normal_high, warning_high} 上面还要留
+        // 至少 1 槽，否则小容量（N=4）会把 warning 带压到 normal 上、改变原有
+        // 行为。容量足够时（N>=8 的常见场景）余量才真正放开。
+        const auto margin_nh = (t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 1 <= capacity_)
+            ? t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS
+            : normal_high_prop;
+        const auto margin_wh = (t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 2 <= capacity_)
+            ? t + config::JB_BAND_MIN_HIGH_MARGIN_SLOTS + 1
+            : warning_high_prop;
+        band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalHigh]
+            = std::max(normal_high_prop, margin_nh);
+        band_table_[static_cast<std::size_t>(t) * BandCount + BandWarningHigh]
+            = std::max(warning_high_prop, margin_wh);
     }
 }
 

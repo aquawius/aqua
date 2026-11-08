@@ -58,6 +58,14 @@ inline constexpr double JB_WARNING_LOW_RATIO = 0.20;
 
 // warning/deadline 上分界：高于它进入 deadline-high DROP（跳步最大）。
 inline constexpr double JB_WARNING_HIGH_RATIO = 0.90;
+inline constexpr std::uint32_t JB_BAND_MIN_HIGH_MARGIN_SLOTS = 2;
+
+// 水位带的**绝对最小余量**（槽）。比例带在低 target 下会缩到 1 槽以内：
+// target=3 时 normal_high=4，而 10ms 一个 capture block 天然把 lead 推高 ~3 槽，
+// 于是每一次突发都越过 band 触发一次 DROP —— 实测 25s 内 86 次 DROP 决策、
+// 95 槽音频被跳过，紧接着 9 次欠载。给高侧一个与"块大小"同量级的绝对余量，
+// 让控制器容忍突发而不是追着突发裁剪。高 target（>=10 槽）下比例带本来就更宽，
+// max() 不改变行为。
 
 // 启动 pre-roll 锚定水位（独立于上面的稳态阈值序，取值 (0,1]）。
 // 0.50：早于 target 锚定，给涌入中的帧留 headroom（等 target 会在通知间隙

@@ -608,3 +608,29 @@ burst 发包的正常串间间隔约 2.7 个包周期，留近一倍余量；35m
 - `capacity = 4` 时整除后 `warning_low == normal_low`，阶梯填充带消失，`decide` 退化为更积极的 hold-fill （行为安全，但不是设计意图）；
 - 断流期间 controller 状态冻结（ADR-9 的推论）：若断流长到绕过 concealment 与 reanchor 的兜底能力， 短暂静音是预期行为；
 - AAudio 后端无 `frames_per_burst` 语义，几何地板依赖 `pull_playback` 的实际 callback 观测校正， 首回调到达前的起步窗口用的是请求值口径。
+
+## 低 target 的高侧绝对余量（2026-11-09 实测后补）
+
+四个水位带是**相对 target 的比例带**：`normal_high = target × (0.80/0.60) ≈ 1.33 × target`。
+target 大时没问题；target=3 时它只有 **4 槽**，比 target 高 1 槽。而服务端的 capture block
+是 10ms 一个批次（≈2.7 个包），接收端 lead 天然以这个步长起伏——于是一次突发就跨过
+`normal_high`，控制器进入 DROP，且因为 lead 被突发顶回原处而**反复进入**：
+
+```text
+实测（同机环回，target=3，25s）：
+  86 次 DROP 决策，95 槽音频被跳过（≈1.3%），随后 9 次欠载
+  日志形状：DROP enter lead=5 normal_high=4 target=3 step=1  ×86
+```
+
+修正：高侧带取 `max(比例带, target + 2)`（`warning_high` 再 +1），但只在容量装得下时
+生效（`target + 余量 + 1 <= capacity`，小容量保持原行为）。这样控制器容忍 block 级
+突发，而不是追着突发裁剪。
+
+```text
+同一测试条件（25s，PCM）：
+  修正前：DROP 7 次 / 跳过 95–102 槽 / 欠载 9
+  修正后：DROP 1–2 次 / 跳过 8–18 槽 / 欠载 3–4
+```
+
+这不是终点：根因是**服务端的 pacing 在队列排空时重置时刻表**，导致 block 内被摊平、
+block 之间仍成串到达（`arr≈3–4.5 包周期`）。真正的修法是按媒体时间排程（S4/S5 之后）。

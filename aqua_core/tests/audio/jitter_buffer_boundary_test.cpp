@@ -695,3 +695,25 @@ TEST(JitterBufferBoundaryTest, PullAfterFullDrainDoesNotSilenceFreshSlotAtPlayhe
 }
 
 } // namespace
+
+TEST(JitterBufferBoundaryTest, LowTargetKeepsAnAbsoluteHighMargin)
+{
+    // 低 target 下比例带只有 1 槽余量（target=3 -> normal_high=4），而一个 10ms
+    // capture block 天然把 lead 推高 ~3 槽：控制器会追着每个突发裁剪。实测
+    // 25s 内 86 次 DROP 决策、95 槽音频被跳过。这里钉住"绝对余量"这条规则。
+    auto jb = JitterBuffer::create(make_config(30, 175));
+    ASSERT_TRUE(jb.has_value());
+
+    (*jb)->set_target_slots(3);
+    const auto low = (*jb)->bands();
+    EXPECT_GE(low.normal_high, 5u) << "target=3 时 normal_high 至少 5（留 2 槽余量）";
+    EXPECT_GE(low.warning_high, 6u);
+    EXPECT_GT(low.normal_high, 3u);
+    EXPECT_GT(low.warning_high, low.normal_high);
+
+    // 高 target 下比例带本来就更宽，绝对余量不得改变行为。
+    (*jb)->set_target_slots(18);
+    const auto high = (*jb)->bands();
+    EXPECT_EQ(high.normal_high, 24u);
+    EXPECT_EQ(high.warning_high, 27u);
+}
