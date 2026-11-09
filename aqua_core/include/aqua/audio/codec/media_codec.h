@@ -17,6 +17,7 @@
 // 配置错误伪装成合法音频。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/audio/codec/codec_timing.h"
 #include "aqua/audio/audio_frame.h"
 
 #include <cstddef>
@@ -56,6 +57,9 @@ public:
     [[nodiscard]] virtual MediaCodecKind codec() const noexcept = 0;
     // frame.data 必须是 frame_count 个 sample frame 的 PCM。
     [[nodiscard]] virtual std::span<const std::byte> encode(const AudioFrame& frame) noexcept = 0;
+    // 编码耗时分布（P0 的门槛指标：决定编码能否留在 RT 路径）。
+    // 默认返回空统计——passthrough（PCM）没有编码器。
+    [[nodiscard]] virtual CodecTimingStats take_encode_timing() const noexcept { return { }; }
 };
 
 class MediaDecoder {
@@ -65,6 +69,8 @@ public:
     // 输出必须恰好是 frame_count 个 sample frame 的 PCM（字节数 = F × frame_bytes）。
     [[nodiscard]] virtual std::span<const std::byte> decode(
         std::span<const std::byte> payload, std::uint32_t frame_count) noexcept = 0;
+    // 解码耗时分布。P0 的判据：p99 与最坏值是否装得进播放 callback 的预算。
+    [[nodiscard]] virtual CodecTimingStats take_decode_timing() const noexcept { return { }; }
 };
 
 // pcm_format 描述编解码器两侧的 PCM 格式（Opus 侧恒为 48k 输入/输出）；

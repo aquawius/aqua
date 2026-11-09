@@ -243,6 +243,28 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 - 建立真实单机 electrical/acoustic loopback：播放已知 chirp/transient，经物理输出到输入（或独立 USB loopback），在同一采集时钟上记录返回信号，以互相关测总延迟；标注设备/路径。普通软件 loopback 若不包含物理输出端点，不能冒充完整端到端值。
 - Exit: 当前 HEAD 有可复现 baseline 表、CPU/设备数据和每段 latency 预算；P0 不改 wire format 或播放行为。
 
+**P0 首批数据（2026-11，`ab248e9` + 计时插桩，本机环回 UDP，各 20s，Debug 构建）**
+
+| codec | F | 编码 mean / p99 / max (µs) | 解码 mean / p99 / max (µs) |
+|---|---|---|---|
+| PCM | 175 | 0 / 0 / 0（passthrough） | 0 / 0 / 0 |
+| Opus | 480（10ms） | 190.6 / 267.4 / **316.8** | 67.8 / 113.3 / **143.8** |
+| Opus | 240（5ms） | 118.6 / 187.0 / **244.6** | 41.5 / 78.7 / **130.2** |
+
+判读（Debug，Release 只会更快）：
+
+- **解码最坏 144µs**，而设备周期约 3.6–7ms → 占预算 2–4%。**结论：Opus 解码可以留在
+  playback callback 内，P3/P4 不需要 decoder worker 与 handoff ring**（仍应在 Release
+  下复测一次，并把 5ms/2.5ms 包长的最坏值一并记录）。
+- **编码最坏 317µs**，相对 3.65–10ms 的包间隔是 3–9% → 编码留在 dispatcher worker 即可，
+  即使内联也不至于挤爆采集回调。
+- PCM passthrough 的编解码开销为 0，这是 PCM 在极低延迟下仍有一席之地的原因。
+
+测量方法：`CodecTiming`（4µs 桶、128 格的无锁直方图，RT 线程只做加法与分桶），
+服务端 `dsp{enc_us,enc_p99_us,enc_max_us}`，客户端 `jb{dec_us,dec_p99_us,dec_max_us}`。
+`CodecTimingTest.PercentilesAndReset` 钉住分位数与"读后清零"的契约。
+
+
 ### P1 — 内部 PacketStore / Playout 边界（线上格式保持不变）
 
 - 定义内部模块 API：owned compressed packet、arrival metadata、deadline、ordered decode result、sample span；先不改当前 RTP-like wire bytes、PT 语义或 TCP framing。

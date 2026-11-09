@@ -131,6 +131,7 @@ namespace {
                 || frame.data.size() != frame_bytes_) {
                 return { };
             }
+            const auto encode_started = std::chrono::steady_clock::now();
             const int produced = format_.encoding == AudioEncoding::PCM_F32LE
                 ? opus_encode_float(encoder_, reinterpret_cast<const float*>(frame.data.data()),
                       static_cast<int>(frame_count_), payload_.data(),
@@ -142,6 +143,8 @@ namespace {
             if (produced <= 0) {
                 return { };
             }
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
+                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - encode_started).count()));
             return std::span<const std::byte>(
                 reinterpret_cast<const std::byte*>(payload_.data()),
                 static_cast<std::size_t>(produced));
@@ -153,6 +156,13 @@ namespace {
         std::size_t frame_bytes_ = 0;
         std::vector<unsigned char> payload_;
         ::OpusEncoder* encoder_ = nullptr;
+        CodecTiming timing_;
+
+    public:
+        [[nodiscard]] CodecTimingStats take_encode_timing() const noexcept override
+        {
+            return timing_.take();
+        }
     };
 
     class OpusMediaDecoder final : public MediaDecoder {
@@ -191,6 +201,7 @@ namespace {
                 || payload.size() > kMaxOpusPayloadBytes) {
                 return { };
             }
+            const auto decode_started = std::chrono::steady_clock::now();
             const int produced = format_.encoding == AudioEncoding::PCM_F32LE
                 ? opus_decode_float(decoder_,
                       reinterpret_cast<const unsigned char*>(payload.data()),
@@ -206,6 +217,8 @@ namespace {
                 // 送进 JB 会让槽几何与时间轴同时错位。
                 return { };
             }
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
+                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - decode_started).count()));
             return std::span<const std::byte>(pcm_.data(), frame_bytes_);
         }
 
@@ -215,6 +228,13 @@ namespace {
         std::size_t frame_bytes_ = 0;
         std::vector<std::byte> pcm_;
         ::OpusDecoder* decoder_ = nullptr;
+        CodecTiming timing_;
+
+    public:
+        [[nodiscard]] CodecTimingStats take_decode_timing() const noexcept override
+        {
+            return timing_.take();
+        }
     };
 
 } // namespace

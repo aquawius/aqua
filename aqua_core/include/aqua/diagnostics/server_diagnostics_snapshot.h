@@ -123,6 +123,11 @@ struct ServerDiagnosticsSnapshot {
         // 块龄：从块首样本被采集到入队（引擎块大小对延迟的贡献）。
         double block_age_ms = 0.0;
         double block_age_p99_ms = 0.0;
+        // 编码耗时（µs）：P0 的判据——若 p99 接近 packet interval，编码就
+        // 不能留在 RT 路径上。
+        double encode_mean_us = 0.0;
+        double encode_p99_us = 0.0;
+        double encode_max_us = 0.0;
         std::uint64_t frames_encoded = 0;
         std::uint64_t frames_broadcast = 0;
         std::uint64_t frames_without_clients = 0;

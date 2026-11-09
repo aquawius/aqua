@@ -150,6 +150,10 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         // 块龄 = 采集 → 入队：引擎块大小对延迟的直接贡献。
         .field("enq_delay", d.block_age_ms, 2)
         .field("enq_delay_p99", d.block_age_p99_ms, 2)
+        // 编码耗时（µs）：enc = 均值，enc_p99 / enc_max 看最坏。
+        .field("enc_us", d.encode_mean_us, 1)
+        .field("enc_p99_us", d.encode_p99_us, 1)
+        .field("enc_max_us", d.encode_max_us, 1)
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         .field("catchup_on", d.catchup_active)
         .field("period_ns", d.pacing_interval_ns)
@@ -325,6 +329,10 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         .field("play_age_p99", jb.playout_age_p99_ms, 2)
         .field("play_age_max", jb.playout_age_max_ms, 2)
         .field("arr2spk", jb.e2e_ms, 2)
+        // 解码耗时（µs）：P0 判据——p99 决定解码能否留在 callback。
+        .field("dec_us", jb.decode_mean_us, 1)
+        .field("dec_p99_us", jb.decode_p99_us, 1)
+        .field("dec_max_us", jb.decode_max_us, 1)
         .rate("push_rej", jb_push_rej_, jb.push_rejected)
         .rate("late", jb_late_, jb.push_rejected_late)
         .rate("busy", jb_busy_, jb.push_rejected_slot_busy)

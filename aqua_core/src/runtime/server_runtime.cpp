@@ -798,6 +798,10 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.dispatch_wait_max_ms = wait.max_ms;
         snapshot.dispatcher.block_age_ms = wait.block_age_mean_ms;
         snapshot.dispatcher.block_age_p99_ms = wait.block_age_p99_ms;
+        const auto enc = dispatcher_.take_encode_timing();
+        snapshot.dispatcher.encode_mean_us = enc.mean_us;
+        snapshot.dispatcher.encode_p99_us = enc.p99_us;
+        snapshot.dispatcher.encode_max_us = enc.max_us;
     }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();

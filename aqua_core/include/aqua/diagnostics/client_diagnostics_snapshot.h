@@ -94,6 +94,10 @@ struct ClientDiagnosticsSnapshot {
         // 播放头是否已锚定。未锚定时 play_age/arr2spk 恒为 0（不是"0ms 延迟"），
         // 这是最容易误读的一点：启动阶段的 0 表示"还没有数据"，不是"很快"。
         bool anchored = false;
+        // 解码耗时（µs）：决定 Opus 解码能否留在播放 callback 里（P0 门槛）。
+        double decode_mean_us = 0.0;
+        double decode_p99_us = 0.0;
+        double decode_max_us = 0.0;
         std::uint32_t capacity_slots = 0;
         std::uint64_t reanchor_count = 0;
         std::uint64_t reanchor_requests = 0;

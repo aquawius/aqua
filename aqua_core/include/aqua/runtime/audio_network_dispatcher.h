@@ -180,6 +180,12 @@ public:
         double block_age_p99_ms = 0.0;
     };
     [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
+    // 编码耗时分布（P0：编码能否留在 RT 路径的判据）。
+    [[nodiscard]] audio::CodecTimingStats take_encode_timing() const noexcept
+    {
+        return encoder_ != nullptr ? encoder_->take_encode_timing() : audio::CodecTimingStats { };
+    }
+
     // 块龄（ns）：从块首样本被采集到入队。RT 线程调用。
     void note_block_age(std::uint64_t age_ns) noexcept
     {

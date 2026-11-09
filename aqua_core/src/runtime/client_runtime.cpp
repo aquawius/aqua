@@ -1642,6 +1642,14 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     jb.rate_ratio = rate_actuator_.ratio();
     jb.anchored = jb_->started();
+    {
+        const auto dec = decoder_ != nullptr
+            ? decoder_->take_decode_timing()
+            : audio::CodecTimingStats { };
+        jb.decode_mean_us = dec.mean_us;
+        jb.decode_p99_us = dec.p99_us;
+        jb.decode_max_us = dec.max_us;
+    }
     const auto age_count = age_count_.load(std::memory_order_relaxed);
     const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
     jb.playout_age_ms = age_count == 0

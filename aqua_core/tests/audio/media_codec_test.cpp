@@ -186,3 +186,35 @@ TEST(MediaCodecTest, OpusDecoderRejectsEmptyAndBatGeometry)
     EXPECT_TRUE(decoder->decode(std::span<const std::byte>(reinterpret_cast<const std::byte*>("x"), 1), 480).empty());
     EXPECT_TRUE(decoder->decode(std::span<const std::byte>(reinterpret_cast<const std::byte*>("x"), 1), 960).empty());
 }
+
+// CodecTiming：直方图分位数与"读后清零"的契约。
+// 它决定 P3 的架构分叉（解码放 callback 还是 worker），所以数字本身也要有测试。
+TEST(CodecTimingTest, PercentilesAndReset)
+{
+    aqua::audio::CodecTiming timing;
+    EXPECT_EQ(timing.take().count, 0u);
+
+    // 97 次 50µs + 3 次 500µs。
+    // 只有 1 个长尾时 p99 在数学上仍等于 50µs（101 个样本里第 99 个是 50µs），
+    // 要用 3% 的长尾才能让 p99 落进 tail 桶。
+    for (int i = 0; i < 97; ++i) {
+        timing.note(50'000);
+    }
+    for (int i = 0; i < 3; ++i) {
+        timing.note(500'000);
+    }
+
+    const auto stats = timing.take();
+    EXPECT_EQ(stats.count, 100u);
+    // 50µs 落在 12 号桶（4µs 宽，中值 50µs）。
+    EXPECT_NEAR(stats.p50_us, 50.0, 4.0);
+    // 3% 长尾 → p99 落在 500µs 那一档（4µs 桶的中值 502）。
+    EXPECT_GT(stats.p99_us, 400.0);
+    EXPECT_NEAR(stats.max_us, 500.0, 0.1);
+    EXPECT_NEAR(stats.mean_us, (97.0 * 50.0 + 3.0 * 500.0) / 100.0, 1.0);
+
+    // take() 是窗口统计：读后清零。
+    const auto again = timing.take();
+    EXPECT_EQ(again.count, 0u);
+    EXPECT_EQ(again.p50_us, 0.0);
+}
