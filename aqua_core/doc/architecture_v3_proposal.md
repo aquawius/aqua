@@ -459,6 +459,23 @@ quiescent），该状态在所有试过的配置里都没有出现，因此 mark
 - 增加独立 PlaybackFormatStage：WASAPI 按已查询的 endpoint mix format 打开后端，再从会话 PCM 映射到 endpoint PCM。先只覆盖同 rate/encoding 的 identity 与 mono session → stereo endpoint，不加 ring、SRC 或 sample-format conversion；其它几何清楚报 FormatUnsupported。候选设备的完整 endpoint profile 必须与 stage profile 一致，不兼容路由在停止现有流前拒绝；AAudio 暂保留 session-format identity。
 - 确定性覆盖 sequence/timestamp wrap、source marker/gap、out-of-order、duplicate、late packet、variable callback sizes。
 - 当前本机验证：WASAPI 1ch/48k/F32 session → lifeme Hi-Fi Audio 3 的 2ch/48k/F32 endpoint，启动成功并持续 pull，`fmt_ovf=0`。这是格式适配/运行路径检查，不是跨机 E2E 延迟验收。
+**P2 的格式适配已在真机验证（麦克风 → 立体声端点）**
+
+此前该组合会在启动时失败（`AUDCLNT_E_UNSUPPORTED_FORMAT`，0x88890008），因为会话 profile 跟着
+采集设备变成单声道，而共享模式回放端点要立体声。现在 `PlaybackFormatStage` 在解码之后做
+mono→stereo 映射，回放按端点真实格式打开。
+
+实测（本机，麦克风 1ch/48k → 默认立体声端点，15s，PCM over UDP）：
+
+- `playback format stage session=1ch/48000Hz endpoint=2ch/48000Hz mode=mono_to_stereo`
+- 回放正常：`running=true err=none`，交付 47,865 帧/s，`fmt_ovf=0`（在设备 336 帧周期下
+  预分配 scratch 足够），`stale=0`、`cb_over=0`；无格式相关告警。
+- 采集侧 48,084 帧/s；客户端 `play_age=25.0ms`、`arr2spk=40.4ms`、`und_ev=1`、`skip=0`、
+  `drop_ep=0`、`reanc=0`。
+
+这条把 P2 Exit 里的"mono→stereo 回放可启动且格式边界无额外缓冲"落实了；跨机 E2E 延迟仍是
+独立测量项。
+
 - Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；mono→stereo 回放可启动且格式边界无额外缓冲；跨机 E2E 延迟仍需独立测量；达到预先约定误差范围后才迁移默认路径。
 
 ### P3 — Opus 有序解码与 PLC
