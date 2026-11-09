@@ -10,7 +10,7 @@
 3. 保留 PCM / Opus 两种用户选择，但一次媒体会话只用一个 codec/profile。广播场景继续编码一次、多个接收端共享；按客户端各自选 codec 会要求多路编码/分发，属于另一种成本模型。
 4. 将当前 `JitterBuffer` 拆成**包重排存储、播放时钟/决策、解码/PLC、样点修正**四个职责。不要复制一套带独立水位目标的第二个 jitter buffer。
 5. Opus decoder 必须按播放顺序、由单一线程访问。缺包在播放 deadline 到达时调用 PLC。FEC 是可选的延迟换抗丢包策略；DTX 需要明确的信令和时间线行为，第一版不启用。
-6. 首轮低延迟配置以当前测量支持的 PCM 2.5ms / Opus 5ms 为候选起点；继续用端到端、欠载、CPU、设备周期数据验证，不把这些写成所有网络和设备上的保证。
+6. 低延迟 preset 的明确起点定为 PCM 2.5ms（120 samples @ 48 kHz）和 Opus 5ms（240 samples @ 48 kHz）；它们是默认候选值，仍须在 P0/P4 用目标设备和网络验证稳定性，不能表述为所有设备和网络的保证。
 7. 把当前累计的诊断字段、长跑脚本、trace replay 和设备生命周期机制当作迁移资产。先定契约和验收，再按阶段迁移，不一次重写全部 runtime / frontend。
 
 ## 2. 现状审查
@@ -51,8 +51,8 @@
 8. **播放设备实际缓冲仍有平台差异**：WASAPI 已尝试 IAudioClient3 最小共享周期；AAudio 请求 LOW_LATENCY 并记录 burst / xrun，但目前只设置 buffer capacity，没有调节实际 buffer size。
 9. **测量名称容易被理解成完整跨机 E2E**：客户端 `age/e2e` 是到达后等待和端点延迟；服务端 `swait` 是本机入队到发送。两机时钟未同步，所以不能把二者直接相加并称为真实采集到扬声器延迟。当前有单机/环回上界与路径指标，缺真实跨机传输段。
 10. **Opus Profile 验证仍不完整**：普通 Opus encoder/decoder 只支持 mono/stereo，但当前 StreamProfile 的 Opus 合法性主要校验 48k、编码类型和帧长，没有把 channel count 限制为单/双声道。多声道需明确拒绝或实现 Opus multistream。
-11. **RT callback 仍有可能分配**：`ClientRuntime::pull_playback` 在 rate-control 路径保留 `rate_scratch_.resize()`；虽已按常规 callback 预分配，但如果实际 callback/source demand 超出预估，就会在音频线程扩容。应改成明确最大帧契约和溢出计数/静音兜底，RT 路径不能动态扩容。
-12. **TCP media 队列满时可能多丢一帧且少计数**：`push_media()` 满队列时可弹出当前在途 write 的 front；write completion 随后又无条件弹一次 front，导致额外跳过一帧。将“in-flight frame”从尚未发送 deque 中分开，只允许从 pending queue 丢旧，并让 dropped 计数与实际丢弃一致。
+11. **RT callback 的 scratch 超界路径已修复，仍需防回归**：`ab248e9` 移除了 callback 内 `resize()`；超出预分配契约时记 overflow 并退回直通 pull。需用边界测试确保所有 callback 路径仍无分配，并评估 fallback 对音频质量/速率修正的影响。
+12. **TCP media 队列的 in-flight/pending 所有权已修复，仍需防回归**：`ab248e9` 在开始异步写之前将帧从 pending deque 移出，由完成回调持有 in-flight frame；队列满只丢尚未开始写的 pending frame。旧实现确实会在溢出时移除 in-flight 队头，随后完成回调再跳过一个未发送 pending frame；但 in-flight frame 由回调的 shared ownership 保活，因此不能简单说成线上实际丢了两帧。更准确的缺陷是额外漏发一帧且 drop 计数归因错误。回归测试应校验线上发送序列和每类计数。
 
 ## 3. 对 Architecture V2 的修改建议
 
@@ -67,7 +67,7 @@
 
 ### 3.2 建议重写或撤销的决策
 
-- **D3 / PT=98 timeline marker**：PT=98 属 dynamic range，但“空 payload = 源静默”是 Aqua 自定义语义，需要自有 signaling，且不再是通用 Opus/PCM payload。默认路径应将数字静音作为正常媒体编码发送。若启用 DTX/抑制传输，则由约定的 RTP session 参数说明；接收端把时间戳/序号缺口作为缺包或 DTX 区间处理，并明确这两者在数据面无法仅凭一个空包区分。不要保留私有空 RTP payload marker 冒充标准语义。
+- **D3 / PT=98 timeline marker**：保留现有 marker 作为 Aqua profile 的显式“源时间线静默/无真实采样”事件。PT=98 位于动态 payload type 范围，但必须在有版本的 `MediaDescription` 中声明其 Aqua 专用语义；它不是标准 Opus/PCM payload，也不能仅凭 PT 数值与第三方互通。CaptureBackend 仍只交真实样本，marker 属于时间线事件，不得合成 PCM。收到 marker 时，播放器必须按时间推进且输出静音，不记为网络丢包或触发网络惩罚；Opus decoder 如何跨 marker 推进（按时长 PLC 后丢弃输出，或长静默后 reset）需在实现前确定并覆盖测试。第三方互通 profile 可改用有效静音媒体或协商的标准 DTX 语义；不要在内部架构拆分时改变 wire format。
 - **D6：只把单体 JB 拆成 SlotStore + Controller + Concealment 仍不够**：Opus 必须让压缩包进入 playout deadline 逻辑，并在有序播放时解码。核心边界应按 packet storage / playout / decoder / sample processing 拆，不只是重排现有 1,880 行。
 - **D10：先别承诺“控制律唯一、ASRC 固定开启”**：保留 ASRC 作为可插拔 actuator；先以计数器证明两端时钟漂移和控制方向，再决定 rate actuator 默认值。当前环回 410ppm 是本机 playback/capture 时钟差估算，不代表所有双机链路。
 - **D11：TCP media second connection + RFC4571 framing**，不要把媒体复用进控制连接。这样 TCP HOL 不会阻塞控制 keepalive；媒体连接队列必须有界，且慢客户端不可反压共享广播编码路径。
@@ -151,14 +151,14 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 - RTP 固定头已按大端写出，但 parser 需按 RFC 3550 解析 V/P/X/CC、M/PT、sequence、timestamp、SSRC、CSRC list、header extension、padding；不能只认 12-byte header 或 `0x80`。
 - PT 96–127 是动态映射，不是自动互通。由 versioned control `MediaDescription` 或可选 SDP 描述 PT → codec / clock rate / channels / fmtp / ptime。Opus 使用 RFC 7587，RTP clock rate 恒 48000；接收端去重后按序交给 decoder。
-- PCM 先限制到互通明确的格式：建议首版 RTP L16 signed PCM，payload 按 network byte order。若保留当前 F32LE / 任意 PCM encoding passthrough，必须明示这是 Aqua 私有 RTP payload mapping，不应宣称与标准 PCM RTP 兼容。U8/L8 可按 RFC 3551 另行支持。
+- PCM 的标准互通 profile 采用 RFC 3551 L16 signed PCM，payload 按 network byte order。WASAPI 内部 F32 转 L16 会量化到 16-bit 并增加格式转换/字节序处理，但每声道带宽减半；若需保真优先，可再评估 L24。当前 F32LE 或任意 PCM passthrough 可作为明确标识的 Aqua 私有 profile，不能宣称标准 PCM RTP 兼容。内部 capture format 与 wire PCM format 解耦。
 - Opus 先限定一/二声道、固定 ptime（首选 5ms=240 samples，10ms=480 作为稳定 preset）；要支持超过两声道就实现 Opus multistream 和明确 channel mapping。固定 ptime 是产品限制，不代表 RTP 格式本身只能固定时长。
 - SSRC 每个发送 stream 随机且稳定到 stream 结束。RTP sequence 每发一个 RTP packet 加一；timestamp 表示该 packet 第一个 sample 的 RTP clock 时刻，二者绝不互相推导。
-- 不再把 PT=98 空 payload marker 当作标准源状态表示。常规静音是正常 PCM 静音或有效 Opus silence。DTX 若以后开启，必须协商并接受“没发包不能区分 DTX 与丢包”的事实；诊断可用 RTCP/控制面状态，不能假装 RTP packet 有独立来源 kind。
+- PT=98 marker 保留为 Aqua 专用、显式协商的时间线事件，不属于通用 RTP 音频 payload。第三方互通 profile 不发送该私有 marker，改用标准音频 payload/有效静音表示。DTX 若以后开启，必须协商并接受“没发包不能区分 DTX 与丢包”的事实；诊断可用控制面或 RTCP，不能假装 RTP packet 有独立来源 kind。
 
 ### 5.2 RTCP 与 session signaling
 
-- 定义 RTCP SR/RR、SDES CNAME、BYE 的最小子集，逐步获得 packet loss/jitter/RTT、SSRC 生命周期和 RTP/NTP 对应关系。单向局域网第一阶段可以先不做复杂拥塞控制，但不要把自有 heartbeat 误称 RTCP。
+- RTCP 不进入低延迟媒体路径，也不阻塞内部拆分/PLC。内部 profile 第一阶段继续用现有控制面 heartbeat/接收端统计；不得称为 RTCP。若 P5 的目标是完整 RTP session 互通，则在该里程碑实现 RTCP SR/RR、SDES CNAME、BYE 等最小子集；复杂拥塞控制另行评估。
 - UDP RTP/RTCP 可在同一或相邻端口部署；若使用 mux，按标准区分 RTP/RTCP，需做碰撞规则测试。媒体 endpoint/端口由现有控制面下发。
 - Aqua TCP 控制信令继续自有协议即可；增加明确版本、payload mapping、ptime、transport/framing、codec fmtp。若希望第三方工具互通，可选择传 SDP 字符串/标准属性子集；不用因此引入 gRPC。
 - TCP media 继续第二条连接，采用 RFC 4571 长度分帧 RTP/RTCP。写队列保持 bounded；已交给 TCP kernel 的数据无法撤回，所以慢客户端必须被判迟到并允许重连/重新预滚，不能让它反压其他客户端。
@@ -183,7 +183,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 ### 7.1 优先级从已测结果出发
 
-现有 `architecture_v2.md` 的新测量比早期段落更有用：
+现有 `architecture_v2.md` 的新测量比早期段落更有用；下列都是 V2 记录的历史样本，不能替代在当前 `ab248e9` HEAD 重跑的 P0 基线：
 
 - Opus F=480/10ms 改为 F=240/5ms，记录的 target 从约 40ms 降至 25ms，客户端 `e2e` 从约 55.4ms 降至 42.6ms；
 - PCM F=120/2.5ms 的客户端 `e2e` 记录约 36.5ms，较 F=175/3.65ms 约 43.4ms 更低；
@@ -196,7 +196,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 - 保留 WASAPI IAudioClient3 共享模式最小合法周期、MMCSS 和 callback cost 观测；设备/驱动支持范围不同，启动日志应报告请求周期与实际周期。
 - capture 回调保持有界：时间戳读取、FormatStage（如必须）、预分配 packetization copy、SPSC enqueue。编码与 socket 写在 worker，不在 capture RT 线程执行。
-- Packetizer 的形成延迟以 packet 的最后样本到齐为下界；不要因为等“完整 10ms capture block”额外再等一次完整 packet。比较“当前 packet 完成即发”与“按媒体时间 pacing”两种策略，测定 block burst 对接收目标的实际影响。pacing 不得把已完整可发的包人为留在队列一个 packet interval。
+- Packetizer 的形成延迟以 packet 的最后样本到齐为下界；不要因为等“完整 10ms capture block”额外再等一次完整 packet。对每包记录首/末样本 capture 时间、包完成时间、enqueue/send 时间和采集块大小分布。ptime 与 capture block 不整除会形成跨块等待，但其上界取决于实际块序列/相位，不能仅凭名义 B 推成固定公式。先测真实麦克风路径；只有证明对尾延迟有显著贡献时才尝试调整 ptime 或对齐块边界，因为驱动回调大小可变且设备周期约束不同。比较“当前 packet 完成即发”与“按媒体时间 pacing”两种策略，pacing 不得把已完整可发的包人为留在队列一个 packet interval。
 - Server per-stream queue 设目标容量和最大 age，超时/过期时丢旧音频并计数；fan-out 中每个 TCP client 有单独 bounded queue，慢 client 不影响 UDP 或别的 client。
 - RTP packet/payload 编码目前非 RT，先不做 allocator 微优化；若 profiler 显示压力，再用固定池替代每包 vector/shared_ptr 分配。
 
@@ -232,57 +232,59 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 ## 9. 实施阶段与停止条件
 
-每阶段单独完成实现、边界测试、Debug build/CTest、Release build、文档更新；阶段之间保持可回滚。不要并行改 UI、协议和 JB 的公开行为。
+每阶段单独完成实现、边界测试、Debug build/CTest、Release build、文档更新；阶段之间保持可回滚。不要并行改 UI、wire protocol 和 playout 行为。内部媒体模型可先采用 RTP 字段语义，但在性能 refactor 完成并建立可比结果前，不改变线上封包格式。
 
 ### P0 — 固定设计基线和指标
 
-- 确认 master 作为旧设计参照，标记 reflect 已做实验；从 V2 中把实测结果与尚未实现的目标拆开。
-- 收集当前 PCM/Opus、UDP/TCP、packet interval、device period 的原始 CSV/log；统一 `arrival→playout`、server enqueue→send、endpoint buffering 的定义。
-- 先修复或加确定性回归用例覆盖两个现有边界：RT callback scratch 超界不分配；TCP 队列在途帧与 pending 队列分离，满队列时丢帧可对账。
-- 增加或明确一个真实单机 acoustic/electrical loopback 延迟测量；跨机 E2E 需要同步时钟或 ping/RTCP 估算，不直接相加两台 steady_clock 指标。
-- Exit: 有当前 mainline 的可复现 baseline + profile 矩阵 + 每段 latency 预算。
+- 确认 master 是原设计文档/旧代码基线，reflect 是试验现状；V2 中逐项标记历史数据、当前代码事实和待实现目标。早期约 60/100ms、修前 40ms server pacing 不代表当前值；修后约 4.6ms 也只是历史观测，不能替代当前 HEAD 复测。
+- 在当前 `ab248e9` HEAD 重跑 PCM/Opus、UDP/TCP、packet interval、device period 矩阵；保存原始日志和 commit/profile/设备/网络元数据。分开列 server queue wait、客户端 arrival-to-play、endpoint buffer、capture block age。两机未同步时钟的 steady_clock 指标不可相加。
+- 保留 `ab248e9` 两项修复并增加确定性回归覆盖：RT callback scratch 超界无分配及 fallback 计数；TCP 在途帧/pending 分离、队列溢出实际发送序列和 drop accounting。
+- 在 P0 测 Opus encode/decode 的 p50/p99/max 与目标设备 callback budget，尤其测 decoder 最坏时是否适合 callback；用离线 benchmark 或低扰动采样，不能为了直方图在 RT 路径加锁/分配。
+- 建立真实单机 electrical/acoustic loopback：播放已知 chirp/transient，经物理输出到输入（或独立 USB loopback），在同一采集时钟上记录返回信号，以互相关测总延迟；标注设备/路径。普通软件 loopback 若不包含物理输出端点，不能冒充完整端到端值。
+- Exit: 当前 HEAD 有可复现 baseline 表、CPU/设备数据和每段 latency 预算；P0 不改 wire format 或播放行为。
 
-### P1 — 完整媒体描述与 RTP 合规边界
+### P1 — 内部 PacketStore / Playout 边界（线上格式保持不变）
 
-- 定义 control protocol version/profile：codec、payload type、RTP clock rate、channel map、ptime、fmtp、transport/framing、最大 packet size、stream id/SSRC 关系。
-- 实现 RTP parser/framer 支持合法可选 header fields；实现 L16 byte order 以及 Opus RFC7587 payload mapping；定义 RTCP 子集和 TCP RFC4571。
-- 删除默认 PT98 私有静默标记方案，明确数字静音/DTX 规则和兼容性策略。协议升级须拒绝不匹配旧客户端，不做“看起来像能收”的静默 fallback。
-- Exit: golden wire vectors 与独立 RTP 工具/开源解析器互通；IPv4/IPv6、sequence wrap、timestamp wrap、CSRC/ext/padding、malformed packet 测试齐全。
+- 定义内部模块 API：owned compressed packet、arrival metadata、deadline、ordered decode result、sample span；先不改当前 RTP-like wire bytes、PT 语义或 TCP framing。
+- 引入有界 PacketStore 和独立 PlayoutController；把序号扩展/reorder/late/drop 与 target policy 分开，避免网络线程访问 decoder。
+- 审计现有 timestamp/sequence 所有权，再决定 CaptureClock API 是否收敛为唯一分配者；不为抽象统一而改变已经正确的 CaptureTimeline 语义。
+- Exit: 可用当前 wire format 回放相同 trace；包域统计可对账；receive path 不持有 socket 临时内存、不阻塞 playout。
 
-### P2 — 媒体时钟与 PacketStore
+### P2 — PCM identity playout
 
-- 引入 CaptureClock/MediaClock 作为 sequence + timestamp 唯一分配者；让 Packetizer 变成只负责切片。
-- 设计固定内存 packet store，支持 extended seq、duplicate/reorder/window/late 统计；从 UDP receive/TCP framing 复制入自有 payload storage。
-- 先用 PCM identity decoder 迁移，保持当前 callback API 与音频输出行为。
-- Exit: 序号/时间戳独立、source gap、wrap、out-of-order 的确定性 trace 全通过；RT receive 无分配/不阻塞。
+- 在新 PacketStore/PlayoutEngine 下先跑 PCM identity path，维持现有 codec 和线上 profile；播放 callback 仍是唯一节拍。
+- 确定性覆盖 sequence/timestamp wrap、source marker/gap、out-of-order、duplicate、late packet、variable callback sizes。
+- Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；达到预先约定误差范围后才迁移默认路径。
 
-### P3 — 新 PlayoutEngine 与 PCM
-
-- 在 PCM 新路径下实现 prefill、packet deadline、播放 clock、missing packet silence/PLC adapter、reanchor；适配 variable playback callback frame counts。
-- 先并行 shadow-observe 新老决策但只有一个路径写设备；比较目标、underrun、late、age；完成后移除旧 JitterBuffer 实例，不要两个 live jitter windows。
-- 将 JitterEstimator 只作为网络观测器；PlayoutController 单独拥有 target policy；concealment 不更新网络统计或媒体时间。
-- Exit: 当前 PCM/TCP/UDP trace 与实测基线达到预先约定的误差范围，无新增周期性振荡；RT callback allocations=0、lock waits=0。
-
-### P4 — Opus serial playout + PLC
+### P3 — Opus 有序解码与 PLC
 
 - packet store 保存 Opus payload；playout consumer/decoder 单线程按序处理。到 deadline 无包则调用 PLC，真实包到达后继续解码。重复包在 decoder 前丢弃。
-- 选择 decode placement：优先 benchmark 在 audio callback 内的最坏执行时间；若超 callback budget，建立仅含 1–2 burst 的 decoder→playback SPSC handoff，而不扩大网络 jitter target。
+- P0 CPU 数据决定 decoder placement：只有 callback 的 worst-case/p99 在预算内才在 callback 解码；否则建立预分配的 1–2 burst decoder→playback SPSC handoff。该 handoff 只跨线程，不承担 jitter absorption。
 - 校验 Opus channels、合法 ptime、最大时长/MTU、lookahead、错误恢复和 decoder reset/reanchor 语义。
-- Exit: 人工丢包 1/2/连续 burst 的 PLC 用例；乱序/重复不破坏 decoder state；Opus callback p99 < callback budget 的约定比例。
+- PT=98 marker 必须作为源静默而不是丢包推进时间；确定 decoder state 推进/reset 策略并验证不会触发网络 penalty。
+- Exit: 丢包 1/2/连续 burst 的 PLC 用例；乱序/重复不破坏 decoder state；callback 解码预算达标或 handoff 延迟已计入预算。
 
-### P5 — Drift controller 与失效恢复
+### P4 — ptime、capture period 与低延迟 preset
 
-- 用 10 分钟以上、双设备、双机数据判断漂移；分离 arrival jitter 与采样时钟 skew。
-- 先使用简单、低带宽、有限输出的 actuator；保留 hard correction 只给断流/设备切换/极端缺口。
-- FEC 独立 profile A/B：丢包比例、网络 jitter、额外 playout delay、音质一起测。FEC 不作为默认。
-- Exit: 长跑 lead 不持续爬升；underrun/late/skip/PLC 预算符合产品设定；控制器无极限环。
+- 低延迟 preset 明确 PCM F=120 (2.5ms @ 48k)、Opus F=240 (5ms @ 48k)；保留 balanced preset 的较大 packetization。先与当前 HEAD 复测数据核对，再落为产品默认。
+- 用真实 capture block-size/相位 trace 测 F=120/240 下 packet formation age、CPU/包率、欠载/late；仅在数据支持时调整采集周期或对齐，不把 F 整除名义 block 当硬要求。
+- 根据 clean LAN/Wi-Fi、端点 buffer、underrun 与 PLC 听感选目标 delay；arrival jitter 和 capture batching 分开诊断。
+- Exit: 有清晰 preset 延迟/稳定性目标，不存在未说明的固定额外一包等待。
 
-### P6 — 硬件 buffer、GUI/C API 和发布
+### P5 — RTP wire interoperability
 
-- Windows/Android 根据真实 callback period 和 buffer size 调到能稳定工作的最小值。
-- 把 codec/transport/latency preset 贯穿 CLI、desktop GUI、C API/JNI/Android；高级实验参数降级到诊断构建或隐藏。
-- 更新模块文档、README、`AGENT.md`、configuration reference 和 architecture roadmap；保留 master 设计与 v3 decision rationale 的历史。
-- Exit: 全平台 build/CTest；C ABI/Android packaging；手工设备测试；标准 RTP interoperability；CI 磁盘峰值确认低于 runner 配额。
+- 性能重构稳定后，再迁移标准 RTP header/parser、Opus RFC 7587 mapping、TCP RFC 4571 framing 与 versioned signaling；内部 profile 与 interoperability profile 可分版本。
+- 标准 PCM interoperability profile 用 L16 network byte order；Aqua 私有 F32/其他表示需独立 PT/signaling。L16 上线前测量转换 CPU、音质和带宽取舍。
+- Aqua PT=98 源时间线 marker 留在私有 profile；第三方 profile 不使用它。补 golden vectors、独立 RTP parser/receiver 互通和旧客户端拒绝/升级策略。
+- P5 的完整 RTP session profile 包含 RTCP SR/RR、SDES CNAME、BYE 最小子集；它不在音频 callback/packet deadline 关键路径，也不要求首版实现复杂拥塞控制。内部性能重构阶段可以继续用现有控制面统计。
+- Exit: 新旧 wire version 可识别且明确拒绝不兼容 profile；独立 RTP 实现可接收标准 profile；保有与 P0 可比的延迟数据。
+
+### P6 — Drift、可选弱网能力与平台收尾
+
+- 用 10 分钟以上、双设备、双机数据判断漂移；分离 arrival jitter 与采样时钟 skew。使用简单、低带宽、有限输出的 actuator；hard correction 只用于断流/设备切换/极端缺口。
+- FEC 默认关闭，作为显式弱网 profile 测丢包、jitter、额外 playout delay 和音质。DTX 延后，需先定义时间线和 marker/PLC 状态机。
+- Windows/Android 根据真实 callback period 和 buffer size 调到能稳定工作的最小值；贯通 codec/transport/latency preset 到 CLI、GUI、C API/JNI/Android。
+- Exit: 长跑 lead 不持续爬升；underrun/late/skip/PLC 预算达标且无极限环；全平台 build/CTest、ABI/package、手工设备和 CI 磁盘峰值通过。
 
 ## 10. 验收矩阵
 
