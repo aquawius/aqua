@@ -1629,6 +1629,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         jb.used_slots = jb_->used_slots();
     jb.source_frames_pushed = jb_->source_frames_pushed();
     jb.source_frames_consumed = jb_->source_frames_consumed();
+
     jb.rate_ratio = rate_actuator_.ratio();
     const auto age_count = age_count_.load(std::memory_order_relaxed);
     const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
