@@ -415,6 +415,8 @@ private:
     std::uint32_t resolved_capacity_slots_ = 0;
     std::uint32_t resolved_min_target_slots_ = 0;
     mutable diagnostics::LeadTrend lead_trend_;
+    // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
+    mutable std::chrono::steady_clock::time_point anchor_at_ { };
     // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
     std::vector<std::byte> silence_slot_;
     net::UdpClient udp_;

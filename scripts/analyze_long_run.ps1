@@ -104,8 +104,8 @@ Write-Host ""
 Write-Host "=== 漂移分析：$ClientLog ==="
 
 $lead = Get-Series -Path $ClientLog -Pattern 'lead=(\d+)' -OnlyJbBlock
-$age = Get-Series -Path $ClientLog -Pattern ' age=([\d.]+)' -OnlyJbBlock
-$e2e = Get-Series -Path $ClientLog -Pattern ' e2e=([\d.]+)' -OnlyJbBlock
+$age = Get-Series -Path $ClientLog -Pattern ' play_age=([\d.]+)' -OnlyJbBlock
+$e2e = Get-Series -Path $ClientLog -Pattern ' arr2spk=([\d.]+)' -OnlyJbBlock
 $tgt = Get-Series -Path $ClientLog -Pattern 'tgt=(\d+)' -OnlyJbBlock
 
 Write-Host ("  采样 {0} 个（约 {1} 分钟）" -f $lead.Count, [Math]::Round($lead.Count / 60.0, 1))

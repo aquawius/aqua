@@ -48,7 +48,7 @@ rate 使用真实的 steady_clock elapsed，不假设 timer 绝对精确。
 - `R` 用真实 `steady_clock` 间隔计算，不假定定时器精确为 1.000s。
 
 纯**仪表**（gauge）字段（水位、队列深度、延迟毫秒、枚举名等）直接显示值，
-没有 `/`。部分仪表带单位或精度后缀，例如 `age=232ms`、`tgt=4(14.6ms)`、
+没有 `/`。部分仪表带单位或精度后缀，例如 `hb_age=232ms`、`tgt=4(14.6ms)`、
 `uratio=0.000045`、`fduty=0.000000`。
 
 CLI 侧这套 `T/D/R` 由 `RateCounter`（见 第8节）维护；`SnapshotLine::log_debug()` 只负责把各块拼成一行。 **Android 侧等价逻辑在 Kotlin 层**（`AquaRates.kt` 的
@@ -56,6 +56,48 @@ CLI 侧这套 `T/D/R` 由 `RateCounter`（见 第8节）维护；`SnapshotLine::
 /s， 主页卡片把它作为累计值下方的一行展示——累计值看不出"此刻是否在恶化"，速率才看得出来。两处只在 **拿到新诊断**时采样
 （Android 侧诊断刷新约 1s 一次），计数器回退（重连后从 0 重计）时该拍跳过，避免算出负速率。
 
+### 1.1 命名约定（fmt=2 起强制）
+
+读完下面这张表就不会再把三件事搞混——**这三处曾经真的被读错过**：
+
+| 名字 | 含义 | 单位 | 陷阱 |
+|---|---|---|---|
+| `jb.play_age` | **到达 → 开播**（抖动缓冲的等待） | ms | 与 `hb_age` 同名不同义（已改名） |
+| `jb.arr2spk` | **到达 → 出声** = `play_age` + 端点缓冲 | ms | 名字里**不含网络段**，不是"端到端" |
+| `net.hb_age` | 上次心跳 **ACK** 的年龄 | ms | 与音频延迟无关 |
+| `dsp.enq_delay` | 块首样本采集 → 入队 | ms | loopback 上 `qpc_position` 是"刚被渲染"，恒 ≈0；麦克风采集才会接近一个块周期 |
+| `dsp.swait` | **入队 → 发出**（pacing 等待） | ms | 不含采集段；服务端侧的"真实"总延迟 = `enq_delay + swait` |
+| `capture.resume_gap_fr` | quiescence 恢复时按墙钟折算的缺口 | 帧 | 曾经也叫 `gap`，与序列缺口撞名 |
+
+其它约定：
+
+- `.rate()` 打印 **`累计/窗口内增量/每秒速率`** 三段。第三段才是速率，第一段是总计。
+  把 `und_ev`、`skip`、`pf` 这类字段当"瞬时值"读会得到完全错误的结论。
+- 后缀 `_ev` = 事件计数，`_fr` = 帧数，`_ms` = 毫秒，`_latch` = **历史最大值**（不回零）。
+- `fmt=2`：诊断字段格式版本，见下表。
+
+### 1.2 改名表（fmt 1 → 2）
+
+| 旧名 | 新名 | 原因 |
+|---|---|---|
+| `jb.age` | `jb.play_age` | 与 `net.age` 同名，读错过两次 |
+| `jb.age_p99` / `jb.age_max` | `jb.play_age_p99` / `jb.play_age_max` | 同上 |
+| `jb.e2e` | `jb.arr2spk` | 它不含网络段，`e2e` 会让人以为是采集→出声 |
+| `jb.rate` | `jb.ratio` | 与采样率 `stream.rate` 撞名 |
+| `jb.drift` | `jb.lead_slope` | 与"时钟漂移"无关，是水位趋势斜率 |
+| `jb.max_und` | `jb.max_und_latch` | 它是历史最大值，不是当前值 |
+| `net.age` | `net.hb_age` | 是心跳 ACK 年龄，与音频无关 |
+| `net.gap` | `net.gap_ev` | 与 capture 的 `gap` 撞名（后者已改为 `resume_gap_fr`） |
+| `dsp.bage` | `dsp.enq_delay` | 原名暗示"采集年龄"，实际只到入队 |
+| `capture.pq/pe/pr/gb` | `capture.poll/empty/ready/getbuf` | 缩写无法自解释 |
+| `capture.disc` / `packetizer.disc` | `capture.disc_ev` / `packetizer.drop` | 同名不同义 |
+
+### 1.3 读"年龄"之前先看 `anchored`
+
+`jb{anchored=0}` 表示播放头**还没锚定**（pre-roll / 未达到 startup 水位）。此时
+`play_age` 与 `arr2spk` **恒为 0**——那是"还没有数据"，不是"0ms 延迟"。
+实测启动阶段首个有效样本的 `play_age` 可达 ~900ms（设备打开 + pre-roll 期间积压的音频），
+所以任何平均值都必须跳过启动窗口；脚本 `e2e_latency.ps1` 默认 `-SkipStartupSec 5`。
 ## 2. Debug gating
 
 `SnapshotLine::log_debug()` 先判断 Debug 是否启用；未启用时连 source 都不调用。这一点很重要：诊断 getter 本身可能跨多个
@@ -215,21 +257,21 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 `ls` 最近切换结果/耗时，`cf`/`cb` 累计采集帧/字节，
 `pkt` 每包帧数 last/min/max，`qst` 当前/最大 quiescent 毫秒。
 
-**capture**（采集回调层）：`ev` 音频事件，`pq` packet 查询，`pe` 空 packet，
-`pr` 就绪 packet，`gb` 取缓冲成功，`cbk` 回调次数，`scb` 静音回调，
+**capture**（采集回调层）：`ev` 音频事件，`poll` packet 查询，`empty` 空 packet，
+`ready` 就绪 packet，`getbuf` 取缓冲成功，`cbk` 回调次数，`scb` 静音回调，
 `qe` 进入 quiescent 次数，`q_ms` 累计 quiescent 毫秒，
 `cf` 采集帧，`cby` 采集字节，`epbuf` 端点缓冲帧数（采集侧延迟的硬地板，
 WASAPI 实测 1056 帧 @48k ≈ 22ms），`stale` 错误事件归属丢弃数（非零说明
 provenance 过滤真的拦下了东西），`stale_st` 同样口径的状态事件丢弃数，
-`disc` **引擎断流事件数**
+`disc_ev` **引擎断流事件数**
 （`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`：引擎重建渲染流、**切歌的典型场景**、
 xrun 的潜在来源；成簇触发，单行日志数不出次数）。
-`gap` 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少，
+`resume_gap_fr` 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少，
 由 `CaptureTimeline` 按块级 QPC 计算。backend 不再合成样本，因此没有
 `ssb/gsf/deficit/srun` 一类字段——服务端不制造音频。
 
 **pktz**（打包器）：`blk` 输入块，`by` 输入字节，`frm` 发出帧，
-`unal` 对齐错误拒绝，`disc` 待丢弃。
+`unal` 对齐错误拒绝，`drop` 待丢弃。
 注意 `blk`/`by` 在对齐校验**之前**计入，**含随后被 `unal` 拒绝的块**；
 所以 `by` 与 `frm × slot_bytes` 的差值里混着被拒块的字节，
 不能拿它推算丢失量（完整对账口径见 `modules/packetizer.md`）。
@@ -280,15 +322,15 @@ client 侧会看到周期性缺口），`catchup_on` 此刻是否正在追赶（
 `seq` 切换序号（每次切换事务 +1，比 outcome 更能区分"又切了一次"）。
 
 **net**（命名同 server）：`ack` 心跳 ack，`miss` ack 丢失数（仪表），
-`age` 最近 ack 年龄（仪表），`hb_fail` 心跳失败（仪表），`hshk` 握手发送尝试，
-`miss_ev` ack 丢失事件，`af` 音频帧接受，`gap` 序列缺口事件，`gap_fr` 缺失帧，
+`hb_age` 最近 ack 年龄（仪表），`hb_fail` 心跳失败（仪表），`hshk` 握手发送尝试，
+`miss_ev` ack 丢失事件，`af` 音频帧接受，`gap_ev` 序列缺口事件，`gap_fr` 缺失帧，
 `mal` 畸形，`unsnd` 未知发送方，`wsa` 错误 session 的 ACK，`plm` payload 不匹配，
 `nona` 非音频包，`jit`/`base`/`tr` 抖动/基础/中转延迟 (ms)，
 `trlvl` transit 慢跟随电平 (ms，1 位小数)、`tstep` 单包 |Δtransit| 超阈值的次数，
 `reord`/`dup`/`late` 重排/重复/迟到包。
 第二轮（2026-10-19）：`est_pk` estimator 观测包总数（**丢包率的分母**，此前
 只有分子），`est_gap`/`est_miss` estimator 自己的缺口事件/缺失包（与上面的
-`gap`/`gap_fr` 是两套独立计数，可交叉验证），`base_set` 底噪是否已确立
+`gap_ev`/`gap_fr` 是两套独立计数，可交叉验证），`base_set` 底噪是否已确立
 （消掉"base=0 是没建立还是真为 0"的歧义），`rx_consec` 连续收包错误数
 （>0 = 接收路径正在 5→250ms 退避，是直接的延迟贡献项），`rx_ecode` 最近一次
 收包错误原始码（"对端发包超大 / 本地收缓冲溢出 / socket 真死"三种处置完全不同，
@@ -305,7 +347,7 @@ client 侧会看到周期性缺口），`catchup_on` 此刻是否正在追赶（
 `pull`/`pf`/`sil` 拉取次数/帧/静音帧，
 `fill_ep`/`fill_sl` 填充情节/修正槽，`drop_ep`/`skip` 丢弃情节/跳过槽，
 `splice` crossfade 拼接次数（splice 关时恒 0；看速率判断拼接频率），
-`und_ev`/`und_fr`/`uratio`/`max_und` 欠载事件/帧/比例/最大连续槽，
+`und_ev`/`und_fr`/`uratio`/`max_und_latch` 欠载事件/帧/比例/最大连续槽（前三个是速率，最后一个是历史最大值），
 `conceal`/`csat` 掩盖槽/饱和，`fu` 迟到有用包，`fduty`/`dduty` 填充/丢弃占空比。
 第二轮（2026-10-19）：`oldest` **本场（或上次重锚）以来见过的最旧已收序列**
 （单调跟踪、只减不增）。⚠️ 它**不是**"当前仍在缓冲里的最旧槽"——ring 淘汰旧槽时

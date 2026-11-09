@@ -81,10 +81,10 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
     const auto& c = s.capture;
     FieldBlock b;
     b.rate("ev", cap_audio_events_, c.audio_events)
-        .rate("pq", cap_packet_queries_, c.packet_queries)
-        .rate("pe", cap_packet_empty_, c.packet_empty)
-        .rate("pr", cap_packets_ready_, c.packets_ready)
-        .rate("gb", cap_get_buffer_, c.get_buffer_success)
+        .rate("poll", cap_packet_queries_, c.packet_queries)
+        .rate("empty", cap_packet_empty_, c.packet_empty)
+        .rate("ready", cap_packets_ready_, c.packets_ready)
+        .rate("getbuf", cap_get_buffer_, c.get_buffer_success)
         .rate("cbk", cap_callbacks_, c.callbacks)
         .rate("scb", cap_silent_callbacks_, c.silent_callbacks)
         .rate("qe", cap_quiescent_events_, c.quiescent_events)
@@ -96,9 +96,9 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .rate("stale", cap_stale_, c.stale_events_dropped)
         .field("stale_st", c.stale_state_events_dropped)
         // 引擎断流（切歌的典型场景、xrun 的潜在来源）：此前只有 debug 日志。
-        .rate("disc", cap_disc_, c.data_discontinuity_events)
+        .rate("disc_ev", cap_disc_, c.data_discontinuity_events)
         // 时间线：最近一次恢复的墙钟欠账（采样帧）。
-        .field("gap", c.last_resume_gap_frames);
+        .field("resume_gap_fr", c.last_resume_gap_frames);
     return b.str();
 }
 
@@ -110,7 +110,7 @@ std::string ServerSnapshotView::render_packetizer(const ServerDiagnosticsSnapsho
         .rate("by", pktz_bytes_, p.input_bytes)
         .rate("frm", pktz_frames_, p.frames_emitted)
         .rate("unal", pktz_unaligned_, p.rejected_unaligned_blocks)
-        .rate("disc", pktz_discards_, p.pending_discards);
+        .rate("drop", pktz_discards_, p.pending_discards);
     return b.str();
 }
 
@@ -148,8 +148,8 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         .field("swait_p99", d.dispatch_wait_p99_ms, 2)
         .field("swait_max", d.dispatch_wait_max_ms, 2)
         // 块龄 = 采集 → 入队：引擎块大小对延迟的直接贡献。
-        .field("bage", d.block_age_ms, 2)
-        .field("bage_p99", d.block_age_p99_ms, 2)
+        .field("enq_delay", d.block_age_ms, 2)
+        .field("enq_delay_p99", d.block_age_p99_ms, 2)
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         .field("catchup_on", d.catchup_active)
         .field("period_ns", d.pacing_interval_ns)
@@ -230,7 +230,8 @@ std::string ClientSnapshotView::render_state(const ClientDiagnosticsSnapshot& s)
     b.field("state", std::string_view(runtime::runtime_state_name(s.state)))
         .field("route", audio::route_intent_owner_label(s.route_mode))
         .field("ls", std::format("{}/{}ms", audio::switch_outcome_name(s.switch_result.outcome), s.switch_result.duration_ms))
-        .field("seq", s.switch_seq);
+        .field("seq", s.switch_seq)
+        .field("fmt", ClientDiagnosticsSnapshot::kDiagFormat);
     return b.str();
 }
 
@@ -251,12 +252,12 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("q", t.tx_queue_depth)
         .rate("ack", net_hb_ack_, n.heartbeat_ack_count)
         .field("miss", n.heartbeat_ack_misses)
-        .field("age", std::format("{}ms", n.heartbeat_ack_age_ms))
+        .field("hb_age", std::format("{}ms", n.heartbeat_ack_age_ms))
         .field("hb_fail", n.heartbeat_failed)
         .rate("hshk", net_hshk_, n.heartbeat_handshake_send_attempts)
         .rate("miss_ev", net_hb_miss_ev_, n.heartbeat_ack_miss_events)
         .rate("af", net_audio_, n.audio_frames_accepted)
-        .rate("gap", net_gap_, n.rx_audio_sequence_gap_events)
+        .rate("gap_ev", net_gap_, n.rx_audio_sequence_gap_events)
         .rate("gap_fr", net_gap_frames_, n.rx_audio_sequence_missing_frames)
         .rate("mal", net_mal_, n.malformed_datagrams)
         .rate("unsnd", net_unexp_, n.unexpected_sender_datagrams)
@@ -294,11 +295,14 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
 {
     const auto& jb = s.jitter_buffer;
     FieldBlock b;
-    b.field("water", jb.water_level, 2)
+    b.field("anchored", jb.anchored)
+        .field("water", jb.water_level, 2)
         .field("used", std::format("{}/{}", jb.used_slots, jb.capacity_slots))
         .field("lead", std::format("{}({:.1f}ms)", jb.lead_slots, jb.lead_ms))
         .field("tgt", std::format("{}({:.1f}ms)", jb.target_slots, jb.target_ms))
-        .field("drift", std::format("{:+.1f}ms/min", s.lead_trend.slope_ms_per_min))
+        .field("lead_slope", std::format("{:+.1f}ms/min", s.lead_trend.slope_ms_per_min))
+        // 样本数与该窗口时长：斜率在窗口填满前不可信（<30 个样本时只当参考）。
+        .field("slope_n", s.lead_trend.samples)
         .field("span", std::format("{:.1f}..{:.1f}ms", s.lead_trend.min_ms, s.lead_trend.max_ms))
         .field("play", jb.play_sequence)
         .field("high", jb.highest_received_sequence)
@@ -315,12 +319,12 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         // 源帧守恒：pushed - consumed 应 ≈ lead×F，否则水位记账错了。
         .field("fpush", jb.source_frames_pushed)
         .field("fcons", jb.source_frames_consumed)
-        .field("rate", jb.rate_ratio, 5)
+        .field("ratio", jb.rate_ratio, 5)
         // 端到端延迟（doc §7.11）：age = 到达→开播；e2e = age + 端点自报延迟。
-        .field("age", jb.playout_age_ms, 2)
-        .field("age_p99", jb.playout_age_p99_ms, 2)
-        .field("age_max", jb.playout_age_max_ms, 2)
-        .field("e2e", jb.e2e_ms, 2)
+        .field("play_age", jb.playout_age_ms, 2)
+        .field("play_age_p99", jb.playout_age_p99_ms, 2)
+        .field("play_age_max", jb.playout_age_max_ms, 2)
+        .field("arr2spk", jb.e2e_ms, 2)
         .rate("push_rej", jb_push_rej_, jb.push_rejected)
         .rate("late", jb_late_, jb.push_rejected_late)
         .rate("busy", jb_busy_, jb.push_rejected_slot_busy)
@@ -337,7 +341,7 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         .rate("und_ev", jb_und_ev_, jb.underrun_events)
         .rate("und_fr", jb_und_fr_, jb.underrun_frames)
         .field("uratio", jb.underrun_ratio, 6)
-        .field("max_und", jb.max_consecutive_underrun_slots)
+        .field("max_und_latch", jb.max_consecutive_underrun_slots)
         .rate("conceal", jb_conceal_, jb.concealed_slots)
         .rate("csat", jb_conceal_sat_, jb.concealed_saturated_slots)
         .rate("fu", jb_fu_, jb.late_useful_packets)

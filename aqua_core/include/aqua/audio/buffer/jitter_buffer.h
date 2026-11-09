@@ -288,6 +288,9 @@ public:
     [[nodiscard]] std::uint32_t lead_slots() const noexcept;
     // 播放头序列（未锚定 = 0）。highest_received_sequence 为已收到的最高序列。
     [[nodiscard]] std::uint64_t play_sequence() const noexcept;
+    // 播放头是否已锚定。未锚定（pre-roll / 还没达到 startup 水位）时所有
+    // "年龄"类指标都不可解读——它们会读成 0。
+    [[nodiscard]] bool started() const noexcept;
     [[nodiscard]] std::uint64_t highest_received_sequence() const noexcept;
     // 本场（或上次重锚）以来**见过的最旧序列**（单调跟踪，只减不增）。它**不是**
     // "当前仍在缓冲里的最旧槽"——ring 淘汰旧槽时不会回写它，所以

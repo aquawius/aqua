@@ -23,6 +23,8 @@
 namespace aqua::diagnostics {
 
 struct ClientDiagnosticsSnapshot {
+    // 诊断字段格式版本：字段改名/语义调整时递增（改名表见 doc/diagnostics.md）。
+    static constexpr int kDiagFormat = 2;
     // ---- 生命周期 ----
     // 注：音频错误不是诊断快照字段（快照 = 组件状态，不承担错误传递）。
     // 错误经 ClientRuntime::last_audio_error()/audio_error_epoch() 独立
@@ -89,6 +91,9 @@ struct ClientDiagnosticsSnapshot {
         double playout_age_max_ms = 0.0;
         // age + 端点自报延迟 = "到达 → 出声"。网络传输段不在内（需时钟同步）。
         double e2e_ms = 0.0;
+        // 播放头是否已锚定。未锚定时 play_age/arr2spk 恒为 0（不是"0ms 延迟"），
+        // 这是最容易误读的一点：启动阶段的 0 表示"还没有数据"，不是"很快"。
+        bool anchored = false;
         std::uint32_t capacity_slots = 0;
         std::uint64_t reanchor_count = 0;
         std::uint64_t reanchor_requests = 0;

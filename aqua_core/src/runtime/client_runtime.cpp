@@ -1631,6 +1631,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     jb.source_frames_consumed = jb_->source_frames_consumed();
 
     jb.rate_ratio = rate_actuator_.ratio();
+    jb.anchored = jb_->started();
     const auto age_count = age_count_.load(std::memory_order_relaxed);
     const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
     jb.playout_age_ms = age_count == 0
@@ -1675,10 +1676,22 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
         jb.lead_ms = static_cast<double>(jb.lead_slots) * packet_ms;
         // lead 趋势（S3）：只有这里采样，节奏与诊断 tick 一致。
-        // 预滚（play_sequence==0）期间 lead 从 0 爬到 target，是启动瞬态而不是
-        // 漂移；把它算进斜率会让每次连接的 drift 都是几十 ms/min。
-        if (jb_->play_sequence() != 0) {
-            lead_trend_.sample(std::chrono::steady_clock::now(), jb.lead_ms);
+        // 预滚期间 lead 从 0 爬到 target，是启动瞬态而不是漂移；把它算进斜率会让
+        // 每次连接的 slope 都变成几十 ms/min。
+        // 判断用 `started()`（play_seq != kNoPlaySeq）——**不能用 `play_sequence != 0`**：
+        // 序列号 0 是合法值，而"未锚定"的哨兵是 UINT64_MAX（见 jitter_buffer.cpp 的
+        // kNoPlaySeq）。用错哨兵等于没有过滤，实测斜率因此被启动段污染成 +25ms/min。
+        if (jb_->started()) {
+            const auto now_tp = std::chrono::steady_clock::now();
+            if (anchor_at_ == std::chrono::steady_clock::time_point { }) {
+                anchor_at_ = now_tp;
+            }
+            // 预热：锚定后水位还要从 startup 水位爬到 target（几秒），那段是启动
+            // 的一部分，不是漂移。不预热的话前两三分钟的斜率会被它主导（实测
+            // 曾出现 +87.9ms/min → −19.0ms/min 的乱跳）。
+            if (now_tp - anchor_at_ >= std::chrono::seconds(10)) {
+                lead_trend_.sample(now_tp, jb.lead_ms);
+            }
         }
         snapshot.lead_trend = lead_trend_.stats();
         jb.play_sequence = jb_->play_sequence();

@@ -217,9 +217,9 @@ if (Test-Path $clientLog) {
                 [pscustomobject]@{ Line = $matches[1] }
             }
         })
-    $age = Get-Stat $jb ' age=([\d.]+)' $SkipStartupSec
-    $ageP99 = Get-Stat $jb 'age_p99=([\d.]+)' $SkipStartupSec
-    $e2e = Get-Stat $jb ' e2e=([\d.]+)' $SkipStartupSec
+    $age = Get-Stat $jb ' play_age=([\d.]+)' $SkipStartupSec
+    $ageP99 = Get-Stat $jb 'play_age_p99=([\d.]+)' $SkipStartupSec
+    $e2e = Get-Stat $jb ' arr2spk=([\d.]+)' $SkipStartupSec
     $lead = Get-Stat $jb 'lead=(\d+)' $SkipStartupSec
     $tgt = Get-Stat $jb 'tgt=(\d+)' $SkipStartupSec
     # und_ev / skip 是**累计**计数器：取最后一个值，取均值没有意义（会随时间线性增长）。

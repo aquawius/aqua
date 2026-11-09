@@ -402,6 +402,11 @@ std::span<std::byte> JitterBuffer::slot_data(std::uint32_t idx) noexcept
     return { storage_.data() + static_cast<std::size_t>(idx) * slot_bytes_, slot_bytes_ };
 }
 
+bool JitterBuffer::started() const noexcept
+{
+    return play_seq_.load(std::memory_order_acquire) != kNoPlaySeq;
+}
+
 std::uint32_t JitterBuffer::used_slots() const noexcept
 {
     return used_slots_.load(std::memory_order_relaxed);
