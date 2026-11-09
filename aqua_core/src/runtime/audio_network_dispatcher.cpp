@@ -335,9 +335,54 @@ void AudioNetworkDispatcher::drain() noexcept
     }
 }
 
+AudioNetworkDispatcher::DispatchWaitStats AudioNetworkDispatcher::take_dispatch_wait_stats() const noexcept
+{
+    DispatchWaitStats stats { };
+    const auto count = dispatch_wait_count_.exchange(0, std::memory_order_relaxed);
+    const auto sum = dispatch_wait_sum_ns_.exchange(0, std::memory_order_relaxed);
+    stats.max_ms = static_cast<double>(
+        dispatch_wait_max_ns_.exchange(0, std::memory_order_relaxed)) / 1.0e6;
+    if (count != 0) {
+        stats.mean_ms = static_cast<double>(sum) / static_cast<double>(count) / 1.0e6;
+        const auto target = static_cast<std::uint64_t>(static_cast<double>(count) * 0.99);
+        std::uint64_t cumulative = 0;
+        for (std::size_t i = 0; i < kWaitBuckets; ++i) {
+            cumulative += dispatch_wait_hist_[i].exchange(0, std::memory_order_relaxed);
+            if (cumulative >= target) {
+                stats.p99_ms = static_cast<double>(i) + 0.5;
+                break;
+            }
+        }
+    } else {
+        for (auto& bucket : dispatch_wait_hist_) {
+            bucket.store(0, std::memory_order_relaxed);
+        }
+    }
+    return stats;
+}
+
 bool AudioNetworkDispatcher::send_one() noexcept
 {
-    return queue_.consume_one([this](const audio::AudioFrame& frame) noexcept {
+    return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns) noexcept {
+        // 入队 → 发出 的等待：服务端侧的 capture→send 近似值（采集回调入队是即时的）。
+        if (enqueue_ns != 0) {
+            const auto now_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            if (now_ns > enqueue_ns) {
+                const auto wait_ns = now_ns - enqueue_ns;
+                dispatch_wait_sum_ns_.fetch_add(wait_ns, std::memory_order_relaxed);
+                dispatch_wait_count_.fetch_add(1, std::memory_order_relaxed);
+                std::uint64_t previous = dispatch_wait_max_ns_.load(std::memory_order_relaxed);
+                while (wait_ns > previous
+                    && !dispatch_wait_max_ns_.compare_exchange_weak(previous, wait_ns,
+                        std::memory_order_relaxed, std::memory_order_relaxed)) {
+                }
+                const auto bucket = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(wait_ns / 1000000u, kWaitBuckets - 1));
+                dispatch_wait_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+            }
+        }
         try {
             const auto seq16 = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
             const auto timestamp = static_cast<std::uint32_t>(

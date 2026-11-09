@@ -143,6 +143,10 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         // pacing / 追赶：catchup_drains 稳态必须为 0（>0 = worker 被饿死过或生产
         // 超过了发送能力）。阈值一起给出，depth 才能解读。
         .rate("paced", dsp_paced_, d.paced_sends)
+        // 服务端 capture → send 的等待（入队到发出的时长）
+        .field("swait", d.dispatch_wait_ms, 2)
+        .field("swait_p99", d.dispatch_wait_p99_ms, 2)
+        .field("swait_max", d.dispatch_wait_max_ms, 2)
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         .field("catchup_on", d.catchup_active)
         .field("period_ns", d.pacing_interval_ns)

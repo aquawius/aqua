@@ -154,6 +154,21 @@ private:
     void drain_paced(std::chrono::steady_clock::time_point& next_send) noexcept;
 
     audio::AudioFrameQueue& queue_;
+    // 入队 → 发出 的等待（服务端侧 capture→send 的近似，doc §7.11）。
+    static constexpr std::size_t kWaitBuckets = 128; // 1ms 桶，127 = ≥127ms
+public:
+    // 取走窗口统计（诊断线程调用；读后清零）。返回 {均值ms, p99ms, 最大ms}。
+    struct DispatchWaitStats {
+        double mean_ms = 0.0;
+        double p99_ms = 0.0;
+        double max_ms = 0.0;
+    };
+    [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
+private:
+    mutable std::atomic<std::uint64_t> dispatch_wait_sum_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> dispatch_wait_count_ { 0 };
+    mutable std::atomic<std::uint64_t> dispatch_wait_max_ns_ { 0 };
+    mutable std::array<std::atomic<std::uint32_t>, kWaitBuckets> dispatch_wait_hist_ { };
     net::UdpServer& udp_;
     std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;

@@ -779,6 +779,12 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.dispatcher.worker_wakeups = dispatcher_.worker_wakeups();
     // pacing / 追赶（2026-10-19）：此前这组数据只出现在 stop 日志行里。
     snapshot.dispatcher.paced_sends = dispatcher_.paced_sends();
+    {
+        const auto wait = dispatcher_.take_dispatch_wait_stats();
+        snapshot.dispatcher.dispatch_wait_ms = wait.mean_ms;
+        snapshot.dispatcher.dispatch_wait_p99_ms = wait.p99_ms;
+        snapshot.dispatcher.dispatch_wait_max_ms = wait.max_ms;
+    }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
     snapshot.dispatcher.pacing_interval_ns = dispatcher_.pacing_interval_ns();
@@ -909,7 +915,13 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // CaptureTimeline：块级 QPC 识别真实断流 → 媒体时间戳按墙钟推进；变长 block
     // 重切成定长帧。它不合成样本，接收端欠载由客户端 JB concealment 承担。
     timeline_.push(block, [this](const audio::AudioFrame& frame) noexcept {
-        const auto result = frame_queue_.push(frame);
+        // 入队时刻（ns）：dispatcher 在发出时用它算出"capture → send"的等待。
+        // 采集回调是即时的，所以这就是服务端侧可控的那段延迟（doc §7.11）。
+        const auto enqueue_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        const auto result = frame_queue_.push(frame, enqueue_ns);
 #if AQUA_SERVER_RT_DEBUG_LOG
         // 3) 入队：每包的序号/字节、队列接受与否、入队后深度。
         log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",

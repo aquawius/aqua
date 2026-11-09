@@ -69,6 +69,10 @@ public:
                   ? capacity_slots
                   : 0,
               0)
+        , enqueue_ns_(valid_dimensions(capacity_slots, frame_count, frame_bytes)
+                  ? capacity_slots
+                  : 0,
+              0)
         , kinds_(valid_dimensions(capacity_slots, frame_count, frame_bytes) ? capacity_slots : 0, 0)
     {
     }
@@ -83,7 +87,7 @@ public:
     [[nodiscard]] std::uint32_t frame_bytes() const noexcept { return frame_bytes_; }
     [[nodiscard]] std::size_t slot_bytes() const noexcept { return slot_bytes_; }
 
-    [[nodiscard]] PushResult push(const AudioFrame& frame) noexcept
+    [[nodiscard]] PushResult push(const AudioFrame& frame, std::uint64_t enqueue_ns = 0) noexcept
     {
         if (!valid_ || frame.frame_count != frame_count_
             || frame.data.size() != slot_bytes_) {
@@ -103,6 +107,7 @@ public:
         sequences_[index] = frame.sequence;
         timestamps_[index] = frame.timestamp;
         kinds_[index] = static_cast<std::uint8_t>(frame.kind);
+        enqueue_ns_[index] = enqueue_ns;
 
         // 只有当 payload 与元数据都可见后，才发布写完整的槽。
         head_.store(head + 1, std::memory_order_release);
@@ -129,6 +134,39 @@ public:
 
     // Consumer 必须为 nothrow、non-blocking、non-allocating 的实时安全 callable；
     // 编译期强制 nothrow。
+    template <typename Consumer>
+    bool consume_one_timed(Consumer&& consumer) noexcept
+    {
+        static_assert(std::is_nothrow_invocable_v<Consumer&, const AudioFrame&, std::uint64_t>,
+            "AudioFrameQueue consumer must be noexcept");
+        if (!valid_) {
+            return false;
+        }
+
+        const std::uint64_t tail = tail_.load(std::memory_order_relaxed);
+        const std::uint64_t head = head_.load(std::memory_order_acquire);
+        if (tail == head) {
+            return false;
+        }
+
+        const std::uint32_t index = static_cast<std::uint32_t>(tail % capacity_);
+        const auto* src = storage_.data() + static_cast<std::size_t>(index) * slot_bytes_;
+        const AudioFrame frame {
+            .sequence = sequences_[index],
+            .frame_count = frame_count_,
+            .data = std::span<const std::byte>(src, slot_bytes_),
+            .timestamp = timestamps_[index],
+            .kind = static_cast<AudioFrameKind>(kinds_[index]),
+        };
+
+        consumer(frame, enqueue_ns_[index]);
+
+        // 只有当 consumer 读完该槽后，producer 才能复用它。
+        tail_.store(tail + 1, std::memory_order_release);
+        consumed_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
     template <typename Consumer>
     bool consume_one(Consumer&& consumer) noexcept
     {
@@ -270,6 +308,8 @@ private:
 
     std::vector<std::byte> storage_;
     std::vector<std::uint64_t> sequences_;
+    // 入队时刻（单调时钟 ns）：只用于测量"入队 → 发出"的等待。
+    std::vector<std::uint64_t> enqueue_ns_;
     std::vector<std::uint64_t> timestamps_;
     std::vector<std::uint8_t> kinds_;
 

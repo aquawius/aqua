@@ -460,6 +460,26 @@ Opus 下的推进节奏），而不是继续调缓冲参数。
 
 `e2e = age + 端点`。**网络传输段不在内**（那需要跨机时钟同步，留给 WiFi 实测时补 RTT/2 估计）。
 
+**服务端段（capture → send）**：`AudioFrameQueue::push(frame, enqueue_ns)` 记入队时刻，
+dispatcher 在 `send_one()` 里算 `now - enqueue_ns`，进 `dsp{swait=}`（1ms 桶直方图，均值/p99/max）。
+采集回调本身是即时的，所以这就是服务端可控的那段。
+
+首次完整分段（本机环回，TCP，各 20 秒）：
+
+| codec | 服务端 capture→send | 客户端 缓冲等待 | 客户端 e2e（到达→出声） | **合计（采集→出声）** |
+|---|---|---|---|---|
+| PCM | 16.5ms（p99 25.5） | 28.5ms | 43.8ms | **≈60ms** |
+| Opus | **40.0ms**（p99 67.5） | 44.9ms | 60.3ms | **≈100ms** |
+
+**服务端那一段是 Opus 最大的单项，且不是采集周期造成的**：采集是 7ms 一次
+（`buffer_frames=1056`、`cbk=142.5/s`），但 `HandoffQueue` 的 `backlog_ms` 稳定在
+**20–70ms**、`hwm=8`。这是 pacing 的追赶迟滞（`CATCHUP_DEPTH_SLOTS=8`、
+`CATCHUP_LOW_WATER_SLOTS=2`）留下的**常驻积压**：队列涨到 8 才加速排空、掉到 2 才停，
+于是稳态就在 2–8 个包之间，正是 20–80ms。Opus 的包周期 10ms 把这段放大成 40ms 均值。
+
+PCM 的 16.5ms ≈ 4.5 个 3.65ms 包，来源相同，只是包更小。
+
+
 首次实测（本机环回，TCP，PCM 24 秒）：
 
 - `age` 均值 **21.8ms**，p99 **31.5ms**，max 33ms

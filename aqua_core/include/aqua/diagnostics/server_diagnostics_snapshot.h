@@ -116,6 +116,10 @@ struct ServerDiagnosticsSnapshot {
 
     // ---- dispatcher（worker：编码 + 广播）----
     struct DispatcherStats {
+        // 入队 → 发出 的等待：服务端侧 capture→send（doc §7.11）。
+        double dispatch_wait_ms = 0.0;
+        double dispatch_wait_p99_ms = 0.0;
+        double dispatch_wait_max_ms = 0.0;
         std::uint64_t frames_encoded = 0;
         std::uint64_t frames_broadcast = 0;
         std::uint64_t frames_without_clients = 0;
