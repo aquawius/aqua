@@ -28,6 +28,7 @@
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/net/packet_store_audit.h"
+#include "aqua/audio/playback/playout_controller.h"
 #include "aqua/runtime/runtime_config.h"
 #include "aqua/runtime/runtime_state.h"
 
@@ -143,6 +144,10 @@ struct ClientRuntimeConfig {
     // net::PacketStore 并逐字节比对，用于迁移前证明新存储的序号落点、payload 归属
     // 与分类跟现路径一致。不参与任何播放决定；关闭时零开销。
     bool packet_store_audit = false;
+    // 播放侧逐槽对账（--playout-store-check，默认关）：以 JB 自己播出的序号为键，
+    // 去 store 里取同一个包、逐字节比较。验证的是"store 能取代 JB 的存储"，
+    // 但不改变任何播放决定（输出仍来自 JB）。只对 PCM identity 会话有意义。
+    bool playout_store_check = false;
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
     // 到 net::PacketStore 并逐字节比对，用于 P1 迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
@@ -364,6 +369,9 @@ private:
     void stop_locked() noexcept;
     std::uint32_t pull_playback(std::span<std::byte> output) noexcept;
     std::uint32_t pull_session_playback(std::span<std::byte> output) noexcept;
+    // 播放侧对账：first_seq 起、slots 个槽，逐个与 store 里的包比较。
+    void check_playout_store(std::uint64_t first_seq, std::uint32_t slots,
+        std::span<const std::byte> played) noexcept;
     // 几何地板校正：用 pull_playback 观测到的实际 callback 帧数（而非 start
     // 时的请求值——backend 实际周期可能更大，尤其 frames_per_buffer=0 让
     // backend 自选时）重算 floor 并更新 controller。幂等（值未变不更新），
@@ -444,6 +452,13 @@ private:
     // P1.2 影子对账（配置开启时创建）。与 decoder_/jb_ 同属接收串行域，
     // 但只被 push_received_frame 只读访问，不改变任何播放结果。
     std::unique_ptr<net::PacketStoreAudit> packet_store_audit_;
+    // 播放侧对账（配置开启且为 PCM identity 时创建）。
+    std::unique_ptr<audio::PlayoutController> playout_check_;
+    // 对账窗口计数（RT 线程写、诊断线程读）。
+    mutable std::atomic<std::uint64_t> psc_slots_ { 0 };
+    mutable std::atomic<std::uint64_t> psc_same_ { 0 };
+    mutable std::atomic<std::uint64_t> psc_diff_ { 0 };
+    mutable std::atomic<std::uint64_t> psc_absent_ { 0 };
     // Phase 0 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。

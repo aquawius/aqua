@@ -10,6 +10,7 @@
 #include "aqua/net/udp/udp_config.h"
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <limits>
@@ -44,8 +45,13 @@ namespace {
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
     audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
     std::span<const std::byte> silence, std::uint64_t arrival_ns,
-    net::PacketStoreAudit* audit) noexcept
+    net::PacketStoreAudit* audit, audio::PlayoutController* playout_check) noexcept
 {
+    // 播放侧对账（默认关闭）：把同一个包也交给 store，供 pull 侧按序号比对。
+    if (playout_check != nullptr && !payload.empty()) {
+        (void)playout_check->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
+            net::kRtpPayloadTypePcm, payload, arrival_ns);
+    }
     // 影子对账（默认关闭）：把同一个包再交给 PacketStore 并逐字节比对。
     // 它不参与下面的任何决定，也不改变播放结果。
     if (audit != nullptr) {
@@ -340,7 +346,7 @@ bool ClientRuntime::start()
         }
         if (const auto started = tcp_media_.start(
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
-                    audit = packet_store_audit_.get(),
+                    audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     const net::TcpMediaClient::FrameInfo& info,
@@ -352,7 +358,7 @@ bool ClientRuntime::start()
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
                     push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit);
+                        steady_now_ns(), audit, playout_check);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -388,11 +394,11 @@ bool ClientRuntime::start()
         if (const auto started = udp_.start_receive(expected_payload_bytes,
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
                     frame_count = frame_count_,
-                    audit = packet_store_audit_.get(),
+                    audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
                     push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit);
+                        steady_now_ns(), audit, playout_check);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -841,6 +847,31 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     jb_ = std::move(*jb);
+    // P1.3 播放侧对账：与 JB 同容量、同几何。只有显式开启才创建。
+    playout_check_.reset();
+    if (config_.playout_store_check) {
+        if (config_.jb_rate_control) {
+            // 速率控制路径上重采样器会改写样本（ratio=1 也有 1 帧群延迟），
+            // "store 的字节 == 播出的字节" 不成立，这个对账在那里没有意义。
+            log_warn_fmt("ClientRuntime: playout store check requires the identity path; rate control is on, so the check is disabled (add --jb-no-rate-control)");
+        }
+        else if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
+
+            log_warn_fmt("ClientRuntime: playout store check ignored: only meaningful for PCM identity sessions");
+        }
+        else {
+            auto check = audio::PlayoutController::create(jb_->capacity_slots(), frame_count_,
+                format.frame_bytes(), format.silence_byte());
+            if (!check) {
+                log_error_fmt("ClientRuntime: playout store check create failed: {}",
+                    audio::audio_error_name(check.error()));
+                return false;
+            }
+            playout_check_ = std::move(*check);
+            log_info_fmt("ClientRuntime: playout store check enabled (capacity={} slots, JB remains authoritative)",
+                jb_->capacity_slots());
+        }
+    }
     // P1.2 影子对账：只有显式开启才创建，容量沿用 JB 的槽数，避免多一份持时窗口。
     packet_store_audit_.reset();
     if (config_.packet_store_audit) {
@@ -1592,6 +1623,47 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
     return filled;
 }
 
+// 播放侧对账：JB 刚播出的 slots 个槽，逐个去 store 取同一个序号比较字节。
+//
+// **前提：本次 pull 必须正好耗尽整数个槽。** 设备周期不是 F 的整数倍时
+// （例如 336 帧对 F=175 = 1.92 槽），播出的样本流与槽边界不对齐，
+// 按槽切分比较会得到大面积假差异——实测 F=175 时 diff≈96%，F=168 时 diff≈0。
+// 因此该对账只在 frame_count 整除 frames_filled 时才有意义。
+// 只读不写播放状态；store 的 floor 会被这次读取推进，所以序号倒退（reanchor）
+// 之后的槽会取不到，按 absent 计数——那不是错误，是"对账窗口已滑过"。
+void ClientRuntime::check_playout_store(std::uint64_t first_seq, std::uint32_t slots,
+    std::span<const std::byte> played) noexcept
+{
+    if (playout_check_ == nullptr || frame_bytes_ == 0) {
+        return;
+    }
+    const auto slot_bytes = static_cast<std::size_t>(frame_count_) * frame_bytes_;
+    if (slot_bytes == 0 || played.size() < static_cast<std::size_t>(slots) * slot_bytes) {
+        return;
+    }
+    std::uint64_t same = 0;
+    std::uint64_t diff = 0;
+    std::uint64_t absent = 0;
+    for (std::uint32_t i = 0; i < slots; ++i) {
+        const auto pulled = playout_check_->pull_sequence(first_seq + i);
+        const auto* expected = played.data() + static_cast<std::size_t>(i) * slot_bytes;
+        if (pulled.kind != net::PacketStorePullKind::Packet
+            || pulled.packet.payload_size != slot_bytes) {
+            ++absent;
+        }
+        else if (std::memcmp(pulled.packet.payload_storage.data(), expected, slot_bytes) == 0) {
+            ++same;
+        }
+        else {
+            ++diff;
+        }
+    }
+    psc_slots_.fetch_add(slots, std::memory_order_relaxed);
+    psc_same_.fetch_add(same, std::memory_order_relaxed);
+    psc_diff_.fetch_add(diff, std::memory_order_relaxed);
+    psc_absent_.fetch_add(absent, std::memory_order_relaxed);
+}
+
 std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
@@ -1615,6 +1687,18 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         accumulate_playout_age(result.playout_age_ns);
         frames_filled = result.frames_filled;
         silence_frames = result.silence_frames;
+        // 播放侧对账（只在恒等直通路径上做：速率控制路径的取帧预算与
+        // "JB 播了哪些槽"不是一一对应，硬对齐会得到假的差异）。
+        if (playout_check_ != nullptr && frame_count_ != 0) {
+            const auto played_slots = result.frames_filled / frame_count_;
+            const auto advanced = static_cast<std::uint64_t>(played_slots) + result.skipped_slots;
+            if (played_slots != 0 && jb_->play_sequence() >= advanced) {
+                const auto slot_bytes = static_cast<std::size_t>(frame_count_) * frame_bytes_;
+                check_playout_store(jb_->play_sequence() - advanced, played_slots,
+                    std::span<const std::byte>(output.data(),
+                        static_cast<std::size_t>(played_slots) * slot_bytes));
+            }
+        }
     } else {
         const auto now = std::chrono::steady_clock::now();
         double dt_ms = packet_ms_;
@@ -1776,6 +1860,15 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     jb.rate_ratio = rate_actuator_.ratio();
     jb.anchored = jb_->started();
+    // P1.3 播放侧对账窗口（读后清零）。
+    if (playout_check_ != nullptr) {
+        auto& psc = snapshot.playout_store_check;
+        psc.enabled = true;
+        psc.slots = psc_slots_.exchange(0, std::memory_order_relaxed);
+        psc.same = psc_same_.exchange(0, std::memory_order_relaxed);
+        psc.diff = psc_diff_.exchange(0, std::memory_order_relaxed);
+        psc.absent = psc_absent_.exchange(0, std::memory_order_relaxed);
+    }
     // P1.2 影子对账：只在开启时读（读后清零），关闭时零开销。
     if (packet_store_audit_ != nullptr) {
         auto& psa = snapshot.packet_store_audit;

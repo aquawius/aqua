@@ -438,6 +438,22 @@ std::string ClientSnapshotView::render_psa(const ClientDiagnosticsSnapshot& s) c
     return b.str();
 }
 
+std::string ClientSnapshotView::render_psc(const ClientDiagnosticsSnapshot& s) const
+{
+    // 未开启时返回空串：默认输出不增加任何行。
+    const auto& psc = s.playout_store_check;
+    if (!psc.enabled) {
+        return { };
+    }
+    FieldBlock b;
+    b.field("slot", psc.slots)
+        // same 应等于 slot - absent；diff 必须恒为 0，否则 store 的包与 JB 播出不符。
+        .field("same", psc.same)
+        .field("diff", psc.diff)
+        .field("absent", psc.absent);
+    return b.str();
+}
+
 std::string ClientSnapshotView::render_jc(const ClientDiagnosticsSnapshot& s) const
 {
     const auto& jc = s.jitter_control;

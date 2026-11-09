@@ -54,6 +54,13 @@ public:
     // 不等待、不分配、不重锚。
     [[nodiscard]] PlayoutPullResult pull(std::span<std::byte> output) noexcept;
 
+    // 按序号直接取一个包（只用于对账/诊断，不推进播放头，也不填输出）。
+    // 序号必须单调递增：倒退会按 store 的语义返回 Missing。
+    [[nodiscard]] net::PacketStorePullResult pull_sequence(std::uint64_t expected) noexcept
+    {
+        return store_->pull(expected);
+    }
+
     [[nodiscard]] std::uint64_t play_sequence() const noexcept { return play_sequence_; }
     [[nodiscard]] std::uint32_t capacity_slots() const noexcept { return capacity_slots_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }

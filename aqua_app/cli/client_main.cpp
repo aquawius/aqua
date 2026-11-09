@@ -101,6 +101,7 @@ int main(int argc, char** argv)
         line.add_source("jb", [&] { return snapshot_view.render_jb(*snapshot); });
         // P1.2 影子对账：未开启时渲染为空串，不占输出行。
         line.add_source("psa", [&] { return snapshot_view.render_psa(*snapshot); });
+        line.add_source("psc", [&] { return snapshot_view.render_psc(*snapshot); });
         line.add_source("jc", [&] { return snapshot_view.render_jc(*snapshot); });
         line.add_source("pb", [&] { return snapshot_view.render_playback(*snapshot, aqua::audio::audio_error_name(client.last_audio_error())); });
         line.add_source("stream", [&] { return snapshot_view.render_stream(*snapshot); });

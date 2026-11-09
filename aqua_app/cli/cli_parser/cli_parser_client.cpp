@@ -50,6 +50,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<std::uint16_t>())
         ("client-name", "Client name sent to the server, used only for identification and logging (1..128 bytes). Default 'aqua-client'.",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_CLIENT_NAME))
+        ("jb-no-rate-control", "Disable the continuous rate actuator and take the identity playout path instead: the jitter buffer then hands slots to the device untouched. This is the only mode in which the bytes the buffer plays are the bytes it stored, so it is what --playout-store-check requires. It also removes the resampler one-frame group delay. Normal playback should leave rate control on.",
+            cxxopts::value<bool>()->default_value("false"))
         ("jb-rate-control", "Enable the continuous rate actuator (default false while it is being validated): instead of skipping or repeating a whole slot to correct the water level, adjust playback speed by up to 0.5% (inaudible) through a cubic fractional resampler. Step corrections remain as the emergency fallback above warning_high and below normal_low, because a real capture/playback clock difference can exceed what 0.5% can absorb.",
             cxxopts::value<bool>()->default_value("true"))
         ("jb-capacity-ms", "Playback jitter buffer capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=175, 3.65ms slots) or Opus (F=480, 10ms slots), so switching codec no longer silently changes how much buffer you have. Converted to slots at connect time with the session frame size. --jb-capacity overrides it in slots if you really want packet granularity.",
@@ -77,6 +79,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         ("jb-trace", "Log one line per received audio packet on the push strand (seq, RTP timestamp, arrival time, jitter, P99 tail, stall peak, resulting target and lead), so a real field run can be replayed offline (tests/audio/jitter_trace_replay_test.cpp via AQUA_JB_TRACE). Off by default: ~274 lines/s (~1.5MB/min, ~90MB/h) - pair it with --log-file, and be ready to redirect stdout (the console cannot usefully display a firehose). Requires --log-level trace: the lines are trace level, and a startup warning is printed if the level filters them out.",
             cxxopts::value<bool>()->default_value("false"))
         ("packet-store-audit", "P1.2 shadow audit: feed every received audio packet to a second, independent net::PacketStore and compare payloads byte for byte, then report push/ok/mismatch/holes/extension-mismatch on the psa{} diagnostics line. It never influences playback, and it is off by default because the extra copy costs one packet per arrival. Use it to prove the store agrees with the current path before the store replaces the jitter buffer storage.",
+            cxxopts::value<bool>()->default_value("false"))
+        ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
             cxxopts::value<bool>()->default_value("false"))
         ("media-transport", "Audio path: udp|tcp. udp (default) is low latency, has no head-of-line blocking, and relies on the jitter buffer to hide loss. tcp opens a second connection to the same control port and receives the identical frames reliably - the option for NAT/firewall setups that drop UDP - at the cost of head-of-line blocking on loss.", cxxopts::value<std::string>()->default_value("udp"))
         ("playback-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the MTU budget (1400B payload, capped at 5ms) and is chosen by the server. The two only meet in the jitter buffer's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the jitter buffer can neither observe nor conceal.",
@@ -120,7 +124,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "missing required option --rpc-ip\n";
             return ParseOutcome::Error;
         }
-        config.jb_rate_control = result["jb-rate-control"].as<bool>();
+        // 速率控制默认是**开**的（帮助文字曾写 false，与代码不符，已改正）。
+        // --jb-no-rate-control 显式关闭，用于需要恒等直通（逐字节对账）的场合。
+        config.jb_rate_control = !result["jb-no-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
         config.jb_capacity_slots = result["jb-capacity"].as<std::uint32_t>();
         config.jb_adaptive_target = !result["jb-fixed-target"].as<bool>();
@@ -128,6 +134,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.jb_splice_enabled = !result["jb-no-splice"].as<bool>();
         config.jb_packet_trace = result["jb-trace"].as<bool>();
         config.packet_store_audit = result["packet-store-audit"].as<bool>();
+        config.playout_store_check = result["playout-store-check"].as<bool>();
 
         // 数据面传输（S8）：只影响音频走哪条通道，控制面恒为 TCP。
         const auto transport = result["media-transport"].as<std::string>();

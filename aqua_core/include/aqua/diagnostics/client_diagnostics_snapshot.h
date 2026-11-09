@@ -351,6 +351,15 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t kind_mismatch = 0;
     } packet_store_audit;
 
+    // P1.3 播放侧逐槽对账（读后清零）：以 JB 播出的序号为键，比 store 的同一包。
+    struct PlayoutStoreCheckStats {
+        bool enabled = false;
+        std::uint64_t slots = 0;   // 本次窗口比较过的槽数
+        std::uint64_t same = 0;    // 字节相同
+        std::uint64_t diff = 0;    // 字节不同（应为 0）
+        std::uint64_t absent = 0;  // store 里取不到（窗口已滑过 / 尚未到达）
+    } playout_store_check;
+
     struct RemoteFormat {
         std::uint32_t sample_rate = 0;
         std::uint32_t channels = 0;
