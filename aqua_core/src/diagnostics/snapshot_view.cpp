@@ -97,8 +97,19 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .field("stale_st", c.stale_state_events_dropped)
         // 引擎断流（切歌的典型场景、xrun 的潜在来源）：此前只有 debug 日志。
         .rate("disc_ev", cap_disc_, c.data_discontinuity_events)
+        .rate("pos_invalid", cap_position_invalid_, c.position_invalid_events)
         // 时间线：最近一次恢复的墙钟欠账（采样帧）。
-        .field("resume_gap_fr", c.last_resume_gap_frames);
+        .field("resume_gap_fr", c.last_resume_gap_frames)
+        // WASAPI clock probe: endpoints are valid only within the same generation/epoch.
+        .field("capgen", c.stream_generation)
+        .field("posepoch", c.position_epoch)
+        .field("posok", c.pos_valid)
+        .field("posdev", std::format("{}:{}", c.first_device_position, c.last_device_position))
+        .field("posqpc_ns", std::format("{}:{}", c.first_qpc_ns, c.last_qpc_ns))
+        .field("posfr", std::format("{}:{}", c.first_position_captured_frames,
+            c.last_position_captured_frames))
+        .field("possteady_ns", std::format("{}:{}", c.first_position_steady_ns,
+            c.last_position_steady_ns));
     return b.str();
 }
 
@@ -140,10 +151,11 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         .rate("drop", dsp_dropped_, d.dropped_frames)
         .rate("pub", dsp_published_, d.published_frames)
         .rate("wake", dsp_wakeups_, d.worker_wakeups)
-        // pacing / 追赶：catchup_drains 稳态必须为 0（>0 = worker 被饿死过或生产
-        // 超过了发送能力）。阈值一起给出，depth 才能解读。
+        // pacing / 追赶：catchup_drains 是追赶模式发送的包数；catchup_active
+        // 是采样瞬间状态。阈值为运行时有效值；max_catchup_sends 表示允许落后的
+        // pacing interval 倍数（schedule-debt 上限），不是每拍发送包数。
         .rate("paced", dsp_paced_, d.paced_sends)
-        // 服务端 capture → send 的等待（入队到发出的时长）
+        // 入队到 dispatcher 取帧/开始处理；发生在 codec encode 和 socket send 之前。
         .field("swait", d.dispatch_wait_ms, 2)
         .field("swait_p99", d.dispatch_wait_p99_ms, 2)
         .field("swait_max", d.dispatch_wait_max_ms, 2)

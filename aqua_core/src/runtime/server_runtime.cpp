@@ -737,6 +737,18 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture.current_quiescent_ms = cap.current_quiescent_ms;
     snapshot.capture.max_quiescent_ms = cap.max_quiescent_ms;
     snapshot.capture.data_discontinuity_events = cap.data_discontinuity_events;
+    snapshot.capture.stream_generation = cap.stream_generation;
+    snapshot.capture.position_epoch = cap.position_epoch;
+    snapshot.capture.pos_valid = cap.has_position_sample;
+    snapshot.capture.position_invalid_events = cap.position_invalid_events;
+    snapshot.capture.first_device_position = cap.first_device_position;
+    snapshot.capture.last_device_position = cap.last_device_position;
+    snapshot.capture.first_qpc_ns = cap.first_qpc_ns;
+    snapshot.capture.last_qpc_ns = cap.last_qpc_ns;
+    snapshot.capture.first_position_captured_frames = cap.first_position_captured_frames;
+    snapshot.capture.last_position_captured_frames = cap.last_position_captured_frames;
+    snapshot.capture.first_position_steady_ns = cap.first_position_steady_ns;
+    snapshot.capture.last_position_steady_ns = cap.last_position_steady_ns;
 
     if (capture_manager_) {
         // 端点缓冲帧数（采集侧延迟的硬地板）+ 事件归属契约的可观测量。
@@ -806,9 +818,10 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
     snapshot.dispatcher.pacing_interval_ns = dispatcher_.pacing_interval_ns();
-    // 追赶阈值是编译期常量：恒已知，此前不可见。没有它们 depth_slots 无法解读。
-    snapshot.dispatcher.catchup_depth_slots = config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS;
-    snapshot.dispatcher.catchup_low_water_slots = config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS;
+    // 报实际运行水位：ServerRuntime 按 packet interval 将毫秒策略换算为槽数，
+    // 编译期默认槽数不等于每种 packet interval 的生效值。
+    snapshot.dispatcher.catchup_depth_slots = dispatcher_.catchup_depth_slots();
+    snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
     snapshot.dispatcher.catchup_speedup = config::DISPATCH_PACING_CATCHUP_SPEEDUP;
     snapshot.dispatcher.max_catchup_sends = config::DISPATCH_PACING_MAX_CATCHUP_SENDS;
 
@@ -936,7 +949,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
     const auto block_qpc_ns = block.qpc_ns;
     timeline_.push(block, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
-        // 入队时刻（ns）：dispatcher 在发出时用它算出"入队 → 发出"的等待。
+        // 入队时刻（ns）：dispatcher 取帧开始处理时用它计算 handoff/pacing 等待。
         const auto enqueue_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())

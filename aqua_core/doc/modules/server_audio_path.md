@@ -92,15 +92,16 @@ pacing 的目标很朴素： **让到达间隔回到均匀的 packet 周期**。
 | `DISPATCH_PACING_CATCHUP_DEPTH_SLOTS` | 8（≈29ms 积压）                             | 追赶**进入**高水位。必须明显大于自然摆动深度 0..5（阈值 4 实测每秒触发 ~20 次） |
 | `DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS` | 2（≈7ms 库存）                         | 追赶**退出**低水位。缺它会让队列永久停在深度−1（见上条第 5 点） |
 | `DISPATCH_PACING_CATCHUP_SPEEDUP`     | 3                                           | 净排空 2× 生产率，饿死后能追上又不成突发                    |
-| `DISPATCH_PACING_MAX_CATCHUP_SENDS`   | 2                                           | 单拍欠账补发上限                                            |
+| `DISPATCH_PACING_MAX_CATCHUP_SENDS`   | 2                                           | schedule debt 的最大包周期倍数；不是单拍补发包数上限       |
 | `MIN_AUDIO_QUEUE_CAPACITY_SLOTS`      | 9（= 深度+1）                               | 队列容量必须 > 追赶深度，否则队列先丢最新帧、追赶永远走不到 |
 
 ### 健康判据
 
-- 停止日志里 `paced_sends` 的增速 ≈ 发包率（274 包/s @48k·F=175）， **`catchup_drains` 稳态应为 0**；
-  `catchup_drains > 0` 表示 worker 被调度饿死过（查 CPU 争用、笔记本省电、线程优先级）。
+- 停止日志里 `paced_sends` 的增速 ≈ 发包率（274 包/s @48k·F=175）。`catchup_drains` 统计追赶模式
+  active 时发送的包数，不是 episode 数；增长表示队列触发过追赶，但单凭它不能证明 worker 被饿死。
+  计数增长时检查队列突发和调度延迟（包括 CPU 争用、笔记本省电、线程优先级），并结合 client 缺口判断。
 - client 侧稳态 `jit_ms` 应 < 1ms（pacing 生效前是 3~4ms），这是判断 pacing 是否真的生效的最灵敏指标。
-- client 侧 `stall` 计数与 server 侧 `catchup_drains` 应同涨同落；只有 client 侧涨 = 链路问题（不是发送端）。
+- client 侧 `stall` 与 server 侧 `catchup_drains` 可作对照；只有 client 侧增长时，再检查链路与接收端，不能仅凭计数归因。
 
 ## 丢弃点
 

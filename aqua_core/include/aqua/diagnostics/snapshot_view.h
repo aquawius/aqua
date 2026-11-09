@@ -53,6 +53,7 @@ private:
     // 事件归属契约的可观测量（stale_events_dropped）+ 引擎断流事件数
     // （AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：切歌的典型场景、xrun 潜在来源）。
     mutable RateCounter cap_stale_, cap_disc_;
+    mutable RateCounter cap_position_invalid_;
     // packetizer 模块
     mutable RateCounter pktz_blocks_, pktz_bytes_, pktz_frames_, pktz_unaligned_, pktz_discards_;
     // queue 模块
@@ -60,7 +61,8 @@ private:
     // dispatcher 模块
     mutable RateCounter dsp_encoded_, dsp_broadcast_, dsp_no_clients_, dsp_encode_fail_;
     mutable RateCounter dsp_dispatch_fail_, dsp_dropped_, dsp_published_, dsp_wakeups_;
-    // pacing / 追赶（2026-10-19）：catchup_drains 稳态必须为 0。
+    // pacing / 追赶：catchup_drains 计追赶模式下发送的包数，不是 episode 数；
+    // 增长本身不能证明 worker 饥饿，应结合队列突发与调度状态判断。
     mutable RateCounter dsp_paced_, dsp_catchup_;
     // net 模块
     mutable RateCounter net_rx_, net_rx_bytes_, net_rx_err_, net_rx_unr_, net_tx_, net_tx_bytes_;

@@ -232,10 +232,12 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
     log_debug("AudioNetworkDispatcher worker exited");
 }
 
-// pacing 出队：队列深度达到追赶阈值说明 worker 被调度饿死过（或长时间无
-// client 后堆积），一次性清空后重新起表；稳态 burst 深度低于阈值，不会误入。
+// pacing 出队：队列深度达到追赶阈值便进入追赶模式。成因可能是生产突发、调度延迟
+// 或长时间无 client 后堆积；阈值触发本身不能证明 worker 被饿死。追赶后按迟滞低水位
+// 退出并重锚时刻表；低于阈值的稳态 burst 不会触发。
 // 正常路径走绝对时刻表（next_send += interval）：<一个间隔的唤醒延迟不累积；
-// 欠账超过一个间隔时当拍补发（上限 DISPATCH_PACING_MAX_CATCHUP_SENDS 包）追平。
+// 允许按绝对时刻表补发的欠账最多为 DISPATCH_PACING_MAX_CATCHUP_SENDS 个包周期，
+// 超出后重锚；该值不是单次 drain 的发送包数上限。
 std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_send_from_media(
     std::chrono::steady_clock::time_point now) noexcept
 {
@@ -384,7 +386,7 @@ AudioNetworkDispatcher::DispatchWaitStats AudioNetworkDispatcher::take_dispatch_
 bool AudioNetworkDispatcher::send_one() noexcept
 {
     return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns) noexcept {
-        // 入队 → 发出 的等待：服务端侧的 capture→send 近似值（采集回调入队是即时的）。
+        // 入队到 dispatcher dequeue/start；不含后续 codec encode 和 socket send。
         if (enqueue_ns != 0) {
             const auto now_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())

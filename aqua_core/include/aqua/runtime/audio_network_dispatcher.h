@@ -55,7 +55,7 @@ public:
     // packet_interval > 0 时 worker 按该间隔逐包发送，把 capture 周期的成串发包
     // （burst）摊平到网络时间轴——接收端 J 不再被确定性 burst 撑大，自适应 target
     // 得以贴近地板。0 = 关闭（收到即发，旧行为）。积压 ≥
-    // config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS 时绕过 pacing 先追平。
+    // catchup_depth_slots_ 时进入追赶模式。
     // 追赶水位（槽）：由 ServerRuntime 按会话包周期把毫秒口径换算过来。
     // 默认值保持旧的槽口径，供未调用的路径/测试使用。
     void set_catchup_watermarks(std::uint32_t depth_slots, std::uint32_t low_water_slots) noexcept
@@ -64,6 +64,18 @@ public:
         catchup_low_water_slots_ = low_water_slots < catchup_depth_slots_
             ? low_water_slots
             : catchup_depth_slots_ - 1u;
+    }
+
+    // Runtime 在 start() 前配置这些值，启动后保持不变。诊断快照读取实际生效值，
+    // 尤其是 ServerRuntime 会按 packet interval 将毫秒水位换算成不同槽数。
+    [[nodiscard]] std::uint32_t catchup_depth_slots() const noexcept
+    {
+        return catchup_depth_slots_;
+    }
+
+    [[nodiscard]] std::uint32_t catchup_low_water_slots() const noexcept
+    {
+        return catchup_low_water_slots_;
     }
 
     void set_pacing(std::chrono::nanoseconds packet_interval) noexcept
@@ -126,9 +138,9 @@ public:
     }
     // pacing 诊断：
     // - paced_sends：pacing 模式下发出的包数（含追赶拍发出的包）；
-    // - catchup_drains：**追赶拍的次数**（不是"追赶事件次数"）——积压 ≥ 追赶深度
-    //   后每一拍（interval/SPEEDUP）计一次，稳态应为 0；它 >0 表示 worker 被调度
-    //   饿死过或生产瞬时超过发送能力。
+    // - catchup_drains：追赶模式处于 active 时发送的**包数**，不是追赶 episode 数。
+    //   增长说明队列曾触发追赶；单凭它不能判定 worker 饿死，需结合队列突发和调度
+    //   延迟排查。paced_sends 包含这些包。
     // 2026-10-19：三者都进了 server 诊断快照（原来只出现在 stop 日志行里）。
     [[nodiscard]] std::uint64_t paced_sends() const noexcept
     {
@@ -167,7 +179,7 @@ private:
     audio::AudioFrameQueue& queue_;
     std::uint32_t catchup_depth_slots_ = config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS;
     std::uint32_t catchup_low_water_slots_ = config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS;
-    // 入队 → 发出 的等待（服务端侧 capture→send 的近似，doc §7.11）。
+    // 入队到 dispatcher dequeue/start 的等待；不含后续 codec encode 和 socket send。
     static constexpr std::size_t kWaitBuckets = 128; // 1ms 桶，127 = ≥127ms
 public:
     // 取走窗口统计（诊断线程调用；读后清零）。返回 {均值ms, p99ms, 最大ms}。

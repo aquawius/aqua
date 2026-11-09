@@ -308,7 +308,7 @@ private:
 
     std::vector<std::byte> storage_;
     std::vector<std::uint64_t> sequences_;
-    // 入队时刻（单调时钟 ns）：只用于测量"入队 → 发出"的等待。
+    // 入队时刻（单调时钟 ns）：只用于测量入队到 dispatcher consumer 开始处理的等待。
     std::vector<std::uint64_t> enqueue_ns_;
     std::vector<std::uint64_t> timestamps_;
     std::vector<std::uint8_t> kinds_;

@@ -176,6 +176,17 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     quiescent_since_ms_.store(0, std::memory_order_relaxed);
     max_quiescent_ms_.store(0, std::memory_order_relaxed);
     data_discontinuity_events_.store(0, std::memory_order_relaxed);
+    position_epoch_.store(1, std::memory_order_relaxed);
+    has_position_sample_.store(false, std::memory_order_relaxed);
+    position_invalid_events_.store(0, std::memory_order_relaxed);
+    first_device_position_.store(0, std::memory_order_relaxed);
+    last_device_position_.store(0, std::memory_order_relaxed);
+    first_qpc_ns_.store(0, std::memory_order_relaxed);
+    last_qpc_ns_.store(0, std::memory_order_relaxed);
+    first_position_captured_frames_.store(0, std::memory_order_relaxed);
+    last_position_captured_frames_.store(0, std::memory_order_relaxed);
+    first_position_steady_ns_.store(0, std::memory_order_relaxed);
+    last_position_steady_ns_.store(0, std::memory_order_relaxed);
     capture_state_.store(AudioCaptureState::Active, std::memory_order_relaxed);
 
     const auto start_state = std::make_shared<StreamStartState>();
@@ -297,6 +308,18 @@ AudioCaptureStats WasapiAudioCapture::stats() const noexcept
         .current_quiescent_ms = current_quiescent_ms,
         .max_quiescent_ms = max_quiescent_ms_.load(std::memory_order_relaxed),
         .data_discontinuity_events = data_discontinuity_events_.load(std::memory_order_relaxed),
+        .stream_generation = generation_.load(std::memory_order_relaxed),
+        .position_epoch = position_epoch_.load(std::memory_order_relaxed),
+        .has_position_sample = has_position_sample_.load(std::memory_order_acquire),
+        .position_invalid_events = position_invalid_events_.load(std::memory_order_relaxed),
+        .first_device_position = first_device_position_.load(std::memory_order_relaxed),
+        .last_device_position = last_device_position_.load(std::memory_order_relaxed),
+        .first_qpc_ns = first_qpc_ns_.load(std::memory_order_relaxed),
+        .last_qpc_ns = last_qpc_ns_.load(std::memory_order_relaxed),
+        .first_position_captured_frames = first_position_captured_frames_.load(std::memory_order_relaxed),
+        .last_position_captured_frames = last_position_captured_frames_.load(std::memory_order_relaxed),
+        .first_position_steady_ns = first_position_steady_ns_.load(std::memory_order_relaxed),
+        .last_position_steady_ns = last_position_steady_ns_.load(std::memory_order_relaxed),
     };
 }
 
@@ -852,6 +875,8 @@ void WasapiAudioCapture::audio_thread_main_impl(
 
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             const bool discontinuity = (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
+            const bool timestamp_error = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0;
+            const bool position_invalid = timestamp_error || qpc_position == 0;
             if (discontinuity) {
                 data_discontinuity_events_.fetch_add(1, std::memory_order_relaxed);
                 // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
@@ -859,6 +884,16 @@ void WasapiAudioCapture::audio_thread_main_impl(
                 log_debug_fmt("WASAPI capture: data discontinuity ({} frames follow)",
                     frames_to_read);
 #endif
+            }
+            if (position_invalid) {
+                position_invalid_events_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (discontinuity || position_invalid) {
+                // Do not derive a clock rate across an engine discontinuity or invalid
+                // timestamp. A valid discontinuity packet becomes the first point in the
+                // new epoch; invalid packets are excluded until a later valid one.
+                position_epoch_.fetch_add(1, std::memory_order_relaxed);
+                has_position_sample_.store(false, std::memory_order_release);
             }
             const std::size_t byte_count = actual_format->bytes_for_frames(frames_to_read);
             std::span<const std::byte> payload;
@@ -882,6 +917,30 @@ void WasapiAudioCapture::audio_thread_main_impl(
             // 断流的权威依据；device_position 一并交给上层，供诊断/后续使用。
             const std::uint64_t qpc_ns = qpc_position != 0 ? qpc_position * 100ULL : 0;
             const auto packet_now = std::chrono::steady_clock::now();
+
+            if (!position_invalid) {
+                const auto steady_ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        packet_now.time_since_epoch())
+                        .count());
+                const auto captured_total = captured_frames_.load(std::memory_order_relaxed);
+                const auto captured_at_packet_start = captured_total - frames_to_read;
+                if (!has_position_sample_.load(std::memory_order_relaxed)) {
+                    first_device_position_.store(device_position, std::memory_order_relaxed);
+                    first_qpc_ns_.store(qpc_ns, std::memory_order_relaxed);
+                    first_position_captured_frames_.store(captured_at_packet_start,
+                        std::memory_order_relaxed);
+                    first_position_steady_ns_.store(steady_ns, std::memory_order_relaxed);
+                    has_position_sample_.store(true, std::memory_order_release);
+                }
+                last_device_position_.store(device_position, std::memory_order_relaxed);
+                last_qpc_ns_.store(qpc_ns, std::memory_order_relaxed);
+                // Align the frame counter with the packet's first-sample timestamp, so
+                // posfr last-first is directly comparable to Δdevice_position/ΔQPC.
+                last_position_captured_frames_.store(captured_at_packet_start,
+                    std::memory_order_relaxed);
+                last_position_steady_ns_.store(steady_ns, std::memory_order_relaxed);
+            }
 
             std::uint64_t resume_gap_frames = 0;
             const bool resumed = quiescent;

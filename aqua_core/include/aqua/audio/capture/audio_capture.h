@@ -135,6 +135,25 @@ struct AudioCaptureStats {
     // "引擎在底下重建了渲染流，紧随其后的音频与之前不连续"——**切歌的典型场景**，
     // 也是 xrun 的潜在来源（见 doc/modules/capture.md / threading_and_lifecycle.md）。
     std::uint64_t data_discontinuity_events = 0;
+
+    // WASAPI device/QPC position telemetry for capture-clock diagnosis. Position samples
+    // are valid only when has_position_sample is true and must be compared within the same
+    // stream_generation + position_epoch. Epoch changes at DATA_DISCONTINUITY or timestamp
+    // errors; generation changes on stream restart. Explicit validity keeps device position
+    // zero from being confused with an uninitialized sentinel. Snapshot fields are
+    // independent atomic reads and may straddle a packet update.
+    std::uint64_t stream_generation = 0;
+    std::uint64_t position_epoch = 0;
+    bool has_position_sample = false;
+    std::uint64_t position_invalid_events = 0; // timestamp error flag or missing QPC position
+    std::uint64_t first_device_position = 0;
+    std::uint64_t last_device_position = 0;
+    std::uint64_t first_qpc_ns = 0;
+    std::uint64_t last_qpc_ns = 0;
+    std::uint64_t first_position_captured_frames = 0;
+    std::uint64_t last_position_captured_frames = 0;
+    std::uint64_t first_position_steady_ns = 0;
+    std::uint64_t last_position_steady_ns = 0;
 };
 
 // 输入流抽象。跨平台接口，具体实现见 src/audio/capture/<backend>/。

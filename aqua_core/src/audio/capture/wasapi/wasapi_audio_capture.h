@@ -129,6 +129,22 @@ private:
     // 因此进原子计数与诊断快照。
     std::atomic<std::uint64_t> data_discontinuity_events_ { 0 };
 
+    // First/last valid timestamp pair in the current capture-position epoch. The audio
+    // thread is the sole writer; snapshots read relaxed atomics. A boundary clears the
+    // validity bit before the next valid packet establishes a new pair. Explicit validity
+    // is required because device_position == 0 can be a real first sample position.
+    std::atomic<std::uint64_t> position_epoch_ { 0 };
+    std::atomic<bool> has_position_sample_ { false };
+    std::atomic<std::uint64_t> position_invalid_events_ { 0 };
+    std::atomic<std::uint64_t> first_device_position_ { 0 };
+    std::atomic<std::uint64_t> last_device_position_ { 0 };
+    std::atomic<std::uint64_t> first_qpc_ns_ { 0 };
+    std::atomic<std::uint64_t> last_qpc_ns_ { 0 };
+    std::atomic<std::uint64_t> first_position_captured_frames_ { 0 };
+    std::atomic<std::uint64_t> last_position_captured_frames_ { 0 };
+    std::atomic<std::uint64_t> first_position_steady_ns_ { 0 };
+    std::atomic<std::uint64_t> last_position_steady_ns_ { 0 };
+
     AudioCaptureCallback frame_callback_;
     AudioCaptureEventCallback event_callback_;
     AudioCaptureStateCallback state_callback_;

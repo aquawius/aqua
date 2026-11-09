@@ -1037,14 +1037,14 @@ void draw_stats_tab(ServerUiState& s)
                               static_cast<unsigned long long>(d.dispatcher.dropped_frames))),
             tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0,
                 tone_warn()));
-        stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶 %llu（%s）· 周期 %s",
+        stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶发送 %llu 包（%s）· 周期 %s",
                               static_cast<unsigned long long>(d.dispatcher.paced_sends),
                               static_cast<unsigned long long>(d.dispatcher.catchup_drains),
                               d.dispatcher.catchup_active ? "正在追赶" : "稳态",
                               format_ms(static_cast<double>(d.dispatcher.pacing_interval_ns) / 1e6)
                                   .c_str())),
             tone(d.dispatcher.catchup_active, tone_warn()));
-        stat_row(s, "追赶阈值", text(fmt_text("深度 %u 槽 / 低水位 %u 槽 / 加速 %u× / 单拍 %u 包",
+        stat_row(s, "追赶阈值", text(fmt_text("深度 %u 槽 / 低水位 %u 槽 / 加速 %u× / 欠账上限 %u 个包周期",
                                   d.dispatcher.catchup_depth_slots,
                                   d.dispatcher.catchup_low_water_slots,
                                   d.dispatcher.catchup_speedup,

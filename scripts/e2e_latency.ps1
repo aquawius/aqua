@@ -11,10 +11,10 @@
 
     延迟必须分段看，不要只看一个数（doc/architecture_v2.md §7.11）：
 
-      服务端 swait   : 入队 → 发出（capture→send 的近似）
+      服务端 swait   : 入队 → dispatcher 取帧/开始处理（编码与 socket send 之前）
       客户端 age     : 到达 → 开播（抖动缓冲的等待）
       客户端 e2e     : age + 端点缓冲（到达 → 出声）
-      采集→出声      : swait + e2e（**不含网络传输**；跨机时钟同步后才有那一段）
+      观测片段和     : swait + e2e（只是一部分时段；还不含采集→入队、编码/发送和网络段，不能称采集→出声）
 
     采集的是**服务端机器的系统输出**，所以测试音要在服务端那台机器上播放——
     -Role server / -Role both 会自动播；纯 client 模式不播。
@@ -204,7 +204,7 @@ if (Test-Path $serverLog) {
     $swaitP99 = Get-Stat $sw 'swait_p99=([\d.]+)' $SkipStartupSec
     $backlog = Get-Stat $bl 'backlog_ms=([\d.]+)' $SkipStartupSec
     Write-Host '服务端：'
-    Show-Stat 'capture→send' $swait
+    Show-Stat '入队→dispatcher取帧' $swait
     Show-Stat '  p99' $swaitP99
     Show-Stat '  队列积压' $backlog
 }
@@ -240,8 +240,8 @@ if (Test-Path $clientLog) {
     Write-Host ("  {0,-18} {1} 槽（整段累计）" -f '跳槽', $(if ($null -eq $skipLast) { '--' } else { $skipLast }))
 
     if ($null -ne $swait -and $null -ne $e2e) {
-        Write-Host ("  {0,-18} {1} ms（capture→send + e2e，不含网络段）" -f `
-                '采集→出声', [Math]::Round($swait.Mean + $e2e.Mean, 2))
+        Write-Host ("  {0,-18} {1} ms（swait + arr2spk 的部分片段和；不代表采集→出声）" -f `
+                '观测片段和', [Math]::Round($swait.Mean + $e2e.Mean, 2))
     }
 }
 

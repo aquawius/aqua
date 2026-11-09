@@ -49,7 +49,7 @@
 6. **TCP RTP 分帧不是标准分帧**：当前 TCP media 第二条连接直接发送 RTP-shaped bytes；RFC 4571 定义了 RTP/RTCP over TCP 的长度分帧。第二条连接的选择是合理的，可保留并改用标准 framing。
 7. **控制器的实验阶段与产品参数混在一起**：CLI/C API/GUI 暴露了不少 JB 内部调节参数。算法实验可保留，但普通用户界面应以少数明确的 latency/resilience preset 为主。
 8. **播放设备实际缓冲仍有平台差异**：WASAPI 已尝试 IAudioClient3 最小共享周期；AAudio 请求 LOW_LATENCY 并记录 burst / xrun，但目前只设置 buffer capacity，没有调节实际 buffer size。
-9. **测量名称容易被理解成完整跨机 E2E**：客户端 `age/e2e` 是到达后等待和端点延迟；服务端 `swait` 是本机入队到发送。两机时钟未同步，所以不能把二者直接相加并称为真实采集到扬声器延迟。当前有单机/环回上界与路径指标，缺真实跨机传输段。
+9. **测量名称容易被理解成完整跨机 E2E**：客户端 `age/e2e` 是到达后等待和端点延迟；服务端 `swait` 是帧入队时间到 dispatcher 取出帧、开始处理的时间，发生在编码和 socket send 之前。它衡量排队/pacing 等待，不是入队到线上发出的完整时间。两机时钟未同步，所以不能把二者直接相加并称为真实采集到扬声器延迟。
 10. **Opus Profile 验证仍不完整**：普通 Opus encoder/decoder 只支持 mono/stereo，但当前 StreamProfile 的 Opus 合法性主要校验 48k、编码类型和帧长，没有把 channel count 限制为单/双声道。多声道需明确拒绝或实现 Opus multistream。
 11. **RT callback 的 scratch 超界路径已修复，仍需防回归**：`ab248e9` 移除了 callback 内 `resize()`；超出预分配契约时记 overflow 并退回直通 pull。需用边界测试确保所有 callback 路径仍无分配，并评估 fallback 对音频质量/速率修正的影响。
 12. **TCP media 队列的 in-flight/pending 所有权已修复，仍需防回归**：`ab248e9` 在开始异步写之前将帧从 pending deque 移出，由完成回调持有 in-flight frame；队列满只丢尚未开始写的 pending frame。旧实现确实会在溢出时移除 in-flight 队头，随后完成回调再跳过一个未发送 pending frame；但 in-flight frame 由回调的 shared ownership 保活，因此不能简单说成线上实际丢了两帧。更准确的缺陷是额外漏发一帧且 drop 计数归因错误。回归测试应校验线上发送序列和每类计数。
@@ -240,17 +240,30 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 - 确认 master 是原设计文档/旧代码基线，reflect 是试验现状；V2 中逐项标记历史数据、当前代码事实和待实现目标。早期约 60/100ms、修前 40ms server pacing 不代表当前值；修后约 4.6ms 也只是历史观测，不能替代当前 HEAD 复测。
 - 在当前分支 HEAD 重跑 PCM/Opus、UDP/TCP、packet interval、device period 矩阵；保存原始日志和 commit/profile/设备/网络元数据。分开列 server queue wait、客户端 arrival-to-play、endpoint buffer、capture block age。两机未同步时钟的 steady_clock 指标不可相加。
-- 麦克风吞吐量用至少 60 秒窗口交叉核对累计交付帧数/steady elapsed、单调 `device_position` 增量/QPC 增量，并记录 `DATA_DISCONTINUITY`。现有短采样日志约为 47.8–48.2k frames/s、142–143 次 336-frame packet/s，不支持“45.5k / 5.3% 欠速”结论；不要以某个短窗口的 callback rate × 名义包长代替帧率证据。
+- 麦克风吞吐量用至少 60 秒窗口交叉核对累计交付帧数/steady elapsed、单调 `device_position` 增量/QPC 增量，并记录 `DATA_DISCONTINUITY`。此前短采样约为 47.8–48.2k frames/s，不支持“45.5k / 5.3% 欠速”结论；新的 64.46s 有效 epoch 交叉核对已明确关闭这项疑问（见下）。不要以某个短窗口的 callback rate × 名义包长代替帧率证据。
 - 保留 `ab248e9` 两项修复并增加确定性回归覆盖：RT callback scratch 超界无分配及 fallback 计数；TCP 在途帧/pending 分离、队列溢出实际发送序列和 drop accounting。
 - 在 P0 测 Opus encode/decode 的 p50/p99/max 与目标设备 callback budget，尤其测 decoder 最坏时是否适合 callback；用离线 benchmark 或低扰动采样，不能为了直方图在 RT 路径加锁/分配。
 - 建立真实单机 electrical/acoustic loopback：播放已知 chirp/transient，经物理输出到输入（或独立 USB loopback），在同一采集时钟上记录返回信号，以互相关测总延迟；标注设备/路径。普通软件 loopback 若不包含物理输出端点，不能冒充完整端到端值。
 - Exit: 当前 HEAD 有可复现 baseline 表、CPU/设备数据和每段 latency 预算；P0 不改 wire format 或播放行为。
 
+**P0 麦克风时钟核对（2026-11-09，本机 WASAPI input，Windows x64 Debug）**
+
+以 `cmake --build --preset windows-x64-debug --target aqua_server_cli --parallel 8` 构建后，运行
+`scripts/capture_clock.ps1 -Seconds 65 -Tag default-input-qpc-valid`。本机默认输入是
+`麦克风 (5- lifeme Hi-Fi Audio 3)`，1ch/48kHz/F32，WASAPI endpoint buffer 738 帧；日志为
+`temp/capture-clock/20261109-183100-default-input-qpc-valid.log`。同一 `capgen=1`、`posepoch=2`
+有效 epoch 跨 64.4647624s，`pos_invalid=0`：`Δdevice_position=3,094,224`，`Δposfr=3,094,224`
+（差为 0），`ΔQPC=64.4647624s`，对应约 **47,998.688 frames/s（−27.34 ppm vs 48k）**。
+steady-clock 帧游标给出 48,002.057 frames/s；诊断行 `captured_frames` 差分给出 47,996.276
+frames/s。快照字段为独立原子读，首末边界有一个 packet 量级的不确定性，但所有结果都在
+48k 附近，设备位置增量与捕获帧游标完全一致；此前按回调次数推导的 45,467 frames/s / 5.3%
+欠速不是实际采集吞吐。测量期间 `disc_ev=1` 是启动时边界，此后 epoch 稳定；未跨边界计算速率。
+
 **P0 基线矩阵（commit `0f2e023`，本机环回，Debug，各 25s，`scripts/p0_matrix.ps1`）**
 
-吞吐一律用**累计计数器差分 / 实际经过时间**；延迟类指标是仪表（跳过启动 5 个采样后取均值）。
+吞吐一律用**累计计数器差分 / 实际经过时间**。下表延迟仪表跳过前 5 个诊断快照后，对剩余约 17 个窗口的每窗口值取均值；快照间隔约 1.24s。每个窗口的 `swait` mean/p99/max 是该窗口内逐帧 enqueue→dispatcher dequeue/start 统计（尚未编码、未执行 socket send）。`backlog_ms` 则是快照时刻的 `queue.depth_slots × packet_interval`；depth 是瞬时未完成消费的槽数，可能包含 dispatcher 正在处理的那一帧，不是 oldest packet age 或队列驻留时间分布。
 
-| 组合 | 采集 帧/s | 拉出 帧/s | 包/s | swait | backlog | play_age | arr2spk | lead 槽 | 欠载 |
+| 组合 | 采集 帧/s | 拉出 帧/s | 包/s | swait (ms) | sampled backlog (ms) | play_age | arr2spk | lead 槽 | 欠载 |
 |---|---|---|---|---|---|---|---|---|---|
 | pcm-udp-默认(175) | 47,906 | 47,841 | 273.6 | 3.6 | 4.1 | 30.6 | **45.9** | 7.3 | 2 |
 | pcm-udp-f120 | 47,994 | 48,028 | 399.8 | 13.0 | 14.3 | 23.9 | **39.3** | 7.7 | 1 |
@@ -267,15 +280,26 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
    "5.3% 欠速"彻底关掉，也说明执行器在环回上确实无事可做。
 2. **小包稳定地降 arr2spk**：PCM 45.9→39.3（UDP）、36.3→33.9（TCP）；Opus 48.6→39.2（UDP）、
    54.5→39.0（TCP）。降低来自结构下限，而不是把 playout 时钟调快。
-3. **代价在服务端排队**：小包把 swait 从 3.6ms 抬到 13.0ms（PCM/UDP）。原因是 pacing 水位
-   按毫秒换算成**槽**（20ms → 8 个 2.5ms 包），而追赶每拍最多补
-   `DISPATCH_PACING_MAX_CATCHUP_SENDS = 2` 个包——**这个上限是按"包"计的，包变小时
-   排空能力随之变差**。小包场景需要把这个上限改成按时间计，否则服务端会替客户端吃掉
-   一部分收益（本次仍是净赢，但赢少了几毫秒）。
-4. **Opus f240 在 UDP 上出现 7 次欠载/25s**（f480 为 0）。240 帧的包在 5ms 边界上更密，
+3. **PCM/UDP 小包这一组出现更高的服务端 enqueue→dequeue 等待，但因果未定**：均值从
+   3.57ms 升到 12.95ms；PCM/TCP 只从 10.55ms 升到 11.09ms，Opus/UDP 从 5.91ms 降到
+   5.33ms，Opus/TCP 从 4.98ms 升到 9.03ms。因此不能据此断言是 `MAX_CATCHUP_SENDS`
+   导致小包 swait 上升。该常量并非“每次调用最多发 2 包”：代码将其乘以 packet interval，
+   用作正常 pacing schedule debt 的时间钳位/重锚阈值；高水位追赶则按 `interval / 3`
+   逐包加速。它允许的绝对 schedule debt 随 ptime 变化，可能影响行为，但本次矩阵未记录
+   schedule lateness、重锚原因或追赶 episode 时长，无法确认其贡献。
+4. **P0 阈值诊断值有误**：这次日志的 `cu_depth/cu_low` 来自编译期默认常量 8/2，
+   而不是 `ServerRuntime` 按 20ms/6ms 水位和实际 ptime 换算出的生效值。按本次 profile，
+   PCM F175 为 6/1，PCM F120 为 8/2，Opus F480 为 2/0，Opus F240 为 4/1。故旧日志
+   的 `catchup_on`（约 1.24 秒快照时的瞬时状态）不能配合错误的 8/2 解读；
+   `catchup` 是该窗口内追赶发送的包数，不是 episode 次数或持续时间。
+5. 要区分 capture burst 与 dispatcher 调度欠账，还需逐包 enqueue→dequeue age、enqueue 时
+   queue depth、实际 `next_send` lateness/reanchor 次数、catchup 进入/退出和持续时长；
+   再结合已有的 encode timing，才能评估是否有编码/worker 执行成本。当前 `backlog_ms` 是
+   快照时队列深度折算值，不是包年龄分布。
+6. **Opus f240 在 UDP 上出现 7 次欠载/25s**（f480 为 0）。240 帧的包在 5ms 边界上更密，
    环回上偶发抖动就会顶到水位下限；这需要在目标设备上确认是否可接受，或配合稍高的
    min_target。
-5. Opus-TCP 的 arr2spk 比 UDP 高约 6–15ms（f480 尤其明显：54.5 vs 48.6），与 TCP 媒体
+7. Opus-TCP 的 arr2spk 比 UDP 高约 6–15ms（f480 尤其明显：54.5 vs 48.6），与 TCP 媒体
    通道的缓冲行为一致，符合"TCP 是可靠性选项、不是低延迟保证"的定位。
 
 **P0 首批数据（2026-11，`2019c47` 计时插桩，本机环回 UDP，各 20s，Debug 构建）**

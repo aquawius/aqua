@@ -7,10 +7,10 @@
 
 | 指标 | 含义 |
 |---|---|
-| 服务端 `swait` | 入队 → 发出（capture→send） |
+| 服务端 `swait` | 入队 → dispatcher 取帧/开始处理（编码与 socket send 之前） |
 | 客户端 `age` | 到达 → 开播（抖动缓冲的等待） |
 | 客户端 `e2e` | `age` + 端点缓冲（到达 → 出声） |
-| 采集→出声 | `swait + e2e`，**不含网络传输**（那需要跨机时钟同步） |
+| 观测片段和 | `swait + e2e`，仅为部分时段之和；不含采集→入队、编码/发送和网络段，不能当作采集→出声 |
 
 ### 本机环回
 
@@ -38,7 +38,7 @@
    .\scripts\e2e_latency.ps1 -Role client -ServerIp 192.168.1.42 -Seconds 300 -Tag wifi
    ```
 
-3. 两边各看自己那份汇总：服务端看 `capture→send`，客户端看 `age` / `e2e`。
+3. 两边各看自己那份汇总：服务端看 `enq_delay` / `swait` 分段，客户端看 `age` / `e2e`；这些本机指标不能直接相加成跨机 capture→speaker 延迟。
    两边的日志在 `temp/e2e/` 下，标签相同（`-Tag wifi`）便于配对。
 
 ### 参数

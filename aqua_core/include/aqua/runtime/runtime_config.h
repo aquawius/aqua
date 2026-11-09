@@ -72,8 +72,9 @@ inline constexpr std::uint32_t DISPATCH_PACING_CATCHUP_SPEEDUP = 3;
 // 调度"的窗口，抖动直接打到线上。留1~2 槽的库存足以吸收 worker 的唤醒抖动，
 // 代价 ≤2 个包周期（≈7.3ms），与"防抖"的设计意图一致，且不再随阈值线性增长。
 inline constexpr std::uint32_t DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS = 2;
-// pacing 绝对时刻表的欠账补发上限（包）：worker 唤醒延迟超过一个 packet 间隔
-// 时，当拍最多连续补发的包数，把时刻表追平。绝对排表（next_send += interval）
+// pacing 绝对时刻表允许落后的最大欠账（以 packet interval 为单位）：worker 唤醒
+// 延迟后可按欠账时刻表补发到这个时间边界；该值不是一次调用可发的包数上限。
+// 绝对排表（next_send += interval）
 // 下 <一个间隔的唤醒延迟不累积（相对排表 = now+interval 会把每拍 ~1ms 的调度
 // 延迟累积成系统性降速，实测笔记本上发送速率掉到 ~220/s、队列均值 4 槽）；
 // 欠账上限防止长期队列空转把"时刻表信用"攒成后来的大突发。

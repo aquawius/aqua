@@ -73,6 +73,21 @@ struct ServerDiagnosticsSnapshot {
         // 引擎断流事件次数（AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：引擎重建渲染
         // 流、切歌的典型场景，xrun 的潜在来源）。
         std::uint64_t data_discontinuity_events = 0;
+        // WASAPI capture-clock pair for a single uninterrupted timestamp epoch. Compare
+        // endpoints only when pos_valid=true and both snapshots share stream_generation
+        // and position_epoch. Validity is explicit because device position may start at 0.
+        std::uint64_t stream_generation = 0;
+        std::uint64_t position_epoch = 0;
+        bool pos_valid = false;
+        std::uint64_t position_invalid_events = 0;
+        std::uint64_t first_device_position = 0;
+        std::uint64_t last_device_position = 0;
+        std::uint64_t first_qpc_ns = 0;
+        std::uint64_t last_qpc_ns = 0;
+        std::uint64_t first_position_captured_frames = 0;
+        std::uint64_t last_position_captured_frames = 0;
+        std::uint64_t first_position_steady_ns = 0;
+        std::uint64_t last_position_steady_ns = 0;
     } capture;
 
     // ---- capture_switch（CaptureManager 管理级状态，capture_switching_design.md §7）----
@@ -116,7 +131,7 @@ struct ServerDiagnosticsSnapshot {
 
     // ---- dispatcher（worker：编码 + 广播）----
     struct DispatcherStats {
-        // 入队 → 发出 的等待：服务端侧 capture→send（doc §7.11）。
+        // 入队到 dispatcher dequeue/start；尚未包含 codec encode 和 socket send。
         double dispatch_wait_ms = 0.0;
         double dispatch_wait_p99_ms = 0.0;
         double dispatch_wait_max_ms = 0.0;
@@ -141,19 +156,20 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t worker_wakeups = 0;
 
         // ---- pacing / 追赶（2026-10-19 补）----
-        // 这组回答"server 发得顺不顺"：catchup_drains 稳态必须为 0；>0 表示
-        // worker 被调度饿死过、或生产瞬时超过了发送能力（client 侧会看到周期性的
-        // 缺口）。这组数据此前只出现在 stop 日志行里，诊断快照里一个都没有。
+        // catchup_drains 计追赶模式 active 时发送的包数，不是 episode 数。计数增长
+        // 表示队列触发过追赶，但单凭它不能证明 worker 饿死；结合队列突发、调度延迟
+        // 与客户端缺口判断。这组数据此前只出现在 stop 日志行里，诊断快照里一个都没有。
         std::uint64_t paced_sends = 0; // pacing 模式下发出的包数（含追赶拍）
-        std::uint64_t catchup_drains = 0; // 追赶拍次数（不是"追赶事件次数"）
+        std::uint64_t catchup_drains = 0; // 追赶模式 active 时发送的包数（不是 episode 数）
         bool catchup_active = false; // 此刻是否正在追赶（逐拍状态量）
         std::uint64_t pacing_interval_ns = 0; // 有效包周期（ns）；0 = pacing 关闭
-        // 追赶阈值（编译期常量，恒已知但此前不可见）：没有它们，queue.depth_slots
-        // 的数值无法解读（6 到底是高于还是低于 8 的追赶深度？）。
+        // 追赶阈值的实际运行槽数。ServerRuntime 会按 packet interval 将毫秒水位换算；
+        // 不一定等于 runtime_config.h 里的编译期默认槽数。
         std::uint32_t catchup_depth_slots = 0; // 进入追赶的积压阈值
         std::uint32_t catchup_low_water_slots = 0; // 退出追赶的低水位（迟滞）
         std::uint32_t catchup_speedup = 0; // 追赶时的加速倍数
-        std::uint32_t max_catchup_sends = 0; // 单拍最多补发的包数
+        // 历史字段名：实际是 schedule debt 的 packet-interval 倍数，不是单拍发包数上限。
+        std::uint32_t max_catchup_sends = 0;
     } dispatcher;
 
     // ---- net：UDP 数据面 + session ----

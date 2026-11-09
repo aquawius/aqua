@@ -65,8 +65,8 @@ CLI 侧这套 `T/D/R` 由 `RateCounter`（见 第8节）维护；`SnapshotLine::
 | `jb.play_age` | **到达 → 开播**（抖动缓冲的等待） | ms | 与 `hb_age` 同名不同义（已改名） |
 | `jb.arr2spk` | **到达 → 出声** = `play_age` + 端点缓冲 | ms | 名字里**不含网络段**，不是"端到端" |
 | `net.hb_age` | 上次心跳 **ACK** 的年龄 | ms | 与音频延迟无关 |
-| `dsp.enq_delay` | 块首样本采集 → 入队 | ms | loopback 上 `qpc_position` 是"刚被渲染"，恒 ≈0；麦克风采集才会接近一个块周期 |
-| `dsp.swait` | **入队 → 发出**（pacing 等待） | ms | 不含采集段；服务端侧的"真实"总延迟 = `enq_delay + swait` |
+| `dsp.enq_delay` | 块首样本采集 → 入队 | ms | loopback 上 `qpc_position` 是"刚被渲染"，恒 ≈0；WASAPI 麦克风 QPC 标记源 packet 首样本，块时长不会自动叠加到 timestamp age；实测 mean≈0.05ms、p99≈0.5ms |
+| `dsp.swait` | **入队 → dispatcher 取帧/开始处理** | ms | 在 codec encode 和 socket send 之前；只表示 handoff 队列与 pacing 等待，不是 capture→send 总延迟 |
 | `capture.resume_gap_fr` | quiescence 恢复时按墙钟折算的缺口 | 帧 | 曾经也叫 `gap`，与序列缺口撞名 |
 
 其它约定：
@@ -269,6 +269,15 @@ xrun 的潜在来源；成簇触发，单行日志数不出次数）。
 `resume_gap_fr` 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少，
 由 `CaptureTimeline` 按块级 QPC 计算。backend 不再合成样本，因此没有
 `ssb/gsf/deficit/srun` 一类字段——服务端不制造音频。
+WASAPI clock probe 字段：`capgen` 是采集流 generation（restart 后变化），`posepoch`
+在 `DATA_DISCONTINUITY`、`TIMESTAMP_ERROR` 或 QPC 缺失后递增；`posok` 表示当前 epoch 有有效样本，
+`posdev`/`posqpc_ns`/`posfr`/`possteady_ns` 分别是同一 epoch 的首末 device position、QPC ns、
+累计 captured-frame 游标和 steady-clock ns。position/QPC 的 0 值不代表无数据，必须看 `posok`。
+只在 `posok=true` 且两次快照的 `capgen`、`posepoch` 相同时比较端点；`Δposfr` 应与 `Δposdev`
+一致，`Δposdev / Δposqpc_ns` 给设备时钟速率，`Δposfr / Δpossteady_ns` 给采集帧率。
+`pos_invalid` 统计 timestamp-error flag 或 QPC 缺失（QPC=0）的样本，`disc_ev` 保留 WASAPI discontinuity 计数；不要跨 generation
+或 epoch 计算速率。`cf` 仍是本次流的累计帧数，便于在长时间快照日志间核对总帧数增长。
+这些值由独立原子读取，单行不是跨字段事务快照；相邻包更新可能造成最多一个采集块量级的边界偏差。
 
 **pktz**（打包器）：`blk` 输入块，`by` 输入字节，`frm` 发出帧，
 `unal` 对齐错误拒绝，`drop` 待丢弃。
@@ -287,12 +296,11 @@ xrun 的潜在来源；成簇触发，单行日志数不出次数）。
 `ef` 编码失败，`df` 分发失败，`drop` 丢弃（**口径 = handoff 队列满丢**，
 与 `queue.drop` 同一个数字的别名；dispatcher 自己没有独立的网络队列丢包计数），
 `pub` 发布，`wake` worker 唤醒。
-pacing / 追赶组：`paced` pacing 模式发出的包数，`catchup` **追赶拍次数**
-（稳态必须为 0；>0 表示 worker 被调度饿死过，或生产瞬时超过了发送能力——
-client 侧会看到周期性缺口），`catchup_on` 此刻是否正在追赶（逐拍状态量），
-`period_ns` 有效包周期（ns，0 = pacing 关闭），`cu_depth`/`cu_low`/`cu_speed`/`cu_max`
-追赶阈值与加速倍数（编译期常量，恒已知）。**给出阈值才能解读 depth**：
-6 到底是高于还是低于 8 的追赶深度？
+pacing / 追赶组：`paced` pacing 模式发出的包数，`catchup` 追赶模式中发送的包数
+（不是 episode 数；`catchup_on` 是采样瞬间是否正在追赶，短 episode 可能被快照漏过），
+`period_ns` 有效包周期（ns，0 = pacing 关闭），`cu_depth`/`cu_low` 是按当前 packet interval
+换算后的**实际运行槽阈值**，`cu_speed` 是追赶倍速。`cu_max` 是历史字段名，表示 schedule
+debt 可落后的 packet interval 倍数，不是单拍最多发送包数。
 
 **net**（传输层）：`served` 本实例在服务哪几族数据面（`v4+v6` / `v4` / `v6` / `none`），
 `rx`/`tx` 收发包（**两族合计**），`rxB`/`txB` 收发字节，`rxerr`/`txerr` 收发错误
