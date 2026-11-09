@@ -20,6 +20,7 @@ set(AQUA_NET_TEST_SOURCES
         udp/network_frame_test.cpp
         udp/network_frame_boundary_test.cpp
         packet_store_test.cpp
+        packet_store_concurrency_test.cpp
         control/control_protocol_test.cpp
         control/control_server_test.cpp
         control/control_client_test.cpp

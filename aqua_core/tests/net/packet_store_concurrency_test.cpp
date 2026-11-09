@@ -1,0 +1,260 @@
+#include "aqua/net/packet_store.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+#include <vector>
+
+using aqua::net::PacketStore;
+using aqua::net::PacketStoreInput;
+using aqua::net::PacketStorePullKind;
+using aqua::net::PacketStorePushResult;
+
+namespace {
+
+constexpr std::uint16_t kPayloadBytes = 24;
+constexpr std::size_t kCapacity = 32;
+
+// 每个序号有唯一可辨认的负载：任何"串包 / 陈旧槽"都会立刻暴露。
+std::vector<std::byte> payload_for(std::uint64_t extended_sequence)
+{
+    std::vector<std::byte> bytes(kPayloadBytes);
+    for (std::uint16_t i = 0; i < kPayloadBytes; ++i) {
+        bytes[i] = static_cast<std::byte>((extended_sequence + i) & 0xFF);
+    }
+    return bytes;
+}
+
+PacketStoreInput input_for(std::uint64_t extended_sequence)
+{
+    PacketStoreInput input;
+    input.raw_sequence = static_cast<std::uint16_t>(extended_sequence & 0xFFFF);
+    input.payload_type = aqua::net::kRtpPayloadTypePcm;
+    input.timestamp = static_cast<std::uint32_t>(extended_sequence * 480ull);
+    input.ssrc = 0xAABBCCDD;
+    input.arrival_ns = extended_sequence;
+    return input;
+}
+
+// 线程内不做 gtest 断言（ASSERT 失败会 return 出线程，对端会永远等下去）。
+// 只记计数器，join 之后在主线程断言。
+struct PayloadMismatch {
+    std::atomic<std::uint64_t> count { 0 };
+    std::atomic<std::uint64_t> first_sequence { 0 };
+};
+
+bool payload_matches(const aqua::net::OwnedPacket& packet, std::uint64_t extended)
+{
+    if (packet.extended_sequence != extended || packet.payload_size != kPayloadBytes) {
+        return false;
+    }
+    const auto expected = payload_for(extended);
+    for (std::uint16_t i = 0; i < kPayloadBytes; ++i) {
+        if (packet.payload_storage[i] != expected[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void record_mismatch(PayloadMismatch& mismatch, std::uint64_t extended)
+{
+    if (mismatch.count.fetch_add(1, std::memory_order_relaxed) == 0) {
+        mismatch.first_sequence.store(extended, std::memory_order_relaxed);
+    }
+}
+
+} // namespace
+
+// producer 被 consumer 的进度节流，始终停在窗口内；consumer 落后一个 lag 再取，
+// 所以每次 pull 都必须命中，且内容必须属于该序号。
+// 这条覆盖的是"槽复用 / 发布顺序"这类会串包的错误。
+TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
+{
+    auto created = PacketStore::create(kCapacity);
+    ASSERT_TRUE(created.has_value());
+    PacketStore& store = **created;
+
+    constexpr std::uint64_t kTotal = 20000;
+    // 落后量必须小于容量，且 producer 的窗口上界要留出余量。
+    constexpr std::uint64_t kLag = 8;
+
+    std::atomic<std::uint64_t> consumer_expected { 0 };
+    std::atomic<std::uint64_t> produced { 0 };
+    std::atomic<std::uint64_t> misfires { 0 };
+    std::atomic<std::uint64_t> rejected { 0 };
+    std::atomic<bool> producer_done { false };
+    PayloadMismatch mismatch;
+
+    std::thread producer([&] {
+        std::vector<std::byte> payload;
+        for (std::uint64_t seq = 0; seq < kTotal; ++seq) {
+            // 节流：不让自己跑到窗口之外（窗口 = [floor, floor+capacity)）。
+            while (seq + 1 >= consumer_expected.load(std::memory_order_acquire) + kCapacity - 1) {
+                std::this_thread::yield();
+            }
+            payload = payload_for(seq);
+            auto input = input_for(seq);
+            input.payload = payload;
+            if (store.push(input) != PacketStorePushResult::Accepted) {
+                rejected.fetch_add(1, std::memory_order_relaxed);
+            }
+            produced.store(seq + 1, std::memory_order_release);
+        }
+        producer_done.store(true, std::memory_order_release);
+    });
+
+    std::thread consumer([&] {
+        std::uint64_t expected = 0;
+        while (expected < kTotal) {
+            // 等 producer 至少领先 kLag 个，保证该序号已经发布。
+            const auto need = expected + kLag;
+            while (produced.load(std::memory_order_acquire) < need
+                && !producer_done.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            const auto result = store.pull(expected);
+            if (result.kind == PacketStorePullKind::Packet) {
+                if (!payload_matches(result.packet, expected)) {
+                    record_mismatch(mismatch, expected);
+                }
+            }
+            else {
+                misfires.fetch_add(1, std::memory_order_relaxed);
+            }
+            consumer_expected.store(expected + 1, std::memory_order_release);
+            ++expected;
+        }
+    });
+
+    producer.join();
+    consumer.join();
+
+    EXPECT_EQ(rejected.load(), 0u) << "producer 节流后不应被拒收";
+    EXPECT_EQ(mismatch.count.load(), 0u)
+        << "首个不匹配序号: " << mismatch.first_sequence.load();
+    EXPECT_EQ(misfires.load(), 0u) << "落后 kLag 时不应缺包";
+}
+
+// consumer 与 producer 同速（lag = 1）：窗口内每包都必须命中，且跨 16 位回绕。
+TEST(PacketStoreConcurrencyTest, ConcurrentAccessAcrossWrapKeepsPayloadsIntact)
+{
+    auto created = PacketStore::create(kCapacity);
+    ASSERT_TRUE(created.has_value());
+    PacketStore& store = **created;
+
+    // 从 65500 起，跨过 65535 → 0 的回绕点。
+    constexpr std::uint64_t kBase = 65500;
+    constexpr std::uint64_t kTotal = 20000;
+
+    std::atomic<std::uint64_t> consumer_expected { kBase };
+    std::atomic<std::uint64_t> produced { kBase };
+    std::atomic<std::uint64_t> misfires { 0 };
+    std::atomic<std::uint64_t> rejected { 0 };
+    std::atomic<bool> producer_done { false };
+    PayloadMismatch mismatch;
+
+    std::thread producer([&] {
+        std::vector<std::byte> payload;
+        for (std::uint64_t i = 0; i < kTotal; ++i) {
+            const auto seq = kBase + i;
+            while (seq + 1 >= consumer_expected.load(std::memory_order_acquire) + kCapacity - 1) {
+                std::this_thread::yield();
+            }
+            payload = payload_for(seq);
+            auto input = input_for(seq);
+            input.payload = payload;
+            if (store.push(input) != PacketStorePushResult::Accepted) {
+                rejected.fetch_add(1, std::memory_order_relaxed);
+            }
+            produced.store(seq + 1, std::memory_order_release);
+        }
+        producer_done.store(true, std::memory_order_release);
+    });
+
+    std::thread consumer([&] {
+        std::uint64_t expected = kBase;
+        const auto last = kBase + kTotal;
+        while (expected < last) {
+            while (produced.load(std::memory_order_acquire) <= expected
+                && !producer_done.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            const auto result = store.pull(expected);
+            if (result.kind == PacketStorePullKind::Packet) {
+                if (!payload_matches(result.packet, expected)) {
+                    record_mismatch(mismatch, expected);
+                }
+            }
+            else {
+                misfires.fetch_add(1, std::memory_order_relaxed);
+            }
+            consumer_expected.store(expected + 1, std::memory_order_release);
+            ++expected;
+        }
+    });
+
+    producer.join();
+    consumer.join();
+
+    EXPECT_EQ(rejected.load(), 0u);
+    EXPECT_EQ(mismatch.count.load(), 0u)
+        << "首个不匹配序号: " << mismatch.first_sequence.load();
+    // lag=1 且 producer 已被看到，因此不允许缺包。
+    EXPECT_EQ(misfires.load(), 0u);
+}
+
+// consumer 明显快于 producer：缺包合法（它不等待），但任何命中都必须内容正确。
+TEST(PacketStoreConcurrencyTest, FastConsumerSeesOnlyConsistentPackets)
+{
+    auto created = PacketStore::create(kCapacity);
+    ASSERT_TRUE(created.has_value());
+    PacketStore& store = **created;
+
+    constexpr std::uint64_t kTotal = 20000;
+    std::atomic<bool> producer_done { false };
+    std::atomic<std::uint64_t> delivered { 0 };
+    std::atomic<std::uint64_t> missed { 0 };
+    PayloadMismatch mismatch;
+
+    std::thread producer([&] {
+        std::vector<std::byte> payload;
+        for (std::uint64_t seq = 0; seq < kTotal; ++seq) {
+            payload = payload_for(seq);
+            auto input = input_for(seq);
+            input.payload = payload;
+            // 这里不节流：consumer 可能已经把 floor 推过它，Late/OutOfWindow 合法。
+            (void)store.push(input);
+        }
+        producer_done.store(true, std::memory_order_release);
+    });
+
+    std::thread consumer([&] {
+        std::uint64_t expected = 0;
+        while (expected < kTotal) {
+            const auto result = store.pull(expected);
+            if (result.kind == PacketStorePullKind::Packet) {
+                if (!payload_matches(result.packet, expected)) {
+                    record_mismatch(mismatch, expected);
+                }
+                delivered.fetch_add(1, std::memory_order_relaxed);
+            }
+            else {
+                missed.fetch_add(1, std::memory_order_relaxed);
+            }
+            ++expected;
+        }
+    });
+
+    producer.join();
+    consumer.join();
+
+    EXPECT_EQ(mismatch.count.load(), 0u)
+        << "首个不匹配序号: " << mismatch.first_sequence.load();
+    EXPECT_EQ(delivered.load() + missed.load(), kTotal);
+    // 快 consumer 必然错过一部分，否则这个测试什么也没验证。
+    EXPECT_GT(missed.load(), 0u);
+}
