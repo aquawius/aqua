@@ -14,6 +14,7 @@
 #include "aqua/runtime/runtime_config.h"
 
 #include <atomic>
+#include <array>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -192,6 +193,42 @@ public:
         double block_age_p99_ms = 0.0;
     };
     [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
+    // ---- 窗口观测（P0：解释小包 swait 上升用） ----
+    // 采样点必须明确，否则数字会被误读：
+    //   enq_depth  —— **入队时**的队列深度，由 producer 在 frame_queue_.push() 成功后调用；
+    //   deq_depth  —— **出队时**的队列深度，即 send_one() 消费前的一瞬；
+    //   debt       —— 该包相对绝对时刻表的落后量（now - scheduled），只记正值；
+    //   batch      —— 一次 drain 循环里连续发出的包数。
+    // enq_before/enq_after 是 push 前/发布后 producer 游标快照；deq 是 consume callback
+    // 前快照，包含当前被处理帧。全部为 1 槽 / 100µs / 1 包的直方图，RT 侧只做加法与分桶。
+    struct WindowStats {
+        std::uint64_t enq_depth_samples = 0;
+        double enq_before_mean = 0.0;
+        double enq_before_p50 = 0.0;
+        double enq_before_p99 = 0.0;
+        std::uint32_t enq_before_peak = 0;
+        double enq_after_mean = 0.0;
+        double enq_depth_p50 = 0.0;
+        double enq_depth_p99 = 0.0;
+        std::uint32_t enq_after_peak = 0;
+        std::uint64_t deq_depth_samples = 0;
+        double deq_depth_mean = 0.0;
+        double deq_depth_p50 = 0.0;
+        double deq_depth_p99 = 0.0;
+        std::uint32_t deq_depth_peak = 0;
+        std::uint64_t debt_samples = 0;
+        double debt_mean_us = 0.0;
+        double debt_p50_us = 0.0;
+        double debt_p99_us = 0.0;
+        double debt_max_us = 0.0;
+        std::uint32_t batch_max = 0;
+        std::uint64_t reanchor_count = 0;
+        std::uint64_t debt_clamp_count = 0;
+        std::uint64_t catchup_entries = 0;
+    };
+    void note_enqueue_depth(std::uint32_t before_slots, std::uint32_t after_slots) noexcept;
+    [[nodiscard]] WindowStats take_window_stats() const noexcept;
+
     // 编码耗时分布（P0：编码能否留在 RT 路径的判据）。
     [[nodiscard]] audio::CodecTimingStats take_encode_timing() const noexcept
     {
@@ -218,6 +255,34 @@ private:
     mutable std::atomic<std::uint64_t> block_age_sum_ns_ { 0 };
     mutable std::atomic<std::uint64_t> block_age_count_ { 0 };
     mutable std::array<std::atomic<std::uint32_t>, kWaitBuckets> block_age_hist_ { };
+    void note_dequeue_depth(std::uint32_t slots) noexcept;
+    void note_debt(std::uint64_t debt_ns) noexcept;
+    void note_batch(std::uint32_t packets) noexcept;
+    void note_debt_clamp() noexcept
+    {
+        debt_clamp_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+    void note_catchup_entry() noexcept
+    {
+        catchup_entry_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+    void note_reanchor() noexcept
+    {
+        reanchor_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+    static constexpr std::size_t kDepthBuckets = 64;   // 1 槽/格，63 = ≥63
+    static constexpr std::size_t kDebtBuckets = 64;    // 100µs/格，63 = ≥6.3ms
+    static constexpr std::size_t kBatchBuckets = 16;   // 1 包/格，15 = ≥15
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_depth_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_before_depth_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> deq_depth_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDebtBuckets> debt_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kBatchBuckets> batch_hist_ { };
+    mutable std::atomic<std::uint64_t> debt_sum_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> debt_max_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> reanchor_count_ { 0 };
+    mutable std::atomic<std::uint64_t> debt_clamp_count_ { 0 };
+    mutable std::atomic<std::uint64_t> catchup_entry_count_ { 0 };
     net::UdpServer& udp_;
     std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;

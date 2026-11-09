@@ -5,6 +5,7 @@
 #include "aqua/runtime/runtime_config.h"
 
 #include <chrono>
+#include <cmath>
 
 #include <memory>
 #include <system_error>
@@ -250,6 +251,7 @@ std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_send_from_med
     // 与当前时刻偏离过多 = 时钟跳变 / 长时间停顿：就地重锚，避免追赶风暴。
     const auto slack = pacing_interval_ * config::DISPATCH_PACING_MAX_CATCHUP_SENDS;
     if (due < now - slack || due > now + std::chrono::milliseconds(500)) {
+        note_reanchor();
         pacing_anchor_wall_ = now;
         pacing_anchor_ts_ = next_ts;
         return now + pacing_interval_;
@@ -264,8 +266,10 @@ void AudioNetworkDispatcher::drain_paced(
     // （正常路径的发送速率 == 到达速率，队列永远不会自己排空），代价是
     // (阈值-1) 个包周期的**永久**附加延迟。语义见 runtime_config.h 的
     // DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS。
-    if (queue_.size_slots() >= catchup_depth_slots_) {
+    if (queue_.size_slots() >= catchup_depth_slots_
+        && !catchup_active_.load(std::memory_order_relaxed)) {
         catchup_active_.store(true, std::memory_order_relaxed);
+        note_catchup_entry();
     }
     if (catchup_active_.load(std::memory_order_relaxed)) {
         // 追赶：按 CATCHUP_SPEEDUP 倍速逐包排空（间隔缩短为 interval/SPEEDUP，
@@ -278,12 +282,14 @@ void AudioNetworkDispatcher::drain_paced(
             return;
         }
         if (send_one()) {
+            note_batch(1);
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
             if (queue_.size_slots() <= catchup_low_water_slots_) {
                 catchup_active_.store(false, std::memory_order_relaxed);
                 // 追赶改变了节奏，回到正常表时以当前媒体时间重锚。
                 schedule_reanchor_ = true;
+                note_reanchor();
             }
             next_send = now
                 + pacing_interval_ / config::DISPATCH_PACING_CATCHUP_SPEEDUP;
@@ -306,14 +312,25 @@ void AudioNetworkDispatcher::drain_paced(
     const auto earliest = now - pacing_interval_ * config::DISPATCH_PACING_MAX_CATCHUP_SENDS;
     if (next_send < earliest) {
         next_send = earliest;
+        note_debt_clamp();
     }
 #if AQUA_SERVER_RT_DEBUG_LOG
     std::uint32_t paced_batch = 0;
 #endif
+    std::uint32_t batch = 0;
     while (next_send <= now) {
+        // 排程欠账：本包的时刻表时刻已经过去多久（now - scheduled）。
+        // 只在真正要发时记一次，RT 侧成本是两次读钟 + 一次分桶。
+        const auto before_send = std::chrono::steady_clock::now();
+        const auto debt_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            before_send - next_send).count();
+        if (debt_ns > 0) {
+            note_debt(static_cast<std::uint64_t>(debt_ns));
+        }
         if (!send_one()) {
             break; // 队列空：时刻表留在原地，新帧到达时按欠账上限补发
         }
+        ++batch;
         const auto sent_at = std::chrono::steady_clock::now();
         next_send = schedule_reanchor_ ? (sent_at + pacing_interval_)
                                      : next_send_from_media(sent_at);
@@ -322,6 +339,7 @@ void AudioNetworkDispatcher::drain_paced(
         ++paced_batch;
 #endif
     }
+    note_batch(batch);
 #if AQUA_SERVER_RT_DEBUG_LOG
     // 4) 分批发送：本 tick 发出几个、队列还剩几个（空转 tick 静默）。
     if (paced_batch != 0) {
@@ -383,9 +401,158 @@ AudioNetworkDispatcher::DispatchWaitStats AudioNetworkDispatcher::take_dispatch_
     return stats;
 }
 
+namespace {
+template <std::size_t N>
+double histogram_percentile(const std::array<std::uint32_t, N>& hist,
+    std::uint64_t count, double q, double bucket_units) noexcept
+{
+    if (count == 0) {
+        return 0.0;
+    }
+    const auto target = static_cast<std::uint64_t>(std::ceil(static_cast<double>(count) * q));
+    std::uint64_t cumulative = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        cumulative += hist[i];
+        if (cumulative >= target) {
+            return static_cast<double>(i) * bucket_units;
+        }
+    }
+    return static_cast<double>(N - 1) * bucket_units;
+}
+
+template <std::size_t N>
+double histogram_mean(const std::array<std::uint32_t, N>& hist,
+    std::uint64_t count, double bucket_units) noexcept
+{
+    if (count == 0) {
+        return 0.0;
+    }
+    double weighted = 0.0;
+    for (std::size_t i = 0; i < N; ++i) {
+        weighted += static_cast<double>(i) * static_cast<double>(
+            hist[i]);
+    }
+    return weighted / static_cast<double>(count) * bucket_units;
+}
+
+template <std::size_t N>
+std::uint32_t histogram_peak(const std::array<std::uint32_t, N>& hist) noexcept
+{
+    for (std::size_t i = N; i-- > 0;) {
+        if (hist[i] != 0) {
+            return static_cast<std::uint32_t>(i);
+        }
+    }
+    return 0;
+}
+
+template <std::size_t N>
+std::uint64_t histogram_count(const std::array<std::uint32_t, N>& hist) noexcept
+{
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        total += hist[i];
+    }
+    return total;
+}
+
+template <std::size_t N>
+std::array<std::uint32_t, N> exchange_histogram(
+    std::array<std::atomic<std::uint32_t>, N>& hist) noexcept
+{
+    std::array<std::uint32_t, N> values { };
+    for (std::size_t i = 0; i < N; ++i) {
+        values[i] = hist[i].exchange(0, std::memory_order_relaxed);
+    }
+    return values;
+}
+} // namespace
+
+void AudioNetworkDispatcher::note_enqueue_depth(std::uint32_t before_slots,
+    std::uint32_t after_slots) noexcept
+{
+    // before = push 前、after = 发布后 producer 游标快照（可能为 0：consumer 立刻取走）。
+    const auto before = std::min<std::uint32_t>(before_slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
+    const auto after = std::min<std::uint32_t>(after_slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
+    enq_before_depth_hist_[before].fetch_add(1, std::memory_order_relaxed);
+    enq_depth_hist_[after].fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioNetworkDispatcher::note_dequeue_depth(std::uint32_t slots) noexcept
+{
+    // 采样点是 consume callback 之前的 tail/head 快照，**包含**本次要处理的帧。
+    const auto bucket = std::min<std::uint32_t>(slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
+    deq_depth_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioNetworkDispatcher::note_debt(std::uint64_t debt_ns) noexcept
+{
+    debt_sum_ns_.fetch_add(debt_ns, std::memory_order_relaxed);
+    std::uint64_t previous = debt_max_ns_.load(std::memory_order_relaxed);
+    while (debt_ns > previous
+        && !debt_max_ns_.compare_exchange_weak(previous, debt_ns,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {
+    }
+    const auto bucket = std::min<std::uint64_t>(debt_ns / 100000u, kDebtBuckets - 1);
+    debt_hist_[static_cast<std::size_t>(bucket)].fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioNetworkDispatcher::note_batch(std::uint32_t packets) noexcept
+{
+    if (packets == 0) {
+        return;
+    }
+    const auto bucket = std::min<std::uint32_t>(packets, static_cast<std::uint32_t>(kBatchBuckets - 1));
+    batch_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+}
+
+AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() const noexcept
+{
+    WindowStats stats;
+    const auto enq_hist = exchange_histogram(enq_depth_hist_);
+    const auto enq_before_hist = exchange_histogram(enq_before_depth_hist_);
+    const auto deq_hist = exchange_histogram(deq_depth_hist_);
+    const auto debt_hist = exchange_histogram(debt_hist_);
+    const auto batch_hist = exchange_histogram(batch_hist_);
+    const auto enqCount = histogram_count(enq_hist);
+    const auto enqBeforeCount = histogram_count(enq_before_hist);
+    const auto deqCount = histogram_count(deq_hist);
+    stats.enq_depth_samples = enqCount;
+    stats.enq_after_mean = histogram_mean(enq_hist, enqCount, 1.0);
+    stats.enq_depth_p50 = histogram_percentile(enq_hist, enqCount, 0.50, 1.0);
+    stats.enq_depth_p99 = histogram_percentile(enq_hist, enqCount, 0.99, 1.0);
+    stats.enq_after_peak = histogram_peak(enq_hist);
+    stats.enq_before_mean = histogram_mean(enq_before_hist, enqBeforeCount, 1.0);
+    stats.enq_before_p50 = histogram_percentile(enq_before_hist, enqBeforeCount, 0.50, 1.0);
+    stats.enq_before_p99 = histogram_percentile(enq_before_hist, enqBeforeCount, 0.99, 1.0);
+    stats.enq_before_peak = histogram_peak(enq_before_hist);
+    stats.deq_depth_samples = deqCount;
+    stats.deq_depth_mean = histogram_mean(deq_hist, deqCount, 1.0);
+    stats.deq_depth_p50 = histogram_percentile(deq_hist, deqCount, 0.50, 1.0);
+    stats.deq_depth_p99 = histogram_percentile(deq_hist, deqCount, 0.99, 1.0);
+    stats.deq_depth_peak = histogram_peak(deq_hist);
+    const auto debtCount = histogram_count(debt_hist);
+    const auto debtSum = debt_sum_ns_.exchange(0, std::memory_order_relaxed);
+    stats.debt_samples = debtCount;
+    stats.debt_mean_us = debtCount == 0 ? 0.0
+        : static_cast<double>(debtSum) / static_cast<double>(debtCount) / 1000.0;
+    stats.debt_p50_us = histogram_percentile(debt_hist, debtCount, 0.50, 100.0);
+    stats.debt_p99_us = histogram_percentile(debt_hist, debtCount, 0.99, 100.0);
+    stats.debt_max_us = static_cast<double>(debt_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000.0;
+    stats.batch_max = histogram_peak(batch_hist);
+    stats.reanchor_count = reanchor_count_.exchange(0, std::memory_order_relaxed);
+    stats.debt_clamp_count = debt_clamp_count_.exchange(0, std::memory_order_relaxed);
+    stats.catchup_entries = catchup_entry_count_.exchange(0, std::memory_order_relaxed);
+    return stats;
+}
+
 bool AudioNetworkDispatcher::send_one() noexcept
 {
-    return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns) noexcept {
+    return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns,
+                                        std::uint32_t depth_at_dequeue) noexcept {
+        // depth_at_dequeue = callback 前 tail/head 快照，**包含**正在交给本次 callback 的这一帧。
+        // 这就是"出队时的队列深度"（采样点明确写在这里，别处不要重复算）。
+        note_dequeue_depth(depth_at_dequeue);
         // 入队到 dispatcher dequeue/start；不含后续 codec encode 和 socket send。
         if (enqueue_ns != 0) {
             const auto now_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -457,6 +624,9 @@ bool AudioNetworkDispatcher::send_one() noexcept
             const bool contiguous = have_last_sent_
                 && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
             if (!contiguous) {
+                if (have_last_sent_) {
+                    note_reanchor();
+                }
                 pacing_anchor_wall_ = std::chrono::steady_clock::now();
                 pacing_anchor_ts_ = frame.timestamp;
                 pacing_anchored_ = true;

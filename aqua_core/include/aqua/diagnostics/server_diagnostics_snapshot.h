@@ -170,6 +170,30 @@ struct ServerDiagnosticsSnapshot {
         std::uint32_t catchup_speedup = 0; // 追赶时的加速倍数
         // 历史字段名：实际是 schedule debt 的 packet-interval 倍数，不是单拍发包数上限。
         std::uint32_t max_catchup_sends = 0;
+        // 窗口观测（P0）：采样点已固定——enq 在 push 之后、deq 在 send_one 消费前。
+        double enq_depth_p50 = 0.0;
+        double enq_depth_p99 = 0.0;
+        std::uint64_t enq_depth_samples = 0;
+        double enq_before_mean = 0.0;
+        double enq_before_p50 = 0.0;
+        double enq_before_p99 = 0.0;
+        std::uint32_t enq_before_peak = 0;
+        double enq_after_mean = 0.0;
+        std::uint32_t enq_after_peak = 0;
+        double deq_depth_p50 = 0.0;
+        double deq_depth_p99 = 0.0;
+        std::uint64_t deq_depth_samples = 0;
+        double deq_depth_mean = 0.0;
+        std::uint32_t deq_depth_peak = 0;
+        std::uint64_t debt_samples = 0;
+        double debt_mean_us = 0.0;
+        double debt_p50_us = 0.0;
+        double debt_p99_us = 0.0;
+        double debt_max_us = 0.0;
+        std::uint32_t batch_max = 0;
+        std::uint64_t reanchor_count = 0;
+        std::uint64_t debt_clamp_count = 0;
+        std::uint64_t catchup_entries = 0;
     } dispatcher;
 
     // ---- net：UDP 数据面 + session ----

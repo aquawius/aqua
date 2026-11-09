@@ -48,6 +48,11 @@ public:
         // should_notify == true 时必须真的唤醒（AudioNetworkDispatcher 用它决定
         // 是否 notify_one）。
         bool should_notify = false;
+        // Approximate queue-depth observations from existing producer cursor reads:
+        // before push, and after publish/tail reread. The latter may be zero if the
+        // consumer took the new frame immediately.
+        std::uint32_t depth_before_slots = 0;
+        std::uint32_t depth_after_slots = 0;
     };
 
     AudioFrameQueue(std::uint32_t capacity_slots,
@@ -96,9 +101,11 @@ public:
 
         const std::uint64_t head = head_.load(std::memory_order_relaxed);
         const std::uint64_t tail = tail_.load(std::memory_order_acquire);
+        const auto depth_before = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(head - tail, capacity_));
         if (head - tail >= capacity_) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
-            return { };
+            return { false, false, depth_before, depth_before };
         }
 
         const std::uint32_t index = static_cast<std::uint32_t>(head % capacity_);
@@ -129,15 +136,17 @@ public:
         }
 
         const bool should_notify = tail_after == head;
-        return { true, should_notify };
+        return { true, should_notify, depth_before, static_cast<std::uint32_t>(depth) };
     }
 
     // Consumer 必须为 nothrow、non-blocking、non-allocating 的实时安全 callable；
-    // 编译期强制 nothrow。
+    // 编译期强制 nothrow。depth_at_start 是 callback 前 tail/head 快照，包含正在交给
+    // callback 处理的当前帧；tail 只会在 callback 返回后推进。
     template <typename Consumer>
     bool consume_one_timed(Consumer&& consumer) noexcept
     {
-        static_assert(std::is_nothrow_invocable_v<Consumer&, const AudioFrame&, std::uint64_t>,
+        static_assert(std::is_nothrow_invocable_v<Consumer&, const AudioFrame&, std::uint64_t,
+                          std::uint32_t>,
             "AudioFrameQueue consumer must be noexcept");
         if (!valid_) {
             return false;
@@ -159,7 +168,7 @@ public:
             .kind = static_cast<AudioFrameKind>(kinds_[index]),
         };
 
-        consumer(frame, enqueue_ns_[index]);
+        consumer(frame, enqueue_ns_[index], static_cast<std::uint32_t>(head - tail));
 
         // 只有当 consumer 读完该槽后，producer 才能复用它。
         tail_.store(tail + 1, std::memory_order_release);

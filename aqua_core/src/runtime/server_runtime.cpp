@@ -814,6 +814,32 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.encode_mean_us = enc.mean_us;
         snapshot.dispatcher.encode_p99_us = enc.p99_us;
         snapshot.dispatcher.encode_max_us = enc.max_us;
+        const auto win = dispatcher_.take_window_stats();
+        snapshot.dispatcher.enq_depth_p50 = win.enq_depth_p50;
+        snapshot.dispatcher.enq_depth_p99 = win.enq_depth_p99;
+        snapshot.dispatcher.deq_depth_p50 = win.deq_depth_p50;
+        snapshot.dispatcher.deq_depth_p99 = win.deq_depth_p99;
+        snapshot.dispatcher.debt_p50_us = win.debt_p50_us;
+        snapshot.dispatcher.debt_p99_us = win.debt_p99_us;
+        snapshot.dispatcher.batch_max = win.batch_max;
+        snapshot.dispatcher.enq_depth_samples = win.enq_depth_samples;
+        snapshot.dispatcher.enq_before_mean = win.enq_before_mean;
+        snapshot.dispatcher.enq_before_p50 = win.enq_before_p50;
+        snapshot.dispatcher.enq_before_p99 = win.enq_before_p99;
+        snapshot.dispatcher.enq_before_peak = win.enq_before_peak;
+        snapshot.dispatcher.enq_after_mean = win.enq_after_mean;
+        snapshot.dispatcher.enq_after_peak = win.enq_after_peak;
+        snapshot.dispatcher.deq_depth_samples = win.deq_depth_samples;
+        snapshot.dispatcher.deq_depth_mean = win.deq_depth_mean;
+        snapshot.dispatcher.deq_depth_peak = win.deq_depth_peak;
+        snapshot.dispatcher.debt_samples = win.debt_samples;
+        snapshot.dispatcher.debt_mean_us = win.debt_mean_us;
+        snapshot.dispatcher.debt_max_us = win.debt_max_us;
+        snapshot.dispatcher.reanchor_count = win.reanchor_count;
+        snapshot.dispatcher.debt_clamp_count = win.debt_clamp_count;
+        snapshot.dispatcher.catchup_entries = win.catchup_entries;
+        snapshot.dispatcher.catchup_depth_slots = dispatcher_.catchup_depth_slots();
+        snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
     }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
@@ -973,6 +999,9 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         }
 #endif
         if (result.accepted) {
+            // 入队时深度（producer 视角，push 之后的游标快照）。与出队深度分开记，
+            // 两者之差就是"这一帧在队列里停留期间又被追加了多少"。
+            dispatcher_.note_enqueue_depth(result.depth_before_slots, result.depth_after_slots);
             // 块龄：从块首样本被采集到此刻入队。这是"引擎块大小"对延迟的直接贡献。
             if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
                 dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
