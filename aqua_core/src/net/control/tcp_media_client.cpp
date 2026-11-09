@@ -9,7 +9,7 @@
 #include <optional>
 #include <utility>
 
-namespace aqua::control {
+namespace aqua::net {
 
 namespace {
 
@@ -225,4 +225,4 @@ void TcpMediaClient::read_loop(std::stop_token stoken) noexcept
     running_.store(false, std::memory_order_release);
 }
 
-} // namespace aqua::control
+} // namespace aqua::net

@@ -258,7 +258,7 @@ bool ClientRuntime::start()
     const auto handshake = control_.connect(config_.client_name, /*capabilities*/ 0);
     if (!handshake) {
         log_error_fmt("ClientRuntime: control-plane handshake failed: {}",
-            control::control_client_error_name(handshake.error()));
+            net::control_client_error_name(handshake.error()));
         stop_locked();
         return false;
     }
@@ -300,7 +300,7 @@ bool ClientRuntime::start()
     // proto keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
     // 即 Degraded（supervision 观察到后 stop + 退出），不重试。
     control_.start_keepalive(connect_result_.session_id, config::CONTROL_KEEPALIVE_INTERVAL,
-        [gate = callback_gate_](control::ControlClient::KeepaliveStatus status) noexcept {
+        [gate = callback_gate_](net::ControlClient::KeepaliveStatus status) noexcept {
             gate->invoke([status](ClientRuntime& owner) noexcept {
                 owner.on_control_plane_dead(status);
             });
@@ -326,7 +326,7 @@ bool ClientRuntime::start()
             config_.rpc_ip, config_.rpc_port, connect_result_.session_id);
         if (!subscribed) {
             log_error_fmt("ClientRuntime: failed to open TCP media channel: {}",
-                control::tcp_media_error_name(subscribed.error()));
+                net::tcp_media_error_name(subscribed.error()));
             stop_locked();
             return false;
         }
@@ -334,7 +334,7 @@ bool ClientRuntime::start()
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
-                    const control::TcpMediaClient::FrameInfo& info,
+                    const net::TcpMediaClient::FrameInfo& info,
                     std::span<const std::byte> payload) {
                     // 先喂观测链（estimator → controller → target），再入 JB：
                     // 与 UDP 路径的先后关系一致。
@@ -353,7 +353,7 @@ bool ClientRuntime::start()
                 });
             !started) {
             log_error_fmt("ClientRuntime: failed to start TCP media reader: {}",
-                control::tcp_media_error_name(started.error()));
+                net::tcp_media_error_name(started.error()));
             stop_locked();
             return false;
         }
@@ -1459,7 +1459,7 @@ void ClientRuntime::on_network_liveness_failure(std::uint32_t consecutive_misses
     }
 }
 
-void ClientRuntime::on_control_plane_dead(control::ControlClient::KeepaliveStatus status) noexcept
+void ClientRuntime::on_control_plane_dead(net::ControlClient::KeepaliveStatus status) noexcept
 {
     // 控制面死亡即 Degraded（supervision 观察到后 stop + 退出），不重试：
     // TCP 断了 ping 救不回来，会话没了重 ping 也没用。幂等 latch。
@@ -1470,7 +1470,7 @@ void ClientRuntime::on_control_plane_dead(control::ControlClient::KeepaliveStatu
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
                 log_warn_fmt("client runtime degraded: control plane dead ({})",
-                    status == control::ControlClient::KeepaliveStatus::SessionGone
+                    status == net::ControlClient::KeepaliveStatus::SessionGone
                         ? "session gone"
                         : "transport dead");
                 return;

@@ -33,7 +33,7 @@
 #include <thread>
 #include <vector>
 
-namespace aqua::control {
+namespace aqua::net {
 
 enum class ControlClientError {
     InvalidAddress, // 不是 IP 字面量
@@ -129,6 +129,6 @@ private:
     std::jthread keepalive_thread_;
 };
 
-} // namespace aqua::control
+} // namespace aqua::net
 
 #endif // AQUA_NET_CONTROL_CONTROL_CLIENT_H

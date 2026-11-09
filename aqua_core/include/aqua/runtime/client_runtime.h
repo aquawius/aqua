@@ -205,13 +205,13 @@ public:
     // 锁内按值拷贝：start() 在 lifecycle_mutex_ 下写，C API/JNI 轮询线程可
     // 在 start() 阻塞于 gRPC 时并发读；返回引用会造成 std::string 撕裂。
     // take_diagnostics_snapshot() 同样持锁，此处对称处理。
-    [[nodiscard]] control::ConnectResult connect_result() const noexcept
+    [[nodiscard]] net::ConnectResult connect_result() const noexcept
     {
         try {
             std::lock_guard lock(lifecycle_mutex_);
             return connect_result_;
         } catch (...) {
-            return control::ConnectResult { };
+            return net::ConnectResult { };
         }
     }
     [[nodiscard]] double jb_water_level() const noexcept;
@@ -370,7 +370,7 @@ private:
     void on_reanchor_sanity_failure(std::uint64_t rejections) noexcept;
     // 控制面死亡（proto keepalive 首次非 Ok：传输中断或会话已不在）：
     // 直接 Degraded（supervision 观察到后 stop + 退出），不重试。
-    void on_control_plane_dead(control::ControlClient::KeepaliveStatus status) noexcept;
+    void on_control_plane_dead(net::ControlClient::KeepaliveStatus status) noexcept;
     // 设备事件合并窗口触发后的决策转发（ioc 线程；lifecycle_mutex_ 串行化）。
     void service_devices_changed() noexcept;
     // 错误通道维护：置位新错误 / 恢复清零，值变化时递增纪元（见 audio_error_state_）。
@@ -390,10 +390,10 @@ private:
     audio::PlaybackFormatStage playback_format_stage_;
     audio::AudioFormat playback_endpoint_format_ { };
     std::atomic<std::uint64_t> playback_format_overflow_ { 0 };
-    control::ControlClient control_;
+    net::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。
-    control::TcpMediaClient tcp_media_;
+    net::TcpMediaClient tcp_media_;
     // 连续速率执行器（S5）：把水位误差变成 ±0.5% 的播放速度修正，
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     audio::RateActuator rate_actuator_;
@@ -444,7 +444,7 @@ private:
     std::uint32_t frame_bytes_ = 0;
     // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。
     std::uint32_t sample_rate_ = 0;
-    control::ConnectResult connect_result_;
+    net::ConnectResult connect_result_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
     // 错误通道与事件纪元打包进同一个 64 位原子：低 8 位 = AudioError，

@@ -31,7 +31,7 @@
 #include <thread>
 #include <vector>
 
-namespace aqua::control {
+namespace aqua::net {
 
 // TCP 媒体通道自己的失败分类：传输层的失败不该混进控制面的错误码（控制面
 // 建连成功之后才谈得上媒体通道）。
@@ -123,6 +123,6 @@ private:
     std::vector<std::byte> frame_buffer_;
 };
 
-} // namespace aqua::control
+} // namespace aqua::net
 
 #endif // AQUA_NET_CONTROL_TCP_MEDIA_CLIENT_H

@@ -226,7 +226,7 @@ private:
     audio::CaptureTimeline timeline_;
     audio::AudioFrameQueue frame_queue_;
     AudioNetworkDispatcher dispatcher_;
-    std::unique_ptr<control::ControlServer> control_;
+    std::unique_ptr<net::ControlServer> control_;
     std::jthread control_thread_;
     struct ReapState {
         using Strand = asio::strand<asio::io_context::executor_type>;

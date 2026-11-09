@@ -6,7 +6,7 @@
 
 #include <utility>
 
-namespace aqua::control {
+namespace aqua::net {
 
 namespace {
 
@@ -466,4 +466,4 @@ void ControlServer::close_all() noexcept
     bound_port_.store(0, std::memory_order_release);
 }
 
-} // namespace aqua::control
+} // namespace aqua::net

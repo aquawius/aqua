@@ -10,12 +10,12 @@
 
 namespace {
 
-namespace control = aqua::control;
+namespace net = aqua::net;
 namespace audio = aqua::audio;
 
 struct Fixture {
     aqua::session::SessionManager sessions;
-    std::unique_ptr<control::ControlServer> server;
+    std::unique_ptr<net::ControlServer> server;
     std::jthread thread;
 
     ~Fixture()
@@ -28,7 +28,7 @@ struct Fixture {
 
     bool start()
     {
-        control::ControlServerConfig config;
+        net::ControlServerConfig config;
         config.ipv4 = "127.0.0.1";
         config.tcp_port = 0;
         config.udp_port = 50000;
@@ -38,7 +38,7 @@ struct Fixture {
             175,
             false,
         };
-        server = std::make_unique<control::ControlServer>(sessions, std::move(config));
+        server = std::make_unique<net::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();
             return false;
@@ -55,11 +55,11 @@ TEST(ControlClientTest, ConnectDerivesDataPlaneAddressFromControlConnection)
     Fixture fixture;
     ASSERT_TRUE(fixture.start());
 
-    control::ControlClient client;
+    net::ControlClient client;
     ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
 
-    const auto result = client.connect("client-probe", control::capability::kOpus);
-    ASSERT_TRUE(result.has_value()) << control::control_client_error_name(result.error());
+    const auto result = client.connect("client-probe", net::capability::kOpus);
+    ASSERT_TRUE(result.has_value()) << net::control_client_error_name(result.error());
     EXPECT_NE(result->session_id, 0u);
     EXPECT_EQ(result->udp_address, "127.0.0.1"); // 由控制连接推导，不是服务端下发
     EXPECT_EQ(result->udp_port, 50000);
@@ -80,18 +80,18 @@ TEST(ControlClientTest, ConnectToClosedPortFails)
     const auto port = probe.local_endpoint().port();
     probe.close();
 
-    control::ControlClient client;
+    net::ControlClient client;
     const auto connected = client.connect_to_server("127.0.0.1", port);
     EXPECT_FALSE(connected.has_value());
-    EXPECT_EQ(connected.error(), control::ControlClientError::ConnectFailed);
+    EXPECT_EQ(connected.error(), net::ControlClientError::ConnectFailed);
 }
 
 TEST(ControlClientTest, ConnectRejectsNonLiteralAddress)
 {
-    control::ControlClient client;
+    net::ControlClient client;
     const auto connected = client.connect_to_server("localhost", 50051);
     EXPECT_FALSE(connected.has_value());
-    EXPECT_EQ(connected.error(), control::ControlClientError::InvalidAddress);
+    EXPECT_EQ(connected.error(), net::ControlClientError::InvalidAddress);
 }
 
 TEST(ControlClientTest, KeepaliveReportsSessionGone)
@@ -99,20 +99,20 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
     Fixture fixture;
     ASSERT_TRUE(fixture.start());
 
-    control::ControlClient client;
+    net::ControlClient client;
     ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
     const auto result = client.connect("client-probe", 0);
     ASSERT_TRUE(result.has_value());
 
-    auto promise = std::make_shared<std::promise<control::ControlClient::KeepaliveStatus>>();
+    auto promise = std::make_shared<std::promise<net::ControlClient::KeepaliveStatus>>();
     auto future = promise->get_future();
     client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
-        [promise](control::ControlClient::KeepaliveStatus status) { promise->set_value(status); });
+        [promise](net::ControlClient::KeepaliveStatus status) { promise->set_value(status); });
 
     // 服务端删掉会话：下一次探活应得到 session_valid=false。
     ASSERT_TRUE(client.disconnect(result->session_id));
 
     ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
-    EXPECT_EQ(future.get(), control::ControlClient::KeepaliveStatus::SessionGone);
+    EXPECT_EQ(future.get(), net::ControlClient::KeepaliveStatus::SessionGone);
     client.stop_keepalive();
 }

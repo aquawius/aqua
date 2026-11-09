@@ -103,7 +103,7 @@ const char* channels_label(std::uint32_t channels)
 
 // 音频格式摘要（遥测面板第二行）。字段与 Android 的「音频格式」卡一致：
 //   采样率 · 声道 · 编码 · 位深 · 码率 · 帧长
-std::string audio_format_text(const aqua::control::ConnectResult& result)
+std::string audio_format_text(const aqua::net::ConnectResult& result)
 {
     const aqua::audio::AudioFormat& f = result.audio_format;
     if (!f.is_valid()) {
@@ -136,7 +136,7 @@ std::string audio_format_text(const aqua::control::ConnectResult& result)
 
 // 连接成功后的状态行：会话号 + 服务端通告的数据面地址 + 音频格式。
 std::string connected_text(const SessionConfig& config,
-    const aqua::control::ConnectResult& result)
+    const aqua::net::ConnectResult& result)
 {
     std::string text = "已连接 " + endpoint_text(config);
     if (result.session_id != 0) {
@@ -451,7 +451,7 @@ void ClientSession::worker_main(SessionConfig config)
 
         // 会话固定信息先落到快照里（遥测面板直接读，不从 status_detail 反解析），
         // 再发布 Connected —— 同一条线程，UI 不可能看到半份状态。
-        const aqua::control::ConnectResult result = runtime->connect_result();
+        const aqua::net::ConnectResult result = runtime->connect_result();
         const std::string plane = result.udp_address.empty()
             ? std::string()
             : result.udp_address + ":" + std::to_string(result.udp_port);

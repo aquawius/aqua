@@ -8,7 +8,7 @@
 #include <cstring>
 #include <utility>
 
-namespace aqua::control {
+namespace aqua::net {
 
 namespace {
 
@@ -258,4 +258,4 @@ void ControlClient::stop_keepalive() noexcept
     keepalive_thread_.join();
 }
 
-} // namespace aqua::control
+} // namespace aqua::net

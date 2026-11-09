@@ -13,7 +13,7 @@
 
 namespace {
 
-namespace control = aqua::control;
+namespace net = aqua::net;
 namespace audio = aqua::audio;
 
 constexpr std::uint16_t kUdpPort = 50000;
@@ -62,7 +62,7 @@ public:
         if (!connected_) {
             return false;
         }
-        const auto wire = control::encode_message(msg);
+        const auto wire = net::encode_message(msg);
         if (wire.empty()) {
             return false;
         }
@@ -88,22 +88,22 @@ public:
         if (!connected_) {
             return { };
         }
-        std::array<std::byte, control::kFrameHeaderBytes> header { };
+        std::array<std::byte, net::kFrameHeaderBytes> header { };
         std::error_code ec;
         asio::read(socket_, asio::buffer(header.data(), header.size()), ec);
         if (ec) {
             return { };
         }
-        const auto parsed = control::parse_header(
-            std::span<const std::byte, control::kFrameHeaderBytes>(header.data(), header.size()));
+        const auto parsed = net::parse_header(
+            std::span<const std::byte, net::kFrameHeaderBytes>(header.data(), header.size()));
         if (!parsed) {
             return { };
         }
-        std::vector<std::byte> frame(control::kFrameHeaderBytes + parsed->body_len);
+        std::vector<std::byte> frame(net::kFrameHeaderBytes + parsed->body_len);
         std::copy(header.begin(), header.end(), frame.begin());
         if (parsed->body_len != 0) {
             asio::read(socket_,
-                asio::buffer(frame.data() + control::kFrameHeaderBytes, parsed->body_len), ec);
+                asio::buffer(frame.data() + net::kFrameHeaderBytes, parsed->body_len), ec);
             if (ec) {
                 return { };
             }
@@ -119,7 +119,7 @@ private:
 
 struct ServerFixture {
     aqua::session::SessionManager sessions;
-    std::unique_ptr<control::ControlServer> server;
+    std::unique_ptr<net::ControlServer> server;
     std::jthread thread;
 
     ~ServerFixture()
@@ -132,7 +132,7 @@ struct ServerFixture {
 
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort)
     {
-        control::ControlServerConfig config;
+        net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
         config.ipv6 = std::move(ipv6);
         config.tcp_port = 0; // 内核分配，避免端口冲突
@@ -143,7 +143,7 @@ struct ServerFixture {
             kFrameCount,
             false,
         };
-        server = std::make_unique<control::ControlServer>(sessions, std::move(config));
+        server = std::make_unique<net::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();
             return false;
@@ -153,10 +153,10 @@ struct ServerFixture {
     }
 };
 
-[[nodiscard]] control::ConnectAck connect_and_wait(Probe& probe, const std::string& name,
+[[nodiscard]] net::ConnectAck connect_and_wait(Probe& probe, const std::string& name,
     std::uint32_t capabilities = 0)
 {
-    control::ConnectRequest request;
+    net::ConnectRequest request;
     request.client_name = name;
     request.capabilities = capabilities;
     if (!probe.send(request)) {
@@ -166,12 +166,12 @@ struct ServerFixture {
     if (wire.empty()) {
         return { };
     }
-    const auto frame = control::split_frame(wire);
-    if (!frame || frame->type != control::MessageType::ConnectAck) {
+    const auto frame = net::split_frame(wire);
+    if (!frame || frame->type != net::MessageType::ConnectAck) {
         return { };
     }
-    control::ConnectAck ack;
-    if (!control::decode_message(frame->body, ack)) {
+    net::ConnectAck ack;
+    if (!net::decode_message(frame->body, ack)) {
         return { };
     }
     return ack;
@@ -186,9 +186,9 @@ TEST(ControlServerTest, ConnectReturnsSessionAndGeometry)
 
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
-    const auto ack = connect_and_wait(probe, "probe", control::capability::kOpus);
+    const auto ack = connect_and_wait(probe, "probe", net::capability::kOpus);
 
-    ASSERT_EQ(ack.status, control::StatusCode::Ok);
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
     EXPECT_NE(ack.session_id, 0u);
     EXPECT_EQ(ack.udp_port, kUdpPort);
     EXPECT_EQ(ack.frame_count, kFrameCount);
@@ -204,41 +204,41 @@ TEST(ControlServerTest, KeepaliveTracksSessionLifecycle)
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
     const auto ack = connect_and_wait(probe, "probe");
-    ASSERT_EQ(ack.status, control::StatusCode::Ok);
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
     ASSERT_NE(ack.session_id, 0u);
 
-    control::KeepaliveRequest keepalive;
+    net::KeepaliveRequest keepalive;
     keepalive.session_id = ack.session_id;
     ASSERT_TRUE(probe.send(keepalive));
     const auto alive_wire = probe.receive();
     ASSERT_FALSE(alive_wire.empty());
-    const auto alive_frame = control::split_frame(alive_wire);
+    const auto alive_frame = net::split_frame(alive_wire);
     ASSERT_TRUE(alive_frame.has_value());
-    control::KeepaliveAck alive;
-    ASSERT_TRUE(control::decode_message(alive_frame->body, alive));
-    EXPECT_EQ(alive.status, control::StatusCode::Ok);
+    net::KeepaliveAck alive;
+    ASSERT_TRUE(net::decode_message(alive_frame->body, alive));
+    EXPECT_EQ(alive.status, net::StatusCode::Ok);
     EXPECT_TRUE(alive.session_valid);
 
-    control::DisconnectRequest disconnect;
+    net::DisconnectRequest disconnect;
     disconnect.session_id = ack.session_id;
     ASSERT_TRUE(probe.send(disconnect));
     const auto gone_wire = probe.receive();
     ASSERT_FALSE(gone_wire.empty());
-    const auto gone_frame = control::split_frame(gone_wire);
+    const auto gone_frame = net::split_frame(gone_wire);
     ASSERT_TRUE(gone_frame.has_value());
-    control::DisconnectAck gone;
-    ASSERT_TRUE(control::decode_message(gone_frame->body, gone));
-    EXPECT_EQ(gone.status, control::StatusCode::Ok);
+    net::DisconnectAck gone;
+    ASSERT_TRUE(net::decode_message(gone_frame->body, gone));
+    EXPECT_EQ(gone.status, net::StatusCode::Ok);
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
 
     // 会话已不在：valid=false（客户端应停止，而不是重试）。
     ASSERT_TRUE(probe.send(keepalive));
     const auto invalid_wire = probe.receive();
     ASSERT_FALSE(invalid_wire.empty());
-    const auto invalid_frame = control::split_frame(invalid_wire);
+    const auto invalid_frame = net::split_frame(invalid_wire);
     ASSERT_TRUE(invalid_frame.has_value());
-    control::KeepaliveAck invalid;
-    ASSERT_TRUE(control::decode_message(invalid_frame->body, invalid));
+    net::KeepaliveAck invalid;
+    ASSERT_TRUE(net::decode_message(invalid_frame->body, invalid));
     EXPECT_FALSE(invalid.session_valid);
 }
 
@@ -250,7 +250,7 @@ TEST(ControlServerTest, ConnectRejectsEmptyClientName)
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
     const auto ack = connect_and_wait(probe, "");
-    EXPECT_EQ(ack.status, control::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
     EXPECT_EQ(ack.session_id, 0u);
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
 }
@@ -263,22 +263,22 @@ TEST(ControlServerTest, UnknownMessageTypeIsAnsweredWithError)
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
     // 帧头合法、类型未知：服务端应回 Error(InvalidArgument) 而不是断开。
-    const auto wire = control::make_frame(static_cast<control::MessageType>(0x7E), { });
+    const auto wire = net::make_frame(static_cast<net::MessageType>(0x7E), { });
     ASSERT_TRUE(probe.send_raw(wire));
     const auto reply_wire = probe.receive();
     ASSERT_FALSE(reply_wire.empty());
-    const auto frame = control::split_frame(reply_wire);
+    const auto frame = net::split_frame(reply_wire);
     ASSERT_TRUE(frame.has_value());
-    EXPECT_EQ(frame->type, control::MessageType::Error);
-    control::ErrorMessage error;
-    ASSERT_TRUE(control::decode_message(frame->body, error));
-    EXPECT_EQ(error.status, control::StatusCode::InvalidArgument);
+    EXPECT_EQ(frame->type, net::MessageType::Error);
+    net::ErrorMessage error;
+    ASSERT_TRUE(net::decode_message(frame->body, error));
+    EXPECT_EQ(error.status, net::StatusCode::InvalidArgument);
 }
 
 TEST(ControlServerTest, StartRejectsInvalidConfig)
 {
     aqua::session::SessionManager sessions;
-    control::ControlServerConfig config;
+    net::ControlServerConfig config;
     config.ipv4 = "127.0.0.1";
     config.udp_port = 0; // 握手下发的数据面端口非法
     config.profile = aqua::session::StreamProfile {
@@ -287,18 +287,18 @@ TEST(ControlServerTest, StartRejectsInvalidConfig)
         kFrameCount,
         false,
     };
-    control::ControlServer server(sessions, config);
+    net::ControlServer server(sessions, config);
     const auto started = server.start();
     ASSERT_FALSE(started.has_value());
-    EXPECT_EQ(started.error(), control::ControlError::InvalidConfig);
+    EXPECT_EQ(started.error(), net::ControlError::InvalidConfig);
 
     // 两族都关：同样非法（没有可服务的地址族）。
     config.ipv4.clear();
     config.udp_port = kUdpPort;
-    control::ControlServer empty(sessions, config);
+    net::ControlServer empty(sessions, config);
     const auto empty_started = empty.start();
     ASSERT_FALSE(empty_started.has_value());
-    EXPECT_EQ(empty_started.error(), control::ControlError::InvalidConfig);
+    EXPECT_EQ(empty_started.error(), net::ControlError::InvalidConfig);
 }
 
 TEST(ControlServerTest, V6OnlyListenerDoesNotAcceptV4)
@@ -314,7 +314,7 @@ TEST(ControlServerTest, V6OnlyListenerDoesNotAcceptV4)
     Probe v6(fixture.server->bound_port(), true);
     ASSERT_TRUE(v6.connected());
     const auto ack = connect_and_wait(v6, "v6-probe");
-    EXPECT_EQ(ack.status, control::StatusCode::Ok);
+    EXPECT_EQ(ack.status, net::StatusCode::Ok);
 
     // ……而 v4 客户端连同一端口应当被拒（没有 v4 listener，不是"降级接受"）。
     Probe v4(fixture.server->bound_port(), false);

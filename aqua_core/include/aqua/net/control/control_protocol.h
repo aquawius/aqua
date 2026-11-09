@@ -32,7 +32,7 @@
 #include <string>
 #include <vector>
 
-namespace aqua::control {
+namespace aqua::net {
 
 inline constexpr std::uint16_t kProtocolMagic = 0x4151; // 'A''Q'
 inline constexpr std::uint8_t kProtocolVersion = 1;
@@ -310,6 +310,6 @@ struct FrameView {
     return MessageType::Error;
 }
 
-} // namespace aqua::control
+} // namespace aqua::net
 
 #endif // AQUA_NET_CONTROL_CONTROL_PROTOCOL_H

@@ -603,7 +603,7 @@ bool ServerRuntime::start()
 
     // 控制面：与数据面**共用每个族的绑定地址**（D8）。只对实际绑定成功的族开监听，
     // 于是"能连上控制面 ⟹ 该族数据面在服务"由构造成立，不再需要运行期族准入。
-    control::ControlServerConfig control_config;
+    net::ControlServerConfig control_config;
     if (bind_outcome.served.v4 && v4_plane->bind) {
         control_config.ipv4 = v4_plane->bind->address;
     }
@@ -616,14 +616,14 @@ bool ServerRuntime::start()
     // TCP 媒体通道的单帧上限：与 UDP 的 payload 预算同源，两种传输共用一套帧格式。
     control_config.max_media_frame_bytes = static_cast<std::uint16_t>(
         net::kRtpHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
-    control_ = std::make_unique<control::ControlServer>(*sessions_, std::move(control_config));
+    control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     // 编码后的帧同时投递给 TCP 订阅者（没有订阅者时是一条空路径）。
     dispatcher_.set_media_fanout([this](std::shared_ptr<const std::vector<std::byte>> frame) {
         return control_ ? control_->broadcast_media(std::move(frame)) : std::size_t { 0 };
     });
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("ServerRuntime: control plane failed to start: {}",
-            control::control_error_name(control_started.error()));
+            net::control_error_name(control_started.error()));
         stop_locked();
         return false;
     }

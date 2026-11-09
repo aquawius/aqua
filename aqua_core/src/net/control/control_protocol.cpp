@@ -3,7 +3,7 @@
 #include <cstring>
 #include <string_view>
 
-namespace aqua::control {
+namespace aqua::net {
 
 namespace {
 
@@ -458,4 +458,4 @@ bool decode_message(std::span<const std::byte> body, MediaFrame& out)
     out = std::move(msg);
     return true;
 }
-} // namespace aqua::control
+} // namespace aqua::net

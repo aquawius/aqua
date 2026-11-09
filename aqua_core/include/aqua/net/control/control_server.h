@@ -31,7 +31,7 @@
 #include <string>
 #include <vector>
 
-namespace aqua::control {
+namespace aqua::net {
 
 enum class ControlError {
     InvalidConfig, // 地址/端口/几何非法
@@ -139,6 +139,6 @@ private:
     std::atomic<std::size_t> media_subscribers_ { 0 };
 };
 
-} // namespace aqua::control
+} // namespace aqua::net
 
 #endif // AQUA_NET_CONTROL_CONTROL_SERVER_H
