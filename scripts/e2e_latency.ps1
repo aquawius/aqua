@@ -1,0 +1,241 @@
+<#
+.SYNOPSIS
+    Aqua 端到端延迟实测：本机环回，或跨机（WiFi 双机）。
+
+.DESCRIPTION
+    三种角色：
+
+      -Role both    本机同时起 server + client（默认，环回）
+      -Role server  只起 server，诊断留在这台机器（WiFi 实测用）
+      -Role client  只起 client，连到 -ServerIp 指定的机器（WiFi 实测用）
+
+    延迟必须分段看，不要只看一个数（doc/architecture_v2.md §7.11）：
+
+      服务端 swait   : 入队 → 发出（capture→send 的近似）
+      客户端 age     : 到达 → 开播（抖动缓冲的等待）
+      客户端 e2e     : age + 端点缓冲（到达 → 出声）
+      采集→出声      : swait + e2e（**不含网络传输**；跨机时钟同步后才有那一段）
+
+    采集的是**服务端机器的系统输出**，所以测试音要在服务端那台机器上播放——
+    -Role server / -Role both 会自动播；纯 client 模式不播。
+
+.PARAMETER ServerIp
+    服务器的地址。默认 127.0.0.1（环回）。WiFi 实测时填服务器的局域网 IP。
+
+.PARAMETER Codec
+    pcm | opus。默认 pcm。
+
+.PARAMETER Transport
+    udp | tcp。默认 udp（低延迟路径）。
+
+.PARAMETER Seconds
+    采样时长（秒）。默认 30；长跑用 600。
+
+.PARAMETER SkipStartupSec
+    汇总时跳过开头的秒数（默认 5）。启动阶段设备打开 + pre-roll 会把首秒的
+    播放延迟抬到接近 1 秒，那是瞬态，不是稳态。
+
+.EXAMPLE
+    .\scripts\e2e_latency.ps1
+
+.EXAMPLE
+    # WiFi：服务器机器
+    .\scripts\e2e_latency.ps1 -Role server -Seconds 300 -Tag wifi
+
+.EXAMPLE
+    # WiFi：客户端机器（换成服务器实际 IP）
+    .\scripts\e2e_latency.ps1 -Role client -ServerIp 192.168.1.42 -Seconds 300 -Tag wifi
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('both', 'server', 'client')]
+    [string]$Role = 'both',
+
+    [string]$ServerIp = '127.0.0.1',
+    [int]$ServerPort = 50051,
+    [int]$UdpPort = 50000,
+
+    [ValidateSet('pcm', 'opus')]
+    [string]$Codec = 'pcm',
+
+    [ValidateSet('udp', 'tcp')]
+    [string]$Transport = 'udp',
+
+    [int]$Seconds = 30,
+
+    [string]$Tag = '',
+
+    [string]$BuildDir = '',
+
+    [int]$SkipStartupSec = 5,
+
+    [switch]$NoAudio
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+if ([string]::IsNullOrWhiteSpace($BuildDir)) {
+    $BuildDir = Join-Path $root 'cmake_build\windows-x64-debug\aqua_app\Debug'
+}
+$serverExe = Join-Path $BuildDir 'aqua_server_cli.exe'
+$clientExe = Join-Path $BuildDir 'aqua_client_cli.exe'
+
+$outDir = Join-Path $root 'temp\e2e'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$stamp = Get-Date -Format 'MMdd-HHmmss'
+if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = "$Codec-$Transport" }
+$base = "$stamp-$Tag-$Role"
+$serverLog = Join-Path $outDir "server-$base.log"
+$clientLog = Join-Path $outDir "client-$base.log"
+
+function Assert-Exe([string]$path, [string]$name) {
+    if (-not (Test-Path $path)) {
+        throw "找不到 $name：$path`n先构建，或用 -BuildDir 指定目录。"
+    }
+}
+
+# 汇总统计：跳过开头 N 行（1Hz 诊断，N 行 ≈ N 秒）。
+function Get-Stat {
+    param($Lines, [string]$Pattern, [int]$Skip = 0)
+
+    $items = @($Lines)
+    if ($null -eq $items -or $items.Count -eq 0) { return $null }
+    if ($Skip -gt 0) {
+        if ($items.Count -le $Skip) { return $null }
+        $items = $items[$Skip..($items.Count - 1)]
+    }
+    $vals = foreach ($item in $items) {
+        if ($item.Line -match $Pattern) { [double]$matches[1] }
+    }
+    $vals = @($vals)
+    if ($vals.Count -eq 0) { return $null }
+    $m = $vals | Measure-Object -Average -Minimum -Maximum
+    [pscustomobject]@{
+        Mean = [Math]::Round($m.Average, 2)
+        Min  = [Math]::Round($m.Minimum, 2)
+        Max  = [Math]::Round($m.Maximum, 2)
+        N    = $vals.Count
+    }
+}
+
+function Show-Stat([string]$Label, $Stat, [string]$Unit = 'ms') {
+    if ($null -eq $Stat) {
+        Write-Host ("  {0,-18} --" -f $Label)
+        return
+    }
+    Write-Host ("  {0,-18} 均值 {1,7} {4}   范围 {2}..{3} {4}" -f `
+            $Label, $Stat.Mean, $Stat.Min, $Stat.Max, $Unit)
+}
+
+$procs = @()
+$tone = $null
+
+try {
+    if ($Role -in @('both', 'server')) {
+        Assert-Exe $serverExe 'aqua_server_cli.exe'
+        # 采集的是本机系统输出：测试音必须在服务端这台机器上播。
+        if (-not $NoAudio) {
+            $wav = 'C:\Windows\Media\Alarm01.wav'
+            if (Test-Path $wav) {
+                $tone = Start-Job -ScriptBlock {
+                    param($Wav, $Seconds)
+                    $p = New-Object System.Media.SoundPlayer $Wav
+                    $p.PlayLooping()
+                    Start-Sleep -Seconds $Seconds
+                    $p.Stop()
+                } -ArgumentList $wav, ($Seconds + 20)
+            } else {
+                Write-Warning "找不到测试音 $wav；本次可能采集到静音。"
+            }
+        }
+        $srvArgs = @('--ipv4', '0.0.0.0', '--ipv6', 'none',
+            '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
+            '--codec', $Codec, '--log-level', 'debug', '--log-file', $serverLog)
+        Write-Host "服务端：绑定 0.0.0.0:$ServerPort（$Codec）..."
+        $procs += Start-Process -FilePath $serverExe -ArgumentList $srvArgs `
+            -PassThru -WindowStyle Hidden
+        Start-Sleep -Seconds 2
+    }
+
+    if ($Role -in @('both', 'client')) {
+        Assert-Exe $clientExe 'aqua_client_cli.exe'
+        $cliArgs = @('--rpc-ip', $ServerIp, '--rpc-port', "$ServerPort",
+            '--client-name', "probe-$Tag", '--media-transport', $Transport,
+            '--log-level', 'debug', '--log-file', $clientLog)
+        Write-Host "客户端：连接 ${ServerIp}:${ServerPort}（$Transport）..."
+        $procs += Start-Process -FilePath $clientExe -ArgumentList $cliArgs `
+            -PassThru -WindowStyle Hidden
+    }
+
+    Write-Host "采样 $Seconds 秒..."
+    Start-Sleep -Seconds $Seconds
+}
+finally {
+    foreach ($p in $procs) {
+        if ($p -and -not $p.HasExited) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($tone) {
+        Stop-Job $tone -ErrorAction SilentlyContinue
+        Remove-Job $tone -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 500
+}
+
+Write-Host ""
+Write-Host "=== $Codec / $Transport / $Role ==="
+
+$swait = $null
+$swaitP99 = $null
+$e2e = $null
+
+if (Test-Path $serverLog) {
+    $sw = @(Select-String -Path $serverLog -Pattern 'swait=')
+    $bl = @(Select-String -Path $serverLog -Pattern 'backlog_ms=')
+    $swait = Get-Stat $sw 'swait=([\d.]+)' $SkipStartupSec
+    $swaitP99 = Get-Stat $sw 'swait_p99=([\d.]+)' $SkipStartupSec
+    $backlog = Get-Stat $bl 'backlog_ms=([\d.]+)' $SkipStartupSec
+    Write-Host '服务端：'
+    Show-Stat 'capture→send' $swait
+    Show-Stat '  p99' $swaitP99
+    Show-Stat '  队列积压' $backlog
+}
+
+if (Test-Path $clientLog) {
+    # 只取 jb{...} 块：net{...} 里也有一个 age=（距上次收包的毫秒数），
+    # 含义完全不同，不切块就会读到错的那一个。
+    $jb = @(Select-String -Path $clientLog -Pattern 'jb\{' | ForEach-Object {
+            if ($_.Line -match 'jb\{([^}]*)\}') {
+                [pscustomobject]@{ Line = $matches[1] }
+            }
+        })
+    $age = Get-Stat $jb ' age=([\d.]+)' $SkipStartupSec
+    $ageP99 = Get-Stat $jb 'age_p99=([\d.]+)' $SkipStartupSec
+    $e2e = Get-Stat $jb ' e2e=([\d.]+)' $SkipStartupSec
+    $lead = Get-Stat $jb 'lead=(\d+)' $SkipStartupSec
+    $tgt = Get-Stat $jb 'tgt=(\d+)' $SkipStartupSec
+    $und = Get-Stat $jb 'und_ev=(\d+)'
+    $skips = Get-Stat $jb 'skip=(\d+)'
+
+    Write-Host '客户端：'
+    Show-Stat '到达→开播' $age
+    Show-Stat '  p99' $ageP99
+    Show-Stat '到达→出声' $e2e
+    Show-Stat '水位 lead' $lead '槽'
+    Show-Stat '目标 tgt' $tgt '槽'
+    Show-Stat '欠载（累计）' $und '次'
+    Show-Stat '跳槽（累计）' $skips '槽'
+
+    if ($null -ne $swait -and $null -ne $e2e) {
+        Write-Host ("  {0,-18} {1} ms（capture→send + e2e，不含网络段）" -f `
+                '采集→出声', [Math]::Round($swait.Mean + $e2e.Mean, 2))
+    }
+}
+
+Write-Host ''
+Write-Host '日志：'
+if (Test-Path $serverLog) { Write-Host "  $serverLog" }
+if (Test-Path $clientLog) { Write-Host "  $clientLog" }
