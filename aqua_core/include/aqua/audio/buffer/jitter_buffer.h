@@ -140,6 +140,9 @@ struct JitterBufferPullResult {
     std::uint32_t frames_filled = 0; // 本次实际填充帧数（== 请求帧数）
     std::uint32_t silence_frames = 0; // 其中静音帧数（缺帧 + 低水位强制静音 Hold）
     std::uint32_t skipped_slots = 0; // 本次跳过的槽数（Drop）
+    // 本次开始播放的那个槽"从到达到开播"等了多久（ns）。0 = 未提供 now_ns
+    // 或该槽没有到达时间戳。端到端延迟的客户端侧分量，见 doc §7.11。
+    std::uint64_t playout_age_ns = 0;
 };
 
 // 当前时间轴修正方向（诊断 Gauge）。与内部 EpisodeDir 一一对应，但可跨线程读
@@ -178,11 +181,14 @@ public:
     // producer（网络线程）。true = 接受；false = 丢弃（大小不符/迟到/槽冲突/重复，
     // 或超过 reanchor 允许的荒谬跨度）。远超前帧（s >= play_seq + N）不再直接丢弃：
     // 接受并记录 reanchor request；由 consumer 在 pull() 中选择安全时机应用。
-    bool push(const AudioFrame& frame) noexcept;
+    // arrival_ns：该帧**到达客户端**的单调时钟时刻（ns）。只用于测量 playout 年龄，
+    // 不参与任何控制律；0 = 不测（既有调用方零改动）。
+    bool push(const AudioFrame& frame, std::uint64_t arrival_ns = 0) noexcept;
 
     // consumer（回放实时线程）。output 必须按 frame_bytes_ 对齐；未对齐请求直接返回 0，
     // 不阻塞、不加锁、不分配。正常路径始终填满 output（真实数据 + 静音）。
-    JitterBufferPullResult pull(std::span<std::byte> output) noexcept;
+    // now_ns：调用方的单调时钟（ns），用于算出本次播放槽的等待时长。0 = 不测。
+    JitterBufferPullResult pull(std::span<std::byte> output, std::uint64_t now_ns = 0) noexcept;
 
     // 诊断/测试接口（bytes 不参与水位控制）。统计仅描述当前 JB 实例生命周期；
     // sanity rejection 总数与 Runtime 的 pending 通知分开维护。

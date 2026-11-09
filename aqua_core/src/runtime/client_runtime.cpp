@@ -29,24 +29,33 @@ namespace aqua::runtime {
 
 namespace {
 
+// 单调时钟（ns）。只用于测量"到达 → 播放"的等待时长，不参与控制律。
+[[nodiscard]] std::uint64_t steady_now_ns() noexcept
+{
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
 // 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → JitterBuffer"路径。
 // 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
     audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
-    std::span<const std::byte> silence) noexcept
+    std::span<const std::byte> silence, std::uint64_t arrival_ns) noexcept
 {
     // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让播放头
     // 正常前进——不欠载、不 conceal、不抬 target（S6）。
     if (payload.empty()) {
-        (void)jb->push(audio::AudioFrame { sequence, frame_count, silence });
+        (void)jb->push(audio::AudioFrame { sequence, frame_count, silence }, arrival_ns);
         return;
     }
     const auto pcm = decoder->decode(payload, frame_count);
     if (pcm.empty()) {
         return; // 几何不符：JB 只接受与 F 完全匹配的帧
     }
-    (void)jb->push(audio::AudioFrame { sequence, frame_count, pcm });
+    (void)jb->push(audio::AudioFrame { sequence, frame_count, pcm }, arrival_ns);
 }
 
 } // namespace
@@ -333,7 +342,8 @@ bool ClientRuntime::start()
                         (*arrival)(static_cast<std::uint16_t>(info.sequence & 0xFFFF),
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
-                    push_received_frame(info.sequence, payload, jb.get(), decoder, frame_count, silence);
+                    push_received_frame(info.sequence, payload, jb.get(), decoder, frame_count, silence,
+                        steady_now_ns());
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -371,7 +381,8 @@ bool ClientRuntime::start()
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
-                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence);
+                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
+                        steady_now_ns());
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -1410,6 +1421,43 @@ void ClientRuntime::on_reanchor_sanity_failure(std::uint64_t rejections) noexcep
     }
 }
 
+// 端到端延迟（客户端侧）累加：只做加法和环形写入，RT 路径上无分配、无排序。
+// 端到端延迟（客户端侧）累加：1ms 桶直方图 + 原子计数，RT 路径上无分配、无锁、无排序。
+void ClientRuntime::accumulate_playout_age(std::uint64_t age_ns) noexcept
+{
+    if (age_ns == 0) {
+        return;
+    }
+    age_sum_ns_.fetch_add(age_ns, std::memory_order_relaxed);
+    age_count_.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t previous = age_max_ns_.load(std::memory_order_relaxed);
+    while (age_ns > previous
+        && !age_max_ns_.compare_exchange_weak(previous, age_ns,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {
+    }
+    const auto bucket_ms = static_cast<std::size_t>(
+        std::min<std::uint64_t>(age_ns / 1000000u, kAgeBuckets - 1));
+    age_hist_[bucket_ms].fetch_add(1, std::memory_order_relaxed);
+}
+
+// p99：从直方图读（诊断线程 1Hz 调用）。桶宽 1ms，返回桶中值。
+double ClientRuntime::playout_age_p99_ms() const noexcept
+{
+    const auto total = age_count_.load(std::memory_order_relaxed);
+    if (total == 0) {
+        return 0.0;
+    }
+    const auto target = static_cast<std::uint64_t>(static_cast<double>(total) * 0.99);
+    std::uint64_t cumulative = 0;
+    for (std::size_t i = 0; i < kAgeBuckets; ++i) {
+        cumulative += age_hist_[i].load(std::memory_order_relaxed);
+        if (cumulative >= target) {
+            return static_cast<double>(i) + 0.5;
+        }
+    }
+    return static_cast<double>(kAgeBuckets - 1);
+}
+
 std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
 {
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
@@ -1429,7 +1477,8 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
     std::uint32_t frames_filled = 0;
     std::uint32_t silence_frames = 0;
     if (!rate_control_enabled_ || frame_bytes_ == 0) {
-        const auto result = jb_->pull(output);
+        const auto result = jb_->pull(output, steady_now_ns());
+        accumulate_playout_age(result.playout_age_ns);
         frames_filled = result.frames_filled;
         silence_frames = result.silence_frames;
     } else {
@@ -1473,7 +1522,9 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
             if (rate_scratch_.size() < bytes) {
                 rate_scratch_.resize(bytes);
             }
-            const auto result = jb_->pull(std::span<std::byte>(rate_scratch_.data(), bytes));
+            const auto result = jb_->pull(std::span<std::byte>(rate_scratch_.data(), bytes),
+            steady_now_ns());
+        accumulate_playout_age(result.playout_age_ns);
             silence_frames += result.silence_frames;
             if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
                 rate_resampler_.push_f32(
@@ -1579,6 +1630,19 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     jb.source_frames_pushed = jb_->source_frames_pushed();
     jb.source_frames_consumed = jb_->source_frames_consumed();
     jb.rate_ratio = rate_actuator_.ratio();
+    const auto age_count = age_count_.load(std::memory_order_relaxed);
+    const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
+    jb.playout_age_ms = age_count == 0
+        ? 0.0
+        : static_cast<double>(age_sum_ns) / static_cast<double>(age_count) / 1.0e6;
+    jb.playout_age_max_ms = static_cast<double>(age_max_ns_.load(std::memory_order_relaxed)) / 1.0e6;
+    jb.playout_age_p99_ms = playout_age_p99_ms();
+    age_sum_ns_.store(0, std::memory_order_relaxed);
+    age_count_.store(0, std::memory_order_relaxed);
+    age_max_ns_.store(0, std::memory_order_relaxed);
+    for (auto& bucket : age_hist_) {
+        bucket.store(0, std::memory_order_relaxed);
+    }
         jb.capacity_slots = jb_->capacity_slots();
         jb.reanchor_count = jb_->reanchor_count();
         jb.reanchor_requests = jb_->reanchor_requests();
@@ -1734,6 +1798,17 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         se.mix_sample_rate = si.mix_sample_rate;
         se.mix_channels = si.mix_channels;
         se.endpoint_latency_ns = si.endpoint_latency_ns;
+        // 端到端（客户端侧）：JB 等待 + 端点缓冲。两者都是"到达之后"的部分。
+        // 端点延迟优先用 GetStreamLatency；共享模式下不少驱动对它返回 0，
+        // 此时退化为"端点里还压着的帧 + 正在渲染的一个周期"——这是共享模式
+        // 输出延迟的合理估计（不包含 DAC 之后的模拟段）。
+        double endpoint_ms = static_cast<double>(si.endpoint_latency_ns) / 1.0e6;
+        if (endpoint_ms <= 0.0 && si.sample_rate != 0) {
+            const auto queued = static_cast<double>(si.output_buffering_frames
+                + si.engine_period_frames);
+            endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
+        }
+        snapshot.jitter_buffer.e2e_ms = snapshot.jitter_buffer.playout_age_ms + endpoint_ms;
         se.clock_position_ticks = si.clock_position_ticks;
         se.clock_frequency_hz = si.clock_frequency_hz;
         se.buffer_size_frames = si.buffer_size_frames;

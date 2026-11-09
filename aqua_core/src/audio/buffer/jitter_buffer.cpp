@@ -62,6 +62,9 @@ namespace {
 struct JitterBuffer::SlotHeader {
     std::atomic<SlotState> state { SlotState::Empty };
     std::uint64_t sequence { 0 };
+    // 到达时刻（单调时钟 ns）。producer 在 state 发布（release）之前写入，
+    // consumer 在 acquire 之后读——与 payload 同一套顺序保证。
+    std::uint64_t arrival_ns { 0 };
 };
 
 std::uint32_t default_warning_step(const WarningStepParams& p, std::uint32_t k) noexcept
@@ -994,7 +997,7 @@ void JitterBuffer::note_late_packet(std::uint64_t lateness_slots) noexcept
     late_useful_packets_.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool JitterBuffer::push(const AudioFrame& frame) noexcept
+bool JitterBuffer::push(const AudioFrame& frame, std::uint64_t arrival_ns) noexcept
 {
     const std::uint64_t s = frame.sequence;
 
@@ -1120,7 +1123,7 @@ bool JitterBuffer::push(const AudioFrame& frame) noexcept
     }
 
     const auto idx = static_cast<std::uint32_t>(s % capacity_);
-    auto& [state, sequence] = slots_[idx];
+    auto& [state, sequence, arrival] = slots_[idx];
 
     SlotState expected = SlotState::Empty;
     if (!state.compare_exchange_strong(expected, SlotState::Writing,
@@ -1151,6 +1154,8 @@ bool JitterBuffer::push(const AudioFrame& frame) noexcept
     }
 
     used_slots_.fetch_add(1, std::memory_order_relaxed);
+    // 到达时刻必须写在 release 发布之前：consumer 读到 Ready 时它已经可见。
+    arrival = arrival_ns;
     state.store(SlotState::Ready, std::memory_order_release);
 
     std::uint64_t cur = highest_seq_.load(std::memory_order_relaxed);
@@ -1473,7 +1478,7 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
     return Action::Skip;
 }
 
-JitterBufferPullResult JitterBuffer::pull(std::span<std::byte> output) noexcept
+JitterBufferPullResult JitterBuffer::pull(std::span<std::byte> output, std::uint64_t now_ns) noexcept
 {
     JitterBufferPullResult result { };
     pull_calls_.fetch_add(1, std::memory_order_relaxed);
@@ -1483,6 +1488,18 @@ JitterBufferPullResult JitterBuffer::pull(std::span<std::byte> output) noexcept
     const std::uint32_t k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
     if (k == 0) {
         return result;
+    }
+    // 端到端延迟的客户端侧分量：本次要播放的槽从"到达客户端"到"现在"等了多久。
+    // 只用到达时间戳，不参与任何决策——纯测量（doc §7.11）。
+    if (now_ns != 0) {
+        const std::uint64_t play_now = play_seq_.load(std::memory_order_acquire);
+        if (play_now != kNoPlaySeq) {
+            const SlotHeader& head = slots_[static_cast<std::uint32_t>(play_now % capacity_)];
+            const std::uint64_t arrived = head.arrival_ns;
+            if (arrived != 0 && now_ns > arrived) {
+                result.playout_age_ns = now_ns - arrived;
+            }
+        }
     }
     // 整包静音输出的统一收尾（pre-roll / Hold 三处提前 return 共用）：
     // 填静音 → 与此前输出尾巴混合（进静音有个淡出沿，不咔哒）→ 更新尾巴 → 统计。

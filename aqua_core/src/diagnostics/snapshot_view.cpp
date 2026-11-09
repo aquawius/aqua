@@ -309,6 +309,11 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         .field("fpush", jb.source_frames_pushed)
         .field("fcons", jb.source_frames_consumed)
         .field("rate", jb.rate_ratio, 5)
+        // 端到端延迟（doc §7.11）：age = 到达→开播；e2e = age + 端点自报延迟。
+        .field("age", jb.playout_age_ms, 2)
+        .field("age_p99", jb.playout_age_p99_ms, 2)
+        .field("age_max", jb.playout_age_max_ms, 2)
+        .field("e2e", jb.e2e_ms, 2)
         .rate("push_rej", jb_push_rej_, jb.push_rejected)
         .rate("late", jb_late_, jb.push_rejected_late)
         .rate("busy", jb_busy_, jb.push_rejected_slot_busy)

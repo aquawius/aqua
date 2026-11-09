@@ -724,3 +724,44 @@ TEST(JitterBufferBoundaryTest, LowTargetKeepsAnAbsoluteHighMargin)
     EXPECT_EQ(high.normal_high, 24u);
     EXPECT_EQ(high.warning_high, 27u);
 }
+
+// 端到端延迟的客户端侧分量：playout_age = now - arrival（"到达 → 开播"的等待）。
+// 时间由调用方显式给出（JB 自己不取时间），所以这条用例完全确定。
+// 不断言"第几次 pull 开始播"——那是 pre-roll 的策略；这里只断言不变量：
+// 一旦某次 pull 真的开始播放，它报出的年龄必须等于 now 减去该槽的到达时刻。
+TEST(JitterBufferBoundaryTest, PlayoutAgeIsMeasuredFromArrival)
+{
+    auto config = make_config(8, 480); // F=480 → 1 槽 = 10ms
+    config.startup_level = 0.05; // 1 槽即锚定（0 会被配置校验拒绝）
+    auto jb = JitterBuffer::create(config);
+    ASSERT_TRUE(jb.has_value());
+
+    const std::uint32_t fps = 480;
+    std::vector<std::byte> data(static_cast<std::size_t>(fps) * kFrameBytes, std::byte { 1 });
+    const std::span<const std::byte> payload(data);
+    std::vector<std::byte> out(static_cast<std::size_t>(fps) * kFrameBytes);
+
+    // 4 个包**同一时刻**（1000ms）到达：这样无论 pre-roll 锚定到哪一槽，
+    // 它报出的年龄都必须等于 now - 1000ms。
+    for (std::uint64_t seq = 0; seq < 4; ++seq) {
+        ASSERT_TRUE((*jb)->push(AudioFrame { seq, fps, payload }, 1000000000ull));
+    }
+
+    // 每 1ms 拉一次，找到第一次真正播放（age != 0）的那一拍。
+    std::uint64_t measured = 0;
+    std::uint64_t measured_now = 0;
+    for (std::uint64_t offset_ms = 1; offset_ms <= 40 && measured == 0; ++offset_ms) {
+        const std::uint64_t now = 1000000000ull + offset_ms * 1000000ull;
+        const auto age = (*jb)->pull(out, now).playout_age_ns;
+        if (age != 0) {
+            measured = age;
+            measured_now = now;
+        }
+    }
+    ASSERT_NE(measured, 0ull) << "40ms 内应当开始播放（pre-roll 最多等 startup_slots）";
+    EXPECT_EQ(measured, measured_now - 1000000000ull);
+
+    // 不传 now：不测量（既有调用方行为不变）。
+    ASSERT_TRUE((*jb)->push(AudioFrame { 4, fps, payload }, 1100000000ull));
+    EXPECT_EQ((*jb)->pull(out).playout_age_ns, 0ull);
+}

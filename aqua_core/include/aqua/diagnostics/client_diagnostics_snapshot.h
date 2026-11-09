@@ -82,6 +82,13 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t source_frames_consumed = 0;
         // 速率执行器当前输出的播放速度倍率（1.0 = 不修正）。
         double rate_ratio = 1.0;
+        // 端到端延迟（doc §7.11）：客户端侧 = 到达 → 开播的等待；
+        // 加上端点自报延迟就是"到达 → 出声"。
+        double playout_age_ms = 0.0; // 窗口内均值
+        double playout_age_p99_ms = 0.0;
+        double playout_age_max_ms = 0.0;
+        // age + 端点自报延迟 = "到达 → 出声"。网络传输段不在内（需时钟同步）。
+        double e2e_ms = 0.0;
         std::uint32_t capacity_slots = 0;
         std::uint64_t reanchor_count = 0;
         std::uint64_t reanchor_requests = 0;

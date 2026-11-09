@@ -399,6 +399,15 @@ private:
     // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
     // 等于 0.9% 的消费抖动，比它要修正的时钟偏差还大。
     double rate_source_accum_ = 0.0;
+    // 端到端延迟的客户端侧统计（doc §7.11）：到达 → 开播的等待时长。
+    // RT 线程只做无锁累加（1ms 桶直方图 + 原子计数），诊断线程读取后清零。
+    static constexpr std::size_t kAgeBuckets = 128; // 0..126ms 逐毫秒，127 = ≥127ms
+    mutable std::atomic<std::uint64_t> age_sum_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> age_count_ { 0 };
+    mutable std::atomic<std::uint64_t> age_max_ns_ { 0 };
+    mutable std::array<std::atomic<std::uint32_t>, kAgeBuckets> age_hist_ { };
+    void accumulate_playout_age(std::uint64_t age_ns) noexcept;
+    [[nodiscard]] double playout_age_p99_ms() const noexcept;
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
     std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
