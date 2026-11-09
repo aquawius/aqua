@@ -11,6 +11,7 @@
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/net/udp/udp_server.h"
+#include "aqua/runtime/runtime_config.h"
 
 #include <atomic>
 #include <functional>
@@ -55,6 +56,16 @@ public:
     // （burst）摊平到网络时间轴——接收端 J 不再被确定性 burst 撑大，自适应 target
     // 得以贴近地板。0 = 关闭（收到即发，旧行为）。积压 ≥
     // config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS 时绕过 pacing 先追平。
+    // 追赶水位（槽）：由 ServerRuntime 按会话包周期把毫秒口径换算过来。
+    // 默认值保持旧的槽口径，供未调用的路径/测试使用。
+    void set_catchup_watermarks(std::uint32_t depth_slots, std::uint32_t low_water_slots) noexcept
+    {
+        catchup_depth_slots_ = depth_slots != 0 ? depth_slots : 1u;
+        catchup_low_water_slots_ = low_water_slots < catchup_depth_slots_
+            ? low_water_slots
+            : catchup_depth_slots_ - 1u;
+    }
+
     void set_pacing(std::chrono::nanoseconds packet_interval) noexcept
     {
         pacing_interval_ = packet_interval;
@@ -154,6 +165,8 @@ private:
     void drain_paced(std::chrono::steady_clock::time_point& next_send) noexcept;
 
     audio::AudioFrameQueue& queue_;
+    std::uint32_t catchup_depth_slots_ = config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS;
+    std::uint32_t catchup_low_water_slots_ = config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS;
     // 入队 → 发出 的等待（服务端侧 capture→send 的近似，doc §7.11）。
     static constexpr std::size_t kWaitBuckets = 128; // 1ms 桶，127 = ≥127ms
 public:

@@ -317,6 +317,18 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
             / effective_format_.sample_rate);
     }
     dispatcher_.set_pacing(pacing_interval);
+    {
+        // 追赶水位按**毫秒**换算成槽：同一个物理积压上限在 PCM（3.65ms/包）与
+        // Opus（10ms/包）下不能是同一个槽数（8 槽 = 29ms vs 80ms）。
+        const auto packet_ms = static_cast<double>(pacing_interval.count()) / 1.0e6;
+        if (packet_ms > 0.0) {
+            const auto depth = static_cast<std::uint32_t>(
+                std::max(1.0, std::ceil(config::DISPATCH_PACING_CATCHUP_DEPTH_MS / packet_ms)));
+            const auto low_water = static_cast<std::uint32_t>(
+                std::max(0.0, std::floor(config::DISPATCH_PACING_CATCHUP_LOW_WATER_MS / packet_ms)));
+            dispatcher_.set_catchup_watermarks(depth, low_water);
+        }
+    }
     log_debug_fmt("ServerRuntime instance created: audio_queue_capacity_slots={} packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X} pacing_ns={}",
         config_.audio_queue_capacity_slots, effective_frame_count_, effective_format_.frame_bytes(),
         rtp_ssrc_, pacing_interval.count());

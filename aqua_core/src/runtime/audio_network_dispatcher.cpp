@@ -262,7 +262,7 @@ void AudioNetworkDispatcher::drain_paced(
     // （正常路径的发送速率 == 到达速率，队列永远不会自己排空），代价是
     // (阈值-1) 个包周期的**永久**附加延迟。语义见 runtime_config.h 的
     // DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS。
-    if (queue_.size_slots() >= config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS) {
+    if (queue_.size_slots() >= catchup_depth_slots_) {
         catchup_active_.store(true, std::memory_order_relaxed);
     }
     if (catchup_active_.load(std::memory_order_relaxed)) {
@@ -278,7 +278,7 @@ void AudioNetworkDispatcher::drain_paced(
         if (send_one()) {
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
-            if (queue_.size_slots() <= config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS) {
+            if (queue_.size_slots() <= catchup_low_water_slots_) {
                 catchup_active_.store(false, std::memory_order_relaxed);
                 // 追赶改变了节奏，回到正常表时以当前媒体时间重锚。
                 schedule_reanchor_ = true;

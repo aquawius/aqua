@@ -44,6 +44,16 @@ inline constexpr std::uint32_t DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS = 48;
 // F=175/3.65ms）每秒触发 ~20 次追平，pacing 名存实亡。8 槽 ≈ 29ms 积压才进入
 // 追赶：自然摆动不会误入，真饿死也能快速恢复。
 inline constexpr std::uint32_t DISPATCH_PACING_CATCHUP_DEPTH_SLOTS = 8;
+
+// **毫秒口径的水位**（2026-11）：上面这两个槽数是"PCM（F=175/3.65ms）"的口径——
+// 8 槽在 PCM 是 29ms，在 Opus（F=480/10ms）却是 **80ms**。同一个常数在两种 codec
+// 下差 3 倍，实测服务端 handoff 队列的常驻积压正是 20–70ms（Opus 均值 40ms），
+// 成为整条链路最大的单项。改成毫秒后两种 codec 得到同样的物理积压上限：
+//   PCM：depth=5（18ms）、low=2（7.3ms）——触发点比原来略低，行为基本不变；
+//   Opus：depth=2（20ms）、low=1（10ms）——从 80ms 压到 20ms。
+// 槽数在 ServerRuntime 里按会话的 packet interval 换算（见 apply_pacing_watermarks）。
+inline constexpr double DISPATCH_PACING_CATCHUP_DEPTH_MS = 20.0;
+inline constexpr double DISPATCH_PACING_CATCHUP_LOW_WATER_MS = 6.0;
 // 追赶模式的排空倍速：积压超阈值后按 interval/SPEEDUP 的间隔继续逐包发送
 // （净排空速率 = (SPEEDUP-1) × 正常速率）。刻意**不**用"一次性全发"：整批
 // 背靠背打出只是把突发从发送端搬到接收端，会把接收端抖动估计瞬间抬高——

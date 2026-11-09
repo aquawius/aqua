@@ -479,6 +479,19 @@ dispatcher 在 `send_one()` 里算 `now - enqueue_ns`，进 `dsp{swait=}`（1ms 
 
 PCM 的 16.5ms ≈ 4.5 个 3.65ms 包，来源相同，只是包更小。
 
+**修正（同轮）：追赶水位改成毫秒口径。** 那两个常量是"槽"——8 槽在 PCM 是 29ms，
+在 Opus 是 **80ms**。和 JB 的 ms/槽问题是同一类错误。改成
+`DISPATCH_PACING_CATCHUP_DEPTH_MS = 20` / `LOW_WATER_MS = 6`，由 ServerRuntime 按会话
+包周期换算（PCM → 5/1 槽，Opus → 2/1 槽）。实测（TCP，各 20 秒）：
+
+| codec | swait 均值 | backlog | 客户端 e2e | 合计 | 欠载/跳槽 |
+|---|---|---|---|---|---|
+| PCM | 16.5 → **9.9ms** | 20–70 → **18.5ms** | 43.8 → **35.1ms** | 60 → **45ms** | 0 / 0 |
+| Opus | 40.0 → **4.6ms** | 20–70 → **10.5ms** | 60.3 → **49.9ms** | 100 → **55ms** | 0 / 0 |
+
+Opus 的服务端段降了 **8.7 倍**，客户端指标没有任何恶化（`und_ev=0`、`skip=0`）。
+
+
 
 首次实测（本机环回，TCP，PCM 24 秒）：
 
