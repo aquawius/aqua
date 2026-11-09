@@ -796,6 +796,8 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.dispatch_wait_ms = wait.mean_ms;
         snapshot.dispatcher.dispatch_wait_p99_ms = wait.p99_ms;
         snapshot.dispatcher.dispatch_wait_max_ms = wait.max_ms;
+        snapshot.dispatcher.block_age_ms = wait.block_age_mean_ms;
+        snapshot.dispatcher.block_age_p99_ms = wait.block_age_p99_ms;
     }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
@@ -926,25 +928,22 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
 #endif
     // CaptureTimeline：块级 QPC 识别真实断流 → 媒体时间戳按墙钟推进；变长 block
     // 重切成定长帧。它不合成样本，接收端欠载由客户端 JB concealment 承担。
-    timeline_.push(block, [this](const audio::AudioFrame& frame) noexcept {
-        // 入队时刻（ns）：dispatcher 在发出时用它算出"capture → send"的等待。
-        // 采集回调是即时的，所以这就是服务端侧可控的那段延迟（doc §7.11）。
+    // 块龄：块首样本的采集时刻。包从"被采集"到"入队"的延迟由它给出上界
+    // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
+    const auto block_qpc_ns = block.qpc_ns;
+    timeline_.push(block, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
+        // 入队时刻（ns）：dispatcher 在发出时用它算出"入队 → 发出"的等待。
         const auto enqueue_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
         const auto result = frame_queue_.push(frame, enqueue_ns);
 #if AQUA_SERVER_RT_DEBUG_LOG
-        // 3) 入队：每包的序号/字节、队列接受与否、入队后深度。
         log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",
             frame.sequence, frame.data.size(),
             result.accepted ? 1 : 0, frame_queue_.size_slots());
-        // 队列满 = 下游发不动（worker 饿死 / 无 client 时堆积）。逐包只体现在
-        // 上面那行的 queue_accepted=0，首条即时 + 按秒汇总才看得出“什么时候开始满的”。
         if (!result.accepted) {
-            const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                                    .count();
+            const auto now_ns = enqueue_ns;
             if (!queue_overflow_logged || now_ns - queue_overflow_log_ns >= 1'000'000'000) {
                 log_warn_fmt("ServerRT handoff queue overflow ({}: seq={} queue_depth={}/{} "
                              "dropped_total={})",
@@ -957,6 +956,10 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         }
 #endif
         if (result.accepted) {
+            // 块龄：从块首样本被采集到此刻入队。这是"引擎块大小"对延迟的直接贡献。
+            if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
+                dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
+            }
             dispatcher_.publish_from_realtime(result.should_notify);
         }
     });

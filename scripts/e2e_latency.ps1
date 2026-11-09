@@ -67,6 +67,10 @@ param(
 
     [string]$BuildDir = '',
 
+    # 服务端包长（帧）。0 = 用服务端默认。越小 → 结构下限越低、p99 越好，
+    # 但包率翻倍（Opus 240=5ms、PCM 120=2.5ms 是实测的低延迟取值）。
+    [int]$PacketFrames = 0,
+
     [int]$SkipStartupSec = 5,
 
     [switch]$NoAudio
@@ -153,6 +157,7 @@ try {
         $srvArgs = @('--ipv4', '0.0.0.0', '--ipv6', 'none',
             '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
             '--codec', $Codec, '--log-level', 'debug', '--log-file', $serverLog)
+        if ($PacketFrames -gt 0) { $srvArgs += @('--audio-packet-frames', "$PacketFrames") }
         Write-Host "服务端：绑定 0.0.0.0:$ServerPort（$Codec）..."
         $procs += Start-Process -FilePath $serverExe -ArgumentList $srvArgs `
             -PassThru -WindowStyle Hidden

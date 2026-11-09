@@ -175,13 +175,31 @@ public:
         double mean_ms = 0.0;
         double p99_ms = 0.0;
         double max_ms = 0.0;
+        // 块龄：引擎块大小对延迟的直接贡献（采集→入队）。
+        double block_age_mean_ms = 0.0;
+        double block_age_p99_ms = 0.0;
     };
     [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
+    // 块龄（ns）：从块首样本被采集到入队。RT 线程调用。
+    void note_block_age(std::uint64_t age_ns) noexcept
+    {
+        if (age_ns == 0) {
+            return;
+        }
+        block_age_sum_ns_.fetch_add(age_ns, std::memory_order_relaxed);
+        block_age_count_.fetch_add(1, std::memory_order_relaxed);
+        const auto bucket = static_cast<std::size_t>(
+            std::min<std::uint64_t>(age_ns / 1000000u, kWaitBuckets - 1));
+        block_age_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+    }
 private:
     mutable std::atomic<std::uint64_t> dispatch_wait_sum_ns_ { 0 };
     mutable std::atomic<std::uint64_t> dispatch_wait_count_ { 0 };
     mutable std::atomic<std::uint64_t> dispatch_wait_max_ns_ { 0 };
     mutable std::array<std::atomic<std::uint32_t>, kWaitBuckets> dispatch_wait_hist_ { };
+    mutable std::atomic<std::uint64_t> block_age_sum_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> block_age_count_ { 0 };
+    mutable std::array<std::atomic<std::uint32_t>, kWaitBuckets> block_age_hist_ { };
     net::UdpServer& udp_;
     std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;

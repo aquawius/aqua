@@ -52,6 +52,7 @@
 | `-Transport` | `udp` | `udp`（低延迟）/ `tcp`（对比） |
 | `-Seconds` | `30` | 采样时长；长跑用 `600` |
 | `-SkipStartupSec` | `5` | 汇总时跳过的开头秒数（启动瞬态可达 ~1s） |
+| `-PacketFrames` | `0`（服务端默认） | 服务端包长（帧）。**低延迟推荐 PCM 120 / Opus 240**：实测 target 40→25ms、e2e −13ms（Opus） |
 | `-Tag` | `<codec>-<transport>` | 输出文件名标签 |
 | `-BuildDir` | `cmake_build\windows-x64-debug\aqua_app\Debug` | exe 位置 |
 | `-NoAudio` | 关 | 不播测试音（采集源自己提供内容时用） |

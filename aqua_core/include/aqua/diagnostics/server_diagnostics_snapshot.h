@@ -120,6 +120,9 @@ struct ServerDiagnosticsSnapshot {
         double dispatch_wait_ms = 0.0;
         double dispatch_wait_p99_ms = 0.0;
         double dispatch_wait_max_ms = 0.0;
+        // 块龄：从块首样本被采集到入队（引擎块大小对延迟的贡献）。
+        double block_age_ms = 0.0;
+        double block_age_p99_ms = 0.0;
         std::uint64_t frames_encoded = 0;
         std::uint64_t frames_broadcast = 0;
         std::uint64_t frames_without_clients = 0;

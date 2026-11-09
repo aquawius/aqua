@@ -147,6 +147,9 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         .field("swait", d.dispatch_wait_ms, 2)
         .field("swait_p99", d.dispatch_wait_p99_ms, 2)
         .field("swait_max", d.dispatch_wait_max_ms, 2)
+        // 块龄 = 采集 → 入队：引擎块大小对延迟的直接贡献。
+        .field("bage", d.block_age_ms, 2)
+        .field("bage_p99", d.block_age_p99_ms, 2)
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         .field("catchup_on", d.catchup_active)
         .field("period_ns", d.pacing_interval_ns)

@@ -358,6 +358,26 @@ AudioNetworkDispatcher::DispatchWaitStats AudioNetworkDispatcher::take_dispatch_
             bucket.store(0, std::memory_order_relaxed);
         }
     }
+    {
+        const auto count = block_age_count_.exchange(0, std::memory_order_relaxed);
+        const auto sum = block_age_sum_ns_.exchange(0, std::memory_order_relaxed);
+        if (count != 0) {
+            stats.block_age_mean_ms = static_cast<double>(sum) / static_cast<double>(count) / 1.0e6;
+            const auto target = static_cast<std::uint64_t>(static_cast<double>(count) * 0.99);
+            std::uint64_t cumulative = 0;
+            for (std::size_t i = 0; i < kWaitBuckets; ++i) {
+                cumulative += block_age_hist_[i].exchange(0, std::memory_order_relaxed);
+                if (cumulative >= target) {
+                    stats.block_age_p99_ms = static_cast<double>(i) + 0.5;
+                    break;
+                }
+            }
+        } else {
+            for (auto& bucket : block_age_hist_) {
+                bucket.store(0, std::memory_order_relaxed);
+            }
+        }
+    }
     return stats;
 }
 
