@@ -636,6 +636,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             static_cast<int>(format.encoding));
     }
     packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
+    log_debug_fmt("ClientRuntime: rate control {} (requested={}, encoding={}, packet_ms={:.3f})",
+        rate_control_enabled_ ? "enabled" : "disabled", config_.jb_rate_control,
+        static_cast<int>(format.encoding), packet_ms_);
     rate_actuator_.set_config(config_.jb_rate_actuator);
     rate_actuator_.reset();
     rate_resampler_.reset(static_cast<std::uint32_t>(format.channels));
@@ -715,8 +718,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // 侧会另行钳制到 engine 周期），u32 加法先回绕再除会算出 0，把起步 target
         // 拉到地板下。
         // 结构下限：一次 pull + 一个采集块（见 geometric_floor_slots 的说明）。
+        // frames_per_buffer == 0（出厂默认"后端取最小周期"）时不能把地板留成 0：
+        // JB 的 startup 水位与水位带在**构造期**就固定了，若此时地板是 0，起步 target
+        // 会按 min_target 定成 2 槽，之后 sync_geometric_floor 再把下限升到 3，水面就永远
+        // 比 target 低一槽（实测 lead 87% 时间停在 1-2）。按 10ms 名义引擎周期估：
+        // sync 之后若实际周期不同仍会校正。
         controller_params.geometric_floor_slots = config_.playback.frames_per_buffer == 0
-            ? 0u
+            ? audio::geometric_floor_slots(format.sample_rate / 100, frame_count, format.sample_rate)
             : std::min<std::uint32_t>(
                   audio::geometric_floor_slots(config_.playback.frames_per_buffer, frame_count,
                       format.sample_rate),
