@@ -87,6 +87,11 @@ struct PacketStorePullResult {
 //     which is a dropped duplicate, not a lost packet.
 //   - Late is strictly below the floor; OutOfWindow is at or beyond floor+capacity.
 //
+// Payload size is bounded by the MTU limit and by the payload-type rule (a
+// timeline marker carries nothing, audio carries something). It is deliberately
+// NOT checked against a frame count: the store does not know the profile, and a
+// wrong size is a sender error that the decoder/playout side must classify.
+//
 // The store owns ordering and bounded storage only. It does not wait, reanchor,
 // conceal, schedule playback, or infer timestamp from sequence. An out-of-window
 // packet is reported to the caller; only an explicit reset starts a new epoch.

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 namespace aqua::audio {
@@ -31,7 +32,7 @@ public:
     static constexpr std::size_t kBuckets = 128;
     static constexpr std::uint64_t kBucketNs = 4000;
 
-    // RT 线程调用。age_ns = 本次调用耗时（纳秒）。
+    // RT 线程调用。duration_ns = 本次编/解码调用的耗时（纳秒）。
     void note(std::uint64_t duration_ns) noexcept
     {
         if (duration_ns == 0) {
@@ -75,7 +76,10 @@ public:
 private:
     [[nodiscard]] double percentile_locked(std::uint64_t count, double q) const noexcept
     {
-        const auto target = static_cast<std::uint64_t>(static_cast<double>(count) * q);
+        // ceil 而不是截断：count=1 时 count*0.5 截断成 0，会让唯一的样本报成 0。
+        // dispatcher 那份直方图用的是 ceil，两边必须一致。
+        const auto scaled = std::ceil(static_cast<double>(count) * q);
+        const auto target = static_cast<std::uint64_t>(scaled < 1.0 ? 1.0 : scaled);
         std::uint64_t cumulative = 0;
         for (std::size_t i = 0; i < kBuckets; ++i) {
             cumulative += hist_[i].load(std::memory_order_relaxed);

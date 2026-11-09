@@ -18,6 +18,11 @@
 
 namespace aqua::audio {
 
+// 三种失败信号是刻意的，都对应调用方不同的处理方式：
+//   configure()        配置期，失败要带原因写进日志 → std::expected<..., AudioError>；
+//   session_buffer()   RT 路径上"这次请求超出配置上限"，返回空 span，调用方填静音并计数；
+//   map_mono_to_stereo() RT 路径上的契约违例（尺寸不符），bool 足够且无分支惊喜。
+// 调用方在 RT 路径上不应再构造错误对象或格式化字符串。
 class PlaybackFormatStage final {
 public:
     [[nodiscard]] std::expected<void, AudioError> configure(

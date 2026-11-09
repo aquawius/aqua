@@ -474,15 +474,15 @@ void AudioNetworkDispatcher::note_enqueue_depth(std::uint32_t before_slots,
     // before = push 前、after = 发布后 producer 游标快照（可能为 0：consumer 立刻取走）。
     const auto before = std::min<std::uint32_t>(before_slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
     const auto after = std::min<std::uint32_t>(after_slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
-    enq_before_depth_hist_[before].fetch_add(1, std::memory_order_relaxed);
-    enq_depth_hist_[after].fetch_add(1, std::memory_order_relaxed);
+    enq_pre_depth_hist_[before].fetch_add(1, std::memory_order_relaxed);
+    enq_post_hist_[after].fetch_add(1, std::memory_order_relaxed);
 }
 
 void AudioNetworkDispatcher::note_dequeue_depth(std::uint32_t slots) noexcept
 {
     // 采样点是 consume callback 之前的 tail/head 快照，**包含**本次要处理的帧。
     const auto bucket = std::min<std::uint32_t>(slots, static_cast<std::uint32_t>(kDepthBuckets - 1));
-    deq_depth_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+    deq_start_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
 }
 
 void AudioNetworkDispatcher::note_debt(std::uint64_t debt_ns) noexcept
@@ -509,28 +509,28 @@ void AudioNetworkDispatcher::note_batch(std::uint32_t packets) noexcept
 AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() const noexcept
 {
     WindowStats stats;
-    const auto enq_hist = exchange_histogram(enq_depth_hist_);
-    const auto enq_before_hist = exchange_histogram(enq_before_depth_hist_);
-    const auto deq_hist = exchange_histogram(deq_depth_hist_);
+    const auto enq_hist = exchange_histogram(enq_post_hist_);
+    const auto enq_pre_hist = exchange_histogram(enq_pre_depth_hist_);
+    const auto deq_hist = exchange_histogram(deq_start_hist_);
     const auto debt_hist = exchange_histogram(debt_hist_);
     const auto batch_hist = exchange_histogram(batch_hist_);
     const auto enqCount = histogram_count(enq_hist);
-    const auto enqBeforeCount = histogram_count(enq_before_hist);
+    const auto enqPreCount = histogram_count(enq_pre_hist);
     const auto deqCount = histogram_count(deq_hist);
-    stats.enq_depth_samples = enqCount;
-    stats.enq_after_mean = histogram_mean(enq_hist, enqCount, 1.0);
-    stats.enq_depth_p50 = histogram_percentile(enq_hist, enqCount, 0.50, 1.0);
-    stats.enq_depth_p99 = histogram_percentile(enq_hist, enqCount, 0.99, 1.0);
-    stats.enq_after_peak = histogram_peak(enq_hist);
-    stats.enq_before_mean = histogram_mean(enq_before_hist, enqBeforeCount, 1.0);
-    stats.enq_before_p50 = histogram_percentile(enq_before_hist, enqBeforeCount, 0.50, 1.0);
-    stats.enq_before_p99 = histogram_percentile(enq_before_hist, enqBeforeCount, 0.99, 1.0);
-    stats.enq_before_peak = histogram_peak(enq_before_hist);
-    stats.deq_depth_samples = deqCount;
-    stats.deq_depth_mean = histogram_mean(deq_hist, deqCount, 1.0);
-    stats.deq_depth_p50 = histogram_percentile(deq_hist, deqCount, 0.50, 1.0);
-    stats.deq_depth_p99 = histogram_percentile(deq_hist, deqCount, 0.99, 1.0);
-    stats.deq_depth_peak = histogram_peak(deq_hist);
+    stats.enq_samples = enqCount;
+    stats.enq_post_mean = histogram_mean(enq_hist, enqCount, 1.0);
+    stats.enq_post_p50 = histogram_percentile(enq_hist, enqCount, 0.50, 1.0);
+    stats.enq_post_p99 = histogram_percentile(enq_hist, enqCount, 0.99, 1.0);
+    stats.enq_post_peak = histogram_peak(enq_hist);
+    stats.enq_pre_mean = histogram_mean(enq_pre_hist, enqPreCount, 1.0);
+    stats.enq_pre_p50 = histogram_percentile(enq_pre_hist, enqPreCount, 0.50, 1.0);
+    stats.enq_pre_p99 = histogram_percentile(enq_pre_hist, enqPreCount, 0.99, 1.0);
+    stats.enq_pre_peak = histogram_peak(enq_pre_hist);
+    stats.deq_start_samples = deqCount;
+    stats.deq_start_mean = histogram_mean(deq_hist, deqCount, 1.0);
+    stats.deq_start_p50 = histogram_percentile(deq_hist, deqCount, 0.50, 1.0);
+    stats.deq_start_p99 = histogram_percentile(deq_hist, deqCount, 0.99, 1.0);
+    stats.deq_start_peak = histogram_peak(deq_hist);
     const auto debtCount = histogram_count(debt_hist);
     const auto debtSum = debt_sum_ns_.exchange(0, std::memory_order_relaxed);
     stats.debt_samples = debtCount;

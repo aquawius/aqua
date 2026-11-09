@@ -194,28 +194,28 @@ public:
     };
     [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
     // ---- 窗口观测（P0：解释小包 swait 上升用） ----
-    // 采样点必须明确，否则数字会被误读：
-    //   enq_depth  —— **入队时**的队列深度，由 producer 在 frame_queue_.push() 成功后调用；
-    //   deq_depth  —— **出队时**的队列深度，即 send_one() 消费前的一瞬；
-    //   debt       —— 该包相对绝对时刻表的落后量（now - scheduled），只记正值；
-    //   batch      —— 一次 drain 循环里连续发出的包数。
-    // enq_before/enq_after 是 push 前/发布后 producer 游标快照；deq 是 consume callback
-    // 前快照，包含当前被处理帧。全部为 1 槽 / 100µs / 1 包的直方图，RT 侧只做加法与分桶。
+    // 采样点写进字段名，避免"深度"这种含糊说法被误读：
+    //   enq_pre_*   producer 游标在 push **之前**的深度；
+    //   enq_post_*  push 发布**之后**的深度（可能为 0：consumer 立刻取走）；
+    //   deq_start_* consume callback 的 tail/head 快照，**包含**本次交出的那一帧；
+    //   debt_*      该包相对绝对时刻表的落后量（now - scheduled），只记正值；
+    //   batch_*     一次 drain 循环里连续发出的包数。
+    // 全部是 1 槽 / 100µs / 1 包的直方图，RT 侧只做加法与分桶，读取时按桶换出清零。
     struct WindowStats {
-        std::uint64_t enq_depth_samples = 0;
-        double enq_before_mean = 0.0;
-        double enq_before_p50 = 0.0;
-        double enq_before_p99 = 0.0;
-        std::uint32_t enq_before_peak = 0;
-        double enq_after_mean = 0.0;
-        double enq_depth_p50 = 0.0;
-        double enq_depth_p99 = 0.0;
-        std::uint32_t enq_after_peak = 0;
-        std::uint64_t deq_depth_samples = 0;
-        double deq_depth_mean = 0.0;
-        double deq_depth_p50 = 0.0;
-        double deq_depth_p99 = 0.0;
-        std::uint32_t deq_depth_peak = 0;
+        std::uint64_t enq_samples = 0;
+        double enq_pre_mean = 0.0;
+        double enq_pre_p50 = 0.0;
+        double enq_pre_p99 = 0.0;
+        std::uint32_t enq_pre_peak = 0;
+        double enq_post_mean = 0.0;
+        double enq_post_p50 = 0.0;
+        double enq_post_p99 = 0.0;
+        std::uint32_t enq_post_peak = 0;
+        std::uint64_t deq_start_samples = 0;
+        double deq_start_mean = 0.0;
+        double deq_start_p50 = 0.0;
+        double deq_start_p99 = 0.0;
+        std::uint32_t deq_start_peak = 0;
         std::uint64_t debt_samples = 0;
         double debt_mean_us = 0.0;
         double debt_p50_us = 0.0;
@@ -273,9 +273,9 @@ private:
     static constexpr std::size_t kDepthBuckets = 64;   // 1 槽/格，63 = ≥63
     static constexpr std::size_t kDebtBuckets = 64;    // 100µs/格，63 = ≥6.3ms
     static constexpr std::size_t kBatchBuckets = 16;   // 1 包/格，15 = ≥15
-    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_depth_hist_ { };
-    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_before_depth_hist_ { };
-    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> deq_depth_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_post_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> enq_pre_depth_hist_ { };
+    mutable std::array<std::atomic<std::uint32_t>, kDepthBuckets> deq_start_hist_ { };
     mutable std::array<std::atomic<std::uint32_t>, kDebtBuckets> debt_hist_ { };
     mutable std::array<std::atomic<std::uint32_t>, kBatchBuckets> batch_hist_ { };
     mutable std::atomic<std::uint64_t> debt_sum_ns_ { 0 };

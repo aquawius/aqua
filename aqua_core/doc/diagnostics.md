@@ -303,12 +303,12 @@ pacing / 追赶组：`paced` pacing 模式发出的包数，`catchup` 追赶模�
 debt 可落后的 packet interval 倍数，不是单拍最多发送包数。
 窗口队列/排程指标每条诊断行各自结算一次：`enq_pre_*` 在 producer 读到 push 前游标深度，
 `enq_post_*` 是发布后再次读取 consumer 游标得到的深度（consumer 可立即取走新包，故可为 0）；
-`deq_*` 是 `consume_one_timed` 在调用 dispatcher callback 前采得的 `head-tail`，**包含当前即将处理的帧**。
+`deq_start_*` 是 `consume_one_timed` 在调用 dispatcher callback 前采得的 `head-tail`，**包含当前即将处理的帧**。
 各组提供样本数、均值、p50/p99 与峰值；分位数按 1 槽分桶。dequeue depth 单独只是剩余 backlog
 上下文，不是 packet age，也不能单独解释 `swait` 的来源；对照 enqueue 前/后深度可看队列何时堆高。
 `debt_*` 只统计正常 pacing 发送开始时 `now - next_send` 的正值（100µs 分桶），追赶包数另由 `catchup`
-累计计数的窗口增量表示。`debt_clamp_n` 是正常时刻表欠账钳制次数，`catchup_entry_n` 只计高水位从 inactive
-切到 active 的次数，`reanchor_n` 计媒体时间跳变、追赶退出及排程异常触发的时刻表重锚；`batch_max` 是一次
+累计计数的窗口增量表示。`debt_clamp_ev` 是正常时刻表欠账钳制次数，`catchup_ep_ev` 只计高水位从 inactive
+切到 active 的次数，`reanchor_ev` 计媒体时间跳变、追赶退出及排程异常触发的时刻表重锚；`batch_max` 是一次
 dispatcher drain 调用中的最大发包数，追赶路径每次调用至多发一包。所有窗口字段是独立原子累计后读清，
 窗口边界附近可能有少量跨行分配偏差。
 

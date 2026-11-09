@@ -218,3 +218,18 @@ TEST(CodecTimingTest, PercentilesAndReset)
     EXPECT_EQ(again.count, 0u);
     EXPECT_EQ(again.p50_us, 0.0);
 }
+
+// 单个样本：ceil(1*0.5)=1，p50/p99 都必须落在这一格里。
+// 截断版本会得到 target=0，从而把唯一的样本报成 0——启动后的第一个窗口就会踩到。
+TEST(CodecTimingTest, SingleSampleReportsItsOwnBucket)
+{
+    aqua::audio::CodecTiming timing;
+    timing.note(50'000); // 50µs，落在 12 号桶
+
+    const auto stats = timing.take();
+    EXPECT_EQ(stats.count, 1u);
+    EXPECT_NEAR(stats.p50_us, 48.0, 5.0);
+    EXPECT_NEAR(stats.p99_us, 48.0, 5.0);
+    EXPECT_NEAR(stats.max_us, 50.0, 0.1);
+    EXPECT_NEAR(stats.mean_us, 50.0, 0.1);
+}

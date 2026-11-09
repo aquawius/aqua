@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $stamp = Get-Date -Format 'MMdd-HHmmss'
 
 # 累计计数器：取首末两条诊断，用 (末-首)/经过秒数。
-function Delta-Rate {
+function Measure-Rate {
     param($Lines, [string]$Pattern, [double]$Elapsed)
     $items = @($Lines)
     if ($items.Count -lt 2 -or $Elapsed -le 0) { return $null }
@@ -50,7 +50,7 @@ function Delta-Rate {
 }
 
 # 诊断行的实际经过时间（首末两条的时间戳差）。
-function Window-Seconds {
+function Measure-Window {
     param($Lines)
     $items = @($Lines)
     if ($items.Count -lt 2) { return 0.0 }
@@ -60,7 +60,7 @@ function Window-Seconds {
 }
 
 # 仪表：跳过启动样本后取均值。
-function Gauge-Avg {
+function Measure-Gauge {
     param($Lines, [string]$Pattern, [int]$Skip = 5)
     $items = @($Lines)
     if ($items.Count -eq 0) { return $null }
@@ -115,26 +115,25 @@ try {
         $jbLines = @(Select-String -Path $cliLog -Pattern 'jb\{' -ErrorAction SilentlyContinue |
                 ForEach-Object { if ($_.Line -match 'jb\{([^}]*)\}') { [pscustomobject]@{ Line = $matches[1] } } })
 
-        $sElapsed = Window-Seconds $sLines
-        $cElapsed = Window-Seconds $cLines
-        $cap = Delta-Rate $sLines 'cf=(\d+)/' $sElapsed
-        $paced = Delta-Rate $sLines 'paced=(\d+)/' $sElapsed
-        $pull = Delta-Rate $cLines 'pf=(\d+)/' $cElapsed
-        $push = Delta-Rate $cLines 'push_ok=(\d+)/' $cElapsed
-        $undD = Delta-Rate $jbLines 'und_ev=(\d+)' $cElapsed
-        $skipD = Delta-Rate $jbLines 'skip=(\d+)' $cElapsed
-        $fillD = Delta-Rate $jbLines 'fill_ep=(\d+)' $cElapsed
+        $sElapsed = Measure-Window $sLines
+        $cElapsed = Measure-Window $cLines
+        $cap = Measure-Rate $sLines 'cf=(\d+)/' $sElapsed
+        $paced = Measure-Rate $sLines 'paced=(\d+)/' $sElapsed
+        $pull = Measure-Rate $cLines 'pf=(\d+)/' $cElapsed
+        $undD = Measure-Rate $jbLines 'und_ev=(\d+)' $cElapsed
+        $skipD = Measure-Rate $jbLines 'skip=(\d+)' $cElapsed
+        $fillD = Measure-Rate $jbLines 'fill_ep=(\d+)' $cElapsed
 
         $rows += [pscustomobject]@{
             Combo      = $label
             CaptFps    = if ($cap) { [Math]::Round($cap.Rate, 0) } else { $null }
             PullFps    = if ($pull) { [Math]::Round($pull.Rate, 0) } else { $null }
             PktRate    = if ($paced) { [Math]::Round($paced.Rate, 1) } else { $null }
-            SwaitMs    = Gauge-Avg $sLines 'swait=([\d.]+)'
-            BacklogMs  = Gauge-Avg $sLines 'backlog_ms=([\d.]+)'
-            PlayAgeMs  = Gauge-Avg $jbLines ' play_age=([\d.]+)'
-            Arr2SpkMs  = Gauge-Avg $jbLines ' arr2spk=([\d.]+)'
-            LeadLast   = Gauge-Avg $jbLines 'lead=(\d+)' 50
+            SwaitMs    = Measure-Gauge $sLines 'swait=([\d.]+)'
+            BacklogMs  = Measure-Gauge $sLines 'backlog_ms=([\d.]+)'
+            PlayAgeMs  = Measure-Gauge $jbLines ' play_age=([\d.]+)'
+            Arr2SpkMs  = Measure-Gauge $jbLines ' arr2spk=([\d.]+)'
+            LeadLast   = Measure-Gauge $jbLines 'lead=(\d+)' 50
             UndTotal   = if ($undD) { [Math]::Round($undD.Total, 0) } else { $null }
             SkipTotal  = if ($skipD) { [Math]::Round($skipD.Total, 0) } else { $null }
             FillTotal  = if ($fillD) { [Math]::Round($fillD.Total, 0) } else { $null }
