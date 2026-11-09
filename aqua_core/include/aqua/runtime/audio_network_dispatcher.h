@@ -103,6 +103,13 @@ public:
     void set_media_fanout(MediaFanout fanout) noexcept { media_fanout_ = std::move(fanout); }
 
     // 诊断：frame 已从 handoff queue 取出并交给 network layer 的次数。
+    // 源静默时发出的零负载时间线 marker 数（PT=98）。与 frames_encoded 分开计：
+    // marker 不走编码器，混在一起会让"编码产出率"失真。
+    [[nodiscard]] std::uint64_t silence_markers() const noexcept
+    {
+        return silence_markers_.load(std::memory_order_relaxed);
+    }
+
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept
     {
         return frames_encoded_.load(std::memory_order_relaxed);

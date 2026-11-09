@@ -160,6 +160,8 @@ struct ServerDiagnosticsSnapshot {
         // 表示队列触发过追赶，但单凭它不能证明 worker 饿死；结合队列突发、调度延迟
         // 与客户端缺口判断。这组数据此前只出现在 stop 日志行里，诊断快照里一个都没有。
         std::uint64_t paced_sends = 0; // pacing 模式下发出的包数（含追赶拍）
+        // 源静默 marker 数（PT=98，零负载，不走编码器）。
+        std::uint64_t silence_markers = 0;
         std::uint64_t catchup_drains = 0; // 追赶模式 active 时发送的包数（不是 episode 数）
         bool catchup_active = false; // 此刻是否正在追赶（逐拍状态量）
         std::uint64_t pacing_interval_ns = 0; // 有效包周期（ns）；0 = pacing 关闭

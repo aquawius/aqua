@@ -49,6 +49,7 @@ private:
     mutable RateCounter cap_audio_events_, cap_packet_queries_, cap_packet_empty_;
     mutable RateCounter cap_packets_ready_, cap_get_buffer_, cap_callbacks_;
     mutable RateCounter cap_silent_callbacks_, cap_quiescent_events_, cap_quiescent_ms_;
+    mutable RateCounter dsp_silence_mk_;
     mutable RateCounter cap_captured_frames_, cap_captured_bytes_;
     // 事件归属契约的可观测量（stale_events_dropped）+ 引擎断流事件数
     // （AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：切歌的典型场景、xrun 潜在来源）。

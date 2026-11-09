@@ -842,6 +842,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
     }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
+    snapshot.dispatcher.silence_markers = dispatcher_.silence_markers();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
     snapshot.dispatcher.pacing_interval_ns = dispatcher_.pacing_interval_ns();
     // 报实际运行水位：ServerRuntime 按 packet interval 将毫秒策略换算为槽数，
