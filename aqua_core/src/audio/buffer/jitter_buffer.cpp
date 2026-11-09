@@ -1403,9 +1403,9 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
 
     // 稳态
     if (lead < band.warning_low) {
-        if (defer_step_corrections_) {
-            return defer(1, false);
-        }
+        // 低侧**不走延迟执行**：饿死（缺帧）比"重复一槽"更糟，也更容易被听出来。
+        // 实测 Opus 在 lead=0-1 时每 40ms 饿死一次——延迟执行只能让修复变慢。
+        // 高侧（DROP）仍然延迟执行：跳过音频只能平滑掉。
         episode_dir_ = EpisodeDir::Filling;
         publish_episode_state(episode_dir_);
         fill_episodes_.fetch_add(1, std::memory_order_relaxed);
@@ -1420,9 +1420,9 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
         return Action::Hold;
     }
     if (lead < band.normal_low) {
-        if (defer_step_corrections_) {
-            return defer(1, false);
-        }
+        // 低侧**不走延迟执行**：饿死（缺帧）比"重复一槽"更糟，也更容易被听出来。
+        // 实测 Opus 在 lead=0-1 时每 40ms 饿死一次——延迟执行只能让修复变慢。
+        // 高侧（DROP）仍然延迟执行：跳过音频只能平滑掉。
         episode_dir_ = EpisodeDir::Filling;
         publish_episode_state(episode_dir_);
         fill_episodes_.fetch_add(1, std::memory_order_relaxed);

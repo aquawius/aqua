@@ -162,3 +162,115 @@ TEST(RateControlHarness, NoUnderrunWhenTheSourceKeepsUp)
 }
 
 } // namespace
+
+// ---- Opus 几何（F=480、pull=336、包每 10ms、pull 每 7ms）----
+//
+// 目的：把"JB 在 Opus 几何下是否稳"与"Opus 解码路径是否引入额外缺口"分开。
+// 这里没有任何墙钟、没有解码器：包按时到达、pull 按固定节拍调用。
+// 如果这条用例干净而端到端仍有缺口，问题就在解码/入队路径，而不是槽几何。
+TEST(RateControlHarness, OpusGeometryStaysStableWithOnTimePackets)
+{
+    JitterBufferConfig config;
+    config.capacity_slots = 11;
+    config.format = AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 };
+    config.frame_count = 480; // F=480（10ms）
+    auto jb = JitterBuffer::create(config);
+    ASSERT_TRUE(jb.has_value());
+
+    constexpr std::uint32_t kOpusFrames = 480;
+    constexpr std::uint32_t kPullFrames = 336; // 0.7 槽
+    constexpr std::uint32_t kPullBytes = kPullFrames * 2 * 2; // s16 × 2ch
+    constexpr std::uint32_t kPacketBytes = kOpusFrames * 2 * 2;
+
+    std::uint64_t seq = 0;
+    auto push_one = [&]() {
+        std::vector<std::byte> payload(kPacketBytes, static_cast<std::byte>((seq + 1) & 0xFF));
+        const bool ok = (*jb)->push(AudioFrame { seq, kOpusFrames,
+            std::span<const std::byte>(payload.data(), payload.size()) });
+        ++seq;
+        return ok;
+    };
+    // 预滚 6 个包（60ms）
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_TRUE(push_one());
+    }
+
+    std::vector<std::byte> out(kPullBytes);
+    std::uint64_t t_us = 0;
+    std::uint64_t next_packet_us = 10000;
+    std::uint32_t silence_total = 0;
+    std::uint32_t worst_lead = 0;
+    for (int pull = 0; pull < 400; ++pull) {
+        t_us += 7000; // 一次 pull 的间隔
+        while (next_packet_us <= t_us) {
+            push_one();
+            next_packet_us += 10000; // 包每 10ms 一个
+        }
+        const auto r = (*jb)->pull(out);
+        EXPECT_EQ(r.frames_filled, kPullFrames);
+        silence_total += r.silence_frames;
+        worst_lead = std::max(worst_lead, static_cast<std::uint32_t>((*jb)->lead_slots()));
+    }
+    // 包按时到达时不应有任何缺口。
+    EXPECT_EQ(silence_total, 0u) << "lead_max=" << worst_lead;
+    // 水位应稳定在有界范围内（不单调漂移）。
+    EXPECT_LE(worst_lead, 9u);
+}
+
+// 同一几何 + **到达抖动**（主机调度抖动的模型：每个包 0..15ms 的额外延迟）。
+// 目的：确认"有抖动时 JB 是否仍能靠缓冲吸收"——如果这里干净，端到端 Opus 的
+// 缺口就只能来自解码/入队路径（例如解码器引入的额外延迟或帧数不符）。
+TEST(RateControlHarness, OpusGeometryToleratesArrivalJitter)
+{
+    JitterBufferConfig config;
+    config.capacity_slots = 11;
+    config.format = AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 };
+    config.frame_count = 480;
+    auto jb = JitterBuffer::create(config);
+    ASSERT_TRUE(jb.has_value());
+
+    constexpr std::uint32_t kOpusFrames = 480;
+    constexpr std::uint32_t kPullFrames = 336;
+    constexpr std::uint32_t kPullBytes = kPullFrames * 2 * 2;
+    constexpr std::uint32_t kPacketBytes = kOpusFrames * 2 * 2;
+
+    std::uint64_t seq = 0;
+    auto push_one = [&]() {
+        std::vector<std::byte> payload(kPacketBytes, static_cast<std::byte>((seq + 1) & 0xFF));
+        (void)(*jb)->push(AudioFrame { seq, kOpusFrames,
+            std::span<const std::byte>(payload.data(), payload.size()) });
+        ++seq;
+    };
+    // 预滚 8 个包（80ms），给抖动留余量。
+    for (int i = 0; i < 8; ++i) {
+        push_one();
+    }
+
+    // 确定性伪随机（xorshift），避免 std::random 的平台差异。
+    std::uint32_t rng = 0x12345678u;
+    auto next_jitter_us = [&rng]() {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return static_cast<std::uint64_t>(rng % 15000u); // 0..15ms
+    };
+
+    std::vector<std::byte> out(kPullBytes);
+    std::uint64_t t_us = 0;
+    std::uint64_t next_packet_us = 10000;
+    std::uint64_t next_arrival_us = 10000;
+    std::uint32_t silence_total = 0;
+    for (int pull = 0; pull < 400; ++pull) {
+        t_us += 7000;
+        while (next_arrival_us <= t_us) {
+            push_one();
+            next_packet_us += 10000;
+            // 下一个包的到达时刻 = 名义时刻 + 抖动（可能乱序，但这里只建模延迟）。
+            next_arrival_us = next_packet_us + next_jitter_us();
+        }
+        const auto r = (*jb)->pull(out);
+        silence_total += r.silence_frames;
+    }
+    // 80ms 的预滚应该足以吸收 15ms 的到达抖动。
+    EXPECT_EQ(silence_total, 0u) << "jittered arrivals should stay inside the buffer";
+}
