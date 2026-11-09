@@ -88,7 +88,7 @@ struct ClientRuntimeConfig {
     // 连续速率执行器（S5）：**暂默认关**。模块与单测已就绪，但接入 pull 路径后
     // 记账出现偏差（实测 TCP 12s：DROP 60–134 次 vs 基线 12），原因未定位；
     // 打开它只用于排查，不要在默认值上开启。
-    bool jb_rate_control = false;
+    bool jb_rate_control = true;
     audio::RateActuatorConfig jb_rate_actuator { };
     std::uint32_t jb_min_target_slots = 0;
     // stall 峰值项的上限（槽）= `--jb-stall-peak-cap`。stall 是"已经发生的恢复

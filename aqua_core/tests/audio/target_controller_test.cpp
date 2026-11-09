@@ -649,9 +649,9 @@ TEST(TargetControllerTest, GeometricFloorCountsOnePullPlusOneCaptureBlock)
     // 48k / F=175 / pull=336 / 10ms 采集块（480 帧）：
     //   ceil((336 + 480) / 175) = ceil(4.66) = 5 → floor_target = 6 槽 = 21.9ms
     EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 175, 48000), 5u);
-    // Opus（F=480）：ceil(816/480) = 2 → floor_target = 3 槽 = 30ms
+    // Opus（F=480，粗槽 ≥9ms）：ceil(816/480)=2，粗槽再 +1 → floor_target = 4 槽 = 40ms
     // （实测 2 槽仍每 ~30ms 饿死一次，3 槽才干净）
-    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 480, 48000), 2u);
+    EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 480, 48000), 3u);
     // 病态/未就绪输入
     EXPECT_EQ(aqua::audio::geometric_floor_slots(0, 175, 48000), 0u);
     EXPECT_EQ(aqua::audio::geometric_floor_slots(336, 0, 48000), 0u);

@@ -92,6 +92,10 @@ struct JitterBufferConfig {
     // 水位带的双侧绝对余量（毫秒）。0 = 不启用（比例带原样，单测与显式配置用）；
     // >0 时由 Runtime 在自适应会话里设成 JB_BAND_MARGIN_MS。
     double band_margin_ms = 0.0;
+    // 把"跳一槽 / 重复一槽"降级为**决策**：不立刻推进播放头，而是把"要多消耗/少消耗
+    // 多少源帧"记成预算，由调用方以速率形式在若干拍内平滑执行（S5）。
+    // 对 Opus（pull 只占 0.7 槽）这是必须的：一槽 10ms 的瞬时跳变大于一次 pull。
+    bool defer_step_corrections = false;
     std::uint32_t capacity_slots = config::JB_DEFAULT_CAPACITY_SLOTS;
     AudioFormat format; // 权威格式（必填）
     std::uint32_t frame_count = 0; // F：每 AudioFrame 的 sample frame 数（必填，来自 server）
@@ -296,6 +300,19 @@ public:
     [[nodiscard]] Bands bands() const noexcept;
 
     // Phase 1 自适应 target 读（push strand 写 set_target_slots，RT/诊断读）。
+    // 取走"待执行的修正预算"（正 = 多消耗，负 = 少消耗），单位：源帧。
+    // 只在 defer_step_corrections 打开时有非零值。
+    std::int64_t take_pending_correction_frames() noexcept;
+    [[nodiscard]] std::int64_t pending_correction_frames() const noexcept
+    {
+        return pending_correction_frames_.load(std::memory_order_relaxed);
+    }
+    // 调用方执行不完时把余量还回来（预算守恒）。
+    void refund_correction_frames(std::int64_t frames) noexcept
+    {
+        pending_correction_frames_.fetch_add(frames, std::memory_order_relaxed);
+    }
+
     [[nodiscard]] std::uint32_t target_slots() const noexcept
     {
         return target_slots_.load(std::memory_order_relaxed);
@@ -365,6 +382,11 @@ private:
     std::uint32_t band_min_high_margin_slots_ = 1;
     bool rate_control_active_ = false;
     bool band_margin_active_ = false;
+    bool defer_step_corrections_ = false;
+    // 冷却：排入一步后至少等它被执行器排空（约 6-8 拍），否则每拍都排一步，
+    // 预算永远满额 → 过度消费 → 缓冲被抽干（实测 Opus 15s 内 185 次）。
+    std::uint32_t defer_cooldown_pulls_ = 0;
+    std::atomic<std::int64_t> pending_correction_frames_ { 0 };
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     std::byte silence_byte_ { 0 };

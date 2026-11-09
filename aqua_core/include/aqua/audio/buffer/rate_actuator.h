@@ -27,21 +27,22 @@ struct RateActuatorConfig {
     bool enabled = true;
     // 死区：|lead - target| 小于它就不修正。1.5ms 大于一次 pull 的量化误差，
     // 小于任何可闻的水位偏差。
-    double deadband_ms = 1.5;
+    // 死区 = 一槽的一半以上：小于它的误差是水位带自己的量化噪声。
+    double deadband_ms = 3.0;
     // 速度变化上限（相对量）：0.005 = ±0.5%。超过这个量级音高会开始可闻。
     // 实测链路里采集/回放设备的时钟差可达 0.7%，±0.5% 追不上就只能一直饱和；
     // 1%（约 17 音分）的持续音高偏移仍远好于每秒一次的整槽跳变。
     double max_ratio = 0.01;
     // 比例/积分增益（单位：每 ms 误差）。
-    double kp = 2.0e-4;
+    double kp = 5.0e-5;
     // 积分：8ms 的**持续**误差在约 4 秒内把修正推到满量程——这是"设备时钟差"这类
     // 恒定偏差被吃掉的唯一途径。原来 1e-6 小了两个数量级：积分顶到限幅也贡献不了 0.5%。
-    double ki = 3.0e-4;
+    double ki = 3.0e-5;
     // 斜率限幅：每秒最多改变多少相对速度（0.005 = 0.5%/s）。
     double slew_per_second = 0.01;
     // 积分限幅（以"ms·s"计），防止长时间偏差把积分器顶死、恢复后长时间反向修正。
     // 限幅 ≈ max_ratio / ki（再大也只是饱和），防止恢复后长时间反向修正。
-    double integral_limit_ms_s = 40.0;
+    double integral_limit_ms_s = 100.0;
 };
 
 class RateActuator final {

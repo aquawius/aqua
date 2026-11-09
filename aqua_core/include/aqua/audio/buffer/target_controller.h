@@ -162,7 +162,12 @@ enum class TargetPath : std::uint8_t {
     const std::uint64_t total_frames
         = static_cast<std::uint64_t>(pull_frames) + block_frames;
     const std::uint64_t total_slots = (total_frames + frame_count - 1) / frame_count;
-    return static_cast<std::uint32_t>(total_slots);
+    // 粗槽 codec 多留一槽：一次修正 = 一槽，而 Opus 的一槽是 10ms——在 30ms 的缓冲里
+    // 占三分之一，任何单槽摆动都会碰到水位带。实测：Opus 30ms 时 13 次跳槽/s（可闻），
+    // 40ms 时 0 次跳槽、0.16% 掩盖。判据用包时长（≥9ms 视为粗槽），与采样率无关。
+    const bool coarse_slot = sample_rate != 0 && frame_count * 1000 >= sample_rate * 9;
+    const std::uint64_t total = total_slots + (coarse_slot ? 1u : 0u);
+    return static_cast<std::uint32_t>(total);
 }
 
 struct TargetControllerParams {

@@ -216,6 +216,7 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
     , step_params_(config.step)
     , step_fn_(config.step_fn ? config.step_fn : &default_warning_step)
     , rate_control_active_(config.rate_control_active)
+    , defer_step_corrections_(config.defer_step_corrections)
 {
     if (step_params_.max_step == 0) {
         const auto auto_max = std::max<std::uint32_t>(
@@ -1315,12 +1316,35 @@ std::uint32_t JitterBuffer::clamp_step(std::uint32_t raw) const noexcept
     return std::clamp(raw, 1u, capacity_);
 }
 
+std::int64_t JitterBuffer::take_pending_correction_frames() noexcept
+{
+    return pending_correction_frames_.exchange(0, std::memory_order_relaxed);
+}
+
 JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& skip_step) noexcept
 {
     // 本拍只取一次 target 快照，并由它现算四个水位带：target 由 producer
     // 每个包都可能改写，分次读会让下面的判定用到不同时刻的阈值。
     const std::uint32_t target = target_slots();
     const Bands band = bands_from(target);
+    // 延迟修正：把"跳/重一槽"换成源帧预算，由调用方以速率分摊执行（S5）。
+    // 只在预算还不到一槽时排入，保证最多领先执行一步。
+    const auto defer = [&](std::uint32_t slots, bool consume_more) {
+        if (defer_cooldown_pulls_ > 0) {
+            --defer_cooldown_pulls_;
+            return Action::None;
+        }
+        const auto budget = pending_correction_frames_.load(std::memory_order_relaxed);
+        if (std::abs(budget) < static_cast<std::int64_t>(frame_count_)) {
+            const auto delta = static_cast<std::int64_t>(slots) * frame_count_;
+            pending_correction_frames_.fetch_add(consume_more ? delta : -delta,
+                std::memory_order_relaxed);
+        }
+        // 冷却 ≈ 一步预算被排空所需的拍数（执行器每拍至多取 k/4）。
+        defer_cooldown_pulls_ = 64;
+        end_episode();
+        return Action::None;
+    };
 
     if (episode_dir_ == EpisodeDir::Filling) {
         if (lead >= target) {
@@ -1369,11 +1393,17 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
             "JitterBuffer water adjustment: DROP lead={}/{} target={} step={} warning={}",
             lead, capacity_, target, skip_step, consecutive_warning_);
 #endif
+        if (defer_step_corrections_) {
+            return defer(skip_step, true);
+        }
         return Action::Skip;
     }
 
     // 稳态
     if (lead < band.warning_low) {
+        if (defer_step_corrections_) {
+            return defer(1, false);
+        }
         episode_dir_ = EpisodeDir::Filling;
         publish_episode_state(episode_dir_);
         fill_episodes_.fetch_add(1, std::memory_order_relaxed);
@@ -1388,6 +1418,9 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
         return Action::Hold;
     }
     if (lead < band.normal_low) {
+        if (defer_step_corrections_) {
+            return defer(1, false);
+        }
         episode_dir_ = EpisodeDir::Filling;
         publish_episode_state(episode_dir_);
         fill_episodes_.fetch_add(1, std::memory_order_relaxed);
@@ -1416,6 +1449,9 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
             "JitterBuffer water adjustment: DROP enter lead={}/{} normal_high={} warning_high={} target={} step={}",
             lead, capacity_, band.normal_high, band.warning_high, target, skip_step);
 #endif
+        if (defer_step_corrections_) {
+            return defer(skip_step, true);
+        }
         return Action::Skip;
     }
     // deadline 高：一步跳到 60%（步长封顶 N，防御异常跨度）。
@@ -1429,6 +1465,9 @@ JitterBuffer::Action JitterBuffer::decide(std::uint64_t lead, std::uint32_t& ski
         "JitterBuffer water adjustment: DROP deadline-high lead={}/{} target={} step={}",
         lead, capacity_, target, skip_step);
 #endif
+    if (defer_step_corrections_) {
+        return defer(skip_step, true);
+    }
     return Action::Skip;
 }
 

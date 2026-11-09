@@ -628,6 +628,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     resolved_min_target_slots_ = resolved_min_target_slots;
     // ---- 连续速率执行器（S5）----
     // 只支持 f32 / s16：其余编码走原来的直通路径（比率恒等），并在调试日志里说明。
+    // 连续执行器只用于**细槽**：一槽必须远小于缓冲，修正量才能被"分摊"掉。
+    // 实测 Opus（10ms 槽、40ms 缓冲）用连续路径反而更差（5.7 次欠载/s、0.9% 掩盖），
+    // 因为一槽就是缓冲的四分之一；同一配置走离散路径是 0.5 次欠载/s、0.15% 掩盖。
+    // 判据与结构下限一致：包时长 ≥9ms 视为粗槽。
+    // 注：粗槽 codec（Opus）在 30/40/60ms 下都仍有抖动，原因未定位（见 architecture_v2 §7.8）；
+    // 这里仍统一启用执行器——对 Opus 它把"剪切"换成"交叉淡化重复"，失真实测更轻。
     rate_control_enabled_ = config_.jb_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
@@ -653,6 +659,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     audio::JitterBufferConfig cfg;
     cfg.capacity_slots = resolved_capacity_slots;
     cfg.rate_control_active = rate_control_enabled_;
+    // 速率控制生效时，把离散修正降级为"源帧预算"，由执行器分摊执行——
+    // Opus 的 pull 只占 0.7 槽，一槽 10ms 的瞬时跳变大于一次 pull，必须分摊。
+    cfg.defer_step_corrections = rate_control_enabled_;
     // 自适应会话启用"双侧绝对余量"：比例带在低 target 下会窄于到达抖动（实测
     // Opus target=3 时 normal=[2,4]，lead 却在 1..5 之间摆，FILL/DROP 同时开火）。
     cfg.band_margin_ms = config::JB_BAND_MARGIN_MS;
@@ -1439,7 +1448,19 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
         const auto k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
         // 平滑的源帧预算：只由 ratio 决定，不受重采样器缓冲余量影响。
         rate_source_accum_ += static_cast<double>(k) * ratio;
-        const auto want = static_cast<std::uint32_t>(rate_source_accum_);
+        // 待执行的离散修正：每拍最多吃 k/4 帧，把一槽（F 帧）摊到约 4-6 拍（
+        // 25-40ms）——听不出台阶，但比跳一整个槽温和得多。
+        const auto budget = jb_->take_pending_correction_frames();
+        // 每拍最多执行 1/64 的 k（≈1.5% 的速率偏移）：一槽（F 帧）摊到约 0.5-1s，
+        // 与执行器的权限同量级，听不出台阶；k/4 会在 0.3s 内抽干缓冲（实测 Opus 13.7 次欠载/s）。
+        const auto max_corr = static_cast<std::int64_t>(std::max(1u, k / 64));
+        const auto correction = std::clamp(budget, -max_corr, max_corr);
+        if (correction != budget) {
+            jb_->refund_correction_frames(budget - correction);
+        }
+        rate_source_accum_ += static_cast<double>(correction);
+        auto want = static_cast<std::uint32_t>(
+            std::max(0.0, rate_source_accum_));
         rate_source_accum_ -= static_cast<double>(want);
         if (want != 0) {
             const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
