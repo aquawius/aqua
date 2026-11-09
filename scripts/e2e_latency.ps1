@@ -217,8 +217,13 @@ if (Test-Path $clientLog) {
     $e2e = Get-Stat $jb ' e2e=([\d.]+)' $SkipStartupSec
     $lead = Get-Stat $jb 'lead=(\d+)' $SkipStartupSec
     $tgt = Get-Stat $jb 'tgt=(\d+)' $SkipStartupSec
-    $und = Get-Stat $jb 'und_ev=(\d+)'
-    $skips = Get-Stat $jb 'skip=(\d+)'
+    # und_ev / skip 是**累计**计数器：取最后一个值，取均值没有意义（会随时间线性增长）。
+    $undLast = $null
+    $skipLast = $null
+    if ($jb.Count -gt 0) {
+        if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
+        if ($jb[-1].Line -match 'skip=(\d+)') { $skipLast = [int]$matches[1] }
+    }
 
     Write-Host '客户端：'
     Show-Stat '到达→开播' $age
@@ -226,8 +231,8 @@ if (Test-Path $clientLog) {
     Show-Stat '到达→出声' $e2e
     Show-Stat '水位 lead' $lead '槽'
     Show-Stat '目标 tgt' $tgt '槽'
-    Show-Stat '欠载（累计）' $und '次'
-    Show-Stat '跳槽（累计）' $skips '槽'
+    Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
+    Write-Host ("  {0,-18} {1} 槽（整段累计）" -f '跳槽', $(if ($null -eq $skipLast) { '--' } else { $skipLast }))
 
     if ($null -ne $swait -and $null -ne $e2e) {
         Write-Host ("  {0,-18} {1} ms（capture→send + e2e，不含网络段）" -f `
