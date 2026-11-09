@@ -51,6 +51,10 @@ public:
 
     void push_media(const std::shared_ptr<const std::vector<std::byte>>& frame)
     {
+        // 队列里**只放尚未开始写的帧**：在途帧在发起 write 之前就 pop 出去了
+        // （见 write_next_media）。这样"丢最旧"丢的一定是真实待发帧，不会误碰
+        // 正在写的那个——否则 write 完成的回调会再 pop 一次，把一帧从未发送的
+        // 数据静默跳过，且 dropped 计数与实际丢弃不符。
         if (media_queue_.size() >= kMaxQueuedMediaFrames) {
             // 音频不能等：队列满时丢最旧的，接收端看到 seq 缺口走 concealment。
             media_queue_.pop_front();
@@ -102,7 +106,10 @@ private:
             return;
         }
         auto self = shared_from_this();
+        // 先取走再写：队列从此只含"尚未开始写"的帧。帧的生命周期由本回调的
+        // shared_ptr 捕获保证，缓冲在 write 完成前不会失效。
         auto frame = media_queue_.front();
+        media_queue_.pop_front();
         write_in_flight_ = true;
         asio::async_write(socket_, asio::buffer(frame->data(), frame->size()),
             [self, frame](std::error_code ec, std::size_t) {
@@ -110,9 +117,6 @@ private:
                 if (ec) {
                     self->close();
                     return;
-                }
-                if (!self->media_queue_.empty()) {
-                    self->media_queue_.pop_front();
                 }
                 self->owner_.media_frames_pushed_.fetch_add(1, std::memory_order_relaxed);
                 self->write_next_media();

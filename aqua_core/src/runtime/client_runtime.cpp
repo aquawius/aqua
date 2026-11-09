@@ -1517,39 +1517,49 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
         auto want = static_cast<std::uint32_t>(
             std::max(0.0, rate_source_accum_));
         rate_source_accum_ -= static_cast<double>(want);
-        if (want != 0) {
-            const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
-            if (rate_scratch_.size() < bytes) {
-                rate_scratch_.resize(bytes);
-            }
-            const auto result = jb_->pull(std::span<std::byte>(rate_scratch_.data(), bytes),
-            steady_now_ns());
-        accumulate_playout_age(result.playout_age_ns);
-            silence_frames += result.silence_frames;
-            if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-                rate_resampler_.push_f32(
-                    std::span<const float>(reinterpret_cast<const float*>(rate_scratch_.data()),
-                        static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
-                    want);
-            } else {
-                rate_resampler_.push_s16(
-                    std::span<const std::int16_t>(reinterpret_cast<const std::int16_t*>(rate_scratch_.data()),
-                        static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
-                    want);
-            }
-        }
-        if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-            rate_resampler_.pull_f32(
-                std::span<float>(reinterpret_cast<float*>(output.data()),
-                    static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                k, ratio);
+        const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
+        // RT 路径**不允许扩容**：scratch 只按"一次 pull 的最大帧数"预分配。
+        // 若实际 demand 超出契约（后端给出意外大的 callback、或源帧预算异常），
+        // 本拍退回直通——丢掉速率修正，但音频与计数都正确，且绝不在音频线程分配。
+        if (want != 0 && bytes > rate_scratch_.size()) {
+            rate_scratch_overflow_.fetch_add(1, std::memory_order_relaxed);
+            const auto result = jb_->pull(output, steady_now_ns());
+            accumulate_playout_age(result.playout_age_ns);
+            frames_filled = result.frames_filled;
+            silence_frames = result.silence_frames;
         } else {
-            rate_resampler_.pull_s16(
-                std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
-                    static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                k, ratio);
+            if (want != 0) {
+                const auto result = jb_->pull(
+                    std::span<std::byte>(rate_scratch_.data(), bytes), steady_now_ns());
+                accumulate_playout_age(result.playout_age_ns);
+                silence_frames += result.silence_frames;
+                if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
+                    rate_resampler_.push_f32(
+                        std::span<const float>(reinterpret_cast<const float*>(rate_scratch_.data()),
+                            static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
+                        want);
+                } else {
+                    rate_resampler_.push_s16(
+                        std::span<const std::int16_t>(
+                            reinterpret_cast<const std::int16_t*>(rate_scratch_.data()),
+                            static_cast<std::size_t>(want)
+                                * connect_result_.audio_format.channels),
+                        want);
+                }
+            }
+            if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
+                rate_resampler_.pull_f32(
+                    std::span<float>(reinterpret_cast<float*>(output.data()),
+                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
+                    k, ratio);
+            } else {
+                rate_resampler_.pull_s16(
+                    std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
+                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
+                    k, ratio);
+            }
+            frames_filled = k;
         }
-        frames_filled = k;
     }
     playback_pull_calls_.fetch_add(1, std::memory_order_relaxed);
     playback_pull_frames_.fetch_add(frames_filled, std::memory_order_relaxed);
