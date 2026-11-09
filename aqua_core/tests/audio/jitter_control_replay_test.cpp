@@ -61,6 +61,7 @@ using aqua::audio::TargetControllerParams;
 using aqua::audio::TargetPath;
 
 // ---- 与生产同源的几何 ----
+constexpr double kReplayStallThresholdPackets = 5.0; // 见 JitterEstimator 构造处说明
 constexpr std::uint32_t kSampleRate = 48000;
 constexpr std::uint32_t kFrameCount = 175; // 包帧数（默认档）
 constexpr std::uint32_t kFrameBytes = 4; // F32LE 单声道
@@ -343,8 +344,11 @@ Metrics run(const LinkCondition& link, double phase_ms,
     }
     JitterBuffer& jb = **created;
 
+    // 场景（kStorm / kOutage）的间隙是按"5 包周期"这个阈值设计的：它们验证的是
+    // storm/outage 机制本身，而不是产品默认值。产品默认 2026-11 调成 10（主机的
+    // 20–55ms 调度抖动不再算 stall），这里显式钉回 5，保持场景的语义不变。
     JitterEstimator estimator(kSampleRate, kFrameCount,
-        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        kReplayStallThresholdPackets,
         aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
     TargetController controller(params);
 

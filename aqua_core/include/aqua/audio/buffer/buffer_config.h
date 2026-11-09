@@ -172,6 +172,8 @@ inline constexpr std::uint64_t JB_ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // 5.0：burst 发包的正常串间间隔约 2.7 个包周期，留近一倍余量；35ms 级及以上
 // 的真 stall（双机实测 35~170ms）稳稳落在线外。0 = 关检测（每个间隔都进 J，
 // 回到裸 RFC 3550）。
+// 阈值保持 5 包周期（18ms）：文档里的真实网络停顿是 35–170ms，抬到 10 包周期
+// （36.5ms）就会漏掉下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
 inline constexpr double JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 
 // 源暂停（timeline gap）与网络 stall 的区分容差（**包周期**的倍数）。
@@ -199,7 +201,10 @@ inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 // "stall 稀疏、间隔大"，与间歇性链路同因。
 // 调小 = 峰值更持久（稀疏 stall 也记得住，但大事故挂更久）；调大 = 更快忘记
 // （延迟回落快，稀疏 stall 之间可能掉得太低再次欠载）。
-inline constexpr double JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 5.0;
+// 5 → 20 ms/s：一次 40ms 的到达间隙 2 秒内就衰减掉，而不是挂 8 秒。
+// 本机实测主机调度抖动会产生 20–55ms 的间隙，慢衰减会让 target 长时间停在
+// 高水位（"延迟棘轮"）。检测阈值不动，只加快回落。
+inline constexpr double JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 20.0;
 
 // ==================== JitterBuffer：修正拼接 crossfade ====================
 
@@ -399,6 +404,8 @@ inline constexpr double JB_ADAPTIVE_STALL_PEAK_EXTRA_PACKETS = 1.0;
 // 与衰减的关系：JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC 决定"封顶后的高位
 // 挂多久"，本值决定"最多推多高"。调大 = 孤立大 stall 的欠载更少但延迟债务
 // 更重；调小 = 债务更轻但 30ms 档开始漏欠载。
+// 封顶保持 12 槽：它约束的是"残余余量"，而绝对 target 还要叠加地板；
+// 本机实测真正起作用的是阈值（10 包周期），不是这个封顶。
 inline constexpr double JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS = 12.0;
 
 // 死区（deadband）已删除（ADR-4）：非零死区与"跌侧不限死区

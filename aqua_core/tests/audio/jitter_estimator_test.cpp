@@ -5,6 +5,7 @@
 #include "aqua/audio/buffer/jitter_estimator.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 
 #include <cmath>
 #include <cstdint>
@@ -353,8 +354,10 @@ TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
     for (int i = 0; i < 1000; ++i) {
         feeder.packet();
     }
+    // 峰值在 0 处夹底：decay 调到 20ms/s 后，10s 的衰减量（200ms）已经超过初始峰值，
+    // 旧写法会得到负数。测试的意图是"以 decay 的速率线性回落"，不是"必须为正"。
     EXPECT_NEAR(estimator.estimates().stall_peak_ms,
-        110.0 - 0.16 * decay - 10.0 * decay, 0.01);
+        std::max(0.0, 110.0 - 0.16 * decay - 10.0 * decay), 0.01);
 }
 
 // 亚阈值间隙（进 J 不进 stall）不刷峰值；峰值只靠衰减缓慢回落。
@@ -570,7 +573,11 @@ TEST(JitterEstimatorTest, TransitStepThresholdScalesWithPacketSize)
 
 TEST(JitterEstimatorTest, TransitStepCountsStallDrivenJumps)
 {
-    JitterEstimator estimator(kRate, kFrames);
+    // 这个用例验证的是"一次到达断流同时记 stall 与 transit step"这个机制，
+    // 门限显式钉成 5 包周期（50ms@F=480）：产品默认 2026-11 改成 10 包周期，
+    // 60ms 的间隙在默认门限下已经不算 stall 了。
+    JitterEstimator estimator(kRate, kFrames, 5.0,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
     Feeder feeder { estimator };
     for (int i = 0; i < 50; ++i) {
         feeder.packet();
