@@ -36,7 +36,7 @@ PacketStoreInput make_input(std::uint16_t seq, std::span<const std::byte> payloa
 
 // 一个 push 的内容必须原样出现在 pull 的结果里——包括 raw/ext 双序号。
 void expect_same_packet(const PacketStoreInput& in, std::uint64_t expected_ext,
-    const aqua::net::OwnedPacket& out)
+    const aqua::net::StoredPacket& out)
 {
     EXPECT_EQ(out.raw_sequence, in.raw_sequence);
     EXPECT_EQ(out.extended_sequence, expected_ext);

@@ -43,7 +43,7 @@ enum class PacketStoreCreateError : std::uint8_t {
 
 // Owned packet returned by pull(). Payload remains independent of PacketStore
 // slot reuse and is bounded by the current NetworkFrame/profile MTU limit.
-struct OwnedPacket {
+struct StoredPacket {
     std::uint16_t raw_sequence = 0;
     std::uint64_t extended_sequence = 0;
     std::uint32_t timestamp = 0;
@@ -67,7 +67,7 @@ enum class PacketStorePullKind : std::uint8_t {
 
 struct PacketStorePullResult {
     PacketStorePullKind kind = PacketStorePullKind::Missing;
-    OwnedPacket packet {};
+    StoredPacket packet {};
 };
 
 // Fixed-capacity SPSC packet store. One producer may call push() concurrently

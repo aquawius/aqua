@@ -46,7 +46,7 @@ struct PayloadMismatch {
     std::atomic<std::uint64_t> first_sequence { 0 };
 };
 
-bool payload_matches(const aqua::net::OwnedPacket& packet, std::uint64_t extended)
+bool payload_matches(const aqua::net::StoredPacket& packet, std::uint64_t extended)
 {
     if (packet.extended_sequence != extended || packet.payload_size != kPayloadBytes) {
         return false;
