@@ -34,11 +34,14 @@ struct RateActuatorConfig {
     double max_ratio = 0.01;
     // 比例/积分增益（单位：每 ms 误差）。
     double kp = 2.0e-4;
-    double ki = 1.0e-6;
+    // 积分：8ms 的**持续**误差在约 4 秒内把修正推到满量程——这是"设备时钟差"这类
+    // 恒定偏差被吃掉的唯一途径。原来 1e-6 小了两个数量级：积分顶到限幅也贡献不了 0.5%。
+    double ki = 3.0e-4;
     // 斜率限幅：每秒最多改变多少相对速度（0.005 = 0.5%/s）。
     double slew_per_second = 0.01;
     // 积分限幅（以"ms·s"计），防止长时间偏差把积分器顶死、恢复后长时间反向修正。
-    double integral_limit_ms_s = 200.0;
+    // 限幅 ≈ max_ratio / ki（再大也只是饱和），防止恢复后长时间反向修正。
+    double integral_limit_ms_s = 40.0;
 };
 
 class RateActuator final {
