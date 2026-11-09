@@ -42,6 +42,14 @@ bool PacketStore::is_valid_payload(const PacketStoreInput& packet) const noexcep
 
 PacketStorePushResult PacketStore::push(const PacketStoreInput& packet) noexcept
 {
+    std::uint64_t ignored = 0;
+    return push(packet, ignored);
+}
+
+PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
+    std::uint64_t& out_extended_sequence) noexcept
+{
+    out_extended_sequence = 0; // Invalid/Oversize 在算序号之前就返回，落点未知
     if (packet.payload.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
         return PacketStorePushResult::Oversize;
     }
@@ -54,6 +62,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet) noexcept
         : std::nullopt;
     const std::uint64_t extended_sequence
         = extend_rtp_sequence(last_max, packet.raw_sequence);
+    out_extended_sequence = extended_sequence;
 
     // Match the existing UDP/estimator policy: every syntactically valid
     // arrival can advance the extension reference, even when storage later

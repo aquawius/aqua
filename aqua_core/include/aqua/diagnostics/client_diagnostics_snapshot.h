@@ -337,6 +337,20 @@ struct ClientDiagnosticsSnapshot {
     } jitter_control_ex;
 
     // ---- 远端协商格式（回答"服务端给的格式和我播的为什么不一样"）----
+    // P1.2 影子对账窗口（读后清零）。enabled=false 时其余字段恒为 0。
+    struct PacketStoreAuditStats {
+        bool enabled = false;
+        std::uint64_t pushes = 0;
+        std::uint64_t verified = 0;
+        std::uint64_t mismatch = 0;
+        std::uint64_t holes = 0;
+        std::uint64_t late = 0;
+        std::uint64_t out_of_window = 0;
+        std::uint64_t extension_mismatch = 0;
+        std::uint64_t markers_verified = 0;
+        std::uint64_t kind_mismatch = 0;
+    } packet_store_audit;
+
     struct RemoteFormat {
         std::uint32_t sample_rate = 0;
         std::uint32_t channels = 0;

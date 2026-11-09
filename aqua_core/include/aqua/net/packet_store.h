@@ -110,6 +110,13 @@ public:
 
     [[nodiscard]] PacketStorePushResult push(const PacketStoreInput& packet) noexcept;
 
+    // 同上，但把这次落点（扩展后的序号）通过 extended_sequence 返回。
+    // 调用方需要知道"这个包被算作哪一号"时用这个重载——例如把 store 的序号扩展
+    // 与传输层自己的扩展做对账。Late/Duplicate/OutOfWindow 等拒绝时它仍是按当前基准算出的落点；
+    // Invalid/Oversize 在算序号之前就返回，此时该值为 0。
+    [[nodiscard]] PacketStorePushResult push(const PacketStoreInput& packet,
+        std::uint64_t& extended_sequence) noexcept;
+
     // expected_sequence must advance monotonically within an epoch. Missing is
     // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
     [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence) noexcept;

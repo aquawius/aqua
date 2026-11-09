@@ -415,6 +415,25 @@ interarrival/burst 统计、dispatcher dequeue→send 完成耗时及 catch-up a
 - `FrameInfo.raw_sequence` 保留 wire seq16 给 `JitterEstimator`；`FrameInfo.extended_sequence` 给 `ClientRuntime`/JitterBuffer。示例：raw `65535 → 0` 映射为 ext `65535 → 65536`。UDP 与 wire 格式未改，Opus 仍按到达顺序解码；PacketStore 未接线。
 - 这是临时 client-local 修复。最终序号扩展所有权仍计划收敛到统一 ingress/PacketStore。Windows Debug client target 已构建；本切片未跑测试。
 
+**P1.2 首个切片：PacketStore 影子对账（`00d9f64` 之后，未接线）**
+
+`--packet-store-audit` 把每个收到的包再交给一个独立的 `net::PacketStore`，并把取回的
+payload 与到达时的原始字节逐字节比较；它**不参与任何播放决定**，关闭时零开销。诊断行新增
+`psa{push ok mis hole extmis late oow mk kind}`，只在开启时出现。
+
+本机环回实测（各 18s，Debug）：
+
+| 组合 | push | ok | mis | hole | extmis |
+|---|---|---|---|---|---|
+| PCM / UDP | 341 | 341 | 0 | 0 | 0 |
+| PCM / TCP | 342 | 342 | 0 | 0 | 0 |
+| Opus / UDP | 125 | 125 | 0 | 0 | 0 |
+
+这给出 P1 Exit 要的两条确定性证据：store 自己算出的扩展序号与传输层扩展**逐包一致**
+（`extmis=0`），且交付的 payload 与到达字节**完全相同**（`mis=0`）。
+尚未覆盖：marker（需要源静默才会出现，`mk=0`）、真实丢包/乱序下的空洞与 Late 分布、
+以及把 store 变成存储权威（那是下一个切片，必须重新对账）。
+
 ### P2 — PCM playout 与播放格式适配
 
 - 在新 PacketStore/PlayoutEngine 下先跑 PCM identity path，维持现有 codec 和线上 profile；播放 callback 仍是唯一节拍。

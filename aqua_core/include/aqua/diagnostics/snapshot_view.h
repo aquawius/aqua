@@ -84,6 +84,8 @@ public:
     std::string render_state(const ClientDiagnosticsSnapshot& s) const;
     std::string render_net(const ClientDiagnosticsSnapshot& s) const;
     std::string render_jb(const ClientDiagnosticsSnapshot& s) const;
+    // P1.2 影子对账行；未开启时返回空串（调用方跳过空源）。
+    std::string render_psa(const ClientDiagnosticsSnapshot& s) const;
     std::string render_jc(const ClientDiagnosticsSnapshot& s) const;
     std::string render_playback(const ClientDiagnosticsSnapshot& s,
         std::string_view last_audio_error_name) const;

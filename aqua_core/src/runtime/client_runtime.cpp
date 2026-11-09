@@ -43,8 +43,16 @@ namespace {
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
     audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
-    std::span<const std::byte> silence, std::uint64_t arrival_ns) noexcept
+    std::span<const std::byte> silence, std::uint64_t arrival_ns,
+    net::PacketStoreAudit* audit) noexcept
 {
+    // 影子对账（默认关闭）：把同一个包再交给 PacketStore 并逐字节比对。
+    // 它不参与下面的任何决定，也不改变播放结果。
+    if (audit != nullptr) {
+        audit->observe(static_cast<std::uint16_t>(sequence & 0xFFFFu),
+            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : net::kRtpPayloadTypePcm,
+            payload, sequence, arrival_ns);
+    }
     // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让播放头
     // 正常前进——不欠载、不 conceal、不抬 target（S6）。
     if (payload.empty()) {
@@ -332,6 +340,7 @@ bool ClientRuntime::start()
         }
         if (const auto started = tcp_media_.start(
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
+                    audit = packet_store_audit_.get(),
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     const net::TcpMediaClient::FrameInfo& info,
@@ -343,7 +352,7 @@ bool ClientRuntime::start()
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
                     push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns());
+                        steady_now_ns(), audit);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -379,10 +388,11 @@ bool ClientRuntime::start()
         if (const auto started = udp_.start_receive(expected_payload_bytes,
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
                     frame_count = frame_count_,
+                    audit = packet_store_audit_.get(),
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
                     push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns());
+                        steady_now_ns(), audit);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -831,6 +841,19 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     jb_ = std::move(*jb);
+    // P1.2 影子对账：只有显式开启才创建，容量沿用 JB 的槽数，避免多一份持时窗口。
+    packet_store_audit_.reset();
+    if (config_.packet_store_audit) {
+        auto audit = net::PacketStoreAudit::create(static_cast<std::size_t>(jb_->capacity_slots()));
+        if (!audit) {
+            log_error_fmt("ClientRuntime: packet store audit create failed (capacity={})",
+                jb_->capacity_slots());
+            return false;
+        }
+        packet_store_audit_ = std::move(*audit);
+        log_info_fmt("ClientRuntime: packet store audit enabled (capacity={} slots, shadow only)",
+            jb_->capacity_slots());
+    }
     // Phase 0 estimator 与 JB 同几何构造（timestamp_rate = sample_rate）。
     // Phase 1 controller 与 estimator 同寿（自适应开时）。
     // stall 门阈值与峰值衰减速率都可配（--jb-stall-threshold / --jb-stall-decay）：
@@ -1753,6 +1776,21 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     jb.rate_ratio = rate_actuator_.ratio();
     jb.anchored = jb_->started();
+    // P1.2 影子对账：只在开启时读（读后清零），关闭时零开销。
+    if (packet_store_audit_ != nullptr) {
+        auto& psa = snapshot.packet_store_audit;
+        const auto s = packet_store_audit_->take();
+        psa.enabled = true;
+        psa.pushes = s.pushes;
+        psa.verified = s.verified;
+        psa.mismatch = s.mismatch;
+        psa.holes = s.holes;
+        psa.late = s.late;
+        psa.out_of_window = s.out_of_window;
+        psa.extension_mismatch = s.extension_mismatch;
+        psa.markers_verified = s.markers_verified;
+        psa.kind_mismatch = s.kind_mismatch;
+    }
     {
         const auto dec = decoder_ != nullptr
             ? decoder_->take_decode_timing()

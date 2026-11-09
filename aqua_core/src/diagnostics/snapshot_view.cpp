@@ -414,6 +414,28 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
     return b.str();
 }
 
+std::string ClientSnapshotView::render_psa(const ClientDiagnosticsSnapshot& s) const
+{
+    // 未开启时返回空串：默认输出不增加任何行。
+    if (!s.packet_store_audit.enabled) {
+        return { };
+    }
+    const auto& psa = s.packet_store_audit;
+    FieldBlock b;
+    b.field("push", psa.pushes)
+        // ok = 逐字节比对通过的包数；mis 必须恒为 0，否则 store 交付的内容不对。
+        .field("ok", psa.verified)
+        .field("mis", psa.mismatch)
+        // hole = 期望序号向前推进时跨过的空洞；extmis = store 扩展与传输层扩展不一致。
+        .field("hole", psa.holes)
+        .field("extmis", psa.extension_mismatch)
+        .field("late", psa.late)
+        .field("oow", psa.out_of_window)
+        .field("mk", psa.markers_verified)
+        .field("kind", psa.kind_mismatch);
+    return b.str();
+}
+
 std::string ClientSnapshotView::render_jc(const ClientDiagnosticsSnapshot& s) const
 {
     const auto& jc = s.jitter_control;
