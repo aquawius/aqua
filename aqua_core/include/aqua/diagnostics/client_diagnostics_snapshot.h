@@ -360,6 +360,19 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t absent = 0;  // store 里取不到（窗口已滑过 / 尚未到达）
     } playout_store_check;
 
+    // --playout-store：由 PacketStore 服务播放时的窗口计数（读后清零）。
+    struct PlayoutStoreStats {
+        bool enabled = false;
+        std::uint64_t silence_frames = 0;
+        std::uint64_t missing_slots = 0;
+        std::uint64_t marker_slots = 0;
+        std::uint64_t reanchors = 0;
+        std::uint64_t late = 0;
+        std::uint64_t out_of_window = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t play_sequence = 0;
+    } playout_store;
+
     struct RemoteFormat {
         std::uint32_t sample_rate = 0;
         std::uint32_t channels = 0;

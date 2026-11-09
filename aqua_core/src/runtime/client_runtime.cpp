@@ -45,8 +45,16 @@ namespace {
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
     audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
     std::span<const std::byte> silence, std::uint64_t arrival_ns,
-    net::PacketStoreAudit* audit, audio::PlayoutController* playout_check) noexcept
+    net::PacketStoreAudit* audit, audio::PlayoutController* playout_check,
+    audio::PlayoutController* playout_store) noexcept
 {
+    // --playout-store：store 是唯一持时窗口，包只进 controller，不进 JB。
+    if (playout_store != nullptr) {
+        (void)playout_store->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
+            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : net::kRtpPayloadTypePcm,
+            payload, arrival_ns);
+        return;
+    }
     // 播放侧对账（默认关闭）：把同一个包也交给 store，供 pull 侧按序号比对。
     if (playout_check != nullptr && !payload.empty()) {
         (void)playout_check->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
@@ -347,6 +355,7 @@ bool ClientRuntime::start()
         if (const auto started = tcp_media_.start(
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
                     audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
+                    playout_store = playout_store_.get(),
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     const net::TcpMediaClient::FrameInfo& info,
@@ -358,7 +367,7 @@ bool ClientRuntime::start()
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
                     push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check);
+                        steady_now_ns(), audit, playout_check, playout_store);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -395,10 +404,11 @@ bool ClientRuntime::start()
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
                     frame_count = frame_count_,
                     audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
+                    playout_store = playout_store_.get(),
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
                     push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check);
+                        steady_now_ns(), audit, playout_check, playout_store);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -847,6 +857,31 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     jb_ = std::move(*jb);
+    // --playout-store：store 承担播放。要求 PCM identity + 关闭速率控制，
+    // 否则"store 里的字节 == 播出的字节"不成立（重采样器会改写样本）。
+    playout_store_.reset();
+    if (config_.playout_from_store) {
+        if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
+            log_error_fmt("ClientRuntime: --playout-store only supports PCM identity sessions");
+            return false;
+        }
+        if (config_.jb_rate_control) {
+            log_error_fmt("ClientRuntime: --playout-store requires --jb-no-rate-control");
+            return false;
+        }
+        audio::PlayoutPolicyConfig policy;
+        policy.initial_target_slots = jb_->target_slots();
+        auto store_player = audio::PlayoutController::create(jb_->capacity_slots(),
+            frame_count_, format.frame_bytes(), format.silence_byte(), policy);
+        if (!store_player) {
+            log_error_fmt("ClientRuntime: playout store create failed: {}",
+                audio::audio_error_name(store_player.error()));
+            return false;
+        }
+        playout_store_ = std::move(*store_player);
+        log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
+            policy.initial_target_slots, jb_->capacity_slots());
+    }
     // P1.3 播放侧对账：与 JB 同容量、同几何。只有显式开启才创建。
     playout_check_.reset();
     if (config_.playout_store_check) {
@@ -1666,6 +1701,25 @@ void ClientRuntime::check_playout_store(std::uint64_t first_seq, std::uint32_t s
 
 std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
+    // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
+    if (playout_store_ != nullptr) {
+        const auto result = playout_store_->pull(output, steady_now_ns());
+        psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
+        psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
+        psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
+        psv_late_.fetch_add(result.late, std::memory_order_relaxed);
+        psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
+        if (result.reanchor) {
+            psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
+        }
+        accumulate_playout_age(result.play_age_ns);
+        if (frame_bytes_ != 0) {
+            last_callback_frames_.store(
+                static_cast<std::uint32_t>(output.size() / frame_bytes_),
+                std::memory_order_relaxed);
+        }
+        return result.frames_filled;
+    }
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
     // 大于 start 时的请求值）。relaxed 原子缓存，控制线程的
     // sync_geometric_floor 读取后校正 controller。
@@ -1860,6 +1914,19 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     jb.rate_ratio = rate_actuator_.ratio();
     jb.anchored = jb_->started();
+    // --playout-store 的窗口计数。
+    if (playout_store_ != nullptr) {
+        auto& psv = snapshot.playout_store;
+        psv.enabled = true;
+        psv.silence_frames = psv_silence_.exchange(0, std::memory_order_relaxed);
+        psv.missing_slots = psv_missing_.exchange(0, std::memory_order_relaxed);
+        psv.marker_slots = psv_marker_.exchange(0, std::memory_order_relaxed);
+        psv.reanchors = psv_reanchor_.exchange(0, std::memory_order_relaxed);
+        psv.late = psv_late_.exchange(0, std::memory_order_relaxed);
+        psv.out_of_window = psv_oow_.exchange(0, std::memory_order_relaxed);
+        psv.epoch = playout_store_->epoch();
+        psv.play_sequence = playout_store_->play_sequence();
+    }
     // P1.3 播放侧对账窗口（读后清零）。
     if (playout_check_ != nullptr) {
         auto& psc = snapshot.playout_store_check;

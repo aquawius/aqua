@@ -454,6 +454,25 @@ std::string ClientSnapshotView::render_psc(const ClientDiagnosticsSnapshot& s) c
     return b.str();
 }
 
+std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) const
+{
+    // --playout-store 专用；未开启时返回空串。
+    const auto& psv = s.playout_store;
+    if (!psv.enabled) {
+        return { };
+    }
+    FieldBlock b;
+    b.field("play", psv.play_sequence)
+        .field("epoch", psv.epoch)
+        .field("sil_fr", psv.silence_frames)
+        .field("miss", psv.missing_slots)
+        .field("mk", psv.marker_slots)
+        .field("late", psv.late)
+        .field("oow", psv.out_of_window)
+        .field("reanc", psv.reanchors);
+    return b.str();
+}
+
 std::string ClientSnapshotView::render_jc(const ClientDiagnosticsSnapshot& s) const
 {
     const auto& jc = s.jitter_control;

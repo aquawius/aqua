@@ -80,6 +80,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("packet-store-audit", "P1.2 shadow audit: feed every received audio packet to a second, independent net::PacketStore and compare payloads byte for byte, then report push/ok/mismatch/holes/extension-mismatch on the psa{} diagnostics line. It never influences playback, and it is off by default because the extra copy costs one packet per arrival. Use it to prove the store agrees with the current path before the store replaces the jitter buffer storage.",
             cxxopts::value<bool>()->default_value("false"))
+        ("playout-store", "Play PCM identity sessions from the PacketStore instead of the jitter buffer: the store becomes the only holding window, the buffer is not fed and does not play. Requires --jb-no-rate-control, because the resampler rewrites samples and the store would no longer serve exactly what it stored. Off by default and ignored for Opus.",
+            cxxopts::value<bool>()->default_value("false"))
         ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
             cxxopts::value<bool>()->default_value("false"))
         ("media-transport", "Audio path: udp|tcp. udp (default) is low latency, has no head-of-line blocking, and relies on the jitter buffer to hide loss. tcp opens a second connection to the same control port and receives the identical frames reliably - the option for NAT/firewall setups that drop UDP - at the cost of head-of-line blocking on loss.", cxxopts::value<std::string>()->default_value("udp"))
@@ -135,6 +137,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.jb_packet_trace = result["jb-trace"].as<bool>();
         config.packet_store_audit = result["packet-store-audit"].as<bool>();
         config.playout_store_check = result["playout-store-check"].as<bool>();
+        config.playout_from_store = result["playout-store"].as<bool>();
 
         // 数据面传输（S8）：只影响音频走哪条通道，控制面恒为 TCP。
         const auto transport = result["media-transport"].as<std::string>();

@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include "aqua/audio/buffer/jitter_buffer.h"
+#include "aqua/audio/playback/playout_policy.h"
 
 #include <gtest/gtest.h>
 
@@ -13,6 +14,7 @@ using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
 using aqua::audio::JitterBuffer;
 using aqua::audio::JitterBufferConfig;
+using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutController;
 
 namespace {
@@ -35,7 +37,13 @@ std::vector<std::byte> payload_for(std::uint64_t seq)
 
 std::unique_ptr<PlayoutController> make_controller(std::uint32_t capacity = 32)
 {
-    auto created = PlayoutController::create(capacity, kFrameCount, kFrameBytes, std::byte { 0 });
+    // 这些单元测试刻意关掉起步 prefill（prefill=0 = 收到第一包就开始），
+    // 否则"推一包再 pull"的用例会一直停在 holding。
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(capacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
     EXPECT_TRUE(created.has_value());
     return created.has_value() ? std::move(*created) : nullptr;
 }

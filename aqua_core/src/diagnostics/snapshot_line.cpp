@@ -31,6 +31,10 @@ void SnapshotLine::log_debug() const
     for (const auto& source : sources_) {
         try {
             const auto value = source.fn();
+            // 空值表示"这项诊断当前不适用"（例如未开启的开关），不打印空块。
+            if (value.empty()) {
+                continue;
+            }
             line.push_back(' ');
             line.append(source.name);
             line.push_back('{');

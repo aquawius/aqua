@@ -22,6 +22,8 @@ gtest_discover_tests(aqua_audio_tests)
 # JitterBuffer 属于回放侧（client core），测试链接 aqua_client_core。
 add_executable(aqua_jitter_buffer_tests
         jitter_buffer_test.cpp
+        playout_repro_test.cpp
+        playout_stream_test.cpp
         playout_controller_test.cpp
         jitter_buffer_boundary_test.cpp
         jitter_buffer_recovery_regression_test.cpp

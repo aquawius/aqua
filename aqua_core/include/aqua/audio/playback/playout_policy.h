@@ -1,0 +1,101 @@
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_POLICY_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_POLICY_H
+
+// 播放策略 v0——刻意只有两个判断，且**单独成文件**。
+//
+// 存在理由：P2.1 要把 TargetController / JitterEstimator 接进来做自适应 target 与
+// 水位带。如果这些判断今天散落在 PlayoutController 里，P2.1 就会退化成"状态机塞回
+// controller"。先把边界立起来，接的时候只换实现，不动时钟与存储。
+//
+// 本切片只做：
+//   1. 起步 prefill：攒够 initial_target_slots 才开始推进播放头；
+//   2. 重锚判定：本拍出现越窗/迟到/缺口超阈值时，给出"要重锚"及原因。
+//
+// 明确不做（P2.1）：自适应 target、水位带、hold/FILL/DROP 的完整状态机。
+
+#include <cstdint>
+
+namespace aqua::audio {
+
+enum class PlayoutReanchorReason : std::uint8_t {
+    None = 0,
+    // 连续到达被 store 判为 OutOfWindow：时间线已经跳到窗口之外。
+    OutOfWindowBurst,
+    // 连续到达被判为 Late：播放头跑到了到达流前面。
+    LateBurst,
+};
+
+[[nodiscard]] constexpr const char* playout_reanchor_reason_name(
+    PlayoutReanchorReason reason) noexcept
+{
+    switch (reason) {
+    case PlayoutReanchorReason::None:
+        return "none";
+    case PlayoutReanchorReason::OutOfWindowBurst:
+        return "out_of_window";
+    case PlayoutReanchorReason::LateBurst:
+        return "late";
+    }
+    return "unknown";
+}
+
+struct PlayoutPolicyConfig {
+    // 起步前要攒够的槽数。P2.0 由外部注入（JB 的起步 target = max(min_target,
+    // 几何地板 + 1)）；P2.1 会换成自适应的值。
+    std::uint32_t initial_target_slots = 7;
+    // 连续多少个到达被拒才判定"时间线跳了"。太小会被网络抖动误触发，
+    // 太大会让播放器在错误的时间线上多播一段静音。
+    std::uint32_t reanchor_after_rejects = 3;
+};
+
+class PlayoutPolicy final {
+public:
+    explicit PlayoutPolicy(PlayoutPolicyConfig config = { }) noexcept
+        : config_(config)
+    {
+    }
+
+    [[nodiscard]] const PlayoutPolicyConfig& config() const noexcept { return config_; }
+
+    void set_initial_target_slots(std::uint32_t slots) noexcept
+    {
+        config_.initial_target_slots = slots;
+    }
+
+    // 起步判定：**只约束开始，不约束继续**。
+    // 一旦开始过（started），哪怕缓冲被抽干也必须继续推进——否则播放头会永远
+    // 停在离最高序号 initial_target_slots 个槽的位置，尾部永远播不出来。
+    [[nodiscard]] bool ready_to_play(bool seeded, bool started,
+        std::uint64_t playhead_sequence, std::uint64_t highest_accepted) const noexcept
+    {
+        if (!seeded || highest_accepted < playhead_sequence) {
+            return false;
+        }
+        if (started) {
+            return true;
+        }
+        const auto buffered = highest_accepted - playhead_sequence;
+        return buffered >= config_.initial_target_slots;
+    }
+
+    // 连续被拒是否已经构成"时间线跳变"。只认连续计数，单次抖动不触发。
+    [[nodiscard]] PlayoutReanchorReason reanchor_reason(
+        std::uint32_t consecutive_out_of_window,
+        std::uint32_t consecutive_late) const noexcept
+    {
+        if (consecutive_out_of_window >= config_.reanchor_after_rejects) {
+            return PlayoutReanchorReason::OutOfWindowBurst;
+        }
+        if (consecutive_late >= config_.reanchor_after_rejects) {
+            return PlayoutReanchorReason::LateBurst;
+        }
+        return PlayoutReanchorReason::None;
+    }
+
+private:
+    PlayoutPolicyConfig config_;
+};
+
+} // namespace aqua::audio
+
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_POLICY_H

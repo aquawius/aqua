@@ -148,6 +148,10 @@ struct ClientRuntimeConfig {
     // 去 store 里取同一个包、逐字节比较。验证的是"store 能取代 JB 的存储"，
     // 但不改变任何播放决定（输出仍来自 JB）。只对 PCM identity 会话有意义。
     bool playout_store_check = false;
+    // 用 PlayoutController（store 为唯一持时窗口）承担 PCM identity 播放。
+    // 默认关；开启时 JB 不接收数据也不参与播放（不得存在第二个持时窗口）。
+    // 只在 PCM + 关闭速率控制时有意义。
+    bool playout_from_store = false;
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
     // 到 net::PacketStore 并逐字节比对，用于 P1 迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
@@ -454,6 +458,14 @@ private:
     std::unique_ptr<net::PacketStoreAudit> packet_store_audit_;
     // 播放侧对账（配置开启且为 PCM identity 时创建）。
     std::unique_ptr<audio::PlayoutController> playout_check_;
+    // --playout-store 时的真实播放器（与 playout_check_ 互斥使用）。
+    std::unique_ptr<audio::PlayoutController> playout_store_;
+    mutable std::atomic<std::uint64_t> psv_silence_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_missing_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_marker_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_reanchor_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_late_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_oow_ { 0 };
     // 对账窗口计数（RT 线程写、诊断线程读）。
     mutable std::atomic<std::uint64_t> psc_slots_ { 0 };
     mutable std::atomic<std::uint64_t> psc_same_ { 0 };
