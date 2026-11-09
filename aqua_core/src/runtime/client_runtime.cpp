@@ -1570,6 +1570,9 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     if (jb_ != nullptr) {
         jb.water_level = jb_->water_level();
         jb.used_slots = jb_->used_slots();
+    jb.source_frames_pushed = jb_->source_frames_pushed();
+    jb.source_frames_consumed = jb_->source_frames_consumed();
+    jb.rate_ratio = rate_actuator_.ratio();
         jb.capacity_slots = jb_->capacity_slots();
         jb.reanchor_count = jb_->reanchor_count();
         jb.reanchor_requests = jb_->reanchor_requests();

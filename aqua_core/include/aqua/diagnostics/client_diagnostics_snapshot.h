@@ -77,6 +77,11 @@ struct ClientDiagnosticsSnapshot {
     struct JitterBufferStats {
         double water_level = 0.0; // W = lead_slots / N
         std::uint32_t used_slots = 0;
+        // 源帧守恒：pushed - consumed 必须 ≈ lead × F，否则水位记账有误。
+        std::uint64_t source_frames_pushed = 0;
+        std::uint64_t source_frames_consumed = 0;
+        // 速率执行器当前输出的播放速度倍率（1.0 = 不修正）。
+        double rate_ratio = 1.0;
         std::uint32_t capacity_slots = 0;
         std::uint64_t reanchor_count = 0;
         std::uint64_t reanchor_requests = 0;

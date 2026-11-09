@@ -1176,6 +1176,7 @@ bool JitterBuffer::push(const AudioFrame& frame) noexcept
     }
 #endif
     push_accepted_.fetch_add(1, std::memory_order_relaxed);
+    source_frames_pushed_.fetch_add(frame_count_, std::memory_order_relaxed);
     return true;
 }
 
@@ -1289,6 +1290,7 @@ void JitterBuffer::advance_slot() noexcept
     // 的窗口里把重复 sequence 写回刚清空的槽，而迟到复查 s<play_seq 因 play_seq
     // 尚未推进而漏判，留下陈旧 READY。先推进后，迟到复查能立即拦住这类写入。
     play_seq_.store(cur + 1, std::memory_order_release);
+    source_frames_consumed_.fetch_add(frame_count_, std::memory_order_relaxed);
     const std::uint32_t idx = static_cast<std::uint32_t>(cur % capacity_);
     auto& slot = slots_[idx];
     SlotState expected_ready = SlotState::Ready;

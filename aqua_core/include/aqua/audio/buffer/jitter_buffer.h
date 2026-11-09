@@ -195,6 +195,17 @@ public:
     [[nodiscard]] std::uint64_t reanchor_sanity_rejections() const noexcept { return reanchor_sanity_rejections_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t last_reanchor_sequence() const noexcept { return last_reanchor_sequence_.load(std::memory_order_acquire); }
     [[nodiscard]] std::uint64_t take_reanchor_sanity_rejections() noexcept { return reanchor_sanity_pending_.exchange(0, std::memory_order_acq_rel); }
+    // 源帧守恒（诊断）：推入 F 帧 = 一个槽；播放头每前进一步 = 一个槽。
+    // 两者之差必须等于 lead（±1），否则水位记账就是错的。
+    [[nodiscard]] std::uint64_t source_frames_pushed() const noexcept
+    {
+        return source_frames_pushed_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t source_frames_consumed() const noexcept
+    {
+        return source_frames_consumed_.load(std::memory_order_relaxed);
+    }
+
     [[nodiscard]] std::uint64_t push_accepted() const noexcept { return push_accepted_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t push_rejected() const noexcept { return push_rejected_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t push_rejected_late() const noexcept { return push_rejected_late_.load(std::memory_order_relaxed); }
@@ -387,6 +398,8 @@ private:
     // 预算永远满额 → 过度消费 → 缓冲被抽干（实测 Opus 15s 内 185 次）。
     std::uint32_t defer_cooldown_pulls_ = 0;
     std::atomic<std::int64_t> pending_correction_frames_ { 0 };
+    std::atomic<std::uint64_t> source_frames_pushed_ { 0 };
+    std::atomic<std::uint64_t> source_frames_consumed_ { 0 };
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     std::byte silence_byte_ { 0 };

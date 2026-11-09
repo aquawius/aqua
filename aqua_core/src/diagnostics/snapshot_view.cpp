@@ -305,6 +305,10 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
         .field("msil", jb.max_silence_run_frames)
         .field("ep", std::string_view(jb_episode(jb.episode_state)))
         .rate("push_ok", jb_push_ok_, jb.push_accepted)
+        // 源帧守恒：pushed - consumed 应 ≈ lead×F，否则水位记账错了。
+        .field("fpush", jb.source_frames_pushed)
+        .field("fcons", jb.source_frames_consumed)
+        .field("rate", jb.rate_ratio, 5)
         .rate("push_rej", jb_push_rej_, jb.push_rejected)
         .rate("late", jb_late_, jb.push_rejected_late)
         .rate("busy", jb_busy_, jb.push_rejected_slot_busy)
