@@ -701,12 +701,19 @@ TEST(JitterBufferBoundaryTest, LowTargetKeepsAnAbsoluteHighMargin)
     // 低 target 下比例带只有 1 槽余量（target=3 -> normal_high=4），而一个 10ms
     // capture block 天然把 lead 推高 ~3 槽：控制器会追着每个突发裁剪。实测
     // 25s 内 86 次 DROP 决策、95 槽音频被跳过。这里钉住"绝对余量"这条规则。
-    auto jb = JitterBuffer::create(make_config(30, 175));
+    // 双侧绝对余量现在是**显式开启**的（Runtime 在自适应会话里设）；单测要用它就得自己开。
+    auto config = make_config(30, 175);
+    config.band_margin_ms = aqua::config::JB_BAND_MARGIN_MS;
+    auto jb = JitterBuffer::create(config);
     ASSERT_TRUE(jb.has_value());
 
     (*jb)->set_target_slots(3);
     const auto low = (*jb)->bands();
     EXPECT_GE(low.normal_high, 5u) << "target=3 时 normal_high 至少 5（留 2 槽余量）";
+    // 低侧同样有余量，但必须严格低于 target（否则 FILL 不收敛）且不低于 2 槽。
+    EXPECT_LT(low.normal_low, 3u);
+    EXPECT_GE(low.normal_low, 1u);
+    EXPECT_LT(low.warning_low, low.normal_low + 1u);
     EXPECT_GE(low.warning_high, 6u);
     EXPECT_GT(low.normal_high, 3u);
     EXPECT_GT(low.warning_high, low.normal_high);

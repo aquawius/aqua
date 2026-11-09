@@ -650,6 +650,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     audio::JitterBufferConfig cfg;
     cfg.capacity_slots = resolved_capacity_slots;
     cfg.rate_control_active = rate_control_enabled_;
+    // 自适应会话启用"双侧绝对余量"：比例带在低 target 下会窄于到达抖动（实测
+    // Opus target=3 时 normal=[2,4]，lead 却在 1..5 之间摆，FILL/DROP 同时开火）。
+    cfg.band_margin_ms = config::JB_BAND_MARGIN_MS;
     cfg.format = format;
     cfg.frame_count = frame_count;
     // Phase 2：concealment 由 Runtime 配置决定（组件默认关，产品默认开）。

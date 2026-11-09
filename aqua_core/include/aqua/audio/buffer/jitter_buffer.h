@@ -89,6 +89,9 @@ struct JitterBufferConfig {
     // normal_high 不再触发 DROP，只有 lead 越过 warning_high（deadline-high）才跳槽。
     // 小/中偏差交给速率执行器平滑修正——跳一整个槽永远听得见。
     bool rate_control_active = false;
+    // 水位带的双侧绝对余量（毫秒）。0 = 不启用（比例带原样，单测与显式配置用）；
+    // >0 时由 Runtime 在自适应会话里设成 JB_BAND_MARGIN_MS。
+    double band_margin_ms = 0.0;
     std::uint32_t capacity_slots = config::JB_DEFAULT_CAPACITY_SLOTS;
     AudioFormat format; // 权威格式（必填）
     std::uint32_t frame_count = 0; // F：每 AudioFrame 的 sample frame 数（必填，来自 server）
@@ -361,6 +364,7 @@ private:
     // 保证 PCM 与 Opus 得到相同的物理余量。
     std::uint32_t band_min_high_margin_slots_ = 1;
     bool rate_control_active_ = false;
+    bool band_margin_active_ = false;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     std::byte silence_byte_ { 0 };

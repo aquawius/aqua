@@ -295,13 +295,17 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
     // 这 1 格两边）。去量化后倍率恒等于 ratio/0.6（固定模式的 band/target
     // 倍率），只与当前 target 有关，与启动历史、容量无关。
     const double target_base = static_cast<double>(target_slots_.load(std::memory_order_relaxed));
-    // 高侧余量：毫秒口径 → 槽（至少 1）。采样率未知时退回 2 槽的旧行为。
-    {
+    // 水位带余量：配置给毫秒值（Runtime 在自适应会话里设），换算成槽；
+    // 0 = 不启用双侧余量（保持比例带原样，单测用显式带值）。
+    band_margin_active_ = config.band_margin_ms > 0.0;
+    if (band_margin_active_) {
         const auto margin = config.frame_count != 0 && config.format.sample_rate != 0
-            ? config::slots_for_ms(config::JB_BAND_MIN_HIGH_MARGIN_MS, config.frame_count,
+            ? config::slots_for_ms(config.band_margin_ms, config.frame_count,
                   config.format.sample_rate)
             : 0u;
         band_min_high_margin_slots_ = margin != 0 ? margin : 2u;
+    } else {
+        band_min_high_margin_slots_ = 2u; // 旧的高侧行为
     }
     const double cap = static_cast<double>(capacity_);
     band_wl_per_target_ = (config.warning_low * cap) / target_base;
@@ -313,8 +317,33 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
     band_table_.resize(static_cast<std::size_t>(capacity_ + 1) * BandCount);
     for (std::uint32_t t = 0; t <= capacity_; ++t) {
         const double n = static_cast<double>(t);
-        band_table_[static_cast<std::size_t>(t) * BandCount + BandWarningLow] = static_cast<std::uint32_t>(std::lround(n * band_wl_per_target_));
-        band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalLow] = static_cast<std::uint32_t>(std::lround(n * band_nl_per_target_));
+        // 低侧与高侧对称：比例带之外再给"target - 绝对余量"一个下界，避免带窄于到达抖动。
+        const auto warning_low_prop = static_cast<std::uint32_t>(std::lround(n * band_wl_per_target_));
+        const auto normal_low_prop = static_cast<std::uint32_t>(std::lround(n * band_nl_per_target_));
+        // 低侧下限 = clamp(max(2 槽, target - 余量), 0, target-1)：
+        //   · 2 槽是"一次 pull 的最小安全水位"（Opus 的 pull 只占 0.7 槽，lead=1 时
+        //     下一次 pull 必然赶上到达间隙而饿死——实测 314 次欠载）；
+        //   · 但下限必须**严格低于 target**，否则水位带序被破坏，FILL 会永远不收敛
+        //     （实测：一个不变量用例死循环）。
+        constexpr std::uint32_t kMinSafeLowSlots = 2;
+        const auto low_floor = [&](std::uint32_t extra) -> std::uint32_t {
+            const auto step = band_min_high_margin_slots_ + extra;
+            auto value = t > step ? t - step : 0u;
+            value = std::max(value, kMinSafeLowSlots);
+            const auto cap = t > 1 ? t - 1 : 0u;
+            return std::min(value, cap);
+        };
+        auto normal_low_slot = band_margin_active_
+            ? std::min(normal_low_prop, low_floor(0))
+            : normal_low_prop;
+        auto warning_low_slot = band_margin_active_
+            ? std::min(warning_low_prop, low_floor(1))
+            : warning_low_prop;
+        if (warning_low_slot >= normal_low_slot) {
+            warning_low_slot = normal_low_slot > 0 ? normal_low_slot - 1 : 0u;
+        }
+        band_table_[static_cast<std::size_t>(t) * BandCount + BandWarningLow] = warning_low_slot;
+        band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalLow] = normal_low_slot;
         // 高侧：比例带与"target + 绝对余量"取大。低 target 时后者生效（否则
         // 1 槽的余量会让每一次 capture block 突发都触发 DROP）；高 target 时
         // 比例带更宽，max() 不改变行为。
@@ -323,10 +352,10 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
         // 绝对余量只在容量装得下时生效：{normal_high, warning_high} 上面还要留
         // 至少 1 槽，否则小容量（N=4）会把 warning 带压到 normal 上、改变原有
         // 行为。容量足够时（N>=8 的常见场景）余量才真正放开。
-        const auto margin_nh = (t + band_min_high_margin_slots_ + 1 <= capacity_)
+        const auto margin_nh = (band_margin_active_ && t + band_min_high_margin_slots_ + 1 <= capacity_)
             ? t + band_min_high_margin_slots_
             : normal_high_prop;
-        const auto margin_wh = (t + band_min_high_margin_slots_ + 2 <= capacity_)
+        const auto margin_wh = (band_margin_active_ && t + band_min_high_margin_slots_ + 2 <= capacity_)
             ? t + band_min_high_margin_slots_ + 1
             : warning_high_prop;
         band_table_[static_cast<std::size_t>(t) * BandCount + BandNormalHigh]

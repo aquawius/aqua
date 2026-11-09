@@ -440,7 +440,7 @@ inline constexpr double JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11.0;
 
 // 水位带高侧的绝对最小余量：以前是"2 槽"，那是 F=175 时的经验值；换成 Opus
 // 就变成 20ms，等于换了一套调参。改成毫秒后两种 codec 得到同样的物理余量。
-inline constexpr double JB_BAND_MIN_HIGH_MARGIN_MS = 7.3;
+inline constexpr double JB_BAND_MARGIN_MS = 15.0;
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
 //
