@@ -271,6 +271,17 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence) noexcep
     return result;
 }
 
+void PacketStore::advance_play_floor_to(std::uint64_t sequence) noexcept
+{
+    // 只前进：并发下用 CAS 取最大值，避免与 pull 的推进互相覆盖。
+    std::uint64_t current = play_floor_.load(std::memory_order_relaxed);
+    while (sequence > current
+        && !play_floor_.compare_exchange_weak(current, sequence,
+            std::memory_order_release, std::memory_order_relaxed)) {
+    }
+    have_play_floor_.store(true, std::memory_order_release);
+}
+
 void PacketStore::reset() noexcept
 {
     for (std::size_t i = 0; i < capacity_slots_; ++i) {

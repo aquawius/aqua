@@ -63,16 +63,22 @@ public:
     }
 
     // 起步判定：**只约束开始，不约束继续**。
-    // 一旦开始过（started），哪怕缓冲被抽干也必须继续推进——否则播放头会永远
-    // 停在离最高序号 initial_target_slots 个槽的位置，尾部永远播不出来。
+    //
+    // started=true 之后必须无条件返回 true。"highest < playhead"（播放头跑到了
+    // 最高已接受序号之前）不是停止条件——那意味着此刻没有新包，应该继续输出静音
+    // 并推进时间线，而不是把播放头冻住。冻住会让会话永久静音且时间线不再前进
+    // （双线程测试实测：6000 次调用里 5923 次 holding）。
     [[nodiscard]] bool ready_to_play(bool seeded, bool started,
         std::uint64_t playhead_sequence, std::uint64_t highest_accepted) const noexcept
     {
-        if (!seeded || highest_accepted < playhead_sequence) {
+        if (!seeded) {
             return false;
         }
         if (started) {
             return true;
+        }
+        if (highest_accepted < playhead_sequence) {
+            return false;
         }
         const auto buffered = highest_accepted - playhead_sequence;
         return buffered >= config_.initial_target_slots;

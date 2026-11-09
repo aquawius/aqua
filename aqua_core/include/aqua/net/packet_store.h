@@ -121,6 +121,12 @@ public:
     // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
     [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence) noexcept;
 
+    // 消费者侧的重锚：把播放 floor 单调推进到 sequence（只前进，不回退）。
+    // 这是为"时间线跳过一段"准备的：推进之后，落后于 floor 的槽由生产者按
+    // 既有规则回收/拒收，**不需要 reset()**，因此不要求双方静止，也不碰任何
+    // 生产者状态。比 floor 更早的槽不会再被 pull 取到。
+    void advance_play_floor_to(std::uint64_t sequence) noexcept;
+
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.
     void reset() noexcept;

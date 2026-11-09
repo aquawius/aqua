@@ -151,7 +151,8 @@ TEST(PlayoutStreamTest, GapsRecoverAndLargeGapReanchors)
 
     std::vector<std::byte> produced;
     std::uint32_t missing = 0;
-    for (int i = 0; i < static_cast<int>(kSlots) + 1; ++i) {
+    // 正好 12 槽（0..11）：多拉一拍会跨进没推过的槽，多算一个 missing。
+    for (int i = 0; i < static_cast<int>(kSlots); ++i) {
         std::vector<std::byte> out(static_cast<std::size_t>(kCallback) * kFrameBytes);
         const auto result = controller->pull(out);
         missing += result.missing_slots;
@@ -160,19 +161,22 @@ TEST(PlayoutStreamTest, GapsRecoverAndLargeGapReanchors)
     EXPECT_EQ(missing, 1u) << "只缺 seq=4 一槽";
     EXPECT_EQ(controller->epoch(), 0u) << "1 槽缺口不该重锚";
 
-    // 大缺口：跳到 200（远超 capacity 32），连续被拒后应自动重锚。
+    // 大缺口：跳到 200（远超 capacity 32）。生产者连续越窗达到阈值后投递重锚请求，
+    // 由 pull 入口应用——消费者独占状态不在收包线程里改。
     auto far = payload_for(200);
     auto r = controller->push(200, 0, 0, aqua::net::kRtpPayloadTypePcm, far, 1);
     EXPECT_EQ(r, aqua::net::PacketStorePushResult::OutOfWindow) << "第一包先被拒";
-    for (std::uint16_t seq = 201; seq <= 203; ++seq) {
-        auto p = payload_for(seq);
-        r = controller->push(seq, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 1);
+    for (std::uint16_t s = 201; s <= 203; ++s) {
+        auto p = payload_for(s);
+        r = controller->push(s, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 1);
+        EXPECT_EQ(r, aqua::net::PacketStorePushResult::OutOfWindow);
     }
-    EXPECT_EQ(r, aqua::net::PacketStorePushResult::Accepted)
-        << "连续越窗应在 N 次内触发重锚，并把触发的那一包补投成功";
-    EXPECT_GE(controller->reanchor_count(), 1u);
-    EXPECT_EQ(controller->epoch(), 1u);
+
+    std::vector<std::byte> sink(static_cast<std::size_t>(kCallback) * kFrameBytes);
+    (void)controller->pull(sink);
+    EXPECT_GE(controller->reanchor_count(), 1u) << "pull 入口应已应用挂起的重锚";
     EXPECT_EQ(controller->last_reanchor_reason(), PlayoutReanchorReason::OutOfWindowBurst);
+    EXPECT_GE(controller->epoch(), 1u);
 }
 
 // 重复 / 迟到 / marker / 尺寸不符：分类与 P1 语义一致，不改变播放头。

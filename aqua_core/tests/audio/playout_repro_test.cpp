@@ -77,7 +77,8 @@ TEST(PlayoutRegressionTest, PlayheadAnchorsOnFirstPacketNotOnZero)
     const auto payload = payload_for(0);
     ASSERT_EQ(controller->push(12345, 0, 0, aqua::net::kRtpPayloadTypePcm, payload, 1),
         aqua::net::PacketStorePushResult::Accepted);
-    EXPECT_EQ(controller->play_sequence(), 12345u) << "必须锚定在首包序号";
+    // 锚定是消费者的事：push 只发布"首个被接受包的序号"，播放头在 pull 里锚定。
+    EXPECT_FALSE(controller->seeded()) << "push 之后不应已锚定";
 
     std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
     const auto result = controller->pull(out);
@@ -99,7 +100,8 @@ TEST(PlayoutRegressionTest, LargeGapTriggersReanchorInsteadOfPermanentRejection)
     std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
     (void)controller->pull(out);
 
-    // 跳变到 100（远超 capacity 8）。连续被拒达到阈值后应自动重锚并补投成功。
+    // 跳变到 100（远超 capacity 8）：连续被拒达到阈值后，**生产者投递重锚请求**，
+    // 由 pull 入口应用（消费者独占状态不在收包线程里改）。
     auto far = payload_for(100);
     auto result = controller->push(100, 0, 0, aqua::net::kRtpPayloadTypePcm, far, 0);
     std::uint16_t seq = 101;
@@ -108,11 +110,21 @@ TEST(PlayoutRegressionTest, LargeGapTriggersReanchorInsteadOfPermanentRejection)
         result = controller->push(seq, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0);
         ++seq;
     }
-    EXPECT_EQ(result, aqua::net::PacketStorePushResult::Accepted)
-        << "重锚之后必须能重新接受";
-    EXPECT_GE(controller->reanchor_count(), 1u);
-    EXPECT_EQ(controller->play_sequence(), seq - 1) << "重锚到跳变后的首个包";
+    EXPECT_EQ(result, aqua::net::PacketStorePushResult::OutOfWindow)
+        << "push 只投递请求，不自己重锚——拒绝仍会持续到消费者处理请求为止";
+
+    // 消费者入口统一应用挂起的重锚。
+    std::vector<std::byte> out2(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    (void)controller->pull(out2);
+    EXPECT_GE(controller->reanchor_count(), 1u) << "pull 入口应已应用挂起的重锚";
     EXPECT_GE(controller->epoch(), 1u) << "epoch 必须递增，诊断才能看出时间线跳变";
+
+    // 触发重锚的那一包不进 store（消费者不写生产者侧），丢 1 包；之后的序号继续。
+    const auto next = static_cast<std::uint16_t>(controller->play_sequence() + 1);
+    auto p = payload_for(next);
+    EXPECT_EQ(controller->push(next, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0),
+        aqua::net::PacketStorePushResult::Accepted)
+        << "重锚后新时间线上的包必须能被接受";
 }
 
 // ④ timestamp / SSRC 不再被丢弃。

@@ -53,6 +53,8 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
     }
 }
 
+// ---------------------------- 生产者（收包线程）----------------------------
+// 只写生产者可写字段：store 的生产者侧 + 下面这几个原子。
 net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     std::uint32_t timestamp, std::uint32_t ssrc, std::uint8_t payload_type,
     std::span<const std::byte> payload, std::uint64_t arrival_ns) noexcept
@@ -66,55 +68,50 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     input.arrival_ns = arrival_ns;
 
     std::uint64_t extended = 0;
-    auto result = store_->push(input, extended);
+    const auto result = store_->push(input, extended);
+
     if (result == net::PacketStorePushResult::Accepted) {
-        consecutive_out_of_window_ = 0;
-        consecutive_late_ = 0;
-        if (!have_accepted_ || extended > highest_accepted_) {
-            highest_accepted_ = extended;
-            have_accepted_ = true;
+        consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+        consecutive_late_.store(0, std::memory_order_relaxed);
+        std::uint64_t previous = producer_highest_.load(std::memory_order_relaxed);
+        while (extended > previous
+            && !producer_highest_.compare_exchange_weak(previous, extended,
+                std::memory_order_relaxed, std::memory_order_relaxed)) {
         }
-        // 起始锚定：首个被接受的包定义播放头。绝不从 0 开始。
-        if (!clock_.seeded()) {
-            clock_.seed(extended, frame_count_);
+        if (!has_first_accepted_.load(std::memory_order_relaxed)) {
+            first_accepted_.store(extended, std::memory_order_relaxed);
+            has_first_accepted_.store(true, std::memory_order_release);
         }
         return result;
     }
 
     if (result == net::PacketStorePushResult::OutOfWindow) {
-        ++pending_out_of_window_;
-        ++consecutive_out_of_window_;
-        consecutive_late_ = 0;
+        consecutive_out_of_window_.fetch_add(1, std::memory_order_relaxed);
+        consecutive_late_.store(0, std::memory_order_relaxed);
     }
     else if (result == net::PacketStorePushResult::Late) {
-        ++pending_late_;
-        ++consecutive_late_;
-        consecutive_out_of_window_ = 0;
+        consecutive_late_.fetch_add(1, std::memory_order_relaxed);
+        consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     }
     else {
         return result;
     }
 
-    // 连续被拒说明时间线已经跳走。重锚后把这一包补投一次，让它落进新的窗口，
-    // 否则触发重锚的那一包会被丢掉，播放头要等下一包才能重新锚定。
-    const auto reason = policy_.reanchor_reason(consecutive_out_of_window_, consecutive_late_);
-    if (reason != PlayoutReanchorReason::None) {
-        reanchor(reason);
-        // 重置后 store 的窗口是空的，这一包必然能进（除非本身非法）。
-        // 补投必须走完整的"已接受"记账，否则播放头不会在新时间线上重新锚定。
-        std::uint64_t retried_extended = 0;
-        const auto retried = store_->push(input, retried_extended);
-        if (retried == net::PacketStorePushResult::Accepted) {
-            if (!have_accepted_ || retried_extended > highest_accepted_) {
-                highest_accepted_ = retried_extended;
-                have_accepted_ = true;
-            }
-            if (!clock_.seeded()) {
-                clock_.seed(retried_extended, frame_count_);
-            }
-        }
-        return retried;
+    // 连续被拒说明时间线跳走了：投递一个重锚请求（只写原子，不碰消费者状态）。
+    // 阈值判定是纯函数，生产者与消费者都用同一个 policy 配置。
+    const auto reason = policy_.reanchor_reason(
+        consecutive_out_of_window_.load(std::memory_order_relaxed),
+        consecutive_late_.load(std::memory_order_relaxed));
+    if (reason == PlayoutReanchorReason::None) {
+        return result;
     }
+    if (reanchor_request_.load(std::memory_order_relaxed) != 0) {
+        // 已有未处理的请求：丢掉新的，避免覆盖正在被读取的目标序号。
+        dropped_reanchor_requests_.fetch_add(1, std::memory_order_relaxed);
+        return result;
+    }
+    reanchor_target_.store(extended, std::memory_order_relaxed);
+    reanchor_request_.store(static_cast<std::uint8_t>(reason), std::memory_order_release);
     return result;
 }
 
@@ -123,6 +120,37 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     std::uint64_t arrival_ns) noexcept
 {
     return push(raw_sequence, 0, 0, payload_type, payload, arrival_ns);
+}
+
+// ---------------------------- 消费者（音频线程）----------------------------
+bool PlayoutController::apply_pending_reanchor() noexcept
+{
+    const auto reason = static_cast<PlayoutReanchorReason>(
+        reanchor_request_.load(std::memory_order_acquire));
+    if (reason == PlayoutReanchorReason::None) {
+        return false;
+    }
+    const auto target = reanchor_target_.load(std::memory_order_relaxed);
+    // 先清请求再动状态：生产者看到 None 之后才可能写新的目标序号。
+    reanchor_request_.store(0, std::memory_order_release);
+
+    // 只推进消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
+    store_->advance_play_floor_to(target);
+    current_slot_valid_ = false;
+    current_slot_arrival_ns_ = 0;
+    consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+    consecutive_late_.store(0, std::memory_order_relaxed);
+    // 跳到跳变后的第一包：不重新进入 prefill（这是中途重锚，不是起步）。
+    clock_.reanchor_to(target);
+    started_ = true;
+    pending_reanchor_ = true;
+    reanchor_count_.fetch_add(1, std::memory_order_relaxed);
+    last_reanchor_reason_.store(static_cast<std::uint8_t>(reason),
+        std::memory_order_relaxed);
+    published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
+    published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
+    published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
+    return true;
 }
 
 std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
@@ -151,8 +179,6 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
-        // 尺寸不符：填静音，但既不记缺包也不记 marker，免得把发送端 bug
-        // 伪装成网络丢包。
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     case net::PacketStorePullKind::TimelineMarker:
@@ -169,14 +195,12 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     std::uint64_t now_ns) noexcept
 {
     PlayoutPullResult result;
+    // 入口统一处理挂起的重锚（生产者只投递请求，状态全部在这里改）。
+    const bool reanchored = apply_pending_reanchor();
+    result.reanchor = reanchored || pending_reanchor_;
+    pending_reanchor_ = false;
     result.epoch = clock_.epoch();
     result.seeded = clock_.seeded();
-    result.late = pending_late_;
-    result.out_of_window = pending_out_of_window_;
-    result.reanchor = pending_reanchor_;
-    pending_late_ = 0;
-    pending_out_of_window_ = 0;
-    pending_reanchor_ = false;
 
     if (frame_bytes_ == 0 || slot_bytes_ == 0) {
         return result;
@@ -184,25 +208,27 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     const auto complete_frames = static_cast<std::uint32_t>(output.size() / frame_bytes_);
 
-    // 起步：未锚定或 prefill 不足时只输出静音，且**不推进播放头**。
+    // 起始锚定由消费者完成：生产者只发布"首个被接受包的序号"。
+    if (!clock_.seeded() && has_first_accepted_.load(std::memory_order_acquire)) {
+        clock_.seed(first_accepted_.load(std::memory_order_relaxed), frame_count_);
+    }
+
+    const auto highest = producer_highest_.load(std::memory_order_relaxed);
     const bool ready = clock_.seeded()
-        && policy_.ready_to_play(clock_.seeded(), started_, clock_.sequence(),
-            have_accepted_ ? highest_accepted_ : 0);
+        && policy_.ready_to_play(clock_.seeded(), started_, clock_.sequence(), highest);
     if (!ready) {
         result.holding = true;
         result.silence_frames = fill_silence(output, complete_frames);
         result.frames_filled = complete_frames;
-        result.lead_slots = 0;
+        published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
         return result;
     }
 
     started_ = true;
     std::uint32_t produced = 0;
     while (produced < complete_frames) {
-        // 槽内偏移为 0 时，说明上一槽已播完，取下一槽。
         if (clock_.offset() == 0) {
             const auto kind = load_next_slot();
-            // 静音槽的分类只在这里计一次（每个槽各计一次，不随帧数放大）。
             switch (kind) {
             case SlotKind::Missing:
                 ++result.missing_slots;
@@ -212,21 +238,20 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 break;
             case SlotKind::Valid:
             case SlotKind::WrongSize:
-                break; // WrongSize 既不记缺包也不记 marker
+                break;
             }
         }
 
         const auto remaining = clock_.frames_remaining_in_slot();
         const auto want = std::min<std::uint32_t>(complete_frames - produced, remaining);
         if (want == 0) {
-            break; // 理论上不可达：remaining 为 0 时 offset 必然为 0
+            break;
         }
         auto* dst = output.data() + static_cast<std::size_t>(produced) * frame_bytes_;
         if (current_slot_valid_) {
             const auto src_offset = static_cast<std::size_t>(clock_.offset()) * frame_bytes_;
             std::memcpy(dst, current_slot_.data() + src_offset,
                 static_cast<std::size_t>(want) * frame_bytes_);
-            // 刚开播这一槽：算一次"到达 → 开播"的年龄。
             if (result.play_age_ns == 0 && now_ns != 0 && current_slot_arrival_ns_ != 0
                 && now_ns > current_slot_arrival_ns_) {
                 result.play_age_ns = now_ns - current_slot_arrival_ns_;
@@ -240,56 +265,51 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         produced += want;
         const auto crossed = clock_.advance(want);
         if (crossed != 0) {
-            current_slot_valid_ = false; // 已跨槽，下次循环重新取
+            current_slot_valid_ = false;
         }
     }
 
     result.frames_filled = produced;
-    // 不足一帧的尾巴：填满，不计帧。
     if (static_cast<std::size_t>(produced) * frame_bytes_ < output.size()) {
         const auto tail = output.size() - static_cast<std::size_t>(produced) * frame_bytes_;
         std::memset(output.data() + static_cast<std::size_t>(produced) * frame_bytes_,
             silence_byte_value(silence_byte_), tail);
     }
 
-    result.lead_slots = (have_accepted_ && highest_accepted_ >= clock_.sequence())
-        ? static_cast<std::uint32_t>(highest_accepted_ - clock_.sequence())
+    result.lead_slots = (highest >= clock_.sequence())
+        ? static_cast<std::uint32_t>(highest - clock_.sequence())
         : 0;
+    published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
+    published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
+    published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
     return result;
-}
-
-void PlayoutController::reanchor(PlayoutReanchorReason reason) noexcept
-{
-    store_->reset();
-    current_slot_valid_ = false;
-    current_slot_arrival_ns_ = 0;
-    // 取消锚定并推进 epoch：等下一个被接受的包重新定义时间线。
-    clock_.invalidate();
-    highest_accepted_ = 0;
-    have_accepted_ = false;
-    consecutive_out_of_window_ = 0;
-    consecutive_late_ = 0;
-    ++reanchor_count_;
-    last_reanchor_reason_ = reason;
-    pending_reanchor_ = true;
 }
 
 void PlayoutController::reset() noexcept
 {
+    // 调用方保证双方静止（新会话、换流）。
     store_->reset();
     clock_.clear();
     clock_.reset_epoch();
+    started_ = false;
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
-    highest_accepted_ = 0;
-    have_accepted_ = false;
-    consecutive_out_of_window_ = 0;
-    consecutive_late_ = 0;
     pending_late_ = 0;
     pending_out_of_window_ = 0;
     pending_reanchor_ = false;
-    reanchor_count_ = 0;
-    last_reanchor_reason_ = PlayoutReanchorReason::None;
+    has_first_accepted_.store(false, std::memory_order_relaxed);
+    first_accepted_.store(0, std::memory_order_relaxed);
+    producer_highest_.store(0, std::memory_order_relaxed);
+    consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+    consecutive_late_.store(0, std::memory_order_relaxed);
+    reanchor_request_.store(0, std::memory_order_relaxed);
+    reanchor_target_.store(0, std::memory_order_relaxed);
+    dropped_reanchor_requests_.store(0, std::memory_order_relaxed);
+    reanchor_count_.store(0, std::memory_order_relaxed);
+    last_reanchor_reason_.store(0, std::memory_order_relaxed);
+    published_play_sequence_.store(0, std::memory_order_relaxed);
+    published_epoch_.store(0, std::memory_order_relaxed);
+    published_seeded_.store(false, std::memory_order_relaxed);
 }
 
 } // namespace aqua::audio
