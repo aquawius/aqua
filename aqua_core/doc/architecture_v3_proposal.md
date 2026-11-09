@@ -434,6 +434,25 @@ payload 与到达时的原始字节逐字节比较；它**不参与任何播放�
 尚未覆盖：marker（需要源静默才会出现，`mk=0`）、真实丢包/乱序下的空洞与 Late 分布、
 以及把 store 变成存储权威（那是下一个切片，必须重新对账）。
 
+**补充：采集侧静音↔有声切换的实测（人工点击音量滑块，78s）**
+
+配置：采集=系统默认 loopback；回放钉到另一个端点（Realtek USB Audio）。**回放必须与被采集
+的设备分开**——否则客户端自己的回放（哪怕内容是静音）会把被采集端点一直维持在有流状态，
+`scb` 就不再交替。这一点是实测踩出来的。
+
+结果：
+
+- 采集侧完全干净：`cf` 47,640–48,345 帧/s，`disc_ev=0`、`capgen` 恒 1、`posepoch` 恒 2；
+  约 60 次静音↔有声切换没有引起一次流重启或时间线跳变。
+- 播放侧：78s 内 4 次欠载（`und_ev`），伴随 `fill_ep`/`drop_ep` 的槽级修正；未出现重锚。
+- 存储影子对账：21,389 个包 `mis=0 hole=0 extmis=0`，在缓冲区实际移动期间仍然字节级一致。
+
+**同时澄清一个容易混的量**：GUI 里的"静音/采集中"对应的是 `scb`（静音回调率），不是 `qe`
+（quiescent）。本次 `scb` 在 0↔100 间反复跳而 `qe`/`qst` 恒为 0、`sil_mk` 恒为 0 —— 也就是说
+静音期间发的是**静音 PCM**，不是 PT=98 marker。marker 需要 `GetBuffer` 返回空（真正的
+quiescent），该状态在所有试过的配置里都没有出现，因此 marker 路径仍只由单元测试覆盖
+（`capture_timeline` 的 `push_tick` 与审计的 marker 用例）。
+
 ### P2 — PCM playout 与播放格式适配
 
 - 在新 PacketStore/PlayoutEngine 下先跑 PCM identity path，维持现有 codec 和线上 profile；播放 callback 仍是唯一节拍。
