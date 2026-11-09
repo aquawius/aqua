@@ -23,6 +23,12 @@ struct AudioPlaybackConfig {
     // 回放不做转换，转换（如需）由上层在喂给回调之前完成。
     AudioFormat format;
 
+    // ClientRuntime 的 PlaybackFormatStage 在 WASAPI 启动前已按 endpoint mix format
+    // 配置时设为 true。PlaybackManager 每次尝试 route candidate 都要求该 endpoint
+    // 的完整 AudioFormat 与 format 精确一致，避免切到不同几何后 callback 仍按旧格式
+    // 解释 output。其他调用方保持 false（原有行为）；AAudio 当前不做 endpoint 预查询。
+    bool require_endpoint_format_match = false;
+
     // 请求的缓冲大小（帧；所有声道合计的一组 sample frame）。
     //
     // **逐后端语义不同**，各自按自己的契约折算，实际回调粒度可以不同：

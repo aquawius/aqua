@@ -155,6 +155,7 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t pull_calls = 0;
         std::uint64_t pull_frames = 0;
         std::uint64_t pull_silence_frames = 0;
+        std::uint64_t format_stage_overflows = 0; // RT pull 超出预分配 map scratch / 几何契约次数
     } playback;
 
     // ---- playback 输出流实际运行参数（后端 open 后回读；backend=None = 未运行）----

@@ -405,6 +405,9 @@ AAudio 侧的 `xrun`（`xrun_count`）才是真正的欠载计数 —— **两�
 不可互换**。
 `cb_frames` 最近一次设备回调请求的帧数（几何地板的权威输入），`rate_adj`
 系统 SRC 是否改过采样率。
+`fmt_ovf` 是 `PlaybackFormatStage` 的累计 callback geometry/scratch overflow 次数；
+非零表示本次输出被填成静音。出现时先核对 backend callback 请求的帧数/字节数是否超出
+启动时预分配的 stage 几何契约，以及 output frame size 是否与 endpoint profile 一致。
 第三轮（2026-10-20）：`cb_cost_ns`/`cb_cost_max_ns` **回调自身的耗时**（最近/峰值，
 **ns 口径**；只量 frame_callback 本身，不含 GetBuffer/ReleaseBuffer），`cb_over`
 耗时超过引擎周期的次数。"这一拍还能不能更短"的判据是 `cb_cost_ns / ep 的时长`，

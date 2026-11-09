@@ -339,10 +339,10 @@ bool ClientRuntime::start()
                     // 先喂观测链（estimator → controller → target），再入 JB：
                     // 与 UDP 路径的先后关系一致。
                     if (arrival != nullptr && *arrival) {
-                        (*arrival)(static_cast<std::uint16_t>(info.sequence & 0xFFFF),
+                        (*arrival)(info.raw_sequence,
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
-                    push_received_frame(info.sequence, payload, jb.get(), decoder, frame_count, silence,
+                    push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
                         steady_now_ns());
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
@@ -414,7 +414,7 @@ bool ClientRuntime::start()
     }
 
     auto pb_cfg = config_.playback;
-    pb_cfg.format = connect_result_.audio_format;
+    pb_cfg.format = playback_endpoint_format_;
     // 路由起步（连接属性）：prefer_current（C API `playback_prefer_current`；安卓侧恒 false）。
     playback_->set_prefer_current_on_start(config_.playback_prefer_current);
     auto playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [this](const audio::AudioStreamEvent& event) noexcept { on_playback_event(event); });
@@ -617,6 +617,61 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 源静默标记的零填充槽：按会话格式的静音字节填充（PCM_U8 是 0x80）。
     silence_slot_.assign(static_cast<std::size_t>(frame_count_) * frame_bytes_, format.silence_byte());
     frame_bytes_ = frame_bytes;
+
+    // Query the selected WASAPI endpoint's real shared-mode mix geometry before
+    // opening playback. Android intentionally keeps the negotiated/session identity
+    // format because AAudioAudioDeviceManager does not expose endpoint format queries.
+    playback_endpoint_format_ = format;
+    bool require_endpoint_format_match = false;
+    std::optional<audio::AudioFormat> endpoint_format;
+    if (device_mgr_ != nullptr) {
+        const auto requested = config_.playback.route.endpoint_request();
+        auto queried = device_mgr_->default_format(audio::AudioDeviceDirection::OUTPUT, requested);
+        if (queried) {
+            endpoint_format = *queried;
+        } else if (requested.has_value()) {
+            // A pinned device may disappear between the control handshake and start;
+            // use the system endpoint geometry for the existing startup fallback path.
+            auto fallback = device_mgr_->default_format(audio::AudioDeviceDirection::OUTPUT, std::nullopt);
+            if (fallback) {
+                endpoint_format = *fallback;
+            } else if (queried.error() != audio::AudioError::NotSupported
+                && queried.error() != audio::AudioError::InvalidArgument) {
+                log_error_fmt("ClientRuntime::setup_playback: endpoint and fallback format queries failed (requested={} fallback={})",
+                    audio::audio_error_name(queried.error()), audio::audio_error_name(fallback.error()));
+                return false;
+            }
+        } else if (queried.error() != audio::AudioError::NotSupported
+            && queried.error() != audio::AudioError::InvalidArgument) {
+            log_error_fmt("ClientRuntime::setup_playback: endpoint format query failed: {}",
+                audio::audio_error_name(queried.error()));
+            return false;
+        }
+    }
+    if (endpoint_format.has_value()) {
+        playback_endpoint_format_ = *endpoint_format;
+        require_endpoint_format_match = true;
+    }
+    const auto stage_max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
+        config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess)) + 8u;
+    const auto stage_result = playback_format_stage_.configure(
+        format, playback_endpoint_format_, stage_max_frames);
+    if (!stage_result) {
+        log_error_fmt("ClientRuntime::setup_playback: unsupported session-to-endpoint format map (session={}ch/{}Hz/enc={} endpoint={}ch/{}Hz/enc={} error={})",
+            format.channels, format.sample_rate, static_cast<int>(format.encoding),
+            playback_endpoint_format_.channels, playback_endpoint_format_.sample_rate,
+            static_cast<int>(playback_endpoint_format_.encoding),
+            audio::audio_error_name(stage_result.error()));
+        return false;
+    }
+    config_.playback.format = playback_endpoint_format_;
+    config_.playback.require_endpoint_format_match = require_endpoint_format_match;
+    log_info_fmt("ClientRuntime: playback format stage session={}ch/{}Hz/enc={} endpoint={}ch/{}Hz/enc={} mode={} strict_endpoint_match={}",
+        format.channels, format.sample_rate, static_cast<int>(format.encoding),
+        playback_endpoint_format_.channels, playback_endpoint_format_.sample_rate,
+        static_cast<int>(playback_endpoint_format_.encoding),
+        playback_format_stage_.identity() ? "identity" : "mono_to_stereo",
+        require_endpoint_format_match);
     // 解码边界：几何在构造期锁定，decode() 只做一次 O(1) 校验（PCM）或
     // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进 JB。
     decoder_ = audio::make_media_decoder(connect_result_.codec, format, frame_count);
@@ -1325,6 +1380,31 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
     if (!playback_) {
         return std::unexpected(audio::AudioError::NotRunning);
     }
+    if (config_.playback.require_endpoint_format_match) {
+        if (device_mgr_ == nullptr) {
+            return std::unexpected(audio::AudioError::FormatUnsupported);
+        }
+        try {
+            const auto target_format = device_mgr_->default_format(
+                audio::AudioDeviceDirection::OUTPUT, target);
+            if (!target_format) {
+                log_error_fmt("ClientRuntime: rejecting playback route change; endpoint format query failed: {}",
+                    audio::audio_error_name(target_format.error()));
+                return std::unexpected(target_format.error());
+            }
+            if (*target_format != playback_endpoint_format_) {
+                log_error_fmt("ClientRuntime: rejecting playback route change before stopping current stream (target={}ch/{}Hz/enc={}, configured={}ch/{}Hz/enc={})",
+                    target_format->channels, target_format->sample_rate,
+                    static_cast<int>(target_format->encoding), playback_endpoint_format_.channels,
+                    playback_endpoint_format_.sample_rate,
+                    static_cast<int>(playback_endpoint_format_.encoding));
+                return std::unexpected(audio::AudioError::FormatUnsupported);
+            }
+        } catch (...) {
+            log_error("ClientRuntime: endpoint format query threw during playback route change");
+            return std::unexpected(audio::AudioError::BackendFailed);
+        }
+    }
     log_info_fmt("client runtime: set_playback_device target={} route_mode={} active_device={} jb_water={:.2f} jb_used={}/{}",
         target ? target->value() : std::string("follow_system"),
         audio::route_intent_owner_label(playback_->intent_owner()),
@@ -1459,6 +1539,37 @@ double ClientRuntime::playout_age_p99_ms() const noexcept
 }
 
 std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
+{
+    // Identity remains a direct JB/playout pull into the backend-owned buffer.
+    // The mapped case performs one same-callback pull into bounded preallocated
+    // session scratch, then copies samples into the endpoint channel geometry.
+    if (playback_format_stage_.identity()) {
+        return pull_session_playback(output);
+    }
+
+    const auto endpoint_frame_bytes = playback_format_stage_.endpoint_frame_bytes();
+    if (endpoint_frame_bytes == 0 || output.size() % endpoint_frame_bytes != 0) {
+        playback_format_stage_.fill_endpoint_silence(output);
+        playback_format_overflow_.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    const auto frames = output.size() / endpoint_frame_bytes;
+    auto session_output = playback_format_stage_.session_buffer(frames);
+    if (session_output.empty() && frames != 0) {
+        playback_format_stage_.fill_endpoint_silence(output);
+        playback_format_overflow_.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    const auto filled = pull_session_playback(session_output);
+    if (!playback_format_stage_.map_mono_to_stereo(session_output, output, frames)) {
+        playback_format_stage_.fill_endpoint_silence(output);
+        playback_format_overflow_.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    return filled;
+}
+
+std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
     // 大于 start 时的请求值）。relaxed 原子缓存，控制线程的
@@ -1814,6 +1925,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     snapshot.playback.pull_calls = playback_pull_calls();
     snapshot.playback.pull_frames = playback_pull_frames();
     snapshot.playback.pull_silence_frames = playback_pull_silence_frames();
+    snapshot.playback.format_stage_overflows = playback_format_overflow_.load(std::memory_order_relaxed);
 
     snapshot.stream = playback_ ? playback_->stream_info() : audio::AudioStreamInfo { };
 

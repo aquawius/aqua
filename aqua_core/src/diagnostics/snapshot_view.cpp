@@ -471,6 +471,7 @@ std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot&
         .rate("pull", pb_pull_, s.playback.pull_calls)
         .rate("pf", pb_frames_, s.playback.pull_frames)
         .rate("sil", pb_silence_, s.playback.pull_silence_frames)
+        .field("fmt_ovf", s.playback.format_stage_overflows)
         // 第二轮诊断扩充（2026-10-19）：
         // · stale：事件归属契约的"唯一可观测量"（文档钦定，此前两个快照里都没有）
         // · empty_skip：WASAPI 侧唯一的 underrun 信号（AAudio 有 xRun，Windows 没有）

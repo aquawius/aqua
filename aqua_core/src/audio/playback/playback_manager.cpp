@@ -74,6 +74,36 @@ std::expected<void, AudioError> PlaybackManager::start_stream(
     const AudioPlaybackConfig& config,
     const std::shared_ptr<CallbackBundle>& bundle) noexcept
 {
+    // Runtime PlaybackFormatStage is built for one endpoint PCM geometry. Before
+    // starting each route candidate (including automatic fallback/restart), require
+    // the endpoint's known mix profile to match that geometry exactly. This keeps a
+    // callback from interpreting a candidate's output span using stale channel count.
+    if (config.require_endpoint_format_match) {
+        if (device_manager_ == nullptr) {
+            log_error("PlaybackManager: endpoint format match required but no device manager is available");
+            return std::unexpected(AudioError::FormatUnsupported);
+        }
+        try {
+            const auto candidate_format = device_manager_->default_format(
+                AudioDeviceDirection::OUTPUT, config.route.endpoint_request());
+            if (!candidate_format) {
+                log_error_fmt("PlaybackManager: endpoint format query failed for candidate route: {}",
+                    audio_error_name(candidate_format.error()));
+                return std::unexpected(candidate_format.error());
+            }
+            if (*candidate_format != config.format) {
+                log_error_fmt("PlaybackManager: rejecting route candidate with incompatible endpoint format (candidate={}ch/{}Hz/enc={}, callback={}ch/{}Hz/enc={})",
+                    candidate_format->channels, candidate_format->sample_rate,
+                    static_cast<int>(candidate_format->encoding), config.format.channels,
+                    config.format.sample_rate, static_cast<int>(config.format.encoding));
+                return std::unexpected(AudioError::FormatUnsupported);
+            }
+        } catch (...) {
+            log_error("PlaybackManager: endpoint format query threw while checking route candidate");
+            return std::unexpected(AudioError::BackendFailed);
+        }
+    }
+
     // 包装转发：lambda 持有 bundle 的 shared_ptr 引用（AudioPlaybackCallback
     // 不可拷贝；包装后 restart 可重复传入同一回调）。
     auto wrapped_pull = [bundle](std::span<std::byte> output) noexcept {

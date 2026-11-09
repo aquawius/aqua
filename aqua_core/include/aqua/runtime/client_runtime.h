@@ -16,6 +16,7 @@
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback_config.h"
+#include "aqua/audio/playback/playback_format_stage.h"
 #include "aqua/audio/playback/playback_manager.h"
 #include "aqua/diagnostics/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
@@ -354,6 +355,7 @@ private:
     bool setup_playback(const audio::AudioFormat& format, std::uint32_t frame_count);
     void stop_locked() noexcept;
     std::uint32_t pull_playback(std::span<std::byte> output) noexcept;
+    std::uint32_t pull_session_playback(std::span<std::byte> output) noexcept;
     // 几何地板校正：用 pull_playback 观测到的实际 callback 帧数（而非 start
     // 时的请求值——backend 实际周期可能更大，尤其 frames_per_buffer=0 让
     // backend 自选时）重算 floor 并更新 controller。幂等（值未变不更新），
@@ -383,6 +385,11 @@ private:
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
+    // Preconfigured session PCM -> endpoint PCM boundary. Identity is direct passthrough;
+    // mono -> stereo uses this stage's preallocated per-callback scratch, never a queue.
+    audio::PlaybackFormatStage playback_format_stage_;
+    audio::AudioFormat playback_endpoint_format_ { };
+    std::atomic<std::uint64_t> playback_format_overflow_ { 0 };
     control::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。

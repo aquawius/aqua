@@ -53,7 +53,7 @@
 10. **Opus Profile 验证仍不完整**：普通 Opus encoder/decoder 只支持 mono/stereo，但当前 StreamProfile 的 Opus 合法性主要校验 48k、编码类型和帧长，没有把 channel count 限制为单/双声道。多声道需明确拒绝或实现 Opus multistream。
 11. **RT callback 的 scratch 超界路径已修复，仍需防回归**：`ab248e9` 移除了 callback 内 `resize()`；超出预分配契约时记 overflow 并退回直通 pull。需用边界测试确保所有 callback 路径仍无分配，并评估 fallback 对音频质量/速率修正的影响。
 12. **TCP media 队列的 in-flight/pending 所有权已修复，仍需防回归**：`ab248e9` 在开始异步写之前将帧从 pending deque 移出，由完成回调持有 in-flight frame；队列满只丢尚未开始写的 pending frame。旧实现确实会在溢出时移除 in-flight 队头，随后完成回调再跳过一个未发送 pending frame；但 in-flight frame 由回调的 shared ownership 保活，因此不能简单说成线上实际丢了两帧。更准确的缺陷是额外漏发一帧且 drop 计数归因错误。回归测试应校验线上发送序列和每类计数。
-13. **媒体声道格式与客户端播放端点绑得太紧**：捕获端 mono profile 会直接要求回放端也打开 mono；本机 stereo shared endpoint 因此启动失败（`AUDCLNT_E_UNSUPPORTED_FORMAT`）。媒体格式应保持协商值，在 Playout/Decoder 之后增加独立 `PlaybackFormatStage`，按 endpoint 实际格式做 channel map / 必要 SRC；不要让 JitterBuffer 或 RTP profile 依赖本地播放设备几何。
+13. **媒体声道格式与客户端播放端点绑得太紧**：捕获端 mono profile 会直接要求回放端也打开 mono；本机 stereo shared endpoint 因此启动失败（`AUDCLNT_E_UNSUPPORTED_FORMAT`）。媒体格式保持协商值，在 Playout/Decoder 之后增加独立 `PlaybackFormatStage`，按 endpoint 格式做 channel map；不要让 JitterBuffer 或 RTP profile 依赖本地播放设备几何。首轮边界为同 rate/encoding 的 identity 与 mono→stereo；不做 SRC/sample conversion。WASAPI 的 endpoint mix profile 在启动前查询；候选路由必须完全匹配已配置 profile，不匹配的显式切换在停当前流前拒绝，自动 fallback 不启动不兼容候选。AAudio 暂时保持 session-format identity，因为当前设备管理器不提供 endpoint profile 查询。
 
 ## 3. 对 Architecture V2 的修改建议
 
@@ -134,7 +134,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 | PlayoutController | timestamp/arrival/jitter + device pull | 选启动 prefill 和 target delay (ms)，给出 packet deadline；transport policy 可注入 | 不操作 codec 状态，不直接改样点 |
 | Decoder / PLC | next due packet or missing interval | 严格顺序调用 decoder；丢失时产出恰当时长 PLC；FEC 只在策略允许时尝试 | 不访问网络；不因等包阻塞 audio callback |
 | ClockActuator | PCM + ppm/rate | 仅吸收真实 capture/render clock drift；无漂移时 unity | 不作为 jitter absorption 的第二个 feedback loop |
-| PlaybackFormatStage | session PCM → endpoint PCM | 按播放设备真实格式做 channel map / 必要 SRC / sample conversion；预分配、无独立排队并报告 group delay | 不修改 RTP/session format，不改变 Playout 时钟，不放进 JitterBuffer |
+| PlaybackFormatStage | session PCM → endpoint PCM | 首轮只支持同 rate/encoding 的 identity 与 mono→stereo；预分配、每次 pull 内映射，无独立排队 | 不修改 RTP/session format，不改变 Playout/JB 时钟；其余格式组合明确拒绝 |
 | PlaybackBackend | requested output span ← callback | 给出 callback size、actual buffer size、engine period、xrun/callback cost | 不做网络 buffer 管理或控制器调参 |
 
 一个 `RtpMediaPacket` 的建议语义：`extended_sequence`, `timestamp32`, `ssrc`, `payload_type`, `arrival_monotonic`, `payload_length`, 固定上限 owned payload bytes；payload bytes 不在异步回调返回后指向 socket 临时 buffer。解码后的 `PcmSpan` 语义包含 sample rate、channels、format、sample count 和媒体起始时间。
@@ -302,6 +302,51 @@ frames/s。快照字段为独立原子读，首末边界有一个 packet 量级�
 7. Opus-TCP 的 arr2spk 比 UDP 高约 6–15ms（f480 尤其明显：54.5 vs 48.6），与 TCP 媒体
    通道的缓冲行为一致，符合"TCP 是可靠性选项、不是低延迟保证"的定位。
 
+**P0 补充矩阵：PCM F120/F175 pacing 归因（2026-11-09，本机 tone loopback，Windows x64 Debug）**
+
+为核对小包 `swait` 上升是否来自 `DISPATCH_PACING_MAX_CATCHUP_SENDS` 或毫秒水位迟滞，使用
+`scripts/pacing_matrix.ps1 -Seconds 25 -SkipStartupSec 5 -Tag pcm-watermark-ab2`，交替跑
+PCM F120/F175 × UDP/TCP 各 3 次。12/12 轮成功；每轮 25s，丢弃前 5 条诊断行后剩 17 个窗口，
+首末时间戳跨度 19.8–19.9s。原始日志在
+`temp/e2e/server-20261109-190427-pcm-watermark-ab2-*.log` 和对应 client 日志，汇总 CSV 为
+`temp/e2e/pacing-matrix-20261109-190427-pcm-watermark-ab2.csv`。窗口指标为快照后 17 个样本的
+均值（swait p99 是每窗口 p99 再取均值）；最大值保留单窗口峰值。有效 runtime 水位为 F120 8/2、
+F175 6/1 slots，分别约 20/5ms 与 21.9/3.65ms。
+
+| 轮次 | 组合 / 水位 | swait mean / window-p99 mean / max (ms) | enq-before mean / p50 / p99 (slots) | dequeue-start mean / p50 / p99 (slots) | catchup sends / entries / reanchors / debt clamps |
+|---|---|---:|---:|---:|---:|
+| 01 | UDP F120 8/2 | 9.00 / 15.74 / **115.62** | 3.1 / 3.0 / 6.4 | 4.1 / 4.0 / 7.3 | 83 / 1 / 1 / 0 |
+| 02 | UDP F175 6/1 | 14.36 / 21.56 / **103.83** | 3.5 / 3.1 / 5.4 | 4.4 / 4.1 / 6.4 | 68 / 2 / 2 / 0 |
+| 03 | TCP F120 8/2 | 11.52 / 22.50 / **112.88** | 4.1 / 4.0 / 9.1 | 5.1 / 5.0 / 10.1 | 1,985 / 305 / 305 / 0 |
+| 04 | TCP F175 6/1 | 10.35 / 17.91 / 34.60 | 2.4 / 2.1 / 5.1 | 3.4 / 3.1 / 6.1 | 1,015 / 152 / 152 / 0 |
+| 05 | TCP F175 6/1 | 10.27 / 17.91 / 23.33 | 2.4 / 2.1 / 5.0 | 3.4 / 3.1 / 6.0 | 1,013 / 150 / 150 / 0 |
+| 06 | TCP F120 8/2 | 11.03 / 18.44 / 28.80 | 4.0 / 4.0 / 7.1 | 4.9 / 5.0 / 8.1 | 1,896 / 301 / 301 / 1 |
+| 07 | UDP F175 6/1 | 7.41 / 10.97 / 11.71 | 1.5 / 1.6 / 2.7 | 2.5 / 2.6 / 3.6 | 0 / 0 / 0 / 0 |
+| 08 | UDP F120 8/2 | 10.08 / 13.74 / 14.39 | 3.5 / 3.5 / 5.0 | 4.5 / 4.5 / 6.0 | 0 / 0 / 0 / 0 |
+| 09 | UDP F120 8/2 | 11.48 / 15.27 / 15.66 | 4.1 / 4.0 / 5.8 | 5.1 / 5.0 / 6.7 | 0 / 0 / 0 / 0 |
+| 10 | UDP F175 6/1 | 8.31 / 11.56 / 12.52 | 1.8 / 2.0 / 3.0 | 2.8 / 3.0 / 4.0 | 0 / 0 / 0 / 0 |
+| 11 | TCP F175 6/1 | 10.58 / 17.97 / 20.86 | 2.4 / 2.2 / 5.0 | 3.4 / 3.1 / 6.0 | 964 / 151 / 151 / 0 |
+| 12 | TCP F120 8/2 | 11.01 / 18.27 / 20.37 | 3.9 / 4.0 / 7.0 | 4.9 / 5.0 / 8.0 | 1,772 / 287 / 287 / 0 |
+
+边界说明：`enq-before` 是被接纳 push 前读取的 producer queue depth；对应的 `enq-after` 均值为
+before+1（consumer 可能立即消费，因此不能用单次 after 值推驻留时间）。`dequeue-start` 在消费回调
+入口读取 `head-tail`，包含当前待处理帧，是剩余 backlog 样本，不是 oldest packet age。`catchup`
+列是窗口内 active catch-up 发送包数 / active episode 进入数；`reanchor` 含 catch-up 退出时重锚；
+`debt-clamp` 是正常绝对时刻表的欠账钳位。swait 定义为 enqueue→dispatcher dequeue/start，发生在
+encode 与 socket send 之前。
+
+**结论：目前没有证据把小包 swait 上升归因于 `MAX_CATCHUP_SENDS` 或水位迟滞，不能据此调参。**
+窗口水位换算后的 high/low 时间区间接近；F120 dequeue depth 大约多 1–2 槽，但单包时间为 2.5ms，
+而 F175 为 3.646ms，按时间换算后剩余队列量相近。稳态后两轮 UDP 中 F120 swait 为 10.08/11.48ms，
+F175 为 7.41/8.31ms；TCP 后两轮分别约 11.0ms 和 10.3–10.6ms，差异小于首轮间波动。UDP 第 1/2
+轮的 103–116ms 峰值是异常首轮样本，已保留供审计，但不代表稳态。TCP 追赶发送/重锚显著多于 UDP，
+F120 也多于 F175；然而 debt clamp 总共仅 1 次（TCP F120 第 2 轮），因此常规 schedule debt clamp
+不是这些窗口里的主要解释。统计仍不能把 burst geometry、dispatcher 调度成本和 catch-up threshold
+的因果贡献分离；336 帧/48kHz 的 capture callback 约 7ms，一次会形成约 2.8 个 F120 包或 1.92 个
+F175 包，capture burst 是应继续观测的候选因素。后续若要判定因果，应在同一窗口增加 enqueue
+interarrival/burst 统计、dispatcher dequeue→send 完成耗时及 catch-up active 总时长；这批数据本身
+只说明剩余 backlog 与 swait 同向变化，不证明两者的直接因果关系。
+
 **P0 首批数据（2026-11，`2019c47` 计时插桩，本机环回 UDP，各 20s，Debug 构建）**
 
 | codec | F | 编码 mean / p99 / max (µs) | 解码 mean / p99 / max (µs) |
@@ -326,17 +371,57 @@ frames/s。快照字段为独立原子读，首末边界有一个 packet 量级�
 
 ### P1 — 内部 PacketStore / Playout 边界（线上格式保持不变）
 
-- 定义内部模块 API：owned compressed packet、arrival metadata、deadline、ordered decode result、sample span；先不改当前 RTP-like wire bytes、PT 语义或 TCP framing。
-- 引入有界 PacketStore 和独立 PlayoutController；把序号扩展/reorder/late/drop 与 target policy 分开，避免网络线程访问 decoder。
-- 审计现有 timestamp/sequence 所有权，再决定 CaptureClock API 是否收敛为唯一分配者；不为抽象统一而改变已经正确的 CaptureTimeline 语义。
-- Exit: 可用当前 wire format 回放相同 trace；包域统计可对账；receive path 不持有 socket 临时内存、不阻塞 playout。
+- **按 codec 分阶段迁移，不能把“PCM 行为保持”外推到 Opus。** 当前 PCM decoder 是 passthrough，Opus decoder 却在接收线程按到达顺序解码；把压缩 Opus 包改成 playout 顺序解码会改变乱序/丢包时的 decoder state。P1a 先迁 PCM identity；Opus 暂时留在显式 `LegacyOpusIngressAdapter`（arrival-order decode → 旧 PCM playout storage），并记录它不提供 ordered decode/PLC。P1b/P3 再独立迁移 Opus compressed payload、按 playout 顺序解码与 PLC。不得在 P1 文案中宣称 Opus 已保持行为不变或已完成 ordered decoder。
+- 不要并行叠加两个完整持时窗口。PacketStore 替换现有 JitterBuffer 的槽存储，容量沿用当前 resolved `capacity_slots`；迁移期可保留 JitterBuffer facade/旧 playout policy，但底层只保留一个有界窗口。不得另建可积累媒体延迟的 PCM ring；callback pull 继续是唯一播放时钟。
+- PacketStore 输入应接收 wire metadata（raw seq16、raw RTP timestamp32、SSRC、PT、arrival time、payload span），在固定预分配槽中**复制拥有 payload**，不保留 UDP receive span 或 TCP 可复用 frame buffer 的借用引用。返回明确结果：accepted、duplicate/slot conflict、late、out-of-window/reanchor candidate、invalid/oversize；先对齐现有 JitterBuffer 的 late、slot-busy、far-ahead sanity/reanchor 与 deadline-high-drop 语义，再逐项改变策略。容量沿用当前配置与窗口，不能在旧 JB 旁再加一份。
+- 序号扩展最终应在公共 ingress/store 边界统一：UDP 当前扩展 16-bit seq（以最大已见值为基准，支持乱序）；临时过渡修复 P1.2a 已在 TCP reader 做同样的 max-seen 扩展，但所有权尚未移入统一 ingress。扩展器只负责顺序；绝不以 `seq × F` 推断媒体时间。保留 raw timestamp32，在需要差分处用 wrap-aware 算术；timestamp 跳变/源静默与网络缺包分别表达。
+- PT=98 必须保留为带 seq/timestamp 的零 payload timeline marker。当前 runtime 把它折叠成 F 帧静音 PCM，再进入 JB；新边界应保留 marker kind，按时输出静音并推进 playout，但不计为丢包/PLC。PCM 与 Opus 的普通 packet payload 则拥有其编码字节或由兼容 adapter 转换后的 PCM；不得把 marker 当空洞。
+- PlayoutController 在设备 callback 的 pull 上推进唯一 playhead，承担启动/目标深度、按 deadline 取包、缺包结果与当前播放窗口语义。target 的估计仍由接收观测侧计算并通过明确接口更新；P1 先把当前 JB 的 HOLD/FILL/DROP、reanchor、重复/淡出 concealment、sample splice 等旧行为包在兼容 facade 中，不顺带重写策略。RateActuator/StreamResampler 和 PlaybackFormatStage 继续留在现有 callback 链位置。
+- 最小 API 草案：`push(PacketView) -> StoreResult`（同步复制 borrowed payload，固定内存）；`pull(expected_ext_seq, output/deadline) -> {packet|marker|missing, metadata}`（非阻塞、无等待）。存储结果应可区分重复/迟到/容量冲突/无效包；真实包、marker、missing 是不同 playout outcome。PCM P1a 可把 identity bytes 从 PacketStore 直接送进当前 playout facade，不引入 decoder worker/ring。
+- **统计口径分层。** `UdpClient::audio_frames_accepted` 是协议/身份门通过并交付 callback 的网络帧数，不代表 decoder 成功或 JB 入槽；TCP 当前有 `frames_received`，但缺同等的 runtime ingress 计数。`JitterEstimator` 统计观察到的网络序号/时间戳（即使后续 JB 拒绝），而 `JitterBuffer` 的 `push_accepted/rejected_*` 与 `source_frames_pushed/consumed` 统计存储/播放头。迁移时保持分母名称和边界，新增 PacketStore 结果计数；packet-domain 对账应覆盖 malformed/identity rejection + store accepted/rejected，而不是把 estimator 的 packet count 当存储成功数。音频样本账按 packet kind 分开：accepted PCM/decoded packet 每包 F 样本，marker 每包 F 个源时间线样本但输出静音，missing/conceal 是播放生成样本；reanchor/skip/flush 的丢弃原因需单列。
+- **不变量与验收。** 固定 trace 需覆盖 UDP/TCP raw seq wrap（65535→0）、timestamp wrap（`0xffffffff`→0）、乱序、重复、迟到、超窗口、marker、源静默 timestamp 跳变和缺包；证明 PacketStore 拥有 payload（接收缓冲覆写后内容不变），同一 UDP/TCP packet trace 得到相同扩展序号与分类。PCM identity 切换前后对齐播放样本 hash、首播/目标/lead、conceal/reanchor/drop 计数与分段延迟；Opus 另设乱序 trace，明确当前 arrival-order legacy 与未来 ordered path 的行为差别。
+- 实施顺序：P1.0 冻结当前 PCM UDP/TCP 与 Opus 到达顺序 trace/counters；P1.1 新增类型与固定拥有型 PacketStore（暂不接运行路径）；P1.2 公共 ingress 元数据/序号扩展，保持当前 runtime adapter；P1.3 仅替换 PCM 的 JB 存储，并保留旧 playhead 策略 facade，离线重放比较 hash；P1.4 接入 PCM callback pull 做 A/B；Opus 继续旧 adapter，之后单独实施有序 compressed store/decoder/PLC，并明确其行为变化验收。
+- **P1 不做：** RTP wire/header/PT/TCP framing 迁移；FEC/DTX；默认 packetization、水位或目标延迟调参；Opus PLC；第二个持时 sample buffer/handoff ring；capture/playback clock correction 改写。
+- **Exit:** 当前 wire 下 PCM UDP/TCP trace 可复现并对账，sample hash 与旧路径一致；payload ownership、序号 wrap/乱序分类和 marker 语义有确定性证据；callback 不等待、不分配、不引入第二窗口。Opus 的退出条件单列到 P3，不以 PCM 验收替代。
+
+#### P1 调用链核对（当前 HEAD）
+
+当前数据路径与最初的“packet store → decoder → sample handoff”图有一项关键差异：**Opus 已在 JB 之前、接收线程上解码**；JB 目前存的是 PCM slot，不是压缩 packet。P1 必须按上述 PCM/Opus 分阶段处理。
+
+| 阶段 | 当前实现 / 线程 | 所有权与变换 |
+|---|---|---|
+| UDP 收包与 wire 校验 | `UdpTransport::do_receive` 在 Asio receive strand 上调用 `UdpClient` handler；`NetworkFrame::decode` 解析固定 12-byte RTP-like header | `NetworkFrame` payload 是接收 datagram 的 borrowed span；PT 96/97/98、seq16、timestamp32、SSRC 被解析，无 header extension/CSRC/padding |
+| TCP 收包与 framing | `TcpMediaClient::read_loop` 单 reader thread，先读 8-byte control framing，再读 body 并解析相同 NetworkFrame | body 写进复用的 `frame_buffer_`；payload 是该 buffer 的 borrowed span，handler 返回后可被下一帧覆写；TCP 保序。P1.2a 后 `FrameInfo` 同时提供 raw seq16 与 reader-local extended seq64 |
+| 发送侧序号 / 时间戳 | `AudioNetworkDispatcher` 把 `AudioFrame.sequence` 截为低 16 位，把 `AudioFrame.timestamp + rtp_timestamp_offset` 截为 u32；marker 与媒体包共用此时间轴 | Capture/packetizer 的 sequence 与 sample timestamp 是独立字段；RTP sequence 连续计 packet，timestamp 是首样本媒体时刻加随机流偏移。源静默可使 timestamp 跳变，禁止用 sequence×F 重建 |
+| 接受门与观测 | UDP `UdpClient` 先做 payload/PT、endpoint、SSRC 门；arrival observer 把 raw seq16/timestamp32 交给 `JitterEstimator`。TCP 在 runtime callback 里先调用同一 observer | `JitterEstimator` 自己做 seq 扩展/乱序/重复/gap 与 timestamp wrap/transit 观测；其计数表示观察到的网络流，不表示 JB 接受 |
+| 序号到 playout store | UDP `UdpClient` 在 `udp_client.cpp` 扩展 seq16；TCP `read_loop` 用同一 helper 按 max-seen 扩展，再交给 Runtime | 两者都以 ext64 进入 JB；TCP `FrameInfo.raw_sequence` 单独供 estimator 使用。P1.2a 是 client-local 过渡修复，最终扩展所有权仍迁入共同 ingress/PacketStore |
+| 解码 / marker | `client_runtime.cpp::push_received_frame` 在 UDP strand 或 TCP reader thread 上执行；空 payload 直接推 F 帧静音，非空 payload 调 `MediaDecoder::decode` | PCM passthrough；Opus 解码器状态按**到达顺序**推进。Opus 解码结果为 decoder-owned scratch span，JB push 同步复制。marker PT98 在此丢失 kind/timestamp，只剩静音 PCM slot |
+| 存储与消费 | `JitterBuffer::push` 在接收线程复制 PCM 到预分配固定槽；`ClientRuntime::pull_session_playback` 从 WASAPI/AAudio device callback 调 `JitterBuffer::pull` | JB 当前同时承担 bounded seq-slot 存储/reorder、startup/target/HOLD/FILL/DROP/reanchor/concealment/splice 与计数；不保留 RTP timestamp 或 `AudioFrame.kind`。pull 是播放节拍 |
+| callback 后级 | runtime 的 RateActuator/StreamResampler 与本地 `PlaybackFormatStage` 在同一设备 callback 路径 | 继续维持当前顺序；不因 P1 增加持时队列。PlaybackFormatStage 是最近单独落地的 endpoint channel map，不属于 packet storage |
+
+**现有计数责任：** UDP transport 计 datagram bytes/packets；`UdpClient` 计 malformed、payload mismatch、unexpected sender、accepted audio、最大扩展 seq 的 gap/missing；TCP 计 `frames_received/malformed_frames`，但不向 client snapshot 暴露对等的 accepted/store 计数。`JitterEstimator` 计网络观察的 gap/duplicate/reordered/late 与 jitter/transit；`JitterBuffer` 计 push accepted/rejected（late/slot-busy/invalid/sanity）、source frames pushed/consumed、concealment、reanchor、pull 输出。`push_received_frame` 当前忽略 decoder 空结果与 `jb->push()` 返回值，所以 ingress accepted、decode success、store accepted 是三个不同边界；P1 需保留边界并可对账。统计只允许在唯一 owner/边界累加，避免 UDP wrapper 与 store 双计。
+
+#### P1.1 状态：独立 PacketStore 核心已实现，尚未接线/验收
+
+- 新增 `aqua/net/packet_store.h/.cpp`，并只加入 `aqua_client_core` 编译源列表；PacketStore 尚未接入任何 callback。P1.2a 仅修改 TCP `FrameInfo` 的序号元数据和 Runtime 对 raw/ext 两值的使用；JitterBuffer、decoder、UDP 路径及 wire/profile 未改动。
+- `push(PacketStoreInput)` 对输入 borrowed payload 同步复制进固定槽（每包 payload 上限沿用 `config::UDP_AUDIO_PAYLOAD_BYTES`）；保存 raw/ext sequence、timestamp32、SSRC、PT、arrival_ns 和 payload。结果区分 Accepted、Duplicate、Late、OutOfWindow、Invalid、Oversize、SlotConflict。`pull(expected)` 非阻塞返回 Packet/TimelineMarker/Missing，真实 packet 复制为独立 owned value；不等待、不 PLC、不做播放调度。
+- SPSC deadline 竞态的静态修正已纳入：命中路径先 CAS Ready→Reading，复制 packet 并在仍持有 Reading 时发布 next floor，最后释放 slot；Miss/Empty/Writing/future 路径推进 floor，future 槽若因此落到窗口外会清理。push 在复制前、发布前和 Ready 发布后复查 floor；首个 pull 建立 floor 时，发布后的包若变成 late 或超前窗口外，会尝试安全撤回仍为 Ready 的槽。撤回 CAS 失败表示 consumer 已认领，push 返回 Accepted 以避免把可能已交付的包报为拒绝，consumer 按 ext sequence 决定交付或清理。Accepted 表示 store 已接收/所有权已交给 consumer，不保证该包最终被播放。Windows Debug 构建后未做并发测试，竞态修复尚未动态验收。
+- 复用 `extend_rtp_sequence()` 原 helper，保持已文档化的首周期半窗保守歧义；valid packet arrival 会更新 max-seen，即使后来因窗口/槽策略未存储，语义与当前 UDP 接收端一致。pull 前初始窗口按已存 min/max span 严格小于 capacity，支持首包周围有界乱序；首次 pull 后以单调 `expected+1` floor 判 late/out-of-window。Store 不自行 reanchor；调用方需在新 epoch/reanchor 时显式 `reset()`。
+- 并发契约：一个 producer `push` 与一个 consumer `pull` 可并行；slot state 为 Empty/Writing/Ready/Reading，消费者复制完成后释放 slot。多 producer/多 consumer 需要外部串行化；`reset()` 仅在两侧 quiescent 时调用。该组件仍未经历 trace replay、payload overwrite/并发验收或集成验收，不能视作运行路径已迁移。
+
+#### P1.2a 状态：TCP seq16 wrap 过渡修复
+
+- `TcpMediaClient::read_loop` 在线程局部维护 max-seen extended sequence，并复用 `net::extend_rtp_sequence()`；乱序/重复包不会回退 max 基准。每次新 reader thread（即 stop/join 后重新 start 的媒体 session）从无 max 基准重新开始。
+- `FrameInfo.raw_sequence` 保留 wire seq16 给 `JitterEstimator`；`FrameInfo.extended_sequence` 给 `ClientRuntime`/JitterBuffer。示例：raw `65535 → 0` 映射为 ext `65535 → 65536`。UDP 与 wire 格式未改，Opus 仍按到达顺序解码；PacketStore 未接线。
+- 这是临时 client-local 修复。最终序号扩展所有权仍计划收敛到统一 ingress/PacketStore。Windows Debug client target 已构建；本切片未跑测试。
 
 ### P2 — PCM playout 与播放格式适配
 
 - 在新 PacketStore/PlayoutEngine 下先跑 PCM identity path，维持现有 codec 和线上 profile；播放 callback 仍是唯一节拍。
-- 增加独立 PlaybackFormatStage：按播放端点实际格式打开后端，再从会话 PCM 映射到 endpoint PCM。至少覆盖 mono session → stereo endpoint，并验证无多余 ring/等待；采集格式、RTP profile 和扬声器格式不要求相同。
+- 增加独立 PlaybackFormatStage：WASAPI 按已查询的 endpoint mix format 打开后端，再从会话 PCM 映射到 endpoint PCM。先只覆盖同 rate/encoding 的 identity 与 mono session → stereo endpoint，不加 ring、SRC 或 sample-format conversion；其它几何清楚报 FormatUnsupported。候选设备的完整 endpoint profile 必须与 stage profile 一致，不兼容路由在停止现有流前拒绝；AAudio 暂保留 session-format identity。
 - 确定性覆盖 sequence/timestamp wrap、source marker/gap、out-of-order、duplicate、late packet、variable callback sizes。
-- Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；mono→stereo 回放可启动且格式边界无额外缓冲；达到预先约定误差范围后才迁移默认路径。
+- 当前本机验证：WASAPI 1ch/48k/F32 session → lifeme Hi-Fi Audio 3 的 2ch/48k/F32 endpoint，启动成功并持续 pull，`fmt_ovf=0`。这是格式适配/运行路径检查，不是跨机 E2E 延迟验收。
+- Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；mono→stereo 回放可启动且格式边界无额外缓冲；跨机 E2E 延迟仍需独立测量；达到预先约定误差范围后才迁移默认路径。
 
 ### P3 — Opus 有序解码与 PLC
 

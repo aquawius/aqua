@@ -1,10 +1,12 @@
 #include "aqua/net/control/tcp_media_client.h"
+#include "aqua/net/udp/network_frame.h"
 
 #include "aqua/logger/logger.h"
 #include "aqua/net/udp/network_frame.h"
 
 #include <array>
 #include <chrono>
+#include <optional>
 #include <utility>
 
 namespace aqua::control {
@@ -166,6 +168,10 @@ bool TcpMediaClient::read_exact(std::span<std::byte> dst) noexcept
 void TcpMediaClient::read_loop(std::stop_token stoken) noexcept
 {
     std::array<std::byte, kFrameHeaderBytes> header { };
+    // This state belongs to one reader/session epoch. Use the maximum observed
+    // extended value as the reference so TCP's in-order transport normally
+    // advances it, while duplicates/old frames cannot move it backward.
+    std::optional<std::uint64_t> max_extended_sequence;
     while (running_.load(std::memory_order_acquire) && !stoken.stop_requested()) {
         if (!read_exact(header)) {
             log_debug("TcpMediaClient: header read failed (peer closed or socket error)");
@@ -198,8 +204,15 @@ void TcpMediaClient::read_loop(std::stop_token stoken) noexcept
         }
         frames_received_.fetch_add(1, std::memory_order_relaxed);
         if (handler_) {
+            const auto raw_sequence = decoded->rtp_sequence();
+            const auto extended_sequence
+                = net::extend_rtp_sequence(max_extended_sequence, raw_sequence);
+            if (!max_extended_sequence || extended_sequence > *max_extended_sequence) {
+                max_extended_sequence = extended_sequence;
+            }
             const FrameInfo info {
-                .sequence = decoded->rtp_sequence(),
+                .raw_sequence = raw_sequence,
+                .extended_sequence = extended_sequence,
                 .timestamp = decoded->timestamp(),
                 .ssrc = decoded->ssrc(),
                 .arrival_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

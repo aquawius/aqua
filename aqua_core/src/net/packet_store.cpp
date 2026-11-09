@@ -1,0 +1,286 @@
+#include "aqua/net/packet_store.h"
+
+#include <algorithm>
+#include <limits>
+#include <new>
+
+namespace aqua::net {
+
+PacketStore::PacketStore(std::size_t capacity_slots)
+    : capacity_slots_(capacity_slots)
+    , slots_(std::make_unique<Slot[]>(capacity_slots))
+{
+}
+
+PacketStore::~PacketStore() = default;
+
+std::expected<std::unique_ptr<PacketStore>, PacketStoreCreateError>
+PacketStore::create(std::size_t capacity_slots) noexcept
+{
+    if (capacity_slots == 0) {
+        return std::unexpected(PacketStoreCreateError::InvalidCapacity);
+    }
+    try {
+        return std::unique_ptr<PacketStore>(new PacketStore(capacity_slots));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(PacketStoreCreateError::AllocationFailed);
+    }
+}
+
+bool PacketStore::is_valid_payload(const PacketStoreInput& packet) const noexcept
+{
+    switch (packet.payload_type) {
+    case kRtpPayloadTypePcm:
+    case kRtpPayloadTypeOpus:
+        return !packet.payload.empty();
+    case kRtpPayloadTypeTimelineMarker:
+        return packet.payload.empty();
+    default:
+        return false;
+    }
+}
+
+PacketStorePushResult PacketStore::push(const PacketStoreInput& packet) noexcept
+{
+    if (packet.payload.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
+        return PacketStorePushResult::Oversize;
+    }
+    if (!is_valid_payload(packet)) {
+        return PacketStorePushResult::Invalid;
+    }
+
+    const auto last_max = have_max_sequence_
+        ? std::optional<std::uint64_t> { max_extended_sequence_ }
+        : std::nullopt;
+    const std::uint64_t extended_sequence
+        = extend_rtp_sequence(last_max, packet.raw_sequence);
+
+    // Match the existing UDP/estimator policy: every syntactically valid
+    // arrival can advance the extension reference, even when storage later
+    // classifies it late or out of window. The helper's documented half-window
+    // ambiguity is intentionally unchanged here.
+    if (!have_max_sequence_ || extended_sequence > max_extended_sequence_) {
+        max_extended_sequence_ = extended_sequence;
+        have_max_sequence_ = true;
+    }
+
+    const bool have_floor = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
+    if (have_floor) {
+        if (extended_sequence < floor) {
+            return PacketStorePushResult::Late;
+        }
+        if (extended_sequence - floor >= capacity_slots_) {
+            return PacketStorePushResult::OutOfWindow;
+        }
+    } else if (have_preplayout_span_) {
+        const auto low = std::min(preplayout_min_sequence_, extended_sequence);
+        const auto high = std::max(preplayout_max_sequence_, extended_sequence);
+        if (high - low >= capacity_slots_) {
+            return PacketStorePushResult::OutOfWindow;
+        }
+    }
+
+    Slot& slot = slots_[static_cast<std::size_t>(extended_sequence % capacity_slots_)];
+    auto state = slot.state.load(std::memory_order_acquire);
+    bool claimed = false;
+    if (state == SlotState::Empty) {
+        claimed = slot.state.compare_exchange_strong(state, SlotState::Writing,
+            std::memory_order_acquire, std::memory_order_relaxed);
+    } else if (state == SlotState::Ready) {
+        if (!slot.state.compare_exchange_strong(state, SlotState::Writing,
+                std::memory_order_acquire, std::memory_order_relaxed)) {
+            return PacketStorePushResult::SlotConflict;
+        }
+        if (slot.extended_sequence == extended_sequence) {
+            slot.state.store(SlotState::Ready, std::memory_order_release);
+            return PacketStorePushResult::Duplicate;
+        }
+
+        // A different packet may be retired only after the consumer has
+        // advanced past it. Never overwrite a packet still inside the window.
+        const bool floor_now_valid = have_play_floor_.load(std::memory_order_acquire);
+        const std::uint64_t floor_now = play_floor_.load(std::memory_order_acquire);
+        if (!floor_now_valid || slot.extended_sequence >= floor_now) {
+            slot.state.store(SlotState::Ready, std::memory_order_release);
+            return PacketStorePushResult::SlotConflict;
+        }
+        claimed = true;
+    } else {
+        return PacketStorePushResult::SlotConflict;
+    }
+
+    if (!claimed) {
+        return PacketStorePushResult::SlotConflict;
+    }
+
+    slot.raw_sequence = packet.raw_sequence;
+    slot.extended_sequence = extended_sequence;
+    slot.timestamp = packet.timestamp;
+    slot.ssrc = packet.ssrc;
+    slot.payload_type = packet.payload_type;
+    slot.arrival_ns = packet.arrival_ns;
+    slot.payload_size = static_cast<std::uint16_t>(packet.payload.size());
+    std::ranges::copy(packet.payload, slot.payload.begin());
+
+    // Recheck the consumer floor after copying. A pull may have advanced while
+    // this slot was Writing; in that case publish nothing stale.
+    const bool floor_after_copy_valid = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor_after_copy = play_floor_.load(std::memory_order_acquire);
+    if (floor_after_copy_valid) {
+        if (extended_sequence < floor_after_copy) {
+            slot.state.store(SlotState::Empty, std::memory_order_release);
+            return PacketStorePushResult::Late;
+        }
+        if (extended_sequence - floor_after_copy >= capacity_slots_) {
+            slot.state.store(SlotState::Empty, std::memory_order_release);
+            return PacketStorePushResult::OutOfWindow;
+        }
+    }
+
+    if (!have_play_floor_.load(std::memory_order_acquire)) {
+        if (!have_preplayout_span_) {
+            preplayout_min_sequence_ = extended_sequence;
+            preplayout_max_sequence_ = extended_sequence;
+            have_preplayout_span_ = true;
+        } else {
+            preplayout_min_sequence_ = std::min(preplayout_min_sequence_, extended_sequence);
+            preplayout_max_sequence_ = std::max(preplayout_max_sequence_, extended_sequence);
+        }
+    }
+    slot.state.store(SlotState::Ready, std::memory_order_release);
+
+    // A pull may have observed Writing, advanced the floor, and returned Missing
+    // after the pre-publish floor check above. Recheck after publication and
+    // retract a packet that became late or moved beyond the new window before
+    // reporting it stored. If the consumer has claimed it, that consumer owns
+    // the outcome and will deliver the exact expected sequence or clear the
+    // stale/out-of-window modulo slot.
+    const bool floor_after_publish_valid = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor_after_publish = play_floor_.load(std::memory_order_acquire);
+    const bool became_late = floor_after_publish_valid
+        && extended_sequence < floor_after_publish;
+    const bool became_out_of_window = floor_after_publish_valid
+        && !became_late
+        && extended_sequence - floor_after_publish >= capacity_slots_;
+    if (became_late || became_out_of_window) {
+        auto ready = SlotState::Ready;
+        if (slot.state.compare_exchange_strong(ready, SlotState::Writing,
+                std::memory_order_acquire, std::memory_order_relaxed)) {
+            slot.state.store(SlotState::Empty, std::memory_order_release);
+            return became_late ? PacketStorePushResult::Late
+                               : PacketStorePushResult::OutOfWindow;
+        }
+        // Reading/Empty means pull claimed this publication; do not touch the
+        // slot or report a rejected packet that the consumer may actually emit.
+        return PacketStorePushResult::Accepted;
+    }
+    return PacketStorePushResult::Accepted;
+}
+
+PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
+    PacketStorePullKind kind) const noexcept
+{
+    PacketStorePullResult result;
+    result.kind = kind;
+    result.packet.raw_sequence = slot.raw_sequence;
+    result.packet.extended_sequence = slot.extended_sequence;
+    result.packet.timestamp = slot.timestamp;
+    result.packet.ssrc = slot.ssrc;
+    result.packet.payload_type = slot.payload_type;
+    result.packet.arrival_ns = slot.arrival_ns;
+    result.packet.payload_size = slot.payload_size;
+    std::copy_n(slot.payload.begin(), slot.payload_size,
+        result.packet.payload_storage.begin());
+    return result;
+}
+
+void PacketStore::advance_play_floor(std::uint64_t expected_sequence) noexcept
+{
+    const std::uint64_t next_floor = expected_sequence == std::numeric_limits<std::uint64_t>::max()
+        ? std::numeric_limits<std::uint64_t>::max()
+        : expected_sequence + 1;
+    if (!have_play_floor_.load(std::memory_order_acquire)) {
+        play_floor_.store(next_floor, std::memory_order_relaxed);
+        have_play_floor_.store(true, std::memory_order_release);
+        return;
+    }
+
+    auto observed = play_floor_.load(std::memory_order_relaxed);
+    while (observed < next_floor
+        && !play_floor_.compare_exchange_weak(observed, next_floor,
+            std::memory_order_release, std::memory_order_relaxed)) {
+    }
+}
+
+PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence) noexcept
+{
+    PacketStorePullResult result;
+    const bool have_floor = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
+    if (have_floor && expected_sequence < floor) {
+        return result; // caller attempted to move the playout cursor backward
+    }
+
+    Slot& slot = slots_[static_cast<std::size_t>(expected_sequence % capacity_slots_)];
+    auto state = SlotState::Ready;
+    if (slot.state.compare_exchange_strong(state, SlotState::Reading,
+            std::memory_order_acquire, std::memory_order_relaxed)) {
+        if (slot.extended_sequence == expected_sequence) {
+            const auto kind = slot.payload_type == kRtpPayloadTypeTimelineMarker
+                ? PacketStorePullKind::TimelineMarker
+                : PacketStorePullKind::Packet;
+            result = copy_packet(slot, kind);
+            // Keep Reading ownership until the new floor is visible. A producer
+            // cannot reclaim/rewrite this slot between packet copy and floor.
+            advance_play_floor(expected_sequence);
+            slot.state.store(SlotState::Empty, std::memory_order_release);
+        } else if (slot.extended_sequence < expected_sequence) {
+            // This packet is now behind the explicitly requested playout point.
+            advance_play_floor(expected_sequence);
+            slot.state.store(SlotState::Empty, std::memory_order_release);
+        } else {
+            // A future packet can share this modulo index only after the caller
+            // requests a lower sequence. Keep it only if it remains inside the
+            // new floor window; a first pull may establish a floor far behind
+            // a packet that was stored before any floor existed.
+            advance_play_floor(expected_sequence);
+            const std::uint64_t new_floor = play_floor_.load(std::memory_order_acquire);
+            if (slot.extended_sequence - new_floor >= capacity_slots_) {
+                slot.state.store(SlotState::Empty, std::memory_order_release);
+            } else {
+                slot.state.store(SlotState::Ready, std::memory_order_release);
+            }
+        }
+    } else {
+        // Empty/Writing/Reading at the deadline is a nonblocking miss. Advancing
+        // the floor ensures an in-progress producer rejects this sequence on
+        // its post-copy/publish floor rechecks instead of leaving stale storage.
+        advance_play_floor(expected_sequence);
+    }
+
+    return result;
+}
+
+void PacketStore::reset() noexcept
+{
+    for (std::size_t i = 0; i < capacity_slots_; ++i) {
+        slots_[i].state.store(SlotState::Empty, std::memory_order_relaxed);
+        slots_[i].raw_sequence = 0;
+        slots_[i].extended_sequence = 0;
+        slots_[i].timestamp = 0;
+        slots_[i].ssrc = 0;
+        slots_[i].payload_type = 0;
+        slots_[i].arrival_ns = 0;
+        slots_[i].payload_size = 0;
+    }
+    have_max_sequence_ = false;
+    max_extended_sequence_ = 0;
+    have_preplayout_span_ = false;
+    preplayout_min_sequence_ = 0;
+    preplayout_max_sequence_ = 0;
+    play_floor_.store(0, std::memory_order_relaxed);
+    have_play_floor_.store(false, std::memory_order_release);
+}
+
+} // namespace aqua::net

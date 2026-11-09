@@ -71,7 +71,8 @@ public:
     // 永远不采样（实测 p99=-1、target 冻结在地板，掩盖量 6.6%）。时钟与 UdpClient
     // 一致（steady_clock 的 ns）。
     struct FrameInfo {
-        std::uint64_t sequence = 0;
+        std::uint16_t raw_sequence = 0;
+        std::uint64_t extended_sequence = 0;
         std::uint32_t timestamp = 0;
         std::uint32_t ssrc = 0;
         std::int64_t arrival_ns = 0;

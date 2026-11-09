@@ -1,0 +1,161 @@
+#ifndef AQUA_NET_PACKET_STORE_H
+#define AQUA_NET_PACKET_STORE_H
+
+// Client-side, fixed-capacity ownership for RTP-like audio packets.
+// This component is deliberately not wired into either transport or playout yet.
+
+#include "aqua/net/udp/network_frame.h"
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <span>
+
+namespace aqua::net {
+
+// Borrowed input. push() copies payload synchronously before returning.
+struct PacketStoreInput {
+    std::uint16_t raw_sequence = 0;
+    std::uint32_t timestamp = 0;
+    std::uint32_t ssrc = 0;
+    std::uint8_t payload_type = kRtpPayloadTypePcm;
+    std::uint64_t arrival_ns = 0;
+    std::span<const std::byte> payload;
+};
+
+enum class PacketStorePushResult : std::uint8_t {
+    Accepted,
+    Duplicate,
+    Late,
+    OutOfWindow,
+    Invalid,
+    Oversize,
+    SlotConflict,
+};
+
+enum class PacketStoreCreateError : std::uint8_t {
+    InvalidCapacity,
+    AllocationFailed,
+};
+
+// Owned packet returned by pull(). Payload remains independent of PacketStore
+// slot reuse and is bounded by the current NetworkFrame/profile MTU limit.
+struct OwnedPacket {
+    std::uint16_t raw_sequence = 0;
+    std::uint64_t extended_sequence = 0;
+    std::uint32_t timestamp = 0;
+    std::uint32_t ssrc = 0;
+    std::uint8_t payload_type = 0;
+    std::uint64_t arrival_ns = 0;
+    std::uint16_t payload_size = 0;
+    std::array<std::byte, config::UDP_AUDIO_PAYLOAD_BYTES> payload_storage {};
+
+    [[nodiscard]] std::span<const std::byte> payload() const noexcept
+    {
+        return { payload_storage.data(), payload_size };
+    }
+};
+
+enum class PacketStorePullKind : std::uint8_t {
+    Packet,
+    TimelineMarker,
+    Missing,
+};
+
+struct PacketStorePullResult {
+    PacketStorePullKind kind = PacketStorePullKind::Missing;
+    OwnedPacket packet {};
+};
+
+// Fixed-capacity SPSC packet store. One producer may call push() concurrently
+// with one consumer calling pull(); multiple producers or consumers require
+// external serialization. pull() copies a matched packet into its owned return
+// value before releasing the slot. reset() is only valid after both sides are
+// quiescent.
+//
+// Result classification, and why SlotConflict is rare:
+//   - Before any pull, the window is "the span of stored sequences", so a packet
+//     far ahead is OutOfWindow rather than a conflict - the store refuses to fill
+//     an unbounded receive span before the playout floor exists.
+//   - After the floor exists, in-window means [floor, floor + capacity), whose
+//     residues are all distinct, so two in-window packets can never map to the
+//     same slot. SlotConflict therefore only arises when the consumer currently
+//     holds that slot in Reading (a duplicate arriving while it is being copied),
+//     which is a dropped duplicate, not a lost packet.
+//   - Late is strictly below the floor; OutOfWindow is at or beyond floor+capacity.
+//
+// The store owns ordering and bounded storage only. It does not wait, reanchor,
+// conceal, schedule playback, or infer timestamp from sequence. An out-of-window
+// packet is reported to the caller; only an explicit reset starts a new epoch.
+class PacketStore final {
+public:
+    PacketStore(const PacketStore&) = delete;
+    PacketStore& operator=(const PacketStore&) = delete;
+    PacketStore(PacketStore&&) = delete;
+    PacketStore& operator=(PacketStore&&) = delete;
+    ~PacketStore();
+
+    [[nodiscard]] static std::expected<std::unique_ptr<PacketStore>, PacketStoreCreateError>
+    create(std::size_t capacity_slots) noexcept;
+
+    [[nodiscard]] std::size_t capacity_slots() const noexcept { return capacity_slots_; }
+
+    [[nodiscard]] PacketStorePushResult push(const PacketStoreInput& packet) noexcept;
+
+    // expected_sequence must advance monotonically within an epoch. Missing is
+    // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
+    [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence) noexcept;
+
+    // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
+    // reset never runs implicitly and never silently replaces an in-window slot.
+    void reset() noexcept;
+
+private:
+    enum class SlotState : std::uint8_t {
+        Empty,
+        Writing,
+        Ready,
+        Reading,
+    };
+
+    struct Slot {
+        std::atomic<SlotState> state { SlotState::Empty };
+        std::uint16_t raw_sequence = 0;
+        std::uint64_t extended_sequence = 0;
+        std::uint32_t timestamp = 0;
+        std::uint32_t ssrc = 0;
+        std::uint8_t payload_type = 0;
+        std::uint64_t arrival_ns = 0;
+        std::uint16_t payload_size = 0;
+        std::array<std::byte, config::UDP_AUDIO_PAYLOAD_BYTES> payload {};
+    };
+
+    explicit PacketStore(std::size_t capacity_slots);
+
+    [[nodiscard]] bool is_valid_payload(const PacketStoreInput& packet) const noexcept;
+    [[nodiscard]] PacketStorePullResult copy_packet(const Slot& slot,
+        PacketStorePullKind kind) const noexcept;
+    void advance_play_floor(std::uint64_t expected_sequence) noexcept;
+
+    const std::size_t capacity_slots_;
+    std::unique_ptr<Slot[]> slots_;
+
+    // Producer-owned sequence extension and pre-playout receive span.
+    bool have_max_sequence_ = false;
+    std::uint64_t max_extended_sequence_ = 0;
+    bool have_preplayout_span_ = false;
+    std::uint64_t preplayout_min_sequence_ = 0;
+    std::uint64_t preplayout_max_sequence_ = 0;
+
+    // Consumer advances this monotonically; producer uses it to classify late
+    // packets and to reclaim only slots already behind the playout floor.
+    std::atomic<bool> have_play_floor_ { false };
+    std::atomic<std::uint64_t> play_floor_ { 0 };
+};
+
+} // namespace aqua::net
+
+#endif // AQUA_NET_PACKET_STORE_H
