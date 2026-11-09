@@ -1451,9 +1451,15 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
         // 待执行的离散修正：每拍最多吃 k/4 帧，把一槽（F 帧）摊到约 4-6 拍（
         // 25-40ms）——听不出台阶，但比跳一整个槽温和得多。
         const auto budget = jb_->take_pending_correction_frames();
-        // 每拍最多执行 1/64 的 k（≈1.5% 的速率偏移）：一槽（F 帧）摊到约 0.5-1s，
-        // 与执行器的权限同量级，听不出台阶；k/4 会在 0.3s 内抽干缓冲（实测 Opus 13.7 次欠载/s）。
-        const auto max_corr = static_cast<std::int64_t>(std::max(1u, k / 64));
+        // 排水速率随溢出量放大（与 target 的"远距快速跌落"同思路）：
+        //   近平衡（<4 槽）用 k/64 ≈ 1.5%，听不出台阶；
+        //   远距（≥4 槽）用 k/16 ≈ 6%，否则服务端一次 80ms 的采集突发要几十秒才排掉
+        //   （实测 PCM 水位从 5 冲到 26 槽后长时间回不来）。
+        const auto overhang_slots = jb_->lead_slots() > jb_->target_slots()
+            ? jb_->lead_slots() - jb_->target_slots()
+            : 0u;
+        const auto divisor = overhang_slots >= 4u ? 16u : 64u;
+        const auto max_corr = static_cast<std::int64_t>(std::max(1u, k / divisor));
         const auto correction = std::clamp(budget, -max_corr, max_corr);
         if (correction != budget) {
             jb_->refund_correction_frames(budget - correction);

@@ -408,6 +408,13 @@ inline constexpr double JB_ADAPTIVE_STALL_PEAK_EXTRA_PACKETS = 1.0;
 // 本机实测真正起作用的是阈值（10 包周期），不是这个封顶。
 inline constexpr double JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS = 12.0;
 
+// stall 峰值要"足够大"才允许抬高 target（毫秒）。
+// 本机环回实测：主机调度抖动会产生 20–55ms 的到达间隙，而这类间隙靠现有
+// 缓冲 + 低侧即时 FILL 就能吸收（实测掩盖率 0.000）。让它们参与 target 计算
+// 只会把水位在 4–19 槽之间来回推（15–20 秒周期的延迟漂移）。
+// 100ms 以上才视为"真实断流"，那时才值得买延迟保险。
+inline constexpr double JB_ADAPTIVE_STALL_SIGNIFICANT_MS = 100.0;
+
 // 死区（deadband）已删除（ADR-4）：非零死区与"跌侧不限死区
 // grind 到底"叠加会产生永久偏移（target 永远停在 desired−1，实测
 // target 卡 2 而 desired = 3，对应 16.6% 欠载 + 25% 丢帧）。**不要在这里加回死区**——

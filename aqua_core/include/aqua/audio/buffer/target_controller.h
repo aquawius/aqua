@@ -217,6 +217,10 @@ struct TargetControllerParams {
     // 取值理由见 config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS。**0 = 关闭 stall 峰值
     // 项**（margin 只剩尾部分位数），可用于分离"预测项"的贡献；负值 = 默认值。
     double stall_peak_cap_slots = config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS;
+    // 低于本值的 stall 峰值不参与 target 计算（只当诊断）：普通的主机调度抖动
+    // 靠现有缓冲 + 低侧即时 FILL 就能吸收，不该抬高 steady-state 延迟。
+    // 0 = 关闭门槛（任何峰值都参与，测试用）。
+    double stall_significant_ms = config::JB_ADAPTIVE_STALL_SIGNIFICANT_MS;
 };
 
 class TargetController {
@@ -350,6 +354,7 @@ private:
     double fall_rate_slots_per_sec_;
     // stall 峰值项上限（槽）。声明位置与构造初始化列表一致（-Wreorder）。
     double stall_peak_cap_slots_;
+    double stall_significant_ms_ = 0.0;
 
     // 欠载反馈状态（push strand 写）
     // 原子化原因：underrun_penalty() 由**诊断线程**读取（client_runtime 的

@@ -273,7 +273,10 @@ TEST(TargetControllerTest, UnderrunFeedbackDisabledByDefaultInComponent)
 
 TEST(TargetControllerTest, StallPeakRaisesTargetAboveJitterOnlyValue)
 {
-    TargetController controller(make_params());
+    // 门槛设为 0：本用例验证"峰值抬高 target"这个机制，不验证产品默认的 100ms 门槛。
+    auto params = make_params();
+    params.stall_significant_ms = 0.0;
+    TargetController controller(params);
     std::int64_t now = 1'000'000'000;
     ASSERT_EQ(controller.update(now), 3u); // 干净网：期望 = min = 3
     now += kPacketNs;
@@ -341,7 +344,11 @@ TEST(TargetControllerTest, StructuralCapClampsJitterMargin)
 // target 为什么变必须可解释，不能靠 tail/stall_peak/penalty 倒推）。
 TEST(TargetControllerTest, MarginSourceReported)
 {
-    TargetController controller(make_params());
+    // 同 StallPeakRaisesTargetAboveJitterOnlyValue：验证"谁主导 margin"的机制，
+    // 显式关闭 100ms 的显著性门槛。
+    auto params = make_params();
+    params.stall_significant_ms = 0.0;
+    TargetController controller(params);
     std::int64_t now = 1'000'000'000;
     // 干净网：margin=0 被下限托住（floor binding）。
     controller.update(now);

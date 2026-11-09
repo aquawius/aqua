@@ -68,6 +68,7 @@ TargetController::TargetController(const TargetControllerParams& params) noexcep
     , stall_peak_cap_slots_(params.stall_peak_cap_slots >= 0.0
               ? params.stall_peak_cap_slots
               : config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS)
+    , stall_significant_ms_(params.stall_significant_ms > 0.0 ? params.stall_significant_ms : 0.0)
     // 0 是合法极值（关闭整条欠载反馈闭环），只有负值/非有限才退回默认——
     // 与 stall_peak_cap 同口径（CLI help 与 configuration_reference.md §5.1
     // 均承诺"负值 = 默认"）。
@@ -191,7 +192,12 @@ std::uint32_t TargetController::update(std::int64_t arrival_ns,
     // steady-state 延迟要求——孤立大 stall（60ms+）不该买入十几槽延迟债务
     // （实测 59.6ms → 7→17 → DROP 还债风暴）；cap 内的线性段覆盖常态/中度拥塞，
     // 超出的交给欠载惩罚 + reanchor。极端情形最终还有 max_target_（2/3 容量）兜底。
-    const double stall_margin_slots = stall_peak_ms > 0.0
+    // 只有"足够大"的 stall 才计入：普通的 20–55ms 主机调度抖动靠现有缓冲吸收，
+    // 不该抬高 steady-state 延迟（否则 target 在水位带上下 15–20 秒周期地漂）。
+    // 峰值必须**存在**且达到门槛：门槛设为 0 时，0 峰值也不该产生 margin。
+    const bool stall_significant = stall_peak_ms > 0.0
+        && stall_peak_ms >= stall_significant_ms_;
+    const double stall_margin_slots = stall_significant
         ? std::min(stall_peak_ms / packet_ms_ + config::JB_ADAPTIVE_STALL_PEAK_EXTRA_PACKETS,
               stall_peak_cap_slots_)
         : 0.0;
