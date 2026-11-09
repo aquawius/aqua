@@ -53,6 +53,7 @@
 10. **Opus Profile 验证仍不完整**：普通 Opus encoder/decoder 只支持 mono/stereo，但当前 StreamProfile 的 Opus 合法性主要校验 48k、编码类型和帧长，没有把 channel count 限制为单/双声道。多声道需明确拒绝或实现 Opus multistream。
 11. **RT callback 的 scratch 超界路径已修复，仍需防回归**：`ab248e9` 移除了 callback 内 `resize()`；超出预分配契约时记 overflow 并退回直通 pull。需用边界测试确保所有 callback 路径仍无分配，并评估 fallback 对音频质量/速率修正的影响。
 12. **TCP media 队列的 in-flight/pending 所有权已修复，仍需防回归**：`ab248e9` 在开始异步写之前将帧从 pending deque 移出，由完成回调持有 in-flight frame；队列满只丢尚未开始写的 pending frame。旧实现确实会在溢出时移除 in-flight 队头，随后完成回调再跳过一个未发送 pending frame；但 in-flight frame 由回调的 shared ownership 保活，因此不能简单说成线上实际丢了两帧。更准确的缺陷是额外漏发一帧且 drop 计数归因错误。回归测试应校验线上发送序列和每类计数。
+13. **媒体声道格式与客户端播放端点绑得太紧**：捕获端 mono profile 会直接要求回放端也打开 mono；本机 stereo shared endpoint 因此启动失败（`AUDCLNT_E_UNSUPPORTED_FORMAT`）。媒体格式应保持协商值，在 Playout/Decoder 之后增加独立 `PlaybackFormatStage`，按 endpoint 实际格式做 channel map / 必要 SRC；不要让 JitterBuffer 或 RTP profile 依赖本地播放设备几何。
 
 ## 3. 对 Architecture V2 的修改建议
 
@@ -113,7 +114,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
                                                ▼
                          sample-rate/clock correction (optional)
                                                ▼
-                         small output handoff only if thread split requires it
+                         PlaybackFormatStage (endpoint rate/channels/format)
                                                ▼
                           WASAPI IAudioClient3 / Android AAudio callback
 ```
@@ -133,6 +134,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 | PlayoutController | timestamp/arrival/jitter + device pull | 选启动 prefill 和 target delay (ms)，给出 packet deadline；transport policy 可注入 | 不操作 codec 状态，不直接改样点 |
 | Decoder / PLC | next due packet or missing interval | 严格顺序调用 decoder；丢失时产出恰当时长 PLC；FEC 只在策略允许时尝试 | 不访问网络；不因等包阻塞 audio callback |
 | ClockActuator | PCM + ppm/rate | 仅吸收真实 capture/render clock drift；无漂移时 unity | 不作为 jitter absorption 的第二个 feedback loop |
+| PlaybackFormatStage | session PCM → endpoint PCM | 按播放设备真实格式做 channel map / 必要 SRC / sample conversion；预分配、无独立排队并报告 group delay | 不修改 RTP/session format，不改变 Playout 时钟，不放进 JitterBuffer |
 | PlaybackBackend | requested output span ← callback | 给出 callback size、actual buffer size、engine period、xrun/callback cost | 不做网络 buffer 管理或控制器调参 |
 
 一个 `RtpMediaPacket` 的建议语义：`extended_sequence`, `timestamp32`, `ssrc`, `payload_type`, `arrival_monotonic`, `payload_length`, 固定上限 owned payload bytes；payload bytes 不在异步回调返回后指向 socket 临时 buffer。解码后的 `PcmSpan` 语义包含 sample rate、channels、format、sample count 和媒体起始时间。
@@ -183,7 +185,7 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 
 ### 7.1 优先级从已测结果出发
 
-现有 `architecture_v2.md` 的新测量比早期段落更有用；下列都是 V2 记录的历史样本，不能替代在当前 `ab248e9` HEAD 重跑的 P0 基线：
+现有 `architecture_v2.md` 的新测量比早期段落更有用；下列都是 V2 记录的历史样本，不能替代当前分支 HEAD 的 P0 基线：
 
 - Opus F=480/10ms 改为 F=240/5ms，记录的 target 从约 40ms 降至 25ms，客户端 `e2e` 从约 55.4ms 降至 42.6ms；
 - PCM F=120/2.5ms 的客户端 `e2e` 记录约 36.5ms，较 F=175/3.65ms 约 43.4ms 更低；
@@ -237,13 +239,14 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 ### P0 — 固定设计基线和指标
 
 - 确认 master 是原设计文档/旧代码基线，reflect 是试验现状；V2 中逐项标记历史数据、当前代码事实和待实现目标。早期约 60/100ms、修前 40ms server pacing 不代表当前值；修后约 4.6ms 也只是历史观测，不能替代当前 HEAD 复测。
-- 在当前 `ab248e9` HEAD 重跑 PCM/Opus、UDP/TCP、packet interval、device period 矩阵；保存原始日志和 commit/profile/设备/网络元数据。分开列 server queue wait、客户端 arrival-to-play、endpoint buffer、capture block age。两机未同步时钟的 steady_clock 指标不可相加。
+- 在当前分支 HEAD 重跑 PCM/Opus、UDP/TCP、packet interval、device period 矩阵；保存原始日志和 commit/profile/设备/网络元数据。分开列 server queue wait、客户端 arrival-to-play、endpoint buffer、capture block age。两机未同步时钟的 steady_clock 指标不可相加。
+- 麦克风吞吐量用至少 60 秒窗口交叉核对累计交付帧数/steady elapsed、单调 `device_position` 增量/QPC 增量，并记录 `DATA_DISCONTINUITY`。现有短采样日志约为 47.8–48.2k frames/s、142–143 次 336-frame packet/s，不支持“45.5k / 5.3% 欠速”结论；不要以某个短窗口的 callback rate × 名义包长代替帧率证据。
 - 保留 `ab248e9` 两项修复并增加确定性回归覆盖：RT callback scratch 超界无分配及 fallback 计数；TCP 在途帧/pending 分离、队列溢出实际发送序列和 drop accounting。
 - 在 P0 测 Opus encode/decode 的 p50/p99/max 与目标设备 callback budget，尤其测 decoder 最坏时是否适合 callback；用离线 benchmark 或低扰动采样，不能为了直方图在 RT 路径加锁/分配。
 - 建立真实单机 electrical/acoustic loopback：播放已知 chirp/transient，经物理输出到输入（或独立 USB loopback），在同一采集时钟上记录返回信号，以互相关测总延迟；标注设备/路径。普通软件 loopback 若不包含物理输出端点，不能冒充完整端到端值。
 - Exit: 当前 HEAD 有可复现 baseline 表、CPU/设备数据和每段 latency 预算；P0 不改 wire format 或播放行为。
 
-**P0 首批数据（2026-11，`ab248e9` + 计时插桩，本机环回 UDP，各 20s，Debug 构建）**
+**P0 首批数据（2026-11，`2019c47` 计时插桩，本机环回 UDP，各 20s，Debug 构建）**
 
 | codec | F | 编码 mean / p99 / max (µs) | 解码 mean / p99 / max (µs) |
 |---|---|---|---|
@@ -272,11 +275,12 @@ UDP/TCP transport → RTP parser + session/PT validator → owned bounded RTP pa
 - 审计现有 timestamp/sequence 所有权，再决定 CaptureClock API 是否收敛为唯一分配者；不为抽象统一而改变已经正确的 CaptureTimeline 语义。
 - Exit: 可用当前 wire format 回放相同 trace；包域统计可对账；receive path 不持有 socket 临时内存、不阻塞 playout。
 
-### P2 — PCM identity playout
+### P2 — PCM playout 与播放格式适配
 
 - 在新 PacketStore/PlayoutEngine 下先跑 PCM identity path，维持现有 codec 和线上 profile；播放 callback 仍是唯一节拍。
+- 增加独立 PlaybackFormatStage：按播放端点实际格式打开后端，再从会话 PCM 映射到 endpoint PCM。至少覆盖 mono session → stereo endpoint，并验证无多余 ring/等待；采集格式、RTP profile 和扬声器格式不要求相同。
 - 确定性覆盖 sequence/timestamp wrap、source marker/gap、out-of-order、duplicate、late packet、variable callback sizes。
-- Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；达到预先约定误差范围后才迁移默认路径。
+- Exit: 与 P0 基线比较目标延迟、欠载、包 age 和输出；mono→stereo 回放可启动且格式边界无额外缓冲；达到预先约定误差范围后才迁移默认路径。
 
 ### P3 — Opus 有序解码与 PLC
 
