@@ -1926,6 +1926,12 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.out_of_window = psv_oow_.exchange(0, std::memory_order_relaxed);
         psv.epoch = playout_store_->epoch();
         psv.play_sequence = playout_store_->play_sequence();
+        psv.start_lead_slots = playout_store_->start_lead_slots();
+        psv.start_skip_slots = playout_store_->start_skip_slots();
+        const auto lead = playout_store_->take_lead_stats();
+        psv.lead_p50_slots = lead.p50_slots;
+        psv.lead_p99_slots = lead.p99_slots;
+        psv.lead_over_double = lead.over_double_target;
     }
     // P1.3 播放侧对账窗口（读后清零）。
     if (playout_check_ != nullptr) {

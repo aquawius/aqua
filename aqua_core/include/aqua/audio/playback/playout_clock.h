@@ -76,6 +76,14 @@ public:
         ++epoch_;
     }
 
+    // 前跳：把播放头直接放到 sequence 的第 0 帧，**不动 epoch**。
+    // 用于"开播即目标深度"——那不是时间线跳变，只是选择从哪一槽开始播。
+    void jump_to(std::uint64_t sequence) noexcept
+    {
+        position_ = Position { sequence, 0 };
+        seeded_ = true;
+    }
+
     // 新会话：连同 epoch 一起归零。
     void reset_epoch() noexcept { epoch_ = 0; }
 

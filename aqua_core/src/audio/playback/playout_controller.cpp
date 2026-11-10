@@ -240,6 +240,24 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         return result;
     }
 
+    // 开播即目标深度：不要从"最老的包"开始播，否则开播瞬间的积压会被永久保留。
+    // 这不是时间线跳变（epoch 不动），只是选择从哪一槽开始。
+    {
+        const auto target = policy_.config().initial_target_slots;
+        if (target != 0 && highest > target) {
+            const auto desired = highest - target;
+            if (desired > clock_.sequence()) {
+                const auto skipped = static_cast<std::uint32_t>(desired - clock_.sequence());
+                store_->advance_play_floor_to(desired);
+                clock_.jump_to(desired);
+                current_slot_valid_ = false;
+                start_skip_slots_.store(skipped, std::memory_order_relaxed);
+            }
+        }
+        start_lead_slots_.store(
+            static_cast<std::uint32_t>(highest - clock_.sequence()),
+            std::memory_order_relaxed);
+    }
     started_ = true;
     std::uint32_t produced = 0;
     while (produced < complete_frames) {
@@ -295,10 +313,56 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     result.lead_slots = (highest >= clock_.sequence())
         ? static_cast<std::uint32_t>(highest - clock_.sequence())
         : 0;
+    result.start_lead_slots = start_lead_slots_.load(std::memory_order_relaxed);
+    result.start_skip_slots = start_skip_slots_.load(std::memory_order_relaxed);
+    // lead 分布：P2.1 判"是否真的需要 drop 路径"的证据，本切片只观测。
+    {
+        const auto bucket = static_cast<std::size_t>(
+            std::min<std::uint32_t>(result.lead_slots, static_cast<std::uint32_t>(kLeadBuckets - 1)));
+        lead_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+        lead_samples_.fetch_add(1, std::memory_order_relaxed);
+        const auto target = policy_.config().initial_target_slots;
+        if (target != 0 && result.lead_slots > 2u * target) {
+            lead_over_double_target_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
     published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
     published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
     return result;
+}
+
+PlayoutController::LeadStats PlayoutController::take_lead_stats() noexcept
+{
+    LeadStats stats;
+    stats.samples = lead_samples_.exchange(0, std::memory_order_relaxed);
+    stats.over_double_target = lead_over_double_target_.exchange(0, std::memory_order_relaxed);
+    if (stats.samples == 0) {
+        for (auto& bucket : lead_hist_) {
+            bucket.store(0, std::memory_order_relaxed);
+        }
+        return stats;
+    }
+    // 读并清零：窗口统计。
+    std::array<std::uint32_t, kLeadBuckets> histogram { };
+    for (std::size_t i = 0; i < kLeadBuckets; ++i) {
+        histogram[i] = lead_hist_[i].exchange(0, std::memory_order_relaxed);
+    }
+    const auto percentile = [&](double q) {
+        const auto scaled = std::ceil(static_cast<double>(stats.samples) * q);
+        const auto target = static_cast<std::uint64_t>(scaled < 1.0 ? 1.0 : scaled);
+        std::uint64_t cumulative = 0;
+        for (std::size_t i = 0; i < kLeadBuckets; ++i) {
+            cumulative += histogram[i];
+            if (cumulative >= target) {
+                return static_cast<double>(i);
+            }
+        }
+        return static_cast<double>(kLeadBuckets - 1);
+    };
+    stats.p50_slots = percentile(0.50);
+    stats.p99_slots = percentile(0.99);
+    return stats;
 }
 
 void PlayoutController::reset() noexcept

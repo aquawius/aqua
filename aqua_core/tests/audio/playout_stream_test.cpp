@@ -37,7 +37,9 @@ std::vector<std::byte> payload_for(std::uint64_t seq)
     return data;
 }
 
-PlayoutPolicyConfig policy_with(std::uint32_t prefill = 2, std::uint32_t rejects = 3)
+// prefill=0：这些用例验证"续接/缺口"，不验证开播深度；开播跳深度会让它们从
+// 更晚的槽开始播，参考流就对不上了。开播深度由确定性测试与运行时诊断覆盖。
+PlayoutPolicyConfig policy_with(std::uint32_t prefill = 0, std::uint32_t rejects = 3)
 {
     PlayoutPolicyConfig cfg;
     cfg.initial_target_slots = prefill;
@@ -143,7 +145,7 @@ TEST(PlayoutStreamTest, GapsRecoverAndLargeGapReanchors)
     constexpr std::uint32_t kSlots = 12;
     constexpr std::uint32_t kCallback = 175; // 槽对齐，便于精确计数
 
-    auto controller = make_controller(32, policy_with(2, 3));
+    auto controller = make_controller(32, policy_with(0, 3));
     ASSERT_TRUE(controller != nullptr);
     // 先推 0..3，跳过 4，再推 5..11。
     push_stream(*controller, 0, 4);

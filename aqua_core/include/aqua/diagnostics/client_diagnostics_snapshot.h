@@ -371,6 +371,12 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t out_of_window = 0;
         std::uint64_t epoch = 0;
         std::uint64_t play_sequence = 0;
+        // 开播深度与 lead 分布（窗口统计）。
+        std::uint64_t start_lead_slots = 0;
+        std::uint64_t start_skip_slots = 0;
+        double lead_p50_slots = 0.0;
+        double lead_p99_slots = 0.0;
+        std::uint64_t lead_over_double = 0;
     } playout_store;
 
     struct RemoteFormat {

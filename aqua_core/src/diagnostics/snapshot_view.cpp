@@ -469,7 +469,13 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .field("mk", psv.marker_slots)
         .field("late", psv.late)
         .field("oow", psv.out_of_window)
-        .field("reanc", psv.reanchors);
+        .field("reanc", psv.reanchors)
+        // 开播深度（lstart/lskip）与 lead 分布（lp50/lp99/lover）。
+        .field("lstart", psv.start_lead_slots)
+        .field("lskip", psv.start_skip_slots)
+        .field("lp50", psv.lead_p50_slots, 1)
+        .field("lp99", psv.lead_p99_slots, 1)
+        .field("lover", psv.lead_over_double);
     return b.str();
 }
 

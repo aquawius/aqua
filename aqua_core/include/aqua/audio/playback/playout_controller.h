@@ -36,6 +36,7 @@
 #include "aqua/net/packet_store.h"
 
 #include <atomic>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -56,6 +57,9 @@ struct PlayoutPullResult {
     std::uint64_t epoch = 0;
     std::uint64_t play_age_ns = 0;
     std::uint32_t lead_slots = 0;
+    // 开播那一刻的深度与为此跳过的槽数（整段会话内恒定，只用于诊断）。
+    std::uint32_t start_lead_slots = 0;
+    std::uint32_t start_skip_slots = 0;
     bool seeded = false;
     bool holding = false;
 };
@@ -113,6 +117,22 @@ public:
     [[nodiscard]] std::uint32_t capacity_slots() const noexcept { return capacity_slots_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
     [[nodiscard]] std::uint32_t frame_bytes() const noexcept { return frame_bytes_; }
+    [[nodiscard]] std::uint32_t start_lead_slots() const noexcept
+    {
+        return start_lead_slots_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint32_t start_skip_slots() const noexcept
+    {
+        return start_skip_slots_.load(std::memory_order_relaxed);
+    }
+    // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
+    struct LeadStats {
+        std::uint64_t samples = 0;
+        double p50_slots = 0.0;
+        double p99_slots = 0.0;
+        std::uint64_t over_double_target = 0;
+    };
+    [[nodiscard]] LeadStats take_lead_stats() noexcept;
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {
         return reanchor_count_.load(std::memory_order_relaxed);
@@ -183,6 +203,14 @@ private:
     std::atomic<bool> published_seeded_ { false };
     // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
     std::uint32_t pulls_since_reanchor_ = 0;
+    // 开播深度（消费者写，任意线程读）。
+    std::atomic<std::uint32_t> start_lead_slots_ { 0 };
+    std::atomic<std::uint32_t> start_skip_slots_ { 0 };
+    // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
+    static constexpr std::size_t kLeadBuckets = 64;
+    mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };
+    mutable std::atomic<std::uint64_t> lead_samples_ { 0 };
+    mutable std::atomic<std::uint64_t> lead_over_double_target_ { 0 };
     std::atomic<std::uint64_t> reanchor_count_ { 0 };
     std::atomic<std::uint8_t> last_reanchor_reason_ { 0 };
 };
