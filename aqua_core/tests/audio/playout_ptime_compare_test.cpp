@@ -3,6 +3,14 @@
 // 目的：隔离"ptime 量化对播放机制的影响"，不是 estimator（它有自己的测试）。
 // 所以两条 run 都用固定的 initial_target_ms = 30 ms，**不调 update_target**。
 //
+// 剖面对称性是判据的前提：偏移 = (u - 0.5) × J，均值 0、范围 ±J/2。
+// 若用单边剖面（u × J），包只会晚到，而 lead 的 highest 是"最后到达的包"，
+// 于是 lead 的期望值系统性变成 setpoint - J/2——那是剖面性质，不是实现性质，
+// 会把测试的通过与否绑在抖动分布上。
+//
+// 另外 target_packets = ceil(30 / packet_ms) 是向上取整，真实 setpoint 不是 30 ms：
+// PCM 9 包 = 32.81 ms，Opus 3 包 = 30.0 ms。判据必须围绕 setpoint，而不是名义值。
+//
 // "同一剖面"的定义是可验证的：两条 run 共用同一个 u[]（固定种子），
 // 第 i 个包的偏移 = u[i] × 8 ms（绝对毫秒，不乘包数）。
 // 包数不同（15 s / 3.65 ms ≈ 4114 vs / 10 ms = 1500），但共同前缀的偏移逐位相同。
@@ -77,8 +85,9 @@ Run run_ptime(std::uint32_t frames, std::uint32_t frame_bytes, const std::vector
     for (double now_ms = 0.0; now_ms <= kDurationMs; now_ms += 7.0) {
         // 到达时刻 = i × packet_ms + u[i] × 8 ms（绝对毫秒）。
         while (next < total && !u.empty()) {
+            // 对称：均值 0，范围 ±J/2。
             const double arrival_ms = static_cast<double>(next) * out.packet_ms
-                + u[next % u.size()] * kJitterMs;
+                + (u[next % u.size()] - 0.5) * kJitterMs;
             if (arrival_ms > now_ms) {
                 break;
             }
@@ -118,11 +127,11 @@ TEST(PlayoutPtimeCompareTest, SameJitterProfileLandsInTheSameWindow)
 
     std::printf("PTIME offsets pcm: ");
     for (int i = 0; i < 5; ++i) {
-        std::printf("%.3f ", u[i] * kJitterMs);
+        std::printf("%.3f ", (u[i] - 0.5) * kJitterMs);
     }
     std::printf("\nPTIME offsets opus: ");
     for (int i = 0; i < 5; ++i) {
-        std::printf("%.3f ", u[i] * kJitterMs);
+        std::printf("%.3f ", (u[i] - 0.5) * kJitterMs);
     }
     std::printf("\n");
     std::printf("PTIME pcm: pkt=%.4f p50=%.1f p99=%.1f miss=%llu plc=%llu reanch=%llu fwd=%llu\n",
@@ -134,14 +143,19 @@ TEST(PlayoutPtimeCompareTest, SameJitterProfileLandsInTheSameWindow)
         static_cast<unsigned long long>(opus.plc), static_cast<unsigned long long>(opus.reanchor),
         static_cast<unsigned long long>(opus.forward_jumps));
 
-    // 1) 落窗：[target - packet, target + 2×packet]。
-    //    下限留一包：target_packets = ceil(30 / packet_ms) 向上取整（PCM 9 包 = 32.8 ms），
-    //    而 p50 是 1 ms 桶的下沿，实测 PCM 落在 29.0、Opus 36.0——都比名义 30 ms 略低/略高，
-    //    这是 ceil 与桶量化共同造成的，不是机制问题（差值 7 ms 远小于 20 ms）。
-    EXPECT_GE(pcm.p50_ms, kTargetMs - pcm.packet_ms);
-    EXPECT_LE(pcm.p50_ms, kTargetMs + 2.0 * pcm.packet_ms);
-    EXPECT_GE(opus.p50_ms, kTargetMs - opus.packet_ms);
-    EXPECT_LE(opus.p50_ms, kTargetMs + 2.0 * opus.packet_ms);
+    // 1) 落窗：围绕**真实 setpoint**（ceil 后的包数 × 包长），而不是名义 30 ms。
+    const auto pcm_target_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / pcm.packet_ms));
+    const auto opus_target_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / opus.packet_ms));
+    const double pcm_setpoint = static_cast<double>(pcm_target_pk) * pcm.packet_ms;
+    const double opus_setpoint = static_cast<double>(opus_target_pk) * opus.packet_ms;
+    std::printf("PTIME setpoint pcm=%.3f (%u pk) opus=%.3f (%u pk)\n", pcm_setpoint,
+        pcm_target_pk, opus_setpoint, opus_target_pk);
+    EXPECT_LE(pcm_setpoint, kTargetMs + pcm.packet_ms) << "ceil 量化的上界";
+    EXPECT_LE(opus_setpoint, kTargetMs + opus.packet_ms);
+    EXPECT_GE(pcm.p50_ms, pcm_setpoint - 1.5 * pcm.packet_ms);
+    EXPECT_LE(pcm.p50_ms, pcm_setpoint + 1.5 * pcm.packet_ms);
+    EXPECT_GE(opus.p50_ms, opus_setpoint - 1.5 * opus.packet_ms);
+    EXPECT_LE(opus.p50_ms, opus_setpoint + 1.5 * opus.packet_ms);
     // 2) 跨 ptime：差 ≤ 2 × max(packet) = 20 ms，**不断言相等**。
     const double max_packet = std::max(pcm.packet_ms, opus.packet_ms);
     EXPECT_LE(std::fabs(pcm.p50_ms - opus.p50_ms), 2.0 * max_packet);
@@ -178,9 +192,11 @@ TEST(PlayoutPtimeCompareTest, FixedGapsKeepTheWindowAndCountTheSamePackets)
     EXPECT_EQ(opus.reanchor, 0u);
     EXPECT_EQ(pcm.plc_fail, 0u);
     EXPECT_EQ(opus.plc_fail, 0u);
-    // 缺口不应把 lead 挤出窗口（下限同样留一包量化）。
-    EXPECT_GE(pcm.p50_ms, kTargetMs - pcm.packet_ms);
-    EXPECT_LE(pcm.p50_ms, kTargetMs + 2.0 * pcm.packet_ms);
-    EXPECT_GE(opus.p50_ms, kTargetMs - opus.packet_ms);
-    EXPECT_LE(opus.p50_ms, kTargetMs + 2.0 * opus.packet_ms);
+    // 缺口不应把 lead 挤出 setpoint 窗口（±1.5 包）。
+    const auto pcm_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / pcm.packet_ms));
+    const auto opus_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / opus.packet_ms));
+    EXPECT_GE(pcm.p50_ms, static_cast<double>(pcm_pk) * pcm.packet_ms - 1.5 * pcm.packet_ms);
+    EXPECT_LE(pcm.p50_ms, static_cast<double>(pcm_pk) * pcm.packet_ms + 1.5 * pcm.packet_ms);
+    EXPECT_GE(opus.p50_ms, static_cast<double>(opus_pk) * opus.packet_ms - 1.5 * opus.packet_ms);
+    EXPECT_LE(opus.p50_ms, static_cast<double>(opus_pk) * opus.packet_ms + 1.5 * opus.packet_ms);
 }
