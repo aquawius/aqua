@@ -106,7 +106,8 @@ TEST(PlayoutTargetTest, MissingFloorUsesTheFormulaFloor)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 0.0, 60);
-    EXPECT_EQ(controller->target_packets(), 4u) << "0 = 公式下限（3 包），desired 20 ms = 4 包";
+    // 删掉 20 ms margin 后：desired = ceil((0 + 10 + 5) / 5) = 3 包，正好等于公式下限。
+    EXPECT_EQ(controller->target_packets(), 3u) << "变 1 包是删 margin 造成的，不是回归";
 }
 
 // 4) 抖动突变：10 s 内跟上（+1 槽），且不前推播放头。
@@ -191,7 +192,9 @@ TEST(PlayoutTargetTest, UpdateTargetUsesTheSessionSampleRate)
     std::printf("TARGET44 target_packets=%u packet_ms=%.4f target_ms=%.4f\n",
         controller.target_packets(), packet_ms, target_ms);
     // 期望：ceil((20 + 20) / packet_ms) 附近（margin 仍在时），按真实 packet_ms 折算。
-    const auto expected = static_cast<std::uint32_t>(std::ceil((41.0 + 20.0) / packet_ms));
+    // 新公式：tail 41 + block 10 + packet ≈ 56.4 ms → ceil(56.4 / 5.442) = 11 包。
+    const auto expected = static_cast<std::uint32_t>(
+        std::ceil((41.0 + 10.0 + packet_ms) / packet_ms));
     EXPECT_EQ(controller.target_packets(), expected)
         << "update_target 的换算与 packet_ms() 不同源（硬编码 48k）";
 }

@@ -186,23 +186,21 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
     // margin 20 ms：远大于单个 callback（5-20 ms）、小于一槽余量的量级；
     // 取固定值，避免引入新的可调参数风暴。
-    constexpr double kMarginMs = 20.0;
-    const auto observed_ms = std::max(input.tail_p99_ms, input.stall_peak_ms);
-    // 单一真相：包时长来自成员 packet_ms()（由真实采样率算出），不再硬编码 48k。
-    const auto packet_ms = this->packet_ms();
-    if (packet_ms <= 0.0) {
-        return;
-    }
-    const auto desired = static_cast<std::uint32_t>(
-        std::ceil((observed_ms + kMarginMs) / packet_ms));
-    // 下界：target_floor_ms > 0 时用它，否则用公式下限 block + packet。
+    // 三项的物理含义（不再有魔法常数）：
+    //   tail_p99_ms：网络尾部（实测，来自 estimator）；
+    //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
+    //   packet_ms  ：相位余量——下一个包到达之前的那一包。
+    const auto block_ms = std::max(policy_.config().capture_block_ms, pull_interval_ewma_ms_);
+    const auto target_ms = static_cast<double>(input.tail_p99_ms) + block_ms + packet_ms();
+    // 下限 = block + packet（"扛得住一个块 + 一个包的相位"）；上限 = 半窗，给重锚留余量。
     const auto lo_ms = policy_.config().target_floor_ms > 0.0
         ? policy_.config().target_floor_ms
-        : policy_.config().capture_block_ms + packet_ms;
+        : block_ms + packet_ms();
     const auto lo = static_cast<std::uint32_t>(
-        std::max(1.0, std::ceil(lo_ms / packet_ms)));
+        std::max(1.0, std::ceil(lo_ms / packet_ms())));
     const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
-    auto clamped = std::clamp(desired, lo, hi);
+    auto clamped = std::clamp(
+        static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())), lo, hi);
 
     // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
     // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
