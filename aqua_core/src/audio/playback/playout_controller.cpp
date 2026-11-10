@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <new>
 
 namespace aqua::audio {
@@ -493,12 +494,25 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 未锚定时为 0。这条差一槽曾让 store 与 JB 的每次对比都系统性偏一槽（3.58 ms）。
     // lead 以**帧**为真值：(highest + 1) * F - media_frames()。
     // 减掉槽内偏移，lead_ms 才有亚包分辨率——速率环死区 3 ms，槽化会喂进比死区还粗的信号。
-    result.lead_frames = clock_.seeded()
-        ? ((highest + 1) * frame_count_) - clock_.media_frames()
-        : 0;
-    // 槽值降级为派生显示量（保留与 JB 的 "+1 包"口径）。
-    result.lead_slots = static_cast<std::uint32_t>(
-        (result.lead_frames + frame_count_ - 1) / frame_count_);
+    // lead = 最高已接受序号那一整包的末尾 - 播放头的媒体位置。
+    // **必须先判大小再相减**：started_ 之后缺包槽照样推进时钟，播放头越过 highest
+    // 是常态；直接做 uint64 减法会下溢成 ~1.8e19，经 /F 与 uint32 截断变成 1e9 量级
+    // 的随机 lead，速率环被喂进 3.8e17 ms 的误差、ratio 直接顶到限幅。
+    // 抽干时 lead 就是 0，不是回绕。
+    if (!clock_.seeded()) {
+        result.lead_frames = 0;
+    }
+    else {
+        const std::uint64_t head = (highest + 1) * frame_count_;
+        const std::uint64_t media = clock_.media_frames();
+        result.lead_frames = head > media ? head - media : 0;
+    }
+    // 槽值只作派生显示：先向上取整，再饱和到 uint32。
+    result.lead_slots = result.lead_frames == 0
+        ? 0u
+        : static_cast<std::uint32_t>(std::min<std::uint64_t>(
+              (result.lead_frames + frame_count_ - 1) / frame_count_,
+              std::numeric_limits<std::uint32_t>::max()));
     published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
     published_lead_frames_.store(result.lead_frames, std::memory_order_relaxed);
 
