@@ -131,6 +131,11 @@ public:
     {
         return forward_jumps_.load(std::memory_order_relaxed);
     }
+    // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
+    [[nodiscard]] std::uint32_t lead_slots() const noexcept
+    {
+        return published_lead_slots_.load(std::memory_order_relaxed);
+    }
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
         std::uint64_t samples = 0;
@@ -213,6 +218,7 @@ private:
     std::atomic<std::uint32_t> start_lead_slots_ { 0 };
     std::atomic<std::uint32_t> start_skip_slots_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
+    std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 64;
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };
