@@ -70,6 +70,10 @@ struct PlayoutPolicyConfig {
     // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
     // 目标水位必须能扛过"一个块没有新包"，否则结构性欠载。10 ms = 常见采集块。
     double capture_block_ms = 10.0;
+    // stall 项的上限（毫秒）。理由：stall_peak 是"恢复风险已经发生"的信号，
+    // 不是稳态延迟要求——孤立的一次大停顿不该买下十几槽的长期延迟。
+    // 44 ms = JB 的 12 槽 @3.65 ms，照搬它的上限而不是另造一个。
+    double stall_cap_ms = 44.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
     std::uint32_t restart_gap_ms = 100;
@@ -105,6 +109,21 @@ struct PlayoutPolicyConfig {
         }
         const auto packets = static_cast<std::uint32_t>(std::ceil(initial_target_ms / packet_ms));
         return std::max(1u, packets);
+    }
+    // target 的毫秒公式（单一真相：controller 也调它）。
+    //   jitter = max(tail, min(stall, stall_cap))   ← 两项取 max，相加会重复计
+    //   target = jitter + block + packet，钳在 [floor, capacity/2]
+    [[nodiscard]] double target_ms_for(double tail_p99_ms, double stall_peak_ms,
+        double block_ms, double packet_ms, double capacity_ms) const noexcept
+    {
+        if (packet_ms <= 0.0) {
+            return 0.0;
+        }
+        const auto stall_ms = std::min(stall_peak_ms, stall_cap_ms);
+        const auto jitter_ms = std::max(tail_p99_ms, stall_ms);
+        const auto lo_ms = target_floor_ms > 0.0 ? target_floor_ms : block_ms + packet_ms;
+        const auto hi_ms = std::max(lo_ms, capacity_ms / 2.0);
+        return std::clamp(jitter_ms + block_ms + packet_ms, lo_ms, hi_ms);
     }
     // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。
     [[nodiscard]] std::uint32_t max_plc_packets(double packet_ms) const noexcept

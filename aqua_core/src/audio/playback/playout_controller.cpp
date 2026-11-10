@@ -184,15 +184,16 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
     last_target_eval_ns_ = now_ns;
 
-    // margin 20 ms：远大于单个 callback（5-20 ms）、小于一槽余量的量级；
-    // 取固定值，避免引入新的可调参数风暴。
     // 三项的物理含义（不再有魔法常数）：
     //   tail_p99_ms：网络尾部（实测，来自 estimator）；
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
     const auto block_ms = std::max(policy_.config().capture_block_ms, pull_interval_ewma_ms_);
-    const auto target_ms = static_cast<double>(input.tail_p99_ms) + block_ms + packet_ms();
-    // 下限 = block + packet（"扛得住一个块 + 一个包的相位"）；上限 = 半窗，给重锚留余量。
+    // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
+    // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
+    const auto capacity_ms = static_cast<double>(capacity_slots_) * packet_ms();
+    const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
+        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms);
     const auto lo_ms = policy_.config().target_floor_ms > 0.0
         ? policy_.config().target_floor_ms
         : block_ms + packet_ms();
