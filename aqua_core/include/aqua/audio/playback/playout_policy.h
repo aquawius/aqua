@@ -52,8 +52,9 @@ struct PlayoutPolicyConfig {
     // 重锚冷却（按 pull 计）。跳变之后 arrival 流要过一段时间才在新时间线上稳定；
     // 这段时间里消费者可能又一次越过 floor，若不去抖就会连跳（实测出现过 epoch=3）。
     // 每次跳变都是一次可闻的时间线断裂，所以宁可压制、计数，也不要连跳。
-    // 默认 8 拍 ≈ 8 x 336/48000 ≈ 56ms。
-    std::uint32_t reanchor_cooldown_pulls = 8;
+    // 56 ms ≈ 8 个 336 帧 callback。**按墙钟差**计算：按"拍"计数在 100 ms
+    // callback 的设备上 8 拍 = 800 ms，同一份配置语义会随设备变。
+    double reanchor_cooldown_ms = 56.0;
     // 连续 PLC 上限。数据依据（60 s Opus，F=480，与无缺口参考比 SNR）：
     //   缺口 1 包 23.9 dB、2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）。
     // 拐点在 4 与 8 之间：4 包仍可用，8 包已接近静音。取 5 是"比 4 略宽松、

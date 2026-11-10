@@ -10,6 +10,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include <gtest/gtest.h>
+#include "playout_test_clock.h"
 
 #include <atomic>
 #include <cstddef>
@@ -19,8 +20,12 @@
 #include <vector>
 
 using aqua::audio::PlayoutController;
+
+namespace { aqua::test::PlayoutTestClock g_clock; }
 using aqua::audio::PlayoutPolicyConfig;
+
 using aqua::audio::PlayoutReanchorReason;
+
 
 namespace {
 
@@ -67,7 +72,7 @@ TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
     ASSERT_EQ(controller.push(0, 0, 0, aqua::net::kRtpPayloadTypePcm, payload, 0),
         aqua::net::PacketStorePushResult::Accepted);
     std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
-    (void)controller.pull(out, 1); // 建立 floor
+    (void)controller.pull(out, g_clock.tick()); // 建立 floor
 
     for (std::uint16_t s = 100; s < 105; ++s) {
         auto p = payload_for(s);
@@ -75,9 +80,9 @@ TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
             aqua::net::PacketStorePushResult::OutOfWindow);
     }
     std::vector<std::byte> out2(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
-    const auto first = controller.pull(out2, 1);
+    const auto first = controller.pull(out2, g_clock.tick());
     EXPECT_EQ(first.out_of_window, 5u) << "5 个越窗必须在这一拍读到";
-    const auto second = controller.pull(out2, 1);
+    const auto second = controller.pull(out2, g_clock.tick());
     EXPECT_EQ(second.out_of_window, 0u) << "读后必须清零";
 
     for (std::uint16_t s = 0; s < 3; ++s) {
@@ -85,7 +90,7 @@ TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
         EXPECT_EQ(controller.push(s, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0),
             aqua::net::PacketStorePushResult::Late);
     }
-    const auto third = controller.pull(out2, 1);
+    const auto third = controller.pull(out2, g_clock.tick());
     EXPECT_EQ(third.late, 3u) << "迟到也要计数";
     EXPECT_EQ(third.epoch, controller.epoch());
 }
@@ -118,7 +123,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
         PlayoutPolicyConfig policy;
         policy.initial_target_slots = 0;
         policy.reanchor_after_rejects = 1;   // 一跳就请求，便于精确定位
-        policy.reanchor_cooldown_pulls = 8;  // 与被测默认值一致
+        policy.reanchor_cooldown_ms = 56.0; // 8 个 336 帧 callback ≈ 56 ms  // 与被测默认值一致
         auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
             std::byte { 0 }, policy);
         ASSERT_TRUE(created.has_value());
@@ -133,7 +138,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
                 aqua::net::PacketStorePushResult::Accepted);
         }
         for (int i = 0; i < 4; ++i) {
-            (void)controller.pull(out, 1);
+            (void)controller.pull(out, g_clock.tick());
         }
 
         // b) 跳变并拉起一次重锚。
@@ -144,7 +149,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
                           aqua::net::kRtpPayloadTypePcm, p, 1),
                 aqua::net::PacketStorePushResult::OutOfWindow);
         }
-        (void)controller.pull(out, 1);
+        (void)controller.pull(out, g_clock.tick());
         Outcome outcome;
         outcome.epoch_after_first_jump = controller.epoch();
         outcome.count_after_first_jump = controller.reanchor_count();
@@ -160,7 +165,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
                 aqua::net::PacketStorePushResult::Accepted);
         }
         for (int i = 0; i < 3; ++i) {
-            const auto r = controller.pull(out, 1);
+            const auto r = controller.pull(out, g_clock.tick());
             if (r.frames_filled == kCallbackFrames && r.silence_frames == 0) {
                 ++outcome.real_slots_after_reanchor;
             }
@@ -173,14 +178,14 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
                           aqua::net::kRtpPayloadTypePcm, p, 1),
                 aqua::net::PacketStorePushResult::OutOfWindow);
         }
-        (void)controller.pull(out, 1);
+        (void)controller.pull(out, g_clock.tick());
         outcome.epoch_after_cool = controller.epoch();
         outcome.count_after_cool = controller.reanchor_count();
         outcome.suppressed = controller.reanchor_suppressed();
 
         // e) 冷却过后再跳：允许第二次重锚。
         for (int i = 0; i < 10; ++i) {
-            (void)controller.pull(out, 1);
+            (void)controller.pull(out, g_clock.tick());
         }
         {
             auto p = payload_for(12000);
@@ -188,7 +193,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
                           aqua::net::kRtpPayloadTypePcm, p, 1),
                 aqua::net::PacketStorePushResult::OutOfWindow);
         }
-        (void)controller.pull(out, 1);
+        (void)controller.pull(out, g_clock.tick());
         outcome.final_epoch = controller.epoch();
         outcome.final_count = controller.reanchor_count();
         outcomes.push_back(outcome);
@@ -255,7 +260,7 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
         std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
         std::uint64_t previous = 0;
         for (int iteration = 0; iteration < 4000; ++iteration) {
-            const auto result = controller.pull(out, 1);
+            const auto result = controller.pull(out, g_clock.tick());
             const auto now = controller.play_sequence();
             if (now < previous) {
                 regressions.fetch_add(1, std::memory_order_relaxed);

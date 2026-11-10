@@ -28,7 +28,8 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     , silence_byte_(silence_byte)
 {
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
-    pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
+    // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
+    last_reanchor_ns_ = 0;
     current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
 }
 
@@ -129,7 +130,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 }
 
 // ---------------------------- 消费者（音频线程）----------------------------
-bool PlayoutController::apply_pending_reanchor() noexcept
+bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
 {
     const auto requested = static_cast<PlayoutReanchorReason>(
         reanchor_request_.load(std::memory_order_acquire));
@@ -141,7 +142,9 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     reanchor_request_.store(0, std::memory_order_release);
 
     // 去抖 1：冷却窗口内不受理。
-    if (pulls_since_reanchor_ < policy_.config().reanchor_cooldown_pulls) {
+    if (last_reanchor_ns_ != 0 && now_ns != 0
+        && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
+               policy_.config().reanchor_cooldown_ms * 1'000'000.0)) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -158,7 +161,7 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     clock_.reanchor_to(target);
     started_ = true;
-    pulls_since_reanchor_ = 0;
+    last_reanchor_ns_ = now_ns;
     pending_reanchor_ = true;
     reanchor_count_.fetch_add(1, std::memory_order_relaxed);
     last_reanchor_reason_.store(static_cast<std::uint8_t>(requested),
@@ -314,10 +317,11 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 {
     PlayoutPullResult result;
     // 入口统一处理挂起的重锚（生产者只投递请求，状态全部在这里改）。
-    const bool reanchored = apply_pending_reanchor();
+    const bool reanchored = apply_pending_reanchor(now_ns);
     // 冷却计数饱和自增：只要越过窗口就不再关心具体值。
-    if (pulls_since_reanchor_ < policy_.config().reanchor_cooldown_pulls) {
-        ++pulls_since_reanchor_;
+    if (last_reanchor_ns_ != 0 && now_ns != 0
+        && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
+               policy_.config().reanchor_cooldown_ms * 1'000'000.0)) {
     }
     result.reanchor = reanchored || pending_reanchor_;
     pending_reanchor_ = false;
@@ -497,7 +501,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         (result.lead_frames + frame_count_ - 1) / frame_count_);
     published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
     published_lead_frames_.store(result.lead_frames, std::memory_order_relaxed);
-    published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
+
     result.start_lead_slots = start_lead_slots_.load(std::memory_order_relaxed);
     result.start_skip_slots = start_skip_slots_.load(std::memory_order_relaxed);
     // lead 分布：P2.1 判"是否真的需要 drop 路径"的证据，本切片只观测。
@@ -556,7 +560,8 @@ void PlayoutController::reset() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     pending_reanchor_ = false;
-    pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
+    // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
+    last_reanchor_ns_ = 0;
     current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);

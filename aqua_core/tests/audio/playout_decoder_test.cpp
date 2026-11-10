@@ -11,6 +11,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include <gtest/gtest.h>
+#include "playout_test_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,13 +21,20 @@
 #include <vector>
 
 using aqua::audio::AudioEncoding;
+
+namespace { aqua::test::PlayoutTestClock g_clock; }
 using aqua::audio::AudioFormat;
+
 using aqua::audio::AudioFrame;
+
 using aqua::audio::make_media_decoder;
 using aqua::audio::make_media_encoder;
 using aqua::audio::MediaCodecKind;
+
 using aqua::audio::PlayoutController;
+
 using aqua::audio::PlayoutPolicyConfig;
+
 
 namespace {
 
@@ -163,7 +171,7 @@ TEST(PlayoutDecoderTest, OpusGapYieldsOneMissingSlotOfSilence)
     }
 
     std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
-    const auto a = controller.pull(out, 1);
+    const auto a = controller.pull(out, g_clock.tick());
     EXPECT_EQ(a.missing_slots, 0u);
     const auto b = controller.pull(out, 2);
     EXPECT_EQ(b.missing_slots, 0u);
@@ -203,7 +211,7 @@ TEST(PlayoutDecoderTest, PlcReplacesSilenceForASingleGap)
     }
 
     std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
-    (void)controller.pull(out, 1);
+    (void)controller.pull(out, g_clock.tick());
     (void)controller.pull(out, 2);
     const auto gap = controller.pull(out, 3);
     // 子集语义：missing 是事实（这一槽确实没有包），plc 是其中被顶替的部分。
@@ -268,7 +276,7 @@ TEST(PlayoutDecoderTest, InvalidPayloadFailsInsteadOfPlayingRawBytes)
     std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
     // 这些计数是"自上次 pull 以来"的窗口值（与 late/oow 同口径），
     // 解码发生在本拍内，所以要在下一拍才读得到。
-    (void)controller.pull(out, 1);
+    (void)controller.pull(out, g_clock.tick());
     const auto r = controller.pull(out, 2);
     EXPECT_GT(r.decode_fail_slots, 0u) << "非法 payload 必须记为解码失败";
     EXPECT_TRUE(std::all_of(out.begin(), out.end(),

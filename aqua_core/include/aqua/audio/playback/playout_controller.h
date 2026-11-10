@@ -209,7 +209,7 @@ private:
         PlayoutPolicyConfig policy) noexcept;
 
     // 消费者侧：应用挂起的重锚（在 pull 入口调用）。
-    bool apply_pending_reanchor() noexcept;
+    bool apply_pending_reanchor(std::uint64_t now_ns) noexcept;
     // 消费者侧：取下一槽到 current_slot_；返回这一槽的类别。
     [[nodiscard]] std::uint64_t restart_threshold_ns() const noexcept;
     SlotKind load_next_slot() noexcept;
@@ -251,7 +251,8 @@ private:
     std::atomic<std::uint64_t> published_epoch_ { 0 };
     std::atomic<bool> published_seeded_ { false };
     // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
-    std::uint32_t pulls_since_reanchor_ = 0;
+    // 上一次重锚的墙钟时刻（0 = 从未）。冷却按 now_ns 差计算，不按拍。
+    std::uint64_t last_reanchor_ns_ = 0;
     // 连续 PLC 计数（遇到真实包就归零）。
     std::uint32_t consecutive_plc_ = 0;
     // 连续 PLC 计数（遇到真实包就归零）。

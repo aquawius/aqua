@@ -10,6 +10,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include <gtest/gtest.h>
+#include "playout_test_clock.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -18,7 +19,10 @@
 #include <vector>
 
 using aqua::audio::PlayoutController;
+
+namespace { aqua::test::PlayoutTestClock g_clock; }
 using aqua::audio::PlayoutPolicyConfig;
+
 
 namespace {
 
@@ -59,7 +63,7 @@ TEST(PlayoutStartDepthTest, JumpHappensOnceAndSteadyStateNeverTrims)
     }
 
     std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
-    const auto first = controller.pull(out, 1);
+    const auto first = controller.pull(out, g_clock.tick());
 
     // 1) 开播深度：lead 恰好等于 target，跳过的槽 = highest - first - target。
     const std::uint64_t highest = kFirstBatch - 1;
@@ -89,7 +93,7 @@ TEST(PlayoutStartDepthTest, JumpHappensOnceAndSteadyStateNeverTrims)
     const auto play_before = controller.play_sequence();
     const auto lead_slots_before = (kFirstBatch + 20 - 1) - play_before; // 已接受最高 - 播放头
 
-    const auto steady = controller.pull(out, 1);
+    const auto steady = controller.pull(out, g_clock.tick());
 
     // 稳态：不得前推、不得再写 start_*。
     EXPECT_EQ(steady.start_lead_slots, kTarget) << "start_lead_slots 写一次后必须恒定";
