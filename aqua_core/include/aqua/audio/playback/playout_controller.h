@@ -266,6 +266,9 @@ private:
     std::atomic<std::uint32_t> current_target_slots_ { 0 };
     std::uint64_t last_target_eval_ns_ = 0;
     std::uint64_t target_changes_ = 0;
+    // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
+    std::uint32_t target_rise_votes_ = 0;
+    std::uint32_t target_fall_votes_ = 0;
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
     double pull_interval_ewma_ms_ = 0.0;

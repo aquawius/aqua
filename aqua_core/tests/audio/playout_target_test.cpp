@@ -1,9 +1,9 @@
-// 第 20 步 C：动态 target 的判据。
+// 第 21 步 C：动态 target 的判据（下界 = 几何地板，涨跌节奏分开）。
 //
-// 规则（先写死）：
+// 规则（写死）：
 //   target = clamp(ceil((max(tail_p99, stall_peak) + 20ms) / packet_ms),
-//                  initial_target_slots, capacity/2)
-//   每 5 s 评估一次、每次最多变 1 槽；只改设定值，不动播放头。
+//                  target_floor_slots（0 时回退 initial）, capacity/2)
+//   每 5 s 评估；涨：连续 2 次确认 +1 槽；降：连续 6 次确认 -1 槽。
 
 #include "aqua/audio/playback/playout_controller.h"
 
@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 using aqua::audio::PlayoutController;
@@ -23,13 +24,13 @@ namespace {
 constexpr std::uint32_t kF = 240; // 5 ms
 constexpr std::uint32_t kFrameBytes = 4;
 constexpr std::uint32_t kCapacity = 32;
-constexpr double kPacketMs = static_cast<double>(kF) * 1000.0 / 48000.0; // 5.0
 constexpr std::uint64_t kSecond = 1'000'000'000ull;
 
-std::unique_ptr<PlayoutController> make(std::uint32_t initial = 6)
+std::unique_ptr<PlayoutController> make(std::uint32_t initial, std::uint32_t floor_slots = 0)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = initial;
+    policy.target_floor_slots = floor_slots;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) {
         return nullptr;
@@ -37,116 +38,122 @@ std::unique_ptr<PlayoutController> make(std::uint32_t initial = 6)
     return std::move(*created);
 }
 
+// 连续 n 次、间隔 5 s 的评估。
+void evaluate(PlayoutController& controller, std::uint64_t& now, double tail_ms, int times)
+{
+    for (int i = 0; i < times; ++i) {
+        now += 5 * kSecond;
+        controller.update_target({ tail_ms, 0.0 }, now);
+    }
+}
+
 } // namespace
 
-// 1) 规则本身：公式、钳位、每次最多 1 槽。
-TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithOneSlotSteps)
+// 1) 公式、钳位、涨跌节奏。
+TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
 {
     auto controller = make(6);
     ASSERT_NE(controller, nullptr);
     EXPECT_EQ(controller->target_slots(), 6u) << "起步值必须是 initial_target_slots";
 
     std::uint64_t now = kSecond;
-    // 轻抖动：tail=2ms → ceil((2+20)/5)=5 → 低于 initial(6)，钳到 6。
-    controller->update_target({ 2.0, 0.0 }, now);
+    // 轻抖动：ceil((2+20)/5)=5 → 低于 floor(6) → 钳到 6，不动。
+    evaluate(*controller, now, 2.0, 1);
     EXPECT_EQ(controller->target_slots(), 6u);
 
-    // 重抖动：tail=40ms → ceil(60/5)=12，但每次最多 +1 → 7。
-    now += 5 * kSecond;
-    controller->update_target({ 40.0, 0.0 }, now);
-    EXPECT_EQ(controller->target_slots(), 7u) << "每次最多变 1 槽";
+    // 重抖动：ceil((40+20)/5)=12。上升需连续 2 次确认。
+    evaluate(*controller, now, 40.0, 1);
+    EXPECT_EQ(controller->target_slots(), 6u) << "第 1 次评估只计票";
+    evaluate(*controller, now, 40.0, 1);
+    EXPECT_EQ(controller->target_slots(), 7u) << "连续 2 次确认后 +1 槽";
 
-    // 再 5 s → 8；连续推进直到钳位 capacity/2 = 16。
-    for (int i = 0; i < 20; ++i) {
-        now += 5 * kSecond;
-        controller->update_target({ 200.0, 0.0 }, now);
-    }
+    // 一直抬到 capacity/2 = 16。
+    evaluate(*controller, now, 200.0, 40);
     EXPECT_EQ(controller->target_slots(), kCapacity / 2) << "上限是半窗";
 
-    // 回落同样受限：每次最多 -1 槽。
-    now += 5 * kSecond;
-    controller->update_target({ 2.0, 0.0 }, now);
+    // 下降需连续 6 次确认。
+    evaluate(*controller, now, 2.0, 5);
+    EXPECT_EQ(controller->target_slots(), kCapacity / 2) << "不足 6 次确认不得下降";
+    evaluate(*controller, now, 2.0, 1);
     EXPECT_EQ(controller->target_slots(), kCapacity / 2 - 1);
 }
 
-// 2) 抖动突变：轻 → 重，10 s 内必须跟上，且过程中不前推、不丢槽。
+// 2) 下界 = 几何地板：F=480 时公式下限 ceil(20/10)=2，地板 3 才会真正起作用。
+//（F=240 时公式下限是 ceil(20/5)=4，地板 3 够不到——这是 margin 决定的，不是 bug。）
+TEST(PlayoutTargetTest, FloorBindsWhenTheMarginIsSmallerThanTheFloor)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 6;
+    policy.target_floor_slots = 3;
+    auto created = PlayoutController::create(kCapacity, 480, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto controller = std::move(*created);
+    std::uint64_t now = kSecond;
+    evaluate(*controller, now, 0.0, 60);
+    EXPECT_EQ(controller->target_slots(), 3u) << "公式下限 2 应被几何地板 3 兜住";
+}
+
+// 3) 未提供地板（0）时回退到起步值，不能掉进"地板 0"。
+TEST(PlayoutTargetTest, MissingFloorFallsBackToTheStartupValue)
+{
+    auto controller = make(6, 0);
+    ASSERT_NE(controller, nullptr);
+    std::uint64_t now = kSecond;
+    evaluate(*controller, now, 0.0, 60);
+    EXPECT_EQ(controller->target_slots(), 6u) << "未配置地板时必须回退到起步值";
+}
+
+// 4) 抖动突变：10 s 内跟上（+1 槽），且不前推播放头。
 TEST(PlayoutTargetTest, JitterStepRaisesTargetWithinTenSeconds)
 {
     auto controller = make(6);
     ASSERT_NE(controller, nullptr);
-
     std::uint64_t now = kSecond;
-    // 前 60 s 轻抖动。
-    for (int i = 0; i < 12; ++i) {
-        controller->update_target({ 2.0, 0.0 }, now);
-        now += 5 * kSecond;
-    }
+    evaluate(*controller, now, 2.0, 12);
     const auto light = controller->target_slots();
-    EXPECT_EQ(light, 6u);
-
-    // 后 60 s 重抖动（+40 ms 尾）。
-    for (int i = 0; i < 2; ++i) { // 只推进 10 s
-        controller->update_target({ 40.0, 0.0 }, now);
-        now += 5 * kSecond;
-    }
+    evaluate(*controller, now, 40.0, 2); // 10 s
     const auto after_10s = controller->target_slots();
     std::printf("TARGET light=%u after10s=%u changes=%llu\n", light, after_10s,
         static_cast<unsigned long long>(controller->target_changes()));
-    EXPECT_GE(after_10s, light + 2) << "10 s 内没有跟上抖动变化";
-    // 动态 target 只改设定值：不得前推播放头，也不得产生缺槽。
+    EXPECT_GE(after_10s, light + 1) << "10 s 内没有跟上抖动变化";
     EXPECT_EQ(controller->forward_jumps(), 0u);
 }
 
-// 3) 抖动恢复：重 → 轻，30 s 内缓慢回落，且不振荡（变化次数有界）。
-TEST(PlayoutTargetTest, JitterRecoveryFallsBackWithoutOscillating)
+// 5) 恢复：30 s 内回落 1 槽，且不振荡。
+TEST(PlayoutTargetTest, JitterRecoveryFallsBackSlowly)
 {
-    auto controller = make(6);
+    auto controller = make(6, 3);
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
-
-    for (int i = 0; i < 12; ++i) { // 抬到上限
-        controller->update_target({ 200.0, 0.0 }, now);
-        now += 5 * kSecond;
-    }
+    evaluate(*controller, now, 200.0, 40);
     const auto high = controller->target_slots();
     ASSERT_EQ(high, kCapacity / 2);
     const auto changes_before = controller->target_changes();
 
-    for (int i = 0; i < 6; ++i) { // 30 s 轻抖动
-        controller->update_target({ 2.0, 0.0 }, now);
-        now += 5 * kSecond;
-    }
+    evaluate(*controller, now, 2.0, 6); // 30 s
     const auto after_30s = controller->target_slots();
     const auto changes = controller->target_changes() - changes_before;
     std::printf("TARGET recovery high=%u after30s=%u changes=%llu\n", high, after_30s,
         static_cast<unsigned long long>(changes));
-    EXPECT_LE(after_30s, high - 5) << "30 s 内没有明显回落";
-    EXPECT_LE(changes, 7u) << "回落过程出现多余的变化（振荡）";
+    EXPECT_EQ(after_30s, high - 1) << "30 s 应恰好回落 1 槽（渐进）";
+    EXPECT_LE(changes, 1u) << "回落过程出现多余变化（振荡）";
 }
 
-// 4) 起步门槛仍用 initial_target_slots：target 抬高不影响 ready 判定。
+// 6) 起步门槛仍用 initial_target_slots。
 TEST(PlayoutTargetTest, ReadyGateStillUsesTheInitialTarget)
 {
-    PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
-    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
-    ASSERT_TRUE(created.has_value());
-    PlayoutController& controller = **created;
-    // 先把设定值抬高。
+    auto controller = make(6, 3);
+    ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
-    for (int i = 0; i < 10; ++i) {
-        controller.update_target({ 200.0, 0.0 }, now);
-        now += 5 * kSecond;
-    }
-    ASSERT_GT(controller.target_slots(), 6u);
+    evaluate(*controller, now, 200.0, 40);
+    ASSERT_GT(controller->target_slots(), 6u);
 
-    // 只推 3 包：少于 initial(6) ⇒ 必须仍然 holding（静音），不能用抬高后的 target 放行。
     for (std::uint64_t slot = 0; slot < 3; ++slot) {
         std::vector<std::byte> payload(static_cast<std::size_t>(kF) * kFrameBytes, std::byte { 1 });
-        (void)controller.push(static_cast<std::uint16_t>(slot), 0, 0,
+        (void)controller->push(static_cast<std::uint16_t>(slot), 0, 0,
             aqua::net::kRtpPayloadTypePcm, payload, slot);
     }
     std::vector<std::byte> out(512 * kFrameBytes);
-    const auto r = controller.pull(out, now);
+    const auto r = controller->pull(out, now);
     EXPECT_TRUE(r.holding) << "起步门槛必须仍用 initial_target_slots";
 }

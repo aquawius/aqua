@@ -189,21 +189,36 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
     const auto desired = static_cast<std::uint32_t>(
         std::ceil((observed_ms + kMarginMs) / packet_ms));
-    const auto lo = policy_.config().initial_target_slots;
+    // 下界 = 几何地板（调用方给），未提供则回退到起步值——保守优先。
+    const auto lo = policy_.config().target_floor_slots != 0
+        ? policy_.config().target_floor_slots
+        : policy_.config().initial_target_slots;
     const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
     auto clamped = std::clamp(desired, lo, hi);
 
-    // 每次最多变 1 槽：抖动回落时同样受限，避免 target 跟着抖动来回摆。
+    // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
+    // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
+    // 每次仍最多 1 槽。
     const auto current = current_target_slots_.load(std::memory_order_relaxed);
-    if (clamped > current + 1) {
-        clamped = current + 1;
+    if (clamped > current) {
+        target_fall_votes_ = 0;
+        if (++target_rise_votes_ >= 2) {
+            target_rise_votes_ = 0;
+            current_target_slots_.store(current + 1, std::memory_order_relaxed);
+            ++target_changes_;
+        }
     }
-    else if (current > clamped + 1) {
-        clamped = current - 1;
+    else if (clamped < current) {
+        target_rise_votes_ = 0;
+        if (++target_fall_votes_ >= 6) {
+            target_fall_votes_ = 0;
+            current_target_slots_.store(current - 1, std::memory_order_relaxed);
+            ++target_changes_;
+        }
     }
-    if (clamped != current) {
-        current_target_slots_.store(clamped, std::memory_order_relaxed);
-        ++target_changes_;
+    else {
+        target_rise_votes_ = 0;
+        target_fall_votes_ = 0;
     }
 }
 

@@ -31,6 +31,7 @@ add_executable(aqua_jitter_buffer_tests
         playout_opus_bench_test.cpp
         playout_restart_test.cpp
         playout_target_test.cpp
+        playout_target_compare_test.cpp
         playout_bench_test.cpp
         playout_controller_test.cpp
         jitter_buffer_boundary_test.cpp

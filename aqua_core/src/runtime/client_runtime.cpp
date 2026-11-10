@@ -872,6 +872,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // 需要逐字节对账的 --playout-store-check 仍然要求 identity（见下）。
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_slots = jb_->target_slots();
+        // 动态 target 的下界：几何地板（一次 callback 至少要消耗的槽数）。
+        // 没拿到（0）时 policy 会回退到起步值，不会掉进"地板 0"。
+        policy.target_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
         auto store_player = audio::PlayoutController::create(jb_->capacity_slots(),
             frame_count_, format.frame_bytes(), format.silence_byte(), policy);
         if (!store_player) {

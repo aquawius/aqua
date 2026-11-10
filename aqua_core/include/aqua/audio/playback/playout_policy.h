@@ -64,6 +64,11 @@ struct PlayoutPolicyConfig {
     std::uint32_t restart_gap_ms = 100;
     // 恢复时 lead 超过 target 这么多槽才动手——小超出交给速率执行器，别为几槽跳一次。
     std::uint32_t restart_lead_slots = 4;
+    // 动态 target 的**下界**（槽）。定义：
+    //   "target 只需覆盖实测抖动 + 余量"，所以稳态允许回落到与 JB 同一水平。
+    //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
+    //   0 = 调用方未提供 ⇒ 回退到 initial_target_slots（保守：宁可不降，也不掉进"地板 0"）。
+    std::uint32_t target_floor_slots = 0;
 };
 
 class PlayoutPolicy final {
