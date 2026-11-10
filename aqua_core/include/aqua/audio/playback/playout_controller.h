@@ -152,6 +152,12 @@ public:
     {
         return published_lead_frames_.load(std::memory_order_relaxed);
     }
+    [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
+    void set_sample_rate(std::uint32_t rate) noexcept { sample_rate_ = rate; }
+    [[nodiscard]] double packet_ms() const noexcept
+    {
+        return static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate_);
+    }
     [[nodiscard]] std::uint32_t lead_slots() const noexcept
     {
         return published_lead_slots_.load(std::memory_order_relaxed);
@@ -270,6 +276,7 @@ private:
     std::atomic<std::uint64_t> last_seen_extended_ { 0 };
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
+    std::uint32_t sample_rate_ = 48000;
     // 动态 target 状态（消费者独占）。
     std::atomic<std::uint32_t> current_target_slots_ { 0 };
     std::uint64_t last_target_eval_ns_ = 0;

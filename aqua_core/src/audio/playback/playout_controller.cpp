@@ -354,10 +354,16 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             const auto target = target_slots();
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
-            const auto lead_now = (clock_.seeded() && seen >= clock_.sequence())
-                ? static_cast<std::uint32_t>(seen - clock_.sequence() + 1)
-                : 0u;
-            if (lead_now > target + policy_.config().restart_lead_slots) {
+            // lead 用帧算（先判大小再相减，避免下溢），再换成毫秒比较。
+            const std::uint64_t seen_head = (seen + 1) * frame_count_;
+            const std::uint64_t seen_media = clock_.media_frames();
+            const std::uint64_t lead_now_frames = clock_.seeded() && seen_head > seen_media
+                ? seen_head - seen_media
+                : 0ull;
+            const double lead_now_ms = static_cast<double>(lead_now_frames) * 1000.0
+                / static_cast<double>(sample_rate_);
+            const double target_now_ms = static_cast<double>(target) * packet_ms();
+            if (lead_now_ms > target_now_ms + policy_.config().restart_lead_ms) {
                 const auto desired = seen >= target ? seen - target : 0ull;
                 store_->advance_play_floor_to(desired);
                 // 与网络缺口重锚统一语义：播放头在时间线上跳了一段 ⇒ epoch++。

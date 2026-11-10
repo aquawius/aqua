@@ -63,8 +63,9 @@ struct PlayoutPolicyConfig {
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
     std::uint32_t restart_gap_ms = 100;
-    // 恢复时 lead 超过 target 这么多槽才动手——小超出交给速率执行器，别为几槽跳一次。
-    std::uint32_t restart_lead_slots = 4;
+    // 恢复时 lead 超过 target 这么多**毫秒**才动手——小超出交给速率执行器。
+    // 15 ms ≈ 旧实现 4 个 3.65 ms 槽；按毫秒表达后与 codec 的 ptime 解耦。
+    double restart_lead_ms = 15.0;
     // 动态 target 的**下界**（槽）。定义：
     //   "target 只需覆盖实测抖动 + 余量"，所以稳态允许回落到与 JB 同一水平。
     //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。

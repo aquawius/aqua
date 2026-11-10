@@ -8,6 +8,7 @@
 #include "aqua/audio/playback/playout_store_stage.h"
 
 #include <gtest/gtest.h>
+#include "playout_test_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -320,4 +321,50 @@ TEST(PlayoutRestartTest, HundredMillisecondCallbacksDoNotLookLikeAStall)
     }
     EXPECT_EQ(controller.stream_restart_reanchor_count(), 0u)
         << "100 ms callback 的正常节奏被误判成流中断";
+}
+
+// 阈值两侧：restart_lead_ms = 15，target = 2 槽 = 10 ms ⇒ 重锚门槛 = 25 ms。
+// 20 ms 不重锚、40 ms 重锚——避免"改了但没测到边界"。
+namespace {
+std::uint32_t restart_reanchors_for_buffered_packets(std::uint32_t packets)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 2; // prefill=2：第一拍真的播出去，playhead=1
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    if (!created) { return 0; }
+    PlayoutController& controller = **created;
+    aqua::test::PlayoutTestClock clock(kF, 48000);
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
+    const auto payload = pcm_for(0);
+    // 先建线并播一拍。
+    for (std::uint64_t seq = 0; seq < 2; ++seq) {
+        (void)controller.push(static_cast<std::uint16_t>(seq), 0, 0,
+            aqua::net::kRtpPayloadTypePcm, payload, 0);
+    }
+    (void)controller.pull(out, clock.tick());
+    // 停顿期间推入 N 包，再恢复：lead ≈ N 个包。
+    for (std::uint64_t seq = 2; seq < 2 + packets; ++seq) {
+        (void)controller.push(static_cast<std::uint16_t>(seq), 0, 0,
+            aqua::net::kRtpPayloadTypePcm, payload, 0);
+    }
+    (void)controller.pull(out, clock.tick_to(200)); // > restart_gap_ms
+    return static_cast<std::uint32_t>(controller.stream_restart_reanchor_count());
+}
+} // namespace
+
+TEST(PlayoutRestartLeadTest, BelowTheThresholdDoesNotReanchor)
+{
+    // 4 包 = 20 ms < target(10) + 15 = 25 ms
+    const auto count = restart_reanchors_for_buffered_packets(3);
+    std::printf("RESTART_LEAD 20ms count=%u\n", count);
+    EXPECT_EQ(count, 0u) << "低于阈值不应重锚";
+}
+
+TEST(PlayoutRestartLeadTest, AboveTheThresholdReanchors)
+{
+    // 8 包 = 40 ms > 25 ms
+    const auto count = restart_reanchors_for_buffered_packets(7);
+    std::printf("RESTART_LEAD 40ms count=%u\n", count);
+    EXPECT_EQ(count, 1u) << "超过阈值必须重锚";
 }
