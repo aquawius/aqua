@@ -67,8 +67,11 @@ struct PlayoutPullResult {
     // 媒体域 lead（帧）。ms 与槽都由它派生；策略层以后只用这个和 *_ms。
     std::uint64_t lead_frames = 0;
     // 开播那一刻的深度与为此跳过的槽数（整段会话内恒定，只用于诊断）。
-    std::uint32_t start_lead_slots = 0;
-    std::uint32_t start_skip_slots = 0;
+    // 开播深度（帧）：与 lead_frames 同口径；槽值由帧派生。
+    std::uint64_t start_lead_frames = 0;
+    std::uint64_t start_skip_frames = 0;
+    std::uint32_t start_lead_slots = 0; // 派生：ceil(start_lead_frames / F)
+    std::uint32_t start_skip_slots = 0; // 派生：ceil(start_skip_frames / F)
     bool seeded = false;
     bool holding = false;
 };
@@ -126,13 +129,23 @@ public:
     [[nodiscard]] std::uint32_t capacity_slots() const noexcept { return capacity_slots_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
     [[nodiscard]] std::uint32_t frame_bytes() const noexcept { return frame_bytes_; }
+    [[nodiscard]] std::uint64_t start_lead_frames() const noexcept
+    {
+        return start_lead_frames_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint32_t start_lead_slots() const noexcept
     {
-        return start_lead_slots_.load(std::memory_order_relaxed);
+        return static_cast<std::uint32_t>(
+            (start_lead_frames_.load(std::memory_order_relaxed) + frame_count_ - 1) / frame_count_);
+    }
+    [[nodiscard]] std::uint64_t start_skip_frames() const noexcept
+    {
+        return start_skip_frames_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint32_t start_skip_slots() const noexcept
     {
-        return start_skip_slots_.load(std::memory_order_relaxed);
+        return static_cast<std::uint32_t>(
+            (start_skip_frames_.load(std::memory_order_relaxed) + frame_count_ - 1) / frame_count_);
     }
     // 稳态里"播放头被额外前推"的次数（正常应恒为 0）：一旦非 0，说明有
     // 未声明的裁剪/丢槽路径在跑。
@@ -278,8 +291,8 @@ private:
     std::uint32_t consecutive_plc_ = 0;
     // 连续 PLC 计数（遇到真实包就归零）。
     // 开播深度（消费者写，任意线程读）。
-    std::atomic<std::uint32_t> start_lead_slots_ { 0 };
-    std::atomic<std::uint32_t> start_skip_slots_ { 0 };
+    std::atomic<std::uint64_t> start_lead_frames_ { 0 };
+    std::atomic<std::uint64_t> start_skip_frames_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
     std::atomic<std::uint32_t> plc_slots_ { 0 };
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };

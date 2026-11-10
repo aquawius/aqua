@@ -424,12 +424,17 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 store_->advance_play_floor_to(desired);
                 clock_.jump_to(desired);
                 current_slot_valid_ = false;
-                start_skip_slots_.store(skipped, std::memory_order_relaxed);
+                start_skip_frames_.store(static_cast<std::uint64_t>(skipped) * frame_count_,
+                    std::memory_order_relaxed);
             }
         }
-        start_lead_slots_.store(
-            static_cast<std::uint32_t>(highest - clock_.sequence()),
-            std::memory_order_relaxed);
+        // start_lead 与 lead_slots 同口径（highest+1），此前少算一包。
+        {
+            const std::uint64_t start_head = (highest + 1) * frame_count_;
+            const std::uint64_t start_media = clock_.media_frames();
+            start_lead_frames_.store(start_head > start_media ? start_head - start_media : 0ull,
+                std::memory_order_relaxed);
+        }
         started_ = true;
     }
 
@@ -526,8 +531,17 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
     published_lead_frames_.store(result.lead_frames, std::memory_order_relaxed);
 
-    result.start_lead_slots = start_lead_slots_.load(std::memory_order_relaxed);
-    result.start_skip_slots = start_skip_slots_.load(std::memory_order_relaxed);
+    // 开播深度以帧为准，槽值由帧派生（ceil），与稳态 lead 同口径。
+    result.start_lead_frames = start_lead_frames_.load(std::memory_order_relaxed);
+    result.start_skip_frames = start_skip_frames_.load(std::memory_order_relaxed);
+    result.start_lead_slots = result.start_lead_frames == 0
+        ? 0u
+        : static_cast<std::uint32_t>(
+              (result.start_lead_frames + frame_count_ - 1) / frame_count_);
+    result.start_skip_slots = result.start_skip_frames == 0
+        ? 0u
+        : static_cast<std::uint32_t>(
+              (result.start_skip_frames + frame_count_ - 1) / frame_count_);
     // lead 分布：P2.1 判"是否真的需要 drop 路径"的证据，本切片只观测。
     {
         const auto bucket = static_cast<std::size_t>(
@@ -600,8 +614,8 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_.store(0, std::memory_order_relaxed);
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
-    start_lead_slots_.store(0, std::memory_order_relaxed);
-    start_skip_slots_.store(0, std::memory_order_relaxed);
+    start_lead_frames_.store(0, std::memory_order_relaxed);
+    start_skip_frames_.store(0, std::memory_order_relaxed);
     forward_jumps_.store(0, std::memory_order_relaxed);
     lead_samples_.store(0, std::memory_order_relaxed);
     lead_over_double_target_.store(0, std::memory_order_relaxed);

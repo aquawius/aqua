@@ -69,7 +69,8 @@ TEST(PlayoutStartDepthTest, JumpHappensOnceAndSteadyStateNeverTrims)
     const std::uint64_t highest = kFirstBatch - 1;
     const std::uint64_t first_seq = 0;
     const std::uint64_t expected_skip = highest - first_seq - kTarget;
-    EXPECT_EQ(first.start_lead_slots, kTarget) << "开播 lead 必须恰好等于 target";
+    // 同口径（highest+1），此前少算一包
+    EXPECT_EQ(first.start_lead_slots, kTarget + 1) << "开播 lead 必须恰好等于 target";
     EXPECT_EQ(first.start_skip_slots, expected_skip)
         << "跳过的槽数必须是 highest - first - target";
 
@@ -96,7 +97,8 @@ TEST(PlayoutStartDepthTest, JumpHappensOnceAndSteadyStateNeverTrims)
     const auto steady = controller.pull(out, g_clock.tick());
 
     // 稳态：不得前推、不得再写 start_*。
-    EXPECT_EQ(steady.start_lead_slots, kTarget) << "start_lead_slots 写一次后必须恒定";
+    // 同口径（highest+1）：写一次后恒定，值比 target 多一包
+    EXPECT_EQ(steady.start_lead_slots, kTarget + 1) << "start_lead_slots 写一次后必须恒定";
     EXPECT_EQ(steady.start_skip_slots, expected_skip) << "start_skip_slots 同样恒定";
     EXPECT_EQ(controller.play_sequence(), play_before + 2)
         << "稳态每拍只能按实际消耗的 2 槽前进，不得被前推到 highest - target";
