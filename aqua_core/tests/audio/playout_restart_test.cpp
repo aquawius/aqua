@@ -235,3 +235,89 @@ TEST(PlayoutRestartTest, RepeatedStallsDoNotLeakState)
         EXPECT_EQ(again.lead_at_3s, first.lead_at_3s);
     }
 }
+
+// A：中断后 epoch 必须 +1（与网络重锚同一语义）。
+TEST(PlayoutRestartTest, StallBumpsEpochLikeANetworkReanchor)
+{
+    const auto o = run_restart(500.0, true, false);
+    EXPECT_EQ(o.restart_reanchors, 1u);
+    EXPECT_EQ(o.final_epoch, 1u) << "重启重锚必须让 epoch 加一，否则下游看不见时间线断过";
+}
+
+// A：中断后 consecutive_plc_ 必须清零——中断后的缺口从 0 重新计数。
+TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
+{
+    // 用已知能触发 PLC 的序列（缺 slot 2），先让计数非零，再断言中断把它清零。
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 3;
+    policy.reanchor_after_rejects = 1000;
+    policy.max_consecutive_plc = 5;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(decoder, nullptr);
+    controller.set_decoder(decoder.get());
+    const auto encoder = make_media_encoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(encoder, nullptr);
+
+    for (const std::uint64_t slot : { 0ull, 1ull, 3ull }) {
+        const auto pcm = pcm_for(slot);
+        const AudioFrame frame { .sequence = slot, .frame_count = kF,
+            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const auto payload = encoder->encode(frame);
+        std::vector<std::byte> bytes(payload.begin(), payload.end());
+        ASSERT_EQ(controller.push(static_cast<std::uint16_t>(slot), 0, 0,
+                      aqua::net::kRtpPayloadTypeOpus, bytes, slot),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kPullFrames) * kFrameBytes);
+    (void)controller.pull(out, 1'000'000ull);
+    (void)controller.pull(out, 2'000'000ull);
+    (void)controller.pull(out, 3'000'000ull); // slot 2 缺失 → PLC
+    ASSERT_GT(controller.consecutive_plc(), 0u) << "构造失败：应已进入 PLC";
+
+    // 中断期间生产者继续收包 → lead 被推高，重启重锚才会触发（它才负责清零计数）。
+    for (std::uint64_t slot = 4; slot < 30; ++slot) {
+        const auto pcm = pcm_for(slot);
+        const AudioFrame frame { .sequence = slot, .frame_count = kF,
+            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const auto payload = encoder->encode(frame);
+        std::vector<std::byte> bytes(payload.begin(), payload.end());
+        (void)controller.push(static_cast<std::uint16_t>(slot), 0, 0,
+            aqua::net::kRtpPayloadTypeOpus, bytes, slot);
+    }
+    // 500 ms 中断：重启路径必须把连续 PLC 计数清零。
+    (void)controller.pull(out, 504'000'000ull);
+    EXPECT_EQ(controller.consecutive_plc(), 0u)
+        << "中断后的 PLC 计数没有归零：缺口会继承中断前的连续计数";
+}
+
+// B：100 ms callback 的慢设备在稳态下不得被误判为流中断。
+TEST(PlayoutRestartTest, HundredMillisecondCallbacksDoNotLookLikeAStall)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 6;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+
+    const double callback_ms = 100.0;
+    const auto frames = static_cast<std::uint32_t>(callback_ms / kSlotMs * kF); // 100 ms = 20 槽
+    std::vector<std::byte> out(static_cast<std::size_t>(frames) * kFrameBytes);
+    std::uint64_t next_slot = 0;
+    for (int i = 0; i < 100; ++i) {
+        const auto now_ns = static_cast<std::uint64_t>(static_cast<double>(i) * callback_ms * kNsPerMs);
+        while (static_cast<double>(next_slot) * kSlotMs <= static_cast<double>(i) * callback_ms) {
+            const auto payload = pcm_for(next_slot);
+            (void)controller.push(static_cast<std::uint16_t>(next_slot & 0xFFFF), 0, 0,
+                aqua::net::kRtpPayloadTypePcm, payload, now_ns);
+            ++next_slot;
+        }
+        (void)controller.pull(out, now_ns);
+    }
+    EXPECT_EQ(controller.stream_restart_reanchor_count(), 0u)
+        << "100 ms callback 的正常节奏被误判成流中断";
+}

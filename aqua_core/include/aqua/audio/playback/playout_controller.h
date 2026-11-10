@@ -140,6 +140,8 @@ public:
     }
     // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
     // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
+    // 连续 PLC 计数（测试/诊断用；消费者独占状态，只在音频线程读）。
+    [[nodiscard]] std::uint32_t consecutive_plc() const noexcept { return consecutive_plc_; }
     [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
     {
         return stream_restart_reanchor_.load(std::memory_order_relaxed);
@@ -190,6 +192,7 @@ private:
     // 消费者侧：应用挂起的重锚（在 pull 入口调用）。
     bool apply_pending_reanchor() noexcept;
     // 消费者侧：取下一槽到 current_slot_；返回这一槽的类别。
+    [[nodiscard]] std::uint64_t restart_threshold_ns() const noexcept;
     SlotKind load_next_slot() noexcept;
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
@@ -246,6 +249,9 @@ private:
     std::atomic<std::uint64_t> last_seen_extended_ { 0 };
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
+    // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
+    // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
+    double pull_interval_ewma_ms_ = 0.0;
     MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 64;

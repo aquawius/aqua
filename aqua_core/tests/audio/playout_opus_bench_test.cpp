@@ -281,3 +281,95 @@ TEST(PlayoutOpusBenchTest, PlcQualityVersusGapLength)
     // 8 包应明显差于 1 包（外推会衰减），否则这条 profile 没压出趋势。
     EXPECT_LT(snr[3], snr[0]) << "PLC 质量没有随缺口长度下降：数据不可信";
 }
+
+// C：10 分钟长跑（确定性 bench）。报每 60 s 的 lead p50/p99、reanchor、und、forward_jumps。
+// 判据：forward_jumps == 0；lead p99 不随时间单调上升；reanchor 总数 ≤ 个位数。
+TEST(PlayoutOpusBenchTest, TenMinuteRunKeepsDepthStable)
+{
+    constexpr double kLongSeconds = 600.0;
+    constexpr std::uint32_t kSegments = 10;
+    constexpr double kSegSeconds = kLongSeconds / kSegments;
+
+    for (const bool opus : { false, true }) {
+        const auto encoder = opus ? make_media_encoder(MediaCodecKind::Opus, kFormat, kF) : nullptr;
+        const auto decoder = opus ? make_media_decoder(MediaCodecKind::Opus, kFormat, kF) : nullptr;
+        ASSERT_TRUE(!opus || (encoder != nullptr && decoder != nullptr));
+
+        PlayoutPolicyConfig policy;
+        policy.initial_target_slots = 6;
+        policy.reanchor_after_rejects = 3;
+        auto created = PlayoutController::create(64, kF, kFrameBytes, std::byte { 0 }, policy);
+        ASSERT_TRUE(created.has_value());
+        PlayoutController& controller = **created;
+        if (opus) {
+            controller.set_decoder(decoder.get());
+        }
+
+        std::vector<double> lead_p50(kSegments, 0.0);
+        std::vector<double> lead_p99(kSegments, 0.0);
+        std::vector<std::uint64_t> reanchors(kSegments, 0);
+        std::vector<std::uint64_t> dry(kSegments, 0);
+        std::vector<std::vector<double>> leads(kSegments);
+
+        std::vector<std::byte> out(static_cast<std::size_t>(kPullFrames) * kFrameBytes);
+        const auto total_slots = static_cast<std::uint64_t>(kLongSeconds * 1000.0 / kSlotMs);
+        std::uint64_t next_slot = 0;
+        std::uint64_t next_pull_ns = 0;
+        const auto end_ns = static_cast<std::uint64_t>(kLongSeconds * 1000.0 * kNsPerMs);
+        std::uint64_t missing_total = 0;
+        std::uint64_t plc_total = 0;
+
+        while (next_pull_ns <= end_ns) {
+            while (next_slot < total_slots
+                && static_cast<double>(next_slot) * kSlotMs * kNsPerMs <= static_cast<double>(next_pull_ns)) {
+                const auto pcm = sine_pcm(next_slot);
+                if (opus) {
+                    const AudioFrame frame { .sequence = next_slot, .frame_count = kF,
+                        .data = std::span<const std::byte>(pcm), .timestamp = next_slot * kF };
+                    const auto payload = encoder->encode(frame);
+                    std::vector<std::byte> bytes(payload.begin(), payload.end());
+                    (void)controller.push(static_cast<std::uint16_t>(next_slot & 0xFFFF), 0, 0,
+                        aqua::net::kRtpPayloadTypeOpus, bytes, next_pull_ns);
+                }
+                else {
+                    (void)controller.push(static_cast<std::uint16_t>(next_slot & 0xFFFF), 0, 0,
+                        aqua::net::kRtpPayloadTypePcm, pcm, next_pull_ns);
+                }
+                ++next_slot;
+            }
+            const auto r = controller.pull(out, next_pull_ns);
+            const auto segment = std::min<std::uint32_t>(kSegments - 1,
+                static_cast<std::uint32_t>(static_cast<double>(next_pull_ns) / (kSegSeconds * 1000.0 * kNsPerMs)));
+            leads[segment].push_back(static_cast<double>(controller.lead_slots()));
+            if (r.reanchor) {
+                ++reanchors[segment];
+            }
+            if (r.missing_slots != 0) {
+                ++dry[segment];
+            }
+            missing_total += r.missing_slots;
+            plc_total += r.plc_slots;
+            next_pull_ns += static_cast<std::uint64_t>(kPullMs * kNsPerMs);
+        }
+
+        for (std::uint32_t s = 0; s < kSegments; ++s) {
+            lead_p50[s] = percentile(leads[s], 0.50);
+            lead_p99[s] = percentile(leads[s], 0.99);
+            std::printf("LONGRUN %-4s seg=%02u lead_p50=%.1f lead_p99=%.1f reanc=%llu dry=%llu\n",
+                opus ? "opus" : "pcm", s, lead_p50[s], lead_p99[s],
+                static_cast<unsigned long long>(reanchors[s]),
+                static_cast<unsigned long long>(dry[s]));
+        }
+        std::printf("LONGRUN %-4s drift(p99 last-first)=%.1f slots missing=%llu plc=%llu fwd=%llu\n",
+            opus ? "opus" : "pcm", lead_p99[kSegments - 1] - lead_p99[0],
+            static_cast<unsigned long long>(missing_total),
+            static_cast<unsigned long long>(plc_total),
+            static_cast<unsigned long long>(controller.forward_jumps()));
+
+        // 判据：稳态不得前推播放头（前推次数只允许来自"开播那一跳"，已被排除）。
+        EXPECT_EQ(controller.forward_jumps(), 0u);
+        // 判据：lead p99 不随时间单调上升——末段不得比首段高出一槽以上。
+        EXPECT_LE(lead_p99[kSegments - 1], lead_p99[0] + 1.0)
+            << "长跑里深度缓慢上升：target 与真实抖动不匹配（P2.1 的事，不在这里调参）";
+    }
+}

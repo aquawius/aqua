@@ -168,6 +168,18 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     return true;
 }
 
+std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
+{
+    // 绝对下限：远大于正常 callback、短于可感知断音。
+    const auto floor_ns = static_cast<std::uint64_t>(policy_.config().restart_gap_ms) * 1'000'000ull;
+    if (pull_interval_ewma_ms_ <= 0.0) {
+        return floor_ns; // 典型间隔尚未建立（第一拍之前）
+    }
+    // 慢设备（100 ms callback）的正常间隔就是 100 ms：用 3 倍典型间隔把它顶开。
+    const auto adaptive_ns = static_cast<std::uint64_t>(3.0 * pull_interval_ewma_ms_ * 1'000'000.0);
+    return std::max(floor_ns, adaptive_ns);
+}
+
 std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
     std::uint32_t frames) const noexcept
 {
@@ -279,8 +291,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     if (now_ns != 0) {
         if (last_pull_ns_ != 0
             && now_ns > last_pull_ns_
-            && (now_ns - last_pull_ns_) >= static_cast<std::uint64_t>(
-                   policy_.config().restart_gap_ms) * 1'000'000ull) {
+            && (now_ns - last_pull_ns_) >= restart_threshold_ns()) {
             const auto target = policy_.config().initial_target_slots;
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
@@ -290,12 +301,25 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             if (lead_now > target + policy_.config().restart_lead_slots) {
                 const auto desired = seen >= target ? seen - target : 0ull;
                 store_->advance_play_floor_to(desired);
-                clock_.jump_to(desired);
+                // 与网络缺口重锚统一语义：播放头在时间线上跳了一段 ⇒ epoch++。
+                // 否则依赖 epoch 判断"时间线断过"的消费者在设备切换这条路上看不见跳变。
+                clock_.reanchor_to(desired);
                 current_slot_valid_ = false;
+                consecutive_plc_ = 0;
                 consecutive_out_of_window_.store(0, std::memory_order_relaxed);
                 stream_restart_reanchor_.fetch_add(1, std::memory_order_relaxed);
                 published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
+                published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
                 published_lead_slots_.store(target, std::memory_order_relaxed);
+            }
+        }
+        // EWMA 只在"非中断"的拍上更新：否则一次 500 ms 停顿会把典型间隔带偏。
+        if (last_pull_ns_ != 0 && now_ns > last_pull_ns_) {
+            const auto interval_ms = static_cast<double>(now_ns - last_pull_ns_) / 1'000'000.0;
+            if (interval_ms < static_cast<double>(restart_threshold_ns()) / 1'000'000.0) {
+                pull_interval_ewma_ms_ = pull_interval_ewma_ms_ <= 0.0
+                    ? interval_ms
+                    : 0.9 * pull_interval_ewma_ms_ + 0.1 * interval_ms;
             }
         }
         last_pull_ns_ = now_ns;
