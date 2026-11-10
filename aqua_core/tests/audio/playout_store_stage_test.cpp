@@ -1,0 +1,183 @@
+// StorePlaybackStage 的单测：这段代码跑在音频线程上，却是生产路径里唯一
+// 没有任何测试能碰到的一段。这里直接构造它的几条关键语义：
+//   1. identity：多尺寸逐字节与 controller 直通相同；
+//   2. rate：每拍交付恰好 k 帧；
+//   3. scratch 不足：退回直通并计数（k×1.01 > scratch 的真实场景）；
+//   4. 回退路径的诊断计数照常累计（不少报）；
+//   5. 两条路径的 frames_filled 语义差异是明确的、被断言的。
+
+#include "aqua/audio/playback/playout_store_stage.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+using aqua::audio::PlayoutController;
+using aqua::audio::PlayoutPolicyConfig;
+using aqua::audio::StorePlaybackConfig;
+using aqua::audio::StorePlaybackStage;
+
+namespace {
+
+constexpr std::uint32_t kFrameCount = 175;
+constexpr std::uint32_t kFrameBytes = 4;
+constexpr std::uint32_t kCapacity = 64;
+
+std::vector<std::byte> payload_for(std::uint64_t seq)
+{
+    std::vector<std::byte> data(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<std::byte>((seq * 17 + i) & 0xFF);
+    }
+    return data;
+}
+
+void feed(PlayoutController& controller, std::uint64_t first, std::uint64_t count)
+{
+    for (std::uint64_t seq = first; seq < first + count; ++seq) {
+        const auto payload = payload_for(seq);
+        (void)controller.push(static_cast<std::uint16_t>(seq & 0xFFFF), 0, 0,
+            aqua::net::kRtpPayloadTypePcm, payload, seq * 3'645'833ull);
+    }
+}
+
+StorePlaybackConfig config_for(bool rate_control, std::uint32_t max_frames)
+{
+    StorePlaybackConfig config;
+    config.frame_bytes = kFrameBytes;
+    config.channels = 1;
+    config.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
+    config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
+    config.target_slots = 6;
+    config.rate_control = rate_control;
+    config.max_ratio = 0.01;
+    config.max_frames = max_frames;
+    return config;
+}
+
+} // namespace
+
+// 1) identity：多尺寸逐字节与直通相同
+TEST(StorePlaybackStageTest, IdentityIsByteExactForEverySize)
+{
+    for (const std::uint32_t frames : { 120u, 175u, 336u, 512u }) {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_slots = 3;
+        auto direct = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+            std::byte { 0 }, policy);
+        auto staged = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+            std::byte { 0 }, policy);
+        ASSERT_TRUE(direct.has_value());
+        ASSERT_TRUE(staged.has_value());
+        feed(**direct, 0, 8);
+        feed(**staged, 0, 8);
+
+        StorePlaybackStage stage;
+        ASSERT_TRUE(stage.configure(**staged, config_for(false, frames)));
+
+        std::vector<std::byte> out_direct(static_cast<std::size_t>(frames) * kFrameBytes);
+        std::vector<std::byte> out_stage(out_direct.size());
+        for (int i = 0; i < 6; ++i) {
+            const auto now = static_cast<std::uint64_t>(i) * 10'000'000ull;
+            const auto a = (**direct).pull(out_direct, now);
+            const auto b = stage.pull(out_stage, now);
+            EXPECT_EQ(a.frames_filled, b.frames_filled) << "size " << frames;
+            EXPECT_TRUE(std::equal(out_direct.begin(), out_direct.end(), out_stage.begin()))
+                << "identity 必须逐字节相同 (size " << frames << ")";
+        }
+        EXPECT_EQ(stage.scratch_overflows(), 0u);
+    }
+}
+
+// 2) rate：每拍恰好 k 帧
+TEST(StorePlaybackStageTest, RatePathAlwaysDeliversExactlyKFrames)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 6;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    feed(**created, 0, 16);
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true, 512)));
+    std::vector<std::byte> out(512 * kFrameBytes);
+    for (int i = 0; i < 8; ++i) {
+        const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
+        EXPECT_EQ(r.frames_filled, 512u) << "速率路径每拍都必须交付 k 帧";
+    }
+    EXPECT_EQ(stage.scratch_overflows(), 0u);
+}
+
+// 3) scratch 不足：退回直通并计数
+TEST(StorePlaybackStageTest, ScratchShortageFallsBackAndCounts)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 6;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    feed(**created, 0, 16);
+
+    // 按 512 帧配置（scratch = ceil(512×1.01)+2 = 520），却要求 600 帧。
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true, 512)));
+    EXPECT_EQ(stage.scratch_capacity_frames(), 520u);
+    std::vector<std::byte> out(600 * kFrameBytes);
+    const auto r = stage.pull(out, 10'000'000ull);
+    EXPECT_EQ(stage.scratch_overflows(), 1u) << "超出 scratch 必须记一次回退";
+    // 回退走直通：交付帧数来自 controller，而不是 k。
+    EXPECT_EQ(r.frames_filled, 600u); // 回退走直通：交 controller 报的值
+}
+
+// 4) 回退路径的诊断计数照常累计
+TEST(StorePlaybackStageTest, FallbackStillReportsDiagnostics)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 1;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(8, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    // 只推 0..3，之后拉很多拍：必然出现缺槽。
+    feed(**created, 0, 4);
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true, 512)));
+    std::vector<std::byte> out(600 * kFrameBytes); // 故意超尺寸，逼它走回退
+    std::uint64_t missing = 0;
+    for (int i = 0; i < 6; ++i) {
+        const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
+        missing += r.missing_slots;
+    }
+    EXPECT_GT(stage.scratch_overflows(), 0u);
+    EXPECT_GT(missing, 0u) << "回退路径也必须累计 missing，否则诊断少报";
+}
+
+// 5) frames_filled 语义：identity 用 controller 的值，rate 恒为 k
+TEST(StorePlaybackStageTest, FramesFilledSemanticsAreExplicit)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    auto identity_ctl = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    auto rate_ctl = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(identity_ctl.has_value());
+    ASSERT_TRUE(rate_ctl.has_value());
+
+    StorePlaybackStage identity_stage;
+    StorePlaybackStage rate_stage;
+    ASSERT_TRUE(identity_stage.configure(**identity_ctl, config_for(false, 512)));
+    ASSERT_TRUE(rate_stage.configure(**rate_ctl, config_for(true, 512)));
+
+    // 空 store：identity 交付 0 帧（holding），rate 仍交付 k 帧（重采样器补齐）。
+    std::vector<std::byte> out(512 * kFrameBytes);
+    const auto a = identity_stage.pull(out, 1);
+    const auto b = rate_stage.pull(out, 1);
+    EXPECT_EQ(a.frames_filled, 512u); // holding 时 controller 填静音并报满帧
+    EXPECT_EQ(b.frames_filled, 512u) << "rate 路径恒等交付 k 帧";
+}

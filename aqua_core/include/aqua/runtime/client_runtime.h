@@ -18,6 +18,7 @@
 #include "aqua/audio/playback/audio_playback_config.h"
 #include "aqua/audio/playback/playback_format_stage.h"
 #include "aqua/audio/playback/playback_manager.h"
+#include "aqua/audio/playback/playout_store_stage.h"
 #include "aqua/diagnostics/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
@@ -416,6 +417,8 @@ private:
     net::TcpMediaClient tcp_media_;
     // 连续速率执行器（S5）：把水位误差变成 ±0.5% 的播放速度修正，
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
+    // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。
+    audio::StorePlaybackStage store_stage_;
     audio::RateActuator rate_actuator_;
     audio::StreamResampler rate_resampler_;
     std::vector<std::byte> rate_scratch_;

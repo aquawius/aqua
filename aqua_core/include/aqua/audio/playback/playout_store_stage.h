@@ -1,0 +1,81 @@
+// store 播放分支：把"从 PlayoutController 取帧 →（可选）速率修正 → 交给设备"
+// 抽成一个**可单测**的组件。
+//
+// 为什么要抽出来：这段代码跑在音频线程上，却因为 ClientRuntime 没有可注入的
+// 播放后端而完全没有测试能碰到它。抽出来之后，identity 字节一致性、速率路径的
+// 帧数、scratch 不足的回退、回退时的诊断累计，都可以在单测里直接构造。
+//
+// 语义约定（两条路径必须一致或明确不同）：
+//   · rate_control = false：**逐字节直通**，frames_filled 就是 controller 报的值；
+//   · rate_control = true ：每拍交付恰好 k 帧（重采样器补齐），frames_filled = k；
+//   · 若源帧需求超出 scratch（不应发生的契约违例）：退回直通，记 overflow，
+//     frames_filled 回到 controller 的值，且**所有诊断计数照常累计**。
+
+#pragma once
+
+#include "aqua/audio/buffer/rate_actuator.h"
+#include "aqua/audio/buffer/stream_resampler.h"
+#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playback_format_stage.h"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace aqua::audio {
+
+struct StorePlaybackConfig {
+    std::uint32_t frame_bytes = 0;
+    std::uint32_t channels = 1;
+    AudioEncoding encoding = AudioEncoding::PCM_F32LE;
+    double packet_ms = 0.0; // 一槽多少毫秒（F / 采样率）
+    std::uint32_t target_slots = 0; // 冻结的目标深度（不接自适应）
+    bool rate_control = false;
+    double max_ratio = 0.01; // 与 RateActuatorConfig 一致，用于 scratch 余量
+    std::uint32_t max_frames = 0; // 单拍最多多少帧（后端决定）
+};
+
+struct StorePlaybackResult {
+    std::uint32_t frames_filled = 0;
+    std::uint32_t silence_frames = 0;
+    std::uint64_t missing_slots = 0;
+    std::uint64_t marker_slots = 0;
+    std::uint64_t late = 0;
+    std::uint64_t out_of_window = 0;
+    bool reanchor = false;
+    std::uint64_t play_age_ns = 0;
+};
+
+class StorePlaybackStage final {
+public:
+    // controller 必须比本对象活得久（ClientRuntime 持有两者）。
+    bool configure(PlayoutController& controller, const StorePlaybackConfig& config) noexcept;
+
+    StorePlaybackResult pull(std::span<std::byte> output, std::uint64_t now_ns) noexcept;
+
+    [[nodiscard]] bool configured() const noexcept { return controller_ != nullptr; }
+    [[nodiscard]] std::uint64_t scratch_overflows() const noexcept { return overflows_; }
+    [[nodiscard]] std::uint64_t saturated_pulls() const noexcept { return saturated_; }
+    [[nodiscard]] double last_ratio() const noexcept { return last_ratio_; }
+    // 单测用来构造"k×1.01 > scratch"那个真实会踩的场景。
+    [[nodiscard]] std::size_t scratch_capacity_frames() const noexcept { return scratch_frames_; }
+
+private:
+    StorePlaybackResult passthrough(std::span<std::byte> output, std::uint64_t now_ns) noexcept;
+
+    PlayoutController* controller_ = nullptr;
+    StorePlaybackConfig config_;
+    RateActuator actuator_;
+    StreamResampler resampler_;
+    std::vector<std::byte> scratch_;
+    std::size_t scratch_frames_ = 0;
+    double accum_ = 0.0;
+    std::chrono::steady_clock::time_point last_pull_ { };
+    std::uint64_t overflows_ = 0;
+    std::uint64_t saturated_ = 0;
+    double last_ratio_ = 1.0;
+};
+
+} // namespace aqua::audio

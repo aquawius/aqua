@@ -877,6 +877,23 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             return false;
         }
         playout_store_ = std::move(*store_player);
+        {
+            audio::StorePlaybackConfig stage_config;
+            stage_config.frame_bytes = frame_bytes_;
+            stage_config.channels = format.channels;
+            stage_config.encoding = format.encoding;
+            stage_config.packet_ms = packet_ms_;
+            stage_config.target_slots = policy.initial_target_slots;
+            stage_config.rate_control = rate_control_enabled_;
+            stage_config.max_ratio = config_.jb_rate_actuator.max_ratio;
+            stage_config.max_frames = static_cast<std::uint32_t>(
+                std::max(config_.playback.frames_per_buffer,
+                    audio::StreamResampler::kMaxFramesPerProcess));
+            if (!store_stage_.configure(*playout_store_, stage_config)) {
+                log_error_fmt("ClientRuntime: store playback stage configure failed");
+                return false;
+            }
+        }
         log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
             policy.initial_target_slots, jb_->capacity_slots());
     }
@@ -1701,100 +1718,24 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
 {
     // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
     // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
+    // 具体取帧/速率修正/回退都在 audio::StorePlaybackStage 里（可单测）。
     if (playout_store_ != nullptr) {
-        // 恒等直通（--jb-no-rate-control）：store 的字节原样交给设备。
-        if (!rate_control_enabled_ || frame_bytes_ == 0) {
-            const auto result = playout_store_->pull(output, steady_now_ns());
-            psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
-            psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
-            psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
-            psv_late_.fetch_add(result.late, std::memory_order_relaxed);
-            psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
-            if (result.reanchor) {
-                psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
-            }
-            accumulate_playout_age(result.play_age_ns);
-            if (frame_bytes_ != 0) {
-                last_callback_frames_.store(
-                    static_cast<std::uint32_t>(output.size() / frame_bytes_),
-                    std::memory_order_relaxed);
-            }
-            return result.frames_filled;
+        const auto result = store_stage_.pull(output, steady_now_ns());
+        psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
+        psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
+        psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
+        psv_late_.fetch_add(result.late, std::memory_order_relaxed);
+        psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
+        if (result.reanchor) {
+            psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
         }
-        // 速率执行器（与 JB 分支同一套律与参数）：
-        //   水位误差 → 播放速度倍率 → 从 store 取 k×ratio 帧、重采样成恰好 k 帧。
-        // target 固定为创建控制器时冻结的 initial_target_slots（不接自适应）。
-        const auto now = std::chrono::steady_clock::now();
-        double dt_ms = packet_ms_;
-        if (last_rate_pull_ != std::chrono::steady_clock::time_point { }) {
-            dt_ms = std::chrono::duration<double, std::milli>(now - last_rate_pull_).count();
-            dt_ms = std::clamp(dt_ms, 0.1, 100.0);
-        }
-        last_rate_pull_ = now;
-        const double lead_ms
-            = static_cast<double>(playout_store_->lead_slots()) * packet_ms_;
-        const double target_ms = static_cast<double>(
-            playout_store_->policy().config().initial_target_slots)
-            * packet_ms_;
-        const double ratio = rate_actuator_.update(lead_ms, target_ms, dt_ms);
-        const auto k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
-        rate_source_accum_ += static_cast<double>(k) * ratio;
-        auto want = static_cast<std::uint32_t>(std::max(0.0, rate_source_accum_));
-        rate_source_accum_ -= static_cast<double>(want);
-        const auto scratch_bytes = static_cast<std::size_t>(want) * frame_bytes_;
-        std::uint32_t filled = 0;
-        if (want != 0 && scratch_bytes > rate_scratch_.size()) {
-            // 不是恒等路径也不许在音频线程扩容：本拍退回直通，计数如实记。
-            rate_scratch_overflow_.fetch_add(1, std::memory_order_relaxed);
-            const auto result = playout_store_->pull(output, steady_now_ns());
-            accumulate_playout_age(result.play_age_ns);
-            filled = result.frames_filled;
-        } else {
-            if (want != 0) {
-                const auto result = playout_store_->pull(
-                    std::span<std::byte>(rate_scratch_.data(), scratch_bytes), steady_now_ns());
-                psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
-                psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
-                psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
-                psv_late_.fetch_add(result.late, std::memory_order_relaxed);
-                psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
-                if (result.reanchor) {
-                    psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
-                }
-                accumulate_playout_age(result.play_age_ns);
-                if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-                    rate_resampler_.push_f32(
-                        std::span<const float>(reinterpret_cast<const float*>(rate_scratch_.data()),
-                            static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
-                        want);
-                } else {
-                    rate_resampler_.push_s16(
-                        std::span<const std::int16_t>(
-                            reinterpret_cast<const std::int16_t*>(rate_scratch_.data()),
-                            static_cast<std::size_t>(want)
-                                * connect_result_.audio_format.channels),
-                        want);
-                }
-            }
-            if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-                rate_resampler_.pull_f32(
-                    std::span<float>(reinterpret_cast<float*>(output.data()),
-                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                    k, ratio);
-            } else {
-                rate_resampler_.pull_s16(
-                    std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
-                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                    k, ratio);
-            }
-            filled = k;
-        }
+        accumulate_playout_age(result.play_age_ns);
         if (frame_bytes_ != 0) {
             last_callback_frames_.store(
                 static_cast<std::uint32_t>(output.size() / frame_bytes_),
                 std::memory_order_relaxed);
         }
-        return filled;
+        return result.frames_filled;
     }
 
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能

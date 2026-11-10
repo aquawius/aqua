@@ -82,7 +82,7 @@ private:
     std::uint64_t state_;
 };
 
-enum class Profile { Steady, Burst, Gaps, Realish, SkewPlus, SkewMinus };
+enum class Profile { Steady, Burst, Gaps, Realish, SkewSlow, SkewFast };
 
 [[nodiscard]] const char* profile_name(Profile p) noexcept
 {
@@ -95,10 +95,10 @@ enum class Profile { Steady, Burst, Gaps, Realish, SkewPlus, SkewMinus };
         return "gaps";
     case Profile::Realish:
         return "realish";
-    case Profile::SkewPlus:
-        return "skew+200";
-    case Profile::SkewMinus:
-        return "skew-200";
+    case Profile::SkewSlow:
+        return "skew-slow"; // 源比名义慢 200 ppm（包间隔 ×1.0002）
+    case Profile::SkewFast:
+        return "skew-fast"; // 源比名义快 200 ppm（包间隔 ×0.9998）
     }
     return "?";
 }
@@ -129,12 +129,14 @@ Trace make_trace(Profile profile, std::uint64_t seed, double seconds = kSeconds)
 
     std::uint64_t next_seq = 0;
     for (std::uint64_t i = 0; i < total_slots; ++i) {
-        // skew：到达时钟比名义快/慢 200 ppm（线性漂移，60 s 累计 12 ms ≈ 3.3 槽）。
+        // skew 的定义（注意方向）：clock_scale > 1 表示包间隔被**拉长**，
+        // 即源比名义**慢**，缓冲会变浅；< 1 表示源更快，缓冲变深。
+        // ±200 ppm 在 120 s 上累计约 22 ms ≈ 6 槽。
         double clock_scale = 1.0;
-        if (profile == Profile::SkewPlus) {
-            clock_scale = 1.0 + 200e-6;
-        } else if (profile == Profile::SkewMinus) {
-            clock_scale = 1.0 - 200e-6;
+        if (profile == Profile::SkewSlow) {
+            clock_scale = 1.0 + 200e-6; // 间隔拉长 = 源更慢
+        } else if (profile == Profile::SkewFast) {
+            clock_scale = 1.0 - 200e-6; // 间隔缩短 = 源更快
         }
         const double nominal_ms = static_cast<double>(i) * kSlotMs * clock_scale;
         const double jitter_ms = (profile == Profile::Realish) ? 1.5 : 1.0;
@@ -183,6 +185,7 @@ struct Metrics {
     double lead_first10 = 0.0; // 首窗 [5s,15s) 的 lead p50
     double lead_last10 = 0.0;  // 末窗 [50s,60s) 的 lead p50
     std::uint64_t ratio_saturated_pulls = 0;
+    double max_sample_step = 0.0; // 输出相邻样本的最大跳变（连续性）
     // 逐拍配对的残差：residual_i = age_i − lead_i × slot。
     double res_p50 = 0.0;
     double res_p99 = 0.0;
@@ -203,9 +206,14 @@ double percentile(std::vector<double> values, double q)
 
 std::vector<std::byte> payload_seeded(std::uint64_t seq)
 {
+    // 平滑信号（440 Hz 正弦，幅度 0.25）：相邻样本差有物理包络，
+    // 输出连续性检查才不是在看随机字节。
     std::vector<std::byte> data(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
-    for (std::size_t i = 0; i < data.size(); ++i) {
-        data[i] = static_cast<std::byte>((seq * 13 + i) & 0xFF);
+    auto* samples = reinterpret_cast<float*>(data.data());
+    for (std::uint32_t i = 0; i < kFrameCount; ++i) {
+        const double n = static_cast<double>(seq * kFrameCount + i);
+        samples[i] = 0.25f * static_cast<float>(
+            std::sin(2.0 * 3.14159265358979323846 * 440.0 * n / 48000.0));
     }
     return data;
 }
@@ -432,7 +440,6 @@ Metrics run_store(const Trace& trace, std::uint32_t target_slots)
     return m;
 }
 
-
 // ---------------- 带速率执行器的 store 回放（镜像 runtime 的装配） ----------------
 // rate_on=false 时是恒等直通；true 时与 client_runtime 的 store 分支同一套律：
 //   ratio = RateActuator::update(lead_ms, target_ms, dt_ms)
@@ -472,6 +479,7 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
     const std::int64_t end_ns = trace.arrivals.empty() ? 0 : trace.arrivals.back().arrival_ns;
     double accum = 0.0;
     std::uint64_t saturated = 0;
+    double max_step = 0.0;
     std::uint64_t pulls = 0;
 
     std::size_t ai = 0;
@@ -495,8 +503,10 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
             ++saturated;
         }
         const auto k = kPullFrames;
+        std::uint64_t missing_now = 0;
         if (!rate_on) {
-            (void)controller.pull(output, static_cast<std::uint64_t>(next_pull_ns));
+            const auto pulled = controller.pull(output, static_cast<std::uint64_t>(next_pull_ns));
+            missing_now = pulled.missing_slots;
         } else {
             accum += static_cast<double>(k) * ratio;
             auto want = static_cast<std::uint32_t>(std::max(0.0, accum));
@@ -504,7 +514,8 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
             want = std::min(want, static_cast<std::uint32_t>(scratch.size()));
             if (want != 0) {
                 std::vector<std::byte> src(static_cast<std::size_t>(want) * kFrameBytes);
-                (void)controller.pull(src, static_cast<std::uint64_t>(next_pull_ns));
+                const auto pulled = controller.pull(src, static_cast<std::uint64_t>(next_pull_ns));
+                missing_now = pulled.missing_slots;
                 std::memcpy(scratch.data(), src.data(), src.size());
                 resampler.push_f32(std::span<const float>(scratch.data(), want), want);
             }
@@ -514,6 +525,17 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
         }
         if (next_pull_ns >= warmup_ns) {
             ++m.pulls;
+
+            if (missing_now != 0) {
+                ++m.dry_pulls;
+            }
+            // 输出连续性：相邻样本的最大跳变（两条路径同口径，从 output 量）。
+            {
+                const auto* samples = reinterpret_cast<const float*>(output.data());
+                for (std::uint32_t i = 1; i < kPullFrames; ++i) {
+                    max_step = std::max(max_step, static_cast<double>(std::abs(samples[i] - samples[i - 1])));
+                }
+            }
             const auto lead = static_cast<double>(controller.lead_slots());
             leads.push_back(lead);
 
@@ -540,6 +562,7 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
     m.lead_first10 = percentile(leads_first, 0.50);
     m.lead_last10 = percentile(leads_last, 0.50);
     m.ratio_saturated_pulls = saturated;
+    m.max_sample_step = max_step;
     if (saturated_out != nullptr) {
         *saturated_out = saturated != 0;
     }
@@ -641,7 +664,7 @@ TEST(PlayoutBenchTest, SameTargetMatrixIsEquivalentWithinOneSlot)
 TEST(PlayoutBenchTest, SkewIsCorrectedByTheRateActuator)
 {
     constexpr std::uint64_t kSeed = 0x1234567890ABCDEFull;
-    for (const auto profile : { Profile::SkewPlus, Profile::SkewMinus }) {
+    for (const auto profile : { Profile::SkewSlow, Profile::SkewFast }) {
         // 200 ppm × 110 s（首窗中心→末窗中心）= 22 ms ≈ 6 槽；
         // 60 s 只有 2.74 槽，够不到判据 2 的 3 槽门槛（实测 -2.00/+3.00）。
         constexpr double kSkewSeconds = 120.0;
@@ -650,40 +673,26 @@ TEST(PlayoutBenchTest, SkewIsCorrectedByTheRateActuator)
         const auto on = run_store_rate(trace, 7, true, nullptr, kSkewSeconds);
         const auto drift_off = off.lead_last10 - off.lead_first10;
         const auto drift_on = on.lead_last10 - on.lead_first10;
-        std::printf("SKEW %-9s off: first=%.1f last=%.1f drift=%+.2f slots | "
-
-
-                    "on: first=%.1f last=%.1f drift=%+.2f slots sat=%llu\n",
-
-
+        const auto sat_frac = on.pulls != 0
+            ? static_cast<double>(on.ratio_saturated_pulls) / static_cast<double>(on.pulls)
+            : 0.0;
+        std::printf("SKEW %-9s off: first=%.1f last=%.1f drift=%+.2f slots dry=%llu step=%.4f\n",
             profile_name(profile), off.lead_first10, off.lead_last10, drift_off,
-
-
-            on.lead_first10, on.lead_last10, drift_on,
-
-
-            static_cast<unsigned long long>(on.ratio_saturated_pulls));
-
-
+            static_cast<unsigned long long>(off.dry_pulls), off.max_sample_step);
+        std::printf("             on:  first=%.1f last=%.1f drift=%+.2f slots step=%.4f sat=%.1f%%\n",
+            on.lead_first10, on.lead_last10, drift_on, on.max_sample_step, 100.0 * sat_frac);
         // 判据 1：rate on 不得单调漂移（≤1 槽）。
-
-
         EXPECT_LE(std::abs(drift_on), 1.0)
-
-
             << profile_name(profile) << " rate on 仍在漂移";
-
-
         // 判据 2：rate off 必须明显漂移（>3 槽），否则这条 profile 压不出问题。
-
-
         EXPECT_GT(std::abs(drift_off), 3.0)
-
-
             << profile_name(profile) << " rate off 没有明显漂移：profile 太轻";
-
+        // 判据 3：ratio 不得长期靠饱和硬撑（非饱和拍占比 ≥95%）。
+        EXPECT_LE(sat_frac, 0.05) << profile_name(profile) << " 执行器长期饱和";
+        // 判据 4：输出连续性——重采样后的最大样本跳变不得超过直通的 2 倍 + 余量。
+        EXPECT_LE(on.max_sample_step, 2.0 * off.max_sample_step + 0.005)
+            << profile_name(profile) << " 速率路径出现异常跳变（可能咔哒）";
 
     }
-
 
 }

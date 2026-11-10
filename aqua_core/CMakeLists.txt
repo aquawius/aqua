@@ -86,6 +86,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/playback/playback_manager.cpp
 
             src/audio/playback/playout_controller.cpp
+            src/audio/playback/playout_store_stage.cpp
             src/audio/buffer/jitter_buffer.cpp
             src/audio/buffer/jitter_estimator.cpp
             src/audio/buffer/target_controller.cpp
