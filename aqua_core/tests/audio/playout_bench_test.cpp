@@ -498,8 +498,8 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
                 aqua::net::kRtpPayloadTypePcm, payload, e.arrival_ns);
             continue;
         }
-        const auto lead_slots = controller.lead_slots();
-        const double lead_ms = static_cast<double>(lead_slots) * kSlotMs;
+        // lead 用**帧**换算：亚包分辨率是速率环能平滑工作的前提。
+        const double lead_ms = static_cast<double>(controller.lead_frames()) * 1000.0 / 48000.0;
         const double target_ms = static_cast<double>(target_slots) * kSlotMs;
         const double ratio
             = rate_on ? actuator.update(lead_ms, target_ms, kPullMs) : 1.0;

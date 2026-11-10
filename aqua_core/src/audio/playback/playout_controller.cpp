@@ -487,12 +487,14 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // 口径与 JB 对齐：lead_slots = highest - playhead + 1，即"已缓冲的槽数"。
     // 未锚定时为 0。这条差一槽曾让 store 与 JB 的每次对比都系统性偏一槽（3.58 ms）。
-    // 语义不变的实现：先算槽（与迁移前逐字一致），再由它派生帧。
-    // 这样帧基线存在（lead_frames 是权威的媒体域量），但本步不改变任何数值。
-    result.lead_slots = clock_.seeded() && highest >= clock_.sequence()
-        ? static_cast<std::uint32_t>(highest - clock_.sequence() + 1)
+    // lead 以**帧**为真值：(highest + 1) * F - media_frames()。
+    // 减掉槽内偏移，lead_ms 才有亚包分辨率——速率环死区 3 ms，槽化会喂进比死区还粗的信号。
+    result.lead_frames = clock_.seeded()
+        ? ((highest + 1) * frame_count_) - clock_.media_frames()
         : 0;
-    result.lead_frames = static_cast<std::uint64_t>(result.lead_slots) * frame_count_;
+    // 槽值降级为派生显示量（保留与 JB 的 "+1 包"口径）。
+    result.lead_slots = static_cast<std::uint32_t>(
+        (result.lead_frames + frame_count_ - 1) / frame_count_);
     published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
     published_lead_frames_.store(result.lead_frames, std::memory_order_relaxed);
     published_lead_slots_.store(result.lead_slots, std::memory_order_relaxed);
