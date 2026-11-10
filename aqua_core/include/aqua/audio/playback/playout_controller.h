@@ -153,7 +153,13 @@ public:
         return published_lead_frames_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
-    void set_sample_rate(std::uint32_t rate) noexcept { sample_rate_ = rate; }
+    // rate = 0 忽略：packet_ms() 要拿它做除数，0 会让整个毫秒口径失效。
+    void set_sample_rate(std::uint32_t rate) noexcept
+    {
+        if (rate != 0) {
+            sample_rate_ = rate;
+        }
+    }
     [[nodiscard]] double packet_ms() const noexcept
     {
         return static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate_);

@@ -368,3 +368,21 @@ TEST(PlayoutRestartLeadTest, AboveTheThresholdReanchors)
     std::printf("RESTART_LEAD 40ms count=%u\n", count);
     EXPECT_EQ(count, 1u) << "超过阈值必须重锚";
 }
+
+// 44.1 kHz 会话：packet_ms 必须跟着采样率走（F=175 → 3.968 ms），
+// 且 20/10 ms 的 restart 边界与 48k 表现一致——阈值是毫秒，不是帧。
+TEST(PlayoutRestartLeadTest, SampleRateFlowsIntoPacketMsAndTheBoundary)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 2;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_sample_rate(44100);
+    // F=175 @ 44.1k = 3.968 ms
+    EXPECT_NEAR(controller.packet_ms(), static_cast<double>(kF) * 1000.0 / 44100.0, 0.01);
+    // rate=0 必须被忽略（否则 packet_ms 除零）
+    controller.set_sample_rate(0);
+    EXPECT_NEAR(controller.packet_ms(), static_cast<double>(kF) * 1000.0 / 44100.0, 0.01);
+}

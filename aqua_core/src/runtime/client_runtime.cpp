@@ -883,6 +883,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             return false;
         }
         playout_store_ = std::move(*store_player);
+        // 毫秒口径的地基：packet_ms / lead_ms 都靠它换算，必须在任何 pull 之前接上。
+        playout_store_->set_sample_rate(connect_result_.audio_format.sample_rate);
         // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
             playout_store_->set_decoder(decoder_.get());
@@ -929,6 +931,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 return false;
             }
             playout_check_ = std::move(*check);
+        playout_check_->set_sample_rate(connect_result_.audio_format.sample_rate);
             log_info_fmt("ClientRuntime: playout store check enabled (capacity={} slots, JB remains authoritative)",
                 jb_->capacity_slots());
         }
