@@ -106,6 +106,8 @@ $clientLog = Join-Path $outDir "client-$base.log"
 # 日志纪律：长跑只需要每秒一条 psv{...}（诊断线程 1 s 一拍）。
 # 任何"每包一行"或"每包多一次工作"的开关都会污染测量，传了就直接拒绝运行。
 function Assert-LogDiscipline([string[]]$Arguments) {
+    # 命中方式是 token 相等：`--log-level trace` 在参数数组里被拆成两个 token，
+    # 其中 'trace' 会单独命中；逻辑本身不需要放宽或收紧。
     $forbidden = @('trace', '--jb-trace', '--playout-store-check', '--packet-store-audit')
     foreach ($a in $Arguments) {
         if ([string]::IsNullOrWhiteSpace($a)) { continue }
@@ -252,24 +254,47 @@ if (Test-Path $clientLog) {
     $age = Get-Stat $jb ' play_age=([\d.]+)' $SkipStartupSec
     $ageP99 = Get-Stat $jb 'play_age_p99=([\d.]+)' $SkipStartupSec
     $e2e = Get-Stat $jb ' arr2spk=([\d.]+)' $SkipStartupSec
-    $lead = Get-Stat $jb 'lead=(\d+)' $SkipStartupSec
-    $tgt = Get-Stat $jb 'tgt=(\d+)' $SkipStartupSec
+    # store 路径下 jb{} 是退役路径的残留（play=0 / anchored=false / used=0），
+    # 真实值在 psv{} 里：lp50 / lp99 / tgt_now（毫秒）。有 psv 就按 psv 读。
+    $storeLines = @($jb | Where-Object { $_.Line -match 'psv\{' })
+    $storeMode = $storeLines.Count -gt 0
+    $lead = $null; $leadP99 = $null; $tgt = $null
+    if ($storeMode) {
+        $lead = Get-Stat $storeLines 'lp50=([\d.]+)' $SkipStartupSec
+        $leadP99 = Get-Stat $storeLines 'lp99=([\d.]+)' $SkipStartupSec
+        $tgt = Get-Stat $storeLines 'tgt_now=([\d.]+)' $SkipStartupSec
+    } else {
+        $lead = Get-Stat $jb 'lead=(\d+)' $SkipStartupSec
+        $tgt = Get-Stat $jb 'tgt=(\d+)' $SkipStartupSec
+    }
     # und_ev / skip 是**累计**计数器：取最后一个值，取均值没有意义（会随时间线性增长）。
     $undLast = $null
     $skipLast = $null
     if ($jb.Count -gt 0) {
-        if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
-        if ($jb[-1].Line -match 'skip=(\d+)') { $skipLast = [int]$matches[1] }
+        if ($storeMode) {
+            if ($jb[-1].Line -match 'psv\{[^}]* miss=(\d+)') { $undLast = [int]$matches[1] }
+            if ($jb[-1].Line -match 'psv\{[^}]* fwd=(\d+)') { $skipLast = [int]$matches[1] }
+        } else {
+            if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
+            if ($jb[-1].Line -match 'skip=(\d+)') { $skipLast = [int]$matches[1] }
+        }
     }
 
     Write-Host '客户端：'
     Show-Stat '到达→开播' $age
     Show-Stat '  p99' $ageP99
     Show-Stat '到达→出声' $e2e
-    Show-Stat '水位 lead' $lead '槽'
-    Show-Stat '目标 tgt' $tgt '槽'
+    if ($storeMode) {
+        # store 路径的时间量就是毫秒，不回换算成槽（那会丢掉亚包精度）。
+        Show-Stat 'lead p50' $lead 'ms'
+        Show-Stat 'lead p99' $leadP99 'ms'
+        Show-Stat '目标 tgt' $tgt 'ms'
+    } else {
+        Show-Stat '水位 lead' $lead '槽'
+        Show-Stat '目标 tgt' $tgt '槽'
+    }
     Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
-    Write-Host ("  {0,-18} {1} 槽（整段累计）" -f '跳槽', $(if ($null -eq $skipLast) { '--' } else { $skipLast }))
+    Write-Host ("  {0,-18} {1} {2}（整段累计）" -f '跳转', $(if ($null -eq $skipLast) { '--' } else { $skipLast }), $(if ($storeMode) { '次' } else { '槽' }))
 
     if ($null -ne $swait -and $null -ne $e2e) {
         Write-Host ("  {0,-18} {1} ms（swait + arr2spk 的部分片段和；不代表采集→出声）" -f `

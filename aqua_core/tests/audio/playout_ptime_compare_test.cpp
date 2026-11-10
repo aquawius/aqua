@@ -12,7 +12,7 @@
 // PCM 9 包 = 32.81 ms，Opus 3 包 = 30.0 ms。判据必须围绕 setpoint，而不是名义值。
 //
 // "同一剖面"的定义是可验证的：两条 run 共用同一个 u[]（固定种子），
-// 第 i 个包的偏移 = u[i] × 8 ms（绝对毫秒，不乘包数）。
+// 第 i 个包的偏移 = (u[i] - 0.5) × 8 ms（绝对毫秒、均值 0，不乘包数）。
 // 包数不同（15 s / 3.65 ms ≈ 4114 vs / 10 ms = 1500），但共同前缀的偏移逐位相同。
 
 #include "aqua/audio/playback/playout_controller.h"
@@ -83,7 +83,7 @@ Run run_ptime(std::uint32_t frames, std::uint32_t frame_bytes, const std::vector
 
     std::size_t next = 0;
     for (double now_ms = 0.0; now_ms <= kDurationMs; now_ms += 7.0) {
-        // 到达时刻 = i × packet_ms + u[i] × 8 ms（绝对毫秒）。
+// 到达时刻 = i × packet_ms + (u[i] - 0.5) × 8 ms（绝对毫秒、均值 0）。
         while (next < total && !u.empty()) {
             // 对称：均值 0，范围 ±J/2。
             const double arrival_ms = static_cast<double>(next) * out.packet_ms
