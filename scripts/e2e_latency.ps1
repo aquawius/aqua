@@ -73,6 +73,15 @@ param(
 
     [int]$SkipStartupSec = 5,
 
+    # 让 store 成为唯一持时窗口（只追加 --playout-store；**不加** --jb-no-rate-control，
+    # 否则等于先把速率环关掉再测，长跑就测不到真实路径）。
+    [switch]$PlayoutStore,
+
+    # 追加给客户端的额外参数。会被日志纪律校验（见下方 Assert-LogDiscipline）：
+    # trace / --jb-trace 每包一行，--playout-store-check / --packet-store-audit 每包多一次工作，
+    # 都会改变被测量的时序。
+    [string[]]$ExtraArgs = @(),
+
     [switch]$NoAudio
 )
 
@@ -94,6 +103,20 @@ $base = "$stamp-$Tag-$Role"
 $serverLog = Join-Path $outDir "server-$base.log"
 $clientLog = Join-Path $outDir "client-$base.log"
 
+# 日志纪律：长跑只需要每秒一条 psv{...}（诊断线程 1 s 一拍）。
+# 任何"每包一行"或"每包多一次工作"的开关都会污染测量，传了就直接拒绝运行。
+function Assert-LogDiscipline([string[]]$Arguments) {
+    $forbidden = @('trace', '--jb-trace', '--playout-store-check', '--packet-store-audit')
+    foreach ($a in $Arguments) {
+        if ([string]::IsNullOrWhiteSpace($a)) { continue }
+        foreach ($f in $forbidden) {
+            if ($a -eq $f -or $a.StartsWith("$f=") -or $a -eq "--log-level=trace") {
+                throw ("拒绝运行：参数 '$a' 会改变被测量的时序。长跑只允许 --log-level info，" +
+                    "并且不能带 trace / --jb-trace / --playout-store-check / --packet-store-audit。")
+            }
+        }
+    }
+}
 function Assert-Exe([string]$path, [string]$name) {
     if (-not (Test-Path $path)) {
         throw "找不到 $name：$path`n先构建，或用 -BuildDir 指定目录。"
@@ -133,6 +156,9 @@ function Show-Stat([string]$Label, $Stat, [string]$Unit = 'ms') {
             $Label, $Stat.Mean, $Stat.Min, $Stat.Max, $Unit)
 }
 
+# 启动任何进程之前先校验日志纪律：传了禁用开关就不许跑。
+Assert-LogDiscipline -Arguments $ExtraArgs
+
 $procs = @()
 $tone = $null
 
@@ -156,7 +182,7 @@ try {
         }
         $srvArgs = @('--ipv4', '0.0.0.0', '--ipv6', 'none',
             '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
-            '--codec', $Codec, '--log-level', 'debug', '--log-file', $serverLog)
+            '--codec', $Codec, '--log-level', 'info', '--log-file', $serverLog)
         if ($PacketFrames -gt 0) { $srvArgs += @('--audio-packet-frames', "$PacketFrames") }
         Write-Host "服务端：绑定 0.0.0.0:$ServerPort（$Codec）..."
         $procs += Start-Process -FilePath $serverExe -ArgumentList $srvArgs `
@@ -166,9 +192,15 @@ try {
 
     if ($Role -in @('both', 'client')) {
         Assert-Exe $clientExe 'aqua_client_cli.exe'
+        Assert-LogDiscipline -Arguments $ExtraArgs
         $cliArgs = @('--rpc-ip', $ServerIp, '--rpc-port', "$ServerPort",
             '--client-name', "probe-$Tag", '--media-transport', $Transport,
-            '--log-level', 'debug', '--log-file', $clientLog)
+            '--log-level', 'info', '--log-file', $clientLog)
+        if ($PlayoutStore) {
+            # 只切持时窗口；速率环保持默认开启（不加 --jb-no-rate-control）。
+            $cliArgs += '--playout-store'
+        }
+        $cliArgs += $ExtraArgs
         Write-Host "客户端：连接 ${ServerIp}:${ServerPort}（$Transport）..."
         $procs += Start-Process -FilePath $clientExe -ArgumentList $cliArgs `
             -PassThru -WindowStyle Hidden

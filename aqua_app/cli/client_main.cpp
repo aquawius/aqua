@@ -119,7 +119,8 @@ int main(int argc, char** argv)
         std::jthread diag_thread([&](std::stop_token st) {
             while (!st.stop_requested()) {
                 *snapshot = client.take_diagnostics_snapshot();
-                line.log_debug();
+                // 每秒一条的紧凑诊断块：info 级（debug 留给每包 trace，长跑会淹掉日志）。
+                line.log_info();
                 // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
                 for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
                     std::this_thread::sleep_for(

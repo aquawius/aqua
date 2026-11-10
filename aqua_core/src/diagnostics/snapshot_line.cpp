@@ -26,6 +26,26 @@ void SnapshotLine::log_debug() const
     if (!aqua::log_level_enabled(aqua::LogLevel::Debug)) {
         return;
     }
+    const auto line = assemble();
+    if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+        aqua::log_trace_fmt("SnapshotLine assembled: component={} sources={}",
+            component_name_, sources_.size());
+    }
+    aqua::log_debug(line);
+}
+
+// 每秒一条的紧凑诊断块：长跑时它是唯一的观测面，所以也要能在 info 级输出。
+// debug 留给逐包 trace（那类输出会淹掉日志、拖慢收包）。
+void SnapshotLine::log_info() const
+{
+    if (!aqua::log_level_enabled(aqua::LogLevel::Info)) {
+        return;
+    }
+    aqua::log_info(assemble());
+}
+
+std::string SnapshotLine::assemble() const
+{
 
     std::string line = component_name_ + " diag:";
     for (const auto& source : sources_) {
@@ -48,12 +68,7 @@ void SnapshotLine::log_debug() const
                 component_name_, source.name);
         }
     }
-
-    if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-        aqua::log_trace_fmt("SnapshotLine assembled: component={} sources={}",
-            component_name_, sources_.size());
-    }
-    aqua::log_debug(line);
+    return line;
 }
 
 } // namespace aqua::diagnostics

@@ -41,6 +41,10 @@ public:
     //   Client diag: state{running} net{...} jb{...} playback{...}
     // Debug 关闭时立即返回，不调用任何 source。
     void log_debug() const;
+    // 同样的内容，info 级输出：每秒一条的长跑观测面。
+    void log_info() const;
+    // 组装一行（不输出）。log_debug / log_info 共用。
+    [[nodiscard]] std::string assemble() const;
 
 private:
     struct Source {
