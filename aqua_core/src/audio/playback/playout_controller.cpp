@@ -542,14 +542,21 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         ? 0u
         : static_cast<std::uint32_t>(
               (result.start_skip_frames + frame_count_ - 1) / frame_count_);
-    // lead 分布：P2.1 判"是否真的需要 drop 路径"的证据，本切片只观测。
+    // lead 分布：1 ms 一桶。桶号用帧换算（lead_frames × packet_ms / F），
+    // 不用"槽数 × packet_ms"——后者把亚包精度扔掉了，而亚包精度正是速率环
+    // 死区（3 ms）能工作的前提。
     {
+        const double lead_ms = result.lead_frames == 0
+            ? 0.0
+            : static_cast<double>(result.lead_frames) * packet_ms() / static_cast<double>(frame_count_);
         const auto bucket = static_cast<std::size_t>(
-            std::min<std::uint32_t>(result.lead_slots, static_cast<std::uint32_t>(kLeadBuckets - 1)));
+            std::min<std::uint64_t>(static_cast<std::uint64_t>(std::llround(lead_ms)),
+                static_cast<std::uint64_t>(kLeadBuckets - 1)));
         lead_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
         lead_samples_.fetch_add(1, std::memory_order_relaxed);
-        const auto target = policy_.config().target_packets(packet_ms());
-        if (target != 0 && result.lead_slots > 2u * target) {
+        const auto target_packets = policy_.config().target_packets(packet_ms());
+        const double target_ms = static_cast<double>(target_packets) * packet_ms();
+        if (target_packets != 0 && lead_ms > 2.0 * target_ms) {
             lead_over_double_target_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -583,8 +590,13 @@ PlayoutController::LeadStats PlayoutController::take_lead_stats() noexcept
         }
         return static_cast<double>(kLeadBuckets - 1);
     };
-    stats.p50_slots = percentile(0.50);
-    stats.p99_slots = percentile(0.99);
+    // 桶宽 1 ms，桶号即毫秒；溢出并入末桶（256 ms 封顶）。
+    // p50_slots / p99_slots 是派生显示值（ms / packet_ms），既有读者无需改动。
+    stats.p50_ms = percentile(0.50);
+    stats.p99_ms = percentile(0.99);
+    const auto pm = packet_ms();
+    stats.p50_slots = pm > 0.0 ? stats.p50_ms / pm : 0.0;
+    stats.p99_slots = pm > 0.0 ? stats.p99_ms / pm : 0.0;
     return stats;
 }
 

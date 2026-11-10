@@ -1973,11 +1973,13 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.out_of_window = psv_oow_.exchange(0, std::memory_order_relaxed);
         psv.epoch = playout_store_->epoch();
         psv.play_sequence = playout_store_->play_sequence();
-        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_slots()) * packet_ms_;
-        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_slots()) * packet_ms_;
+        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms_
+            / static_cast<double>(frame_count_);
+        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms_
+            / static_cast<double>(frame_count_);
         const auto lead = playout_store_->take_lead_stats();
-        psv.lead_p50_ms = lead.p50_slots * packet_ms_;
-        psv.lead_p99_ms = lead.p99_slots * packet_ms_;
+        psv.lead_p50_ms = lead.p50_ms;
+        psv.lead_p99_ms = lead.p99_ms;
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
         psv.plc_slots = psv_plc_.exchange(0, std::memory_order_relaxed);

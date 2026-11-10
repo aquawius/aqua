@@ -210,7 +210,9 @@ public:
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
         std::uint64_t samples = 0;
-        double p50_slots = 0.0;
+        double p50_ms = 0.0; // 1 ms 桶的桶号
+        double p99_ms = 0.0;
+        double p50_slots = 0.0; // 派生显示值：p50_ms / packet_ms
         double p99_slots = 0.0;
         std::uint64_t over_double_target = 0;
     };
@@ -317,7 +319,7 @@ private:
     double pull_interval_ewma_ms_ = 0.0;
     MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
-    static constexpr std::size_t kLeadBuckets = 64;
+    static constexpr std::size_t kLeadBuckets = 256; // 1 ms 一桶，覆盖 256 ms
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };
     mutable std::atomic<std::uint64_t> lead_samples_ { 0 };
     mutable std::atomic<std::uint64_t> lead_over_double_target_ { 0 };
