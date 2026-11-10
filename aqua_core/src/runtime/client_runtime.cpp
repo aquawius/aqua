@@ -1973,11 +1973,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.out_of_window = psv_oow_.exchange(0, std::memory_order_relaxed);
         psv.epoch = playout_store_->epoch();
         psv.play_sequence = playout_store_->play_sequence();
-        psv.start_lead_slots = playout_store_->start_lead_slots();
-        psv.start_skip_slots = playout_store_->start_skip_slots();
+        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_slots()) * packet_ms_;
+        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_slots()) * packet_ms_;
         const auto lead = playout_store_->take_lead_stats();
-        psv.lead_p50_slots = lead.p50_slots;
-        psv.lead_p99_slots = lead.p99_slots;
+        psv.lead_p50_ms = lead.p50_slots * packet_ms_;
+        psv.lead_p99_ms = lead.p99_slots * packet_ms_;
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
         psv.plc_slots = psv_plc_.exchange(0, std::memory_order_relaxed);
@@ -1986,11 +1986,12 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.decode_p99_us = decoder_ != nullptr
             ? decoder_->take_decode_timing().p99_us
             : 0.0;
-        psv.init_target_slots = playout_store_->policy().config().target_packets(packet_ms_);
-        psv.target_now_slots = playout_store_->target_packets();
+        psv.init_target_ms = static_cast<double>(
+            playout_store_->policy().config().target_packets(packet_ms_)) * packet_ms_;
+        psv.target_now_ms = static_cast<double>(playout_store_->target_packets()) * packet_ms_;
         psv.target_changes = playout_store_->target_changes();
         // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。
-        if (!start_skip_logged_ && playout_store_->start_skip_slots() != 0) {
+        if (!start_skip_logged_ && psv.start_skip_ms > 0.0) {
             start_skip_logged_ = true;
             log_info_fmt(
                 "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",

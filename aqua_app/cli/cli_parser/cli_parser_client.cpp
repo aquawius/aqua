@@ -54,14 +54,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("jb-rate-control", "Enable the continuous rate actuator (default false while it is being validated): instead of skipping or repeating a whole slot to correct the water level, adjust playback speed by up to 0.5% (inaudible) through a cubic fractional resampler. Step corrections remain as the emergency fallback above warning_high and below normal_low, because a real capture/playback clock difference can exceed what 0.5% can absorb.",
             cxxopts::value<bool>()->default_value("true"))
-        ("jb-capacity-ms", "Playback jitter buffer capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=175, 3.65ms slots) or Opus (F=480, 10ms slots), so switching codec no longer silently changes how much buffer you have. Converted to slots at connect time with the session frame size. --jb-capacity overrides it in slots if you really want packet granularity.",
+        ("jb-capacity-ms", "Playback jitter buffer capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=175, 3.65ms slots) or Opus (F=480, 10ms slots), so switching codec no longer silently changes how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_DEFAULT_CAPACITY_MS)))
-        ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning; --jb-min-target overrides it in slots.",
+        ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning;",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS)))
-        ("jb-capacity", "Explicit override for the playback jitter buffer size IN SLOTS (4..512, default 0 = derive from --jb-capacity-ms). Prefer --jb-capacity-ms: a slot is not dimensionless (3.65ms at F=175, 10ms at Opus F=480). One slot holds one UDP audio packet - 3.65ms at 175 frames/48kHz - so 30 slots is about 109ms of buffer. Bigger tolerates more network jitter but adds playback latency; this is the main latency/stability dial. The adaptive target is capped at 2/3 of this value, so capacity beyond that buys jitter headroom rather than delay. 4 is a hard structural floor: below it the five water-level bands can no longer be strictly ordered and the buffer refuses to start. 512 is a guard rail: reanchor scans the ring on the real-time thread (bounded, exceptional path), and 512 slots is already ~1.9s of buffer.",
-            cxxopts::value<std::uint32_t>()->default_value("0"))
-        ("jb-min-target", "Explicit override for the adaptive target hard lower bound IN SLOTS (default 0 = derive from --jb-min-target-ms). The effective floor is max(this, geometric floor + 1), where the geometric floor is one playback callback's packets - it always wins, so this option can only RAISE the floor and can never push the target below it. Raise it to buy a higher minimum latency floor on a link that keeps underrunning; going lower than the geometric floor is not possible through the CLI.",
-            cxxopts::value<std::uint32_t>()->default_value("0"))
         ("jb-stall-peak-cap", "Upper bound in slots for the stall-peak term of the adaptive target (default 12.0; only used when adaptive jitter is on). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy: margin = max(tail_margin, min(recent_worst_gap/packet_ms + 1, this cap)). 12 slots = 44ms at 3.646ms packets and reaches into the third observed stall band (19-25ms normal, 30-34ms scheduling, 50ms+ genuine incidents); the previous 8 slots (29ms) stopped short of that last band and left it entirely to the underrun penalty, concealment and reanchor. It matches the value used by jitter_buffer_control_design.md section 9 for Wi-Fi. 0 disables the stall-peak term entirely (margin falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term. Negative values silently fall back to the default.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS)))
         ("jb-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 5.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly at this rate otherwise. Deliberately slow, because the target workload is INTERMITTENT links (Wi-Fi that is rock steady most of the time and then stalls hard): decaying too fast forgets the lesson between two storms, so every storm has to be re-learned by underrunning first. At 5ms/s a 40ms peak takes 8s to reach zero and a 170ms incident 34s, which spans typical lulls; the price is that the target stays high longer after one big incident. Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever, turning 'recent worst gap' into 'historical worst gap' - an extreme that reproduces target-pinning symptoms. Negative values silently fall back to the default.",
@@ -130,7 +126,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // --jb-no-rate-control 显式关闭，用于需要恒等直通（逐字节对账）的场合。
         config.jb_rate_control = !result["jb-no-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
-        config.jb_capacity_slots = result["jb-capacity"].as<std::uint32_t>();
         config.jb_adaptive_target = !result["jb-fixed-target"].as<bool>();
         config.jb_pcm_concealment = !result["jb-no-conceal"].as<bool>();
         config.jb_splice_enabled = !result["jb-no-splice"].as<bool>();
@@ -150,7 +145,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             return ParseOutcome::Error;
         }
         config.jb_min_target_ms = result["jb-min-target-ms"].as<double>();
-        config.jb_min_target_slots = result["jb-min-target"].as<std::uint32_t>();
         config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
         config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
         config.jb_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
@@ -159,8 +153,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // （client_main），不参与任何运行时决策。
         {
             auto& prov = config.jb_option_provenance;
-            prov.capacity = result.count("jb-capacity") != 0;
-            prov.min_target = result.count("jb-min-target") != 0;
             prov.stall_peak_cap = result.count("jb-stall-peak-cap") != 0;
             prov.stall_decay = result.count("jb-stall-decay") != 0;
             prov.stall_threshold = result.count("jb-stall-threshold") != 0;

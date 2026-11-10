@@ -372,10 +372,10 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t epoch = 0;
         std::uint64_t play_sequence = 0;
         // 开播深度与 lead 分布（窗口统计）。
-        std::uint64_t start_lead_slots = 0;
-        std::uint64_t start_skip_slots = 0;
-        double lead_p50_slots = 0.0;
-        double lead_p99_slots = 0.0;
+        double start_lead_ms = 0.0;
+        double start_skip_ms = 0.0;
+        double lead_p50_ms = 0.0;
+        double lead_p99_ms = 0.0;
         std::uint64_t lead_over_double = 0;
         std::uint64_t forward_jumps = 0;
         // PLC 与解码诊断。
@@ -384,8 +384,8 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t decode_fail_slots = 0;
         double decode_p99_us = 0.0;
         // 归因用：store 冻结时拿到的 target，与 JB 此刻实际的 target。
-        std::uint64_t init_target_slots = 0;
-        std::uint64_t target_now_slots = 0;
+        double init_target_ms = 0.0;
+        double target_now_ms = 0.0;
         std::uint64_t target_changes = 0;
     } playout_store;
 
