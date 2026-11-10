@@ -377,6 +377,7 @@ struct ClientDiagnosticsSnapshot {
         double lead_p50_slots = 0.0;
         double lead_p99_slots = 0.0;
         std::uint64_t lead_over_double = 0;
+        std::uint64_t forward_jumps = 0;
     } playout_store;
 
     struct RemoteFormat {

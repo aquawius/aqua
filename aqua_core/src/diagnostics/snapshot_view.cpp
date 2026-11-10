@@ -475,7 +475,8 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .field("lskip", psv.start_skip_slots)
         .field("lp50", psv.lead_p50_slots, 1)
         .field("lp99", psv.lead_p99_slots, 1)
-        .field("lover", psv.lead_over_double);
+        .field("lover", psv.lead_over_double)
+        .field("fwd", psv.forward_jumps);
     return b.str();
 }
 

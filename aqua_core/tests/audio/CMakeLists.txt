@@ -25,6 +25,7 @@ add_executable(aqua_jitter_buffer_tests
         playout_repro_test.cpp
         playout_stream_test.cpp
         playout_thread_ownership_test.cpp
+        playout_start_depth_test.cpp
         playout_controller_test.cpp
         jitter_buffer_boundary_test.cpp
         jitter_buffer_recovery_regression_test.cpp

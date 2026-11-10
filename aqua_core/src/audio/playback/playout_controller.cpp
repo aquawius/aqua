@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -130,14 +131,12 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     // 先清请求再动状态：生产者看到 None 之后才可能写新的目标序号。
     reanchor_request_.store(0, std::memory_order_release);
 
-    // 去抖 1：冷却窗口内不受理。跳变之后 arrival 流需要时间在新时间线上稳定，
-    // 这段时间里的再次越窗往往只是同一个跳变的余波；连跳每次都是一次可闻断裂。
+    // 去抖 1：冷却窗口内不受理。
     if (pulls_since_reanchor_ < policy_.config().reanchor_cooldown_pulls) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    // 去抖 2：目标必须在播放头之前方（或播放头尚未锚定）。向后的"重锚"没有任何
-    // 收益——floor 单调前进，退回去一个样本也取不回来。
+    // 去抖 2：目标必须在播放头之前方（或播放头尚未锚定）。
     if (clock_.seeded() && target <= clock_.sequence()) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -148,7 +147,6 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
-    // 跳到跳变后的第一包：不重新进入 prefill（这是中途重锚，不是起步）。
     clock_.reanchor_to(target);
     started_ = true;
     pulls_since_reanchor_ = 0;
@@ -230,6 +228,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     }
 
     const auto highest = producer_highest_.load(std::memory_order_relaxed);
+    // 稳态前推检测用的基准（帧总数，见文件末尾的比较）。
+    const auto play_before = clock_.sequence();
+    const auto offset_before = clock_.offset();
+
     const bool ready = clock_.seeded()
         && policy_.ready_to_play(clock_.seeded(), started_, clock_.sequence(), highest);
     if (!ready) {
@@ -240,9 +242,14 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         return result;
     }
 
-    // 开播即目标深度：不要从"最老的包"开始播，否则开播瞬间的积压会被永久保留。
-    // 这不是时间线跳变（epoch 不动），只是选择从哪一槽开始。
-    {
+    // 开播即目标深度：**只做一次**。之后播放头只能按实际消耗的槽前进。
+    //
+    // policy 的 prefill 只是"闸门"（buffered >= target 就放行），闸门打开时 lead
+    // 可能远大于 target；若每拍都往 highest - target 前推，那就是一条未声明的
+    // drop-to-target 丢槽路径。守卫 !started_ 是这条不变量的全部实现。
+    bool started_now = false;
+    if (!started_) {
+        started_now = true;
         const auto target = policy_.config().initial_target_slots;
         if (target != 0 && highest > target) {
             const auto desired = highest - target;
@@ -257,8 +264,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         start_lead_slots_.store(
             static_cast<std::uint32_t>(highest - clock_.sequence()),
             std::memory_order_relaxed);
+        started_ = true;
     }
-    started_ = true;
+
     std::uint32_t produced = 0;
     while (produced < complete_frames) {
         if (clock_.offset() == 0) {
@@ -310,6 +318,16 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             silence_byte_value(silence_byte_), tail);
     }
 
+    // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
+    // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
+    if (!started_now) {
+        const auto frames_before = play_before * frame_count_ + offset_before;
+        const auto frames_after = clock_.sequence() * frame_count_ + clock_.offset();
+        if (frames_after - frames_before != produced) {
+            forward_jumps_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
     result.lead_slots = (highest >= clock_.sequence())
         ? static_cast<std::uint32_t>(highest - clock_.sequence())
         : 0;
@@ -337,16 +355,12 @@ PlayoutController::LeadStats PlayoutController::take_lead_stats() noexcept
     LeadStats stats;
     stats.samples = lead_samples_.exchange(0, std::memory_order_relaxed);
     stats.over_double_target = lead_over_double_target_.exchange(0, std::memory_order_relaxed);
-    if (stats.samples == 0) {
-        for (auto& bucket : lead_hist_) {
-            bucket.store(0, std::memory_order_relaxed);
-        }
-        return stats;
-    }
-    // 读并清零：窗口统计。
     std::array<std::uint32_t, kLeadBuckets> histogram { };
     for (std::size_t i = 0; i < kLeadBuckets; ++i) {
         histogram[i] = lead_hist_[i].exchange(0, std::memory_order_relaxed);
+    }
+    if (stats.samples == 0) {
+        return stats;
     }
     const auto percentile = [&](double q) {
         const auto scaled = std::ceil(static_cast<double>(stats.samples) * q);
@@ -388,6 +402,14 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_.store(0, std::memory_order_relaxed);
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
+    start_lead_slots_.store(0, std::memory_order_relaxed);
+    start_skip_slots_.store(0, std::memory_order_relaxed);
+    forward_jumps_.store(0, std::memory_order_relaxed);
+    lead_samples_.store(0, std::memory_order_relaxed);
+    lead_over_double_target_.store(0, std::memory_order_relaxed);
+    for (auto& bucket : lead_hist_) {
+        bucket.store(0, std::memory_order_relaxed);
+    }
     published_play_sequence_.store(0, std::memory_order_relaxed);
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);

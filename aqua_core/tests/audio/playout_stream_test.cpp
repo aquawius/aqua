@@ -260,3 +260,49 @@ TEST(PlayoutStreamTest, MatchesJitterBufferOnLosslessTrace)
     }
 }
 
+// 开播路径 + 样本级续接 + 字节一致，三者同时覆盖。
+// prefill=3 且先只推 4 包：闸门打开时 lead 恰好等于 target，开播跳不会丢弃任何槽，
+// 因此整条输出仍与参考流逐字节相同。
+TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
+{
+    constexpr std::uint32_t kSlots = 10;
+    constexpr std::uint32_t kPrefill = 3;
+    for (const std::uint32_t callback_frames : { 120u, 175u, 350u }) {
+        auto controller = make_controller(64, policy_with(kPrefill, 3));
+        ASSERT_TRUE(controller != nullptr) << "callback " << callback_frames;
+
+        // 先推 kPrefill+1 包：刚好满足闸门，且 highest - target == playhead → 不跳。
+        std::vector<std::byte> reference;
+        for (std::uint32_t i = 0; i <= kPrefill; ++i) {
+            const auto payload = payload_for(i);
+            ASSERT_EQ(controller->push(static_cast<std::uint16_t>(i), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, payload, i + 1),
+                aqua::net::PacketStorePushResult::Accepted);
+            reference.insert(reference.end(), payload.begin(), payload.end());
+        }
+        std::vector<std::byte> first_out(static_cast<std::size_t>(callback_frames) * kFrameBytes);
+        const auto first = controller->pull(first_out);
+        EXPECT_EQ(first.start_lead_slots, kPrefill) << "开播 lead 应等于 target";
+        EXPECT_EQ(first.start_skip_slots, 0u) << "lead 恰好等于 target 时不应跳过任何槽";
+
+        // 补齐其余槽，然后按 callback 尺寸继续拉，整体与参考流比对。
+        for (std::uint32_t i = kPrefill + 1; i < kSlots; ++i) {
+            const auto payload = payload_for(i);
+            ASSERT_EQ(controller->push(static_cast<std::uint16_t>(i), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, payload, i + 1),
+                aqua::net::PacketStorePushResult::Accepted);
+            reference.insert(reference.end(), payload.begin(), payload.end());
+        }
+
+        std::vector<std::byte> produced(first_out.begin(), first_out.end());
+        while (produced.size() < reference.size()) {
+            std::vector<std::byte> out(static_cast<std::size_t>(callback_frames) * kFrameBytes);
+            EXPECT_EQ(controller->pull(out).frames_filled, callback_frames);
+            produced.insert(produced.end(), out.begin(), out.end());
+        }
+        produced.resize(reference.size());
+        EXPECT_TRUE(std::equal(produced.begin(), produced.end(), reference.begin()))
+            << "callback " << callback_frames << " 开播路径的输出与参考流不同";
+        EXPECT_EQ(controller->forward_jumps(), 0u) << "稳态不得前推播放头";
+    }
+}

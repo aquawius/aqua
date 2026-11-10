@@ -125,6 +125,12 @@ public:
     {
         return start_skip_slots_.load(std::memory_order_relaxed);
     }
+    // 稳态里"播放头被额外前推"的次数（正常应恒为 0）：一旦非 0，说明有
+    // 未声明的裁剪/丢槽路径在跑。
+    [[nodiscard]] std::uint64_t forward_jumps() const noexcept
+    {
+        return forward_jumps_.load(std::memory_order_relaxed);
+    }
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
         std::uint64_t samples = 0;
@@ -206,6 +212,7 @@ private:
     // 开播深度（消费者写，任意线程读）。
     std::atomic<std::uint32_t> start_lead_slots_ { 0 };
     std::atomic<std::uint32_t> start_skip_slots_ { 0 };
+    std::atomic<std::uint64_t> forward_jumps_ { 0 };
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 64;
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };

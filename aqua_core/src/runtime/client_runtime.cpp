@@ -1932,6 +1932,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.lead_p50_slots = lead.p50_slots;
         psv.lead_p99_slots = lead.p99_slots;
         psv.lead_over_double = lead.over_double_target;
+        psv.forward_jumps = playout_store_->forward_jumps();
     }
     // P1.3 播放侧对账窗口（读后清零）。
     if (playout_check_ != nullptr) {
