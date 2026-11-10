@@ -293,7 +293,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     case net::PacketStorePullKind::Missing:
         // PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
         if (decoder_ != nullptr
-            && consecutive_plc_ < policy_.config().max_consecutive_plc) {
+            && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
             const auto plc = decoder_->decode_plc(frame_count_);
             if (plc.size() == slot_bytes_) {
                 std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);

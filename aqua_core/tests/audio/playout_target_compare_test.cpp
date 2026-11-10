@@ -94,7 +94,7 @@ Run run_store(const std::vector<std::pair<std::int64_t, std::uint64_t>>& arrival
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = 6;
     policy.reanchor_after_rejects = 1000;
-    policy.max_consecutive_plc = 0; // 本对照只看"不掩盖时的干涸"，避免 PLC 把 und 抹平
+    policy.max_plc_ms = (0) * 5.0; // 本对照只看"不掩盖时的干涸"，避免 PLC 把 und 抹平
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) {
         return r;

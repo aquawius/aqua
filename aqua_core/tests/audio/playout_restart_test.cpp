@@ -252,7 +252,7 @@ TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = 3;
     policy.reanchor_after_rejects = 1000;
-    policy.max_consecutive_plc = 5;
+    policy.max_plc_ms = (5) * 5.0;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;

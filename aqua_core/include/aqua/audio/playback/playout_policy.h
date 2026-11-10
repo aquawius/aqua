@@ -13,6 +13,8 @@
 //
 // 明确不做（P2.1）：自适应 target、水位带、hold/FILL/DROP 的完整状态机。
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace aqua::audio {
@@ -59,7 +61,10 @@ struct PlayoutPolicyConfig {
     //   缺口 1 包 23.9 dB、2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）。
     // 拐点在 4 与 8 之间：4 包仍可用，8 包已接近静音。取 5 是"比 4 略宽松、
     // 但远未到 8 的无意义区"的折中；若要更保守可取 4。与 JB 的 concealment 上限一致。
-    std::uint32_t max_consecutive_plc = 5;
+    // 连续掩盖的**时长**上限（毫秒）。<= 0 = 关闭 PLC（缺口直接静音）。
+    // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
+    // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
+    double max_plc_ms = 50.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
     std::uint32_t restart_gap_ms = 100;
@@ -71,6 +76,15 @@ struct PlayoutPolicyConfig {
     //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
     //   0 = 调用方未提供 ⇒ 回退到 initial_target_slots（保守：宁可不降，也不掉进"地板 0"）。
     std::uint32_t target_floor_slots = 0;
+    // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。
+    [[nodiscard]] std::uint32_t max_plc_packets(double packet_ms) const noexcept
+    {
+        if (packet_ms <= 0.0 || max_plc_ms <= 0.0) {
+            return 0u;
+        }
+        return std::max(1u,
+            static_cast<std::uint32_t>(std::floor(max_plc_ms / packet_ms)));
+    }
 };
 
 class PlayoutPolicy final {

@@ -158,7 +158,7 @@ TEST(PlayoutDecoderTest, OpusGapYieldsOneMissingSlotOfSilence)
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = 0;
     policy.reanchor_after_rejects = 1000;
-    policy.max_consecutive_plc = 0; // 本测试专门覆盖"没有 PLC"时的静音语义
+    policy.max_plc_ms = (0) * 5.0; // 本测试专门覆盖"没有 PLC"时的静音语义
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -234,7 +234,7 @@ TEST(PlayoutDecoderTest, PlcStopsAfterTheConsecutiveLimit)
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = 0;
     policy.reanchor_after_rejects = 1000;
-    policy.max_consecutive_plc = 2; // 收紧以便测试
+    policy.max_plc_ms = (2) * 5.0; // 收紧以便测试
     auto created = PlayoutController::create(16, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
