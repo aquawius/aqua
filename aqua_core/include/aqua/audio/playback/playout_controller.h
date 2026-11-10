@@ -153,6 +153,19 @@ public:
     // 可选解码钩子：非空时 Packet payload 交给它解成 PCM（PCM 会话保持空）。
     // 解码器必须比本对象活得久；decode() 不得在音频线程分配（由实现保证）。
     void set_decoder(MediaDecoder* decoder) noexcept { decoder_ = decoder; }
+    // ---- 动态 target（设定值）----
+    // 输入是实测抖动，不是播放头误差。每 T 秒评估一次、每次最多变 1 槽；
+    // **只改设定值**：不触发 FILL/DROP、不改播放头，收敛交给速率执行器。
+    struct TargetInput {
+        double tail_p99_ms = 0.0;
+        double stall_peak_ms = 0.0;
+    };
+    void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
+    [[nodiscard]] std::uint32_t target_slots() const noexcept
+    {
+        return current_target_slots_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t target_changes() const noexcept { return target_changes_; }
     [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
@@ -249,6 +262,10 @@ private:
     std::atomic<std::uint64_t> last_seen_extended_ { 0 };
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
+    // 动态 target 状态（消费者独占）。
+    std::atomic<std::uint32_t> current_target_slots_ { 0 };
+    std::uint64_t last_target_eval_ns_ = 0;
+    std::uint64_t target_changes_ = 0;
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
     double pull_interval_ewma_ms_ = 0.0;

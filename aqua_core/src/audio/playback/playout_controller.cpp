@@ -29,6 +29,7 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
 {
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
+    current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -168,6 +169,44 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     return true;
 }
 
+void PlayoutController::update_target(const TargetInput& input, std::uint64_t now_ns) noexcept
+{
+    // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
+    constexpr std::uint64_t kEvalPeriodNs = 5'000'000'000ull;
+    if (last_target_eval_ns_ != 0 && now_ns > last_target_eval_ns_
+        && (now_ns - last_target_eval_ns_) < kEvalPeriodNs) {
+        return;
+    }
+    last_target_eval_ns_ = now_ns;
+
+    // margin 20 ms：远大于单个 callback（5-20 ms）、小于一槽余量的量级；
+    // 取固定值，避免引入新的可调参数风暴。
+    constexpr double kMarginMs = 20.0;
+    const auto observed_ms = std::max(input.tail_p99_ms, input.stall_peak_ms);
+    const auto packet_ms = static_cast<double>(frame_count_) * 1000.0 / 48000.0;
+    if (packet_ms <= 0.0) {
+        return;
+    }
+    const auto desired = static_cast<std::uint32_t>(
+        std::ceil((observed_ms + kMarginMs) / packet_ms));
+    const auto lo = policy_.config().initial_target_slots;
+    const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
+    auto clamped = std::clamp(desired, lo, hi);
+
+    // 每次最多变 1 槽：抖动回落时同样受限，避免 target 跟着抖动来回摆。
+    const auto current = current_target_slots_.load(std::memory_order_relaxed);
+    if (clamped > current + 1) {
+        clamped = current + 1;
+    }
+    else if (current > clamped + 1) {
+        clamped = current - 1;
+    }
+    if (clamped != current) {
+        current_target_slots_.store(clamped, std::memory_order_relaxed);
+        ++target_changes_;
+    }
+}
+
 std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
 {
     // 绝对下限：远大于正常 callback、短于可感知断音。
@@ -292,7 +331,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         if (last_pull_ns_ != 0
             && now_ns > last_pull_ns_
             && (now_ns - last_pull_ns_) >= restart_threshold_ns()) {
-            const auto target = policy_.config().initial_target_slots;
+            const auto target = target_slots();
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
             const auto lead_now = (clock_.seeded() && seen >= clock_.sequence())
@@ -496,6 +535,7 @@ void PlayoutController::reset() noexcept
     current_slot_arrival_ns_ = 0;
     pending_reanchor_ = false;
     pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
+    current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);

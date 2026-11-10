@@ -386,6 +386,7 @@ struct ClientDiagnosticsSnapshot {
         // 归因用：store 冻结时拿到的 target，与 JB 此刻实际的 target。
         std::uint64_t init_target_slots = 0;
         std::uint64_t target_now_slots = 0;
+        std::uint64_t target_changes = 0;
     } playout_store;
 
     struct RemoteFormat {

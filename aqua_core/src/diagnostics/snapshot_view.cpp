@@ -480,6 +480,7 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         // 归因：store 冻结的 target 与 JB 此刻的 target。
         .field("init_tgt", psv.init_target_slots)
         .field("tgt_now", psv.target_now_slots)
+        .field("tgt_chg", psv.target_changes)
         .field("plc", psv.plc_slots)
         .field("plc_fail", psv.plc_fail_slots)
         .field("dec_fail", psv.decode_fail_slots)

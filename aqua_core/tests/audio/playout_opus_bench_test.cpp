@@ -31,7 +31,9 @@ using aqua::audio::PlayoutPolicyConfig;
 
 namespace {
 
-constexpr std::uint32_t kF = 480; // 10 ms 槽
+// F=240（5 ms）：PCM 槽 = 960 B，装得进 store 的单包上限 1400 B；
+// F=480 的 f32 PCM 是 1920 B，会被拒收（长跑 PCM 行读到 0 就是这个原因）。
+constexpr std::uint32_t kF = 240;
 constexpr std::uint32_t kFrameBytes = 4;
 constexpr std::uint32_t kCapacity = 32;
 constexpr std::uint32_t kPullFrames = 512;

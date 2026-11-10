@@ -969,6 +969,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 都在 push strand 上，无跨线程写（JB 侧读原子）。
     auto arrival_observer = 
         [estimator = estimator_, controller = controller_, jb = jb_, packet_ms,
+            store = playout_store_.get(),
             conceal_on = config_.jb_pcm_concealment,
             last_stalls = std::uint64_t { 0 },
             startup_anchored = false, in_storm = false, last_reanchors = std::uint64_t { 0 },
@@ -1044,6 +1045,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 const auto target = controller->update(arrival_ns, penalty_events,
                     estimates.stall_peak_ms, estimates.tail_p99_ms, estimates.stall_events);
                 jb->set_target_slots(target);
+                if (store != nullptr) {
+                    // store 的设定值用同一份实测抖动，但按自己的 5 s 节奏、每次最多 1 槽；
+                    // 只改设定值，不动播放头、不触发 FILL/DROP。
+                    store->update_target(
+                        audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
+                            estimates.stall_peak_ms },
+                        arrival_ns);
+                }
                 // 控制面日志（#10）：风暴模式边沿。storm_hold 只在"下跌被冻结"
                 // 的拍出现，target 不动时风暴的进出完全隐形——这里按
                 // in_storm() 状态做边沿，进出各一行（状态机保证低频，天然节流）。
@@ -1968,7 +1977,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             ? decoder_->take_decode_timing().p99_us
             : 0.0;
         psv.init_target_slots = playout_store_->policy().config().initial_target_slots;
-        psv.target_now_slots = jb_ != nullptr ? jb_->target_slots() : 0;
+        psv.target_now_slots = playout_store_->target_slots();
+        psv.target_changes = playout_store_->target_changes();
         // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。
         if (!start_skip_logged_ && playout_store_->start_skip_slots() != 0) {
             start_skip_logged_ = true;
