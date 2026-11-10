@@ -56,6 +56,8 @@ struct PlayoutPullResult {
     std::uint32_t plc_slots = 0;
     std::uint32_t plc_fail_slots = 0;
     std::uint32_t decode_fail_slots = 0; // 注入了 decoder 但解出的尺寸不对
+    // 流重启后的收敛动作（与网络缺口重锚分开计数）。
+    std::uint64_t stream_restart_reanchor = 0;
     std::uint32_t late = 0;
     std::uint32_t out_of_window = 0;
     bool reanchor = false;
@@ -137,6 +139,11 @@ public:
         return forward_jumps_.load(std::memory_order_relaxed);
     }
     // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
+    // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
+    [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
+    {
+        return stream_restart_reanchor_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint32_t lead_slots() const noexcept
     {
         return published_lead_slots_.load(std::memory_order_relaxed);
@@ -234,6 +241,11 @@ private:
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
+    // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为
+    // 越窗包不会推进 producer_highest_。
+    std::atomic<std::uint64_t> last_seen_extended_ { 0 };
+    std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
+    std::uint64_t last_pull_ns_ = 0;
     MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 64;

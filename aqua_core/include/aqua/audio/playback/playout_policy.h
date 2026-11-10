@@ -59,6 +59,11 @@ struct PlayoutPolicyConfig {
     // 拐点在 4 与 8 之间：4 包仍可用，8 包已接近静音。取 5 是"比 4 略宽松、
     // 但远未到 8 的无意义区"的折中；若要更保守可取 4。与 JB 的 concealment 上限一致。
     std::uint32_t max_consecutive_plc = 5;
+    // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
+    // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
+    std::uint32_t restart_gap_ms = 100;
+    // 恢复时 lead 超过 target 这么多槽才动手——小超出交给速率执行器，别为几槽跳一次。
+    std::uint32_t restart_lead_slots = 4;
 };
 
 class PlayoutPolicy final {

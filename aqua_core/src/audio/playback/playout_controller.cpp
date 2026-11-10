@@ -71,6 +71,14 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 
     std::uint64_t extended = 0;
     const auto result = store_->push(input, extended);
+    // 被拒的越窗包也要记：流中断后它们是"数据其实在更远处"的唯一证据。
+    {
+        std::uint64_t previous = last_seen_extended_.load(std::memory_order_relaxed);
+        while (extended > previous
+            && !last_seen_extended_.compare_exchange_weak(previous, extended,
+                std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    }
 
     if (result == net::PacketStorePushResult::Accepted) {
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
@@ -254,6 +262,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     result.out_of_window = rejected_out_of_window_.exchange(0, std::memory_order_relaxed);
     result.plc_fail_slots = plc_fail_slots_.exchange(0, std::memory_order_relaxed);
     result.decode_fail_slots = decode_fail_slots_.exchange(0, std::memory_order_relaxed);
+    result.stream_restart_reanchor = stream_restart_reanchor_.load(std::memory_order_relaxed);
 
     if (frame_bytes_ == 0 || slot_bytes_ == 0) {
         return result;
@@ -266,6 +275,31 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         clock_.seed(first_accepted_.load(std::memory_order_relaxed), frame_count_);
     }
 
+    // 流中断检测：上一次 pull 到现在隔了多久。设备切换/重启会留下这个空档。
+    if (now_ns != 0) {
+        if (last_pull_ns_ != 0
+            && now_ns > last_pull_ns_
+            && (now_ns - last_pull_ns_) >= static_cast<std::uint64_t>(
+                   policy_.config().restart_gap_ms) * 1'000'000ull) {
+            const auto target = policy_.config().initial_target_slots;
+            const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
+                last_seen_extended_.load(std::memory_order_relaxed));
+            const auto lead_now = (clock_.seeded() && seen >= clock_.sequence())
+                ? static_cast<std::uint32_t>(seen - clock_.sequence() + 1)
+                : 0u;
+            if (lead_now > target + policy_.config().restart_lead_slots) {
+                const auto desired = seen >= target ? seen - target : 0ull;
+                store_->advance_play_floor_to(desired);
+                clock_.jump_to(desired);
+                current_slot_valid_ = false;
+                consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+                stream_restart_reanchor_.fetch_add(1, std::memory_order_relaxed);
+                published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
+                published_lead_slots_.store(target, std::memory_order_relaxed);
+            }
+        }
+        last_pull_ns_ = now_ns;
+    }
     const auto highest = producer_highest_.load(std::memory_order_relaxed);
     // 稳态前推检测用的基准（帧总数，见文件末尾的比较）。
     const auto play_before = clock_.sequence();

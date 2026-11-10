@@ -186,6 +186,8 @@ struct Metrics {
     double lead_last10 = 0.0;  // 末窗 [50s,60s) 的 lead p50
     std::uint64_t ratio_saturated_pulls = 0;
     double max_sample_step = 0.0; // 输出相邻样本的最大跳变（连续性）
+    std::uint64_t max_step_pull = 0;
+    double max_step_after_start = 0.0;
     // 逐拍配对的残差：residual_i = age_i − lead_i × slot。
     double res_p50 = 0.0;
     double res_p99 = 0.0;
@@ -480,6 +482,8 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
     double accum = 0.0;
     std::uint64_t saturated = 0;
     double max_step = 0.0;
+    std::uint64_t max_step_pull = 0; // 出现最大步进的那一拍（用于区分启动瞬态/稳态）
+    double max_step_after_start = 0.0; // 跳过前 10 拍后的最大步进
     std::uint64_t pulls = 0;
 
     std::size_t ai = 0;
@@ -533,7 +537,14 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
             {
                 const auto* samples = reinterpret_cast<const float*>(output.data());
                 for (std::uint32_t i = 1; i < kPullFrames; ++i) {
-                    max_step = std::max(max_step, static_cast<double>(std::abs(samples[i] - samples[i - 1])));
+                    const auto step = static_cast<double>(std::abs(samples[i] - samples[i - 1]));
+                    if (step > max_step) {
+                        max_step = step;
+                        max_step_pull = m.pulls;
+                    }
+                    if (m.pulls > 10) {
+                        max_step_after_start = std::max(max_step_after_start, step);
+                    }
                 }
             }
             const auto lead = static_cast<double>(controller.lead_slots());
@@ -563,6 +574,8 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
     m.lead_last10 = percentile(leads_last, 0.50);
     m.ratio_saturated_pulls = saturated;
     m.max_sample_step = max_step;
+    m.max_step_pull = max_step_pull;
+    m.max_step_after_start = max_step_after_start;
     if (saturated_out != nullptr) {
         *saturated_out = saturated != 0;
     }
@@ -679,8 +692,9 @@ TEST(PlayoutBenchTest, SkewIsCorrectedByTheRateActuator)
         std::printf("SKEW %-9s off: first=%.1f last=%.1f drift=%+.2f slots dry=%llu step=%.4f\n",
             profile_name(profile), off.lead_first10, off.lead_last10, drift_off,
             static_cast<unsigned long long>(off.dry_pulls), off.max_sample_step);
-        std::printf("             on:  first=%.1f last=%.1f drift=%+.2f slots step=%.4f sat=%.1f%%\n",
-            on.lead_first10, on.lead_last10, drift_on, on.max_sample_step, 100.0 * sat_frac);
+        std::printf("             on:  first=%.1f last=%.1f drift=%+.2f slots step=%.4f sat=%.1f%% step_pull=%llu step_after10=%.4f\n",
+            on.lead_first10, on.lead_last10, drift_on, on.max_sample_step, 100.0 * sat_frac,
+            static_cast<unsigned long long>(on.max_step_pull), on.max_step_after_start);
         // 判据 1：rate on 不得单调漂移（≤1 槽）。
         EXPECT_LE(std::abs(drift_on), 1.0)
             << profile_name(profile) << " rate on 仍在漂移";
