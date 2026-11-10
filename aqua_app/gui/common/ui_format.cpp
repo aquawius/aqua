@@ -87,6 +87,17 @@ std::string format_channels(int channels)
     }
 }
 
+std::string format_depth_ms(double ms, std::uint32_t packets)
+{
+    return format_via("%.1f ms（%u 槽）", ms, packets);
+}
+
+std::string format_depth_range_ms(double min_ms, std::uint32_t min_packets, double max_ms,
+    std::uint32_t max_packets)
+{
+    return format_via("%.1f – %.1f ms（%u – %u 槽）", min_ms, max_ms, min_packets, max_packets);
+}
+
 std::string format_ms(double ms)
 {
     if (!std::isfinite(ms)) {

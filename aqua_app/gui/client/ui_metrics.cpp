@@ -795,10 +795,13 @@ void draw_stats_tab(const UiState& s)
         const auto& jb = d.jitter_buffer;
         stat_row(s, live, "水位", "%.1f %%", jb.water_level * 100.0);
         stat_row(s, live, "占用 / 容量", "%u / %u 槽", jb.used_slots, jb.capacity_slots);
-        stat_row(s, live, "领先", "%.1f ms（%u 槽）", jb.lead_ms, jb.lead_slots);
-        stat_row(s, live, "目标", "%.1f ms（%u 槽）", jb.target_ms, jb.target_slots);
-        stat_row(s, live, "目标区间", "%u – %u 槽", d.jitter_control.min_slots,
-            d.jitter_control.max_slots);
+        stat_row_text(s, "领先", format_depth_ms(jb.lead_ms, jb.lead_slots));
+        stat_row_text(s, "目标", format_depth_ms(jb.target_ms, jb.target_slots));
+        stat_row_text(s, "目标区间",
+            format_depth_range_ms(static_cast<double>(d.jitter_control.min_slots) * jb.packet_ms,
+                d.jitter_control.min_slots,
+                static_cast<double>(d.jitter_control.max_slots) * jb.packet_ms,
+                d.jitter_control.max_slots));
         stat_row(s, live, "播放序列", "%llu",
             static_cast<unsigned long long>(jb.play_sequence));
         stat_row(s, live, "最高收到序列", "%llu",
@@ -860,20 +863,26 @@ void draw_stats_tab(const UiState& s)
             true_lead = jb.highest_received_sequence - jb.play_sequence + 1;
         }
         if (live && true_lead > jb.used_slots) {
+            const auto hole_slots = static_cast<std::uint32_t>(true_lead - jb.used_slots);
             stat_row_text(s, "区间空洞",
-                text_of("%llu 槽（领先 %llu − 已占用 %u）",
-                    true_lead - jb.used_slots, true_lead, jb.used_slots));
+                format_depth_ms(static_cast<double>(hole_slots) * jb.packet_ms, hole_slots)
+                    + text_of("（领先 %llu − 已占用 %u）", true_lead, jb.used_slots));
         } else if (live) {
-            stat_row_text(s, "区间空洞", "0 槽（领先范围内都是真音频）");
+            stat_row_text(s, "区间空洞", "0.0 ms（领先范围内都是真音频）");
         }
         stat_row_live_text(s, live, "掩盖 / 拼接开关",
             text_of("%s / %s", ex.conceal_enabled ? "掩盖开" : "掩盖关",
                 ex.splice_enabled ? "拼接 crossfade 开" : "拼接硬切"));
         stat_row_live_text(s, live, "拼接淡入淡出",
             ex.splice_enabled ? text_of("%u 帧", ex.splice_xfade_frames) : std::string("-"));
-        stat_row(s, live, "掩盖上限", "%u 槽", ex.conceal_max_slots);
-        stat_row(s, live, "启动预填充", "%u 槽", ex.startup_slots);
-        stat_row(s, live, "启动初始 target", "%u 槽", ex.initial_target_slots);
+        stat_row_text(s, "掩盖上限",
+            format_depth_ms(static_cast<double>(ex.conceal_max_slots) * jb.packet_ms,
+                ex.conceal_max_slots));
+        stat_row_text(s, "启动预填充",
+            format_depth_ms(static_cast<double>(ex.startup_slots) * jb.packet_ms, ex.startup_slots));
+        stat_row_text(s, "启动初始 target",
+            format_depth_ms(static_cast<double>(ex.initial_target_slots) * jb.packet_ms,
+                ex.initial_target_slots));
         ImGui::EndTable();
     }
 
@@ -890,8 +899,13 @@ void draw_stats_tab(const UiState& s)
         const auto& jc = d.jitter_control;
         stat_row_text(s, "模式", live ? (jc.adaptive ? std::string("自适应") : std::string("固定"))
                                       : std::string("-"));
-        stat_row(s, live, "期望 target", "%u 槽", jc.desired_slots);
-        stat_row(s, live, "可用区间", "%u – %u 槽", jc.min_slots, jc.max_slots);
+        stat_row_text(s, "期望 target",
+            format_depth_ms(static_cast<double>(jc.desired_slots) * d.jitter_buffer.packet_ms,
+                jc.desired_slots));
+        stat_row_text(s, "可用区间",
+            format_depth_range_ms(static_cast<double>(jc.min_slots) * d.jitter_buffer.packet_ms,
+                jc.min_slots, static_cast<double>(jc.max_slots) * d.jitter_buffer.packet_ms,
+                jc.max_slots));
         std::string bound = "-";
         if (live) {
             bound = jc.floor_bound ? "下限抬起" : (jc.cap_bound ? "上限夹住" : "—");
@@ -963,6 +977,39 @@ void draw_stats_tab(const UiState& s)
     ImGui::TextDisabled("静音帧是 JB 为修正时间轴（预滚 / 低水位 Hold）主动吐的，"
                         "与「欠载」（没数据可用）不同口径；欠载 / 掩盖 / 拼接的计数在「抖动缓冲」。");
 
+    // ---- 存储播放（--playout-store）----
+    // 仅当这条路径真的在跑时出现：它描述的是"谁在持时、谁在播"，
+    // 路径没启用时这一节不存在（画一排 "-" 只会让人以为它在工作）。
+    if (d.playout_store.enabled) {
+        const auto& ps = d.playout_store;
+        ImGui::SeparatorText("存储播放");
+        if (begin_stat_table("##stats_store")) {
+            stat_row_text(s, "起始深度", format_ms(ps.start_lead_ms));
+            stat_row_text(s, "跳过", format_ms(ps.start_skip_ms));
+            stat_row_text(s, "lead p50 / p99",
+                text_of("%.1f / %.1f ms", ps.lead_p50_ms, ps.lead_p99_ms));
+            stat_row_text(s, "当前 target", format_ms(ps.target_now_ms));
+            stat_row_text(s, "影子 target（空转 JB 的估计）", format_ms(ps.init_target_ms));
+            stat_row(s, live, "目标变更 / epoch", "%llu / %llu",
+                static_cast<unsigned long long>(ps.target_changes),
+                static_cast<unsigned long long>(ps.epoch));
+            stat_row(s, live, "重锚 / 前跳", "%llu / %llu",
+                static_cast<unsigned long long>(ps.reanchors),
+                static_cast<unsigned long long>(ps.forward_jumps));
+            stat_row(s, live, "late / 越窗", "%llu / %llu",
+                static_cast<unsigned long long>(ps.late),
+                static_cast<unsigned long long>(ps.out_of_window));
+            stat_row(s, live, "missing · plc · fail", "%llu · %llu · %llu",
+                static_cast<unsigned long long>(ps.missing_slots),
+                static_cast<unsigned long long>(ps.plc_slots),
+                static_cast<unsigned long long>(ps.plc_fail_slots));
+            stat_row_text(s, "decode p99", text_of("%.1f µs", ps.decode_p99_us));
+            stat_row(s, live, "超过 2× target", "%llu",
+                static_cast<unsigned long long>(ps.lead_over_double));
+        }
+        ImGui::TextDisabled("--playout-store 生效时显示；JB 只是空转的影子，不持时也不播放。");
+    }
+
     // ---- 输出设备（后端能力 + 输出侧延迟 + 事件卫生）----
     ImGui::SeparatorText("输出设备");
     if (begin_stat_table("##stats_outdev")) {
@@ -990,9 +1037,14 @@ void draw_stats_tab(const UiState& s)
         if (live && info.sample_rate > 0) {
             const double padding_ms = static_cast<double>(info.current_padding_frames) * 1000.0
                 / static_cast<double>(info.sample_rate);
-            stat_row_text(s, "本机延迟（合计）",
-                text_of("%.1f ms = 缓冲 %.1f + 设备 %.1f",
-                    d.jitter_buffer.lead_ms + padding_ms, d.jitter_buffer.lead_ms, padding_ms));
+            // store 生效时 jb.lead_ms 是空转 JB 的影子值，不是实际播放深度。
+            const bool store_active = d.playout_store.enabled;
+            const double buffer_ms = store_active ? d.playout_store.lead_p99_ms
+                                                  : d.jitter_buffer.lead_ms;
+            stat_row_text(s, store_active ? "本机延迟（合计，含 store 缓冲 p99）"
+                                          : "本机延迟（合计，含 JB 缓冲）",
+                text_of("%.1f ms = 缓冲 %.1f + 设备 %.1f", buffer_ms + padding_ms, buffer_ms,
+                    padding_ms));
         } else {
             stat_row_text(s, "本机延迟（合计）", "-");
         }
