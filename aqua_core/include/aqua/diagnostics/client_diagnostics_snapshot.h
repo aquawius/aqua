@@ -99,6 +99,9 @@ struct ClientDiagnosticsSnapshot {
         double decode_p99_us = 0.0;
         double decode_max_us = 0.0;
         std::uint32_t capacity_slots = 0;
+        // 包时长（毫秒）：在快照边界由 frame_count * 1000 / sample_rate 一次算出。
+        // 所有 slot→ms 换算都读它，不再用 target_ms / target_slots 反推。
+        double packet_ms = 0.0;
         std::uint64_t reanchor_count = 0;
         std::uint64_t reanchor_requests = 0;
         std::uint64_t reanchor_cancels = 0;

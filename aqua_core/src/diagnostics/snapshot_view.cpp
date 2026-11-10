@@ -492,7 +492,9 @@ std::string ClientSnapshotView::render_jc(const ClientDiagnosticsSnapshot& s) co
 {
     const auto& jc = s.jitter_control;
     const auto& jb = s.jitter_buffer;
-    const double packet_ms = jb.target_slots != 0 ? jb.target_ms / static_cast<double>(jb.target_slots) : 0.0;
+    // packet_ms 由快照边界给出（单一真相）；不再用 target_ms / target_slots 反推——
+    // target_slots == 0（固定模式 / holding 早期）时那会退化成 0.0。
+    const double packet_ms = jb.packet_ms;
     FieldBlock b;
     b.field("adaptive", jc.adaptive)
         .field("desired", jc.desired_slots)
