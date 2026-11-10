@@ -33,7 +33,7 @@ constexpr std::uint32_t kFrameBytes = 4;
 TEST(PlayoutLeadUnderflowTest, DrainedBufferReportsZeroLead)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     auto created = PlayoutController::create(16, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -76,7 +76,7 @@ TEST(PlayoutLeadUnderflowTest, DrainedBufferReportsZeroLead)
 TEST(PlayoutLeadUnderflowTest, RateActuatorSeesZeroLeadWhenDrained)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     auto created = PlayoutController::create(16, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -87,7 +87,6 @@ TEST(PlayoutLeadUnderflowTest, RateActuatorSeesZeroLeadWhenDrained)
     config.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
     config.packet_ms = 5.0;
     config.sample_rate = 48000;
-    config.target_slots = 2;
     config.rate_control = true;
     config.max_frames = 512;
     StorePlaybackStage stage;

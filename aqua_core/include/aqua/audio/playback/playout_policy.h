@@ -8,7 +8,7 @@
 // controller"。先把边界立起来，接的时候只换实现，不动时钟与存储。
 //
 // 本切片只做：
-//   1. 起步 prefill：攒够 initial_target_slots 才开始推进播放头；
+//   1. 起步 prefill：攒够 initial_target_ms 才开始推进播放头；
 //   2. 重锚判定：连续越窗达到阈值时给出"要重锚"。
 //
 // 明确不做（P2.1）：自适应 target、水位带、hold/FILL/DROP 的完整状态机。
@@ -47,7 +47,9 @@ enum class PlayoutReanchorReason : std::uint8_t {
 struct PlayoutPolicyConfig {
     // 起步前要攒够的槽数。P2.0 由外部注入（JB 的起步 target = max(min_target,
     // 几何地板 + 1)）；P2.1 会换成自适应的值。
-    std::uint32_t initial_target_slots = 7;
+    // 起步门槛（毫秒）：攒够这么多音频才开始推进播放头。由 runtime 注入
+    // （= JB 起步 target × packet_ms）；默认 30 ms 只服务产品装配，测试必须显式给值。
+    double initial_target_ms = 30.0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
     std::uint32_t reanchor_after_rejects = 3;
@@ -65,6 +67,9 @@ struct PlayoutPolicyConfig {
     // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
     // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
     double max_plc_ms = 50.0;
+    // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
+    // 目标水位必须能扛过"一个块没有新包"，否则结构性欠载。10 ms = 常见采集块。
+    double capture_block_ms = 10.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
     std::uint32_t restart_gap_ms = 100;
@@ -74,8 +79,11 @@ struct PlayoutPolicyConfig {
     // 动态 target 的**下界**（槽）。定义：
     //   "target 只需覆盖实测抖动 + 余量"，所以稳态允许回落到与 JB 同一水平。
     //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
-    //   0 = 调用方未提供 ⇒ 回退到 initial_target_slots（保守：宁可不降，也不掉进"地板 0"）。
-    std::uint32_t target_floor_slots = 0;
+    //   0 = 用公式下限 block_ms + packet_ms（不再回退起步值）。
+    // 动态 target 的下界（毫秒）。**0 = 公式下限 block_ms + packet_ms**：
+    // target 的意义是"覆盖实测抖动 + 一个到达块 + 一个包的相位余量"，不是
+    // "永远不低于开播时那个值"。非 0 时按给定值兜底（例如几何地板）。
+    double target_floor_ms = 0.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
     // 跨过 56 ms，固定值等于没有冷却。EWMA 未建立（第一拍）时退回固定下限。
@@ -85,6 +93,18 @@ struct PlayoutPolicyConfig {
             return reanchor_cooldown_ms;
         }
         return std::max(reanchor_cooldown_ms, 2.0 * pull_interval_ewma_ms);
+    }
+    [[nodiscard]] std::uint32_t target_packets(double packet_ms) const noexcept
+    {
+        if (packet_ms <= 0.0) {
+            return 1u;
+        }
+        // 0 表示"不预填充"（测试与"立即开播"的配置需要它）；正数才钳到至少 1 包。
+        if (initial_target_ms <= 0.0) {
+            return 0u;
+        }
+        const auto packets = static_cast<std::uint32_t>(std::ceil(initial_target_ms / packet_ms));
+        return std::max(1u, packets);
     }
     // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。
     [[nodiscard]] std::uint32_t max_plc_packets(double packet_ms) const noexcept
@@ -106,10 +126,7 @@ public:
 
     [[nodiscard]] const PlayoutPolicyConfig& config() const noexcept { return config_; }
 
-    void set_initial_target_slots(std::uint32_t slots) noexcept
-    {
-        config_.initial_target_slots = slots;
-    }
+    void set_initial_target_ms(double ms) noexcept { config_.initial_target_ms = ms; }
 
     // 起步判定：**只约束开始，不约束继续**。
     //
@@ -118,7 +135,7 @@ public:
     // 并推进时间线，而不是把播放头冻住。冻住会让会话永久静音且时间线不再前进
     // （双线程测试实测：6000 次调用里 5923 次 holding）。
     [[nodiscard]] bool ready_to_play(bool seeded, bool started,
-        std::uint64_t playhead_sequence, std::uint64_t highest_accepted) const noexcept
+        std::uint64_t buffered_packets, std::uint64_t target_packets) const noexcept
     {
         if (!seeded) {
             return false;
@@ -126,11 +143,7 @@ public:
         if (started) {
             return true;
         }
-        if (highest_accepted < playhead_sequence) {
-            return false;
-        }
-        const auto buffered = highest_accepted - playhead_sequence;
-        return buffered >= config_.initial_target_slots;
+        return buffered_packets >= target_packets;
     }
 
     // 连续越窗是否已经构成"时间线跳变"。只认连续计数，单次抖动不触发。

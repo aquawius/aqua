@@ -34,7 +34,7 @@ std::vector<std::byte> payload_for(std::uint64_t seq)
 std::unique_ptr<PlayoutController> make_controller(std::uint32_t capacity = 32)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 3.6458333333333335;
     policy.reanchor_after_rejects = 3;
     auto created = PlayoutController::create(capacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);

@@ -92,7 +92,7 @@ Run run_store(const std::vector<std::pair<std::int64_t, std::uint64_t>>& arrival
 {
     Run r;
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = (0) * 5.0; // 本对照只看"不掩盖时的干涸"，避免 PLC 把 und 抹平
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -136,7 +136,7 @@ Run run_store(const std::vector<std::pair<std::int64_t, std::uint64_t>>& arrival
         r.leads.push_back(static_cast<double>(controller.lead_slots()));
         next_pull_ns += static_cast<std::int64_t>(kPullMs * kNsPerMs);
     }
-    r.target = controller.target_slots();
+    r.target = controller.target_packets();
     r.forward_jumps = controller.forward_jumps();
     return r;
 }

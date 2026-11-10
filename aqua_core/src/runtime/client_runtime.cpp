@@ -871,10 +871,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // 速率执行器现在也接在 store 路径上：不再要求 identity。
         // 需要逐字节对账的 --playout-store-check 仍然要求 identity（见下）。
         audio::PlayoutPolicyConfig policy;
-        policy.initial_target_slots = jb_->target_slots();
+        // 起步门槛：JB 的槽数换算成毫秒（毫秒才是策略层的单位）。
+        policy.initial_target_ms = static_cast<double>(jb_->target_slots()) * packet_ms_;
         // 动态 target 的下界：几何地板（一次 callback 至少要消耗的槽数）。
         // 没拿到（0）时 policy 会回退到起步值，不会掉进"地板 0"。
-        policy.target_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
+        // 几何地板 × 包时长；0 保持 0（= 用 target 公式的下限）。
+        policy.target_floor_ms = static_cast<double>(
+            applied_geometric_floor_slots_.load(std::memory_order_relaxed))
+            * packet_ms_;
         auto store_player = audio::PlayoutController::create(jb_->capacity_slots(),
             frame_count_, format.frame_bytes(), format.silence_byte(), policy);
         if (!store_player) {
@@ -896,7 +900,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             stage_config.encoding = format.encoding;
             stage_config.packet_ms = packet_ms_;
             stage_config.sample_rate = connect_result_.audio_format.sample_rate;
-            stage_config.target_slots = policy.initial_target_slots;
             stage_config.rate_control = rate_control_enabled_;
             stage_config.actuator = config_.jb_rate_actuator;
             stage_config.max_frames = static_cast<std::uint32_t>(
@@ -908,7 +911,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             }
         }
         log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
-            policy.initial_target_slots, jb_->capacity_slots());
+            policy.initial_target_ms, jb_->capacity_slots());
     }
     // P1.3 播放侧对账：与 JB 同容量、同几何。只有显式开启才创建。
     playout_check_.reset();
@@ -1983,8 +1986,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.decode_p99_us = decoder_ != nullptr
             ? decoder_->take_decode_timing().p99_us
             : 0.0;
-        psv.init_target_slots = playout_store_->policy().config().initial_target_slots;
-        psv.target_now_slots = playout_store_->target_slots();
+        psv.init_target_slots = playout_store_->policy().config().target_packets(packet_ms_);
+        psv.target_now_slots = playout_store_->target_packets();
         psv.target_changes = playout_store_->target_changes();
         // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。
         if (!start_skip_logged_ && playout_store_->start_skip_slots() != 0) {
@@ -1993,7 +1996,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
                 "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
                 static_cast<double>(playout_store_->start_skip_slots()) * packet_ms_,
-                playout_store_->policy().config().initial_target_slots);
+                playout_store_->policy().config().target_packets(packet_ms_));
         }    }
     // P1.3 播放侧对账窗口（读后清零）。
     if (playout_check_ != nullptr) {

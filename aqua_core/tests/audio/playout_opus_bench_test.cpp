@@ -110,7 +110,7 @@ Result run_profile(bool gaps)
     }
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 5;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) {
@@ -298,7 +298,7 @@ TEST(PlayoutOpusBenchTest, TenMinuteRunKeepsDepthStable)
         ASSERT_TRUE(!opus || (encoder != nullptr && decoder != nullptr));
 
         PlayoutPolicyConfig policy;
-        policy.initial_target_slots = 6;
+        policy.initial_target_ms = 6 * 5;
         policy.reanchor_after_rejects = 3;
         auto created = PlayoutController::create(64, kF, kFrameBytes, std::byte { 0 }, policy);
         ASSERT_TRUE(created.has_value());

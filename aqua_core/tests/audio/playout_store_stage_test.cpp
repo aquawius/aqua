@@ -50,8 +50,7 @@ StorePlaybackConfig config_for(bool rate_control, std::uint32_t max_frames)
     config.frame_bytes = kFrameBytes;
     config.channels = 1;
     config.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
-    config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
-    config.target_slots = 6;
+    config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0; 
     config.rate_control = rate_control;
     config.actuator = aqua::audio::RateActuatorConfig { };
     config.max_frames = max_frames;
@@ -65,7 +64,7 @@ TEST(StorePlaybackStageTest, IdentityIsByteExactForEverySize)
 {
     for (const std::uint32_t frames : { 120u, 175u, 336u, 512u }) {
         PlayoutPolicyConfig policy;
-        policy.initial_target_slots = 3;
+        policy.initial_target_ms = 3 * 3.6458333333333335;
         auto direct = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
             std::byte { 0 }, policy);
         auto staged = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
@@ -96,7 +95,7 @@ TEST(StorePlaybackStageTest, IdentityIsByteExactForEverySize)
 TEST(StorePlaybackStageTest, RatePathAlwaysDeliversExactlyKFrames)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
     auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -116,7 +115,7 @@ TEST(StorePlaybackStageTest, RatePathAlwaysDeliversExactlyKFrames)
 TEST(StorePlaybackStageTest, ScratchShortageFallsBackAndCounts)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
     auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -137,7 +136,7 @@ TEST(StorePlaybackStageTest, ScratchShortageFallsBackAndCounts)
 TEST(StorePlaybackStageTest, FallbackStillReportsDiagnostics)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 1;
+    policy.initial_target_ms = 1 * 3.6458333333333335;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(8, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
@@ -161,7 +160,7 @@ TEST(StorePlaybackStageTest, FallbackStillReportsDiagnostics)
 TEST(StorePlaybackStageTest, FramesFilledSemanticsAreExplicit)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 3.6458333333333335;
     auto identity_ctl = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
     auto rate_ctl = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
@@ -188,7 +187,7 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
 {
     constexpr std::uint32_t kMaxFrames = 8192;
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
     auto created = PlayoutController::create(64, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     feed(**created, 0, 64);

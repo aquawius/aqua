@@ -84,7 +84,7 @@ Outcome run_restart(double pause_ms, bool rate_control, bool opus)
     }
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 5;
     policy.reanchor_after_rejects = 1000; // 本测试只关心流中断
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) {
@@ -99,8 +99,7 @@ Outcome run_restart(double pause_ms, bool rate_control, bool opus)
     stage_config.frame_bytes = kFrameBytes;
     stage_config.channels = 1;
     stage_config.encoding = AudioEncoding::PCM_F32LE;
-    stage_config.packet_ms = kSlotMs;
-    stage_config.target_slots = policy.initial_target_slots;
+    stage_config.packet_ms = kSlotMs; 
     stage_config.rate_control = rate_control;
     stage_config.max_frames = 8192;
     StorePlaybackStage stage;
@@ -250,7 +249,7 @@ TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
 {
     // 用已知能触发 PLC 的序列（缺 slot 2），先让计数非零，再断言中断把它清零。
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 3;
+    policy.initial_target_ms = 3 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = (5) * 5.0;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -299,7 +298,7 @@ TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
 TEST(PlayoutRestartTest, HundredMillisecondCallbacksDoNotLookLikeAStall)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
+    policy.initial_target_ms = 6 * 5;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -329,7 +328,7 @@ namespace {
 std::uint32_t restart_reanchors_for_buffered_packets(std::uint32_t packets)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2; // prefill=2：第一拍真的播出去，playhead=1
+    policy.initial_target_ms = 2 * 5; // prefill=2：第一拍真的播出去，playhead=1
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) { return 0; }
@@ -374,7 +373,7 @@ TEST(PlayoutRestartLeadTest, AboveTheThresholdReanchors)
 TEST(PlayoutRestartLeadTest, SampleRateFlowsIntoPacketMsAndTheBoundary)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());

@@ -40,7 +40,7 @@ std::unique_ptr<PlayoutController> make_controller(std::uint32_t capacity = 32)
     // 这些单元测试刻意关掉起步 prefill（prefill=0 = 收到第一包就开始），
     // 否则"推一包再 pull"的用例会一直停在 holding。
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 0.16666666666666666;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(capacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);

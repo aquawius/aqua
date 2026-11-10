@@ -46,7 +46,7 @@ TEST(PlayoutStartDepthTest, JumpHappensOnceAndSteadyStateNeverTrims)
 {
     constexpr std::uint32_t kTarget = 3;
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = kTarget;
+    policy.initial_target_ms = static_cast<double>(kTarget) * 3.6458333333333335;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);

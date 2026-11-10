@@ -62,7 +62,7 @@ bool slot_is_intact(const std::byte* slot, std::uint64_t seq)
 TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 3.6458333333333335;
     policy.reanchor_after_rejects = 1000; // 本测试不让它重锚
     auto created = PlayoutController::create(8, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -121,7 +121,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
     std::vector<Outcome> outcomes;
     for (int run = 0; run < 100; ++run) {
         PlayoutPolicyConfig policy;
-        policy.initial_target_slots = 0;
+        policy.initial_target_ms = 0 * 3.6458333333333335;
         policy.reanchor_after_rejects = 1;   // 一跳就请求，便于精确定位
         policy.reanchor_cooldown_ms = 56.0; // 8 个 336 帧 callback ≈ 56 ms  // 与被测默认值一致
         auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
@@ -228,7 +228,7 @@ TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSu
 TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 3.6458333333333335;
     policy.reanchor_after_rejects = 1000; // 不在压力测试里断言重锚行为
     auto created = PlayoutController::create(64, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);

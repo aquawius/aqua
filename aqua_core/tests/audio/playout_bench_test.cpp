@@ -316,7 +316,7 @@ Metrics run_jitter_buffer_adaptive(const Trace& trace, double* converged_target)
     params.stall_peak_cap_slots = aqua::config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS;
     params.underrun_penalty_per_event = aqua::config::JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS;
     params.geometric_floor_slots = (kPullFrames + kFrameCount - 1) / kFrameCount;
-    params.initial_target_slots = 7;
+    params.initial_target_slots = 7 * 3.6458333333333335;
     TargetController controller(params);
 
     Metrics m;
@@ -382,7 +382,7 @@ Metrics run_jitter_buffer_adaptive(const Trace& trace, double* converged_target)
 Metrics run_store(const Trace& trace, std::uint32_t target_slots)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = target_slots;
+    policy.initial_target_ms = static_cast<double>(target_slots) * 3.6458333333333335;
     policy.reanchor_after_rejects = 3;
     auto created = PlayoutController::create(kCapacitySlots, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
@@ -450,7 +450,7 @@ Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate
     bool* saturated_out = nullptr, double seconds = kSeconds)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = target_slots;
+    policy.initial_target_ms = static_cast<double>(target_slots) * 3.6458333333333335;
     policy.reanchor_after_rejects = 3;
     auto created = PlayoutController::create(kCapacitySlots, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);

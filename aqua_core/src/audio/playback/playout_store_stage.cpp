@@ -81,7 +81,8 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
             / static_cast<double>(config_.sample_rate)
         : 0.0;
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
-    const double target_ms = static_cast<double>(controller_->target_slots()) * config_.packet_ms;
+    const double target_ms = static_cast<double>(controller_->target_packets())
+        * config_.packet_ms;
     const double ratio = actuator_.update(lead_ms, target_ms, dt_ms);
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {

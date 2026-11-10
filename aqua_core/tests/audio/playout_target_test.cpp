@@ -29,8 +29,8 @@ constexpr std::uint64_t kSecond = 1'000'000'000ull;
 std::unique_ptr<PlayoutController> make(std::uint32_t initial, std::uint32_t floor_slots = 0)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = initial;
-    policy.target_floor_slots = floor_slots;
+    policy.initial_target_ms = static_cast<double>(initial) * 5;
+    policy.target_floor_ms = static_cast<double>(floor_slots) * 5;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     if (!created) {
         return nullptr;
@@ -54,28 +54,28 @@ TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
 {
     auto controller = make(6);
     ASSERT_NE(controller, nullptr);
-    EXPECT_EQ(controller->target_slots(), 6u) << "起步值必须是 initial_target_slots";
+    EXPECT_EQ(controller->target_packets(), 6u) << "起步值必须是 initial_target_slots";
 
     std::uint64_t now = kSecond;
     // 轻抖动：ceil((2+20)/5)=5 → 低于 floor(6) → 钳到 6，不动。
     evaluate(*controller, now, 2.0, 1);
-    EXPECT_EQ(controller->target_slots(), 6u);
+    EXPECT_EQ(controller->target_packets(), 6u);
 
     // 重抖动：ceil((40+20)/5)=12。上升需连续 2 次确认。
     evaluate(*controller, now, 40.0, 1);
-    EXPECT_EQ(controller->target_slots(), 6u) << "第 1 次评估只计票";
+    EXPECT_EQ(controller->target_packets(), 6u) << "第 1 次评估只计票";
     evaluate(*controller, now, 40.0, 1);
-    EXPECT_EQ(controller->target_slots(), 7u) << "连续 2 次确认后 +1 槽";
+    EXPECT_EQ(controller->target_packets(), 7u) << "连续 2 次确认后 +1 槽";
 
     // 一直抬到 capacity/2 = 16。
     evaluate(*controller, now, 200.0, 40);
-    EXPECT_EQ(controller->target_slots(), kCapacity / 2) << "上限是半窗";
+    EXPECT_EQ(controller->target_packets(), kCapacity / 2) << "上限是半窗";
 
     // 下降需连续 6 次确认。
     evaluate(*controller, now, 2.0, 5);
-    EXPECT_EQ(controller->target_slots(), kCapacity / 2) << "不足 6 次确认不得下降";
+    EXPECT_EQ(controller->target_packets(), kCapacity / 2) << "不足 6 次确认不得下降";
     evaluate(*controller, now, 2.0, 1);
-    EXPECT_EQ(controller->target_slots(), kCapacity / 2 - 1);
+    EXPECT_EQ(controller->target_packets(), kCapacity / 2 - 1);
 }
 
 // 2) 下界 = 几何地板：F=480 时公式下限 ceil(20/10)=2，地板 3 才会真正起作用。
@@ -83,24 +83,30 @@ TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
 TEST(PlayoutTargetTest, FloorBindsWhenTheMarginIsSmallerThanTheFloor)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 6;
-    policy.target_floor_slots = 3;
+    policy.initial_target_ms = 6 * 5;
+    // 本用例 F=480（10 ms 包）：旧 3 槽 = 30.0 ms，不是 15.0（那是 5 ms 包的换算）。
+    policy.target_floor_ms = 3 * 10.0;
     auto created = PlayoutController::create(kCapacity, 480, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     auto controller = std::move(*created);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 0.0, 60);
-    EXPECT_EQ(controller->target_slots(), 3u) << "公式下限 2 应被几何地板 3 兜住";
+    EXPECT_EQ(controller->target_packets(), 3u) << "公式下限 2 应被几何地板 3 兜住";
 }
 
 // 3) 未提供地板（0）时回退到起步值，不能掉进"地板 0"。
-TEST(PlayoutTargetTest, MissingFloorFallsBackToTheStartupValue)
+// 语义变更（不是回归）：target_floor_ms = 0 现在表示"用公式下限 block + packet"，
+// 不再回退到起步值。本用例 F=240（5 ms 包）、block = 10 ms：
+//   公式下限 = ceil((10 + 5) / 5) = 3 包；
+//   而 update_target 仍带 kMarginMs = 20（下一步才删），desired = ceil((0 + 20) / 5) = 4 包，
+//   高于下限，所以稳态落在 4 包。
+TEST(PlayoutTargetTest, MissingFloorUsesTheFormulaFloor)
 {
     auto controller = make(6, 0);
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 0.0, 60);
-    EXPECT_EQ(controller->target_slots(), 6u) << "未配置地板时必须回退到起步值";
+    EXPECT_EQ(controller->target_packets(), 4u) << "0 = 公式下限（3 包），desired 20 ms = 4 包";
 }
 
 // 4) 抖动突变：10 s 内跟上（+1 槽），且不前推播放头。
@@ -110,9 +116,9 @@ TEST(PlayoutTargetTest, JitterStepRaisesTargetWithinTenSeconds)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 2.0, 12);
-    const auto light = controller->target_slots();
+    const auto light = controller->target_packets();
     evaluate(*controller, now, 40.0, 2); // 10 s
-    const auto after_10s = controller->target_slots();
+    const auto after_10s = controller->target_packets();
     std::printf("TARGET light=%u after10s=%u changes=%llu\n", light, after_10s,
         static_cast<unsigned long long>(controller->target_changes()));
     EXPECT_GE(after_10s, light + 1) << "10 s 内没有跟上抖动变化";
@@ -126,12 +132,12 @@ TEST(PlayoutTargetTest, JitterRecoveryFallsBackSlowly)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 200.0, 40);
-    const auto high = controller->target_slots();
+    const auto high = controller->target_packets();
     ASSERT_EQ(high, kCapacity / 2);
     const auto changes_before = controller->target_changes();
 
     evaluate(*controller, now, 2.0, 6); // 30 s
-    const auto after_30s = controller->target_slots();
+    const auto after_30s = controller->target_packets();
     const auto changes = controller->target_changes() - changes_before;
     std::printf("TARGET recovery high=%u after30s=%u changes=%llu\n", high, after_30s,
         static_cast<unsigned long long>(changes));
@@ -146,7 +152,7 @@ TEST(PlayoutTargetTest, ReadyGateStillUsesTheInitialTarget)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 200.0, 40);
-    ASSERT_GT(controller->target_slots(), 6u);
+    ASSERT_GT(controller->target_packets(), 6u);
 
     for (std::uint64_t slot = 0; slot < 3; ++slot) {
         std::vector<std::byte> payload(static_cast<std::size_t>(kF) * kFrameBytes, std::byte { 1 });

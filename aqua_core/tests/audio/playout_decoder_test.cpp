@@ -90,7 +90,7 @@ Encoded encode_slots()
 TEST(PlayoutDecoderTest, WithoutDecoderPcmStaysByteExact)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -119,7 +119,7 @@ TEST(PlayoutDecoderTest, OpusOutOfOrderDecodesIdentically)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -156,7 +156,7 @@ TEST(PlayoutDecoderTest, OpusGapYieldsOneMissingSlotOfSilence)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = (0) * 5.0; // 本测试专门覆盖"没有 PLC"时的静音语义
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -197,7 +197,7 @@ TEST(PlayoutDecoderTest, PlcReplacesSilenceForASingleGap)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -232,7 +232,7 @@ TEST(PlayoutDecoderTest, PlcStopsAfterTheConsecutiveLimit)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = (2) * 5.0; // 收紧以便测试
     auto created = PlayoutController::create(16, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -262,7 +262,7 @@ TEST(PlayoutDecoderTest, InvalidPayloadFailsInsteadOfPlayingRawBytes)
     const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
     ASSERT_NE(decoder, nullptr);
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
+    policy.initial_target_ms = 0 * 5;
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());

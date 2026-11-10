@@ -42,7 +42,7 @@ std::vector<std::byte> payload_for(std::uint64_t seq)
 PlayoutPolicyConfig policy_with(std::uint32_t prefill = 0, std::uint32_t rejects = 3)
 {
     PlayoutPolicyConfig cfg;
-    cfg.initial_target_slots = prefill;
+    cfg.initial_target_ms = static_cast<double>(prefill) * 3.6458333333333335;
     cfg.reanchor_after_rejects = rejects;
     return cfg;
 }

@@ -28,10 +28,12 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     , slot_bytes_(frame_count * frame_bytes)
     , silence_byte_(silence_byte)
 {
+    packet_ms_ = static_cast<double>(frame_count) * 1000.0 / static_cast<double>(sample_rate_);
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
-    current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
+    current_target_packets_.store(policy_.config().target_packets(packet_ms()),
+        std::memory_order_relaxed);
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -194,21 +196,23 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     const auto desired = static_cast<std::uint32_t>(
         std::ceil((observed_ms + kMarginMs) / packet_ms));
     // 下界 = 几何地板（调用方给），未提供则回退到起步值——保守优先。
-    const auto lo = policy_.config().target_floor_slots != 0
-        ? policy_.config().target_floor_slots
-        : policy_.config().initial_target_slots;
+    const auto lo_ms = policy_.config().target_floor_ms > 0.0
+        ? policy_.config().target_floor_ms
+        : policy_.config().capture_block_ms + packet_ms_;
+    const auto lo = static_cast<std::uint32_t>(
+        std::max(1.0, std::ceil(lo_ms / packet_ms_)));
     const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
     auto clamped = std::clamp(desired, lo, hi);
 
     // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
     // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
     // 每次仍最多 1 槽。
-    const auto current = current_target_slots_.load(std::memory_order_relaxed);
+    const auto current = current_target_packets_.load(std::memory_order_relaxed);
     if (clamped > current) {
         target_fall_votes_ = 0;
         if (++target_rise_votes_ >= 2) {
             target_rise_votes_ = 0;
-            current_target_slots_.store(current + 1, std::memory_order_relaxed);
+            current_target_packets_.store(current + 1, std::memory_order_relaxed);
             ++target_changes_;
         }
     }
@@ -216,7 +220,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         target_rise_votes_ = 0;
         if (++target_fall_votes_ >= 6) {
             target_fall_votes_ = 0;
-            current_target_slots_.store(current - 1, std::memory_order_relaxed);
+            current_target_packets_.store(current - 1, std::memory_order_relaxed);
             ++target_changes_;
         }
     }
@@ -353,7 +357,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             // 严格大于：100 ms callback 的正常间隔恰好等于 restart_gap_ms 的默认值，
             // 用 >= 会把每一次正常 pull 都判成停顿，EWMA 永远建立不起来。
             && (now_ns - last_pull_ns_) > restart_threshold_ns()) {
-            const auto target = target_slots();
+            const auto target = target_packets();
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
             // lead 用帧算（先判大小再相减，避免下溢），再换成毫秒比较。
@@ -398,7 +402,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto offset_before = clock_.offset();
 
     const bool ready = clock_.seeded()
-        && policy_.ready_to_play(clock_.seeded(), started_, clock_.sequence(), highest);
+        && policy_.ready_to_play(clock_.seeded(), started_,
+            highest >= clock_.sequence() ? highest - clock_.sequence() : 0ull,
+            policy_.config().target_packets(packet_ms()));
     if (!ready) {
         result.holding = true;
         result.silence_frames = fill_silence(output, complete_frames);
@@ -415,7 +421,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     bool started_now = false;
     if (!started_) {
         started_now = true;
-        const auto target = policy_.config().initial_target_slots;
+        const auto target = policy_.config().target_packets(packet_ms());
         if (target != 0 && highest > target) {
             const auto desired = highest - target;
             if (desired > clock_.sequence()) {
@@ -533,7 +539,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             std::min<std::uint32_t>(result.lead_slots, static_cast<std::uint32_t>(kLeadBuckets - 1)));
         lead_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
         lead_samples_.fetch_add(1, std::memory_order_relaxed);
-        const auto target = policy_.config().initial_target_slots;
+        const auto target = policy_.config().target_packets(packet_ms());
         if (target != 0 && result.lead_slots > 2u * target) {
             lead_over_double_target_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -585,7 +591,8 @@ void PlayoutController::reset() noexcept
     pending_reanchor_ = false;
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
-    current_target_slots_.store(policy_.config().initial_target_slots, std::memory_order_relaxed);
+    current_target_packets_.store(policy_.config().target_packets(packet_ms()),
+        std::memory_order_relaxed);
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);

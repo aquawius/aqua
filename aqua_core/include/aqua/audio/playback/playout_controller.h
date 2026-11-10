@@ -179,9 +179,9 @@ public:
         double stall_peak_ms = 0.0;
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
-    [[nodiscard]] std::uint32_t target_slots() const noexcept
+    [[nodiscard]] std::uint32_t target_packets() const noexcept
     {
-        return current_target_slots_.load(std::memory_order_relaxed);
+        return current_target_packets_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint64_t target_changes() const noexcept { return target_changes_; }
     [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
@@ -276,6 +276,8 @@ private:
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
+    double packet_ms_ = 0.0;
+    std::atomic<std::uint32_t> current_target_packets_ { 0 };
     std::atomic<std::uint64_t> published_lead_frames_ { 0 };
     // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为
     // 越窗包不会推进 producer_highest_。
@@ -284,7 +286,6 @@ private:
     std::uint64_t last_pull_ns_ = 0;
     std::uint32_t sample_rate_ = 48000;
     // 动态 target 状态（消费者独占）。
-    std::atomic<std::uint32_t> current_target_slots_ { 0 };
     std::uint64_t last_target_eval_ns_ = 0;
     std::uint64_t target_changes_ = 0;
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。

@@ -85,7 +85,7 @@ TEST(PlayoutPlcLimitTest, StopsConcealingAfterTheAllowedPackets)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 50.0; // 5 ms 包 → 10 包
     auto created = PlayoutController::create(32, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -128,7 +128,7 @@ TEST(PlayoutPlcLimitTest, ZeroDisablesConcealment)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 3;
+    policy.initial_target_ms = 3 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 0.0;
     auto created = PlayoutController::create(32, kF, kFrameBytes, std::byte { 0 }, policy);
@@ -165,7 +165,7 @@ TEST(PlayoutPlcLimitTest, MissingEqualsPlcPlusFailPlusUnmaskedSilence)
     ASSERT_NE(decoder, nullptr);
 
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 15.0; // 5 ms 包 → 3 包：能同时看到 plc 与未掩盖静音
     auto created = PlayoutController::create(32, kF, kFrameBytes, std::byte { 0 }, policy);

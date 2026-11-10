@@ -45,7 +45,7 @@ struct Trace {
 Trace run_with_callback(std::uint64_t callback_ms)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
+    policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1;
     policy.reanchor_cooldown_ms = 56.0;
 
