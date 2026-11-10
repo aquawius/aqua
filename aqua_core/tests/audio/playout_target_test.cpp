@@ -163,3 +163,60 @@ TEST(PlayoutTargetTest, ReadyGateStillUsesTheInitialTarget)
     const auto r = controller->pull(out, now);
     EXPECT_TRUE(r.holding) << "起步门槛必须仍用 initial_target_slots";
 }
+
+// 44.1k：update_target 的"包数 ↔ 毫秒"换算必须与 packet_ms() 一致。
+// 修复前 update_target 内部硬编码 48000 算 desired，与成员 packet_ms_ 不同源——
+// 这条在修复前必挂。
+TEST(PlayoutTargetTest, UpdateTargetUsesTheSessionSampleRate)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 5.0; // 30 ms @ 5 ms 包
+    policy.max_plc_ms = 50.0;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_sample_rate(44100);
+    const auto packet_ms = controller.packet_ms();
+    EXPECT_NEAR(packet_ms, static_cast<double>(kF) * 1000.0 / 44100.0, 0.01);
+
+    // tail = 41 ms：48k 的 5.0 ms 包会算出 ceil(61/5.0)=13，44.1k 的 5.442 ms 算出
+    // ceil(61/5.442)=12 —— 这才是能区分"硬编码 48k"与"真实采样率"的边界。
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 40; ++i) {
+        now += 5'000'000'000ull;
+        controller.update_target({ 41.0, 0.0 }, now);
+    }
+    // target 是包数：其毫秒表示必须落在 packet_ms 的整数倍上，且与 packet_ms() 同源。
+    const double target_ms = static_cast<double>(controller.target_packets()) * packet_ms;
+    std::printf("TARGET44 target_packets=%u packet_ms=%.4f target_ms=%.4f\n",
+        controller.target_packets(), packet_ms, target_ms);
+    // 期望：ceil((20 + 20) / packet_ms) 附近（margin 仍在时），按真实 packet_ms 折算。
+    const auto expected = static_cast<std::uint32_t>(std::ceil((41.0 + 20.0) / packet_ms));
+    EXPECT_EQ(controller.target_packets(), expected)
+        << "update_target 的换算与 packet_ms() 不同源（硬编码 48k）";
+}
+
+// D1 等价性：initial_target_ms = 7 × packet_ms 必须与旧"7 槽"门槛逐位重合。
+// 第 7 包到达时 holding（buffered = 6 < 7），第 8 包到达后 ready。
+TEST(PlayoutTargetTest, SevenPacketThresholdMatchesTheOldSlotGate)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 7 * 5.0; // kF=240 → 5 ms 包；= 旧 7 槽
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    const auto payload = std::vector<std::byte>(
+        static_cast<std::size_t>(kF) * kFrameBytes, std::byte { 1 });
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
+
+    for (std::uint64_t seq = 0; seq < 7; ++seq) {
+        (void)controller.push(static_cast<std::uint16_t>(seq), 0, 0,
+            aqua::net::kRtpPayloadTypePcm, payload, 0);
+    }
+    const auto at_seven = controller.pull(out, 1'000'000'000ull);
+    EXPECT_TRUE(at_seven.holding) << "第 7 包时 buffered = 6 < 7，必须仍 holding";
+
+    (void)controller.push(7, 0, 0, aqua::net::kRtpPayloadTypePcm, payload, 0);
+    const auto at_eight = controller.pull(out, 1'000'010'000'000ull);
+    EXPECT_FALSE(at_eight.holding) << "第 8 包到达后应放行（与旧 7 槽门槛一致）";
+}

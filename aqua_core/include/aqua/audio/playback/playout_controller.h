@@ -160,9 +160,13 @@ public:
             sample_rate_ = rate;
         }
     }
+    // 单一真相：包时长永远由 frame_count 与**当前** sample_rate 算出，不缓存。
+    // 缓存会在 set_sample_rate 之后过期——这正是 44.1k 会话上 target 偏 9% 的原因。
     [[nodiscard]] double packet_ms() const noexcept
     {
-        return static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate_);
+        return sample_rate_ != 0
+            ? static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate_)
+            : 0.0;
     }
     [[nodiscard]] std::uint32_t lead_slots() const noexcept
     {
@@ -276,7 +280,6 @@ private:
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
-    double packet_ms_ = 0.0;
     std::atomic<std::uint32_t> current_target_packets_ { 0 };
     std::atomic<std::uint64_t> published_lead_frames_ { 0 };
     // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为

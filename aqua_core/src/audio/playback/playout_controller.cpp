@@ -28,7 +28,6 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     , slot_bytes_(frame_count * frame_bytes)
     , silence_byte_(silence_byte)
 {
-    packet_ms_ = static_cast<double>(frame_count) * 1000.0 / static_cast<double>(sample_rate_);
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
@@ -189,18 +188,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 取固定值，避免引入新的可调参数风暴。
     constexpr double kMarginMs = 20.0;
     const auto observed_ms = std::max(input.tail_p99_ms, input.stall_peak_ms);
-    const auto packet_ms = static_cast<double>(frame_count_) * 1000.0 / 48000.0;
+    // 单一真相：包时长来自成员 packet_ms()（由真实采样率算出），不再硬编码 48k。
+    const auto packet_ms = this->packet_ms();
     if (packet_ms <= 0.0) {
         return;
     }
     const auto desired = static_cast<std::uint32_t>(
         std::ceil((observed_ms + kMarginMs) / packet_ms));
-    // 下界 = 几何地板（调用方给），未提供则回退到起步值——保守优先。
+    // 下界：target_floor_ms > 0 时用它，否则用公式下限 block + packet。
     const auto lo_ms = policy_.config().target_floor_ms > 0.0
         ? policy_.config().target_floor_ms
-        : policy_.config().capture_block_ms + packet_ms_;
+        : policy_.config().capture_block_ms + packet_ms;
     const auto lo = static_cast<std::uint32_t>(
-        std::max(1.0, std::ceil(lo_ms / packet_ms_)));
+        std::max(1.0, std::ceil(lo_ms / packet_ms)));
     const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
     auto clamped = std::clamp(desired, lo, hi);
 
