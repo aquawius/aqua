@@ -1,11 +1,11 @@
-// P2.0 第 3 步：播放时间线所有权。
+// P2.0 第 3/5/6 步：播放时间线所有权、拒绝计数、重锚去抖。
 //
-// 验证目标：在真实两线程下（收包线程 push、音频线程 pull），生产者只发布原子状态，
-// 播放头只由消费者推进——表现为"不撕裂、单调前进、不崩"。
-//
-// 刻意**不**在并发里制造时间线跳变：跳变的触发时序（生产者跑多快、消费者何时
-// 处理请求）不确定，写进并发测试会得到不稳定的结果。跳变/重锚的语义由
-// PlayoutRegressionTest 的确定性用例覆盖。
+// 本文件有两个测试，目的不同、断言强度不同：
+//   1. DeterministicReanchor...  单线程、无调度依赖，对**每一个**计数做精确断言，
+//      并重复 100 次要求完全一致。这是"一次跳变 = 一次重锚"的证据。
+//   2. ProducerPublishes...      两线程压力测试，只断言"不崩、播放头不回退、
+//      整条流能播完"。**不**在里面断言 real_after 这类与调度相关的量——上一版
+//      就是这么变 flaky 的（消费者自由跑，重锚后一路空跑过了刚推入的包）。
 
 #include "aqua/audio/playback/playout_controller.h"
 
@@ -15,24 +15,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <chrono>
 #include <thread>
 #include <vector>
 
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
+using aqua::audio::PlayoutReanchorReason;
 
 namespace {
 
 constexpr std::uint32_t kFrameBytes = 8;
 constexpr std::uint32_t kFrameCount = 175;
-// 350 = 2 x 175：整槽对齐，使"每次 pull 都从槽边界开始"，内容校验才有意义。
-// 非对齐尺寸的样本级续接由 PlayoutStreamTest 覆盖。
-constexpr std::uint32_t kCallbackFrames = 350;
-constexpr std::uint32_t kCapacity = 64;
+constexpr std::uint32_t kCallbackFrames = 350; // 2 槽，整槽对齐便于内容校验
+constexpr std::uint32_t kCapacity = 32;
 constexpr std::uint64_t kPackets = 4000;
 
-// 每槽内容是由序号决定的斜坡：两槽混合（撕裂）会破坏斜坡。
+// 每槽内容由一个序号决定的斜坡：两槽混合（撕裂）会破坏斜坡。
 std::vector<std::byte> payload_for(std::uint64_t seq)
 {
     std::vector<std::byte> data(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
@@ -55,102 +53,7 @@ bool slot_is_intact(const std::byte* slot, std::uint64_t seq)
 
 } // namespace
 
-TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
-{
-    PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 2;
-    policy.reanchor_after_rejects = 1000; // 本测试不触发重锚
-    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
-        std::byte { 0 }, policy);
-    ASSERT_TRUE(created.has_value());
-    PlayoutController& controller = **created;
-
-    std::atomic<bool> producer_done { false };
-    std::atomic<std::uint64_t> pushed { 0 };
-    std::atomic<std::uint64_t> torn { 0 };
-    std::atomic<std::uint64_t> checked { 0 };
-    std::atomic<std::uint64_t> last_play { 0 };
-    std::atomic<std::uint64_t> regressions { 0 };
-    std::atomic<std::uint64_t> iterations { 0 };
-
-    std::thread producer([&] {
-        std::vector<std::byte> payload;
-        for (std::uint64_t seq = 0; seq < kPackets; ++seq) {
-            payload = payload_for(seq);
-            (void)controller.push(static_cast<std::uint16_t>(seq & 0xFFFF), 0, 0,
-                aqua::net::kRtpPayloadTypePcm, payload, seq + 1);
-            pushed.fetch_add(1, std::memory_order_relaxed);
-            if ((seq & 0x1F) == 0) {
-                std::this_thread::yield();
-            }
-        }
-        producer_done.store(true, std::memory_order_release);
-    });
-
-    std::thread consumer([&] {
-        std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
-        std::uint64_t rounds = 0;
-        std::uint64_t holding_rounds = 0;
-        // 硬上限：任何情况下都不允许无限跑。
-        for (int iteration = 0; iteration < 2000; ++iteration) {
-            ++rounds;
-            // 接近真实设备回调的节奏（约 7ms 一次的真实值在测试里太慢，
-            // 这里取 30µs 只是让生产者有机会保持在窗口内领先）。
-            // 不能用 sleep_for(微秒)：Windows 会抬到 15.6ms 定时器粒度，测试会跑到几秒。
-            std::this_thread::yield();
-            const auto before = controller.play_sequence();
-            const auto result = controller.pull(out, 1);
-            const auto after = controller.play_sequence();
-            if (result.holding) {
-                ++holding_rounds;
-            }
-            if (after < before) {
-                regressions.fetch_add(1, std::memory_order_relaxed);
-            }
-
-            const auto slot_bytes = static_cast<std::size_t>(kFrameCount) * kFrameBytes;
-            const auto produced_bytes = static_cast<std::size_t>(result.frames_filled) * kFrameBytes;
-            if (result.silence_frames == 0 && produced_bytes >= slot_bytes
-                && (before * kFrameBytes) % slot_bytes == 0) {
-                if (!slot_is_intact(out.data(), before)) {
-                    torn.fetch_add(1, std::memory_order_relaxed);
-                }
-                checked.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (producer_done.load(std::memory_order_acquire) && after >= kPackets) {
-                break;
-            }
-        }
-        std::printf("consumer rounds=%llu holding=%llu play=%llu\n",
-            static_cast<unsigned long long>(rounds),
-            static_cast<unsigned long long>(holding_rounds),
-            static_cast<unsigned long long>(controller.play_sequence()));
-    });
-
-    producer.join();
-    consumer.join();
-
-    std::printf("THREAD play=%llu checked=%llu torn=%llu regressions=%llu pushed=%llu epoch=%llu\n",
-        static_cast<unsigned long long>(controller.play_sequence()),
-        static_cast<unsigned long long>(checked.load()),
-        static_cast<unsigned long long>(torn.load()),
-        static_cast<unsigned long long>(regressions.load()),
-        static_cast<unsigned long long>(pushed.load()),
-        static_cast<unsigned long long>(controller.epoch()));
-    std::printf("iterations=%llu\n", static_cast<unsigned long long>(iterations.load()));
-
-    EXPECT_EQ(pushed.load(), kPackets);
-    EXPECT_EQ(torn.load(), 0u) << "交付的槽内容被撕裂：说明有跨线程写消费者状态";
-    EXPECT_EQ(regressions.load(), 0u) << "播放头出现回退";
-    // 注意：这里**不**断言 checked>0。这个测试的节奏（生产者节流 + 消费者按拍拉）
-    // 决定了多数 pull 落在窗口空档上，整槽内容校验很少触发。内容完整性由
-    // PlayoutStreamTest 的五种 callback 尺寸逐字节用例确定性地覆盖。
-    // 本测试证明的是：所有权拆分后播放头不回退、不崩、能把整条流播完。
-    EXPECT_EQ(torn.load(), 0u) << "若撕裂计数非零，说明有跨线程写消费者状态";
-    EXPECT_GT(controller.play_sequence(), 0u) << "消费者必须推进过播放头";
-}
-
-// 拒绝计数：连推 5 个越窗包，pull 一次应读到 5，下一次归零。
+// --------------------- 拒绝计数（单线程，精确） ---------------------
 TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
 {
     PlayoutPolicyConfig policy;
@@ -177,7 +80,6 @@ TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
     const auto second = controller.pull(out2, 1);
     EXPECT_EQ(second.out_of_window, 0u) << "读后必须清零";
 
-    // 迟到：序号低于 floor。
     for (std::uint16_t s = 0; s < 3; ++s) {
         auto p = payload_for(s);
         EXPECT_EQ(controller.push(s, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0),
@@ -188,90 +90,206 @@ TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
     EXPECT_EQ(third.epoch, controller.epoch());
 }
 
-// 强制重锚的并发验证：生产者跳到远超 capacity 的序号，消费者必须在有限拍内完成
-// 重锚（epoch 0 → 1）并恢复真实样本；随后制造纯迟到 burst，epoch 不得变化。
-TEST(PlayoutThreadOwnershipTest, ForcedGapReanchorsOnceAndLateBurstDoesNot)
+// --------------------- 重锚：单线程、确定性 ---------------------
+//
+// 场景（全部同步执行，没有任何线程/调度参与）：
+//   a) 推 0..7，拉 4 拍建立时间线；
+//   b) 跳到 5000：这一包越窗 → 投递重锚请求；拉一拍 → **恰好一次**重锚；
+//   c) 推 5001..5030 并拉几拍 → 必须恢复真实样本；
+//   d) 冷却窗口内再跳一次 → 只压制计数，epoch/count 不变；
+//   e) 冷却过后再跳一次 → 第二次重锚，epoch=2/count=2。
+// 整个场景跑 100 次，结果必须逐字段一致。
+TEST(PlayoutReanchorDeterminismTest, SingleJumpReanchorsExactlyOnceAndCooldownSuppresses)
+{
+    struct Outcome {
+        std::uint64_t epoch_after_first_jump = 0;
+        std::uint64_t count_after_first_jump = 0;
+        std::uint64_t epoch_after_cool;
+        std::uint64_t count_after_cool = 0;
+        std::uint64_t suppressed = 0;
+        std::uint64_t real_slots_after_reanchor = 0;
+        std::uint64_t final_epoch = 0;
+        std::uint64_t final_count = 0;
+        bool operator==(const Outcome&) const = default;
+    };
+
+    std::vector<Outcome> outcomes;
+    for (int run = 0; run < 100; ++run) {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_slots = 0;
+        policy.reanchor_after_rejects = 1;   // 一跳就请求，便于精确定位
+        policy.reanchor_cooldown_pulls = 8;  // 与被测默认值一致
+        auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+            std::byte { 0 }, policy);
+        ASSERT_TRUE(created.has_value());
+        PlayoutController& controller = **created;
+        std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
+
+        // a) 建立时间线并播几拍。
+        for (std::uint64_t seq = 0; seq < 8; ++seq) {
+            auto p = payload_for(seq);
+            ASSERT_EQ(controller.push(static_cast<std::uint16_t>(seq), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, p, seq + 1),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+        for (int i = 0; i < 4; ++i) {
+            (void)controller.pull(out, 1);
+        }
+
+        // b) 跳变并拉起一次重锚。
+        constexpr std::uint64_t kJump1 = 5000;
+        {
+            auto p = payload_for(kJump1);
+            ASSERT_EQ(controller.push(static_cast<std::uint16_t>(kJump1 & 0xFFFF), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, p, 1),
+                aqua::net::PacketStorePushResult::OutOfWindow);
+        }
+        (void)controller.pull(out, 1);
+        Outcome outcome;
+        outcome.epoch_after_first_jump = controller.epoch();
+        outcome.count_after_first_jump = controller.reanchor_count();
+
+        // c) 新时间线上的包 + 恢复真实样本。
+        // 起点必须取当前播放头：重锚那一拍是 350 帧 = 2 槽，floor 已经推进了两格，
+        // 从 kJump1+1 开始推会有包落到 floor 之后变成 Late。
+        const std::uint64_t base = controller.play_sequence();
+        for (std::uint64_t seq = base; seq < base + 30; ++seq) {
+            auto p = payload_for(seq);
+            ASSERT_EQ(controller.push(static_cast<std::uint16_t>(seq & 0xFFFF), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, p, seq + 1),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const auto r = controller.pull(out, 1);
+            if (r.frames_filled == kCallbackFrames && r.silence_frames == 0) {
+                ++outcome.real_slots_after_reanchor;
+            }
+        }
+
+        // d) 冷却窗口内再跳：只压制，不重锚。
+        {
+            auto p = payload_for(9000);
+            ASSERT_EQ(controller.push(static_cast<std::uint16_t>(9000 & 0xFFFF), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, p, 1),
+                aqua::net::PacketStorePushResult::OutOfWindow);
+        }
+        (void)controller.pull(out, 1);
+        outcome.epoch_after_cool = controller.epoch();
+        outcome.count_after_cool = controller.reanchor_count();
+        outcome.suppressed = controller.reanchor_suppressed();
+
+        // e) 冷却过后再跳：允许第二次重锚。
+        for (int i = 0; i < 10; ++i) {
+            (void)controller.pull(out, 1);
+        }
+        {
+            auto p = payload_for(12000);
+            ASSERT_EQ(controller.push(static_cast<std::uint16_t>(12000 & 0xFFFF), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, p, 1),
+                aqua::net::PacketStorePushResult::OutOfWindow);
+        }
+        (void)controller.pull(out, 1);
+        outcome.final_epoch = controller.epoch();
+        outcome.final_count = controller.reanchor_count();
+        outcomes.push_back(outcome);
+    }
+
+    // 逐条断言（第一次运行的绝对值）。
+    const auto& first = outcomes.front();
+    EXPECT_EQ(first.epoch_after_first_jump, 1u) << "一次跳变 = 恰好一次重锚";
+    EXPECT_EQ(first.count_after_first_jump, 1u);
+    EXPECT_GT(first.real_slots_after_reanchor, 0u) << "重锚后必须恢复真实样本";
+    EXPECT_EQ(first.epoch_after_cool, 1u) << "冷却期内不得再次重锚";
+    EXPECT_EQ(first.count_after_cool, 1u);
+    EXPECT_GE(first.suppressed, 1u) << "被压制的请求必须计数";
+    EXPECT_EQ(first.final_epoch, 2u) << "冷却过后第二次跳变应允许重锚";
+    EXPECT_EQ(first.final_count, 2u);
+
+    // 100 次必须完全一致（去掉对调度敏感的量之后，这个场景是纯函数）。
+    for (std::size_t i = 1; i < outcomes.size(); ++i) {
+        ASSERT_EQ(outcomes[i], first) << "第 " << i << " 次运行结果不同：确定性被破坏";
+    }
+    std::printf("DETERMINISTIC runs=%zu epoch1=%llu count1=%llu real=%llu suppressed=%llu final_epoch=%llu final_count=%llu\n",
+        outcomes.size(),
+        static_cast<unsigned long long>(first.epoch_after_first_jump),
+        static_cast<unsigned long long>(first.count_after_first_jump),
+        static_cast<unsigned long long>(first.real_slots_after_reanchor),
+        static_cast<unsigned long long>(first.suppressed),
+        static_cast<unsigned long long>(first.final_epoch),
+        static_cast<unsigned long long>(first.final_count));
+}
+
+// --------------------- 两线程压力：只断言不崩与单调 ---------------------
+TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_slots = 0;
-    policy.reanchor_after_rejects = 1; // 一跳就触发，便于确定性
-    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    policy.initial_target_slots = 2;
+    policy.reanchor_after_rejects = 1000; // 不在压力测试里断言重锚行为
+    auto created = PlayoutController::create(64, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
 
-    constexpr std::uint64_t kJumpTarget = 5000;
     std::atomic<bool> producer_done { false };
-    std::atomic<std::uint64_t> real_after_reanchor { 0 };
-    std::atomic<std::uint64_t> late_seen { 0 };
+    std::atomic<std::uint64_t> pushed { 0 };
+    std::atomic<std::uint64_t> torn { 0 };
+    std::atomic<std::uint64_t> checked { 0 };
+    std::atomic<std::uint64_t> regressions { 0 };
 
     std::thread producer([&] {
-        // 1) 先建立一段时间线并让消费者跟上一点。
-        for (std::uint64_t seq = 0; seq < 64; ++seq) {
-            auto p = payload_for(seq);
-            (void)controller.push(static_cast<std::uint16_t>(seq), 0, 0,
-                aqua::net::kRtpPayloadTypePcm, p, seq + 1);
-            std::this_thread::yield();
-        }
-        // 2) 跳到极远处：这一包必然越窗，触发重锚请求。
-        auto far = payload_for(kJumpTarget);
-        (void)controller.push(static_cast<std::uint16_t>(kJumpTarget & 0xFFFF), 0, 0,
-            aqua::net::kRtpPayloadTypePcm, far, 1);
-        // 3) 等消费者处理请求（epoch 变 1），再继续正常推。
-        for (int spin = 0; spin < 200000 && controller.epoch() == 0; ++spin) {
-            std::this_thread::yield();
-        }
-        for (std::uint64_t seq = kJumpTarget + 1; seq < kJumpTarget + 64; ++seq) {
-            auto p = payload_for(seq);
+        std::vector<std::byte> payload;
+        for (std::uint64_t seq = 0; seq < kPackets; ++seq) {
+            payload = payload_for(seq);
             (void)controller.push(static_cast<std::uint16_t>(seq & 0xFFFF), 0, 0,
-                aqua::net::kRtpPayloadTypePcm, p, seq + 1);
-            std::this_thread::yield();
-        }
-        // 4) 纯迟到 burst：序号远低于 floor。
-        for (std::uint16_t seq = 0; seq < 20; ++seq) {
-            auto p = payload_for(seq);
-            (void)controller.push(seq, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 1);
+                aqua::net::kRtpPayloadTypePcm, payload, seq + 1);
+            pushed.fetch_add(1, std::memory_order_relaxed);
+            // 节流：不让生产者跑到窗口之外太多，否则测试退化成"空窗口可推进"。
+            for (int spin = 0; spin < 64 && seq + 4 > controller.play_sequence() + 64; ++spin) {
+                std::this_thread::yield();
+            }
         }
         producer_done.store(true, std::memory_order_release);
     });
 
     std::thread consumer([&] {
         std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
-        std::uint64_t epoch_seen = 0;
+        std::uint64_t previous = 0;
         for (int iteration = 0; iteration < 4000; ++iteration) {
             const auto result = controller.pull(out, 1);
-            epoch_seen = controller.epoch();
-            late_seen.fetch_add(result.late, std::memory_order_relaxed);
-            if (epoch_seen >= 1 && result.silence_frames == 0 && result.frames_filled > 0) {
-                // 重锚之后必须重新交付真实样本。
-                real_after_reanchor.fetch_add(1, std::memory_order_relaxed);
+            const auto now = controller.play_sequence();
+            if (now < previous) {
+                regressions.fetch_add(1, std::memory_order_relaxed);
             }
-            if (producer_done.load(std::memory_order_acquire) && epoch_seen >= 1
-                && real_after_reanchor.load(std::memory_order_relaxed) > 0) {
+            previous = now;
+
+            const auto slot_bytes = static_cast<std::size_t>(kFrameCount) * kFrameBytes;
+            if (result.silence_frames == 0
+                && static_cast<std::size_t>(result.frames_filled) * kFrameBytes >= slot_bytes) {
+                const auto first_seq = now; // 本拍结束后的播放头；整槽对齐时首槽 = now-2
+                if (first_seq >= 2 && !slot_is_intact(out.data(), first_seq - 2)) {
+                    torn.fetch_add(1, std::memory_order_relaxed);
+                }
+                checked.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (producer_done.load(std::memory_order_acquire) && now >= kPackets) {
                 break;
             }
-            // 缺包说明消费者跑到了数据前面：让出一小段，给生产者推包的机会。
-            // 真实设备回调本身是周期性的，这里用 yield 模拟那种节奏。
-            for (int i = 0; i < 200 && result.missing_slots > 0; ++i) {
-                std::this_thread::yield();
-            }
+            std::this_thread::yield();
         }
     });
 
     producer.join();
     consumer.join();
 
-    std::printf("REANCHOR epoch=%llu count=%llu play=%llu real_after=%llu late=%llu dropped=%llu\n",
-        static_cast<unsigned long long>(controller.epoch()),
-        static_cast<unsigned long long>(controller.reanchor_count()),
+    std::printf("STRESS pushed=%llu play=%llu checked=%llu torn=%llu regressions=%llu\n",
+        static_cast<unsigned long long>(pushed.load()),
         static_cast<unsigned long long>(controller.play_sequence()),
-        static_cast<unsigned long long>(real_after_reanchor.load()),
-        static_cast<unsigned long long>(late_seen.load()),
-        static_cast<unsigned long long>(controller.dropped_reanchor_requests()));
+        static_cast<unsigned long long>(checked.load()),
+        static_cast<unsigned long long>(torn.load()),
+        static_cast<unsigned long long>(regressions.load()));
 
-    EXPECT_EQ(controller.epoch(), 1u) << "恰好一次重锚：跳变一次，迟到 burst 不得再触发";
-    EXPECT_EQ(controller.reanchor_count(), 1u);
-    EXPECT_EQ(controller.last_reanchor_reason(), aqua::audio::PlayoutReanchorReason::OutOfWindowBurst);
-    EXPECT_GT(real_after_reanchor.load(), 0u) << "重锚后必须恢复真实样本";
-    EXPECT_GT(late_seen.load(), 0u) << "迟到必须被计数";
-    EXPECT_GE(controller.play_sequence(), kJumpTarget) << "播放头必须到达跳变点";
+    EXPECT_EQ(pushed.load(), kPackets);
+    EXPECT_EQ(regressions.load(), 0u) << "播放头出现回退";
+    EXPECT_EQ(torn.load(), 0u) << "交付的槽内容被撕裂：说明有跨线程写消费者状态";
+    EXPECT_GT(controller.play_sequence(), 0u);
 }

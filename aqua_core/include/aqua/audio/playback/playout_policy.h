@@ -49,6 +49,11 @@ struct PlayoutPolicyConfig {
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
     std::uint32_t reanchor_after_rejects = 3;
+    // 重锚冷却（按 pull 计）。跳变之后 arrival 流要过一段时间才在新时间线上稳定；
+    // 这段时间里消费者可能又一次越过 floor，若不去抖就会连跳（实测出现过 epoch=3）。
+    // 每次跳变都是一次可闻的时间线断裂，所以宁可压制、计数，也不要连跳。
+    // 默认 8 拍 ≈ 8 x 336/48000 ≈ 56ms。
+    std::uint32_t reanchor_cooldown_pulls = 8;
 };
 
 class PlayoutPolicy final {

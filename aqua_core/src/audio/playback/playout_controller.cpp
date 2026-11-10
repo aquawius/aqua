@@ -26,6 +26,8 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     , slot_bytes_(frame_count * frame_bytes)
     , silence_byte_(silence_byte)
 {
+    // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
+    pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -54,7 +56,6 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
 }
 
 // ---------------------------- 生产者（收包线程）----------------------------
-// 只写生产者可写字段：store 的生产者侧 + 下面这几个原子。
 net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     std::uint32_t timestamp, std::uint32_t ssrc, std::uint8_t payload_type,
     std::span<const std::byte> payload, std::uint64_t arrival_ns) noexcept
@@ -96,14 +97,12 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
         return result;
     }
 
-    // 连续越窗说明时间线跳走了：投递重锚请求（只写原子，不碰消费者状态）。
     const auto reason = policy_.reanchor_reason(
         consecutive_out_of_window_.load(std::memory_order_relaxed));
     if (reason == PlayoutReanchorReason::None) {
         return result;
     }
     if (reanchor_request_.load(std::memory_order_relaxed) != 0) {
-        // 已有未处理的请求：丢掉新的，避免覆盖正在被读取的目标序号。
         dropped_reanchor_requests_.fetch_add(1, std::memory_order_relaxed);
         return result;
     }
@@ -122,14 +121,27 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 // ---------------------------- 消费者（音频线程）----------------------------
 bool PlayoutController::apply_pending_reanchor() noexcept
 {
-    const auto reason = static_cast<PlayoutReanchorReason>(
+    const auto requested = static_cast<PlayoutReanchorReason>(
         reanchor_request_.load(std::memory_order_acquire));
-    if (reason == PlayoutReanchorReason::None) {
+    if (requested == PlayoutReanchorReason::None) {
         return false;
     }
     const auto target = reanchor_target_.load(std::memory_order_relaxed);
     // 先清请求再动状态：生产者看到 None 之后才可能写新的目标序号。
     reanchor_request_.store(0, std::memory_order_release);
+
+    // 去抖 1：冷却窗口内不受理。跳变之后 arrival 流需要时间在新时间线上稳定，
+    // 这段时间里的再次越窗往往只是同一个跳变的余波；连跳每次都是一次可闻断裂。
+    if (pulls_since_reanchor_ < policy_.config().reanchor_cooldown_pulls) {
+        reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    // 去抖 2：目标必须在播放头之前方（或播放头尚未锚定）。向后的"重锚"没有任何
+    // 收益——floor 单调前进，退回去一个样本也取不回来。
+    if (clock_.seeded() && target <= clock_.sequence()) {
+        reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
 
     // 只推进消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
     store_->advance_play_floor_to(target);
@@ -139,9 +151,10 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     // 跳到跳变后的第一包：不重新进入 prefill（这是中途重锚，不是起步）。
     clock_.reanchor_to(target);
     started_ = true;
+    pulls_since_reanchor_ = 0;
     pending_reanchor_ = true;
     reanchor_count_.fetch_add(1, std::memory_order_relaxed);
-    last_reanchor_reason_.store(static_cast<std::uint8_t>(reason),
+    last_reanchor_reason_.store(static_cast<std::uint8_t>(requested),
         std::memory_order_relaxed);
     published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
     published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
@@ -175,8 +188,6 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
-        // 尺寸不符：填静音，但既不记缺包也不记 marker，免得把发送端 bug
-        // 伪装成网络丢包。
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     case net::PacketStorePullKind::TimelineMarker:
@@ -195,6 +206,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     PlayoutPullResult result;
     // 入口统一处理挂起的重锚（生产者只投递请求，状态全部在这里改）。
     const bool reanchored = apply_pending_reanchor();
+    // 冷却计数饱和自增：只要越过窗口就不再关心具体值。
+    if (pulls_since_reanchor_ < policy_.config().reanchor_cooldown_pulls) {
+        ++pulls_since_reanchor_;
+    }
     result.reanchor = reanchored || pending_reanchor_;
     pending_reanchor_ = false;
     result.epoch = clock_.epoch();
@@ -296,6 +311,7 @@ void PlayoutController::reset() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     pending_reanchor_ = false;
+    pulls_since_reanchor_ = policy_.config().reanchor_cooldown_pulls;
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);
@@ -305,6 +321,7 @@ void PlayoutController::reset() noexcept
     reanchor_request_.store(0, std::memory_order_relaxed);
     reanchor_target_.store(0, std::memory_order_relaxed);
     dropped_reanchor_requests_.store(0, std::memory_order_relaxed);
+    reanchor_suppressed_.store(0, std::memory_order_relaxed);
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
     published_play_sequence_.store(0, std::memory_order_relaxed);

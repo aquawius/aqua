@@ -126,6 +126,10 @@ public:
     {
         return dropped_reanchor_requests_.load(std::memory_order_relaxed);
     }
+    [[nodiscard]] std::uint64_t reanchor_suppressed() const noexcept
+    {
+        return reanchor_suppressed_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] const PlayoutPolicy& policy() const noexcept { return policy_; }
 
 private:
@@ -161,6 +165,8 @@ private:
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
     std::atomic<std::uint64_t> reanchor_target_ { 0 };
     std::atomic<std::uint64_t> dropped_reanchor_requests_ { 0 };
+    // 因冷却或"目标不在播放头之前方"而被压制的重锚请求（原子，只增）。
+    std::atomic<std::uint64_t> reanchor_suppressed_ { 0 };
 
     // ---- 消费者独占 ----
     PlayoutClock clock_;
@@ -175,6 +181,8 @@ private:
     std::atomic<std::uint64_t> published_play_sequence_ { 0 };
     std::atomic<std::uint64_t> published_epoch_ { 0 };
     std::atomic<bool> published_seeded_ { false };
+    // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
+    std::uint32_t pulls_since_reanchor_ = 0;
     std::atomic<std::uint64_t> reanchor_count_ { 0 };
     std::atomic<std::uint8_t> last_reanchor_reason_ { 0 };
 };
