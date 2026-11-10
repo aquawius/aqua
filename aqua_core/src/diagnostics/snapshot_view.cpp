@@ -476,7 +476,10 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .field("lp50", psv.lead_p50_slots, 1)
         .field("lp99", psv.lead_p99_slots, 1)
         .field("lover", psv.lead_over_double)
-        .field("fwd", psv.forward_jumps);
+        .field("fwd", psv.forward_jumps)
+        // 归因：store 冻结的 target 与 JB 此刻的 target。
+        .field("init_tgt", psv.init_target_slots)
+        .field("tgt_now", psv.target_now_slots);
     return b.str();
 }
 

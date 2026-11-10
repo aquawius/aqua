@@ -1933,7 +1933,17 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.lead_p99_slots = lead.p99_slots;
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
-    }
+        psv.init_target_slots = playout_store_->policy().config().initial_target_slots;
+        psv.target_now_slots = jb_ != nullptr ? jb_->target_slots() : 0;
+        // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。
+        if (!start_skip_logged_ && playout_store_->start_skip_slots() != 0) {
+            start_skip_logged_ = true;
+            log_info_fmt(
+                "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",
+                playout_store_->play_sequence(), playout_store_->start_skip_slots(),
+                static_cast<double>(playout_store_->start_skip_slots()) * packet_ms_,
+                playout_store_->policy().config().initial_target_slots);
+        }    }
     // P1.3 播放侧对账窗口（读后清零）。
     if (playout_check_ != nullptr) {
         auto& psc = snapshot.playout_store_check;

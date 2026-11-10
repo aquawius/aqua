@@ -378,6 +378,9 @@ struct ClientDiagnosticsSnapshot {
         double lead_p99_slots = 0.0;
         std::uint64_t lead_over_double = 0;
         std::uint64_t forward_jumps = 0;
+        // 归因用：store 冻结时拿到的 target，与 JB 此刻实际的 target。
+        std::uint64_t init_target_slots = 0;
+        std::uint64_t target_now_slots = 0;
     } playout_store;
 
     struct RemoteFormat {
