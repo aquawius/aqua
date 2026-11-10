@@ -12,15 +12,15 @@
 //   store_（仅其 SPSC 生产者侧：push）
 //   producer_highest_        已接受的最高扩展序号（原子，单调）
 //   has_first_accepted_ / first_accepted_   首个被接受包的序号（原子，一次性）
-//   consecutive_out_of_window_ / consecutive_late_  连续拒绝计数（原子）
+//   consecutive_out_of_window_   连续越窗计数（原子，重锚判定的唯一输入）
+//   rejected_late_ / rejected_out_of_window_   拒绝分类累计（原子，pull 读后清零）
 //   reanchor_request_        重锚请求（原子，None/reason）
 //   reanchor_target_         触发重锚的包序号（原子；只在 request==None 时写）
 //   dropped_reanchor_requests_  请求被丢弃计数（原子）
 //
 // 消费者独占（音频线程）：
 //   clock_、started_、current_slot_*、policy_ 使用、reanchor_count_、
-//   last_reanchor_reason_、pending_late_/pending_out_of_window_/pending_reanchor_
-//   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
+//   last_reanchor_reason_、pending_reanchor_\r?\n//   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
 //
 // 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_
 //
@@ -155,7 +155,9 @@ private:
     std::atomic<bool> has_first_accepted_ { false };
     std::atomic<std::uint64_t> first_accepted_ { 0 };
     std::atomic<std::uint32_t> consecutive_out_of_window_ { 0 };
-    std::atomic<std::uint32_t> consecutive_late_ { 0 };
+    // 拒绝分类累计（生产者写、pull 读出后清零）：诊断与"是否该重锚"的依据。
+    std::atomic<std::uint32_t> rejected_late_ { 0 };
+    std::atomic<std::uint32_t> rejected_out_of_window_ { 0 };
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
     std::atomic<std::uint64_t> reanchor_target_ { 0 };
     std::atomic<std::uint64_t> dropped_reanchor_requests_ { 0 };
@@ -167,8 +169,6 @@ private:
     bool current_slot_valid_ = false;
     SlotKind current_slot_kind_ = SlotKind::Missing;
     std::uint64_t current_slot_arrival_ns_ = 0;
-    std::uint32_t pending_late_ = 0;
-    std::uint32_t pending_out_of_window_ = 0;
     bool pending_reanchor_ = false;
 
     // ---- 诊断发布（消费者写，任意线程读）----

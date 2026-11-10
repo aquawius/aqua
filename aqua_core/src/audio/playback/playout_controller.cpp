@@ -72,7 +72,6 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 
     if (result == net::PacketStorePushResult::Accepted) {
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
-        consecutive_late_.store(0, std::memory_order_relaxed);
         std::uint64_t previous = producer_highest_.load(std::memory_order_relaxed);
         while (extended > previous
             && !producer_highest_.compare_exchange_weak(previous, extended,
@@ -86,22 +85,20 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     }
 
     if (result == net::PacketStorePushResult::OutOfWindow) {
+        rejected_out_of_window_.fetch_add(1, std::memory_order_relaxed);
         consecutive_out_of_window_.fetch_add(1, std::memory_order_relaxed);
-        consecutive_late_.store(0, std::memory_order_relaxed);
     }
     else if (result == net::PacketStorePushResult::Late) {
-        consecutive_late_.fetch_add(1, std::memory_order_relaxed);
-        consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+        // 只计数，不参与重锚判定：Late 是时钟问题（见 playout_policy.h）。
+        rejected_late_.fetch_add(1, std::memory_order_relaxed);
     }
     else {
         return result;
     }
 
-    // 连续被拒说明时间线跳走了：投递一个重锚请求（只写原子，不碰消费者状态）。
-    // 阈值判定是纯函数，生产者与消费者都用同一个 policy 配置。
+    // 连续越窗说明时间线跳走了：投递重锚请求（只写原子，不碰消费者状态）。
     const auto reason = policy_.reanchor_reason(
-        consecutive_out_of_window_.load(std::memory_order_relaxed),
-        consecutive_late_.load(std::memory_order_relaxed));
+        consecutive_out_of_window_.load(std::memory_order_relaxed));
     if (reason == PlayoutReanchorReason::None) {
         return result;
     }
@@ -139,7 +136,6 @@ bool PlayoutController::apply_pending_reanchor() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
-    consecutive_late_.store(0, std::memory_order_relaxed);
     // 跳到跳变后的第一包：不重新进入 prefill（这是中途重锚，不是起步）。
     clock_.reanchor_to(target);
     started_ = true;
@@ -179,6 +175,8 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
+        // 尺寸不符：填静音，但既不记缺包也不记 marker，免得把发送端 bug
+        // 伪装成网络丢包。
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     case net::PacketStorePullKind::TimelineMarker:
@@ -201,6 +199,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     pending_reanchor_ = false;
     result.epoch = clock_.epoch();
     result.seeded = clock_.seeded();
+    // 拒绝分类是"自上次 pull 以来"的窗口值，读后清零。
+    result.late = rejected_late_.exchange(0, std::memory_order_relaxed);
+    result.out_of_window = rejected_out_of_window_.exchange(0, std::memory_order_relaxed);
 
     if (frame_bytes_ == 0 || slot_bytes_ == 0) {
         return result;
@@ -294,14 +295,13 @@ void PlayoutController::reset() noexcept
     started_ = false;
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
-    pending_late_ = 0;
-    pending_out_of_window_ = 0;
     pending_reanchor_ = false;
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
-    consecutive_late_.store(0, std::memory_order_relaxed);
+    rejected_late_.store(0, std::memory_order_relaxed);
+    rejected_out_of_window_.store(0, std::memory_order_relaxed);
     reanchor_request_.store(0, std::memory_order_relaxed);
     reanchor_target_.store(0, std::memory_order_relaxed);
     dropped_reanchor_requests_.store(0, std::memory_order_relaxed);

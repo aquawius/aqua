@@ -149,3 +149,129 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
     EXPECT_EQ(torn.load(), 0u) << "若撕裂计数非零，说明有跨线程写消费者状态";
     EXPECT_GT(controller.play_sequence(), 0u) << "消费者必须推进过播放头";
 }
+
+// 拒绝计数：连推 5 个越窗包，pull 一次应读到 5，下一次归零。
+TEST(PlayoutRejectCountersTest, RejectionsAreCountedPerPull)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1000; // 本测试不让它重锚
+    auto created = PlayoutController::create(8, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+
+    auto payload = payload_for(0);
+    ASSERT_EQ(controller.push(0, 0, 0, aqua::net::kRtpPayloadTypePcm, payload, 0),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    (void)controller.pull(out, 1); // 建立 floor
+
+    for (std::uint16_t s = 100; s < 105; ++s) {
+        auto p = payload_for(s);
+        EXPECT_EQ(controller.push(s, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0),
+            aqua::net::PacketStorePushResult::OutOfWindow);
+    }
+    std::vector<std::byte> out2(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    const auto first = controller.pull(out2, 1);
+    EXPECT_EQ(first.out_of_window, 5u) << "5 个越窗必须在这一拍读到";
+    const auto second = controller.pull(out2, 1);
+    EXPECT_EQ(second.out_of_window, 0u) << "读后必须清零";
+
+    // 迟到：序号低于 floor。
+    for (std::uint16_t s = 0; s < 3; ++s) {
+        auto p = payload_for(s);
+        EXPECT_EQ(controller.push(s, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 0),
+            aqua::net::PacketStorePushResult::Late);
+    }
+    const auto third = controller.pull(out2, 1);
+    EXPECT_EQ(third.late, 3u) << "迟到也要计数";
+    EXPECT_EQ(third.epoch, controller.epoch());
+}
+
+// 强制重锚的并发验证：生产者跳到远超 capacity 的序号，消费者必须在有限拍内完成
+// 重锚（epoch 0 → 1）并恢复真实样本；随后制造纯迟到 burst，epoch 不得变化。
+TEST(PlayoutThreadOwnershipTest, ForcedGapReanchorsOnceAndLateBurstDoesNot)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1; // 一跳就触发，便于确定性
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+
+    constexpr std::uint64_t kJumpTarget = 5000;
+    std::atomic<bool> producer_done { false };
+    std::atomic<std::uint64_t> real_after_reanchor { 0 };
+    std::atomic<std::uint64_t> late_seen { 0 };
+
+    std::thread producer([&] {
+        // 1) 先建立一段时间线并让消费者跟上一点。
+        for (std::uint64_t seq = 0; seq < 64; ++seq) {
+            auto p = payload_for(seq);
+            (void)controller.push(static_cast<std::uint16_t>(seq), 0, 0,
+                aqua::net::kRtpPayloadTypePcm, p, seq + 1);
+            std::this_thread::yield();
+        }
+        // 2) 跳到极远处：这一包必然越窗，触发重锚请求。
+        auto far = payload_for(kJumpTarget);
+        (void)controller.push(static_cast<std::uint16_t>(kJumpTarget & 0xFFFF), 0, 0,
+            aqua::net::kRtpPayloadTypePcm, far, 1);
+        // 3) 等消费者处理请求（epoch 变 1），再继续正常推。
+        for (int spin = 0; spin < 200000 && controller.epoch() == 0; ++spin) {
+            std::this_thread::yield();
+        }
+        for (std::uint64_t seq = kJumpTarget + 1; seq < kJumpTarget + 64; ++seq) {
+            auto p = payload_for(seq);
+            (void)controller.push(static_cast<std::uint16_t>(seq & 0xFFFF), 0, 0,
+                aqua::net::kRtpPayloadTypePcm, p, seq + 1);
+            std::this_thread::yield();
+        }
+        // 4) 纯迟到 burst：序号远低于 floor。
+        for (std::uint16_t seq = 0; seq < 20; ++seq) {
+            auto p = payload_for(seq);
+            (void)controller.push(seq, 0, 0, aqua::net::kRtpPayloadTypePcm, p, 1);
+        }
+        producer_done.store(true, std::memory_order_release);
+    });
+
+    std::thread consumer([&] {
+        std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
+        std::uint64_t epoch_seen = 0;
+        for (int iteration = 0; iteration < 4000; ++iteration) {
+            const auto result = controller.pull(out, 1);
+            epoch_seen = controller.epoch();
+            late_seen.fetch_add(result.late, std::memory_order_relaxed);
+            if (epoch_seen >= 1 && result.silence_frames == 0 && result.frames_filled > 0) {
+                // 重锚之后必须重新交付真实样本。
+                real_after_reanchor.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (producer_done.load(std::memory_order_acquire) && epoch_seen >= 1
+                && real_after_reanchor.load(std::memory_order_relaxed) > 0) {
+                break;
+            }
+            // 缺包说明消费者跑到了数据前面：让出一小段，给生产者推包的机会。
+            // 真实设备回调本身是周期性的，这里用 yield 模拟那种节奏。
+            for (int i = 0; i < 200 && result.missing_slots > 0; ++i) {
+                std::this_thread::yield();
+            }
+        }
+    });
+
+    producer.join();
+    consumer.join();
+
+    std::printf("REANCHOR epoch=%llu count=%llu play=%llu real_after=%llu late=%llu dropped=%llu\n",
+        static_cast<unsigned long long>(controller.epoch()),
+        static_cast<unsigned long long>(controller.reanchor_count()),
+        static_cast<unsigned long long>(controller.play_sequence()),
+        static_cast<unsigned long long>(real_after_reanchor.load()),
+        static_cast<unsigned long long>(late_seen.load()),
+        static_cast<unsigned long long>(controller.dropped_reanchor_requests()));
+
+    EXPECT_EQ(controller.epoch(), 1u) << "恰好一次重锚：跳变一次，迟到 burst 不得再触发";
+    EXPECT_EQ(controller.reanchor_count(), 1u);
+    EXPECT_EQ(controller.last_reanchor_reason(), aqua::audio::PlayoutReanchorReason::OutOfWindowBurst);
+    EXPECT_GT(real_after_reanchor.load(), 0u) << "重锚后必须恢复真实样本";
+    EXPECT_GT(late_seen.load(), 0u) << "迟到必须被计数";
+    EXPECT_GE(controller.play_sequence(), kJumpTarget) << "播放头必须到达跳变点";
+}
