@@ -1039,9 +1039,9 @@ void draw_stats_tab(const UiState& s)
                 / static_cast<double>(info.sample_rate);
             // store 生效时 jb.lead_ms 是空转 JB 的影子值，不是实际播放深度。
             const bool store_active = d.playout_store.enabled;
-            const double buffer_ms = store_active ? d.playout_store.lead_p99_ms
+            const double buffer_ms = store_active ? d.playout_store.lead_p50_ms
                                                   : d.jitter_buffer.lead_ms;
-            stat_row_text(s, store_active ? "本机延迟（合计，含 store 缓冲 p99）"
+            stat_row_text(s, store_active ? "本机延迟（合计，含 store 缓冲 p50）"
                                           : "本机延迟（合计，含 JB 缓冲）",
                 text_of("%.1f ms = 缓冲 %.1f + 设备 %.1f", buffer_ms + padding_ms, buffer_ms,
                     padding_ms));
