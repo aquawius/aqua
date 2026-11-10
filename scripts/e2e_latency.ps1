@@ -255,9 +255,13 @@ if (Test-Path $clientLog) {
     $ageP99 = Get-Stat $jb 'play_age_p99=([\d.]+)' $SkipStartupSec
     $e2e = Get-Stat $jb ' arr2spk=([\d.]+)' $SkipStartupSec
     # store 路径下 jb{} 是退役路径的残留（play=0 / anchored=false / used=0），
-    # 真实值在 psv{} 里：lp50 / lp99 / tgt_now（毫秒）。有 psv 就按 psv 读。
-    $storeLines = @($jb | Where-Object { $_.Line -match 'psv\{' })
-    $storeMode = $storeLines.Count -gt 0
+    # 真实值在 psv{} 里：lp50 / lp99 / tgt_now（毫秒）。
+    # 注意：$jb 只保存了 jb{...} 的内部，psv 被切掉了——必须从整行取。
+    $psvAll = @(Select-String -Path $clientLog -Pattern 'psv\{' | ForEach-Object { $_.Line })
+    $storeMode = $psvAll.Count -gt 0
+    $storeLines = @($psvAll | ForEach-Object {
+            if ($_ -match 'psv\{([^}]*)\}') { [pscustomobject]@{ Line = $matches[1] } }
+        })
     $lead = $null; $leadP99 = $null; $tgt = $null
     if ($storeMode) {
         $lead = Get-Stat $storeLines 'lp50=([\d.]+)' $SkipStartupSec
@@ -272,8 +276,8 @@ if (Test-Path $clientLog) {
     $skipLast = $null
     if ($jb.Count -gt 0) {
         if ($storeMode) {
-            if ($jb[-1].Line -match 'psv\{[^}]* miss=(\d+)') { $undLast = [int]$matches[1] }
-            if ($jb[-1].Line -match 'psv\{[^}]* fwd=(\d+)') { $skipLast = [int]$matches[1] }
+            if ($psvAll[-1] -match 'psv\{[^}]* miss=(\d+)') { $undLast = [int]$matches[1] }
+            if ($psvAll[-1] -match 'psv\{[^}]* fwd=(\d+)') { $skipLast = [int]$matches[1] }
         } else {
             if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
             if ($jb[-1].Line -match 'skip=(\d+)') { $skipLast = [int]$matches[1] }
