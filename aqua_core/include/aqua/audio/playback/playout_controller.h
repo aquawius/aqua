@@ -162,6 +162,11 @@ public:
     }
     // 单一真相：包时长永远由 frame_count 与**当前** sample_rate 算出，不缓存。
     // 缓存会在 set_sample_rate 之后过期——这正是 44.1k 会话上 target 偏 9% 的原因。
+    // 存储窗口的毫秒长度（capacity_slots 是存储容量，唯一允许的槽量）。
+    [[nodiscard]] double capacity_ms() const noexcept
+    {
+        return static_cast<double>(capacity_slots_) * packet_ms();
+    }
     [[nodiscard]] double packet_ms() const noexcept
     {
         return sample_rate_ != 0

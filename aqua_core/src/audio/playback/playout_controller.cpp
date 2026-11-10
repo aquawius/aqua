@@ -191,23 +191,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     const auto block_ms = std::max(policy_.config().capture_block_ms, pull_interval_ewma_ms_);
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
-    const auto capacity_ms = static_cast<double>(capacity_slots_) * packet_ms();
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
-        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms);
-    const auto lo_ms = policy_.config().target_floor_ms > 0.0
-        ? policy_.config().target_floor_ms
-        : block_ms + packet_ms();
-    const auto lo = static_cast<std::uint32_t>(
-        std::max(1.0, std::ceil(lo_ms / packet_ms())));
-    const auto hi = std::max<std::uint32_t>(lo, capacity_slots_ / 2);
-    auto clamped = std::clamp(
-        static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())), lo, hi);
+        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms());
+    // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
+    const auto desired = std::max(1u,
+        static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
+
+
 
     // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
     // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
     // 每次仍最多 1 槽。
     const auto current = current_target_packets_.load(std::memory_order_relaxed);
-    if (clamped > current) {
+    if (desired > current) {
         target_fall_votes_ = 0;
         if (++target_rise_votes_ >= 2) {
             target_rise_votes_ = 0;
@@ -215,7 +211,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             ++target_changes_;
         }
     }
-    else if (clamped < current) {
+    else if (desired < current) {
         target_rise_votes_ = 0;
         if (++target_fall_votes_ >= 6) {
             target_fall_votes_ = 0;

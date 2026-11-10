@@ -223,3 +223,24 @@ TEST(PlayoutTargetTest, SevenPacketThresholdMatchesTheOldSlotGate)
     const auto at_eight = controller.pull(out, 1'000'010'000'000ull);
     EXPECT_FALSE(at_eight.holding) << "第 8 包到达后应放行（与旧 7 槽门槛一致）";
 }
+
+// clamp 只有一份：奇数容量（13 槽）下，controller 不得再用整数除法重算上限。
+// 容量 13 × 10 ms = 130 ms，hi = 65 ms → 允许 7 包；旧实现 ceil 后再被 13/2=6 压回 6。
+TEST(PlayoutTargetTest, OddCapacityDoesNotResliceThePolicyClamp)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 10.0;
+    policy.max_plc_ms = 50.0;
+    auto created = PlayoutController::create(13, 480, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_sample_rate(48000);
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 40; ++i) {
+        now += 5'000'000'000ull;
+        controller.update_target({ 500.0, 0.0 }, now); // 一定顶到上限
+    }
+    std::printf("ODDCAP target_packets=%u capacity_ms=%.1f\n",
+        controller.target_packets(), static_cast<double>(13) * 10.0);
+    EXPECT_EQ(controller.target_packets(), 7u) << "policy 允许 7 包（65 ms / 10 ms），不得被 13/2 压回 6";
+}
