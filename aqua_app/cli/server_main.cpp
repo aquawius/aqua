@@ -101,7 +101,10 @@ int main(int argc, char** argv)
         std::jthread diag_thread([&](std::stop_token st) {
             while (!st.stop_requested()) {
                 *snapshot = server->take_diagnostics_snapshot();
-                line.log_debug();
+                // 每秒一行、8 个块：info 级是长跑唯一的观测面（服务端同样要有，
+                // 否则脚本里的 swait / p99 / 队列积压永远是 `--`）。
+                // debug 留给逐包 trace——那类输出会淹掉日志、拖慢收发。
+                line.log_info();
                 // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
                 for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
                     std::this_thread::sleep_for(
