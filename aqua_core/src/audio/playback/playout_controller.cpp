@@ -145,7 +145,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     // 去抖 1：冷却窗口内不受理。
     if (last_reanchor_ns_ != 0 && now_ns != 0
         && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
-               policy_.config().reanchor_cooldown_ms * 1'000'000.0)) {
+               policy_.config().effective_cooldown_ms(pull_interval_ewma_ms_) * 1'000'000.0)) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -322,7 +322,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 冷却计数饱和自增：只要越过窗口就不再关心具体值。
     if (last_reanchor_ns_ != 0 && now_ns != 0
         && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
-               policy_.config().reanchor_cooldown_ms * 1'000'000.0)) {
+               policy_.config().effective_cooldown_ms(pull_interval_ewma_ms_) * 1'000'000.0)) {
     }
     result.reanchor = reanchored || pending_reanchor_;
     pending_reanchor_ = false;
@@ -350,7 +350,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     if (now_ns != 0) {
         if (last_pull_ns_ != 0
             && now_ns > last_pull_ns_
-            && (now_ns - last_pull_ns_) >= restart_threshold_ns()) {
+            // 严格大于：100 ms callback 的正常间隔恰好等于 restart_gap_ms 的默认值，
+            // 用 >= 会把每一次正常 pull 都判成停顿，EWMA 永远建立不起来。
+            && (now_ns - last_pull_ns_) > restart_threshold_ns()) {
             const auto target = target_slots();
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
@@ -381,7 +383,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         // EWMA 只在"非中断"的拍上更新：否则一次 500 ms 停顿会把典型间隔带偏。
         if (last_pull_ns_ != 0 && now_ns > last_pull_ns_) {
             const auto interval_ms = static_cast<double>(now_ns - last_pull_ns_) / 1'000'000.0;
-            if (interval_ms < static_cast<double>(restart_threshold_ns()) / 1'000'000.0) {
+            // <= 阈值都算正常节拍：100 ms callback 恰好等于阈值，不能被排除在 EWMA 之外。
+            if (interval_ms <= static_cast<double>(restart_threshold_ns()) / 1'000'000.0) {
                 pull_interval_ewma_ms_ = pull_interval_ewma_ms_ <= 0.0
                     ? interval_ms
                     : 0.9 * pull_interval_ewma_ms_ + 0.1 * interval_ms;

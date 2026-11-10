@@ -76,6 +76,16 @@ struct PlayoutPolicyConfig {
     //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
     //   0 = 调用方未提供 ⇒ 回退到 initial_target_slots（保守：宁可不降，也不掉进"地板 0"）。
     std::uint32_t target_floor_slots = 0;
+    // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
+    // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
+    // 跨过 56 ms，固定值等于没有冷却。EWMA 未建立（第一拍）时退回固定下限。
+    [[nodiscard]] double effective_cooldown_ms(double pull_interval_ewma_ms) const noexcept
+    {
+        if (pull_interval_ewma_ms <= 0.0) {
+            return reanchor_cooldown_ms;
+        }
+        return std::max(reanchor_cooldown_ms, 2.0 * pull_interval_ewma_ms);
+    }
     // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。
     [[nodiscard]] std::uint32_t max_plc_packets(double packet_ms) const noexcept
     {
