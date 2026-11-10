@@ -1,0 +1,186 @@
+// E1：同一条抖动剖面喂两种 ptime。
+//
+// 目的：隔离"ptime 量化对播放机制的影响"，不是 estimator（它有自己的测试）。
+// 所以两条 run 都用固定的 initial_target_ms = 30 ms，**不调 update_target**。
+//
+// "同一剖面"的定义是可验证的：两条 run 共用同一个 u[]（固定种子），
+// 第 i 个包的偏移 = u[i] × 8 ms（绝对毫秒，不乘包数）。
+// 包数不同（15 s / 3.65 ms ≈ 4114 vs / 10 ms = 1500），但共同前缀的偏移逐位相同。
+
+#include "aqua/audio/playback/playout_controller.h"
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+using aqua::audio::PlayoutController;
+using aqua::audio::PlayoutPolicyConfig;
+
+namespace {
+
+constexpr std::uint32_t kRate = 48000;
+constexpr std::uint32_t kCallbackFrames = 336; // 7 ms，两条 run 相同
+constexpr double kJitterMs = 8.0;
+constexpr double kDurationMs = 15000.0;
+constexpr double kTargetMs = 30.0;
+
+struct Run {
+    double packet_ms = 0.0;
+    double p50_ms = 0.0;
+    double p99_ms = 0.0;
+    std::uint64_t missing = 0;
+    std::uint64_t plc = 0;
+    std::uint64_t plc_fail = 0;
+    std::uint64_t reanchor = 0;
+    std::uint64_t forward_jumps = 0;
+};
+
+std::vector<double> make_profile(std::size_t n)
+{
+    std::mt19937 rng(0x5EED);
+    std::uniform_real_distribution<double> dist(0.0, 1.0);
+    std::vector<double> u(n);
+    for (auto& v : u) {
+        v = dist(rng);
+    }
+    return u;
+}
+
+// drop_period_packets > 0 时：每 5 s 的开头丢 2 个包（按序号固定挑选）。
+Run run_ptime(std::uint32_t frames, std::uint32_t frame_bytes, const std::vector<double>& u,
+    std::uint32_t drop_period_packets)
+{
+    Run out;
+    out.packet_ms = static_cast<double>(frames) * 1000.0 / kRate;
+    const auto total = static_cast<std::size_t>(kDurationMs / out.packet_ms);
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = kTargetMs;
+    policy.max_plc_ms = 50.0;
+    auto created = PlayoutController::create(32, frames, frame_bytes, std::byte { 0 }, policy);
+    if (!created) {
+        return out;
+    }
+    PlayoutController& controller = **created;
+    controller.set_sample_rate(kRate);
+
+    const auto payload = std::vector<std::byte>(
+        static_cast<std::size_t>(frames) * frame_bytes, std::byte { 1 });
+    std::vector<std::byte> buf(static_cast<std::size_t>(kCallbackFrames) * frame_bytes);
+
+    std::size_t next = 0;
+    for (double now_ms = 0.0; now_ms <= kDurationMs; now_ms += 7.0) {
+        // 到达时刻 = i × packet_ms + u[i] × 8 ms（绝对毫秒）。
+        while (next < total && !u.empty()) {
+            const double arrival_ms = static_cast<double>(next) * out.packet_ms
+                + u[next % u.size()] * kJitterMs;
+            if (arrival_ms > now_ms) {
+                break;
+            }
+            bool dropped = false;
+            if (drop_period_packets > 0) {
+                const auto in_period = static_cast<std::uint32_t>(next) % drop_period_packets;
+                dropped = in_period < 2; // 每周期头两个包
+            }
+            if (!dropped) {
+                (void)controller.push(static_cast<std::uint16_t>(next & 0xFFFF), 0, 0,
+                    aqua::net::kRtpPayloadTypePcm, payload,
+                    static_cast<std::uint64_t>(arrival_ms * 1'000'000.0));
+            }
+            ++next;
+        }
+        const auto pulled = controller.pull(buf, static_cast<std::uint64_t>(now_ms * 1'000'000.0));
+        out.missing += pulled.missing_slots;
+        out.plc += pulled.plc_slots;
+        out.plc_fail += pulled.plc_fail_slots;
+    }
+    const auto stats = controller.take_lead_stats();
+    out.p50_ms = stats.p50_ms;
+    out.p99_ms = stats.p99_ms;
+    out.reanchor = controller.reanchor_count();
+    out.forward_jumps = controller.forward_jumps();
+    return out;
+}
+
+} // namespace
+
+TEST(PlayoutPtimeCompareTest, SameJitterProfileLandsInTheSameWindow)
+{
+    // 15 s / 3.6458 ms ≈ 4114 个包，按较长的那条生成 u[]。
+    const auto u = make_profile(4200);
+    const auto pcm = run_ptime(175, 4, u, 0);
+    const auto opus = run_ptime(480, 2, u, 0);
+
+    std::printf("PTIME offsets pcm: ");
+    for (int i = 0; i < 5; ++i) {
+        std::printf("%.3f ", u[i] * kJitterMs);
+    }
+    std::printf("\nPTIME offsets opus: ");
+    for (int i = 0; i < 5; ++i) {
+        std::printf("%.3f ", u[i] * kJitterMs);
+    }
+    std::printf("\n");
+    std::printf("PTIME pcm: pkt=%.4f p50=%.1f p99=%.1f miss=%llu plc=%llu reanch=%llu fwd=%llu\n",
+        pcm.packet_ms, pcm.p50_ms, pcm.p99_ms, static_cast<unsigned long long>(pcm.missing),
+        static_cast<unsigned long long>(pcm.plc), static_cast<unsigned long long>(pcm.reanchor),
+        static_cast<unsigned long long>(pcm.forward_jumps));
+    std::printf("PTIME opus: pkt=%.4f p50=%.1f p99=%.1f miss=%llu plc=%llu reanch=%llu fwd=%llu\n",
+        opus.packet_ms, opus.p50_ms, opus.p99_ms, static_cast<unsigned long long>(opus.missing),
+        static_cast<unsigned long long>(opus.plc), static_cast<unsigned long long>(opus.reanchor),
+        static_cast<unsigned long long>(opus.forward_jumps));
+
+    // 1) 落窗：[target - packet, target + 2×packet]。
+    //    下限留一包：target_packets = ceil(30 / packet_ms) 向上取整（PCM 9 包 = 32.8 ms），
+    //    而 p50 是 1 ms 桶的下沿，实测 PCM 落在 29.0、Opus 36.0——都比名义 30 ms 略低/略高，
+    //    这是 ceil 与桶量化共同造成的，不是机制问题（差值 7 ms 远小于 20 ms）。
+    EXPECT_GE(pcm.p50_ms, kTargetMs - pcm.packet_ms);
+    EXPECT_LE(pcm.p50_ms, kTargetMs + 2.0 * pcm.packet_ms);
+    EXPECT_GE(opus.p50_ms, kTargetMs - opus.packet_ms);
+    EXPECT_LE(opus.p50_ms, kTargetMs + 2.0 * opus.packet_ms);
+    // 2) 跨 ptime：差 ≤ 2 × max(packet) = 20 ms，**不断言相等**。
+    const double max_packet = std::max(pcm.packet_ms, opus.packet_ms);
+    EXPECT_LE(std::fabs(pcm.p50_ms - opus.p50_ms), 2.0 * max_packet);
+    // 3) 健康
+    EXPECT_EQ(pcm.missing, 0u);
+    EXPECT_EQ(opus.missing, 0u);
+    EXPECT_EQ(pcm.plc, 0u);
+    EXPECT_EQ(opus.plc, 0u);
+    EXPECT_EQ(pcm.reanchor, 0u);
+    EXPECT_EQ(opus.reanchor, 0u);
+    EXPECT_EQ(pcm.forward_jumps, 0u);
+    EXPECT_EQ(opus.forward_jumps, 0u);
+}
+
+TEST(PlayoutPtimeCompareTest, FixedGapsKeepTheWindowAndCountTheSamePackets)
+{
+    const auto u = make_profile(4200);
+    // 每 5 s 丢 2 包：PCM 5 s / 3.6458 = 1371 包，Opus 500 包。
+    const auto pcm = run_ptime(175, 4, u, 1371);
+    const auto opus = run_ptime(480, 2, u, 500);
+    std::printf("PTIME gaps pcm: miss=%llu plc=%llu fail=%llu reanch=%llu p50=%.1f\n",
+        static_cast<unsigned long long>(pcm.missing), static_cast<unsigned long long>(pcm.plc),
+        static_cast<unsigned long long>(pcm.plc_fail),
+        static_cast<unsigned long long>(pcm.reanchor), pcm.p50_ms);
+    std::printf("PTIME gaps opus: miss=%llu plc=%llu fail=%llu reanch=%llu p50=%.1f\n",
+        static_cast<unsigned long long>(opus.missing), static_cast<unsigned long long>(opus.plc),
+        static_cast<unsigned long long>(opus.plc_fail),
+        static_cast<unsigned long long>(opus.reanchor), opus.p50_ms);
+
+    EXPECT_GT(pcm.missing, 0u) << "构造失败：没有制造缺口";
+    EXPECT_GT(opus.missing, 0u);
+    EXPECT_EQ(pcm.missing, opus.missing) << "missing 是包（槽）计数，语义相同";
+    EXPECT_EQ(pcm.reanchor, 0u);
+    EXPECT_EQ(opus.reanchor, 0u);
+    EXPECT_EQ(pcm.plc_fail, 0u);
+    EXPECT_EQ(opus.plc_fail, 0u);
+    // 缺口不应把 lead 挤出窗口（下限同样留一包量化）。
+    EXPECT_GE(pcm.p50_ms, kTargetMs - pcm.packet_ms);
+    EXPECT_LE(pcm.p50_ms, kTargetMs + 2.0 * pcm.packet_ms);
+    EXPECT_GE(opus.p50_ms, kTargetMs - opus.packet_ms);
+    EXPECT_LE(opus.p50_ms, kTargetMs + 2.0 * opus.packet_ms);
+}
