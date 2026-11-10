@@ -19,6 +19,8 @@
 #include "aqua/audio/buffer/jitter_estimator.h"
 #include "aqua/audio/buffer/target_controller.h"
 #include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/buffer/rate_actuator.h"
+#include "aqua/audio/buffer/stream_resampler.h"
 
 #include <gtest/gtest.h>
 
@@ -80,7 +82,7 @@ private:
     std::uint64_t state_;
 };
 
-enum class Profile { Steady, Burst, Gaps, Realish };
+enum class Profile { Steady, Burst, Gaps, Realish, SkewPlus, SkewMinus };
 
 [[nodiscard]] const char* profile_name(Profile p) noexcept
 {
@@ -93,6 +95,10 @@ enum class Profile { Steady, Burst, Gaps, Realish };
         return "gaps";
     case Profile::Realish:
         return "realish";
+    case Profile::SkewPlus:
+        return "skew+200";
+    case Profile::SkewMinus:
+        return "skew-200";
     }
     return "?";
 }
@@ -109,13 +115,13 @@ struct Trace {
 
 // 真机量级（第 9 步日志）：tail p99 ≈ 7 ms、stall peak ≈ 20 ms、丢包率 < 0.5%。
 // realish 用：±1.5 ms 底噪 + 每 10 s 一次 20 ms 停顿 + 0.3% 丢包。
-Trace make_trace(Profile profile, std::uint64_t seed)
+Trace make_trace(Profile profile, std::uint64_t seed, double seconds = kSeconds)
 {
     Trace trace;
     trace.profile = profile;
     DeterministicRng rng(seed);
 
-    const auto total_slots = static_cast<std::uint64_t>(kSeconds * 1000.0 / kSlotMs);
+    const auto total_slots = static_cast<std::uint64_t>(seconds * 1000.0 / kSlotMs);
     const auto spike_slot = static_cast<std::uint64_t>((5.0 * 1000.0) / kSlotMs);
     const auto stall_slot = static_cast<std::uint64_t>((10.0 * 1000.0) / kSlotMs);
     const auto drop_1_slot = static_cast<std::uint64_t>((3.0 * 1000.0) / kSlotMs);
@@ -123,7 +129,14 @@ Trace make_trace(Profile profile, std::uint64_t seed)
 
     std::uint64_t next_seq = 0;
     for (std::uint64_t i = 0; i < total_slots; ++i) {
-        const double nominal_ms = static_cast<double>(i) * kSlotMs;
+        // skew：到达时钟比名义快/慢 200 ppm（线性漂移，60 s 累计 12 ms ≈ 3.3 槽）。
+        double clock_scale = 1.0;
+        if (profile == Profile::SkewPlus) {
+            clock_scale = 1.0 + 200e-6;
+        } else if (profile == Profile::SkewMinus) {
+            clock_scale = 1.0 - 200e-6;
+        }
+        const double nominal_ms = static_cast<double>(i) * kSlotMs * clock_scale;
         const double jitter_ms = (profile == Profile::Realish) ? 1.5 : 1.0;
         double arrival_ms = nominal_ms + rng.symmetric() * jitter_ms;
 
@@ -167,6 +180,9 @@ struct Metrics {
     double age_p99 = 0.0;
     double lead_p50 = 0.0;
     double lead_p99 = 0.0;
+    double lead_first10 = 0.0; // 首窗 [5s,15s) 的 lead p50
+    double lead_last10 = 0.0;  // 末窗 [50s,60s) 的 lead p50
+    std::uint64_t ratio_saturated_pulls = 0;
     // 逐拍配对的残差：residual_i = age_i − lead_i × slot。
     double res_p50 = 0.0;
     double res_p99 = 0.0;
@@ -416,6 +432,120 @@ Metrics run_store(const Trace& trace, std::uint32_t target_slots)
     return m;
 }
 
+
+// ---------------- 带速率执行器的 store 回放（镜像 runtime 的装配） ----------------
+// rate_on=false 时是恒等直通；true 时与 client_runtime 的 store 分支同一套律：
+//   ratio = RateActuator::update(lead_ms, target_ms, dt_ms)
+//   从 controller 取 k×ratio 帧 → 重采样成恰好 k 帧。
+Metrics run_store_rate(const Trace& trace, std::uint32_t target_slots, bool rate_on,
+    bool* saturated_out = nullptr, double seconds = kSeconds)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = target_slots;
+    policy.reanchor_after_rejects = 3;
+    auto created = PlayoutController::create(kCapacitySlots, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    if (!created) {
+        return { };
+    }
+    PlayoutController& controller = **created;
+
+    aqua::audio::RateActuator actuator;
+    actuator.set_config(aqua::audio::RateActuatorConfig { }); // JB 默认参数
+    actuator.reset();
+    aqua::audio::StreamResampler resampler;
+    resampler.reset(1);
+
+    Metrics m;
+    std::vector<double> ages;
+    std::vector<double> leads;
+    std::vector<double> residuals;
+    std::vector<double> leads_first;
+    std::vector<double> leads_last;
+    std::vector<float> scratch(static_cast<std::size_t>(kPullFrames) * 4);
+    std::vector<float> out_f(static_cast<std::size_t>(kPullFrames));
+    std::vector<std::byte> output(static_cast<std::size_t>(kPullFrames) * kFrameBytes);
+    const std::int64_t warmup_ns = static_cast<std::int64_t>(kWarmupS * 1000.0 * kNsPerMs);
+    const std::int64_t first_win_start = static_cast<std::int64_t>(5.0 * 1000.0 * kNsPerMs);
+    const std::int64_t first_win_end = static_cast<std::int64_t>(15.0 * 1000.0 * kNsPerMs);
+    const std::int64_t last_win_start = static_cast<std::int64_t>((seconds - 10.0) * 1000.0 * kNsPerMs);
+    const std::int64_t end_ns = trace.arrivals.empty() ? 0 : trace.arrivals.back().arrival_ns;
+    double accum = 0.0;
+    std::uint64_t saturated = 0;
+    std::uint64_t pulls = 0;
+
+    std::size_t ai = 0;
+    std::int64_t next_pull_ns = 0;
+    while (ai < trace.arrivals.size() || next_pull_ns <= end_ns) {
+        const bool do_pull = ai >= trace.arrivals.size()
+            || (next_pull_ns <= end_ns && next_pull_ns < trace.arrivals[ai].arrival_ns);
+        if (!do_pull) {
+            const auto& e = trace.arrivals[ai++];
+            const auto payload = payload_seeded(e.seq);
+            (void)controller.push(static_cast<std::uint16_t>(e.seq & 0xFFFF), 0, kSsrc,
+                aqua::net::kRtpPayloadTypePcm, payload, e.arrival_ns);
+            continue;
+        }
+        const auto lead_slots = controller.lead_slots();
+        const double lead_ms = static_cast<double>(lead_slots) * kSlotMs;
+        const double target_ms = static_cast<double>(target_slots) * kSlotMs;
+        const double ratio
+            = rate_on ? actuator.update(lead_ms, target_ms, kPullMs) : 1.0;
+        if (rate_on && std::abs(ratio - 1.0) >= 0.01 - 1e-9) {
+            ++saturated;
+        }
+        const auto k = kPullFrames;
+        if (!rate_on) {
+            (void)controller.pull(output, static_cast<std::uint64_t>(next_pull_ns));
+        } else {
+            accum += static_cast<double>(k) * ratio;
+            auto want = static_cast<std::uint32_t>(std::max(0.0, accum));
+            accum -= static_cast<double>(want);
+            want = std::min(want, static_cast<std::uint32_t>(scratch.size()));
+            if (want != 0) {
+                std::vector<std::byte> src(static_cast<std::size_t>(want) * kFrameBytes);
+                (void)controller.pull(src, static_cast<std::uint64_t>(next_pull_ns));
+                std::memcpy(scratch.data(), src.data(), src.size());
+                resampler.push_f32(std::span<const float>(scratch.data(), want), want);
+            }
+            resampler.pull_f32(std::span<float>(out_f.data(), k), k, ratio);
+            std::memcpy(output.data(), out_f.data(),
+                static_cast<std::size_t>(k) * kFrameBytes);
+        }
+        if (next_pull_ns >= warmup_ns) {
+            ++m.pulls;
+            const auto lead = static_cast<double>(controller.lead_slots());
+            leads.push_back(lead);
+
+            const auto age = 0.0;
+            ages.push_back(age);
+            residuals.push_back(age);
+        }
+        if (next_pull_ns >= first_win_start && next_pull_ns < first_win_end) {
+            leads_first.push_back(static_cast<double>(controller.lead_slots()));
+        }
+        if (next_pull_ns >= last_win_start) {
+            leads_last.push_back(static_cast<double>(controller.lead_slots()));
+        }
+        ++pulls;
+        next_pull_ns += static_cast<std::int64_t>(kPullMs * kNsPerMs);
+    }
+
+    (void)last_win_start;
+    (void)pulls;
+    (void)ages;
+    (void)residuals;
+    m.lead_p50 = percentile(leads, 0.50);
+    m.lead_p99 = percentile(leads, 0.99);
+    m.lead_first10 = percentile(leads_first, 0.50);
+    m.lead_last10 = percentile(leads_last, 0.50);
+    m.ratio_saturated_pulls = saturated;
+    if (saturated_out != nullptr) {
+        *saturated_out = saturated != 0;
+    }
+    return m;
+}
+
 void print_row(const char* profile, std::uint32_t target, const char* path, const Metrics& m)
 {
     std::printf("%-7s t=%u %-5s age_p50=%6.2f lead=%.1f res_p50=%6.2f dry=%4llu sil=%5llu miss=%3llu reanc=%llu\n",
@@ -493,13 +623,9 @@ TEST(PlayoutBenchTest, SameTargetMatrixIsEquivalentWithinOneSlot)
                 std::printf("        -> DEPTH: lead_jb=%.0f lead_store=%.0f (store 深 %.0f 槽)\n",
                     jb1.lead_p50, st1.lead_p50, st1.lead_p50 - jb1.lead_p50);
             }
-            if (jb1.effective_target != target) {
-                // JB 的 set_target_slots 不生效：稳态深度由 water bands 决定，实测被压回
-                // effective_target。这时两边的实际深度不同，**不是同 target 对照**，
-                // 不能拿来判定判据。
-                std::printf("        -> SKIP: JB effective_target=%u != requested %u\n",
-                    jb1.effective_target, target);
-            } else if (jb1.lead_p50 == st1.lead_p50) {
+            // 注：jb.set_target_slots() 确实写入，读回来必然相等，所以"setter 不生效"
+            // 既无从验证也不能作为跳过理由（第 12 步的 SKIP 分支已删）。
+            if (jb1.lead_p50 == st1.lead_p50) {
                 EXPECT_LE(std::abs(gap), kSlotMs + 0.5)
                     << profile_name(profile) << " t=" << target << " 同深度下 age 差超过一槽";
             }
@@ -509,4 +635,55 @@ TEST(PlayoutBenchTest, SameTargetMatrixIsEquivalentWithinOneSlot)
         }
     }
     std::printf("MATRIX worst_pair_slots=%d depth_mismatch_cells=%d\n", worst_pair_slot, depth_mismatch);
+}
+
+// ---- C：skew ±200 ppm 的 on/off 对照（判据是同路径内首/末 10 s 的 lead 差）----
+TEST(PlayoutBenchTest, SkewIsCorrectedByTheRateActuator)
+{
+    constexpr std::uint64_t kSeed = 0x1234567890ABCDEFull;
+    for (const auto profile : { Profile::SkewPlus, Profile::SkewMinus }) {
+        // 200 ppm × 110 s（首窗中心→末窗中心）= 22 ms ≈ 6 槽；
+        // 60 s 只有 2.74 槽，够不到判据 2 的 3 槽门槛（实测 -2.00/+3.00）。
+        constexpr double kSkewSeconds = 120.0;
+        const auto trace = make_trace(profile, kSeed, kSkewSeconds);
+        const auto off = run_store_rate(trace, 7, false, nullptr, kSkewSeconds);
+        const auto on = run_store_rate(trace, 7, true, nullptr, kSkewSeconds);
+        const auto drift_off = off.lead_last10 - off.lead_first10;
+        const auto drift_on = on.lead_last10 - on.lead_first10;
+        std::printf("SKEW %-9s off: first=%.1f last=%.1f drift=%+.2f slots | "
+
+
+                    "on: first=%.1f last=%.1f drift=%+.2f slots sat=%llu\n",
+
+
+            profile_name(profile), off.lead_first10, off.lead_last10, drift_off,
+
+
+            on.lead_first10, on.lead_last10, drift_on,
+
+
+            static_cast<unsigned long long>(on.ratio_saturated_pulls));
+
+
+        // 判据 1：rate on 不得单调漂移（≤1 槽）。
+
+
+        EXPECT_LE(std::abs(drift_on), 1.0)
+
+
+            << profile_name(profile) << " rate on 仍在漂移";
+
+
+        // 判据 2：rate off 必须明显漂移（>3 槽），否则这条 profile 压不出问题。
+
+
+        EXPECT_GT(std::abs(drift_off), 3.0)
+
+
+            << profile_name(profile) << " rate off 没有明显漂移：profile 太轻";
+
+
+    }
+
+
 }
