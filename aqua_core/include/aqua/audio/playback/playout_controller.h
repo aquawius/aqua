@@ -33,6 +33,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/playback/playout_clock.h"
 #include "aqua/audio/playback/playout_policy.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/net/packet_store.h"
 
 #include <atomic>
@@ -136,6 +137,10 @@ public:
     {
         return published_lead_slots_.load(std::memory_order_relaxed);
     }
+    // 可选解码钩子：非空时 Packet payload 交给它解成 PCM（PCM 会话保持空）。
+    // 解码器必须比本对象活得久；decode() 不得在音频线程分配（由实现保证）。
+    void set_decoder(MediaDecoder* decoder) noexcept { decoder_ = decoder; }
+    [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
         std::uint64_t samples = 0;
@@ -219,6 +224,7 @@ private:
     std::atomic<std::uint32_t> start_skip_slots_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
+    MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 64;
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };

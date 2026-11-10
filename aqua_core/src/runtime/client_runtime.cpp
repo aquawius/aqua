@@ -885,7 +885,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             stage_config.packet_ms = packet_ms_;
             stage_config.target_slots = policy.initial_target_slots;
             stage_config.rate_control = rate_control_enabled_;
-            stage_config.max_ratio = config_.jb_rate_actuator.max_ratio;
+            stage_config.actuator = config_.jb_rate_actuator;
             stage_config.max_frames = static_cast<std::uint32_t>(
                 std::max(config_.playback.frames_per_buffer,
                     audio::StreamResampler::kMaxFramesPerProcess));

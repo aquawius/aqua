@@ -53,7 +53,7 @@ StorePlaybackConfig config_for(bool rate_control, std::uint32_t max_frames)
     config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
     config.target_slots = 6;
     config.rate_control = rate_control;
-    config.max_ratio = 0.01;
+    config.actuator = aqua::audio::RateActuatorConfig { };
     config.max_frames = max_frames;
     return config;
 }
@@ -180,4 +180,30 @@ TEST(StorePlaybackStageTest, FramesFilledSemanticsAreExplicit)
     const auto b = rate_stage.pull(out, 1);
     EXPECT_EQ(a.frames_filled, 512u); // holding 时 controller 填静音并报满帧
     EXPECT_EQ(b.frames_filled, 512u) << "rate 路径恒等交付 k 帧";
+}
+
+// 尺寸边界：生产里的 max_frames 是 max(frames_per_buffer, kMaxFramesPerProcess) = 8192，
+// 所以"k >= 800 就会溢出"是错误陈述——真正的边界在 8192 附近。这个用例把边界钉死。
+TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow)
+{
+    constexpr std::uint32_t kMaxFrames = 8192;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 6;
+    auto created = PlayoutController::create(64, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    feed(**created, 0, 64);
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true, kMaxFrames)));
+    const auto expected = static_cast<std::size_t>(
+        std::ceil(static_cast<double>(kMaxFrames) * 1.01)) + 2u;
+    EXPECT_GE(stage.scratch_capacity_frames(), expected)
+        << "scratch 必须覆盖 k x (1 + max_ratio) 的最坏需求";
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kMaxFrames) * kFrameBytes);
+    for (int i = 0; i < 4; ++i) {
+        const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10000000ull);
+        EXPECT_EQ(r.frames_filled, kMaxFrames);
+    }
+    EXPECT_EQ(stage.scratch_overflows(), 0u) << "8192 帧不该触发回退";
 }

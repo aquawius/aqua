@@ -178,9 +178,25 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     const auto expected = clock_.sequence();
     const auto pulled = store_->pull(expected);
     switch (pulled.kind) {
-    case net::PacketStorePullKind::Packet:
-        if (pulled.packet.payload_size == slot_bytes_) {
-            std::memcpy(current_slot_.data(), pulled.packet.payload_storage.data(), slot_bytes_);
+    case net::PacketStorePullKind::Packet: {
+        const auto payload = std::span<const std::byte>(
+            pulled.packet.payload_storage.data(), pulled.packet.payload_size);
+        if (decoder_ != nullptr) {
+            // 解码钩子：Opus 等压缩 payload 在这里解成 F 帧 PCM。
+            // decode() 返回内部缓冲的 span（不分配），这里只做一次 memcpy。
+            const auto pcm = decoder_->decode(payload, frame_count_);
+            if (pcm.size() == slot_bytes_) {
+                std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
+                current_slot_valid_ = true;
+                current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+                current_slot_kind_ = SlotKind::Valid;
+                return current_slot_kind_;
+            }
+            current_slot_kind_ = SlotKind::WrongSize;
+            return current_slot_kind_;
+        }
+        if (payload.size() == slot_bytes_) {
+            std::memcpy(current_slot_.data(), payload.data(), slot_bytes_);
             current_slot_valid_ = true;
             current_slot_arrival_ns_ = pulled.packet.arrival_ns;
             current_slot_kind_ = SlotKind::Valid;
@@ -188,6 +204,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         }
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
+    }
     case net::PacketStorePullKind::TimelineMarker:
         current_slot_kind_ = SlotKind::Marker;
         return current_slot_kind_;

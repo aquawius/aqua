@@ -14,7 +14,7 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     }
     controller_ = &controller;
     config_ = config;
-    actuator_.set_config(RateActuatorConfig { });
+    actuator_.set_config(config_.actuator);
     actuator_.reset();
     resampler_.reset(config_.channels);
     last_pull_ = std::chrono::steady_clock::time_point { };
@@ -27,7 +27,7 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     // 永久退回直通——速率控制静默失效。
     const auto max_frames = static_cast<std::size_t>(config_.max_frames);
     const auto worst = static_cast<std::size_t>(
-        std::ceil(static_cast<double>(max_frames) * (1.0 + config_.max_ratio))) + 2u;
+        std::ceil(static_cast<double>(max_frames) * (1.0 + config_.actuator.max_ratio))) + 2u;
     scratch_frames_ = worst;
     scratch_.assign(worst * config_.frame_bytes, std::byte { 0 });
     return true;
@@ -76,7 +76,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     const double target_ms = static_cast<double>(config_.target_slots) * config_.packet_ms;
     const double ratio = actuator_.update(lead_ms, target_ms, dt_ms);
     last_ratio_ = ratio;
-    if (std::abs(ratio - 1.0) >= config_.max_ratio - 1e-9) {
+    if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据
     }
 
