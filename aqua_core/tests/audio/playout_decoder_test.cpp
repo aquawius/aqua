@@ -150,6 +150,7 @@ TEST(PlayoutDecoderTest, OpusGapYieldsOneMissingSlotOfSilence)
     PlayoutPolicyConfig policy;
     policy.initial_target_slots = 0;
     policy.reanchor_after_rejects = 1000;
+    policy.max_consecutive_plc = 0; // 本测试专门覆盖"没有 PLC"时的静音语义
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -177,4 +178,130 @@ TEST(PlayoutDecoderTest, OpusGapYieldsOneMissingSlotOfSilence)
     // Opus 是有状态解码：跨缺口后状态与"无缺口参考"不同，故不逐字节比对。
     EXPECT_EQ(d.frames_filled, kF);
     EXPECT_EQ(d.silence_frames, 0u) << "缺口之后应恢复真实 PCM";
+}
+
+// 4) PLC 顶替缺口静音：同一场景下 silence_frames == 0、plc_slots == 1，且输出不是静音。
+TEST(PlayoutDecoderTest, PlcReplacesSilenceForASingleGap)
+{
+    const auto encoded = encode_slots();
+    ASSERT_EQ(encoded.payloads.size(), kSlots);
+    const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(decoder, nullptr);
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_decoder(decoder.get());
+
+    for (const auto slot : { 0u, 1u, 3u }) {
+        ASSERT_EQ(controller.push(static_cast<std::uint16_t>(slot), 0, 0,
+                      aqua::net::kRtpPayloadTypeOpus, encoded.payloads[slot], slot),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
+    (void)controller.pull(out, 1);
+    (void)controller.pull(out, 2);
+    const auto gap = controller.pull(out, 3);
+    EXPECT_EQ(gap.missing_slots, 0u) << "PLC 之后这一槽不算 missing";
+    EXPECT_EQ(gap.plc_slots, 1u) << "缺口应由 PLC 顶替";
+    EXPECT_EQ(gap.silence_frames, 0u) << "PLC 成功时不应再有静音";
+    EXPECT_FALSE(std::all_of(out.begin(), out.end(),
+        [](std::byte v) { return v == std::byte { 0 }; }))
+        << "PLC 输出不应是静音";
+}
+
+// 5) 连续 PLC 上限：超过 max_consecutive_plc 之后退回静音并计数
+TEST(PlayoutDecoderTest, PlcStopsAfterTheConsecutiveLimit)
+{
+    const auto encoded = encode_slots();
+    ASSERT_EQ(encoded.payloads.size(), kSlots);
+    const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(decoder, nullptr);
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1000;
+    policy.max_consecutive_plc = 2; // 收紧以便测试
+    auto created = PlayoutController::create(16, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_decoder(decoder.get());
+
+    // 只推 slot 0，然后连拉 5 拍：前 2 拍 PLC，之后静音。
+    ASSERT_EQ(controller.push(0, 0, 0, aqua::net::kRtpPayloadTypeOpus,
+                  encoded.payloads[0], 0),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
+    std::uint32_t plc = 0;
+    std::uint64_t silence = 0;
+    for (int i = 0; i < 5; ++i) {
+        const auto r = controller.pull(out, static_cast<std::uint64_t>(i + 1));
+        plc += r.plc_slots;
+        silence += r.silence_frames;
+    }
+    EXPECT_EQ(plc, 2u) << "PLC 必须在 max_consecutive_plc 处停止";
+    EXPECT_GT(silence, 0u) << "超过上限之后应退回静音";
+}
+
+// 6) 注入了 decoder 但 payload 不是合法 Opus：必须失败并计数，绝不把原始字节当 PCM 播
+TEST(PlayoutDecoderTest, InvalidPayloadFailsInsteadOfPlayingRawBytes)
+{
+    const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(decoder, nullptr);
+    PlayoutPolicyConfig policy;
+    policy.initial_target_slots = 0;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_decoder(decoder.get());
+
+    // 造一个尺寸恰好等于 PCM 槽、但内容不是 Opus 的 payload。
+    const auto fake = pcm_for(0);
+    ASSERT_EQ(controller.push(0, 0, 0, aqua::net::kRtpPayloadTypeOpus, fake, 0),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);
+    // 这些计数是"自上次 pull 以来"的窗口值（与 late/oow 同口径），
+    // 解码发生在本拍内，所以要在下一拍才读得到。
+    (void)controller.pull(out, 1);
+    const auto r = controller.pull(out, 2);
+    EXPECT_GT(r.decode_fail_slots, 0u) << "非法 payload 必须记为解码失败";
+    EXPECT_TRUE(std::all_of(out.begin(), out.end(),
+        [](std::byte v) { return v == std::byte { 0 }; }))
+        << "解码失败时必须是静音，不能把压缩字节当 PCM 播出去";
+}
+
+// 7) 解码预算：几百个包（Release 下才有意义），只报数 + 一条硬门槛 max < 5 ms。
+TEST(PlayoutDecoderTest, DecodeBudgetOverManyPackets)
+{
+    constexpr std::uint32_t kPackets = 600; // 3 s @ 5 ms/F
+    const auto encoder = make_media_encoder(MediaCodecKind::Opus, kFormat, kF);
+    const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
+    ASSERT_NE(encoder, nullptr);
+    ASSERT_NE(decoder, nullptr);
+
+    std::vector<std::vector<std::byte>> payloads;
+    payloads.reserve(kPackets);
+    for (std::uint32_t slot = 0; slot < kPackets; ++slot) {
+        const auto pcm = pcm_for(slot);
+        const AudioFrame frame { .sequence = slot, .frame_count = kF,
+            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const auto payload = encoder->encode(frame);
+        payloads.emplace_back(payload.begin(), payload.end());
+    }
+    for (const auto& payload : payloads) {
+        const auto pcm = decoder->decode(payload, kF);
+        ASSERT_EQ(pcm.size(), static_cast<std::size_t>(kF) * kFrameBytes);
+    }
+    const auto timing = decoder->take_decode_timing();
+    std::printf("DECODE_BUDGET packets=%u count=%llu p50=%.1fus p99=%.1fus max=%.1fus\n",
+        kPackets, static_cast<unsigned long long>(timing.count),
+        timing.p50_us, timing.p99_us, timing.max_us);
+    EXPECT_EQ(timing.count, kPackets);
+    // 一槽预算 5 ms（F=240 @48k），门槛取 50%。
+    EXPECT_LT(timing.max_us, 5000.0) << "解码最坏值超过一槽预算的一半";
 }

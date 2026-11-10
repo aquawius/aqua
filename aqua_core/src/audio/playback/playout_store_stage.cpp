@@ -44,6 +44,9 @@ StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
     result.marker_slots = pulled.marker_slots;
     result.late = pulled.late;
     result.out_of_window = pulled.out_of_window;
+    result.plc_slots = pulled.plc_slots;
+    result.plc_fail_slots = pulled.plc_fail_slots;
+    result.decode_fail_slots = pulled.decode_fail_slots;
     result.reanchor = pulled.reanchor;
     result.play_age_ns = pulled.play_age_ns;
     return result;
@@ -103,6 +106,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         result.marker_slots += pulled.marker_slots;
         result.late += pulled.late;
         result.out_of_window += pulled.out_of_window;
+        result.plc_slots += pulled.plc_slots;
+        result.plc_fail_slots += pulled.plc_fail_slots;
+        result.decode_fail_slots += pulled.decode_fail_slots;
         result.reanchor = result.reanchor || pulled.reanchor;
         result.play_age_ns = pulled.play_age_ns;
         if (config_.encoding == AudioEncoding::PCM_F32LE) {

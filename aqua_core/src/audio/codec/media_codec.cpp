@@ -194,6 +194,28 @@ namespace {
 
         [[nodiscard]] MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
 
+        [[nodiscard]] std::span<const std::byte> decode_plc(
+            std::uint32_t frame_count) noexcept override
+        {
+            if (decoder_ == nullptr || frame_count != frame_count_) {
+                return { };
+            }
+            // opus_decode(nullptr, 0) 用解码器内部状态外推一个帧长（PLC）。
+            const auto started = std::chrono::steady_clock::now();
+            const int produced = format_.encoding == AudioEncoding::PCM_F32LE
+                ? opus_decode_float(decoder_, nullptr, 0,
+                      reinterpret_cast<float*>(pcm_.data()), static_cast<int>(frame_count_), 0)
+                : opus_decode(decoder_, nullptr, 0,
+                      reinterpret_cast<std::int16_t*>(pcm_.data()),
+                      static_cast<int>(frame_count_), 0);
+            if (produced != static_cast<int>(frame_count_)) {
+                return { };
+            }
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
+                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count()));
+            return std::span<const std::byte>(pcm_.data(), frame_bytes_);
+        }
+
         [[nodiscard]] std::span<const std::byte> decode(
             std::span<const std::byte> payload, std::uint32_t frame_count) noexcept override
         {

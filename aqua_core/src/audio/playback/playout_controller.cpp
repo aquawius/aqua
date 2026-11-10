@@ -189,9 +189,11 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
                 current_slot_valid_ = true;
                 current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+            consecutive_plc_ = 0;
                 current_slot_kind_ = SlotKind::Valid;
                 return current_slot_kind_;
             }
+            decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
             current_slot_kind_ = SlotKind::WrongSize;
             return current_slot_kind_;
         }
@@ -199,9 +201,11 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             std::memcpy(current_slot_.data(), payload.data(), slot_bytes_);
             current_slot_valid_ = true;
             current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+            consecutive_plc_ = 0;
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
+            decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     }
@@ -209,6 +213,22 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         current_slot_kind_ = SlotKind::Marker;
         return current_slot_kind_;
     case net::PacketStorePullKind::Missing:
+        // PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
+        if (decoder_ != nullptr
+            && consecutive_plc_ < policy_.config().max_consecutive_plc) {
+            const auto plc = decoder_->decode_plc(frame_count_);
+            if (plc.size() == slot_bytes_) {
+                std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
+                current_slot_valid_ = true;
+                ++consecutive_plc_;
+                current_slot_kind_ = SlotKind::Plc;
+                return current_slot_kind_;
+            }
+            plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+        }
+        else if (decoder_ != nullptr) {
+            ++consecutive_plc_; // 超上限：继续计数，直到遇到真实包
+        }
         break;
     }
     current_slot_kind_ = SlotKind::Missing;
@@ -232,6 +252,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 拒绝分类是"自上次 pull 以来"的窗口值，读后清零。
     result.late = rejected_late_.exchange(0, std::memory_order_relaxed);
     result.out_of_window = rejected_out_of_window_.exchange(0, std::memory_order_relaxed);
+    result.plc_fail_slots = plc_fail_slots_.exchange(0, std::memory_order_relaxed);
+    result.decode_fail_slots = decode_fail_slots_.exchange(0, std::memory_order_relaxed);
 
     if (frame_bytes_ == 0 || slot_bytes_ == 0) {
         return result;
@@ -294,6 +316,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 break;
             case SlotKind::Marker:
                 ++result.marker_slots;
+                break;
+            case SlotKind::Plc:
+                ++result.plc_slots;
+                plc_slots_.fetch_add(1, std::memory_order_relaxed);
                 break;
             case SlotKind::Valid:
             case SlotKind::WrongSize:
@@ -427,6 +453,9 @@ void PlayoutController::reset() noexcept
     forward_jumps_.store(0, std::memory_order_relaxed);
     lead_samples_.store(0, std::memory_order_relaxed);
     lead_over_double_target_.store(0, std::memory_order_relaxed);
+    plc_slots_.store(0, std::memory_order_relaxed);
+    plc_fail_slots_.store(0, std::memory_order_relaxed);
+    consecutive_plc_ = 0;
     for (auto& bucket : lead_hist_) {
         bucket.store(0, std::memory_order_relaxed);
     }

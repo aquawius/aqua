@@ -52,6 +52,10 @@ struct PlayoutPullResult {
     std::uint32_t silence_frames = 0;
     std::uint32_t missing_slots = 0;
     std::uint32_t marker_slots = 0;
+    // PLC：成功掩盖的槽数 / 尝试了但失败（退回静音）的槽数。
+    std::uint32_t plc_slots = 0;
+    std::uint32_t plc_fail_slots = 0;
+    std::uint32_t decode_fail_slots = 0; // 注入了 decoder 但解出的尺寸不对
     std::uint32_t late = 0;
     std::uint32_t out_of_window = 0;
     bool reanchor = false;
@@ -170,7 +174,7 @@ public:
 
 private:
     // 当前槽的来源：决定静音时该记 missing 还是 marker。
-    enum class SlotKind : std::uint8_t { Valid, Missing, Marker, WrongSize };
+    enum class SlotKind : std::uint8_t { Valid, Missing, Marker, WrongSize, Plc };
 
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
@@ -219,10 +223,16 @@ private:
     std::atomic<bool> published_seeded_ { false };
     // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
     std::uint32_t pulls_since_reanchor_ = 0;
+    // 连续 PLC 计数（遇到真实包就归零）。
+    std::uint32_t consecutive_plc_ = 0;
+    // 连续 PLC 计数（遇到真实包就归零）。
     // 开播深度（消费者写，任意线程读）。
     std::atomic<std::uint32_t> start_lead_slots_ { 0 };
     std::atomic<std::uint32_t> start_skip_slots_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
+    std::atomic<std::uint32_t> plc_slots_ { 0 };
+    std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
+    std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。

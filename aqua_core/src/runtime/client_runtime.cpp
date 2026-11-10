@@ -861,8 +861,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 否则"store 里的字节 == 播出的字节"不成立（重采样器会改写样本）。
     playout_store_.reset();
     if (config_.playout_from_store) {
-        if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
-            log_error_fmt("ClientRuntime: --playout-store only supports PCM identity sessions");
+        // Opus 会话也能走 store：门槛从"必须是 PCM"改成"必须有可用的解码器"。
+        // PCM 会话不注入 decoder（保持字节直通）；非 PCM 没有解码器则明确拒绝——
+        // 否则 store 会把压缩字节当 PCM 播出去，比拒绝更糟。
+        if (connect_result_.codec != audio::MediaCodecKind::Pcm && decoder_ == nullptr) {
+            log_error_fmt("ClientRuntime: --playout-store requires a working decoder for this codec");
             return false;
         }
         // 速率执行器现在也接在 store 路径上：不再要求 identity。
@@ -877,6 +880,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             return false;
         }
         playout_store_ = std::move(*store_player);
+        // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
+        if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
+            playout_store_->set_decoder(decoder_.get());
+        }
         {
             audio::StorePlaybackConfig stage_config;
             stage_config.frame_bytes = frame_bytes_;
@@ -1726,6 +1733,9 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
         psv_late_.fetch_add(result.late, std::memory_order_relaxed);
         psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
+        psv_plc_.fetch_add(result.plc_slots, std::memory_order_relaxed);
+        psv_plc_fail_.fetch_add(result.plc_fail_slots, std::memory_order_relaxed);
+        psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
         if (result.reanchor) {
             psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1951,6 +1961,12 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.lead_p99_slots = lead.p99_slots;
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
+        psv.plc_slots = psv_plc_.exchange(0, std::memory_order_relaxed);
+        psv.plc_fail_slots = psv_plc_fail_.exchange(0, std::memory_order_relaxed);
+        psv.decode_fail_slots = psv_decode_fail_.exchange(0, std::memory_order_relaxed);
+        psv.decode_p99_us = decoder_ != nullptr
+            ? decoder_->take_decode_timing().p99_us
+            : 0.0;
         psv.init_target_slots = playout_store_->policy().config().initial_target_slots;
         psv.target_now_slots = jb_ != nullptr ? jb_->target_slots() : 0;
         // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。

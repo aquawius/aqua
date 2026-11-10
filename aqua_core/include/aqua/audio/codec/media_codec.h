@@ -70,6 +70,13 @@ public:
     [[nodiscard]] virtual std::span<const std::byte> decode(
         std::span<const std::byte> payload, std::uint32_t frame_count) noexcept = 0;
     // 解码耗时分布。P0 的判据：p99 与最坏值是否装得进播放 callback 的预算。
+    // 丢包掩盖（PLC）：没有新 payload 时由解码器自己外推一个 F 帧单元。
+    // 默认返回空（PCM 没有 PLC 概念）；Opus 用 opus_decode(nullptr, 0, ...)。
+    [[nodiscard]] virtual std::span<const std::byte> decode_plc(
+        std::uint32_t /*frame_count*/) noexcept
+    {
+        return { };
+    }
     [[nodiscard]] virtual CodecTimingStats take_decode_timing() const noexcept { return { }; }
 };
 

@@ -46,6 +46,9 @@ struct StorePlaybackResult {
     std::uint64_t marker_slots = 0;
     std::uint64_t late = 0;
     std::uint64_t out_of_window = 0;
+    std::uint32_t plc_slots = 0;
+    std::uint32_t plc_fail_slots = 0;
+    std::uint32_t decode_fail_slots = 0;
     bool reanchor = false;
     std::uint64_t play_age_ns = 0;
 };
