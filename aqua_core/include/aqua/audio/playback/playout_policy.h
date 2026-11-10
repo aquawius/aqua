@@ -54,8 +54,10 @@ struct PlayoutPolicyConfig {
     // 每次跳变都是一次可闻的时间线断裂，所以宁可压制、计数，也不要连跳。
     // 默认 8 拍 ≈ 8 x 336/48000 ≈ 56ms。
     std::uint32_t reanchor_cooldown_pulls = 8;
-    // 连续 PLC 上限：Opus 的外推在 5 帧（约 100 ms @20 ms 帧 / 50 ms @10 ms）之后
-    // 明显失真，超过就让槽静音——宁可安静也不要糊成噪声。与 JB 的 concealment max 一致。
+    // 连续 PLC 上限。数据依据（60 s Opus，F=480，与无缺口参考比 SNR）：
+    //   缺口 1 包 23.9 dB、2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）。
+    // 拐点在 4 与 8 之间：4 包仍可用，8 包已接近静音。取 5 是"比 4 略宽松、
+    // 但远未到 8 的无意义区"的折中；若要更保守可取 4。与 JB 的 concealment 上限一致。
     std::uint32_t max_consecutive_plc = 5;
 };
 

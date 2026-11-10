@@ -189,7 +189,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
                 current_slot_valid_ = true;
                 current_slot_arrival_ns_ = pulled.packet.arrival_ns;
-            consecutive_plc_ = 0;
+                consecutive_plc_ = 0;
                 current_slot_kind_ = SlotKind::Valid;
                 return current_slot_kind_;
             }
@@ -205,7 +205,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
-            decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+        decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     }
@@ -318,6 +318,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 ++result.marker_slots;
                 break;
             case SlotKind::Plc:
+                // 子集语义：missing 是事实（到播放头没有包），PLC 只是其中被顶替的部分。
+                ++result.missing_slots;
                 ++result.plc_slots;
                 plc_slots_.fetch_add(1, std::memory_order_relaxed);
                 break;
