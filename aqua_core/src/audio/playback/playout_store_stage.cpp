@@ -75,7 +75,11 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     }
     last_pull_ = now;
 
-    const double lead_ms = static_cast<double>(controller_->lead_slots()) * config_.packet_ms;
+    // 用**帧**换算成 ms：不再有"序列差 × packet_ms"这种槽制中间量。
+    const double lead_ms = config_.sample_rate != 0
+        ? static_cast<double>(controller_->lead_frames()) * 1000.0
+            / static_cast<double>(config_.sample_rate)
+        : 0.0;
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
     const double target_ms = static_cast<double>(controller_->target_slots()) * config_.packet_ms;
     const double ratio = actuator_.update(lead_ms, target_ms, dt_ms);

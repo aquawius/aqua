@@ -893,6 +893,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             stage_config.channels = format.channels;
             stage_config.encoding = format.encoding;
             stage_config.packet_ms = packet_ms_;
+            stage_config.sample_rate = connect_result_.audio_format.sample_rate;
             stage_config.target_slots = policy.initial_target_slots;
             stage_config.rate_control = rate_control_enabled_;
             stage_config.actuator = config_.jb_rate_actuator;

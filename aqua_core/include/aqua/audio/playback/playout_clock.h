@@ -38,6 +38,12 @@ public:
     [[nodiscard]] bool seeded() const noexcept { return seeded_; }
     [[nodiscard]] const Position& position() const noexcept { return position_; }
     [[nodiscard]] std::uint64_t sequence() const noexcept { return position_.sequence; }
+    // 媒体时钟的绝对值（帧）：序列 × F + 槽内偏移。lead/target 的加减都用它。
+    [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
+    [[nodiscard]] std::uint64_t media_frames() const noexcept
+    {
+        return position_.sequence * frame_count_ + position_.offset;
+    }
     [[nodiscard]] std::uint32_t offset() const noexcept { return position_.offset; }
     [[nodiscard]] std::uint64_t epoch() const noexcept { return epoch_; }
 
@@ -95,7 +101,6 @@ public:
         ++epoch_;
     }
 
-    [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
 
 private:
     Position position_ { };

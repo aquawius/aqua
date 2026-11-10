@@ -31,6 +31,7 @@ struct StorePlaybackConfig {
     std::uint32_t channels = 1;
     AudioEncoding encoding = AudioEncoding::PCM_F32LE;
     double packet_ms = 0.0; // 一槽多少毫秒（F / 采样率）
+    std::uint32_t sample_rate = 48000; // lead_frames → ms 的换算
     std::uint32_t target_slots = 0; // 冻结的目标深度（不接自适应）
     bool rate_control = false;
     // 执行器配置整包透传（唯一真相来源 = ClientRuntime 的 config_.jb_rate_actuator）。

@@ -64,6 +64,8 @@ struct PlayoutPullResult {
     std::uint64_t epoch = 0;
     std::uint64_t play_age_ns = 0;
     std::uint32_t lead_slots = 0;
+    // 媒体域 lead（帧）。ms 与槽都由它派生；策略层以后只用这个和 *_ms。
+    std::uint64_t lead_frames = 0;
     // 开播那一刻的深度与为此跳过的槽数（整段会话内恒定，只用于诊断）。
     std::uint32_t start_lead_slots = 0;
     std::uint32_t start_skip_slots = 0;
@@ -145,6 +147,10 @@ public:
     [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
     {
         return stream_restart_reanchor_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t lead_frames() const noexcept
+    {
+        return published_lead_frames_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint32_t lead_slots() const noexcept
     {
@@ -257,6 +263,7 @@ private:
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
+    std::atomic<std::uint64_t> published_lead_frames_ { 0 };
     // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为
     // 越窗包不会推进 producer_highest_。
     std::atomic<std::uint64_t> last_seen_extended_ { 0 };
