@@ -857,8 +857,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     jb_ = std::move(*jb);
-    // --playout-store：store 承担播放。要求 PCM identity + 关闭速率控制，
-    // 否则"store 里的字节 == 播出的字节"不成立（重采样器会改写样本）。
+    // --playout-store：store 承担播放。门槛是"有可用的解码器"（PCM 不需要，
+    // 非 PCM 必须），identity 只有 --playout-store-check 才要求；速率控制可用——
+    // 重采样在 store 之后，store 里的字节仍是唯一真相。
     playout_store_.reset();
     if (config_.playout_from_store) {
         // Opus 会话也能走 store：门槛从"必须是 PCM"改成"必须有可用的解码器"。
