@@ -122,7 +122,10 @@ struct PlayoutPolicyConfig {
         const auto stall_ms = std::min(stall_peak_ms, stall_cap_ms);
         const auto jitter_ms = std::max(tail_p99_ms, stall_ms);
         const auto lo_ms = target_floor_ms > 0.0 ? target_floor_ms : block_ms + packet_ms;
-        const auto hi_ms = std::max(lo_ms, capacity_ms / 2.0);
+        // 上限只该防"设定值顶到窗口边缘"，不参与"该缓冲多深"的判断。留两包余量：
+        // 让 push 的 arrival - floor >= capacity 判定不因一两个迟到包就触发 OutOfWindow——
+        // 重锚是兜底，不该被设定值挤出来。stall_cap_ms 仍是绝对 44（两者语义不同）。
+        const auto hi_ms = std::max(lo_ms, capacity_ms - 2.0 * packet_ms);
         return std::clamp(jitter_ms + block_ms + packet_ms, lo_ms, hi_ms);
     }
     // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。

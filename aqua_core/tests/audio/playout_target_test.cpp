@@ -67,15 +67,19 @@ TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
     evaluate(*controller, now, 40.0, 1);
     EXPECT_EQ(controller->target_packets(), 7u) << "连续 2 次确认后 +1 槽";
 
-    // 一直抬到 capacity/2 = 16。
-    evaluate(*controller, now, 200.0, 40);
-    EXPECT_EQ(controller->target_packets(), kCapacity / 2) << "上限是半窗";
+    // 一直抬到上限：capacity_ms - 2*packet = 160 - 10 = 150 ms = 30 包。
+    // 120 次评估（60 次确认）足够从 6 爬到 30——40 次只够 +20，会停在评估次数上。
+    evaluate(*controller, now, 200.0, 120);
+    EXPECT_EQ(controller->target_packets(), 30u) << "150 ms / 5 ms = 30，来源 capacity_ms - 2*packet";
+    // 构造性断言：公式值 200 + block 10 + packet 5 = 215 ms > 150 ms，
+    // 本用例按设计是"上限受限"，不是被公式或评估次数限制。
+    EXPECT_GT(215.0, 150.0);
 
     // 下降需连续 6 次确认。
     evaluate(*controller, now, 2.0, 5);
-    EXPECT_EQ(controller->target_packets(), kCapacity / 2) << "不足 6 次确认不得下降";
+    EXPECT_EQ(controller->target_packets(), 30u) << "不足 6 次确认不得下降";
     evaluate(*controller, now, 2.0, 1);
-    EXPECT_EQ(controller->target_packets(), kCapacity / 2 - 1);
+    EXPECT_EQ(controller->target_packets(), 29u) << "6 次确认后恰好回落 1 包";
 }
 
 // 2) 下界 = 几何地板：F=480 时公式下限 ceil(20/10)=2，地板 3 才会真正起作用。
@@ -132,9 +136,9 @@ TEST(PlayoutTargetTest, JitterRecoveryFallsBackSlowly)
     auto controller = make(6, 3);
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
-    evaluate(*controller, now, 200.0, 40);
+    evaluate(*controller, now, 200.0, 120); // 120 次才够爬到 30（上限 = 160 - 10 = 150 ms）
     const auto high = controller->target_packets();
-    ASSERT_EQ(high, kCapacity / 2);
+    ASSERT_EQ(high, 30u);
     const auto changes_before = controller->target_changes();
 
     evaluate(*controller, now, 2.0, 6); // 30 s
@@ -242,5 +246,26 @@ TEST(PlayoutTargetTest, OddCapacityDoesNotResliceThePolicyClamp)
     }
     std::printf("ODDCAP target_packets=%u capacity_ms=%.1f\n",
         controller.target_packets(), static_cast<double>(13) * 10.0);
-    EXPECT_EQ(controller.target_packets(), 7u) << "policy 允许 7 包（65 ms / 10 ms），不得被 13/2 压回 6";
+    // 上限 = capacity_ms - 2*packet = 130 - 20 = 110 ms → 11 包（留两包给迟到包）。
+    EXPECT_EQ(controller.target_packets(), 11u);
+    EXPECT_LE(controller.target_packets(), 13u - 2u) << "留两包余量";
+}
+// A4｜极小窗口：capacity 4 槽 @10 ms = 40 ms。
+//   lo = block + packet = 10 + 10 = 20 ms；hi = 40 - 2*10 = 20 ms → 两者相等，不得出现负区间。
+TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 2 * 10.0;
+    auto created = PlayoutController::create(4, 480, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& controller = **created;
+    controller.set_sample_rate(48000);
+    std::uint64_t now = kSecond;
+    for (int i = 0; i < 40; ++i) {
+        now += 5 * kSecond;
+        controller.update_target({ 500.0, 0.0 }, now);
+    }
+    std::printf("TINY target_packets=%u\n", controller.target_packets());
+    EXPECT_EQ(controller.target_packets(), 2u) << "lo = hi = 20 ms / 10 ms = 2 包";
+    EXPECT_LE(controller.target_packets(), 4u - 2u) << "留两包余量";
 }
