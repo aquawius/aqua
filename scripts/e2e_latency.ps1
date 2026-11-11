@@ -213,21 +213,38 @@ try {
 
     Write-Host "采样 $Seconds 秒..."
     $cpuSamples = [System.Collections.Generic.List[double]]::new()
+    $cpuSource = 'none'
     if ($CpuSample) {
         $ticks = [int]($Seconds * 4)
+        # 首选 perf counter（精确）；本机没有性能计数器时回落到"进程累计 CPU 秒差值"。
+        # 后者是**下界**：只统计当前用户可见的进程，拿不到其它用户/高权限进程，
+        # 所以"load 低"只能说明可见进程不忙，别当精确值用。
+        $probe = $null
+        try { $probe = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch { $probe = $null }
+        if ($null -ne $probe) { $cpuSource = 'perf-counter' } else { $cpuSource = 'process-delta' }
         for ($i = 0; $i -lt $ticks; ++$i) {
-            Start-Sleep -Milliseconds 250
-            $v = $null
-            try { $v = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch { $v = $null }
-            if ($null -eq $v) {
-                try { $v = (Get-Counter '\Processor(_Total)\% Processor Time' -ErrorAction Stop).CounterSamples[0].CookedValue } catch { $v = $null }
+            if ($cpuSource -eq 'perf-counter') {
+                Start-Sleep -Milliseconds 250
+                $v = $null
+                try { $v = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch { $v = $null }
+                if ($null -eq $v) {
+                    try { $v = (Get-Counter '\Processor(_Total)\% Processor Time' -ErrorAction Stop).CounterSamples[0].CookedValue } catch { $v = $null }
+                }
+                if ($null -ne $v) { $cpuSamples.Add([double]$v) }
+            } else {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $c1 = (Get-Process | Measure-Object -Property CPU -Sum).Sum
+                Start-Sleep -Milliseconds 250
+                $c2 = (Get-Process | Measure-Object -Property CPU -Sum).Sum
+                $pct = (($c2 - $c1) / ($sw.Elapsed.TotalSeconds * [Environment]::ProcessorCount)) * 100
+                $cpuSamples.Add([double]$pct)
             }
-            if ($null -ne $v) { $cpuSamples.Add([double]$v) }
         }
     } else {
         Start-Sleep -Seconds $Seconds
     }
 }
+
 finally {
     foreach ($p in $procs) {
         if ($p -and -not $p.HasExited) {
@@ -246,13 +263,26 @@ Write-Host ""
     $fpF = "?"
     $fpTgt = "?"
     if (Test-Path $clientLog) {
-        $lastLine = (Get-Content $clientLog -Tail 1) -join " "
+        # 从尾部往回最多找 20 行：进程正常退出时会打收尾日志，最后一行没有指纹。
+        $tailLines = @(Get-Content $clientLog -Tail 20)
+        $lastLine = ""
+        for ($k = $tailLines.Count - 1; $k -ge 0; --$k) {
+            if ($tailLines[$k] -match "stream\{") { $lastLine = $tailLines[$k]; break }
+        }
+        if ($lastLine -eq "") { $lastLine = ($tailLines -join " ") }
         if ($lastLine -match "rmt_F=(\d+)") { $fpF = $matches[1] }
         elseif ($lastLine -match " F=(\d+)") { $fpF = $matches[1] }
         if ($lastLine -match "psv\{[^}]*init_tgt=([\d.]+)") { $fpTgt = $matches[1] }
         elseif ($lastLine -match "init_tgt=(\d+)") { $fpTgt = $matches[1] }
     }
-    Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt ==="
+    $fpTgtMs = "?"
+    if ($lastLine -match "psv\{[^}]*init_tgt=([\d.]+)") { $fpTgtMs = $matches[1] }
+    elseif ($lastLine -match "init_tgt=(\d+)\(([\d.]+)ms\)") { $fpTgt = $matches[1]; $fpTgtMs = $matches[2] }
+    if ($fpTgt -ne "?" -and $fpTgtMs -ne "?") {
+        Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt pk ($fpTgtMs ms) ==="
+    } else {
+        Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt pk ==="
+    }
 
 $swait = $null
 $swaitP99 = $null
@@ -334,14 +364,14 @@ if (Test-Path $clientLog) {
 }
 
 Write-Host ''
-if ($cpuSamples.Count -eq 0) {
-    Write-Host '样本有效性（CPU）：不可用（Get-CimInstance 与 Get-Counter 均失败）'
-} elseif ($cpuSamples.Count -gt 0) {
+if (-not $CpuSample) {
+    Write-Host '样本有效性（CPU）：未采样（-CpuSample:$false）'
+} elseif ($cpuSamples.Count -eq 0) {
+    Write-Host '样本有效性（CPU）：采样失败（本次无有效样本）'
+} else {
     $m = $cpuSamples | Measure-Object -Average -Maximum
     $hot = ($cpuSamples | Where-Object { $_ -gt 30 } | Measure-Object).Count
-    Write-Host ("样本有效性（CPU）：mean {0:N1}%  max {1:N0}%  超 30% 的点 {2}/{3}" -f $m.Average, $m.Maximum, $hot, $cpuSamples.Count)
-} elseif (-not $CpuSample) {
-    Write-Host '样本有效性（CPU）：未采样（-CpuSample:$false）'
+    Write-Host ("样本有效性（CPU，来源 {0}，下界）：mean {1:N1}%  max {2:N0}%  超 30% 的点 {3}/{4}" -f $cpuSource, $m.Average, $m.Maximum, $hot, $cpuSamples.Count)
 }
 Write-Host ''
 Write-Host '日志：'
