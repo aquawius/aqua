@@ -82,6 +82,9 @@ param(
     # 都会改变被测量的时序。
     [string[]]$ExtraArgs = @(),
 
+    # 采样期间每 250 ms 采一次总 CPU：把"机器空闲"从断言变成数据。
+    [switch]$CpuSample = $true,
+
     [switch]$NoAudio
 )
 
@@ -209,7 +212,21 @@ try {
     }
 
     Write-Host "采样 $Seconds 秒..."
-    Start-Sleep -Seconds $Seconds
+    $cpuSamples = [System.Collections.Generic.List[double]]::new()
+    if ($CpuSample) {
+        $ticks = [int]($Seconds * 4)
+        for ($i = 0; $i -lt $ticks; ++$i) {
+            Start-Sleep -Milliseconds 250
+            $v = $null
+            try { $v = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch { $v = $null }
+            if ($null -eq $v) {
+                try { $v = (Get-Counter '\Processor(_Total)\% Processor Time' -ErrorAction Stop).CounterSamples[0].CookedValue } catch { $v = $null }
+            }
+            if ($null -ne $v) { $cpuSamples.Add([double]$v) }
+        }
+    } else {
+        Start-Sleep -Seconds $Seconds
+    }
 }
 finally {
     foreach ($p in $procs) {
@@ -225,7 +242,17 @@ finally {
 }
 
 Write-Host ""
-Write-Host "=== $Codec / $Transport / $Role ==="
+    # codec 指纹：F 与 init_tgt 从客户端日志最后一行取；误标会在输出里自相矛盾。
+    $fpF = "?"
+    $fpTgt = "?"
+    if (Test-Path $clientLog) {
+        $lastLine = (Get-Content $clientLog -Tail 1) -join " "
+        if ($lastLine -match "rmt_F=(\d+)") { $fpF = $matches[1] }
+        elseif ($lastLine -match " F=(\d+)") { $fpF = $matches[1] }
+        if ($lastLine -match "psv\{[^}]*init_tgt=([\d.]+)") { $fpTgt = $matches[1] }
+        elseif ($lastLine -match "init_tgt=(\d+)") { $fpTgt = $matches[1] }
+    }
+    Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt ==="
 
 $swait = $null
 $swaitP99 = $null
@@ -306,6 +333,16 @@ if (Test-Path $clientLog) {
     }
 }
 
+Write-Host ''
+if ($cpuSamples.Count -eq 0) {
+    Write-Host '样本有效性（CPU）：不可用（Get-CimInstance 与 Get-Counter 均失败）'
+} elseif ($cpuSamples.Count -gt 0) {
+    $m = $cpuSamples | Measure-Object -Average -Maximum
+    $hot = ($cpuSamples | Where-Object { $_ -gt 30 } | Measure-Object).Count
+    Write-Host ("样本有效性（CPU）：mean {0:N1}%  max {1:N0}%  超 30% 的点 {2}/{3}" -f $m.Average, $m.Maximum, $hot, $cpuSamples.Count)
+} elseif (-not $CpuSample) {
+    Write-Host '样本有效性（CPU）：未采样（-CpuSample:$false）'
+}
 Write-Host ''
 Write-Host '日志：'
 if (Test-Path $serverLog) { Write-Host "  $serverLog" }
