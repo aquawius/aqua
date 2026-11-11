@@ -838,6 +838,12 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.reanchor_count = win.reanchor_count;
         snapshot.dispatcher.debt_clamp_count = win.debt_clamp_count;
         snapshot.dispatcher.catchup_entries = win.catchup_entries;
+        snapshot.dispatcher.pace_ahead_max_ms = win.pace_ahead_max_ms;
+        snapshot.dispatcher.pace_dur_max_ms = win.pace_dur_max_ms;
+        snapshot.dispatcher.pace_late_max_ms = win.pace_late_max_ms;
+        snapshot.dispatcher.cv_dur_max_ms = win.cv_dur_max_ms;
+        snapshot.dispatcher.send_max_ms = win.send_max_ms;
+
         snapshot.dispatcher.catchup_depth_slots = dispatcher_.catchup_depth_slots();
         snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
     }

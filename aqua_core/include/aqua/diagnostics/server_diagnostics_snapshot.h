@@ -196,6 +196,15 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t reanchor_count = 0;
         std::uint64_t debt_clamp_count = 0;
         std::uint64_t catchup_entries = 0;
+        // 155 ms 定位（只读时钟）。ahead=调度要求睡多久；dur=实际睡了多久；
+        // late=醒来比截止晚多少。dur≈late≈155 ⇒ 到点没被调度；
+        // dur≈155 而 late≈0 ⇒ 排程自己要求的睡眠（查 next_send_from_media 的 due）。
+        double pace_ahead_max_ms = 0.0;
+        double pace_dur_max_ms = 0.0;
+        double pace_late_max_ms = 0.0;
+        double cv_dur_max_ms = 0.0;
+        double send_max_ms = 0.0;
+
     } dispatcher;
 
     // ---- net：UDP 数据面 + session ----

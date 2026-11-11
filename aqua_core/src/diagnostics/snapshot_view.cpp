@@ -194,6 +194,12 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         .field("reanchor_ev", d.reanchor_count)
         .field("debt_clamp_ev", d.debt_clamp_count)
         .field("catchup_ep_ev", d.catchup_entries)
+        .field("pace_ahead", d.pace_ahead_max_ms, 2)
+        .field("pace_dur", d.pace_dur_max_ms, 2)
+        .field("pace_late", d.pace_late_max_ms, 2)
+        .field("cv_dur", d.cv_dur_max_ms, 2)
+        .field("send_max", d.send_max_ms, 2)
+
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         // 源静默 marker（PT=98）：零负载、不走编码器，与编码产出分开看。
         .rate("sil_mk", dsp_silence_mk_, d.silence_markers)
