@@ -235,7 +235,11 @@ std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
     }
     // 慢设备（100 ms callback）的正常间隔就是 100 ms：用 3 倍典型间隔把它顶开。
     const auto adaptive_ns = static_cast<std::uint64_t>(3.0 * pull_interval_ewma_ms_ * 1'000'000.0);
-    return floor_ns > adaptive_ns ? floor_ns : adaptive_ns;
+    // 两个操作数的类型在 Android 上不同：floor_ns 来自 `* 1'000'000ull`
+    // （unsigned long long），adaptive_ns 来自 static_cast<std::uint64_t>
+    // （unsigned long）。GCC 会拒绝推导冲突的 std::max，MSVC 不区分，
+    // 所以这里显式指定模板实参——不要改回裸 std::max。
+    return std::max<std::uint64_t>(floor_ns, adaptive_ns);
 }
 
 std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
