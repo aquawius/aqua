@@ -1787,6 +1787,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         psv_late_.fetch_add(result.late, std::memory_order_relaxed);
         psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
         psv_plc_.fetch_add(result.plc_slots, std::memory_order_relaxed);
+        psv_fill_.fetch_add(result.fill_slots, std::memory_order_relaxed);
         psv_plc_fail_.fetch_add(result.plc_fail_slots, std::memory_order_relaxed);
         psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
         if (result.reanchor) {
@@ -2018,6 +2019,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
         psv.plc_slots = psv_plc_.load(std::memory_order_relaxed);
+        psv.fill_slots = psv_fill_.load(std::memory_order_relaxed);
         psv.plc_fail_slots = psv_plc_fail_.load(std::memory_order_relaxed);
         psv.decode_fail_slots = psv_decode_fail_.load(std::memory_order_relaxed);
         psv.decode_p99_us = decoder_ != nullptr

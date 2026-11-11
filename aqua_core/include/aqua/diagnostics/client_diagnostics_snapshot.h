@@ -389,6 +389,9 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t forward_jumps = 0;
         // PLC 与解码诊断。
         std::uint64_t plc_slots = 0;
+        // PCM 缺槽用"重复上一槽 + 衰减"顶替的槽数：missing 的子集，与 plc 互斥
+        // （PCM 走 fill、Opus 走 plc）。
+        std::uint64_t fill_slots = 0;
         std::uint64_t plc_fail_slots = 0;
         std::uint64_t decode_fail_slots = 0;
         double decode_p99_us = 0.0;

@@ -45,6 +45,7 @@ StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
     result.late = pulled.late;
     result.out_of_window = pulled.out_of_window;
     result.plc_slots = pulled.plc_slots;
+    result.fill_slots = pulled.fill_slots;
     result.plc_fail_slots = pulled.plc_fail_slots;
     result.decode_fail_slots = pulled.decode_fail_slots;
     result.reanchor = pulled.reanchor;
@@ -113,6 +114,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         result.late += pulled.late;
         result.out_of_window += pulled.out_of_window;
         result.plc_slots += pulled.plc_slots;
+        result.fill_slots += pulled.fill_slots;
         result.plc_fail_slots += pulled.plc_fail_slots;
         result.decode_fail_slots += pulled.decode_fail_slots;
         result.reanchor = result.reanchor || pulled.reanchor;

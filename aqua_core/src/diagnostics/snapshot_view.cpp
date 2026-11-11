@@ -487,6 +487,7 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .field("tgt_now", psv.target_now_ms, 1)
         .field("tgt_chg", psv.target_changes)
         .rate("plc", psv_plc_, psv.plc_slots)
+        .rate("fill", psv_fill_, psv.fill_slots)
         .rate("plc_fail", psv_plc_fail_, psv.plc_fail_slots)
         .rate("dec_fail", psv_dec_fail_, psv.decode_fail_slots)
         .field("dec_p99", psv.decode_p99_us, 1);

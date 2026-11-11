@@ -47,6 +47,8 @@ struct StorePlaybackResult {
     std::uint64_t late = 0;
     std::uint64_t out_of_window = 0;
     std::uint32_t plc_slots = 0;
+    // PCM 缺槽用"重复上一槽 + 衰减"顶替的槽数：missing 的子集，与 plc 互斥。
+    std::uint32_t fill_slots = 0;
     std::uint32_t plc_fail_slots = 0;
     std::uint32_t decode_fail_slots = 0;
     bool reanchor = false;

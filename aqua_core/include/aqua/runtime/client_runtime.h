@@ -474,6 +474,7 @@ private:
     mutable std::atomic<std::uint64_t> psv_late_ { 0 };
     mutable std::atomic<std::uint64_t> psv_oow_ { 0 };
     mutable std::atomic<std::uint64_t> psv_plc_ { 0 };
+    mutable std::atomic<std::uint64_t> psv_fill_ { 0 };
     mutable std::atomic<std::uint64_t> psv_plc_fail_ { 0 };
     mutable std::atomic<std::uint64_t> psv_decode_fail_ { 0 };
     // 开播跳槽的 info 日志只打一次（诊断线程）。
