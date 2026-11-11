@@ -35,6 +35,21 @@ namespace aqua::runtime {
 
 namespace {
 
+// 单调取最大值：只用来观测"最长等了多久"，不参与任何判断。
+void note_max_ns(std::atomic<std::uint64_t>& slot, std::chrono::steady_clock::duration d) noexcept
+{
+    if (d <= std::chrono::steady_clock::duration::zero()) {
+        return;
+    }
+    const auto ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+    auto prev = slot.load(std::memory_order_relaxed);
+    while (ns > prev
+        && !slot.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+    }
+}
+
+
 #ifdef _WIN32
     // Windows 默认定时器粒度 15.6ms：sleep_until(几 ms) 会被向上量化，pacing 间隔
     // （典型 3.6ms）完全失效——worker 一觉睡 15.6ms，队列必然涨到追赶深度，catchup
@@ -70,7 +85,7 @@ namespace {
                           : (period_raised_ ? "timeBeginPeriod(1ms)" : "sleep_until(default)");
         }
 
-        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
         {
             if (!timer_) {
                 std::this_thread::sleep_until(deadline);
@@ -107,7 +122,15 @@ namespace {
         {
             return "sleep_until";
         }
-        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+        // 单调取最大值：只用来观测"最长等了多久"，不参与任何判断。
+    const auto ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+    auto prev = slot.load(std::memory_order_relaxed);
+    while (ns > prev
+        && !slot.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+    }
+}
+void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
         {
             std::this_thread::sleep_until(deadline);
         }
@@ -215,7 +238,14 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
                 // Windows 上必须走高精度等待，否则 15.6ms 粒度会量化掉 pacing。
                 const auto now = std::chrono::steady_clock::now();
                 if (now < next_send) {
+                    const auto ahead = next_send - now;
+                    note_max_ns(pace_ahead_max_ns_, ahead);
                     pace_waiter.wait_until(next_send);
+                    const auto after = std::chrono::steady_clock::now();
+                    note_max_ns(pace_dur_max_ns_, after - now);
+                    if (after > next_send) {
+                        note_max_ns(pace_late_max_ns_, after - next_send);
+                    }
                 }
             }
             continue;
@@ -223,7 +253,9 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
 
         const auto observed = wake_generation_.load(std::memory_order_acquire);
         if (queue_.empty() && !st.stop_requested()) {
+            const auto cv_enter = std::chrono::steady_clock::now();
             wake_generation_.wait(observed, std::memory_order_acquire);
+            note_max_ns(cv_dur_max_ns_, std::chrono::steady_clock::now() - cv_enter);
             worker_wakeups_.fetch_add(1, std::memory_order_relaxed);
             // 队列睡空**不**重置时刻表：媒体时间排程的相位必须跨 capture block
             // 保持连续，否则接收端看到的到达间隔会随每个 block 漂移。
@@ -281,7 +313,10 @@ void AudioNetworkDispatcher::drain_paced(
         if (now < next_send) {
             return;
         }
-        if (send_one()) {
+        const auto send_enter = std::chrono::steady_clock::now();
+    const bool sent_ok = send_one();
+    note_max_ns(send_max_ns_, std::chrono::steady_clock::now() - send_enter);
+    if (sent_ok) {
             note_batch(1);
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
@@ -543,6 +578,11 @@ AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() 
     stats.reanchor_count = reanchor_count_.exchange(0, std::memory_order_relaxed);
     stats.debt_clamp_count = debt_clamp_count_.exchange(0, std::memory_order_relaxed);
     stats.catchup_entries = catchup_entry_count_.exchange(0, std::memory_order_relaxed);
+    stats.pace_ahead_max_ms = static_cast<double>(pace_ahead_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000000.0;
+    stats.pace_dur_max_ms = static_cast<double>(pace_dur_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000000.0;
+    stats.pace_late_max_ms = static_cast<double>(pace_late_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000000.0;
+    stats.cv_dur_max_ms = static_cast<double>(cv_dur_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000000.0;
+    stats.send_max_ms = static_cast<double>(send_max_ns_.exchange(0, std::memory_order_relaxed)) / 1000000.0;
     return stats;
 }
 

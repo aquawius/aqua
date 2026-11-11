@@ -232,6 +232,14 @@ public:
         std::uint64_t reanchor_count = 0;
         std::uint64_t debt_clamp_count = 0;
         std::uint64_t catchup_entries = 0;
+        // 155 ms 定位（只读时钟，不改逻辑）。dur 与 late 必须都要：
+        // dur≈155/late≈0 ⇒ 排程自己要求的睡眠；dur≈late≈155 ⇒ 到点没被调度；
+        // cv_dur≈155 ⇒ CV 唤醒迟到；send_max≈155 ⇒ 卡在 encode/入队。
+        double pace_ahead_max_ms = 0.0;
+        double pace_dur_max_ms = 0.0;
+        double pace_late_max_ms = 0.0;
+        double cv_dur_max_ms = 0.0;
+        double send_max_ms = 0.0;
     };
     void note_enqueue_depth(std::uint32_t before_slots, std::uint32_t after_slots) noexcept;
     [[nodiscard]] WindowStats take_window_stats() const noexcept;
@@ -286,6 +294,11 @@ private:
     mutable std::array<std::atomic<std::uint32_t>, kDebtBuckets> debt_hist_ { };
     mutable std::array<std::atomic<std::uint32_t>, kBatchBuckets> batch_hist_ { };
     mutable std::atomic<std::uint64_t> debt_sum_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> pace_ahead_max_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> pace_dur_max_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> pace_late_max_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> cv_dur_max_ns_ { 0 };
+    mutable std::atomic<std::uint64_t> send_max_ns_ { 0 };
     mutable std::atomic<std::uint64_t> debt_max_ns_ { 0 };
     mutable std::atomic<std::uint64_t> reanchor_count_ { 0 };
     mutable std::atomic<std::uint64_t> debt_clamp_count_ { 0 };
