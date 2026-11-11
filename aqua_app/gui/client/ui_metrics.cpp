@@ -38,8 +38,8 @@ constexpr MetricSpec kMetricSpecs[kMetricIdCount] = {
     { "占用", "已占用槽位 / 容量（槽）。水位百分比 = 它除以容量。" },
     { "领先", "缓冲领先播放的时间量（lead_slots 换算，与「目标」同口径）" },
     { "目标", "自适应目标（随网络抖动 / 到达峰值调整；固定模式下是钉住值）" },
-    { "欠载", "缓冲耗尽、播放头拿不到真实 PCM 的帧占比" },
-    { "重锚/掩盖", "时间轴重锚次数 / 用重复末帧掩盖的槽数（非零 = 能听见的中断）" },
+    { "欠载", "播放头拿不到真实音频的比例：JB 按帧算，store 按槽算（缺槽 ÷ 已播槽）" },
+    { "重锚/掩盖", "重锚次数 / 被掩盖的槽数（Opus PLC 或 PCM 重复末帧；非零 = 能听见的中断）" },
     { "网络抖动", "到达抖动的平滑估计（RFC 3550 interarrival，只观测不驱动水位）" },
     { "缺口率", "接收序列缺口率（乱序与丢包都计入）" },
     { "到达速率", "UDP 音频包到达速率（两次快照的收包差值 / 实际间隔，平滑后）" },
@@ -207,21 +207,28 @@ std::string metric_text(const UiState& s, MetricId id)
         std::snprintf(buf, sizeof(buf), "%.1f ms", s.session.target_ms);
         break;
     case MetricId::Underrun:
-        // store 模式下 JB 不持时，underrun_* 恒 0；缺槽才是同一件事的口径。
+        // store 模式下 JB 不持时，underrun_* 恒 0。用"缺槽 / 已播槽"还原同一个比例：
+        // play_sequence 是播放头推进到的槽序号（会话从 1 起），等价于"已播槽数"。
         if (d.playout_store.enabled) {
-            std::snprintf(buf, sizeof(buf), "%llu 槽",
-                static_cast<unsigned long long>(d.playout_store.missing_slots));
+            const double played = static_cast<double>(d.playout_store.play_sequence);
+            const double ratio = played > 0.0
+                ? static_cast<double>(d.playout_store.missing_slots) / played
+                : 0.0;
+            std::snprintf(buf, sizeof(buf), "%.2f %%", ratio * 100.0);
         } else {
             std::snprintf(buf, sizeof(buf), "%.2f %%", s.session.underrun_ratio * 100.0);
         }
         break;
     case MetricId::Glitches:
-        // 同上：JB 的 reanchor/concealed 在 store 下不动作，用 store 自己的重锚与掩盖。
+        // 掩盖 = Opus PLC + PCM 重复末帧，两者互斥、都是 missing 的子集。
+        // 不要用 missing − forward_jumps：missing 是槽数、forward_jumps 是事件次数，
+        // 相减既没意义，又会把"没掩盖成、直接播了静音"的槽算成已掩盖——
+        // 那正是这块磁贴要暴露的东西。另外二者没有大小关系，uint64 相减会回绕成 1.8e19。
         if (d.playout_store.enabled) {
             std::snprintf(buf, sizeof(buf), "%llu / %llu",
                 static_cast<unsigned long long>(d.playout_store.reanchors),
-                static_cast<unsigned long long>(d.playout_store.missing_slots
-                    - d.playout_store.forward_jumps));
+                static_cast<unsigned long long>(d.playout_store.plc_slots
+                    + d.playout_store.fill_slots));
         } else {
             std::snprintf(buf, sizeof(buf), "%llu / %llu",
                 static_cast<unsigned long long>(jb.reanchor_count),
@@ -302,10 +309,30 @@ ImVec4 metric_color(const UiState& s, MetricId id)
                 ? static_cast<double>(d.jitter_buffer.used_slots)
                     / static_cast<double>(d.jitter_buffer.capacity_slots)
                 : 0.0);
-    case MetricId::Underrun:
-        return underrun_color(s.session.underrun_ratio);
-    case MetricId::Glitches:
-        return (d.jitter_buffer.reanchor_count > 0 || d.jitter_buffer.concealed_slots > 0) ? red : normal;
+    case MetricId::Underrun: {
+        // 与 metric_text 同口径：store 下用 missing / play_sequence，否则颜色永远绿。
+        if (!d.playout_store.enabled) {
+            return underrun_color(s.session.underrun_ratio);
+        }
+        const double played = static_cast<double>(d.playout_store.play_sequence);
+        return underrun_color(played > 0.0
+                ? static_cast<double>(d.playout_store.missing_slots) / played
+                : 0.0);
+    }
+    case MetricId::Glitches: {
+        if (!d.playout_store.enabled) {
+            return (d.jitter_buffer.reanchor_count > 0 || d.jitter_buffer.concealed_slots > 0)
+                ? red : normal;
+        }
+        // 掩盖本身会伤人耳（PLC 上限 50 ms、重复末帧会嗡），所以非零即红；
+        // 掩盖失败（plc_fail / decode_fail）是直接静音，更要红。
+        const std::uint64_t concealed = d.playout_store.plc_slots + d.playout_store.fill_slots;
+        return (d.playout_store.reanchors > 0
+                   || concealed > 0
+                   || d.playout_store.plc_fail_slots > 0
+                   || d.playout_store.decode_fail_slots > 0)
+            ? red : normal;
+    }
     case MetricId::RxRate:
         return (s.session.rx_rate < 1.0) ? red : normal;
     case MetricId::ReorderLate:
