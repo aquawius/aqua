@@ -82,6 +82,13 @@ param(
     # 都会改变被测量的时序。
     [string[]]$ExtraArgs = @(),
 
+    # 服务端采集钉在这个设备上（空 = 跟随系统）。切换验收时**必须**钉住采集：
+    # 否则采集与回放一起换设备，重锚次数就归不到"回放换设备"这一个因上。
+    [string]$CaptureDeviceId = '',
+
+    # 客户端回放钉在这个设备上（空 = 跟随系统默认，供设备切换验收用）。
+    [string]$PlaybackDeviceId = '',
+
     # 采样期间每 250 ms 采一次总 CPU：把"机器空闲"从断言变成数据。
     [switch]$CpuSample = $true,
 
@@ -211,6 +218,9 @@ try {
             '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
             '--codec', $Codec, '--log-level', 'info', '--log-file', $serverLog)
         if ($PacketFrames -gt 0) { $srvArgs += @('--audio-packet-frames', "$PacketFrames") }
+        if (-not [string]::IsNullOrWhiteSpace($CaptureDeviceId)) {
+            $srvArgs += @('--capture-device-id', $CaptureDeviceId)
+        }
         Write-Host "服务端：绑定 0.0.0.0:$ServerPort（$Codec）..."
         $procs += Start-Process -FilePath $serverExe -ArgumentList $srvArgs `
             -PassThru -WindowStyle Hidden
@@ -223,6 +233,9 @@ try {
         $cliArgs = @('--rpc-ip', $ServerIp, '--rpc-port', "$ServerPort",
             '--client-name', "probe-$Tag", '--media-transport', $Transport,
             '--log-level', 'info', '--log-file', $clientLog)
+        if (-not [string]::IsNullOrWhiteSpace($PlaybackDeviceId)) {
+            $cliArgs += @('--playback-device-id', $PlaybackDeviceId)
+        }
         if ($PlayoutStore) {
             # 只切持时窗口；速率环保持默认开启（不加 --jb-no-rate-control）。
             $cliArgs += '--playout-store'
