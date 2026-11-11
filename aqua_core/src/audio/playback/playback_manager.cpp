@@ -476,6 +476,30 @@ bool PlaybackManager::consume_restart_budget() noexcept
     return true;
 }
 
+bool PlaybackManager::consume_follow_budget(
+    const std::chrono::steady_clock::time_point now) noexcept
+{
+    if (now - follow_window_start_ >= kFollowWindow) {
+        follow_window_start_ = now;
+        follow_restarts_in_window_ = 0;
+        follow_suppressed_logged_ = false;
+    }
+    if (follow_restarts_in_window_ >= kMaxFollows) {
+        // 只 warn 一次：这一行是"流还在跑、但已经跟不上系统默认"的唯一证据。
+        // 不碰 error_restarts_in_window_、不落 Fatal、不改 state_。
+        if (!follow_suppressed_logged_) {
+            follow_suppressed_logged_ = true;
+            log_warn_fmt(
+                "PlaybackManager: default-device follow suppressed ({} in {}s), staying on '{}'",
+                kMaxFollows,
+                std::chrono::duration_cast<std::chrono::seconds>(kFollowWindow).count(),
+                active_device_ ? active_device_->value() : std::string("unknown"));
+        }
+        return false;
+    }
+    ++follow_restarts_in_window_;
+    return true;
+}
 PlaybackManager::SettleBudget PlaybackManager::consume_settle_budget() noexcept
 {
     const auto now = std::chrono::steady_clock::now();
@@ -515,11 +539,19 @@ std::expected<SwitchResult, AudioError> PlaybackManager::follow_system_default()
         log_warn("PlaybackManager: follow_system_default rejected in Fatal state");
         return std::unexpected(AudioError::BackendFailed);
     }
-    if (!consume_restart_budget()) {
+    const auto follow_now = std::chrono::steady_clock::now();
+    if (last_follow_at_.time_since_epoch().count() != 0
+        && follow_now - last_follow_at_ < kFollowCoalesce) {
+        ++follow_coalesced_;
+        // 没做事，返回"没做事"的值；两个调用点只看 has_value()，不会误判成错误。
+        return std::unexpected(AudioError::NotRunning);
+    }
+    if (!consume_follow_budget(follow_now)) {
         return std::unexpected(AudioError::BackendFailed);
     }
+    last_follow_at_ = follow_now;
     log_info_fmt("PlaybackManager auto-follow: target=system_default retry={}/{} in 10s window",
-        error_restarts_in_window_, kMaxErrorRestarts);
+        follow_restarts_in_window_, kMaxFollows);
     // 不改变路由策略与 sticky 意图：调用方已处于跟随系统，intent_ 为空；
     // switch_to 只动 active_config_/active_device_。
     return switch_to(std::nullopt);

@@ -235,7 +235,7 @@ public:
     //      条目，poll() 恒返回 nullopt，决策仍由推送驱动；两条路径共用
     //      on_devices_changed，互不干扰。
     //   2. 仅跟随系统时比较系统默认输出设备，与当前实际设备不同则内部跟随
-    //      （follow_system_default：消费重试预算，不碰用户意图与路由策略）。
+    //      （follow_system_default：消费**跟随**额度，不碰用户意图与路由策略）。
     //      其它归属下用户/App 意图优先，不查询也不跟随。
     // 返回 true = 本次 tick 执行了切换事务（ClientRuntime 据此吸收待处理的
     // 设备错误标志，避免与错误驱动恢复双重 restart）。
@@ -288,15 +288,20 @@ private:
     std::expected<SwitchResult, AudioError>
     switch_to(std::optional<AudioDeviceId> target) noexcept;
 
-    // 内部自动跟随（tick 轮询 / 快照新增驱动）：目标恒为 nullopt（当前默认），
-    // 与错误驱动共享重试预算（configuration_reference §4），耗尽即 Fatal；
-    // 不碰 sticky 用户意图与路由策略（调用方已处于跟随系统）。
+    // 内部自动跟随（tick 轮询 / 快照新增驱动）：目标恒为 nullopt（当前默认）。
+    // 走过去独立的跟随额度（kFollowWindow/kMaxFollows）：**绝不 Fatal**，耗尽只是
+    // 本窗口内不再跟随、流继续跑在当前设备上。不碰 sticky 用户意图与路由策略。
     std::expected<SwitchResult, AudioError> follow_system_default() noexcept;
 
-    // 设备丢失预算（10s/kMaxErrorRestarts）：错误驱动 restart 与内部自动跟随
-    // 共享；用户显式 set_playback_device 不经此处（直接重置窗口）。
+    // 设备丢失预算（10s/kMaxErrorRestarts）：仅供错误驱动 restart 使用。
+    // 默认设备跟随有自己的额度（见下），两条路**不共享**。
+    // 用户显式 set_playback_device 不经此处（直接重置窗口）。
     // 耗尽时落 Fatal 终态并返回 false。
     bool consume_restart_budget() noexcept;
+
+    // 默认设备跟随额度：耗尽只抑制本窗口的自动跟随（每窗口 warn 一次），
+    // 绝不 Fatal、不碰错误预算、不改 state_。
+    bool consume_follow_budget(std::chrono::steady_clock::time_point now) noexcept;
 
     // 路由未稳定（settle）预算判定。三态，且**本函数不再落 Fatal**：
     //   Granted   —— 本次可重试（settle 计数 +1）。
@@ -370,6 +375,22 @@ private:
     std::chrono::steady_clock::time_point window_start_
         = std::chrono::steady_clock::now();
     unsigned error_restarts_in_window_ = 0;
+
+    // ---- 默认设备跟随额度（与错误预算完全独立）----
+    // 默认设备变化是用户操作（系统设置 / 快捷面板 / 音量弹层的设备选择），不是设备丢失。
+    // 旧实现借 error_restarts_in_window_（10s/3），用户连拨三次就把客户端打死
+    // （temp/e2e/client-1111-184952-devswitch-both.log:80）。本额度耗尽只"本窗口内
+    // 不再跟随"，保持 Running；窗口滚过后自动恢复。
+    static constexpr auto kFollowWindow = std::chrono::seconds(10);
+    static constexpr unsigned kMaxFollows = 3;
+    // 一次用户拨动会解析出两次默认变化（实测 18:50:32.934 / .984，相隔 50ms）。
+    static constexpr auto kFollowCoalesce = std::chrono::milliseconds(200);
+    std::chrono::steady_clock::time_point follow_window_start_
+        = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point last_follow_at_ { };
+    unsigned follow_restarts_in_window_ = 0;
+    bool follow_suppressed_logged_ = false;
+    unsigned long long follow_coalesced_ = 0; // 诊断：被合并窗口吞掉的次数
 
     // ---- 路由未稳定（settle）预算 ----
     // 实测依据（temp/android_switch.log）：蓝牙 -> 内建扬声器切换时，每条新流

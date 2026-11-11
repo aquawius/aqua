@@ -1005,7 +1005,10 @@ namespace {
         manager.stop();
     }
 
-    TEST(PlaybackManagerSwitchTest, AutoFollowConsumesSharedBudget)
+    // 语义变更（不是回归）：自动跟随**不再**消费错误驱动那套预算。
+    // 旧行为是"3 次跟随，第 4 次 Fatal"——那正是用户连拨几次系统默认输出就把
+    // 客户端打死的路径；现在跟随有自己的额度，耗尽只停跟随、保持 Running。
+    TEST(PlaybackManagerSwitchTest, AutoFollowUsesItsOwnBudget)
     {
         auto mock = std::make_unique<MockAudioPlayback>(
             MockAudioPlayback::Behavior { .threaded = false });
@@ -1018,22 +1021,26 @@ namespace {
                 .has_value());
         ASSERT_FALSE(manager.on_devices_changed({ AudioDeviceId("mock-default") })); // 基线
 
-        // 快照驱动的自动跟随同样消费重试预算（与错误驱动共享窗口）：
-        // 3 次成功跟随，第 4 次超限 Fatal 且不触碰后端。
+        // 快照驱动的自动跟随走**自己的额度**（10s/3）：
+        // 3 次成功跟随，第 4 次起只停止跟随，**状态保持 Running**、后端不被触碰。
         for (int i = 0; i < 3; ++i) {
             char id[32];
             std::snprintf(id, sizeof(id), "new-device-%d", i);
+            // 避开 200ms 合并窗：否则连续三次会被合并成一次，额度没被消耗。
+            std::this_thread::sleep_for(std::chrono::milliseconds(210));
             ASSERT_TRUE(manager.on_devices_changed(
                 { AudioDeviceId("mock-default"), AudioDeviceId(id) }))
                 << "follow #" << (i + 1);
             EXPECT_EQ(manager.state(), PlaybackState::Running);
         }
         const auto attempts = mock_ptr->start_attempts();
-        // 第 4 次：预算耗尽拒绝（事件仍消费，返回 true），不触碰后端。
-        EXPECT_TRUE(manager.on_devices_changed(
-            { AudioDeviceId("mock-default"), AudioDeviceId("new-device-99") }));
-        EXPECT_EQ(manager.state(), PlaybackState::Fatal);
-        EXPECT_EQ(mock_ptr->start_attempts(), attempts); // 预算拒绝，未发起 start
+        // 第 4 次：跟随额度耗尽 → 拒绝跟随，但**不 Fatal、不动后端**。
+        // 返回值不是契约（"这一拍有没有动作"）：额度耗尽时它返回 false，
+        // 但终态必须是 Running —— 只断言终态。
+        (void)manager.on_devices_changed(
+            { AudioDeviceId("mock-default"), AudioDeviceId("new-device-99") });
+        EXPECT_EQ(manager.state(), PlaybackState::Running);
+        EXPECT_EQ(mock_ptr->start_attempts(), attempts); // 额度拒绝，未发起 start
 
         manager.stop();
     }
@@ -1740,4 +1747,54 @@ namespace {
     }
 
 } // namespace
+    // 用户连续拨动系统默认输出设备是**正常操作**，不是设备丢失。
+    // 旧实现把默认跟随记进 error_restarts_in_window_（10s/3），第 4 次变化直接 Fatal
+    // 并把客户端打死（实测 temp/e2e/client-1111-184952-devswitch-both.log:80）。
+    TEST(PlaybackManagerDevicePollTest, RepeatedDefaultChangesNeverFatal)
+    {
+        StubDeviceManager devices;
+        // 设备集合一次给全：集合变化若在循环里发生，tick 第 1 步也会触发 follow，
+        // 两个触发源混在一起就分不清是谁烧了预算。
+        devices.set_output({ "mock-default", "d1", "d2", "d3", "d4", "d5", "d6" });
+        devices.set_default_output("mock-default");
+
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock), &devices);
+
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+        ASSERT_EQ(manager.intent_owner(), RouteIntentOwner::None);
+
+        // 去抖 + 基线两拍：**只看状态，不看返回值**。返回 true 只说明"这一拍有触发源
+        // 在动作"，它不是行为契约（第 1 步与第 2 步都可能返回 true）。
+        (void)manager.tick();
+        (void)manager.tick();
+        ASSERT_EQ(manager.state(), PlaybackState::Running);
+        const auto attempts_before = mock_ptr->start_attempts();
+
+        // 两处必须成对更新：stub 的默认值 + mock 的默认回读。只改一个，第 2 步
+        // 每拍都会判定"默认又变了"，测试就变成在测别的东西。
+        const char* ids[] = { "d1", "d2", "d3", "d4", "d5", "d6" };
+        for (const char* id : ids) {
+            devices.set_default_output(id);
+            mock_ptr->set_system_default_device(AudioDeviceId(id));
+            // 避开 200ms 合并窗：否则 6 次变化会全被合并成 1 次，额度根本没被消耗，
+            // 这条用例就变成在测合并而不是测额度。
+            std::this_thread::sleep_for(std::chrono::milliseconds(210));
+            (void)manager.tick();
+            EXPECT_EQ(manager.state(), PlaybackState::Running)
+                << "default changed to " << id;
+        }
+
+        // 跟随额度（10s/3）耗尽后必须"停止跟随、继续播音"，绝不是停机。
+        EXPECT_TRUE(manager.is_running());
+        // 初始 1 次 + 额度内 3 次跟随。
+        EXPECT_EQ(mock_ptr->start_attempts(), attempts_before + 3U);
+
+        manager.stop();
+    }
 } // namespace aqua::audio
