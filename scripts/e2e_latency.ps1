@@ -164,6 +164,28 @@ function Show-Stat([string]$Label, $Stat, [string]$Unit = 'ms') {
 # 启动任何进程之前先校验日志纪律：传了禁用开关就不许跑。
 Assert-LogDiscipline -Arguments $ExtraArgs
 
+# 测量期间阻止息屏/睡眠：SetThreadExecutionState 只作用于本进程，退出即恢复，
+# 不改系统电源计划（比 powercfg 安全）。在 finally 里以 ES_CONTINUOUS 释放。
+$esType = @"
+using System;
+using System.Runtime.InteropServices;
+public static class AquaExecState {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint SetThreadExecutionState(uint esFlags);
+}
+"@
+try { Add-Type -TypeDefinition $esType -ErrorAction Stop } catch { }
+$ES_CONTINUOUS = [uint32]2147483648  # ES_CONTINUOUS
+$ES_SYSTEM_REQUIRED = [uint32]1
+$ES_DISPLAY_REQUIRED = [uint32]2
+$execHeld = $false
+if ($CpuSample -or $true) {
+    try {
+        [void][AquaExecState]::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED)
+        $execHeld = $true
+    } catch { $execHeld = $false }
+}
+
 $procs = @()
 $tone = $null
 
@@ -249,6 +271,7 @@ finally {
     foreach ($p in $procs) {
         if ($p -and -not $p.HasExited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    if ($execHeld) { [void][AquaExecState]::SetThreadExecutionState($ES_CONTINUOUS) }
         }
     }
     if ($tone) {
@@ -372,6 +395,31 @@ if (-not $CpuSample) {
     $m = $cpuSamples | Measure-Object -Average -Maximum
     $hot = ($cpuSamples | Where-Object { $_ -gt 30 } | Measure-Object).Count
     Write-Host ("样本有效性（CPU，来源 {0}，下界）：mean {1:N1}%  max {2:N0}%  超 30% 的点 {3}/{4}" -f $cpuSource, $m.Average, $m.Maximum, $hot, $cpuSamples.Count)
+}
+# diag 相邻行最大间隔：1 Hz 下正常 ≈1.0 s；>1.5 s 说明整个进程被挂起过（样本无效）。
+$diagMax = 0.0
+if (Test-Path $clientLog) {
+    $stamps = @()
+    foreach ($line in (Get-Content $clientLog)) {
+        if ($line -notmatch 'Client diag:') { continue }
+        $m = [regex]::Match($line, '^\[([\d\-]+ [\d:.]+)\]')
+        if ($m.Success) {
+            $stamps += [datetime]::ParseExact($m.Groups[1].Value, 'yyyy-MM-dd HH:mm:ss.fff', $null)
+        }
+    }
+    for ($i = 1; $i -lt $stamps.Count; ++$i) {
+        $gap = ($stamps[$i] - $stamps[$i - 1]).TotalSeconds
+        if ($gap -gt $diagMax) { $diagMax = $gap }
+    }
+}
+if ($stamps.Count -gt 1) {
+    $verdict = if ($diagMax -gt 1.5) { '样本无效（进程被挂起过）' } else { '样本有效' }
+    Write-Host ("样本有效性（diag）：最大间隔 {0:N2} s（{1}）" -f $diagMax, $verdict)
+}
+if ($execHeld) {
+    Write-Host '执行状态：已保持（息屏/睡眠已阻止，退出时释放）'
+} elseif ($CpuSample) {
+    Write-Host '执行状态：未能保持（SetThreadExecutionState 不可用）'
 }
 Write-Host ''
 Write-Host '日志：'
