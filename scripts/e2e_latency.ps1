@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Aqua 端到端延迟实测：本机环回，或跨机（WiFi 双机）。
 
@@ -98,11 +98,53 @@ param(
     # 用提示音而不是"请你第 20 秒切"：转述必然失真（上一轮就是这么错的）。
     # 逗号分隔的秒数，例如 -SwitchCues 20,45,75,105。用字符串而不是 [int[]]：
     # 经 -File 调用时参数是字符串，"3,7" 无法直接绑定到 [int[]]。
-    [string]$SwitchCues = ''
+    [string]$SwitchCues = '',
+
+    # 越过产物过期闸门。默认不允许：测试全绿 ≠ 客户端用的是新二进制。
+    # （上一轮就是拿着一份 19:02 的 aqua.dll 跑验收，结论作废。）
+    [switch]$ForceStale
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+
+# ---- 产物新鲜度闸门 ----
+# 依据只能是产物的时间戳，不是"我跑过构建命令"：测试全绿与客户端用的是新二进制
+# 是两件互相独立的事（上一轮拿着一份 19:02 的 aqua.dll 跑完验收，结论作废）。
+function Assert-ArtifactsFresh {
+    param([string]$Root, [string]$BuildDir)
+    $srcDirs = @("$Root\aqua_core\src", "$Root\aqua_core\include", "$Root\aqua_app\src")
+    $newestSrc = $null
+    foreach ($d in $srcDirs) {
+        if (-not (Test-Path $d)) { continue }
+        $f = Get-ChildItem $d -Recurse -File -Include *.cpp,*.h,*.hpp -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($f -and (-not $newestSrc -or $f.LastWriteTime -gt $newestSrc.LastWriteTime)) { $newestSrc = $f }
+    }
+    # $BuildDir 已经是 ...\windows-x64-debug\aqua_app\Debug，不要再拼一次。
+    $buildRoot = Split-Path (Split-Path $BuildDir -Parent) -Parent
+    $probes = @(
+        (Join-Path $BuildDir 'aqua_client_cli.exe'),
+        (Join-Path $BuildDir 'aqua_server_cli.exe'),
+        (Join-Path $buildRoot 'bin\Debug\aqua.dll')
+    ) | Where-Object { Test-Path $_ }
+    if (-not $newestSrc -or $probes.Count -eq 0) { return }
+    foreach ($p in $probes) {
+        $mt = (Get-Item $p).LastWriteTime
+        if ($newestSrc.LastWriteTime -gt $mt) {
+            $msg = "产物过期：{0}={1:HH:mm:ss}，源码 {2}={3:HH:mm:ss}" -f `
+                (Split-Path $p -Leaf), $mt, $newestSrc.Name, $newestSrc.LastWriteTime
+            if ($ForceStale) {
+                Write-Host ("  [warn] " + $msg + "（-ForceStale 已越过）") -ForegroundColor Yellow
+            } else {
+                Write-Host ("  [拒绝] " + $msg) -ForegroundColor Red
+                Write-Host "         cmake --build --preset windows-x64-debug  然后重跑，或加 -ForceStale" -ForegroundColor Red
+                throw "artifacts are stale"
+            }
+        }
+    }
+}
+
 
 if ([string]::IsNullOrWhiteSpace($BuildDir)) {
     $BuildDir = Join-Path $root 'cmake_build\windows-x64-debug\aqua_app\Debug'
@@ -175,6 +217,7 @@ function Show-Stat([string]$Label, $Stat, [string]$Unit = 'ms') {
 }
 
 # 启动任何进程之前先校验日志纪律：传了禁用开关就不许跑。
+Assert-ArtifactsFresh -Root $root -BuildDir $BuildDir
 Assert-LogDiscipline -Arguments $ExtraArgs
 
 # 测量期间阻止息屏/睡眠：SetThreadExecutionState 只作用于本进程，退出即恢复，
