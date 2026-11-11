@@ -30,6 +30,12 @@ void toggle_server(ServerUiState& s);
 // 用命令行解析出的配置初始化表单（main 在首帧前调用一次）。
 void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& config);
 
+// frames_explicit / format_explicit：来自命令行的显式值不归一化。
+// 显式请求该被拒绝并说明原因（用户有权知道自己指定的值不合法），存档值该被修正
+// （用户没有重新表达意愿，只是上次用过的 PCM 参数）。两者混在一起就会出现
+// "我明明传了 175，它却按 480 跑"。
+void normalize_form_for_codec(ServerUiState& s, bool frames_explicit, bool format_explicit);
+
 // 采集设备枚举（停止时每 3s 一次；方向随 loopback/input 变化）。draw 内部会调。
 void poll_capture_devices(ServerUiState& s);
 

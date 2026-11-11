@@ -169,6 +169,10 @@ int main(int argc, char** argv)
         = aqua::gui::detect_server_cli_overrides(argc, argv);
     // log_level 已在上面夹过 Trace→Debug；显式传过时它会赢过存档的 log_level。
     aqua::gui::load_server_settings(ui, config, cli_overrides, log_level);
+    // 归一化必须在存档载入**之后**：存档里的 PCM 时代 F=175 在这之前还不在表单里，
+    // 早调等于没调（曾经就因此让"存档 175 + Opus"直接起不来）。
+    aqua::gui::normalize_form_for_codec(ui, cli_overrides.packet_frames,
+        cli_overrides.audio_format);
     if (const std::string theme_override = env_or_empty("AQUA_GUI_THEME");
         !theme_override.empty()) {
         ui.theme = theme_from_name(theme_override);

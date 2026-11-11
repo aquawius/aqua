@@ -86,6 +86,8 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             out.audio_format = true;
         } else if (name == "audio-packet-frames") {
             out.packet_frames = true;
+        } else if (name == "codec") {
+            out.codec = true;
         } else if (name == "log-level") {
             out.log_level = true;
         }
@@ -208,6 +210,12 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
         if (long v = 0; as_int("packet_frames", v)) {
             s.packet_frames = static_cast<int>(std::clamp<long>(v, 0, 65535));
         }
+        // codec 不属于采集格式，不受 follow_format 影响；CLI 显式给过就不读档。
+        if (!overrides.codec) {
+            if (long v = 0; as_int("codec_index", v)) {
+                s.codec_index = static_cast<int>(std::clamp<long>(v, 0, 1));
+            }
+        }
     }
 }
 
@@ -246,6 +254,7 @@ bool save_server_settings(const ServerUiState& s)
         appendf(text, "encoding_index=%d\n", s.encoding_index);
     }
     appendf(text, "packet_frames=%d\n", s.packet_frames);
+    appendf(text, "codec_index=%d\n", s.codec_index);
 
     return write_settings_atomic(settings_file_path(kAppId), text);
 }

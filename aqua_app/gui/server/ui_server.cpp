@@ -184,25 +184,7 @@ void setup_main_window_rect()
     ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y - top));
 }
 
-// 表单 → ServerRuntimeConfig。失败时写 s.form_error 并返回 false。
-// 只拦"一眼能看出错"的东西：端口越界、IP 不是字面量、一个族都没开；更深层的
-// 校验交给 ServerRuntime（启动失败的原因会显示在状态行 / 运行日志里）。
-// 载入表单后、以及切换 codec 时都走这一个归一化，避免两处规则漂移。
-// 存档里可能留着 PCM 时代的 F=175——它在 Opus 下非法，若不在载入时救回来，
-// 用户点开 GUI 就是"上次能用、这次不能"，而 core 的报错根本不提 Opus。
-void normalize_form_for_codec(ServerUiState& s)
-{
-    if (s.codec_index != 1) {
-        return;
-    }
-    s.follow_format = false;
-    s.sample_rate = 48000;
-    const int f = std::max(0, s.packet_frames);
-    // 0 是合法值（自动），别把"自动"当归一化失败。
-    if (f != 0 && !aqua::audio::is_valid_opus_frame_count(static_cast<std::uint32_t>(f))) {
-        s.packet_frames = 0;
-    }
-}
+
 
 bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig& out)
 {
@@ -1306,7 +1288,7 @@ void draw_advanced_tab(ServerUiState& s)
         constexpr const char* kCodecs[] = { "PCM（无损，带宽高）", "Opus（有损，约 1/20 带宽）" };
         constexpr int kCodecCount = 2;
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("会话编解码器");
+        ImGui::TextUnformatted("编解码器");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##adv_codec",
@@ -1314,7 +1296,7 @@ void draw_advanced_tab(ServerUiState& s)
             for (int i = 0; i < kCodecCount; ++i) {
                 if (ImGui::Selectable(kCodecs[i], s.codec_index == i)) {
                     s.codec_index = i;
-                    normalize_form_for_codec(s);
+                    normalize_form_for_codec(s, false, false);
                 }
             }
             ImGui::EndCombo();
@@ -1710,6 +1692,30 @@ void draw_about_window(ServerUiState& s)
 
 } // namespace
 
+// 表单 → ServerRuntimeConfig。失败时写 s.form_error 并返回 false。
+// 只拦"一眼能看出错"的东西：端口越界、IP 不是字面量、一个族都没开；更深层的
+// 校验交给 ServerRuntime（启动失败的原因会显示在状态行 / 运行日志里）。
+// 载入表单后、以及切换 codec 时都走这一个归一化，避免两处规则漂移。
+// 存档里可能留着 PCM 时代的 F=175——它在 Opus 下非法，若不在载入时救回来，
+// 用户点开 GUI 就是"上次能用、这次不能"，而 core 的报错根本不提 Opus。
+void normalize_form_for_codec(ServerUiState& s, bool frames_explicit, bool format_explicit)
+{
+    if (s.codec_index != 1) {
+        return;
+    }
+    if (!format_explicit) {
+        s.follow_format = false;
+        s.sample_rate = 48000;
+    }
+    if (!frames_explicit) {
+        const int f = std::max(0, s.packet_frames);
+        // 0 是合法值（自动，Opus 自动档 480 = 10 ms），别把它当非法。
+        if (f != 0 && !aqua::audio::is_valid_opus_frame_count(static_cast<std::uint32_t>(f))) {
+            s.packet_frames = 0;
+        }
+    }
+}
+
 const char* server_phase_label(ServerPhase phase)
 {
     switch (phase) {
@@ -1746,9 +1752,6 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
     }
     s.packet_frames = static_cast<int>(config.frame_count);
     s.codec_index = (config.codec == aqua::audio::MediaCodecKind::Opus) ? 1 : 0;
-    // 存档里可能留着 PCM 时代的 F（如 175），它在 Opus 下非法；载入时就归一化，
-    // 否则用户点开 GUI 看到的是"上次能用、这次不能"。
-    normalize_form_for_codec(s);
     s.capture_source = (config.capture.source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? 1 : 0;
 
     const auto& route = config.capture.route;

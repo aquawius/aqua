@@ -39,6 +39,7 @@ struct ServerCliOverrides {
     bool capture_device = false;
     bool audio_format = false;
     bool packet_frames = false;
+    bool codec = false;
     bool log_level = false;
 };
 

@@ -31,6 +31,20 @@ std::string trim(std::string text)
 
 std::string settings_data_dir(const char* app_id)
 {
+    // 测试/回归用：把存档根目录整体挪走，避免跑测试改到用户真实设置。
+    // 约定：环境变量给的是**根目录**，真正的 app 目录是 <根>/<app_id>/（带尾部分隔符）；
+    // 目录不存在就建——fopen 不会自己建目录。
+    if (const char* env_base = std::getenv("AQUA_GUI_DATA_DIR");
+        env_base != nullptr && *env_base != '\0') {
+        std::string env_dir(env_base);
+        if (env_dir.back() != '/' && env_dir.back() != '\\') {
+            env_dir += '/';
+        }
+        env_dir += (app_id != nullptr && *app_id != '\0') ? app_id : "aqua";
+        env_dir += '/';
+        (void)SDL_CreateDirectory(env_dir.c_str());
+        return env_dir;
+    }
     static std::string cached_id;
     static std::string cached;
     const std::string id = (app_id != nullptr && *app_id != '\0') ? app_id : "aqua";
