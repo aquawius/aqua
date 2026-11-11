@@ -1,4 +1,4 @@
-﻿#include "cli_parser_client.h"
+#include "cli_parser_client.h"
 
 #include <aqua_app/cli/cli_version.h>
 

@@ -406,8 +406,10 @@ Write-Host ""
     elseif ($lastLine -match "init_tgt=(\d+)\(([\d.]+)ms\)") { $fpTgt = $matches[1]; $fpTgtMs = $matches[2] }
     if ($fpTgt -ne "?" -and $fpTgtMs -ne "?") {
         Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt pk ($fpTgtMs ms) ==="
+    Write-Host ("  bin                  : {0}" -f $artifactStamp)
     } else {
         Write-Host "=== $Codec / $Transport / $Role / F=$fpF / init_tgt=$fpTgt pk ==="
+    Write-Host ("  bin                  : {0}" -f $artifactStamp)
     }
 
 $swait = $null

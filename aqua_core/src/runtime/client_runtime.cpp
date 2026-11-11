@@ -891,10 +891,16 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         log_info_fmt("client: injecting audio drops {:.2f}% (test only, estimator unaffected)",
             config_.drop_audio_percent);
     }
-    // --playout-store：store 承担播放。门槛是"有可用的解码器"（PCM 不需要，
+    // 默认路径：store 承担播放（--legacy-jitter-buffer 回到 JB）。门槛是"有可用的解码器"（PCM 不需要，
     // 非 PCM 必须），identity 只有 --playout-store-check 才要求；速率控制可用——
     // 重采样在 store 之后，store 里的字节仍是唯一真相。
     playout_store_.reset();
+    // 放在分支**之前**：只在 store 分支里打印，回退时就一行说明都没有——
+    // 而这正是当初要这行的理由（上一轮分不清跑的是哪条路，白跑一轮）。
+    log_info_fmt("ClientRuntime: playout backend={}",
+        config_.playout_from_store
+            ? "store (PacketStore holds and plays; jitter buffer is idle)"
+            : "jitter-buffer (legacy; --legacy-jitter-buffer)");
     if (config_.playout_from_store) {
         // Opus 会话也能走 store：门槛从"必须是 PCM"改成"必须有可用的解码器"。
         // PCM 会话不注入 decoder（保持字节直通）；非 PCM 没有解码器则明确拒绝——
