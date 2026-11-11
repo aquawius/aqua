@@ -92,7 +92,13 @@ param(
     # 采样期间每 250 ms 采一次总 CPU：把"机器空闲"从断言变成数据。
     [switch]$CpuSample = $true,
 
-    [switch]$NoAudio
+    [switch]$NoAudio,
+
+    # 相对采样开始的秒数；到点响两声"叮"并打印提示，操作者听到就切系统默认输出。
+    # 用提示音而不是"请你第 20 秒切"：转述必然失真（上一轮就是这么错的）。
+    # 逗号分隔的秒数，例如 -SwitchCues 20,45,75,105。用字符串而不是 [int[]]：
+    # 经 -File 调用时参数是字符串，"3,7" 无法直接绑定到 [int[]]。
+    [string]$SwitchCues = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -249,6 +255,25 @@ try {
     Write-Host "采样 $Seconds 秒..."
     $cpuSamples = [System.Collections.Generic.List[double]]::new()
     $cpuSource = 'none'
+    $cueList = @(
+        ($SwitchCues -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } | ForEach-Object { [int]$_ } | Sort-Object
+    )
+    $cueIdx = 0
+    $cueHits = [System.Collections.Generic.List[string]]::new()
+    $cueSw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    # 到点响铃。同时打印**相对秒**与**墙钟**：前者用于摘要，后者直接和客户端
+    # psv 行的时间戳对齐，省掉一次"会话起点在哪"的换算。
+    $fireCue = {
+        param($idx)
+        $elapsed = [Math]::Round($cueSw.Elapsed.TotalSeconds, 1)
+        $wall = Get-Date -Format 'HH:mm:ss.fff'
+        Write-Host ""
+        Write-Host ("  >>> [t={0}s / {1}] 现在切换系统默认输出设备 <<<" -f $elapsed, $wall) -ForegroundColor Yellow
+        Write-Host ""
+        try { [Console]::Beep(880, 120); Start-Sleep -Milliseconds 80; [Console]::Beep(880, 120) } catch { }
+        $cueHits.Add(("{0}s@{1}" -f $elapsed, $wall))
+    }
     if ($CpuSample) {
         $ticks = [int]($Seconds * 4)
         # 首选 perf counter（精确）；本机没有性能计数器时回落到"进程累计 CPU 秒差值"。
@@ -257,7 +282,7 @@ try {
         $probe = $null
         try { $probe = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch { $probe = $null }
         if ($null -ne $probe) { $cpuSource = 'perf-counter' } else { $cpuSource = 'process-delta' }
-        for ($i = 0; $i -lt $ticks; ++$i) {
+        while ($cueSw.Elapsed.TotalSeconds -lt $Seconds) {
             if ($cpuSource -eq 'perf-counter') {
                 Start-Sleep -Milliseconds 250
                 $v = $null
@@ -274,6 +299,19 @@ try {
                 $pct = (($c2 - $c1) / ($sw.Elapsed.TotalSeconds * [Environment]::ProcessorCount)) * 100
                 $cpuSamples.Add([double]$pct)
             }
+            while ($cueIdx -lt $cueList.Count -and $cueSw.Elapsed.TotalSeconds -ge $cueList[$cueIdx]) {
+                & $fireCue $cueIdx
+                ++$cueIdx
+            }
+        }
+    } elseif ($cueList.Count -gt 0) {
+        # 不采 CPU 但要点提示音：同样 250ms 一步，否则整段 Start-Sleep 里不会响。
+        while ($cueSw.Elapsed.TotalSeconds -lt $Seconds) {
+            Start-Sleep -Milliseconds 250
+            while ($cueIdx -lt $cueList.Count -and $cueSw.Elapsed.TotalSeconds -ge $cueList[$cueIdx]) {
+                & $fireCue $cueIdx
+                ++$cueIdx
+            }
         }
     } else {
         Start-Sleep -Seconds $Seconds
@@ -281,10 +319,11 @@ try {
 }
 
 finally {
+    # 放在循环之前：$procs 为空时也一定要释放，否则 ES_DISPLAY_REQUIRED 会一直挂着。
+    if ($execHeld) { [void][AquaExecState]::SetThreadExecutionState($ES_CONTINUOUS) }
     foreach ($p in $procs) {
         if ($p -and -not $p.HasExited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    if ($execHeld) { [void][AquaExecState]::SetThreadExecutionState($ES_CONTINUOUS) }
         }
     }
     if ($tone) {
@@ -390,7 +429,8 @@ if (Test-Path $clientLog) {
         Show-Stat '水位 lead' $lead '槽'
         Show-Stat '目标 tgt' $tgt '槽'
     }
-    Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
+    Write-Host ("  cues                 : {0}" -f $(if ($cueHits.Count -gt 0) { $cueHits -join ' / ' } else { '-' }))
+Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
     Write-Host ("  {0,-18} {1} {2}（整段累计）" -f '跳转', $(if ($null -eq $skipLast) { '--' } else { $skipLast }), $(if ($storeMode) { '次' } else { '槽' }))
 
     if ($null -ne $swait -and $null -ne $e2e) {
