@@ -42,6 +42,9 @@ std::unique_ptr<PlayoutController> make_controller(std::uint32_t capacity = 32)
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0 * 0.16666666666666666;
     policy.reanchor_after_rejects = 1000;
+    // 本文件的用例断言"缺槽 → 静音"，那是填补关闭时的行为；
+    // 填补（pcm_fill_ms）默认开启，这里显式关掉，断言本身不变。
+    policy.pcm_fill_ms = 0.0;
     auto created = PlayoutController::create(capacity, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
     EXPECT_TRUE(created.has_value());

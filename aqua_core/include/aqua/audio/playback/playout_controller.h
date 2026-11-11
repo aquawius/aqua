@@ -240,7 +240,7 @@ public:
 
 private:
     // 当前槽的来源：决定静音时该记 missing 还是 marker。
-    enum class SlotKind : std::uint8_t { Valid, Missing, Marker, WrongSize, Plc };
+    enum class SlotKind : std::uint8_t { Valid, Missing, Marker, WrongSize, Plc, Fill };
 
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
@@ -251,6 +251,8 @@ private:
     // 消费者侧：取下一槽到 current_slot_；返回这一槽的类别。
     [[nodiscard]] std::uint64_t restart_threshold_ns() const noexcept;
     SlotKind load_next_slot() noexcept;
+    void apply_slot_continuity(SlotKind kind) noexcept;
+    [[nodiscard]] std::uint32_t fade_frames() const noexcept;
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
     std::unique_ptr<net::PacketStore> store_;
@@ -298,6 +300,12 @@ private:
     std::atomic<std::uint64_t> start_lead_frames_ { 0 };
     std::atomic<std::uint64_t> start_skip_frames_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
+    std::atomic<std::uint32_t> fill_slots_ { 0 };
+    std::vector<std::byte> previous_slot_;
+    bool previous_slot_valid_ = false;
+    bool previous_was_fill_ = false;
+    bool fill_run_active_ = false;
+    float last_sample_ = 0.0f;
     std::atomic<std::uint32_t> plc_slots_ { 0 };
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };

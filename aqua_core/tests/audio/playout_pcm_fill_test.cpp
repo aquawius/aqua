@@ -5,7 +5,7 @@
 //   先 push 恰好 target + 1 = 3 个槽，再开始 pull → desired = highest - target = 0，
 //   不开播跳，播放头在 0；之后每拍吃一个槽：0、1、2，第 4 拍就是缺口。
 //
-// 第 1 条是 fixture 体检：它不绿说明没走到缺口，后面所有断言都不可信。\n//\n// 四条（gap / decay / ramp / seam）在实现前是 DISABLED 占位——它们描述的行为尚不存在，\n// 红输出保留在 2528e3c 的提交信息里；实现提交里会把前缀去掉让它们真正跑。
+// 第 1 条是 fixture 体检：它不绿说明没走到缺口，后面所有断言都不可信。\n//\n// 四条（gap / decay / ramp / seam）在实现前曾是 DISABLED 占位，红输出见 2528e3c；\n// 实现已落地，前缀已去掉，它们现在真正跑。
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/playout_controller.h"
@@ -132,7 +132,7 @@ TEST(PlayoutPcmFillTest, FixtureLandsOnTheGap)
 }
 
 // 2) fill 生效：同一拍给出非静音顶替，fill=1 / plc=0 / silence=0。
-TEST(PlayoutPcmFillTest, DISABLED_GapIsFilledInsteadOfSilent)
+TEST(PlayoutPcmFillTest, GapIsFilledInsteadOfSilent)
 {
     Rig rig;
     ASSERT_TRUE(make_pcm_rig(rig, 50.0));
@@ -146,7 +146,7 @@ TEST(PlayoutPcmFillTest, DISABLED_GapIsFilledInsteadOfSilent)
 }
 
 // 3) 连续三槽缺口：RMS 严格下降（1.0 / 0.5 / 0.25）。
-TEST(PlayoutPcmFillTest, DISABLED_ConsecutiveGapsDecay)
+TEST(PlayoutPcmFillTest, ConsecutiveGapsDecay)
 {
     Rig rig;
     ASSERT_TRUE(make_pcm_rig(rig, 50.0));
@@ -161,7 +161,7 @@ TEST(PlayoutPcmFillTest, DISABLED_ConsecutiveGapsDecay)
 }
 
 // 4) 恢复淡入：缺口后的第一个真实槽，前 fade 帧幅度单调上升。
-TEST(PlayoutPcmFillTest, DISABLED_RecoveryRampsIn)
+TEST(PlayoutPcmFillTest, RecoveryRampsIn)
 {
     Rig rig;
     ASSERT_TRUE(make_pcm_rig(rig, 50.0));
@@ -180,7 +180,7 @@ TEST(PlayoutPcmFillTest, DISABLED_RecoveryRampsIn)
 }
 
 // 5) 无缝：最后一个真实槽 → 缺口槽，相邻帧差不超满幅 1/8。
-TEST(PlayoutPcmFillTest, DISABLED_NoStepAtTheSeam)
+TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
 {
     Rig rig;
     ASSERT_TRUE(make_pcm_rig(rig, 50.0));

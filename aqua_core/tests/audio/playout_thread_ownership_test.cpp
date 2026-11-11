@@ -230,6 +230,9 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 2 * 3.6458333333333335;
     policy.reanchor_after_rejects = 1000; // 不在压力测试里断言重锚行为
+    // 本用例逐字节校验"播出去的就是推过来的"，属所有权/撕裂检查，不是掩盖检查。
+    // 填补会把缺槽变成"上一槽的重复"，那是有意的另一种输出 —— 显式关掉。
+    policy.pcm_fill_ms = 0.0;
     auto created = PlayoutController::create(64, kFrameCount, kFrameBytes,
         std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());

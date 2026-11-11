@@ -54,6 +54,7 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
         auto controller = std::unique_ptr<PlayoutController>(
             new PlayoutController(std::move(*store), frame_count, frame_bytes, silence_byte, policy));
         controller->current_slot_.assign(controller->slot_bytes_, silence_byte);
+    controller->previous_slot_.assign(controller->slot_bytes_, silence_byte);
         return controller;
     } catch (const std::bad_alloc&) {
         return std::unexpected(AudioError::BackendFailed);
@@ -248,6 +249,55 @@ std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
     return frames;
 }
 
+std::uint32_t PlayoutController::fade_frames() const noexcept
+{
+    const auto ms = policy_.config().pcm_fade_ms;
+    if (ms <= 0.0) {
+        return 0;
+    }
+    const auto frames = static_cast<std::uint32_t>(
+        std::llround(ms * static_cast<double>(sample_rate_) / 1000.0));
+    return std::min(frames, frame_count_);
+}
+
+// 槽缝与恢复点的线性接入：新槽前 fade 帧从 last_sample_（上一拍末样本）过渡到本槽原值，
+// 于是 b[0] == a[kF-1]，阶跃为 0。不需要未来槽、不引入延迟。
+void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
+{
+    if (previous_slot_.size() != slot_bytes_ || current_slot_.size() != slot_bytes_) {
+        return;
+    }
+    // 只对 32-bit float 槽做样本级接入：slot_bytes_ = F × frame_bytes，
+    // 16-bit PCM 时按 float 遍历会写出 2 倍字节数（堆越界，实测崩过）。
+    const bool f32 = slot_bytes_ == static_cast<std::size_t>(frame_count_) * sizeof(float);
+    const auto fade = fade_frames();
+    if (kind == SlotKind::Fill) {
+        if (f32 && fade > 1) {
+            auto* s = reinterpret_cast<float*>(current_slot_.data());
+            for (std::uint32_t i = 0; i < fade; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(fade);
+                s[i] = last_sample_ * (1.0f - t) + s[i] * t;
+            }
+        }
+        fill_run_active_ = true;
+    } else if (kind == SlotKind::Valid) {
+        if (f32 && fill_run_active_ && fade > 1) {
+            auto* s = reinterpret_cast<float*>(current_slot_.data());
+            for (std::uint32_t i = 0; i < fade; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(fade);
+                s[i] = last_sample_ * (1.0f - t) + s[i] * t;
+            }
+        }
+        fill_run_active_ = false;
+    } else {
+        return;
+    }
+    std::memcpy(previous_slot_.data(), current_slot_.data(), slot_bytes_);
+    previous_slot_valid_ = true;
+    previous_was_fill_ = (kind == SlotKind::Fill);
+    last_sample_ = f32 ? reinterpret_cast<const float*>(current_slot_.data())[frame_count_ - 1]
+                       : 0.0f;
+}
 PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
 {
     current_slot_valid_ = false;
@@ -305,6 +355,22 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         }
         else if (decoder_ != nullptr) {
             ++consecutive_plc_; // 超上限：继续计数，直到遇到真实包
+        }
+        // PCM 填补（无解码器）：整槽重复上一槽 + 连填 ×0.5；上限复用 max_plc_packets()。
+        else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
+            && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+            std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
+            const bool f32_slot = slot_bytes_ == static_cast<std::size_t>(frame_count_) * sizeof(float);
+            if (previous_was_fill_ && f32_slot) {
+                auto* s = reinterpret_cast<float*>(current_slot_.data());
+                for (std::uint32_t i = 0; i < frame_count_; ++i) {
+                    s[i] *= 0.5f;
+                }
+            }
+            current_slot_valid_ = true;
+            ++consecutive_plc_;
+            current_slot_kind_ = SlotKind::Fill;
+            return current_slot_kind_;
         }
         break;
     }
@@ -442,6 +508,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     while (produced < complete_frames) {
         if (clock_.offset() == 0) {
             const auto kind = load_next_slot();
+            apply_slot_continuity(kind);
             switch (kind) {
             case SlotKind::Missing:
                 ++result.missing_slots;
@@ -454,6 +521,11 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 ++result.missing_slots;
                 ++result.plc_slots;
                 plc_slots_.fetch_add(1, std::memory_order_relaxed);
+                break;
+            case SlotKind::Fill:
+                ++result.missing_slots;
+                ++result.fill_slots;
+                fill_slots_.fetch_add(1, std::memory_order_relaxed);
                 break;
             case SlotKind::Valid:
             case SlotKind::WrongSize:
@@ -626,6 +698,10 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_.store(0, std::memory_order_relaxed);
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
+    previous_slot_valid_ = false;
+    previous_was_fill_ = false;
+    fill_run_active_ = false;
+    last_sample_ = 0.0f;
     start_lead_frames_.store(0, std::memory_order_relaxed);
     start_skip_frames_.store(0, std::memory_order_relaxed);
     forward_jumps_.store(0, std::memory_order_relaxed);
