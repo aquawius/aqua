@@ -93,9 +93,13 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
 }
 
 } // namespace
-// psv 的计数是累计值：渲染成 T/D/R，且第二次快照的总计不小于第一次（不归零）。
-// 改前（exchange(0) + 裸 field）这条会失败：渲染出来是 `miss=5`，没有两次 `/`。
-TEST(SnapshotViewClientTest, PlayoutStoreCountersAreCumulativeAndRenderedAsTotals)
+// psv 的计数**渲染格式**是 T/D/R（总计 / 增量 / 每秒速率）。
+//
+// 注意这条测试的边界：它手工构造快照再渲染，绕过了 take_diagnostics_snapshot()，
+// 所以它证明的是"渲染格式"，**不是**"采集侧不归零"。后者由真实 60 s 运行的
+// 末行 total 证明（见 playout_store 段的结构体注释与运行记录）。
+// 改前（裸 field）这条会失败：渲染出来是 `miss=5`，没有两个 `/`。
+TEST(SnapshotViewClientTest, PlayoutStoreCountersRenderAsTotals)
 {
     aqua::diagnostics::ClientDiagnosticsSnapshot s { };
     s.playout_store.enabled = true;
