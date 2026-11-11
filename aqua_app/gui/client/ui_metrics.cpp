@@ -189,6 +189,15 @@ std::string metric_text(const UiState& s, MetricId id)
         std::snprintf(buf, sizeof(buf), "%.1f %%", s.session.water_level * 100.0);
         break;
     case MetricId::Slots:
+        // store 模式：JB 空转，used/capacity 恒 0/30。换成"lead p50 / 当前 target"，
+        // 两者都除以包时长换成槽，单位仍是槽，且与上面「缓冲水位」同源。
+        if (d.playout_store.enabled) {
+            const double pms = s.session.packet_ms > 0.0 ? s.session.packet_ms : 1.0;
+            std::snprintf(buf, sizeof(buf), "%.1f / %.1f 槽",
+                d.playout_store.lead_p50_ms / pms,
+                d.playout_store.target_now_ms / pms);
+            break;
+        }
         std::snprintf(buf, sizeof(buf), "%u / %u 槽", jb.used_slots, jb.capacity_slots);
         break;
     case MetricId::Lead:
@@ -267,6 +276,14 @@ ImVec4 metric_color(const UiState& s, MetricId id)
     case MetricId::WaterPct:
         return water_color(s.session.water_level);
     case MetricId::Slots:
+        // store 模式下 JB 不持时，used_slots 恒 0 —— 直接用它会把这一格画成红色"0/30"，
+        // 看起来像缓冲空着。改用 store 自己的两个数（lead/target，1.0 = 压在目标上）。
+        if (d.playout_store.enabled) {
+            const double pms = s.session.packet_ms > 0.0 ? s.session.packet_ms : 1.0;
+            return water_color(d.playout_store.target_now_ms > 0.0
+                    ? d.playout_store.lead_p50_ms / d.playout_store.target_now_ms
+                    : 0.0);
+        }
         return water_color(d.jitter_buffer.capacity_slots > 0
                 ? static_cast<double>(d.jitter_buffer.used_slots)
                     / static_cast<double>(d.jitter_buffer.capacity_slots)
@@ -1006,8 +1023,14 @@ void draw_stats_tab(const UiState& s)
             stat_row_text(s, "decode p99", text_of("%.1f µs", ps.decode_p99_us));
             stat_row(s, live, "超过 2× target", "%llu",
                 static_cast<unsigned long long>(ps.lead_over_double));
+            // 少了这一行，BeginTable 就不会被收掉：ImGui 在下一帧断言
+            // "Missing EndTable()"，Debug 版直接弹终止/重试/忽略。
+            // 这一节只在 store 生效时出现，所以默认路径切过去之前它从未渲染过——
+            // 缺的那一行也就一直没被触发。
+            ImGui::EndTable();
         }
-        ImGui::TextDisabled("--playout-store 生效时显示；JB 只是空转的影子，不持时也不播放。");
+        ImGui::TextDisabled("默认路径（PacketStore 持时 + 播放）；JB 只是空转的影子，不持时也不播放。");
+        ImGui::TextDisabled("回退旧路径需命令行：--legacy-jitter-buffer");
     }
 
     // ---- 输出设备（后端能力 + 输出侧延迟 + 事件卫生）----

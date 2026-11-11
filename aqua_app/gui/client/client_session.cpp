@@ -649,6 +649,18 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     state.session.water_level = diag.jitter_buffer.water_level;
     state.session.lead_ms = diag.jitter_buffer.lead_ms;
     state.session.target_ms = diag.jitter_buffer.target_ms;
+    // store 模式下 JB 不接收数据也不播放，它那几个量恒为 0：直接拿来画趋势，
+    // 主页会得到一条贴底的红色直线（water_color(0) = 错误色），看起来像"一直在欠载"。
+    // 用 store 自己的两个数还原同一条曲线：充盈度 = lead p50 / 当前 target，
+    // 1.0 表示正好压在目标上。这是"充盈度"而不是"JB 水位"——统计页的标签同口径。
+    if (diag.playout_store.enabled) {
+        const double target_now = diag.playout_store.target_now_ms;
+        state.session.water_level = target_now > 0.0
+            ? std::clamp(diag.playout_store.lead_p50_ms / target_now, 0.0, 1.0)
+            : 0.0;
+        state.session.lead_ms = diag.playout_store.lead_p50_ms;
+        state.session.target_ms = diag.playout_store.target_now_ms;
+    }
     state.session.jitter_ms = diag.net.estimator_jitter_ms;
     // 缺口率 = missing / (accepted + missing)。口径是"接收序列缺口"（乱序与丢包
     // 都会计入），core 刻意不把它叫丢包率——UI 的标签同口径。
