@@ -54,6 +54,8 @@ struct PlayoutPullResult {
     std::uint32_t marker_slots = 0;
     // PLC：成功掩盖的槽数 / 尝试了但失败（退回静音）的槽数。
     std::uint32_t plc_slots = 0;
+    // PCM 填补顶替的槽数：missing 的子集，与 plc 互斥（PCM 走 fill、Opus 走 plc）。
+    std::uint32_t fill_slots = 0;
     std::uint32_t plc_fail_slots = 0;
     std::uint32_t decode_fail_slots = 0; // 注入了 decoder 但解出的尺寸不对
     // 流重启后的收敛动作（与网络缺口重锚分开计数）。

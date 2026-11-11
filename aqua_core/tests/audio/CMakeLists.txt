@@ -38,6 +38,7 @@ add_executable(aqua_jitter_buffer_tests
         playout_stall_term_test.cpp
         playout_lead_ms_test.cpp
         playout_ptime_compare_test.cpp
+        playout_pcm_fill_test.cpp
         playout_bench_test.cpp
         playout_controller_test.cpp
         jitter_buffer_boundary_test.cpp

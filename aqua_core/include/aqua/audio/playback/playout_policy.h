@@ -67,6 +67,13 @@ struct PlayoutPolicyConfig {
     // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
     // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
     double max_plc_ms = 50.0;
+    // PCM 缺槽填补（无解码器时的"掩盖"）。毫秒，<= 0 = 关闭（回到静音）。
+    // 与 Opus 的 max_plc_ms 是**同一语义**（最多连续掩盖多久），只是实现不同：
+    // Opus 用解码器外推，PCM 用"重复上一槽 + 衰减 + 衔接淡化"。默认与 max_plc_ms 同值。
+    double pcm_fill_ms = 50.0;
+    // 弥合长度（毫秒）：槽缝与恢复点的淡化长度。1.33 ms ≈ 48 kHz 下 64 帧，
+    // 与 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
+    double pcm_fade_ms = 1.33;
     // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
     // 目标水位必须能扛过"一个块没有新包"，否则结构性欠载。
     //
