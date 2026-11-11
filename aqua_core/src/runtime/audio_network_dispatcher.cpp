@@ -224,16 +224,22 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
                                  ProcessPowerThrottling, &pts,
                                  static_cast<DWORD>(sizeof(pts)))
             != FALSE;
+        // 立刻取错误码：下面日志的实参里还有 GetPriorityClass / GetThreadPriority，
+        // 它们会覆盖 GetLastError，所以必须在这调用之后、任何其它调用之前抓。
+        // 87 = ERROR_INVALID_PARAMETER（参数/结构不被接受），50 = ERROR_NOT_SUPPORTED
+        // （系统不支持该信息类）—— 两者含义不同，不能合并成"查询失败"。
+        const auto query_err = query_ok ? 0u : static_cast<unsigned>(::GetLastError());
         const auto ctl_on = query_ok
             && (pts.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
         const auto state_on = query_ok
             && (pts.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
         log_info_fmt(
-            "dispatcher worker: priority_class={} thread_priority={} throttling_query={} "
+            "dispatcher worker: priority_class={} thread_priority={} throttling_query={} err={} "
             "exec_speed_ctl={} exec_speed_state={} wait_mode={}",
             static_cast<int>(::GetPriorityClass(::GetCurrentProcess())),
             static_cast<int>(::GetThreadPriority(::GetCurrentThread())),
             query_ok ? 1 : 0,
+            query_err,
             query_ok ? (ctl_on ? 1 : 0) : -1,
             query_ok ? (state_on ? 1 : 0) : -1,
             pace_waiter.mode());
