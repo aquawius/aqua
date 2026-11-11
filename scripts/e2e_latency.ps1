@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Aqua 端到端延迟实测：本机环回，或跨机（WiFi 双机）。
 
@@ -102,47 +102,54 @@ param(
 
     # 越过产物过期闸门。默认不允许：测试全绿 ≠ 客户端用的是新二进制。
     # （上一轮就是拿着一份 19:02 的 aqua.dll 跑验收，结论作废。）
-    [switch]$ForceStale
+    # 只在"我刚手动构建过、且知道产物是新的"时用。
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-# ---- 产物新鲜度闸门 ----
-# 依据只能是产物的时间戳，不是"我跑过构建命令"：测试全绿与客户端用的是新二进制
-# 是两件互相独立的事（上一轮拿着一份 19:02 的 aqua.dll 跑完验收，结论作废）。
-function Assert-ArtifactsFresh {
-    param([string]$Root, [string]$BuildDir)
-    $srcDirs = @("$Root\aqua_core\src", "$Root\aqua_core\include", "$Root\aqua_app\src")
-    $newestSrc = $null
-    foreach ($d in $srcDirs) {
-        if (-not (Test-Path $d)) { continue }
-        $f = Get-ChildItem $d -Recurse -File -Include *.cpp,*.h,*.hpp -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($f -and (-not $newestSrc -or $f.LastWriteTime -gt $newestSrc.LastWriteTime)) { $newestSrc = $f }
+# ---- 产物就绪：先构建，再报告 ----
+# 之前这里是"任何产物旧于最新源码就拒绝"。它挡住过一次真实事故（19:02 的 aqua.dll 被当成新代码），
+# 也误伤过：只改了客户端头文件，服务端 exe 本来就不需要重链，却被判为过期。
+# 判"该不该旧"要猜目标依赖，而脚本猜不准；把它变新则没有这个问题——
+# 增量构建在无事可做时只花一秒。
+function Invoke-TargetBuild {
+    param([string]$Root, [string]$Role)
+    if ($SkipBuild) {
+        Write-Host "  [skip] -SkipBuild：假定产物已是最新（出错时先去掉这个开关）" -ForegroundColor Yellow
+        return
     }
-    # $BuildDir 已经是 ...\windows-x64-debug\aqua_app\Debug，不要再拼一次。
+    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+        throw "cmake 不在 PATH 上，无法保证产物是新的；用 -SkipBuild 可跳过（自负风险）"
+    }
+    $targets = @()
+    if ($Role -in @('both', 'server')) { $targets += 'aqua_server_cli' }
+    if ($Role -in @('both', 'client')) { $targets += 'aqua_client_cli' }
+    if ($targets.Count -eq 0) { return }
+    Write-Host ("  构建：{0}" -f ($targets -join ', '))
+    Push-Location $Root
+    try {
+        $argv = @('--build', '--preset', 'windows-x64-debug', '--target') + $targets
+        $out = & cmake @argv 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            $out | Select-String -Pattern 'error|错误' | ForEach-Object { Write-Host ("    " + $_) -ForegroundColor Red }
+            throw "构建失败：$($targets -join ', ')"
+        }
+    } finally { Pop-Location }
+}
+
+# 构建后只报告，不判定：这些时间戳写进摘要，配合 `playout backend=` 那行一起看。
+function Get-ArtifactStamp {
+    param([string]$BuildDir)
     $buildRoot = Split-Path (Split-Path $BuildDir -Parent) -Parent
-    $probes = @(
+    (@(
         (Join-Path $BuildDir 'aqua_client_cli.exe'),
         (Join-Path $BuildDir 'aqua_server_cli.exe'),
         (Join-Path $buildRoot 'bin\Debug\aqua.dll')
-    ) | Where-Object { Test-Path $_ }
-    if (-not $newestSrc -or $probes.Count -eq 0) { return }
-    foreach ($p in $probes) {
-        $mt = (Get-Item $p).LastWriteTime
-        if ($newestSrc.LastWriteTime -gt $mt) {
-            $msg = "产物过期：{0}={1:HH:mm:ss}，源码 {2}={3:HH:mm:ss}" -f `
-                (Split-Path $p -Leaf), $mt, $newestSrc.Name, $newestSrc.LastWriteTime
-            if ($ForceStale) {
-                Write-Host ("  [warn] " + $msg + "（-ForceStale 已越过）") -ForegroundColor Yellow
-            } else {
-                Write-Host ("  [拒绝] " + $msg) -ForegroundColor Red
-                Write-Host "         cmake --build --preset windows-x64-debug  然后重跑，或加 -ForceStale" -ForegroundColor Red
-                throw "artifacts are stale"
-            }
-        }
-    }
+    ) | Where-Object { Test-Path $_ } | ForEach-Object {
+        "{0}@{1}" -f (Split-Path $_ -Leaf), (Get-Item $_).LastWriteTime.ToString('HH:mm:ss')
+    }) -join ' / '
 }
 
 
@@ -217,7 +224,8 @@ function Show-Stat([string]$Label, $Stat, [string]$Unit = 'ms') {
 }
 
 # 启动任何进程之前先校验日志纪律：传了禁用开关就不许跑。
-Assert-ArtifactsFresh -Root $root -BuildDir $BuildDir
+Invoke-TargetBuild -Root $root -Role $Role
+$artifactStamp = Get-ArtifactStamp -BuildDir $BuildDir
 Assert-LogDiscipline -Arguments $ExtraArgs
 
 # 测量期间阻止息屏/睡眠：SetThreadExecutionState 只作用于本进程，退出即恢复，

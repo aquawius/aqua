@@ -1,4 +1,4 @@
-﻿#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_H
+#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_H
 #define AQUA_RUNTIME_CLIENT_RUNTIME_H
 
 // ClientRuntime：client 侧的统领（唯一入口）。
@@ -149,9 +149,10 @@ struct ClientRuntimeConfig {
     // 去 store 里取同一个包、逐字节比较。验证的是"store 能取代 JB 的存储"，
     // 但不改变任何播放决定（输出仍来自 JB）。只对 PCM identity 会话有意义。
     bool playout_store_check = false;
-    // 用 PlayoutController（store 为唯一持时窗口）承担 PCM identity 播放。
-    // 默认关；开启时 JB 不接收数据也不参与播放（不得存在第二个持时窗口）。
-    // 只在 PCM + 关闭速率控制时有意义。
+    // 播放由 PlayoutController 承担，PacketStore 是唯一持时窗口：JB 不接收数据也不参与播放
+    // （不得存在第二个持时窗口）。P3.60 起这是**默认路径**，PCM 与 Opus 都走它（Opus 要求
+    // 有可用解码器），速率环也照常工作——重采样在 store 之后，store 里的字节仍是唯一真相。
+    // 回到旧路径只有 --legacy-jitter-buffer；GUI 没有 CLI，因此它永远跑这条路。
     // P3.60：默认由 PacketStore 持时并播放。JitterBuffer 保留为旧路径（离线对账与逃生用），
     // 由 --legacy-jitter-buffer 启用；GUI 没有 CLI，因此它直接跑 store 路径。
     bool playout_from_store = true;
