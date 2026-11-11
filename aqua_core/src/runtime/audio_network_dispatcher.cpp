@@ -122,15 +122,8 @@ void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
         {
             return "sleep_until";
         }
-        // 单调取最大值：只用来观测"最长等了多久"，不参与任何判断。
-    const auto ns = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
-    auto prev = slot.load(std::memory_order_relaxed);
-    while (ns > prev
-        && !slot.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
-    }
-}
-void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+
+        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
         {
             std::this_thread::sleep_until(deadline);
         }
@@ -313,10 +306,7 @@ void AudioNetworkDispatcher::drain_paced(
         if (now < next_send) {
             return;
         }
-        const auto send_enter = std::chrono::steady_clock::now();
-    const bool sent_ok = send_one();
-    note_max_ns(send_max_ns_, std::chrono::steady_clock::now() - send_enter);
-    if (sent_ok) {
+        if (send_one()) {
             note_batch(1);
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
@@ -588,6 +578,17 @@ AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() 
 
 bool AudioNetworkDispatcher::send_one() noexcept
 {
+    // 单次发送的墙钟耗时（含 encode / make_shared / 入队）：三个调用点共用这一处，
+    // 不能只在 catchup 分支埋——稳态每拍走的是绝对时刻表那条。
+    struct SendTimer {
+        AudioNetworkDispatcher& owner;
+        std::chrono::steady_clock::time_point enter { std::chrono::steady_clock::now() };
+        ~SendTimer()
+        {
+            note_max_ns(owner.send_max_ns_,
+                std::chrono::steady_clock::now() - enter);
+        }
+    } send_timer { *this };
     return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns,
                                         std::uint32_t depth_at_dequeue) noexcept {
         // depth_at_dequeue = callback 前 tail/head 快照，**包含**正在交给本次 callback 的这一帧。

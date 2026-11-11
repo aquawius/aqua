@@ -235,7 +235,7 @@ std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
     }
     // 慢设备（100 ms callback）的正常间隔就是 100 ms：用 3 倍典型间隔把它顶开。
     const auto adaptive_ns = static_cast<std::uint64_t>(3.0 * pull_interval_ewma_ms_ * 1'000'000.0);
-    return std::max(floor_ns, adaptive_ns);
+    return floor_ns > adaptive_ns ? floor_ns : adaptive_ns;
 }
 
 std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
