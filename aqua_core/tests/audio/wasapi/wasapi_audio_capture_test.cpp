@@ -25,7 +25,9 @@ using aqua::audio::AudioRoute;
 using aqua::audio::AudioStreamEvent;
 
 struct CaptureProbe {
-    std::atomic<std::uint64_t> callbacks { 0 };
+    std::atomic<std::uint64_t> callbacks { 0 }; // 所有回调（含 timeline tick）
+    std::atomic<std::uint64_t> real_blocks { 0 }; // 带样本的块
+    std::atomic<std::uint64_t> ticks { 0 }; // TimelineTick（无样本、只有 QPC）
     std::atomic<std::uint64_t> bytes { 0 };
     std::atomic<bool> malformed { false };
     std::atomic<AudioError> runtime_error { AudioError::None };
@@ -35,8 +37,17 @@ auto make_capture_cb(CaptureProbe& probe)
 {
     return [&probe](const AudioBlock& block) noexcept {
         probe.callbacks.fetch_add(1, std::memory_order_relaxed);
+        // 源静默（空闲 endpoint / 设备切换）时 backend 每轮发一个 TimelineTick：
+        // data 为空、frames = 0、只带 QPC。这是 §4.2 的契约，不是空帧。
+        if (aqua::audio::has_block_flag(block.flags, aqua::audio::AudioBlockFlag::TimelineTick)) {
+            probe.ticks.fetch_add(1, std::memory_order_relaxed);
+            if (block.frames != 0 || !block.data.empty()) {
+                probe.malformed.store(true, std::memory_order_release);
+            }
+            return;
+        }
+        probe.real_blocks.fetch_add(1, std::memory_order_relaxed);
         probe.bytes.fetch_add(block.data.size(), std::memory_order_relaxed);
-
         if (block.data.empty()) {
             probe.malformed.store(true, std::memory_order_release);
         }
@@ -272,9 +283,13 @@ TEST(WasapiAudioCaptureTest, OutputLoopbackStartsAndReceivesFrames)
     const bool received = wait_for_first_frame(probe, 2s);
     capture->stop();
 
-    ASSERT_TRUE(received) << "did not receive a loopback audio frame within 2s";
+    ASSERT_TRUE(received) << "did not receive a loopback block (real or timeline tick) within 2s";
     EXPECT_FALSE(probe.malformed.load(std::memory_order_acquire));
-    EXPECT_GT(probe.bytes.load(std::memory_order_acquire), 0u);
+    // 空闲 endpoint 只会有 tick；有音源时才会有 real_blocks。两者都算"链路活着"，
+    // 但 tick 必须零样本——上面的 malformed 已把该不变式钉住。
+    EXPECT_TRUE(probe.real_blocks.load() > 0 || probe.ticks.load() > 0);
+    std::cout << "  real_blocks=" << probe.real_blocks.load()
+              << " ticks=" << probe.ticks.load() << '\n';
     EXPECT_FALSE(capture->is_running());
 }
 
