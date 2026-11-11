@@ -187,9 +187,28 @@ void setup_main_window_rect()
 // 表单 → ServerRuntimeConfig。失败时写 s.form_error 并返回 false。
 // 只拦"一眼能看出错"的东西：端口越界、IP 不是字面量、一个族都没开；更深层的
 // 校验交给 ServerRuntime（启动失败的原因会显示在状态行 / 运行日志里）。
+// 载入表单后、以及切换 codec 时都走这一个归一化，避免两处规则漂移。
+// 存档里可能留着 PCM 时代的 F=175——它在 Opus 下非法，若不在载入时救回来，
+// 用户点开 GUI 就是"上次能用、这次不能"，而 core 的报错根本不提 Opus。
+void normalize_form_for_codec(ServerUiState& s)
+{
+    if (s.codec_index != 1) {
+        return;
+    }
+    s.follow_format = false;
+    s.sample_rate = 48000;
+    const int f = std::max(0, s.packet_frames);
+    // 0 是合法值（自动），别把"自动"当归一化失败。
+    if (f != 0 && !aqua::audio::is_valid_opus_frame_count(static_cast<std::uint32_t>(f))) {
+        s.packet_frames = 0;
+    }
+}
+
 bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig& out)
 {
     const auto fail = [&s](std::string message) {
+        // 表单拒绝也要进运行日志：无头回归靠它判"是被表单挡下的，而不是 core 报错"。
+        log_warn_fmt("server gui: form rejected: {}", message);
         s.form_error = std::move(message);
         return false;
     };
@@ -232,6 +251,26 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     out.ipv6 = s.ipv6_enabled ? s.ipv6 : std::string();
     out.udp_port = udp_port;
     out.frame_count = static_cast<std::uint32_t>(std::max(0, s.packet_frames));
+    out.codec = (s.codec_index == 1) ? aqua::audio::MediaCodecKind::Opus
+                                     : aqua::audio::MediaCodecKind::Pcm;
+    // Opus 的两条硬约束（core 里只在启动后报一句完全没提 Opus 的错，用户查不到）：
+    //   F 只接受 120/240/480/960/1920/2880（0 = 自动）；
+    //   格式只接受 48 kHz + s16/f32。
+    if (out.codec == aqua::audio::MediaCodecKind::Opus) {
+        if (out.frame_count != 0
+            && !aqua::audio::is_valid_opus_frame_count(out.frame_count)) {
+            return fail("Opus 每包帧数只接受 120/240/480/960/1920/2880（2.5/5/10/20/40/60 ms）；"
+                        "填 0 = 自动");
+        }
+        if (!s.follow_format
+            && (s.sample_rate != 48000
+                || (kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding
+                        != aqua::audio::AudioEncoding::PCM_S16LE
+                    && kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding
+                        != aqua::audio::AudioEncoding::PCM_F32LE))) {
+            return fail("Opus 需要 48 kHz + PCM S16LE/F32LE");
+        }
+    }
 
     if (s.follow_format) {
         out.format.reset();
@@ -1262,6 +1301,29 @@ void draw_advanced_tab(ServerUiState& s)
 
     ImGui::BeginDisabled(!editable);
 
+    ImGui::SeparatorText("会话编解码器");
+    {
+        constexpr const char* kCodecs[] = { "PCM（无损，带宽高）", "Opus（有损，约 1/20 带宽）" };
+        constexpr int kCodecCount = 2;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("会话编解码器");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##adv_codec",
+                kCodecs[std::clamp(s.codec_index, 0, kCodecCount - 1)])) {
+            for (int i = 0; i < kCodecCount; ++i) {
+                if (ImGui::Selectable(kCodecs[i], s.codec_index == i)) {
+                    s.codec_index = i;
+                    normalize_form_for_codec(s);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled(s.codec_index == 1
+                ? "Opus 需要 48 kHz + s16/f32；F 只接受 120/240/480/960/1920/2880（2.5–60 ms）。"
+                : "每个客户端都按同一 codec 接收；解不了的客户端在 Connect 阶段被拒，不会静默降级。");
+    }
+
     ImGui::SeparatorText("音频格式");
     ImGui::Checkbox("使用采集设备的默认格式", &s.follow_format);
     if (ImGui::IsItemHovered()) {
@@ -1281,8 +1343,13 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::TextUnformatted("采样率");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::BeginDisabled(s.codec_index == 1);
             ImGui::InputInt("##adv_rate", &s.sample_rate, 100, 1000);
+            ImGui::EndDisabled();
             s.sample_rate = std::clamp(s.sample_rate, 8000, 384000);
+            if (s.codec_index == 1) {
+                s.sample_rate = 48000;
+            }
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1302,9 +1369,16 @@ void draw_advanced_tab(ServerUiState& s)
             if (ImGui::BeginCombo("##adv_enc",
                     kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].name)) {
                 for (int i = 0; i < kEncodingCount; ++i) {
-                    if (ImGui::Selectable(kEncodings[i].name, s.encoding_index == i)) {
+                    // Opus 编码器只接受 s16/f32（s32/s24/u8 会直接建不出编码器），
+                    // 所以收窄可选项而不是禁用整行——采集格式仍然可以自己选。
+                    const bool allowed = (s.codec_index != 1)
+                        || kEncodings[i].encoding == aqua::audio::AudioEncoding::PCM_S16LE
+                        || kEncodings[i].encoding == aqua::audio::AudioEncoding::PCM_F32LE;
+                    ImGui::BeginDisabled(!allowed);
+                    if (ImGui::Selectable(kEncodings[i].name, s.encoding_index == i) && allowed) {
                         s.encoding_index = i;
                     }
+                    ImGui::EndDisabled();
                 }
                 ImGui::EndCombo();
             }
@@ -1671,6 +1745,10 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
         s.encoding_index = encoding_index_of(config.format->encoding);
     }
     s.packet_frames = static_cast<int>(config.frame_count);
+    s.codec_index = (config.codec == aqua::audio::MediaCodecKind::Opus) ? 1 : 0;
+    // 存档里可能留着 PCM 时代的 F（如 175），它在 Opus 下非法；载入时就归一化，
+    // 否则用户点开 GUI 看到的是"上次能用、这次不能"。
+    normalize_form_for_codec(s);
     s.capture_source = (config.capture.source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? 1 : 0;
 
     const auto& route = config.capture.route;
