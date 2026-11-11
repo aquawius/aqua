@@ -153,6 +153,10 @@ struct ClientRuntimeConfig {
     // 默认关；开启时 JB 不接收数据也不参与播放（不得存在第二个持时窗口）。
     // 只在 PCM + 关闭速率控制时有意义。
     bool playout_from_store = false;
+    // TEST ONLY：按序号确定性哈希丢弃收到的音频包（0 = 关闭，零开销）。
+    // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
+    // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。
+    double drop_audio_percent = 0.0;
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
     // 到 net::PacketStore 并逐字节比对，用于 P1 迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
@@ -532,6 +536,10 @@ private:
     // ——非原子构成真实数据竞争，改 relaxed 原子（单标量，无顺序依赖）。
     std::atomic<std::uint32_t> applied_geometric_floor_slots_ { 0 };
     std::shared_ptr<CallbackGate> callback_gate_;
+    // 测试注入：收到的音频包被丢弃的累计数（0 表示未开启）。
+    std::atomic<std::uint64_t> injected_drops_ { 0 };
+    // 万分比（0..10000），由 config_.drop_audio_percent 计算；0 = 关闭。
+    std::uint32_t drop_ppm_ = 0;
 };
 
 } // namespace aqua::runtime

@@ -334,6 +334,8 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("udp_fam", s.net_ex.udp_family)
         .field("sentinel", s.net_ex.udp_address_from_sentinel)
         .field("learned", std::string_view(s.net_ex.learned_peer_endpoint));
+    // 测试注入丢弃的音频包（累计；0 = 未开启）。放末尾，不改既有字段顺序。
+    b.field("dropinj", n.injected_audio_drops);
     return b.str();
 }
 

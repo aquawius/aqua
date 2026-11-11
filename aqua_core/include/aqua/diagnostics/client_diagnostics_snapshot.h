@@ -46,6 +46,8 @@ struct ClientDiagnosticsSnapshot {
     struct Net {
         // heartbeat 建连握手 / 稳态路径探活（字段名为历史契约，含义见 udp_client.h）
         std::uint64_t heartbeat_ack_count = 0; // 收到的 ACK 总数（建连确认 + 稳态回执）
+        // 测试注入丢弃的音频包累计数（--drop-audio-percent；0 = 未注入）。
+        std::uint64_t injected_audio_drops = 0;
         std::uint32_t heartbeat_ack_misses = 0; // 当前连续未收到 ACK 的 heartbeat 数
         std::int64_t heartbeat_ack_age_ms = 0; // 距最近一次 ACK 的毫秒数
         bool heartbeat_failed = false; // liveness 失败锁存（握手期/稳态任一超限即置位，只置一次）

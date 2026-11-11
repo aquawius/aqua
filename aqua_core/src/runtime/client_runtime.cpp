@@ -42,12 +42,38 @@ namespace {
 // 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → JitterBuffer"路径。
 // 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
+// 确定性丢弃判据：splitmix32 把序号打散，无锁、无状态，同一 F 与比例两次运行
+// 丢的包完全相同（便于对账）。返回 true 表示"这一包被测试注入丢弃"。
+bool should_inject_drop(std::uint64_t sequence, std::uint32_t ppm) noexcept
+{
+    std::uint32_t x = static_cast<std::uint32_t>(sequence) + 0x9E3779B9u;
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return (x % 10000u) < ppm;
+}
+
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
     audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
     std::span<const std::byte> silence, std::uint64_t arrival_ns,
     net::PacketStoreAudit* audit, audio::PlayoutController* playout_check,
-    audio::PlayoutController* playout_store) noexcept
+    audio::PlayoutController* playout_store, std::uint32_t drop_ppm,
+    std::atomic<std::uint64_t>* injected_drops) noexcept
 {
+    // --drop-audio-percent（测试专用）：先判零，关闭时零开销。
+    // **注入点故意放在这里**（arrival_observer_ 之后）：estimator 已经看见这个包，
+    // 自适应 target 不会因为注入而抬高。目的只是隔离"播放侧对缺口的反应"，
+    // 不等价于真实丢包（真实丢包对 estimator 是可见的）。
+    if (drop_ppm != 0) {
+        if (!payload.empty() && should_inject_drop(sequence, drop_ppm)) {
+            if (injected_drops != nullptr) {
+                injected_drops->fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
+    }
     // --playout-store：store 是唯一持时窗口，包只进 controller，不进 JB。
     if (playout_store != nullptr) {
         (void)playout_store->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
@@ -356,6 +382,7 @@ bool ClientRuntime::start()
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
                     audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
                     playout_store = playout_store_.get(),
+                    drop_ppm = drop_ppm_, injected = &injected_drops_,
                     frame_count = frame_count_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     const net::TcpMediaClient::FrameInfo& info,
@@ -367,7 +394,7 @@ bool ClientRuntime::start()
                             info.timestamp, info.ssrc, info.arrival_ns);
                     }
                     push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check, playout_store);
+                        steady_now_ns(), audit, playout_check, playout_store, drop_ppm, injected);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -405,10 +432,11 @@ bool ClientRuntime::start()
                     frame_count = frame_count_,
                     audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
                     playout_store = playout_store_.get(),
+                    drop_ppm = drop_ppm_, injected = &injected_drops_,
                     silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
                     push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check, playout_store);
+                        steady_now_ns(), audit, playout_check, playout_store, drop_ppm, injected);
                     const auto rejected = jb->take_reanchor_sanity_rejections();
                     if (rejected != 0) {
                         gate->invoke([rejected](ClientRuntime& owner) noexcept {
@@ -857,6 +885,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     jb_ = std::move(*jb);
+    // 测试注入：按比例换算出万分比；0 时完全零开销（不走到哈希）。
+    drop_ppm_ = static_cast<std::uint32_t>(config_.drop_audio_percent * 100.0);
+    if (drop_ppm_ != 0) {
+        log_info_fmt("client: injecting audio drops {:.2f}% (test only, estimator unaffected)",
+            config_.drop_audio_percent);
+    }
     // --playout-store：store 承担播放。门槛是"有可用的解码器"（PCM 不需要，
     // 非 PCM 必须），identity 只有 --playout-store-check 才要求；速率控制可用——
     // 重采样在 store 之后，store 里的字节仍是唯一真相。
@@ -1744,7 +1778,6 @@ void ClientRuntime::check_playout_store(std::uint64_t first_seq, std::uint32_t s
 std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
     // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
-    // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
     // 具体取帧/速率修正/回退都在 audio::StorePlaybackStage 里（可单测）。
     if (playout_store_ != nullptr) {
         const auto result = store_stage_.pull(output, steady_now_ns());
@@ -1916,6 +1949,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             audio::AudioDeviceId { });
     }
 
+    snapshot.net.injected_audio_drops = injected_drops_.load(std::memory_order_relaxed);
     snapshot.net.heartbeat_ack_count = udp_.heartbeat_ack_count();
     snapshot.net.heartbeat_ack_misses = udp_.consecutive_heartbeat_ack_misses();
     snapshot.net.heartbeat_ack_age_ms = udp_.heartbeat_ack_age_ms();

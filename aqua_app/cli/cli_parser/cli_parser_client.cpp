@@ -76,6 +76,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("packet-store-audit", "P1.2 shadow audit: feed every received audio packet to a second, independent net::PacketStore and compare payloads byte for byte, then report push/ok/mismatch/holes/extension-mismatch on the psa{} diagnostics line. It never influences playback, and it is off by default because the extra copy costs one packet per arrival. Use it to prove the store agrees with the current path before the store replaces the jitter buffer storage.",
             cxxopts::value<bool>()->default_value("false"))
+        ("drop-audio-percent", "TEST ONLY: inject artificial loss on the audio path by discarding this percentage of received audio packets (0..100, default 0 = no injection and no cost). Dropped packets are dropped after the arrival estimator has already seen them, so the adaptive target does not react - the point is to isolate how playback behaves around a gap, not to simulate a network. Selection is a deterministic hash of the sequence number, so two runs with the same frame size and percentage drop exactly the same packets. Control-plane traffic is unaffected.",
+            cxxopts::value<double>()->default_value("0"))
         ("playout-store", "Play from the PacketStore instead of the jitter buffer: the store becomes the only holding window, the buffer is not fed and does not play. Rate control works on this path (the resampler sits after the store, so the stored bytes stay the source of truth). Opus works when a working decoder is available; PCM plays the bytes through unchanged. Off by default.",
             cxxopts::value<bool>()->default_value("false"))
         ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
@@ -133,6 +135,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.packet_store_audit = result["packet-store-audit"].as<bool>();
         config.playout_store_check = result["playout-store-check"].as<bool>();
         config.playout_from_store = result["playout-store"].as<bool>();
+        config.drop_audio_percent = result["drop-audio-percent"].as<double>();
+        if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
+            throw std::invalid_argument("--drop-audio-percent must be within 0..100");
+        }
 
         // 数据面传输（S8）：只影响音频走哪条通道，控制面恒为 TCP。
         const auto transport = result["media-transport"].as<std::string>();
