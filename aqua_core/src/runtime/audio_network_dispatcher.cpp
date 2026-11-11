@@ -85,7 +85,7 @@ void note_max_ns(std::atomic<std::uint64_t>& slot, std::chrono::steady_clock::du
                           : (period_raised_ ? "timeBeginPeriod(1ms)" : "sleep_until(default)");
         }
 
-void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
         {
             if (!timer_) {
                 std::this_thread::sleep_until(deadline);
@@ -213,6 +213,33 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
     log_debug("AudioNetworkDispatcher worker entered");
     const bool paced = pacing_interval_ > std::chrono::nanoseconds::zero();
     PaceWaiter pace_waiter;
+#ifdef _WIN32
+    // 只报告，不改：EcoQoS 会把定时器量化、降低线程被调度机会，而 diag 线程的
+    // 1 s 周期对此完全不敏感。exec_speed_state=1 表示进程被降级；-1 表示查询失败，
+    // 必须与"查到但未开启（0）"分开。
+    {
+        PROCESS_POWER_THROTTLING_STATE pts { };
+        pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        const auto query_ok = ::GetProcessInformation(::GetCurrentProcess(),
+                                 ProcessPowerThrottling, &pts,
+                                 static_cast<DWORD>(sizeof(pts)))
+            != FALSE;
+        const auto ctl_on = query_ok
+            && (pts.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+        const auto state_on = query_ok
+            && (pts.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+        log_info_fmt(
+            "dispatcher worker: priority_class={} thread_priority={} throttling_query={} "
+            "exec_speed_ctl={} exec_speed_state={} wait_mode={}",
+            static_cast<int>(::GetPriorityClass(::GetCurrentProcess())),
+            static_cast<int>(::GetThreadPriority(::GetCurrentThread())),
+            query_ok ? 1 : 0,
+            query_ok ? (ctl_on ? 1 : 0) : -1,
+            query_ok ? (state_on ? 1 : 0) : -1,
+            pace_waiter.mode());
+    }
+#endif
+
     if (paced) {
         log_debug_fmt("AudioNetworkDispatcher pacing enabled: interval={}ns wait_mode={}",
             pacing_interval_.count(), pace_waiter.mode());
