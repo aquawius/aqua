@@ -500,6 +500,7 @@ bool PlaybackManager::consume_follow_budget(
     ++follow_restarts_in_window_;
     return true;
 }
+
 PlaybackManager::SettleBudget PlaybackManager::consume_settle_budget() noexcept
 {
     const auto now = std::chrono::steady_clock::now();

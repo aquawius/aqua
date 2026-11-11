@@ -1746,7 +1746,6 @@ namespace {
         manager.stop();
     }
 
-} // namespace
     // 用户连续拨动系统默认输出设备是**正常操作**，不是设备丢失。
     // 旧实现把默认跟随记进 error_restarts_in_window_（10s/3），第 4 次变化直接 Fatal
     // 并把客户端打死（实测 temp/e2e/client-1111-184952-devswitch-both.log:80）。
@@ -1797,4 +1796,6 @@ namespace {
 
         manager.stop();
     }
+
+} // namespace
 } // namespace aqua::audio
