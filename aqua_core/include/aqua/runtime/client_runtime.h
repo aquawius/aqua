@@ -1,4 +1,4 @@
-#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_H
+﻿#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_H
 #define AQUA_RUNTIME_CLIENT_RUNTIME_H
 
 // ClientRuntime：client 侧的统领（唯一入口）。
@@ -152,7 +152,9 @@ struct ClientRuntimeConfig {
     // 用 PlayoutController（store 为唯一持时窗口）承担 PCM identity 播放。
     // 默认关；开启时 JB 不接收数据也不参与播放（不得存在第二个持时窗口）。
     // 只在 PCM + 关闭速率控制时有意义。
-    bool playout_from_store = false;
+    // P3.60：默认由 PacketStore 持时并播放。JitterBuffer 保留为旧路径（离线对账与逃生用），
+    // 由 --legacy-jitter-buffer 启用；GUI 没有 CLI，因此它直接跑 store 路径。
+    bool playout_from_store = true;
     // TEST ONLY：按序号确定性哈希丢弃收到的音频包（0 = 关闭，零开销）。
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
     // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。

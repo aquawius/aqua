@@ -1,4 +1,4 @@
-#include "cli_parser_client.h"
+﻿#include "cli_parser_client.h"
 
 #include <aqua_app/cli/cli_version.h>
 
@@ -78,7 +78,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("drop-audio-percent", "TEST ONLY: inject artificial loss on the audio path by discarding this percentage of received audio packets (0..100, default 0 = no injection and no cost). Dropped packets are dropped after the arrival estimator has already seen them, so the adaptive target does not react - the point is to isolate how playback behaves around a gap, not to simulate a network. Selection is a deterministic hash of the sequence number, so two runs with the same frame size and percentage drop exactly the same packets. Control-plane traffic is unaffected.",
             cxxopts::value<double>()->default_value("0"))
-        ("playout-store", "Play from the PacketStore instead of the jitter buffer: the store becomes the only holding window, the buffer is not fed and does not play. Rate control works on this path (the resampler sits after the store, so the stored bytes stay the source of truth). Opus works when a working decoder is available; PCM plays the bytes through unchanged. Off by default.",
+        ("legacy-jitter-buffer", "Play from the jitter buffer instead of the PacketStore. This is the pre-P3.60 path, kept for offline byte-for-byte comparison and as an escape hatch; it is the only way back to it. Also implied by --jb-no-rate-control, whose identity path only exists there.",
+            cxxopts::value<bool>()->default_value("false"))
+        ("playout-store", "Deprecated no-op: the PacketStore is the default path now; use --legacy-jitter-buffer to go back. Kept so existing command lines keep working.",
             cxxopts::value<bool>()->default_value("false"))
         ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
             cxxopts::value<bool>()->default_value("false"))
@@ -134,7 +136,23 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.jb_packet_trace = result["jb-trace"].as<bool>();
         config.packet_store_audit = result["packet-store-audit"].as<bool>();
         config.playout_store_check = result["playout-store-check"].as<bool>();
-        config.playout_from_store = result["playout-store"].as<bool>();
+        // 恒等直通（逐字节对账）只在 JB 路径上成立：jb-no-rate-control 隐含 legacy，
+        // 否则它会在 store 路径上静默无效。
+        const bool legacy = result["legacy-jitter-buffer"].as<bool>()
+            || result["jb-no-rate-control"].as<bool>();
+        config.playout_from_store = !legacy;
+        // --playout-store 曾是开关，现在是 no-op：e2e 脚本还在传，删了会让老命令行直接报错。
+        if (result["playout-store"].as<bool>() && !legacy) {
+            std::cerr << "note: --playout-store is now the default and has no effect; "
+                         "use --legacy-jitter-buffer to go back to the jitter buffer\n";
+        }
+        // 这个模式比的正是"JB 播的字节"与"store 存的字节"，store 模式下无意义。
+        if (config.playout_store_check && !legacy) {
+            throw std::invalid_argument(
+                "--playout-store-check needs --legacy-jitter-buffer: it compares the jitter "
+                "buffer's played bytes against the store, and the store path does not play "
+                "through the buffer at all");
+        }
         config.drop_audio_percent = result["drop-audio-percent"].as<double>();
         if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
             throw std::invalid_argument("--drop-audio-percent must be within 0..100");
