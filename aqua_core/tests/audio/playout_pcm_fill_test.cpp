@@ -306,9 +306,20 @@ TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
         now += 1'000'000ull;
         (void)c.pull(out, now);
     }
-    const auto prev = out;
+    const auto prev = out; // 第 3 个真实槽
     float r[3] = { 0.0f, 0.0f, 0.0f };
-    for (int i = 0; i < 3; ++i) {
+    // 缝：prev 必须与**第一次** fill 比（与 f32 那条对称）；跨到第 3 次就量不到缝了。
+    now += 1'000'000ull;
+    const auto first_fill = c.pull(out, now);
+    r[0] = rms_s16(out);
+    const auto worst = worst_delta_s16(prev, out);
+    std::printf("FILL s16 seam worst=%.4f limit=%.4f fill=%u\n", worst, 0.3f * 2.0f * 0.125f,
+        first_fill.fill_slots);
+    EXPECT_LE(worst, 0.3f * 2.0f * 0.125f) << "s16 槽缝也要淡化";
+    EXPECT_EQ(first_fill.fill_slots, 1u);
+    EXPECT_EQ(first_fill.silence_frames, 0u);
+    // 再拉两次验衰减（原逻辑保留）。
+    for (int i = 1; i < 3; ++i) {
         now += 1'000'000ull;
         const auto hole = c.pull(out, now);
         r[i] = rms_s16(out);
@@ -317,9 +328,7 @@ TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
         EXPECT_EQ(hole.fill_slots, 1u);
         EXPECT_EQ(hole.silence_frames, 0u);
     }
+    std::printf("FILL s16 decay[0] rms=%.4f\n", r[0]);
     EXPECT_GT(r[0], r[1]) << "s16 必须衰减（旧实现不衰减）";
     EXPECT_GT(r[1], r[2]);
-    const auto worst = worst_delta_s16(prev, out);
-    std::printf("FILL s16 seam worst=%.4f limit=%.4f\n", worst, 0.3f * 2.0f * 0.125f);
-    EXPECT_LE(worst, 0.3f * 2.0f * 0.125f) << "s16 槽缝也要淡化";
 }
