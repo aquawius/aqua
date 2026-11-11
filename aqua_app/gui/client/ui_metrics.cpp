@@ -207,12 +207,26 @@ std::string metric_text(const UiState& s, MetricId id)
         std::snprintf(buf, sizeof(buf), "%.1f ms", s.session.target_ms);
         break;
     case MetricId::Underrun:
-        std::snprintf(buf, sizeof(buf), "%.2f %%", s.session.underrun_ratio * 100.0);
+        // store 模式下 JB 不持时，underrun_* 恒 0；缺槽才是同一件事的口径。
+        if (d.playout_store.enabled) {
+            std::snprintf(buf, sizeof(buf), "%llu 槽",
+                static_cast<unsigned long long>(d.playout_store.missing_slots));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%.2f %%", s.session.underrun_ratio * 100.0);
+        }
         break;
     case MetricId::Glitches:
-        std::snprintf(buf, sizeof(buf), "%llu / %llu",
-            static_cast<unsigned long long>(jb.reanchor_count),
-            static_cast<unsigned long long>(jb.concealed_slots));
+        // 同上：JB 的 reanchor/concealed 在 store 下不动作，用 store 自己的重锚与掩盖。
+        if (d.playout_store.enabled) {
+            std::snprintf(buf, sizeof(buf), "%llu / %llu",
+                static_cast<unsigned long long>(d.playout_store.reanchors),
+                static_cast<unsigned long long>(d.playout_store.missing_slots
+                    - d.playout_store.forward_jumps));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%llu / %llu",
+                static_cast<unsigned long long>(jb.reanchor_count),
+                static_cast<unsigned long long>(jb.concealed_slots));
+        }
         break;
     case MetricId::Jitter:
         std::snprintf(buf, sizeof(buf), "%.1f ms", s.session.jitter_ms);
