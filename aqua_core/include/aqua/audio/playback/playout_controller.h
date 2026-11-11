@@ -253,6 +253,10 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
+    // 样本访问层：f32 直读直写，s16 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）
+    // 都必须走这里——按容器宽度各写一套正是这次"崩溃 + s16 不衰减"两个缺陷的来源。
+    [[nodiscard]] float sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept;
+    void set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept;
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
     std::unique_ptr<net::PacketStore> store_;

@@ -54,7 +54,7 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
         auto controller = std::unique_ptr<PlayoutController>(
             new PlayoutController(std::move(*store), frame_count, frame_bytes, silence_byte, policy));
         controller->current_slot_.assign(controller->slot_bytes_, silence_byte);
-    controller->previous_slot_.assign(controller->slot_bytes_, silence_byte);
+        controller->previous_slot_.assign(controller->slot_bytes_, silence_byte);
         return controller;
     } catch (const std::bad_alloc&) {
         return std::unexpected(AudioError::BackendFailed);
@@ -249,6 +249,32 @@ std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
     return frames;
 }
 
+float PlayoutController::sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept
+{
+    if (frame_bytes_ == 4 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 4) {
+        return reinterpret_cast<const float*>(buf.data())[i];
+    }
+    if (frame_bytes_ == 2 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 2) {
+        std::int16_t v = 0;
+        std::memcpy(&v, buf.data() + static_cast<std::size_t>(i) * 2, 2);
+        return static_cast<float>(v) / 32768.0f;
+    }
+    return 0.0f;
+}
+
+void PlayoutController::set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept
+{
+    if (frame_bytes_ == 4 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 4) {
+        reinterpret_cast<float*>(buf.data())[i] = v;
+        return;
+    }
+    if (frame_bytes_ == 2 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 2) {
+        const auto scaled = std::clamp(v * 32767.0f, -32768.0f, 32767.0f);
+        const auto s = static_cast<std::int16_t>(std::lround(scaled));
+        std::memcpy(buf.data() + static_cast<std::size_t>(i) * 2, &s, 2);
+    }
+}
+
 std::uint32_t PlayoutController::fade_frames() const noexcept
 {
     const auto ms = policy_.config().pcm_fade_ms;
@@ -267,26 +293,24 @@ void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
     if (previous_slot_.size() != slot_bytes_ || current_slot_.size() != slot_bytes_) {
         return;
     }
-    // 只对 32-bit float 槽做样本级接入：slot_bytes_ = F × frame_bytes，
-    // 16-bit PCM 时按 float 遍历会写出 2 倍字节数（堆越界，实测崩过）。
-    const bool f32 = slot_bytes_ == static_cast<std::size_t>(frame_count_) * sizeof(float);
     const auto fade = fade_frames();
+    // 所有样本级运算都走 sample_at/set_sample：f32 与 s16 都能成形。
+    // 早先"非 f32 就跳过 DSP"的写法会让 16-bit 会话照样重复整槽却不衰减、不淡化。
+    const auto splice_head = [&] {
+        for (std::uint32_t i = 0; i < fade; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(fade);
+            const float cur = sample_at(current_slot_, i);
+            set_sample(current_slot_, i, last_sample_ * (1.0f - t) + cur * t);
+        }
+    };
     if (kind == SlotKind::Fill) {
-        if (f32 && fade > 1) {
-            auto* s = reinterpret_cast<float*>(current_slot_.data());
-            for (std::uint32_t i = 0; i < fade; ++i) {
-                const float t = static_cast<float>(i) / static_cast<float>(fade);
-                s[i] = last_sample_ * (1.0f - t) + s[i] * t;
-            }
+        if (fade > 1) {
+            splice_head();
         }
         fill_run_active_ = true;
     } else if (kind == SlotKind::Valid) {
-        if (f32 && fill_run_active_ && fade > 1) {
-            auto* s = reinterpret_cast<float*>(current_slot_.data());
-            for (std::uint32_t i = 0; i < fade; ++i) {
-                const float t = static_cast<float>(i) / static_cast<float>(fade);
-                s[i] = last_sample_ * (1.0f - t) + s[i] * t;
-            }
+        if (fill_run_active_ && fade > 1) {
+            splice_head();
         }
         fill_run_active_ = false;
     } else {
@@ -295,8 +319,7 @@ void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
     std::memcpy(previous_slot_.data(), current_slot_.data(), slot_bytes_);
     previous_slot_valid_ = true;
     previous_was_fill_ = (kind == SlotKind::Fill);
-    last_sample_ = f32 ? reinterpret_cast<const float*>(current_slot_.data())[frame_count_ - 1]
-                       : 0.0f;
+    last_sample_ = sample_at(current_slot_, frame_count_ - 1);
 }
 PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
 {
@@ -360,11 +383,9 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
             std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
-            const bool f32_slot = slot_bytes_ == static_cast<std::size_t>(frame_count_) * sizeof(float);
-            if (previous_was_fill_ && f32_slot) {
-                auto* s = reinterpret_cast<float*>(current_slot_.data());
+            if (previous_was_fill_) {
                 for (std::uint32_t i = 0; i < frame_count_; ++i) {
-                    s[i] *= 0.5f;
+                    set_sample(current_slot_, i, sample_at(current_slot_, i) * 0.5f);
                 }
             }
             current_slot_valid_ = true;

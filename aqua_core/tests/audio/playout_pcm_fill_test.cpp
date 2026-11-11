@@ -244,3 +244,82 @@ TEST(PlayoutPcmFillTest, OpusStillUsesDecoderPlc)
     EXPECT_EQ(hole.fill_slots, 0u) << "有解码器时不得走 PCM 填补";
     EXPECT_GT(hole.plc_slots, 0u);
 }
+// 8) 16-bit 槽：填补必须真正成形（衰减 + 淡化）。
+//    旧实现"非 f32 就跳过 DSP"：整槽照重复、满幅、两处硬切——而且按 float 遍历
+//    2 字节槽会写坏堆（崩溃）。这条在旧实现上是崩溃，不是断言失败，这正是它的价值。
+//    判据按 s16 满幅 32768 归一化后再比。
+namespace {
+constexpr std::uint32_t kBytes16 = 2;
+
+std::vector<std::byte> sine_slot_s16(std::uint64_t slot)
+{
+    std::vector<std::byte> data(static_cast<std::size_t>(kF) * kBytes16);
+    auto* s = reinterpret_cast<std::int16_t*>(data.data());
+    for (std::uint32_t i = 0; i < kF; ++i) {
+        const double n = static_cast<double>(slot * kF + i);
+        const double v = 0.3 * std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0);
+        s[i] = static_cast<std::int16_t>(std::lround(v * 32767.0));
+    }
+    return data;
+}
+
+float rms_s16(const std::vector<std::byte>& buf)
+{
+    const auto* s = reinterpret_cast<const std::int16_t*>(buf.data());
+    double sum = 0.0;
+    for (std::uint32_t i = 0; i < kF; ++i) {
+        const double v = static_cast<double>(s[i]) / 32768.0;
+        sum += v * v;
+    }
+    return static_cast<float>(std::sqrt(sum / static_cast<double>(kF)));
+}
+
+float worst_delta_s16(const std::vector<std::byte>& prev, const std::vector<std::byte>& cur)
+{
+    const auto* a = reinterpret_cast<const std::int16_t*>(prev.data());
+    const auto* b = reinterpret_cast<const std::int16_t*>(cur.data());
+    auto delta = [](std::int16_t x, std::int16_t y) {
+        return std::fabs(static_cast<float>(x) - static_cast<float>(y)) / 32768.0f;
+    };
+    float worst = delta(a[kF - 1], b[0]);
+    for (std::uint32_t i = 1; i < kF; ++i) {
+        worst = std::max(worst, delta(b[i - 1], b[i]));
+    }
+    return worst;
+}
+} // namespace
+
+TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
+{
+    auto created = PlayoutController::create(32, kF, kBytes16, std::byte { 0 }, policy_with(50.0));
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    c.set_sample_rate(kRate);
+    for (std::uint64_t s = 0; s < 3; ++s) {
+        ASSERT_EQ(c.push(static_cast<std::uint16_t>(s), 0, 0, aqua::net::kRtpPayloadTypePcm,
+                      sine_slot_s16(s), s),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kBytes16, std::byte { 0 });
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 3; ++i) {
+        now += 1'000'000ull;
+        (void)c.pull(out, now);
+    }
+    const auto prev = out;
+    float r[3] = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < 3; ++i) {
+        now += 1'000'000ull;
+        const auto hole = c.pull(out, now);
+        r[i] = rms_s16(out);
+        std::printf("FILL s16 decay[%d] rms=%.4f fill=%u silence=%u\n", i, r[i], hole.fill_slots,
+            hole.silence_frames);
+        EXPECT_EQ(hole.fill_slots, 1u);
+        EXPECT_EQ(hole.silence_frames, 0u);
+    }
+    EXPECT_GT(r[0], r[1]) << "s16 必须衰减（旧实现不衰减）";
+    EXPECT_GT(r[1], r[2]);
+    const auto worst = worst_delta_s16(prev, out);
+    std::printf("FILL s16 seam worst=%.4f limit=%.4f\n", worst, 0.3f * 2.0f * 0.125f);
+    EXPECT_LE(worst, 0.3f * 2.0f * 0.125f) << "s16 槽缝也要淡化";
+}
