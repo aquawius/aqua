@@ -464,14 +464,17 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         return { };
     }
     FieldBlock b;
+    // 9 个计数是**自本次 store 创建起的累计值**（结构体注释里有声明），
+    // 用 T/D/R 渲染：总计 / 每秒增量 / 每秒速率。取最后一行就是整段累计，
+    // 不需要跨行求和——那是上一版窗口值逼出来的易错动作。
     b.field("play", psv.play_sequence)
         .field("epoch", psv.epoch)
-        .field("sil_fr", psv.silence_frames)
-        .field("miss", psv.missing_slots)
-        .field("mk", psv.marker_slots)
-        .field("late", psv.late)
-        .field("oow", psv.out_of_window)
-        .field("reanc", psv.reanchors)
+        .rate("sil_fr", psv_sil_, psv.silence_frames)
+        .rate("miss", psv_miss_, psv.missing_slots)
+        .rate("mk", psv_mk_, psv.marker_slots)
+        .rate("late", psv_late_, psv.late)
+        .rate("oow", psv_oow_, psv.out_of_window)
+        .rate("reanc", psv_reanc_, psv.reanchors)
         // 开播深度（lstart/lskip）与 lead 分布（lp50/lp99/lover）。
         .field("lstart", psv.start_lead_ms, 1)
         .field("lskip", psv.start_skip_ms, 1)
@@ -483,9 +486,9 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .field("init_tgt", psv.init_target_ms, 1)
         .field("tgt_now", psv.target_now_ms, 1)
         .field("tgt_chg", psv.target_changes)
-        .field("plc", psv.plc_slots)
-        .field("plc_fail", psv.plc_fail_slots)
-        .field("dec_fail", psv.decode_fail_slots)
+        .rate("plc", psv_plc_, psv.plc_slots)
+        .rate("plc_fail", psv_plc_fail_, psv.plc_fail_slots)
+        .rate("dec_fail", psv_dec_fail_, psv.decode_fail_slots)
         .field("dec_p99", psv.decode_p99_us, 1);
     return b.str();
 }

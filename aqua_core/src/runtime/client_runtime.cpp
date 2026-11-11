@@ -2000,12 +2000,12 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     if (playout_store_ != nullptr) {
         auto& psv = snapshot.playout_store;
         psv.enabled = true;
-        psv.silence_frames = psv_silence_.exchange(0, std::memory_order_relaxed);
-        psv.missing_slots = psv_missing_.exchange(0, std::memory_order_relaxed);
-        psv.marker_slots = psv_marker_.exchange(0, std::memory_order_relaxed);
-        psv.reanchors = psv_reanchor_.exchange(0, std::memory_order_relaxed);
-        psv.late = psv_late_.exchange(0, std::memory_order_relaxed);
-        psv.out_of_window = psv_oow_.exchange(0, std::memory_order_relaxed);
+        psv.silence_frames = psv_silence_.load(std::memory_order_relaxed);
+        psv.missing_slots = psv_missing_.load(std::memory_order_relaxed);
+        psv.marker_slots = psv_marker_.load(std::memory_order_relaxed);
+        psv.reanchors = psv_reanchor_.load(std::memory_order_relaxed);
+        psv.late = psv_late_.load(std::memory_order_relaxed);
+        psv.out_of_window = psv_oow_.load(std::memory_order_relaxed);
         psv.epoch = playout_store_->epoch();
         psv.play_sequence = playout_store_->play_sequence();
         psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms_
@@ -2017,9 +2017,9 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.lead_p99_ms = lead.p99_ms;
         psv.lead_over_double = lead.over_double_target;
         psv.forward_jumps = playout_store_->forward_jumps();
-        psv.plc_slots = psv_plc_.exchange(0, std::memory_order_relaxed);
-        psv.plc_fail_slots = psv_plc_fail_.exchange(0, std::memory_order_relaxed);
-        psv.decode_fail_slots = psv_decode_fail_.exchange(0, std::memory_order_relaxed);
+        psv.plc_slots = psv_plc_.load(std::memory_order_relaxed);
+        psv.plc_fail_slots = psv_plc_fail_.load(std::memory_order_relaxed);
+        psv.decode_fail_slots = psv_decode_fail_.load(std::memory_order_relaxed);
         psv.decode_p99_us = decoder_ != nullptr
             ? decoder_->take_decode_timing().p99_us
             : 0.0;

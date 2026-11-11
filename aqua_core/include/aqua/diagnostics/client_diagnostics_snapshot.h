@@ -376,6 +376,10 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t out_of_window = 0;
         std::uint64_t epoch = 0;
         std::uint64_t play_sequence = 0;
+        // 语义：silence_frames / missing_slots / marker_slots / reanchors / late /
+        // out_of_window / plc_slots / plc_fail_slots / decode_fail_slots 是**自本次
+        // store 创建起的累计值**（不是每秒窗口），渲染成 T/D/R。decode_p99_us 例外：
+        // 它来自 take_decode_timing() 的读后清零，是最近一个窗口的分位数。
         // 开播深度与 lead 分布（窗口统计）。
         double start_lead_ms = 0.0;
         double start_skip_ms = 0.0;

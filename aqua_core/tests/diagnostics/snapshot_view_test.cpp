@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <string>
 
 namespace {
@@ -91,3 +93,30 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
 }
 
 } // namespace
+// psv 的计数是累计值：渲染成 T/D/R，且第二次快照的总计不小于第一次（不归零）。
+// 改前（exchange(0) + 裸 field）这条会失败：渲染出来是 `miss=5`，没有两次 `/`。
+TEST(SnapshotViewClientTest, PlayoutStoreCountersAreCumulativeAndRenderedAsTotals)
+{
+    aqua::diagnostics::ClientDiagnosticsSnapshot s { };
+    s.playout_store.enabled = true;
+    s.playout_store.missing_slots = 5;
+    s.playout_store.silence_frames = 875;
+
+    ClientSnapshotView view;
+    const auto first = view.render_psv(s);
+    ASSERT_FALSE(first.empty());
+    // T/D/R：总计 / 增量 / 每秒速率 → 至少两个 '/'
+    const auto slashes = std::count(first.begin(), first.end(), '/');
+    EXPECT_GE(slashes, 2) << "psv 计数器必须是 T/D/R：" << first;
+    EXPECT_NE(first.find("miss=5/"), std::string::npos) << first;
+
+    // 第二次：累计值增长，总计必须 ≥ 第一次（不是归零后重新开始）
+    s.playout_store.missing_slots = 7;
+    const auto second = view.render_psv(s);
+    EXPECT_NE(second.find("miss=7/"), std::string::npos) << second;
+
+    // 未启用 store 时整块为空
+    aqua::diagnostics::ClientDiagnosticsSnapshot off { };
+    off.playout_store.enabled = false;
+    EXPECT_TRUE(view.render_psv(off).empty());
+}

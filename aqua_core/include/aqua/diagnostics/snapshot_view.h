@@ -97,6 +97,9 @@ public:
 private:
     // net 模块
     mutable RateCounter net_rx_, net_rx_bytes_, net_rx_err_, net_rx_unr_, net_tx_, net_tx_bytes_;
+    // psv 的累计计数器（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）。
+    mutable RateCounter psv_sil_, psv_miss_, psv_mk_, psv_late_, psv_oow_, psv_reanc_,
+        psv_plc_, psv_plc_fail_, psv_dec_fail_;
     mutable RateCounter net_tx_err_, net_tx_drop_, net_tx_enqf_, net_hb_ack_, net_hb_miss_ev_;
     mutable RateCounter net_hshk_, net_audio_, net_gap_, net_gap_frames_, net_mal_, net_unexp_;
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
@@ -116,3 +119,4 @@ private:
 } // namespace aqua::diagnostics
 
 #endif // AQUA_DIAGNOSTICS_SNAPSHOT_VIEW_H
+
