@@ -17,6 +17,7 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/control/control_protocol.h"
+#include "aqua/net/control/stream_table.h"
 #include "aqua/session/session_manager.h"
 #include "aqua/session/stream_profile.h"
 
@@ -68,6 +69,11 @@ struct ControlServerConfig {
     session::StreamProfile profile;
     // TCP 媒体通道的单帧上限（= RTP 头 + UDP payload 预算）。0 = 拒绝服务。
     std::uint16_t max_media_frame_bytes = 0;
+    // 按客户端编码的流表（V4 P3）。nullptr = 不做协商，沿用"服务端定格式"的旧路径
+    // （测试与单流部署走这条）。非空时 Connect 会走 negotiate() 并在应答里回传
+    // stream_id / ssrc / 实际打包时长；客户端请求不合适时返回结构化拒绝。
+    // 生命周期由 ServerRuntime 持有，必须比 ControlServer 长。
+    net::StreamTable* streams = nullptr;
 };
 
 class ControlServer final {

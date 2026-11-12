@@ -34,6 +34,8 @@ public:
 
     // 最近一次 Connect 建立的会话（Disconnect 后清空；仅诊断用）。
     std::uint32_t session_id = 0;
+    // 协商得到的流（0 = 未走协商）。
+    std::uint32_t stream_id = 0;
 
     // ---- TCP 媒体推送模式（S8）----
     // MediaSubscribe 之后这条连接不再挂读，只按帧推送。状态全部由 io_context
@@ -298,6 +300,99 @@ void ControlServer::accept_on(std::size_t slot)
         });
 }
 
+namespace {
+
+    constexpr bool is_no_preference(const WireStreamKey& key) noexcept
+    {
+        return key.codec == 0 && key.encoding == 0 && key.sample_rate == 0
+            && key.channels == 0 && key.packet_us == 0 && key.opus_bitrate_kbps == 0;
+    }
+
+    StreamKey stream_key_from(const WireStreamKey& wire) noexcept
+    {
+        StreamKey key;
+        key.codec = static_cast<audio::MediaCodecKind>(wire.codec);
+        key.encoding = static_cast<audio::AudioEncoding>(wire.encoding);
+        key.sample_rate = wire.sample_rate;
+        key.channels = wire.channels;
+        key.packet_us = wire.packet_us;
+        key.opus_bitrate_kbps = wire.opus_bitrate_kbps;
+        return key;
+    }
+
+    // 会话 profile → 流身份。打包时长由 F 反算（微秒，四舍五入）。
+    StreamKey stream_key_from_profile(const session::StreamProfile& profile) noexcept
+    {
+        StreamKey key;
+        key.codec = profile.codec;
+        key.encoding = profile.format.encoding;
+        key.sample_rate = profile.format.sample_rate;
+        key.channels = profile.format.channels;
+        key.packet_us = profile.format.sample_rate > 0
+            ? static_cast<std::uint32_t>(
+                (static_cast<std::uint64_t>(profile.frame_count) * 1'000'000u
+                    + profile.format.sample_rate / 2)
+                / profile.format.sample_rate)
+            : 0;
+        return key;
+    }
+
+    std::string describe_session_key(const StreamKey& key)
+    {
+        return std::format("{} {} Hz {}ch {} ms", key.codec == audio::MediaCodecKind::Opus
+                ? "opus"
+                : "pcm",
+            key.sample_rate, key.channels, static_cast<double>(key.packet_us) / 1000.0);
+    }
+
+    // 单流阶段的裁决：只有"与会话配置完全相同"（或明确不表态）的请求可被接受。
+    // 多流发送落地后，这里换成通用的 negotiate()，两者语义一致。
+    NegotiationOutcome negotiate_session_stream(StreamTable& table,
+        const session::StreamProfile& profile, const ConnectRequest& request)
+    {
+        const StreamKey session_key = stream_key_from_profile(profile);
+        const auto accepts = [&session_key](const WireStreamKey& wire) {
+            return is_no_preference(wire) || stream_key_from(wire) == session_key;
+        };
+
+        const auto accept = [&table, &session_key](std::size_t chosen) {
+            NegotiationOutcome out;
+            out.chosen = chosen;
+            const auto join = table.join(session_key);
+            out.reject = join.reject;
+            out.entry = join.entry;
+            out.reused = join.reused;
+            if (!out.ok()) {
+                out.detail = "no stream slot is free on this server";
+            }
+            return out;
+        };
+
+        if (accepts(request.desired)) {
+            return accept(0);
+        }
+        for (std::size_t i = 0; i < request.acceptable.size(); ++i) {
+            if (accepts(request.acceptable[i])) {
+                return accept(i + 1);
+            }
+        }
+
+        NegotiationOutcome out;
+        // 报"desired 为什么不行"：codec 不同是能力问题，其余是参数问题。
+        out.reject = !is_no_preference(request.desired)
+                && request.desired.codec != static_cast<std::uint8_t>(profile.codec)
+            ? StreamReject::CodecUnsupported
+            : StreamReject::PacketDurationUnsupported;
+        out.detail = std::format("this server runs {}; requested {} ms {} Hz {}ch",
+            profile.codec == audio::MediaCodecKind::Opus ? "opus" : "pcm",
+            static_cast<double>(request.desired.packet_us) / 1000.0,
+            request.desired.sample_rate, request.desired.channels);
+        out.server_can = { describe_session_key(session_key) };
+        return out;
+    }
+
+} // namespace
+
 void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, MessageType type,
     std::span<const std::byte> body)
 {
@@ -325,6 +420,27 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                 ack.codec = static_cast<std::uint8_t>(std::to_underlying(config_.profile.codec));
                 ack.timeline_filler = config_.profile.timeline_filler;
                 connection->session_id = *session_id;
+                // 协商（可选）：单流阶段只有"与会话配置完全相同"的请求可被接受。
+                // 请求不匹配时给出结构化原因，而不是连上之后播一段错的音频。
+                if (config_.streams != nullptr) {
+                    const auto outcome = negotiate_session_stream(*config_.streams,
+                        config_.profile, request);
+                    if (!outcome.ok()) {
+                        ack.status = StatusCode::InvalidArgument;
+                        ack.reject_reason = static_cast<std::uint8_t>(outcome.reject);
+                        ack.detail = outcome.detail;
+                        ack.server_can = outcome.server_can;
+                        sessions_.remove_session(*session_id);
+                        connection->session_id = 0;
+                        connection->send(encode_message(ack));
+                        return;
+                    }
+                    ack.stream_id = outcome.entry.stream_id;
+                    ack.ssrc = outcome.entry.ssrc;
+                    ack.packet_us = outcome.entry.key.packet_us;
+                    ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
+                    connection->stream_id = outcome.entry.stream_id;
+                }
                 log_debug_fmt("control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X})",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
                     request.client_name, request.capabilities);
@@ -346,6 +462,10 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
             }
             if (connection->session_id == request.session_id) {
                 connection->session_id = 0;
+            }
+            if (connection->stream_id != 0 && config_.streams != nullptr) {
+                (void)config_.streams->leave(connection->stream_id);
+                connection->stream_id = 0;
             }
             ack.status = StatusCode::Ok;
         }

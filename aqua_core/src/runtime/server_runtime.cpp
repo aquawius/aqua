@@ -654,6 +654,18 @@ bool ServerRuntime::start()
     control_config.tcp_port = config_.tcp_port;
     control_config.udp_port = config_.udp_port;
     control_config.profile = profile;
+    // 流表：种子用本 run 的 rtp_ssrc_，让第一条流的 SSRC 与 UDP 数据面一致
+    // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
+    {
+        net::ServerCapabilities caps;
+        caps.allow_pcm = config_.codec == audio::MediaCodecKind::Pcm;
+        caps.allow_opus = config_.codec == audio::MediaCodecKind::Opus;
+        caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
+        caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
+        caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+        stream_table_.emplace(caps, rtp_ssrc_);
+        control_config.streams = &*stream_table_;
+    }
     // TCP 媒体通道的单帧上限：与 UDP 的 payload 预算同源，两种传输共用一套帧格式。
     // 头长度必须用**音频头**（12 + 2 字节分片头），否则 TCP 侧会少算两个字节的长度上限。
     control_config.max_media_frame_bytes = static_cast<std::uint16_t>(

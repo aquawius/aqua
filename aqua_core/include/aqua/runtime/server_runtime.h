@@ -232,6 +232,9 @@ private:
     audio::AudioFrameQueue frame_queue_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<net::ControlServer> control_;
+    // 按客户端编码的流表（V4 P3）。control_ 持有指向它的裸指针，所以它必须比
+    // control_ 活得久：两者都是本对象的成员，析构顺序由这里控制。
+    std::optional<net::StreamTable> stream_table_;
     std::jthread control_thread_;
     struct ReapState {
         using Strand = asio::strand<asio::io_context::executor_type>;
