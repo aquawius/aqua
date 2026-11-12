@@ -183,7 +183,10 @@ TEST(LogTest, ExceptionMessageConvertsWindowsAcpWhenNeeded)
 // 本测试**刻意不调用 aqua::shutdown_logger()**，用来钉住这条契约。
 TEST(LogTeeTest, FileSinkFlushesWithoutGracefulShutdown)
 {
-    const auto path = (std::filesystem::temp_directory_path() / "aqua_log_tee_regression.log").string();
+    // 写到**当前工作目录**而不是 %TEMP%：某些受限环境（沙箱/CI）会拒绝子进程在系统
+    // 临时目录创建文件，症状是"文件不存在却报 permission denied"，把一条本来与文件
+    // 权限无关的用例变成环境假红。ctest 的工作目录可写，且这份文件用完即删。
+    const auto path = (std::filesystem::current_path() / "aqua_log_tee_regression.log").string();
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
