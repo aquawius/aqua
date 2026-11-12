@@ -56,8 +56,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
-        ("dispatch-source", "Where the sender takes frames from: queue|ring. \"ring\" feeds a shared PCM block ring and lets each stream cut its own frame size, which per-stream packet durations require. Default queue: its pacing is smoother on this machine; see doc/architecture_v4_proposal.md.",
-            cxxopts::value<std::string>()->default_value("queue"))
+        ("dispatch-source", "Where the sender takes frames from: ring|queue. Default ring: a shared PCM block ring where each stream cuts its own frame size, which per-stream packet durations require. \"queue\" is the older single-frame-size path, kept for comparison.",
+            cxxopts::value<std::string>()->default_value("ring"))
         ("packet-duration-ms", "Packet duration in milliseconds. This is the audio-domain knob: the server derives F = floor(ms × sample_rate / 1000) and reports the actual duration back in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). PCM defaults to 2 ms (2.5 and 5 also sensible); Opus accepts 2.5/5/10. Replaces --audio-packet-frames, which cannot be combined with it. Packets still have to fit one datagram until fragmentation lands.",
             cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
@@ -194,10 +194,10 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         if (codec_name == "pcm") {
             {
         const auto source = result["dispatch-source"].as<std::string>();
-        if (source == "ring") {
-            config.dispatch_from_block_ring = true;
-        } else if (source != "queue") {
-            std::cerr << "invalid --dispatch-source: expected queue|ring\n";
+        if (source == "queue") {
+            config.dispatch_from_block_ring = false;
+        } else if (source != "ring") {
+            std::cerr << "invalid --dispatch-source: expected ring|queue\n";
             return ParseOutcome::Error;
         }
     }

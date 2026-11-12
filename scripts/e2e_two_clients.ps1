@@ -32,7 +32,7 @@ param(
     [int]$Seconds = 20,
     [double]$PacketDurationMs = 5,
     # 服务端数据源：queue（默认，一种帧长）或 ring（每条流可不同帧长）。
-    [ValidateSet('queue', 'ring')][string]$DispatchSource = 'queue',
+    [ValidateSet('queue', 'ring')][string]$DispatchSource = 'ring',
     # 第二个客户端请求的打包时长（ms）。0 = 不请求（跟服务端一致）。
     # 非 0 时必须配合 -DispatchSource ring，否则服务端会在握手阶段正确拒绝。
     [double]$SecondClientPacketMs = 0,

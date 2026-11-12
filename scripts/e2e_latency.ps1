@@ -468,11 +468,16 @@ if (Test-Path $clientLog) {
     }
     # und_ev / skip 是**累计**计数器：取最后一个值，取均值没有意义（会随时间线性增长）。
     $undLast = $null
+    $missLast = $null
     $skipLast = $null
     if ($jb.Count -gt 0) {
         if ($storeMode) {
-            if ($psvAll[-1] -match 'psv\{[^}]* miss=(\d+)') { $undLast = [int]$matches[1] }
+            # psv 的 miss 是**缺帧**（丢包/丢片），不是欠载。把两者混为一谈会让
+            # "丢了 8 个包"被读成"缓冲跑空了 8 次"，是完全不同的故障方向。
+            if ($psvAll[-1] -match 'psv\{[^}]* miss=(\d+)') { $missLast = [int]$matches[1] }
             if ($psvAll[-1] -match 'psv\{[^}]* fwd=(\d+)') { $skipLast = [int]$matches[1] }
+            # 真正的欠载：jb 块里的 und_ev（每次跨过空缓冲计一次）。
+            if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
         } else {
             if ($jb[-1].Line -match 'und_ev=(\d+)') { $undLast = [int]$matches[1] }
             if ($jb[-1].Line -match 'skip=(\d+)') { $skipLast = [int]$matches[1] }
@@ -493,7 +498,10 @@ if (Test-Path $clientLog) {
         Show-Stat '目标 tgt' $tgt '槽'
     }
     Write-Host ("  cues                 : {0}" -f $(if ($cueHits.Count -gt 0) { $cueHits -join ' / ' } else { '-' }))
-Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
+    Write-Host ("  {0,-18} {1} 次（整段累计）" -f '欠载', $(if ($null -eq $undLast) { '--' } else { $undLast }))
+    if ($storeMode) {
+        Write-Host ("  {0,-18} {1} 帧（整段累计）" -f '缺帧（丢包）', $(if ($null -eq $missLast) { '--' } else { $missLast }))
+    }
     Write-Host ("  {0,-18} {1} {2}（整段累计）" -f '跳转', $(if ($null -eq $skipLast) { '--' } else { $skipLast }), $(if ($storeMode) { '次' } else { '槽' }))
 
     if ($null -ne $swait -and $null -ne $e2e) {

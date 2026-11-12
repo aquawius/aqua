@@ -20,9 +20,9 @@ std::optional<StreamPacketizer::FrameSlice> StreamPacketizer::next(
     // 掉队：环已经把这期间的数据覆盖掉了。跳到最旧可读帧重新对齐，而不是永久卡住。
     const auto oldest = ring.readable_from_frame();
     if (cursor_ < oldest) {
-        skipped_frames_ += oldest - cursor_;
+        skipped_frames_.fetch_add(oldest - cursor_, std::memory_order_relaxed);
         cursor_ = oldest;
-        ++resyncs_;
+        resyncs_.fetch_add(1, std::memory_order_relaxed);
     }
     if (ring.available(cursor_) < frame_count_) {
         return std::nullopt;

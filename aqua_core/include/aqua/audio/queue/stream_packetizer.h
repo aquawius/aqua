@@ -11,6 +11,7 @@
 
 #include "aqua/audio/queue/audio_block_ring.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -40,16 +41,24 @@ public:
     [[nodiscard]] std::uint64_t cursor() const noexcept { return cursor_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
     [[nodiscard]] std::uint32_t bytes_per_frame() const noexcept { return bytes_per_frame_; }
-    [[nodiscard]] std::uint64_t resyncs() const noexcept { return resyncs_; }
+    // 诊断计数是**原子**的：发送线程写，诊断线程读（take_diagnostics_snapshot）。
+    // 普通 uint64 在这里是数据竞争，哪怕 x64 上读不出撕裂值。
+    [[nodiscard]] std::uint64_t resyncs() const noexcept
+    {
+        return resyncs_.load(std::memory_order_relaxed);
+    }
     // 因掉队被跳过的帧数（诊断：持续增长说明这条流的发送跟不上）。
-    [[nodiscard]] std::uint64_t skipped_frames() const noexcept { return skipped_frames_; }
+    [[nodiscard]] std::uint64_t skipped_frames() const noexcept
+    {
+        return skipped_frames_.load(std::memory_order_relaxed);
+    }
 
 private:
     std::uint32_t frame_count_;
     std::uint32_t bytes_per_frame_;
     std::uint64_t cursor_ = 0;
-    std::uint64_t resyncs_ = 0;
-    std::uint64_t skipped_frames_ = 0;
+    std::atomic<std::uint64_t> resyncs_ { 0 };
+    std::atomic<std::uint64_t> skipped_frames_ { 0 };
 };
 
 } // namespace aqua::audio

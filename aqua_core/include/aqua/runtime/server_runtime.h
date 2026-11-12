@@ -43,10 +43,12 @@ namespace aqua::runtime {
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
     // 发送侧数据源（V4 P3）：
-    //   false = 帧队列（默认）：一条流一种帧长，节奏由媒体时间锚定，实测更平滑
-    //   true  = 共享 PCM 块环 + 每流切分：能按流切不同帧长，但唤醒抖动更直接地
-    //           体现在到达节奏上（见 doc/architecture_v4_proposal.md 的 P3 记录）
-    bool dispatch_from_block_ring = false;
+    //   true（默认）= 共享 PCM 块环 + 每流切分：每条流可以有自己的打包时长
+    //   false       = 帧队列（旧路径）：一条流一种帧长
+    // 空闲机器上两者实测等价（lead 18–19 ms、缺帧 0–8/20 s，环侧 ring_skip 恒为 0，
+    // 即少数丢包发生在环回 socket 而不是数据源）。默认选环，是因为它是**唯一**能
+    // 满足"每条流不同打包时长"的路径，而那条要求用户已经确认。保留开关是为了排查。
+    bool dispatch_from_block_ring = true;
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
     // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
