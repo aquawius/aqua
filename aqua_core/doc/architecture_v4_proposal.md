@@ -249,6 +249,7 @@ Server → Client : ACCEPT | REJECT
 | PCM + Opus（同 5 ms） | `scripts/e2e_two_clients.ps1` PASS：401.1 / 201.0 pps，缺帧 0 |
 | PCM 5 ms + PCM 2 ms | `... -DispatchSource ring -SecondClientPacketMs 2` PASS：400.8 / 500.8 pps，缺帧 0；服务端 694 帧/s |
 | 同配置两客户端 | 共享同一条流（同 `ssrc`），日志可见 |
+| 5 客户端 × 500 pps（2 ms） | 服务端 `enc=499.7/s`、`bc=499.7/s`：**一帧只编一次**，扇出 5 份；5 个客户端各 500 pps、缺帧 0 |
 | 拒绝路径 | Opus 2 ms / 不同帧几何 → 结构化原因 + `server_can` |
 
 **默认数据源：块环**（`--dispatch-source ring`）。空闲机器上 20 s × 3 次实测：
