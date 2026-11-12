@@ -73,8 +73,19 @@ Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_desig
 `--audio-packet-frames` 互斥（一个推导另一个）。两种 codec 的档位由用户选择：PCM 默认 2ms
 （2.5 / 5 亦可），Opus 默认 5ms（2.5 / 10）。Opus 的 F 必须落在 {2.5,5,10,20,40,60}ms 上，
 否则启动被拒并明确说明是打包时长不可表达——而不是回落到 frame_count 的错误信息。
-在分片落地之前，派生出的帧仍必须装进一个 datagram（`F × frame_bytes <= 1400`），因此
-48kHz/2ch/F32 的 5ms（1920B）会被拒；分片属于网络层，落地后这条限制消失。
+一帧**可以跨多个 datagram**（§5 分片）：判据是帧上限 `UDP_AUDIO_MAX_FRAME_BYTES = 8192`
+而不是单包预算，48kHz/2ch/F32 的 5 ms（1920 B）会被切成两个包正常发出。
+
+服务端还有一个发送侧开关 `--dispatch-source`：
+
+| 值 | 含义 |
+|---|---|
+| `queue`（默认） | 帧队列：一条流一种帧长，节奏由媒体时间锚定（本机实测更平滑） |
+| `ring` | 共享 PCM 块环 + 每流切分器：**支持每条流不同的打包时长** |
+
+只有 `ring` 会在握手时接受"与会话打包时长不同"的请求（例如服务端 5 ms，客户端要
+2 ms）；`queue` 下这类请求会在握手阶段被拒绝并说明原因。两种模式的取舍见
+`architecture_v4_proposal.md` 的 P3 段。
 
 F 的推导（auto-F，`--packet-duration-ms` 与 `--audio-packet-frames` 都未给出时）：`F = min(floor(UDP_AUDIO_PAYLOAD_BYTES / frame_bytes), floor(sample_rate × UDP_AUDIO_MAX_PACKET_MS))`
 ——MTU 预算与包时长上限（5ms）取小，使各格式包时长处于同一量级。例：48kHz stereo F32 → 175（3.65ms，MTU 封顶）； 48kHz mono S16 →
