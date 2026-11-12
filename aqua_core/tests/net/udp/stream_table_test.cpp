@@ -180,4 +180,75 @@ TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
     EXPECT_EQ(validate_stream_key(caps, opus_key()).reject, StreamReject::CodecUnsupported);
 }
 
+// ---- 握手裁决：desired 优先，失败按 acceptable 退让 ----
+
+TEST(StreamNegotiationTest, DesiredIsAcceptedWhenValid)
+{
+    StreamTable table(make_caps());
+    aqua::net::StreamRequest request;
+    request.desired = pcm_key(2000);
+    const auto out = aqua::net::negotiate(table, request);
+    ASSERT_TRUE(out.ok());
+    EXPECT_EQ(out.chosen, 0u);
+    EXPECT_FALSE(out.reused);
+    EXPECT_EQ(out.entry.frame_count, 96u);
+}
+
+TEST(StreamNegotiationTest, FallsBackToAnAcceptableAlternative)
+{
+    StreamTable table(make_caps());
+    aqua::net::StreamRequest request;
+    request.desired = opus_key(2000); // Opus 不接受 2 ms：非法
+    request.acceptable.push_back(opus_key(5000));
+    const auto out = aqua::net::negotiate(table, request);
+    ASSERT_TRUE(out.ok());
+    // 命中的是第一个次选（chosen = 1），而且是 Opus 5 ms（240 帧）。
+    EXPECT_EQ(out.chosen, 1u);
+    EXPECT_EQ(out.entry.key.packet_us, 5000u);
+    EXPECT_EQ(out.entry.frame_count, 240u);
+}
+
+TEST(StreamNegotiationTest, RejectionReportsTheRequestedReasonAndWhatTheServerCanDo)
+{
+    StreamTable table(make_caps());
+    aqua::net::StreamRequest request;
+    request.desired = opus_key(2000);
+    request.acceptable.push_back(opus_key(2000)); // 次选同样非法
+    const auto out = aqua::net::negotiate(table, request);
+    ASSERT_FALSE(out.ok());
+    // 报的是 **desired** 的原因（用户最先表达的那个），不是最后一个次选。
+    EXPECT_EQ(out.reject, StreamReject::PacketDurationUnsupported);
+    EXPECT_FALSE(out.detail.empty());
+    EXPECT_FALSE(out.server_can.empty()) << "拒绝必须带上服务端能提供什么";
+}
+
+TEST(StreamNegotiationTest, SharedConfigurationReusesTheStream)
+{
+    StreamTable table(make_caps());
+    aqua::net::StreamRequest request;
+    request.desired = pcm_key(2000);
+    const auto first = aqua::net::negotiate(table, request);
+    const auto second = aqua::net::negotiate(table, request);
+    ASSERT_TRUE(first.ok());
+    ASSERT_TRUE(second.ok());
+    EXPECT_FALSE(first.reused);
+    EXPECT_TRUE(second.reused);
+    EXPECT_EQ(second.entry.stream_id, first.entry.stream_id);
+    EXPECT_EQ(table.size(), 1u);
+}
+
+TEST(StreamNegotiationTest, ValidButFullTableIsReportedAsLimit)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_streams = 1;
+    StreamTable table(caps);
+    (void)table.join(pcm_key(2000));
+
+    aqua::net::StreamRequest request;
+    request.desired = pcm_key(5000); // 合法，但没有流槽位
+    const auto out = aqua::net::negotiate(table, request);
+    ASSERT_FALSE(out.ok());
+    EXPECT_EQ(out.reject, StreamReject::StreamLimitReached);
+}
+
 } // namespace

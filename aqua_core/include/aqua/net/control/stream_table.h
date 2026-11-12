@@ -140,6 +140,30 @@ private:
     std::uint32_t next_ssrc_ = 0;
 };
 
+// 客户端的握手请求：先要 desired，再按顺序退让到 acceptable（GUI 可以给次选）。
+struct StreamRequest {
+    StreamKey desired { };
+    std::vector<StreamKey> acceptable;
+    std::uint32_t max_datagram_bytes = 1400;
+};
+
+struct NegotiationOutcome {
+    StreamReject reject = StreamReject::None;
+    StreamEntry entry { }; // reject == None 时有效
+    bool reused = false; // 命中了已有流（同配置共享）
+    // 命中的是第几个候选：0 = desired，i >= 1 = acceptable[i-1]。
+    std::size_t chosen = 0;
+    std::string detail; // 人话，GUI 直接显示
+    // 服务端实际能提供什么（拒绝时用来让用户改，而不是只丢一句"失败"）。
+    std::vector<std::string> server_can;
+
+    [[nodiscard]] bool ok() const noexcept { return reject == StreamReject::None; }
+};
+
+// 裁决：按 desired → acceptable 顺序找第一个合法且能加入的候选。
+// 全部失败时，reject 取 **desired** 的原因（用户最先表达的那个），并填好 server_can。
+[[nodiscard]] NegotiationOutcome negotiate(StreamTable& table, const StreamRequest& request);
+
 } // namespace aqua::net
 
 #endif // AQUA_NET_CONTROL_STREAM_TABLE_H

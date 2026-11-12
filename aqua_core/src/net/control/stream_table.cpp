@@ -118,6 +118,67 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
     return out;
 }
 
+NegotiationOutcome negotiate(StreamTable& table, const StreamRequest& request)
+{
+    NegotiationOutcome out;
+    const auto& caps = table.capabilities();
+    out.server_can.reserve(4);
+    if (caps.allow_pcm) {
+        out.server_can.push_back(std::format(
+            "pcm: any rate, 1-8 channels, any encoding, frames <= {} bytes", caps.max_frame_bytes));
+    }
+    if (caps.allow_opus) {
+        out.server_can.push_back(std::format(
+            "opus: {} Hz, 1-{} channels, 2.5/5/10/20/40/60 ms, {}..{} kbps",
+            caps.opus_rate, caps.opus_max_channels, caps.opus_min_kbps, caps.opus_max_kbps));
+    }
+    out.server_can.push_back(std::format("at most {} distinct streams", caps.max_streams));
+
+    // 候选顺序 = 用户表达的优先级。第一个能通过的就被采用。
+    const auto try_candidate = [&table](const StreamKey& key, std::size_t index) {
+        const auto join = table.join(key);
+        NegotiationOutcome result;
+        result.chosen = index;
+        result.reject = join.reject;
+        result.entry = join.entry;
+        result.reused = join.reused;
+        return result;
+    };
+
+    // desired 先试；失败时记住它的原因（最有信息量），继续按次选退让。
+    StreamReject first_reject = StreamReject::None;
+    std::string first_detail;
+    {
+        const auto validation = validate_stream_key(caps, request.desired);
+        if (validation.ok()) {
+            auto attempt = try_candidate(request.desired, 0);
+            if (attempt.ok()) {
+                return attempt;
+            }
+            first_reject = attempt.reject;
+            first_detail = "the requested configuration is valid but no stream slot is free";
+        } else {
+            first_reject = validation.reject;
+            first_detail = validation.detail;
+        }
+    }
+
+    for (std::size_t i = 0; i < request.acceptable.size(); ++i) {
+        const auto validation = validate_stream_key(caps, request.acceptable[i]);
+        if (!validation.ok()) {
+            continue; // 次选本身不合法：跳过，不覆盖 desired 的原因
+        }
+        auto attempt = try_candidate(request.acceptable[i], i + 1);
+        if (attempt.ok()) {
+            return attempt;
+        }
+    }
+
+    out.reject = first_reject;
+    out.detail = first_detail;
+    return out;
+}
+
 StreamTable::StreamTable(const ServerCapabilities& caps, std::uint32_t ssrc_seed)
     : caps_(caps)
     , next_ssrc_(ssrc_seed)
