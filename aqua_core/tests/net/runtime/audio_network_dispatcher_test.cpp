@@ -177,12 +177,24 @@ TEST(AudioNetworkDispatcherTest, ConditionalWakeKeepsWorkerLive)
         // 本测试真正要保的契约是"**worker 不会漏唤醒**"——由下面的排空断言覆盖：
         // 一旦漏唤醒，队列永远排不空，wait_until 会超时。
         dispatcher.publish_from_realtime(first.should_notify);
+        // **每次入队都要配一次 publish**：它负责把 wake_generation_ 推进，worker 靠
+        // 这个代数判断"我睡着期间有没有新帧"。只发布一次两帧，会在 worker 恰好
+        // 在两帧之间醒来时留下第二帧——而下一轮的 should_notify 已经是 false
+        // （队列非空），于是永远不再唤醒。实测：queue=1、worker 活着、500ms 不排空。
+        dispatcher.publish_from_realtime(second.should_notify);
 
         // 期限只用来判定"worker 漏唤醒"——真漏了队列永远排不空，500 ms 与 50 ms 判的是
         // 同一件事；50 ms 在 `ctest -j` 下会被调度抖动打成假红（实测偶发多次）。
         // 失败路径的成本只是首次超时多等 450 ms，之后立刻 ASSERT 退出。
-        ASSERT_TRUE(wait_until([&] { return queue.empty(); }, std::chrono::milliseconds(500)))
-            << "dispatcher failed to drain round " << i;
+        // 超时时把 worker 的存活证据一起打出来：它是"漏唤醒"（worker 活着但没被叫醒）
+        // 还是"worker 已经不在跑"（encode 计数不再变化），两者的修法完全不同。
+        if (!wait_until([&] { return queue.empty(); }, std::chrono::milliseconds(500))) {
+            FAIL() << "dispatcher failed to drain round " << i << ": queue=" << queue.size_slots()
+                   << " encoded=" << dispatcher.frames_encoded()
+                   << " wakeups=" << dispatcher.worker_wakeups()
+                   << " dropped=" << queue.dropped_frames()
+                   << " encode_failures=" << dispatcher.encode_failures();
+        }
     }
 
     dispatcher.stop();
