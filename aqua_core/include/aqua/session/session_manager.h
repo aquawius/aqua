@@ -31,6 +31,9 @@ public:
         // 与 endpoint 在**同一把锁内一起写入**，因此两者永不发散；扇出按它路由
         // 到对应族的 socket（跨族发送会 EAFNOSUPPORT）。
         net::IpFamily family { net::IpFamily::Unknown };
+        // 该会话绑定的流（V4 P3 的按客户端编码）。0 = 未绑定（旧路径 / 未协商）。
+        // 数据面扇出按它筛选：同一条 datagram 只发给属于该流的会话。
+        std::uint32_t stream_id = 0;
     };
 
     // SessionManager 只描述“当前仍存在的 session”。移除/超时后对象直接从表中消失，
@@ -74,6 +77,8 @@ public:
         // Connect 期从控制面 peer 观测到的期望族（Unknown = 解析不出来）。仅用于
         // "这一族有人在等首包"的健康记账，不参与路由与扇出（那些只看上面的 family）。
         net::IpFamily expected_family { net::IpFamily::Unknown };
+        // 会话绑定的流（V4 P3）。0 = 未绑定。
+        std::uint32_t stream_id = 0;
         std::chrono::steady_clock::time_point created_at;
         std::chrono::steady_clock::time_point last_seen;
         SessionState state = SessionState::Created;
@@ -162,6 +167,10 @@ public:
     // 与 connected_snapshot() 的分工：那个是"往哪儿发包"（只含 Connected、允许短暂
     // 陈旧、每包读），这个是"现在有谁连着我"（含还没收到首包的 Created、给人和界面看）。
     [[nodiscard]] std::vector<SessionInfo> snapshot_sessions() const;
+
+    // 绑定会话到一条流。在 Connect 协商完成后、会话被数据面使用前调用。
+    // 返回 false 表示会话不存在。会重建扇出快照（下一次发送生效）。
+    bool set_session_stream(session_id_t session_id, std::uint32_t stream_id);
 
     // 采集当前存活 session 的最后活动年龄（一次加锁扫描，O(active)）。
     // 诊断冷路径（1s 一次）；session 数为个位数量级。任意线程可调。

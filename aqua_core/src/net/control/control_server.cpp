@@ -440,6 +440,8 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
                     connection->stream_id = outcome.entry.stream_id;
+                    // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
+                    (void)sessions_.set_session_stream(*session_id, outcome.entry.stream_id);
                 }
                 log_debug_fmt("control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X})",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",

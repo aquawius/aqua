@@ -68,6 +68,24 @@ std::optional<SessionManager::session_id_t> SessionManager::create_session(net::
     return id;
 }
 
+bool SessionManager::set_session_stream(session_id_t id, std::uint32_t stream_id)
+{
+    std::unique_lock lock(mutex_);
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end()) {
+        return false;
+    }
+    if (it->second.stream_id == stream_id) {
+        return true;
+    }
+    it->second.stream_id = stream_id;
+    // 扇出快照里带着 stream_id：改绑之后必须重建，否则数据面还按旧绑定发。
+    if (it->second.state == SessionState::Connected) {
+        republish_connected_locked();
+    }
+    return true;
+}
+
 bool SessionManager::remove_session(session_id_t id)
 {
     std::unique_lock lock(mutex_);
@@ -376,7 +394,8 @@ void SessionManager::republish_connected_locked()
         next->reserve(sessions_.size());
         for (const auto& [id, info] : sessions_) {
             if (info.state == SessionState::Connected) {
-                next->push_back(ConnectedSession { id, info.endpoint, info.family });
+                next->push_back(ConnectedSession {
+                    id, info.endpoint, info.family, info.stream_id });
             }
         }
         {

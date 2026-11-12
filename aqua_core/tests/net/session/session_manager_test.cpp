@@ -17,6 +17,7 @@ namespace {
 
 using aqua::session::SessionManager;
 using HeartbeatOutcome = aqua::session::SessionManager::HeartbeatOutcome;
+namespace net = aqua::net;
 
 // 这些用例测的都是 IPv4 路径；族粘性/族未定另有专门用例。
 constexpr auto kV4 = aqua::net::IpFamily::V4;
@@ -326,6 +327,29 @@ TEST(SessionManagerTest, PendingFamilyCountsTrackTheConnectTimeFamily)
     EXPECT_EQ(counts.v6, 2u);
     EXPECT_EQ(counts.unknown, 1u);
     EXPECT_EQ(manager.connected_family_counts().v4, 1u);
+}
+
+// 会话与流绑定（V4 P3）：扇出按 stream_id 筛选，所以绑定必须进快照。
+TEST(SessionManagerTest, StreamBindingIsVisibleInTheFanoutSnapshot)
+{
+    SessionManager manager;
+    const auto id = manager.create_session();
+    ASSERT_TRUE(id.has_value());
+    const asio::ip::udp::endpoint endpoint = make_endpoint("127.0.0.1", 5000);
+    ASSERT_EQ(manager.on_heartbeat(*id, endpoint, net::IpFamily::V4),
+        HeartbeatOutcome::Established);
+
+    auto snapshot = manager.connected_snapshot();
+    ASSERT_EQ(snapshot->size(), 1u);
+    EXPECT_EQ((*snapshot)[0].stream_id, 0u) << "默认未绑定";
+
+    ASSERT_TRUE(manager.set_session_stream(*id, 7));
+    snapshot = manager.connected_snapshot();
+    ASSERT_EQ(snapshot->size(), 1u);
+    EXPECT_EQ((*snapshot)[0].stream_id, 7u) << "改绑后必须重建快照，否则数据面按旧绑定发";
+
+    // 未知会话：返回 false，不抛。
+    EXPECT_FALSE(manager.set_session_stream(0xDEADBEEF, 1));
 }
 
 } // namespace

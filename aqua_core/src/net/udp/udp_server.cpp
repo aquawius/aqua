@@ -223,6 +223,38 @@ void UdpServer::stop() noexcept
     st->v6_transport->stop();
 }
 
+std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
+    std::shared_ptr<const std::vector<std::byte>> datagram) noexcept
+{
+    if (!datagram || datagram->empty()) {
+        return std::nullopt;
+    }
+    try {
+        const auto st = state_;
+        const auto recipients = st->sessions->connected_snapshot();
+        std::size_t delivered = 0;
+        for (const auto& session : *recipients) {
+            // 0 = 未绑定（升级期间的旧会话），一并发送；其余必须精确匹配。
+            if (session.stream_id != 0 && session.stream_id != stream_id) {
+                continue;
+            }
+            const auto transport = st->transport_for(session.family);
+            if (!transport) {
+                continue;
+            }
+            transport->send_to_shared(session.endpoint, datagram);
+            ++delivered;
+        }
+        return delivered;
+    } catch (const std::exception& e) {
+        log_warn_fmt("UdpServer::broadcast_to failed: {}", format_exception_message(e));
+        return std::nullopt;
+    } catch (...) {
+        log_warn("UdpServer::broadcast_to failed: unknown exception");
+        return std::nullopt;
+    }
+}
+
 std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vector<std::byte>> datagram) noexcept
 {
     if (!datagram || datagram->empty()) {
