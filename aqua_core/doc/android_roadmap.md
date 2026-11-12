@@ -37,9 +37,9 @@ JNI
 C ABI compatibility layer
    │
 ClientRuntime
-   ├─ gRPC
-   ├─ UDP
-   ├─ JitterBuffer
+   ├─ ControlClient（自有 TCP 二进制协议；gRPC 已废弃，见 v4 §2）
+   ├─ UdpClient（音频数据面）
+   ├─ PacketStore + PlayoutController（默认播放路径；JitterBuffer 为 legacy）
    └─ AudioPlayback
           │
         AAudio
@@ -317,7 +317,7 @@ libaqua.so
 
 ```text
 Wi-Fi 同网
-→ gRPC Connect
+→ ControlClient Connect（TCP）
 → UDP Heartbeat/ACK
 → pre-roll
 → PCM playback

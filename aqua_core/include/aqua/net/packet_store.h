@@ -2,7 +2,9 @@
 #define AQUA_NET_PACKET_STORE_H
 
 // Client-side, fixed-capacity ownership for RTP-like audio packets.
-// This component is deliberately not wired into either transport or playout yet.
+//
+// 它**是**客户端的默认播放路径（`--playout-store`，见 PlayoutController）：UDP 接收
+// 线程 push、设备回调 pull，按"帧"排序与持时。早期的"尚未接入"注释已过时。
 
 #include "aqua/net/udp/network_frame.h"
 
