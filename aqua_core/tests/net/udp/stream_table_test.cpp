@@ -1,0 +1,183 @@
+// 按客户端编码的流表（V4 P3）：同配置共享、不同配置各一条、最后订阅者离开即释放。
+//
+// 这组用例锁的是"共享与隔离"的边界：两个客户端请求同一配置必须拿到同一个 stream_id
+// 与 SSRC（否则同一份音频会被编码两次、发两遍），配置不同则必须是两条流。
+
+#include "aqua/net/control/stream_table.h"
+
+#include <gtest/gtest.h>
+
+namespace {
+
+using aqua::audio::AudioEncoding;
+using aqua::audio::MediaCodecKind;
+using aqua::net::ServerCapabilities;
+using aqua::net::StreamKey;
+using aqua::net::StreamReject;
+using aqua::net::StreamTable;
+using aqua::net::validate_stream_key;
+
+ServerCapabilities make_caps()
+{
+    ServerCapabilities caps;
+    caps.max_streams = 4;
+    return caps;
+}
+
+StreamKey pcm_key(std::uint32_t packet_us = 2000, std::uint32_t channels = 2)
+{
+    StreamKey key;
+    key.codec = MediaCodecKind::Pcm;
+    key.sample_rate = 48000;
+    key.channels = channels;
+    key.encoding = AudioEncoding::PCM_F32LE;
+    key.packet_us = packet_us;
+    return key;
+}
+
+StreamKey opus_key(std::uint32_t packet_us = 5000, std::uint32_t kbps = 64)
+{
+    StreamKey key;
+    key.codec = MediaCodecKind::Opus;
+    key.sample_rate = 48000;
+    key.channels = 2;
+    key.encoding = AudioEncoding::PCM_S16LE;
+    key.packet_us = packet_us;
+    key.opus_bitrate_kbps = kbps;
+    return key;
+}
+
+TEST(StreamTableTest, SameConfigurationSharesOneStream)
+{
+    StreamTable table(make_caps());
+    const auto first = table.join(pcm_key());
+    ASSERT_EQ(first.reject, StreamReject::None);
+    EXPECT_FALSE(first.reused);
+
+    const auto second = table.join(pcm_key());
+    ASSERT_EQ(second.reject, StreamReject::None);
+    EXPECT_TRUE(second.reused);
+    // 共享的关键：同一个 stream_id 与 SSRC——一个编码器、一份 datagram。
+    EXPECT_EQ(second.entry.stream_id, first.entry.stream_id);
+    EXPECT_EQ(second.entry.ssrc, first.entry.ssrc);
+    EXPECT_EQ(table.size(), 1u);
+    EXPECT_EQ(table.find(first.entry.stream_id)->subscribers, 2u);
+}
+
+TEST(StreamTableTest, DifferentConfigurationsGetDifferentStreams)
+{
+    StreamTable table(make_caps());
+    const auto pcm = table.join(pcm_key());
+    const auto opus = table.join(opus_key());
+    ASSERT_EQ(pcm.reject, StreamReject::None);
+    ASSERT_EQ(opus.reject, StreamReject::None);
+    EXPECT_NE(pcm.entry.stream_id, opus.entry.stream_id);
+    EXPECT_NE(pcm.entry.ssrc, opus.entry.ssrc);
+    EXPECT_EQ(table.size(), 2u);
+}
+
+TEST(StreamTableTest, PacketDurationIsPartOfTheIdentity)
+{
+    StreamTable table(make_caps());
+    const auto two = table.join(pcm_key(2000));
+    const auto five = table.join(pcm_key(5000));
+    EXPECT_NE(two.entry.stream_id, five.entry.stream_id);
+    // 2 ms @48k = 96 帧，5 ms = 240 帧。
+    EXPECT_EQ(two.entry.frame_count, 96u);
+    EXPECT_EQ(five.entry.frame_count, 240u);
+}
+
+TEST(StreamTableTest, LastSubscriberLeavingReleasesTheStream)
+{
+    StreamTable table(make_caps());
+    const auto first = table.join(pcm_key());
+    (void)table.join(pcm_key()); // 第二个订阅者
+    ASSERT_EQ(table.size(), 1u);
+
+    EXPECT_TRUE(table.leave(first.entry.stream_id)); // 还剩一个
+    EXPECT_EQ(table.size(), 1u);
+    EXPECT_TRUE(table.leave(first.entry.stream_id)); // 最后一个
+    EXPECT_EQ(table.size(), 0u);
+    EXPECT_FALSE(table.find(first.entry.stream_id).has_value());
+
+    // 释放之后再加入：新流（新 id / 新 SSRC），不能复活旧身份。
+    const auto again = table.join(pcm_key());
+    ASSERT_EQ(again.reject, StreamReject::None);
+    EXPECT_FALSE(again.reused);
+    EXPECT_NE(again.entry.stream_id, first.entry.stream_id);
+}
+
+TEST(StreamTableTest, LeavingAnUnknownStreamIsRejected)
+{
+    StreamTable table(make_caps());
+    EXPECT_FALSE(table.leave(999));
+}
+
+TEST(StreamTableTest, StreamCountIsBounded)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_streams = 2;
+    StreamTable table(caps);
+    ASSERT_EQ(table.join(pcm_key(2000)).reject, StreamReject::None);
+    ASSERT_EQ(table.join(pcm_key(5000)).reject, StreamReject::None);
+    // 第三种配置：超出上限。
+    EXPECT_EQ(table.join(opus_key()).reject, StreamReject::StreamLimitReached);
+    // 但同配置仍然可以共享——上限只挡"新流"，不挡"多一个订阅者"。
+    EXPECT_EQ(table.join(pcm_key(2000)).reject, StreamReject::None);
+}
+
+// ---- 键校验：这些是编码器/几何的硬约束，不是策略 ----
+
+TEST(StreamKeyValidationTest, PcmFrameOverTheFrameCeilingIsRejected)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_frame_bytes = 4096;
+    // 2ch f32 @48k，5 ms = 1920 B（可以）；20 ms = 7680 B（超过 4096）。
+    EXPECT_TRUE(validate_stream_key(caps, pcm_key(5000)).ok());
+    const auto too_big = validate_stream_key(caps, pcm_key(20000));
+    EXPECT_FALSE(too_big.ok());
+    EXPECT_EQ(too_big.reject, StreamReject::FrameTooLarge);
+}
+
+TEST(StreamKeyValidationTest, OpusOnlyAcceptsItsOwnFrameDurations)
+{
+    const auto caps = make_caps();
+    EXPECT_TRUE(validate_stream_key(caps, opus_key(2500)).ok());
+    EXPECT_TRUE(validate_stream_key(caps, opus_key(5000)).ok());
+    EXPECT_TRUE(validate_stream_key(caps, opus_key(10000)).ok());
+    // 2 ms（PCM 的默认档）在 Opus 上不合法。
+    const auto bad = validate_stream_key(caps, opus_key(2000));
+    EXPECT_FALSE(bad.ok());
+    EXPECT_EQ(bad.reject, StreamReject::PacketDurationUnsupported);
+}
+
+TEST(StreamKeyValidationTest, OpusIsNative48kOnly)
+{
+    const auto caps = make_caps();
+    StreamKey key = opus_key();
+    key.sample_rate = 44100;
+    const auto out = validate_stream_key(caps, key);
+    EXPECT_FALSE(out.ok());
+    EXPECT_EQ(out.reject, StreamReject::RateUnsupported);
+}
+
+TEST(StreamKeyValidationTest, OpusStereoLimitAndBitrateRange)
+{
+    const auto caps = make_caps();
+    StreamKey surround = opus_key();
+    surround.channels = 8;
+    EXPECT_EQ(validate_stream_key(caps, surround).reject, StreamReject::ChannelsUnsupported);
+
+    StreamKey slow = opus_key();
+    slow.opus_bitrate_kbps = 1;
+    EXPECT_EQ(validate_stream_key(caps, slow).reject, StreamReject::BitrateUnsupported);
+}
+
+TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
+{
+    ServerCapabilities caps = make_caps();
+    caps.allow_opus = false;
+    EXPECT_EQ(validate_stream_key(caps, opus_key()).reject, StreamReject::CodecUnsupported);
+}
+
+} // namespace

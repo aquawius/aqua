@@ -49,6 +49,7 @@ add_library(aqua_core_base STATIC
         src/net/udp/network_frame.cpp
         src/net/udp/frame_assembler.cpp
         src/net/control/control_protocol.cpp
+        src/net/control/stream_table.cpp
 )
 
 if (WIN32)
