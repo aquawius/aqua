@@ -38,6 +38,16 @@ std::expected<void, NetError> UdpClient::set_remote(const std::string& remote_ip
     return st->transport->set_remote(remote_ip, port);
 }
 
+void UdpClient::configure_assembly(std::uint32_t frame_count,
+    std::uint32_t max_frame_bytes, std::uint64_t timeout_ns) noexcept
+{
+    FrameAssemblerConfig config;
+    config.frame_count = frame_count;
+    config.max_frame_bytes = max_frame_bytes;
+    config.timeout_ns = timeout_ns;
+    state_->assembler.emplace(config);
+}
+
 std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payload_bytes,
     FrameHandler on_frame, bool exact_payload)
 {
@@ -138,9 +148,12 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             //      IPv6 临时地址轮换/网卡/VPN 抖动时源地址会变，重锁后继续接受）。
             // 时间线标记（PT 98）是零负载：它不参与音频 payload 尺寸校验。
             const bool is_marker = frame->payload_type() == kRtpPayloadTypeTimelineMarker;
-            const bool payload_ok = is_marker || (exact_payload
-                ? frame->payload().size() == expected_payload_bytes
-                : !frame->payload().empty() && frame->payload().size() <= expected_payload_bytes);
+            // 分片包的 payload 必然小于整帧，尺寸校验交给组装器（它按总长判）。
+            const bool payload_ok = is_marker || frame->fragment_count() > 1
+                || (exact_payload
+                    ? frame->payload().size() == expected_payload_bytes
+                    : !frame->payload().empty()
+                        && frame->payload().size() <= expected_payload_bytes);
             if (!payload_ok) {
                 st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
                 // 尺寸 mismatch 是配置错误（一旦错则每包都错）：首条即时，
@@ -268,8 +281,22 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                         st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
                     }
                 }
-                (*handler)(ext_seq, frame->payload());
-                st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
+                // 分片：只有整帧凑齐才上交，且**帧身份用 timestamp 派生的 frame_index**
+                // （seq 是逐 datagram 的，丢一帧会让它跳 N）。未配置组装器时退回旧行为。
+                if (st->assembler.has_value()) {
+                    const auto arrival_ns = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count());
+                    if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
+                        (*handler)(assembled->frame_index, assembled->payload);
+                        st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    (void)st->assembler->expire(arrival_ns);
+                } else {
+                    (*handler)(ext_seq, frame->payload());
+                    st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         });
     if (!started) {

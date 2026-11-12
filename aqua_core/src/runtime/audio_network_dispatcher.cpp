@@ -650,11 +650,21 @@ bool AudioNetworkDispatcher::send_one() noexcept
             const auto seq16 = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
             const auto timestamp = static_cast<std::uint32_t>(
                 frame.timestamp + rtp_timestamp_offset_);
+            if (!send_sequence_initialized_) {
+                next_send_sequence_ = seq16;
+                send_sequence_initialized_ = true;
+            }
             std::vector<std::byte> wire;
             std::size_t payload_bytes = 0;
+            // 一帧可能大于一个 datagram（打包时长取代 F 之后，5 ms 立体声 f32 就是 1920 B）。
+            // 分片规则照 RTP：seq 逐 datagram +1、同帧共享 timestamp、frag_index/frag_count
+            // 描述位置。这里用**独立的发送序号**，因为 frame.sequence 是"帧"的序号，
+            // 而 wire seq 的语义是"datagram"。
+            std::uint16_t send_seq = 0;
             if (frame.kind == audio::AudioFrameKind::SilenceMarker) {
                 // 源静默：零负载时间线标记，**不经过编码器**——编码器不该见到假样本。
-                wire = net::NetworkFrame::timeline_marker(seq16, timestamp, rtp_ssrc_).encode();
+                send_seq = next_send_sequence_++;
+                wire = net::NetworkFrame::timeline_marker(send_seq, timestamp, rtp_ssrc_).encode();
                 silence_markers_.fetch_add(1, std::memory_order_relaxed);
             } else {
                 // 编码边界：队列里是定长 PCM，payload 的字节数与编码由 encoder 决定；
@@ -666,11 +676,68 @@ bool AudioNetworkDispatcher::send_one() noexcept
                     return;
                 }
                 payload_bytes = payload.size();
-                wire = net::NetworkFrame::audio(seq16, timestamp, rtp_ssrc_, payload,
-                    encoder_->codec() == audio::MediaCodecKind::Opus
-                        ? net::kRtpPayloadTypeOpus
-                        : net::kRtpPayloadTypePcm)
-                           .encode();
+                const auto payload_type = encoder_->codec() == audio::MediaCodecKind::Opus
+                    ? net::kRtpPayloadTypeOpus
+                    : net::kRtpPayloadTypePcm;
+                const auto budget = aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
+                const auto fragment_count = static_cast<std::uint8_t>(
+                    payload_bytes == 0 ? 1 : (payload_bytes + budget - 1) / budget);
+                if (fragment_count <= 1) {
+                    send_seq = next_send_sequence_++;
+                    wire = net::NetworkFrame::audio(
+                        send_seq, timestamp, rtp_ssrc_, payload, payload_type)
+                               .encode();
+                } else {
+                    // 逐片广播：每片是一个独立 datagram，seq 连续、timestamp 相同。
+                    // 任一片丢失 → 接收端整帧作废（计数为一次丢帧，不是 N 次）。
+                    bool fragment_failed = false;
+                    for (std::uint8_t index = 0; index < fragment_count; ++index) {
+                        const std::size_t begin = static_cast<std::size_t>(index) * budget;
+                        const std::size_t take = std::min<std::size_t>(
+                            budget, payload_bytes - begin);
+                        const auto piece = payload.subspan(begin, take);
+                        const auto fragment_seq = next_send_sequence_++;
+                        auto fragment_wire = net::NetworkFrame::audio(fragment_seq, timestamp,
+                            rtp_ssrc_, piece, payload_type, index, fragment_count)
+                                                 .encode();
+                        if (fragment_wire.empty()) {
+                            fragment_failed = true;
+                            break;
+                        }
+                        auto fragment_packet
+                            = std::make_shared<const std::vector<std::byte>>(std::move(fragment_wire));
+                        if (media_fanout_) {
+                            (void)media_fanout_(fragment_packet);
+                        }
+                        const auto recipients = udp_.broadcast(std::move(fragment_packet));
+                        if (!recipients.has_value()) {
+                            fragment_failed = true;
+                            break;
+                        }
+                        fragments_sent_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (fragment_failed) {
+                        dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                    frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
+                    frames_encoded_.fetch_add(1, std::memory_order_relaxed);
+                    // 时间线排程与下面单包路径一致（块外统一处理，故此处直接返回）。
+                    const bool contiguous_frag = have_last_sent_
+                        && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
+                    if (!contiguous_frag) {
+                        if (have_last_sent_) {
+                            note_reanchor();
+                        }
+                        pacing_anchor_wall_ = std::chrono::steady_clock::now();
+                        pacing_anchor_ts_ = frame.timestamp;
+                        pacing_anchored_ = true;
+                    }
+                    schedule_reanchor_ = !contiguous_frag;
+                    last_sent_timestamp_ = frame.timestamp;
+                    have_last_sent_ = true;
+                    return;
+                }
             }
             if (wire.empty()) {
                 encode_failures_.fetch_add(1, std::memory_order_relaxed);

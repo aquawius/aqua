@@ -20,6 +20,7 @@
 // 上层（ClientRuntime）只负责 gRPC 控制面与 JitterBuffer 组装。
 
 #include "aqua/compat/move_only_function.h"
+#include "aqua/net/udp/frame_assembler.h"
 #include "aqua/net/udp/udp_transport.h"
 
 #include <asio.hpp>
@@ -84,6 +85,11 @@ public:
     // 兜底 open()——UdpTransport::open() 硬编码 0.0.0.0，会把 v6 客户端锁死在 v4。
     // exact_payload=true：payload 必须**恰好**等于 expected_payload_bytes（PCM 定长）；
     // false：payload 只受 expected_payload_bytes 上限约束（Opus 变长包）。
+    // 配置分片重组。必须在 start_receive() 之前调用；frame_count 用于把 timestamp
+    // 换成帧序号（客户端唯一的帧身份），max_frame_bytes 是一帧的上限。
+    void configure_assembly(std::uint32_t frame_count, std::uint32_t max_frame_bytes,
+        std::uint64_t timeout_ns) noexcept;
+
     [[nodiscard]] std::expected<void, NetError> start_receive(std::size_t expected_payload_bytes,
         FrameHandler on_frame, bool exact_payload = true);
 
@@ -150,6 +156,10 @@ private:
         // （读写均为短临界区）。
         std::optional<asio::ip::udp::endpoint> learned_peer_endpoint;
         mutable std::mutex learned_mutex;
+
+        // 分片重组：配置在 start_receive 之前给（与 set_remote 同模型），
+        // 运行期只在 transport strand 上使用。未配置时按"每 datagram 一帧"处理。
+        std::optional<FrameAssembler> assembler;
 
         // Phase 0 arrival 观测 tap（启动前配置，运行期只在 transport strand 读；
         // 与 set_remote 同模型：配置阶段调用方保证 happens-before）。

@@ -427,6 +427,20 @@ bool ClientRuntime::start()
         }
 
         log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
+        // 分片重组配置：帧身份 = unwrap(timestamp) / F（客户端唯一的帧序号语义）。
+        // 一帧的上限按"PCM 等价"取 F × frame_bytes，Opus 的编码结果必然更小；
+        // 超时取 max(20ms, 2 × packet_ms)——分片在同一拍内到达，超时只需覆盖抖动。
+        {
+            const std::uint32_t max_frame_bytes = std::max<std::uint32_t>(
+                frame_count_ * frame_bytes_, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+            const auto packet_ms = sample_rate_ > 0
+                ? static_cast<double>(frame_count_) * 1000.0
+                    / static_cast<double>(sample_rate_)
+                : 0.0;
+            const auto timeout_ns = static_cast<std::uint64_t>(
+                std::max(20.0, 2.0 * packet_ms) * 1'000'000.0);
+            udp_.configure_assembly(frame_count_, max_frame_bytes, timeout_ns);
+        }
         if (const auto started = udp_.start_receive(expected_payload_bytes,
                 [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
                     frame_count = frame_count_,

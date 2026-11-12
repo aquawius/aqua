@@ -306,6 +306,14 @@ private:
     net::UdpServer& udp_;
     std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;
+    // wire 层的发送序号：**逐 datagram** 递增（与 frame.sequence 的"逐帧"语义不同）。
+    // 分片之后一帧可能对应 N 个 datagram，接收端的帧身份来自 timestamp，不来自这个序号。
+    std::uint16_t next_send_sequence_ = 0;
+    // 首个包沿用 packetizer 的帧序号：未分片的流因此与旧行为逐包一致
+    // （诊断里的 wire seq 仍可与帧序号对照）。分片之后 seq 会跑到帧序号前面，
+    // 这是必然的——帧身份由 timestamp 决定，不由 seq 决定。
+    bool send_sequence_initialized_ = false;
+    std::atomic<std::uint64_t> fragments_sent_ { 0 };
     std::uint32_t rtp_timestamp_offset_ = 0;
     // ---- 缓存行隔离 ----
     // 采集 RT 线程**只写**下面这一组（publish_from_realtime）；worker 线程写紧随其后的
