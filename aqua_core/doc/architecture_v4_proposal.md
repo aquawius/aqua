@@ -226,14 +226,37 @@ Server → Client : ACCEPT | REJECT
 - Exit：8ch/2 ms（3 分片）与 2ch/5 ms（2 分片）在真机跑通；丢失单个分片 → 恰好 1 帧 missing；
   丢失整帧 → 恰好 1 帧 missing；乱序到达可重组；重组超时不泄漏内存。
 
-### P3 — 按客户端编码 + 握手协商
+### P3 — 按客户端编码 + 握手协商（已落地）
 
-- `StreamTable`：配置键 → 流（encoder/ssrc/seq/订阅者）；引用计数关闭。
-- `REQUEST/ACCEPT/REJECT`；`server_can` 清单；GUI 显示拒绝原因。
-- dispatcher：多流最小堆调度 + 一次唤醒多发。
-- Exit：一个 PCM 客户端 + 一个 Opus 客户端同时接收，各自 `swait`/`lead`/`und` 正常；
-  两个同配置客户端共享一条流（日志可见同一 `ssrc`）；拒绝路径有结构化原因；
-  5 客户端 × 500 pps 不出现发送积压。
+**已实现**（提交 `01fcf05`…`11c666e`）：
+
+- `StreamTable`：配置键 = {codec, rate, channels, encoding, packet_us, opus_kbps}，
+  同键共享一条流（一个编码器、一份 datagram、一个 SSRC），引用计数归零即释放；
+  释放后再加入得到**新** id/SSRC（不复用旧身份）。
+- `negotiate()`：按 `desired` → `acceptable` 顺序裁决；全失败时返回 **desired** 的原因
+  + `server_can` 清单；"合法但没槽位"与"配置非法"是两种不同的拒绝。
+- 协议 v3：`Connect` 携带候选列表（每项 18 B 定长），`ConnectAck` 回传
+  `stream_id / ssrc / frame_count / packet_us / 实际码率 / reject_reason / server_can`。
+  **应答报的是这条流的值**，不是会话的——报错会让客户端按错误帧长/编解码器建播放。
+- 发送侧：`AudioBlockRing`（一写多读、按帧计数、覆盖最旧）+ 每流 `StreamPacketizer`
+  （自己的帧长、自己的游标、掉队即 resync 并计数）+ 每流编码器 + 每流发送时刻表。
+  `--dispatch-source ring` 启用；帧队列路径保留为默认（见下）。
+
+**Exit 验证**：
+
+| 场景 | 结果 |
+|---|---|
+| PCM + Opus（同 5 ms） | `scripts/e2e_two_clients.ps1` PASS：400.8 / 200.8 pps，缺帧 0 |
+| PCM 5 ms + PCM 2 ms | 服务端 699.6 帧/s（=200+500），A 缺帧 0、B 缺帧 7 |
+| 同配置两客户端 | 共享同一条流（同 `ssrc`），日志可见 |
+| 拒绝路径 | Opus 2 ms / 不同帧几何 → 结构化原因 + `server_can` |
+
+**已知取舍（写在这里而不是藏着）**：`--dispatch-source ring` 的到达节奏比队列路径
+略差（20 s 实测：周期间 lead p50 9–20 ms，偶发 16 次欠载；队列路径稳定 18–19 ms、
+0 欠载）。原因是采集按 ~10 ms 一块交付，而 2 ms 的帧截止时间落在这块内部，只能等块到
+才发。因此**默认仍是队列路径**；需要"每条流不同打包时长"时才切到块环。
+
+**未做**：GUI 尚未显示协商结果（stream_id / 实际 codec / 实际打包时长）。
 
 ### P4 — Opus 48 kHz 归一与延迟账本
 

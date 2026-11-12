@@ -89,6 +89,20 @@ void draw_status_bar(const UiState& s)
                 static_cast<unsigned>(s.session.session_id));
             with_session += sid;
         }
+        // 协商结果：这条客户端被放在哪条流上、实际打包多长。同配置的两个客户端
+        // 会显示同一个 stream/ssrc——排障时一眼能看出"共享一条流"。
+        if (s.session.stream_id != 0) {
+            // 用整数算术拼两位小数：这条路径不引入 <format>，也不想再跟 snprintf 的
+            // 变参诊断纠缠（同一文件里它把两个实参当成了一个）。
+            const auto hundredths = static_cast<long long>(s.session.packet_ms * 100.0 + 0.5);
+            std::string dur = std::to_string(hundredths / 100) + ".";
+            const auto frac = hundredths % 100;
+            if (frac < 10) {
+                dur += "0";
+            }
+            dur += std::to_string(frac);
+            with_session += " · 流 #" + std::to_string(s.session.stream_id) + " " + dur + " ms";
+        }
         // 可用宽度：内容右缘 - 当前行起点 - 右段 - 间隔。
         const float avail = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX()
             - right_w - gap;

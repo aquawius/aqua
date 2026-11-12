@@ -161,6 +161,9 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     }
     result.codec = static_cast<audio::MediaCodecKind>(ack.codec);
     result.frame_count = ack.frame_count;
+    result.stream_id = ack.stream_id;
+    result.ssrc = ack.ssrc;
+    result.packet_us = ack.packet_us;
     if (!result.is_valid()) {
         log_error_fmt("control client: server returned an unusable handshake "
                       "(session=0x{:08X} udp_port={} frame_count={} format_valid={})",

@@ -77,6 +77,8 @@ void clear_session_facts(SessionSnapshot& snapshot)
     snapshot.bitrate_kbps = 0;
     snapshot.frame_count = 0;
     snapshot.packet_ms = 0.0;
+    snapshot.stream_id = 0;
+    snapshot.ssrc = 0;
 }
 
 // 编码标签 / 位深，与 Android 的 AquaEncoding 保持一致（PCM_F32LE → "PCM F32LE", 32）。
@@ -147,6 +149,22 @@ std::string connected_text(const SessionConfig& config,
         if (!result.udp_address.empty()) {
             text += "，数据面 ";
             text += result.udp_address + ":" + std::to_string(result.udp_port);
+        }
+        // 协商结果：同一台服务端上两个同配置客户端会共享同一条流（同一个 ssrc），
+        // 这里把它显示出来，排障时不用去翻日志。
+        if (result.stream_id != 0) {
+            char ssrc_hex[16];
+            std::snprintf(ssrc_hex, sizeof(ssrc_hex), "%08X", result.ssrc);
+            text += "，流 #" + std::to_string(result.stream_id) + "（ssrc 0x";
+            text += ssrc_hex;
+            if (result.packet_us != 0) {
+                char ms[16];
+                std::snprintf(ms, sizeof(ms), "%.2f", static_cast<double>(result.packet_us) / 1000.0);
+                text += "，";
+                text += ms;
+                text += " ms";
+            }
+            text += "）";
         }
         if (result.audio_format.sample_rate != 0) {
             text += "，" + std::to_string(result.audio_format.sample_rate) + "Hz/"
@@ -472,6 +490,8 @@ void ClientSession::worker_main(SessionConfig config)
                       * f.channels * bytes_per_sample * 8
                       / 1000ULL)
                 : 0;
+            snapshot_.stream_id = result.stream_id;
+            snapshot_.ssrc = result.ssrc;
             snapshot_.frame_count = static_cast<int>(result.frame_count);
             snapshot_.packet_ms = f.sample_rate > 0
                 ? static_cast<double>(result.frame_count) * 1000.0 / static_cast<double>(f.sample_rate)
@@ -629,6 +649,8 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     state.session.live = snapshot.has_diagnostics;
     state.session.session_id = snapshot.session_id;
     state.session.data_plane = snapshot.data_plane;
+    state.session.stream_id = snapshot.stream_id;
+    state.session.packet_ms = snapshot.packet_ms;
     state.session.audio_format = snapshot.audio_format;
     state.session.sample_rate = snapshot.sample_rate;
     state.session.channels = snapshot.channels;

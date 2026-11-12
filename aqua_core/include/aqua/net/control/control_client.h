@@ -70,6 +70,11 @@ struct ConnectResult {
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     bool timeline_filler = false;
     std::uint32_t frame_count = 0;
+    // 协商结果（V4 P3）：客户端被放在哪条流上。0 = 服务端未协商（旧路径）。
+    // 上面的 codec / frame_count 已经是**这条流**的值，不是会话的。
+    std::uint32_t stream_id = 0;
+    std::uint32_t ssrc = 0;
+    std::uint32_t packet_us = 0;
 
     [[nodiscard]] bool is_valid() const noexcept
     {

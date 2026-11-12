@@ -76,6 +76,10 @@ struct SessionSnapshot {
     // 一句话，不该被 UI 反解析。清空是硬要求：断开后没有"本次会话"，UI 必须显示
     // 占位而不是上一场会话的格式串（用户 2026-10-18 反馈）。
     std::uint64_t session_id = 0;
+    // 协商得到的流（V4 P3）。0 = 服务端未协商。同一台服务端上两个同配置客户端
+    // 会拿到同一个 stream_id/ssrc——"共享一条流"在 UI 上可直接看到。
+    std::uint32_t stream_id = 0;
+    std::uint32_t ssrc = 0;
     std::string data_plane;  // "ip:port"；空 = 服务端未通告 / 未知
     // 一行摘要，对齐 Android 的「音频格式」卡：采样率 / 声道 / 编码 / 码率 / 帧长。
     std::string audio_format;
