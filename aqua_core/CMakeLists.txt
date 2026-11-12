@@ -14,6 +14,10 @@
 # 版本头由 include/aqua/version.h.in 生成到 ${CMAKE_BINARY_DIR}/include/aqua/version.h，
 # 经各核心目标的 PUBLIC include 路径对外可见（#include <aqua/version.h>）。
 
+# 项目自带的 Find 模块放在 aqua_core/cmake/：它们只服务 core 的依赖解析，
+# 不应该出现在顶层目录里（speexdsp 的 vcpkg 端口不导出 CMake config，见该文件开头）。
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
 find_package(asio CONFIG REQUIRED)
 find_package(opus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
