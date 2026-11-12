@@ -156,6 +156,12 @@ struct ClientRuntimeConfig {
     // P3.60：默认由 PacketStore 持时并播放。JitterBuffer 保留为旧路径（离线对账与逃生用），
     // 由 --legacy-jitter-buffer 启用；GUI 没有 CLI，因此它直接跑 store 路径。
     bool playout_from_store = true;
+
+    // 握手时表达的流偏好（V4 P3）。0 = 不指定：跟随服务端当前配置（旧行为）。
+    // 只想换 codec 时只填 request_codec，几何由服务端补齐。
+    std::uint8_t request_codec = 0; // audio::MediaCodecKind
+    std::uint32_t request_packet_us = 0;
+    std::uint32_t request_opus_bitrate_kbps = 0;
     // TEST ONLY：按序号确定性哈希丢弃收到的音频包（0 = 关闭，零开销）。
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
     // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。

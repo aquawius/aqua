@@ -113,11 +113,16 @@ std::expected<std::vector<std::byte>, ControlClientError> ControlClient::request
 }
 
 std::expected<ConnectResult, ControlClientError> ControlClient::connect(
-    const std::string& client_name, std::uint32_t capabilities)
+    const std::string& client_name, std::uint32_t capabilities,
+    const StreamPreference& preference)
 {
     ConnectRequest request_msg;
     request_msg.client_name = client_name;
     request_msg.capabilities = capabilities;
+    // 只填客户端知道的字段；其余留 0 = "不指定"，由服务端补齐。
+    request_msg.desired.codec = preference.codec;
+    request_msg.desired.packet_us = preference.packet_us;
+    request_msg.desired.opus_bitrate_kbps = preference.opus_bitrate_kbps;
 
     const auto reply = request(encode_message(request_msg));
     if (!reply) {

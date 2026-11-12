@@ -345,12 +345,43 @@ namespace {
             key.sample_rate, key.channels, static_cast<double>(key.packet_us) / 1000.0);
     }
 
-    // 裁决：请求的流可以是"会话自己那条"，也可以是**只换 codec、帧几何不变**的第二条。
+    // 请求里的 0 = "不指定"。客户端在握手前并不知道服务端的采样率/声道/帧数，
+    // 它只能表达"我想要 Opus"这类意图；具体几何由服务端用会话配置补齐。
+    StreamKey resolve_against_session(const WireStreamKey& wire, const StreamKey& session)
+    {
+        StreamKey key = session;
+        if (wire.codec != 0) {
+            key.codec = static_cast<audio::MediaCodecKind>(wire.codec);
+        }
+        if (wire.encoding != 0) {
+            key.encoding = static_cast<audio::AudioEncoding>(wire.encoding);
+        }
+        if (wire.sample_rate != 0) {
+            key.sample_rate = wire.sample_rate;
+        }
+        if (wire.channels != 0) {
+            key.channels = wire.channels;
+        }
+        if (wire.packet_us != 0) {
+            key.packet_us = wire.packet_us;
+        }
+        if (wire.opus_bitrate_kbps != 0) {
+            key.opus_bitrate_kbps = wire.opus_bitrate_kbps;
+        }
+        // Opus 必须有一个具体码率：0（客户端不表态）由服务端补默认值，
+        // 而不是当成非法值拒绝——客户端根本无从知道该报多少。
+        if (key.codec == audio::MediaCodecKind::Opus && key.opus_bitrate_kbps == 0) {
+            key.opus_bitrate_kbps = 64;
+        }
+        return key;
+    }
+
+    // 裁决：请求可以是"会话自己那条"，也可以是**只换 codec、帧几何不变**的第二条。
     //
     // 为什么限制在"帧几何不变"：packetizer 产出的帧只有一种大小。同一帧可以喂给 Opus
     // 编码器，也可以原样发出去，但要让一条流用 2 ms、另一条用 5 ms，就得为每条流重新
-    // 分帧——那是 packetizer 层的工作，不在这一步。所以帧时长与采样率/声道必须与会话一致；
-    // codec 可以不同（PCM 低延迟 + Opus 省带宽并存正是这么用的）。
+    // 分帧——那是 packetizer 层的工作，不在这一步。所以帧时长与采样率/声道必须与会话
+    // 一致；codec 可以不同（PCM 低延迟 + Opus 省带宽并存正是这么用的）。
     NegotiationOutcome negotiate_session_stream(StreamTable& table,
         const session::StreamProfile& profile, const ConnectRequest& request)
     {
@@ -377,13 +408,6 @@ namespace {
             return session::StreamProfile::is_valid_opus_frame_count(profile.frame_count);
         };
 
-        const auto key_of = [](const WireStreamKey& wire) {
-            return is_no_preference(wire) ? StreamKey { } : stream_key_from(wire);
-        };
-        const auto accepts = [&](const WireStreamKey& wire) {
-            return is_no_preference(wire) || session_can_serve(stream_key_from(wire));
-        };
-
         const auto accept = [&](const StreamKey& key, std::size_t chosen) {
             NegotiationOutcome out;
             out.chosen = chosen;
@@ -392,25 +416,33 @@ namespace {
             out.entry = join.entry;
             out.reused = join.reused;
             if (!out.ok()) {
-                out.detail = "no stream slot is free on this server";
+                out.detail = std::format(
+                    "cannot add this stream: {}", stream_reject_name(out.reject));
             }
             return out;
         };
 
-        if (accepts(request.desired)) {
-            return accept(is_no_preference(request.desired) ? session_key
-                                                             : stream_key_from(request.desired),
-                0);
+        // desired 先试，再按 acceptable 退让；0 字段用会话配置补齐后再判定。
+        const auto try_wire = [&](const WireStreamKey& wire, std::size_t chosen)
+            -> std::optional<NegotiationOutcome> {
+            const StreamKey key = resolve_against_session(wire, session_key);
+            if (session_can_serve(key)) {
+                return accept(key, chosen);
+            }
+            return std::nullopt;
+        };
+        if (const auto outcome = try_wire(request.desired, 0)) {
+            return *outcome;
         }
         for (std::size_t i = 0; i < request.acceptable.size(); ++i) {
-            if (accepts(request.acceptable[i])) {
-                return accept(stream_key_from(request.acceptable[i]), i + 1);
+            if (const auto outcome = try_wire(request.acceptable[i], i + 1)) {
+                return *outcome;
             }
         }
 
         NegotiationOutcome out;
         // 报"desired 为什么不行"：按最具体的成因给原因，而不是一律 codec。
-        const StreamKey wanted = key_of(request.desired);
+        const StreamKey wanted = resolve_against_session(request.desired, session_key);
         if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {
             out.reject = StreamReject::CodecUnsupported;
         } else if (wanted.packet_us != session_key.packet_us) {
@@ -477,6 +509,11 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     }
                     ack.stream_id = outcome.entry.stream_id;
                     ack.ssrc = outcome.entry.ssrc;
+                    // **这条流的** codec，不是会话的：Opus 流的载荷是变长的，客户端要据此
+                    // 选解码器并放宽 payload 校验。报错会让它按 PCM 期待定长帧，把每个
+                    // Opus 包都当成尺寸不符丢掉（症状：rx 正常、af=0、一直播静音）。
+                    ack.codec = static_cast<std::uint8_t>(
+                        std::to_underlying(outcome.entry.key.codec));
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
                     connection->stream_id = outcome.entry.stream_id;

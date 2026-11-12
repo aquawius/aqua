@@ -100,8 +100,17 @@ public:
         const std::string& ip, std::uint16_t port);
 
     // Connect 往返。成功时 out 携带 session 与数据面参数；服务端拒绝时返回 Rejected。
+    // 客户端的流偏好（V4 P3）。0 = 不指定，由服务端用会话配置补齐。
+    // 只表达"我想要什么"，不含服务端才能决定的几何（采样率/声道/帧数）。
+    struct StreamPreference {
+        std::uint8_t codec = 0; // audio::MediaCodecKind
+        std::uint32_t packet_us = 0;
+        std::uint32_t opus_bitrate_kbps = 0;
+    };
+
     [[nodiscard]] std::expected<ConnectResult, ControlClientError> connect(
-        const std::string& client_name, std::uint32_t capabilities);
+        const std::string& client_name, std::uint32_t capabilities,
+        const StreamPreference& preference = { });
 
     // best-effort：连接已断或超时都返回 false，不阻塞退出。
     [[nodiscard]] bool disconnect(std::uint32_t session_id);

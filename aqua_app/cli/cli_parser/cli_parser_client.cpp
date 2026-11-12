@@ -54,6 +54,12 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("jb-rate-control", "Enable the continuous rate actuator (default false while it is being validated): instead of skipping or repeating a whole slot to correct the water level, adjust playback speed by up to 0.5% (inaudible) through a cubic fractional resampler. Step corrections remain as the emergency fallback above warning_high and below normal_low, because a real capture/playback clock difference can exceed what 0.5% can absorb.",
             cxxopts::value<bool>()->default_value("true"))
+        ("request-codec", "Ask the server for this session codec: pcm|opus. Empty (default) = no preference, follow whatever the server runs. The server may refuse; the reason is reported. A second codec can be served only when the frame geometry stays the same, because one capture frame cannot be repacketized per client.",
+            cxxopts::value<std::string>()->default_value(""))
+        ("request-packet-ms", "Ask for this packet duration in milliseconds (0 = no preference). Must match the server's own packet duration; a different one would need per-client repacketization.",
+            cxxopts::value<double>()->default_value("0"))
+        ("request-opus-kbps", "Ask for this Opus bitrate (0 = no preference; Opus only).",
+            cxxopts::value<std::uint32_t>()->default_value("0"))
         ("jb-capacity-ms", "Playback jitter buffer capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=175, 3.65ms slots) or Opus (F=480, 10ms slots), so switching codec no longer silently changes how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_DEFAULT_CAPACITY_MS)))
         ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning;",
@@ -130,6 +136,25 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // --jb-no-rate-control 显式关闭，用于需要恒等直通（逐字节对账）的场合。
         config.jb_rate_control = !result["jb-no-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
+        // 握手偏好（V4 P3）：空/0 = 不表态。
+        {
+            const auto codec_name = result["request-codec"].as<std::string>();
+            if (codec_name == "pcm") {
+                config.request_codec = 0;
+            } else if (codec_name == "opus") {
+                config.request_codec = 1;
+            } else if (!codec_name.empty()) {
+                std::cerr << "invalid --request-codec: expected pcm|opus or empty\n";
+                return ParseOutcome::Error;
+            }
+            const auto requested_ms = result["request-packet-ms"].as<double>();
+            if (requested_ms < 0.0 || requested_ms > 100.0) {
+                std::cerr << "invalid --request-packet-ms: expected 0 or (0, 100]\n";
+                return ParseOutcome::Error;
+            }
+            config.request_packet_us = static_cast<std::uint32_t>(requested_ms * 1000.0 + 0.5);
+            config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
+        }
         config.jb_adaptive_target = !result["jb-fixed-target"].as<bool>();
         config.jb_pcm_concealment = !result["jb-no-conceal"].as<bool>();
         config.jb_splice_enabled = !result["jb-no-splice"].as<bool>();

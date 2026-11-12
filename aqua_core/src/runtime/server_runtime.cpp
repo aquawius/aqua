@@ -658,8 +658,12 @@ bool ServerRuntime::start()
     // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
     {
         net::ServerCapabilities caps;
-        caps.allow_pcm = config_.codec == audio::MediaCodecKind::Pcm;
-        caps.allow_opus = config_.codec == audio::MediaCodecKind::Opus;
+        // 两种 codec 都可以提供给客户端：PCM 是直通，Opus 用同一帧重新编码。
+        // 能不能真的服务由 validate_stream_key 判（Opus 的 48k/声道/帧长白名单），
+        // 不由"服务端自己跑的是哪个"预先排除——否则 PCM 服务端永远无法并行提供 Opus，
+        // 而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
+        caps.allow_pcm = true;
+        caps.allow_opus = true;
         caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
         caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
         caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);

@@ -303,7 +303,12 @@ bool ClientRuntime::start()
         stop_locked();
         return false;
     }
-    const auto handshake = control_.connect(config_.client_name, /*capabilities*/ 0);
+    net::ControlClient::StreamPreference preference;
+    preference.codec = config_.request_codec;
+    preference.packet_us = config_.request_packet_us;
+    preference.opus_bitrate_kbps = config_.request_opus_bitrate_kbps;
+    const auto handshake = control_.connect(
+        config_.client_name, /*capabilities*/ 0, preference);
     if (!handshake) {
         log_error_fmt("ClientRuntime: control-plane handshake failed: {}",
             net::control_client_error_name(handshake.error()));
