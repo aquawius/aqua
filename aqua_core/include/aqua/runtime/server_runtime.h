@@ -43,6 +43,11 @@ namespace aqua::runtime {
 struct ServerRuntimeConfig {
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
+    // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
+    //   F = floor(packet_duration_ms × sample_rate / 1000)
+    // 0 = 未指定（沿用 frame_count / auto-F 的旧路径）。
+    // 打包时长是音频域概念；MTU 与分片属于网络层，不应参与"一包多长"的决定。
+    double packet_duration_ms = 0.0;
     std::uint32_t frame_count = 0;
     // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**（D8）。空字符串 = 关闭该族
     // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。

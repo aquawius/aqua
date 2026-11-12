@@ -82,11 +82,28 @@ namespace {
     }
 
     [[nodiscard]] std::uint32_t resolve_effective_frame_count(
-        std::uint32_t requested, const audio::AudioFormat& format,
+        std::uint32_t requested, double requested_ms, const audio::AudioFormat& format,
         audio::MediaCodecKind codec) noexcept
     {
         if (!format.is_valid()) {
             return 0;
+        }
+        if (requested_ms > 0.0) {
+            // 打包时长 → 帧数：向下取整（44.1k 上 2 ms 落在 88 帧 = 1.995 ms）。
+            // 实际时长由调用方从 F 反算并记录，客户端以握手里的 F 为准。
+            const std::uint32_t derived = audio::frame_count_for_duration(format, requested_ms);
+            if (derived == 0 || derived < config::MIN_FRAMES_PER_SLOT) {
+                return 0;
+            }
+            if (codec == audio::MediaCodecKind::Opus) {
+                return session::StreamProfile::is_valid_opus_frame_count(derived) ? derived : 0;
+            }
+            const auto bytes = format.bytes_for_frames(derived);
+            // P1 仍受单包预算约束；P2 引入分片后这条换成"帧最大字节"。
+            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_PAYLOAD_BYTES) {
+                return 0;
+            }
+            return derived;
         }
         if (codec == audio::MediaCodecKind::Opus) {
             // Opus 的 F 由 codec 帧长决定（默认 10ms = 480），与 MTU / 包时长上限无关。
@@ -279,7 +296,8 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , device_mgr_(audio::create_device_manager())
     , effective_capture_device_(resolve_effective_capture_device(config_, device_mgr_.get()))
     , effective_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
-    , effective_frame_count_(resolve_effective_frame_count(config_.frame_count, effective_format_, config_.codec))
+    , effective_frame_count_(resolve_effective_frame_count(
+          config_.frame_count, config_.packet_duration_ms, effective_format_, config_.codec))
     // 容量下限 MIN_AUDIO_QUEUE_CAPACITY_SLOTS（> pacing 追赶深度）：小于它时队列
     // 会先于追赶触发而丢最新帧，积压永远排不空、pacing 名存实亡。
     , effective_audio_queue_capacity_slots_(config_.audio_queue_capacity_slots
@@ -402,7 +420,17 @@ bool ServerRuntime::start()
         return false;
     }
     if (effective_frame_count_ < config::MIN_FRAMES_PER_SLOT) {
-        log_error_fmt("ServerRuntime: frame_count must be auto-resolved or >= {} and fit within UDP payload budget", config::MIN_FRAMES_PER_SLOT);
+        if (config_.packet_duration_ms > 0.0) {
+            // 打包时长这条路失败时，必须说清是"这个时长在当前 codec/格式下表达不出来"，
+            // 而不是把用户送到 frame_count 的错误信息里（Opus 的合法帧长只有 2.5/5/10/20/40/60 ms）。
+            log_error_fmt(
+                "ServerRuntime: --packet-duration-ms {} cannot be expressed for codec={} "
+                "format={}ch/{}Hz (derived frame count is invalid or exceeds the datagram budget)",
+                config_.packet_duration_ms, static_cast<int>(config_.codec),
+                effective_format_.channels, effective_format_.sample_rate);
+        } else {
+            log_error_fmt("ServerRuntime: frame_count must be auto-resolved or >= {} and fit within UDP payload budget", config::MIN_FRAMES_PER_SLOT);
+        }
         stop_locked();
         return false;
     }
@@ -414,6 +442,19 @@ bool ServerRuntime::start()
         .frame_count = effective_frame_count_,
         .timeline_filler = false,
     };
+    // 打包时长的**实际值**由 F 反算（44.1k 上 2 ms 会落在 1.995 ms）。
+    // 这是"请求是意图、回复是事实"的唯一权威点。
+    {
+        const double actual_ms = effective_format_.sample_rate > 0
+            ? static_cast<double>(effective_frame_count_) * 1000.0
+                / static_cast<double>(effective_format_.sample_rate)
+            : 0.0;
+        log_info_fmt("ServerRuntime: packet duration requested={:.3f}ms actual={:.3f}ms F={} "
+                     "({}Hz {}ch {}B/frame)",
+            config_.packet_duration_ms, actual_ms, effective_frame_count_,
+            effective_format_.sample_rate, effective_format_.channels,
+            effective_format_.frame_bytes());
+    }
     if (!profile.is_valid()) {
         // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
         // StreamProfile::is_valid 里，不会散落到 runtime。

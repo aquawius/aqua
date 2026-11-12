@@ -56,6 +56,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
+        ("packet-duration-ms", "Packet duration in milliseconds. This is the audio-domain knob: the server derives F = floor(ms × sample_rate / 1000) and reports the actual duration back in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). PCM defaults to 2 ms (2.5 and 5 also sensible); Opus accepts 2.5/5/10. Replaces --audio-packet-frames, which cannot be combined with it. Packets still have to fit one datagram until fragmentation lands.",
+            cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("capture", "What the server captures; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device-id resolves in.",
@@ -135,6 +137,17 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         }
 
         const auto requested_packet_frames = result["audio-packet-frames"].as<std::uint32_t>();
+        const auto requested_packet_ms = result["packet-duration-ms"].as<double>();
+        if (requested_packet_ms < 0.0 || requested_packet_ms > 100.0) {
+            std::cerr << "invalid --packet-duration-ms: must be 0 (unset) or within (0, 100] ms\n";
+            return ParseOutcome::Error;
+        }
+        if (requested_packet_ms > 0.0 && requested_packet_frames != 0) {
+            std::cerr << "--packet-duration-ms and --audio-packet-frames are mutually exclusive: "
+                         "the duration derives F, so give only one of them\n";
+            return ParseOutcome::Error;
+        }
+        config.packet_duration_ms = requested_packet_ms;
         if (requested_packet_frames != 0 && requested_packet_frames < kMinPacketFrames) {
             std::cerr << "invalid --audio-packet-frames: must be 0 (auto) or at least "
                       << kMinPacketFrames << "\n";
