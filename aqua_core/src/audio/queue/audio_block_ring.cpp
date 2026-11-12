@@ -33,9 +33,11 @@ std::size_t AudioBlockRing::write(std::span<const std::byte> bytes) noexcept
             bytes.data() + written * frame_bytes, contiguous * frame_bytes);
         written += contiguous;
     }
+    // 本次写覆盖掉的旧帧数 = min(本次写入帧数, 超越容量的部分)。
+    // 不能直接用 (start + frames - capacity)：环形写满之后那个值很大，
+    // 每次写都会把"历史上被覆盖的总量"再加一遍（实测把 15 秒的 7.5k 帧记成 81M）。
     if (start + frames > capacity_frames_) {
-        const auto lost = std::min<std::uint64_t>(start + frames - capacity_frames_,
-            capacity_frames_);
+        const auto lost = std::min<std::uint64_t>(frames, start + frames - capacity_frames_);
         overwritten_.fetch_add(lost, std::memory_order_relaxed);
     }
     written_.store(start + frames, std::memory_order_release);

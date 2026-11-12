@@ -171,4 +171,25 @@ TEST(StreamPacketizerTest, TimestampComesFromTheAbsoluteFrameIndex)
         << "同一条流的时间戳必须按帧数递增";
 }
 
+// 覆盖计数必须精确：它是"这条流丢了多长时间音频"的唯一依据。
+// 曾经的实现把"超越容量的部分"直接累加，导致环形写满之后**每次写**都再加一遍容量，
+// 15 秒的 7.5k 帧被记成 8100 万帧——一个会让任何"丢帧率为 0"的断言失效的数。
+TEST(AudioBlockRingTest, OverwrittenCountsOnlyTheFramesThisWriteDisplaced)
+{
+    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/4);
+    ring.write(make_frames(0, 4)); // 正好填满，没有任何覆盖
+    EXPECT_EQ(ring.overwritten_frames(), 0u);
+
+    ring.write(make_frames(4, 1)); // 覆盖 1 帧
+    EXPECT_EQ(ring.overwritten_frames(), 1u);
+
+    ring.write(make_frames(5, 2)); // 再覆盖 2 帧
+    EXPECT_EQ(ring.overwritten_frames(), 3u) << "只能计本次真正覆盖的帧数";
+
+    // 一次写入超过容量：覆盖数按容量封顶（多的部分只是自己覆盖自己）。
+    AudioBlockRing big_write(kBytesPerFrame, 4);
+    big_write.write(make_frames(0, 10));
+    EXPECT_EQ(big_write.overwritten_frames(), 6u) << "容量 4、写 10 帧：只丢了前 6 帧";
+}
+
 } // namespace
