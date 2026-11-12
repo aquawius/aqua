@@ -178,7 +178,10 @@ TEST(AudioNetworkDispatcherTest, ConditionalWakeKeepsWorkerLive)
         // 一旦漏唤醒，队列永远排不空，wait_until 会超时。
         dispatcher.publish_from_realtime(first.should_notify);
 
-        ASSERT_TRUE(wait_until([&] { return queue.empty(); }, std::chrono::milliseconds(50)))
+        // 期限只用来判定"worker 漏唤醒"——真漏了队列永远排不空，500 ms 与 50 ms 判的是
+        // 同一件事；50 ms 在 `ctest -j` 下会被调度抖动打成假红（实测偶发多次）。
+        // 失败路径的成本只是首次超时多等 450 ms，之后立刻 ASSERT 退出。
+        ASSERT_TRUE(wait_until([&] { return queue.empty(); }, std::chrono::milliseconds(500)))
             << "dispatcher failed to drain round " << i;
     }
 
