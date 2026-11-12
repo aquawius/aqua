@@ -10,6 +10,7 @@
 #include "aqua/audio/audio_frame.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
+#include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/runtime_config.h"
 
@@ -304,6 +305,46 @@ private:
     mutable std::atomic<std::uint64_t> debt_clamp_count_ { 0 };
     mutable std::atomic<std::uint64_t> catchup_entry_count_ { 0 };
     net::UdpServer& udp_;
+    // ---- 多流（V4 P3）----
+    // 由流表驱动发送：每条流一个编码器、一个 SSRC、一套发送序号，扇出按 stream_id 筛选。
+    // 表为空时退回"单编码器 + 广播全体"的旧路径（测试与单流部署）。
+public:
+    void set_stream_context(net::StreamTable* table, audio::AudioFormat format,
+        std::uint32_t frame_count) noexcept
+    {
+        stream_table_ = table;
+        stream_format_ = format;
+        stream_frame_count_ = frame_count;
+        stream_context_valid_ = table != nullptr && format.is_valid() && frame_count != 0;
+    }
+
+private:
+    struct StreamSendState {
+        std::uint32_t stream_id = 0;
+        std::uint32_t ssrc = 0;
+        audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
+        audio::MediaEncoder* encoder = nullptr; // 指向 encoder_ 或 owned
+        std::unique_ptr<audio::MediaEncoder> owned;
+        std::uint16_t next_sequence = 0;
+        bool sequence_initialized = false;
+    };
+
+    // 把流表同步成发送状态（只在表内容变化时重建；worker 线程调用）。
+    void refresh_send_streams() noexcept;
+    // 编码 + 分片 + 发送一帧到一条流。返回 false 表示这一帧没能发出去。
+    // 返回送达的会话数；-1 = 这一帧没能发出去（编码失败 / 分片失败 / socket 失败）。
+    int emit_stream_frame(StreamSendState& stream, const audio::AudioFrame& frame,
+        std::uint32_t timestamp, std::size_t& payload_bytes) noexcept;
+    // 没有流表时的隐式流：会话编码器 + rtp_ssrc_ + 广播全体。
+    StreamSendState& legacy_send_stream() noexcept;
+
+    net::StreamTable* stream_table_ = nullptr;
+    audio::AudioFormat stream_format_ { };
+    std::uint32_t stream_frame_count_ = 0;
+    bool stream_context_valid_ = false;
+    std::vector<StreamSendState> send_streams_;
+    StreamSendState legacy_stream_;
+
     std::unique_ptr<audio::MediaEncoder> encoder_;
     std::uint32_t rtp_ssrc_ = 0;
     // wire 层的发送序号：**逐 datagram** 递增（与 frame.sequence 的"逐帧"语义不同）。

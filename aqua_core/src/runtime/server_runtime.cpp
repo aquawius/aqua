@@ -665,6 +665,10 @@ bool ServerRuntime::start()
         caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
         stream_table_.emplace(caps, rtp_ssrc_);
         control_config.streams = &*stream_table_;
+        // 发送侧也按同一张表驱动：每条流一个编码器、一个 SSRC、一套序号。
+        // 当前表里只有会话自己那一条流，所以线上行为与"单编码器广播"逐字节一致；
+        // 放开多流之后这里不需要再改。
+        dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
     }
     // TCP 媒体通道的单帧上限：与 UDP 的 payload 预算同源，两种传输共用一套帧格式。
     // 头长度必须用**音频头**（12 + 2 字节分片头），否则 TCP 侧会少算两个字节的长度上限。

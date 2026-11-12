@@ -611,26 +611,24 @@ AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() 
 
 bool AudioNetworkDispatcher::send_one() noexcept
 {
-    // 单次发送的墙钟耗时（含 encode / make_shared / 入队）：三个调用点共用这一处，
-    // 不能只在 catchup 分支埋——稳态每拍走的是绝对时刻表那条。
+    // 单次发送的墙钟耗时（含 encode / make_shared / 入队）：三个调用点共用这一处。
     struct SendTimer {
         AudioNetworkDispatcher& owner;
         std::chrono::steady_clock::time_point enter { std::chrono::steady_clock::now() };
         ~SendTimer()
         {
-            note_max_ns(owner.send_max_ns_,
-                std::chrono::steady_clock::now() - enter);
+            note_max_ns(owner.send_max_ns_, std::chrono::steady_clock::now() - enter);
         }
     } send_timer { *this };
-    return queue_.consume_one_timed([this](const audio::AudioFrame& frame, std::uint64_t enqueue_ns,
+    return queue_.consume_one_timed([this](const audio::AudioFrame& frame,
+                                        std::uint64_t enqueue_ns,
                                         std::uint32_t depth_at_dequeue) noexcept {
-        // depth_at_dequeue = callback 前 tail/head 快照，**包含**正在交给本次 callback 的这一帧。
-        // 这就是"出队时的队列深度"（采样点明确写在这里，别处不要重复算）。
         note_dequeue_depth(depth_at_dequeue);
         // 入队到 dispatcher dequeue/start；不含后续 codec encode 和 socket send。
         if (enqueue_ns != 0) {
-            const auto now_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
+            const auto now_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
                     .count());
             if (now_ns > enqueue_ns) {
                 const auto wait_ns = now_ns - enqueue_ns;
@@ -647,119 +645,55 @@ bool AudioNetworkDispatcher::send_one() noexcept
             }
         }
         try {
-            const auto seq16 = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
             const auto timestamp = static_cast<std::uint32_t>(
                 frame.timestamp + rtp_timestamp_offset_);
-            if (!send_sequence_initialized_) {
-                next_send_sequence_ = seq16;
-                send_sequence_initialized_ = true;
-            }
-            std::vector<std::byte> wire;
+            refresh_send_streams();
+
             std::size_t payload_bytes = 0;
-            // 一帧可能大于一个 datagram（打包时长取代 F 之后，5 ms 立体声 f32 就是 1920 B）。
-            // 分片规则照 RTP：seq 逐 datagram +1、同帧共享 timestamp、frag_index/frag_count
-            // 描述位置。这里用**独立的发送序号**，因为 frame.sequence 是"帧"的序号，
-            // 而 wire seq 的语义是"datagram"。
-            std::uint16_t send_seq = 0;
-            if (frame.kind == audio::AudioFrameKind::SilenceMarker) {
-                // 源静默：零负载时间线标记，**不经过编码器**——编码器不该见到假样本。
-                send_seq = next_send_sequence_++;
-                wire = net::NetworkFrame::timeline_marker(send_seq, timestamp, rtp_ssrc_).encode();
-                silence_markers_.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                // 编码边界：队列里是定长 PCM，payload 的字节数与编码由 encoder 决定；
-                // RTP 头仍只携带 seq + 媒体 timestamp（源停顿允许跳变，不得用 seq×F 推导）。
-                const auto payload
-                    = encoder_ ? encoder_->encode(frame) : std::span<const std::byte> { };
-                if (payload.empty()) {
-                    encode_failures_.fetch_add(1, std::memory_order_relaxed);
-                    return;
-                }
-                payload_bytes = payload.size();
-                const auto payload_type = encoder_->codec() == audio::MediaCodecKind::Opus
-                    ? net::kRtpPayloadTypeOpus
-                    : net::kRtpPayloadTypePcm;
-                const auto budget = aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
-                const auto fragment_count = static_cast<std::uint8_t>(
-                    payload_bytes == 0 ? 1 : (payload_bytes + budget - 1) / budget);
-                if (fragment_count <= 1) {
-                    send_seq = next_send_sequence_++;
-                    wire = net::NetworkFrame::audio(
-                        send_seq, timestamp, rtp_ssrc_, payload, payload_type)
-                               .encode();
+            bool encoded = false;
+            bool delivered = false;
+            bool failed = false;
+            if (send_streams_.empty()) {
+                // 没有流表：旧的单流路径（会话编码器 + rtp_ssrc_ + 广播全体）。
+                const auto recipients = emit_stream_frame(legacy_send_stream(), frame, timestamp,
+                    payload_bytes);
+                if (recipients < 0) {
+                    failed = true;
                 } else {
-                    // 逐片广播：每片是一个独立 datagram，seq 连续、timestamp 相同。
-                    // 任一片丢失 → 接收端整帧作废（计数为一次丢帧，不是 N 次）。
-                    bool fragment_failed = false;
-                    for (std::uint8_t index = 0; index < fragment_count; ++index) {
-                        const std::size_t begin = static_cast<std::size_t>(index) * budget;
-                        const std::size_t take = std::min<std::size_t>(
-                            budget, payload_bytes - begin);
-                        const auto piece = payload.subspan(begin, take);
-                        const auto fragment_seq = next_send_sequence_++;
-                        auto fragment_wire = net::NetworkFrame::audio(fragment_seq, timestamp,
-                            rtp_ssrc_, piece, payload_type, index, fragment_count)
-                                                 .encode();
-                        if (fragment_wire.empty()) {
-                            fragment_failed = true;
-                            break;
-                        }
-                        auto fragment_packet
-                            = std::make_shared<const std::vector<std::byte>>(std::move(fragment_wire));
-                        if (media_fanout_) {
-                            (void)media_fanout_(fragment_packet);
-                        }
-                        const auto recipients = udp_.broadcast(std::move(fragment_packet));
-                        if (!recipients.has_value()) {
-                            fragment_failed = true;
-                            break;
-                        }
-                        fragments_sent_.fetch_add(1, std::memory_order_relaxed);
+                    encoded = true;
+                    delivered = recipients > 0;
+                }
+            } else {
+                // 流表驱动：每条流独立编码、独立分片、只发给属于它的会话。
+                for (auto& stream : send_streams_) {
+                    const auto recipients = emit_stream_frame(stream, frame, timestamp,
+                        payload_bytes);
+                    if (recipients < 0) {
+                        failed = true;
+                        continue;
                     }
-                    if (fragment_failed) {
-                        dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
-                        return;
-                    }
-                    frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
-                    frames_encoded_.fetch_add(1, std::memory_order_relaxed);
-                    // 时间线排程与下面单包路径一致（块外统一处理，故此处直接返回）。
-                    const bool contiguous_frag = have_last_sent_
-                        && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
-                    if (!contiguous_frag) {
-                        if (have_last_sent_) {
-                            note_reanchor();
-                        }
-                        pacing_anchor_wall_ = std::chrono::steady_clock::now();
-                        pacing_anchor_ts_ = frame.timestamp;
-                        pacing_anchored_ = true;
-                    }
-                    schedule_reanchor_ = !contiguous_frag;
-                    last_sent_timestamp_ = frame.timestamp;
-                    have_last_sent_ = true;
-                    return;
+                    encoded = true;
+                    delivered = delivered || recipients > 0;
                 }
             }
-            if (wire.empty()) {
+
+            if (failed) {
+                dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (!encoded) {
                 encode_failures_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
             frames_encoded_.fetch_add(1, std::memory_order_relaxed);
             if (log_level_enabled(LogLevel::Trace)) {
                 log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
                     frame.sequence, payload_bytes);
             }
-            // TCP 订阅者先拿到同一份帧（packet 之后会被 move 给 UDP 广播）。
-            if (media_fanout_) {
-                (void)media_fanout_(packet);
-            }
-            const auto recipients = udp_.broadcast(std::move(packet));
-            if (!recipients.has_value()) {
-                dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
-            } else if (*recipients == 0) {
-                frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
-            } else {
+            if (delivered) {
                 frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
+            } else if (!failed) {
+                frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
+            }
 
             // 媒体时间排程：首帧 / 源断流（时间戳不连续）时重锚；连续帧沿用锚点。
             const bool contiguous = have_last_sent_
@@ -775,19 +709,162 @@ bool AudioNetworkDispatcher::send_one() noexcept
             schedule_reanchor_ = !contiguous;
             last_sent_timestamp_ = frame.timestamp;
             have_last_sent_ = true;
-            }
-#if AQUA_SERVER_RT_DEBUG_LOG
-            // 5) 发送给了谁：本包送达几个 session（端点列表见 broadcast 的
-            // 成员变化行；逐包打地址 274Hz×N 没人看）。-1 = broadcast 抛异常。
-            log_trace_fmt("ServerRT sent: seq={} recipients={} queue_left={}",
-                frame.sequence,
-                recipients.has_value() ? static_cast<std::int64_t>(*recipients) : -1,
-                queue_.size_slots());
-#endif
         } catch (...) {
             encode_failures_.fetch_add(1, std::memory_order_relaxed);
         }
     });
+}
+
+AudioNetworkDispatcher::StreamSendState& AudioNetworkDispatcher::legacy_send_stream() noexcept
+{
+    if (legacy_stream_.encoder == nullptr) {
+        legacy_stream_.stream_id = 0; // 0 = 广播给所有会话
+        legacy_stream_.ssrc = rtp_ssrc_;
+        legacy_stream_.encoder = encoder_.get();
+        legacy_stream_.codec = encoder_ != nullptr ? encoder_->codec()
+                                                   : audio::MediaCodecKind::Pcm;
+    }
+    return legacy_stream_;
+}
+
+void AudioNetworkDispatcher::refresh_send_streams() noexcept
+{
+    if (!stream_context_valid_ || stream_table_ == nullptr) {
+        if (!send_streams_.empty()) {
+            send_streams_.clear();
+        }
+        return;
+    }
+    const auto& entries = stream_table_->entries();
+    bool changed = entries.size() != send_streams_.size();
+    if (!changed) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].stream_id != send_streams_[i].stream_id
+                || entries[i].ssrc != send_streams_[i].ssrc
+                || entries[i].key.codec != send_streams_[i].codec) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    // 重建：保留同 id 流已建立的编码器与序号（编码器是有状态的，不能每拍新建）。
+    std::vector<StreamSendState> next;
+    next.reserve(entries.size());
+    for (const auto& entry : entries) {
+        StreamSendState state;
+        state.stream_id = entry.stream_id;
+        state.ssrc = entry.ssrc;
+        state.codec = entry.key.codec;
+        const auto existing = std::ranges::find_if(send_streams_,
+            [&entry](const StreamSendState& s) { return s.stream_id == entry.stream_id; });
+        if (existing != send_streams_.end()) {
+            state.next_sequence = existing->next_sequence;
+            state.sequence_initialized = existing->sequence_initialized;
+            state.owned = std::move(existing->owned);
+            state.encoder = existing->encoder == encoder_.get() && state.owned == nullptr
+                ? encoder_.get()
+                : state.owned.get();
+        }
+        if (state.encoder == nullptr) {
+            // 与会话同 codec 的流复用会话编码器（编码器有状态，且便于 encode 计时口径统一）；
+            // 其余流各自建一个。
+            if (encoder_ != nullptr && encoder_->codec() == entry.key.codec) {
+                state.encoder = encoder_.get();
+            } else {
+                state.owned = audio::make_media_encoder(entry.key.codec, stream_format_,
+                    stream_frame_count_);
+                state.encoder = state.owned.get();
+            }
+        }
+        next.push_back(std::move(state));
+    }
+    send_streams_ = std::move(next);
+}
+
+int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
+    const audio::AudioFrame& frame, std::uint32_t timestamp,
+    std::size_t& payload_bytes) noexcept
+{
+    if (stream.encoder == nullptr) {
+        return -1;
+    }
+    const auto drop = [this, &stream](std::shared_ptr<const std::vector<std::byte>> packet) noexcept {
+        if (stream.stream_id == 0) {
+            return udp_.broadcast(std::move(packet));
+        }
+        return udp_.broadcast_to(stream.stream_id, std::move(packet));
+    };
+
+    if (frame.kind == audio::AudioFrameKind::SilenceMarker) {
+        // 源静默：零负载时间线标记，**不经过编码器**——编码器不该见到假样本。
+        if (!stream.sequence_initialized) {
+            stream.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
+            stream.sequence_initialized = true;
+        }
+        const auto seq = stream.next_sequence++;
+        auto wire = net::NetworkFrame::timeline_marker(seq, timestamp, stream.ssrc).encode();
+        if (wire.empty()) {
+            return -1;
+        }
+        silence_markers_.fetch_add(1, std::memory_order_relaxed);
+        auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
+        if (media_fanout_) {
+            (void)media_fanout_(packet);
+        }
+        const auto recipients = drop(std::move(packet));
+        return recipients.has_value() ? static_cast<int>(std::min<std::size_t>(*recipients,
+                                             static_cast<std::size_t>(INT_MAX)))
+                                      : -1;
+    }
+
+    const auto payload = stream.encoder->encode(frame);
+    if (payload.empty()) {
+        return -1;
+    }
+    payload_bytes = payload.size();
+    if (!stream.sequence_initialized) {
+        stream.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
+        stream.sequence_initialized = true;
+    }
+    const auto payload_type = stream.codec == audio::MediaCodecKind::Opus
+        ? net::kRtpPayloadTypeOpus
+        : net::kRtpPayloadTypePcm;
+    const auto budget = aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
+    const auto fragment_count = static_cast<std::uint8_t>(
+        payload.empty() ? 1 : (payload.size() + budget - 1) / budget);
+    std::size_t total_recipients = 0;
+    bool any = false;
+    for (std::uint8_t index = 0; index < fragment_count; ++index) {
+        const std::size_t begin = static_cast<std::size_t>(index) * budget;
+        const std::size_t take = std::min<std::size_t>(budget, payload.size() - begin);
+        const auto piece = payload.subspan(begin, take);
+        const auto seq = stream.next_sequence++;
+        auto wire = net::NetworkFrame::audio(seq, timestamp, stream.ssrc, piece, payload_type,
+            fragment_count <= 1 ? std::uint8_t { 0 } : index, fragment_count)
+                        .encode();
+        if (wire.empty()) {
+            return -1;
+        }
+        auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
+        if (media_fanout_) {
+            (void)media_fanout_(packet);
+        }
+        const auto recipients = drop(std::move(packet));
+        if (!recipients.has_value()) {
+            return -1;
+        }
+        fragments_sent_.fetch_add(1, std::memory_order_relaxed);
+        total_recipients = std::max(total_recipients, *recipients);
+        any = true;
+    }
+    if (!any) {
+        return -1;
+    }
+    return static_cast<int>(std::min<std::size_t>(total_recipients,
+        static_cast<std::size_t>(INT_MAX)));
 }
 
 } // namespace aqua::runtime
