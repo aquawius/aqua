@@ -446,6 +446,20 @@ namespace {
         NegotiationOutcome out;
         // 报"desired 为什么不行"：按最具体的成因给原因，而不是一律 codec。
         const StreamKey wanted = resolve_against_session(request.desired, session_key);
+        // 最具体的一种：要 Opus，但会话的帧长不是合法 Opus 帧长（例如 2 ms = 96 帧）。
+        // 这不是"帧几何不能改"的策略问题，而是 Opus 本身表达不了这个时长。
+        if (wanted.codec == audio::MediaCodecKind::Opus
+            && !session::StreamProfile::is_valid_opus_frame_count(profile.frame_count)) {
+            out.reject = StreamReject::PacketDurationUnsupported;
+            out.detail = std::format(
+                "opus cannot represent {:.2f} ms at {} Hz (valid: 2.5/5/10/20/40/60 ms); "
+                "run the server at one of those durations",
+                static_cast<double>(session_key.packet_us) / 1000.0,
+                session_key.sample_rate);
+            out.server_can = { describe_session_key(session_key),
+                "or opus at 2.5/5/10/20/40/60 ms" };
+            return out;
+        }
         if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {
             out.reject = StreamReject::CodecUnsupported;
         } else if (wanted.packet_us != session_key.packet_us) {
