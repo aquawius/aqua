@@ -17,6 +17,8 @@
 find_package(asio CONFIG REQUIRED)
 find_package(opus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+# speexdsp 没有 CMake config 包（只有头文件 + 库 + pkgconfig），走项目自带的 Find 模块。
+find_package(SpeexDSP REQUIRED)
 
 # ---- 控制面：自有 TCP 协议（net/control/），不再依赖 gRPC / protobuf ----
 
@@ -36,6 +38,7 @@ add_library(aqua_core_base STATIC
         src/net/address/address_utils.cpp
         src/net/address/ip_family.cpp
         src/audio/codec/media_codec.cpp
+        src/audio/format/sample_rate_converter.cpp
         src/audio/devices/audio_device_manager_factory.cpp
         src/audio/devices/device_set_poller.cpp
         src/net/udp/udp_transport.cpp
@@ -126,6 +129,7 @@ foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
             asio::asio
             spdlog::spdlog
             Opus::opus
+            SpeexDSP::speexdsp
     )
     if (WIN32)
         target_compile_definitions(${core_target} PUBLIC

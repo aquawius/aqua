@@ -15,6 +15,9 @@ set(AQUA_CLIENT_CLI_VERSION "${AQUA_VERSION}")
 ###################################### PROJECT ########################################
 project(aqua VERSION "${AQUA_VERSION}" LANGUAGES CXX)
 
+# 项目自带的 Find 模块（speexdsp 的 vcpkg 端口不导出 CMake config，见 cmake/FindSpeexDSP.cmake）
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

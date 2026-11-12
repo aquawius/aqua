@@ -6,7 +6,8 @@
     "spdlog",
     "cxxopts",
     "opus",
-    "asio"
+    "asio",
+    "speexdsp"
   ],
   "default-features": [],
   "features": {
