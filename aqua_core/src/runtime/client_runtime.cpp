@@ -721,9 +721,19 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             return false;
         }
     }
-    if (endpoint_format.has_value()) {
-        playback_endpoint_format_ = *endpoint_format;
-        require_endpoint_format_match = true;
+    // 开设备的格式选**会话格式**，不是端点混音格式：共享模式下 WASAPI 允许请求与
+    // 混音格式不同的几何（IsFormatSupported 返回 S_FALSE），由引擎自己重采样。
+    // 这样 PCM 数据一路直通到设备，不需要在客户端再做一次 SRC。
+    // 端点混音格式只用来诊断——"设备 44.1k、会话 48k"意味着引擎在重采样，
+    // 那段延迟我们看不到，必须在日志里说清楚，而不是假装没有。
+    playback_endpoint_format_ = format;
+    require_endpoint_format_match = false;
+    if (endpoint_format.has_value()
+        && endpoint_format->sample_rate != format.sample_rate) {
+        log_info_fmt("ClientRuntime: device mix is {} Hz but the session is {} Hz; "
+                     "opening playback at the session rate and letting the audio engine "
+                     "resample (that conversion latency is not accounted)",
+            endpoint_format->sample_rate, format.sample_rate);
     }
     const auto stage_max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
         config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess)) + 8u;

@@ -272,10 +272,24 @@ Server → Client : ACCEPT | REJECT
 
 **未做**：GUI 尚未显示协商结果（stream_id / 实际 codec / 实际打包时长）。
 
-### P4 — Opus 48 kHz 归一与延迟账本
+### P4 — Opus 48 kHz 归一与延迟账本（进行中）
 
-- `FormatStage`（speexdsp）：设备 44.1k/48k → 会话 48k；记录 group delay。
-- 拆分"设备格式"与"会话格式"两个概念与两个字段。
+**已落地**：
+
+- 拆分"设备格式"与"会话格式"两个字段：`capture_format_`（采集后端给的）与
+  `effective_format_`（编码器/packetizer 认的）。Opus 会话固定 48k，采集侧用
+  speexdsp 把 44.1k → 48k，群延迟 0.917 ms 记入日志与账本名目 `resample`。
+- **播放侧不自己做 SRC**：共享模式下 WASAPI 允许请求与混音格式不同的几何
+  （`IsFormatSupported` 返回 `S_FALSE` = 引擎可重采样）。客户端按**会话格式**
+  （48k）开设备，由音频引擎转到 44.1k 混音格式。代价是那段转换延迟不可见，
+  所以启动日志明确写出"device mix is 44100 Hz but the session is 48000 Hz …
+  that conversion latency is not accounted"。
+
+实测（本机设备 44.1 kHz）：PCM 44.1k → 到达→出声 **56.9 ms**、lead 31.8、0 欠载/缺帧；
+Opus 48k（引擎重采样）→ **48.3 ms**、lead 22、0 欠载/缺帧。
+
+**未落地**：延迟账本的其余分项（capture block / packetizer / queue / dispatcher /
+network / store / decode / endpoint）逐项可见且总和可核对；目前只有 resample 一项进日志。
 - 延迟账本：capture block / packetizer / queue / dispatcher / network / store / decode /
   resample / endpoint，逐项可读且总和可核对。
 - Exit：44.1k 采集 + Opus 会话在真机跑通；账本各项有实测值；不出现未记账的转换延迟。
