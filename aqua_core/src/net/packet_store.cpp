@@ -50,7 +50,10 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
     std::uint64_t& out_extended_sequence) noexcept
 {
     out_extended_sequence = 0; // Invalid/Oversize 在算序号之前就返回，落点未知
-    if (packet.payload.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
+    // 上限是**帧**上限而不是 MTU 预算：一帧可能来自多个 datagram 的重组。
+    // 这里判错的表现很隐蔽——包全被拒、播放头永远起不来、一直播静音，
+    // 而 wire 层计数（rx/af）看起来完全正常。
+    if (packet.payload.size() > config::UDP_AUDIO_MAX_FRAME_BYTES) {
         return PacketStorePushResult::Oversize;
     }
     if (!is_valid_payload(packet)) {

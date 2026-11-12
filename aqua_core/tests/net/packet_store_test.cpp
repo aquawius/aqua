@@ -101,7 +101,8 @@ TEST(PacketStoreTest, PayloadGeometryIsValidatedPerPayloadType)
     EXPECT_EQ((*store)->push(make_input(2, payload, 0x55)),
         PacketStorePushResult::Invalid);
 
-    const auto too_big = make_payload(UDP_AUDIO_PAYLOAD_BYTES + 1, std::byte { 1 });
+    // 上限是**帧**上限（一帧可跨多个 datagram），不是 MTU 预算。
+    const auto too_big = make_payload(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES + 1, std::byte { 1 });
     EXPECT_EQ((*store)->push(make_input(3, too_big)), PacketStorePushResult::Oversize);
 
     // 合法的那一条仍然能取出来，说明前面几次拒绝没有污染槽。

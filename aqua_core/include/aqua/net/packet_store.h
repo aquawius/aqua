@@ -51,7 +51,9 @@ struct StoredPacket {
     std::uint8_t payload_type = 0;
     std::uint64_t arrival_ns = 0;
     std::uint16_t payload_size = 0;
-    std::array<std::byte, config::UDP_AUDIO_PAYLOAD_BYTES> payload_storage {};
+    // 单帧 payload 上限：一帧可跨多个 datagram（分片），所以这里按**帧**上限而不是
+    // MTU 预算分配。定长数组是为了让 pull() 不分配——容量代价是每槽 8 KB。
+    std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload_storage {};
 
     [[nodiscard]] std::span<const std::byte> payload() const noexcept
     {
@@ -148,7 +150,8 @@ private:
         std::uint8_t payload_type = 0;
         std::uint64_t arrival_ns = 0;
         std::uint16_t payload_size = 0;
-        std::array<std::byte, config::UDP_AUDIO_PAYLOAD_BYTES> payload {};
+        // 与 StoredPacket 同源：一槽存一整帧（可能来自多个 datagram 的重组）。
+        std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload {};
     };
 
     explicit PacketStore(std::size_t capacity_slots);

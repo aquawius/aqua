@@ -21,10 +21,19 @@ TEST(StreamProfileTest, PcmAcceptsAPacketThatFitsTheUdpBudget)
     EXPECT_NEAR(profile.unit_ms(), 3.646, 0.01);
 }
 
-TEST(StreamProfileTest, PcmRejectsAPacketOverTheUdpBudget)
+// 分片落地后，"一帧是否超过一个 datagram"不再是 profile 的判据：帧可以跨多个
+// datagram，切片是分片器的职责。profile 只管"这一帧是否落在帧上限内"。
+TEST(StreamProfileTest, PcmAcceptsAFrameOverTheDatagramBudget)
 {
-    // 176 帧 = 1408 字节 > 1400：不得上线（会在链路层分片）。
+    // 176 帧 = 1408 字节 > 1400：合法（会被切成两个 datagram），不是错误。
     const StreamProfile profile { kStereo48F32, MediaCodecKind::Pcm, 176, false };
+    EXPECT_TRUE(profile.is_valid());
+}
+
+TEST(StreamProfileTest, PcmRejectsAFrameOverTheFrameBudget)
+{
+    // 8 KB 是帧上限（store 每槽按它分配）。1025 帧 = 8200 字节 > 8192：不得上线。
+    const StreamProfile profile { kStereo48F32, MediaCodecKind::Pcm, 1025, false };
     EXPECT_FALSE(profile.is_valid());
 }
 

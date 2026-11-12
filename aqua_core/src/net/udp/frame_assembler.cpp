@@ -109,7 +109,13 @@ std::uint64_t FrameAssembler::frame_index_for(std::uint32_t timestamp) noexcept
     if (config_.frame_count == 0) {
         return ext;
     }
-    return ext / config_.frame_count;
+    if (!base_timestamp_ext_.has_value()) {
+        base_timestamp_ext_ = ext;
+    }
+    // 减去首帧的扩展 timestamp 再除：RTP timestamp 起点随机，直接除会把连续几帧
+    // 映射到同一个下标（余数），store 随后把它们当成重复包拒收——症状是"帧都在、
+    // 播放头却永远起不来、一直播静音"。
+    return (ext - *base_timestamp_ext_) / config_.frame_count;
 }
 
 std::optional<AssembledFrame> FrameAssembler::push(

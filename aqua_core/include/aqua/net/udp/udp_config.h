@@ -30,6 +30,14 @@ inline constexpr std::size_t UDP_SEND_BUFFER_BYTES = 64 * 1024;
 // 仍可能越界分片，1400 是兼顾常见封装的保守取值。IPv4 预算（1460）自然同时满足。
 inline constexpr std::size_t UDP_AUDIO_PAYLOAD_BYTES = 1400;
 
+// 一个**音频帧**的 payload 上限（一帧可跨多个 datagram，见 architecture_v4 §5）。
+// 它约束的是"打包时长 × 声道 × 位深"的乘积，而不是网络包大小——分片让这两件事解耦。
+//
+// 8100 覆盖本项目的档位包络：8ch / f32 / 5 ms @48k = 7680 B，再加上余量；
+// 2ch / f32 / 5 ms 只有 1920 B。Store 的每槽缓冲按它分配（30 槽 ≈ 240 KB），
+// 所以这个值不能随手调大：它是"内存 × 可表达的打包时长"之间的取舍点。
+inline constexpr std::size_t UDP_AUDIO_MAX_FRAME_BYTES = 8192;
+
 // 协议允许的**最大单个 datagram**（RTP 头 + 满payload），也就是 decode 侧认可
 // 的音频上界。超过它一律判 malformed。
 //
@@ -41,7 +49,12 @@ inline constexpr std::size_t UDP_AUDIO_PAYLOAD_BYTES = 1400;
 // （UDP 最大载荷 65507），否则 Windows 的 WSARecvFrom 会回WSAEMSGSIZE，而那会
 // 计入 rx_errors 并驱动按族共享的接收退避。理由见 udp_transport.h 的 RECV_BUF_SIZE。
 inline constexpr std::size_t RTP_HEADER_BYTES = 12;
-inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES = RTP_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
+// 分片头（V4）：2 字节，位于 RTP 头之后、payload 之前。**接收缓冲必须算上它**，
+// 否则 1400 B 的分片会变成 1414 B 的 datagram 而被 transport 按"超长"丢弃——
+// 症状是分片包全部消失、客户端一直播静音，而服务端看起来一切正常。
+inline constexpr std::size_t AUDIO_FRAGMENT_HEADER_BYTES = 2;
+inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
+    = RTP_HEADER_BYTES + AUDIO_FRAGMENT_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
 
 // auto-F 的包时长上限（ms）：F = min(MTU 预算帧数, floor(sample_rate × 本值))。
 // 只按 MTU 预算推导会让包时长随格式漂移（48kHz：stereo F32 3.5ms / mono S16

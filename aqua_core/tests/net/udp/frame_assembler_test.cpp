@@ -48,7 +48,8 @@ TEST(FrameAssemblerTest, WholeFramePassesStraightThrough)
     const auto out = assembler.push(frame, 1'000u);
 
     ASSERT_TRUE(out.has_value());
-    EXPECT_EQ(out->frame_index, 480u / kFrameCount);
+    // 帧序号以**首帧**为基准（RTP timestamp 起点随机），因此第一个帧恒为 0。
+    EXPECT_EQ(out->frame_index, 0u);
     EXPECT_EQ(out->payload.size(), payload.size());
     EXPECT_EQ(std::to_integer<std::uint8_t>(out->payload[0]), 1u);
     EXPECT_EQ(assembler.in_flight(), 0u);

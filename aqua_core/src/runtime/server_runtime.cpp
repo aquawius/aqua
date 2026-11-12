@@ -99,8 +99,8 @@ namespace {
                 return session::StreamProfile::is_valid_opus_frame_count(derived) ? derived : 0;
             }
             const auto bytes = format.bytes_for_frames(derived);
-            // P1 仍受单包预算约束；P2 引入分片后这条换成"帧最大字节"。
-            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_PAYLOAD_BYTES) {
+            // 一帧可跨多个 datagram：判帧上限，不判单包预算（切片是分片器的职责）。
+            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
                 return 0;
             }
             return derived;
@@ -129,7 +129,7 @@ namespace {
                 return 0;
             }
             const auto bytes = format.bytes_for_frames(requested);
-            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_PAYLOAD_BYTES) {
+            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
                 return 0;
             }
             frames = requested;

@@ -90,6 +90,9 @@ private:
     std::uint64_t evicted_ = 0;
     // 上次成功重组的 timestamp，用于 32 位回绕展开。
     std::optional<std::uint64_t> last_timestamp_ext_;
+    // 首个帧的扩展 timestamp（帧序号的基准）。必须减掉它再用 F 除：RTP timestamp
+    // 起点是随机的，直接 t / F 会因为余数而把连续几帧映射到同一个下标。
+    std::optional<std::uint64_t> base_timestamp_ext_;
 };
 
 } // namespace aqua::net
