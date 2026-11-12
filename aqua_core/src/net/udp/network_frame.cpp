@@ -70,7 +70,8 @@ namespace {
 } // namespace
 
 NetworkFrame NetworkFrame::audio(std::uint16_t sequence, std::uint32_t timestamp,
-    std::uint32_t ssrc, std::span<const std::byte> payload, std::uint8_t payload_type)
+    std::uint32_t ssrc, std::span<const std::byte> payload, std::uint8_t payload_type,
+    std::uint8_t fragment_index, std::uint8_t fragment_count)
 {
     NetworkFrame f;
     f.type_ = PacketType::Audio;
@@ -79,6 +80,8 @@ NetworkFrame NetworkFrame::audio(std::uint16_t sequence, std::uint32_t timestamp
     f.ssrc_ = ssrc;
     f.payload_type_ = payload_type;
     f.payload_ = payload;
+    f.fragment_index_ = fragment_index;
+    f.fragment_count_ = fragment_count;
     return f;
 }
 
@@ -123,14 +126,19 @@ std::vector<std::byte> NetworkFrame::encode() const
         } else if (payload_.empty() || payload_.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
             return { };
         }
-        std::vector<std::byte> packet(kRtpHeaderBytes + payload_.size());
+        if (fragment_count_ == 0 || fragment_index_ >= fragment_count_) {
+            return { };
+        }
+        std::vector<std::byte> packet(kAudioHeaderBytes + payload_.size());
         packet[0] = std::byte { 0x80 }; // V=2, P/X/CC=0
         packet[1] = static_cast<std::byte>(payload_type_ & 0x7F); // M=0
         const std::span<std::byte> wire { packet };
         write_u16_be(wire.subspan<kRtpSequenceOffset, 2>(), rtp_sequence_);
         write_u32_be(wire.subspan<kRtpTimestampOffset, 4>(), timestamp_);
         write_u32_be(wire.subspan<kRtpSsrcOffset, 4>(), ssrc_);
-        std::ranges::copy(payload_, wire.subspan<kRtpPayloadOffset>().begin());
+        wire[kFragmentIndexOffset] = static_cast<std::byte>(fragment_index_);
+        wire[kFragmentCountOffset] = static_cast<std::byte>(fragment_count_);
+        std::ranges::copy(payload_, wire.subspan(kRtpPayloadOffset).begin());
         return packet;
     }
     case PacketType::Heartbeat:
@@ -155,8 +163,8 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
     // RTP 音频包：首字节 0x80（V=2, P/X/CC=0）。
     if (std::to_integer<std::uint8_t>(wire[0]) == 0x80) {
         // 12 字节是硬下限：时间线标记包正好 12 字节（零负载）。
-        if (wire.size() < kRtpHeaderBytes
-            || wire.size() - kRtpHeaderBytes > config::UDP_AUDIO_PAYLOAD_BYTES) {
+        if (wire.size() < kAudioHeaderBytes
+            || wire.size() - kAudioHeaderBytes > config::UDP_AUDIO_PAYLOAD_BYTES) {
             return std::nullopt;
         }
         const auto b1 = std::to_integer<std::uint8_t>(wire[1]);
@@ -174,6 +182,17 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
         f.rtp_sequence_ = read_u16_be(wire.subspan<kRtpSequenceOffset, 2>());
         f.timestamp_ = read_u32_be(wire.subspan<kRtpTimestampOffset, 4>());
         f.ssrc_ = read_u32_be(wire.subspan<kRtpSsrcOffset, 4>());
+        f.fragment_index_ = std::to_integer<std::uint8_t>(wire[kFragmentIndexOffset]);
+        f.fragment_count_ = std::to_integer<std::uint8_t>(wire[kFragmentCountOffset]);
+        // 分片头必须自洽：count >= 1，index < count。旧版（12 字节头）的包在这里被拒——
+        // 这正是"线上格式变了要拒绝旧客户端"的地方。
+        if (f.fragment_count_ == 0 || f.fragment_index_ >= f.fragment_count_) {
+            return std::nullopt;
+        }
+        // 时间线标记不承载样本，因此不允许分片。
+        if (payload_type == kRtpPayloadTypeTimelineMarker && f.fragment_count_ != 1) {
+            return std::nullopt;
+        }
         const auto payload_span = wire.subspan(kRtpPayloadOffset);
         // 长度必须与 PT 自洽：音频包非空，标记包必须为空。
         if (payload_type == kRtpPayloadTypeTimelineMarker ? !payload_span.empty() : payload_span.empty()) {

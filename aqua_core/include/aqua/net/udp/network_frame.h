@@ -18,7 +18,13 @@
 //   [2..3]      sequence           (u16 BE) 包排序/乱序/丢包检测专用
 //   [4..7]      timestamp          (u32 BE) 媒体时钟，单位=会话采样率
 //   [8..11]     SSRC               (u32 BE) 发送流随机 ID
-//   [12..]     payload                      完整 AudioFrame 的 PCM（F × frame_bytes）
+//   [12]        frag_index      (u8)          本 datagram 在该帧内的下标（0 起）
+//   [13]        frag_count      (u8)          该帧被拆成几个 datagram（>=1；单分片为 (0,1)）
+//   [14..]     payload                        该帧 payload 的一个分片（<= UDP_AUDIO_PAYLOAD_BYTES）
+//
+// 分片（V4）：一个音频帧允许超过一个 datagram。规则照 RTP 的做法——**seq 逐 datagram +1**，
+// 同帧的所有分片共享 timestamp，接收端按 (ssrc, timestamp) 重组。这样"一包多长"由音频域决定，
+// 而"一个 datagram 多大"由网络域决定，两者不再互相绑架。
 // Heartbeat/HeartbeatAck wire 布局（5-byte，小端；控制面包沿用既有 convention）：
 //   [0]         type              (1B) PacketType
 //   [1..4]      session_id (u32 LE) Connect 下发的 session id
@@ -61,7 +67,12 @@ inline constexpr std::size_t kRtpHeaderBytes = 12;
 inline constexpr std::size_t kRtpSequenceOffset = 2;
 inline constexpr std::size_t kRtpTimestampOffset = 4;
 inline constexpr std::size_t kRtpSsrcOffset = 8;
-inline constexpr std::size_t kRtpPayloadOffset = kRtpHeaderBytes;
+// 分片头（V4）：2 字节，恒存在（单分片为 (0,1)），保证解析路径唯一。
+inline constexpr std::size_t kFragmentHeaderBytes = 2;
+inline constexpr std::size_t kAudioHeaderBytes = kRtpHeaderBytes + kFragmentHeaderBytes;
+inline constexpr std::size_t kFragmentIndexOffset = kRtpHeaderBytes;
+inline constexpr std::size_t kFragmentCountOffset = kRtpHeaderBytes + 1;
+inline constexpr std::size_t kRtpPayloadOffset = kAudioHeaderBytes;
 inline constexpr std::size_t kHeartbeatPacketBytes = 1 + sizeof(std::uint32_t); // 5
 inline constexpr std::size_t kHeartbeatSessionIdOffset = 1;
 static_assert(kRtpHeaderBytes == aqua::config::RTP_HEADER_BYTES,
@@ -77,7 +88,7 @@ static_assert(kRtpHeaderBytes == aqua::config::RTP_HEADER_BYTES,
 inline constexpr std::size_t kMaxIpDatagramBytes = 1500;
 inline constexpr std::size_t kIpv6HeaderBytes = 40;
 inline constexpr std::size_t kUdpHeaderBytes = 8;
-static_assert(kRtpHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES + kUdpHeaderBytes
+static_assert(kAudioHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES + kUdpHeaderBytes
         + kIpv6HeaderBytes
     <= kMaxIpDatagramBytes,
     "UDP audio payload + RTP/UDP/IPv6 headers exceed the path MTU: audio datagrams would be fragmented");
@@ -126,9 +137,11 @@ static_assert(kPacketTypeBytes + kHeartbeatSessionIdOffset + sizeof(std::uint32_
 class NetworkFrame {
 public:
     // 工厂：构造各类型帧。
+    // fragment_count = 1（默认）表示整帧装进一个 datagram；>1 时由调用方逐个下标构造。
     [[nodiscard]] static NetworkFrame audio(std::uint16_t sequence, std::uint32_t timestamp,
         std::uint32_t ssrc, std::span<const std::byte> payload,
-        std::uint8_t payload_type = kRtpPayloadTypePcm);
+        std::uint8_t payload_type = kRtpPayloadTypePcm,
+        std::uint8_t fragment_index = 0, std::uint8_t fragment_count = 1);
     // 源静默时间线标记：零负载，占一个 slot，代表"这段时间源没有样本"。
     [[nodiscard]] static NetworkFrame timeline_marker(std::uint16_t sequence,
         std::uint32_t timestamp, std::uint32_t ssrc);
@@ -151,6 +164,10 @@ public:
     [[nodiscard]] std::uint32_t session_id() const noexcept { return session_id_; }
     // Audio 帧有效：PCM payload（非拥有视图）。
     [[nodiscard]] std::span<const std::byte> payload() const noexcept { return payload_; }
+    [[nodiscard]] std::uint8_t fragment_index() const noexcept { return fragment_index_; }
+    [[nodiscard]] std::uint8_t fragment_count() const noexcept { return fragment_count_; }
+    // 整帧是否已由这一个 datagram 完整承载。
+    [[nodiscard]] bool is_whole_frame() const noexcept { return fragment_count_ == 1; }
 
 private:
     NetworkFrame() = default;
@@ -162,6 +179,8 @@ private:
     std::uint8_t payload_type_ = 0;
     std::uint32_t session_id_ = 0;
     std::span<const std::byte> payload_;
+    std::uint8_t fragment_index_ = 0;
+    std::uint8_t fragment_count_ = 1;
 };
 
 } // namespace aqua::net

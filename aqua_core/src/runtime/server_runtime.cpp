@@ -655,8 +655,9 @@ bool ServerRuntime::start()
     control_config.udp_port = config_.udp_port;
     control_config.profile = profile;
     // TCP 媒体通道的单帧上限：与 UDP 的 payload 预算同源，两种传输共用一套帧格式。
+    // 头长度必须用**音频头**（12 + 2 字节分片头），否则 TCP 侧会少算两个字节的长度上限。
     control_config.max_media_frame_bytes = static_cast<std::uint16_t>(
-        net::kRtpHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+        net::kAudioHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     // 编码后的帧同时投递给 TCP 订阅者（没有订阅者时是一条空路径）。
     dispatcher_.set_media_fanout([this](std::shared_ptr<const std::vector<std::byte>> frame) {

@@ -66,7 +66,7 @@ TEST(NetworkFrameBoundaryTest, ExactMaximumAudioPayloadIsAccepted)
     std::vector<std::byte> payload(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, std::byte { 0x5A });
     EXPECT_EQ(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, 1400u); // IPv6 1440 再让 40B 隧道/封装余量
     const auto pkt = NetworkFrame::audio(123, 12300, 7u, payload).encode();
-    ASSERT_EQ(pkt.size(), aqua::net::kRtpHeaderBytes + payload.size());
+    ASSERT_EQ(pkt.size(), aqua::net::kAudioHeaderBytes + payload.size());
 
     const auto decoded = NetworkFrame::decode(pkt);
     ASSERT_TRUE(decoded.has_value());
@@ -80,7 +80,7 @@ TEST(NetworkFrameBoundaryTest, OversizedAudioPayloadIsRejected)
     const auto pkt = NetworkFrame::audio(1, 100, 1u, oversized).encode();
     EXPECT_TRUE(pkt.empty());
 
-    std::vector<std::byte> wire(aqua::net::kRtpHeaderBytes
+    std::vector<std::byte> wire(aqua::net::kAudioHeaderBytes
             + aqua::config::UDP_AUDIO_PAYLOAD_BYTES + 1,
         std::byte { 0 });
     wire[0] = std::byte { 0x80 };

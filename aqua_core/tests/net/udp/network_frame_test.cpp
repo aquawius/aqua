@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 #include <span>
 
 namespace {
@@ -22,7 +23,7 @@ TEST(NetworkFrameTest, AudioRoundTrip)
     }
     const auto packet = NetworkFrame::audio(0xBEEFu, 0x12345678u, 0xA5A5A5A5u, pcm).encode();
 
-    EXPECT_EQ(packet.size(), aqua::net::kRtpHeaderBytes + 16u);
+    EXPECT_EQ(packet.size(), aqua::net::kAudioHeaderBytes + 16u);
     // RTP 头大端布局断言：V=2 / M=0+PT=96 / seq / timestamp / SSRC。
     EXPECT_EQ(std::to_integer<std::uint8_t>(packet[0]), 0x80u);
     EXPECT_EQ(std::to_integer<std::uint8_t>(packet[1]), 96u);
@@ -82,6 +83,9 @@ TEST(NetworkFrameTest, DecodeRejectsBadRtpHeader)
     std::array<std::byte, 16> wire { };
     wire[0] = std::byte { 0x80 };
     wire[1] = std::byte { 96 };
+    // 分片头必须自洽，否则解码会先因分片头失败而掩盖掉"PT/M 校验"这条被测行为。
+    wire[aqua::net::kFragmentIndexOffset] = std::byte { 0 };
+    wire[aqua::net::kFragmentCountOffset] = std::byte { 1 };
     // M 位置位 → 非法（不断流语义）。
     wire[1] = std::byte { 0x80 | 96 };
     EXPECT_FALSE(NetworkFrame::decode(wire).has_value());
@@ -118,8 +122,8 @@ TEST(NetworkFrameTest, PayloadIsViewNotCopy)
 
     const auto decoded = NetworkFrame::decode(packet);
     ASSERT_TRUE(decoded.has_value());
-    // payload 应指向 packet 内部（12B RTP 头之后），而非独立拷贝。
-    EXPECT_EQ(decoded->payload().data(), packet.data() + 12);
+    // payload 应指向 packet 内部（RTP 头 + 分片头之后），而非独立拷贝。
+    EXPECT_EQ(decoded->payload().data(), packet.data() + aqua::net::kAudioHeaderBytes);
     EXPECT_EQ(std::to_integer<std::uint8_t>(decoded->payload()[2]), 3u);
 }
 
@@ -139,6 +143,68 @@ TEST(NetworkFrameTest, ExtendRtpSequence)
     EXPECT_EQ(extend_rtp_sequence(65636u, 65530), 65530u);
     // 大跨度前跳（半窗内）：按前向处理。
     EXPECT_EQ(extend_rtp_sequence(0u, 40000), 40000u);
+}
+
+// ---- 分片头（V4）----
+// 一个帧可以被拆成多个 datagram：seq 逐包 +1、同帧共享 timestamp、frag_index/frag_count
+// 描述位置。这组用例锁的是"头怎么读"与"非法分片头必须被拒"。
+
+TEST(NetworkFrameFragmentTest, FragmentHeaderRoundTrips)
+{
+    const std::vector<std::byte> payload { std::byte { 0x11 }, std::byte { 0x22 } };
+    const auto wire = NetworkFrame::audio(7, 960, 0xAABBCCDD, payload, aqua::net::kRtpPayloadTypePcm, 1, 3)
+                          .encode();
+    ASSERT_EQ(wire.size(), aqua::net::kAudioHeaderBytes + payload.size());
+    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[aqua::net::kFragmentIndexOffset]), 1u);
+    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[aqua::net::kFragmentCountOffset]), 3u);
+
+    const auto decoded = NetworkFrame::decode(wire);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->fragment_index(), 1u);
+    EXPECT_EQ(decoded->fragment_count(), 3u);
+    EXPECT_FALSE(decoded->is_whole_frame());
+    // 同帧分片共享 timestamp，序号逐包不同。
+    EXPECT_EQ(decoded->timestamp(), 960u);
+    EXPECT_EQ(decoded->rtp_sequence(), 7u);
+}
+
+TEST(NetworkFrameFragmentTest, SingleFragmentIsTheDefaultAndIsWholesale)
+{
+    const auto wire = NetworkFrame::audio(1, 100, 4u, std::span<const std::byte> { }).encode();
+    EXPECT_TRUE(wire.empty());
+
+    const std::vector<std::byte> payload { std::byte { 0x01 } };
+    const auto whole = NetworkFrame::audio(1, 100, 4u, payload).encode();
+    const auto decoded = NetworkFrame::decode(whole);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->fragment_index(), 0u);
+    EXPECT_EQ(decoded->fragment_count(), 1u);
+    EXPECT_TRUE(decoded->is_whole_frame());
+}
+
+TEST(NetworkFrameFragmentTest, InvalidFragmentHeaderIsRejected)
+{
+    std::vector<std::byte> payload(4, std::byte { 0x33 });
+    // index >= count：编码期就拒绝。
+    EXPECT_TRUE(NetworkFrame::audio(1, 0, 1u, payload, aqua::net::kRtpPayloadTypePcm, 2, 2).encode().empty());
+    // count == 0：编码期拒绝。
+    EXPECT_TRUE(NetworkFrame::audio(1, 0, 1u, payload, aqua::net::kRtpPayloadTypePcm, 0, 0).encode().empty());
+
+    // 手工拼 wire：index >= count 必须在解码期被拒（这是旧版 12 字节头包的落点）。
+    const auto good = NetworkFrame::audio(1, 0, 1u, payload).encode();
+    std::vector<std::byte> broken(good);
+    broken[aqua::net::kFragmentIndexOffset] = std::byte { 5 };
+    broken[aqua::net::kFragmentCountOffset] = std::byte { 2 };
+    EXPECT_FALSE(NetworkFrame::decode(broken).has_value());
+}
+
+TEST(NetworkFrameFragmentTest, TimelineMarkerCannotBeFragmented)
+{
+    // 标记包不承载样本，"分片"对它没有意义；解码必须拒绝 count > 1。
+    auto wire = NetworkFrame::timeline_marker(1, 0, 1u).encode();
+    ASSERT_FALSE(wire.empty());
+    wire[aqua::net::kFragmentCountOffset] = std::byte { 2 };
+    EXPECT_FALSE(NetworkFrame::decode(wire).has_value());
 }
 
 } // namespace
@@ -163,7 +229,7 @@ TEST(NetworkFrameTest, OpusPacketWithEmptyPayloadIsRejected)
     EXPECT_TRUE(wire.empty()) << "空 payload 的音频包在编码期就不该成立";
 
     // 手工拼一个空 payload 的 PT=97 包：解码必须拒绝。
-    std::vector<std::byte> fake(aqua::net::kRtpHeaderBytes, std::byte { 0 });
+    std::vector<std::byte> fake(aqua::net::kAudioHeaderBytes, std::byte { 0 });
     fake[0] = std::byte { 0x80 };
     fake[1] = std::byte { kRtpPayloadTypeOpus };
     EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
@@ -172,7 +238,8 @@ TEST(NetworkFrameTest, OpusPacketWithEmptyPayloadIsRejected)
 TEST(NetworkFrameTest, TimelineMarkerIsAZeroPayloadPacket)
 {
     const auto wire = NetworkFrame::timeline_marker(9, 4242, 0xFEEDFACE).encode();
-    ASSERT_EQ(wire.size(), aqua::net::kRtpHeaderBytes) << "标记包必须恰好是 12 字节头";
+    ASSERT_EQ(wire.size(), aqua::net::kAudioHeaderBytes)
+        << "标记包必须恰好是音频头（12 RTP + 2 分片），且无负载";
     EXPECT_EQ(std::to_integer<std::uint8_t>(wire[1]) & 0x7F,
         aqua::net::kRtpPayloadTypeTimelineMarker);
 

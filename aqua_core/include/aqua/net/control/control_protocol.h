@@ -9,7 +9,7 @@
 //
 // 帧格式（全部小端、定宽）：
 //   [0..1]  magic   = 0x4151 ('A''Q')
-//   [2]     version = 1
+//   [2]     version = 2（v2 起 UDP 音频带分片头）
 //   [3]     type    = MessageType
 //   [4..7]  body_len（不含 8 字节帧头，上限 kMaxBodyBytes）
 //   [8..]   body
@@ -35,7 +35,7 @@
 namespace aqua::net {
 
 inline constexpr std::uint16_t kProtocolMagic = 0x4151; // 'A''Q'
-inline constexpr std::uint8_t kProtocolVersion = 1;
+inline constexpr std::uint8_t kProtocolVersion = 2;
 inline constexpr std::size_t kFrameHeaderBytes = 8;
 inline constexpr std::size_t kMaxBodyBytes = 4096;
 inline constexpr std::size_t kMaxClientNameBytes = 128;
