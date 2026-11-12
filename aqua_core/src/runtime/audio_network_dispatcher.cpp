@@ -725,6 +725,15 @@ bool AudioNetworkDispatcher::send_one() noexcept
                 continue;
             }
             const auto slice = stream.packetizer->next(*block_ring_, stream.frame_buffer);
+            // 掉队跳过：增量累加到原子总和（诊断线程只读这一个原子量）。
+            {
+                const auto skipped_now = stream.packetizer->skipped_frames();
+                if (skipped_now > stream.last_skipped) {
+                    ring_skipped_total_.fetch_add(skipped_now - stream.last_skipped,
+                        std::memory_order_relaxed);
+                    stream.last_skipped = skipped_now;
+                }
+            }
             if (!slice.has_value()) {
                 continue; // 这条流还没攒够一帧
             }
@@ -945,8 +954,11 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
                     static_cast<std::size_t>(entry.frame_count) * block_ring_->bytes_per_frame(),
                     std::byte { });
                 state.next_send = std::chrono::steady_clock::now();
-                // 新流从"最旧可读帧"开始，而不是从 0：否则它会以为自己掉队了几百帧。
-                state.packetizer->reset(block_ring_->readable_from_frame());
+                // 新流从**写入位置**开始（= 下一帧的最旧样本），不是从"最旧可读帧"。
+                // 从 readable_from_frame() 开始等于一出生就落后 200 ms（环的容量），
+                // 之后任何一次调度抖动都会让环把它还没读的数据覆盖掉——实测偶发
+                // ring_skip=1440 帧（30 ms 音频），对端正好少收 15 个包。
+                state.packetizer->reset(block_ring_->written_frames());
                 log_info_fmt("dispatcher: ring stream ready id={} frames={} ssrc=0x{:08X} "
                              "rate={}",
                     entry.stream_id, entry.frame_count, entry.ssrc, stream_format_.sample_rate);

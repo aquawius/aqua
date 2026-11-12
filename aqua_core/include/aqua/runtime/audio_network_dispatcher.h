@@ -333,10 +333,13 @@ public:
         }
     }
 
-    // 环数据源下"这条流因读者掉队而跳过的帧数"。0 = 没有丢失。
+    // 环数据源下"因读者掉队而跳过的帧数"（所有流求和）。0 = 没有丢失。
+    // 由发送线程累加到原子量上：诊断线程读 vectors（send_streams_）是数据竞争，
+    // 而且早先这里读的是**兜底**切分器，恒为 0——那让"ring_skip=0"变成了
+    // "这个计数器不可能非零"，用它证明"环没丢数据"是无效的。
     [[nodiscard]] std::uint64_t ring_skipped_frames() const noexcept
     {
-        return ring_packetizer_ != nullptr ? ring_packetizer_->skipped_frames() : 0;
+        return ring_skipped_total_.load(std::memory_order_relaxed);
     }
 
     void set_stream_context(net::StreamTable* table, audio::AudioFormat format,
@@ -356,6 +359,7 @@ private:
         std::unique_ptr<audio::StreamPacketizer> packetizer;
         std::vector<std::byte> frame_buffer;
         std::chrono::steady_clock::time_point next_send { };
+        std::uint64_t last_skipped = 0; // 上次读到的切分器跳过计数（增量入原子总和）
         std::uint32_t ssrc = 0;
         audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
         audio::MediaEncoder* encoder = nullptr; // 指向 encoder_ 或 owned
@@ -394,6 +398,7 @@ private:
     std::uint32_t stream_frame_count_ = 0;
     bool stream_context_valid_ = false;
     std::vector<StreamSendState> send_streams_;
+    std::atomic<std::uint64_t> ring_skipped_total_ { 0 };
     StreamSendState legacy_stream_;
 
     std::unique_ptr<audio::MediaEncoder> encoder_;
