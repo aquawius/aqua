@@ -133,7 +133,7 @@ struct ServerFixture {
 
     // negotiate = true 时启用按客户端编码的流表（V4 P3）；否则保持"服务端定格式"。
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
-        bool negotiate = false)
+        bool negotiate = false, std::uint32_t frame_count = kFrameCount)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -143,7 +143,7 @@ struct ServerFixture {
         config.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
             audio::MediaCodecKind::Pcm,
-            kFrameCount,
+            frame_count,
             false,
         };
         if (negotiate) {
@@ -234,13 +234,55 @@ TEST(ControlServerTest, ConnectRejectsAConfigurationTheServerCannotProduce)
     ASSERT_TRUE(net::decode_message(frame->body, ack));
 
     EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    // 换 codec 本身是允许的（PCM + Opus 并存是目标场景）；这条被拒的真正原因是
+    // 帧时长不同：会话是 175 帧（3.65 ms），请求是 5 ms。原因要说得具体。
     EXPECT_EQ(ack.reject_reason,
-        static_cast<std::uint8_t>(aqua::net::StreamReject::CodecUnsupported));
+        static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported));
     EXPECT_FALSE(ack.detail.empty());
     EXPECT_FALSE(ack.server_can.empty()) << "拒绝必须告诉用户服务端能跑什么";
     // 拒绝的握手不能留下半个会话或一条空流。
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
     EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
+// 换 codec 不换帧几何：服务端跑 PCM 5 ms，另一个客户端要 Opus 5 ms —— 两条流并存。
+TEST(ControlServerTest, ASecondClientCanTakeAnotherCodecOnTheSameFrameGeometry)
+{
+    ServerFixture fixture;
+    // 5 ms @48k = 240 帧：这个时长对 PCM 和 Opus 都合法。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240));
+
+    Probe pcm_probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(pcm_probe.connected());
+    const auto pcm_ack = connect_and_wait(pcm_probe, "pcm-client");
+    ASSERT_EQ(pcm_ack.status, net::StatusCode::Ok);
+
+    Probe opus_probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(opus_probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "opus-client";
+    request.desired.codec = 1; // Opus
+    request.desired.encoding = 1; // s16（Opus 接受）
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 5000;
+    request.desired.opus_bitrate_kbps = 64;
+    ASSERT_TRUE(opus_probe.send(request));
+    const auto wire = opus_probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck opus_ack;
+    ASSERT_TRUE(net::decode_message(frame->body, opus_ack));
+
+    ASSERT_EQ(opus_ack.status, net::StatusCode::Ok);
+    // 两条流：不同 id、不同 SSRC。同 id 意味着一个客户端会收到另一个 codec 的音频。
+    EXPECT_NE(opus_ack.stream_id, pcm_ack.stream_id);
+    EXPECT_NE(opus_ack.ssrc, pcm_ack.ssrc);
+    EXPECT_EQ(fixture.streams->size(), 2u);
+    // 会话分别绑在各自的流上（数据面据此筛选收件人）。
+    EXPECT_EQ(fixture.sessions.session_count(), 2u);
 }
 
 } // namespace

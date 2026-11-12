@@ -345,20 +345,49 @@ namespace {
             key.sample_rate, key.channels, static_cast<double>(key.packet_us) / 1000.0);
     }
 
-    // 单流阶段的裁决：只有"与会话配置完全相同"（或明确不表态）的请求可被接受。
-    // 多流发送落地后，这里换成通用的 negotiate()，两者语义一致。
+    // 裁决：请求的流可以是"会话自己那条"，也可以是**只换 codec、帧几何不变**的第二条。
+    //
+    // 为什么限制在"帧几何不变"：packetizer 产出的帧只有一种大小。同一帧可以喂给 Opus
+    // 编码器，也可以原样发出去，但要让一条流用 2 ms、另一条用 5 ms，就得为每条流重新
+    // 分帧——那是 packetizer 层的工作，不在这一步。所以帧时长与采样率/声道必须与会话一致；
+    // codec 可以不同（PCM 低延迟 + Opus 省带宽并存正是这么用的）。
     NegotiationOutcome negotiate_session_stream(StreamTable& table,
         const session::StreamProfile& profile, const ConnectRequest& request)
     {
         const StreamKey session_key = stream_key_from_profile(profile);
-        const auto accepts = [&session_key](const WireStreamKey& wire) {
-            return is_no_preference(wire) || stream_key_from(wire) == session_key;
+        const auto session_can_serve = [&session_key, &profile](const StreamKey& key) {
+            if (key.packet_us != session_key.packet_us) {
+                return false;
+            }
+            if (key.sample_rate != session_key.sample_rate
+                || key.channels != session_key.channels) {
+                return false;
+            }
+            if (key.codec == session_key.codec) {
+                return key.encoding == session_key.encoding;
+            }
+            // 换 codec：只支持 Opus（PCM 之外的唯一编码器），编码器接受 s16/f32。
+            if (key.codec != audio::MediaCodecKind::Opus) {
+                return false;
+            }
+            if (session_key.encoding != audio::AudioEncoding::PCM_S16LE
+                && session_key.encoding != audio::AudioEncoding::PCM_F32LE) {
+                return false;
+            }
+            return session::StreamProfile::is_valid_opus_frame_count(profile.frame_count);
         };
 
-        const auto accept = [&table, &session_key](std::size_t chosen) {
+        const auto key_of = [](const WireStreamKey& wire) {
+            return is_no_preference(wire) ? StreamKey { } : stream_key_from(wire);
+        };
+        const auto accepts = [&](const WireStreamKey& wire) {
+            return is_no_preference(wire) || session_can_serve(stream_key_from(wire));
+        };
+
+        const auto accept = [&](const StreamKey& key, std::size_t chosen) {
             NegotiationOutcome out;
             out.chosen = chosen;
-            const auto join = table.join(session_key);
+            const auto join = table.join(key);
             out.reject = join.reject;
             out.entry = join.entry;
             out.reused = join.reused;
@@ -369,25 +398,36 @@ namespace {
         };
 
         if (accepts(request.desired)) {
-            return accept(0);
+            return accept(is_no_preference(request.desired) ? session_key
+                                                             : stream_key_from(request.desired),
+                0);
         }
         for (std::size_t i = 0; i < request.acceptable.size(); ++i) {
             if (accepts(request.acceptable[i])) {
-                return accept(i + 1);
+                return accept(stream_key_from(request.acceptable[i]), i + 1);
             }
         }
 
         NegotiationOutcome out;
-        // 报"desired 为什么不行"：codec 不同是能力问题，其余是参数问题。
-        out.reject = !is_no_preference(request.desired)
-                && request.desired.codec != static_cast<std::uint8_t>(profile.codec)
-            ? StreamReject::CodecUnsupported
-            : StreamReject::PacketDurationUnsupported;
-        out.detail = std::format("this server runs {}; requested {} ms {} Hz {}ch",
+        // 报"desired 为什么不行"：按最具体的成因给原因，而不是一律 codec。
+        const StreamKey wanted = key_of(request.desired);
+        if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {
+            out.reject = StreamReject::CodecUnsupported;
+        } else if (wanted.packet_us != session_key.packet_us) {
+            out.reject = StreamReject::PacketDurationUnsupported;
+        } else if (wanted.sample_rate != session_key.sample_rate) {
+            out.reject = StreamReject::RateUnsupported;
+        } else if (wanted.channels != session_key.channels) {
+            out.reject = StreamReject::ChannelsUnsupported;
+        } else {
+            out.reject = StreamReject::CodecUnsupported;
+        }
+        out.detail = std::format("this server runs {} at {} ms; a second stream may change "
+                                 "codec but not the frame geometry",
             profile.codec == audio::MediaCodecKind::Opus ? "opus" : "pcm",
-            static_cast<double>(request.desired.packet_us) / 1000.0,
-            request.desired.sample_rate, request.desired.channels);
-        out.server_can = { describe_session_key(session_key) };
+            static_cast<double>(session_key.packet_us) / 1000.0);
+        out.server_can = { describe_session_key(session_key),
+            "or the same frame geometry with opus instead" };
         return out;
     }
 
