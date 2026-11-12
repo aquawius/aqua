@@ -8,6 +8,7 @@
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/format/sample_rate_converter.h"
 #include "aqua/audio/queue/audio_block_ring.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
@@ -226,7 +227,17 @@ private:
     // NOTE: must be declared before effective_format_ — resolve_effective_format reads
     // effective_capture_device_ during construction (members initialize in declaration order).
     std::optional<audio::AudioDeviceId> effective_capture_device_;
+    // **设备格式**（采集后端实际给的）与会话格式是两个概念（V4 §7）：
+    //   capture_format_   = 设备/混音格式，采集块的数据就是这个几何；
+    //   effective_format_ = 会话格式，编码器与 packetizer 认它；Opus 会话固定 48 kHz。
+    // 两者采样率不同时由 resampler_ 在采集回调里转换（P4）。
+    audio::AudioFormat capture_format_;
     audio::AudioFormat effective_format_;
+    std::unique_ptr<audio::SampleRateConverter> resampler_;
+    // 转换的输出暂存（只在采集线程用）：一帧最多多少字节由会话格式 × 块帧数决定，
+    // 块是变长的，所以按"最大块 + 换算余量"预留。
+    std::vector<std::byte> resample_scratch_;
+    double resample_latency_ms_ = 0.0;
     std::uint32_t effective_frame_count_ = 0;
     std::uint32_t effective_audio_queue_capacity_slots_ = 0;
     // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份；

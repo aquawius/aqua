@@ -81,6 +81,19 @@ namespace {
         return result ? *result : audio::AudioFormat { };
     }
 
+    // 会话格式（编码器与 packetizer 认的几何）。Opus 只能 48 kHz，所以设备是 44.1k
+    // 时会话仍是 48k，差异由采集侧的 resampler 消化。
+    [[nodiscard]] audio::AudioFormat session_format_for(
+        const audio::AudioFormat& capture, audio::MediaCodecKind codec) noexcept
+    {
+        if (codec != audio::MediaCodecKind::Opus || !capture.is_valid()) {
+            return capture;
+        }
+        auto session = capture;
+        session.sample_rate = 48000;
+        return session;
+    }
+
     [[nodiscard]] std::uint32_t resolve_effective_frame_count(
         std::uint32_t requested, double requested_ms, const audio::AudioFormat& format,
         audio::MediaCodecKind codec) noexcept
@@ -295,7 +308,8 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , ioc_(ioc)
     , device_mgr_(audio::create_device_manager())
     , effective_capture_device_(resolve_effective_capture_device(config_, device_mgr_.get()))
-    , effective_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
+    , capture_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
+    , effective_format_(session_format_for(capture_format_, config_.codec))
     , effective_frame_count_(resolve_effective_frame_count(
           config_.frame_count, config_.packet_duration_ms, effective_format_, config_.codec))
     // 容量下限 MIN_AUDIO_QUEUE_CAPACITY_SLOTS（> pacing 追赶深度）：小于它时队列
@@ -603,8 +617,10 @@ bool ServerRuntime::start()
     }
 
     auto capture_cfg = config_.capture;
-    if (config_.format) {
-        capture_cfg.format = *config_.format;
+    // 采集要的是**设备格式**：Opus 会话下这两个不再相等（会话 48k / 设备 44.1k），
+    // 这里钉住设备格式，转换交给 resampler_。
+    if (capture_format_.is_valid()) {
+        capture_cfg.format = capture_format_;
     } else {
         capture_cfg.format.reset();
     }
@@ -623,15 +639,47 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (capture_manager_->info().format != effective_format_) {
+    if (capture_manager_->info().format != capture_format_) {
         log_error_fmt("ServerRuntime: capture backend selected format {}ch/{}Hz/enc={} but runtime expected {}ch/{}Hz/enc={}",
             capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
             static_cast<int>(capture_manager_->info().format.encoding),
-            effective_format_.channels, effective_format_.sample_rate,
-            static_cast<int>(effective_format_.encoding));
+            capture_format_.channels, capture_format_.sample_rate,
+            static_cast<int>(capture_format_.encoding));
         stop_locked();
         return false;
     }
+    // 设备与会话采样率不同 → 建一个流式转换器（P4）。只在 Opus 会话 + 非 48k 设备
+    // 时出现；PCM 会话恒等，不建转换器也就没有额外延迟。
+    if (capture_format_.sample_rate != effective_format_.sample_rate) {
+        const audio::SampleRateConverterConfig conv_cfg {
+            .input_rate = capture_format_.sample_rate,
+            .output_rate = effective_format_.sample_rate,
+            .channels = effective_format_.channels,
+            .encoding = effective_format_.encoding,
+            .quality = 5,
+        };
+        auto created = audio::SampleRateConverter::create(conv_cfg);
+        if (!created) {
+            log_error_fmt("ServerRuntime: cannot resample {} Hz -> {} Hz ({})",
+                capture_format_.sample_rate, effective_format_.sample_rate,
+                audio::audio_error_name(created.error()));
+            stop_locked();
+            return false;
+        }
+        resampler_ = std::move(*created);
+        resample_latency_ms_ = resampler_->latency_ms();
+        // 采集块是变长的（WASAPI 一次事件可能含多个 packet）。按 100 ms 预留输出，
+        // 超过的病态块会在回调里被截断并计数，而不是在 RT 路径上分配。
+        const auto max_out_frames = resampler_->output_frames_for(capture_format_.sample_rate / 10);
+        resample_scratch_.assign(
+            static_cast<std::size_t>(max_out_frames + 64) * effective_format_.frame_bytes(),
+            std::byte { });
+        log_info_fmt("ServerRuntime: resampling {} Hz -> {} Hz for codec={} "
+                     "(group delay {:.3f} ms, ledger entry 'resample')",
+            capture_format_.sample_rate, effective_format_.sample_rate,
+            audio::media_codec_kind_name(config_.codec), resample_latency_ms_);
+    }
+
     log_debug_fmt("ServerRuntime capture started: format={}ch/{}Hz frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
         effective_frame_count_, static_cast<int>(capture_cfg.source));
@@ -1057,7 +1105,32 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 块龄：块首样本的采集时刻。包从"被采集"到"入队"的延迟由它给出上界
     // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
     const auto block_qpc_ns = block.qpc_ns;
-    timeline_.push(block, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
+    // 设备采样率 ≠ 会话采样率时先转换（P4）。转换在**采集线程**上做：流式、无分配
+    // （输出写进启动时预留的 resample_scratch_），且时间线看到的帧数与会话率一致。
+    audio::AudioBlock converted = block;
+    if (resampler_ && !block.data.empty()) {
+        const auto in_frame_bytes = capture_format_.frame_bytes();
+        const auto out_frame_bytes = effective_format_.frame_bytes();
+        if (in_frame_bytes == 0 || out_frame_bytes == 0) {
+            return;
+        }
+        const auto capacity_frames = resample_scratch_.size() / out_frame_bytes;
+        const auto progress = resampler_->process(block.data,
+            std::span(resample_scratch_).first(capacity_frames * out_frame_bytes));
+        if (progress.produced_frames > capacity_frames) {
+            // 不可能：process 不会写出超过 span。防御性。
+            return;
+        }
+        converted.data = std::span<const std::byte>(resample_scratch_.data(),
+            static_cast<std::size_t>(progress.produced_frames) * out_frame_bytes);
+        converted.frames = progress.produced_frames;
+        // 设备位置语义是"设备帧"，与会话帧不同；时间线不用它，清零避免误用。
+        converted.device_position = 0;
+        if (progress.produced_frames == 0) {
+            return; // 转换器还在攒首帧
+        }
+    }
+    timeline_.push(converted, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
         // 入队时刻（ns）：dispatcher 取帧开始处理时用它计算 handoff/pacing 等待。
         const auto enqueue_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
