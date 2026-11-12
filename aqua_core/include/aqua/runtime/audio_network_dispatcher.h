@@ -9,7 +9,9 @@
 
 #include "aqua/audio/audio_frame.h"
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/audio/queue/audio_block_ring.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
+#include "aqua/audio/queue/stream_packetizer.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/runtime_config.h"
@@ -186,6 +188,12 @@ private:
     void drain_paced(std::chrono::steady_clock::time_point& next_send) noexcept;
 
     audio::AudioFrameQueue& queue_;
+
+    // ---- 块环数据源（set_block_ring 启用；为空时走帧队列）----
+    const audio::AudioBlockRing* block_ring_ = nullptr;
+    std::uint32_t ring_frame_count_ = 0;
+    std::unique_ptr<audio::StreamPacketizer> ring_packetizer_;
+    std::vector<std::byte> ring_frame_buffer_;
     std::uint32_t catchup_depth_slots_ = config::DISPATCH_PACING_CATCHUP_DEPTH_SLOTS;
     std::uint32_t catchup_low_water_slots_ = config::DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS;
     // 入队到 dispatcher dequeue/start 的等待；不含后续 codec encode 和 socket send。
@@ -309,6 +317,28 @@ private:
     // 由流表驱动发送：每条流一个编码器、一个 SSRC、一套发送序号，扇出按 stream_id 筛选。
     // 表为空时退回"单编码器 + 广播全体"的旧路径（测试与单流部署）。
 public:
+    // 数据源切换（V4 P3：多打包时长的前置改造）。
+    // ring 非空 = 从共享块环按 F 切帧；为空 = 从帧队列取（旧路径）。
+    // 环的寿命必须长于 dispatcher（ServerRuntime 持有）。
+    void set_block_ring(const audio::AudioBlockRing* ring, std::uint32_t frame_count) noexcept
+    {
+        block_ring_ = ring;
+        ring_frame_count_ = frame_count == 0 ? 1 : frame_count;
+        ring_packetizer_.reset();
+        if (ring != nullptr) {
+            ring_packetizer_ = std::make_unique<audio::StreamPacketizer>(
+                ring_frame_count_, ring->bytes_per_frame());
+            ring_frame_buffer_.assign(
+                static_cast<std::size_t>(ring_frame_count_) * ring->bytes_per_frame(), std::byte { });
+        }
+    }
+
+    // 环数据源下"这条流因读者掉队而跳过的帧数"。0 = 没有丢失。
+    [[nodiscard]] std::uint64_t ring_skipped_frames() const noexcept
+    {
+        return ring_packetizer_ != nullptr ? ring_packetizer_->skipped_frames() : 0;
+    }
+
     void set_stream_context(net::StreamTable* table, audio::AudioFormat format,
         std::uint32_t frame_count) noexcept
     {
@@ -328,6 +358,13 @@ private:
         std::uint16_t next_sequence = 0;
         bool sequence_initialized = false;
     };
+
+    // 取下一帧（队列或块环）。返回 false = 暂时没有可发的帧。
+    // depth 是"出队时的积压槽数"，供既有的深度/追赶统计使用。
+    bool take_frame(audio::AudioFrame& out, std::uint64_t& enqueue_ns,
+        std::uint32_t& depth) noexcept;
+    [[nodiscard]] std::size_t pending_slots() const noexcept;
+    [[nodiscard]] bool has_pending() const noexcept { return pending_slots() > 0; }
 
     // 把流表同步成发送状态（只在表内容变化时重建；worker 线程调用）。
     void refresh_send_streams() noexcept;

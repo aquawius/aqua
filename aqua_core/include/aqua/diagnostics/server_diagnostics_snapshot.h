@@ -127,6 +127,11 @@ struct ServerDiagnosticsSnapshot {
         // 积压的**时间**维度（2026-10-19 补）：depth_slots 是槽数，槽数不告诉你
         // 延迟（要乘包周期）。这里是 depth × 包周期，在快照边界派生。
         double backlog_ms = 0.0; // 当前积压对应的毫秒数（0 = 无法换算）
+        // 块环数据源（--dispatch-source ring）：写入帧数，以及**真正的丢帧**
+        // （每流切分器因读者掉队而跳过的帧数）。环自身的"回绕量"刻意不报：
+        // 它只说明写位置转了几圈，与有没有丢音频无关，容易被当成丢帧率。
+        std::uint64_t ring_written_frames = 0;
+        std::uint64_t ring_skipped_frames = 0;
     } queue;
 
     // ---- dispatcher（worker：编码 + 广播）----

@@ -56,6 +56,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
+        ("dispatch-source", "Where the sender takes audio frames from: queue|ring (default queue). \"ring\" feeds a shared PCM block ring and lets each stream cut its own frame size, which is what per-client packet durations will need. Both produce the same wire output today and are compared with the same latency baseline.",
+            cxxopts::value<std::string>()->default_value("queue"))
         ("packet-duration-ms", "Packet duration in milliseconds. This is the audio-domain knob: the server derives F = floor(ms × sample_rate / 1000) and reports the actual duration back in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). PCM defaults to 2 ms (2.5 and 5 also sensible); Opus accepts 2.5/5/10. Replaces --audio-packet-frames, which cannot be combined with it. Packets still have to fit one datagram until fragmentation lands.",
             cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
@@ -190,7 +192,16 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
 
         const auto codec_name = result["codec"].as<std::string>();
         if (codec_name == "pcm") {
-            config.codec = aqua::audio::MediaCodecKind::Pcm;
+            {
+        const auto source = result["dispatch-source"].as<std::string>();
+        if (source == "ring") {
+            config.dispatch_from_block_ring = true;
+        } else if (source != "queue") {
+            std::cerr << "invalid --dispatch-source: expected queue|ring\n";
+            return ParseOutcome::Error;
+        }
+    }
+    config.codec = aqua::audio::MediaCodecKind::Pcm;
         } else if (codec_name == "opus") {
             config.codec = aqua::audio::MediaCodecKind::Opus;
         } else {

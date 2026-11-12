@@ -135,7 +135,9 @@ std::string ServerSnapshotView::render_queue(const ServerDiagnosticsSnapshot& s)
         .field("backlog_ms", q.backlog_ms, 2)
         .rate("acc", queue_accepted_, q.accepted_frames)
         .rate("con", queue_consumed_, q.consumed_frames)
-        .rate("drop", queue_dropped_, q.dropped_frames);
+        .rate("drop", queue_dropped_, q.dropped_frames)
+        .field("ring", q.ring_written_frames)
+        .field("ring_skip", q.ring_skipped_frames);
     return b.str();
 }
 

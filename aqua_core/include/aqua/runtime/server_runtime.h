@@ -8,6 +8,7 @@
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/queue/audio_block_ring.h"
 #include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
 #include "aqua/net/control/control_config.h"
@@ -41,6 +42,11 @@ namespace aqua::runtime {
 // 设备变化由 CaptureManager 按候选链重建采集端点（capture_switching_design.md），
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
+    // 发送侧数据源（V4 P3，多打包时长的前置改造）：
+    //   false = 帧队列（旧路径，一帧一个槽，slot 语义仍是权威）
+    //   true  = 共享 PCM 块环 + 每流切分（新路径，帧边界由流自己决定）
+    // 两者输出应逐字节一致；切换期用同一个 e2e 基线对比。
+    bool dispatch_from_block_ring = false;
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
     // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
@@ -230,6 +236,9 @@ private:
     net::UdpServer udp_;
     audio::CaptureTimeline timeline_;
     audio::AudioFrameQueue frame_queue_;
+    // 块环数据源（config_.dispatch_from_block_ring 启用）。optional：容量依赖
+    // start 时才定稿的 effective_format_。
+    std::optional<audio::AudioBlockRing> block_ring_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<net::ControlServer> control_;
     // 按客户端编码的流表（V4 P3）。control_ 持有指向它的裸指针，所以它必须比

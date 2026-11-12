@@ -61,18 +61,12 @@ public:
         return timestamp_base_ + static_cast<std::uint32_t>(frame_index);
     }
 
-    // 被覆盖而丢弃的帧数（写者视角的累计）：> 0 说明至少有一个读者没跟上。
-    [[nodiscard]] std::uint64_t overwritten_frames() const noexcept
-    {
-        return overwritten_.load(std::memory_order_relaxed);
-    }
 
 private:
     std::uint32_t bytes_per_frame_;
     std::size_t capacity_frames_;
     std::vector<std::byte> buffer_;
     std::atomic<std::uint64_t> written_ { 0 };
-    std::atomic<std::uint64_t> overwritten_ { 0 };
     std::uint32_t timestamp_base_ { 0 };
 };
 

@@ -257,7 +257,7 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
         } else {
             drain();
         }
-        if (!queue_.empty()) {
+        if (has_pending()) {
             if (paced) {
                 // 队列未空但未到发送时刻：睡到下一时刻（间隔有界，stop 至多
                 // 晚一个 packet 周期被观察到；期间到达的新帧留在队列里摊平）。
@@ -278,7 +278,7 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
         }
 
         const auto observed = wake_generation_.load(std::memory_order_acquire);
-        if (queue_.empty() && !st.stop_requested()) {
+        if (!has_pending() && !st.stop_requested()) {
             const auto cv_enter = std::chrono::steady_clock::now();
             wake_generation_.wait(observed, std::memory_order_acquire);
             note_max_ns(cv_dur_max_ns_, std::chrono::steady_clock::now() - cv_enter);
@@ -324,7 +324,7 @@ void AudioNetworkDispatcher::drain_paced(
     // （正常路径的发送速率 == 到达速率，队列永远不会自己排空），代价是
     // (阈值-1) 个包周期的**永久**附加延迟。语义见 runtime_config.h 的
     // DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS。
-    if (queue_.size_slots() >= catchup_depth_slots_
+    if (pending_slots() >= catchup_depth_slots_
         && !catchup_active_.load(std::memory_order_relaxed)) {
         catchup_active_.store(true, std::memory_order_relaxed);
         note_catchup_entry();
@@ -343,7 +343,7 @@ void AudioNetworkDispatcher::drain_paced(
             note_batch(1);
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
-            if (queue_.size_slots() <= catchup_low_water_slots_) {
+            if (pending_slots() <= catchup_low_water_slots_) {
                 catchup_active_.store(false, std::memory_order_relaxed);
                 // 追赶改变了节奏，回到正常表时以当前媒体时间重锚。
                 schedule_reanchor_ = true;
@@ -353,7 +353,7 @@ void AudioNetworkDispatcher::drain_paced(
                 + pacing_interval_ / config::DISPATCH_PACING_CATCHUP_SPEEDUP;
 #if AQUA_SERVER_RT_DEBUG_LOG
             log_trace_fmt("ServerRT catchup send: queue_left={} catchup_active={}",
-                queue_.size_slots(), catchup_active_.load(std::memory_order_relaxed));
+                pending_slots(), catchup_active_.load(std::memory_order_relaxed));
 #endif
         } else {
             // 队列已空：退出追赶，交回正常绝对时刻表。
@@ -609,6 +609,49 @@ AudioNetworkDispatcher::WindowStats AudioNetworkDispatcher::take_window_stats() 
     return stats;
 }
 
+bool AudioNetworkDispatcher::take_frame(audio::AudioFrame& out, std::uint64_t& enqueue_ns,
+    std::uint32_t& depth) noexcept
+{
+    if (block_ring_ == nullptr || !ring_packetizer_) {
+        // 旧路径：帧队列（SPSC）。depth 由队列给出。
+        bool ok = false;
+        ok = queue_.consume_one_timed(
+            [&](const audio::AudioFrame& frame, std::uint64_t enqueued, std::uint32_t depth_now) noexcept {
+                out = frame;
+                enqueue_ns = enqueued;
+                depth = depth_now;
+            });
+        return ok;
+    }
+
+    // 新路径：从共享块环按这条流的帧长切一帧。
+    // 注意 out.data 指向内部缓冲，有效期到下一次 take_frame——发送路径不跨帧持有。
+    const auto slice = ring_packetizer_->next(*block_ring_, ring_frame_buffer_);
+    if (!slice.has_value()) {
+        return false;
+    }
+    out.sequence = slice->first_frame / ring_frame_count_;
+    out.frame_count = slice->frame_count;
+    out.data = std::span<const std::byte>(ring_frame_buffer_.data(),
+        static_cast<std::size_t>(slice->frame_count) * block_ring_->bytes_per_frame());
+    out.timestamp = block_ring_->timestamp_of(slice->first_frame);
+    out.kind = audio::AudioFrameKind::Pcm;
+    // 环没有"入队时刻"这一层：swait 在环模式下不可用（这是有意的取舍，
+    // 帧从采集到发送不再经过队列交接）。
+    enqueue_ns = 0;
+    depth = static_cast<std::uint32_t>(pending_slots());
+    return true;
+}
+
+std::size_t AudioNetworkDispatcher::pending_slots() const noexcept
+{
+    if (block_ring_ == nullptr || !ring_packetizer_) {
+        return queue_.size_slots();
+    }
+    const auto available = block_ring_->available(ring_packetizer_->cursor());
+    return available / (ring_frame_count_ == 0 ? 1 : ring_frame_count_);
+}
+
 bool AudioNetworkDispatcher::send_one() noexcept
 {
     // 单次发送的墙钟耗时（含 encode / make_shared / 入队）：三个调用点共用这一处。
@@ -620,99 +663,104 @@ bool AudioNetworkDispatcher::send_one() noexcept
             note_max_ns(owner.send_max_ns_, std::chrono::steady_clock::now() - enter);
         }
     } send_timer { *this };
-    return queue_.consume_one_timed([this](const audio::AudioFrame& frame,
-                                        std::uint64_t enqueue_ns,
-                                        std::uint32_t depth_at_dequeue) noexcept {
-        note_dequeue_depth(depth_at_dequeue);
-        // 入队到 dispatcher dequeue/start；不含后续 codec encode 和 socket send。
-        if (enqueue_ns != 0) {
-            const auto now_ns = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch())
-                    .count());
-            if (now_ns > enqueue_ns) {
-                const auto wait_ns = now_ns - enqueue_ns;
-                dispatch_wait_sum_ns_.fetch_add(wait_ns, std::memory_order_relaxed);
-                dispatch_wait_count_.fetch_add(1, std::memory_order_relaxed);
-                std::uint64_t previous = dispatch_wait_max_ns_.load(std::memory_order_relaxed);
-                while (wait_ns > previous
-                    && !dispatch_wait_max_ns_.compare_exchange_weak(previous, wait_ns,
-                        std::memory_order_relaxed, std::memory_order_relaxed)) {
-                }
-                const auto bucket = static_cast<std::size_t>(
-                    std::min<std::uint64_t>(wait_ns / 1000000u, kWaitBuckets - 1));
-                dispatch_wait_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-        try {
-            const auto timestamp = static_cast<std::uint32_t>(
-                frame.timestamp + rtp_timestamp_offset_);
-            refresh_send_streams();
+    audio::AudioFrame frame;
+    std::uint64_t enqueue_ns = 0;
+    std::uint32_t depth = 0;
+    if (!take_frame(frame, enqueue_ns, depth)) {
+        return false;
+    }
 
-            std::size_t payload_bytes = 0;
-            bool encoded = false;
-            bool delivered = false;
-            bool failed = false;
-            if (send_streams_.empty()) {
-                // 没有流表：旧的单流路径（会话编码器 + rtp_ssrc_ + 广播全体）。
-                const auto recipients = emit_stream_frame(legacy_send_stream(), frame, timestamp,
+    note_dequeue_depth(depth);
+    // 入队到 dispatcher dequeue/start；不含后续 codec encode 和 socket send。
+    if (enqueue_ns != 0) {
+        const auto now_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        if (now_ns > enqueue_ns) {
+            const auto wait_ns = now_ns - enqueue_ns;
+            dispatch_wait_sum_ns_.fetch_add(wait_ns, std::memory_order_relaxed);
+            dispatch_wait_count_.fetch_add(1, std::memory_order_relaxed);
+            std::uint64_t previous = dispatch_wait_max_ns_.load(std::memory_order_relaxed);
+            while (wait_ns > previous
+                && !dispatch_wait_max_ns_.compare_exchange_weak(previous, wait_ns,
+                    std::memory_order_relaxed, std::memory_order_relaxed)) {
+            }
+            const auto bucket = static_cast<std::size_t>(
+                std::min<std::uint64_t>(wait_ns / 1000000u, kWaitBuckets - 1));
+            dispatch_wait_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    try {
+        const auto timestamp = static_cast<std::uint32_t>(
+            frame.timestamp + rtp_timestamp_offset_);
+        refresh_send_streams();
+
+        std::size_t payload_bytes = 0;
+        bool encoded = false;
+        bool delivered = false;
+        bool failed = false;
+        if (send_streams_.empty()) {
+            // 没有流表：旧的单流路径（会话编码器 + rtp_ssrc_ + 广播全体）。
+            const auto recipients = emit_stream_frame(legacy_send_stream(), frame, timestamp,
+                payload_bytes);
+            if (recipients < 0) {
+                failed = true;
+            } else {
+                encoded = true;
+                delivered = recipients > 0;
+            }
+        } else {
+            // 流表驱动：每条流独立编码、独立分片、只发给属于它的会话。
+            for (auto& stream : send_streams_) {
+                const auto recipients = emit_stream_frame(stream, frame, timestamp,
                     payload_bytes);
                 if (recipients < 0) {
                     failed = true;
-                } else {
-                    encoded = true;
-                    delivered = recipients > 0;
+                    continue;
                 }
-            } else {
-                // 流表驱动：每条流独立编码、独立分片、只发给属于它的会话。
-                for (auto& stream : send_streams_) {
-                    const auto recipients = emit_stream_frame(stream, frame, timestamp,
-                        payload_bytes);
-                    if (recipients < 0) {
-                        failed = true;
-                        continue;
-                    }
-                    encoded = true;
-                    delivered = delivered || recipients > 0;
-                }
+                encoded = true;
+                delivered = delivered || recipients > 0;
             }
-
-            if (failed) {
-                dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (!encoded) {
-                encode_failures_.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-            frames_encoded_.fetch_add(1, std::memory_order_relaxed);
-            if (log_level_enabled(LogLevel::Trace)) {
-                log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
-                    frame.sequence, payload_bytes);
-            }
-            if (delivered) {
-                frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
-            } else if (!failed) {
-                frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
-            }
-
-            // 媒体时间排程：首帧 / 源断流（时间戳不连续）时重锚；连续帧沿用锚点。
-            const bool contiguous = have_last_sent_
-                && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
-            if (!contiguous) {
-                if (have_last_sent_) {
-                    note_reanchor();
-                }
-                pacing_anchor_wall_ = std::chrono::steady_clock::now();
-                pacing_anchor_ts_ = frame.timestamp;
-                pacing_anchored_ = true;
-            }
-            schedule_reanchor_ = !contiguous;
-            last_sent_timestamp_ = frame.timestamp;
-            have_last_sent_ = true;
-        } catch (...) {
-            encode_failures_.fetch_add(1, std::memory_order_relaxed);
         }
-    });
+
+        if (failed) {
+            dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!encoded) {
+            encode_failures_.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        frames_encoded_.fetch_add(1, std::memory_order_relaxed);
+        if (log_level_enabled(LogLevel::Trace)) {
+            log_trace_fmt("AudioNetworkDispatcher encoded audio frame: seq={} bytes={}",
+                frame.sequence, payload_bytes);
+        }
+        if (delivered) {
+            frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
+        } else if (!failed) {
+            frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        // 媒体时间排程：首帧 / 源断流（时间戳不连续）时重锚；连续帧沿用锚点。
+        const bool contiguous = have_last_sent_
+            && frame.timestamp == last_sent_timestamp_ + queue_.frame_count();
+        if (!contiguous) {
+            if (have_last_sent_) {
+                note_reanchor();
+            }
+            pacing_anchor_wall_ = std::chrono::steady_clock::now();
+            pacing_anchor_ts_ = frame.timestamp;
+            pacing_anchored_ = true;
+        }
+        schedule_reanchor_ = !contiguous;
+        last_sent_timestamp_ = frame.timestamp;
+        have_last_sent_ = true;
+    } catch (...) {
+        encode_failures_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    return true;
 }
 
 AudioNetworkDispatcher::StreamSendState& AudioNetworkDispatcher::legacy_send_stream() noexcept

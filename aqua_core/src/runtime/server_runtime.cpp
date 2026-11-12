@@ -667,6 +667,14 @@ bool ServerRuntime::start()
         caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
         caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
         caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+        if (config_.dispatch_from_block_ring) {
+            // 容量 9600 帧（48 kHz 下 200 ms）：远大于任何一条流的发送滞后。
+            block_ring_.emplace(effective_format_.frame_bytes(), /*capacity_frames=*/9600);
+            block_ring_->set_timestamp_base(static_cast<std::uint32_t>(rtp_timestamp_offset_));
+            dispatcher_.set_block_ring(&*block_ring_, effective_frame_count_);
+            log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames capacity)",
+                block_ring_->capacity_frames());
+        }
         stream_table_.emplace(caps, rtp_ssrc_);
         control_config.streams = &*stream_table_;
         // 发送侧也按同一张表驱动：每条流一个编码器、一个 SSRC、一套序号。
@@ -845,6 +853,10 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.queue.depth_slots = frame_queue_.size_slots();
     // 终身峰值（单调）+ 最近一个 reap 周期（200ms）内的峰值。前者在长跑 server 上
     // 是"历史"（启动突发会把它钉死），后者才是当下的读数。
+    if (block_ring_.has_value()) {
+        snapshot.queue.ring_written_frames = block_ring_->written_frames();
+        snapshot.queue.ring_skipped_frames = dispatcher_.ring_skipped_frames();
+    }
     snapshot.queue.high_watermark_slots = queue_lifetime_peak_slots_.load(std::memory_order_relaxed);
     snapshot.queue.high_watermark_slots_recent = queue_window_peak_slots_.load(std::memory_order_relaxed);
     // 积压的时间维度（快照边界派生）：槽数 × 包周期。没有这一步，depth_slots = 6
@@ -1049,6 +1061,12 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
+        if (block_ring_.has_value()) {
+            // 环模式：帧不进队列，dispatcher 按流自己的帧长从环里切。
+            (void)block_ring_->write(frame.data);
+            dispatcher_.publish_from_realtime(true);
+            return;
+        }
         const auto result = frame_queue_.push(frame, enqueue_ns);
 #if AQUA_SERVER_RT_DEBUG_LOG
         log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",
