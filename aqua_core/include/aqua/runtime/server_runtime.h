@@ -42,10 +42,10 @@ namespace aqua::runtime {
 // 设备变化由 CaptureManager 按候选链重建采集端点（capture_switching_design.md），
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
-    // 发送侧数据源（V4 P3，多打包时长的前置改造）：
-    //   false = 帧队列（旧路径，一帧一个槽，slot 语义仍是权威）
-    //   true  = 共享 PCM 块环 + 每流切分（新路径，帧边界由流自己决定）
-    // 两者输出应逐字节一致；切换期用同一个 e2e 基线对比。
+    // 发送侧数据源（V4 P3）：
+    //   false = 帧队列（默认）：一条流一种帧长，节奏由媒体时间锚定，实测更平滑
+    //   true  = 共享 PCM 块环 + 每流切分：能按流切不同帧长，但唤醒抖动更直接地
+    //           体现在到达节奏上（见 doc/architecture_v4_proposal.md 的 P3 记录）
     bool dispatch_from_block_ring = false;
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
@@ -236,8 +236,8 @@ private:
     net::UdpServer udp_;
     audio::CaptureTimeline timeline_;
     audio::AudioFrameQueue frame_queue_;
-    // 块环数据源（config_.dispatch_from_block_ring 启用）。optional：容量依赖
-    // start 时才定稿的 effective_format_。
+    // 块环数据源（服务端唯一路径）。optional：容量依赖 start 时才定稿的
+    // effective_format_。
     std::optional<audio::AudioBlockRing> block_ring_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<net::ControlServer> control_;

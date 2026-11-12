@@ -369,6 +369,13 @@ private:
     bool take_frame(audio::AudioFrame& out, std::uint64_t& enqueue_ns,
         std::uint32_t& depth) noexcept;
     [[nodiscard]] std::size_t pending_slots() const noexcept;
+    // 追赶模式看的"积压压力"：**只有帧队列有意义**。块环里天然积压着一个采集
+    // 块的量（读者本来就该落后写者），把环里的帧数当积压会让追赶模式永久开启
+    // ——实测每帧都以 3 倍速发出，对端表现为持续欠载。
+    [[nodiscard]] std::size_t backlog_slots() const noexcept
+    {
+        return block_ring_ != nullptr ? 0u : queue_.size_slots();
+    }
     // 环模式下"下一条流该发的时刻"：排程直接跟各流自己的时刻，而不是固定间隔。
     [[nodiscard]] std::chrono::steady_clock::time_point next_stream_due() const noexcept;
     [[nodiscard]] bool has_pending() const noexcept { return pending_slots() > 0; }

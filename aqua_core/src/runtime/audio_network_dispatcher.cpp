@@ -277,6 +277,19 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
             continue;
         }
 
+        // 块环模式：即使"暂时没有整帧可发"，也睡到下一条流该发的时刻，而不是挂在
+        // 唤醒代数上空等下一次采集推送。采集是 10 ms 一块，而帧是 2 ms 一包——
+        // 挂在推送上的话，5 帧会一起在下一次推送时才发出去（到达抖动 5~18 ms，
+        // 客户端因此偶发欠载）。
+        if (block_ring_ != nullptr && paced) {
+            const auto due = next_stream_due();
+            const auto now = std::chrono::steady_clock::now();
+            if (due != std::chrono::steady_clock::time_point::max() && due > now) {
+                pace_waiter.wait_until(due);
+                continue;
+            }
+        }
+
         const auto observed = wake_generation_.load(std::memory_order_acquire);
         if (!has_pending() && !st.stop_requested()) {
             const auto cv_enter = std::chrono::steady_clock::now();
@@ -324,7 +337,7 @@ void AudioNetworkDispatcher::drain_paced(
     // （正常路径的发送速率 == 到达速率，队列永远不会自己排空），代价是
     // (阈值-1) 个包周期的**永久**附加延迟。语义见 runtime_config.h 的
     // DISPATCH_PACING_CATCHUP_LOW_WATER_SLOTS。
-    if (pending_slots() >= catchup_depth_slots_
+    if (backlog_slots() >= catchup_depth_slots_
         && !catchup_active_.load(std::memory_order_relaxed)) {
         catchup_active_.store(true, std::memory_order_relaxed);
         note_catchup_entry();
@@ -343,7 +356,7 @@ void AudioNetworkDispatcher::drain_paced(
             note_batch(1);
             catchup_drains_.fetch_add(1, std::memory_order_relaxed);
             paced_sends_.fetch_add(1, std::memory_order_relaxed);
-            if (pending_slots() <= catchup_low_water_slots_) {
+            if (backlog_slots() <= catchup_low_water_slots_) {
                 catchup_active_.store(false, std::memory_order_relaxed);
                 // 追赶改变了节奏，回到正常表时以当前媒体时间重锚。
                 schedule_reanchor_ = true;

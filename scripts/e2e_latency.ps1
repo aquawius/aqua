@@ -75,6 +75,10 @@ param(
     # 这是 V4 起的主旋钮：F 由 server 用会话采样率派生，与 MTU 解耦。
     [double]$PacketDurationMs = 0,
 
+    # 只给**服务端**的额外参数（例如 --dispatch-source=ring）。与 -ExtraArgs 分开：
+    # 后者是客户端的，混用会让一个端点收到不认识的选项而直接退出。
+    [string[]]$ServerExtraArgs = @(),
+
     [int]$SkipStartupSec = 5,
 
     # 让 store 成为唯一持时窗口（只追加 --playout-store；**不加** --jb-no-rate-control，
@@ -280,6 +284,7 @@ try {
             '--codec', $Codec, '--log-level', 'info', '--log-file', $serverLog)
         if ($PacketFrames -gt 0) { $srvArgs += @('--audio-packet-frames', "$PacketFrames") }
 if ($PacketDurationMs -gt 0) { $srvArgs += @('--packet-duration-ms', "$PacketDurationMs") }
+        if ($ServerExtraArgs.Count -gt 0) { $srvArgs += $ServerExtraArgs }
         if (-not [string]::IsNullOrWhiteSpace($CaptureDeviceId)) {
             $srvArgs += @('--capture-device-id', $CaptureDeviceId)
         }
