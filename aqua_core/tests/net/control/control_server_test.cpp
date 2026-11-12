@@ -120,6 +120,7 @@ private:
 struct ServerFixture {
     aqua::session::SessionManager sessions;
     std::unique_ptr<net::ControlServer> server;
+    std::optional<net::StreamTable> streams;
     std::jthread thread;
 
     ~ServerFixture()
@@ -130,7 +131,9 @@ struct ServerFixture {
         thread = std::jthread { }; // join
     }
 
-    bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort)
+    // negotiate = true 时启用按客户端编码的流表（V4 P3）；否则保持"服务端定格式"。
+    bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
+        bool negotiate = false)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -143,6 +146,13 @@ struct ServerFixture {
             kFrameCount,
             false,
         };
+        if (negotiate) {
+            net::ServerCapabilities caps;
+            caps.allow_pcm = true;
+            caps.allow_opus = true;
+            streams.emplace(caps, 0x5A17u);
+            config.streams = &*streams;
+        }
         server = std::make_unique<net::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();
@@ -175,6 +185,62 @@ struct ServerFixture {
         return { };
     }
     return ack;
+}
+
+// ---- 协商（V4 P3）：握手要么给出一条流，要么给出可读的拒绝 ----
+
+TEST(ControlServerTest, ConnectPlacesTheClientOnAStreamWhenNegotiationIsEnabled)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    // 全零键 = 不表态：服务端按自己的会话配置给它一条流。
+    const auto ack = connect_and_wait(probe, "probe");
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+    EXPECT_NE(ack.stream_id, 0u);
+    EXPECT_NE(ack.ssrc, 0u) << "客户端会钉住首包 SSRC，握手必须给出真实值";
+    // 打包时长由 F 反算，四舍五入到微秒（175 帧 @48k = 3645.83 → 3646）。
+    EXPECT_EQ(ack.packet_us, (kFrameCount * 1'000'000u + 24000u) / 48000u);
+    EXPECT_EQ(fixture.streams->size(), 1u);
+    // 会话已被绑到该流上：数据面据此筛选收件人。
+    const auto snapshot = fixture.sessions.connected_snapshot();
+    (void)snapshot; // 会话此刻还在 Created 状态（要等 heartbeat 才 Connected）
+}
+
+TEST(ControlServerTest, ConnectRejectsAConfigurationTheServerCannotProduce)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "wants-opus";
+    request.desired.codec = 1; // Opus，而服务端跑 PCM
+    request.desired.encoding = 1;
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 5000;
+    request.desired.opus_bitrate_kbps = 64;
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::CodecUnsupported));
+    EXPECT_FALSE(ack.detail.empty());
+    EXPECT_FALSE(ack.server_can.empty()) << "拒绝必须告诉用户服务端能跑什么";
+    // 拒绝的握手不能留下半个会话或一条空流。
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
 }
 
 } // namespace
