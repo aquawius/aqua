@@ -1,0 +1,42 @@
+#include "aqua/audio/queue/stream_packetizer.h"
+
+#include <algorithm>
+
+namespace aqua::audio {
+
+StreamPacketizer::StreamPacketizer(std::uint32_t frame_count, std::uint32_t bytes_per_frame)
+    : frame_count_(frame_count == 0 ? 1 : frame_count)
+    , bytes_per_frame_(bytes_per_frame == 0 ? 1 : bytes_per_frame)
+{
+}
+
+std::optional<StreamPacketizer::FrameSlice> StreamPacketizer::next(
+    const AudioBlockRing& ring, std::span<std::byte> out) noexcept
+{
+    const auto need_bytes = static_cast<std::size_t>(frame_count_) * bytes_per_frame_;
+    if (out.size() < need_bytes) {
+        return std::nullopt;
+    }
+    // 掉队：环已经把这期间的数据覆盖掉了。跳到最旧可读帧重新对齐，而不是永久卡住。
+    const auto oldest = ring.readable_from_frame();
+    if (cursor_ < oldest) {
+        skipped_frames_ += oldest - cursor_;
+        cursor_ = oldest;
+        ++resyncs_;
+    }
+    if (ring.available(cursor_) < frame_count_) {
+        return std::nullopt;
+    }
+    const auto copied = ring.read(cursor_, out.first(need_bytes));
+    if (copied != frame_count_) {
+        // available() 已经确认够，这里失败只能是并发覆盖；当作"这一拍没有"重试。
+        return std::nullopt;
+    }
+    FrameSlice slice;
+    slice.first_frame = cursor_;
+    slice.frame_count = frame_count_;
+    cursor_ += frame_count_;
+    return slice;
+}
+
+} // namespace aqua::audio

@@ -8,6 +8,7 @@ add_executable(aqua_audio_tests
         audio_packet_sizing_test.cpp
         media_codec_test.cpp
         sample_rate_converter_test.cpp
+    audio_block_ring_test.cpp
         device_set_poller_test.cpp
         playback_format_stage_test.cpp
 )

@@ -42,6 +42,8 @@ add_library(aqua_core_base STATIC
         src/net/address/address_utils.cpp
         src/net/address/ip_family.cpp
         src/audio/codec/media_codec.cpp
+        src/audio/queue/audio_block_ring.cpp
+        src/audio/queue/stream_packetizer.cpp
         src/audio/format/sample_rate_converter.cpp
         src/audio/devices/audio_device_manager_factory.cpp
         src/audio/devices/device_set_poller.cpp
