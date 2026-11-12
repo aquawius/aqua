@@ -19,6 +19,7 @@ set(AQUA_NET_TEST_SOURCES
         udp/udp_client_liveness_test.cpp
         udp/network_frame_test.cpp
         udp/network_frame_boundary_test.cpp
+        udp/frame_assembler_test.cpp
         packet_store_test.cpp
         packet_store_concurrency_test.cpp
         packet_store_audit_test.cpp

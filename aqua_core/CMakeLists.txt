@@ -43,6 +43,7 @@ add_library(aqua_core_base STATIC
         src/audio/devices/device_set_poller.cpp
         src/net/udp/udp_transport.cpp
         src/net/udp/network_frame.cpp
+        src/net/udp/frame_assembler.cpp
         src/net/control/control_protocol.cpp
 )
 
