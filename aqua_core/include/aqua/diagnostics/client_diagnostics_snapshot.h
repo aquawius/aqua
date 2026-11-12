@@ -14,6 +14,7 @@
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_manager.h"
 #include "aqua/audio/playback/playback_state.h"
+#include "aqua/diagnostics/latency_ledger.h"
 #include "aqua/diagnostics/lead_trend.h"
 #include "aqua/net/udp/udp_transport.h"
 #include "aqua/runtime/runtime_state.h"
@@ -413,6 +414,11 @@ struct ClientDiagnosticsSnapshot {
     // 瞬时 lead 每拍都在抖；斜率才区分得开"时钟漂移"（单向、分钟级）、
     // "网络丢包"（伴随 underrun）与"源暂停"（S6 之后不再产生 underrun）。
     LeadTrend::Stats lead_trend;
+
+    // ---- 延迟账本（P4）----
+    // 到达 → 解码 → 存店等待 → 端点缓冲 → 出声。各段互不重叠，总和应与 e2e 对上；
+    // `unaccounted` 就是"有环节没记账"的量化值，应当接近 0。
+    LatencyLedger ledger;
 };
 
 } // namespace aqua::diagnostics

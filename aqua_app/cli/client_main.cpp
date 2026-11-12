@@ -106,6 +106,7 @@ int main(int argc, char** argv)
         line.add_source("jc", [&] { return snapshot_view.render_jc(*snapshot); });
         line.add_source("pb", [&] { return snapshot_view.render_playback(*snapshot, aqua::audio::audio_error_name(client.last_audio_error())); });
         line.add_source("stream", [&] { return snapshot_view.render_stream(*snapshot); });
+    line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });
 
         // 诊断 tick 用独立线程而非 ioc 定时器：即便诊断行已压缩成紧凑块，同步写
         // 控制台（Windows 控制台写可阻塞数 ms ~ 数十 ms）仍会卡住网络收发

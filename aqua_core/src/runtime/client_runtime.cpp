@@ -2297,6 +2297,21 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
         }
         snapshot.jitter_buffer.e2e_ms = snapshot.jitter_buffer.playout_age_ms + endpoint_ms;
+
+        // ---- 延迟账本（P4）----
+        // 互不重叠的四段：解码 / 存店等待 / 端点缓冲；e2e 是独立测出来的总数。
+        // `playout_age_ms` 已经**包含**解码耗时（包到店时解码已完成），所以
+        // store = age - decode；若某天解码移出这条路径，这里会立刻显示为"未归因"。
+        {
+            auto& ledger = snapshot.ledger;
+            ledger.clear();
+            const double decode_ms = snapshot.jitter_buffer.decode_mean_us / 1000.0;
+            ledger.add_info("dec", decode_ms);
+            const double age_ms = snapshot.jitter_buffer.playout_age_ms;
+            ledger.add("store", std::max(0.0, age_ms - decode_ms));
+            ledger.add("ep", endpoint_ms);
+            ledger.set_total(snapshot.jitter_buffer.e2e_ms);
+        }
         se.clock_position_ticks = si.clock_position_ticks;
         se.clock_frequency_hz = si.clock_frequency_hz;
         se.buffer_size_frames = si.buffer_size_frames;

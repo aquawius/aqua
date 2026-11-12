@@ -125,6 +125,44 @@ std::string ServerSnapshotView::render_packetizer(const ServerDiagnosticsSnapsho
     return b.str();
 }
 
+namespace {
+
+    // 账本渲染：`dec=0.87*` 里的 `*` 表示"参考值、不参与求和"（它包在别的段内部）；
+    // 未埋点的段显示 `—`；末尾是 sum / tot / un（未归因，应接近 0）。
+    std::string render_ledger_block(const aqua::diagnostics::LatencyLedger& ledger)
+    {
+        std::string out;
+        char buf[64];
+        for (std::size_t i = 0; i < ledger.count(); ++i) {
+            const auto& stage = ledger.stages()[i];
+            if (!out.empty()) {
+                out += ' ';
+            }
+            out += stage.name;
+            if (!stage.counted) {
+                out += '*';
+            }
+            out += '=';
+            if (!stage.known) {
+                out += "—";
+                continue;
+            }
+            std::snprintf(buf, sizeof(buf), "%.2f", stage.ms);
+            out += buf;
+        }
+        std::snprintf(buf, sizeof(buf), " sum=%.2f tot=%.2f un=%+.2f", ledger.sum_ms(),
+            ledger.total_ms(), ledger.unaccounted_ms());
+        out += buf;
+        return out;
+    }
+
+} // namespace
+
+std::string ServerSnapshotView::render_ledger(const ServerDiagnosticsSnapshot& s) const
+{
+    return render_ledger_block(s.ledger);
+}
+
 std::string ServerSnapshotView::render_queue(const ServerDiagnosticsSnapshot& s) const
 {
     const auto& q = s.queue;
@@ -579,6 +617,11 @@ std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot&
         .field("cb_cost_max_ns", s.playback_ex.callback_cost_max_ns)
         .field("cb_over", s.playback_ex.callback_overruns);
     return b.str();
+}
+
+std::string ClientSnapshotView::render_ledger(const ClientDiagnosticsSnapshot& s) const
+{
+    return render_ledger_block(s.ledger);
 }
 
 std::string ClientSnapshotView::render_stream(const ClientDiagnosticsSnapshot& s) const

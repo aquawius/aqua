@@ -90,6 +90,7 @@ int main(int argc, char** argv)
         line.add_source("dsp", [&] { return snapshot_view.render_dispatcher(*snapshot); });
         line.add_source("net", [&] { return snapshot_view.render_net(*snapshot); });
         line.add_source("sess", [&] { return snapshot_view.render_sessions(*snapshot); });
+        line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });
         // 诊断 tick 用独立线程而非 ioc 定时器：即便诊断行已压缩成紧凑块，同步写
         // 控制台（Windows 控制台写可阻塞数 ms ~ 数十 ms）仍会卡住 tx strand 发包泵
         // 与 session/heartbeat 处理，在链路上制造周期性收包空隙。独立线程承担格式化

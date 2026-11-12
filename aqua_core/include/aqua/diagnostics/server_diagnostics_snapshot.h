@@ -15,6 +15,7 @@
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/capture/capture_manager.h"
+#include "aqua/diagnostics/latency_ledger.h"
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/udp/udp_transport.h"
 #include "aqua/runtime/runtime_state.h"
@@ -292,6 +293,12 @@ struct ServerDiagnosticsSnapshot {
             // 多久（ms，距 created_at）。与上面的活跃年龄是两个不同的量——后者是
             // 锯齿状的，单看它容易误判成"会话在反复重建"。
     } session;
+
+    // ---- 延迟账本（P4）----
+    // 采集块首样本 → 入队 → 出队 → 编码 → 发包。服务端没有独立的总延迟测量，
+    // 所以 total = 各段之和（`total_measured=false`），账本可读但不能当校验；
+    // 端到端的校验在客户端。
+    LatencyLedger ledger;
 };
 
 } // namespace aqua::diagnostics

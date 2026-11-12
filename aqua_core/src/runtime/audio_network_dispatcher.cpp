@@ -461,6 +461,7 @@ AudioNetworkDispatcher::DispatchWaitStats AudioNetworkDispatcher::take_dispatch_
     {
         const auto count = block_age_count_.exchange(0, std::memory_order_relaxed);
         const auto sum = block_age_sum_ns_.exchange(0, std::memory_order_relaxed);
+        stats.block_age_samples = count;
         if (count != 0) {
             stats.block_age_mean_ms = static_cast<double>(sum) / static_cast<double>(count) / 1.0e6;
             const auto target = static_cast<std::uint64_t>(static_cast<double>(count) * 0.99);
@@ -663,6 +664,29 @@ bool AudioNetworkDispatcher::take_frame(audio::AudioFrame& out, std::uint64_t& e
     enqueue_ns = 0;
     depth = static_cast<std::uint32_t>(pending_slots());
     return true;
+}
+
+double AudioNetworkDispatcher::ring_backlog_ms() const noexcept
+{
+    if (block_ring_ == nullptr || stream_format_.sample_rate == 0) {
+        return 0.0;
+    }
+    // 取**最快**的那条流（积压最小）：它代表"发送端此刻最前沿落后写入头多少"。
+    // 慢流的积压天然更大（它的帧更长），用它会把账本里的等待时间算大。
+    std::uint64_t best_frames = 0;
+    bool found = false;
+    for (const auto& stream : send_streams_) {
+        if (!stream.packetizer) {
+            continue;
+        }
+        const auto frames = block_ring_->available(stream.packetizer->cursor());
+        if (!found || frames < best_frames) {
+            best_frames = frames;
+            found = true;
+        }
+    }
+    const auto frames = found ? best_frames : 0;
+    return static_cast<double>(frames) * 1000.0 / static_cast<double>(stream_format_.sample_rate);
 }
 
 std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_stream_due() const noexcept

@@ -41,6 +41,8 @@ public:
     std::string render_dispatcher(const ServerDiagnosticsSnapshot& s) const;
     std::string render_net(const ServerDiagnosticsSnapshot& s) const;
     std::string render_sessions(const ServerDiagnosticsSnapshot& s) const;
+    // 延迟账本：各段 + sum/tot/un，见 latency_ledger.h 的语义约定。
+    std::string render_ledger(const ServerDiagnosticsSnapshot& s) const;
 
 private:
     audio::AudioCaptureSource capture_source_;
@@ -93,6 +95,7 @@ public:
     std::string render_playback(const ClientDiagnosticsSnapshot& s,
         std::string_view last_audio_error_name) const;
     std::string render_stream(const ClientDiagnosticsSnapshot& s) const;
+    std::string render_ledger(const ClientDiagnosticsSnapshot& s) const;
 
 private:
     // net 模块

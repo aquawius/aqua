@@ -933,10 +933,35 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.dispatch_wait_p99_ms = wait.p99_ms;
         snapshot.dispatcher.dispatch_wait_max_ms = wait.max_ms;
         snapshot.dispatcher.block_age_ms = wait.block_age_mean_ms;
+
         snapshot.dispatcher.block_age_p99_ms = wait.block_age_p99_ms;
         const auto enc = dispatcher_.take_encode_timing();
         snapshot.dispatcher.encode_mean_us = enc.mean_us;
         snapshot.dispatcher.encode_p99_us = enc.p99_us;
+        // ---- 延迟账本（P4）----
+        // 采集块首样本 → 入队（block_age）→ 出队（dispatch_wait）→ 编码（enc）。
+        // 服务端没有独立的总延迟测量，所以 total 只是各段之和：账本可读，但不是校验。
+        // 端到端的校验在客户端（e2e 是独立测量值）。
+        {
+            auto& ledger = snapshot.ledger;
+            ledger.clear();
+            // 块龄没有样本时是"不知道"，不是"零延迟"：渲染成 —，且不计入求和。
+            if (wait.block_age_samples > 0) {
+                ledger.add("blk", snapshot.dispatcher.block_age_ms);
+            } else {
+                ledger.add_unknown("blk");
+            }
+            // 两种数据源的"等待"不是同一个量：队列模式是 enqueue→dequeue，
+            // 环模式是"已写入但还没被取走"的音频时长（积压）。名字区分开，
+            // 免得把两个不同定义的数放在同一栏里比较。
+            if (block_ring_.has_value()) {
+                ledger.add("lag", dispatcher_.ring_backlog_ms());
+            } else {
+                ledger.add("wait", snapshot.dispatcher.dispatch_wait_ms);
+            }
+            ledger.add("enc", snapshot.dispatcher.encode_mean_us / 1000.0);
+            ledger.add("send", snapshot.dispatcher.send_max_ms);
+        }
         snapshot.dispatcher.encode_max_us = enc.max_us;
         const auto win = dispatcher_.take_window_stats();
         snapshot.dispatcher.enq_post_p50 = win.enq_post_p50;
@@ -1139,6 +1164,11 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         if (block_ring_.has_value()) {
             // 环模式：帧不进队列，dispatcher 按流自己的帧长从环里切。
             (void)block_ring_->write(frame.data);
+            // 账本的 blk：块首样本被采集 → 此刻写入环。ring 路径没有"入队"这一步，
+            // 但块龄仍然是"引擎块大小对延迟的直接贡献"，必须记。
+            if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
+                dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
+            }
             dispatcher_.publish_from_realtime(true);
             return;
         }

@@ -207,6 +207,9 @@ public:
         // 块龄：引擎块大小对延迟的直接贡献（采集→入队）。
         double block_age_mean_ms = 0.0;
         double block_age_p99_ms = 0.0;
+        // 本窗口采到的块龄样本数。0 = **没有埋点**（例如后端不提供 qpc），
+        // 这时 mean 也是 0，但含义是"不知道"而不是"零延迟"——账本据此渲染 "—"。
+        std::uint64_t block_age_samples = 0;
     };
     [[nodiscard]] DispatchWaitStats take_dispatch_wait_stats() const noexcept;
     // ---- 窗口观测（P0：解释小包 swait 上升用） ----
@@ -337,6 +340,9 @@ public:
     // 由发送线程累加到原子量上：诊断线程读 vectors（send_streams_）是数据竞争，
     // 而且早先这里读的是**兜底**切分器，恒为 0——那让"ring_skip=0"变成了
     // "这个计数器不可能非零"，用它证明"环没丢数据"是无效的。
+    // 环里"已写入但还没被任何流取走"的音频时长（ms）：这是 ring 路径上
+    // "帧在缓冲区里等了多久"的等价量，账本用它代替队列的 dispatch_wait。
+    [[nodiscard]] double ring_backlog_ms() const noexcept;
     [[nodiscard]] std::uint64_t ring_skipped_frames() const noexcept
     {
         return ring_skipped_total_.load(std::memory_order_relaxed);
