@@ -35,12 +35,16 @@
 namespace aqua::net {
 
 inline constexpr std::uint16_t kProtocolMagic = 0x4151; // 'A''Q'
-inline constexpr std::uint8_t kProtocolVersion = 2;
+inline constexpr std::uint8_t kProtocolVersion = 3;
 inline constexpr std::size_t kFrameHeaderBytes = 8;
 inline constexpr std::size_t kMaxBodyBytes = 4096;
 inline constexpr std::size_t kMaxClientNameBytes = 128;
 inline constexpr std::size_t kMaxAddressBytes = 64;
 inline constexpr std::size_t kMaxDetailBytes = 256;
+// 握手协商的上限：候选格式最多 4 个（desired + 3 个次选），能力清单最多 4 条。
+inline constexpr std::size_t kMaxStreamCandidates = 4;
+inline constexpr std::size_t kMaxServerCanEntries = 4;
+inline constexpr std::size_t kMaxCapabilityEntryBytes = 96;
 
 enum class MessageType : std::uint8_t {
     Invalid = 0,
@@ -141,9 +145,27 @@ inline constexpr std::uint32_t kTimelineMarkers = 1U << 2; // 能处理零负载
 inline constexpr std::uint32_t kKnownMask = kOpus | kTcpMedia | kTimelineMarkers;
 } // namespace capability
 
+// 握手用的流配置（wire 表示）。与 aqua::net::StreamKey 同构，但不引用它：
+// control_protocol 是纯编解码，不应依赖 stream_table 的实现类型。
+struct WireStreamKey {
+    std::uint8_t codec = 0; // audio::MediaCodecKind
+    std::uint8_t encoding = 0; // audio::AudioEncoding
+    std::uint32_t sample_rate = 0;
+    std::uint32_t channels = 0;
+    std::uint32_t packet_us = 0;
+    std::uint32_t opus_bitrate_kbps = 0;
+
+    [[nodiscard]] bool operator==(const WireStreamKey&) const = default;
+};
+
 struct ConnectRequest {
     std::string client_name;
     std::uint32_t capabilities = 0;
+    // 按优先级排列：desired 必须成功，否则依次退让到 acceptable。
+    // 旧客户端的这两个字段全零（= 什么都不要求），服务端按自己的默认值下发。
+    WireStreamKey desired { };
+    std::vector<WireStreamKey> acceptable;
+    std::uint32_t max_datagram_bytes = 0; // 0 = 客户端不关心
 };
 
 // 握手成功的响应。**只带客户端推不出来的东西**（D9）：
@@ -161,6 +183,16 @@ struct ConnectAck {
     std::uint8_t codec = 0; // audio::MediaCodecKind 的线上取值
     bool timeline_filler = false;
     std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
+    // ---- 协商结果（v3）----
+    // 服务端唯一权威：stream_id/ssrc 由它分配，frame_count 与 packet_us 是**实际**值。
+    std::uint32_t stream_id = 0;
+    std::uint32_t ssrc = 0;
+    std::uint32_t packet_us = 0;
+    std::uint32_t opus_bitrate_kbps = 0; // 实际生效值（可能被钳位）
+    // 拒绝原因（StreamReject 的线上值）；0 = 接受。
+    std::uint8_t reject_reason = 0;
+    // 服务端实际能提供的配置（拒绝时填写，供 GUI 让用户改）。
+    std::vector<std::string> server_can;
 };
 
 // ---- TCP 媒体通道（S8）----

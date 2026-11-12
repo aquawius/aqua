@@ -1,4 +1,5 @@
 #include "aqua/net/control/control_protocol.h"
+#include "aqua/net/control/stream_table.h"
 
 #include <gtest/gtest.h>
 
@@ -185,13 +186,16 @@ TEST(ControlProtocolTest, ConnectRoundTripsPinnedBytes)
     request.capabilities = 0x00000005;
 
     const auto wire = net::encode_message(request);
-    // 手算：8B 头 + [u16 len=3]["abc"] + [u32 caps=5]
-    ASSERT_EQ(wire.size(), 8u + 2u + 3u + 4u);
+    // 手算（v3）：8B 头 + [u16 len=3]["abc"] + [u32 caps=5]
+    //   + desired 键 18B（全零 = 不要求）
+    //   + [u8 acceptable_count=0] + [u32 max_datagram_bytes=0]
+    ASSERT_EQ(wire.size(), 8u + 2u + 3u + 4u + 18u + 1u + 4u);
     EXPECT_EQ(wire[3], std::byte { 0x01 }); // Connect
     EXPECT_EQ(wire[8], std::byte { 0x03 });
     EXPECT_EQ(wire[9], std::byte { 0x00 });
     EXPECT_EQ(wire[10], std::byte { 'a' });
     EXPECT_EQ(wire[13], std::byte { 0x05 });
+    // desired 键的第一字节 = codec（全零 = 客户端没提要求）。
     EXPECT_EQ(wire[16], std::byte { 0x00 });
 
     const auto frame = net::split_frame(view(wire));
@@ -423,6 +427,81 @@ TEST(ControlProtocolTest, MediaFrameBodyIsTheRawRtpFrame)
     // 空媒体帧不成立：源静默由 PT=98 表达，而不是零字节。
     MediaFrame empty;
     EXPECT_FALSE(decode_message({ }, empty));
+}
+
+// ---- 握手协商字段（v3）----
+
+TEST(ControlProtocolTest, ConnectCarriesDesiredAndAlternatives)
+{
+    net::ConnectRequest request;
+    request.client_name = "pc";
+    request.capabilities = net::capability::kOpus;
+    request.desired.codec = 1; // Opus
+    request.desired.encoding = 1;
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 5000;
+    request.desired.opus_bitrate_kbps = 64;
+    request.acceptable.push_back(request.desired);
+    request.acceptable.back().packet_us = 10000;
+    request.max_datagram_bytes = 1400;
+
+    const auto wire = net::encode_message(request);
+    const auto frame = net::split_frame(view(wire));
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectRequest decoded;
+    ASSERT_TRUE(net::decode_message(frame->body, decoded));
+    EXPECT_EQ(decoded.desired, request.desired);
+    ASSERT_EQ(decoded.acceptable.size(), 1u);
+    EXPECT_EQ(decoded.acceptable[0].packet_us, 10000u);
+    EXPECT_EQ(decoded.max_datagram_bytes, 1400u);
+}
+
+TEST(ControlProtocolTest, ConnectAckCarriesTheStreamTheServerDecided)
+{
+    net::ConnectAck ack;
+    ack.status = net::StatusCode::Ok;
+    ack.session_id = 7;
+    ack.udp_port = 50000;
+    ack.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
+    ack.frame_count = 96;
+    ack.codec = 0;
+    ack.stream_id = 3;
+    ack.ssrc = 0xAABBCCDDu;
+    ack.packet_us = 2000;
+    ack.server_can = { "pcm: any rate", "opus: 48000 Hz" };
+
+    const auto wire = net::encode_message(ack);
+    const auto frame = net::split_frame(view(wire));
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck decoded;
+    ASSERT_TRUE(net::decode_message(frame->body, decoded));
+    EXPECT_EQ(decoded.stream_id, 3u);
+    EXPECT_EQ(decoded.ssrc, 0xAABBCCDDu);
+    EXPECT_EQ(decoded.packet_us, 2000u);
+    EXPECT_EQ(decoded.reject_reason, 0u);
+    ASSERT_EQ(decoded.server_can.size(), 2u);
+    EXPECT_EQ(decoded.server_can[0], "pcm: any rate");
+}
+
+TEST(ControlProtocolTest, ConnectAckCarriesARejectionAndWhatTheServerCanDo)
+{
+    net::ConnectAck ack;
+    ack.status = net::StatusCode::InvalidArgument;
+    ack.reject_reason = static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported);
+    ack.detail = "opus accepts 2.5/5/10/20/40/60 ms";
+    ack.server_can = { "opus: 2.5/5/10/20/40/60 ms" };
+
+    const auto wire = net::encode_message(ack);
+    const auto frame = net::split_frame(view(wire));
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck decoded;
+    ASSERT_TRUE(net::decode_message(frame->body, decoded));
+    EXPECT_EQ(decoded.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(decoded.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported));
+    EXPECT_EQ(decoded.detail, "opus accepts 2.5/5/10/20/40/60 ms");
+    ASSERT_EQ(decoded.server_can.size(), 1u);
 }
 
 } // namespace

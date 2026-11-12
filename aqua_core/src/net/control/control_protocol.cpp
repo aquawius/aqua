@@ -247,13 +247,46 @@ std::optional<FrameView> split_frame(std::span<const std::byte> wire) noexcept
 
 // ---- Connect ----
 
+namespace {
+
+    // WireStreamKey 的线格式：codec u8、encoding u8、rate u32、channels u32、packet_us u32、
+    // opus kbps u32（固定 18 字节，顺序即协议）。
+    void write_key(Writer& w, const WireStreamKey& key)
+    {
+        w.u8(key.codec);
+        w.u8(key.encoding);
+        w.u32(key.sample_rate);
+        w.u32(key.channels);
+        w.u32(key.packet_us);
+        w.u32(key.opus_bitrate_kbps);
+    }
+
+    bool read_key(Reader& r, WireStreamKey& key)
+    {
+        return r.u8(key.codec) && r.u8(key.encoding) && r.u32(key.sample_rate)
+            && r.u32(key.channels) && r.u32(key.packet_us) && r.u32(key.opus_bitrate_kbps);
+    }
+
+} // namespace
+
 std::vector<std::byte> encode_message(const ConnectRequest& msg)
 {
     Writer w;
     // 未知能力位照原样上线：能力位是**前向兼容**的，服务端只取自己认识的位
     // （capability::kKnownMask），不认识的位不得成为编码失败的理由。
-    const bool ok = w.str(msg.client_name, kMaxClientNameBytes);
+    bool ok = w.str(msg.client_name, kMaxClientNameBytes);
     w.u32(msg.capabilities);
+    // 协商字段（v3）：候选数量有上限，超出的部分不静默截断，而是编码失败。
+    if (msg.acceptable.size() > kMaxStreamCandidates) {
+        ok = false;
+    }
+    write_key(w, msg.desired);
+    w.u8(static_cast<std::uint8_t>(
+        std::min(msg.acceptable.size(), kMaxStreamCandidates)));
+    for (std::size_t i = 0; i < msg.acceptable.size() && i < kMaxStreamCandidates; ++i) {
+        write_key(w, msg.acceptable[i]);
+    }
+    w.u32(msg.max_datagram_bytes);
     return finish(message_type_of(msg), w, ok);
 }
 
@@ -261,7 +294,23 @@ bool decode_message(std::span<const std::byte> body, ConnectRequest& out)
 {
     Reader r(body);
     ConnectRequest msg;
-    if (!r.str(msg.client_name, kMaxClientNameBytes) || !r.u32(msg.capabilities) || !r.empty()) {
+    if (!r.str(msg.client_name, kMaxClientNameBytes) || !r.u32(msg.capabilities)) {
+        return false;
+    }
+    std::uint8_t acceptable_count = 0;
+    if (!read_key(r, msg.desired) || !r.u8(acceptable_count)) {
+        return false;
+    }
+    if (acceptable_count > kMaxStreamCandidates) {
+        return false;
+    }
+    msg.acceptable.resize(acceptable_count);
+    for (auto& key : msg.acceptable) {
+        if (!read_key(r, key)) {
+            return false;
+        }
+    }
+    if (!r.u32(msg.max_datagram_bytes) || !r.empty()) {
         return false;
     }
     out = std::move(msg);
@@ -282,6 +331,19 @@ std::vector<std::byte> encode_message(const ConnectAck& msg)
     w.u8(msg.codec);
     w.u8(msg.timeline_filler ? 1 : 0);
     ok = w.str(msg.detail, kMaxDetailBytes) && ok;
+    // 协商结果（v3）。
+    w.u32(msg.stream_id);
+    w.u32(msg.ssrc);
+    w.u32(msg.packet_us);
+    w.u32(msg.opus_bitrate_kbps);
+    w.u8(msg.reject_reason);
+    if (msg.server_can.size() > kMaxServerCanEntries) {
+        ok = false;
+    }
+    w.u8(static_cast<std::uint8_t>(std::min(msg.server_can.size(), kMaxServerCanEntries)));
+    for (std::size_t i = 0; i < msg.server_can.size() && i < kMaxServerCanEntries; ++i) {
+        ok = w.str(msg.server_can[i], kMaxCapabilityEntryBytes) && ok;
+    }
     return finish(message_type_of(msg), w, ok);
 }
 
@@ -292,7 +354,23 @@ bool decode_message(std::span<const std::byte> body, ConnectAck& out)
     std::uint8_t filler = 0;
     if (!read_status(r, msg.status) || !r.u32(msg.session_id) || !r.u16(msg.udp_port)
         || !read_format(r, msg.format) || !r.u32(msg.frame_count) || !r.u8(msg.codec)
-        || !r.u8(filler) || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
+        || !r.u8(filler) || !r.str(msg.detail, kMaxDetailBytes)) {
+        return false;
+    }
+    // 协商结果（v3）。
+    std::uint8_t server_can_count = 0;
+    if (!r.u32(msg.stream_id) || !r.u32(msg.ssrc) || !r.u32(msg.packet_us)
+        || !r.u32(msg.opus_bitrate_kbps) || !r.u8(msg.reject_reason)
+        || !r.u8(server_can_count) || server_can_count > kMaxServerCanEntries) {
+        return false;
+    }
+    msg.server_can.resize(server_can_count);
+    for (auto& entry : msg.server_can) {
+        if (!r.str(entry, kMaxCapabilityEntryBytes)) {
+            return false;
+        }
+    }
+    if (!r.empty()) {
         return false;
     }
     msg.timeline_filler = filler != 0;
