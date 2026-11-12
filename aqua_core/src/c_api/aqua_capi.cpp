@@ -380,6 +380,33 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        // 按名字取段：账本是通用的"段列表"，这里不假设顺序。
+        const auto stage_ms = [&s](std::string_view name) {
+            const auto* stage = s.ledger.find(name);
+            return (stage != nullptr && stage->known) ? stage->ms : 0.0;
+        };
+        *out = aqua_client_ledger_t { };
+        out->field_count = AQUA_LEDGER_FIELD_COUNT;
+        out->total_ms = s.ledger.total_ms();
+        out->sum_ms = s.ledger.sum_ms();
+        out->unaccounted_ms = s.ledger.unaccounted_ms();
+        out->decode_ms = stage_ms("dec");
+        out->store_ms = stage_ms("store");
+        // 端点缓冲：客户端是 ep；服务端没有端点概念，留 0。
+        out->endpoint_ms = stage_ms("ep");
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out)
 {

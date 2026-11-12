@@ -78,6 +78,17 @@ public:
         return total_measured_ ? total_ms_ - sum_ms() : 0.0;
     }
 
+    // 按名字取一段（capi 搬运用）。名字是静态字面量，比较的是指针内容值。
+    [[nodiscard]] const LedgerStage* find(std::string_view name) const noexcept
+    {
+        for (std::size_t i = 0; i < count_; ++i) {
+            if (stages_[i].name == name) {
+                return &stages_[i];
+            }
+        }
+        return nullptr;
+    }
+
     [[nodiscard]] const LedgerStage* stages() const noexcept { return stages_; }
     [[nodiscard]] std::size_t count() const noexcept { return count_; }
     [[nodiscard]] double total_ms() const noexcept

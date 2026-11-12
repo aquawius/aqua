@@ -245,6 +245,24 @@ led{dec*=0.87 store=16.3 ep=4.2 sum=21.4 tot=21.6 un=+0.2}
 **为什么区分 `—` 和 `0`**：块龄在部分后端拿不到时间戳（本机 WASAPI 的
 `qpc_position=0`），此时它是"不知道"；渲染成 `0.00` 会让 `un` 假性变小，账本失去意义。
 
+## 5.6 模块化诊断：跨 Android 边界的契约
+
+诊断字段原本只有一条扁平数组（`aqua_client_diagnostics_t`）跨 JNI，Kotlin 按**绝对下标**
+解码。加一个字段会移动其后所有下标；C 头 / JNI 写入序 / Kotlin 解码三处不同步时，表现
+是"整块静默丢弃"或"读到错位数据"。
+
+**新约定**（每个模块一份，互不影响）：
+
+1. 结构体第一个字段是 `field_count`，等于 `AQUA_<MODULE>_FIELD_COUNT`；
+2. JNI 返回 `LongArray(field_count)`：`[0] = field_count`，其后按声明顺序；
+3. Kotlin 用 `[0]` 校验，字段数不足时按已读部分截断（新 core + 旧 UI 不崩）；
+4. 加字段只改本组四处：C 头、capi 搬运、JNI 写入、Kotlin 本组解码。
+
+时间量跨 JNI 用**微秒**（整毫秒会把 0.87 ms 截成 0，账本里最关键的零头就没了）。
+
+已迁移：`ledger`（`aqua_client_get_ledger` / `nativeGetLedger` / `AquaLedger`）。
+待迁移：`net` / `jb` / `playback` / `stream` / `state`（扁平数组暂时保留，两者并存）。
+
 ## 6. 快照口径
 
 `ServerDiagnosticsSnapshot` / `ClientDiagnosticsSnapshot` 是一次性聚合：各字段为独立的原子近似读，跨字段不保证同一时刻一致，

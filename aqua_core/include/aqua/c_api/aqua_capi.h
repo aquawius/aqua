@@ -505,6 +505,33 @@ typedef struct {
 #define AQUA_DIAGNOSTICS_FIELD_COUNT \
     (AQUA_DIAGNOSTICS_BASE_FIELD_COUNT + AQUA_DIAGNOSTICS_TAIL_FIELD_COUNT)
 
+// =====================================================================
+// 模块化诊断：延迟账本（**新分组的模板**，加字段请照此格式）
+//
+// 为什么不再往上面那条扁平数组里塞：那条数组由 Kotlin 按**绝对下标**解码，
+// 加一个字段会移动其后所有下标；C 头 / JNI 写入序 / Kotlin 解码三处不同步时，
+// 表现是"整块静默丢弃"或"读到错位数据"（2026-10-19 出过同类事故）。
+//
+// 新分组的契约（每个模块一份，互不影响）：
+//   1. 结构体**第一个字段**是 field_count，等于 AQUA_<MODULE>_FIELD_COUNT；
+//   2. JNI 返回 LongArray(field_count + 1)：[0] = field_count，其后按声明顺序；
+//   3. Kotlin 侧用 [0] 校验，字段数不足时按已读部分截断（新 core + 旧 UI 不崩）；
+//   4. 加字段只改本组四处：C 头、capi 搬运、JNI 写入、Kotlin 本组解码。
+//
+// 延迟账本的语义见 doc/diagnostics.md §5.5：各段之和 + 未归因 = 总延迟。
+// ---------------------------------------------------------------------
+#define AQUA_LEDGER_FIELD_COUNT 7
+
+typedef struct {
+    uint32_t field_count; // = AQUA_LEDGER_FIELD_COUNT（Kotlin 用它校验）
+    double total_ms; // 独立测量的总延迟；服务端无独立测量时等于 sum
+    double sum_ms; // 各段之和（只含参与求和的段）
+    double unaccounted_ms; // total - sum，应接近 0；偏大 = 有环节没埋点
+    double decode_ms; // 参考值（包在 store 段内部，不参与求和）
+    double store_ms; // 存店等待（客户端）/ 采集块龄（服务端）
+    double endpoint_ms; // 端点缓冲；服务端为环积压或队列等待
+} aqua_client_ledger_t;
+
 // ---- 连接结果（start 成功后有效）----
 
 typedef struct {
@@ -560,6 +587,10 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 // 填充诊断快照。out 为 NULL 或 handle 非法返回 AQUA_ERR_INVALID_ARGUMENT。
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
+
+// 填充延迟账本（模块化诊断的独立分组，与上面的扁平数组互不影响）。
+// out 为 NULL 或 handle 非法返回 AQUA_ERR_INVALID_ARGUMENT。
+int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* out);
 
 // ---- 播放设备切换（playback_switching_design.md §9）----
 

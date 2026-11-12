@@ -90,6 +90,14 @@ object AquaNative {
     /** 诊断快照 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 166)；handle 无效时返回 null。 */
     external fun nativeGetDiagnostics(handle: Long): LongArray?
 
+    /**
+     * 延迟账本（模块化诊断的独立分组）。
+     *
+     * 与 [nativeGetDiagnostics] 不同，**不受扁平字段数契约约束**：返回的数组自带长度
+     * （`raw[0]` = 本组字段数，时间量为微秒）。加字段只改本组，不会移动其它模块的下标。
+     */
+    external fun nativeGetLedger(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

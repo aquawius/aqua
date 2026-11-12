@@ -77,6 +77,17 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(diag.playback.pull_calls, 0U);
     EXPECT_EQ(aqua_client_get_diagnostics(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 延迟账本是**独立的模块分组**：自带 field_count，不受扁平数组契约影响。
+    aqua_client_ledger_t ledger { };
+    ASSERT_EQ(aqua_client_get_ledger(client, &ledger), AQUA_OK);
+    EXPECT_EQ(ledger.field_count, AQUA_LEDGER_FIELD_COUNT);
+    // 未连接时没有测量值：账本是自洽的空账本（各段之和 == 总和 == 0）。
+    EXPECT_DOUBLE_EQ(ledger.total_ms, ledger.sum_ms);
+    EXPECT_DOUBLE_EQ(ledger.unaccounted_ms, 0.0);
+    EXPECT_EQ(ledger.total_ms, 0.0);
+    EXPECT_EQ(aqua_client_get_ledger(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(aqua_client_get_ledger(nullptr, &ledger), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

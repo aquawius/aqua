@@ -480,6 +480,46 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 延迟账本：**模块化诊断的分组模板**。
+//
+// 返回 LongArray(field_count + 1)：[0] = field_count，其后按 C 结构体声明顺序。
+// Kotlin 用 [0] 校验并按已读部分截断——旧 UI 遇到新 core 不会崩，只是看不到新字段。
+// 分组的意义：加字段只影响本函数与本组 Kotlin 解码，不会移动扁平数组里其它模块的下标。
+jlongArray nativeGetLedger(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_ledger_t ledger { };
+    if (aqua_client_get_ledger(client, &ledger) != AQUA_OK) {
+        return nullptr;
+    }
+    // 布局：[0] = field_count，其后是**除 field_count 之外**的字段，按声明顺序。
+    // 所以数组长度 = field_count 本身（1 个头部 + 6 个 double）。
+    static_assert(AQUA_LEDGER_FIELD_COUNT == 7,
+        "加字段后需同步本函数、Kotlin AquaLedger 的解码与 AQUA_LEDGER_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_LEDGER_FIELD_COUNT);
+    // 时间量按**微秒**上线：整毫秒会把 0.87 ms 截成 0，账本里最关键的"零头"就没了。
+    // Kotlin 侧除回 1000（AquaLedger.LONG_SCALE）。
+    const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };
+    const jlong values[AQUA_LEDGER_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_LEDGER_FIELD_COUNT), // [0] 头部
+        us(ledger.total_ms),
+        us(ledger.sum_ms),
+        us(ledger.unaccounted_ms),
+        us(ledger.decode_ms),
+        us(ledger.store_ms),
+        us(ledger.endpoint_ms),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr; // OOM 已抛出
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 jintArray nativeGetConnectResult(JNIEnv* env, jobject, jlong handle)
 {
     auto* client = as_client(handle);
@@ -661,6 +701,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetLastErrorName) },
     { "nativeGetDiagnostics", "(J)[J",
         reinterpret_cast<void*>(&nativeGetDiagnostics) },
+    { "nativeGetLedger", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetLedger) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",
