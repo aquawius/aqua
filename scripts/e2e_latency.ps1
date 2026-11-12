@@ -71,6 +71,10 @@ param(
     # 但包率翻倍（Opus 240=5ms、PCM 120=2.5ms 是实测的低延迟取值）。
     [int]$PacketFrames = 0,
 
+    # 服务端的打包时长（毫秒）。0 = 不传（沿用 --audio-packet-frames / auto-F）。
+    # 这是 V4 起的主旋钮：F 由 server 用会话采样率派生，与 MTU 解耦。
+    [double]$PacketDurationMs = 0,
+
     [int]$SkipStartupSec = 5,
 
     # 让 store 成为唯一持时窗口（只追加 --playout-store；**不加** --jb-no-rate-control，
@@ -275,6 +279,7 @@ try {
             '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
             '--codec', $Codec, '--log-level', 'info', '--log-file', $serverLog)
         if ($PacketFrames -gt 0) { $srvArgs += @('--audio-packet-frames', "$PacketFrames") }
+if ($PacketDurationMs -gt 0) { $srvArgs += @('--packet-duration-ms', "$PacketDurationMs") }
         if (-not [string]::IsNullOrWhiteSpace($CaptureDeviceId)) {
             $srvArgs += @('--capture-device-id', $CaptureDeviceId)
         }
