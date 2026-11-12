@@ -47,6 +47,9 @@ struct ServerCapabilities {
     std::uint32_t max_datagram_bytes = 1400;
     bool allow_pcm = true;
     bool allow_opus = true;
+    // 是否支持**每条流自己的打包时长**。为 false 时第二条流必须与会话同帧几何
+    // （帧队列只能供一种帧长）；为 true 时由块环按流切帧。
+    bool per_stream_packet_duration = false;
     // Opus 的硬约束：48 kHz、1–2 声道、合法帧长、码率范围。
     std::uint32_t opus_rate = 48000;
     std::uint32_t opus_max_channels = 2;

@@ -390,8 +390,17 @@ void AudioNetworkDispatcher::drain_paced(
         }
         ++batch;
         const auto sent_at = std::chrono::steady_clock::now();
-        next_send = schedule_reanchor_ ? (sent_at + pacing_interval_)
-                                     : next_send_from_media(sent_at);
+        // 环模式：下一条该发的时刻由各流自己的时刻表决定（不同周期并存时，
+        // 固定间隔会把慢流的发包挤掉——实测 700/s 的需求只发出 591/s）。
+        if (block_ring_ != nullptr) {
+            const auto due = next_stream_due();
+            next_send = due == std::chrono::steady_clock::time_point::max()
+                ? sent_at + pacing_interval_
+                : due;
+        } else {
+            next_send = schedule_reanchor_ ? (sent_at + pacing_interval_)
+                                           : next_send_from_media(sent_at);
+        }
         paced_sends_.fetch_add(1, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
         ++paced_batch;
@@ -643,10 +652,33 @@ bool AudioNetworkDispatcher::take_frame(audio::AudioFrame& out, std::uint64_t& e
     return true;
 }
 
+std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_stream_due() const noexcept
+{
+    auto earliest = std::chrono::steady_clock::time_point::max();
+    for (const auto& stream : send_streams_) {
+        if (stream.packetizer) {
+            earliest = std::min(earliest, stream.next_send);
+        }
+    }
+    return earliest;
+}
+
 std::size_t AudioNetworkDispatcher::pending_slots() const noexcept
 {
     if (block_ring_ == nullptr || !ring_packetizer_) {
         return queue_.size_slots();
+    }
+    if (!send_streams_.empty()) {
+        std::size_t best = 0;
+        for (const auto& stream : send_streams_) {
+            if (!stream.packetizer) {
+                continue;
+            }
+            const auto frames = block_ring_->available(stream.packetizer->cursor());
+            const auto count = frames / (stream.frame_count == 0 ? 1 : stream.frame_count);
+            best = std::max(best, count);
+        }
+        return best;
     }
     const auto available = block_ring_->available(ring_packetizer_->cursor());
     return available / (ring_frame_count_ == 0 ? 1 : ring_frame_count_);
@@ -663,6 +695,72 @@ bool AudioNetworkDispatcher::send_one() noexcept
             note_max_ns(owner.send_max_ns_, std::chrono::steady_clock::now() - enter);
         }
     } send_timer { *this };
+    // 块环模式：每条流按**自己的帧长**在自己的时刻切一帧、编一帧、发一帧。
+    // 这正是"同一条采集流服务 2 ms 与 5 ms 两种周期"的实现点。
+    if (block_ring_ != nullptr) {
+        refresh_send_streams();
+        if (send_streams_.empty()) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        bool sent = false;
+        std::size_t payload_bytes = 0;
+        bool delivered = false;
+        bool failed = false;
+        for (auto& stream : send_streams_) {
+            if (!stream.packetizer || now < stream.next_send) {
+                continue;
+            }
+            const auto slice = stream.packetizer->next(*block_ring_, stream.frame_buffer);
+            if (!slice.has_value()) {
+                continue; // 这条流还没攒够一帧
+            }
+            audio::AudioFrame ring_frame;
+            ring_frame.sequence = slice->first_frame / (stream.frame_count == 0 ? 1 : stream.frame_count);
+            ring_frame.frame_count = slice->frame_count;
+            ring_frame.data = std::span<const std::byte>(stream.frame_buffer.data(),
+                static_cast<std::size_t>(slice->frame_count) * block_ring_->bytes_per_frame());
+            ring_frame.timestamp = block_ring_->timestamp_of(slice->first_frame);
+            ring_frame.kind = audio::AudioFrameKind::Pcm;
+            const auto timestamp = static_cast<std::uint32_t>(
+                ring_frame.timestamp + rtp_timestamp_offset_);
+            const auto recipients = emit_stream_frame(stream, ring_frame, timestamp, payload_bytes);
+            if (recipients < 0) {
+                failed = true;
+            } else {
+                delivered = delivered || recipients > 0;
+            }
+            // 自己的时刻表：按本流周期推进（不跟全局排程混在一起）。
+            const auto period = std::chrono::nanoseconds(
+                static_cast<std::int64_t>(stream.frame_count) * 1'000'000'000
+                / static_cast<std::int64_t>(stream_format_.sample_rate == 0 ? 48000
+                                                                            : stream_format_.sample_rate));
+            // 按**计划**推进而不是按"现在"推进：用 now 会把每次唤醒的抖动
+            // 累加进周期里，平均发包率会稳定低于标称值（实测 2 ms 流只发出 484/s）。
+            stream.next_send += period;
+            if (stream.next_send < now - period * 4) {
+                // 落后太多（停顿/断流）：就地重锚，避免追赶风暴。
+                stream.next_send = now + period;
+            }
+            last_sent_timestamp_ = ring_frame.timestamp;
+            have_last_sent_ = true;
+            sent = true;
+        }
+        if (failed) {
+            dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!sent) {
+            return false;
+        }
+        frames_encoded_.fetch_add(1, std::memory_order_relaxed);
+        if (delivered) {
+            frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
+        } else if (!failed) {
+            frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
+        }
+        return true;
+    }
+
     audio::AudioFrame frame;
     std::uint64_t enqueue_ns = 0;
     std::uint32_t depth = 0;
@@ -799,6 +897,7 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
         return;
     }
     // 重建：保留同 id 流已建立的编码器与序号（编码器是有状态的，不能每拍新建）。
+    auto min_period = std::chrono::nanoseconds::max();
     std::vector<StreamSendState> next;
     next.reserve(entries.size());
     for (const auto& entry : entries) {
@@ -816,20 +915,65 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
                 ? encoder_.get()
                 : state.owned.get();
         }
+        // 块环模式：每条流按自己的帧长建切分器（帧长来自流表，已由协商定好）。
+        if (block_ring_ != nullptr) {
+            state.frame_count = entry.frame_count;
+            const auto existing_pkt = std::ranges::find_if(send_streams_,
+                [&entry](const StreamSendState& s) { return s.stream_id == entry.stream_id; });
+            if (existing_pkt != send_streams_.end()
+                && existing_pkt->frame_count == entry.frame_count && existing_pkt->packetizer) {
+                state.packetizer = std::move(existing_pkt->packetizer);
+                state.frame_buffer = std::move(existing_pkt->frame_buffer);
+                state.next_send = existing_pkt->next_send;
+            } else {
+                state.packetizer = std::make_unique<audio::StreamPacketizer>(
+                    entry.frame_count, block_ring_->bytes_per_frame());
+                state.frame_buffer.assign(
+                    static_cast<std::size_t>(entry.frame_count) * block_ring_->bytes_per_frame(),
+                    std::byte { });
+                state.next_send = std::chrono::steady_clock::now();
+                // 新流从"最旧可读帧"开始，而不是从 0：否则它会以为自己掉队了几百帧。
+                state.packetizer->reset(block_ring_->readable_from_frame());
+                log_info_fmt("dispatcher: ring stream ready id={} frames={} ssrc=0x{:08X} "
+                             "rate={}",
+                    entry.stream_id, entry.frame_count, entry.ssrc, stream_format_.sample_rate);
+            }
+        }
+        // 各流可能周期不同：唤醒节奏必须跟**最快**的那条流，否则它会攒批发送。
+        {
+            const auto rate = stream_format_.sample_rate == 0 ? 48000 : stream_format_.sample_rate;
+            const auto period = std::chrono::nanoseconds(
+                static_cast<std::int64_t>(state.frame_count) * 1'000'000'000
+                / static_cast<std::int64_t>(rate));
+            if (period > std::chrono::nanoseconds::zero()
+                && (min_period == std::chrono::nanoseconds::max() || period < min_period)) {
+                min_period = period;
+            }
+        }
         if (state.encoder == nullptr) {
             // 与会话同 codec 的流复用会话编码器（编码器有状态，且便于 encode 计时口径统一）；
             // 其余流各自建一个。
-            if (encoder_ != nullptr && encoder_->codec() == entry.key.codec) {
+            // 会话编码器只能服务**与会话同帧长**的流：PCM 编码器会校验帧长，
+            // 帧长不同时 encode() 返回空（症状是该流一个包都发不出去，而失败计数
+            // 只在 dispatch_failures 里，看起来像网络问题）。
+            if (encoder_ != nullptr && encoder_->codec() == entry.key.codec
+                && entry.frame_count == stream_frame_count_) {
                 state.encoder = encoder_.get();
             } else {
+                const auto encode_frames = block_ring_ != nullptr ? entry.frame_count
+                                                                  : stream_frame_count_;
                 state.owned = audio::make_media_encoder(entry.key.codec, stream_format_,
-                    stream_frame_count_);
+                    encode_frames);
                 state.encoder = state.owned.get();
             }
         }
         next.push_back(std::move(state));
     }
     send_streams_ = std::move(next);
+    if (block_ring_ != nullptr && min_period != std::chrono::nanoseconds::max()) {
+        // 环模式下由流表决定唤醒节奏。
+        pacing_interval_ = min_period;
+    }
 }
 
 int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
@@ -837,6 +981,7 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
     std::size_t& payload_bytes) noexcept
 {
     if (stream.encoder == nullptr) {
+        log_warn_fmt("dispatcher: stream {} has no encoder", stream.stream_id);
         return -1;
     }
     const auto drop = [this, &stream](std::shared_ptr<const std::vector<std::byte>> packet) noexcept {
@@ -902,6 +1047,8 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
         }
         const auto recipients = drop(std::move(packet));
         if (!recipients.has_value()) {
+            log_warn_fmt("dispatcher: broadcast failed for stream {} (id={} bytes={} frags={})",
+                stream.stream_id, stream.stream_id, payload.size(), fragment_count);
             return -1;
         }
         fragments_sent_.fetch_add(1, std::memory_order_relaxed);

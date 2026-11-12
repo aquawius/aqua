@@ -386,8 +386,11 @@ namespace {
         const session::StreamProfile& profile, const ConnectRequest& request)
     {
         const StreamKey session_key = stream_key_from_profile(profile);
-        const auto session_can_serve = [&session_key, &profile](const StreamKey& key) {
-            if (key.packet_us != session_key.packet_us) {
+        const bool per_stream_duration = table.capabilities().per_stream_packet_duration;
+        const auto session_can_serve = [&session_key, &profile, per_stream_duration](
+                                           const StreamKey& key) {
+            // 帧时长不同：只有在服务端能按流切帧时才允许（块环数据源）。
+            if (key.packet_us != session_key.packet_us && !per_stream_duration) {
                 return false;
             }
             if (key.sample_rate != session_key.sample_rate
@@ -514,6 +517,9 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     // Opus 包都当成尺寸不符丢掉（症状：rx 正常、af=0、一直播静音）。
                     ack.codec = static_cast<std::uint8_t>(
                         std::to_underlying(outcome.entry.key.codec));
+                    // 帧数也必须报**这条流**的：2 ms 流是 96 帧，不是会话的 240。
+                    // 报错会让客户端的播放在错误的帧长上跑（欠载/丢帧全错位）。
+                    ack.frame_count = outcome.entry.frame_count;
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
                     connection->stream_id = outcome.entry.stream_id;

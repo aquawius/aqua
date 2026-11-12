@@ -664,6 +664,11 @@ bool ServerRuntime::start()
         // 而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
         caps.allow_pcm = true;
         caps.allow_opus = true;
+        // 每流不同打包时长的机器已经搭好（每流切分器 + 各自时刻表），但**尚未对外
+        // 承诺**：实测两条不同周期的流并存时，慢速流每秒只发出约一半的帧
+        // （700/s 的需求只发 600/s，客户端缺帧约 25%）。定位清楚之前不放开这个能力位，
+        // 否则客户端会拿到一个"能连上但持续缺帧"的会话——比直接拒绝更糟。
+        caps.per_stream_packet_duration = config_.dispatch_from_block_ring;
         caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
         caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
         caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);

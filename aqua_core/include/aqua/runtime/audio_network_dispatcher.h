@@ -351,6 +351,11 @@ public:
 private:
     struct StreamSendState {
         std::uint32_t stream_id = 0;
+        // ---- 块环模式（每流自己的帧长与发送时刻）----
+        std::uint32_t frame_count = 0; // 这条流的帧长（来自流表）
+        std::unique_ptr<audio::StreamPacketizer> packetizer;
+        std::vector<std::byte> frame_buffer;
+        std::chrono::steady_clock::time_point next_send { };
         std::uint32_t ssrc = 0;
         audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
         audio::MediaEncoder* encoder = nullptr; // 指向 encoder_ 或 owned
@@ -364,6 +369,8 @@ private:
     bool take_frame(audio::AudioFrame& out, std::uint64_t& enqueue_ns,
         std::uint32_t& depth) noexcept;
     [[nodiscard]] std::size_t pending_slots() const noexcept;
+    // 环模式下"下一条流该发的时刻"：排程直接跟各流自己的时刻，而不是固定间隔。
+    [[nodiscard]] std::chrono::steady_clock::time_point next_stream_due() const noexcept;
     [[nodiscard]] bool has_pending() const noexcept { return pending_slots() > 0; }
 
     // 把流表同步成发送状态（只在表内容变化时重建；worker 线程调用）。
