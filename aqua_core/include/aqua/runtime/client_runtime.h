@@ -159,7 +159,8 @@ struct ClientRuntimeConfig {
 
     // 握手时表达的流偏好（V4 P3）。0 = 不指定：跟随服务端当前配置（旧行为）。
     // 只想换 codec 时只填 request_codec，几何由服务端补齐。
-    std::uint8_t request_codec = 0; // audio::MediaCodecKind
+    // optional：PCM 的枚举值是 0，用 0 表示"不指定"会和"我要 PCM"混为一谈。
+    std::optional<audio::MediaCodecKind> request_codec;
     std::uint32_t request_packet_us = 0;
     std::uint32_t request_opus_bitrate_kbps = 0;
     // TEST ONLY：按序号确定性哈希丢弃收到的音频包（0 = 关闭，零开销）。

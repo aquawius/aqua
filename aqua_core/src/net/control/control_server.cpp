@@ -311,7 +311,7 @@ namespace {
     StreamKey stream_key_from(const WireStreamKey& wire) noexcept
     {
         StreamKey key;
-        key.codec = static_cast<audio::MediaCodecKind>(wire.codec);
+        key.codec = static_cast<audio::MediaCodecKind>(wire.codec - 1);
         key.encoding = static_cast<audio::AudioEncoding>(wire.encoding);
         key.sample_rate = wire.sample_rate;
         key.channels = wire.channels;
@@ -351,7 +351,7 @@ namespace {
     {
         StreamKey key = session;
         if (wire.codec != 0) {
-            key.codec = static_cast<audio::MediaCodecKind>(wire.codec);
+            key.codec = static_cast<audio::MediaCodecKind>(wire.codec - 1);
         }
         if (wire.encoding != 0) {
             key.encoding = static_cast<audio::AudioEncoding>(wire.encoding);
@@ -400,7 +400,12 @@ namespace {
             if (key.codec == session_key.codec) {
                 return key.encoding == session_key.encoding;
             }
-            // 换 codec：只支持 Opus（PCM 之外的唯一编码器），编码器接受 s16/f32。
+            // 换 codec 有两种方向，都要支持，否则规则是单行道：
+            //   PCM 流 ← Opus 会话：直通，但位深必须与会话一致（不做位深转换）；
+            //   Opus 流 ← PCM 会话：编码器接受 s16/f32，且帧长必须是合法 Opus 帧长。
+            if (key.codec == audio::MediaCodecKind::Pcm) {
+                return key.encoding == session_key.encoding;
+            }
             if (key.codec != audio::MediaCodecKind::Opus) {
                 return false;
             }

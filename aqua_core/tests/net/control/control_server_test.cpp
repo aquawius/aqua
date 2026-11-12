@@ -133,7 +133,8 @@ struct ServerFixture {
 
     // negotiate = true 时启用按客户端编码的流表（V4 P3）；否则保持"服务端定格式"。
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
-        bool negotiate = false, std::uint32_t frame_count = kFrameCount)
+        bool negotiate = false, std::uint32_t frame_count = kFrameCount,
+        audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -142,7 +143,7 @@ struct ServerFixture {
         config.udp_port = udp_port;
         config.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
-            audio::MediaCodecKind::Pcm,
+            codec,
             frame_count,
             false,
         };
@@ -219,7 +220,7 @@ TEST(ControlServerTest, ConnectRejectsAConfigurationTheServerCannotProduce)
     ASSERT_TRUE(probe.connected());
     net::ConnectRequest request;
     request.client_name = "wants-opus";
-    request.desired.codec = 1; // Opus，而服务端跑 PCM
+    request.desired.codec = 2; // Opus（线上值 = 枚举 +1），而服务端跑 PCM
     request.desired.encoding = 1;
     request.desired.sample_rate = 48000;
     request.desired.channels = 2;
@@ -262,7 +263,7 @@ TEST(ControlServerTest, ASecondClientCanTakeAnotherCodecOnTheSameFrameGeometry)
     ASSERT_TRUE(opus_probe.connected());
     net::ConnectRequest request;
     request.client_name = "opus-client";
-    request.desired.codec = 1; // Opus
+    request.desired.codec = 2; // Opus（线上值 = 枚举 +1）
     request.desired.encoding = 1; // s16（Opus 接受）
     request.desired.sample_rate = 48000;
     request.desired.channels = 2;
@@ -283,6 +284,40 @@ TEST(ControlServerTest, ASecondClientCanTakeAnotherCodecOnTheSameFrameGeometry)
     EXPECT_EQ(fixture.streams->size(), 2u);
     // 会话分别绑在各自的流上（数据面据此筛选收件人）。
     EXPECT_EQ(fixture.sessions.session_count(), 2u);
+}
+
+// 换 codec 必须是双向的：Opus 会话也要能服务只要 PCM 的客户端。
+// 单行道规则（只允许 PCM 会话 → Opus 流）会让"服务器已开 Opus、某台客户端解不动
+// Opus"这种最常见的混用直接连不上，而服务端明明有 PCM 样本可以直接直通。
+TEST(ControlServerTest, AnOpusServerCanAlsoServeAPcmClient)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Opus));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "wants-pcm";
+    request.desired.codec = 1; // 线上值 1 = PCM（枚举 +1）：明确要 PCM，不是"不表态"
+    request.desired.encoding = 3; // PCM_F32LE，与会话一致
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+    EXPECT_EQ(ack.codec, 0u) << "回传的 codec 必须是 PCM，不是会话的 Opus";
+    // 表里只有这一条 PCM 流：会话自己的 Opus 流只有在**有客户端订阅**时才存在，
+    // 而这里唯一的客户端要的是 PCM。
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    const auto& entry = fixture.streams->entries().front();
+    EXPECT_EQ(entry.key.codec, aqua::audio::MediaCodecKind::Pcm);
+    EXPECT_EQ(entry.key.packet_us, 5000u); // 与会话同帧几何（240 帧 @48k）
+    EXPECT_NE(entry.ssrc, 0u);
 }
 
 } // namespace

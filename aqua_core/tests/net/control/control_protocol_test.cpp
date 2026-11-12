@@ -436,7 +436,7 @@ TEST(ControlProtocolTest, ConnectCarriesDesiredAndAlternatives)
     net::ConnectRequest request;
     request.client_name = "pc";
     request.capabilities = net::capability::kOpus;
-    request.desired.codec = 1; // Opus
+    request.desired.codec = 2; // Opus（线上值 = 枚举 +1）
     request.desired.encoding = 1;
     request.desired.sample_rate = 48000;
     request.desired.channels = 2;
@@ -502,6 +502,32 @@ TEST(ControlProtocolTest, ConnectAckCarriesARejectionAndWhatTheServerCanDo)
         static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported));
     EXPECT_EQ(decoded.detail, "opus accepts 2.5/5/10/20/40/60 ms");
     ASSERT_EQ(decoded.server_can.size(), 1u);
+}
+
+// 线上的 codec 字段是"枚举 +1"，0 留给"不指定"。这条用例把它钉死：
+// 一旦有人把 PCM 写成 0，"我要 PCM"就会退化成"我不表态"——服务端跑 Opus 时
+// 客户端会静默拿到 Opus，而它明明要的是 PCM。
+TEST(ControlProtocolTest, CodecOnTheWireIsEnumPlusOneSoZeroMeansUnspecified)
+{
+    net::ConnectRequest request;
+    request.client_name = "c";
+    for (std::uint8_t wire_codec : { std::uint8_t { 1 }, std::uint8_t { 2 } }) {
+        request.desired.codec = wire_codec;
+        const auto wire = net::encode_message(request);
+        const auto frame = net::split_frame(view(wire));
+        ASSERT_TRUE(frame.has_value());
+        net::ConnectRequest decoded;
+        ASSERT_TRUE(net::decode_message(frame->body, decoded));
+        EXPECT_EQ(decoded.desired.codec, wire_codec) << "线上值必须原样往返（1=PCM、2=Opus）";
+    }
+    // 全零 = 不指定（服务端按自己的会话配置决定）。
+    request.desired = net::WireStreamKey { };
+    const auto wire = net::encode_message(request);
+    const auto frame = net::split_frame(view(wire));
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectRequest decoded;
+    ASSERT_TRUE(net::decode_message(frame->body, decoded));
+    EXPECT_EQ(decoded.desired.codec, 0u);
 }
 
 } // namespace

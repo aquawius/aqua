@@ -108,7 +108,9 @@ public:
     // 客户端的流偏好（V4 P3）。0 = 不指定，由服务端用会话配置补齐。
     // 只表达"我想要什么"，不含服务端才能决定的几何（采样率/声道/帧数）。
     struct StreamPreference {
-        std::uint8_t codec = 0; // audio::MediaCodecKind
+        // 想表达"我要哪种 codec"时必须填：PCM 的枚举值是 0，和"不表态"无法区分，
+        // 所以这里用 optional。
+        std::optional<audio::MediaCodecKind> codec;
         std::uint32_t packet_us = 0;
         std::uint32_t opus_bitrate_kbps = 0;
     };

@@ -304,7 +304,7 @@ bool ClientRuntime::start()
         return false;
     }
     net::ControlClient::StreamPreference preference;
-    preference.codec = config_.request_codec;
+    preference.codec = config_.request_codec; // optional<MediaCodecKind> 原样传递
     preference.packet_us = config_.request_packet_us;
     preference.opus_bitrate_kbps = config_.request_opus_bitrate_kbps;
     const auto handshake = control_.connect(

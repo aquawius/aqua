@@ -148,7 +148,10 @@ inline constexpr std::uint32_t kKnownMask = kOpus | kTcpMedia | kTimelineMarkers
 // 握手用的流配置（wire 表示）。与 aqua::net::StreamKey 同构，但不引用它：
 // control_protocol 是纯编解码，不应依赖 stream_table 的实现类型。
 struct WireStreamKey {
-    std::uint8_t codec = 0; // audio::MediaCodecKind
+    // audio::MediaCodecKind **+1**：0 表示"不指定"，因为 PCM 本身就是枚举的 0，
+    // 直接写枚举值会让"我要 PCM"和"我不表态"变成同一个字节（那样一个 Opus 服务端
+    // 会把明确要 PCM 的客户端当成没意见，然后给它 Opus）。
+    std::uint8_t codec = 0;
     std::uint8_t encoding = 0; // audio::AudioEncoding
     std::uint32_t sample_rate = 0;
     std::uint32_t channels = 0;

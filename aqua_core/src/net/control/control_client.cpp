@@ -120,7 +120,10 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     request_msg.client_name = client_name;
     request_msg.capabilities = capabilities;
     // 只填客户端知道的字段；其余留 0 = "不指定"，由服务端补齐。
-    request_msg.desired.codec = preference.codec;
+    // 线上编码 = 枚举 +1，0 留给"不指定"。
+    request_msg.desired.codec = preference.codec.has_value()
+        ? static_cast<std::uint8_t>(std::to_underlying(*preference.codec) + 1)
+        : 0;
     request_msg.desired.packet_us = preference.packet_us;
     request_msg.desired.opus_bitrate_kbps = preference.opus_bitrate_kbps;
 

@@ -140,9 +140,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         {
             const auto codec_name = result["request-codec"].as<std::string>();
             if (codec_name == "pcm") {
-                config.request_codec = 0;
+                config.request_codec = aqua::audio::MediaCodecKind::Pcm;
             } else if (codec_name == "opus") {
-                config.request_codec = 1;
+                config.request_codec = aqua::audio::MediaCodecKind::Opus;
             } else if (!codec_name.empty()) {
                 std::cerr << "invalid --request-codec: expected pcm|opus or empty\n";
                 return ParseOutcome::Error;
