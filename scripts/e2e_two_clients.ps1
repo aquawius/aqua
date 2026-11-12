@@ -31,6 +31,11 @@
 param(
     [int]$Seconds = 20,
     [double]$PacketDurationMs = 5,
+    # 服务端数据源：queue（默认，一种帧长）或 ring（每条流可不同帧长）。
+    [ValidateSet('queue', 'ring')][string]$DispatchSource = 'queue',
+    # 第二个客户端请求的打包时长（ms）。0 = 不请求（跟服务端一致）。
+    # 非 0 时必须配合 -DispatchSource ring，否则服务端会在握手阶段正确拒绝。
+    [double]$SecondClientPacketMs = 0,
     [int]$ServerPort = 50091,
     [int]$UdpPort = 50092,
     [string]$BuildDir = 'cmake_build/windows-x64-debug/aqua_app/Debug',
@@ -52,12 +57,14 @@ try {
     $pcmLog = Join-Path $OutDir "pcm-$stamp.log"
     $opusLog = Join-Path $OutDir "opus-$stamp.log"
 
-    Write-Host "服务端：PCM @ ${PacketDurationMs} ms，端口 $ServerPort"
-    $server = Start-Process -FilePath $serverExe -ArgumentList @(
+    Write-Host "服务端：PCM @ ${PacketDurationMs} ms（数据源 $DispatchSource），端口 $ServerPort"
+    $srvArgs = @(
         '--ipv4', '0.0.0.0', '--ipv6', 'none',
         '--tcp-port', "$ServerPort", '--udp-port', "$UdpPort",
         '--codec', 'pcm', '--packet-duration-ms', "$PacketDurationMs",
-        '--log-level', 'info', '--log-file', $serverLog) -PassThru -WindowStyle Hidden
+        '--log-level', 'info', '--log-file', $serverLog)
+    if ($DispatchSource -eq 'ring') { $srvArgs += '--dispatch-source=ring' }
+    $server = Start-Process -FilePath $serverExe -ArgumentList $srvArgs -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 2
 
     Write-Host '客户端 A：不表态（跟随服务端 → PCM）'
@@ -67,12 +74,22 @@ try {
         '--log-level', 'info', '--log-file', $pcmLog) -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 1
 
-    Write-Host '客户端 B：请求 Opus（同一帧几何）'
-    $opus = Start-Process -FilePath $clientExe -ArgumentList @(
-        '--rpc-ip', '127.0.0.1', '--rpc-port', "$ServerPort",
-        '--client-name', 'opus-b', '--media-transport', 'udp', '--playout-store',
-        '--log-level', 'info', '--log-file', $opusLog,
-        '--request-codec=opus') -PassThru -WindowStyle Hidden
+    if ($SecondClientPacketMs -gt 0) {
+        Write-Host "客户端 B：请求 $SecondClientPacketMs ms（同一 codec，不同帧长）"
+        $bArgs = @(
+            '--rpc-ip', '127.0.0.1', '--rpc-port', "$ServerPort",
+            '--client-name', 'dur-b', '--media-transport', 'udp', '--playout-store',
+            '--log-level', 'info', '--log-file', $opusLog,
+            "--request-packet-ms=$SecondClientPacketMs")
+    } else {
+        Write-Host '客户端 B：请求 Opus（同一帧几何）'
+        $bArgs = @(
+            '--rpc-ip', '127.0.0.1', '--rpc-port', "$ServerPort",
+            '--client-name', 'opus-b', '--media-transport', 'udp', '--playout-store',
+            '--log-level', 'info', '--log-file', $opusLog,
+            '--request-codec=opus')
+    }
+    $opus = Start-Process -FilePath $clientExe -ArgumentList $bArgs -PassThru -WindowStyle Hidden
 
     Write-Host "采样 $Seconds 秒..."
     Start-Sleep -Seconds $Seconds
@@ -105,7 +122,21 @@ try {
     $srvDf = Get-Counter $serverLog 'dsp' 'df'
     $srvEf = Get-Counter $serverLog 'dsp' 'ef'
 
-    $frameRate = 1000.0 / $PacketDurationMs
+    # 期望包率 = 帧率 × 每帧分片数。PCM 每帧字节数由几何决定（48 kHz 立体声 f32 = 8 B/帧），
+    # 超过 1400 B 就分片；Opus 一帧一个包。
+    function Get-ExpectedPps([double]$durationMs, [bool]$isPcm) {
+        $frameRate = 1000.0 / $durationMs
+        if (-not $isPcm) { return $frameRate }
+        $frames = [math]::Floor(48000 * $durationMs / 1000.0)
+        $bytes = $frames * 8
+        $frags = [math]::Ceiling($bytes / 1400.0)
+        return $frameRate * $frags
+    }
+    $pcmDuration = $PacketDurationMs
+    $bIsPcm = ($SecondClientPacketMs -gt 0)
+    $bDuration = if ($bIsPcm) { $SecondClientPacketMs } else { $PacketDurationMs }
+    $pcmExpect = Get-ExpectedPps $pcmDuration $true
+    $bExpect = Get-ExpectedPps $bDuration $bIsPcm
     Write-Host ''
     Write-Host ("{0,-22} {1,12} {2,12}" -f '指标', 'PCM', 'Opus')
     Write-Host ("{0,-22} {1,12:N1} {2,12:N1}" -f '收包率 (pps)', $pcmPps, $opusPps)
@@ -119,14 +150,14 @@ try {
     else {
         # PCM 每帧被切成两个 datagram；Opus 一帧一个包。包率是"流路由是否正确"的证据：
         # 若 PCM 客户端收到 Opus 的包率（≈帧率），说明两条流串了。
-        if ([math]::Abs($pcmPps - (2 * $frameRate)) -gt 0.15 * (2 * $frameRate)) {
-            $failures.Add("PCM 收包率 $pcmPps 偏离 2×帧率（$((2 * $frameRate))）——分片或流路由不对")
+        if ([math]::Abs($pcmPps - $pcmExpect) -gt 0.15 * $pcmExpect) {
+            $failures.Add("客户端 A 收包率 $pcmPps 偏离期望 $([math]::Round($pcmExpect,1))——分片或流路由不对")
         }
-        if ([math]::Abs($opusPps - $frameRate) -gt 0.15 * $frameRate) {
-            $failures.Add("Opus 收包率 $opusPps 偏离帧率（$frameRate）——流路由不对")
+        if ([math]::Abs($opusPps - $bExpect) -gt 0.15 * $bExpect) {
+            $failures.Add("客户端 B 收包率 $opusPps 偏离期望 $([math]::Round($bExpect,1))——流路由不对")
         }
     }
-    foreach ($pair in @(@('PCM', $pcmPlay, $pcmMiss), @('Opus', $opusPlay, $opusMiss))) {
+    foreach ($pair in @(@('A', $pcmPlay, $pcmMiss), @('B', $opusPlay, $opusMiss))) {
         if ($null -eq $pair[1] -or $pair[1] -le 0) { $failures.Add("$($pair[0]) 客户端没有播放") }
         if ($null -ne $pair[2] -and $pair[2] -gt 0) { $failures.Add("$($pair[0]) 客户端缺帧 $($pair[2]) 个") }
     }

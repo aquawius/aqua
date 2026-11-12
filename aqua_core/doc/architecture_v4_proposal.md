@@ -246,8 +246,8 @@ Server → Client : ACCEPT | REJECT
 
 | 场景 | 结果 |
 |---|---|
-| PCM + Opus（同 5 ms） | `scripts/e2e_two_clients.ps1` PASS：400.8 / 200.8 pps，缺帧 0 |
-| PCM 5 ms + PCM 2 ms | 服务端 699.6 帧/s（=200+500），A 缺帧 0、B 缺帧 7 |
+| PCM + Opus（同 5 ms） | `scripts/e2e_two_clients.ps1` PASS：401.1 / 201.0 pps，缺帧 0 |
+| PCM 5 ms + PCM 2 ms | `... -DispatchSource ring -SecondClientPacketMs 2` PASS：400.8 / 500.8 pps，缺帧 0；服务端 694 帧/s |
 | 同配置两客户端 | 共享同一条流（同 `ssrc`），日志可见 |
 | 拒绝路径 | Opus 2 ms / 不同帧几何 → 结构化原因 + `server_can` |
 
