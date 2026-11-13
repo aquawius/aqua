@@ -47,6 +47,30 @@ StreamKey opus_key(std::uint32_t packet_us = 5000, std::uint32_t kbps = 64)
     return key;
 }
 
+// 发送 worker 只在 generation 变化时重取快照。**新建流也必须推进它**，
+// 否则第一条流永远不会被看到——症状是"能连上、完全没声音、服务端 enc=0、
+// UDP 只有心跳"（实测事故，2026-11-13）。
+TEST(StreamTableTest, CreatingAStreamAdvancesTheGeneration)
+{
+    StreamTable t(make_caps());
+    const auto before = t.generation();
+
+    const auto joined = t.join(pcm_key());
+    ASSERT_EQ(joined.reject, aqua::net::StreamReject::None);
+    EXPECT_GT(t.generation(), before) << "新建流没推进 generation，worker 看不到它";
+
+    const auto after_create = t.generation();
+    // 同配置再来一个订阅者（复用）：也要推进。
+    const auto again = t.join(pcm_key());
+    ASSERT_EQ(again.reject, aqua::net::StreamReject::None);
+    EXPECT_TRUE(again.reused);
+    EXPECT_GT(t.generation(), after_create);
+
+    const auto after_reuse = t.generation();
+    (void)t.leave(joined.entry.stream_id);
+    EXPECT_GT(t.generation(), after_reuse) << "离开也可能释放流，必须推进";
+}
+
 TEST(StreamTableTest, SameConfigurationSharesOneStream)
 {
     StreamTable table(make_caps());

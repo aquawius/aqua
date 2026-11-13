@@ -226,6 +226,10 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     entry.frame_count = validation.frame_count;
     entry.subscribers = 1;
     entries_.push_back(entry);
+    // 新建流**必须**也推进 generation：发送 worker 只在 generation 变化时重取快照，
+    // 少了这一行，第一条流永远不会被看到——表现为"能连上、完全没声音、服务端
+    // enc=0/tx 只有心跳"。（订阅者计数变化那条路径已经 publish 过，容易漏这条。）
+    publish();
     out.entry = entry;
     return out;
 }
