@@ -68,8 +68,11 @@ void StreamResampler::push_f32(std::span<const float> in, std::uint32_t frames) 
         buffer_.resize(need);
     }
     const auto count = static_cast<std::size_t>(frames) * channels_;
-    std::copy_n(in.begin(), std::min(count, in.size()), buffer_.begin() + static_cast<std::size_t>(size_) * channels_);
-    size_ += frames;
+    const auto n = std::min(count, in.size());
+    std::copy_n(in.begin(), n, buffer_.begin() + static_cast<std::size_t>(size_) * channels_);
+    // 只前进**真正拷进去的**整帧数：in 比 frames*channels 短时，按 frames 前进会把
+    // 未写入的旧样本当成新数据播出去（静默的错音，不是崩溃）。
+    size_ += static_cast<std::uint32_t>(n / channels_);
 }
 
 void StreamResampler::push_s16(std::span<const std::int16_t> in, std::uint32_t frames) noexcept
@@ -87,7 +90,7 @@ void StreamResampler::push_s16(std::span<const std::int16_t> in, std::uint32_t f
     for (std::size_t i = 0; i < n; ++i) {
         dst[i] = static_cast<float>(in[i]) * (1.0F / 32768.0F);
     }
-    size_ += frames;
+    size_ += static_cast<std::uint32_t>(n / channels_); // 同上：只记实际拷入的整帧
 }
 
 void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept
@@ -133,6 +136,8 @@ void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, d
         ++produced;
     }
     // 输入耗尽时用最后一个样本补齐（正常情况下不会发生：调用方按 frames_needed 推）。
+    // 注意：这里保持的是"最后一个样本的直流"，不是淡出——改成淡出会改变
+    // PlayoutBenchTest 的偏斜收敛曲线（该测试以此为基线），需要单独评估。
     if (produced < out_frames && size_ != 0) {
         const auto last = static_cast<std::size_t>(size_ - 1) * channels_;
         for (auto i = produced; i < out_frames; ++i) {
