@@ -88,8 +88,7 @@ endif ()
 if (AQUA_BUILD_CLIENT_CORE)
     add_library(aqua_client_core STATIC
             src/net/control/control_client.cpp
-        src/net/control/tcp_media_client.cpp
-            src/net/udp/udp_client.cpp
+                src/net/udp/udp_client.cpp
             src/net/packet_store.cpp
 
             src/net/packet_store_audit.cpp
