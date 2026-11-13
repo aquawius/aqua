@@ -110,6 +110,16 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_DOUBLE_EQ(stream.endpoint_latency_ms, 0.0);
     EXPECT_EQ(aqua_client_get_stream_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 网络数据面分组：未连接时计数为 0，但字段数必须正确、且与扁平数组一致。
+    aqua_client_net_diag_t net { };
+    ASSERT_EQ(aqua_client_get_net_diag(client, &net), AQUA_OK);
+    EXPECT_EQ(net.field_count, AQUA_NET_DIAG_FIELD_COUNT);
+    EXPECT_EQ(net.rx_packets, 0U);
+    EXPECT_EQ(net.tx_packets, 0U);
+    EXPECT_EQ(net.udp_family, 0);
+    EXPECT_DOUBLE_EQ(net.estimator_jitter_ms, 0.0);
+    EXPECT_EQ(aqua_client_get_net_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

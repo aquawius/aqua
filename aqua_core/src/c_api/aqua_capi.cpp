@@ -380,6 +380,53 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        const auto& n = s.net;
+        *out = aqua_client_net_diag_t { };
+        out->field_count = AQUA_NET_DIAG_FIELD_COUNT;
+        out->rx_packets = n.transport.rx_packets;
+        out->rx_bytes = n.transport.rx_bytes;
+        out->rx_errors = n.transport.rx_errors;
+        out->rx_unreachable = n.transport.rx_unreachable;
+        out->tx_packets = n.transport.tx_packets;
+        out->tx_bytes = n.transport.tx_bytes;
+        out->tx_errors = n.transport.tx_errors;
+        out->tx_dropped = n.transport.tx_dropped;
+        out->tx_queue_depth = n.transport.tx_queue_depth;
+        out->audio_frames_accepted = n.audio_frames_accepted;
+        out->rx_audio_gap_events = n.rx_audio_sequence_gap_events;
+        out->rx_audio_missing_frames = n.rx_audio_sequence_missing_frames;
+        out->malformed_datagrams = n.malformed_datagrams;
+        out->unexpected_sender_datagrams = n.unexpected_sender_datagrams;
+        out->audio_payload_mismatches = n.audio_payload_mismatches;
+        out->non_audio_datagrams = n.non_audio_datagrams;
+        out->heartbeat_ack_count = n.heartbeat_ack_count;
+        out->heartbeat_ack_misses = n.heartbeat_ack_misses;
+        out->heartbeat_ack_age_ms = n.heartbeat_ack_age_ms;
+        out->heartbeat_failed = n.heartbeat_failed ? 1U : 0U;
+        out->estimator_jitter_ms = n.estimator_jitter_ms;
+        out->estimator_base_delay_ms = n.estimator_base_delay_ms;
+        out->estimator_transit_ms = n.estimator_transit_ms;
+        out->estimator_base_set = s.net_ex.estimator_base_set ? 1U : 0U;
+        out->estimator_packets = s.net_ex.estimator_packets;
+        out->estimator_missing_packets = s.net_ex.estimator_missing_packets;
+        out->estimator_reordered_packets = n.estimator_reordered_packets;
+        out->estimator_duplicate_packets = n.estimator_duplicate_packets;
+        out->estimator_late_packets = n.estimator_late_packets;
+        out->rx_consecutive_errors = s.net_ex.rx_consecutive_errors;
+        out->udp_family = s.net_ex.udp_family;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_stream_diag(const aqua_client_t* client, aqua_client_stream_diag_t* out)
 {
     try {

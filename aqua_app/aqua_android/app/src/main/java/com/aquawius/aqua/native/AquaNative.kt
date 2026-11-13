@@ -108,6 +108,11 @@ object AquaNative {
      */
     external fun nativeGetStreamDiag(handle: Long): LongArray?
 
+    /**
+     * 网络数据面分组：aw[0] = 本组字段数；estimator 的毫秒量以微秒上线。
+     */
+    external fun nativeGetNetDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

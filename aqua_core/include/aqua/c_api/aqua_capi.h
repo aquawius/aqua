@@ -588,6 +588,55 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：网络数据面（net）----
+// 契约同 ledger/state/stream：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 时间量（estimator 的毫秒量）跨 JNI 用微秒；heartbeat_ack_age_ms 本身是整毫秒，原样传。
+// 未纳入本组的 net 字段（estimator step/sentinel/注入丢弃）仍在扁平数组里，
+// 需要时按同一模式加进本组即可——不会影响其它模块。
+#define AQUA_NET_DIAG_FIELD_COUNT 32
+
+typedef struct {
+    uint32_t field_count; // = AQUA_NET_DIAG_FIELD_COUNT
+    // ---- transport 计数 ----
+    uint64_t rx_packets;
+    uint64_t rx_bytes;
+    uint64_t rx_errors; // 真故障（stop 的 aborted 不计）
+    uint64_t rx_unreachable; // 对端不可达噪声（不计入 rx_errors）
+    uint64_t tx_packets;
+    uint64_t tx_bytes;
+    uint64_t tx_errors;
+    uint64_t tx_dropped;
+    uint64_t tx_queue_depth; // 采集时刻的发送队列深度
+    // ---- datagram 分类 ----
+    uint64_t audio_frames_accepted;
+    uint64_t rx_audio_gap_events; // 收到流出现缺口（非直接叫丢包）
+    uint64_t rx_audio_missing_frames;
+    uint64_t malformed_datagrams;
+    uint64_t unexpected_sender_datagrams;
+    uint64_t audio_payload_mismatches;
+    uint64_t non_audio_datagrams;
+    // ---- heartbeat 建连/续命 ----
+    uint64_t heartbeat_ack_count;
+    uint32_t heartbeat_ack_misses; // 当前连续未收到 ACK 数
+    int64_t heartbeat_ack_age_ms; // 距最近一次 ACK（ms）
+    uint32_t heartbeat_failed; // 0/1：liveness 失败锁存
+    // ---- JitterEstimator（纯观测，不驱动 JB）----
+    double estimator_jitter_ms; // RFC 3550 interarrival jitter
+    double estimator_base_delay_ms; // 路径底噪
+    double estimator_transit_ms; // 当前相对 transit
+    uint32_t estimator_base_set; // 0/1：base_delay 是否已确立
+    uint64_t estimator_packets; // 丢包率的分母
+    uint64_t estimator_missing_packets;
+    uint64_t estimator_reordered_packets;
+    uint64_t estimator_duplicate_packets;
+    uint64_t estimator_late_packets;
+    // ---- 接收路径健康 ----
+    uint32_t rx_consecutive_errors; // >0 = 正在指数退避（直接是延迟贡献项）
+    int32_t udp_family; // 0=未知 4=IPv4 6=IPv6
+} aqua_client_net_diag_t;
+
+int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t* out);
+
 // ---- 模块化诊断：输出流几何（stream）----
 // 回答三个问题：输出按什么几何在跑、谁在做重采样、服务端通告了什么。
 // 契约同 ledger/state：首字段 field_count，JNI 返回 LongArray(field_count)。

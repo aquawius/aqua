@@ -480,6 +480,63 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 网络数据面分组（net）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetNetDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_net_diag_t net { };
+    if (aqua_client_get_net_diag(client, &net) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_NET_DIAG_FIELD_COUNT == 32,
+        "加字段后需同步本函数、Kotlin AquaNetDiag 的解码与 AQUA_NET_DIAG_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_NET_DIAG_FIELD_COUNT);
+    const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };
+    const jlong values[AQUA_NET_DIAG_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_NET_DIAG_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(net.rx_packets),
+        static_cast<jlong>(net.rx_bytes),
+        static_cast<jlong>(net.rx_errors),
+        static_cast<jlong>(net.rx_unreachable),
+        static_cast<jlong>(net.tx_packets),
+        static_cast<jlong>(net.tx_bytes),
+        static_cast<jlong>(net.tx_errors),
+        static_cast<jlong>(net.tx_dropped),
+        static_cast<jlong>(net.tx_queue_depth),
+        static_cast<jlong>(net.audio_frames_accepted),
+        static_cast<jlong>(net.rx_audio_gap_events),
+        static_cast<jlong>(net.rx_audio_missing_frames),
+        static_cast<jlong>(net.malformed_datagrams),
+        static_cast<jlong>(net.unexpected_sender_datagrams),
+        static_cast<jlong>(net.audio_payload_mismatches),
+        static_cast<jlong>(net.non_audio_datagrams),
+        static_cast<jlong>(net.heartbeat_ack_count),
+        static_cast<jlong>(net.heartbeat_ack_misses),
+        static_cast<jlong>(net.heartbeat_ack_age_ms),
+        static_cast<jlong>(net.heartbeat_failed),
+        us(net.estimator_jitter_ms), // 微秒
+        us(net.estimator_base_delay_ms),
+        us(net.estimator_transit_ms),
+        static_cast<jlong>(net.estimator_base_set),
+        static_cast<jlong>(net.estimator_packets),
+        static_cast<jlong>(net.estimator_missing_packets),
+        static_cast<jlong>(net.estimator_reordered_packets),
+        static_cast<jlong>(net.estimator_duplicate_packets),
+        static_cast<jlong>(net.estimator_late_packets),
+        static_cast<jlong>(net.rx_consecutive_errors),
+        static_cast<jlong>(net.udp_family),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 输出流几何分组（stream）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetStreamDiag(JNIEnv* env, jobject, jlong handle)
 {
@@ -789,6 +846,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetStateDiag) },
     { "nativeGetStreamDiag", "(J)[J",
         reinterpret_cast<void*>(&nativeGetStreamDiag) },
+    { "nativeGetNetDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetNetDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",
