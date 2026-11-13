@@ -6,7 +6,7 @@
 //
 // 分层约定（**同一个旋钮只有一个名字**）：
 //   - 端口 / 协议默认值归各自的传输模块，本文件不再转定义：
-//       DEFAULT_TCP_PORT / DEFAULT_CLIENT_NAME  -> net/grpc/grpc_config.h
+//       DEFAULT_TCP_PORT / DEFAULT_CLIENT_NAME  -> net/control/control_config.h
 //       DEFAULT_UDP_PORT / MIN_FRAMES_PER_SLOT   -> net/udp/udp_config.h
 //   - Buffer 组件（JB_*）的默认值一律在 audio/buffer/buffer_config.h。
 //     本文件**不为它们起第二个名字**：历史上的

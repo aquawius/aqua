@@ -736,9 +736,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 判据与结构下限一致：包时长 ≥9ms 视为粗槽。
     // 注意：下面的闸门要求 **PCM f32/s16**，所以 Opus 会话的速率执行器是**关**的
     // （旧注释写着"统一启用"，与代码矛盾——已按代码事实改正）。
-    // 历史记录仍有效：粗槽 codec（Opus）在 30/40/60ms 下都有抖动，原因未定位
-    // （见 architecture_v2 §7.8）；在找到能对压缩域做速率修正的实现之前，
-    // Opus 只能靠 target 留余量，不靠慢速追赶。
+    // 速率修正在**解码后的 PCM 域**执行（见 architecture.md §5.4），因此对 PCM 与
+    // Opus 同构。V2 记录的"Opus 只能靠 target 留余量"是旧 JB 在槽层面跳变的结论，
+    // 不适用于 store 路径。
     rate_control_enabled_ = config_.jb_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
