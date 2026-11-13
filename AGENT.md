@@ -6,9 +6,11 @@ Server 负责采集与 UDP 广播，Client 负责 UDP 接收、JitterBuffer 与�
 
 本文件定义维护者、自动化 Agent 和后续开发者必须遵守的工作边界。详细设计以 `aqua_core/doc/` 为准。
 
-> **v2 重构进行中**：`aqua_core/doc/architecture_v2.md` 是路线图与决策记录（S0–S9、D1–D13、I1–I12）。
-> S0/S1 已落地：控制面已换成自有 TCP 协议、gRPC/protobuf 已删除、服务端地址模型已收敛为两地址两端口。
-> 尚未落地的条款（§12 的 codec / resampling 非目标、S2 之后的 StreamProfile/Opus/TCP 媒体）以 roadmap 为准。
+> **v4 已落地**：`aqua_core/doc/architecture_v4_proposal.md` 是当前架构的权威记录
+> （五平面、frames/ms/slot 三种单位、打包时长取代 F、Opus 48000-only、协议 v3 协商）。
+> `architecture_v2.md` 仅作历史参考：其中的"不做 codec/resampling""JB 是唯一 playback buffer"
+> 等结论**已被 v4 推翻**，不要据此判断现状。
+
 
 ## 1. 第一原则：源码、测试、Core 文档是唯一真相
 
@@ -93,27 +95,49 @@ UDP
 
 ```text
 WASAPI Capture RT / MMCSS      ← CaptureManager 持有，故障时重建端点
-    → AudioPacketizer::push
-    → AudioFrameQueue (SPSC)
-    → AudioNetworkDispatcher
-    → UdpServer::broadcast
+    → [仅当会话是 Opus 且设备采样率 ≠ 48k] SampleRateConverter（采集线程内）
+    → CaptureTimeline::push（timestamp + 连续 seq）
+    → 两条发送源之一：
+          ring（默认）：AudioBlockRing → 每流 StreamPacketizer（Dispatcher 内）
+          queue（旧） ：AudioPacketizer → AudioFrameQueue (SPSC) → Dispatcher
+    → Dispatcher：每流自己的编码器 → 分片（≤1400B/片，seq 递增，同帧共享 timestamp）
+    → UdpServer::broadcast_to(stream_id)
 ```
+
+**v4 起的关键变化**（旧的"单一 F、单一编码、无重采样"假设全部作废）：
+
+- **打包时长（ms）是对外真值**，`F` 由 `packet_ms × sample_rate` 派生。CLI 用 `--packet-duration-ms`；
+  旧 `--audio-packet-frames` 仍可用但与之互斥。
+- **PCM 永不重采样**；只有 Opus 需要 48k，此时才在采集线程上转换（`audio/format/sample_rate_converter`）。
+- **每个客户端流可以有自己的编码与分片**（`StreamTable` 协商），`--dispatch-source ring` 下每流独立 packetizer。
+- `--dispatch-source queue` 是旧的单帧几何路径，**仅在其上** 才可能有 `frame_count` 与 `packet_ms` 不一致。
 
 **Packetizer 没有独立线程。** `push()` 在 Capture realtime thread 中执行。不要为了局部功能再引入第二个
 producer；如果需要补静音，应优先让 capture backend 生成与真实 `AudioBlock` 相同语义的输入（欠账驱动的时间轴补偿）。
 
 切换事务（stop → join → start）由 `CaptureManager` 在控制线程执行：packetizer、queue、dispatcher、UDP 与 session 一律不重建。
+**注意（已知缺陷）**：默认设备跟随失败当前会计入重试预算，3 次后**致命停机**；健康会话会被一次插拔耳机带走。
 
 ### 4.3 Client 播放路径
 
 ```text
 UDP receive
-    → JitterBuffer::push
-    → JitterBuffer::pull (playback RT)   ← PlaybackManager 持有后端，故障时重建流
+    → FrameAssembler（重组分片）→ PacketStore（持时窗口）
+    → PlayoutController::pull (playback RT)   ← 默认后端是 store，**不是** JitterBuffer
+    → [PCM 缺槽：重复上一槽 + 逐次减半；Opus：解码器 PLC]
+    → PlaybackFormatStage（会话→端点几何；PCM 直通，Opus 在引擎侧转换）
     → WASAPI / AAudio Playback
 ```
 
-当前 Client 只有一个应用层 playback buffer：JitterBuffer。不要重新引入独立 playback RingBuffer 与第二套水位控制。
+**默认播放后端是 `PacketStore` + `PlayoutController`（`playout_from_store = true`）**；JitterBuffer 只在
+`--legacy-jitter-buffer` 下参与播放（此时诊断里的 jb 组才是有效数据，否则恒为 0——这是设计如此，不是 bug）。
+
+store 路径的不变量：
+
+- 播放头只在 `advance_play_floor_to()` 上推进，**不 reset 生产者侧**；
+- 槽缝/恢复点有 `pcm_fade_ms`（默认 1.33 ms）线性接入；
+- **PCM 缺槽的填充是"重复上一槽"，第一块是满幅**——网络抖动时会听到一声短促的"嘟"（已知缺陷，
+  见 `plcx`/`fill_slots` 计数）。修复方向：首次填充即衰减，而不是原样重复。
 
 ### 4.4 实时路径
 
@@ -171,13 +195,15 @@ Client 的 `--rpc-ip` 必须是具体 IP 字面量（不解析 DNS），因此�
 
 ## 7. 音频格式与 MTU
 
-- Server 一次运行固定 AudioFormat 与 `frame_count`。
-- Client 通过控制面握手的 ConnectAck 获取二者，不自行猜测。
-- UDP Audio payload 必须是完整 AudioFrame，不能在 Aqua 协议层拆分成多个 datagram。
-- UDP audio PCM payload budget 为 1400 bytes（IPv6 1500 MTU 推导 1440，再让 40B 隧道/封装余量）。
-- `frame_count` 必须满足 `F × frame_bytes <= 1400`；auto-F 再与 5ms 包时长上限取小（`UDP_AUDIO_MAX_PACKET_MS`）。
-- 不做隐式 resampling / transcoding。
-- 设备可切换，格式不可变：切换后的流格式必须等于会话格式，否则该候选视为失败（不做转换、不重协商）。
+- **会话格式由服务端在握手时决定**（`AudioFormat` + `frame_count`），客户端从 ConnectAck 获取，不自行猜测。
+- **打包时长（ms）是对外真值**，`frame_count = packet_ms × sample_rate / 1000` 派生；
+  合法时长按 codec 不同（PCM 任意 ≥2 ms；Opus 2.5/5/10/20/40/60 ms）。
+- **音频帧在协议层可以分片**（v4 起）：单帧 payload > 1400 bytes 时切成多片，
+  单片 seq 递增、同帧共享 timestamp；接收侧 `FrameAssembler` 重组。
+  1400 的来源：IPv6 1500 MTU 推 1440，再让 40B 隧道余量。
+- **PCM 零转换**；只有 Opus 会话在设备采样率 ≠ 48k 时于采集线程上做一次 SRC。
+- 设备可切换，**会话格式不可变**：切换后端点格式可以不同（客户端在会话格式上开会话，
+  由 OS 混音器转换）；服务端若不支持则让该候选失败，不重协商。
 
 设备切换的四条不变式（两侧通用）：
 
@@ -296,9 +322,10 @@ aqua_core/doc/modules/source_map.md
 
 ## 12. 当前明确非目标
 
-- codec / compression
-- automatic resampling / transcoding
-- WASAPI Exclusive
+- ~~codec / compression~~ → **Opus 已实现**（`--codec opus`，48k 会话，需 speexdsp 归一采样率）
+- ~~automatic resampling / transcoding~~ → **仅 Opus 路径**在采集线程上做 44.1k/96k/192k → 48k；
+  PCM 仍然零转换，客户端也不做 SRC（端点混音转换由 OS 完成，不计入账本）
+- WASAPI Exclusive（仍未做；客户端 SRC 是它的前置，已明确推迟）
 - runtime **format** hot switching（设备可切换，一次 Server 运行的格式与 F 固定）
 - Server 侧运行期修改采集目标的接口
 - STUN/TURN/ICE
