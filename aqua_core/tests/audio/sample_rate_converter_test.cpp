@@ -34,6 +34,24 @@ SampleRateConverterConfig make_config(std::uint32_t in_rate, std::uint32_t out_r
 }
 
 // 44.1k → 48k：一秒钟的输入应产出约一秒钟的输出（误差只来自 speexdsp 的暂态）。
+// 契约："含换算余数" = 向上取整。按向下取整分配缓冲会短一帧——44.1k 的 88 帧
+// 理论产出 95.78，分配 95 就写不下那一帧（写到 span 之外或丢一帧）。
+TEST(SampleRateConverterTest, OutputFramesForRoundsUpTheRemainder)
+{
+    auto created = SampleRateConverter::create(
+        make_config(44100, 48000, 2, AudioEncoding::PCM_F32LE));
+    ASSERT_TRUE(created.has_value());
+    auto& converter = **created;
+
+    EXPECT_EQ(converter.output_frames_for(88), 96u); // 95.78 → 96
+    EXPECT_EQ(converter.output_frames_for(44100), 48000u); // 整除时不受影响
+    // identity：一进一出，不放大也不截断。
+    auto same = SampleRateConverter::create(
+        make_config(48000, 48000, 2, AudioEncoding::PCM_F32LE));
+    ASSERT_TRUE(same.has_value());
+    EXPECT_EQ((*same)->output_frames_for(37), 37u);
+}
+
 TEST(SampleRateConverterTest, FortyFourOneToFortyEightProducesAboutOneSecond)
 {
     auto created = SampleRateConverter::create(

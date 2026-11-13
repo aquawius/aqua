@@ -238,6 +238,10 @@ private:
     // 块是变长的，所以按"最大块 + 换算余量"预留。
     std::vector<std::byte> resample_scratch_;
     double resample_latency_ms_ = 0.0;
+    // 转换器"只吃了一部分输入"的累计丢弃帧数 + 首次告警计数（其余保持静默，
+    // 避免每块都刷日志）。正常应为 0；不为 0 就说明输出 scratch 跟不上块大小。
+    std::atomic<std::uint64_t> resample_short_consumed_ { 0 };
+    mutable std::atomic<std::uint64_t> resample_warn_count_ { 0 };
     std::uint32_t effective_frame_count_ = 0;
     std::uint32_t effective_audio_queue_capacity_slots_ = 0;
     // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份；

@@ -1142,6 +1142,19 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         const auto capacity_frames = resample_scratch_.size() / out_frame_bytes;
         const auto progress = resampler_->process(block.data,
             std::span(resample_scratch_).first(capacity_frames * out_frame_bytes));
+        // 输入必须被整块消费：speexdsp 在输出空间不足时会只吃一部分，
+        // 剩下的会随本次回调的视图一起消失（没有任何记账 = 静默丢音频）。
+        // 输出按 100 ms 预留，正常情况下永远吃得下；一旦不吃满就是配置/几何问题，
+        // 必须留痕而不是当没事发生。
+        if (progress.consumed_frames < block.frames) {
+            const auto dropped = block.frames - progress.consumed_frames;
+            resample_short_consumed_.fetch_add(dropped, std::memory_order_relaxed);
+            if (resample_warn_count_.fetch_add(1, std::memory_order_relaxed) == 0) {
+                log_warn_fmt("server: resampler consumed {}/{} frames ({} dropped); "
+                             "output scratch may be too small for this block size",
+                    progress.consumed_frames, block.frames, dropped);
+            }
+        }
         if (progress.produced_frames > capacity_frames) {
             // 不可能：process 不会写出超过 span。防御性。
             return;

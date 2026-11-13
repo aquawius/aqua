@@ -99,22 +99,34 @@ SampleRateConverter::Progress SampleRateConverter::process(
         return { };
     }
 
-    if (identity() || state_ == nullptr || state_->handle == nullptr) {
+    if (identity()) {
         const auto frames = std::min(in_frames, out_capacity);
         std::memcpy(output.data(), input.data(), static_cast<std::size_t>(frames) * frame_bytes);
         return Progress { .consumed_frames = frames, .produced_frames = frames };
     }
+    if (state_ == nullptr || state_->handle == nullptr) {
+        // 非 identity 却拿不到句柄：**绝不能直通**——那等于把 44.1k 当 48k 播。
+        // create() 失败会返回 error，正常路径到不了这里；真到了就产出 0 帧，
+        // 让上层看到"没数据"而不是"错误率的数据"。
+        return { };
+    }
 
     spx_uint32_t in_len = in_frames;
     spx_uint32_t out_len = out_capacity;
+    int rc = RESAMPLER_ERR_SUCCESS;
     if (encoding_ == AudioEncoding::PCM_F32LE) {
-        (void)speex_resampler_process_interleaved_float(state_->handle,
+        rc = speex_resampler_process_interleaved_float(state_->handle,
             reinterpret_cast<const float*>(input.data()), &in_len,
             reinterpret_cast<float*>(output.data()), &out_len);
     } else {
-        (void)speex_resampler_process_interleaved_int(state_->handle,
+        rc = speex_resampler_process_interleaved_int(state_->handle,
             reinterpret_cast<const spx_int16_t*>(input.data()), &in_len,
             reinterpret_cast<spx_int16_t*>(output.data()), &out_len);
+    }
+    if (rc != RESAMPLER_ERR_SUCCESS) {
+        // 失败时 in_len/out_len 的语义不可靠：一律报 0，让调用方按"没数据"处理，
+        // 而不是把垃圾长度当成真实消耗/产出。
+        return { };
     }
     return Progress { .consumed_frames = in_len, .produced_frames = out_len };
 }
@@ -197,8 +209,11 @@ std::uint32_t SampleRateConverter::output_frames_for(std::uint32_t input_frames)
     if (identity() || input_rate_ == 0) {
         return input_frames;
     }
-    const auto scaled = static_cast<std::uint64_t>(input_frames) * output_rate_ / input_rate_;
-    return static_cast<std::uint32_t>(scaled);
+    // 向上取整：n 帧输入可能产出小数帧，分配缓冲必须覆盖那一帧，
+    // 否则调用方按"理论帧数"分配会短一帧（44.1k 的 88 帧 → 95.8，取 95 就少了）。
+    const auto num = static_cast<std::uint64_t>(input_frames) * output_rate_;
+    const auto frames = (num + input_rate_ - 1) / input_rate_;
+    return static_cast<std::uint32_t>(frames);
 }
 
 } // namespace aqua::audio
