@@ -190,6 +190,8 @@ StreamTable::StreamTable(const ServerCapabilities& caps, std::uint32_t ssrc_seed
 
 StreamTable::JoinResult StreamTable::join(const StreamKey& key)
 {
+    const std::lock_guard lock(mutex_);
+    const auto publish = [this] { generation_.fetch_add(1, std::memory_order_release); };
     JoinResult out;
     if (const auto existing = find_by_key(key)) {
         // 同配置共享：不新建编码器、不换 SSRC，只是多一个订阅者。
@@ -198,6 +200,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
                 ++entry.subscribers;
                 out.entry = entry;
                 out.reused = true;
+                publish();  // 订阅者变了：让 worker 重新取快照
                 return out;
             }
         }
@@ -229,16 +232,19 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
 
 bool StreamTable::leave(std::uint32_t stream_id)
 {
+    const std::lock_guard lock(mutex_);
     const auto it = std::ranges::find_if(
         entries_, [stream_id](const StreamEntry& e) { return e.stream_id == stream_id; });
     if (it == entries_.end()) {
         return false;
     }
     if (--it->subscribers > 0) {
+        generation_.fetch_add(1, std::memory_order_release);
         return true;
     }
     // 最后一个订阅者离开：释放 id，后续同配置请求会建一条新流（新 SSRC）。
     entries_.erase(it);
+    generation_.fetch_add(1, std::memory_order_release);
     return true;
 }
 

@@ -314,7 +314,7 @@ TEST(ControlServerTest, AnOpusServerCanAlsoServeAPcmClient)
     // 表里只有这一条 PCM 流：会话自己的 Opus 流只有在**有客户端订阅**时才存在，
     // 而这里唯一的客户端要的是 PCM。
     ASSERT_EQ(fixture.streams->size(), 1u);
-    const auto& entry = fixture.streams->entries().front();
+    const auto entry = fixture.streams->snapshot().front(); // 快照：读路径不再拿内部引用
     EXPECT_EQ(entry.key.codec, aqua::audio::MediaCodecKind::Pcm);
     EXPECT_EQ(entry.key.packet_us, 5000u); // 与会话同帧几何（240 帧 @48k）
     EXPECT_NE(entry.ssrc, 0u);

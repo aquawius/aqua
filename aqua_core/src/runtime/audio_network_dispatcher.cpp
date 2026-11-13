@@ -927,7 +927,15 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
         }
         return;
     }
-    const auto& entries = stream_table_->entries();
+    // 拓扑没变就不取快照：generation 是原子读，每帧开销只是一次 load。
+    // 一旦变更（客户端加入/离开），snapshot() 在锁内拷贝一份，之后整段构建都用拷贝，
+    // 不再触碰控制线程会修改的 vector。
+    const auto generation = stream_table_->generation();
+    if (generation == send_streams_generation_) {
+        return; // 拓扑未变：不取快照、不分配
+    }
+    const auto entries = stream_table_->snapshot();
+    send_streams_generation_ = generation;
     bool changed = entries.size() != send_streams_.size();
     if (!changed) {
         for (std::size_t i = 0; i < entries.size(); ++i) {

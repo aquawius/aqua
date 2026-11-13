@@ -404,6 +404,8 @@ private:
     std::uint32_t stream_frame_count_ = 0;
     bool stream_context_valid_ = false;
     std::vector<StreamSendState> send_streams_;
+    // 快照代次：初值取 max，保证第一帧一定取一次快照（generation 从 0 开始）。
+    std::uint64_t send_streams_generation_ = std::numeric_limits<std::uint64_t>::max();
     std::atomic<std::uint64_t> ring_skipped_total_ { 0 };
     StreamSendState legacy_stream_;
 

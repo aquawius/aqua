@@ -17,7 +17,9 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -133,12 +135,27 @@ public:
     [[nodiscard]] std::optional<StreamEntry> find(std::uint32_t stream_id) const;
     [[nodiscard]] std::optional<StreamEntry> find_by_key(const StreamKey& key) const;
     [[nodiscard]] std::size_t size() const noexcept { return entries_.size(); }
-    [[nodiscard]] const std::vector<StreamEntry>& entries() const noexcept { return entries_; }
+    // **不要用 entries()**：它返回内部 vector 的引用，而发送 worker 线程每帧都要遍历它，
+    // 控制线程此时可能在 join() 里 push_back（vector 重分配 ⇒ 悬空引用/迭代器）。
+    // 读路径改成两步：先读 generation()（原子、无锁），变了才 snapshot() 拿一份拷贝。
+    [[nodiscard]] std::uint64_t generation() const noexcept
+    {
+        return generation_.load(std::memory_order_acquire);
+    }
+    // 一致性快照：加锁拷贝一份。只在 generation 变化时调用（拓扑变更，不是每帧）。
+    [[nodiscard]] std::vector<StreamEntry> snapshot() const
+    {
+        const std::lock_guard lock(mutex_);
+        return entries_;
+    }
     [[nodiscard]] const ServerCapabilities& capabilities() const noexcept { return caps_; }
 
 private:
     ServerCapabilities caps_;
     std::vector<StreamEntry> entries_;
+    // 保护 entries_：写侧是控制线程，读侧是发送 worker（只看快照 + 原子 generation）。
+    mutable std::mutex mutex_;
+    std::atomic<std::uint64_t> generation_ { 0 };
     std::uint32_t next_stream_id_ = 1;
     std::uint32_t next_ssrc_ = 0;
 };
