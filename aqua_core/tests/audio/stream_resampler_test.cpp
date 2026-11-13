@@ -137,4 +137,32 @@ TEST(StreamResamplerTest, FramesNeededAccountsForBufferedRemainder)
     EXPECT_LE(next, kPullFrames + kLookahead);
 }
 
+// 长时间稳态：ratio 偏离 1 时，缓冲既不能累积（越跑越迟）也不能被抽干（每拍都缺帧）。
+// 这条用例的意义在于：稳态守恒是"速率执行器能不能长期开着"的唯一判据，
+// 单次 pull 的样本正确性证明不了它。
+TEST(StreamResamplerTest, SteadyRatioKeepsBufferBoundedOverTenSeconds)
+{
+    constexpr std::uint32_t kPullFrames = 240; // 5 ms @48k
+    constexpr double kRatio = 1.01; // 比目标快 1%（执行器的典型幅度）
+    constexpr int kPulls = 2000; // 2000 × 5 ms = 10 s
+    constexpr std::uint32_t kBound = 8 * kPullFrames;
+
+    StreamResampler resampler;
+    resampler.reset(1);
+    std::vector<float> in(64 * 1024, 0.25F);
+    std::vector<float> out(kPullFrames, 0.0F);
+
+    for (int i = 0; i < kPulls; ++i) {
+        const auto need = resampler.frames_needed(kPullFrames, kRatio);
+        ASSERT_LE(need, in.size()) << "frames_needed 超出测试缓冲";
+        resampler.push_f32(std::span<float>(in.data(), need), need);
+        resampler.pull_f32(std::span<float>(out.data(), kPullFrames), kPullFrames, kRatio);
+        ASSERT_LE(resampler.buffered_frames(), kBound)
+            << "第 " << i << " 次 pull 后缓冲已累积到 " << resampler.buffered_frames()
+            << " 帧：说明 push 量长期大于消耗量";
+    }
+    // 结束时缓冲区仍应处于"一次 pull 的量级"，而不是空或膨胀。
+    EXPECT_LE(resampler.buffered_frames(), kBound);
+}
+
 } // namespace
