@@ -1,5 +1,6 @@
 package com.aquawius.aqua
 
+import android.util.Log
 import com.aquawius.aqua.native.AquaJbDiag
 import com.aquawius.aqua.native.AquaJcDiag
 import com.aquawius.aqua.native.AquaLedger
@@ -445,6 +446,18 @@ class AquaClient(
      */
     fun diagnostics(): AquaDiagnostics? {
         if (handle == 0L) return null
+        // 旧 .so（改过 JNI 接口后没重建对应 flavor）会让下面任意一次调用抛
+        // UnsatisfiedLinkError。那是**错误**不是**崩溃**：UI 本来就能处理"没有数据"，
+        // 降级成"正在收集数据"远好于让用户看到一次闪退。
+        return try {
+            readGroups()
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w("AquaClient", "native diagnostics unavailable (stale libaqua.so?): ${e.message}")
+            null
+        }
+    }
+
+    private fun readGroups(): AquaDiagnostics? {
         return AquaDiagnostics.fromGroups(
             state = AquaStateDiag.fromArray(AquaNative.nativeGetStateDiag(handle)),
             stream = AquaStreamDiag.fromArray(AquaNative.nativeGetStreamDiag(handle)),

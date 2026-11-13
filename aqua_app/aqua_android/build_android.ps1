@@ -56,6 +56,17 @@ function Strip-Native([string]$Lib)
     }
 }
 
+# 跳过 flavor 时，那一边的 jniLibs 保持**上一次**构建的 .so。危险点不在体积，而在
+# 符号：Kotlin 侧新增的 native 方法在旧 .so 里不存在，装机后第一次调用就是
+# UnsatisfiedLinkError（整进程崩溃，不是可捕获的返回值）。所以只要动过 JNI 接口，
+# 打包前必须两个 flavor 都重建。
+if ($SkipRelease) {
+    Write-Warning "跳过 release：src/release/jniLibs 里的 libaqua.so 保持旧版本。改过 JNI 接口后打包 release 会因找不到 native 方法而崩溃，请重新运行本脚本（不带 -SkipRelease）。"
+}
+if ($SkipDebug) {
+    Write-Warning "跳过 debug：src/debug/jniLibs 里的 libaqua.so 保持旧版本。同上，改过 JNI 接口后不要用旧的 debug 库装机。"
+}
+
 # 1. debug 库 → src/debug/jniLibs（开发装机用，strip 后体积小、安装快）
 if (-not $SkipDebug)
 {
