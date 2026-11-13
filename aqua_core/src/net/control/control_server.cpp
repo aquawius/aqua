@@ -590,22 +590,12 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         return;
     }
     case MessageType::MediaSubscribe: {
-        MediaSubscribeRequest request;
+        // TCP 媒体通道已删除：音频恒走 UDP，这条连接只承载信令。
+        // 这里**明确拒绝**（而不是静默忽略），对端才能分清"功能退役"与"网络失败"。
+        // 消息号保留不复用，见 control_protocol.h。
         MediaReadyResponse ready;
-        if (!decode_message(body, request)) {
-            ready.status = StatusCode::InvalidArgument;
-            ready.detail = "malformed media_subscribe";
-        } else if (!sessions_.touch_session_liveness(request.session_id)) {
-            // 会话已被 reaper 清理：拒绝订阅，客户端应重新 Connect 而不是重试。
-            ready.status = StatusCode::SessionNotFound;
-            ready.detail = "unknown or expired session";
-        } else {
-            ready.status = StatusCode::Ok;
-            ready.max_frame_bytes = config_.max_media_frame_bytes;
-            // 先切模式再发 ready：send() 的完成回调据此改为推送而不是继续读。
-            connection->enter_media_mode(request.session_id);
-            attach_media(connection, request.session_id);
-        }
+        ready.status = StatusCode::InvalidArgument;
+        ready.detail = "tcp media transport has been removed; audio is UDP only";
         connection->send(encode_message(ready));
         return;
     }
