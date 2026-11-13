@@ -5,14 +5,18 @@
 namespace aqua::audio {
 
 StreamPacketizer::StreamPacketizer(std::uint32_t frame_count, std::uint32_t bytes_per_frame)
-    : frame_count_(frame_count == 0 ? 1 : frame_count)
-    , bytes_per_frame_(bytes_per_frame == 0 ? 1 : bytes_per_frame)
+    : frame_count_(frame_count)
+    , bytes_per_frame_(bytes_per_frame)
+    , valid_geometry_(frame_count != 0 && bytes_per_frame != 0)
 {
 }
 
 std::optional<StreamPacketizer::FrameSlice> StreamPacketizer::next(
     const AudioBlockRing& ring, std::span<std::byte> out) noexcept
 {
+    if (!valid_geometry_) {
+        return std::nullopt; // 见头文件：非法几何不伪装成 1 帧
+    }
     const auto need_bytes = static_cast<std::size_t>(frame_count_) * bytes_per_frame_;
     if (out.size() < need_bytes) {
         return std::nullopt;

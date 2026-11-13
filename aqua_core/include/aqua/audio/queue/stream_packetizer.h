@@ -56,6 +56,10 @@ public:
 private:
     std::uint32_t frame_count_;
     std::uint32_t bytes_per_frame_;
+    // 几何非法（0 帧或 0 字节）时**不要**偷偷当成 1：那会变成"每包 1 帧"，
+    // 在 44.1k 上就是 4.4 万包/秒——一件听起来像"能跑"的故障。
+    // 非法几何时 next() 恒返回 nullopt，调用方看得到"取不到帧"。
+    bool valid_geometry_ = true;
     std::uint64_t cursor_ = 0;
     std::atomic<std::uint64_t> resyncs_ { 0 };
     std::atomic<std::uint64_t> skipped_frames_ { 0 };
