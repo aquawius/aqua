@@ -10,6 +10,7 @@
 #include <vector>
 
 using aqua::audio::AudioEncoding;
+using aqua::audio::PlayoutReanchorReason;
 using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
 using aqua::audio::JitterBuffer;
@@ -67,6 +68,34 @@ void push_marker(PlayoutController& c, std::uint64_t seq)
 }
 
 } // namespace
+
+// 时间戳跳变（采集换设备补空洞）走的是**外部请求**这条路：序列连续、包及时，
+// 越窗规则一条都不命中。这里钉住"请求 → 播放头跳 → reason 可读"。
+TEST(PlayoutControllerTest, ExternalTimestampJumpRequestReanchors)
+{
+    auto c = make_controller();
+    ASSERT_NE(c, nullptr);
+    push_audio(*c, 0);
+    std::array<std::byte, kFrameCount * kFrameBytes> out { };
+    (void)c->pull(out, 0); // 锚定并播出第一槽
+    const auto before = c->reanchor_count();
+
+    // 时间戳必须非 0：冷却判定以 `now_ns == 0` 为"没有时钟"，会整体跳过冷却。
+    // 生产路径上的 steady_clock 纳秒永不为 0，这里显式给一个递增时钟。
+    std::uint64_t now_ns = 1'000'000'000ull;
+    c->request_reanchor(10, PlayoutReanchorReason::TimestampJump);
+    (void)c->pull(out, now_ns);
+
+    EXPECT_EQ(c->reanchor_count(), before + 1)
+        << "外部请求必须真正推动播放头，而不是被静默丢弃";
+    EXPECT_EQ(c->last_reanchor_reason(), PlayoutReanchorReason::TimestampJump);
+
+    // 冷却：紧接着再请求一次不应连跳（连跳听起来是持续口吃）。
+    c->request_reanchor(20, PlayoutReanchorReason::TimestampJump);
+    now_ns += 10'000'000ull; // +10 ms，仍在 56 ms 冷却窗口内
+    (void)c->pull(out, now_ns);
+    EXPECT_LE(c->reanchor_count(), before + 1) << "冷却期内不得二次重锚";
+}
 
 TEST(PlayoutControllerTest, RejectsInvalidConfiguration)
 {
