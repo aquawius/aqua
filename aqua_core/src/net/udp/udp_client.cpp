@@ -275,6 +275,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     if (rx_seq > rx_last) {
                         if (rx_seq > rx_last + 1) {
                             st->rx_audio_gap_events.fetch_add(1, std::memory_order_relaxed);
+                            // ⚠️ 口径是 **datagram**，不是音频帧：seq 逐 datagram 递增，
+                            // 分片下一帧占 N 个 seq，丢整帧会在这里记成 N。
+                            // 字段名（rx_audio_missing_frames）与"帧"不一致——重命名要跨
+                            // snapshot/渲染/JNI/Kotlin 四处，先在此注明事实。
                             st->rx_audio_missing_frames.fetch_add(
                                 rx_seq - rx_last - 1, std::memory_order_relaxed);
                         }
