@@ -58,6 +58,19 @@ TEST(MediaCodecTest, PcmEncoderRejectsGeometryMismatch)
         << "字节数不是 F × frame_bytes";
 }
 
+// Opus 只有 1/2 声道映射：多于 2 声道时必须**在工厂拒绝**，不能构造出一个
+// 内部编码器为空的非空对象——那会表现为"连得上、握手成功、永远没声音"。
+TEST(MediaCodecTest, OpusEncoderRejectsMoreThanTwoChannels)
+{
+    auto eight = kFormat;
+    eight.channels = 8;
+    EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, eight, kFrames), nullptr);
+    // 3 声道同样在工厂被拒（同样早于帧长校验，不依赖 kFormat 的采样率/帧长）。
+    auto three = kFormat;
+    three.channels = 3;
+    EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, three, kFrames), nullptr);
+}
+
 TEST(MediaCodecTest, PcmDecoderIsZeroCopyAndEnforcesFrameCount)
 {
     const auto decoder = make_media_decoder(MediaCodecKind::Pcm, kFormat, kFrames);

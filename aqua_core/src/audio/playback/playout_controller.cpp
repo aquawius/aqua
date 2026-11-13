@@ -387,9 +387,15 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
             std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
-            if (previous_was_fill_) {
+            // 整槽淡出到静音：首块就衰减，而不是"原样重复上一槽"。
+            // 原样重复一个 5 ms 片段的听感是一声"嘟"（片段自身的周期性被重复放大），
+            // 而淡出到 0 只是一次极短的过渡，人耳听到的是"少了一点"而不是"响了一声"。
+            // 连续填充不需要额外的逐次减半：每块都从满幅淡到 0，天然不累积。
+            if (frame_count_ > 1) {
+                const auto denom = static_cast<float>(frame_count_ - 1);
                 for (std::uint32_t i = 0; i < frame_count_; ++i) {
-                    set_sample(current_slot_, i, sample_at(current_slot_, i) * 0.5f);
+                    const float gain = 1.0f - static_cast<float>(i) / denom;
+                    set_sample(current_slot_, i, sample_at(current_slot_, i) * gain);
                 }
             }
             current_slot_valid_ = true;

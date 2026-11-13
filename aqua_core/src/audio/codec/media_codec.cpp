@@ -97,6 +97,8 @@ namespace {
             encoder_ = opus_encoder_create(48000, static_cast<int>(format.channels),
                 OPUS_APPLICATION_AUDIO, &error);
             if (encoder_ == nullptr || error != OPUS_OK) {
+                // 构造函数失败没法回传错误：把状态标成不可用，encode() 会返回空载荷，
+                // 上层按"编码失败"计数，而不是当作编码出了 0 字节。
                 log_error_fmt("Opus encoder creation failed: {}",
                     error == OPUS_OK ? "null encoder" : opus_strerror(error));
                 encoder_ = nullptr;
@@ -272,6 +274,14 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
     case MediaCodecKind::Pcm:
         return std::make_unique<PcmMediaEncoder>(pcm_format, frame_count);
     case MediaCodecKind::Opus:
+        // Opus 只有 1/2 声道映射。多于 2 声道时 opus_encoder_create 会失败，
+        // 但对象仍然非空——表现为"握手成功、永远没有声音"，属于最坏的一类静默降级。
+        // 所以在构造之前就拒绝，让调用方拿到明确的失败。
+        if (pcm_format.channels < 1 || pcm_format.channels > 2) {
+            log_error_fmt("Opus encoder supports mono/stereo only (got {} channels)",
+                pcm_format.channels);
+            return nullptr;
+        }
         if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
             log_error_fmt("Opus encoder requires 48k s16/f32 PCM (got {}Hz enc={})",
