@@ -388,6 +388,7 @@ int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* 
         }
         const auto s = client->runtime->take_diagnostics_snapshot();
         const auto& jc = s.jitter_control;
+        const auto& jce = s.jitter_control_ex;
         *out = aqua_client_jc_diag_t { };
         out->field_count = AQUA_JC_DIAG_FIELD_COUNT;
         out->adaptive = jc.adaptive ? 1U : 0U;
@@ -415,6 +416,11 @@ int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* 
         out->band_warning_high = jc.band_warning_high;
         out->conceal_run_slots = jc.conceal_run_slots;
         out->underrun_run_slots = jc.underrun_run_slots;
+        out->effective_min_slots = jce.effective_min_slots;
+        out->in_storm = jce.in_storm ? 1U : 0U;
+        out->last_stall_margin_slots = jce.last_stall_margin_slots;
+        out->stall_peak_cap_slots = jce.stall_peak_cap_slots;
+        out->fall_rate_slots_per_sec = jce.fall_rate_slots_per_sec;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
@@ -517,6 +523,11 @@ int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* 
         out->reanchor_sanity_rejections = jb.reanchor_sanity_rejections;
         out->last_reanchor_sequence = jb.last_reanchor_sequence;
         out->reanchor_pending = jb.reanchor_pending ? 1U : 0U;
+        out->push_rejected_slot_busy = jb.push_rejected_slot_busy;
+        out->push_rejected_invalid = jb.push_rejected_invalid;
+        out->push_rejected_sanity = jb.push_rejected_sanity;
+        out->late_useful_packets = jb.late_useful_packets;
+        out->reanchor_target_sequence = jb.reanchor_target_sequence;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
@@ -574,6 +585,7 @@ int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t
         out->heartbeat_handshake_send_attempts = n.heartbeat_handshake_send_attempts;
         out->heartbeat_ack_miss_events = n.heartbeat_ack_miss_events;
         out->tx_enqueue_failures = n.transport.tx_enqueue_failures;
+        out->rx_last_error_code = s.net_ex.rx_last_error_code;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;

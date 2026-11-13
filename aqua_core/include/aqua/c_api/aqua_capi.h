@@ -593,7 +593,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
 // 限速与锁跌、几何地板、尾部 P99 的成熟度、stall 侧观测、水位带与当前 run。
 // 契约同前五组：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 槽数用 ×1000（slot 可以是 0.5 这种分数）；毫秒量同样 ×1000；负的 P99 表示窗未满。
-#define AQUA_JC_DIAG_FIELD_COUNT 26
+#define AQUA_JC_DIAG_FIELD_COUNT 31
 
 typedef struct {
     uint32_t field_count; // = AQUA_JC_DIAG_FIELD_COUNT
@@ -622,6 +622,11 @@ typedef struct {
     uint32_t band_warning_high;
     uint32_t conceal_run_slots;
     uint32_t underrun_run_slots;
+    uint32_t effective_min_slots; // 真正生效的下限（含几何地板与 --jb-min-target）
+    uint32_t in_storm; // 0/1：当前处于风暴保持态
+    double last_stall_margin_slots; // 峰值项本轮给了几槽
+    double stall_peak_cap_slots; // 峰值项上限（槽）
+    double fall_rate_slots_per_sec; // 跌侧限速速率（解释"这一拍为什么只降一格"）
 } aqua_client_jc_diag_t;
 
 int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* out);
@@ -656,7 +661,7 @@ int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playb
 // 契约同 ledger/state/stream/net：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（ms）跨 JNI 用微秒；比值（water_level / ratio / duty / rate_ratio）放大 1e6
 // 保精度——它们经常是 0.003 这种量级，整数化会归零。
-#define AQUA_JB_DIAG_FIELD_COUNT 56
+#define AQUA_JB_DIAG_FIELD_COUNT 61
 
 typedef struct {
     uint32_t field_count; // = AQUA_JB_DIAG_FIELD_COUNT
@@ -716,6 +721,11 @@ typedef struct {
     uint64_t reanchor_sanity_rejections; // 合理性拒绝数
     uint64_t last_reanchor_sequence; // 最近一次重锚目标序列
     uint32_t reanchor_pending; // 0/1：有待 consumer 应用的请求
+    uint64_t push_rejected_slot_busy; // 因槽被占用拒收
+    uint64_t push_rejected_invalid; // 因载荷非法拒收
+    uint64_t push_rejected_sanity; // 因合理性检查拒收
+    uint64_t late_useful_packets; // 迟到但落在 conceal 窗口内（本可用）
+    uint64_t reanchor_target_sequence; // 待应用重锚目标序列（无 = 0）
 } aqua_client_jb_diag_t;
 
 int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out);
@@ -725,7 +735,7 @@ int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* 
 // 时间量（estimator 的毫秒量）跨 JNI 用微秒；heartbeat_ack_age_ms 本身是整毫秒，原样传。
 // 未纳入本组的 net 字段（estimator step/sentinel/注入丢弃）仍在扁平数组里，
 // 需要时按同一模式加进本组即可——不会影响其它模块。
-#define AQUA_NET_DIAG_FIELD_COUNT 42
+#define AQUA_NET_DIAG_FIELD_COUNT 43
 
 typedef struct {
     uint32_t field_count; // = AQUA_NET_DIAG_FIELD_COUNT
@@ -776,6 +786,7 @@ typedef struct {
     uint64_t heartbeat_handshake_send_attempts; // 握手期发送数
     uint64_t heartbeat_ack_miss_events; // miss tick 累计
     uint64_t tx_enqueue_failures; // 应用层发送入队失败
+    int32_t rx_last_error_code; // 最近一次收包错误的原始错误码
 } aqua_client_net_diag_t;
 
 int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t* out);

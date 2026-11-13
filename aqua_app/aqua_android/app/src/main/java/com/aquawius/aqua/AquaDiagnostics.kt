@@ -1,202 +1,216 @@
 package com.aquawius.aqua
 
 import androidx.compose.runtime.Immutable
+import com.aquawius.aqua.native.AquaJbDiag
+import com.aquawius.aqua.native.AquaJcDiag
+import com.aquawius.aqua.native.AquaLedger
+import com.aquawius.aqua.native.AquaNetDiag
+import com.aquawius.aqua.native.AquaPlaybackDiag
+import com.aquawius.aqua.native.AquaStateDiag
+import com.aquawius.aqua.native.AquaStreamDiag
 
 /**
- * 客户端诊断快照，对应 C 侧 aqua_client_diagnostics_t。
- * LongArray（= AQUA_DIAGNOSTICS_FIELD_COUNT，当前 166 项）顺序与
- * aqua_core/src/c_api/android/jni/aqua_jni.cpp 的 nativeGetDiagnostics 写入顺序一致
- * （结构体声明序），两侧同步修改。
+ * 客户端诊断快照——**七个模块分组的组合视图**。
  *
- * 存储形态：只保留原始 LongArray，字段以只读 getter 暴露。166 个强类型构造参数
- * 会产生 272 个 DEX 参数寄存器槽（> 255），data class 的 copy$default 还要再加
- * mask/marker，release 下 ART 一验证该类就 VerifyError；数组形态的构造只有 1 个
- * 参数，彻底避开这个上限，也避免以后加字段再次踩线。
+ * 历史：这里曾经是一个 166 项 LongArray 的按位解码器，加字段会移动其后所有下标，
+ * C 结构体 / JNI 写入序 / 本文件三处必须手动同步（2026-10-19 出过整块读成 0 的事故）。
+ * 现在每个模块有自己的结构体、自己的 JNI 数组（首元素是本组字段数）和自己的解码器；
+ * 本类只做**委托**，不再持有任何数组，也不再需要与 C 侧同步下标。
  *
- * 音频错误不在快照内（快照 = 组件状态，不承担错误传递）：错误经
- * AquaClient.lastAudioError() + audioErrorEpoch() 独立通道上报。
+ * 分组与语义：
+ *   stateDiag    运行状态 / 路由 / 切换事务
+ *   streamDiag   输出流几何、谁在重采样、端点自报延迟与时钟
+ *   netDiag      收发包、datagram 分类、heartbeat、jitter estimator
+ *   jbDiag       抖动缓冲：水位 / target / 掩盖 / 欠载 / reanchor
+ *   jcDiag       决策层：target 为什么是现在这样
+ *   playbackDiag 播放执行：拉取 / 迟到 / 回调开销
+ *   ledgerDiag   延迟账本：各段之和 + 未归因
  *
- * 指标语义见 aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h；
- * 各字段为原子近似读值，仅供监控/显示。
- *
- * `@Immutable`：raw 在构造时 copyOf() 且私有，对外只暴露只读 getter。Compose 的
- * 稳定性推导不认识 LongArray（默认 unstable），不显式声明的话，所有接收本类的
- * composable 都会失去跳过重组的能力（data class 时代是自动推导为 stable 的，
- * 改成数组存储后必须自己补上这一条）。
+ * 指标语义见 aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h。
+ * `@Immutable`：七个分组对象在构造时固定，对外只读；Compose 才能跳过重组。
  */
 @Immutable
-class AquaDiagnostics private constructor(
-    private val raw: LongArray,
+class AquaDiagnostics(
+    private val stateDiag: AquaStateDiag,
+    private val streamDiag: AquaStreamDiag,
+    private val netDiag: AquaNetDiag,
+    private val jbDiag: AquaJbDiag,
+    private val jcDiag: AquaJcDiag,
+    private val playbackDiag: AquaPlaybackDiag,
+    private val ledgerDiag: AquaLedger,
 ) {
-    val state: AquaRuntimeState get() = AquaRuntimeState.fromCode(raw[0].toInt())
-    val playbackRunning: Boolean get() = raw[1] != 0L
-    val playbackState: AquaPlaybackState get() = AquaPlaybackState.fromCode(raw[2].toInt())
-    val routeMode: AquaRouteMode get() = AquaRouteMode.fromCode(raw[3].toInt())
-    val switchOutcome: AquaSwitchOutcome get() = AquaSwitchOutcome.fromCode(raw[4].toInt())
-    val switchError: AquaAudioError get() = AquaAudioError.fromCode(raw[5].toInt())
-    val switchDurationMs: Int get() = raw[6].toInt()
-    val rxPackets: Long get() = raw[7]
-    val rxBytes: Long get() = raw[8]
-    val rxErrors: Long get() = raw[9]
-    val rxUnreachable: Long get() = raw[10]
-    val txPackets: Long get() = raw[11]
-    val txBytes: Long get() = raw[12]
-    val txErrors: Long get() = raw[13]
-    val txDropped: Long get() = raw[14]
-    val txEnqueueFailures: Long get() = raw[15]
-    val txQueueDepth: Long get() = raw[16]
-    val heartbeatAckCount: Long get() = raw[17]
-    val heartbeatAckMisses: Int get() = raw[18].toInt()
-    val heartbeatAckAgeMs: Long get() = raw[19]
-    val heartbeatHandshakeSendAttempts: Long get() = raw[20]
-    val heartbeatAckMissEvents: Long get() = raw[21]
-    val audioFramesAccepted: Long get() = raw[22]
-    val rxSequenceGapEvents: Long get() = raw[23]
-    val rxSequenceMissingFrames: Long get() = raw[24]
-    val malformedDatagrams: Long get() = raw[25]
-    val unexpectedSenderDatagrams: Long get() = raw[26]
-    val wrongSessionAcks: Long get() = raw[27]
-    val audioPayloadMismatches: Long get() = raw[28]
-    val nonAudioDatagrams: Long get() = raw[29]
-    val heartbeatFailed: Boolean get() = raw[30] != 0L
-    val jbWaterLevel: Double get() = Double.fromBits(raw[31])
-    val jbUsedSlots: Int get() = raw[32].toInt()
-    val jbCapacitySlots: Int get() = raw[33].toInt()
-    val jbReanchorCount: Long get() = raw[34]
-    val jbReanchorRequests: Long get() = raw[35]
-    val jbReanchorCancels: Long get() = raw[36]
-    val jbReanchorSanityRejections: Long get() = raw[37]
-    val jbLastReanchorSequence: Long get() = raw[38]
-    val jbPushAccepted: Long get() = raw[39]
-    val jbPushRejected: Long get() = raw[40]
-    val jbPushRejectedLate: Long get() = raw[41]
-    val jbPushRejectedSlotBusy: Long get() = raw[42]
-    val jbPushRejectedInvalid: Long get() = raw[43]
-    val jbPushRejectedSanity: Long get() = raw[44]
-    val jbPullCalls: Long get() = raw[45]
-    val jbPullFrames: Long get() = raw[46]
-    val jbPullSilenceFrames: Long get() = raw[47]
-    val jbFillEpisodes: Long get() = raw[48]
-    val jbFillCorrectedSlots: Long get() = raw[49]
-    val jbDropEpisodes: Long get() = raw[50]
-    val jbDropSkippedSlots: Long get() = raw[51]
-    val jbSpliceEvents: Long get() = raw[52]
-    val jbLeadSlots: Int get() = raw[53].toInt()
-    val jbPlaySequence: Long get() = raw[54]
-    val jbHighestReceivedSequence: Long get() = raw[55]
-    val jbConsecutiveSilenceFrames: Long get() = raw[56]
-    val jbMaxSilenceRunFrames: Long get() = raw[57]
-    val jbEpisodeState: Int get() = raw[58].toInt()
-    val jbReanchorPending: Boolean get() = raw[59] != 0L
-    val jbReanchorTargetSequence: Long get() = raw[60]
-    val playbackPullCalls: Long get() = raw[61]
-    val playbackPullFrames: Long get() = raw[62]
-    val playbackPullSilenceFrames: Long get() = raw[63]
-    val streamBackend: Int get() = raw[64].toInt()
-    val streamSampleRate: Long get() = raw[65]
-    val streamChannels: Long get() = raw[66]
-    val streamPerformanceMode: Int get() = raw[67].toInt()
-    val streamFramesPerBurst: Long get() = raw[68]
-    val streamBufferCapacityFrames: Long get() = raw[69]
-    val streamCallbackCount: Long get() = raw[70]
-    val streamCurrentPaddingFrames: Int get() = raw[71].toInt()
-    val streamXrunCount: Long get() = raw[72]
-    val estimatorJitterMs: Double get() = Double.fromBits(raw[73])
-    val estimatorBaseDelayMs: Double get() = Double.fromBits(raw[74])
-    val estimatorTransitMs: Double get() = Double.fromBits(raw[75])
-    val estimatorReorderedPackets: Long get() = raw[76]
-    val estimatorDuplicatePackets: Long get() = raw[77]
-    val estimatorLatePackets: Long get() = raw[78]
-    val targetSlots: Int get() = raw[79].toInt()
-    val targetMs: Double get() = Double.fromBits(raw[80])
-    val jbUnderrunEvents: Long get() = raw[81]
-    val jbUnderrunFrames: Long get() = raw[82]
-    val jbMaxConsecutiveUnderrunSlots: Long get() = raw[83]
-    val jbConcealedSlots: Long get() = raw[84]
-    val jbConcealedSaturatedSlots: Long get() = raw[85]
-    val jbLateUsefulPackets: Long get() = raw[86]
-    val jbUnderrunRatio: Double get() = Double.fromBits(raw[87])
-    val jbFillDuty: Double get() = Double.fromBits(raw[88])
-    val jbDropDuty: Double get() = Double.fromBits(raw[89])
-    val jbLeadMs: Double get() = Double.fromBits(raw[90])
-    val jcAdaptive: Boolean get() = raw[91] != 0L
-    val jcDesiredSlots: Int get() = raw[92].toInt()
-    val jcMinSlots: Int get() = raw[93].toInt()
-    val jcMaxSlots: Int get() = raw[94].toInt()
-    val jcMarginSource: Int get() = raw[95].toInt()
-    val jcPath: Int get() = raw[96].toInt()
-    val jcFloorBound: Boolean get() = raw[97] != 0L
-    val jcCapBound: Boolean get() = raw[98] != 0L
-    val jcUnderrunPenalty: Double get() = Double.fromBits(raw[99])
-    val jcDwellRemainingMs: Double get() = Double.fromBits(raw[100])
-    val jcFallRoomSlots: Double get() = Double.fromBits(raw[101])
-    val jcStallEvents: Long get() = raw[102]
-    val jcStallPeakMs: Double get() = Double.fromBits(raw[103])
-    val jcLastStallGapMs: Double get() = Double.fromBits(raw[104])
-    val jcArrivalIntervalMs: Double get() = Double.fromBits(raw[105])
-    val jcTailP99Ms: Double get() = Double.fromBits(raw[106])
-    val jcTailSamples: Long get() = raw[107]
-    val jcTailMarginSlots: Double get() = Double.fromBits(raw[108])
-    val jcBandWarningLow: Int get() = raw[109].toInt()
-    val jcBandNormalLow: Int get() = raw[110].toInt()
-    val jcBandNormalHigh: Int get() = raw[111].toInt()
-    val jcBandWarningHigh: Int get() = raw[112].toInt()
-    val jcConcealRunSlots: Int get() = raw[113].toInt()
-    val jcUnderrunRunSlots: Int get() = raw[114].toInt()
-    val switchSeq: Int get() = raw[115].toInt()
-    val enginePeriodFrames: Int get() = raw[116].toInt()
-    val enginePeriodMinFrames: Int get() = raw[117].toInt()
-    val enginePeriodMaxFrames: Int get() = raw[118].toInt()
-    val enginePeriodDefaultFrames: Int get() = raw[119].toInt()
-    val enginePeriodFundamentalFrames: Int get() = raw[120].toInt()
-    val engineResampling: Boolean get() = raw[121] != 0L
-    val mixSampleRate: Long get() = raw[122]
-    val mixChannels: Long get() = raw[123]
-    val bufferSizeFrames: Int get() = raw[124].toInt()
-    val outputBufferingFrames: Int get() = raw[125].toInt()
-    val endpointLatencyNs: Long get() = raw[126]
-    val clockPositionTicks: Long get() = raw[127]
-    val clockFrequencyHz: Long get() = raw[128]
-    val staleEventsDropped: Long get() = raw[129]
-    val emptyEventSkips: Long get() = raw[130]
-    val catchupFrames: Int get() = raw[131].toInt()
-    val catchupFramesMax: Int get() = raw[132].toInt()
-    val callbackFrames: Int get() = raw[133].toInt()
-    val sampleRateAdjusted: Boolean get() = raw[134] != 0L
-    val callbackCostNs: Long get() = raw[135]
-    val callbackCostMaxNs: Long get() = raw[136]
-    val callbackOverruns: Long get() = raw[137]
-    val rxConsecutiveErrors: Int get() = raw[138].toInt()
-    val rxLastErrorCode: Int get() = raw[139].toInt()
-    val estimatorPackets: Long get() = raw[140]
-    val estimatorGapEvents: Long get() = raw[141]
-    val estimatorMissingPackets: Long get() = raw[142]
-    val estimatorBaseSet: Boolean get() = raw[143] != 0L
-    val udpAddressFromSentinel: Boolean get() = raw[144] != 0L
-    val udpFamily: Int get() = raw[145].toInt()
-    val oldestReceivedSequence: Long get() = raw[146]
-    val concealEnabled: Boolean get() = raw[147] != 0L
-    val concealMaxSlots: Int get() = raw[148].toInt()
-    val spliceEnabled: Boolean get() = raw[149] != 0L
-    val spliceXfadeFrames: Int get() = raw[150].toInt()
-    val startupSlots: Int get() = raw[151].toInt()
-    val initialTargetSlots: Int get() = raw[152].toInt()
-    val reanchorDroppedSlots: Long get() = raw[153]
-    val reanchorDroppedLast: Int get() = raw[154].toInt()
-    val reanchorReason: Int get() = raw[155].toInt()
-    val effectiveMinSlots: Int get() = raw[156].toInt()
-    val inStorm: Boolean get() = raw[157] != 0L
-    val lastStallMarginSlots: Double get() = Double.fromBits(raw[158])
-    val stallPeakCapSlots: Double get() = Double.fromBits(raw[159])
-    val fallRateSlotsPerSec: Double get() = Double.fromBits(raw[160])
-    val remoteSampleRate: Long get() = raw[161]
-    val remoteChannels: Long get() = raw[162]
-    val remoteEncoding: Int get() = raw[163].toInt()
-    val remoteBitrateKbps: Long get() = raw[164]
-    val remoteFrameCount: Long get() = raw[165]
+    /** 七个分组都通过长度校验才算可用（新 core + 旧 UI 时可能不全）。 */
+    val isUsable: Boolean
+        get() = stateDiag.isUsable && streamDiag.isUsable && netDiag.isUsable &&
+            jbDiag.isUsable && jcDiag.isUsable && playbackDiag.isUsable && ledgerDiag.isUsable
 
-/** 输出静音占比（0..1）：JitterBuffer 吐出的帧中静音的比例（预滚 / 低水位 Hold 的时间轴修正）；无数据时 0。
-     *  与「音质」卡的欠载 / 掩盖（没数据可用）不同口径。 */
+    val state: AquaRuntimeState get() = AquaRuntimeState.fromCode(stateDiag.runtimeState)
+    val playbackRunning: Boolean get() = stateDiag.playbackRunning
+    val playbackState: AquaPlaybackState get() = AquaPlaybackState.fromCode(stateDiag.playbackState)
+    val routeMode: AquaRouteMode get() = AquaRouteMode.fromCode(stateDiag.routeMode)
+    val switchOutcome: AquaSwitchOutcome get() = AquaSwitchOutcome.fromCode(stateDiag.switchOutcome)
+    val switchError: AquaAudioError get() = AquaAudioError.fromCode(stateDiag.switchError)
+    val switchDurationMs: Int get() = stateDiag.switchDurationMs
+    val rxPackets: Long get() = netDiag.rxPackets
+    val rxBytes: Long get() = netDiag.rxBytes
+    val rxErrors: Long get() = netDiag.rxErrors
+    val rxUnreachable: Long get() = netDiag.rxUnreachable
+    val txPackets: Long get() = netDiag.txPackets
+    val txBytes: Long get() = netDiag.txBytes
+    val txErrors: Long get() = netDiag.txErrors
+    val txDropped: Long get() = netDiag.txDropped
+    val txEnqueueFailures: Long get() = netDiag.txEnqueueFailures
+    val txQueueDepth: Long get() = netDiag.txQueueDepth
+    val heartbeatAckCount: Long get() = netDiag.heartbeatAckCount
+    val heartbeatAckMisses: Int get() = netDiag.heartbeatAckMisses
+    val heartbeatAckAgeMs: Long get() = netDiag.heartbeatAckAgeMs
+    val heartbeatHandshakeSendAttempts: Long get() = netDiag.heartbeatHandshakeSendAttempts
+    val heartbeatAckMissEvents: Long get() = netDiag.heartbeatAckMissEvents
+    val audioFramesAccepted: Long get() = netDiag.audioFramesAccepted
+    val rxSequenceGapEvents: Long get() = netDiag.rxAudioGapEvents
+    val rxSequenceMissingFrames: Long get() = netDiag.rxAudioMissingFrames
+    val malformedDatagrams: Long get() = netDiag.malformedDatagrams
+    val unexpectedSenderDatagrams: Long get() = netDiag.unexpectedSenderDatagrams
+    val wrongSessionAcks: Long get() = netDiag.wrongSessionAcks
+    val audioPayloadMismatches: Long get() = netDiag.audioPayloadMismatches
+    val nonAudioDatagrams: Long get() = netDiag.nonAudioDatagrams
+    val heartbeatFailed: Boolean get() = netDiag.heartbeatFailed
+    val jbWaterLevel: Double get() = jbDiag.waterLevel
+    val jbUsedSlots: Int get() = jbDiag.usedSlots
+    val jbCapacitySlots: Int get() = jbDiag.capacitySlots
+    val jbReanchorCount: Long get() = jbDiag.reanchorCount
+    val jbReanchorRequests: Long get() = jbDiag.reanchorRequests
+    val jbReanchorCancels: Long get() = jbDiag.reanchorCancels
+    val jbReanchorSanityRejections: Long get() = jbDiag.reanchorSanityRejections
+    val jbLastReanchorSequence: Long get() = jbDiag.lastReanchorSequence
+    val jbPushAccepted: Long get() = jbDiag.pushAccepted
+    val jbPushRejected: Long get() = jbDiag.pushRejected
+    val jbPushRejectedLate: Long get() = jbDiag.pushRejectedLate
+    val jbPushRejectedSlotBusy: Long get() = jbDiag.pushRejectedSlotBusy
+    val jbPushRejectedInvalid: Long get() = jbDiag.pushRejectedInvalid
+    val jbPushRejectedSanity: Long get() = jbDiag.pushRejectedSanity
+    val jbPullCalls: Long get() = jbDiag.pullCalls
+    val jbPullFrames: Long get() = jbDiag.pullFrames
+    val jbPullSilenceFrames: Long get() = jbDiag.pullSilenceFrames
+    val jbFillEpisodes: Long get() = jbDiag.fillEpisodes
+    val jbFillCorrectedSlots: Long get() = jbDiag.fillCorrectedSlots
+    val jbDropEpisodes: Long get() = jbDiag.dropEpisodes
+    val jbDropSkippedSlots: Long get() = jbDiag.dropSkippedSlots
+    val jbSpliceEvents: Long get() = jbDiag.spliceEvents
+    val jbLeadSlots: Int get() = jbDiag.leadSlots
+    val jbPlaySequence: Long get() = jbDiag.playSequence
+    val jbHighestReceivedSequence: Long get() = jbDiag.highestReceivedSequence
+    val jbConsecutiveSilenceFrames: Long get() = jbDiag.consecutiveSilenceFrames
+    val jbMaxSilenceRunFrames: Long get() = jbDiag.maxSilenceRunFrames
+    val jbEpisodeState: Int get() = jbDiag.episodeState
+    val jbReanchorPending: Boolean get() = jbDiag.reanchorPending
+    val jbReanchorTargetSequence: Long get() = jbDiag.reanchorTargetSequence
+    val playbackPullCalls: Long get() = playbackDiag.pullCalls
+    val playbackPullFrames: Long get() = playbackDiag.pullFrames
+    val playbackPullSilenceFrames: Long get() = playbackDiag.pullSilenceFrames
+    val streamBackend: Int get() = streamDiag.backend
+    val streamSampleRate: Long get() = streamDiag.sampleRate.toLong()
+    val streamChannels: Long get() = streamDiag.channels.toLong()
+    val streamPerformanceMode: Int get() = streamDiag.performanceMode
+    val streamFramesPerBurst: Long get() = streamDiag.framesPerBurst.toLong()
+    val streamBufferCapacityFrames: Long get() = streamDiag.bufferCapacityFrames.toLong()
+    val streamCallbackCount: Long get() = streamDiag.callbackCount
+    val streamCurrentPaddingFrames: Int get() = streamDiag.currentPaddingFrames
+    val streamXrunCount: Long get() = streamDiag.xrunCount
+    val estimatorJitterMs: Double get() = netDiag.estimatorJitterMs
+    val estimatorBaseDelayMs: Double get() = netDiag.estimatorBaseDelayMs
+    val estimatorTransitMs: Double get() = netDiag.estimatorTransitMs
+    val estimatorReorderedPackets: Long get() = netDiag.estimatorReorderedPackets
+    val estimatorDuplicatePackets: Long get() = netDiag.estimatorDuplicatePackets
+    val estimatorLatePackets: Long get() = netDiag.estimatorLatePackets
+    val targetSlots: Int get() = jbDiag.targetSlots
+    val targetMs: Double get() = jbDiag.targetMs
+    val jbUnderrunEvents: Long get() = jbDiag.underrunEvents
+    val jbUnderrunFrames: Long get() = jbDiag.underrunFrames
+    val jbMaxConsecutiveUnderrunSlots: Long get() = jbDiag.maxConsecutiveUnderrunSlots
+    val jbConcealedSlots: Long get() = jbDiag.concealedSlots
+    val jbConcealedSaturatedSlots: Long get() = jbDiag.concealedSaturatedSlots
+    val jbLateUsefulPackets: Long get() = jbDiag.lateUsefulPackets
+    val jbUnderrunRatio: Double get() = jbDiag.underrunRatio
+    val jbFillDuty: Double get() = jbDiag.fillDuty
+    val jbDropDuty: Double get() = jbDiag.dropDuty
+    val jbLeadMs: Double get() = jbDiag.leadMs
+    val jcAdaptive: Boolean get() = jcDiag.adaptive != 0
+    val jcDesiredSlots: Int get() = jcDiag.desiredSlots
+    val jcMinSlots: Int get() = jcDiag.minSlots
+    val jcMaxSlots: Int get() = jcDiag.maxSlots
+    val jcMarginSource: Int get() = jcDiag.marginSource
+    val jcPath: Int get() = jcDiag.path
+    val jcFloorBound: Boolean get() = jcDiag.floorBound != 0
+    val jcCapBound: Boolean get() = jcDiag.capBound != 0
+    val jcUnderrunPenalty: Double get() = jcDiag.underrunPenalty
+    val jcDwellRemainingMs: Double get() = jcDiag.dwellRemainingMs
+    val jcFallRoomSlots: Double get() = jcDiag.fallRoomSlots
+    val jcStallEvents: Long get() = jcDiag.stallEvents
+    val jcStallPeakMs: Double get() = jcDiag.stallPeakMs
+    val jcLastStallGapMs: Double get() = jcDiag.lastStallGapMs
+    val jcArrivalIntervalMs: Double get() = jcDiag.arrivalIntervalMs
+    val jcTailP99Ms: Double get() = jcDiag.tailP99Ms
+    val jcTailSamples: Long get() = jcDiag.tailSamples
+    val jcTailMarginSlots: Double get() = jcDiag.tailMarginSlots
+    val jcBandWarningLow: Int get() = jcDiag.bandWarningLow
+    val jcBandNormalLow: Int get() = jcDiag.bandNormalLow
+    val jcBandNormalHigh: Int get() = jcDiag.bandNormalHigh
+    val jcBandWarningHigh: Int get() = jcDiag.bandWarningHigh
+    val jcConcealRunSlots: Int get() = jcDiag.concealRunSlots
+    val jcUnderrunRunSlots: Int get() = jcDiag.underrunRunSlots
+    val switchSeq: Int get() = stateDiag.switchSeq
+    val enginePeriodFrames: Int get() = streamDiag.enginePeriodFrames
+    val enginePeriodMinFrames: Int get() = streamDiag.enginePeriodMinFrames
+    val enginePeriodMaxFrames: Int get() = streamDiag.enginePeriodMaxFrames
+    val enginePeriodDefaultFrames: Int get() = streamDiag.enginePeriodDefaultFrames
+    val enginePeriodFundamentalFrames: Int get() = streamDiag.enginePeriodFundamentalFrames
+    val engineResampling: Boolean get() = streamDiag.engineResampling
+    val mixSampleRate: Long get() = streamDiag.mixSampleRate.toLong()
+    val mixChannels: Long get() = streamDiag.mixChannels.toLong()
+    val bufferSizeFrames: Int get() = streamDiag.bufferSizeFrames
+    val outputBufferingFrames: Int get() = streamDiag.outputBufferingFrames
+    val endpointLatencyNs: Long get() = (streamDiag.endpointLatencyMs * 1_000_000.0).toLong()
+    val clockPositionTicks: Long get() = streamDiag.clockPositionTicks
+    val clockFrequencyHz: Long get() = streamDiag.clockFrequencyHz
+    val staleEventsDropped: Long get() = playbackDiag.staleEventsDropped
+    val emptyEventSkips: Long get() = playbackDiag.emptyEventSkips
+    val catchupFrames: Int get() = playbackDiag.catchupFrames
+    val catchupFramesMax: Int get() = playbackDiag.catchupFramesMax
+    val callbackFrames: Int get() = playbackDiag.callbackFrames
+    val sampleRateAdjusted: Boolean get() = playbackDiag.sampleRateAdjusted != 0
+    val callbackCostNs: Long get() = playbackDiag.callbackCostNs
+    val callbackCostMaxNs: Long get() = playbackDiag.callbackCostMaxNs
+    val callbackOverruns: Long get() = playbackDiag.callbackOverruns
+    val rxConsecutiveErrors: Int get() = netDiag.rxConsecutiveErrors
+    val rxLastErrorCode: Int get() = netDiag.rxLastErrorCode
+    val estimatorPackets: Long get() = netDiag.estimatorPackets
+    val estimatorGapEvents: Long get() = netDiag.estimatorGapEvents
+    val estimatorMissingPackets: Long get() = netDiag.estimatorMissingPackets
+    val estimatorBaseSet: Boolean get() = netDiag.estimatorBaseSet
+    val udpAddressFromSentinel: Boolean get() = netDiag.udpAddressFromSentinel
+    val udpFamily: Int get() = netDiag.udpFamily
+    val oldestReceivedSequence: Long get() = jbDiag.oldestReceivedSequence
+    val concealEnabled: Boolean get() = jbDiag.concealEnabled != 0
+    val concealMaxSlots: Int get() = jbDiag.concealMaxSlots
+    val spliceEnabled: Boolean get() = jbDiag.spliceEnabled
+    val spliceXfadeFrames: Int get() = jbDiag.spliceXfadeFrames
+    val startupSlots: Int get() = jbDiag.startupSlots
+    val initialTargetSlots: Int get() = jbDiag.initialTargetSlots
+    val reanchorDroppedSlots: Long get() = jbDiag.reanchorDroppedSlots
+    val reanchorDroppedLast: Int get() = jbDiag.reanchorDroppedLast
+    val reanchorReason: Int get() = jbDiag.reanchorReason
+    val effectiveMinSlots: Int get() = jcDiag.effectiveMinSlots
+    val inStorm: Boolean get() = jcDiag.inStorm
+    val lastStallMarginSlots: Double get() = jcDiag.lastStallMarginSlots
+    val stallPeakCapSlots: Double get() = jcDiag.stallPeakCapSlots
+    val fallRateSlotsPerSec: Double get() = jcDiag.fallRateSlotsPerSec
+    val remoteSampleRate: Long get() = streamDiag.remoteSampleRate.toLong()
+    val remoteChannels: Long get() = streamDiag.remoteChannels.toLong()
+    val remoteEncoding: Int get() = streamDiag.remoteEncoding
+    val remoteBitrateKbps: Long get() = streamDiag.remoteBitrateKbps.toLong()
+    val remoteFrameCount: Long get() = streamDiag.remoteFrameCount.toLong()
+    /** 输出静音帧占比：与「音质」卡的欠载/掩盖（没数据可用）不同口径。 */
     val silenceRatio: Double
         get() = if (jbPullFrames > 0) jbPullSilenceFrames.toDouble() / jbPullFrames else 0.0
 
@@ -230,7 +244,6 @@ class AquaDiagnostics private constructor(
     /**
      * target 当前处境的一句话结论（按诊断优先级从高到低）：
      * 顶上限 > 贴下限 > 期望与现值不等（被限速/锁跌/风暴冻结按住）> 稳态。
-     * 这是把 jcDesiredSlots / jcMaxSlots / jcMinSlots / jcPath 四个量合成一句人话。
      */
     val targetStateLabel: String
         get() = when {
@@ -241,48 +254,30 @@ class AquaDiagnostics private constructor(
             jcDesiredSlots < targetSlots -> pathLabel
             else -> "稳态"
         }
-
-    /** 是否正在掩盖（当前连续掩盖 > 0）。 */
     val concealing: Boolean get() = jcConcealRunSlots > 0
-
-    /** 是否正在缺帧（当前连续缺帧 > 0）。 */
     val underrunning: Boolean get() = jcUnderrunRunSlots > 0
 
     companion object {
         /**
-         * 扁平诊断数组的字段数。**必须与 native 侧的
-         * AQUA_DIAGNOSTICS_FIELD_COUNT 一致**（C 头 / aqua_jni.cpp）。
-         *
-         * C++ 侧的结构体、capi 桥接、JNI 写入序、字段总数是**同一张清单派生**的
-         * （见 aqua_capi.h 的 AQUA_DIAGNOSTICS_TAIL_FIELDS），编译期不会漂移；
-         * 但 Kotlin 这边只能手写常量——对不上时下面的守卫会**整份丢弃并打日志**
-         * （而不是错位解码出一堆看似合理的假数字）。
+         * 由七个分组构造。任一为 null（native 失败）时返回 null——
+         * 与旧实现的"长度不符则整块丢弃"语义一致：宁可显示"正在收集数据"，
+         * 也不显示半真半假的数字。
          */
-        const val EXPECTED_FIELD_COUNT = 166
-
-        fun fromArray(a: LongArray): AquaDiagnostics? {
-            if (a.size != EXPECTED_FIELD_COUNT) {
-                // 响亮失败：字段数与 native 侧对不上（改了 core 的诊断字段却忘了
-                // 同步这里），**整份丢弃**而不是错位解码。必须打日志——否则
-                // 症状是"诊断面板停在最后一次的数值上"，看不出是哪儿对不上。
-                android.util.Log.e(
-                    "AquaDiagnostics",
-                    "diagnostics field count mismatch: expected $EXPECTED_FIELD_COUNT, got ${a.size}; " +
-                        "the native diagnostics contract changed but this decoder was not updated",
-                )
+        fun fromGroups(
+            state: AquaStateDiag?,
+            stream: AquaStreamDiag?,
+            net: AquaNetDiag?,
+            jb: AquaJbDiag?,
+            jc: AquaJcDiag?,
+            playback: AquaPlaybackDiag?,
+            ledger: AquaLedger?,
+        ): AquaDiagnostics? {
+            if (state == null || stream == null || net == null || jb == null ||
+                jc == null || playback == null || ledger == null
+            ) {
                 return null
             }
-            // 复制一份：调用方（JNI 桥）可能复用/覆盖传入的数组。
-            return AquaDiagnostics(a.copyOf())
+            return AquaDiagnostics(state, stream, net, jb, jc, playback, ledger)
         }
     }
-
-    // 数组内容相等 = 同一份快照；与原先 data class 的逐字段比较语义一致。
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is AquaDiagnostics) return false
-        return raw.contentEquals(other.raw)
-    }
-
-    override fun hashCode(): Int = raw.contentHashCode()
 }

@@ -37,6 +37,11 @@ class AquaJcDiag private constructor(private val raw: LongArray) {
     val bandWarningHigh: Int get() = intAt(23)
     val concealRunSlots: Int get() = intAt(24)
     val underrunRunSlots: Int get() = intAt(25)
+    val effectiveMinSlots: Int get() = intAt(26)
+    val inStorm: Boolean get() = intAt(27) != 0
+    val lastStallMarginSlots: Double get() = valueAt(28) / 1000.0
+    val stallPeakCapSlots: Double get() = valueAt(29) / 1000.0
+    val fallRateSlotsPerSec: Double get() = valueAt(30) / 1000.0
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -49,7 +54,7 @@ class AquaJcDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_JC_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 26
+        const val EXPECTED_FIELD_COUNT = 31
 
         fun fromArray(raw: LongArray?): AquaJcDiag =
             if (raw == null) AquaJcDiag(LongArray(0)) else AquaJcDiag(raw)

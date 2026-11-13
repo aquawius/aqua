@@ -68,6 +68,7 @@ class AquaNetDiag private constructor(private val raw: LongArray) {
     val heartbeatHandshakeSendAttempts: Long get() = longAt(39)
     val heartbeatAckMissEvents: Long get() = longAt(40)
     val txEnqueueFailures: Long get() = longAt(41)
+    val rxLastErrorCode: Int get() = intAt(42)
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -80,7 +81,7 @@ class AquaNetDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_NET_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 42
+        const val EXPECTED_FIELD_COUNT = 43
 
         fun fromArray(raw: LongArray?): AquaNetDiag =
             if (raw == null) AquaNetDiag(LongArray(0)) else AquaNetDiag(raw)

@@ -88,8 +88,6 @@ object AquaNative {
     external fun nativeGetLastErrorName(handle: Long): String?
 
     /** 诊断快照 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 166)；handle 无效时返回 null。 */
-    external fun nativeGetDiagnostics(handle: Long): LongArray?
-
     /**
      * 延迟账本（模块化诊断的独立分组）。
      *

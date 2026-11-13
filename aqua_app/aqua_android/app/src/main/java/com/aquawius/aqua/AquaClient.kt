@@ -1,6 +1,13 @@
 package com.aquawius.aqua
 
+import com.aquawius.aqua.native.AquaJbDiag
+import com.aquawius.aqua.native.AquaJcDiag
+import com.aquawius.aqua.native.AquaLedger
 import com.aquawius.aqua.native.AquaNative
+import com.aquawius.aqua.native.AquaNetDiag
+import com.aquawius.aqua.native.AquaPlaybackDiag
+import com.aquawius.aqua.native.AquaStateDiag
+import com.aquawius.aqua.native.AquaStreamDiag
 
 /**
  * 客户端运行状态，对应 C 侧 RuntimeState（aqua_runtime_state 枚举镜像）。
@@ -429,10 +436,25 @@ class AquaClient(
     fun audioErrorEpoch(): Long =
         if (handle == 0L) 0L else AquaNative.nativeGetAudioErrorEpoch(handle)
 
-    /** 诊断快照；handle 无效时返回 null。 */
-    fun diagnostics(): AquaDiagnostics? =
-        if (handle == 0L) null
-        else AquaNative.nativeGetDiagnostics(handle)?.let { AquaDiagnostics.fromArray(it) }
+    /**
+     * 诊断快照；handle 无效时返回 null。
+     *
+     * 七个模块各自一次 JNI 调用：每个数组自带长度，加字段不会移动别的模块的下标。
+     * 任一模块取不到（native 失败）就整体返回 null——宁可显示"正在收集数据"，
+     * 也不显示半真半假的数字。
+     */
+    fun diagnostics(): AquaDiagnostics? {
+        if (handle == 0L) return null
+        return AquaDiagnostics.fromGroups(
+            state = AquaStateDiag.fromArray(AquaNative.nativeGetStateDiag(handle)),
+            stream = AquaStreamDiag.fromArray(AquaNative.nativeGetStreamDiag(handle)),
+            net = AquaNetDiag.fromArray(AquaNative.nativeGetNetDiag(handle)),
+            jb = AquaJbDiag.fromArray(AquaNative.nativeGetJbDiag(handle)),
+            jc = AquaJcDiag.fromArray(AquaNative.nativeGetJcDiag(handle)),
+            playback = AquaPlaybackDiag.fromArray(AquaNative.nativeGetPlaybackDiag(handle)),
+            ledger = AquaLedger.fromArray(AquaNative.nativeGetLedger(handle)),
+        )
+    }
 
     /** 当前会话连接结果（音频契约）；尚未连接成功时返回 null。 */
     fun connectResult(): AquaConnectResult? {

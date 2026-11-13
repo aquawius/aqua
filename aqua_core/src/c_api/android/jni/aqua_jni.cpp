@@ -459,26 +459,7 @@ constexpr DiagnosticsBuild build_diagnostics(const aqua_client_diagnostics_t& di
 static_assert(build_diagnostics(aqua_client_diagnostics_t { }).count == kDiagnosticsCount,
     "JNI 诊断写入条数与 AQUA_DIAGNOSTICS_FIELD_COUNT 不一致：改字段后需同步 C 头常量与本文件");
 
-jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
-{
-    auto* client = as_client(handle);
-    if (client == nullptr) {
-        return nullptr;
-    }
 
-    aqua_client_diagnostics_t diag { };
-    if (aqua_client_get_diagnostics(client, &diag) != AQUA_OK) {
-        return nullptr;
-    }
-
-    const auto built = build_diagnostics(diag);
-    jlongArray array = env->NewLongArray(static_cast<jsize>(built.count));
-    if (array == nullptr) {
-        return nullptr; // OOM 已抛出
-    }
-    env->SetLongArrayRegion(array, 0, static_cast<jsize>(built.count), built.values.data());
-    return array;
-}
 
 // 抖动缓冲决策层（jc）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetJcDiag(JNIEnv* env, jobject, jlong handle)
@@ -491,7 +472,7 @@ jlongArray nativeGetJcDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_jc_diag(client, &jc) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_JC_DIAG_FIELD_COUNT == 26,
+    static_assert(AQUA_JC_DIAG_FIELD_COUNT == 31,
         "加字段后需同步本函数、Kotlin AquaJcDiag 的解码与 AQUA_JC_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_JC_DIAG_FIELD_COUNT);
     const auto us = [](double v) { return static_cast<jlong>(v * 1000.0); }; // ms/slot → ×1000
@@ -580,7 +561,7 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_jb_diag(client, &jb) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 56,
+    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 61,
         "加字段后需同步本函数、Kotlin AquaJbDiag 的解码与 AQUA_JB_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_JB_DIAG_FIELD_COUNT);
     const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };      // ms → µs
@@ -662,7 +643,7 @@ jlongArray nativeGetNetDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_net_diag(client, &net) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_NET_DIAG_FIELD_COUNT == 42,
+    static_assert(AQUA_NET_DIAG_FIELD_COUNT == 43,
         "加字段后需同步本函数、Kotlin AquaNetDiag 的解码与 AQUA_NET_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_NET_DIAG_FIELD_COUNT);
     const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };
@@ -1022,8 +1003,6 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetAudioErrorEpoch) },
     { "nativeGetLastErrorName", "(J)Ljava/lang/String;",
         reinterpret_cast<void*>(&nativeGetLastErrorName) },
-    { "nativeGetDiagnostics", "(J)[J",
-        reinterpret_cast<void*>(&nativeGetDiagnostics) },
     { "nativeGetLedger", "(J)[J",
         reinterpret_cast<void*>(&nativeGetLedger) },
     { "nativeGetStateDiag", "(J)[J",
