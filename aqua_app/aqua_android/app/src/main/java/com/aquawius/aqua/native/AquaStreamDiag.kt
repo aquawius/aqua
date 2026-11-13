@@ -50,6 +50,10 @@ class AquaStreamDiag private constructor(private val raw: LongArray) {
     val remoteBitrateKbps: Int get() = intAt(24)
     val remoteFrameCount: Int get() = intAt(25)
 
+    // ---- 端点自报时钟（WASAPI IAudioClock；AAudio = 0）----
+    val clockPositionTicks: Long get() = longAt(26)
+    val clockFrequencyHz: Long get() = longAt(27)
+
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
 
@@ -62,7 +66,7 @@ class AquaStreamDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_STREAM_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 26
+        const val EXPECTED_FIELD_COUNT = 28
 
         fun fromArray(raw: LongArray?): AquaStreamDiag =
             if (raw == null) AquaStreamDiag(LongArray(0)) else AquaStreamDiag(raw)

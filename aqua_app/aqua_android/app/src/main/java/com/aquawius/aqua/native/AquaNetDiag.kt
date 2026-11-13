@@ -56,6 +56,19 @@ class AquaNetDiag private constructor(private val raw: LongArray) {
     /** 0=未知 4=IPv4 6=IPv6。 */
     val udpFamily: Int get() = intAt(31)
 
+    // ---- 尾部：观测层台阶 / 缺口 / 注入 / 地址自证 ----
+    val estimatorTransitLevelMs: Double get() = valueAt(32) / 1000.0
+    val estimatorTransitStepEvents: Long get() = longAt(33)
+    val estimatorLastTransitStepMs: Double get() = valueAt(34) / 1000.0
+    val estimatorGapEvents: Long get() = longAt(35)
+    /** true = 服务端通告了 0.0.0.0，数据面因此复用控制面地址。 */
+    val udpAddressFromSentinel: Boolean get() = intAt(36) != 0
+    val injectedAudioDrops: Long get() = longAt(37)
+    val wrongSessionAcks: Long get() = longAt(38)
+    val heartbeatHandshakeSendAttempts: Long get() = longAt(39)
+    val heartbeatAckMissEvents: Long get() = longAt(40)
+    val txEnqueueFailures: Long get() = longAt(41)
+
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
 
@@ -67,7 +80,7 @@ class AquaNetDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_NET_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 32
+        const val EXPECTED_FIELD_COUNT = 42
 
         fun fromArray(raw: LongArray?): AquaNetDiag =
             if (raw == null) AquaNetDiag(LongArray(0)) else AquaNetDiag(raw)

@@ -656,7 +656,7 @@ int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playb
 // 契约同 ledger/state/stream/net：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（ms）跨 JNI 用微秒；比值（water_level / ratio / duty / rate_ratio）放大 1e6
 // 保精度——它们经常是 0.003 这种量级，整数化会归零。
-#define AQUA_JB_DIAG_FIELD_COUNT 45
+#define AQUA_JB_DIAG_FIELD_COUNT 56
 
 typedef struct {
     uint32_t field_count; // = AQUA_JB_DIAG_FIELD_COUNT
@@ -704,6 +704,18 @@ typedef struct {
     uint32_t conceal_max_slots;
     uint32_t startup_slots;
     uint32_t initial_target_slots;
+    // ---- 尾部：序列跟踪 / reanchor 的代价与原因 / splice 开关 ----
+    uint64_t oldest_received_sequence; // 本场（或上次重锚）以来最旧已收序列（单调）
+    uint64_t reanchor_dropped_slots; // 累计丢弃的**已就绪**槽
+    uint32_t reanchor_dropped_last; // 最近一次丢弃量
+    int32_t reanchor_reason; // 0=未知 1=缺口断裂 2=启动前远超前 3=Hold 卡死
+    uint32_t splice_enabled; // 0/1：拼接 crossfade 是否开启
+    uint32_t splice_xfade_frames; // crossfade 长度（采样帧）
+    uint64_t reanchor_requests; // 收到的重锚请求数
+    uint64_t reanchor_cancels; // 被取消的请求数
+    uint64_t reanchor_sanity_rejections; // 合理性拒绝数
+    uint64_t last_reanchor_sequence; // 最近一次重锚目标序列
+    uint32_t reanchor_pending; // 0/1：有待 consumer 应用的请求
 } aqua_client_jb_diag_t;
 
 int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out);
@@ -713,7 +725,7 @@ int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* 
 // 时间量（estimator 的毫秒量）跨 JNI 用微秒；heartbeat_ack_age_ms 本身是整毫秒，原样传。
 // 未纳入本组的 net 字段（estimator step/sentinel/注入丢弃）仍在扁平数组里，
 // 需要时按同一模式加进本组即可——不会影响其它模块。
-#define AQUA_NET_DIAG_FIELD_COUNT 32
+#define AQUA_NET_DIAG_FIELD_COUNT 42
 
 typedef struct {
     uint32_t field_count; // = AQUA_NET_DIAG_FIELD_COUNT
@@ -753,6 +765,17 @@ typedef struct {
     // ---- 接收路径健康 ----
     uint32_t rx_consecutive_errors; // >0 = 正在指数退避（直接是延迟贡献项）
     int32_t udp_family; // 0=未知 4=IPv4 6=IPv6
+    // ---- 尾部：观测层台阶 / 缺口 / 注入 / 地址自证 ----
+    double estimator_transit_level_ms; // transit 慢跟随电平（EWMA）
+    uint64_t estimator_transit_step_events; // 单包 |Δtransit| 超阈值次数
+    double estimator_last_transit_step_ms; // 最近一次台阶的带符号幅度
+    uint64_t estimator_gap_events; // estimator 的 seq 缺口事件数
+    uint32_t udp_address_from_sentinel; // 0/1：通告 0.0.0.0 而复用控制面地址
+    uint64_t injected_audio_drops; // 测试注入丢弃（0 = 未注入）
+    uint64_t wrong_session_acks; // 会话号不匹配的 ACK
+    uint64_t heartbeat_handshake_send_attempts; // 握手期发送数
+    uint64_t heartbeat_ack_miss_events; // miss tick 累计
+    uint64_t tx_enqueue_failures; // 应用层发送入队失败
 } aqua_client_net_diag_t;
 
 int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t* out);
@@ -761,7 +784,7 @@ int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t
 // 回答三个问题：输出按什么几何在跑、谁在做重采样、服务端通告了什么。
 // 契约同 ledger/state：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（endpoint_latency_ms）跨 JNI 用微秒，与 ledger 一致。
-#define AQUA_STREAM_DIAG_FIELD_COUNT 26
+#define AQUA_STREAM_DIAG_FIELD_COUNT 28
 
 typedef struct {
     uint32_t field_count; // = AQUA_STREAM_DIAG_FIELD_COUNT
@@ -796,6 +819,9 @@ typedef struct {
     int32_t remote_encoding; // audio::AudioEncoding
     uint32_t remote_bitrate_kbps;
     uint32_t remote_frame_count; // 每包采样帧数 F
+    // ---- 端点自报时钟（WASAPI IAudioClock；AAudio = 0）----
+    uint64_t clock_position_ticks; // 设备播放位置
+    uint64_t clock_frequency_hz; // 设备时钟频率（漂移的分母）
 } aqua_client_stream_diag_t;
 
 // 填充输出流几何分组。
@@ -805,7 +831,7 @@ int aqua_client_get_stream_diag(const aqua_client_t* client, aqua_client_stream_
 // 契约同 ledger：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 与扁平数组里的同名字段暂时重复（迁移期并存）；Kotlin 迁到本组后，
 // 扁平数组里的那 7 个字段就可以删掉。
-#define AQUA_STATE_FIELD_COUNT 8
+#define AQUA_STATE_FIELD_COUNT 9
 
 typedef struct {
     uint32_t field_count; // = AQUA_STATE_FIELD_COUNT
@@ -816,6 +842,7 @@ typedef struct {
     int32_t switch_outcome; // 最近一次播放设备切换结果
     int32_t switch_error; // 该次切换的错误码
     uint32_t switch_duration_ms; // 该次切换耗时
+    uint32_t switch_seq; // 切换事务序号（UI 靠它判定"又切了一次"）
 } aqua_client_state_t;
 
 // 填充运行状态分组。

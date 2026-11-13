@@ -58,6 +58,19 @@ class AquaJbDiag private constructor(private val raw: LongArray) {
     val startupSlots: Int get() = intAt(43)
     val initialTargetSlots: Int get() = intAt(44)
 
+    // ---- 尾部：序列跟踪 / reanchor 的代价与原因 / splice 开关 ----
+    val oldestReceivedSequence: Long get() = longAt(45)
+    val reanchorDroppedSlots: Long get() = longAt(46)
+    val reanchorDroppedLast: Int get() = intAt(47)
+    val reanchorReason: Int get() = intAt(48)
+    val spliceEnabled: Boolean get() = intAt(49) != 0
+    val spliceXfadeFrames: Int get() = intAt(50)
+    val reanchorRequests: Long get() = longAt(51)
+    val reanchorCancels: Long get() = longAt(52)
+    val reanchorSanityRejections: Long get() = longAt(53)
+    val lastReanchorSequence: Long get() = longAt(54)
+    val reanchorPending: Boolean get() = intAt(55) != 0
+
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
 
@@ -69,7 +82,7 @@ class AquaJbDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_JB_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 45
+        const val EXPECTED_FIELD_COUNT = 56
 
         fun fromArray(raw: LongArray?): AquaJbDiag =
             if (raw == null) AquaJbDiag(LongArray(0)) else AquaJbDiag(raw)

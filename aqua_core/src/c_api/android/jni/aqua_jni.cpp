@@ -580,7 +580,7 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_jb_diag(client, &jb) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 45,
+    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 56,
         "加字段后需同步本函数、Kotlin AquaJbDiag 的解码与 AQUA_JB_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_JB_DIAG_FIELD_COUNT);
     const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };      // ms → µs
@@ -631,6 +631,17 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(jb.conceal_max_slots),
         static_cast<jlong>(jb.startup_slots),
         static_cast<jlong>(jb.initial_target_slots),
+        static_cast<jlong>(jb.oldest_received_sequence),
+        static_cast<jlong>(jb.reanchor_dropped_slots),
+        static_cast<jlong>(jb.reanchor_dropped_last),
+        static_cast<jlong>(jb.reanchor_reason),
+        static_cast<jlong>(jb.splice_enabled),
+        static_cast<jlong>(jb.splice_xfade_frames),
+        static_cast<jlong>(jb.reanchor_requests),
+        static_cast<jlong>(jb.reanchor_cancels),
+        static_cast<jlong>(jb.reanchor_sanity_rejections),
+        static_cast<jlong>(jb.last_reanchor_sequence),
+        static_cast<jlong>(jb.reanchor_pending),
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {
@@ -651,7 +662,7 @@ jlongArray nativeGetNetDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_net_diag(client, &net) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_NET_DIAG_FIELD_COUNT == 32,
+    static_assert(AQUA_NET_DIAG_FIELD_COUNT == 42,
         "加字段后需同步本函数、Kotlin AquaNetDiag 的解码与 AQUA_NET_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_NET_DIAG_FIELD_COUNT);
     const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };
@@ -688,6 +699,16 @@ jlongArray nativeGetNetDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(net.estimator_late_packets),
         static_cast<jlong>(net.rx_consecutive_errors),
         static_cast<jlong>(net.udp_family),
+        us(net.estimator_transit_level_ms),
+        static_cast<jlong>(net.estimator_transit_step_events),
+        us(net.estimator_last_transit_step_ms),
+        static_cast<jlong>(net.estimator_gap_events),
+        static_cast<jlong>(net.udp_address_from_sentinel),
+        static_cast<jlong>(net.injected_audio_drops),
+        static_cast<jlong>(net.wrong_session_acks),
+        static_cast<jlong>(net.heartbeat_handshake_send_attempts),
+        static_cast<jlong>(net.heartbeat_ack_miss_events),
+        static_cast<jlong>(net.tx_enqueue_failures),
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {
@@ -708,7 +729,7 @@ jlongArray nativeGetStreamDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_stream_diag(client, &stream) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_STREAM_DIAG_FIELD_COUNT == 26,
+    static_assert(AQUA_STREAM_DIAG_FIELD_COUNT == 28,
         "加字段后需同步本函数、Kotlin AquaStreamDiag 的解码与 AQUA_STREAM_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_STREAM_DIAG_FIELD_COUNT);
     const jlong values[AQUA_STREAM_DIAG_FIELD_COUNT] = {
@@ -738,6 +759,8 @@ jlongArray nativeGetStreamDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(stream.remote_encoding),
         static_cast<jlong>(stream.remote_bitrate_kbps),
         static_cast<jlong>(stream.remote_frame_count),
+        static_cast<jlong>(stream.clock_position_ticks),
+        static_cast<jlong>(stream.clock_frequency_hz),
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {
@@ -758,7 +781,7 @@ jlongArray nativeGetStateDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_state_diag(client, &state) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_STATE_FIELD_COUNT == 8,
+    static_assert(AQUA_STATE_FIELD_COUNT == 9,
         "加字段后需同步本函数、Kotlin AquaStateDiag 的解码与 AQUA_STATE_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_STATE_FIELD_COUNT);
     const jlong values[AQUA_STATE_FIELD_COUNT] = {
@@ -770,6 +793,7 @@ jlongArray nativeGetStateDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(state.switch_outcome),
         static_cast<jlong>(state.switch_error),
         static_cast<jlong>(state.switch_duration_ms),
+        static_cast<jlong>(state.switch_seq),
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {

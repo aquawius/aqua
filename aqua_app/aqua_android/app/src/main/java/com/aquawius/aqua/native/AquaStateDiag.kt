@@ -19,12 +19,15 @@ class AquaStateDiag private constructor(private val raw: LongArray) {
     val switchError: Int get() = intAt(6)
     val switchDurationMs: Int get() = intAt(7)
 
+    /** 切换事务序号：outcome+error 可能两次相同，UI 靠它判定「又切了一次」。 */
+    val switchSeq: Int get() = intAt(8)
+
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
 
     companion object {
         /** 与 C 头 AQUA_STATE_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 8
+        const val EXPECTED_FIELD_COUNT = 9
 
         fun fromArray(raw: LongArray?): AquaStateDiag =
             if (raw == null) AquaStateDiag(LongArray(0)) else AquaStateDiag(raw)

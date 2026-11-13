@@ -506,6 +506,17 @@ int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* 
         out->conceal_max_slots = jbe.conceal_max_slots;
         out->startup_slots = jbe.startup_slots;
         out->initial_target_slots = jbe.initial_target_slots;
+        out->oldest_received_sequence = jbe.oldest_received_sequence;
+        out->reanchor_dropped_slots = jbe.reanchor_dropped_slots;
+        out->reanchor_dropped_last = jbe.reanchor_dropped_last;
+        out->reanchor_reason = jbe.reanchor_reason;
+        out->splice_enabled = jbe.splice_enabled ? 1U : 0U;
+        out->splice_xfade_frames = jbe.splice_xfade_frames;
+        out->reanchor_requests = jb.reanchor_requests;
+        out->reanchor_cancels = jb.reanchor_cancels;
+        out->reanchor_sanity_rejections = jb.reanchor_sanity_rejections;
+        out->last_reanchor_sequence = jb.last_reanchor_sequence;
+        out->reanchor_pending = jb.reanchor_pending ? 1U : 0U;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
@@ -553,6 +564,16 @@ int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t
         out->estimator_late_packets = n.estimator_late_packets;
         out->rx_consecutive_errors = s.net_ex.rx_consecutive_errors;
         out->udp_family = s.net_ex.udp_family;
+        out->estimator_transit_level_ms = n.estimator_transit_level_ms;
+        out->estimator_transit_step_events = n.estimator_transit_step_events;
+        out->estimator_last_transit_step_ms = n.estimator_last_transit_step_ms;
+        out->estimator_gap_events = s.net_ex.estimator_gap_events;
+        out->udp_address_from_sentinel = s.net_ex.udp_address_from_sentinel ? 1U : 0U;
+        out->injected_audio_drops = n.injected_audio_drops;
+        out->wrong_session_acks = n.wrong_session_acks;
+        out->heartbeat_handshake_send_attempts = n.heartbeat_handshake_send_attempts;
+        out->heartbeat_ack_miss_events = n.heartbeat_ack_miss_events;
+        out->tx_enqueue_failures = n.transport.tx_enqueue_failures;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
@@ -593,6 +614,8 @@ int aqua_client_get_stream_diag(const aqua_client_t* client, aqua_client_stream_
         out->remote_encoding = s.remote.encoding;
         out->remote_bitrate_kbps = s.remote.bitrate_kbps;
         out->remote_frame_count = s.remote.frame_count;
+        out->clock_position_ticks = s.stream_ex.clock_position_ticks;
+        out->clock_frequency_hz = s.stream_ex.clock_frequency_hz;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
@@ -616,6 +639,7 @@ int aqua_client_get_state_diag(const aqua_client_t* client, aqua_client_state_t*
         out->switch_outcome = static_cast<int32_t>(s.switch_result.outcome);
         out->switch_error = static_cast<int32_t>(s.switch_result.last_error);
         out->switch_duration_ms = s.switch_result.duration_ms;
+        out->switch_seq = s.switch_seq;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
