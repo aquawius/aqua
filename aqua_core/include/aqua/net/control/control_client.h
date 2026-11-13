@@ -115,9 +115,18 @@ public:
         std::uint32_t opus_bitrate_kbps = 0;
     };
 
+    // 注意：默认实参不能写成 `= { }`——StreamPreference 是嵌套类型且带默认成员
+    // 初始化器，在**外层类定义内部**求值它是不完整的（clang 直接报错，MSVC 只是
+    // 放行这个非标准扩展）。所以拆成两个重载：两参数版本转发给三参数版本。
+    [[nodiscard]] std::expected<ConnectResult, ControlClientError> connect(
+        const std::string& client_name, std::uint32_t capabilities)
+    {
+        return connect(client_name, capabilities, StreamPreference { });
+    }
+
     [[nodiscard]] std::expected<ConnectResult, ControlClientError> connect(
         const std::string& client_name, std::uint32_t capabilities,
-        const StreamPreference& preference = { });
+        const StreamPreference& preference);
 
     // best-effort：连接已断或超时都返回 false，不阻塞退出。
     [[nodiscard]] bool disconnect(std::uint32_t session_id);
