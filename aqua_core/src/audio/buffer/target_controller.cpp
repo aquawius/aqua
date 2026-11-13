@@ -68,7 +68,13 @@ TargetController::TargetController(const TargetControllerParams& params) noexcep
     , stall_peak_cap_slots_(params.stall_peak_cap_slots >= 0.0
               ? params.stall_peak_cap_slots
               : config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS)
-    , stall_significant_ms_(params.stall_significant_ms > 0.0 ? params.stall_significant_ms : 0.0)
+    // 与相邻两个参数同口径：**负值 = 退回默认**（0 仍是合法极值）。
+    // 旧写法 `> 0 ? v : 0` 把负值变成 0，而 0 会让 `stall_peak >= 0` 恒真
+    // ⇒ stall 项对**每一次**抖动峰值都计入 margin（不是关掉它，而是最激进地打开），
+    // 与"负值 = 默认"的约定正好相反。NaN 同样落到默认，不落到 0。
+    , stall_significant_ms_(params.stall_significant_ms >= 0.0
+              ? params.stall_significant_ms
+              : config::JB_ADAPTIVE_STALL_SIGNIFICANT_MS)
     // 0 是合法极值（关闭整条欠载反馈闭环），只有负值/非有限才退回默认——
     // 与 stall_peak_cap 同口径（CLI help 与 configuration_reference.md §5.1
     // 均承诺"负值 = 默认"）。
