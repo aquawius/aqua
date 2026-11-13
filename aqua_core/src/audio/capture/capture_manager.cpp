@@ -441,11 +441,20 @@ bool CaptureManager::tick() noexcept
     // 默认变化驱动的自动 restart（§6 路径 2）：与错误驱动共享重试
     // 预算（§5），目标 nullopt = 跟随新默认；不改变路由策略。
     if (!consume_restart_budget()) {
-        const SwitchResult switch_result { SwitchOutcome::Fatal, AudioError::BackendFailed };
-        last_switch_result_.store(switch_result, std::memory_order_release);
-        state_.store(CaptureSwitchState::Fatal, std::memory_order_release);
-        log_error("CaptureManager: auto-restart retry budget exhausted (10s/3) on default-device follow");
-        return false; // 未执行事务（预算拒绝）；决策者按 Fatal 终止
+        // 跟随**不是**音频故障：当前设备上的流仍然是好的（错误驱动重启那条路
+        // 才该在有声时也判 Fatal）。旧实现在这里置 Fatal，于是"插拔一次耳机、
+        // 新默认设备打不开"就会把一条健康会话整个停掉——日志里表现为
+        // "retry budget exhausted on default-device follow" 之后 server 退出。
+        //
+        // 新语义：跟随限速触发 = **这次不跟了**，会话继续跑在当前设备上；
+        // 窗口重置，等用户真正切到可用设备时下一个窗口还能跟上。
+        last_switch_result_.store(
+            SwitchResult { SwitchOutcome::RolledBack, AudioError::BackendFailed }, std::memory_order_release);
+        auto_restarts_in_window_ = 0;
+        window_start_ = std::chrono::steady_clock::now();
+        log_warn("CaptureManager: default-device follow rate-limited; staying on the current device "
+                 "(capture keeps running)");
+        return false;
     }
     (void)switch_to(std::nullopt);
     return true; // 已执行跟随切换事务（结果看 state / last_switch_result）

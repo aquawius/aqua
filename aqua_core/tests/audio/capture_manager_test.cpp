@@ -736,11 +736,16 @@ namespace {
             ASSERT_TRUE(manager.restart_on_error().has_value());
         }
 
-        // 默认变化驱动的 follow 与错误驱动共享预算：窗口内第 4 次 -> Fatal
-        // （预算拒绝，未执行事务，tick 返回 false）。
+        // 默认变化驱动的 follow 与错误驱动共享预算：窗口内第 4 次被限速拒绝
+        // （未执行事务，tick 返回 false）。
+        //
+        // **但拒绝不再是 Fatal**：跟随失败时当前设备上的流仍然是好的，把它判成
+        // 终态会让"插拔一次耳机、新默认打不开"直接停掉一条健康会话（实测事故）。
+        // 现在的语义是"这次不跟了、会话继续"，窗口同时重置以便之后能再跟。
         devices_ptr->set_default(AudioDeviceDirection::OUTPUT, AudioDeviceId("d2"));
         EXPECT_FALSE(manager.tick());
-        EXPECT_EQ(manager.state(), CaptureSwitchState::Fatal);
+        EXPECT_EQ(manager.state(), CaptureSwitchState::Running)
+            << "跟随被限速不得升级为终态：音频还在当前设备上正常跑";
         manager.stop();
     }
 
