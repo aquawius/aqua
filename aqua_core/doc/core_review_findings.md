@@ -82,6 +82,16 @@
 | P3 | `evicted_` 可能回收**已交付**帧的槽 → 计数上升 ≠ 丢帧 | `80e6bfe` 在计数点注明 |
 | P2 | `rx_audio_missing_frames` 实际统计 **datagram** 缺口（分片下一帧占 N 个 seq） | `3d3dacf` 注明口径；**重命名待办** |
 
+### runtime
+
+| 级别 | 问题 | 状态 |
+|---|---|---|
+| P3 | `take_diagnostics_snapshot` 的锁注释用"调用方只有 C API 两处"做安全论证，实际已有约 10 处（每个分组 getter 一次） | `09950bd` 改为陈述真正的不变量 |
+| ✅ | 该函数持 `lifecycle_mutex_` 保护 `playback_` 与设备 id 字符串；临界区只拷贝、不回调、不嵌套 | 正确 |
+
+> 待查：同一临界区内跨字段一致性（`lead_slots` 与 `target_slots` 来自不同原子，
+> 是否可能出现"lead > capacity"这类物理上不可能的组合）。
+
 ## 未修（按优先级）
 
 1. **`rx_audio_missing_frames` 重命名/改按帧统计**（`udp_client.cpp:276`）
