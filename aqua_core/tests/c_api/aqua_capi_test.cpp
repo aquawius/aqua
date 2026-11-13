@@ -143,6 +143,17 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(pb.empty_event_skips, diag.empty_event_skips); // 扁平数组的 tail 字段是顶层的
     EXPECT_EQ(aqua_client_get_playback_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 决策层分组：未连接时没有控制器，但仍然要能读，且与扁平数组同源一致。
+    // 注意 tail_p99_ms 的**负值**语义（窗未满）必须原样透过 uAPI 保留。
+    aqua_client_jc_diag_t jc { };
+    ASSERT_EQ(aqua_client_get_jc_diag(client, &jc), AQUA_OK);
+    EXPECT_EQ(jc.field_count, AQUA_JC_DIAG_FIELD_COUNT);
+    EXPECT_EQ(jc.desired_slots, 0U);
+    EXPECT_EQ(jc.desired_slots, diag.jitter_control.desired_slots);
+    EXPECT_EQ(jc.path, diag.jitter_control.path);
+    EXPECT_DOUBLE_EQ(jc.tail_p99_ms, diag.jitter_control.tail_p99_ms);
+    EXPECT_EQ(aqua_client_get_jc_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

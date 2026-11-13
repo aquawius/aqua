@@ -480,6 +480,57 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 抖动缓冲决策层（jc）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetJcDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_jc_diag_t jc { };
+    if (aqua_client_get_jc_diag(client, &jc) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_JC_DIAG_FIELD_COUNT == 26,
+        "加字段后需同步本函数、Kotlin AquaJcDiag 的解码与 AQUA_JC_DIAG_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_JC_DIAG_FIELD_COUNT);
+    const auto us = [](double v) { return static_cast<jlong>(v * 1000.0); }; // ms/slot → ×1000
+    const jlong values[AQUA_JC_DIAG_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_JC_DIAG_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(jc.adaptive),
+        static_cast<jlong>(jc.desired_slots),
+        static_cast<jlong>(jc.min_slots),
+        static_cast<jlong>(jc.max_slots),
+        static_cast<jlong>(jc.margin_source),
+        static_cast<jlong>(jc.path),
+        static_cast<jlong>(jc.floor_bound),
+        static_cast<jlong>(jc.cap_bound),
+        us(jc.underrun_penalty),
+        us(jc.dwell_remaining_ms),
+        us(jc.fall_room_slots),
+        static_cast<jlong>(jc.geometric_floor_slots),
+        us(jc.tail_p99_ms),
+        static_cast<jlong>(jc.tail_samples),
+        us(jc.tail_margin_slots),
+        static_cast<jlong>(jc.stall_events),
+        us(jc.stall_peak_ms),
+        us(jc.last_stall_gap_ms),
+        us(jc.arrival_interval_ms),
+        static_cast<jlong>(jc.band_warning_low),
+        static_cast<jlong>(jc.band_normal_low),
+        static_cast<jlong>(jc.band_normal_high),
+        static_cast<jlong>(jc.band_warning_high),
+        static_cast<jlong>(jc.conceal_run_slots),
+        static_cast<jlong>(jc.underrun_run_slots),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 播放执行分组（playback）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetPlaybackDiag(JNIEnv* env, jobject, jlong handle)
 {
@@ -961,6 +1012,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetJbDiag) },
     { "nativeGetPlaybackDiag", "(J)[J",
         reinterpret_cast<void*>(&nativeGetPlaybackDiag) },
+    { "nativeGetJcDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetJcDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",

@@ -123,6 +123,11 @@ object AquaNative {
      */
     external fun nativeGetPlaybackDiag(handle: Long): LongArray?
 
+    /**
+     * 抖动缓冲决策层：`raw[0]` = 本组字段数；槽数与毫秒量都放大 1000。
+     */
+    external fun nativeGetJcDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

@@ -588,6 +588,44 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：抖动缓冲决策层（jc）----
+// 回答"target / 水位 / 掩盖**为什么**是现在这样"：TargetController 的期望值与上下限、
+// 限速与锁跌、几何地板、尾部 P99 的成熟度、stall 侧观测、水位带与当前 run。
+// 契约同前五组：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 槽数用 ×1000（slot 可以是 0.5 这种分数）；毫秒量同样 ×1000；负的 P99 表示窗未满。
+#define AQUA_JC_DIAG_FIELD_COUNT 26
+
+typedef struct {
+    uint32_t field_count; // = AQUA_JC_DIAG_FIELD_COUNT
+    uint32_t adaptive;
+    uint32_t desired_slots;
+    uint32_t min_slots;
+    uint32_t max_slots;
+    int32_t margin_source;
+    int32_t path;
+    uint32_t floor_bound;
+    uint32_t cap_bound;
+    double underrun_penalty;
+    double dwell_remaining_ms;
+    double fall_room_slots;
+    uint32_t geometric_floor_slots;
+    double tail_p99_ms;
+    uint64_t tail_samples;
+    double tail_margin_slots;
+    uint64_t stall_events;
+    double stall_peak_ms;
+    double last_stall_gap_ms;
+    double arrival_interval_ms;
+    uint32_t band_warning_low;
+    uint32_t band_normal_low;
+    uint32_t band_normal_high;
+    uint32_t band_warning_high;
+    uint32_t conceal_run_slots;
+    uint32_t underrun_run_slots;
+} aqua_client_jc_diag_t;
+
+int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* out);
+
 // ---- 模块化诊断：播放执行（playback）----
 // 契约同前四组：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 全部是计数与帧数（无时间量），所以不需要放大；callback_cost_ns 本就是 ns。

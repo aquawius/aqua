@@ -380,6 +380,47 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        const auto& jc = s.jitter_control;
+        *out = aqua_client_jc_diag_t { };
+        out->field_count = AQUA_JC_DIAG_FIELD_COUNT;
+        out->adaptive = jc.adaptive ? 1U : 0U;
+        out->desired_slots = jc.desired_slots;
+        out->min_slots = jc.min_slots;
+        out->max_slots = jc.max_slots;
+        out->margin_source = jc.margin_source;
+        out->path = jc.path;
+        out->floor_bound = jc.floor_bound ? 1U : 0U;
+        out->cap_bound = jc.cap_bound ? 1U : 0U;
+        out->underrun_penalty = jc.underrun_penalty;
+        out->dwell_remaining_ms = jc.dwell_remaining_ms;
+        out->fall_room_slots = jc.fall_room_slots;
+        out->geometric_floor_slots = jc.geometric_floor_slots;
+        out->tail_p99_ms = jc.tail_p99_ms;
+        out->tail_samples = jc.tail_samples;
+        out->tail_margin_slots = jc.tail_margin_slots;
+        out->stall_events = jc.stall_events;
+        out->stall_peak_ms = jc.stall_peak_ms;
+        out->last_stall_gap_ms = jc.last_stall_gap_ms;
+        out->arrival_interval_ms = jc.arrival_interval_ms;
+        out->band_warning_low = jc.band_warning_low;
+        out->band_normal_low = jc.band_normal_low;
+        out->band_normal_high = jc.band_normal_high;
+        out->band_warning_high = jc.band_warning_high;
+        out->conceal_run_slots = jc.conceal_run_slots;
+        out->underrun_run_slots = jc.underrun_run_slots;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playback_diag_t* out)
 {
     try {
