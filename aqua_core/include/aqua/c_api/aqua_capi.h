@@ -588,6 +588,32 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：播放执行（playback）----
+// 契约同前四组：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 全部是计数与帧数（无时间量），所以不需要放大；callback_cost_ns 本就是 ns。
+// 语义提醒：empty_event_skips ≠ 欠载（缓冲满 = 我们跑在设备前面）；
+// 真正的欠载在 stream.xrun_count / jb.underrun_*。
+#define AQUA_PLAYBACK_DIAG_FIELD_COUNT 14
+
+typedef struct {
+    uint32_t field_count; // = AQUA_PLAYBACK_DIAG_FIELD_COUNT
+    uint64_t pull_calls;
+    uint64_t pull_frames;
+    uint64_t pull_silence_frames;
+    uint64_t format_stage_overflows;
+    uint64_t stale_events_dropped;
+    uint64_t empty_event_skips;
+    uint32_t catchup_frames;
+    uint32_t catchup_frames_max;
+    uint32_t callback_frames;
+    uint32_t sample_rate_adjusted;
+    uint64_t callback_cost_ns;
+    uint64_t callback_cost_max_ns;
+    uint64_t callback_overruns;
+} aqua_client_playback_diag_t;
+
+int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playback_diag_t* out);
+
 // ---- 模块化诊断：抖动缓冲（jb）----
 // 契约同 ledger/state/stream/net：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（ms）跨 JNI 用微秒；比值（water_level / ratio / duty / rate_ratio）放大 1e6

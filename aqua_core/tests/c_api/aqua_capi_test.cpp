@@ -133,6 +133,16 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(jb.pull_calls, diag.jitter_buffer.pull_calls);
     EXPECT_EQ(aqua_client_get_jb_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 播放执行分组：未 start 时全部为 0；与扁平数组同源，两处必须一致。
+    aqua_client_playback_diag_t pb { };
+    ASSERT_EQ(aqua_client_get_playback_diag(client, &pb), AQUA_OK);
+    EXPECT_EQ(pb.field_count, AQUA_PLAYBACK_DIAG_FIELD_COUNT);
+    EXPECT_EQ(pb.pull_calls, 0U);
+    EXPECT_EQ(pb.callback_overruns, 0U);
+    EXPECT_EQ(pb.pull_calls, diag.playback.pull_calls);
+    EXPECT_EQ(pb.empty_event_skips, diag.empty_event_skips); // 扁平数组的 tail 字段是顶层的
+    EXPECT_EQ(aqua_client_get_playback_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

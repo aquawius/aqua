@@ -480,6 +480,44 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 播放执行分组（playback）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetPlaybackDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_playback_diag_t pb { };
+    if (aqua_client_get_playback_diag(client, &pb) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_PLAYBACK_DIAG_FIELD_COUNT == 14,
+        "加字段后需同步本函数、Kotlin AquaPlaybackDiag 的解码与 AQUA_PLAYBACK_DIAG_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_PLAYBACK_DIAG_FIELD_COUNT);
+    const jlong values[AQUA_PLAYBACK_DIAG_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_PLAYBACK_DIAG_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(pb.pull_calls),
+        static_cast<jlong>(pb.pull_frames),
+        static_cast<jlong>(pb.pull_silence_frames),
+        static_cast<jlong>(pb.format_stage_overflows),
+        static_cast<jlong>(pb.stale_events_dropped),
+        static_cast<jlong>(pb.empty_event_skips),
+        static_cast<jlong>(pb.catchup_frames),
+        static_cast<jlong>(pb.catchup_frames_max),
+        static_cast<jlong>(pb.callback_frames),
+        static_cast<jlong>(pb.sample_rate_adjusted),
+        static_cast<jlong>(pb.callback_cost_ns),
+        static_cast<jlong>(pb.callback_cost_max_ns),
+        static_cast<jlong>(pb.callback_overruns),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 抖动缓冲分组（jb）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
 {
@@ -921,6 +959,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetNetDiag) },
     { "nativeGetJbDiag", "(J)[J",
         reinterpret_cast<void*>(&nativeGetJbDiag) },
+    { "nativeGetPlaybackDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetPlaybackDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",

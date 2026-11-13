@@ -380,6 +380,36 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playback_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        const auto& pb = s.playback;
+        const auto& pbe = s.playback_ex;
+        *out = aqua_client_playback_diag_t { };
+        out->field_count = AQUA_PLAYBACK_DIAG_FIELD_COUNT;
+        out->pull_calls = pb.pull_calls;
+        out->pull_frames = pb.pull_frames;
+        out->pull_silence_frames = pb.pull_silence_frames;
+        out->format_stage_overflows = pb.format_stage_overflows;
+        out->stale_events_dropped = pbe.stale_events_dropped;
+        out->empty_event_skips = pbe.empty_event_skips;
+        out->catchup_frames = pbe.catchup_frames;
+        out->catchup_frames_max = pbe.catchup_frames_max;
+        out->callback_frames = pbe.callback_frames;
+        out->sample_rate_adjusted = pbe.sample_rate_adjusted ? 1U : 0U;
+        out->callback_cost_ns = pbe.callback_cost_ns;
+        out->callback_cost_max_ns = pbe.callback_cost_max_ns;
+        out->callback_overruns = pbe.callback_overruns;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out)
 {
     try {

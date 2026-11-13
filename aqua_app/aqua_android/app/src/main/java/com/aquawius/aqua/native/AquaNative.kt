@@ -118,6 +118,11 @@ object AquaNative {
      */
     external fun nativeGetJbDiag(handle: Long): LongArray?
 
+    /**
+     * 播放执行分组：`raw[0]` = 本组字段数；全是计数/帧数。
+     */
+    external fun nativeGetPlaybackDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?
