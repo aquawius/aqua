@@ -1007,6 +1007,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             last_stalls = std::uint64_t { 0 },
             startup_anchored = false, in_storm = false, last_reanchors = std::uint64_t { 0 },
             reanchor_log = ReanchorLogState { },
+            // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
+            // RTP timestamp 差**必须**正好是 frame_count。差得更多 = 服务端那条
+            // 时间线在这里跳了（采集换设备时 CaptureTimeline 会把空洞补进时间戳，
+            // 而 seq 仍是连续的，客户端若只看 seq 就会把两段相差 N ms 的音频拼起来播,
+            // 那声"咔"就是这么来的）。分片同帧共享 timestamp，所以先要求 seq 连续。
+            prev_seq = std::uint16_t { 0 }, prev_ts = std::uint32_t { 0 }, have_prev_ts = false,
+            ts_jumps = std::uint64_t { 0 }, ts_jump_log = ReanchorLogState { },
+            frame_count = frame_count, sample_rate = format.sample_rate,
             // rejects 只在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 的分支里被读写；
             // 宏关闭时捕获它会被 clang 报 -Wunused-lambda-capture。lambda 是本 TU
             // 局部的，按同一条件捕获不涉及跨 TU 布局，所以这里可以用 #if。
@@ -1017,6 +1025,29 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             std::uint16_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
+            // 时间戳连续性：正常 Δts == frame_count；否则时间线跳了。
+            if (have_prev_ts && sequence == static_cast<std::uint16_t>(prev_seq + 1)
+                && timestamp != prev_ts) {
+                const auto delta = timestamp - prev_ts; // 无符号回绕即正确差值
+                if (delta != frame_count) {
+                    ++ts_jumps;
+                    const bool first = !ts_jump_log.logged;
+                    if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
+                        log_warn_fmt(
+                            "ClientRuntime timeline jump: seq {}->{} timestamp +{} (expected {}) "
+                            "= +{:.1f}ms (cum {})",
+                            prev_seq, sequence, delta, frame_count,
+                            static_cast<double>(delta) * 1000.0
+                                / static_cast<double>(sample_rate),
+                            ts_jumps);
+                        ts_jump_log.logged = true;
+                        ts_jump_log.last_log_ns = arrival_ns;
+                    }
+                }
+            }
+            prev_seq = sequence;
+            prev_ts = timestamp;
+            have_prev_ts = true;
             const auto estimates = estimator->estimates();
         // 控制面日志（#5，见本文件顶部说明）：启动 → 稳态的切换时刻。
         // pre-roll 期间 play_seq 恒为 0（只吐静音），锚定后第一拍才进入稳态；
