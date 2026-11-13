@@ -543,7 +543,7 @@ GetStreamLatency`，与 `out_buf` 的记账差是两条独立证据；0 = 未上
 以 `render_*` 实现和 第7节 为准，不要逐字对照旧快照）：
 
 ```text
-Server diag: state{state=true sess=0 udp=50000} audio{capture=true ...} capture{ev=0/0/0.0 pq=440/40/32.4 ...} pktz{...} queue{depth=3 hwm=16 ...} dsp{...} net{served=v4+v6 rx=0/0/0.0 ... v4rx=0/0/0.0 v4tx=0/0/0.0 v6rx=0/0/0.0 v6tx=0/0/0.0} sess{act=0 ...}
+Server diag: state{state=true sess=0 udp=50051} audio{capture=true ...} capture{ev=0/0/0.0 pq=440/40/32.4 ...} pktz{...} queue{depth=3 hwm=16 ...} dsp{...} net{served=v4+v6 rx=0/0/0.0 ... v4rx=0/0/0.0 v4tx=0/0/0.0 v6rx=0/0/0.0 v6tx=0/0/0.0} sess{act=0 ...}
 ```
 
 ```text

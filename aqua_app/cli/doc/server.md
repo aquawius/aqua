@@ -13,7 +13,7 @@
 ```text
 绑定地址：0.0.0.0（IPv4）/ ::（IPv6）—— **控制面与数据面共用**
 TCP：50051（控制面）
-UDP：50000（数据面）
+UDP：50051（数据面）
 捕获方式：loopback
 捕获设备：系统默认 OUTPUT 设备
 音频格式：由捕获后端提供的默认格式
@@ -40,7 +40,7 @@ packet-frames：自动 = min(MTU 预算帧数, 5ms 帧数)；包时长 <0.5ms �
 --ipv4                控制面 + 数据面共用的 IPv4 绑定地址（或 none 关闭），默认 0.0.0.0
 --ipv6                控制面 + 数据面共用的 IPv6 绑定地址（或 none 关闭），默认 ::
 --tcp-port              控制面 TCP 端口，默认 50051
---udp-port              两族共用的数据面 UDP 端口，默认 50000
+--udp-port              两族共用的数据面 UDP 端口，默认 50051
 --codec                 pcm|opus，一次运行一个值；客户端不支持即 Connect 失败，默认 pcm。opus 要求会话 48k 且 s16/f32
 --audio-encoding              s16|s24|s32|f32|u8；需与 channels/sample-rate 一起指定
 --audio-channels              声道数；需与 encoding/sample-rate 一起指定

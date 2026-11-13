@@ -62,7 +62,7 @@ struct ServerUiState {
     bool ipv6_enabled = true;
     char ipv4[64] = "0.0.0.0";
     char ipv6[64] = "::";
-    char udp_port[8] = "50000";
+    char udp_port[8] = "50051";
     // ---- 高级设置（音频格式 / 分帧）：平时不改，只在「高级设置」弹窗里编辑 ----
     bool follow_format = true;  // true = 用采集设备默认格式（config.format = nullopt）
     int sample_rate = 48000;

@@ -92,7 +92,7 @@ struct ServerSnapshot {
 
     // 启动时确定的固定信息（停止后清空，UI 不显示上一轮的残留）
     std::string rpc_endpoint;    // "0.0.0.0:50051"
-    std::string udp_bind;        // "0.0.0.0:50000 / [::]:50000"（实际绑定地址+端口）
+    std::string udp_bind;        // "0.0.0.0:50051 / [::]:50051"（实际绑定地址+端口）
     std::string served_families; // "v4+v6"
     std::uint16_t udp_port = 0;  // **实际**绑定端口（可能是 0 → 临时端口）
 

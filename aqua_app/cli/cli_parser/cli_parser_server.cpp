@@ -46,7 +46,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV6))
         ("tcp-port", "TCP port (1..65535) of the control plane, where clients connect to start and stop sessions. Both families share it. Default 50051.",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
-        ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50000.",
+        ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50051, the same number as --tcp-port (TCP and UDP are different protocol spaces, so one number can serve both).",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
         ("codec", "Session codec: pcm|opus. One value per run; every client shares it (broadcast model). A client that cannot decode it is rejected at Connect instead of being silently downgraded. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
@@ -58,7 +58,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("dispatch-source", "Where the sender takes frames from: ring|queue. Default ring: a shared PCM block ring where each stream cuts its own frame size, which per-stream packet durations require. \"queue\" is the older single-frame-size path, kept for comparison.",
             cxxopts::value<std::string>()->default_value("ring"))
-        ("packet-duration-ms", "Packet duration in milliseconds. This is the audio-domain knob: the server derives F = floor(ms × sample_rate / 1000) and reports the actual duration back in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). PCM defaults to 2 ms (2.5 and 5 also sensible); Opus accepts 2.5/5/10. Replaces --audio-packet-frames, which cannot be combined with it. Packets still have to fit one datagram until fragmentation lands.",
+        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20/40/60 ms; PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = auto (PCM: the largest frame that fits the 1400-byte payload budget, capped at 5 ms; Opus: 480 frames = 10 ms). Frames above the datagram budget are fragmented by the transport. Replaces --audio-packet-frames, which cannot be combined with it.",
             cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))

@@ -420,7 +420,7 @@ void draw_config_card(ServerUiState& s)
         ImGui::InputText("##udp_port", s.udp_port, sizeof(s.udp_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("数据面 UDP 端口，IPv4 与 IPv6 共用。默认 50000。");
+            ImGui::SetTooltip("数据面 UDP 端口，IPv4 与 IPv6 共用。默认 50051（与控制面同号）。");
         }
         ImGui::EndTable();
     }

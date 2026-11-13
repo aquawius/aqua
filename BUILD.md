@@ -278,7 +278,7 @@ rpc-ip             0.0.0.0
 rpc-port              50051
 udp-ipv4            0.0.0.0
 udp-ipv6                 ::
-udp-port              50000
+udp-port              50051
 capture               loopback
 capture device         系统默认 OUTPUT endpoint
 ```
@@ -322,7 +322,7 @@ Client 可选：
     默认 50051
 ```
 
-数据面**逐族**绑定（两族共用 `--udp-port`，默认 50000）：
+数据面**逐族**绑定（两族共用 `--udp-port`，默认 50051）：
 
 ```text
 --udp-ipv4
@@ -331,7 +331,7 @@ Client 可选：
     v6 socket 绑定地址，默认 ::；`none` = 关闭 IPv6 数据面
     v6 socket 是 v6_only，所以 :: 只收原生 IPv6；link-local 必须带 zone（fe80::1%24）
 --udp-port
-    两个 socket 共用的端口，默认 50000
+    两个 socket 共用的端口，默认 50051
 ```
 
 两个具体地址可以同时绑（多网卡场景）：
@@ -363,7 +363,7 @@ udp-advertise-port = udp-port
 
 ```text
 本地监听：
-    0.0.0.0:50000
+    0.0.0.0:50051
 
 通知 Client：
     203.0.113.10:52000

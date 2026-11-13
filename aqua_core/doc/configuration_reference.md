@@ -21,7 +21,7 @@ Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_desig
 | 常量                                     |            值 | 定义位置                                                  |
 |------------------------------------------|--------------:|-----------------------------------------------------------|
 | `DEFAULT_TCP_PORT`                       |         50051 | `control_config.h`（控制面 TCP 端口，两族共用） |
-| `DEFAULT_UDP_PORT`                       |         50000 | `udp_config.h`（数据面 UDP 端口，两族共用）     |
+| `DEFAULT_UDP_PORT`                       |         50051 | `udp_config.h`（数据面 UDP 端口，两族共用；与控制面同号） |
 | `DEFAULT_UDP_IPV4`                       |     `0.0.0.0` | `runtime_config.h`（**两条面共用**的 IPv4 绑定地址） |
 | `DEFAULT_UDP_IPV6`                       |          `::` | `runtime_config.h`（**两条面共用**的 IPv6 绑定，`v6_only=true`） |
 | `DEFAULT_CLIENT_NAME`                    | `aqua-client` | `control_config.h`                            |

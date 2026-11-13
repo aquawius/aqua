@@ -11,8 +11,10 @@
 
 namespace aqua::config {
 
-// UDP 数据面默认监听端口（server 绑定；实际值由 server 通过 gRPC 下发给 client）。
-inline constexpr std::uint16_t DEFAULT_UDP_PORT = 50000;
+// UDP 数据面默认监听端口（server 绑定；实际值由控制面下发给 client）。
+// 与控制面同号：TCP 与 UDP 属于不同的协议空间，同一个数字不冲突，
+// 防火墙只需记住一个号（分别放行 TCP / UDP 两条规则）。
+inline constexpr std::uint16_t DEFAULT_UDP_PORT = 50051;
 
 // UDP 内核接收缓冲区大小（SO_RCVBUF，单位字节）。
 // 同时作为用户态预分配接收缓冲大小。Aqua 音频 datagram 本身远小于该值；

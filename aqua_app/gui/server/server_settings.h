@@ -10,7 +10,7 @@
 // 表单（地址 / 端口 / 采集设备 / 高级格式）也记住上次的值，但有一条硬规则：
 // **命令行显式传过的字段赢**。是否显式由 detect_server_cli_overrides 扫 argv
 // 得出（不能拿"解析结果 != 默认值"反推：显式传默认值时两者一样）。这样
-// `aqua_server_gui --udp-port 50000` 不会被存档悄悄改掉，而"界面里调好的那套"
+// `aqua_server_gui --udp-port 50051` 不会被存档悄悄改掉，而"界面里调好的那套"
 // 也不用每次启动重敲一遍——ini 不是隐藏配置源，它只是"上次的表单"。
 
 #include <aqua/logger/logger.h>
@@ -26,7 +26,7 @@ namespace aqua::gui {
 struct ServerUiState;
 
 // 命令行里**显式出现过**的服务参数名。不能拿"解析结果 != 默认值"来反推：
-// `--udp-port 50000`（恰好等于默认值）与"没传"产生同一个结果，但前者必须赢过
+// `--udp-port 50051`（恰好等于默认值）与"没传"产生同一个结果，但前者必须赢过
 // 存档。这里只探测选项名是否出现，不解析值——值仍由 cli_parser_server 单一负责。
 struct ServerCliOverrides {
 

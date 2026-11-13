@@ -101,7 +101,7 @@ InvalidArgument        调用参数本身非法（payload 为 0 / handler 为空
 `UdpClient` 层在此之上再加一个 `AlreadyStarted`：数据面已启动后，`set_remote()` / `start_receive()` 的 配置或启动请求会被忽略并以此码返回。
 
 错误码经 `net_error_name()` 渲染；`ServerRuntime` / `ClientRuntime` 的启动失败日志会带上该名字 （如
-`failed to bind UDP 0.0.0.0:50000: bind_failed`）。枚举与名字表由 `static_assert` 对齐：加枚举值 不改表即编译失败。
+`failed to bind UDP 0.0.0.0:50051: bind_failed`）。枚举与名字表由 `static_assert` 对齐：加枚举值 不改表即编译失败。
 
 **v4-mapped 字面量的归宿是 `InvalidEndpoint`**：`bind()` 与 `set_remote()` 都拒绝 `::ffff:a.b.c.d` 形态。它归一化后
 算 v4、文本却是 v6，原样交给套接字层会开出一条 AF_INET6 + `v6_only` 的 socket（"名义 v4 绑定、实际 v6 socket"），
