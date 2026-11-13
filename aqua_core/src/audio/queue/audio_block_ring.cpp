@@ -65,6 +65,16 @@ std::size_t AudioBlockRing::read(std::uint64_t from_frame, std::span<std::byte> 
             contiguous * frame_bytes);
         copied += contiguous;
     }
+    // 拷贝期间写者可能已经绕回来覆盖了这段区间（读者被调度延迟时就会发生）。
+    // 那样拷出来的是"旧帧 + 新帧"的混合体——不崩，但会把两个时间点拼成一个包。
+    // 用一次 acquire 负载复查：只要起点已经落到最旧可读帧之前，就整段丢弃返回 0，
+    // 让调用方按"这一拍没有"处理（重对齐），而不是播放撕块。
+    const auto written_after = written_.load(std::memory_order_acquire);
+    const auto capacity = static_cast<std::uint64_t>(capacity_frames_);
+    const auto oldest_after = written_after > capacity ? written_after - capacity : 0;
+    if (from_frame < oldest_after) {
+        return 0;
+    }
     return copied;
 }
 
