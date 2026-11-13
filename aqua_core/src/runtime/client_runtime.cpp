@@ -734,8 +734,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 实测 Opus（10ms 槽、40ms 缓冲）用连续路径反而更差（5.7 次欠载/s、0.9% 掩盖），
     // 因为一槽就是缓冲的四分之一；同一配置走离散路径是 0.5 次欠载/s、0.15% 掩盖。
     // 判据与结构下限一致：包时长 ≥9ms 视为粗槽。
-    // 注：粗槽 codec（Opus）在 30/40/60ms 下都仍有抖动，原因未定位（见 architecture_v2 §7.8）；
-    // 这里仍统一启用执行器——对 Opus 它把"剪切"换成"交叉淡化重复"，失真实测更轻。
+    // 注意：下面的闸门要求 **PCM f32/s16**，所以 Opus 会话的速率执行器是**关**的
+    // （旧注释写着"统一启用"，与代码矛盾——已按代码事实改正）。
+    // 历史记录仍有效：粗槽 codec（Opus）在 30/40/60ms 下都有抖动，原因未定位
+    // （见 architecture_v2 §7.8）；在找到能对压缩域做速率修正的实现之前，
+    // Opus 只能靠 target 留余量，不靠慢速追赶。
     rate_control_enabled_ = config_.jb_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
