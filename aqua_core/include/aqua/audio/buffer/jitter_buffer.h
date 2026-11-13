@@ -527,10 +527,12 @@ private:
     // 早期掩盖被过度衰减）；之后按 chunk 帧数比例更新（时间常数
     // config::JB_CONCEAL_ENERGY_EMA_SLOTS 槽）。reanchor 不重置（仍是近期
     // 真实响度），reset() 清零。
-    double real_ms_ema_ = 0.0;
-    bool have_real_ms_ema_ = false; // EMA 未引导：能量系数恒 1.0
+    double real_msq_ema_ = 0.0;
+    bool have_real_msq_ema_ = false; // EMA 未引导：能量系数恒 1.0
     double ema_alpha_per_frame_ = 0.0; // = 1 / (EMA_SLOTS × frame_count_)，构造期算好
-    double energy_silence_ms_ = 0.0; // 近静音 ms 阈值 = full_scale² × JB_CONCEAL_SILENCE_MS_RATIO
+    // 注意：`msq` = **mean square**（均方能量），不是毫秒。这里曾经写成 `_ms`，
+    // 与毫秒撞名，读代码时极易误判单位。
+    double energy_silence_msq_ = 0.0; // 近静音阈值 = full_scale² × JB_CONCEAL_SILENCE_MS_RATIO
 
     // ---- splice crossfade（全部只在 RT consumer 线程读写）----
     // 开关与归一化参数（构造期定形）：xfade_ 已钳制到 [2, frame_count_]，
@@ -640,7 +642,7 @@ private:
     // 一次整数乘加）。run_index = 已连续掩盖的 slot 数；越界返回 0。
     [[nodiscard]] std::uint32_t conceal_gain_for(std::uint32_t run_index) const noexcept;
     // 进入掩盖（run_index==0）时算一次能量系数并冻结整个 episode：
-    // scale = min(1, √(real_ms_ema_ / last_ms))——只许衰减（"鬼畜鼓点"防重播），
+    // scale = min(1, √(real_msq_ema_ / last_msq))——只许衰减（"鬼畜鼓点"防重播），
     // 不许放大（放大本底噪声不如原样重复）。EMA 未引导 / last 近静音 /
     // 比值落在死区内 → 1.0（稳态内容保持逐字重复）。每 episode 一次 sqrt，
     // 不在样本循环内。

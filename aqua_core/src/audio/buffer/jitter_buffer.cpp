@@ -273,7 +273,7 @@ JitterBuffer::JitterBuffer(const JitterBufferConfig& config)
         case AudioEncoding::PCM_F32LE:
         case AudioEncoding::INVALID: break;
         }
-        energy_silence_ms_ = full_scale * full_scale * config::JB_CONCEAL_SILENCE_MS_RATIO;
+        energy_silence_msq_ = full_scale * full_scale * config::JB_CONCEAL_SILENCE_MS_RATIO;
     }
     // splice crossfade（构造期定形；pull 内不再分配、不再读 config）。
     splice_enabled_ = config.splice.enabled;
@@ -834,28 +834,28 @@ void JitterBuffer::note_real_audio(std::span<const std::byte> src, std::uint32_t
     }
     const double ms = mean_square(src, frames);
     // 非有限防御（与 jitter_estimator.cpp 同口径的 `!(x >= 0.0)` 写法，能同时挡 NaN）。
-    // 没有它，一个 NaN/Inf 样本会让 real_ms_ema_ **永久**变成 NaN：EMA 的递推是
+    // 没有它，一个 NaN/Inf 样本会让 real_msq_ema_ **永久**变成 NaN：EMA 的递推是
     // `ema += alpha*(ms - ema)`，NaN 一旦进去就再也出不来（后续每包都是
     // `NaN + alpha*(x - NaN)`），只有 reset() 能清。也就是说一个坏样本会把能量匹配
     // 在**整个会话**内废掉，而不只是那一段。
     if (!(ms >= 0.0)) {
         return;
     }
-    if (!have_real_ms_ema_) {
+    if (!have_real_msq_ema_) {
         // 引导：0 起步的 EMA 会让开局十余槽的 context 系统性偏低，
         // 早期掩盖被过度衰减。首个真实 chunk 直接取值。
-        real_ms_ema_ = ms;
-        have_real_ms_ema_ = true;
+        real_msq_ema_ = ms;
+        have_real_msq_ema_ = true;
         return;
     }
     const double alpha = static_cast<double>(frames) * ema_alpha_per_frame_;
-    real_ms_ema_ += alpha * (ms - real_ms_ema_);
-    if (!(real_ms_ema_ >= 0.0)) {
-        // 理论上到不了这里（上面已挡掉非有限的 ms），但 real_ms_ema_ 是跨包持久
+    real_msq_ema_ += alpha * (ms - real_msq_ema_);
+    if (!(real_msq_ema_ >= 0.0)) {
+        // 理论上到不了这里（上面已挡掉非有限的 ms），但 real_msq_ema_ 是跨包持久
         // 状态：宁可在这里把它复位成"未引导"，也不要留一个非有限值给
         // update_conceal_energy 去喂 std::lround。
-        have_real_ms_ema_ = false;
-        real_ms_ema_ = 0.0;
+        have_real_msq_ema_ = false;
+        real_msq_ema_ = 0.0;
     }
 }
 
@@ -873,14 +873,14 @@ void JitterBuffer::update_conceal_energy() noexcept
     // note_real_audio 的收尾检查会在下一块把它复位。所以 +Inf 的净效果是"某次掩盖
     // episode 按满增益播"，一槽内自愈——不需要额外守卫，但别把上面的注释当成
     // "非有限一律被挡"。
-    if (!have_real_ms_ema_ || !(real_ms_ema_ > 0.0)) {
+    if (!have_real_msq_ema_ || !(real_msq_ema_ > 0.0)) {
         return; // 还没有任何真实音频统计：系数 1.0
     }
-    const double last_ms = mean_square(last_pcm_, frame_count_);
-    if (!(last_ms >= energy_silence_ms_)) {
+    const double last_msq = mean_square(last_pcm_, frame_count_);
+    if (!(last_msq >= energy_silence_msq_)) {
         return; // 重复内容本身近静音（或非有限）：无需匹配
     }
-    const double ratio2 = real_ms_ema_ / last_ms;
+    const double ratio2 = real_msq_ema_ / last_msq;
     if (!(ratio2 >= 0.0) || !(ratio2 < config::JB_CONCEAL_ENERGY_MATCH_DEADBAND)) {
         return; // 非有限，或落在死区（稳态/渐强内容保持逐字重复，也保住首包增益 1.0 快路径）
     }
@@ -1947,8 +1947,8 @@ void JitterBuffer::reset() noexcept
     underrun_run_slots_ = 0;
     // 能量匹配状态：新会话的响度统计从零开始（未引导 → 系数恒 1.0）。
     conceal_energy_q15_ = kGainOneQ15;
-    real_ms_ema_ = 0.0;
-    have_real_ms_ema_ = false;
+    real_msq_ema_ = 0.0;
+    have_real_msq_ema_ = false;
     // underrun_active_ 是 mark_underrun() 的边沿标志：若不复位，上一会话在欠载
     // 中结束时残留的 true 会让新会话的**首次**欠载不成立边沿（!underrun_active_
     // 为假），underrun_events_ 静默少计一次——直接影响 underrun_ratio 验收指标。
