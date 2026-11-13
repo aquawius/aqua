@@ -493,6 +493,7 @@ private fun MetricsSection(
         MetricGroupCard("自适应缓冲", Icons.Filled.AutoGraph, adaptiveMetrics(d))
         MetricGroupCard("播放输出", Icons.Filled.SpeakerGroup, outputMetrics(d, rates))
         MetricGroupCard("音质", Icons.Filled.Memory, audioQualityMetrics(d, rates))
+        MetricGroupCard("存店播放", Icons.Filled.Storage, storeMetrics(d))
         return
     }
     // 连接中/播放中但首个诊断周期未到：视为收集中，避免闪现默认占位（同老版）。
@@ -784,6 +785,21 @@ private fun outputMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
 
 /** 音质（听感损伤）：只放"没数据可用"造成的失真——欠载、掩盖、缺帧。
  *  时间轴修正的静音在「播放输出」，不在这里重复计数。 */
+/**
+ * 存店播放（默认后端）：回答"爆音是哪一类不连续"。
+ * 重锚 = 播放头跳了；填充 = 缺槽用上一槽顶替；前向跳变 = 序列突然往前。
+ */
+private fun storeMetrics(d: AquaDiagnostics): List<MetricEntry> = listOf(
+    MetricEntry("播放后端", if (d.store.enabled != 0) "store（JB 空闲）" else "抖动缓冲"),
+    MetricEntry("重锚次数", d.store.reanchors.f0()),
+    MetricEntry("填充槽数", d.store.fillSlots.f0()),
+    MetricEntry("缺槽数", d.store.missingSlots.f0()),
+    MetricEntry("前向跳变", d.store.forwardJumps.f0()),
+    MetricEntry("迟到槽数", d.store.late.f0()),
+    MetricEntry("窗外槽数", d.store.outOfWindow.f0()),
+    MetricEntry("lead p99", String.format(Locale.US, "%.1f ms", d.store.leadP99Ms)),
+)
+
 private fun audioQualityMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> {
     val current = when {
         d.concealing -> "掩盖中（${d.jcConcealRunSlots} 槽）"

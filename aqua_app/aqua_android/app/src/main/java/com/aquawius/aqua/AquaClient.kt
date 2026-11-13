@@ -8,6 +8,7 @@ import com.aquawius.aqua.native.AquaNative
 import com.aquawius.aqua.native.AquaNetDiag
 import com.aquawius.aqua.native.AquaPlaybackDiag
 import com.aquawius.aqua.native.AquaStateDiag
+import com.aquawius.aqua.native.AquaStoreDiag
 import com.aquawius.aqua.native.AquaStreamDiag
 
 /**
@@ -466,6 +467,7 @@ class AquaClient(
             jc = AquaJcDiag.fromArray(AquaNative.nativeGetJcDiag(handle)),
             playback = AquaPlaybackDiag.fromArray(AquaNative.nativeGetPlaybackDiag(handle)),
             ledger = AquaLedger.fromArray(AquaNative.nativeGetLedger(handle)),
+            store = AquaStoreDiag.fromArray(AquaNative.nativeGetStoreDiag(handle)),
         )
     }
 

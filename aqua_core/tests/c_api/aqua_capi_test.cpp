@@ -154,6 +154,13 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_DOUBLE_EQ(jc.tail_p99_ms, diag.jitter_control.tail_p99_ms);
     EXPECT_EQ(aqua_client_get_jc_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 存店播放分组：未连接时 store 未启用，与扁平数组逐值一致。
+    aqua_client_store_diag_t store { };
+    ASSERT_EQ(aqua_client_get_store_diag(client, &store), AQUA_OK);
+    EXPECT_EQ(store.field_count, AQUA_STORE_DIAG_FIELD_COUNT);
+    EXPECT_EQ(store.enabled, 0U);
+    EXPECT_EQ(aqua_client_get_store_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

@@ -380,6 +380,45 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        const auto& ps = s.playout_store;
+        *out = aqua_client_store_diag_t { };
+        out->field_count = AQUA_STORE_DIAG_FIELD_COUNT;
+        out->enabled = ps.enabled ? 1U : 0U;
+        out->silence_frames = ps.silence_frames;
+        out->missing_slots = ps.missing_slots;
+        out->marker_slots = ps.marker_slots;
+        out->reanchors = ps.reanchors;
+        out->late = ps.late;
+        out->out_of_window = ps.out_of_window;
+        out->epoch = ps.epoch;
+        out->play_sequence = ps.play_sequence;
+        out->start_lead_ms = ps.start_lead_ms;
+        out->start_skip_ms = ps.start_skip_ms;
+        out->lead_p50_ms = ps.lead_p50_ms;
+        out->lead_p99_ms = ps.lead_p99_ms;
+        out->lead_over_double = ps.lead_over_double;
+        out->forward_jumps = ps.forward_jumps;
+        out->plc_slots = ps.plc_slots;
+        out->fill_slots = ps.fill_slots;
+        out->plc_fail_slots = ps.plc_fail_slots;
+        out->decode_fail_slots = ps.decode_fail_slots;
+        out->decode_p99_us = ps.decode_p99_us;
+        out->init_target_ms = ps.init_target_ms;
+        out->target_now_ms = ps.target_now_ms;
+        out->target_changes = ps.target_changes;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_jc_diag(const aqua_client_t* client, aqua_client_jc_diag_t* out)
 {
     try {

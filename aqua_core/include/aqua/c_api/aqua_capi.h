@@ -588,6 +588,42 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：存店播放（store）----
+// 默认播放后端是 store（PacketStore 持时并播放，JB 空闲）；这一组是它的计数，
+// 也是"爆音到底是重锚还是填充"的唯一判据：reanchors / fill_slots / missing_slots /
+// forward_jumps 分别在跳播头、重复上一槽、缺槽、前向跳变时递增。
+// 契约同前七组：首字段 field_count，JNI 返回 LongArray(field_count)。
+#define AQUA_STORE_DIAG_FIELD_COUNT 24
+
+typedef struct {
+    uint32_t field_count; // = AQUA_STORE_DIAG_FIELD_COUNT
+    uint32_t enabled;
+    uint64_t silence_frames;
+    uint64_t missing_slots;
+    uint64_t marker_slots;
+    uint64_t reanchors;
+    uint64_t late;
+    uint64_t out_of_window;
+    uint64_t epoch;
+    uint64_t play_sequence;
+    double start_lead_ms;
+    double start_skip_ms;
+    double lead_p50_ms;
+    double lead_p99_ms;
+    uint64_t lead_over_double;
+    uint64_t forward_jumps;
+    uint64_t plc_slots;
+    uint64_t fill_slots;
+    uint64_t plc_fail_slots;
+    uint64_t decode_fail_slots;
+    double decode_p99_us;
+    double init_target_ms;
+    double target_now_ms;
+    uint64_t target_changes;
+} aqua_client_store_diag_t;
+
+int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out);
+
 // ---- 模块化诊断：抖动缓冲决策层（jc）----
 // 回答"target / 水位 / 掩盖**为什么**是现在这样"：TargetController 的期望值与上下限、
 // 限速与锁跌、几何地板、尾部 P99 的成熟度、stall 侧观测、水位带与当前 run。

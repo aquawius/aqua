@@ -126,6 +126,11 @@ object AquaNative {
      */
     external fun nativeGetJcDiag(handle: Long): LongArray?
 
+    /**
+     * 存店播放分组：`raw[0]` = 本组字段数；毫秒量与槽数都放大 1000。
+     */
+    external fun nativeGetStoreDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

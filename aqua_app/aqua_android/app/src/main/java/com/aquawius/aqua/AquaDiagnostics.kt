@@ -7,6 +7,7 @@ import com.aquawius.aqua.native.AquaLedger
 import com.aquawius.aqua.native.AquaNetDiag
 import com.aquawius.aqua.native.AquaPlaybackDiag
 import com.aquawius.aqua.native.AquaStateDiag
+import com.aquawius.aqua.native.AquaStoreDiag
 import com.aquawius.aqua.native.AquaStreamDiag
 
 /**
@@ -38,6 +39,8 @@ class AquaDiagnostics(
     private val jcDiag: AquaJcDiag,
     private val playbackDiag: AquaPlaybackDiag,
     private val ledgerDiag: AquaLedger,
+    /** 存店播放计数：爆音归因的唯一判据（重锚 / 填充 / 缺槽 / 前向跳变）。 */
+    val store: AquaStoreDiag,
 ) {
     /** 七个分组都通过长度校验才算可用（新 core + 旧 UI 时可能不全）。 */
     val isUsable: Boolean
@@ -271,13 +274,14 @@ class AquaDiagnostics(
             jc: AquaJcDiag?,
             playback: AquaPlaybackDiag?,
             ledger: AquaLedger?,
+            store: AquaStoreDiag?,
         ): AquaDiagnostics? {
             if (state == null || stream == null || net == null || jb == null ||
-                jc == null || playback == null || ledger == null
+                jc == null || playback == null || ledger == null || store == null
             ) {
                 return null
             }
-            return AquaDiagnostics(state, stream, net, jb, jc, playback, ledger)
+            return AquaDiagnostics(state, stream, net, jb, jc, playback, ledger, store)
         }
     }
 }
