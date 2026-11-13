@@ -65,6 +65,10 @@ FrameAssembler::Slot* FrameAssembler::find_or_allocate(
             oldest = &slot;
         }
     }
+    // 注意 evicted_ 的口径：这里淘汰的**也可能是已交付的帧**（槽在交付后仍保持 used，
+    // 因为返回的 payload 指向槽内缓冲，见 push() 的收尾注释）。那种淘汰不丢数据，
+    // 只是回收缓冲——所以 evicted_ 上升不等于"丢了帧"。真正丢帧看 timeout_dropped_
+    // 与上游的序列缺口统计。
     clear(*oldest);
     ++evicted_;
     return oldest;
