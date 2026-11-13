@@ -114,6 +114,10 @@ enum class StatusCode : std::uint8_t {
     PreconditionFailed = 2,
     SessionNotFound = 3,
     Internal = 4,
+    // ⚠️ 目前**没有任何代码发出**这个状态：帧头版本不匹配时 parse_header 直接
+    // 返回 nullopt，连接被关掉，对端看到的是"网络断了"而不是"版本不对"。
+    // 要让它真的可发，需要让 parse_header 区分三种拒绝（magic / version / length），
+    // 上层才能在版本错时回一条 Error 再关。在那之前，这里是保留值而非能力。
     UnsupportedVersion = 5,
 };
 
