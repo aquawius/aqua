@@ -260,8 +260,35 @@ led{dec*=0.87 store=16.3 ep=4.2 sum=21.4 tot=21.6 un=+0.2}
 
 时间量跨 JNI 用**微秒**（整毫秒会把 0.87 ms 截成 0，账本里最关键的零头就没了）。
 
-已迁移：`ledger`（`aqua_client_get_ledger` / `nativeGetLedger` / `AquaLedger`）。
-待迁移：`net` / `jb` / `playback` / `stream` / `state`（扁平数组暂时保留，两者并存）。
+**七个模块，各自独立**（C getter / JNI 数组 / Kotlin 解码器）：
+
+| 模块 | C 结构体 | JNI | Kotlin | 字段数 |
+|---|---|---|---:|
+| 状态 | `aqua_client_state_t` | `nativeGetStateDiag` | `AquaStateDiag` | 8 |
+| 输出流几何 | `aqua_client_stream_diag_t` | `nativeGetStreamDiag` | `AquaStreamDiag` | 26 |
+| 网络 | `aqua_client_net_diag_t` | `nativeGetNetDiag` | `AquaNetDiag` | 32 |
+| 抖动缓冲 | `aqua_client_jb_diag_t` | `nativeGetJbDiag` | `AquaJbDiag` | 45 |
+| 决策层 | `aqua_client_jc_diag_t` | `nativeGetJcDiag` | `AquaJcDiag` | 26 |
+| 播放执行 | `aqua_client_playback_diag_t` | `nativeGetPlaybackDiag` | `AquaPlaybackDiag` | 14 |
+| 延迟账本 | `aqua_client_ledger_t` | `nativeGetLedger` | `AquaLedger` | 7 |
+
+**加一个字段的完整步骤**（只影响本组）：
+
+1. C++ 快照里加成员（`client_diagnostics_snapshot.h`，加到对应子结构末尾）；
+2. 本组 C 结构体加字段（`aqua_capi.h`），`AQUA_<MODULE>_FIELD_COUNT` +1；
+3. 本组 capi 搬运加一行（`aqua_capi.cpp`）；
+4. 本组 JNI 数组加一项（`aqua_jni.cpp`），并改该函数的 `static_assert(COUNT == N)`；
+5. Kotlin 解码器加一个访问器（索引 = 在组内的序号 + 1），`EXPECTED_FIELD_COUNT` +1。
+
+**为什么下标不会错**：每组数组的 `[0]` 是自身长度，Kotlin 只在本组内按下标读；别的模块
+加字段不会移动这里的任何下标。C side 的 `static_assert` 与 Kotlin 常量两处锁住组内计数。
+
+**单位**：毫秒/槽 → 微秒或千分之一；比值（water/ratio/duty）→ ×1e6；`ns` 与计数原样。
+跨 JNI 一律 `jlong`，负数原样保留（例如 `tail_p99_ms < 0` 表示窗口未满）。
+
+**迁移期并存**：旧的扁平数组 `aqua_client_diagnostics_t` + `AquaDiagnostics` 仍在（
+Kotlin UI 还读它，且它承载尚未归组的少量 tail 字段）。两套契约由 C API 测试逐值比对，
+不允许各说各话；等 UI 切到七个分组后即可删除。
 
 ## 6. 快照口径
 
