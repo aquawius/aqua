@@ -152,6 +152,12 @@ private:
     std::string server_ip_;
     std::uint16_t server_port_ = 0;
     std::jthread keepalive_thread_;
+    // 串行化 start/stop_keepalive：ClientRuntime::stop() 为了避开三方锁环，
+    // 在拿 lifecycle_mutex_ **之前**调用 stop_keepalive()，于是监督线程与 UI 线程
+    // 可能同时进来。两边都看到 joinable() 为真、只有一个 join 成功，另一个抛
+    // `std::system_error: thread::join failed: Invalid argument` —— 在 noexcept
+    // 的 stop() 里无人捕获 ⇒ std::terminate（实测 SIGABRT，退出路径必现）。
+    mutable std::mutex keepalive_mutex_;
 };
 
 } // namespace aqua::net

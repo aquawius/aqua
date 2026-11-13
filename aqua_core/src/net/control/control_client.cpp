@@ -259,6 +259,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
 
 void ControlClient::stop_keepalive() noexcept
 {
+    const std::lock_guard lock(keepalive_mutex_);
     if (!keepalive_thread_.joinable()) {
         return;
     }
