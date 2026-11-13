@@ -1031,6 +1031,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 const auto delta = timestamp - prev_ts; // 无符号回绕即正确差值
                 if (delta != frame_count) {
                     ++ts_jumps;
+                    // 时间线真的跳了：让 store 跳播放头，而不是把空洞两侧拼起来播。
+                    // 目标 = 这个包自己的序号（新时间线从这里开始）。
+                    if (store != nullptr) {
+                        store->request_reanchor(sequence,
+                            audio::PlayoutReanchorReason::TimestampJump);
+                    }
                     const bool first = !ts_jump_log.logged;
                     if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
                         log_warn_fmt(

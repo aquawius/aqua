@@ -219,6 +219,11 @@ public:
         std::uint64_t over_double_target = 0;
     };
     [[nodiscard]] LeadStats take_lead_stats() noexcept;
+    // 外部请求重锚（例如：序列连续但 RTP timestamp 跳了——服务端把采集空洞
+    // 补进了媒体时间）。协议与内部请求一致：target 只在 request == None 时写，
+    // 之后 apply_pending_reanchor 统一处理冷却与计数。
+    void request_reanchor(std::uint64_t target_sequence, PlayoutReanchorReason reason) noexcept;
+
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {
         return reanchor_count_.load(std::memory_order_relaxed);

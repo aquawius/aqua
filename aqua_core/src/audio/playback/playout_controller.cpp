@@ -133,6 +133,22 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 }
 
 // ---------------------------- 消费者（音频线程）----------------------------
+void PlayoutController::request_reanchor(
+    std::uint64_t target_sequence, PlayoutReanchorReason reason) noexcept
+{
+    if (reason == PlayoutReanchorReason::None) {
+        return;
+    }
+    // 已有未处理请求：丢弃本次（与内部请求同一策略，计数可观测）。
+    if (reanchor_request_.load(std::memory_order_acquire)
+        != static_cast<std::uint8_t>(PlayoutReanchorReason::None)) {
+        dropped_reanchor_requests_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    reanchor_target_.store(target_sequence, std::memory_order_relaxed);
+    reanchor_request_.store(static_cast<std::uint8_t>(reason), std::memory_order_release);
+}
+
 bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
 {
     const auto requested = static_cast<PlayoutReanchorReason>(
