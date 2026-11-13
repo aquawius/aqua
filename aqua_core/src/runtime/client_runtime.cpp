@@ -1963,8 +1963,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     // JNI 轮询线程**直接**调用，不走 post）。此前本方法漏了这把锁，与
     // service_playback_recovery 等处建立的约定不一致；另外
     // preferred_or_active_device() 会读 std::string，与 switch_to 并发即数据竞争。
-    // 本方法不被任何已持该锁的方法调用（调用方只有 C API 两处），无嵌套死锁。
-    // 临界区只做快照拷贝，成本可忽略。
+    // 本方法不被任何已持该锁的方法调用（调用方是 C API 的诊断 getter 一族），无嵌套死锁。
+    // ⚠️ 调用方数量会随诊断分组增长（当前 8 个分组 getter + 扁平快照，共约 10 处），
+    // 所以**不要**在这里假设"只有两处调用"：一次 UI 轮询会顺序取 N 次、每次拿一把锁。
+    // 临界区只做快照拷贝，成本可忽略；真正的约束是**不要**让任何持锁路径反过来调用它。
     std::lock_guard lock(lifecycle_mutex_);
     aqua::diagnostics::ClientDiagnosticsSnapshot snapshot;
     snapshot.state = state_.load(std::memory_order_acquire);
