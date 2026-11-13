@@ -3,7 +3,7 @@
 ## e2e_latency.ps1
 
 端到端延迟实测。延迟是分段的，脚本会把每一段都打出来（定义见
-`aqua_core/doc/architecture_v2.md` §7.11）：
+`aqua_core/doc/architecture.md` §6.1）：
 
 | 指标 | 含义 |
 |---|---|

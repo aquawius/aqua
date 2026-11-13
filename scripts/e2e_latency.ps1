@@ -9,7 +9,7 @@
       -Role server  只起 server，诊断留在这台机器（WiFi 实测用）
       -Role client  只起 client，连到 -ServerIp 指定的机器（WiFi 实测用）
 
-    延迟必须分段看，不要只看一个数（doc/architecture_v2.md §7.11）：
+    延迟必须分段看，不要只看一个数（doc/architecture.md §6.1）：
 
       服务端 swait   : 入队 → dispatcher 取帧/开始处理（编码与 socket send 之前）
       客户端 age     : 到达 → 开播（抖动缓冲的等待）

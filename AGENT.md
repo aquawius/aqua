@@ -6,10 +6,11 @@ Server 负责采集与 UDP 广播，Client 负责 UDP 接收、JitterBuffer 与�
 
 本文件定义维护者、自动化 Agent 和后续开发者必须遵守的工作边界。详细设计以 `aqua_core/doc/` 为准。
 
-> **v4 已落地**：`aqua_core/doc/architecture_v4_proposal.md` 是当前架构的权威记录
-> （五平面、frames/ms/slot 三种单位、打包时长取代 F、Opus 48000-only、协议 v3 协商）。
-> `architecture_v2.md` 仅作历史参考：其中的"不做 codec/resampling""JB 是唯一 playback buffer"
-> 等结论**已被 v4 推翻**，不要据此判断现状。
+> **分支说明**：`master` 是已发布版本（gRPC + PCM + JitterBuffer）；`reflect` 是下一个大版本
+> （自研 TCP 控制面 + PCM/Opus + PacketStore/Playout）。`aqua_core/doc/architecture.md` 是
+> reflect 的权威架构记录。master 时代的专题文档（`buffer_design.md`、
+> `jitter_buffer_control_design.md` 等）**不要用来判断 reflect 的代码**。
+> `architecture_v4_proposal.md` 是提案，结论已并入 `architecture.md`。
 
 
 ## 1. 第一原则：源码、测试、Core 文档是唯一真相
@@ -224,7 +225,7 @@ Timeline continuous  允许 packet gap，禁止 seq 重置 / 时间轴重置 / �
 ipv4                0.0.0.0
 ipv6                    ::
 tcp-port              50051
-udp-port              50000
+udp-port              50051
 capture               loopback
 capture device         system default OUTPUT endpoint
 ```
