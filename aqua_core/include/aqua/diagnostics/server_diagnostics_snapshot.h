@@ -53,6 +53,11 @@ struct ServerDiagnosticsSnapshot {
         audio::AudioCaptureState state = audio::AudioCaptureState::Active;
         // 最近一次恢复时的时间线欠账（采样帧）：源停顿后媒体时间戳前进了多少。
         std::uint64_t last_resume_gap_frames = 0;
+        // 时间线自己算出的一次空洞（毫秒）：与上面那个**不同源**——上面是采集后端
+        // 报的"恢复欠账"，这里是 CaptureTimeline 按块间 qpc 差补进时间戳的量。
+        // 采集重启（换设备）时后端计数可能仍是 0，而时间线确实跳了 100 ms，
+        // 客户端因此会听到一次拼接。两个数分开报才看得出是哪一类。
+        double last_timeline_gap_ms = 0.0;
 
         // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"；仅真实 packet）----
         std::uint64_t captured_frames = 0;

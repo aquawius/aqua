@@ -845,6 +845,8 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture.quiescent_ms = cap.quiescent_ms;
     snapshot.capture.state = cap.state;
     snapshot.capture.last_resume_gap_frames = cap.last_resume_gap_frames;
+    snapshot.capture.last_timeline_gap_ms =
+        static_cast<double>(timeline_.last_gap_ns()) / 1'000'000.0;
     snapshot.capture.captured_frames = cap.captured_frames;
     snapshot.capture.captured_bytes = cap.captured_bytes;
     snapshot.capture.packet_frames_last = cap.packet_frames_last;
