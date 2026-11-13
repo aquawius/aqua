@@ -480,6 +480,38 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 运行状态分组（state）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetStateDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_state_t state { };
+    if (aqua_client_get_state_diag(client, &state) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_STATE_FIELD_COUNT == 8,
+        "加字段后需同步本函数、Kotlin AquaStateDiag 的解码与 AQUA_STATE_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_STATE_FIELD_COUNT);
+    const jlong values[AQUA_STATE_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_STATE_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(state.state),
+        static_cast<jlong>(state.playback_running),
+        static_cast<jlong>(state.playback_state),
+        static_cast<jlong>(state.route_mode),
+        static_cast<jlong>(state.switch_outcome),
+        static_cast<jlong>(state.switch_error),
+        static_cast<jlong>(state.switch_duration_ms),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 延迟账本：**模块化诊断的分组模板**。
 //
 // 返回 LongArray(field_count + 1)：[0] = field_count，其后按 C 结构体声明顺序。
@@ -703,6 +735,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetDiagnostics) },
     { "nativeGetLedger", "(J)[J",
         reinterpret_cast<void*>(&nativeGetLedger) },
+    { "nativeGetStateDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetStateDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",

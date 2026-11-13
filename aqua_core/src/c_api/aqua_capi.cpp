@@ -380,6 +380,29 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_state_diag(const aqua_client_t* client, aqua_client_state_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        *out = aqua_client_state_t { };
+        out->field_count = AQUA_STATE_FIELD_COUNT;
+        out->state = static_cast<int32_t>(s.state);
+        out->playback_running = s.playback_running ? 1 : 0;
+        out->playback_state = static_cast<int32_t>(s.playback_state);
+        // RouteIntentOwner 的底层取值即 aqua_route_mode 编码（见 route_policy.h）。
+        out->route_mode = static_cast<int32_t>(s.route_mode);
+        out->switch_outcome = static_cast<int32_t>(s.switch_result.outcome);
+        out->switch_error = static_cast<int32_t>(s.switch_result.last_error);
+        out->switch_duration_ms = s.switch_result.duration_ms;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* out)
 {
     try {

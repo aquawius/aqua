@@ -88,6 +88,18 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(aqua_client_get_ledger(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
     EXPECT_EQ(aqua_client_get_ledger(nullptr, &ledger), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 运行状态分组：与扁平数组里的同名字段必须一致（迁移期两者并存，不能各说各话）。
+    aqua_client_state_t state { };
+    ASSERT_EQ(aqua_client_get_state_diag(client, &state), AQUA_OK);
+    EXPECT_EQ(state.field_count, AQUA_STATE_FIELD_COUNT);
+    EXPECT_EQ(state.state, diag.state);
+    EXPECT_EQ(state.playback_running, diag.playback_running);
+    EXPECT_EQ(state.playback_state, diag.playback_state);
+    EXPECT_EQ(state.route_mode, diag.route_mode);
+    EXPECT_EQ(state.switch_outcome, diag.switch_outcome);
+    EXPECT_EQ(state.switch_error, diag.switch_error);
+    EXPECT_EQ(aqua_client_get_state_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

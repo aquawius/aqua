@@ -588,6 +588,26 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：运行状态（state）----
+// 契约同 ledger：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 与扁平数组里的同名字段暂时重复（迁移期并存）；Kotlin 迁到本组后，
+// 扁平数组里的那 7 个字段就可以删掉。
+#define AQUA_STATE_FIELD_COUNT 8
+
+typedef struct {
+    uint32_t field_count; // = AQUA_STATE_FIELD_COUNT
+    int32_t state; // aqua_runtime_state_t
+    int32_t playback_running; // 0/1
+    int32_t playback_state; // aqua_playback_state_t
+    int32_t route_mode; // aqua_route_mode_t
+    int32_t switch_outcome; // 最近一次播放设备切换结果
+    int32_t switch_error; // 该次切换的错误码
+    uint32_t switch_duration_ms; // 该次切换耗时
+} aqua_client_state_t;
+
+// 填充运行状态分组。
+int aqua_client_get_state_diag(const aqua_client_t* client, aqua_client_state_t* out);
+
 // 填充延迟账本（模块化诊断的独立分组，与上面的扁平数组互不影响）。
 // out 为 NULL 或 handle 非法返回 AQUA_ERR_INVALID_ARGUMENT。
 int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* out);

@@ -98,6 +98,11 @@ object AquaNative {
      */
     external fun nativeGetLedger(handle: Long): LongArray?
 
+    /**
+     * 运行状态分组（模块化诊断）：aw[0] = 本组字段数，与扁平数组里的同名字段暂时重复。
+     */
+    external fun nativeGetStateDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?
