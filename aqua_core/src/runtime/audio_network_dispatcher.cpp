@@ -1061,9 +1061,6 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
         }
         silence_markers_.fetch_add(1, std::memory_order_relaxed);
         auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
-        if (media_fanout_) {
-            (void)media_fanout_(packet);
-        }
         const auto recipients = drop(std::move(packet));
         return recipients.has_value() ? static_cast<int>(std::min<std::size_t>(*recipients,
                                              static_cast<std::size_t>(INT_MAX)))
@@ -1099,9 +1096,6 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
             return -1;
         }
         auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
-        if (media_fanout_) {
-            (void)media_fanout_(packet);
-        }
         const auto recipients = drop(std::move(packet));
         if (!recipients.has_value()) {
             log_warn_fmt("dispatcher: broadcast failed for stream {} (id={} bytes={} frags={})",

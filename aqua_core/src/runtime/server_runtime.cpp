@@ -737,10 +737,6 @@ bool ServerRuntime::start()
     control_config.max_media_frame_bytes = static_cast<std::uint16_t>(
         net::kAudioHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
-    // 编码后的帧同时投递给 TCP 订阅者（没有订阅者时是一条空路径）。
-    dispatcher_.set_media_fanout([this](std::shared_ptr<const std::vector<std::byte>> frame) {
-        return control_ ? control_->broadcast_media(std::move(frame)) : std::size_t { 0 };
-    });
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("ServerRuntime: control plane failed to start: {}",
             net::control_error_name(control_started.error()));

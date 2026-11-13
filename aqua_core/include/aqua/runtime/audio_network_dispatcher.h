@@ -102,8 +102,7 @@ public:
 
     // TCP 媒体通道的投递口（S8）：与 UDP 广播公用同一份编码后的帧。
     // 空 = 没有 TCP 订阅者，热路径上只多一次指针判空。
-    using MediaFanout = std::function<std::size_t(std::shared_ptr<const std::vector<std::byte>>)>;
-    void set_media_fanout(MediaFanout fanout) noexcept { media_fanout_ = std::move(fanout); }
+    // （TCP 媒体通道已删除：音频只走 UDP，信令走 TCP。这里不再有第二条出口。）
 
     // 诊断：frame 已从 handoff queue 取出并交给 network layer 的次数。
     // 源静默时发出的零负载时间线 marker 数（PT=98）。与 frames_encoded 分开计：
@@ -439,7 +438,7 @@ private:
     std::atomic<std::uint64_t> dispatch_failures_ { 0 };
     std::jthread worker_;
     // pacing 间隔（0 = 关闭）。start 前设定，运行期只读。
-    MediaFanout media_fanout_;
+
     std::chrono::nanoseconds pacing_interval_ { 0 };
     std::chrono::steady_clock::time_point pacing_anchor_wall_ { };
     std::uint64_t pacing_anchor_ts_ = 0;
