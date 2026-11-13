@@ -588,6 +588,50 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：输出流几何（stream）----
+// 回答三个问题：输出按什么几何在跑、谁在做重采样、服务端通告了什么。
+// 契约同 ledger/state：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 时间量（endpoint_latency_ms）跨 JNI 用微秒，与 ledger 一致。
+#define AQUA_STREAM_DIAG_FIELD_COUNT 26
+
+typedef struct {
+    uint32_t field_count; // = AQUA_STREAM_DIAG_FIELD_COUNT
+    // ---- 后端与几何 ----
+    uint32_t backend; // 0=none 1=AAudio 2=WASAPI
+    uint32_t sample_rate;
+    uint32_t channels;
+    int32_t performance_mode; // 10=none 11=power_saving 12=low_latency
+    uint32_t frames_per_burst;
+    uint32_t buffer_capacity_frames;
+    // ---- 输出侧延迟 ----
+    uint32_t buffer_size_frames; // 实际缓冲帧数
+    uint32_t output_buffering_frames; // 此刻压在设备缓冲里的帧数
+    uint32_t current_padding_frames; // WASAPI GetCurrentPadding
+    double endpoint_latency_ms; // 端点自报输出延迟（0 = 未上报）
+    // ---- 引擎周期（"这一拍到底多大"）----
+    uint32_t engine_period_frames;
+    uint32_t engine_period_min_frames;
+    uint32_t engine_period_max_frames;
+    uint32_t engine_period_default_frames;
+    uint32_t engine_period_fundamental_frames;
+    // ---- 重采样证据（"谁在转"）----
+    uint32_t engine_resampling; // 0/1：端点混音与请求格式的采样率/声道不同
+    uint32_t mix_sample_rate;
+    uint32_t mix_channels;
+    // ---- 运行计数 ----
+    uint64_t callback_count;
+    uint64_t xrun_count; // AAudio 欠载；WASAPI 不统计
+    // ---- 服务端通告的远端格式 ----
+    uint32_t remote_sample_rate;
+    uint32_t remote_channels;
+    int32_t remote_encoding; // audio::AudioEncoding
+    uint32_t remote_bitrate_kbps;
+    uint32_t remote_frame_count; // 每包采样帧数 F
+} aqua_client_stream_diag_t;
+
+// 填充输出流几何分组。
+int aqua_client_get_stream_diag(const aqua_client_t* client, aqua_client_stream_diag_t* out);
+
 // ---- 模块化诊断：运行状态（state）----
 // 契约同 ledger：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 与扁平数组里的同名字段暂时重复（迁移期并存）；Kotlin 迁到本组后，

@@ -480,6 +480,56 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 输出流几何分组（stream）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetStreamDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_stream_diag_t stream { };
+    if (aqua_client_get_stream_diag(client, &stream) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_STREAM_DIAG_FIELD_COUNT == 26,
+        "加字段后需同步本函数、Kotlin AquaStreamDiag 的解码与 AQUA_STREAM_DIAG_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_STREAM_DIAG_FIELD_COUNT);
+    const jlong values[AQUA_STREAM_DIAG_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_STREAM_DIAG_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(stream.backend),
+        static_cast<jlong>(stream.sample_rate),
+        static_cast<jlong>(stream.channels),
+        static_cast<jlong>(stream.performance_mode),
+        static_cast<jlong>(stream.frames_per_burst),
+        static_cast<jlong>(stream.buffer_capacity_frames),
+        static_cast<jlong>(stream.buffer_size_frames),
+        static_cast<jlong>(stream.output_buffering_frames),
+        static_cast<jlong>(stream.current_padding_frames),
+        static_cast<jlong>(stream.endpoint_latency_ms * 1000.0), // 微秒
+        static_cast<jlong>(stream.engine_period_frames),
+        static_cast<jlong>(stream.engine_period_min_frames),
+        static_cast<jlong>(stream.engine_period_max_frames),
+        static_cast<jlong>(stream.engine_period_default_frames),
+        static_cast<jlong>(stream.engine_period_fundamental_frames),
+        static_cast<jlong>(stream.engine_resampling),
+        static_cast<jlong>(stream.mix_sample_rate),
+        static_cast<jlong>(stream.mix_channels),
+        static_cast<jlong>(stream.callback_count),
+        static_cast<jlong>(stream.xrun_count),
+        static_cast<jlong>(stream.remote_sample_rate),
+        static_cast<jlong>(stream.remote_channels),
+        static_cast<jlong>(stream.remote_encoding),
+        static_cast<jlong>(stream.remote_bitrate_kbps),
+        static_cast<jlong>(stream.remote_frame_count),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 运行状态分组（state）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetStateDiag(JNIEnv* env, jobject, jlong handle)
 {
@@ -737,6 +787,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetLedger) },
     { "nativeGetStateDiag", "(J)[J",
         reinterpret_cast<void*>(&nativeGetStateDiag) },
+    { "nativeGetStreamDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetStreamDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",

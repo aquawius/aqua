@@ -103,6 +103,11 @@ object AquaNative {
      */
     external fun nativeGetStateDiag(handle: Long): LongArray?
 
+    /**
+     * 输出流几何分组：aw[0] = 本组字段数；端点延迟以微秒上线。
+     */
+    external fun nativeGetStreamDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

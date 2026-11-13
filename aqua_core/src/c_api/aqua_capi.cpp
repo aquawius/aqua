@@ -380,6 +380,46 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_stream_diag(const aqua_client_t* client, aqua_client_stream_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        *out = aqua_client_stream_diag_t { };
+        out->field_count = AQUA_STREAM_DIAG_FIELD_COUNT;
+        out->backend = static_cast<uint32_t>(s.stream.backend);
+        out->sample_rate = s.stream.sample_rate;
+        out->channels = s.stream.channels;
+        out->performance_mode = s.stream.performance_mode;
+        out->frames_per_burst = s.stream.frames_per_burst;
+        out->buffer_capacity_frames = s.stream.buffer_capacity_frames;
+        out->buffer_size_frames = s.stream.buffer_size_frames;
+        out->output_buffering_frames = s.stream.output_buffering_frames;
+        out->current_padding_frames = s.stream.current_padding_frames;
+        out->endpoint_latency_ms = static_cast<double>(s.stream.endpoint_latency_ns) / 1.0e6;
+        out->engine_period_frames = s.stream_ex.engine_period_frames;
+        out->engine_period_min_frames = s.stream_ex.engine_period_min_frames;
+        out->engine_period_max_frames = s.stream_ex.engine_period_max_frames;
+        out->engine_period_default_frames = s.stream_ex.engine_period_default_frames;
+        out->engine_period_fundamental_frames = s.stream_ex.engine_period_fundamental_frames;
+        out->engine_resampling = s.stream_ex.engine_resampling ? 1U : 0U;
+        out->mix_sample_rate = s.stream_ex.mix_sample_rate;
+        out->mix_channels = s.stream_ex.mix_channels;
+        out->callback_count = s.stream.callback_count;
+        out->xrun_count = s.stream.xrun_count;
+        out->remote_sample_rate = s.remote.sample_rate;
+        out->remote_channels = s.remote.channels;
+        out->remote_encoding = s.remote.encoding;
+        out->remote_bitrate_kbps = s.remote.bitrate_kbps;
+        out->remote_frame_count = s.remote.frame_count;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_state_diag(const aqua_client_t* client, aqua_client_state_t* out)
 {
     try {

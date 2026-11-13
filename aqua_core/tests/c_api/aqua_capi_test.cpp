@@ -100,6 +100,16 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(state.switch_error, diag.switch_error);
     EXPECT_EQ(aqua_client_get_state_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 输出流几何分组：未 start 时没有流，字段全 0，但字段数必须正确。
+    aqua_client_stream_diag_t stream { };
+    ASSERT_EQ(aqua_client_get_stream_diag(client, &stream), AQUA_OK);
+    EXPECT_EQ(stream.field_count, AQUA_STREAM_DIAG_FIELD_COUNT);
+    EXPECT_EQ(stream.backend, 0U);
+    EXPECT_EQ(stream.engine_period_frames, 0U);
+    EXPECT_EQ(stream.engine_resampling, 0U);
+    EXPECT_DOUBLE_EQ(stream.endpoint_latency_ms, 0.0);
+    EXPECT_EQ(aqua_client_get_stream_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 
