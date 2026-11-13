@@ -22,8 +22,12 @@ namespace aqua::audio {
 enum class PlayoutReanchorReason : std::uint8_t {
     None = 0,
     // 连续到达被 store 判为 OutOfWindow：时间线已经跳到窗口之外。
-    // 这是唯一的重锚原因。
     OutOfWindowBurst,
+    // 序列连续、但 RTP timestamp 的增量不等于 frame_count：服务端在两条包之间
+    // 推进了媒体时间（采集换设备时 CaptureTimeline 会把墙钟空洞补进时间戳）。
+    // 这种情况**不会**被判 OutOfWindow（序列是连续的、包也是准时的），于是旧实现
+    // 把空洞两侧的音频直接拼起来播——那声"咔"就是这么来的。
+    TimestampJump,
 };
 
 // 历史说明：曾经有一个 LateBurst（连续 Late 触发重锚），已删除。
@@ -40,6 +44,8 @@ enum class PlayoutReanchorReason : std::uint8_t {
         return "none";
     case PlayoutReanchorReason::OutOfWindowBurst:
         return "out_of_window";
+    case PlayoutReanchorReason::TimestampJump:
+        return "timestamp_jump";
     }
     return "unknown";
 }
