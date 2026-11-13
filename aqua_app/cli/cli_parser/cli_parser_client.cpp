@@ -90,7 +90,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
             cxxopts::value<bool>()->default_value("false"))
-        ("media-transport", "Audio path: udp|tcp. udp (default) is low latency, has no head-of-line blocking, and relies on the jitter buffer to hide loss. tcp opens a second connection to the same control port and receives the identical frames reliably - the option for NAT/firewall setups that drop UDP - at the cost of head-of-line blocking on loss.", cxxopts::value<std::string>()->default_value("udp"))
         ("playback-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the MTU budget (1400B payload, capped at 5ms) and is chosen by the server. The two only meet in the jitter buffer's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the jitter buffer can neither observe nor conceal.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("playback-device-id", "Pin playback to this OUTPUT device instead of following the system default; list available IDs with --list-devices. While pinned the OS output switcher no longer re-routes Aqua (the stream is bound to that endpoint); omit this flag to hand routing back to the OS. Ignored if the device cannot be resolved as an OUTPUT endpoint.",
@@ -183,16 +182,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             throw std::invalid_argument("--drop-audio-percent must be within 0..100");
         }
 
-        // 数据面传输（S8）：只影响音频走哪条通道，控制面恒为 TCP。
-        const auto transport = result["media-transport"].as<std::string>();
-        if (transport == "tcp") {
-            config.media_transport = aqua::runtime::MediaTransportKind::Tcp;
-        } else if (transport == "udp") {
-            config.media_transport = aqua::runtime::MediaTransportKind::Udp;
-        } else {
-            std::cerr << "aqua_client: --media-transport must be udp or tcp\n";
-            return ParseOutcome::Error;
-        }
         config.jb_min_target_ms = result["jb-min-target-ms"].as<double>();
         config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
         config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();

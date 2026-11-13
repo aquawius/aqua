@@ -24,7 +24,6 @@
 #include "aqua/net/control/control_client.h"
 #include "aqua/audio/buffer/rate_actuator.h"
 #include "aqua/audio/buffer/stream_resampler.h"
-#include "aqua/net/control/tcp_media_client.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"
@@ -52,19 +51,7 @@ namespace aqua::runtime {
 
 // 回放设备在 start() 时按 playback.device 起步解析；运行期切换经
 // set_playback_device() 走 PlaybackManager 事务链（playback_switching_design.md）。
-// 媒体（音频）走哪条通道。控制面始终是 TCP；这里只选数据面。
-enum class MediaTransportKind : std::uint8_t {
-    Udp = 0, // 默认：低延迟、无头阻塞，丢包由 JB 掩盖
-    Tcp = 1, // 可靠但有头阻塞：NAT/防火墙不放行 UDP 时用
-};
-
-[[nodiscard]] constexpr const char* media_transport_kind_name(MediaTransportKind kind) noexcept
-{
-    return kind == MediaTransportKind::Tcp ? "tcp" : "udp";
-}
-
 struct ClientRuntimeConfig {
-    MediaTransportKind media_transport = MediaTransportKind::Udp;
     // 容量/硬下限的**权威单位是毫秒**（S4-b）：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
     // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
@@ -427,8 +414,6 @@ private:
     std::atomic<std::uint64_t> playback_format_overflow_ { 0 };
     net::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
-    // TCP 媒体通道（S8）：只有 media_transport == Tcp 时才订阅/启动。
-    net::TcpMediaClient tcp_media_;
     // 连续速率执行器（S5）：把水位误差变成 ±0.5% 的播放速度修正，
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。

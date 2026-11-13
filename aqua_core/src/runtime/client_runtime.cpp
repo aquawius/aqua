@@ -369,54 +369,8 @@ bool ClientRuntime::start()
     // ---- 数据面：两种传输，二选一 ----
     // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → JB"helper，
     // 因此 marker / 解码 / 几何校验的语义不会分叉。
-    if (config_.media_transport == MediaTransportKind::Tcp) {
-        log_debug_fmt("ClientRuntime: media transport=tcp, control endpoint {}:{}",
-            config_.rpc_ip, config_.rpc_port);
-        if (config_.udp_force_port) {
-            log_warn("ClientRuntime: --udp-force-port is meaningless on the TCP media transport");
-        }
-        const auto subscribed = tcp_media_.subscribe(
-            config_.rpc_ip, config_.rpc_port, connect_result_.session_id);
-        if (!subscribed) {
-            log_error_fmt("ClientRuntime: failed to open TCP media channel: {}",
-                net::tcp_media_error_name(subscribed.error()));
-            stop_locked();
-            return false;
-        }
-        if (const auto started = tcp_media_.start(
-                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(), arrival = &arrival_observer_,
-                    audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
-                    playout_store = playout_store_.get(),
-                    drop_ppm = drop_ppm_, injected = &injected_drops_,
-                    frame_count = frame_count_,
-                    silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
-                    const net::TcpMediaClient::FrameInfo& info,
-                    std::span<const std::byte> payload) {
-                    // 先喂观测链（estimator → controller → target），再入 JB：
-                    // 与 UDP 路径的先后关系一致。
-                    if (arrival != nullptr && *arrival) {
-                        (*arrival)(info.raw_sequence,
-                            info.timestamp, info.ssrc, info.arrival_ns);
-                    }
-                    push_received_frame(info.extended_sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check, playout_store, drop_ppm, injected);
-                    const auto rejected = jb->take_reanchor_sanity_rejections();
-                    if (rejected != 0) {
-                        gate->invoke([rejected](ClientRuntime& owner) noexcept {
-                            owner.on_reanchor_sanity_failure(rejected);
-                        });
-                    }
-                });
-            !started) {
-            log_error_fmt("ClientRuntime: failed to start TCP media reader: {}",
-                net::tcp_media_error_name(started.error()));
-            stop_locked();
-            return false;
-        }
-        // TCP 没有 UDP 数据面：heartbeat 与"从首包学 endpoint"都不适用，
-        // 存活由控制面 keepalive + TCP 连接本身负责。
-        log_debug("ClientRuntime TCP media channel started");
-    } else {
+    // TCP 只承载信令；音频恒走 UDP（分片 + JB 掩盖丢包）。
+    {
         const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
         if (config_.udp_force_port) {
             log_info_fmt("ClientRuntime: overriding Server-advertised UDP port {} with forced port {}",
@@ -595,7 +549,6 @@ void ClientRuntime::stop_locked() noexcept
     }
     log_debug("ClientRuntime stopping UDP transport");
     // 两条传输都停；未启动的那条是幂等空操作。
-    tcp_media_.stop();
     udp_.stop();
     // 控制面已死时跳过 Disconnect：对端不可达，RPC 必超时，只会白白拖延退出
     // （正常路径仍 best-effort 清理）。
