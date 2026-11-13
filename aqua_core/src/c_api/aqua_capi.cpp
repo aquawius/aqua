@@ -380,6 +380,67 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
+int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out)
+{
+    try {
+        if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
+            return AQUA_ERR_INVALID_ARGUMENT;
+        }
+        const auto s = client->runtime->take_diagnostics_snapshot();
+        const auto& jb = s.jitter_buffer;
+        const auto& jbe = s.jitter_buffer_ex;
+        *out = aqua_client_jb_diag_t { };
+        out->field_count = AQUA_JB_DIAG_FIELD_COUNT;
+        out->anchored = jb.anchored ? 1U : 0U;
+        out->water_level = jb.water_level;
+        out->lead_slots = jb.lead_slots;
+        out->lead_ms = jb.lead_ms;
+        out->target_slots = jb.target_slots;
+        out->target_ms = jb.target_ms;
+        out->capacity_slots = jb.capacity_slots;
+        out->packet_ms = jb.packet_ms;
+        out->used_slots = jb.used_slots;
+        out->playout_age_ms = jb.playout_age_ms;
+        out->playout_age_p99_ms = jb.playout_age_p99_ms;
+        out->e2e_ms = jb.e2e_ms;
+        out->rate_ratio = jb.rate_ratio;
+        out->decode_mean_us = jb.decode_mean_us;
+        out->decode_p99_us = jb.decode_p99_us;
+        out->play_sequence = jb.play_sequence;
+        out->highest_received_sequence = jb.highest_received_sequence;
+        out->underrun_events = jb.underrun_events;
+        out->underrun_frames = jb.underrun_frames;
+        out->max_consecutive_underrun_slots = jb.max_consecutive_underrun_slots;
+        out->concealed_slots = jb.concealed_slots;
+        out->concealed_saturated_slots = jb.concealed_saturated_slots;
+        out->underrun_ratio = jb.underrun_ratio;
+        out->fill_duty = jb.fill_duty;
+        out->drop_duty = jb.drop_duty;
+        out->push_accepted = jb.push_accepted;
+        out->push_rejected = jb.push_rejected;
+        out->push_rejected_late = jb.push_rejected_late;
+        out->pull_calls = jb.pull_calls;
+        out->pull_frames = jb.pull_frames;
+        out->pull_silence_frames = jb.pull_silence_frames;
+        out->fill_episodes = jb.fill_episodes;
+        out->fill_corrected_slots = jb.fill_corrected_slots;
+        out->drop_episodes = jb.drop_episodes;
+        out->drop_skipped_slots = jb.drop_skipped_slots;
+        out->splice_events = jb.splice_events;
+        out->reanchor_count = jb.reanchor_count;
+        out->episode_state = jb.episode_state;
+        out->consecutive_silence_frames = jb.consecutive_silence_frames;
+        out->max_silence_run_frames = jb.max_silence_run_frames;
+        out->conceal_enabled = jbe.conceal_enabled ? 1U : 0U;
+        out->conceal_max_slots = jbe.conceal_max_slots;
+        out->startup_slots = jbe.startup_slots;
+        out->initial_target_slots = jbe.initial_target_slots;
+        return AQUA_OK;
+    } catch (...) {
+        return AQUA_ERR_INTERNAL;
+    }
+}
+
 int aqua_client_get_net_diag(const aqua_client_t* client, aqua_client_net_diag_t* out)
 {
     try {

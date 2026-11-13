@@ -113,6 +113,11 @@ object AquaNative {
      */
     external fun nativeGetNetDiag(handle: Long): LongArray?
 
+    /**
+     * 抖动缓冲分组：`raw[0]` = 本组字段数；毫秒量以微秒上线，比值放大 1e6。
+     */
+    external fun nativeGetJbDiag(handle: Long): LongArray?
+
     /** IntArray(7)：{sessionId, advertisedUdpPort, encoding, channels, sampleRate,
      *  frameCount, learnedUdpPort}；未连接时返回 null。 */
     external fun nativeGetConnectResult(handle: Long): IntArray?

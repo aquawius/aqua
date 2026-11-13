@@ -120,6 +120,19 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_DOUBLE_EQ(net.estimator_jitter_ms, 0.0);
     EXPECT_EQ(aqua_client_get_net_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
+    // 抖动缓冲分组：未连接时无播放头（anchored=0），字段数必须正确。
+    aqua_client_jb_diag_t jb { };
+    ASSERT_EQ(aqua_client_get_jb_diag(client, &jb), AQUA_OK);
+    EXPECT_EQ(jb.field_count, AQUA_JB_DIAG_FIELD_COUNT);
+    EXPECT_EQ(jb.anchored, 0U);
+    EXPECT_EQ(jb.lead_slots, 0U);
+    EXPECT_DOUBLE_EQ(jb.water_level, 0.0);
+    EXPECT_DOUBLE_EQ(jb.rate_ratio, 1.0); // 速率执行器未启用时倍率恒为 1
+    // 与扁平数组同源：两处必须一致（迁移期并存，不能各说各话）。
+    EXPECT_DOUBLE_EQ(jb.water_level, diag.jitter_buffer.water_level);
+    EXPECT_EQ(jb.pull_calls, diag.jitter_buffer.pull_calls);
+    EXPECT_EQ(aqua_client_get_jb_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
+
     aqua_connect_result_t cr { };
     EXPECT_EQ(aqua_client_get_connect_result(client, &cr), AQUA_ERR_NOT_CONNECTED);
 

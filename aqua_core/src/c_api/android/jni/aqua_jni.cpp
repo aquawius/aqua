@@ -480,6 +480,77 @@ jlongArray nativeGetDiagnostics(JNIEnv* env, jobject, jlong handle)
     return array;
 }
 
+// 抖动缓冲分组（jb）：契约同 ledger，[0] = field_count。
+jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
+{
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return nullptr;
+    }
+    aqua_client_jb_diag_t jb { };
+    if (aqua_client_get_jb_diag(client, &jb) != AQUA_OK) {
+        return nullptr;
+    }
+    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 45,
+        "加字段后需同步本函数、Kotlin AquaJbDiag 的解码与 AQUA_JB_DIAG_FIELD_COUNT");
+    constexpr jsize kSize = static_cast<jsize>(AQUA_JB_DIAG_FIELD_COUNT);
+    const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };      // ms → µs
+    const auto uq = [](double v) { return static_cast<jlong>(v * 1000000.0); };     // 比值 → 1e6
+    const jlong values[AQUA_JB_DIAG_FIELD_COUNT] = {
+        static_cast<jlong>(AQUA_JB_DIAG_FIELD_COUNT), // [0] 头部
+        static_cast<jlong>(jb.anchored),
+        uq(jb.water_level),
+        static_cast<jlong>(jb.lead_slots),
+        us(jb.lead_ms),
+        static_cast<jlong>(jb.target_slots),
+        us(jb.target_ms),
+        static_cast<jlong>(jb.capacity_slots),
+        us(jb.packet_ms),
+        static_cast<jlong>(jb.used_slots),
+        us(jb.playout_age_ms),
+        us(jb.playout_age_p99_ms),
+        us(jb.e2e_ms),
+        uq(jb.rate_ratio),
+        static_cast<jlong>(jb.decode_mean_us),
+        static_cast<jlong>(jb.decode_p99_us),
+        static_cast<jlong>(jb.play_sequence),
+        static_cast<jlong>(jb.highest_received_sequence),
+        static_cast<jlong>(jb.underrun_events),
+        static_cast<jlong>(jb.underrun_frames),
+        static_cast<jlong>(jb.max_consecutive_underrun_slots),
+        static_cast<jlong>(jb.concealed_slots),
+        static_cast<jlong>(jb.concealed_saturated_slots),
+        uq(jb.underrun_ratio),
+        uq(jb.fill_duty),
+        uq(jb.drop_duty),
+        static_cast<jlong>(jb.push_accepted),
+        static_cast<jlong>(jb.push_rejected),
+        static_cast<jlong>(jb.push_rejected_late),
+        static_cast<jlong>(jb.pull_calls),
+        static_cast<jlong>(jb.pull_frames),
+        static_cast<jlong>(jb.pull_silence_frames),
+        static_cast<jlong>(jb.fill_episodes),
+        static_cast<jlong>(jb.fill_corrected_slots),
+        static_cast<jlong>(jb.drop_episodes),
+        static_cast<jlong>(jb.drop_skipped_slots),
+        static_cast<jlong>(jb.splice_events),
+        static_cast<jlong>(jb.reanchor_count),
+        static_cast<jlong>(jb.episode_state),
+        static_cast<jlong>(jb.consecutive_silence_frames),
+        static_cast<jlong>(jb.max_silence_run_frames),
+        static_cast<jlong>(jb.conceal_enabled),
+        static_cast<jlong>(jb.conceal_max_slots),
+        static_cast<jlong>(jb.startup_slots),
+        static_cast<jlong>(jb.initial_target_slots),
+    };
+    jlongArray array = env->NewLongArray(kSize);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    env->SetLongArrayRegion(array, 0, kSize, values);
+    return array;
+}
+
 // 网络数据面分组（net）：契约同 ledger，[0] = field_count。
 jlongArray nativeGetNetDiag(JNIEnv* env, jobject, jlong handle)
 {
@@ -848,6 +919,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetStreamDiag) },
     { "nativeGetNetDiag", "(J)[J",
         reinterpret_cast<void*>(&nativeGetNetDiag) },
+    { "nativeGetJbDiag", "(J)[J",
+        reinterpret_cast<void*>(&nativeGetJbDiag) },
     { "nativeGetConnectResult", "(J)[I",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetAdvertisedUdpAddress", "(J)Ljava/lang/String;",

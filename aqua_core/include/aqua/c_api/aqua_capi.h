@@ -588,6 +588,62 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
+// ---- 模块化诊断：抖动缓冲（jb）----
+// 契约同 ledger/state/stream/net：首字段 field_count，JNI 返回 LongArray(field_count)。
+// 时间量（ms）跨 JNI 用微秒；比值（water_level / ratio / duty / rate_ratio）放大 1e6
+// 保精度——它们经常是 0.003 这种量级，整数化会归零。
+#define AQUA_JB_DIAG_FIELD_COUNT 45
+
+typedef struct {
+    uint32_t field_count; // = AQUA_JB_DIAG_FIELD_COUNT
+    uint32_t anchored;
+    double water_level;
+    uint32_t lead_slots;
+    double lead_ms;
+    uint32_t target_slots;
+    double target_ms;
+    uint32_t capacity_slots;
+    double packet_ms;
+    uint32_t used_slots;
+    double playout_age_ms;
+    double playout_age_p99_ms;
+    double e2e_ms;
+    double rate_ratio;
+    double decode_mean_us;
+    double decode_p99_us;
+    uint64_t play_sequence;
+    uint64_t highest_received_sequence;
+    uint64_t underrun_events;
+    uint64_t underrun_frames;
+    uint64_t max_consecutive_underrun_slots;
+    uint64_t concealed_slots;
+    uint64_t concealed_saturated_slots;
+    double underrun_ratio;
+    double fill_duty;
+    double drop_duty;
+    uint64_t push_accepted;
+    uint64_t push_rejected;
+    uint64_t push_rejected_late;
+    uint64_t pull_calls;
+    uint64_t pull_frames;
+    uint64_t pull_silence_frames;
+    uint64_t fill_episodes;
+    uint64_t fill_corrected_slots;
+    uint64_t drop_episodes;
+    uint64_t drop_skipped_slots;
+    uint64_t splice_events;
+    uint64_t reanchor_count;
+    int32_t episode_state;
+    uint64_t consecutive_silence_frames;
+    uint64_t max_silence_run_frames;
+    uint32_t conceal_enabled;
+    uint32_t conceal_max_slots;
+    uint32_t startup_slots;
+    uint32_t initial_target_slots;
+} aqua_client_jb_diag_t;
+
+int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out);
+
 // ---- 模块化诊断：网络数据面（net）----
 // 契约同 ledger/state/stream：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（estimator 的毫秒量）跨 JNI 用微秒；heartbeat_ack_age_ms 本身是整毫秒，原样传。
