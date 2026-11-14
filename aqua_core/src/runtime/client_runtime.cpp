@@ -231,8 +231,9 @@ bool ClientRuntime::start()
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
-    log_debug_fmt("ClientRuntime config: server={} client_name='{}' jb_capacity={} heartbeat_handshake_interval={}ms playback_route={} playback_device={} playback_buffer_frames={} playback_low_latency={} prefer_current={}",
-        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), config_.client_name, config_.jb_capacity_slots,
+    log_debug_fmt("ClientRuntime config: server={} client_name='{}' capacity_ms={:g} capacity_slots_override={} min_target_ms={:g} heartbeat_handshake_interval={}ms playback_route={} playback_device={} playback_buffer_frames={} playback_low_latency={} prefer_current={}",
+        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), config_.client_name,
+        config_.jb_capacity_ms, config_.jb_capacity_slots, config_.jb_min_target_ms,
         config_.heartbeat_handshake_interval.count(),
         audio::audio_route_authority_name(config_.playback.route.authority),
         pb_requested ? pb_requested->value() : std::string("system"),
@@ -307,8 +308,6 @@ bool ClientRuntime::start()
         return false;
     }
 
-    log_debug_fmt("ClientRuntime: validated remote stream geometry: payload_bytes={} jb_capacity={}",
-        expected_payload_bytes, resolved_capacity_slots_);
     // proto keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
     // 即 Degraded（supervision 观察到后 stop + 退出），不重试。
     control_.start_keepalive(connect_result_.session_id, config::CONTROL_KEEPALIVE_INTERVAL,
@@ -324,6 +323,26 @@ bool ClientRuntime::start()
     }
     log_debug_fmt("ClientRuntime playback pipeline ready: frame_count={} frame_bytes={} slots={}",
         frame_count_, frame_bytes_, resolved_capacity_slots_);
+    {
+        // 请求是意图、回复是事实。放在 setup_playback 之后：此时毫秒容量已按会话
+        // F 换算成槽（之前读 resolved_capacity_slots_ 只会得到 0）。
+        const auto packet_us = connect_result_.packet_us != 0
+            ? connect_result_.packet_us
+            : static_cast<std::uint32_t>(
+                (static_cast<std::uint64_t>(connect_result_.frame_count) * 1'000'000u
+                    + connect_result_.audio_format.sample_rate / 2)
+                / connect_result_.audio_format.sample_rate);
+        log_info_fmt(
+            "ClientRuntime: negotiated stream requested={} actual={} F={} packet={:.3f}ms "
+            "bitrate={}kbps stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity={}slots",
+            config_.request_codec.has_value()
+                ? audio::media_codec_kind_name(*config_.request_codec)
+                : "any",
+            audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
+            static_cast<double>(packet_us) / 1000.0, connect_result_.opus_bitrate_kbps,
+            connect_result_.stream_id, connect_result_.ssrc, expected_payload_bytes,
+            resolved_capacity_slots_);
+    }
 
     // ---- 数据面：两种传输，二选一 ----
     // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → JB"helper，
@@ -424,12 +443,15 @@ bool ClientRuntime::start()
     const auto final_state = state_.load(std::memory_order_acquire);
     log_debug_fmt("ClientRuntime startup completed with state={}", runtime_state_name(final_state));
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
-        log_info_fmt("ClientRuntime started: session=0x{:08X} server={} audio={}ch/{}Hz F={} JB={} slots",
-            connect_result_.session_id,
-            connect_result_.udp_address,
-            connect_result_.audio_format.channels,
-            connect_result_.audio_format.sample_rate,
+        log_info_fmt(
+            "ClientRuntime started: session=0x{:08X} server={} codec={} audio={}ch/{}Hz F={} "
+            "packet={:.3f}ms capacity={} slots",
+            connect_result_.session_id, connect_result_.udp_address,
+            audio::media_codec_kind_name(connect_result_.codec),
+            connect_result_.audio_format.channels, connect_result_.audio_format.sample_rate,
             connect_result_.frame_count,
+            1000.0 * static_cast<double>(connect_result_.frame_count)
+                / static_cast<double>(connect_result_.audio_format.sample_rate),
             resolved_capacity_slots_);
         // playback 已启动：若首 callback 已带出实际帧数，立即校正几何地板；
         // 否则（首回调未达）由 poll_control 的 500ms tick 兜底。
@@ -771,7 +793,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 buffer_config.h。
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
-        config_.jb_stall_peak_decay_ms_per_sec);
+        config_.jb_stall_peak_decay_ms_per_sec, config::JB_ESTIMATOR_STALL_FLOOR_MS);
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）store.update_target，全部在 push strand 上。
     auto arrival_observer =
@@ -1489,6 +1511,21 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             / static_cast<double>(frame_count_);
         po.forward_jumps = playout_store_->forward_jumps();
         po.reanchor_count = playout_store_->reanchor_count();
+        // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
+        // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
+        {
+            const auto suppressed = playout_store_->reanchor_suppressed();
+            const auto dropped = playout_store_->dropped_reanchor_requests();
+            if (suppressed != last_reanchor_suppressed_ || dropped != last_reanchor_dropped_) {
+                log_debug_fmt(
+                    "ClientRuntime: reanchor requests suppressed={} (+{}) dropped={} (+{}) "
+                    "(cooldown/gate vs pending request)",
+                    suppressed, suppressed - last_reanchor_suppressed_, dropped,
+                    dropped - last_reanchor_dropped_);
+                last_reanchor_suppressed_ = suppressed;
+                last_reanchor_dropped_ = dropped;
+            }
+        }
         po.last_reanchor_reason =
             static_cast<std::int32_t>(playout_store_->last_reanchor_reason());
         po.rate_ratio = store_stage_.last_ratio();

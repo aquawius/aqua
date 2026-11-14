@@ -475,6 +475,10 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                         ack.reject_reason = static_cast<std::uint8_t>(outcome.reject);
                         ack.detail = outcome.detail;
                         ack.server_can = outcome.server_can;
+                        log_warn_fmt(
+                            "control server: rejected connect from '{}' (reason={} detail='{}')",
+                            request.client_name, stream_reject_name(outcome.reject),
+                            outcome.detail);
                         sessions_.remove_session(*session_id);
                         connection->session_id = 0;
                         connection->send(encode_message(ack));
@@ -496,9 +500,14 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
                     (void)sessions_.set_session_stream(*session_id, outcome.entry.stream_id);
                 }
-                log_debug_fmt("control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X})",
+                log_debug_fmt(
+                    "control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X} "
+                    "stream=0x{:08X} codec={} F={} packet_us={} bitrate={}kbps)",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
-                    request.client_name, request.capabilities);
+                    request.client_name, request.capabilities, ack.stream_id,
+                    audio::media_codec_kind_name(
+                        static_cast<audio::MediaCodecKind>(ack.codec)),
+                    ack.frame_count, ack.packet_us, ack.opus_bitrate_kbps);
             }
         }
         connection->send(encode_message(ack));

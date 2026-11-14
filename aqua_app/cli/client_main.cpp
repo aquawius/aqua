@@ -41,19 +41,21 @@ int main(int argc, char** argv)
     try {
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
+        if (!log_file.empty()) {
+            aqua::log_info_fmt("client: logging to {}", log_file);
+        }
         // --jb-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
         // 告知，避免"开了却没有输出"。控制台只会刷屏，务必配 --log-file 落盘。
         if (cfg.jb_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
             aqua::log_warn("--jb-trace is on but trace output is filtered out: add --log-level trace (and --log-file to capture it)");
         }
-        aqua::log_debug_fmt("CLI config: log_level={} server={} client_name='{}' jb_capacity={} heartbeat_handshake_interval={}ms udp_force_port={} playback_device={} playback_buffer_frames={} jb_adaptive_target={} jb_min_target={} jb_pcm_concealment={} jb_splice={}",
+        aqua::log_debug_fmt("CLI config: log_level={} server={} client_name='{}' capacity_ms={:g} min_target_ms={:g} heartbeat_handshake_interval={}ms udp_force_port={} playback_device={} playback_buffer_frames={} jb_adaptive_target={} jb_pcm_concealment={} jb_splice={}",
             aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), cfg.client_name,
-            cfg.jb_capacity_slots, cfg.heartbeat_handshake_interval.count(),
+            cfg.jb_capacity_ms, cfg.jb_min_target_ms, cfg.heartbeat_handshake_interval.count(),
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
             cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system"),
             cfg.playback.frames_per_buffer, cfg.jb_adaptive_target,
-            cfg.jb_min_target_slots, cfg.jb_pcm_concealment,
-            cfg.jb_splice_enabled);
+            cfg.jb_pcm_concealment, cfg.jb_splice_enabled);
         // --jb-* 的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
         // 有意**不**挂在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 下——它是启动期一次性
         // 诊断，而 Release 现场（两个调试宏都关）恰恰最需要它。后缀 cli =
@@ -79,10 +81,12 @@ int main(int argc, char** argv)
         }
 
         const auto cr = client.connect_result();
-        aqua::log_info_fmt("client: session=0x{:08X} server={} ({}ch/{}Hz/enc={}, F={})",
+        aqua::log_info_fmt(
+            "client: session=0x{:08X} server={} codec={} ({}ch/{}Hz/enc={}, F={}, packet_us={})",
             cr.session_id, aqua::net::format_host_port(cr.udp_address, cr.udp_port),
-            cr.audio_format.channels, cr.audio_format.sample_rate,
-            static_cast<int>(cr.audio_format.encoding), cr.frame_count);
+            aqua::audio::media_codec_kind_name(cr.codec), cr.audio_format.channels,
+            cr.audio_format.sample_rate, static_cast<int>(cr.audio_format.encoding),
+            cr.frame_count, cr.packet_us);
 
         // 诊断源统一读聚合快照（aqua::diagnostics::ClientDiagnosticsSnapshot）：diag tick
         // 先刷新一次，保证同一行内 state/net/jb/playback 各分组来自同一份近似读值。

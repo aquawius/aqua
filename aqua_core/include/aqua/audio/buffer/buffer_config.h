@@ -51,6 +51,13 @@ inline constexpr std::uint64_t JB_ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // （36.5ms）就会漏掉下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
 inline constexpr double JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 
+// stall 门的**物理下限**（ms）。阈值按"包周期倍数"配置，但包周期本身是派生的：
+// 2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~10ms）内多个包是成串到达的
+// ——正常发包的块间空档会被误判成断流，stall 峰值把 target 白白抬高 10ms。
+// 这个下限 = 一个 10ms 采集块 + 2.5 个 2ms 包：只在细槽（PCM 默认）上生效，
+// 粗槽（Opus 5ms 时 5 周期 = 25ms）本来就高于它。0 = 不设下限（组件单独使用）。
+inline constexpr double JB_ESTIMATOR_STALL_FLOOR_MS = 15.0;
+
 // 源暂停（timeline gap）与网络 stall 的区分容差（**包周期**的倍数）。
 // 采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口前跳（seq 连续），
 // 于是到达间隔与发送间隔一起变大，|到达 − 发送| ≈ 0；网络 stall 则相反，
@@ -89,6 +96,11 @@ inline constexpr double JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 20.0;
 // 单包滑动就误报——这也是全仓检索后唯一的格式相关硬伤，其余控制量天然无量纲
 // （槽/包周期）或逐包换算，不受 F/采样率/声道影响。
 inline constexpr double JB_TRANSIT_STEP_PACKETS = 2.5;
+
+// transit 台阶的物理下限（ms）。与 stall 门同一类问题：2.5 个 2ms 包 = 5ms，
+// 低于采集块/QPC 时间线带来的正常 transit 波动（实测 6~7ms、约 1s 一次），
+// 会把采集时钟噪声报成"路径切换"。10ms 仍能覆盖实测的 +11~+38ms 路径跳变。
+inline constexpr double JB_TRANSIT_STEP_MIN_MS = 10.0;
 
 // transit 电平的慢跟随系数（每包 EWMA）。1/64 @274 包/s ≈ 0.23s 时间常数：
 // 秒级跟住台阶，又不被单包抖动牵着走。诊断列 `trlvl` 即此值。

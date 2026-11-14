@@ -2,6 +2,7 @@
 
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
+#include "aqua/net/address/ip_family.h"
 #include "aqua/net/udp/network_frame.h"
 
 #include <algorithm>
@@ -98,7 +99,8 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         format_host_port(remote.address().to_string(), remote.port()));
     const auto started = st->transport->start_receive(
         [weak_st, expected_payload_bytes, exact_payload, handler,
-            drop_logged = false, last_drop_log_ns = std::int64_t { 0 }](
+            drop_logged = false, last_drop_log_ns = std::int64_t { 0 },
+            ssrc_logged = false, last_ssrc_log_ns = std::int64_t { 0 }](
             const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) mutable {
             const auto st = weak_st.lock();
             if (!st) {
@@ -131,8 +133,14 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     // （HEARTBEAT_INTERVAL 发 heartbeat + ACK 跟踪）；两阶段
                     // miss 记账同模型，阈值按 phase 取。
                     if (!st->associated.exchange(true, std::memory_order_acq_rel)) {
-                        log_info_fmt("UdpClient association established: session=0x{:08X}, switching to heartbeat",
-                            frame->session_id());
+                        log_info_fmt(
+                            "UdpClient association established: session=0x{:08X} peer={} "
+                            "family={} (switching to heartbeat)",
+                            frame->session_id(),
+                            format_host_port(sender.address().to_string(), sender.port()),
+                            aqua::net::ip_family_name(
+                                sender.address().is_v6() ? aqua::net::IpFamily::V6
+                                                         : aqua::net::IpFamily::V4));
                     }
                     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())
@@ -219,12 +227,31 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             // SSRC 流身份：首包钉住，之后不等即丢（与 learned_peer_endpoint 同模型；
             // timestamp 本阶段只解析不判定，不影响 JB）。
             const auto pkt_ssrc = frame->ssrc();
-            if (pkt_ssrc == 0
-                || (st->rtp_ssrc_valid.load(std::memory_order_relaxed)
-                    && pkt_ssrc != st->expected_rtp_ssrc.load(std::memory_order_relaxed))) {
+            const bool ssrc_pinned = st->rtp_ssrc_valid.load(std::memory_order_relaxed);
+            if (pkt_ssrc == 0) {
                 st->malformed_datagrams.fetch_add(1, std::memory_order_relaxed);
-                log_debug_fmt("UdpClient ignored audio with unexpected SSRC: got=0x{:08X}",
-                    pkt_ssrc);
+                log_trace_fmt("UdpClient ignored audio with zero SSRC");
+                return;
+            }
+            if (ssrc_pinned && pkt_ssrc != st->expected_rtp_ssrc.load(std::memory_order_relaxed)) {
+                // 不是"畸形包"：它是另一条流/另一台服务端的音频。计入
+                // unexpected-sender，并按秒节流——SSRC 不匹配若持续发生，
+                // 原始写法会按包频率刷屏（2ms 槽下 500 行/s）。
+                const auto mismatches = st->unexpected_sender_datagrams.fetch_add(
+                                            1, std::memory_order_relaxed)
+                    + 1;
+                const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+                if (!ssrc_logged || now_ns - last_ssrc_log_ns >= 1'000'000'000) {
+                    log_debug_fmt(
+                        "UdpClient ignored audio with unexpected SSRC: got=0x{:08X} "
+                        "expected=0x{:08X} mismatches={}{}",
+                        pkt_ssrc, st->expected_rtp_ssrc.load(std::memory_order_relaxed),
+                        mismatches, ssrc_logged ? " (throttled 1/s)" : " (first)");
+                    ssrc_logged = true;
+                    last_ssrc_log_ns = now_ns;
+                }
                 return;
             }
             if (!st->rtp_ssrc_valid.load(std::memory_order_relaxed)) {

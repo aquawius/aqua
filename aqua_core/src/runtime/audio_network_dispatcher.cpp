@@ -791,8 +791,12 @@ bool AudioNetworkDispatcher::send_one() noexcept
             // 按**计划**推进而不是按"现在"推进：用 now 会把每次唤醒的抖动
             // 累加进周期里，平均发包率会稳定低于标称值（实测 2 ms 流只发出 484/s）。
             stream.next_send += period;
-            if (stream.next_send < now - period * 4) {
-                // 落后太多（停顿/断流）：就地重锚，避免追赶风暴。
+            if (stream.next_send <= now) {
+                // 时刻表落后 = 上次发送后环里没有**整帧**（采集块粒度）或 worker
+                // 被调度延迟。欠账绝不能在一次唤醒里补发：336/480 帧的采集块会让
+                // 3~5 个包挤在 <1ms 内到达，对端测成 7~12ms 的到达空档（假 stall、
+                // 尾部抬高、target 被顶高）。把相位钉回"现在 + 一个周期"，后续帧
+                // 按 ptime 摊开；环的生产/消费速率相同，摊开仍跟得上。
                 stream.next_send = now + period;
             }
             last_sent_timestamp_ = ring_frame.timestamp;
@@ -976,9 +980,11 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
                 ? encoder_.get()
                 : state.owned.get();
         }
-        // 块环模式：每条流按自己的帧长建切分器（帧长来自流表，已由协商定好）。
+        // 帧长来自流表（已由协商定好）；队列模式只供一种帧长，但日志与诊断
+        // 仍需要每条流的真实值。
+        state.frame_count = entry.frame_count;
+        // 块环模式：每条流按自己的帧长建切分器。
         if (block_ring_ != nullptr) {
-            state.frame_count = entry.frame_count;
             const auto existing_pkt = std::ranges::find_if(send_streams_,
                 [&entry](const StreamSendState& s) { return s.stream_id == entry.stream_id; });
             if (existing_pkt != send_streams_.end()
@@ -998,9 +1004,7 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
                 // 之后任何一次调度抖动都会让环把它还没读的数据覆盖掉——实测偶发
                 // ring_skip=1440 帧（30 ms 音频），对端正好少收 15 个包。
                 state.packetizer->reset(block_ring_->written_frames());
-                log_info_fmt("dispatcher: ring stream ready id={} frames={} ssrc=0x{:08X} "
-                             "rate={}",
-                    entry.stream_id, entry.frame_count, entry.ssrc, stream_format_.sample_rate);
+
             }
         }
         // 各流可能周期不同：唤醒节奏必须跟**最快**的那条流，否则它会攒批发送。
@@ -1037,6 +1041,25 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
         }
         next.push_back(std::move(state));
     }
+    // 拓扑变化只有两条对运维有意义的事件：新流开始、旧流释放。放在重建之后
+    // 统一比较，队列路径与环路径同一份日志。
+    for (const auto& state : next) {
+        const bool was_present = std::ranges::any_of(send_streams_,
+            [&state](const StreamSendState& old) { return old.stream_id == state.stream_id; });
+        if (!was_present) {
+            log_info_fmt("dispatcher: stream ready id={} codec={} frames={} ssrc=0x{:08X}",
+                state.stream_id, audio::media_codec_kind_name(state.codec), state.frame_count,
+                state.ssrc);
+        }
+    }
+    for (const auto& old : send_streams_) {
+        const bool still_present = std::ranges::any_of(next,
+            [&old](const StreamSendState& state) { return state.stream_id == old.stream_id; });
+        if (!still_present) {
+            log_info_fmt("dispatcher: stream released id={} (last seq={})", old.stream_id,
+                old.next_sequence);
+        }
+    }
     send_streams_ = std::move(next);
     if (block_ring_ != nullptr && min_period != std::chrono::nanoseconds::max()) {
         // 环模式下由流表决定唤醒节奏。
@@ -1048,8 +1071,22 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
     const audio::AudioFrame& frame, std::uint32_t timestamp,
     std::size_t& payload_bytes) noexcept
 {
+    const auto throttle_ok = [this]() noexcept {
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        ++dispatch_error_log_total_;
+        if (dispatch_error_log_ns_ != 0 && now_ns - dispatch_error_log_ns_ < 1'000'000'000) {
+            return false;
+        }
+        dispatch_error_log_ns_ = now_ns;
+        return true;
+    };
     if (stream.encoder == nullptr) {
-        log_warn_fmt("dispatcher: stream {} has no encoder", stream.stream_id);
+        if (throttle_ok()) {
+            log_warn_fmt("dispatcher: stream {} has no encoder (occurrences={})",
+                stream.stream_id, dispatch_error_log_total_);
+        }
         return -1;
     }
     const auto drop = [this, &stream](std::shared_ptr<const std::vector<std::byte>> packet) noexcept {
@@ -1061,9 +1098,13 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
 
     const auto payload = stream.encoder->encode(frame);
     if (payload.empty()) {
-        log_warn_fmt("dispatcher: encoder produced no payload for stream {} (codec={} frames={} bytes={})",
-            stream.stream_id, audio::media_codec_kind_name(stream.codec), frame.frame_count,
-            frame.data.size());
+        if (throttle_ok()) {
+            log_warn_fmt(
+                "dispatcher: encoder produced no payload for stream {} (codec={} frames={} "
+                "bytes={} occurrences={})",
+                stream.stream_id, audio::media_codec_kind_name(stream.codec), frame.frame_count,
+                frame.data.size(), dispatch_error_log_total_);
+        }
         return -1;
     }
     payload_bytes = payload.size();
@@ -1088,13 +1129,23 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
             fragment_count <= 1 ? std::uint8_t { 0 } : index, fragment_count)
                         .encode();
         if (wire.empty()) {
+            if (throttle_ok()) {
+                log_warn_fmt(
+                    "dispatcher: wire encode returned empty for stream {} (payload={} frags={} "
+                    "occurrences={})",
+                    stream.stream_id, payload.size(), fragment_count, dispatch_error_log_total_);
+            }
             return -1;
         }
         auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
         const auto recipients = drop(std::move(packet));
         if (!recipients.has_value()) {
-            log_warn_fmt("dispatcher: broadcast failed for stream {} (id={} bytes={} frags={})",
-                stream.stream_id, stream.stream_id, payload.size(), fragment_count);
+            if (throttle_ok()) {
+                log_warn_fmt(
+                    "dispatcher: broadcast failed for stream {} (bytes={} frags={} occurrences={})",
+                    stream.stream_id, payload.size(), fragment_count,
+                    dispatch_error_log_total_);
+            }
             return -1;
         }
         fragments_sent_.fetch_add(1, std::memory_order_relaxed);

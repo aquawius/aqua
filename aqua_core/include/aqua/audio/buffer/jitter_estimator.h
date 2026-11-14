@@ -83,11 +83,15 @@ public:
     // 保持**（极值实验：把"近期最坏间隙"变成"历史最坏间隙"）；负值 = 默认值。
     // 取值理由见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
     // 非法参数退化为 rate=1（不崩溃；ClientRuntime 传入前已校验）。
+    // stall_floor_ms：stall 门的物理下限（ms）。阈值 = max(包周期倍数 × 包周期,
+    // 本值)。细槽（2ms）时正常采集块的成串到达会超过 5 个包周期，没有下限会把
+    // 稳态误判成断流；粗槽时本值不起作用。0 = 不设下限（组件单独使用/测试）。
     explicit JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t frames_per_packet,
         double stall_threshold_packet_periods
         = config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
         double stall_peak_decay_ms_per_sec
-        = config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC) noexcept;
+        = config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        double stall_floor_ms = 0.0) noexcept;
 
     JitterEstimator(const JitterEstimator&) = delete;
     JitterEstimator& operator=(const JitterEstimator&) = delete;

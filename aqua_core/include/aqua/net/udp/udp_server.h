@@ -158,6 +158,9 @@ private:
         std::atomic<std::uint64_t> heartbeat_ack_attempts { 0 };
         std::atomic<std::uint64_t> malformed_datagrams { 0 };
         std::atomic<std::uint64_t> non_heartbeat_datagrams { 0 };
+        // 广播异常日志的节流时间戳（ns）。发送失败可能按包频率持续发生
+        // （socket 正在关闭 / 队列异常），未节流会把日志锁带进 paced worker。
+        std::atomic<std::int64_t> broadcast_error_log_ns { 0 };
 
         // 逐族计数器选择。family 由收包的 transport 显式下传，恒为 V4/V6
         // （handler 是逐族构造的）；这里对 Unknown 兜到 v4 桶只是为了不引入崩溃路径，

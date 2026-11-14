@@ -63,7 +63,7 @@ std::optional<SessionManager::session_id_t> SessionManager::create_session(net::
     created_.fetch_add(1, std::memory_order_relaxed);
     const auto total = sessions_.size();
     lock.unlock();
-    log_debug_fmt("Session created internally: id=0x{:08X} state=Created total={}", id, total);
+    log_trace_fmt("Session created internally: id=0x{:08X} state=Created total={}", id, total);
     log_info_fmt("Session created: 0x{:08X} (total={})", id, total);
     return id;
 }
@@ -97,7 +97,7 @@ bool SessionManager::remove_session(session_id_t id)
     const auto remaining = sessions_.size();
     lock.unlock();
     if (erased) {
-        log_debug_fmt("Session removed internally: id=0x{:08X} remaining={}", id, remaining);
+        log_trace_fmt("Session removed internally: id=0x{:08X} remaining={}", id, remaining);
         log_info_fmt("Session removed: 0x{:08X} (remaining={})", id, remaining);
     } else {
         log_trace_fmt("Session remove ignored: id=0x{:08X} not found", id);

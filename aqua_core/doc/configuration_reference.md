@@ -169,6 +169,8 @@ target          = clamp(max(tail_p99, min(stall_peak, 44ms)) + 10ms + packet_ms,
 | `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS` | 4 | 固定模式的起步槽数 |
 | `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | u64 位图一位一包 |
 | `JB_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 | 源暂停 vs 网络 stall 的区分容差（包周期） |
+| `JB_ESTIMATOR_STALL_FLOOR_MS` | 15.0 | stall 门的物理下限：2ms 槽下 5 包周期只有 10ms，会把采集块成串到达误判为断流 |
+| `JB_TRANSIT_STEP_MIN_MS` | 10.0 | transit 台阶诊断的物理下限（避免把采集时钟噪声报成路径切换） |
 | `JB_TRANSIT_STEP_PACKETS` / `JB_TRANSIT_LEVEL_GAIN` | 2.5 / 1/64 | transit 台阶诊断（不进控制） |
 | `JB_TAIL_WINDOW_PACKETS` | 2048 | 尾部滑动窗口（包，约 7.5s @274 包/s） |
 | `JB_TAIL_HISTOGRAM_BUCKETS` | 64 | 1ms/桶 + 溢出桶 |

@@ -502,12 +502,17 @@ bool ServerRuntime::start()
         return false;
     }
 
-    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} audio_queue_capacity={} session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
+    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} codec={} format={}ch/{}Hz/enc={} packet_frames={} packet={:.3f}ms audio_queue_capacity={} session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
-        config_.tcp_port, config_.udp_port,
+        config_.tcp_port, config_.udp_port, audio::media_codec_kind_name(config_.codec),
         effective_format_.channels, effective_format_.sample_rate, static_cast<int>(effective_format_.encoding),
-        effective_frame_count_, config_.audio_queue_capacity_slots,
+        effective_frame_count_,
+        effective_format_.sample_rate > 0
+            ? 1000.0 * static_cast<double>(effective_frame_count_)
+                / static_cast<double>(effective_format_.sample_rate)
+            : 0.0,
+        config_.audio_queue_capacity_slots,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
         static_cast<int>(config_.capture.source),
         effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved"));
@@ -748,14 +753,20 @@ bool ServerRuntime::start()
     const auto final_state = state_.load(std::memory_order_acquire);
     log_debug_fmt("ServerRuntime startup completed with state={}", runtime_state_name(final_state));
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
-        log_info_fmt("ServerRuntime started: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} served={} audio={}ch/{}Hz packet_frames={} audio_queue_capacity={} slots",
+        log_info_fmt(
+            "ServerRuntime started: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} served={} "
+            "codec={} audio={}ch/{}Hz packet_frames={} packet={:.3f}ms queue_capacity={}slots",
             config_.ipv4.empty() ? std::string { "<none>" } : config_.ipv4,
             config_.ipv6.empty() ? std::string { "<none>" } : config_.ipv6,
-            control_->bound_port(),
-            udp_.local_endpoint().port(),
+            control_->bound_port(), udp_.local_endpoint().port(),
             udp_.served_families().to_string(),
-            effective_format_.channels, effective_format_.sample_rate,
-            effective_frame_count_, config_.audio_queue_capacity_slots);
+            audio::media_codec_kind_name(config_.codec), effective_format_.channels,
+            effective_format_.sample_rate, effective_frame_count_,
+            effective_format_.sample_rate > 0
+                ? 1000.0 * static_cast<double>(effective_frame_count_)
+                    / static_cast<double>(effective_format_.sample_rate)
+                : 0.0,
+            config_.audio_queue_capacity_slots);
         return true;
     }
     return false;

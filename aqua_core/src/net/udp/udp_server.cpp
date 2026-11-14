@@ -5,6 +5,7 @@
 #include "aqua/net/udp/network_frame.h"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 // Server 音频实时链诊断开关：broadcast 跑在 paced dispatcher worker 线程上。
@@ -187,8 +188,12 @@ std::expected<void, NetError> UdpServer::start()
                         }
                         break; // 落到下方统一回 ACK（路径探活回执）
                     case SessionManager::HeartbeatOutcome::Established:
-                        log_info_fmt("UDP session established: session=0x{:08X} sender={}",
-                            frame->session_id(), sender.address().to_string());
+                        log_info_fmt(
+                            "UDP session established: session=0x{:08X} sender={} family={}",
+                            frame->session_id(),
+                            format_host_port(sender.address().to_string(), sender.port()),
+                            ip_family_name(sender.address().is_v6() ? IpFamily::V6
+                                                                    : IpFamily::V4));
                         break;
                     }
                     const auto ack = NetworkFrame::heartbeat_ack(frame->session_id()).encode();
@@ -249,7 +254,15 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
         }
         return delivered;
     } catch (const std::exception& e) {
-        log_warn_fmt("UdpServer::broadcast_to failed: {}", format_exception_message(e));
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
+        if (last == 0 || now_ns - last >= 1'000'000'000) {
+            state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
+            log_warn_fmt("UdpServer::broadcast_to failed: {} ({})", format_exception_message(e),
+                last == 0 ? "first" : "throttled 1/s");
+        }
         return std::nullopt;
     } catch (...) {
         log_warn("UdpServer::broadcast_to failed: unknown exception");
@@ -323,7 +336,15 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
 #endif
         return delivered;
     } catch (const std::exception& e) {
-        log_warn_fmt("UdpServer::broadcast failed: {}", format_exception_message(e));
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
+        if (last == 0 || now_ns - last >= 1'000'000'000) {
+            state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
+            log_warn_fmt("UdpServer::broadcast failed: {} ({})", format_exception_message(e),
+                last == 0 ? "first" : "throttled 1/s");
+        }
         return std::nullopt;
     } catch (...) {
         log_warn("UdpServer::broadcast failed: unknown exception");

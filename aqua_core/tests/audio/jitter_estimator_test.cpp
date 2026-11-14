@@ -610,3 +610,35 @@ TEST(JitterEstimatorTest, TailGatedUntilMinSamples)
 }
 
 } // namespace
+
+// 物理下限（JB_ESTIMATOR_STALL_FLOOR_MS）：2ms 槽上 5 个包周期只有 10ms，
+// 会把正常采集块的成串到达（块间空档 ~7~10ms）误判成断流。下限 15ms 必须
+// 放行 11ms 的块间空档，但 20ms 的真断流仍要计。
+TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
+{
+    constexpr std::uint32_t kFrames2ms = 96;
+    JitterEstimator estimator(kRate, kFrames2ms,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+
+    std::uint16_t seq = 0;
+    std::uint32_t ts = 0;
+    std::int64_t arrival = kT0;
+    const auto packet = [&](std::int64_t gap_ns) {
+        arrival += gap_ns;
+        estimator.observe(seq++, ts, kSsrcA, arrival);
+        ts += kFrames2ms;
+    };
+    // 5 个 2ms 包 + 一个 11ms 的块间空档：低于 15ms 物理下限，不算 stall。
+    for (int i = 0; i < 5; ++i) {
+        packet(2'000'000);
+    }
+    packet(11'000'000);
+    EXPECT_EQ(estimator.estimates().stall_events, 0u)
+        << "正常采集块的成串到达不是断流";
+    // 20ms 空档：真断流，必须计入。
+    packet(20'000'000);
+    EXPECT_EQ(estimator.estimates().stall_events, 1u);
+    EXPECT_GE(estimator.estimates().last_stall_gap_ms, 19.0);
+}

@@ -409,6 +409,9 @@ private:
     mutable std::atomic<std::uint64_t> psv_decode_fail_ { 0 };
     // 开播跳槽的 info 日志只打一次（诊断线程）。
     mutable bool start_skip_logged_ = false;
+    // 重锚抑制/丢弃计数的上次快照（诊断线程）：变化时打一行解释"为什么没重锚"。
+    mutable std::uint64_t last_reanchor_suppressed_ = 0;
+    mutable std::uint64_t last_reanchor_dropped_ = 0;
     // Phase 0 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。

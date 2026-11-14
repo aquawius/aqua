@@ -456,15 +456,16 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
     dispatcher.publish_from_realtime(true);
     // 让 worker 先刷新拓扑（新流从"当前写入位置"开始）：否则它会与下面的
-    // 写入竞争，起点可能落在新数据之后。
-    ioc.run_for(std::chrono::milliseconds(30));
+    // 写入竞争，起点可能落在新数据之后。给足调度余量：CI/满负载机器上
+    // 30ms 可能不够一次 wake+重建。
+    ioc.run_for(std::chrono::milliseconds(150));
 
     // 再写 64 帧：流 A 应切出 8 包，序号从 32/8=4 起。
     write_frames(ring, 64, std::byte { 0x22 });
     const auto before_a = dispatcher.frames_broadcast();
     dispatcher.publish_from_realtime(true);
     ASSERT_TRUE(pump_until(ioc, [&] { return dispatcher.frames_broadcast() >= before_a + 8; },
-        std::chrono::milliseconds(1000)))
+        std::chrono::milliseconds(5000)))
         << "流 A 没有按 8 帧切出 8 个包";
 
     const auto a_packets = sink_a.take();
@@ -603,14 +604,14 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
     ASSERT_TRUE(sessions->set_session_stream(*pcm_session, pcm_join.entry.stream_id));
     ASSERT_TRUE(sessions->set_session_stream(*opus_session, opus_join.entry.stream_id));
     dispatcher.publish_from_realtime(true);
-    ioc.run_for(std::chrono::milliseconds(30));
+    ioc.run_for(std::chrono::milliseconds(150));
 
     // 240 帧：PCM 流 30 包（8 帧/包），Opus 流 2 包（120 帧/包）。
     write_frames(ring, 240, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
     ASSERT_TRUE(pump_until(ioc, [&] {
         return pcm_sink.count() >= 30 && opus_sink.count() >= 2;
-    }, std::chrono::milliseconds(2000)))
+    }, std::chrono::milliseconds(5000)))
         << "两条流的帧没有全部发出: pcm=" << pcm_sink.count()
         << " opus=" << opus_sink.count();
 

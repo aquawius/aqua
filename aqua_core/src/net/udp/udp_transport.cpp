@@ -442,6 +442,7 @@ void UdpTransport::send_to_shared(
     }
 
     bool need_schedule = false;
+    bool dropped_oldest = false;
     try {
         {
             std::lock_guard lock(state_->tx_queue_mutex);
@@ -454,8 +455,7 @@ void UdpTransport::send_to_shared(
             if (state_->send_queue.size() >= config::UDP_MAX_QUEUED_DATAGRAMS) {
                 state_->send_queue.pop_front();
                 state_->tx_dropped.fetch_add(1, std::memory_order_relaxed);
-                log_debug_fmt("UdpTransport TX queue full: dropped oldest pending datagram (limit={})",
-                    config::UDP_MAX_QUEUED_DATAGRAMS);
+                dropped_oldest = true;
             }
 
             state_->send_queue.push_back(PendingSend { target, std::move(data) });
@@ -469,6 +469,23 @@ void UdpTransport::send_to_shared(
             if (!state_->send_pump_scheduled) {
                 state_->send_pump_scheduled = true;
                 need_schedule = true;
+            }
+        }
+
+        if (dropped_oldest) {
+            // 曾经在 tx_queue_mutex 内直接打日志：一次落盘/控制台阻塞会把整个发送
+            // 队列锁住，所有 fan-out 调用者一起等。现在只在锁外、按秒节流地记一条。
+            const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+            const auto last = state_->tx_drop_log_ns.load(std::memory_order_relaxed);
+            if (last == 0 || now_ns - last >= 1'000'000'000) {
+                state_->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
+                log_warn_fmt(
+                    "UdpTransport TX queue full: dropped oldest pending datagram (limit={} "
+                    "dropped_total={})",
+                    config::UDP_MAX_QUEUED_DATAGRAMS,
+                    state_->tx_dropped.load(std::memory_order_relaxed));
             }
         }
 
@@ -605,7 +622,18 @@ void UdpTransport::start_next_send(const std::shared_ptr<State>& state)
                         }
                         if (ec != asio::error::operation_aborted
                             && !state->stopped.load(std::memory_order_acquire)) {
-                            log_debug_fmt("UDP send failed: {}", format_system_error_message(ec));
+                            const auto now_ns
+                                = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+                            auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
+                            if (last == 0 || now_ns - last >= 1'000'000'000) {
+                                state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
+                                log_debug_fmt(
+                                    "UDP send failed: {} (errors_total={})",
+                                    format_system_error_message(ec),
+                                    state->tx_errors.load(std::memory_order_relaxed));
+                            }
                         }
                     } else {
                         state->tx_packets.fetch_add(1, std::memory_order_relaxed);
@@ -618,24 +646,28 @@ void UdpTransport::start_next_send(const std::shared_ptr<State>& state)
                     }
                 }));
     } catch (const std::exception& e) {
-        std::lock_guard lock(state->tx_queue_mutex);
-        state->in_flight.reset();
-        const auto pending = state->send_queue.size();
-        state->send_queue.clear();
-        state->send_pump_scheduled = false;
-        state->tx_queue_depth.store(0, std::memory_order_release);
-        state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
-        state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard lock(state->tx_queue_mutex);
+            state->in_flight.reset();
+            const auto pending = state->send_queue.size();
+            state->send_queue.clear();
+            state->send_pump_scheduled = false;
+            state->tx_queue_depth.store(0, std::memory_order_release);
+            state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
+            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        }
         log_error_fmt("UDP async_send_to initiation failed: {}", format_exception_message(e));
     } catch (...) {
-        std::lock_guard lock(state->tx_queue_mutex);
-        state->in_flight.reset();
-        const auto pending = state->send_queue.size();
-        state->send_queue.clear();
-        state->send_pump_scheduled = false;
-        state->tx_queue_depth.store(0, std::memory_order_release);
-        state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
-        state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard lock(state->tx_queue_mutex);
+            state->in_flight.reset();
+            const auto pending = state->send_queue.size();
+            state->send_queue.clear();
+            state->send_pump_scheduled = false;
+            state->tx_queue_depth.store(0, std::memory_order_release);
+            state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
+            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        }
         log_error("UDP async_send_to initiation failed: unknown exception");
     }
 }

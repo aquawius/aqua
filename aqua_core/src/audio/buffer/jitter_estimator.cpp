@@ -27,7 +27,8 @@ namespace {
 } // namespace
 
 JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t frames_per_packet,
-    double stall_threshold_packet_periods, double stall_peak_decay_ms_per_sec) noexcept
+    double stall_threshold_packet_periods, double stall_peak_decay_ms_per_sec,
+    double stall_floor_ms) noexcept
     : timestamp_rate_hz_(
           timestamp_rate_hz > 0 && frames_per_packet > 0 ? static_cast<double>(timestamp_rate_hz) : 1.0)
     , packet_ms_(timestamp_rate_hz > 0 && frames_per_packet > 0
@@ -37,10 +38,12 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
           // 阈值必须显著大于 burst 串间间隔（≈2.7 包周期），否则会把正常发包
           // 误当 stall；<= 0 视为关闭（不做 stall 剔除）。
           stall_threshold_packet_periods > 0.0 && packet_ms_ > 0.0
-              ? stall_threshold_packet_periods * packet_ms_
+              ? std::max(stall_threshold_packet_periods * packet_ms_,
+                    stall_floor_ms > 0.0 ? stall_floor_ms : 0.0)
               : 0.0)
     , transit_step_threshold_ms_(packet_ms_ > 0.0
-              ? config::JB_TRANSIT_STEP_PACKETS * packet_ms_
+              ? std::max(config::JB_TRANSIT_STEP_PACKETS * packet_ms_,
+                    config::JB_TRANSIT_STEP_MIN_MS)
               : 0.0)
     // 0 = 峰值永久保持（合法极值，用于"历史最坏间隙"实验）；负值 = 默认值。
     , stall_peak_decay_ms_per_sec_(stall_peak_decay_ms_per_sec >= 0.0

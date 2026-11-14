@@ -395,6 +395,11 @@ private:
     std::uint32_t stream_frame_count_ = 0;
     bool stream_context_valid_ = false;
     std::vector<StreamSendState> send_streams_;
+    // 发送失败日志的节流（只在 worker 线程访问）：首条即时，之后 1s 一行。
+    // 编码器空 / 编码失败 / 发送失败都可能按包频率持续发生，未节流会把
+    // dispatcher 的日志锁变成 pacing 抖动源。
+    std::int64_t dispatch_error_log_ns_ = 0;
+    std::uint64_t dispatch_error_log_total_ = 0;
     // 快照代次：初值取 max，保证第一帧一定取一次快照（generation 从 0 开始）。
     std::uint64_t send_streams_generation_ = std::numeric_limits<std::uint64_t>::max();
     std::atomic<std::uint64_t> ring_skipped_total_ { 0 };

@@ -265,6 +265,10 @@ private:
         std::atomic<std::uint64_t> tx_dropped { 0 };
         std::atomic<std::uint64_t> tx_enqueue_failures { 0 };
         std::atomic<std::size_t> tx_queue_depth { 0 };
+        // 发送侧异常日志的节流时间戳（ns）：drop-oldest 与 send 失败都可能按
+        // 包频率持续发生，未节流的日志会把锁竞争带进 pacing 线程。
+        std::atomic<std::int64_t> tx_drop_log_ns { 0 };
+        std::atomic<std::int64_t> tx_error_log_ns { 0 };
     };
 
     // 根据 bind_ip 的地址族打开 IPv4/IPv6 socket，配置内核缓冲（SO_RCVBUF/SO_SNDBUF），

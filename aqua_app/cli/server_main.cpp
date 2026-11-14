@@ -43,6 +43,9 @@ int main(int argc, char** argv)
     try {
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
+        if (!log_file.empty()) {
+            aqua::log_info_fmt("server: logging to {}", log_file);
+        }
         aqua::log_debug_fmt(
             "CLI config: log_level={} bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} queue_capacity={} capture_source={} capture_device={}",
             aqua::log_level_name(log_level),
@@ -65,13 +68,18 @@ int main(int argc, char** argv)
         // 启动行：两族各自的绑定地址 + 两条面的端口。控制面与数据面共用地址（D8），
         // 所以没有"两个面族不同"这回事了。
         const auto served_families = server->udp_served_families();
-        aqua::log_info_fmt("server: bind(v4)={} bind(v6)={} tcp:{} udp:{} served={} ({}ch/{}Hz/enc={}, F={})",
+        aqua::log_info_fmt(
+            "server: bind(v4)={} bind(v6)={} tcp:{} udp:{} served={} codec={} ({}ch/{}Hz/enc={}, F={}, packet={:.3f}ms)",
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
-            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
-            cfg.tcp_port, server->udp_port(),
-            served_families.to_string(),
-            server->audio_format().channels, server->audio_format().sample_rate,
-            static_cast<int>(server->audio_format().encoding), server->frame_count());
+            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6, cfg.tcp_port,
+            server->udp_port(), served_families.to_string(),
+            aqua::audio::media_codec_kind_name(cfg.codec), server->audio_format().channels,
+            server->audio_format().sample_rate,
+            static_cast<int>(server->audio_format().encoding), server->frame_count(),
+            server->audio_format().sample_rate > 0
+                ? 1000.0 * static_cast<double>(server->frame_count())
+                    / static_cast<double>(server->audio_format().sample_rate)
+                : 0.0);
         // 诊断源统一读聚合快照（aqua::diagnostics::ServerDiagnosticsSnapshot）：diag tick
         // 先刷新一次，保证同一行内各模块块来自同一份近似读值。每个模块由 ServerSnapshotView
         // 渲染成一段紧凑块（audio{...} capture{...} pktz{...} queue{...} dsp{...} net{...}
@@ -203,7 +211,10 @@ int main(int argc, char** argv)
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
 
-        aqua::log_info_fmt("server: stopped, frames_encoded={}", server->frames_encoded());
+        aqua::log_info_fmt(
+            "server: stopped, frames_encoded={} frames_broadcast={} sessions={}",
+            server->frames_encoded(), server->frames_broadcast(),
+            server->sessions_snapshot().size());
         return 0;
     } catch (const std::exception& e) {
         aqua::log_fatal_fmt("ServerRuntime fatal error: {}", aqua::format_exception_message(e));
