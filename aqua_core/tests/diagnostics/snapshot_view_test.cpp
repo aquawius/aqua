@@ -56,7 +56,7 @@ TEST(SnapshotViewClientTest, AllModuleBlocksRenderCompact)
     ExpectBlock(view.render_state(s), "state=");
     ExpectBlock(view.render_net(s), "rx=");
     // anchored 现在排在最前（读任何"年龄"类指标前必须先看它）。
-    ExpectBlock(view.render_jb(s), "anchored=");
+    ExpectBlock(view.render_playout(s), "on=");
     ExpectBlock(view.render_playback(s, "None"), "running=");
     ExpectBlock(view.render_stream(s), "backend=");
 }
@@ -92,34 +92,24 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
 }
 
 } // namespace
-// psv 的计数**渲染格式**是 T/D/R（总计 / 增量 / 每秒速率）。
-//
-// 注意这条测试的边界：它手工构造快照再渲染，绕过了 take_diagnostics_snapshot()，
-// 所以它证明的是"渲染格式"，**不是**"采集侧不归零"。后者由真实 60 s 运行的
-// 末行 total 证明（见 playout_store 段的结构体注释与运行记录）。
-// 改前（裸 field）这条会失败：渲染出来是 `miss=5`，没有两个 `/`。
-TEST(SnapshotViewClientTest, PlayoutStoreCountersRenderAsTotals)
+// 播放窗口的计数**渲染格式**是 T/D/R（总计 / 增量 / 每秒速率）。
+TEST(SnapshotViewClientTest, PlayoutCountersRenderAsTotals)
 {
     aqua::diagnostics::ClientDiagnosticsSnapshot s { };
-    s.playout_store.enabled = true;
-    s.playout_store.missing_slots = 5;
-    s.playout_store.silence_frames = 875;
+    s.playout.enabled = true;
+    s.playout.missing_slots = 5;
+    s.playout.pull_silence_frames = 875;
 
     ClientSnapshotView view;
-    const auto first = view.render_psv(s);
+    const auto first = view.render_playout(s);
     ASSERT_FALSE(first.empty());
-    // T/D/R：总计 / 增量 / 每秒速率 → 至少两个 '/'
     const auto slashes = std::count(first.begin(), first.end(), '/');
-    EXPECT_GE(slashes, 2) << "psv 计数器必须是 T/D/R：" << first;
+    EXPECT_GE(slashes, 2) << "playout 计数器必须是 T/D/R：" << first;
     EXPECT_NE(first.find("miss=5/"), std::string::npos) << first;
 
-    // 第二次：累计值增长，总计必须 ≥ 第一次（不是归零后重新开始）
-    s.playout_store.missing_slots = 7;
-    const auto second = view.render_psv(s);
+    // 第二次：累计值增长，总计必须 ≥ 第一次（不是归零后重新开始）。
+    s.playout.missing_slots = 7;
+    const auto second = view.render_playout(s);
     EXPECT_NE(second.find("miss=7/"), std::string::npos) << second;
-
-    // 未启用 store 时整块为空
-    aqua::diagnostics::ClientDiagnosticsSnapshot off { };
-    off.playout_store.enabled = false;
-    EXPECT_TRUE(view.render_psv(off).empty());
 }
+

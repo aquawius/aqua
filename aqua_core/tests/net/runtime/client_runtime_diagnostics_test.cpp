@@ -44,11 +44,10 @@ TEST(ClientRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.net.audio_frames_accepted, 0U);
     EXPECT_EQ(snapshot.net.malformed_datagrams, 0U);
 
-    EXPECT_DOUBLE_EQ(snapshot.jitter_buffer.water_level, 0.0);
-    EXPECT_EQ(snapshot.jitter_buffer.used_slots, 0U);
-    EXPECT_EQ(snapshot.jitter_buffer.capacity_slots, 0U);
-    EXPECT_EQ(snapshot.jitter_buffer.push_accepted, 0U);
-    EXPECT_EQ(snapshot.jitter_buffer.pull_frames, 0U);
+    EXPECT_FALSE(snapshot.playout.enabled);
+    EXPECT_EQ(snapshot.playout.capacity_slots, 0U);
+    EXPECT_EQ(snapshot.playout.pull_frames, 0U);
+    EXPECT_DOUBLE_EQ(snapshot.playout.lead_ms, 0.0);
 
     EXPECT_EQ(snapshot.playback.pull_calls, 0U);
     EXPECT_EQ(snapshot.playback.pull_frames, 0U);

@@ -1,7 +1,7 @@
 #ifndef AQUA_DIAGNOSTICS_CLIENT_DIAGNOSTICS_SNAPSHOT_H
 #define AQUA_DIAGNOSTICS_CLIENT_DIAGNOSTICS_SNAPSHOT_H
 
-// Client 诊断聚合快照：一次调用采集 ClientRuntime / UdpClient / JitterBuffer /
+// Client 诊断聚合快照：一次调用采集 ClientRuntime / UdpClient / 播放窗口 /
 // playback 消费侧的全部诊断量。CLI 调试日志与 C API（Android/GUI 前端）共用
 // 这一份字段契约，避免两个前端各自维护一套字段集合。
 //
@@ -25,7 +25,7 @@ namespace aqua::diagnostics {
 
 struct ClientDiagnosticsSnapshot {
     // 诊断字段格式版本：字段改名/语义调整时递增（改名表见 doc/diagnostics.md）。
-    static constexpr int kDiagFormat = 2;
+    static constexpr int kDiagFormat = 3;
     // ---- 生命周期 ----
     // 注：音频错误不是诊断快照字段（快照 = 组件状态，不承担错误传递）。
     // 错误经 ClientRuntime::last_audio_error()/audio_error_epoch() 独立
@@ -78,83 +78,71 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t non_audio_datagrams = 0;
     } net;
 
-    // ---- JitterBuffer ----
-    struct JitterBufferStats {
-        double water_level = 0.0; // W = lead_slots / N
-        std::uint32_t used_slots = 0;
-        // 源帧守恒：pushed - consumed 必须 ≈ lead × F，否则水位记账有误。
-        std::uint64_t source_frames_pushed = 0;
-        std::uint64_t source_frames_consumed = 0;
-        // 速率执行器当前输出的播放速度倍率（1.0 = 不修正）。
-        double rate_ratio = 1.0;
-        // 端到端延迟（doc §7.11）：客户端侧 = 到达 → 开播的等待；
-        // 加上端点自报延迟就是"到达 → 出声"。
-        double playout_age_ms = 0.0; // 窗口内均值
+    // ---- 播放窗口：PacketStore + PlayoutController（唯一持时窗口）----
+    // 旧 JitterBuffer 的水位/回合/episode 概念已随组件删除；这里只描述
+    // "现在持着多少、播放头在哪、补偿做了什么"。
+    struct PlayoutWindow {
+        bool enabled = false; // false = 尚未建立（未连上 / 未启动）
+        std::uint32_t capacity_slots = 0;
+        double packet_ms = 0.0; // 一槽的毫秒数（快照边界由 F / rate 算出）
+        bool anchored = false; // 播放头已锚定
+        std::uint64_t play_sequence = 0;
+        std::uint64_t epoch = 0; // 每次重锚 +1
+        // lead 与目标（槽 / 毫秒同快照）
+        std::uint32_t lead_slots = 0;
+        double lead_ms = 0.0;
+        double lead_p50_ms = 0.0;
+        double lead_p99_ms = 0.0;
+        std::uint64_t lead_over_double_target = 0;
+        std::uint32_t target_slots = 0;
+        double target_ms = 0.0;
+        double init_target_ms = 0.0;
+        std::uint64_t target_changes = 0;
+        // 开播那一次：起始深度与被跳过的槽（整段会话内恒定，诊断用）。
+        double start_lead_ms = 0.0;
+        double start_skip_ms = 0.0;
+        // 稳态前推次数（正常应恒为 0：播放头只按消耗前进）。
+        std::uint64_t forward_jumps = 0;
+        std::uint64_t reanchor_count = 0;
+        std::int32_t last_reanchor_reason = 0; // audio::PlayoutReanchorReason
+        double rate_ratio = 1.0; // 速率执行器当前倍率（1.0 = 不修正）
+        // 端到端（客户端侧）：到达 → 开播；e2e = age + 端点自报延迟。
+        double playout_age_ms = 0.0;
         double playout_age_p99_ms = 0.0;
         double playout_age_max_ms = 0.0;
-        // age + 端点自报延迟 = "到达 → 出声"。网络传输段不在内（需时钟同步）。
         double e2e_ms = 0.0;
-        // 播放头是否已锚定。未锚定时 play_age/arr2spk 恒为 0（不是"0ms 延迟"），
-        // 这是最容易误读的一点：启动阶段的 0 表示"还没有数据"，不是"很快"。
-        bool anchored = false;
-        // 解码耗时（µs）：决定 Opus 解码能否留在播放 callback 里（P0 门槛）。
+        // 解码耗时（µs）：P0 判据——p99 决定解码能否留在 callback。
         double decode_mean_us = 0.0;
         double decode_p99_us = 0.0;
         double decode_max_us = 0.0;
-        std::uint32_t capacity_slots = 0;
-        // 包时长（毫秒）：在快照边界由 frame_count * 1000 / sample_rate 一次算出。
-        // 所有 slot→ms 换算都读它，不再用 target_ms / target_slots 反推。
-        double packet_ms = 0.0;
-        std::uint64_t reanchor_count = 0;
-        std::uint64_t reanchor_requests = 0;
-        std::uint64_t reanchor_cancels = 0;
-        std::uint64_t reanchor_sanity_rejections = 0;
-        std::uint64_t last_reanchor_sequence = 0;
-        std::uint64_t push_accepted = 0;
-        std::uint64_t push_rejected = 0;
-        std::uint64_t push_rejected_late = 0;
-        std::uint64_t push_rejected_slot_busy = 0;
-        std::uint64_t push_rejected_invalid = 0;
-        std::uint64_t push_rejected_sanity = 0;
+        // 累计计数（自本次播放建立起，读后不清零）。
         std::uint64_t pull_calls = 0;
         std::uint64_t pull_frames = 0;
         std::uint64_t pull_silence_frames = 0;
-        std::uint64_t fill_episodes = 0;
-        std::uint64_t fill_corrected_slots = 0;
-        std::uint64_t drop_episodes = 0;
-        std::uint64_t drop_skipped_slots = 0;
-        std::uint64_t splice_events = 0; // crossfade arm 次数（splice 关时恒 0）
+        std::uint64_t missing_slots = 0;
+        std::uint64_t marker_slots = 0;
+        std::uint64_t late = 0;
+        std::uint64_t out_of_window = 0;
+        std::uint64_t plc_slots = 0;
+        std::uint64_t fill_slots = 0;
+        std::uint64_t plc_fail_slots = 0;
+        std::uint64_t decode_fail_slots = 0;
+        // 派生比值（与上面的计数同快照）。
+        double underrun_ratio = 0.0; // missing_frames / pull_frames
+        double fill_duty = 0.0; // fill_slots × F / pull_frames
+    } playout;
 
-        // ---- Phase 2 欠载预算 + PCM concealment ----
-        // underrun = 播放头推进到"没有真实 PCM 可用"的 slot：conceal 开启后
-        // 这些帧被 repeat-last 掩盖（计 underrun、不计 silence）；pre-roll 与
-        // 低水位 Hold 的静音是时间轴修正，不计入。
-        std::uint64_t underrun_events = 0; // 缺帧 run 的次数（相邻缺帧 slot 合并为一次）
-        std::uint64_t underrun_frames = 0; // 掩盖帧 + 缺帧静音帧
-        std::uint64_t max_consecutive_underrun_slots = 0; // 单次最长缺帧 slot 数（验收"单次≤N 包"）
-        std::uint64_t concealed_slots = 0; // 被 repeat-last 掩盖的 slot 数
-        std::uint64_t concealed_saturated_slots = 0; // 超连续上限退回静音的 slot 数
-        std::uint64_t late_useful_packets = 0; // 迟到但落在 conceal 窗口内（本可用）的包数
-        // 派生比值（同快照一次算出，前端不用自己拿 frame_count 换算）：
-        double underrun_ratio = 0.0; // underrun_frames / pull_frames
-        double fill_duty = 0.0; // Fill 慢放多播的帧占比（fill_corrected_slots×F / pull_frames）
-        double drop_duty = 0.0; // Drop 跳过 slot 的帧占比（drop_skipped_slots×F / pull_frames）
-
-        // ---- Gauge / 当前态（与累计 counter 互补；JB 内部原子镜像，可跨线程读）----
-        std::uint32_t lead_slots = 0; // lead = highest - play + 1（绝对值；water_level 是归一化的）
-        double lead_ms = 0.0; // lead 换算毫秒（与 target_ms 同口径；lead_slots+lead_ms 同快照）
-        std::uint32_t target_slots = 0; // 当前 target（固定模式 = 构造值；自适应 = controller 输出）
-        double target_ms = 0.0; // target 换算毫秒（包时长 = F×1000/sample_rate）
-        std::uint64_t play_sequence = 0; // 播放头序列（未锚定 = 0）
-        std::uint64_t highest_received_sequence = 0; // 已收到的最高序列
-        // 断流形状：consecutive = 当前连续静音 run（出现真实数据归零）；max = 本次运行最长 run。
-        std::uint64_t consecutive_silence_frames = 0;
-        std::uint64_t max_silence_run_frames = 0;
-        // 当前时间轴修正方向：0=None 1=Filling 2=Dropping（JitterBufferEpisodeState）。
-        std::int32_t episode_state = 0;
-        bool reanchor_pending = false; // 有待 consumer 应用（尚未处理）的 reanchor 请求
-        std::uint64_t reanchor_target_sequence = 0; // 待应用目标序列（无 = 0）
-    } jitter_buffer;
+    // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
+    struct PlayoutDecision {
+        bool adaptive = false; // --jb-fixed-target 时为 false
+        std::uint32_t geometric_floor_slots = 0; // 一次 callback + 一个采集块
+        double tail_p99_ms = -1.0; // 尾部达分位；<0 = 窗口未满
+        std::uint64_t tail_samples = 0;
+        std::uint64_t stall_events = 0;
+        double stall_peak_ms = 0.0;
+        double last_stall_gap_ms = 0.0;
+        double arrival_interval_ms = 0.0;
+    } playout_decision;
 
     // ---- playback 消费侧（ClientRuntime 自有统计，跨 JB/playback 观测）----
     struct PlaybackStats {
@@ -166,63 +154,6 @@ struct ClientDiagnosticsSnapshot {
 
     // ---- playback 输出流实际运行参数（后端 open 后回读；backend=None = 未运行）----
     audio::AudioStreamInfo stream;
-
-    // ---- Buffer 决策层观测（末尾追加）----
-    // 上面的 jitter_buffer 组给的是"结果与累计计数"（水位、episode、underrun、
-    // concealment 计数）；本组给的是"决策与阈值"——回答**为什么** target /
-    // 水位 / 掩盖是现在这样。
-    //
-    // 为什么单独成组而不是插进上面的分组：C API 结构体（aqua_client_diagnostics_t）
-    // 只能末尾追加才能保 ABI，中间插入会把其后所有字段的偏移整体挪位。本组是
-    // ClientDiagnosticsSnapshot 的最后一个成员，组内继续追加同样安全。
-    // （其后已追加 switch_seq：它只依赖 playback_，故放在本组之外。
-    //   再追加字段请排在 switch_seq 之后，保持「末尾追加」这一 ABI 约定。）
-    //
-    // 三部分来源不同，故也不塞进上面的单个 `if (jb_)`/`if (estimator_)` 块：
-    //   controller（决策层） / estimator（观测层尾部） / jb（执行层带与 run）。
-    struct JitterControl {
-        // ---- 决策层：TargetController（仅自适应模式；adaptive=false 时全 0）----
-        bool adaptive = false; // target 是否由 TargetController 输出（false = --jb-fixed-target 固定模式）
-        std::uint32_t desired_slots = 0; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
-        std::uint32_t min_slots = 0; // 生效下限 = max(--jb-min-target, 几何地板 + 1)
-        std::uint32_t max_slots = 0; // 结构上限 = 2/3 × capacity
-        std::int32_t margin_source = 0; // margin 胜出方：0=tail_p99 1=stall_peak
-        std::int32_t path = 0; // 本拍收敛路径：0=steady 1=rise 2=fall 3=dwell_lock 4=deadband
-            // 5=no_time_base 6=storm_hold（4=deadband 已废弃：死区恒 0，ADR-4，永不可达）
-        bool floor_bound = false; // desired 被下限抬起（margin 失算，安全网托住）
-        bool cap_bound = false; // desired 被结构上限夹住（正在兜底）
-        double underrun_penalty = 0.0; // 欠载反馈抬升量（槽）；>0 = 闭环在工作（预期，非故障）
-        double dwell_remaining_ms = 0.0; // 涨后锁跌剩余（ms）；>0 = 正在锁跌（峰值保持）
-        double fall_room_slots = 0.0; // 本拍跌侧限速额度（槽）；解释"这一拍为什么只降一格"
-        // 几何地板（槽）= 一次 playback callback 消耗的包数（ceil(callback_frames/F)），
-        // 生效下限还 +1 并与 --jb-min-target 取大。单独暴露它才能回答"现在的最低延迟是
-        // 网络需要的，还是 playback callback 几何逼出来的"（min_slots 只是合成结果）。
-        std::uint32_t geometric_floor_slots = 0;
-
-        // ---- 尾部诊断（抖动项 P99 的深度读数）----
-        // 快照 1/s 采样：回答"P99 成熟了吗（tsamples）"、"尾部在哪
-        // （tail_p99_ms）"、"抖动项给了几槽（tail_margin_slots）"。
-        // 逐包轨迹（门限跨越时刻、冷启动填充过程）看 --jb-trace 的 JBT 行。
-        double tail_p99_ms = 0.0; // 尾部直方图 P99（ms，单包绝对偏差）；<0 = 窗口未满
-        std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = JB_TAIL_WINDOW_PACKETS；< JB_TAIL_MIN_SAMPLES 时 P99 无效）
-        double tail_margin_slots = 0.0; // 抖动项 = P99/包周期 + 相位余量（槽，取 max 之前）
-
-        // ---- 观测层尾部：JitterEstimator 的 stall 侧与到达节奏 ----
-        std::uint64_t stall_events = 0; // 被 stall 门剔除的断流次数（不进 J）
-        double stall_peak_ms = 0.0; // 近期最坏到达间隙的衰减最大值（margin 峰值项的输入）
-        double last_stall_gap_ms = 0.0; // 最近一次 stall 的到达间隔
-        double arrival_interval_ms = 0.0; // 最近一个按序包的到达间隔
-
-        // ---- 执行层：水位带与当前缺帧/掩盖 run ----
-        // 四个带值同源（JitterBuffer::bands() 单快照）：解释"此刻为什么 Fill/Drop"。
-        // target 落在带外才动作，故看动作前先看带。
-        std::uint32_t band_warning_low = 0;
-        std::uint32_t band_normal_low = 0;
-        std::uint32_t band_normal_high = 0;
-        std::uint32_t band_warning_high = 0;
-        std::uint32_t conceal_run_slots = 0; // 当前连续掩盖槽数（0 = 未在掩盖）
-        std::uint32_t underrun_run_slots = 0; // 当前连续缺帧槽数（0 = 正常）
-    } jitter_control;
 
     // ---- 播放设备切换事务序号（末尾追加）----
     // 每笔切换事务（成功 / 回滚 / 兜底 / 链耗尽）递增一次。outcome+error 只能
@@ -313,95 +244,6 @@ struct ClientDiagnosticsSnapshot {
     } net_ex;
 
     // ---- 抖动缓冲：第三项序列 + 开关可见性（0 = 没触发 还是 功能没开？）----
-    struct JitterBufferEx {
-        std::uint64_t oldest_received_sequence = 0; // 本场（或上次重锚）以来见过的
-            // **最旧已收序列**：单调跟踪、只减不增，**不是"当前仍在缓冲里的最旧槽"**。
-            // 想知道"领先区间里有多少洞"要用 lead_slots − used_slots（区间空洞）；
-            // highest − oldest 是会话跨度，与缓冲容量无关，别当占用读。
-            // （lead/highest 都基于播放头；没有它分不清"40 槽真音频"和"40 槽里全是洞"）
-        bool conceal_enabled = false; // repeat-last 掩盖是否开启
-        std::uint32_t conceal_max_slots = 0; // 连续掩盖上限（槽）
-        bool splice_enabled = false; // 拼接 crossfade 是否开启
-        std::uint32_t splice_xfade_frames = 0; // crossfade 长度（采样帧）
-        std::uint32_t startup_slots = 0; // 启动预填充槽数
-        std::uint32_t initial_target_slots = 0; // 启动初始 target（槽）
-        // ---- reanchor 的代价与原因（2026-10-20）----
-        std::uint64_t reanchor_dropped_slots = 0; // 累计丢弃的**已就绪**槽
-            // （"这次重锚吃掉了 N×F 帧音频"；此前只在 debug 宏下统计，Release 看不见）
-        std::uint32_t reanchor_dropped_last = 0; // 最近一次丢弃量
-        std::int32_t reanchor_reason = 0; // 0=未知 1=缺口断裂 2=启动前远超前 3=Hold 卡死
-    } jitter_buffer_ex;
-
-    // ---- 决策层补充（拆解"target 为什么是这个值"的最后几项）----
-    struct JitterControlEx {
-        std::uint32_t effective_min_slots = 0; // 真正生效的下限 = min_target +
-            // trunc(underrun_penalty)（没有它，"target=7"无法拆解）
-        bool in_storm = false; // 当前处于风暴保持态（逐拍量，1Hz 采样抓不到瞬态）
-        double last_stall_margin_slots = 0.0; // 峰值项本轮给了几槽
-        double stall_peak_cap_slots = 0.0; // 峰值项上限（槽）
-        double fall_rate_slots_per_sec = 0.0; // 跌侧限速速率（解释"这一拍为什么只降一格"）
-    } jitter_control_ex;
-
-    // ---- 远端协商格式（回答"服务端给的格式和我播的为什么不一样"）----
-    // P1.2 影子对账窗口（读后清零）。enabled=false 时其余字段恒为 0。
-    struct PacketStoreAuditStats {
-        bool enabled = false;
-        std::uint64_t pushes = 0;
-        std::uint64_t verified = 0;
-        std::uint64_t mismatch = 0;
-        std::uint64_t holes = 0;
-        std::uint64_t late = 0;
-        std::uint64_t out_of_window = 0;
-        std::uint64_t extension_mismatch = 0;
-        std::uint64_t markers_verified = 0;
-        std::uint64_t kind_mismatch = 0;
-    } packet_store_audit;
-
-    // P1.3 播放侧逐槽对账（读后清零）：以 JB 播出的序号为键，比 store 的同一包。
-    struct PlayoutStoreCheckStats {
-        bool enabled = false;
-        std::uint64_t slots = 0;   // 本次窗口比较过的槽数
-        std::uint64_t same = 0;    // 字节相同
-        std::uint64_t diff = 0;    // 字节不同（应为 0）
-        std::uint64_t absent = 0;  // store 里取不到（窗口已滑过 / 尚未到达）
-    } playout_store_check;
-
-    // --playout-store：由 PacketStore 服务播放时的窗口计数（读后清零）。
-    struct PlayoutStoreStats {
-        bool enabled = false;
-        std::uint64_t silence_frames = 0;
-        std::uint64_t missing_slots = 0;
-        std::uint64_t marker_slots = 0;
-        std::uint64_t reanchors = 0;
-        std::uint64_t late = 0;
-        std::uint64_t out_of_window = 0;
-        std::uint64_t epoch = 0;
-        std::uint64_t play_sequence = 0;
-        // 语义：silence_frames / missing_slots / marker_slots / reanchors / late /
-        // out_of_window / plc_slots / plc_fail_slots / decode_fail_slots 是**自本次
-        // store 创建起的累计值**（不是每秒窗口），渲染成 T/D/R。decode_p99_us 例外：
-        // 它来自 take_decode_timing() 的读后清零，是最近一个窗口的分位数。
-        // 开播深度与 lead 分布（窗口统计）。
-        double start_lead_ms = 0.0;
-        double start_skip_ms = 0.0;
-        double lead_p50_ms = 0.0;
-        double lead_p99_ms = 0.0;
-        std::uint64_t lead_over_double = 0;
-        std::uint64_t forward_jumps = 0;
-        // PLC 与解码诊断。
-        std::uint64_t plc_slots = 0;
-        // PCM 缺槽用"重复上一槽 + 衰减"顶替的槽数：missing 的子集，与 plc 互斥
-        // （PCM 走 fill、Opus 走 plc）。
-        std::uint64_t fill_slots = 0;
-        std::uint64_t plc_fail_slots = 0;
-        std::uint64_t decode_fail_slots = 0;
-        double decode_p99_us = 0.0;
-        // 归因用：store 冻结时拿到的 target，与 JB 此刻实际的 target。
-        double init_target_ms = 0.0;
-        double target_now_ms = 0.0;
-        std::uint64_t target_changes = 0;
-    } playout_store;
-
     struct RemoteFormat {
         std::uint32_t sample_rate = 0;
         std::uint32_t channels = 0;

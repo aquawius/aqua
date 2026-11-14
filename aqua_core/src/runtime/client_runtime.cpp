@@ -1446,88 +1446,88 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     snapshot.net.audio_payload_mismatches = udp_.audio_payload_mismatches();
     snapshot.net.non_audio_datagrams = udp_.non_audio_datagrams();
 
-    // ---- 播放窗口（PacketStore + PlayoutController）----
-    auto& jb = snapshot.jitter_buffer;
+    // ---- 播放窗口（PacketStore + PlayoutController，唯一持时窗口）----
+    auto& po = snapshot.playout;
     const auto sample_rate = connect_result_.audio_format.sample_rate;
     const double packet_ms = sample_rate > 0 && frame_count_ > 0
         ? static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate)
         : 0.0;
+    // 端到端（客户端侧）：到达 → 出声。端点延迟优先用 GetStreamLatency；
+    // 共享模式下不少驱动返回 0，此时退化为"端点里还压着的帧 + 一个周期"。
+    double endpoint_ms = 0.0;
+    if (playback_ != nullptr) {
+        const auto& si = playback_->stream_info();
+        endpoint_ms = static_cast<double>(si.endpoint_latency_ns) / 1.0e6;
+        if (endpoint_ms <= 0.0 && si.sample_rate != 0) {
+            const auto queued = static_cast<double>(si.output_buffering_frames
+                + si.engine_period_frames);
+            endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
+        }
+    }
     if (playout_store_ != nullptr) {
-        auto& psv = snapshot.playout_store;
-        psv.enabled = true;
-        psv.silence_frames = psv_silence_.load(std::memory_order_relaxed);
-        psv.missing_slots = psv_missing_.load(std::memory_order_relaxed);
-        psv.marker_slots = psv_marker_.load(std::memory_order_relaxed);
-        psv.reanchors = psv_reanchor_.load(std::memory_order_relaxed);
-        psv.late = psv_late_.load(std::memory_order_relaxed);
-        psv.out_of_window = psv_oow_.load(std::memory_order_relaxed);
-        psv.epoch = playout_store_->epoch();
-        psv.play_sequence = playout_store_->play_sequence();
-        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms
-            / static_cast<double>(frame_count_);
-        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms
-            / static_cast<double>(frame_count_);
+        po.enabled = true;
+        po.capacity_slots = playout_capacity_slots_;
+        po.packet_ms = packet_ms;
+        po.anchored = playout_store_->seeded();
+        po.play_sequence = playout_store_->play_sequence();
+        po.epoch = playout_store_->epoch();
+        po.lead_slots = playout_store_->lead_slots();
+        po.lead_ms = static_cast<double>(playout_store_->lead_frames()) * 1000.0
+            / (sample_rate != 0 ? static_cast<double>(sample_rate) : 1.0);
         const auto lead = playout_store_->take_lead_stats();
-        psv.lead_p50_ms = lead.p50_ms;
-        psv.lead_p99_ms = lead.p99_ms;
-        psv.lead_over_double = lead.over_double_target;
-        psv.forward_jumps = playout_store_->forward_jumps();
-        psv.plc_slots = psv_plc_.load(std::memory_order_relaxed);
-        psv.fill_slots = psv_fill_.load(std::memory_order_relaxed);
-        psv.plc_fail_slots = psv_plc_fail_.load(std::memory_order_relaxed);
-        psv.decode_fail_slots = psv_decode_fail_.load(std::memory_order_relaxed);
-        psv.decode_p99_us = decoder_ != nullptr
-            ? decoder_->take_decode_timing().p99_us
-            : 0.0;
-        psv.init_target_ms = static_cast<double>(
+        po.lead_p50_ms = lead.p50_ms;
+        po.lead_p99_ms = lead.p99_ms;
+        po.lead_over_double_target = lead.over_double_target;
+        po.target_slots = playout_store_->target_packets();
+        po.target_ms = static_cast<double>(po.target_slots) * packet_ms;
+        po.init_target_ms = static_cast<double>(
             playout_store_->policy().config().target_packets(packet_ms)) * packet_ms;
-        psv.target_now_ms = static_cast<double>(playout_store_->target_packets()) * packet_ms;
-        psv.target_changes = playout_store_->target_changes();
-        if (!start_skip_logged_ && psv.start_skip_ms > 0.0) {
+        po.target_changes = playout_store_->target_changes();
+        po.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms
+            / static_cast<double>(frame_count_);
+        po.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms
+            / static_cast<double>(frame_count_);
+        po.forward_jumps = playout_store_->forward_jumps();
+        po.reanchor_count = playout_store_->reanchor_count();
+        po.last_reanchor_reason =
+            static_cast<std::int32_t>(playout_store_->last_reanchor_reason());
+        po.rate_ratio = store_stage_.last_ratio();
+        po.pull_calls = playback_pull_calls();
+        po.pull_frames = playback_pull_frames();
+        po.pull_silence_frames = playback_pull_silence_frames();
+        po.missing_slots = psv_missing_.load(std::memory_order_relaxed);
+        po.marker_slots = psv_marker_.load(std::memory_order_relaxed);
+        po.late = psv_late_.load(std::memory_order_relaxed);
+        po.out_of_window = psv_oow_.load(std::memory_order_relaxed);
+        po.plc_slots = psv_plc_.load(std::memory_order_relaxed);
+        po.fill_slots = psv_fill_.load(std::memory_order_relaxed);
+        po.plc_fail_slots = psv_plc_fail_.load(std::memory_order_relaxed);
+        po.decode_fail_slots = psv_decode_fail_.load(std::memory_order_relaxed);
+        po.underrun_ratio = po.pull_frames > 0
+            ? static_cast<double>(po.missing_slots
+                  * static_cast<std::uint64_t>(frame_count_))
+                / static_cast<double>(po.pull_frames)
+            : 0.0;
+        po.fill_duty = po.pull_frames > 0
+            ? static_cast<double>(po.fill_slots
+                  * static_cast<std::uint64_t>(frame_count_))
+                / static_cast<double>(po.pull_frames)
+            : 0.0;
+        {
+            const auto dec = decoder_ != nullptr
+                ? decoder_->take_decode_timing()
+                : audio::CodecTimingStats { };
+            po.decode_mean_us = dec.mean_us;
+            po.decode_p99_us = dec.p99_us;
+            po.decode_max_us = dec.max_us;
+        }
+        if (!start_skip_logged_ && po.start_skip_ms > 0.0) {
             start_skip_logged_ = true;
             log_info_fmt(
                 "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
                 static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
                 playout_store_->policy().config().target_packets(packet_ms));
-        }
-
-        // 旧 jitter_buffer 组里仍被前端消费的实时播放状态，改由 store 填。
-        jb.capacity_slots = playout_capacity_slots_;
-        jb.packet_ms = packet_ms;
-        jb.anchored = playout_store_->seeded();
-        jb.play_sequence = playout_store_->play_sequence();
-        jb.lead_slots = playout_store_->lead_slots();
-        jb.lead_ms = static_cast<double>(playout_store_->lead_frames()) * 1000.0
-            / (sample_rate != 0 ? static_cast<double>(sample_rate) : 1.0);
-        jb.target_slots = playout_store_->target_packets();
-        jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
-        jb.reanchor_count = playout_store_->reanchor_count();
-        jb.rate_ratio = store_stage_.last_ratio();
-        jb.pull_calls = playback_pull_calls();
-        jb.pull_frames = playback_pull_frames();
-        jb.pull_silence_frames = playback_pull_silence_frames();
-        jb.underrun_events = psv_missing_.load(std::memory_order_relaxed);
-        jb.underrun_frames = psv_silence_.load(std::memory_order_relaxed);
-        const auto pull_frames = jb.pull_frames;
-        jb.underrun_ratio = pull_frames > 0
-            ? static_cast<double>(jb.underrun_frames) / static_cast<double>(pull_frames)
-            : 0.0;
-        jb.fill_duty = pull_frames > 0
-            ? static_cast<double>(psv_fill_.load(std::memory_order_relaxed)
-                  * static_cast<std::uint64_t>(frame_count_))
-                / static_cast<double>(pull_frames)
-            : 0.0;
-        jb.concealed_slots = psv_plc_.load(std::memory_order_relaxed)
-            + psv_fill_.load(std::memory_order_relaxed);
-        jb.concealed_saturated_slots = psv_plc_fail_.load(std::memory_order_relaxed);
-        {
-            const auto dec = decoder_ != nullptr
-                ? decoder_->take_decode_timing()
-                : audio::CodecTimingStats { };
-            jb.decode_mean_us = dec.mean_us;
-            jb.decode_p99_us = dec.p99_us;
-            jb.decode_max_us = dec.max_us;
         }
         // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
         if (playout_store_->seeded()) {
@@ -1536,18 +1536,19 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
                 anchor_at_ = now_tp;
             }
             if (now_tp - anchor_at_ >= std::chrono::seconds(10)) {
-                lead_trend_.sample(now_tp, jb.lead_ms);
+                lead_trend_.sample(now_tp, po.lead_ms);
             }
         }
     }
     snapshot.lead_trend = lead_trend_.stats();
     const auto age_count = age_count_.load(std::memory_order_relaxed);
     const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
-    jb.playout_age_ms = age_count == 0
+    po.playout_age_ms = age_count == 0
         ? 0.0
         : static_cast<double>(age_sum_ns) / static_cast<double>(age_count) / 1.0e6;
-    jb.playout_age_max_ms = static_cast<double>(age_max_ns_.load(std::memory_order_relaxed)) / 1.0e6;
-    jb.playout_age_p99_ms = playout_age_p99_ms();
+    po.playout_age_max_ms = static_cast<double>(age_max_ns_.load(std::memory_order_relaxed)) / 1.0e6;
+    po.playout_age_p99_ms = playout_age_p99_ms();
+    po.e2e_ms = po.playout_age_ms + endpoint_ms;
     age_sum_ns_.store(0, std::memory_order_relaxed);
     age_count_.store(0, std::memory_order_relaxed);
     age_max_ns_.store(0, std::memory_order_relaxed);
@@ -1555,18 +1556,18 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         bucket.store(0, std::memory_order_relaxed);
     }
 
-    // ---- 决策层观测：target 的输入来自 estimator；geometric floor 是策略下限 ----
-    auto& jc = snapshot.jitter_control;
-    jc.adaptive = config_.jb_adaptive_target;
-    jc.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
+    // ---- 目标水位的决策输入 ----
+    auto& pd = snapshot.playout_decision;
+    pd.adaptive = config_.jb_adaptive_target;
+    pd.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (estimator_ != nullptr) {
         const auto estimates = estimator_->estimates();
-        jc.stall_events = estimates.stall_events;
-        jc.stall_peak_ms = estimates.stall_peak_ms;
-        jc.last_stall_gap_ms = estimates.last_stall_gap_ms;
-        jc.arrival_interval_ms = estimates.arrival_interval_ms;
-        jc.tail_p99_ms = estimates.tail_p99_ms;
-        jc.tail_samples = estimates.tail_samples;
+        pd.tail_p99_ms = estimates.tail_p99_ms;
+        pd.tail_samples = estimates.tail_samples;
+        pd.stall_events = estimates.stall_events;
+        pd.stall_peak_ms = estimates.stall_peak_ms;
+        pd.last_stall_gap_ms = estimates.last_stall_gap_ms;
+        pd.arrival_interval_ms = estimates.arrival_interval_ms;
     }
 
     snapshot.playback.pull_calls = playback_pull_calls();
@@ -1588,26 +1589,17 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         se.mix_sample_rate = si.mix_sample_rate;
         se.mix_channels = si.mix_channels;
         se.endpoint_latency_ns = si.endpoint_latency_ns;
-        // 端到端（客户端侧）：到达 → 出声。端点延迟优先用 GetStreamLatency；
-        // 共享模式下不少驱动返回 0，此时退化为"端点里还压着的帧 + 一个周期"。
-        double endpoint_ms = static_cast<double>(si.endpoint_latency_ns) / 1.0e6;
-        if (endpoint_ms <= 0.0 && si.sample_rate != 0) {
-            const auto queued = static_cast<double>(si.output_buffering_frames
-                + si.engine_period_frames);
-            endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
-        }
-        jb.e2e_ms = jb.playout_age_ms + endpoint_ms;
 
         // ---- 延迟账本：解码 / 存店等待 / 端点缓冲互不重叠 ----
         {
             auto& ledger = snapshot.ledger;
             ledger.clear();
-            const double decode_ms = jb.decode_mean_us / 1000.0;
+            const double decode_ms = po.decode_mean_us / 1000.0;
             ledger.add_info("dec", decode_ms);
-            const double age_ms = jb.playout_age_ms;
+            const double age_ms = po.playout_age_ms;
             ledger.add("store", std::max(0.0, age_ms - decode_ms));
             ledger.add("ep", endpoint_ms);
-            ledger.set_total(jb.e2e_ms);
+            ledger.set_total(po.e2e_ms);
         }
         se.clock_position_ticks = si.clock_position_ticks;
         se.clock_frequency_hz = si.clock_frequency_hz;

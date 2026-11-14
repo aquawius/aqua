@@ -399,24 +399,6 @@ typedef struct {
     X_I32(estimator_base_set, net_ex.estimator_base_set) \
     X_I32(udp_address_from_sentinel, net_ex.udp_address_from_sentinel) \
     X_I32(udp_family, net_ex.udp_family) \
-    /* ---- 抖动缓冲：第三项序列 + 开关可见性 ---- */ \
-    X_U64(oldest_received_sequence, jitter_buffer_ex.oldest_received_sequence) \
-    X_I32(conceal_enabled, jitter_buffer_ex.conceal_enabled) \
-    X_U32(conceal_max_slots, jitter_buffer_ex.conceal_max_slots) \
-    X_I32(splice_enabled, jitter_buffer_ex.splice_enabled) \
-    X_U32(splice_xfade_frames, jitter_buffer_ex.splice_xfade_frames) \
-    X_U32(startup_slots, jitter_buffer_ex.startup_slots) \
-    X_U32(initial_target_slots, jitter_buffer_ex.initial_target_slots) \
-    /* ---- reanchor 的代价与原因（2026-10-20）---- */ \
-    X_U64(reanchor_dropped_slots, jitter_buffer_ex.reanchor_dropped_slots) \
-    X_U32(reanchor_dropped_last, jitter_buffer_ex.reanchor_dropped_last) \
-    X_I32(reanchor_reason, jitter_buffer_ex.reanchor_reason) \
-    /* ---- 决策层补充 ---- */ \
-    X_U32(effective_min_slots, jitter_control_ex.effective_min_slots) \
-    X_I32(in_storm, jitter_control_ex.in_storm) \
-    X_F64(last_stall_margin_slots, jitter_control_ex.last_stall_margin_slots) \
-    X_F64(stall_peak_cap_slots, jitter_control_ex.stall_peak_cap_slots) \
-    X_F64(fall_rate_slots_per_sec, jitter_control_ex.fall_rate_slots_per_sec) \
     /* ---- 远端协商格式 ---- */ \
     X_U32(remote_sample_rate, remote.sample_rate) \
     X_U32(remote_channels, remote.channels) \

@@ -93,12 +93,11 @@ int main(int argc, char** argv)
             client.take_diagnostics_snapshot());
         aqua::diagnostics::ClientSnapshotView snapshot_view;
         aqua::diagnostics::SnapshotLine line("Client");
-        // 每拍刷新一次快照（state/net/jb/pb/stream 同口径），渲染交给 ClientSnapshotView
+        // 每拍刷新一次快照（state/net/po/pb/stream 同口径），渲染交给 ClientSnapshotView
         // 的持久 RateCounter——各模块诊断 State 收敛进 SnapshotView，读法见 aqua_core/doc/diagnostics.md。
         line.add_source("state", [&] { return snapshot_view.render_state(*snapshot); });
         line.add_source("net", [&] { return snapshot_view.render_net(*snapshot); });
-        line.add_source("jb", [&] { return snapshot_view.render_jb(*snapshot); });
-        line.add_source("psv", [&] { return snapshot_view.render_psv(*snapshot); });
+        line.add_source("po", [&] { return snapshot_view.render_playout(*snapshot); });
         line.add_source("pb", [&] { return snapshot_view.render_playback(*snapshot, aqua::audio::audio_error_name(client.last_audio_error())); });
         line.add_source("stream", [&] { return snapshot_view.render_stream(*snapshot); });
     line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });

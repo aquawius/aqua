@@ -384,77 +384,51 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
     return b.str();
 }
 
-std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) const
+std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& s) const
 {
-    const auto& jb = s.jitter_buffer;
+    const auto& po = s.playout;
     FieldBlock b;
-    b.field("anchored", jb.anchored)
-        .field("cap", jb.capacity_slots)
-        .field("lead", std::format("{}({:.1f}ms)", jb.lead_slots, jb.lead_ms))
-        .field("tgt", std::format("{}({:.1f}ms)", jb.target_slots, jb.target_ms))
+    b.field("on", po.enabled)
+        .field("anchored", po.anchored)
+        .field("cap", po.capacity_slots)
+        .field("lead", std::format("{}({:.1f}ms)", po.lead_slots, po.lead_ms))
+        .field("tgt", std::format("{}({:.1f}ms)", po.target_slots, po.target_ms))
         .field("lead_slope", std::format("{:+.1f}ms/min", s.lead_trend.slope_ms_per_min))
         .field("slope_n", s.lead_trend.samples)
         .field("span", std::format("{:.1f}..{:.1f}ms", s.lead_trend.min_ms, s.lead_trend.max_ms))
-        .field("play", jb.play_sequence)
-        .rate("reanc", jb_reanchor_, jb.reanchor_count)
-        .field("ratio", jb.rate_ratio, 5)
+        .field("play", po.play_sequence)
+        .field("epoch", po.epoch)
+        .rate("reanc", po_reanchor_, po.reanchor_count)
+        .field("ratio", po.rate_ratio, 5)
+        // 开播深度与 lead 分布（毫秒口径）。
+        .field("lstart", po.start_lead_ms, 1)
+        .field("lskip", po.start_skip_ms, 1)
+        .field("lp50", po.lead_p50_ms, 1)
+        .field("lp99", po.lead_p99_ms, 1)
+        .field("lover", po.lead_over_double_target)
+        .field("fwd", po.forward_jumps)
+        .field("tgt_chg", po.target_changes)
         // 到达 → 开播；e2e = age + 端点自报延迟。
-        .field("play_age", jb.playout_age_ms, 2)
-        .field("play_age_p99", jb.playout_age_p99_ms, 2)
-        .field("play_age_max", jb.playout_age_max_ms, 2)
-        .field("arr2spk", jb.e2e_ms, 2)
-        // 解码耗时（µs）：p99 决定解码能否留在 callback。
-        .field("dec_us", jb.decode_mean_us, 1)
-        .field("dec_p99_us", jb.decode_p99_us, 1)
-        .field("dec_max_us", jb.decode_max_us, 1)
-        .rate("pull", jb_pull_, jb.pull_calls)
-        .rate("pf", jb_pull_frames_, jb.pull_frames)
-        .rate("sil", jb_silence_, jb.pull_silence_frames)
-        .rate("und_ev", jb_und_ev_, jb.underrun_events)
-        .rate("und_fr", jb_und_fr_, jb.underrun_frames)
-        .field("uratio", jb.underrun_ratio, 6)
-        .rate("conceal", jb_conceal_, jb.concealed_slots)
-        .rate("csat", jb_conceal_sat_, jb.concealed_saturated_slots)
-        .field("fduty", jb.fill_duty, 6)
-        .field("dduty", jb.drop_duty, 6);
-    return b.str();
-}
-
-std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) const
-{
-    // --playout-store 专用；未开启时返回空串。
-    const auto& psv = s.playout_store;
-    if (!psv.enabled) {
-        return { };
-    }
-    FieldBlock b;
-    // 9 个计数是**自本次 store 创建起的累计值**（结构体注释里有声明），
-    // 用 T/D/R 渲染：总计 / 每秒增量 / 每秒速率。取最后一行就是整段累计，
-    // 不需要跨行求和——那是上一版窗口值逼出来的易错动作。
-    b.field("play", psv.play_sequence)
-        .field("epoch", psv.epoch)
-        .rate("sil_fr", psv_sil_, psv.silence_frames)
-        .rate("miss", psv_miss_, psv.missing_slots)
-        .rate("mk", psv_mk_, psv.marker_slots)
-        .rate("late", psv_late_, psv.late)
-        .rate("oow", psv_oow_, psv.out_of_window)
-        .rate("reanc", psv_reanc_, psv.reanchors)
-        // 开播深度（lstart/lskip）与 lead 分布（lp50/lp99/lover）。
-        .field("lstart", psv.start_lead_ms, 1)
-        .field("lskip", psv.start_skip_ms, 1)
-        .field("lp50", psv.lead_p50_ms, 1)
-        .field("lp99", psv.lead_p99_ms, 1)
-        .field("lover", psv.lead_over_double)
-        .field("fwd", psv.forward_jumps)
-        // 归因：store 冻结的 target 与 JB 此刻的 target。
-        .field("init_tgt", psv.init_target_ms, 1)
-        .field("tgt_now", psv.target_now_ms, 1)
-        .field("tgt_chg", psv.target_changes)
-        .rate("plc", psv_plc_, psv.plc_slots)
-        .rate("fill", psv_fill_, psv.fill_slots)
-        .rate("plc_fail", psv_plc_fail_, psv.plc_fail_slots)
-        .rate("dec_fail", psv_dec_fail_, psv.decode_fail_slots)
-        .field("dec_p99", psv.decode_p99_us, 1);
+        .field("play_age", po.playout_age_ms, 2)
+        .field("play_age_p99", po.playout_age_p99_ms, 2)
+        .field("play_age_max", po.playout_age_max_ms, 2)
+        .field("arr2spk", po.e2e_ms, 2)
+        .field("dec_us", po.decode_mean_us, 1)
+        .field("dec_p99_us", po.decode_p99_us, 1)
+        .field("dec_max_us", po.decode_max_us, 1)
+        .rate("pull", po_pull_, po.pull_calls)
+        .rate("pf", po_frames_, po.pull_frames)
+        .rate("sil", po_silence_, po.pull_silence_frames)
+        .rate("miss", po_missing_, po.missing_slots)
+        .rate("mk", po_marker_, po.marker_slots)
+        .rate("late", po_late_, po.late)
+        .rate("oow", po_oow_, po.out_of_window)
+        .rate("plc", po_plc_, po.plc_slots)
+        .rate("fill", po_fill_, po.fill_slots)
+        .rate("plc_fail", po_plc_fail_, po.plc_fail_slots)
+        .rate("dec_fail", po_dec_fail_, po.decode_fail_slots)
+        .field("uratio", po.underrun_ratio, 6)
+        .field("fduty", po.fill_duty, 6);
     return b.str();
 }
 

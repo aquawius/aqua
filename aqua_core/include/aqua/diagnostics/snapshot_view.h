@@ -80,15 +80,14 @@ private:
     mutable RateCounter sess_expired_, sess_rmbyclear_;
 };
 
-// ---- Client 侧：state / net / jb / jc / pb / stream ----
+// ---- Client 侧：state / net / playout / pb / stream ----
 class ClientSnapshotView {
 public:
     // 每个方法渲染一个模块块的内部文本。
     std::string render_state(const ClientDiagnosticsSnapshot& s) const;
     std::string render_net(const ClientDiagnosticsSnapshot& s) const;
-    std::string render_jb(const ClientDiagnosticsSnapshot& s) const;
+    std::string render_playout(const ClientDiagnosticsSnapshot& s) const;
     // P1.2 影子对账行；未开启时返回空串（调用方跳过空源）。
-    std::string render_psv(const ClientDiagnosticsSnapshot& s) const;
     std::string render_playback(const ClientDiagnosticsSnapshot& s,
         std::string_view last_audio_error_name) const;
     std::string render_stream(const ClientDiagnosticsSnapshot& s) const;
@@ -97,19 +96,15 @@ public:
 private:
     // net 模块
     mutable RateCounter net_rx_, net_rx_bytes_, net_rx_err_, net_rx_unr_, net_tx_, net_tx_bytes_;
-    // psv 的累计计数器（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）。
-    mutable RateCounter psv_sil_, psv_miss_, psv_mk_, psv_late_, psv_oow_, psv_reanc_,
-        psv_plc_, psv_plc_fail_, psv_dec_fail_, psv_fill_;
     mutable RateCounter net_tx_err_, net_tx_drop_, net_tx_enqf_, net_hb_ack_, net_hb_miss_ev_;
     mutable RateCounter net_hshk_, net_audio_, net_gap_, net_gap_frames_, net_mal_, net_unexp_;
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
     // 第二轮诊断扩充（2026-10-19）：estimator 的观测分母与缺口计数。
     mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_;
-    // jb 模块
-    mutable RateCounter jb_push_ok_, jb_push_rej_, jb_late_, jb_busy_, jb_invalid_, jb_sanity_;
-    mutable RateCounter jb_pull_, jb_pull_frames_, jb_silence_, jb_fill_ep_, jb_fill_sl_;
-    mutable RateCounter jb_drop_ep_, jb_skip_, jb_splice_, jb_und_ev_, jb_und_fr_, jb_conceal_, jb_conceal_sat_;
-    mutable RateCounter jb_fu_, jb_reanchor_, jb_reanchor_req_, jb_reanchor_cancel_, jb_reanchor_sanity_;
+    // playout 模块（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）
+    mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_, po_marker_,
+        po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_, po_und_ev_, po_und_fr_,
+        po_conceal_, po_conceal_sat_;
     // playback 模块
     mutable RateCounter pb_pull_, pb_frames_, pb_silence_, stream_xrun_;
     // 第二轮诊断扩充（2026-10-19）：播放事件归属契约 + WASAPI underrun 信号。

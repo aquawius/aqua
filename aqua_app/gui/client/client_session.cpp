@@ -668,21 +668,13 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
         return;
     }
     const auto& diag = snapshot.diagnostics;
-    state.session.water_level = diag.jitter_buffer.water_level;
-    state.session.lead_ms = diag.jitter_buffer.lead_ms;
-    state.session.target_ms = diag.jitter_buffer.target_ms;
-    // store 模式下 JB 不接收数据也不播放，它那几个量恒为 0：直接拿来画趋势，
-    // 主页会得到一条贴底的红色直线（water_color(0) = 错误色），看起来像"一直在欠载"。
-    // 用 store 自己的两个数还原同一条曲线：充盈度 = lead p50 / 当前 target，
-    // 1.0 表示正好压在目标上。这是"充盈度"而不是"JB 水位"——统计页的标签同口径。
-    if (diag.playout_store.enabled) {
-        const double target_now = diag.playout_store.target_now_ms;
-        state.session.water_level = target_now > 0.0
-            ? std::clamp(diag.playout_store.lead_p50_ms / target_now, 0.0, 1.0)
-            : 0.0;
-        state.session.lead_ms = diag.playout_store.lead_p50_ms;
-        state.session.target_ms = diag.playout_store.target_now_ms;
-    }
+    // 充盈度 = lead p50 / 当前 target（1.0 = 正好压在目标上）。用 p50 而不是
+    // 瞬时值：趋势线不该跟着每一拍抖。
+    state.session.water_level = diag.playout.target_ms > 0.0
+        ? std::clamp(diag.playout.lead_p50_ms / diag.playout.target_ms, 0.0, 1.0)
+        : 0.0;
+    state.session.lead_ms = diag.playout.lead_ms;
+    state.session.target_ms = diag.playout.target_ms;
     state.session.jitter_ms = diag.net.estimator_jitter_ms;
     // 缺口率 = missing / (accepted + missing)。口径是"接收序列缺口"（乱序与丢包
     // 都会计入），core 刻意不把它叫丢包率——UI 的标签同口径。
@@ -691,7 +683,7 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     state.session.gap_ratio = (accepted + missing) > 0
         ? static_cast<double>(missing) / static_cast<double>(accepted + missing)
         : 0.0;
-    state.session.underrun_ratio = diag.jitter_buffer.underrun_ratio;
+    state.session.underrun_ratio = diag.playout.underrun_ratio;
 
     // ---- 第二轮诊断扩充（core 2026-10-19）：整组透传，UI 只显示不推演 ----
     {
@@ -725,19 +717,22 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
         dst.udp_family = src.net_ex.udp_family;
         dst.learned_peer_endpoint = src.net_ex.learned_peer_endpoint;
 
-        dst.oldest_received_sequence = src.jitter_buffer_ex.oldest_received_sequence;
-        dst.conceal_enabled = src.jitter_buffer_ex.conceal_enabled;
-        dst.conceal_max_slots = src.jitter_buffer_ex.conceal_max_slots;
-        dst.splice_enabled = src.jitter_buffer_ex.splice_enabled;
-        dst.splice_xfade_frames = src.jitter_buffer_ex.splice_xfade_frames;
-        dst.startup_slots = src.jitter_buffer_ex.startup_slots;
-        dst.initial_target_slots = src.jitter_buffer_ex.initial_target_slots;
+        // JitterBuffer / TargetController 已删除：GUI 的这组透传字段没有来源，
+        // 保持 0（统计页对应行显示为 0/未知，后续随 Android 诊断一起收敛）。
+        dst.oldest_received_sequence = 0;
+        dst.conceal_enabled = false;
+        dst.conceal_max_slots = 0;
+        dst.splice_enabled = true;
+        dst.splice_xfade_frames = 0;
+        dst.startup_slots = 0;
+        dst.initial_target_slots = static_cast<std::uint32_t>(
+            src.playout.packet_ms > 0.0 ? src.playout.init_target_ms / src.playout.packet_ms : 0.0);
 
-        dst.effective_min_slots = src.jitter_control_ex.effective_min_slots;
-        dst.in_storm = src.jitter_control_ex.in_storm;
-        dst.last_stall_margin_slots = src.jitter_control_ex.last_stall_margin_slots;
-        dst.stall_peak_cap_slots = src.jitter_control_ex.stall_peak_cap_slots;
-        dst.fall_rate_slots_per_sec = src.jitter_control_ex.fall_rate_slots_per_sec;
+        dst.effective_min_slots = src.playout_decision.geometric_floor_slots;
+        dst.in_storm = false;
+        dst.last_stall_margin_slots = 0.0;
+        dst.stall_peak_cap_slots = 0.0;
+        dst.fall_rate_slots_per_sec = 0.0;
 
         dst.remote_sample_rate = src.remote.sample_rate;
         dst.remote_channels = src.remote.channels;
@@ -751,9 +746,9 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
         dst.endpoint_latency_ns = src.stream_ex.endpoint_latency_ns;
         dst.clock_position_ticks = src.stream_ex.clock_position_ticks;
         dst.clock_frequency_hz = src.stream_ex.clock_frequency_hz;
-        dst.reanchor_dropped_slots = src.jitter_buffer_ex.reanchor_dropped_slots;
-        dst.reanchor_dropped_last = src.jitter_buffer_ex.reanchor_dropped_last;
-        dst.reanchor_reason = src.jitter_buffer_ex.reanchor_reason;
+        dst.reanchor_dropped_slots = 0;
+        dst.reanchor_dropped_last = 0;
+        dst.reanchor_reason = src.playout.last_reanchor_reason;
     }
 }
 
