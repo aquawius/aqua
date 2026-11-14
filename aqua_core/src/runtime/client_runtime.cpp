@@ -71,12 +71,9 @@ void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payl
             return;
         }
     }
-    // PacketStore 是唯一的持时窗口：包只进 controller。空 payload = 源静默
-    // （历史 PT=98）；它作为零负载包写进 store 时仍按"这一槽是静音"处理。
-    if (playout_store != nullptr) {
+    if (playout_store != nullptr && !payload.empty()) {
         (void)playout_store->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
-            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : payload_type,
-            payload, steady_now_ns());
+            payload_type, payload, steady_now_ns());
     }
 }
 
@@ -1330,31 +1327,6 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
 
 std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
-    // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
-    // 具体取帧/速率修正/回退都在 audio::StorePlaybackStage 里（可单测）。
-    if (playout_store_ != nullptr) {
-        const auto result = store_stage_.pull(output, steady_now_ns());
-        psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
-        psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
-        psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
-        psv_late_.fetch_add(result.late, std::memory_order_relaxed);
-        psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
-        psv_plc_.fetch_add(result.plc_slots, std::memory_order_relaxed);
-        psv_fill_.fetch_add(result.fill_slots, std::memory_order_relaxed);
-        psv_plc_fail_.fetch_add(result.plc_fail_slots, std::memory_order_relaxed);
-        psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
-        if (result.reanchor) {
-            psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
-        }
-        accumulate_playout_age(result.play_age_ns);
-        if (frame_bytes_ != 0) {
-            last_callback_frames_.store(
-                static_cast<std::uint32_t>(output.size() / frame_bytes_),
-                std::memory_order_relaxed);
-        }
-        return result.frames_filled;
-    }
-
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
     // 大于 start 时的请求值）。relaxed 原子缓存，控制线程据此校正策略下限。
     if (frame_bytes_ != 0) {

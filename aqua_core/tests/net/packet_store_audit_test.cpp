@@ -33,7 +33,7 @@ void observe_audio(PacketStoreAudit& audit, std::uint64_t extended)
 void observe_marker(PacketStoreAudit& audit, std::uint64_t extended)
 {
     audit.observe(static_cast<std::uint16_t>(extended & 0xFFFF),
-        aqua::net::kRtpPayloadTypeTimelineMarker, {}, extended, extended);
+        aqua::net::kRtpPayloadTypePcm, {}, extended, extended);
 }
 
 } // namespace
@@ -81,27 +81,6 @@ TEST(PacketStoreAuditTest, HoleIsCountedAndLaterPacketsStillVerify)
 }
 
 // marker 必须取回为 TimelineMarker，且与音频包互不混淆。
-TEST(PacketStoreAuditTest, MarkersStayMarkers)
-{
-    auto created = PacketStoreAudit::create(32);
-    ASSERT_TRUE(created.has_value());
-    auto& audit = **created;
-
-    observe_audio(audit, 0);
-    observe_marker(audit, 1);
-    observe_audio(audit, 2);
-    observe_marker(audit, 3);
-
-    const auto stats = audit.take();
-    EXPECT_EQ(stats.markers_verified, 2u);
-    EXPECT_EQ(stats.verified, 2u);
-    EXPECT_EQ(stats.kind_mismatch, 0u);
-    EXPECT_EQ(stats.mismatch, 0u);
-}
-
-// 重传包在"已经被消费之后"到达，按 store 的窗口语义应归为 Late，而不是 Duplicate：
-// 立即对账会把每个 Accepted 的包当场取走，所以 Duplicate 这一类在本组件里不会出现。
-// 这条测试把这个事实钉住，免得以后有人以为 Duplicate 计数坏掉了。
 TEST(PacketStoreAuditTest, RetransmissionAfterConsumptionIsLate)
 {
     auto created = PacketStoreAudit::create(32);

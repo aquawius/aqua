@@ -40,8 +40,6 @@ PacketStoreAudit::create(std::size_t capacity_slots) noexcept
 bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
     std::span<const std::byte> expected_payload, std::uint8_t expected_payload_type) noexcept
 {
-    const bool wants_marker = expected_payload_type == kRtpPayloadTypeTimelineMarker;
-
     // 洞里可能有更早的乱序包被 store 保存着：取到就计数，但不比较字节，
     // 因为到达时的原始字节已经不在手里了。
     while (expected_ < expected) {
@@ -62,11 +60,6 @@ bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
         return false;
     }
 
-    const bool got_marker = result.kind == PacketStorePullKind::TimelineMarker;
-    if (got_marker != wants_marker) {
-        kind_mismatch_.fetch_add(1, std::memory_order_relaxed);
-        return false;
-    }
     if (result.packet.extended_sequence != expected) {
         // store 交付的包序号与请求的不一致 —— 槽复用错误会以这个形式出现。
         mismatch_.fetch_add(1, std::memory_order_relaxed);
@@ -77,12 +70,7 @@ bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
         return false;
     }
 
-    if (wants_marker) {
-        markers_verified_.fetch_add(1, std::memory_order_relaxed);
-    }
-    else {
-        verified_.fetch_add(1, std::memory_order_relaxed);
-    }
+    verified_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 

@@ -143,8 +143,9 @@ namespace capability {
 inline constexpr std::uint32_t kOpus = 1U << 0; // 能解 Opus 包
 // 1U << 1 已退休：TCP 媒体通道已删除（音频恒走 UDP，TCP 只承载信令）。
 // 位号保留不复用——旧客户端仍可能置这一位，复用会让它被误读成别的新能力。
-inline constexpr std::uint32_t kTimelineMarkers = 1U << 2; // 历史能力位：时间线标记（已不再发送）
-inline constexpr std::uint32_t kKnownMask = kOpus | kTimelineMarkers;
+// 1U << 2 已退休：源静默改为静音样本，线上不再有零负载标记。位号保留不复用。
+inline constexpr std::uint32_t kTimelineMarkers = 1U << 2;
+inline constexpr std::uint32_t kKnownMask = kOpus;
 } // namespace capability
 
 // 握手用的流配置（wire 表示）。与 aqua::net::StreamKey 同构，但不引用它：

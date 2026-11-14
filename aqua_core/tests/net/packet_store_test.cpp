@@ -70,32 +70,13 @@ TEST(PacketStoreTest, PushThenPullReturnsTheSamePacket)
     expect_same_packet(make_input(7, payload), 7, pulled.packet);
 }
 
-// marker 是零负载时间线事件：pull 必须把它与"缺包"区分开。
-TEST(PacketStoreTest, TimelineMarkerIsNotEmptyAndNotEmptyIsMissing)
-{
-    auto store = PacketStore::create(8);
-    ASSERT_TRUE(store.has_value());
-
-    EXPECT_EQ((*store)->push(make_input(3, {}, aqua::net::kRtpPayloadTypeTimelineMarker)),
-        PacketStorePushResult::Accepted);
-
-    const auto marker = (*store)->pull(3);
-    EXPECT_EQ(marker.kind, PacketStorePullKind::TimelineMarker);
-    EXPECT_EQ(marker.packet.payload_size, 0u);
-
-    // 同一个 expected 第二次 pull：floor 已经越过它，报 Missing 而不是再次命中。
-    EXPECT_EQ((*store)->pull(3).kind, PacketStorePullKind::Missing);
-}
-
 TEST(PacketStoreTest, PayloadGeometryIsValidatedPerPayloadType)
 {
     auto store = PacketStore::create(8);
     ASSERT_TRUE(store.has_value());
     const auto payload = make_payload(16, std::byte { 1 });
 
-    // marker 带负载、音频不带负载、未知 PT 都是 Invalid，且不占槽。
-    EXPECT_EQ((*store)->push(make_input(0, payload, aqua::net::kRtpPayloadTypeTimelineMarker)),
-        PacketStorePushResult::Invalid);
+    // 音频不带负载、未知 PT 都是 Invalid，且不占槽。
     EXPECT_EQ((*store)->push(make_input(1, {}, aqua::net::kRtpPayloadTypePcm)),
         PacketStorePushResult::Invalid);
     EXPECT_EQ((*store)->push(make_input(2, payload, 0x55)),

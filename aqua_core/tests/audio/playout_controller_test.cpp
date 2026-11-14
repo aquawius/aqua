@@ -59,12 +59,6 @@ void push_audio(PlayoutController& c, std::uint64_t seq)
         aqua::net::PacketStorePushResult::Accepted);
 }
 
-void push_marker(PlayoutController& c, std::uint64_t seq)
-{
-    EXPECT_EQ(c.push(static_cast<std::uint16_t>(seq & 0xFFFF),
-                  aqua::net::kRtpPayloadTypeTimelineMarker, {}, seq),
-        aqua::net::PacketStorePushResult::Accepted);
-}
 
 } // namespace
 
@@ -258,22 +252,6 @@ TEST(PlayoutControllerTest, MissingSlotBecomesSilenceAndTimelineAdvances)
 }
 
 // marker：与缺包一样填静音，但归到 marker 计数——线上语义不同，不可混计。
-TEST(PlayoutControllerTest, MarkerAdvancesTimelineButIsNotLoss)
-{
-    auto controller = make_controller();
-    ASSERT_TRUE(controller != nullptr);
-    push_audio(*controller, 0);
-    push_marker(*controller, 1);
-
-    std::vector<std::byte> out(static_cast<std::size_t>(2) * kFrameCount * kFrameBytes);
-    const auto result = controller->pull(out);
-    EXPECT_EQ(result.marker_slots, 1u);
-    EXPECT_EQ(result.missing_slots, 0u);
-    EXPECT_EQ(result.silence_frames, kFrameCount);
-    EXPECT_EQ(controller->play_sequence(), 2u);
-}
-
-// 不足一帧的尾巴：填满但不计帧。
 TEST(PlayoutControllerTest, PartialTrailingBytesAreFilledNotCounted)
 {
     auto controller = make_controller();

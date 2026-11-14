@@ -198,17 +198,6 @@ TEST(NetworkFrameFragmentTest, InvalidFragmentHeaderIsRejected)
     EXPECT_FALSE(NetworkFrame::decode(broken).has_value());
 }
 
-TEST(NetworkFrameFragmentTest, TimelineMarkerCannotBeFragmented)
-{
-    // 标记包不承载样本，"分片"对它没有意义；解码必须拒绝 count > 1。
-    auto wire = NetworkFrame::timeline_marker(1, 0, 1u).encode();
-    ASSERT_FALSE(wire.empty());
-    wire[aqua::net::kFragmentCountOffset] = std::byte { 2 };
-    EXPECT_FALSE(NetworkFrame::decode(wire).has_value());
-}
-
-} // namespace
-
 TEST(NetworkFrameTest, OpusPayloadTypeRoundTrips)
 {
     const std::array<std::byte, 3> payload { std::byte { 0x11 }, std::byte { 0x22 }, std::byte { 0x33 } };
@@ -235,35 +224,6 @@ TEST(NetworkFrameTest, OpusPacketWithEmptyPayloadIsRejected)
     EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
 }
 
-TEST(NetworkFrameTest, TimelineMarkerIsAZeroPayloadPacket)
-{
-    const auto wire = NetworkFrame::timeline_marker(9, 4242, 0xFEEDFACE).encode();
-    ASSERT_EQ(wire.size(), aqua::net::kAudioHeaderBytes)
-        << "标记包必须恰好是音频头（12 RTP + 2 分片），且无负载";
-    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[1]) & 0x7F,
-        aqua::net::kRtpPayloadTypeTimelineMarker);
-
-    const auto decoded = NetworkFrame::decode(wire);
-    ASSERT_TRUE(decoded.has_value());
-    EXPECT_EQ(decoded->payload_type(), aqua::net::kRtpPayloadTypeTimelineMarker);
-    EXPECT_TRUE(decoded->payload().empty());
-    EXPECT_EQ(decoded->rtp_sequence(), 9);
-    EXPECT_EQ(decoded->timestamp(), 4242u);
-}
-
-TEST(NetworkFrameTest, TimelineMarkerWithPayloadIsInvalid)
-{
-    const std::array<std::byte, 2> payload { std::byte { 1 }, std::byte { 2 } };
-    EXPECT_TRUE(NetworkFrame::audio(1, 2, 3, payload,
-                    aqua::net::kRtpPayloadTypeTimelineMarker)
-                    .encode()
-                    .empty());
-
-    // 手工拼一个"PT=98 但带 payload"的包：解码必须拒绝。
-    auto fake = NetworkFrame::audio(1, 2, 3, payload).encode();
-    fake[1] = std::byte { aqua::net::kRtpPayloadTypeTimelineMarker };
-    EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
-}
 TEST(NetworkFrameTest, EncodingAnUnknownPayloadTypeIsRefused)
 {
     const std::array<std::byte, 4> payload { std::byte { 1 }, std::byte { 2 }, std::byte { 3 },
@@ -280,3 +240,5 @@ TEST(NetworkFrameTest, EncodingAnUnknownPayloadTypeIsRefused)
                      .encode()
                      .empty());
 }
+
+} // namespace

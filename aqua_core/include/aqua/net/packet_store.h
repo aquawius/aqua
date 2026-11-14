@@ -65,7 +65,6 @@ struct StoredPacket {
 
 enum class PacketStorePullKind : std::uint8_t {
     Packet,
-    TimelineMarker,
     Missing,
 };
 

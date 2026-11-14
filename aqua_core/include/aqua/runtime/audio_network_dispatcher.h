@@ -104,14 +104,6 @@ public:
     // 空 = 没有 TCP 订阅者，热路径上只多一次指针判空。
     // （TCP 媒体通道已删除：音频只走 UDP，信令走 TCP。这里不再有第二条出口。）
 
-    // 诊断：frame 已从 handoff queue 取出并交给 network layer 的次数。
-    // 源静默时发出的零负载时间线 marker 数（PT=98）。与 frames_encoded 分开计：
-    // marker 不走编码器，混在一起会让"编码产出率"失真。
-    [[nodiscard]] std::uint64_t silence_markers() const noexcept
-    {
-        return silence_markers_.load(std::memory_order_relaxed);
-    }
-
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept
     {
         return frames_encoded_.load(std::memory_order_relaxed);
@@ -431,7 +423,6 @@ private:
     std::atomic<std::uint64_t> frames_encoded_ { 0 };
     // 源静默时间线标记（零负载包）的发送数；与 frames_encoded_ 分开计数，
     // 但两者都计入"上线包数"。
-    std::atomic<std::uint64_t> silence_markers_ { 0 };
     std::atomic<std::uint64_t> frames_broadcast_ { 0 };
     std::atomic<std::uint64_t> frames_without_clients_ { 0 };
     std::atomic<std::uint64_t> encode_failures_ { 0 };

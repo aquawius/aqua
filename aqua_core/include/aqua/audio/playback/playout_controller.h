@@ -259,7 +259,7 @@ public:
 
 private:
     // 当前槽的来源：决定静音时该记 missing 还是 marker。
-    enum class SlotKind : std::uint8_t { Valid, Missing, Marker, WrongSize, Plc, Fill };
+    enum class SlotKind : std::uint8_t { Valid, Missing, WrongSize, Plc, Fill };
 
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,

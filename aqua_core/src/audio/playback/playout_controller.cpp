@@ -536,9 +536,6 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     }
-    case net::PacketStorePullKind::TimelineMarker:
-        current_slot_kind_ = SlotKind::Marker;
-        return current_slot_kind_;
     case net::PacketStorePullKind::Missing:
         // PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
         if (decoder_ != nullptr
@@ -719,9 +716,6 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             switch (kind) {
             case SlotKind::Missing:
                 ++result.missing_slots;
-                break;
-            case SlotKind::Marker:
-                ++result.marker_slots;
                 break;
             case SlotKind::Plc:
                 // 子集语义：missing 是事实（到播放头没有包），PLC 只是其中被顶替的部分。

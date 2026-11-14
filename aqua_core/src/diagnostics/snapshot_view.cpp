@@ -241,7 +241,6 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
 
         .rate("catchup", dsp_catchup_, d.catchup_drains)
         // 源静默 marker（PT=98）：零负载、不走编码器，与编码产出分开看。
-        .rate("sil_mk", dsp_silence_mk_, d.silence_markers)
         .field("catchup_on", d.catchup_active)
         .field("period_ns", d.pacing_interval_ns)
         .field("cu_depth", d.catchup_depth_slots)

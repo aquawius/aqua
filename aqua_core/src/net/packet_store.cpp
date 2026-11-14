@@ -33,8 +33,6 @@ bool PacketStore::is_valid_payload(const PacketStoreInput& packet) const noexcep
     case kRtpPayloadTypePcm:
     case kRtpPayloadTypeOpus:
         return !packet.payload.empty();
-    case kRtpPayloadTypeTimelineMarker:
-        return packet.payload.empty();
     default:
         return false;
     }
@@ -239,10 +237,7 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence) noexcep
     if (slot.state.compare_exchange_strong(state, SlotState::Reading,
             std::memory_order_acquire, std::memory_order_relaxed)) {
         if (slot.extended_sequence == expected_sequence) {
-            const auto kind = slot.payload_type == kRtpPayloadTypeTimelineMarker
-                ? PacketStorePullKind::TimelineMarker
-                : PacketStorePullKind::Packet;
-            result = copy_packet(slot, kind);
+            result = copy_packet(slot, PacketStorePullKind::Packet);
             // Keep Reading ownership until the new floor is visible. A producer
             // cannot reclaim/rewrite this slot between packet copy and floor.
             advance_play_floor(expected_sequence);

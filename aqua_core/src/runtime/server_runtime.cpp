@@ -994,7 +994,6 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
     }
     snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
-    snapshot.dispatcher.silence_markers = dispatcher_.silence_markers();
     snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
     snapshot.dispatcher.pacing_interval_ns = dispatcher_.pacing_interval_ns();
     // 报实际运行水位：ServerRuntime 按 packet interval 将毫秒策略换算为槽数，
@@ -1050,9 +1049,17 @@ void ServerRuntime::stop_locked() noexcept
         return;
     }
 
-    if (capture_manager_) {
-        log_debug("ServerRuntime stopping capture manager");
-        capture_manager_->stop();
+    // 停止顺序与启动相反（architecture.md §11）：先停止接受连接与信令，再停
+    // 发送侧，最后停采集。反序（先停采集）会让 teardown 窗口里新连上的客户端
+    // 拿到一个永远不会有音频的会话，也会让数据面比会话活得更久。
+    if (control_) {
+        log_debug("ServerRuntime shutting down control plane");
+        control_->shutdown();
+    }
+    // jthread：request_stop 触发线程体内 stop_callback（shutdown 幂等）；析构仍兜底。
+    control_thread_.request_stop();
+    if (control_thread_.joinable()) {
+        control_thread_.join();
     }
     if (reap_state_ != nullptr) {
         const auto reap = reap_state_;
@@ -1070,14 +1077,9 @@ void ServerRuntime::stop_locked() noexcept
     dispatcher_.stop();
     log_debug("ServerRuntime stopping UDP transport");
     udp_.stop();
-    if (control_) {
-        log_debug("ServerRuntime shutting down control plane");
-        control_->shutdown();
-    }
-    // jthread：request_stop 触发线程体内 stop_callback（shutdown 幂等）；析构仍兜底。
-    control_thread_.request_stop();
-    if (control_thread_.joinable()) {
-        control_thread_.join();
+    if (capture_manager_) {
+        log_debug("ServerRuntime stopping capture manager");
+        capture_manager_->stop();
     }
     sessions_->clear();
     enter_stopped();

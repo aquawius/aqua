@@ -658,7 +658,6 @@ bool AudioNetworkDispatcher::take_frame(audio::AudioFrame& out, std::uint64_t& e
     out.data = std::span<const std::byte>(ring_frame_buffer_.data(),
         static_cast<std::size_t>(slice->frame_count) * block_ring_->bytes_per_frame());
     out.timestamp = block_ring_->timestamp_of(slice->first_frame);
-    out.kind = audio::AudioFrameKind::Pcm;
     // 环没有"入队时刻"这一层：swait 在环模式下不可用（这是有意的取舍，
     // 帧从采集到发送不再经过队列交接）。
     enqueue_ns = 0;
@@ -767,7 +766,6 @@ bool AudioNetworkDispatcher::send_one() noexcept
             ring_frame.data = std::span<const std::byte>(stream.frame_buffer.data(),
                 static_cast<std::size_t>(slice->frame_count) * block_ring_->bytes_per_frame());
             ring_frame.timestamp = block_ring_->timestamp_of(slice->first_frame);
-            ring_frame.kind = audio::AudioFrameKind::Pcm;
             const auto timestamp = static_cast<std::uint32_t>(
                 ring_frame.timestamp + rtp_timestamp_offset_);
             const auto recipients = emit_stream_frame(stream, ring_frame, timestamp, payload_bytes);
@@ -1051,25 +1049,6 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
         }
         return udp_.broadcast_to(stream.stream_id, std::move(packet));
     };
-
-    if (frame.kind == audio::AudioFrameKind::SilenceMarker) {
-        // 源静默：零负载时间线标记，**不经过编码器**——编码器不该见到假样本。
-        if (!stream.sequence_initialized) {
-            stream.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
-            stream.sequence_initialized = true;
-        }
-        const auto seq = stream.next_sequence++;
-        auto wire = net::NetworkFrame::timeline_marker(seq, timestamp, stream.ssrc).encode();
-        if (wire.empty()) {
-            return -1;
-        }
-        silence_markers_.fetch_add(1, std::memory_order_relaxed);
-        auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
-        const auto recipients = drop(std::move(packet));
-        return recipients.has_value() ? static_cast<int>(std::min<std::size_t>(*recipients,
-                                             static_cast<std::size_t>(INT_MAX)))
-                                      : -1;
-    }
 
     const auto payload = stream.encoder->encode(frame);
     if (payload.empty()) {

@@ -32,7 +32,6 @@ struct Emitted {
     std::uint64_t sequence = 0;
     std::uint64_t timestamp = 0;
     std::vector<std::byte> pcm;
-    aqua::audio::AudioFrameKind kind = aqua::audio::AudioFrameKind::Pcm;
 };
 
 AudioFormat mono_u8_48k()
@@ -63,7 +62,7 @@ void push(CaptureTimeline& timeline, const AudioBlock& block, std::vector<Emitte
 {
     timeline.push(block, [&out](const AudioFrame& frame) noexcept {
         out.push_back(Emitted { frame.sequence, frame.timestamp,
-            std::vector<std::byte>(frame.data.begin(), frame.data.end()), frame.kind });
+            std::vector<std::byte>(frame.data.begin(), frame.data.end()) });
     });
 }
 
@@ -74,8 +73,6 @@ void expect_continuous(const std::vector<Emitted>& out)
         ASSERT_EQ(out[i].sequence, out[i - 1].sequence + 1) << "i=" << i;
         ASSERT_EQ(out[i].timestamp, out[i - 1].timestamp + kF)
             << "帧 " << i << " 的时间戳不连续（seq=" << out[i].sequence << "）";
-        ASSERT_EQ(out[i].kind, aqua::audio::AudioFrameKind::Pcm)
-            << "静音也必须是普通样本帧，不是标记帧（i=" << i << "）";
     }
 }
 
@@ -309,7 +306,7 @@ TEST(CaptureTimelineTest, CloseStreamCompletesThePartialFrameAndReanchorsWall)
 
     timeline.close_stream([&out](const AudioFrame& frame) noexcept {
         out.push_back(Emitted { frame.sequence, frame.timestamp,
-            std::vector<std::byte>(frame.data.begin(), frame.data.end()), frame.kind });
+            std::vector<std::byte>(frame.data.begin(), frame.data.end()) });
     });
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[1].timestamp, kF);
