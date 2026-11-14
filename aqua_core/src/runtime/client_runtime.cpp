@@ -333,11 +333,14 @@ bool ClientRuntime::start()
                     + connect_result_.audio_format.sample_rate / 2)
                 / connect_result_.audio_format.sample_rate);
         log_info_fmt(
-            "ClientRuntime: negotiated stream requested={} actual={} F={} packet={:.3f}ms "
-            "bitrate={}kbps stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity={}slots",
+            "ClientRuntime: negotiated stream requested(codec={} packet={:.3f}ms kbps={}) "
+            "actual(codec={} F={} packet={:.3f}ms kbps={}) stream=0x{:08X} ssrc=0x{:08X} "
+            "payload_bytes={} capacity={}slots",
             config_.request_codec.has_value()
                 ? audio::media_codec_kind_name(*config_.request_codec)
                 : "any",
+            static_cast<double>(config_.request_packet_us) / 1000.0,
+            config_.request_opus_bitrate_kbps,
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
             static_cast<double>(packet_us) / 1000.0, connect_result_.opus_bitrate_kbps,
             connect_result_.stream_id, connect_result_.ssrc, expected_payload_bytes,
