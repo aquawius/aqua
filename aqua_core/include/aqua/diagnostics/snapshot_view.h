@@ -102,9 +102,8 @@ private:
     // 第二轮诊断扩充（2026-10-19）：estimator 的观测分母与缺口计数。
     mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_;
     // playout 模块（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）
-    mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_, po_marker_,
-        po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_, po_und_ev_, po_und_fr_,
-        po_conceal_, po_conceal_sat_;
+    mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_,
+        po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_;
     // playback 模块
     mutable RateCounter pb_pull_, pb_frames_, pb_silence_, stream_xrun_;
     // 第二轮诊断扩充（2026-10-19）：播放事件归属契约 + WASAPI underrun 信号。

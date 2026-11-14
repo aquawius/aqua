@@ -64,14 +64,12 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_DEFAULT_CAPACITY_MS)))
         ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning;",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS)))
-        ("jb-stall-peak-cap", "Upper bound in slots for the stall-peak term of the adaptive target (default 12.0; only used when adaptive jitter is on). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy: margin = max(tail_margin, min(recent_worst_gap/packet_ms + 1, this cap)). 12 slots = 44ms at 3.646ms packets and reaches into the third observed stall band (19-25ms normal, 30-34ms scheduling, 50ms+ genuine incidents); the previous 8 slots (29ms) stopped short of that last band and left it entirely to the underrun penalty, concealment and reanchor. It matches the value used by jitter_buffer_control_design.md section 9 for Wi-Fi. 0 disables the stall-peak term entirely (margin falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term. Negative values silently fall back to the default.",
-            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS)))
-        ("jb-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 5.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly at this rate otherwise. Deliberately slow, because the target workload is INTERMITTENT links (Wi-Fi that is rock steady most of the time and then stalls hard): decaying too fast forgets the lesson between two storms, so every storm has to be re-learned by underrunning first. At 5ms/s a 40ms peak takes 8s to reach zero and a 170ms incident 34s, which spans typical lulls; the price is that the target stays high longer after one big incident. Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever, turning 'recent worst gap' into 'historical worst gap' - an extreme that reproduces target-pinning symptoms. Negative values silently fall back to the default.",
+        ("jb-stall-peak-cap", "Upper bound for the stall-peak term of the adaptive target, in SLOTS (the cap is converted with packet_ms; default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. 44 ms is the physical value of the old 12-slot @3.65 ms cap and spans the third observed stall band (50 ms+ incidents). >0 = override in slots; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default.",
+            cxxopts::value<double>()->default_value("-1"))
+        ("jb-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)))
         ("jb-stall-threshold", "Stall gate in packet periods (default 5.0; only used when adaptive jitter is on). An arrival gap longer than this many packet periods counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). It must stay above the burst inter-burst gap (~2.7 packet periods) or normal burst sending gets misclassified as a stall. <= 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)))
-        ("jb-underrun-penalty", "Slots added to the adaptive target's LOWER BOUND per audible underrun event (default 1.0, cumulative cap 6 slots, decaying at 0.5 slot/s; only used when adaptive jitter is on). Only gaps that concealment cannot cover (past the repeat-last cap) count - isolated short gaps are masked and buy no delay. The tail-quantile predictor cannot cover random tails or packet loss; this feedback term covers that hole. It raises the floor instead of adding to the margin, so a high tail term is not double-counted, and it stays 0 on a clean link. 0 DISABLES the whole underrun feedback loop, which is the key control when separating how much the predictive term and the feedback term each contribute. Negative values silently fall back to the default.",
-            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS)))
         ("jb-fixed-target", "Disable the adaptive target: start at the fixed 4-slot target and do not follow measured arrival jitter. Default is adaptive. Useful as an A/B baseline when tuning.",
             cxxopts::value<bool>()->default_value("false"))
         ("jb-no-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (up to 5 packets, then silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
@@ -159,7 +157,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
         config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
         config.jb_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
-        config.jb_underrun_penalty_slots = result["jb-underrun-penalty"].as<double>();
         // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
         // （client_main），不参与任何运行时决策。
         {
@@ -167,20 +164,18 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             prov.stall_peak_cap = result.count("jb-stall-peak-cap") != 0;
             prov.stall_decay = result.count("jb-stall-decay") != 0;
             prov.stall_threshold = result.count("jb-stall-threshold") != 0;
-            prov.underrun_penalty = result.count("jb-underrun-penalty") != 0;
             prov.splice = result.count("jb-no-splice") != 0;
         }
         config.rpc_ip = result["rpc-ip"].as<std::string>();
         config.rpc_port = result["rpc-port"].as<std::uint16_t>();
         config.client_name = result["client-name"].as<std::string>();
 
-        // --jb-capacity 的下限是结构性的（低于 4 时五个水位带无法保持严格序），
+        // --jb-capacity 的下限是结构性的（低于 4 时 target 与窗口边界无法保持严格序），
         // 上限只是护栏。
         // min-target 不做区间限制：低于几何地板时被地板无条件托底，高于 capacity
-        // 时被 floor_target() 夹回容量（另有 soft warning）。
-        // stall-peak-cap / stall-decay / underrun-penalty 同样不做区间限制：这三项
-        // 的 0 与负值语义**不同**（0 = 关闭该机制，负值 = 退回默认），做区间检查会把
-        // 极值实验的唯一入口砍掉——而极值实验正是这几个旋钮存在的理由。
+        // 时被夹回容量（另有 soft warning）。
+        // stall-peak-cap / stall-decay 同样不做区间限制：这两项的 0 与负值语义**不同**
+        // （0 = 关闭该机制，负值 = 退回默认），做区间检查会把极值实验的唯一入口砍掉。
         // stall-threshold 是例外：它的 ≤ 0（含负值）一律 = 关检测，没有"退回默认"这一档
         // （实现见 jitter_estimator.cpp：stall_threshold_packet_periods > 0 才取用）。
         // 0 = 由 --jb-capacity-ms 推导（毫秒是权威单位）；非 0 才是显式槽覆盖。

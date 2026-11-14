@@ -459,7 +459,7 @@ void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
         || last_samples_.size() != channels_) {
         return;
     }
-    const auto fade = fade_frames();
+    const auto fade = policy_.config().splice ? fade_frames() : 0;
     const auto channels = channels_;
     const auto splice_head = [&] {
         if (fade == 0) {

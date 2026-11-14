@@ -346,7 +346,6 @@ void ClientSession::worker_main(SessionConfig config)
     runtime_config.jb_stall_peak_cap_slots = config.jb.stall_peak_cap;
     runtime_config.jb_stall_peak_decay_ms_per_sec = config.jb.stall_decay;
     runtime_config.jb_stall_threshold_packets = config.jb.stall_threshold;
-    runtime_config.jb_underrun_penalty_slots = config.jb.underrun_penalty;
     runtime_config.jb_adaptive_target = config.jb_adaptive_target;
     runtime_config.jb_pcm_concealment = config.jb_concealment;
     runtime_config.jb_splice_enabled = config.jb_splice;

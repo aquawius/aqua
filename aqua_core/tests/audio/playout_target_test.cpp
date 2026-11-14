@@ -269,3 +269,14 @@ TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
     EXPECT_EQ(controller.target_packets(), 2u) << "lo = hi = 20 ms / 10 ms = 2 包";
     EXPECT_LE(controller.target_packets(), 4u - 2u) << "留两包余量";
 }
+// A5｜stall 项上限（--jb-stall-peak-cap）：0 = 关闭该项，只留尾部项。
+// 公式 target = max(tail, min(stall_peak, cap)) + block + packet。
+TEST(PlayoutTargetTest, StallCapZeroDisablesTheStallTerm)
+{
+    PlayoutPolicyConfig policy;
+    // cap = 44ms（默认）：stall 500ms 被截到 44 → 44 + 10 + 2 = 56ms。
+    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0), 56.0);
+    policy.stall_cap_ms = 0.0;
+    // 关闭 stall 项：只剩尾部 1ms → 1 + 10 + 2 = 13ms。
+    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0), 13.0);
+}

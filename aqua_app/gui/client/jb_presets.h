@@ -11,7 +11,6 @@
 //   stall_peak_cap  → JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS（一次大 stall 的 target 上限）
 //   stall_decay     → JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC（高位回落速率 ms/s）
 //   stall_threshold → JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（包周期）
-//   underrun_penalty→ JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS（每次欠载抬升的槽数）
 
 #include <cstdint>
 #include <string>

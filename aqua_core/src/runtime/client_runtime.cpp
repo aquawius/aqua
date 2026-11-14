@@ -682,13 +682,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     applied_geometric_floor_slots_.store(geometric_floor, std::memory_order_relaxed);
 
     // 起步 target（槽）：自适应模式取"几何地板 + 1"与配置下限的较大者；
-    // 固定模式取历史默认 4 槽。上限是容量 2/3——留给抖动吸收，并保证水位的
-    // 高水位兜底仍有空间（与旧结构上限同一比例）。
+    // 固定模式取历史默认 4 槽。上限是容量 × 结构比例——留给抖动吸收。
     std::uint32_t initial_target_slots = config_.jb_adaptive_target
         ? std::max(resolved_min_target_slots,
               geometric_floor + static_cast<std::uint32_t>(1))
         : config::JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS;
-    const auto target_cap = std::max<std::uint32_t>(1, resolved_capacity_slots * 2 / 3);
+    const auto target_cap = std::max<std::uint32_t>(1,
+        static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
+            * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO));
     initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
     playout_capacity_slots_ = resolved_capacity_slots;
     playout_initial_target_ms_ = static_cast<double>(initial_target_slots) * packet_ms;
@@ -709,6 +710,19 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     audio::PlayoutPolicyConfig policy;
     policy.initial_target_ms = playout_initial_target_ms_;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
+    // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
+    //   --jb-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
+    //   --jb-no-splice ：关掉接缝淡化（身份路径 A/B）
+    //   --jb-stall-peak-cap：>0 = 槽覆盖 → ms；0 = 关闭 stall 项；<0 = 策略默认 44ms
+    if (!config_.jb_pcm_concealment) {
+        policy.pcm_fill_ms = 0.0;
+    }
+    policy.splice = config_.jb_splice_enabled;
+    if (config_.jb_stall_peak_cap_slots > 0.0) {
+        policy.stall_cap_ms = config_.jb_stall_peak_cap_slots * packet_ms;
+    } else if (config_.jb_stall_peak_cap_slots == 0.0) {
+        policy.stall_cap_ms = 0.0;
+    }
     {
         auto store_player = audio::PlayoutController::create(playout_capacity_slots_,
             frame_count_, format.frame_bytes(), format.silence_byte(), policy,
@@ -806,7 +820,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             }
             if (estimates.stall_events != last_stalls) {
                 log_debug_fmt(
-                    "ClientRuntime network stall: gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by stall-peak margin/underrun feedback/reanchor",
+                    "ClientRuntime network stall: gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by the stall-peak target term/concealment/reanchor",
                     estimates.last_stall_gap_ms, packet_ms,
                     estimates.stall_events, estimates.jitter_ms, estimates.transit_ms,
                     estimates.stall_peak_ms);
@@ -1352,6 +1366,13 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
     psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
     if (result.reanchor) {
         psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
+        // 重锚 = 可闻的时间线断点。RT 线程日志，必须与其它 RT 行同门控。
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        log_warn_fmt("ClientRT reanchor applied: reason={} epoch={} play={} lead={} target={}",
+            audio::playout_reanchor_reason_name(playout_store_->last_reanchor_reason()),
+            playout_store_->epoch(), playout_store_->play_sequence(),
+            playout_store_->lead_slots(), playout_store_->target_packets());
+#endif
     }
     accumulate_playout_age(result.play_age_ns);
     playback_pull_calls_.fetch_add(1, std::memory_order_relaxed);

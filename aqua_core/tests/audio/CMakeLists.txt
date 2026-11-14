@@ -25,6 +25,7 @@ gtest_discover_tests(aqua_audio_tests)
 # 播放（store/controller/estimator/actuator）属于 client core。
 add_executable(aqua_playout_tests
         playout_repro_test.cpp
+        playout_stream_test.cpp
         playout_thread_ownership_test.cpp
         playout_start_depth_test.cpp
         playout_store_stage_test.cpp

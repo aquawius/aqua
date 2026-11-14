@@ -79,12 +79,11 @@ struct ClientRuntimeConfig {
     bool jb_rate_control = true;
     audio::RateActuatorConfig jb_rate_actuator { };
     std::uint32_t jb_min_target_slots = 0;
-    // stall 峰值项的上限（槽）= `--jb-stall-peak-cap`。stall 是"已经发生的恢复
-    // 风险信号"，不是新的 steady-state 延迟要求；本值决定一次孤立大 stall 最多
-    // 把 target 推多高。
-    // 取值理由见 config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS。**0 = 关闭 stall 峰值
-    // 项**（margin 只剩尾部分位数）。
-    double jb_stall_peak_cap_slots = config::JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS;
+    // stall 峰值项的上限 = `--jb-stall-peak-cap`。stall 是"已经发生的恢复风险
+    // 信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target 推多高。
+    // 单位是**槽**（C API/GUI 的口径）；>0 = 槽覆盖（× 包时长换算成 ms），
+    // **0 = 关闭 stall 峰值项**，<0 = 用策略默认 44ms（= 旧 12 槽 @3.65ms 的物理值）。
+    double jb_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--jb-stall-decay`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
     // 取值理由见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
@@ -93,10 +92,6 @@ struct ClientRuntimeConfig {
     // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
     // 的唯一 A/B 手段。取值理由见 config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double jb_stall_threshold_packets = config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
-    // 每次欠载事件抬升 target 下限的槽数 = `--jb-underrun-penalty`。
-    // **0 = 关闭整条欠载反馈闭环**——分离"预测项"与"反馈项"各自贡献的关键对照。
-    // 取值理由见 config::JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS。
-    double jb_underrun_penalty_slots = config::JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS;
     // 每个 --jb-* 数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
     struct JbOptionProvenance {
@@ -105,22 +100,20 @@ struct ClientRuntimeConfig {
         bool stall_peak_cap = false;
         bool stall_decay = false;
         bool stall_threshold = false;
-        bool underrun_penalty = false;
         bool splice = false;
     };
     JbOptionProvenance jb_option_provenance;
-    // Phase 2 PCM concealment（产品默认开；JitterBuffer 组件本身默认关）：
-    // 开 = 缺帧时重复上一个有效包 + 短淡出，超过连续上限转静音；
-    // 关 = 缺帧直接静音（v1 行为）。连接属性，运行期不可切换。
+    // PCM 掩盖（产品默认开）：开 = 缺帧时重复上一槽 + 淡出，超过连续上限转静音；
+    // 关 = 缺帧直接静音（`--jb-no-conceal`）。Opus 走解码器 PLC，不受本开关影响。
+    // 连接属性，运行期不可切换。
     bool jb_pcm_concealment = true;
-    // 修正拼接 crossfade（产品默认开；JitterBuffer 组件本身默认关）：
-    // 开 = DROP 着陆 / FILL 重播 / 掩盖进出 / 进出静音 / reanchor 后静音全部
-    // 1.33ms 淡入淡出，只改输出样本、不动时间轴与控制；关 = v1 硬拼接。
-    // `--jb-no-splice` 关闭。连接属性，运行期不可切换。
+    // 接缝 crossfade（产品默认开）：开 = 填补重播 / 掩盖进出 / 静音进出全部
+    // 1.33ms 淡入淡出，只改输出样本、不动时间轴与控制；关 = 整包硬拼接
+    // （`--jb-no-splice`）。连接属性，运行期不可切换。
     bool jb_splice_enabled = true;
     // 逐包 trace（`--jb-trace`，默认关）：push strand 上每收一个包打一行
     // `JBT seq= ts= arr_ns= jit_ms= p99_ms= stall_peak_ms= target= lead=`，
-    // 用于离线复现现场（喂进 tests/audio/jitter_control_replay_test.cpp 的 harness）。
+    // 用于离线复现现场（配合 --log-file 采集语料）。
     // **只有显式打开才有逐包日志**——这是 logger.h 顶部"热路径上不存在无门控逐包
     // 日志"这条不变量的前提，不要改成跟随 --log-level。
     // 音量：274 包/s（48k/175 帧）≈ 1.5MB/min ≈ 90MB/h，建议配合 --log-file。

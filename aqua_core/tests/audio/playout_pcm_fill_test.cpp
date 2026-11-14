@@ -73,13 +73,14 @@ float worst_delta(const std::vector<std::byte>& prev, const std::vector<std::byt
     return 0.0f;
 }
 
-PlayoutPolicyConfig policy_with(double fill_ms)
+PlayoutPolicyConfig policy_with(double fill_ms, bool splice = true)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 2 * 5.0; // target_packets = 2
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 50.0;
     policy.pcm_fill_ms = fill_ms;
+    policy.splice = splice;
     return policy;
 }
 
@@ -95,9 +96,10 @@ struct Rig {
     }
 };
 
-bool make_pcm_rig(Rig& rig, double fill_ms)
+bool make_pcm_rig(Rig& rig, double fill_ms, bool splice = true)
 {
-    auto created = PlayoutController::create(32, kF, kBytes, std::byte { 0 }, policy_with(fill_ms));
+    auto created = PlayoutController::create(
+        32, kF, kBytes, std::byte { 0 }, policy_with(fill_ms, splice));
     if (!created) {
         return false;
     }
@@ -191,6 +193,19 @@ TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
     const float limit = kAmplitude * 2.0f * 0.125f; // 满幅 = 2×幅度，判据 1/8
     std::printf("FILL seam worst=%.4f limit=%.4f\n", worst, limit);
     EXPECT_LE(worst, limit) << "槽缝阶跃超过满幅 1/8 ⇒ 会听到咔哒";
+}
+
+// 5b) 关掉 splice：缺口槽整段照抄上一槽，首样本与上一槽首样本逐位相同
+// （没有向"上一槽末样本"的淡入）。这是 --jb-no-splice 的可观测契约。
+TEST(PlayoutPcmFillTest, SpliceDisabledKeepsTheHardSlotSeam)
+{
+    Rig rig;
+    ASSERT_TRUE(make_pcm_rig(rig, 50.0, /*splice=*/false));
+    std::vector<std::byte> prev = rig.out;
+    (void)rig.pull();
+    const auto* a = reinterpret_cast<const float*>(prev.data());
+    const auto* b = reinterpret_cast<const float*>(rig.out.data());
+    EXPECT_FLOAT_EQ(b[0], a[0]) << "关掉 splice 后缺口槽必须原样重复上一槽的首样本";
 }
 
 // 6) 护栏：关闭 fill → 整槽静音（写完就该绿）。

@@ -419,7 +419,6 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .rate("pf", po_frames_, po.pull_frames)
         .rate("sil", po_silence_, po.pull_silence_frames)
         .rate("miss", po_missing_, po.missing_slots)
-        .rate("mk", po_marker_, po.marker_slots)
         .rate("late", po_late_, po.late)
         .rate("oow", po_oow_, po.out_of_window)
         .rate("plc", po_plc_, po.plc_slots)

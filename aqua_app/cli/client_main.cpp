@@ -61,13 +61,12 @@ int main(int argc, char** argv)
         {
             const auto& prov = cfg.jb_option_provenance;
             aqua::log_debug_fmt(
-                "CLI effective JB options (src: cli=explicit, default=built-in): capacity={}({}) min_target={}({}) stall_peak_cap={:g}({}) stall_decay={:g}({}) stall_threshold={:g}({}) underrun_penalty={:g}({}) adaptive={} concealment={} splice={}({})",
-                cfg.jb_capacity_slots, prov.capacity ? "cli" : "default",
-                cfg.jb_min_target_slots, prov.min_target ? "cli" : "default",
+                "CLI effective JB options (src: cli=explicit, default=built-in): capacity={}ms({}) min_target={}ms({}) stall_peak_cap={:g}slot({}) stall_decay={:g}ms/s({}) stall_threshold={:g}pkt({}) adaptive={} concealment={} splice={}({})",
+                cfg.jb_capacity_ms, prov.capacity ? "cli" : "default",
+                cfg.jb_min_target_ms, prov.min_target ? "cli" : "default",
                 cfg.jb_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",
                 cfg.jb_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
                 cfg.jb_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",
-                cfg.jb_underrun_penalty_slots, prov.underrun_penalty ? "cli" : "default",
                 cfg.jb_adaptive_target, cfg.jb_pcm_concealment,
                 cfg.jb_splice_enabled, prov.splice ? "cli" : "default");
         }

@@ -1,17 +1,12 @@
 #ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_POLICY_H
 #define AQUA_AUDIO_PLAYBACK_PLAYOUT_POLICY_H
 
-// 播放策略 v0——刻意只有两个判断，且**单独成文件**。
+// 播放策略：起步预填充、目标水位公式、重锚与掩盖上限。
 //
-// 存在理由：P2.1 要把 TargetController / JitterEstimator 接进来做自适应 target 与
-// 水位带。如果这些判断今天散落在 PlayoutController 里，P2.1 就会退化成"状态机塞回
-// controller"。先把边界立起来，接的时候只换实现，不动时钟与存储。
-//
-// 本切片只做：
-//   1. 起步 prefill：攒够 initial_target_ms 才开始推进播放头；
-//   2. 重锚判定：连续越窗达到阈值时给出"要重锚"。
-//
-// 明确不做（P2.1）：自适应 target、水位带、hold/FILL/DROP 的完整状态机。
+// 旧的 FILL/DROP 水位带与 TargetController 状态机已随 JitterBuffer 删除。现在
+// 只有四个量：目标水位（慢变，5s 评估一次）、速率执行（±1%，吸收时钟漂移）、
+// 掩盖上限（按毫秒）与越窗重锚（兜底）。三者互不替代：慢的交速率、缺的交掩盖、
+// 迟到的交重锚。
 
 #include <algorithm>
 #include <cmath>
@@ -78,10 +73,9 @@ enum class PlayoutReanchorReason : std::uint8_t {
 }
 
 struct PlayoutPolicyConfig {
-    // 起步前要攒够的槽数。P2.0 由外部注入（JB 的起步 target = max(min_target,
-    // 几何地板 + 1)）；P2.1 会换成自适应的值。
     // 起步门槛（毫秒）：攒够这么多音频才开始推进播放头。由 runtime 注入
-    // （= JB 起步 target × packet_ms）；默认 30 ms 只服务产品装配，测试必须显式给值。
+    // （自适应 = max(min_target, 几何地板 + 1) 槽 × packet_ms；固定模式 = 4 槽）。
+    // 默认 30 ms 只服务产品装配，测试必须显式给值。
     double initial_target_ms = 30.0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
@@ -92,11 +86,10 @@ struct PlayoutPolicyConfig {
     // 56 ms ≈ 8 个 336 帧 callback。**按墙钟差**计算：按"拍"计数在 100 ms
     // callback 的设备上 8 拍 = 800 ms，同一份配置语义会随设备变。
     double reanchor_cooldown_ms = 56.0;
-    // 连续 PLC 上限。数据依据（60 s Opus，F=480，与无缺口参考比 SNR）：
-    //   缺口 1 包 23.9 dB、2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）。
-    // 拐点在 4 与 8 之间：4 包仍可用，8 包已接近静音。取 5 是"比 4 略宽松、
-    // 但远未到 8 的无意义区"的折中；若要更保守可取 4。与 JB 的 concealment 上限一致。
     // 连续掩盖的**时长**上限（毫秒）。<= 0 = 关闭 PLC（缺口直接静音）。
+    // 数据依据（60 s Opus，F=480，与无缺口参考比 SNR）：缺口 1 包 23.9 dB、
+    // 2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）；拐点在 4 与 8 包
+    // 之间，50ms 在 10ms ptime 下是 5 包、5ms 下是 10 包，与 ptime 解耦。
     // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
     // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
     double max_plc_ms = 50.0;
@@ -105,12 +98,15 @@ struct PlayoutPolicyConfig {
     // Opus 用解码器外推，PCM 用"重复上一槽 + 衰减 + 衔接淡化"。默认与 max_plc_ms 同值。
     double pcm_fill_ms = 50.0;
     // 弥合长度（毫秒）：槽缝与恢复点的淡化长度。1.33 ms ≈ 48 kHz 下 64 帧，
-    // 与 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
+    // 与旧 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
     double pcm_fade_ms = 1.33;
+    // 接缝淡化开关（--jb-no-splice）：false = 整包硬拼接，只改输出样本、不动时间轴
+    // 与控制；用于 A/B "crossfade 是否涂抹瞬态"。PCM 填补的整槽淡出不受它影响。
+    bool splice = true;
     // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
     // 目标水位必须能扛过"一个块没有新包"，否则结构性欠载。
     //
-    // 实测（2026-11-11，60 s，本机 WASAPI 事件驱动采集，PCM F=175）：
+    // 实测（2026-11-11，60 s，本机 WASAPI 事件驱动采集）：
     //   audio{pkt=...} 在 50 个采样点里有 48 个是 336 帧 = 7.0 ms（稳态），
     //   另 2 个是启动后头两秒的 480 帧 = 10.0 ms（端点缓冲填满时），
     //   即观测到的**上界**是 10.0 ms。
@@ -124,7 +120,8 @@ struct PlayoutPolicyConfig {
     double capture_block_ms = 10.0;
     // stall 项的上限（毫秒）。理由：stall_peak 是"恢复风险已经发生"的信号，
     // 不是稳态延迟要求——孤立的一次大停顿不该买下十几槽的长期延迟。
-    // 44 ms = JB 的 12 槽 @3.65 ms，照搬它的上限而不是另造一个。
+    // 44 ms = 旧 JB 的 12 槽 @3.65 ms 的物理值；按毫秒表达后与 ptime 解耦，
+    // 也是 --jb-stall-peak-cap 未显式指定时的默认（<0 = 用本值）。
     double stall_cap_ms = 44.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
@@ -137,13 +134,9 @@ struct PlayoutPolicyConfig {
     // 100 ms 远大于任何网络抖动批次（抖动批次里的 Late 是瞬时的），又短于用户
     // 能忍受的"恢复后还在静音"的时间。<= 0 = 关闭（测试/诊断用）。
     double late_reanchor_ms = 100.0;
-    // 动态 target 的**下界**（槽）。定义：
-    //   "target 只需覆盖实测抖动 + 余量"，所以稳态允许回落到与 JB 同一水平。
-    //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
-    //   0 = 用公式下限 block_ms + packet_ms（不再回退起步值）。
     // 动态 target 的下界（毫秒）。**0 = 公式下限 block_ms + packet_ms**：
     // target 的意义是"覆盖实测抖动 + 一个到达块 + 一个包的相位余量"，不是
-    // "永远不低于开播时那个值"。非 0 时按给定值兜底（例如几何地板）。
+    // "永远不低于开播时那个值"。非 0 时按给定值兜底（几何地板 × packet_ms）。
     double target_floor_ms = 0.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就

@@ -1,5 +1,5 @@
-// P2.0 的验收测试：样本级续接、起始锚定、缺口与重锚、分类计数，以及与
-// JitterBuffer 的 A/B 等价性。风格与 playout_controller_test.cpp 一致。
+// 播放窗口的端到端语义：样本级续接、起始锚定、序号回绕、缺口与重锚、分类计数。
+// 风格与 playout_controller_test.cpp 一致。
 
 #include "aqua/audio/playback/playout_controller.h"
 
@@ -178,7 +178,7 @@ TEST(PlayoutStreamTest, GapsRecoverAndLargeGapReanchors)
     EXPECT_GE(controller->epoch(), 1u);
 }
 
-// 重复 / 迟到 / marker / 尺寸不符：分类与 P1 语义一致，不改变播放头。
+// 重复 / 迟到 / 尺寸不符：分类只影响计数，不改变播放头。
 TEST(PlayoutStreamTest, ClassificationMatchesP1Semantics)
 {
     auto controller = make_controller(32, policy_with(1, 100)); // 关掉自动重锚干扰
@@ -191,9 +191,6 @@ TEST(PlayoutStreamTest, ClassificationMatchesP1Semantics)
     EXPECT_EQ(controller->push(0, 0, 0, aqua::net::kRtpPayloadTypePcm, payload, 0),
         aqua::net::PacketStorePushResult::Duplicate)
         << "尚未消费的同序号包在 store 里仍是 Ready，按 Duplicate 处理但对外表现为 Accepted";
-    // marker
-    EXPECT_EQ(controller->push(1, 0, 0, aqua::net::kRtpPayloadTypeTimelineMarker, {}, 0),
-        aqua::net::PacketStorePushResult::Accepted);
     // 尺寸不符
     std::vector<std::byte> short_payload(4, std::byte { 9 });
     EXPECT_EQ(controller->push(2, 0, 0, aqua::net::kRtpPayloadTypePcm, short_payload, 0),
@@ -201,7 +198,6 @@ TEST(PlayoutStreamTest, ClassificationMatchesP1Semantics)
 
     std::vector<std::byte> out(static_cast<std::size_t>(5) * kFrameCount * kFrameBytes);
     const auto result = controller->pull(out, 1000);
-    EXPECT_GE(result.marker_slots, 1u);
     EXPECT_EQ(result.frames_filled, 5 * kFrameCount);
 }
 
