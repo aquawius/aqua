@@ -19,7 +19,7 @@
 - Heartbeat；
 - AudioFrame；
 - PCM 格式；
-- JitterBuffer。
+- 播放窗口（PacketStore）。
 
 ## 2. State + strand
 

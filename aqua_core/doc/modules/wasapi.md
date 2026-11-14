@@ -56,7 +56,7 @@ WASAPI 在需要输出时调用 Core 的 pull 回调：
 ```text
 ClientRuntime::pull_playback()
         ↓
-JitterBuffer::pull()
+PacketStore / PlayoutController（解码、掩盖、速率、格式映射）
 ```
 
 中间没有额外 ring buffer。
@@ -83,8 +83,8 @@ loopback 在 quiescence 期间不产生 audio event，切歌等场景还会出�
 ```
 
 backend 不生成任何样本。媒体时间轴由下游 `CaptureTimeline` 负责：块级 QPC 识别真实断流，恢复时按墙钟推进
-`AudioFrame.timestamp`，并把变长 block 重切成定长帧。源停顿在 wire 上表现为 **sequence 连续 + timestamp 跳变**；
-接收端 JitterBuffer 在排空时停在 `highest+1` 并 conceal，恢复包一到就接上。
+`AudioFrame.timestamp`，并把变长 block 重切成定长帧。源停顿在 wire 上表现为静音样本或"停止发包"（不制造 timestamp 跳变）；
+接收端按缺包掩盖，恢复包一到就接上。
 
 `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`（engine 官方断流信号，切歌的典型场景）只计数（`data_discontinuity_events`），
 不触发任何补偿。

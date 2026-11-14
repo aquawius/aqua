@@ -16,15 +16,15 @@ state  audio  capture  pktz  queue  dsp  net  sess
 Client（`aqua_client_cli`，6 个块）：
 
 ```text
-state  net  jb  jc  pb  stream
+state  net  po  pb  stream  led
 ```
 
 块内是 `k=v`；计数类字段写成 `T/D/R`（累计 / 本拍增量 / 每秒速率），由 `RateCounter`
 产出——不是每个计数一条独立字段，这是它不撑爆一行的原因。注册点位见
 `aqua_app/cli/client_main.cpp` / `server_main.cpp` 的 `line.add_source("模块名", ...)`。
 
-`jc` 是 TargetController 的当期结算（target 为什么是这个值、被什么夹住），只有
-自适应模式下有内容；`--jb-fixed-target` 关掉自适应后该组无意义。
+`po` 是播放窗口的当期状态（lead/target/重锚/缺失/掩盖/拉取）；"target 为什么是这个值"的
+决策输入在快照的 `playout_decision` 组里，CLI 行不重复渲染。
 
 ## 两条节奏
 
@@ -33,4 +33,4 @@ state  net  jb  jc  pb  stream
   Android 侧消费同一份快照，但速率由 App 自己差分，与本行无关。
 - **500ms control poll**：不是音频控制器，只观察 runtime 是否进入 `Degraded` /
   播放链 Fatal 等终态并据此停止。**不能把它理解成"500ms 一次播放调整"**——
-  JitterBuffer 完全由 playback callback 驱动。
+  播放窗口完全由 playback callback 驱动。

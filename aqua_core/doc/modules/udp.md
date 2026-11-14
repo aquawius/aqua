@@ -18,7 +18,7 @@ PacketType + sequence / session_id + payload
 ## UdpTransport
 
 底层 socket + strand + 有界发送队列，统一处理 bind/open、remote、异步收发、socket 缓冲、stop 与计数。它不知道 session、
-Heartbeat、AudioFrame、PCM 或 JitterBuffer。细节见 `udp_transport.md`。
+Heartbeat、AudioFrame、PCM 或播放窗口。细节见 `udp_transport.md`。
 
 ## UdpServer
 
@@ -72,5 +72,5 @@ Audio 包才会交给回调。单一定时器按 phase 定节奏：握手期按 
 ```text
 kernel SO_RCVBUF / SO_SNDBUF（各 64 KiB）  吸收 OS / 网络突发
 UdpTransport 应用发送队列（64 datagrams）  控制 async send 积压
-JitterBuffer                                播放时间线缓冲
+PacketStore（播放窗口）                     播放时间线缓冲
 ```

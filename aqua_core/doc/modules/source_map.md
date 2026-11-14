@@ -9,11 +9,10 @@
 | `audio/audio_block.h`                        | `audio_model.md`                                          | capture 回调借用的变长 block                                    |
 | `audio/audio_error.h`                        | `audio_model.md`                                          | 音频错误分类与名称                                              |
 | `audio/audio_switch_result.h`                | `playback_switching_design.md` 第9节                         | 两侧共享的切换结果词汇                                          |
-| `audio/buffer/jitter_buffer.*`               | `jitter_buffer.md` / `buffer_design.md`                   | Client 唯一的播放缓冲                                           |
-
-| `audio/buffer/jitter_estimator.*`            | `jitter_buffer_control_design.md`                         | 到达统计观测（抖动/断流/尾部分位数）                                      |
-
-| `audio/buffer/target_controller.*`           | `jitter_buffer_control_design.md`                         | 自适应 target 的决策层（margin → target）                         |
+| `audio/buffer/jitter_estimator.*`            | `../diagnostics.md` / `../architecture.md` §8             | 到达统计观测（抖动/断流/尾部分位数）                                      |
+| `net/packet_store.*`                         | `../architecture.md` §8                                   | 播放窗口的包存储（判重/迟到/窗外/重锚）                                    |
+| `audio/playback/playout_controller.*`        | `../architecture.md` §8 / `playback.md`                   | 播放策略：起步、目标、掩盖、速率、重锚                                     |
+| `audio/playback/playout_store_stage.*`       | `../architecture.md` §8                                   | 取槽 → 解码 → 速率重采样 → 格式映射的 pull 流水线                          |
 | `audio/packetizer/*`                         | `packetizer.md`                                           | 变长 capture block → 定长 frame                                 |
 | `audio/codec/*`                              | `media_codec.md`                                          | F 帧 PCM ↔ 编码 payload（PCM/Opus 唯一边界）                     |
 | `audio/queue/audio_frame_queue.h`            | `audio_frame_queue.md`                                    | capture RT → network worker（仅头文件）                         |
@@ -25,7 +24,7 @@
 | `audio/playback/playback_manager.*`          | `playback_switching_design.md`                            | Client 回放流切换事务                                           |
 | `audio/playback/wasapi/*`                    | `playback.md` / `wasapi.md`                               | Windows 回放后端                                                |
 | `audio/playback/aaudio/*`                    | `playback.md` / `aaudio_backend_design.md`                | Android 回放后端                                                |
-| `audio/public/audio_fill_silence.h`          | `playback.md` / `wasapi.md`                               | 两后端共用的尾部补静音                                          |
+| `include/aqua/audio/playback/fill_silence.h` | `playback.md` / `wasapi.md`                               | 两后端共用的尾部补静音                                          |
 | `audio/public/aaudio/*`                      | `aaudio_backend_design.md`                                | AAudio 公共助手（format/error/string）                          |
 | `audio/devices/*`                            | `devices.md` / `devices_and_format.md`                    | 设备枚举、默认设备、按 id 解析                                  |
 | `audio/audio_format_converter.*`             | `audio_format_converter.md`                               | Proto ↔ Core 格式转换                                           |
