@@ -134,7 +134,7 @@ typedef struct {
     uint16_t rpc_port;
     // client 显示名（默认 "aqua-client"）。可空指针。
     const char* client_name;
-    // JitterBuffer 容量（slot 数，默认 30）。
+    // 播放窗口容量（slot 数；0 = 用毫秒默认 110ms）。
     uint32_t jb_capacity_slots;
     // 握手期节奏 ms（默认 1000；必须 > 0）。association 建立后
     // 同一包型自动转 HEARTBEAT_INTERVAL 续命节奏（不经此字段）。
@@ -302,7 +302,7 @@ typedef struct {
 // JNI 扁平数组的下标。要加字段请排在 switch_seq 之后，或同步改 aqua_jni.cpp 的写入序
 // 与 Kotlin 的解码序。
 typedef struct {
-    // ---- 决策层：TargetController（仅自适应模式；adaptive=0 时全 0）----
+    // ---- 决策层（legacy 字段名，值来自 playout_decision；adaptive=0 时全 0）----
     int32_t adaptive; // 0 = 固定模式（--jb-fixed-target），target 不由 controller 输出
     uint32_t desired_slots; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
     uint32_t min_slots; // 生效下限 = max(jb_min_target_slots, 几何地板 + 1)
@@ -609,7 +609,7 @@ typedef struct {
 int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out);
 
 // ---- 模块化诊断：抖动缓冲决策层（jc）----
-// 回答"target / 水位 / 掩盖**为什么**是现在这样"：TargetController 的期望值与上下限、
+// 回答"target / 水位 / 掩盖**为什么**是现在这样"（legacy 字段名，值来自 playout_decision）：期望值与上下限、
 // 限速与锁跌、几何地板、尾部 P99 的成熟度、stall 侧观测、水位带与当前 run。
 // 契约同前五组：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 槽数用 ×1000（slot 可以是 0.5 这种分数）；毫秒量同样 ×1000；负的 P99 表示窗未满。

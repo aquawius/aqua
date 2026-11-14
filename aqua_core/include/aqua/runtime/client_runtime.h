@@ -56,26 +56,19 @@ struct ClientRuntimeConfig {
     std::uint32_t jb_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
-    // Phase 1 自适应 target（默认开）：开 = JB 起步用小水位 + TargetController
-    // 按到达抖动动态调 target；关 = 既有固定 target/startup（0.60/0.50）。
-    // 连接属性（JB 构造时确定），运行期不可切换。
+    // 自适应 target（默认开）：开 = 起步取 max(min_target, 几何地板 + 1)，
+    // 之后按尾部/stall 观测慢调（5s 一次评估）；关 = 固定 4 槽起步且不跟随抖动。
+    // 连接属性（播放窗口构造时确定），运行期不可切换。
     bool jb_adaptive_target = true;
-    // ---- 自适应 target 的现场调优旋钮（仅 jb_adaptive_target 开时生效）----
-    // 仍未暴露的：起步 target / 回落限速 / 涨后锁跌 / 惩罚累计上限与回落
-    // 速率 / concealment 连续上限 / 尾部窗口、分位数与相位余量 / 风暴阈值与窗口 /
-    // splice 混合长度 / transit 台阶阈值与电平系数——它们只有一个很窄的合理区间
-    // （或已有实测结论背书），暴露出去只会制造误调，要改直接改 buffer_config.h
-    // 常量重新编译（候选清单见 configuration_reference.md）。下面 6 个则是
-    // "现场一定会想动"的：第一个是主力旋钮（延迟地板），中间三个是分离"尾部预测项 /
-    // 峰值项 / 反馈项 penalty"各自贡献、以及做极值实验的对照点，最后两个是
-    // 新机制的安全逃生舱。
-    // target 硬下限（槽）。有效下限 = max(本值, 几何地板 + 1)：几何地板无条件
-    // 托底，本旋钮只用于**抬高**最低延迟，压不到地板以下。语义见
-    // audio::TargetControllerParams::min_target_slots。
+    // ---- 现场调优旋钮（仅 jb_adaptive_target 开时生效）----
+    // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
+    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / buffer_config.h
+    // （候选清单见 configuration_reference.md §5）。
+    // target 硬下限（毫秒）。有效下限 = max(本值, 几何地板 × 包时长)：
+    // 几何地板无条件托底，本旋钮只用于**抬高**最低延迟。
     double jb_min_target_ms = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS;
-    // 连续速率执行器（S5）：**暂默认关**。模块与单测已就绪，但接入 pull 路径后
-    // 记账出现偏差（实测 TCP 12s：DROP 60–134 次 vs 基线 12），原因未定位；
-    // 打开它只用于排查，不要在默认值上开启。
+    // ±1% 连续速率执行器（默认开；--jb-no-rate-control 关闭）。只修播放时钟
+    // 与媒体时钟的缓慢漂移，不修缺口/丢包。
     bool jb_rate_control = true;
     audio::RateActuatorConfig jb_rate_actuator { };
     std::uint32_t jb_min_target_slots = 0;

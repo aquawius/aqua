@@ -165,7 +165,7 @@ bool parse_setting_double(const std::string& text, double& out)
         return false;
     }
     // **必须拒绝 nan/inf**：std::clamp(NaN, lo, hi) 恒返回 NaN（两个比较都 false），
-    // 于是 `jb_stall_decay=nan` 会把 NaN 一路带进 JitterBuffer 配置，最后
+    // 于是 `jb_stall_decay=nan` 会把 NaN 一路带进播放窗口配置，最后
     // static_cast<uint32_t>(NaN) 是 UB；`rounding=nan` 则让 ImGui 拿到 NaN 几何。
     // strtod 接受 "nan"/"inf"/"infinity"，所以这里显式挡掉。
     if (!std::isfinite(value)) {

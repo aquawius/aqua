@@ -229,7 +229,7 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
     state_.store(PlaybackState::Switching, std::memory_order_release);
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     // break-before-make：stop() 同步 join 旧回调线程，返回后旧回调不再
-    // 访问 JitterBuffer（AudioPlayback::stop 契约），JB 消费者唯一性在此交接。
+    // 访问播放窗口（AudioPlayback::stop 契约），消费者唯一性在此交接。
     playback_->stop();
     const auto result = start_stream(active_config_, callbacks_);
     if (!result) {

@@ -23,7 +23,7 @@ namespace aqua::audio::wasapi {
 // loopback endpoint 在最后一个 render client 退出后可能进入 quiescence，audio event
 // 不再触发；切歌等 render 流重建期间 engine 也可能反复 signal event 但不产出 packet。
 // 20ms 超时是**探测器**：发现"超过阈值没有真实 packet"后只上报 Quiescent 状态，
-// 绝不合成样本。时间轴推进归 CaptureTimeline，接收端欠载归 JitterBuffer concealment。
+// 绝不合成样本。时间轴推进归 CaptureTimeline，接收端欠载归播放窗口的掩盖。
 // 20ms ≈ 2 个 loopback 周期（shared engine 默认 10ms），是唤醒/探测粒度；
 // INPUT 采集走设备最小周期（本机 7ms）时约 3 个 period —— 只会更保守。
 constexpr DWORD kCaptureEventTimeoutMs = 20;

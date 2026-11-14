@@ -207,7 +207,7 @@ public:
     // on_heartbeat / remove_expired_sessions 取的是 unique_lock —— shared_lock 会被
     // 待决写者挡住，于是"控制面收一个心跳"可以阻塞发送线程一个调度量程。
     // 这不是洁癖：发送线程被推迟会直接变成 pacing 抖动，而 pacing 抖动会被
-    // 对端 JitterEstimator 测成 jitter → TargetController 抬 target → 稳态延迟上升。
+    // 对端 JitterEstimator 测成 jitter → 播放策略抬 target → 稳态延迟上升。
     // 即 RT 线程的阻塞通过控制环反馈回延迟（AGENT.md §4.4）。
     //
     // 契约：返回的快照是不可变的，调用方可以长期持有、无需再加锁拷贝。

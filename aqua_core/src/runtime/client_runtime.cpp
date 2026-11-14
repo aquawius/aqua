@@ -19,7 +19,7 @@
 
 // 控制面（push strand / 控制线程）日志开关：默认关闭。开启后本编译单元的
 // 决策与判定日志会同步打 spdlog；仅开发期使用。
-// 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调与 JitterBuffer
+// 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调与播放窗口
 // pull() 的日志归 AQUA_CLIENT_RT_DEBUG_LOG。点位全表见
 // aqua_core/doc/modules/observability.md。
 #ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
@@ -39,7 +39,7 @@ namespace {
             .count());
 }
 
-// 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → JitterBuffer"路径。
+// 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → 播放窗口"路径。
 // 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 // 确定性丢弃判据：splitmix32 把序号打散，无锁、无状态，同一 F 与比例两次运行
@@ -318,11 +318,11 @@ bool ClientRuntime::start()
             });
         });
     if (!setup_playback(connect_result_.audio_format, connect_result_.frame_count)) {
-        log_error("ClientRuntime: failed to create playback/JitterBuffer pipeline");
+        log_error("ClientRuntime: failed to create the playback pipeline");
         stop_locked();
         return false;
     }
-    log_debug_fmt("ClientRuntime playback/JitterBuffer pipeline ready: frame_count={} frame_bytes={} jb_slots={}",
+    log_debug_fmt("ClientRuntime playback pipeline ready: frame_count={} frame_bytes={} slots={}",
         frame_count_, frame_bytes_, resolved_capacity_slots_);
 
     // ---- 数据面：两种传输，二选一 ----
@@ -636,28 +636,35 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     lead_trend_.reset();
-    // 毫秒口径 → 槽（S4-b）：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
-    // PCM f32（F=175@48k）换算回 30/3 槽，与旧行为逐值一致；Opus（F=480）得到
-    // 11/2 槽 = 110/20ms，而不是旧口径的 300/30ms。
+    // 毫秒口径 → 槽：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
+    // 换算结果随会话 ptime 变化（110ms 在 2ms 槽上是 55 槽、5ms 槽上是 22 槽），
+    // 所以下面必须按换算后的槽值做边界检查。
     const auto resolved_capacity_slots = config_.jb_capacity_slots != 0
         ? config_.jb_capacity_slots
         : config::slots_for_ms(config_.jb_capacity_ms, frame_count, format.sample_rate);
     const auto resolved_min_target_slots = config_.jb_min_target_slots != 0
         ? config_.jb_min_target_slots
         : config::slots_for_ms(config_.jb_min_target_ms, frame_count, format.sample_rate);
+    // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 5ms
+    // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
+    if (resolved_capacity_slots < config::JB_MIN_CAPACITY_SLOTS
+        || resolved_capacity_slots > config::JB_MAX_CAPACITY_SLOTS) {
+        log_error_fmt(
+            "ClientRuntime: playback window {} slots (capacity_ms={:g} packet_ms={:.3f}) is "
+            "outside {}..{} slots",
+            resolved_capacity_slots, config_.jb_capacity_ms,
+            1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate),
+            config::JB_MIN_CAPACITY_SLOTS, config::JB_MAX_CAPACITY_SLOTS);
+        stop_locked();
+        return false;
+    }
     resolved_capacity_slots_ = resolved_capacity_slots;
     resolved_min_target_slots_ = resolved_min_target_slots;
-    // ---- 连续速率执行器（S5）----
-    // 只支持 f32 / s16：其余编码走原来的直通路径（比率恒等），并在调试日志里说明。
-    // 连续执行器只用于**细槽**：一槽必须远小于缓冲，修正量才能被"分摊"掉。
-    // 实测 Opus（10ms 槽、40ms 缓冲）用连续路径反而更差（5.7 次欠载/s、0.9% 掩盖），
-    // 因为一槽就是缓冲的四分之一；同一配置走离散路径是 0.5 次欠载/s、0.15% 掩盖。
-    // 判据与结构下限一致：包时长 ≥9ms 视为粗槽。
-    // 注意：下面的闸门要求 **PCM f32/s16**，所以 Opus 会话的速率执行器是**关**的
-    // （旧注释写着"统一启用"，与代码矛盾——已按代码事实改正）。
-    // 速率修正在**解码后的 PCM 域**执行（见 architecture.md §5.4），因此对 PCM 与
-    // Opus 同构。V2 记录的"Opus 只能靠 target 留余量"是旧 JB 在槽层面跳变的结论，
-    // 不适用于 store 路径。
+    // ---- 连续速率执行器 ----
+    // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
+    // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
+    // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
+    // （architecture.md §8.2 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
     rate_control_enabled_ = config_.jb_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);

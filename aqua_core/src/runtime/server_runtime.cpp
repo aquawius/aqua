@@ -5,6 +5,7 @@
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/net_error.h"
 #include "aqua/net/udp/network_frame.h"
+#include "aqua/runtime/packet_geometry.h"
 #include "aqua/session/stream_profile.h"
 
 #include <algorithm>
@@ -94,66 +95,23 @@ namespace {
         return session;
     }
 
-    // 会话的帧几何。优先级：显式 F > 显式打包时长 > codec 产品默认
-    // （architecture.md §7：PCM 2 ms / Opus 5 ms）。
-    //
-    // 不再有 "auto-F = min(MTU 预算, 5 ms)" 模式：那会让默认包时长随设备格式
-    // （声道数/位深）漂移，而"默认 2/5 ms"是对外承诺。显式 F 保留给开发/对照。
+    // 会话的帧几何。规则本身在 runtime/packet_geometry.h（纯函数、可单测）；
+    // 这里只把失败原因转成启动期日志。
     [[nodiscard]] std::uint32_t resolve_effective_frame_count(
         std::uint32_t requested, double requested_ms, const audio::AudioFormat& format,
         audio::MediaCodecKind codec) noexcept
     {
-        if (!format.is_valid()) {
-            return 0;
+        const auto geometry = resolve_packet_geometry(format, codec, requested, requested_ms);
+        if (geometry.ok()) {
+            return geometry.frames;
         }
-        // 打包时长 → 帧数：向下取整（44.1k 上 2 ms 落在 88 帧 = 1.995 ms）。
-        // 实际时长由调用方从 F 反算并记录，客户端以握手里的 F 为准。
-        const auto derive = [&format](double ms) {
-            return audio::frame_count_for_duration(format, ms);
-        };
-
-        if (codec == audio::MediaCodecKind::Opus) {
-            // Opus 的 F 只由产品档位决定（§6.4），与 MTU/帧字节上限无关。
-            std::uint32_t frames = requested;
-            if (requested_ms > 0.0) {
-                frames = derive(requested_ms);
-            } else if (requested == 0) {
-                frames = derive(aqua::config::DEFAULT_OPUS_PACKET_MS);
-            }
-            return audio::is_product_opus_frame_count(frames) ? frames : 0;
-        }
-
-        std::uint32_t frames = 0;
-        if (requested != 0) {
-            if (requested < config::MIN_FRAMES_PER_SLOT) {
-                return 0;
-            }
-            frames = requested;
-        } else {
-            const auto ms = requested_ms > 0.0 ? requested_ms
-                                               : aqua::config::DEFAULT_PCM_PACKET_MS;
-            frames = derive(ms);
-            if (frames == 0 || frames < config::MIN_FRAMES_PER_SLOT) {
-                return 0;
-            }
-        }
-        // 一帧可跨多个 datagram：这里判**帧上限**，不判单包预算（切片是分片器的职责）。
-        const auto bytes = format.bytes_for_frames(frames);
-        if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
-            return 0;
-        }
-        // 包时长下界（UDP_AUDIO_MIN_PACKET_MS）：包率超过约 2000/s 后 pacing 间隔
-        // 低于可实现精度，交接队列也会按槽溢出。显式 F 是唯一能落到下界以下的入口。
-        const double packet_ms
-            = static_cast<double>(frames) * 1000.0 / static_cast<double>(format.sample_rate);
-        if (packet_ms < aqua::config::UDP_AUDIO_MIN_PACKET_MS) {
+        if (geometry.error == PacketGeometry::Error::PacketTooShort) {
             log_warn_fmt(
-                "ServerRuntime: packet duration {:.3f}ms (F={} rate={}) is below the {}ms floor",
-                packet_ms, frames, format.sample_rate,
-                aqua::config::UDP_AUDIO_MIN_PACKET_MS);
-            return 0;
+                "ServerRuntime: packet duration (requested_frames={} requested_ms={:.3f}) is "
+                "below the {}ms floor",
+                requested, requested_ms, config::UDP_AUDIO_MIN_PACKET_MS);
         }
-        return frames;
+        return 0;
     }
 
     // 单族数据面的配置解析结果。

@@ -35,7 +35,7 @@ struct MetricSpec {
 };
 
 constexpr MetricSpec kMetricSpecs[kMetricIdCount] = {
-    { "缓冲水位", "JitterBuffer 当前占用槽位比例（其下方「占用」的百分比形式）" },
+    { "缓冲水位", "播放窗口当前占用槽位比例（其下方「占用」的百分比形式）" },
     { "占用", "已占用槽位 / 容量（槽）。水位百分比 = 它除以容量。" },
     { "领先", "缓冲领先播放的时间量（lead_slots 换算，与「目标」同口径）" },
     { "目标", "自适应目标（随网络抖动 / 到达峰值调整；固定模式下是钉住值）" },
@@ -450,7 +450,7 @@ std::string text_of(const char* fmt, ...)
     return buf;
 }
 
-// TargetController 的本拍收敛路径（jitter_control.path；4 = deadband 已废弃，
+// 播放策略的本拍收敛路径（旧 jitter_control.path 字段；4 = deadband 已废弃，
 // ADR-4：死区恒 0、永不可达，这里不再列它）。
 const char* target_path_label(int path)
 {

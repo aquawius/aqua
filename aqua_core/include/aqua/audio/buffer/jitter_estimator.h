@@ -1,20 +1,20 @@
 #ifndef AQUA_AUDIO_BUFFER_JITTER_ESTIMATOR_H
 #define AQUA_AUDIO_BUFFER_JITTER_ESTIMATOR_H
 
-// Phase 0 自适应延迟改造：纯网络观测量（只观察，不驱动 JB）。
+// 纯网络观测量（只观察，不驱动播放）。
 //
-// 职责边界（见 jitter_buffer_control_design.md）：
-//   JitterEstimator = 只负责观察网络（arrival statistics）
-//   TargetController（Phase 1） = 只负责计算 target
-//   JitterBuffer = 继续负责实际播放与 Fill/Drop/reanchor
-// Estimator 不直接操作 JB，不触发任何 recovery action。
+// 职责边界（见 architecture.md §8）：
+//   JitterEstimator = 只负责观察网络（arrival statistics、尾部、stall 峰值）
+//   PlayoutPolicy   = 用这些观测量计算 target（5s 慢评估）
+//   PacketStore / PlayoutController = 负责存储、掩盖、速率与重锚
+// Estimator 不直接操作播放窗口，不触发任何 recovery action。
 //
 // 约束：无 IO、无锁（gauge/counter 用 lock-free 原子对外，x64 上无等待）、
 // 无动态分配、O(1) 每包。实例只在 UDP/network push strand 上 update，
 // pull/RT playback 侧只读 estimates() 快照。
 //
-// 输入是 wire 观测三元组（seq16 + RTP timestamp + 到达时钟），不依赖 JB 内部
-// 状态：timestamp 跳变/非单调、丢包、乱序在这里只记统计，不变成 JB 动作。
+// 输入是 wire 观测三元组（seq16 + RTP timestamp + 到达时钟），不依赖播放窗口
+// 内部状态：timestamp 跳变/非单调、丢包、乱序在这里只记统计，不产生播放动作。
 
 #include "aqua/audio/buffer/buffer_config.h"
 
@@ -54,7 +54,7 @@ struct JitterEstimates {
     double last_stall_gap_ms = 0.0; // 最近一次 stall 的到达间隔（诊断）
     // 近期最坏到达间隙的衰减最大值（NetEq 式 peak detection）：每次 stall
     // 刷新为 max(峰值, 本次间隙)，无 stall 时线性衰减（速率见
-    // config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。TargetController
+    // config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。播放策略
     // 用它把 target 抬到能挺过近期最坏间隙的水位——被 stall 门剔除出 J
     // 的尾部由这项补回。
     double stall_peak_ms = 0.0;

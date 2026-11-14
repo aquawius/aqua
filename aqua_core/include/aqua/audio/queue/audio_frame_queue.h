@@ -3,7 +3,7 @@
 
 // 固定容量的 SPSC AudioFrame 交接队列。
 //
-// 该队列有意比 JitterBuffer 更窄：
+// 该队列有意比播放窗口更窄：
 //   capture RT 线程 -> network worker 线程
 //
 // 特性：

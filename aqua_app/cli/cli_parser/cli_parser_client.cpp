@@ -60,7 +60,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value("0"))
         ("request-opus-kbps", "Ask for this Opus bitrate (0 = no preference; Opus only).",
             cxxopts::value<std::uint32_t>()->default_value("0"))
-        ("jb-capacity-ms", "Playback window capacity in MILLISECONDS (default 110; 4..2000). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=96, 2ms slots) or Opus (F=240, 5ms slots), so switching codec does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
+        ("jb-capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..512 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=96, 2ms slots) or Opus (F=240, 5ms slots), so switching codec does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_DEFAULT_CAPACITY_MS)))
         ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning;",
             cxxopts::value<double>()->default_value(std::to_string(aqua::config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS)))
@@ -125,6 +125,12 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // --jb-no-rate-control 显式关闭，用于需要恒等直通（逐字节对账）的场合。
         config.jb_rate_control = !result["jb-no-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
+        // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值；
+        // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
+        if (!(config.jb_capacity_ms > 0.0)) {
+            std::cerr << "invalid --jb-capacity-ms: must be > 0\n";
+            return ParseOutcome::Error;
+        }
         // 握手偏好（V4 P3）：空/0 = 不表态。
         {
             const auto codec_name = result["request-codec"].as<std::string>();
@@ -154,6 +160,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         }
 
         config.jb_min_target_ms = result["jb-min-target-ms"].as<double>();
+        if (config.jb_min_target_ms < 0.0) {
+            std::cerr << "invalid --jb-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
+            return ParseOutcome::Error;
+        }
         config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
         config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
         config.jb_stall_threshold_packets = result["jb-stall-threshold"].as<double>();

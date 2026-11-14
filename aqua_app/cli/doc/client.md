@@ -29,7 +29,7 @@ Client 名称：aqua-client
 --request-codec         pcm|opus；空 = 不表态，跟随 Server 的默认流
 --request-packet-ms     请求打包时长（0 = 不表态 = 跟随会话）
 --request-opus-kbps     请求 Opus 码率（0 = 不表态；仅 Opus 有意义）
---jb-capacity-ms        播放窗口容量，默认 110（4..2000 ms）
+--jb-capacity-ms        播放窗口容量，默认 110 ms；按会话 ptime 换算后必须在 4..512 槽
 --jb-min-target-ms      target 硬下限，默认 11 ms；有效下限 =
                         max(本值, 几何地板 × 包时长)
 --jb-stall-peak-cap     stall 项上限。-1（默认）= 44 ms；>0 = 槽覆盖（× 包时长）；

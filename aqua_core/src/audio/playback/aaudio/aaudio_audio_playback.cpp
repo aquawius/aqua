@@ -179,7 +179,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
             AAudioStreamBuilder_setDeviceId(raw_builder, *pinned_device_id);
         }
         // framesPerCallback 自适应（设计决议 §2）：不设固定回调粒度，
-        // AAudio 按设备原生 burst 分发，JitterBuffer pre-roll 水位最准。
+        // AAudio 按设备原生 burst 分发，播放窗口的 prefill/几何地板最准。
         // config.frames_per_buffer 在这里只作为**容量上限**下发（0 = 不设置容量，由 AAudio
         // 按 performance mode 自行决定）。容量 != 实际 buffer size：`setBufferCapacityInFrames`
         // 只是天花板，AAudio 可以不占满；真正决定本后端延迟的是 buffer *size*
@@ -288,7 +288,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         return std::unexpected(AudioError::FormatUnsupported);
     }
     if (actual_rate != config.format.sample_rate) {
-        // 采样率允许系统 SRC：JitterBuffer 水位机制吸收漂移（设计决议 §1.2）。
+        // 采样率允许系统 SRC：±1% 速率执行器吸收漂移（设计决议 §1.2）。
         log_info_fmt("AAudio playback: sample rate adjusted by system SRC: {} -> {} Hz",
             config.format.sample_rate, actual_rate);
     }
@@ -644,7 +644,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
     const auto cost_t0 = std::chrono::steady_clock::now();
     std::uint32_t written_frames = 0;
     if (context->callback) {
-        // 回调契约：noexcept 语义由 pull 侧保证（JitterBuffer pull 不抛）；
+        // 回调契约：noexcept 语义由 pull 侧保证（播放窗口 pull 不抛）；
         // 兜底捕获任何异常，静音填充、上报致命错误并停止分发。
         try {
             written_frames = context->callback(output);

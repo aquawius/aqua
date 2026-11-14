@@ -9,7 +9,7 @@
 //
 // 采集契约（2026-11 重划）：backend 只交付**真实**样本 + 时间线元数据；
 // 不合成静音、不重采样、不打包。时间轴连续性由 CaptureTimeline 负责，
-// 接收端欠载由 JitterBuffer concealment 负责——backend 不替任何一方做决定。
+// 接收端欠载由播放窗口的掩盖负责——backend 不替任何一方做决定。
 
 #include <cstddef>
 #include <cstdint>

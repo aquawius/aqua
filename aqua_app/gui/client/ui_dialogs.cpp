@@ -406,11 +406,11 @@ void draw_advanced_tab(UiState& s)
     }
 
     // 4 个开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
-    // （JB / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
+    // （播放窗口 / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
     ImGui::Checkbox("自适应缓冲目标", &s.jb_adaptive_target);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = TargetController 按到达抖动动态调 target（默认）。\n"
-                          "关 = 固定 target = 0.60N / 起步 0.50N（CLI 的 --jb-fixed-target），\n"
+        ImGui::SetTooltip("开 = 播放策略按到达抖动动态调 target（默认）。\n"
+                          "关 = 固定 4 槽起步且不跟随抖动（CLI 的 --jb-fixed-target），\n"
                           "用来做\"自适应到底有没有用\"的 A/B 对照。");
     }
 

@@ -5,7 +5,7 @@
 //
 // 契约：
 //   - 输入/输出的媒体时长恒为 F 个 sample frame；只有 payload 的字节数是编码器
-//     自己的事（PCM 定长，Opus 变长）。下游（JitterBuffer / TargetController /
+//     自己的事（PCM 定长，Opus 变长）。下游（PacketStore / PlayoutController /
 //     concealment）只认识"F 帧 PCM 槽"，换成 Opus 不应改动它们。
 //   - encode()/decode() 返回的 span 只在下一次调用或对象析构前有效。
 //   - 空 span = 失败（几何不符 / 编码器内部错误），调用方负责计数与丢弃。

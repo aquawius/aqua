@@ -1,7 +1,7 @@
 #ifndef AQUA_APP_GUI_JB_PRESETS_H
 #define AQUA_APP_GUI_JB_PRESETS_H
 
-// 网络预设（JitterBuffer 档位）与参数规格的单一数据源。
+// 网络预设（播放窗口档位）与参数规格的单一数据源。
 // 数值与 Android 的 JbPreset / AdvancedScreen 逐项对齐；本模块同时是
 // UiState → ClientRuntimeConfig jb_* 字段的映射落点。
 //
@@ -18,7 +18,7 @@
 namespace aqua::gui {
 
 // core 默认值（预设表 / 自定义值里字段为 0 = 不显式设置、取这些默认）。
-// 与 aqua_core 的 JitterBuffer 默认参数保持一致，改动时两边同步。
+// 与 aqua_core 的播放窗口默认参数保持一致，改动时两边同步。
 constexpr std::uint32_t kJbDefaultCapacity = 30;       // 容量（槽）
 constexpr std::uint32_t kJbDefaultMinTarget = 3;       // 目标下限（槽）
 constexpr double kJbDefaultStallPeakCap = 12.0;        // stall 峰值上限（槽）

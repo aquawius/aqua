@@ -1,12 +1,12 @@
 #ifndef AQUA_AUDIO_AUDIO_FRAME_H
 #define AQUA_AUDIO_AUDIO_FRAME_H
 
-// AudioFrame：由 AudioBlock 重切而成的定长帧（网络 / JitterBuffer 的基本单位）。
+// AudioFrame：由 AudioBlock 重切而成的定长帧（网络与播放窗口的基本单位）。
 //
 // - frame_count 在单个 session 内固定（= F，由 server 经控制面下发，见
 //   doc/buffer_design.md），data.size() == F × format.frame_bytes()。
 // - sequence 是 audio 层的单调序号，由 AudioPacketizer 唯一产生；
-//   网络乱序重排 / 丢包检测由 JitterBuffer 按 sequence 完成。
+//   网络乱序重排 / 丢包检测由 PacketStore 按 sequence 完成。
 // - timestamp 是该帧首样本的**媒体时间**（会话采样率下的采样帧计数），
 //   由 CaptureTimeline 产生；允许在真实断流后跳变（sequence 仍然连续）。
 //   上层不得再用 sequence × F 推导时间戳——源停顿不是丢包。

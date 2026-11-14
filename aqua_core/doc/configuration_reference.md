@@ -122,7 +122,7 @@ F 的推导（`--packet-duration-ms` 与 `--audio-packet-frames` 都未给出时
 容量与 target：
 
 ```text
-capacity        = --jb-capacity-ms（默认 110ms，4..2000）→ connect 时按会话 F 换算成槽
+capacity        = --jb-capacity-ms（默认 110ms）→ connect 时按会话 F 换算，且必须落在 4..512 槽
 initial target  = 自适应：max(min_target_ms, 几何地板 + 1 槽) × packet_ms
                   固定（--jb-fixed-target）：4 槽
 target          = clamp(max(tail_p99, min(stall_peak, 44ms)) + 10ms + packet_ms, floor, capacity×2/3)
@@ -148,7 +148,7 @@ target          = clamp(max(tail_p99, min(stall_peak, 44ms)) + 10ms + packet_ms,
 
 | CLI | 默认 | 说明 |
 |---|---:|---|
-| `--jb-capacity-ms` | 110 | 播放窗口容量（毫秒；connect 时换算成槽） |
+| `--jb-capacity-ms` | 110 | 播放窗口容量（毫秒；connect 时按 ptime 换算，必须落在 4..512 槽） |
 | `--jb-min-target-ms` | 11 | target 硬下限；有效下限 = max(本值, 几何地板 × packet_ms) |
 | `--jb-stall-peak-cap` | -1 | stall 项上限。>0 = 槽覆盖（× packet_ms）；**0 = 关闭该项**；<0 = 44ms |
 | `--jb-stall-decay` | 20 | 峰值衰减（ms/s）。**0 = 永久保持**；<0 = 默认 |
