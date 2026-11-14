@@ -290,6 +290,12 @@ void AudioNetworkDispatcher::run(std::stop_token st) noexcept
             }
         }
 
+        // 先取 generation 再判"没活"：顺序反过来会丢一次唤醒——publish 恰好落在
+        // "判空之后、取世代之前"时，worker 会带着**新**世代进入 wait，而那次
+        // notify 已经发生过了，于是数据一直躺到下一次采集推送（10 ms），
+        // 如果是最后一批则永远不动。先取世代：之后发生的 publish 必然让值变化，
+        // wait 会立即返回；之前发生的 publish 已由 has_pending()（读环的
+        // written_，acquire）看到。
         const auto observed = wake_generation_.load(std::memory_order_acquire);
         if (!has_pending() && !st.stop_requested()) {
             const auto cv_enter = std::chrono::steady_clock::now();
@@ -739,9 +745,9 @@ bool AudioNetworkDispatcher::send_one() noexcept
             return false;
         }
         const auto now = std::chrono::steady_clock::now();
-        bool sent = false;
+        std::uint32_t sent_units = 0;
+        std::uint32_t delivered_units = 0;
         std::size_t payload_bytes = 0;
-        bool delivered = false;
         bool failed = false;
         for (auto& stream : send_streams_) {
             if (!stream.packetizer || now < stream.next_send) {
@@ -771,8 +777,11 @@ bool AudioNetworkDispatcher::send_one() noexcept
             const auto recipients = emit_stream_frame(stream, ring_frame, timestamp, payload_bytes);
             if (recipients < 0) {
                 failed = true;
-            } else {
-                delivered = delivered || recipients > 0;
+                continue;
+            }
+            ++sent_units;
+            if (recipients > 0) {
+                ++delivered_units;
             }
             // 自己的时刻表：按本流周期推进（不跟全局排程混在一起）。
             const auto period = std::chrono::nanoseconds(
@@ -788,20 +797,20 @@ bool AudioNetworkDispatcher::send_one() noexcept
             }
             last_sent_timestamp_ = ring_frame.timestamp;
             have_last_sent_ = true;
-            sent = true;
         }
         if (failed) {
             dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
         }
-        if (!sent) {
+        if (sent_units == 0 && !failed) {
             return false;
         }
-        frames_encoded_.fetch_add(1, std::memory_order_relaxed);
-        if (delivered) {
-            frames_broadcast_.fetch_add(1, std::memory_order_relaxed);
-        } else if (!failed) {
-            frames_without_clients_.fetch_add(1, std::memory_order_relaxed);
-        }
+        // 计数口径 = **（流, 帧）单元**，不是"发送轮次"：一次 send_one 里可以
+        // 同时发出 N 条流各一帧（各流周期不同），按轮次计会让多流部署的 enc/bc
+        // 只有真实值的一半。
+        frames_encoded_.fetch_add(sent_units, std::memory_order_relaxed);
+        frames_broadcast_.fetch_add(delivered_units, std::memory_order_relaxed);
+        frames_without_clients_.fetch_add(sent_units - delivered_units,
+            std::memory_order_relaxed);
         return true;
     }
 
@@ -1052,6 +1061,9 @@ int AudioNetworkDispatcher::emit_stream_frame(StreamSendState& stream,
 
     const auto payload = stream.encoder->encode(frame);
     if (payload.empty()) {
+        log_warn_fmt("dispatcher: encoder produced no payload for stream {} (codec={} frames={} bytes={})",
+            stream.stream_id, audio::media_codec_kind_name(stream.codec), frame.frame_count,
+            frame.data.size());
         return -1;
     }
     payload_bytes = payload.size();

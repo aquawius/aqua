@@ -283,3 +283,250 @@ ASSERT_TRUE(queue.push(aqua::audio::AudioFrame { i, 4, bytes }).accepted);
 }
 
 } // namespace
+
+// 块环 + 按流切帧 + 按流扇出：这是 architecture.md §4.3 的核心接线。
+// 共享层只写连续 PCM；每条流按自己的帧长取帧、自己的 SSRC/序号发送；
+// 会话只收自己那条流的 datagram。
+
+#include "aqua/audio/queue/audio_block_ring.h"
+#include "aqua/net/control/stream_table.h"
+
+#include <mutex>
+
+namespace {
+
+using aqua::audio::AudioBlockRing;
+using aqua::audio::AudioEncoding;
+using aqua::audio::AudioFormat;
+using aqua::net::ServerCapabilities;
+using aqua::net::StreamKey;
+using aqua::net::StreamTable;
+
+struct ReceivedDatagram {
+    std::uint32_t ssrc = 0;
+    std::uint16_t sequence = 0;
+    std::uint32_t timestamp = 0;
+    std::size_t payload_bytes = 0;
+    std::uint8_t first_byte = 0;
+};
+
+// 接收端：只收、解码、记下元数据。ioc 由调用方轮询。
+class DatagramSink final {
+public:
+    explicit DatagramSink(asio::io_context& ioc)
+        : socket_(ioc)
+    {
+        socket_.open(asio::ip::udp::v4());
+        socket_.bind(asio::ip::udp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+        arm();
+    }
+
+    [[nodiscard]] asio::ip::udp::endpoint endpoint() const { return socket_.local_endpoint(); }
+
+    [[nodiscard]] std::vector<ReceivedDatagram> take()
+    {
+        std::lock_guard lock(mutex_);
+        auto out = std::move(received_);
+        received_.clear();
+        return out;
+    }
+
+private:
+    void arm()
+    {
+        socket_.async_receive_from(asio::buffer(buffer_), sender_,
+            [this](const asio::error_code& ec, std::size_t len) {
+                if (!ec) {
+                    if (const auto frame = aqua::net::NetworkFrame::decode(
+                            std::span<const std::byte>(buffer_.data(), len))) {
+                        std::lock_guard lock(mutex_);
+                        received_.push_back(ReceivedDatagram {
+                            frame->ssrc(), frame->rtp_sequence(), frame->timestamp(),
+                            frame->payload().size(),
+                            frame->payload().empty()
+                                ? std::uint8_t { 0 }
+                                : std::to_integer<std::uint8_t>(frame->payload()[0]) });
+                    }
+                }
+                if (!ec) {
+                    arm();
+                }
+            });
+    }
+
+    asio::ip::udp::socket socket_;
+    std::array<std::byte, 2048> buffer_ { };
+    asio::ip::udp::endpoint sender_;
+    std::mutex mutex_;
+    std::vector<ReceivedDatagram> received_;
+};
+
+// 轮询 ioc，直到 predicate 成立或超时。
+template <typename Predicate>
+bool pump_until(asio::io_context& ioc, Predicate predicate, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        ioc.run_for(std::chrono::milliseconds(2));
+        if (predicate()) {
+            return true;
+        }
+    }
+    ioc.run_for(std::chrono::milliseconds(5));
+    return predicate();
+}
+
+StreamKey pcm_key(std::uint32_t packet_us, std::uint32_t frame_count)
+{
+    StreamKey key;
+    key.codec = aqua::audio::MediaCodecKind::Pcm;
+    key.sample_rate = 48000;
+    key.channels = 1;
+    key.encoding = AudioEncoding::PCM_F32LE;
+    key.packet_us = packet_us;
+    key.opus_bitrate_kbps = 0;
+    (void)frame_count;
+    return key;
+}
+
+void write_frames(AudioBlockRing& ring, std::uint32_t frames, std::byte value)
+{
+    std::vector<std::byte> bytes(static_cast<std::size_t>(frames) * ring.bytes_per_frame(), value);
+    ASSERT_EQ(ring.write(bytes), frames);
+}
+
+TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
+{
+    asio::io_context ioc;
+    DatagramSink sink_a(ioc);
+    DatagramSink sink_b(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session_a = sessions->create_session();
+    const auto session_b = sessions->create_session();
+    ASSERT_TRUE(session_a.has_value());
+    ASSERT_TRUE(session_b.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session_a, sink_a.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+    ASSERT_EQ(sessions->on_heartbeat(*session_b, sink_b.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x1234);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+    ring.set_timestamp_base(1000);
+
+    aqua::audio::AudioFrameQueue queue(4, 8, format.frame_bytes());
+    AudioNetworkDispatcher dispatcher(queue, udp,
+        aqua::audio::make_media_encoder(aqua::audio::MediaCodecKind::Pcm, format, 8));
+    dispatcher.set_block_ring(&ring, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    // 先写 32 帧：新流从"写入位置"开始，不会回头播这段历史。
+    write_frames(ring, 32, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink_a.take();
+    (void)sink_b.take();
+
+    // 流 A：8 帧/包（167 µs 的名义时长 → 8 帧 = 166.67 µs）。
+    const auto join_a = table.join(pcm_key(167, 8));
+    ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    // 让 worker 先刷新拓扑（新流从"当前写入位置"开始）：否则它会与下面的
+    // 写入竞争，起点可能落在新数据之后。
+    ioc.run_for(std::chrono::milliseconds(30));
+
+    // 再写 64 帧：流 A 应切出 8 包，序号从 32/8=4 起。
+    write_frames(ring, 64, std::byte { 0x22 });
+    const auto before_a = dispatcher.frames_broadcast();
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return dispatcher.frames_broadcast() >= before_a + 8; },
+        std::chrono::milliseconds(1000)))
+        << "流 A 没有按 8 帧切出 8 个包";
+
+    const auto a_packets = sink_a.take();
+    ASSERT_EQ(a_packets.size(), 8u);
+    for (std::size_t i = 0; i < a_packets.size(); ++i) {
+        EXPECT_EQ(a_packets[i].ssrc, join_a.entry.ssrc);
+        EXPECT_EQ(a_packets[i].sequence, 4 + i) << "序号 = 绝对帧下标 / F";
+        EXPECT_EQ(a_packets[i].timestamp, 1000u + 32u + static_cast<std::uint32_t>(i) * 8);
+        EXPECT_EQ(a_packets[i].payload_bytes, 32u);
+        EXPECT_EQ(a_packets[i].first_byte, 0x22u);
+    }
+    EXPECT_TRUE(sink_b.take().empty())
+        << "尚未绑定任何流的会话不该收到音频（它不属于任何一条流）";
+
+    // 流 B：同一段 PCM，但按 32 帧/包切（667 µs 名义 → 32 帧）。
+    const auto join_b = table.join(pcm_key(667, 32));
+    ASSERT_EQ(join_b.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session_b, join_b.entry.stream_id));
+    {
+        const auto snap = sessions->connected_snapshot();
+        ASSERT_EQ(snap->size(), 2u);
+        EXPECT_EQ((*snap)[0].stream_id, join_a.entry.stream_id);
+        EXPECT_EQ((*snap)[1].stream_id, join_b.entry.stream_id);
+    }
+    dispatcher.publish_from_realtime(true);
+
+    // 新流从"它被建立时的写入位置"开始：先写一批让它建立并越过，再写下一批
+    // 作为它真正要发的内容（这也是生产语义：加入前的音频不回放）。
+    write_frames(ring, 128, std::byte { 0x33 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(30));
+    (void)sink_a.take();
+    (void)sink_b.take();
+
+    write_frames(ring, 128, std::byte { 0x44 });
+    const auto before_b = dispatcher.frames_broadcast();
+    const auto encoded_before_b = dispatcher.frames_encoded();
+    dispatcher.publish_from_realtime(true);
+    EXPECT_TRUE(pump_until(ioc, [&] { return dispatcher.frames_broadcast() >= before_b + 16 + 4; },
+        std::chrono::milliseconds(1000)))
+        << "两条流没有各自按自己的帧长发送: broadcast=" << dispatcher.frames_broadcast()
+        << " before=" << before_b << " encoded+" << (dispatcher.frames_encoded() - encoded_before_b)
+        << " enc_fail=" << dispatcher.encode_failures()
+        << " no_clients=" << dispatcher.frames_without_clients();
+
+    const auto b_packets = sink_b.take();
+    ASSERT_EQ(b_packets.size(), 4u);
+    for (std::size_t i = 0; i < b_packets.size(); ++i) {
+        EXPECT_EQ(b_packets[i].ssrc, join_b.entry.ssrc);
+        EXPECT_EQ(b_packets[i].sequence, 7 + i) << "同一段 PCM 的另一种切法";
+        EXPECT_EQ(b_packets[i].payload_bytes, 128u);
+        EXPECT_EQ(b_packets[i].first_byte, 0x44u);
+    }
+    const auto a_more = sink_a.take();
+    EXPECT_EQ(a_more.size(), 16u) << "同一条共享 PCM 同时供两条不同帧长的流";
+    EXPECT_NE(join_a.entry.ssrc, join_b.entry.ssrc) << "两条流必须是不同流身份";
+
+    // 最后一个订阅者离开 = 流释放：之后的写入不再产生该流的包。
+    ASSERT_TRUE(table.leave(join_a.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    write_frames(ring, 32, std::byte { 0x55 });
+    const auto before_after_leave = dispatcher.frames_broadcast();
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(
+        ioc, [&] { return dispatcher.frames_broadcast() >= before_after_leave + 1; },
+        std::chrono::milliseconds(1000)));
+    const auto after_leave_a = sink_a.take();
+    EXPECT_TRUE(after_leave_a.empty()) << "流 A 已释放，仍收到了音频";
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+} // namespace

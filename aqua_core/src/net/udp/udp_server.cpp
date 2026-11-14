@@ -234,8 +234,10 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
         const auto recipients = st->sessions->connected_snapshot();
         std::size_t delivered = 0;
         for (const auto& session : *recipients) {
-            // 0 = 未绑定（升级期间的旧会话），一并发送；其余必须精确匹配。
-            if (session.stream_id != 0 && session.stream_id != stream_id) {
+            // 精确匹配：stream_id 0 的会话是"尚未完成协商"的会话，它不属于任何
+            // 一条流，不能把每条流的音频都发一份（否则它绑定后会重复收到音频，
+            // 而未绑定的窗口里也听到了不属于它的编码）。
+            if (session.stream_id != stream_id) {
                 continue;
             }
             const auto transport = st->transport_for(session.family);
