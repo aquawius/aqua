@@ -2,6 +2,7 @@
 
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_protocol.h"
+#include "aqua/net/control/stream_table.h"
 #include "aqua/session/stream_profile.h"
 
 #include <array>
@@ -140,8 +141,24 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
         return std::unexpected(ControlClientError::MalformedReply);
     }
     if (ack.status != StatusCode::Ok) {
-        log_error_fmt("control client: server rejected connect: {} ({})",
-            status_code_name(ack.status), ack.detail);
+        // 拒绝是结构化的（architecture §5.3）：原因枚举 + 人类可读说明 + 服务端实际
+        // 能提供什么。三者都打出来，用户才知道该换成什么参数重试。
+        std::string context = ack.detail;
+        if (ack.reject_reason != 0) {
+            context += std::string(context.empty() ? "" : "; ") + "reason="
+                + stream_reject_name(static_cast<StreamReject>(ack.reject_reason));
+        }
+        std::string offered;
+        for (const auto& entry : ack.server_can) {
+            offered += offered.empty() ? entry : "; " + entry;
+        }
+        if (offered.empty()) {
+            log_error_fmt("control client: server rejected connect: {} ({})",
+                status_code_name(ack.status), context);
+        } else {
+            log_error_fmt("control client: server rejected connect: {} ({}); server can: {}",
+                status_code_name(ack.status), context, offered);
+        }
         return std::unexpected(ControlClientError::Rejected);
     }
 
@@ -167,6 +184,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.stream_id = ack.stream_id;
     result.ssrc = ack.ssrc;
     result.packet_us = ack.packet_us;
+    result.opus_bitrate_kbps = ack.opus_bitrate_kbps;
     if (!result.is_valid()) {
         log_error_fmt("control client: server returned an unusable handshake "
                       "(session=0x{:08X} udp_port={} frame_count={} format_valid={})",

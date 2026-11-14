@@ -75,6 +75,8 @@ struct ConnectResult {
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
     std::uint32_t packet_us = 0;
+    // Opus 流的实际编码码率（服务端钳位后的值，kbps）；PCM 流为 0。
+    std::uint32_t opus_bitrate_kbps = 0;
 
     [[nodiscard]] bool is_valid() const noexcept
     {

@@ -359,8 +359,12 @@ namespace {
             out.entry = join.entry;
             out.reused = join.reused;
             if (!out.ok()) {
-                out.detail = std::format(
-                    "cannot add this stream: {}", stream_reject_name(out.reject));
+                // join 已经校验过这个键；它的 detail 比枚举名更能说明"为什么不行"
+                // （例如 Opus 3 ms 的产品档位限制）。
+                out.detail = join.detail.empty()
+                    ? std::format("cannot add this stream: {}", stream_reject_name(out.reject))
+                    : join.detail;
+                out.server_can = { describe_session_key(session_key) };
             }
             return out;
         };

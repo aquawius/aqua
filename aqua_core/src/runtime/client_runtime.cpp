@@ -1607,9 +1607,16 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         rf.channels = connect_result_.audio_format.channels;
         rf.encoding = static_cast<std::int32_t>(connect_result_.audio_format.encoding);
         const auto& fmt = connect_result_.audio_format;
-        rf.bitrate_kbps = fmt.sample_rate != 0
-            ? static_cast<std::uint32_t>(fmt.bytes_per_sample() * fmt.channels * fmt.sample_rate / 1000)
-            : 0;
+        // PCM 的线上码率 = 字节率 × 8；Opus 只有服务端回传的编码码率是真值
+        // （用 PCM 等价字节率展示会给出一个实际没在用的数字）。
+        if (connect_result_.codec == audio::MediaCodecKind::Opus) {
+            rf.bitrate_kbps = connect_result_.opus_bitrate_kbps;
+        } else {
+            rf.bitrate_kbps = fmt.sample_rate != 0
+                ? static_cast<std::uint32_t>(fmt.bytes_per_sample() * fmt.channels
+                      * fmt.sample_rate * 8 / 1000)
+                : 0;
+        }
         rf.frame_count = connect_result_.frame_count;
     }
     return snapshot;

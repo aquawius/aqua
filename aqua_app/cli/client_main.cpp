@@ -126,8 +126,12 @@ int main(int argc, char** argv)
         aqua::log_debug("client: diagnostics snapshot interval=1000ms (dedicated thread)");
 
         auto control_timer = std::make_shared<asio::steady_timer>(ioc);
+        // 运行时终态失败（网络降级 / 播放致命）不是"用户停止"，退出码必须区分：
+        // 脚本里 `aqua_client && ...` 不能把一次断流当成成功。
+        bool exit_failure = false;
         std::function<void(const asio::error_code&)> control_tick;
-        control_tick = [control_timer, &control_tick, &client, &ioc](const asio::error_code& ec) {
+        control_tick = [control_timer, &control_tick, &client, &ioc,
+                           &exit_failure](const asio::error_code& ec) {
             if (ec) {
                 return;
             }
@@ -144,6 +148,7 @@ int main(int argc, char** argv)
                 aqua::log_debug_fmt("client: control poll observed terminal condition: state={} heartbeat_failed={} playback_state={}",
                     aqua::runtime::runtime_state_name(client.state()), client.udp_heartbeat_failed(),
                     aqua::audio::playback_state_name(client.playback_state()));
+                exit_failure = true;
                 if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
                     aqua::log_info("client: network degraded, exiting");
                 } else {
@@ -213,7 +218,7 @@ int main(int argc, char** argv)
         signal_ioc.stop();
 
         aqua::log_info("client: stopped");
-        return 0;
+        return exit_failure ? 1 : 0;
     } catch (const std::exception& e) {
         aqua::log_fatal_fmt("ClientRuntime fatal error: {}", aqua::format_exception_message(e));
         return 1;
