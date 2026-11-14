@@ -271,6 +271,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                     on_failure(KeepaliveStatus::SessionGone);
                     return;
                 }
+                log_trace_fmt("control client: keepalive ok (session=0x{:08X})", session_id);
             }
         });
 }

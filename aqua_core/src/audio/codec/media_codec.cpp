@@ -274,6 +274,9 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
     }
     switch (codec) {
     case MediaCodecKind::Pcm:
+        log_debug_fmt("PCM encoder created: {}ch/{}Hz enc={} F={} bytes={}", pcm_format.channels,
+            pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count,
+            pcm_format.bytes_for_frames(frame_count));
         return std::make_unique<PcmMediaEncoder>(pcm_format, frame_count);
     case MediaCodecKind::Opus:
         // Opus 只有 1/2 声道映射。多于 2 声道时 opus_encoder_create 会失败，
@@ -290,6 +293,9 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
+        log_debug_fmt("Opus encoder created: {}ch/{}Hz enc={} F={} bitrate={}kbps",
+            pcm_format.channels, pcm_format.sample_rate,
+            static_cast<int>(pcm_format.encoding), frame_count, opus_bitrate_kbps);
         return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count,
             opus_bitrate_kbps);
     }
@@ -305,6 +311,8 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
     }
     switch (codec) {
     case MediaCodecKind::Pcm:
+        log_debug_fmt("PCM decoder created: {}ch/{}Hz enc={} F={}", pcm_format.channels,
+            pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count);
         return std::make_unique<PcmMediaDecoder>(pcm_format, frame_count);
     case MediaCodecKind::Opus:
         // 声道数必须在这里拒绝：opus_decoder_create 对 >2 声道失败，而我们仍会
@@ -320,6 +328,8 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
+        log_debug_fmt("Opus decoder created: {}ch/{}Hz enc={} F={}", pcm_format.channels,
+            pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count);
         return std::make_unique<OpusMediaDecoder>(pcm_format, frame_count);
     }
     return nullptr;

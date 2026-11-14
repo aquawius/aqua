@@ -30,6 +30,7 @@
 #include "aqua/audio/audio_block.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/packetizer/audio_packetizer.h"
+#include "aqua/logger/logger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,12 @@
 #include <vector>
 
 namespace aqua::audio {
+
+// 采集实时线程日志（与 WASAPI 采集后端同一个开关）：CD 进度只在
+// "断档/冻结/关闭" 这类低频事件打，trace 级；宏关闭时零成本。
+#ifndef AQUA_SERVER_RT_DEBUG_LOG
+#define AQUA_SERVER_RT_DEBUG_LOG 0
+#endif
 
 class CaptureTimeline final {
 public:
@@ -106,11 +113,25 @@ public:
                 const auto gap_frames = frames_for_ns(gap_ns);
                 if (gap_frames <= max_fill_frames_) {
                     // 短断档：补齐静音，媒体时间跟上墙钟（不制造戳跳）。
-                    fill_silence(static_cast<std::uint32_t>(gap_frames / frame_count_), sink);
+                    const auto slots = static_cast<std::uint32_t>(gap_frames / frame_count_);
+#if AQUA_SERVER_RT_DEBUG_LOG
+                    log_trace_fmt(
+                        "CaptureTimeline gap filled: gap={:.2f}ms frames={} slots={} "
+                        "cap_frames={}",
+                        static_cast<double>(gap_ns) / 1e6, gap_frames, slots,
+                        max_fill_frames_);
+#endif
+                    fill_silence(slots, sink);
                 } else {
                     // 长停顿：不填充、不推进媒体时钟。半帧用静音补满以保持
                     // 序列与戳连续；随后的真实样本从原处继续。
                     ++capped_gaps_;
+#if AQUA_SERVER_RT_DEBUG_LOG
+                    log_debug_fmt(
+                        "CaptureTimeline capped gap: gap={:.1f}ms frames={} exceeds fill cap {} "
+                        "frames; media clock frozen",
+                        static_cast<double>(gap_ns) / 1e6, gap_frames, max_fill_frames_);
+#endif
                     complete_partial_frame(sink);
                 }
             }
@@ -135,6 +156,12 @@ public:
     template <typename Sink>
     void close_stream(Sink&& sink) noexcept
     {
+#if AQUA_SERVER_RT_DEBUG_LOG
+        if (const auto pending = packetizer_.pending_size(); pending != 0) {
+            log_debug_fmt("CaptureTimeline close: padding {} pending bytes with silence",
+                pending);
+        }
+#endif
         complete_partial_frame(sink);
         have_last_qpc_ = false;
         last_end_qpc_ns_ = 0;

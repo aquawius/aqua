@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include "aqua/audio/buffer/buffer_config.h"
+#include "aqua/logger/logger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,12 @@
 #include <new>
 
 namespace aqua::audio {
+
+// 播放实时线程日志：只在"掩盖 episode / 重锚 / target 变更"这类低频事件打，
+// 默认关；Debug preset 打开。宏关闭时分支被预处理掉，RT 路径零成本。
+#ifndef AQUA_CLIENT_RT_DEBUG_LOG
+#define AQUA_CLIENT_RT_DEBUG_LOG 0
+#endif
 
 namespace {
 
@@ -262,6 +269,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     // 只动消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
+    const auto play_before = clock_.sequence();
     if (backward) {
         store_->reanchor_play_floor_to(target);
     } else {
@@ -272,6 +280,10 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
     clock_.reanchor_to(target);
+#if AQUA_CLIENT_RT_DEBUG_LOG
+    log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
+        playout_reanchor_reason_name(requested), play_before, target, clock_.epoch());
+#endif
     started_ = true;
     last_reanchor_ns_ = now_ns;
     pending_reanchor_ = true;
@@ -319,6 +331,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             target_rise_votes_ = 0;
             current_target_packets_.store(current + 1, std::memory_order_relaxed);
             ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            log_debug_fmt(
+                "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
+                "floor={:.1f}ms)",
+                current, current + 1, desired, input.tail_p99_ms, input.stall_peak_ms,
+                policy_.config().target_floor_ms);
+#endif
         }
     }
     else if (desired < current) {
@@ -327,6 +346,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             target_fall_votes_ = 0;
             current_target_packets_.store(current - 1, std::memory_order_relaxed);
             ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            log_debug_fmt(
+                "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
+                "floor={:.1f}ms)",
+                current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
+                policy_.config().target_floor_ms);
+#endif
         }
     }
     else {
@@ -521,6 +547,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
                 current_slot_valid_ = true;
                 current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                if (consecutive_plc_ != 0) {
+                    log_debug_fmt("playout conceal end: expected={} run={} slots (decoded)",
+                        expected, consecutive_plc_);
+                }
+#endif
                 consecutive_plc_ = 0;
                 current_slot_kind_ = SlotKind::Valid;
                 return current_slot_kind_;
@@ -533,6 +565,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             std::memcpy(current_slot_.data(), payload.data(), slot_bytes_);
             current_slot_valid_ = true;
             current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            if (consecutive_plc_ != 0) {
+                log_debug_fmt("playout conceal end: expected={} run={} slots (pcm)",
+                    expected, consecutive_plc_);
+            }
+#endif
             consecutive_plc_ = 0;
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
@@ -547,6 +585,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
             const auto plc = decoder_->decode_plc(frame_count_);
             if (plc.size() == slot_bytes_) {
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                if (consecutive_plc_ == 0) {
+                    log_debug_fmt("playout conceal start: expected={} (opus PLC, cap={} slots)",
+                        expected, policy_.config().max_plc_packets(packet_ms()));
+                }
+#endif
                 std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
                 current_slot_valid_ = true;
                 ++consecutive_plc_;
@@ -561,6 +605,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         // PCM 填补（无解码器）：整槽重复上一槽 + 连填 ×0.5；上限复用 max_plc_packets()。
         else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            if (consecutive_plc_ == 0) {
+                log_debug_fmt("playout conceal start: expected={} (pcm fill, cap={} slots)",
+                    expected, policy_.config().max_plc_packets(packet_ms()));
+            }
+#endif
             std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
             // 整槽淡出到静音：首块就衰减，而不是"原样重复上一槽"。
             // 原样重复一个 5 ms 片段的听感是一声"嘟"（片段自身的周期性被重复放大），

@@ -1,6 +1,7 @@
 #include "aqua/net/control/control_server.h"
 
 #include "aqua/logger/logger.h"
+#include "aqua/net/address/address_utils.h"
 #include <algorithm>
 
 #include <utility>
@@ -27,7 +28,17 @@ public:
     {
     }
 
-    void start() { read_header(); }
+    void start()
+    {
+        std::error_code ec;
+        const auto peer = socket_.remote_endpoint(ec);
+        if (!ec) {
+            log_debug_fmt("control server: connection accepted from {} (family={})",
+                format_host_port(peer.address().to_string(), peer.port()),
+                family_ == net::IpFamily::V6 ? "v6" : "v4");
+        }
+        read_header();
+    }
 
     [[nodiscard]] net::IpFamily family() const noexcept { return family_; }
 
@@ -57,6 +68,12 @@ public:
 
     void close() noexcept
     {
+        if (!closed_) {
+            closed_ = true;
+            log_debug_fmt(
+                "control server: connection closed (family={} session=0x{:08X})",
+                family_ == net::IpFamily::V6 ? "v6" : "v4", session_id);
+        }
         std::error_code ignored;
         socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
         socket_.close(ignored);
@@ -104,6 +121,7 @@ private:
 
     asio::ip::tcp::socket socket_;
     net::IpFamily family_;
+    bool closed_ = false;
     ControlServer& owner_;
     std::array<std::byte, kFrameHeaderBytes> header_ { };
     std::array<std::byte, kMaxBodyBytes> body_ { };
@@ -432,6 +450,8 @@ namespace {
 void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, MessageType type,
     std::span<const std::byte> body)
 {
+    log_trace_fmt("control server: <- {} from connection session=0x{:08X}", message_type_name(type),
+        connection->session_id);
     switch (type) {
     case MessageType::Connect: {
         ConnectRequest request;
