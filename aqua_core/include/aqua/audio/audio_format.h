@@ -119,9 +119,8 @@ struct AudioFormat {
         return encoding == AudioEncoding::PCM_U8 ? std::byte { 0x80 } : std::byte { 0x00 };
     }
 
-    // frame_count 个 sample frame 的时长（ms）。JB 每槽粒度 = 包时长，
-    // 诊断与 auto-F 的公共口径——此前 server_runtime / client_runtime /
-    // target_controller 各内联一份同样的算式。
+    // frame_count 个 sample frame 的时长（ms）。播放窗口每槽粒度 = 包时长，
+    // 是诊断与握手的公共口径（此前多处各自内联同一算式）。
     [[nodiscard]] constexpr double duration_ms(std::uint32_t frame_count) const noexcept
     {
         if (sample_rate == 0) {
@@ -133,30 +132,9 @@ struct AudioFormat {
     [[nodiscard]] constexpr bool operator==(const AudioFormat&) const noexcept = default;
 };
 
-// 由字节预算反推能容纳的 sample frame 数（向下取整）。
-// 常用于由 MTU payload 预算推导每 AudioFrame 的 sample frame 数 F。
-// format 非法、frame_bytes 为 0 或预算不足一帧 → 0。
-[[nodiscard]] constexpr std::uint32_t frame_count_for_budget(const AudioFormat& format,
-    std::size_t payload_budget_bytes) noexcept
-{
-    if (!format.is_valid()) {
-        return 0;
-    }
-    const std::size_t frame_bytes = format.frame_bytes();
-    if (frame_bytes == 0 || payload_budget_bytes < frame_bytes) {
-        return 0;
-    }
-    const std::size_t count = payload_budget_bytes / frame_bytes;
-    if (count > std::numeric_limits<std::uint32_t>::max()) {
-        return 0;
-    }
-    return static_cast<std::uint32_t>(count);
-}
-
-// 由包时长上限反推能容纳的 sample frame 数（向下取整）。
-// 与 frame_count_for_budget 配合做 auto-F：F = min(MTU 预算, 时长上限)，
-// 使不同格式的包时长处于同一量级（JB 每槽粒度 = 包时长，低延迟链路的关键）。
-// format 非法、max_duration_ms <= 0 或不足一帧 → 0。
+// 由打包时长的帧数（向下取整）：F = floor(sample_rate × duration_ms / 1000)。
+// 帧长本身不是配置项，它是打包时长的派生值（architecture.md §7）。
+// format 非法、duration_ms <= 0 或不足一帧（或溢出）→ 0。
 [[nodiscard]] constexpr std::uint32_t frame_count_for_duration(const AudioFormat& format,
     double max_duration_ms) noexcept
 {
@@ -172,14 +150,13 @@ struct AudioFormat {
     return static_cast<std::uint32_t>(count);
 }
 
-// ---- 编译期自测：MTU 预算与时长上限的关键档位 ----
+// ---- 编译期自测：格式合法性与时长→帧数的关键档位 ----
 static_assert(!AudioFormat { }.is_valid());
 static_assert(!AudioFormat { AudioEncoding::PCM_S16LE, 0, 48000 }.is_valid());
 static_assert(AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 }.is_valid());
 static_assert(AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 }.frame_bytes() == 4);
 static_assert(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }.frame_bytes() == 8);
-static_assert(frame_count_for_budget(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 1400) == 175);
-static_assert(frame_count_for_budget(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 3) == 0);
+static_assert(frame_count_for_duration(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 2.0) == 96);
 static_assert(frame_count_for_duration(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 5.0) == 240);
 static_assert(AudioFormat { AudioEncoding::PCM_U8, 1, 48000 }.silence_byte() == std::byte { 0x80 });
 static_assert(AudioFormat { AudioEncoding::PCM_S16LE, 1, 48000 }.silence_byte() == std::byte { 0x00 });

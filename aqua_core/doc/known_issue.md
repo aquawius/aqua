@@ -299,16 +299,18 @@ ACK 会被同一个 drop-oldest 丢掉——而丢 ACK 正是客户端 liveness 
 重开条件：出现 ≥8 客户端，或实测到 `tx_dropped` / `heartbeat_ack_misses` 随客户端数上升。
 届时优先级最高的是把 ACK 从音频队列里拆出来（改动最小、解耦最直接）。
 
-## 26. auto-F 不与采集周期对齐 ⇒ packetizer 永久残留 + 冲发不均匀
+## 26. 默认打包时长不与采集周期对齐 ⇒ packetizer 残留 + 冲发不均匀
 
-`resolve_effective_frame_count`（`server_runtime.cpp`）取 `min(MTU 预算, 5ms 时长上限)`，
-**从不参考采集周期**，而 F 必须在 `ServerRuntime` 的成员初始化列表里就确定（那时采集流
+`resolve_effective_frame_count`（`server_runtime.cpp`）由打包时长派生 F，
+**不参考采集周期**，而 F 必须在 `ServerRuntime` 的成员初始化列表里就确定（那时采集流
 尚未打开）。WASAPI 共享引擎 loopback 固定 480 帧 = 10ms（`InitializeSharedAudioStream`
 不接受 `LOOPBACK` flag，且被判非法的 flag 会黏在对象上，所以连试都不能试）。
 
-于是默认格式（stereo F32，48kHz）F=175 时 `480/175 = 2.743` ⇒ `AudioPacketizer` 成为
-**永久的 0..F-1 帧累加器**，残留均值 ≈87 帧 ≈ **1.82ms** 平均 / 3.63ms 最坏；且每次采集
-回调冲发 2 或 3 个包（不均匀），dispatcher 的 pacing 就是为了抹平这个。
+reflect 把默认值改成产品默认（PCM 2 ms = 96 帧 / Opus 5 ms = 240 帧），两者都整除
+48kHz 的 10ms 采集块（`480/96=5`、`480/240=2`），**48k 默认格式下残差为 0**；
+旧 auto-F 在 stereo F32 上给 175 帧（`480/175=2.743`），残留均值 ≈87 帧 ≈ 1.82ms、
+每次回调冲发 2~3 个包。非 48k 采样率（如 44.1k：441/88 = 5.011）仍有 1 帧级残差，
+量级远小于旧值，由 pacing 吸收。
 
 **为什么没有直接改**：
 - 想让 F 整除采集周期，需要服务端在选 F 之前就知道采集周期。但 `AudioDeviceManager` 只暴露
@@ -348,7 +350,8 @@ cb）再把它变成一个正式的预设（"低延迟/均衡/吞吐"三档）�
 - `DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS`(48)：175ms @F=175，= 43.7ms @192kHz。
 - `MIN_AUDIO_QUEUE_CAPACITY_SLOTS`(9)、`UDP_MAX_QUEUED_DATAGRAMS`(64)（后者见 §25）。
 
-根因是 auto-F 随格式漂移，而这些值在构造期按 constexpr 槽数固定。正确修法是改成**毫秒**
+根因是这些常量以槽计量，而 F 随打包时长变化（默认 PCM 2ms/Opus 5ms，显式 F 还可更小），
+槽数在构造期按 constexpr 固定。正确修法是改成**毫秒**
 并在解析出`frame_count`/`sample_rate` 之后换算成槽——但那会让
 `runtime_config.h` 的 constexpr 变成 `ServerRuntime` 的运行期解析结果，是一个真实的 API 变更。
 

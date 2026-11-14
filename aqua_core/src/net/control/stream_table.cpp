@@ -10,7 +10,7 @@ namespace aqua::net {
 namespace {
 
     // 打包时长（微秒）→ 帧数。与 audio::frame_count_for_duration 同一算式（向下取整），
-    // 两者必须一致：服务端自己的会话几何由 auto-F（floor）决定，客户端请求同一个
+    // 两者必须一致：服务端自己的会话几何由打包时长派生（floor），客户端请求同一个
     // "5 ms" 时若这里四舍五入（44.1 kHz → 221 而不是 220），协商会把它判成另一种
     // 几何并拒绝。取整方向是"不超过请求时长"，实际时长由 actual_duration_us 回传。
     [[nodiscard]] constexpr std::uint32_t frames_for_duration_us(
@@ -242,6 +242,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     const auto validation = validate_stream_key(caps_, key);
     if (!validation.ok()) {
         out.reject = validation.reject;
+        out.detail = validation.detail;
         return out;
     }
     StreamKey normalized = key;
@@ -261,6 +262,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     }
     if (entries_.size() >= caps_.max_streams) {
         out.reject = StreamReject::StreamLimitReached;
+        out.detail = std::format("at most {} distinct streams", caps_.max_streams);
         return out;
     }
 

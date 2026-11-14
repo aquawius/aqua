@@ -159,19 +159,4 @@ TEST(AudioPacketizerTest, DiscardPendingRebuildsTimestamp)
     EXPECT_EQ(out[0].timestamp, 2000u);
 }
 
-TEST(AudioPacketizerTest, FrameCountForBudget)
-{
-    aqua::audio::AudioFormat fmt;
-    fmt.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
-    fmt.channels = 2;
-    fmt.sample_rate = 48000;
-    // frame_bytes = 8；预算 1472 → 184 采样帧。
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(fmt, 1472), 184u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(fmt, 0), 0u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(fmt, 7), 0u); // 不足一帧
-
-    aqua::audio::AudioFormat bad; // 非法
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(bad, 1472), 0u);
-}
-
 } // namespace

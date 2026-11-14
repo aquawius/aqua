@@ -58,21 +58,18 @@ inline constexpr std::size_t AUDIO_FRAGMENT_HEADER_BYTES = 2;
 inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
     = RTP_HEADER_BYTES + AUDIO_FRAGMENT_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
 
-// auto-F 的包时长上限（ms）：F = min(MTU 预算帧数, floor(sample_rate × 本值))。
-// 只按 MTU 预算推导会让包时长随格式漂移（48kHz：stereo F32 3.5ms / mono S16
-// 14.6ms / mono U8 29.2ms），而 JB 的每槽粒度 = 包时长——低延迟链路要求各格式
-// 的包时长处于同一量级。5ms 下：48kHz mono S16 F=240、44.1kHz stereo S16 F=220
-// （MTU 预算 350 不封顶）；48kHz stereo F32 仍由 MTU 封顶（175 ≈ 3.65ms）。
-inline constexpr double UDP_AUDIO_MAX_PACKET_MS = 5.0;
+// 打包时长的产品默认值（architecture.md §7）：服务端不指定 --packet-duration-ms
+// 时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
+// （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（§6.4 的平衡点）。
+inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
+inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
 
-// auto-F 的包时长下限（ms）：包时长 = F / sample_rate。极端格式（多声道 + 高
-// 位深 + 高采样率）下 frame_bytes 很大，MTU 预算只能给出很小的 F —— 例如
-// 7.1ch F32 @192kHz：frame_bytes=32 → F=43 → 0.224ms/包 ≈ 4464 包/s。此时
-// pacing 间隔低于可实现精度（等效退化成突发），且"交接队列 16 槽"只等于 3.6ms
-// 音频，而采集每 10ms 交付 ~45 包 —— 队列必然持续溢出丢帧。这类格式在 1400B
-// payload 下根本无法可靠传输（要满足 1ms/包需要 F≥192 → 6144B 超限），因此
-// 启动期直接拒绝，而不是静默跑起来疯狂丢帧。0.5ms（≤2000 包/s）允许到
-// 8ch F32 @48kHz（0.896ms）与 stereo F32 @192kHz（0.91ms）。
+// 包时长下限（ms）：包时长 = F / sample_rate。显式 F 可以小到让包率超出
+// pacing 的实现精度（等效退化成突发），交接队列也会按槽迅速溢出——例如
+// 7.1ch F32 @192kHz 取 F=43 → 0.224ms/包 ≈ 4464 包/s，而"交接队列 16 槽"
+// 只等于 3.6ms 音频。这类配置启动期直接拒绝，而不是静默跑起来疯狂丢帧。
+// 0.5ms（≤2000 包/s）允许到 8ch F32 @48kHz（0.896ms）与 stereo F32
+// @192kHz（0.91ms）。
 inline constexpr double UDP_AUDIO_MIN_PACKET_MS = 0.5;
 
 // 显式指定 F（每包 sample frame 数）时的下限：再小则 RTP 头开销占比过高。

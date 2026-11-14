@@ -214,49 +214,6 @@ inline bool validate_family_advertise_address(
     return true;
 }
 
-// F 确定：显式指定则用指定值（并校验 ≤ MTU 预算）；否则按 MTU 预算与包时长
-// 上限（UDP_AUDIO_MAX_PACKET_MS）取小反推。
-// 返回 0 表示非法（显式 F 超 MTU 预算 / 溢出，或自动推导失败）。
-inline std::uint32_t resolve_frame_count(std::uint32_t explicit_packet_frames,
-    const audio::AudioFormat& fmt)
-{
-    std::uint32_t frames = 0;
-    if (explicit_packet_frames != 0) {
-        // 显式 F 换算成字节数（bytes_for_frames 溢出返回 0），必须 ≤ MTU 预算，
-        // 否则一个 AudioFrame 会超过单个 UDP 包容量导致 IP 分片（实时音频不可接受）。
-        if (explicit_packet_frames < kMinPacketFrames) {
-            return 0;
-        }
-        const auto bytes = fmt.bytes_for_frames(explicit_packet_frames);
-        if (bytes == 0 || bytes > kMtuPayloadBudget) {
-            return 0;
-        }
-        frames = explicit_packet_frames;
-    } else {
-        // auto-F：MTU 预算与包时长上限取小（与 ServerRuntime 的 auto-F 同口径）。
-        const auto budget_frames = audio::frame_count_for_budget(fmt, kMtuPayloadBudget);
-        const auto duration_frames = audio::frame_count_for_duration(
-            fmt, config::UDP_AUDIO_MAX_PACKET_MS);
-        if (budget_frames == 0 || duration_frames == 0) {
-            return 0;
-        }
-        frames = std::min(budget_frames, duration_frames);
-    }
-    // 包时长下界（UDP_AUDIO_MIN_PACKET_MS）：极端格式（多声道+高位深+高采样率）
-    // 下 MTU 预算只能给出极小的 F，包率高到 pacing 无法实现、交接队列必然持续
-    // 溢出。这类格式在 1400B payload 预算下无法可靠传输，与 ServerRuntime 同口径
-    // 拒绝（否则启动成功却疯狂丢帧）。
-    if (fmt.sample_rate == 0) {
-        return 0;
-    }
-    const double packet_ms
-        = static_cast<double>(frames) * 1000.0 / static_cast<double>(fmt.sample_rate);
-    if (packet_ms < config::UDP_AUDIO_MIN_PACKET_MS) {
-        return 0;
-    }
-    return frames;
-}
-
 } // namespace aqua::cli
 
 #endif // AQUA_CLI_PARSER_COMMON_H

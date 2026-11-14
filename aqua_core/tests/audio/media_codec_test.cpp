@@ -186,7 +186,7 @@ TEST(MediaCodecTest, OpusRejectsForeignGeometry)
     const AudioFormat s24 { AudioEncoding::PCM_S24LE, 2, 48000 };
     EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, s24, 480), nullptr);
 
-    // 非法帧长（175 是 PCM 的 auto-F，不是 Opus 帧长）。
+    // 非法帧长（175 不是任何 Opus 产品档位对应的帧数）。
     EXPECT_EQ(make_media_encoder(MediaCodecKind::Opus, kFormat, 175), nullptr);
     EXPECT_NE(make_media_encoder(MediaCodecKind::Opus, kFormat, 960), nullptr);
 }

@@ -41,11 +41,14 @@ packet-frames：自动 = min(MTU 预算帧数, 5ms 帧数)；包时长 <0.5ms �
 --ipv6                控制面 + 数据面共用的 IPv6 绑定地址（或 none 关闭），默认 ::
 --tcp-port              控制面 TCP 端口，默认 50051
 --udp-port              两族共用的数据面 UDP 端口，默认 50051
---codec                 pcm|opus，一次运行一个值；客户端不支持即 Connect 失败，默认 pcm。opus 要求会话 48k 且 s16/f32
+--codec                 pcm|opus，决定服务端自己的流与"未表态客户端"的默认；客户端可在帧几何不变时协商另一种 codec，默认 pcm
 --audio-encoding              s16|s24|s32|f32|u8；需与 channels/sample-rate 一起指定
 --audio-channels              声道数；需与 encoding/sample-rate 一起指定
 --audio-sample-rate           采样率 Hz；需与 encoding/channels 一起指定
---audio-packet-frames       AudioFrame 帧数；0=自动，显式值 >=16 且必须满足 MTU 预算
+--packet-duration-ms    打包时长 ms：F = floor(ms × 采样率 / 1000)，实际时长在握手回传；
+                        0 = codec 产品默认（PCM 2 ms / Opus 5 ms），Opus 只接受 2.5/5/10/20 ms
+--audio-packet-frames       显式 F（开发/对照用）；0 = 由打包时长派生，>=16 且不得超过 8 KiB 帧上限
+                        （一帧可跨多个 datagram，分片是 transport 的职责）
 --capture               捕获方式：loopback|input，默认 loopback
 --capture-device-id             捕获设备 ID；loopback 使用 OUTPUT，input 使用 INPUT
 --session-timeout-ms    Session 超时，默认 5000

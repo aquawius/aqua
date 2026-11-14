@@ -48,7 +48,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
         ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50051, the same number as --tcp-port (TCP and UDP are different protocol spaces, so one number can serve both).",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
-        ("codec", "Session codec: pcm|opus. One value per run; every client shares it (broadcast model). A client that cannot decode it is rejected at Connect instead of being silently downgraded. Default pcm.",
+        ("codec", "Session codec: pcm|opus. Sets the server's own stream and what a client that states no preference gets. A client may still negotiate the other codec when the frame geometry allows it (PCM is a passthrough of the same samples, Opus re-encodes them), so PCM-low-latency and Opus-bandwidth-saving receivers can coexist. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
         ("audio-encoding", "PCM sample encoding for the stream; allowed values: s16|s24|s32|f32|u8. Must be set together with --audio-channels and --audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
@@ -58,9 +58,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("dispatch-source", "Where the sender takes frames from: ring|queue. Default ring: a shared PCM block ring where each stream cuts its own frame size, which per-stream packet durations require. \"queue\" is the older single-frame-size path, kept for comparison.",
             cxxopts::value<std::string>()->default_value("ring"))
-        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20 ms (product menu); PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = auto (PCM: the largest frame that fits the 1400-byte payload budget, capped at 5 ms; Opus: 480 frames = 10 ms). Frames above the datagram budget are fragmented by the transport. Replaces --audio-packet-frames, which cannot be combined with it.",
+        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20 ms (product menu); PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = the codec product default (PCM 2 ms, Opus 5 ms). Frames above the datagram budget are fragmented by the transport. Cannot be combined with --audio-packet-frames.",
             cxxopts::value<double>()->default_value("0"))
-        ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
+        ("audio-packet-frames", "Explicit sample-frame count F packed into each UDP audio packet, for dev/AB runs; 0 = derive F from --packet-duration-ms (or the codec default). Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("capture", "What the server captures; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device-id resolves in.",
             cxxopts::value<std::string>()->default_value("loopback"))
@@ -151,18 +151,19 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         }
         config.packet_duration_ms = requested_packet_ms;
         if (requested_packet_frames != 0 && requested_packet_frames < kMinPacketFrames) {
-            std::cerr << "invalid --audio-packet-frames: must be 0 (auto) or at least "
+            std::cerr << "invalid --audio-packet-frames: must be 0 (derive from duration) or at "
+                         "least "
                       << kMinPacketFrames << "\n";
             return ParseOutcome::Error;
         }
-        // 快错：显式 F 且格式已知时，直接按 MTU 预算拒绝（与 ServerRuntime::
-        // resolve_effective_frame_count 同口径）。格式走后端默认时此处无法核算，
-        // 留给启动期校验。
+        // 快错：显式 F 且格式已知时按**帧**上限拒绝（一帧可跨多个 datagram，
+        // 所以不判单包预算；分片是 transport 的职责）。格式走后端默认时留给启动期。
         if (requested_packet_frames != 0 && config.format.has_value()) {
             const auto payload_bytes = config.format->bytes_for_frames(requested_packet_frames);
-            if (payload_bytes == 0 || payload_bytes > kMtuPayloadBudget) {
-                std::cerr << "invalid --audio-packet-frames: frame payload exceeds UDP budget "
-                          << kMtuPayloadBudget << " bytes for the requested format\n";
+            if (payload_bytes == 0 || payload_bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
+                std::cerr << "invalid --audio-packet-frames: frame payload exceeds the "
+                          << aqua::config::UDP_AUDIO_MAX_FRAME_BYTES
+                          << " byte frame ceiling for the requested format\n";
                 return ParseOutcome::Error;
             }
         }

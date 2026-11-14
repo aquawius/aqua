@@ -94,6 +94,11 @@ namespace {
         return session;
     }
 
+    // 会话的帧几何。优先级：显式 F > 显式打包时长 > codec 产品默认
+    // （architecture.md §7：PCM 2 ms / Opus 5 ms）。
+    //
+    // 不再有 "auto-F = min(MTU 预算, 5 ms)" 模式：那会让默认包时长随设备格式
+    // （声道数/位深）漂移，而"默认 2/5 ms"是对外承诺。显式 F 保留给开发/对照。
     [[nodiscard]] std::uint32_t resolve_effective_frame_count(
         std::uint32_t requested, double requested_ms, const audio::AudioFormat& format,
         audio::MediaCodecKind codec) noexcept
@@ -101,71 +106,51 @@ namespace {
         if (!format.is_valid()) {
             return 0;
         }
-        if (requested_ms > 0.0) {
-            // 打包时长 → 帧数：向下取整（44.1k 上 2 ms 落在 88 帧 = 1.995 ms）。
-            // 实际时长由调用方从 F 反算并记录，客户端以握手里的 F 为准。
-            const std::uint32_t derived = audio::frame_count_for_duration(format, requested_ms);
-            if (derived == 0 || derived < config::MIN_FRAMES_PER_SLOT) {
-                return 0;
-            }
-            if (codec == audio::MediaCodecKind::Opus) {
-                return audio::is_product_opus_frame_count(derived) ? derived : 0;
-            }
-            const auto bytes = format.bytes_for_frames(derived);
-            // 一帧可跨多个 datagram：判帧上限，不判单包预算（切片是分片器的职责）。
-            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
-                return 0;
-            }
-            return derived;
-        }
+        // 打包时长 → 帧数：向下取整（44.1k 上 2 ms 落在 88 帧 = 1.995 ms）。
+        // 实际时长由调用方从 F 反算并记录，客户端以握手里的 F 为准。
+        const auto derive = [&format](double ms) {
+            return audio::frame_count_for_duration(format, ms);
+        };
+
         if (codec == audio::MediaCodecKind::Opus) {
-            // Opus 的 F 由 codec 帧长决定（默认 10ms = 480），与 MTU / 包时长上限无关。
-            if (requested == 0) {
-                return 480;
+            // Opus 的 F 只由产品档位决定（§6.4），与 MTU/帧字节上限无关。
+            std::uint32_t frames = requested;
+            if (requested_ms > 0.0) {
+                frames = derive(requested_ms);
+            } else if (requested == 0) {
+                frames = derive(aqua::config::DEFAULT_OPUS_PACKET_MS);
             }
-            return audio::is_product_opus_frame_count(requested) ? requested : 0;
+            return audio::is_product_opus_frame_count(frames) ? frames : 0;
         }
+
         std::uint32_t frames = 0;
-        if (requested == 0) {
-            // auto-F：MTU 预算与包时长上限取小（时长上限的取值理由见
-            // udp_config.h UDP_AUDIO_MAX_PACKET_MS）。
-            const auto budget_frames = audio::frame_count_for_budget(
-                format, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
-            const auto duration_frames = audio::frame_count_for_duration(
-                format, aqua::config::UDP_AUDIO_MAX_PACKET_MS);
-            if (budget_frames == 0 || duration_frames == 0) {
-                return 0;
-            }
-            frames = std::min(budget_frames, duration_frames);
-        } else {
+        if (requested != 0) {
             if (requested < config::MIN_FRAMES_PER_SLOT) {
                 return 0;
             }
-            const auto bytes = format.bytes_for_frames(requested);
-            if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
+            frames = requested;
+        } else {
+            const auto ms = requested_ms > 0.0 ? requested_ms
+                                               : aqua::config::DEFAULT_PCM_PACKET_MS;
+            frames = derive(ms);
+            if (frames == 0 || frames < config::MIN_FRAMES_PER_SLOT) {
                 return 0;
             }
-            frames = requested;
         }
-        // 包时长下界（UDP_AUDIO_MIN_PACKET_MS）：多声道 + 高位深 + 高采样率的
-        // 极端格式下 frame_bytes 很大，MTU 预算只能给出极小的 F，包率会高到
-        // pacing 无法实现（间隔低于可实现精度）、且交接队列按槽计只有几毫秒音频
-        // 而采集每 10ms 交付数十包 —— 必然持续溢出丢帧。这类格式在 1400B payload
-        // 预算下根本无法可靠传输（满足下界所需的 F 会超出预算），故启动期直接
-        // 拒绝，而不是静默跑起来疯狂丢帧。
-        if (format.sample_rate == 0) {
+        // 一帧可跨多个 datagram：这里判**帧上限**，不判单包预算（切片是分片器的职责）。
+        const auto bytes = format.bytes_for_frames(frames);
+        if (bytes == 0 || bytes > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
             return 0;
         }
+        // 包时长下界（UDP_AUDIO_MIN_PACKET_MS）：包率超过约 2000/s 后 pacing 间隔
+        // 低于可实现精度，交接队列也会按槽溢出。显式 F 是唯一能落到下界以下的入口。
         const double packet_ms
             = static_cast<double>(frames) * 1000.0 / static_cast<double>(format.sample_rate);
         if (packet_ms < aqua::config::UDP_AUDIO_MIN_PACKET_MS) {
             log_warn_fmt(
-                "ServerRuntime: packet duration {:.3f}ms (F={} rate={}) below the {}ms floor "
-                "- the format cannot be carried at the {}B payload budget; reduce channels/"
-                "bit depth/sample rate or raise --audio-packet-frames explicitly",
+                "ServerRuntime: packet duration {:.3f}ms (F={} rate={}) is below the {}ms floor",
                 packet_ms, frames, format.sample_rate,
-                aqua::config::UDP_AUDIO_MIN_PACKET_MS,
-                aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+                aqua::config::UDP_AUDIO_MIN_PACKET_MS);
             return 0;
         }
         return frames;
@@ -436,14 +421,27 @@ bool ServerRuntime::start()
     if (effective_frame_count_ < config::MIN_FRAMES_PER_SLOT) {
         if (config_.packet_duration_ms > 0.0) {
             // 打包时长这条路失败时，必须说清是"这个时长在当前 codec/格式下表达不出来"，
-            // 而不是把用户送到 frame_count 的错误信息里（Opus 的合法帧长只有 2.5/5/10/20/40/60 ms）。
+            // 而不是把用户送到 frame_count 的错误信息里（Opus 的产品档位只有 2.5/5/10/20 ms）。
             log_error_fmt(
                 "ServerRuntime: --packet-duration-ms {} cannot be expressed for codec={} "
-                "format={}ch/{}Hz (derived frame count is invalid or exceeds the datagram budget)",
+                "format={}ch/{}Hz (derived frame count is invalid or exceeds the frame byte ceiling)",
                 config_.packet_duration_ms, static_cast<int>(config_.codec),
                 effective_format_.channels, effective_format_.sample_rate);
+        } else if (config_.frame_count != 0) {
+            log_error_fmt(
+                "ServerRuntime: --audio-packet-frames {} cannot be expressed for codec={} "
+                "format={}ch/{}Hz (below {} frames, exceeds the frame byte ceiling, or not a "
+                "valid Opus frame count)",
+                config_.frame_count, static_cast<int>(config_.codec),
+                effective_format_.channels, effective_format_.sample_rate,
+                config::MIN_FRAMES_PER_SLOT);
         } else {
-            log_error_fmt("ServerRuntime: frame_count must be auto-resolved or >= {} and fit within UDP payload budget", config::MIN_FRAMES_PER_SLOT);
+            log_error_fmt(
+                "ServerRuntime: the codec default packet duration cannot be expressed for "
+                "codec={} format={}ch/{}Hz; give --packet-duration-ms or --audio-packet-frames "
+                "explicitly",
+                static_cast<int>(config_.codec), effective_format_.channels,
+                effective_format_.sample_rate);
         }
         stop_locked();
         return false;
@@ -463,9 +461,12 @@ bool ServerRuntime::start()
             ? static_cast<double>(effective_frame_count_) * 1000.0
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0;
-        log_info_fmt("ServerRuntime: packet duration requested={:.3f}ms actual={:.3f}ms F={} "
+        log_info_fmt("ServerRuntime: packet duration requested={} actual={:.3f}ms F={} "
                      "({}Hz {}ch {}B/frame)",
-            config_.packet_duration_ms, actual_ms, effective_frame_count_,
+            config_.packet_duration_ms > 0.0
+                ? std::format("{:.3f}ms", config_.packet_duration_ms)
+                : std::string("codec-default"),
+            actual_ms, effective_frame_count_,
             effective_format_.sample_rate, effective_format_.channels,
             effective_format_.frame_bytes());
     }

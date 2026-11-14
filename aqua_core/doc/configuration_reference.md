@@ -28,8 +28,9 @@ Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_desig
 | `UDP_RECV_BUFFER_BYTES`                  |         65536 | `udp_config.h`                                            |
 | `UDP_SEND_BUFFER_BYTES`                  |         65536 | `udp_config.h`                                            |
 | `UDP_AUDIO_PAYLOAD_BYTES`                |          1400 | `udp_config.h`（IPv6 1440 再让 40B 隧道/封装余量）        |
-| `UDP_AUDIO_MAX_PACKET_MS`                |         5.0ms | `udp_config.h`（auto-F 包时长上限）                       |
-| `UDP_AUDIO_MIN_PACKET_MS`                |         0.5ms | `udp_config.h`（auto-F 包时长下限，≤2000 包/s）           |
+| `DEFAULT_PCM_PACKET_MS`                  |           2 ms | `udp_config.h`（PCM 打包时长产品默认，§7）                |
+| `DEFAULT_OPUS_PACKET_MS`                 |           5 ms | `udp_config.h`（Opus 打包时长产品默认，§6.4）             |
+| `UDP_AUDIO_MIN_PACKET_MS`                |         0.5ms | `udp_config.h`（包时长下限，≤2000 包/s）                  |
 | `UDP_MAX_QUEUED_DATAGRAMS`               |            64 | `udp_config.h`                                            |
 | `SESSION_TIMEOUT`                        |       5000 ms | `udp_config.h`（只看控制面 Keepalive 刷新的 last_seen）   |
 | `SESSION_REAP_INTERVAL`                  |        200 ms | `udp_config.h`                                            |
@@ -87,12 +88,13 @@ Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_desig
 2 ms）；`queue` 下这类请求会在握手阶段被拒绝并说明原因。两种模式的取舍见
 `architecture_v4_proposal.md` 的 P3 段。
 
-F 的推导（auto-F，`--packet-duration-ms` 与 `--audio-packet-frames` 都未给出时）：`F = min(floor(UDP_AUDIO_PAYLOAD_BYTES / frame_bytes), floor(sample_rate × UDP_AUDIO_MAX_PACKET_MS))`
-——MTU 预算与包时长上限（5ms）取小，使各格式包时长处于同一量级。例：48kHz stereo F32 → 175（3.65ms，MTU 封顶）； 48kHz mono S16 →
-240（5ms，时长封顶）；44.1kHz stereo S16 → 220（4.99ms，时长封顶）。 显式 F 需满足 `F >= 16` 且 `F × frame_bytes <= 1400`
-，否则启动被拒。 两种情形都再校验 `F / sample_rate >= UDP_AUDIO_MIN_PACKET_MS`（0.5ms）：多声道 + 高位深 + 高采样率 （如 7.1ch
-F32 @96/192kHz）在 1400B 预算下只能给出极小的 F，包率会高到 pacing 无法实现、交接队列 按槽计只盛得下几毫秒音频（采集每 10ms
-交付数十包，必然持续溢出）。这类格式在 1400B payload 下 无法可靠传输，启动期直接拒绝，而不是静默跑起来丢帧。
+F 的推导（`--packet-duration-ms` 与 `--audio-packet-frames` 都未给出时）：
+`F = floor(sample_rate × DEFAULT_<CODEC>_PACKET_MS / 1000)`——产品默认 PCM 2 ms、Opus 5 ms，
+不随设备格式（声道/位深）漂移。例：48kHz stereo F32 → 96（2ms，PCM）；48kHz Opus → 240（5ms）；
+44.1kHz PCM → 88（1.995ms，向下取整）。 显式 F 需满足 `F >= 16` 且 `F × frame_bytes <= 8192`
+（一帧可跨多个 datagram），否则启动被拒。 所有路径都再校验 `F / sample_rate >= UDP_AUDIO_MIN_PACKET_MS`（0.5ms）：
+显式极小的 F（如 7.1ch F32 @192kHz 取 43 帧 = 0.224ms）包率会高到 pacing 无法实现、交接队列
+按槽计只盛得下几毫秒音频（采集每 10ms 交付数十包，必然持续溢出），启动期直接拒绝，而不是静默跑起来丢帧。
 
 ## 3. 运行期节奏
 
@@ -208,7 +210,7 @@ App 的出厂默认是「Wi-Fi」档（默认用户群是手机 + 家用路由�
 
 ```text
 loopback 采集周期          10.0 ms   平台锁定（LOOPBACK flag 不被 InitializeSharedAudioStream 接受）
-packetizer 残留             1.8 ms   可消除，但 auto-F 拿不到采集周期，见 known_issue.md §26
+packetizer 残留             1.8 ms   可消除，但默认打包时长不与采集周期对齐，见 known_issue.md §26
 交接队列深度                0~18 ms  通常近空
 dispatcher pacing           1.8 ms   均值 0.5 个包周期
 网络                       0.15 ms  干净局域网

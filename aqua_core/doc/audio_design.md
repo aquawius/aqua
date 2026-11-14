@@ -65,10 +65,11 @@ UDP Audio packet 的安全 payload budget 为 1400 字节：
 
 ```text
 F >= 16
-F × frame_bytes <= 1400
+F × frame_bytes <= 8192   // 帧上限；更大的帧由 transport 分片到多个 1400B datagram
 ```
 
-`F=0` 表示自动推导：payload budget 与 5ms 包时长上限（`UDP_AUDIO_MAX_PACKET_MS`）取小。
+`F=0` 表示“由打包时长派生”：服务端按 codec 产品默认（PCM 2 ms / Opus 5 ms）或
+显式 `--packet-duration-ms` 计算 `F = floor(ms × sample_rate / 1000)`。
 
 这意味着 `F` 不是“延迟毫秒”配置，而是一次 AudioFrame 包含多少 sample frame。实际网络发送周期由 `F / sample_rate` 决定。
 

@@ -74,36 +74,6 @@ TEST(AudioPacketizerBoundaryTest, ExactFrameBoundaryNoRemainder)
     EXPECT_EQ(pkt.frames_emitted(), 1u);
 }
 
-TEST(AudioPacketizerBoundaryTest, FrameCountForBudgetBoundaries)
-{
-    // frame_bytes = 1（PCM_U8 1ch）
-    aqua::audio::AudioFormat u8;
-    u8.encoding = aqua::audio::AudioEncoding::PCM_U8;
-    u8.channels = 1;
-    u8.sample_rate = 48000;
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(u8, 0), 0u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(u8, 1), 1u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(u8, 100), 100u);
-
-    // frame_bytes = 8（F32LE 2ch）
-    aqua::audio::AudioFormat f32;
-    f32.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
-    f32.channels = 2;
-    f32.sample_rate = 48000;
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(f32, 7), 0u); // 不足一帧
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(f32, 8), 1u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(f32, 1472), 184u);
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(f32, 1443), 180u); // IPv6 安全（CLI auto-F 用）
-
-    // 非法格式 → 0
-    aqua::audio::AudioFormat bad;
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(bad, 1000), 0u);
-
-    aqua::audio::AudioFormat too_many_channels = f32;
-    too_many_channels.channels = aqua::audio::AUDIO_FORMAT_MAX_CHANNELS + 1;
-    EXPECT_EQ(aqua::audio::frame_count_for_budget(too_many_channels, 1443), 0u);
-}
-
 TEST(AudioPacketizerBoundaryTest, FrameCountForDurationBoundaries)
 {
     // 48kHz：5ms = 240 帧（时长口径，与 frame_bytes 无关）

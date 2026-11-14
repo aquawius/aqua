@@ -40,11 +40,10 @@ slot_bytes  = frame_count × frame_bytes
 所有乘法都做溢出检查，溢出返回 0。上层创建缓冲区、校验 UDP payload、计算 packetizer pending size，都必须从这里推导，
 禁止另写一套"位深 → 字节"的手算逻辑。
 
-`frame_count_for_budget(format, budget)` 由字节预算反推每帧 sample frame 数（向下取整）；
-`frame_count_for_duration(format, ms)` 由包时长上限反推（向下取整）。Server 的 auto-F 取两者最小值 （MTU 预算 ∩ 5ms 包时长上限，见
-udp_config.h `UDP_AUDIO_MAX_PACKET_MS`）。
+`frame_count_for_duration(format, ms)` 由打包时长派生 F（向下取整）。Server 的默认值来自
+udp_config.h 的产品常量（PCM 2 ms / Opus 5 ms）；帧长本身不是配置项（architecture.md §7）。
 
-`duration_ms(frame_count)` 是"每帧多少毫秒"的公共口径（诊断与 auto-F 都从这里取，不再各处内联算式）。
+`duration_ms(frame_count)` 是"每帧多少毫秒"的公共口径（诊断也从这里取，不再各处内联算式）。
 
 `silence_byte()` 是 **静音字节规则的唯一来源**：`PCM_U8` → `0x80`（偏置），其余编码 → `0x00`。所有补静音路径 （WASAPI / AAudio
 回调的未写入尾部、JitterBuffer 的静音填充）都必须经它取值；`audio/public/audio_fill_silence.h`

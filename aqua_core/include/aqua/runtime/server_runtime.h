@@ -54,7 +54,7 @@ struct ServerRuntimeConfig {
     std::optional<audio::AudioFormat> format;
     // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
     //   F = floor(packet_duration_ms × sample_rate / 1000)
-    // 0 = 未指定（沿用 frame_count / auto-F 的旧路径）。
+    // 0 = 未指定（按 codec 产品默认：PCM 2 ms / Opus 5 ms）。
     // 打包时长是音频域概念；MTU 与分片属于网络层，不应参与"一包多长"的决定。
     double packet_duration_ms = 0.0;
     std::uint32_t frame_count = 0;

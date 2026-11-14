@@ -128,6 +128,7 @@ public:
         StreamReject reject = StreamReject::None;
         StreamEntry entry { };
         bool reused = false; // true = 复用了已有流（同配置共享）
+        std::string detail; // reject 非 None 时为人类可读原因
     };
     [[nodiscard]] JoinResult join(const StreamKey& key);
 

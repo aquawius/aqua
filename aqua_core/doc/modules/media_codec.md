@@ -31,8 +31,8 @@ PCM passthrough 实现是**零拷贝**的：返回的 span 直接指向输入 pa
 
 `MediaCodecKind` 目前只有 `Pcm`（passthrough）与预留的 `Opus`。`F` 由会话协商，编解码器不自行改变媒体时长：
 
-- PCM：`F` 由单包字节预算/时长上限推导（见 `packetizer.md` 的 auto-F）；
-- Opus（规划）：`F = 480`（48k 下 10ms），编码器输出变长包，但媒体时长仍是 F；
+- PCM：`F` 由打包时长派生（产品默认 2 ms，见 `packetizer.md`）；
+- Opus：`F` 由打包时长派生（产品默认 5 ms = 240 帧），编码器输出变长包，但媒体时长仍是 F；
   设备非 48k 时在采集后端用 `AUTOCONVERTPCM` 转成 48k，确保 QPC 缺口 1:1 映射到会话帧。
 
 ## 服务端接线
@@ -101,7 +101,7 @@ struct StreamProfile {
 |---|---|
 | 采样率 | 48k（`opus_encoder_create(48000, ...)`） |
 | 输入/输出 PCM | `s16` 或 `f32`（`opus_encode` / `opus_encode_float`），其它编码在工厂直接拒绝 |
-| 帧长 F | {120,240,480,960,1920,2880}；auto-F 在 Opus 会话里取 **480（10ms）**，与 MTU 无关 |
+| 帧长 F | {120,240,480,960,1920,2880}；默认 **240（5ms）**，由打包时长派生，与 MTU 无关 |
 | 码率 | 立体声 128 kbps / 单声道 64 kbps（构造期设一次） |
 | DTX | **关**。DTX 会在静音期产出 0 字节包，与"一包一个 F 帧媒体单元"冲突；源静默由 S6 的时间线标记表达 |
 | In-band FEC | 先关。开启后的"事后恢复上一包"需要 push 侧补洞 API，属于后续阶段 |
