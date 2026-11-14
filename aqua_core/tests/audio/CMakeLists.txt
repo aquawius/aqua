@@ -11,6 +11,7 @@ add_executable(aqua_audio_tests
     audio_block_ring_test.cpp
         device_set_poller_test.cpp
         playback_format_stage_test.cpp
+        route_policy_test.cpp
 )
 
 target_link_libraries(aqua_audio_tests PRIVATE
@@ -39,6 +40,7 @@ add_executable(aqua_playout_tests
         playout_ptime_compare_test.cpp
         playout_pcm_fill_test.cpp
         playout_controller_test.cpp
+        playout_clock_policy_test.cpp
         jitter_estimator_test.cpp
         rate_actuator_test.cpp
         stream_resampler_test.cpp

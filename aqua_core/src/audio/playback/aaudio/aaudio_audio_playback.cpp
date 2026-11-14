@@ -7,7 +7,7 @@
 #include "audio/devices/aaudio/aaudio_device_manager.h"
 #include "audio/public/aaudio/aaudio_error.h"
 #include "audio/public/aaudio/aaudio_format.h"
-#include "audio/public/audio_fill_silence.h"
+#include "aqua/audio/playback/fill_silence.h"
 
 #include <algorithm>
 #include <chrono>
