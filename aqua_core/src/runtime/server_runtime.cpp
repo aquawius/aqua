@@ -109,7 +109,7 @@ namespace {
                 return 0;
             }
             if (codec == audio::MediaCodecKind::Opus) {
-                return session::StreamProfile::is_valid_opus_frame_count(derived) ? derived : 0;
+                return audio::is_product_opus_frame_count(derived) ? derived : 0;
             }
             const auto bytes = format.bytes_for_frames(derived);
             // 一帧可跨多个 datagram：判帧上限，不判单包预算（切片是分片器的职责）。
@@ -123,7 +123,7 @@ namespace {
             if (requested == 0) {
                 return 480;
             }
-            return session::StreamProfile::is_valid_opus_frame_count(requested) ? requested : 0;
+            return audio::is_product_opus_frame_count(requested) ? requested : 0;
         }
         std::uint32_t frames = 0;
         if (requested == 0) {

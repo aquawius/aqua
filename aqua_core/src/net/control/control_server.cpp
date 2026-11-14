@@ -392,12 +392,12 @@ namespace {
             && !session::StreamProfile::is_valid_opus_frame_count(profile.frame_count)) {
             out.reject = StreamReject::PacketDurationUnsupported;
             out.detail = std::format(
-                "opus cannot represent {:.2f} ms at {} Hz (valid: 2.5/5/10/20/40/60 ms); "
+                "opus cannot represent {:.2f} ms at {} Hz (valid: 2.5/5/10/20 ms); "
                 "run the server at one of those durations",
                 static_cast<double>(session_key.packet_us) / 1000.0,
                 session_key.sample_rate);
             out.server_can = { describe_session_key(session_key),
-                "or opus at 2.5/5/10/20/40/60 ms" };
+                "or opus at 2.5/5/10/20 ms" };
             return out;
         }
         if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {

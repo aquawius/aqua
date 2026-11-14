@@ -109,6 +109,30 @@ TEST(ServerCliContractTest, CodecOptionIsParsedAndValidated)
     expect_rejected({ "--codec", "flac" }, "--codec");
 }
 
+TEST(ServerCliContractTest, OpusOnlyOpensTheProductPacketDurations)
+{
+    // 产品档位 = 2.5/5/10/20 ms（architecture.md §6.4）。40/60 ms 是编码器能力，
+    // 但不在产品选项里：必须在解析期拒绝，而不是启动后才在协商里失败。
+    for (const char* ms : { "2.5", "5", "10", "20" }) {
+        const auto ok = run_server_cli({ "--codec", "opus", "--packet-duration-ms", ms });
+        EXPECT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run)
+            << ms << " stderr: " << ok.stderr_text;
+    }
+    expect_rejected({ "--codec", "opus", "--packet-duration-ms", "40" },
+        "--packet-duration-ms");
+    expect_rejected({ "--codec", "opus", "--packet-duration-ms", "60" },
+        "--packet-duration-ms");
+    // 显式 F 走同一张菜单（48k：120/240/480/960）。
+    const auto frames_ok = run_server_cli({ "--codec", "opus", "--audio-packet-frames", "960" });
+    EXPECT_EQ(frames_ok.outcome, aqua::cli::ParseOutcome::Run)
+        << frames_ok.stderr_text;
+    expect_rejected({ "--codec", "opus", "--audio-packet-frames", "1920" },
+        "--audio-packet-frames");
+    // PCM 不受这张菜单限制。
+    const auto pcm = run_server_cli({ "--codec", "pcm", "--packet-duration-ms", "40" });
+    EXPECT_EQ(pcm.outcome, aqua::cli::ParseOutcome::Run) << pcm.stderr_text;
+}
+
 TEST(ServerCliContractTest, RejectsZeroPorts)
 {
     expect_rejected({ "--tcp-port", "0" }, "--tcp-port");

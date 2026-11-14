@@ -37,14 +37,14 @@ namespace {
 
     [[nodiscard]] bool is_opus_frame_duration(std::uint32_t packet_us) noexcept
     {
-        // Opus 只接受 2.5/5/10/20/40/60 ms。
+        // 产品档位（architecture.md §6.4）：2.5/5/10/20 ms。40/60 ms 是 codec 能力，
+        // 但不在产品可选项里——协商层必须拒绝，否则服务端会提供一条自己已声明
+        // 不支持的流。
         switch (packet_us) {
         case 2500:
         case 5000:
         case 10000:
         case 20000:
-        case 40000:
-        case 60000:
             return true;
         default:
             return false;
@@ -105,7 +105,7 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
         }
         if (!is_opus_frame_duration(key.packet_us)) {
             out.reject = StreamReject::PacketDurationUnsupported;
-            out.detail = "Opus accepts 2.5/5/10/20/40/60 ms only";
+            out.detail = "Opus accepts 2.5/5/10/20 ms only";
             return out;
         }
         if (key.opus_bitrate_kbps < caps.opus_min_kbps
@@ -172,7 +172,7 @@ NegotiationOutcome negotiate(StreamTable& table, const StreamRequest& request)
     }
     if (caps.allow_opus) {
         out.server_can.push_back(std::format(
-            "opus: {} Hz, 1-{} channels, 2.5/5/10/20/40/60 ms, {}..{} kbps",
+            "opus: {} Hz, 1-{} channels, 2.5/5/10/20 ms, {}..{} kbps",
             caps.opus_rate, caps.opus_max_channels, caps.opus_min_kbps, caps.opus_max_kbps));
     }
     out.server_can.push_back(std::format("at most {} distinct streams", caps.max_streams));

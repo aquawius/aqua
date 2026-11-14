@@ -55,6 +55,14 @@ inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 64;
         || frames == 1920 || frames == 2880;
 }
 
+// 产品档位（architecture.md §6.4）：只开放 2.5/5/10/20 ms（48k 下 120/240/480/960）。
+// 40/60 ms 是编码器能力，但只能走 SILK-only、音乐高频塌陷，且对本产品的延迟
+// 没有收益，因此服务端不提供。codec 层仍接受六档（is_valid_opus_frame_count）。
+[[nodiscard]] constexpr bool is_product_opus_frame_count(std::uint32_t frames) noexcept
+{
+    return frames == 120 || frames == 240 || frames == 480 || frames == 960;
+}
+
 class MediaEncoder {
 public:
     virtual ~MediaEncoder() = default;

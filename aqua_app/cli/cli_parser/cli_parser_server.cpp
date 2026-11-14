@@ -58,7 +58,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("dispatch-source", "Where the sender takes frames from: ring|queue. Default ring: a shared PCM block ring where each stream cuts its own frame size, which per-stream packet durations require. \"queue\" is the older single-frame-size path, kept for comparison.",
             cxxopts::value<std::string>()->default_value("ring"))
-        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20/40/60 ms; PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = auto (PCM: the largest frame that fits the 1400-byte payload budget, capped at 5 ms; Opus: 480 frames = 10 ms). Frames above the datagram budget are fragmented by the transport. Replaces --audio-packet-frames, which cannot be combined with it.",
+        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20 ms (product menu); PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = auto (PCM: the largest frame that fits the 1400-byte payload budget, capped at 5 ms; Opus: 480 frames = 10 ms). Frames above the datagram budget are fragmented by the transport. Replaces --audio-packet-frames, which cannot be combined with it.",
             cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Number of sample frames F packed into each UDP audio packet. 0 = auto (the largest value that fits in one IPv6-safe packet, typically 175 at 2ch/48kHz/s32); otherwise 16 or more, and it must still fit in one packet. F is the latency/packet-rate trade-off: it is both the granularity of the client jitter buffer and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
@@ -207,6 +207,23 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         } else {
             std::cerr << "invalid --codec: expected pcm|opus\n";
             return ParseOutcome::Error;
+        }
+        if (config.codec == audio::MediaCodecKind::Opus) {
+            // 产品档位（architecture.md §6.4）：40/60 ms 编码器支持，但产品不开放。
+            const auto is_product_ms = [](double ms) {
+                return ms == 2.5 || ms == 5.0 || ms == 10.0 || ms == 20.0;
+            };
+            if (requested_packet_ms > 0.0 && !is_product_ms(requested_packet_ms)) {
+                std::cerr << "invalid --packet-duration-ms for Opus: the product offers "
+                             "2.5/5/10/20 ms only\n";
+                return ParseOutcome::Error;
+            }
+            if (requested_packet_frames != 0
+                && !aqua::audio::is_product_opus_frame_count(requested_packet_frames)) {
+                std::cerr << "invalid --audio-packet-frames for Opus: the product offers "
+                             "120/240/480/960 frames (2.5/5/10/20 ms at 48 kHz) only\n";
+                return ParseOutcome::Error;
+            }
         }
         config.frame_count = requested_packet_frames;
         config.udp_port = result["udp-port"].as<std::uint16_t>();
