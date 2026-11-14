@@ -306,8 +306,10 @@ struct ReceivedDatagram {
     std::uint32_t ssrc = 0;
     std::uint16_t sequence = 0;
     std::uint32_t timestamp = 0;
+    std::uint8_t payload_type = 0;
     std::size_t payload_bytes = 0;
     std::uint8_t first_byte = 0;
+    std::vector<std::byte> payload;
 };
 
 // 接收端：只收、解码、记下元数据。ioc 由调用方轮询。
@@ -322,6 +324,12 @@ public:
     }
 
     [[nodiscard]] asio::ip::udp::endpoint endpoint() const { return socket_.local_endpoint(); }
+
+    [[nodiscard]] std::size_t count()
+    {
+        std::lock_guard lock(mutex_);
+        return received_.size();
+    }
 
     [[nodiscard]] std::vector<ReceivedDatagram> take()
     {
@@ -342,10 +350,11 @@ private:
                         std::lock_guard lock(mutex_);
                         received_.push_back(ReceivedDatagram {
                             frame->ssrc(), frame->rtp_sequence(), frame->timestamp(),
-                            frame->payload().size(),
+                            frame->payload_type(), frame->payload().size(),
                             frame->payload().empty()
                                 ? std::uint8_t { 0 }
-                                : std::to_integer<std::uint8_t>(frame->payload()[0]) });
+                                : std::to_integer<std::uint8_t>(frame->payload()[0]),
+                            std::vector<std::byte>(frame->payload().begin(), frame->payload().end()) });
                     }
                 }
                 if (!ec) {
@@ -530,3 +539,102 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
 }
 
 } // namespace
+
+// 同一段共享 PCM 同时供 PCM 与 Opus 两条流：每条流有自己的编码器、PT、序号，
+// 互不串包。这是"PCM 低延迟 + Opus 省带宽并存"的核心接线，不只是协商表里的一个 key。
+TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoders)
+{
+    asio::io_context ioc;
+    DatagramSink pcm_sink(ioc);
+    DatagramSink opus_sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto pcm_session = sessions->create_session();
+    const auto opus_session = sessions->create_session();
+    ASSERT_TRUE(pcm_session.has_value());
+    ASSERT_TRUE(opus_session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*pcm_session, pcm_sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+    ASSERT_EQ(sessions->on_heartbeat(*opus_session, opus_sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = true;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x2222);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+    ring.set_timestamp_base(0);
+
+    aqua::audio::AudioFrameQueue queue(4, 8, format.frame_bytes());
+    AudioNetworkDispatcher dispatcher(queue, udp,
+        aqua::audio::make_media_encoder(aqua::audio::MediaCodecKind::Pcm, format, 8));
+    dispatcher.set_block_ring(&ring, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    // 先写一段历史，让新流从"写入位置"起跑，不回头播。
+    write_frames(ring, 32, std::byte { 0x00 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)pcm_sink.take();
+    (void)opus_sink.take();
+
+    StreamKey opus_key;
+    opus_key.codec = aqua::audio::MediaCodecKind::Opus;
+    opus_key.sample_rate = 48000;
+    opus_key.channels = 1;
+    opus_key.encoding = AudioEncoding::PCM_F32LE;
+    opus_key.packet_us = 2500; // 2.5ms 产品档位 = 120 帧
+    opus_key.opus_bitrate_kbps = 64;
+
+    const auto pcm_join = table.join(pcm_key(167, 8));
+    const auto opus_join = table.join(opus_key);
+    ASSERT_EQ(pcm_join.reject, aqua::net::StreamReject::None);
+    ASSERT_EQ(opus_join.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*pcm_session, pcm_join.entry.stream_id));
+    ASSERT_TRUE(sessions->set_session_stream(*opus_session, opus_join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(30));
+
+    // 240 帧：PCM 流 30 包（8 帧/包），Opus 流 2 包（120 帧/包）。
+    write_frames(ring, 240, std::byte { 0x33 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] {
+        return pcm_sink.count() >= 30 && opus_sink.count() >= 2;
+    }, std::chrono::milliseconds(2000)))
+        << "两条流的帧没有全部发出: pcm=" << pcm_sink.count()
+        << " opus=" << opus_sink.count();
+
+    const auto pcm_packets = pcm_sink.take();
+    ASSERT_EQ(pcm_packets.size(), 30u);
+    for (const auto& packet : pcm_packets) {
+        EXPECT_EQ(packet.ssrc, pcm_join.entry.ssrc);
+        EXPECT_EQ(packet.payload_type, aqua::net::kRtpPayloadTypePcm);
+        EXPECT_EQ(packet.payload_bytes, 8u * format.frame_bytes());
+        EXPECT_EQ(packet.first_byte, 0x33u);
+    }
+
+    const auto opus_packets = opus_sink.take();
+    ASSERT_EQ(opus_packets.size(), 2u);
+    auto decoder = aqua::audio::make_media_decoder(aqua::audio::MediaCodecKind::Opus, format, 120);
+    ASSERT_NE(decoder, nullptr);
+    for (const auto& packet : opus_packets) {
+        EXPECT_EQ(packet.ssrc, opus_join.entry.ssrc);
+        EXPECT_NE(packet.ssrc, pcm_join.entry.ssrc);
+        EXPECT_EQ(packet.payload_type, aqua::net::kRtpPayloadTypeOpus);
+        EXPECT_GT(packet.payload_bytes, 0u);
+        EXPECT_NE(packet.payload_bytes, 8u * format.frame_bytes())
+            << "Opus 流不应是 PCM 直通";
+        const auto pcm = decoder->decode(packet.payload, 120);
+        EXPECT_EQ(pcm.size(), 120u * format.frame_bytes()) << "Opus 包必须解回一整槽";
+    }
+}

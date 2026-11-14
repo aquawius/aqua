@@ -12,6 +12,7 @@ find_package(Threads REQUIRED)
 
 add_executable(aqua_cli_contract_tests
         cli_endpoint_contract_test.cpp
+        cli_client_options_contract_test.cpp
         cli_server_contract_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../cli/cli_parser/cli_parser_client.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../cli/cli_parser/cli_parser_server.cpp

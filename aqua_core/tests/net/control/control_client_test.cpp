@@ -116,3 +116,22 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
     EXPECT_EQ(future.get(), net::ControlClient::KeepaliveStatus::SessionGone);
     client.stop_keepalive();
 }
+
+TEST(ControlClientTest, ARefusedHandshakeMapsToRejected)
+{
+    // 同一连接上第二次 Connect 会被服务端拒绝（连接已有会话）。客户端必须把
+    // 非 OK 的 ConnectAck 映射成 Rejected，而不是当成连接错误或成功。
+    // 拒绝的结构化内容（reason/server_can）由控制协议测试单独钉住。
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    const auto first = client.connect("client-probe", 0);
+    ASSERT_TRUE(first.has_value()) << net::control_client_error_name(first.error());
+
+    const auto second = client.connect("client-probe", 0);
+    ASSERT_FALSE(second.has_value());
+    EXPECT_EQ(second.error(), net::ControlClientError::Rejected);
+    EXPECT_EQ(fixture.sessions.session_count(), 1u) << "拒绝不应留下第二个会话";
+}

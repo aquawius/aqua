@@ -148,3 +148,84 @@ TEST(ServerCliContractTest, RemovedGrpcOptionsAreRejected)
         EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Error) << option;
     }
 }
+
+// 播放/打包相关默认值：0 = codec 产品默认（PCM 2ms / Opus 5ms），由服务端在
+// 启动期按 codec 解析；CLI 不在这里替它猜帧数。
+TEST(ServerCliContractTest, AudioDefaultsAreCodecDerived)
+{
+    const auto result = run_server_cli({});
+    ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+    EXPECT_DOUBLE_EQ(result.config.packet_duration_ms, 0.0);
+    EXPECT_EQ(result.config.frame_count, 0u);
+    EXPECT_TRUE(result.config.dispatch_from_block_ring);
+    EXPECT_EQ(result.config.capture.source, aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK);
+    EXPECT_EQ(result.config.audio_queue_capacity_slots,
+        aqua::config::DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS);
+    EXPECT_EQ(result.config.session_timeout.count(),
+        aqua::config::SESSION_TIMEOUT.count());
+    EXPECT_EQ(result.config.session_reap_interval.count(),
+        aqua::config::SESSION_REAP_INTERVAL.count());
+}
+
+TEST(ServerCliContractTest, ExplicitPacketDurationReachesTheConfig)
+{
+    const auto result = run_server_cli({ "--packet-duration-ms", "2.5" });
+    ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+    EXPECT_DOUBLE_EQ(result.config.packet_duration_ms, 2.5);
+}
+
+TEST(ServerCliContractTest, PacketDurationAndExplicitFramesAreMutuallyExclusive)
+{
+    expect_rejected({ "--packet-duration-ms", "5", "--audio-packet-frames", "240" },
+        "mutually exclusive");
+    expect_rejected({ "--packet-duration-ms", "-1" }, "packet-duration-ms");
+    expect_rejected({ "--packet-duration-ms", "101" }, "packet-duration-ms");
+}
+
+TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
+{
+    // 2000 帧 stereo f32 = 16000B > 8 KiB 帧上限（分片前的硬约束）。
+    expect_rejected({ "--audio-packet-frames", "2000", "--audio-encoding", "f32",
+                        "--audio-channels", "2", "--audio-sample-rate", "48000" },
+        "frame ceiling");
+    expect_rejected({ "--audio-packet-frames", "8" }, "audio-packet-frames");
+
+    const auto ok = run_server_cli({ "--audio-packet-frames", "200", "--audio-encoding", "f32",
+        "--audio-channels", "2", "--audio-sample-rate", "48000" });
+    ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
+    EXPECT_EQ(ok.config.frame_count, 200u);
+}
+
+TEST(ServerCliContractTest, DispatchSourceAndCaptureModeAreValidated)
+{
+    const auto queue = run_server_cli({ "--dispatch-source", "queue" });
+    ASSERT_EQ(queue.outcome, aqua::cli::ParseOutcome::Run) << queue.stderr_text;
+    EXPECT_FALSE(queue.config.dispatch_from_block_ring);
+    expect_rejected({ "--dispatch-source", "pull" }, "dispatch-source");
+
+    const auto input = run_server_cli({ "--capture", "input" });
+    ASSERT_EQ(input.outcome, aqua::cli::ParseOutcome::Run) << input.stderr_text;
+    EXPECT_EQ(input.config.capture.source, aqua::audio::AudioCaptureSource::INPUT_DEVICE);
+    expect_rejected({ "--capture", "mix" }, "capture");
+}
+
+TEST(ServerCliContractTest, QueueCapacityAndSessionTimersAreBounded)
+{
+    expect_rejected({ "--audio-queue-capacity", "8" }, "audio-queue-capacity");
+    expect_rejected({ "--audio-queue-capacity", "4097" }, "audio-queue-capacity");
+    expect_rejected({ "--session-timeout-ms", "0" }, "session-timeout-ms");
+    expect_rejected({ "--session-reap-interval-ms", "0" }, "session-reap-interval-ms");
+
+    const auto ok = run_server_cli({ "--audio-queue-capacity", "96" });
+    ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
+    EXPECT_EQ(ok.config.audio_queue_capacity_slots, 96u);
+}
+
+TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)
+{
+    expect_rejected({ "--codec", "flac" }, "invalid --codec");
+    // 编码/声道/采样率必须成组出现。
+    expect_rejected({ "--audio-encoding", "f32" }, "audio-encoding");
+    expect_rejected({ "--audio-encoding", "f32", "--audio-channels", "2" },
+        "audio-encoding");
+}

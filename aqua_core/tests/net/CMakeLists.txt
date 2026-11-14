@@ -31,6 +31,7 @@ set(AQUA_NET_TEST_SOURCES
         session/session_manager_test.cpp
         session/stream_profile_test.cpp
         runtime/audio_network_dispatcher_test.cpp
+        runtime/packet_geometry_test.cpp
         runtime/runtime_state_test.cpp
         runtime/server_runtime_config_test.cpp
         runtime/server_runtime_diagnostics_test.cpp

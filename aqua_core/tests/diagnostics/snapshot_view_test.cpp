@@ -113,3 +113,44 @@ TEST(SnapshotViewClientTest, PlayoutCountersRenderAsTotals)
     EXPECT_NE(second.find("miss=7/"), std::string::npos) << second;
 }
 
+
+// 播放窗口块必须把"锚定 / 容量 / lead / target / 重锚 / 倍率 / 解码 / 分类计数"
+// 全部渲染出来；退役的 marker 计数（恒 0）不再出现——它只会让读者找不存在的信号。
+TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
+{
+    aqua::diagnostics::ClientDiagnosticsSnapshot s { };
+    s.playout.enabled = true;
+    s.playout.anchored = true;
+    s.playout.capacity_slots = 55;
+    s.playout.packet_ms = 2.0;
+    s.playout.lead_slots = 10;
+    s.playout.lead_ms = 18.2;
+    s.playout.target_slots = 11;
+    s.playout.target_ms = 22.0;
+    s.playout.epoch = 3;
+    s.playout.reanchor_count = 2;
+    s.playout.rate_ratio = 1.01;
+    s.playout.decode_p99_us = 70.0;
+    s.playout.late = 4;
+    s.playout.out_of_window = 2;
+    s.playout.plc_slots = 3;
+    s.playout.fill_slots = 5;
+    s.playout.missing_slots = 6;
+
+    ClientSnapshotView view;
+    const auto block = view.render_playout(s);
+    EXPECT_NE(block.find("on=true"), std::string::npos) << block;
+    EXPECT_NE(block.find("anchored=true"), std::string::npos) << block;
+    EXPECT_NE(block.find("cap=55"), std::string::npos) << block;
+    EXPECT_NE(block.find("lead=10(18.2ms)"), std::string::npos) << block;
+    EXPECT_NE(block.find("tgt=11(22.0ms)"), std::string::npos) << block;
+    EXPECT_NE(block.find("epoch=3"), std::string::npos) << block;
+    EXPECT_NE(block.find("reanc=2/"), std::string::npos) << block;
+    EXPECT_NE(block.find("ratio=1.01000"), std::string::npos) << block;
+    EXPECT_NE(block.find("dec_p99_us=70.0"), std::string::npos) << block;
+    EXPECT_NE(block.find("late=4/"), std::string::npos) << block;
+    EXPECT_NE(block.find("oow=2/"), std::string::npos) << block;
+    EXPECT_NE(block.find("plc=3/"), std::string::npos) << block;
+    EXPECT_NE(block.find("fill=5/"), std::string::npos) << block;
+    EXPECT_EQ(block.find("mk="), std::string::npos) << "退役的 marker 计数不应再渲染: " << block;
+}

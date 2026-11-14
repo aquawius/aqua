@@ -135,7 +135,7 @@ struct ServerFixture {
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
         bool negotiate = false, std::uint32_t frame_count = kFrameCount,
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
-        std::uint32_t sample_rate = 48000)
+        std::uint32_t sample_rate = 48000, bool per_stream_duration = false)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -152,6 +152,7 @@ struct ServerFixture {
             net::ServerCapabilities caps;
             caps.allow_pcm = true;
             caps.allow_opus = true;
+            caps.per_stream_packet_duration = per_stream_duration;
             streams.emplace(caps, 0x5A17u);
             config.streams = &*streams;
         }
@@ -578,4 +579,74 @@ TEST(ControlServerTest, V6OnlyListenerDoesNotAcceptV4)
     // ……而 v4 客户端连同一端口应当被拒（没有 v4 listener，不是"降级接受"）。
     Probe v4(fixture.server->bound_port(), false);
     EXPECT_FALSE(v4.connected());
+}
+
+// 块环模式下，第二条流可以有自己的打包时长：ack 必须回报**这条流**的 F，
+// 而不是会话的 F（报错会让客户端的播放在错误帧长上跑）。
+TEST(ControlServerTest, PerStreamPacketDurationIsReportedBackPerStream)
+{
+    ServerFixture fixture;
+    // 会话 5 ms = 240 帧；允许每流不同帧长（ring 模式）。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "wants-2ms";
+    request.desired.codec = 1; // PCM
+    request.desired.encoding = 3; // f32，与会话一致
+    request.desired.packet_us = 2000;
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+    EXPECT_EQ(ack.frame_count, 96u) << "ack 必须回报 2 ms 流的 F，而不是会话的 240";
+    EXPECT_EQ(ack.packet_us, 2000u);
+    EXPECT_EQ(ack.codec, 0u) << "PCM 的线上值 = 枚举 0";
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    EXPECT_EQ(fixture.streams->snapshot().front().frame_count, 96u);
+}
+
+// 请求一个"编码上合法、但不在产品菜单"的时长：拒绝原因必须具体到 Opus 档位，
+// 并给出服务端实际能跑的会话配置（这正是 CLI 日志里要展示的内容）。
+TEST(ControlServerTest, NonProductOpusDurationKeepsTheSpecificRejection)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "wants-3ms-opus";
+    request.desired.codec = 2; // Opus
+    request.desired.encoding = 3; // f32，与会话一致（否则会先被编码不匹配拦住）
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 3000; // 3 ms：codec 能表达，产品不开放
+    request.desired.opus_bitrate_kbps = 64;
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported));
+    EXPECT_NE(ack.detail.find("2.5/5/10/20"), std::string::npos) << ack.detail;
+    ASSERT_FALSE(ack.server_can.empty());
+    EXPECT_NE(ack.server_can.front().find("opus"), std::string::npos) << ack.server_can.front();
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
 }

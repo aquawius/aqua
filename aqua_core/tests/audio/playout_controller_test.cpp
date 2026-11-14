@@ -182,6 +182,10 @@ TEST(PlayoutControllerTest, RejectsInvalidConfiguration)
         AudioError::InvalidArgument);
     EXPECT_EQ(PlayoutController::create(8, kFrameCount, 0, std::byte { 0 }).error(),
         AudioError::InvalidArgument);
+    // 4 槽是结构性下限（几何地板 + 1 还要留抖动吸收空间）：3 槽必须拒绝。
+    EXPECT_EQ(PlayoutController::create(3, kFrameCount, kFrameBytes, std::byte { 0 }).error(),
+        AudioError::InvalidArgument);
+    EXPECT_TRUE(PlayoutController::create(4, kFrameCount, kFrameBytes, std::byte { 0 }).has_value());
 }
 
 // 顺序到达：输出必须与输入逐字节相同，且没有任何缺包/marker 计数。
