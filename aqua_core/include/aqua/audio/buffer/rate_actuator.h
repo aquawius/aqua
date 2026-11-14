@@ -13,8 +13,9 @@
 //   速率（ratio）       = 执行器：把 lead 平滑地拉回 target
 //   跳槽（skip/repeat）  = 兜底：重锚 / 切设备 / 大空洞
 //
-// 控制律：死区内不动（避免在目标附近来回抖），死区外 PI，输出限幅 ±max_ratio，
-// 斜率限幅（每秒最多改变多少速度）防止在抖动下"抽搐"。
+// 控制律：死区内不动（避免在目标附近来回抖），死区外**纯比例**，输出限幅
+// ±max_ratio，斜率限幅（每秒最多改变多少速度）防止在抖动下"抽搐"。
+// 刻意不用积分项：实测 PI 会在 30s 周期上振荡，纯比例 + 斜率限幅更稳。
 //
 // 线程契约：只在 pull（消费）线程调用；无分配、无锁、无日志。
 
@@ -56,7 +57,6 @@ public:
 
     void reset() noexcept
     {
-        integral_ = 0.0;
         ratio_ = 1.0;
     }
 
@@ -64,12 +64,10 @@ public:
 
     [[nodiscard]] double ratio() const noexcept { return ratio_; }
     [[nodiscard]] bool active() const noexcept { return ratio_ != 1.0; }
-    [[nodiscard]] double integral() const noexcept { return integral_; }
     [[nodiscard]] const RateActuatorConfig& config() const noexcept { return config_; }
 
 private:
     RateActuatorConfig config_ { };
-    double integral_ = 0.0; // ms·s
     double ratio_ = 1.0;
 };
 

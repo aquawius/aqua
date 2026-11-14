@@ -570,10 +570,12 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    // 切换事务的生产者空档：丢弃属于旧设备的半个 pending 帧（保留 sequence，
-    // 时间线不变式）。CaptureManager 不认识时间线，由 runtime 在此挂钩。
+    // 切换事务的生产者空档：把旧流的半帧用静音补满（时间线连续、seq 不跳），
+    // 并解除墙钟锚点——新设备首块重新锚定。
     capture_manager_->set_producer_gap_hook([this]() noexcept {
-        timeline_.discard_pending();
+        timeline_.close_stream([this](const audio::AudioFrame& frame) noexcept {
+            deliver_timeline_frame(frame, 0);
+        });
     });
 
     // 逐族绑定：两个 socket 共用同一端口。v6 socket 保持 v6_only=true —— 这既是
@@ -732,10 +734,7 @@ bool ServerRuntime::start()
         // 放开多流之后这里不需要再改。
         dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
     }
-    // TCP 媒体通道的单帧上限：与 UDP 的 payload 预算同源，两种传输共用一套帧格式。
-    // 头长度必须用**音频头**（12 + 2 字节分片头），否则 TCP 侧会少算两个字节的长度上限。
-    control_config.max_media_frame_bytes = static_cast<std::uint16_t>(
-        net::kAudioHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+    // 控制面不承载媒体：音频只走 UDP（architecture.md §5.1）。
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("ServerRuntime: control plane failed to start: {}",
@@ -1167,50 +1166,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         }
     }
     timeline_.push(converted, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
-        // 入队时刻（ns）：dispatcher 取帧开始处理时用它计算 handoff/pacing 等待。
-        const auto enqueue_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
-        if (block_ring_.has_value()) {
-            // 环模式：帧不进队列，dispatcher 按流自己的帧长从环里切。
-            (void)block_ring_->write(frame.data);
-            // 账本的 blk：块首样本被采集 → 此刻写入环。ring 路径没有"入队"这一步，
-            // 但块龄仍然是"引擎块大小对延迟的直接贡献"，必须记。
-            if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
-                dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
-            }
-            dispatcher_.publish_from_realtime(true);
-            return;
-        }
-        const auto result = frame_queue_.push(frame, enqueue_ns);
-#if AQUA_SERVER_RT_DEBUG_LOG
-        log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",
-            frame.sequence, frame.data.size(),
-            result.accepted ? 1 : 0, frame_queue_.size_slots());
-        if (!result.accepted) {
-            const auto now_ns = enqueue_ns;
-            if (!queue_overflow_logged || now_ns - queue_overflow_log_ns >= 1'000'000'000) {
-                log_warn_fmt("ServerRT handoff queue overflow ({}: seq={} queue_depth={}/{} "
-                             "dropped_total={})",
-                    queue_overflow_logged ? "throttled 1/s" : "first", frame.sequence,
-                    frame_queue_.size_slots(), frame_queue_.capacity_slots(),
-                    frame_queue_.dropped_frames());
-                queue_overflow_logged = true;
-                queue_overflow_log_ns = now_ns;
-            }
-        }
-#endif
-        if (result.accepted) {
-            // 入队时深度（producer 视角，push 之后的游标快照）。与出队深度分开记，
-            // 两者之差就是"这一帧在队列里停留期间又被追加了多少"。
-            dispatcher_.note_enqueue_depth(result.depth_before_slots, result.depth_after_slots);
-            // 块龄：从块首样本被采集到此刻入队。这是"引擎块大小"对延迟的直接贡献。
-            if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
-                dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
-            }
-            dispatcher_.publish_from_realtime(result.should_notify);
-        }
+        deliver_timeline_frame(frame, block_qpc_ns);
     });
 #if AQUA_SERVER_RT_DEBUG_LOG
     log_trace_fmt("ServerRT packetized: cut={} packets pending_leftover={}B",
@@ -1232,6 +1188,56 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         }
     }
 #endif
+}
+
+void ServerRuntime::deliver_timeline_frame(const audio::AudioFrame& frame,
+    std::uint64_t block_qpc_ns) noexcept
+{
+
+    // 入队时刻（ns）：dispatcher 取帧开始处理时用它计算 handoff/pacing 等待。
+    const auto enqueue_ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    if (block_ring_.has_value()) {
+        // 环模式：帧不进队列，dispatcher 按流自己的帧长从环里切。
+        (void)block_ring_->write(frame.data);
+        // 账本的 blk：块首样本被采集 → 此刻写入环。ring 路径没有"入队"这一步，
+        // 但块龄仍然是"引擎块大小对延迟的直接贡献"，必须记。
+        if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
+            dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
+        }
+        dispatcher_.publish_from_realtime(true);
+        return;
+    }
+    const auto result = frame_queue_.push(frame, enqueue_ns);
+#if AQUA_SERVER_RT_DEBUG_LOG
+    log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",
+        frame.sequence, frame.data.size(),
+        result.accepted ? 1 : 0, frame_queue_.size_slots());
+    if (!result.accepted) {
+        const auto now_ns = enqueue_ns;
+        if (!queue_overflow_logged || now_ns - queue_overflow_log_ns >= 1'000'000'000) {
+            log_warn_fmt("ServerRT handoff queue overflow ({}: seq={} queue_depth={}/{} "
+                         "dropped_total={})",
+                queue_overflow_logged ? "throttled 1/s" : "first", frame.sequence,
+                frame_queue_.size_slots(), frame_queue_.capacity_slots(),
+                frame_queue_.dropped_frames());
+            queue_overflow_logged = true;
+            queue_overflow_log_ns = now_ns;
+        }
+    }
+#endif
+    if (result.accepted) {
+        // 入队时深度（producer 视角，push 之后的游标快照）。与出队深度分开记，
+        // 两者之差就是"这一帧在队列里停留期间又被追加了多少"。
+        dispatcher_.note_enqueue_depth(result.depth_before_slots, result.depth_after_slots);
+        // 块龄：从块首样本被采集到此刻入队。这是"引擎块大小"对延迟的直接贡献。
+        if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
+            dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
+        }
+    dispatcher_.publish_from_realtime(result.should_notify);
+    }
 }
 
 void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexcept
@@ -1517,7 +1523,16 @@ void ServerRuntime::schedule_reap(const std::shared_ptr<ReapState>& reap,
                 return;
             }
             self->check_udp_receive_health(*reap, interval);
-            self->sessions_->remove_expired_sessions(timeout);
+            // 超时 session 必须连同它的流引用一起释放：只删 session 不 leave 流，
+            // 每次客户端消失都会永久占掉一个流槽（max_streams 用尽后新配置全部被拒）。
+            const auto expired = self->sessions_->remove_expired_sessions(timeout);
+            if (self->stream_table_) {
+                for (const auto& info : expired) {
+                    if (info.stream_id != 0) {
+                        (void)self->stream_table_->leave(info.stream_id);
+                    }
+                }
+            }
             // 队列深度峰值：在这里（reap strand，固定 200ms 周期）结算"上一个窗口的
             // 峰值"，而不是在快照里做——重置必须与读者无关。
             {

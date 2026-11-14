@@ -22,7 +22,7 @@ enum class AudioBlockFlag : std::uint32_t {
     Silent = 1U << 0, // 内容为数字静音（WASAPI AUDCLNT_BUFFERFLAGS_SILENT）
     DataDiscontinuity = 1U << 1, // 引擎告知后续音频与之前不连续（切歌等）
     // 源静默 tick：data 为空，只有 qpc_ns 有意义。语义是"这段时间源没有产生样本"，
-    // 由 CaptureTimeline 翻译成等长的静音时间线标记（S6）。backend 不合成样本。
+    // 由 CaptureTimeline 按墙钟节奏合成等长的静音样本。backend 不合成样本。
     TimelineTick = 1U << 2,
 };
 

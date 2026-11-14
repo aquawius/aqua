@@ -10,9 +10,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/diagnostics/lead_trend.h"
-#include "aqua/audio/buffer/jitter_buffer.h"
 #include "aqua/audio/buffer/jitter_estimator.h"
-#include "aqua/audio/buffer/target_controller.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback_config.h"
@@ -27,7 +25,6 @@
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"
-#include "aqua/net/packet_store_audit.h"
 #include "aqua/audio/playback/playout_controller.h"
 #include "aqua/runtime/runtime_config.h"
 #include "aqua/runtime/runtime_state.h"
@@ -128,21 +125,6 @@ struct ClientRuntimeConfig {
     // 日志"这条不变量的前提，不要改成跟随 --log-level。
     // 音量：274 包/s（48k/175 帧）≈ 1.5MB/min ≈ 90MB/h，建议配合 --log-file。
     bool jb_packet_trace = false;
-    // PacketStore 影子对账（--packet-store-audit，默认关）：把每个收到的包另存一份到
-    // net::PacketStore 并逐字节比对，用于迁移前证明新存储的序号落点、payload 归属
-    // 与分类跟现路径一致。不参与任何播放决定；关闭时零开销。
-    bool packet_store_audit = false;
-    // 播放侧逐槽对账（--playout-store-check，默认关）：以 JB 自己播出的序号为键，
-    // 去 store 里取同一个包、逐字节比较。验证的是"store 能取代 JB 的存储"，
-    // 但不改变任何播放决定（输出仍来自 JB）。只对 PCM identity 会话有意义。
-    bool playout_store_check = false;
-    // 播放由 PlayoutController 承担，PacketStore 是唯一持时窗口：JB 不接收数据也不参与播放
-    // （不得存在第二个持时窗口）。P3.60 起这是**默认路径**，PCM 与 Opus 都走它（Opus 要求
-    // 有可用解码器），速率环也照常工作——重采样在 store 之后，store 里的字节仍是唯一真相。
-    // 回到旧路径只有 --legacy-jitter-buffer；GUI 没有 CLI，因此它永远跑这条路。
-    // P3.60：默认由 PacketStore 持时并播放。JitterBuffer 保留为旧路径（离线对账与逃生用），
-    // 由 --legacy-jitter-buffer 启用；GUI 没有 CLI，因此它直接跑 store 路径。
-    bool playout_from_store = true;
 
     // 握手时表达的流偏好（V4 P3）。0 = 不指定：跟随服务端当前配置（旧行为）。
     // 只想换 codec 时只填 request_codec，几何由服务端补齐。
@@ -233,12 +215,6 @@ public:
             return net::ConnectResult { };
         }
     }
-    [[nodiscard]] double jb_water_level() const noexcept;
-    [[nodiscard]] std::uint32_t jb_used_slots() const noexcept;
-    [[nodiscard]] std::uint32_t jb_capacity_slots() const noexcept;
-    [[nodiscard]] std::uint64_t jb_reanchor_count() const noexcept;
-    [[nodiscard]] std::uint64_t jb_reanchor_sanity_rejections() const noexcept;
-    [[nodiscard]] std::uint64_t jb_last_reanchor_sequence() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_ack_count() const noexcept { return udp_.heartbeat_ack_count(); }
     [[nodiscard]] std::uint32_t heartbeat_ack_misses() const noexcept { return udp_.consecutive_heartbeat_ack_misses(); }
     [[nodiscard]] std::int64_t heartbeat_ack_age_ms() const noexcept { return udp_.heartbeat_ack_age_ms(); }
@@ -257,22 +233,6 @@ public:
     [[nodiscard]] std::uint64_t udp_non_audio_datagrams() const noexcept { return udp_.non_audio_datagrams(); }
     [[nodiscard]] std::uint64_t udp_heartbeat_handshake_send_attempts() const noexcept { return udp_.heartbeat_handshake_send_attempts(); }
     [[nodiscard]] std::uint64_t udp_heartbeat_ack_miss_events() const noexcept { return udp_.heartbeat_ack_miss_events(); }
-    [[nodiscard]] std::uint64_t jb_push_accepted() const noexcept;
-    [[nodiscard]] std::uint64_t jb_push_rejected() const noexcept;
-    [[nodiscard]] std::uint64_t jb_push_rejected_late() const noexcept;
-    [[nodiscard]] std::uint64_t jb_push_rejected_slot_busy() const noexcept;
-    [[nodiscard]] std::uint64_t jb_push_rejected_invalid() const noexcept;
-    [[nodiscard]] std::uint64_t jb_push_rejected_sanity() const noexcept;
-    [[nodiscard]] std::uint64_t jb_pull_calls() const noexcept;
-    [[nodiscard]] std::uint64_t jb_pull_frames() const noexcept;
-    [[nodiscard]] std::uint64_t jb_pull_silence_frames() const noexcept;
-    [[nodiscard]] std::uint64_t jb_fill_episodes() const noexcept;
-    [[nodiscard]] std::uint64_t jb_fill_corrected_slots() const noexcept;
-    [[nodiscard]] std::uint64_t jb_drop_episodes() const noexcept;
-    [[nodiscard]] std::uint64_t jb_drop_skipped_slots() const noexcept;
-    [[nodiscard]] std::uint64_t jb_splice_events() const noexcept;
-    [[nodiscard]] std::uint64_t jb_reanchor_requests() const noexcept;
-    [[nodiscard]] std::uint64_t jb_reanchor_cancels() const noexcept;
     [[nodiscard]] std::uint64_t playback_pull_calls() const noexcept;
     [[nodiscard]] std::uint64_t playback_pull_frames() const noexcept;
     [[nodiscard]] std::uint64_t playback_pull_silence_frames() const noexcept;
@@ -389,7 +349,6 @@ private:
     void enter_stopped() noexcept;
     void on_playback_event(const audio::AudioStreamEvent& event) noexcept;
     void on_network_liveness_failure(std::uint32_t consecutive_misses) noexcept;
-    void on_reanchor_sanity_failure(std::uint64_t rejections) noexcept;
     // 控制面死亡（proto keepalive 首次非 Ok：传输中断或会话已不在）：
     // 直接 Degraded（supervision 观察到后 stop + 退出），不重试。
     void on_control_plane_dead(net::ControlClient::KeepaliveStatus status) noexcept;
@@ -418,16 +377,11 @@ private:
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。
     audio::StorePlaybackStage store_stage_;
-    audio::RateActuator rate_actuator_;
-    audio::StreamResampler rate_resampler_;
-    std::vector<std::byte> rate_scratch_;
-    std::chrono::steady_clock::time_point last_rate_pull_ { };
     bool rate_control_enabled_ = false;
     double packet_ms_ = 0.0;
     // 源帧积分器：每拍累加 k/ratio，取整后作为这一拍从 JB 拉的帧数。
     // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
     // 等于 0.9% 的消费抖动，比它要修正的时钟偏差还大。
-    double rate_source_accum_ = 0.0;
     // 端到端延迟的客户端侧统计（doc §7.11）：到达 → 开播的等待时长。
     // RT 线程只做无锁累加（1ms 桶直方图 + 原子计数），诊断线程读取后清零。
     static constexpr std::size_t kAgeBuckets = 128; // 0..126ms 逐毫秒，127 = ≥127ms
@@ -446,22 +400,17 @@ private:
     mutable diagnostics::LeadTrend lead_trend_;
     // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
     mutable std::chrono::steady_clock::time_point anchor_at_ { };
-    // 速率控制路径的 scratch 溢出次数：RT 线程不允许扩容，超界退回直通并计数。
-    std::atomic<std::uint64_t> rate_scratch_overflow_ { 0 };
     // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
     std::vector<std::byte> silence_slot_;
     net::UdpClient udp_;
-    // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM，再交给 JitterBuffer。
+    // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
     std::unique_ptr<audio::MediaDecoder> decoder_;
-    std::shared_ptr<audio::JitterBuffer> jb_;
-    // P1.2 影子对账（配置开启时创建）。与 decoder_/jb_ 同属接收串行域，
-    // 但只被 push_received_frame 只读访问，不改变任何播放结果。
-    std::unique_ptr<net::PacketStoreAudit> packet_store_audit_;
-    // 播放侧对账（配置开启且为 PCM identity 时创建）。
-    std::unique_ptr<audio::PlayoutController> playout_check_;
-    // --playout-store 时的真实播放器（与 playout_check_ 互斥使用）。
+    // 唯一持时窗口与播放器（PacketStore + PlayoutController）。
     std::unique_ptr<audio::PlayoutController> playout_store_;
+    // 窗口几何（start 时按会话格式解析一次）。
+    std::uint32_t playout_capacity_slots_ = 0;
+    double playout_initial_target_ms_ = 0.0;
     mutable std::atomic<std::uint64_t> psv_silence_ { 0 };
     mutable std::atomic<std::uint64_t> psv_missing_ { 0 };
     mutable std::atomic<std::uint64_t> psv_marker_ { 0 };
@@ -474,18 +423,10 @@ private:
     mutable std::atomic<std::uint64_t> psv_decode_fail_ { 0 };
     // 开播跳槽的 info 日志只打一次（诊断线程）。
     mutable bool start_skip_logged_ = false;
-    // 对账窗口计数（RT 线程写、诊断线程读）。
-    mutable std::atomic<std::uint64_t> psc_slots_ { 0 };
-    mutable std::atomic<std::uint64_t> psc_same_ { 0 };
-    mutable std::atomic<std::uint64_t> psc_diff_ { 0 };
-    mutable std::atomic<std::uint64_t> psc_absent_ { 0 };
     // Phase 0 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。
     std::shared_ptr<audio::JitterEstimator> estimator_;
-    // Phase 1 自适应 target（jb_adaptive_target 开时创建）：同 strand 上
-    // estimator → controller → jb.set_target_slots() 链路。
-    std::shared_ptr<audio::TargetController> controller_;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。

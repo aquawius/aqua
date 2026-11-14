@@ -1071,7 +1071,6 @@ void draw_stats_tab(const UiState& s)
             ImGui::EndTable();
         }
         ImGui::TextDisabled("默认路径（PacketStore 持时 + 播放）；JB 只是空转的影子，不持时也不播放。");
-        ImGui::TextDisabled("回退旧路径需命令行：--legacy-jitter-buffer");
     }
 
     // ---- 输出设备（后端能力 + 输出侧延迟 + 事件卫生）----

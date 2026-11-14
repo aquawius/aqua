@@ -105,16 +105,24 @@ bool FrameAssembler::mark_received(Slot& slot, std::uint8_t index) noexcept
     return true;
 }
 
-std::uint64_t FrameAssembler::frame_index_for(std::uint32_t timestamp) noexcept
+std::optional<std::uint64_t> FrameAssembler::frame_index_for(std::uint32_t timestamp) noexcept
 {
     const std::uint64_t ext = extend_rtp_timestamp(last_timestamp_ext_, timestamp);
-    // 只在成功时推进基准：丢帧不会让后续帧的下标漂移（时间戳本身连续）。
-    last_timestamp_ext_ = ext;
+    // 展开基准只前进：迟到包不得把它写小。否则回绕边界附近的一个迟到包会让
+    // **下一帧**失去周期信息（raw 看起来只是小倒退），被映射到错误的周期。
+    if (!last_timestamp_ext_.has_value() || ext > *last_timestamp_ext_) {
+        last_timestamp_ext_ = ext;
+    }
     if (config_.frame_count == 0) {
         return ext;
     }
     if (!base_timestamp_ext_.has_value()) {
         base_timestamp_ext_ = ext;
+    }
+    // 早于本流首帧的包是陈旧的：无符号相减会得到一个巨大的下标，看起来像
+    // "时间线向前跳了几百万帧"，足以误触一次重锚。直接丢弃。
+    if (ext < *base_timestamp_ext_) {
+        return std::nullopt;
     }
     // 减去首帧的扩展 timestamp 再除：RTP timestamp 起点随机，直接除会把连续几帧
     // 映射到同一个下标（余数），store 随后把它们当成重复包拒收——症状是"帧都在、
@@ -136,8 +144,12 @@ std::optional<AssembledFrame> FrameAssembler::push(
 
     // 单分片（绝大多数包）：不进入 in-flight 表，直接返回。
     if (frag_count == 1) {
+        const auto index = frame_index_for(frame.timestamp());
+        if (!index) {
+            return std::nullopt;
+        }
         AssembledFrame out;
-        out.frame_index = frame_index_for(frame.timestamp());
+        out.frame_index = *index;
         out.timestamp = frame.timestamp();
         out.ssrc = frame.ssrc();
         out.payload_type = frame.payload_type();
@@ -164,9 +176,15 @@ std::optional<AssembledFrame> FrameAssembler::push(
     }
 
     // 偏移由下标决定：除最后一片外发送端都会发满一个 datagram 的 payload 预算。
+    // 这条是重组正确性的前提——短的非末片会在缓冲里留下空洞，而空洞里的旧字节
+    // 会被当成这一帧的样本交给播放器（听起来像一段随机噪声，且计数上"收齐了"）。
+    const auto payload = frame.payload();
+    if (frag_index + 1 < frag_count && payload.size() != config::UDP_AUDIO_PAYLOAD_BYTES) {
+        clear(*slot);
+        return std::nullopt;
+    }
     const std::size_t offset
         = static_cast<std::size_t>(frag_index) * config::UDP_AUDIO_PAYLOAD_BYTES;
-    const auto payload = frame.payload();
     if (offset + payload.size() > config_.max_frame_bytes) {
         clear(*slot);
         return std::nullopt;
@@ -181,8 +199,13 @@ std::optional<AssembledFrame> FrameAssembler::push(
         return std::nullopt;
     }
 
+    const auto index = frame_index_for(slot->timestamp);
+    if (!index) {
+        clear(*slot);
+        return std::nullopt;
+    }
     AssembledFrame out;
-    out.frame_index = frame_index_for(slot->timestamp);
+    out.frame_index = *index;
     out.timestamp = slot->timestamp;
     out.ssrc = slot->ssrc;
     out.payload_type = slot->payload_type;

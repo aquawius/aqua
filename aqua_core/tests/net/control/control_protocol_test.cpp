@@ -369,7 +369,6 @@ namespace net = aqua::net;
 using net::decode_message;
 using net::encode_message;
 using net::kFrameHeaderBytes;
-using net::MediaFrame;
 using net::MediaReadyResponse;
 using net::MediaSubscribeRequest;
 using net::MessageType;
@@ -407,26 +406,6 @@ TEST(ControlProtocolTest, MediaReadyRoundTrip)
     EXPECT_EQ(out.status, StatusCode::Ok);
     EXPECT_EQ(out.max_frame_bytes, 1412);
     EXPECT_EQ(out.detail, "ok");
-}
-
-TEST(ControlProtocolTest, MediaFrameBodyIsTheRawRtpFrame)
-{
-    const std::array<std::byte, 4> rtp { std::byte { 0x80 }, std::byte { 0x60 }, std::byte { 0x01 },
-        std::byte { 0x02 } };
-    const auto wire = encode_message(MediaFrame { std::vector<std::byte>(rtp.begin(), rtp.end()) });
-    const auto header = parse_header(std::span<const std::byte, kFrameHeaderBytes>(wire.data(), kFrameHeaderBytes));
-    ASSERT_TRUE(header.has_value());
-    EXPECT_EQ(header->type, MessageType::Media);
-    EXPECT_EQ(header->body_len, rtp.size()) << "媒体帧的 body 就是 RTP 字节，没有额外封装";
-
-    MediaFrame out;
-    ASSERT_TRUE(decode_message(std::span<const std::byte>(wire).subspan(kFrameHeaderBytes), out));
-    ASSERT_EQ(out.frame.size(), rtp.size());
-    EXPECT_TRUE(out.frame == std::vector<std::byte>(rtp.begin(), rtp.end()));
-
-    // 空媒体帧不成立：源静默由 PT=98 表达，而不是零字节。
-    MediaFrame empty;
-    EXPECT_FALSE(decode_message({ }, empty));
 }
 
 // ---- 握手协商字段（v3）----

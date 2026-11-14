@@ -218,3 +218,25 @@ TEST(PacketStoreTest, ResetStartsANewEpoch)
     EXPECT_EQ((*store)->push(make_input(50, payload)), PacketStorePushResult::Accepted);
     EXPECT_EQ((*store)->pull(50).kind, PacketStorePullKind::Packet);
 }
+
+// 后退重锚：长停顿恢复后播放头领先于发送端，新到的包全是 Late。允许消费者把
+// floor 放回去，让同一条连续时间线上的包重新进入窗口（否则流永久静音）。
+TEST(PacketStoreTest, FloorCanMoveBackwardToRecoverFromALateBurst)
+{
+    auto store = PacketStore::create(8);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(32, std::byte { 0x11 });
+
+    ASSERT_EQ((*store)->push(make_input(0, payload)), PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->pull(0).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->push(make_input(2, payload)), PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->pull(2).kind, PacketStorePullKind::Packet);
+    // floor 现在是 3：seq 1 已经落在后面。
+    EXPECT_EQ((*store)->push(make_input(1, payload)), PacketStorePushResult::Late);
+
+    (*store)->reanchor_play_floor_to(1);
+    EXPECT_EQ((*store)->push(make_input(1, payload)), PacketStorePushResult::Accepted);
+    const auto pulled = (*store)->pull(1);
+    ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
+    EXPECT_EQ(pulled.packet.raw_sequence, 1);
+}

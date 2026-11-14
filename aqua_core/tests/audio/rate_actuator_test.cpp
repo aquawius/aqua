@@ -84,7 +84,6 @@ TEST(RateActuatorTest, ResetReturnsToUnity)
     ASSERT_TRUE(actuator.active());
     actuator.reset();
     EXPECT_EQ(actuator.ratio(), 1.0);
-    EXPECT_EQ(actuator.integral(), 0.0);
 }
 
 } // namespace

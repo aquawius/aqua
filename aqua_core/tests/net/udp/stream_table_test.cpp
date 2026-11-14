@@ -204,6 +204,91 @@ TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
     EXPECT_EQ(validate_stream_key(caps, opus_key()).reject, StreamReject::CodecUnsupported);
 }
 
+// Opus 编码器的原生输入只有 s16 / f32。s24/s32/u8 在编码器内部就是一次隐式
+// 位深转换，而被 architecture.md §1 明确禁止——必须在协商层拒绝，而不是靠
+// StreamProfile::is_valid 在更晚的地方兜底。
+TEST(StreamKeyValidationTest, OpusRejectsNonNativeSampleEncodings)
+{
+    const auto caps = make_caps();
+    for (const auto encoding : { AudioEncoding::PCM_S24LE, AudioEncoding::PCM_S32LE,
+             AudioEncoding::PCM_U8, AudioEncoding::INVALID }) {
+        StreamKey key = opus_key();
+        key.encoding = encoding;
+        EXPECT_EQ(validate_stream_key(caps, key).reject, StreamReject::CodecUnsupported)
+            << "encoding=" << static_cast<int>(std::to_underlying(encoding));
+    }
+    for (const auto encoding : { AudioEncoding::PCM_S16LE, AudioEncoding::PCM_F32LE }) {
+        StreamKey key = opus_key();
+        key.encoding = encoding;
+        EXPECT_TRUE(validate_stream_key(caps, key).ok())
+            << "encoding=" << static_cast<int>(std::to_underlying(encoding));
+    }
+}
+
+TEST(StreamKeyValidationTest, ZeroChannelsIsAChannelProblemNotARateProblem)
+{
+    const auto caps = make_caps();
+    StreamKey no_channels = pcm_key();
+    no_channels.channels = 0;
+    EXPECT_EQ(validate_stream_key(caps, no_channels).reject, StreamReject::ChannelsUnsupported);
+
+    StreamKey too_many = pcm_key();
+    too_many.channels = aqua::audio::AUDIO_FORMAT_MAX_CHANNELS + 1;
+    EXPECT_EQ(validate_stream_key(caps, too_many).reject, StreamReject::ChannelsUnsupported);
+
+    StreamKey absurd_rate = pcm_key();
+    absurd_rate.sample_rate = aqua::audio::AUDIO_FORMAT_MAX_SAMPLE_RATE + 1;
+    EXPECT_EQ(validate_stream_key(caps, absurd_rate).reject, StreamReject::RateUnsupported);
+}
+
+// 采样率不能整除时：帧数是派生的，对外的时长是**实际值**而不是请求值。
+// 44.1 kHz 请求 5 ms → 220 帧 → 4989 µs（而不是 5000）。
+TEST(StreamKeyValidationTest, NonDivisibleRatesReportTheActualPacketDuration)
+{
+    StreamKey key = pcm_key(5000, 1);
+    key.sample_rate = 44100;
+    const auto out = validate_stream_key(make_caps(), key);
+    ASSERT_TRUE(out.ok()) << out.detail;
+    EXPECT_EQ(out.frame_count, 220u);
+    EXPECT_EQ(out.actual_packet_us, 4989u);
+}
+
+// 同一几何的两种表达必须共享一条流：请求 5000 µs 与请求 4989 µs 在 44.1 kHz 上
+// 都是 220 帧。若条目里存的是原始请求值，第二次加入会新建一条本应共享的流。
+TEST(StreamTableTest, RequestsThatDeriveTheSameGeometryShareTheStream)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_streams = 1;
+    StreamTable table(caps);
+
+    StreamKey five_ms = pcm_key(5000, 1);
+    five_ms.sample_rate = 44100;
+    const auto first = table.join(five_ms);
+    ASSERT_EQ(first.reject, StreamReject::None);
+    EXPECT_EQ(first.entry.frame_count, 220u);
+    EXPECT_EQ(first.entry.key.packet_us, 4989u) << "条目里存归一化后的实际时长";
+
+    StreamKey actual_us = pcm_key(4989, 1);
+    actual_us.sample_rate = 44100;
+    const auto second = table.join(actual_us);
+    ASSERT_EQ(second.reject, StreamReject::None);
+    EXPECT_TRUE(second.reused);
+    EXPECT_EQ(second.entry.stream_id, first.entry.stream_id);
+}
+
+// 配置非法时，原因必须是"配置哪里不对"，而不是"表满了"——
+// 否则用户看到的是流数量上限，去调整了一个无关的旋钮。
+TEST(StreamTableTest, AnInvalidKeyIsReportedAsInvalidEvenWhenTheTableIsFull)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_streams = 1;
+    StreamTable table(caps);
+    ASSERT_EQ(table.join(pcm_key()).reject, StreamReject::None);
+
+    StreamKey bad = opus_key(2000); // Opus 不接受 2 ms
+    EXPECT_EQ(table.join(bad).reject, StreamReject::PacketDurationUnsupported);
+}
+
 // ---- 握手裁决：desired 优先，失败按 acceptable 退让 ----
 
 TEST(StreamNegotiationTest, DesiredIsAcceptedWhenValid)

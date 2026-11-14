@@ -1,20 +1,19 @@
 #include "aqua/audio/playback/playout_controller.h"
 
-#include "aqua/audio/buffer/jitter_buffer.h"
 #include "aqua/audio/playback/playout_policy.h"
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 using aqua::audio::AudioEncoding;
 using aqua::audio::PlayoutReanchorReason;
 using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
-using aqua::audio::JitterBuffer;
-using aqua::audio::JitterBufferConfig;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutController;
 
@@ -97,6 +96,90 @@ TEST(PlayoutControllerTest, ExternalTimestampJumpRequestReanchors)
     EXPECT_LE(c->reanchor_count(), before + 1) << "冷却期内不得二次重锚";
 }
 
+// 长停顿恢复（采集端冻结媒体时钟、从原处继续）在接收端的对应动作：
+// 播放头已经在停顿期间推进过去了，新到的包全部是 Late。连续 Late 达到时间阈值
+// 后必须**后退重锚**——否则流会永久静音（见 architecture.md §10 "迟到的包交给重锚"）。
+TEST(PlayoutControllerTest, AStructuralLateBurstReanchorsBackward)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0; // 收到第一包就开播
+    policy.pcm_fill_ms = 0.0;
+    // 本文件的 F=8 帧 → 包时长 0.167 ms：1 ms 阈值 ≈ 6 包。
+    policy.late_reanchor_ms = 1.0;
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+
+    push_audio(c, 0);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    (void)c.pull(out, 1'000'000'000ull); // 锚定并播第一槽
+
+    // 模拟停顿：没有数据，播放头按设备节奏推进 20 槽。
+    for (int i = 0; i < 20; ++i) {
+        (void)c.pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i + 1) * 10'000'000ull);
+    }
+    ASSERT_GT(c.play_sequence(), 10u);
+
+    // 发送端从原媒体时钟继续：seq 1..8 全部落在播放头后面。
+    for (std::uint64_t seq = 1; seq <= 8; ++seq) {
+        const auto r = c.push(static_cast<std::uint16_t>(seq),
+            aqua::net::kRtpPayloadTypePcm, payload_for(seq), 0);
+        ASSERT_EQ(r, aqua::net::PacketStorePushResult::Late) << "seq=" << seq;
+    }
+
+    const auto play_before = c.play_sequence();
+    (void)c.pull(out, 1'000'000'000ull + 400'000'000ull); // 冷却窗口外
+    EXPECT_EQ(c.reanchor_count(), 1u) << "连续 Late 必须触发后退重锚";
+    EXPECT_EQ(c.last_reanchor_reason(), PlayoutReanchorReason::LateBurst);
+    EXPECT_LT(c.play_sequence(), play_before) << "播放头必须回到发送端的时间线";
+    // 目标 = 最新已见(8) - target(0) = 8；这一拍又消费了一槽，所以停在 9。
+    EXPECT_LE(c.play_sequence(), 9u) << "目标 = 最新已见 - target";
+
+    // 重锚之后同一条时间线上的新包必须被接受并被播出来。
+    std::uint64_t next = c.play_sequence() + 2;
+    push_audio(c, next);
+    std::vector<std::byte> out2(static_cast<std::size_t>(kFrameCount) * kFrameBytes * 4);
+    const auto result = c.pull(out2, 1'000'000'500'000'000ull);
+    EXPECT_GT(result.frames_filled, 0u);
+}
+
+// 多声道：样本级运算（填补衰减/接缝淡化）必须按声道逐个处理。
+// 旧实现用 frame_bytes 猜样本宽度：s16 立体声（4 B/帧）被当成 f32，整块改写；
+// f32 立体声（8 B/帧）则完全不淡化。
+TEST(PlayoutControllerTest, StereoFillDecaysEveryChannel)
+{
+    constexpr std::uint32_t kStereoFrameBytes = 8; // 2ch × f32
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.pcm_fill_ms = 50.0;
+    policy.pcm_fade_ms = 0.0; // 只看填补衰减，不要接缝淡化干扰
+    auto created = PlayoutController::create(32, kFrameCount, kStereoFrameBytes,
+        std::byte { 0 }, policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+
+    std::vector<std::byte> payload(static_cast<std::size_t>(kFrameCount) * kStereoFrameBytes);
+    auto* samples = reinterpret_cast<float*>(payload.data());
+    for (std::uint32_t i = 0; i < kFrameCount * 2; ++i) {
+        samples[i] = 0.5f;
+    }
+    ASSERT_EQ(c.push(0, aqua::net::kRtpPayloadTypePcm, payload, 0),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kStereoFrameBytes * 2);
+    (void)c.pull(out, 1'000'000'000ull); // 播真实槽
+    const auto result = c.pull(out, 1'000'010'000'000ull); // 后续两槽缺失 → 填补
+    EXPECT_GE(result.fill_slots, 1u);
+
+    const auto* filled = reinterpret_cast<const float*>(out.data());
+    // 首帧两声道都接近原值（填补首帧是满幅）；末帧两声道都必须衰减到接近 0。
+    EXPECT_NEAR(filled[0], 0.5f, 1e-3);
+    EXPECT_NEAR(filled[1], 0.5f, 1e-3);
+    EXPECT_NEAR(filled[(kFrameCount - 1) * 2], 0.0f, 1e-3);
+    EXPECT_NEAR(filled[(kFrameCount - 1) * 2 + 1], 0.0f, 1e-3);
+}
+
 TEST(PlayoutControllerTest, RejectsInvalidConfiguration)
 {
     EXPECT_EQ(PlayoutController::create(0, kFrameCount, kFrameBytes, std::byte { 0 }).error(),
@@ -153,7 +236,24 @@ TEST(PlayoutControllerTest, MissingSlotBecomesSilenceAndTimelineAdvances)
     // 第 0 槽是真实数据，第 1 槽全静音，第 2 槽是 seq=2。
     EXPECT_EQ(out[0], std::byte { 1 });
     EXPECT_EQ(out[static_cast<std::size_t>(kFrameCount) * kFrameBytes], std::byte { 0 });
-    EXPECT_EQ(out[static_cast<std::size_t>(2) * kFrameCount * kFrameBytes], std::byte { 3 });
+    // 静音之后回到真实音频要淡入（接缝淡化，architecture.md §8.2）：
+    // 槽首从 0 起坡，槽尾必须是本包的原值——用它确认"下一包没有错位"。
+    const auto slot2 = static_cast<std::size_t>(2) * kFrameCount * kFrameBytes;
+    const auto as_float = [&out](std::size_t index) {
+        float v = 0.0f;
+        std::memcpy(&v, out.data() + index, sizeof(v));
+        return v;
+    };
+    const float raw = [] {
+        float v = 0.0f;
+        const std::uint32_t bits = 0x03030303u;
+        std::memcpy(&v, &bits, sizeof(v));
+        return v;
+    }();
+    EXPECT_LT(std::abs(as_float(slot2)), std::abs(raw))
+        << "静音后的槽首必须淡入（从 0 起坡），不能原样跳出";
+    EXPECT_EQ(as_float(slot2 + (kFrameCount - 1) * kFrameBytes), raw)
+        << "槽尾必须仍是 seq=2 的原值（下一包没有错位）";
     EXPECT_EQ(controller->play_sequence(), 3u);
 }
 
@@ -210,45 +310,3 @@ TEST(PlayoutControllerTest, WrongSizedPayloadIsNotCountedAsLoss)
 
 // A/B：同一条无损且顺序到达的 trace，喂给 JitterBuffer 与 PlayoutController，
 // 两者交付的"真实帧"总量必须一致（JB 有 pre-roll 静音，所以比总量而不是偏移）。
-TEST(PlayoutControllerTest, DeliversSameRealFrameCountAsJitterBuffer)
-{
-    // 首个 pull 之前 store 按"已存跨度 < capacity"限窗，所以包数必须小于容量。
-    constexpr std::uint64_t kPackets = 20;
-    constexpr std::uint32_t kSlotsPerPull = kFrameCount; // 每次 pull 恰好一槽
-
-    auto controller = make_controller();
-    ASSERT_TRUE(controller != nullptr);
-
-    JitterBufferConfig cfg;
-    cfg.capacity_slots = 32;
-    cfg.format = make_format();
-    cfg.frame_count = kFrameCount;
-    auto jb = JitterBuffer::create(cfg);
-    ASSERT_TRUE(jb.has_value());
-
-    for (std::uint64_t seq = 0; seq < kPackets; ++seq) {
-        const auto payload = payload_for(seq);
-        push_audio(*controller, seq);
-        aqua::audio::AudioFrame frame { seq, kFrameCount, std::span<const std::byte>(payload) };
-        ASSERT_TRUE((*jb)->push(frame));
-    }
-
-    // 两边各拉够次数（JB 需要 pre-roll，多拉一些）。
-    std::uint64_t controller_real = 0;
-    std::uint64_t jb_real = 0;
-    for (std::uint32_t i = 0; i < kPackets; ++i) {
-        std::vector<std::byte> out(static_cast<std::size_t>(kSlotsPerPull) * kFrameBytes);
-        const auto r = controller->pull(out);
-        controller_real += r.frames_filled - r.silence_frames;
-    }
-    for (std::uint32_t i = 0; i < kPackets; ++i) {
-        std::vector<std::byte> out(static_cast<std::size_t>(kSlotsPerPull) * kFrameBytes);
-        const auto r = (*jb)->pull(out);
-        jb_real += r.frames_filled - r.silence_frames;
-    }
-
-    // 两者都应当把 40 个包的真实样本交付出去（JB 的 pre-roll 只影响何时，
-    // 不影响总量：它会把收到的包全部播出）。
-    EXPECT_EQ(controller_real, kPackets * kFrameCount);
-    EXPECT_EQ(jb_real, kPackets * kFrameCount);
-}

@@ -2,7 +2,6 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_switch_result.h"
-#include "aqua/audio/buffer/target_controller.h"
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/devices/route_policy.h"
@@ -390,115 +389,34 @@ std::string ClientSnapshotView::render_jb(const ClientDiagnosticsSnapshot& s) co
     const auto& jb = s.jitter_buffer;
     FieldBlock b;
     b.field("anchored", jb.anchored)
-        .field("water", jb.water_level, 2)
-        .field("used", std::format("{}/{}", jb.used_slots, jb.capacity_slots))
+        .field("cap", jb.capacity_slots)
         .field("lead", std::format("{}({:.1f}ms)", jb.lead_slots, jb.lead_ms))
         .field("tgt", std::format("{}({:.1f}ms)", jb.target_slots, jb.target_ms))
         .field("lead_slope", std::format("{:+.1f}ms/min", s.lead_trend.slope_ms_per_min))
-        // 样本数与该窗口时长：斜率在窗口填满前不可信（<30 个样本时只当参考）。
         .field("slope_n", s.lead_trend.samples)
         .field("span", std::format("{:.1f}..{:.1f}ms", s.lead_trend.min_ms, s.lead_trend.max_ms))
         .field("play", jb.play_sequence)
-        .field("high", jb.highest_received_sequence)
         .rate("reanc", jb_reanchor_, jb.reanchor_count)
-        .rate("req", jb_reanchor_req_, jb.reanchor_requests)
-        .rate("canc", jb_reanchor_cancel_, jb.reanchor_cancels)
-        .rate("san", jb_reanchor_sanity_, jb.reanchor_sanity_rejections)
-        .field("pend", jb.reanchor_pending)
-        .field("tgtseq", jb.reanchor_target_sequence)
-        .field("csil", jb.consecutive_silence_frames)
-        .field("msil", jb.max_silence_run_frames)
-        .field("ep", std::string_view(jb_episode(jb.episode_state)))
-        .rate("push_ok", jb_push_ok_, jb.push_accepted)
-        // 源帧守恒：pushed - consumed 应 ≈ lead×F，否则水位记账错了。
-        .field("fpush", jb.source_frames_pushed)
-        .field("fcons", jb.source_frames_consumed)
         .field("ratio", jb.rate_ratio, 5)
-        // 端到端延迟（doc §7.11）：age = 到达→开播；e2e = age + 端点自报延迟。
+        // 到达 → 开播；e2e = age + 端点自报延迟。
         .field("play_age", jb.playout_age_ms, 2)
         .field("play_age_p99", jb.playout_age_p99_ms, 2)
         .field("play_age_max", jb.playout_age_max_ms, 2)
         .field("arr2spk", jb.e2e_ms, 2)
-        // 解码耗时（µs）：P0 判据——p99 决定解码能否留在 callback。
+        // 解码耗时（µs）：p99 决定解码能否留在 callback。
         .field("dec_us", jb.decode_mean_us, 1)
         .field("dec_p99_us", jb.decode_p99_us, 1)
         .field("dec_max_us", jb.decode_max_us, 1)
-        .rate("push_rej", jb_push_rej_, jb.push_rejected)
-        .rate("late", jb_late_, jb.push_rejected_late)
-        .rate("busy", jb_busy_, jb.push_rejected_slot_busy)
-        .rate("inv", jb_invalid_, jb.push_rejected_invalid)
-        .rate("sanity", jb_sanity_, jb.push_rejected_sanity)
         .rate("pull", jb_pull_, jb.pull_calls)
         .rate("pf", jb_pull_frames_, jb.pull_frames)
         .rate("sil", jb_silence_, jb.pull_silence_frames)
-        .rate("fill_ep", jb_fill_ep_, jb.fill_episodes)
-        .rate("fill_sl", jb_fill_sl_, jb.fill_corrected_slots)
-        .rate("drop_ep", jb_drop_ep_, jb.drop_episodes)
-        .rate("skip", jb_skip_, jb.drop_skipped_slots)
-        .rate("splice", jb_splice_, jb.splice_events)
         .rate("und_ev", jb_und_ev_, jb.underrun_events)
         .rate("und_fr", jb_und_fr_, jb.underrun_frames)
         .field("uratio", jb.underrun_ratio, 6)
-        .field("max_und_latch", jb.max_consecutive_underrun_slots)
         .rate("conceal", jb_conceal_, jb.concealed_slots)
         .rate("csat", jb_conceal_sat_, jb.concealed_saturated_slots)
-        .rate("fu", jb_fu_, jb.late_useful_packets)
         .field("fduty", jb.fill_duty, 6)
-        .field("dduty", jb.drop_duty, 6)
-        // 第二轮诊断扩充（2026-10-19）：
-        // · oldest：第三项序列。没有它分不清 "lead=40 是 40 槽真音频" 还是
-        //   "40 槽里全是洞"（lead/highest 都基于播放头，occupied span 才是真实占用）
-        // · conceal_on / splice_on：开关可见性——concealed=0 时分不清"没触发"
-        //   还是"掩盖功能根本没开"
-        .field("oldest", s.jitter_buffer_ex.oldest_received_sequence)
-        // reanchor 的代价与原因（2026-10-20）：丢弃已就绪槽数此前只在 debug 宏下统计。
-        .field("reanc_drop", s.jitter_buffer_ex.reanchor_dropped_slots)
-        .field("reanc_drop_last", s.jitter_buffer_ex.reanchor_dropped_last)
-        .field("reanc_why", s.jitter_buffer_ex.reanchor_reason)
-        .field("conceal_on", s.jitter_buffer_ex.conceal_enabled)
-        .field("conceal_max", s.jitter_buffer_ex.conceal_max_slots)
-        .field("splice_on", s.jitter_buffer_ex.splice_enabled)
-        .field("splice_xf", s.jitter_buffer_ex.splice_xfade_frames)
-        .field("startup", s.jitter_buffer_ex.startup_slots)
-        .field("init_tgt", s.jitter_buffer_ex.initial_target_slots);
-    return b.str();
-}
-
-std::string ClientSnapshotView::render_psa(const ClientDiagnosticsSnapshot& s) const
-{
-    // 未开启时返回空串：默认输出不增加任何行。
-    if (!s.packet_store_audit.enabled) {
-        return { };
-    }
-    const auto& psa = s.packet_store_audit;
-    FieldBlock b;
-    b.field("push", psa.pushes)
-        // ok = 逐字节比对通过的包数；mis 必须恒为 0，否则 store 交付的内容不对。
-        .field("ok", psa.verified)
-        .field("mis", psa.mismatch)
-        // hole = 期望序号向前推进时跨过的空洞；extmis = store 扩展与传输层扩展不一致。
-        .field("hole", psa.holes)
-        .field("extmis", psa.extension_mismatch)
-        .field("late", psa.late)
-        .field("oow", psa.out_of_window)
-        .field("mk", psa.markers_verified)
-        .field("kind", psa.kind_mismatch);
-    return b.str();
-}
-
-std::string ClientSnapshotView::render_psc(const ClientDiagnosticsSnapshot& s) const
-{
-    // 未开启时返回空串：默认输出不增加任何行。
-    const auto& psc = s.playout_store_check;
-    if (!psc.enabled) {
-        return { };
-    }
-    FieldBlock b;
-    b.field("slot", psc.slots)
-        // same 应等于 slot - absent；diff 必须恒为 0，否则 store 的包与 JB 播出不符。
-        .field("same", psc.same)
-        .field("diff", psc.diff)
-        .field("absent", psc.absent);
+        .field("dduty", jb.drop_duty, 6);
     return b.str();
 }
 
@@ -537,55 +455,6 @@ std::string ClientSnapshotView::render_psv(const ClientDiagnosticsSnapshot& s) c
         .rate("plc_fail", psv_plc_fail_, psv.plc_fail_slots)
         .rate("dec_fail", psv_dec_fail_, psv.decode_fail_slots)
         .field("dec_p99", psv.decode_p99_us, 1);
-    return b.str();
-}
-
-std::string ClientSnapshotView::render_jc(const ClientDiagnosticsSnapshot& s) const
-{
-    const auto& jc = s.jitter_control;
-    const auto& jb = s.jitter_buffer;
-    // packet_ms 由快照边界给出（单一真相）；不再用 target_ms / target_slots 反推——
-    // target_slots == 0（固定模式 / holding 早期）时那会退化成 0.0。
-    const double packet_ms = jb.packet_ms;
-    FieldBlock b;
-    b.field("adaptive", jc.adaptive)
-        .field("desired", jc.desired_slots)
-        .field("tailm", jc.tail_margin_slots, 2)
-        .field("p99", jc.tail_p99_ms, 1)
-        .field("tsamp", jc.tail_samples)
-        .field("min", std::format("{}({:.1f}ms)", jc.min_slots, static_cast<double>(jc.min_slots) * packet_ms))
-        .field("max", jc.max_slots)
-        .field("geo", std::format("{}({:.1f}ms)", jc.geometric_floor_slots, static_cast<double>(jc.geometric_floor_slots) * packet_ms))
-        // string_view 显式包裹：const char* 会因模板约束（仅算术/枚举）掉进
-        // bool 重载，把名字打成 true（实测 src=/path= 恒为 true）。
-        .field("src", std::string_view(audio::target_margin_source_name(static_cast<audio::TargetMarginSource>(jc.margin_source))))
-        .field("path", std::string_view(audio::target_path_name(static_cast<audio::TargetPath>(jc.path))))
-        .field("fl_b", jc.floor_bound)
-        .field("cap_b", jc.cap_bound)
-        .field("pen", jc.underrun_penalty, 2)
-        .field("dwell", jc.dwell_remaining_ms, 0)
-        .field("fall", jc.fall_room_slots, 2)
-        .field("stall", jc.stall_events)
-        .field("peak", jc.stall_peak_ms, 1)
-        .field("lastgap", jc.last_stall_gap_ms, 1)
-        .field("arr", jc.arrival_interval_ms, 3)
-        .field("bw_lo", jc.band_warning_low)
-        .field("bn_lo", jc.band_normal_low)
-        .field("bn_hi", jc.band_normal_high)
-        .field("bw_hi", jc.band_warning_high)
-        .field("crun", jc.conceal_run_slots)
-        .field("urun", jc.underrun_run_slots)
-        // 第二轮诊断扩充（2026-10-19）：拆解"target 为什么是这个值"���最后几项。
-        // · eff_min：真正生效的下限 = min_target + trunc(underrun_penalty)。
-        //   没有它，"target=7" 无法拆解成"配置写 3 + 欠载惩罚 4"
-        // · in_storm：风暴保持态（逐拍量，1Hz 采样抓不到瞬态，path=6 撞不上）
-        // · stall_m：峰值项本轮给了几槽（margin_source 只说谁赢，输的那项不可见）
-        // · fall_rate：跌侧限速速率（解释"这一拍为什么只降一格"）
-        .field("eff_min", s.jitter_control_ex.effective_min_slots)
-        .field("storm", s.jitter_control_ex.in_storm)
-        .field("stall_m", s.jitter_control_ex.last_stall_margin_slots, 2)
-        .field("stall_cap", s.jitter_control_ex.stall_peak_cap_slots, 2)
-        .field("fall_rate", s.jitter_control_ex.fall_rate_slots_per_sec, 2);
     return b.str();
 }
 

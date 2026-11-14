@@ -81,7 +81,8 @@ private:
     [[nodiscard]] Slot* find_or_allocate(std::uint32_t ssrc, std::uint32_t timestamp) noexcept;
     [[nodiscard]] bool mark_received(Slot& slot, std::uint8_t index) noexcept;
     void clear(Slot& slot) noexcept;
-    [[nodiscard]] std::uint64_t frame_index_for(std::uint32_t timestamp) noexcept;
+    // nullopt = 这一帧早于本流已交付的首帧（陈旧/乱序），不应上交。
+    [[nodiscard]] std::optional<std::uint64_t> frame_index_for(std::uint32_t timestamp) noexcept;
 
     FrameAssemblerConfig config_;
     std::vector<Slot> slots_;

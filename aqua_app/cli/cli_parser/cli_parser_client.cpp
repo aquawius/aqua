@@ -80,16 +80,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("false"))
         ("jb-trace", "Log one line per received audio packet on the push strand (seq, RTP timestamp, arrival time, jitter, P99 tail, stall peak, resulting target and lead), so a real field run can be replayed offline (tests/audio/jitter_trace_replay_test.cpp via AQUA_JB_TRACE). Off by default: ~274 lines/s (~1.5MB/min, ~90MB/h) - pair it with --log-file, and be ready to redirect stdout (the console cannot usefully display a firehose). Requires --log-level trace: the lines are trace level, and a startup warning is printed if the level filters them out.",
             cxxopts::value<bool>()->default_value("false"))
-        ("packet-store-audit", "P1.2 shadow audit: feed every received audio packet to a second, independent net::PacketStore and compare payloads byte for byte, then report push/ok/mismatch/holes/extension-mismatch on the psa{} diagnostics line. It never influences playback, and it is off by default because the extra copy costs one packet per arrival. Use it to prove the store agrees with the current path before the store replaces the jitter buffer storage.",
-            cxxopts::value<bool>()->default_value("false"))
         ("drop-audio-percent", "TEST ONLY: inject artificial loss on the audio path by discarding this percentage of received audio packets (0..100, default 0 = no injection and no cost). Dropped packets are dropped after the arrival estimator has already seen them, so the adaptive target does not react - the point is to isolate how playback behaves around a gap, not to simulate a network. Selection is a deterministic hash of the sequence number, so two runs with the same frame size and percentage drop exactly the same packets. Control-plane traffic is unaffected.",
             cxxopts::value<double>()->default_value("0"))
-        ("legacy-jitter-buffer", "Play from the jitter buffer instead of the PacketStore. This is the pre-P3.60 path, kept for offline byte-for-byte comparison and as an escape hatch; it is the only way back to it. Also implied by --jb-no-rate-control, whose identity path only exists there.",
-            cxxopts::value<bool>()->default_value("false"))
-        ("playout-store", "Deprecated no-op: the PacketStore is the default path now; use --legacy-jitter-buffer to go back. Kept so existing command lines keep working.",
-            cxxopts::value<bool>()->default_value("false"))
-        ("playout-store-check", "P1.3 playout-side check: feed every received PCM packet to a second net::PacketStore, then for each slot the jitter buffer actually plays, pull the packet with that sequence out and compare the bytes. The jitter buffer stays authoritative - this measures whether the store holds the same bytes it would need to replace it. Reported as psc{slot same diff absent}; diff must stay 0, absent counts slots the store no longer holds. Ignored for Opus, where decode order makes the comparison meaningless.",
-            cxxopts::value<bool>()->default_value("false"))
         ("playback-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the MTU budget (1400B payload, capped at 5ms) and is chosen by the server. The two only meet in the jitter buffer's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the jitter buffer can neither observe nor conceal.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("playback-device-id", "Pin playback to this OUTPUT device instead of following the system default; list available IDs with --list-devices. While pinned the OS output switcher no longer re-routes Aqua (the stream is bound to that endpoint); omit this flag to hand routing back to the OS. Ignored if the device cannot be resolved as an OUTPUT endpoint.",
@@ -158,25 +150,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.jb_pcm_concealment = !result["jb-no-conceal"].as<bool>();
         config.jb_splice_enabled = !result["jb-no-splice"].as<bool>();
         config.jb_packet_trace = result["jb-trace"].as<bool>();
-        config.packet_store_audit = result["packet-store-audit"].as<bool>();
-        config.playout_store_check = result["playout-store-check"].as<bool>();
-        // 恒等直通（逐字节对账）只在 JB 路径上成立：jb-no-rate-control 隐含 legacy，
-        // 否则它会在 store 路径上静默无效。
-        const bool legacy = result["legacy-jitter-buffer"].as<bool>()
-            || result["jb-no-rate-control"].as<bool>();
-        config.playout_from_store = !legacy;
-        // --playout-store 曾是开关，现在是 no-op：e2e 脚本还在传，删了会让老命令行直接报错。
-        if (result["playout-store"].as<bool>() && !legacy) {
-            std::cerr << "note: --playout-store is now the default and has no effect; "
-                         "use --legacy-jitter-buffer to go back to the jitter buffer\n";
-        }
-        // 这个模式比的正是"JB 播的字节"与"store 存的字节"，store 模式下无意义。
-        if (config.playout_store_check && !legacy) {
-            throw std::invalid_argument(
-                "--playout-store-check needs --legacy-jitter-buffer: it compares the jitter "
-                "buffer's played bytes against the store, and the store path does not play "
-                "through the buffer at all");
-        }
         config.drop_audio_percent = result["drop-audio-percent"].as<double>();
         if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
             throw std::invalid_argument("--drop-audio-percent must be within 0..100");

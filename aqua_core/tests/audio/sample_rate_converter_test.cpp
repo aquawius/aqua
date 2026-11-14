@@ -135,7 +135,7 @@ TEST(SampleRateConverterTest, IdentityIsByteExactAndHasNoLatency)
 }
 
 // 不支持的编码必须在 create() 就被拒绝：这条转换只服务"Opus 要 48k"，
-// 不是通用的格式转换器（PCM 永远直通，见 architecture_v4 §7）。
+// 不是通用的格式转换器（PCM 永远直通，见 architecture.md §1）。
 TEST(SampleRateConverterTest, NonFloatOrS16EncodingIsRejected)
 {
     auto created = SampleRateConverter::create(

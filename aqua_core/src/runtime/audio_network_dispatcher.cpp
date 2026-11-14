@@ -1013,14 +1013,18 @@ void AudioNetworkDispatcher::refresh_send_streams() noexcept
             // 会话编码器只能服务**与会话同帧长**的流：PCM 编码器会校验帧长，
             // 帧长不同时 encode() 返回空（症状是该流一个包都发不出去，而失败计数
             // 只在 dispatch_failures 里，看起来像网络问题）。
+            // 会话编码器只能替"与会话完全同参数"的流编码：codec、帧长、Opus 码率
+            // 三者任一不同都必须自建——否则协商回传的码率不会生效。
+            const bool same_bitrate = entry.key.codec != audio::MediaCodecKind::Opus
+                || entry.key.opus_bitrate_kbps == audio::kDefaultOpusBitrateKbps;
             if (encoder_ != nullptr && encoder_->codec() == entry.key.codec
-                && entry.frame_count == stream_frame_count_) {
+                && entry.frame_count == stream_frame_count_ && same_bitrate) {
                 state.encoder = encoder_.get();
             } else {
                 const auto encode_frames = block_ring_ != nullptr ? entry.frame_count
                                                                   : stream_frame_count_;
                 state.owned = audio::make_media_encoder(entry.key.codec, stream_format_,
-                    encode_frames);
+                    encode_frames, entry.key.opus_bitrate_kbps);
                 state.encoder = state.owned.get();
             }
         }

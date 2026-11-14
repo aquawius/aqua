@@ -200,6 +200,10 @@ private:
     struct ReapState;
 
     void on_capture_block(const audio::AudioBlock& block) noexcept;
+    // CaptureTimeline 的 sink：把一帧（真实或静音填充）写进环或交接队列。
+    // 供采集回调与"生产者空档"收尾共用（后者由 close_stream 合成半帧静音）。
+    void deliver_timeline_frame(const audio::AudioFrame& frame,
+        std::uint64_t block_qpc_ns) noexcept;
     void on_capture_event(const audio::AudioStreamEvent& event) noexcept;
     // 时间线状态（Quiescent / Resumed）从 backend 实时线程到达：只允许原子写，
     // 不得记录日志/加锁/分配（RT 契约）。

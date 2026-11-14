@@ -53,7 +53,7 @@ std::expected<std::unique_ptr<SampleRateConverter>, AudioError> SampleRateConver
         return std::unexpected(AudioError::InvalidArgument);
     }
     // 只做 codec 硬性要求的那一种转换：这两种布局 Opus 编码器能吃，别的编码一律拒绝，
-    // 免得"顺手转一下"变成隐式行为（PCM 永远直通，见 architecture_v4 §7）。
+    // 免得"顺手转一下"变成隐式行为（PCM 永远直通，见 architecture.md §1）。
     if (bytes_per_sample_for(config.encoding) == 0) {
         return std::unexpected(AudioError::FormatUnsupported);
     }

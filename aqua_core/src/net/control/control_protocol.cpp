@@ -478,7 +478,7 @@ bool decode_message(std::span<const std::byte> body, ErrorMessage& out)
     return true;
 }
 
-// ---- TCP 媒体通道（S8）----
+// ---- 已退休的 TCP 媒体通道（S8）：只保留"能被拒绝"的编解码 ----
 
 std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg)
 {
@@ -519,21 +519,4 @@ bool decode_message(std::span<const std::byte> body, MediaReadyResponse& out)
     return true;
 }
 
-std::vector<std::byte> encode_message(const MediaFrame& msg)
-{
-    Writer w;
-    w.raw(msg.frame);
-    return finish(message_type_of(msg), w, !msg.frame.empty());
-}
-
-bool decode_message(std::span<const std::byte> body, MediaFrame& out)
-{
-    if (body.empty()) {
-        return false; // 媒体帧不允许空 body（源静默由 PT=98 表达，而不是零字节）
-    }
-    MediaFrame msg;
-    msg.frame.assign(body.begin(), body.end());
-    out = std::move(msg);
-    return true;
-}
 } // namespace aqua::net

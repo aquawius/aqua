@@ -155,7 +155,9 @@ public:
     [[nodiscard]] bool is_connected(session_id_t session_id) const;
 
     // 在同一把锁内判断并删除超时 session，避免扫描后再次判断产生 TOCTOU。
-    std::vector<session_id_t> remove_expired_sessions(std::chrono::milliseconds timeout);
+    // 返回被删除 session 的完整信息（按 session_id 升序）：调用方需要 stream_id
+    // 来释放流表引用——只返回 id 的话，那条流会永远留在 table 里，直到流槽耗尽。
+    std::vector<SessionInfo> remove_expired_sessions(std::chrono::milliseconds timeout);
 
     [[nodiscard]] std::size_t session_count() const;
     [[nodiscard]] Stats stats() const noexcept;

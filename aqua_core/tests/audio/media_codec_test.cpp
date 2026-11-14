@@ -246,3 +246,46 @@ TEST(CodecTimingTest, SingleSampleReportsItsOwnBucket)
     EXPECT_NEAR(stats.max_us, 50.0, 0.1);
     EXPECT_NEAR(stats.mean_us, 50.0, 0.1);
 }
+// 协商出来的码率必须真的作用到编码器上：否则握手如实回了 96 kbps，
+// 编码器却按默认值跑——客户端看到的是一个没有被使用的数字。
+TEST(MediaCodecTest, OpusEncoderAppliesTheNegotiatedBitrate)
+{
+    constexpr std::uint32_t kOpusFrames = 240; // 5 ms @48k
+    const AudioFormat format { AudioEncoding::PCM_S16LE, 2, 48000 };
+
+    // 噪声信号：编码器无法压缩，包大小会贴着目标码率。
+    std::vector<std::int16_t> samples(static_cast<std::size_t>(kOpusFrames) * 2);
+    std::uint32_t state = 0x12345678u;
+    for (auto& sample : samples) {
+        state = state * 1664525u + 1013904223u;
+        sample = static_cast<std::int16_t>((state >> 16) & 0xFFFF);
+    }
+    const auto pcm = std::span<const std::byte>(
+        reinterpret_cast<const std::byte*>(samples.data()), samples.size() * sizeof(std::int16_t));
+    const AudioFrame frame { .sequence = 0, .frame_count = kOpusFrames, .data = pcm };
+
+    const auto total_bytes_for = [&](std::uint32_t kbps) {
+        const auto encoder = make_media_encoder(MediaCodecKind::Opus, format, kOpusFrames, kbps);
+        EXPECT_NE(encoder, nullptr);
+        std::size_t total = 0;
+        for (int i = 0; i < 40; ++i) {
+            total += encoder->encode(frame).size();
+        }
+        return total;
+    };
+
+    const auto low = total_bytes_for(32);
+    const auto high = total_bytes_for(128);
+    EXPECT_GT(low, 0u);
+    EXPECT_GT(high, 0u);
+    EXPECT_GT(high, low * 2) << "128 kbps 的包总量应明显大于 32 kbps（low=" << low
+                             << " high=" << high << "）";
+}
+
+// 与编码器同一条规则：多声道必须在工厂被拒，而不是返回一个永远解不出帧的对象。
+TEST(MediaCodecTest, OpusDecoderRejectsMoreThanTwoChannels)
+{
+    auto eight = kFormat;
+    eight.channels = 8;
+    EXPECT_EQ(make_media_decoder(MediaCodecKind::Opus, eight, 240), nullptr);
+}

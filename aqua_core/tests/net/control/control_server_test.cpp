@@ -134,7 +134,8 @@ struct ServerFixture {
     // negotiate = true 时启用按客户端编码的流表（V4 P3）；否则保持"服务端定格式"。
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
         bool negotiate = false, std::uint32_t frame_count = kFrameCount,
-        audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm)
+        audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
+        std::uint32_t sample_rate = 48000)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -142,7 +143,7 @@ struct ServerFixture {
         config.tcp_port = 0; // 内核分配，避免端口冲突
         config.udp_port = udp_port;
         config.profile = aqua::session::StreamProfile {
-            audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
+            audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, sample_rate },
             codec,
             frame_count,
             false,
@@ -416,6 +417,121 @@ TEST(ControlServerTest, UnknownMessageTypeIsAnsweredWithError)
     net::ErrorMessage error;
     ASSERT_TRUE(net::decode_message(frame->body, error));
     EXPECT_EQ(error.status, net::StatusCode::InvalidArgument);
+}
+
+// 44.1 kHz 的会话不能把"5 ms"和"4989 µs"判成两种几何：两者折算后都是 220 帧，
+// 必须共享同一条流。按微秒比较会在这里把兼容的请求拒掉。
+TEST(ControlServerTest, ADurationRequestMatchesTheSameGeometryAtANonDivisibleRate)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/220, audio::MediaCodecKind::Pcm, /*sample_rate=*/44100));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "44k-client";
+    request.desired.codec = 1; // PCM（线上值 = 枚举 +1）
+    request.desired.packet_us = 5000; // 会话的 220 帧 = 4989 µs
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.frame_count, 220u);
+    // 回传的是**实际**时长，不是请求值（architecture.md §7）。
+    EXPECT_EQ(ack.packet_us, 4989u);
+}
+
+TEST(ControlServerTest, DisconnectReleasesTheStreamItOwned)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto ack = connect_and_wait(probe, "probe");
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+
+    net::DisconnectRequest disconnect { ack.session_id };
+    ASSERT_TRUE(probe.send(disconnect));
+    ASSERT_FALSE(probe.receive().empty());
+    // 流引用归零即释放：不释放的话每次正常的连/断都会永久占一个流槽。
+    EXPECT_EQ(fixture.streams->size(), 0u);
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+}
+
+TEST(ControlServerTest, DisconnectingAnotherSessionDoesNotReleaseThisConnectionsStream)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe a(fixture.server->bound_port(), false);
+    Probe b(fixture.server->bound_port(), false);
+    ASSERT_TRUE(a.connected());
+    ASSERT_TRUE(b.connected());
+    const auto ack_a = connect_and_wait(a, "a");
+    const auto ack_b = connect_and_wait(b, "b");
+    ASSERT_EQ(ack_a.status, net::StatusCode::Ok);
+    ASSERT_EQ(ack_b.status, net::StatusCode::Ok);
+    ASSERT_EQ(fixture.streams->size(), 1u) << "同配置应共享一条流";
+
+    // A 断开 B 的会话：被释放的必须是 B 的那条流，而 A 仍在会话中。
+    ASSERT_TRUE(a.send(net::DisconnectRequest { ack_b.session_id }));
+    ASSERT_FALSE(a.receive().empty());
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    EXPECT_TRUE(fixture.sessions.get_session(ack_a.session_id).has_value());
+
+    // A 自己的 Disconnect 仍然可用（会话在、流也在），并且这次才真正释放。
+    ASSERT_TRUE(a.send(net::DisconnectRequest { ack_a.session_id }));
+    ASSERT_FALSE(a.receive().empty());
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
+TEST(ControlServerTest, ASecondConnectOnTheSameConnectionIsRefused)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto first = connect_and_wait(probe, "first");
+    ASSERT_EQ(first.status, net::StatusCode::Ok);
+    const auto second = connect_and_wait(probe, "second");
+
+    EXPECT_EQ(second.status, net::StatusCode::InvalidArgument);
+    EXPECT_FALSE(second.detail.empty());
+    // 旧会话不能被静默顶掉（否则它的流引用再没有释放入口）。
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    EXPECT_EQ(fixture.streams->size(), 1u);
+}
+
+TEST(ControlServerTest, MediaSubscribeIsRefusedBecauseAudioIsUdpOnly)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto ack = connect_and_wait(probe, "probe");
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+
+    ASSERT_TRUE(probe.send(net::MediaSubscribeRequest { ack.session_id }));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->type, net::MessageType::MediaReady);
+    net::MediaReadyResponse ready;
+    ASSERT_TRUE(net::decode_message(frame->body, ready));
+    EXPECT_EQ(ready.status, net::StatusCode::InvalidArgument);
+    EXPECT_FALSE(ready.detail.empty()) << "拒绝必须说明原因（功能退役，而不是网络失败）";
 }
 
 TEST(ControlServerTest, StartRejectsInvalidConfig)

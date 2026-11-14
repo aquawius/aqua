@@ -101,6 +101,7 @@ TEST(SessionManagerTest, ExpiredSessionsAreRemovedAtomically)
     SessionManager manager;
     const auto id = manager.create_session();
     ASSERT_TRUE(id.has_value());
+    ASSERT_TRUE(manager.set_session_stream(*id, 0x55u));
     ASSERT_EQ(manager.on_heartbeat(
                   *id, asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 40000), kV4),
         HeartbeatOutcome::Established);
@@ -108,7 +109,9 @@ TEST(SessionManagerTest, ExpiredSessionsAreRemovedAtomically)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const auto removed = manager.remove_expired_sessions(std::chrono::milliseconds(0));
     ASSERT_EQ(removed.size(), 1u);
-    EXPECT_EQ(removed.front(), *id);
+    EXPECT_EQ(removed.front().session_id, *id);
+    // 调用方必须能拿到 stream_id：reaper 靠它释放流表引用，否则流会永久泄漏。
+    EXPECT_EQ(removed.front().stream_id, 0x55u);
     EXPECT_EQ(manager.session_count(), 0u);
 }
 
@@ -134,7 +137,7 @@ TEST(SessionManagerTest, TouchRefreshesLivenessOnly)
 
     const auto removed = manager.remove_expired_sessions(std::chrono::milliseconds(2));
     ASSERT_EQ(removed.size(), 1u);
-    EXPECT_EQ(removed.front(), *id_stale);
+    EXPECT_EQ(removed.front().session_id, *id_stale);
     EXPECT_EQ(manager.session_count(), 1u);
     // 存活者的 endpoint 与状态不受 touch 影响。
     EXPECT_EQ(*manager.get_endpoint(*id_touched), endpoint);
@@ -158,7 +161,7 @@ TEST(SessionManagerTest, EstablishRefreshDoesNotTouchLiveness)
     // last_seen 仍是建连时的：2ms 阈值能清掉（若被续命则清不掉）。
     const auto removed = manager.remove_expired_sessions(std::chrono::milliseconds(2));
     ASSERT_EQ(removed.size(), 1u);
-    EXPECT_EQ(removed.front(), *id);
+    EXPECT_EQ(removed.front().session_id, *id);
 }
 
 TEST(SessionManagerTest, RoamingEndpointIsFollowedSilently)

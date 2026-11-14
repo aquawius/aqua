@@ -5,7 +5,7 @@
 //
 // 存在理由：Opus 只能以 48 kHz 编码，而采集设备的原生采样率可能是 44.1 kHz 或别的值。
 // 这条转换是**codec 的硬性要求**，不是"客户端想要什么就转什么"——后者属于零隐式转换的
-// 红线（见 architecture_v4_proposal.md §7）：PCM 永远直通，任何客户端不支持的组合在
+// 红线（见 aqua_core/doc/architecture.md §1）：PCM 永远直通，任何客户端不支持的组合在
 // 握手阶段就被拒绝。
 //
 // 用 speexdsp：流式、块长任意（能直接吃 packetizer 切出来的 2/5 ms 块）、群延迟可查询。

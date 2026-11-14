@@ -144,13 +144,82 @@ TEST(FrameAssemblerTest, DuplicateFragmentIsIgnored)
 TEST(FrameAssemblerTest, ConflictingFragmentCountDiscardsTheFrame)
 {
     FrameAssembler assembler(make_config());
-    const auto payload = make_bytes(64, std::byte { 0x90 });
+    // 第 0 片按规则发满预算，这样它走到"片数矛盾"而不是被短片检查拦下。
+    const auto payload = make_bytes(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, std::byte { 0x90 });
     const std::uint32_t ts = 2880;
 
     (void)assembler.push(NetworkFrame::audio(50, ts, 7u, payload, aqua::net::kRtpPayloadTypePcm, 0, 2), 100u);
     // 同一 (ssrc, timestamp) 却声称有 3 片：矛盾，不能拼。
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(51, ts, 7u, payload, aqua::net::kRtpPayloadTypePcm, 1, 3), 200u)
                      .has_value());
+}
+
+// 传输层协议要求：除最后一片外，其余分片必须发满一个 datagram 的 payload 预算。
+// 短的非末片会在缓冲里留下空洞，而空洞里的旧字节会被当作这一帧的样本交给播放器。
+TEST(FrameAssemblerTest, NonFinalShortFragmentIsRejectedInsteadOfLeavingAHole)
+{
+    FrameAssembler assembler(make_config());
+    const auto short_piece = make_bytes(100, std::byte { 0xA0 });
+    const auto last_piece = make_bytes(8, std::byte { 0xB0 });
+    const std::uint32_t ts = 3840;
+
+    EXPECT_FALSE(assembler.push(
+                     NetworkFrame::audio(60, ts, 7u, short_piece,
+                         aqua::net::kRtpPayloadTypePcm, 0, 2),
+                     100u)
+                     .has_value());
+    EXPECT_EQ(assembler.in_flight(), 0u) << "短的非末片必须整帧作废";
+    // 后续分片会开始一个新的（永远补不齐的）槽，但绝不会把空洞当成数据交付。
+    EXPECT_FALSE(assembler.push(
+                     NetworkFrame::audio(61, ts, 7u, last_piece,
+                         aqua::net::kRtpPayloadTypePcm, 1, 2),
+                     200u)
+                     .has_value());
+}
+
+// 早于"本流首帧"的迟到包没有有效下标：无符号相减会得到天文数字，看起来像
+// 时间线向前跳了几百万帧。它必须被丢弃，而不是被当成新数据。
+TEST(FrameAssemblerTest, FrameOlderThanTheFirstAssembledOneIsDropped)
+{
+    FrameAssembler assembler(make_config());
+    const auto payload = make_bytes(64, std::byte { 0xC0 });
+
+    const auto first = assembler.push(NetworkFrame::audio(1, kFrameCount, 7u, payload), 1u);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->frame_index, 0u);
+
+    const auto stale = assembler.push(NetworkFrame::audio(0, 0, 7u, payload), 2u);
+    EXPECT_FALSE(stale.has_value());
+}
+
+// 回绕边界：迟到包不得把 timestamp 的展开基准写小，否则回绕后的下一帧会被
+// 映射到错误的周期。
+TEST(FrameAssemblerTest, LatePacketNearTheWrapDoesNotPoisonTheNextFrame)
+{
+    FrameAssemblerConfig config = make_config();
+    config.frame_count = 256;
+    FrameAssembler assembler(config);
+    const auto payload = make_bytes(64, std::byte { 0xD0 });
+
+    const std::uint32_t before_wrap = 0xFFFFFF00u;
+    const auto f0 = assembler.push(NetworkFrame::audio(1, before_wrap, 7u, payload), 1u);
+    ASSERT_TRUE(f0.has_value());
+    EXPECT_EQ(f0->frame_index, 0u);
+
+    // 回绕后的帧 1（timestamp +256）。
+    const auto f1 = assembler.push(NetworkFrame::audio(2, 0x00000000u, 7u, payload), 2u);
+    ASSERT_TRUE(f1.has_value());
+    EXPECT_EQ(f1->frame_index, 1u);
+
+    // 回绕前的一个迟到包（比首帧还早 256）：必须被丢弃，且不影响基准。
+    const auto stale
+        = assembler.push(NetworkFrame::audio(0, 0xFFFFFE00u, 7u, payload), 3u);
+    EXPECT_FALSE(stale.has_value());
+
+    // 回绕后的帧 2：仍是帧 2，而不是掉回某个错误周期。
+    const auto f2 = assembler.push(NetworkFrame::audio(3, 0x00000100u, 7u, payload), 4u);
+    ASSERT_TRUE(f2.has_value());
+    EXPECT_EQ(f2->frame_index, 2u);
 }
 
 } // namespace

@@ -21,11 +21,9 @@ target_link_libraries(aqua_audio_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_audio_tests)
 
-# JitterBuffer 属于回放侧（client core），测试链接 aqua_client_core。
-add_executable(aqua_jitter_buffer_tests
-        jitter_buffer_test.cpp
+# 播放（store/controller/estimator/actuator）属于 client core。
+add_executable(aqua_playout_tests
         playout_repro_test.cpp
-        playout_stream_test.cpp
         playout_thread_ownership_test.cpp
         playout_start_depth_test.cpp
         playout_store_stage_test.cpp
@@ -33,7 +31,6 @@ add_executable(aqua_jitter_buffer_tests
         playout_opus_bench_test.cpp
         playout_restart_test.cpp
         playout_target_test.cpp
-        playout_target_compare_test.cpp
         playout_cooldown_test.cpp
         playout_lead_underflow_test.cpp
         playout_plc_limit_test.cpp
@@ -41,31 +38,21 @@ add_executable(aqua_jitter_buffer_tests
         playout_lead_ms_test.cpp
         playout_ptime_compare_test.cpp
         playout_pcm_fill_test.cpp
-        playout_bench_test.cpp
         playout_controller_test.cpp
-        jitter_buffer_boundary_test.cpp
-        jitter_buffer_recovery_regression_test.cpp
         jitter_estimator_test.cpp
-        target_controller_test.cpp
-        jitter_buffer_concealment_test.cpp
-        jitter_buffer_invariants_test.cpp
-        jitter_buffer_splice_test.cpp
-        jitter_control_replay_test.cpp
-        jitter_trace_replay_test.cpp
         rate_actuator_test.cpp
         stream_resampler_test.cpp
-        rate_control_harness_test.cpp
 )
 
-target_link_libraries(aqua_jitter_buffer_tests PRIVATE
+target_link_libraries(aqua_playout_tests PRIVATE
         aqua_client_core
         GTest::gtest_main
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_jitter_buffer_tests)
+gtest_discover_tests(aqua_playout_tests)
 
-# PlaybackManager restart 事务测试（Phase A-0）：mock 后端 + 真实 JitterBuffer，
+# PlaybackManager restart 事务测试（Phase A-0）：mock 后端 + 真实 PlayoutController，
 # 跨平台（不依赖 Windows 音频设备）。
 add_executable(aqua_playback_manager_tests
         playback_manager_test.cpp

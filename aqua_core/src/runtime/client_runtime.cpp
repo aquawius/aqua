@@ -56,11 +56,8 @@ bool should_inject_drop(std::uint64_t sequence, std::uint32_t ppm) noexcept
 }
 
 void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
-    audio::JitterBuffer* jb, audio::MediaDecoder* decoder, std::uint32_t frame_count,
-    std::span<const std::byte> silence, std::uint64_t arrival_ns,
-    net::PacketStoreAudit* audit, audio::PlayoutController* playout_check,
-    audio::PlayoutController* playout_store, std::uint32_t drop_ppm,
-    std::atomic<std::uint64_t>* injected_drops) noexcept
+    audio::PlayoutController* playout_store, std::uint8_t payload_type,
+    std::uint32_t drop_ppm, std::atomic<std::uint64_t>* injected_drops) noexcept
 {
     // --drop-audio-percent（测试专用）：先判零，关闭时零开销。
     // **注入点故意放在这里**（arrival_observer_ 之后）：estimator 已经看见这个包，
@@ -74,53 +71,18 @@ void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payl
             return;
         }
     }
-    // --playout-store：store 是唯一持时窗口，包只进 controller，不进 JB。
+    // PacketStore 是唯一的持时窗口：包只进 controller。空 payload = 源静默
+    // （历史 PT=98）；它作为零负载包写进 store 时仍按"这一槽是静音"处理。
     if (playout_store != nullptr) {
         (void)playout_store->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
-            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : net::kRtpPayloadTypePcm,
-            payload, arrival_ns);
-        return;
+            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : payload_type,
+            payload, steady_now_ns());
     }
-    // 播放侧对账（默认关闭）：把同一个包也交给 store，供 pull 侧按序号比对。
-    if (playout_check != nullptr && !payload.empty()) {
-        (void)playout_check->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
-            net::kRtpPayloadTypePcm, payload, arrival_ns);
-    }
-    // 影子对账（默认关闭）：把同一个包再交给 PacketStore 并逐字节比对。
-    // 它不参与下面的任何决定，也不改变播放结果。
-    if (audit != nullptr) {
-        audit->observe(static_cast<std::uint16_t>(sequence & 0xFFFFu),
-            payload.empty() ? net::kRtpPayloadTypeTimelineMarker : net::kRtpPayloadTypePcm,
-            payload, sequence, arrival_ns);
-    }
-    // 零负载时间线标记（PT 98）：源这一刻没有产生样本。写成静音槽并让播放头
-    // 正常前进——不欠载、不 conceal、不抬 target（S6）。
-    if (payload.empty()) {
-        (void)jb->push(audio::AudioFrame { sequence, frame_count, silence }, arrival_ns);
-        return;
-    }
-    const auto pcm = decoder->decode(payload, frame_count);
-    if (pcm.empty()) {
-        return; // 几何不符：JB 只接受与 F 完全匹配的帧
-    }
-    (void)jb->push(audio::AudioFrame { sequence, frame_count, pcm }, arrival_ns);
 }
 
 } // namespace
 
 namespace {
-
-    // push strand 事件日志的节流状态（#7 reject / #9 reanchor 共用模式）：
-    // 首次即时，之后每秒最多一行；行内给出与上次打印之间的增量（累计计数器
-    // 的差分）。只在 arrival observer（push strand）内读写，无并发。
-    struct JbRejectLogState {
-        std::uint64_t late = 0;
-        std::uint64_t busy = 0;
-        std::uint64_t invalid = 0;
-        std::uint64_t sanity = 0;
-        std::int64_t last_log_ns = 0;
-        bool logged = false;
-    };
 
     // reanchor 应用事件的节流状态（#9）：每次重锚定都意味着扔掉
     // 一批已缓存音频（可闻断裂），值得一行 warn；风暴期按秒汇总次数，
@@ -400,22 +362,15 @@ bool ClientRuntime::start()
                 std::max(20.0, 2.0 * packet_ms) * 1'000'000.0);
             udp_.configure_assembly(frame_count_, max_frame_bytes, timeout_ns);
         }
+        const auto payload_type = connect_result_.codec == audio::MediaCodecKind::Opus
+            ? net::kRtpPayloadTypeOpus
+            : net::kRtpPayloadTypePcm;
         if (const auto started = udp_.start_receive(expected_payload_bytes,
-                [gate = callback_gate_, jb = jb_, decoder = decoder_.get(),
-                    frame_count = frame_count_,
-                    audit = packet_store_audit_.get(), playout_check = playout_check_.get(),
-                    playout_store = playout_store_.get(),
-                    drop_ppm = drop_ppm_, injected = &injected_drops_,
-                    silence = std::span<const std::byte>(silence_slot_.data(), silence_slot_.size())](
+                [playout_store = playout_store_.get(), payload_type,
+                    drop_ppm = drop_ppm_, injected = &injected_drops_](
                     std::uint64_t sequence, std::span<const std::byte> payload) {
-                    push_received_frame(sequence, payload, jb.get(), decoder, frame_count, silence,
-                        steady_now_ns(), audit, playout_check, playout_store, drop_ppm, injected);
-                    const auto rejected = jb->take_reanchor_sanity_rejections();
-                    if (rejected != 0) {
-                        gate->invoke([rejected](ClientRuntime& owner) noexcept {
-                            owner.on_reanchor_sanity_failure(rejected);
-                        });
-                    }
+                    push_received_frame(sequence, payload, playout_store, payload_type,
+                        drop_ppm, injected);
                 },
                 exact_payload);
             !started) {
@@ -585,39 +540,6 @@ void ClientRuntime::stop_locked() noexcept
     log_info("ClientRuntime stopped");
 }
 
-double ClientRuntime::jb_water_level() const noexcept
-{
-    return jb_ ? jb_->water_level() : 0.0;
-}
-
-std::uint32_t ClientRuntime::jb_used_slots() const noexcept
-{
-    return jb_ ? jb_->used_slots() : 0;
-}
-
-std::uint32_t ClientRuntime::jb_capacity_slots() const noexcept
-{
-    return resolved_capacity_slots_;
-}
-
-std::uint64_t ClientRuntime::jb_reanchor_count() const noexcept
-{
-    return jb_ ? jb_->reanchor_count() : 0;
-}
-
-std::uint64_t ClientRuntime::jb_reanchor_sanity_rejections() const noexcept
-{
-    return jb_ ? jb_->reanchor_sanity_rejections() : 0;
-}
-
-std::uint64_t ClientRuntime::jb_last_reanchor_sequence() const noexcept
-{
-    if (!jb_ || jb_->reanchor_count() == 0) {
-        return 0;
-    }
-    return jb_->last_reanchor_sequence();
-}
-
 bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     std::uint32_t frame_count)
 {
@@ -750,163 +672,50 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     log_debug_fmt("ClientRuntime: rate control {} (requested={}, encoding={}, packet_ms={:.3f})",
         rate_control_enabled_ ? "enabled" : "disabled", config_.jb_rate_control,
         static_cast<int>(format.encoding), packet_ms_);
-    rate_actuator_.set_config(config_.jb_rate_actuator);
-    rate_actuator_.reset();
-    rate_resampler_.reset(static_cast<std::uint32_t>(format.channels));
-    last_rate_pull_ = std::chrono::steady_clock::time_point { };
-    {
-        // 预分配 scratch：一次 pull 最多要 frames_per_buffer 帧 + 8 帧余量。
-        const auto max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
-            config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess))
-            + 8u;
-        rate_scratch_.assign(max_frames * frame_bytes_, std::byte { 0 });
-    }
-    audio::JitterBufferConfig cfg;
-    cfg.capacity_slots = resolved_capacity_slots;
-    cfg.rate_control_active = rate_control_enabled_;
-    // 速率控制生效时，把离散修正降级为"源帧预算"，由执行器分摊执行——
-    // Opus 的 pull 只占 0.7 槽，一槽 10ms 的瞬时跳变大于一次 pull，必须分摊。
-    cfg.defer_step_corrections = rate_control_enabled_;
-    // 自适应会话启用"双侧绝对余量"：比例带在低 target 下会窄于到达抖动（实测
-    // Opus target=3 时 normal=[2,4]，lead 却在 1..5 之间摆，FILL/DROP 同时开火）。
-    cfg.band_margin_ms = config::JB_BAND_MARGIN_MS;
-    cfg.format = format;
-    cfg.frame_count = frame_count;
-    // Phase 2：concealment 由 Runtime 配置决定（组件默认关，产品默认开）。
-    cfg.concealment.enabled = config_.jb_pcm_concealment;
-    cfg.concealment.max_slots = config::JB_CONCEALMENT_DEFAULT_MAX_SLOTS;
-    // 修正拼接 crossfade：组件默认关（v1 硬拼接），产品默认开。
-    // --jb-no-splice 关闭（出厂即用；只改输出样本、不动时间轴/target/episode，
-    // 出问题关掉重跑即 A/B）。
-    cfg.splice.enabled = config_.jb_splice_enabled;
-    // Phase 1 自适应起步：起步 target 取硬下限
-    // = max(--jb-min-target, 几何地板 + 1)（见 TargetControllerParams::
-    // min_target_slots）。低于地板的起步水位会让锚定后的 lead 立刻落进 normal
-    // 区以下触发 FILL（静音等待），等于把启动延迟换成静音，所以地板无条件托底。
-    // J 在约 16 个包（≈60ms）内收敛，target 随即涨到稳态值。
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
         / static_cast<double>(format.sample_rate);
-    // controller 参数先于 cfg 组装：起步水位需要它的硬下限，而 controller
-    // 本身要等 JB 建好才能持有。
-    audio::TargetControllerParams controller_params;
-    // 固定模式下的起步 target。固定模式不跑自适应，所以这里**必须**是绝对值而不是
-    // 相对量。原先写的是字面量 4，而buffer_config.h 里
-    // JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS(=4) 只被 target_controller.h 的结构体
-    // 默认值引用、而那个默认值总在下面被覆盖——于是那个常量是死的，这里的魔数是活的，
-    // 文档描述的是一个无法生效的旋钮。现在用同一个常量，两处不会再分叉。
-    std::uint32_t adaptive_initial_target = config::JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS;
-    if (config_.jb_adaptive_target) {
-        // target 的结构上限 = 2/3 × capacity，而不是 capacity 本身。
-        // 水位带随 target 等比缩放（warning_high ≈ 1.5×target，见下方 band 缩放）：
-        // target 顶到 capacity 时整条高水位带落到 ring 之外，DROP 机制失效；
-        // consumer 随后把 lead 顶满 ring，新到的包全部撞上未消费槽位被
-        // slot-busy 拒收——人为造洞，consumer 再在洞上欠载（极端 gain 实测：
-        // busy≈25% rx、underrun≈30%，UDP 零丢包但声音全破）。上 1/3 留给
-        // 抖动吸收，与固定模式的 0.6 target / 0.9 ceiling 是同一结构。
-        controller_params.capacity_slots = std::max<std::uint32_t>(1,
-            static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
-                * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO));
-        controller_params.packet_ms = packet_ms;
-        // 毫秒口径的硬下限（跨 codec 一致）+ 槽兜底：控制器内部仍按槽决策。
-        controller_params.min_target_ms = config_.jb_min_target_ms;
-        controller_params.slot_ms = packet_ms;
-        controller_params.min_target_slots = resolved_min_target_slots;
-        // stall 峰值项上限与欠载惩罚步长透传（--jb-stall-peak-cap /
-        // --jb-underrun-penalty）：两者都是"分离峰值项/反馈项各自贡献"的对照点。
-        // 0 是合法极值（分别 = 关闭峰值项 / 关闭整条反馈闭环），语义见 buffer_config.h。
-        controller_params.stall_peak_cap_slots = config_.jb_stall_peak_cap_slots;
-        controller_params.underrun_penalty_per_event = config_.jb_underrun_penalty_slots;
-        // 回落限速 / 涨后锁跌 / 惩罚累计上限与回落速率：取 buffer_config.h
-        // 默认，不经 CLI 暴露（区间很窄，暴露只会制造误调）。
-        // 几何地板（见 TargetControllerParams::geometric_floor_slots）：一次 playback
-        // callback 消耗的包数。
-        //
-        // ⚠️ frames_per_buffer == 0（**出厂默认**，"后端取设备最小周期"）时这里是 0，
-        // 构造期**没有**几何地板，floor_target() 退化成 min_target_slots。地板随后由
-        // sync_geometric_floor 用后端已解析的引擎周期补上——它在 playback_->start()
-        // 返回后立刻调用（此时 info().frames_per_burst 已可用），所以窗口是"start() 到
-        // 首次 pull"这一小段，而不是等到 500ms 的 poll。
-        //
-        // 非 0 时用请求值（WASAPI 实际周期可能略大，但 ceil 后同值）。两种口径都是
-        // u64 域运算：frames_per_buffer 是 u32（允许 0xFFFFFFFF 级病态请求，WASAPI
-        // 侧会另行钳制到 engine 周期），u32 加法先回绕再除会算出 0，把起步 target
-        // 拉到地板下。
-        // 结构下限：一次 pull + 一个采集块（见 geometric_floor_slots 的说明）。
-        // frames_per_buffer == 0（出厂默认"后端取最小周期"）时不能把地板留成 0：
-        // JB 的 startup 水位与水位带在**构造期**就固定了，若此时地板是 0，起步 target
-        // 会按 min_target 定成 2 槽，之后 sync_geometric_floor 再把下限升到 3，水面就永远
-        // 比 target 低一槽（实测 lead 87% 时间停在 1-2）。按 10ms 名义引擎周期估：
-        // sync 之后若实际周期不同仍会校正。
-        controller_params.geometric_floor_slots = config_.playback.frames_per_buffer == 0
-            ? audio::geometric_floor_slots(format.sample_rate / 100, frame_count, format.sample_rate)
-            : std::min<std::uint32_t>(
-                  audio::geometric_floor_slots(config_.playback.frames_per_buffer, frame_count,
-                      format.sample_rate),
-                  controller_params.capacity_slots);
-        // 记录构造期用的地板口径：sync_geometric_floor 拿实际 callback 帧数
-        // 比对，不同才更新（多数情况请求值即实际值，零额外动作）。
-        applied_geometric_floor_slots_.store(controller_params.geometric_floor_slots,
-            std::memory_order_relaxed);
-        // 起步 target = 硬下限 = max(--jb-min-target, 几何地板 + 1)，
-        // 再夹到结构上限内，保证 JB 的起步水位带与 controller 一致。
-        adaptive_initial_target = audio::TargetController::floor_target(controller_params);
-        // 起步 target 也不能越过结构上限：controller 构造时会把它夹到
-        // max_target_，这里先夹，保证 JB 的起步水位带与 controller 一致。
-        adaptive_initial_target = std::min(
-            adaptive_initial_target, controller_params.capacity_slots);
-        controller_params.initial_target_slots = adaptive_initial_target;
+    // 几何地板：一次 playback callback 能消耗的包数（向上取整）。target 低于它
+    // 必然在每一拍抽空，所以它是策略层唯一无条件的下限。
+    const auto engine_frames = config_.playback.frames_per_buffer == 0
+        ? format.sample_rate / 100 // 10 ms 名义引擎周期（后端解析后由 sync 校正）
+        : config_.playback.frames_per_buffer;
+    const auto geometric_floor = std::min<std::uint32_t>(
+        audio::geometric_floor_slots(engine_frames, frame_count, format.sample_rate),
+        resolved_capacity_slots > 0 ? resolved_capacity_slots - 1 : 0);
+    applied_geometric_floor_slots_.store(geometric_floor, std::memory_order_relaxed);
 
-        // band / startup_level 的自适应映射在 buffer 层共用（apply_adaptive_bands）：
-        // 离线回放 harness（tests/audio/jitter_control_replay_test.cpp）必须与生产
-        // 用同一份口径，否则"仿真里的带几何"和实际跑的会悄悄分叉。理由与不变量
-        // 见该函数上方注释。
-        audio::apply_adaptive_bands(cfg, resolved_capacity_slots, adaptive_initial_target);
-    }
-    auto jb = audio::JitterBuffer::create(cfg);
-    if (!jb) {
-        jb_.reset();
-        log_error_fmt("ClientRuntime::setup_playback: JitterBuffer create failed: {}",
-            audio::audio_error_name(jb.error()));
-        return false;
-    }
-    jb_ = std::move(*jb);
+    // 起步 target（槽）：自适应模式取"几何地板 + 1"与配置下限的较大者；
+    // 固定模式取历史默认 4 槽。上限是容量 2/3——留给抖动吸收，并保证水位的
+    // 高水位兜底仍有空间（与旧结构上限同一比例）。
+    std::uint32_t initial_target_slots = config_.jb_adaptive_target
+        ? std::max(resolved_min_target_slots,
+              geometric_floor + static_cast<std::uint32_t>(1))
+        : config::JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS;
+    const auto target_cap = std::max<std::uint32_t>(1, resolved_capacity_slots * 2 / 3);
+    initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
+    playout_capacity_slots_ = resolved_capacity_slots;
+    playout_initial_target_ms_ = static_cast<double>(initial_target_slots) * packet_ms;
+
     // 测试注入：按比例换算出万分比；0 时完全零开销（不走到哈希）。
     drop_ppm_ = static_cast<std::uint32_t>(config_.drop_audio_percent * 100.0);
     if (drop_ppm_ != 0) {
         log_info_fmt("client: injecting audio drops {:.2f}% (test only, estimator unaffected)",
             config_.drop_audio_percent);
     }
-    // 默认路径：store 承担播放（--legacy-jitter-buffer 回到 JB）。门槛是"有可用的解码器"（PCM 不需要，
-    // 非 PCM 必须），identity 只有 --playout-store-check 才要求；速率控制可用——
-    // 重采样在 store 之后，store 里的字节仍是唯一真相。
-    playout_store_.reset();
-    // 放在分支**之前**：只在 store 分支里打印，回退时就一行说明都没有——
-    // 而这正是当初要这行的理由（上一轮分不清跑的是哪条路，白跑一轮）。
-    log_info_fmt("ClientRuntime: playout backend={}",
-        config_.playout_from_store
-            ? "store (PacketStore holds and plays; jitter buffer is idle)"
-            : "jitter-buffer (legacy; --legacy-jitter-buffer)");
-    if (config_.playout_from_store) {
-        // Opus 会话也能走 store：门槛从"必须是 PCM"改成"必须有可用的解码器"。
-        // PCM 会话不注入 decoder（保持字节直通）；非 PCM 没有解码器则明确拒绝——
-        // 否则 store 会把压缩字节当 PCM 播出去，比拒绝更糟。
-        if (connect_result_.codec != audio::MediaCodecKind::Pcm && decoder_ == nullptr) {
-            log_error_fmt("ClientRuntime: --playout-store requires a working decoder for this codec");
-            return false;
-        }
-        // 速率执行器现在也接在 store 路径上：不再要求 identity。
-        // 需要逐字节对账的 --playout-store-check 仍然要求 identity（见下）。
-        audio::PlayoutPolicyConfig policy;
-        // 起步门槛：JB 的槽数换算成毫秒（毫秒才是策略层的单位）。
-        policy.initial_target_ms = static_cast<double>(jb_->target_slots()) * packet_ms_;
-        // 动态 target 的下界：几何地板（一次 callback 至少要消耗的槽数）。
-        // 没拿到（0）时 policy 会回退到起步值，不会掉进"地板 0"。
-        // 几何地板 × 包时长；0 保持 0（= 用 target 公式的下限）。
-        policy.target_floor_ms = static_cast<double>(
-            applied_geometric_floor_slots_.load(std::memory_order_relaxed))
-            * packet_ms_;
-        auto store_player = audio::PlayoutController::create(jb_->capacity_slots(),
-            frame_count_, format.frame_bytes(), format.silence_byte(), policy);
+
+    // PacketStore + PlayoutController 是**唯一**的播放路径（旧 JitterBuffer 已删除）。
+    // 门槛：非 PCM 会话必须有可用解码器，否则 store 会把压缩字节当 PCM 播。
+    if (connect_result_.codec != audio::MediaCodecKind::Pcm && decoder_ == nullptr) {
+        log_error_fmt("ClientRuntime: playback requires a working decoder for this codec");
+        return false;
+    }
+    audio::PlayoutPolicyConfig policy;
+    policy.initial_target_ms = playout_initial_target_ms_;
+    policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
+    {
+        auto store_player = audio::PlayoutController::create(playout_capacity_slots_,
+            frame_count_, format.frame_bytes(), format.silence_byte(), policy,
+            format.encoding);
         if (!store_player) {
             log_error_fmt("ClientRuntime: playout store create failed: {}",
                 audio::audio_error_name(store_player.error()));
@@ -919,64 +728,23 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
             playout_store_->set_decoder(decoder_.get());
         }
-        {
-            audio::StorePlaybackConfig stage_config;
-            stage_config.frame_bytes = frame_bytes_;
-            stage_config.channels = format.channels;
-            stage_config.encoding = format.encoding;
-            stage_config.packet_ms = packet_ms_;
-            stage_config.sample_rate = connect_result_.audio_format.sample_rate;
-            stage_config.rate_control = rate_control_enabled_;
-            stage_config.actuator = config_.jb_rate_actuator;
-            stage_config.max_frames = static_cast<std::uint32_t>(
-                std::max(config_.playback.frames_per_buffer,
-                    audio::StreamResampler::kMaxFramesPerProcess));
-            if (!store_stage_.configure(*playout_store_, stage_config)) {
-                log_error_fmt("ClientRuntime: store playback stage configure failed");
-                return false;
-            }
-        }
-        log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
-            policy.initial_target_ms, jb_->capacity_slots());
-    }
-    // P1.3 播放侧对账：与 JB 同容量、同几何。只有显式开启才创建。
-    playout_check_.reset();
-    if (config_.playout_store_check) {
-        if (config_.jb_rate_control) {
-            // 速率控制路径上重采样器会改写样本（ratio=1 也有 1 帧群延迟），
-            // "store 的字节 == 播出的字节" 不成立，这个对账在那里没有意义。
-            log_warn_fmt("ClientRuntime: playout store check requires the identity path; rate control is on, so the check is disabled (add --jb-no-rate-control)");
-        }
-        else if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
-
-            log_warn_fmt("ClientRuntime: playout store check ignored: only meaningful for PCM identity sessions");
-        }
-        else {
-            auto check = audio::PlayoutController::create(jb_->capacity_slots(), frame_count_,
-                format.frame_bytes(), format.silence_byte());
-            if (!check) {
-                log_error_fmt("ClientRuntime: playout store check create failed: {}",
-                    audio::audio_error_name(check.error()));
-                return false;
-            }
-            playout_check_ = std::move(*check);
-        playout_check_->set_sample_rate(connect_result_.audio_format.sample_rate);
-            log_info_fmt("ClientRuntime: playout store check enabled (capacity={} slots, JB remains authoritative)",
-                jb_->capacity_slots());
-        }
-    }
-    // P1.2 影子对账：只有显式开启才创建，容量沿用 JB 的槽数，避免多一份持时窗口。
-    packet_store_audit_.reset();
-    if (config_.packet_store_audit) {
-        auto audit = net::PacketStoreAudit::create(static_cast<std::size_t>(jb_->capacity_slots()));
-        if (!audit) {
-            log_error_fmt("ClientRuntime: packet store audit create failed (capacity={})",
-                jb_->capacity_slots());
+        audio::StorePlaybackConfig stage_config;
+        stage_config.frame_bytes = frame_bytes_;
+        stage_config.channels = format.channels;
+        stage_config.encoding = format.encoding;
+        stage_config.packet_ms = packet_ms_;
+        stage_config.sample_rate = connect_result_.audio_format.sample_rate;
+        stage_config.rate_control = rate_control_enabled_;
+        stage_config.actuator = config_.jb_rate_actuator;
+        stage_config.max_frames = static_cast<std::uint32_t>(
+            std::max(config_.playback.frames_per_buffer,
+                audio::StreamResampler::kMaxFramesPerProcess));
+        if (!store_stage_.configure(*playout_store_, stage_config)) {
+            log_error_fmt("ClientRuntime: store playback stage configure failed");
             return false;
         }
-        packet_store_audit_ = std::move(*audit);
-        log_info_fmt("ClientRuntime: packet store audit enabled (capacity={} slots, shadow only)",
-            jb_->capacity_slots());
+        log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
+            initial_target_slots, playout_capacity_slots_);
     }
     // Phase 0 estimator 与 JB 同几何构造（timestamp_rate = sample_rate）。
     // Phase 1 controller 与 estimator 同寿（自适应开时）。
@@ -986,56 +754,29 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
         config_.jb_stall_peak_decay_ms_per_sec);
-    controller_.reset();
-    if (config_.jb_adaptive_target) {
-        controller_ = std::make_shared<audio::TargetController>(controller_params);
-        log_debug_fmt(
-            "ClientRuntime adaptive target controller: min={} floor={} geometric_floor={} target_max={} fall={:.2f}/s dwell={:.0f}ms penalty={:.2f}(max{} decay{:.2f}/s) stall_cap={:.1f} stall_decay={:.1f}ms/s stall_threshold={:.2f}pkt packet_ms={:.3f}",
-            controller_params.min_target_slots,
-            controller_->min_target(), controller_params.geometric_floor_slots,
-            controller_->max_target(),
-            controller_params.fall_rate_slots_per_sec, controller_params.rise_dwell_ms,
-            controller_params.underrun_penalty_per_event, controller_params.underrun_penalty_max_slots,
-            controller_params.underrun_penalty_decay_slots_per_sec,
-            controller_->stall_peak_cap_slots(), config_.jb_stall_peak_decay_ms_per_sec,
-            config_.jb_stall_threshold_packets, packet_ms);
-    }
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
-    // estimator →（自适应时）controller → jb.set_target_slots() 全链
-    // 都在 push strand 上，无跨线程写（JB 侧读原子）。
-    auto arrival_observer = 
-        [estimator = estimator_, controller = controller_, jb = jb_, packet_ms,
-            store = playout_store_.get(),
-            conceal_on = config_.jb_pcm_concealment,
-            last_stalls = std::uint64_t { 0 },
-            startup_anchored = false, in_storm = false, last_reanchors = std::uint64_t { 0 },
-            reanchor_log = ReanchorLogState { },
+    // estimator →（自适应时）store.update_target，全部在 push strand 上。
+    auto arrival_observer =
+        [estimator = estimator_, store = playout_store_.get(), packet_ms,
+            adaptive = config_.jb_adaptive_target,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
-            // RTP timestamp 差**必须**正好是 frame_count。差得更多 = 服务端那条
-            // 时间线在这里跳了（采集换设备时 CaptureTimeline 会把空洞补进时间戳，
-            // 而 seq 仍是连续的，客户端若只看 seq 就会把两段相差 N ms 的音频拼起来播,
-            // 那声"咔"就是这么来的）。分片同帧共享 timestamp，所以先要求 seq 连续。
+            // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
+            // 在这里跳了；而 seq 仍是连续的，客户端若只看 seq 会把两段相差 N ms 的
+            // 音频拼起来播。
             prev_seq = std::uint16_t { 0 }, prev_ts = std::uint32_t { 0 }, have_prev_ts = false,
             ts_jumps = std::uint64_t { 0 }, ts_jump_log = ReanchorLogState { },
             frame_count = frame_count, sample_rate = format.sample_rate,
-            // rejects 只在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 的分支里被读写；
-            // 宏关闭时捕获它会被 clang 报 -Wunused-lambda-capture。lambda 是本 TU
-            // 局部的，按同一条件捕获不涉及跨 TU 布局，所以这里可以用 #if。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
-            rejects = JbRejectLogState { },
-#endif
+            last_stalls = std::uint64_t { 0 },
             jb_trace = config_.jb_packet_trace](
             std::uint16_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
-            // 时间戳连续性：正常 Δts == frame_count；否则时间线跳了。
             if (have_prev_ts && sequence == static_cast<std::uint16_t>(prev_seq + 1)
                 && timestamp != prev_ts) {
                 const auto delta = timestamp - prev_ts; // 无符号回绕即正确差值
                 if (delta != frame_count) {
                     ++ts_jumps;
                     // 时间线真的跳了：让 store 跳播放头，而不是把空洞两侧拼起来播。
-                    // 目标 = 这个包自己的序号（新时间线从这里开始）。
                     if (store != nullptr) {
                         store->request_reanchor(sequence,
                             audio::PlayoutReanchorReason::TimestampJump);
@@ -1057,154 +798,32 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             prev_seq = sequence;
             prev_ts = timestamp;
             have_prev_ts = true;
+
             const auto estimates = estimator->estimates();
-        // 控制面日志（#5，见本文件顶部说明）：启动 → 稳态的切换时刻。
-        // pre-roll 期间 play_seq 恒为 0（只吐静音），锚定后第一拍才进入稳态；
-        // 此前这一步没有任何事件可观察，启动窗口与稳态在日志里连成一片。
-        // 每会话一次，push strand 上无热点顾虑，不设门。
-        if (!startup_anchored && jb->play_sequence() != 0) {
-            startup_anchored = true;
-            log_debug_fmt(
-                "ClientRuntime startup anchored (startup -> steady): play_seq={} lead={}({:.1f}ms)/{} target={} used_slots={} water={:.2f} jit_ms={:.2f} packets={}",
-                jb->play_sequence(), jb->lead_slots(),
-                static_cast<double>(jb->lead_slots()) * packet_ms, jb->capacity_slots(),
-                jb->target_slots(), jb->used_slots(), jb->water_level(),
-                estimates.jitter_ms, estimates.packets);
-        }
-        // 控制面日志（#9）：reanchor 应用边沿。每次应用都扔掉一批已缓存
-        // （可闻断裂），值得一行 warn；风暴期按秒汇总（同 #7 节流模式）。
-        // RT 侧只记计数（宏门内），这里在 push strand 上读计数做边沿，
-        // 不碰 RT 契约。
-        {
-            const auto reanchors = jb->reanchor_count();
-            if (reanchors != last_reanchors) {
-                const bool first = !reanchor_log.logged;
-                if (first
-                    || arrival_ns - reanchor_log.last_log_ns >= kJbRejectLogIntervalNs) {
-                    log_warn_fmt(
-                        "ClientRuntime reanchor applied: +{} (cum {}) play_seq={} lead={}({:.1f}ms) target={} water={:.2f}",
-                        reanchors - reanchor_log.count, reanchors,
-                        jb->play_sequence(), jb->lead_slots(),
-                        static_cast<double>(jb->lead_slots()) * packet_ms,
-                        jb->target_slots(), jb->water_level());
-                    reanchor_log.count = reanchors;
-                    reanchor_log.last_log_ns = arrival_ns;
-                    reanchor_log.logged = true;
-                }
-                last_reanchors = reanchors;
+            // 动态目标水位：跟随实测抖动，只改设定值，不动播放头。
+            if (store != nullptr && adaptive) {
+                store->update_target(
+                    audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
+                        estimates.stall_peak_ms },
+                    arrival_ns);
             }
-        }
             if (estimates.stall_events != last_stalls) {
-                // stall（时间断流）与抖动分开记：它不进 J，但要让人一眼看到
-                // "刚才是断流不是抖动"，否则事后无法解释欠载/reanchor 的来源。
-                // stall 间隙会刷进 estimator 的峰值跟踪（stall_peak），由
-                // controller 的 margin 峰值项响应——这里一并打出方便对照。
                 log_debug_fmt(
-                    "ClientRuntime network stall: gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled stall-peak margin/underrun feedback/reanchor",
+                    "ClientRuntime network stall: gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by stall-peak margin/underrun feedback/reanchor",
                     estimates.last_stall_gap_ms, packet_ms,
                     estimates.stall_events, estimates.jitter_ms, estimates.transit_ms,
                     estimates.stall_peak_ms);
                 last_stalls = estimates.stall_events;
             }
-            if (controller != nullptr) {
-                const auto previous = controller->current();
-                // 欠载历史是 controller 的输入。JB 侧计数器由 RT 线程
-                // 写，这里只 relaxed 读快照做增量，不涉及跨线程写。
-                // 计罚口径经 select_penalty_events 映射（与离线 harness 同函数）：
-                // conceal 开时只有掩盖不住的可闻缺损才抬地板，被盖住的孤立短缺口
-                // 不买延迟；conceal 关时退回 underrun_events。
-                const auto penalty_events = audio::select_penalty_events(
-                    conceal_on, jb->underrun_events(), jb->concealed_saturated_slots());
-                const auto target = controller->update(arrival_ns, penalty_events,
-                    estimates.stall_peak_ms, estimates.tail_p99_ms, estimates.stall_events);
-                jb->set_target_slots(target);
-                if (store != nullptr) {
-                    // store 的设定值用同一份实测抖动，但按自己的 5 s 节奏、每次最多 1 槽；
-                    // 只改设定值，不动播放头、不触发 FILL/DROP。
-                    store->update_target(
-                        audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
-                            estimates.stall_peak_ms },
-                        arrival_ns);
-                }
-                // 控制面日志（#10）：风暴模式边沿。storm_hold 只在"下跌被冻结"
-                // 的拍出现，target 不动时风暴的进出完全隐形——这里按
-                // in_storm() 状态做边沿，进出各一行（状态机保证低频，天然节流）。
-                {
-                    const bool storm_now = controller->in_storm();
-                    if (storm_now != in_storm) {
-                        in_storm = storm_now;
-                        log_debug_fmt(
-                            "ClientRuntime storm {}: target={} desired={} stall_events={} penalty={:.2f}",
-                            storm_now ? "entered (falls frozen)" : "exited (falls resume)",
-                            target, controller->last_desired(), estimates.stall_events,
-                            controller->underrun_penalty());
-                    }
-                }
-                if (target != previous) {
-                    // 四个水位带整组取一次：target 会随每个包变化，分四次读
-                    // 单值会拿到不同快照的带值，日志里的 bands[] 就不可解释了。
-                    const auto bands = jb->bands();
-                    // target 为什么变化必须可解释 —— 同一次变化里把
-                    // 抖动/stall 峰值/margin 胜出方与夹持状态/欠载反馈/target
-                    // 与水位带一起打出来。push strand 上，允许日志。
-                    log_debug_fmt(
-                        "ClientRuntime adaptive target: {} -> {} slots ({:.1f}ms) jit_ms={:.2f} transit_ms={:.2f} stall_peak_ms={:.1f} src={} floor_bind={} cap_bind={} underrun_penalty={:.2f} bands[wl={} nl={} nh={} wh={}] packet_ms={:.3f}",
-                        previous, target, static_cast<double>(target) * packet_ms,
-                        estimates.jitter_ms, estimates.transit_ms,
-                        estimates.stall_peak_ms,
-                        audio::target_margin_source_name(controller->margin_source()),
-                        controller->floor_bound() ? 1 : 0,
-                        controller->cap_bound() ? 1 : 0,
-                        controller->underrun_penalty(),
-                        bands.warning_low, bands.normal_low,
-                        bands.normal_high, bands.warning_high, packet_ms);
-                }
-            }
-
-        // 控制面日志（#7，见本文件顶部说明）：push 拒绝的原因分布。计数器要等
-        // 1s 的 diag 行才看得到，而 busy=25% 那种病态需要精确定位第一个被拒的
-        // 包。首次即时，之后每秒最多一行；行内是"与上次打印之间"的增量。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
-            const auto rejected_late = jb->push_rejected_late();
-            const auto rejected_busy = jb->push_rejected_slot_busy();
-            const auto rejected_invalid = jb->push_rejected_invalid();
-            const auto rejected_sanity = jb->push_rejected_sanity();
-            const bool reject_changed = rejected_late != rejects.late
-                || rejected_busy != rejects.busy
-                || rejected_invalid != rejects.invalid
-                || rejected_sanity != rejects.sanity;
-            if (reject_changed
-                && (!rejects.logged
-                    || arrival_ns - rejects.last_log_ns >= kJbRejectLogIntervalNs)) {
-                log_warn_fmt(
-                    "ClientRuntime push rejected{}: +late={} +busy={} +invalid={} +sanity={} (cum late={} busy={} invalid={} sanity={} total={}) play_seq={} highest={} seq={}",
-                    rejects.logged ? "" : " (first)",
-                    rejected_late - rejects.late, rejected_busy - rejects.busy,
-                    rejected_invalid - rejects.invalid, rejected_sanity - rejects.sanity,
-                    rejected_late, rejected_busy, rejected_invalid, rejected_sanity,
-                    jb->push_rejected(), jb->play_sequence(),
-                    jb->highest_received_sequence(), sequence);
-                rejects.late = rejected_late;
-                rejects.busy = rejected_busy;
-                rejects.invalid = rejected_invalid;
-                rejects.sanity = rejected_sanity;
-                rejects.last_log_ns = arrival_ns;
-                rejects.logged = true;
-            }
-#endif
-            // 逐包 trace（--jb-trace，默认关）：放在全链之后，因此 target 是"本包
-            // 决策后的值"。字段取够离线重放（seq/ts/arr_ns 足以重建到达节奏），
-            // 其余是当时观测与决策，便于直接画图看"P99 动了 target 有没有跟"。
-            // 级别是 trace（不是 debug）：274 行/s 的 firehose 不该进默认 debug
-            // 视图；采回放语料时用 --log-level trace + --log-file 接住。
+            // 逐包 trace（--jb-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
+            // 尾巴是当时的观测与决策。级别 trace：274 行/s 不该进默认 debug 视图。
             if (jb_trace) {
-                // JBT 是离线回放的输入（parser 只认 seq/ts/arr_ns，尾巴字段可增不可减）：
-                // p99/tsamp 给尾部深度（门限跨越、冷启动填充），tr/tstep 给路径跳变。
                 log_trace_fmt(
                     "JBT seq={} ts={} arr_ns={} jit_ms={:.3f} p99_ms={:.2f} tsamp={} stall_peak_ms={:.1f} target={} lead={} tr_ms={:.2f} trlvl_ms={:.2f} tstep={}",
                     sequence, timestamp, arrival_ns, estimates.jitter_ms,
                     estimates.tail_p99_ms, estimates.tail_samples, estimates.stall_peak_ms,
-                    jb->target_slots(), jb->lead_slots(), estimates.transit_ms,
+                    store != nullptr ? store->target_packets() : 0u,
+                    store != nullptr ? store->lead_slots() : 0u, estimates.transit_ms,
                     estimates.transit_level_ms, estimates.transit_step_events);
             }
         };
@@ -1214,22 +833,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     return true;
 }
 
-std::uint64_t ClientRuntime::jb_push_accepted() const noexcept { return jb_ ? jb_->push_accepted() : 0; }
-std::uint64_t ClientRuntime::jb_push_rejected() const noexcept { return jb_ ? jb_->push_rejected() : 0; }
-std::uint64_t ClientRuntime::jb_push_rejected_late() const noexcept { return jb_ ? jb_->push_rejected_late() : 0; }
-std::uint64_t ClientRuntime::jb_push_rejected_slot_busy() const noexcept { return jb_ ? jb_->push_rejected_slot_busy() : 0; }
-std::uint64_t ClientRuntime::jb_push_rejected_invalid() const noexcept { return jb_ ? jb_->push_rejected_invalid() : 0; }
-std::uint64_t ClientRuntime::jb_push_rejected_sanity() const noexcept { return jb_ ? jb_->push_rejected_sanity() : 0; }
-std::uint64_t ClientRuntime::jb_pull_calls() const noexcept { return jb_ ? jb_->pull_calls() : 0; }
-std::uint64_t ClientRuntime::jb_pull_frames() const noexcept { return jb_ ? jb_->pull_frames() : 0; }
-std::uint64_t ClientRuntime::jb_pull_silence_frames() const noexcept { return jb_ ? jb_->pull_silence_frames() : 0; }
-std::uint64_t ClientRuntime::jb_fill_episodes() const noexcept { return jb_ ? jb_->fill_episodes() : 0; }
-std::uint64_t ClientRuntime::jb_fill_corrected_slots() const noexcept { return jb_ ? jb_->fill_corrected_slots() : 0; }
-std::uint64_t ClientRuntime::jb_drop_episodes() const noexcept { return jb_ ? jb_->drop_episodes() : 0; }
-std::uint64_t ClientRuntime::jb_drop_skipped_slots() const noexcept { return jb_ ? jb_->drop_skipped_slots() : 0; }
-std::uint64_t ClientRuntime::jb_splice_events() const noexcept { return jb_ ? jb_->splice_events() : 0; }
-std::uint64_t ClientRuntime::jb_reanchor_requests() const noexcept { return jb_ ? jb_->reanchor_requests() : 0; }
-std::uint64_t ClientRuntime::jb_reanchor_cancels() const noexcept { return jb_ ? jb_->reanchor_cancels() : 0; }
 std::uint64_t ClientRuntime::playback_pull_calls() const noexcept { return playback_pull_calls_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_frames() const noexcept { return playback_pull_frames_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_silence_frames() const noexcept { return playback_pull_silence_frames_.load(std::memory_order_relaxed); }
@@ -1430,33 +1033,20 @@ void ClientRuntime::service_default_device_follow() noexcept
 
 void ClientRuntime::sync_geometric_floor() noexcept
 {
-    // 固定模式 / controller 未建：无事可做。
-    if (controller_ == nullptr) {
+    if (playout_store_ == nullptr) {
         return;
     }
     // 观测来源优先级：实际 callback 帧数 > 后端已解析的引擎周期。
-    //
-    // 为什么要有第二来源：出厂默认 frames_per_buffer = 0（"由后端决定，取设备允许的
-    // 最小周期"），而构造期地板是按**请求值**算的（见 setup_playback），0 会让地板
-    // 直接退化成 min_target_slots —— 也就是"构造期没有地板"。而后端在 start() 内部
-    // 就已经解析出真实周期（WASAPI 存在 info_frames_per_burst_，且它在
-    // signal_start_state(None) **之前**写入；AAudio 同理），所以 start() 一返回就能
-    // 拿到。不等第一次 pull 的话，`last_callback_frames_` 仍是 0，这里只能空转，
-    // 而下一次机会是 poll_control 的 500ms —— 那段时间 target 的硬下限是错的。
-    //
-    // 注意这只修好 controller 的 min_target_；JB 的 startup_slots_ 与四个水位带是
-    // 构造期一次性的（apply_adaptive_bands 只调一次），首次锚定可能已经发生，
-    // 因此锚点偏低的那一下（至多一次强制静音 Hold）无法事后回补。
+    // 出厂默认 frames_per_buffer = 0（后端取最小周期），构造期地板只能按名义
+    // 10 ms 估；start() 返回后引擎周期已可用，这里据实校正（回调帧数只有第一拍
+    // 之后才有，所以先看引擎周期、再看回调）。
     std::uint32_t callback_frames = last_callback_frames_.load(std::memory_order_relaxed);
     const char* source = "callback";
     if (callback_frames == 0 && playback_ != nullptr) {
         const auto info = playback_->stream_info();
-        // 回退值优先取 engine_period_frames（显式的"选定周期"）。frames_per_burst
-        // 自 2026-10-19 起也存选定周期（此前存 fundamental，与真正传给
-        // InitializeSharedAudioStream 的周期可能差数倍——几何地板会算错），
-        // 双读只为兼容尚未更新的后端。
-        std::uint32_t burst = info.engine_period_frames != 0 ? info.engine_period_frames
-                                                            : info.frames_per_burst;
+        const std::uint32_t burst = info.engine_period_frames != 0
+            ? info.engine_period_frames
+            : info.frames_per_burst;
         if (burst > 0) {
             callback_frames = burst;
             source = "engine period";
@@ -1465,18 +1055,18 @@ void ClientRuntime::sync_geometric_floor() noexcept
     if (callback_frames == 0 || frame_count_ == 0) {
         return; // 尚无任何几何信息（playback 未起 / 后端未上报），下次 poll 再试
     }
-    // u64 域运算：与构造期地板同口径（见上），避免 u32 加法回绕。
     const auto floor = audio::geometric_floor_slots(callback_frames, frame_count_, sample_rate_);
-    if (floor == applied_geometric_floor_slots_.load(std::memory_order_relaxed)) {
-        return; // 与已应用口径一致：幂等退出
+    const auto previous = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
+    if (floor == previous) {
+        return;
     }
-    const auto previous = controller_->min_target();
-    controller_->update_geometric_floor(floor);
     applied_geometric_floor_slots_.store(floor, std::memory_order_relaxed);
+    // target 的地板只影响"设定值的下限"；播放头与已缓冲数据不动。
+    playout_store_->set_target_floor_ms(static_cast<double>(floor) * packet_ms_);
     log_info_fmt(
         "ClientRuntime geometric floor recalibrated from {}: "
-        "callback_frames={} frame_count={} floor={} (min_target {} -> {})",
-        source, callback_frames, frame_count_, floor, previous, controller_->min_target());
+        "callback_frames={} frame_count={} floor={} (was {})",
+        source, callback_frames, frame_count_, floor, previous);
 }
 
 ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
@@ -1598,19 +1188,15 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
             return std::unexpected(audio::AudioError::BackendFailed);
         }
     }
-    log_info_fmt("client runtime: set_playback_device target={} route_mode={} active_device={} jb_water={:.2f} jb_used={}/{}",
+    log_info_fmt("client runtime: set_playback_device target={} route_mode={} active_device={} lead={} target={}",
         target ? target->value() : std::string("follow_system"),
         audio::route_intent_owner_label(playback_->intent_owner()),
         playback_->active_device() ? playback_->active_device()->value() : std::string("unknown"),
-        jb_ ? jb_->water_level() : 0.0,
-        jb_ ? jb_->used_slots() : 0,
-        jb_ ? jb_->capacity_slots() : 0);
+        playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
+        playout_store_ != nullptr ? playout_store_->target_packets() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));
-    log_info_fmt("client runtime: set_playback_device done: {} jb_water={:.2f} jb_used={}/{}",
-        result.has_value() ? "ok" : audio::audio_error_name(result.error()),
-        jb_ ? jb_->water_level() : 0.0,
-        jb_ ? jb_->used_slots() : 0,
-        jb_ ? jb_->capacity_slots() : 0);
+    log_info_fmt("client runtime: set_playback_device done: {}",
+        result.has_value() ? "ok" : audio::audio_error_name(result.error()));
     if (result.has_value()) {
         // 切换成功：吸收切换事务期间（以及旧流 stop() 阶段）投递的设备错误
         // 标志——否则下一次 service_playback_recovery 会把它当成"设备出了事"，
@@ -1666,26 +1252,6 @@ void ClientRuntime::on_control_plane_dead(net::ControlClient::KeepaliveStatus st
                     status == net::ControlClient::KeepaliveStatus::SessionGone
                         ? "session gone"
                         : "transport dead");
-                return;
-            }
-            continue;
-        }
-        return;
-    }
-}
-
-void ClientRuntime::on_reanchor_sanity_failure(std::uint64_t rejections) noexcept
-{
-    if (rejections == 0) {
-        return;
-    }
-    auto state = state_.load(std::memory_order_acquire);
-    for (;;) {
-        if (state == RuntimeState::Starting || state == RuntimeState::Running) {
-            if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
-                    std::memory_order_acq_rel, std::memory_order_acquire)) {
-                log_warn_fmt("client runtime degraded: rejected {} absurd JitterBuffer reanchor requests",
-                    rejections);
                 return;
             }
             continue;
@@ -1762,47 +1328,6 @@ std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
     return filled;
 }
 
-// 播放侧对账：JB 刚播出的 slots 个槽，逐个去 store 取同一个序号比较字节。
-//
-// **前提：本次 pull 必须正好耗尽整数个槽。** 设备周期不是 F 的整数倍时
-// （例如 336 帧对 F=175 = 1.92 槽），播出的样本流与槽边界不对齐，
-// 按槽切分比较会得到大面积假差异——实测 F=175 时 diff≈96%，F=168 时 diff≈0。
-// 因此该对账只在 frame_count 整除 frames_filled 时才有意义。
-// 只读不写播放状态；store 的 floor 会被这次读取推进，所以序号倒退（reanchor）
-// 之后的槽会取不到，按 absent 计数——那不是错误，是"对账窗口已滑过"。
-void ClientRuntime::check_playout_store(std::uint64_t first_seq, std::uint32_t slots,
-    std::span<const std::byte> played) noexcept
-{
-    if (playout_check_ == nullptr || frame_bytes_ == 0) {
-        return;
-    }
-    const auto slot_bytes = static_cast<std::size_t>(frame_count_) * frame_bytes_;
-    if (slot_bytes == 0 || played.size() < static_cast<std::size_t>(slots) * slot_bytes) {
-        return;
-    }
-    std::uint64_t same = 0;
-    std::uint64_t diff = 0;
-    std::uint64_t absent = 0;
-    for (std::uint32_t i = 0; i < slots; ++i) {
-        const auto pulled = playout_check_->pull_sequence(first_seq + i);
-        const auto* expected = played.data() + static_cast<std::size_t>(i) * slot_bytes;
-        if (pulled.kind != net::PacketStorePullKind::Packet
-            || pulled.packet.payload_size != slot_bytes) {
-            ++absent;
-        }
-        else if (std::memcmp(pulled.packet.payload_storage.data(), expected, slot_bytes) == 0) {
-            ++same;
-        }
-        else {
-            ++diff;
-        }
-    }
-    psc_slots_.fetch_add(slots, std::memory_order_relaxed);
-    psc_same_.fetch_add(same, std::memory_order_relaxed);
-    psc_diff_.fetch_add(diff, std::memory_order_relaxed);
-    psc_absent_.fetch_add(absent, std::memory_order_relaxed);
-}
-
 std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) noexcept
 {
     // ---- --playout-store：store 是唯一持时窗口，JB 不参与 ----
@@ -1831,142 +1356,48 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
     }
 
     // 几何地板的权威观测：本次 callback 实际请求的帧数（backend 决定，可能
-    // 大于 start 时的请求值）。relaxed 原子缓存，控制线程的
-    // sync_geometric_floor 读取后校正 controller。
+    // 大于 start 时的请求值）。relaxed 原子缓存，控制线程据此校正策略下限。
     if (frame_bytes_ != 0) {
         last_callback_frames_.store(
             static_cast<std::uint32_t>(output.size() / frame_bytes_),
             std::memory_order_relaxed);
     }
-    if (jb_ == nullptr) {
+    if (playout_store_ == nullptr || frame_bytes_ == 0) {
+        std::fill(output.begin(), output.end(),
+            connect_result_.audio_format.silence_byte());
         return 0;
     }
-    // ---- 速率执行器（S5）----
-    // 水位误差 → 播放速度倍率 → 从 JB 取 k/ratio 帧、重采样成恰好 k 帧。
-    // ratio 恒等时结果与直通逐样本相同（除了重采样器的 1 帧群延迟）。
-    std::uint32_t frames_filled = 0;
-    std::uint32_t silence_frames = 0;
-    if (!rate_control_enabled_ || frame_bytes_ == 0) {
-        const auto result = jb_->pull(output, steady_now_ns());
-        accumulate_playout_age(result.playout_age_ns);
-        frames_filled = result.frames_filled;
-        silence_frames = result.silence_frames;
-        // 播放侧对账（只在恒等直通路径上做：速率控制路径的取帧预算与
-        // "JB 播了哪些槽"不是一一对应，硬对齐会得到假的差异）。
-        if (playout_check_ != nullptr && frame_count_ != 0) {
-            const auto played_slots = result.frames_filled / frame_count_;
-            const auto advanced = static_cast<std::uint64_t>(played_slots) + result.skipped_slots;
-            if (played_slots != 0 && jb_->play_sequence() >= advanced) {
-                const auto slot_bytes = static_cast<std::size_t>(frame_count_) * frame_bytes_;
-                check_playout_store(jb_->play_sequence() - advanced, played_slots,
-                    std::span<const std::byte>(output.data(),
-                        static_cast<std::size_t>(played_slots) * slot_bytes));
-            }
-        }
-    } else {
-        const auto now = std::chrono::steady_clock::now();
-        double dt_ms = packet_ms_;
-        if (last_rate_pull_ != std::chrono::steady_clock::time_point { }) {
-            dt_ms = std::chrono::duration<double, std::milli>(now - last_rate_pull_).count();
-            dt_ms = std::clamp(dt_ms, 0.1, 100.0);
-        }
-        last_rate_pull_ = now;
-
-        const double lead_ms = static_cast<double>(jb_->lead_slots()) * packet_ms_;
-        const double target_ms = static_cast<double>(jb_->target_slots()) * packet_ms_;
-        const double ratio = rate_actuator_.update(lead_ms, target_ms, dt_ms);
-
-        const auto k = static_cast<std::uint32_t>(output.size() / frame_bytes_);
-        // 平滑的源帧预算：只由 ratio 决定，不受重采样器缓冲余量影响。
-        rate_source_accum_ += static_cast<double>(k) * ratio;
-        // 待执行的离散修正：每拍最多吃 k/4 帧，把一槽（F 帧）摊到约 4-6 拍（
-        // 25-40ms）——听不出台阶，但比跳一整个槽温和得多。
-        const auto budget = jb_->take_pending_correction_frames();
-        // 排水速率随溢出量放大（与 target 的"远距快速跌落"同思路）：
-        //   近平衡（<4 槽）用 k/64 ≈ 1.5%，听不出台阶；
-        //   远距（≥4 槽）用 k/16 ≈ 6%，否则服务端一次 80ms 的采集突发要几十秒才排掉
-        //   （实测 PCM 水位从 5 冲到 26 槽后长时间回不来）。
-        const auto overhang_slots = jb_->lead_slots() > jb_->target_slots()
-            ? jb_->lead_slots() - jb_->target_slots()
-            : 0u;
-        const auto divisor = overhang_slots >= 4u ? 16u : 64u;
-        const auto max_corr = static_cast<std::int64_t>(std::max(1u, k / divisor));
-        const auto correction = std::clamp(budget, -max_corr, max_corr);
-        if (correction != budget) {
-            jb_->refund_correction_frames(budget - correction);
-        }
-        rate_source_accum_ += static_cast<double>(correction);
-        auto want = static_cast<std::uint32_t>(
-            std::max(0.0, rate_source_accum_));
-        rate_source_accum_ -= static_cast<double>(want);
-        const auto bytes = static_cast<std::size_t>(want) * frame_bytes_;
-        // RT 路径**不允许扩容**：scratch 只按"一次 pull 的最大帧数"预分配。
-        // 若实际 demand 超出契约（后端给出意外大的 callback、或源帧预算异常），
-        // 本拍退回直通——丢掉速率修正，但音频与计数都正确，且绝不在音频线程分配。
-        if (want != 0 && bytes > rate_scratch_.size()) {
-            rate_scratch_overflow_.fetch_add(1, std::memory_order_relaxed);
-            const auto result = jb_->pull(output, steady_now_ns());
-            accumulate_playout_age(result.playout_age_ns);
-            frames_filled = result.frames_filled;
-            silence_frames = result.silence_frames;
-        } else {
-            if (want != 0) {
-                const auto result = jb_->pull(
-                    std::span<std::byte>(rate_scratch_.data(), bytes), steady_now_ns());
-                accumulate_playout_age(result.playout_age_ns);
-                silence_frames += result.silence_frames;
-                if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-                    rate_resampler_.push_f32(
-                        std::span<const float>(reinterpret_cast<const float*>(rate_scratch_.data()),
-                            static_cast<std::size_t>(want) * connect_result_.audio_format.channels),
-                        want);
-                } else {
-                    rate_resampler_.push_s16(
-                        std::span<const std::int16_t>(
-                            reinterpret_cast<const std::int16_t*>(rate_scratch_.data()),
-                            static_cast<std::size_t>(want)
-                                * connect_result_.audio_format.channels),
-                        want);
-                }
-            }
-            if (connect_result_.audio_format.encoding == audio::AudioEncoding::PCM_F32LE) {
-                rate_resampler_.pull_f32(
-                    std::span<float>(reinterpret_cast<float*>(output.data()),
-                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                    k, ratio);
-            } else {
-                rate_resampler_.pull_s16(
-                    std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
-                        static_cast<std::size_t>(k) * connect_result_.audio_format.channels),
-                    k, ratio);
-            }
-            frames_filled = k;
-        }
+    // 取帧 / 解码 / 掩盖 / 速率修正全部在 StorePlaybackStage 内（可单测）。
+    const auto result = store_stage_.pull(output, steady_now_ns());
+    psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
+    psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
+    psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
+    psv_late_.fetch_add(result.late, std::memory_order_relaxed);
+    psv_oow_.fetch_add(result.out_of_window, std::memory_order_relaxed);
+    psv_plc_.fetch_add(result.plc_slots, std::memory_order_relaxed);
+    psv_fill_.fetch_add(result.fill_slots, std::memory_order_relaxed);
+    psv_plc_fail_.fetch_add(result.plc_fail_slots, std::memory_order_relaxed);
+    psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
+    if (result.reanchor) {
+        psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
     }
+    accumulate_playout_age(result.play_age_ns);
     playback_pull_calls_.fetch_add(1, std::memory_order_relaxed);
-    playback_pull_frames_.fetch_add(frames_filled, std::memory_order_relaxed);
-    playback_pull_silence_frames_.fetch_add(silence_frames, std::memory_order_relaxed);
+    playback_pull_frames_.fetch_add(result.frames_filled, std::memory_order_relaxed);
+    playback_pull_silence_frames_.fetch_add(result.silence_frames, std::memory_order_relaxed);
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    // 消费侧节拍（约 100Hz）：请求/吐出/静音 + 当时水位。到达侧 JBT 给的是
-    // "包到了"，这行给的是"播走了"——两边对上才能看见 10ms/10.667ms 拍频。
-    log_trace_fmt("ClientRT pull: req={}fr filled={} sil={} lead={} target={} skipped={}",
-        output.size() / (frame_bytes_ != 0 ? frame_bytes_ : 1), frames_filled,
-        silence_frames, jb_->lead_slots(), jb_->target_slots(), 0);
+    log_trace_fmt("ClientRT pull: req={}fr filled={} sil={} lead={} target={}",
+        output.size() / frame_bytes_, result.frames_filled, result.silence_frames,
+        playout_store_->lead_slots(), playout_store_->target_packets());
 #endif
-    return frames_filled;
+    return result.frames_filled;
 }
 
 aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_snapshot() const noexcept
 {
     // playback_ 的读取必须在 lifecycle_mutex_ 内：它与 destroy()/stop() 并发时
     // 是 use-after-free（CallbackGate 只保护异步 post 路径，而本方法由 C API /
-    // JNI 轮询线程**直接**调用，不走 post）。此前本方法漏了这把锁，与
-    // service_playback_recovery 等处建立的约定不一致；另外
-    // preferred_or_active_device() 会读 std::string，与 switch_to 并发即数据竞争。
-    // 本方法不被任何已持该锁的方法调用（调用方是 C API 的诊断 getter 一族），无嵌套死锁。
-    // ⚠️ 调用方数量会随诊断分组增长（当前 8 个分组 getter + 扁平快照，共约 10 处），
-    // 所以**不要**在这里假设"只有两处调用"：一次 UI 轮询会顺序取 N 次、每次拿一把锁。
-    // 临界区只做快照拷贝，成本可忽略；真正的约束是**不要**让任何持锁路径反过来调用它。
+    // JNI 轮询线程直接调用，不走 post）。临界区只做快照拷贝。
     std::lock_guard lock(lifecycle_mutex_);
     aqua::diagnostics::ClientDiagnosticsSnapshot snapshot;
     snapshot.state = state_.load(std::memory_order_acquire);
@@ -1978,6 +1409,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             audio::SwitchResult { });
         snapshot.requested_device_id = playback_->preferred_or_active_device().value_or(
             audio::AudioDeviceId { });
+        snapshot.switch_seq = playback_->switch_seq();
     }
 
     snapshot.net.injected_audio_drops = injected_drops_.load(std::memory_order_relaxed);
@@ -1987,7 +1419,6 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     snapshot.net.heartbeat_failed = udp_.heartbeat_failed();
     snapshot.net.heartbeat_handshake_send_attempts = udp_.heartbeat_handshake_send_attempts();
     snapshot.net.heartbeat_ack_miss_events = udp_.heartbeat_ack_miss_events();
-    // Phase 0 观测快照（estimator 缺席如未启动时保持 0）。
     if (estimator_ != nullptr) {
         const auto estimates = estimator_->estimates();
         snapshot.net.estimator_jitter_ms = estimates.jitter_ms;
@@ -1999,9 +1430,6 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         snapshot.net.estimator_reordered_packets = estimates.reordered;
         snapshot.net.estimator_duplicate_packets = estimates.duplicates;
         snapshot.net.estimator_late_packets = estimates.late;
-        // ---- 第二轮诊断扩充（2026-10-19）：观测分母 + base 是否确立 ----
-        // packets 是丢包率的分母（此前只有分子）；base_set 消除
-        // "base_delay=0 是没建立还是真为 0"的歧义。
         auto& ne = snapshot.net_ex;
         ne.estimator_packets = estimates.packets;
         ne.estimator_gap_events = estimates.gap_events;
@@ -2018,16 +1446,12 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     snapshot.net.audio_payload_mismatches = udp_.audio_payload_mismatches();
     snapshot.net.non_audio_datagrams = udp_.non_audio_datagrams();
 
+    // ---- 播放窗口（PacketStore + PlayoutController）----
     auto& jb = snapshot.jitter_buffer;
-    if (jb_ != nullptr) {
-        jb.water_level = jb_->water_level();
-        jb.used_slots = jb_->used_slots();
-    jb.source_frames_pushed = jb_->source_frames_pushed();
-    jb.source_frames_consumed = jb_->source_frames_consumed();
-
-    jb.rate_ratio = rate_actuator_.ratio();
-    jb.anchored = jb_->started();
-    // --playout-store 的窗口计数。
+    const auto sample_rate = connect_result_.audio_format.sample_rate;
+    const double packet_ms = sample_rate > 0 && frame_count_ > 0
+        ? static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate)
+        : 0.0;
     if (playout_store_ != nullptr) {
         auto& psv = snapshot.playout_store;
         psv.enabled = true;
@@ -2039,9 +1463,9 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         psv.out_of_window = psv_oow_.load(std::memory_order_relaxed);
         psv.epoch = playout_store_->epoch();
         psv.play_sequence = playout_store_->play_sequence();
-        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms_
+        psv.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms
             / static_cast<double>(frame_count_);
-        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms_
+        psv.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms
             / static_cast<double>(frame_count_);
         const auto lead = playout_store_->take_lead_stats();
         psv.lead_p50_ms = lead.p50_ms;
@@ -2056,50 +1480,67 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             ? decoder_->take_decode_timing().p99_us
             : 0.0;
         psv.init_target_ms = static_cast<double>(
-            playout_store_->policy().config().target_packets(packet_ms_)) * packet_ms_;
-        psv.target_now_ms = static_cast<double>(playout_store_->target_packets()) * packet_ms_;
+            playout_store_->policy().config().target_packets(packet_ms)) * packet_ms;
+        psv.target_now_ms = static_cast<double>(playout_store_->target_packets()) * packet_ms;
         psv.target_changes = playout_store_->target_changes();
-        // 开播跳槽只发生一次：在诊断线程补一行 info，真机上"开播少了一小段"才查得到。
         if (!start_skip_logged_ && psv.start_skip_ms > 0.0) {
             start_skip_logged_ = true;
             log_info_fmt(
                 "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
-                static_cast<double>(playout_store_->start_skip_slots()) * packet_ms_,
-                playout_store_->policy().config().target_packets(packet_ms_));
-        }    }
-    // P1.3 播放侧对账窗口（读后清零）。
-    if (playout_check_ != nullptr) {
-        auto& psc = snapshot.playout_store_check;
-        psc.enabled = true;
-        psc.slots = psc_slots_.exchange(0, std::memory_order_relaxed);
-        psc.same = psc_same_.exchange(0, std::memory_order_relaxed);
-        psc.diff = psc_diff_.exchange(0, std::memory_order_relaxed);
-        psc.absent = psc_absent_.exchange(0, std::memory_order_relaxed);
+                static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
+                playout_store_->policy().config().target_packets(packet_ms));
+        }
+
+        // 旧 jitter_buffer 组里仍被前端消费的实时播放状态，改由 store 填。
+        jb.capacity_slots = playout_capacity_slots_;
+        jb.packet_ms = packet_ms;
+        jb.anchored = playout_store_->seeded();
+        jb.play_sequence = playout_store_->play_sequence();
+        jb.lead_slots = playout_store_->lead_slots();
+        jb.lead_ms = static_cast<double>(playout_store_->lead_frames()) * 1000.0
+            / (sample_rate != 0 ? static_cast<double>(sample_rate) : 1.0);
+        jb.target_slots = playout_store_->target_packets();
+        jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
+        jb.reanchor_count = playout_store_->reanchor_count();
+        jb.rate_ratio = store_stage_.last_ratio();
+        jb.pull_calls = playback_pull_calls();
+        jb.pull_frames = playback_pull_frames();
+        jb.pull_silence_frames = playback_pull_silence_frames();
+        jb.underrun_events = psv_missing_.load(std::memory_order_relaxed);
+        jb.underrun_frames = psv_silence_.load(std::memory_order_relaxed);
+        const auto pull_frames = jb.pull_frames;
+        jb.underrun_ratio = pull_frames > 0
+            ? static_cast<double>(jb.underrun_frames) / static_cast<double>(pull_frames)
+            : 0.0;
+        jb.fill_duty = pull_frames > 0
+            ? static_cast<double>(psv_fill_.load(std::memory_order_relaxed)
+                  * static_cast<std::uint64_t>(frame_count_))
+                / static_cast<double>(pull_frames)
+            : 0.0;
+        jb.concealed_slots = psv_plc_.load(std::memory_order_relaxed)
+            + psv_fill_.load(std::memory_order_relaxed);
+        jb.concealed_saturated_slots = psv_plc_fail_.load(std::memory_order_relaxed);
+        {
+            const auto dec = decoder_ != nullptr
+                ? decoder_->take_decode_timing()
+                : audio::CodecTimingStats { };
+            jb.decode_mean_us = dec.mean_us;
+            jb.decode_p99_us = dec.p99_us;
+            jb.decode_max_us = dec.max_us;
+        }
+        // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
+        if (playout_store_->seeded()) {
+            const auto now_tp = std::chrono::steady_clock::now();
+            if (anchor_at_ == std::chrono::steady_clock::time_point { }) {
+                anchor_at_ = now_tp;
+            }
+            if (now_tp - anchor_at_ >= std::chrono::seconds(10)) {
+                lead_trend_.sample(now_tp, jb.lead_ms);
+            }
+        }
     }
-    // P1.2 影子对账：只在开启时读（读后清零），关闭时零开销。
-    if (packet_store_audit_ != nullptr) {
-        auto& psa = snapshot.packet_store_audit;
-        const auto s = packet_store_audit_->take();
-        psa.enabled = true;
-        psa.pushes = s.pushes;
-        psa.verified = s.verified;
-        psa.mismatch = s.mismatch;
-        psa.holes = s.holes;
-        psa.late = s.late;
-        psa.out_of_window = s.out_of_window;
-        psa.extension_mismatch = s.extension_mismatch;
-        psa.markers_verified = s.markers_verified;
-        psa.kind_mismatch = s.kind_mismatch;
-    }
-    {
-        const auto dec = decoder_ != nullptr
-            ? decoder_->take_decode_timing()
-            : audio::CodecTimingStats { };
-        jb.decode_mean_us = dec.mean_us;
-        jb.decode_p99_us = dec.p99_us;
-        jb.decode_max_us = dec.max_us;
-    }
+    snapshot.lead_trend = lead_trend_.stats();
     const auto age_count = age_count_.load(std::memory_order_relaxed);
     const auto age_sum_ns = age_sum_ns_.load(std::memory_order_relaxed);
     jb.playout_age_ms = age_count == 0
@@ -2113,152 +1554,19 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     for (auto& bucket : age_hist_) {
         bucket.store(0, std::memory_order_relaxed);
     }
-        jb.capacity_slots = jb_->capacity_slots();
-        jb.reanchor_count = jb_->reanchor_count();
-        jb.reanchor_requests = jb_->reanchor_requests();
-        jb.reanchor_cancels = jb_->reanchor_cancels();
-        jb.reanchor_sanity_rejections = jb_->reanchor_sanity_rejections();
-        jb.last_reanchor_sequence = jb_last_reanchor_sequence();
-        jb.push_accepted = jb_->push_accepted();
-        jb.push_rejected = jb_->push_rejected();
-        jb.push_rejected_late = jb_->push_rejected_late();
-        jb.push_rejected_slot_busy = jb_->push_rejected_slot_busy();
-        jb.push_rejected_invalid = jb_->push_rejected_invalid();
-        jb.push_rejected_sanity = jb_->push_rejected_sanity();
-        jb.pull_calls = jb_->pull_calls();
-        jb.pull_frames = jb_->pull_frames();
-        jb.pull_silence_frames = jb_->pull_silence_frames();
-        jb.fill_episodes = jb_->fill_episodes();
-        jb.fill_corrected_slots = jb_->fill_corrected_slots();
-        jb.drop_episodes = jb_->drop_episodes();
-        jb.drop_skipped_slots = jb_->drop_skipped_slots();
-        jb.splice_events = jb_->splice_events();
-        jb.lead_slots = jb_->lead_slots();
-        // Phase 1：当前 target + 实际 lead + estimator jitter 同一快照可读，
-        // 可解释 target 为什么变化、JB 为什么没达到 target。
-        jb.target_slots = jb_->target_slots();
-        const auto sample_rate = connect_result_.audio_format.sample_rate;
-        const double packet_ms = sample_rate > 0 && frame_count_ > 0
-            ? static_cast<double>(frame_count_) * 1000.0 / static_cast<double>(sample_rate)
-            : 0.0;
-        jb.target_ms = static_cast<double>(jb.target_slots) * packet_ms;
-        jb.lead_ms = static_cast<double>(jb.lead_slots) * packet_ms;
-        // lead 趋势（S3）：只有这里采样，节奏与诊断 tick 一致。
-        // 预滚期间 lead 从 0 爬到 target，是启动瞬态而不是漂移；把它算进斜率会让
-        // 每次连接的 slope 都变成几十 ms/min。
-        // 判断用 `started()`（play_seq != kNoPlaySeq）——**不能用 `play_sequence != 0`**：
-        // 序列号 0 是合法值，而"未锚定"的哨兵是 UINT64_MAX（见 jitter_buffer.cpp 的
-        // kNoPlaySeq）。用错哨兵等于没有过滤，实测斜率因此被启动段污染成 +25ms/min。
-        if (jb_->started()) {
-            const auto now_tp = std::chrono::steady_clock::now();
-            if (anchor_at_ == std::chrono::steady_clock::time_point { }) {
-                anchor_at_ = now_tp;
-            }
-            // 预热：锚定后水位还要从 startup 水位爬到 target（几秒），那段是启动
-            // 的一部分，不是漂移。不预热的话前两三分钟的斜率会被它主导（实测
-            // 曾出现 +87.9ms/min → −19.0ms/min 的乱跳）。
-            if (now_tp - anchor_at_ >= std::chrono::seconds(10)) {
-                lead_trend_.sample(now_tp, jb.lead_ms);
-            }
-        }
-        snapshot.lead_trend = lead_trend_.stats();
-        jb.play_sequence = jb_->play_sequence();
-        jb.highest_received_sequence = jb_->highest_received_sequence();
-        jb.consecutive_silence_frames = jb_->consecutive_silence_frames();
-        jb.max_silence_run_frames = jb_->max_silence_run_frames();
-        jb.episode_state = static_cast<std::int32_t>(jb_->episode_state());
-        jb.reanchor_pending = jb_->reanchor_pending();
-        jb.reanchor_target_sequence = jb_->reanchor_target_sequence();
-        // Phase 2 欠载预算 / concealment（ratio 与单次长度是验收
-        // 指标，所以分子分母必须同快照给出）。
-        jb.underrun_events = jb_->underrun_events();
-        jb.underrun_frames = jb_->underrun_frames();
-        jb.max_consecutive_underrun_slots = jb_->max_consecutive_underrun_slots();
-        jb.concealed_slots = jb_->concealed_slots();
-        jb.concealed_saturated_slots = jb_->concealed_saturated_slots();
-        jb.late_useful_packets = jb_->late_useful_packets();
-        const auto pull_frames = jb.pull_frames;
-        jb.underrun_ratio = pull_frames > 0
-            ? static_cast<double>(jb.underrun_frames) / static_cast<double>(pull_frames)
-            : 0.0;
-        // duty 用帧口径：F 来自会话格式（未建连时 frame_count_ = 0 → 比值 0）。
-        const auto slot_frames = static_cast<std::uint64_t>(frame_count_);
-        jb.fill_duty = pull_frames > 0
-            ? static_cast<double>(jb.fill_corrected_slots * slot_frames) / static_cast<double>(pull_frames)
-            : 0.0;
-        jb.drop_duty = pull_frames > 0
-            ? static_cast<double>(jb.drop_skipped_slots * slot_frames) / static_cast<double>(pull_frames)
-            : 0.0;
-        // ---- 第二轮诊断扩充（2026-10-19）：第三项序列 + 开关可见性 ----
-        auto& jbe = snapshot.jitter_buffer_ex;
-        jbe.oldest_received_sequence = jb_->oldest_received_sequence();
-        jbe.conceal_enabled = jb_->conceal_enabled();
-        jbe.conceal_max_slots = jb_->conceal_max_slots();
-        jbe.splice_enabled = jb_->splice_enabled();
-        jbe.splice_xfade_frames = jb_->splice_xfade_frames();
-        jbe.startup_slots = jb_->startup_slots();
-        jbe.initial_target_slots = jb_->initial_target_slots();
-        jbe.reanchor_dropped_slots = jb_->reanchor_dropped_slots();
-        jbe.reanchor_dropped_last = jb_->reanchor_dropped_last();
-        jbe.reanchor_reason = jb_->last_reanchor_reason();
-    }
 
-    // ---- Buffer 决策层观测（末尾追加）----
-    // 三部分来源不同，故不塞进上面的 jb/estimator 块：controller（决策层）/
-    // estimator（观测层尾部）/ jb（执行层水位带与 run）。controller_ 只在自适应
-    // 模式创建（--jb-fixed-target 时为空）→ adaptive=false，其余字段留 0。
+    // ---- 决策层观测：target 的输入来自 estimator；geometric floor 是策略下限 ----
     auto& jc = snapshot.jitter_control;
-    if (jb_ != nullptr) {
-        // 四个带值必须整体取（bands() 单快照）：连着读四个单值 getter 会拿到
-        // 不同 target 的带值，诊断就没法解释"为什么 Fill/Drop"。
-        const auto bands = jb_->bands();
-        jc.band_warning_low = bands.warning_low;
-        jc.band_normal_low = bands.normal_low;
-        jc.band_normal_high = bands.normal_high;
-        jc.band_warning_high = bands.warning_high;
-        jc.conceal_run_slots = jb_->conceal_run_slots();
-        jc.underrun_run_slots = jb_->underrun_run_slots();
-    }
+    jc.adaptive = config_.jb_adaptive_target;
+    jc.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (estimator_ != nullptr) {
         const auto estimates = estimator_->estimates();
         jc.stall_events = estimates.stall_events;
         jc.stall_peak_ms = estimates.stall_peak_ms;
         jc.last_stall_gap_ms = estimates.last_stall_gap_ms;
         jc.arrival_interval_ms = estimates.arrival_interval_ms;
-    }
-    // 切换事务序号（末尾追加）：来源 PlaybackManager，每笔 switch_to 递增。
-    // 放在 jb_/estimator_/controller_ 三个判断之外——它只依赖 playback_，固定
-    // 模式下同样需要（手动/自动切换在固定模式也会发生）。
-    if (playback_ != nullptr) {
-        snapshot.switch_seq = playback_->switch_seq();
-    }
-
-    if (controller_ != nullptr) {
-        jc.adaptive = true;
-        jc.desired_slots = controller_->last_desired();
-        jc.tail_margin_slots = controller_->last_tail_margin();
-        if (estimator_ != nullptr) {
-            const auto tail = estimator_->estimates();
-            jc.tail_p99_ms = tail.tail_p99_ms;
-            jc.tail_samples = tail.tail_samples;
-        }
-        jc.min_slots = controller_->min_target();
-        jc.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
-        jc.max_slots = controller_->max_target();
-        jc.margin_source = static_cast<std::int32_t>(controller_->margin_source());
-        jc.path = static_cast<std::int32_t>(controller_->path());
-        jc.floor_bound = controller_->floor_bound();
-        jc.cap_bound = controller_->cap_bound();
-        jc.underrun_penalty = controller_->underrun_penalty();
-        jc.dwell_remaining_ms = controller_->dwell_remaining_ms();
-        jc.fall_room_slots = controller_->fall_room_slots();
-        // ---- 第二轮诊断扩充（2026-10-19）：拆解"target 为什么是这个值"的最后几项 ----
-        auto& jce = snapshot.jitter_control_ex;
-        jce.effective_min_slots = controller_->effective_min();
-        jce.in_storm = controller_->in_storm();
-        jce.last_stall_margin_slots = controller_->last_stall_margin();
-        jce.stall_peak_cap_slots = controller_->stall_peak_cap_slots();
-        jce.fall_rate_slots_per_sec = controller_->fall_rate_slots_per_sec();
+        jc.tail_p99_ms = estimates.tail_p99_ms;
+        jc.tail_samples = estimates.tail_samples;
     }
 
     snapshot.playback.pull_calls = playback_pull_calls();
@@ -2268,7 +1576,6 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     snapshot.stream = playback_ ? playback_->stream_info() : audio::AudioStreamInfo { };
 
-    // ---- 第二轮诊断扩充（2026-10-19；全部末尾追加，保 C API ABI）----
     {
         const audio::AudioStreamInfo& si = snapshot.stream;
         auto& se = snapshot.stream_ex;
@@ -2281,31 +1588,26 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         se.mix_sample_rate = si.mix_sample_rate;
         se.mix_channels = si.mix_channels;
         se.endpoint_latency_ns = si.endpoint_latency_ns;
-        // 端到端（客户端侧）：JB 等待 + 端点缓冲。两者都是"到达之后"的部分。
-        // 端点延迟优先用 GetStreamLatency；共享模式下不少驱动对它返回 0，
-        // 此时退化为"端点里还压着的帧 + 正在渲染的一个周期"——这是共享模式
-        // 输出延迟的合理估计（不包含 DAC 之后的模拟段）。
+        // 端到端（客户端侧）：到达 → 出声。端点延迟优先用 GetStreamLatency；
+        // 共享模式下不少驱动返回 0，此时退化为"端点里还压着的帧 + 一个周期"。
         double endpoint_ms = static_cast<double>(si.endpoint_latency_ns) / 1.0e6;
         if (endpoint_ms <= 0.0 && si.sample_rate != 0) {
             const auto queued = static_cast<double>(si.output_buffering_frames
                 + si.engine_period_frames);
             endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
         }
-        snapshot.jitter_buffer.e2e_ms = snapshot.jitter_buffer.playout_age_ms + endpoint_ms;
+        jb.e2e_ms = jb.playout_age_ms + endpoint_ms;
 
-        // ---- 延迟账本（P4）----
-        // 互不重叠的四段：解码 / 存店等待 / 端点缓冲；e2e 是独立测出来的总数。
-        // `playout_age_ms` 已经**包含**解码耗时（包到店时解码已完成），所以
-        // store = age - decode；若某天解码移出这条路径，这里会立刻显示为"未归因"。
+        // ---- 延迟账本：解码 / 存店等待 / 端点缓冲互不重叠 ----
         {
             auto& ledger = snapshot.ledger;
             ledger.clear();
-            const double decode_ms = snapshot.jitter_buffer.decode_mean_us / 1000.0;
+            const double decode_ms = jb.decode_mean_us / 1000.0;
             ledger.add_info("dec", decode_ms);
-            const double age_ms = snapshot.jitter_buffer.playout_age_ms;
+            const double age_ms = jb.playout_age_ms;
             ledger.add("store", std::max(0.0, age_ms - decode_ms));
             ledger.add("ep", endpoint_ms);
-            ledger.set_total(snapshot.jitter_buffer.e2e_ms);
+            ledger.set_total(jb.e2e_ms);
         }
         se.clock_position_ticks = si.clock_position_ticks;
         se.clock_frequency_hz = si.clock_frequency_hz;
@@ -2317,11 +1619,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         pe.empty_event_skips = si.empty_event_skips;
         pe.catchup_frames = si.catchup_frames;
         pe.catchup_frames_max = si.catchup_frames_max;
-        // 最近一次回调请求的帧数 = 几何地板的权威输入（stream.frames_per_burst
-        // 只是"start 到第一次回调"窗口内的回退值）。
         pe.callback_frames = last_callback_frames_.load(std::memory_order_relaxed);
-        // 系统 SRC 是否改过采样率：两端都已知时比较即可（不依赖后端单独上报，
-        // AAudio / WASAPI 通用）。任一为 0 = 尚未建立，不算差异。
         pe.sample_rate_adjusted = si.sample_rate != 0
             && connect_result_.audio_format.sample_rate != 0
             && si.sample_rate != connect_result_.audio_format.sample_rate;
@@ -2332,11 +1630,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         auto& ne = snapshot.net_ex;
         ne.rx_consecutive_errors = snapshot.net.transport.rx_consecutive_errors;
         ne.rx_last_error_code = snapshot.net.transport.rx_last_error_code;
-        ne.udp_address_from_sentinel = false; // v2：没有通告地址，也就没有 sentinel 回落
+        ne.udp_address_from_sentinel = false;
         ne.udp_family = static_cast<std::int32_t>(connect_result_.udp_family);
-        // 实际对端（观测值）。**刻意不进 C API 的扁平诊断数组**：那边是标量数组，
-        // 装不下字符串；而同一信息已经由 aqua_connect_result_t.learned_udp_address
-        // 提供给 Android（见 aqua_capi.cpp），不必在诊断里再搬一遍。
         ne.learned_peer_endpoint.clear();
         if (const auto learned = learned_peer_endpoint()) {
             ne.learned_peer_endpoint = learned->address().to_string() + ":"
@@ -2347,8 +1642,6 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         rf.sample_rate = connect_result_.audio_format.sample_rate;
         rf.channels = connect_result_.audio_format.channels;
         rf.encoding = static_cast<std::int32_t>(connect_result_.audio_format.encoding);
-        // AudioFormat 不带码率（只有 encoding/channels/rate）：码率在边界现算，
-        // 与 Android/CLI 显示同口径（bytes_per_sample × channels × rate）。
         const auto& fmt = connect_result_.audio_format;
         rf.bitrate_kbps = fmt.sample_rate != 0
             ? static_cast<std::uint32_t>(fmt.bytes_per_sample() * fmt.channels * fmt.sample_rate / 1000)

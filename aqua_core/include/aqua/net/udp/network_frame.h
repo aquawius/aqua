@@ -78,13 +78,12 @@ inline constexpr std::size_t kHeartbeatSessionIdOffset = 1;
 static_assert(kRtpHeaderBytes == aqua::config::RTP_HEADER_BYTES,
     "RTP header size drifted from the value UDP_MAX_DATAGRAM_BYTES is derived from");
 
-// 「不分片」不变量，锁死UDP_AUDIO_PAYLOAD_BYTES 的推导（udp_config.h 里的
-// 1500 − 40(IPv6) − 8(UDP) − 12(RTP) = 1440，再让 40B 隧道/封装余量 = 1400）。
-//
-// 这条以前只是散落在注释里的散文：将来给 RTP 加 CSRC / 扩展头，或调整 payload
-// 预算，都会静默破坏"单包不触发 IP 分片"——而分片在实时路径上要额外付一个 MTU
-// 的重组往返，且丢任一分片就丢整个音频包。写成 static_assert 后那种改动会直接
-// 编译失败。kHeartbeatPacketBytes 也一并锁住（心跳包走同一 socket，必须同样装得下）。
+// 「单个 datagram 不触发 IP 分片」不变量，锁死 UDP_AUDIO_PAYLOAD_BYTES 的推导
+// （udp_config.h 里的 1500 − 40(IPv6) − 8(UDP) − 12(RTP) = 1440，再让 40B
+// 隧道/封装余量 = 1400）。音频帧本身可以跨多个 datagram（分片头见上），但每个
+// datagram 必须装得进路径 MTU——IP 层分片在实时路径上要付一个额外的重组往返，
+// 且丢任一片就丢整个 datagram。写成 static_assert 后，加 CSRC/扩展头或改 payload
+// 预算会直接编译失败。kHeartbeatPacketBytes 也一并锁住（心跳走同一 socket）。
 inline constexpr std::size_t kMaxIpDatagramBytes = 1500;
 inline constexpr std::size_t kIpv6HeaderBytes = 40;
 inline constexpr std::size_t kUdpHeaderBytes = 8;

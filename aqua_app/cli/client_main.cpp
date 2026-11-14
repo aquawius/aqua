@@ -1,6 +1,5 @@
 // aqua_client_cli：完整 client。参数解析在 cli_parser_client，装配与生命周期在 ClientRuntime。
 
-#include "aqua/audio/buffer/target_controller.h"
 #include "aqua/diagnostics/diagnostics_config.h"
 #include "aqua/diagnostics/snapshot_line.h"
 #include "aqua/diagnostics/snapshot_view.h"
@@ -94,16 +93,12 @@ int main(int argc, char** argv)
             client.take_diagnostics_snapshot());
         aqua::diagnostics::ClientSnapshotView snapshot_view;
         aqua::diagnostics::SnapshotLine line("Client");
-        // 每拍刷新一次快照（state/net/jb/jc/pb/stream 同口径），渲染交给 ClientSnapshotView
+        // 每拍刷新一次快照（state/net/jb/pb/stream 同口径），渲染交给 ClientSnapshotView
         // 的持久 RateCounter——各模块诊断 State 收敛进 SnapshotView，读法见 aqua_core/doc/diagnostics.md。
         line.add_source("state", [&] { return snapshot_view.render_state(*snapshot); });
         line.add_source("net", [&] { return snapshot_view.render_net(*snapshot); });
         line.add_source("jb", [&] { return snapshot_view.render_jb(*snapshot); });
-        // P1.2 影子对账：未开启时渲染为空串，不占输出行。
-        line.add_source("psa", [&] { return snapshot_view.render_psa(*snapshot); });
-        line.add_source("psc", [&] { return snapshot_view.render_psc(*snapshot); });
         line.add_source("psv", [&] { return snapshot_view.render_psv(*snapshot); });
-        line.add_source("jc", [&] { return snapshot_view.render_jc(*snapshot); });
         line.add_source("pb", [&] { return snapshot_view.render_playback(*snapshot, aqua::audio::audio_error_name(client.last_audio_error())); });
         line.add_source("stream", [&] { return snapshot_view.render_stream(*snapshot); });
     line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });

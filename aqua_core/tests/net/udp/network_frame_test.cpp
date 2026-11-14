@@ -264,3 +264,19 @@ TEST(NetworkFrameTest, TimelineMarkerWithPayloadIsInvalid)
     fake[1] = std::byte { aqua::net::kRtpPayloadTypeTimelineMarker };
     EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
 }
+TEST(NetworkFrameTest, EncodingAnUnknownPayloadTypeIsRefused)
+{
+    const std::array<std::byte, 4> payload { std::byte { 1 }, std::byte { 2 }, std::byte { 3 },
+        std::byte { 4 } };
+    for (const std::uint8_t pt : { std::uint8_t { 0 }, std::uint8_t { 95 },
+             std::uint8_t { 99 }, std::uint8_t { 127 } }) {
+        EXPECT_TRUE(NetworkFrame::audio(1, 2, 3, payload, pt).encode().empty())
+            << "PT=" << static_cast<int>(pt) << " 未定义，不应能编码上线";
+    }
+    EXPECT_FALSE(NetworkFrame::audio(1, 2, 3, payload, aqua::net::kRtpPayloadTypePcm)
+                     .encode()
+                     .empty());
+    EXPECT_FALSE(NetworkFrame::audio(1, 2, 3, payload, aqua::net::kRtpPayloadTypeOpus)
+                     .encode()
+                     .empty());
+}

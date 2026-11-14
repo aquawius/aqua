@@ -1,7 +1,6 @@
 #include "aqua/net/control/control_server.h"
 
 #include "aqua/logger/logger.h"
-#include <deque>
 #include <algorithm>
 
 #include <utility>
@@ -37,35 +36,6 @@ public:
     // 协商得到的流（0 = 未走协商）。
     std::uint32_t stream_id = 0;
 
-    // ---- TCP 媒体推送模式（S8）----
-    // MediaSubscribe 之后这条连接不再挂读，只按帧推送。状态全部由 io_context
-    // 线程访问（broadcast_media 通过 post 进入）。
-    static constexpr std::size_t kMaxQueuedMediaFrames = 8;
-
-    void enter_media_mode(std::uint32_t bound_session)
-    {
-        media_mode_ = true;
-        media_session_id_ = bound_session;
-        log_debug_fmt("control server: media channel bound to session 0x{:08X}", bound_session);
-    }
-
-    [[nodiscard]] std::uint32_t media_session_id() const noexcept { return media_session_id_; }
-
-    void push_media(const std::shared_ptr<const std::vector<std::byte>>& frame)
-    {
-        // 队列里**只放尚未开始写的帧**：在途帧在发起 write 之前就 pop 出去了
-        // （见 write_next_media）。这样"丢最旧"丢的一定是真实待发帧，不会误碰
-        // 正在写的那个——否则 write 完成的回调会再 pop 一次，把一帧从未发送的
-        // 数据静默跳过，且 dropped 计数与实际丢弃不符。
-        if (media_queue_.size() >= kMaxQueuedMediaFrames) {
-            // 音频不能等：队列满时丢最旧的，接收端看到 seq 缺口走 concealment。
-            media_queue_.pop_front();
-            owner_.media_frames_dropped_.fetch_add(1, std::memory_order_relaxed);
-        }
-        media_queue_.push_back(frame);
-        write_next_media();
-    }
-
     void send(std::vector<std::byte> wire)
     {
         if (wire.empty()) {
@@ -74,57 +44,25 @@ public:
         }
         auto self = shared_from_this();
         auto buffer = std::make_shared<std::vector<std::byte>>(std::move(wire));
-        write_in_flight_ = true;
         asio::async_write(socket_, asio::buffer(buffer->data(), buffer->size()),
             [self, buffer](std::error_code ec, std::size_t) {
-                self->write_in_flight_ = false;
                 if (ec) {
                     self->close();
                     return;
                 }
                 // 回复写完才重新挂读：同一连接上永远只有一个在途写。
-                // 媒体通道例外：MediaReady 写完后转为推送，不再读请求。
-                if (self->media_mode_) {
-                    self->write_next_media();
-                } else {
-                    self->read_header();
-                }
+                self->read_header();
             });
     }
 
     void close() noexcept
     {
-        // 摘掉媒体订阅的强引用（可能正是最后一个持有者）；之后不再被 broadcast 触达。
-        owner_.detach_media(this);
         std::error_code ignored;
         socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
         socket_.close(ignored);
     }
 
 private:
-    void write_next_media()
-    {
-        if (write_in_flight_ || media_queue_.empty()) {
-            return;
-        }
-        auto self = shared_from_this();
-        // 先取走再写：队列从此只含"尚未开始写"的帧。帧的生命周期由本回调的
-        // shared_ptr 捕获保证，缓冲在 write 完成前不会失效。
-        auto frame = media_queue_.front();
-        media_queue_.pop_front();
-        write_in_flight_ = true;
-        asio::async_write(socket_, asio::buffer(frame->data(), frame->size()),
-            [self, frame](std::error_code ec, std::size_t) {
-                self->write_in_flight_ = false;
-                if (ec) {
-                    self->close();
-                    return;
-                }
-                self->owner_.media_frames_pushed_.fetch_add(1, std::memory_order_relaxed);
-                self->write_next_media();
-            });
-    }
-
     void read_header()
     {
         auto self = shared_from_this();
@@ -163,13 +101,6 @@ private:
                     std::span<const std::byte>(self->body_.data(), transferred));
             });
     }
-
-    bool media_mode_ = false;
-    std::uint32_t media_session_id_ = 0;
-    std::deque<std::shared_ptr<const std::vector<std::byte>>> media_queue_;
-    // 同一连接上永远只有一个在途 async_write：MediaReady 与媒体帧若并发写，
-    // 客户端会读到交错的字节流（实测：媒体连接首帧就 malformed）。
-    bool write_in_flight_ = false;
 
     asio::ip::tcp::socket socket_;
     net::IpFamily family_;
@@ -371,7 +302,7 @@ namespace {
         // Opus 必须有一个具体码率：0（客户端不表态）由服务端补默认值，
         // 而不是当成非法值拒绝——客户端根本无从知道该报多少。
         if (key.codec == audio::MediaCodecKind::Opus && key.opus_bitrate_kbps == 0) {
-            key.opus_bitrate_kbps = 64;
+            key.opus_bitrate_kbps = audio::kDefaultOpusBitrateKbps;
         }
         return key;
     }
@@ -389,8 +320,12 @@ namespace {
         const bool per_stream_duration = table.capabilities().per_stream_packet_duration;
         const auto session_can_serve = [&session_key, &profile, per_stream_duration](
                                            const StreamKey& key) {
-            // 帧时长不同：只有在服务端能按流切帧时才允许（块环数据源）。
-            if (key.packet_us != session_key.packet_us && !per_stream_duration) {
+            // 帧几何按**帧数**比较，不按微秒：44.1 kHz 上请求 5 ms 与 4989 µs
+            // 折算后都是 220 帧，是同一件事；按 µs 比会把它们判成两种几何。
+            const auto frames = audio::frame_count_for_duration(
+                audio::AudioFormat { key.encoding, key.channels, key.sample_rate },
+                static_cast<double>(key.packet_us) / 1000.0);
+            if (!per_stream_duration && frames != profile.frame_count) {
                 return false;
             }
             if (key.sample_rate != session_key.sample_rate
@@ -467,7 +402,10 @@ namespace {
         }
         if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {
             out.reject = StreamReject::CodecUnsupported;
-        } else if (wanted.packet_us != session_key.packet_us) {
+        } else if (audio::frame_count_for_duration(
+                       audio::AudioFormat { wanted.encoding, wanted.channels, wanted.sample_rate },
+                       static_cast<double>(wanted.packet_us) / 1000.0)
+            != profile.frame_count) {
             out.reject = StreamReject::PacketDurationUnsupported;
         } else if (wanted.sample_rate != session_key.sample_rate) {
             out.reject = StreamReject::RateUnsupported;
@@ -500,7 +438,16 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         } else if (request.client_name.empty()) {
             ack.status = StatusCode::InvalidArgument;
             ack.detail = "client_name required";
+        } else if (connection->session_id != 0
+            && sessions_.get_session(connection->session_id).has_value()) {
+            // 一条连接只有一个会话。允许第二次 Connect 会让旧 session 与其流引用
+            // 失去唯一的释放入口（连接上只记得最后一个 id），直到超时才回收。
+            ack.status = StatusCode::InvalidArgument;
+            ack.detail = "this connection already has a session; disconnect first";
         } else {
+            // 上一轮的会话已被 reaper 回收（流也一并释放了）：把它忘掉，允许重新握手。
+            connection->session_id = 0;
+            connection->stream_id = 0;
             const auto session_id = sessions_.create_session(connection->family(), request.client_name);
             if (!session_id) {
                 ack.status = StatusCode::Internal;
@@ -559,16 +506,22 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         if (!decode_message(body, request)) {
             ack.status = StatusCode::InvalidArgument;
         } else {
+            // 流引用归**被删除的那个 session** 所有，不是"这条连接记得的 id"：
+            // 用 connection->stream_id 会在 Disconnect 指向别的 session 时释放错的流。
+            std::uint32_t released_stream = 0;
+            if (const auto info = sessions_.get_session(request.session_id)) {
+                released_stream = info->stream_id;
+            }
             // 幂等：session 不存在也返回 Ok（与旧 RPC 语义一致），只留一条 warning。
             if (!sessions_.remove_session(request.session_id)) {
                 log_warn_fmt("control server: disconnect for unknown session 0x{:08X}",
                     request.session_id);
             }
+            if (released_stream != 0 && config_.streams != nullptr) {
+                (void)config_.streams->leave(released_stream);
+            }
             if (connection->session_id == request.session_id) {
                 connection->session_id = 0;
-            }
-            if (connection->stream_id != 0 && config_.streams != nullptr) {
-                (void)config_.streams->leave(connection->stream_id);
                 connection->stream_id = 0;
             }
             ack.status = StatusCode::Ok;
@@ -609,45 +562,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         return;
     }
     }
-}
-
-void ControlServer::attach_media(const std::shared_ptr<Connection>& connection, std::uint32_t)
-{
-    // 只在 io_context 线程里调用。
-    media_connections_.push_back(connection);
-    media_subscribers_.store(media_connections_.size(), std::memory_order_relaxed);
-}
-
-void ControlServer::detach_media(const Connection* connection) noexcept
-{
-    // 连接在自己的 close() 里调用（io_context 线程）：把强引用摘掉，让它能析构。
-    std::erase_if(media_connections_, [connection](const std::shared_ptr<Connection>& c) {
-        return c.get() == connection;
-    });
-    media_subscribers_.store(media_connections_.size(), std::memory_order_relaxed);
-}
-
-
-std::size_t ControlServer::broadcast_media(std::shared_ptr<const std::vector<std::byte>> frame)
-{
-    if (!frame || frame->empty()) {
-        return 0;
-    }
-    // 快速路径：没有订阅者时连 post 都不做（UDP 客户端的常态，零开销）。
-    const auto subscribers = media_subscribers_.load(std::memory_order_relaxed);
-    if (subscribers == 0) {
-        return 0;
-    }
-    // 传进来的只是 RTP 帧（与 UDP datagram 逐字节相同）。媒体连接上要按控制帧
-    // 发（8 字节头 + 裸帧），这里包一次；帧本身在订阅者之间共享。
-    auto wire = std::make_shared<const std::vector<std::byte>>(
-        encode_message(MediaFrame { std::vector<std::byte>(frame->begin(), frame->end()) }));
-    asio::post(ioc_, [this, wire = std::move(wire)] {
-        for (const auto& connection : media_connections_) {
-            connection->push_media(wire);
-        }
-    });
-    return subscribers;
 }
 
 void ControlServer::run()

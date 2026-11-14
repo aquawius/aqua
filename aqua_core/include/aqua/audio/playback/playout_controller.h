@@ -80,16 +80,24 @@ struct PlayoutPullResult {
 
 class PlayoutController final {
 public:
+    // 样本布局（从 AudioEncoding 推导；INVALID 时用 frame_bytes 兼容单声道测试）。
+    enum class SampleFormat : std::uint8_t { Unknown, U8, S16, S24, S32, F32 };
     PlayoutController(const PlayoutController&) = delete;
     PlayoutController& operator=(const PlayoutController&) = delete;
     PlayoutController(PlayoutController&&) = delete;
     PlayoutController& operator=(PlayoutController&&) = delete;
     ~PlayoutController();
 
+    // encoding 描述 frame_bytes 里每个样本的布局。多声道会话必须传它：
+    // 仅凭 frame_bytes 无法区分 "s16 立体声"(4B/帧) 与 "f32 单声道"(4B/帧)，
+    // 猜错会让掩饰/淡化的样本级运算把整块数据当成另一种布局。
+    // 默认 INVALID = 按 frame_bytes 推断（2 → s16、4 → f32），只服务单声道测试；
+    // 生产路径必须显式传入会话编码。
     [[nodiscard]] static std::expected<std::unique_ptr<PlayoutController>, AudioError>
     create(std::uint32_t capacity_slots, std::uint32_t frame_count,
         std::uint32_t frame_bytes, std::byte silence_byte,
-        PlayoutPolicyConfig policy = { });
+        PlayoutPolicyConfig policy = { },
+        AudioEncoding encoding = AudioEncoding::INVALID);
 
     // ---- 生产者（收包线程）----
     // 只做两件事：把包交给 store、发布原子状态。绝不写消费者独占字段。
@@ -203,6 +211,12 @@ public:
         double stall_peak_ms = 0.0;
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
+    // 引擎几何校正：target 设定值的下限（毫秒）。只改设定值，不动播放头。
+    // 必须在 pull 线程或双方静止时调用。
+    void set_target_floor_ms(double floor_ms) noexcept
+    {
+        policy_.set_target_floor_ms(floor_ms);
+    }
     [[nodiscard]] std::uint32_t target_packets() const noexcept
     {
         return current_target_packets_.load(std::memory_order_relaxed);
@@ -249,7 +263,7 @@ private:
 
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
-        PlayoutPolicyConfig policy) noexcept;
+        PlayoutPolicyConfig policy, AudioEncoding encoding) noexcept;
 
     // 消费者侧：应用挂起的重锚（在 pull 入口调用）。
     bool apply_pending_reanchor(std::uint64_t now_ns) noexcept;
@@ -258,10 +272,16 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
-    // 样本访问层：f32 直读直写，s16 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）
-    // 都必须走这里——按容器宽度各写一套正是这次"崩溃 + s16 不衰减"两个缺陷的来源。
+    // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
+    // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
     [[nodiscard]] float sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept;
     void set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept;
+    // 一帧（所有声道）的样本数。
+    [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
+    [[nodiscard]] std::uint32_t samples_per_slot() const noexcept
+    {
+        return frame_count_ * channels_;
+    }
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
     std::unique_ptr<net::PacketStore> store_;
@@ -271,12 +291,18 @@ private:
     const std::uint32_t frame_bytes_;
     const std::uint32_t slot_bytes_;
     const std::byte silence_byte_;
+    // frame_bytes 拆解出的"每样本布局"：bytes_per_sample × channels_ = frame_bytes_。
+    std::uint32_t bytes_per_sample_ = 0;
+    std::uint32_t channels_ = 0;
+    SampleFormat sample_format_ = SampleFormat::Unknown;
 
     // ---- 生产者可写 ----
     std::atomic<std::uint64_t> producer_highest_ { 0 };
     std::atomic<bool> has_first_accepted_ { false };
     std::atomic<std::uint64_t> first_accepted_ { 0 };
     std::atomic<std::uint32_t> consecutive_out_of_window_ { 0 };
+    // 连续被 store 判为 Late 的包数（后退重锚的输入，见 PlayoutReanchorReason::LateBurst）。
+    std::atomic<std::uint32_t> consecutive_late_ { 0 };
     // 拒绝分类累计（生产者写、pull 读出后清零）：诊断与"是否该重锚"的依据。
     std::atomic<std::uint32_t> rejected_late_ { 0 };
     std::atomic<std::uint32_t> rejected_out_of_window_ { 0 };
@@ -312,9 +338,10 @@ private:
     std::atomic<std::uint32_t> fill_slots_ { 0 };
     std::vector<std::byte> previous_slot_;
     bool previous_slot_valid_ = false;
-    bool previous_was_fill_ = false;
-    bool fill_run_active_ = false;
-    float last_sample_ = 0.0f;
+    // 下一个"真实音频槽"需要从静音/填补淡入（中间发生过 Missing/PLC/Fill）。
+    bool continuity_pending_ = false;
+    // 每个声道的末样本（沿用上一槽结尾），跨槽淡入的起点。
+    std::vector<float> last_samples_;
     std::atomic<std::uint32_t> plc_slots_ { 0 };
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };

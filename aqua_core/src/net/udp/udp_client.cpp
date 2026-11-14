@@ -41,6 +41,12 @@ std::expected<void, NetError> UdpClient::set_remote(const std::string& remote_ip
 void UdpClient::configure_assembly(std::uint32_t frame_count,
     std::uint32_t max_frame_bytes, std::uint64_t timeout_ns) noexcept
 {
+    // 组装器在收包 strand 上每包读它；进入运行期后再换会与收包路径竞争。
+    // 与 set_arrival_observer 同一条纪律：启动前配置。
+    if (state_->receive_started.load(std::memory_order_acquire)) {
+        log_warn("UdpClient::configure_assembly ignored after receive startup");
+        return;
+    }
     FrameAssemblerConfig config;
     config.frame_count = frame_count;
     config.max_frame_bytes = max_frame_bytes;
@@ -174,35 +180,17 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             }
             // Phase 0 arrival 观测：上报能通过 SSRC 钉住、且**尺寸合法**的 Audio 包。
             //
-            // 两道门都必需，缺一不可：
-            //   - SSRC 门禁是estimator 时间轴连续性的前提，与 JB 侧钉住同模型。
-            //     JitterEstimator 见 ssrc 变化即 reset()，单个外来包足以把 J 清零并经
-            //     TargetController 把 target 瞬间打落（欠载→惩罚抬升→震荡）。
-            //   - 尺寸门禁：观测者喂给JitterEstimator 的是"网络到达"，但它内部按
-            //     协商好的格式解释 timestamp/seq。若几何不匹配（配置错误），旧写法
-            //     会以包频率灌入几百次/秒的垃圾观测，transit 差全错 ⇒ target 被顶到
-            //     结构上限（2/3 × capacity），于是一个本该"没声音 + 一行节流日志"的
-            //     配置错误变成"延迟莫名其妙涨到 73ms"。尺寸是格式级检查、最便宜，
-            //     且它是"这一包是不是我能解释的音频"的唯一判据，所以放在它之后。
-            if (frame->type() == PacketType::Audio && st->arrival_observer) {
-                const auto pkt_ssrc = frame->ssrc();
-                const bool ssrc_pinned = !st->rtp_ssrc_valid.load(std::memory_order_relaxed)
-                    || pkt_ssrc == st->expected_rtp_ssrc.load(std::memory_order_relaxed);
-                if (pkt_ssrc != 0 && ssrc_pinned) {
-                    const auto arrival_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                                                .count();
-                    try {
-                        st->arrival_observer(frame->rtp_sequence(), frame->timestamp(),
-                            frame->ssrc(), arrival_ns);
-                    } catch (const std::exception& e) {
-                        log_error_fmt("UdpClient arrival observer exception: {}",
-                            format_exception_message(e));
-                    } catch (...) {
-                        log_error("UdpClient arrival observer unknown exception");
-                    }
-                }
-            }
+            // 观测单位必须是**媒体单元（帧）**，不是 datagram：
+            //   - 分片下 seq 逐 datagram 递增，估计器会把一帧数成 N 个包、每个都"缺 N-1"；
+            //   - 时间戳连续性检查要求"seq 相邻 ⇒ Δts == frame_count"，分片之间
+            //     Δts == 0，会被判成时间线跳变并触发一次 reanchor（8ch f32 等需要
+            //     分片的格式每帧都跳）。
+            // 因此观测点移到组装之后，喂 frame_index（媒体帧序号）。没有组装器的旧
+            // 路径没有分片语义，seq 就是帧边界。
+            const auto arrival_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
             {
                 std::lock_guard lock(st->learned_mutex);
                 const bool endpoint_ok = st->learned_peer_endpoint && sender == *st->learned_peer_endpoint;
@@ -259,48 +247,68 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                 st->last_rtp_ext_seq.store(ext_seq, std::memory_order_relaxed);
                 st->rtp_seq_valid.store(true, std::memory_order_relaxed);
             }
-            // 注：接受即静默。observer 侧的 JBT 行已含 seq（JBT ⟹ 本包进了观测；
+            // 分片：只有整帧凑齐才上交，且**帧身份用 timestamp 派生的 frame_index**
+            // （seq 是逐 datagram 的，丢一帧会让它跳 N）。未配置组装器时退回旧行为。
+            std::uint64_t frame_sequence = 0;
+            std::uint32_t frame_timestamp = 0;
+            std::span<const std::byte> frame_payload;
+            bool have_frame = false;
+            if (st->assembler.has_value()) {
+                if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
+                    frame_sequence = assembled->frame_index;
+                    frame_timestamp = assembled->timestamp;
+                    frame_payload = assembled->payload;
+                    have_frame = true;
+                }
+                (void)st->assembler->expire(arrival_ns);
+            } else {
+                frame_sequence = ext_seq;
+                frame_timestamp = frame->timestamp();
+                frame_payload = frame->payload();
+                have_frame = true;
+            }
+            if (!have_frame) {
+                return;
+            }
+
+            // 观测单位是帧（见上方注释）：seq 取 frame_sequence 的低 16 位，
+            // 估计器按半窗展开；分片不再被数成 N 个包。
+            if (st->arrival_observer) {
+                try {
+                    st->arrival_observer(static_cast<std::uint16_t>(frame_sequence & 0xFFFFu),
+                        frame_timestamp, pkt_ssrc, arrival_ns);
+                } catch (const std::exception& e) {
+                    log_error_fmt("UdpClient arrival observer exception: {}",
+                        format_exception_message(e));
+                } catch (...) {
+                    log_error("UdpClient arrival observer unknown exception");
+                }
+            }
+
+            // 音频**帧**序列缺口统计（诊断）：只在"刷新已见最大"时判定 gap，
+            // 乱序/重复包不触碰基准（与上面的 ext 基准同模型），否则诊断
+            // gap 与 JB 实际缺口口径对不上（虚增）。口径是帧，不是 datagram。
+            const auto rx_seq = frame_sequence;
+            if (!st->rx_audio_seq_valid.load(std::memory_order_relaxed)) {
+                st->rx_audio_seq_valid.store(true, std::memory_order_relaxed);
+                st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
+            } else {
+                const auto rx_last = st->last_rx_audio_seq.load(std::memory_order_relaxed);
+                if (rx_seq > rx_last) {
+                    if (rx_seq > rx_last + 1) {
+                        st->rx_audio_gap_events.fetch_add(1, std::memory_order_relaxed);
+                        st->rx_audio_missing_frames.fetch_add(
+                            rx_seq - rx_last - 1, std::memory_order_relaxed);
+                    }
+                    st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
+                }
+            }
+            // 注：接受即静默。observer 侧的 JBT 行已含 seq（JBT ⟹ 本帧进了观测；
             // 被尺寸/endpoint/SSRC 门丢掉的包各有 debug 行），再打一行 accepted
             // 只是把"包到了"说三遍。
             if (*handler) {
-                // 音频序列缺口统计（诊断）：只在"刷新已见最大"时判定 gap，
-                // 乱序/重复包不触碰基准（与上面的 ext 基准同模型），否则诊断
-                // gap 与 JB 实际缺口口径对不上（虚增）。
-                const auto rx_seq = ext_seq;
-                if (!st->rx_audio_seq_valid.load(std::memory_order_relaxed)) {
-                    st->rx_audio_seq_valid.store(true, std::memory_order_relaxed);
-                    st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
-                } else {
-                    const auto rx_last = st->last_rx_audio_seq.load(std::memory_order_relaxed);
-                    if (rx_seq > rx_last) {
-                        if (rx_seq > rx_last + 1) {
-                            st->rx_audio_gap_events.fetch_add(1, std::memory_order_relaxed);
-                            // ⚠️ 口径是 **datagram**，不是音频帧：seq 逐 datagram 递增，
-                            // 分片下一帧占 N 个 seq，丢整帧会在这里记成 N。
-                            // 字段名（rx_audio_missing_frames）与"帧"不一致——重命名要跨
-                            // snapshot/渲染/JNI/Kotlin 四处，先在此注明事实。
-                            st->rx_audio_missing_frames.fetch_add(
-                                rx_seq - rx_last - 1, std::memory_order_relaxed);
-                        }
-                        st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
-                    }
-                }
-                // 分片：只有整帧凑齐才上交，且**帧身份用 timestamp 派生的 frame_index**
-                // （seq 是逐 datagram 的，丢一帧会让它跳 N）。未配置组装器时退回旧行为。
-                if (st->assembler.has_value()) {
-                    const auto arrival_ns = static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count());
-                    if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
-                        (*handler)(assembled->frame_index, assembled->payload);
-                        st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    (void)st->assembler->expire(arrival_ns);
-                } else {
-                    (*handler)(ext_seq, frame->payload());
-                    st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
-                }
+                (*handler)(frame_sequence, frame_payload);
+                st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
             }
         });
     if (!started) {

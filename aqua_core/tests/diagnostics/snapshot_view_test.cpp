@@ -57,7 +57,6 @@ TEST(SnapshotViewClientTest, AllModuleBlocksRenderCompact)
     ExpectBlock(view.render_net(s), "rx=");
     // anchored 现在排在最前（读任何"年龄"类指标前必须先看它）。
     ExpectBlock(view.render_jb(s), "anchored=");
-    ExpectBlock(view.render_jc(s), "adaptive=");
     ExpectBlock(view.render_playback(s, "None"), "running=");
     ExpectBlock(view.render_stream(s), "backend=");
 }

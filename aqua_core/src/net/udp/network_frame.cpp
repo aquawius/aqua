@@ -118,6 +118,12 @@ std::vector<std::byte> NetworkFrame::encode() const
 {
     switch (type_) {
     case PacketType::Audio: {
+        // 只允许本协议定义过的负载类型。任意 PT 都能编码会让上游的一个笔误
+        // 变成"线上看起来合法、接收端整包丢弃"的静默失败。
+        if (payload_type_ != kRtpPayloadTypePcm && payload_type_ != kRtpPayloadTypeOpus
+            && payload_type_ != kRtpPayloadTypeTimelineMarker) {
+            return { };
+        }
         const bool marker = payload_type_ == kRtpPayloadTypeTimelineMarker;
         if (marker) {
             if (!payload_.empty()) {

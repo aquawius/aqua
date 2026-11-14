@@ -285,6 +285,12 @@ void PacketStore::advance_play_floor_to(std::uint64_t sequence) noexcept
     have_play_floor_.store(true, std::memory_order_release);
 }
 
+void PacketStore::reanchor_play_floor_to(std::uint64_t sequence) noexcept
+{
+    play_floor_.store(sequence, std::memory_order_relaxed);
+    have_play_floor_.store(true, std::memory_order_release);
+}
+
 void PacketStore::reset() noexcept
 {
     for (std::size_t i = 0; i < capacity_slots_; ++i) {

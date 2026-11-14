@@ -29,8 +29,12 @@ namespace aqua::audio {
 
 enum class MediaCodecKind : std::uint8_t {
     Pcm = 0, // passthrough：payload 就是 pcm_format 的原始字节
-    Opus = 1, // 预留：Opus 编码包（尚未实现）
+    Opus = 1, // Opus 编码包（变长，媒体时长恒为 F）
 };
+
+// 没有指定码率时的默认值。客户端在握手前无从知道该报多少，服务端用这个补齐；
+// 编码器工厂与握手协商必须引用同一个常量，否则"回传 64 kbps、实际编码 128"。
+inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 64;
 
 [[nodiscard]] constexpr const char* media_codec_kind_name(MediaCodecKind kind) noexcept
 {
@@ -82,8 +86,11 @@ public:
 
 // pcm_format 描述编解码器两侧的 PCM 格式（Opus 侧恒为 48k 输入/输出）；
 // frame_count = F，单个 payload 对应的媒体时长。
+// opus_bitrate_kbps 只对 Opus 有意义：0 = kDefaultOpusBitrateKbps（按协商结果传值，
+// 否则客户端请求的码率不会生效，而握手又如实回传了一个没被使用的数字）。
 [[nodiscard]] std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
-    const AudioFormat& pcm_format, std::uint32_t frame_count);
+    const AudioFormat& pcm_format, std::uint32_t frame_count,
+    std::uint32_t opus_bitrate_kbps = 0);
 [[nodiscard]] std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
     const AudioFormat& pcm_format, std::uint32_t frame_count);
 

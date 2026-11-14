@@ -131,6 +131,15 @@ public:
     // 生产者状态。比 floor 更早的槽不会再被 pull 取到。
     void advance_play_floor_to(std::uint64_t sequence) noexcept;
 
+    // 消费者侧的后退重锚：把 floor 放到 sequence（**允许回退**）。
+    //
+    // 用途：发送端在长停顿后从原媒体时钟继续，而本地播放头已经越过它——此时
+    // 新到的包全部被判为 Late，`advance_play_floor_to` 又只前进，流会永久静音。
+    // 回退只让更多"迟到"包重新进入窗口，不会让任何已接受的包失效。与 advance
+    // 一样不 reset、不碰生产者状态，因此不要求双方静止。
+    // 只允许消费者线程调用（与 pull 同线程）。
+    void reanchor_play_floor_to(std::uint64_t sequence) noexcept;
+
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.
     void reset() noexcept;

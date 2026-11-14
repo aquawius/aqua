@@ -228,18 +228,18 @@ bool SessionManager::touch_session_liveness(session_id_t id)
     return true;
 }
 
-std::vector<SessionManager::session_id_t> SessionManager::remove_expired_sessions(
+std::vector<SessionManager::SessionInfo> SessionManager::remove_expired_sessions(
     std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(mutex_);
-    std::vector<session_id_t> removed;
+    std::vector<SessionInfo> removed;
     const auto now = std::chrono::steady_clock::now();
     bool any_connected_removed = false;
     for (auto it = sessions_.begin(); it != sessions_.end();) {
         if (now - it->second.last_seen > timeout) {
             any_connected_removed = any_connected_removed
                 || it->second.state == SessionState::Connected;
-            removed.push_back(it->first);
+            removed.push_back(it->second);
             it = sessions_.erase(it);
             removed_.fetch_add(1, std::memory_order_relaxed);
             expired_.fetch_add(1, std::memory_order_relaxed);
@@ -258,6 +258,7 @@ std::vector<SessionManager::session_id_t> SessionManager::remove_expired_session
     } else {
         log_trace("remove_expired_sessions: no expired sessions");
     }
+    std::ranges::sort(removed, {}, &SessionInfo::session_id);
     return removed;
 }
 

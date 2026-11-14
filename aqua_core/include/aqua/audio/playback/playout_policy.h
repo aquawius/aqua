@@ -19,6 +19,31 @@
 
 namespace aqua::audio {
 
+
+// 一次 playback callback 的几何地板（槽）：callback 帧数 + 一个 10ms 采集块，
+// 折成槽后向上取整。target 低于它必然每拍抽空，所以它是策略层无条件的下限。
+// 粗槽 codec（包时长 ≥ 9ms，典型 Opus）再多留一槽：一次修正就是一槽，在 30ms
+// 缓冲里占三分之一，任何单槽摆动都会碰到兜底线。
+[[nodiscard]] constexpr std::uint32_t geometric_floor_slots(std::uint32_t pull_frames,
+    std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+{
+    if (pull_frames == 0 || frame_count == 0) {
+        return 0;
+    }
+    std::uint64_t block_frames = frame_count;
+    if (sample_rate != 0) {
+        block_frames = static_cast<std::uint64_t>(sample_rate) / 100;
+        if (block_frames == 0) {
+            block_frames = 1;
+        }
+    }
+    const std::uint64_t total_frames
+        = static_cast<std::uint64_t>(pull_frames) + block_frames;
+    const std::uint64_t total_slots = (total_frames + frame_count - 1) / frame_count;
+    const bool coarse_slot = sample_rate != 0 && frame_count * 1000 >= sample_rate * 9;
+    return static_cast<std::uint32_t>(total_slots + (coarse_slot ? 1u : 0u));
+}
+
 enum class PlayoutReanchorReason : std::uint8_t {
     None = 0,
     // 连续到达被 store 判为 OutOfWindow：时间线已经跳到窗口之外。
@@ -28,13 +53,13 @@ enum class PlayoutReanchorReason : std::uint8_t {
     // 这种情况**不会**被判 OutOfWindow（序列是连续的、包也是准时的），于是旧实现
     // 把空洞两侧的音频直接拼起来播——那声"咔"就是这么来的。
     TimestampJump,
+    // 连续到达被 store 判为 Late：发送端的媒体时钟落在本地播放头后面。
+    // 典型来源是"采集长停顿"——发送端按 architecture.md §7 冻结媒体时钟、恢复后
+    // 从原处继续，而接收端在停顿期间已经按设备节奏把播放头推进过去了。
+    // 恢复动作是**后退重锚**：播放头回到"最新已见 - target"处，丢掉停顿期间
+    // 积压的旧音频，重新以目标深度对齐到发送端的连续时间线。
+    LateBurst,
 };
-
-// 历史说明：曾经有一个 LateBurst（连续 Late 触发重锚），已删除。
-// 理由是语义无效：Late 的定义是 extended < floor，而 pull() 对 expected < floor
-// 直接返回 Missing、advance_play_floor_to() 又只前进——把播放头退回去一个样本也
-// 取不回来，只会多走一段等长静音再追上来。真正的"播快了"是时钟问题，归 P2.1 的
-// RateCorrector，不该用时间线跳变掩盖。
 
 [[nodiscard]] constexpr const char* playout_reanchor_reason_name(
     PlayoutReanchorReason reason) noexcept
@@ -46,6 +71,8 @@ enum class PlayoutReanchorReason : std::uint8_t {
         return "out_of_window";
     case PlayoutReanchorReason::TimestampJump:
         return "timestamp_jump";
+    case PlayoutReanchorReason::LateBurst:
+        return "late_burst";
     }
     return "unknown";
 }
@@ -105,6 +132,11 @@ struct PlayoutPolicyConfig {
     // 恢复时 lead 超过 target 这么多**毫秒**才动手——小超出交给速率执行器。
     // 15 ms ≈ 旧实现 4 个 3.65 ms 槽；按毫秒表达后与 codec 的 ptime 解耦。
     double restart_lead_ms = 15.0;
+    // 连续 Late 持续多久才判"播放头结构性地领先于发送端"并后退重锚。
+    // 必须按毫秒：它是"多久没有一包能追上播放头"的时间尺度，不能随 ptime 变。
+    // 100 ms 远大于任何网络抖动批次（抖动批次里的 Late 是瞬时的），又短于用户
+    // 能忍受的"恢复后还在静音"的时间。<= 0 = 关闭（测试/诊断用）。
+    double late_reanchor_ms = 100.0;
     // 动态 target 的**下界**（槽）。定义：
     //   "target 只需覆盖实测抖动 + 余量"，所以稳态允许回落到与 JB 同一水平。
     //   取几何地板（ceil(一次 callback 要消耗的槽数)）：再低就必然每拍抽空。
@@ -175,6 +207,14 @@ public:
 
     void set_initial_target_ms(double ms) noexcept { config_.initial_target_ms = ms; }
 
+    // target 的下限（毫秒）：引擎几何变化后由 runtime 校正（只影响设定值）。
+    void set_target_floor_ms(double ms) noexcept
+    {
+        if (ms > 0.0) {
+            config_.target_floor_ms = ms;
+        }
+    }
+
     // 起步判定：**只约束开始，不约束继续**。
     //
     // started=true 之后必须无条件返回 true。"highest < playhead"（播放头跑到了
@@ -199,6 +239,26 @@ public:
     {
         if (consecutive_out_of_window >= config_.reanchor_after_rejects) {
             return PlayoutReanchorReason::OutOfWindowBurst;
+        }
+        return PlayoutReanchorReason::None;
+    }
+
+    // 连续 Late 是否已经说明"播放头结构性地领先于发送端"（而不是偶发乱序）。
+    [[nodiscard]] std::uint32_t late_reanchor_packets(double packet_ms) const noexcept
+    {
+        if (packet_ms <= 0.0 || config_.late_reanchor_ms <= 0.0) {
+            return 0;
+        }
+        return std::max(1u,
+            static_cast<std::uint32_t>(std::ceil(config_.late_reanchor_ms / packet_ms)));
+    }
+
+    [[nodiscard]] PlayoutReanchorReason late_reanchor_reason(std::uint32_t consecutive_late,
+        double packet_ms) const noexcept
+    {
+        const auto threshold = late_reanchor_packets(packet_ms);
+        if (threshold != 0 && consecutive_late >= threshold) {
+            return PlayoutReanchorReason::LateBurst;
         }
         return PlayoutReanchorReason::None;
     }

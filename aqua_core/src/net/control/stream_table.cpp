@@ -9,6 +9,32 @@
 namespace aqua::net {
 namespace {
 
+    // 打包时长（微秒）→ 帧数。与 audio::frame_count_for_duration 同一算式（向下取整），
+    // 两者必须一致：服务端自己的会话几何由 auto-F（floor）决定，客户端请求同一个
+    // "5 ms" 时若这里四舍五入（44.1 kHz → 221 而不是 220），协商会把它判成另一种
+    // 几何并拒绝。取整方向是"不超过请求时长"，实际时长由 actual_duration_us 回传。
+    [[nodiscard]] constexpr std::uint32_t frames_for_duration_us(
+        std::uint32_t sample_rate, std::uint32_t packet_us) noexcept
+    {
+        if (sample_rate == 0) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(sample_rate) * packet_us / 1'000'000u);
+    }
+
+    // 帧数 → 实际打包时长（微秒，四舍五入）。这是对外的真值：帧数才是权威几何。
+    [[nodiscard]] constexpr std::uint32_t actual_duration_us(
+        std::uint32_t sample_rate, std::uint32_t frame_count) noexcept
+    {
+        if (sample_rate == 0) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(frame_count) * 1'000'000u + sample_rate / 2)
+            / sample_rate);
+    }
+
     [[nodiscard]] bool is_opus_frame_duration(std::uint32_t packet_us) noexcept
     {
         // Opus 只接受 2.5/5/10/20/40/60 ms。
@@ -31,9 +57,16 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
 {
     KeyValidation out;
 
-    if (key.sample_rate == 0 || key.channels == 0) {
+    if (key.sample_rate == 0 || key.sample_rate > audio::AUDIO_FORMAT_MAX_SAMPLE_RATE) {
         out.reject = StreamReject::RateUnsupported;
-        out.detail = "sample rate and channels must be non-zero";
+        out.detail = std::format("sample rate {} is outside 1..{} Hz", key.sample_rate,
+            audio::AUDIO_FORMAT_MAX_SAMPLE_RATE);
+        return out;
+    }
+    if (key.channels == 0 || key.channels > audio::AUDIO_FORMAT_MAX_CHANNELS) {
+        out.reject = StreamReject::ChannelsUnsupported;
+        out.detail = std::format("channels {} is outside 1..{}", key.channels,
+            audio::AUDIO_FORMAT_MAX_CHANNELS);
         return out;
     }
     if (key.packet_us == 0) {
@@ -61,6 +94,15 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
                 caps.opus_max_channels, key.channels);
             return out;
         }
+        // 编码器原生输入只有 s16 / f32；其他位深在编码器内部就是一次隐式转换，
+        // 而 architecture.md §1 禁止任何隐式转换。
+        if (key.encoding != audio::AudioEncoding::PCM_S16LE
+            && key.encoding != audio::AudioEncoding::PCM_F32LE) {
+            out.reject = StreamReject::CodecUnsupported;
+            out.detail = std::format("Opus input must be s16 or f32, not encoding {}",
+                static_cast<int>(std::to_underlying(key.encoding)));
+            return out;
+        }
         if (!is_opus_frame_duration(key.packet_us)) {
             out.reject = StreamReject::PacketDurationUnsupported;
             out.detail = "Opus accepts 2.5/5/10/20/40/60 ms only";
@@ -73,13 +115,13 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
                 caps.opus_min_kbps, caps.opus_max_kbps, key.opus_bitrate_kbps);
             return out;
         }
-        out.frame_count = static_cast<std::uint32_t>(
-            static_cast<std::uint64_t>(key.sample_rate) * key.packet_us / 1'000'000u);
+        out.frame_count = frames_for_duration_us(key.sample_rate, key.packet_us);
         if (!session::StreamProfile::is_valid_opus_frame_count(out.frame_count)) {
             out.reject = StreamReject::PacketDurationUnsupported;
             out.detail = std::format("{} frames is not a valid Opus frame count", out.frame_count);
             return out;
         }
+        out.actual_packet_us = key.packet_us; // 48 kHz 上六档时长都能整除
         return out;
     }
 
@@ -98,9 +140,8 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
         return out;
     }
 
-    out.frame_count = static_cast<std::uint32_t>(
-        static_cast<std::uint64_t>(key.sample_rate) * key.packet_us / 1'000'000u);
-    if (out.frame_count < caps.min_frame_count) {
+    out.frame_count = frames_for_duration_us(key.sample_rate, key.packet_us);
+    if (out.frame_count == 0 || out.frame_count < caps.min_frame_count) {
         out.reject = StreamReject::PacketDurationUnsupported;
         out.detail = std::format("{} frames at {} Hz is below the {} frame minimum",
             out.frame_count, key.sample_rate, caps.min_frame_count);
@@ -108,13 +149,14 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
     }
     // 一帧可以跨多个 datagram，所以判的是**帧上限**，不是单包预算。
     const audio::AudioFormat format { key.encoding, key.channels, key.sample_rate };
-    const auto bytes = format.is_valid() ? format.bytes_for_frames(out.frame_count) : 0;
+    const auto bytes = format.bytes_for_frames(out.frame_count);
     if (bytes == 0 || bytes > caps.max_frame_bytes) {
         out.reject = StreamReject::FrameTooLarge;
         out.detail = std::format("a frame of {} bytes exceeds the {} byte ceiling", bytes,
             caps.max_frame_bytes);
         return out;
     }
+    out.actual_packet_us = actual_duration_us(key.sample_rate, out.frame_count);
     return out;
 }
 
@@ -125,7 +167,8 @@ NegotiationOutcome negotiate(StreamTable& table, const StreamRequest& request)
     out.server_can.reserve(4);
     if (caps.allow_pcm) {
         out.server_can.push_back(std::format(
-            "pcm: any rate, 1-8 channels, any encoding, frames <= {} bytes", caps.max_frame_bytes));
+            "pcm: native rate, 1-{} channels, s16/s24/s32/f32/u8, frames <= {} bytes",
+            audio::AUDIO_FORMAT_MAX_CHANNELS, caps.max_frame_bytes));
     }
     if (caps.allow_opus) {
         out.server_can.push_back(std::format(
@@ -193,7 +236,18 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     const std::lock_guard lock(mutex_);
     const auto publish = [this] { generation_.fetch_add(1, std::memory_order_release); };
     JoinResult out;
-    if (const auto existing = find_by_key(key)) {
+
+    // 先校验再查重：条目里存的是**归一化**的键（packet_us 是回传的实际时长），
+    // 否则同一个请求在第二次到来时会因为请求值与存储值不同而新建一条流。
+    const auto validation = validate_stream_key(caps_, key);
+    if (!validation.ok()) {
+        out.reject = validation.reject;
+        return out;
+    }
+    StreamKey normalized = key;
+    normalized.packet_us = validation.actual_packet_us;
+
+    if (const auto existing = find_by_key(normalized)) {
         // 同配置共享：不新建编码器、不换 SSRC，只是多一个订阅者。
         for (auto& entry : entries_) {
             if (entry.stream_id == existing->stream_id) {
@@ -209,11 +263,6 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
         out.reject = StreamReject::StreamLimitReached;
         return out;
     }
-    const auto validation = validate_stream_key(caps_, key);
-    if (!validation.ok()) {
-        out.reject = validation.reject;
-        return out;
-    }
 
     StreamEntry entry;
     entry.stream_id = next_stream_id_++;
@@ -222,7 +271,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     if (entry.ssrc == 0) {
         entry.ssrc = next_ssrc_++;
     }
-    entry.key = key;
+    entry.key = normalized;
     entry.frame_count = validation.frame_count;
     entry.subscribers = 1;
     entries_.push_back(entry);

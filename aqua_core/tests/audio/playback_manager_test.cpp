@@ -11,7 +11,7 @@
 // RuntimeState 不受 restart 影响这一点由实现结构保证：restart 只调用
 // PlaybackManager 自身方法，不触碰 ClientRuntime 状态机（代码评审项）。
 
-#include "aqua/audio/buffer/jitter_buffer.h"
+#include "aqua/audio/playback/playout_controller.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_manager.h"
@@ -46,19 +46,73 @@ namespace {
         return format;
     }
 
-    std::shared_ptr<JitterBuffer> make_jitter_buffer()
-    {
-        JitterBufferConfig cfg;
-        cfg.capacity_slots = kCapacitySlots;
-        cfg.format = make_format();
-        cfg.frame_count = kFrameCount;
-        auto jb = JitterBuffer::create(cfg);
-        if (!jb) {
-            ADD_FAILURE() << "JitterBuffer create failed";
-            return nullptr;
+    // 播放缓冲的测试替身：包一层 PlayoutController，保留旧 JitterBuffer 用例
+    // 需要的计数口径（pull_calls / pull_frames / silence / used_slots / fill）。
+    class TestBuffer final {
+    public:
+        static std::shared_ptr<TestBuffer> create()
+        {
+            PlayoutPolicyConfig policy;
+            // 起步门槛与旧 JB 的 prefill 对齐：预推 kPrePushSlots 槽后第一拍即可出声。
+            const double packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
+            policy.initial_target_ms = static_cast<double>(kPrePushSlots - 1) * packet_ms;
+            policy.pcm_fill_ms = 0.0; // 本文件断言"缺帧 → 静音"
+            auto created = PlayoutController::create(kCapacitySlots, kFrameCount, 2,
+                std::byte { 0 }, policy, AudioEncoding::PCM_S16LE);
+            if (!created) {
+                ADD_FAILURE() << "PlayoutController create failed";
+                return nullptr;
+            }
+            return std::shared_ptr<TestBuffer>(new TestBuffer(std::move(*created)));
         }
-        return std::shared_ptr<JitterBuffer>(std::move(*jb));
-    }
+
+        struct PullResult {
+            std::uint32_t frames_filled = 0;
+            std::uint32_t silence_frames = 0;
+        };
+
+        bool push(const AudioFrame& frame)
+        {
+            const auto r = controller_->push(static_cast<std::uint16_t>(frame.sequence & 0xFFFF),
+                aqua::net::kRtpPayloadTypePcm, frame.data, 0);
+            return r == aqua::net::PacketStorePushResult::Accepted;
+        }
+
+        PullResult pull(std::span<std::byte> output)
+        {
+            const auto now = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            const auto r = controller_->pull(output, now);
+            pull_calls_.fetch_add(1, std::memory_order_relaxed);
+            pull_frames_.fetch_add(r.frames_filled, std::memory_order_relaxed);
+            silence_frames_.fetch_add(r.silence_frames, std::memory_order_relaxed);
+            if (r.missing_slots != 0) {
+                fill_events_.fetch_add(1, std::memory_order_relaxed);
+            }
+            return PullResult { r.frames_filled, r.silence_frames };
+        }
+
+        [[nodiscard]] std::uint64_t pull_calls() const { return pull_calls_.load(std::memory_order_relaxed); }
+        [[nodiscard]] std::uint64_t pull_frames() const { return pull_frames_.load(std::memory_order_relaxed); }
+        [[nodiscard]] std::uint64_t pull_silence_frames() const { return silence_frames_.load(std::memory_order_relaxed); }
+        [[nodiscard]] std::uint32_t used_slots() const { return controller_->lead_slots(); }
+        [[nodiscard]] std::uint64_t reanchor_count() const { return controller_->reanchor_count(); }
+        [[nodiscard]] std::uint64_t fill_episodes() const { return fill_events_.load(std::memory_order_relaxed); }
+        [[nodiscard]] std::uint64_t drop_episodes() const { return 0; }
+
+    private:
+        explicit TestBuffer(std::unique_ptr<PlayoutController> controller)
+            : controller_(std::move(controller))
+        {
+        }
+        std::unique_ptr<PlayoutController> controller_;
+        std::atomic<std::uint64_t> pull_calls_ { 0 };
+        std::atomic<std::uint64_t> pull_frames_ { 0 };
+        std::atomic<std::uint64_t> silence_frames_ { 0 };
+        std::atomic<std::uint64_t> fill_events_ { 0 };
+    };
 
     // 生成一帧 PCM：首 sample 编码序号（S16LE），其余为 0。
     std::vector<std::byte> make_frame_payload(std::uint64_t sequence)
@@ -81,11 +135,11 @@ namespace {
             | (static_cast<std::uint16_t>(static_cast<std::uint8_t>(output[1])) << 8));
     }
 
-    bool push_frame(JitterBuffer& jb, std::uint64_t sequence)
+    bool push_frame(TestBuffer& buffer, std::uint64_t sequence)
     {
         const auto payload = make_frame_payload(sequence);
         const AudioFrame frame { sequence, kFrameCount, payload };
-        return jb.push(frame);
+        return buffer.push(frame);
     }
 
     // 可编排的回放后端 mock：
@@ -475,7 +529,7 @@ namespace {
 
     TEST(PlaybackManagerRestartTest, RestartWhileCallbackActiveIsSafe)
     {
-        auto jb = make_jitter_buffer();
+        auto jb = TestBuffer::create();
         ASSERT_NE(jb, nullptr);
         for (std::uint64_t seq = 1; seq <= kPrePushSlots; ++seq) {
             ASSERT_TRUE(push_frame(*jb, seq));
@@ -544,7 +598,7 @@ namespace {
 
     TEST(PlaybackManagerRestartTest, JitterBufferSequenceContinuityAcrossRestart)
     {
-        auto jb = make_jitter_buffer();
+        auto jb = TestBuffer::create();
         ASSERT_NE(jb, nullptr);
 
         auto mock = std::make_unique<MockAudioPlayback>(
@@ -601,7 +655,7 @@ namespace {
 
     TEST(PlaybackManagerRestartTest, RestartUnderrunRecovery)
     {
-        auto jb = make_jitter_buffer();
+        auto jb = TestBuffer::create();
         ASSERT_NE(jb, nullptr);
 
         auto mock = std::make_unique<MockAudioPlayback>(MockAudioPlayback::Behavior {

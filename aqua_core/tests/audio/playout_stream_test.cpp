@@ -1,7 +1,6 @@
 // P2.0 的验收测试：样本级续接、起始锚定、缺口与重锚、分类计数，以及与
 // JitterBuffer 的 A/B 等价性。风格与 playout_controller_test.cpp 一致。
 
-#include "aqua/audio/buffer/jitter_buffer.h"
 #include "aqua/audio/playback/playout_controller.h"
 
 #include <gtest/gtest.h>
@@ -16,8 +15,6 @@
 using aqua::audio::AudioEncoding;
 using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
-using aqua::audio::JitterBuffer;
-using aqua::audio::JitterBufferConfig;
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutReanchorReason;
@@ -210,59 +207,6 @@ TEST(PlayoutStreamTest, ClassificationMatchesP1Semantics)
 
 // A/B：同一条无损 trace，按五种 callback 尺寸分别喂给 JB 与控制器，
 // 交付的**真实样本总量**与**内容哈希**必须一致（允许 pre-roll 差异）。
-TEST(PlayoutStreamTest, MatchesJitterBufferOnLosslessTrace)
-{
-    constexpr std::uint32_t kSlots = 20;
-
-    for (const std::uint32_t callback_frames : { 1u, 120u, 175u, 336u, 512u }) {
-        auto controller = make_controller();
-        ASSERT_TRUE(controller != nullptr);
-
-        JitterBufferConfig cfg;
-        // 容量 32：JB 的起步水位约为容量的一半，20 槽才进得去；64 会一直 pre-roll。
-        cfg.format = AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 };
-        cfg.frame_count = kFrameCount;
-        auto jb = JitterBuffer::create(cfg);
-        ASSERT_TRUE(jb.has_value());
-
-        // 两边喂同一条流。
-        for (std::uint32_t i = 0; i < kSlots; ++i) {
-            const auto seq = i;
-            const auto payload = payload_for(seq);
-            ASSERT_EQ(controller->push(static_cast<std::uint16_t>(seq), 0, 0,
-                          aqua::net::kRtpPayloadTypePcm, payload, seq + 1),
-                aqua::net::PacketStorePushResult::Accepted);
-            aqua::audio::AudioFrame frame { seq, kFrameCount,
-                std::span<const std::byte>(payload) };
-            ASSERT_TRUE((*jb)->push(frame));
-        }
-
-        // 各拉足够多次，收集所有非静音样本。
-        std::vector<std::byte> controller_stream;
-        std::vector<std::byte> jb_stream;
-        std::uint64_t controller_real = 0;
-        std::uint64_t jb_real = 0;
-        const auto pulls = (kSlots * kFrameCount) / callback_frames + kSlots + 4;
-        for (std::uint32_t i = 0; i < pulls; ++i) {
-            std::vector<std::byte> c_out(static_cast<std::size_t>(callback_frames) * kFrameBytes);
-            const auto c = controller->pull(c_out);
-            controller_real += c.frames_filled - c.silence_frames;
-            std::vector<std::byte> j_out(static_cast<std::size_t>(callback_frames) * kFrameBytes);
-            const auto j = (*jb)->pull(j_out);
-            jb_real += j.frames_filled - j.silence_frames;
-        }
-        // 总量对账：两边都必须把 20 个包的真实样本交付出去。
-        // 缓冲抽干之后 JB 会 conceal（重复上一槽），那些帧不是"真实样本"，
-        // 所以裁到 trace 总量再比。
-        const auto total = static_cast<std::uint64_t>(kSlots) * kFrameCount;
-        EXPECT_EQ(std::min(controller_real, total), total) << "callback " << callback_frames;
-        EXPECT_EQ(std::min(jb_real, total), total) << "callback " << callback_frames;
-    }
-}
-
-// 开播路径 + 样本级续接 + 字节一致，三者同时覆盖。
-// prefill=3 且先只推 4 包：闸门打开时 lead 恰好等于 target，开播跳不会丢弃任何槽，
-// 因此整条输出仍与参考流逐字节相同。
 TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
 {
     constexpr std::uint32_t kSlots = 10;

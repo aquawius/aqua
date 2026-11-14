@@ -14,6 +14,12 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     }
     controller_ = &controller;
     config_ = config;
+    // 速率路径只在 f32/s16 上实现；别的编码必须退回直通，否则 s24/s32/u8 会被
+    // 当成 s16 送进重采样器（整块样本被按错误宽度解释）。
+    if (config_.rate_control && config_.encoding != AudioEncoding::PCM_F32LE
+        && config_.encoding != AudioEncoding::PCM_S16LE) {
+        config_.rate_control = false;
+    }
     actuator_.set_config(config_.actuator);
     actuator_.reset();
     resampler_.reset(config_.channels);

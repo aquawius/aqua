@@ -1022,7 +1022,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
         }
 
         // 源静默：每轮超时发一个 tick（无样本、只有 QPC）。这是"源没有产生样本"的
-        // 权威信号，由 CaptureTimeline 翻译成等长的静音时间线标记；backend 仍然
+        // 权威信号，由 CaptureTimeline 按墙钟节奏合成静音样本；backend 仍然
         // 不合成任何样本（AGENT.md §4.2）。
         if (quiescent) {
             AudioBlock tick { };

@@ -87,7 +87,8 @@ namespace {
 
     class OpusMediaEncoder final : public MediaEncoder {
     public:
-        OpusMediaEncoder(const AudioFormat& format, std::uint32_t frame_count)
+        OpusMediaEncoder(const AudioFormat& format, std::uint32_t frame_count,
+            std::uint32_t bitrate_kbps)
             : format_(format)
             , frame_count_(frame_count)
             , frame_bytes_(format.bytes_for_frames(frame_count))
@@ -104,8 +105,8 @@ namespace {
                 encoder_ = nullptr;
                 return;
             }
-            // 128 kbps 立体声 / 64 kbps 单声道：局域网够用，也远低于 MTU。
-            const opus_int32 bitrate = format.channels >= 2 ? 128000 : 64000;
+            const opus_int32 bitrate = static_cast<opus_int32>(
+                (bitrate_kbps != 0 ? bitrate_kbps : kDefaultOpusBitrateKbps) * 1000u);
             (void)opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(bitrate));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(5));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
@@ -264,7 +265,8 @@ namespace {
 } // namespace
 
 std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
-    const AudioFormat& pcm_format, std::uint32_t frame_count)
+    const AudioFormat& pcm_format, std::uint32_t frame_count,
+    std::uint32_t opus_bitrate_kbps)
 {
     if (!pcm_format.is_valid() || frame_count == 0
         || pcm_format.bytes_for_frames(frame_count) == 0) {
@@ -288,7 +290,8 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
-        return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count);
+        return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count,
+            opus_bitrate_kbps);
     }
     return nullptr;
 }
@@ -304,6 +307,13 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
     case MediaCodecKind::Pcm:
         return std::make_unique<PcmMediaDecoder>(pcm_format, frame_count);
     case MediaCodecKind::Opus:
+        // 声道数必须在这里拒绝：opus_decoder_create 对 >2 声道失败，而我们仍会
+        // 返回一个非空对象——表现为"握手成功、永远没声音"。工厂失败就必须返回失败。
+        if (pcm_format.channels < 1 || pcm_format.channels > 2) {
+            log_error_fmt("Opus decoder supports mono/stereo only (got {} channels)",
+                pcm_format.channels);
+            return nullptr;
+        }
         if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
             log_error_fmt("Opus decoder requires 48k s16/f32 PCM (got {}Hz enc={})",

@@ -17,9 +17,63 @@ int silence_byte_value(std::byte value) noexcept
 
 } // namespace
 
+namespace {
+
+// 由编码（首选）或 frame_bytes（单声道测试的旧口径）推出样本布局。
+// 返回 false = 无法解释这块内存：不做任何样本级 DSP（宁可"没有淡化"，也不能按
+// 错误宽度改写音频）。
+bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encoding,
+    std::uint32_t& bytes_per_sample, std::uint32_t& channels,
+    PlayoutController::SampleFormat& format) noexcept
+{
+    using audio::AudioEncoding;
+    std::uint32_t bytes = 0;
+    if (encoding == AudioEncoding::PCM_U8) {
+        bytes = 1;
+        format = PlayoutController::SampleFormat::U8;
+    } else if (encoding == AudioEncoding::PCM_S16LE) {
+        bytes = 2;
+        format = PlayoutController::SampleFormat::S16;
+    } else if (encoding == AudioEncoding::PCM_S24LE) {
+        bytes = 3;
+        format = PlayoutController::SampleFormat::S24;
+    } else if (encoding == AudioEncoding::PCM_S32LE) {
+        bytes = 4;
+        format = PlayoutController::SampleFormat::S32;
+    } else if (encoding == AudioEncoding::PCM_F32LE) {
+        bytes = 4;
+        format = PlayoutController::SampleFormat::F32;
+    } else {
+        // INVALID：兼容旧口径（单声道 s16 / f32），只从 frame_bytes 推。
+        if (frame_bytes == 2) {
+            bytes = 2;
+            format = PlayoutController::SampleFormat::S16;
+        } else if (frame_bytes == 4) {
+            bytes = 4;
+            format = PlayoutController::SampleFormat::F32;
+        } else {
+            return false;
+        }
+        channels = 1;
+        bytes_per_sample = bytes;
+        return true;
+    }
+    if (bytes == 0 || frame_bytes == 0 || frame_bytes % bytes != 0) {
+        return false;
+    }
+    channels = frame_bytes / bytes;
+    if (channels == 0) {
+        return false;
+    }
+    bytes_per_sample = bytes;
+    return true;
+}
+
+} // namespace
+
 PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
-    PlayoutPolicyConfig policy) noexcept
+    PlayoutPolicyConfig policy, AudioEncoding encoding) noexcept
     : store_(std::move(store))
     , policy_(policy)
     , capacity_slots_(static_cast<std::uint32_t>(store_->capacity_slots()))
@@ -28,6 +82,13 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     , slot_bytes_(frame_count * frame_bytes)
     , silence_byte_(silence_byte)
 {
+    if (!derive_sample_layout(frame_bytes, encoding, bytes_per_sample_, channels_,
+            sample_format_)) {
+        bytes_per_sample_ = 0;
+        channels_ = 1;
+        sample_format_ = SampleFormat::Unknown;
+    }
+    last_samples_.assign(std::max(1u, channels_), 0.0f);
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
@@ -39,7 +100,8 @@ PlayoutController::~PlayoutController() = default;
 
 std::expected<std::unique_ptr<PlayoutController>, AudioError>
 PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_count,
-    std::uint32_t frame_bytes, std::byte silence_byte, PlayoutPolicyConfig policy)
+    std::uint32_t frame_bytes, std::byte silence_byte, PlayoutPolicyConfig policy,
+    AudioEncoding encoding)
 {
     if (capacity_slots == 0 || frame_count == 0 || frame_bytes == 0) {
         return std::unexpected(AudioError::InvalidArgument);
@@ -52,7 +114,8 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
     }
     try {
         auto controller = std::unique_ptr<PlayoutController>(
-            new PlayoutController(std::move(*store), frame_count, frame_bytes, silence_byte, policy));
+            new PlayoutController(std::move(*store), frame_count, frame_bytes, silence_byte,
+                policy, encoding));
         controller->current_slot_.assign(controller->slot_bytes_, silence_byte);
         controller->previous_slot_.assign(controller->slot_bytes_, silence_byte);
         return controller;
@@ -87,6 +150,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
 
     if (result == net::PacketStorePushResult::Accepted) {
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+        consecutive_late_.store(0, std::memory_order_relaxed);
         std::uint64_t previous = producer_highest_.load(std::memory_order_relaxed);
         while (extended > previous
             && !producer_highest_.compare_exchange_weak(previous, extended,
@@ -99,20 +163,26 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
         return result;
     }
 
+    PlayoutReanchorReason reason = PlayoutReanchorReason::None;
     if (result == net::PacketStorePushResult::OutOfWindow) {
         rejected_out_of_window_.fetch_add(1, std::memory_order_relaxed);
+        consecutive_late_.store(0, std::memory_order_relaxed);
         consecutive_out_of_window_.fetch_add(1, std::memory_order_relaxed);
+        reason = policy_.reanchor_reason(
+            consecutive_out_of_window_.load(std::memory_order_relaxed));
     }
     else if (result == net::PacketStorePushResult::Late) {
-        // 只计数，不参与重锚判定：Late 是时钟问题（见 playout_policy.h）。
         rejected_late_.fetch_add(1, std::memory_order_relaxed);
+        consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+        // 连续 Late = 播放头结构性领先：发送端在长停顿后从原媒体时钟继续了
+        // （见 playout_policy.h 的 LateBurst）。偶发乱序达不到阈值。
+        const auto late = consecutive_late_.fetch_add(1, std::memory_order_relaxed) + 1;
+        reason = policy_.late_reanchor_reason(late, packet_ms());
     }
     else {
         return result;
     }
 
-    const auto reason = policy_.reanchor_reason(
-        consecutive_out_of_window_.load(std::memory_order_relaxed));
     if (reason == PlayoutReanchorReason::None) {
         return result;
     }
@@ -156,7 +226,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     if (requested == PlayoutReanchorReason::None) {
         return false;
     }
-    const auto target = reanchor_target_.load(std::memory_order_relaxed);
+    auto target = reanchor_target_.load(std::memory_order_relaxed);
     // 先清请求再动状态：生产者看到 None 之后才可能写新的目标序号。
     reanchor_request_.store(0, std::memory_order_release);
 
@@ -167,17 +237,35 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    // 去抖 2：目标必须在播放头之前方（或播放头尚未锚定）。
-    if (clock_.seeded() && target <= clock_.sequence()) {
+
+    const bool backward = requested == PlayoutReanchorReason::LateBurst;
+    if (backward) {
+        // 目标是"最新已见 - 目标深度"：丢掉停顿期间积压的旧音频，重新以目标
+        // 深度对齐发送端的连续时间线。只有播放头确实领先（目标更小）时才动，
+        // 否则说明迟到只是偶然，交给正常的乱序/丢弃处理。
+        const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
+        const auto target_packets = policy_.config().target_packets(packet_ms());
+        target = seen >= target_packets ? seen - target_packets : 0ull;
+        if (!clock_.seeded() || target >= clock_.sequence()) {
+            reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    } else if (clock_.seeded() && target <= clock_.sequence()) {
+        // 去抖 2：前向重锚的目标必须在播放头之前方（或播放头尚未锚定）。
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
-    // 只推进消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
-    store_->advance_play_floor_to(target);
+    // 只动消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
+    if (backward) {
+        store_->reanchor_play_floor_to(target);
+    } else {
+        store_->advance_play_floor_to(target);
+    }
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+    consecutive_late_.store(0, std::memory_order_relaxed);
     clock_.reanchor_to(target);
     started_ = true;
     last_reanchor_ns_ = now_ns;
@@ -271,27 +359,83 @@ std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
 
 float PlayoutController::sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept
 {
-    if (frame_bytes_ == 4 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 4) {
-        return reinterpret_cast<const float*>(buf.data())[i];
+    const auto offset = static_cast<std::size_t>(i) * bytes_per_sample_;
+    if (bytes_per_sample_ == 0 || offset + bytes_per_sample_ > buf.size()) {
+        return 0.0f;
     }
-    if (frame_bytes_ == 2 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 2) {
+    const auto* p = buf.data() + offset;
+    switch (sample_format_) {
+    case SampleFormat::F32: {
+        float v = 0.0f;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+    case SampleFormat::S16: {
         std::int16_t v = 0;
-        std::memcpy(&v, buf.data() + static_cast<std::size_t>(i) * 2, 2);
+        std::memcpy(&v, p, sizeof(v));
         return static_cast<float>(v) / 32768.0f;
+    }
+    case SampleFormat::S24: {
+        const auto u = static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0]))
+            | (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[1])) << 8)
+            | (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[2])) << 16);
+        std::int32_t v = static_cast<std::int32_t>(u << 8) >> 8; // 符号扩展
+        return static_cast<float>(v) / 8388608.0f;
+    }
+    case SampleFormat::S32: {
+        std::int32_t v = 0;
+        std::memcpy(&v, p, sizeof(v));
+        return static_cast<float>(static_cast<double>(v) / 2147483648.0);
+    }
+    case SampleFormat::U8:
+        return (static_cast<int>(std::to_integer<std::uint8_t>(p[0])) - 128) / 128.0f;
+    case SampleFormat::Unknown:
+        break;
     }
     return 0.0f;
 }
 
 void PlayoutController::set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept
 {
-    if (frame_bytes_ == 4 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 4) {
-        reinterpret_cast<float*>(buf.data())[i] = v;
+    const auto offset = static_cast<std::size_t>(i) * bytes_per_sample_;
+    if (bytes_per_sample_ == 0 || offset + bytes_per_sample_ > buf.size()) {
         return;
     }
-    if (frame_bytes_ == 2 && buf.size() >= (static_cast<std::size_t>(i) + 1) * 2) {
+    auto* p = buf.data() + offset;
+    switch (sample_format_) {
+    case SampleFormat::F32: {
+        std::memcpy(p, &v, sizeof(v));
+        return;
+    }
+    case SampleFormat::S16: {
         const auto scaled = std::clamp(v * 32767.0f, -32768.0f, 32767.0f);
         const auto s = static_cast<std::int16_t>(std::lround(scaled));
-        std::memcpy(buf.data() + static_cast<std::size_t>(i) * 2, &s, 2);
+        std::memcpy(p, &s, sizeof(s));
+        return;
+    }
+    case SampleFormat::S24: {
+        const auto scaled = std::clamp(v * 8388607.0f, -8388608.0f, 8388607.0f);
+        const auto s = static_cast<std::int32_t>(std::lround(scaled));
+        const auto u = static_cast<std::uint32_t>(s) & 0x00FFFFFFu;
+        p[0] = static_cast<std::byte>(u & 0xFF);
+        p[1] = static_cast<std::byte>((u >> 8) & 0xFF);
+        p[2] = static_cast<std::byte>((u >> 16) & 0xFF);
+        return;
+    }
+    case SampleFormat::S32: {
+        const auto clamped = std::clamp(static_cast<double>(v) * 2147483647.0,
+            -2147483648.0, 2147483647.0);
+        const auto s = static_cast<std::int32_t>(std::llround(clamped));
+        std::memcpy(p, &s, sizeof(s));
+        return;
+    }
+    case SampleFormat::U8: {
+        const auto scaled = std::clamp(v * 127.0f + 128.0f, 0.0f, 255.0f);
+        p[0] = static_cast<std::byte>(static_cast<std::uint8_t>(std::lround(scaled)));
+        return;
+    }
+    case SampleFormat::Unknown:
+        return;
     }
 }
 
@@ -306,41 +450,54 @@ std::uint32_t PlayoutController::fade_frames() const noexcept
     return std::min(frames, frame_count_);
 }
 
-// 槽缝与恢复点的线性接入：新槽前 fade 帧从 last_sample_（上一拍末样本）过渡到本槽原值，
-// 于是 b[0] == a[kF-1]，阶跃为 0。不需要未来槽、不引入延迟。
+// 槽缝与恢复点的线性接入：新槽前 fade 帧从每个声道上一拍的末样本过渡到本槽
+// 原值，于是 b[0] == a[kF-1]，阶跃为 0。按**声道**逐个处理——所有声道共用一个
+// 末样本会让右声道淡入到左声道的值（立体声第一次接缝就能听出来）。
 void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
 {
-    if (previous_slot_.size() != slot_bytes_ || current_slot_.size() != slot_bytes_) {
+    if (previous_slot_.size() != slot_bytes_ || current_slot_.size() != slot_bytes_
+        || last_samples_.size() != channels_) {
         return;
     }
     const auto fade = fade_frames();
-    // 所有样本级运算都走 sample_at/set_sample：f32 与 s16 都能成形。
-    // 早先"非 f32 就跳过 DSP"的写法会让 16-bit 会话照样重复整槽却不衰减、不淡化。
+    const auto channels = channels_;
     const auto splice_head = [&] {
-        for (std::uint32_t i = 0; i < fade; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(fade);
-            const float cur = sample_at(current_slot_, i);
-            set_sample(current_slot_, i, last_sample_ * (1.0f - t) + cur * t);
+        if (fade == 0) {
+            return;
+        }
+        for (std::uint32_t f = 0; f < fade; ++f) {
+            // t 在最后一个淡化帧到达 1：整个淡化窗是一段完整斜坡，末样本不被
+            // 额外衰减（否则短包上整槽都会被按 (f/fade) 压低）。
+            const float t = static_cast<float>(f + 1) / static_cast<float>(fade);
+            for (std::uint32_t ch = 0; ch < channels; ++ch) {
+                const auto index = f * channels + ch;
+                const float cur = sample_at(current_slot_, index);
+                set_sample(current_slot_, index, last_samples_[ch] * (1.0f - t) + cur * t);
+            }
         }
     };
-    if (kind == SlotKind::Fill) {
-        if (fade > 1) {
-            splice_head();
-        }
-        fill_run_active_ = true;
-    } else if (kind == SlotKind::Valid) {
-        if (fill_run_active_ && fade > 1) {
-            splice_head();
-        }
-        fill_run_active_ = false;
-    } else {
+    const bool audio = (kind == SlotKind::Valid || kind == SlotKind::Plc
+        || kind == SlotKind::Fill);
+    if (!audio) {
+        // 输出的是静音（Missing/Marker/WrongSize）：下一段真实音频必须从 0 淡入。
+        std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
+        continuity_pending_ = true;
         return;
+    }
+    if (kind == SlotKind::Fill) {
+        splice_head(); // 填补槽永远从上一段音频淡入
+    } else if (continuity_pending_) {
+        splice_head(); // 静音/PLC 之后回到真实音频：从 0 淡入
+    }
+    // 记录本槽每个声道的末样本，作为下一槽淡入的起点。
+    for (std::uint32_t ch = 0; ch < channels; ++ch) {
+        last_samples_[ch] = sample_at(current_slot_, (frame_count_ - 1) * channels + ch);
     }
     std::memcpy(previous_slot_.data(), current_slot_.data(), slot_bytes_);
     previous_slot_valid_ = true;
-    previous_was_fill_ = (kind == SlotKind::Fill);
-    last_sample_ = sample_at(current_slot_, frame_count_ - 1);
+    continuity_pending_ = false;
 }
+
 PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
 {
     current_slot_valid_ = false;
@@ -407,11 +564,14 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             // 原样重复一个 5 ms 片段的听感是一声"嘟"（片段自身的周期性被重复放大），
             // 而淡出到 0 只是一次极短的过渡，人耳听到的是"少了一点"而不是"响了一声"。
             // 连续填充不需要额外的逐次减半：每块都从满幅淡到 0，天然不累积。
-            if (frame_count_ > 1) {
+            if (frame_count_ > 1 && channels_ > 0) {
                 const auto denom = static_cast<float>(frame_count_ - 1);
-                for (std::uint32_t i = 0; i < frame_count_; ++i) {
-                    const float gain = 1.0f - static_cast<float>(i) / denom;
-                    set_sample(current_slot_, i, sample_at(current_slot_, i) * gain);
+                for (std::uint32_t f = 0; f < frame_count_; ++f) {
+                    const float gain = 1.0f - static_cast<float>(f) / denom;
+                    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                        const auto index = f * channels_ + ch;
+                        set_sample(current_slot_, index, sample_at(current_slot_, index) * gain);
+                    }
                 }
             }
             current_slot_valid_ = true;
@@ -737,6 +897,7 @@ void PlayoutController::reset() noexcept
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+    consecutive_late_.store(0, std::memory_order_relaxed);
     rejected_late_.store(0, std::memory_order_relaxed);
     rejected_out_of_window_.store(0, std::memory_order_relaxed);
     reanchor_request_.store(0, std::memory_order_relaxed);
@@ -746,9 +907,8 @@ void PlayoutController::reset() noexcept
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
     previous_slot_valid_ = false;
-    previous_was_fill_ = false;
-    fill_run_active_ = false;
-    last_sample_ = 0.0f;
+    continuity_pending_ = false;
+    std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     start_lead_frames_.store(0, std::memory_order_relaxed);
     start_skip_frames_.store(0, std::memory_order_relaxed);
     forward_jumps_.store(0, std::memory_order_relaxed);
