@@ -128,43 +128,63 @@ int main(int argc, char** argv)
         });
         aqua::log_debug("client: diagnostics snapshot interval=1000ms (dedicated thread)");
 
-        auto control_timer = std::make_shared<asio::steady_timer>(ioc);
         // 运行时终态失败（网络降级 / 播放致命）不是"用户停止"，退出码必须区分：
         // 脚本里 `aqua_client && ...` 不能把一次断流当成成功。
         bool exit_failure = false;
-        std::function<void(const asio::error_code&)> control_tick;
-        control_tick = [control_timer, &control_tick, &client, &ioc,
-                           &exit_failure](const asio::error_code& ec) {
-            if (ec) {
-                return;
-            }
-            if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                aqua::log_trace_fmt("client: control poll tick state={} heartbeat_failed={} playback_state={}",
-                    aqua::runtime::runtime_state_name(client.state()), client.udp_heartbeat_failed(),
-                    aqua::audio::playback_state_name(client.playback_state()));
-            }
-            // 错误驱动的播放恢复 + 默认设备跟随 + 终态裁决（单实现见
-            // ClientRuntime::poll_control；双致命都经 handler 置 Degraded，
-            // heartbeat_failed 锁存与 Degraded 同 tick 产生，此处只看裁决）。
-            const auto verdict = client.poll_control();
-            if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
-                aqua::log_debug_fmt("client: control poll observed terminal condition: state={} heartbeat_failed={} playback_state={}",
-                    aqua::runtime::runtime_state_name(client.state()), client.udp_heartbeat_failed(),
-                    aqua::audio::playback_state_name(client.playback_state()));
-                exit_failure = true;
-                if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
-                    aqua::log_info("client: network degraded, exiting");
-                } else {
-                    aqua::log_info("client: playback fatal, exiting");
+        // 控制 tick 必须**离开 io_context 线程**：poll_control 内部的设备集合与
+        // 默认设备查询是同步 WASAPI 枚举（实测 9~11ms，偶发 >15ms）。它和 UDP
+        // 接收共用一个 ioc 时，每 500ms 就有一次收包空档；长跑中超过 stall 门
+        // 还会被当成网络断流。设备打开/切换本来也是数百毫秒的阻塞操作——
+        // 放在专用线程上，网络线程只做收发。
+        std::jthread control_thread([&client, &ioc, &exit_failure](std::stop_token st) {
+            const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+            auto next = std::chrono::steady_clock::now() + period;
+            while (!st.stop_requested()) {
+                while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
+                    std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            next - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds { 50 }));
                 }
-                client.stop();
-                ioc.stop();
-                return;
+                if (st.stop_requested()) {
+                    return;
+                }
+                next += period;
+                if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+                    aqua::log_trace_fmt(
+                        "client: control poll tick state={} heartbeat_failed={} playback_state={}",
+                        aqua::runtime::runtime_state_name(client.state()),
+                        client.udp_heartbeat_failed(),
+                        aqua::audio::playback_state_name(client.playback_state()));
+                }
+                const auto poll_started = std::chrono::steady_clock::now();
+                const auto verdict = client.poll_control();
+                if (const auto poll_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - poll_started)
+                        .count();
+                    poll_us >= 5000) {
+                    // 设备枚举本身的耗时（已不在网络线程上，仅作观测）。
+                    aqua::log_debug_fmt("client: control poll took {}us", poll_us);
+                }
+                if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
+                    aqua::log_debug_fmt(
+                        "client: control poll observed terminal condition: state={} heartbeat_failed={} "
+                        "playback_state={}",
+                        aqua::runtime::runtime_state_name(client.state()),
+                        client.udp_heartbeat_failed(),
+                        aqua::audio::playback_state_name(client.playback_state()));
+                    exit_failure = true;
+                    if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
+                        aqua::log_info("client: network degraded, exiting");
+                    } else {
+                        aqua::log_info("client: playback fatal, exiting");
+                    }
+                    client.stop();
+                    ioc.stop();
+                    return;
+                }
             }
-            control_timer->expires_after(aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL);
-            control_timer->async_wait(control_tick);
-        };
-        control_tick(asio::error_code { });
+        });
 
 #ifdef _WIN32
         asio::io_context signal_ioc;
@@ -215,6 +235,9 @@ int main(int argc, char** argv)
 
         ioc.run();
 
+        // 控制线程可能正阻塞在一次设备枚举/切换事务里：request_stop 只保证
+        // 循环退出，join 由析构完成（在 client 之前析构，生命周期安全）。
+        control_thread.request_stop();
         client.stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         // signal_thread 的 join 由 jthread 析构完成。
