@@ -1,7 +1,7 @@
 #ifndef AQUA_NET_UDP_UDP_CLIENT_H
 #define AQUA_NET_UDP_UDP_CLIENT_H
 
-// UDP 客户端数据面（协议层，对称于 grpc::GrpcClient 的组织方式）：
+// UDP 客户端数据面（协议层，与 ControlClient 同构）：
 //   - set_remote() 指定 server 数据面 endpoint（内部自动打开临时端口 socket）；
 //   - start_receive() 启动收包：内部 decode wire 帧，Heartbeat/HeartbeatAck 内部消化，
 //     Audio datagram 校验 SSRC、展开 16-bit 序号后以 extended sequence + 编码 payload
@@ -11,13 +11,13 @@
 //
 // 典型用法：
 //   UdpClient udp(ioc);
-//   udp.set_remote(remote_ip, udp_port);       // 来自 gRPC ConnectResponse
+//   udp.set_remote(remote_ip, udp_port);       // 来自控制面 ConnectAck
 //   udp.start_receive(expected_payload_bytes,
 //       [&](std::uint64_t sequence, std::span<const std::byte> pcm) { consume(sequence, pcm); });
 //   udp.start_heartbeat(session_id, 1s);       // 握手建连，之后自动转续命节奏
 //
 // wire 布局见 network_frame.h（RTP 12B 大端音频头 + 遗留小端 Heartbeat）。
-// 上层（ClientRuntime）只负责 gRPC 控制面与 JitterBuffer 组装。
+// 上层（ClientRuntime）只负责控制面与 PacketStore/PlayoutController 组装。
 
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/udp/frame_assembler.h"
@@ -71,7 +71,7 @@ public:
     UdpClient(const UdpClient&) = delete;
     UdpClient& operator=(const UdpClient&) = delete;
 
-    // 设置 server 数据面 endpoint（字符串版，来自 gRPC ConnectResponse）。
+    // 设置 server 数据面 endpoint（字符串版，来自控制面 ConnectAck）。
     // 内部自动打开临时端口 socket，并按远端地址族选择 IPv4/IPv6。
     // 必须在 start_receive()/start_heartbeat() 之前调用；进入数据面运行期后不可修改。
     // 远端端口为 0、地址非法或运行期修改时返回 false。
@@ -94,7 +94,7 @@ public:
         FrameHandler on_frame, bool exact_payload = true);
 
     // 启动存活定时器并立即发送首个 heartbeat（须已 set_remote；one-shot，重复调用忽略）。
-    // session_id 来自 gRPC ConnectResponse；handshake_interval 为握手期节奏
+    // session_id 来自控制面 ConnectAck；handshake_interval 为握手期节奏
     // （association 建立后自动转 HEARTBEAT_INTERVAL，无需上层干预）。
     // liveness 语义（两手准备）：握手期连续 HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD 个周期无 ACK、
     // 稳态连续 HEARTBEAT_ACK_MISS_THRESHOLD 个周期无 ACK，都触发 on_liveness_failure
@@ -150,7 +150,7 @@ private:
         std::atomic<bool> heartbeat_started { false };
 
         // UDP endpoint discovery：首个携带正确 session_id 的 HeartbeatAck 学习实际对端
-        // endpoint（IPv6 隐私扩展/多地址下，源地址可与 gRPC 通告地址不同），之后每次
+        // endpoint（IPv6 隐私扩展/多地址下，源地址可与握手通告地址不同），之后每次
         // 有效 ACK 刷新。Audio 只能来自当前 learned endpoint；握手完成前为空。
         // 由收包 handler（transport strand）写、由查询（可能其它线程）读，用互斥量保护
         // （读写均为短临界区）。

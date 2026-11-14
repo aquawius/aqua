@@ -20,7 +20,7 @@
 //
 // 生命周期（一次性，与 ClientRuntime 相同）：
 //   aqua_client_create -> (Created)
-//   aqua_client_start  -> (Starting -> Running/Degraded)   [阻塞，至 gRPC 超时]
+//   aqua_client_start  -> (Starting -> Running/Degraded)   [阻塞，至控制面连接超时]
 //   aqua_client_stop   -> (Stopping -> Stopped)
 //   aqua_client_destroy
 //
@@ -130,7 +130,7 @@ const char* aqua_audio_error_name(int error);
 typedef struct {
     // 目标 server（IP 字面量，IPv4/IPv6；不支持 DNS 主机名）。必填。
     const char* rpc_ip;
-    // gRPC 控制面端口（默认 50051）。
+    // TCP 控制面端口（默认 50051）。
     uint16_t rpc_port;
     // client 显示名（默认 "aqua-client"）。可空指针。
     const char* client_name;
@@ -538,14 +538,14 @@ typedef struct aqua_client aqua_client_t;
 // 首次调用会初始化 core 日志（Android = logcat sink；其他平台 = stdout）。
 aqua_client_t* aqua_client_create(const aqua_client_config_t* config);
 
-// 启动（阻塞至 gRPC Connect 完成，超时由 core 决定）。
+// 启动（阻塞至控制面 Connect 完成，超时由 core 决定）。
 // 成功返回 AQUA_OK 并拉起内部 IO/监督线程；
 // 失败返回 AQUA_ERR_START_FAILED（handle 进入 Stopped 态，只能 destroy 重建）。
 // 单飞：监督线程在跑时重复调用返回 AQUA_ERR_INVALID_ARGUMENT；
 // 已停止的 handle 重调返回 AQUA_ERR_START_FAILED（runtime 一次性，不可复用）。
 int aqua_client_start(aqua_client_t* client);
 
-// 停止（幂等）：停止 runtime、断开 gRPC、join IO 线程。
+// 停止（幂等）：停止 runtime、关闭控制连接、join IO 线程。
 int aqua_client_stop(aqua_client_t* client);
 
 // 销毁并释放 handle（含隐式 stop）。传 NULL 安全。

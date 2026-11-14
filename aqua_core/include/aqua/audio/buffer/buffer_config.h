@@ -3,7 +3,7 @@
 
 // Buffer 组件（JitterBuffer / JitterEstimator / TargetController）的常量与默认取值集中地。
 //
-// 所有常量位于 aqua::config 命名空间，与 udp_config.h / grpc_config.h /
+// 所有常量位于 aqua::config 命名空间，与 udp_config.h / control_config.h /
 // runtime_config.h 共用同一命名空间，避免多个 config 命名空间互相遮蔽。
 //
 // 分层约定（与 udp_config.h 一致）：

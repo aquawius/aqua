@@ -2,7 +2,7 @@
 #define AQUA_NET_UDP_UDP_CONFIG_H
 
 // UDP 传输层（UdpTransport）的可调参数集中地。
-// 所有常量位于 aqua::config 命名空间，与 grpc_config.h / audio_config.h 风格一致；
+// 所有常量位于 aqua::config 命名空间，与 control_config.h / audio_config.h 风格一致；
 // 调整后重新编译即可生效，无需改动业务代码。
 
 #include <chrono>
@@ -102,7 +102,7 @@ inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS = 64;
 // 必然失败、也会独立判死，两边只是**检测时刻不同**（server 5.0~5.2s / client 5.0~9.0s），
 // 不存在"只有服务端判死"的单边误杀。真风险是检测慢，不是误杀。
 // 若要收紧检测速度：把 GRPC_KEEPALIVE_DEADLINE 调小（LAN RTT ~0.2ms，800ms 买到
-// 的是检测延迟而不是容错余量），或订阅 gRPC connectivity state做快路径。
+// 的是检测延迟而不是容错余量），或让控制面在心跳失败时主动拆除连接。
 inline constexpr std::chrono::milliseconds SESSION_TIMEOUT { 5000 };
 // reaper 扫描周期。它直接叠加在上面的判定门限之上（最坏多等这么久才真正删除），
 // 所以它纯粹是拆除延迟：扫描是 O(sessions) 持锁，200ms 与 1000ms 的CPU 成本都

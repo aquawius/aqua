@@ -62,7 +62,7 @@ struct ServerRuntimeConfig {
     // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。
     std::string ipv4 = config::DEFAULT_UDP_IPV4;
     std::string ipv6 = config::DEFAULT_UDP_IPV6;
-    // 控制面端口（TCP；TCP 媒体与之复用同一条连接）。
+    // 控制面端口（TCP；数据面恒走 UDP，同一数字端口互不冲突）。
     std::uint16_t tcp_port = config::DEFAULT_TCP_PORT;
     // 会话 codec（`--codec`）。一次运行一个值；广播模型下所有客户端共享它（D12）。
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };

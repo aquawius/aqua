@@ -1,7 +1,7 @@
 # Aqua — Agent 工作指南
 
 Aqua 是一个低延迟局域网网络音频共享系统。当前可用的音频实现是 Windows/WASAPI（采集 + 播放）与 Android/AAudio（仅播放）：
-Server 负责采集与 UDP 广播，Client 负责 UDP 接收、JitterBuffer 与播放。两端的音频端点由 `CaptureManager` /
+Server 负责采集与 UDP 广播，Client 负责 UDP 接收、PacketStore/PlayoutController 与播放。两端的音频端点由 `CaptureManager` /
 `PlaybackManager` 托管，设备故障时在会话内切换而不是终止进程。项目使用 C++23、CMake、vcpkg、Asio、spdlog 和 GoogleTest。控制面是自有 TCP 二进制协议（不再依赖 gRPC/protobuf）。
 
 本文件定义维护者、自动化 Agent 和后续开发者必须遵守的工作边界。详细设计以 `aqua_core/doc/` 为准。
@@ -50,7 +50,7 @@ aqua_server_core
     control server / UDP server / capture / CaptureManager / packetizer / queue / dispatcher / ServerRuntime
 
 aqua_client_core
-    control client / UDP client / JitterBuffer / playback / PlaybackManager / ClientRuntime
+    control client / UDP client / PacketStore + PlayoutController / playback / PlaybackManager / ClientRuntime
 
 aqua_capi (AQUA_BUILD_C_API, 默认 OFF)
     ClientRuntime 的 C API 共享库（<build>/bin 下 libaqua.so / aqua.dll），
@@ -124,21 +124,24 @@ producer；如果需要补静音，应优先让 capture backend 生成与真实 
 ```text
 UDP receive
     → FrameAssembler（重组分片）→ PacketStore（持时窗口）
-    → PlayoutController::pull (playback RT)   ← 默认后端是 store，**不是** JitterBuffer
+    → PlayoutController::pull (playback RT)   ← 唯一播放路径（PacketStore 持时）
     → [PCM 缺槽：重复上一槽 + 逐次减半；Opus：解码器 PLC]
     → PlaybackFormatStage（会话→端点几何；PCM 直通，Opus 在引擎侧转换）
     → WASAPI / AAudio Playback
 ```
 
-**默认播放后端是 `PacketStore` + `PlayoutController`（`playout_from_store = true`）**；JitterBuffer 只在
-`--legacy-jitter-buffer` 下参与播放（此时诊断里的 jb 组才是有效数据，否则恒为 0——这是设计如此，不是 bug）。
+播放只有一条路径：**`PacketStore` + `PlayoutController`**（旧 JitterBuffer 已删除）。
+诊断里的 `po`（playout window）组是真实读数；PCM 与 Opus 共用同一条路径。
 
 store 路径的不变量：
 
-- 播放头只在 `advance_play_floor_to()` 上推进，**不 reset 生产者侧**；
-- 槽缝/恢复点有 `pcm_fade_ms`（默认 1.33 ms）线性接入；
-- **PCM 缺槽的填充是"重复上一槽"，第一块是满幅**——网络抖动时会听到一声短促的"嘟"（已知缺陷，
-  见 `plcx`/`fill_slots` 计数）。修复方向：首次填充即衰减，而不是原样重复。
+- 播放头只在 `advance_play_floor_to()`（前进）与 `reanchor_play_floor_to()`（连续 Late 后退）上推进，
+  不 reset 生产者侧；
+- 槽缝/恢复点有 `pcm_fade_ms`（默认 1.33 ms）线性接入，按**声道**逐个淡化；
+- PCM 缺槽的填充是"重复上一槽 + 整槽淡出到静音"；样本访问按会话编码（u8/s16/s24/s32/f32）解析，
+  不能按 `frame_bytes` 猜；
+- 解码（Opus）/几何校验（PCM）→ 缺帧处理（PLC/填充）→ 接缝淡化 → ±1% 速率重采样 → 端点格式映射，
+  顺序是契约（architecture.md §8.2），不得重排。
 
 ### 4.4 实时路径
 
@@ -150,22 +153,20 @@ RT 路径禁止：
 - 睡眠等待业务条件
 - 依赖另一个 realtime producer 的共享可变状态
 
-开发诊断日志可以临时打开，但同步 RT log 不能作为生产性能基线；Release preset 默认关闭 JitterBuffer RT debug logging。
+开发诊断日志可以临时打开，但同步 RT log 不能作为生产性能基线；Release preset 默认关闭客户端 RT debug logging。
 
-## 5. JitterBuffer 不变量
+## 5. 播放窗口不变量
 
 - 容量单位是 slot；byte 只用于存储几何与统计。
-- `lead` 是 sequence timeline 的领先量，不等于真实 occupied slot 数。
-- Warning FILL 不直接写 water；它通过重播 READY slot 减慢 playback timeline。
-- Warning DROP 跳过完整 slot，使 playback timeline 加速。
-- Warning correction 从 1 slot 起逐步增长并受 `max_step` 限制。
-- Deadline-high 是一次性 hard correction。
-- Reanchor 是时间轴异常时的强恢复机制。
-- 缺帧不得阻塞 playback RT；输出静音并继续推进时间轴。
-- Warning Fill 的 correction unit 是 slot，不依赖 WASAPI playback callback 的批大小；一个 callback 可以跨越 slot 或只覆盖一个
-  slot 的一部分。
+- `lead` 是"最高已收帧 + 1 − 播放头媒体位置"（以帧为单位），slot 值与毫秒都由它派生。
+- 起步预填充、高/低水位兜底、掩盖上限是**唯一**的三条播放侧策略；不再有第三套自适应状态机。
+- 慢漂移交给 ±1% 速率执行器；缺数据交给掩盖；窗口外迟到交给重锚。三者各修各的误差。
+- 掩盖上限按毫秒定义（连续掩盖超限后直接静音，不制造"像音频"的假信号）。
+- 重锚只动消费者自己的 floor 与播放头，不 reset 存储，不触碰生产者状态。
+- 缺帧不得阻塞 playback RT；输出静音/掩盖并继续推进时间轴。
+- 时间戳跳变只应来自流身份变化；源静默与采集断档都以静音样本/冻结媒体时钟表达。
 
-详见 `aqua_core/doc/buffer_design.md` 与 `aqua_core/doc/modules/jitter_buffer.md`。
+详见 `aqua_core/doc/architecture.md` §8 / §10。
 
 ## 6. 网络与地址语义
 
@@ -300,7 +301,7 @@ cmake --build cmake_build/windows-x64-release --config Release
 - IPv4/IPv6 地址语义未回归；
 - Release 默认关闭 RT debug logging；
 - 实机验证 loopback、input、playback 设备方向；
-- JitterBuffer warning/deadline/reanchor 路径没有新增 RT 竞争。
+- 播放窗口的掩盖/速率/重锚路径没有新增 RT 竞争。
 
 ## 11. 推荐阅读顺序
 

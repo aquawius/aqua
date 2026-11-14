@@ -42,7 +42,7 @@ static_assert(kBytesPerSample[static_cast<std::size_t>(AudioEncoding::PCM_S24LE)
 static_assert(kBytesPerSample[static_cast<std::size_t>(AudioEncoding::PCM_U8)] == 1);
 
 // 仅描述 PCM 数据本身，不包含 packet/frame policy、buffer latency 或设备信息。
-// gRPC ConnectResponse 下发的格式会转换成这个类型，并作为当前音频流的权威格式。
+// 控制面 ConnectAck 下发的格式会转换成这个类型，并作为当前音频流的权威格式。
 struct AudioFormat {
     AudioEncoding encoding = AudioEncoding::INVALID;
     std::uint32_t channels = 0;
