@@ -44,9 +44,11 @@ Server 不做运行期格式切换——格式与 F 是会话常量，要改必�
 Client 不自行决定播放格式。Connect 成功后使用 Server 返回的格式作为 playback 配置：
 
 ```text
-server format
+server format（ack.format / F / codec）
     ↓
-JitterBuffer format
+播放窗口 + 解码器（PCM 校验几何 / Opus 解码）
+    ↓
+PlaybackFormatStage（端点格式映射）
     ↓
 AudioPlaybackConfig.format
 ```

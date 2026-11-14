@@ -1,6 +1,7 @@
 # 模块：Runtime
 
-> **v2 说明**：控制面已换成自有 TCP 二进制协议（无 gRPC/protobuf），服务端地址模型收敛为"每族一个地址、两条面各一个端口"。本文中若出现 `gRPC` / `--rpc-ip` / `--udp-ipv4` / `--udp-advertise-*` / "按族分槽通告"，以 `network_design.md`、`protocol.md`、`modules/control.md` 为准。
+> 控制面是自有 TCP 二进制协议（无 gRPC/protobuf），控制面与数据面共用同一数字端口、按地址族各一条 socket。
+> 细节以 `architecture.md`、`protocol.md`、`modules/control.md` 为准。
 
 `ServerRuntime` 与 `ClientRuntime` 是两端的装配与生命周期边界：它们持有网络、会话、队列与音频组件，并把音频组件交给各自的
 切换管理器（`CaptureManager` / `PlaybackManager`）托管。本文档只描述编排与职责，切换事务细节见
@@ -15,7 +16,7 @@
 ```text
 resolve capture device（按 source 方向）  -> effective_capture_device_     仅用于探测格式
 resolve AudioFormat（用户指定 ?: 设备 mix format） -> effective_format_
-resolve F（auto ?: 显式，受 MTU 预算约束）        -> effective_frame_count_
+resolve F（显式 F > 显式时长 > codec 默认 2/5 ms） -> effective_frame_count_
 构造 SessionManager / UdpServer / AudioPacketizer / AudioFrameQueue / AudioNetworkDispatcher
 ```
 
@@ -33,52 +34,38 @@ Created -> Starting
   bind UDP 两族 + 启动逐族接收循环（失败语义见下）
   启动 dispatcher worker
   启动 capture（并校验 backend 实际格式 == effective_format_）
-  构造 gRPC server（两个通告槽由"哪一族真的绑上了"决定）
-  spawn gRPC worker 线程
+  构造 ControlServer（只对实际绑定成功的族开监听）
+  spawn control worker 线程（asio io_context）
 Running
   在 strand 上挂 session reaper
 ```
 
 任意步骤失败都回到 `stop_locked()`，按逆序清理已创建的资源；Runtime 不向调用者暴露"半启动"状态。
 
-### 数据面绑定与通告槽
+### 数据面绑定与族覆盖
 
-数据面是**逐族**的，配置解析 → 绑定 → 通告三者一一对应：
+控制面与数据面**共用同一组绑定地址**（`--ipv4` / `--ipv6`），数据面逐族 socket 共用 `--udp-port`：
 
 ```text
---udp-ipv4 / --udp-ipv6（或 none）
-  └─ 解析与校验：本族原生字面量；link-local 必须带 zone；
-                 通告必须与绑定同族且为具体地址、不带 zone；绑定为 none 时不许配该族通告
+--ipv4 / --ipv6（或 none）
+  └─ 解析与校验：本族原生字面量；link-local 必须带 zone
        └─ udp_.bind(plan)：两条 socket 共用 udp_port
             └─ 失败语义：pin 的族失败 ⇒ 启动失败（响亮，不静默换地址）
-                         默认通配的族失败 ⇒ 该族降级 + warn，另一族照常
+                         通配的族失败 ⇒ 该族降级 + warn，另一族照常
                          任一族 receive 起不来 ⇒ 整体回滚（不留"绑上了但收不到"）
-                 └─ UdpPlaneDescriptor：槽存在 ⟺ 该族绑定成功（INV-7）
 ```
 
-槽的存在性只是"控制面可达族 ⊆ 数据面服务族"的**构造性**保证，而它只在 `--rpc-ip` 通配时成立：通配下 gRPC
-自带双栈、可达族就是两族；pin 到具体地址后可达族收窄为那个地址的族，可能根本不在服务族里。因此启动期另有一道
-显式校验（`runtime::control_plane_reachable_families()` + `check_control_plane_coverage()`）：
-
-- **bind 之前**用**请求的**服务族：可达族一个都没被服务 ⇒ 拒绝启动（不碰任何 socket）；
-- **bind 之后**用**实际**绑定结果（含降级）复核：有可达却未服务的族 ⇒ warn（这些客户端连得上、随后在
-  Connect 被拒）；有被服务却不可达的族 ⇒ debug（socket 绑上了却没人连得上 = 空转）。
-
-地址解析不出来时可达族为空集且**不致命**（fail-open，与下面那道准入同一条约定）。校验落在 Core：
-`ServerRuntime` 不是只从 CLI 构造的（测试 / 未来的前端都走这里）。
-
-服务端还有一道防御性准入（`ctx->peer()` 解析出的族未被服务 ⇒ `FAILED_PRECONDITION`；peer 族解析不出来时**不**
-拒绝，宁可漏判）。设计推导见 `../network_design.md` §2–§3，socket 层细节见 `udp_transport.md`。
-
-启动行会把控制面绑定、数据面端口、服务族集合与两个槽值一起打印 —— "三个绑定 + 两个槽"要一眼可见。
+控制面只对**实际绑定成功**的族开监听，因此"能连上控制面 ⟹ 该族数据面在服务"由构造保证，
+不再需要运行期的族准入检查或覆盖率复核。启动行打印控制面绑定、数据面端口与服务族集合。
 
 ### 数据路径
 
 ```text
 AudioCapture 回调（RT 线程）
-  └─ on_capture_block -> packetizer_.push
-        └─ frame_queue_.push -> dispatcher_.publish_from_realtime()
-              └─ dispatcher worker: drain queue -> encode -> udp_.broadcast
+  └─ on_capture_block -> CaptureTimeline（补静音/断流记账）
+        └─ ring 模式：写入共享 block ring；queue 模式：packetizer_.push -> frame_queue_.push
+              └─ dispatcher worker（按流表快照）:
+                   每条流自己的 packetizer -> 编码器 -> 分片 -> udp_.broadcast_to(stream_id)
 ```
 
 ### 运行期控制：service_capture_switching ()
@@ -123,10 +110,11 @@ Created
   校验 client 配置
   创建 DeviceManager
   创建 PlaybackManager（内部持有平台 AudioPlayback 后端）
-  gRPC 连接 + Connect RPC（响应里是两个通告槽：udp / udp6）
-  按自己的族选槽 ⇒ 得到最终 UDP 目标（空槽 / 端口 0 / 跨族地址 = 硬失败）
+  TCP 连接 + Connect（desired / acceptable）
+  ConnectAck：stream_id / ssrc / F / codec / packet_us / 实际码率；拒绝 = 结构化原因
+  数据面地址 = 控制连接的远端地址；端口 = ack.udp_port（--udp-force-port 可覆盖）
   校验返回的格式 / F / payload 几何
-  创建 JitterBuffer 与回放流水线
+  创建播放窗口（PacketStore + PlayoutController）与回放流水线
   配置 UDP remote（set_remote 按目标的族开 socket）
   启动 UDP 接收
   启动 heartbeat（握手节奏建连，建连后同一包型转 1s 续命节奏；连续 5 次 miss ≈ 5s 判死）
@@ -136,36 +124,32 @@ Running
 ```
 
 `connect_result()` 锁内按值返回：`start()` 在 `lifecycle_mutex_` 下写，C API/JNI 轮询线程可在
-`start()` 阻塞于 gRPC 时并发读（`take_diagnostics_snapshot` 同样持锁，对称）。
+`start()` 阻塞于控制面握手时并发读（`take_diagnostics_snapshot` 同样持锁，对称）。
 
-顺序的意义是：在回放回调开始之前，网络目标、格式、F 与 JitterBuffer 存储都已就绪。
+顺序的意义是：在回放回调开始之前，网络目标、格式、F 与播放窗口存储都已就绪。
 
 `start()` 在任何副作用（设备/资源创建）之前先校验端点配置（`validate_client_endpoint`）：`rpc_ip` 必须是
 **具体**的 IP 字面量（不通配）、非 v4-mapped、`rpc_port > 0`。这条守卫由 Core 提供 —— `rpc_ip` 同时是
-sentinel 回落时数据面的拨号目标，而 C API / JNI 不经过 CLI parser（INV-8）。
+数据面的拨号目标，而 C API / JNI 不经过 CLI parser（INV-8）。
 
-选槽规则（客户端族在配置期就唯一确定 —— `--rpc-ip` 必须是具体 IP 字面量，不通配、不解析 DNS）：
+数据面目标规则（客户端族在配置期就唯一确定——`--rpc-ip` 必须是具体 IP 字面量）：
 
 ```text
-client_family = effective_family(--rpc-ip)
-slot          = client_family == V4 ? resp.udp : resp.udp6
-槽不存在 / port == 0 / 空地址   -> 硬失败（不静默回落到 gRPC 地址）
-槽地址是通配 sentinel           -> 用 --rpc-ip 的字面量（族必然一致）
-槽地址不是本族原生形态          -> 硬失败（两侧配置/版本不一致）
+udp_address = 控制连接的 remote_endpoint().address()
+udp_port    = ack.udp_port（--udp-force-port 非 0 时覆盖）
+udp_family  = effective_family(udp_address)   // 与客户端族一致：TCP 连接本身就证明了可达
 ```
 
-**不做候选回退**：槽是服务端按族给的，回退只会在错误的地方制造第二个权威。选中的槽以 info 级打印
-（`client_family=` / `slot=` / `udp=` / `sentinel=`）—— UDP 被防火墙挡掉这类失败服务端判不出来，
-"客户端实际在用哪个端点"是运维唯一的线索。C++ 侧 `ConnectResult` 另外暴露 `udp_family`（选中的族 =
-客户端自己的族）与 `udp_address_from_sentinel`（地址是否来自 sentinel 回落）；C API 暴露的是**已解析的
-最终拨号地址**（`advertised_udp_address`），如果需要族，从该地址推导即可。
+**不做候选回退**：服务端下发的端口是唯一权威。C++ 侧 `ConnectResult` 暴露 `udp_family`；
+C API 暴露已解析的最终拨号地址。旧协议的"通告槽 / sentinel 回落"随 gRPC 一起删除。
 
 失败时回到 `stop_locked()`，按逆序清理。
 
 ### 数据路径
 
-UDP 接收回调在 transport strand 上构造 `AudioFrame{sequence, frame_count, pcm_view}` 并 `jb->push()`；JitterBuffer 复制
-数据，不依赖接收缓冲区生命周期。回放回调只做 `JitterBuffer::pull(output)`。
+UDP 接收在 transport strand 上完成重组（`(ssrc, timestamp)` 收齐分片才算一帧），把 payload 复制进
+`PacketStore`（不依赖接收缓冲区生命周期）；回放回调走 `pull_playback()`：
+取槽 → 解码/几何校验 → 掩盖 → splice → 速率重采样 → 端点格式映射 → 设备。
 
 ### 运行期控制
 

@@ -25,13 +25,13 @@ Dispatcher worker
 UDP IO / Asio handlers
   └─ 接收 heartbeat / 发送 datagram（绑定 transport strand）
 
-gRPC worker 线程
-  └─ GrpcServer::run()
+Control worker 线程
+  └─ ControlServer::run()（asio io_context）
 ```
 
 ### 实时边界
 
-Capture 回调只允许有界工作：`memcpy`、原子操作、SPSC 入队、一次唤醒提示。禁止 mutex、堆分配、Asio post、网络 I/O 与 gRPC。
+Capture 回调只允许有界工作：`memcpy`、原子操作、SPSC 入队、一次唤醒提示。禁止 mutex、堆分配、Asio post、网络 I/O 与控制面信令。
 设备切换事务（stop → join → start）发生在 control 线程，不进入 RT 路径。
 
 **已知偏差（待修）**：`AudioNetworkDispatcher::publish_from_realtime()` 中的 `std::atomic::notify_one()` 在部分标准库实现
@@ -48,16 +48,16 @@ io_context 线程（CLI main 兼；C API 场景为内部 IO 线程）
   └─ control timer（500ms）——playback 恢复与默认设备跟随在此执行
 
 Playback RT 线程
-  └─ backend pull 回调 -> JitterBuffer::pull
+  └─ backend pull 回调 -> ClientRuntime::pull_playback -> PlayoutController
 
 backend event 线程
   └─ 运行期错误投递 -> on_playback_event（只置标志 + post）
 ```
 
-gRPC Connect / Disconnect 是同步控制操作，由调用 `start()` / `stop()` 的线程执行。
+TCP Connect / Disconnect 是同步控制操作，由调用 `start()` / `stop()` 的线程执行。
 
 `ClientRuntime::connect_result()` 锁内按值返回：`start()` 在 `lifecycle_mutex_` 下写，C API/JNI 轮询线程可在
-`start()` 阻塞于 gRPC 时并发读（`take_diagnostics_snapshot()` 同样持锁，对称；此前返回 `const&` 无锁，
+`start()` 阻塞于控制面握手时并发读（`take_diagnostics_snapshot()` 同样持锁，对称；此前返回 `const&` 无锁，
 `std::string` 会撕裂）。
 
 Android 侧另有：`aqua-lifecycle` 单线程 executor（所有 native 调用串行入队）与主线程（UI、`AudioManager` 设备回调）。
@@ -97,8 +97,8 @@ stop()
   首个成功 -> 管理状态 = Running；链耗尽 -> Fatal
 ```
 
-join 保证了生产者/消费者的唯一性交接：server 侧 packetizer 在事务期间没有生产者，client 侧 JitterBuffer 在事务期间没有
-消费者。`AudioFrameQueue` 与 `JitterBuffer` 的既有内容一律保留（结转），不因切换清空。
+join 保证了生产者/消费者的唯一性交接：server 侧 packetizer 在事务期间没有生产者，client 侧播放窗口在事务期间没有
+消费者。`AudioFrameQueue` 与播放窗口（PacketStore）的既有内容一律保留（结转），不因切换清空。
 
 事务期间 control timer 所在的 io_context 线程会被阻塞（设备打开可能耗时数百毫秒），因此 UDP 接收与诊断输出会短暂停顿——
 这是有意的取舍：切换是低频事件，正确性优先于该线程的响应性。
@@ -111,7 +111,8 @@ Client Runtime 的 UDP 回调与异步事件可能晚于控制操作排队。`Ca
 - 晚到的回调拿到锁后发现 owner 为空，静默丢弃；
 - 回调内用户代码抛出的异常被捕获，不越过异步线程边界。
 
-它解决的是"异步通知访问 runtime 生命周期"问题，不是音频 RT 同步原语。JitterBuffer 的 push / pull 不依赖这个 gate。
+它解决的是"异步通知访问 runtime 生命周期"问题，不是音频 RT 同步原语。播放窗口的 push / pull 由停止顺序
+（先停生产者与消费者、再拆 store）保证，不依赖这个 gate。
 
 ## 6. Server reaper
 
@@ -132,27 +133,29 @@ asio::strand
 ```text
 enter Stopping
   ↓
-grpc.stop_keepalive()    先停探活（join ping 线程，自身调用时只取消；之后无控制面失败投递）
+control.stop_keepalive() 先停探活（join ping 线程，自身调用时只取消；之后无控制面失败投递）
   ↓
 playback.stop()            再切断消费者
   ↓
 udp.stop()
   ↓
-gRPC Disconnect（best effort；控制面已死时跳过，必超时）
+TCP Disconnect（best effort；控制面已死时跳过，否则必超时）
   ↓
 Stopped
 ```
 
 先停探活再停 playback：ping 线程只经 gate 派发，join 后 teardown 期间不再有外部投递。
 
-先停 playback 很关键：它先切断 `pull()` → JitterBuffer 的消费者，避免 teardown 与音频回调交叠。
+先停 playback 很关键：它先切断 `pull()` → 播放窗口的消费者，避免 teardown 与音频回调交叠。
 
 ### Server
 
 ```text
 enter Stopping
   ↓
-capture.stop()             先切断生产者
+control.shutdown()         先停止接受连接与信令（teardown 窗口不再产生新会话）
+  ↓
+control 线程 request_stop + join
   ↓
 cancel reaper timer
   ↓
@@ -160,9 +163,7 @@ dispatcher.stop()（request_stop + join）
   ↓
 udp.stop()
   ↓
-grpc.shutdown()
-  ↓
-gRPC 线程 request_stop + join
+capture.stop()             最后切断生产者
   ↓
 sessions.clear()
   ↓
@@ -179,16 +180,16 @@ auto-join 兜底（漏 join 的 `std::thread` 析构直接 `std::terminate`；�
 | 线程                      | 唤醒手段                                                                                    |
 |---------------------------|---------------------------------------------------------------------------------------------|
 | dispatcher worker         | `stop_callback` → `wake_generation_` 自增 + notify（平时阻塞在条件等待）                    |
-| Server gRPC 线程          | `stop_callback` → `grpc_->shutdown()`（`run()` 阻塞在 Wait）                                |
+| Server control 线程       | `stop_callback` → `control_->shutdown()`（`run()` 阻塞在 io_context）                       |
 | C API io/监督线程         | `stop_callback` → `ioc.stop()`（`run()` 阻塞在 io_context）                                 |
 | WASAPI audio / event 线程 | `stop_callback` → `SetEvent(stop_event_ / error_event_)`（阻塞在 `WaitForMultipleObjects`） |
 | CLI diag 线程             | 循环内分片 sleep + 判 `stop_requested()`                                                    |
 | 测试 `IoThread`           | `stop_callback` → `io.stop()`                                                               |
 | CLI signal 线程（`signal_ioc` + `jthread`） | 独立 `io_context`：`stop_callback` -> `signal_ioc.stop()`；首次信号走优雅退出（`client.stop()`+主 `ioc.stop()`），第二次信号经独立 `signal_ioc` 派发后 `_Exit(128+signo)`=130 |
 
-线程若被 **自身** 要求停止（WASAPI 自连接、gRPC ping 线程内调 `stop_keepalive()`），必须跳过对自身的 join （
+线程若被 **自身** 要求停止（WASAPI 自连接、TCP ping 线程内调 `stop_keepalive()`），必须跳过对自身的 join （
 `get_id() == this_thread::get_id()`），否则死锁（含 `std::jthread::join`，它同样抛 `resource_deadlock`）。
-全仓自有线程统一 `std::jthread`：gRPC keepalive 曾是唯一的例外（裸 `std::thread` + 原子停止标志），现已改为
+全仓自有线程统一 `std::jthread`：控制面 keepalive 曾是唯一的例外（裸 `std::thread` + 原子停止标志），现已改为
 `stop_token`（100ms 切片等待语义不变），自 join 守卫保留。
 
 **信号线程（两段式 Ctrl+C）**：`client_main` / `server_main` 各跑一条独立 `signal_ioc` + `std::jthread signal_thread`。第一次 Ctrl+C / SIGTERM 走优雅退出（`client.stop()` + 主 `ioc.stop()`）；若进程迟迟不退出，第二次信号（Linux/macOS 再按一次 Ctrl+C，Windows 用 Ctrl+Break——两者都注册了 `SIGBREAK`）经独立 `signal_ioc` 派发，直接 `_Exit(128+signo)`（退出码 130）。复用主 `ioc` 会让第二次信号永不派发（主 `ioc` 已停），故必须用独立 `signal_ioc`。

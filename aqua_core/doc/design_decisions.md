@@ -1,8 +1,13 @@
 # 已冻结设计决策
 
+> reflect 说明：本页是 master 时代冻结的决策记录，保留"为什么"。载体已改变：
+> JitterBuffer → 播放窗口（PacketStore + PlayoutController），gRPC 控制面 → 自有 TCP 协议，
+> 源停顿以静音样本表达（timestamp 不再跳变）。决策本身（单缓冲、slot 单位、消费侧丢帧、
+> 无隐式转换……）不变；实现细节以 `architecture.md` 为准。
+
 ## D1：Client playback 只有一个应用层 buffer
 
-当前只有 JitterBuffer。删除独立 playback RingBuffer，避免双水位和双控制器。
+客户端只有一个应用层缓冲（master 时代是 JitterBuffer，reflect 是播放窗口）。删除独立 playback RingBuffer，避免双水位和双控制器。
 
 ## D2：容量基本单位是 slot/byte，不是 ms
 
@@ -28,7 +33,7 @@ Server 格式是 session 契约。Client backend 不支持就拒绝启动 playba
 
 ## D7：Runtime 管理生命周期，backend 管理 OS API
 
-平台代码不得把 session、JitterBuffer 或 CLI policy 塞回 backend。
+平台代码不得把 session、播放窗口或 CLI policy 塞回 backend。
 
 ## D8：当前协议不安全于公网
 
@@ -59,7 +64,7 @@ WASAPI loopback 在最后一个 render client 退出后可能 quiescence、audio
 
 现契约：**backend 只交付真实样本 + 时间线元数据（device_position / qpc）**，并用独立状态事件上报 Quiescent / Resumed；
 `CaptureTimeline` 用块级 QPC 识别真实断流，在恢复时把媒体时间戳按墙钟推进；`AudioPacketizer` 只负责重切成定长帧。
-wire 上的源停顿表达为 **sequence 连续 + timestamp 跳变**。接收端 JitterBuffer 在排空时停在 `highest+1` 并 conceal，
+wire 上的源停顿由静音样本或"停止发包"表达（不再制造 timestamp 跳变）。接收端播放窗口按缺包掩盖，
 恢复包直接接上；采集端不制造样本，也不假装时间轴永不中断。细节见 `modules/capture.md`。
 
 ## D11：wake 通知是提示，不是正确性机制
@@ -77,7 +82,7 @@ Endpoint replaceable capture / playback 流生命周期独立于会话生命周�
 Timeline continuous  切换允许 packet gap，禁止 seq 重置、时间轴重置、会话重建
 ```
 
-两侧对称式：client 切换由本侧 JitterBuffer 吸收间隙，server 切换由对岸 client 的 JitterBuffer 饥饿路径吸收——Server 不为切换
+两侧对称式：client 切换由本侧播放窗口吸收间隙，server 切换由对岸 client 的缺包掩盖路径吸收——Server 不为切换
 新增缓冲机制。决议细节见 `capture_switching_design.md` 与 `playback_switching_design.md`。
 
 ## D13：只用设备事件判断设备故障

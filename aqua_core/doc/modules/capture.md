@@ -28,7 +28,7 @@ OS -> AudioBlock 回调
 时间线连续性不由 backend 负责。backend 后面的 `CaptureTimeline`
 （`audio/capture/capture_timeline.h`）负责：用块级 QPC 识别真实断流、在恢复时按墙钟
 推进媒体时间戳、把变长 block 重切成定长 `AudioFrame`。接收端欠载由客户端
-JitterBuffer concealment 负责。
+播放窗口的掩盖（PCM 填补 / Opus PLC）负责。
 
 ## CaptureManager
 

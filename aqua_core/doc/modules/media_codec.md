@@ -2,16 +2,16 @@
 
 ## 职责
 
-把"媒体编码"从时间轴、传输、抖动缓冲里隔离出来的唯一一层：
+把"媒体编码"从时间轴、传输、播放窗口里隔离出来的唯一一层：
 
 ```text
 CaptureTimeline ── F 帧 PCM + timestamp ──► MediaEncoder ── 编码 payload ──► Dispatcher
-UdpClient ── 编码 payload + seq ──► MediaDecoder ── F 帧 PCM ──► JitterBuffer
+UdpClient ── 编码 payload ──► PacketStore（原始字节）──► 播放回调里 MediaDecoder::decode()
 ```
 
 - 服务端：`AudioNetworkDispatcher` 在 wire 打包前调用 `MediaEncoder::encode()`；
-- 客户端：`ClientRuntime` 的 UDP receive 回调里先 `MediaDecoder::decode()`，再 `JitterBuffer::push()`；
-- `JitterBuffer`、`TargetController`、concealment **始终只见 PCM 槽**，不感知 codec。
+- 客户端：payload 先原样存进 `PacketStore`，解码发生在播放回调（`PlayoutController` 取槽之后）；
+- 播放窗口、掩盖与速率执行 **始终只见 PCM 槽**，不感知 codec。
 
 ## 契约（不变量）
 
@@ -43,21 +43,20 @@ PCM passthrough 实现是**零拷贝**的：返回的 span 直接指向输入 pa
 
 ## 客户端接线
 
-`ClientRuntime::setup_playback` 用 ConnectResponse 的格式构造 `MediaDecoder`。UDP receive 回调：
+`ClientRuntime::setup_playback` 用 ConnectAck 的格式构造 `MediaDecoder`，并把它注入播放窗口。播放回调里：
 
 ```text
-payload → decoder->decode(payload, F)
-  ├─ 空 span → 丢弃（不进 JB）
-  └─ F 帧 PCM → AudioFrame{seq, F, pcm} → JitterBuffer::push()
+pull → PacketStore 取 payload
+  ├─ PCM：几何校验（F × frame_bytes），不符计入 dec_fail
+  └─ Opus：decoder->decode(payload, F)，空 span 计入 dec_fail
 ```
 
-PCM 阶段 `UdpClient` 仍按 `expected_payload_bytes`（= F × frame_bytes）校验数据报尺寸；接入 Opus 后该校验
-需要放宽为"编码包上限"，由 codec 决定（届时改 `start_receive` 的尺寸口径，JB 侧不变）。
+PCM 的 payload 尺寸由会话几何精确校验；Opus 只校验"编码包上限"（`UDP_AUDIO_PAYLOAD_BYTES`）。
 
 ## 诊断
 
 - `dispatcher.encode_failures`：编码失败（含几何不符）累计；
-- decoder 失败目前只表现为该包未进入 JB（PCM passthrough 下结构性不可达）；Opus 接入时补计数器。
+- decoder 失败计入播放窗口的 `dec_fail`（诊断列 `dec_fail`）。
 
 ## 测试
 

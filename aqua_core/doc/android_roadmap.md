@@ -5,7 +5,7 @@
 旧 `Android` 不是需要推倒的失败实现。它已经验证过 Android application layer 可以工作，包含 Kotlin/Compose、Service、native
 bridge、轮询 diagnostics、设置持久化等完整应用骨架。
 
-失败根因属于当时的 Core：组件多、JitterBuffer/缓存模型未冻结、Android API 与旧 Core 强耦合。
+失败根因属于当时的 Core：组件多、缓存/播放模型未冻结、Android API 与旧 Core 强耦合。
 
 当前新版 Core 已经把最关键的边界收紧，因此本次原则是：
 
@@ -37,9 +37,9 @@ JNI
 C ABI compatibility layer
    │
 ClientRuntime
-   ├─ ControlClient（自有 TCP 二进制协议；gRPC 已废弃，见 v4 §2）
+   ├─ ControlClient（自有 TCP 二进制协议）
    ├─ UdpClient（音频数据面）
-   ├─ PacketStore + PlayoutController（默认播放路径；JitterBuffer 为 legacy）
+   ├─ PacketStore + PlayoutController（唯一播放路径）
    └─ AudioPlayback
           │
         AAudio
@@ -90,10 +90,10 @@ AudioPlaybackCallback
     ↓
 ClientRuntime::pull_playback
     ↓
-JitterBuffer::pull
+PacketStore / PlayoutController（解码/掩盖/速率/格式映射）
 ```
 
-因此 Android 不需要自己实现一套 JitterBuffer consumer。
+因此 Android 不需要自己实现一套播放窗口 consumer。
 
 ### 5.2 配置策略
 
@@ -113,7 +113,7 @@ sharing = SHARED
 
 不请求 Exclusive。该设置只在下次创建 AAudio playback stream 时生效。
 
-sample rate / channel count / format 按 Server ConnectResponse 的 AudioFormat 请求；open 后回读 AAudio 实际 stream
+sample rate / channel count / format 按 ConnectAck 的 AudioFormat 请求；open 后回读 AAudio 实际 stream
 配置并校验。格式协商与低延迟参数的最终决议见 `aaudio_backend_design.md`（编码/声道必须与契约一致，采样率允许系统
 SRC；framesPerCallback 自适应）。
 
@@ -350,13 +350,13 @@ Android 成功不是“Compose 页面能点播放”，而是下面这条链完�
 ```text
 Server AudioFormat/F
       ↓
-ConnectResponse
+ConnectAck
       ↓
 C API
       ↓
 ClientRuntime
       ↓
-JitterBuffer
+PacketStore / PlayoutController
       ↓
 AAudio callback
       ↓

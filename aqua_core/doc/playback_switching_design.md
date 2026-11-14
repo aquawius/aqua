@@ -2,7 +2,7 @@
 
 本文描述客户端播放设备切换（流切换）的架构，实现不得偏离本文。背景：Android 侧 AAudio
 后端未实现设备层，流一旦建立无法切换到其他 输出设备（蓝牙耳机接入、USB DAC 插入等场景）。关联文档：`aaudio_backend_design.md`
-（第3节 设备路由）、`buffer_design.md`（JitterBuffer 模型）。
+（第3节 设备路由）、`architecture.md` §8（播放窗口与速率执行）。
 
 ## 1. 三个概念的分离
 
@@ -10,8 +10,8 @@
 
 | 概念     | 含义         | 载体                                     | 切换设备时   |
 |----------|--------------|------------------------------------------|--------------|
-| Session  | 网络音频会话 | gRPC / UDP / JitterBuffer / session\_id  | **纹丝不动** |
-| Playback | 本地音频消费 | 一条 AudioPlayback 流（JB 的唯一消费者） | 销毁重建     |
+| Session  | 网络音频会话 | 控制面(TCP) / UDP / session\_id | **纹丝不动** |
+| Playback | 本地音频消费 | 一条 AudioPlayback 流（播放窗口的唯一消费者） | 销毁重建     |
 | Route    | 声音去哪里   | `AudioRoute`（路由权 + 目标端点）+ `RoutePolicy`（意图归属 + 丢失动作），均为 connection 属性 | 按事务链变更 |
 
 Server 与网络协议对客户端的设备切换 **零感知**。
@@ -173,8 +173,8 @@ BackendFailed` 这类瞬时错误），能回去就 `RolledBack` 保住会话；
 
 - `previous_active_device` 与 `system_default` 可能解析到同一物理设备，仅按 id 相等去重。
 
-- **JB 不清空**：切换间隙 JB 水位上涨，deadline-high Drop 自动跳到最新；新流接上后 play\_seq 连续。切换逻辑完全不碰
-  JitterBuffer。
+- **播放窗口不清空**：切换间隙窗口里保留已收音频，新流接上后 play\_seq 连续；若间隙过长导致
+  窗口外迟到/缺口，由 store 的重锚与掩盖处理。切换逻辑完全不碰 PacketStore / PlayoutController。
 
 场景走查：
 
@@ -302,7 +302,7 @@ C 枚举 `aqua_route_mode`（`AQUA_ROUTE_FOLLOW_SYSTEM=0` / `AQUA_ROUTE_PREFER_C
 - UI：主页连接卡右侧设备按钮 → 弹层列表（✓跟随系统 / 各设备，设备类型图标在
   Kotlin 层分类，不进 C++）
 
-**不改动**：gRPC/UDP 协议、JitterBuffer、Server 全部、RuntimeState、现有 start/stop 语义。 （`AudioPlaybackConfig`
+**不改动**：控制面/UDP 协议、播放窗口、Server 全部、RuntimeState、现有 start/stop 语义。 （`AudioPlaybackConfig`
 的设备选择只有 `AudioRoute route` 一个字段——见 第16.1节。）
 
 ## 10. 目录与命名
@@ -355,7 +355,7 @@ Windows 侧用 `PlaybackManager::tick()` 在 control tick（500ms）内轮询（
 
 - 任何格式的 converter / resampler / channel mixer（client 侧也不做）
 
-- gRPC 格式通知、能力协商、server 转码
+- 控制面格式通知之外的能力协商、server 转码
 
 - native Android 设备注册表（设备世界留 Kotlin）
 

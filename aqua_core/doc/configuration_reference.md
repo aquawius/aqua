@@ -13,7 +13,7 @@
 - `aqua_core/include/aqua/audio/playback/audio_playback_config.h`（回放帧粒度）
 - `aqua_core/include/aqua/audio/capture/audio_capture_config.h`（采集帧粒度）
 
-Buffer 相关数值的 **语义与推导**分别见 `jitter_buffer_control_design.md`（决策层）与 `buffer_design.md`（执行层）； 日志点位见
+播放窗口数值的**语义与推导**见 `architecture.md` §8 与 `modules/playback.md`；日志点位见
 `modules/observability.md`。本文是唯一的数值速查表，其它文档只引用不复述。
 
 ## 1. 网络与会话
@@ -114,137 +114,109 @@ F 的推导（`--packet-duration-ms` 与 `--audio-packet-frames` 都未给出时
 | client 显式选择   | 不计数并重置**两套**窗口 | 用户手动选择设备（`set_playback_device`） |
 | server 手动切换   | 不提供           | server 无运行时切换入口，sticky = CLI 配置     |
 
-## 5. JitterBuffer 策略
+## 5. 播放窗口策略（`playout_policy.h`）
 
-> 以下常量的权威定义与取值理由见 `buffer_config.h`（`aqua::config::JB_*`），
-> 本节只做速查。
+> 旧 JitterBuffer / TargetController 已删除。现行路径是 `PacketStore` + `PlayoutController`
+> （architecture.md §8）；下面只列**现行**常量。
+
+容量与 target：
 
 ```text
-capacity      = client 配置（默认 30 slots）
-startup_level = 0.50N    启动 pre-roll 锚定水位（独立于稳态阈值序）
-target        = 0.60N
-normal_low    = 0.35N
-normal_high   = 0.80N
-warning_low   = 0.20N
-warning_high  = 0.90N
+capacity        = --jb-capacity-ms（默认 110ms，4..2000）→ connect 时按会话 F 换算成槽
+initial target  = 自适应：max(min_target_ms, 几何地板 + 1 槽) × packet_ms
+                  固定（--jb-fixed-target）：4 槽
+target          = clamp(max(tail_p99, min(stall_peak, 44ms)) + 10ms + packet_ms, floor, capacity×2/3)
+评估节奏        = 每 5s 一次；上涨连续 2 次（≈10s），下降连续 6 次（≈30s），每次 1 槽
+几何地板        = ceil((一次设备回调帧数 + 一个 10ms 采集块) / F)，且 ≤ capacity-1
 ```
 
-warning 区步长：
+掩盖 / 重锚 / 速率（`PlayoutPolicyConfig` 默认值）：
+
+| 项 | 值 | 说明 |
+|---|---:|---|
+| `max_plc_ms` | 50 | Opus 连续 PLC 时长上限；超过转静音 |
+| `pcm_fill_ms` | 50 | PCM 缺槽填补上限；**0 = 关闭**（`--jb-no-conceal`） |
+| `pcm_fade_ms` | 1.33 | 接缝淡化长度；`splice=false` 时整段跳过（`--jb-no-splice`） |
+| `reanchor_after_rejects` | 3 | 连续越窗多少次判重锚 |
+| `reanchor_cooldown_ms` | 56 | 重锚冷却（实际取 max(56, 2×callback 间隔)） |
+| `late_reanchor_ms` | 100 | 连续 Late 多久判"播放头结构性领先"并后退重锚 |
+| `restart_gap_ms` | 100 | 相邻 pull 间隔超过它判流中断 |
+| `restart_lead_ms` | 15 | 恢复时 lead 超 target 多少才动手 |
+| 速率执行 | ±1% | `RateActuatorConfig`；只修播放时钟 vs 媒体时钟的缓慢漂移 |
+
+### 5.1 CLI 暴露的旋钮
+
+| CLI | 默认 | 说明 |
+|---|---:|---|
+| `--jb-capacity-ms` | 110 | 播放窗口容量（毫秒；connect 时换算成槽） |
+| `--jb-min-target-ms` | 11 | target 硬下限；有效下限 = max(本值, 几何地板 × packet_ms) |
+| `--jb-stall-peak-cap` | -1 | stall 项上限。>0 = 槽覆盖（× packet_ms）；**0 = 关闭该项**；<0 = 44ms |
+| `--jb-stall-decay` | 20 | 峰值衰减（ms/s）。**0 = 永久保持**；<0 = 默认 |
+| `--jb-stall-threshold` | 5.0 | stall 门（包周期倍数）。**≤ 0 = 关检测**（裸 RFC 3550） |
+| `--jb-fixed-target` | off | 关闭自适应 target，固定 4 槽起步、不跟随抖动 |
+| `--jb-no-conceal` | off | PCM 缺槽直接静音（Opus PLC 不受影响） |
+| `--jb-no-splice` | off | 关闭接缝 crossfade（整包硬拼接） |
+| `--jb-no-rate-control` | off | 关闭 ±1% 速率执行器（身份路径，用于 bit-exact A/B） |
+
+除 `--jb-stall-threshold` 外，"0 = 关闭机制、负值 = 退回默认"是这几个数值旋钮的统一约定；
+做区间检查会把实验矩阵的 0 点砍掉。C API 的 zero-init 惯例相反（0 = 默认），见第 6 节。
+
+### 5.2 内部常量（无 CLI 入口）
+
+| 常量 | 默认 | 说明 |
+|---|---:|---|
+| `JB_ADAPTIVE_TARGET_CAPACITY_RATIO` | 2/3 | target 的结构上限（上 1/3 留给抖动吸收） |
+| `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS` | 4 | 固定模式的起步槽数 |
+| `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | u64 位图一位一包 |
+| `JB_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 | 源暂停 vs 网络 stall 的区分容差（包周期） |
+| `JB_TRANSIT_STEP_PACKETS` / `JB_TRANSIT_LEVEL_GAIN` | 2.5 / 1/64 | transit 台阶诊断（不进控制） |
+| `JB_TAIL_WINDOW_PACKETS` | 2048 | 尾部滑动窗口（包，约 7.5s @274 包/s） |
+| `JB_TAIL_HISTOGRAM_BUCKETS` | 64 | 1ms/桶 + 溢出桶 |
+| `JB_TAIL_QUANTILE` | 0.99 | 尾部分位数 |
+| `JB_TAIL_MIN_SAMPLES` | 128 | 不足时 P99 无效（发布 -1，抖动项按 0） |
+
+### 5.3 有线局域网（"极低延迟"）档建议
+
+对纯局域网、延迟优先的部署，收益最大的两项（都有 CLI 入口）：
 
 ```text
-min_step        = 1
-max_step        = max(2, round(0.10N))     # max_step=0 时自动取值
-growth          = 2.0
-growth interval = 4 次连续 warning evaluation
+--jb-stall-decay 30~50    # 出厂 20 ms/s。一次 40ms 瞬断的峰值 1s 内衰减完，
+                          # 不再把 target 挂在高位十几秒。
+--jb-stall-peak-cap 8~12  # 出厂 -1（= 44ms）。按槽覆盖：2ms 槽下 8~12 槽 = 16~24ms。
 ```
 
-重锚定：
+**为什么出厂不直接取这套**：间歇性 Wi-Fi 才是默认负载，出厂的慢衰减/高上限用延迟换稳定；
+纯 LAN 用户按上面两项收紧即可，不需要重编译。
+
+### 5.4 端到端延迟预算（实测参考，48kHz / stereo F32 / PCM 2ms 槽）
 
 ```text
-config::JB_MAX_REANCHOR_JUMP_FRAMES     = 100000   超过则判为荒谬并拒绝该帧
-config::JB_REANCHOR_MIN_GAP_SLOTS       = 4        缺口达到该值才受理 reanchor 请求
-config::JB_REANCHOR_HOLD_STUCK_PULLS    = 5        Hold 无进展时强制应用
-```
-
-## 5.1 CLI 暴露的自适应旋钮
-
-完整公式（`margin` 的取 max、`effective_min` 的组成、结构上限）与取值推导见 `jitter_buffer_control_design.md` 第5节。
-
-| CLI                     | 默认 | 常量                                           | 说明                                                                       |
-|-------------------------|-----:|------------------------------------------------|----------------------------------------------------------------------------|
-| `--jb-min-target`       |    3 | `JB_ADAPTIVE_DEFAULT_MIN_TARGET_SLOTS`         | target 硬下限（槽）；有效下限 = max(本值, 几何地板 + 1)，只能抬高          |
-| `--jb-stall-peak-cap`   | 12.0 | `JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS`             | stall 峰值项上限（槽）。**0 = 关闭该项**（margin 只剩尾部分位数）；负值 = 默认 |
-| `--jb-stall-decay`      |  5.0 | `JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC`     | 峰值衰减（ms/s）="峰值记多久"。**0 = 峰值永久保持**；负值 = 默认           |
-| `--jb-stall-threshold`  |  5.0 | `JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | stall 门（包周期倍数）。**≤ 0 = 关检测**（裸 RFC 3550）                    |
-| `--jb-underrun-penalty` |  1.0 | `JB_ADAPTIVE_UNDERRUN_PENALTY_SLOTS`           | 每次欠载抬升下限（槽）。**0 = 关闭整条反馈闭环**；负值 = 默认              |
-
-后四项的 `0` 是 **合法的极值语义**（关闭对应机制）；**例外是 `--jb-stall-threshold`**——
-它的 `≤ 0`（含负值）一律等于「关检测」，没有「退回默认」这一档（同表该行已如实标注）。
-除这一项外，其余三项都是「0 = 关闭机制、负值 = 退回默认」。做区间检查会把实验矩阵里的 0 点砍掉。C API 的
-zero-init 惯例相反（0 = 默认），见第 6 节。
-
-## 5.2 Buffer 组件内部常量（无 CLI 入口）
-
-这几项只有一个很窄的合理区间，没有 CLI 入口；要改就改 `buffer_config.h` 重编译。
-
-| 常量                                               | 默认 | 说明                                                       |
-|----------------------------------------------------|------|------------------------------------------------------------|
-| `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS`         | 4    | 起步 target（J 在约 16 包内收敛，随即被自适应拉走）        |
-| `JB_ADAPTIVE_STARTUP_MIN_SLOTS`                    | 3    | 起步 pre-roll 水位的绝对下限                               |
-| `JB_ADAPTIVE_FALL_RATE_SLOTS_PER_SEC`              | 0.2  | 回落限速（只锁跌）。标定依据见 `buffer_config.h` 该常量注释（大事故挂更久是有意取舍）|
-| `JB_ADAPTIVE_RISE_DWELL_MS`                        | 5000 | 涨后锁跌窗口。标定依据见 `buffer_config.h` 该常量注释    |
-| `JB_ADAPTIVE_UNDERRUN_PENALTY_MAX_SLOTS`           | 6    | 反馈抬升累计上限（防病态放大）                             |
-| `JB_ADAPTIVE_UNDERRUN_PENALTY_DECAY_SLOTS_PER_SEC` | 0.5  | 惩罚回落速率（槽/秒）。**比 FALL_RATE(0.2) 快 2.5 倍**——"坏过一次就多安全一会儿"由 target 侧回落限速实现，见 `known_issue.md` |
-| `JB_ADAPTIVE_STALL_PEAK_EXTRA_PACKETS`             | 1.0  | margin 峰值项 = stall峰值/包周期 + 本值，与尾部项取 max     |
-| `JB_TAIL_WINDOW_PACKETS`                           | 2048 | 尾部滑动窗口（包，约 7.5s）；滑出即遗忘，涨快跌慢天然不对称 |
-| `JB_TAIL_HISTOGRAM_BUCKETS`                        | 64   | 1ms/桶 + 溢出桶；P99 每包 64 桶线性扫                      |
-| `JB_TAIL_QUANTILE`                                 | 0.99 | 尾部分位数；均值噪声碰不到它                               |
-| `JB_TAIL_MIN_SAMPLES`                              | 128  | 窗内样本不足时 P99 无效（发布 -1），抖动项为 0 落地板       |
-| `JB_TAIL_PHASE_MARGIN_PACKETS`                     | 1.0  | 抖动项 = P99/包周期 + 本值；调大则抖动链路 target 整体上浮  |
-| `JB_CONCEALMENT_DEFAULT_MAX_SLOTS`                 | 5    | 连续掩盖上限（包），超出转静音（同时是 penalty 可闻口径）   |
-| `JB_CONCEAL_FADE_CURVE`                            | 0    | 掩盖淡出曲线：0 = 半功率指数 `2^(-i/2)`（每槽 -3dB，匹配对数响度感知；5 槽总衰减 -12dB）；1 = 等功率余弦。构造期填表，RT 侧只查表 |
-| `JB_CONCEAL_ENERGY_EMA_SLOTS`                      | 8    | 能量匹配 context（最近真实音频均方 EMA）的时间常数（槽，≈29ms @F=175）。只衰减、不许放大（防"鬼畜鼓点"） |
-| `JB_CONCEAL_ENERGY_MATCH_DEADBAND`                 | 0.81 | 均方比 ≥ 本值时不衰减（±10% RMS ≈ 0.9dB，人耳无感）：稳态内容保持逐字重复，也保住首包增益 1.0 的快路径 |
-| `JB_CONCEAL_SILENCE_MS_RATIO`                      | 1e-6 | 近静音判定：last_ms < 满量程² × 本值（≈ -60dBFS）时跳过能量匹配，不对静音段做缩放 |
-
-## 5.3 有线局域网（"极低延迟"）档建议
-
-Core 的出厂默认是**抗抖动优先**的一组值，适合"先不出问题再说"。对纯局域网、延迟优先的部署，
-下面三项是收益最大的调整（**全部已有 CLI 入口，不需要重编译**）：
-
-```text
---jb-stall-decay 30~50     # 出厂 5.0 ms/s。target 涨是瞬时的，跌要 16~20s：
-                           # 一次 40ms 瞬断 ⇒ +33ms 延迟挂十几秒。对 LAN 而言，
-                           # "忘记一个陈旧峰值"几乎无代价（真有事 P99 项会在一个包内
-                           # 重新抬 target），而"记住它"每秒都在付延迟。
---jb-stall-peak-cap 4~6    # 出厂 12 槽。一次 40ms 瞬断就把 margin 顶到封顶。
---jb-min-target 3          # 出厂 3（跟随几何地板）。这条通常已是默认，别调高。
-```
-
-**为什么 Core 默认不直接改成这套**：这些值同时是 500+ 个 JB 测试的基线，且 CLI 的定位是
-"给高级用户的可调面"（AGENT.md §8）。Android App 侧已经用 `ULTRA_LOW` 预设实现了等价档位
-（容量 16 / 下限跟随地板 / 峰值余量 4 槽 / 衰减 10ms/s），但它**不是** App 的出厂默认 ——
-App 的出厂默认是「Wi-Fi」档（默认用户群是手机 + 家用路由器），纯局域网用户往左拖一档即得本档。
-
-## 5.4 端到端延迟预算（参考值，48kHz / stereo F32 / F=175 ⇒ 包周期 3.646ms）
-
-```text
-loopback 采集周期          10.0 ms   平台锁定（LOOPBACK flag 不被 InitializeSharedAudioStream 接受）
-packetizer 残留             1.8 ms   可消除，但默认打包时长不与采集周期对齐，见 known_issue.md §26
-交接队列深度                0~18 ms  通常近空
-dispatcher pacing           1.8 ms   均值 0.5 个包周期
-网络                       0.15 ms  干净局域网
-JitterBuffer target        10.9 ms   最大的可调项（Core 默认 min_target=3）
-播放端已排队                7.7 ms   设备侧
+loopback 采集周期          10.0 ms   平台锁定
+packetizer 残留             0.0 ms   96 帧整除 480 帧采集块
+交接队列深度                0~2 ms   通常近空
+dispatcher pacing           ~1 ms
+网络                       0.15 ms   干净局域网
+播放窗口 target            22.0 ms   （lead ≈ 19ms，未触发欠载）
+设备侧已排队                7.7 ms   WASAPI 低延迟周期
                                     ──
-                                     ≈ 43 ms（Core 默认）/ ≈ 58 ms（App Wi-Fi 预设 min_target=7）
+                                    实测 arr2spk ≈ 41 ms
 ```
 
-九个环节里六个各贡献 ≥1 个包周期，而三个人为项（残留 + 队列 + pacing）合计 3.6~29ms，
-与整个 JB 预算同量级。
+### 5.5 结构性约束（不是调优值，不要动）
 
-## 5.5 结构性约束（不是调优值，不要动）
+| 常量 | 值 | 为什么不能动 |
+|---|---:|---|
+| `JB_ADAPTIVE_TARGET_CAPACITY_RATIO` | 2/3 | 上 1/3 必须留给抖动吸收；顶穿时迟到包直接变 OutOfWindow |
+| `JB_MIN_CAPACITY_SLOTS` | 4 | 低于 4 时 target 与窗口边界无法保持严格序 |
+| `JB_MAX_CAPACITY_SLOTS` | 512 | 纯护栏（RT 路径上的 O(N) 扫描与内存上限） |
+| `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | u64 位图一位一包；再大要换结构 |
+| `max_plc_ms` / `pcm_fill_ms` | 50ms | PLC 缺口 SNR 的拐点在 4~8 包之间（见 §5） |
 
-结构决定、或实测证明"改了会坏"的项。 **有意不作为 CLI 选项暴露**——暴露等于暗示可以乱动。
+### 5.6 日志节奏常量（不影响音频行为）
 
-| 常量                                  |  值 | 为什么不能动                                                                                               |
-|---------------------------------------|----:|------------------------------------------------------------------------------------------------------------|
-| `JB_ADAPTIVE_TARGET_CAPACITY_RATIO`   | 2/3 | 上 1/3 必须留给抖动吸收。顶穿实测：`busy ≈ 25% rx`、`underrun ≈ 30%`，UDP 零丢包而声音全破                 |
-| `JB_MIN_CAPACITY_SLOTS`               |   4 | 低于 4 时五个水位带无法保持严格序，`JitterBuffer::create` 直接拒绝                                         |
-| `JB_MAX_CAPACITY_SLOTS`               | 512 | 纯护栏；reanchor 在 RT 线程上是 O(N) 扫描                                                                  |
-| `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` |  64 | u64 位图一位一包、零成本；再大要换结构                                                                     |
-
-完整推导与实测证据见 `jitter_buffer_control_design.md` 第11节（ADR-2 / ADR-4）。
-
-## 5.6 日志节奏常量（不影响音频行为）
-
-只影响日志密度，不是调参项。点位与排查用法见 `modules/observability.md`。
-
-| 常量                                  |   值 | 说明                                            |
-|---------------------------------------|-----:|-------------------------------------------------|
-| `JB_CONTROL_LOG_SUMMARY_INTERVAL_MS`  | 5000 | `TargetController` 稳态摘要的节流周期（ms）     |
-| `JB_CONTROL_LOG_REJECT_INTERVAL_MS`   | 1000 | push 拒绝汇总的节流周期（ms；首次不节流）       |
-| `JB_CONTROL_LOG_REANCHOR_PROBE_EVERY` |  128 | reanchor 探测日志在"未达断裂缺口"分支的节流分母 |
+| 常量 | 值 | 说明 |
+|---|---:|---|
+| `JB_CONTROL_LOG_REJECT_INTERVAL_MS` | 1000 | push 拒绝汇总的节流周期（ms） |
 
 ## 6. Android App 默认值
 
@@ -283,8 +255,8 @@ JB 调优旋钮在 App 高级页的呈现约定（2026-09 起）：
 
 - 数值滑块的 **0 位 = "采用 core 默认值"**，与上表的 zero-init 语义一致（滑块显示"默认 X"而不是 0）；
 - 高级页顶部的预设是一条 **延迟梯度滑块**（从左到右 = 延迟从小到大 / 网络从优良到恶劣： 极低延迟 → LAN → Wi-Fi
-  （默认） → Wi-Fi 稳定优先 → Wi-Fi 拥挤 → 公网 → 50 ms → 100 ms → 弱网 → 200 ms → 恶劣）， 取值对应
-  `jitter_buffer_control_design.md` 第9.1节 的推荐起点，并按
+  （默认） → Wi-Fi 稳定优先 → Wi-Fi 拥挤 → 公网 → 50 ms → 100 ms → 弱网 → 200 ms → 恶劣）， 取值以
+  `AquaClient.kt` 的 `JbPreset` 为准（本文只记顺序与约束），并按
   **低延迟模式**定标 （非低延迟模式设备取数更大，需要更右侧的档）。预设默认只写需要偏离 core
   默认的项、其余留 0 —— 这样 core 默认值演进时预设不会被冻结成一份过期的显式旧值；
   **例外**：参与下面「排序约束」的那几项（容量 / 最低水位 / 断流应对余量 / 记忆衰减 /

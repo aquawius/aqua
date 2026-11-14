@@ -21,15 +21,15 @@ vcpkg 在 30GB 的 CI runner 上构建 grpc 会把磁盘打满；而控制面只
 
 ```text
 帧 = 头(8B) + body
-  [0..1] magic 0x4151 ('A''Q')   [2] version=1
+  [0..1] magic 0x4151 ('A''Q')   [2] version=3
   [3]    type                    [4..7] body_len（≤ 4096）
 字符串 = u16 长度 + UTF-8 字节
 ```
 
 | type | 方向 | body |
 |---|---|---|
-| 1 Connect | C→S | client_name(str) + capabilities(u32) |
-| 2 ConnectAck | S→C | status(u8) + session_id(u32) + udp_port(u16) + format(u8/u16/u32) + frame_count(u32) + detail(str) |
+| 1 Connect | C→S | client_name(str) + capabilities(u32) + desired(WireStreamKey) + acceptable(n × WireStreamKey) + max_datagram_bytes(u32) |
+| 2 ConnectAck | S→C | status(u8) + session_id(u32) + udp_port(u16) + format + frame_count(u32) + codec + stream_id/ssrc/packet_us/opus_bitrate + detail(str) + reject_reason(u8) + server_can(n × str) |
 | 3 Disconnect | C→S | session_id(u32) |
 | 4 DisconnectAck | S→C | status(u8) |
 | 5 Keepalive | C→S | session_id(u32) |
@@ -37,7 +37,12 @@ vcpkg 在 30GB 的 CI runner 上构建 grpc 会把磁盘打满；而控制面只
 | 7 Error | S→C | status(u8) + detail(str) |
 
 **严格解码**：字段不足、长度越界、枚举未知、尾部多余字节一律拒绝——这是控制面唯一的输入边界。
-能力位（`kOpus` / `kTcpMedia` / `kTimelineMarkers`）前向兼容：未知位原样传输，服务端只取 `kKnownMask`。
+能力位前向兼容：未知位原样传输，服务端只取 `kKnownMask`（当前只有 `kOpus`；TCP 媒体与零负载
+标记的位号已退休，**不复用**）。8/9/10（MediaSubscribe / MediaReady / Media）永不重用：
+收到 8 时回一条明确的拒绝（`MediaReady + InvalidArgument`），让旧对端能区分"功能退役"与"网络失败"。
+
+协商语义：`desired` 是意图、`acceptable` 是候选；0 字段由服务端用会话配置补齐。拒绝时
+`ConnectAck` 带 `reject_reason` 枚举与 `server_can`（实际可提供的配置），客户端直接把这三者展示给用户。
 
 ## 地址与族
 
@@ -46,7 +51,8 @@ vcpkg 在 30GB 的 CI runner 上构建 grpc 会把磁盘打满；而控制面只
   也不会出现 `::ffff:`。
 - **`ConnectAck` 不下发数据面地址**：客户端用控制连接的 `remote_endpoint().address()` 作为 UDP
   目的地址（`control_client.cpp`）。服务端只下发它推不出来的 `udp_port`。
-- 数据面不可用（UDP 绑定失败）时服务端在 **Connect 期**返回失败，不下发一个用不到的端点。
+- 数据面在**启动期**绑定：任一族 receive 起不来即启动失败，因此不存在"能握手但没有数据面"
+  的会话，Connect 期也就没有这类拒绝分支。
 
 ## 连接与线程
 
@@ -83,8 +89,6 @@ IO 失败才判 `TransportDead`，`session_valid=false` 立即判 `SessionGone`�
 - `tests/net/control/control_client_test.cpp`：真实环回往返，验证数据面地址由控制连接推导、关闭端口、
   DNS 名被拒、`SessionGone`。
 
-## 迁移状态（S1）
+## 迁移状态
 
-新控制面已实现并与 gRPC 并存；**S1c-2** 把 `ServerRuntime` / `ClientRuntime` 切过来后删除
-`src/net/grpc/*`、`proto/`、`aqua_proto` target、`audio_format_converter` 与 vcpkg `grpc`。
-在那之前 `modules/grpc.md` 仍描述运行中的控制面。
+控制面已完全替换 gRPC：`src/net/grpc/*`、`proto/`、`aqua_proto` target 与 vcpkg `grpc` 均已删除。

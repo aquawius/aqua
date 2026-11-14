@@ -154,7 +154,7 @@ NACK 打来回（约 2–5ms）在 JB 水位内技术上塞得进，内存也只
   构造不出来；`follows_system()` 访问器语义不闭合但零调用，动它不如不动。
 - S_FALSE 丢弃 `closest_match`（playback）与 capture 侧 `!= S_OK` 拒绝：差异是刻意的（播放端引擎转换
   不改变会话语义，采集端重采样违反格式不可变），不要"顺手统一"。
-- 回调超额返回帧 → `InvalidArgument` → `Degraded`：`JitterBuffer::pull` 受 `output.size()/frame_bytes_`
+- 回调超额返回帧 → `InvalidArgument` → `Degraded`：播放窗口 pull 受 `output.size()/frame_bytes_`
   限死，构造上不可达；响亮失败好过静默 clamp。
 - 跟随系统 + 无关设备到达不重开、默认已跟上不再切：`UnrelatedDeviceArrival…` /
   `DefaultFollowAndSetChangeDoNotDoubleSwitch` 锁定，轮询 2Hz 下的必要约束。
@@ -330,7 +330,7 @@ cb）再把它变成一个正式的预设（"低延迟/均衡/吞吐"三档）�
 
 `udp_client.cpp` 的 arrival observer 用 `steady_clock::now()`，且是在
 `async_receive_from` 的完成处理里、**strand 派发之后**才取。于是该 strand 上的任何调度抖动
-都被直接注入 inter-arrival 统计 → 抬高 JitterEstimator 的 J → TargetController 抬 target →
+都被直接注入 inter-arrival 统计 → 抬高 JitterEstimator 的尾部 → 播放策略抬 target →
 稳态延迟上升。这是自伤式噪声：本项目花了很大力气在 stall/尾部项上做"打折"，却让测量本身
 被派发路径污染。
 

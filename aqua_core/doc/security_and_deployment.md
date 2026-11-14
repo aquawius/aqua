@@ -6,7 +6,7 @@
 
 1. UDP heartbeat 只携带 session_id：拿到 session_id 的主机可以伪造 heartbeat 覆盖 endpoint（劫持音频流）；
 2. Audio datagram 不携带任何身份信息：服务端对音频来源 **不做校验**，任何能到达服务端 UDP 端口的主机都可以注入音频源；
-3. gRPC 使用 `InsecureChannelCredentials`：控制面明文且无鉴权。
+3. 控制面 TCP 是明文私有协议、无鉴权：任何能连上控制端口的主机都可以尝试 Connect。
 
 client 侧唯一的来源约束是"Audio 的 sender 必须等于 `learned_peer_endpoint`"，而 `learned_peer_endpoint` 来自 HeartbeatAck
 的 sender， 在威胁模型内等价于"信任首个应答者"。
@@ -19,22 +19,19 @@ client 侧唯一的来源约束是"Audio 的 sender 必须等于 `learned_peer_e
   家庭/办公 LAN 内无此动机时不处理。公网暴露前必须先做 token/AEAD（第3节 不变）。
 - `Connect` 无界创建 / session 碰撞循环 / `random_device` 跨实例竞争：LAN 内 client 数为个位数， 只修了无竞争的 RNG
   与碰撞重试上限（防测试并行误伤），不做配额/限流/幂等键。
-- 功能性修复优先：JitterBuffer 别名污染、U8 静音电平、C API/JNI 边界、诊断计数、切换语义——这些在可信 LAN 内 也会天天触发，已在本轮修复。
+- 功能性修复优先：U8 静音电平、C API/JNI 边界、诊断计数、切换语义——这些在可信 LAN 内 也会天天触发，已在本轮修复。
 
 ## 2. 绑定与通告
 
-`rpc_ip` 只表示**控制面（gRPC）**的本地监听地址。数据面是逐族的：`udp_ipv4` / `udp_ipv6` 各绑一条 socket
-（v6 那条是 `v6_only`），共用 `udp_port`。发给 client 的目标地址是逐族的 `advertised_udp_ipv4` / `advertised_udp_ipv6`。
+控制面与数据面**共用同一组绑定地址**：`--ipv4` / `--ipv6`（`none` = 关闭该族）。数据面按族各一条 socket
+（v6 那条是 `v6_only`），共用 `--udp-port`；控制面只对实际绑定成功的族开监听。
 
-**通配绑定的安全含义**：`--udp-ipv4 0.0.0.0` / `--udp-ipv6 ::` 会把该族的 UDP 端口开到**本机所有接口**上——
-包括 VPN / TUN / 虚拟网卡（多网卡开发机上很常见）。只想在某个网段提供服务时必须显式 pin 具体地址。
-这一条在双 socket 下比单 socket 时代更重要，因为默认值就是"两族都开、都通配"。
+**通配绑定的安全含义**：`--ipv4 0.0.0.0` / `--ipv6 ::` 会把该族的 TCP 控制面与 UDP 数据面一起开到**本机所有
+接口**上——包括 VPN / TUN / 虚拟网卡（多网卡开发机上很常见）。只想在某个网段提供服务时必须显式 pin 具体地址。
+默认值就是"两族都开、都通配"。
 
-监听通配**不**意味着 client 应该向通配地址发送：`0.0.0.0` / `::` 在通告里是 sentinel，client 会改用自己连控制面时
-使用的具体地址。若 advertise 未显式设置，槽值跟随对应族的绑定地址；绑定为通配则下发 sentinel。
-
-`--rpc-ip` 是另一个容易误解的旋钮：它**只**限制控制面。只写 `--rpc-ip 127.0.0.1` 不会限制 UDP 数据面——数据面仍然
-按 `--udp-ipv4` / `--udp-ipv6` 的默认值监听所有接口。要收紧数据面必须显式给这两个参数。
+客户端的数据面目标来自控制连接的远端地址，不存在"通告地址"这一层：能连上控制面的地址，
+数据面就发向同一个地址（端口由 `ack.udp_port` 给出）。因此收紧绑定地址同时收紧了两条面。
 
 ## 3. 不做的安全功能
 
@@ -47,7 +44,7 @@ client 侧唯一的来源约束是"Audio 的 sender 必须等于 `learned_peer_e
 - rate limiting
 - peer identity verification
 
-不要在公网直接暴露 UDP/gRPC 并把 session_id 当作认证凭证。
+不要在公网直接暴露 TCP 控制面与 UDP 数据面，并把 session_id 当作认证凭证。
 
 ## 4. 运维边界
 

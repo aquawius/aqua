@@ -74,7 +74,7 @@ worker。即使通知丢失，worker 后续仍可自行 drain；通知只能减�
 ## 统计
 
 队列至少提供 accepted / consumed / dropped 统计。`dropped` 表示队列满导致的 newest-drop，不应和 UDP queue
-drop、JitterBuffer late/busy drop 混为一谈。
+drop、播放窗口 late/out-of-window 混为一谈。
 
 ## 为什么不用 mutex queue
 

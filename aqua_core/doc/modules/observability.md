@@ -77,13 +77,13 @@ CLI 以 1s 周期打印；Android App 以 1s 节流（500ms 轮询 + 每两次�
 ## 三个调试日志宏
 
 音频链路上的日志点位分三类，分别由三个 **默认关闭**的编译期开关门控。彼此正交，可以只开一个。
-划分轴是"哪条线程 + 哪一侧"：server/client 各有一条实时链，JB target 控制环只有 client 侧有。
+划分轴是"哪条线程 + 哪一侧"：server/client 各有一条实时链，抖动观测与决策日志只有 client 侧有。
 
 | 宏                                              | 覆盖范围                                                                                                                                    | 线程                   | 默认 |
 |-------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|------------------------|------|
 | `AQUA_SERVER_RT_DEBUG_LOG`                      | server 音频实时链：采集回调线程（含 `on_capture_block`）、packetizer 切包、paced dispatcher worker、broadcast；WASAPI 采集后端 RT 行       | 实时线程               | OFF  |
-| `AQUA_CLIENT_RT_DEBUG_LOG`                      | client 音频实时链：JitterBuffer `pull()` / `decide()` / `apply_reanchor()`（含稳态 tick）、播放回调（含 `pull_playback` 外壳）；WASAPI/AAudio 播放后端 RT 行 | 实时线程               | OFF  |
-| `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`       | 决策/判定层：`JitterEstimator::observe()`、`TargetController::update()`、`ClientRuntime` 的 push strand 回调、`JitterBuffer::push()`        | push strand / 控制线程 | OFF  |
+| `AQUA_CLIENT_RT_DEBUG_LOG`                      | client 音频实时链：`pull_playback()` 外壳、WASAPI/AAudio 播放后端 RT 行 | 实时线程               | OFF  |
+| `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`       | 观测/判定层：`JitterEstimator::observe()` 的 stall/transit/锚点/里程碑行、`ClientRuntime` push strand 上的时间戳跳变告警 | push strand / 控制线程 | OFF  |
 
 `CMakePresets.json`：4 个 debug preset 三个都 ON，4 个 release preset 三个都 OFF。单独构建某个目标时， 各 `.cpp` 顶部有
 `#ifndef ... #define ... 0` 兜底，不会因为漏传定义而编译失败。
@@ -114,43 +114,27 @@ server/client 再各拿一个 RT 宏：两端的实时链独立开关，查 serv
 
 ### A. client RT 门内（`AQUA_CLIENT_RT_DEBUG_LOG`）
 
-| 日志前缀                                                                                       | 位置                                             | 何时出现                         | 排查用途                                                                                        |
-|------------------------------------------------------------------------------------------------|--------------------------------------------------|----------------------------------|-------------------------------------------------------------------------------------------------|
-| `JitterBuffer timeline anchor established:`                                                    | `pull()`                                         | 启动 pre-roll 达标、建立播放锚点 | 启动→稳态的切换点（RT 侧视角）；`startup_level(startup)={}` 是生效的锚定水位（槽）              |
-| `JitterBuffer water adjustment: FILL enter/complete/continue`                                  | `decide()`                                       | 低水位进入填充 episode           | 慢放修正在何时开始、每次走几步（`episode_steps` 大 = 还债风暴）                                 |
-| `JitterBuffer water adjustment: DROP enter/complete/applied/deadline-high`                     | `decide()` / `pull()`                            | 高水位跳槽                       | `drop_duty` 偏高时定位到具体是哪一种 DROP（`warning=` 递增 = 持续偏移，`deadline-high` = 兜底） |
-| `JitterBuffer water adjustment: reanchor request received=`                                    | `pull()`                                         | producer 投递了 reanchor 请求    | 请求与应用的配对起点                                                                            |
-| `JitterBuffer water adjustment: REANCHOR play a->b highest c->d used e->f removed_ready=N`     | `apply_reanchor()`                               | 请求被应用                       | 时间轴跳变的实际幅度（`play_seq` 前后、清掉多少 READY 槽）                                      |
-| `JitterBuffer reanchor hold-stuck fallback:`                                                   | `pull()`                                         | 等 target 等不到，兜底放弃 Hold  | **reanchor 后永久静音**类问题的第一现场：`pulls` 是否顶到阈值、`lead` 是否卡住不动              |
-| `JitterBuffer underrun enter (no real PCM):`                                                   | `mark_underrun()`                                | 进入"无真实 PCM"的那个瞬间       | 之前只有 `underrun_events` 计数器；这一行给出当时的水位/target/掩盖状态                         |
-| `JitterBuffer conceal enter (repeat last PCM):`                                                | `on_slot_boundary()`                             | 一次掩盖 episode 的第一个包      | "刚才那段是掩盖音还是真音"；`gain_q15` 是本次淡出增益                                           |
-| `JitterBuffer conceal saturated -> silence:`                                                   | `on_slot_boundary()`                             | 掩盖达到上限、转静音的那一步     | 掩盖变静音的位置（听感上从"重复音"变成"断掉"）                                                  |
-| `JitterBuffer conceal exit (real PCM back):`                                                   | `on_slot_boundary()`                             | 真实数据回来、episode 结束       | 单次 episode 的完整长度（`run_slots`）与累计掩盖量                                              |
-| `WASAPI playback stop event received` / `WASAPI playback audio thread exited`                  | 渲染线程                                         | 线程进出标记                     | 框出 RT 线程生命周期，确认渲染线程是否真的退出（静默死流排查）                                  |
-| `WASAPI playback callback exception:` / `returned N frames, but only M are available`          | 渲染线程                                         | 回调抛异常 / 契约被违反          | 播放破音的 RT 侧第一现场（同一错误也会经错误事件线程上报）                                      |
-| `ClientRT pull:`                                                                               | `pull_playback()`                                | 每次播放回调                     | 消费侧节拍：请求/吐出/静音 + 当时水位；和到达侧 JBT 对上看收发拍频                             |
-| `JBP act= lead= target= used= play= highest= filled= sil= conc= skipped=` | `pull()`                          | 每次播放回调（约 100Hz）   | **消费侧稳态节拍**：这一拍播走了什么（真实/静音/掩盖各多少）、水位与目标差多少。和到达侧 `JBT` 并排看可读出采集 10ms 与渲染 10.667ms 的拍频（启动 DROP 风暴的直接证据） |
-| `AAudio playback data callback exception` / `callback returned N frames, but only M requested` | data callback                                    | 回调抛异常 / 契约被违反          | 同 WASAPI 回放，AAudio 侧的等价点位                                                             |
-| `AAudio playback: dispatching runtime error event:`                                            | `report_fatal_once()`（可由 data callback 调用） | 运行期致命错误投递               | 每条流至多一行（`fatal_reported_` 保证），定位错误进入恢复链的时刻                              |
+| 日志前缀 | 位置 | 何时出现 | 排查用途 |
+|---|---|---|---|
+| `ClientRT pull:` | `pull_playback()` | 每次播放回调 | 消费侧节拍：请求/吐出/静音帧 + 当时 lead/target |
+| `ClientRT reanchor applied:`（warn） | `pull_playback()` | 每次应用重锚 | 可闻时间线断点：`reason` / `epoch` / `play` / `lead` / `target` |
+| `WASAPI playback stop event received` / `WASAPI playback audio thread exited` | 渲染线程 | 线程进出标记 | 框出 RT 线程生命周期，确认渲染线程是否真的退出（静默死流排查） |
+| `WASAPI playback callback exception:` / `returned N frames, but only M are available` | 渲染线程 | 回调抛异常 / 契约被违反 | 播放破音的 RT 侧第一现场（同一错误也会经错误事件线程上报） |
+| `AAudio playback data callback exception` / `callback returned N frames, but only M requested` | data callback | 回调抛异常 / 契约被违反 | AAudio 侧的等价点位 |
+| `AAudio playback: dispatching runtime error event:` | `report_fatal_once()` | 运行期致命错误投递 | 每条流至多一行（`fatal_reported_` 保证），定位错误进入恢复链的时刻 |
 
-### B. client JB target 控制面门内（`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`）
+### B. client 抖动观测（`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`）
 
-| 日志前缀                                                          | 位置                         | 何时出现                           | 排查用途                                                                                                                                                                            |
-|-------------------------------------------------------------------|------------------------------|------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `TargetController change:`                                        | `TargetController::update()` | target 变化时**每次**              | 事件驱动全量：`desired` 与 `current` 的差、`margin` 两项各自值、`src`（`tail_p99`/`stall_peak`）、`floor_bind`/`cap_bind`、`penalty`、`path`、`fall_room`、`dwell_left`、`storm`、`tail_p99_ms`                   |
-| `TargetController steady:`                                        | 同上                         | target 不变时，每 5s 一行          | **稳态下控制器在做什么**：`path=steady` = desired 真的等于 current；`path=dwell_lock`/`fall` = 被 dwell/限速按住；`path=storm_hold` = 风暴冻结中；`path=deadband` = 被死区吞掉。7↔8 抽动类问题就靠它区分            |
-| `JitterEstimator stall:`                                          | `observe()`                  | 每次判定为 stall                   | `gap` / `threshold`（含包周期倍数）/ `peak before -> after` / 生效的 `decay`。排查"峰值为什么挂这么久"必看                                                                          |
-| `JitterEstimator transit step:`                                   | `observe()`                  | 单包 \|Δtransit\| ≥ `JB_TRANSIT_STEP_PACKETS`（包单位） | 路径电平跳变的方向 + 幅度 + 电平前后值，首次即时、之后 1s 一行（行内为与上次打印之间的增量）。stall 行回答"到达断了多久"，这行回答"路径跳了多少"；非 stall 台阶（路由/AP 切换）只在这里出现 |
-| `JitterEstimator anchor established (first packet):`              | `observe()`                  | 每流首包                           | 观测窗口的起点（开局 ~60ms 收敛期的第一块拼图）                                                                                                                                     |
-| `JitterEstimator J milestone:`                                    | `observe()`                  | 第 1/16/64/256 个样本              | `J` 从 0 到收敛的轨迹（含 `transit` / `base` / `interval` / `peak`）                                                                                                                |
-| `JitterEstimator transit anchor rebuilt (sender timeline reset):` | `observe()`                  | timestamp 非单调                   | 发送端时间轴重置：本包不进 J，只重建锚点。排查"J 为什么突然归零/不涨"                                                                                                               |
-| `JitterEstimator reset on SSRC change:`                           | `observe()`                  | SSRC 变化                          | 新流接管：旧时间轴全部作废（含重置前的 `packets` / `stalls` / `J` / `peak`）                                                                                                        |
-| `JitterBuffer reanchor probe:` / `(pre-start)`                    | `JitterBuffer::push()`       | 远超前距离达到容量                 | **为什么 reanchor / 为什么没 reanchor**：`distance`、`gap_from_highest`、`min_gap`、`capacity`、结论。未达断裂缺口（环形满溢）时分母为 `JB_CONTROL_LOG_REANCHOR_PROBE_EVERY` 的节流 |
-| `JitterBuffer reanchor sanity reject:` / `(pre-start)`            | `JitterBuffer::push()`       | 跨度超过 `max_span`                | 荒谬请求被拒的具体跨度（`span_frames` vs `max_span`）                                                                                                                               |
-| `ClientRuntime push rejected (first):`                            | arrival observer             | 本会话**第一个**被拒的包           | 精确定位第一个被拒的包（`seq` / `play_seq` / `highest`），不必等 1s diag 行                                                                                                         |
-| `ClientRuntime push rejected:`                                    | 同上                         | 之后每秒最多一行（有变化才打）     | 拒绝原因分布增量：`+late` / `+busy` / `+invalid` / `+sanity` 与累计值。`busy` 持续涨 = 结构性配置问题，见 `configuration_reference.md` 的 2/3 上限                                  |
-| `JBT seq=...`                                                     | arrival observer             | 每包一行（仅 `--jb-trace` 开启时） | **trace 级**（默认 debug 视图不可见）：离线回放的输入；parser 只认 `seq/ts/arr_ns`，尾巴字段可增不可减。采语料用 `--log-level trace` + `--log-file` |
-| `JBQ seq= used= play= highest= lead= target= cap=`                          | `JitterBuffer::push()` 入槽成功处 | 每包（约 274Hz）           | **生产者侧稳态节拍**：入槽后的水位/领先量/目标。与消费侧 `JBP` 对齐看进出是否平衡——`used` 涨而 `JBP` 的 `filled` 不变 = 消费侧卡住，不是网络问题 |
+| 日志前缀 | 位置 | 何时出现 | 排查用途 |
+|---|---|---|---|
+| `JitterEstimator stall:` | `observe()` | 每次判定为 stall | `gap` / `threshold`（含包周期倍数）/ `peak before -> after` / 生效的 `decay`。排查"峰值为什么挂这么久"必看 |
+| `JitterEstimator transit step:` | `observe()` | 单包 \|Δtransit\| ≥ `JB_TRANSIT_STEP_PACKETS` | 路径电平跳变的方向 + 幅度 + 电平前后值，首次即时、之后 1s 一行 |
+| `JitterEstimator anchor established (first packet):` | `observe()` | 每流首包 | 观测窗口的起点 |
+| `JitterEstimator J milestone:` | `observe()` | 第 1/16/64/256 个样本 | 尾部/J 从 0 到收敛的轨迹 |
+| `JitterEstimator transit anchor rebuilt (sender timeline reset):` | `observe()` | timestamp 非单调 | 发送端时间轴重置：本包不进 J，只重建锚点 |
+| `JitterEstimator reset on SSRC change:` | `observe()` | SSRC 变化 | 新流接管：旧时间轴全部作废 |
+| `ClientRuntime timeline jump:`（warn，不设门） | arrival observer | 连续 seq 的 timestamp 差 ≠ F | 时间线真的跳了 → 请求重锚；首次即时、之后 1s 一行 |
+| `JBT seq=...`（trace 级，`--jb-trace`） | arrival observer | 每包一行 | 离线回放语料：`seq/ts/arr_ns` + 当时的 jit/p99/target/lead。采语料用 `--log-level trace` + `--log-file` |
 
 ### C. server RT 门内（`AQUA_SERVER_RT_DEBUG_LOG`）
 
@@ -176,8 +160,8 @@ server 侧五问逐条对应：**产生了多大 → 切包剩多少 → 入队�
 |-------------------------------------------------------------------------------------|--------------------------------|------------------------------------------------------------------------------------------------------|
 | `CLI config:`                                                                       | 启动期                         | 完整生效配置（含 server / 播放设备 / 心跳）                                                          |
 | `CLI effective JB options (src: cli=explicit, default=built-in):`                   | 启动期                         | 6 个 `--jb-*` 数值旋钮的最终值与**来源**，一行回答"用户到底传没传参"                                 |
-| `ClientRuntime adaptive target controller:`                                         | 启动期                         | controller 的全部生效参数（含 `stall_cap` / `stall_decay` / `stall_threshold`，0 值会如实显示）      |
-| `JitterBuffer created:`                                                             | 启动期                         | JB 几何与固定模式水位带                                                                              |
+| `CLI effective JB options ...` 之外的开播参数                                      | 启动期                         | 播放窗口 prefill/capacity、几何地板与包时长 |
+| `ClientRuntime: playback served by PacketStore`                                     | 启动期                         | 播放窗口 prefill 槽数与容量（毫秒→槽换算结果）                                                       |
 | `ClientRuntime adaptive target:`                                                    | target 变化时                  | **既有的** target 变化行（水位带、`src`、夹持状态）。控制面门关闭时它仍然在，是 Release 下的主要抓手 |
 | `ClientRuntime network stall:`                                                      | 每次 stall                     | **既有的** stall 行。`stall_peak_ms` 与 `- not into J, handled ...` 说明它没进 J                     |
 | `ClientRuntime startup anchored (startup -> steady):`                               | 每会话一次                     | 启动 pre-roll 达标、播放锚定建立；给出锚定瞬间的水位/target/used（此前在控制面门内，现已解门）       |
@@ -192,30 +176,28 @@ server 侧五问逐条对应：**产生了多大 → 切包剩多少 → 入队�
 
 ## 排查指引
 
-| 症状                            | 先看哪行                                                                                              | 再动哪个旋钮                                                                                                                                      |
-|---------------------------------|-------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `target` 钉在高位不下来         | `JitterEstimator stall:` 的 `peak`、`TargetController steady:` 的 `stall` 项与 `path`                 | `--jb-stall-decay`（调大 = 更快忘记）、`--jb-stall-peak-cap`（调小 = 最多推多高）                                                                 |
-| `target` 在相邻两格之间反复横跳 | `TargetController change:` 的 `src` 与 `path`                                                         | 先确认是尾部摆动（`src=tail_p99`，看 `tail_p99_ms` 是否真在动）还是 `stall_peak` 摆动；尾部看窗口记忆（`tsamp` 是否刚过门限），stall 看 `--jb-stall-*`。`dwell_left` 非 0 说明锁跌正在生效，`storm=1` 说明风暴冻结中                    |
-| `target` 卡在 desired−1 不动    | 不可能发生（死区参数已删除，恒 0；见 ADR-4）                                                         | 若出现，说明有人重新引入了死区——直接删掉，不要调                                                   |
-| 持续欠载（`underrun_ratio` 高） | `JitterBuffer underrun enter` 的水位/target + `ClientRuntime network stall` + `JitterEstimator stall` | 先分清是"抖动超出预测"（看 `tailm`/`p99` 是否跟上）还是"stall 尾部被门剔除"（`--jb-stall-peak-cap`）；`--jb-underrun-penalty 0` 可确认反馈项是否在起作用 |
-| `busy` 拒绝率异常高             | `ClientRuntime push rejected:` 的 `+busy` + 1s diag 的 `used/target`                                  | 结构性：`target` 顶穿 2/3 上限（`configuration_reference.md`）。先看 `margin` 是哪项推高的，不要动容量                                               |
-| 播放头停住、声音全无            | `JitterBuffer reanchor hold-stuck fallback:`、`water adjustment: REANCHOR`                            | 看 `pulls` 是否顶到阈值、`lead` 是否卡住；`min_gap` 相关判定见 `JitterBuffer reanchor probe:`                                                     |
-| 怀疑 reanchor 该触发却没触发    | `JitterBuffer reanchor probe:` 的结论字段                                                             | `no-gap: ring overflow` = 交由 `deadline-high DROP` 兜底，属预期                                                                                  |
-| 阵发性卡顿（一阵一阵的）        | `storm entered/exited` 的进出时刻 + `reanchor applied` 的次数/水位                                    | 先分清性质：`gap>0` 是丢失型（调 margin/penalty），`gap=0` + `busy` 涨是回补型（加 `--jb-capacity`，见设计文档 第9节 回补风暴节） |
-| "刚才那段是掩盖音还是真音"      | `JitterBuffer conceal enter/saturated/exit`                                                           | `--jb-no-conceal` 做听感 A/B                                                                                                                      |
-| 怀疑参数没生效                  | `CLI effective JB options` 的 `cli` / `default` 后缀                                                  | ——                                                                                                                                                |
-| transit 台阶（路径疑似变了）      | 1s diag 的 `trlvl`（电平）/`tstep`（台阶计数）；`tstep` 涨但无 stall 行 = 纯路径切换（路由/AP），有 stall 行对照 = 大间隙的两面 | 只观测不进控制；先查 WLAN roam 日志 / AP / 路由，再考虑 `--jb-min-target` 预垫                                                                       |
-| 参数传了但行为没变              | `ClientRuntime adaptive target controller:` banner 的 0 值                                            | `--jb-fixed-target` 打开时控制器根本不建，见 `configuration_reference.md`                                                                         |
-| server 在跑但 client 一个包都收不到 | `ServerRT publish:` / `ServerRT sent:` 的 `recipients` + `UdpServer broadcast recipients changed` | `recipients=0` = 没有 Connected session（UDP 握手没到，看 server 侧 heartbeat 行）；`recipients>0` 但 client 侧没有 `UDP datagram received` = 路径问题（NAT / 防火墙 / 通告地址不对） |
-| `WASAPI(capture): MMCSS ...` / `WASAPI(playback): MMCSS ...` | 流启动期（音频线程进入 RT 循环之前） | **MMCSS 落点**：首选档注册成功 = `info`；降级档或全部失败 = `warn`（均带档名与 `code=`）。**不设门**（启动期一次性、不在 RT 路径上）——旧实现把失败行放在 RT 宏内，release 下完全静默，实测看不到"这条链路没有实时优先级"。见 `wasapi.md` |
+| 症状 | 先看哪行 | 再动哪个旋钮 |
+|---|---|---|
+| `target` 钉在高位不下来 | `JitterEstimator stall:` 的 `peak` + 1s diag 的 `po.tgt` / `po.tgt_chg` | `--jb-stall-decay`（调大 = 更快忘记）、`--jb-stall-peak-cap`（调小或 0） |
+| `target` 反复上下 | diag `po.lead`、`po.tgt_chg`（决策输入在快照 `playout_decision`） | 5s 评估 + 涨 2 票/跌 6 票的节奏；先确认是尾部还是 stall 项在摆 |
+| 持续欠载（`po.uratio` 高） | `po.miss` / `po.uratio` + `ClientRuntime network stall` + `JitterEstimator stall` | 先分清"抖动超出尾部预测"还是"stall 被门剔除"；调 `--jb-min-target-ms` / `--jb-stall-peak-cap`；`--jb-no-conceal` 做掩盖影响 A/B |
+| `oow` / `late` 高、`epoch` 增长 | diag `po.oow` / `po.late` / `po.reanc` / `po.epoch` | 窗口外迟到由重锚兜底；先查服务端是否停顿后回补、时间线是否跳变 |
+| 播放头停住、声音全无 | `ClientRuntime reanchor applied:`（warn）与 `timeline jump:` + diag `po.anchored` / `po.play` 是否冻结 | 重锚/掩盖路径；`po.on=false` 则是链路根本没建起来 |
+| 该重锚却没重锚 | diag `po.reanc` / `po.epoch` + `ClientRuntime timeline jump:` | 连续越窗计数（默认 3）与冷却（≥2×callback） |
+| 阵发性卡顿 | `po.plc` / `po.fill` / `po.miss` 的增速 + `po.reanc` | 先分清缺失型（`miss` 涨）还是迟到型（`late/oow` 涨） |
+| "刚才那段是掩盖音还是真音" | `po.plc` / `po.fill` 增长 | `--jb-no-conceal` 做听感 A/B |
+| 怀疑参数没生效 | `CLI effective JB options` 的 `cli` / `default` 后缀 | —— |
+| transit 台阶（路径疑似变了） | 1s diag 的 `trlvl` / `tstep`；`tstep` 涨但无 stall 行 = 纯路径切换 | 只观测不进控制；先查 WLAN roam / AP / 路由 |
+| `--jb-fixed-target` 下行为没变 | 启动 banner 的 `adaptive` 值 | fixed 模式不跟随抖动，target 固定 4 槽起步 |
+| server 在跑但 client 一个包都收不到 | `ServerRT sent:` 的 `recipients` + `UdpServer broadcast recipients changed` | `recipients=0` = 没有 Connected session（UDP 握手没到）；`recipients>0` 但 client 无 `UDP datagram received` = 路径问题（NAT / 防火墙 / 端口） |
+| `WASAPI(capture): MMCSS ...` / `WASAPI(playback): MMCSS ...` | 流启动期 | **MMCSS 落点**：首选档成功 = `info`，降级或失败 = `warn`；不设门（启动期一次性） |
 
 ## 日志节奏常量（不是调参项）
 
 以下常量只影响日志密度，改它们不会影响音频行为，都定义在 `buffer_config.h`：
 
-- `JB_CONTROL_LOG_SUMMARY_INTERVAL_MS`（5s）：`TargetController` 稳态摘要的节流周期；
-- `JB_CONTROL_LOG_REJECT_INTERVAL_MS`（1s）：push 拒绝汇总的节流周期（首次不节流）；
-- `JB_CONTROL_LOG_REANCHOR_PROBE_EVERY`（128）：reanchor 探测日志在"未达断裂缺口"分支的节流分母。
+- `JB_CONTROL_LOG_REJECT_INTERVAL_MS`（1s）：包被 store 拒绝时汇总日志的节流周期（首次不节流）；
+- `ClientRuntime timeline jump:` 与 `JitterEstimator transit step:` 各有自己的 1s 行内节流。
 
 ## 使用约束
 

@@ -10,7 +10,7 @@ Playback 是数据汇（音频汇），核心原则： **能播就行，系统�
 ### 1.1 协商流程
 
 ```text
-server 契约格式 (gRPC ConnectResponse: encoding + channels + sample_rate)
+server 契约格式（ConnectAck：encoding + channels + sample_rate）
     ↓ 全量作为 AAudioStreamBuilder 请求参数
 open stream
     ↓ 回读实际 stream 配置
@@ -28,8 +28,8 @@ open stream
 
 ### 1.2 为什么采样率可以放
 
-- JitterBuffer pull 的是契约采样率的固定数据；AAudio 内部 SRC 只影响系统向 DAC 喂数的节奏，不改变 JitterBuffer 的时钟基准；
-- 采样率漂移被 JitterBuffer 既有水位机制自然吸收（高水位 Drop / 低水位 Fill）， 这本来就是它的职责；
+- 播放窗口 pull 的是契约采样率的固定数据；AAudio 内部 SRC 只影响系统向 DAC 喂数的节奏，不改变播放窗口的时钟基准；
+- 采样率漂移由 ±1% 速率执行器吸收（以 lead 与 target 的差为输入），这本来就是它的职责；
 - 代价：44.1k 契约流在 48k-only 设备上多几毫秒系统内缓冲延迟，可接受。
 
 ### 1.3 为什么编码/声道不能放
@@ -48,7 +48,7 @@ WASAPI playback 使用 `IsFormatSupported` 预检，仅 `FAILED` 视为不支持
 |-------------------|-----------------------------------------------|-------------------------------------------------------------------------------------------|
 | PerformanceMode   | 由播放配置选择 `NONE` / `LOW_LATENCY`；被拒则降级重试一次 | Android 设置「低延迟模式」控制；两者均使用 `SHARED`，不启用 Exclusive。`openStream` 返 `UNAVAILABLE` 时以 `NONE` 重开一次（见下方说明） |
 | SharingMode       | `AAUDIO_PERFORMANCE_MODE_SHARING_MODE_SHARED` | Exclusive 不做（与 Windows 一致）                                                         |
-| framesPerCallback | 0（自适应）                                   | 回调粒度 = 设备原生 burst，JitterBuffer pre-roll 水位计算最准；固定值在部分设备触发双缓冲 |
+| framesPerCallback | 0（自适应）                                   | 回调粒度 = 设备原生 burst，播放窗口 prefill/几何地板计算最准；固定值在部分设备触发双缓冲 |
 | buffer 大小       | 0 = 不设置                                    | 非 0 = 设容量上限（`--playback-buffer-frames`）；容量只是天花板，实际 size 由 AAudio 决定 |
 | Usage             | `AAUDIO_USAGE_MEDIA`                          | 表达媒体播放意图，交系统路由                                                              |
 
@@ -57,7 +57,7 @@ WASAPI playback 使用 `IsFormatSupported` 预检，仅 `FAILED` 视为不支持
 > `AAudioStream_setBufferSizeInFrames` 设的 size，本后端不设置它，只把回读值打进启动日志（`AAudio playback started:
 > ... buffer_size=...`）。逐后端语义见 `audio/playback/audio_playback_config.h`。
 
-延迟大头不在 AAudio：JitterBuffer 深度（默认 30 slots ≈ 109ms@48k，即 30 × 3.646ms/槽）是网络 抖动吸收垫，低延迟开关与日志级别在
+延迟大头不在 AAudio：播放窗口容量（`--jb-capacity-ms`，默认 110ms）是网络抖动吸收垫，低延迟开关与日志级别在
 Android 设置页提供（
 `playback_low_latency` / `log_level` 经 C API 透传）；蓝牙路由（SBC/AAC 编码 100-200ms）为协议 层固有，AAudio 无法改善，UI
 层提示即可。
@@ -70,7 +70,7 @@ Android 设置页提供（
 >
 > **只重试一次，且只对 `UNAVAILABLE`**：格式不符 / 设备已断开不是换性能模式能解决的。降级后
 > `AAudioStream_getPerformanceMode` 回读为 `none`，诊断页的「性能模式」与启动日志都会如实显示，
-> 不需要额外的上报通道。JitterBuffer 也**不需要**因此调整：`sync_geometric_floor()` 用的就是后端回读的
+> 不需要额外的上报通道。播放窗口也**不需要**因此调整：`sync_geometric_floor()` 用的就是后端回读的
 > 实际 burst，设备周期变大 ⇒ 地板自动抬高。
 
 ## 3. 设备路由：跟随系统，不做枚举
@@ -100,7 +100,7 @@ resolve(OUTPUT, nullopt)      -> 系统默认条目（id 为空字符串，不�
 resolve(OUTPUT, "android:N")  -> 直接放行（N = Java 层 AudioManager 的 int id）
 resolve(OUTPUT, 其它格式)     -> DeviceNotFound
 resolve(INPUT, *)             -> NotSupported（capture 未实现，暂不开放）
-default_format(OUTPUT, *)     -> InvalidArgument（client 格式来自 gRPC 契约，不探测）
+default_format(OUTPUT, *)     -> InvalidArgument（client 格式来自 ConnectAck 契约，不探测）
 default_format(INPUT, *)      -> NotSupported（capture backend 未实现）
 ```
 
@@ -153,7 +153,7 @@ Capture:   设备实际格式 → 如实上报为 server 契约 → 全体 clien
 
 - Android 输入流实际格式由设备决定（native 率可能是 16k/44.1k/48k，声道 1/2，格式 I16）， **必须回读实际格式并如实上报**为
   server 运行时契约 （同 WASAPI capture 在 `config.format == nullopt` 时的行为）；
-- server 侧 packetizer/JitterBuffer/MTU 几何全部从实际格式推导，AAudio 内部 SRC 会导致时钟与字节对不上——capture
+- server 侧 packetizer/播放窗口/MTU 几何全部从实际格式推导，AAudio 内部 SRC 会导致时钟与字节对不上——capture
   不接受任何隐式系统转换。
 
 ### 4.2 范围
@@ -238,7 +238,7 @@ RT 回调契约与 WASAPI 完全一致：不加锁、不分配、不做 IO、不
 - Android `AudioDeviceManager` 最小实现（第3.2节）；
 - 两个 factory + `aqua_core/CMakeLists.txt` 的 `ANDROID` 门控接线；
 - android-arm64 preset 编译验证 + Windows 零回归；
-- 真机链路验证（Wi-Fi → gRPC → Heartbeat/ACK → pre-roll → 出声）。
+- 真机链路验证（Wi-Fi → TCP 控制面 → Heartbeat/ACK → pre-roll → 出声）。
 
 capture 侧（第4节）无专属代码，全部依赖现有抽象的既有兜底 （`DeviceNotFound` / `PermissionDenied` / `NotSupported`）。
 

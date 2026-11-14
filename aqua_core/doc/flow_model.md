@@ -1,39 +1,41 @@
 # 流程模型
 
-> **v2 说明**：控制面已换成自有 TCP 二进制协议（无 gRPC/protobuf），服务端地址模型收敛为"每族一个地址、两条面各一个端口"。本文中若出现 `gRPC` / `--rpc-ip` / `--udp-ipv4` / `--udp-advertise-*` / "按族分槽通告"，以 `network_design.md`、`protocol.md`、`modules/control.md` 为准。
+> reflect 说明：控制面是自有 TCP 二进制协议（无 gRPC/protobuf），控制面与数据面共用同一数字端口、
+> 按地址族各一条 socket。细节以 `architecture.md`、`protocol.md`、`modules/control.md` 为准。
 
 端到端时序：连接建立、稳态、故障与关闭。状态机与 stop 顺序见 `threading_and_lifecycle.md`。
 
 ## 1. 连接建立
 
 ```text
-Client                              Server
-   │── gRPC Connect(client_name) ───►│  创建 Session(Created)，返回
-   │                                 │  session_id + udp/udp6 两个槽 + format + F
-   │◄── ConnectResponse ─────────────│
-   │  按自己的族选槽（v4→udp，v6→udp6）；槽不存在 = 该族不被服务 → 硬失败
-   │  校验格式 / F / 端口；槽值是 wildcard sentinel 时回退到 rpc_ip
+Client                                Server
+   │── TCP Connect(name, capabilities, │  建 Session，协商/复用它要的那条流
+   │      desired + acceptable) ──────►│  （校验能力 → join/新建 → 分配 stream_id + SSRC）
+   │◄── ConnectAck(实际 profile) ──────│  session_id + udp_port + format + F +
+   │     或拒绝(reason + server_can)   │  codec + packet_us + 实际码率
+   │  数据面地址 = 控制连接的远端地址   │
+   │  端口 = ack.udp_port（不可推导）   │
    │                                 │
-   │── UDP heartbeat(session_id) ──►│  on_heartbeat(id, sender, family)：
-   │                                 │  首包记 NAT endpoint + 族，置 Connected，
-   │◄── UDP HeartbeatAck ──────────│  刷新 last_seen；之后续命只跟随 endpoint
-   │                                 │  （每包回 ACK，且只从收到包的那条 socket 回，
-   │                                 │   不碰 last_seen）
+   │── UDP heartbeat(session_id) ────►│  首包确定 association：记 NAT endpoint + 族，
+   │◄── UDP HeartbeatAck ────────────│  只从收到包的那条 socket 回
    │                                 │
-   │◄════ UDP Audio datagrams ═══════│  之后持续广播到 Connected session
+   │◄════ UDP Audio datagrams ════════│  只发给绑定了该 stream_id 的 session
 ```
 
 要点：
 
-- gRPC 建/删 session、下发参数，并经 proto Keepalive 探活（session 存活由它刷新）；音频在 UDP 数据面，UDP heartbeat 只维持 NAT 映射与漫游 endpoint 更新，不续存活。
+- 控制面是自有 TCP 二进制协议：Connect / Disconnect / Keepalive / Error；**媒体不经控制面**。
+- session 存活由 proto Keepalive 刷新（TCP）；UDP heartbeat 只维持 NAT 映射与漫游 endpoint，
+  不参与存活判定。
 - heartbeat 之前 session 处于 `Created`，没有可信 UDP endpoint，server 不会向它广播。
-- client 的 UDP remote 取自 ConnectResponse 中**自己族**的槽（`udp` / `udp6`）；槽值是 wildcard sentinel 时回退到 gRPC 的 `rpc_ip`（端口仍用响应中的端口）。槽不存在即该族数据面不被服务，Connect 直接失败（不静默回落到另一族）。
+- 客户端只按应答建链路：格式、F、SSRC、端口全部用 ack 的值，不自行推导；拒绝是结构化的
+  （`reject_reason` + 人类可读 detail + `server_can`）。
 
 ## 2. 稳态
 
 ```text
-Server: capture → packetizer → SPSC queue → dispatcher → UDP broadcast
-Client: UDP receive → JitterBuffer::push ; playback 回调 → JitterBuffer::pull
+Server: capture → 共享 PCM（block ring / 帧队列）→ 每流 packetizer+编码器 → 分片 → dispatcher → 按 stream_id 扇出
+Client: UDP receive → 重组（ssrc,timestamp）→ PacketStore::push ; 设备回调 → pull_playback → PlayoutController
 
 heartbeat 首包建连（首个有效 ACK 确定 association）；之后 heartbeat 每 1s 一次做 NAT 映射 + endpoint 续命，server 每包回 ACK；
 session 存活由 proto Keepalive（1s/800ms）刷新 last_seen
@@ -77,8 +79,9 @@ client 侧的失败在进候选链之前先分类（`PlaybackManager::restart_on
 由路径 1 之外既有的"静默死流"兜底在下一个 tick 重新驱动。capture 侧无 settle 预算（见
 `playback_switching_design.md` 第16.3节、`capture_switching_design.md` 第4节）。
 
-client 侧间隙由 JitterBuffer 水位机制吸收；server 侧间隙表现为 packet gap，由对岸 client 的 JitterBuffer 饥饿路径吸收。 seq
-与会话都不重置。
+切换期间的空隙由播放窗口吸收：窗口内的缺包走掩盖（PCM 重复+衰减 / Opus PLC），水位偏差由目标
+（tail/stall 预测）与 ±1% 速率执行器缓慢修正；窗口外的迟到批次由 store 的 backward reanchor 重新锚定。
+seq 与会话都不重置。
 
 ## 4. 故障路径总表
 
@@ -100,9 +103,13 @@ client 侧间隙由 JitterBuffer 水位机制吸收；server 侧间隙表现为 
 ## 5. 关闭
 
 ```text
-Client: grpc.stop_keepalive() → playback.stop() → udp.stop() → gRPC Disconnect(best-effort)
-Server: capture.stop() → cancel reaper → dispatcher.stop()+join
-        → udp.stop() → grpc.shutdown()+join → sessions.clear()
+Client: stop_keepalive() → 取消设备事件合并窗口 → playback.stop() → udp.stop()
+        → TCP Disconnect(best-effort；控制面/UDP 已判死则跳过)
+Server: control.shutdown()+join（先停止接受连接与信令）→ 取消 reaper
+        → dispatcher.stop() → udp.stop() → capture.stop() → sessions.clear()
 ```
+
+顺序理由（architecture.md §11）：先停控制面，teardown 窗口里就不会有新客户端拿到一条
+永远没有音频的会话；发送侧先于采集停止，数据面不会比会话活得更久。
 
 原则：先停消费端/生产端，再停网络，最后清控制面，避免 teardown 与 RT 回调交叠（见 `threading_and_lifecycle.md` 第7节）。

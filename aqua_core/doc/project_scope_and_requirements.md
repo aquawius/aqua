@@ -20,12 +20,11 @@
 | 1 | 本文 | 阶段、退出判据、全局不变量、模块职责 |
 | 2 | `AGENT.md` | Agent 的工作方式、红线、构建验证纪律 |
 | 3 | `architecture.md` | reflect 的架构定稿：分层、控制/媒体面、播放链、线程与所有权 |
-| 4 | `doc/` 下的专题文档 | 协议、线程、诊断、设备切换等细节（部分仍是 master 描述，见下） |
-| 5 | `architecture_v4_proposal.md` | 历史提案，结论已并入 `architecture.md` |
+| 4 | `doc/` 下的专题文档 | 协议、线程、诊断、设备切换等细节 |
 
-> `master` 时代的专题文档（`buffer_design.md`、`jitter_buffer_control_design.md`、
-> `protocol.md` 的部分章节）描述的是 master 行为；在逐模块 review 更新之前，
-> 不要用它们判断 reflect 的代码。
+> `master` 时代的 JitterBuffer 设计三件套（`buffer_design.md`、
+> `jitter_buffer_control_design.md`、`modules/jitter_buffer.md`）已随 JitterBuffer 删除；
+> 当前播放链路以 `architecture.md` §8 与 `modules/playback.md` 为准。
 
 发现专题文档与代码不一致时：先记进 `core_review_findings.md`，不要在会话里口头结论。
 

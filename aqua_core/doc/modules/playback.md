@@ -19,7 +19,7 @@ span<byte> output -> 返回实际写入的 frames
 ```
 
 backend 必须把未写入区域按 **会话编码的静音字节**补齐（不是一律清零：`PCM_U8` 是 `0x80`），统一经
-`AudioFormat::silence_byte()` 取规则、由 `audio/public/audio_fill_silence.h` 的 `fill_silence_tail()` 完成 （WASAPI 与
+`AudioFormat::silence_byte()` 取规则、由 `aqua/audio/playback/fill_silence.h` 的 `fill_silence_tail()` 完成 （WASAPI 与
 AAudio 共用），并保证 `stop()` 返回后不再调用回调。与 `AudioCapture` 一样，控制 API 只能由控制线程调用， 禁止在回调内调用
 `start()` / `stop()`。
 
@@ -57,10 +57,11 @@ ClientRuntime --> PlaybackManager --> AudioPlayback --> WASAPI / AAudio
 
 ## Client 接线
 
-`ClientRuntime` 把 `ConnectResponse` 下发的格式强制写入配置：
+`ClientRuntime` 把 `ControlClient::connect()` 返回的 `ConnectResult.audio_format`（= 该条流的实际格式）
+强制写入配置：
 
 ```text
-ConnectResponse.audio_format
+ConnectResult.audio_format
         ↓
 AudioPlaybackConfig.format
         ↓
@@ -106,7 +107,13 @@ stream 配置校验通道/编码）；`framesPerCallback = 0` 自适应设备 bu
 Aqua 的 playback 产品契约不使用 Windows Exclusive。不要为降低几毫秒在 backend 中引入第二套共享模式/时钟模型——那会改变
 现有的回调与生命周期假设。
 
-## 与 JitterBuffer 的关系
+## 与播放窗口的关系
 
-WASAPI / AAudio 回调拿到 `output` 后直接调用 `ClientRuntime::pull_playback()`，最终落到 `JitterBuffer::pull()`。中间没有
-额外 ring buffer，也没有第二个水位。
+WASAPI / AAudio 回调拿到 `output` 后直接调用 `ClientRuntime::pull_playback()`，中间**没有**额外 ring buffer，
+也没有第二个水位。pull 自下而上的固定顺序（architecture.md §8.2）：
+
+```text
+PacketStore 取 N 帧 → 解码/几何校验 → 缺帧掩盖 → splice 淡化 → 速率重采样 → 端点格式映射 → 设备写入
+```
+
+各层的所有权与状态机见 `architecture.md` §8；`PlaybackManager` 只负责设备与流的生命周期，不碰媒体时间线。

@@ -5,14 +5,15 @@ CLI `server` / `client` 每秒打印一行诊断（`--log-level debug`/`trace` �
 
 ```text
 Server diag: state{...} audio{...} capture{...} pktz{...} queue{...} dsp{...} net{...} sess{...}
-Client diag: state{...} net{...} jb{...} jc{...} pb{...} stream{...}
+Client diag: state{...} net{...} po{...} pb{...} stream{...}
 ```
 
 每个诊断量按**模块**聚合成紧凑块，外层由 `SnapshotLine` 包成 `module{...}`。
 块内是 `k=v` 空格分隔的键值对；块名与渲染方法见 第8节，各字段速查见 第7节。
 读行时的直觉顺序：**state**（整体活着吗）→ **net**（链路通不通、有没有丢/错）→
-**jb**（缓冲水位/目标/重锚定/欠载，音质第一现场）→ **jc**（目标为什么是这个值）→
+**po**（播放窗口：lead/目标/重锚/缺失/掩盖，音质第一现场）→
 **pb** / **stream**（播放侧是否真的在出声、有没有 xrun）。
+"目标为什么是这个值"在快照的 `playout_decision` 组里（见 4.1），CLI 行不重复渲染。
 
 > 这一行只在 **log level = debug / trace** 时打印。生产/Release 现场若只看
 > info 及以上，看不到它——但 Android 侧的 JNI 诊断（读同一份快照）始终可用。
@@ -26,7 +27,7 @@ Client diag: state{...} net{...} jb{...} jc{...} pb{...} stream{...}
 ```text
 state{running}
 net{rx=..., tx=...}
-jb{water=..., used=...}
+po{lead=..., tgt=...}
 ```
 
 ### Counter
@@ -94,7 +95,7 @@ CLI 侧这套 `T/D/R` 由 `RateCounter`（见 第8节）维护；`SnapshotLine::
 
 ### 1.3 读"年龄"之前先看 `anchored`
 
-`jb{anchored=0}` 表示播放头**还没锚定**（pre-roll / 未达到 startup 水位）。此时
+`po{anchored=false}` 表示播放头**还没锚定**（pre-roll / 未达到 startup 水位）。此时
 `play_age` 与 `arr2spk` **恒为 0**——那是"还没有数据"，不是"0ms 延迟"。
 实测启动阶段首个有效样本的 `play_age` 可达 ~900ms（设备打开 + pre-roll 期间积压的音频），
 所以任何平均值都必须跳过启动窗口；脚本 `e2e_latency.ps1` 默认 `-SkipStartupSec 5`。
@@ -123,16 +124,14 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 - UDP rx/tx packets/bytes/error/drop
 - Heartbeat ack count/miss/age
 - malformed / wrong-session / unexpected-sender
-- JitterBuffer water / used / capacity
-- push accepted/rejected + late/busy/invalid/sanity
-- pull calls/frames/silence
-- Fill/Drop episodes 与 skipped slots
-- reanchor request/cancel/apply/sanity reject
-- 接收序列缺口（`rx_audio_sequence_gap_events` / `missing_frames`：对端丢包或重排的规模）
-- 观测层（`JitterEstimator`）：`jit_ms` / `base_ms` / `transit_ms` / `reordered` / `duplicate` / `late`
-- 欠载与掩盖：`underrun_events` / `underrun_frames` / `underrun_ratio` / `max_underrun_run`、
-  `concealed_slots` / `concealed_saturated_slots`、以及迟到但有用的包 `late_useful_packets`
-- playback callback pull 统计
+- 播放窗口（`po`）：容量/槽时长、lead 与 target、重锚次数与原因、缺失/迟到/窗外
+- 拉取：`pull` / `pf` / `sil`（次数 / 帧 / 静音帧）
+- 掩盖：`plc` / `fill` / `plc_fail` / `dec_fail` 与 `uratio` / `fduty`
+- 接收序列缺口（`gap_ev` / `gap_fr`：对端丢包或重排的规模）
+- 观测层（`JitterEstimator`）：`jit` / `base` / `tr` / `trlvl` / `reord` / `dup` / `late`
+- playout age：`play_age` / `play_age_p99` / `arr2spk`（到达→开播 / 到达→出声）
+- lead 趋势：`lead_slope` / `span` / `slope_n`
+- playback callback pull 统计（`pb`）
 
 ### 4.0 lead 趋势（`lead_trend` 组，S3）
 
@@ -153,41 +152,27 @@ CLI main 使用 1s diagnostics timer。额外有 500ms control poll：检测 run
 - **零丢包 + 斜率恒定** → 时钟漂移（该换连续速率执行器，S5）；
 - **斜率≈0 + 残差大** → 槽级修正的呼吸（同上）；
 - **斜率负 + `underrun_events` 同步增长** → 网络丢包或源暂停（S6 之后源暂停不再计 underrun，就能彻底分开）。
-### 4.1 决策层观测（`jitter_control` 组）
+### 4.1 决策输入（`playout_decision`）
 
-上面那批是"结果与累计计数"；这一组是"决策与阈值"，回答 **为什么** target / 水位 / 掩盖是现在这样。三部分来源不同：
+`po` 给的是结果；`playout_decision` 回答"target 为什么是这个值"（C API / GUI 读快照字段，
+CLI 行不单独渲染）：
 
-| 来源                                     | 字段                                                                                                                                                                                             | 用途                             |
-|------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------|
-| TargetController（决策层，仅自适应模式） | `adaptive`、`desired_slots`、`min_slots`、`max_slots`、`margin_source`、`path`、`floor_bound`、`cap_bound`、`underrun_penalty`、`dwell_remaining_ms`、`fall_room_slots`（另有 `geometric_floor_slots` 只供 CLI/离线诊断，不进 C 边界，App 侧不可见） | target 为什么涨 / 跌 / 不动      |
-| JitterEstimator（观测层尾部）            | `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`                                                                                                                      | 断流侧：门剔除次数与近期最坏间隙 |
-| JitterBuffer（执行层）                   | `band_warning_low`/`band_normal_low`/`band_normal_high`/`band_warning_high`、`conceal_run_slots`、`underrun_run_slots`                                                                           | 阈值与"此刻在发生什么"           |
+| 字段 | 含义 |
+|---|---|
+| `adaptive` | 是否跟随实测抖动（`--jb-fixed-target` 时为 false，target 固定 4 槽） |
+| `geometric_floor_slots` | 一次设备回调 + 一个 10ms 采集块折合的槽数，target 的无条件下限 |
+| `tail_p99_ms` / `tail_samples` | 尾部到达偏差的 P99；`<0` = 窗口未满（冷启动门，抖动项按 0 计） |
+| `stall_events` / `stall_peak_ms` / `last_stall_gap_ms` / `arrival_interval_ms` | 断流侧：门剔除次数、近期最坏间隙、最近到达间隔 |
 
-判读入口（三个最常用的组合）：
+判读入口：
 
-- `desired_slots != target_slots` → 本拍 target 被限速 / 涨后锁跌 / 风暴冻结按住，看 `path` 与 `dwell_remaining_ms`；
-- `floor_bound=1` → 算出来的余量不够、靠下限（几何地板或欠载反馈）托住；`cap_bound=1` → 顶到 2/3 结构上限；
-- `stall_peak_ms` 大而 `estimator_jitter_ms` 小 → 缺口是"断流尾部被门剔除"，该调 stall 峰值上限而不是 k。
+- `po.tgt` 贴到容量 2/3 附近 → 抖动/断流信号把 target 顶住了，先看 `stall_peak_ms` 与
+  `tail_p99_ms` 谁在贡献；
+- `tail_p99_ms < 0` → 窗口未满，target 贴几何地板是预期行为；
+- `po.ratio` 长期偏离 1.0 → 两端时钟漂移由速率执行器吸收；持续顶到 ±1% 说明漂移超出执行器范围。
 
-字段语义与调整方向见 `jitter_buffer_control_design.md` 第5节；日志侧的对应点位见 `modules/observability.md`。 Android 侧这一组经
-`aqua_jitter_control_stats_t` 下发。主页按 **模块**分卡（每张卡只放自己模块的量，不跨模块借字段）：
-
-| 卡片       | 归属模块             | 取自本组的字段                                                                                                                         |
-|------------|----------------------|----------------------------------------------------------------------------------------------------------------------------------------|
-| 连接       | heartbeat / session  | —                                                                                                                                      |
-| 传输       | UDP 数据面           | —                                                                                                                                      |
-| 网络抖动   | JitterEstimator      | `stall_events` / `stall_peak_ms` / `last_stall_gap_ms` / `arrival_interval_ms`                                                         |
-| 缓冲       | JitterBuffer（机械） | `band_*`                                                                                                                               |
-| 自适应缓冲 | TargetController     | `adaptive` / `desired_slots` / `min_slots` / `max_slots` / `margin_source` / `path` / `floor_bound` / `cap_bound` / `underrun_penalty` |
-| 播放输出   | 播放后端 + JB 输出   | —（用 JB 的 `pull_*` 与 `consecutive_silence_frames`）                                                                                 |
-| 音质       | JB 听感结果          | `conceal_run_slots` / `underrun_run_slots`                                                                                             |
-
-两处口径容易看混，卡片已刻意分开：
-
-- **静音**只出现在「播放输出」（`pull_silence_frames`，时间轴修正吐出来的静音）， **不**
-  出现在「音质」——音质只统计"没数据可用"的欠载与掩盖；
-- **`pull_*` 与 playback 的 `pull_*` 是同一批 pull 在两个层次各记一次**（JB 在 `pull()` 内自记，ClientRuntime
-  在调用处再记），数值相同，UI 统一用 JB 侧那一份。
+Android/C API 的旧 `jitter_control` 组仍按旧字段名映射（值来自本组或 0），属于 GUI/Android
+收敛时的遗留，CLI 行不出现。
 
 ### 4.2 播放设备切换的提示判据（Android）
 
@@ -422,46 +407,24 @@ dispatcher drain 调用中的最大发包数，追赶路径每次调用至多发
 （消掉"base=0 是没建立还是真为 0"的歧义），`rx_consec` 连续收包错误数
 （>0 = 接收路径正在 5→250ms 退避，是直接的延迟贡献项），`rx_ecode` 最近一次
 收包错误原始码（"对端发包超大 / 本地收缓冲溢出 / socket 真死"三种处置完全不同，
-混在一个 `rxerr` 里分不出来），`udp_fam` 数据面实际族，`sentinel` 服务端是否
-通告了通配地址（是 = 数据面复用控制面地址），`learned` **实际对端**
-（观测值，可能与通告地址不同；空 = 尚未学到）。
+混在一个 `rxerr` 里分不出来），`udp_fam` 数据面实际族，`sentinel` **恒 false**
+（旧协议的通配回落已删除，字段仅为 C API 兼容保留），`learned` **实际对端**
+（控制连接推导出的数据面目标；空 = 尚未学到）。
 
-**jb**（抖动缓冲）：`water` 水位 (0~1)，`used` 已用/容量槽，`lead` lead 槽 (ms)，
-`tgt` 目标槽 (ms)，`play` 播放序列号，`high` 最高收到序列号，
-`reanc`/`req`/`canc`/`san` 重锚定次数/请求/取消/合理性拒绝，
-`pend` 是否挂起，`tgtseq` 目标序列，`csil`/`msil` 连续/最大静音帧，
-`ep` 当前情节（none/filling/dropping），`push_ok`/`push_rej` 接受/拒绝，
-`late`/`busy`/`inv`/`sanity` 迟到/槽忙/非法/合理性拒绝，
+**po**（播放窗口）：`on` 是否已建立，`anchored` 播放头是否锚定（false 时 `play_age`/`arr2spk`
+恒 0 = 还没有数据，不是"0ms 延迟"），`cap` 容量槽，`lead` 当前 lead 槽(ms)，`tgt` 目标槽(ms)，
+`lead_slope`/`span`/`slope_n` lead 趋势（ms/min、窗口极值、样本数），`play` 播放序列号，
+`epoch` 重锚代次，`reanc` 重锚次数（T/D/R），`ratio` 速率执行器倍率（1.0 = 不修正），
+`lstart`/`lskip` 开播深度/跳过的槽（整段会话恒定），`lp50`/`lp99`/`lover` lead 分位数与
+超双倍 target 次数，`fwd` 稳态前推次数（正常恒 0），`tgt_chg` target 变更次数，
+`play_age`/`play_age_p99`/`play_age_max` 到达→开播（ms），`arr2spk` = `play_age` + 端点缓冲，
+`dec_us`/`dec_p99_us`/`dec_max_us` 解码耗时（PCM 恒 0），
 `pull`/`pf`/`sil` 拉取次数/帧/静音帧，
-`fill_ep`/`fill_sl` 填充情节/修正槽，`drop_ep`/`skip` 丢弃情节/跳过槽，
-`splice` crossfade 拼接次数（splice 关时恒 0；看速率判断拼接频率），
-`und_ev`/`und_fr`/`uratio`/`max_und_latch` 欠载事件/帧/比例/最大连续槽（前三个是速率，最后一个是历史最大值），
-`conceal`/`csat` 掩盖槽/饱和，`fu` 迟到有用包，`fduty`/`dduty` 填充/丢弃占空比。
-第二轮（2026-10-19）：`oldest` **本场（或上次重锚）以来见过的最旧已收序列**
-（单调跟踪、只减不增）。⚠️ 它**不是**"当前仍在缓冲里的最旧槽"——ring 淘汰旧槽时
-不会回写它，所以 `high − oldest` 是**会话跨度**而不是占用（30 槽的缓冲会算出
-几百槽）。要看"领先区间里有多少洞"，用 `lead − used`（区间空洞），
-不要用 `high − oldest`；`conceal_on`/`conceal_max` 掩盖开关与上限
-（`conceal=0` 时分不清"没触发"还是"功能根本没开"），`splice_on`/`splice_xf`
-拼接开关与 crossfade 长度，`startup` 启动预填充槽数，`init_tgt` 启动初始 target。
-第三轮（2026-10-20）：`reanc_drop` 累计被 reanchor 丢弃的**已就绪**槽
-（"这次重锚吃掉了 N×F 帧音频"；此前只在 `AQUA_CLIENT_RT_DEBUG_LOG` 下统计，
-Release 完全看不见），`reanc_drop_last` 最近一次丢弃量，`reanc_why` 最近一次
-原因（`1`=缺口断裂 / `2`=启动前远超前 / `3`=Hold 卡死兜底）。
+`miss` 缺失槽，`late` 迟到，`oow` 窗外，`plc`/`plc_fail` Opus PLC 槽/失败，
+`fill`/`fill_duty` PCM 填补槽/占空比，`dec_fail` 解码失败槽，`uratio` 欠载比例。
 
-**jc**（抖动控制层，全部仪表）：`adaptive` 自适应开关，`desired` 期望槽，
-`tailm` 抖动项（槽），`p99` 尾部 P99 (ms)，`tsamp` 窗内样本数（<128 则 P99 无效），
-`min`/`max` 最小/最大槽 (ms)，`geo` 几何地板槽 (ms)，`src` margin 来源
-（`tail_p99`/`stall_peak`），`path` 目标路径（`steady`/`rise`/`fall`/
-`dwell_lock`/`storm_hold`/`deadband`/`no_time_base`），`fl_b`/`cap_b` 地板/上限夹住，
-`pen` 欠载惩罚，`dwell` 剩余停留 ms，`fall` 下落余量槽，
-`stall`/`peak`/`lastgap`/`arr` stall 事件/峰值/最近间隔/到达间隔，
-`bw_lo`/`bn_lo`/`bn_hi`/`bw_hi` 水位带（槽），`crun`/`urun` 掩盖/欠载连跑。
-第二轮（2026-10-19）：`eff_min` **真正生效的下限** = min_target + trunc(欠载惩罚)
-（没有它，"target=7" 无法拆解成"配置写 3 + 惩罚 4"），`storm` 当前是否处于风暴
-保持态（逐拍量，1Hz 采样撞不上 `path=storm_hold`），`stall_m` 峰值项本轮给了几槽
-（`src` 只说 margin 谁赢，输的那一项的量级此前不可见），`stall_cap` 峰值项上限，
-`fall_rate` 跌侧限速速率（解释"这一拍为什么只降一格"）。
+"目标为什么是这个值"看 `playout_decision`（4.1）；旧 `jb`/`jc` 组已删除，C API 的旧字段
+仍按名字映射（Android/GUI 收敛时移除）。
 
 **pb**（播放）：`running` 是否运行，`pstate` 播放状态，`err` 最近音频错误，
 `pull`/`pf`/`sil` 拉取次数/帧/静音帧。
@@ -547,6 +510,6 @@ Server diag: state{state=true sess=0 udp=50051} audio{capture=true ...} capture{
 ```
 
 ```text
-Client diag: state{state=true route=follow_system ...} net{rx=685/343/275.8 ... jit=0.40 ...} jb{water=0.10 ... fill_ep=0/0/0.0 ... drop_ep=1/0/0.0 ...} jc{adaptive=true desired=4 ...} pb{running=true ...} stream{backend=wasapi ... xrun=0/0/0.0}
+Client diag: state{state=true route=follow_system ...} net{rx=685/343/275.8 ... jit=0.40 ...} po{on=true anchored=true cap=55 lead=10(20.0ms) tgt=11(22.0ms) play=4920 epoch=0 reanc=0/0/0.0 ratio=1.00000 ...} pb{running=true ...} stream{backend=wasapi ... xrun=0/0/0.0}
 ```
 

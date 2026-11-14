@@ -10,7 +10,7 @@
 
 ## 设计职责
 
-这一层只定义 **音频字节的含义**与 **跨层错误词汇**，不关心 UDP、JitterBuffer、设备或线程。
+这一层只定义 **音频字节的含义**与 **跨层错误词汇**，不关心 UDP、播放窗口、设备或线程。
 
 ## AudioFormat
 
@@ -46,7 +46,7 @@ udp_config.h 的产品常量（PCM 2 ms / Opus 5 ms）；帧长本身不是配�
 `duration_ms(frame_count)` 是"每帧多少毫秒"的公共口径（诊断也从这里取，不再各处内联算式）。
 
 `silence_byte()` 是 **静音字节规则的唯一来源**：`PCM_U8` → `0x80`（偏置），其余编码 → `0x00`。所有补静音路径 （WASAPI / AAudio
-回调的未写入尾部、JitterBuffer 的静音填充）都必须经它取值；`audio/public/audio_fill_silence.h`
+回调的未写入尾部、播放窗口的静音填充）都必须经它取值；`audio/playback/fill_silence.h`
 的 `fill_silence_tail()` 是两个后端共用的尾部补静音封装。
 
 ## AudioFrame
@@ -55,9 +55,9 @@ udp_config.h 的产品常量（PCM 2 ms / Opus 5 ms）；帧长本身不是配�
 
 - Packetizer sink 回调期间指向 packetizer 的 pending buffer；
 - UDP 解码后指向接收缓冲区；
-- JitterBuffer `push()` 期间作为输入视图。
+- `PacketStore::push()` 期间作为输入视图。
 
-因此接收方若需跨回调保存必须复制。JitterBuffer 会把 payload 拷进自己预分配的 slot。
+因此接收方若需跨回调保存必须复制。PacketStore 会把 payload 拷进自己预分配的槽。
 
 ## AudioBlock
 

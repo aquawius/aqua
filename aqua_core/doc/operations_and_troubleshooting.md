@@ -1,41 +1,46 @@
 # 运维与故障排查
 
-> **v2 说明**：控制面已换成自有 TCP 二进制协议（无 gRPC/protobuf），服务端地址模型收敛为"每族一个地址、两条面各一个端口"。本文中若出现 `gRPC` / `--rpc-ip` / `--udp-ipv4` / `--udp-advertise-*` / "按族分槽通告"，以 `network_design.md`、`protocol.md`、`modules/control.md` 为准。
+> 控制面是自有 TCP 二进制协议（无 gRPC/protobuf），控制面与数据面共用同一数字端口、按族各一条 socket。
+> 细节以 `protocol.md`、`modules/control.md` 为准。
 
 ## 1. Client 连不上
 
 先看：
 
 ```text
-gRPC connect
-ConnectResponse valid?
-UDP remote configured?
+TCP connect（控制面 127.0.0.1:50051 之类）
+ConnectAck 成功？（拒绝会带 detail + reason + server_can）
+数据面目标 = 控制连接的远端地址 + ack.udp_port
 UDP receive started?
 Heartbeat ack count/misses
 ```
 
-若 gRPC 成功、Heartbeat 连续 miss=3：问题通常在 UDP 路径、防火墙、advertised address 或目标 endpoint，而不是 JitterBuffer。
+若 TCP 成功、Heartbeat 连续 miss 达阈值：问题通常在 UDP 路径、防火墙、端口
+（`--udp-force-port` 是否指错）或目标端点。控制面存活由 TCP Keepalive 负责，
+与 UDP heartbeat 是两条独立的判定。
 
 ## 2. Client 有连接但没声音
 
 按顺序看：
 
-1. `playback_running`
-2. `audio_error`
-3. Server `frames_broadcast`
-4. Client UDP `rx_packets/rx_bytes`
-5. `udp_audio_payload_mismatches`
-6. `jb_push_accepted`
-7. `jb_pull_silence_frames`
-8. Jitter `water/used/capacity`
+1. `pb.running` / `pb.pstate`
+2. `pb.err`
+3. Server `dsp.bc` / `dsp.pub`（是否真在发）
+4. Client `net.rx` / `net.rxB`
+5. `net.plm`（payload 尺寸不匹配）
+6. `po.on` / `po.anchored`
+7. `po.miss` / `po.oow` / `po.late`
+8. `po.lead` / `po.tgt` / `po.cap`
 
 ### 常见解释
 
-- `rx=0`：先查 UDP。
-- `rx>0` 但 `push_ok=0`：查 payload geometry/sequence/slot collision。
-- `push_ok>0` 但长期 `silence_frames≈pull_frames`：查 pre-roll、水位、缺帧或 playback callback。
-- `water` 长期 > 90%：发送快于消费或时间线失配，观察 Drop/reanchor。
-- `water` 长期 < 30%：网络供给不足或播放消费快于接收，观察 Fill/缺帧静音。
+- `rx=0`：先查 UDP（族、端口、防火墙）。
+- `rx>0` 但 `plm>0`：payload 几何与握手不符（换 codec/F 后对端没按 ack 建链路）。
+- `anchored=false` 长期不变：攒不够 prefill（`po.tgt` 未满足），或者包全被 store 拒绝
+  （看 `oow`/`late` 是否在涨）。
+- `anchored=true` 但 `sil≈pf`：播放窗口没有可用槽——查服务端是否在发、`miss` 是否持续增长。
+- `lead` 长期贴 `cap`：消费慢或时间线失配，看重锚（`reanc`）与速率倍率（`ratio`）。
+- `lead` 长期贴 0：供给不足，看 `miss` / `uratio`。
 
 ## 3. 高负载下丢包
 
@@ -46,22 +51,27 @@ Server 重点观察：
 - dispatcher encode/dispatch failures
 - UDP tx dropped / enqueue failures
 
-Capture RT 到 network worker 中间只有有界 queue；它满时丢最新 frame，这是有意的 backpressure policy。不要因此把 Server  
+Capture RT 到 network worker 中间只有有界 queue；它满时丢最新 frame，这是有意的 backpressure policy。不要因此把 Server
 queue 当作网络 jitter buffer。
 
-## 4. JitterBuffer 问题
+## 4. 播放窗口问题
 
-优先打开 Debug，再短时间开启 RT debug log。重点关注：
+优先打开 Debug，必要时用 `--jb-trace --log-level trace --log-file <path>` 采逐包语料
+（约 200 行/s @Opus 5ms、500 行/s @PCM 2ms）。重点关注：
 
 ```text
-pre-roll anchor
-FILL enter/complete
-DROP enter/complete
-REANCHOR request/apply/cancel
-slot busy / late / sanity reject
+po.anchored / po.tgt / po.lead
+po.miss / po.oow / po.late / po.plc / po.fill / po.uratio
+po.epoch / po.reanc / po.ratio / po.fwd
 ```
 
-长期记录 RT debug 日志会改变 timing，不应作为性能基线。
+- `po.oow` / `po.late` 增长 + `epoch` 增长：到达流与播放头错位（服务端停顿后回补、
+  或时间戳跳变），窗口外重锚在兜底；
+- `po.plc` / `po.fill` 增长但 `po.miss` 不涨：掩盖在工作，属正常恢复；
+- `po.ratio` 长期偏离 1.0：两端时钟漂移由 ±1% 速率执行器吸收；顶到边界说明漂移超范围；
+- `po.fwd` 非 0：播放头被前推（正常应恒 0），查 restart/重锚路径。
+
+长期记录逐包 trace 会改变 timing，不应作为性能基线。
 
 ## 5. 地址问题
 
@@ -71,44 +81,17 @@ IPv6 一律使用：
 [addr]:port
 ```
 
-内部 `parse_ip_address()` 只接受 IP literal，不解析主机名。CLI client 的 `--rpc-ip` 明确拒绝 unspecified address 和非  
-IP 主机名；CLI server 的 `--rpc-ip`（控制面绑定）、`--udp-ipv4` / `--udp-ipv6`（数据面绑定）允许 wildcard，但  
-`--udp-advertise-ipv4` / `--udp-advertise-ipv6`（client 实际拨号目标）必须是**具体**地址、且必须与对应绑定地址**同族**；  
-通告缺失时槽值跟随对应族的绑定地址（绑定为通配则下发 sentinel，client 回退到 gRPC 连接所用的地址）。
+内部 `parse_ip_address()` 只接受 IP literal，不解析主机名。CLI client 的 `--rpc-ip` 必须是
+**具体**地址；CLI server 的 `--ipv4` / `--ipv6` 允许通配（`none` = 关闭该族），控制面与数据面
+共用同一组绑定地址。
 
-### 控制面通、数据面无 ACK：先查地址族
-
-症状：client 报 `gRPC: connected to ...` 之后 3 秒（或 5 秒）以 `no heartbeat ACK for N consecutive intervals`  
-进入 Degraded；server 侧只剩一条逐族告警 `UDP receive health: no heartbeat on v6 for N consecutive tick(s)
-while M session(s) of that family are waiting ... - rx(v4)=... waiting(v4)=... waiting(v6)=...`，看不到任何"拒绝"。
-
-告警**按族**给出结论（v4 / v6 / 族未定三桶），所以"哪一族死了"不用再自己比对；它同时打印该族的  
-`rx` 与 `waiting`，用来区分"没人在等"（waiting=0，不告警）与"有人在等却收不到"（真故障）。
-
-先按**地址族**排查，再查防火墙：
-
-```text
-1) 服务端这行诊断说了什么？
-   served=v4+v6 → 两族数据面都在服务，去查防火墙 / 路由 / NAT
-   served=v4    → 只有 IPv4 被服务：v6 客户端会在 Connect 期被拒（FAILED_PRECONDITION），
-                  若它却"连上了"，说明它其实是从 v4 来的（IPv6 客户端经 NAT64/代理时）
-   served=none  → 两族都没绑成功，看启动日志里的 bind 失败原因
-
-2) `--udp-ipv6 none` / `--udp-ipv4 none` 关掉了一族？
-   被关那一族**没有**通告槽，该族客户端在 Connect 期就失败（不会走到无 ACK）。
-
-3) client 的 `--rpc-ip` 是哪一族？它决定了 client 读哪个槽。
-   client 侧的 info 日志 `gRPC Connect accepted: ... client_family=v6 slot=udp6 (IPv6) udp=[...] (sentinel=no)`
-   直接给出"它实际会用哪个端点"——这是服务端无法观测的信息（UDP 被挡掉时尤为关键）。
-
-4) 通告是 sentinel（绑定通配）时，client 用它自己连控制面的地址拨 UDP。
-   多网卡 / NAT 下那个地址未必可达 ⇒ 显式给 `--udp-advertise-ipv4` / `--udp-advertise-ipv6`。
-```
-
-诊断行里的 `net{served=... v4rx=... v4hb=... v6rx=... v6hb=...}`（两族都在服务时才展开逐族字段）就是为这条  
-排查路径准备的："合计有收包、但某一族恒为 0"能让问题一眼定位到族，而不是笼统的"UDP 不通"。  
-`v4hb`/`v6hb` 是逐族心跳——它恒为 0 而该族的 `rx` 还在涨，说明那一族有包进来但没有合法心跳（多见于  
-客户端族与所连 socket 不匹配）。
+- 客户端的数据面目标 = 控制连接的 `remote_endpoint().address()`，端口 = `ack.udp_port`；
+  `--udp-force-port` 只在 NAT/端口转发时覆盖端口，指错会表现为"无音频 + 心跳无 ACK → Degraded"。
+- 被 `none` 关掉的族**连控制面都连不上**（同一绑定），所以不存在"控制面通了但数据面没服务"的组合；
+  服务端启动行的 `served=v4+v6 / v4 / v6` 就是答案。
+- 诊断行 `net{served=... v4rx=... v4hb=... v6rx=... v6hb=...}`（两族都在服务时才展开逐族字段）
+  用来区分"合计有收包、但某一族恒为 0"：`v4hb`/`v6hb` 恒 0 而该族 `rx` 在涨，说明有包进来
+  但没有合法心跳（多见于客户端族与所连 socket 不匹配）。
 
 ## 6. 设备切换
 
@@ -128,7 +111,7 @@ Client：playback_state / route_mode / switch_outcome / switch_error
 | 频繁切换（每次间隔 < 10s）                                              | 设备插拔风暴；达到预算上限后会 Fatal，属预期保护                                                                         |
 | Android 上切换设备后连续几次 route-settle restart，随后恢复正常                | **预期**：AudioPolicy 正在重路由，新流起来几毫秒就被 DISCONNECTED。走的是独立的 settle 预算（5s/8、200ms 节流），重试期间不消耗设备丢失预算，会话不会断 |
 | 连续 8 次 route-settle restart 后出现 `degrading to system default` | 这条路由本身坏了（典型：钉住的设备已拔出，但 openStream 对它仍然成功）。降级属预期；`intent` 未变，设备回归仍会自动切回。连降级 3 次才 Fatal               |
-| 切换后 client 短暂无声                                               | 预期：server 切换是 packet gap，由 client JitterBuffer 的饥饿路径吸收                                              |
+| 切换后 client 短暂无声                                               | 预期：server 切换是 packet gap，由 client 播放窗口的掩盖/重锚吸收                                                  |
 | `stale_events_dropped` 非零                                     | 事件归属过滤真的拦下了旧流的迟到讣告。这是判断该契约有没有在起作用的 **唯一**可观测量；零不代表机制坏了，只代表没有迟到事件                                    |
 
 日志关键字（Debug 级）：

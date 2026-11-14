@@ -39,12 +39,8 @@ re2 **2025-11-05**、fmt **12.2.0**、gtest **1.18.0** 全部不变（做法：�
 - **只想升单个端口**时，用 `vcpkg.json` 的 `"overrides"` 钉那一个版本（该版本的 git-tree 需在本地 registry 里），
   影响面远小于整体换基线。
 
-**gRPC 链接 unsecure 变体**：`aqua_proto` 链接的是 `gRPC::grpc++_unsecure`，不是 `gRPC::grpc++`。
-控制面两端都用 `Insecure{,Server}Credentials`（线路上本来就没有 TLS，见 `design_decisions.md` D8），
-所以换成不含安全层的变体**对运行时行为零影响** —— 吞吐、延迟、连接建立速度都不变，
-唯一收益是不把 TLS / BoringSSL 代码编进产物（对 Android 的 `libaqua.so` 体积有意义）。
-将来若要上 TLS 或鉴权：把这一项改回 `gRPC::grpc++` 即可，**业务代码不用改**
-（`Insecure*` / `CreateChannel` / `ServerBuilder` / `Status` 在 unsecure 变体里同样导出）。
+**控制面没有 gRPC/protobuf 依赖**：vcpkg 只提供 Asio / spdlog / Opus / GoogleTest / SDL3 等，
+`aqua_proto`、`gRPC::grpc++`、`audio_format_converter` 均已随 reflect 的控制面改写删除。
 
 ### 升级 vcpkg（或换 Visual Studio）的完整流程
 
@@ -107,10 +103,10 @@ re2 **2025-11-05**、fmt **12.2.0**、gtest **1.18.0** 全部不变（做法：�
 ## 2. 目标
 
 ```text
-aqua_proto        proto 生成代码 + audio_format_converter（唯一依赖 protobuf 的基础目标）
-aqua_core_base    logger / diagnostics / session / address / UdpTransport / NetworkFrame / 设备管理器
-aqua_server_core  GrpcServer / UdpServer / AudioCapture / CaptureManager / Packetizer / ServerRuntime
-aqua_client_core  GrpcClient / UdpClient / JitterBuffer / AudioPlayback / PlaybackManager / ClientRuntime
+aqua_core_base    logger / diagnostics / session / address / UdpTransport / NetworkFrame / 设备管理器 /
+                  control protocol / stream table
+aqua_server_core  ControlServer / UdpServer / AudioCapture / CaptureManager / Packetizer / Dispatcher / ServerRuntime
+aqua_client_core  ControlClient / UdpClient / PacketStore / PlayoutController / AudioPlayback / PlaybackManager / ClientRuntime
 aqua_capi         C API + JNI，产物为共享库 aqua / libaqua.so（默认 OFF）
 aqua_server_cli   控制台 server（aqua_app/cli）
 aqua_client_cli   控制台 client（aqua_app/cli）

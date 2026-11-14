@@ -2,13 +2,13 @@
 
 本文描述服务端捕获设备切换（capture 流切换）的架构，实现不得偏离本文。共享原则继承自
 `playback_switching_design.md` 第2节（两侧 独立成文，不建 umbrella 文档；两文档实现节奏不同：playback 侧 Android/JNI/Kotlin/UI
-已排期，capture 侧当前仅 WASAPI/CLI）。关联文档：`buffer_design.md`（client JB 饥饿 路径，本设计的韧性承担者）、
+已排期，capture 侧当前仅 WASAPI/CLI）。关联文档：`architecture.md` §8（client 播放窗口，本设计的韧性承担者）、
 `aaudio_backend_design.md`（capture 接口预留）。
 
 ## 1. 共享原则（与 playback 侧对称）
 
 ```
-Session alive        —— 会话存活：restart 不触碰 gRPC/UDP/session
+Session alive        —— 会话存活：restart 不触碰 控制面/UDP/session
 Format immutable     —— 格式不可变：restart 必须保持会话格式，无转码无协商
 Endpoint replaceable —— 端点可替换：capture 流生命周期与会话生命周期独立
 Timeline continuous  —— 时间线连续：seq/timestamp 不因 restart 重置
@@ -47,7 +47,7 @@ server 会话。
 
 ```
 ServerRuntime
- ├── gRPC / UDP / SessionManager / Packetizer / FrameQueue / Dispatcher ── 切换时纹丝不动
+ ├── 控制面 / UDP / SessionManager / Packetizer / FrameQueue / Dispatcher ── 切换时纹丝不动
  └── CaptureManager（独立类，对称 client PlaybackManager：`../include/aqua/audio/capture/capture_manager.h` + `../src/audio/capture/capture_manager.cpp`，支持测试注入 mock 后端）
        └── restart_capture(target)
               └── AudioCapture::start(source, route, 会话格式 + F)
@@ -294,7 +294,7 @@ capture_switch:
 
 - 任何 capture 侧格式转换（converter / resampler / channel mixer）
 
-- gRPC 通知 client "capture 设备变化"（client 无感知，协议零改动）
+- 控制面通知 client "capture 设备变化"（client 无感知，协议零改动）
 
 - native 设备注册表 / umbrella 设计文档
 
