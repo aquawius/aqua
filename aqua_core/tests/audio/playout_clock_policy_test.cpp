@@ -89,20 +89,20 @@ TEST(PlayoutPolicyTest, TargetFormulaClampsBetweenFloorAndWindowEdge)
     PlayoutPolicyConfig cfg;
     cfg.stall_cap_ms = 44.0;
     // 下限 = block + packet = 15；上限 = capacity - 2×packet = 90。
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 100.0), 15.0);
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(40.0, 0.0, 10.0, 5.0, 100.0), 55.0);
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(40.0, 20.0, 10.0, 5.0, 100.0), 55.0)
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 15.0);
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(40.0, 0.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 55.0);
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(40.0, 20.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 55.0)
         << "tail 与 stall 取 max，不相加";
     // stall 项被 stall_cap 截断：44 + 10 + 5 = 59，而不是 1000+15。
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 1000.0, 10.0, 5.0, 100.0), 59.0);
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 1000.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 59.0);
     // 尾部极大：先被窗口上沿夹住。
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(10'000.0, 0.0, 10.0, 5.0, 100.0), 90.0);
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(10'000.0, 0.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 90.0);
 
     cfg.target_floor_ms = 50.0;
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 100.0), 50.0)
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 100.0, cfg.target_floor_ms), 50.0)
         << "显式下限优先于公式下限";
     // 窗口比下限还小时，不能把下限压到上限之下。
-    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 30.0), 50.0);
+    EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 30.0, cfg.target_floor_ms), 50.0);
 }
 
 TEST(PlayoutPolicyTest, ReadyGateOnlyConstrainsTheStart)

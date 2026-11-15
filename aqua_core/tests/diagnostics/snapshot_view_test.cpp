@@ -129,6 +129,7 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     s.playout.target_ms = 22.0;
     s.playout.epoch = 3;
     s.playout.reanchor_count = 2;
+    s.playout.stream_restart_reanchors = 1;
     s.playout.rate_ratio = 1.01;
     s.playout.decode_p99_us = 70.0;
     s.playout.late = 4;
@@ -146,6 +147,7 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     EXPECT_NE(block.find("tgt=11(22.0ms)"), std::string::npos) << block;
     EXPECT_NE(block.find("epoch=3"), std::string::npos) << block;
     EXPECT_NE(block.find("reanc=2/"), std::string::npos) << block;
+    EXPECT_NE(block.find("restart_reanc=1"), std::string::npos) << block;
     EXPECT_NE(block.find("ratio=1.01000"), std::string::npos) << block;
     EXPECT_NE(block.find("dec_p99_us=70.0"), std::string::npos) << block;
     EXPECT_NE(block.find("late=4/"), std::string::npos) << block;

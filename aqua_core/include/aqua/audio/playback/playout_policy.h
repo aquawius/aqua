@@ -133,9 +133,11 @@ struct PlayoutPolicyConfig {
     // 100 ms 远大于任何网络抖动批次（抖动批次里的 Late 是瞬时的），又短于用户
     // 能忍受的"恢复后还在静音"的时间。<= 0 = 关闭（测试/诊断用）。
     double late_reanchor_ms = 100.0;
-    // 动态 target 的下界（毫秒）。**0 = 公式下限 block_ms + packet_ms**：
+    // 动态 target 下界的**初始种子**（毫秒）。**0 = 公式下限 block_ms + packet_ms**：
     // target 的意义是"覆盖实测抖动 + 一个到达块 + 一个包的相位余量"，不是
     // "永远不低于开播时那个值"。非 0 时按给定值兜底（几何地板 × packet_ms）。
+    // 运行期地板由 PlayoutController 以原子持有（control 线程几何校正会改写），
+    // 本字段只在构造时播种，公式 target_ms_for 经 floor_ms 参数读运行期值。
     double target_floor_ms = 0.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
@@ -162,15 +164,17 @@ struct PlayoutPolicyConfig {
     // target 的毫秒公式（单一真相：controller 也调它）。
     //   jitter = max(tail, min(stall, stall_cap))   ← 两项取 max，相加会重复计
     //   target = jitter + block + packet，钳在 [floor, capacity/2]
+    // floor_ms 由调用方传入（controller 持有运行期原子地板）：本结构体是不可变
+    // 配置快照，公式不读任何会被并发改写的成员，纯函数无竞争。
     [[nodiscard]] double target_ms_for(double tail_p99_ms, double stall_peak_ms,
-        double block_ms, double packet_ms, double capacity_ms) const noexcept
+        double block_ms, double packet_ms, double capacity_ms, double floor_ms) const noexcept
     {
         if (packet_ms <= 0.0) {
             return 0.0;
         }
         const auto stall_ms = std::min(stall_peak_ms, stall_cap_ms);
         const auto jitter_ms = std::max(tail_p99_ms, stall_ms);
-        const auto lo_ms = target_floor_ms > 0.0 ? target_floor_ms : block_ms + packet_ms;
+        const auto lo_ms = floor_ms > 0.0 ? floor_ms : block_ms + packet_ms;
         // 上限只该防"设定值顶到窗口边缘"，不参与"该缓冲多深"的判断。留两包余量：
         // 让 push 的 arrival - floor >= capacity 判定不因一两个迟到包就触发 OutOfWindow——
         // 重锚是兜底，不该被设定值挤出来。stall_cap_ms 仍是绝对 44（两者语义不同）。
@@ -198,14 +202,6 @@ public:
     [[nodiscard]] const PlayoutPolicyConfig& config() const noexcept { return config_; }
 
     void set_initial_target_ms(double ms) noexcept { config_.initial_target_ms = ms; }
-
-    // target 的下限（毫秒）：引擎几何变化后由 runtime 校正（只影响设定值）。
-    void set_target_floor_ms(double ms) noexcept
-    {
-        if (ms > 0.0) {
-            config_.target_floor_ms = ms;
-        }
-    }
 
     // 起步判定：**只约束开始，不约束继续**。
     //

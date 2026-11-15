@@ -275,8 +275,8 @@ TEST(PlayoutTargetTest, StallCapZeroDisablesTheStallTerm)
 {
     PlayoutPolicyConfig policy;
     // cap = 44ms（默认）：stall 500ms 被截到 44 → 44 + 10 + 2 = 56ms。
-    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0), 56.0);
+    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0, policy.target_floor_ms), 56.0);
     policy.stall_cap_ms = 0.0;
     // 关闭 stall 项：只剩尾部 1ms → 1 + 10 + 2 = 13ms。
-    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0), 13.0);
+    EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 110.0, policy.target_floor_ms), 13.0);
 }

@@ -359,6 +359,7 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("play", po.play_sequence)
         .field("epoch", po.epoch)
         .rate("reanc", po_reanchor_, po.reanchor_count)
+        .field("restart_reanc", po.stream_restart_reanchors)
         .field("ratio", po.rate_ratio, 5)
         // 开播深度与 lead 分布（毫秒口径）。
         .field("lstart", po.start_lead_ms, 1)

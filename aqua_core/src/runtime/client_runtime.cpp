@@ -1527,6 +1527,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             / static_cast<double>(frame_count_);
         po.forward_jumps = playout_store_->forward_jumps();
         po.reanchor_count = playout_store_->reanchor_count();
+        po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
         // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
         // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
         {

@@ -19,10 +19,14 @@
 //   dropped_reanchor_requests_  请求被丢弃计数（原子）
 //
 // 消费者独占（音频线程）：
-//   clock_、started_、current_slot_*、policy_ 使用、reanchor_count_、
+//   clock_、started_、current_slot_*、reanchor_count_、
 //   last_reanchor_reason_、pending_reanchor_\r?\n//   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
 //
-// 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_
+// 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_ /
+//   policy_ 配置（构造后不可变）。跨线程动态量走原子：target_floor_ms_（control 写、
+//   push/audio 读）、pull_interval_ewma_ms_（audio 写、push/audio 读）。
+// 注意 update_target 跑在 push strand（收包线程，非音频线程）：它独占 target_rise_votes_ /
+//   target_fall_votes_ / last_target_eval_ns_ / target_changes_，只读上述原子与不可变配置。
 //
 // 关键约束：**push() 不得写任何消费者独占状态**，也不得调用 store_->reset()
 // （reset 要求双方静止）。时间线跳变由 pull() 在入口统一处理：先应用挂起的重锚，
@@ -212,10 +216,12 @@ public:
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
     // 引擎几何校正：target 设定值的下限（毫秒）。只改设定值，不动播放头。
-    // 必须在 pull 线程或双方静止时调用。
+    // 原子写：control 线程几何校正与 push strand / audio 线程的读并发安全。
     void set_target_floor_ms(double floor_ms) noexcept
     {
-        policy_.set_target_floor_ms(floor_ms);
+        if (floor_ms > 0.0) {
+            target_floor_ms_.store(floor_ms, std::memory_order_relaxed);
+        }
     }
     [[nodiscard]] std::uint32_t target_packets() const noexcept
     {
@@ -347,6 +353,9 @@ private:
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     std::atomic<std::uint32_t> current_target_packets_ { 0 };
+    // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
+    // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
+    std::atomic<double> target_floor_ms_ { 0.0 };
     std::atomic<std::uint64_t> published_lead_frames_ { 0 };
     // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为
     // 越窗包不会推进 producer_highest_。
@@ -362,7 +371,8 @@ private:
     std::uint32_t target_fall_votes_ = 0;
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
-    double pull_interval_ewma_ms_ = 0.0;
+    // 原子：audio 线程（pull）唯一写者，push strand（update_target）与 audio 线程读。
+    std::atomic<double> pull_interval_ewma_ms_ { 0.0 };
     MediaDecoder* decoder_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 256; // 1 ms 一桶，覆盖 256 ms

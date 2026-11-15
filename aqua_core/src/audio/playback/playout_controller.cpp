@@ -103,6 +103,7 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     last_reanchor_ns_ = 0;
     current_target_packets_.store(policy_.config().target_packets(packet_ms()),
         std::memory_order_relaxed);
+    target_floor_ms_.store(policy_.config().target_floor_ms, std::memory_order_relaxed);
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -245,7 +246,8 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     // 去抖 1：冷却窗口内不受理。
     if (last_reanchor_ns_ != 0 && now_ns != 0
         && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
-               policy_.config().effective_cooldown_ms(pull_interval_ewma_ms_) * 1'000'000.0)) {
+               policy_.config().effective_cooldown_ms(
+                   pull_interval_ewma_ms_.load(std::memory_order_relaxed)) * 1'000'000.0)) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -310,11 +312,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     //   tail_p99_ms：网络尾部（实测，来自 estimator）；
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
-    const auto block_ms = std::max(policy_.config().capture_block_ms, pull_interval_ewma_ms_);
+    const auto floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
+    const auto block_ms = std::max(policy_.config().capture_block_ms,
+        pull_interval_ewma_ms_.load(std::memory_order_relaxed));
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
-        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms());
+        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms(), floor_ms);
     // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
     const auto desired = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
@@ -336,7 +340,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
                 current, current + 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                policy_.config().target_floor_ms);
+                floor_ms);
 #endif
         }
     }
@@ -351,7 +355,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
                 current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                policy_.config().target_floor_ms);
+                floor_ms);
 #endif
         }
     }
@@ -365,11 +369,12 @@ std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
 {
     // 绝对下限：远大于正常 callback、短于可感知断音。
     const auto floor_ns = static_cast<std::uint64_t>(policy_.config().restart_gap_ms) * 1'000'000ull;
-    if (pull_interval_ewma_ms_ <= 0.0) {
+    const auto ewma_ms = pull_interval_ewma_ms_.load(std::memory_order_relaxed);
+    if (ewma_ms <= 0.0) {
         return floor_ns; // 典型间隔尚未建立（第一拍之前）
     }
     // 慢设备（100 ms callback）的正常间隔就是 100 ms：用 3 倍典型间隔把它顶开。
-    const auto adaptive_ns = static_cast<std::uint64_t>(3.0 * pull_interval_ewma_ms_ * 1'000'000.0);
+    const auto adaptive_ns = static_cast<std::uint64_t>(3.0 * ewma_ms * 1'000'000.0);
     // 两个操作数的类型在 Android 上不同：floor_ns 来自 `* 1'000'000ull`
     // （unsigned long long），adaptive_ns 来自 static_cast<std::uint64_t>
     // （unsigned long）。GCC 会拒绝推导冲突的 std::max，MSVC 不区分，
@@ -704,9 +709,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             const auto interval_ms = static_cast<double>(now_ns - last_pull_ns_) / 1'000'000.0;
             // <= 阈值都算正常节拍：100 ms callback 恰好等于阈值，不能被排除在 EWMA 之外。
             if (interval_ms <= static_cast<double>(restart_threshold_ns()) / 1'000'000.0) {
-                pull_interval_ewma_ms_ = pull_interval_ewma_ms_ <= 0.0
-                    ? interval_ms
-                    : 0.9 * pull_interval_ewma_ms_ + 0.1 * interval_ms;
+                const auto prev_ewma = pull_interval_ewma_ms_.load(std::memory_order_relaxed);
+                pull_interval_ewma_ms_.store(
+                    prev_ewma <= 0.0 ? interval_ms : 0.9 * prev_ewma + 0.1 * interval_ms,
+                    std::memory_order_relaxed);
             }
         }
         last_pull_ns_ = now_ns;

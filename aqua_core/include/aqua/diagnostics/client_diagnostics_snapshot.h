@@ -130,6 +130,9 @@ struct ClientDiagnosticsSnapshot {
         // 派生比值（与上面的计数同快照）。
         double underrun_ratio = 0.0; // missing_frames / pull_frames
         double fill_duty = 0.0; // fill_slots × F / pull_frames
+        // 流重启（设备切换 / 停顿恢复）触发的重锚累计，与 reanchor_count（网络缺口 /
+        // 时间戳跳变）分开计;两者都推进 epoch。epoch > reanchor_count 即由此而来。
+        std::uint64_t stream_restart_reanchors = 0;
     } playout;
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
