@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace aqua::net {
@@ -138,6 +139,12 @@ public:
     // 一样不 reset、不碰生产者状态，因此不要求双方静止。
     // 只允许消费者线程调用（与 pull 同线程）。
     void reanchor_play_floor_to(std::uint64_t sequence) noexcept;
+
+    // 最早实存可播包的扩展序号（只扫 Ready 槽；Reading 是消费者自己的、Writing
+    // 未发布）。nullopt = 当前没有任何可播包。O(capacity)，只在重锚/诊断等低频
+    // 路径调用。注意 play_floor_ 不等于它（floor 可能停在空洞上）。并发下可能读到
+    // "刚被回收"的陈旧值——调用方只把它当 clamp/诊断参考，不当强一致真值。
+    [[nodiscard]] std::optional<std::uint64_t> first_available() const noexcept;
 
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.

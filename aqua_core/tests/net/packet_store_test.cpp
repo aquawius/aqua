@@ -221,3 +221,33 @@ TEST(PacketStoreTest, FloorCanMoveBackwardToRecoverFromALateBurst)
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
     EXPECT_EQ(pulled.packet.raw_sequence, 1);
 }
+
+// first_available：最早实存可播包（只扫 Ready 槽），nullopt=无包；与 play_floor 解耦
+// （floor 可能停在空洞上）。低频路径，供重锚 clamp / 诊断用。
+TEST(PacketStoreTest, FirstAvailableScansReadySlots)
+{
+    auto store = PacketStore::create(16);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(32, std::byte { 0x22 });
+
+    // 空 store：没有任何可播包。
+    EXPECT_FALSE((*store)->first_available().has_value());
+
+    // 乱序推 5/9/7（留空洞，尚未 pull → 无 floor）：最早实存包是 5，证明不依赖 floor。
+    ASSERT_EQ((*store)->push(make_input(5, payload)), PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->push(make_input(9, payload)), PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->push(make_input(7, payload)), PacketStorePushResult::Accepted);
+    auto first = (*store)->first_available();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(*first, 5u);
+
+    // 消费 5：最早变 7。
+    ASSERT_EQ((*store)->pull(5).kind, PacketStorePullKind::Packet);
+    first = (*store)->first_available();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(*first, 7u);
+
+    // reset 后无包。
+    (*store)->reset();
+    EXPECT_FALSE((*store)->first_available().has_value());
+}

@@ -286,6 +286,22 @@ void PacketStore::reanchor_play_floor_to(std::uint64_t sequence) noexcept
     have_play_floor_.store(true, std::memory_order_release);
 }
 
+std::optional<std::uint64_t> PacketStore::first_available() const noexcept
+{
+    std::optional<std::uint64_t> first;
+    for (std::size_t i = 0; i < capacity_slots_; ++i) {
+        const auto& slot = slots_[i];
+        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
+        const auto seq = slot.extended_sequence;
+        if (!first || seq < *first) {
+            first = seq;
+        }
+    }
+    return first;
+}
+
 void PacketStore::reset() noexcept
 {
     for (std::size_t i = 0; i < capacity_slots_; ++i) {
