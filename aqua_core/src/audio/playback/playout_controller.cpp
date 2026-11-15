@@ -8,7 +8,6 @@
 #include <cstring>
 #include <limits>
 #include <new>
-#include <optional>
 
 namespace aqua::audio {
 
@@ -174,9 +173,13 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
             first_accepted_.store(extended, std::memory_order_relaxed);
             has_first_accepted_.store(true, std::memory_order_release);
         }
-        // 内容恢复：清除源静默状态。gap_until 保留到播放头越过它（见 load_next_slot），
-        // 因为播放头滞后于到达前沿，恢复包到达时缺口槽还没播到。
-        source_silence_.store(false, std::memory_order_relaxed);
+        // 内容恢复：若处于源静默，把 gap_until 设为恢复包的**真实 store 序号**
+        // （相对 frame_index 坐标），再清标志。播放头滞后于到达前沿，缺口槽还没播到，
+        // gap_until 保留到播放头越过它（见 load_next_slot）。
+        if (source_silence_.load(std::memory_order_relaxed)) {
+            source_gap_until_seq_.store(extended, std::memory_order_relaxed);
+            source_silence_.store(false, std::memory_order_relaxed);
+        }
         return result;
     }
 
@@ -238,19 +241,12 @@ void PlayoutController::request_reanchor(
 
 void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
 {
-    if (frame_count_ == 0) {
-        return;
-    }
+    // P0.6a：只置源静默状态。marker_ts 是**绝对 RTP 坐标**（含随机 offset），不能
+    // 直接当 store 的相对 frame_index=(ts−base)/F 用（差 base/F，随机偏前/偏后）。
+    // gap_until 改由 push Accepted 用恢复包的真实 store 序号设定。marker_ts 的精确
+    // 源时钟跟踪留 P1 的 SourceClockTracker。
+    (void)marker_ts;
     source_silence_.store(true, std::memory_order_relaxed);
-    const auto marker_seq = static_cast<std::uint16_t>(marker_ts / frame_count_);
-    const auto last = last_seen_extended_.load(std::memory_order_relaxed);
-    const auto ext = net::extend_rtp_sequence(
-        last != 0 ? std::optional<std::uint64_t> { last } : std::nullopt, marker_seq);
-    auto prev = source_gap_until_seq_.load(std::memory_order_relaxed);
-    while (ext > prev
-        && !source_gap_until_seq_.compare_exchange_weak(prev, ext,
-            std::memory_order_relaxed, std::memory_order_relaxed)) {
-    }
 }
 
 bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
@@ -638,9 +634,11 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         // P0.6 源断档：源静默状态（marker 持续置位）或播放头仍在 gap_until 之前。
         // 长静默抽干（lead→0，播放头追上 gap_until）时靠状态标志;恢复后播放头滞后
         // 于到达前沿的那段缺口靠 gap_until（播放头越过它才清，不在 Accepted 时清）。
-        const auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
+        auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
         if (gap_until != 0 && clock_.sequence() >= gap_until) {
-            source_gap_until_seq_.store(0, std::memory_order_relaxed);
+            // CAS 清：避免覆盖并发 push Accepted 设的下一个 gap_until。
+            source_gap_until_seq_.compare_exchange_strong(gap_until, 0,
+                std::memory_order_relaxed);
         }
         const bool is_source = source_silence_.load(std::memory_order_relaxed)
             || (gap_until != 0 && clock_.sequence() < gap_until);

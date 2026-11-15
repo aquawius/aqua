@@ -364,10 +364,42 @@ TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
     EXPECT_EQ(c->target_changes(), tc);
 }
 
-// P0.6 回归（修复 conceal_src=0 缺陷）：恢复包到达（Accepted）会清源静默状态，但
-// 播放头滞后于到达前沿，缺口槽还没播到。gap_until 必须保留到播放头越过它，这段
-// 缺口仍按源断档静音，而不是丢包填补。
+// P0.6a 回归（非零 base + 巨大 RTP offset）：恢复包到达（Accepted）会清源静默状态，
+// 但播放头滞后于到达前沿，缺口槽还没播到。gap_until 必须用恢复包的**真实 store 序号**
+// （相对 frame_index），保留到播放头越过它。marker_ts 是绝对坐标（含随机 offset），
+// 不能参与 gap_until 计算。base=0 是盲区，这里用非零 base。
 TEST(PlayoutControllerTest, SourceGapPersistsUntilPlayheadPasses)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    constexpr std::uint16_t base = 1000; // 非零起点
+    ASSERT_EQ(c->push(base, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(base), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    (void)c->pull(out, now); // 锚定 seq 1000，播放头=1001
+    c->note_source_gap(0x12345678u + 5 * kFrameCount); // 巨大绝对 ts（含随机 offset）
+    // 恢复包 seq 1005 到达（Accepted 设 gap_until=真实序号 1005，清源静默状态）
+    ASSERT_EQ(c->push(base + 5, 5 * kFrameCount, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  payload_for(base + 5), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    for (int i = 0; i < 4; ++i) {
+        now += 200'000ull;
+        (void)c->pull(out, now); // slots 1001..1004：仍应判源断档（gap_until 未越过）
+    }
+    EXPECT_GE(c->conceal_source_slots(), 4u) << "恢复包到达后、播放头越过前的缺口仍是源断档";
+    EXPECT_EQ(c->conceal_loss_slots(), 0u);
+}
+
+// P0.6a 回归（RTP offset 无关性）：marker_ts 含随机 offset（绝对坐标），store 序号是
+// 相对 frame_index。note_source_gap 不得用 marker_ts/F 当 store 序号——否则 gap_until
+// 随机偏前/偏后，per-gap 恢复窗被误判丢包（p0_fix.log conceal_loss=436 指纹）。
+TEST(PlayoutControllerTest, SourceGapIndependentOfRtpOffset)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0.0;
@@ -380,17 +412,43 @@ TEST(PlayoutControllerTest, SourceGapPersistsUntilPlayheadPasses)
     std::uint64_t now = 1'000'000'000ull;
     ASSERT_EQ(c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(0), now),
         aqua::net::PacketStorePushResult::Accepted);
-    (void)c->pull(out, now); // 锚定 seq 0，播放头=1
-    c->note_source_gap(5 * kFrameCount); // 源断档直到 seq 5
-    // 恢复包 seq 5 到达（Accepted 清源静默状态，但播放头还在 1，缺口 1..4 没播到）
+    (void)c->pull(out, now);
+    // 绝对 ts 带巨大随机 offset；若被当成 store 序号会造出错误的 gap_until。
+    c->note_source_gap(0x12345678u + 5 * kFrameCount);
     ASSERT_EQ(c->push(5, 5 * kFrameCount, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(5), now),
         aqua::net::PacketStorePushResult::Accepted);
     for (int i = 0; i < 4; ++i) {
         now += 200'000ull;
-        (void)c->pull(out, now); // slots 1..4：仍应判源断档（gap_until 未越过）
+        (void)c->pull(out, now); // slots 1..4 必须判源断档，与 marker_ts 绝对值无关
     }
-    EXPECT_GE(c->conceal_source_slots(), 4u) << "恢复包到达后、播放头越过前的缺口仍是源断档";
-    EXPECT_EQ(c->conceal_loss_slots(), 0u);
+    EXPECT_GE(c->conceal_source_slots(), 4u);
+    EXPECT_EQ(c->conceal_loss_slots(), 0u) << "RTP offset 不得污染 per-gap 源断档分类";
+}
+
+// P0.6a 回归（客户端在源静默中启动）：marker 先于任何内容到达（last_seen==0）。
+// 不得用 marker_ts/F 造出巨大 gap_until，把后续真实网络丢包误判成源断档。
+TEST(PlayoutControllerTest, ClientStartsDuringSourceSilence)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    c->note_source_gap(0xFFFFFFFFu); // marker 先到，last_seen==0
+    ASSERT_EQ(c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(0), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    (void)c->pull(out, now); // 锚定 seq 0
+    // seq 1 是真实网络丢包（无 marker）：推 seq 2，pull slot 1 应判丢包而非源断档
+    ASSERT_EQ(c->push(2, 2 * kFrameCount, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(2), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    now += 200'000ull;
+    (void)c->pull(out, now); // slot 1
+    EXPECT_GE(c->conceal_loss_slots(), 1u) << "启动后的真实丢包不应被巨大 gap_until 误判源断档";
+    EXPECT_EQ(c->conceal_source_slots(), 0u);
 }
 
 // P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
