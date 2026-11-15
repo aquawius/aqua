@@ -251,3 +251,29 @@ TEST(PacketStoreTest, FirstAvailableScansReadySlots)
     (*store)->reset();
     EXPECT_FALSE((*store)->first_available().has_value());
 }
+
+// Task 2b：u16 截断 + store 重扩展的**独立潜在** wrap 缺陷（**不是**切歌杂音触发器）。
+// client_runtime 把 u64 frame_index 截成 u16，store 用 max_extended_sequence_ 重扩展。
+// 源静默 gap > 半窗（32768 槽）时重扩展选错 wrap。已确认红（实际映射 44464 而非
+// 110000）。**DISABLED**：记为 P1 u64 清理项（frame_index u64 直通 + reanchor 对齐
+// producer max），不在 P0 修；P1 修复后去掉 DISABLED_ 前缀转绿。
+TEST(PacketStoreTest, DISABLED_SequenceWrapLatchOnLargeGap)
+{
+    auto store = PacketStore::create(64);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(64, std::byte { 0x33 });
+    // 建立 max_extended_sequence_=70000（已过一个 wrap）：步进 1000 槽（<半窗）。
+    // max 对每个合法到达都前进（含 OOW），故不断言 Accepted，只断言扩展正确。
+    std::uint64_t ext = 0;
+    for (std::uint64_t target = 1000; target <= 70000; target += 1000) {
+        const auto raw = static_cast<std::uint16_t>(target & 0xFFFF);
+        (void)(*store)->push(make_input(raw, payload), ext);
+        ASSERT_EQ(ext, target) << "步进 <半窗，扩展应正确走到 " << target;
+    }
+    // 40000 槽源静默后恢复：真实 frame_index=110000，raw16=44464。正确应映射 110000；
+    // u16 重扩展从 max=70000 会选低一个 wrap（44464），因为 40000>半窗 32768。
+    const auto raw_resume = static_cast<std::uint16_t>(110000 & 0xFFFF); // 44464
+    (void)(*store)->push(make_input(raw_resume, payload), ext);
+    EXPECT_EQ(ext, 110000u)
+        << "u16 重扩展在大 gap 下选错 wrap（实际 " << ext << "）；P1 需 u64 直通";
+}

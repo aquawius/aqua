@@ -514,6 +514,168 @@ TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
         << "P0.6b：late-rate + lead≈0 + 持续 fill 应触发 backward reanchor 解除卡死";
 }
 
+// P0.6b 边界 1：buffer 充足（lead>=target）时即使 late 速率高也不触发卡死重锚。
+TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint16_t seq) {
+        return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(seq), now);
+    };
+    for (std::uint16_t s = 0; s <= 50; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now); // playhead ~44
+    push(300); // Accepted，前沿拉到 300 → lead 远大于 target
+    for (int i = 0; i < 68; ++i) {
+        push(static_cast<std::uint16_t>(10 + (i % 34))); // seq<floor → Late，deficit 累积
+        now += 2'000'000ull;
+    }
+    EXPECT_GE(c->accepted_slots(), 1u);
+    EXPECT_EQ(c->reanchor_count(), 0u) << "lead>=target 时高 late 速率不应触发卡死重锚";
+}
+
+// P0.6b 边界 2：源断档（Missing，非 Late）不触发 deficit 检测。
+TEST(PlayoutControllerTest, SourceSilenceDoesNotTriggerDeficit)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    for (std::uint16_t s = 0; s <= 10; ++s) {
+        c->push(s, static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), now);
+        now += 2'000'000ull;
+    }
+    (void)c->pull(out, now);
+    c->note_source_gap(40 * F); // 源静默
+    for (int i = 0; i < 30; ++i) { now += 2'000'000ull; (void)c->pull(out, now); }
+    EXPECT_EQ(c->reanchor_count(), 0u) << "源断档是 Missing 不是 Late，不触发 deficit";
+    EXPECT_GT(c->conceal_source_slots(), 0u);
+    EXPECT_EQ(c->consecutive_late(), 0u);
+}
+
+// P0.6b 边界 3：正常 Accepted/Late 比例（deficit 衰减到 0）不触发。
+TEST(PlayoutControllerTest, NormalAcceptedLateRatioNoTrigger)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint16_t seq) {
+        return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(seq), now);
+    };
+    for (std::uint16_t s = 0; s <= 20; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now);
+    // 正常播放：连续 Accepted（deficit 每个 -3），偶发 1 个 Late（+1）→ deficit 恒 0。
+    std::uint16_t seq = 21;
+    for (int cycle = 0; cycle < 40; ++cycle) {
+        for (int i = 0; i < 5; ++i) { push(seq++); now += 2'000'000ull; (void)c->pull(out, now); }
+        push(static_cast<std::uint16_t>(seq - 30)); // 偶发 Late（落后）
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    }
+    EXPECT_EQ(c->reanchor_count(), 0u) << "正常 Accepted/Late 比例 deficit 衰减到 0，不触发";
+}
+
+// P0.6b 边界 4：late_reanchor_ms=0 整体关闭（含 deficit 检测）。
+TEST(PlayoutControllerTest, LateReanchorDisabledNoDeficitTrigger)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 0.0; // 关闭
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint16_t seq) {
+        return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(seq), now);
+    };
+    for (std::uint16_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now);
+    for (int i = 0; i < 11; ++i) { now += 2'000'000ull; (void)c->pull(out, now); } // stall
+    std::uint16_t content = 16;
+    for (int cycle = 0; cycle < 60; ++cycle) {
+        for (int i = 0; i < 5; ++i) { push(content++); now += 2'000'000ull; (void)c->pull(out, now); }
+        const auto ph = static_cast<std::uint16_t>(c->play_sequence());
+        push(static_cast<std::uint16_t>(ph + 1));
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    }
+    EXPECT_EQ(c->reanchor_count(), 0u) << "late_reanchor_ms=0 时 deficit 检测也关闭";
+}
+
+// P0.6b 边界 5：真实连续 Late burst 仍走原 late_burst，reanchor_count 只 +1（不重复）。
+TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint16_t seq) {
+        return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(seq), now);
+    };
+    for (std::uint16_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now);
+    for (int i = 0; i < 11; ++i) { now += 2'000'000ull; (void)c->pull(out, now); } // playhead ~20
+    // 60 个连续 Late（seq<floor，无 Accepted 穿插）→ 原 late_burst 与 deficit 同阈值，
+    // 但只应重锚一次（request 互斥 + 重锚后 deficit 清零）。
+    for (int i = 0; i < 60; ++i) { push(static_cast<std::uint16_t>(i % 20)); now += 2'000'000ull; }
+    (void)c->pull(out, now); // 应用重锚
+    EXPECT_EQ(c->reanchor_count(), 1u) << "连续 Late burst 只重锚一次，新 detector 不重复";
+}
+
 // P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
 // 且 loss_events 快攻抬 T 一次（同一 loss_events 不重复抬）。
 TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)

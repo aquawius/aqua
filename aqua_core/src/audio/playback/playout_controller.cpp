@@ -345,6 +345,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
     consecutive_plc_ = 0;
+    late_deficit_ = 0; // 任何重锚后清零，避免新 detector 与原 late_burst 重复触发
     clock_.reanchor_to(target);
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
