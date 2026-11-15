@@ -70,3 +70,28 @@
 每步**先红后绿、单独提交**；只跑相关回归（Playout*/PacketStore*/RateActuator*/
 AudioNetworkDispatcher*）+ 最后全量 ctest。Step 0 先写两条红测试（A 亚槽、B 大跳）确认红。
 P0 完成跑两机 p3/p4b 收指标表，冻结 P0，再定 P1 采样级播放头切法。
+
+## 7. P0 冻结状态（2026-11-16）
+
+**已修（提交 a0b6d85→c70226e）**：P0.1 重锚→prefill；P0.2 删 TimestampJump 动作；
+P0.3 渲染断流几何阈值；P0.4 实测 arrival_gap_p99 地板；P0.5/P0.6 GapCause + target
+门控（源断档永不抬 T）；P0.6a 源断档坐标修复（gap_until 用恢复包真实 store 序号）；
+P0.6b late-rate 卡死止血（late_deficit 渐衰 + lead<target + 200ms 冷却 → backward
+reanchor）。全量 ctest 691/691（1 个 DISABLED 为 P1 u16 项）。
+
+**P0.6b 实机验证**：快速切歌期间 conceal_loss 稳定不涨（修复前同场景涨到 6573）；
+卡死态 ~200ms 内 backward reanchor 自愈（reanc=2 拉回），不再依赖"再切一首"消音；
+误触发边界 5 用例全绿（buffer 充足/源断档/正常比例/关闭/连续 burst 不重复）。
+
+**已知限制（P1 治本）**：
+- **根因**：播放头过渡期自由跑、不锁源时钟 → 切歌的 stall+源跳变把它推前几槽。
+  P0.6b 只是让卡死能自愈，没消除"跑前"本身。
+- **放大器**：薄 T（P0.4 降到 12ms）+ P0.7 neutral lead 让触发概率/持续变大。
+- **P0.6b 是止血**：可能多一次 ~20ms 后退重锚；detector 是 P1 Recover 的雏形，不丢。
+- **u16 独立潜在缺陷**：frame_index 截 u16 + store 重扩展，gap>半窗选错 wrap
+  （DISABLED_SequenceWrapLatchOnLargeGap 已确认红）→ P1 u64 直通 + reanchor 对齐 max。
+- **WiFi 未验证**：P0 实机只在 LAN 验证。
+
+**P1 范围（先出范围/验收，不直接大重构）**：SourceClockTracker（u64 直通、到达前沿、
+GapCause）→ Recover（把 P0.6b 的 late-rate/lead/fill 升级为正式状态）→ PI 积分项
+（让 T 安全降到 12ms）→ 长静默 hold/ratchet + 服务端 capture_block_frames 通告。
