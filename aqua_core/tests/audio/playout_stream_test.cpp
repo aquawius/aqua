@@ -247,3 +247,58 @@ TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
         EXPECT_EQ(controller->forward_jumps(), 0u) << "稳态不得前推播放头";
     }
 }
+
+// P0 红测试 B（p3 大跳重锚）：大跳（远超 capacity）触发重锚后应**重新 prefill**
+// （started=false → holding），新内容攒够 T 后以目标深度开播，而不是重锚即开播 depth 0。
+// 当前 apply_pending_reanchor 置 started_=true → 重锚那一拍就开播（holding=false）→ 红。
+// P0.1 改 started_=false（复用 !started_ 开播路径）后转绿。
+TEST(PlayoutStreamTest, LargeGapReanchorReprefillsToTarget_P0_RED)
+{
+    constexpr std::uint32_t F = 96; // PCM 2ms
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 10 * 2.0; // T=10 槽 @2ms
+    policy.reanchor_after_rejects = 3;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(55, F, 8, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * 8,
+            static_cast<std::byte>(s + 1));
+    };
+    std::uint64_t now_ns = 1'000'000'000ull;
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * 8);
+    // 推 0..11 并开播
+    for (std::uint16_t s = 0; s <= 11; ++s) {
+        ASSERT_EQ(c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now_ns),
+            aqua::net::PacketStorePushResult::Accepted);
+        now_ns += 2'000'000ull;
+    }
+    (void)c->pull(out, now_ns);
+    // 大跳：200..203 连续越窗 → 重锚请求
+    for (std::uint16_t s = 200; s <= 203; ++s) {
+        const auto r = c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now_ns);
+        EXPECT_EQ(r, aqua::net::PacketStorePushResult::OutOfWindow);
+        now_ns += 2'000'000ull;
+    }
+    const auto epoch_before = c->epoch();
+    const auto r = c->pull(out, now_ns); // 应用重锚
+    EXPECT_GT(c->epoch(), epoch_before) << "大跳应重锚";
+    EXPECT_TRUE(r.reanchor);
+    EXPECT_TRUE(r.holding) << "重锚后应重新 prefill，不立即开播（P0.1）";
+    // 新内容 200..213 攒够 T 后开播，深度≈T
+    for (std::uint16_t s = 200; s <= 213; ++s) {
+        (void)c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now_ns);
+        now_ns += 2'000'000ull;
+    }
+    aqua::audio::PlayoutPullResult start;
+    for (int i = 0; i < 30; ++i) {
+        start = c->pull(out, now_ns);
+        now_ns += 2'000'000ull;
+        if (!start.holding) {
+            break;
+        }
+    }
+    EXPECT_FALSE(start.holding) << "攒够 T 后应开播";
+    EXPECT_GE(start.start_lead_slots, 10u) << "开播深度应≈T，不是零深度";
+}

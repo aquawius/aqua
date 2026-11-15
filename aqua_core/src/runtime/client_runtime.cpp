@@ -1,4 +1,5 @@
 #include "aqua/runtime/client_runtime.h"
+#include "aqua/runtime/timeline_jump.h"
 #include "aqua/audio/buffer/buffer_config.h"
 
 #include "aqua/logger/logger.h"
@@ -814,28 +815,20 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             std::uint16_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
-            if (have_prev_ts && sequence == static_cast<std::uint16_t>(prev_seq + 1)
-                && timestamp != prev_ts) {
-                const auto delta = timestamp - prev_ts; // 无符号回绕即正确差值
-                if (delta != frame_count) {
-                    ++ts_jumps;
-                    // 时间线真的跳了：让 store 跳播放头，而不是把空洞两侧拼起来播。
-                    if (store != nullptr) {
-                        store->request_reanchor(sequence,
-                            audio::PlayoutReanchorReason::TimestampJump);
-                    }
-                    const bool first = !ts_jump_log.logged;
-                    if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
-                        log_warn_fmt(
-                            "ClientRuntime timeline jump: seq {}->{} timestamp +{} (expected {}) "
-                            "= +{:.1f}ms (cum {})",
-                            prev_seq, sequence, delta, frame_count,
-                            static_cast<double>(delta) * 1000.0
-                                / static_cast<double>(sample_rate),
-                            ts_jumps);
-                        ts_jump_log.logged = true;
-                        ts_jump_log.last_log_ns = arrival_ns;
-                    }
+            const auto jump_delta = observe_timeline_jump(store, have_prev_ts, prev_seq,
+                prev_ts, sequence, timestamp, frame_count, ts_jumps);
+            if (jump_delta != 0) {
+                const bool first = !ts_jump_log.logged;
+                if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
+                    log_warn_fmt(
+                        "ClientRuntime timeline jump: seq {}->{} timestamp +{} (expected {}) "
+                        "= +{:.1f}ms (cum {})",
+                        prev_seq, sequence, jump_delta, frame_count,
+                        static_cast<double>(jump_delta) * 1000.0
+                            / static_cast<double>(sample_rate),
+                        ts_jumps);
+                    ts_jump_log.logged = true;
+                    ts_jump_log.last_log_ns = arrival_ns;
                 }
             }
             prev_seq = sequence;

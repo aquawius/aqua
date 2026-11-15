@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include "aqua/audio/playback/playout_policy.h"
+#include "aqua/runtime/timeline_jump.h"
 
 #include <gtest/gtest.h>
 
@@ -292,3 +293,45 @@ TEST(PlayoutControllerTest, WrongSizedPayloadIsNotCountedAsLoss)
 
 // A/B：同一条无损且顺序到达的 trace，喂给 JitterBuffer 与 PlayoutController，
 // 两者交付的"真实帧"总量必须一致（JB 有 pre-roll 静音，所以比总量而不是偏移）。
+
+// P0 红测试 A（p4b 五连亚槽跳变）：seq 连续但 ts 跳 479/480/481（!= F=96）是
+// 亚槽源跳变的量化伪影，**不应**触发 TimestampJump 重锚。当前 observe_timeline_jump
+// 会请求重锚 → epoch 增长 → 本测试红。P0.2 删除重锚动作后转绿（观测计数保留）。
+TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor_P0_RED)
+{
+    constexpr std::uint32_t F = 96; // PCM 2ms
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, F, 8, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+
+    const std::uint32_t deltas[] = { 479, 480, 481, 479, 481 };
+    std::uint64_t ts_jumps = 0;
+    bool have_prev = false;
+    std::uint16_t prev_seq = 0;
+    std::uint32_t prev_ts = 0;
+    std::uint32_t ts = 0;
+    std::uint64_t now_ns = 1'000'000'000ull;
+    // 先推全部包（播放头滞后于到达前沿，与生产一致），再 pull 应用重锚。
+    for (std::uint16_t seq = 0; seq <= 5; ++seq) {
+        if (seq > 0) {
+            ts += deltas[seq - 1];
+        }
+        std::vector<std::byte> payload(static_cast<std::size_t>(F) * 8,
+            static_cast<std::byte>(seq + 1));
+        (void)c->push(seq, ts, 0x1234u, aqua::net::kRtpPayloadTypePcm, payload, now_ns);
+        (void)aqua::runtime::observe_timeline_jump(c.get(), have_prev, prev_seq, prev_ts,
+            seq, ts, F, ts_jumps);
+        prev_seq = seq;
+        prev_ts = ts;
+        have_prev = true;
+        now_ns += 2'000'000ull;
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * 8);
+    (void)c->pull(out, now_ns);
+    EXPECT_GT(ts_jumps, 0u) << "时间戳跳变观测计数应保留";
+    EXPECT_EQ(c->epoch(), 0u) << "亚槽跳变不应触发 TimestampJump 重锚（P0.2 删动作）";
+}
