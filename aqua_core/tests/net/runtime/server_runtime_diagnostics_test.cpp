@@ -13,8 +13,6 @@ aqua::runtime::ServerRuntimeConfig make_valid_config()
     cfg.ipv4 = "127.0.0.1";
     cfg.udp_port = 50052;
     cfg.tcp_port = 50052;
-    cfg.ipv4 = "127.0.0.1";
-    cfg.udp_port = 50052;
     return cfg;
 }
 
@@ -36,8 +34,8 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.capture.callbacks, 0U);
     EXPECT_EQ(snapshot.packetizer.input_blocks, 0U);
     EXPECT_EQ(snapshot.packetizer.frames_emitted, 0U);
-    EXPECT_EQ(snapshot.queue.accepted_frames, 0U);
-    EXPECT_EQ(snapshot.queue.depth_slots, 0U);
+    EXPECT_EQ(snapshot.ring.written_frames, 0U);
+    EXPECT_DOUBLE_EQ(snapshot.ring.backlog_ms, 0.0);
     EXPECT_EQ(snapshot.dispatcher.frames_encoded, 0U);
     // Created 状态：未 start ⇒ 两族都未绑定（served 全 false），逐族与合计统计全零。
     EXPECT_FALSE(snapshot.net.transport.served_v4);

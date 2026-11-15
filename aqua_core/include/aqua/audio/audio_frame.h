@@ -1,15 +1,16 @@
 #ifndef AQUA_AUDIO_AUDIO_FRAME_H
 #define AQUA_AUDIO_AUDIO_FRAME_H
 
-// AudioFrame：由 AudioBlock 重切而成的定长帧（网络与播放窗口的基本单位）。
+// AudioFrame：从共享 PCM 环切出的定长帧（网络与播放窗口的基本单位）。
 //
-// - frame_count 在单个 session 内固定（= F，由 server 经控制面下发，见
-//   doc/buffer_design.md），data.size() == F × format.frame_bytes()。
-// - sequence 是 audio 层的单调序号，由 AudioPacketizer 唯一产生；
+// - frame_count 在单条流内固定（= F，按流协商，见 net/control/stream_table.h），
+//   data.size() == F × format.frame_bytes()。
+// - sequence 是媒体时钟的整除量化：媒体帧 / F（dispatcher 的每流切分器产生）；
 //   网络乱序重排 / 丢包检测由 PacketStore 按 sequence 完成。
-// - timestamp 是该帧首样本的**媒体时间**（会话采样率下的采样帧计数），
-//   由 CaptureTimeline 产生；允许在真实断流后跳变（sequence 仍然连续）。
-//   上层不得再用 sequence × F 推导时间戳——源停顿不是丢包。
+// - timestamp 是该帧首样本的**媒体时间**（会话采样率下的采样帧计数），来自环的
+//   媒体时钟（样本下标 + 累计源跳变）。真实断流处 sequence 与 timestamp **一起跳变**
+//   （虚拟跳变，跳过空洞整槽数，不合成静音）。上层不得再用 sequence × F 推导
+//   时间戳——源停顿不是丢包。
 // - data 为非拥有视图，仅在产生该帧的回调生命周期内有效。
 
 #include "aqua/audio/audio_format.h"

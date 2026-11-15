@@ -4,7 +4,7 @@
 
 add_executable(aqua_audio_tests
         audio_format_test.cpp
-        audio_frame_queue_test.cpp
+        encoded_frame_queue_test.cpp
         audio_packet_sizing_test.cpp
         media_codec_test.cpp
         sample_rate_converter_test.cpp
@@ -69,20 +69,18 @@ target_link_libraries(aqua_playback_manager_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_playback_manager_tests)
 
-# 打包器属于采集侧（server core），测试链接 aqua_server_core。
-add_executable(aqua_audio_packetizer_tests
-        packetizer/audio_packetizer_test.cpp
-        packetizer/audio_packetizer_boundary_test.cpp
+# 时间线属于采集侧（server core），测试链接 aqua_server_core。
+add_executable(aqua_capture_timeline_tests
         capture_timeline_test.cpp
 )
 
-target_link_libraries(aqua_audio_packetizer_tests PRIVATE
+target_link_libraries(aqua_capture_timeline_tests PRIVATE
         aqua_server_core
         GTest::gtest_main
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_audio_packetizer_tests)
+gtest_discover_tests(aqua_capture_timeline_tests)
 
 # CaptureManager restart 事务测试（capture_switching_design.md §11 Phase S1）：
 # mock 后端 + mock 设备管理器，跨平台（不依赖 Windows 音频设备）。

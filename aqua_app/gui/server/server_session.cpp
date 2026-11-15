@@ -368,8 +368,6 @@ void ServerSession::worker_main_impl()
                         seconds);
                     rates.heartbeat_ps = delta_per_second(current.net.heartbeat_received,
                         prev.net.heartbeat_received, seconds);
-                    rates.queue_drop_ps = delta_per_second(current.queue.dropped_frames,
-                        prev.queue.dropped_frames, seconds);
                 }
                 {
                     std::lock_guard lock(mutex_);

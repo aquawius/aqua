@@ -62,7 +62,6 @@ TEST(ServerRuntimeConfigTest, DefaultConfigurationMatchesZeroArgumentServerBasel
     EXPECT_FALSE(cfg.capture.route.endpoint_request().has_value());
     EXPECT_FALSE(cfg.format.has_value());
     EXPECT_EQ(cfg.frame_count, 0u);
-    EXPECT_EQ(cfg.audio_queue_capacity_slots, aqua::config::DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS);
 }
 
 TEST(ServerRuntimeConfigTest, RejectsInvalidListenAddresses)
@@ -120,8 +119,9 @@ TEST(ServerRuntimeConfigTest, RejectsZeroPorts)
     expect_start_rejected(cfg);
 }
 
-TEST(ServerRuntimeConfigTest, RejectsUnimplementedCodec)
+TEST(ServerRuntimeConfigTest, RejectsNonProductOpusFrameCount)
 {
+    // Opus 已实现，但产品档位只认 120/240/480/960 帧；144 不在白名单。
     auto cfg = make_valid_config();
     cfg.codec = aqua::audio::MediaCodecKind::Opus;
     expect_start_rejected(cfg);
@@ -131,10 +131,6 @@ TEST(ServerRuntimeConfigTest, RejectsInvalidGeometry)
 {
     auto cfg = make_valid_config();
     cfg.frame_count = 1; // < MIN_FRAMES_PER_SLOT
-    expect_start_rejected(cfg);
-
-    cfg = make_valid_config();
-    cfg.audio_queue_capacity_slots = 0;
     expect_start_rejected(cfg);
 }
 

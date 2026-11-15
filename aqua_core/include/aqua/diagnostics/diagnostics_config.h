@@ -12,6 +12,7 @@
 // 里会让"改诊断密度"看起来像在动运行期参数。
 
 #include <chrono>
+#include <cstdint>
 
 namespace aqua::config {
 
@@ -19,6 +20,11 @@ namespace aqua::config {
 // 与运行期的 control poll（RUNTIME_CONTROL_POLL_INTERVAL，500ms）是两条独立
 // 的节奏：poll 负责终态裁决，本值只负责"多久看一眼"。
 inline constexpr std::chrono::milliseconds DIAGNOSTICS_SNAPSHOT_INTERVAL { 1000 };
+
+// 热路径错误日志的节流间隔：首条即时，此后同一类错误至多每间隔打一条
+// （附累计次数）。同步日志不能刷屏 RT/pacing 路径——逐包打会淹没第一现场，
+// 也会把调度抖动打进音频链路。
+inline constexpr std::int64_t LOG_THROTTLE_INTERVAL_NS = 1'000'000'000;
 
 } // namespace aqua::config
 

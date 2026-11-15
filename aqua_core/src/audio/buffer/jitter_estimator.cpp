@@ -31,6 +31,7 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
     double stall_floor_ms) noexcept
     : timestamp_rate_hz_(
           timestamp_rate_hz > 0 && frames_per_packet > 0 ? static_cast<double>(timestamp_rate_hz) : 1.0)
+    , frames_per_packet_(frames_per_packet)
     , packet_ms_(timestamp_rate_hz > 0 && frames_per_packet > 0
               ? static_cast<double>(frames_per_packet) * 1000.0 / timestamp_rate_hz_
               : 0.0)
@@ -95,6 +96,8 @@ void JitterEstimator::reset() noexcept
     late_.store(0, std::memory_order_relaxed);
     gap_events_.store(0, std::memory_order_relaxed);
     missing_packets_.store(0, std::memory_order_relaxed);
+    timeline_gap_events_.store(0, std::memory_order_relaxed);
+    timeline_gap_packets_.store(0, std::memory_order_relaxed);
     stall_events_.store(0, std::memory_order_relaxed);
     last_stall_gap_ms_.store(0.0, std::memory_order_relaxed);
     stall_peak_ms_out_.store(0.0, std::memory_order_relaxed);
@@ -140,17 +143,7 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     const bool seq_contiguous = (ext == max_ext_ + 1);
 
     // ---- seq 分类（与 JB 接受与否无关，观测的是网络）----
-    if (ext > max_ext_) {
-        if (ext > max_ext_ + 1) {
-            gap_events_.fetch_add(1, std::memory_order_relaxed);
-            missing_packets_.fetch_add(ext - max_ext_ - 1, std::memory_order_relaxed);
-        }
-        const std::uint64_t shift = ext - max_ext_;
-        max_ext_ = ext;
-        // 窗口前移：老位丢弃（shift >= 64 则窗口全空）。
-        window_bits_ = (shift >= config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS) ? 0 : (window_bits_ << shift);
-        window_bits_ |= 1;
-    } else {
+    if (ext <= max_ext_) {
         const std::uint64_t behind = max_ext_ - ext;
         if (behind < config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS && (window_bits_ & (std::uint64_t { 1 } << behind)) != 0) {
             duplicates_.fetch_add(1, std::memory_order_relaxed);
@@ -163,6 +156,15 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
         // 落后包不更新 transit/jitter/到达基线（RFC 口径：只对按序到达做 J；
         // 且落后包的到达间隔为负，会污染统计）。
         return;
+    }
+
+    const std::uint64_t seq_gap = ext - max_ext_;
+    {
+        const std::uint64_t shift = seq_gap;
+        max_ext_ = ext;
+        // 窗口前移：老位丢弃（shift >= 64 则窗口全空）。
+        window_bits_ = (shift >= config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS) ? 0 : (window_bits_ << shift);
+        window_bits_ |= 1;
     }
 
     // ---- 时间统计（只对 max 前进的包）----
@@ -194,33 +196,48 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     const double sender_ms = static_cast<double>(delta_ts) * 1000.0 / timestamp_rate_hz_;
     const double diff_ms = arrival_interval_ms - sender_ms;
 
-    // stall（时间断流）与抖动分离：到达间隔超过阈值（默认 5 个包周期 ≈
-    // 18.75ms）就不是"抖动"而是断流/严重拥塞。把它喂进 RFC 3550 的 J 会让
-    // J 瞬间飙升数倍、target 过冲后按跌侧限速花十几秒才回落——双机实测一次
-    // 170ms 的 Wi-Fi stall 把 target 从 7 顶到 21 挂了 14s，且 stall 的 45
-    // 个滞后包随后 burst 回补把 30 槽环形打爆（busy 拒绝 + 4 次 reanchor）。
-    // 断流该由欠载反馈（penalty）和 reanchor 负责，不归 J 管（NetEq 的
-    // DelayManager 同样把长延迟/间隙交给 peak handling 而非 IAT 均值）。
-    // 注意：transit/base 仍照常更新——它们是"这包多晚"的绝对量，不污染。
-    //
-    // 到达间隔变大有两种成因，必须分开：
-    //   网络断流：发送间隔不变（timestamp 只前进一个包周期），只有到达变晚，
-    //             diff ≈ 整个间隙；
-    //   源时间轴暂停：采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口
-    //             前跳（见 CaptureTimeline），到达与发送一起变大，diff ≈ 0，
-    //             且 seq 连续。
-    // 后者不是网络事件。若把它计入 stall/峰值，每次源停顿都会把 target 抬到
-    // 峰值 cap 并挂十几秒（纯延迟债务），还会喂给风暴判定。
-    // seq 连续性不可省：连续丢包同样满足"到达间隔 ≈ timestamp 跳变"（丢掉的
-    // 包不占到达时间），把两者混同会让丢包风暴不再刷新峰值/触发风暴判定。
+    // 到达间隔变大有三种成因，必须分开：
+    //   网络断流：seq 连续、ts 只前进一个包周期，只有到达变晚，diff ≈ 整个间隙；
+    //   源虚拟跳变：CaptureTimeline 在断档处把 seq+ts 一起跳过 N 槽（不发包）。
+    //             跳变是**事后**的（恢复时才跳），包仍连续到达，故到达间隔正常、
+    //             diff ≠ 0——判据是 **seq/ts 成比例跳变**，不是 diff≈0；
+    //   源暂停（seq 连续、ts 按墙钟前跳）：diff ≈ 0。
+    // 后两者不是网络事件，不进 stall/峰值/J（否则每次切歌都把 target 顶高）。
+    // 成比例跳变与连续丢包在 seq/ts 上不可完全区分（丢包也成比例）；低丢包链路上
+    // 归源跳变是正确取舍，真丢包由掩盖/FEC 负责，不靠抬 target。
     const bool arrival_gap
         = stall_threshold_ms_ > 0.0 && arrival_interval_ms > stall_threshold_ms_;
     const double timeline_tolerance_ms
         = packet_ms_ * config::JB_TIMELINE_GAP_TOLERANCE_PACKETS;
-    const bool is_timeline_gap
-        = arrival_gap && seq_contiguous && timeline_tolerance_ms > 0.0
+    const bool within_tolerance = timeline_tolerance_ms > 0.0
         && std::abs(diff_ms) <= timeline_tolerance_ms;
+    // 成比例跳变：seq 跳 N 槽且 ts 跳约 N×F。各流按自己帧长整除量化媒体时钟，
+    // 余数严格 < 1 槽，故 delta_ts 与 seq_gap×F 之差 < F（取等号是丢包/乱序，非跳变）。
+    const auto expected_ts = static_cast<std::int32_t>(
+        static_cast<std::uint32_t>(seq_gap * frames_per_packet_));
+    const bool proportional_jump = seq_gap > 1 && frames_per_packet_ > 0
+        && std::abs(delta_ts - expected_ts) < static_cast<std::int32_t>(frames_per_packet_);
+    // 源跳变 = 成比例 seq+ts 跳（事后跳变 diff≠0 也算）;或 seq 连续的源暂停（diff≈0）。
+    const bool source_skip = proportional_jump;
+    const bool is_timeline_gap
+        = source_skip || (arrival_gap && seq_contiguous && within_tolerance);
     const bool is_stall = arrival_gap && !is_timeline_gap;
+
+    // seq 缺口分流：源跳变记 timeline_gap（不是网络丢包）;其余缺口记 gap/missing。
+    if (seq_gap > 1) {
+        if (source_skip) {
+            timeline_gap_events_.fetch_add(1, std::memory_order_relaxed);
+            timeline_gap_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+            log_debug_fmt(
+                "JitterEstimator source skip: seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} -> timeline gap, not loss/stall",
+                seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms, seq);
+#endif
+        } else {
+            gap_events_.fetch_add(1, std::memory_order_relaxed);
+            missing_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+        }
+    }
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
     if (is_timeline_gap) {
         log_debug_fmt(
@@ -405,6 +422,8 @@ JitterEstimates JitterEstimator::estimates() const noexcept
     out.late = late_.load(std::memory_order_relaxed);
     out.gap_events = gap_events_.load(std::memory_order_relaxed);
     out.missing_packets = missing_packets_.load(std::memory_order_relaxed);
+    out.timeline_gap_events = timeline_gap_events_.load(std::memory_order_relaxed);
+    out.timeline_gap_packets = timeline_gap_packets_.load(std::memory_order_relaxed);
     out.stall_events = stall_events_.load(std::memory_order_relaxed);
     out.last_stall_gap_ms = last_stall_gap_ms_.load(std::memory_order_relaxed);
     out.stall_peak_ms = stall_peak_ms_out_.load(std::memory_order_relaxed);

@@ -232,6 +232,8 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t estimator_packets = 0; // estimator 观测包总数（丢包率的分母）
         std::uint64_t estimator_gap_events = 0; // estimator 的 seq 缺口事件数
         std::uint64_t estimator_missing_packets = 0; // estimator 累计缺失包数
+        std::uint64_t estimator_timeline_gap_events = 0; // 源虚拟跳变事件数（非网络丢包）
+        std::uint64_t estimator_timeline_gap_packets = 0; // 源虚拟跳变累计跳过槽数
         bool estimator_base_set = false; // base_delay 是否已确立（0 = 未建立，不是真为 0）
         bool udp_address_from_sentinel = false; // 服务端通告了 0.0.0.0，数据面因此
             // 复用控制面地址——一整类"地址看起来不对"的自证

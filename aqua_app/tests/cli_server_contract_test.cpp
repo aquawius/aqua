@@ -142,8 +142,9 @@ TEST(ServerCliContractTest, RejectsZeroPorts)
 TEST(ServerCliContractTest, RemovedGrpcOptionsAreRejected)
 {
     // 旧选项必须响亮失败：静默忽略会让人以为"设了 rpc-ip 就一定生效"。
+    // dispatch-source / audio-queue-capacity 随旧帧队列路径一起退役（环是唯一数据源）。
     for (const char* option : { "--rpc-ip", "--rpc-port", "--udp-ipv4", "--udp-advertise-ipv4",
-             "--udp-advertise-port" }) {
+             "--udp-advertise-port", "--dispatch-source", "--audio-queue-capacity" }) {
         const auto result = run_server_cli({ option, "127.0.0.1" });
         EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Error) << option;
     }
@@ -157,10 +158,7 @@ TEST(ServerCliContractTest, AudioDefaultsAreCodecDerived)
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
     EXPECT_DOUBLE_EQ(result.config.packet_duration_ms, 0.0);
     EXPECT_EQ(result.config.frame_count, 0u);
-    EXPECT_TRUE(result.config.dispatch_from_block_ring);
     EXPECT_EQ(result.config.capture.source, aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK);
-    EXPECT_EQ(result.config.audio_queue_capacity_slots,
-        aqua::config::DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS);
     EXPECT_EQ(result.config.session_timeout.count(),
         aqua::config::SESSION_TIMEOUT.count());
     EXPECT_EQ(result.config.session_reap_interval.count(),
@@ -196,29 +194,18 @@ TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
     EXPECT_EQ(ok.config.frame_count, 200u);
 }
 
-TEST(ServerCliContractTest, DispatchSourceAndCaptureModeAreValidated)
+TEST(ServerCliContractTest, CaptureModeIsValidated)
 {
-    const auto queue = run_server_cli({ "--dispatch-source", "queue" });
-    ASSERT_EQ(queue.outcome, aqua::cli::ParseOutcome::Run) << queue.stderr_text;
-    EXPECT_FALSE(queue.config.dispatch_from_block_ring);
-    expect_rejected({ "--dispatch-source", "pull" }, "dispatch-source");
-
     const auto input = run_server_cli({ "--capture", "input" });
     ASSERT_EQ(input.outcome, aqua::cli::ParseOutcome::Run) << input.stderr_text;
     EXPECT_EQ(input.config.capture.source, aqua::audio::AudioCaptureSource::INPUT_DEVICE);
     expect_rejected({ "--capture", "mix" }, "capture");
 }
 
-TEST(ServerCliContractTest, QueueCapacityAndSessionTimersAreBounded)
+TEST(ServerCliContractTest, SessionTimersAreBounded)
 {
-    expect_rejected({ "--audio-queue-capacity", "8" }, "audio-queue-capacity");
-    expect_rejected({ "--audio-queue-capacity", "4097" }, "audio-queue-capacity");
     expect_rejected({ "--session-timeout-ms", "0" }, "session-timeout-ms");
     expect_rejected({ "--session-reap-interval-ms", "0" }, "session-reap-interval-ms");
-
-    const auto ok = run_server_cli({ "--audio-queue-capacity", "96" });
-    ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
-    EXPECT_EQ(ok.config.audio_queue_capacity_slots, 96u);
 }
 
 TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)

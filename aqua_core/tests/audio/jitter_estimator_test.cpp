@@ -102,7 +102,11 @@ TEST(JitterEstimatorTest, IsolatedSpikeBumpsAndDecaysJitter)
     EXPECT_EQ(estimator.estimates().packets, 121u);
 }
 
-TEST(JitterEstimatorTest, BurstLossOfFiveCountsOneGapEvent)
+// 成比例 seq 跳变（seq 跳 N、ts 跳 N×F、到达间隔 ≈ 发送间隔）在 wire 上与源虚拟跳变
+// 不可区分——连续丢包同样满足这三条。统一归 timeline gap：不进网络丢包计数、不抬
+// stall 峰值（真丢包由掩盖/FEC 负责，不靠抬 target）。非成比例缺口仍记 gap_events
+// （见 TwoPacketReorder 用例）。
+TEST(JitterEstimatorTest, ProportionalBurstGapIsTimelineGapNotLoss)
 {
     JitterEstimator estimator(kRate, kFrames);
     Feeder feeder { estimator };
@@ -115,8 +119,11 @@ TEST(JitterEstimatorTest, BurstLossOfFiveCountsOneGapEvent)
     }
     const auto estimates = estimator.estimates();
     EXPECT_EQ(estimates.packets, 40u);
-    EXPECT_EQ(estimates.gap_events, 1u);
-    EXPECT_EQ(estimates.missing_packets, 5u);
+    EXPECT_EQ(estimates.timeline_gap_events, 1u);
+    EXPECT_EQ(estimates.timeline_gap_packets, 5u);
+    EXPECT_EQ(estimates.gap_events, 0u);
+    EXPECT_EQ(estimates.missing_packets, 0u);
+    EXPECT_EQ(estimates.stall_events, 0u);
 }
 
 TEST(JitterEstimatorTest, TwoPacketReorderCountsReorderedNotGapRepair)
@@ -274,6 +281,54 @@ TEST(JitterEstimatorTest, SourcePauseIsNotCountedAsStall)
         << "源暂停不是网络样本，不得进入 J";
     EXPECT_GT(estimates.arrival_interval_ms, 400.0)
         << "到达间隔本身仍如实上报（诊断口径）";
+}
+
+// 源虚拟跳变（CaptureTimeline 断档处 seq+ts 同步跳过）：seq 跳 N 槽、ts 跳 N×F、
+// diff≈0。归 timeline gap，不抬 stall 峰值（否则每次切歌都把 target 顶高挂十几秒）。
+TEST(JitterEstimatorTest, SourceVirtualSkipDoesNotInflateStallPeak)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    for (int i = 0; i < 40; ++i) {
+        feeder.packet();
+    }
+    ASSERT_LT(estimator.estimates().jitter_ms, 0.5);
+
+    feeder.skip(50); // 500ms 源跳变（50 个 10ms 槽）
+    feeder.packet();
+
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.timeline_gap_events, 1u);
+    EXPECT_EQ(e.timeline_gap_packets, 50u);
+    EXPECT_EQ(e.gap_events, 0u) << "源跳变不是网络丢包";
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_LT(e.jitter_ms, 0.5);
+    EXPECT_GT(e.arrival_interval_ms, 400.0);
+}
+
+// 事后跳变：seq+ts 成比例跳，但包连续到达（到达间隔正常、diff≠0）。
+// 判据是成比例跳变本身，不是 diff≈0——仍归源跳变，不进 stall/J/丢包。
+TEST(JitterEstimatorTest, RetroactiveSkipWithNormalArrivalIsSourceSkip)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    for (int i = 0; i < 40; ++i) {
+        feeder.packet();
+    }
+    ASSERT_LT(estimator.estimates().jitter_ms, 0.5);
+
+    // seq/ts 跳 5 槽，但到达只前进一个包周期（事后跳变，diff = -50ms）。
+    feeder.seq = static_cast<std::uint16_t>(feeder.seq + 5);
+    feeder.timestamp += 5 * kFrames;
+    feeder.packet();
+
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.timeline_gap_events, 1u);
+    EXPECT_EQ(e.gap_events, 0u) << "成比例跳变不是网络丢包";
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_LT(e.jitter_ms, 0.5) << "源跳变不进 J";
 }
 
 // 同一个到达间隔、但 timestamp 只前进一个包周期 = 包在路上晚了：
@@ -452,13 +507,14 @@ TEST(JitterEstimatorTest, TailIgnoresReorderedPackets)
         feeder.packet(); // seq 0..6
     }
     feeder.skip(3); // seq 7,8,9 wire 缺失（游标走到 10）
-    feeder.packet(); // seq 10：max 前进，7..9 成"窗内未见"
+    feeder.packet(); // seq 10：成比例源跳变（seq+ts 同步跳、diff≈0），不进尾部
     // 迟到的 seq 8：behind=2 且位未置 → reordered，提前 return 不进 transit/尾部。
     estimator.observe(8, 8 * kFrames, kSsrcA, feeder.arrival_ns + kPacketNs);
     const auto estimates = estimator.estimates();
     EXPECT_EQ(estimates.reordered, 1u);
-    // 7+1 包 - 首包基线 = 7 个有效样本（<128 门限，P99 发布 -1），未被乱序包污染。
-    EXPECT_EQ(estimates.tail_samples, 7u);
+    // seq1..6 共 6 个有效尾样本：seq0 是基线，seq10 是源跳变（|D|≈0 不入尾部），
+    // seq8 乱序提前 return——尾部未被乱序包污染。
+    EXPECT_EQ(estimates.tail_samples, 6u);
     EXPECT_DOUBLE_EQ(estimates.tail_p99_ms, -1.0);
 }
 

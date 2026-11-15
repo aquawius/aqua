@@ -8,8 +8,7 @@ namespace aqua::audio {
 AudioBlockRing::AudioBlockRing(std::uint32_t bytes_per_frame, std::size_t capacity_frames)
     : bytes_per_frame_(bytes_per_frame == 0 ? 1 : bytes_per_frame)
     , capacity_frames_(capacity_frames == 0 ? 1 : capacity_frames)
-    , buffer_(static_cast<std::size_t>(bytes_per_frame_)
-          * (capacity_frames == 0 ? 1 : capacity_frames))
+    , buffer_(static_cast<std::size_t>(bytes_per_frame_) * capacity_frames_)
 {
 }
 
@@ -92,6 +91,43 @@ std::size_t AudioBlockRing::available(std::uint64_t from_frame) const noexcept
         return 0;
     }
     return static_cast<std::size_t>(written - from_frame);
+}
+
+void AudioBlockRing::skip(std::uint64_t frames) noexcept
+{
+    if (frames == 0) {
+        return;
+    }
+    const auto at = written_.load(std::memory_order_acquire);
+    std::lock_guard lock(skip_mutex_);
+    cumulative_skip_ += frames;
+    skip_history_.emplace_back(at, cumulative_skip_);
+    if (skip_history_.size() > kMaxSkipHistory) {
+        // 裁掉最旧一条;它的累计值成为早于新首条历史的下标的兜底偏移。
+        base_offset_ = skip_history_.front().second;
+        skip_history_.erase(skip_history_.begin());
+    }
+}
+
+std::uint64_t AudioBlockRing::media_frame_at(std::uint64_t sample_index) const noexcept
+{
+    std::lock_guard lock(skip_mutex_);
+    if (skip_history_.empty()) {
+        return sample_index + base_offset_;
+    }
+    // 找最后一条 sample_index <= 目标下标的跳变（升序二分）。
+    const auto it = std::upper_bound(skip_history_.begin(), skip_history_.end(), sample_index,
+        [](std::uint64_t value, const std::pair<std::uint64_t, std::uint64_t>& event) {
+            return value < event.first;
+        });
+    const auto offset = it == skip_history_.begin() ? base_offset_ : std::prev(it)->second;
+    return sample_index + offset;
+}
+
+std::uint64_t AudioBlockRing::total_skipped_frames() const noexcept
+{
+    std::lock_guard lock(skip_mutex_);
+    return cumulative_skip_;
 }
 
 } // namespace aqua::audio

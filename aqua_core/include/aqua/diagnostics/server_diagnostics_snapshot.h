@@ -1,8 +1,8 @@
 #ifndef AQUA_DIAGNOSTICS_SERVER_DIAGNOSTICS_SNAPSHOT_H
 #define AQUA_DIAGNOSTICS_SERVER_DIAGNOSTICS_SNAPSHOT_H
 
-// Server 诊断聚合快照：一次调用采集 ServerRuntime / capture / packetizer /
-// AudioFrameQueue / dispatcher / UdpServer / SessionManager 的全部诊断量。
+// Server 诊断聚合快照：一次调用采集 ServerRuntime / capture / timeline /
+// AudioBlockRing / dispatcher / UdpServer / SessionManager 的全部诊断量。
 // CLI 调试日志与 C API（Android/GUI 前端）共用这一份字段契约。
 //
 // 值语义 POD；各字段为原子近似读值（relaxed），多线程并发下字段之间不保证
@@ -58,6 +58,8 @@ struct ServerDiagnosticsSnapshot {
         // 采集重启（换设备）时后端计数可能仍是 0，而时间线确实跳了 100 ms，
         // 客户端因此会听到一次拼接。两个数分开报才看得出是哪一类。
         double last_timeline_gap_ms = 0.0;
+        // 时间线累计跳过的源内容帧数（切歌缺口 + 停采 tick）：媒体时钟为此前进了多少。
+        std::uint64_t timeline_skipped_frames = 0;
 
         // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"；仅真实 packet）----
         std::uint64_t captured_frames = 0;
@@ -110,47 +112,32 @@ struct ServerDiagnosticsSnapshot {
         std::uint32_t last_switch_duration_ms = 0; // 最近一次切换事务耗时（stop->候选链->start）
     } capture_switch;
 
-    // ---- packetizer（capture RT 路径上的分帧）----
+    // ---- packetizer（时间线层：块 -> 环，打包在各流切分器）----
     struct PacketizerStats {
         std::uint64_t input_blocks = 0;
         std::uint64_t input_bytes = 0;
-        std::uint64_t frames_emitted = 0;
-        std::uint64_t rejected_unaligned_blocks = 0;
-        // 因采集端点切换而丢弃的 pending 半帧次数（保留 sequence，不重置时间线）。
-        std::uint64_t pending_discards = 0;
+        std::uint64_t frames_emitted = 0; // 写入环的帧数
+        std::uint64_t rejected_unaligned_blocks = 0; // 非整帧倍数的块（无可信帧数，丢弃）
     } packetizer;
 
-    // ---- AudioFrameQueue（SPSC：capture RT -> dispatcher worker）----
-    struct QueueStats {
-        std::uint64_t accepted_frames = 0;
-        std::uint64_t consumed_frames = 0;
-        std::uint64_t dropped_frames = 0;
-        std::uint32_t depth_slots = 0;
-        std::uint32_t high_watermark_slots = 0; // **终身**峰值（自进程启动单调，不重置）
-        std::uint32_t high_watermark_slots_recent = 0; // 最近一个 reap 周期（200ms）内的
-            // 峰值——当下的读数。终身峰值在长跑 server 上是"历史"（启动瞬间的突发
-            // 会把它钉在那里，此后不再变化），这个才是"最近最深到几"。
-        // 积压的**时间**维度（2026-10-19 补）：depth_slots 是槽数，槽数不告诉你
-        // 延迟（要乘包周期）。这里是 depth × 包周期，在快照边界派生。
-        double backlog_ms = 0.0; // 当前积压对应的毫秒数（0 = 无法换算）
-        // 块环数据源（--dispatch-source ring）：写入帧数，以及**真正的丢帧**
-        // （每流切分器因读者掉队而跳过的帧数）。环自身的"回绕量"刻意不报：
-        // 它只说明写位置转了几圈，与有没有丢音频无关，容易被当成丢帧率。
-        std::uint64_t ring_written_frames = 0;
-        std::uint64_t ring_skipped_frames = 0;
-    } queue;
+    // ---- AudioBlockRing（共享 PCM 环：capture RT -> 各流切分器）----
+    struct RingStats {
+        std::uint64_t written_frames = 0;
+        // **真正的丢帧**：每流切分器因读者掉队而跳过的帧数。环自身的"回绕量"
+        // 刻意不报：它只说明写位置转了几圈，与有没有丢音频无关，容易被当成丢帧率。
+        std::uint64_t skipped_frames = 0;
+        // 积压的**时间**维度：已写入但还没被最慢的流取走的音频时长（ms）。
+        // 稳态应近 0（编码线程数据驱动）；持续增长说明编码侧跟不上采集。
+        double backlog_ms = 0.0;
+    } ring;
 
-    // ---- dispatcher（worker：编码 + 广播）----
+    // ---- dispatcher（编码线程 + 发送线程）----
     struct DispatcherStats {
-        // 入队到 dispatcher dequeue/start；尚未包含 codec encode 和 socket send。
-        double dispatch_wait_ms = 0.0;
-        double dispatch_wait_p99_ms = 0.0;
-        double dispatch_wait_max_ms = 0.0;
-        // 块龄：从块首样本被采集到入队（引擎块大小对延迟的贡献）。
+        // 块龄：从块首样本被采集到写入环（引擎块大小对延迟的贡献）。
         double block_age_ms = 0.0;
-        double block_age_p99_ms = 0.0;
+        double block_age_p99_ms = 0.0; // 以最大值近似（无分位数埋点）
         // 编码耗时（µs）：P0 的判据——若 p99 接近 packet interval，编码就
-        // 不能留在 RT 路径上。
+        // 不能留在 RT 路径上（解耦架构里它只阻塞编码线程，不拖发送节拍）。
         double encode_mean_us = 0.0;
         double encode_p99_us = 0.0;
         double encode_max_us = 0.0;
@@ -158,63 +145,21 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t frames_broadcast = 0;
         std::uint64_t frames_without_clients = 0;
         std::uint64_t encode_failures = 0;
-        std::uint64_t dispatch_failures = 0;
-        std::uint64_t dropped_frames = 0; // **口径**：handoff 队列满丢（与
-            // queue.dropped_frames 同源、同一数字的别名；**不是**"网络队列满"，
-            // dispatcher 自己没有独立的网络队列丢包计数——旧注释写的是后者，
-            // 与实现不符，2026-10-19 更正）。
-        std::uint64_t published_frames = 0;
-        std::uint64_t worker_wakeups = 0;
+        std::uint64_t dispatch_failures = 0; // wire 编码失败 / broadcast 失败
+        std::uint64_t dropped_frames = 0; // 编码->发送交接队列满丢（各流合计）。
+            // 发送侧晚醒丢拍的证据是 phase_resets，两者口径不同。
+        std::uint64_t published_frames = 0; // capture 写环后的唤醒通知次数
+        std::uint64_t worker_wakeups = 0;   // 编码线程实际睡下又被唤醒的次数
 
-        // ---- pacing / 追赶（2026-10-19 补）----
-        // catchup_drains 计追赶模式 active 时发送的包数，不是 episode 数。计数增长
-        // 表示队列触发过追赶，但单凭它不能证明 worker 饿死；结合队列突发、调度延迟
-        // 与客户端缺口判断。这组数据此前只出现在 stop 日志行里，诊断快照里一个都没有。
-        std::uint64_t paced_sends = 0; // pacing 模式下发出的包数（含追赶拍）
-        // 源静默 marker 数（PT=98，零负载，不走编码器）。
-        std::uint64_t catchup_drains = 0; // 追赶模式 active 时发送的包数（不是 episode 数）
-        bool catchup_active = false; // 此刻是否正在追赶（逐拍状态量）
-        std::uint64_t pacing_interval_ns = 0; // 有效包周期（ns）；0 = pacing 关闭
-        // 追赶阈值的实际运行槽数。ServerRuntime 会按 packet interval 将毫秒水位换算；
-        // 不一定等于 runtime_config.h 里的编译期默认槽数。
-        std::uint32_t catchup_depth_slots = 0; // 进入追赶的积压阈值
-        std::uint32_t catchup_low_water_slots = 0; // 退出追赶的低水位（迟滞）
-        std::uint32_t catchup_speedup = 0; // 追赶时的加速倍数
-        // 历史字段名：实际是 schedule debt 的 packet-interval 倍数，不是单拍发包数上限。
-        std::uint32_t max_catchup_sends = 0;
-        // 窗口观测（P0）：采样点已固定——enq 在 push 之后、deq 在 send_one 消费前。
-        double enq_post_p50 = 0.0;
-        double enq_post_p99 = 0.0;
-        std::uint64_t enq_samples = 0;
-        double enq_pre_mean = 0.0;
-        double enq_pre_p50 = 0.0;
-        double enq_pre_p99 = 0.0;
-        std::uint32_t enq_pre_peak = 0;
-        double enq_post_mean = 0.0;
-        std::uint32_t enq_post_peak = 0;
-        double deq_start_p50 = 0.0;
-        double deq_start_p99 = 0.0;
-        std::uint64_t deq_start_samples = 0;
-        double deq_start_mean = 0.0;
-        std::uint32_t deq_start_peak = 0;
-        std::uint64_t debt_samples = 0;
-        double debt_mean_us = 0.0;
-        double debt_p50_us = 0.0;
-        double debt_p99_us = 0.0;
-        double debt_max_us = 0.0;
-        std::uint32_t batch_max = 0;
-        std::uint64_t reanchor_count = 0;
-        std::uint64_t debt_clamp_count = 0;
-        std::uint64_t catchup_entries = 0;
-        // 155 ms 定位（只读时钟）。ahead=调度要求睡多久；dur=实际睡了多久；
-        // late=醒来比截止晚多少。dur≈late≈155 ⇒ 到点没被调度；
-        // dur≈155 而 late≈0 ⇒ 排程自己要求的睡眠（查 next_send_from_media 的 due）。
-        double pace_ahead_max_ms = 0.0;
-        double pace_dur_max_ms = 0.0;
-        double pace_late_max_ms = 0.0;
-        double cv_dur_max_ms = 0.0;
-        double send_max_ms = 0.0;
-
+        // ---- pacing / 有界追赶 ----
+        std::uint64_t paced_sends = 0; // 发送线程实发的帧数（含追赶补发）
+        // 追赶证据：发送线程晚醒时一次唤醒补发多帧（≤ DISPATCH_MAX_CATCHUP_BURST）。
+        // catchup_drains 计补发的总帧数（每次实发-1 累加），不是 episode 数；
+        // 单凭它不能证明 worker 饿死，结合 cu_burst/cu_reset 与客户端缺口判断。
+        std::uint64_t catchup_drains = 0;
+        std::uint64_t catchup_bursts = 0; // 发生追赶的唤醒次数（一次唤醒实发 ≥2 帧）
+        std::uint32_t max_burst = 0;      // 单次唤醒最大实发帧数
+        std::uint64_t phase_resets = 0;   // 晚醒超追赶上限且仍有帧未发（真丢拍）次数，正常应为 0
     } dispatcher;
 
     // ---- net：UDP 数据面 + session ----
@@ -299,9 +244,9 @@ struct ServerDiagnosticsSnapshot {
     } session;
 
     // ---- 延迟账本（P4）----
-    // 采集块首样本 → 入队 → 出队 → 编码 → 发包。服务端没有独立的总延迟测量，
-    // 所以 total = 各段之和（`total_measured=false`），账本可读但不能当校验；
-    // 端到端的校验在客户端。
+    // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立的
+    // 总延迟测量，所以 total = 各段之和（`total_measured=false`），账本可读但不能
+    // 当校验；端到端的校验在客户端。
     LatencyLedger ledger;
 };
 

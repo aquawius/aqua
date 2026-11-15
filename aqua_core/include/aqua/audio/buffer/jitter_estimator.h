@@ -48,6 +48,12 @@ struct JitterEstimates {
     std::uint64_t late = 0; // 落后窗口之外（太晚，Phase 0 只计数不利用）
     std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与 JB 缺口统计口径独立）
     std::uint64_t missing_packets = 0; // 缺口累计缺失包数
+    // 源虚拟跳变（CaptureTimeline 在断档处 seq+ts 同步跳过）：seq 跳了 N 槽、ts 恰好
+    // 跳 N×F、到达间隔与发送间隔一致（diff≈0）。这不是网络丢包/断流，单独计数，
+    // 不进 gap_events、不抬 stall 峰值。与丢包不可完全区分（见 observe 注释），
+    // 低丢包链路上把这类成比例跳变归源跳变是正确取舍。
+    std::uint64_t timeline_gap_events = 0; // 源跳变事件数
+    std::uint64_t timeline_gap_packets = 0; // 源跳变累计跳过槽数
     // stall（时间断流，与 seq 缺口独立）：到达间隔超过 stall_threshold 个包
     // 周期。这类事件不进 RFC3550 J（见 jitter_estimator.cpp），只在这里计数。
     std::uint64_t stall_events = 0;
@@ -110,6 +116,7 @@ public:
 
 private:
     const double timestamp_rate_hz_;
+    const std::uint32_t frames_per_packet_ = 0; // 每包媒体帧数 F（源跳变成比例判定用）
     const double packet_ms_ = 0.0; // 一个包的媒体时长（ms），stall/台阶阈值的时间基
     const double stall_threshold_ms_ = 0.0; // = packet_ms_ × stall_threshold_packet_periods
     const double transit_step_threshold_ms_ = 0.0; // = packet_ms_ × JB_TRANSIT_STEP_PACKETS
@@ -175,6 +182,8 @@ private:
     std::atomic<std::uint64_t> late_ { 0 };
     std::atomic<std::uint64_t> gap_events_ { 0 };
     std::atomic<std::uint64_t> missing_packets_ { 0 };
+    std::atomic<std::uint64_t> timeline_gap_events_ { 0 };
+    std::atomic<std::uint64_t> timeline_gap_packets_ { 0 };
     std::atomic<std::uint64_t> stall_events_ { 0 };
     std::atomic<double> last_stall_gap_ms_ { 0.0 };
     std::atomic<double> stall_peak_ms_out_ { 0.0 };

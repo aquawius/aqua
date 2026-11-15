@@ -119,8 +119,7 @@ std::string ServerSnapshotView::render_packetizer(const ServerDiagnosticsSnapsho
     b.rate("blk", pktz_blocks_, p.input_blocks)
         .rate("by", pktz_bytes_, p.input_bytes)
         .rate("frm", pktz_frames_, p.frames_emitted)
-        .rate("unal", pktz_unaligned_, p.rejected_unaligned_blocks)
-        .rate("drop", pktz_discards_, p.pending_discards);
+        .rate("unal", pktz_unaligned_, p.rejected_unaligned_blocks);
     return b.str();
 }
 
@@ -162,19 +161,14 @@ std::string ServerSnapshotView::render_ledger(const ServerDiagnosticsSnapshot& s
     return render_ledger_block(s.ledger);
 }
 
-std::string ServerSnapshotView::render_queue(const ServerDiagnosticsSnapshot& s) const
+std::string ServerSnapshotView::render_ring(const ServerDiagnosticsSnapshot& s) const
 {
-    const auto& q = s.queue;
+    const auto& r = s.ring;
     FieldBlock b;
-    b.field("depth", q.depth_slots)
-        .field("hwm", q.high_watermark_slots)
-        .field("hwm_r", q.high_watermark_slots_recent)
-        .field("backlog_ms", q.backlog_ms, 2)
-        .rate("acc", queue_accepted_, q.accepted_frames)
-        .rate("con", queue_consumed_, q.consumed_frames)
-        .rate("drop", queue_dropped_, q.dropped_frames)
-        .field("ring", q.ring_written_frames)
-        .field("ring_skip", q.ring_skipped_frames);
+    // backlog_ms 放最前：它是"当下压了多少音频"的健康读数，wr/skip 是累计流量。
+    b.field("backlog_ms", r.backlog_ms, 2)
+        .rate("wr", ring_written_, r.written_frames)
+        .rate("skip", ring_skipped_, r.skipped_frames);
     return b.str();
 }
 
@@ -190,63 +184,21 @@ std::string ServerSnapshotView::render_dispatcher(const ServerDiagnosticsSnapsho
         .rate("drop", dsp_dropped_, d.dropped_frames)
         .rate("pub", dsp_published_, d.published_frames)
         .rate("wake", dsp_wakeups_, d.worker_wakeups)
-        // pacing / 追赶：catchup_drains 是追赶模式发送的包数；catchup_active
-        // 是采样瞬间状态。阈值为运行时有效值；max_catchup_sends 表示允许落后的
-        // pacing interval 倍数（schedule-debt 上限），不是每拍发送包数。
         .rate("paced", dsp_paced_, d.paced_sends)
-        // 入队到 dispatcher 取帧/开始处理；发生在 codec encode 和 socket send 之前。
-        .field("swait", d.dispatch_wait_ms, 2)
-        .field("swait_p99", d.dispatch_wait_p99_ms, 2)
-        .field("swait_max", d.dispatch_wait_max_ms, 2)
-        // 块龄 = 采集 → 入队：引擎块大小对延迟的直接贡献。
-        .field("enq_delay", d.block_age_ms, 2)
-        .field("enq_delay_p99", d.block_age_p99_ms, 2)
+        // 块龄 = 采集 → 写环：引擎块大小对延迟的直接贡献。
+        .field("blk_age", d.block_age_ms, 2)
+        .field("blk_age_p99", d.block_age_p99_ms, 2)
         // 编码耗时（µs）：enc = 均值，enc_p99 / enc_max 看最坏。
         .field("enc_us", d.encode_mean_us, 1)
         .field("enc_p99_us", d.encode_p99_us, 1)
         .field("enc_max_us", d.encode_max_us, 1)
-        // Queue depths are per-window samples: enq_before/after bracket push cursors;
-        // deq is the callback-before-consume snapshot and includes the in-flight frame.
-        // debt is positive schedule lateness before normal paced send; catchup sends use
-        // the separate catchup counter. Queue depth is backlog context, not packet age.
-        .field("enq_pre_n", d.enq_samples)
-        .field("enq_post_n", d.enq_samples)
-        .field("enq_pre_mean", d.enq_pre_mean, 2)
-        .field("enq_pre_p50", d.enq_pre_p50, 1)
-        .field("enq_pre_p99", d.enq_pre_p99, 1)
-        .field("enq_pre_peak", d.enq_pre_peak)
-        .field("enq_post_mean", d.enq_post_mean, 2)
-        .field("enq_post_p50", d.enq_post_p50, 1)
-        .field("enq_post_p99", d.enq_post_p99, 1)
-        .field("enq_post_peak", d.enq_post_peak)
-        .field("deq_start_n", d.deq_start_samples)
-        .field("deq_start_mean", d.deq_start_mean, 2)
-        .field("deq_start_p50", d.deq_start_p50, 1)
-        .field("deq_start_p99", d.deq_start_p99, 1)
-        .field("deq_start_peak", d.deq_start_peak)
-        .field("debt_n", d.debt_samples)
-        .field("debt_mean_us", d.debt_mean_us, 1)
-        .field("debt_p50_us", d.debt_p50_us, 0)
-        .field("debt_p99_us", d.debt_p99_us, 0)
-        .field("debt_max_us", d.debt_max_us, 1)
-        .field("batch_max", d.batch_max)
-        .field("reanchor_ev", d.reanchor_count)
-        .field("debt_clamp_ev", d.debt_clamp_count)
-        .field("catchup_ep_ev", d.catchup_entries)
-        .field("pace_ahead", d.pace_ahead_max_ms, 2)
-        .field("pace_dur", d.pace_dur_max_ms, 2)
-        .field("pace_late", d.pace_late_max_ms, 2)
-        .field("cv_dur", d.cv_dur_max_ms, 2)
-        .field("send_max", d.send_max_ms, 2)
-
+        // 追赶证据：catchup=补发总帧数，cu_burst=晚醒补发次数，
+        // cu_maxburst=单次最大实发帧，cu_reset=超上限丢拍次数（正常 0;
+        // 非零=调度抖动超出追赶能力）。
         .rate("catchup", dsp_catchup_, d.catchup_drains)
-        // 源静默 marker（PT=98）：零负载、不走编码器，与编码产出分开看。
-        .field("catchup_on", d.catchup_active)
-        .field("period_ns", d.pacing_interval_ns)
-        .field("cu_depth", d.catchup_depth_slots)
-        .field("cu_low", d.catchup_low_water_slots)
-        .field("cu_speed", d.catchup_speedup)
-        .field("cu_max", d.max_catchup_sends);
+        .rate("cu_burst", dsp_cu_burst_, d.catchup_bursts)
+        .field("cu_maxburst", d.max_burst)
+        .field("cu_reset", d.phase_resets);
     return b.str();
 }
 
@@ -372,6 +324,8 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .rate("est_pk", net_est_pk_, s.net_ex.estimator_packets)
         .rate("est_gap", net_est_gap_, s.net_ex.estimator_gap_events)
         .rate("est_miss", net_est_miss_, s.net_ex.estimator_missing_packets)
+        .rate("est_tgap", net_est_tgap_, s.net_ex.estimator_timeline_gap_events)
+        .rate("est_tslot", net_est_tslot_, s.net_ex.estimator_timeline_gap_packets)
         .field("base_set", s.net_ex.estimator_base_set)
         .field("rx_consec", s.net_ex.rx_consecutive_errors)
         .field("rx_ecode", s.net_ex.rx_last_error_code)

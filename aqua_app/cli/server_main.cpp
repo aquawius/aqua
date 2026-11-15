@@ -47,14 +47,14 @@ int main(int argc, char** argv)
             aqua::log_info_fmt("server: logging to {}", log_file);
         }
         aqua::log_debug_fmt(
-            "CLI config: log_level={} bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} queue_capacity={} capture_source={} capture_device={}",
+            "CLI config: log_level={} bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} capture_source={} capture_device={}",
             aqua::log_level_name(log_level),
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
             cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
             cfg.tcp_port, cfg.udp_port,
             cfg.format ? cfg.format->channels : 0, cfg.format ? cfg.format->sample_rate : 0,
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
-            cfg.frame_count, cfg.audio_queue_capacity_slots,
+            cfg.frame_count,
             static_cast<int>(cfg.capture.source),
             cfg.capture.route.is_pinned() ? cfg.capture.route.device->value() : std::string("system"));
 
@@ -82,7 +82,7 @@ int main(int argc, char** argv)
                 : 0.0);
         // 诊断源统一读聚合快照（aqua::diagnostics::ServerDiagnosticsSnapshot）：diag tick
         // 先刷新一次，保证同一行内各模块块来自同一份近似读值。每个模块由 ServerSnapshotView
-        // 渲染成一段紧凑块（audio{...} capture{...} pktz{...} queue{...} dsp{...} net{...}
+        // 渲染成一段紧凑块（audio{...} capture{...} pktz{...} ring{...} dsp{...} net{...}
         // sess{...}）；模块内速率以 T/D/R 缩写（total / 距上次快照增量 / 每秒速率），详见
         // aqua_core/doc/diagnostics.md。tick 于 SnapshotLine 求值在专用 diag 线程上顺序执行（不得占用
         // 网络 ioc，见下方 diag_thread 注释），快照内只有该线程一个读写者。
@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         line.add_source("audio", [&] { return snapshot_view.render_audio(*snapshot); });
         line.add_source("capture", [&] { return snapshot_view.render_capture(*snapshot); });
         line.add_source("pktz", [&] { return snapshot_view.render_packetizer(*snapshot); });
-        line.add_source("queue", [&] { return snapshot_view.render_queue(*snapshot); });
+        line.add_source("ring", [&] { return snapshot_view.render_ring(*snapshot); });
         line.add_source("dsp", [&] { return snapshot_view.render_dispatcher(*snapshot); });
         line.add_source("net", [&] { return snapshot_view.render_net(*snapshot); });
         line.add_source("sess", [&] { return snapshot_view.render_sessions(*snapshot); });

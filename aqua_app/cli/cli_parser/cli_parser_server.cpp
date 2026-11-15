@@ -56,8 +56,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
-        ("dispatch-source", "Where the sender takes frames from: ring|queue. Default ring: a shared PCM block ring where each stream cuts its own frame size, which per-stream packet durations require. \"queue\" is the older single-frame-size path, kept for comparison.",
-            cxxopts::value<std::string>()->default_value("ring"))
         ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20 ms (product menu); PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = the codec product default (PCM 2 ms, Opus 5 ms). Frames above the datagram budget are fragmented by the transport. Cannot be combined with --audio-packet-frames.",
             cxxopts::value<double>()->default_value("0"))
         ("audio-packet-frames", "Explicit sample-frame count F packed into each UDP audio packet, for dev/AB runs; 0 = derive F from --packet-duration-ms (or the codec default). Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
@@ -70,8 +68,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_TIMEOUT.count())))
         ("session-reap-interval-ms", "How often the server scans for sessions that have been silent longer than --session-timeout-ms. Value in milliseconds, must be greater than 0. Default 200ms. It only controls how promptly an already-dead session is reclaimed, so keep it at or below --session-timeout-ms.",
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_REAP_INTERVAL.count())))
-        ("audio-queue-capacity", "Capacity (9..4096, default 48) of the buffer between audio capture and the network sender, measured in audio-packet slots. It absorbs capture/dispatch scheduling hiccups; it adds no steady-state latency because the queue stays near empty, and only delays audio if it actually fills up. Raise it if the capture thread and the network worker are scheduled on the same core. The lower bound (9) must exceed the pacing catch-up depth (8) so the queue cannot overflow before catch-up can drain it.",
-            cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS)))
         ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal.",
             cxxopts::value<std::string>()->default_value(aqua::log_level_name(aqua::default_log_level())))
         ("log-file", "Tee all log output to this file as well as the console (created/truncated at startup: one file per run). The file receives exactly the same stream as the console, so verbosity is still controlled by --log-level; to keep the console quiet while capturing everything, redirect stdout (e.g. `> NUL`).",
@@ -168,16 +164,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             }
         }
 
-        const auto queue_capacity_slots = result["audio-queue-capacity"].as<std::uint32_t>();
-        if (queue_capacity_slots < kMinAudioQueueCapacitySlots
-            || queue_capacity_slots > kMaxAudioQueueCapacitySlots) {
-            std::cerr << "invalid --audio-queue-capacity: expected "
-                      << kMinAudioQueueCapacitySlots << ".." << kMaxAudioQueueCapacitySlots
-                      << " (must exceed the pacing catch-up depth, or the queue drops frames "
-                         "before catch-up can ever fire)\n";
-            return ParseOutcome::Error;
-        }
-
         if (result["tcp-port"].as<std::uint16_t>() == 0) {
             std::cerr << "invalid --tcp-port: must be > 0\n";
             return ParseOutcome::Error;
@@ -193,16 +179,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
 
         const auto codec_name = result["codec"].as<std::string>();
         if (codec_name == "pcm") {
-            {
-        const auto source = result["dispatch-source"].as<std::string>();
-        if (source == "queue") {
-            config.dispatch_from_block_ring = false;
-        } else if (source != "ring") {
-            std::cerr << "invalid --dispatch-source: expected ring|queue\n";
-            return ParseOutcome::Error;
-        }
-    }
-    config.codec = aqua::audio::MediaCodecKind::Pcm;
+            config.codec = aqua::audio::MediaCodecKind::Pcm;
         } else if (codec_name == "opus") {
             config.codec = aqua::audio::MediaCodecKind::Opus;
         } else {
@@ -234,7 +211,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         }
         config.session_timeout = std::chrono::milliseconds(result["session-timeout-ms"].as<std::uint32_t>());
         config.session_reap_interval = std::chrono::milliseconds(result["session-reap-interval-ms"].as<std::uint32_t>());
-        config.audio_queue_capacity_slots = queue_capacity_slots;
         config.capture.source = (capture_mode == "input")
             ? audio::AudioCaptureSource::INPUT_DEVICE
             : audio::AudioCaptureSource::OUTPUT_LOOPBACK;

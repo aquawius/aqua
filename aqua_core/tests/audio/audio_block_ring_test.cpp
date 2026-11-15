@@ -152,22 +152,44 @@ TEST(StreamPacketizerTest, AStreamThatFellBehindResyncsAndCountsTheSkip)
     EXPECT_EQ(packetizer.resyncs(), 1u);
 }
 
-TEST(StreamPacketizerTest, TimestampComesFromTheAbsoluteFrameIndex)
+TEST(StreamPacketizerTest, MediaClockIsSampleIndexWithoutSkips)
 {
     AudioBlockRing ring(kBytesPerFrame, 512);
-    ring.set_timestamp_base(7777);
     StreamPacketizer packetizer(96, kBytesPerFrame);
     std::vector<std::byte> out(96 * kBytesPerFrame);
 
     ring.write(make_frames(0, 192));
     const auto first = packetizer.next(ring, out);
     ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(ring.timestamp_of(first->first_frame), 7777u);
+    EXPECT_EQ(ring.media_frame_at(first->first_frame), 0u);
 
     const auto second = packetizer.next(ring, out);
     ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(ring.timestamp_of(second->first_frame), 7777u + 96u)
-        << "同一条流的时间戳必须按帧数递增";
+    EXPECT_EQ(ring.media_frame_at(second->first_frame), 96u)
+        << "无跳变时媒体时钟 = 样本下标，按帧数递增";
+}
+
+// 跳变只推进媒体时钟、不推进样本下标;作用于跳变点及之后，之前的下标不受影响。
+TEST(AudioBlockRingTest, SkipAdvancesMediaClockNotSampleIndex)
+{
+    AudioBlockRing ring(kBytesPerFrame, 4096);
+    ring.write(make_frames(0, 192));
+    EXPECT_EQ(ring.written_frames(), 192u);
+    EXPECT_EQ(ring.media_frame_at(0), 0u);
+
+    ring.skip(480);
+    EXPECT_EQ(ring.written_frames(), 192u) << "skip 不写 PCM";
+    EXPECT_EQ(ring.media_frame_at(0), 0u) << "跳变点之前不受影响";
+    EXPECT_EQ(ring.media_frame_at(192), 192u + 480u) << "跳变点及之后 +480";
+
+    ring.write(make_frames(192, 96));
+    EXPECT_EQ(ring.written_frames(), 288u);
+    EXPECT_EQ(ring.media_frame_at(288), 288u + 480u);
+    EXPECT_EQ(ring.total_skipped_frames(), 480u);
+
+    ring.skip(240);
+    EXPECT_EQ(ring.media_frame_at(288), 288u + 480u + 240u) << "多次跳变累计";
+    EXPECT_EQ(ring.total_skipped_frames(), 720u);
 }
 
 

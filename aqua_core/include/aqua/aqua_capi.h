@@ -222,8 +222,8 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return fail("数据面端口必须是 1–65535");
     }
 
-    // 从 CLI 配置出发，只覆盖表单控制的字段：--audio-queue-capacity /
-    // --session-timeout / advertise 等参数仍然生效。
+    // 从 CLI 配置出发，只覆盖表单控制的字段：--session-timeout / advertise
+    // 等参数仍然生效。
     out = s.config;
 
 
@@ -995,27 +995,21 @@ void draw_stats_tab(ServerUiState& s)
         ImGui::EndTable();
     }
 
-    // ---- 分帧与队列 ----
-    ImGui::SeparatorText("分帧与队列");
-    if (begin_stat_table("##st_queue", 108.0f)) {
+    // ---- 分帧与环 ----
+    ImGui::SeparatorText("分帧与环");
+    if (begin_stat_table("##st_ring", 108.0f)) {
         stat_row(s, "分帧", text(fmt_text("输入 %llu 块 / %s / 输出 %llu 帧",
                               static_cast<unsigned long long>(d.packetizer.input_blocks),
                               format_bytes(d.packetizer.input_bytes).c_str(),
                               static_cast<unsigned long long>(d.packetizer.frames_emitted))));
-        stat_row(s, "分帧丢弃", text(fmt_text("未对齐 %llu / 待定 %llu",
+        stat_row(s, "分帧丢弃", text(fmt_text("未对齐 %llu",
                                 static_cast<unsigned long long>(
-                                    d.packetizer.rejected_unaligned_blocks),
-                                static_cast<unsigned long long>(
-                                    d.packetizer.pending_discards))));
-        stat_row(s, "队列深度", text(fmt_text("%u 槽（峰值 %u / 近 200ms %u）· 积压 %s",
-                                d.queue.depth_slots, d.queue.high_watermark_slots,
-                                d.queue.high_watermark_slots_recent,
-                                format_ms(d.queue.backlog_ms).c_str())));
-        stat_row(s, "队列流量", text(fmt_text("接受 %llu / 消费 %llu / 丢弃 %llu",
-                                static_cast<unsigned long long>(d.queue.accepted_frames),
-                                static_cast<unsigned long long>(d.queue.consumed_frames),
-                                static_cast<unsigned long long>(d.queue.dropped_frames))),
-            tone(d.queue.dropped_frames > 0, tone_warn()));
+                                    d.packetizer.rejected_unaligned_blocks))));
+        stat_row(s, "环", text(fmt_text("积压 %s · 写入 %llu 帧 / 掉队跳过 %llu 帧",
+                                format_ms(d.ring.backlog_ms).c_str(),
+                                static_cast<unsigned long long>(d.ring.written_frames),
+                                static_cast<unsigned long long>(d.ring.skipped_frames))),
+            tone(d.ring.skipped_frames > 0, tone_warn()));
         ImGui::EndTable();
     }
 
@@ -1031,24 +1025,21 @@ void draw_stats_tab(ServerUiState& s)
                                 static_cast<unsigned long long>(
                                     d.dispatcher.frames_without_clients),
                                 format_rate(r.no_client_fps).c_str())));
-        stat_row(s, "失败", text(fmt_text("编码 %llu / 分发 %llu / 丢弃 %llu",
+        stat_row(s, "失败", text(fmt_text("编码 %llu / 分发 %llu / 交接丢弃 %llu",
                               static_cast<unsigned long long>(d.dispatcher.encode_failures),
                               static_cast<unsigned long long>(d.dispatcher.dispatch_failures),
                               static_cast<unsigned long long>(d.dispatcher.dropped_frames))),
-            tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0,
+            tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0
+                    || d.dispatcher.dropped_frames > 0,
                 tone_warn()));
-        stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶发送 %llu 包（%s）· 周期 %s",
+        stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶补发 %llu 帧",
                               static_cast<unsigned long long>(d.dispatcher.paced_sends),
-                              static_cast<unsigned long long>(d.dispatcher.catchup_drains),
-                              d.dispatcher.catchup_active ? "正在追赶" : "稳态",
-                              format_ms(static_cast<double>(d.dispatcher.pacing_interval_ns) / 1e6)
-                                  .c_str())),
-            tone(d.dispatcher.catchup_active, tone_warn()));
-        stat_row(s, "追赶阈值", text(fmt_text("深度 %u 槽 / 低水位 %u 槽 / 加速 %u× / 欠账上限 %u 个包周期",
-                                  d.dispatcher.catchup_depth_slots,
-                                  d.dispatcher.catchup_low_water_slots,
-                                  d.dispatcher.catchup_speedup,
-                                  d.dispatcher.max_catchup_sends)));
+                              static_cast<unsigned long long>(d.dispatcher.catchup_drains))));
+        stat_row(s, "追赶证据", text(fmt_text("晚醒 %llu 次 / 单次最多 %u 帧 / 丢拍 %llu",
+                                  static_cast<unsigned long long>(d.dispatcher.catchup_bursts),
+                                  d.dispatcher.max_burst,
+                                  static_cast<unsigned long long>(d.dispatcher.phase_resets))),
+            tone(d.dispatcher.phase_resets > 0, tone_warn()));
         ImGui::EndTable();
     }
 

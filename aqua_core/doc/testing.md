@@ -190,8 +190,8 @@ callback 生命周期。
 | `aqua_tests`                       | logger                            | 全         |
 | `aqua_diagnostics_tests`           | diagnostics / snapshot view       | 全         |
 | `aqua_net_tests`                   | 控制协议 / session / UDP / 重组 / PacketStore / 流表 | 全         |
-| `aqua_audio_tests`                 | AudioFormat / queue / codec / SRC / block ring / 路由 | 全         |
-| `aqua_audio_packetizer_tests`      | packetizer / capture timeline     | 全         |
+| `aqua_audio_tests`                 | AudioFormat / 编码帧队列 / codec / SRC / block ring / 路由 | 全         |
+| `aqua_capture_timeline_tests`      | capture timeline                  | 全         |
 | `aqua_playout_tests`               | 播放窗口：store stage / controller / estimator / 速率执行 | 全         |
 | `aqua_playback_manager_tests`      | PlaybackManager 切换事务          | 全         |
 | `aqua_cli_contract_tests`          | CLI 参数解析契约                  | 全         |

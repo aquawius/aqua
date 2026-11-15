@@ -366,7 +366,9 @@ namespace {
                 && session_key.encoding != audio::AudioEncoding::PCM_F32LE) {
                 return false;
             }
-            return session::StreamProfile::is_valid_opus_frame_count(profile.frame_count);
+            // 校验**请求键**的帧长是否合法 Opus 帧长（块环按流切帧，各流帧长独立），
+            // 不是会话帧长——否则 PCM 2ms 会话永远开不出 Opus 5ms 流。
+            return session::StreamProfile::is_valid_opus_frame_count(frames);
         };
 
         const auto accept = [&](const StreamKey& key, std::size_t chosen) {

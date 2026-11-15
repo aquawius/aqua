@@ -7,7 +7,7 @@
 // 而采集只产生一条连续 PCM 流。每条流按自己的周期从同一条流里取帧，帧边界互不相干。
 //
 // 单位：帧（一帧 = channels 个样本）。游标是**绝对帧下标**，与 AudioBlockRing 同一坐标系，
-// 因此从它直接得到媒体 timestamp（ring.timestamp_of(first_frame)）。
+// 媒体时间戳由 ring.media_frame_at(first_frame) 得到（含源跳变）。
 
 #include "aqua/audio/queue/audio_block_ring.h"
 
@@ -22,7 +22,7 @@ namespace aqua::audio {
 class StreamPacketizer final {
 public:
     struct FrameSlice {
-        std::uint64_t first_frame = 0; // 绝对帧下标（媒体 timestamp = ring.timestamp_of(this)）
+        std::uint64_t first_frame = 0; // 绝对帧下标（媒体时间戳 = ring.media_frame_at(this)）
         std::uint32_t frame_count = 0;
     };
 
@@ -36,12 +36,18 @@ public:
     std::optional<FrameSlice> next(const AudioBlockRing& ring, std::span<std::byte> out) noexcept;
 
     // 重新对齐到绝对帧下标（建流/重连时用）。
-    void reset(std::uint64_t from_frame) noexcept { cursor_ = from_frame; }
+    void reset(std::uint64_t from_frame) noexcept
+    {
+        cursor_.store(from_frame, std::memory_order_relaxed);
+    }
 
-    [[nodiscard]] std::uint64_t cursor() const noexcept { return cursor_; }
+    [[nodiscard]] std::uint64_t cursor() const noexcept
+    {
+        return cursor_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
     [[nodiscard]] std::uint32_t bytes_per_frame() const noexcept { return bytes_per_frame_; }
-    // 诊断计数是**原子**的：发送线程写，诊断线程读（take_diagnostics_snapshot）。
+    // 诊断计数是**原子**的：编码线程写，诊断线程读（take_diagnostics_snapshot）。
     // 普通 uint64 在这里是数据竞争，哪怕 x64 上读不出撕裂值。
     [[nodiscard]] std::uint64_t resyncs() const noexcept
     {
@@ -60,7 +66,8 @@ private:
     // 在 44.1k 上就是 4.4 万包/秒——一件听起来像"能跑"的故障。
     // 非法几何时 next() 恒返回 nullopt，调用方看得到"取不到帧"。
     bool valid_geometry_ = true;
-    std::uint64_t cursor_ = 0;
+    // 编码线程写、诊断/拓扑重建跨线程读，原子避免数据竞争。
+    std::atomic<std::uint64_t> cursor_ { 0 };
     std::atomic<std::uint64_t> resyncs_ { 0 };
     std::atomic<std::uint64_t> skipped_frames_ { 0 };
 };

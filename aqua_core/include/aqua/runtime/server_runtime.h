@@ -10,7 +10,6 @@
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/format/sample_rate_converter.h"
 #include "aqua/audio/queue/audio_block_ring.h"
-#include "aqua/audio/queue/audio_frame_queue.h"
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/control/control_server.h"
@@ -43,13 +42,6 @@ namespace aqua::runtime {
 // 设备变化由 CaptureManager 按候选链重建采集端点（capture_switching_design.md），
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
-    // 发送侧数据源（V4 P3）：
-    //   true（默认）= 共享 PCM 块环 + 每流切分：每条流可以有自己的打包时长
-    //   false       = 帧队列（旧路径）：一条流一种帧长
-    // 空闲机器上两者实测等价（lead 18–19 ms、缺帧 0–8/20 s，环侧 ring_skip 恒为 0，
-    // 即少数丢包发生在环回 socket 而不是数据源）。默认选环，是因为它是**唯一**能
-    // 满足"每条流不同打包时长"的路径，而那条要求用户已经确认。保留开关是为了排查。
-    bool dispatch_from_block_ring = true;
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
     // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
@@ -71,7 +63,6 @@ struct ServerRuntimeConfig {
     std::uint16_t udp_port = config::DEFAULT_UDP_PORT;
     std::chrono::milliseconds session_timeout { aqua::config::SESSION_TIMEOUT };
     std::chrono::milliseconds session_reap_interval { aqua::config::SESSION_REAP_INTERVAL };
-    std::uint32_t audio_queue_capacity_slots = config::DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS;
     audio::AudioCaptureConfig capture {
         .source = audio::AudioCaptureSource::OUTPUT_LOOPBACK,
         .route = audio::AudioRoute::follow_system(),
@@ -145,10 +136,6 @@ public:
     {
         return timeline_.rejected_unaligned_blocks();
     }
-    [[nodiscard]] std::uint64_t queue_accepted_frames() const noexcept { return frame_queue_.accepted_frames(); }
-    [[nodiscard]] std::uint64_t queue_consumed_frames() const noexcept { return frame_queue_.consumed_frames(); }
-    [[nodiscard]] std::uint64_t queue_dropped_frames() const noexcept { return frame_queue_.dropped_frames(); }
-    [[nodiscard]] std::uint32_t queue_depth() const noexcept { return frame_queue_.size_slots(); }
     [[nodiscard]] session::SessionManager::Stats session_stats() const noexcept { return sessions_->stats(); }
     // 存活 session 的一致性快照（GUI 的连接列表 / 排障用；冷路径，别在 RT 线程调）。
     [[nodiscard]] std::vector<session::SessionManager::SessionInfo> sessions_snapshot() const;
@@ -157,8 +144,14 @@ public:
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
-    [[nodiscard]] std::uint64_t packetizer_input_bytes() const noexcept { return timeline_.input_bytes(); }
-    [[nodiscard]] std::uint64_t packetizer_frames_emitted() const noexcept { return timeline_.frames_emitted(); }
+    [[nodiscard]] std::uint64_t packetizer_input_bytes() const noexcept
+    {
+        return timeline_.input_frames() * effective_format_.frame_bytes();
+    }
+    [[nodiscard]] std::uint64_t packetizer_frames_emitted() const noexcept
+    {
+        return block_ring_ ? block_ring_->written_frames() : 0;
+    }
     [[nodiscard]] std::uint64_t dispatcher_published_frames() const noexcept { return dispatcher_.published_frames(); }
     [[nodiscard]] std::uint64_t dispatcher_worker_wakeups() const noexcept { return dispatcher_.worker_wakeups(); }
 
@@ -200,10 +193,6 @@ private:
     struct ReapState;
 
     void on_capture_block(const audio::AudioBlock& block) noexcept;
-    // CaptureTimeline 的 sink：把一帧（真实或静音填充）写进环或交接队列。
-    // 供采集回调与"生产者空档"收尾共用（后者由 close_stream 合成半帧静音）。
-    void deliver_timeline_frame(const audio::AudioFrame& frame,
-        std::uint64_t block_qpc_ns) noexcept;
     void on_capture_event(const audio::AudioStreamEvent& event) noexcept;
     // 时间线状态（Quiescent / Resumed）从 backend 实时线程到达：只允许原子写，
     // 不得记录日志/加锁/分配（RT 契约）。
@@ -247,18 +236,16 @@ private:
     std::atomic<std::uint64_t> resample_short_consumed_ { 0 };
     mutable std::atomic<std::uint64_t> resample_warn_count_ { 0 };
     std::uint32_t effective_frame_count_ = 0;
-    std::uint32_t effective_audio_queue_capacity_slots_ = 0;
-    // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份；
-    // timestamp_offset 为首帧时间戳随机偏移（RFC 3550）。dispatcher 在
-    // start() 前经 set_rtp_params 一次性接走（线程创建即屏障）。
+    // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份
+    // （流表种子也用它）；timestamp_offset 为首帧时间戳随机偏移（RFC 3550），
+    // dispatcher 在 start() 前经 set_rtp_timestamp_offset 一次性接走。
     std::uint32_t rtp_ssrc_ = 0;
     std::uint32_t rtp_timestamp_offset_ = 0;
     std::shared_ptr<session::SessionManager> sessions_;
     net::UdpServer udp_;
     audio::CaptureTimeline timeline_;
-    audio::AudioFrameQueue frame_queue_;
-    // 块环数据源（服务端唯一路径）。optional：容量依赖 start 时才定稿的
-    // effective_format_。
+    // 共享 PCM 块环：服务端唯一媒体分发路径（单流/多流都由它供数）。
+    // optional：容量依赖 start 时才定稿的 effective_format_。
     std::optional<audio::AudioBlockRing> block_ring_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<net::ControlServer> control_;
@@ -287,15 +274,6 @@ private:
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
     std::atomic<audio::AudioError> last_audio_error_ { audio::AudioError::None };
-    // 采集→网络缓冲的深度峰值，两个口径（reap strand 写，快照线程读）：
-    //   - lifetime：进程运行期见过的最大深度（单调，不重置）
-    //   - window：最近一个 reap 周期（200ms）内见到的最大深度
-    // 为什么两个都要：终身峰值在长跑的 server 上是"历史"（启动瞬间的突发会把它钉
-    // 在那里，此后永远不变），而"最近 200ms 最深到几"才是当下的健康读数。
-    // 重置发生在 reap strand（固定 200ms 周期，与谁读快照无关）——若放在快照里做，
-    // 多个读取者会瓜分区间，读到的值取决于谁先读。
-    std::atomic<std::uint32_t> queue_lifetime_peak_slots_ { 0 };
-    std::atomic<std::uint32_t> queue_window_peak_slots_ { 0 };
     // capture 设备错误待处理标志（capture_switching_design.md §6 路径 1）：
     // on_capture_event（backend event 线程）只置位，restart 事务由
     // service_capture_switching（control tick，ioc 线程）执行——stop/join/start

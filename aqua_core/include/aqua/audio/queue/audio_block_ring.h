@@ -1,73 +1,84 @@
 #ifndef AQUA_AUDIO_QUEUE_AUDIO_BLOCK_RING_H
 #define AQUA_AUDIO_QUEUE_AUDIO_BLOCK_RING_H
 
-// 共享 PCM 块环：一个写者（采集线程），多个读者（发送线程里的每流切分器）。
+// 共享 PCM 块环 + 源媒体时钟：一个写者（采集线程），多个读者（发送线程里的每流切分器）。
 //
-// 为什么需要它：打包时长按 codec 独立之后，同一条采集流要同时服务 2 ms（PCM）和
-// 5 ms（Opus）两种周期。帧大小因流而异，**帧是唯一的共同单位**，所以共享的东西必须是
-// 连续的 PCM 帧流，而不是"已经按某个时长切好的包"。
+// 为什么需要它：打包时长按 codec 独立（PCM 1/2/2.5ms、Opus 2.5/5/10ms 可同时存在），
+// 同一条采集流要服务多种周期。**帧（样本）是唯一的共同单位**，所以共享的是连续 PCM
+// 帧流 + 一个以帧为单位的源媒体时钟，而不是"已按某时长切好的包"。
 //
-// 单位约定（与五平面一致）：
-//   - 内部按**帧**计数（一帧 = channels 个样本，字节数 = bytes_per_frame）；
-//   - 绝对帧下标（从 0 起单调递增，64 位）是媒体时间的真相：timestamp = base + index；
-//   - ms、槽都是派生量，不在这个类型里出现。
+// 两套坐标，务必分清：
+//   - **样本下标**（written_）：环里 PCM 的物理位置，连续递增，write() 推进。
+//   - **媒体帧**（media_frame_at）：源内容位置 = 样本下标 + 该点之前的累计跳变。
+//     切歌/停采丢的内容由 skip() 计入媒体时钟（不写字节）。媒体时钟锚在墙钟上，
+//     是各流 seq/ts 的唯一真相;样本下标只用于定位 PCM 字节。
 //
-// 写满后覆盖最旧数据。落后超过容量的读者不会读到撕裂数据：read() 返回 0，由调用方
-// 当作"这个读者掉队了"处理（丢弃并重新对齐），而不是假装读到了旧数据。
+// 跳变（skip）只推进媒体时钟、不写 PCM：源丢内容时线上不发样本，接收端按 seq/ts 跳变
+// 自行掩盖。各流按自己的帧长把媒体帧整除量化成 seq（余数丢弃，亚毫秒级），ts 取媒体帧。
 //
-// 线程契约：write() 只在采集线程调用；read() 只在发送侧调用。写者与读者之间靠
-// written_ 的 release/acquire 同步，读者之间不并发（同一个 worker 线程）。
+// 写满后覆盖最旧 PCM。落后超过容量的读者 read() 返回 0，由调用方重新对齐。
+//
+// 线程契约：write()/skip() 只在采集线程;read()/media_frame_at() 只在发送侧。
+// write() 无锁（原子 written_）;skip() 与 media_frame_at() 共用一把历史锁——skip 罕见
+// （切歌/停采），media_frame_at 每包一次但只是短二分，争用极小。
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace aqua::audio {
 
 class AudioBlockRing final {
 public:
-    // capacity_frames 决定"最慢的读者最多能落后多少帧"。内存与容忍度的取舍点：
-    // 48 kHz 立体声 f32 下 240 帧 = 1920 B，所以 200 ms 缓冲 ≈ 38 KB。
     AudioBlockRing(std::uint32_t bytes_per_frame, std::size_t capacity_frames);
 
-    // 写入连续 PCM（必须是整帧的倍数）。写满后覆盖最旧数据。
-    // 返回写入的帧数；bytes 不是整帧倍数时返回 0（不做半帧写入）。
+    // 写入连续 PCM（必须整帧倍数）。写满覆盖最旧。返回写入帧数;非整帧返回 0。
+    // 只推进样本下标，不触碰媒体时钟跳变。无锁。
     std::size_t write(std::span<const std::byte> bytes) noexcept;
 
-    // 从绝对帧下标 from_frame 起，最多复制 out.size()/bytes_per_frame 帧。
-    // 返回复制的帧数；0 = 没有新数据，**或** from_frame 已落后到被覆盖
-    // （调用方据 readable_from_frame() 区分：前者等下一拍，后者要重新对齐）。
+    // 源媒体时钟跳变：源丢了 frames 帧内容（切歌/停采）。只推进媒体时钟，不写 PCM。
+    // 在写入下一块 PCM 之前调用，跳变作用于该块及之后。采集线程调用（罕见）。
+    void skip(std::uint64_t frames) noexcept;
+
+    // 从样本下标 from_frame 起最多复制 out.size()/bytes_per_frame 帧。
+    // 返回复制帧数;0 = 无新数据或已掉队被覆盖（调用方据 readable_from_frame 区分）。
     std::size_t read(std::uint64_t from_frame, std::span<std::byte> out) const noexcept;
 
-    // 已写入的绝对帧数（单调）。读者据此判断"够不够切一帧"。
     [[nodiscard]] std::uint64_t written_frames() const noexcept
     {
         return written_.load(std::memory_order_acquire);
     }
-    // 仍可安全读取的最旧绝对帧下标；小于它的读者已经掉队。
     [[nodiscard]] std::uint64_t readable_from_frame() const noexcept;
-    // 从 from_frame 起可读的帧数（0 表示掉队或没有新数据）。
     [[nodiscard]] std::size_t available(std::uint64_t from_frame) const noexcept;
 
     [[nodiscard]] std::size_t capacity_frames() const noexcept { return capacity_frames_; }
     [[nodiscard]] std::uint32_t bytes_per_frame() const noexcept { return bytes_per_frame_; }
 
-    // 媒体时间基准：绝对帧 0 对应的 RTP timestamp，由采集侧启动时设定一次。
-    void set_timestamp_base(std::uint32_t timestamp) noexcept { timestamp_base_ = timestamp; }
-    [[nodiscard]] std::uint32_t timestamp_of(std::uint64_t frame_index) const noexcept
-    {
-        return timestamp_base_ + static_cast<std::uint32_t>(frame_index);
-    }
+    // 样本下标 → 媒体帧（= 样本下标 + 该点之前累计跳变）。各流据此推 seq/ts；
+    // RTP 随机偏移不含在内，由 dispatcher 统一加一次。
+    [[nodiscard]] std::uint64_t media_frame_at(std::uint64_t sample_index) const noexcept;
 
+    // 诊断：累计跳变帧数。
+    [[nodiscard]] std::uint64_t total_skipped_frames() const noexcept;
 
 private:
+    // 跳变历史：(跳变发生时的样本下标, 截至该点的累计跳变帧)。按样本下标升序。
+    // 裁剪到最近 kMaxSkipHistory 条;base_offset_ 记住被裁掉部分的累计值，供早于
+    // 首条历史的下标兜底（正常读者游标始终落在环窗口内，远新于被裁历史）。
+    static constexpr std::size_t kMaxSkipHistory = 1024;
+    mutable std::mutex skip_mutex_;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> skip_history_;
+    std::uint64_t base_offset_ = 0;
+    std::uint64_t cumulative_skip_ = 0;
+
     std::uint32_t bytes_per_frame_;
     std::size_t capacity_frames_;
     std::vector<std::byte> buffer_;
     std::atomic<std::uint64_t> written_ { 0 };
-    std::uint32_t timestamp_base_ { 0 };
 };
 
 } // namespace aqua::audio

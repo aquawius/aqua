@@ -3,7 +3,7 @@
 
 // 诊断快照渲染视图：把一份快照（ClientDiagnosticsSnapshot /
 // ServerDiagnosticsSnapshot）渲染成若干个紧凑块，每个块一个模块
-// （client 侧 state/net/jb/jc/pb/stream，server 侧 state/audio/capture/pktz/queue/dsp/net/sess）。
+// （client 侧 state/net/jb/jc/pb/stream，server 侧 state/audio/capture/pktz/ring/dsp/net/sess）。
 // 本文件产出块的**内部内容**，外层 `module{...}` 由 SnapshotLine 加。
 //
 // **CLI-only**：与 SnapshotLine 一样只服务 CLI 日志；C API / JNI / Android 只消费
@@ -27,7 +27,7 @@
 
 namespace aqua::diagnostics {
 
-// ---- Server 侧：audio / capture / pktz / queue / dsp / net / sess ----
+// ---- Server 侧：audio / capture / pktz / ring / dsp / net / sess ----
 class ServerSnapshotView {
 public:
     explicit ServerSnapshotView(audio::AudioCaptureSource capture_source);
@@ -37,7 +37,7 @@ public:
     std::string render_audio(const ServerDiagnosticsSnapshot& s) const;
     std::string render_capture(const ServerDiagnosticsSnapshot& s) const;
     std::string render_packetizer(const ServerDiagnosticsSnapshot& s) const;
-    std::string render_queue(const ServerDiagnosticsSnapshot& s) const;
+    std::string render_ring(const ServerDiagnosticsSnapshot& s) const;
     std::string render_dispatcher(const ServerDiagnosticsSnapshot& s) const;
     std::string render_net(const ServerDiagnosticsSnapshot& s) const;
     std::string render_sessions(const ServerDiagnosticsSnapshot& s) const;
@@ -51,22 +51,21 @@ private:
     mutable RateCounter cap_audio_events_, cap_packet_queries_, cap_packet_empty_;
     mutable RateCounter cap_packets_ready_, cap_get_buffer_, cap_callbacks_;
     mutable RateCounter cap_silent_callbacks_, cap_quiescent_events_, cap_quiescent_ms_;
-    mutable RateCounter dsp_silence_mk_;
     mutable RateCounter cap_captured_frames_, cap_captured_bytes_;
     // 事件归属契约的可观测量（stale_events_dropped）+ 引擎断流事件数
     // （AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：切歌的典型场景、xrun 潜在来源）。
     mutable RateCounter cap_stale_, cap_disc_;
     mutable RateCounter cap_position_invalid_;
     // packetizer 模块
-    mutable RateCounter pktz_blocks_, pktz_bytes_, pktz_frames_, pktz_unaligned_, pktz_discards_;
-    // queue 模块
-    mutable RateCounter queue_accepted_, queue_consumed_, queue_dropped_;
+    mutable RateCounter pktz_blocks_, pktz_bytes_, pktz_frames_, pktz_unaligned_;
+    // ring 模块
+    mutable RateCounter ring_written_, ring_skipped_;
     // dispatcher 模块
     mutable RateCounter dsp_encoded_, dsp_broadcast_, dsp_no_clients_, dsp_encode_fail_;
     mutable RateCounter dsp_dispatch_fail_, dsp_dropped_, dsp_published_, dsp_wakeups_;
-    // pacing / 追赶：catchup_drains 计追赶模式下发送的包数，不是 episode 数；
-    // 增长本身不能证明 worker 饥饿，应结合队列突发与调度状态判断。
-    mutable RateCounter dsp_paced_, dsp_catchup_;
+    // pacing / 追赶：catchup_drains 计追赶补发的帧数，不是 episode 数；
+    // 增长本身不能证明 worker 饥饿，应结合 cu_burst/cu_reset 与调度状态判断。
+    mutable RateCounter dsp_paced_, dsp_catchup_, dsp_cu_burst_;
     // net 模块
     mutable RateCounter net_rx_, net_rx_bytes_, net_rx_err_, net_rx_unr_, net_tx_, net_tx_bytes_;
     mutable RateCounter net_tx_err_, net_tx_drop_, net_tx_enqf_, net_hb_recv_, net_hb_rej_;
@@ -100,7 +99,7 @@ private:
     mutable RateCounter net_hshk_, net_audio_, net_gap_, net_gap_frames_, net_mal_, net_unexp_;
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
     // 第二轮诊断扩充（2026-10-19）：estimator 的观测分母与缺口计数。
-    mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_;
+    mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_, net_est_tgap_, net_est_tslot_;
     // playout 模块（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）
     mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_,
         po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_;

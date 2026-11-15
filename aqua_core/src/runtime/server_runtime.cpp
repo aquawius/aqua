@@ -8,7 +8,6 @@
 #include "aqua/runtime/packet_geometry.h"
 #include "aqua/session/stream_profile.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <new>
@@ -23,16 +22,6 @@
 
 namespace aqua::runtime {
 namespace {
-
-#if AQUA_SERVER_RT_DEBUG_LOG
-    // 采集线程上的节流状态（首条即时 + 按秒汇总）。这两类事件一旦发生就是
-    // 持续性的（容量/几何配错），逐包打会把真正的第一现场淹没。
-    // 采集线程唯一，无需原子；整体包在宏内，宏关闭时不存在。
-    bool queue_overflow_logged { false };
-    std::int64_t queue_overflow_log_ns { 0 };
-    bool unaligned_logged { false };
-    std::int64_t unaligned_log_ns { 0 };
-#endif
 
     [[nodiscard]] audio::AudioDeviceDirection capture_direction(audio::AudioCaptureSource source) noexcept
     {
@@ -255,19 +244,10 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , effective_format_(session_format_for(capture_format_, config_.codec))
     , effective_frame_count_(resolve_effective_frame_count(
           config_.frame_count, config_.packet_duration_ms, effective_format_, config_.codec))
-    // 容量下限 MIN_AUDIO_QUEUE_CAPACITY_SLOTS（> pacing 追赶深度）：小于它时队列
-    // 会先于追赶触发而丢最新帧，积压永远排不空、pacing 名存实亡。
-    , effective_audio_queue_capacity_slots_(config_.audio_queue_capacity_slots
-                      >= config::MIN_AUDIO_QUEUE_CAPACITY_SLOTS
-                  && config_.audio_queue_capacity_slots <= config::MAX_AUDIO_QUEUE_CAPACITY_SLOTS
-              ? config_.audio_queue_capacity_slots
-              : 0) // 0 = 非法标记，start() 据此直接拒绝
     , sessions_(std::make_shared<session::SessionManager>())
     , udp_(ioc, sessions_)
-    , timeline_(effective_frame_count_, effective_format_)
-    , frame_queue_(effective_audio_queue_capacity_slots_, effective_frame_count_, effective_format_.frame_bytes())
-    , dispatcher_(frame_queue_, udp_,
-          audio::make_media_encoder(config_.codec, effective_format_, effective_frame_count_))
+    , timeline_(effective_format_)
+    , dispatcher_(udp_)
 {
     // RTP 流身份：ssrc 非零（0 留作"未定"哨兵，client 首包钉住后不再接受 0）；
     // timestamp 首帧偏移随机（RFC 3550，避免初值污染接收端延迟估计）。
@@ -280,33 +260,9 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
         rtp_ssrc_ = static_cast<std::uint32_t>(rng());
     } while (rtp_ssrc_ == 0);
     rtp_timestamp_offset_ = static_cast<std::uint32_t>(rng());
-    dispatcher_.set_rtp_params(rtp_ssrc_, rtp_timestamp_offset_);
-    // 发包 pacing：把 capture 周期的成串发包摊平到 packet 周期（F/sample_rate）上。
-    // 接收端 J（RFC 3550 均值型）不再被确定性 burst 撑大，自适应 target 得以贴近
-    // 几何地板——低延迟链路的关键杠杆。格式非法（F=0）时间隔为 0 = 关闭，
-    // start() 会在那之前拒绝。
-    std::chrono::nanoseconds pacing_interval { 0 };
-    if (effective_frame_count_ > 0 && effective_format_.sample_rate > 0) {
-        pacing_interval = std::chrono::nanoseconds(
-            static_cast<std::uint64_t>(effective_frame_count_) * 1'000'000'000ULL
-            / effective_format_.sample_rate);
-    }
-    dispatcher_.set_pacing(pacing_interval);
-    {
-        // 追赶水位按**毫秒**换算成槽：同一个物理积压上限在 PCM（3.65ms/包）与
-        // Opus（10ms/包）下不能是同一个槽数（8 槽 = 29ms vs 80ms）。
-        const auto packet_ms = static_cast<double>(pacing_interval.count()) / 1.0e6;
-        if (packet_ms > 0.0) {
-            const auto depth = static_cast<std::uint32_t>(
-                std::max(1.0, std::ceil(config::DISPATCH_PACING_CATCHUP_DEPTH_MS / packet_ms)));
-            const auto low_water = static_cast<std::uint32_t>(
-                std::max(0.0, std::floor(config::DISPATCH_PACING_CATCHUP_LOW_WATER_MS / packet_ms)));
-            dispatcher_.set_catchup_watermarks(depth, low_water);
-        }
-    }
-    log_debug_fmt("ServerRuntime instance created: audio_queue_capacity_slots={} packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X} pacing_ns={}",
-        config_.audio_queue_capacity_slots, effective_frame_count_, effective_format_.frame_bytes(),
-        rtp_ssrc_, pacing_interval.count());
+    dispatcher_.set_rtp_timestamp_offset(rtp_timestamp_offset_);
+    log_debug_fmt("ServerRuntime instance created: packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X}",
+        effective_frame_count_, effective_format_.frame_bytes(), rtp_ssrc_);
 }
 
 ServerRuntime::~ServerRuntime()
@@ -437,11 +393,6 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (effective_audio_queue_capacity_slots_ == 0) {
-        log_error_fmt("ServerRuntime: audio_queue_capacity_slots must be {}..{}", config::MIN_AUDIO_QUEUE_CAPACITY_SLOTS, config::MAX_AUDIO_QUEUE_CAPACITY_SLOTS);
-        stop_locked();
-        return false;
-    }
     if (config_.session_timeout <= std::chrono::milliseconds(0)) {
         log_error_fmt("ServerRuntime: session_timeout={}ms must be > 0", config_.session_timeout.count());
         stop_locked();
@@ -457,8 +408,8 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (!timeline_.valid() || !frame_queue_.valid() || frame_bytes == 0) {
-        log_error("ServerRuntime: invalid audio/network queue geometry");
+    if (!timeline_.valid() || frame_bytes == 0) {
+        log_error("ServerRuntime: invalid audio geometry");
         stop_locked();
         return false;
     }
@@ -502,7 +453,7 @@ bool ServerRuntime::start()
         return false;
     }
 
-    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} codec={} format={}ch/{}Hz/enc={} packet_frames={} packet={:.3f}ms audio_queue_capacity={} session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
+    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} codec={} format={}ch/{}Hz/enc={} packet_frames={} packet={:.3f}ms session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
         config_.tcp_port, config_.udp_port, audio::media_codec_kind_name(config_.codec),
@@ -512,7 +463,6 @@ bool ServerRuntime::start()
             ? 1000.0 * static_cast<double>(effective_frame_count_)
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0,
-        config_.audio_queue_capacity_slots,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
         static_cast<int>(config_.capture.source),
         effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved"));
@@ -534,12 +484,10 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    // 切换事务的生产者空档：把旧流的半帧用静音补满（时间线连续、seq 不跳），
-    // 并解除墙钟锚点——新设备首块重新锚定。
+    // 切换事务的生产者空档：丢弃旧流半帧残尾（不合成静音），解除墙钟锚点——
+    // 新设备首块重新锚定。
     capture_manager_->set_producer_gap_hook([this]() noexcept {
-        timeline_.close_stream([this](const audio::AudioFrame& frame) noexcept {
-            deliver_timeline_frame(frame, 0);
-        });
+        timeline_.close_stream();
     });
 
     // 逐族绑定：两个 socket 共用同一端口。v6 socket 保持 v6_only=true —— 这既是
@@ -679,23 +627,19 @@ bool ServerRuntime::start()
         caps.allow_pcm = true;
         caps.allow_opus = true;
         // 每流不同帧长需要块环（帧队列只能供一种帧长）。
-        caps.per_stream_packet_duration = config_.dispatch_from_block_ring;
+        caps.per_stream_packet_duration = true;
         caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
         caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
         caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
-        if (config_.dispatch_from_block_ring) {
-            // 容量 9600 帧（48 kHz 下 200 ms）：远大于任何一条流的发送滞后。
-            block_ring_.emplace(effective_format_.frame_bytes(), /*capacity_frames=*/9600);
-            block_ring_->set_timestamp_base(static_cast<std::uint32_t>(rtp_timestamp_offset_));
-            dispatcher_.set_block_ring(&*block_ring_, effective_frame_count_);
-            log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames, {} per frame)",
-                block_ring_->capacity_frames(), block_ring_->bytes_per_frame());
-        }
+        // ring 是唯一媒体分发路径（服务单流/多流）。环携带以帧为单位的源媒体时钟
+        // （含跳变）;RTP 随机偏移由 dispatcher 统一加一次，不在环里叠加。
+        block_ring_.emplace(effective_format_.frame_bytes(), config::BLOCK_RING_CAPACITY_FRAMES);
+        dispatcher_.set_block_ring(&*block_ring_);
+        log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames, {} per frame)",
+            block_ring_->capacity_frames(), block_ring_->bytes_per_frame());
         stream_table_.emplace(caps, rtp_ssrc_);
         control_config.streams = &*stream_table_;
-        // 发送侧也按同一张表驱动：每条流一个编码器、一个 SSRC、一套序号。
-        // 当前表里只有会话自己那一条流，所以线上行为与"单编码器广播"逐字节一致；
-        // 放开多流之后这里不需要再改。
+        // 发送侧按流表驱动：每条流一个编码器、一个 SSRC、一套序号、自己的打包帧长。
         dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
     }
     // 控制面不承载媒体：音频只走 UDP（architecture.md §5.1）。
@@ -755,7 +699,7 @@ bool ServerRuntime::start()
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
         log_info_fmt(
             "ServerRuntime started: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} served={} "
-            "codec={} audio={}ch/{}Hz packet_frames={} packet={:.3f}ms queue_capacity={}slots",
+            "codec={} audio={}ch/{}Hz packet_frames={} packet={:.3f}ms",
             config_.ipv4.empty() ? std::string { "<none>" } : config_.ipv4,
             config_.ipv6.empty() ? std::string { "<none>" } : config_.ipv6,
             control_->bound_port(), udp_.local_endpoint().port(),
@@ -765,8 +709,7 @@ bool ServerRuntime::start()
             effective_format_.sample_rate > 0
                 ? 1000.0 * static_cast<double>(effective_frame_count_)
                     / static_cast<double>(effective_format_.sample_rate)
-                : 0.0,
-            config_.audio_queue_capacity_slots);
+                : 0.0);
         return true;
     }
     return false;
@@ -859,30 +802,16 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     }
 
     snapshot.packetizer.input_blocks = timeline_.input_blocks();
-    snapshot.packetizer.input_bytes = timeline_.input_bytes();
-    snapshot.packetizer.frames_emitted = timeline_.frames_emitted();
+    snapshot.packetizer.input_bytes = timeline_.input_frames() * effective_format_.frame_bytes();
+    snapshot.packetizer.frames_emitted = block_ring_ ? block_ring_->written_frames() : 0;
     snapshot.packetizer.rejected_unaligned_blocks = timeline_.rejected_unaligned_blocks();
-    snapshot.packetizer.pending_discards = timeline_.pending_discards();
+    snapshot.capture.timeline_skipped_frames = timeline_.skipped_frames();
 
-    snapshot.queue.accepted_frames = frame_queue_.accepted_frames();
-    snapshot.queue.consumed_frames = frame_queue_.consumed_frames();
-    snapshot.queue.dropped_frames = frame_queue_.dropped_frames();
-    snapshot.queue.depth_slots = frame_queue_.size_slots();
-    // 终身峰值（单调）+ 最近一个 reap 周期（200ms）内的峰值。前者在长跑 server 上
-    // 是"历史"（启动突发会把它钉死），后者才是当下的读数。
     if (block_ring_.has_value()) {
-        snapshot.queue.ring_written_frames = block_ring_->written_frames();
-        snapshot.queue.ring_skipped_frames = dispatcher_.ring_skipped_frames();
+        snapshot.ring.written_frames = block_ring_->written_frames();
+        snapshot.ring.skipped_frames = dispatcher_.ring_skipped_frames();
     }
-    snapshot.queue.high_watermark_slots = queue_lifetime_peak_slots_.load(std::memory_order_relaxed);
-    snapshot.queue.high_watermark_slots_recent = queue_window_peak_slots_.load(std::memory_order_relaxed);
-    // 积压的时间维度（快照边界派生）：槽数 × 包周期。没有这一步，depth_slots = 6
-    // 只说明"6 个槽"，不说明"多少毫秒的延迟"。
-    if (snapshot.frame_count > 0 && snapshot.audio_format.sample_rate > 0) {
-        const double slot_ms = static_cast<double>(snapshot.frame_count) * 1000.0
-            / static_cast<double>(snapshot.audio_format.sample_rate);
-        snapshot.queue.backlog_ms = static_cast<double>(snapshot.queue.depth_slots) * slot_ms;
-    }
+    snapshot.ring.backlog_ms = dispatcher_.ring_backlog_ms();
 
     snapshot.dispatcher.frames_encoded = dispatcher_.frames_encoded();
     snapshot.dispatcher.frames_broadcast = dispatcher_.frames_broadcast();
@@ -892,86 +821,34 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.dispatcher.dropped_frames = dispatcher_.dropped_frames();
     snapshot.dispatcher.published_frames = dispatcher_.published_frames();
     snapshot.dispatcher.worker_wakeups = dispatcher_.worker_wakeups();
-    // pacing / 追赶（2026-10-19）：此前这组数据只出现在 stop 日志行里。
     snapshot.dispatcher.paced_sends = dispatcher_.paced_sends();
+    snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
+    snapshot.dispatcher.catchup_bursts = dispatcher_.catchup_bursts();
+    snapshot.dispatcher.max_burst = dispatcher_.max_burst();
+    snapshot.dispatcher.phase_resets = dispatcher_.phase_resets();
     {
-        const auto wait = dispatcher_.take_dispatch_wait_stats();
-        snapshot.dispatcher.dispatch_wait_ms = wait.mean_ms;
-        snapshot.dispatcher.dispatch_wait_p99_ms = wait.p99_ms;
-        snapshot.dispatcher.dispatch_wait_max_ms = wait.max_ms;
-        snapshot.dispatcher.block_age_ms = wait.block_age_mean_ms;
-
-        snapshot.dispatcher.block_age_p99_ms = wait.block_age_p99_ms;
+        const auto age = dispatcher_.take_block_age_stats();
+        snapshot.dispatcher.block_age_ms = age.mean_ms;
+        snapshot.dispatcher.block_age_p99_ms = age.p99_ms;
         const auto enc = dispatcher_.take_encode_timing();
         snapshot.dispatcher.encode_mean_us = enc.mean_us;
         snapshot.dispatcher.encode_p99_us = enc.p99_us;
-        // ---- 延迟账本（P4）----
-        // 采集块首样本 → 入队（block_age）→ 出队（dispatch_wait）→ 编码（enc）。
-        // 服务端没有独立的总延迟测量，所以 total 只是各段之和：账本可读，但不是校验。
-        // 端到端的校验在客户端（e2e 是独立测量值）。
-        {
-            auto& ledger = snapshot.ledger;
-            ledger.clear();
-            // 块龄没有样本时是"不知道"，不是"零延迟"：渲染成 —，且不计入求和。
-            if (wait.block_age_samples > 0) {
-                ledger.add("blk", snapshot.dispatcher.block_age_ms);
-            } else {
-                ledger.add_unknown("blk");
-            }
-            // 两种数据源的"等待"不是同一个量：队列模式是 enqueue→dequeue，
-            // 环模式是"已写入但还没被取走"的音频时长（积压）。名字区分开，
-            // 免得把两个不同定义的数放在同一栏里比较。
-            if (block_ring_.has_value()) {
-                ledger.add("lag", dispatcher_.ring_backlog_ms());
-            } else {
-                ledger.add("wait", snapshot.dispatcher.dispatch_wait_ms);
-            }
-            ledger.add("enc", snapshot.dispatcher.encode_mean_us / 1000.0);
-            ledger.add("send", snapshot.dispatcher.send_max_ms);
-        }
         snapshot.dispatcher.encode_max_us = enc.max_us;
-        const auto win = dispatcher_.take_window_stats();
-        snapshot.dispatcher.enq_post_p50 = win.enq_post_p50;
-        snapshot.dispatcher.enq_post_p99 = win.enq_post_p99;
-        snapshot.dispatcher.deq_start_p50 = win.deq_start_p50;
-        snapshot.dispatcher.deq_start_p99 = win.deq_start_p99;
-        snapshot.dispatcher.debt_p50_us = win.debt_p50_us;
-        snapshot.dispatcher.debt_p99_us = win.debt_p99_us;
-        snapshot.dispatcher.batch_max = win.batch_max;
-        snapshot.dispatcher.enq_samples = win.enq_samples;
-        snapshot.dispatcher.enq_pre_mean = win.enq_pre_mean;
-        snapshot.dispatcher.enq_pre_p50 = win.enq_pre_p50;
-        snapshot.dispatcher.enq_pre_p99 = win.enq_pre_p99;
-        snapshot.dispatcher.enq_pre_peak = win.enq_pre_peak;
-        snapshot.dispatcher.enq_post_mean = win.enq_post_mean;
-        snapshot.dispatcher.enq_post_peak = win.enq_post_peak;
-        snapshot.dispatcher.deq_start_samples = win.deq_start_samples;
-        snapshot.dispatcher.deq_start_mean = win.deq_start_mean;
-        snapshot.dispatcher.deq_start_peak = win.deq_start_peak;
-        snapshot.dispatcher.debt_samples = win.debt_samples;
-        snapshot.dispatcher.debt_mean_us = win.debt_mean_us;
-        snapshot.dispatcher.debt_max_us = win.debt_max_us;
-        snapshot.dispatcher.reanchor_count = win.reanchor_count;
-        snapshot.dispatcher.debt_clamp_count = win.debt_clamp_count;
-        snapshot.dispatcher.catchup_entries = win.catchup_entries;
-        snapshot.dispatcher.pace_ahead_max_ms = win.pace_ahead_max_ms;
-        snapshot.dispatcher.pace_dur_max_ms = win.pace_dur_max_ms;
-        snapshot.dispatcher.pace_late_max_ms = win.pace_late_max_ms;
-        snapshot.dispatcher.cv_dur_max_ms = win.cv_dur_max_ms;
-        snapshot.dispatcher.send_max_ms = win.send_max_ms;
-
-        snapshot.dispatcher.catchup_depth_slots = dispatcher_.catchup_depth_slots();
-        snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
+        // ---- 延迟账本（P4）----
+        // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立
+        // 的总延迟测量，所以 total 只是各段之和：账本可读，但不是校验。端到端的
+        // 校验在客户端（e2e 是独立测量值）。
+        auto& ledger = snapshot.ledger;
+        ledger.clear();
+        // 块龄没有样本时是"不知道"，不是"零延迟"：渲染成 —，且不计入求和。
+        if (age.samples > 0) {
+            ledger.add("blk", snapshot.dispatcher.block_age_ms);
+        } else {
+            ledger.add_unknown("blk");
+        }
+        ledger.add("lag", snapshot.ring.backlog_ms);
+        ledger.add("enc", snapshot.dispatcher.encode_mean_us / 1000.0);
     }
-    snapshot.dispatcher.catchup_drains = dispatcher_.catchup_drains();
-    snapshot.dispatcher.catchup_active = dispatcher_.catchup_active();
-    snapshot.dispatcher.pacing_interval_ns = dispatcher_.pacing_interval_ns();
-    // 报实际运行水位：ServerRuntime 按 packet interval 将毫秒策略换算为槽数，
-    // 编译期默认槽数不等于每种 packet interval 的生效值。
-    snapshot.dispatcher.catchup_depth_slots = dispatcher_.catchup_depth_slots();
-    snapshot.dispatcher.catchup_low_water_slots = dispatcher_.catchup_low_water_slots();
-    snapshot.dispatcher.catchup_speedup = config::DISPATCH_PACING_CATCHUP_SPEEDUP;
-    snapshot.dispatcher.max_catchup_sends = config::DISPATCH_PACING_MAX_CATCHUP_SENDS;
 
     // 逐族取（INV-6）：合计是渲染/C API 的既有口径，但"哪一族在收包"才是双栈
     // 之下最需要看到的诊断（one family silent 不是合计能表达的）。
@@ -1082,11 +959,8 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     }
 
 #if AQUA_SERVER_RT_DEBUG_LOG
-    // 1)+2) 包的产生与切包：本回调交付字节/帧数、本回调切出的包数、打包装不下
-    // 剩下的半包字节。pending 快照必须在 push() 前后取——sink 回调里读到的
-    // 永远是刚凑满的整包，不是剩余。
-    const auto emitted_before = timeline_.frames_emitted();
-    const auto unaligned_before = timeline_.rejected_unaligned_blocks();
+    // 本回调交付字节/帧数（时间轴层只写环 + 报告跳变，打包在各流切分器）。
+    const auto input_frames_before = timeline_.input_frames();
     {
         const auto bytes = block.data.size();
         const auto fb = effective_format_.frame_bytes();
@@ -1137,79 +1011,22 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
             return; // 转换器还在攒首帧
         }
     }
-    timeline_.push(converted, [this, block_qpc_ns](const audio::AudioFrame& frame) noexcept {
-        deliver_timeline_frame(frame, block_qpc_ns);
-    });
-#if AQUA_SERVER_RT_DEBUG_LOG
-    log_trace_fmt("ServerRT packetized: cut={} packets pending_leftover={}B",
-        timeline_.frames_emitted() - emitted_before, timeline_.pending_size());
-    // 未对齐块被整个丢弃：设备/格式几何配错时会持续丢全部音频，而 packetizer
-    // 自身是静默的（只有 unal 计数器）。首条即时 + 按秒汇总，同 payload mismatch。
-    if (timeline_.rejected_unaligned_blocks() != unaligned_before) {
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
-        if (!unaligned_logged || now_ns - unaligned_log_ns >= 1'000'000'000) {
-            log_warn_fmt("ServerRT packetizer rejected unaligned block ({}: bytes={} "
-                         "frame_bytes={} rejected_total={})",
-                unaligned_logged ? "throttled 1/s" : "first", block.data.size(),
-                effective_format_.frame_bytes(),
-                timeline_.rejected_unaligned_blocks());
-            unaligned_logged = true;
-            unaligned_log_ns = now_ns;
-        }
-    }
-#endif
-}
-
-void ServerRuntime::deliver_timeline_frame(const audio::AudioFrame& frame,
-    std::uint64_t block_qpc_ns) noexcept
-{
-
-    // 入队时刻（ns）：dispatcher 取帧开始处理时用它计算 handoff/pacing 等待。
-    const auto enqueue_ns = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-    if (block_ring_.has_value()) {
-        // 环模式：帧不进队列，dispatcher 按流自己的帧长从环里切。
-        (void)block_ring_->write(frame.data);
-        // 账本的 blk：块首样本被采集 → 此刻写入环。ring 路径没有"入队"这一步，
-        // 但块龄仍然是"引擎块大小对延迟的直接贡献"，必须记。
+    // 时间轴层把真实 PCM 写进共享媒体环、把 QPC 缺口报告给环推进媒体时钟。
+    // 打包/编码/发送由各流切分器在 dispatcher 里按各自帧长完成。
+    timeline_.push(converted, *block_ring_);
+    {
+        const auto enqueue_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
         if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
             dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
         }
-        dispatcher_.publish_from_realtime(true);
-        return;
     }
-    const auto result = frame_queue_.push(frame, enqueue_ns);
+    dispatcher_.publish_from_realtime(true);
 #if AQUA_SERVER_RT_DEBUG_LOG
-    log_trace_fmt("ServerRT enqueued: seq={} bytes={} queue_accepted={} queue_depth={}",
-        frame.sequence, frame.data.size(),
-        result.accepted ? 1 : 0, frame_queue_.size_slots());
-    if (!result.accepted) {
-        const auto now_ns = enqueue_ns;
-        if (!queue_overflow_logged || now_ns - queue_overflow_log_ns >= 1'000'000'000) {
-            log_warn_fmt("ServerRT handoff queue overflow ({}: seq={} queue_depth={}/{} "
-                         "dropped_total={})",
-                queue_overflow_logged ? "throttled 1/s" : "first", frame.sequence,
-                frame_queue_.size_slots(), frame_queue_.capacity_slots(),
-                frame_queue_.dropped_frames());
-            queue_overflow_logged = true;
-            queue_overflow_log_ns = now_ns;
-        }
-    }
+    log_trace_fmt("ServerRT capture written: frames={} skipped_total={}",
+        timeline_.input_frames() - input_frames_before, timeline_.skipped_frames());
 #endif
-    if (result.accepted) {
-        // 入队时深度（producer 视角，push 之后的游标快照）。与出队深度分开记，
-        // 两者之差就是"这一帧在队列里停留期间又被追加了多少"。
-        dispatcher_.note_enqueue_depth(result.depth_before_slots, result.depth_after_slots);
-        // 块龄：从块首样本被采集到此刻入队。这是"引擎块大小"对延迟的直接贡献。
-        if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
-            dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
-        }
-    dispatcher_.publish_from_realtime(result.should_notify);
-    }
 }
 
 void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexcept
@@ -1503,18 +1320,6 @@ void ServerRuntime::schedule_reap(const std::shared_ptr<ReapState>& reap,
                     if (info.stream_id != 0) {
                         (void)self->stream_table_->leave(info.stream_id);
                     }
-                }
-            }
-            // 队列深度峰值：在这里（reap strand，固定 200ms 周期）结算"上一个窗口的
-            // 峰值"，而不是在快照里做——重置必须与读者无关。
-            {
-                const auto window_peak = self->frame_queue_.take_high_watermark_slots();
-                self->queue_window_peak_slots_.store(window_peak, std::memory_order_relaxed);
-                auto lifetime = self->queue_lifetime_peak_slots_.load(std::memory_order_relaxed);
-                while (window_peak > lifetime
-                    && !self->queue_lifetime_peak_slots_.compare_exchange_weak(
-                        lifetime, window_peak, std::memory_order_relaxed,
-                        std::memory_order_relaxed)) {
                 }
             }
             schedule_reap(reap, weak_self, interval, timeout);

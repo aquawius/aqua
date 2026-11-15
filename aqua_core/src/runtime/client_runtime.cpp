@@ -1459,6 +1459,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         ne.estimator_packets = estimates.packets;
         ne.estimator_gap_events = estimates.gap_events;
         ne.estimator_missing_packets = estimates.missing_packets;
+        ne.estimator_timeline_gap_events = estimates.timeline_gap_events;
+        ne.estimator_timeline_gap_packets = estimates.timeline_gap_packets;
         ne.estimator_base_set = estimates.base_set;
     }
     snapshot.net.transport = udp_.stats();

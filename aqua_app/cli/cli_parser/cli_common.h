@@ -5,7 +5,6 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/buffer/buffer_config.h"
-#include "aqua/audio/packetizer/audio_packetizer.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
@@ -128,10 +127,6 @@ inline std::string_view audio_encoding_name(audio::AudioEncoding encoding) noexc
 }
 inline constexpr std::uint32_t kMinPacketFrames = aqua::config::MIN_FRAMES_PER_SLOT;
 inline constexpr std::uint32_t kMaxJbCapacitySlots = aqua::config::JB_MAX_CAPACITY_SLOTS;
-inline constexpr std::uint32_t kMaxAudioQueueCapacitySlots = aqua::config::MAX_AUDIO_QUEUE_CAPACITY_SLOTS;
-// 交接队列容量下限：必须大于 pacing 追赶深度，否则队列先于追赶触发而丢最新帧。
-inline constexpr std::uint32_t kMinAudioQueueCapacitySlots
-    = aqua::config::MIN_AUDIO_QUEUE_CAPACITY_SLOTS;
 
 inline bool validate_ip_literal(const std::string& value, const char* option_name, bool allow_wildcard = true)
 {

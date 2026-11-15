@@ -39,7 +39,7 @@ TEST(SnapshotViewServerTest, AllModuleBlocksRenderCompact)
     ExpectBlock(view.render_audio(s), "capture=");
     ExpectBlock(view.render_capture(s), "ev=");
     ExpectBlock(view.render_packetizer(s), "blk=");
-    ExpectBlock(view.render_queue(s), "depth=");
+    ExpectBlock(view.render_ring(s), "backlog_ms=");
     ExpectBlock(view.render_dispatcher(s), "enc=");
     // net 块以逐族 "served=" 开头（先说明本实例在服务哪几族），合计速率仍在同一行。
     const auto net_block = view.render_net(s);
