@@ -643,11 +643,6 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     PlayoutPullResult result;
     // 入口统一处理挂起的重锚（生产者只投递请求，状态全部在这里改）。
     const bool reanchored = apply_pending_reanchor(now_ns);
-    // 冷却计数饱和自增：只要越过窗口就不再关心具体值。
-    if (last_reanchor_ns_ != 0 && now_ns != 0
-        && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
-               policy_.config().effective_cooldown_ms(pull_interval_ewma_ms_) * 1'000'000.0)) {
-    }
     result.reanchor = reanchored || pending_reanchor_;
     pending_reanchor_ = false;
     result.epoch = clock_.epoch();

@@ -32,16 +32,6 @@
 
 namespace aqua::audio {
 
-// 一次源媒体时钟跳变的事件视图：源在 sample_index 处跳过了 frames 帧内容（不写 PCM）。
-// media_frame 是跳变后的媒体帧位置（= sample_index + 截至该点的累计跳变），即下游
-// 时钟 marker 该携带的 ts。读者增量消费这些事件，就能把"源确切跳了多少"显式带上 wire，
-// 而不必让接收端看着 seq 窟窿去猜跳变还是丢包。
-struct RingSkipEvent {
-    std::uint64_t sample_index = 0; // 跳变发生处的样本下标（环坐标）
-    std::uint64_t frames = 0; // 这一次跳变跳过的帧数（非累计）
-    std::uint64_t media_frame = 0; // 跳变后的媒体帧位置
-};
-
 class AudioBlockRing final {
 public:
     AudioBlockRing(std::uint32_t bytes_per_frame, std::size_t capacity_frames);
@@ -71,14 +61,6 @@ public:
     // 样本下标 → 媒体帧（= 样本下标 + 该点之前累计跳变）。各流据此推 seq/ts；
     // RTP 随机偏移不含在内，由 dispatcher 统一加一次。
     [[nodiscard]] std::uint64_t media_frame_at(std::uint64_t sample_index) const noexcept;
-
-    // 增量读取跳变事件：把样本下标**严格大于** after_sample_index 的跳变按升序写入
-    // 调用方提供的 out（无分配），返回写入条数（≤ out.size()）。读者以最后一条的
-    // sample_index 作为下次的 after，即可不重不漏地消费。out 为空返回 0。
-    // 跳变历史裁剪到最近 kMaxSkipHistory 条，早于窗口的event不可得（正常读者游标
-    // 始终落在环窗口内，远新于裁剪边界）。发送侧线程调用，与 media_frame_at 共用历史锁。
-    std::size_t read_skip_events(std::uint64_t after_sample_index,
-        std::span<RingSkipEvent> out) const noexcept;
 
     // 诊断：累计跳变帧数。
     [[nodiscard]] std::uint64_t total_skipped_frames() const noexcept;
