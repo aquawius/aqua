@@ -280,6 +280,10 @@ public:
     // 状态），而非网络丢包 PLC。内容恢复（push Accepted 越过该位置）后清除。
     void note_source_gap(std::uint32_t marker_ts) noexcept;
 
+    // P0.6b：更新 late deficit 并在卡死（高 late 速率 + buffer 低于 target）时
+    // 投递 backward reanchor。push strand 调用（Accepted/Late 分类后）。
+    void update_late_deficit(bool accepted, std::uint64_t arrival_ns) noexcept;
+
     // 掩盖分类计数（P0.6）：源断档静音槽 / 网络丢包 PLC/fill 槽。任意线程读。
     [[nodiscard]] std::uint64_t conceal_source_slots() const noexcept
     {
@@ -373,6 +377,11 @@ private:
     // 被 store 接受的包累计（Task 1）：与 rejected_late_ 对照得 late_fraction，
     // 确认切歌后 Accepted/Late 交替把 consecutive_late_ 清零的卡死机制。
     std::atomic<std::uint64_t> accepted_slots_ { 0 };
+    // P0.6b 卡死检测（push strand 独占）：late 累积、Accepted 渐衰（非清零）。
+    // 持续高 late 速率 + buffer 低于 target → backward reanchor，取代被穿插
+    // Accepted 清零的"连续 Late"脆弱触发。
+    std::int64_t late_deficit_ = 0;
+    std::uint64_t late_rate_reanchor_ns_ = 0;
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
     std::atomic<std::uint64_t> reanchor_target_ { 0 };
     std::atomic<std::uint64_t> dropped_reanchor_requests_ { 0 };

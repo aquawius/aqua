@@ -489,18 +489,18 @@ TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
     }
     const auto reanc_before = c->reanchor_count();
     const auto loss_before = c->conceal_loss_slots();
-    // 3) 新旧内容交替：5 个 Late（落后 playhead）+ 1 个 Accepted 前跳（模拟切歌/jitter
-    //    把内容送到 playhead 前），循环。Accepted 每次清零 consecutive_late_。
+    // 3) 新旧内容交替：5 个 Late（落后 playhead）+ 1 个 Accepted（紧贴 playhead 前方，
+    //    模拟 jitter/切歌把内容送到 playhead 前），lead 保持≈0。Accepted 每次清零
+    //    consecutive_late_，但 late 速率持续高 → 卡死。
     std::uint16_t content = 16;
-    std::uint16_t jump = 30;
-    for (int cycle = 0; cycle < 40; ++cycle) {
+    for (int cycle = 0; cycle < 60; ++cycle) {
         for (int i = 0; i < 5; ++i) {
             push(content++);
             now += 2'000'000ull;
             (void)c->pull(out, now);
         }
-        push(jump);
-        jump += 12;
+        const auto ph = static_cast<std::uint16_t>(c->play_sequence());
+        push(static_cast<std::uint16_t>(ph + 1)); // Accepted，紧贴前沿，lead≈0
         now += 2'000'000ull;
         (void)c->pull(out, now);
     }

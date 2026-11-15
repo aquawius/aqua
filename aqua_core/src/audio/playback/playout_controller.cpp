@@ -181,6 +181,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
             source_gap_until_seq_.store(extended, std::memory_order_relaxed);
             source_silence_.store(false, std::memory_order_relaxed);
         }
+        update_late_deficit(true, arrival_ns);
         return result;
     }
 
@@ -199,6 +200,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
         // （见 playout_policy.h 的 LateBurst）。偶发乱序达不到阈值。
         const auto late = consecutive_late_.fetch_add(1, std::memory_order_relaxed) + 1;
         reason = policy_.late_reanchor_reason(late, packet_ms());
+        update_late_deficit(false, arrival_ns);
     }
     else {
         return result;
@@ -248,6 +250,44 @@ void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
     // 源时钟跟踪留 P1 的 SourceClockTracker。
     (void)marker_ts;
     source_silence_.store(true, std::memory_order_relaxed);
+}
+
+void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival_ns) noexcept
+{
+    // late_reanchor_ms<=0 = 关闭后退重锚（A/B / 压力测试）；deficit 检测同属后退
+    // 重锚，尊重同一开关。
+    if (policy_.config().late_reanchor_ms <= 0.0) {
+        return;
+    }
+    // Accepted 渐衰（-3）而非清零：穿插的 Accepted 不再 defeat 卡死检测。
+    if (accepted) {
+        late_deficit_ = late_deficit_ > 3 ? late_deficit_ - 3 : 0;
+    } else {
+        ++late_deficit_;
+    }
+    if (late_deficit_ < 50) {
+        return;
+    }
+    // buffer 低于 target 才是卡死（playhead 跑前、内容落在后面）;buffer 充足不触发。
+    const auto lead = published_lead_frames_.load(std::memory_order_relaxed);
+    const auto target_frames = static_cast<std::uint64_t>(
+        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+    if (lead >= target_frames) {
+        return;
+    }
+    if (arrival_ns != 0 && late_rate_reanchor_ns_ != 0
+        && arrival_ns - late_rate_reanchor_ns_ < 200'000'000ull) {
+        return; // cooldown，避免连跳
+    }
+    if (reanchor_request_.load(std::memory_order_relaxed) != 0) {
+        return; // 已有挂起请求
+    }
+    reanchor_target_.store(last_seen_extended_.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    reanchor_request_.store(static_cast<std::uint8_t>(PlayoutReanchorReason::LateBurst),
+        std::memory_order_release);
+    late_deficit_ = 0;
+    late_rate_reanchor_ns_ = arrival_ns;
 }
 
 bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
@@ -1026,6 +1066,8 @@ void PlayoutController::reset() noexcept
     source_gap_until_seq_.store(0, std::memory_order_relaxed);
     source_silence_.store(false, std::memory_order_relaxed);
     accepted_slots_.store(0, std::memory_order_relaxed);
+    late_deficit_ = 0;
+    late_rate_reanchor_ns_ = 0;
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
     last_loss_events_ = 0;
