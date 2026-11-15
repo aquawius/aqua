@@ -190,10 +190,16 @@ TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
     std::mutex mutex;
     std::vector<std::uint64_t> delivered_sequences;
     std::vector<std::uint64_t> observed_sequences;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> marker_observations;
     client.set_arrival_observer(
         [&](std::uint16_t sequence, std::uint32_t, std::uint32_t, std::int64_t) {
             std::lock_guard lock(mutex);
             observed_sequences.push_back(sequence);
+        });
+    client.set_marker_observer(
+        [&](std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t) {
+            std::lock_guard lock(mutex);
+            marker_observations.emplace_back(timestamp, ssrc);
         });
     ASSERT_TRUE(client.start_receive(aqua::config::UDP_AUDIO_PAYLOAD_BYTES,
         [&](std::uint64_t sequence, std::span<const std::byte>) {
@@ -228,6 +234,10 @@ TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
         ASSERT_EQ(observed_sequences.size(), 2u) << "marker 不该进到达观测";
         EXPECT_EQ(observed_sequences[0], 0u);
         EXPECT_EQ(observed_sequences[1], 1u);
+        // marker 观测 tap 收到恰好一次，携带源媒体时钟位置与 SSRC（不带内容 seq）。
+        ASSERT_EQ(marker_observations.size(), 1u);
+        EXPECT_EQ(marker_observations[0].first, 5000u);
+        EXPECT_EQ(marker_observations[0].second, kSsrc);
     }
     EXPECT_EQ(client.markers_received(), 1u);
     EXPECT_EQ(client.audio_frames_accepted(), 2u);

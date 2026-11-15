@@ -54,6 +54,13 @@ struct JitterEstimates {
     // 低丢包链路上把这类成比例跳变归源跳变是正确取舍。
     std::uint64_t timeline_gap_events = 0; // 源跳变事件数
     std::uint64_t timeline_gap_packets = 0; // 源跳变累计跳过槽数
+    // ---- 时钟 marker 佐证（P3 仅观测，不改分类;P4 才据此切换判别）----
+    // marker 在源跳变恢复前 flush 上线，故"跳变前是否刚收到 marker"是跳变的显式证据。
+    // 下面三个计数把成比例启发式与 marker 证据并列，供两机实测对比一致率：
+    std::uint64_t markers_noted = 0; // estimator 收到的 marker 总数
+    std::uint64_t marker_confirmed_skips = 0; // 启发式判源跳变 且 有 marker 佐证（两者一致）
+    std::uint64_t marker_heuristic_only_skips = 0; // 启发式判源跳变 但 无 marker（marker 丢/或误判丢包为跳变）
+    std::uint64_t marker_only_skips = 0; // 启发式判丢包 但 有 marker（启发式漏判的真源跳变）
     // stall（时间断流，与 seq 缺口独立）：到达间隔超过 stall_threshold 个包
     // 周期。这类事件不进 RFC3550 J（见 jitter_estimator.cpp），只在这里计数。
     std::uint64_t stall_events = 0;
@@ -108,6 +115,11 @@ public:
     void observe(std::uint16_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
         std::int64_t arrival_ns) noexcept;
 
+    // 记录一个时钟 marker（与 observe 同 strand 调用）。marker 携带源媒体时钟位置，
+    // 在源跳变恢复前 flush 上线。这里只置"自上一音频包以来见过 marker"标志，供
+    // observe 在做 seq 缺口分类时并列佐证（P3 仅观测，不改分类）。
+    void note_marker(std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) noexcept;
+
     // 跨线程读快照（supervision/诊断线程）；原子 relaxed 读，不保证多字段一致。
     [[nodiscard]] JitterEstimates estimates() const noexcept;
 
@@ -129,6 +141,9 @@ private:
     std::uint64_t window_bits_ = 0; // [max-63, max] 见位（bit i 对应 max-i）
     std::uint32_t last_timestamp_ = 0;
     std::int64_t last_arrival_ns_ = 0;
+    // 自上一个 max 前进音频包以来是否见过 marker（strand 封闭）。note_marker 置位，
+    // observe 在处理 max 前进包时取走并清零——跳变恢复音频恰好消费它，正常包把它清掉。
+    bool marker_pending_ = false;
     // transit 锚点（首包 / 时间轴重置时建立；timestamp 随机 offset 在此消去）。
     std::uint32_t anchor_timestamp_ = 0;
     std::int64_t anchor_arrival_ns_ = 0;
@@ -184,6 +199,10 @@ private:
     std::atomic<std::uint64_t> missing_packets_ { 0 };
     std::atomic<std::uint64_t> timeline_gap_events_ { 0 };
     std::atomic<std::uint64_t> timeline_gap_packets_ { 0 };
+    std::atomic<std::uint64_t> markers_noted_ { 0 };
+    std::atomic<std::uint64_t> marker_confirmed_skips_ { 0 };
+    std::atomic<std::uint64_t> marker_heuristic_only_skips_ { 0 };
+    std::atomic<std::uint64_t> marker_only_skips_ { 0 };
     std::atomic<std::uint64_t> stall_events_ { 0 };
     std::atomic<double> last_stall_gap_ms_ { 0.0 };
     std::atomic<double> stall_peak_ms_out_ { 0.0 };

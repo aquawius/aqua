@@ -98,9 +98,28 @@ void JitterEstimator::reset() noexcept
     missing_packets_.store(0, std::memory_order_relaxed);
     timeline_gap_events_.store(0, std::memory_order_relaxed);
     timeline_gap_packets_.store(0, std::memory_order_relaxed);
+    marker_pending_ = false;
+    markers_noted_.store(0, std::memory_order_relaxed);
+    marker_confirmed_skips_.store(0, std::memory_order_relaxed);
+    marker_heuristic_only_skips_.store(0, std::memory_order_relaxed);
+    marker_only_skips_.store(0, std::memory_order_relaxed);
     stall_events_.store(0, std::memory_order_relaxed);
     last_stall_gap_ms_.store(0.0, std::memory_order_relaxed);
     stall_peak_ms_out_.store(0.0, std::memory_order_relaxed);
+}
+
+void JitterEstimator::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
+    std::int64_t arrival_ns) noexcept
+{
+    // 与 observe 同 strand。SSRC 不符的 marker 不属于本流，忽略（不置位）。
+    if (have_packets_ && ssrc != current_ssrc_) {
+        return;
+    }
+    marker_pending_ = true;
+    markers_noted_.fetch_add(1, std::memory_order_relaxed);
+    // timestamp/arrival_ns 目前仅供未来时钟跟踪使用;P3 只用"跳变前是否有 marker"。
+    (void)timestamp;
+    (void)arrival_ns;
 }
 
 void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
@@ -159,6 +178,10 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     }
 
     const std::uint64_t seq_gap = ext - max_ext_;
+    // 取走"自上一 max 前进包以来见过 marker"标志：跳变恢复音频恰好消费它，
+    // 正常包把它清掉。仅供下方 seq 缺口分类并列佐证（P3 不改分类本身）。
+    const bool marker_preceded = marker_pending_;
+    marker_pending_ = false;
     {
         const std::uint64_t shift = seq_gap;
         max_ext_ = ext;
@@ -228,14 +251,25 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
         if (source_skip) {
             timeline_gap_events_.fetch_add(1, std::memory_order_relaxed);
             timeline_gap_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+            // P3 并列佐证（不改分类）：启发式判源跳变，再看跳变前是否有 marker。
+            if (marker_preceded) {
+                marker_confirmed_skips_.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                marker_heuristic_only_skips_.fetch_add(1, std::memory_order_relaxed);
+            }
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
             log_debug_fmt(
-                "JitterEstimator source skip: seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} -> timeline gap, not loss/stall",
-                seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms, seq);
+                "JitterEstimator source skip: seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} marker={} -> timeline gap, not loss/stall",
+                seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms, seq,
+                marker_preceded ? "yes" : "no");
 #endif
         } else {
             gap_events_.fetch_add(1, std::memory_order_relaxed);
             missing_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+            // 启发式判丢包但有 marker 佐证 = 启发式漏判的真源跳变（P4 切换的依据）。
+            if (marker_preceded) {
+                marker_only_skips_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
@@ -424,6 +458,10 @@ JitterEstimates JitterEstimator::estimates() const noexcept
     out.missing_packets = missing_packets_.load(std::memory_order_relaxed);
     out.timeline_gap_events = timeline_gap_events_.load(std::memory_order_relaxed);
     out.timeline_gap_packets = timeline_gap_packets_.load(std::memory_order_relaxed);
+    out.markers_noted = markers_noted_.load(std::memory_order_relaxed);
+    out.marker_confirmed_skips = marker_confirmed_skips_.load(std::memory_order_relaxed);
+    out.marker_heuristic_only_skips = marker_heuristic_only_skips_.load(std::memory_order_relaxed);
+    out.marker_only_skips = marker_only_skips_.load(std::memory_order_relaxed);
     out.stall_events = stall_events_.load(std::memory_order_relaxed);
     out.last_stall_gap_ms = last_stall_gap_ms_.load(std::memory_order_relaxed);
     out.stall_peak_ms = stall_peak_ms_out_.load(std::memory_order_relaxed);

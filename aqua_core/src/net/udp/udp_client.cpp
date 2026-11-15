@@ -264,9 +264,20 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             }
             // 时钟 marker：源媒体时钟注解，不是内容。已通过 endpoint/SSRC 校验，
             // 在此分流——不展开 ext_seq、不进组装器/估计器/PacketStore，也不触碰
-            // 内容序号基准（marker 不占内容 seq 空间）。P2 只计数安全收下;P3 再消费。
+            // 内容序号基准（marker 不占内容 seq 空间）。计数后交给 marker 观测 tap
+            // 做时钟跟踪/跳变判别（P3）;无观测者时安全收下即丢。
             if (frame->is_clock_marker()) {
                 st->markers_received.fetch_add(1, std::memory_order_relaxed);
+                if (st->marker_observer) {
+                    try {
+                        st->marker_observer(frame->timestamp(), pkt_ssrc, arrival_ns);
+                    } catch (const std::exception& e) {
+                        log_error_fmt("UdpClient marker observer exception: {}",
+                            format_exception_message(e));
+                    } catch (...) {
+                        log_error("UdpClient marker observer unknown exception");
+                    }
+                }
                 return;
             }
             // wire 16-bit → u64 extended sequence；下游（缺口统计/JB）语义不变。
@@ -600,6 +611,17 @@ void UdpClient::set_arrival_observer(ArrivalObserver observer)
         return;
     }
     st->arrival_observer = std::move(observer);
+}
+
+void UdpClient::set_marker_observer(MarkerObserver observer)
+{
+    const auto st = state_;
+    if (st->receive_started.load(std::memory_order_acquire)
+        || st->heartbeat_started.load(std::memory_order_acquire)) {
+        log_warn("UdpClient::set_marker_observer ignored after data-plane startup");
+        return;
+    }
+    st->marker_observer = std::move(observer);
 }
 asio::ip::udp::endpoint UdpClient::remote_endpoint() const noexcept
 {

@@ -326,6 +326,13 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .rate("est_miss", net_est_miss_, s.net_ex.estimator_missing_packets)
         .rate("est_tgap", net_est_tgap_, s.net_ex.estimator_timeline_gap_events)
         .rate("est_tslot", net_est_tslot_, s.net_ex.estimator_timeline_gap_packets)
+        // 时钟 marker 佐证（P3 并列观测，累计）：mk_rx 收到的 marker;mk_conf 启发式与
+        // marker 一致判跳变;mk_heur 仅启发式判跳变（无 marker）;mk_only 仅 marker 判跳变
+        // （启发式漏判）。干净链路上 mk_conf 应主导，mk_only/mk_heur 近 0。
+        .field("mk_rx", s.net_ex.markers_received)
+        .field("mk_conf", s.net_ex.estimator_marker_confirmed_skips)
+        .field("mk_heur", s.net_ex.estimator_marker_heuristic_only_skips)
+        .field("mk_only", s.net_ex.estimator_marker_only_skips)
         .field("base_set", s.net_ex.estimator_base_set)
         .field("rx_consec", s.net_ex.rx_consecutive_errors)
         .field("rx_ecode", s.net_ex.rx_last_error_code)

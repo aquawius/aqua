@@ -873,6 +873,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // UDP 与 TCP 各持一份（两条传输互斥，不共享可变状态；语义同一份实现）。
     arrival_observer_ = arrival_observer;
     udp_.set_arrival_observer(std::move(arrival_observer));
+    // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
+    // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
+    udp_.set_marker_observer([estimator = estimator_](
+        std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
+        estimator->note_marker(timestamp, ssrc, arrival_ns);
+    });
     return true;
 }
 
@@ -1461,6 +1467,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         ne.estimator_missing_packets = estimates.missing_packets;
         ne.estimator_timeline_gap_events = estimates.timeline_gap_events;
         ne.estimator_timeline_gap_packets = estimates.timeline_gap_packets;
+        ne.markers_received = udp_.markers_received();
+        ne.estimator_markers_noted = estimates.markers_noted;
+        ne.estimator_marker_confirmed_skips = estimates.marker_confirmed_skips;
+        ne.estimator_marker_heuristic_only_skips = estimates.marker_heuristic_only_skips;
+        ne.estimator_marker_only_skips = estimates.marker_only_skips;
         ne.estimator_base_set = estimates.base_set;
     }
     snapshot.net.transport = udp_.stats();

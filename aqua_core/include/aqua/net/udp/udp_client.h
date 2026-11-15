@@ -56,6 +56,12 @@ public:
     // 更新。为空 = 不观测（默认；零开销）。必须在 start_receive() 之前设置。
     using ArrivalObserver = compat::MoveOnlyFunction<void(
         std::uint16_t sequence, std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns)>;
+    // 时钟 marker 观测 tap（transport strand 上触发）。每个通过 endpoint/SSRC 校验的
+    // PT=98 零负载 marker 上报其携带的源媒体时钟位置（timestamp）+ SSRC + 到达时钟。
+    // marker 不占内容 seq 空间，故不带 seq。为空 = 不观测（默认；零开销）。
+    // 必须在 start_receive() 之前设置。
+    using MarkerObserver = compat::MoveOnlyFunction<void(
+        std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns)>;
     // 当 HeartbeatAck 连续 miss 达到阈值时，在 transport strand 上调用一次。
     // 该回调仅作通知；由属主/runtime 决定后续的生命周期状态。
     using LivenessHandler = compat::MoveOnlyFunction<void(std::uint32_t consecutive_misses)>;
@@ -65,6 +71,8 @@ public:
     explicit UdpClient(asio::io_context& ioc);
     // 到达观测 tap（见 ArrivalObserver）：启动前配置，进入运行期后不可修改。
     void set_arrival_observer(ArrivalObserver observer);
+    // 时钟 marker 观测 tap（见 MarkerObserver）：启动前配置，进入运行期后不可修改。
+    void set_marker_observer(MarkerObserver observer);
     // 析构时自动 stop()：取消 Heartbeat 定时器并关闭 socket（幂等）。
     ~UdpClient();
 
@@ -167,6 +175,8 @@ private:
         // Phase 0 arrival 观测 tap（启动前配置，运行期只在 transport strand 读；
         // 与 set_remote 同模型：配置阶段调用方保证 happens-before）。
         ArrivalObserver arrival_observer;
+        // 时钟 marker 观测 tap（同 arrival_observer 的启动前配置模型）。
+        MarkerObserver marker_observer;
 
         // heartbeat 定时器及其相关状态只在 strand 上访问。stop() 通过 post
         // 将取消动作送入同一串行执行域，不跨线程直接操作 timer。
