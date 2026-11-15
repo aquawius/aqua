@@ -248,11 +248,10 @@ TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
     }
 }
 
-// P0 红测试 B（p3 大跳重锚）：大跳（远超 capacity）触发重锚后应**重新 prefill**
+// P0.1 回归（p3 大跳重锚）：大跳（远超 capacity）触发重锚后**重新 prefill**
 // （started=false → holding），新内容攒够 T 后以目标深度开播，而不是重锚即开播 depth 0。
-// 当前 apply_pending_reanchor 置 started_=true → 重锚那一拍就开播（holding=false）→ 红。
-// P0.1 改 started_=false（复用 !started_ 开播路径）后转绿。
-TEST(PlayoutStreamTest, LargeGapReanchorReprefillsToTarget_P0_RED)
+// 修复前 apply_pending_reanchor 置 started_=true → 重锚那一拍就开播（holding=false）。
+TEST(PlayoutStreamTest, LargeGapReanchorReprefillsToTarget)
 {
     constexpr std::uint32_t F = 96; // PCM 2ms
     PlayoutPolicyConfig policy;

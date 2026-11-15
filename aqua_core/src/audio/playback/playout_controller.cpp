@@ -260,6 +260,11 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
         const auto target_packets = policy_.config().target_packets(packet_ms());
         target = seen >= target_packets ? seen - target_packets : 0ull;
+        // 落点 clamp 到最早实存可播包：seen−T 可能落在空洞/窗口之前，不能落一个
+        // 还没有数据的槽。first_available 是陈旧读参考，只用于 clamp。
+        if (const auto first = store_->first_available(); first && target < *first) {
+            target = *first;
+        }
         if (!clock_.seeded() || target >= clock_.sequence()) {
             reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -281,12 +286,15 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     current_slot_arrival_ns_ = 0;
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
+    consecutive_plc_ = 0;
     clock_.reanchor_to(target);
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
         playout_reanchor_reason_name(requested), play_before, target, clock_.epoch());
 #endif
-    started_ = true;
+    // P0.1：重锚→重新 prefill。不立即开播（started_=false），复用现有 !started_
+    // 开播路径等够 T 再以目标深度开播，避免"重锚到前沿、深度 0、随后连续 underrun"。
+    started_ = false;
     last_reanchor_ns_ = now_ns;
     pending_reanchor_ = true;
     reanchor_count_.fetch_add(1, std::memory_order_relaxed);
