@@ -15,18 +15,21 @@
 namespace aqua::audio {
 
 
-// 一次 playback callback 的几何地板（槽）：callback 帧数 + 一个 10ms 采集块，
-// 折成槽后向上取整。target 低于它必然每拍抽空，所以它是策略层无条件的下限。
-// 粗槽 codec（包时长 ≥ 9ms，典型 Opus）再多留一槽：一次修正就是一槽，在 30ms
-// 缓冲里占三分之一，任何单槽摆动都会碰到兜底线。
+// 一次 playback callback 的几何地板（槽）：callback 帧数 + 一个采集块，折成槽后
+// 向上取整。target 低于它必然每拍抽空，所以它是策略层无条件的下限。采集块默认
+// 10ms（sample_rate/100）；P0.4 起可由 capture_block_frames 传入实测到达节奏上界
+// （0 = 沿用默认 10ms）。粗槽 codec（包时长 ≥ 9ms，典型 Opus）再多留一槽。
 [[nodiscard]] constexpr std::uint32_t geometric_floor_slots(std::uint32_t pull_frames,
-    std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+    std::uint32_t frame_count, std::uint32_t sample_rate,
+    std::uint32_t capture_block_frames = 0) noexcept
 {
     if (pull_frames == 0 || frame_count == 0) {
         return 0;
     }
     std::uint64_t block_frames = frame_count;
-    if (sample_rate != 0) {
+    if (capture_block_frames != 0) {
+        block_frames = capture_block_frames;
+    } else if (sample_rate != 0) {
         block_frames = static_cast<std::uint64_t>(sample_rate) / 100;
         if (block_frames == 0) {
             block_frames = 1;

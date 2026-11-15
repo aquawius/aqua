@@ -355,7 +355,11 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
     const auto floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
-    const auto block_ms = std::max(policy_.config().capture_block_ms,
+    // P0.4：block 项用实测到达节奏 P99（替代写死 10ms）；未建立时退回 capture_block_ms。
+    const auto measured_block_ms = input.arrival_gap_p99_ms >= 0.0
+        ? input.arrival_gap_p99_ms
+        : policy_.config().capture_block_ms;
+    const auto block_ms = std::max(measured_block_ms,
         pull_interval_ewma_ms_.load(std::memory_order_relaxed));
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。

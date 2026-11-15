@@ -42,6 +42,9 @@ struct JitterEstimates {
     bool base_set = false; // base_delay 是否已确立。**不能拿 base==0 当"未建立"哨兵**：
         // 干净链路上 transit 恒 0，哨兵每包都成立（见 base_set_ 注释）。
     double arrival_interval_ms = 0.0; // 相邻包到达间隔（诊断用）
+    // 到达间隔的滑动窗口 P99（ms，排除源断档/stall）：发送/采集节奏的实测上界，
+    // 供 target 的 block 项用实测替代写死的 10ms（P0.4）。<0 = 样本不足。
+    double arrival_gap_p99_ms = -1.0;
     std::uint64_t packets = 0; // 观测包总数（含 duplicate，不含 SSRC 切换前的旧流）
     std::uint64_t duplicates = 0; // 窗内已见 seq 重复到达
     std::uint64_t reordered = 0; // 落后 max 但在窗内（乱序到达）
@@ -172,6 +175,12 @@ private:
     std::uint32_t tail_head_ = 0; // 下一个写入位置
     std::uint32_t tail_count_ = 0; // 窗内有效样本数（≤ WINDOW）
     std::uint32_t tail_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
+    // 到达间隔直方图（P0.4，与尾部直方图同构）：只收非源断档/非 stall 的按序到达
+    // 间隔，P99 作为发送节奏上界（block 项）。strand 封闭，对外经原子发布。
+    std::uint32_t arrival_ring_[config::JB_TAIL_WINDOW_PACKETS] = { };
+    std::uint32_t arrival_head_ = 0;
+    std::uint32_t arrival_count_ = 0;
+    std::uint32_t arrival_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
     // 控制面日志的里程碑计数（#3：J 从 0 到收敛的 1/16/64/256 样本）。
     // 仅 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 开启时递增，缺省构建下恒为 0。
     std::uint64_t jitter_sample_count_ = 0;
@@ -191,6 +200,7 @@ private:
     // 初值与 reset() / 冷启动门一致：-1 = 无尾部观测（含"构造后、首个包到达前"那一拍）。
     std::atomic<double> tail_p99_ms_out_ { -1.0 };
     std::atomic<std::uint64_t> tail_samples_out_ { 0 };
+    std::atomic<double> arrival_gap_p99_ms_out_ { -1.0 };
     std::atomic<double> arrival_interval_ms_ { 0.0 };
     std::atomic<std::uint64_t> packets_ { 0 };
     std::atomic<std::uint64_t> duplicates_ { 0 };

@@ -223,6 +223,8 @@ public:
         // 网络丢包累计（estimator gap_events，marker 权威分类后只剩真丢包）。
         // 用于 target 快攻：丢包立即抬 T；源断档（timeline_gap）不进这里、永不抬 T。
         std::uint64_t loss_events = 0;
+        // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms（P0.4）。
+        double arrival_gap_p99_ms = -1.0;
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
     // 引擎几何校正：target 设定值的下限（毫秒）。只改设定值，不动播放头。

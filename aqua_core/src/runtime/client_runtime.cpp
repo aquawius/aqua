@@ -840,7 +840,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             if (store != nullptr && adaptive) {
                 store->update_target(
                     audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
-                        estimates.stall_peak_ms, estimates.gap_events },
+                        estimates.stall_peak_ms, estimates.gap_events,
+                        estimates.arrival_gap_p99_ms },
                     arrival_ns);
             }
             if (estimates.stall_events != last_stalls) {
@@ -1113,7 +1114,16 @@ void ClientRuntime::sync_geometric_floor() noexcept
         playout_store_->set_render_gap_threshold_ns(
             static_cast<std::uint64_t>(render_gap_ms * 1'000'000.0));
     }
-    const auto floor = audio::geometric_floor_slots(callback_frames, frame_count_, sample_rate_);
+    // P0.4：几何地板的采集块用实测到达节奏 P99（替代写死 10ms）；未建立时退回默认。
+    std::uint32_t capture_block_frames = 0;
+    if (estimator_ != nullptr && sample_rate_ != 0) {
+        const auto gap_p99 = estimator_->estimates().arrival_gap_p99_ms;
+        if (gap_p99 >= 0.0) {
+            capture_block_frames = static_cast<std::uint32_t>(gap_p99 * sample_rate_ / 1000.0);
+        }
+    }
+    const auto floor = audio::geometric_floor_slots(callback_frames, frame_count_, sample_rate_,
+        capture_block_frames);
     const auto previous = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (floor == previous) {
         return;

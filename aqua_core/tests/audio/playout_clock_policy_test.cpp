@@ -176,4 +176,13 @@ TEST(PlayoutPolicyTest, GeometricFloorCoversOneCallbackPlusOneCaptureBlock)
     EXPECT_EQ(geometric_floor_slots(336, 0, 48000), 0u);
 }
 
+// P0.4：几何地板的采集块可用实测值替代写死 10ms。PCM 2ms 槽（F=96）、336 帧回调：
+// 默认 10ms 块 → 9 槽；实测 7ms 块（336 帧）→ 7 槽。地板下降，target 随之下降。
+TEST(PlayoutPolicyTest, GeometricFloorUsesMeasuredCaptureBlock)
+{
+    EXPECT_EQ(geometric_floor_slots(336, 96, 48000), 9u) << "默认 10ms 采集块";
+    EXPECT_EQ(geometric_floor_slots(336, 96, 48000, 336), 7u) << "实测 7ms 采集块";
+    EXPECT_EQ(geometric_floor_slots(336, 96, 48000, 0), 9u) << "0 = 退回默认 10ms";
+}
+
 } // namespace

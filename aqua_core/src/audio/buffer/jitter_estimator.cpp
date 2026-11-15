@@ -82,6 +82,12 @@ void JitterEstimator::reset() noexcept
     }
     tail_p99_ms_out_.store(-1.0, std::memory_order_relaxed);
     tail_samples_out_.store(0, std::memory_order_relaxed);
+    arrival_head_ = 0;
+    arrival_count_ = 0;
+    for (auto& c : arrival_hist_) {
+        c = 0;
+    }
+    arrival_gap_p99_ms_out_.store(-1.0, std::memory_order_relaxed);
     jitter_sample_count_ = 0;
     step_log_last_ns_ = 0;
     step_log_events_ = 0;
@@ -418,6 +424,40 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
         tail_p99_ms_out_.store(static_cast<double>(p99), std::memory_order_relaxed);
         tail_samples_out_.store(tail_count_, std::memory_order_relaxed);
     }
+    // 到达间隔直方图（P0.4）：只收非源断档、非 stall 的按序到达间隔，P99 作为
+    // 发送/采集节奏的实测上界（target 的 block 项，替代写死的 10ms）。源断档的大
+    // 间隔与 stall 不属于正常节奏，排除。冷启动门与尾部一致（样本不足发布 -1）。
+    if (!is_timeline_gap && !is_stall) {
+        const double gap_ms = arrival_interval_ms >= 0.0 ? arrival_interval_ms : 0.0;
+        const std::uint32_t bucket = gap_ms >= static_cast<double>(config::JB_TAIL_HISTOGRAM_BUCKETS)
+            ? config::JB_TAIL_HISTOGRAM_BUCKETS
+            : static_cast<std::uint32_t>(gap_ms);
+        if (arrival_count_ < config::JB_TAIL_WINDOW_PACKETS) {
+            ++arrival_count_;
+        } else {
+            const auto old = arrival_ring_[arrival_head_];
+            if (old <= config::JB_TAIL_HISTOGRAM_BUCKETS) {
+                --arrival_hist_[old];
+            }
+        }
+        arrival_ring_[arrival_head_] = bucket;
+        ++arrival_hist_[bucket];
+        arrival_head_ = (arrival_head_ + 1) % config::JB_TAIL_WINDOW_PACKETS;
+        const std::uint64_t threshold = static_cast<std::uint64_t>(
+            std::ceil(static_cast<double>(arrival_count_) * config::JB_TAIL_QUANTILE));
+        std::uint64_t cum = 0;
+        std::uint32_t p99 = 0;
+        for (std::uint32_t b = 0; b <= config::JB_TAIL_HISTOGRAM_BUCKETS; ++b) {
+            cum += arrival_hist_[b];
+            if (cum >= threshold) {
+                p99 = b;
+                break;
+            }
+        }
+        arrival_gap_p99_ms_out_.store(
+            arrival_count_ < config::JB_TAIL_MIN_SAMPLES ? -1.0 : static_cast<double>(p99),
+            std::memory_order_relaxed);
+    }
     // 冷启动门：样本不足时 P99≈最大值（tail_count_ < JB_TAIL_MIN_SAMPLES(128) 时单个 spike 就是 P99），直接驱动
     // 会把启动期一次断流当成常态顶到顶。未满 JB_TAIL_MIN_SAMPLES 前发布 -1，
     // controller 按 tail<0 取抖动项 0 落地板（floor start）。诊断 p99 列 -1.0
@@ -470,6 +510,7 @@ JitterEstimates JitterEstimator::estimates() const noexcept
     out.stall_peak_ms = stall_peak_ms_out_.load(std::memory_order_relaxed);
     out.tail_p99_ms = tail_p99_ms_out_.load(std::memory_order_relaxed);
     out.tail_samples = tail_samples_out_.load(std::memory_order_relaxed);
+    out.arrival_gap_p99_ms = arrival_gap_p99_ms_out_.load(std::memory_order_relaxed);
     return out;
 }
 
