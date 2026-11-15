@@ -174,11 +174,9 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
             first_accepted_.store(extended, std::memory_order_relaxed);
             has_first_accepted_.store(true, std::memory_order_release);
         }
-        // 内容恢复到源断档位置之后：清除源断档区间，后续 Missing 按网络丢包处理。
-        const auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
-        if (gap_until != 0 && extended >= gap_until) {
-            source_gap_until_seq_.store(0, std::memory_order_relaxed);
-        }
+        // 内容恢复：清除源静默状态。gap_until 保留到播放头越过它（见 load_next_slot），
+        // 因为播放头滞后于到达前沿，恢复包到达时缺口槽还没播到。
+        source_silence_.store(false, std::memory_order_relaxed);
         return result;
     }
 
@@ -243,6 +241,7 @@ void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
     if (frame_count_ == 0) {
         return;
     }
+    source_silence_.store(true, std::memory_order_relaxed);
     const auto marker_seq = static_cast<std::uint16_t>(marker_ts / frame_count_);
     const auto last = last_seen_extended_.load(std::memory_order_relaxed);
     const auto ext = net::extend_rtp_sequence(
@@ -636,10 +635,16 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         return current_slot_kind_;
     }
     case net::PacketStorePullKind::Missing: {
-        // P0.6 源断档：marker 佐证区间内静音掩盖，不碰解码器状态（编码器没编码
-        // 洞里内容，PLC 会用合成帧推进状态 → 与编码器错位，洞后发糊）。
+        // P0.6 源断档：源静默状态（marker 持续置位）或播放头仍在 gap_until 之前。
+        // 长静默抽干（lead→0，播放头追上 gap_until）时靠状态标志;恢复后播放头滞后
+        // 于到达前沿的那段缺口靠 gap_until（播放头越过它才清，不在 Accepted 时清）。
         const auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
-        if (gap_until != 0 && clock_.sequence() < gap_until) {
+        if (gap_until != 0 && clock_.sequence() >= gap_until) {
+            source_gap_until_seq_.store(0, std::memory_order_relaxed);
+        }
+        const bool is_source = source_silence_.load(std::memory_order_relaxed)
+            || (gap_until != 0 && clock_.sequence() < gap_until);
+        if (is_source) {
             conceal_source_slots_.fetch_add(1, std::memory_order_relaxed);
             current_slot_kind_ = SlotKind::Missing;
             return current_slot_kind_;
@@ -1020,6 +1025,7 @@ void PlayoutController::reset() noexcept
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
     source_gap_until_seq_.store(0, std::memory_order_relaxed);
+    source_silence_.store(false, std::memory_order_relaxed);
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
     last_loss_events_ = 0;

@@ -425,6 +425,9 @@ private:
     // 源断档区间（扩展序号）：播放头 < 此值的 Missing 槽按源断档掩盖。0 = 无活跃
     // 源断档。push strand 经 note_source_gap 写、Accepted 内容越过时清；pull 读。
     std::atomic<std::uint64_t> source_gap_until_seq_ { 0 };
+    // 源静默状态：marker 持续置位（静默期）、Accepted 音频清除。与 source_gap_until_seq_
+    // 取或判定源断档——长静默抽干（lead→0，播放头追上 gap_until）时仍靠它判源静默。
+    std::atomic<bool> source_silence_ { false };
     std::atomic<std::uint64_t> conceal_source_slots_ { 0 };
     std::atomic<std::uint64_t> conceal_loss_slots_ { 0 };
     // target 快攻：上次见过的网络丢包累计（push strand 独占，update_target 内）。

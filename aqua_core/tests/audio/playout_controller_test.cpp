@@ -364,6 +364,35 @@ TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
     EXPECT_EQ(c->target_changes(), tc);
 }
 
+// P0.6 回归（修复 conceal_src=0 缺陷）：恢复包到达（Accepted）会清源静默状态，但
+// 播放头滞后于到达前沿，缺口槽还没播到。gap_until 必须保留到播放头越过它，这段
+// 缺口仍按源断档静音，而不是丢包填补。
+TEST(PlayoutControllerTest, SourceGapPersistsUntilPlayheadPasses)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    ASSERT_EQ(c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(0), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    (void)c->pull(out, now); // 锚定 seq 0，播放头=1
+    c->note_source_gap(5 * kFrameCount); // 源断档直到 seq 5
+    // 恢复包 seq 5 到达（Accepted 清源静默状态，但播放头还在 1，缺口 1..4 没播到）
+    ASSERT_EQ(c->push(5, 5 * kFrameCount, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(5), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    for (int i = 0; i < 4; ++i) {
+        now += 200'000ull;
+        (void)c->pull(out, now); // slots 1..4：仍应判源断档（gap_until 未越过）
+    }
+    EXPECT_GE(c->conceal_source_slots(), 4u) << "恢复包到达后、播放头越过前的缺口仍是源断档";
+    EXPECT_EQ(c->conceal_loss_slots(), 0u);
+}
+
 // P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
 // 且 loss_events 快攻抬 T 一次（同一 loss_events 不重复抬）。
 TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)
