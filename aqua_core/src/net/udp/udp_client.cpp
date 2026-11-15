@@ -162,7 +162,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             //   2. 来源 learned endpoint，或 SSRC 命中已钉住流（server 上游重定向：
             //      IPv6 临时地址轮换/网卡/VPN 抖动时源地址会变，重锁后继续接受）。
             // 分片包的 payload 必然小于整帧，尺寸校验交给组装器（它按总长判）。
-            const bool payload_ok = frame->fragment_count() > 1
+            // 时钟 marker 零负载、单分片（decode 已保证），不适用音频尺寸门，直接放行
+            // 到下方 SSRC 校验后再分流。
+            const bool payload_ok = frame->is_clock_marker()
+                || frame->fragment_count() > 1
                 || (exact_payload
                     ? frame->payload().size() == expected_payload_bytes
                     : !frame->payload().empty()
@@ -258,6 +261,13 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             if (!st->rtp_ssrc_valid.load(std::memory_order_relaxed)) {
                 st->expected_rtp_ssrc.store(pkt_ssrc, std::memory_order_relaxed);
                 st->rtp_ssrc_valid.store(true, std::memory_order_relaxed);
+            }
+            // 时钟 marker：源媒体时钟注解，不是内容。已通过 endpoint/SSRC 校验，
+            // 在此分流——不展开 ext_seq、不进组装器/估计器/PacketStore，也不触碰
+            // 内容序号基准（marker 不占内容 seq 空间）。P2 只计数安全收下;P3 再消费。
+            if (frame->is_clock_marker()) {
+                st->markers_received.fetch_add(1, std::memory_order_relaxed);
+                return;
             }
             // wire 16-bit → u64 extended sequence；下游（缺口统计/JB）语义不变。
             // 基准用"已见最大"而非"上次到达"：乱序/迟到包不得把基准写小，
@@ -650,6 +660,7 @@ std::optional<asio::ip::udp::endpoint> UdpClient::learned_peer_endpoint() const 
 std::uint64_t UdpClient::wrong_session_acks() const noexcept { return state_->wrong_session_acks.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::audio_payload_mismatches() const noexcept { return state_->audio_payload_mismatches.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::non_audio_datagrams() const noexcept { return state_->non_audio_datagrams.load(std::memory_order_relaxed); }
+std::uint64_t UdpClient::markers_received() const noexcept { return state_->markers_received.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::rx_audio_sequence_gap_events() const noexcept { return state_->rx_audio_gap_events.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::rx_audio_sequence_missing_frames() const noexcept { return state_->rx_audio_missing_frames.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::heartbeat_handshake_send_attempts() const noexcept { return state_->heartbeat_handshake_send_attempts.load(std::memory_order_relaxed); }

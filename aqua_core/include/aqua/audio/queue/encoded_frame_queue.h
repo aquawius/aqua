@@ -27,6 +27,9 @@ struct EncodedFrame {
     std::uint64_t sequence = 0;   // 帧序号（媒体时钟量化，供发送侧锚 wire seq）
     std::uint32_t timestamp = 0;  // 媒体帧（含跳变;发送侧加 RTP offset）
     std::span<const std::byte> payload; // 编码后字节（仅 consume 回调内有效）
+    // 时钟 marker：零负载，timestamp 携带源媒体时钟位置。发送侧据此发 PT=98
+    // 注解包而非音频。marker 与音频共用队列以保证"跳变注解先于其后音频"的顺序。
+    bool clock_marker = false;
 };
 
 class EncodedFrameQueue final {
@@ -39,6 +42,7 @@ public:
         , sequences_(valid_ ? capacity_slots : 0, 0)
         , timestamps_(valid_ ? capacity_slots : 0, 0)
         , payload_sizes_(valid_ ? capacity_slots : 0, 0)
+        , markers_(valid_ ? capacity_slots : 0, 0)
     {
     }
 
@@ -49,8 +53,9 @@ public:
     [[nodiscard]] std::uint32_t capacity_slots() const noexcept { return capacity_; }
 
     // 编码线程调用。满队列丢最新帧（返回 false）。payload 超过 max_payload 拒收。
+    // clock_marker=true 时入队一个零负载时钟注解（payload 必须为空）。
     bool push(std::uint64_t sequence, std::uint32_t timestamp,
-        std::span<const std::byte> payload) noexcept
+        std::span<const std::byte> payload, bool clock_marker = false) noexcept
     {
         if (!valid_ || payload.size() > max_payload_) {
             return false;
@@ -67,6 +72,7 @@ public:
         sequences_[index] = sequence;
         timestamps_[index] = timestamp;
         payload_sizes_[index] = static_cast<std::uint32_t>(payload.size());
+        markers_[index] = clock_marker ? 1 : 0;
         head_.store(head + 1, std::memory_order_release);
         return true;
     }
@@ -92,6 +98,7 @@ public:
             .sequence = sequences_[index],
             .timestamp = timestamps_[index],
             .payload = std::span<const std::byte>(src, payload_sizes_[index]),
+            .clock_marker = markers_[index] != 0,
         };
         consumer(frame);
         tail_.store(tail + 1, std::memory_order_release);
@@ -115,6 +122,7 @@ private:
     std::vector<std::uint64_t> sequences_;
     std::vector<std::uint32_t> timestamps_;
     std::vector<std::uint32_t> payload_sizes_;
+    std::vector<std::uint8_t> markers_;
 
 #if defined(_MSC_VER)
 #pragma warning(push)

@@ -230,6 +230,8 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             }
         }
         ctx->packetizer->reset(from);
+        // 建流前的跳变是历史，不补发 marker;只注解建流之后源发生的跳变。
+        ctx->last_skip_total = block_ring_->total_skipped_frames();
         ctx->owned_encoder = audio::make_media_encoder(entry.key.codec, stream_format_,
             entry.frame_count, entry.key.opus_bitrate_kbps);
         ctx->encoder = ctx->owned_encoder.get();
@@ -241,6 +243,43 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
     }
     contexts_ = std::move(next);
     contexts_generation_ = stream_table_->generation();
+}
+
+void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
+{
+    // 与音频同口径量化：seq = 媒体帧 / 帧长，ts = 媒体帧（截断 u32）。marker 不占
+    // 内容 seq 空间——客户端按 PT 分流，这里的 seq 只作 RTP 头合法填充。
+    const auto sequence = media / ctx.frame_count;
+    const auto timestamp = static_cast<std::uint32_t>(media);
+    if (ctx.queue.push(sequence, timestamp, std::span<const std::byte> { }, true)) {
+        markers_sent_.fetch_add(1, std::memory_order_relaxed);
+    }
+    ctx.last_marker_time = std::chrono::steady_clock::now();
+    ctx.marker_pending = false;
+}
+
+void AudioNetworkDispatcher::poll_skip_markers(StreamContext& ctx) noexcept
+{
+    if (!block_ring_) {
+        return;
+    }
+    // 累计跳变帧增长 = 源发生过跳变（切歌缺口或停采 tick）。停采期 tick 只 skip 不
+    // write，样本下标不动，按样本下标增量消费会漏掉同下标的连续 tick;累计计数每 tick
+    // 都涨，两种跳变都探得到。位置取当前媒体时钟前沿（media_frame_at(written)）。
+    const auto total = block_ring_->total_skipped_frames();
+    if (total > ctx.last_skip_total) {
+        ctx.last_skip_total = total;
+        ctx.marker_pending = true;
+        ctx.pending_media = block_ring_->media_frame_at(block_ring_->written_frames());
+    }
+    if (!ctx.marker_pending) {
+        return;
+    }
+    // 静默期按墙钟节流;待决 marker 在内容恢复时由 encode_one 立即 flush，不受此限。
+    const auto now = std::chrono::steady_clock::now();
+    if (now - ctx.last_marker_time >= config::CLOCK_MARKER_THROTTLE) {
+        push_marker(ctx, ctx.pending_media);
+    }
 }
 
 bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
@@ -271,6 +310,11 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
         return true; // 帧已取走，编码失败也前进，避免死循环重试同一帧
     }
     frames_encoded_.fetch_add(1, std::memory_order_relaxed);
+    // 内容恢复：先把待决的跳变注解 flush 出去（携带本帧的媒体位置，即恢复点），
+    // 保证客户端先收到"时钟跳到这里"再收到音频，不必看着 seq 窟窿猜跳变还是丢包。
+    if (ctx.marker_pending) {
+        push_marker(ctx, media);
+    }
     ctx.queue.push(frame.sequence, frame.timestamp, payload);
     return true;
 }
@@ -307,6 +351,25 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
     };
 
     const auto payload = frame.payload;
+    if (frame.clock_marker) {
+        // 时钟 marker：零负载单分片 PT=98 注解包。不触碰 next_sequence（不占内容
+        // seq 空间），也不计 frames_broadcast_（那是音频帧计数）。
+        const auto seq = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
+        const auto timestamp = static_cast<std::uint32_t>(frame.timestamp + rtp_timestamp_offset_);
+        auto wire = net::NetworkFrame::clock_marker(seq, timestamp, ctx.ssrc).encode();
+        if (!wire.empty()) {
+            auto packet = std::make_shared<const std::vector<std::byte>>(std::move(wire));
+            if (broadcast_packet(std::move(packet)).has_value()) {
+                return;
+            }
+        }
+        dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
+        if (should_log_send_error()) {
+            log_warn_fmt("dispatcher: clock marker send failed stream {} (occurrences={})",
+                ctx.stream_id, dispatch_error_log_total_);
+        }
+        return;
+    }
     if (!ctx.sequence_initialized) {
         ctx.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
         ctx.sequence_initialized = true;
@@ -362,6 +425,7 @@ void AudioNetworkDispatcher::encode_run(std::stop_token st) noexcept
         if (contexts) {
             for (auto& ctx_ptr : *contexts) {
                 auto& ctx = *ctx_ptr;
+                poll_skip_markers(ctx);
                 while (!st.stop_requested() && encode_one(ctx)) {
                 }
             }

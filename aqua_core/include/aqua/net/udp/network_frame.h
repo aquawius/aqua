@@ -59,6 +59,10 @@ enum class PacketType : std::uint8_t {
 inline constexpr std::uint8_t kRtpPayloadTypePcm = 96;
 // 97 = Opus 编码包（变长：媒体时长恒为 F，字节数由 codec 决定）。
 inline constexpr std::uint8_t kRtpPayloadTypeOpus = 97;
+// 98 = 时钟 marker：零负载，只携带媒体时钟位置（timestamp）。源跳变/静默时由
+// dispatch 发出，告诉接收端"源时钟走到这里、此处无音频内容"。它**不占内容 seq
+// 空间**：接收端把它当时钟注解路由，不进 PacketStore、不喂抖动估计。
+inline constexpr std::uint8_t kRtpPayloadTypeClockMarker = 98;
 
 inline constexpr std::size_t kPacketTypeBytes = 1;
 inline constexpr std::size_t kRtpHeaderBytes = 12;
@@ -139,6 +143,10 @@ public:
         std::uint32_t ssrc, std::span<const std::byte> payload,
         std::uint8_t payload_type = kRtpPayloadTypePcm,
         std::uint8_t fragment_index = 0, std::uint8_t fragment_count = 1);
+    // 时钟 marker：零负载、单分片，timestamp = 源媒体时钟位置（已含 RTP offset）。
+    // sequence 取跳变后的内容 seq（仅作注解，接收端不据此推进内容序号）。
+    [[nodiscard]] static NetworkFrame clock_marker(std::uint16_t sequence,
+        std::uint32_t timestamp, std::uint32_t ssrc);
     [[nodiscard]] static NetworkFrame heartbeat(std::uint32_t session_id);
     [[nodiscard]] static NetworkFrame heartbeat_ack(std::uint32_t session_id);
 
@@ -154,6 +162,11 @@ public:
     [[nodiscard]] std::uint32_t timestamp() const noexcept { return timestamp_; }
     [[nodiscard]] std::uint32_t ssrc() const noexcept { return ssrc_; }
     [[nodiscard]] std::uint8_t payload_type() const noexcept { return payload_type_; }
+    // 时钟 marker（零负载时钟注解）：接收端据此把它从内容/估计路径分流出去。
+    [[nodiscard]] bool is_clock_marker() const noexcept
+    {
+        return type_ == PacketType::Audio && payload_type_ == kRtpPayloadTypeClockMarker;
+    }
     // Heartbeat/HeartbeatAck 帧有效：session id。
     [[nodiscard]] std::uint32_t session_id() const noexcept { return session_id_; }
     // Audio 帧有效：PCM payload（非拥有视图）。

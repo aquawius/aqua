@@ -53,6 +53,11 @@ inline constexpr std::uint32_t DISPATCH_MAX_CATCHUP_BURST = 5;
 // 晚这么久被观察到。
 inline constexpr std::chrono::milliseconds DISPATCH_IDLE_SLEEP { 1 };
 
+// 时钟 marker 节流：源静默（停采）期间媒体时钟每 20ms tick 推进一次，但不必每 tick
+// 都发注解——按墙钟节流到约 100ms 一条，携带最新媒体时钟位置。内容恢复前的待决
+// marker 不受此限，立即 flush（保证"跳变注解先于其后音频"）。
+inline constexpr std::chrono::milliseconds CLOCK_MARKER_THROTTLE { 100 };
+
 } // namespace aqua::config
 
 #endif // AQUA_RUNTIME_RUNTIME_CONFIG_H

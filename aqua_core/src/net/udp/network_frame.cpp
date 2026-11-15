@@ -85,6 +85,13 @@ NetworkFrame NetworkFrame::audio(std::uint16_t sequence, std::uint32_t timestamp
     return f;
 }
 
+NetworkFrame NetworkFrame::clock_marker(std::uint16_t sequence, std::uint32_t timestamp,
+    std::uint32_t ssrc)
+{
+    return audio(sequence, timestamp, ssrc, std::span<const std::byte> { },
+        kRtpPayloadTypeClockMarker, 0, 1);
+}
+
 NetworkFrame NetworkFrame::heartbeat(std::uint32_t session_id)
 {
     NetworkFrame f;
@@ -107,10 +114,14 @@ std::vector<std::byte> NetworkFrame::encode() const
     case PacketType::Audio: {
         // 只允许本协议定义过的负载类型。任意 PT 都能编码会让上游的一个笔误
         // 变成"线上看起来合法、接收端整包丢弃"的静默失败。
-        if (payload_type_ != kRtpPayloadTypePcm && payload_type_ != kRtpPayloadTypeOpus) {
+        const bool marker = payload_type_ == kRtpPayloadTypeClockMarker;
+        if (payload_type_ != kRtpPayloadTypePcm && payload_type_ != kRtpPayloadTypeOpus
+            && !marker) {
             return { };
         }
-        if (payload_.empty() || payload_.size() > config::UDP_AUDIO_PAYLOAD_BYTES) {
+        // marker 零负载；音频必须携带样本且不超 MTU 预算。
+        if (marker ? !payload_.empty()
+                   : (payload_.empty() || payload_.size() > config::UDP_AUDIO_PAYLOAD_BYTES)) {
             return { };
         }
         if (fragment_count_ == 0 || fragment_index_ >= fragment_count_) {
@@ -159,7 +170,9 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
             return std::nullopt; // M 恒 0：不断流语义，不接受带外标记
         }
         const auto payload_type = static_cast<std::uint8_t>(b1 & 0x7F);
-        if (payload_type != kRtpPayloadTypePcm && payload_type != kRtpPayloadTypeOpus) {
+        const bool marker = payload_type == kRtpPayloadTypeClockMarker;
+        if (payload_type != kRtpPayloadTypePcm && payload_type != kRtpPayloadTypeOpus
+            && !marker) {
             return std::nullopt;
         }
         NetworkFrame f;
@@ -176,8 +189,12 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
             return std::nullopt;
         }
         const auto payload_span = wire.subspan(kRtpPayloadOffset);
-        // 音频包必须携带样本（源静默由静音样本表达，不再有零负载包）。
-        if (payload_span.empty()) {
+        // 音频包必须携带样本；时钟 marker 恰好零负载（且单分片）。
+        if (marker) {
+            if (!payload_span.empty() || f.fragment_count_ != 1 || f.fragment_index_ != 0) {
+                return std::nullopt;
+            }
+        } else if (payload_span.empty()) {
             return std::nullopt;
         }
         f.payload_ = payload_span;

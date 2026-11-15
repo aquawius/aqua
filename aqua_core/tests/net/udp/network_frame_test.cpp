@@ -12,6 +12,8 @@
 namespace {
 
 using aqua::net::kRtpPayloadTypeOpus;
+using aqua::net::kRtpPayloadTypePcm;
+using aqua::net::kRtpPayloadTypeClockMarker;
 using aqua::net::NetworkFrame;
 using aqua::net::PacketType;
 
@@ -239,6 +241,58 @@ TEST(NetworkFrameTest, EncodingAnUnknownPayloadTypeIsRefused)
     EXPECT_FALSE(NetworkFrame::audio(1, 2, 3, payload, aqua::net::kRtpPayloadTypeOpus)
                      .encode()
                      .empty());
+}
+
+// ---- 时钟 marker（PT=98，零负载时钟注解）----
+
+TEST(NetworkFrameTest, ClockMarkerRoundTrips)
+{
+    const auto wire = NetworkFrame::clock_marker(42, 987654, 0xABCDEF01).encode();
+    ASSERT_FALSE(wire.empty());
+    EXPECT_EQ(wire.size(), aqua::net::kAudioHeaderBytes) << "marker 恰好 14 字节头、零负载";
+    EXPECT_EQ(std::to_integer<std::uint8_t>(wire[1]) & 0x7F, kRtpPayloadTypeClockMarker);
+
+    const auto decoded = NetworkFrame::decode(wire);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_TRUE(decoded->is_clock_marker());
+    EXPECT_EQ(decoded->payload_type(), kRtpPayloadTypeClockMarker);
+    EXPECT_EQ(decoded->rtp_sequence(), 42);
+    EXPECT_EQ(decoded->timestamp(), 987654u);
+    EXPECT_EQ(decoded->ssrc(), 0xABCDEF01u);
+    EXPECT_TRUE(decoded->payload().empty());
+    EXPECT_TRUE(decoded->is_whole_frame());
+}
+
+TEST(NetworkFrameTest, ClockMarkerMustBeEmptyAndSingleFragment)
+{
+    const std::array<std::byte, 2> payload { std::byte { 1 }, std::byte { 2 } };
+    // 带负载的 marker：编码期拒绝。
+    EXPECT_TRUE(NetworkFrame::audio(1, 2, 3, payload, kRtpPayloadTypeClockMarker).encode().empty());
+
+    // 手工拼一个带负载的 PT=98 包：解码拒绝。
+    std::vector<std::byte> fake(aqua::net::kAudioHeaderBytes + 2, std::byte { 0 });
+    fake[0] = std::byte { 0x80 };
+    fake[1] = std::byte { kRtpPayloadTypeClockMarker };
+    fake[aqua::net::kFragmentCountOffset] = std::byte { 1 };
+    EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
+
+    // 手工拼一个多分片的 marker：解码拒绝。
+    std::vector<std::byte> frag(aqua::net::kAudioHeaderBytes, std::byte { 0 });
+    frag[0] = std::byte { 0x80 };
+    frag[1] = std::byte { kRtpPayloadTypeClockMarker };
+    frag[aqua::net::kFragmentCountOffset] = std::byte { 2 };
+    EXPECT_FALSE(NetworkFrame::decode(frag).has_value());
+}
+
+TEST(NetworkFrameTest, AudioStillRejectsEmptyPayloadAfterMarkerSupport)
+{
+    // 回归守卫：marker 引入零负载合法化后，PCM/Opus 仍必须携带样本。
+    EXPECT_TRUE(NetworkFrame::audio(1, 2, 3, { }, kRtpPayloadTypePcm).encode().empty());
+    std::vector<std::byte> fake(aqua::net::kAudioHeaderBytes, std::byte { 0 });
+    fake[0] = std::byte { 0x80 };
+    fake[1] = std::byte { kRtpPayloadTypePcm };
+    fake[aqua::net::kFragmentCountOffset] = std::byte { 1 };
+    EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
 }
 
 } // namespace

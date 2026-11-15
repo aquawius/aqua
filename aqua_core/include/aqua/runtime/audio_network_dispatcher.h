@@ -82,6 +82,8 @@ public:
     // 编码->发送交接队列满丢的帧数（各流合计）。发送侧丢拍的证据另见 phase_resets。
     [[nodiscard]] std::uint64_t dropped_frames() const noexcept;
     [[nodiscard]] std::uint64_t ring_skipped_frames() const noexcept { return ring_skipped_total_.load(std::memory_order_relaxed); }
+    // 已入队的时钟 marker 数（各流合计）。源跳变注解，零负载，不占内容 seq 空间。
+    [[nodiscard]] std::uint64_t markers_sent() const noexcept { return markers_sent_.load(std::memory_order_relaxed); }
     [[nodiscard]] double ring_backlog_ms() const noexcept;
 
     // 块龄：块首样本被采集 -> 写入环（引擎块大小对延迟的直接贡献）。
@@ -109,6 +111,13 @@ private:
         std::unique_ptr<audio::MediaEncoder> owned_encoder;
         audio::MediaEncoder* encoder = nullptr;
         std::uint64_t last_skipped = 0;
+        // 时钟 marker（编码侧）：源每跳变一次（切歌缺口/停采 tick）累计跳变帧就增长。
+        // 用累计增量探测跳变——停采期 tick 只 skip 不 write，样本下标不动，按样本下标
+        // 增量消费会漏掉同下标的连续 tick;累计计数每 tick 都涨，两种跳变都探得到。
+        std::uint64_t last_skip_total = 0;
+        bool marker_pending = false;
+        std::uint64_t pending_media = 0; // 待决 marker 携带的媒体时钟位置
+        std::chrono::steady_clock::time_point last_marker_time { };
         // 交接
         audio::EncodedFrameQueue queue;
         // 发送侧
@@ -132,6 +141,10 @@ private:
     void rebuild_contexts() noexcept;
     // 编码线程：切一帧 + 编码 + 入队。返回 false = 暂无整帧。
     bool encode_one(StreamContext& ctx) noexcept;
+    // 编码线程：探测源跳变，按节流把时钟 marker 入队（与音频共用队列保序）。
+    void poll_skip_markers(StreamContext& ctx) noexcept;
+    // 编码线程：入队一个零负载时钟 marker（携带媒体时钟位置）。
+    void push_marker(StreamContext& ctx, std::uint64_t media) noexcept;
     // 发送线程：取一预编码帧 + 分片 + 发送。返回 false = 队列空。
     bool send_one(StreamContext& ctx) noexcept;
     void emit_encoded(StreamContext& ctx, const audio::EncodedFrame& frame) noexcept;
@@ -168,6 +181,7 @@ private:
     std::atomic<std::uint64_t> phase_resets_ { 0 };
     std::atomic<std::uint32_t> max_burst_ { 0 };
     std::atomic<std::uint64_t> ring_skipped_total_ { 0 };
+    std::atomic<std::uint64_t> markers_sent_ { 0 };
 
     // 块龄诊断（RT 写，诊断读）。
     std::atomic<std::uint64_t> block_age_sum_ns_ { 0 };

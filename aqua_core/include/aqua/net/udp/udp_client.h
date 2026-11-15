@@ -132,6 +132,9 @@ public:
     [[nodiscard]] std::uint64_t wrong_session_acks() const noexcept;
     [[nodiscard]] std::uint64_t audio_payload_mismatches() const noexcept;
     [[nodiscard]] std::uint64_t non_audio_datagrams() const noexcept;
+    // 时钟 marker（PT=98 零负载注解）收到数。P2 只安全收下并计数，不进内容/估计路径;
+    // P3 才用它做时钟跟踪与跳变/丢包判别。
+    [[nodiscard]] std::uint64_t markers_received() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_handshake_send_attempts() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_ack_miss_events() const noexcept;
 
@@ -211,6 +214,7 @@ private:
         std::atomic<std::uint64_t> wrong_session_acks { 0 };
         std::atomic<std::uint64_t> audio_payload_mismatches { 0 };
         std::atomic<std::uint64_t> non_audio_datagrams { 0 };
+        std::atomic<std::uint64_t> markers_received { 0 };
         std::atomic<std::uint32_t> heartbeat_ack_misses { 0 };
         std::atomic<std::uint64_t> heartbeat_ack_miss_events { 0 };
         std::atomic<std::int64_t> last_heartbeat_ack_ms { 0 };

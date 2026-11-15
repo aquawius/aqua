@@ -374,4 +374,142 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
     udp.stop();
 }
 
+// 源静默跳变（停采 tick）：只 skip 不 write，线上应出现零负载 PT=98 时钟 marker，
+// 携带跳变后的媒体时钟前沿；正常内容期间不得有 marker。
+TEST(AudioNetworkDispatcherRingTest, QuiescentSkipEmitsClockMarker)
+{
+    asio::io_context ioc;
+    DatagramSink sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session = sessions->create_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session, sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x3333);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    write_frames(ring, 32, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink.take();
+
+    const auto join = table.join(pcm_key(167));
+    ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink.take();
+    // 没有跳变就没有 marker（marker 不是周期心跳，只在源跳变时发）。
+    EXPECT_EQ(dispatcher.markers_sent(), 0u);
+
+    // 停采：只推进媒体时钟，不写 PCM。
+    ring.skip(64);
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; },
+        std::chrono::milliseconds(5000)))
+        << "停采跳变没有产生时钟 marker";
+
+    const auto packets = sink.take();
+    ASSERT_FALSE(packets.empty());
+    EXPECT_EQ(packets[0].ssrc, join.entry.ssrc);
+    EXPECT_EQ(packets[0].payload_type, aqua::net::kRtpPayloadTypeClockMarker);
+    EXPECT_EQ(packets[0].payload_bytes, 0u);
+    // 媒体时钟前沿 = 写入位置 32 + 跳变 64 = 96;seq = 96/8 = 12。
+    EXPECT_EQ(packets[0].timestamp, 96u);
+    EXPECT_EQ(packets[0].sequence, 12u);
+    EXPECT_GE(dispatcher.markers_sent(), 1u);
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// 切歌：先跳变再恢复内容。时钟 marker 必须先于恢复的音频上线（共用队列保序），
+// 客户端先收到"时钟跳到这里"再收到音频，不必看着 seq 窟窿猜跳变还是丢包。
+TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
+{
+    asio::io_context ioc;
+    DatagramSink sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session = sessions->create_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session, sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x4444);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    write_frames(ring, 32, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink.take();
+
+    const auto join = table.join(pcm_key(167));
+    ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink.take();
+
+    // 跳变 64 帧后立即恢复 64 帧内容。
+    ring.skip(64);
+    write_frames(ring, 64, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 2; },
+        std::chrono::milliseconds(5000)))
+        << "跳变后没有同时收到 marker 与音频";
+
+    const auto packets = sink.take();
+    ASSERT_GE(packets.size(), 2u);
+    // marker 在前，音频在后。
+    EXPECT_EQ(packets[0].ssrc, join.entry.ssrc);
+    EXPECT_EQ(packets[0].payload_type, aqua::net::kRtpPayloadTypeClockMarker);
+    EXPECT_EQ(packets[0].payload_bytes, 0u);
+    EXPECT_EQ(packets[1].payload_type, aqua::net::kRtpPayloadTypePcm);
+    EXPECT_EQ(packets[1].first_byte, 0x22u);
+    // 恢复首帧媒体位置 = 32 + 64 = 96;seq = 96/8 = 12。
+    EXPECT_EQ(packets[1].timestamp, 96u);
+    EXPECT_EQ(packets[1].sequence, 12u);
+    EXPECT_GE(dispatcher.markers_sent(), 1u);
+
+    dispatcher.stop();
+    udp.stop();
+}
+
 } // namespace

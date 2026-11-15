@@ -72,6 +72,14 @@ void send_whole_frame(UdpTransport& sender, const asio::ip::udp::endpoint& to,
     sender.send_to(to, wire);
 }
 
+void send_clock_marker(UdpTransport& sender, const asio::ip::udp::endpoint& to,
+    std::uint16_t seq, std::uint32_t timestamp)
+{
+    const auto wire = NetworkFrame::clock_marker(seq, timestamp, kSsrc).encode();
+    ASSERT_FALSE(wire.empty());
+    sender.send_to(to, wire);
+}
+
 template <typename Predicate>
 bool wait_until(Predicate predicate, std::chrono::milliseconds timeout = 3000ms)
 {
@@ -162,6 +170,71 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
     EXPECT_EQ(client.rx_audio_sequence_missing_frames(), 1u)
         << "一帧丢两片也必须只记 1 帧";
     EXPECT_EQ(client.audio_frames_accepted(), 3u);
+}
+
+// 时钟 marker（PT=98 零负载）安全接收：通过 endpoint/SSRC 校验后计数，但绝不进入
+// 内容交付/到达观测/序号基准——marker 不占内容 seq 空间，也不该被音频尺寸门误丢。
+TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
+{
+    asio::io_context io;
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    const auto sender_ep = sender.local_endpoint();
+
+    UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sender_ep.port()).has_value());
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    client.configure_assembly(kFrameCount, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES, 20'000'000);
+
+    std::mutex mutex;
+    std::vector<std::uint64_t> delivered_sequences;
+    std::vector<std::uint64_t> observed_sequences;
+    client.set_arrival_observer(
+        [&](std::uint16_t sequence, std::uint32_t, std::uint32_t, std::int64_t) {
+            std::lock_guard lock(mutex);
+            observed_sequences.push_back(sequence);
+        });
+    ASSERT_TRUE(client.start_receive(aqua::config::UDP_AUDIO_PAYLOAD_BYTES,
+        [&](std::uint64_t sequence, std::span<const std::byte>) {
+            std::lock_guard lock(mutex);
+            delivered_sequences.push_back(sequence);
+        },
+        /*exact_payload=*/false)
+                    .has_value());
+
+    IoThread io_thread(io);
+    ASSERT_TRUE(client.start_heartbeat(kSession, 5s));
+    const auto ack = NetworkFrame::heartbeat_ack(kSession).encode();
+    sender.send_to(client_ep, ack);
+    ASSERT_TRUE(wait_until([&] { return client.learned_peer_endpoint().has_value(); }))
+        << "客户端没有学到 peer endpoint";
+
+    // 音频帧 0 → marker（seq/ts 与内容无关）→ 音频帧 1。
+    send_whole_frame(sender, client_ep, 100, 1000);
+    send_clock_marker(sender, client_ep, 200, 5000);
+    send_whole_frame(sender, client_ep, 101, 1000 + kFrameCount);
+    ASSERT_TRUE(wait_until([&] {
+        std::lock_guard lock(mutex);
+        return delivered_sequences.size() >= 2;
+    }));
+    ASSERT_TRUE(wait_until([&] { return client.markers_received() >= 1; }));
+
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(delivered_sequences.size(), 2u) << "marker 不该进内容交付";
+        EXPECT_EQ(delivered_sequences[0], 0u);
+        EXPECT_EQ(delivered_sequences[1], 1u);
+        ASSERT_EQ(observed_sequences.size(), 2u) << "marker 不该进到达观测";
+        EXPECT_EQ(observed_sequences[0], 0u);
+        EXPECT_EQ(observed_sequences[1], 1u);
+    }
+    EXPECT_EQ(client.markers_received(), 1u);
+    EXPECT_EQ(client.audio_frames_accepted(), 2u);
+    EXPECT_EQ(client.rx_audio_sequence_gap_events(), 0u)
+        << "marker 不占内容 seq，不该制造缺口";
+    EXPECT_EQ(client.audio_payload_mismatches(), 0u)
+        << "marker 零负载不该被音频尺寸门误丢";
 }
 
 } // namespace
