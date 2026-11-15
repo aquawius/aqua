@@ -239,10 +239,11 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t estimator_timeline_gap_packets = 0; // 源虚拟跳变累计跳过槽数
         // 时钟 marker 佐证（P3 并列观测）：marker 与成比例启发式的一致率。
         std::uint64_t markers_received = 0; // 收到的时钟 marker 总数（UdpClient）
-        std::uint64_t estimator_markers_noted = 0; // estimator 实际佐证的 marker 数
-        std::uint64_t estimator_marker_confirmed_skips = 0; // 启发式判跳变且有 marker（一致）
-        std::uint64_t estimator_marker_heuristic_only_skips = 0; // 启发式判跳变但无 marker
-        std::uint64_t estimator_marker_only_skips = 0; // 启发式判丢包但有 marker（漏判真跳变）
+        std::uint64_t estimator_markers_noted = 0; // estimator 收到的 marker 总数
+        // P4b 纯 marker 权威（source_skip=有 marker）;下列为与影子启发式的 A/B 对照。
+        std::uint64_t estimator_marker_confirmed_skips = 0; // marker 判跳变且影子启发式同意
+        std::uint64_t estimator_marker_heuristic_only_skips = 0; // 无 marker 判丢包但启发式会判跳变（marker 丢失信号）
+        std::uint64_t estimator_marker_only_skips = 0; // marker 判跳变但启发式漏判（非成比例）
         bool estimator_base_set = false; // base_delay 是否已确立（0 = 未建立，不是真为 0）
         bool udp_address_from_sentinel = false; // 服务端通告了 0.0.0.0，数据面因此
             // 复用控制面地址——一整类"地址看起来不对"的自证

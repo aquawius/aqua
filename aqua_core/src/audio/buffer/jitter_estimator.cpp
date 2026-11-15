@@ -221,13 +221,12 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
 
     // 到达间隔变大有三种成因，必须分开：
     //   网络断流：seq 连续、ts 只前进一个包周期，只有到达变晚，diff ≈ 整个间隙；
-    //   源虚拟跳变：CaptureTimeline 在断档处把 seq+ts 一起跳过 N 槽（不发包）。
-    //             跳变是**事后**的（恢复时才跳），包仍连续到达，故到达间隔正常、
-    //             diff ≠ 0——判据是 **seq/ts 成比例跳变**，不是 diff≈0；
+    //   源虚拟跳变：CaptureTimeline 在断档处把 seq+ts 一起跳过 N 槽（不发包），
+    //             恢复前 dispatcher flush 一个 clock marker 注解源媒体时钟；
     //   源暂停（seq 连续、ts 按墙钟前跳）：diff ≈ 0。
-    // 后两者不是网络事件，不进 stall/峰值/J（否则每次切歌都把 target 顶高）。
-    // 成比例跳变与连续丢包在 seq/ts 上不可完全区分（丢包也成比例）；低丢包链路上
-    // 归源跳变是正确取舍，真丢包由掩盖/FEC 负责，不靠抬 target。
+    // P4b 起源跳变由 **marker 权威**判定（不再靠成比例启发式猜）：有 marker 佐证的
+    // 缺口是源跳变，不进 stall/峰值/J（否则每次切歌都把 target 顶高）;无 marker 的
+    // 缺口按网络丢包处理。成比例启发式降级为影子对照（mk_heur 监测 marker 丢失回归）。
     const bool arrival_gap
         = stall_threshold_ms_ > 0.0 && arrival_interval_ms > stall_threshold_ms_;
     const double timeline_tolerance_ms
@@ -238,37 +237,41 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
     // 余数严格 < 1 槽，故 delta_ts 与 seq_gap×F 之差 < F（取等号是丢包/乱序，非跳变）。
     const auto expected_ts = static_cast<std::int32_t>(
         static_cast<std::uint32_t>(seq_gap * frames_per_packet_));
+    // 影子启发式（P4b 起**不再驱动分类**，仅留作 A/B 对照计数）：成比例 seq+ts 跳。
     const bool proportional_jump = seq_gap > 1 && frames_per_packet_ > 0
         && std::abs(delta_ts - expected_ts) < static_cast<std::int32_t>(frames_per_packet_);
-    // 源跳变 = 成比例 seq+ts 跳（事后跳变 diff≠0 也算）;或 seq 连续的源暂停（diff≈0）。
-    const bool source_skip = proportional_jump;
+    // P4b 纯 marker 权威：源跳变由 marker 佐证决定。marker 携带源媒体时钟（权威信号），
+    // 不再靠成比例启发式猜跳变还是丢包。**无 marker 的缺口一律按网络丢包处理**。
+    // marker 对任意 seq_gap 生效（含 seq_gap==1 的亚包跳变，盲区 #6）：恢复音频前
+    // 有 marker 即源跳变。代价：marker 本身丢包时源跳变会被误判丢包（mk_heur 计数监测）。
+    const bool source_skip = marker_preceded;
     const bool is_timeline_gap
         = source_skip || (arrival_gap && seq_contiguous && within_tolerance);
     const bool is_stall = arrival_gap && !is_timeline_gap;
 
-    // seq 缺口分流：源跳变记 timeline_gap（不是网络丢包）;其余缺口记 gap/missing。
+    // seq 缺口分流：marker 佐证的源跳变记 timeline_gap（不是网络丢包）;无 marker 记 gap/missing。
     if (seq_gap > 1) {
         if (source_skip) {
             timeline_gap_events_.fetch_add(1, std::memory_order_relaxed);
             timeline_gap_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-            // P3 并列佐证（不改分类）：启发式判源跳变，再看跳变前是否有 marker。
-            if (marker_preceded) {
+            // A/B 对照：marker 判源跳变，影子启发式是否同意。
+            if (proportional_jump) {
                 marker_confirmed_skips_.fetch_add(1, std::memory_order_relaxed);
             } else {
-                marker_heuristic_only_skips_.fetch_add(1, std::memory_order_relaxed);
+                marker_only_skips_.fetch_add(1, std::memory_order_relaxed);
             }
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
             log_debug_fmt(
-                "JitterEstimator source skip: seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} marker={} -> timeline gap, not loss/stall",
+                "JitterEstimator source skip (marker): seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} heuristic_agree={} -> timeline gap, not loss/stall",
                 seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms, seq,
-                marker_preceded ? "yes" : "no");
+                proportional_jump ? "yes" : "no");
 #endif
         } else {
             gap_events_.fetch_add(1, std::memory_order_relaxed);
             missing_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-            // 启发式判丢包但有 marker 佐证 = 启发式漏判的真源跳变（P4 切换的依据）。
-            if (marker_preceded) {
-                marker_only_skips_.fetch_add(1, std::memory_order_relaxed);
+            // 无 marker 但影子启发式会判源跳变 = 可能的 marker 丢失回归信号（A/B 重点）。
+            if (proportional_jump) {
+                marker_heuristic_only_skips_.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }

@@ -58,9 +58,10 @@ struct JitterEstimates {
     // marker 在源跳变恢复前 flush 上线，故"跳变前是否刚收到 marker"是跳变的显式证据。
     // 下面三个计数把成比例启发式与 marker 证据并列，供两机实测对比一致率：
     std::uint64_t markers_noted = 0; // estimator 收到的 marker 总数
-    std::uint64_t marker_confirmed_skips = 0; // 启发式判源跳变 且 有 marker 佐证（两者一致）
-    std::uint64_t marker_heuristic_only_skips = 0; // 启发式判源跳变 但 无 marker（marker 丢/或误判丢包为跳变）
-    std::uint64_t marker_only_skips = 0; // 启发式判丢包 但 有 marker（启发式漏判的真源跳变）
+    // P4b 纯 marker 权威：source_skip = 有 marker 佐证。下列为与影子成比例启发式的 A/B 对照。
+    std::uint64_t marker_confirmed_skips = 0; // marker 判源跳变 且 影子启发式同意（成比例）
+    std::uint64_t marker_heuristic_only_skips = 0; // 无 marker（判丢包）但影子启发式会判跳变（marker 丢失回归信号）
+    std::uint64_t marker_only_skips = 0; // marker 判源跳变 但 影子启发式漏判（非成比例/亚包跳变）
     // stall（时间断流，与 seq 缺口独立）：到达间隔超过 stall_threshold 个包
     // 周期。这类事件不进 RFC3550 J（见 jitter_estimator.cpp），只在这里计数。
     std::uint64_t stall_events = 0;
