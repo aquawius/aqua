@@ -192,5 +192,105 @@ TEST(AudioBlockRingTest, SkipAdvancesMediaClockNotSampleIndex)
     EXPECT_EQ(ring.total_skipped_frames(), 720u);
 }
 
+// ---- 跳变事件流（P1：把"源确切跳了多少"显式暴露给下游）----
+
+using aqua::audio::RingSkipEvent;
+
+TEST(AudioBlockRingTest, NoSkipYieldsNoEvents)
+{
+    AudioBlockRing ring(kBytesPerFrame, 512);
+    ring.write(make_frames(0, 192));
+    std::array<RingSkipEvent, 8> events { };
+    EXPECT_EQ(ring.read_skip_events(0, events), 0u);
+}
+
+TEST(AudioBlockRingTest, SkipEventCarriesPerEventFramesAndMediaPosition)
+{
+    AudioBlockRing ring(kBytesPerFrame, 4096);
+    ring.write(make_frames(0, 192));
+    ring.skip(480);
+    ring.write(make_frames(192, 96)); // written = 288
+
+    std::array<RingSkipEvent, 8> events { };
+    ASSERT_EQ(ring.read_skip_events(0, events), 1u);
+    EXPECT_EQ(events[0].sample_index, 192u) << "跳变发生在写下一块之前的样本下标";
+    EXPECT_EQ(events[0].frames, 480u);
+    EXPECT_EQ(events[0].media_frame, 192u + 480u) << "= sample_index + 累计跳变";
+}
+
+TEST(AudioBlockRingTest, MultipleSkipsDifferencedNotCumulative)
+{
+    AudioBlockRing ring(kBytesPerFrame, 4096);
+    ring.write(make_frames(0, 192));
+    ring.skip(480);
+    ring.write(make_frames(192, 96)); // written = 288
+    ring.skip(240);
+
+    std::array<RingSkipEvent, 8> events { };
+    ASSERT_EQ(ring.read_skip_events(0, events), 2u);
+    EXPECT_EQ(events[0].sample_index, 192u);
+    EXPECT_EQ(events[0].frames, 480u);
+    EXPECT_EQ(events[0].media_frame, 672u);
+    EXPECT_EQ(events[1].sample_index, 288u);
+    EXPECT_EQ(events[1].frames, 240u) << "必须是单次帧数，不是累计 720";
+    EXPECT_EQ(events[1].media_frame, 288u + 720u);
+}
+
+TEST(AudioBlockRingTest, EventsAreConsumedIncrementallyBySampleIndex)
+{
+    AudioBlockRing ring(kBytesPerFrame, 4096);
+    ring.write(make_frames(0, 192));
+    ring.skip(480);
+    ring.write(make_frames(192, 96));
+    ring.skip(240);
+
+    std::array<RingSkipEvent, 8> events { };
+    ASSERT_EQ(ring.read_skip_events(0, events), 2u);
+    // 以最后一条的 sample_index 作为下次 after：严格大于，不重复消费。
+    EXPECT_EQ(ring.read_skip_events(events[1].sample_index, events), 0u);
+    // 只取第一条之后的：得到第二条。
+    ASSERT_EQ(ring.read_skip_events(events[0].sample_index, events), 1u);
+    EXPECT_EQ(events[0].sample_index, 288u);
+}
+
+TEST(AudioBlockRingTest, SmallBufferYieldsPrefixThenResumes)
+{
+    AudioBlockRing ring(kBytesPerFrame, 4096);
+    ring.write(make_frames(0, 192));
+    ring.skip(480);
+    ring.write(make_frames(192, 96));
+    ring.skip(240);
+
+    std::array<RingSkipEvent, 1> events { };
+    ASSERT_EQ(ring.read_skip_events(0, events), 1u) << "缓冲不足只给前缀";
+    EXPECT_EQ(events[0].sample_index, 192u);
+    ASSERT_EQ(ring.read_skip_events(events[0].sample_index, events), 1u);
+    EXPECT_EQ(events[0].sample_index, 288u);
+    EXPECT_EQ(events[0].frames, 240u) << "续读时单次帧数仍正确（prev 从 base 重算）";
+}
+
+TEST(AudioBlockRingTest, PrunedHistoryStillServesRecentEventsWithCorrectFrames)
+{
+    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/4096);
+    // 1100 次"写 1 帧 + 跳 1 帧"，超过 kMaxSkipHistory(1024) 触发裁剪。
+    // 第 i 次（i 从 1 起）：written=i，skip 落在 at=i、累计=i。
+    for (int i = 0; i < 1100; ++i) {
+        ring.write(make_frames(static_cast<std::uint64_t>(i), 1));
+        ring.skip(1);
+    }
+    EXPECT_EQ(ring.total_skipped_frames(), 1100u);
+    EXPECT_EQ(ring.media_frame_at(1100), 2200u) << "裁剪后媒体时钟仍 = 样本 + 全部累计";
+
+    std::array<RingSkipEvent, 16> events { };
+    const auto n = ring.read_skip_events(1090, events);
+    ASSERT_EQ(n, 10u) << "at=1091..1100 共 10 条仍在窗口内";
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto at = 1091u + i;
+        EXPECT_EQ(events[i].sample_index, at);
+        EXPECT_EQ(events[i].frames, 1u) << "裁剪兜底后单次帧数仍须正确";
+        EXPECT_EQ(events[i].media_frame, at + at);
+    }
+}
+
 
 } // namespace

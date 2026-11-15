@@ -130,4 +130,24 @@ std::uint64_t AudioBlockRing::total_skipped_frames() const noexcept
     return cumulative_skip_;
 }
 
+std::size_t AudioBlockRing::read_skip_events(std::uint64_t after_sample_index,
+    std::span<RingSkipEvent> out) const noexcept
+{
+    std::lock_guard lock(skip_mutex_);
+    std::size_t count = 0;
+    // prev 追踪"上一条的累计跳变"，用于把累计值差分成单次帧数；首条之前用 base_offset_
+    // （被裁剪部分的累计兜底）。即使某条 ≤ after 不发射，也要推进 prev。
+    std::uint64_t prev = base_offset_;
+    for (const auto& [at, cumulative] : skip_history_) {
+        if (at > after_sample_index) {
+            if (count >= out.size()) {
+                break;
+            }
+            out[count++] = RingSkipEvent { at, cumulative - prev, at + cumulative };
+        }
+        prev = cumulative;
+    }
+    return count;
+}
+
 } // namespace aqua::audio
