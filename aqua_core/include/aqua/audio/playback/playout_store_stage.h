@@ -83,6 +83,9 @@ private:
     std::uint64_t overflows_ = 0;
     std::uint64_t saturated_ = 0;
     double last_ratio_ = 1.0;
+    // P0.7：上一拍是否无内容态。进出该态时重置重采样器/预算/时钟，避免恢复首拍
+    // 播出静默前残留的重采样器样本。
+    bool was_no_content_ = false;
 };
 
 } // namespace aqua::audio

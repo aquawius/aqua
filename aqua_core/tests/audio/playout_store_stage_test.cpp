@@ -206,3 +206,23 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
     }
     EXPECT_EQ(stage.scratch_overflows(), 0u) << "8192 帧不该触发回退";
 }
+
+// P0.7 回归：无内容态（lead=0）喂 neutral lead，ratio 保持≈1，不被 lead=0 拖向
+// 0.99。修复前 lead_ms=0、error=−target 会把 ratio 持续拉低。
+TEST(StorePlaybackStageTest, NoContentModeKeepsRatioNeutral)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 3 * 3.6458333333333335;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    // 不喂任何内容：lead_frames()==0 → no_content。
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true, 336)));
+    std::vector<std::byte> out(static_cast<std::size_t>(336) * kFrameBytes);
+    for (int i = 0; i < 50; ++i) {
+        const auto now = static_cast<std::uint64_t>(i) * 7'000'000ull;
+        (void)stage.pull(out, now);
+    }
+    EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "静默期 ratio 不应漂向 0.99";
+}

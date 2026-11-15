@@ -26,6 +26,7 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     last_pull_ = std::chrono::steady_clock::time_point { };
     accum_ = 0.0;
     last_ratio_ = 1.0;
+    was_no_content_ = false;
 
     // scratch 余量必须覆盖"最坏情况下的一次需求"：
     //   want ≤ k × (1 + max_ratio)，因此按 ceil(k_max × (1 + max_ratio)) + 2 帧分配。
@@ -90,7 +91,17 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
     const double target_ms = static_cast<double>(controller_->target_packets())
         * config_.packet_ms;
-    const double ratio = actuator_.update(lead_ms, target_ms, dt_ms);
+    // P0.7：无内容态（静默/抽干）喂 neutral lead(=target)，误差为 0，ratio 不被
+    // lead=0 拖向 0.99。进出该态重置重采样器/预算/时钟，恢复首拍无残留样本。
+    const bool no_content = controller_->no_content();
+    if (no_content != was_no_content_) {
+        resampler_.reset(config_.channels);
+        accum_ = 0.0;
+        last_pull_ = std::chrono::steady_clock::time_point { };
+        was_no_content_ = no_content;
+    }
+    const double effective_lead_ms = no_content ? target_ms : lead_ms;
+    const double ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据

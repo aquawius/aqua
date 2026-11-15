@@ -179,6 +179,13 @@ public:
     {
         return published_lead_frames_.load(std::memory_order_relaxed);
     }
+    // 无内容态：播放头前面没有缓冲音频（lead==0）。速率环据此喂 neutral lead，
+    // 避免静默期把 lead=0 当成"缓冲不足"驱动 ratio 漂移（P0.7）。不阻止播放头前进
+    // （hold/ratchet 是 P1）；长静默的容量问题由重锚→prefill 兜底。
+    [[nodiscard]] bool no_content() const noexcept
+    {
+        return published_lead_frames_.load(std::memory_order_relaxed) == 0;
+    }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     // rate = 0 忽略：packet_ms() 要拿它做除数，0 会让整个毫秒口径失效。
     void set_sample_rate(std::uint32_t rate) noexcept
