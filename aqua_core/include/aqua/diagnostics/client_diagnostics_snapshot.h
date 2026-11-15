@@ -133,6 +133,10 @@ struct ClientDiagnosticsSnapshot {
         // 流重启（设备切换 / 停顿恢复）触发的重锚累计，与 reanchor_count（网络缺口 /
         // 时间戳跳变）分开计;两者都推进 epoch。epoch > reanchor_count 即由此而来。
         std::uint64_t stream_restart_reanchors = 0;
+        // 掩盖分类（P0.6）：源断档静音槽（marker 佐证，不碰解码器状态）/ 网络丢包
+        // PLC/fill 槽。源断档永不抬 target，网络丢包才快攻抬 T。
+        std::uint64_t conceal_source_slots = 0;
+        std::uint64_t conceal_loss_slots = 0;
     } playout;
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 
 namespace aqua::audio {
 
@@ -173,6 +174,11 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
             first_accepted_.store(extended, std::memory_order_relaxed);
             has_first_accepted_.store(true, std::memory_order_release);
         }
+        // 内容恢复到源断档位置之后：清除源断档区间，后续 Missing 按网络丢包处理。
+        const auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
+        if (gap_until != 0 && extended >= gap_until) {
+            source_gap_until_seq_.store(0, std::memory_order_relaxed);
+        }
         return result;
     }
 
@@ -230,6 +236,22 @@ void PlayoutController::request_reanchor(
     }
     reanchor_target_.store(target_sequence, std::memory_order_relaxed);
     reanchor_request_.store(static_cast<std::uint8_t>(reason), std::memory_order_release);
+}
+
+void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
+{
+    if (frame_count_ == 0) {
+        return;
+    }
+    const auto marker_seq = static_cast<std::uint16_t>(marker_ts / frame_count_);
+    const auto last = last_seen_extended_.load(std::memory_order_relaxed);
+    const auto ext = net::extend_rtp_sequence(
+        last != 0 ? std::optional<std::uint64_t> { last } : std::nullopt, marker_seq);
+    auto prev = source_gap_until_seq_.load(std::memory_order_relaxed);
+    while (ext > prev
+        && !source_gap_until_seq_.compare_exchange_weak(prev, ext,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {
+    }
 }
 
 bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
@@ -308,6 +330,18 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
 
 void PlayoutController::update_target(const TargetInput& input, std::uint64_t now_ns) noexcept
 {
+    // P0.5 快攻：网络丢包（loss_events）立即抬 T 一槽，绕过 5s 慢评估门。源断档
+    // 不计入 loss_events（marker 权威分类后只剩真丢包），永不抬 T——否则切歌/暂停
+    // 会把延迟越抬越高。慢放仍由下面的 5s 评估在干净窗口后逐步回落。
+    if (input.loss_events > last_loss_events_) {
+        last_loss_events_ = input.loss_events;
+        const auto cur = current_target_packets_.load(std::memory_order_relaxed);
+        const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
+        if (cur < cap) {
+            current_target_packets_.store(cur + 1, std::memory_order_relaxed);
+            ++target_changes_;
+        }
+    }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
     constexpr std::uint64_t kEvalPeriodNs = 5'000'000'000ull;
     if (last_target_eval_ns_ != 0 && now_ns > last_target_eval_ns_
@@ -592,8 +626,16 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     }
-    case net::PacketStorePullKind::Missing:
-        // PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
+    case net::PacketStorePullKind::Missing: {
+        // P0.6 源断档：marker 佐证区间内静音掩盖，不碰解码器状态（编码器没编码
+        // 洞里内容，PLC 会用合成帧推进状态 → 与编码器错位，洞后发糊）。
+        const auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
+        if (gap_until != 0 && clock_.sequence() < gap_until) {
+            conceal_source_slots_.fetch_add(1, std::memory_order_relaxed);
+            current_slot_kind_ = SlotKind::Missing;
+            return current_slot_kind_;
+        }
+        // 网络丢包 PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
         if (decoder_ != nullptr
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
             const auto plc = decoder_->decode_plc(frame_count_);
@@ -607,6 +649,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
                 current_slot_valid_ = true;
                 ++consecutive_plc_;
+                conceal_loss_slots_.fetch_add(1, std::memory_order_relaxed);
                 current_slot_kind_ = SlotKind::Plc;
                 return current_slot_kind_;
             }
@@ -641,10 +684,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             }
             current_slot_valid_ = true;
             ++consecutive_plc_;
+            conceal_loss_slots_.fetch_add(1, std::memory_order_relaxed);
             current_slot_kind_ = SlotKind::Fill;
             return current_slot_kind_;
         }
         break;
+    }
     }
     current_slot_kind_ = SlotKind::Missing;
     return current_slot_kind_;
@@ -964,6 +1009,10 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_.store(0, std::memory_order_relaxed);
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
+    source_gap_until_seq_.store(0, std::memory_order_relaxed);
+    conceal_source_slots_.store(0, std::memory_order_relaxed);
+    conceal_loss_slots_.store(0, std::memory_order_relaxed);
+    last_loss_events_ = 0;
     previous_slot_valid_ = false;
     continuity_pending_ = false;
     std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);

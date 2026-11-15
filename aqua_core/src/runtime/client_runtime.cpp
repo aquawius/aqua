@@ -840,7 +840,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             if (store != nullptr && adaptive) {
                 store->update_target(
                     audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
-                        estimates.stall_peak_ms },
+                        estimates.stall_peak_ms, estimates.gap_events },
                     arrival_ns);
             }
             if (estimates.stall_events != last_stalls) {
@@ -868,9 +868,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
-    udp_.set_marker_observer([estimator = estimator_](
+    udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get()](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
         estimator->note_marker(timestamp, ssrc, arrival_ns);
+        // P0.6：把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
+        if (store != nullptr) {
+            store->note_source_gap(timestamp);
+        }
     });
     return true;
 }
@@ -1521,6 +1525,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.forward_jumps = playout_store_->forward_jumps();
         po.reanchor_count = playout_store_->reanchor_count();
         po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
+        po.conceal_source_slots = playout_store_->conceal_source_slots();
+        po.conceal_loss_slots = playout_store_->conceal_loss_slots();
         // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
         // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
         {

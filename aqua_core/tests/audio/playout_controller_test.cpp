@@ -335,3 +335,66 @@ TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
     EXPECT_GT(ts_jumps, 0u) << "时间戳跳变观测计数应保留";
     EXPECT_EQ(c->epoch(), 0u) << "亚槽跳变不应触发 TimestampJump 重锚（P0.2 删动作）";
 }
+
+// P0.6 回归 D（源断档）：marker 佐证区间内的 Missing 槽按源断档静音掩盖，
+// 不计丢包掩盖，且源断档永不抬 target。
+TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0; // 开启填补：若是丢包会 Fill，源断档则必须静音
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    ASSERT_EQ(c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(0), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    (void)c->pull(out, now); // 锚定 seq 0
+    c->note_source_gap(5 * kFrameCount); // 源断档直到 seq 5
+    for (int i = 0; i < 4; ++i) {
+        now += 200'000ull;
+        (void)c->pull(out, now); // slots 1..4：源断档静音
+    }
+    EXPECT_GE(c->conceal_source_slots(), 4u);
+    EXPECT_EQ(c->conceal_loss_slots(), 0u);
+    const auto tc = c->target_changes();
+    c->update_target({ 0.0, 0.0, 0 }, now); // loss_events=0：源断档不抬 T
+    EXPECT_EQ(c->target_changes(), tc);
+}
+
+// P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
+// 且 loss_events 快攻抬 T 一次（同一 loss_events 不重复抬）。
+TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(32, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    ASSERT_EQ(c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(0), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    (void)c->pull(out, now);
+    // seq 1 空洞（无源断档注解）：推 seq 2，pull slot 1 → 丢包填补
+    ASSERT_EQ(c->push(2, 2 * kFrameCount, 0x1u, aqua::net::kRtpPayloadTypePcm, payload_for(2), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    now += 200'000ull;
+    (void)c->pull(out, now);
+    EXPECT_GE(c->conceal_loss_slots(), 1u);
+    EXPECT_EQ(c->conceal_source_slots(), 0u);
+    // 先 prime 慢评估时钟（loss_events=0），再在 5s 窗口内推进 now：慢评估被门控，
+    // 只有快攻生效，隔离验证"一次丢包抬 T 一槽"。
+    c->update_target({ 0.0, 0.0, 0 }, now);
+    const auto tc = c->target_changes();
+    const auto t0 = c->target_packets();
+    c->update_target({ 0.0, 0.0, 1 }, now + 1'000'000ull); // 一次网络丢包 → 抬 T 一槽
+    EXPECT_EQ(c->target_changes(), tc + 1);
+    EXPECT_EQ(c->target_packets(), t0 + 1);
+    c->update_target({ 0.0, 0.0, 1 }, now + 2'000'000ull); // 同一 loss_events 不重复抬
+    EXPECT_EQ(c->target_packets(), t0 + 1);
+}

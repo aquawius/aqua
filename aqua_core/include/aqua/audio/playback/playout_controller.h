@@ -213,6 +213,9 @@ public:
     struct TargetInput {
         double tail_p99_ms = 0.0;
         double stall_peak_ms = 0.0;
+        // 网络丢包累计（estimator gap_events，marker 权威分类后只剩真丢包）。
+        // 用于 target 快攻：丢包立即抬 T；源断档（timeline_gap）不进这里、永不抬 T。
+        std::uint64_t loss_events = 0;
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
     // 引擎几何校正：target 设定值的下限（毫秒）。只改设定值，不动播放头。
@@ -243,6 +246,21 @@ public:
     // 补进了媒体时间）。协议与内部请求一致：target 只在 request == None 时写，
     // 之后 apply_pending_reanchor 统一处理冷却与计数。
     void request_reanchor(std::uint64_t target_sequence, PlayoutReanchorReason reason) noexcept;
+
+    // 源断档注解（marker 观测，push strand 调用）：marker_ts 是源跳变后的媒体位置。
+    // 播放头 traverses 到该位置之前的 Missing 槽按"源断档"掩盖（静音，不碰解码器
+    // 状态），而非网络丢包 PLC。内容恢复（push Accepted 越过该位置）后清除。
+    void note_source_gap(std::uint32_t marker_ts) noexcept;
+
+    // 掩盖分类计数（P0.6）：源断档静音槽 / 网络丢包 PLC/fill 槽。任意线程读。
+    [[nodiscard]] std::uint64_t conceal_source_slots() const noexcept
+    {
+        return conceal_source_slots_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t conceal_loss_slots() const noexcept
+    {
+        return conceal_loss_slots_.load(std::memory_order_relaxed);
+    }
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {
@@ -381,6 +399,13 @@ private:
     mutable std::atomic<std::uint64_t> lead_over_double_target_ { 0 };
     std::atomic<std::uint64_t> reanchor_count_ { 0 };
     std::atomic<std::uint8_t> last_reanchor_reason_ { 0 };
+    // 源断档区间（扩展序号）：播放头 < 此值的 Missing 槽按源断档掩盖。0 = 无活跃
+    // 源断档。push strand 经 note_source_gap 写、Accepted 内容越过时清；pull 读。
+    std::atomic<std::uint64_t> source_gap_until_seq_ { 0 };
+    std::atomic<std::uint64_t> conceal_source_slots_ { 0 };
+    std::atomic<std::uint64_t> conceal_loss_slots_ { 0 };
+    // target 快攻：上次见过的网络丢包累计（push strand 独占，update_target 内）。
+    std::uint64_t last_loss_events_ = 0;
 };
 
 } // namespace aqua::audio
