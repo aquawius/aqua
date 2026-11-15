@@ -1101,6 +1101,18 @@ void ClientRuntime::sync_geometric_floor() noexcept
     if (callback_frames == 0 || frame_count_ == 0) {
         return; // 尚无任何几何信息（playback 未起 / 后端未上报），下次 poll 再试
     }
+    // P0.3：渲染断流阈值按端点几何 = endpoint_buffer + callback + slack，抓住
+    // 70–85ms 设备切换空档（固定 100ms 会漏）。取 max(2×callback, 该和) 防误判。
+    if (playback_ != nullptr && sample_rate_ != 0) {
+        const auto info = playback_->stream_info();
+        const double callback_ms = static_cast<double>(callback_frames) * 1000.0 / sample_rate_;
+        const double endpoint_ms = info.output_buffering_frames != 0
+            ? static_cast<double>(info.output_buffering_frames) * 1000.0 / sample_rate_
+            : callback_ms;
+        const double render_gap_ms = std::max(2.0 * callback_ms, endpoint_ms + 2.0 * callback_ms);
+        playout_store_->set_render_gap_threshold_ns(
+            static_cast<std::uint64_t>(render_gap_ms * 1'000'000.0));
+    }
     const auto floor = audio::geometric_floor_slots(callback_frames, frame_count_, sample_rate_);
     const auto previous = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (floor == previous) {
@@ -1527,6 +1539,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();
+        po.render_gap_events = playout_store_->render_gap_events();
         // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
         // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
         {

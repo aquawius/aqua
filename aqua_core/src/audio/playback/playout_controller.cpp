@@ -409,8 +409,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
 std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
 {
-    // 绝对下限：远大于正常 callback、短于可感知断音。
-    const auto floor_ns = static_cast<std::uint64_t>(policy_.config().restart_gap_ms) * 1'000'000ull;
+    // P0.3：地板优先用 runtime 按端点几何设定的渲染断流阈值（endpoint_buffer +
+    // callback + slack），比固定 100ms 更能抓住 70–85ms 设备切换空档；未设定退回
+    // policy 的 restart_gap_ms。
+    const auto configured_ns = render_gap_threshold_ns_.load(std::memory_order_relaxed);
+    const auto floor_ns = configured_ns != 0
+        ? configured_ns
+        : static_cast<std::uint64_t>(policy_.config().restart_gap_ms) * 1'000'000ull;
     const auto ewma_ms = pull_interval_ewma_ms_.load(std::memory_order_relaxed);
     if (ewma_ms <= 0.0) {
         return floor_ns; // 典型间隔尚未建立（第一拍之前）
@@ -752,6 +757,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 consecutive_plc_ = 0;
                 consecutive_out_of_window_.store(0, std::memory_order_relaxed);
                 stream_restart_reanchor_.fetch_add(1, std::memory_order_relaxed);
+                render_gap_events_.fetch_add(1, std::memory_order_relaxed);
                 published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
                 published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
                 published_lead_slots_.store(target, std::memory_order_relaxed);

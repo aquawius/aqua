@@ -233,6 +233,17 @@ public:
             target_floor_ms_.store(floor_ms, std::memory_order_relaxed);
         }
     }
+    // 渲染断流阈值（ns）：由 runtime 按端点几何设定 = endpoint_buffer + callback +
+    // slack。0 = 未设定，退回 policy 的 restart_gap_ms。比固定 100ms 更能抓住
+    // 70–85ms 的设备切换空档（P0.3）。control 线程写、pull 线程读。
+    void set_render_gap_threshold_ns(std::uint64_t threshold_ns) noexcept
+    {
+        render_gap_threshold_ns_.store(threshold_ns, std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t render_gap_events() const noexcept
+    {
+        return render_gap_events_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint32_t target_packets() const noexcept
     {
         return current_target_packets_.load(std::memory_order_relaxed);
@@ -381,6 +392,9 @@ private:
     // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
     // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
     std::atomic<double> target_floor_ms_ { 0.0 };
+    // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数（P0.3）。
+    std::atomic<std::uint64_t> render_gap_threshold_ns_ { 0 };
+    std::atomic<std::uint64_t> render_gap_events_ { 0 };
     std::atomic<std::uint64_t> published_lead_frames_ { 0 };
     // 生产者见过的最大序号（含被拒的越窗包）：重启重锚需要它，因为
     // 越窗包不会推进 producer_highest_。

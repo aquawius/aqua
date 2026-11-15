@@ -398,3 +398,37 @@ TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)
     c->update_target({ 0.0, 0.0, 1 }, now + 2'000'000ull); // 同一 loss_events 不重复抬
     EXPECT_EQ(c->target_packets(), t0 + 1);
 }
+
+// P0.3 回归 C：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
+// 恰好一次恢复。固定 100ms 阈值会漏掉 70ms（known_issue §34 的 15–25s 缓降根因）。
+TEST(PlayoutControllerTest, RenderGapThresholdCatches70msDeviceSwitch)
+{
+    constexpr std::uint32_t F = 96; // PCM 2ms
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 4 * 2.0; // T=4 槽
+    policy.reanchor_after_rejects = 1000;
+    policy.restart_lead_ms = 15.0;
+    auto created = PlayoutController::create(55, F, 8, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    c->set_render_gap_threshold_ns(24'000'000ull); // 端点几何阈值
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * 8,
+            static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * 8);
+    std::uint64_t now = 1'000'000'000ull;
+    for (std::uint16_t s = 0; s <= 9; ++s) {
+        ASSERT_EQ(c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now),
+            aqua::net::PacketStorePushResult::Accepted);
+        now += 2'000'000ull;
+    }
+    (void)c->pull(out, now); // 开播，建立 last_pull
+    // 70ms 渲染空档：设备停回调，内容积压（lead 冲高）
+    now += 70'000'000ull;
+    for (std::uint16_t s = 10; s <= 50; ++s) {
+        (void)c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now);
+    }
+    (void)c->pull(out, now); // gap 70ms > 24ms 且 lead 远超 target+15 → 一次恢复
+    EXPECT_EQ(c->render_gap_events(), 1u) << "70ms 空档应被几何阈值抓住并恢复一次";
+}

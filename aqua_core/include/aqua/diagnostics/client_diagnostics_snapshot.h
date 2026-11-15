@@ -137,6 +137,8 @@ struct ClientDiagnosticsSnapshot {
         // PLC/fill 槽。源断档永不抬 target，网络丢包才快攻抬 T。
         std::uint64_t conceal_source_slots = 0;
         std::uint64_t conceal_loss_slots = 0;
+        // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数（P0.3）。
+        std::uint64_t render_gap_events = 0;
     } playout;
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
