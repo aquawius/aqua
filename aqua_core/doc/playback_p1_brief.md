@@ -1,77 +1,82 @@
 # P1 Brief — playback 治本（一页 + 验收）
 
-> 状态：**草稿，待评审**。详细参考 `playback_redesign_proposal.md`（SCP v2）；P0 状态见
-> `playback_p0_decision_record.md` §7。本文是持久化契约，评审后另起会话从 P1.0 实现。
-> 原则：每阶段红→绿、单独提交、全量 ctest；不直接大重构。
+> 状态：**评审通过（2026-11-16）；P1.0 addendum 待评审**。详细参考
+> `playback_redesign_proposal.md`（SCP v2）；P0 状态见 `playback_p0_decision_record.md` §7；
+> P1.0 接口/线程细节见 `playback_p1_addendum.md`。本文是持久化契约。
+> 原则：每阶段红→绿、单独提交、全量 ctest；高风险序号线独立验证。
 
 ## 0. 根因与目标
 
 P0 已止血但根因仍在：**播放头过渡期自由跑、不锁源时钟** → 切歌的 stall+源跳变把它推前
-几槽 → 两钟同速锁住偏移。P0.6b 让卡死 ~200ms 自愈，没消除"跑前"。P1 用 SourceClockTracker
-把播放头锁定到源时钟（治本），并顺带清掉 u16 潜在 wrap 缺陷。
+几槽 → 两钟同速锁住偏移。P0.6b 让卡死 ~200ms 自愈，没消除"跑前"。P1 治本三件：
+**u64 序号**（修 wrap 潜在缺陷）、**采样级播放头**（修 sub-slot 量化）、**SourceClockTracker
++ Recover + PI**（播放头锁源时钟）。注意 **u64 修 wrap，不修 sub-slot**——后者靠 P1.1a。
 
-## 1. P1.0 — SourceClockTracker + u64（第一刀）
+**exact relative media**：assembler 的 `ext_ts − base_timestamp_ext_`（相对精确媒体帧），
+`frame_index = media_frame / F`，余数即 P1.1a 要的 sub-slot。P1.0a 起一路存下去（先存不用）。
 
-- **u64 数据路径**：`FrameAssembler.frame_index`(u64) → `UdpClient` handler →
-  `push_received_frame` → `PlayoutController::push`(u64 重载) → `PacketStore`（u64 直接作
-  extended，`raw_sequence` 只留诊断）→ `JitterEstimator.observe`(u64)。content 路径**删掉/
-  绕开** `extend_rtp_sequence`（只保留 raw 入口）。
-- **store 收尾**：`reanchor_play_floor_to`/`advance_play_floor_to` 与 producer
-  `max_extended` 的对齐问题写进 P1.0——u64 落地后应自然消失，但**验收里点明**。
-  `DISABLED_SequenceWrapLatchOnLargeGap` 去前缀转绿。
-- tracker 接口：push 侧 `(arrival_ns, ts)`；输出 frontier、source media/rate anchor、
-  `GapCause{Source,Network,Unknown}`（单一分类，取代 P0 双信号）、marker/source-silence、
-  generation/SSRC、loss 统计；无锁/双缓冲快照；线程所有权 push strand 写、pull/诊断读。
-- 模块卡片 + 单测：漂移 / 阶跃 / marker 丢失 / 长 gap 跨 wrap。
-- **开工前第一页 addendum**（另一个 Agent 起草、本侧审、再写代码）：`SourceClockSnapshot`
-  字段、发布方式（double buffer/atomic index）、tracker API、u64 数据路径、PacketStore/
-  estimator 改动、线程所有权、单测清单。
-- **验收**：wrap 测试绿 + tracker 单测绿 + 现有 playout/net 全绿 + 全量 ctest。
-  **口径**：播放策略不变；u16 wrap 行为按修复改变；现有测试按 u64 适配（不是"行为暂不变"）。
+## 1. 提交顺序（高风险序号线先行，独立可回滚）
 
-## 2. P1.1 — Recover（正式状态机）
+`P1.0a → P1.0b → P1.1a → P1.1b → P1.2 → P1.3 → P1.4`
 
-- 把 P0.6b 的 late-rate/lead/fill 信号升级为正式状态：Content / Starved / Prebuffer /
-  Recover / SourceSilence / DropToTarget / Resync 转移表。
-- **P0.6b 替代关系**：`late_deficit` 是 Recover 雏形，**P1.1 绿之前保留**；P1.1 绿之后
-  P0.6b 边界测试由正式状态测试**替代（仍绿），不是直接删**。
-- hold/prebuffer/drop 落点与容量约束；源静默 hold/ratchet（播放头跟随 marker 源时钟，
-  不自由跑前）。
-- **验收**：`SwitchStallStuck` 不再依赖 P0.6b 的 200ms 止血;第二次切歌不再是解锁手段;
-  长静默恢复 depth≈T；**源静默 hold/ratchet 与 P0.7 `no_content` 的区分写成同一条验收**
-  （静默期播放头跟随源时钟、非内容态不喂错误 lead，二者一致）。
+### P1.0a — u64 + exact media（行为保持，不含 tracker）
+- `PacketStoreInput` 增 `media_sequence`(u64 frame_index，optional/独立重载，**0 是合法首帧
+  不当哨兵**) + `media_frame`(relative exact media)；`raw_sequence` 只留 wire 诊断。
+- `push_u64` 直接用 u64 作 extended，**不走 extend_rtp_sequence**；max_extended/play_floor/
+  preplayout_span 全 u64；StoredPacket/Slot 加 media_frame。
+- 数据路径：`FrameAssembler.frame_index+media_frame` → UdpClient handler → push_received_frame
+  → PlayoutController::push(u64) → PacketStore(u64) → JitterEstimator.observe(u64)。
+- estimator 分类语义逐项不变（见 addendum 回归清单）；observe_timeline_jump prev/seq u64。
+- `DISABLED_SequenceWrapLatchOnLargeGap` 去前缀转绿（110000→110000）；reanchor 与 producer
+  max 对齐问题 u64 下消失（验收点明）。
+- **验收**：wrap 绿 + store/controller/estimator/assembler/UDP/runtime 单测绿 + 全量 ctest
+  **692/692（0 disabled）**。播放策略不变；u16 wrap 按修复改变；现有测试按 u64 适配。
+- 拆分提交：store → controller → estimator（最危险，单独）→ 接线；各自可回滚。
 
-## 3. P1.2 — PI 速率环
+### P1.0b — SourceClockTracker + snapshot + GapCause（观测，行为不变）
+- tracker：push 侧 `(arrival_ns, ts)`；输出 frontier、exact source media/rate anchor、
+  `GapCause{Source,Network,Unknown}`（单一分类取代 P0 双信号）、marker/source-silence、
+  generation/SSRC、loss/deficit；无锁双缓冲快照，push strand 写、pull/诊断读。
+- 快照前向兼容 P1.1a/P1.1b/P1.2（字段见 addendum）。
+- **验收**：tracker 单测（漂移/阶跃/marker 丢失/长 gap wrap）绿 + 全量 ctest；行为不变。
 
-- `BL_ewma`（50–100ms）+ PI + 漂移前馈；T 地板 `≥ drift×TC + packet + margin`；
-  anti-windup；非内容态冻结积分；drop/resync 重置。
-- **验收**：0.2% 漂移注入下 lead 无长期斜率；T 可安全回到 12ms；无 30s 振荡。
+### P1.1a — 采样级播放头（行为改变）
+- 用 exact media_frame 的亚槽余数，播放头媒体帧精度；洞长由下一包起点定（不再 floor 到槽）。
+- **验收**：**无量化型 late_burst**、**任意跳变后 depth==T**（decision record 的 P1 项）。
 
-## 4. P1.3 — 服务端通告
+### P1.1b — Recover 正式状态机
+- Content/Starved/Prebuffer/Recover/SourceSilence/DropToTarget/Resync 转移表；P0.6b
+  late_deficit 升级（**P1.1b 绿前保留 P0.6b**，绿后边界测试由正式状态测试替代仍绿，非删）。
+- 源静默 hold/ratchet（播放头跟随 marker 源时钟）；与 P0.7 no_content 区分同一验收。
+- **验收**：SwitchStallStuck 不依赖 P0.6b 200ms 止血;第二次切歌非解锁手段;长静默 depth≈T。
 
-- `ConnectAck` 增 `capture_block_frames`（**协议 v4**，client/server/C API/Android 同步）；
-  客户端 T 地板不再靠 p99 猜。
-- **验收**：冷启动 T 地板用通告值；v4 兼容测试绿。
+### P1.2 — PI 速率环
+- BL_ewma(50–100ms)+PI+漂移前馈；T 地板 `≥drift×TC+packet+margin`；anti-windup；非内容态
+  冻结积分；drop/resync 重置。**验收**：0.2% 漂移 lead 无长期斜率；T 安全回 12ms；无 30s 振荡。
 
-## 5. P1.4 — e2e
+### P1.3 — 服务端通告
+- ConnectAck 增 capture_block_frames（**协议 v4**，client/server/C API/Android 同步）。
+  **验收**：冷启动 T 地板用通告值；v4 兼容绿。
 
-- 有线：正常/快速切歌（3–5s 一次×2min）、长静默、设备切换、丢包注入、10min 干净。
-- **WiFi：用户侧独立验证（pending）**——阈值待 WiFi 数据再定，本文不拍死。
+### P1.4 — e2e
+- 有线：正常/快速切歌(3–5s×2min)、长静默、设备切换、丢包注入、10min 干净。
+- **WiFi：用户侧独立验证（pending）**，阈值待数据。
 
-## 6. 风险与回滚
+## 2. 护栏
 
-- P0.6b stopgap **保留到 P1.1 绿**；P0.6a 不回退；T 只在 P1.2 之后降。
-- 协议 v4 兼容；Android 是否纳入本轮**评审时定**。
-- 每阶段可独立回滚（单独提交）。
+- P0.6a/P0.6b 保留到 P1.1b 绿；T 只在 P1.2 后降；P1.0a **不含 tracker/Recover/PI/协议 v4**，
+  exact media 只存不用。
+- u64 store 与 estimator 各自可单独回滚；store 绿了再动 controller/estimator。
+- 协议 v4 兼容；Android 是否纳入本轮评审时定。
 
-## 7. 验收矩阵 / 提交纪律
+## 3. 验收矩阵
 
 | 阶段 | 红→绿 关键测试 | 全量 ctest |
 |---|---|---|
-| P1.0 | SequenceWrapLatch + tracker 单测 | 绿 |
-| P1.1 | SwitchStallStuck（无 P0.6b 依赖）+ 长静默 depth≈T | 绿 |
+| P1.0a | SequenceWrapLatch + store/controller/estimator/接线 u64 | 692/692 |
+| P1.0b | tracker 漂移/阶跃/marker 丢失/wrap | 绿 |
+| P1.1a | 无量化 late_burst + 任意跳变 depth==T | 绿 |
+| P1.1b | SwitchStallStuck 无 P0.6b 依赖 + 长静默 depth≈T | 绿 |
 | P1.2 | 0.2% 漂移无斜率 + T=12ms 无振荡 | 绿 |
 | P1.3 | v4 兼容 + 冷启动地板 | 绿 |
-| P1.4 | 有线 e2e 矩阵；WiFi pending | — |
-
-每阶段单独提交；P0.6b 边界测试在 P1.1 被正式状态替代。**今晚不写 P1 代码，休整后新会话从 P1.0 起。**
+| P1.4 | 有线 e2e；WiFi pending | — |
