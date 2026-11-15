@@ -54,6 +54,21 @@ struct AudioPlaybackConfig {
     // 是否请求低延迟播放路径。Android/AAudio 使用此选项选择
     // LOW_LATENCY + SHARED 或 NONE + SHARED；其它后端应忽略。默认关闭。
     bool low_latency = false;
+
+    // 端点缓冲水位（引擎周期的倍数；仅 WASAPI 共享模式生效，其它后端忽略）。
+    //
+    // 事件驱动共享模式下，每拍写多少由这个水位决定：旧实现把端点缓冲灌满，
+    // 输出延迟被钉在 buffer/rate；本选项把稳态 padding 压到约 `periods × 周期`，
+    // 端点延迟随之降到约 `periods × 周期 / rate`。1.5（默认）= 留半个周期的
+    // 欠载余量换最低延迟；调大更稳但更慢，调到 1.0 余量为零（调度稍慢即抽空）。
+    //
+    //   - <= 0：灌满旧行为（拿不到引擎周期的 legacy 路径也恒走这条）。
+    //   - > 0：钳到 [1 个周期, buffer_frames]，见 wasapi_endpoint_padding.h。
+    //
+    // ⚠️ 这是**设备端点**的排队深度，与 jitter buffer 的 target 是两层独立的延迟；
+    // 调小它不改变 target，但会减少设备层欠载裕度——CPU/调度跟不上时的丢帧发生在
+    // 设备层（xrun），jitter buffer 观察不到。
+    double endpoint_padding_periods = 1.5;
 };
 
 // 把 `frames_per_buffer` 折算成"只收 int32 的 API"能接受的容量参数

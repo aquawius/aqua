@@ -104,6 +104,9 @@ private:
     // 循环；今天两者不重叠，但它是"一个会被诊断线程读到的量"的形状，按原子写更
     // 稳妥（下面的兄弟计数都是原子）。
     std::atomic<std::uint64_t> period_ns_ { 0 };
+    // 端点 padding 的目标水位（帧；start 时由 buffer/周期/endpoint_padding_periods
+    // 算一次）。渲染循环每拍据此决定写多少，而不是灌满。0 = 尚未解析。
+    std::atomic<std::uint32_t> padding_target_frames_ { 0 };
     // IAudioClock（端点自报时钟）：start 后取一次延迟/频率，位置每 16 拍采一次。
     std::atomic<std::uint64_t> info_clock_latency_ns_ { 0 };
     std::atomic<std::uint64_t> info_clock_position_ticks_ { 0 };

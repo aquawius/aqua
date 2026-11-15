@@ -8,6 +8,7 @@
 #include <cxxopts.hpp>
 
 #include <cstdint>
+#include <cmath>
 #include <format>
 #include <iostream>
 #include <string>
@@ -82,6 +83,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value("0"))
         ("playback-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the packet duration (PCM 2 ms / Opus 5 ms by default) and is chosen by the server. The two only meet in the playout window's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the playout window can neither observe nor conceal.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
+        ("playback-endpoint-padding-periods", "WASAPI shared-mode endpoint buffer water level, in multiples of the engine period (default 1.5). The endpoint is no longer kept full: each callback writes only enough to hold padding near this level, so the queued-audio latency drops from buffer/rate to about level/rate. 1.5 leaves half a period of underrun headroom for the lowest latency; raise it (e.g. 2.0) for more scheduling margin at the cost of latency, or set 0 to restore the old keep-full behaviour. Values below 1 are clamped to one period (zero headroom). This is the DEVICE endpoint queue, independent of the jitter-buffer target; shrinking it reduces device-level underrun margin (watch xrun), which the playout window cannot observe. Ignored on non-WASAPI backends.",
+            cxxopts::value<double>()->default_value("1.5"))
         ("playback-device-id", "Pin playback to this OUTPUT device instead of following the system default; list available IDs with --list-devices. While pinned the OS output switcher no longer re-routes Aqua (the stream is bound to that endpoint); omit this flag to hand routing back to the OS. The ID is checked at startup: if it is not a resolvable OUTPUT endpoint the client refuses to start rather than silently playing somewhere else. If a pinned endpoint disappears mid-run, playback falls back to the system default.",
             cxxopts::value<std::string>())
         ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal. 'debug' additionally prints a one-line diagnostics snapshot once per second.",
@@ -245,6 +248,14 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // 无关；两者只在几何地板 ceil(本值 / F) + 1 处交汇（见 audio_playback_config.h）。
         // 折算交给后端：WASAPI 取最接近的 fundamental 倍数并钳到 [min, max]。
         config.playback.frames_per_buffer = result["playback-buffer-frames"].as<std::uint32_t>();
+
+        // 端点缓冲水位（引擎周期倍数）。<=0 = 灌满旧行为；>0 由后端钳到 [1周期, buffer]。
+        const auto endpoint_periods = result["playback-endpoint-padding-periods"].as<double>();
+        if (!std::isfinite(endpoint_periods)) {
+            std::cerr << "invalid --playback-endpoint-padding-periods: must be a finite number\n";
+            return ParseOutcome::Error;
+        }
+        config.playback.endpoint_padding_periods = endpoint_periods;
 
         if (result.count("playback-device-id") != 0) {
             const auto id = result["playback-device-id"].as<std::string>();

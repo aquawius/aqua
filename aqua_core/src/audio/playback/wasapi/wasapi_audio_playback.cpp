@@ -5,6 +5,7 @@
 #include "aqua/logger/logger.h"
 #include "audio/public/wasapi/wasapi_com.h"
 #include "audio/public/wasapi/wasapi_engine_period.h"
+#include "audio/public/wasapi/wasapi_endpoint_padding.h"
 #include "audio/public/wasapi/wasapi_error.h"
 #include "audio/public/wasapi/wasapi_format.h"
 #include "audio/public/wasapi/wasapi_lifecycle.h"
@@ -302,6 +303,7 @@ void WasapiAudioPlayback::stop() noexcept
     info_clock_position_ticks_.store(0, std::memory_order_relaxed);
     info_clock_frequency_hz_.store(0, std::memory_order_relaxed);
     period_ns_.store(0, std::memory_order_relaxed);
+    padding_target_frames_.store(0, std::memory_order_relaxed);
     stats_callback_count_.store(0, std::memory_order_relaxed);
     info_padding_frames_.store(0, std::memory_order_relaxed);
     {
@@ -376,11 +378,11 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         return;
     }
 
-    // MMCSS 降级链（回放侧）：'Pro Audio' -> 'Capture' -> 不使用。注册失败**不改变
+    // MMCSS 降级链（回放侧）：'Pro Audio' -> 'Playback' -> 不使用。注册失败**不改变
     // 启动结果**（MMCSS 只提升调度优先级，拿不到也照常工作），但必须留下一条**无条件**
     // 日志 —— 旧实现把它藏在 RT 调试宏里，release 下完全静默，"这条链路没有实时优先级"
     // 因此永远无从知晓。位置安全：音频线程尚未进入实时循环。
-    const ScopedMmcssTask mmcss { L"Pro Audio", L"Playback" };
+    const ScopedMmcssTask mmcss { kMmcssTaskProAudio, kMmcssTaskPlayback };
     if (mmcss.outcome() == ScopedMmcssTask::Outcome::Preferred) {
         log_info("WASAPI(playback): MMCSS task 'Pro Audio' registered");
     } else if (mmcss.outcome() == ScopedMmcssTask::Outcome::Fallback) {
@@ -663,6 +665,13 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             : 0,
         std::memory_order_relaxed);
 
+    // 端点水位：把"每拍灌满"改成"维持 periods × 周期"。period_frames==0 的 legacy
+    // 路径或 periods<=0 时退回 buffer_frames（灌满旧行为）。详见 wasapi_endpoint_padding.h。
+    padding_target_frames_.store(
+        wasapi::resolve_padding_target_frames(
+            buffer_frames, period_frames, config.endpoint_padding_periods),
+        std::memory_order_relaxed);
+
     // ---- 缓存实际 stream 运行参数（诊断 stream_info()；一次性快照）----
     info_sample_rate_.store(stream_format->nSamplesPerSec, std::memory_order_relaxed);
     info_channels_.store(stream_format->nChannels, std::memory_order_relaxed);
@@ -705,12 +714,14 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     }
     ComPtr<IAudioRenderClient> render_client(raw_render_client);
 
-    // Start 之前先用静音预填充 endpoint。这样能在 start() 返回前
-    // 避免确定性的启动 underrun，且不会提前触发应用回调。
+    // Start 之前先用静音预填充 endpoint 到**目标水位**（而不是整块缓冲）。这样能在
+    // start() 返回前避免确定性的启动 underrun，且不会提前触发应用回调；预填到水位
+    // 而非灌满，稳态 padding 从一开始就落在低延迟设定值上。
     // 静音字节规则的唯一来源是 AudioFormat::silence_byte()（U8=0x80，其余=0x00）。
     const std::byte silence_fill = config.format.silence_byte();
+    const UINT32 prefill_frames = padding_target_frames_.load(std::memory_order_relaxed);
     BYTE* data = nullptr;
-    hr = render_client->GetBuffer(buffer_frames, &data);
+    hr = render_client->GetBuffer(prefill_frames, &data);
     if (FAILED(hr) || data == nullptr) {
         log_error_fmt("WASAPI playback: initial GetBuffer failed: {}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
@@ -718,9 +729,9 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     }
     std::ranges::fill(
         std::span { reinterpret_cast<std::byte*>(data),
-            static_cast<std::size_t>(buffer_frames) * stream_format->nBlockAlign },
+            static_cast<std::size_t>(prefill_frames) * stream_format->nBlockAlign },
         silence_fill);
-    hr = render_client->ReleaseBuffer(buffer_frames, 0);
+    hr = render_client->ReleaseBuffer(prefill_frames, 0);
     if (FAILED(hr)) {
         log_error_fmt("WASAPI playback: initial ReleaseBuffer failed: {}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
@@ -820,33 +831,43 @@ void WasapiAudioPlayback::audio_thread_main_impl(
 
         const UINT32 available_frames = buffer_frames - padding_frames;
         if (available_frames == 0) {
-            // 事件到了但端点缓冲**已满**、无事可写 ⇒ 设备还没消费完，我们跑在它
-            // 前面（输出延迟顶在上限）。⚠️ 这**不是** underrun：真正的"我们迟到
-            // 了"是下面 available_frames 很大（设备已把缓冲吃空，我们必须一次补
-            // 一大块）——那由 catchup_frames 量化。2026-10-19 之前这里只有一个
-            // 静默 continue，一个计数都没有。
+            // 事件到了但端点缓冲**已满**、无事可写。⚠️ 这**不是** underrun：真正的
+            // "我们迟到了"是下面 write_frames 很大（设备已把缓冲吃空，必须一次补
+            // 一大块）——那由 catchup_frames 量化。
             stats_empty_event_skips_.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
-        // 可写帧数 ≈ 这次"迟到"了多少：正常 ≈ 引擎周期，远大于周期即明显迟到。
-        info_catchup_frames_.store(available_frames, std::memory_order_relaxed);
+        // 水位写入量：把 padding 维持到目标水位，而不是灌满整块缓冲。稳态下恰好
+        // 写一个引擎周期；设备多吃了（迟到）则 padding 更低、本拍多写以追平。
+        // target>=buffer（periods<=0 或 legacy）时 padding_write_frames 退回 available，
+        // 即旧的灌满行为。
+        const UINT32 target_frames = padding_target_frames_.load(std::memory_order_relaxed);
+        const UINT32 write_frames = wasapi::padding_write_frames(
+            buffer_frames, padding_frames, target_frames);
+        if (write_frames == 0) {
+            // padding 已在目标水位之上：本拍不写（与"缓冲满"同类，跑在设备前面）。
+            stats_empty_event_skips_.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        // 本拍写入量 ≈ 这次"迟到"了多少：正常 ≈ 引擎周期，远大于周期即明显迟到。
+        info_catchup_frames_.store(write_frames, std::memory_order_relaxed);
         {
             const UINT32 prev_max = info_catchup_frames_max_.load(std::memory_order_relaxed);
-            if (available_frames > prev_max) {
-                info_catchup_frames_max_.store(available_frames, std::memory_order_relaxed);
+            if (write_frames > prev_max) {
+                info_catchup_frames_max_.store(write_frames, std::memory_order_relaxed);
             }
         }
         // 实际渲染趟数（真正会调用 frame_callback_ 的次数）。
         stats_callback_count_.fetch_add(1, std::memory_order_relaxed);
 
         data = nullptr;
-        hr = render_client->GetBuffer(available_frames, &data);
+        hr = render_client->GetBuffer(write_frames, &data);
         if (FAILED(hr) || data == nullptr) {
             fail_with(map_runtime_hresult(hr));
             break;
         }
 
-        const std::size_t output_bytes = static_cast<std::size_t>(available_frames) * stream_format->nBlockAlign;
+        const std::size_t output_bytes = static_cast<std::size_t>(write_frames) * stream_format->nBlockAlign;
         std::span<std::byte> output(
             reinterpret_cast<std::byte*>(data), output_bytes);
 
@@ -889,13 +910,13 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             }
         }
 
-        if (written_frames > available_frames) {
+        if (written_frames > write_frames) {
             // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
             log_error_fmt(
                 "WASAPI playback callback returned {} frames, but only {} are available",
                 written_frames,
-                available_frames);
+                write_frames);
 #endif
             written_frames = 0;
             pending_error_.store(AudioError::InvalidArgument, std::memory_order_release);
@@ -905,7 +926,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             static_cast<std::size_t>(written_frames) * stream_format->nBlockAlign,
             silence_fill);
 
-        hr = render_client->ReleaseBuffer(available_frames, 0);
+        hr = render_client->ReleaseBuffer(write_frames, 0);
         if (FAILED(hr)) {
             fail_with(map_runtime_hresult(hr));
             break;

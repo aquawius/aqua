@@ -77,6 +77,13 @@ private:
     HANDLE handle_ = nullptr;
 };
 
+// ---- MMCSS 任务档名 ----
+// 系统预定义的实时调度档。首选 Pro Audio；降级档按线程职责选：采集用
+// Capture，回放/发送用 Playback。档名是 OS 契约，集中定义避免散落字面量。
+inline constexpr wchar_t kMmcssTaskProAudio[] = L"Pro Audio";
+inline constexpr wchar_t kMmcssTaskCapture[] = L"Capture";
+inline constexpr wchar_t kMmcssTaskPlayback[] = L"Playback";
+
 // ---- MMCSS 任务注册（两级降级链）----
 // 在音频实时线程上注册 MMCSS 任务以提升调度优先级；析构自动注销。
 //

@@ -2,6 +2,7 @@
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "audio/public/wasapi/wasapi_engine_period.h"
+#include "audio/public/wasapi/wasapi_endpoint_padding.h"
 #include "audio/public/wasapi/wasapi_lifecycle.h"
 
 #include <audioclient.h>
@@ -602,6 +603,62 @@ TEST(WasapiAudioPlaybackTest, EnginePeriodSelectionFollowsEngineContracts)
     EXPECT_EQ(aqua::audio::wasapi::choose_engine_period(0u, 1u, 480u, 336u), 0u);
     // 区间内没有任何 fundamental 倍数（ceil(337/4)=85 > floor(339/4)=84）。
     EXPECT_EQ(aqua::audio::wasapi::choose_engine_period(0u, 4u, 337u, 339u), 0u);
+}
+
+// `resolve_padding_target_frames` / `padding_write_frames`：端点缓冲从"灌满"改成
+// "维持水位"的两段纯算术。设备取值取自实机（48kHz）：buffer=738、周期=336，
+// 旧实现稳态 padding=402、端点延迟 (402+336)/48k≈15.4ms。水位 1.5 周期=504 把
+// 稳态 padding 压到 168，端点延迟降到约 504/48k≈10.5ms。
+TEST(WasapiAudioPlaybackTest, EndpointPaddingTargetFollowsContract)
+{
+    using aqua::audio::wasapi::resolve_padding_target_frames;
+
+    // 正常水位 = periods × 周期（四舍五入）。
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 1.5), 504u);
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 2.0), 672u);
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 1.0), 336u);
+    EXPECT_EQ(resolve_padding_target_frames(960u, 480u, 1.5), 720u);
+    EXPECT_EQ(resolve_padding_target_frames(1000u, 100u, 1.25), 125u);
+
+    // 下界 = 一个周期：periods<1 抬到 1（再低欠载余量为负）。
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 0.5), 336u);
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 0.1), 336u);
+
+    // 上界 = buffer：水位不可能超过缓冲本身。
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 100.0), 738u);
+
+    // <=0 = 灌满旧行为；legacy（周期未知）也恒灌满。
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, 0.0), 738u);
+    EXPECT_EQ(resolve_padding_target_frames(738u, 336u, -1.0), 738u);
+    EXPECT_EQ(resolve_padding_target_frames(738u, 0u, 1.5), 738u);
+
+    // 无缓冲可言。
+    EXPECT_EQ(resolve_padding_target_frames(0u, 336u, 1.5), 0u);
+}
+
+TEST(WasapiAudioPlaybackTest, EndpointPaddingWriteFollowsContract)
+{
+    using aqua::audio::wasapi::padding_write_frames;
+
+    // 稳态：padding = 水位 − 周期，本拍恰好写一个周期。
+    EXPECT_EQ(padding_write_frames(738u, 168u, 504u), 336u);
+
+    // 迟到：设备把缓冲吃空（padding=0），本拍多写以追平到水位。
+    EXPECT_EQ(padding_write_frames(738u, 0u, 504u), 504u);
+    EXPECT_EQ(padding_write_frames(738u, 100u, 504u), 404u);
+
+    // padding 已在水位之上：本拍不写。
+    EXPECT_EQ(padding_write_frames(738u, 504u, 504u), 0u);
+    EXPECT_EQ(padding_write_frames(738u, 600u, 504u), 0u);
+
+    // 缓冲已满：无事可写。
+    EXPECT_EQ(padding_write_frames(738u, 738u, 504u), 0u);
+    EXPECT_EQ(padding_write_frames(0u, 0u, 504u), 0u);
+
+    // 灌满旧行为（target>=buffer）：写满可写空间，与旧 available 语义一致。
+    EXPECT_EQ(padding_write_frames(738u, 402u, 738u), 336u);
+    EXPECT_EQ(padding_write_frames(738u, 700u, 738u), 38u);
+    EXPECT_EQ(padding_write_frames(738u, 0u, 738u), 738u);
 }
 
 
