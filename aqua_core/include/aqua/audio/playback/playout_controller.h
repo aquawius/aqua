@@ -289,6 +289,18 @@ public:
     {
         return conceal_loss_slots_.load(std::memory_order_relaxed);
     }
+    [[nodiscard]] std::uint64_t accepted_slots() const noexcept
+    {
+        return accepted_slots_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint32_t consecutive_late() const noexcept
+    {
+        return consecutive_late_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t frontier() const noexcept
+    {
+        return last_seen_extended_.load(std::memory_order_relaxed);
+    }
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {
@@ -358,6 +370,9 @@ private:
     // 拒绝分类累计（生产者写、pull 读出后清零）：诊断与"是否该重锚"的依据。
     std::atomic<std::uint32_t> rejected_late_ { 0 };
     std::atomic<std::uint32_t> rejected_out_of_window_ { 0 };
+    // 被 store 接受的包累计（Task 1）：与 rejected_late_ 对照得 late_fraction，
+    // 确认切歌后 Accepted/Late 交替把 consecutive_late_ 清零的卡死机制。
+    std::atomic<std::uint64_t> accepted_slots_ { 0 };
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
     std::atomic<std::uint64_t> reanchor_target_ { 0 };
     std::atomic<std::uint64_t> dropped_reanchor_requests_ { 0 };

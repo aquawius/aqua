@@ -451,6 +451,69 @@ TEST(PlayoutControllerTest, ClientStartsDuringSourceSilence)
     EXPECT_EQ(c->conceal_source_slots(), 0u);
 }
 
+// Task 2a 主红测试（切歌卡死）：22ms stall 把 playhead 推前几槽（薄 buffer），之后
+// 新旧内容交替（Accepted/Late 混合）把 consecutive_late_ 不停清零 → late_burst 永不
+// 触发 → 稳态 fill。修复（P0.6b late-rate 卡死检测）后应 backward reanchor、fill 停止。
+TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
+{
+    constexpr std::uint32_t F = 96; // 2ms
+    constexpr std::uint32_t FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0; // T=6 槽 (12ms)，薄 buffer
+    policy.reanchor_after_rejects = 3;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0; // 连续 Late 阈值 = 50 包
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB,
+            static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint16_t seq) {
+        return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(seq), now);
+    };
+    // 1) 建立 lead：推 0..15，开播
+    for (std::uint16_t s = 0; s <= 15; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
+    (void)c->pull(out, now);
+    // 2) 22ms stall：不推包，pull 11 槽 → playhead 越过内容前沿
+    for (int i = 0; i < 11; ++i) {
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    }
+    const auto reanc_before = c->reanchor_count();
+    const auto loss_before = c->conceal_loss_slots();
+    // 3) 新旧内容交替：5 个 Late（落后 playhead）+ 1 个 Accepted 前跳（模拟切歌/jitter
+    //    把内容送到 playhead 前），循环。Accepted 每次清零 consecutive_late_。
+    std::uint16_t content = 16;
+    std::uint16_t jump = 30;
+    for (int cycle = 0; cycle < 40; ++cycle) {
+        for (int i = 0; i < 5; ++i) {
+            push(content++);
+            now += 2'000'000ull;
+            (void)c->pull(out, now);
+        }
+        push(jump);
+        jump += 12;
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    }
+    // _setup 验证：卡死态确实形成（Accepted 穿插、连续 Late 到不了阈值、fill 持续）。
+    EXPECT_GT(c->accepted_slots(), 0u) << "确有 Accepted 穿插";
+    EXPECT_LT(c->consecutive_late(), 50u) << "连续 Late 被清零，到不了阈值";
+    EXPECT_GT(c->conceal_loss_slots(), loss_before + 50u) << "playhead 卡在前端持续 fill";
+    // 期望行为（当前代码红）：卡死态应被 late-rate 检测拉回（backward reanchor），
+    // 而不是依赖连续 Late 计数（被 Accepted 清零）永远不重锚。P0.6b 修复后转绿。
+    EXPECT_GT(c->reanchor_count(), reanc_before)
+        << "P0.6b：late-rate + lead≈0 + 持续 fill 应触发 backward reanchor 解除卡死";
+}
+
 // P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
 // 且 loss_events 快攻抬 T 一次（同一 loss_events 不重复抬）。
 TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)

@@ -162,6 +162,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     }
 
     if (result == net::PacketStorePushResult::Accepted) {
+        accepted_slots_.fetch_add(1, std::memory_order_relaxed);
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
         consecutive_late_.store(0, std::memory_order_relaxed);
         std::uint64_t previous = producer_highest_.load(std::memory_order_relaxed);
@@ -1024,6 +1025,7 @@ void PlayoutController::reset() noexcept
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
     source_gap_until_seq_.store(0, std::memory_order_relaxed);
     source_silence_.store(false, std::memory_order_relaxed);
+    accepted_slots_.store(0, std::memory_order_relaxed);
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
     last_loss_events_ = 0;
