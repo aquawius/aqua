@@ -815,7 +815,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             std::uint16_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
-            const auto jump_delta = observe_timeline_jump(store, have_prev_ts, prev_seq,
+            const auto jump_delta = observe_timeline_jump(have_prev_ts, prev_seq,
                 prev_ts, sequence, timestamp, frame_count, ts_jumps);
             if (jump_delta != 0) {
                 const bool first = !ts_jump_log.logged;

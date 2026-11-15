@@ -294,10 +294,10 @@ TEST(PlayoutControllerTest, WrongSizedPayloadIsNotCountedAsLoss)
 // A/B：同一条无损且顺序到达的 trace，喂给 JitterBuffer 与 PlayoutController，
 // 两者交付的"真实帧"总量必须一致（JB 有 pre-roll 静音，所以比总量而不是偏移）。
 
-// P0 红测试 A（p4b 五连亚槽跳变）：seq 连续但 ts 跳 479/480/481（!= F=96）是
-// 亚槽源跳变的量化伪影，**不应**触发 TimestampJump 重锚。当前 observe_timeline_jump
-// 会请求重锚 → epoch 增长 → 本测试红。P0.2 删除重锚动作后转绿（观测计数保留）。
-TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor_P0_RED)
+// P0.2 回归（p4b 五连亚槽跳变）：seq 连续但 ts 跳 479/480/481（!= F=96）是
+// 亚槽源跳变的量化伪影，**不应**触发 TimestampJump 重锚。observe_timeline_jump
+// 只观测计数、不再请求重锚 → epoch 不变。
+TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
 {
     constexpr std::uint32_t F = 96; // PCM 2ms
     PlayoutPolicyConfig policy;
@@ -323,7 +323,7 @@ TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor_P0_RED)
         std::vector<std::byte> payload(static_cast<std::size_t>(F) * 8,
             static_cast<std::byte>(seq + 1));
         (void)c->push(seq, ts, 0x1234u, aqua::net::kRtpPayloadTypePcm, payload, now_ns);
-        (void)aqua::runtime::observe_timeline_jump(c.get(), have_prev, prev_seq, prev_ts,
+        (void)aqua::runtime::observe_timeline_jump(have_prev, prev_seq, prev_ts,
             seq, ts, F, ts_jumps);
         prev_seq = seq;
         prev_ts = ts;
