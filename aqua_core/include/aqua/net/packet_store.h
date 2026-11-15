@@ -21,12 +21,19 @@ namespace aqua::net {
 
 // Borrowed input. push() copies payload synchronously before returning.
 struct PacketStoreInput {
-    std::uint16_t raw_sequence = 0;
+    std::uint16_t raw_sequence = 0; // wire 诊断用；u64 路径下不做扩展依据
     std::uint32_t timestamp = 0;
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = kRtpPayloadTypePcm;
     std::uint64_t arrival_ns = 0;
     std::span<const std::byte> payload;
+    // P1.0a：u64 媒体序号（frame_index）。有值时直接作 extended，**不走
+    // extend_rtp_sequence**（修 wrap）；nullopt 时退回 raw_sequence 的 u16 扩展路径。
+    // **0 是合法首帧，不用 0 当哨兵**，故用 optional。
+    std::optional<std::uint64_t> media_sequence;
+    // P1.0a：relative exact media（assembler ext_ts − base），frame_index=media_frame/F，
+    // 余数是 P1.1a 采样级播放头要的 sub-slot。本阶段只存不用。
+    std::uint64_t media_frame = 0;
 };
 
 enum class PacketStorePushResult : std::uint8_t {
@@ -49,6 +56,7 @@ enum class PacketStoreCreateError : std::uint8_t {
 struct StoredPacket {
     std::uint16_t raw_sequence = 0;
     std::uint64_t extended_sequence = 0;
+    std::uint64_t media_frame = 0; // P1.0a：relative exact media（只存不用，P1.1a 消费）
     std::uint32_t timestamp = 0;
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = 0;
@@ -121,6 +129,13 @@ public:
     [[nodiscard]] PacketStorePushResult push(const PacketStoreInput& packet,
         std::uint64_t& extended_sequence) noexcept;
 
+    // P1.0a：u64 媒体序号直通（不走 extend_rtp_sequence，修 wrap）。media_sequence 直接
+    // 作 extended；media_frame 是 relative exact media（只存不用）。raw_sequence 仅诊断。
+    [[nodiscard]] PacketStorePushResult push_u64(std::uint64_t media_sequence,
+        std::uint64_t media_frame, std::span<const std::byte> payload,
+        std::uint8_t payload_type, std::uint64_t arrival_ns,
+        std::uint64_t& extended_sequence) noexcept;
+
     // expected_sequence must advance monotonically within an epoch. Missing is
     // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
     [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence) noexcept;
@@ -162,6 +177,7 @@ private:
         std::atomic<SlotState> state { SlotState::Empty };
         std::uint16_t raw_sequence = 0;
         std::uint64_t extended_sequence = 0;
+        std::uint64_t media_frame = 0; // P1.0a：relative exact media
         std::uint32_t timestamp = 0;
         std::uint32_t ssrc = 0;
         std::uint8_t payload_type = 0;

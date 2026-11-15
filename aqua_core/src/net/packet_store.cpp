@@ -58,11 +58,14 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         return PacketStorePushResult::Invalid;
     }
 
-    const auto last_max = have_max_sequence_
-        ? std::optional<std::uint64_t> { max_extended_sequence_ }
-        : std::nullopt;
-    const std::uint64_t extended_sequence
-        = extend_rtp_sequence(last_max, packet.raw_sequence);
+    // P1.0a：media_sequence 有值 → u64 直通作 extended（不走 extend_rtp_sequence，修
+    // wrap）；否则退回 raw_sequence 的 u16 扩展路径（旧 controller 仍用）。
+    const std::uint64_t extended_sequence = packet.media_sequence.has_value()
+        ? *packet.media_sequence
+        : extend_rtp_sequence(
+              have_max_sequence_ ? std::optional<std::uint64_t> { max_extended_sequence_ }
+                                 : std::nullopt,
+              packet.raw_sequence);
     out_extended_sequence = extended_sequence;
 
     // Match the existing UDP/estimator policy: every syntactically valid
@@ -126,6 +129,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
 
     slot.raw_sequence = packet.raw_sequence;
     slot.extended_sequence = extended_sequence;
+    slot.media_frame = packet.media_frame;
     slot.timestamp = packet.timestamp;
     slot.ssrc = packet.ssrc;
     slot.payload_type = packet.payload_type;
@@ -188,6 +192,21 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
     return PacketStorePushResult::Accepted;
 }
 
+PacketStorePushResult PacketStore::push_u64(std::uint64_t media_sequence,
+    std::uint64_t media_frame, std::span<const std::byte> payload,
+    std::uint8_t payload_type, std::uint64_t arrival_ns,
+    std::uint64_t& extended_sequence) noexcept
+{
+    PacketStoreInput input;
+    input.raw_sequence = static_cast<std::uint16_t>(media_sequence & 0xFFFF); // 仅 wire 诊断
+    input.media_sequence = media_sequence;
+    input.media_frame = media_frame;
+    input.payload_type = payload_type;
+    input.arrival_ns = arrival_ns;
+    input.payload = payload;
+    return push(input, extended_sequence);
+}
+
 PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
     PacketStorePullKind kind) const noexcept
 {
@@ -195,6 +214,7 @@ PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
     result.kind = kind;
     result.packet.raw_sequence = slot.raw_sequence;
     result.packet.extended_sequence = slot.extended_sequence;
+    result.packet.media_frame = slot.media_frame;
     result.packet.timestamp = slot.timestamp;
     result.packet.ssrc = slot.ssrc;
     result.packet.payload_type = slot.payload_type;
