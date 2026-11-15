@@ -1,5 +1,6 @@
 #include "aqua/net/udp/udp_server.h"
 
+#include "aqua/diagnostics/diagnostics_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/udp/network_frame.h"
@@ -258,7 +259,7 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
             std::chrono::steady_clock::now().time_since_epoch())
                                 .count();
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
-        if (last == 0 || now_ns - last >= 1'000'000'000) {
+        if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
             log_warn_fmt("UdpServer::broadcast_to failed: {} ({})", format_exception_message(e),
                 last == 0 ? "first" : "throttled 1/s");
@@ -340,7 +341,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
             std::chrono::steady_clock::now().time_since_epoch())
                                 .count();
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
-        if (last == 0 || now_ns - last >= 1'000'000'000) {
+        if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
             log_warn_fmt("UdpServer::broadcast failed: {} ({})", format_exception_message(e),
                 last == 0 ? "first" : "throttled 1/s");

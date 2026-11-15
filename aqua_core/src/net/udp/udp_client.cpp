@@ -1,5 +1,6 @@
 #include "aqua/net/udp/udp_client.h"
 
+#include "aqua/diagnostics/diagnostics_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
@@ -173,7 +174,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                 const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch())
                                         .count();
-                if (!drop_logged || now_ns - last_drop_log_ns >= 1'000'000'000) {
+                if (!drop_logged || now_ns - last_drop_log_ns >= config::LOG_THROTTLE_INTERVAL_NS) {
                     log_debug_fmt(
                         "UdpClient: dropping audio (payload mismatch{}: seq={} payload={} drops={})",
                         drop_logged ? ", throttled 1/s" : " first",
@@ -243,7 +244,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                 const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch())
                                         .count();
-                if (!ssrc_logged || now_ns - last_ssrc_log_ns >= 1'000'000'000) {
+                if (!ssrc_logged || now_ns - last_ssrc_log_ns >= config::LOG_THROTTLE_INTERVAL_NS) {
                     log_debug_fmt(
                         "UdpClient ignored audio with unexpected SSRC: got=0x{:08X} "
                         "expected=0x{:08X} mismatches={}{}",

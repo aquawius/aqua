@@ -1,5 +1,7 @@
 #include "aqua/net/udp/udp_transport.h"
 
+#include "aqua/diagnostics/diagnostics_config.h"
+
 #if defined(_WIN32)
 // WSAIoctl / SIO_UDP_CONNRESET：关掉 Windows 把 ICMP port unreachable 回送给
 // 收包路径的行为。这两个常量在部分 SDK 下不在 winsock2.h 里，故按需补定义。
@@ -479,7 +481,7 @@ void UdpTransport::send_to_shared(
                 std::chrono::steady_clock::now().time_since_epoch())
                                     .count();
             const auto last = state_->tx_drop_log_ns.load(std::memory_order_relaxed);
-            if (last == 0 || now_ns - last >= 1'000'000'000) {
+            if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                 state_->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
                 log_warn_fmt(
                     "UdpTransport TX queue full: dropped oldest pending datagram (limit={} "
@@ -627,7 +629,7 @@ void UdpTransport::start_next_send(const std::shared_ptr<State>& state)
                                     std::chrono::steady_clock::now().time_since_epoch())
                                       .count();
                             auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
-                            if (last == 0 || now_ns - last >= 1'000'000'000) {
+                            if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                                 state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
                                 log_debug_fmt(
                                     "UDP send failed: {} (errors_total={})",

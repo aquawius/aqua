@@ -436,7 +436,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
     // 启动结果**（MMCSS 只提升调度优先级，拿不到也照常工作），但必须留下一条**无条件**
     // 日志 —— 旧实现把它藏在 RT 调试宏里，release 下完全静默，"这条链路没有实时优先级"
     // 因此永远无从知晓。位置安全：音频线程尚未进入实时循环。
-    const ScopedMmcssTask mmcss { L"Pro Audio", L"Capture" };
+    const ScopedMmcssTask mmcss { kMmcssTaskProAudio, kMmcssTaskCapture };
     if (mmcss.outcome() == ScopedMmcssTask::Outcome::Preferred) {
         log_info("WASAPI(capture): MMCSS task 'Pro Audio' registered");
     } else if (mmcss.outcome() == ScopedMmcssTask::Outcome::Fallback) {
