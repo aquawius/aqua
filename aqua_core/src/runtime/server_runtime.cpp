@@ -954,7 +954,10 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 真实数据到达 = 时间线已恢复。设备切换后新流的首个 block 也走这里，
     // 不必等 backend 的 Resumed 事件（旧流可能停在 quiescent，新流不会再发
     // 一次"进入"事件）。RT 线程只写原子。
-    if (capture_quiescent_.load(std::memory_order_relaxed)) {
+    // 只有真实块才算恢复：TimelineTick 是静默期每 20ms 的心跳，恰恰代表"仍在
+    // 静默"，若也清零会把 backend 刚置位的 Quiescent 立刻抹掉，quiescent 日志
+    // 永远触发不了。
+    if (!timeline_tick && capture_quiescent_.load(std::memory_order_relaxed)) {
         capture_quiescent_.store(false, std::memory_order_release);
     }
 
