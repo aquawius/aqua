@@ -12,22 +12,34 @@ P0 已止血但根因仍在：**播放头过渡期自由跑、不锁源时钟** 
 
 ## 1. P1.0 — SourceClockTracker + u64（第一刀）
 
-- assembler 的 u64 `frame_index` **直通** controller/store/estimator；`extend_rtp_sequence`
-  只保留 raw 入口；`DISABLED_SequenceWrapLatchOnLargeGap` 去前缀转绿。
-- tracker 接口：push 侧 `(arrival_ns, ts)`；输出 frontier（到达前沿）、`GapCause{Source,
-  Network,Unknown}`（单一分类，取代 P0 双信号）、无锁/双缓冲快照；线程所有权：push strand
-  写、pull/诊断读快照。
+- **u64 数据路径**：`FrameAssembler.frame_index`(u64) → `UdpClient` handler →
+  `push_received_frame` → `PlayoutController::push`(u64 重载) → `PacketStore`（u64 直接作
+  extended，`raw_sequence` 只留诊断）→ `JitterEstimator.observe`(u64)。content 路径**删掉/
+  绕开** `extend_rtp_sequence`（只保留 raw 入口）。
+- **store 收尾**：`reanchor_play_floor_to`/`advance_play_floor_to` 与 producer
+  `max_extended` 的对齐问题写进 P1.0——u64 落地后应自然消失，但**验收里点明**。
+  `DISABLED_SequenceWrapLatchOnLargeGap` 去前缀转绿。
+- tracker 接口：push 侧 `(arrival_ns, ts)`；输出 frontier、source media/rate anchor、
+  `GapCause{Source,Network,Unknown}`（单一分类，取代 P0 双信号）、marker/source-silence、
+  generation/SSRC、loss 统计；无锁/双缓冲快照；线程所有权 push strand 写、pull/诊断读。
 - 模块卡片 + 单测：漂移 / 阶跃 / marker 丢失 / 长 gap 跨 wrap。
-- **验收**：wrap 测试绿；tracker 单测绿；现有 playout/net 全绿（行为暂不变）。
+- **开工前第一页 addendum**（另一个 Agent 起草、本侧审、再写代码）：`SourceClockSnapshot`
+  字段、发布方式（double buffer/atomic index）、tracker API、u64 数据路径、PacketStore/
+  estimator 改动、线程所有权、单测清单。
+- **验收**：wrap 测试绿 + tracker 单测绿 + 现有 playout/net 全绿 + 全量 ctest。
+  **口径**：播放策略不变；u16 wrap 行为按修复改变；现有测试按 u64 适配（不是"行为暂不变"）。
 
 ## 2. P1.1 — Recover（正式状态机）
 
 - 把 P0.6b 的 late-rate/lead/fill 信号升级为正式状态：Content / Starved / Prebuffer /
   Recover / SourceSilence / DropToTarget / Resync 转移表。
-- hold/prebuffer/drop 落点与容量约束；`no_content` 与"迟到内容"区分;源静默 hold/ratchet
-  （播放头跟随 marker 源时钟，不自由跑前）。
+- **P0.6b 替代关系**：`late_deficit` 是 Recover 雏形，**P1.1 绿之前保留**；P1.1 绿之后
+  P0.6b 边界测试由正式状态测试**替代（仍绿），不是直接删**。
+- hold/prebuffer/drop 落点与容量约束；源静默 hold/ratchet（播放头跟随 marker 源时钟，
+  不自由跑前）。
 - **验收**：`SwitchStallStuck` 不再依赖 P0.6b 的 200ms 止血;第二次切歌不再是解锁手段;
-  长静默恢复 depth≈T；P0.6b 边界测试被正式状态替代（仍绿）。
+  长静默恢复 depth≈T；**源静默 hold/ratchet 与 P0.7 `no_content` 的区分写成同一条验收**
+  （静默期播放头跟随源时钟、非内容态不喂错误 lead，二者一致）。
 
 ## 3. P1.2 — PI 速率环
 
