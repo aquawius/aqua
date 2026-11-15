@@ -179,12 +179,13 @@ public:
     {
         return published_lead_frames_.load(std::memory_order_relaxed);
     }
-    // 无内容态：播放头前面没有缓冲音频（lead==0）。速率环据此喂 neutral lead，
+    // 无内容态：播放头前面没有缓冲音频（lead==0），或重锚后尚未重新开播（started_=false
+    // 的 prefill 阶段，此时 published lead 仍是旧值）。速率环据此喂 neutral lead，
     // 避免静默期把 lead=0 当成"缓冲不足"驱动 ratio 漂移（P0.7）。不阻止播放头前进
     // （hold/ratchet 是 P1）；长静默的容量问题由重锚→prefill 兜底。
     [[nodiscard]] bool no_content() const noexcept
     {
-        return published_lead_frames_.load(std::memory_order_relaxed) == 0;
+        return published_lead_frames_.load(std::memory_order_relaxed) == 0 || !started_;
     }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     // rate = 0 忽略：packet_ms() 要拿它做除数，0 会让整个毫秒口径失效。
@@ -250,7 +251,14 @@ public:
     {
         return current_target_packets_.load(std::memory_order_relaxed);
     }
-    [[nodiscard]] std::uint64_t target_changes() const noexcept { return target_changes_; }
+    [[nodiscard]] double target_floor_ms() const noexcept
+    {
+        return target_floor_ms_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t target_changes() const noexcept
+    {
+        return target_changes_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
     // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
     struct LeadStats {
@@ -404,9 +412,9 @@ private:
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
     std::uint32_t sample_rate_ = 48000;
-    // 动态 target 状态（消费者独占）。
+    // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
-    std::uint64_t target_changes_ = 0;
+    std::atomic<std::uint64_t> target_changes_ { 0 };
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;

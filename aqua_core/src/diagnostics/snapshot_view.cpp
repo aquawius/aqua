@@ -363,6 +363,8 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("conceal_src", po.conceal_source_slots)
         .field("conceal_loss", po.conceal_loss_slots)
         .field("render_gap", po.render_gap_events)
+        .field("gap_p99", po.arrival_gap_p99_ms, 1)
+        .field("floor", po.target_floor_ms, 1)
         .field("ratio", po.rate_ratio, 5)
         // 开播深度与 lead 分布（毫秒口径）。
         .field("lstart", po.start_lead_ms, 1)

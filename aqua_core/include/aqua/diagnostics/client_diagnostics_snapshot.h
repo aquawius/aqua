@@ -139,6 +139,10 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t conceal_loss_slots = 0;
         // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数（P0.3）。
         std::uint64_t render_gap_events = 0;
+        // P0.5a：target 决策可解释性——实测到达节奏 P99（ms，<0=未建立）与运行期
+        // target 地板（ms）。两者驱动 T，进日志才能解释 tgt 为何是该值。
+        double arrival_gap_p99_ms = -1.0;
+        double target_floor_ms = 0.0;
     } playout;
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----

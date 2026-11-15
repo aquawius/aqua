@@ -1550,6 +1550,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();
         po.render_gap_events = playout_store_->render_gap_events();
+        po.target_floor_ms = playout_store_->target_floor_ms();
+        if (estimator_ != nullptr) {
+            po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;
+        }
         // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
         // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
         {

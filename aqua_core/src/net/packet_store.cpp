@@ -295,6 +295,11 @@ std::optional<std::uint64_t> PacketStore::first_available() const noexcept
             continue;
         }
         const auto seq = slot.extended_sequence;
+        // recheck：producer 可能并发回收该槽（extended_sequence 非原子）。state 变了
+        // 就跳过——本访问器只作 clamp/诊断的陈旧读参考，非强一致真值。
+        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
         if (!first || seq < *first) {
             first = seq;
         }
