@@ -537,13 +537,22 @@ TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
     };
     for (std::uint16_t s = 0; s <= 50; ++s) { push(s); now += 2'000'000ull; }
     (void)c->pull(out, now); // playhead ~44
-    push(300); // Accepted，前沿拉到 300 → lead 远大于 target
+    // 窗口内 burst 51..98（98−44=54 < capacity 55 → Accepted），把前沿真正推到 98。
+    for (std::uint16_t s = 51; s <= 98; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now); // 更新 published lead（不是 stale 值）
+    ASSERT_GT(c->lead_slots(), c->target_packets()) << "buffer 必须真正充足";
+    const auto supp_before = c->reanchor_suppressed();
+    // 68 个 Late（seq<floor）：deficit 累积但 lead>=target 不触发;旧 consecutive_late
+    // 路径会挂起 LateBurst 请求。
     for (int i = 0; i < 68; ++i) {
-        push(static_cast<std::uint16_t>(10 + (i % 34))); // seq<floor → Late，deficit 累积
+        push(static_cast<std::uint16_t>(10 + (i % 34)));
         now += 2'000'000ull;
     }
-    EXPECT_GE(c->accepted_slots(), 1u);
-    EXPECT_EQ(c->reanchor_count(), 0u) << "lead>=target 时高 late 速率不应触发卡死重锚";
+    (void)c->pull(out, now); // apply：旧路径请求因 target=seen−T > playhead 被压制
+    EXPECT_EQ(c->reanchor_count(), 0u) << "buffer 充足时高 late 速率不应重锚";
+    EXPECT_GT(c->reanchor_suppressed(), supp_before)
+        << "旧 late_burst 请求被压制（验证真实路径，不是没请求）";
+    EXPECT_GT(c->lead_slots(), c->target_packets());
 }
 
 // P0.6b 边界 2：源断档（Missing，非 Late）不触发 deficit 检测。
