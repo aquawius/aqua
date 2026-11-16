@@ -97,8 +97,11 @@ P1.0a Commit 4 接线后的三阶段 e2e（p10a）暴露一次 ~45s 切歌杂音
 **验证**：A/A2 红→绿、B/C 绿、强制 fraction 用例绿、6 边界 + SwitchStallStuck 全绿、
 全量 ctest **721/721（0 disabled）**；带 `--jb-trace` 重跑三阶段：两次真实切歌 stall→自愈
 **128/153ms**（原 45s），`supp=0/0`，高速切歌段无持续 fill。**证据边界**：3:1 锁相确定性证据
-是单测 A（fill 修后 fraction 触发）；e2e 两次是 stall+deficit，3:1 未在实机复现。日志：
-temp/p06c_client.log + temp/s_p06c.log（坏跑对照 temp/p10a_client.log + temp/s_p10a.log）。
+是单测 A（fill 修后 fraction 触发）；e2e 两次是 stall+deficit，3:1 未在实机复现。Step A 后
+短 e2e（p06c2，75 次慢+快切歌）全部源跳变吸收、0 重锚/0 误触发/supp 0/0/closs 44（本轮无
+stall，检测器未上场，fraction 实机翻转待有 stall 的 run）。日志：temp/p06c_client.log +
+temp/s_p06c.log（坏跑对照 temp/p10a_client.log + temp/s_p10a.log；Step A 后
+temp/p06c2_client.log + temp/s_p06c2.log）。
 
 **护栏**：P0.6c 是止血，治本仍 P1.1a/b + P1.2；P0.6a/b/c 保留到 P1.1b 绿。T 不降、
 exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI diag，P1.1b 再上 C 边界）。
