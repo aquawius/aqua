@@ -964,11 +964,26 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto highest = producer_highest_.load(std::memory_order_relaxed);
     // 稳态前推检测基准：精确媒体位置 P（帧）。亚槽下 sequence×F+offset 不再等于 P。
     const auto media_before = clock_.media_frames();
+    // P1.1a Phase 6：exact BL 量纲。内容前沿精确媒体 H：u64=media_frontier+F（亚槽），
+    // u16=(highest+1)×F（网格，与 P1.1a 前槽口径等价）。BL=H−P。u16 路径行为不变。
+    const bool u64_media = store_->has_u64_media();
+    const auto content_head = u64_media
+        ? store_->media_frontier() + frame_count_
+        : (highest + 1) * frame_count_;
+    const auto target_slots = policy_.config().target_packets(packet_ms());
+    const auto target_frames = static_cast<std::uint64_t>(target_slots) * frame_count_;
 
-    const bool ready = clock_.seeded()
-        && policy_.ready_to_play(clock_.seeded(), started_,
-            highest >= clock_.sequence() ? highest - clock_.sequence() : 0ull,
-            policy_.config().target_packets(packet_ms()));
+    bool ready;
+    if (u64_media) {
+        // u64：exact BL（帧）>= target_frames 才开播（修 P4 发现的槽 gate 5<6 holding 失配）。
+        const auto bl = content_head > media_before ? content_head - media_before : 0ull;
+        ready = clock_.seeded() && (started_ || bl >= target_frames);
+    } else {
+        ready = clock_.seeded()
+            && policy_.ready_to_play(clock_.seeded(), started_,
+                highest >= clock_.sequence() ? highest - clock_.sequence() : 0ull,
+                target_slots);
+    }
     if (!ready) {
         result.holding = true;
         result.silence_frames = fill_silence(output, complete_frames);
@@ -978,16 +993,25 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     }
 
     // 开播即目标深度：**只做一次**。之后播放头只能按实际消耗的槽前进。
-    //
-    // policy 的 prefill 只是"闸门"（buffered >= target 就放行），闸门打开时 lead
-    // 可能远大于 target；若每拍都往 highest - target 前推，那就是一条未声明的
-    // drop-to-target 丢槽路径。守卫 !started_ 是这条不变量的全部实现。
     bool started_now = false;
     if (!started_) {
         started_now = true;
-        const auto target = policy_.config().target_packets(packet_ms());
-        if (target != 0 && highest > target) {
-            const auto desired = highest - target;
+        if (u64_media) {
+            // u64：精确落点 P=H−T（帧），jump_to_media 保留槽内偏移。
+            if (target_frames != 0 && content_head > target_frames) {
+                const auto desired_media = content_head - target_frames;
+                if (desired_media > clock_.media_frames()) {
+                    const auto k = desired_media / frame_count_;
+                    store_->advance_play_floor_to(k);
+                    clock_.jump_to_media(desired_media, k);
+                    current_slot_valid_ = false;
+                    start_skip_frames_.store(desired_media - media_before,
+                        std::memory_order_relaxed);
+                }
+            }
+        } else if (target_slots != 0 && highest > target_slots) {
+            // u16：原始槽基 jump_to（行为不变）。
+            const auto desired = highest - target_slots;
             if (desired > clock_.sequence()) {
                 const auto skipped = static_cast<std::uint32_t>(desired - clock_.sequence());
                 store_->advance_play_floor_to(desired);
@@ -997,11 +1021,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                     std::memory_order_relaxed);
             }
         }
-        // start_lead 与 lead_slots 同口径（highest+1），此前少算一包。
+        // start_lead = H − P（u64 精确；u16 ==(highest+1)×F−P，与旧口径一致）。
         {
-            const std::uint64_t start_head = (highest + 1) * frame_count_;
             const std::uint64_t start_media = clock_.media_frames();
-            start_lead_frames_.store(start_head > start_media ? start_head - start_media : 0ull,
+            start_lead_frames_.store(content_head > start_media ? content_head - start_media : 0ull,
                 std::memory_order_relaxed);
         }
         started_ = true;
@@ -1189,9 +1212,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.lead_frames = 0;
     }
     else {
-        const std::uint64_t head = (highest + 1) * frame_count_;
+        // P1.1a Phase 6：exact BL = H − P（u64 H=media_frontier+F 亚槽；u16 H=(highest+1)×F
+        // 与旧槽口径等价）。P0.6b/c 的 starving/late_burst/fraction 读此值，随 exact 量纲。
         const std::uint64_t media = clock_.media_frames();
-        result.lead_frames = head > media ? head - media : 0;
+        result.lead_frames = content_head > media ? content_head - media : 0;
     }
     // 槽值只作派生显示：先向上取整，再饱和到 uint32。
     result.lead_slots = result.lead_frames == 0

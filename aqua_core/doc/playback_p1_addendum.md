@@ -168,7 +168,12 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   （收到 u64 media_sequence 置位），backward 双路径用它判定（media_frontier==0 与 u64 首包
   m=0 歧义消除）。mock decoder 单测：Opus 亚槽洞 PLC（0x7F 图样）/帧内偏移分次 pull 字节 exact；
   真实 Opus 测试零回归。
-- **Phase 6 待做**：验收（无量化 late_burst / 任意跳变 depth==T）+ exact BL 量纲一次改净
-  （published_lead/ready gate buffered=highest−k/start_depth/P0.1 prefill jump_to/P0.6b/c
-  starving/late_burst/fraction 全切帧，保留 u16 槽基回归测试）+ P0.6b/c 阈值复核 + 带 trace
-  三阶段 e2e（含 scp{}）。
+- **Phase 6（代码落地，e2e 待跑）**：exact BL 量纲一次改净——content_head H（u64=media_frontier+F，
+  u16=(highest+1)×F）；published_lead_frames_=H−P；ready gate u64 用 exact BL>=target_frames
+  （修 P4 槽 gate 5<6 holding 失配）、u16 保留 ready_to_play 槽基；start_depth=H−P；P0.1 prefill
+  u64 jump_to_media(H−T)、u16 jump_to 槽基。P0.6b/c starving/late_burst/fraction 读 published_lead
+  随 exact 量纲（packet-count 信号不变；u16 边界测试用 u16 push→published_lead 不变→全绿）。
+  验收测试：479/480/481×40 包循环 reanchor=0/forward_jumps=0（量化根因修复）；depth==T 由 P4
+  测试覆盖（backward BL==576==T、Missing 跳 depth==192==T）。RestartUnderrunRecovery u16 回归绿。
+  **待跑**：带 trace 三阶段 e2e（含 scp{}，需 heads-up + 用户驱动），看 exact BL 下
+  conceal_loss/reanc/lead/scp.ph/e/gap，确认无量化 late_burst、无 45s 类 latch。

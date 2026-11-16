@@ -1226,14 +1226,14 @@ TEST(PlayoutControllerTest, BackwardReanchorLandsExactMediaDepthT)
     EXPECT_EQ(H, 1106u);
     ASSERT_GT(c->playhead_media(), 530u);
     c->request_reanchor(0, PlayoutReanchorReason::LateBurst);
-    (void)c->pull(out, 1'000'000'000ull); // apply backward
+    std::vector<std::byte> empty;
+    (void)c->pull(empty, 1'000'000'000ull); // apply backward，空缓冲不消费 → 观测落点瞬间
     EXPECT_EQ(c->reanchor_count(), 1u);
     EXPECT_EQ(c->playhead_media(), 530u) << "P_t=H−T=530 精确，不槽量化到 5×96=480";
     EXPECT_EQ(c->play_sequence(), 5u) << "k_t=floor(530/96)=5";
     EXPECT_EQ(H - c->playhead_media(), 576u) << "精确 BL==T（576 帧）";
-    // 槽 lead 基线：exact 落点 P=530（k=5）但槽 gate buffered=highest−k=5<target6 → holding，
-    // published_lead=0。exact BL=576(6 槽) 与槽口径 5 失配——Phase 6 改 exact BL gate 修。
-    EXPECT_EQ(c->lead_frames(), 0u) << "槽 gate holding（Phase 6 exact BL 前的基线）";
+    // Phase 6 exact BL gate：BL=576>=target_frames576 → ready（修 P4 槽 gate 5<6 holding 失配）。
+    EXPECT_EQ(c->lead_frames(), 576u) << "exact BL gate ready，published_lead=精确 BL";
 }
 
 // Missing 长洞（>cap）精确跳 P=m_next−T（first_available_media 真值），深度==T。
@@ -1251,7 +1251,7 @@ TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
     auto payload = [](std::uint64_t s) {
         return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
     };
-    // seq0/1/2 起播（buffered=highest−seq=2>=target2），消费后 P=288。
+    // seq0/1/2 起播；Phase 6 exact startup 跳 P=H−T=288−192=96，消费 3 槽后 P=384。
     for (std::uint64_t s = 0; s <= 2; ++s) {
         ASSERT_EQ(c->push(s, s * 96, static_cast<std::uint32_t>(s * 96), 0x1u,
                       aqua::net::kRtpPayloadTypePcm, payload(s), s + 1),
@@ -1259,14 +1259,46 @@ TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
     }
     std::vector<std::byte> out1(static_cast<std::size_t>(F) * FB * 3);
     (void)c->pull(out1, 0);
-    EXPECT_EQ(c->playhead_media(), 288u);
-    // 再推 seq30 m=2880（已 started，不触发 startup jump），长洞 2592>cap2400。
+    EXPECT_EQ(c->playhead_media(), 384u);
+    // 再推 seq30 m=2880（已 started，不触发 startup jump），长洞 2496>cap2400。
     ASSERT_EQ(c->push(30ull, 2880ull, 2880u, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(30), 4),
         aqua::net::PacketStorePushResult::Accepted);
-    // 长洞跳：P 288→2880−192=2688，静音 2400 帧。
-    std::vector<std::byte> out2(2400 * FB);
+    // 长洞跳：P 384→2880−192=2688，静音 2304 帧。
+    std::vector<std::byte> out2(2304 * FB);
     const auto r = c->pull(out2, 0);
-    EXPECT_EQ(r.silence_frames, 2400u);
+    EXPECT_EQ(r.silence_frames, 2304u);
     EXPECT_EQ(c->playhead_media(), 2688u) << "P=m_next−T=2688";
     EXPECT_EQ(2880u - c->playhead_media(), 192u) << "跳后深度==T";
+}
+
+// P1.1a 验收：479/480/481 亚槽跳变循环不累积偏移、不触发量化 late_burst。
+// 旧槽量化播放头会把亚槽余数丢成隐性速率误差→累积偏移→late_burst；exact P 跟踪 mf 无漂移。
+TEST(PlayoutControllerTest, NoQuantizationLateBurstOnSubSlotStream)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::uint64_t mf = 0;
+    std::vector<std::byte> out(static_cast<std::size_t>(481) * FB);
+    for (int i = 0; i < 40; ++i) {
+        const std::uint32_t step = (i % 3 == 0) ? 479 : (i % 3 == 1) ? 480 : 481;
+        mf += step;
+        const auto seq = mf / F;
+        ASSERT_EQ(c->push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload(seq), i + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+        // 消费 step 帧（== mf 增量），播放头精确跟踪 mf，不跑前/落后。
+        (void)c->pull(std::span<std::byte>(out.data(), static_cast<std::size_t>(step) * FB), 0);
+    }
+    EXPECT_EQ(c->reanchor_count(), 0u) << "亚槽跳变循环不应触发量化 late_burst（exact P 无累积偏移）";
+    EXPECT_EQ(c->forward_jumps(), 0u) << "无未声明前推";
 }
