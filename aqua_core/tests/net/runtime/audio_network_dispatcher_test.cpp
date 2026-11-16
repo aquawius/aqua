@@ -17,6 +17,7 @@
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -220,8 +221,12 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     {
         const auto snap = sessions->connected_snapshot();
         ASSERT_EQ(snap->size(), 2u);
-        EXPECT_EQ((*snap)[0].stream_id, join_a.entry.stream_id);
-        EXPECT_EQ((*snap)[1].stream_id, join_b.entry.stream_id);
+        // 快照顺序不保证（published 容器迭代序，非创建序）；排序后比对，不依赖顺序。
+        std::array<std::uint32_t, 2> got { (*snap)[0].stream_id, (*snap)[1].stream_id };
+        std::array<std::uint32_t, 2> want { join_a.entry.stream_id, join_b.entry.stream_id };
+        std::sort(got.begin(), got.end());
+        std::sort(want.begin(), want.end());
+        EXPECT_EQ(got, want);
     }
     dispatcher.publish_from_realtime(true);
 
