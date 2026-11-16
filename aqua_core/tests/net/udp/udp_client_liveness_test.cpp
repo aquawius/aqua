@@ -18,7 +18,7 @@ TEST(UdpClientLivenessTest, StartReceiveWithoutRemoteDoesNotOpenSocket)
     asio::io_context io;
     aqua::net::UdpClient client(io);
 
-    EXPECT_FALSE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    EXPECT_FALSE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
     EXPECT_FALSE(client.is_open());
 }
 
@@ -33,7 +33,7 @@ TEST(UdpClientLivenessTest, TriggersAfterConsecutiveHeartbeatAckMisses)
 
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", endpoint.port()).has_value());
-    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
 
     std::atomic<std::uint32_t> failures { 0 };
     const auto on_liveness_failure = [&failures](std::uint32_t misses) noexcept {
@@ -60,7 +60,7 @@ TEST(UdpClientLivenessTest, WrongSessionAckDoesNotResetLiveness)
 
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_endpoint.port()).has_value());
-    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
     ASSERT_TRUE(client.start_heartbeat(777, std::chrono::milliseconds(20)));
 
     const auto client_port = client.local_endpoint().port();
@@ -93,7 +93,7 @@ TEST(UdpClientLivenessTest, AckFromDifferentSourceWithCorrectSessionIsAccepted)
 
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_endpoint.port()).has_value());
-    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
     ASSERT_TRUE(client.start_heartbeat(9001, std::chrono::milliseconds(20)));
 
     const auto client_target = asio::ip::udp::endpoint(
@@ -119,7 +119,7 @@ TEST(UdpClientLivenessTest, AckResetsConsecutiveMisses)
 
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_endpoint.port()).has_value());
-    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
 
     ASSERT_TRUE(client.start_heartbeat(5678, std::chrono::milliseconds(50)));
 
@@ -159,7 +159,7 @@ TEST(UdpClientLivenessTest, SetRemoteIsRejectedAfterReceiveStarts)
 
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server.local_endpoint().port()).has_value());
-    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::span<const std::byte>) { }).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
     EXPECT_FALSE(client.set_remote("127.0.0.1", server.local_endpoint().port()).has_value());
 }
 
@@ -201,7 +201,7 @@ TEST(UdpClientLivenessTest, LivenessFailureCallbackFiresOnlyOnce)
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_endpoint.port()).has_value());
     ASSERT_TRUE(client.start_receive(4,
-                          [](std::uint64_t, std::span<const std::byte>) noexcept { })
+                          [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) noexcept { })
             .has_value());
 
     std::atomic<std::uint32_t> callback_count { 0 };
@@ -244,7 +244,7 @@ TEST(UdpClientLivenessTest, SteadyStateMissesTriggerLiveness)
     aqua::net::UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_endpoint.port()).has_value());
     ASSERT_TRUE(client.start_receive(4,
-                          [](std::uint64_t, std::span<const std::byte>) noexcept { })
+                          [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) noexcept { })
             .has_value());
     ASSERT_TRUE(client.start_heartbeat(0x1234u, std::chrono::milliseconds(20)));
 

@@ -75,6 +75,8 @@ class AquaJbDiag private constructor(private val raw: LongArray) {
     val pushRejectedSanity: Long get() = longAt(58)
     val lateUsefulPackets: Long get() = longAt(59)
     val reanchorTargetSequence: Long get() = longAt(60)
+    /** P1.0a：已接受 u64 包的最大 media_frame（relative exact media）。 */
+    val mediaFrontier: Long get() = longAt(61)
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -87,7 +89,7 @@ class AquaJbDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_JB_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 61
+        const val EXPECTED_FIELD_COUNT = 62
 
         fun fromArray(raw: LongArray?): AquaJbDiag =
             if (raw == null) AquaJbDiag(LongArray(0)) else AquaJbDiag(raw)

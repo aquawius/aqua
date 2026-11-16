@@ -41,6 +41,10 @@ struct FrameAssemblerConfig {
 
 struct AssembledFrame {
     std::uint64_t frame_index = 0; // unwrap(timestamp) / frame_count
+    // P1.0a：relative exact media = ext_ts − base_timestamp_ext_（采样帧单位）。
+    // frame_index = media_frame / F；余数是 P1.1a 采样级播放头要的 sub-slot。
+    // 本阶段只存不用。F=0（未配置帧长）时退化为 ext_ts 本身，无 sub-slot 概念。
+    std::uint64_t media_frame = 0;
     std::uint32_t timestamp = 0;
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = 0;
@@ -81,8 +85,13 @@ private:
     [[nodiscard]] Slot* find_or_allocate(std::uint32_t ssrc, std::uint32_t timestamp) noexcept;
     [[nodiscard]] bool mark_received(Slot& slot, std::uint8_t index) noexcept;
     void clear(Slot& slot) noexcept;
+    // 帧位置：frame_index（量化到槽）+ media_frame（relative exact，余数=sub-slot）。
+    struct FramePosition {
+        std::uint64_t frame_index = 0;
+        std::uint64_t media_frame = 0;
+    };
     // nullopt = 这一帧早于本流已交付的首帧（陈旧/乱序），不应上交。
-    [[nodiscard]] std::optional<std::uint64_t> frame_index_for(std::uint32_t timestamp) noexcept;
+    [[nodiscard]] std::optional<FramePosition> frame_position_for(std::uint32_t timestamp) noexcept;
 
     FrameAssemblerConfig config_;
     std::vector<Slot> slots_;

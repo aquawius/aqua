@@ -313,6 +313,12 @@ public:
     {
         return last_seen_extended_.load(std::memory_order_relaxed);
     }
+    // P1.0a 诊断：已接受 u64 包的 exact media 前沿（store 观测量转发）。
+    // media_frontier()/F 与 frontier() 对账；播放策略不消费（P1.1a 才用）。
+    [[nodiscard]] std::uint64_t media_frontier() const noexcept
+    {
+        return store_->media_frontier();
+    }
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {

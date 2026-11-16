@@ -123,6 +123,10 @@ TEST(FrameAssemblerTest, FrameIndexComesFromTimestampSoDroppedFramesDoNotShiftLa
     EXPECT_EQ(f1->frame_index, 1u);
     // 关键：帧 2 丢了，帧 3 的下标仍是 3（差 2 说明恰好缺了一帧，不是两帧）。
     EXPECT_EQ(f3->frame_index, 3u);
+    // P1.0a：exact media 与下标同口径（丢帧不漂移）。
+    EXPECT_EQ(f0->media_frame, 0u);
+    EXPECT_EQ(f1->media_frame, kFrameCount);
+    EXPECT_EQ(f3->media_frame, 3u * kFrameCount);
 }
 
 TEST(FrameAssemblerTest, DuplicateFragmentIsIgnored)
@@ -220,6 +224,103 @@ TEST(FrameAssemblerTest, LatePacketNearTheWrapDoesNotPoisonTheNextFrame)
     const auto f2 = assembler.push(NetworkFrame::audio(3, 0x00000100u, 7u, payload), 4u);
     ASSERT_TRUE(f2.has_value());
     EXPECT_EQ(f2->frame_index, 2u);
+}
+
+// ---- P1.0a：media_frame（relative exact media）与 frame_index 的一致性 ----
+
+// 首包恒 0（RTP 起点随机，base=首帧 ext_ts）；对齐流里 media == index × F。
+TEST(FrameAssemblerTest, MediaFrameIsZeroBasedAndConsistentWithFrameIndex)
+{
+    FrameAssembler assembler(make_config());
+    const auto payload = make_bytes(64, std::byte { 0xE0 });
+    const std::uint32_t base = 1000; // 非 F 整数倍：随机起点
+
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        const auto out = assembler.push(
+            NetworkFrame::audio(static_cast<std::uint16_t>(10 + i), base + i * kFrameCount,
+                7u, payload),
+            i + 1);
+        ASSERT_TRUE(out.has_value()) << "i=" << i;
+        EXPECT_EQ(out->frame_index, i);
+        EXPECT_EQ(out->media_frame, i * kFrameCount) << "media_frame 必须与 frame_index 同口径";
+    }
+}
+
+// 亚槽源跳变（ts 跳 479 而 F=96）：media_frame 保留余数，frame_index 量化到槽。
+// 余数正是 P1.1a 采样级播放头要的 sub-slot。
+TEST(FrameAssemblerTest, MediaFrameKeepsSubSlotRemainder)
+{
+    FrameAssembler assembler(make_config());
+    const auto payload = make_bytes(64, std::byte { 0xE1 });
+
+    const auto f0 = assembler.push(NetworkFrame::audio(1, 1000, 7u, payload), 1u);
+    ASSERT_TRUE(f0.has_value());
+    const auto f1 = assembler.push(NetworkFrame::audio(2, 1000 + 479, 7u, payload), 2u);
+    ASSERT_TRUE(f1.has_value());
+    EXPECT_EQ(f1->media_frame, 479u);
+    EXPECT_EQ(f1->frame_index, 479u / kFrameCount); // = 4
+    EXPECT_EQ(f1->media_frame % kFrameCount, 95u); // sub-slot 余数
+    EXPECT_EQ(f1->frame_index, f1->media_frame / kFrameCount);
+}
+
+// timestamp 跨 u32 回绕：media_frame 连续（展开后差分），不掉周期。
+TEST(FrameAssemblerTest, MediaFrameContinuousAcrossTimestampWrap)
+{
+    FrameAssemblerConfig config = make_config();
+    config.frame_count = 256;
+    FrameAssembler assembler(config);
+    const auto payload = make_bytes(64, std::byte { 0xE2 });
+
+    const auto f0 = assembler.push(NetworkFrame::audio(1, 0xFFFFFF00u, 7u, payload), 1u);
+    ASSERT_TRUE(f0.has_value());
+    EXPECT_EQ(f0->media_frame, 0u);
+    const auto f1 = assembler.push(NetworkFrame::audio(2, 0x00000000u, 7u, payload), 2u);
+    ASSERT_TRUE(f1.has_value());
+    EXPECT_EQ(f1->frame_index, 1u);
+    EXPECT_EQ(f1->media_frame, 256u);
+    const auto f2 = assembler.push(NetworkFrame::audio(3, 0x00000100u, 7u, payload), 3u);
+    ASSERT_TRUE(f2.has_value());
+    EXPECT_EQ(f2->frame_index, 2u);
+    EXPECT_EQ(f2->media_frame, 512u);
+}
+
+// 多分片重组帧同样携带 media_frame（与单分片同口径）。
+TEST(FrameAssemblerTest, MultiFragmentFrameCarriesMediaFrame)
+{
+    FrameAssembler assembler(make_config());
+    const auto payload = make_bytes(64, std::byte { 0xE3 });
+    const auto first = make_bytes(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, std::byte { 0xE4 });
+    const auto second = make_bytes(10, std::byte { 0xE5 });
+
+    const auto f0 = assembler.push(NetworkFrame::audio(1, 480, 7u, payload), 1u);
+    ASSERT_TRUE(f0.has_value());
+    EXPECT_EQ(f0->media_frame, 0u);
+    const std::uint32_t ts = 480 + kFrameCount;
+    EXPECT_FALSE(assembler.push(NetworkFrame::audio(2, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 10u)
+                     .has_value());
+    const auto f1 = assembler.push(
+        NetworkFrame::audio(3, ts, 7u, second, aqua::net::kRtpPayloadTypePcm, 1, 2), 20u);
+    ASSERT_TRUE(f1.has_value());
+    EXPECT_EQ(f1->frame_index, 1u);
+    EXPECT_EQ(f1->media_frame, kFrameCount);
+}
+
+// F=0（未配置帧长）退化：media_frame == frame_index == 扩展 ts，无 sub-slot 概念。
+TEST(FrameAssemblerTest, ZeroFrameCountDegradesToExtendedTimestamp)
+{
+    FrameAssemblerConfig config = make_config();
+    config.frame_count = 0;
+    FrameAssembler assembler(config);
+    const auto payload = make_bytes(64, std::byte { 0xE6 });
+
+    const auto f0 = assembler.push(NetworkFrame::audio(1, 500, 7u, payload), 1u);
+    ASSERT_TRUE(f0.has_value());
+    EXPECT_EQ(f0->frame_index, 500u);
+    EXPECT_EQ(f0->media_frame, 500u);
+    const auto f1 = assembler.push(NetworkFrame::audio(2, 600, 7u, payload), 2u);
+    ASSERT_TRUE(f1.has_value());
+    EXPECT_EQ(f1->frame_index, 600u);
+    EXPECT_EQ(f1->media_frame, 600u);
 }
 
 } // namespace

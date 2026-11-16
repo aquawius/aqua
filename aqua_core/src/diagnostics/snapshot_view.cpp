@@ -393,7 +393,10 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .rate("plc_fail", po_plc_fail_, po.plc_fail_slots)
         .rate("dec_fail", po_dec_fail_, po.decode_fail_slots)
         .field("uratio", po.underrun_ratio, 6)
-        .field("fduty", po.fill_duty, 6);
+        .field("fduty", po.fill_duty, 6)
+        // P1.0a：到达前沿与 exact media 前沿（media/F == frontier 对账）。放末尾。
+        .field("frontier", po.frontier)
+        .field("media", po.media_frontier);
     return b.str();
 }
 

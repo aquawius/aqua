@@ -177,19 +177,24 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
     const bool became_out_of_window = floor_after_publish_valid
         && !became_late
         && extended_sequence - floor_after_publish >= capacity_slots_;
+    auto result = PacketStorePushResult::Accepted;
     if (became_late || became_out_of_window) {
         auto ready = SlotState::Ready;
         if (slot.state.compare_exchange_strong(ready, SlotState::Writing,
                 std::memory_order_acquire, std::memory_order_relaxed)) {
             slot.state.store(SlotState::Empty, std::memory_order_release);
-            return became_late ? PacketStorePushResult::Late
-                               : PacketStorePushResult::OutOfWindow;
+            result = became_late ? PacketStorePushResult::Late
+                                 : PacketStorePushResult::OutOfWindow;
         }
         // Reading/Empty means pull claimed this publication; do not touch the
         // slot or report a rejected packet that the consumer may actually emit.
-        return PacketStorePushResult::Accepted;
     }
-    return PacketStorePushResult::Accepted;
+    // P1.0a 诊断：只记真正被接受的 u64 包的 exact media 前沿（单调）。
+    if (result == PacketStorePushResult::Accepted && packet.media_sequence.has_value()
+        && packet.media_frame > media_frontier_.load(std::memory_order_relaxed)) {
+        media_frontier_.store(packet.media_frame, std::memory_order_relaxed);
+    }
+    return result;
 }
 
 PacketStorePushResult PacketStore::push_u64(std::uint64_t media_sequence,
@@ -347,6 +352,7 @@ void PacketStore::reset() noexcept
     preplayout_max_sequence_ = 0;
     play_floor_.store(0, std::memory_order_relaxed);
     have_play_floor_.store(false, std::memory_order_release);
+    media_frontier_.store(0, std::memory_order_relaxed);
 }
 
 } // namespace aqua::net

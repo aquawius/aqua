@@ -87,6 +87,10 @@ struct ClientDiagnosticsSnapshot {
         double packet_ms = 0.0; // 一槽的毫秒数（快照边界由 F / rate 算出）
         bool anchored = false; // 播放头已锚定
         std::uint64_t play_sequence = 0;
+        // P1.0a：到达前沿（已见最大扩展序号，含越窗拒绝）与 exact media 前沿
+        //（已接受 u64 包的最大 media_frame）。稳态下 media_frontier/F == frontier。
+        std::uint64_t frontier = 0;
+        std::uint64_t media_frontier = 0;
         std::uint64_t epoch = 0; // 每次重锚 +1
         // lead 与目标（槽 / 毫秒同快照）
         std::uint32_t lead_slots = 0;

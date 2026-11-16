@@ -13,7 +13,8 @@
 //   UdpClient udp(ioc);
 //   udp.set_remote(remote_ip, udp_port);       // 来自控制面 ConnectAck
 //   udp.start_receive(expected_payload_bytes,
-//       [&](std::uint64_t sequence, std::span<const std::byte> pcm) { consume(sequence, pcm); });
+//       [&](std::uint64_t sequence, std::uint64_t media_frame, std::uint32_t timestamp,
+//           std::uint32_t ssrc, std::span<const std::byte> pcm) { consume(sequence, pcm); });
 //   udp.start_heartbeat(session_id, 1s);       // 握手建连，之后自动转续命节奏
 //
 // wire 布局见 network_frame.h（RTP 12B 大端音频头 + 遗留小端 Heartbeat）。
@@ -47,9 +48,13 @@ public:
     // payload 是非拥有视图，仅回调内有效；它仍是**编码后的**媒体字节（PCM
     // passthrough 时即 PCM，Opus 时是编码包），由上层 MediaDecoder 解码成
     // F 帧 PCM——net 层不构造 audio-domain 对象。
+    // P1.0a 五元组：sequence=u64 frame_index；media_frame=relative exact media
+    //（ext_ts−base，frame_index=media_frame/F，余数=P1.1a sub-slot；未配置组装器
+    // 的旧路径为 0）；timestamp/ssrc 为 wire 原值。
     // 回调类型经 compat 别名声明（MSVC = move_only_function；libc++ 回退 std::function）。
     using FrameHandler = compat::MoveOnlyFunction<
-        void(std::uint64_t sequence, std::span<const std::byte> payload)>;
+        void(std::uint64_t sequence, std::uint64_t media_frame, std::uint32_t timestamp,
+            std::uint32_t ssrc, std::span<const std::byte> payload)>;
     // Phase 0 自适应延迟改造：arrival 观测 tap（transport strand 上触发）。
     // 每个解码成功的 Audio 包（无论下游接受与否——观测的是网络本身）上报
     // u64 媒体帧序号（frame_index，P1.0a 起不再截 u16）/时间戳/SSRC + 到达时钟
@@ -88,7 +93,7 @@ public:
         std::uint16_t port);
 
     // 启动接收（one-shot）：必须先 set_remote()；内部 decode wire 帧，Heartbeat/HeartbeatAck 内部消化，Audio 帧以
-    // (sequence, PCM span) 回调上交。expected_payload_bytes 用于严格验证 Audio
+    // 五元组 (sequence, media_frame, timestamp, ssrc, payload span) 回调上交。expected_payload_bytes 用于严格验证 Audio
     // datagram 的 payload 尺寸，为 0 时拒绝。net 层不关心音频 domain 的 frame_count。
     // socket 的打开是 set_remote() 的职责（按远端地址族选 IPv4/IPv6）；此处不再
     // 兜底 open()——UdpTransport::open() 硬编码 0.0.0.0，会把 v6 客户端锁死在 v4。

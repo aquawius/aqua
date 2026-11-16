@@ -297,12 +297,14 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             // 分片：只有整帧凑齐才上交，且**帧身份用 timestamp 派生的 frame_index**
             // （seq 是逐 datagram 的，丢一帧会让它跳 N）。未配置组装器时退回旧行为。
             std::uint64_t frame_sequence = 0;
+            std::uint64_t frame_media_frame = 0; // 无组装器 = 无 exact media（旧路径）
             std::uint32_t frame_timestamp = 0;
             std::span<const std::byte> frame_payload;
             bool have_frame = false;
             if (st->assembler.has_value()) {
                 if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
                     frame_sequence = assembled->frame_index;
+                    frame_media_frame = assembled->media_frame;
                     frame_timestamp = assembled->timestamp;
                     frame_payload = assembled->payload;
                     have_frame = true;
@@ -354,7 +356,8 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             // 被尺寸/endpoint/SSRC 门丢掉的包各有 debug 行），再打一行 accepted
             // 只是把"包到了"说三遍。
             if (*handler) {
-                (*handler)(frame_sequence, frame_payload);
+                (*handler)(frame_sequence, frame_media_frame, frame_timestamp, pkt_ssrc,
+                    frame_payload);
                 st->audio_frames_accepted.fetch_add(1, std::memory_order_relaxed);
             }
         });

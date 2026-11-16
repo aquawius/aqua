@@ -113,9 +113,9 @@ TEST(UdpDualStackTest, BindsBothFamiliesOnOnePortAndRoutesByFamily)
     ASSERT_TRUE(client4.set_remote("127.0.0.1", port));
     ASSERT_TRUE(client6.set_remote("::1", port));
     ASSERT_TRUE(client4.start_receive(kFramesPerSlot * kFrameBytes,
-        [&](std::uint64_t, std::span<const std::byte>) { v4_frames.fetch_add(1); }));
+        [&](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { v4_frames.fetch_add(1); }));
     ASSERT_TRUE(client6.start_receive(kFramesPerSlot * kFrameBytes,
-        [&](std::uint64_t, std::span<const std::byte>) { v6_frames.fetch_add(1); }));
+        [&](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { v6_frames.fetch_add(1); }));
     client4.start_heartbeat(*v4_id, 20ms);
     client6.start_heartbeat(*v6_id, 20ms);
 
@@ -216,7 +216,7 @@ TEST(UdpDualStackTest, CrossFamilyHeartbeatIsRejectedOnceFamilyIsPinned)
         UdpClient client4(io);
         ASSERT_TRUE(client4.set_remote("127.0.0.1", port));
         ASSERT_TRUE(client4.start_receive(kFramesPerSlot * kFrameBytes,
-            [](std::uint64_t, std::span<const std::byte>) { }));
+            [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }));
         client4.start_heartbeat(*id, 20ms);
         ASSERT_TRUE(wait_for([&] { return sessions->is_connected(*id); })) << "IPv4 association not established";
         EXPECT_EQ(effective_family(sessions->get_endpoint(*id)->address()), IpFamily::V4);
@@ -229,7 +229,7 @@ TEST(UdpDualStackTest, CrossFamilyHeartbeatIsRejectedOnceFamilyIsPinned)
         UdpClient client6(io);
         ASSERT_TRUE(client6.set_remote("::1", port));
         ASSERT_TRUE(client6.start_receive(kFramesPerSlot * kFrameBytes,
-            [](std::uint64_t, std::span<const std::byte>) { }));
+            [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }));
         client6.start_heartbeat(*id, 20ms);
         EXPECT_TRUE(wait_for([&] { return server.heartbeat_rejected() > rejected_before; }))
             << "跨族 heartbeat 没有被拒绝（族粘性失效）";
@@ -270,7 +270,7 @@ TEST(UdpDualStackTest, HeartbeatCountersAreSplitByFamily)
         UdpClient client4(io);
         ASSERT_TRUE(client4.set_remote("127.0.0.1", port));
         ASSERT_TRUE(client4.start_receive(kFramesPerSlot * kFrameBytes,
-            [](std::uint64_t, std::span<const std::byte>) { }));
+            [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }));
         client4.start_heartbeat(*id4, 20ms);
         ASSERT_TRUE(wait_for([&] { return sessions->is_connected(*id4); })) << "IPv4 association not established";
         client4.stop();

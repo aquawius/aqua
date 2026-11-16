@@ -105,7 +105,8 @@ bool FrameAssembler::mark_received(Slot& slot, std::uint8_t index) noexcept
     return true;
 }
 
-std::optional<std::uint64_t> FrameAssembler::frame_index_for(std::uint32_t timestamp) noexcept
+std::optional<FrameAssembler::FramePosition> FrameAssembler::frame_position_for(
+    std::uint32_t timestamp) noexcept
 {
     const std::uint64_t ext = extend_rtp_timestamp(last_timestamp_ext_, timestamp);
     // 展开基准只前进：迟到包不得把它写小。否则回绕边界附近的一个迟到包会让
@@ -114,7 +115,7 @@ std::optional<std::uint64_t> FrameAssembler::frame_index_for(std::uint32_t times
         last_timestamp_ext_ = ext;
     }
     if (config_.frame_count == 0) {
-        return ext;
+        return FramePosition { ext, ext }; // 无 F：退化为扩展 ts 本身
     }
     if (!base_timestamp_ext_.has_value()) {
         base_timestamp_ext_ = ext;
@@ -126,8 +127,9 @@ std::optional<std::uint64_t> FrameAssembler::frame_index_for(std::uint32_t times
     }
     // 减去首帧的扩展 timestamp 再除：RTP timestamp 起点随机，直接除会把连续几帧
     // 映射到同一个下标（余数），store 随后把它们当成重复包拒收——症状是"帧都在、
-    // 播放头却永远起不来、一直播静音"。
-    return (ext - *base_timestamp_ext_) / config_.frame_count;
+    // 播放头却永远起不来、一直播静音"。media_frame 保留余数（P1.1a 的 sub-slot）。
+    const std::uint64_t media = ext - *base_timestamp_ext_;
+    return FramePosition { media / config_.frame_count, media };
 }
 
 std::optional<AssembledFrame> FrameAssembler::push(
@@ -144,12 +146,13 @@ std::optional<AssembledFrame> FrameAssembler::push(
 
     // 单分片（绝大多数包）：不进入 in-flight 表，直接返回。
     if (frag_count == 1) {
-        const auto index = frame_index_for(frame.timestamp());
-        if (!index) {
+        const auto pos = frame_position_for(frame.timestamp());
+        if (!pos) {
             return std::nullopt;
         }
         AssembledFrame out;
-        out.frame_index = *index;
+        out.frame_index = pos->frame_index;
+        out.media_frame = pos->media_frame;
         out.timestamp = frame.timestamp();
         out.ssrc = frame.ssrc();
         out.payload_type = frame.payload_type();
@@ -199,13 +202,14 @@ std::optional<AssembledFrame> FrameAssembler::push(
         return std::nullopt;
     }
 
-    const auto index = frame_index_for(slot->timestamp);
-    if (!index) {
+    const auto pos = frame_position_for(slot->timestamp);
+    if (!pos) {
         clear(*slot);
         return std::nullopt;
     }
     AssembledFrame out;
-    out.frame_index = *index;
+    out.frame_index = pos->frame_index;
+    out.media_frame = pos->media_frame;
     out.timestamp = slot->timestamp;
     out.ssrc = slot->ssrc;
     out.payload_type = slot->payload_type;

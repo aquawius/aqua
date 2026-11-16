@@ -304,3 +304,30 @@ TEST(PacketStoreTest, MediaFrameClearedOnReset)
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
     EXPECT_EQ(pulled.packet.media_frame, 0u) << "reset 后 media_frame 不应残留旧值 479";
 }
+
+// P1.0a 诊断：media_frontier 只记已接受 u64 包的 exact media 前沿（单调）；
+// 乱序补洞不回退、越窗拒绝不推进、u16 旧路径不推进；reset 清零。
+TEST(PacketStoreTest, MediaFrontierTracksAcceptedU64Only)
+{
+    auto store = PacketStore::create(8);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(64, std::byte { 0x66 });
+    std::uint64_t ext = 0;
+    EXPECT_EQ((*store)->media_frontier(), 0u);
+    ASSERT_EQ((*store)->push_u64(4, 479, payload, aqua::net::kRtpPayloadTypePcm, 1, ext),
+        PacketStorePushResult::Accepted);
+    EXPECT_EQ((*store)->media_frontier(), 479u);
+    // 乱序补洞（media 更小）：前沿不回退。
+    ASSERT_EQ((*store)->push_u64(2, 192, payload, aqua::net::kRtpPayloadTypePcm, 2, ext),
+        PacketStorePushResult::Accepted);
+    EXPECT_EQ((*store)->media_frontier(), 479u);
+    // 越窗拒绝：不推进。
+    EXPECT_EQ((*store)->push_u64(100, 9600, payload, aqua::net::kRtpPayloadTypePcm, 3, ext),
+        PacketStorePushResult::OutOfWindow);
+    EXPECT_EQ((*store)->media_frontier(), 479u);
+    // u16 旧路径：不推进（无 media_sequence）。
+    ASSERT_EQ((*store)->push(make_input(5, payload), ext), PacketStorePushResult::Accepted);
+    EXPECT_EQ((*store)->media_frontier(), 479u);
+    (*store)->reset();
+    EXPECT_EQ((*store)->media_frontier(), 0u);
+}

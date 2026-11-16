@@ -110,6 +110,7 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
 
     std::mutex mutex;
     std::vector<std::uint64_t> delivered_sequences;
+    std::vector<std::uint64_t> delivered_media_frames;
     std::vector<std::uint64_t> observed_sequences;
     std::vector<std::uint32_t> observed_timestamps;
 
@@ -121,9 +122,11 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
         });
 
     ASSERT_TRUE(client.start_receive(aqua::config::UDP_AUDIO_PAYLOAD_BYTES,
-        [&](std::uint64_t sequence, std::span<const std::byte>) {
+        [&](std::uint64_t sequence, std::uint64_t media_frame, std::uint32_t, std::uint32_t,
+            std::span<const std::byte>) {
             std::lock_guard lock(mutex);
             delivered_sequences.push_back(sequence);
+            delivered_media_frames.push_back(media_frame);
         },
         /*exact_payload=*/false)
                     .has_value());
@@ -164,6 +167,11 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
         EXPECT_EQ(observed_sequences[1], 1u);
         EXPECT_EQ(observed_sequences[2], 3u);
         EXPECT_EQ(observed_timestamps[1], 1000u + kFrameCount);
+        // P1.0a：media_frame 与 frame_sequence 同口径（对齐流 media == index × F）。
+        ASSERT_EQ(delivered_media_frames.size(), 3u);
+        EXPECT_EQ(delivered_media_frames[0], 0u);
+        EXPECT_EQ(delivered_media_frames[1], kFrameCount);
+        EXPECT_EQ(delivered_media_frames[2], 3u * kFrameCount);
     }
 
     EXPECT_EQ(client.rx_audio_sequence_gap_events(), 1u);
@@ -202,7 +210,8 @@ TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
             marker_observations.emplace_back(timestamp, ssrc);
         });
     ASSERT_TRUE(client.start_receive(aqua::config::UDP_AUDIO_PAYLOAD_BYTES,
-        [&](std::uint64_t sequence, std::span<const std::byte>) {
+        [&](std::uint64_t sequence, std::uint64_t, std::uint32_t, std::uint32_t,
+            std::span<const std::byte>) {
             std::lock_guard lock(mutex);
             delivered_sequences.push_back(sequence);
         },

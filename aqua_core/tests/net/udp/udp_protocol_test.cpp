@@ -85,7 +85,7 @@ TEST(UdpProtocolTest, HeartbeatHandshakeEstablishesSession)
 
     UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server.local_endpoint().port()));
-    ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes, [](std::uint64_t, std::span<const std::byte>) { }));
+    ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }));
     client.start_heartbeat(*id, 20ms);
 
     IoThread thread(io);
@@ -177,7 +177,7 @@ TEST(UdpProtocolTest, ServerBroadcastsAudioToHeartbeatHandshakeClient)
     };
     auto received = std::make_shared<std::promise<ReceivedFrame>>();
     auto future = received->get_future();
-    ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes, [received](std::uint64_t sequence, std::span<const std::byte> pcm) {
+    ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes, [received](std::uint64_t sequence, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte> pcm) {
         received->set_value(ReceivedFrame { sequence, kFramesPerSlot,
             std::vector<std::byte>(pcm.begin(), pcm.end()) });
     }));
@@ -215,7 +215,7 @@ TEST(UdpProtocolTest, RejectsAudioFromUnexpectedSender)
     ASSERT_TRUE(client.set_remote("127.0.0.1", server.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) {
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {
             frame_calls.fetch_add(1, std::memory_order_relaxed);
         }));
 
@@ -250,7 +250,7 @@ TEST(UdpProtocolTest, EndpointDiscoveryLearnsAckSourceAndPinsAudio)
     ASSERT_TRUE(client.set_remote("127.0.0.1", server_a.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) {
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {
             frame_calls.fetch_add(1, std::memory_order_relaxed);
         }));
 
@@ -302,7 +302,7 @@ TEST(UdpProtocolTest, EndpointRelocksOnLaterValidAck)
     ASSERT_TRUE(client.set_remote("127.0.0.1", remote.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) {
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {
             frame_calls.fetch_add(1, std::memory_order_relaxed);
         }));
 
@@ -354,7 +354,7 @@ TEST(UdpProtocolTest, WrongSessionAckDoesNotChangeLearnedEndpoint)
     ASSERT_TRUE(client.set_remote("127.0.0.1", remote.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) {
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {
             frame_calls.fetch_add(1, std::memory_order_relaxed);
         }));
 
@@ -404,7 +404,7 @@ TEST(UdpProtocolTest, ClientFiltersHeartbeatAckFromFrameHandler)
     ASSERT_TRUE(client.set_remote("127.0.0.1", server.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) { frame_calls.fetch_add(1); }));
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { frame_calls.fetch_add(1); }));
     client.start_heartbeat(*id, 20ms);
 
     IoThread thread(io);
@@ -513,7 +513,7 @@ TEST(UdpProtocolTest, HeartbeatMaintainsSessionAfterHandshake)
     UdpClient client(io);
     ASSERT_TRUE(client.set_remote("127.0.0.1", server.local_endpoint().port()));
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [](std::uint64_t, std::span<const std::byte>) { }));
+        [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }));
     client.start_heartbeat(*id, 20ms);
 
     IoThread thread(io);
@@ -553,7 +553,7 @@ TEST(UdpProtocolTest, ServerSourceChangeRelearnedBySsrc)
     ASSERT_TRUE(client.set_remote("127.0.0.1", remote.local_endpoint().port()));
     std::atomic<unsigned> frame_calls { 0 };
     ASSERT_TRUE(client.start_receive(kFramesPerSlot * kFrameBytes,
-        [&frame_calls](std::uint64_t, std::span<const std::byte>) {
+        [&frame_calls](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {
             frame_calls.fetch_add(1, std::memory_order_relaxed);
         }));
 

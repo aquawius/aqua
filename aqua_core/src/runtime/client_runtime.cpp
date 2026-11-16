@@ -56,7 +56,8 @@ bool should_inject_drop(std::uint64_t sequence, std::uint32_t ppm) noexcept
     return (x % 10000u) < ppm;
 }
 
-void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payload,
+void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
+    std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload,
     audio::PlayoutController* playout_store, std::uint8_t payload_type,
     std::uint32_t drop_ppm, std::atomic<std::uint64_t>* injected_drops) noexcept
 {
@@ -73,7 +74,8 @@ void push_received_frame(std::uint64_t sequence, std::span<const std::byte> payl
         }
     }
     if (playout_store != nullptr && !payload.empty()) {
-        (void)playout_store->push(static_cast<std::uint16_t>(sequence & 0xFFFFu),
+        // P1.0a：u64 直通（不再截 u16）；media_frame 只存不用（P1.1a 消费）。
+        (void)playout_store->push(sequence, media_frame, timestamp, ssrc,
             payload_type, payload, steady_now_ns());
     }
 }
@@ -387,10 +389,19 @@ bool ClientRuntime::start()
             : net::kRtpPayloadTypePcm;
         if (const auto started = udp_.start_receive(expected_payload_bytes,
                 [playout_store = playout_store_.get(), payload_type,
-                    drop_ppm = drop_ppm_, injected = &injected_drops_](
-                    std::uint64_t sequence, std::span<const std::byte> payload) {
-                    push_received_frame(sequence, payload, playout_store, payload_type,
-                        drop_ppm, injected);
+                    drop_ppm = drop_ppm_, injected = &injected_drops_,
+                    jb_trace = config_.jb_packet_trace](
+                    std::uint64_t sequence, std::uint64_t media_frame,
+                    std::uint32_t timestamp, std::uint32_t ssrc,
+                    std::span<const std::byte> payload) {
+                    // --jb-trace 伴生行：JBT（arrival 观测）不带 media_frame，
+                    // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
+                    if (jb_trace) {
+                        log_trace_fmt("JBF seq={} media={} ts={} ssrc=0x{:08X}",
+                            sequence, media_frame, timestamp, ssrc);
+                    }
+                    push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
+                        playout_store, payload_type, drop_ppm, injected);
                 },
                 exact_payload);
             !started) {
@@ -1527,6 +1538,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.packet_ms = packet_ms;
         po.anchored = playout_store_->seeded();
         po.play_sequence = playout_store_->play_sequence();
+        po.frontier = playout_store_->frontier();
+        po.media_frontier = playout_store_->media_frontier();
         po.epoch = playout_store_->epoch();
         po.lead_slots = playout_store_->lead_slots();
         po.lead_ms = static_cast<double>(playout_store_->lead_frames()) * 1000.0

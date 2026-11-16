@@ -766,6 +766,7 @@ TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
                   aqua::net::kRtpPayloadTypePcm, payload_for(70000), 1),
         aqua::net::PacketStorePushResult::Accepted);
     EXPECT_EQ(c->frontier(), 70000u);
+    EXPECT_EQ(c->media_frontier(), 70000ull * kFrameCount);
     std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
     (void)c->pull(out, 0); // 锚定并播出槽 70000
     EXPECT_EQ(c->play_sequence(), 70001u);
@@ -776,6 +777,7 @@ TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
                   aqua::net::kRtpPayloadTypePcm, payload_for(110000), 2),
         aqua::net::PacketStorePushResult::OutOfWindow);
     EXPECT_EQ(c->frontier(), 110000u) << "u64 直通：110000 不应被重扩展成 44464";
+    EXPECT_EQ(c->media_frontier(), 70000ull * kFrameCount) << "越窗拒绝不推进 exact media 前沿";
     EXPECT_EQ(c->reanchor_count(), 0u);
     EXPECT_EQ(c->play_sequence(), 70001u);
     const auto r = c->pull(out, 0); // 播放头照常推进，空洞出静音
@@ -802,12 +804,14 @@ TEST(PlayoutControllerTest, U64PushStoresExactMediaAndFullMetadata)
     EXPECT_EQ(pulled.packet.timestamp, 1234u);
     EXPECT_EQ(pulled.packet.ssrc, 0xABCDu);
     EXPECT_EQ(pulled.packet.raw_sequence, 4u); // wire 诊断 = u16 截断
+    EXPECT_EQ(c->media_frontier(), kMediaFrame);
 
-    // u16 旧路径行为不变：media_frame 默认 0。
+    // u16 旧路径行为不变：media_frame 默认 0，也不推进 media 前沿。
     push_audio(*c, 5);
     const auto legacy = c->pull_sequence(5);
     ASSERT_EQ(legacy.kind, aqua::net::PacketStorePullKind::Packet);
     EXPECT_EQ(legacy.packet.media_frame, 0u);
+    EXPECT_EQ(c->media_frontier(), kMediaFrame);
 }
 
 // 连续流跨 65535→65536：u64 天然不需要 wrap 处理，播放/拒绝路径与 u16 语义一致。

@@ -161,6 +161,14 @@ public:
     // "刚被回收"的陈旧值——调用方只把它当 clamp/诊断参考，不当强一致真值。
     [[nodiscard]] std::optional<std::uint64_t> first_available() const noexcept;
 
+    // P1.0a 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
+    // 0 = 从未观测（u16 旧路径不推进它）。生产者写、诊断线程读，relaxed 原子。
+    // 只供观测：media_frame/F 与扩展序号前沿对账，播放策略不消费（P1.1a 才用）。
+    [[nodiscard]] std::uint64_t media_frontier() const noexcept
+    {
+        return media_frontier_.load(std::memory_order_relaxed);
+    }
+
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.
     void reset() noexcept;
@@ -208,6 +216,9 @@ private:
     // packets and to reclaim only slots already behind the playout floor.
     std::atomic<bool> have_play_floor_ { false };
     std::atomic<std::uint64_t> play_floor_ { 0 };
+
+    // P1.0a 诊断观测量（生产者单写者推进，诊断线程 relaxed 读）。
+    std::atomic<std::uint64_t> media_frontier_ { 0 };
 };
 
 } // namespace aqua::net

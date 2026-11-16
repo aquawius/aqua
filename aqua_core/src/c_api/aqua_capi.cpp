@@ -497,7 +497,8 @@ int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* 
         out->decode_mean_us = po.decode_mean_us;
         out->decode_p99_us = po.decode_p99_us;
         out->play_sequence = po.play_sequence;
-        out->highest_received_sequence = 0;
+        out->highest_received_sequence = po.frontier;
+        out->media_frontier = po.media_frontier;
         out->underrun_events = po.missing_slots;
         out->underrun_frames = po.pull_silence_frames;
         out->max_consecutive_underrun_slots = 0;
@@ -778,7 +779,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
         out->jitter_buffer.splice_events = 0;
         out->jitter_buffer.lead_slots = po.lead_slots;
         out->jitter_buffer.play_sequence = po.play_sequence;
-        out->jitter_buffer.highest_received_sequence = 0;
+        out->jitter_buffer.highest_received_sequence = po.frontier;
         out->jitter_buffer.consecutive_silence_frames = 0;
         out->jitter_buffer.max_silence_run_frames = 0;
         out->jitter_buffer.episode_state = 0;

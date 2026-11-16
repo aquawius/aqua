@@ -681,7 +681,7 @@ int aqua_client_get_playback_diag(const aqua_client_t* client, aqua_client_playb
 // 契约同 ledger/state/stream/net：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 时间量（ms）跨 JNI 用微秒；比值（water_level / ratio / duty / rate_ratio）放大 1e6
 // 保精度——它们经常是 0.003 这种量级，整数化会归零。
-#define AQUA_JB_DIAG_FIELD_COUNT 61
+#define AQUA_JB_DIAG_FIELD_COUNT 62
 
 typedef struct {
     uint32_t field_count; // = AQUA_JB_DIAG_FIELD_COUNT
@@ -746,6 +746,9 @@ typedef struct {
     uint64_t push_rejected_sanity; // 因合理性检查拒收
     uint64_t late_useful_packets; // 迟到但落在 conceal 窗口内（本可用）
     uint64_t reanchor_target_sequence; // 待应用重锚目标序列（无 = 0）
+    // P1.0a：已接受 u64 包的最大 media_frame（relative exact media）。
+    // media_frontier/F 与 highest_received_sequence 对账；0 = 从未观测。
+    uint64_t media_frontier;
 } aqua_client_jb_diag_t;
 
 int aqua_client_get_jb_diag(const aqua_client_t* client, aqua_client_jb_diag_t* out);

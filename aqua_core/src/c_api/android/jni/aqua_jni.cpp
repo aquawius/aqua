@@ -610,7 +610,7 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_jb_diag(client, &jb) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 61,
+    static_assert(AQUA_JB_DIAG_FIELD_COUNT == 62,
         "加字段后需同步本函数、Kotlin AquaJbDiag 的解码与 AQUA_JB_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_JB_DIAG_FIELD_COUNT);
     const auto us = [](double ms) { return static_cast<jlong>(ms * 1000.0); };      // ms → µs
@@ -672,6 +672,13 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(jb.reanchor_sanity_rejections),
         static_cast<jlong>(jb.last_reanchor_sequence),
         static_cast<jlong>(jb.reanchor_pending),
+        // [56..60] 此前漏扁平化（Kotlin 恒读 0）；P1.0a 补齐。
+        static_cast<jlong>(jb.push_rejected_slot_busy),
+        static_cast<jlong>(jb.push_rejected_invalid),
+        static_cast<jlong>(jb.push_rejected_sanity),
+        static_cast<jlong>(jb.late_useful_packets),
+        static_cast<jlong>(jb.reanchor_target_sequence),
+        static_cast<jlong>(jb.media_frontier), // [61] P1.0a
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {
