@@ -242,3 +242,31 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     红证据：legacy 自由前进 state=Content≠SourceSilence、P 跑偏。
   - 全量 ctest **753/753 ×3**（750 + 新增 3），0 disabled；u16 回归 + P0.6b/c 边界全保持
     （SourceSilenceDoesNotTriggerDeficit 绿）。P0.6a/b/c 与 apply_pending_reanchor 仍未动；T 不降。
+- **Phase 3（代码落地，提交待回填）**：DropToTarget + 卡死 vs dip + hold_cap/OOW 退出改造
+  （设计 §5.4/§9 点 4）。
+  - `PlayoutState` 加 `DropToTarget`；`drop_events_/drop_frames_` 计数 + accessor，
+    `result.drop_frames/fast_start`。
+  - **DropToTarget 动作**：`P=clamp(H−T, first_available_media, H)`（fam≤H−F<H 天然不落 H；
+    可用内容<T 落最早可用 + fast_start，depth<T）；`reanchor_play_floor_to(k)` +
+    `reanchor_to_media(P,k)`（真跳变 epoch++）；清槽淡入；`started_` 保持 true（fast_start
+    立即开播，不回 prefill）；drop 拍输出静音淡入、下一拍 Content 从落点开播。
+  - **触发**（仅 u64）：Starved 几何下 OOW（consecutive_out_of_window_>0）/ 卡死
+    （late_fraction_pct_>50 && fill_growing_）/ hold_cap 超时 → DropToTarget（**取代 Phase 1
+    的 legacy 自由前进**，设计 §5.2）；高水位 BL>T+max(10ms,arrival_gap_p99) 持续≥2拍 →
+    DropToTarget。瞬时 dip（late 分数低）→ Starved hold 不跳。
+  - **信号发布**（P0.6c 口径复用，检测逻辑不变）：`update_late_deficit` 发布
+    `late_fraction_pct_`（窗内 late×100/count，样本不足=0）+ `fill_growing_`（conceal_loss
+    窗内增量）；`update_target` 发布 `arrival_gap_p99_ms_`。push 写、pull 读。
+  - **双跑遮蔽（重要）**：卡死判据与 P0.6c fraction_fire 同信号，P0.6c push strand 先投递
+    backward reanchor、pull 入口先应用 → 遮蔽 DropToTarget。卡死→DropToTarget 的隔离验证
+    在 **Phase 5 移除 P0.6b/c 后**（届时卡死唯一出口 DropToTarget）。Phase 3 测试断言
+    "信号喂入 + 恢复发生（drop 或 reanchor）"。
+  - **范围决策**：drop_policy v0 仅 jump（drain 旋钮推迟）；渲染断流保留现有 P0.3
+    stream_restart 路径（Phase 4 Resync/设备切换再精确化 u64 H−T），不在 Phase 3 重写。
+  - 五条红→绿测试：高水位 P=H−T 精确 depth==T；clamp H−T<first_available 落最早可用
+    fast_start depth<T；hold_cap 超时→DropToTarget；OOW 退出→DropToTarget；卡死 vs dip
+    （dip hold P 不动零 drop / 卡死信号>0.5+恢复）。红证据：legacy 无 drop/自由前进。
+    **U64PushLargeGap 回归更新**：第二拍 OOW 后从 legacy 自由前进改为 DropToTarget（u64
+    OOW 退出被取代的行为；OOW 映射核心断言保留，drop 与 reanchor 分开计数）。
+  - 全量 ctest **758/758 ×3**（753 + 新增 5），0 disabled；aqua_playout_tests 208 绿
+    （u16 回归 + P0.6b/c 边界全保持）。P0.6a/b/c firing 与 apply_pending_reanchor 未动；T 不降。

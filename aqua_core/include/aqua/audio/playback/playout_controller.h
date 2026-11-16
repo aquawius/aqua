@@ -63,6 +63,7 @@ enum class PlayoutState : std::uint8_t {
     Conceal,      // Content 子态：已知洞 P<m 且 H>P，帧粒度掩盖继续前进
     Starved,      // 前沿无内容 H≤P（无 marker/OOW）：hold，P 完全不动
     SourceSilence, // marker 确认源静默：P 随 marker ratchet 单调前进（不是 hold）
+    DropToTarget, // 高水位/OOW/卡死/hold 超时：P=clamp(H−T,first_available,H) 淡入
 };
 
 struct PlayoutPullResult {
@@ -96,6 +97,9 @@ struct PlayoutPullResult {
     bool holding = false;
     // P1.1b：本拍的 Recover 状态（holding 仍只表 prefill；Starved hold 看 state）。
     PlayoutState state = PlayoutState::Prebuffer;
+    // P1.1b Phase 3：本拍 DropToTarget 跳过的帧数（0=非 drop 拍）；可用内容<T 落最早可用。
+    std::uint64_t drop_frames = 0;
+    bool fast_start = false;
 };
 
 class PlayoutController final {
@@ -196,6 +200,20 @@ public:
     [[nodiscard]] std::uint64_t forward_jumps() const noexcept
     {
         return forward_jumps_.load(std::memory_order_relaxed);
+    }
+    // P1.1b Phase 3：DropToTarget 事件数 / 累计跳过帧数（与网络缺口重锚分开计数）。
+    [[nodiscard]] std::uint64_t drop_events() const noexcept
+    {
+        return drop_events_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t drop_frames() const noexcept
+    {
+        return drop_frames_.load(std::memory_order_relaxed);
+    }
+    // P1.1b Phase 3：P0.6c 窗内 late 分数（0–100，样本不足=0），供卡死判据/诊断。
+    [[nodiscard]] std::uint32_t late_fraction_pct() const noexcept
+    {
+        return late_fraction_pct_.load(std::memory_order_relaxed);
     }
     // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
     // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
@@ -465,6 +483,10 @@ private:
     std::size_t late_win_head_ = 0;
     std::size_t late_win_count_ = 0;
     std::uint32_t late_win_lates_ = 0;
+    // P1.1b Phase 3：把 P0.6c 窗内 late 分数 / fill 增长发布给 pull 线程做卡死判据
+    //（push strand 写、pull 读；复用 P0.6c 口径，检测逻辑不变）。分数 0–100，样本不足=0。
+    std::atomic<std::uint32_t> late_fraction_pct_ { 0 };
+    std::atomic<bool> fill_growing_ { false };
     // P0.6c：触发源区分（投递成功才计；钉死 deficit vs consecutive vs fraction）。
     std::atomic<std::uint64_t> reanchor_deficit_posts_ { 0 };
     std::atomic<std::uint64_t> reanchor_consecutive_posts_ { 0 };
@@ -486,6 +508,10 @@ private:
     // Starved hold 累计交付的静音帧；>= hold_cap_frames() 后退出 hold 走 legacy 自由
     // 前进（Phase 3 改 DropToTarget）。有内容/源静默/prefill 时清零（新饥饿 episode）。
     std::uint64_t hold_frames_ = 0;
+    // P1.1b Phase 3：高水位（BL>T+high_water）连续拍数（≥2 触发 DropToTarget）；
+    // 最近一次 drop 是否因可用内容<T 落最早可用（fast_start）。
+    std::uint32_t high_water_beats_ = 0;
+    bool fast_start_ = false;
     std::vector<std::byte> current_slot_;
     bool current_slot_valid_ = false;
     SlotKind current_slot_kind_ = SlotKind::Missing;
@@ -507,6 +533,9 @@ private:
     std::atomic<std::uint64_t> start_lead_frames_ { 0 };
     std::atomic<std::uint64_t> start_skip_frames_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
+    // P1.1b Phase 3：DropToTarget 计数（消费者写、任意线程读）。
+    std::atomic<std::uint64_t> drop_events_ { 0 };
+    std::atomic<std::uint64_t> drop_frames_ { 0 };
     std::atomic<std::uint32_t> fill_slots_ { 0 };
     std::vector<std::byte> previous_slot_;
     bool previous_slot_valid_ = false;
@@ -522,6 +551,9 @@ private:
     // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
     // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
     std::atomic<double> target_floor_ms_ { 0.0 };
+    // P1.1b Phase 3：实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
+    // pull 读，做 DropToTarget 高水位判据 high_water=max(10ms, p99)。
+    std::atomic<double> arrival_gap_p99_ms_ { -1.0 };
     // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数（P0.3）。
     std::atomic<std::uint64_t> render_gap_threshold_ns_ { 0 };
     std::atomic<std::uint64_t> render_gap_events_ { 0 };

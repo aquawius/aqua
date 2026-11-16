@@ -351,6 +351,11 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         fraction_fire = late_win_count_ >= kLateWinMinSamples
             && late_win_lates_ * 2 > late_win_count_ // late 分数 > 0.5
             && starving && fill_growing;
+        // P1.1b Phase 3：发布窗内 late 分数 / fill 增长给 pull 线程卡死判据（P0.6c 口径复用）。
+        late_fraction_pct_.store(late_win_count_ >= kLateWinMinSamples
+                ? late_win_lates_ * 100 / late_win_count_ : 0u,
+            std::memory_order_relaxed);
+        fill_growing_.store(fill_growing, std::memory_order_relaxed);
     }
 
     const bool deficit_fire = late_deficit_ >= 50;
@@ -500,6 +505,8 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
 
 void PlayoutController::update_target(const TargetInput& input, std::uint64_t now_ns) noexcept
 {
+    // P1.1b Phase 3：发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
+    arrival_gap_p99_ms_.store(input.arrival_gap_p99_ms, std::memory_order_relaxed);
     // P0.5 快攻：网络丢包（loss_events）立即抬 T 一槽，绕过 5s 慢评估门。源断档
     // 不计入 loss_events（marker 权威分类后只剩真丢包），永不抬 T——否则切歌/暂停
     // 会把延迟越抬越高。慢放仍由下面的 5s 评估在干净窗口后逐步回落。
@@ -1049,21 +1056,27 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         started_ = true;
     }
 
-    // P1.1b：前沿无内容（H≤P）时的 Recover 分支（仅 u64 exact；u16 槽基冻结，P0.6b/c
-    // 边界依赖 stall 期 P 自由前进）。SourceSilence（marker 确认）P 随 marker ratchet 单调
-    // 前进；Starved（无 marker/OOW）hold P 不动。BL>0（H>P）不进此分支 → Content（marker
-    // 也不 ratchet，避免有声时拨头跳变）。设计 §2/§3。
+    // P1.1b Recover 状态机（仅 u64 exact；u16 槽基冻结，P0.6b/c 边界依赖 stall 期 P
+    // 自由前进）。设计 §2/§3/§5.4：SourceSilence ratchet / Starved hold / DropToTarget。
     const bool frontier_empty = u64_media && started_
         && content_head <= clock_.media_frames();
     const bool src_silence = source_silence_.load(std::memory_order_relaxed);
-    const bool starved = frontier_empty && !src_silence
-        && consecutive_out_of_window_.load(std::memory_order_relaxed) == 0;
+    const auto t_frames = static_cast<std::uint64_t>(
+        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+    const auto p_entry = clock_.media_frames();
+    const auto bl = content_head > p_entry ? content_head - p_entry : 0ull;
+    // 高水位：BL > T + max(10ms, arrival_gap_p99)，持续≥2拍 → DropToTarget（避免单拍误判）。
+    const auto high_water_ms = std::max(10.0, arrival_gap_p99_ms_.load(std::memory_order_relaxed));
+    const auto high_water_frames = static_cast<std::uint64_t>(
+        high_water_ms * static_cast<double>(sample_rate_) / 1000.0);
+    const bool high_water = u64_media && started_ && bl > t_frames + high_water_frames;
+    high_water_beats_ = high_water ? high_water_beats_ + 1 : 0;
+
     bool hold_beat = false;
-    bool ss_beat = false; // SourceSilence ratchet 拍：P 由状态机声明前进，豁免 forward_jumps
+    bool ss_beat = false;   // SourceSilence ratchet 拍（P 声明前进，豁免 forward_jumps）
+    bool drop_beat = false; // DropToTarget 拍（P 声明跳变，豁免 forward_jumps）
     if (frontier_empty && src_silence && source_clock_ != nullptr) {
         const auto sc = source_clock_->snapshot();
-        const auto t_frames = static_cast<std::uint64_t>(
-            current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
         // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动，设计 §3）。
         const bool marker_lost = now_ns != 0 && sc.marker_arrival_ns != 0
             && now_ns > sc.marker_arrival_ns
@@ -1072,6 +1085,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             if (hold_frames_ < hold_cap_frames()) {
                 hold_beat = true;
                 hold_frames_ += complete_frames;
+            } else {
+                drop_beat = true; // hold 预算耗尽兜底
             }
         } else {
             ss_beat = true;
@@ -1086,36 +1101,75 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 }
             }
             const std::uint64_t target = s_est >= t_frames ? s_est - t_frames : 0ull;
-            const std::uint64_t p_now = clock_.media_frames();
-            if (target > p_now) { // 单调只前进、不回拨（回拨会让已输出时间线倒流）
+            if (target > p_entry) { // 单调只前进、不回拨（回拨会让已输出时间线倒流）
                 const auto k = target / frame_count_;
-                store_->reanchor_play_floor_to(k); // floor 同步（设计 §9 点 3，否则 pull(k) 落 floor 前）
+                store_->reanchor_play_floor_to(k); // floor 同步（设计 §9 点 3）
                 clock_.jump_to_media(target, k);   // ratchet 非时间线断裂：不 bump epoch
                 current_slot_valid_ = false;       // m 由恢复后 load_next_slot 喂真实值
             }
         }
-    } else if (starved) {
-        if (hold_frames_ < hold_cap_frames()) {
+    } else if (frontier_empty && !src_silence) {
+        // Starved 几何（无 marker）：卡死/OOW/hold 超时 → DropToTarget；瞬时 dip → hold。
+        const bool oow = consecutive_out_of_window_.load(std::memory_order_relaxed) != 0;
+        const bool stuck = late_fraction_pct_.load(std::memory_order_relaxed) > 50
+            && fill_growing_.load(std::memory_order_relaxed);
+        if (oow || stuck || hold_frames_ >= hold_cap_frames()) {
+            drop_beat = true; // 退出改 DropToTarget（不 legacy 自由前进，设计 §5.2/§9）
+        } else {
             hold_beat = true;
             hold_frames_ += complete_frames;
         }
-        // 预算耗尽：hold_frames_ 保持饱和，本拍与后续 Starved 拍走 legacy 自由前进。
+    } else if (high_water_beats_ >= 2) {
+        drop_beat = true; // 高水位积压 → DropToTarget
     } else {
         hold_frames_ = 0; // 有内容/源静默无观测器/prefill：下次饥饿是新 episode
     }
     bool concealed_hole = false;
+    fast_start_ = false;
+    result.drop_frames = 0;
+    result.fast_start = false;
+
+    // DropToTarget 动作（设计 §5.4）：P=clamp(H−T, first_available_media, H)，永远减 T
+    // 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
+    if (drop_beat) {
+        hold_frames_ = 0;
+        std::uint64_t p_target = content_head >= t_frames ? content_head - t_frames : 0ull;
+        if (const auto fam = store_->first_available_media(); fam && p_target < *fam) {
+            p_target = *fam; // clamp 到最早可用（fam≤H−F<H，天然不落 H）
+        }
+        if (p_target > content_head) {
+            p_target = content_head;
+        }
+        const auto k = p_target / frame_count_;
+        store_->reanchor_play_floor_to(k);
+        clock_.reanchor_to_media(p_target, k); // 真跳变（丢音频）：epoch++
+        current_slot_valid_ = false;
+        current_slot_arrival_ns_ = 0;
+        continuity_pending_ = true;
+        std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
+        const auto depth = content_head > p_target ? content_head - p_target : 0ull;
+        fast_start_ = depth < t_frames; // 可用内容<T → 立即开播（不 prefill）
+        const auto jumped = p_target > p_entry ? p_target - p_entry : p_entry - p_target;
+        drop_events_.fetch_add(1, std::memory_order_relaxed);
+        drop_frames_.fetch_add(jumped, std::memory_order_relaxed);
+        result.drop_frames = jumped;
+        result.fast_start = fast_start_;
+        consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+        consecutive_plc_ = 0;
+        // started_ 保持 true：drop 后立即播（fast_start），不回 prefill 等 T。
+    }
 
     std::uint32_t produced = 0;
-    if (hold_beat || ss_beat) {
-        // P 冻结（hold）或 ratchet 前进（ss）：不 pull、不推进解码器，输出静音；
-        // 静音之后回到真实音频从 0 淡入（与 Missing 同语义）。
+    if (hold_beat || ss_beat || drop_beat) {
+        // hold（P 冻结）/ss（ratchet 前进）/drop（跳变落点）：本拍不 pull、不推进解码器，
+        // 输出静音淡入；drop 落点 P 本拍可观测，下一拍 Content 从落点开播（fast_start）。
         result.silence_frames = fill_silence(output, complete_frames);
         produced = complete_frames;
         current_slot_valid_ = false;
         continuity_pending_ = true;
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     }
-    while (!hold_beat && !ss_beat && produced < complete_frames) {
+    while (!hold_beat && !ss_beat && !drop_beat && produced < complete_frames) {
         // 需要新包：当前包无效，或 P 已到/越当前包尾（m+F）。
         if (!current_slot_valid_
             || clock_.media_frames() >= clock_.packet_start() + frame_count_) {
@@ -1277,20 +1331,22 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
-    // P1.1b：hold（P 不动）/SourceSilence ratchet（P 声明前进）拍交付静音帧，判据豁免
-    // （设计 §9 改动点 1）。
-    if (!started_now && !hold_beat && !ss_beat) {
+    // P1.1b：hold（P 不动）/SourceSilence ratchet/DropToTarget（P 声明前进/跳变）拍
+    // 交付静音或跳变后内容，判据豁免（设计 §9 改动点 1）。
+    if (!started_now && !hold_beat && !ss_beat && !drop_beat) {
         const auto frames_after = clock_.media_frames();
         if (frames_after - media_before != produced) {
             forward_jumps_.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
-    // P1.1b：本拍 Recover 状态分类（SourceSilence ratchet 优先；Starved 含 marker 丢失
-    // 转 hold；Conceal 是 Content 子态）。
-    if (ss_beat) {
+    // P1.1b：本拍 Recover 状态分类（DropToTarget 跳变优先；SourceSilence ratchet；
+    // Starved 含 marker 丢失转 hold；Conceal 是 Content 子态）。
+    if (drop_beat) {
+        state_ = PlayoutState::DropToTarget;
+    } else if (ss_beat) {
         state_ = PlayoutState::SourceSilence;
-    } else if (hold_beat || starved) {
+    } else if (hold_beat) {
         state_ = PlayoutState::Starved;
     } else if (concealed_hole) {
         state_ = PlayoutState::Conceal;
@@ -1448,6 +1504,12 @@ void PlayoutController::reset() noexcept
     start_lead_frames_.store(0, std::memory_order_relaxed);
     start_skip_frames_.store(0, std::memory_order_relaxed);
     forward_jumps_.store(0, std::memory_order_relaxed);
+    drop_events_.store(0, std::memory_order_relaxed);
+    drop_frames_.store(0, std::memory_order_relaxed);
+    high_water_beats_ = 0;
+    fast_start_ = false;
+    late_fraction_pct_.store(0, std::memory_order_relaxed);
+    fill_growing_.store(false, std::memory_order_relaxed);
     lead_samples_.store(0, std::memory_order_relaxed);
     lead_over_double_target_.store(0, std::memory_order_relaxed);
     plc_slots_.store(0, std::memory_order_relaxed);

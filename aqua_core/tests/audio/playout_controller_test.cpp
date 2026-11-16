@@ -783,10 +783,14 @@ TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
     EXPECT_EQ(c->media_frontier(), 70000ull * kFrameCount) << "越窗拒绝不推进 exact media 前沿";
     EXPECT_EQ(c->reanchor_count(), 0u);
     EXPECT_EQ(c->play_sequence(), 70001u);
-    const auto r = c->pull(out, 0); // 播放头照常推进，空洞出静音
+    // P1.1b Phase 3：OOW 退出走 DropToTarget（取代 legacy 自由前进，设计 §5.2/§9）。
+    // T=0（make_controller）→ P=H−T=H，drop 落点 k 不变；drop 不是网络缺口重锚。
+    const auto r = c->pull(out, 0);
     EXPECT_EQ(r.silence_frames, kFrameCount);
-    EXPECT_EQ(r.missing_slots, 1u);
-    EXPECT_EQ(c->play_sequence(), 70002u);
+    EXPECT_EQ(r.state, PlayoutState::DropToTarget);
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->play_sequence(), 70001u);
+    EXPECT_EQ(c->reanchor_count(), 0u) << "drop 与网络缺口重锚分开计数";
 }
 
 // exact relative media + 完整元数据必须经 u64 重载原样入库：生产路径走完整
@@ -1451,12 +1455,12 @@ constexpr std::uint64_t kMarkerPeriodNs = 100'000'000ull; // CLOCK_MARKER_THROTT
 constexpr std::uint64_t kMarkerFrames = 4800;             // 100ms × 48k
 constexpr std::uint64_t kSilenceT = 576;                  // T=6 槽×96
 
-std::unique_ptr<PlayoutController> make_silence_controller()
+std::unique_ptr<PlayoutController> make_silence_controller(double fill_ms = 0.0)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 6 * 2.0; // T=6 槽=576 帧
     policy.reanchor_after_rejects = 1000;
-    policy.pcm_fill_ms = 0.0;
+    policy.pcm_fill_ms = fill_ms;
     policy.late_reanchor_ms = 100.0;
     policy.restart_gap_ms = 10000; // 隔离 ratchet：禁渲染断流重锚干扰
     auto created = PlayoutController::create(55, kHoldF, kHoldFB, std::byte { 0 }, policy,
@@ -1593,4 +1597,195 @@ TEST(PlayoutControllerTest, SourceSilenceMarkerWithContentAheadStaysContent)
     EXPECT_EQ(c->state(), PlayoutState::Content) << "BL>0 走 Content（不 SourceSilence）";
     EXPECT_EQ(c->playhead_media(), 1632u) << "按消费前进 96，不 ratchet 到 marker−T=2424";
     EXPECT_EQ(c->reanchor_count(), 0u);
+}
+
+// ---- P1.1b Phase 3：DropToTarget（clamp 不落 H）+ 卡死 vs dip + hold_cap/OOW 退出 ----
+//
+// 设计 §5.4：P=clamp(H−T, first_available_media, H)（永远减 T，可用内容<T 落最早可用
+// +fast_start）；floor 推 P 槽、清槽淡入、drop_events/frames 计数。触发：高水位
+// (BL>T+max(10ms,p99)≥2拍)/OOW/卡死(late分数>0.5+fill增)/hold_cap 超时。瞬时 dip→hold。
+
+namespace {
+
+// 推 u64 对齐包并喂 tracker（可选）。
+void push_u64_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arr)
+{
+    const auto mf = s * kHoldF;
+    EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
+        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+}
+
+} // namespace
+
+// 高水位（BL>T+high_water 持续≥2拍）→ DropToTarget P=H−T（精确，不落 H），drop 计数。
+TEST(PlayoutControllerTest, DropToTargetHighWaterLandsExactDepthT)
+{
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_u64_aligned(*c, s, s + 1); // H=1152
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 1'000'000'000ull); // 开播 P=576，消费 96 → P=672
+    ASSERT_EQ(c->playhead_media(), 672u);
+    // 积压内容：seq12..40 → H=3936，BL=3264 > T+high_water(576+480=1056)。
+    for (std::uint64_t s = 12; s <= 40; ++s) {
+        push_u64_aligned(*c, s, 100 + s);
+    }
+    (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍（不 drop，需≥2）
+    EXPECT_EQ(c->drop_events(), 0u);
+    std::vector<std::byte> empty;
+    const auto r = c->pull(empty, 1'000'200'000ull); // 第 2 拍 → drop，空缓冲观测落点
+    EXPECT_EQ(c->state(), PlayoutState::DropToTarget);
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->playhead_media(), 3936u - kSilenceT) << "P=H−T=3360 精确（不落 H=3936）";
+    EXPECT_EQ(c->lead_frames(), kSilenceT) << "drop 后 depth==T";
+    EXPECT_GT(c->drop_frames(), 0u) << "计 drop_frames";
+    EXPECT_GT(r.drop_frames, 0u);
+    EXPECT_FALSE(r.fast_start) << "可用内容充足，非 fast_start";
+}
+
+// H−T < first_available_media：可用内容<T → 落最早可用 + fast_start（不落 H，depth<T）。
+TEST(PlayoutControllerTest, DropToTargetClampsToFirstAvailableFastStart)
+{
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 5; ++s) {
+        push_u64_aligned(*c, s, s + 1); // H=576==T → 开播 P=H−T=0（不跳槽，seq0 也被消费）
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    for (int i = 0; i < 6; ++i) {
+        (void)c->pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i) * 2'000'000ull);
+    }
+    ASSERT_EQ(c->playhead_media(), 576u); // 抽干 P=H_old=576，k0..k5 全消费（无陈旧 Ready）
+    // 只有 seq20（mf1920）在前方：H=2016，first_available=1920，H−T=1440<1920。
+    // 洞 1344<cap2400 → 不触发 P1.1a Missing 长洞跳（隔离 DropToTarget clamp）。
+    push_u64_aligned(*c, 20, 2);
+    (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍（BL=1440>1056）
+    std::vector<std::byte> empty;
+    const auto r = c->pull(empty, 1'000'200'000ull); // 第 2 拍 → drop
+    EXPECT_EQ(c->state(), PlayoutState::DropToTarget);
+    EXPECT_EQ(c->playhead_media(), 1920u) << "clamp 到 first_available=1920（H−T=1440 之前无内容）";
+    EXPECT_TRUE(r.fast_start) << "可用内容<T → fast_start";
+    EXPECT_EQ(c->lead_frames(), 96u) << "depth=H−P=96<T（不落 H=2016 depth0）";
+    EXPECT_EQ(c->drop_events(), 1u);
+}
+
+// hold_cap 超时 → DropToTarget（不再 legacy 自由前进）：P=H−T，drop 计数。
+TEST(PlayoutControllerTest, DropToTargetOnHoldCapTimeout)
+{
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_u64_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 0);
+    for (int i = 0; i < 5; ++i) {
+        (void)c->pull(out, 0);
+    }
+    ASSERT_EQ(c->playhead_media(), 1152u); // 抽干 P=H，Starved hold
+    // hold_cap=min(110−12−2,200)=96ms=4608 帧=48 拍。hold 到超时 → drop。
+    bool dropped = false;
+    for (int i = 0; i < 60 && !dropped; ++i) {
+        const auto r = c->pull(out, 0);
+        if (r.state == PlayoutState::DropToTarget) {
+            dropped = true;
+        }
+    }
+    EXPECT_TRUE(dropped) << "hold_cap 超时必须 DropToTarget（不 legacy 自由前进）";
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->playhead_media(), 1152u - kSilenceT) << "超时 drop P=H−T=576";
+}
+
+// producer OOW → DropToTarget（OOW 不再永远排除在外）：P=H−T，drop 计数。
+TEST(PlayoutControllerTest, DropToTargetOnProducerOutOfWindow)
+{
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_u64_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 0);
+    for (int i = 0; i < 5; ++i) {
+        (void)c->pull(out, 0);
+    }
+    ASSERT_EQ(c->playhead_media(), 1152u);
+    // 远前方包越窗（floor≈12，capacity55 → seq100 OOW），consecutive_out_of_window_>0。
+    EXPECT_EQ(c->push(100ull, 9600ull, 9600u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  hold_payload(100), 200),
+        aqua::net::PacketStorePushResult::OutOfWindow);
+    std::vector<std::byte> empty;
+    const auto r = c->pull(empty, 0);
+    EXPECT_EQ(c->state(), PlayoutState::DropToTarget) << "OOW 退出走 DropToTarget";
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->playhead_media(), 1152u - kSilenceT) << "OOW drop P=H−T=576";
+}
+
+// 卡死（late分数>0.5 + fill增长）→ DropToTarget；瞬时 dip（late分数低）→ Starved hold 不跳。
+TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
+{
+    // dip：无 late（分数 0）→ hold，P 不动，不 drop。
+    {
+        auto c = make_silence_controller(50.0);
+        ASSERT_NE(c, nullptr);
+        for (std::uint64_t s = 0; s <= 11; ++s) {
+            push_u64_aligned(*c, s, s + 1);
+        }
+        std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+        (void)c->pull(out, 0);
+        for (int i = 0; i < 5; ++i) {
+            (void)c->pull(out, 0);
+        }
+        const auto p0 = c->playhead_media();
+        for (int i = 0; i < 5; ++i) {
+            const auto r = c->pull(out, 0);
+            EXPECT_EQ(r.state, PlayoutState::Starved) << "瞬时 dip 继续 hold";
+            EXPECT_EQ(c->playhead_media(), p0) << "dip P 不动";
+        }
+        EXPECT_EQ(c->drop_events(), 0u) << "dip 不 drop";
+    }
+    // 卡死：构造 late分数>0.5 + fill增长 → 状态机卡死判据触发恢复。
+    // 注意（双跑过渡）：卡死判据与 P0.6c fraction_fire 同信号，P0.6c 在 push strand 先
+    // 投递 backward reanchor、pull 入口先应用 → 可能遮蔽 DropToTarget。故此处断言"信号已
+    // 喂入 + 恢复发生（drop 或 reanchor）"；DropToTarget 对卡死的隔离验证在 Phase 5
+    // 移除 P0.6b/c 后（届时卡死唯一出口是 DropToTarget）。
+    {
+        auto c = make_silence_controller(50.0); // fill on
+        ASSERT_NE(c, nullptr);
+        // 建线并抽干，期间缺槽 fill 抬 conceal_loss（fill_growing 窗内增量）。
+        for (std::uint64_t s = 0; s <= 11; ++s) {
+            if (s == 8) {
+                continue; // seq8 缺 → 先播 seq6/7 真实槽再 fill（previous_slot_valid）
+            }
+            push_u64_aligned(*c, s, s + 1);
+        }
+        std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+        std::uint64_t now = 1'000'000'000ull;
+        (void)c->pull(out, now);
+        for (int i = 0; i < 6; ++i) {
+            now += 2'000'000ull;
+            (void)c->pull(out, now); // 抽干（seq8 fill → conceal_loss 增长）
+        }
+        ASSERT_GT(c->conceal_loss_slots(), 0u) << "构造：fill 发生";
+        const auto reanc_before = c->reanchor_count();
+        // 大量 Late（落后 playhead）+ 少量 Accepted → late分数>0.5（喂 P0.6c 窗）。
+        const auto ph = c->play_sequence();
+        bool fraction_high = false;
+        for (int i = 0; i < 60; ++i) {
+            now += 2'000'000ull;
+            const auto seq = (i % 4 == 3) ? ph + 1 : ph - 1 - (i % 3);
+            (void)c->push(seq, seq * kHoldF, static_cast<std::uint32_t>(seq * kHoldF), 0x1u,
+                aqua::net::kRtpPayloadTypePcm, hold_payload(seq), now);
+            (void)c->pull(out, now);
+            if (c->late_fraction_pct() > 50) {
+                fraction_high = true;
+            }
+        }
+        EXPECT_TRUE(fraction_high) << "构造：late 分数>0.5 已喂入状态机判据";
+        EXPECT_TRUE(c->drop_events() > 0 || c->reanchor_count() > reanc_before)
+            << "卡死（late分数>0.5+fill增）必须恢复（DropToTarget 或双跑期 P0.6c reanchor）";
+    }
 }
