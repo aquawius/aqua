@@ -238,6 +238,13 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     }
     reanchor_target_.store(extended, std::memory_order_relaxed);
     reanchor_request_.store(static_cast<std::uint8_t>(reason), std::memory_order_release);
+    if (reason == PlayoutReanchorReason::LateBurst) {
+        reanchor_consecutive_posts_.fetch_add(1, std::memory_order_relaxed);
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+        log_debug_fmt("late reanchor posted: source=consecutive target={} consecutive_late={}",
+            extended, consecutive_late_.load(std::memory_order_relaxed));
+#endif
+    }
     return result;
 }
 
@@ -277,25 +284,68 @@ void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
 
 void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival_ns) noexcept
 {
-    // late_reanchor_ms<=0 = 关闭后退重锚（A/B / 压力测试）；deficit 检测同属后退
+    // late_reanchor_ms<=0 = 关闭后退重锚（A/B / 压力测试）；deficit/分数窗同属后退
     // 重锚，尊重同一开关。
     if (policy_.config().late_reanchor_ms <= 0.0) {
         return;
     }
-    // Accepted 渐衰（-3）而非清零：穿插的 Accepted 不再 defeat 卡死检测。
-    if (accepted) {
-        late_deficit_ = late_deficit_ > 3 ? late_deficit_ - 3 : 0;
-    } else {
-        ++late_deficit_;
-    }
-    if (late_deficit_ < 50) {
-        return;
-    }
-    // buffer 低于 target 才是卡死（playhead 跑前、内容落在后面）;buffer 充足不触发。
     const auto lead = published_lead_frames_.load(std::memory_order_relaxed);
     const auto target_frames = static_cast<std::uint64_t>(
         current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
-    if (lead >= target_frames) {
+    const bool starving = lead < target_frames;
+
+    // P0.6c：Accepted 渐衰（-3）只在 lead>=target（健康）时生效。卡死态（lead<target）
+    // 不让穿插 Accepted 抵掉信号——3:1 锁相下旧算法 3-3×1=0 恒不触发（p10a 30s 盲区）。
+    if (accepted) {
+        if (!starving) {
+            late_deficit_ = late_deficit_ > 3 ? late_deficit_ - 3 : 0;
+        }
+    } else {
+        ++late_deficit_;
+    }
+
+    // P0.6c：late 分数滑动窗（主判据）。arrival_ns==0（部分单测）不进窗，避免 u64 下溢。
+    bool fraction_fire = false;
+    if (arrival_ns != 0) {
+        while (late_win_count_ > 0) {
+            const std::size_t tail = (late_win_head_ + kLateWinCap - late_win_count_) % kLateWinCap;
+            if (arrival_ns - late_win_ns_[tail] <= kLateFractionWindowNs) {
+                break;
+            }
+            if (late_win_late_[tail]) {
+                --late_win_lates_;
+            }
+            --late_win_count_;
+        }
+        if (late_win_count_ == kLateWinCap) {
+            const std::size_t tail = (late_win_head_ + kLateWinCap - late_win_count_) % kLateWinCap;
+            if (late_win_late_[tail]) {
+                --late_win_lates_;
+            }
+            --late_win_count_;
+        }
+        if (late_win_count_ == 0) {
+            late_win_fill_base_ = fill_slots_.load(std::memory_order_relaxed);
+        }
+        late_win_ns_[late_win_head_] = arrival_ns;
+        late_win_late_[late_win_head_] = !accepted;
+        if (!accepted) {
+            ++late_win_lates_;
+        }
+        late_win_head_ = (late_win_head_ + 1) % kLateWinCap;
+        ++late_win_count_;
+        const bool fill_growing = fill_slots_.load(std::memory_order_relaxed) > late_win_fill_base_;
+        fraction_fire = late_win_count_ >= kLateWinMinSamples
+            && late_win_lates_ * 2 > late_win_count_ // late 分数 > 0.5
+            && starving && fill_growing;
+    }
+
+    const bool deficit_fire = late_deficit_ >= 50;
+    if (!deficit_fire && !fraction_fire) {
+        return;
+    }
+    // buffer 低于 target 才是卡死（playhead 跑前、内容落在后面）;buffer 充足不触发。
+    if (!starving) {
         return;
     }
     if (arrival_ns != 0 && late_rate_reanchor_ns_ != 0
@@ -305,11 +355,26 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     if (reanchor_request_.load(std::memory_order_relaxed) != 0) {
         return; // 已有挂起请求
     }
-    reanchor_target_.store(last_seen_extended_.load(std::memory_order_relaxed),
-        std::memory_order_relaxed);
+    const auto target = last_seen_extended_.load(std::memory_order_relaxed);
+    reanchor_target_.store(target, std::memory_order_relaxed);
     reanchor_request_.store(static_cast<std::uint8_t>(PlayoutReanchorReason::LateBurst),
         std::memory_order_release);
+    // 触发源区分：deficit 优先归因（旧信号），否则 fraction。
+    if (deficit_fire) {
+        reanchor_deficit_posts_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        reanchor_fraction_posts_.fetch_add(1, std::memory_order_relaxed);
+    }
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+    log_debug_fmt(
+        "late reanchor posted: source={} target={} lead_frames={} deficit={} frac={}/{}",
+        deficit_fire ? "deficit" : "fraction", target, lead, late_deficit_,
+        late_win_lates_, late_win_count_);
+#endif
     late_deficit_ = 0;
+    late_win_count_ = 0;
+    late_win_lates_ = 0;
+    late_win_head_ = 0;
     late_rate_reanchor_ns_ = arrival_ns;
 }
 
@@ -330,6 +395,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
                policy_.config().effective_cooldown_ms(
                    pull_interval_ewma_ms_.load(std::memory_order_relaxed)) * 1'000'000.0)) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+        reanchor_suppressed_cooldown_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -341,18 +407,28 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
         const auto target_packets = policy_.config().target_packets(packet_ms());
         target = seen >= target_packets ? seen - target_packets : 0ull;
-        // 落点 clamp 到最早实存可播包：seen−T 可能落在空洞/窗口之前，不能落一个
-        // 还没有数据的槽。first_available 是陈旧读参考，只用于 clamp。
-        if (const auto first = store_->first_available(); first && target < *first) {
-            target = *first;
+        // P0.6c：no_content（lead==0 / prefill）时 store 后方无存货，first_available
+        // clamp 会把落点抬到 >=playhead，使每次后退请求被压制（p10a 实测 42 次/15s）。
+        // 此时允许落在 seen-T 空洞：到达流在 seen 持续，T ms 内接上真实内容
+        //（reanchor→prefill）。buffer 有货的经典路径仍 clamp（保护既有边界）。
+        const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
+            || !started_;
+        if (!no_content) {
+            // 落点 clamp 到最早实存可播包：seen−T 可能落在空洞/窗口之前，不能落一个
+            // 还没有数据的槽。first_available 是陈旧读参考，只用于 clamp。
+            if (const auto first = store_->first_available(); first && target < *first) {
+                target = *first;
+            }
         }
         if (!clock_.seeded() || target >= clock_.sequence()) {
             reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+            reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
     } else if (clock_.seeded() && target <= clock_.sequence()) {
         // 去抖 2：前向重锚的目标必须在播放头之前方（或播放头尚未锚定）。
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+        reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -1092,6 +1168,15 @@ void PlayoutController::reset() noexcept
     accepted_slots_.store(0, std::memory_order_relaxed);
     late_deficit_ = 0;
     late_rate_reanchor_ns_ = 0;
+    late_win_head_ = 0;
+    late_win_count_ = 0;
+    late_win_lates_ = 0;
+    late_win_fill_base_ = 0;
+    reanchor_deficit_posts_.store(0, std::memory_order_relaxed);
+    reanchor_consecutive_posts_.store(0, std::memory_order_relaxed);
+    reanchor_fraction_posts_.store(0, std::memory_order_relaxed);
+    reanchor_suppressed_cooldown_.store(0, std::memory_order_relaxed);
+    reanchor_suppressed_gate_.store(0, std::memory_order_relaxed);
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
     last_loss_events_ = 0;

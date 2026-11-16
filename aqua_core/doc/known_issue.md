@@ -488,3 +488,45 @@ play 正常推进 338–342 槽/s；切换那秒少推进 19–23 槽（见下�
 
 **触发条件**：只有当"切换设备后延迟必须不变"成为明确需求时才动这两条。
 在此之前，本项按已知行为记录，不作为缺陷跟踪。
+
+## 35. 切歌锁相杂音：3:1 late:accepted 盲区 + no_content 落点压制（P0.6c 已修，治本待 P1.1）
+
+**现象（p10a e2e，2026-11-16，有线 PCM 2ms）。** 一次普通切歌瞬间形成持续杂音，
+`conceal_loss` 以 ≈360 槽/s 线性涨到 17466（≈45s），`lead=0` 全程；用户不动它，
+约 45s 后一次 `late_burst` 后退重锚自愈。极难触发（此前仅见过一次）。
+
+**机制（日志+代码双重测量，两个叠加缺陷）。** 切歌的源跳变（~4–5 槽）+ 一次
+16–24ms 到达 stall + transit 台阶 + 薄 T（12ms），把播放头送到领先到达流 ~3 槽。
+WASAPI 回调量化消费（每 ~8ms 跳 4 槽）× 平滑 2ms 到达 ⇒ 每周期 4 包落在
+P−3…P → **3 Late + 1 Accepted**，播放头消费 3 fill + 1 real 前进 4、流也前进 4，
+偏移守恒（`play−frontier` 在 −1…+3 振荡，是快照别名）。于是：
+
+1. **盲区（~30s）**：P0.6b 的 signed deficit = Late − 3×Accepted = 360 − 3×140 ≈ **−60/s**，
+   恒 0，检测器静默；旧 consecutive-Late 也被 140/s 的 Accepted 不断清零。
+2. **压制区（~15s）**：transit 继续爬 → 偏移漂出 3:1 → acc 跌破 120/s → deficit 转正、
+   以 ~4 次/s 投递后退请求；但 `apply_pending_reanchor` 的 `first_available` clamp 在
+   **lead=0（store 后方无存货）** 时把落点 `seen−T` 抬到 ≥playhead → `target>=playhead`
+   闸门压制，实测 `reanchor_suppressed` 15s 内 0→42。直到某一拍 store 全空
+   （`first_available=nullopt`）才放行 → 后退 12 槽痊愈。
+
+**口径教训。** diag 的 `T/D/R` 渲染中 D 是每拍（~1.24s）增量、R 才是速率；
+对账混用 D/R 会算出假的 acc（曾误得 acc=50/s、deficit +300/s）。store 的
+Accepted/Late 计数（`af_R − late_R`）才是检测器实际看到的量。
+
+**修复（P0.6c，单独提交）。**
+- 治盲区：300ms 滑动窗 `late/(late+accepted)>0.5` + `lead<target` + fill 增长 → 后退；
+  Accepted 的 −3 衰减只在 `lead>=target`（健康）时生效。
+- 治压制区：`no_content`（lead==0/prefill）时跳过 `first_available` clamp，允许落在
+  `seen−T` 空洞（到达流在 seen 持续，T ms 内接上真实内容）；保留 `target<playhead`，
+  经典有货路径不动。
+- 诊断：触发源计数 deficit/consecutive/fraction（`reanc_src`）+ 压制原因 cooldown/gate
+  （`supp`），进 po{} 快照。
+- 验证：红测试 A（3:1+lead0+空后方）/A2（clamp 压制隔离）红→绿；B（经典几何）/C（薄 lead
+  抖动）绿；6 边界 + SwitchStallStuck 全绿；全量 ctest 720/720。带 trace 重跑三阶段：
+  两次真实切歌 stall→自愈 **128ms / 153ms**（原 45s），`supp=0/0`，高速切歌段
+  conceal_loss 小步递增无持续 fill。
+
+**残留取舍。** P0.6c 仍是检测器止血：锁相偏移要靠窗口检测+后退重锚消除，过渡期播放头
+仍自由跑、不锁源时钟。治本是 P1.1a（采样级播放头）+ P1.1b（Recover 锁源时钟/hold/ratchet）
++ P1.2（PI），届时偏移根本无法锁相。重开条件：P1.1 落地后以正式状态机取代 P0.6b/c
+（边界测试由正式状态测试替代仍绿，非删）；或出现 fraction 窗仍漏判的新几何。

@@ -1559,6 +1559,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             / static_cast<double>(frame_count_);
         po.forward_jumps = playout_store_->forward_jumps();
         po.reanchor_count = playout_store_->reanchor_count();
+        po.reanchor_deficit_posts = playout_store_->reanchor_deficit_posts();
+        po.reanchor_consecutive_posts = playout_store_->reanchor_consecutive_posts();
+        po.reanchor_fraction_posts = playout_store_->reanchor_fraction_posts();
+        po.reanchor_suppressed_cooldown = playout_store_->reanchor_suppressed_cooldown();
+        po.reanchor_suppressed_gate = playout_store_->reanchor_suppressed_gate();
         po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();

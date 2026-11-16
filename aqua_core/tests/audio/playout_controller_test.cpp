@@ -833,3 +833,166 @@ TEST(PlayoutControllerTest, U64PushPlaysAcrossTheU16Wrap)
     EXPECT_EQ(c->frontier(), 65537u);
     EXPECT_EQ(c->reanchor_count(), 0u);
 }
+
+// ---- P0.6c：3:1 锁相盲区 + no_content 落点压制区（p10a e2e 45s 杂音的两个叠加缺陷）----
+// 实测指纹（写进注释防误读）：episode 期间 arr2spk 26→11.5ms、play_age≈1ms 不是健康信号，
+// 是"贴着前沿播 fill"——lead=0、play≈frontier、late≈360/s、acc≈140/s（3:1）。
+
+// 红测试 A：3:1 late:accepted 锁相 + lead=0 + store 后方空。
+// WASAPI 量化消费 × 平滑到达的离散复现：每周期 3 Late(P-3..P-1) + 1 Accepted(P)，
+// pull 4 槽（1 real + 3 fill），play+=4，偏移守恒。deficit 旧算法 3-3×1=0 恒不触发；
+// P0.6c（late 分数窗 + lead<target 不衰减）必须在 ~400ms 内自愈。
+TEST(PlayoutControllerTest, LateFractionLockPhaseReanchorsWithinWindow)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0; // T=6 槽（12ms）
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint64_t s) {
+        return c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), now);
+    };
+    // 建立播放头：推 0..15，一次消费 16 槽 → play 领先、lead=0、store 后方空。
+    // （T=6 会 startup jump-to-target，play 落点动态取，不写死。）
+    for (std::uint64_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    std::vector<std::byte> out16(static_cast<std::size_t>(F) * FB * 16);
+    (void)c->pull(out16, now);
+    const std::uint64_t P0 = c->play_sequence();
+    ASSERT_GT(P0, 15u);
+    ASSERT_EQ(c->lead_frames(), 0u);
+    const auto reanc_before = c->reanchor_count();
+
+    // 锁相 60 周期（480ms）：3 Late + 1 Accepted，pull 4 槽，play+=4。
+    std::vector<std::byte> out4(static_cast<std::size_t>(F) * FB * 4);
+    std::uint64_t P = P0;
+    for (int cycle = 0; cycle < 60; ++cycle) {
+        for (int i = 3; i >= 1; --i) { push(P - i); now += 2'000'000ull; }
+        push(P); now += 2'000'000ull;
+        (void)c->pull(out4, now);
+        P += 4;
+    }
+    EXPECT_GT(c->reanchor_count(), reanc_before)
+        << "3:1 锁相（lead=0、deficit 旧算法净零）必须在窗口内后退重锚自愈，而非等 45s";
+    EXPECT_LT(c->play_sequence(), P) << "播放头应已后退对齐到达流";
+}
+
+// 红测试 A2：隔离压制区——lead=0（published）+ store 后方空 + 前方有 Ready 包。
+// 后退落点 seen-T 被 first_available clamp 抬到 >=playhead → 旧代码每次压制。
+// P0.6c：no_content 跳过 clamp，落点 seen-T 空洞应被应用。
+TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlayhead)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::uint64_t now = 1'000'000'000ull;
+    // 推超过容量（55）的流，使低位槽被模复用回收——消费后 store 后方真正空
+    // （first_available=nullopt），复现实机"跑了很久"的几何，而非短测试的陈旧 Ready。
+    for (std::uint64_t s = 0; s <= 70; ++s) {
+        c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), now);
+        now += 2'000'000ull;
+    }
+    std::vector<std::byte> out71(static_cast<std::size_t>(F) * FB * 71);
+    (void)c->pull(out71, now); // play 领先、published lead=0、store 后方空
+    const std::uint64_t P0 = c->play_sequence();
+    ASSERT_GT(P0, 70u);
+    ASSERT_EQ(c->lead_frames(), 0u);
+    // 前方放一个 Ready 包（Accepted 未消费）→ first_available=P0+2 >= play（后方无存货）。
+    ASSERT_EQ(c->push(P0 + 2, static_cast<std::uint32_t>(P0 + 2) * F, 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, payload(P0 + 2), now),
+        aqua::net::PacketStorePushResult::Accepted);
+    const auto supp_before = c->reanchor_suppressed();
+    const auto reanc_before = c->reanchor_count();
+    // 模拟 detector 投递后退请求（apply 会重算 target=seen-T=(P0+2)-6 < P0）。
+    c->request_reanchor(0, PlayoutReanchorReason::LateBurst);
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    (void)c->pull(out, now); // apply 入口 published lead=0 → no_content
+    EXPECT_GT(c->reanchor_count(), reanc_before)
+        << "lead=0 后方空时后退请求不应被 first_available clamp 压制";
+    EXPECT_EQ(c->reanchor_suppressed(), supp_before) << "压制计数不应增长";
+    EXPECT_LT(c->play_sequence(), P0) << "播放头应后退到 seen-T";
+}
+
+// 绿测试 B（p0b 经典几何）：store 空（first_available=nullopt）、播放头领先、连续 Late。
+// 经典后退路径必须仍应用且 suppressed=0——clamp 豁免不能破坏它。
+TEST(PlayoutControllerTest, ClassicLateBurstEmptyStoreAppliesWithoutSuppression)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.pcm_fill_ms = 0.0;
+    policy.late_reanchor_ms = 1.0; // ~6 包阈值
+    auto created = PlayoutController::create(32, F, FB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(0), 1'000'000'000ull);
+    (void)c->pull(out, 1'000'000'000ull);
+    for (int i = 0; i < 20; ++i) {
+        (void)c->pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i + 1) * 10'000'000ull);
+    }
+    ASSERT_GT(c->play_sequence(), 10u);
+    const auto supp_before = c->reanchor_suppressed();
+    for (std::uint64_t s = 1; s <= 8; ++s) {
+        c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), 0);
+    }
+    (void)c->pull(out, 1'000'000'000ull + 400'000'000ull);
+    EXPECT_EQ(c->reanchor_count(), 1u) << "经典连续 Late 后退仍应用";
+    EXPECT_EQ(c->reanchor_suppressed(), supp_before) << "经典几何不应被压制";
+}
+
+// 绿测试 C：正常薄 lead + 偶发 Late（20%，远低于 50% 分数阈值）不误触发。
+TEST(PlayoutControllerTest, NormalThinLeadJitterDoesNotTriggerFraction)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint64_t s) {
+        return c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), now);
+    };
+    for (std::uint64_t s = 0; s <= 20; ++s) { push(s); now += 2'000'000ull; }
+    (void)c->pull(out, now);
+    // 每周期 8 Accepted + 2 Late（20%），lead 在 target 附近波动。
+    std::uint64_t seq = 21;
+    for (int cycle = 0; cycle < 80; ++cycle) {
+        for (int i = 0; i < 8; ++i) { push(seq++); now += 2'000'000ull; (void)c->pull(out, now); }
+        push(seq - 40); now += 2'000'000ull; (void)c->pull(out, now);
+        push(seq - 38); now += 2'000'000ull; (void)c->pull(out, now);
+    }
+    EXPECT_EQ(c->reanchor_count(), 0u) << "正常薄 lead 偶发 Late（20%）不应触发后退重锚";
+}

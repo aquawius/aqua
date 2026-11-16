@@ -396,7 +396,12 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("fduty", po.fill_duty, 6)
         // P1.0a：到达前沿与 exact media 前沿（media/F == frontier 对账）。放末尾。
         .field("frontier", po.frontier)
-        .field("media", po.media_frontier);
+        .field("media", po.media_frontier)
+        // P0.6c：后退重锚触发源 deficit/consecutive/fraction 与压制原因 cooldown/gate。
+        .field("reanc_src", std::format("{}/{}/{}", po.reanchor_deficit_posts,
+            po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
+        .field("supp", std::format("{}/{}", po.reanchor_suppressed_cooldown,
+            po.reanchor_suppressed_gate));
     return b.str();
 }
 

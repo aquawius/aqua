@@ -337,6 +337,27 @@ public:
     {
         return reanchor_suppressed_.load(std::memory_order_relaxed);
     }
+    // P0.6c：触发源 / 压制原因区分（诊断与 e2e 对账用）。
+    [[nodiscard]] std::uint64_t reanchor_deficit_posts() const noexcept
+    {
+        return reanchor_deficit_posts_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t reanchor_consecutive_posts() const noexcept
+    {
+        return reanchor_consecutive_posts_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t reanchor_fraction_posts() const noexcept
+    {
+        return reanchor_fraction_posts_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t reanchor_suppressed_cooldown() const noexcept
+    {
+        return reanchor_suppressed_cooldown_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t reanchor_suppressed_gate() const noexcept
+    {
+        return reanchor_suppressed_gate_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] const PlayoutPolicy& policy() const noexcept { return policy_; }
 
 private:
@@ -399,6 +420,25 @@ private:
     // Accepted 清零的"连续 Late"脆弱触发。
     std::int64_t late_deficit_ = 0;
     std::uint64_t late_rate_reanchor_ns_ = 0;
+    // P0.6c：late 分数滑动窗（push strand 独占，无分配，O(1) 摊销）。主判据：
+    // 窗内 late/(late+accepted)>0.5 + lead<target + fill 增长 → backward。治 3:1 锁相盲区
+    //（deficit 的 Accepted−3 在该比例下净零）。arrival_ns 单调，环形按时间淘汰。
+    static constexpr std::size_t kLateWinCap = 256;
+    static constexpr std::uint64_t kLateFractionWindowNs = 300'000'000ull; // 300ms
+    static constexpr std::uint32_t kLateWinMinSamples = 50;
+    std::array<std::uint64_t, kLateWinCap> late_win_ns_ { };
+    std::array<bool, kLateWinCap> late_win_late_ { };
+    std::size_t late_win_head_ = 0;
+    std::size_t late_win_count_ = 0;
+    std::uint32_t late_win_lates_ = 0;
+    std::uint64_t late_win_fill_base_ = 0;
+    // P0.6c：触发源区分（投递成功才计；钉死 deficit vs consecutive vs fraction）。
+    std::atomic<std::uint64_t> reanchor_deficit_posts_ { 0 };
+    std::atomic<std::uint64_t> reanchor_consecutive_posts_ { 0 };
+    std::atomic<std::uint64_t> reanchor_fraction_posts_ { 0 };
+    // P0.6c：压制原因区分（reanchor_suppressed_ 是总和；pending 另见 dropped_）。
+    std::atomic<std::uint64_t> reanchor_suppressed_cooldown_ { 0 };
+    std::atomic<std::uint64_t> reanchor_suppressed_gate_ { 0 };
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
     std::atomic<std::uint64_t> reanchor_target_ { 0 };
     std::atomic<std::uint64_t> dropped_reanchor_requests_ { 0 };

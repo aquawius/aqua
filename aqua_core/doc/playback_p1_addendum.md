@@ -1,6 +1,7 @@
 # P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（评审通过）
 
-> 状态：**评审通过（2026-11-16）；Commit 1/2/3 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
+> 状态：**评审通过（2026-11-16）；Commit 1/2/3 已落；Commit 4 接线在 temp 提交 `a68e0b2`；
+> P0.6c 已修（P1.0a e2e 发现的叠加缺陷，见 §6）**。本文是 P1.0a/P1.0b 的接口/线程契约。
 > 详细背景见 `playback_p1_brief.md` 与 `playback_redesign_proposal.md`。
 
 ## 1. SourceClockSnapshot（POD，无分配）
@@ -72,4 +73,27 @@ generation 变化丢旧快照。tracker 只做源时钟观测+分类，**不拥�
   生产仍走 u16（Commit 4 才切换）。Commit 3 后 **710/710（0 disabled）**：estimator 新测 +6、
   timeline_jump 新测 +7；estimator/observer/timeline_jump 已 u64，controller 仍 u16。
 - **P1.0b**：tracker+snapshot+GapCause+接线（观测，行为不变）。
-- 护栏：P0.6a/P0.6b 保留、T 不降、P1.0 不含 Recover/PI/协议 v4、exact media 只存不用。
+- 护栏：P0.6a/P0.6b/P0.6c 保留、T 不降、P1.0 不含 Recover/PI/协议 v4、exact media 只存不用。
+
+## 6. P0.6c — 切歌锁相杂音修复（P1.0a e2e 发现，单独提交）
+
+P1.0a Commit 4 接线后的三阶段 e2e（p10a）暴露一次 ~45s 切歌杂音。**非 u64 回归**
+（坐标全程一致），是 P0 既有根因（过渡期播放头自由跑）在特定几何下的两个叠加缺陷：
+
+- **3:1 盲区**：WASAPI 量化消费 × 平滑到达 → 每周期 3 Late + 1 Accepted、偏移 ~3 槽守恒；
+  P0.6b deficit = Late − 3×Accepted ≈ −60/s 恒 0，检测器静默 ~30s。
+- **压制区**：偏移漂出 3:1 后 deficit 转正投递，但 `first_available` clamp 在 lead=0
+  （store 后方空）时把落点抬到 ≥playhead → 闸门压制 ~15s（实测 suppressed 0→42）。
+
+**修复**：① 300ms late 分数窗（>0.5 + lead<target + fill 增长）为主判据，Accepted −3 衰减
+仅在 lead>=target 生效；② no_content 跳过 first_available clamp（保留 target<playhead，
+经典有货路径不动）；③ 触发源 deficit/consecutive/fraction + 压制原因 cooldown/gate 区分计数
+进 po{}（`reanc_src`/`supp`）。详见 `known_issue.md §35`。
+
+**验证**：红测试 A/A2 红→绿、B/C 绿、6 边界 + SwitchStallStuck 全绿、全量 ctest **720/720
+（0 disabled）**；带 `--jb-trace` 重跑三阶段：两次真实切歌 stall→自愈 **128/153ms**（原 45s），
+`supp=0/0`，高速切歌段无持续 fill。日志：temp/p06c_client.log + temp/s_p06c.log
+（坏跑对照 temp/p10a_client.log + temp/s_p10a.log）。
+
+**护栏**：P0.6c 是止血，治本仍 P1.1a/b + P1.2；P0.6a/b/c 保留到 P1.1b 绿。T 不降、
+exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI diag，P1.1b 再上 C 边界）。

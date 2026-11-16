@@ -109,6 +109,13 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t forward_jumps = 0;
         std::uint64_t reanchor_count = 0;
         std::int32_t last_reanchor_reason = 0; // audio::PlayoutReanchorReason
+        // P0.6c：后退重锚触发源（deficit/consecutive/fraction 投递成功数）与
+        // 压制原因（cooldown/gate；pending 另计 dropped）区分，e2e 对账用。
+        std::uint64_t reanchor_deficit_posts = 0;
+        std::uint64_t reanchor_consecutive_posts = 0;
+        std::uint64_t reanchor_fraction_posts = 0;
+        std::uint64_t reanchor_suppressed_cooldown = 0;
+        std::uint64_t reanchor_suppressed_gate = 0;
         double rate_ratio = 1.0; // 速率执行器当前倍率（1.0 = 不修正）
         // 端到端（客户端侧）：到达 → 开播；e2e = age + 端点自报延迟。
         double playout_age_ms = 0.0;
