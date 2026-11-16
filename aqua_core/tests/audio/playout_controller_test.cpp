@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 
 #include "aqua/audio/playback/playout_policy.h"
+#include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/runtime/timeline_jump.h"
 
 #include <gtest/gtest.h>
@@ -18,6 +19,7 @@ using aqua::audio::AudioFormat;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutState;
+using aqua::audio::SourceClockTracker;
 
 namespace {
 
@@ -1435,4 +1437,160 @@ TEST(PlayoutControllerTest, KnownHoleConcealsWhileFrontierEmptyHolds)
         EXPECT_EQ(c->forward_jumps(), fj_before) << "hold forward_jumps 豁免";
         EXPECT_EQ(c->state(), PlayoutState::Starved) << "H≤P 走 Starved hold（与 Conceal 不混）";
     }
+}
+
+// ---- P1.1b Phase 2：SourceSilence marker ratchet（u64 exact，P 随 marker 单调前进）----
+//
+// 设计 §3：marker 确认源静默时 P=max(P, marker_media−T) + floor 同步（不是 hold）；
+// 两 marker 间 P 不动；marker 丢失末次+名义率外推，>2×周期转 Starved；BL>0 有内容走
+// Content 不 ratchet。长静默恢复零重锚/depth==T（floor 随 ratchet 同步，恢复包非 OOW）。
+
+namespace {
+
+constexpr std::uint64_t kMarkerPeriodNs = 100'000'000ull; // CLOCK_MARKER_THROTTLE
+constexpr std::uint64_t kMarkerFrames = 4800;             // 100ms × 48k
+constexpr std::uint64_t kSilenceT = 576;                  // T=6 槽×96
+
+std::unique_ptr<PlayoutController> make_silence_controller()
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0; // T=6 槽=576 帧
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    policy.late_reanchor_ms = 100.0;
+    policy.restart_gap_ms = 10000; // 隔离 ratchet：禁渲染断流重锚干扰
+    auto created = PlayoutController::create(55, kHoldF, kHoldFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+void seed_content(PlayoutController& c, SourceClockTracker& tracker, std::uint64_t n)
+{
+    for (std::uint64_t s = 0; s < n; ++s) {
+        const auto mf = s * kHoldF;
+        EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, hold_payload(s), s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+        tracker.observe(s, static_cast<std::uint32_t>(mf), 0x1u,
+            static_cast<std::int64_t>(s + 1));
+        tracker.publish(s * kHoldF, 0, 0, 0);
+    }
+}
+
+void drain_to_frontier(PlayoutController& c)
+{
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c.pull(out, 1'000'000'000ull); // 开播跳 P=H−T，消费 96
+    for (int i = 0; i < 5; ++i) {
+        (void)c.pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i + 1) * 2'000'000ull);
+    }
+}
+
+void feed_marker(PlayoutController& c, SourceClockTracker& tracker, std::uint64_t media,
+    std::uint64_t now_ns)
+{
+    tracker.note_marker(static_cast<std::uint32_t>(media), 0x1u,
+        static_cast<std::int64_t>(now_ns));
+    tracker.publish(c.play_sequence() * kHoldF, 0, 0, 0);
+}
+
+} // namespace
+
+// 长静默（600ms > capacity 110ms）：P 钉 S−T、两 marker 间不动、SourceSilence 不落 Starved、
+// forward_jumps 豁免；恢复零重锚 + depth==T（floor 随 ratchet 同步 → 恢复包 Accepted 非 OOW）。
+TEST(PlayoutControllerTest, SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanchor)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    seed_content(*c, tracker, 12); // H=1152
+    drain_to_frontier(*c);
+    ASSERT_EQ(c->playhead_media(), 1152u) << "构造：抽干到 P=H=1152";
+    c->note_source_gap(0); // marker 确认源静默
+    const auto fj0 = c->forward_jumps();
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    std::uint64_t now = 2'000'000'000ull;
+    std::uint64_t S = 1152;
+    for (int k = 0; k < 6; ++k) {
+        S += kMarkerFrames;
+        feed_marker(*c, tracker, S, now);
+        const auto r = c->pull(out, now);
+        EXPECT_EQ(c->state(), PlayoutState::SourceSilence) << "marker 态 SourceSilence（不落 Starved）";
+        EXPECT_EQ(c->playhead_media(), S - kSilenceT) << "P 钉 S−T（100ms 内）";
+        EXPECT_EQ(r.silence_frames, kHoldF) << "SourceSilence 输出静音";
+        EXPECT_EQ(c->reanchor_count(), 0u) << "ratchet 不是重锚";
+        EXPECT_EQ(c->forward_jumps(), fj0) << "ratchet 前推豁免";
+        // 两 marker 间（+50ms < 周期）P 不动、不回拨。
+        (void)c->pull(out, now + 50'000'000ull);
+        EXPECT_EQ(c->playhead_media(), S - kSilenceT) << "两 marker 间 P 不动";
+        EXPECT_EQ(c->state(), PlayoutState::SourceSilence);
+        EXPECT_EQ(c->forward_jumps(), fj0);
+        now += kMarkerPeriodNs;
+    }
+    // 恢复：内容在末次 marker 位置 S resume。floor 已随 ratchet 推到 P 槽 → Accepted（非 OOW）。
+    const auto seq = S / kHoldF;
+    ASSERT_EQ(c->push(seq, S, static_cast<std::uint32_t>(S), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, hold_payload(seq), now),
+        aqua::net::PacketStorePushResult::Accepted) << "floor 同步：恢复包必须 Accepted 非 OOW";
+    tracker.observe(seq, static_cast<std::uint32_t>(S), 0x1u, static_cast<std::int64_t>(now));
+    tracker.publish(c->play_sequence() * kHoldF, 0, 0, 0);
+    const auto r = c->pull(out, now); // 播 T 深度洞首 96 帧（源静音），P 前进 96
+    EXPECT_EQ(c->reanchor_count(), 0u) << "长静默恢复零重锚";
+    EXPECT_EQ(c->lead_frames(), kSilenceT) << "恢复 depth==T（延迟不变）";
+    EXPECT_EQ(c->forward_jumps(), fj0);
+    EXPECT_EQ(r.silence_frames, kHoldF) << "T 深度洞按源静音掩盖";
+}
+
+// marker 丢失：>1 周期名义率外推（P 继续前进），>2×周期无 marker/内容 → Starved（P 完全不动）。
+TEST(PlayoutControllerTest, SourceSilenceMarkerLossExtrapolatesThenStarves)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    seed_content(*c, tracker, 12);
+    drain_to_frontier(*c);
+    c->note_source_gap(0);
+    const auto fj0 = c->forward_jumps();
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    const std::uint64_t now = 2'000'000'000ull;
+    feed_marker(*c, tracker, 5952, now); // S=1152+4800
+    (void)c->pull(out, now);
+    EXPECT_EQ(c->playhead_media(), 5952u - kSilenceT); // 5376
+    EXPECT_EQ(c->state(), PlayoutState::SourceSilence);
+    // +150ms（周期<elapsed<2×周期）：末次 marker + 名义率外推 S=5952+48000×0.15=13152。
+    (void)c->pull(out, now + 150'000'000ull);
+    EXPECT_EQ(c->playhead_media(), 13152u - kSilenceT) << "marker 丢失名义率外推 P=12576";
+    EXPECT_EQ(c->state(), PlayoutState::SourceSilence);
+    EXPECT_EQ(c->forward_jumps(), fj0);
+    // +250ms（>2×周期）：转 Starved，P 完全不动（冻结在外推落点）。
+    (void)c->pull(out, now + 250'000'000ull);
+    EXPECT_EQ(c->state(), PlayoutState::Starved) << ">2×周期无 marker → Starved";
+    EXPECT_EQ(c->playhead_media(), 13152u - kSilenceT) << "Starved P 冻结";
+    EXPECT_EQ(c->forward_jumps(), fj0);
+    (void)c->pull(out, now + 260'000'000ull);
+    EXPECT_EQ(c->state(), PlayoutState::Starved);
+    EXPECT_EQ(c->playhead_media(), 13152u - kSilenceT) << "Starved hold P 仍不动";
+}
+
+// BL>0（前沿有内容）时收到 marker 仍走 Content，不 ratchet（避免有声时拨头跳变）。
+TEST(PlayoutControllerTest, SourceSilenceMarkerWithContentAheadStaysContent)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    seed_content(*c, tracker, 21); // H=2016
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 1'000'000'000ull); // 开播 P=H−T=1440，消费 96 → P=1536，lead=480>0
+    ASSERT_EQ(c->playhead_media(), 1536u);
+    ASSERT_GT(c->lead_frames(), 0u);
+    c->note_source_gap(0); // marker 在有内容时到达
+    feed_marker(*c, tracker, 3000, 2'000'000'000ull);
+    (void)c->pull(out, 2'000'000'000ull);
+    EXPECT_EQ(c->state(), PlayoutState::Content) << "BL>0 走 Content（不 SourceSilence）";
+    EXPECT_EQ(c->playhead_media(), 1632u) << "按消费前进 96，不 ratchet 到 marker−T=2424";
+    EXPECT_EQ(c->reanchor_count(), 0u);
 }

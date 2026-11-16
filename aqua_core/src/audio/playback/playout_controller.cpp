@@ -1,5 +1,6 @@
 #include "aqua/audio/playback/playout_controller.h"
 
+#include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/audio/buffer/buffer_config.h"
 #include "aqua/logger/logger.h"
 
@@ -23,6 +24,10 @@ int silence_byte_value(std::byte value) noexcept
 {
     return static_cast<int>(std::to_integer<unsigned int>(value));
 }
+
+// P1.1b：源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
+// SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
+constexpr std::uint64_t kSourceMarkerPeriodNs = 100'000'000ull;
 
 } // namespace
 
@@ -1044,37 +1049,73 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         started_ = true;
     }
 
-    // P1.1b Phase 1：Starved hold（仅 u64 exact 路径；u16 槽基保持冻结，P0.6b/c 边界
-    // 依赖 stall 期 P 自由前进）。H≤P（前沿无内容）、无 marker 确认、无 producer OOW
-    // 时 P 完全不动、不 pull、输出静音。设计 §2 的 Starved 退出触发（新内容/marker/
-    // hold_cap 超时/OOW）在 Phase 1 落到 legacy 自由前进（DropToTarget/SourceSilence
-    // 尚未建）；hold 只豁免 forward_jumps，lead/BL 仍由公共尾部发布（=0，不喂速率环）。
-    const bool starved = u64_media && started_
-        && content_head <= clock_.media_frames()
-        && !source_silence_.load(std::memory_order_relaxed)
+    // P1.1b：前沿无内容（H≤P）时的 Recover 分支（仅 u64 exact；u16 槽基冻结，P0.6b/c
+    // 边界依赖 stall 期 P 自由前进）。SourceSilence（marker 确认）P 随 marker ratchet 单调
+    // 前进；Starved（无 marker/OOW）hold P 不动。BL>0（H>P）不进此分支 → Content（marker
+    // 也不 ratchet，避免有声时拨头跳变）。设计 §2/§3。
+    const bool frontier_empty = u64_media && started_
+        && content_head <= clock_.media_frames();
+    const bool src_silence = source_silence_.load(std::memory_order_relaxed);
+    const bool starved = frontier_empty && !src_silence
         && consecutive_out_of_window_.load(std::memory_order_relaxed) == 0;
     bool hold_beat = false;
-    if (starved) {
+    bool ss_beat = false; // SourceSilence ratchet 拍：P 由状态机声明前进，豁免 forward_jumps
+    if (frontier_empty && src_silence && source_clock_ != nullptr) {
+        const auto sc = source_clock_->snapshot();
+        const auto t_frames = static_cast<std::uint64_t>(
+            current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+        // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动，设计 §3）。
+        const bool marker_lost = now_ns != 0 && sc.marker_arrival_ns != 0
+            && now_ns > sc.marker_arrival_ns
+            && now_ns - sc.marker_arrival_ns > 2 * kSourceMarkerPeriodNs;
+        if (marker_lost) {
+            if (hold_frames_ < hold_cap_frames()) {
+                hold_beat = true;
+                hold_frames_ += complete_frames;
+            }
+        } else {
+            ss_beat = true;
+            hold_frames_ = 0;
+            // 末次 marker + 名义率外推：超 1 周期未到的 marker 用名义率补 S（两 marker 间
+            // elapsed≤周期 → 不外推，P 不动）。v0 不引入时钟估计器（设计 §3）。
+            std::uint64_t s_est = sc.marker_media;
+            if (now_ns != 0 && sc.marker_arrival_ns != 0 && now_ns > sc.marker_arrival_ns) {
+                const auto elapsed = now_ns - sc.marker_arrival_ns;
+                if (elapsed > kSourceMarkerPeriodNs) {
+                    s_est += static_cast<std::uint64_t>(sample_rate_) * elapsed / 1'000'000'000ull;
+                }
+            }
+            const std::uint64_t target = s_est >= t_frames ? s_est - t_frames : 0ull;
+            const std::uint64_t p_now = clock_.media_frames();
+            if (target > p_now) { // 单调只前进、不回拨（回拨会让已输出时间线倒流）
+                const auto k = target / frame_count_;
+                store_->reanchor_play_floor_to(k); // floor 同步（设计 §9 点 3，否则 pull(k) 落 floor 前）
+                clock_.jump_to_media(target, k);   // ratchet 非时间线断裂：不 bump epoch
+                current_slot_valid_ = false;       // m 由恢复后 load_next_slot 喂真实值
+            }
+        }
+    } else if (starved) {
         if (hold_frames_ < hold_cap_frames()) {
             hold_beat = true;
             hold_frames_ += complete_frames;
         }
         // 预算耗尽：hold_frames_ 保持饱和，本拍与后续 Starved 拍走 legacy 自由前进。
     } else {
-        hold_frames_ = 0; // 有内容/源静默/prefill：下次饥饿是新 episode
+        hold_frames_ = 0; // 有内容/源静默无观测器/prefill：下次饥饿是新 episode
     }
     bool concealed_hole = false;
 
     std::uint32_t produced = 0;
-    if (hold_beat) {
-        // P 冻结、不推进解码器；静音之后回到真实音频从 0 淡入（与 Missing 同语义）。
+    if (hold_beat || ss_beat) {
+        // P 冻结（hold）或 ratchet 前进（ss）：不 pull、不推进解码器，输出静音；
+        // 静音之后回到真实音频从 0 淡入（与 Missing 同语义）。
         result.silence_frames = fill_silence(output, complete_frames);
         produced = complete_frames;
         current_slot_valid_ = false;
         continuity_pending_ = true;
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     }
-    while (!hold_beat && produced < complete_frames) {
+    while (!hold_beat && !ss_beat && produced < complete_frames) {
         // 需要新包：当前包无效，或 P 已到/越当前包尾（m+F）。
         if (!current_slot_valid_
             || clock_.media_frames() >= clock_.packet_start() + frame_count_) {
@@ -1236,16 +1277,20 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
-    // P1.1b：hold 拍 P 不动但交付静音帧，判据豁免（设计 §9 改动点 1）。
-    if (!started_now && !hold_beat) {
+    // P1.1b：hold（P 不动）/SourceSilence ratchet（P 声明前进）拍交付静音帧，判据豁免
+    // （设计 §9 改动点 1）。
+    if (!started_now && !hold_beat && !ss_beat) {
         const auto frames_after = clock_.media_frames();
         if (frames_after - media_before != produced) {
             forward_jumps_.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
-    // P1.1b：本拍 Recover 状态分类（Starved 几何优先；Conceal 是 Content 子态）。
-    if (starved) {
+    // P1.1b：本拍 Recover 状态分类（SourceSilence ratchet 优先；Starved 含 marker 丢失
+    // 转 hold；Conceal 是 Content 子态）。
+    if (ss_beat) {
+        state_ = PlayoutState::SourceSilence;
+    } else if (hold_beat || starved) {
         state_ = PlayoutState::Starved;
     } else if (concealed_hole) {
         state_ = PlayoutState::Conceal;

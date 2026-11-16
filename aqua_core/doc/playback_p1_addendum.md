@@ -218,3 +218,27 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     H≤P 走 Starved P 不动+零掩盖，不混）。红证据：legacy 自由前进 P=384≠192/missing=2/conceal=2。
   - 全量 ctest **750/750 ×3**（基线 748 + 新增 2），0 disabled；aqua_playout_tests 200 绿
     （u16 边界 + U64PushLargeGap 全保持）。
+- **Phase 2（代码落地，提交待回填）**：SourceSilence marker ratchet（设计 §3/§9 点 3）。
+  - `PlayoutState` 加 `SourceSilence`；controller 持 `const SourceClockTracker*`
+    （`set_source_clock`，pull 只读快照取 marker_media，**不跨线程写 P**）。
+  - **SourceSilence 门控**：`u64 && started_ && H≤P && source_silence_ && tracker!=null`。
+    BL>0（H>P）不进分支 → Content（marker 也不 ratchet，避免有声拨头跳变）。
+  - **ratchet**：`P=max(P, marker_media−T)` 单调只前进；`reanchor_play_floor_to(k)` +
+    `jump_to_media(P,k)`（k=floor(P/F)，**floor 同步**否则恢复包 OOW；jump_to_media 不 bump
+    epoch——ratchet 非时间线断裂）；m 由恢复后 load_next_slot 喂真实值。两 marker 间
+    （elapsed≤100ms）P 不动；输出静音/不 pull/不推进解码器；forward_jumps 豁免（ss_beat）；
+    lead/BL 公共尾部发布 0（rate 经 no_content 冻结）；play_age 不算（不用陈旧 arrival）。
+  - **marker 丢失**：>1 周期（100ms，kSourceMarkerPeriodNs=CLOCK_MARKER_THROTTLE 契约）
+    末次 marker+名义率外推 S；>2×周期无 marker/内容 → 转 Starved（P 完全不动，hold）。
+  - **接线**：marker observer 补 `tracker->publish()`——静默期只有 marker 无音频，arrival
+    observer 的 publish 不触发，不补则 pull 读到陈旧 marker_media（ratchet 失效）。
+    `source_clock_` 声明移到 `playout_store_` 之前 → 析构更晚，tracker 比 controller 长寿
+    （pull 持裸指针，by construction）。
+  - 三条红→绿测试：`SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanchor`（长静默 600ms
+    >capacity，P 钉 S−T/两 marker 间不动/SourceSilence 不落 Starved/fj 豁免；恢复零重锚
+    depth==T，floor 同步→恢复包 Accepted 非 OOW）；`SourceSilenceMarkerLossExtrapolatesThenStarves`
+    （+150ms 名义率外推 P=12576，+250ms>2×周期转 Starved P 冻结）；
+    `SourceSilenceMarkerWithContentAheadStaysContent`（BL>0 走 Content 不 ratchet）。
+    红证据：legacy 自由前进 state=Content≠SourceSilence、P 跑偏。
+  - 全量 ctest **753/753 ×3**（750 + 新增 3），0 disabled；u16 回归 + P0.6b/c 边界全保持
+    （SourceSilenceDoesNotTriggerDeficit 绿）。P0.6a/b/c 与 apply_pending_reanchor 仍未动；T 不降。

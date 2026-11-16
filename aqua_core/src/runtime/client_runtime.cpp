@@ -811,6 +811,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         config_.jb_stall_peak_decay_ms_per_sec, config::JB_ESTIMATOR_STALL_FLOOR_MS);
     // P1.0b：源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
+    // P1.1b：pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
+    if (playout_store_ != nullptr) {
+        playout_store_->set_source_clock(source_clock_.get());
+    }
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）store.update_target，全部在 push strand 上。
     auto arrival_observer =
@@ -892,12 +896,17 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
     udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get(),
-        tracker = source_clock_.get()](
+        tracker = source_clock_.get(), frame_count = frame_count](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
         estimator->note_marker(timestamp, ssrc, arrival_ns);
-        // P1.0b：marker 喂源时钟观测（源静默/marker 媒体位置），纯观测。
+        // P1.0b：marker 喂源时钟观测（源静默/marker 媒体位置）。
         if (tracker != nullptr) {
             tracker->note_marker(timestamp, ssrc, arrival_ns);
+            // P1.1b：静默期只有 marker 无音频，arrival observer 的 publish 不会触发；
+            // 这里补 publish，pull 线程才能读到新鲜 marker_media 做 SourceSilence ratchet。
+            tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
+                0, estimator->estimates().gap_events,
+                store != nullptr ? store->late_deficit() : 0);
         }
         // P0.6：把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
         if (store != nullptr) {

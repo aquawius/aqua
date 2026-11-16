@@ -394,6 +394,9 @@ private:
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
     std::unique_ptr<audio::MediaDecoder> decoder_;
+    // P1.0b：源时钟观测（push strand 写快照；P1.1b pull 读 marker_media 做 ratchet）。
+    // 声明在 playout_store_ 之前 → 析构更晚，保证 tracker 比 controller 长寿（pull 持裸指针）。
+    std::unique_ptr<audio::SourceClockTracker> source_clock_;
     // 唯一持时窗口与播放器（PacketStore + PlayoutController）。
     std::unique_ptr<audio::PlayoutController> playout_store_;
     // 窗口几何（start 时按会话格式解析一次）。
@@ -418,8 +421,6 @@ private:
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。
     std::shared_ptr<audio::JitterEstimator> estimator_;
-    // P1.0b：源时钟观测（纯观测，push strand 写快照；不驱动播放决策）。
-    std::unique_ptr<audio::SourceClockTracker> source_clock_;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。

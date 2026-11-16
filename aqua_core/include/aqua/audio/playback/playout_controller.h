@@ -52,14 +52,17 @@
 
 namespace aqua::audio {
 
+class SourceClockTracker; // P1.1b：pull 读其快照取 marker_media（set_source_clock 注入）
+
 // P1.1b Recover 状态机（pull 线程独占分类，每拍 O(1)，无锁/无分配）。
 // Phase 1 骨架四态；SourceSilence/DropToTarget/Resync 在 Phase 2–4 加入。
 // 量纲按 has_u64_media 分支：u64 走 exact BL=H−P，u16 保持槽基（hold 仅 u64）。
 enum class PlayoutState : std::uint8_t {
-    Prebuffer, // 未开播（攒够 T 前）
-    Content,   // 常规播放：P 每拍按设备请求帧数前进
-    Conceal,   // Content 子态：已知洞 P<m 且 H>P，帧粒度掩盖继续前进
-    Starved,   // 前沿无内容 H≤P（无 marker/OOW）：hold，P 完全不动
+    Prebuffer,    // 未开播（攒够 T 前）
+    Content,      // 常规播放：P 每拍按设备请求帧数前进
+    Conceal,      // Content 子态：已知洞 P<m 且 H>P，帧粒度掩盖继续前进
+    Starved,      // 前沿无内容 H≤P（无 marker/OOW）：hold，P 完全不动
+    SourceSilence, // marker 确认源静默：P 随 marker ratchet 单调前进（不是 hold）
 };
 
 struct PlayoutPullResult {
@@ -242,6 +245,10 @@ public:
     // 可选解码钩子：非空时 Packet payload 交给它解成 PCM（PCM 会话保持空）。
     // 解码器必须比本对象活得久；decode() 不得在音频线程分配（由实现保证）。
     void set_decoder(MediaDecoder* decoder) noexcept { decoder_ = decoder; }
+    // P1.1b：源时钟观测器（pull 线程读快照取 marker_media 做 SourceSilence ratchet）。
+    // tracker 必须比本对象活得久（audio 线程先于二者停止）；nullptr = 无观测器，
+    // SourceSilence 不生效（退回 legacy）。只读，不反写 tracker。
+    void set_source_clock(const SourceClockTracker* tracker) noexcept { source_clock_ = tracker; }
     // ---- 动态 target（设定值）----
     // 输入是实测抖动，不是播放头误差。每 T 秒评估一次、每次最多变 1 槽；
     // **只改设定值**：不触发 FILL/DROP、不改播放头，收敛交给速率执行器。
@@ -536,6 +543,8 @@ private:
     // 原子：audio 线程（pull）唯一写者，push strand（update_target）与 audio 线程读。
     std::atomic<double> pull_interval_ewma_ms_ { 0.0 };
     MediaDecoder* decoder_ = nullptr;
+    // P1.1b：源时钟观测器（只读快照；消费者 pull 线程读，控制线程 set_source_clock 写）。
+    const SourceClockTracker* source_clock_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 256; // 1 ms 一桶，覆盖 256 ms
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };
