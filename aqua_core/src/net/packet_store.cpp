@@ -190,9 +190,11 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         // slot or report a rejected packet that the consumer may actually emit.
     }
     // P1.0a 诊断：只记真正被接受的 u64 包的 exact media 前沿（单调）。
-    if (result == PacketStorePushResult::Accepted && packet.media_sequence.has_value()
-        && packet.media_frame > media_frontier_.load(std::memory_order_relaxed)) {
-        media_frontier_.store(packet.media_frame, std::memory_order_relaxed);
+    if (result == PacketStorePushResult::Accepted && packet.media_sequence.has_value()) {
+        have_u64_media_.store(true, std::memory_order_relaxed);
+        if (packet.media_frame > media_frontier_.load(std::memory_order_relaxed)) {
+            media_frontier_.store(packet.media_frame, std::memory_order_relaxed);
+        }
     }
     return result;
 }
@@ -378,6 +380,7 @@ void PacketStore::reset() noexcept
     play_floor_.store(0, std::memory_order_relaxed);
     have_play_floor_.store(false, std::memory_order_release);
     media_frontier_.store(0, std::memory_order_relaxed);
+    have_u64_media_.store(false, std::memory_order_relaxed);
 }
 
 } // namespace aqua::net

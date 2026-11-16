@@ -317,3 +317,92 @@ TEST(PlayoutDecoderTest, DecodeBudgetOverManyPackets)
     //   cmake --build --preset windows-x64-release && .\cmake_build\windows-x64-release\aqua_core\tests\audio\Release\aqua_jitter_buffer_tests.exe --gtest_filter=PlayoutDecoderTest.DecodeBudgetOverManyPackets
     EXPECT_LT(timing.p99_us, 1000.0) << "解码 p99 超过一槽预算的 20%";
 }
+
+// ---- P1.1a Phase 5：Opus 解码帧内偏移 + 亚槽洞 PLC ----
+
+namespace {
+// mock 解码器：decode 把 payload 当 PCM 直通（F 帧），decode_plc 返回固定 0x7F 图样。
+// 用 F=8 小槽确定性地验证帧内偏移与 PLC 帧切（不依赖真实 Opus 编解码）。
+struct MockDecoder final : public aqua::audio::MediaDecoder {
+    std::vector<std::byte> plc_buf;
+    explicit MockDecoder(std::size_t slot_bytes) : plc_buf(slot_bytes, std::byte { 0x7F }) { }
+    MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
+    std::span<const std::byte> decode(std::span<const std::byte> payload, std::uint32_t) noexcept override
+    {
+        return payload;
+    }
+    std::span<const std::byte> decode_plc(std::uint32_t) noexcept override { return plc_buf; }
+};
+
+std::vector<std::byte> ramp_payload(std::uint32_t F, std::uint32_t FB)
+{
+    std::vector<std::byte> data(static_cast<std::size_t>(F) * FB);
+    for (std::uint32_t i = 0; i < F; ++i) {
+        std::fill_n(data.begin() + static_cast<std::size_t>(i) * FB, FB,
+            static_cast<std::byte>(i + 1));
+    }
+    return data;
+}
+} // namespace
+
+// Opus 亚槽洞 [P,m) 用 PLC（非静音）：seq1 m=11（余数 3），洞 3 帧 = PLC 0x7F。
+TEST(PlayoutDecoderTest, OpusSubSlotHoleUsesPlcNotSilence)
+{
+    constexpr std::uint32_t F = 8, FB = 4;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(32, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    MockDecoder decoder(static_cast<std::size_t>(F) * FB);
+    c->set_decoder(&decoder);
+    const auto p0 = ramp_payload(F, FB);
+    const auto p1 = ramp_payload(F, FB);
+    ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypeOpus, p0, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    ASSERT_EQ(c->push(1ull, 11ull, 11u, 0x1u, aqua::net::kRtpPayloadTypeOpus, p1, 2),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(19 * FB);
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.frames_filled, 19u);
+    EXPECT_GE(r.plc_slots, 1u) << "Opus 亚槽洞走 PLC";
+    EXPECT_GE(c->conceal_loss_slots(), 1u);
+    EXPECT_EQ(c->conceal_source_slots(), 0u);
+    // 洞 [8,11) = PLC 0x7F
+    for (std::uint32_t i = 8; i < 11; ++i) {
+        EXPECT_EQ(out[i * FB], std::byte { 0x7F }) << "hole frame " << i;
+    }
+    // seq1 [11,19) = 解码 ramp（帧内偏移 0 起）
+    for (std::uint32_t i = 0; i < F; ++i) {
+        EXPECT_EQ(out[(11 + i) * FB], static_cast<std::byte>(i + 1));
+    }
+}
+
+// Opus 帧内偏移：分两次 pull（3+5 帧）拼接 == 整槽解码字节（P−m 偏移拷）。
+TEST(PlayoutDecoderTest, OpusIntraFrameOffsetByteExact)
+{
+    constexpr std::uint32_t F = 8, FB = 4;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(32, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    MockDecoder decoder(static_cast<std::size_t>(F) * FB);
+    c->set_decoder(&decoder);
+    const auto p0 = ramp_payload(F, FB);
+    ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypeOpus, p0, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> a(3 * FB), b(5 * FB);
+    (void)c->pull(a, 0); // P 0→3
+    (void)c->pull(b, 0); // P 3→8（偏移 3 起拷）
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(a[i * FB], static_cast<std::byte>(i + 1));
+    }
+    for (std::uint32_t i = 0; i < 5; ++i) {
+        EXPECT_EQ(b[i * FB], static_cast<std::byte>(i + 4)); // 帧 3..7
+    }
+    EXPECT_EQ(c->playhead_media(), 8u);
+}

@@ -418,9 +418,10 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         // >=playhead 使每次后退被压制（p10a 42 次/15s）。此时允许落在落点空洞。
         const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
             || !started_;
-        if (mf != 0) {
+        if (store_->has_u64_media()) {
             // P1.1a u64：精确落点 P_t = H − T（H = media_frontier + F，亚槽 +F 不是 +F−r），
             // k_t = floor(P_t/F)，P_t 槽内偏移由 reanchor_to_media 保留（不槽量化）。
+            // 用 has_u64_media 判定（media_frontier==0 与 u64 首包 m=0 歧义，提醒 1）。
             const auto content_head = mf + frame_count_;
             p_target = content_head >= t_frames ? content_head - t_frames : 0ull;
             k_target = p_target / frame_count_;
@@ -1099,8 +1100,30 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
                 fill_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
                 result.fill_slots += slots_touched;
+            } else if (decoder_ != nullptr
+                       && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+                // P1.1a Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
+                const auto plc = decoder_->decode_plc(frame_count_);
+                if (plc.size() == slot_bytes_) {
+                    const auto n = std::min(hole, frame_count_);
+                    std::memcpy(dst, plc.data(), static_cast<std::size_t>(n) * frame_bytes_);
+                    const auto touched = static_cast<std::uint32_t>(
+                        (P + n - 1) / frame_count_ - P / frame_count_ + 1);
+                    ++consecutive_plc_;
+                    conceal_loss_slots_.fetch_add(touched, std::memory_order_relaxed);
+                    plc_slots_.fetch_add(touched, std::memory_order_relaxed);
+                    result.plc_slots += touched;
+                    result.missing_slots += touched;
+                    produced += n;
+                    clock_.advance(n);
+                    continue;
+                }
+                plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+                std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
+                result.silence_frames += hole;
+                conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
             } else {
-                // 网络丢包无 fill（关闭/Opus 亚槽洞 Phase 5 PLC）：静音 + conceal_loss。
+                // 网络丢包无 fill/无 PLC（关闭或超 cap）：静音 + conceal_loss。
                 std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
                 result.silence_frames += hole;
                 conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);

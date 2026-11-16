@@ -172,6 +172,12 @@ public:
     {
         return media_frontier_.load(std::memory_order_relaxed);
     }
+    // P1.1a：是否收到过 u64 媒体路径包（media_sequence 有值）。区分 u16 legacy 与 u64
+    // 首包 m=0 的歧义（media_frontier==0 不能单独作 u16 哨兵）。供 controller 重锚双路径判定。
+    [[nodiscard]] bool has_u64_media() const noexcept
+    {
+        return have_u64_media_.load(std::memory_order_relaxed);
+    }
 
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.
@@ -223,6 +229,7 @@ private:
 
     // P1.0a 诊断观测量（生产者单写者推进，诊断线程 relaxed 读）。
     std::atomic<std::uint64_t> media_frontier_ { 0 };
+    std::atomic<bool> have_u64_media_ { false };
 };
 
 } // namespace aqua::net

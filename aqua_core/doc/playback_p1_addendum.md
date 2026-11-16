@@ -162,6 +162,13 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   精确（非 480）/BL==576==T/槽 lead holding 基线；Missing 长洞跳 P=2688/depth==192==T。
   **发现**：exact 落点后槽 gate buffered=highest−k 与 exact BL 失配（5<6 holding）——
   Phase 6 改 exact BL gate 修。startup prefill 保持槽基（行为不变）。
-- **Phase 5–6 待做**：Opus 解码帧内偏移 + PLC；验收（无量化 late_burst / 任意跳变 depth==T）
-  + exact BL 下 P0.6b/c 阈值复核（published_lead 量纲一次改净 + ready gate）+ 带 trace
+- **Phase 5（进行中）**：Opus 解码帧内偏移（Phase 2 pull 已 codec-agnostic，按 P−m 拷解码帧）；
+  P<m 亚槽洞 Opus PLC 分支（decode_plc 外推 F 帧取洞帧，hole>F 分多次；失败回退静音），
+  替代 Phase 3 的 Opus 静音 conceal_loss。**提醒 1 修**：store 加 has_u64_media() 显式标志
+  （收到 u64 media_sequence 置位），backward 双路径用它判定（media_frontier==0 与 u64 首包
+  m=0 歧义消除）。mock decoder 单测：Opus 亚槽洞 PLC（0x7F 图样）/帧内偏移分次 pull 字节 exact；
+  真实 Opus 测试零回归。
+- **Phase 6 待做**：验收（无量化 late_burst / 任意跳变 depth==T）+ exact BL 量纲一次改净
+  （published_lead/ready gate buffered=highest−k/start_depth/P0.1 prefill jump_to/P0.6b/c
+  starving/late_burst/fraction 全切帧，保留 u16 槽基回归测试）+ P0.6b/c 阈值复核 + 带 trace
   三阶段 e2e（含 scp{}）。
