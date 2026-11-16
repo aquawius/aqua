@@ -311,7 +311,7 @@ TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
     const std::uint32_t deltas[] = { 479, 480, 481, 479, 481 };
     std::uint64_t ts_jumps = 0;
     bool have_prev = false;
-    std::uint16_t prev_seq = 0;
+    std::uint64_t prev_seq = 0;
     std::uint32_t prev_ts = 0;
     std::uint32_t ts = 0;
     std::uint64_t now_ns = 1'000'000'000ull;

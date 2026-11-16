@@ -807,12 +807,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
             // 在这里跳了；而 seq 仍是连续的，客户端若只看 seq 会把两段相差 N ms 的
             // 音频拼起来播。
-            prev_seq = std::uint16_t { 0 }, prev_ts = std::uint32_t { 0 }, have_prev_ts = false,
+            prev_seq = std::uint64_t { 0 }, prev_ts = std::uint32_t { 0 }, have_prev_ts = false,
             ts_jumps = std::uint64_t { 0 }, ts_jump_log = ReanchorLogState { },
             frame_count = frame_count, sample_rate = format.sample_rate,
             last_stalls = std::uint64_t { 0 },
             jb_trace = config_.jb_packet_trace](
-            std::uint16_t sequence, std::uint32_t timestamp,
+            std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
             const auto jump_delta = observe_timeline_jump(have_prev_ts, prev_seq,

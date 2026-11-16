@@ -13,8 +13,10 @@
 // 无动态分配、O(1) 每包。实例只在 UDP/network push strand 上 update，
 // pull/RT playback 侧只读 estimates() 快照。
 //
-// 输入是 wire 观测三元组（seq16 + RTP timestamp + 到达时钟），不依赖播放窗口
+// 输入是观测三元组（u64 媒体帧序号 + RTP timestamp + 到达时钟），不依赖播放窗口
 // 内部状态：timestamp 跳变/非单调、丢包、乱序在这里只记统计，不产生播放动作。
+// P1.0a：序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
+// 重扩展——wrap/大 gap 下不再选错方向。
 
 #include "aqua/audio/buffer/buffer_config.h"
 
@@ -115,8 +117,9 @@ public:
 
     // 观测一个解码后的 Audio 包（push strand 调用；JB 是否接受它与此无关，
     // 观测的是网络本身）。arrival_ns = steady 时钟到达时刻。
-    // SSRC 变化 = 新流，内部全重置后按首包处理。
-    void observe(std::uint16_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
+    // media_sequence = u64 媒体帧序号（frame_index），直接作 extended，不走
+    // extend_rtp_sequence。SSRC 变化 = 新流，内部全重置后按首包处理。
+    void observe(std::uint64_t media_sequence, std::uint32_t timestamp, std::uint32_t ssrc,
         std::int64_t arrival_ns) noexcept;
 
     // 记录一个时钟 marker（与 observe 同 strand 调用）。marker 携带源媒体时钟位置，

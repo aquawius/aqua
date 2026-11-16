@@ -114,7 +114,7 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
     std::vector<std::uint32_t> observed_timestamps;
 
     client.set_arrival_observer(
-        [&](std::uint16_t sequence, std::uint32_t timestamp, std::uint32_t, std::int64_t) {
+        [&](std::uint64_t sequence, std::uint32_t timestamp, std::uint32_t, std::int64_t) {
             std::lock_guard lock(mutex);
             observed_sequences.push_back(sequence);
             observed_timestamps.push_back(timestamp);
@@ -192,7 +192,7 @@ TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
     std::vector<std::uint64_t> observed_sequences;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> marker_observations;
     client.set_arrival_observer(
-        [&](std::uint16_t sequence, std::uint32_t, std::uint32_t, std::int64_t) {
+        [&](std::uint64_t sequence, std::uint32_t, std::uint32_t, std::int64_t) {
             std::lock_guard lock(mutex);
             observed_sequences.push_back(sequence);
         });

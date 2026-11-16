@@ -52,10 +52,11 @@ public:
         void(std::uint64_t sequence, std::span<const std::byte> payload)>;
     // Phase 0 自适应延迟改造：arrival 观测 tap（transport strand 上触发）。
     // 每个解码成功的 Audio 包（无论下游接受与否——观测的是网络本身）上报
-    // wire 序号/时间戳/SSRC + 到达时钟（steady ns），供 audio 域 JitterEstimator
-    // 更新。为空 = 不观测（默认；零开销）。必须在 start_receive() 之前设置。
+    // u64 媒体帧序号（frame_index，P1.0a 起不再截 u16）/时间戳/SSRC + 到达时钟
+    // （steady ns），供 audio 域 JitterEstimator 更新。为空 = 不观测（默认；零开销）。
+    // 必须在 start_receive() 之前设置。
     using ArrivalObserver = compat::MoveOnlyFunction<void(
-        std::uint16_t sequence, std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns)>;
+        std::uint64_t sequence, std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns)>;
     // 时钟 marker 观测 tap（transport strand 上触发）。每个通过 endpoint/SSRC 校验的
     // PT=98 零负载 marker 上报其携带的源媒体时钟位置（timestamp）+ SSRC + 到达时钟。
     // marker 不占内容 seq 空间，故不带 seq。为空 = 不观测（默认；零开销）。

@@ -1,6 +1,6 @@
 # P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（评审通过）
 
-> 状态：**评审通过（2026-11-16）；Commit 1/2 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
+> 状态：**评审通过（2026-11-16）；Commit 1/2/3 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
 > 详细背景见 `playback_p1_brief.md` 与 `playback_redesign_proposal.md`。
 
 ## 1. SourceClockSnapshot（POD，无分配）
@@ -50,6 +50,11 @@ u64 下消失（**验收点明**）。**`push_u64` 是便利重载**，只设 ra
 - observe_timeline_jump（P0.2）prev_seq/seq u64，`seq==prev+1` 语义不变。
 - **回归**：现有 estimator 单测全绿 + p3/p4b/p0a trace 逐项对 mk_*/est_* 一致（wrap 边界按修复
   改变需写明）。
+- **Commit 3 落地**：estimator 44 单测（38 既有断言不变 + 6 新：大 gap 方向/marker 源跳变、
+  跨 wrap 缺口×2、超 u16 连续、混合 trace 全计数快照）+ timeline_jump 7 新单测。
+  p3/p4b/p0a 离线 replay harness 不在仓库，**未跑 trace**（commit message 注明）。
+  wrap 边界行为变化（修复）：>半窗大 gap 不再被重扩展误判 late（110000→44464）；
+  相隔 65536 的序号不再因 u16 别名误判"相邻"（timeline_jump 误计数）。
 
 ## 4. RT-safe 发布
 
@@ -64,6 +69,7 @@ generation 变化丢旧快照。tracker 只做源时钟观测+分类，**不拥�
   每步红→绿、单独提交、全量 ctest；Commit 1 后基线 691→**693/693（wrap 转绿 +1、MediaFrame 新测 +1，0 disabled）**；
   Commit 2 后 **697/697（0 disabled）**：reset 清 media_frame 测试 +1（随小修提交）、controller u64
   新测 +3（大 gap 映射 / exact media+完整元数据 / 跨 wrap 播放）。controller u16 旧路径保留，
-  生产仍走 u16（Commit 4 才切换）。
+  生产仍走 u16（Commit 4 才切换）。Commit 3 后 **710/710（0 disabled）**：estimator 新测 +6、
+  timeline_jump 新测 +7；estimator/observer/timeline_jump 已 u64，controller 仍 u16。
 - **P1.0b**：tracker+snapshot+GapCause+接线（观测，行为不变）。
 - 护栏：P0.6a/P0.6b 保留、T 不降、P1.0 不含 Recover/PI/协议 v4、exact media 只存不用。

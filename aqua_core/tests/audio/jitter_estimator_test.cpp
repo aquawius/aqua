@@ -1,6 +1,7 @@
 // Phase 0 合成 trace 测试：JitterEstimator 纯观察语义。
-// 确定性 (seq16, timestamp, arrival_ns) 序列，无 socket、无 JB、无 playback。
+// 确定性 (u64 seq, timestamp, arrival_ns) 序列，无 socket、无 JB、无 playback。
 // sample_rate=48000, F=480 → 包时长 10ms。
+// P1.0a：seq 是 u64 媒体帧序号（不再 u16 回绕）；wrap 边界用例钉住修复后的口径。
 
 #include "aqua/audio/buffer/jitter_estimator.h"
 
@@ -24,7 +25,7 @@ constexpr std::int64_t kT0 = 1'000'000'000;
 // 确定性 feeder：维护 seq/ts/arrival 三游标。
 struct Feeder {
     JitterEstimator& estimator;
-    std::uint16_t seq = 0;
+    std::uint64_t seq = 0; // u64 媒体帧序号（P1.0a：不再 u16 回绕）
     std::uint32_t timestamp = 0;
     std::int64_t arrival_ns = kT0;
     std::uint32_t ssrc = kSsrcA;
@@ -38,13 +39,13 @@ struct Feeder {
         timestamp += whole;
         arrival_ns += kPacketNs + static_cast<std::int64_t>(arrival_jitter_ms * 1'000'000.0);
         estimator.observe(seq, timestamp, ssrc, arrival_ns);
-        ++seq; // uint16_t 自然回绕
+        ++seq;
     }
 
-    void skip(std::uint16_t count)
+    void skip(std::uint32_t count)
     {
         // 丢包：游标前进但不观测（wire 上缺失）。
-        for (std::uint16_t i = 0; i < count; ++i) {
+        for (std::uint32_t i = 0; i < count; ++i) {
             timestamp += kFrames;
             arrival_ns += kPacketNs;
             ++seq;
@@ -200,7 +201,7 @@ TEST(JitterEstimatorTest, MarkerAuthoritativeForNonProportionalSkip)
         feeder.packet();
     }
     estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
-    feeder.seq = static_cast<std::uint16_t>(feeder.seq + 5);
+    feeder.seq += 5;
     feeder.timestamp += kFrames; // 仅 1 槽 ts 增量，与 seq_gap=5 不成比例
     feeder.arrival_ns += kPacketNs;
     estimator.observe(feeder.seq, feeder.timestamp, kSsrcA, feeder.arrival_ns);
@@ -221,7 +222,7 @@ TEST(JitterEstimatorTest, MarkerConfirmsSubPacketSkipNotStall)
         feeder.packet();
     }
     estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
-    feeder.seq = static_cast<std::uint16_t>(feeder.seq + 1);
+    feeder.seq += 1;
     feeder.timestamp += kFrames + kFrames / 2; // 1.5F：亚包跳变
     feeder.arrival_ns += 10 * kPacketNs; // 100ms 静默 gap
     estimator.observe(feeder.seq, feeder.timestamp, kSsrcA, feeder.arrival_ns);
@@ -240,12 +241,12 @@ TEST(JitterEstimatorTest, TwoPacketReorderCountsReorderedNotGapRepair)
     }
     // 11 先到（跳跃记 gap，缺 10），10 后到（窗内落后记 reordered）。
     const auto seq_save = feeder.seq;
-    feeder.seq = static_cast<std::uint16_t>(seq_save + 1);
+    feeder.seq = seq_save + 1;
     feeder.packet();
     feeder.seq = seq_save;
     feeder.packet();
     // 游标续到 12（11 已见过，避开 accidental duplicate）。
-    feeder.seq = static_cast<std::uint16_t>(seq_save + 2);
+    feeder.seq = seq_save + 2;
     for (int i = 0; i < 5; ++i) {
         feeder.packet();
     }
@@ -264,7 +265,7 @@ TEST(JitterEstimatorTest, ImmediateDuplicateCountsDuplicate)
         feeder.packet();
     }
     // seq 5 重发一次（游标回退一格重放）。
-    feeder.seq = static_cast<std::uint16_t>(feeder.seq - 1);
+    feeder.seq -= 1;
     feeder.timestamp -= kFrames;
     feeder.packet();
     const auto estimates = estimator.estimates();
@@ -306,6 +307,7 @@ TEST(JitterEstimatorTest, TimestampWrapKeepsTransitContinuous)
     EXPECT_LT(estimates.jitter_ms, 1e-6);
 }
 
+// P1.0a：u64 直通天然跨 65535→65536（旧路径靠半窗展开，此处分类口径必须不变）。
 TEST(JitterEstimatorTest, SequenceWrapExtendsContinuously)
 {
     JitterEstimator estimator(kRate, kFrames);
@@ -318,6 +320,167 @@ TEST(JitterEstimatorTest, SequenceWrapExtendsContinuously)
     EXPECT_EQ(estimates.packets, 40u);
     EXPECT_EQ(estimates.gap_events, 0u);
     EXPECT_EQ(estimates.missing_packets, 0u);
+}
+
+// P1.0a 修复：wrap 后的大 gap（>半窗 32768）。旧 u16 半窗展开选错 wrap：
+// 110000 被重扩展成 44464，落后 max 25536 → 误判 late；u64 直通保持前向缺口。
+TEST(JitterEstimatorTest, LargeGapBeyondHalfWindowKeepsForwardDirection)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    feeder.seq = 70000; // 已过一个 u16 wrap
+    feeder.packet(); // 基线 max=70000
+    feeder.seq = 110000; // 40000 槽 gap > 半窗
+    feeder.timestamp += 40000 * kFrames;
+    feeder.arrival_ns += 40000 * kPacketNs;
+    estimator.observe(feeder.seq, feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 39999u);
+    EXPECT_EQ(e.late, 0u) << "大 gap 不得因选错 wrap 被误判 late";
+    EXPECT_EQ(e.reordered, 0u);
+    EXPECT_EQ(e.duplicates, 0u);
+}
+
+// 同一大 gap 有 marker 佐证 → 源跳变（marker 权威与 seq_gap 大小无关）：
+// 不进丢包/stall/峰值。旧 u16 路径下这包被误判 late，marker 佐证被浪费。
+TEST(JitterEstimatorTest, MarkerConfirmedSourceSkipAcrossLargeGap)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    feeder.seq = 70000;
+    feeder.packet();
+    feeder.seq = 110000;
+    feeder.timestamp += 40000 * kFrames;
+    feeder.arrival_ns += 40000 * kPacketNs;
+    estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    estimator.observe(feeder.seq, feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.timeline_gap_events, 1u);
+    EXPECT_EQ(e.timeline_gap_packets, 39999u);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_EQ(e.marker_confirmed_skips, 1u) << "成比例跳变：影子启发式同意";
+    EXPECT_EQ(e.late, 0u);
+}
+
+// 跨 65535→65536 的小 gap：旧 u16 前向回绕展开本就正确，u64 直通必须保持
+// 同一分类（回归基线：无 marker → 网络丢包）。
+TEST(JitterEstimatorTest, GapAcrossU16WrapIsLossWithoutMarker)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    feeder.seq = 65534;
+    feeder.packet(); // 65534
+    feeder.packet(); // 65535
+    feeder.skip(2); // 65536/65537 缺失（跨 wrap）
+    feeder.packet(); // 65538
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 2u);
+    EXPECT_EQ(e.late, 0u);
+    EXPECT_EQ(e.timeline_gap_events, 0u);
+}
+
+// 同一跨 wrap 缺口有 marker → 源跳变，计数不因 wrap 改变。
+TEST(JitterEstimatorTest, MarkerConfirmedGapAcrossU16Wrap)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    feeder.seq = 65534;
+    feeder.packet();
+    feeder.packet();
+    feeder.skip(2);
+    estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    feeder.packet(); // 65538
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.timeline_gap_events, 1u);
+    EXPECT_EQ(e.timeline_gap_packets, 2u);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.marker_confirmed_skips, 1u);
+}
+
+// P1.0a：超出 u16 范围的媒体帧序号直接可观测（全链路无截断）。
+TEST(JitterEstimatorTest, U64SequenceBeyondU16RangeIsContiguous)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    feeder.seq = 1'000'000;
+    for (int i = 0; i < 20; ++i) {
+        feeder.packet();
+    }
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.packets, 20u);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.missing_packets, 0u);
+    EXPECT_EQ(e.late, 0u);
+}
+
+// P1.0a 回归快照：一条混合 trace（干净/丢包 burst/marker 源跳变/乱序/重复/
+// stall/源暂停/late）把 mk_*/est_* 全部计数逐项钉死。u64 改造前后（seq 全程
+// <65536，旧半窗展开与 u64 直通坐标一致）这些计数必须逐项相同。
+// 门限：默认 stall 5 包周期=50ms；timeline 容差 2 包=20ms；reorder 窗 64。
+TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    // A: 30 干净包 seq 0..29（首包只建基线 → 29 个尾样本）。
+    for (int i = 0; i < 30; ++i) {
+        feeder.packet();
+    }
+    // B: 无 marker 丢 5 包 → seq_gap=6：gap+1/missing+5/mk_heur+1；
+    //    到达间隔 60ms > 50ms 门 → 同时 stall+1（峰值 60），|D|=0 进尾样本。
+    feeder.skip(5);
+    feeder.packet();
+    // C: 10 干净包 seq 36..45。
+    for (int i = 0; i < 10; ++i) {
+        feeder.packet();
+    }
+    // D: marker + 丢 3 包 → seq_gap=4 源跳变：timeline+1/跳 3 槽/mk_conf+1；
+    //    不进 stall/J/尾样本。
+    estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    feeder.skip(3);
+    feeder.packet(); // seq 49
+    // E: 乱序 seq 47（窗内未见）→ reordered+1，不进尾样本。
+    estimator.observe(47, 47 * kFrames, kSsrcA, feeder.arrival_ns + kPacketNs);
+    // F: 重复 seq 49（窗内已见）→ duplicates+1。
+    estimator.observe(49, 49 * kFrames, kSsrcA, feeder.arrival_ns + 2 * kPacketNs);
+    // G: 160ms 断流（seq 连续、ts 只 +F）→ stall+1，峰值刷到 160，进尾样本。
+    feeder.packet(150.0); // seq 50
+    // H: 源暂停 500ms（seq 连续、ts 同步 +510ms、diff≈0）→ timeline 豁免，
+    //    不计 stall/不抬峰值/不进尾样本，也不增 timeline_gap_events（seq_gap=1）。
+    feeder.packet(500.0, kFrames + 24000); // seq 51
+    // I: 30 干净包 seq 52..81，把 max 推过 reorder 窗。
+    for (int i = 0; i < 30; ++i) {
+        feeder.packet();
+    }
+    // J: seq 5 落后 max(81) 76 ≥ 64 → late+1（窗外）。
+    estimator.observe(5, 5 * kFrames, kSsrcA, feeder.arrival_ns + kPacketNs);
+
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.packets, 77u);
+    EXPECT_EQ(e.gap_events, 1u); // B
+    EXPECT_EQ(e.missing_packets, 5u); // B
+    EXPECT_EQ(e.timeline_gap_events, 1u); // D（H 的 seq_gap=1 不计数）
+    EXPECT_EQ(e.timeline_gap_packets, 3u); // D
+    EXPECT_EQ(e.markers_noted, 1u);
+    EXPECT_EQ(e.marker_confirmed_skips, 1u); // D 成比例
+    EXPECT_EQ(e.marker_heuristic_only_skips, 1u); // B 无 marker
+    EXPECT_EQ(e.marker_only_skips, 0u);
+    EXPECT_EQ(e.reordered, 1u); // E
+    EXPECT_EQ(e.duplicates, 1u); // F
+    EXPECT_EQ(e.late, 1u); // J
+    EXPECT_EQ(e.stall_events, 2u); // B(60ms) + G(160ms)
+    EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 160.0);
+    EXPECT_EQ(e.tail_samples, 71u); // 29(A)+1(B)+10(C)+1(G)+30(I)
+    EXPECT_DOUBLE_EQ(e.tail_p99_ms, -1.0); // 71 < 128 冷启动门
+    EXPECT_DOUBLE_EQ(e.arrival_gap_p99_ms, -1.0); // 69 < 128
+    EXPECT_DOUBLE_EQ(e.jitter_ms, 0.0); // 进 J 的样本 diff 全 0
+    // 峰值：G 刷到 160，H(510ms)+I(300ms) 按 decay 线性衰减；J 提前 return 不衰减。
+    const double decay = aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
+    EXPECT_NEAR(e.stall_peak_ms, 160.0 - 0.810 * decay, 0.01);
+    EXPECT_GE(e.transit_step_events, 1u); // G 的 +150ms 台阶
 }
 
 TEST(JitterEstimatorTest, SsrcChangeResetsStreamState)
@@ -425,7 +588,7 @@ TEST(JitterEstimatorTest, RetroactiveSkipWithNormalArrivalIsSourceSkip)
     ASSERT_LT(estimator.estimates().jitter_ms, 0.5);
 
     // seq/ts 跳 5 槽，但到达只前进一个包周期（事后跳变，diff = -50ms）。
-    feeder.seq = static_cast<std::uint16_t>(feeder.seq + 5);
+    feeder.seq += 5;
     feeder.timestamp += 5 * kFrames;
     estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
     feeder.packet();
@@ -786,7 +949,7 @@ TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
         aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
         aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
 
-    std::uint16_t seq = 0;
+    std::uint64_t seq = 0;
     std::uint32_t ts = 0;
     std::int64_t arrival = kT0;
     const auto packet = [&](std::int64_t gap_ns) {

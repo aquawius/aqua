@@ -318,11 +318,11 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                 return;
             }
 
-            // 观测单位是帧（见上方注释）：seq 取 frame_sequence 的低 16 位，
-            // 估计器按半窗展开；分片不再被数成 N 个包。
+            // 观测单位是帧（见上方注释）：seq 直接使用 u64 frame_sequence
+            // （P1.0a：estimator 不再截 u16 重扩展）；分片不再被数成 N 个包。
             if (st->arrival_observer) {
                 try {
-                    st->arrival_observer(static_cast<std::uint16_t>(frame_sequence & 0xFFFFu),
+                    st->arrival_observer(frame_sequence,
                         frame_timestamp, pkt_ssrc, arrival_ns);
                 } catch (const std::exception& e) {
                     log_error_fmt("UdpClient arrival observer exception: {}",

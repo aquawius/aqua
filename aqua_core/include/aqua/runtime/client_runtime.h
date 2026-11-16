@@ -379,7 +379,8 @@ private:
     [[nodiscard]] double playout_age_p99_ms() const noexcept;
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
-    std::function<void(std::uint16_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
+    // P1.0a：序号是 u64 媒体帧序号（frame_index），与 ArrivalObserver 同型。
+    std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
     // 解析后的几何（毫秒口径 → 槽），随会话固定；诊断与日志都读它。
     std::uint32_t resolved_capacity_slots_ = 0;
     std::uint32_t resolved_min_target_slots_ = 0;

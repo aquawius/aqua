@@ -17,12 +17,14 @@ namespace aqua::runtime {
 
 // 返回检测到的 timestamp 跳变增量（seq 连续且 delta != frame_count 时非零），
 // 否则 0。检测到跳变时递增 ts_jumps（仅观测，不触发任何播放动作）。
+// P1.0a：prev_seq/seq 是 u64 媒体帧序号，`seq == prev+1` 语义不变（u64 下
+// 天然跨 wrap，不再需要 u16 回绕算术）。
 [[nodiscard]] inline std::uint32_t observe_timeline_jump(
-    bool have_prev, std::uint16_t prev_seq, std::uint32_t prev_ts,
-    std::uint16_t seq, std::uint32_t ts, std::uint32_t frame_count,
+    bool have_prev, std::uint64_t prev_seq, std::uint32_t prev_ts,
+    std::uint64_t seq, std::uint32_t ts, std::uint32_t frame_count,
     std::uint64_t& ts_jumps) noexcept
 {
-    if (have_prev && seq == static_cast<std::uint16_t>(prev_seq + 1) && ts != prev_ts) {
+    if (have_prev && seq == prev_seq + 1 && ts != prev_ts) {
         const auto delta = ts - prev_ts; // 无符号回绕即正确差值
         if (delta != frame_count) {
             ++ts_jumps;

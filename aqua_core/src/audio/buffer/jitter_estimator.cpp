@@ -1,8 +1,6 @@
 #include "aqua/audio/buffer/jitter_estimator.h"
 #include "aqua/audio/buffer/buffer_config.h"
 
-#include "aqua/net/udp/network_frame.h"
-
 #include "aqua/logger/logger.h"
 
 #include <algorithm>
@@ -128,7 +126,7 @@ void JitterEstimator::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
     (void)arrival_ns;
 }
 
-void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
+void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
     std::int64_t arrival_ns) noexcept
 {
     // SSRC 变化 = 新流：旧时间轴作废，全重置后按首包处理（JB 侧 SSRC 钉住同模型）。
@@ -162,7 +160,9 @@ void JitterEstimator::observe(std::uint16_t seq, std::uint32_t timestamp, std::u
         return; // 首包只建基线：无 transit/jitter（相对量无参照）。
     }
 
-    const std::uint64_t ext = net::extend_rtp_sequence(max_ext_, seq);
+    // P1.0a：u64 媒体帧序号直通（不再 extend_rtp_sequence）：wrap/大 gap 下
+    // 半窗启发式会选错方向（110000→44464 误判 late），u64 下消失。
+    const std::uint64_t ext = seq;
     // 连续丢包也会让"到达间隔 ≈ timestamp 跳变"（丢掉的包本来就不占到达时间），
     // 唯一可靠的区分是序列号：源暂停时 seq 连续，丢包必有缺口。
     const bool seq_contiguous = (ext == max_ext_ + 1);
