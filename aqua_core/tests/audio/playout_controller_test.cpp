@@ -1121,3 +1121,76 @@ TEST(PlayoutControllerTest, AlignedU64StreamHasNoSubSlotHole)
         }
     }
 }
+
+// ---- P1.1a Phase 3：亚槽洞源/网络分类 + 槽当量 conceal 计数 ----
+
+// 源亚槽洞（marker 佐证恢复包精确起点 gap_until_media）→ conceal_src，静音，不计 loss。
+TEST(PlayoutControllerTest, SourceSubSlotHoleCountsConcealSource)
+{
+    auto c = make_controller(); // F=8, fill off
+    ASSERT_NE(c, nullptr);
+    const auto p0 = payload_for(0);
+    ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, p0, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out8(8 * 4);
+    (void)c->pull(out8, 0); // P=8，播完 seq0
+    c->note_source_gap(0); // 源静默
+    const auto p1 = payload_for(1);
+    // 恢复包 m=11（亚槽余数 3）→ gap_until_media=11
+    ASSERT_EQ(c->push(1ull, 11ull, 11u, 0x1u, aqua::net::kRtpPayloadTypePcm, p1, 2),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(11 * 4); // 洞 3 + 包 8
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.silence_frames, 3u);
+    EXPECT_GE(c->conceal_source_slots(), 1u) << "源亚槽洞计 conceal_src";
+    EXPECT_EQ(c->conceal_loss_slots(), 0u);
+}
+
+// 网络亚槽洞（无 marker）→ conceal_loss + fill（帧粒度重复上一槽淡出），不计 src。
+TEST(PlayoutControllerTest, NetworkSubSlotHoleCountsConcealLossAndFills)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0; // fill on
+    auto created = PlayoutController::create(32, 8, 4, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    const auto p0 = payload_for(0);
+    ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, p0, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out8(8 * 4);
+    (void)c->pull(out8, 0); // P=8，previous_slot_valid
+    const auto p1 = payload_for(1);
+    ASSERT_EQ(c->push(1ull, 11ull, 11u, 0x1u, aqua::net::kRtpPayloadTypePcm, p1, 2),
+        aqua::net::PacketStorePushResult::Accepted); // 无 marker → 网络
+    std::vector<std::byte> out(11 * 4);
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(c->conceal_source_slots(), 0u);
+    EXPECT_GE(c->conceal_loss_slots(), 1u) << "网络亚槽洞计 conceal_loss";
+    EXPECT_GE(r.fill_slots, 1u) << "网络亚槽洞帧粒度 fill";
+}
+
+// 槽当量计数单调增：多个亚槽洞 → conceal_loss_slots_ 逐洞 +1（P0.6c fill_growing 窗内增量联动）。
+TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(32, 8, 4, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    // seq0 mf0, seq1 mf11, seq2 mf22, seq3 mf33（每包余数 +3，无 marker → 网络洞）
+    for (std::uint64_t s = 0; s < 4; ++s) {
+        const auto p = payload_for(s);
+        ASSERT_EQ(c->push(s, s * 11, static_cast<std::uint32_t>(s * 11), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, p, s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(41 * 4);
+    (void)c->pull(out, 0);
+    // 3 个亚槽洞：[8,11) 触槽 1（1）、[19,22) 触槽 2（1）、[30,33) 跨槽 3/4（2）→ 槽当量 4。
+    EXPECT_EQ(c->conceal_loss_slots(), 4u) << "洞触及每槽 +1（跨槽洞计多槽）";
+    EXPECT_EQ(c->conceal_source_slots(), 0u);
+}

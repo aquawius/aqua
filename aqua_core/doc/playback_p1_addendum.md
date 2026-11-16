@@ -133,3 +133,25 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   EachStreamSlicesAndSendsTheSharedRing` 整包顺序失败/隔离通过——根因是断言假设
   `connected_snapshot()` 按创建序（实际 published 容器迭代序，会翻 [b,a]）；改排序后顺序无关比对。
   修后连续 3 次全量 732/732。
+
+## 8. P1.1a — 采样级播放头（进行中，设计 v2 已评审，6 阶段）
+
+设计 `playback_p1_1a_design.md`（v2 评审通过）。**exact media 自本轮起 pull 消费**
+（P1.0a "只存不用" 的唯一松动护栏；T 仍不降、P0.6a/b/c 保留、锁源/PI 仍不做）。
+
+- **Phase 1（`b057081`）**：PlayoutClock 内部 P（精确帧）/k（槽）/m（包起点）解耦；
+  未喂 set_packet_start 时 m=k×F，旧 API 对齐流行为不变；新增 set_packet_start/
+  reanchor_to_media/jump_to_media/frames_remaining_in_packet；4 映射单测（P 槽中间、
+  H−T 非 F 倍数 depth==T、跨包尾 m+F、对齐回归）。736×3。
+- **Phase 2（`93efd84`）**：pull 帧粒度三分支（P<m 亚槽洞→P=m→偏移 P−m 拷包；P≥m+F 跳过）；
+  load_next_slot 喂 m=media_frame（==0 回退 k×F，u16 legacy/帧 0 安全）；advance 跨包 m+=F
+  （连续包假设，修亚槽多跨）；frames_before/after 改 media_frames。量化根因（479/480/481
+  余数被丢）已修。3 亚槽单测。739×3。
+- **Phase 3（进行中）**：P<m 洞 P0.6a 分类（source_gap_until_media_ 存恢复包精确起点，
+  槽×F 会漏判亚槽洞）→ 源静音 conceal_src / 网络帧粒度 fill conceal_loss；conceal 槽当量
+  计数（洞触及每槽 +1，跨槽计多槽）；sample_at/set_sample 改 span（写 fill 到 dst 不破坏
+  真实包）；store first_available_media()（Missing 洞按下一已知 m，不用 m+=F 猜测）。
+  源/网络亚槽洞分类 + 槽当量计数单测。Missing 长洞精确跳（P=m_next−T）归 Phase 4。
+- **Phase 4–6 待做**：重锚精确落点 P=H−T（H=media_frontier+F）/P_t 槽内偏移/P0.1/no_content
+  重验 + Missing 长洞跳；Opus 解码帧内偏移 + PLC；验收（无量化 late_burst / 任意跳变 depth==T）
+  + exact BL 下 P0.6b/c 阈值复核 + 带 trace 三阶段 e2e（含 scp{}）。

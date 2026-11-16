@@ -332,6 +332,31 @@ std::optional<std::uint64_t> PacketStore::first_available() const noexcept
     return first;
 }
 
+std::optional<std::uint64_t> PacketStore::first_available_media() const noexcept
+{
+    std::optional<std::uint64_t> first_seq;
+    std::uint64_t media = 0;
+    for (std::size_t i = 0; i < capacity_slots_; ++i) {
+        const auto& slot = slots_[i];
+        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
+        const auto seq = slot.extended_sequence;
+        const auto mf = slot.media_frame;
+        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
+        if (!first_seq || seq < *first_seq) {
+            first_seq = seq;
+            media = mf;
+        }
+    }
+    if (!first_seq) {
+        return std::nullopt;
+    }
+    return media;
+}
+
 void PacketStore::reset() noexcept
 {
     for (std::size_t i = 0; i < capacity_slots_; ++i) {

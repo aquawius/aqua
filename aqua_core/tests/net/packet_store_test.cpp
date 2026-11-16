@@ -331,3 +331,26 @@ TEST(PacketStoreTest, MediaFrontierTracksAcceptedU64Only)
     (*store)->reset();
     EXPECT_EQ((*store)->media_frontier(), 0u);
 }
+
+// P1.1a：first_available_media 返回最早实存可播包的精确 media_frame（store 权威，
+// 供 Missing 洞按下一已知 m 定洞长，不用 m+=F 猜测）。
+TEST(PacketStoreTest, FirstAvailableMediaReturnsEarliestReadyMediaFrame)
+{
+    auto store = PacketStore::create(8);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(64, std::byte { 0x66 });
+    std::uint64_t ext = 0;
+    EXPECT_FALSE((*store)->first_available_media().has_value());
+    ASSERT_EQ((*store)->push_u64(4, 479, payload, aqua::net::kRtpPayloadTypePcm, 1, ext),
+        PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->push_u64(2, 192, payload, aqua::net::kRtpPayloadTypePcm, 2, ext),
+        PacketStorePushResult::Accepted);
+    // 最早 Ready 槽 seq2 → media_frame 192（不是 seq4 的 479）。
+    ASSERT_TRUE((*store)->first_available_media().has_value());
+    EXPECT_EQ(*(*store)->first_available_media(), 192u);
+    // 消费 seq2 后最早变 seq4 → 479。
+    ASSERT_EQ((*store)->pull(2).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ(*(*store)->first_available_media(), 479u);
+    (*store)->reset();
+    EXPECT_FALSE((*store)->first_available_media().has_value());
+}

@@ -202,6 +202,11 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
         // gap_until 保留到播放头越过它（见 load_next_slot）。
         if (source_silence_.load(std::memory_order_relaxed)) {
             source_gap_until_seq_.store(extended, std::memory_order_relaxed);
+            // P1.1a：亚槽洞分类用恢复包的**精确媒体起点**（含余数），不用槽×F（会漏判
+            // 槽内亚槽洞为网络）。u16 legacy media_frame=0 回退 extended×F。
+            source_gap_until_media_.store(input.media_frame != 0
+                ? input.media_frame
+                : extended * frame_count_, std::memory_order_relaxed);
             source_silence_.store(false, std::memory_order_relaxed);
         }
         update_late_deficit(true, arrival_ns);
@@ -583,7 +588,7 @@ std::uint32_t PlayoutController::fill_silence(std::span<std::byte> output,
     return frames;
 }
 
-float PlayoutController::sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept
+float PlayoutController::sample_at(std::span<const std::byte> buf, std::uint32_t i) const noexcept
 {
     const auto offset = static_cast<std::size_t>(i) * bytes_per_sample_;
     if (bytes_per_sample_ == 0 || offset + bytes_per_sample_ > buf.size()) {
@@ -621,7 +626,7 @@ float PlayoutController::sample_at(const std::vector<std::byte>& buf, std::uint3
     return 0.0f;
 }
 
-void PlayoutController::set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept
+void PlayoutController::set_sample(std::span<std::byte> buf, std::uint32_t i, float v) noexcept
 {
     const auto offset = static_cast<std::size_t>(i) * bytes_per_sample_;
     if (bytes_per_sample_ == 0 || offset + bytes_per_sample_ > buf.size()) {
@@ -1015,13 +1020,45 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
         // P1.1a 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
         // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与 P1.1a 前一致）。
-        // 洞的掩盖分类/槽当量计数 Phase 3 细化；Phase 2 先静音保媒体位置正确。
         if (P < m) {
             const auto hole = static_cast<std::uint32_t>(
                 std::min<std::uint64_t>(m - P, complete_frames - produced));
-            std::memset(dst, silence_byte_value(silence_byte_),
-                static_cast<std::size_t>(hole) * frame_bytes_);
-            result.silence_frames += hole;
+            // 槽当量计数：洞触及的网格槽数（亚槽洞通常 1 槽），兼容 conceal 槽口径。
+            const std::uint64_t first_slot = P / frame_count_;
+            const std::uint64_t last_slot = (m - 1) / frame_count_;
+            const auto slots_touched = static_cast<std::uint32_t>(last_slot - first_slot + 1);
+            // P0.6a 分类（exact media）：源静默标志 / P 在恢复包精确起点之前 → 源断档（静音）；
+            // 否则网络丢包（fill/PLC）。gap_until_media 含亚槽余数（槽×F 会漏判槽内洞）。
+            const auto gap_until_media = source_gap_until_media_.load(std::memory_order_relaxed);
+            const bool is_source = source_silence_.load(std::memory_order_relaxed)
+                || (gap_until_media != 0 && P < gap_until_media);
+            std::span<std::byte> dst_span(dst, static_cast<std::size_t>(hole) * frame_bytes_);
+            if (is_source) {
+                std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
+                result.silence_frames += hole;
+                conceal_source_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+            } else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
+                       && channels_ > 0 && decoder_ == nullptr) {
+                // 网络丢包 PCM：帧粒度 fill（重复上一槽 + 淡出）写 dst，不破坏 current_slot_ 真实包。
+                const auto denom = static_cast<float>(hole > 1 ? hole - 1 : 1);
+                for (std::uint32_t f = 0; f < hole; ++f) {
+                    const float gain = 1.0f - static_cast<float>(f) / denom;
+                    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                        const auto src_i = (f % frame_count_) * channels_ + ch;
+                        set_sample(dst_span, f * channels_ + ch,
+                            sample_at(previous_slot_, src_i) * gain);
+                    }
+                }
+                conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+                fill_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+                result.fill_slots += slots_touched;
+            } else {
+                // 网络丢包无 fill（关闭/Opus 亚槽洞 Phase 5 PLC）：静音 + conceal_loss。
+                std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
+                result.silence_frames += hole;
+                conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+            }
+            result.missing_slots += slots_touched;
             produced += hole;
             clock_.advance(hole); // P→m，不跨包尾
             continue;
@@ -1192,6 +1229,7 @@ void PlayoutController::reset() noexcept
     reanchor_count_.store(0, std::memory_order_relaxed);
     last_reanchor_reason_.store(0, std::memory_order_relaxed);
     source_gap_until_seq_.store(0, std::memory_order_relaxed);
+    source_gap_until_media_.store(0, std::memory_order_relaxed);
     source_silence_.store(false, std::memory_order_relaxed);
     accepted_slots_.store(0, std::memory_order_relaxed);
     late_deficit_ = 0;

@@ -383,8 +383,8 @@ private:
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
     // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
     // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
-    [[nodiscard]] float sample_at(const std::vector<std::byte>& buf, std::uint32_t i) const noexcept;
-    void set_sample(std::vector<std::byte>& buf, std::uint32_t i, float v) noexcept;
+    [[nodiscard]] float sample_at(std::span<const std::byte> buf, std::uint32_t i) const noexcept;
+    void set_sample(std::span<std::byte> buf, std::uint32_t i, float v) noexcept;
     // 一帧（所有声道）的样本数。
     [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
     [[nodiscard]] std::uint32_t samples_per_slot() const noexcept
@@ -519,6 +519,8 @@ private:
     // 源断档区间（扩展序号）：播放头 < 此值的 Missing 槽按源断档掩盖。0 = 无活跃
     // 源断档。push strand 经 note_source_gap 写、Accepted 内容越过时清；pull 读。
     std::atomic<std::uint64_t> source_gap_until_seq_ { 0 };
+    // P1.1a：恢复包精确媒体起点（含亚槽余数），供 P<m 亚槽洞源/网络分类（槽×F 会漏判）。
+    std::atomic<std::uint64_t> source_gap_until_media_ { 0 };
     // 源静默状态：marker 持续置位（静默期）、Accepted 音频清除。与 source_gap_until_seq_
     // 取或判定源断档——长静默抽干（lead→0，播放头追上 gap_until）时仍靠它判源静默。
     std::atomic<bool> source_silence_ { false };

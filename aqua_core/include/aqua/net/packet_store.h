@@ -161,6 +161,10 @@ public:
     // "刚被回收"的陈旧值——调用方只把它当 clamp/诊断参考，不当强一致真值。
     [[nodiscard]] std::optional<std::uint64_t> first_available() const noexcept;
 
+    // P1.1a：最早实存可播包的**精确媒体起点** media_frame（与 first_available 同槽）。
+    // 供 Missing 洞按下一已知 m 定洞长（store 权威，不用 m+=F 猜测）。nullopt = 无可播包。
+    [[nodiscard]] std::optional<std::uint64_t> first_available_media() const noexcept;
+
     // P1.0a 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
     // 0 = 从未观测（u16 旧路径不推进它）。生产者写、诊断线程读，relaxed 原子。
     // 只供观测：media_frame/F 与扩展序号前沿对账，播放策略不消费（P1.1a 才用）。
