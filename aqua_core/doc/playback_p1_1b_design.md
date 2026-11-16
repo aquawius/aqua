@@ -121,3 +121,26 @@ DropToTarget ──P=H−T 淡入──► Content
 - marker ratchet 跨线程：必须 pull 读快照自写 P，不能 push 写 P（竞争）。
 - 移除 P0.6b/c 时机：状态机未稳前双跑，避免恢复能力真空。
 - hold_cap 容量算术：必须 < capacity−T，否则 hold 期新内容 OOW。
+
+## 9. 评审可行性确认（核到当前代码，Phase 1 另起一段专注做）
+
+设计 v2 评审通过、可行。评审对照当前 pull 代码确认 4 个真实改动点（新段落开工直接用）：
+
+1. **forward_jumps hold 豁免**（`playout_controller.cpp:1195-1198`）：判据
+   `frames_after−media_before != produced`，hold 期 P 不动但 produced>0 会每拍误报
+   forward_jumps++。phase 1 须在状态机给 hold 期豁免（或只在 Content/Conceal 推进路径计）。
+2. **ready 后拦截 hold**（`playout_controller.cpp:979-980`）：`ready=seeded&&(started_||bl>=target_frames)`，
+   Starved 时 started_ 通常 true → ready true → 正常 pull 继续 load_next_slot。状态机必须在
+   **ready 之后、正常 pull 循环之前**拦截 Starved/SourceSilence，直接输出静音返回，否则 hold 不生效。
+3. **SourceSilence ratchet 的 floor/k 对齐**：`max(P,marker_media−T)` 后须同时
+   `reanchor_to_media(P,k)`（或 jump_to_media）+ `reanchor_play_floor_to(k)`，m 由下次
+   load_next_slot 喂真实值；否则 P 前进 floor 没跟上，pull(k) 落 floor 之前。**按 P1.1a
+   reanchor_to_media 路径做，别新造**。
+4. **DropToTarget clamp**：`clamp(H−T, first_available_media, H)` 与 P1.1a apply_pending_reanchor
+   精确落点同数学；可用内容<T 落最早可用+fast_start，**别落 H**（depth 0 回 P0 老问题）。
+   phase 3 测试覆盖"H−T < first_available"几何。
+
+**节奏共识**：本轮从 Step B 到 P1.1a 收口 + P1.1b 设计跨度已大；Phase 1 是 pull 循环根本改造
+（hold 改"P 每拍前进"不变量，牵动 forward_jumps/rate/lead/RestartUnderrunRecovery），RT 关键、
+需反复红→绿迭代 → **另起一段专注做**。新段落从 Phase 1 起按 §7 六阶段推进；phase 1 先写
+"hold 5 拍 forward_jumps 不增 + 已知洞 vs 前沿无内容不混"测试，再动 pull 循环。
