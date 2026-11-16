@@ -242,7 +242,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     红证据：legacy 自由前进 state=Content≠SourceSilence、P 跑偏。
   - 全量 ctest **753/753 ×3**（750 + 新增 3），0 disabled；u16 回归 + P0.6b/c 边界全保持
     （SourceSilenceDoesNotTriggerDeficit 绿）。P0.6a/b/c 与 apply_pending_reanchor 仍未动；T 不降。
-- **Phase 3（代码落地，提交待回填）**：DropToTarget + 卡死 vs dip + hold_cap/OOW 退出改造
+- **Phase 3（`eb29caa`）**：DropToTarget + 卡死 vs dip + hold_cap/OOW 退出改造
   （设计 §5.4/§9 点 4）。
   - `PlayoutState` 加 `DropToTarget`；`drop_events_/drop_frames_` 计数 + accessor，
     `result.drop_frames/fast_start`。
