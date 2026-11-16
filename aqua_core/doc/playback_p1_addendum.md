@@ -326,7 +326,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/BackwardReanchorNotSuppressed，
     冻结不动）；u64 DropToTarget 5 条 + 卡死隔离 + Resync 2 条绿。全量 ctest **760/760 ×3**，
     0 disabled；aqua_playout_tests 210 绿。T 不降。
-- **Phase 6（代码落地，提交待回填；e2e 待用户驱动）**：PI 接口预留 + diag surface 一次改净
+- **Phase 6（`2f43ce2`；e2e 待用户驱动）**：PI 接口预留 + diag surface 一次改净
   + 验收矩阵。
   - **PI 接口预留（克制，不动 T/rate 行为）**：`rate_target_ms()` accessor（=target_packets×
     packet_ms，速率环设定值）；exact BL（`lead_frames()`=H−P）已是 StorePlaybackStage
