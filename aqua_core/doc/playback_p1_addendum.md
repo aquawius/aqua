@@ -270,7 +270,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     OOW 退出被取代的行为；OOW 映射核心断言保留，drop 与 reanchor 分开计数）。
   - 全量 ctest **758/758 ×3**（753 + 新增 5），0 disabled；aqua_playout_tests 208 绿
     （u16 回归 + P0.6b/c 边界全保持）。P0.6a/b/c firing 与 apply_pending_reanchor 未动；T 不降。
-- **Phase 4（代码落地，提交待回填）**：Resync（generation/SSRC 变化）+ 控制线程 reset 编排
+- **Phase 4（`c2b96d2`）**：Resync（generation/SSRC 变化）+ 控制线程 reset 编排
   （设计 §5.5）。
   - `PlayoutState` 加 `Resync`；`resync_pending_`（pull 置位/控制线程清）+ `resync_events_`
     （累计，与 drop/reanchor 分开）+ accessor；`service_resync()`（控制线程编排入口）。
