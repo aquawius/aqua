@@ -577,7 +577,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
 // 也是"爆音到底是重锚还是填充"的唯一判据：reanchors / fill_slots / missing_slots /
 // forward_jumps 分别在跳播头、重复上一槽、缺槽、前向跳变时递增。
 // 契约同前七组：首字段 field_count，JNI 返回 LongArray(field_count)。
-#define AQUA_STORE_DIAG_FIELD_COUNT 24
+#define AQUA_STORE_DIAG_FIELD_COUNT 27
 
 typedef struct {
     uint32_t field_count; // = AQUA_STORE_DIAG_FIELD_COUNT
@@ -604,6 +604,10 @@ typedef struct {
     double init_target_ms;
     double target_now_ms;
     uint64_t target_changes;
+    // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
+    uint64_t drop_events;
+    uint64_t drop_frames;
+    uint64_t resync_events;
 } aqua_client_store_diag_t;
 
 int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out);

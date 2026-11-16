@@ -36,6 +36,10 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     val initTargetMs: Double get() = valueAt(21) / 1000.0
     val targetNowMs: Double get() = valueAt(22) / 1000.0
     val targetChanges: Long get() = longAt(23)
+    // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
+    val dropEvents: Long get() = longAt(24)
+    val dropFrames: Long get() = longAt(25)
+    val resyncEvents: Long get() = longAt(26)
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -48,7 +52,7 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_STORE_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 24
+        const val EXPECTED_FIELD_COUNT = 27
 
         fun fromArray(raw: LongArray?): AquaStoreDiag =
             if (raw == null) AquaStoreDiag(LongArray(0)) else AquaStoreDiag(raw)

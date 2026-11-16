@@ -326,3 +326,33 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/BackwardReanchorNotSuppressed，
     冻结不动）；u64 DropToTarget 5 条 + 卡死隔离 + Resync 2 条绿。全量 ctest **760/760 ×3**，
     0 disabled；aqua_playout_tests 210 绿。T 不降。
+- **Phase 6（代码落地，提交待回填；e2e 待用户驱动）**：PI 接口预留 + diag surface 一次改净
+  + 验收矩阵。
+  - **PI 接口预留（克制，不动 T/rate 行为）**：`rate_target_ms()` accessor（=target_packets×
+    packet_ms，速率环设定值）；exact BL（`lead_frames()`=H−P）已是 StorePlaybackStage
+    RateActuator 输入（P1.1a P6 接好）。RateActuator 仍纯比例（刻意无积分，注释见
+    rate_actuator.h）；**PI 控制律 P1.2 才实现**。单测 RateTargetMsExposesSettingValue。
+  - **diag surface 一次改净**：`po{}` 加 `drop_events/drop_frames/resync_events`（与 reanc/supp
+    同口径）；snapshot_view 渲染 `drop/drop_fr/resync`；c_api `aqua_client_store_diag_t`
+    FIELD_COUNT 24→27 + 映射；JNI aqua_jni.cpp static_assert 27 + values[24-26]；Kotlin
+    AquaStoreDiag EXPECTED_FIELD_COUNT 27 + dropEvents/dropFrames/resyncEvents。**reanc_src
+    在 u64 下显示 0/0/0**（push 不再投递），drop/resync 才是 u64 恢复信号——c_api/JNI 消费者
+    读新字段，不误读旧语义。单测：snapshot_view drop/resync 渲染 + capi 新字段。
+    （JNI/Kotlin 机械同步，static_assert 守护；Android 构建验证待用户侧。）
+  - **验收矩阵（u64/u16 分栏）**：
+    - **u64（生产，状态机）**：无量化 late_burst（NoQuantizationLateBurstOnSubSlotStream）/
+      depth==T（DropToTargetLandsExactMediaDepthT、MissingLongHoleJumpsToNextMinusTarget）/
+      长静默零重锚（SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanchor）/ 卡死 vs dip
+      隔离（DropToTargetStuckVsTransientDip，drop>0 reanchor 不增）/ Resync
+      （ResyncOnGenerationChangeRebuffersToTarget、TsRegressionWithoutGenerationChangeDoesNotResync）/
+      DropToTarget（HighWater/ClampFirstAvailableFastStart/HoldCapTimeout/ProducerOutOfWindow）/
+      Starved hold（StarvedHoldFreezesPlayheadAndRecoversAtDepth、KnownHoleConcealsWhileFrontierEmptyHolds）。
+    - **u16（legacy 冻结，只跑边界，不新增状态机断言）**：SwitchStallStuck/LateFraction*/
+      NormalThinLead/LateRateHigh/ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/
+      BackwardReanchorNotSuppressed/RestartUnderrunRecovery。
+  - 全量 ctest **761/761 ×3**（760 + PI 预留 1），0 disabled。
+  - **带 trace e2e（待用户驱动 stimulus + 出声 heads-up）**：长静默/设备切换/正常+快速切歌，
+    观测 scp.gap/sil、reanc（u64 应趋零）、conceal_loss、drop/resync、lead；对照 p11a 基线
+    （切歌自愈 96–232ms、conceal_loss 866、supp gate 0、capture 切设备 ~2.1s）。e2e 通过后
+    P1.1b 收口。**注：构建期 aqua_server_cli.exe 被运行中进程（PID 54500）占用无法重链接，
+    契约测试用现有 exe（Phase 6 未改 server 行为，有效）；干净全量重建需先停该 server。**

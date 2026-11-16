@@ -150,6 +150,11 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t conceal_loss_slots = 0;
         // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数（P0.3）。
         std::uint64_t render_gap_events = 0;
+        // P1.1b：状态机恢复计数（与 reanchor_count 分开）。u64 恢复走 DropToTarget/Resync，
+        // reanchor_count/reanc_src 在 u64 下趋零（push 不再投递）；drop/resync 才是 u64 恢复信号。
+        std::uint64_t drop_events = 0;      // DropToTarget 次数（高水位/OOW/卡死/hold 超时）
+        std::uint64_t drop_frames = 0;      // DropToTarget 累计跳过帧
+        std::uint64_t resync_events = 0;    // Resync（generation/SSRC 变化）次数
         // P0.5a：target 决策可解释性——实测到达节奏 P99（ms，<0=未建立）与运行期
         // target 地板（ms）。两者驱动 T，进日志才能解释 tgt 为何是该值。
         double arrival_gap_p99_ms = -1.0;

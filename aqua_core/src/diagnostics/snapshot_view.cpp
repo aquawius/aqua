@@ -402,6 +402,10 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
             po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
         .field("supp", std::format("{}/{}", po.reanchor_suppressed_cooldown,
             po.reanchor_suppressed_gate))
+        // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync，reanc/reanc_src 趋零）。
+        .field("drop", po.drop_events)
+        .field("drop_fr", po.drop_frames)
+        .field("resync", po.resync_events)
         // P1.0b：源时钟观测（valid/generation/frontier/exact/playhead/gap_cause/silence）。
         .field("scp", std::format("v{} g{} f{} e{} ph{} gap{} sil{} mk{}",
             s.source_clock.valid ? 1 : 0, s.source_clock.generation,

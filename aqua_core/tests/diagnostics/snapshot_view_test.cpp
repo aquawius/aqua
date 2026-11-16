@@ -137,6 +137,9 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     s.playout.plc_slots = 3;
     s.playout.fill_slots = 5;
     s.playout.missing_slots = 6;
+    s.playout.drop_events = 4;
+    s.playout.drop_frames = 1000;
+    s.playout.resync_events = 2;
 
     ClientSnapshotView view;
     const auto block = view.render_playout(s);
@@ -154,5 +157,9 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     EXPECT_NE(block.find("oow=2/"), std::string::npos) << block;
     EXPECT_NE(block.find("plc=3/"), std::string::npos) << block;
     EXPECT_NE(block.find("fill=5/"), std::string::npos) << block;
+    // P1.1b：状态机恢复计数（与 reanc 同口径渲染）。
+    EXPECT_NE(block.find("drop=4"), std::string::npos) << block;
+    EXPECT_NE(block.find("drop_fr=1000"), std::string::npos) << block;
+    EXPECT_NE(block.find("resync=2"), std::string::npos) << block;
     EXPECT_EQ(block.find("mk="), std::string::npos) << "退役的 marker 计数不应再渲染: " << block;
 }

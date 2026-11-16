@@ -159,6 +159,10 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     ASSERT_EQ(aqua_client_get_store_diag(client, &store), AQUA_OK);
     EXPECT_EQ(store.field_count, AQUA_STORE_DIAG_FIELD_COUNT);
     EXPECT_EQ(store.enabled, 0U);
+    // P1.1b：状态机恢复计数字段存在（未连接时全 0），与 po{} 同口径。
+    EXPECT_EQ(store.drop_events, 0U);
+    EXPECT_EQ(store.drop_frames, 0U);
+    EXPECT_EQ(store.resync_events, 0U);
     EXPECT_EQ(aqua_client_get_store_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
     aqua_connect_result_t cr { };

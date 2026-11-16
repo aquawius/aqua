@@ -1651,6 +1651,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();
         po.render_gap_events = playout_store_->render_gap_events();
+        // P1.1b：状态机恢复计数（u64 恢复信号，与 reanchor_count 分开）。
+        po.drop_events = playout_store_->drop_events();
+        po.drop_frames = playout_store_->drop_frames();
+        po.resync_events = playout_store_->resync_events();
         po.target_floor_ms = playout_store_->target_floor_ms();
         if (estimator_ != nullptr) {
             po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;

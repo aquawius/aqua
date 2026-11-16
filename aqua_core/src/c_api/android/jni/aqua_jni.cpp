@@ -472,7 +472,7 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_store_diag(client, &store) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 24,
+    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 27,
         "加字段后需同步本函数、Kotlin AquaStoreDiag 的解码与 AQUA_STORE_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_STORE_DIAG_FIELD_COUNT);
     const auto us = [](double v) { return static_cast<jlong>(v * 1000.0); };
@@ -501,6 +501,9 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
         us(store.init_target_ms),
         us(store.target_now_ms),
         static_cast<jlong>(store.target_changes),
+        static_cast<jlong>(store.drop_events),   // [24] P1.1b
+        static_cast<jlong>(store.drop_frames),   // [25]
+        static_cast<jlong>(store.resync_events), // [26]
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {

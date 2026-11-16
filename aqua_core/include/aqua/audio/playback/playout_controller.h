@@ -318,6 +318,15 @@ public:
     {
         return current_target_packets_.load(std::memory_order_relaxed);
     }
+    // P1.1b Phase 6（P1.2 PI 接口预留）：速率环目标水位（ms）= target_packets × packet_ms。
+    // PI 控制律（P1.2）以 exact BL（lead_frames()=H−P，帧）为输入、此目标为设定值；
+    // 本 accessor 只暴露设定值，**不改 T/rate 行为**（执行器仍是 StorePlaybackStage 的
+    // RateActuator，纯比例；P1.2 才加积分）。
+    [[nodiscard]] double rate_target_ms() const noexcept
+    {
+        return static_cast<double>(current_target_packets_.load(std::memory_order_relaxed))
+            * packet_ms();
+    }
     [[nodiscard]] double target_floor_ms() const noexcept
     {
         return target_floor_ms_.load(std::memory_order_relaxed);

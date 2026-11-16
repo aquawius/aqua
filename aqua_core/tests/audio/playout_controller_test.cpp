@@ -1882,3 +1882,18 @@ TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
     EXPECT_NE(r.state, PlayoutState::Resync);
     EXPECT_EQ(c->resync_events(), 0u);
 }
+
+// ---- P1.1b Phase 6：PI 接口预留（P1.2 用）+ diag surface ----
+
+// rate_target_ms() 暴露速率环设定值（target_packets×packet_ms），exact BL（lead_frames）
+// 是 PI 输入；只暴露设定值，不改 T/rate 行为。
+TEST(PlayoutControllerTest, RateTargetMsExposesSettingValue)
+{
+    auto c = make_silence_controller(); // T=6 槽，packet_ms=2.0
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_DOUBLE_EQ(c->packet_ms(), 2.0);
+    EXPECT_DOUBLE_EQ(c->rate_target_ms(), 12.0) << "rate_target_ms = target_packets × packet_ms";
+    // exact BL 输入接口存在（lead_frames=H−P）；PI 控制律 P1.2 才实现，此处仅接口预留。
+    EXPECT_EQ(c->lead_frames(), 0u);
+}

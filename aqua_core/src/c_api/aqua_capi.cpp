@@ -408,6 +408,9 @@ int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_di
         out->init_target_ms = po.init_target_ms;
         out->target_now_ms = po.target_ms;
         out->target_changes = po.target_changes;
+        out->drop_events = po.drop_events;
+        out->drop_frames = po.drop_frames;
+        out->resync_events = po.resync_events;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;
