@@ -26,11 +26,10 @@ RT：状态机无锁/无分配，O(1)/拍。
 
 ```text
 Prebuffer ──BL≥T──► Content
-Content ──BL≤0 且 H>P（前沿有内容/洞）──► Conceal（掩盖继续前进，§7）──► Content
-Content ──BL≤0 且 H≤P（前沿无内容）──► Starved
+Content ──P<m 且 H>P（已知亚槽/丢包洞，前沿有内容）──► Conceal ──P 到 m──► Content
+Content/Conceal ──H≤P（前沿无内容，BL≤0）──► Starved ──新内容到达──► Content/DropToTarget
 Content ──BL>T+high_water 持续≥2拍 / 渲染断流 / 连续OOW──► DropToTarget
 Starved ──marker确认源静默──► SourceSilence
-Starved ──新内容到达──► Content/DropToTarget（按 BL）
 Starved ──hold_cap超时 / producer OOW──► DropToTarget
 SourceSilence ──首帧内容到达──► Content（P 与内容起点差∈[0,T]）/ DropToTarget
 DropToTarget ──P=H−T 淡入──► Content
@@ -38,7 +37,10 @@ DropToTarget ──P=H−T 淡入──► Content
 ```
 
 **进入/退出判据用组合信号，不用连续计数**：
-- **Starved vs Conceal**：BL≤0 时看 H>P（有洞→Conceal 前进）还是 H≤P（无内容→Starved hold）。
+- **Conceal vs Starved**（评审修正：BL=H−P，故 BL≤0⟺H≤P，不能"BL≤0 且 H>P"）：
+  **Conceal** 是 Content 子态——`P<m`（下一包精确起点前的已知洞）且 `H>P`（前沿有内容），
+  帧粒度掩盖继续前进；**Starved** 是 `H≤P`（前沿无内容，BL≤0）且无 marker 确认 → hold、P 不动。
+  单测须钉：同一帧数下 `P<m` 走 conceal、`H≤P` 走 hold，两者不混。
 - **卡死 vs 瞬时 dip**（no_content 升级）：Starved 且 `late分数>0.5 + fill增长` 持续 → 卡死
   （DropToTarget 到 H−T）；BL 短时 0 但 late 分数低 → 瞬时 dip（hold 等內容，不跳）。
   P0.6c 的 no_content clamp 豁免升级为这个正式态判断。
@@ -48,14 +50,18 @@ DropToTarget ──P=H−T 淡入──► Content
 ## 3. 各态行为
 
 - **Content**：P 每拍按设备请求帧数前进（唯一常规推进者）；BL 喂 PI（P1.2）；缺槽按 §7 掩盖。
-- **Conceal**（Content 子态）：已知洞（H>P），帧粒度掩盖（P1.1a P<m 分支）继续前进。
-- **Starved/Prebuffer**：**不 pull、P 不动**，输出淡出静音（不推进解码器，§7.2）。
-  hold_cap=min(capacity_ms−T_ms−F_ms, 200ms)；hold 期 store floor 不动（容量约束）。
-- **SourceSilence（marker ratchet，v0）**：每收到 marker（pull 读快照 marker_media），
-  `P=max(P, marker_media−T)`，floor 推到 P 槽；输出静音、不 pull、不推进解码器、rate 冻结。
-  两 marker 间（100ms）P 不动。**P 单调只前进**（不回拨，避免时间线倒流）。
+- **Conceal**（Content 子态）：已知洞（P<m 且 H>P），帧粒度掩盖（P1.1a P<m 分支）继续前进。
+- **Starved/Prebuffer（无 marker）**：**P 完全不动**、不 pull，输出淡出静音（不推进解码器，§7.2），
+  等内容。hold_cap=min(capacity_ms−T_ms−F_ms, 200ms)；hold 期 store floor 不动（容量约束）。
+- **SourceSilence（marker 确认）**：**P 只随 ratchet 前进**（不是自由跑、也不是完全不动）：
+  每收到 marker（pull 读快照 marker_media），`P=max(P, marker_media−T)`，floor 推到 P 槽；
+  输出静音、不 pull、不推进解码器、rate 冻结。**两 marker 间（100ms）P 不动**；
+  **P 单调只前进、不回拨**（回拨会让已输出时间线倒流）。marker 丢失：末次 marker+名义率外推；
+  >2×marker周期无 marker/内容 → 转 Starved（P 完全不动）。
+  > **Starved vs SourceSilence 的 P 语义写死**：Starved=完全不动；SourceSilence=随 marker ratchet
+  > 单调前进。实现时不能把 SourceSilence 写成 hold（否则长静默又漂回去）。
   触发边界：仅"无内容 + marker 确认源静默"；BL>0 时收到 marker 仍走 Content（不 ratchet，
-  避免有声时拨头跳变）。marker 丢失：末次 marker 外推+名义率；>2×marker周期无 marker/内容→Starved。
+  避免有声时拨头跳变）。
   **收益**：长静默 P 钉在 S−T 的 100ms 内，恢复内容永远在窗口内，**零重锚/零 prebuffer/延迟不变**
   （修当前 P 按设备节奏走→漂移→OOW→重锚深度0）。连续 S(t) 跟随是 v1 可选增强，v0 不引入时钟估计器。
 - **DropToTarget**：`P=clamp(H−T, first_available_media, H)`（复用 P1.1a 精确落点；永远减 T
@@ -96,6 +102,11 @@ DropToTarget ──P=H−T 淡入──► Content
 ## 7. 分阶段（每阶段红→绿、单独提交、全量×3）
 
 1. 状态机骨架（Content/Starved/Prebuffer/Conceal）+ hold（P 不动）+ 信号读取，u16/u64 双路径。
+   **phase 1 必测 hold 不变量**：hold 期 P 不动/输出静音 → `forward_jumps_` 不增长（判据
+   "P 前进帧数==交付帧数" 在 hold 期豁免）、rate_actuator 冻结、无 xrun；lead/BL 仍发布
+   （供 diag/下一态判断）但不喂 PI；play_age/arr2spk 不用 hold 期陈旧值算健康度。
+   单测："hold 5 拍 → forward_jumps 不增、无 xrun、恢复后 BL 正确"。
+   另测"已知洞 vs 前沿无内容"：同帧数 P<m 走 conceal、H≤P 走 hold，不混。
 2. SourceSilence marker ratchet（P=max(P,marker_media−T)）+ 长静默零重锚单测。
 3. DropToTarget（H−T 复用）+ 卡死 vs 瞬时 dip 判据 + no_content 升级。
 4. Resync（generation/reset/Prebuffer）+ 设备切换单测。
@@ -105,6 +116,8 @@ DropToTarget ──P=H−T 淡入──► Content
 ## 8. 风险
 
 - hold（P 不动）改变"P 每拍前进"不变量 → forward_jumps 检测/速率环/lead 口径需复核。
+  **phase 1 就钉死**：hold 期 forward_jumps 豁免、rate 冻结、lead/BL 仍发布但不喂 PI、
+  play_age/arr2spk 不用 hold 陈旧值（见 §7 phase 1 单测）。
 - marker ratchet 跨线程：必须 pull 读快照自写 P，不能 push 写 P（竞争）。
 - 移除 P0.6b/c 时机：状态机未稳前双跑，避免恢复能力真空。
 - hold_cap 容量算术：必须 < capacity−T，否则 hold 期新内容 OOW。
