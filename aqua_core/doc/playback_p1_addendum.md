@@ -218,7 +218,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     H≤P 走 Starved P 不动+零掩盖，不混）。红证据：legacy 自由前进 P=384≠192/missing=2/conceal=2。
   - 全量 ctest **750/750 ×3**（基线 748 + 新增 2），0 disabled；aqua_playout_tests 200 绿
     （u16 边界 + U64PushLargeGap 全保持）。
-- **Phase 2（代码落地，提交待回填）**：SourceSilence marker ratchet（设计 §3/§9 点 3）。
+- **Phase 2（`d460e0d`）**：SourceSilence marker ratchet（设计 §3/§9 点 3）。
   - `PlayoutState` 加 `SourceSilence`；controller 持 `const SourceClockTracker*`
     （`set_source_clock`，pull 只读快照取 marker_media，**不跨线程写 P**）。
   - **SourceSilence 门控**：`u64 && started_ && H≤P && source_silence_ && tracker!=null`。
