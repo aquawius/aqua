@@ -936,6 +936,34 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         clock_.seed(first_accepted_.load(std::memory_order_relaxed), frame_count_);
     }
 
+    // P1.1b Phase 4：Resync（generation/SSRC 变化，tracker 快照判定）。pull 只置标志 +
+    // 输出静音等待，**不在此 reset**（reset 需 push/pull 双方静止，由控制线程编排
+    // service_resync，设计 §5.5）。ts 回退不单独判（亚槽/大 gap 会误判）；generation
+    // 变化才 Resync（SSRC 变化由 tracker generation++ 表达）。
+    if (source_clock_ != nullptr) {
+        const auto sc = source_clock_->snapshot();
+        if (sc.valid) {
+            if (have_generation_ && sc.generation != last_generation_) {
+                resync_pending_.store(true, std::memory_order_release);
+            }
+            last_generation_ = sc.generation;
+            have_generation_ = true;
+        }
+    }
+    if (resync_pending_.load(std::memory_order_acquire)) {
+        result.silence_frames = fill_silence(output, complete_frames);
+        result.frames_filled = complete_frames;
+        state_ = PlayoutState::Resync;
+        result.state = state_;
+        published_lead_frames_.store(0, std::memory_order_relaxed);
+        published_lead_slots_.store(0, std::memory_order_relaxed);
+        published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
+        published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
+        published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
+        published_state_.store(static_cast<std::uint8_t>(state_), std::memory_order_relaxed);
+        return result;
+    }
+
     // 流中断检测：上一次 pull 到现在隔了多久。设备切换/重启会留下这个空档。
     if (now_ns != 0) {
         if (last_pull_ns_ != 0
@@ -1461,6 +1489,10 @@ void PlayoutController::reset() noexcept
     started_ = false;
     state_ = PlayoutState::Prebuffer;
     hold_frames_ = 0;
+    // P1.1b Phase 4：Resync 跟踪重置（resync_events_ 是累计计数，不随 reset 清）。
+    resync_pending_.store(false, std::memory_order_relaxed);
+    have_generation_ = false;
+    last_generation_ = 0;
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     pending_reanchor_ = false;
@@ -1522,6 +1554,17 @@ void PlayoutController::reset() noexcept
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);
     published_state_.store(0, std::memory_order_relaxed);
+}
+
+void PlayoutController::service_resync() noexcept
+{
+    // 控制线程在 push/pull 双方静止后调用（runtime 经 ioc 任务编排，单 ioc.run() 线程
+    // 与 push 串行 + playback stop  join pull）。reset 清状态→Prebuffer；generation
+    // 跟踪重置（下次 pull 重新锚定新流）；resync_events_ 累计（reset 不清它）。
+    reset();
+    have_generation_ = false;
+    resync_pending_.store(false, std::memory_order_release);
+    resync_events_.fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace aqua::audio

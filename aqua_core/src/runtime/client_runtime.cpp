@@ -1091,6 +1091,48 @@ void ClientRuntime::service_playback_recovery() noexcept
     }
 }
 
+void ClientRuntime::service_playback_resync() noexcept
+{
+    // P1.1b Phase 4：generation/SSRC 变化（pull 置 resync_pending_）→ 编排 reset+Prebuffer。
+    if (playout_store_ == nullptr || !playout_store_->resync_pending()) {
+        return;
+    }
+    if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+        return;
+    }
+    // post 到 ioc：所有模型都是单 ioc.run() 线程，任务与 push（UDP strand handler）串行
+    // → 任务执行期间 push 静止。经 callback_gate_ 保活（析构 detach，残留任务不触碰已销毁
+    // runtime）。c_api/GUI control==ioc：任务排在 poll_control 返回之后（异步，不死锁）；
+    // CLI control≠ioc：任务在 ioc 线程，lifecycle_mutex_ 与控制线程播放操作串行。
+    try {
+        asio::post(ioc_, [gate = callback_gate_]() noexcept {
+            gate->invoke([](ClientRuntime& owner) noexcept {
+                std::lock_guard lock(owner.lifecycle_mutex_);
+                if (owner.state_.load(std::memory_order_acquire) != RuntimeState::Running
+                    || owner.playback_ == nullptr || owner.playout_store_ == nullptr
+                    || !owner.playout_store_->resync_pending()) {
+                    return;
+                }
+                log_info("ClientRuntime: playback resync (generation/SSRC change) → reset + Prebuffer");
+                // pull 静止：stop 同步 join 音频回调线程（AudioPlayback::stop 契约：返回后
+                // 旧回调不再访问播放窗口）。push 静止：本任务在单 ioc 线程与收包 handler 串行。
+                owner.playback_->stop();
+                // 双方静止 → 安全 reset 清状态 → Prebuffer（不在 pull 线程 reset）。
+                owner.playout_store_->service_resync();
+                // 同设备 restart（stop 幂等 + start，复用记住的 config/callback）→ 重新攒 T。
+                const auto result = owner.playback_->restart();
+                if (result.has_value()) {
+                    owner.clear_audio_error();
+                }
+            });
+        });
+    } catch (const std::exception& e) {
+        log_warn_fmt("client runtime: resync dispatch failed: {}", format_exception_message(e));
+    } catch (...) {
+        log_warn("client runtime: resync dispatch failed");
+    }
+}
+
 void ClientRuntime::service_default_device_follow() noexcept
 {
     std::lock_guard lock(lifecycle_mutex_);
@@ -1178,6 +1220,7 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     // 错误驱动的播放恢复（链耗尽 → Fatal）与默认设备跟随（FollowSystem），
     // 与 service_* 同控制线程串行；随后按终态裁决，stop 由调用方执行。
     service_playback_recovery();
+    service_playback_resync();
     service_default_device_follow();
     // 设备切换事务可能改变 callback 几何：用实际值校正几何地板。
     sync_geometric_floor();

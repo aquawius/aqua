@@ -246,6 +246,14 @@ public:
     // 线程安全（内部 lifecycle_mutex_）；非 Running 状态为 no-op。
     void service_playback_recovery() noexcept;
 
+    // P1.1b Phase 4：Resync 编排（generation/SSRC 变化）。poll_control 每 tick 检查
+    // playout_store_->resync_pending()；置位则 post 一个 ioc 任务执行 reset+restart。
+    // **reset 不在 pull 线程**：任务在单 ioc.run() 线程与 push（UDP strand）串行 → push
+    // 静止；playback_->stop() join 音频回调 → pull 静止；双方静止后 service_resync()
+    // →Prebuffer，再 restart()。c_api/GUI control==ioc（任务排在 poll_control 之后，
+    // 异步不死锁）；CLI control≠ioc（任务在 ioc 线程，lifecycle_mutex_ 串行播放操作）。
+    void service_playback_resync() noexcept;
+
     // 系统默认设备变化跟随（FollowSystem 模式）：由 supervision tick 每
     // 500ms 调用（与 service_playback_recovery 同控制线程串行）。设备轮询与
     // 切换决策在 PlaybackManager::tick()（它持 AudioDeviceManager 引用）；

@@ -270,3 +270,32 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     OOW 退出被取代的行为；OOW 映射核心断言保留，drop 与 reanchor 分开计数）。
   - 全量 ctest **758/758 ×3**（753 + 新增 5），0 disabled；aqua_playout_tests 208 绿
     （u16 回归 + P0.6b/c 边界全保持）。P0.6a/b/c firing 与 apply_pending_reanchor 未动；T 不降。
+- **Phase 4（代码落地，提交待回填）**：Resync（generation/SSRC 变化）+ 控制线程 reset 编排
+  （设计 §5.5）。
+  - `PlayoutState` 加 `Resync`；`resync_pending_`（pull 置位/控制线程清）+ `resync_events_`
+    （累计，与 drop/reanchor 分开）+ accessor；`service_resync()`（控制线程编排入口）。
+  - **判定源**：pull 读 tracker 快照 `generation`（SSRC 变化由 tracker generation++ 表达），
+    `have_generation_` 建立后 generation 变化 → 置 resync_pending_。**ts 回退不单独判**
+    （亚槽/大 gap 会误判，提醒 2）；同 SSRC 的 ts 回退 generation 不变 → 不 Resync。
+  - **pull 不 reset**：Resync 待处理期 pull 只输出静音、P 不动（reset 需双方静止，不能在
+    pull 线程做）。
+  - **控制线程编排**（提醒 1，关键线程模型）：`service_playback_resync()`（poll_control 每
+    tick 检查 resync_pending_）post 一个 **ioc 任务**：`playback_->stop()`（join 音频回调
+    → pull 静止）→ `service_resync()`（reset→Prebuffer）→ `playback_->restart()`（同设备
+    stop 幂等+start，复用 config/callback → 重新攒 T）。**push 静止由单 ioc.run() 线程保证**：
+    所有模型（c_api/GUI control==ioc；CLI control≠ioc 但 push 仍在 ioc）都是单 ioc.run()
+    线程，ioc 任务与 UDP strand handler 串行 → 任务执行期间 push 静止。c_api/GUI 任务排在
+    poll_control 返回后（异步不死锁）；CLI 任务在 ioc 线程，lifecycle_mutex_ 串行播放操作。
+    经 callback_gate_ 保活。
+  - **设备切换不混**（提醒 3）：Phase 4 只做 Resync（源身份变化）+Prebuffer；现有 P0.3
+    渲染断流路径（restart_on_error，store 结转不清空）保留不重写。Resync 走 reset（清 store），
+    设备切换走 P0.3（结转）——两条路径区分。resync_events/drop_events/reanchor_count 分开计数。
+  - 两条红→绿测试：`ResyncOnGenerationChangeRebuffersToTarget`（SSRC 变化→generation→
+    Resync 静音等待 P 不动→service_resync→Prebuffer 重新攒 T→Content；resync_events=1 /
+    drop=0 / reanchor=0）；`TsRegressionWithoutGenerationChangeDoesNotResync`（同 SSRC ts
+    回退不 Resync）。红证据：禁用 generation 检测→resync_pending 不置位/state 非 Resync。
+  - 全量 ctest **760/760 ×3**（758 + 新增 2），0 disabled；aqua_playout_tests 210 绿
+    （u16 + P0.6b/c 边界保持）。P0.6a/b/c 与 apply_pending_reanchor 未动；T 不降。
+  - **待实机验证**：runtime 编排（ioc 任务 reset+restart）需真机 SSRC 变化/设备切换 e2e
+    确认（单测覆盖 controller 层；多线程编排靠线程模型推理 + 实机）。drop/resync 计数 po
+    诊断 surface 留 Phase 6（c_api/JNI 边界，handoff 收尾项）。

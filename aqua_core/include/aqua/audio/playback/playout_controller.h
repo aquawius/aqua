@@ -64,6 +64,7 @@ enum class PlayoutState : std::uint8_t {
     Starved,      // 前沿无内容 H≤P（无 marker/OOW）：hold，P 完全不动
     SourceSilence, // marker 确认源静默：P 随 marker ratchet 单调前进（不是 hold）
     DropToTarget, // 高水位/OOW/卡死/hold 超时：P=clamp(H−T,first_available,H) 淡入
+    Resync,       // generation/SSRC 变化：待控制线程编排 reset→Prebuffer（pull 只输出静音）
 };
 
 struct PlayoutPullResult {
@@ -153,6 +154,10 @@ public:
 
     // 新会话：清空所有状态。调用方保证双方静止。
     void reset() noexcept;
+    // P1.1b Phase 4：Resync 编排入口（控制线程在 push/pull 双方静止后调用）：reset 清状态
+    // →Prebuffer，清 resync_pending_，计 resync_events_。**不在 pull 线程调用**（reset 需
+    // 双方静止；pull 只置 resync_pending_ 并输出静音等待）。
+    void service_resync() noexcept;
 
     // ---- 诊断（任意线程，读发布用原子）----
     [[nodiscard]] std::uint64_t play_sequence() const noexcept
@@ -214,6 +219,16 @@ public:
     [[nodiscard]] std::uint32_t late_fraction_pct() const noexcept
     {
         return late_fraction_pct_.load(std::memory_order_relaxed);
+    }
+    // P1.1b Phase 4：Resync（generation/SSRC 变化）待处理标志（pull 置位、控制线程编排
+    // reset 后清）与累计 resync 事件数（与 drop/reanchor 分开计数）。
+    [[nodiscard]] bool resync_pending() const noexcept
+    {
+        return resync_pending_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] std::uint64_t resync_events() const noexcept
+    {
+        return resync_events_.load(std::memory_order_relaxed);
     }
     // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
     // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
@@ -505,6 +520,10 @@ private:
     bool started_ = false;
     // P1.1b Phase 1：Recover 状态机骨架（pull 线程独占）。
     PlayoutState state_ = PlayoutState::Prebuffer;
+    // P1.1b Phase 4：tracker generation 跟踪（pull 独占）；变化→Resync。SSRC 变化由
+    // tracker 内部 generation++ 表达，故只跟 generation（ts 回退不单独判，避免误判）。
+    std::uint64_t last_generation_ = 0;
+    bool have_generation_ = false;
     // Starved hold 累计交付的静音帧；>= hold_cap_frames() 后退出 hold 走 legacy 自由
     // 前进（Phase 3 改 DropToTarget）。有内容/源静默/prefill 时清零（新饥饿 episode）。
     std::uint64_t hold_frames_ = 0;
@@ -536,6 +555,9 @@ private:
     // P1.1b Phase 3：DropToTarget 计数（消费者写、任意线程读）。
     std::atomic<std::uint64_t> drop_events_ { 0 };
     std::atomic<std::uint64_t> drop_frames_ { 0 };
+    // P1.1b Phase 4：Resync 标志（pull 写、控制线程读清）与累计事件数（service_resync 写）。
+    std::atomic<bool> resync_pending_ { false };
+    std::atomic<std::uint64_t> resync_events_ { 0 };
     std::atomic<std::uint32_t> fill_slots_ { 0 };
     std::vector<std::byte> previous_slot_;
     bool previous_slot_valid_ = false;

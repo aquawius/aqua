@@ -1789,3 +1789,93 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
             << "卡死（late分数>0.5+fill增）必须恢复（DropToTarget 或双跑期 P0.6c reanchor）";
     }
 }
+
+// ---- P1.1b Phase 4：Resync（generation/SSRC 变化 → 控制线程编排 reset → Prebuffer）----
+//
+// 设计 §5.5：generation/SSRC 变化（tracker 快照判定，ts 回退不单独判）→ pull 置
+// resync_pending_ + 输出静音（不在 pull reset）；控制线程双方静止后 service_resync()
+// → reset → Prebuffer 重新攒 T。resync_events 与 drop/reanchor 分开计数。
+
+namespace {
+
+void push_ssrc(PlayoutController& c, SourceClockTracker& tracker, std::uint64_t s,
+    std::uint32_t ssrc, std::uint64_t arr)
+{
+    const auto mf = s * kHoldF;
+    EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), ssrc,
+                  aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
+        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+    tracker.observe(s, static_cast<std::uint32_t>(mf), ssrc, static_cast<std::int64_t>(arr));
+    tracker.publish(s * kHoldF, 0, 0, 0);
+}
+
+} // namespace
+
+// SSRC 变化 → tracker generation++ → Resync（pull 静音等待）→ service_resync → Prebuffer
+// 重新攒 T → Content；resync_events=1 且 drop/reanchor=0（区分）。
+TEST(PlayoutControllerTest, ResyncOnGenerationChangeRebuffersToTarget)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_ssrc(*c, tracker, s, 0x1u, s + 1); // 流 ssrc=1，H=1152
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 1'000'000'000ull); // 开播 Content
+    EXPECT_EQ(c->state(), PlayoutState::Content);
+    const auto p_before = c->playhead_media();
+
+    // SSRC 变化（ssrc=2）→ tracker generation++（身份变化）。
+    tracker.observe(0, 0, 0x2u, 2'000'000'000ull);
+    tracker.publish(0, 0, 0, 0);
+    const auto r = c->pull(out, 2'000'000'000ull);
+    EXPECT_TRUE(c->resync_pending()) << "generation 变化置 resync_pending";
+    EXPECT_EQ(r.state, PlayoutState::Resync);
+    EXPECT_EQ(c->playhead_media(), p_before) << "Resync 等待期 P 不动（不 pull）";
+    EXPECT_EQ(r.silence_frames, kHoldF) << "Resync 输出静音";
+    EXPECT_EQ(c->resync_events(), 0u) << "尚未编排 reset，不计 resync_events";
+
+    // 控制线程编排（测试直接调用，双方静止由测试保证）：reset → Prebuffer。
+    c->service_resync();
+    EXPECT_FALSE(c->resync_pending());
+    EXPECT_EQ(c->resync_events(), 1u);
+    EXPECT_EQ(c->drop_events(), 0u) << "resync 与 drop 分开计数";
+    EXPECT_EQ(c->reanchor_count(), 0u) << "resync 与网络重锚分开计数";
+
+    // reset 后 Prebuffer 重新攒 T：新流 ssrc=2 推 seq0..4（H=480<T=576）→ holding。
+    for (std::uint64_t s = 0; s <= 4; ++s) {
+        push_ssrc(*c, tracker, s, 0x2u, 3'000'000'000ull + s);
+    }
+    const auto pre = c->pull(out, 3'000'000'000ull);
+    EXPECT_TRUE(pre.holding) << "reset 后重新 Prebuffer（H<T 不放行）";
+    EXPECT_EQ(c->state(), PlayoutState::Prebuffer);
+    // 攒够 T（seq5 → H=576）→ 开播 Content。
+    push_ssrc(*c, tracker, 5, 0x2u, 3'000'000'100ull);
+    const auto go = c->pull(out, 3'000'000'100ull);
+    EXPECT_FALSE(go.holding) << "攒够 T 后开播";
+    EXPECT_EQ(c->state(), PlayoutState::Content);
+    EXPECT_FALSE(c->resync_pending()) << "新流 generation 重新锚定，不再 Resync";
+}
+
+// ts 回退（同 SSRC，late/reorder）不改变 generation → 不 Resync（避免亚槽/大 gap 误判）。
+TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_ssrc(*c, tracker, s, 0x1u, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 1'000'000'000ull);
+    // 同 SSRC 的旧 ts（回退/乱序）：generation 不变。
+    tracker.observe(5, 100, 0x1u, 2'000'000'000ull);
+    tracker.publish(c->play_sequence() * kHoldF, 0, 0, 0);
+    const auto r = c->pull(out, 2'000'000'000ull);
+    EXPECT_FALSE(c->resync_pending()) << "ts 回退（同 SSRC）不触发 Resync";
+    EXPECT_NE(r.state, PlayoutState::Resync);
+    EXPECT_EQ(c->resync_events(), 0u);
+}
