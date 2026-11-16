@@ -304,7 +304,8 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         ++late_deficit_;
     }
 
-    // P0.6c：late 分数滑动窗（主判据）。arrival_ns==0（部分单测）不进窗，避免 u64 下溢。
+    // P0.6c：late 分数滑动窗（与 deficit 双信号，谁先满足谁触发）。arrival_ns==0（部分单测）
+    // 不进窗，避免 u64 下溢。窗内累积 >=50 样本即可评估，不必等满 300ms。
     bool fraction_fire = false;
     if (arrival_ns != 0) {
         while (late_win_count_ > 0) {
@@ -324,17 +325,19 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
             }
             --late_win_count_;
         }
-        if (late_win_count_ == 0) {
-            late_win_fill_base_ = fill_slots_.load(std::memory_order_relaxed);
-        }
+        const auto conceal_now = conceal_loss_slots_.load(std::memory_order_relaxed);
         late_win_ns_[late_win_head_] = arrival_ns;
         late_win_late_[late_win_head_] = !accepted;
+        late_win_conceal_[late_win_head_] = conceal_now;
         if (!accepted) {
             ++late_win_lates_;
         }
         late_win_head_ = (late_win_head_ + 1) % kLateWinCap;
         ++late_win_count_;
-        const bool fill_growing = fill_slots_.load(std::memory_order_relaxed) > late_win_fill_base_;
+        // fill_growing：窗内 loss 掩盖增量（当前 − 窗内最老样本），不是"自启动以来有过 fill"。
+        // 用 conceal_loss_slots_（PCM=fill / Opus=PLC 都覆盖）；fill_slots_ 在 Opus 恒 0 会漏。
+        const std::size_t oldest = (late_win_head_ + kLateWinCap - late_win_count_) % kLateWinCap;
+        const bool fill_growing = conceal_now > late_win_conceal_[oldest];
         fraction_fire = late_win_count_ >= kLateWinMinSamples
             && late_win_lates_ * 2 > late_win_count_ // late 分数 > 0.5
             && starving && fill_growing;
@@ -1171,7 +1174,6 @@ void PlayoutController::reset() noexcept
     late_win_head_ = 0;
     late_win_count_ = 0;
     late_win_lates_ = 0;
-    late_win_fill_base_ = 0;
     reanchor_deficit_posts_.store(0, std::memory_order_relaxed);
     reanchor_consecutive_posts_.store(0, std::memory_order_relaxed);
     reanchor_fraction_posts_.store(0, std::memory_order_relaxed);

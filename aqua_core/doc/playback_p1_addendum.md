@@ -85,15 +85,20 @@ P1.0a Commit 4 接线后的三阶段 e2e（p10a）暴露一次 ~45s 切歌杂音
 - **压制区**：偏移漂出 3:1 后 deficit 转正投递，但 `first_available` clamp 在 lead=0
   （store 后方空）时把落点抬到 ≥playhead → 闸门压制 ~15s（实测 suppressed 0→42）。
 
-**修复**：① 300ms late 分数窗（>0.5 + lead<target + fill 增长）为主判据，Accepted −3 衰减
-仅在 lead>=target 生效；② no_content 跳过 first_available clamp（保留 target<playhead，
+**修复（双信号，不固定归因）**：① Accepted −3 衰减仅在 lead>=target 生效（starving 不衰减）
++ 300ms late 分数窗（>0.5 + lead<target + 窗内 loss 掩盖增量），deficit 与 fraction 谁先满足
+谁触发——持续 3:1@500pps fraction 先（50 样本 100ms < deficit 133ms），短暂 stall burst deficit 先
+（窗被健康 Accepted 稀释）；② no_content 跳过 first_available clamp（保留 target<playhead，
 经典有货路径不动）；③ 触发源 deficit/consecutive/fraction + 压制原因 cooldown/gate 区分计数
-进 po{}（`reanc_src`/`supp`）。详见 `known_issue.md §35`。
+进 po{}（`reanc_src`/`supp`）。**Step A 收尾**：fill_growing 改 ring 存每样本 conceal_loss_slots_
+快照、窗内增量（原 base 陈旧）；A 补 source 断言 + 强制 fraction 用例（200pps/55% late）。
+详见 `known_issue.md §35`。
 
-**验证**：红测试 A/A2 红→绿、B/C 绿、6 边界 + SwitchStallStuck 全绿、全量 ctest **720/720
-（0 disabled）**；带 `--jb-trace` 重跑三阶段：两次真实切歌 stall→自愈 **128/153ms**（原 45s），
-`supp=0/0`，高速切歌段无持续 fill。日志：temp/p06c_client.log + temp/s_p06c.log
-（坏跑对照 temp/p10a_client.log + temp/s_p10a.log）。
+**验证**：A/A2 红→绿、B/C 绿、强制 fraction 用例绿、6 边界 + SwitchStallStuck 全绿、
+全量 ctest **721/721（0 disabled）**；带 `--jb-trace` 重跑三阶段：两次真实切歌 stall→自愈
+**128/153ms**（原 45s），`supp=0/0`，高速切歌段无持续 fill。**证据边界**：3:1 锁相确定性证据
+是单测 A（fill 修后 fraction 触发）；e2e 两次是 stall+deficit，3:1 未在实机复现。日志：
+temp/p06c_client.log + temp/s_p06c.log（坏跑对照 temp/p10a_client.log + temp/s_p10a.log）。
 
 **护栏**：P0.6c 是止血，治本仍 P1.1a/b + P1.2；P0.6a/b/c 保留到 P1.1b 绿。T 不降、
 exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI diag，P1.1b 再上 C 边界）。

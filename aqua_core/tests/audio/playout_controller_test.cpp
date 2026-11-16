@@ -882,7 +882,59 @@ TEST(PlayoutControllerTest, LateFractionLockPhaseReanchorsWithinWindow)
     }
     EXPECT_GT(c->reanchor_count(), reanc_before)
         << "3:1 锁相（lead=0、deficit 旧算法净零）必须在窗口内后退重锚自愈，而非等 45s";
+    // source 不写死：starving 关衰减后 deficit 与 fraction 双信号，谁先满足谁触发。
+    // 3:1@500pps 时 fraction 50 样本=100ms 早于 deficit 50 late=133ms；短暂 burst 则 deficit 先到。
+    const auto def_posts = c->reanchor_deficit_posts();
+    const auto frac_posts = c->reanchor_fraction_posts();
+    EXPECT_TRUE(def_posts > 0 || frac_posts > 0)
+        << "触发源必须是 deficit 或 fraction（实测 deficit=" << def_posts
+        << " fraction=" << frac_posts << "）";
     EXPECT_LT(c->play_sequence(), P) << "播放头应已后退对齐到达流";
+}
+
+// 强制 fraction 用例：低速率（200pps，5ms/包）+ 55% late + lead<target + 窗内 loss 掩盖增长。
+// fraction 50 样本=250ms 先于 deficit 50 late≈454ms → fraction 先触发、deficit 被重置不触发。
+// 证明 fraction 路径真实可用（高速 3:1 由测试 A 覆盖，此处低速强制 fraction 先到）。
+TEST(PlayoutControllerTest, LateFractionFiresFirstAtLowRate)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 20 * 2.0; // T=20：使后退落点 seen-T 落在播放头后（accepted 散布前方）
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    std::uint64_t now = 1'000'000'000ull;
+    auto push = [&](std::uint64_t s) {
+        return c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+            aqua::net::kRtpPayloadTypePcm, payload(s), now);
+    };
+    // 建立播放头领先、store 后方空（长流回收低位槽）。
+    for (std::uint64_t s = 0; s <= 70; ++s) { push(s); now += 5'000'000ull; }
+    std::vector<std::byte> out71(static_cast<std::size_t>(F) * FB * 71);
+    (void)c->pull(out71, now);
+    std::uint64_t P = c->play_sequence();
+    ASSERT_GT(P, 70u);
+    ASSERT_EQ(c->lead_frames(), 0u);
+    const auto reanc_before = c->reanchor_count();
+    // 每周期 11 Late(P-11..P-1) + 9 Accepted(P..P+8) = 55% late，pull 20 槽，play+=20。
+    // 5ms/包 → 200pps；fraction 50 样本=250ms，deficit 50 late≈454ms。
+    std::vector<std::byte> out20(static_cast<std::size_t>(F) * FB * 20);
+    for (int cycle = 0; cycle < 6; ++cycle) {
+        for (int i = 11; i >= 1; --i) { push(P - i); now += 5'000'000ull; }
+        for (int i = 0; i < 9; ++i) { push(P + i); now += 5'000'000ull; }
+        (void)c->pull(out20, now);
+        P += 20;
+    }
+    EXPECT_GT(c->reanchor_count(), reanc_before) << "55% late 持续流必须自愈";
+    EXPECT_GT(c->reanchor_fraction_posts(), 0u) << "低速下 fraction 应先触发";
+    EXPECT_EQ(c->reanchor_deficit_posts(), 0u) << "fraction 先触发并重置 deficit，deficit 不应触发";
+    EXPECT_LT(c->play_sequence(), P) << "播放头应已后退";
 }
 
 // 红测试 A2：隔离压制区——lead=0（published）+ store 后方空 + 前方有 Ready 包。

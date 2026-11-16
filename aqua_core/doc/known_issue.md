@@ -513,20 +513,39 @@ P−3…P → **3 Late + 1 Accepted**，播放头消费 3 fill + 1 real 前进 4
 对账混用 D/R 会算出假的 acc（曾误得 acc=50/s、deficit +300/s）。store 的
 Accepted/Late 计数（`af_R − late_R`）才是检测器实际看到的量。
 
-**修复（P0.6c，单独提交）。**
-- 治盲区：300ms 滑动窗 `late/(late+accepted)>0.5` + `lead<target` + fill 增长 → 后退；
-  Accepted 的 −3 衰减只在 `lead>=target`（健康）时生效。
+**修复（P0.6c `3052618` + Step A 收尾修正，单独提交）。**
+- 治盲区（**双信号**，谁先满足谁触发，不固定归因）：
+  - `Accepted −3` 衰减只在 `lead>=target`（健康）时生效；starving 态不衰减 → deficit 按
+    late 率累积。
+  - 300ms 滑动窗 `late/(late+accepted)>0.5` + `lead<target` + **窗内 loss 掩盖增量** → 后退。
+    窗内累积 ≥50 样本即评估，不必等满 300ms。
+  - 谁先到取决于几何：**持续 3:1@500pps → fraction 先**（50 样本=100ms < deficit 50 late=133ms，
+    单测 A 实测 `fraction=1/deficit=0`）；**短暂 stall burst → deficit 先**（300ms 窗被健康
+    Accepted 稀释到 <50%，deficit 数 50 late 不受窗稀释）。p06c e2e（fill 守卫修复前）两次
+    自愈都是 deficit（`reanc_src=2/0/0`）；fill 修好后以 `reanc_src` 实测为准。
 - 治压制区：`no_content`（lead==0/prefill）时跳过 `first_available` clamp，允许落在
   `seen−T` 空洞（到达流在 seen 持续，T ms 内接上真实内容）；保留 `target<playhead`，
   经典有货路径不动。
 - 诊断：触发源计数 deficit/consecutive/fraction（`reanc_src`）+ 压制原因 cooldown/gate
   （`supp`），进 po{} 快照。
-- 验证：红测试 A（3:1+lead0+空后方）/A2（clamp 压制隔离）红→绿；B（经典几何）/C（薄 lead
-  抖动）绿；6 边界 + SwitchStallStuck 全绿；全量 ctest 720/720。带 trace 重跑三阶段：
-  两次真实切歌 stall→自愈 **128ms / 153ms**（原 45s），`supp=0/0`，高速切歌段
-  conceal_loss 小步递增无持续 fill。
+- **Step A 修正**：① `fill_growing` 原 base 陈旧（连续流里窗不清空 → base 停在启动值），
+  改为 ring 存每样本 `conceal_loss_slots_` 快照、`fill_growing=当前−窗内最老`（真窗内增量）；
+  计数用 `conceal_loss_slots_`（PCM=fill / Opus=PLC 都覆盖）而非 `fill_slots_`（Opus 恒 0）。
+  ② 测试 A 补 source 断言（不写死 deficit）；新增强制 fraction 用例（200pps、55% late、
+  lead<target、窗内掩盖增长 → fraction 250ms 先于 deficit 454ms，断言 fraction>0/deficit==0）。
+- 验证：A/A2 红→绿、B/C 绿、6 边界 + SwitchStallStuck 全绿；全量 ctest 721/721（0 disabled）。
+  带 trace 重跑三阶段：两次真实切歌 stall→自愈 **128ms / 153ms**（原 45s），`supp=0/0`，
+  高速切歌段 conceal_loss 小步递增无持续 fill。
 
-**残留取舍。** P0.6c 仍是检测器止血：锁相偏移要靠窗口检测+后退重锚消除，过渡期播放头
-仍自由跑、不锁源时钟。治本是 P1.1a（采样级播放头）+ P1.1b（Recover 锁源时钟/hold/ratchet）
-+ P1.2（PI），届时偏移根本无法锁相。重开条件：P1.1 落地后以正式状态机取代 P0.6b/c
-（边界测试由正式状态测试替代仍绿，非删）；或出现 fraction 窗仍漏判的新几何。
+**证据边界（别说过头）。** 3:1 锁相的确定性证据是**单测 A**（fill 修后 fraction 触发）；
+p06c e2e 两次事件是 **stall+deficit**，**3:1 未在实机复现**（罕见，需 stall+跳变+薄 T 精确配合）。
+e2e 证明的是"压制区已治 + 真实切歌快自愈 + 无 latch"，不是"3:1 实机验证"。
+
+**残留取舍。**
+- P0.6c 仍是检测器止血：锁相偏移靠窗口检测+后退重锚消除，过渡期播放头仍自由跑、不锁源时钟。
+  治本是 P1.1a（采样级播放头）+ P1.1b（Recover 锁源时钟/hold/ratchet）+ P1.2（PI）。
+- **`no_content` 豁免偏宽**：`lead==0 || !started_` 在健康薄 buffer 的瞬时 dip 也成立；
+  C 测试（20% late）与 e2e 均未误触发，但"瞬时 lead0 + 一次真实 late burst"理论上仍可触发后退。
+  P1.1b 用正式状态区分"卡死空 buffer"与"瞬时 dip"。
+- 重开条件：P1.1 落地后以正式状态机取代 P0.6b/c（边界测试由正式状态测试替代仍绿，非删）；
+  或出现双信号仍漏判的新几何。
