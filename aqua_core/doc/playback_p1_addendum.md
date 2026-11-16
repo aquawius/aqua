@@ -299,7 +299,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
   - **待实机验证**：runtime 编排（ioc 任务 reset+restart）需真机 SSRC 变化/设备切换 e2e
     确认（单测覆盖 controller 层；多线程编排靠线程模型推理 + 实机）。drop/resync 计数 po
     诊断 surface 留 Phase 6（c_api/JNI 边界，handoff 收尾项）。
-- **Phase 5（代码落地，提交待回填）**：移除 u64 的 P0.6b/c push 投递 + backward 承接，
+- **Phase 5（`2c5fa86`）**：移除 u64 的 P0.6b/c push 投递 + backward 承接，
   恢复由状态机接管；**u16 legacy 冻结保留 P0.6b/c**（设计 §4/§5，用户裁定）。
   - **范围裁定（生产 vs legacy 划界）**：生产是 u64（P1.0a 起，有 exact media clock）；
     u16 是 raw sequence 兼容路径（media_frame=0，无 exact P/H）。状态机扩 u16 需另做槽基
