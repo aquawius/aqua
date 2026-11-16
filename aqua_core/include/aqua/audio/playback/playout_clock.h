@@ -1,13 +1,17 @@
 #ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_CLOCK_H
 #define AQUA_AUDIO_PLAYBACK_PLAYOUT_CLOCK_H
 
-// 播放头：当前正在播的包序号 + 槽内偏移（以**样本帧**计）。
+// 播放头（P1.1a 采样级）：精确媒体位置 P（帧）+ 槽 cursor k + 当前包起点 m。
 //
-// 只做换算与状态，不含任何策略判断——"该不该开始播、要不要重锚"在 PlayoutPolicy，
-// "取哪一包"在 PlayoutController，存储在有界的 PacketStore。这条边界是 P2.1
-// 接自适应 target 的前提：策略换了不能动时钟，时钟换了不能动存储。
+// P 与槽网格解耦：P 以帧为单位连续前进；k 每消费一个包 +1；m = 当前包精确媒体起点
+//（= StoredPacket.media_frame，由 pull 经 set_packet_start 喂入）。包内偏移 = P − m。
+// 亚槽余数（m ≠ k×F）由 m 携带，不再被槽量化丢掉（修 proposal §2.1 根因）。
 //
-// epoch：每次重锚 +1。诊断与对账都靠它区分"时间线跳变过"和"包丢了"。
+// 兼容层：未喂 set_packet_start 时 m 默认 k×F（对齐流），此时 sequence()=k、
+// offset()=P−k×F、advance() 按 F 网格跨槽——与 P1.1a 前的槽量化行为完全一致，
+// 现有 pull/测试不变。Phase 2 起 pull 喂真实 m，切换到帧粒度。
+//
+// 只做换算与状态，不含策略。epoch：每次重锚 +1（诊断/对账区分时间线跳变）。
 
 #include <cstdint>
 
@@ -15,95 +19,124 @@ namespace aqua::audio {
 
 class PlayoutClock final {
 public:
-    struct Position {
-        std::uint64_t sequence = 0; // 当前包的扩展序号
-        std::uint32_t offset = 0;   // 槽内已消费的样本帧数
-    };
-
-    // 起始锚定：把播放头放到 first_sequence 的第 0 帧。
-    // **不得**默认从 0 开始——store 的扩展序号以首个包的 raw seq 为基准。
+    // 起始锚定：播放头放到 first_sequence 包起点（默认 m = first_sequence×F）。
     void seed(std::uint64_t first_sequence, std::uint32_t frame_count) noexcept
     {
-        position_ = Position { first_sequence, 0 };
+        k_ = first_sequence;
         frame_count_ = frame_count;
+        media_ = first_sequence * frame_count;
+        packet_start_ = media_;
         seeded_ = true;
     }
 
     void clear() noexcept
     {
-        position_ = Position { };
+        media_ = 0;
+        k_ = 0;
+        packet_start_ = 0;
         seeded_ = false;
     }
 
     [[nodiscard]] bool seeded() const noexcept { return seeded_; }
-    [[nodiscard]] const Position& position() const noexcept { return position_; }
-    [[nodiscard]] std::uint64_t sequence() const noexcept { return position_.sequence; }
-    // 媒体时钟的绝对值（帧）：序列 × F + 槽内偏移。lead/target 的加减都用它。
-    [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
-    [[nodiscard]] std::uint64_t media_frames() const noexcept
+    // 槽 cursor（= store extended sequence）。
+    [[nodiscard]] std::uint64_t sequence() const noexcept { return k_; }
+    // 包内帧偏移 = P − m（P 在包起点之前时为 0，那是洞，由 pull 处理）。
+    [[nodiscard]] std::uint32_t offset() const noexcept
     {
-        return position_.sequence * frame_count_ + position_.offset;
+        return media_ > packet_start_ ? static_cast<std::uint32_t>(media_ - packet_start_) : 0u;
     }
-    [[nodiscard]] std::uint32_t offset() const noexcept { return position_.offset; }
+    [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
+    // 精确媒体位置 P（帧）。lead/target/BL 的加减都用它。
+    [[nodiscard]] std::uint64_t media_frames() const noexcept { return media_; }
     [[nodiscard]] std::uint64_t epoch() const noexcept { return epoch_; }
 
-    // 当前槽还剩多少帧可以播。
-    [[nodiscard]] std::uint32_t frames_remaining_in_slot() const noexcept
+    // ---- P1.1a 采样级接口（Phase 2/4 消费）----
+    // 当前包精确媒体起点 m（pull 加载包时喂入 StoredPacket.media_frame）。
+    void set_packet_start(std::uint64_t m) noexcept { packet_start_ = m; }
+    [[nodiscard]] std::uint64_t packet_start() const noexcept { return packet_start_; }
+    // 当前包剩余可播帧（m+F − P）；P 已到/越包尾为 0。
+    [[nodiscard]] std::uint32_t frames_remaining_in_packet() const noexcept
     {
         if (!seeded_ || frame_count_ == 0) {
             return 0;
         }
-        return position_.offset >= frame_count_ ? 0 : frame_count_ - position_.offset;
+        const std::uint64_t end = packet_start_ + frame_count_;
+        return media_ >= end ? 0u : static_cast<std::uint32_t>(end - media_);
+    }
+    // 精确媒体落点重锚（P_t = H − T，k_t = floor(P_t/F)）：保留 P_t 槽内偏移，epoch++。
+    // m 默认 k_t×F，pull 加载该槽包后经 set_packet_start 喂真实 m。
+    void reanchor_to_media(std::uint64_t media, std::uint64_t slot) noexcept
+    {
+        media_ = media;
+        k_ = slot;
+        packet_start_ = slot * frame_count_;
+        seeded_ = true;
+        ++epoch_;
+    }
+    // 精确媒体前跳（开播选槽，不动 epoch）。
+    void jump_to_media(std::uint64_t media, std::uint64_t slot) noexcept
+    {
+        media_ = media;
+        k_ = slot;
+        packet_start_ = slot * frame_count_;
+        seeded_ = true;
     }
 
-    // 前进 frames 帧；跨槽时序号递增并把偏移归零。
-    // 返回跨过了几个槽边界（用于调用方判断"下一包该取了"）。
+    // 兼容：当前槽剩余帧（对齐流 = 包剩余帧）。
+    [[nodiscard]] std::uint32_t frames_remaining_in_slot() const noexcept
+    {
+        return frames_remaining_in_packet();
+    }
+
+    // 前进 frames 帧；跨包尾（m+F）时 k++、m 默认回 k×F（pull 会喂真实 m）。
+    // 返回跨过的包边界数。对齐流（m=k×F）下与旧槽量化 advance 完全一致。
     [[nodiscard]] std::uint32_t advance(std::uint32_t frames) noexcept
     {
         if (!seeded_ || frame_count_ == 0) {
             return 0;
         }
+        media_ += frames;
         std::uint32_t crossed = 0;
-        position_.offset += frames;
-        while (position_.offset >= frame_count_) {
-            position_.offset -= frame_count_;
-            ++position_.sequence;
+        while (media_ >= packet_start_ + frame_count_) {
+            ++k_;
+            packet_start_ = k_ * frame_count_;
             ++crossed;
         }
         return crossed;
     }
 
-    // 取消锚定并推进 epoch：等下一个被接受的包重新定义时间线。
-    // 与 clear() 的区别是"这是一次重锚事件"，诊断与对账要靠 epoch 区分。
+    // 取消锚定并推进 epoch（重锚事件）。
     void invalidate() noexcept
     {
-        position_ = Position { };
+        media_ = 0;
+        k_ = 0;
+        packet_start_ = 0;
         seeded_ = false;
         ++epoch_;
     }
 
-    // 前跳：把播放头直接放到 sequence 的第 0 帧，**不动 epoch**。
-    // 用于"开播即目标深度"——那不是时间线跳变，只是选择从哪一槽开始播。
+    // 前跳（开播选槽，不动 epoch）：默认 m = sequence×F。
     void jump_to(std::uint64_t sequence) noexcept
     {
-        position_ = Position { sequence, 0 };
+        k_ = sequence;
+        media_ = sequence * frame_count_;
+        packet_start_ = media_;
         seeded_ = true;
     }
 
-    // 新会话：连同 epoch 一起归零。
     void reset_epoch() noexcept { epoch_ = 0; }
 
-    // 重锚：播放头跳到新序号的第 0 帧，epoch 递增。
+    // 重锚（槽落点，epoch++）：默认 m = sequence×F。
     void reanchor_to(std::uint64_t sequence) noexcept
     {
-        position_ = Position { sequence, 0 };
-        seeded_ = true;
+        jump_to(sequence);
         ++epoch_;
     }
 
-
 private:
-    Position position_ { };
+    std::uint64_t media_ = 0; // P：精确媒体位置（帧）
+    std::uint64_t k_ = 0; // 槽 cursor
+    std::uint64_t packet_start_ = 0; // m：当前包精确起点（默认 k×F）
     std::uint32_t frame_count_ = 0;
     std::uint64_t epoch_ = 0;
     bool seeded_ = false;
