@@ -182,3 +182,39 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   （短暂杂音，P0.3 设备切换路径，恢复好）。20 重锚全自愈、18 stall。日志 temp/p11a_client.log
   + temp/s_p11a.log。**P1.1a 收口**：量化根因（亚槽余数丢失→累积偏移→late_burst latch）
   单测 + 实机双重验证修复；下一步 P1.1b（Recover 正式取代 P0.6b/c）。
+
+## 9. P1.1b — Recover 正式状态机（设计 v2 评审通过 + §9 可行性确认，6 阶段）
+
+设计 `playback_p1_1b_design.md`（v2 评审通过 `fd6e9f6`，可行性 §9 `a6b535d`）。
+pull 线程状态机用 exact BL + late 分数 + fill + source_silence 直接决定 hold/ratchet/
+DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久保留）。
+
+- **Phase 1（代码落地，提交待用户执行）**：状态机骨架 + Starved hold。
+  - 新增 `PlayoutState{Prebuffer,Content,Conceal,Starved}`（pull 线程独占分类，每拍 O(1)，
+    `published_state_` 原子发布）；`PlayoutPullResult.state` + `state()` 诊断 accessor。
+    `holding` 语义不变（仍只表 prefill），Starved 看 state。
+  - **hold 仅 u64 exact 路径**（`has_u64_media()` 分支）：u16 槽基完全冻结——P0.6b/c 边界
+    （SwitchStallStuck/LateFraction*/ClassicLateBurst 等）依赖 stall 期 P 自由前进形成卡死态，
+    若 u16 也 hold 会破坏冻结回归。u64 是 P1.0a C4 起的生产路径。
+  - **Starved 判据**：`u64 && started_ && H≤P && !source_silence && consecutive_out_of_window_==0`。
+    OOW 排除忠实设计 §2 转移表（"producer OOW" 是 Starved 退出触发）：Phase 1 退出落到 legacy
+    自由前进（DropToTarget 未建），同时保住 `U64PushLargeGapMapsExtendedWithoutReanchor`
+    （OOW 拒绝后空洞仍前进）回归。source_silence 排除 → Phase 2 才接 marker ratchet。
+  - **hold 动作**（设计 §9 改动点 1/2）：ready gate + start 块之后、pull 循环之前拦截；
+    P 完全不动、不 pull、不推进解码器、输出静音、store floor 不动；`continuity_pending_`+
+    last_samples_=0（恢复首拍从 0 淡入，与 Missing 同语义）。while 条件加 `!hold_beat` 跳过循环。
+    forward_jumps 判据加 `!hold_beat` 豁免（P 不动但交付静音帧会误报）。lead/BL 仍由公共尾部
+    发布（=0）→ `no_content()` true → 速率环喂 neutral lead（rate 冻结，P0.7 既有路径）；
+    play_age 不在 hold 拍计算（不用陈旧 arrival）。
+  - **hold_cap**（设计 §3/§8）：`min(capacity_ms−T_ms−F_ms, 200ms)` 换算帧；`hold_frames_`
+    累计 hold 交付帧，超 cap 退出 hold 走 legacy 自由前进（Phase 3 改 DropToTarget）；
+    有内容/源静默/prefill 清零（新 episode）。reset() 清 hold_frames_/state_。
+  - **改动点 3（SourceSilence ratchet）/4（DropToTarget clamp）属 Phase 2/3，本轮未做**；
+    P0.6a/b/c push 检测器与 apply_pending_reanchor 完全未动（双跑对照）。T 不降、exact media
+    pull 消费不变。
+  - 必测两条（先红后绿）：`StarvedHoldFreezesPlayheadAndRecoversAtDepth`（hold 5 拍 P 不动/
+    forward_jumps 不增/每拍满帧无 xrun/BL 发布 0/恢复 BL=480 零重锚）；
+    `KnownHoleConcealsWhileFrontierEmptyHolds`（同 192 帧：P<m 走 Conceal P 前进+conceal_loss，
+    H≤P 走 Starved P 不动+零掩盖，不混）。红证据：legacy 自由前进 P=384≠192/missing=2/conceal=2。
+  - 全量 ctest **750/750 ×3**（基线 748 + 新增 2），0 disabled；aqua_playout_tests 200 绿
+    （u16 边界 + U64PushLargeGap 全保持）。

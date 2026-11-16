@@ -17,6 +17,7 @@ using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutController;
+using aqua::audio::PlayoutState;
 
 namespace {
 
@@ -1301,4 +1302,137 @@ TEST(PlayoutControllerTest, NoQuantizationLateBurstOnSubSlotStream)
     }
     EXPECT_EQ(c->reanchor_count(), 0u) << "亚槽跳变循环不应触发量化 late_burst（exact P 无累积偏移）";
     EXPECT_EQ(c->forward_jumps(), 0u) << "无未声明前推";
+}
+
+// ---- P1.1b Phase 1：Recover 状态机骨架 + Starved hold（u64 exact 路径）----
+//
+// 设计 playback_p1_1b_design.md §2/§3/§7/§9：Starved（H≤P、无 marker、无 producer OOW）
+// 时 P 完全不动、不 pull、输出静音；hold 期 forward_jumps 豁免、lead/BL 仍发布（=0）。
+// u16 槽基路径保持冻结（P0.6b/c 边界依赖 stall 期 P 自由前进），hold 只走 has_u64_media。
+
+namespace {
+
+constexpr std::uint32_t kHoldF = 96; // 2 ms 槽
+constexpr std::uint32_t kHoldFB = 4; // f32 单声道
+
+std::vector<std::byte> hold_payload(std::uint64_t s)
+{
+    return std::vector<std::byte>(static_cast<std::size_t>(kHoldF) * kHoldFB,
+        static_cast<std::byte>((s + 1) & 0xFF));
+}
+
+std::unique_ptr<PlayoutController> make_hold_controller(double target_ms, double fill_ms)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = target_ms;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = fill_ms;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, kHoldF, kHoldFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+void push_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arrival)
+{
+    const auto mf = s * kHoldF;
+    EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, hold_payload(s), arrival),
+        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+}
+
+} // namespace
+
+// 必测 1：hold 5 拍 → P 不动、forward_jumps 不增、无 xrun（每拍交付满帧）、恢复后 BL 正确。
+// 修复前（legacy no_content 自由前进）：5 拍把 P 推过前沿 480 帧，恢复包全 Late、BL 错 → 红。
+TEST(PlayoutControllerTest, StarvedHoldFreezesPlayheadAndRecoversAtDepth)
+{
+    auto c = make_hold_controller(6 * 2.0, 0.0); // T=6 槽=576 帧，fill off
+    ASSERT_NE(c, nullptr);
+    // 建线：seq0..11 对齐流，H = 11×96 + 96 = 1152。
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB); // 每拍 1 槽
+    // 首拍开播跳 P=H−T=576，消费 96 → P=672；再 5 拍抽干到 P=1152=H。
+    (void)c->pull(out, 0);
+    for (int i = 0; i < 5; ++i) {
+        (void)c->pull(out, 0);
+    }
+    ASSERT_EQ(c->playhead_media(), 1152u) << "构造：抽干到前沿 P=H=1152";
+    const auto hold_p = c->playhead_media();
+    const auto fj_before = c->forward_jumps();
+
+    // hold 5 拍：P 完全不动、每拍交付满帧（无 xrun）、forward_jumps 不增、BL 发布 0。
+    for (int i = 0; i < 5; ++i) {
+        const auto r = c->pull(out, 0);
+        EXPECT_EQ(r.frames_filled, kHoldF) << "hold 拍 " << i << " 必须交付满帧（无 xrun）";
+        EXPECT_EQ(r.silence_frames, kHoldF) << "hold 输出静音";
+        EXPECT_EQ(r.missing_slots, 0u) << "hold 不 pull、不计掩盖";
+        EXPECT_EQ(c->playhead_media(), hold_p) << "hold 拍 " << i << " P 必须不动";
+        EXPECT_EQ(c->forward_jumps(), fj_before) << "hold 期 forward_jumps 豁免";
+        EXPECT_EQ(c->lead_frames(), 0u) << "hold 期 BL=H−P≤0 发布 0";
+        EXPECT_EQ(c->state(), PlayoutState::Starved) << "hold 拍状态 Starved";
+    }
+
+    // 恢复：seq12..17 对齐到达（H=1728），P 从冻结点续播，BL 精确回到 H−P。
+    for (std::uint64_t s = 12; s <= 17; ++s) {
+        push_aligned(*c, s, 100 + s);
+    }
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(c->playhead_media(), 1248u) << "恢复首拍 P=1152+96";
+    EXPECT_EQ(r.silence_frames, 0u) << "恢复播真实音频";
+    EXPECT_EQ(c->lead_frames(), 480u) << "恢复后 BL=H−P=1728−1248=480";
+    EXPECT_EQ(c->forward_jumps(), fj_before) << "恢复推进 96==交付 96，不前推";
+    EXPECT_EQ(c->reanchor_count(), 0u) << "hold→恢复零重锚";
+    EXPECT_EQ(c->state(), PlayoutState::Content) << "恢复回到 Content";
+}
+
+// 必测 2：同帧数（192 帧）下 P<m 走 conceal（P 前进 + 掩盖计数）、H≤P 走 hold（P 不动 +
+// 零掩盖），两条路径不混。修复前 H≤P 用例自由前进 → 红。
+TEST(PlayoutControllerTest, KnownHoleConcealsWhileFrontierEmptyHolds)
+{
+    constexpr std::uint32_t kPullFrames = 192;
+    std::vector<std::byte> out(static_cast<std::size_t>(kPullFrames) * kHoldFB);
+
+    // A：已知亚槽洞 P<m 且 H>P → Conceal，P 前进、网络洞计 conceal_loss。
+    {
+        auto c = make_hold_controller(0.0, 50.0); // T=0 立即开播，fill on
+        ASSERT_NE(c, nullptr);
+        const auto p0 = hold_payload(0);
+        const auto p1 = hold_payload(1);
+        ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, p0, 1),
+            aqua::net::PacketStorePushResult::Accepted);
+        // seq1 m=99（亚槽余数 3）→ H=195>P，洞 [96,99)。
+        ASSERT_EQ(c->push(1ull, 99ull, 99u, 0x1u, aqua::net::kRtpPayloadTypePcm, p1, 2),
+            aqua::net::PacketStorePushResult::Accepted);
+        const auto r = c->pull(out, 0);
+        EXPECT_EQ(r.frames_filled, kPullFrames);
+        EXPECT_EQ(c->playhead_media(), 192u) << "Conceal：P 前进（洞后继续播）";
+        EXPECT_GE(c->conceal_loss_slots(), 1u) << "已知网络洞计 conceal_loss";
+        EXPECT_GE(r.fill_slots, 1u) << "网络洞帧粒度 fill";
+        EXPECT_EQ(c->state(), PlayoutState::Conceal) << "P<m 且 H>P 走 Conceal";
+    }
+
+    // B：前沿无内容 H≤P（同 192 帧）→ Starved hold，P 不动、零掩盖。
+    {
+        auto c = make_hold_controller(0.0, 50.0);
+        ASSERT_NE(c, nullptr);
+        push_aligned(*c, 0, 1);
+        push_aligned(*c, 1, 2); // 对齐流 H=192
+        (void)c->pull(out, 0); // 抽干 P=192=H（Content 拍）
+        ASSERT_EQ(c->playhead_media(), 192u);
+        const auto hold_p = c->playhead_media();
+        const auto loss_before = c->conceal_loss_slots();
+        const auto fj_before = c->forward_jumps();
+        const auto r = c->pull(out, 0); // H≤P → hold
+        EXPECT_EQ(r.frames_filled, kPullFrames) << "hold 交付满帧（无 xrun）";
+        EXPECT_EQ(r.silence_frames, kPullFrames) << "hold 输出静音";
+        EXPECT_EQ(r.missing_slots, 0u) << "hold 不计掩盖（与 Conceal 不混）";
+        EXPECT_EQ(c->playhead_media(), hold_p) << "Starved：P 完全不动";
+        EXPECT_EQ(c->conceal_loss_slots(), loss_before) << "hold 零掩盖计数";
+        EXPECT_EQ(c->forward_jumps(), fj_before) << "hold forward_jumps 豁免";
+        EXPECT_EQ(c->state(), PlayoutState::Starved) << "H≤P 走 Starved hold（与 Conceal 不混）";
+    }
 }

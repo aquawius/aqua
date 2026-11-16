@@ -702,6 +702,17 @@ std::uint32_t PlayoutController::fade_frames() const noexcept
     return std::min(frames, frame_count_);
 }
 
+std::uint64_t PlayoutController::hold_cap_frames() const noexcept
+{
+    // 设计 §3/§8：hold_cap = min(capacity_ms − T_ms − F_ms, 200ms)，必须 < capacity−T，
+    // 否则 hold 期 store floor 不动而新内容持续到达会越窗。换算成帧（按当前采样率）。
+    const auto pm = packet_ms();
+    const auto target_ms = static_cast<double>(
+        current_target_packets_.load(std::memory_order_relaxed)) * pm;
+    const auto cap_ms = std::min(std::max(0.0, capacity_ms() - target_ms - pm), 200.0);
+    return static_cast<std::uint64_t>(cap_ms * static_cast<double>(sample_rate_) / 1000.0);
+}
+
 // 槽缝与恢复点的线性接入：新槽前 fade 帧从每个声道上一拍的末样本过渡到本槽
 // 原值，于是 b[0] == a[kF-1]，阶跃为 0。按**声道**逐个处理——所有声道共用一个
 // 末样本会让右声道淡入到左声道的值（立体声第一次接缝就能听出来）。
@@ -988,6 +999,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.holding = true;
         result.silence_frames = fill_silence(output, complete_frames);
         result.frames_filled = complete_frames;
+        state_ = PlayoutState::Prebuffer;
+        result.state = state_;
+        published_state_.store(static_cast<std::uint8_t>(state_), std::memory_order_relaxed);
         published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
         return result;
     }
@@ -1030,8 +1044,37 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         started_ = true;
     }
 
+    // P1.1b Phase 1：Starved hold（仅 u64 exact 路径；u16 槽基保持冻结，P0.6b/c 边界
+    // 依赖 stall 期 P 自由前进）。H≤P（前沿无内容）、无 marker 确认、无 producer OOW
+    // 时 P 完全不动、不 pull、输出静音。设计 §2 的 Starved 退出触发（新内容/marker/
+    // hold_cap 超时/OOW）在 Phase 1 落到 legacy 自由前进（DropToTarget/SourceSilence
+    // 尚未建）；hold 只豁免 forward_jumps，lead/BL 仍由公共尾部发布（=0，不喂速率环）。
+    const bool starved = u64_media && started_
+        && content_head <= clock_.media_frames()
+        && !source_silence_.load(std::memory_order_relaxed)
+        && consecutive_out_of_window_.load(std::memory_order_relaxed) == 0;
+    bool hold_beat = false;
+    if (starved) {
+        if (hold_frames_ < hold_cap_frames()) {
+            hold_beat = true;
+            hold_frames_ += complete_frames;
+        }
+        // 预算耗尽：hold_frames_ 保持饱和，本拍与后续 Starved 拍走 legacy 自由前进。
+    } else {
+        hold_frames_ = 0; // 有内容/源静默/prefill：下次饥饿是新 episode
+    }
+    bool concealed_hole = false;
+
     std::uint32_t produced = 0;
-    while (produced < complete_frames) {
+    if (hold_beat) {
+        // P 冻结、不推进解码器；静音之后回到真实音频从 0 淡入（与 Missing 同语义）。
+        result.silence_frames = fill_silence(output, complete_frames);
+        produced = complete_frames;
+        current_slot_valid_ = false;
+        continuity_pending_ = true;
+        std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
+    }
+    while (!hold_beat && produced < complete_frames) {
         // 需要新包：当前包无效，或 P 已到/越当前包尾（m+F）。
         if (!current_slot_valid_
             || clock_.media_frames() >= clock_.packet_start() + frame_count_) {
@@ -1092,6 +1135,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         // P1.1a 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
         // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与 P1.1a 前一致）。
         if (P < m) {
+            concealed_hole = true; // Content 子态 Conceal：已知洞 P<m 且 H>P
             const auto hole = static_cast<std::uint32_t>(
                 std::min<std::uint64_t>(m - P, complete_frames - produced));
             // 槽当量计数：洞触及的网格槽数（亚槽洞通常 1 槽），兼容 conceal 槽口径。
@@ -1192,12 +1236,23 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
-    if (!started_now) {
+    // P1.1b：hold 拍 P 不动但交付静音帧，判据豁免（设计 §9 改动点 1）。
+    if (!started_now && !hold_beat) {
         const auto frames_after = clock_.media_frames();
         if (frames_after - media_before != produced) {
             forward_jumps_.fetch_add(1, std::memory_order_relaxed);
         }
     }
+
+    // P1.1b：本拍 Recover 状态分类（Starved 几何优先；Conceal 是 Content 子态）。
+    if (starved) {
+        state_ = PlayoutState::Starved;
+    } else if (concealed_hole) {
+        state_ = PlayoutState::Conceal;
+    } else {
+        state_ = PlayoutState::Content;
+    }
+    result.state = state_;
 
     // 口径与 JB 对齐：lead_slots = highest - playhead + 1，即"已缓冲的槽数"。
     // 未锚定时为 0。这条差一槽曾让 store 与 JB 的每次对比都系统性偏一槽（3.58 ms）。
@@ -1258,6 +1313,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     published_play_sequence_.store(clock_.sequence(), std::memory_order_relaxed);
     published_epoch_.store(clock_.epoch(), std::memory_order_relaxed);
     published_seeded_.store(clock_.seeded(), std::memory_order_relaxed);
+    published_state_.store(static_cast<std::uint8_t>(state_), std::memory_order_relaxed);
     return result;
 }
 
@@ -1302,6 +1358,8 @@ void PlayoutController::reset() noexcept
     clock_.clear();
     clock_.reset_epoch();
     started_ = false;
+    state_ = PlayoutState::Prebuffer;
+    hold_frames_ = 0;
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     pending_reanchor_ = false;
@@ -1356,6 +1414,7 @@ void PlayoutController::reset() noexcept
     published_play_sequence_.store(0, std::memory_order_relaxed);
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);
+    published_state_.store(0, std::memory_order_relaxed);
 }
 
 } // namespace aqua::audio

@@ -52,6 +52,16 @@
 
 namespace aqua::audio {
 
+// P1.1b Recover 状态机（pull 线程独占分类，每拍 O(1)，无锁/无分配）。
+// Phase 1 骨架四态；SourceSilence/DropToTarget/Resync 在 Phase 2–4 加入。
+// 量纲按 has_u64_media 分支：u64 走 exact BL=H−P，u16 保持槽基（hold 仅 u64）。
+enum class PlayoutState : std::uint8_t {
+    Prebuffer, // 未开播（攒够 T 前）
+    Content,   // 常规播放：P 每拍按设备请求帧数前进
+    Conceal,   // Content 子态：已知洞 P<m 且 H>P，帧粒度掩盖继续前进
+    Starved,   // 前沿无内容 H≤P（无 marker/OOW）：hold，P 完全不动
+};
+
 struct PlayoutPullResult {
     std::uint32_t frames_filled = 0;
     std::uint32_t silence_frames = 0;
@@ -81,6 +91,8 @@ struct PlayoutPullResult {
     std::uint32_t start_skip_slots = 0; // 派生：ceil(start_skip_frames / F)
     bool seeded = false;
     bool holding = false;
+    // P1.1b：本拍的 Recover 状态（holding 仍只表 prefill；Starved hold 看 state）。
+    PlayoutState state = PlayoutState::Prebuffer;
 };
 
 class PlayoutController final {
@@ -149,6 +161,11 @@ public:
     [[nodiscard]] bool seeded() const noexcept
     {
         return published_seeded_.load(std::memory_order_relaxed);
+    }
+    // P1.1b：最近一拍的 Recover 状态（消费者写、任意线程读）。
+    [[nodiscard]] PlayoutState state() const noexcept
+    {
+        return static_cast<PlayoutState>(published_state_.load(std::memory_order_relaxed));
     }
     [[nodiscard]] std::uint32_t capacity_slots() const noexcept { return capacity_slots_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
@@ -383,6 +400,8 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
+    // P1.1b：Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)（设计 §3/§8）。
+    [[nodiscard]] std::uint64_t hold_cap_frames() const noexcept;
     // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
     // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
     [[nodiscard]] float sample_at(std::span<const std::byte> buf, std::uint32_t i) const noexcept;
@@ -455,6 +474,11 @@ private:
     // ---- 消费者独占 ----
     PlayoutClock clock_;
     bool started_ = false;
+    // P1.1b Phase 1：Recover 状态机骨架（pull 线程独占）。
+    PlayoutState state_ = PlayoutState::Prebuffer;
+    // Starved hold 累计交付的静音帧；>= hold_cap_frames() 后退出 hold 走 legacy 自由
+    // 前进（Phase 3 改 DropToTarget）。有内容/源静默/prefill 时清零（新饥饿 episode）。
+    std::uint64_t hold_frames_ = 0;
     std::vector<std::byte> current_slot_;
     bool current_slot_valid_ = false;
     SlotKind current_slot_kind_ = SlotKind::Missing;
@@ -465,6 +489,7 @@ private:
     std::atomic<std::uint64_t> published_play_sequence_ { 0 };
     std::atomic<std::uint64_t> published_epoch_ { 0 };
     std::atomic<bool> published_seeded_ { false };
+    std::atomic<std::uint8_t> published_state_ { 0 }; // PlayoutState
     // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
     // 上一次重锚的墙钟时刻（0 = 从未）。冷却按 now_ns 差计算，不按拍。
     std::uint64_t last_reanchor_ns_ = 0;
