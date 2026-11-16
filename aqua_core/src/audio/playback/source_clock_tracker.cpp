@@ -1,0 +1,158 @@
+#include "aqua/audio/playback/source_clock_tracker.h"
+
+namespace aqua::audio {
+
+SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz,
+    std::uint32_t frame_count) noexcept
+    : nominal_rate_hz_(nominal_rate_hz)
+    , frame_count_(frame_count)
+{
+    rate_anchor_.nominal_rate_hz = nominal_rate_hz;
+}
+
+std::uint64_t SourceClockTracker::unwrap_ts(std::uint32_t raw) noexcept
+{
+    constexpr std::uint64_t kPeriod = 0x1'0000'0000ull;
+    constexpr std::uint32_t kHalf = 0x8000'0000u;
+    if (!have_ts_ext_) {
+        have_ts_ext_ = true;
+        last_ts_ext_ = raw;
+        return raw;
+    }
+    const std::uint64_t base = (last_ts_ext_ & ~(kPeriod - 1)) | raw;
+    const auto last_raw = static_cast<std::uint32_t>(last_ts_ext_ & (kPeriod - 1));
+    std::uint64_t ext = base;
+    if (raw < last_raw && static_cast<std::uint32_t>(last_raw - raw) > kHalf) {
+        ext = base + kPeriod; // 前向回绕
+    } else if (raw > last_raw && static_cast<std::uint32_t>(raw - last_raw) > kHalf
+               && base >= kPeriod) {
+        ext = base - kPeriod; // 回绕边界附近的迟到乱序
+    }
+    // 基准只前进：迟到包不得把它写小（与 FrameAssembler 同纪律）。
+    if (ext > last_ts_ext_) {
+        last_ts_ext_ = ext;
+    }
+    return ext;
+}
+
+void SourceClockTracker::reset_stream_state() noexcept
+{
+    have_ts_ext_ = false;
+    last_ts_ext_ = 0;
+    have_base_ = false;
+    base_ts_ext_ = 0;
+    frontier_media_ = 0;
+    frontier_arrival_ns_ = 0;
+    exact_source_media_ = 0;
+    have_prev_seq_ = false;
+    prev_max_seq_ = 0;
+    marker_pending_ = false;
+    marker_media_ = 0;
+    marker_arrival_ns_ = 0;
+    source_silence_ = false;
+    rate_anchor_ = RateAnchor { };
+    rate_anchor_.nominal_rate_hz = nominal_rate_hz_;
+    latest_gap_ = LatestGap { };
+    gap_cause_ = GapCause::Unknown;
+}
+
+void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t timestamp,
+    std::uint32_t ssrc, std::int64_t arrival_ns) noexcept
+{
+    // SSRC 变化 = 新流：generation++、状态重置（P1.1b Resync 据 generation 丢旧快照）。
+    if (have_first_ && ssrc != current_ssrc_) {
+        ++generation_;
+        reset_stream_state();
+        have_first_ = false;
+    }
+
+    const std::uint64_t ext = unwrap_ts(timestamp);
+    if (!have_base_) {
+        have_base_ = true;
+        base_ts_ext_ = ext;
+    }
+    // 精确源媒体（采样帧）：ext_ts − base。早于 base 的陈旧包不推进 exact。
+    if (ext >= base_ts_ext_) {
+        exact_source_media_ = ext - base_ts_ext_;
+    }
+
+    const bool advances = !have_prev_seq_ || media_sequence > prev_max_seq_;
+    if (advances) {
+        // gap 分类（单一 GapCause）：跳变前有 marker → Source，否则 Network。
+        if (have_prev_seq_ && media_sequence > prev_max_seq_ + 1) {
+            const std::uint64_t seq_gap = media_sequence - prev_max_seq_;
+            const GapCause cause = marker_pending_ ? GapCause::Source : GapCause::Network;
+            latest_gap_ = LatestGap { prev_max_seq_, seq_gap - 1, cause, true };
+            gap_cause_ = cause;
+        } else {
+            gap_cause_ = GapCause::Unknown; // 连续，无 gap
+        }
+        frontier_media_ = media_sequence;
+        frontier_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
+        prev_max_seq_ = media_sequence;
+        have_prev_seq_ = true;
+        marker_pending_ = false; // 内容消费 marker 标志
+        source_silence_ = false; // 内容恢复清源静默
+    }
+
+    if (!have_first_) {
+        have_first_ = true;
+        current_ssrc_ = ssrc;
+        rate_anchor_ = RateAnchor { exact_source_media_, arrival_ns, nominal_rate_hz_, true };
+    }
+}
+
+void SourceClockTracker::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
+    std::int64_t arrival_ns) noexcept
+{
+    if (have_first_ && ssrc != current_ssrc_) {
+        return; // 非本流 marker，忽略
+    }
+    marker_pending_ = true;
+    source_silence_ = true;
+    const std::uint64_t ext = unwrap_ts(timestamp);
+    marker_media_ = have_base_ && ext >= base_ts_ext_ ? ext - base_ts_ext_ : 0;
+    marker_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
+}
+
+void SourceClockTracker::publish(std::uint64_t playhead_media, std::uint32_t playhead_offset,
+    std::uint64_t loss_events, std::int64_t late_deficit) noexcept
+{
+    const std::uint32_t inactive = 1u - published_index_.load(std::memory_order_relaxed);
+    SourceClockSnapshot s;
+    s.generation = generation_;
+    s.ssrc = current_ssrc_;
+    s.valid = have_first_;
+    s.frontier_media = frontier_media_;
+    s.frontier_arrival_ns = frontier_arrival_ns_;
+    s.exact_source_media = exact_source_media_;
+    s.rate_anchor = rate_anchor_;
+    s.playhead_media = playhead_media;
+    s.playhead_offset = playhead_offset;
+    s.marker_media = marker_media_;
+    s.marker_arrival_ns = marker_arrival_ns_;
+    s.gap_cause = gap_cause_;
+    s.source_silence = source_silence_;
+    s.loss_events = loss_events;
+    s.late_deficit = late_deficit;
+    s.latest_gap = latest_gap_;
+    buffers_[inactive] = s;
+    published_index_.store(inactive, std::memory_order_release);
+}
+
+SourceClockSnapshot SourceClockTracker::snapshot() const noexcept
+{
+    const std::uint32_t idx = published_index_.load(std::memory_order_acquire);
+    return buffers_[idx];
+}
+
+void SourceClockTracker::reset() noexcept
+{
+    reset_stream_state();
+    have_first_ = false;
+    current_ssrc_ = 0;
+    // generation 保留（身份计数单调）；发布一帧 invalid 快照供消费方立即看到重置。
+    publish(0, 0, 0, 0);
+}
+
+} // namespace aqua::audio

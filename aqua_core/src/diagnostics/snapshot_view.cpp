@@ -401,7 +401,13 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("reanc_src", std::format("{}/{}/{}", po.reanchor_deficit_posts,
             po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
         .field("supp", std::format("{}/{}", po.reanchor_suppressed_cooldown,
-            po.reanchor_suppressed_gate));
+            po.reanchor_suppressed_gate))
+        // P1.0b：源时钟观测（valid/generation/frontier/exact/playhead/gap_cause/silence）。
+        .field("scp", std::format("v{} g{} f{} e{} ph{} gap{} sil{} mk{}",
+            s.source_clock.valid ? 1 : 0, s.source_clock.generation,
+            s.source_clock.frontier_media, s.source_clock.exact_source_media,
+            s.source_clock.playhead_media, s.source_clock.gap_cause,
+            s.source_clock.source_silence ? 1 : 0, s.source_clock.marker_media));
     return b.str();
 }
 

@@ -809,10 +809,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
         config_.jb_stall_peak_decay_ms_per_sec, config::JB_ESTIMATOR_STALL_FLOOR_MS);
+    // P1.0b：源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
+    source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）store.update_target，全部在 push strand 上。
     auto arrival_observer =
         [estimator = estimator_, store = playout_store_.get(), packet_ms,
+            tracker = source_clock_.get(),
             adaptive = config_.jb_adaptive_target,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
@@ -847,6 +850,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             have_prev_ts = true;
 
             const auto estimates = estimator->estimates();
+            // P1.0b：源时钟观测 + 快照发布（纯观测）。playhead/loss/deficit 读现有访问器，
+            // 不反写 controller/store/estimator。playhead_media 用槽量化 play_sequence×F
+            //（亚槽偏移 P1.1a 才精确发布）。
+            if (tracker != nullptr) {
+                tracker->observe(sequence, timestamp, ssrc, arrival_ns);
+                tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
+                    0, estimates.gap_events, store != nullptr ? store->late_deficit() : 0);
+            }
             // 动态目标水位：跟随实测抖动，只改设定值，不动播放头。
             if (store != nullptr && adaptive) {
                 store->update_target(
@@ -880,9 +891,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
-    udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get()](
+    udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get(),
+        tracker = source_clock_.get()](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
         estimator->note_marker(timestamp, ssrc, arrival_ns);
+        // P1.0b：marker 喂源时钟观测（源静默/marker 媒体位置），纯观测。
+        if (tracker != nullptr) {
+            tracker->note_marker(timestamp, ssrc, arrival_ns);
+        }
         // P0.6：把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
         if (store != nullptr) {
             store->note_source_gap(timestamp);
@@ -1564,6 +1580,21 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.reanchor_fraction_posts = playout_store_->reanchor_fraction_posts();
         po.reanchor_suppressed_cooldown = playout_store_->reanchor_suppressed_cooldown();
         po.reanchor_suppressed_gate = playout_store_->reanchor_suppressed_gate();
+        // P1.0b：源时钟观测快照（纯观测，读 tracker 发布的 double-buffer）。
+        if (source_clock_ != nullptr) {
+            const auto sc = source_clock_->snapshot();
+            auto& dsc = snapshot.source_clock;
+            dsc.valid = sc.valid;
+            dsc.generation = sc.generation;
+            dsc.frontier_media = sc.frontier_media;
+            dsc.exact_source_media = sc.exact_source_media;
+            dsc.playhead_media = sc.playhead_media;
+            dsc.gap_cause = static_cast<std::int32_t>(sc.gap_cause);
+            dsc.source_silence = sc.source_silence;
+            dsc.marker_media = sc.marker_media;
+            dsc.loss_events = sc.loss_events;
+            dsc.late_deficit = sc.late_deficit;
+        }
         po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();

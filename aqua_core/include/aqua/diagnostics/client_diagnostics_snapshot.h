@@ -156,6 +156,20 @@ struct ClientDiagnosticsSnapshot {
         double target_floor_ms = 0.0;
     } playout;
 
+    // ---- P1.0b 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----
+    struct SourceClock {
+        bool valid = false;
+        std::uint64_t generation = 0;
+        std::uint64_t frontier_media = 0; // 已见最大媒体序号（槽量化）
+        std::uint64_t exact_source_media = 0; // ext_ts−base（采样帧精确）
+        std::uint64_t playhead_media = 0; // play_sequence×F（P1.0b 槽量化）
+        std::int32_t gap_cause = 0; // 0 Unknown 1 Source 2 Network
+        bool source_silence = false;
+        std::uint64_t marker_media = 0;
+        std::uint64_t loss_events = 0;
+        std::int64_t late_deficit = 0;
+    } source_clock;
+
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
     struct PlayoutDecision {
         bool adaptive = false; // --jb-fixed-target 时为 false

@@ -1,7 +1,7 @@
 # P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（评审通过）
 
-> 状态：**评审通过（2026-11-16）；Commit 1/2/3 已落；Commit 4 接线在 temp 提交 `a68e0b2`；
-> P0.6c 已修（P1.0a e2e 发现的叠加缺陷，见 §6）**。本文是 P1.0a/P1.0b 的接口/线程契约。
+> 状态：**评审通过（2026-11-16）；Commit 1/2/3/4 已落（C4 正式 `fc9306f`）；P0.6c + Step A 已修
+> （见 §6）；P1.0b SourceClockTracker 已落（观测，见 §7）**。本文是 P1.0a/P1.0b 的接口/线程契约。
 > 详细背景见 `playback_p1_brief.md` 与 `playback_redesign_proposal.md`。
 
 ## 1. SourceClockSnapshot（POD，无分配）
@@ -105,3 +105,25 @@ temp/p06c2_client.log + temp/s_p06c2.log）。
 
 **护栏**：P0.6c 是止血，治本仍 P1.1a/b + P1.2；P0.6a/b/c 保留到 P1.1b 绿。T 不降、
 exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI diag，P1.1b 再上 C 边界）。
+
+## 7. P1.0b — SourceClockTracker + snapshot + GapCause（观测，已落）
+
+按 §1–§4 落地，**纯观测，controller/store/estimator 播放决策一行不改**：
+
+- `SourceClockTracker`（`audio/playback/source_clock_tracker.{h,cpp}`）：push strand 观测
+  内容 `(media_sequence, ts, ssrc, arrival)` + marker；自维护 ts 半窗展开求 `exact_source_media`
+  （ext_ts−base，余数=sub-slot）；SSRC 变化 → generation++ 重置；gap 单一分类
+  `GapCause{Unknown,Source,Network}`（marker 权威，与 estimator P4b 一致）；源静默 marker 置位/内容清除。
+- `SourceClockSnapshot`（POD，§1 全字段一次列全）：double buffer + 原子索引发布
+  （push 写 inactive、release 翻 index；任意线程 acquire 读，允许落后一拍）。
+  `playhead_media/offset/loss_events/late_deficit` 由接线层读现有原子访问器填入
+  （playhead=play_sequence×F 槽量化，offset P1.1a 才精确；loss=estimator gap_events；
+  deficit=controller `late_deficit()` 新增观测访问器，push strand 同线程读）。
+- 接线：ClientRuntime 拥有 tracker，arrival/marker 两条 tap 喂它，快照进 diag po{} 的 `scp` 字段。
+  **estimator/store 不反写 tracker；controller 只读快照（P1.0b 尚未消费，P1.1a/b 才用）**。
+- 单测 10：首包/漂移（exact 与槽量化分离）/marker 源跳变/marker 丢失判 Network/连续无 gap/
+  长 gap 跨 ts wrap/generation 切换/双缓冲发布透传/marker 媒体与静默/reset 保留 generation。
+- 顺手清 `late_win_conceal_` u32→u64（对齐 conceal_loss_slots_，消除窄化）。
+- 验收：tracker 10 绿 + 全量 ctest **731/731（0 disabled）** + P0.6b/c 边界仍绿；
+  store/estimator diff 为空；T 不降、exact media 只存不用、不含 Recover/PI/协议 v4。
+  c_api/JNI 未动（P1.1b 再上）。短 e2e 确认 scp{} 渲染 + 行为不变（待跑）。

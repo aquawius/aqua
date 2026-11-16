@@ -309,6 +309,9 @@ public:
     {
         return consecutive_late_.load(std::memory_order_relaxed);
     }
+    // P1.0b 观测：当前 late deficit（push strand 独占写；同 strand 的 arrival 观测读）。
+    // 仅供 SourceClockSnapshot 聚合，不驱动播放决策。
+    [[nodiscard]] std::int64_t late_deficit() const noexcept { return late_deficit_; }
     [[nodiscard]] std::uint64_t frontier() const noexcept
     {
         return last_seen_extended_.load(std::memory_order_relaxed);
@@ -429,7 +432,8 @@ private:
     std::array<std::uint64_t, kLateWinCap> late_win_ns_ { };
     std::array<bool, kLateWinCap> late_win_late_ { };
     // 每样本的 conceal_loss_slots_ 快照：fill_growing = 当前 − 窗内最老（真窗内增量）。
-    std::array<std::uint32_t, kLateWinCap> late_win_conceal_ { };
+    // u64 与 conceal_loss_slots_ 对齐（避免窄化；+1KB）。
+    std::array<std::uint64_t, kLateWinCap> late_win_conceal_ { };
     std::size_t late_win_head_ = 0;
     std::size_t late_win_count_ = 0;
     std::uint32_t late_win_lates_ = 0;

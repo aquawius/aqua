@@ -95,6 +95,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/playback/playback_manager.cpp
 
             src/audio/playback/playout_controller.cpp
+            src/audio/playback/source_clock_tracker.cpp
             src/audio/playback/playout_store_stage.cpp
             src/audio/buffer/jitter_estimator.cpp
             src/audio/buffer/rate_actuator.cpp

@@ -11,6 +11,7 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/diagnostics/lead_trend.h"
 #include "aqua/audio/buffer/jitter_estimator.h"
+#include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback_config.h"
@@ -417,6 +418,8 @@ private:
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。
     std::shared_ptr<audio::JitterEstimator> estimator_;
+    // P1.0b：源时钟观测（纯观测，push strand 写快照；不驱动播放决策）。
+    std::unique_ptr<audio::SourceClockTracker> source_clock_;
     std::uint32_t frame_count_ = 0;
     std::uint32_t frame_bytes_ = 0;
     // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。
