@@ -1048,3 +1048,76 @@ TEST(PlayoutControllerTest, NormalThinLeadJitterDoesNotTriggerFraction)
     }
     EXPECT_EQ(c->reanchor_count(), 0u) << "正常薄 lead 偶发 Late（20%）不应触发后退重锚";
 }
+
+// ---- P1.1a Phase 2：亚槽洞精确（u64 media_frame，F=8）----
+
+// 包精确起点 m=k×F+r（亚槽余数 r）：P<m 的洞 [P,m) 精确出静音，不再被槽量化丢掉。
+TEST(PlayoutControllerTest, SubSlotHoleBeforePacketIsPreserved)
+{
+    auto c = make_controller(); // F=8, FB=4, fill off
+    ASSERT_NE(c, nullptr);
+    const auto p0 = payload_for(0);
+    const auto p1 = payload_for(1);
+    ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, p0, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    // seq1 mf11 = 8+3 → m=11，亚槽余数 3（源跳 11 帧而非 8）
+    ASSERT_EQ(c->push(1ull, 11ull, 11u, 0x1u, aqua::net::kRtpPayloadTypePcm, p1, 2),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> out(19 * 4); // 8 + 3 洞 + 8
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.frames_filled, 19u);
+    EXPECT_EQ(r.silence_frames, 3u) << "亚槽洞 [8,11) 精确 3 帧";
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(out[i * 4], p0[i * 4]) << "packet0 frame " << i;
+    }
+    for (std::uint32_t i = 8; i < 11; ++i) {
+        EXPECT_EQ(out[i * 4], std::byte { 0 }) << "hole frame " << i;
+    }
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(out[(11 + i) * 4], p1[i * 4]) << "packet1 frame " << i;
+    }
+    EXPECT_EQ(c->play_sequence(), 2u);
+}
+
+// 累积亚槽余数：每包 r+=3，洞逐段精确（8+3+8+3+8+3+8=41 帧，9 静音）。
+TEST(PlayoutControllerTest, SubSlotRemaindersAccumulatePrecisely)
+{
+    auto c = make_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s < 4; ++s) {
+        const auto mf = s * 11; // m=0,11,22,33（每包余数 +3）
+        const auto p = payload_for(s);
+        ASSERT_EQ(c->push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, p, s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(41 * 4);
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.frames_filled, 41u);
+    EXPECT_EQ(r.silence_frames, 9u) << "3 段亚槽洞各 3 帧";
+    EXPECT_EQ(c->play_sequence(), 4u);
+}
+
+// 对齐 u64 流（m=k×F，余数 0）：无亚槽洞，逐字节 exact（回归护栏）。
+TEST(PlayoutControllerTest, AlignedU64StreamHasNoSubSlotHole)
+{
+    auto c = make_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s < 5; ++s) {
+        const auto p = payload_for(s);
+        ASSERT_EQ(c->push(s, s * 8, static_cast<std::uint32_t>(s * 8), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, p, s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(40 * 4);
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.frames_filled, 40u);
+    EXPECT_EQ(r.silence_frames, 0u);
+    EXPECT_EQ(r.missing_slots, 0u);
+    for (std::uint64_t s = 0; s < 5; ++s) {
+        const auto p = payload_for(s);
+        for (std::uint32_t i = 0; i < 8; ++i) {
+            EXPECT_EQ(out[(s * 8 + i) * 4], p[i * 4]);
+        }
+    }
+}

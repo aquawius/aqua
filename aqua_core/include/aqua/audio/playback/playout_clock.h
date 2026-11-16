@@ -88,8 +88,9 @@ public:
         return frames_remaining_in_packet();
     }
 
-    // 前进 frames 帧；跨包尾（m+F）时 k++、m 默认回 k×F（pull 会喂真实 m）。
-    // 返回跨过的包边界数。对齐流（m=k×F）下与旧槽量化 advance 完全一致。
+    // 前进 frames 帧；跨包尾（m+F）时 k++、m+=F（连续包假设；pull 加载下一包会喂真实 m）。
+    // 返回跨过的包边界数。对齐流（m=k×F）下 m+=F 等价 k×F，与旧槽量化 advance 一致；
+    // 亚槽流（m≠k×F）单跨不越网格（避免余数把 P 推过下一网格槽尾导致多跨）。
     [[nodiscard]] std::uint32_t advance(std::uint32_t frames) noexcept
     {
         if (!seeded_ || frame_count_ == 0) {
@@ -99,7 +100,7 @@ public:
         std::uint32_t crossed = 0;
         while (media_ >= packet_start_ + frame_count_) {
             ++k_;
-            packet_start_ = k_ * frame_count_;
+            packet_start_ += frame_count_;
             ++crossed;
         }
         return crossed;

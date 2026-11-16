@@ -118,8 +118,8 @@ TEST(PlayoutClockTest, AdvanceCrossesPacketBoundaryNotGrid)
     EXPECT_EQ(clock.advance(46), 1u); // P=896 >= 896 → 跨 1 包
     EXPECT_EQ(clock.media_frames(), 896u);
     EXPECT_EQ(clock.sequence(), 9u);
-    // m 默认回 k×F=864（Phase 2 pull 会喂真实 m_9）；P=896 精确。
-    EXPECT_EQ(clock.packet_start(), 864u);
+    // m+=F=896（连续包假设；Phase 2 pull 会喂真实 m_9）；P=896 精确。
+    EXPECT_EQ(clock.packet_start(), 896u);
 }
 
 // 对齐流（m=k×F）下新 advance 与旧槽量化行为一致（回归护栏）。

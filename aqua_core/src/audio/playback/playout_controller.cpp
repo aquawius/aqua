@@ -732,6 +732,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     const auto pulled = store_->pull(expected);
     switch (pulled.kind) {
     case net::PacketStorePullKind::Packet: {
+        // P1.1a：喂包精确媒体起点 m（=media_frame，含亚槽余数）。media_frame==0 回退 k×F：
+        // u16 legacy 路径 media_frame 默认 0（对齐网格）；u64 帧 0 的 m=0 也==k×F；
+        // k>0 的 u64 包 media_frame≥F>0，故 0 唯一对应 u16/帧0，回退安全。
+        clock_.set_packet_start(pulled.packet.media_frame != 0
+            ? pulled.packet.media_frame
+            : expected * frame_count_);
         const auto payload = std::span<const std::byte>(
             pulled.packet.payload_storage.data(), pulled.packet.payload_size);
         if (decoder_ != nullptr) {
@@ -775,6 +781,8 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         return current_slot_kind_;
     }
     case net::PacketStorePullKind::Missing: {
+        // 无包：m 回槽网格 k×F（整槽洞，Phase 3 细化为按下一已知 m 的帧粒度洞）。
+        clock_.set_packet_start(expected * frame_count_);
         // P0.6 源断档：源静默状态（marker 持续置位）或播放头仍在 gap_until 之前。
         // 长静默抽干（lead→0，播放头追上 gap_until）时靠状态标志;恢复后播放头滞后
         // 于到达前沿的那段缺口靠 gap_until（播放头越过它才清，不在 Accepted 时清）。
@@ -928,9 +936,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         last_pull_ns_ = now_ns;
     }
     const auto highest = producer_highest_.load(std::memory_order_relaxed);
-    // 稳态前推检测用的基准（帧总数，见文件末尾的比较）。
-    const auto play_before = clock_.sequence();
-    const auto offset_before = clock_.offset();
+    // 稳态前推检测基准：精确媒体位置 P（帧）。亚槽下 sequence×F+offset 不再等于 P。
+    const auto media_before = clock_.media_frames();
 
     const bool ready = clock_.seeded()
         && policy_.ready_to_play(clock_.seeded(), started_,
@@ -976,7 +983,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     std::uint32_t produced = 0;
     while (produced < complete_frames) {
-        if (clock_.offset() == 0) {
+        // 需要新包：当前包无效，或 P 已到/越当前包尾（m+F）。
+        if (!current_slot_valid_
+            || clock_.media_frames() >= clock_.packet_start() + frame_count_) {
             const auto kind = load_next_slot();
             apply_slot_continuity(kind);
             switch (kind) {
@@ -1000,14 +1009,32 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             }
         }
 
-        const auto remaining = clock_.frames_remaining_in_slot();
+        const std::uint64_t P = clock_.media_frames();
+        const std::uint64_t m = clock_.packet_start();
+        auto* dst = output.data() + static_cast<std::size_t>(produced) * frame_bytes_;
+
+        // P1.1a 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
+        // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与 P1.1a 前一致）。
+        // 洞的掩盖分类/槽当量计数 Phase 3 细化；Phase 2 先静音保媒体位置正确。
+        if (P < m) {
+            const auto hole = static_cast<std::uint32_t>(
+                std::min<std::uint64_t>(m - P, complete_frames - produced));
+            std::memset(dst, silence_byte_value(silence_byte_),
+                static_cast<std::size_t>(hole) * frame_bytes_);
+            result.silence_frames += hole;
+            produced += hole;
+            clock_.advance(hole); // P→m，不跨包尾
+            continue;
+        }
+
+        // m ≤ P < m+F：从包内偏移 P−m 帧拷（不再整槽拷）。
+        const auto remaining = clock_.frames_remaining_in_packet();
         const auto want = std::min<std::uint32_t>(complete_frames - produced, remaining);
         if (want == 0) {
             break;
         }
-        auto* dst = output.data() + static_cast<std::size_t>(produced) * frame_bytes_;
         if (current_slot_valid_) {
-            const auto src_offset = static_cast<std::size_t>(clock_.offset()) * frame_bytes_;
+            const auto src_offset = static_cast<std::size_t>(P - m) * frame_bytes_;
             std::memcpy(dst, current_slot_.data() + src_offset,
                 static_cast<std::size_t>(want) * frame_bytes_);
             if (result.play_age_ns == 0 && now_ns != 0 && current_slot_arrival_ns_ != 0
@@ -1021,8 +1048,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             result.silence_frames += want;
         }
         produced += want;
-        const auto crossed = clock_.advance(want);
-        if (crossed != 0) {
+        if (clock_.advance(want) != 0) {
             current_slot_valid_ = false;
         }
     }
@@ -1037,9 +1063,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
     if (!started_now) {
-        const auto frames_before = play_before * frame_count_ + offset_before;
-        const auto frames_after = clock_.sequence() * frame_count_ + clock_.offset();
-        if (frames_after - frames_before != produced) {
+        const auto frames_after = clock_.media_frames();
+        if (frames_after - media_before != produced) {
             forward_jumps_.fetch_add(1, std::memory_order_relaxed);
         }
     }
