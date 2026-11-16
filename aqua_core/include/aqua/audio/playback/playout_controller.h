@@ -140,6 +140,8 @@ public:
     {
         return published_play_sequence_.load(std::memory_order_relaxed);
     }
+    // P1.1a：播放头精确媒体位置 P（帧，消费者线程读）。亚槽下 ≠ play_sequence×F。
+    [[nodiscard]] std::uint64_t playhead_media() const noexcept { return clock_.media_frames(); }
     [[nodiscard]] std::uint64_t epoch() const noexcept
     {
         return published_epoch_.load(std::memory_order_relaxed);

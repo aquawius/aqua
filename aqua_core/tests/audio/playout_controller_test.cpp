@@ -1194,3 +1194,79 @@ TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
     EXPECT_EQ(c->conceal_loss_slots(), 4u) << "洞触及每槽 +1（跨槽洞计多槽）";
     EXPECT_EQ(c->conceal_source_slots(), 0u);
 }
+
+// ---- P1.1a Phase 4：重锚精确落点 P=H−T + Missing 长洞跳 ----
+
+// backward 重锚落精确媒体 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，
+// 精确 BL==T；同时断言槽 lead 基线（Phase 6 改量纲前的对照）。
+TEST(PlayoutControllerTest, BackwardReanchorLandsExactMediaDepthT)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0; // T=6 槽=576 帧
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    policy.late_reanchor_ms = 100.0;
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    // u64 seq0..10，media_frame=seq×96+50（亚槽余数 50）→ media_frontier=1010。
+    for (std::uint64_t s = 0; s <= 10; ++s) {
+        const auto mf = s * 96 + 50;
+        ASSERT_EQ(c->push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload(s), s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(F) * FB * 12);
+    (void)c->pull(out, 0); // 推进播放头 P>530
+    const auto H = c->media_frontier() + F; // 1010+96=1106（亚槽 +F）
+    EXPECT_EQ(H, 1106u);
+    ASSERT_GT(c->playhead_media(), 530u);
+    c->request_reanchor(0, PlayoutReanchorReason::LateBurst);
+    (void)c->pull(out, 1'000'000'000ull); // apply backward
+    EXPECT_EQ(c->reanchor_count(), 1u);
+    EXPECT_EQ(c->playhead_media(), 530u) << "P_t=H−T=530 精确，不槽量化到 5×96=480";
+    EXPECT_EQ(c->play_sequence(), 5u) << "k_t=floor(530/96)=5";
+    EXPECT_EQ(H - c->playhead_media(), 576u) << "精确 BL==T（576 帧）";
+    // 槽 lead 基线：exact 落点 P=530（k=5）但槽 gate buffered=highest−k=5<target6 → holding，
+    // published_lead=0。exact BL=576(6 槽) 与槽口径 5 失配——Phase 6 改 exact BL gate 修。
+    EXPECT_EQ(c->lead_frames(), 0u) << "槽 gate holding（Phase 6 exact BL 前的基线）";
+}
+
+// Missing 长洞（>cap）精确跳 P=m_next−T（first_available_media 真值），深度==T。
+TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
+{
+    constexpr std::uint32_t F = 96, FB = 8;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 2 * 2.0; // T=2 槽=192 帧
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    policy.max_plc_ms = 50.0; // cap=25 包=2400 帧
+    auto created = PlayoutController::create(55, F, FB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    auto payload = [](std::uint64_t s) {
+        return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
+    };
+    // seq0/1/2 起播（buffered=highest−seq=2>=target2），消费后 P=288。
+    for (std::uint64_t s = 0; s <= 2; ++s) {
+        ASSERT_EQ(c->push(s, s * 96, static_cast<std::uint32_t>(s * 96), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload(s), s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out1(static_cast<std::size_t>(F) * FB * 3);
+    (void)c->pull(out1, 0);
+    EXPECT_EQ(c->playhead_media(), 288u);
+    // 再推 seq30 m=2880（已 started，不触发 startup jump），长洞 2592>cap2400。
+    ASSERT_EQ(c->push(30ull, 2880ull, 2880u, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(30), 4),
+        aqua::net::PacketStorePushResult::Accepted);
+    // 长洞跳：P 288→2880−192=2688，静音 2400 帧。
+    std::vector<std::byte> out2(2400 * FB);
+    const auto r = c->pull(out2, 0);
+    EXPECT_EQ(r.silence_frames, 2400u);
+    EXPECT_EQ(c->playhead_media(), 2688u) << "P=m_next−T=2688";
+    EXPECT_EQ(2880u - c->playhead_media(), 192u) << "跳后深度==T";
+}

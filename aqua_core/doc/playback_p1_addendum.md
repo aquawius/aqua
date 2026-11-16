@@ -151,7 +151,17 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   槽×F 会漏判亚槽洞）→ 源静音 conceal_src / 网络帧粒度 fill conceal_loss；conceal 槽当量
   计数（洞触及每槽 +1，跨槽计多槽）；sample_at/set_sample 改 span（写 fill 到 dst 不破坏
   真实包）；store first_available_media()（Missing 洞按下一已知 m，不用 m+=F 猜测）。
-  源/网络亚槽洞分类 + 槽当量计数单测。Missing 长洞精确跳（P=m_next−T）归 Phase 4。
-- **Phase 4–6 待做**：重锚精确落点 P=H−T（H=media_frontier+F）/P_t 槽内偏移/P0.1/no_content
-  重验 + Missing 长洞跳；Opus 解码帧内偏移 + PLC；验收（无量化 late_burst / 任意跳变 depth==T）
-  + exact BL 下 P0.6b/c 阈值复核 + 带 trace 三阶段 e2e（含 scp{}）。
+  源/网络亚槽洞分类 + 槽当量计数单测。
+- **Phase 4（进行中）**：backward 重锚**双路径**——u64（media_frontier>0）精确落点
+  P_t=H−T_frames（H=media_frontier+F 亚槽），k_t=floor(P_t/F)，reanchor_to_media 保留槽内偏移
+  + reanchor_play_floor_to(k_t)，clamp 用 first_available_media，gate 用 exact P；
+  **u16（media_frontier==0）保持原始槽基**（last_seen−target 含拒绝包、gate/clamp 按槽），
+  行为与 P1.1a 前完全一致（RestartUnderrunRecovery 依赖此口径——曾误用 producer_highest+1
+  致回归，已修）。no_content 豁免两路径保留。Missing 长洞精确跳 P=m_next−T
+  （first_available_media 真值 + max_plc cap，store 空不跳）。单测：u64 backward P_t=530
+  精确（非 480）/BL==576==T/槽 lead holding 基线；Missing 长洞跳 P=2688/depth==192==T。
+  **发现**：exact 落点后槽 gate buffered=highest−k 与 exact BL 失配（5<6 holding）——
+  Phase 6 改 exact BL gate 修。startup prefill 保持槽基（行为不变）。
+- **Phase 5–6 待做**：Opus 解码帧内偏移 + PLC；验收（无量化 late_burst / 任意跳变 depth==T）
+  + exact BL 下 P0.6b/c 阈值复核（published_lead 量纲一次改净 + ready gate）+ 带 trace
+  三阶段 e2e（含 scp{}）。

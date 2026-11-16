@@ -408,30 +408,49 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     const bool backward = requested == PlayoutReanchorReason::LateBurst;
+    const auto target_packets = policy_.config().target_packets(packet_ms());
+    const auto t_frames = static_cast<std::uint64_t>(target_packets) * frame_count_;
+    const auto mf = store_->media_frontier();
+    std::uint64_t p_target = 0;
+    std::uint64_t k_target = 0;
     if (backward) {
-        // 目标是"最新已见 - 目标深度"：丢掉停顿期间积压的旧音频，重新以目标
-        // 深度对齐发送端的连续时间线。只有播放头确实领先（目标更小）时才动，
-        // 否则说明迟到只是偶然，交给正常的乱序/丢弃处理。
-        const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
-        const auto target_packets = policy_.config().target_packets(packet_ms());
-        target = seen >= target_packets ? seen - target_packets : 0ull;
-        // P0.6c：no_content（lead==0 / prefill）时 store 后方无存货，first_available
-        // clamp 会把落点抬到 >=playhead，使每次后退请求被压制（p10a 实测 42 次/15s）。
-        // 此时允许落在 seen-T 空洞：到达流在 seen 持续，T ms 内接上真实内容
-        //（reanchor→prefill）。buffer 有货的经典路径仍 clamp（保护既有边界）。
+        // P0.6c：no_content（lead==0 / prefill）时 store 后方无存货，clamp 会把落点抬到
+        // >=playhead 使每次后退被压制（p10a 42 次/15s）。此时允许落在落点空洞。
         const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
             || !started_;
-        if (!no_content) {
-            // 落点 clamp 到最早实存可播包：seen−T 可能落在空洞/窗口之前，不能落一个
-            // 还没有数据的槽。first_available 是陈旧读参考，只用于 clamp。
-            if (const auto first = store_->first_available(); first && target < *first) {
-                target = *first;
+        if (mf != 0) {
+            // P1.1a u64：精确落点 P_t = H − T（H = media_frontier + F，亚槽 +F 不是 +F−r），
+            // k_t = floor(P_t/F)，P_t 槽内偏移由 reanchor_to_media 保留（不槽量化）。
+            const auto content_head = mf + frame_count_;
+            p_target = content_head >= t_frames ? content_head - t_frames : 0ull;
+            k_target = p_target / frame_count_;
+            if (!no_content) {
+                if (const auto fam = store_->first_available_media(); fam && p_target < *fam) {
+                    p_target = *fam;
+                    k_target = p_target / frame_count_;
+                }
             }
-        }
-        if (!clock_.seeded() || target >= clock_.sequence()) {
-            reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
-            reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
-            return false;
+            if (!clock_.seeded() || p_target >= clock_.media_frames()) {
+                reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+                reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+        } else {
+            // u16 legacy：保持原始槽基落点（last_seen − target，含拒绝包；gate/clamp 按槽），
+            // 行为与 P1.1a 前完全一致（RestartUnderrunRecovery 等依赖此口径）。
+            const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
+            k_target = seen >= target_packets ? seen - target_packets : 0ull;
+            if (!no_content) {
+                if (const auto first = store_->first_available(); first && k_target < *first) {
+                    k_target = *first;
+                }
+            }
+            if (!clock_.seeded() || k_target >= clock_.sequence()) {
+                reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+                reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            p_target = k_target * frame_count_;
         }
     } else if (clock_.seeded() && target <= clock_.sequence()) {
         // 去抖 2：前向重锚的目标必须在播放头之前方（或播放头尚未锚定）。
@@ -443,9 +462,11 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     // 只动消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
     const auto play_before = clock_.sequence();
     if (backward) {
-        store_->reanchor_play_floor_to(target);
+        store_->reanchor_play_floor_to(k_target);
+        clock_.reanchor_to_media(p_target, k_target); // 保留 P_t 槽内偏移（不槽量化）
     } else {
         store_->advance_play_floor_to(target);
+        clock_.reanchor_to(target);
     }
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
@@ -453,10 +474,9 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     consecutive_late_.store(0, std::memory_order_relaxed);
     consecutive_plc_ = 0;
     late_deficit_ = 0; // 任何重锚后清零，避免新 detector 与原 late_burst 重复触发
-    clock_.reanchor_to(target);
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
-        playout_reanchor_reason_name(requested), play_before, target, clock_.epoch());
+        playout_reanchor_reason_name(requested), play_before, clock_.sequence(), clock_.epoch());
 #endif
     // P0.1：重锚→重新 prefill。不立即开播（started_=false），复用现有 !started_
     // 开播路径等够 T 再以目标深度开播，避免"重锚到前沿、深度 0、随后连续 underrun"。
@@ -1017,6 +1037,33 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         const std::uint64_t P = clock_.media_frames();
         const std::uint64_t m = clock_.packet_start();
         auto* dst = output.data() + static_cast<std::size_t>(produced) * frame_bytes_;
+
+        // P1.1a Missing 长洞精确跳：到下一已知包洞长 > cap → 静音跳到 P=m_next−T（深度 T），
+        // 不逐槽掩盖。m_next 用 first_available_media 真值（不用 m+=F 猜测）；store 空
+        // （nullopt）不跳，走 no_content 有界静音。跳后 P/k 与 floor 由后续 pull 对齐。
+        if (current_slot_kind_ == SlotKind::Missing && !current_slot_valid_) {
+            if (const auto m_next = store_->first_available_media(); m_next && *m_next > P) {
+                const auto cap_frames = static_cast<std::uint64_t>(
+                    policy_.config().max_plc_packets(packet_ms())) * frame_count_;
+                if (*m_next - P > cap_frames) {
+                    const auto t_frames = static_cast<std::uint64_t>(
+                        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+                    const auto jump_to = *m_next >= t_frames ? *m_next - t_frames : P;
+                    if (jump_to > P) {
+                        const auto n = static_cast<std::uint32_t>(
+                            std::min<std::uint64_t>(jump_to - P, complete_frames - produced));
+                        std::memset(dst, silence_byte_value(silence_byte_),
+                            static_cast<std::size_t>(n) * frame_bytes_);
+                        result.silence_frames += n;
+                        produced += n;
+                        const auto newP = P + n;
+                        clock_.jump_to_media(newP, newP / frame_count_);
+                        current_slot_valid_ = false;
+                        continue;
+                    }
+                }
+            }
+        }
 
         // P1.1a 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
         // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与 P1.1a 前一致）。
