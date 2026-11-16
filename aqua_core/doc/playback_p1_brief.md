@@ -30,7 +30,7 @@ P0 已止血但根因仍在：**播放头过渡期自由跑、不锁源时钟** 
 - `DISABLED_SequenceWrapLatchOnLargeGap` 去前缀转绿（110000→110000）；reanchor 与 producer
   max 对齐问题 u64 下消失（验收点明）。
 - **验收**：wrap 绿 + store/controller/estimator/assembler/UDP/runtime 单测绿 + 全量 ctest
-  **692/692（0 disabled）**。播放策略不变；u16 wrap 按修复改变；现有测试按 u64 适配。
+  **≥693/693（0 disabled）**。播放策略不变；u16 wrap 按修复改变；现有测试按 u64 适配。
 - 拆分提交：store → controller → estimator（最危险，单独）→ 接线；各自可回滚。
 
 ### P1.0b — SourceClockTracker + snapshot + GapCause（观测，行为不变）
@@ -73,7 +73,7 @@ P0 已止血但根因仍在：**播放头过渡期自由跑、不锁源时钟** 
 
 | 阶段 | 红→绿 关键测试 | 全量 ctest |
 |---|---|---|
-| P1.0a | SequenceWrapLatch + store/controller/estimator/接线 u64 | 692/692 |
+| P1.0a | SequenceWrapLatch + store/controller/estimator/接线 u64 | ≥693/693 |
 | P1.0b | tracker 漂移/阶跃/marker 丢失/wrap | 绿 |
 | P1.1a | 无量化 late_burst + 任意跳变 depth==T | 绿 |
 | P1.1b | SwitchStallStuck 无 P0.6b 依赖 + 长静默 depth≈T | 绿 |

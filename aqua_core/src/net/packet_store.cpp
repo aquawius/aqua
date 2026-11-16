@@ -333,6 +333,7 @@ void PacketStore::reset() noexcept
         slots_[i].state.store(SlotState::Empty, std::memory_order_relaxed);
         slots_[i].raw_sequence = 0;
         slots_[i].extended_sequence = 0;
+        slots_[i].media_frame = 0;
         slots_[i].timestamp = 0;
         slots_[i].ssrc = 0;
         slots_[i].payload_type = 0;

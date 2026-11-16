@@ -1,6 +1,6 @@
-# P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（待评审）
+# P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（评审通过）
 
-> 状态：**待评审**（brief 已评审通过）。本文是 P1.0a/P1.0b 的接口/线程契约，审过再写代码。
+> 状态：**评审通过（2026-11-16）；Commit 1 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
 > 详细背景见 `playback_p1_brief.md` 与 `playback_redesign_proposal.md`。
 
 ## 1. SourceClockSnapshot（POD，无分配）
@@ -35,7 +35,9 @@ source_silence/loss；P1.2 要 frontier_arrival+rate_anchor+playhead。一次列
 **PacketStore**：`PacketStoreInput.media_sequence`(optional<u64>，**0 合法首帧不当哨兵**) +
 `media_frame`(u64)；`push_u64` 重载；max_extended/play_floor/preplayout_span 全 u64；
 StoredPacket/Slot 加 media_frame。reanchor/advance_play_floor 与 producer max 对齐问题
-u64 下消失（**验收点明**）。
+u64 下消失（**验收点明**）。**`push_u64` 是便利重载**，只设 raw/media_sequence/media_frame
+（timestamp/ssrc 为 0），仅供 store 单测/简单场景；**生产路径（Commit 2/4）走带完整
+`PacketStoreInput`（含 timestamp/ssrc）的 `push`**，避免接线误用。
 
 ## 3. estimator u64 分类回归清单（语义逐项不变）
 
@@ -59,6 +61,6 @@ generation 变化丢旧快照。tracker 只做源时钟观测+分类，**不拥�
 
 - **P1.0a**：store u64（Commit 1，只动 store，controller 仍 u16，可回滚）→ controller u64
   （Commit 2）→ estimator u64（Commit 3，最危险单独）→ 接线（Commit 4）→ e2e（Commit 5）。
-  每步红→绿、单独提交、全量 ctest；Commit 1 后基线 691→**692/692（0 disabled）**。
+  每步红→绿、单独提交、全量 ctest；Commit 1 后基线 691→**693/693（wrap 转绿 +1、MediaFrame 新测 +1，0 disabled）**。
 - **P1.0b**：tracker+snapshot+GapCause+接线（观测，行为不变）。
 - 护栏：P0.6a/P0.6b 保留、T 不降、P1.0 不含 Recover/PI/协议 v4、exact media 只存不用。

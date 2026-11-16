@@ -287,3 +287,20 @@ TEST(PacketStoreTest, MediaFrameStoredAndRetrieved)
     EXPECT_EQ(pulled.packet.extended_sequence, 4u);
     EXPECT_EQ(pulled.packet.media_frame, 479u) << "exact relative media 必须原样取出";
 }
+
+// reset 必须清 media_frame，避免旧值污染 reset 后的 u16 路径包（media_frame 默认 0）。
+TEST(PacketStoreTest, MediaFrameClearedOnReset)
+{
+    auto store = PacketStore::create(8);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(64, std::byte { 0x55 });
+    std::uint64_t ext = 0;
+    ASSERT_EQ((*store)->push_u64(4, 479, payload, aqua::net::kRtpPayloadTypePcm, 1, ext),
+        PacketStorePushResult::Accepted);
+    (*store)->reset();
+    // reset 后走 u16 路径（media_sequence=nullopt，media_frame 默认 0）。
+    ASSERT_EQ((*store)->push(make_input(4, payload), ext), PacketStorePushResult::Accepted);
+    const auto pulled = (*store)->pull(4);
+    ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
+    EXPECT_EQ(pulled.packet.media_frame, 0u) << "reset 后 media_frame 不应残留旧值 479";
+}
