@@ -124,6 +124,12 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
 - 单测 10：首包/漂移（exact 与槽量化分离）/marker 源跳变/marker 丢失判 Network/连续无 gap/
   长 gap 跨 ts wrap/generation 切换/双缓冲发布透传/marker 媒体与静默/reset 保留 generation。
 - 顺手清 `late_win_conceal_` u32→u64（对齐 conceal_loss_slots_，消除窄化）。
-- 验收：tracker 10 绿 + 全量 ctest **731/731（0 disabled）** + P0.6b/c 边界仍绿；
-  store/estimator diff 为空；T 不降、exact media 只存不用、不含 Recover/PI/协议 v4。
+- 验收：tracker 11 绿（含 late/reorder 不回退）+ 全量 ctest **732/732（0 disabled，连续 3 次）**
+  + P0.6b/c 边界仍绿；store/estimator diff 为空；T 不降、exact media 只存不用、不含 Recover/PI/协议 v4。
   c_api/JNI 未动（P1.1b 再上）。短 e2e 确认 scp{} 渲染 + 行为不变（待跑）。
+- **P1.0b 收尾小修（单独提交）**：`exact_source_media_` 原对每包更新（late/reorder 会拉回），
+  移进 `advances` 分支保证单调（P1.1a/b/P1.2 读它）+ late/reorder 不回退单测。
+- **既有 flaky 稳定化（单独提交，与 P1.0b 无关）**：`AudioNetworkDispatcherRingTest.
+  EachStreamSlicesAndSendsTheSharedRing` 整包顺序失败/隔离通过——根因是断言假设
+  `connected_snapshot()` 按创建序（实际 published 容器迭代序，会翻 [b,a]）；改排序后顺序无关比对。
+  修后连续 3 次全量 732/732。

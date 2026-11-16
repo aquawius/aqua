@@ -194,4 +194,29 @@ TEST(SourceClockTrackerTest, ResetInvalidatesButKeepsGeneration)
     EXPECT_EQ(s.generation, 1u); // 身份计数保留
 }
 
+// late/reorder 包不得拉回 exact_source_media / frontier（P1.1a/b/P1.2 读它，必须单调）。
+TEST(SourceClockTrackerTest, LateOrReorderedPacketDoesNotRegressExactMedia)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_contiguous(t, 1000, 6); // seq 0..5
+    t.publish(0, 0, 0, 0);
+    EXPECT_EQ(t.snapshot().exact_source_media, 5u * kF);
+    EXPECT_EQ(t.snapshot().frontier_media, 5u);
+    // late 包 seq 3（更旧的源位置）
+    t.observe(3, 1000 + 3 * kF, kSsrcA, 6 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    auto s = t.snapshot();
+    EXPECT_EQ(s.exact_source_media, 5u * kF) << "late 包不得拉回 exact";
+    EXPECT_EQ(s.frontier_media, 5u) << "frontier 不回退";
+    // reorder 包 seq 4
+    t.observe(4, 1000 + 4 * kF, kSsrcA, 7 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    EXPECT_EQ(t.snapshot().exact_source_media, 5u * kF);
+    // 前沿前进恢复 exact 推进
+    t.observe(6, 1000 + 6 * kF, kSsrcA, 8 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    EXPECT_EQ(t.snapshot().exact_source_media, 6u * kF);
+    EXPECT_EQ(t.snapshot().frontier_media, 6u);
+}
+
 } // namespace

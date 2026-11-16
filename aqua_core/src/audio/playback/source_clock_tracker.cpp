@@ -71,10 +71,6 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         have_base_ = true;
         base_ts_ext_ = ext;
     }
-    // 精确源媒体（采样帧）：ext_ts − base。早于 base 的陈旧包不推进 exact。
-    if (ext >= base_ts_ext_) {
-        exact_source_media_ = ext - base_ts_ext_;
-    }
 
     const bool advances = !have_prev_seq_ || media_sequence > prev_max_seq_;
     if (advances) {
@@ -89,6 +85,11 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         }
         frontier_media_ = media_sequence;
         frontier_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
+        // 精确源媒体只在前沿前进时更新：late/reorder 包携带更旧的源位置，不得拉回 exact
+        //（P1.1a 播放头 / P1.1b 落点 / P1.2 BL 都读它，必须单调）。
+        if (ext >= base_ts_ext_) {
+            exact_source_media_ = ext - base_ts_ext_;
+        }
         prev_max_seq_ = media_sequence;
         have_prev_seq_ = true;
         marker_pending_ = false; // 内容消费 marker 标志
