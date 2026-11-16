@@ -175,5 +175,10 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
   随 exact 量纲（packet-count 信号不变；u16 边界测试用 u16 push→published_lead 不变→全绿）。
   验收测试：479/480/481×40 包循环 reanchor=0/forward_jumps=0（量化根因修复）；depth==T 由 P4
   测试覆盖（backward BL==576==T、Missing 跳 depth==192==T）。RestartUnderrunRecovery u16 回归绿。
-  **待跑**：带 trace 三阶段 e2e（含 scp{}，需 heads-up + 用户驱动），看 exact BL 下
-  conceal_loss/reanc/lead/scp.ph/e/gap，确认无量化 late_burst、无 45s 类 latch。
+  **e2e 验收通过（p11a，带 trace，三阶段 + 末尾 capture 切设备）**：正常/快速切歌自愈
+  **96–232ms**（坏跑 45s）；conceal_loss 最大单拍增量 95 槽（latch 指纹是持续 ~360/拍）→
+  **无量化 late_burst latch**；supp gate 全程 0（58 次压制全 cooldown，无 clamp 压制）；
+  reanc_src=11/0/0 deficit；scp e/F=floor=f exact 一致；末尾 capture 切设备 ~2.1s 恢复
+  （短暂杂音，P0.3 设备切换路径，恢复好）。20 重锚全自愈、18 stall。日志 temp/p11a_client.log
+  + temp/s_p11a.log。**P1.1a 收口**：量化根因（亚槽余数丢失→累积偏移→late_burst latch）
+  单测 + 实机双重验证修复；下一步 P1.1b（Recover 正式取代 P0.6b/c）。
