@@ -189,7 +189,7 @@ exact media 只存不用不变。c_api/JNI 本轮未动（区分计数仅进 CLI
 pull 线程状态机用 exact BL + late 分数 + fill + source_silence 直接决定 hold/ratchet/
 DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久保留）。
 
-- **Phase 1（代码落地，提交待用户执行）**：状态机骨架 + Starved hold。
+- **Phase 1（`feec0d5`）**：状态机骨架 + Starved hold。
   - 新增 `PlayoutState{Prebuffer,Content,Conceal,Starved}`（pull 线程独占分类，每拍 O(1)，
     `published_state_` 原子发布）；`PlayoutPullResult.state` + `state()` 诊断 accessor。
     `holding` 语义不变（仍只表 prefill），Starved 看 state。
