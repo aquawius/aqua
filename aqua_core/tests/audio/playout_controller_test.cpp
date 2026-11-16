@@ -1204,9 +1204,10 @@ TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
 
 // ---- P1.1a Phase 4：重锚精确落点 P=H−T + Missing 长洞跳 ----
 
-// backward 重锚落精确媒体 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，
-// 精确 BL==T；同时断言槽 lead 基线（Phase 6 改量纲前的对照）。
-TEST(PlayoutControllerTest, BackwardReanchorLandsExactMediaDepthT)
+// P1.1b Phase 5：u64 backward 重锚由 DropToTarget 接管（push 不再投递、手动 LateBurst
+// 不承接）。落点数学相同 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，精确
+// BL==T；核心落点断言保留，路径改断言 drop_events（与网络重锚分开）。
+TEST(PlayoutControllerTest, DropToTargetLandsExactMediaDepthT)
 {
     constexpr std::uint32_t F = 96, FB = 8;
     PlayoutPolicyConfig policy;
@@ -1228,18 +1229,22 @@ TEST(PlayoutControllerTest, BackwardReanchorLandsExactMediaDepthT)
             aqua::net::PacketStorePushResult::Accepted);
     }
     std::vector<std::byte> out(static_cast<std::size_t>(F) * FB * 12);
-    (void)c->pull(out, 0); // 推进播放头 P>530
+    (void)c->pull(out, 0); // 开播跳 P=H−T=530，消费 12 槽 → P=1682（抽干越前沿）
     const auto H = c->media_frontier() + F; // 1010+96=1106（亚槽 +F）
     EXPECT_EQ(H, 1106u);
     ASSERT_GT(c->playhead_media(), 530u);
-    c->request_reanchor(0, PlayoutReanchorReason::LateBurst);
+    // OOW 触发 DropToTarget（u64 push 不再投递 backward；远前方包越窗）。
+    EXPECT_EQ(c->push(100ull, 9650ull, 9650u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  payload(100), 100),
+        aqua::net::PacketStorePushResult::OutOfWindow);
     std::vector<std::byte> empty;
-    (void)c->pull(empty, 1'000'000'000ull); // apply backward，空缓冲不消费 → 观测落点瞬间
-    EXPECT_EQ(c->reanchor_count(), 1u);
+    const auto r = c->pull(empty, 1'000'000'000ull); // OOW→DropToTarget，空缓冲观测落点
+    EXPECT_EQ(r.state, PlayoutState::DropToTarget);
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->reanchor_count(), 0u) << "DropToTarget 与网络缺口重锚分开计数";
     EXPECT_EQ(c->playhead_media(), 530u) << "P_t=H−T=530 精确，不槽量化到 5×96=480";
     EXPECT_EQ(c->play_sequence(), 5u) << "k_t=floor(530/96)=5";
     EXPECT_EQ(H - c->playhead_media(), 576u) << "精确 BL==T（576 帧）";
-    // Phase 6 exact BL gate：BL=576>=target_frames576 → ready（修 P4 槽 gate 5<6 holding 失配）。
     EXPECT_EQ(c->lead_frames(), 576u) << "exact BL gate ready，published_lead=精确 BL";
 }
 
@@ -1747,11 +1752,9 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         }
         EXPECT_EQ(c->drop_events(), 0u) << "dip 不 drop";
     }
-    // 卡死：构造 late分数>0.5 + fill增长 → 状态机卡死判据触发恢复。
-    // 注意（双跑过渡）：卡死判据与 P0.6c fraction_fire 同信号，P0.6c 在 push strand 先
-    // 投递 backward reanchor、pull 入口先应用 → 可能遮蔽 DropToTarget。故此处断言"信号已
-    // 喂入 + 恢复发生（drop 或 reanchor）"；DropToTarget 对卡死的隔离验证在 Phase 5
-    // 移除 P0.6b/c 后（届时卡死唯一出口是 DropToTarget）。
+    // 卡死：构造 late分数>0.5 + fill增长 → 状态机卡死判据触发 DropToTarget。
+    // P1.1b Phase 5 隔离验证：u64 的 P0.6b/c push 投递已移除（信号仍发布），双跑遮蔽消失
+    // → 卡死唯一出口是 DropToTarget（drop_events>0），不再走 backward reanchor（reanchor 不增）。
     {
         auto c = make_silence_controller(50.0); // fill on
         ASSERT_NE(c, nullptr);
@@ -1785,8 +1788,8 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
             }
         }
         EXPECT_TRUE(fraction_high) << "构造：late 分数>0.5 已喂入状态机判据";
-        EXPECT_TRUE(c->drop_events() > 0 || c->reanchor_count() > reanc_before)
-            << "卡死（late分数>0.5+fill增）必须恢复（DropToTarget 或双跑期 P0.6c reanchor）";
+        EXPECT_GT(c->drop_events(), 0u) << "卡死（late分数>0.5+fill增）隔离走 DropToTarget";
+        EXPECT_EQ(c->reanchor_count(), reanc_before) << "u64 不再走 P0.6c backward reanchor";
     }
 }
 

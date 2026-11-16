@@ -299,3 +299,30 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
   - **待实机验证**：runtime 编排（ioc 任务 reset+restart）需真机 SSRC 变化/设备切换 e2e
     确认（单测覆盖 controller 层；多线程编排靠线程模型推理 + 实机）。drop/resync 计数 po
     诊断 surface 留 Phase 6（c_api/JNI 边界，handoff 收尾项）。
+- **Phase 5（代码落地，提交待回填）**：移除 u64 的 P0.6b/c push 投递 + backward 承接，
+  恢复由状态机接管；**u16 legacy 冻结保留 P0.6b/c**（设计 §4/§5，用户裁定）。
+  - **范围裁定（生产 vs legacy 划界）**：生产是 u64（P1.0a 起，有 exact media clock）；
+    u16 是 raw sequence 兼容路径（media_frame=0，无 exact P/H）。状态机扩 u16 需另做槽基
+    版本（H−T/marker_media−T/H≤P）=解冻 u16+重写 7 条冻结边界，低价值高风险。故 **Phase 5
+    只删 u64 legacy，u16 旧检测保留**（design §5「状态机逻辑共用、量纲按 has_u64_media
+    分支；u16 保持槽基」）。**u16 的 P0.6b/c 移除是未来单独任务（可随 P1.3 协议 v4 评估），
+    后续勿误删 u16 检测。**
+  - **信号发布留、投递按路径分**：`update_late_deficit`/fraction 窗继续算并发布
+    `late_fraction_pct_`/`fill_growing_`（u64 状态机卡死判据用），但 `reanchor_request_`
+    投递只对 `!has_u64_media()`（u16）生效。`push_impl` 的 OOW/Late 投递同样 u64 早退
+    （计数 consecutive_out_of_window_/consecutive_late_ 仍更新，状态机 OOW 判据读）。
+  - **apply_pending_reanchor backward 只服务 u16**：u64 backward（含手动 request_reanchor
+    LateBurst）按 has_u64_media 早退压制（supp gate++）；u64 落点数学已移除（DropToTarget
+    复用同一 H−T clamp）。u16 backward 槽基落点保留（RestartUnderrunRecovery 口径）。
+    forward（OutOfWindowBurst/TimestampJump）保留（u16 push 投递 + 手动请求）。
+  - **双跑遮蔽在 u64 消失**：u64 fraction_fire 不再投递 → 卡死唯一出口 DropToTarget。
+    Phase 3 Test C 卡死部分升级为隔离断言（drop_events>0 且 reanchor_count 不增）。
+  - **u64 手动 backward 测试改挂 DropToTarget**：`BackwardReanchorLandsExactMediaDepthT`
+    → `DropToTargetLandsExactMediaDepthT`（OOW 触发，核心落点 P=530/k=5/BL==576 保留，
+    改断言 drop_events=1/reanchor_count=0）。
+  - **P0.6a 源/丢包分类保留**（note_source_gap/source_gap_until/conceal_src/loss，掩盖选型
+    仍用）；reanc_src/supp 过渡计数保留（u16 侧对账）。
+  - 验收：u16 七条边界全绿（SwitchStallStuck/LateFraction*/NormalThinLead/LateRateHigh/
+    ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/BackwardReanchorNotSuppressed，
+    冻结不动）；u64 DropToTarget 5 条 + 卡死隔离 + Resync 2 条绿。全量 ctest **760/760 ×3**，
+    0 disabled；aqua_playout_tests 210 绿。T 不降。

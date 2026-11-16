@@ -242,6 +242,12 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     if (reason == PlayoutReanchorReason::None) {
         return result;
     }
+    // P1.1b Phase 5：u64 恢复由 pull 状态机接管（DropToTarget/Resync），push 不再投递
+    // 重锚（避免 push-strand 遮蔽状态机）；u16 legacy 保留 P0.6b/c 投递（冻结边界）。
+    // 计数（consecutive_out_of_window_/consecutive_late_）已在上面更新，状态机 OOW 判据仍读。
+    if (store_->has_u64_media()) {
+        return result;
+    }
     if (reanchor_request_.load(std::memory_order_relaxed) != 0) {
         dropped_reanchor_requests_.fetch_add(1, std::memory_order_relaxed);
         return result;
@@ -358,6 +364,12 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         fill_growing_.store(fill_growing, std::memory_order_relaxed);
     }
 
+    // P1.1b Phase 5：u64 卡死由 pull 状态机判（late_fraction_pct_/fill_growing_ 已发布），
+    // push 不再投递 backward（避免遮蔽 DropToTarget）；u16 legacy 保留 deficit/fraction
+    // 投递（冻结边界，reanc_src 计数 u16 侧对账用）。
+    if (store_->has_u64_media()) {
+        return;
+    }
     const bool deficit_fire = late_deficit_ >= 50;
     if (!deficit_fire && !fraction_fire) {
         return;
@@ -418,51 +430,37 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     const bool backward = requested == PlayoutReanchorReason::LateBurst;
+    // P1.1b Phase 5：u64 backward 不再承接（恢复由状态机 DropToTarget/Resync 接管，
+    // 设计 §4）；u64 的 LateBurst 请求（含手动 request_reanchor）压制。u16 legacy 保留
+    // backward（冻结边界）。u64 落点数学已移除（DropToTarget 复用同一 H−T clamp）。
+    if (backward && store_->has_u64_media()) {
+        reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+        reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     const auto target_packets = policy_.config().target_packets(packet_ms());
-    const auto t_frames = static_cast<std::uint64_t>(target_packets) * frame_count_;
-    const auto mf = store_->media_frontier();
     std::uint64_t p_target = 0;
     std::uint64_t k_target = 0;
     if (backward) {
+        // u16 legacy：保持原始槽基落点（last_seen − target，含拒绝包；gate/clamp 按槽），
+        // 行为与 P1.1a 前完全一致（RestartUnderrunRecovery 等依赖此口径）。
         // P0.6c：no_content（lead==0 / prefill）时 store 后方无存货，clamp 会把落点抬到
         // >=playhead 使每次后退被压制（p10a 42 次/15s）。此时允许落在落点空洞。
         const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
             || !started_;
-        if (store_->has_u64_media()) {
-            // P1.1a u64：精确落点 P_t = H − T（H = media_frontier + F，亚槽 +F 不是 +F−r），
-            // k_t = floor(P_t/F)，P_t 槽内偏移由 reanchor_to_media 保留（不槽量化）。
-            // 用 has_u64_media 判定（media_frontier==0 与 u64 首包 m=0 歧义，提醒 1）。
-            const auto content_head = mf + frame_count_;
-            p_target = content_head >= t_frames ? content_head - t_frames : 0ull;
-            k_target = p_target / frame_count_;
-            if (!no_content) {
-                if (const auto fam = store_->first_available_media(); fam && p_target < *fam) {
-                    p_target = *fam;
-                    k_target = p_target / frame_count_;
-                }
+        const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
+        k_target = seen >= target_packets ? seen - target_packets : 0ull;
+        if (!no_content) {
+            if (const auto first = store_->first_available(); first && k_target < *first) {
+                k_target = *first;
             }
-            if (!clock_.seeded() || p_target >= clock_.media_frames()) {
-                reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
-                reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
-                return false;
-            }
-        } else {
-            // u16 legacy：保持原始槽基落点（last_seen − target，含拒绝包；gate/clamp 按槽），
-            // 行为与 P1.1a 前完全一致（RestartUnderrunRecovery 等依赖此口径）。
-            const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
-            k_target = seen >= target_packets ? seen - target_packets : 0ull;
-            if (!no_content) {
-                if (const auto first = store_->first_available(); first && k_target < *first) {
-                    k_target = *first;
-                }
-            }
-            if (!clock_.seeded() || k_target >= clock_.sequence()) {
-                reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
-                reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
-                return false;
-            }
-            p_target = k_target * frame_count_;
         }
+        if (!clock_.seeded() || k_target >= clock_.sequence()) {
+            reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
+            reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        p_target = k_target * frame_count_;
     } else if (clock_.seeded() && target <= clock_.sequence()) {
         // 去抖 2：前向重锚的目标必须在播放头之前方（或播放头尚未锚定）。
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
