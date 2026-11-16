@@ -1,6 +1,6 @@
 # P1 Brief — playback 治本（一页 + 验收）
 
-> 状态：**评审通过（2026-11-16）；P1.0 addendum 待评审**。详细参考
+> 状态：**评审通过（2026-11-16）；P1.0 addendum 已评审通过**。详细参考
 > `playback_redesign_proposal.md`（SCP v2）；P0 状态见 `playback_p0_decision_record.md` §7；
 > P1.0 接口/线程细节见 `playback_p1_addendum.md`。本文是持久化契约。
 > 原则：每阶段红→绿、单独提交、全量 ctest；高风险序号线独立验证。

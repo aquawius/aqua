@@ -149,7 +149,30 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     input.payload_type = payload_type;
     input.payload = payload;
     input.arrival_ns = arrival_ns;
+    // u16 旧路径：media_sequence=nullopt → store 走 raw_sequence 扩展（Commit 4 才切换）。
+    return push_impl(input);
+}
 
+net::PacketStorePushResult PlayoutController::push(std::uint64_t media_sequence,
+    std::uint64_t media_frame, std::uint32_t timestamp, std::uint32_t ssrc,
+    std::uint8_t payload_type, std::span<const std::byte> payload,
+    std::uint64_t arrival_ns) noexcept
+{
+    net::PacketStoreInput input;
+    input.raw_sequence = static_cast<std::uint16_t>(media_sequence & 0xFFFF); // 仅 wire 诊断
+    input.media_sequence = media_sequence; // u64 直通，store 不走 extend_rtp_sequence
+    input.media_frame = media_frame;       // relative exact media（只存不用，P1.1a 消费）
+    input.timestamp = timestamp;
+    input.ssrc = ssrc;
+    input.payload_type = payload_type;
+    input.payload = payload;
+    input.arrival_ns = arrival_ns;
+    return push_impl(input);
+}
+
+net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreInput& input) noexcept
+{
+    const std::uint64_t arrival_ns = input.arrival_ns;
     std::uint64_t extended = 0;
     const auto result = store_->push(input, extended);
     // 被拒的越窗包也要记：流中断后它们是"数据其实在更远处"的唯一证据。

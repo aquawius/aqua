@@ -753,3 +753,79 @@ TEST(PlayoutControllerTest, RenderGapThresholdCatches70msDeviceSwitch)
     (void)c->pull(out, now); // gap 70ms > 24ms 且 lead 远超 target+15 → 一次恢复
     EXPECT_EQ(c->render_gap_events(), 1u) << "70ms 空档应被几何阈值抓住并恢复一次";
 }
+
+// ---- P1.0a Commit 2：u64 媒体序号 + exact media 直通 ----
+// u16 旧路径（extend_rtp_sequence）在 gap>半窗（32768 槽）时选错 wrap：
+// 70000→110000 会被重扩展成 44464（见 PacketStoreTest.SequenceWrapLatchOnLargeGap）。
+// u64 重载不走重扩展：extended 就是媒体序号本身。
+TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
+{
+    auto c = make_controller(64);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->push(70000ull, 70000ull * kFrameCount, 70000u * kFrameCount, 0x1234u,
+                  aqua::net::kRtpPayloadTypePcm, payload_for(70000), 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    EXPECT_EQ(c->frontier(), 70000u);
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes);
+    (void)c->pull(out, 0); // 锚定并播出槽 70000
+    EXPECT_EQ(c->play_sequence(), 70001u);
+
+    // 40000 槽大 gap：超容量 → OOW，但 extended 必须是 110000（不是 44464），
+    // 且不触发 spurious reanchor、不动播放头。
+    EXPECT_EQ(c->push(110000ull, 110000ull * kFrameCount, 110000u * kFrameCount, 0x1234u,
+                  aqua::net::kRtpPayloadTypePcm, payload_for(110000), 2),
+        aqua::net::PacketStorePushResult::OutOfWindow);
+    EXPECT_EQ(c->frontier(), 110000u) << "u64 直通：110000 不应被重扩展成 44464";
+    EXPECT_EQ(c->reanchor_count(), 0u);
+    EXPECT_EQ(c->play_sequence(), 70001u);
+    const auto r = c->pull(out, 0); // 播放头照常推进，空洞出静音
+    EXPECT_EQ(r.silence_frames, kFrameCount);
+    EXPECT_EQ(r.missing_slots, 1u);
+    EXPECT_EQ(c->play_sequence(), 70002u);
+}
+
+// exact relative media + 完整元数据必须经 u64 重载原样入库：生产路径走完整
+// PacketStoreInput，而不是 store 的 push_u64 便利重载（后者 ts/ssrc 为 0）。
+// media_frame 只存不用（P1.1a 消费 sub-slot）；u16 旧路径 media_frame 保持 0。
+TEST(PlayoutControllerTest, U64PushStoresExactMediaAndFullMetadata)
+{
+    auto c = make_controller();
+    ASSERT_NE(c, nullptr);
+    constexpr std::uint64_t kMediaFrame = 4 * kFrameCount + 7; // frame_index=4，亚槽余数 7
+    ASSERT_EQ(c->push(4ull, kMediaFrame, 1234u, 0xABCDu,
+                  aqua::net::kRtpPayloadTypePcm, payload_for(4), 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    const auto pulled = c->pull_sequence(4);
+    ASSERT_EQ(pulled.kind, aqua::net::PacketStorePullKind::Packet);
+    EXPECT_EQ(pulled.packet.extended_sequence, 4u);
+    EXPECT_EQ(pulled.packet.media_frame, kMediaFrame) << "exact relative media 必须原样取出";
+    EXPECT_EQ(pulled.packet.timestamp, 1234u);
+    EXPECT_EQ(pulled.packet.ssrc, 0xABCDu);
+    EXPECT_EQ(pulled.packet.raw_sequence, 4u); // wire 诊断 = u16 截断
+
+    // u16 旧路径行为不变：media_frame 默认 0。
+    push_audio(*c, 5);
+    const auto legacy = c->pull_sequence(5);
+    ASSERT_EQ(legacy.kind, aqua::net::PacketStorePullKind::Packet);
+    EXPECT_EQ(legacy.packet.media_frame, 0u);
+}
+
+// 连续流跨 65535→65536：u64 天然不需要 wrap 处理，播放/拒绝路径与 u16 语义一致。
+TEST(PlayoutControllerTest, U64PushPlaysAcrossTheU16Wrap)
+{
+    auto c = make_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t seq = 65534; seq <= 65537; ++seq) {
+        ASSERT_EQ(c->push(seq, seq * kFrameCount, static_cast<std::uint32_t>(seq * kFrameCount),
+                      0x1234u, aqua::net::kRtpPayloadTypePcm, payload_for(seq), seq),
+            aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes * 4);
+    const auto r = c->pull(out, 0);
+    EXPECT_EQ(r.frames_filled, 4u * kFrameCount);
+    EXPECT_EQ(r.silence_frames, 0u) << "四槽都是真实包，不应出静音";
+    EXPECT_EQ(r.missing_slots, 0u);
+    EXPECT_EQ(c->play_sequence(), 65538u);
+    EXPECT_EQ(c->frontier(), 65537u);
+    EXPECT_EQ(c->reanchor_count(), 0u);
+}

@@ -20,7 +20,8 @@
 //
 // 消费者独占（音频线程）：
 //   clock_、started_、current_slot_*、reanchor_count_、
-//   last_reanchor_reason_、pending_reanchor_\r?\n//   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
+//   last_reanchor_reason_、pending_reanchor_
+//   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
 //
 // 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_ /
 //   policy_ 配置（构造后不可变）。跨线程动态量走原子：target_floor_ms_（control 写、
@@ -110,6 +111,13 @@ public:
         std::span<const std::byte> payload, std::uint64_t arrival_ns) noexcept;
 
     [[nodiscard]] net::PacketStorePushResult push(std::uint16_t raw_sequence,
+        std::uint8_t payload_type, std::span<const std::byte> payload,
+        std::uint64_t arrival_ns) noexcept;
+
+    // P1.0a：u64 媒体序号 + exact relative media 直通（store 不走 extend_rtp_sequence）。
+    // u16 重载保留给现有测试/生产（Commit 4 才切换）；本重载先只被新测试使用。
+    [[nodiscard]] net::PacketStorePushResult push(std::uint64_t media_sequence,
+        std::uint64_t media_frame, std::uint32_t timestamp, std::uint32_t ssrc,
         std::uint8_t payload_type, std::span<const std::byte> payload,
         std::uint64_t arrival_ns) noexcept;
 
@@ -332,6 +340,9 @@ private:
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
         PlayoutPolicyConfig policy, AudioEncoding encoding) noexcept;
+
+    // 生产者共享主体：u16/u64 两个 push 重载构造好 PacketStoreInput 后都走这里。
+    [[nodiscard]] net::PacketStorePushResult push_impl(const net::PacketStoreInput& input) noexcept;
 
     // 消费者侧：应用挂起的重锚（在 pull 入口调用）。
     bool apply_pending_reanchor(std::uint64_t now_ns) noexcept;

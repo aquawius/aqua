@@ -1,6 +1,6 @@
 # P1.0 Addendum — u64 + exact media + SourceClockTracker 接口（评审通过）
 
-> 状态：**评审通过（2026-11-16）；Commit 1 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
+> 状态：**评审通过（2026-11-16）；Commit 1/2 已落**。本文是 P1.0a/P1.0b 的接口/线程契约。
 > 详细背景见 `playback_p1_brief.md` 与 `playback_redesign_proposal.md`。
 
 ## 1. SourceClockSnapshot（POD，无分配）
@@ -61,6 +61,9 @@ generation 变化丢旧快照。tracker 只做源时钟观测+分类，**不拥�
 
 - **P1.0a**：store u64（Commit 1，只动 store，controller 仍 u16，可回滚）→ controller u64
   （Commit 2）→ estimator u64（Commit 3，最危险单独）→ 接线（Commit 4）→ e2e（Commit 5）。
-  每步红→绿、单独提交、全量 ctest；Commit 1 后基线 691→**693/693（wrap 转绿 +1、MediaFrame 新测 +1，0 disabled）**。
+  每步红→绿、单独提交、全量 ctest；Commit 1 后基线 691→**693/693（wrap 转绿 +1、MediaFrame 新测 +1，0 disabled）**；
+  Commit 2 后 **697/697（0 disabled）**：reset 清 media_frame 测试 +1（随小修提交）、controller u64
+  新测 +3（大 gap 映射 / exact media+完整元数据 / 跨 wrap 播放）。controller u16 旧路径保留，
+  生产仍走 u16（Commit 4 才切换）。
 - **P1.0b**：tracker+snapshot+GapCause+接线（观测，行为不变）。
 - 护栏：P0.6a/P0.6b 保留、T 不降、P1.0 不含 Recover/PI/协议 v4、exact media 只存不用。
