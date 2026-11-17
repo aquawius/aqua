@@ -66,6 +66,9 @@ public:
     [[nodiscard]] std::uint64_t scratch_overflows() const noexcept { return overflows_; }
     [[nodiscard]] std::uint64_t saturated_pulls() const noexcept { return saturated_; }
     [[nodiscard]] double last_ratio() const noexcept { return last_ratio_; }
+    // P1.2e 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
+    [[nodiscard]] double bl_ewma() const noexcept { return actuator_.bl_ewma(); }
+    [[nodiscard]] double integral() const noexcept { return actuator_.integral(); }
     // 单测用来构造"k×1.01 > scratch"那个真实会踩的场景。
     [[nodiscard]] std::size_t scratch_capacity_frames() const noexcept { return scratch_frames_; }
 

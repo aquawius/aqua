@@ -472,10 +472,12 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_store_diag(client, &store) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 27,
+    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 32,
         "加字段后需同步本函数、Kotlin AquaStoreDiag 的解码与 AQUA_STORE_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_STORE_DIAG_FIELD_COUNT);
     const auto us = [](double v) { return static_cast<jlong>(v * 1000.0); };
+    // 比值/相对量 → ×1e6（积分项 ~1e-4，×1000 会截成 0）；drift_ppm 用 ×1000（毫 ppm）。
+    const auto micro = [](double v) { return static_cast<jlong>(v * 1000000.0); };
     const jlong values[AQUA_STORE_DIAG_FIELD_COUNT] = {
         static_cast<jlong>(AQUA_STORE_DIAG_FIELD_COUNT), // [0] 头部
         static_cast<jlong>(store.enabled),
@@ -504,6 +506,11 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(store.drop_events),   // [24] P1.1b
         static_cast<jlong>(store.drop_frames),   // [25]
         static_cast<jlong>(store.resync_events), // [26]
+        us(store.drift_ppm),                     // [27] P1.2e 毫 ppm（Kotlin /1000）
+        static_cast<jlong>(store.drift_valid),   // [28] 0/1
+        us(store.bl_ewma_ms),                    // [29] ms→µs
+        micro(store.rate_integral),              // [30] 相对量→×1e6（Kotlin /1e6）
+        us(store.drift_floor_ms),                // [31] ms→µs
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {

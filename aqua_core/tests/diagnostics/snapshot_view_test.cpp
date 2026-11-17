@@ -140,6 +140,11 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     s.playout.drop_events = 4;
     s.playout.drop_frames = 1000;
     s.playout.resync_events = 2;
+    s.playout.drift_ppm = 2000.0;
+    s.playout.drift_valid = true;
+    s.playout.bl_ewma_ms = 12.34;
+    s.playout.rate_integral = 0.000123;
+    s.playout.drift_floor_ms = 18.0;
 
     ClientSnapshotView view;
     const auto block = view.render_playout(s);
@@ -161,5 +166,11 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     EXPECT_NE(block.find("drop=4"), std::string::npos) << block;
     EXPECT_NE(block.find("drop_fr=1000"), std::string::npos) << block;
     EXPECT_NE(block.find("resync=2"), std::string::npos) << block;
+    // P1.2e：漂移/PI/地板观测字段一次改净（5 字段）。
+    EXPECT_NE(block.find("drift=2000.0"), std::string::npos) << block;
+    EXPECT_NE(block.find("drift_ok=true"), std::string::npos) << block;
+    EXPECT_NE(block.find("bl_ewma=12.34"), std::string::npos) << block;
+    EXPECT_NE(block.find("I=0.000123"), std::string::npos) << block;
+    EXPECT_NE(block.find("dfloor=18.0"), std::string::npos) << block;
     EXPECT_EQ(block.find("mk="), std::string::npos) << "退役的 marker 计数不应再渲染: " << block;
 }

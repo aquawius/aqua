@@ -422,6 +422,12 @@ dispatcher drain 调用中的最大发包数，追赶路径每次调用至多发
 `pull`/`pf`/`sil` 拉取次数/帧/静音帧，
 `miss` 缺失槽，`late` 迟到，`oow` 窗外，`plc`/`plc_fail` Opus PLC 槽/失败，
 `fill`/`fill_duty` PCM 填补槽/占空比，`dec_fail` 解码失败槽，`uratio` 欠载比例。
+P1.1b 恢复计数：`drop`/`drop_fr` DropToTarget 事件/帧，`resync` Resync 事件（与 `reanc` 同口径，
+u64 下 `reanc_src` 恒 0/0/0，恢复走 drop/resync，勿混）。
+P1.2e 漂移/PI/地板观测（仅 u64 有意义）：`drift` 源时钟漂移估计 (ppm)，`drift_ok` 漂移估计是否
+有效（连续窗 ≥60s + 样本足够；false 时 FF=0、地板用保守档），`bl_ewma` exact BL=H−P 的 EWMA (ms，
+PI 误差输入)，`I` 速率环积分项（ratio 偏移量，稳态 →drift_true−drift_ff），`dfloor` 漂移瞬态地板 (ms，
+两档：收敛 18 / 保守 34；T 取 max(几何, dfloor)，T 变永不移动 P)。
 
 "目标为什么是这个值"看 `playout_decision`（4.1）；旧 `jb`/`jc` 组已删除，C API 的旧字段
 仍按名字映射（Android/GUI 收敛时移除）。

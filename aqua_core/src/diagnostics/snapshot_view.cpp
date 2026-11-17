@@ -406,6 +406,12 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("drop", po.drop_events)
         .field("drop_fr", po.drop_frames)
         .field("resync", po.resync_events)
+        // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 I=0/dfloor=0）。
+        .field("drift", po.drift_ppm, 1)
+        .field("drift_ok", po.drift_valid)
+        .field("bl_ewma", po.bl_ewma_ms, 2)
+        .field("I", po.rate_integral, 6)
+        .field("dfloor", po.drift_floor_ms, 1)
         // P1.0b：源时钟观测（valid/generation/frontier/exact/playhead/gap_cause/silence）。
         .field("scp", std::format("v{} g{} f{} e{} ph{} gap{} sil{} mk{}",
             s.source_clock.valid ? 1 : 0, s.source_clock.generation,

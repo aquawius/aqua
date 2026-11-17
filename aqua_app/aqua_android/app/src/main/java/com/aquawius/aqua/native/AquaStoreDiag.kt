@@ -40,6 +40,12 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     val dropEvents: Long get() = longAt(24)
     val dropFrames: Long get() = longAt(25)
     val resyncEvents: Long get() = longAt(26)
+    // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 rateIntegral/driftFloorMs 恒 0）。
+    val driftPpm: Double get() = valueAt(27) / 1000.0       // 毫 ppm → ppm
+    val driftValid: Boolean get() = longAt(28) != 0L
+    val blEwmaMs: Double get() = valueAt(29) / 1000.0       // µs → ms
+    val rateIntegral: Double get() = valueAt(30) / 1000000.0 // ×1e6 → 相对量
+    val driftFloorMs: Double get() = valueAt(31) / 1000.0   // µs → ms
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -52,7 +58,7 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_STORE_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 27
+        const val EXPECTED_FIELD_COUNT = 32
 
         fun fromArray(raw: LongArray?): AquaStoreDiag =
             if (raw == null) AquaStoreDiag(LongArray(0)) else AquaStoreDiag(raw)

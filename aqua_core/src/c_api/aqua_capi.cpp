@@ -411,6 +411,11 @@ int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_di
         out->drop_events = po.drop_events;
         out->drop_frames = po.drop_frames;
         out->resync_events = po.resync_events;
+        out->drift_ppm = po.drift_ppm;
+        out->drift_valid = po.drift_valid ? 1U : 0U;
+        out->bl_ewma_ms = po.bl_ewma_ms;
+        out->rate_integral = po.rate_integral;
+        out->drift_floor_ms = po.drift_floor_ms;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;

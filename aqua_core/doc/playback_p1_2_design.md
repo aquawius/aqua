@@ -159,7 +159,7 @@ T_floor  = max(geometric_floor,
 | `playout_store_stage.cpp` | pull 喂 drift_ff + 按 state() freeze/reset（**no_content 改冻结 ewma，不喂 target**） |
 | `playout_policy.h` | 地板漂移项参数化（或 controller 侧合成 floor_ms，`target_ms_for` 纯函数不变） |
 | `client_runtime.cpp` | drift accessor 接线；地板 capture_block 走保守值（P1.3 换通告） |
-| diag/c_api/JNI/Kotlin | po{} +`drift_ppm`/`bl_ewma`/`I`（观测）；字段一次改净 + static_assert 守护（沿用 P1.1b P6） |
+| diag/c_api/JNI/Kotlin | po{} +`drift_ppm`/`drift_valid`/`bl_ewma`/`I`/`drift_floor_ms`（观测，5 字段）；c_api FIELD_COUNT 27→32 + JNI static_assert + Kotlin EXPECTED_FIELD_COUNT 同步；字段一次改净（沿用 P1.1b P6） |
 
 **u16 门控（评审决策 2，已收敛）**：PI+FF **仅 u64**（drift 来自 exact media）；u16 退回
 纯 P，由 stage 按 `controller.has_u64_media()` 门控 actuator 模式，七条冻结边界不动。
@@ -168,7 +168,15 @@ T_floor  = max(geometric_floor,
 
 1. **0.2% 漂移无斜率**：仿真注入 ±0.2%/±0.5% 源率偏移，60s 内 bl_ewma 无长期斜率、
    ratio 收敛到 drift、lead≈T（稳态误差 <1ms，纯 P ~10ms）。
-2. **T 安全回 12–13ms**：干净 LAN + FF 收敛后 T 设定 12–13ms，lead p99 在 T±2ms，0 underrun。
+2. **T 不劣于 P1.1b 且不抽空（v3 口径修正，不承诺 12ms）**：P1.2d 收敛档地板
+   `4(FF界)+2(packet)+10(capture_block)+2(margin)=18ms` **高于** p11b 实测 T=12ms，
+   `target_ms_for` 的 `[floor,cap/2]` 钳位会把 T **抬到 ~18ms**（不降反升）。主导项是
+   保守 `capture_block=10ms`（B 锁定）+ FF 界/margin 的最坏假设；clean LAN 真实漂移 ~8ppm、
+   `gap_p99=3ms`，地板是按假设 0.2%/0.04% 漂移定的**安全保守界**，不是 clean-LAN 调优值。
+   **P1.2 验收 = T 不劣于 P1.1b 12–14ms 且 0 underrun**；T 绝对值由 **P1.2e e2e 实测
+   T/lead/arr2spk** 校准（若 18ms 过度保守 → 把 capture_block 默认调到实测粒度，或收紧
+   ff_error_bound/margin，旋钮已参数化），**P1.3 通告真实 capture_block_frames 后再定死 12ms**。
+   lead p99 在 T±2ms，0 underrun。
 3. **无 30s 振荡**：阶跃/斜坡 drift 下 ratio/lead 无 ~30s 极限环（ζ=1 + 长仿真验证）。
 4. **抖动/丢包不劣于 P1.1b**：三段 e2e（正常/滑块/快切各 120s）`po.drop_events`/`resync`/
    `conceal_loss` ≤ 基线 16/0/217；reanc=0；depth==T；T 随抖动抬升、干净慢降；听感双机分耳确认。

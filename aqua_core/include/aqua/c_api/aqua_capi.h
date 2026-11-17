@@ -577,7 +577,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
 // 也是"爆音到底是重锚还是填充"的唯一判据：reanchors / fill_slots / missing_slots /
 // forward_jumps 分别在跳播头、重复上一槽、缺槽、前向跳变时递增。
 // 契约同前七组：首字段 field_count，JNI 返回 LongArray(field_count)。
-#define AQUA_STORE_DIAG_FIELD_COUNT 27
+#define AQUA_STORE_DIAG_FIELD_COUNT 32
 
 typedef struct {
     uint32_t field_count; // = AQUA_STORE_DIAG_FIELD_COUNT
@@ -608,6 +608,12 @@ typedef struct {
     uint64_t drop_events;
     uint64_t drop_frames;
     uint64_t resync_events;
+    // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 rate_integral/drift_floor_ms 恒 0）。
+    double drift_ppm;       // 源时钟漂移前馈估计（ppm）
+    uint32_t drift_valid;   // 连续窗 ≥60s + 样本足够（0/1）
+    double bl_ewma_ms;      // 速率环滤波后水位（ms）
+    double rate_integral;   // PI 积分项（相对量）
+    double drift_floor_ms;  // T 地板漂移项（ms）
 } aqua_client_store_diag_t;
 
 int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out);

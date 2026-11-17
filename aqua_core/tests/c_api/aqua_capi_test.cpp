@@ -163,6 +163,12 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(store.drop_events, 0U);
     EXPECT_EQ(store.drop_frames, 0U);
     EXPECT_EQ(store.resync_events, 0U);
+    // P1.2e：漂移/PI/地板观测字段存在（未连接时无估计/无环，全 0、drift_valid=0）。
+    EXPECT_DOUBLE_EQ(store.drift_ppm, 0.0);
+    EXPECT_EQ(store.drift_valid, 0U);
+    EXPECT_DOUBLE_EQ(store.bl_ewma_ms, 0.0);
+    EXPECT_DOUBLE_EQ(store.rate_integral, 0.0);
+    EXPECT_DOUBLE_EQ(store.drift_floor_ms, 0.0);
     EXPECT_EQ(aqua_client_get_store_diag(client, nullptr), AQUA_ERR_INVALID_ARGUMENT);
 
     aqua_connect_result_t cr { };

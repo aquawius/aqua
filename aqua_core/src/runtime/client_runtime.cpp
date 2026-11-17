@@ -1646,6 +1646,9 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             dsc.marker_media = sc.marker_media;
             dsc.loss_events = sc.loss_events;
             dsc.late_deficit = sc.late_deficit;
+            // P1.2e：漂移前馈观测进 po{}（与 scp 同源快照）。
+            po.drift_ppm = sc.drift_ppm;
+            po.drift_valid = sc.drift_valid;
         }
         po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
         po.conceal_source_slots = playout_store_->conceal_source_slots();
@@ -1656,6 +1659,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.drop_frames = playout_store_->drop_frames();
         po.resync_events = playout_store_->resync_events();
         po.target_floor_ms = playout_store_->target_floor_ms();
+        po.drift_floor_ms = playout_store_->drift_floor_ms();
         if (estimator_ != nullptr) {
             po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;
         }
@@ -1677,6 +1681,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.last_reanchor_reason =
             static_cast<std::int32_t>(playout_store_->last_reanchor_reason());
         po.rate_ratio = store_stage_.last_ratio();
+        po.bl_ewma_ms = store_stage_.bl_ewma();
+        po.rate_integral = store_stage_.integral();
         po.pull_calls = playback_pull_calls();
         po.pull_frames = playback_pull_frames();
         po.pull_silence_frames = playback_pull_silence_frames();
