@@ -331,6 +331,13 @@ public:
     {
         return target_floor_ms_.load(std::memory_order_relaxed);
     }
+    // P1.2d：最近一次评估合成的漂移地板项（ms）= drift_used×TC_floor + packet +
+    // capture_block + margin。u16（无 u64 media）恒 0。push strand 写、诊断/测试读。
+    // 与几何地板 target_floor_ms() 取 max 后才是 target_ms_for 的实际下限。
+    [[nodiscard]] double drift_floor_ms() const noexcept
+    {
+        return drift_floor_ms_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint64_t target_changes() const noexcept
     {
         return target_changes_.load(std::memory_order_relaxed);
@@ -592,6 +599,8 @@ private:
     // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
     // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
     std::atomic<double> target_floor_ms_ { 0.0 };
+    // P1.2d：最近一次评估合成的漂移地板项（ms，u16 恒 0）。push strand 写、诊断/测试读。
+    std::atomic<double> drift_floor_ms_ { 0.0 };
     // P1.1b Phase 3：实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
     // pull 读，做 DropToTarget 高水位判据 high_water=max(10ms, p99)。
     std::atomic<double> arrival_gap_p99_ms_ { -1.0 };
@@ -611,6 +620,13 @@ private:
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;
+    // P1.2d 漂移地板降档门控（push strand 独占）：保守档（invalid，~20ms 项）→ 收敛档
+    // （valid，~4ms 项）必须连续 6 次干净评估（30s）且 drift_valid；一次切歌/源 gap/丢包/
+    // stall/Starved 即清零并弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不是置信判据。
+    std::uint32_t drift_floor_clean_votes_ = 0;
+    bool drift_floor_converged_ = false;
+    // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；区别于快攻消费的 last_loss_events_）。
+    std::uint64_t target_eval_loss_events_ = 0;
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
     // 原子：audio 线程（pull）唯一写者，push strand（update_target）与 audio 线程读。

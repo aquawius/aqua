@@ -142,6 +142,21 @@ struct PlayoutPolicyConfig {
     // 运行期地板由 PlayoutController 以原子持有（control 线程几何校正会改写），
     // 本字段只在构造时播种，公式 target_ms_for 经 floor_ms 参数读运行期值。
     double target_floor_ms = 0.0;
+    // ---- P1.2d T 地板漂移项（controller 侧合成 floor_ms，target_ms_for 纯函数不变）----
+    // 闭环瞬态窗 TC_floor = max(time_constant_ms, 2/Kp)。Kp=1/time_constant_ms=2e-4 →
+    // 2/Kp=10s ≥ 5s，故取 10s。临界阻尼对阶跃 drift 的响应 x(t)=drift·t·e^(−Kp·t/2)，
+    // 峰值 x_peak≈0.368×drift×TC_floor；drift_used×TC_floor 是保守上界（~2.7× 余量）。
+    double drift_floor_tc_ms = 10000.0;
+    // FF 收敛档（drift_valid 且过 30s 干净窗）的漂移残差界：0.04%（400ppm）。
+    // **不是点估计残差**——T 地板拿到的 drift 与 stage 喂的 drift_ff 是同一个 source_drift()
+    // 估计，|drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。
+    // 用误差界（设计假设的 FF 精度目标）而非同值相减。×TC_floor=4ms。
+    double drift_ff_error_bound = 0.0004;
+    // 冷启动/FF 失效档（!drift_valid）的保守漂移界：0.2%（2000ppm）。无估计（drift_ppm=0）
+    // 时兜底用它，避免冷启动地板项为 0；有估计时取 max(|drift_est|, 本界)。×TC_floor=20ms。
+    double drift_cold_bound = 0.002;
+    // 地板余量（ms）：drift_floor = drift_used×TC_floor + packet + capture_block + margin。
+    double drift_floor_margin_ms = 2.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
     // 跨过 56 ms，固定值等于没有冷却。EWMA 未建立（第一拍）时退回固定下限。

@@ -529,7 +529,46 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     //   tail_p99_ms：网络尾部（实测，来自 estimator）；
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
-    const auto floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
+    const auto geometric_floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
+    // P1.2d：漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
+    // 只改设定值、永不移动 P。drift_used 用 FF 误差界/全量两档，**不是点估计残差**——
+    // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
+    // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
+    double effective_floor_ms = geometric_floor_ms;
+    if (has_u64_media()) {
+        const auto& cfg = policy_.config();
+        const auto sc = source_clock_ != nullptr ? source_clock_->snapshot() : SourceClockSnapshot { };
+        const bool drift_valid = sc.valid && sc.drift_valid;
+        // clean_window：无新丢包 + 无 stall + 非 Starved（源 gap 已由 drift_valid=false 覆盖）。
+        const bool loss_clean = input.loss_events == target_eval_loss_events_;
+        const bool stall_clean = input.stall_peak_ms <= 0.0;
+        const bool state_clean = state() != PlayoutState::Starved;
+        // 降档门控：保守档→收敛档须连续 6 次干净评估（30s）且 drift_valid；任一不满足即
+        // 清零弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不等于"误差 ≤0.04%"。
+        if (drift_valid && loss_clean && stall_clean && state_clean) {
+            if (++drift_floor_clean_votes_ >= 6) {
+                drift_floor_converged_ = true;
+            }
+        }
+        else {
+            drift_floor_clean_votes_ = 0;
+            drift_floor_converged_ = false;
+        }
+        const double raw_drift = sc.valid ? std::abs(sc.drift_ppm) * 1e-6 : 0.0;
+        const double drift_used = drift_floor_converged_
+            ? cfg.drift_ff_error_bound
+            : std::max(raw_drift, cfg.drift_cold_bound);
+        const double drift_floor = drift_used * cfg.drift_floor_tc_ms
+            + packet_ms() + cfg.capture_block_ms + cfg.drift_floor_margin_ms;
+        drift_floor_ms_.store(drift_floor, std::memory_order_relaxed);
+        effective_floor_ms = std::max(geometric_floor_ms, drift_floor);
+    }
+    else {
+        drift_floor_ms_.store(0.0, std::memory_order_relaxed);
+        drift_floor_clean_votes_ = 0;
+        drift_floor_converged_ = false;
+    }
+    target_eval_loss_events_ = input.loss_events;
     // P0.4：block 项用实测到达节奏 P99（替代写死 10ms）；未建立时退回 capture_block_ms。
     const auto measured_block_ms = input.arrival_gap_p99_ms >= 0.0
         ? input.arrival_gap_p99_ms
@@ -539,7 +578,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
-        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms(), floor_ms);
+        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms(), effective_floor_ms);
     // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
     const auto desired = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
@@ -561,7 +600,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
                 current, current + 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                floor_ms);
+                effective_floor_ms);
 #endif
         }
     }
@@ -576,7 +615,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
                 current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                floor_ms);
+                effective_floor_ms);
 #endif
         }
     }

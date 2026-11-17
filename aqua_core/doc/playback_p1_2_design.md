@@ -1,9 +1,9 @@
-# P1.2 — PI 速率环 + T 地板（一页设计，v2 评审收敛稿）
+# P1.2 — PI 速率环 + T 地板（一页设计，v3 评审收敛稿）
 
-> 状态：**v2，按同行评审三处修正 + 补 LAN 现状节；审过再写代码**。上游契约：
+> 状态：**v3，P1.2d 落地修 §5 `drift_used` 恒 0 漏洞；审过再写代码**。上游契约：
 > `playback_p1_brief.md` §P1.2、`playback_redesign_proposal.md` §8.1/§8.3/§15.1。
 > 前置：P1.1b 已收口（`393ecc9`/`f2c9433`，u64 Recover + exact BL=H−P 已是速率环输入）。
-> v1=`adee27d`。原则：每阶段红→绿、单独提交、全量 ctest ×3；先仿真扫参再上实机。
+> v1=`adee27d`，v2 修 Conceal/Starved 矛盾。原则：每阶段红→绿、单独提交、全量 ctest ×3；先仿真扫参再上实机。
 
 ## 0. 目标与不改
 
@@ -118,13 +118,26 @@ T_floor  = max(geometric_floor,
 - **精确瞬态（本稿补充，供扫参）**：临界阻尼对阶跃 drift 的响应 `x(t)=drift·t·e^(−Kp·t/2)`，
   峰值在 t=2/Kp，`x_peak=drift×(2/Kp)×e⁻¹≈0.368×drift×TC_floor`。故 `drift_used×TC_floor`
   是**保守上界（~2.7× 余量，安全）**，实际 dips 更小。地板用保守界即可，扫参时可收紧。
-- **两档 + 30s 降档（修正 2）**：
-  - 冷启动/FF 失效（`!drift_valid`）：`drift_used=|drift_est|` 全量。0.2%×10s=**20ms**
-    保守界（实际峰值 ~7.4ms）→ 地板 ~20+packet+block+margin（安全，偏保守）。
-  - FF 收敛（`drift_valid && clean_window`）：`drift_used=|drift−drift_ff|` 残差。
-    0.04%×10s=**4ms** 保守界（实际 ~1.5ms）。
+- **两档 + 30s 降档（修正 2；v3 修 `drift_used` 恒 0）**：
+  - 冷启动/FF 失效（`!drift_valid`）：`drift_used=max(|drift_est|, cold_bound)` 全量。
+    `cold_bound=0.2%`（无估计兜底）；0.2%×10s=**20ms** 保守界（实际峰值 ~7.4ms）→
+    地板 ~20+packet+block+margin（安全，偏保守）。
+  - FF 收敛（`drift_valid` 且过 30s 干净窗）：`drift_used=ff_error_bound`（**误差界，非残差**）。
+    `ff_error_bound=0.04%`（设计假设的 FF 精度目标）；0.04%×10s=**4ms** 保守界（实际 ~1.5ms）。
   - **降档必须过 `update_target` 慢放投票（6×5s=30s 干净窗）且 `drift_valid`**；一次切歌/
     设备切换即降档会重新抽空。clean_window=无丢包/无 stall/无 Starved/无源 gap。
+
+> **v3 修正（P1.2d 落地，load-bearing）**：v2 的 `drift_used=|drift−drift_ff|` **恒等于 0**——
+> P1.2c 后 T 地板拿到的 `drift` 与 stage 喂的 `drift_ff` 是**同一个 `source_drift()` 估计**，
+> 同值相减归零 → FF 一 valid 地板漂移项直接消失，T 在 PI/FF 真正消误差前掉到几何地板，
+> 冷启动/切歌后抽空。改用 **FF 误差界**（valid 档常数 0.04%）/ **全量两档**（invalid 档
+> `max(|drift_est|, cold_bound)`）。`drift_valid` 只表示"连续窗 ≥60s + 样本足够"，**不是
+> "误差 ≤0.04%"的置信判据**。落地：controller 侧合成 `effective_floor=max(几何, drift_floor)`
+> 喂 `target_ms_for`（纯函数不变）；`drift_floor=drift_used×TC_floor+packet+capture_block(10)+margin(2)`；
+> 降档门控 `drift_floor_clean_votes_`（6 次干净评估）+ `drift_floor_converged_`，任一脏即弹回保守档。
+> 仅 u64（`has_u64_media()` 每拍门控），u16 `drift_floor` 恒 0。单测钉：valid→18ms（漂移项 4ms≠0）、
+> invalid→34ms（漂移项 20ms）、两档差 16ms、30s 降档、切歌弹回、T 不动 P、u16 不受影响。
+> 更保守可选 `max(ff_error_bound, |drift_est−drift_ff_prev|)`（跨周期变化量）留扫参后收紧。
 - **capture_block_ms**：P1.2 用**保守值**（采集批粒度 ~7ms，或默认 `capture_block_ms`=10ms；
   注意 `arrival_gap_p99`=3ms 是切片后到达节奏，偏乐观，地板取批粒度更稳）；**P1.3 协议 v4
   通告 `capture_block_frames` 后替换**（冷启动即用通告值）。

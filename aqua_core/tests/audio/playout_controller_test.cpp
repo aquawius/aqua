@@ -1924,3 +1924,187 @@ TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
     tracker.publish(0, 0, 0, 0);
     EXPECT_EQ(c.source_drift(), 0.0) << "静默 invalid → FF=0";
 }
+
+// ---- P1.2d：T 地板漂移项（两档 + 30s 降档；drift_used 用误差界/全量，不是点估计残差）----
+//
+// 设计 §5（v3 修正）：地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），
+// |drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。改用：
+//   收敛档（drift_valid 且过 30s 干净窗）：drift_used = ff_error_bound(0.04%) → 4ms 项；
+//   保守档（!drift_valid）：drift_used = max(|drift_est|, cold_bound(0.2%)) → 20ms 项。
+// drift_floor = drift_used×TC_floor(10s) + packet(2) + capture_block(10) + margin(2)。
+// 收敛档 18ms、保守档 34ms，两档差 16ms。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
+
+namespace {
+
+constexpr std::uint32_t kDriftF = 96; // 2ms @48k
+constexpr std::uint32_t kDriftFB = 4;
+constexpr std::int64_t kDriftPktNs = 2'000'000;
+
+std::unique_ptr<PlayoutController> make_drift_controller()
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 12.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+// 推一个 u64 包置 has_u64_media（动态标志，首 u64 push 置位）。
+void enable_u64(PlayoutController& c)
+{
+    std::vector<std::byte> payload(static_cast<std::size_t>(kDriftF) * kDriftFB, std::byte { 1 });
+    EXPECT_EQ(c.push(0ull, 0ull, 1000u, 0x1u, aqua::net::kRtpPayloadTypePcm, payload,
+                  1'000'000ull),
+        aqua::net::PacketStorePushResult::Accepted);
+    EXPECT_TRUE(c.has_u64_media());
+}
+
+// 连续注入 drift（源率偏移）：seq=start..start+n-1，ts 按 (1+drift) 推进、arrival 按名义 2ms。
+// start 用于续喂同一连续窗（不重播种锚点）。
+void feed_drift(SourceClockTracker& t, int start, int n, double drift)
+{
+    for (int i = 0; i < n; ++i) {
+        const auto seq = static_cast<std::uint64_t>(start + i);
+        const auto off = static_cast<std::uint32_t>(std::llround(seq * 96.0 * (1.0 + drift)));
+        t.observe(seq, 1000u + off, 0x1u, static_cast<std::int64_t>(seq) * kDriftPktNs);
+    }
+    t.publish(0, 0, 0, 0);
+}
+
+// 一次干净评估（无丢包/无 stall/arrival 未建立）。now_ns 必须 >0 且每次 +5s 过评估门。
+void eval_clean(PlayoutController& c, std::uint64_t now_ns)
+{
+    c.update_target({ 0.0, 0.0, 0, -1.0 }, now_ns);
+}
+
+} // namespace
+
+// 收敛档：drift_valid 且过 30s 干净窗 → drift_used = ff_error_bound ≠ 0（4ms 项，地板 18ms）。
+TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    // 4ms 漂移项 + packet2 + block10 + margin2 = 18ms；漂移项 ≠ 0（不是同值相减归零）。
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "收敛档 = FF 误差界 0.04%×10s + 14ms";
+    EXPECT_GT(c->drift_floor_ms(), 14.0) << "drift_used ≠ 0：地板漂移项必须存在";
+}
+
+// 保守档：!drift_valid（窗 <60s）→ drift_used = max(|drift_est|, cold_bound) = 0.2% → 34ms。
+// 两档差 ~16ms（20−4）。
+TEST(PlayoutControllerTest, DriftFloorColdTierIsFullDriftEstimate)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.002); // +0.2% 仅 10s：EWMA 已播种但窗 <60s → invalid
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 1000.0) << "有估计（≈2000ppm）";
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "保守档 = 全量 0.2%×10s + 14ms";
+    EXPECT_NEAR(c->drift_floor_ms() - 18.0, 16.0, 1.0) << "两档地板差 ~16ms";
+}
+
+// 30s 降档：invalid→valid 后不立即降，须连续 6 次干净评估（30s）才从 34ms 落到 18ms。
+TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.002); // 10s → invalid
+    eval_clean(*c, 5'000'000'000ull);
+    eval_clean(*c, 10'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "invalid → 保守档";
+    feed_drift(tracker, 5000, 25001, 0.002); // 续喂 seq 5000..30000 到 60s → valid（同连续窗）
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    eval_clean(*c, 15'000'000'000ull); // 第 1 次 valid 干净评估
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "valid 首拍不立即降档（须 30s 干净窗）";
+    for (int k = 0; k < 5; ++k) {
+        eval_clean(*c, 20'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "6 次干净评估（30s）后降到收敛档";
+}
+
+// 切歌不降档：收敛后 marker 静默 → drift_valid=false → 立即弹回保守档（不留在 18ms）。
+TEST(PlayoutControllerTest, DriftFloorSongSwitchSnapsBackToConservative)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 30001, 0.002);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    ASSERT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "先收敛";
+    tracker.note_marker(1000u + 30001u * 96u, 0x1u, 30001ll * kDriftPktNs); // 切歌/静默
+    tracker.publish(0, 0, 0, 0);
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    eval_clean(*c, 40'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "切歌 → 弹回保守档（不降档）";
+}
+
+// T 变化永不移动 P：update_target 改地板/设定值，播放头不动。
+TEST(PlayoutControllerTest, DriftFloorChangesTargetNotPlayhead)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    std::vector<std::byte> payload(static_cast<std::size_t>(kDriftF) * kDriftFB, std::byte { 1 });
+    for (std::uint64_t s = 0; s < 12; ++s) {
+        const auto mf = s * kDriftF;
+        ASSERT_EQ(c->push(s, mf, static_cast<std::uint32_t>(1000u + mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload, (s + 1) * 2'000'000ull),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    ASSERT_TRUE(c->has_u64_media());
+    std::vector<std::byte> out(static_cast<std::size_t>(kDriftF) * kDriftFB);
+    (void)c->pull(out, 1'000'000'000ull); // 开播，建立播放头
+    const auto p0 = c->playhead_media();
+    feed_drift(tracker, 0, 30001, 0.002);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_EQ(c->playhead_media(), p0) << "update_target 只改设定值，永不移动 P";
+    EXPECT_GT(c->drift_floor_ms(), 0.0) << "地板漂移项确实生效（u64）";
+}
+
+// u16 不受影响：纯 P 冻结，drift_floor 恒 0（即使 tracker drift_valid）。
+TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 12.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    c.set_source_clock(&tracker);
+    push_audio(c, 0); // u16 push → has_u64_media=false
+    ASSERT_FALSE(c.has_u64_media());
+    feed_drift(tracker, 0, 30001, 0.002);
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_EQ(c.drift_floor_ms(), 0.0) << "u16 纯 P 冻结：地板漂移项恒 0";
+}
