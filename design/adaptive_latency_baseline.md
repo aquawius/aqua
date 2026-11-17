@@ -98,6 +98,7 @@ RT 音频回调 pull_playback
 | C4 | 换流/重启即死：SSRC 首包钉扎永久丢 + ts base 首帧定死 ext<base 丢弃；resync 不复位 → generation 机制不可达 | udp_client.cpp:240-264; frame_assembler.cpp:120-127 |
 | C5 | ioc 单线程兼收包+控制+设备事务，回滚重试 sleep 最长 2s → 收包停摆、64KB≈90ms 必溢出；服务端控制 tick 在 ioc 上做同步 WASAPI 枚举 | client_runtime.cpp:990-993,1086; playback_manager.cpp:372-374; server_main.cpp:126-157 |
 | C6 | 播放 RT 重活：pull 按值返回 8KB StoredPacket；stream_resampler vector::resize 在音频线程分配；AAudio 致命错误路径 RT 拿 mutex+同步回调 | packet_store.h:56-83; stream_resampler.cpp:66-69,84-86; aaudio_audio_playback.cpp:544-559 |
+| C7 | **丢包触发自激崩溃（2026-11-18 e2e 实测）**：1% 丢包经 S1 快攻 8s 顶到 T=106ms(cap) 后，~100% 到达包被判 OOW（oow≈500/s=到达率），DropToTarget 连发（epoch 与 drop 计数逐位相等 76/76、1233/1233），输出 ~55% 静音/fill，arr2spk 钉 10.5ms（pull 时 store 空）；clear 后 30s+ 不恢复、T 钉 98-106ms。疑似 epoch++→seq 映射/floor 前移→OOW→饥饿→drop 正反馈。比 S1 更严重：S1 只是延迟钉死，C7 是音频毁灭+永久锁死 | temp/p0_client_full.log 00:33:57–00:36:27; playout_controller.cpp:1199-1248; packet_store.cpp:155-181 |
 
 ### 结构性（S 级，LAN-only 假设 / 与"自适应最低延迟"目标的偏差）
 
@@ -139,7 +140,7 @@ PCM/Opus 是用户选择（PCM=LAN 极致零转换，Opus=公网容错），**�
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P0 | 恶劣网络试验台 + laptop 重新部署 | 可重复注入丢包/乱序/时延坡道/突发/带宽收缩；e2e 链路恢复 |
-| P1 | 正确性修复 C1-C6（含 S3 发送侧清理） | ctest 全绿 + RT 契约审查 + LAN e2e 无回归 |
+| P1 | 正确性修复 C1-C7（含 S3 发送侧清理；C7 自激崩溃最优先） | ctest 全绿 + RT 契约审查 + LAN e2e 无回归 + 1% 丢包 60s 不崩溃 |
 | P2 | 丢包/延迟解耦 + Opus FEC（S1/S2） | 注入丢包下 T 不再棘轮钉死；FEC 救回孤立丢包；听感 |
 | P3 | miss 反馈 + 向下探测 + 弹性容量/直方图（S4/S5） | 干净网 T 收敛到真最小；损伤网 T 跟随且可回落；长跑收敛测试 |
 | P4 | 漂移加固 + 设备时钟闭环 + 采集周期通告（S6/S7/S8） | 地板下降；排队坡道下 FF 不失真 |
@@ -153,7 +154,7 @@ PCM/Opus 是用户选择（PCM=LAN 极致零转换，Opus=公网容错），**�
 
 - 双机：desktop（本机，server 或 client）↔ laptop（SSH `QU@192.168.111.111` LAN /
   `192.168.120.183` WiFi，**必须 `-i ~/.ssh/aqua_lab_ed25519`**，远端 cmd.exe）。
-- laptop 工作目录 `C:\aqua`（**2026-11-17 晚核实为空目录，需重新部署 bin/logs/scripts**）。
+- laptop 工作目录 `C:\aqua`（2026-11-17 晚重新部署完成：Debug CLI + DLL + CRT，防火墙 53160 UDP 已开）。
 - 可闻测试前必须预告；用户驱动刺激（切歌/音量/设备），指挥 Agent 报步骤与计时、收两端日志分析；
   异常即停、保全日志。每阶段 120s（手动切歌变体 60s×3）。
 - 构建：`cmake --preset windows-x64-debug` + ctest；Release 默认关 RT debug log。
@@ -165,3 +166,27 @@ PCM/Opus 是用户选择（PCM=LAN 极致零转换，Opus=公网容错），**�
 - [x] LAN 端到端延迟目标：**arr2spk ≤ 25ms**（当前 ~29-30ms；P1-P4 达成，不动采集硬地板）
 - [x] 可闻掩盖预算：**≤ 1 次/分钟**（自适应环约束变量，向下探测的 miss 判据）
 - [x] 分支策略：**从 reflect 新建 `adaptive` 分支**，完成后合回
+
+## 7. P0 验收记录（2026-11-18）
+
+**试验台本身：PASS。** ctest 823/823（含代理 31 测试）；Release 构建；laptop 非可闻冒烟
+ALL PASS；全链路可闻冒烟（laptop 网易云 loopback → 代理 → desktop 扬声器）：
+
+- 代理记账精确：down rx=125159 tx=124573 drop_loss=586（≈1%×注入窗）、delayed=24295
+  （ramp+保持窗）、up 237/237 零损伤；set/ramp/clear/stats 经 SSH+ctl.ps1 全部 OK。
+- 空载代理开销可忽略（tr ~2-3ms vs 直连基线同量级）；ramp 0→50ms 在 tr 上可见（22→75ms）。
+- 干净段 T 地板驱动下降 13→8 槽、miss=0、reanc=0。
+
+**被测系统暴露的问题（试验台的价值所在）：**
+
+1. **S1 棘轮实锤**：1% 丢包注入后 8s 内 T 16→106ms（cap−2），loss 快攻 +1 槽/event
+   （playout_controller.cpp:511-519，无日志），此后不回落。
+2. **C7 自激崩溃（新登记，最优先）**：T 顶 cap 后 ~100% 到达包 OOW、epoch=drop 逐位相等、
+   ~55% 输出静音、clear 后 30s+ 不恢复。详见登记册 C7。
+3. 冷启动漂移估计 −2500ppm（6× 400ppm 界），>80s 未收敛 → dfloor 起步 31ms、干净段
+   arr2spk ~40ms（高于 P1.2f 基线 29-30）；S6 的实证。
+4. 干净 LAN 地板下降段出现 6 次 DropToTarget 丢音频事件（drop_fr 累计 ~3137 帧，miss=0、
+   conceal=0）——T 下降与 lead 回落不同步时高水位判据误伤；P1 一并查。
+
+日志存档：temp/p0_client_full.log、temp/s_p0.log、temp/impair_e2e.log、
+temp/p0_proxy_stats_final.json、temp/p0_phases.txt。
