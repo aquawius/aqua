@@ -45,6 +45,7 @@ add_executable(aqua_playout_tests
         playout_clock_policy_test.cpp
         jitter_estimator_test.cpp
         rate_actuator_test.cpp
+        rate_loop_sim_test.cpp
         stream_resampler_test.cpp
 )
 

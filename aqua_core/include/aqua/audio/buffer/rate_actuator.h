@@ -40,6 +40,11 @@ struct RateActuatorConfig {
     double time_constant_ms = 5000.0;
     // 斜率限幅：每秒最多改变多少相对速度（0.01 = 1%/s）。
     double slew_per_second = 0.01;
+    // BL_ewma 时间常数（ms，P1.2a）：lead=H−P 每包跳 F（锯齿）+ 到达批次噪声，先一阶
+    // 低通再进控制律，把锯齿压到 <1ms。50–100ms：远大于包周期（2ms）以压锯齿，远小于
+    // 闭环时间常数（2/Kp≈10s）不拖慢响应。**0 = 关闭滤波**（退回原始 lead，u16 冻结用）。
+    // 仅滤波，不改控制律（P1.2a 仍纯 P；积分/前馈 P1.2b/c）。
+    double bl_ewma_tau_ms = 75.0;
 };
 
 class RateActuator final {
@@ -58,6 +63,8 @@ public:
     void reset() noexcept
     {
         ratio_ = 1.0;
+        bl_ewma_ = 0.0;
+        have_bl_ = false;
     }
 
     void set_config(const RateActuatorConfig& config) noexcept { config_ = config; }
@@ -65,10 +72,14 @@ public:
     [[nodiscard]] double ratio() const noexcept { return ratio_; }
     [[nodiscard]] bool active() const noexcept { return ratio_ != 1.0; }
     [[nodiscard]] const RateActuatorConfig& config() const noexcept { return config_; }
+    // 滤波后的水位（ms，P1.2a）：控制律的实际输入；诊断/仿真观测用。
+    [[nodiscard]] double bl_ewma() const noexcept { return bl_ewma_; }
 
 private:
     RateActuatorConfig config_ { };
     double ratio_ = 1.0;
+    double bl_ewma_ = 0.0;
+    bool have_bl_ = false;
 };
 
 } // namespace aqua::audio
