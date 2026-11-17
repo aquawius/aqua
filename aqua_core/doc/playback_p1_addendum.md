@@ -389,5 +389,5 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     - **收口前重建核对**：旧 PID 54500（桌面 debug 残留 server）已停；干净全量重建
       Debug，`aqua_server_cli.exe` 重链接成功（10:12:29，4,494,848 bytes，已部署 laptop
       C:\aqua\bin）；全量 ctest **761/761 ×3**（92.79/92.48/93.53s），0 disabled，复确认。
-  - **P1.1b 正式收口**（6 阶段代码 + 带 trace 三段 e2e + 听感均通过）。下一步 P1.2
-    （PI 速率环 + T 地板 → 12ms），先出一页设计审过再写代码。
+  - **P1.1b 正式收口**（6 阶段代码 + 带 trace 三段 e2e + 听感均通过；收口提交 `393ecc9`）。
+    下一步 P1.2（PI 速率环 + T 地板 → 12ms），先出一页设计审过再写代码。
