@@ -1,0 +1,167 @@
+# Aqua 自适应低延迟战役 — 架构基线与路线图
+
+> **权威声明（2026-11-17）**：本文档是"自适应低延迟"战役的当前权威基线，由指挥 Agent
+> 基于 reflect 分支源码完整审查后写成（未参考任何旧 doc）。
+> `aqua_core/doc/` 与 `aqua_app/cli/doc/` 下的旧文档**描述过时，本战役期间禁止子 Agent 阅读**
+> （用户明确指令，覆盖 AGENT.md §9/§11 的"先查 doc"流程）。
+> AGENT.md 的 RT 契约（§4.4）、播放窗口不变量（§5）、地址语义（§6）仍然有效，作为硬约束。
+>
+> **本战役特别授权（用户 2026-11-17 明确给出，覆盖 AGENT.md §13）**：
+> - 可以 `git commit`（一个主题一次提交），**禁止 push**。
+> - 范围：**core + CLI 优先**；ImGui GUI 与 Android 暂缓（不改动、不验收，但不得破坏其编译）。
+> - 工作模式：指挥 Agent 出设计稿 → 用户评审批准 → 子 Agent 实现 → 指挥 Agent 审核
+>   （代码复核 + ctest + 实机 e2e）→ 提交。设计未批准前不动实现代码。
+
+---
+
+## 1. 现状架构（as-is，全部经源码核实）
+
+### 1.1 发送侧（server）
+
+```
+WASAPI RT 回调(MMCSS Pro Audio, 事件驱动+20ms 超时排空)
+  → on_capture_block [仍在 RT 线程]
+      可选 speex SRC(仅 Opus 且设备≠48k, scratch 预分配)
+  → CaptureTimeline::push → AudioBlockRing(无锁原子 written_, memcpy①)
+      缺口≥1ms → ring.skip() 折虚拟跳变；静默期每 20ms tick 按墙钟推进
+  → publish_from_realtime 原子唤醒
+编码线程(持 contexts_mutex_)
+  → StreamPacketizer 切 F 帧(memcpy②) → Opus/PCM 编码(无分配)
+  → EncodedFrameQueue SPSC(memcpy③, 32 槽满丢最新)
+pacing 发送线程(MMCSS + 高精度 waitable timer, 按 F/采样率 pacing)
+  → NetworkFrame::audio 每 datagram 新分配 vector(memcpy④) + make_shared
+  → session 快照扇出(持快照 mutex) → 共享 tx 队列(64 槽 drop-oldest, 持锁)
+  → asio strand IO 线程 async_send_to
+```
+
+- 采集时间戳 = QPC×100（100ns），**不上线**，只做缺口对账；媒体时钟 = 样本下标 + 累计 skip。
+- 线上 ts = media_frame_at(first_frame) 截断 u32 + 随机偏移，**粒度是发送帧 F**（PCM 2ms / Opus 5ms）。
+- 线上格式：RTP 样 14B 头（PT 96=PCM / 97=Opus / 98=clock marker，seq u16，ts u32，ssrc u32，大端）
+  + frag_index/frag_count；payload ≤1400B，帧 ≤8192B；同帧共享 ts，按 (ssrc,ts) 重组。
+- Opus：码率构造期固定（默认 64kbps）、complexity 5、**DTX=0、INBAND_FEC=0**（media_codec.cpp:115-116）。
+- 心跳 5B 小端明文 session_id；PT98 marker 零负载、不占内容 seq、周期 100ms。
+- loopback 采集拿不到 IAudioClient3 低周期 → **~10ms 引擎周期是采集延迟硬地板**。
+
+### 1.2 接收侧（client）
+
+```
+单 ioc 线程收包(预分配 64KB 缓冲, SO_RCVBUF=64KB, handler 同步执行后立即 re-arm)
+  → UdpClient: 校验 → learned_mutex 查端点 → SSRC 首包钉扎(不匹配永久丢)
+  → seq RFC3550 半窗展开 → FrameAssembler(8 槽, ts base 首帧定死, ext<base 判 stale)
+  → arrival_observer[同 ioc 线程]: JitterEstimator + SourceClockTracker
+      + PlayoutController::update_target(每包调用)
+  → push_received_frame → PacketStore(定容环, 容量连接时定死, 默认 110ms)
+RT 音频回调 pull_playback
+  → PacketStore::pull(按值返回含 8KB 数组的 StoredPacket)
+  → 解码/PLC/PCM 填补 → 接缝淡化 → ±1% Catmull-Rom 分数重采样 → 端点格式映射
+  → WASAPI(事件驱动, IAudioClient3 最小周期, 端点维持水位) / AAudio(LOW_LATENCY, 不设 bufferSize)
+```
+
+- PacketStore：push 判 Late/OutOfWindow/Duplicate，CAS 占槽、拷后复查 floor；
+  **pull 遇空洞也前进 floor（packet_store.cpp:289-294）→ 丢包永久跳过，无等待/重传**。
+- 控制面：自有 TCP 二进制协议 v3，Connect/Disconnect/Keepalive/Error；版本硬比 ==3 无协商；
+  无认证无加密；客户端判死最坏 ~9s vs 服务端 5s reap 有竞态。
+- 生命周期：Created→…→Stopped 一次性，**Degraded 终态无重连**；设备恢复 post 到 ioc 就地执行
+  restart_on_error，回滚重试链在 ioc 上 sleep 200ms×n 最长 2s（playback_manager.cpp:372-374）。
+- 地址：手动 IP 字面量、拒 DNS、无发现；数据面地址 = 控制连接 remote_endpoint；
+  heartbeat 让服务端学习 NAT 映射（同族漫游），换族必须重连。
+
+### 1.3 播放时钟与目标水位环（自适应的核心机制，已存在）
+
+- **速率环**（每音频回调一拍）：BL=H−P 经 75ms EWMA → PI(Kp=1/5000ms, Ki=1e-8, 临界阻尼,
+  anti-windup) + 前馈(drift_ppm) → ±1% 限幅、1%/s 斜率 → 分数重采样执行。不插/丢样本。
+- **源时钟**：SourceClockTracker 固定锚点长基线 Δmedia/Δarrival 估源率，60s EWMA；
+  ≥1s 播种、≥60s+256 样本才 drift_valid；源 gap/静默即重播种。**直接用到达时刻，无 min-delay 滤波**。
+- **目标环**（5s 评估，update_target 每包被调）：
+  `T = max(tail_p99, min(stall_peak, 44ms)) + block + packet`，钳 [floor, capacity−2pkt]
+  （playout_policy.h:190-204）。
+  - tail = 2048 包滑窗 |Δarrival−Δsend| 的 P99，**1ms×64 桶，≥64ms 全进溢出桶**；
+  - block = max(到达间隔 P99, pull 间隔 EWMA)，未建立时兜底**写死 10ms**（playout_policy.h:122，
+    注释自认应由服务端通告采集周期）；
+  - floor = max(几何地板, 漂移地板)；漂移地板 = drift_used×10s + packet + block + 2ms；
+    收敛档(30s 干净窗)与冷启动档均 400ppm → 收敛地板 ≈18ms（测试自证）；
+  - 升：丢包立即 +1 槽（快攻，每包检查）；否则 2 票/10s +1 槽；
+  - 降：地板驱动 2 票/10s −1 槽；抖动驱动 6 票/30s −1 槽。**从不探到估计值以下**。
+- 本地播放时钟 P 按交付帧数前进；IAudioClock/getTimestamp **仅诊断，未闭环**。
+- 切歌：marker 权威分类不抬 T；SourceSilence ratchet；marker >200ms 未到转 Starved hold；
+  OOW/卡死/高水位 → DropToTarget；断流 lead>T+15ms 重锚；SSRC 变 → Resync（但上游钉扎使其不可达）。
+
+## 2. 缺陷登记册（指挥 Agent 已逐条源码复核）
+
+### 正确性/实时性（C 级，与网络环境无关，最先修）
+
+| # | 缺陷 | 证据 |
+|---|---|---|
+| C1 | RT 采集线程持锁+堆分配：skip() 拿 skip_mutex_ + emplace_back/erase(begin)，与编码线程 media_frame_at 争锁；静默期每 20ms 触发。违反 RT 契约 | audio_block_ring.cpp:96-110,114 |
+| C2 | CaptureTimeline 普通 uint64 计数器 RT 写、诊断线程读，数据竞争 | capture_timeline.h:191-199; server_runtime.cpp:760,804-808 |
+| C3 | 多分片帧 wire seq 倒退：N 分片占 X..X+N-1，下一帧重锚 media/F=X+1 → 非单调，丢包/乱序判定失真。LAN 单分片掩盖 | audio_network_dispatcher.cpp:380-391 |
+| C4 | 换流/重启即死：SSRC 首包钉扎永久丢 + ts base 首帧定死 ext<base 丢弃；resync 不复位 → generation 机制不可达 | udp_client.cpp:240-264; frame_assembler.cpp:120-127 |
+| C5 | ioc 单线程兼收包+控制+设备事务，回滚重试 sleep 最长 2s → 收包停摆、64KB≈90ms 必溢出；服务端控制 tick 在 ioc 上做同步 WASAPI 枚举 | client_runtime.cpp:990-993,1086; playback_manager.cpp:372-374; server_main.cpp:126-157 |
+| C6 | 播放 RT 重活：pull 按值返回 8KB StoredPacket；stream_resampler vector::resize 在音频线程分配；AAudio 致命错误路径 RT 拿 mutex+同步回调 | packet_store.h:56-83; stream_resampler.cpp:66-69,84-86; aaudio_audio_playback.cpp:544-559 |
+
+### 结构性（S 级，LAN-only 假设 / 与"自适应最低延迟"目标的偏差）
+
+| # | 缺陷 | 证据 |
+|---|---|---|
+| S1 | **丢包→永久延迟棘轮**：update_target 每包调用，loss 快攻 +1 槽/event，降最快 1 槽/10s。1% 丢包@5ms 包 ≈ +10ms/s vs −0.5ms/s → ~10s 顶到容量钉死。真丢包加深缓冲救不了，方向性错误 | client_runtime.cpp:867; playout_controller.cpp:511-519,598-632 |
+| S2 | 无丢包恢复：FEC 显式关、无 NACK/RTX、pull 空洞永久跳过；上行只有心跳，服务端对丢包/RTT/带宽零感知 | media_codec.cpp:116; packet_store.cpp:289-294 |
+| S3 | 测量被自伤抖动污染：pacing 每包 ≥3 次堆分配+2 锁、共享 64 槽 tx 队列（一个慢客户端拖累全族）、C1/C5 → tail_p99/gap_p99 虚高 → T 压不到真最低 | udp_transport.cpp:450-463; network_frame.cpp:130 |
+| S4 | 弹性范围被 LAN 常数封顶：直方图 ≥64ms 溢出桶、stall cap 44ms、容量 110ms 连接时定死、±1 槽/5s 摆率 → WAN 尖峰测量饱和、T 追不上、OOW 重锚风暴 | jitter_estimator.cpp:395-424; buffer_config.h:117-131,163; playout_policy.h:127 |
+| S5 | 地板保守且从不向下探测：收敛地板 ≈18ms；block 兜底写死 10ms；下降只回落 toward P99 估计，无 miss 反馈、无探底 | playout_policy.h:122,149-162; playout_controller.cpp:565-573 |
+| S6 | 漂移估计无时延变化过滤：排队坡道被当源率，FF 误差超 400ppm 假设；60s 连续窗遇暂停作废 | source_clock_tracker.cpp:98-100,163-166 |
+| S7 | 设备时钟未闭环：P 按交付帧数前进，OS SRC 在环外；AAudio 不设 bufferSize 输出延迟不受控 | playout_clock.h:94-107; aaudio_audio_playback.cpp:183-193 |
+| S8 | marker 可靠性假设：100ms 周期硬编码，丢 marker 误判源 gap/误入 Starved | playout_controller.cpp:30; jitter_estimator.cpp:253 |
+| S9 | 会话韧性缺失：Degraded 终态无重连；判死阈值竞态（客户端 ~9s vs 服务端 5s reap，配置写 5 实际用 3）；无认证（heartbeat 凭 id 可劫持，注释自认）；Disconnect 不校验 owner；服务端连接无空闲超时/上限 | client_runtime.cpp:1360-1408; control_client.cpp:18; session_manager.cpp:149-153; control_server.cpp:547-561 |
+
+## 3. 目标设计（to-be）
+
+**目标函数：min T，约束 miss 率 ≤ 预算。**
+端到端延迟 = 采集块 + 编码 + pacing + OWD + T + 设备缓冲；OWD 不可控，自适应对象是 T 与自伤项。
+PCM/Opus 是用户选择（PCM=LAN 极致零转换，Opus=公网容错），**不做自适应码率**。
+
+六个机制（按依赖顺序）：
+
+1. **测量真实化**：修 C1-C6 与 S3（pacing 预分配缓冲池、每客户端独立队列、收包/生命周期分线程）。
+2. **miss 率闭环**：pull 侧实际 miss/PLC 事件作为反馈变量。超预算→快升；长干净窗→允许探底。
+   丢包与延迟解耦（S1）：loss→+1 槽降级为辅助信号（仅伴随抖动增长才抬 T）。
+3. **向下探测**：周期 −1 槽试探，miss 即弹回+冷却。代价至多一次 PLC 事件，换收敛到真最小。
+4. **抗丢包（零延迟代价优先）**：Opus inband FEC（LBRR 骑下一包，零额外延迟救前一包）；
+   PCM 无 FEC，丢包网仅 PLC（产品定位使然）。NACK/RTX 仅当 RTT<T 预算（LAN），需 pull 空洞有限等待；
+   对极限延迟目标 FEC 优先于 RTX。
+5. **弹性边界**：容量随 T 动态伸缩（重分配移出 RT）；直方图对数桶/加宽；摆率随容量缩放；
+   漂移估计 min-delay 滤波 + 设备时钟闭环（GetPosition/getTimestamp 接入）→ 误差界变小 → 地板降；
+   服务端控制面通告采集周期替代写死 10ms。
+6. **设备侧收口**：AAudio 按 xrun 自适应 setBufferSizeInFrames；WASAPI 已最小周期；
+   （可选深水区）process-loopback 采集破 ~10ms 引擎地板。
+
+## 4. 路线图（core + CLI）
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| P0 | 恶劣网络试验台 + laptop 重新部署 | 可重复注入丢包/乱序/时延坡道/突发/带宽收缩；e2e 链路恢复 |
+| P1 | 正确性修复 C1-C6（含 S3 发送侧清理） | ctest 全绿 + RT 契约审查 + LAN e2e 无回归 |
+| P2 | 丢包/延迟解耦 + Opus FEC（S1/S2） | 注入丢包下 T 不再棘轮钉死；FEC 救回孤立丢包；听感 |
+| P3 | miss 反馈 + 向下探测 + 弹性容量/直方图（S4/S5） | 干净网 T 收敛到真最小；损伤网 T 跟随且可回落；长跑收敛测试 |
+| P4 | 漂移加固 + 设备时钟闭环 + 采集周期通告（S6/S7/S8） | 地板下降；排队坡道下 FF 不失真 |
+| P5 | AAudio buffer 自适应；（可选）process-loopback | 设备侧延迟受控 |
+| P6 | 会话韧性：换流复位/重连/判死口径统一（S9 部分） | 网络波动不以整条重建终结 |
+
+公网安全（认证/加密/NAT/发现）是独立轨道，本战役不含（AGENT.md §12 非目标维持），
+但 P2 的 FEC 与 P6 的韧性为其预留协议空间。
+
+## 5. 实验室与工作约定
+
+- 双机：desktop（本机，server 或 client）↔ laptop（SSH `QU@192.168.111.111` LAN /
+  `192.168.120.183` WiFi，**必须 `-i ~/.ssh/aqua_lab_ed25519`**，远端 cmd.exe）。
+- laptop 工作目录 `C:\aqua`（**2026-11-17 晚核实为空目录，需重新部署 bin/logs/scripts**）。
+- 可闻测试前必须预告；用户驱动刺激（切歌/音量/设备），指挥 Agent 报步骤与计时、收两端日志分析；
+  异常即停、保全日志。每阶段 120s（手动切歌变体 60s×3）。
+- 构建：`cmake --preset windows-x64-debug` + ctest；Release 默认关 RT debug log。
+- 提交：一个主题一次提交，commit message 沿用仓库风格（中文、模块前缀）；**禁止 push**。
+
+## 6. 已拍板的决策（用户 2026-11-17 答复）
+
+- [x] 损伤注入方案：**自研 UDP 损伤代理**（repo 内测试工具，设计稿见 `design/udp_impair_proxy_spec.md`）
+- [x] LAN 端到端延迟目标：**arr2spk ≤ 25ms**（当前 ~29-30ms；P1-P4 达成，不动采集硬地板）
+- [x] 可闻掩盖预算：**≤ 1 次/分钟**（自适应环约束变量，向下探测的 miss 判据）
+- [x] 分支策略：**从 reflect 新建 `adaptive` 分支**，完成后合回
