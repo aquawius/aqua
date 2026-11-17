@@ -326,7 +326,7 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
     ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/BackwardReanchorNotSuppressed，
     冻结不动）；u64 DropToTarget 5 条 + 卡死隔离 + Resync 2 条绿。全量 ctest **760/760 ×3**，
     0 disabled；aqua_playout_tests 210 绿。T 不降。
-- **Phase 6（`2f43ce2`；e2e 待用户驱动）**：PI 接口预留 + diag surface 一次改净
+- **Phase 6（`2f43ce2`；带 trace e2e 通过，P1.1b 收口）**：PI 接口预留 + diag surface 一次改净
   + 验收矩阵。
   - **PI 接口预留（克制，不动 T/rate 行为）**：`rate_target_ms()` accessor（=target_packets×
     packet_ms，速率环设定值）；exact BL（`lead_frames()`=H−P）已是 StorePlaybackStage
@@ -351,8 +351,43 @@ DropToTarget，绿后取代 push-strand P0.6b/c（P0.6a 源/丢包分类永久�
       NormalThinLead/LateRateHigh/ClassicLateBurst/RealConsecutiveLateBurst/AStructuralLateBurst/
       BackwardReanchorNotSuppressed/RestartUnderrunRecovery。
   - 全量 ctest **761/761 ×3**（760 + PI 预留 1），0 disabled。
-  - **带 trace e2e（待用户驱动 stimulus + 出声 heads-up）**：长静默/设备切换/正常+快速切歌，
-    观测 scp.gap/sil、reanc（u64 应趋零）、conceal_loss、drop/resync、lead；对照 p11a 基线
-    （切歌自愈 96–232ms、conceal_loss 866、supp gate 0、capture 切设备 ~2.1s）。e2e 通过后
-    P1.1b 收口。**注：构建期 aqua_server_cli.exe 被运行中进程（PID 54500）占用无法重链接，
-    契约测试用现有 exe（Phase 6 未改 server 行为，有效）；干净全量重建需先停该 server。**
+  - **带 trace e2e 验收通过（2026-11-17，两机实验室：laptop 192.168.111.111 USB-LAN 有线
+    server/capture，desktop client/playback；53150 TCP+UDP；client `--jb-trace`，server
+    `--log-level info`）**。三段各 120s（按交接约定，非长静默/设备切换）：
+    ① 正常播放歌曲 10:42:40–10:44:59 ② 有间隔点击音量滑块 10:44:59–10:47:09
+    ③ 快速切换歌曲 10:47:09–10:49:36。stimulus 由用户驱动，出声前 heads-up。
+    - **逐段（po{} 快照差分；drop=po.drop_events，closs=conceal_loss）**：
+
+      | 段 | 快照数 | reanc Δ | drop Δ | resync Δ | closs Δ | 单快照 closs 峰值 | scp.sil=1 |
+      |---|---|---|---|---|---|---|---|
+      | ① 正常 | 113 | 0 | 1（startup） | 0 | 0 | 0 | 13/113 |
+      | ② 滑块 | 106 | 0 | 9 | 0 | 67 | 17 | 60/106 |
+      | ③ 快切 | 119 | 0 | 6 | 0 | 128 | 35 | 11/119 |
+
+    - **全程累计（末快照，u64 生产口径）**：`reanc=0/0/0`、`reanc_src=0/0/0`、`supp=0/0`、
+      **`po.drop_events=16` / `po.drop_frames=26523`**、`po.resync_events=0`、
+      `conceal_loss=217`、单快照 conceal_loss 峰值 **35**、`render_gap=0`、`fwd=0`、
+      `epoch=16`；client **0 warn/error/fatal**。server：cstate active 368 / quiescent 105 /
+      silent 7，`capgen=1`（本轮无 capture 设备切换），`disc_ev=132`，qst ticks 40516。
+    - **字段口径核对点（防 c_api/JNI 误读）**：末快照 `net.drop=0/0/0.0`、`dropinj=0` 是
+      **注入丢包率（T/D/R 口径，无 `--drop-audio-percent` 时为 0）**，与恢复信号
+      **`po.drop_events=16` / `po.drop_frames=26523`（DropToTarget 次数/帧数）不同口径**。
+      "16 次 / 26523 帧" 必须读 `po.drop_events`/`po.drop_frames`（c_api 27 字段、JNI/Kotlin
+      dropEvents/dropFrames），不可读 `net.drop`/`dsp.drop`。
+    - **resync=0 解释**：快速切歌保持 SSRC/generation 不变（源跳变 ≠ 流身份变更），
+      不触发 Resync，符合设计；恢复经 DropToTarget 落点 depth==T。
+    - **对照 p11a 基线**：reanc 20→**0**、reanc_src 11→**0/0/0**、supp 58/0→**0/0**、
+      conceal_loss 866→**217**（↓4×）、单快照 closs 峰值 95→**35**（latch 指纹 ~360/snapshot，
+      本轮无 latch）；切歌自愈 p11a 96–232ms → 本轮 DropToTarget 落点 lead≈tgt **≤1s 即时
+      constructive heal**（② 段末 lead==tgt==12ms，depth==T）。本轮三段不含设备切换，
+      p11a "capture 切设备 ~2.1s" 基线未被本规程触发。
+    - **听感**：用户双机分耳独立确认正常，延迟水平与 p11a 保持一致（perceptual PASS）。
+    - **证据**：`temp/p11b_client.log`（601668 行）/ `temp/s_p11b.log`（535 行，scp 自
+      laptop C:\aqua\logs\s_p11b.log）/ `temp/p11b_phases.txt`（段边界）；分析脚本
+      `temp/analyze_p11b.py`（po{} 差分 + scp 解析，已在 p11a 上复现基线校验）。
+      **temp/ 日志不入库。**
+    - **收口前重建核对**：旧 PID 54500（桌面 debug 残留 server）已停；干净全量重建
+      Debug，`aqua_server_cli.exe` 重链接成功（10:12:29，4,494,848 bytes，已部署 laptop
+      C:\aqua\bin）；全量 ctest **761/761 ×3**（92.79/92.48/93.53s），0 disabled，复确认。
+  - **P1.1b 正式收口**（6 阶段代码 + 带 trace 三段 e2e + 听感均通过）。下一步 P1.2
+    （PI 速率环 + T 地板 → 12ms），先出一页设计审过再写代码。
