@@ -1,9 +1,12 @@
 # P1.2 — PI 速率环 + T 地板（一页设计，v3 评审收敛稿）
 
-> 状态：**v3，P1.2d 落地修 §5 `drift_used` 恒 0 漏洞；审过再写代码**。上游契约：
-> `playback_p1_brief.md` §P1.2、`playback_redesign_proposal.md` §8.1/§8.3/§15.1。
+> 状态：**P1.2 正式 CLOSED（2026-11-17）**——P1.2a–f 全落地、ctest 792×3、正常+切歌两段 e2e
+> 通过、听感确认（见 §10 收口验收记录）。v3 曾修 P1.2d §5 `drift_used` 恒 0 漏洞；P1.2f（§5.1）
+> 修地板过保守（block 同源 + 400ppm cold bound + 10s 降档），arr2spk 48→29ms、T 12ms、dfloor 11ms。
+> 上游契约：`playback_p1_brief.md` §P1.2、`playback_redesign_proposal.md` §8.1/§8.3/§15.1。
 > 前置：P1.1b 已收口（`393ecc9`/`f2c9433`，u64 Recover + exact BL=H−P 已是速率环输入）。
 > v1=`adee27d`，v2 修 Conceal/Starved 矛盾。原则：每阶段红→绿、单独提交、全量 ctest ×3；先仿真扫参再上实机。
+> **下一步 P1.3（协议 v4 capture_block_frames）约束见 §10.5——采集块 vs 到达批粒度，取小不抽空。**
 
 ## 0. 目标与不改
 
@@ -263,3 +266,87 @@ drift=0.2%（>新 bound），18/34/16 期望**仍正确**，原子保留 + 注�
 **实测口径纠正（回同行）**：p11b 末态 `tail_p99=1.00ms`（非 14–15ms，那是 lead 6–7 槽
 =12–14ms）；`arr2spk` 稳态 ~29.7ms（范围 7–36.5ms，32.3ms 是段峰值）；`gap_p99=3.0ms`、
 `tgt=6 槽=12ms`、`po.ratio≈1.00000`。已据实写入 §1，避免地板/抖动项按错口径估算。
+
+## 10. P1.2 收口（验收记录，2026-11-17 正式 CLOSED）
+
+**P1.2a–f 全部落地，全量 ctest 792/792 ×3，0 disabled，两段 e2e 通过 + 听感确认。**
+
+| 阶段 | commit | 内容 | ctest |
+|---|---|---|---|
+| 设计 v1→v2 | adee27d→8450f23 | 同行 3 修正（TC=2/Kp、两档+30s 降档、no_content 冻结） | — |
+| P1.2a | 57b13a9 | BL_ewma（τ=75ms）+ 仿真骨架，纯 P 行为不变 | 765×3 |
+| P1.2b | fbdafdd | PI（Ki=Kp²/4 ζ=1）+ anti-windup + state 门控，PI 退役 deadband | 771×3 |
+| P1.2c | 0b6db59 | 漂移 FF（RateAnchor 60s EWMA，drift_valid 严格，跳源 gap/静默） | 780×3 |
+| P1.2d | 2e84f97 | T 地板漂移项（TC=10s 两档+30s 降档），修 `drift_used≡0` bug | 786×3 |
+| P1.2e | c62cbce | diag 一次改净（po+5 字段，FIELD_COUNT 27→32）+ 三段 e2e | 786×3 |
+| P1.2f | a380e7b | 地板去保守（block 同源 gap_p99 + cold_bound 400ppm + 10s 地板驱动降档，u64） | 792×3 |
+
+### 10.1 P1.2e 三段 e2e（修复前基线，暴露方向问题）
+
+正常/滑块/快切各 120s。**恢复门全绿**（reanc=0/resync=0、dropΔ11≤16、closs81≤217 无 latch、
+双机 0 warn/error），但 **T 顶 34ms（冷档）、arr2spk 均值 47.7/末 48.9ms（vs p11b ~29.7，+18ms）**。
+根因：drift_floor block 写死 10ms（几何地板用实测 3ms）+ cold_bound 2000ppm 过保守 → 由 P1.2f 修。
+
+### 10.2 P1.2f 正常短 e2e（p12f，19:56:52–19:59:56，150 快照）
+
+T 起步 22ms → **按 10s/槽降到 12ms**（`11→10→9→8→7→6` 槽，19:56:52→19:57:37，~45s）。
+**整个降档 drift_ok=false（冷档），dfloor 恒 11ms**（400ppm×10s=4 + packet2 + 实测 block3 + margin2）
+——T 在 drift_valid 之前就落到地板，证明 #1/#2 load-bearing。drift_ok 首次 true @19:57:52。
+
+| 指标 | p12e（修复前） | **p12f 正常** | p11b 基线 |
+|---|---|---|---|
+| T 稳态 | 32–34ms | **12ms**（min12/max22/mean13.4） | 12ms |
+| arr2spk 均值/末 | 47.7/48.9 | **30.5/29.1** | ~29.7 |
+| dfloor 冷档 | 34ms | **11ms**（max11） | — |
+| reanc/resync | 0/0 | **0/0** | 0/0 |
+| conceal_loss | 81 | **8**（单快照增量 8，无 latch） | 217 |
+| drop | 24 | **1**（仅起步） | 16 |
+| 客户端 warn/error/fatal | 0 | **0** | 0 |
+
+### 10.3 P1.2f 切歌短 e2e（p12fsw，T0=20:29:00，A/B/C 各 60s，capture trace）
+
+A 正常 60s → B 每 3–5s 快切 60s → C 停切 60s。**验证"切歌反弹再降落"——现在根本不复弹到 34。**
+
+| 段 | T(min/max/mean) | dfloor max | arr2spk(mean/末) | reanc/resync | dropΔ | clossΔ(单快照最大) |
+|---|---|---|---|---|---|---|
+| A 正常 | 12/22/16.3 | 11.0 | 32.9/28.7 | 0/0 | 1(起步) | 0(0) |
+| **B 快切** | **12/12/12** | **11.4** | **29.5/29.6** | 0/0 | 0 | 13(**9**) |
+| **C 停切** | **12/12/12** | 11.0 | 28.5/30.1 | 0/0 | 3 | 1(1) |
+
+- **dfloor 全程 max 11.4ms，从未到 34**；**T 快切中/后从未回弹**（直接钉 12，比"短暂回升再降"更好）。
+- **drift_ok/dfloor 时间线（决定性证明）**：20:30:01 false→true（A 满 60s 窗）；20:30:41 true→false
+  （B 快切重置漂移窗）；20:32:42 false→true（停切后满 60s 连续窗恢复）。**整个 false 期
+  （20:30:41→20:32:42，~121s 横跨 B+C）dfloor 恒 11.0ms、T 恒 12.0ms**——p12e 此处会弹回 34。
+- reanc=0/resync=0（切歌≠SSRC，capgen=1）；无 latch（closs 单快照最大增量 9，指纹 ~360）；
+  恢复经 DropToTarget（drop 共 4：起步 1 + C 段 3），epoch 推进而 reanc 不动。
+- **capture trace 记录切歌动作**：48 次 `data discontinuity (96 frames follow)`、disc_ev=48、
+  scb=157、ring skip=0、cu_reset=1（起步良性）。客户端 0 warn/error/fatal；服务端 2 条 warning
+  均杀客户端后心跳收尾（20:32:57/59），非运行期缺陷。
+- 日志：temp/p12f_client.log + temp/p12fsw_client.log（53.9MB）+ temp/s_p12fsw.log（43.2MB trace）
+  + stdout 副本 + phases.txt；分析器 temp/analyze_p11b.py（--latency/--p1/--p2/--p3）。
+
+### 10.4 听感与收口判定
+
+**用户分耳（laptop 源 / desktop 回放）确认：正常段延迟回 p11b；快切段"连续、切换干净、质量很好"；
+停切段平稳。听感与数据一致 → P1.2 正式 CLOSED（2026-11-17）。**
+
+**LAN 延迟地板结论**：`arr2spk ≈ T(12) + endpoint(10.5) + callback(7) ≈ 29.5ms`。T 已近地板
+（dfloor≈10–11，几何地板 10），再往下只能省 1–2ms；**下一档是输出侧（WASAPI endpoint padding +
+callback 周期），属设备/后端能力，非速率环能动**。LAN 上"延迟最低"大致 ~28–30ms。LAN 网络延迟
+可忽略（T 是缓冲不是网络）；WiFi 更大抖动留 P1.4 实测数据定阈值。
+
+### 10.5 P1.3 约束（写死，进 P1.3 设计前必须遵守）
+
+**核心风险：服务端 `capture_block_frames` 通告的是"采集块"（`pkt=480`=10ms），不是客户端
+`gap_p99` 的"到达批粒度"（3ms）。** P1.2f 用 3ms 实测把 T 拉回 12ms；若 P1.3 客户端把通告的
+480（10ms）直接当地板 block，地板会从 11ms **抬回 18ms**、T 回 18ms、arr2spk 回 ~36ms——
+**刚修好的延迟又丢**。P1.3 必须：
+
+1. **协议明确 `capture_block_frames` 语义 = 采集块大小**，并同时考虑"采集块"与"到达批粒度"两个量
+   （一个采集块在 PCM 上切 2–3 个包、Opus 上 1 个包；到达批粒度是切片后的节奏）。
+2. **客户端做"实测/通告取小且不抽空"校验**：`block = min(announced, measured_gap_p99)` 或按
+   "块内包数/切包节奏"折算；**保留 3ms 实测路径作兜底**。绝不让 480（10ms）通告直接抬地板。
+3. **e2e 对照 P1.2f**：T 不得高于 12–13ms、arr2spk 不得高于 ~30ms（否则通告值口径错，回退实测）。
+4. **server/C API/Android 同步**；**不改变 P1.1b 状态机 / P0.6a 分类**。
+
+P1.3 设计先行（审过再写代码），把上述语义与取小校验写进协议 v4 设计稿。
