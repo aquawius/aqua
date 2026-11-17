@@ -397,6 +397,9 @@ public:
     {
         return store_->has_u64_media();
     }
+    // P1.2c：源时钟漂移前馈（比例；源快于设备为正）。读 tracker 快照，invalid/未播种 → 0
+    //（PI 独自扛）。StorePlaybackStage 的 u64 分支喂之前再 clamp ±max_ratio；u16 不读。
+    [[nodiscard]] double source_drift() const noexcept;
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {

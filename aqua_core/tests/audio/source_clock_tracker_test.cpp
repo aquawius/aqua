@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 
 namespace {
@@ -217,6 +218,117 @@ TEST(SourceClockTrackerTest, LateOrReorderedPacketDoesNotRegressExactMedia)
     t.publish(0, 0, 0, 0);
     EXPECT_EQ(t.snapshot().exact_source_media, 6u * kF);
     EXPECT_EQ(t.snapshot().frontier_media, 6u);
+}
+
+// ---- P1.2c 漂移前馈估计：连续窗 Δexact_media/Δarrival → 60s EWMA ----
+
+// 注入漂移的连续流：packet i → seq=start_seq+i，ts=start_ts+round(i×F×(1+drift))，
+// arrival=start_arrival+i×2ms。i=0 即锚点包本身（媒体偏移 0）。
+void feed_drift(SourceClockTracker& t, std::uint64_t start_seq, std::uint32_t start_ts,
+    std::int64_t start_arrival_ns, int n, double drift, std::uint32_t ssrc = kSsrcA)
+{
+    for (int i = 0; i < n; ++i) {
+        const auto off = static_cast<std::uint32_t>(
+            std::llround(static_cast<double>(i) * kF * (1.0 + drift)));
+        t.observe(start_seq + static_cast<std::uint64_t>(i),
+            static_cast<std::uint32_t>(start_ts + off), ssrc,
+            start_arrival_ns + static_cast<std::int64_t>(i) * kPktNs);
+    }
+}
+
+// +0.2% 注入 60s 连续 → drift_valid，drift_ppm 收敛到 2000±400（±0.04%），符号为正。
+TEST(SourceClockTrackerTest, DriftConvergesToInjectedOffsetWithin004Percent)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.002); // 30000×2ms = 60s
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid);
+    EXPECT_NEAR(s.drift_ppm, 2000.0, 400.0);
+    EXPECT_GT(s.drift_ppm, 0.0) << "源快于设备 → 正漂移";
+}
+
+// 源慢于设备 → 负漂移（drift_ff 同号 → ratio<1，播放放慢）。
+TEST(SourceClockTrackerTest, DriftIsNegativeWhenSourceSlowerThanDevice)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, -0.002);
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid);
+    EXPECT_NEAR(s.drift_ppm, -2000.0, 400.0);
+    EXPECT_LT(s.drift_ppm, 0.0);
+}
+
+// 冷启动：<1s 未播种 → ppm=0/invalid；已播种但连续窗 <60s → 仍 invalid。
+TEST(SourceClockTrackerTest, ColdStartDriftInvalidUntilContinuousWindowMatures)
+{
+    SourceClockTracker early(kRate, kF);
+    feed_drift(early, 0, 1000, 0, 100, 0.002); // 200ms < 1s 播种窗
+    early.publish(0, 0, 0, 0);
+    EXPECT_FALSE(early.snapshot().drift_valid);
+    EXPECT_EQ(early.snapshot().drift_ppm, 0.0) << "未播种 → 0";
+
+    SourceClockTracker warm(kRate, kF);
+    feed_drift(warm, 0, 1000, 0, 1000, 0.002); // 2s：已播种但窗 < 60s
+    warm.publish(0, 0, 0, 0);
+    EXPECT_FALSE(warm.snapshot().drift_valid) << "连续窗不足 60s 不得 valid";
+}
+
+// 源 gap（切歌虚拟跳变）：立即失效 + 重播种锚点到 gap 后沿；续 60s 重新收敛，不被跳变污染。
+TEST(SourceClockTrackerTest, SourceGapReseedsAnchorWithoutPollutingDrift)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.002);
+    t.publish(0, 0, 0, 0);
+    ASSERT_TRUE(t.snapshot().drift_valid);
+    ASSERT_NEAR(t.snapshot().drift_ppm, 2000.0, 400.0);
+    // marker + seq 虚拟跳 5000 槽（ts 跳 5000×F），arrival 仅前进 2 拍 → 源 gap。
+    const auto ts0 = static_cast<std::uint32_t>(1000 + std::llround(30000.0 * kF * 1.002));
+    const std::int64_t arr0 = 30000 * kPktNs; // 60s
+    const std::uint32_t ts_gap = ts0 + 5000 * kF;
+    t.note_marker(ts_gap, kSsrcA, arr0 + kPktNs);
+    t.observe(35000, ts_gap, kSsrcA, arr0 + 2 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    auto s = t.snapshot();
+    EXPECT_EQ(s.gap_cause, GapCause::Source);
+    EXPECT_FALSE(s.drift_valid) << "源 gap 立即失效 FF";
+    EXPECT_EQ(s.drift_ppm, 0.0) << "重播种清空估计（虚拟跳变不入窗）";
+    EXPECT_EQ(s.rate_anchor.media, s.exact_source_media) << "锚点重播种到 gap 后沿";
+    // gap 后续 60s 连续 +0.2%：重新收敛到 2000，证明跳变未污染。
+    feed_drift(t, 35000, ts_gap, arr0 + 2 * kPktNs, 30001, 0.002);
+    t.publish(0, 0, 0, 0);
+    s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid);
+    EXPECT_NEAR(s.drift_ppm, 2000.0, 400.0) << "源 gap 不污染漂移估计";
+}
+
+// marker 静默：暂停累积，FF 立即失效（静默 span 不计入连续窗）。
+TEST(SourceClockTrackerTest, MarkerSilencePausesDriftFeedforward)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.002);
+    t.publish(0, 0, 0, 0);
+    ASSERT_TRUE(t.snapshot().drift_valid);
+    t.note_marker(1000 + 30001 * kF, kSsrcA, 30001 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    EXPECT_TRUE(t.snapshot().source_silence);
+    EXPECT_FALSE(t.snapshot().drift_valid) << "静默期 FF 失效";
+}
+
+// generation 切换（SSRC 变化）：漂移估计器重置（valid=false，ppm=0）。
+TEST(SourceClockTrackerTest, SsrcChangeResetsDriftEstimator)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.002, kSsrcA);
+    t.publish(0, 0, 0, 0);
+    ASSERT_TRUE(t.snapshot().drift_valid);
+    t.observe(0, 5000, kSsrcB, 61'000'000'000ull);
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_EQ(s.generation, 1u);
+    EXPECT_FALSE(s.drift_valid);
+    EXPECT_EQ(s.drift_ppm, 0.0);
 }
 
 } // namespace

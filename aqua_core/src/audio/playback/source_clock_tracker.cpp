@@ -1,6 +1,18 @@
 #include "aqua/audio/playback/source_clock_tracker.h"
 
+#include <cmath>
+
 namespace aqua::audio {
+
+namespace {
+
+// P1.2c 漂移前馈（设计 §4）：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
+constexpr double kDriftTauMs = 60000.0; // EWMA 时间常数 60s
+constexpr std::int64_t kDriftSeedWindowNs = 1'000'000'000; // ≥1s 才播种（整数量化噪声可忽略）
+constexpr std::int64_t kDriftValidWindowNs = 60'000'000'000; // 连续窗 ≥60s 才 valid
+constexpr std::uint64_t kDriftMinSamples = 256; // 样本足够下限
+
+} // namespace
 
 SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz,
     std::uint32_t frame_count) noexcept
@@ -54,6 +66,55 @@ void SourceClockTracker::reset_stream_state() noexcept
     rate_anchor_.nominal_rate_hz = nominal_rate_hz_;
     latest_gap_ = LatestGap { };
     gap_cause_ = GapCause::Unknown;
+    have_drift_ = false;
+    drift_ewma_ = 0.0;
+    drift_ppm_ = 0.0;
+    drift_valid_ = false;
+    drift_sample_count_ = 0;
+    drift_last_ns_ = 0;
+    drift_reseed_pending_ = false;
+}
+
+void SourceClockTracker::reseed_drift_anchor(std::uint64_t media, std::int64_t arrival_ns) noexcept
+{
+    rate_anchor_ = RateAnchor { media, arrival_ns, nominal_rate_hz_, true };
+    have_drift_ = false;
+    drift_ewma_ = 0.0;
+    drift_ppm_ = 0.0;
+    drift_valid_ = false;
+    drift_sample_count_ = 0;
+    drift_last_ns_ = arrival_ns;
+    drift_reseed_pending_ = false;
+}
+
+void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_ns) noexcept
+{
+    const std::int64_t dt_ns = arrival_ns - rate_anchor_.arrival_ns;
+    if (dt_ns <= 0 || media < rate_anchor_.media) {
+        return; // 无时间推进 / 媒体回退（不估）
+    }
+    ++drift_sample_count_;
+    // 连续窗平均源率：Δexact_media/Δarrival（帧/秒）。固定锚点 → 长基线平均，量化误差随窗衰减。
+    const double source_rate = static_cast<double>(media - rate_anchor_.media)
+        / static_cast<double>(dt_ns) * 1e9;
+    const double window_drift = source_rate / static_cast<double>(nominal_rate_hz_) - 1.0;
+    if (!have_drift_) {
+        // 窗 ≥1s 才播种：此时整数量化（≤0.5 帧）相对误差可忽略，EWMA 从可信值起步，
+        // 避免从 0 起步需 ~1.6τ 才收敛到 ±0.04%（60s 内达不到）。
+        if (dt_ns >= kDriftSeedWindowNs) {
+            drift_ewma_ = window_drift;
+            have_drift_ = true;
+        }
+    } else {
+        const double sample_dt_ms = static_cast<double>(arrival_ns - drift_last_ns_) / 1e6;
+        const double alpha = 1.0 - std::exp(-sample_dt_ms / kDriftTauMs);
+        drift_ewma_ += alpha * (window_drift - drift_ewma_);
+    }
+    drift_last_ns_ = arrival_ns;
+    drift_ppm_ = have_drift_ ? drift_ewma_ * 1e6 : 0.0;
+    // valid：已播种 + 连续窗 ≥60s + 样本足够。任何源 gap/静默都重播种 → 窗重置 → 此处 false。
+    drift_valid_ = have_drift_ && dt_ns >= kDriftValidWindowNs
+        && drift_sample_count_ >= kDriftMinSamples;
 }
 
 void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t timestamp,
@@ -74,12 +135,15 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
 
     const bool advances = !have_prev_seq_ || media_sequence > prev_max_seq_;
     if (advances) {
+        const bool first_advance = !have_prev_seq_;
+        bool source_gap = false;
         // gap 分类（单一 GapCause）：跳变前有 marker → Source，否则 Network。
         if (have_prev_seq_ && media_sequence > prev_max_seq_ + 1) {
             const std::uint64_t seq_gap = media_sequence - prev_max_seq_;
             const GapCause cause = marker_pending_ ? GapCause::Source : GapCause::Network;
             latest_gap_ = LatestGap { prev_max_seq_, seq_gap - 1, cause, true };
             gap_cause_ = cause;
+            source_gap = cause == GapCause::Source;
         } else {
             gap_cause_ = GapCause::Unknown; // 连续，无 gap
         }
@@ -94,12 +158,18 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         have_prev_seq_ = true;
         marker_pending_ = false; // 内容消费 marker 标志
         source_silence_ = false; // 内容恢复清源静默
+        // P1.2c 漂移窗：首包 / 源 gap（虚拟跳变虚增 Δmedia）/ 静默恢复 → 重播种锚点；
+        // 否则连续累积。网络 gap（ts/arrival 成比例跳过）不污染源率，窗保持连续。
+        if (first_advance || source_gap || drift_reseed_pending_) {
+            reseed_drift_anchor(exact_source_media_, arrival_ns);
+        } else {
+            update_drift(exact_source_media_, arrival_ns);
+        }
     }
 
     if (!have_first_) {
         have_first_ = true;
         current_ssrc_ = ssrc;
-        rate_anchor_ = RateAnchor { exact_source_media_, arrival_ns, nominal_rate_hz_, true };
     }
 }
 
@@ -111,6 +181,9 @@ void SourceClockTracker::note_marker(std::uint32_t timestamp, std::uint32_t ssrc
     }
     marker_pending_ = true;
     source_silence_ = true;
+    // P1.2c：源静默暂停漂移累积（FF 立即失效），下一内容包重播种锚点（静默 span 不计入窗）。
+    drift_valid_ = false;
+    drift_reseed_pending_ = true;
     const std::uint64_t ext = unwrap_ts(timestamp);
     marker_media_ = have_base_ && ext >= base_ts_ext_ ? ext - base_ts_ext_ : 0;
     marker_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
@@ -128,6 +201,8 @@ void SourceClockTracker::publish(std::uint64_t playhead_media, std::uint32_t pla
     s.frontier_arrival_ns = frontier_arrival_ns_;
     s.exact_source_media = exact_source_media_;
     s.rate_anchor = rate_anchor_;
+    s.drift_ppm = drift_ppm_;
+    s.drift_valid = drift_valid_;
     s.playhead_media = playhead_media;
     s.playhead_offset = playhead_offset;
     s.marker_media = marker_media_;

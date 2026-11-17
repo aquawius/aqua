@@ -49,7 +49,9 @@ struct SourceClockSnapshot {
     std::uint64_t frontier_media = 0; // 已见最大媒体序号（frame_index，槽量化）
     std::uint64_t frontier_arrival_ns = 0; // 前沿到达时刻
     std::uint64_t exact_source_media = 0; // ext_ts − base（采样帧精确，余数=sub-slot）
-    RateAnchor rate_anchor;
+    RateAnchor rate_anchor; // 连续漂移窗起点（首包/源 gap/静默恢复重播种）
+    double drift_ppm = 0.0; // P1.2c 源时钟漂移前馈（ppm；源快于设备为正，源慢为负）
+    bool drift_valid = false; // 连续无 source gap ≥60s EWMA 且样本足够；false → 消费方 FF=0
     std::uint64_t playhead_media = 0; // 接线层填：controller play_sequence × F（P1.0b 槽量化）
     std::uint32_t playhead_offset = 0; // P1.1a 发布精确亚槽偏移；P1.0b 恒 0
     std::uint64_t marker_media = 0; // 最近 marker 的源媒体位置
@@ -91,6 +93,10 @@ private:
     // 32 位 ts 半窗展开（与 FrameAssembler 同算法）；基准只前进。
     [[nodiscard]] std::uint64_t unwrap_ts(std::uint32_t raw) noexcept;
     void reset_stream_state() noexcept;
+    // P1.2c 漂移窗：重播种锚点（首包/源 gap/静默恢复），清空 EWMA 与 valid。
+    void reseed_drift_anchor(std::uint64_t media, std::int64_t arrival_ns) noexcept;
+    // P1.2c 漂移窗：连续累积一拍（Δexact_media/Δarrival → 60s EWMA），更新 valid。
+    void update_drift(std::uint64_t media, std::int64_t arrival_ns) noexcept;
 
     const std::uint32_t nominal_rate_hz_;
     const std::uint32_t frame_count_;
@@ -115,6 +121,15 @@ private:
     RateAnchor rate_anchor_;
     LatestGap latest_gap_;
     GapCause gap_cause_ = GapCause::Unknown;
+
+    // ---- P1.2c 漂移前馈估计（push strand 独占；锚点=rate_anchor_，连续窗起点）----
+    bool have_drift_ = false; // EWMA 已播种（连续窗 ≥1s 后，避开整数量化噪声）
+    double drift_ewma_ = 0.0; // 漂移比例 EWMA（τ=60s；drift = source_rate/nominal − 1）
+    double drift_ppm_ = 0.0; // drift_ewma_ × 1e6（未播种时 0）
+    bool drift_valid_ = false; // 连续无 source gap ≥60s 且样本足够
+    std::uint64_t drift_sample_count_ = 0; // 连续窗内累积样本数
+    std::int64_t drift_last_ns_ = 0; // 上一累积样本到达（EWMA alpha 用相邻间隔）
+    bool drift_reseed_pending_ = false; // marker 静默置位：下一内容包重播种锚点
 
     // ---- double buffer 发布（push 写 inactive，原子翻 index；任意线程读 active）----
     std::array<SourceClockSnapshot, 2> buffers_ { };

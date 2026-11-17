@@ -1897,3 +1897,30 @@ TEST(PlayoutControllerTest, RateTargetMsExposesSettingValue)
     // exact BL 输入接口存在（lead_frames=H−P）；PI 控制律 P1.2 才实现，此处仅接口预留。
     EXPECT_EQ(c->lead_frames(), 0u);
 }
+
+// P1.2c：source_drift() 读 tracker 快照——冷启动/静默 invalid→0（FF=0，PI 独自扛），
+// valid→漂移比例（ppm×1e-6）。u64 分支消费，u16 不读。
+TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
+{
+    SourceClockTracker tracker(48000, 96);
+    PlayoutPolicyConfig policy;
+    auto created = PlayoutController::create(32, 8, 4, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    EXPECT_EQ(c.source_drift(), 0.0) << "无 tracker → 0";
+    c.set_source_clock(&tracker);
+    EXPECT_EQ(c.source_drift(), 0.0) << "冷启动 invalid → 0";
+    // 注入 +0.2% 连续 60s → drift_valid。
+    for (int i = 0; i <= 30000; ++i) {
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.002));
+        tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
+            static_cast<std::int64_t>(i) * 2'000'000);
+    }
+    tracker.publish(0, 0, 0, 0);
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    EXPECT_NEAR(c.source_drift(), 0.002, 0.0004) << "valid → 漂移比例";
+    // 源静默 → invalid → FF=0。
+    tracker.note_marker(1000u + 30001u * 96u, 0x1u, 30001ll * 2'000'000);
+    tracker.publish(0, 0, 0, 0);
+    EXPECT_EQ(c.source_drift(), 0.0) << "静默 invalid → FF=0";
+}

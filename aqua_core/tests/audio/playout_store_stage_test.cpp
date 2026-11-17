@@ -8,6 +8,8 @@
 
 #include "aqua/audio/playback/playout_store_stage.h"
 
+#include "aqua/audio/playback/source_clock_tracker.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
+using aqua::audio::SourceClockTracker;
 using aqua::audio::StorePlaybackConfig;
 using aqua::audio::StorePlaybackStage;
 
@@ -256,6 +259,81 @@ TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
         const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
         EXPECT_EQ(r.frames_filled, 512u) << "u64 PI 路径每拍交付 k 帧";
         EXPECT_TRUE(std::isfinite(stage.last_ratio())) << "ratio 必须有限";
+    }
+    EXPECT_EQ(stage.scratch_overflows(), 0u);
+}
+
+// P1.2c：u16 纯 P 不接 FF。即便 tracker 有 valid 漂移（+0.2%），u16 路径（3 参 update，
+// 无 drift_ff 形参）ratio 仍≈1（no_content neutral lead）；若误接 FF 会被推离 1.0 达 0.002。
+TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
+{
+    SourceClockTracker tracker(48000, 96);
+    for (int i = 0; i <= 30000; ++i) { // +0.2% 连续 60s → valid
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.002));
+        tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
+            static_cast<std::int64_t>(i) * 2'000'000);
+    }
+    tracker.publish(0, 0, 0, 0);
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 3 * 3.6458333333333335;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    c.set_source_clock(&tracker);
+    // 不喂内容 → no_content → u16 纯 P neutral lead。
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(c, config_for(true, 336)));
+    std::vector<std::byte> out(static_cast<std::size_t>(336) * kFrameBytes);
+    for (int i = 0; i < 50; ++i) {
+        (void)stage.pull(out, static_cast<std::uint64_t>(i) * 7'000'000ull);
+    }
+    EXPECT_FALSE(c.has_u64_media());
+    EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "u16 纯 P：漂移前馈不得泄漏";
+}
+
+// P1.2c：u64 分支喂 drift_ff，喂之前 clamp ±max_ratio。注入 +5%（远超 1%）异常估计，
+// ratio 仍被限在 ±max_ratio，不被顶死；每拍交付 k 帧、有限、不回退。
+TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
+{
+    SourceClockTracker tracker(48000, 96);
+    for (int i = 0; i <= 30000; ++i) { // +5% 连续 60s → valid（异常大估计）
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.05));
+        tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
+            static_cast<std::int64_t>(i) * 2'000'000);
+    }
+    tracker.publish(0, 0, 0, 0);
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    ASSERT_GT(tracker.snapshot().drift_ppm, 10000.0) << "估计须超 max_ratio(ppm) 才考验 clamp";
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    c.set_source_clock(&tracker);
+    for (std::uint64_t seq = 0; seq < 16; ++seq) {
+        const auto payload = payload_for(seq);
+        const auto mf = seq * kFrameCount;
+        ASSERT_EQ(c.push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload, seq * 3'645'833ull),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    ASSERT_TRUE(c.has_u64_media());
+    EXPECT_NEAR(c.source_drift(), 0.05, 0.005) << "原始估计 5%（clamp 前）";
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(c, config_for(true, 512)));
+    std::vector<std::byte> out(512 * kFrameBytes);
+    for (int i = 0; i < 8; ++i) {
+        const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
+        EXPECT_EQ(r.frames_filled, 512u);
+        EXPECT_TRUE(std::isfinite(stage.last_ratio()));
+        EXPECT_LE(std::abs(stage.last_ratio() - 1.0), 0.01 + 1e-9)
+            << "clamp ±max_ratio：异常估计不得顶死 ratio";
     }
     EXPECT_EQ(stage.scratch_overflows(), 0u);
 }

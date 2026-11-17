@@ -906,6 +906,18 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     return current_slot_kind_;
 }
 
+double PlayoutController::source_drift() const noexcept
+{
+    if (source_clock_ == nullptr) {
+        return 0.0;
+    }
+    const auto sc = source_clock_->snapshot();
+    if (!sc.valid || !sc.drift_valid) {
+        return 0.0; // 冷启动 / 源 gap / 静默：FF=0，PI 独自扛
+    }
+    return sc.drift_ppm * 1e-6;
+}
+
 PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     std::uint64_t now_ns) noexcept
 {

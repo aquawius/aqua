@@ -121,8 +121,8 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         last_pull_ = std::chrono::steady_clock::time_point { };
         was_no_content_ = no_content;
     }
-    // P1.2b u64 门控：u64 走 PI + state 门控（drift_ff=0，FF 估计 P1.2c 接入）；
-    // u16 退回纯 P + P0.7 neutral lead（七条冻结边界不动）。has_u64_media 是动态标志
+    // P1.2c u64 门控：u64 走 PI + 漂移前馈 + state 门控；u16 退回纯 P + P0.7 neutral lead
+    // （七条冻结边界不动，FF 不接 u16——u16 无 exact media）。has_u64_media 是动态标志
     // （首个 u64 push 置位），故每拍判定，不能在 configure 时静态门控。
     double ratio;
     if (controller_->has_u64_media()) {
@@ -131,7 +131,10 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         const RateLoopState ls = no_content
             ? RateLoopState::Freeze
             : rate_loop_state_for(controller_->state());
-        ratio = actuator_.update(lead_ms, target_ms, dt_ms, /*drift_ff=*/0.0, ls);
+        // 漂移前馈：source_drift() invalid→0；喂之前 clamp ±max_ratio，防一次异常估计顶死 ratio。
+        const double drift_ff = std::clamp(controller_->source_drift(),
+            -config_.actuator.max_ratio, config_.actuator.max_ratio);
+        ratio = actuator_.update(lead_ms, target_ms, dt_ms, drift_ff, ls);
     }
     else {
         const double effective_lead_ms = no_content ? target_ms : lead_ms;
