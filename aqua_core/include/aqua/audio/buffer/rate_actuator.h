@@ -23,6 +23,14 @@
 
 namespace aqua::audio {
 
+// P1.2b 速率环每拍的控制动作（由 StorePlaybackStage 从 PlayoutState 映射，u64-only）：
+//   Normal — Content/Conceal：PI 正常收敛。
+//   Freeze — Starved/Prebuffer/SourceSilence（hold/ratchet 拍）：冻结 bl_ewma 与 I，
+//            ratio 保持上一拍，不喂新 lead（修正 3：不再喂 target，避免静默结束首拍反向修正）。
+//   Reset  — DropToTarget/Resync/渲染断流：I=0、ratio=1、bl_ewma 重播种为落点 BL(=T)。
+// 用 actuator 本地枚举而非 PlayoutState，避免 buffer 层反向依赖 playback 层。
+enum class RateLoopState : std::uint8_t { Normal, Freeze, Reset };
+
 struct RateActuatorConfig {
     // 总开关（--jb-rate-control off 时退回纯离散水位控制）。
     bool enabled = true;
@@ -45,6 +53,12 @@ struct RateActuatorConfig {
     // 闭环时间常数（2/Kp≈10s）不拖慢响应。**0 = 关闭滤波**（退回原始 lead，u16 冻结用）。
     // 仅滤波，不改控制律（P1.2a 仍纯 P；积分/前馈 P1.2b/c）。
     double bl_ewma_tau_ms = 75.0;
+    // 积分增益 Ki（ms⁻²，P1.2b，仅 5 参 PI 路径用）。默认 1e-8 = Kp²/4，其中
+    // Kp=1/time_constant_ms=2e-4 → 临界阻尼 ζ=1，闭环重根 −Kp/2，环路 TC=2/Kp=10s，
+    // 无振荡。旧"PI 30s 振荡"是 Ki≈Kp²（ζ≈0.5）+ 饱和 windup，非积分本身。
+    // PI 路径**不用 deadband**（ewma 已压噪；只给 P 加 deadband 会让带内失去阻尼 →
+    // x''+Ki·x=0 无阻尼振荡，周期 2π/√Ki≈63s）。deadband_ms 仅 3 参纯 P（u16）用。
+    double ki_per_ms2 = 1e-8;
 };
 
 class RateActuator final {
@@ -58,13 +72,21 @@ public:
     // 每次 pull 调用一次。lead_ms / target_ms 是当前水位与目标（毫秒），
     // dt_ms 是距上次调用的时间（由调用方用单调时钟测得，必须 > 0）。
     // 返回播放速度倍率：1.0 = 不修正；>1 = 播快一点（消化多余缓冲）。
+    // 3 参 = 纯 P + BL_ewma（u16/legacy，冻结边界）；deadband 生效，无积分。
     double update(double lead_ms, double target_ms, double dt_ms) noexcept;
+    // 5 参 = PI + 漂移前馈 + BL_ewma + state 门控（u64-only，P1.2b）。
+    // drift_ff = 源时钟漂移前馈（慢变 60s，P1.2c 接入；P1.2b 恒 0，PI 独扛）。
+    // PI 用全误差 e=bl_ewma−T（无 deadband），Kp=1/tc，I+=Ki·e·dt（条件积分 anti-windup，
+    // |I|≤max_ratio）；ratio=1+clamp(drift_ff+Kp·e+I,±max_ratio)，slew 沿用。
+    double update(double lead_ms, double target_ms, double dt_ms, double drift_ff,
+        RateLoopState state) noexcept;
 
     void reset() noexcept
     {
         ratio_ = 1.0;
         bl_ewma_ = 0.0;
         have_bl_ = false;
+        integral_ = 0.0;
     }
 
     void set_config(const RateActuatorConfig& config) noexcept { config_ = config; }
@@ -74,12 +96,18 @@ public:
     [[nodiscard]] const RateActuatorConfig& config() const noexcept { return config_; }
     // 滤波后的水位（ms，P1.2a）：控制律的实际输入；诊断/仿真观测用。
     [[nodiscard]] double bl_ewma() const noexcept { return bl_ewma_; }
+    // 积分项（P1.2b，相对量）：稳态 → drift_true−drift_ff；诊断/仿真观测用。
+    [[nodiscard]] double integral() const noexcept { return integral_; }
 
 private:
+    // BL_ewma 一阶低通（首拍播种 lead，τ=0 退回原始 lead）；两条 update 路径共用。
+    void filter_bl(double lead_ms, double dt_ms) noexcept;
+
     RateActuatorConfig config_ { };
     double ratio_ = 1.0;
     double bl_ewma_ = 0.0;
     bool have_bl_ = false;
+    double integral_ = 0.0;
 };
 
 } // namespace aqua::audio

@@ -390,6 +390,13 @@ public:
     {
         return store_->media_frontier();
     }
+    // P1.2b：是否已收到 u64 exact-media 包（store 动态标志，首包 u64 push 后置位）。
+    // StorePlaybackStage 据此每拍门控速率环：u64 走 PI+前馈，u16 退回纯 P（冻结边界）。
+    // 不能在 configure 时静态判定——标志在首个 u64 push 才置位。
+    [[nodiscard]] bool has_u64_media() const noexcept
+    {
+        return store_->has_u64_media();
+    }
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
     {

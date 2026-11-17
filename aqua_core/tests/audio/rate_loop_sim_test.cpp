@@ -1,7 +1,10 @@
-// P1.2a 仿真骨架：被控对象 = 积分器 d(BL)/dt = drift − (ratio−1)，lead 测量带锯齿
-// （每包跳 F）+ 到达批次噪声。用来扫参 PI（P1.2b）与验证 BL_ewma 滤波（本阶段）。
-// 判据：BL_ewma 把锯齿压到 <1ms；纯 P 静态误差 = drift×tc（baseline，P1.2b 翻转）；
-// ewma 仅滤波、不改纯 P 稳态（行为不变）。
+// P1.2 速率环仿真骨架：被控对象 = 积分器 d(BL)/dt = drift − (ratio−1)，lead 测量带
+// 锯齿（每包跳 F）+ 到达批次噪声。P1.2a 验 BL_ewma 滤波 + 纯 P 静态误差 baseline；
+// P1.2b 验 PI 消静态误差（lead≈T）、临界阻尼无过冲/无 30s 振荡、anti-windup、state 门控。
+//
+// 控制律要点（PI 路径）：e=bl_ewma−T 全误差进 P 与 I（**PI 不再用 deadband**——
+// ewma 已压噪；若只给 P 加 deadband 而 I 积全误差，带内 P=0 失去阻尼 → x''+Ki·x=0
+// 无阻尼振荡，周期 2π/√Ki≈63s）。Kp=1/tc，Ki=Kp²/4（ζ=1，闭环重根 −Kp/2，TC=2/Kp=10s）。
 
 #include "aqua/audio/buffer/rate_actuator.h"
 
@@ -15,6 +18,7 @@ namespace {
 
 using aqua::audio::RateActuator;
 using aqua::audio::RateActuatorConfig;
+using aqua::audio::RateLoopState;
 
 constexpr double kDtMs = 7.0; // 一次 playback pull 约 7ms（桌面 callback）
 constexpr double kPacketMs = 2.0; // PCM 2ms，锯齿周期
@@ -22,44 +26,62 @@ constexpr double kPacketMs = 2.0; // PCM 2ms，锯齿周期
 struct SimResult {
     double final_bl = 0.0;
     double final_ratio = 1.0;
-    double min_bl = 0.0;
-    double bl_ewma_ripple = 0.0; // 后半程 bl_ewma 的 max−min（ms）
-    double lead_ripple = 0.0; // 后半程原始 lead 测量的 max−min（ms）
+    double min_bl = 0.0; // 后半程最小 BL
+    double min_bl_all = 0.0; // 全程最小 BL（抓瞬态 dip / underrun）
+    double max_bl = 0.0; // 全程最大 BL（抓过冲）
+    double bl_late_range = 0.0; // 后半程 BL max−min（抓持续振荡）
+    double bl_ewma_ripple = 0.0; // 后半程 bl_ewma max−min（ms）
+    double lead_ripple = 0.0; // 后半程原始 lead max−min（ms）
+    double max_abs_integral = 0.0; // 全程 |I| 峰值（anti-windup）
 };
 
 // 闭环仿真：actuator 看到带锯齿的 lead 测量，对象 BL 按积分器连续演化。
-// drift = 源率/设备率 − 1（负 = 源慢，lead 下降，抽空风险）。
+// drift = 源率/设备率 − 1（负 = 源慢，lead 下降，抽空风险）。pi=true 走 5 参 PI（u64），
+// false 走 3 参纯 P（u16/legacy）。drift_ff 前馈（P1.2b 恒 0，P1.2c 接入）。
 SimResult simulate(const RateActuatorConfig& cfg, double drift, double target_ms,
-    double duration_ms, double initial_bl, bool sawtooth)
+    double duration_ms, double initial_bl, bool sawtooth, bool pi = false,
+    double drift_ff = 0.0)
 {
     RateActuator act(cfg);
     double bl = initial_bl;
     double t = 0.0;
     SimResult r;
     r.min_bl = bl;
+    r.min_bl_all = bl;
+    r.max_bl = bl;
     double ewma_lo = 1e9, ewma_hi = -1e9, lead_lo = 1e9, lead_hi = -1e9;
+    double late_lo = 1e9, late_hi = -1e9;
     const double half = duration_ms * 0.5;
     while (t < duration_ms) {
-        // 锯齿：每 kPacketMs 从 −1ms  ramps 到 +1ms（pp 2ms ≈ F），模拟 lead 量化。
         const double ripple = sawtooth ? (std::fmod(t, kPacketMs) - 0.5 * kPacketMs) : 0.0;
         const double lead_meas = bl + ripple;
-        const double ratio = act.update(lead_meas, target_ms, kDtMs);
+        const double ratio = pi
+            ? act.update(lead_meas, target_ms, kDtMs, drift_ff, RateLoopState::Normal)
+            : act.update(lead_meas, target_ms, kDtMs);
         bl += (drift - (ratio - 1.0)) * kDtMs; // 积分器对象
         t += kDtMs;
+        r.min_bl_all = std::min(r.min_bl_all, bl);
+        r.max_bl = std::max(r.max_bl, bl);
+        r.max_abs_integral = std::max(r.max_abs_integral, std::abs(act.integral()));
         if (t >= half) {
             ewma_lo = std::min(ewma_lo, act.bl_ewma());
             ewma_hi = std::max(ewma_hi, act.bl_ewma());
             lead_lo = std::min(lead_lo, lead_meas);
             lead_hi = std::max(lead_hi, lead_meas);
+            late_lo = std::min(late_lo, bl);
+            late_hi = std::max(late_hi, bl);
             r.min_bl = std::min(r.min_bl, bl);
         }
     }
     r.final_bl = bl;
     r.final_ratio = act.ratio();
+    r.bl_late_range = late_hi - late_lo;
     r.bl_ewma_ripple = ewma_hi - ewma_lo;
     r.lead_ripple = lead_hi - lead_lo;
     return r;
 }
+
+// ---- P1.2a：BL_ewma 滤波 + 纯 P baseline（行为不变）----
 
 // BL_ewma 把 lead 锯齿压到 <1ms；τ=0（关闭滤波）作对照，证明滤波是 load-bearing。
 // 注：dt=7ms 对 2ms 锯齿采样会混叠，原始纹波约 1ms（非 2ms）；判据取"压到 <0.5ms
@@ -83,19 +105,17 @@ TEST(RateLoopSimTest, BlEwmaSmoothsSawtoothBelowOneMs)
 }
 
 // 纯 P 静态误差 = drift×tc（+deadband）：源慢 0.2%、tc=5s → lead 稳态低于 T 约 10–13ms。
-// 这是 T 被迫 ≥21ms 的根因，P1.2b 上积分后翻转此断言（lead≈T）。
+// 这是 T 被迫 ≥21ms 的根因；下面 PI 测试翻转此断言（lead≈T）。
 TEST(RateLoopSimTest, PurePStaticErrorEqualsDriftTimesTcBaseline)
 {
     RateActuatorConfig cfg;
     cfg.time_constant_ms = 5000.0;
     cfg.deadband_ms = 3.0;
     cfg.bl_ewma_tau_ms = 75.0;
-    // target 取 30ms 让 BL 保持正（不抽空），便于量静态误差。
     const auto r = simulate(cfg, /*drift=*/-0.002, /*target=*/30.0,
         /*duration=*/60000.0, /*initial_bl=*/30.0, /*sawtooth=*/false);
-    // 稳态 error = drift×tc − deadband = −10 − 3 = −13 → BL ≈ 30 − 13 = 17ms。
     EXPECT_NEAR(r.final_bl, 17.0, 2.0) << "纯 P 静态水位误差 ≈ drift×tc（+deadband）";
-    EXPECT_GE(30.0 - r.final_bl, 8.0) << "0.2% 漂移下 lead 稳态低于 T ≥8ms（T 降不到 12ms 的根因）";
+    EXPECT_GE(30.0 - r.final_bl, 8.0) << "0.2% 漂移下 lead 稳态低于 T ≥8ms";
     EXPECT_NEAR(r.final_ratio, 1.0 - 0.002, 0.0005) << "稳态 ratio−1 = drift";
 }
 
@@ -117,13 +137,95 @@ TEST(RateLoopSimTest, BlEwmaPreservesPurePSteadyState)
 TEST(RateLoopSimTest, BlEwmaSeedsOnFirstCall)
 {
     RateActuator act; // τ=75
-    const double ratio = act.update(/*lead=*/25.0, /*target=*/12.0, kDtMs);
+    (void)act.update(/*lead=*/25.0, /*target=*/12.0, kDtMs);
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 25.0) << "首拍 bl_ewma 播种为 lead，无启动滞后";
-    (void)ratio;
     act.reset();
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 0.0) << "reset 清 ewma";
     (void)act.update(/*lead=*/8.0, /*target=*/12.0, kDtMs);
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 8.0) << "reset 后重新播种";
+}
+
+// ---- P1.2b：PI 消静态误差 + 临界阻尼 + anti-windup ----
+
+// 0.2% 源慢：纯 P 在 T=12ms 抽空（lead<0），PI 把 lead 拉回 T（稳态误差 <1ms），
+// 瞬态 dip ≈ drift×(2/Kp)×e⁻¹ ≈ 7.4ms（>0，不抽空），ratio→1+drift。
+TEST(RateLoopSimTest, PIEliminatesStaticErrorAt02PercentDrift)
+{
+    RateActuatorConfig cfg; // tc=5000 → Kp=2e-4，ki=1e-8=Kp²/4
+    const auto pure = simulate(cfg, -0.002, 12.0, 60000.0, 12.0, false, /*pi=*/false);
+    EXPECT_GE(12.0 - pure.final_bl, 8.0) << "纯 P 在 T=12ms 下被 0.2% 漂移抽空（红）";
+
+    const auto pi = simulate(cfg, -0.002, 12.0, 60000.0, 12.0, false, /*pi=*/true);
+    EXPECT_NEAR(pi.final_bl, 12.0, 1.0) << "PI 稳态 lead≈T（消静态误差，绿）";
+    EXPECT_NEAR(pi.final_ratio, 1.0 - 0.002, 0.0005) << "稳态 ratio−1=drift（I 扛漂移）";
+    EXPECT_GT(pi.min_bl_all, 0.0) << "0.2% 瞬态 dip ~7.4ms，T=12ms 不应抽空";
+    EXPECT_NEAR(pi.min_bl_all, 12.0 - 7.36, 1.5) << "dip≈drift×(2/Kp)×e⁻¹";
+}
+
+// 0.5% 源慢：T=30ms 下 PI 仍 lead≈T（dip~18.4ms 不抽空）；低 T 的抽空由 P1.2d 地板管。
+TEST(RateLoopSimTest, PIEliminatesStaticErrorAt05PercentDrift)
+{
+    RateActuatorConfig cfg;
+    const auto pi = simulate(cfg, -0.005, 30.0, 60000.0, 30.0, false, /*pi=*/true);
+    EXPECT_NEAR(pi.final_bl, 30.0, 1.0) << "0.5% 漂移 PI 稳态 lead≈T";
+    EXPECT_NEAR(pi.final_ratio, 1.0 - 0.005, 0.0005);
+    EXPECT_GT(pi.min_bl_all, 0.0) << "T=30ms 下 0.5% 瞬态 dip ~18.4ms 不抽空";
+}
+
+// 临界阻尼（Ki=Kp²/4，ζ=1）：单向 dip 全程不过冲；欠阻尼（Ki=Kp²，ζ=0.5）会过冲振荡。
+// 这钉死"为什么 Ki=Kp²/4"——旧 30s 振荡源于 ζ<1 + 饱和/ windup，非积分本身。
+// 判据用全程 max_bl（过冲）而非后半程 range：ζ=1 的 t·e^(−Kp·t/2) 瞬态尾巴在 30–60s
+// 仍有 ~3ms 单调恢复（非振荡），拉长到 120s 后半程才衰减尽。
+TEST(RateLoopSimTest, PICriticallyDampedNoOvershoot)
+{
+    RateActuatorConfig crit;
+    crit.ki_per_ms2 = 1e-8; // Kp²/4，ζ=1
+    const auto z1 = simulate(crit, -0.002, 12.0, 120000.0, 12.0, false, true);
+    EXPECT_LE(z1.max_bl, 12.0 + 0.2) << "ζ=1 单向 dip，全程不过冲高于 T";
+    EXPECT_NEAR(z1.final_bl, 12.0, 0.5) << "ζ=1 收敛到 T";
+    EXPECT_LT(z1.bl_late_range, 0.5) << "ζ=1 后半程(60–120s)瞬态衰减尽，无持续振荡";
+
+    RateActuatorConfig under;
+    under.ki_per_ms2 = 4e-8; // Kp²，ζ=0.5
+    const auto z05 = simulate(under, -0.002, 12.0, 120000.0, 12.0, false, true);
+    EXPECT_GT(z05.max_bl, 12.0 + 0.5) << "ζ=0.5 会过冲振荡（对照，证明判据有区分力）";
+}
+
+// anti-windup：超出 ±max_ratio 的漂移把输出顶到限幅，|I| 必须被钳在 max_ratio 内，
+// 不得积分饱和（否则漂移恢复后大幅过冲）。
+TEST(RateLoopSimTest, AntiWindupClampsIntegralUnderSaturation)
+{
+    RateActuatorConfig cfg; // max_ratio=0.01
+    const auto r = simulate(cfg, /*drift=*/-0.02, /*target=*/30.0,
+        /*duration=*/60000.0, /*initial_bl=*/30.0, /*sawtooth=*/false, /*pi=*/true);
+    EXPECT_LE(r.max_abs_integral, cfg.max_ratio + 1e-6) << "|I| 必须 ≤ max_ratio（独立限幅）";
+    EXPECT_NEAR(r.final_ratio, 1.0 - cfg.max_ratio, 0.0005) << "不可修正漂移下输出顶到限幅";
+}
+
+// state 门控：Freeze 冻结 ewma/I/ratio（hold/ratchet 拍）；Reset 清 I/ratio、ewma 重播种。
+TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
+{
+    RateActuator act;
+    for (int i = 0; i < 200; ++i) {
+        (void)act.update(20.0, 10.0, kDtMs, 0.0, RateLoopState::Normal);
+    }
+    const double r0 = act.ratio();
+    const double ew0 = act.bl_ewma();
+    const double i0 = act.integral();
+    ASSERT_GT(r0, 1.0) << "构造失败：应已建立非平凡 ratio";
+    ASSERT_NE(i0, 0.0) << "构造失败：积分应非零";
+
+    for (int i = 0; i < 50; ++i) {
+        (void)act.update(5.0, 10.0, kDtMs, 0.0, RateLoopState::Freeze);
+    }
+    EXPECT_DOUBLE_EQ(act.ratio(), r0) << "Freeze 保持 ratio";
+    EXPECT_DOUBLE_EQ(act.bl_ewma(), ew0) << "Freeze 冻结 ewma（不喂新 lead）";
+    EXPECT_DOUBLE_EQ(act.integral(), i0) << "Freeze 冻结积分";
+
+    (void)act.update(12.0, 10.0, kDtMs, 0.0, RateLoopState::Reset);
+    EXPECT_DOUBLE_EQ(act.integral(), 0.0) << "Reset 清积分";
+    EXPECT_DOUBLE_EQ(act.ratio(), 1.0) << "Reset 回 unity";
+    EXPECT_DOUBLE_EQ(act.bl_ewma(), 12.0) << "Reset 把 ewma 重播种为落点 lead(=T)";
 }
 
 } // namespace

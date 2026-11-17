@@ -6,6 +6,28 @@
 
 namespace aqua::audio {
 
+namespace {
+
+// P1.2b：Recover 状态 → 速率环控制动作（§15.1 硬规则，一拍内 {PI,Drop,hold} 最多一个）。
+[[nodiscard]] RateLoopState rate_loop_state_for(PlayoutState s) noexcept
+{
+    switch (s) {
+    case PlayoutState::Starved:
+    case PlayoutState::Prebuffer:
+    case PlayoutState::SourceSilence:
+        return RateLoopState::Freeze; // hold/ratchet：冻结 ewma/I，ratio 保持
+    case PlayoutState::DropToTarget:
+    case PlayoutState::Resync:
+        return RateLoopState::Reset; // 落点/reset：I=0、ratio=1、ewma 重播种为 T
+    case PlayoutState::Content:
+    case PlayoutState::Conceal:
+    default:
+        return RateLoopState::Normal; // PI 正常收敛
+    }
+}
+
+} // namespace
+
 bool StorePlaybackStage::configure(PlayoutController& controller,
     const StorePlaybackConfig& config) noexcept
 {
@@ -91,8 +113,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
     const double target_ms = static_cast<double>(controller_->target_packets())
         * config_.packet_ms;
-    // P0.7：无内容态（静默/抽干）喂 neutral lead(=target)，误差为 0，ratio 不被
-    // lead=0 拖向 0.99。进出该态重置重采样器/预算/时钟，恢复首拍无残留样本。
+    // P0.7：无内容态（静默/抽干）进出重置重采样器/预算/时钟，恢复首拍无残留样本。
     const bool no_content = controller_->no_content();
     if (no_content != was_no_content_) {
         resampler_.reset(config_.channels);
@@ -100,8 +121,22 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         last_pull_ = std::chrono::steady_clock::time_point { };
         was_no_content_ = no_content;
     }
-    const double effective_lead_ms = no_content ? target_ms : lead_ms;
-    const double ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
+    // P1.2b u64 门控：u64 走 PI + state 门控（drift_ff=0，FF 估计 P1.2c 接入）；
+    // u16 退回纯 P + P0.7 neutral lead（七条冻结边界不动）。has_u64_media 是动态标志
+    // （首个 u64 push 置位），故每拍判定，不能在 configure 时静态门控。
+    double ratio;
+    if (controller_->has_u64_media()) {
+        // no_content（lead==0/未开播）冻结 ewma/I，不喂 target（修正 3：避免静默结束
+        // 首拍 ewma 是"假 T"导致 PI 反向修正）；否则按 Recover 状态映射控制动作。
+        const RateLoopState ls = no_content
+            ? RateLoopState::Freeze
+            : rate_loop_state_for(controller_->state());
+        ratio = actuator_.update(lead_ms, target_ms, dt_ms, /*drift_ff=*/0.0, ls);
+    }
+    else {
+        const double effective_lead_ms = no_content ? target_ms : lead_ms;
+        ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
+    }
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据

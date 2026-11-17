@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -225,4 +226,36 @@ TEST(StorePlaybackStageTest, NoContentModeKeepsRatioNeutral)
         (void)stage.pull(out, now);
     }
     EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "静默期 ratio 不应漂向 0.99";
+}
+
+// P1.2b u64 门控：收到 u64 exact-media 包后 has_u64_media()=true，stage 每拍走 PI 路径
+// （5 参 update + state 映射），仍交付 k 帧、ratio 有限、不回退。u16 纯 P 路径由上面各
+// 用例覆盖（冻结边界）。PI 控制律本身由 rate_loop_sim_test 的对象模型仿真验证。
+TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    EXPECT_FALSE(c.has_u64_media()) << "未收 u64 包前标志为 false";
+    for (std::uint64_t seq = 0; seq < 16; ++seq) {
+        const auto payload = payload_for(seq);
+        const auto mf = seq * kFrameCount;
+        ASSERT_EQ(c.push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload, seq * 3'645'833ull),
+            aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+    }
+    EXPECT_TRUE(c.has_u64_media()) << "u64 push 后标志置位";
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(c, config_for(true, 512)));
+    std::vector<std::byte> out(512 * kFrameBytes);
+    for (int i = 0; i < 8; ++i) {
+        const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
+        EXPECT_EQ(r.frames_filled, 512u) << "u64 PI 路径每拍交付 k 帧";
+        EXPECT_TRUE(std::isfinite(stage.last_ratio())) << "ratio 必须有限";
+    }
+    EXPECT_EQ(stage.scratch_overflows(), 0u);
 }

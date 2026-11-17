@@ -77,6 +77,18 @@ tc=5000ms、deadband=3ms、slew=1%/s。对象是积分器 `d(BL)/dt≈drift−(r
 - **DropToTarget/Resync/渲染断流：重置 `I=0`、`ratio=1`、`bl_ewma` 重播种为落点 BL(=T)**，
   从干净状态重新收敛。一拍内 {PI,Drop,hold} 最多一个生效（状态机已保证）。
 
+**P1.2b 落地补充（deadband 取舍，仿真证实）**：PI 路径** retired deadband**——全误差
+`e=bl_ewma−T` 同时进 P 与 I。原因：若只给 P 加 deadband 而 I 积全误差，带内 P=0 失去
+阻尼，闭环退化为 `x''+Ki·x=0`（无阻尼振荡，周期 `2π/√Ki≈63s`）。ewma 已把纹波压到
+<0.5ms，残差进 P 仅 `Kp×0.5≈0.01%` ratio 纹波（远低于可闻阈），无需 deadband。
+`deadband_ms=3ms` 仅 3 参纯 P（u16）保留。仿真 `PICriticallyDampedNoOvershoot` 钉死：
+ζ=1（Ki=Kp²/4）全程 `max_bl≤T`（单向 dip 无过冲），ζ=0.5（Ki=Kp²）过冲 ~0.9ms（对照）。
+`PIEliminatesStaticErrorAt02/05PercentDrift` 证 lead≈T（稳态误差 <1ms，纯 P ~10–13ms）；
+0.2% 瞬态 dip≈`drift×(2/Kp)×e⁻¹`≈7.4ms（T=12ms 不抽空），与 §5 精确瞬态一致。
+state 门控用 actuator 本地枚举 `RateLoopState{Normal,Freeze,Reset}`（stage 从 PlayoutState
+映射），避免 buffer 层反依赖 playback 层；u64 门控按 `controller.has_u64_media()` **每拍**
+判定（动态标志，首 u64 push 置位，configure 时静态门控不可行）。
+
 ## 4. 漂移前馈估计（SourceClockTracker，RateAnchor 已预留）
 
 `RateAnchor{media,arrival_ns,nominal_rate_hz}`（source_clock_tracker.h:28，注释明写
