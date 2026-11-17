@@ -149,6 +149,45 @@ T_floor  = max(geometric_floor,
 - 落地：`update_target`（push strand，5s）算地板经 `set_target_floor_ms` 写原子；快攻
   （丢包/Starved 抬 T）慢放（30s 干净降 T）沿用 §8.1，地板项随 drift_valid 慢放。
 
+### 5.1 P1.2f（落地修正：block 同源 + 400ppm cold bound + 地板驱动 10s 降档）
+
+P1.2e 三段 e2e 实测：T 顶到 34ms（冷档）、稳态 32–34ms，arr2spk 均值 47.7/末 48.9ms
+（vs p11b ~29.7ms，+18ms），lead ~30ms（vs 12–14ms）。恢复门全绿（reanc=0/resync=0、
+dropΔ≤16、clossΔ≤217、无 latch、双机 0 warn/error），**延迟劣化全部来自 T 被地板抬高**，
+非 PI/FF（drift≈−323ppm 被 I 吸收、ratio≈1、恢复绿）。根因两处过保守：
+
+1. **drift_floor 的 block 项写死 `cfg.capture_block_ms=10.0`**，而几何地板
+   （client_runtime.cpp `sync_geometric_floor`）用**实测 `gap_p99`**（3ms→144 帧→5 槽=10ms）。
+   同一条地板链两个 block 口径不一致：几何 10ms、漂移 4+2+**10**+2=18ms，`max` 取 18。
+   **修正**：drift_floor 的 block 复用 `measured_block_ms`（`arrival_gap_p99_ms>=0 ? gap_p99
+   : cfg.capture_block_ms` 兜底 10ms），与几何地板同源 → 收敛档 4+2+**3**+2=**11ms**。
+2. **`drift_cold_bound=0.2%`（2000ppm）过保守 20×**：真实晶振 worst-case ±100–200ppm。
+   **修正**：降到 **0.0004（400ppm）**，留 2–4× 余量；冷档漂移项 400ppm×10s=**4ms**
+   （原 20ms）→ 冷档地板 4+2+block+2，block 同源后实测 3ms→**11ms**（原 34ms）。
+   **不得重蹈 P1.2d `drift_used≡0`**：cold_bound 保持非零，invalid 档仍 `max(|drift_est|,
+   cold_bound)`，valid 档仍 `ff_error_bound`（0.0004，同值但语义不同，独立字段保留）。
+3. **T 起步 22ms 需降档**：构造期几何地板用名义 10ms 引擎（480 帧）+ 默认 10ms block
+   →10 槽，startup seed `max(min_target, geometric_initial+1)`=11 槽=**22ms**
+   （client_runtime.cpp:730）。原降档 6 票/30s 太慢。**修正**：**地板驱动降档**
+   （`desired<=floor_slots`，desired 已被地板钉住）走 **2 票/10s** 通道；**抖动驱动降档**
+   （desired 高于地板）保持 **6 票/30s**（防锯齿）。**仅 u64**；u16 冻结 6 票。
+
+**预期**：收敛地板 18→**11ms**、冷启 34→**~11ms**、T 起步 22→10s/槽落到 **~12ms**、
+arr2spk 48→**~30ms**（回 p11b）。单测：5 个 controller（block 同源 11ms、cold bound
+400ppm 18ms[兜底 block10]、cold 档实测 block 11ms、地板驱动 10s 降档、抖动驱动 30s 保持）
++ 1 个仿真（`ColdBound400ppmFloorCoversCrystalDriftTransient`：400ppm 阶跃 dip≈1.47ms，
+T=11ms 地板不抽空、PI 稳态 lead≈T）。P1.2d 原 6 测喂 `gap_p99=-1`（兜底 block10）+
+drift=0.2%（>新 bound），18/34/16 期望**仍正确**，原子保留 + 注释更新。全量 ctest
+**792/792 ×3，0 disabled**（786+6）。
+
+> **P1.3 风险（必须提前说清，用户/同行标注）**：P1.2f 的"实测 3ms"是 **`gap_p99`
+> （切片后到达批粒度）**，**不是服务端采集块**。P1.3 协议 v4 通告 `capture_block_frames`
+> 若按服务端 pkt=480（10ms）填，会把地板 block 项**重新抬回 10ms→18ms**，抵消本次延迟修复。
+> P1.3 必须区分"**采集块**"与"**到达批粒度**"两个量，`capture_block_frames` 用
+> "**实测/通告取小且不抽空**"验证，**不要让通告把 block 抬回 10ms**。P1.2f 先用实测
+> `gap_p99` 把 T 拉回 ~12ms 验听感；P1.3 换通告后**再对照**（min(measured,announced)
+> 无 underrun 才采纳）。
+
 ## 6. 接线与文件（克制，单点改）
 
 | 文件 | 改动 |
@@ -176,7 +215,8 @@ T_floor  = max(geometric_floor,
    **P1.2 验收 = T 不劣于 P1.1b 12–14ms 且 0 underrun**；T 绝对值由 **P1.2e e2e 实测
    T/lead/arr2spk** 校准（若 18ms 过度保守 → 把 capture_block 默认调到实测粒度，或收紧
    ff_error_bound/margin，旋钮已参数化），**P1.3 通告真实 capture_block_frames 后再定死 12ms**。
-   lead p99 在 T±2ms，0 underrun。
+   lead p99 在 T±2ms，0 underrun。**P1.2f 已把收敛地板 18→11ms（§5.1：block 同源 +
+   400ppm cold bound + 10s 地板驱动降档），short e2e 验 T→~12ms / arr2spk→~30ms / 听感回 p11b。**
 3. **无 30s 振荡**：阶跃/斜坡 drift 下 ratio/lead 无 ~30s 极限环（ζ=1 + 长仿真验证）。
 4. **抖动/丢包不劣于 P1.1b**：三段 e2e（正常/滑块/快切各 120s）`po.drop_events`/`resync`/
    `conceal_loss` ≤ 基线 16/0/217；reanc=0；depth==T；T 随抖动抬升、干净慢降；听感双机分耳确认。
@@ -195,6 +235,8 @@ T_floor  = max(geometric_floor,
   FF 残差收敛、冷启动保守红→绿。
 - **P1.2d T 地板漂移项**：update_target 地板 TC=2/Kp + 两档 + 30s 降档；T→12–13ms 红→绿。
 - **P1.2e diag 一次改净 + 三段 e2e**：po/c_api/JNI/Kotlin +drift/ewma/I；实机三段对照 P1.1b。
+- **P1.2f 地板去保守（§5.1）**：drift_floor block 同源实测 gap_p99 + cold_bound 400ppm +
+  地板驱动 10s 降档（u64）；收敛 18→11ms、冷启 34→~11ms；short e2e 验 T/arr2spk/听感回 p11b。
 
 ## 9. 评审决策点（v2 收敛状态）
 
@@ -213,8 +255,9 @@ T_floor  = max(geometric_floor,
 **仍需拍板/仿真定（不阻塞骨架）**：
 - **A. 地板界**：用保守 `drift×TC`（T~15ms）还是精确 `drift×TC×e⁻¹`（T~12–13ms）？
   本稿建议保守界起步、扫参后按精确瞬态收紧到 12–13ms。
-- **B. capture_block 保守值**：P1.2 取批粒度 ~7ms 还是默认 10ms？（实测 gap_p99=3ms 偏乐观）
-  P1.3 通告后定死。
+- **B. capture_block 保守值**：~~P1.2 取批粒度 ~7ms 还是默认 10ms？~~ **P1.2f 已定（§5.1）**：
+  drift_floor block 与几何地板同源用实测 `gap_p99`（兜底 10ms），收敛 11ms。P1.3 通告
+  `capture_block_frames` 须区分采集块 vs 到达批粒度，取小且不抽空（见 §5.1 P1.3 风险）。
 - **C. margin_ms / FF 残差目标**：margin 2ms、FF 残差 ≤0.04% 起步，仿真扫参确认 T 落点。
 
 **实测口径纠正（回同行）**：p11b 末态 `tail_p99=1.00ms`（非 14–15ms，那是 lead 6–7 槽

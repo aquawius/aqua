@@ -1930,9 +1930,13 @@ TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
 // 设计 §5（v3 修正）：地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），
 // |drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。改用：
 //   收敛档（drift_valid 且过 30s 干净窗）：drift_used = ff_error_bound(0.04%) → 4ms 项；
-//   保守档（!drift_valid）：drift_used = max(|drift_est|, cold_bound(0.2%)) → 20ms 项。
-// drift_floor = drift_used×TC_floor(10s) + packet(2) + capture_block(10) + margin(2)。
-// 收敛档 18ms、保守档 34ms，两档差 16ms。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
+//   保守档（!drift_valid）：drift_used = max(|drift_est|, cold_bound) → 估计大时主导。
+// drift_floor = drift_used×TC_floor(10s) + packet(2) + block + margin(2)。
+// P1.2f：block 与几何地板同源（实测 gap_p99，未建立 fallback capture_block_ms=10）；
+//   cold_bound 0.2%→0.04%（400ppm 覆盖真实晶振 worst-case，2000ppm 是 20× 过保守）。
+// 下面 6 条 P1.2d 测试喂 gap_p99=-1（block fallback 10）+ drift=0.2%（估计>界，主导），
+//   故仍验两档机制本身：收敛 18ms、保守 34ms、差 16ms。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
+//   实测 block 同源 / 小估计冷启界 / 10s 跌速的新行为由其后 P1.2f 测试覆盖。
 
 namespace {
 
@@ -2107,4 +2111,109 @@ TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
         eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
     EXPECT_EQ(c.drift_floor_ms(), 0.0) << "u16 纯 P 冻结：地板漂移项恒 0";
+}
+
+// ---- P1.2f：地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
+
+// #1 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。
+TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    for (int k = 0; k < 7; ++k) {
+        c->update_target({ 0.0, 0.0, 0, 3.0 },
+            5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "收敛档 4ms + packet2 + 实测 block3 + margin2";
+    EXPECT_LT(c->drift_floor_ms(), 14.0) << "block 同源后不再是写死 10ms 的 18ms";
+}
+
+// #2 cold_bound 0.2%→0.04%：小估计（100ppm）冷启档 → max(100,400)=400ppm → 4ms 项。
+// block fallback 10（gap 未建立）→ 地板 18ms；旧 2000ppm 界会给 34ms。
+TEST(PlayoutControllerTest, DriftFloorColdBoundLoweredToCrystalWorstCase)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.0001); // 100ppm 仅 10s → invalid（窗<60s），小估计
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    ASSERT_LT(std::abs(tracker.snapshot().drift_ppm), 400.0) << "估计 <400ppm 界";
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "冷启小估计 → 0.04%×10s=4ms 项 + 14ms";
+    EXPECT_LT(c->drift_floor_ms(), 30.0) << "不再给 2000ppm worst-case 白留 34ms";
+}
+
+// #1+#2 合效果：冷启档 + 小估计 + 实测 block3 → 地板 4+2+3+2=11ms（冷启 34→~11ms）。
+TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.0001); // invalid，小估计
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    for (int k = 0; k < 7; ++k) {
+        c->update_target({ 0.0, 0.0, 0, 3.0 },
+            5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "冷启档同源 block3 + 400ppm 界 → 11ms";
+}
+
+// #3 地板驱动下降走 2 票/10s：desired 钉在地板（clean tail/stall，gap3 → 地板 11ms/6 槽），
+// T 起步高于地板 → 每 2 次评估降 1 槽。source_clock 未设 → 冷启档地板稳定（不降档干扰）。
+TEST(PlayoutControllerTest, FloorDrivenDescentUses10sChannelU64)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 24.0; // 12 槽起步，高于地板 6 槽
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    enable_u64(*c); // has_u64_media；不设 source_clock → 冷启档 raw_drift=0 → 界 400ppm
+    const auto start = c->target_packets();
+    ASSERT_GT(start, 6u) << "起步须高于地板 6 槽才有下降空间";
+    // 地板 = 400ppm×10s + packet2 + 实测 block3 + margin2 = 11ms → 6 槽；desired 钉地板。
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), start) << "第 1 票不降（阈值 2）";
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), start - 1u) << "第 2 票降 1 槽（10s/槽）";
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 15'000'000'000ull);
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 20'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), start - 2u) << "4 次评估降 2 槽（地板驱动 10s/槽）";
+}
+
+// #3 对照：抖动驱动下降（desired 仍在地板之上）保持 6 票/30s，保留 anti-sawtooth。
+TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 40.0; // 20 槽起步
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    enable_u64(*c);
+    const auto start = c->target_packets();
+    ASSERT_GT(start, 13u);
+    // tail_p99=20 → jitter20 + block3 + packet2 = 25ms → desired 13 槽 > 地板 6 槽（抖动驱动）。
+    for (int k = 0; k < 5; ++k) {
+        c->update_target({ 20.0, 0.0, 0, 3.0 },
+            5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        EXPECT_EQ(c->target_packets(), start) << "前 5 票不降（阈值 6）";
+    }
+    c->update_target({ 20.0, 0.0, 0, 3.0 }, 30'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
 }

@@ -228,4 +228,21 @@ TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 12.0) << "Reset 把 ewma 重播种为落点 lead(=T)";
 }
 
+// P1.2f #2：cold_bound 降到 400ppm（真实晶振 worst-case ±100–200ppm 的 2–4×）。地板漂移项
+// = 400ppm×TC_floor(10s) = 4ms，是临界阻尼阶跃峰值 dip(0.368×drift×TC≈1.47ms) 的 ~2.7× 保守
+// 上界。T = 地板 11ms（drift4 + packet2 + 实测 block3 + margin2）必须覆盖 400ppm 阶跃瞬态
+// 不抽空，且 PI 稳态 lead≈T。证明降界后地板仍覆盖瞬态（不是只靠 e2e）。
+TEST(RateLoopSimTest, ColdBound400ppmFloorCoversCrystalDriftTransient)
+{
+    RateActuatorConfig cfg; // tc=5000 → Kp=2e-4，2/Kp=10s=TC_floor
+    const double drift = -0.0004; // 400ppm 源慢（新 cold bound worst-case）
+    const double drift_term = 0.0004 * 10000.0; // 4ms
+    const double floor_ms = drift_term + 2.0 + 3.0 + 2.0; // 11ms
+    const auto r = simulate(cfg, drift, floor_ms, 60000.0, floor_ms, false, /*pi=*/true);
+    EXPECT_GT(r.min_bl_all, 0.0) << "400ppm 阶跃下 T=11ms 地板不抽空";
+    EXPECT_GE(r.min_bl_all, floor_ms - drift_term) << "峰值 dip ≤ drift_used×TC（保守上界成立）";
+    EXPECT_NEAR(r.min_bl_all, floor_ms - 1.47, 0.6) << "dip≈0.368×drift×TC_floor=1.47ms";
+    EXPECT_NEAR(r.final_bl, floor_ms, 1.0) << "PI 稳态 lead≈T";
+}
+
 } // namespace

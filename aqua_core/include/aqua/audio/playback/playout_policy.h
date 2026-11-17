@@ -152,9 +152,12 @@ struct PlayoutPolicyConfig {
     // 估计，|drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。
     // 用误差界（设计假设的 FF 精度目标）而非同值相减。×TC_floor=4ms。
     double drift_ff_error_bound = 0.0004;
-    // 冷启动/FF 失效档（!drift_valid）的保守漂移界：0.2%（2000ppm）。无估计（drift_ppm=0）
-    // 时兜底用它，避免冷启动地板项为 0；有估计时取 max(|drift_est|, 本界)。×TC_floor=20ms。
-    double drift_cold_bound = 0.002;
+    // 冷启动/FF 失效档（!drift_valid）的保守漂移界：0.04%（400ppm）。P1.2f 从 0.2%（2000ppm）
+    // 降下来：400ppm 已覆盖真实晶振 worst-case（典型 ±100ppm、极端 ±200ppm）留 2–4× 余量，
+    // 2000ppm 是 20× 过保守、给从不出现的 worst-case 白留 20ms 地板。无估计（drift_ppm=0）
+    // 时兜底用它，避免冷启动地板项为 0；有估计时取 max(|drift_est|, 本界)。×TC_floor=4ms。
+    // 与 drift_ff_error_bound 同值但语义不同（本界="无估计兜底"，彼="FF 收敛残差界"），保留独立字段。
+    double drift_cold_bound = 0.0004;
     // 地板余量（ms）：drift_floor = drift_used×TC_floor + packet + capture_block + margin。
     double drift_floor_margin_ms = 2.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要

@@ -530,6 +530,14 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
     const auto geometric_floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
+    // P0.4/P1.2f：block 项用实测到达节奏 P99，与几何地板 sync_geometric_floor 同源
+    // （capture_block_frames = gap_p99×rate）；未建立时退回 capture_block_ms。漂移地板与
+    // target 公式共用此实测 block——不再让漂移地板单独读写死 10ms（那会把收敛地板抬到 18ms）。
+    const auto measured_block_ms = input.arrival_gap_p99_ms >= 0.0
+        ? input.arrival_gap_p99_ms
+        : policy_.config().capture_block_ms;
+    const auto block_ms = std::max(measured_block_ms,
+        pull_interval_ewma_ms_.load(std::memory_order_relaxed));
     // P1.2d：漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
     // 只改设定值、永不移动 P。drift_used 用 FF 误差界/全量两档，**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
@@ -558,8 +566,9 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         const double drift_used = drift_floor_converged_
             ? cfg.drift_ff_error_bound
             : std::max(raw_drift, cfg.drift_cold_bound);
+        // P1.2f：block 项与几何地板同源（measured_block_ms），不再读写死 cfg.capture_block_ms。
         const double drift_floor = drift_used * cfg.drift_floor_tc_ms
-            + packet_ms() + cfg.capture_block_ms + cfg.drift_floor_margin_ms;
+            + packet_ms() + measured_block_ms + cfg.drift_floor_margin_ms;
         drift_floor_ms_.store(drift_floor, std::memory_order_relaxed);
         effective_floor_ms = std::max(geometric_floor_ms, drift_floor);
     }
@@ -569,12 +578,6 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         drift_floor_converged_ = false;
     }
     target_eval_loss_events_ = input.loss_events;
-    // P0.4：block 项用实测到达节奏 P99（替代写死 10ms）；未建立时退回 capture_block_ms。
-    const auto measured_block_ms = input.arrival_gap_p99_ms >= 0.0
-        ? input.arrival_gap_p99_ms
-        : policy_.config().capture_block_ms;
-    const auto block_ms = std::max(measured_block_ms,
-        pull_interval_ewma_ms_.load(std::memory_order_relaxed));
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
@@ -588,7 +591,15 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
     // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
     // 每次仍最多 1 槽。
+    // P1.2f：地板驱动的下降（desired 钉在地板）走 2 票/10 s 快通道——地板是安全下界，
+    // 向它回落不会抽空，慢放只会让 T 卡在高位（起步种子 ~22ms 落不下来）。抖动驱动的
+    // 下降（desired 仍在地板之上）保持 6 票/30 s 慢放，保留 anti-sawtooth。仅 u64；
+    // u16 纯 P 冻结，恒 6 票（fall_threshold 不受地板通道影响）。
     const auto current = current_target_packets_.load(std::memory_order_relaxed);
+    const auto floor_slots = std::max(1u,
+        static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
+    const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
+    const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
     if (desired > current) {
         target_fall_votes_ = 0;
         if (++target_rise_votes_ >= 2) {
@@ -606,16 +617,16 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
     else if (desired < current) {
         target_rise_votes_ = 0;
-        if (++target_fall_votes_ >= 6) {
+        if (++target_fall_votes_ >= fall_threshold) {
             target_fall_votes_ = 0;
             current_target_packets_.store(current - 1, std::memory_order_relaxed);
             ++target_changes_;
 #if AQUA_CLIENT_RT_DEBUG_LOG
             log_debug_fmt(
                 "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
-                "floor={:.1f}ms)",
+                "floor={:.1f}ms floor_driven={})",
                 current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                effective_floor_ms);
+                effective_floor_ms, floor_driven_fall);
 #endif
         }
     }
