@@ -194,6 +194,13 @@ if (AQUA_BUILD_GUI)
     endif ()
 endif ()
 
+# ---- UDP 损伤代理（P0 试验台工具，host-only）----
+# Android 交叉编译不构建（preset 已 AQUA_BUILD_APPS=OFF；这里再按平台守卫，
+# 防止未来 Android preset 打开 APPS 时把 host 工具带进交叉编译）。
+if (NOT ANDROID)
+    add_subdirectory(tools/udp_impair)
+endif ()
+
 # ---- 测试（仅 AQUA_BUILD_TEST 时）----
 # CLI 前端与 Core 的契约测试需要把 CLI parser 实现编进测试目标，因此挂在 aqua_app 侧。
 # 内容见 tests/CMakeLists.txt。
