@@ -170,7 +170,8 @@ public:
         Fatal, // capture 链耗尽 / 重试预算超限：调用方应 stop() 终止会话
     };
 
-    // capture 切换服务（由 CLI control timer 每 500ms 在 ioc 线程驱动；
+    // capture 切换服务（由 CLI 专用 control 线程每 500ms 驱动，不在网络 ioc 上
+    // ——同步 WASAPI 枚举/设备事务不得卡停发送泵与心跳 ACK；
     // 经 lifecycle_mutex_ 与 stop()/start() 串行化）。决策表：
     //   - capture Fatal            -> 返回 Fatal（调用方 stop）；
     //   - 设备错误待处理           -> CaptureManager::restart_on_error
@@ -276,7 +277,7 @@ private:
     std::atomic<audio::AudioError> last_audio_error_ { audio::AudioError::None };
     // capture 设备错误待处理标志（capture_switching_design.md §6 路径 1）：
     // on_capture_event（backend event 线程）只置位，restart 事务由
-    // service_capture_switching（control tick，ioc 线程）执行——stop/join/start
+    // service_capture_switching（CLI 专用 control 线程）执行——stop/join/start
     // 不得在回调线程执行。
     std::atomic<bool> capture_device_error_pending_ { false };
     // capture 时间线状态（backend 实时线程写，快照/控制面读）：Quiescent 是

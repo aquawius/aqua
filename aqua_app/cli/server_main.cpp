@@ -11,6 +11,7 @@
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -123,38 +124,58 @@ int main(int argc, char** argv)
         });
         aqua::log_debug("server: diagnostics snapshot interval=1000ms (dedicated thread)");
 
-        auto control_timer = std::make_shared<asio::steady_timer>(ioc);
-        std::function<void(const asio::error_code&)> control_tick;
-        control_tick = [control_timer, &control_tick, server, &ioc](const asio::error_code& ec) {
-            if (ec) {
-                return;
+        // 控制 tick 必须**离开主 io_context 线程**（对称 client_main 9739fa4）：
+        // service_capture_switching → CaptureManager::tick → DeviceSetPoller::poll
+        // 是同步 WASAPI COM 枚举 + 默认设备查询（实测 9~11ms，偶发 >15ms）；
+        // 错误驱动的 restart_on_error（stop/join/start 设备事务）更是数百毫秒的
+        // 阻塞操作。放在主 ioc 上时，每 500ms 卡停的不只 recv，还有**音频发送泵
+        // + 心跳 ACK**——客户端会把这段空档计入 arrival gap，甚至误判 UDP 路径
+        // 死亡（S3 测量污染的服务端来源）。专用 jthread 承担枚举与设备事务，
+        // 主 ioc 只留 recv / send 泵 / heartbeat / tx。
+        // service_capture_switching 经 lifecycle_mutex_ 与 start()/stop()/诊断
+        // 快照串行化，内部无 ioc/strand 依赖，任意专用线程可调（客户端
+        // poll_control 已验证同构路径）。
+        // 声明顺序保证 control_thread 先于其引用的 server / ioc 析构
+        //（jthread 析构自动 request_stop + join，分片睡眠 ≤50ms 保证及时退出）。
+        std::jthread control_thread([&server, &ioc](std::stop_token st) {
+            const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+            auto next = std::chrono::steady_clock::now() + period;
+            while (!st.stop_requested()) {
+                while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
+                    std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            next - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds { 50 }));
+                }
+                if (st.stop_requested()) {
+                    return;
+                }
+                next += period;
+                if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+                    aqua::log_trace_fmt("server: control poll tick state={}",
+                        aqua::runtime::runtime_state_name(server->state()));
+                }
+                if (server->state() == aqua::runtime::RuntimeState::Degraded) {
+                    aqua::log_debug_fmt("server: control poll observed terminal condition: state={}",
+                        aqua::runtime::runtime_state_name(server->state()));
+                    server->stop();
+                    ioc.stop();
+                    return;
+                }
+                // capture 切换决策（capture_switching_design.md §6：决策者 = CLI
+                // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
+                // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
+                // 是唯一新增终止条件——无 capture 的会话无意义。
+                const auto action = server->service_capture_switching();
+                if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
+                    aqua::log_error("server: capture switch fatal (fallback chain exhausted), stopping");
+                    server->stop();
+                    ioc.stop();
+                    return;
+                }
             }
-            if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                aqua::log_trace_fmt("server: control poll tick state={}",
-                    aqua::runtime::runtime_state_name(server->state()));
-            }
-            if (server->state() == aqua::runtime::RuntimeState::Degraded) {
-                aqua::log_debug_fmt("server: control poll observed terminal condition: state={}",
-                    aqua::runtime::runtime_state_name(server->state()));
-                server->stop();
-                ioc.stop();
-                return;
-            }
-            // capture 切换决策（capture_switching_design.md §6：决策者 = CLI
-            // control timer；决策表由 runtime 执行）：设备错误 -> restart 候选链；
-            // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
-            // 是唯一新增终止条件——无 capture 的会话无意义。
-            const auto action = server->service_capture_switching();
-            if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
-                aqua::log_error("server: capture switch fatal (fallback chain exhausted), stopping");
-                server->stop();
-                ioc.stop();
-                return;
-            }
-            control_timer->expires_after(aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL);
-            control_timer->async_wait(control_tick);
-        };
-        control_tick(asio::error_code { });
+        });
+        aqua::log_debug("server: control poll interval=500ms (dedicated thread)");
 
 #ifdef _WIN32
         asio::io_context signal_ioc;

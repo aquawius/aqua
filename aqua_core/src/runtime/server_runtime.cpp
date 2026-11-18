@@ -1071,7 +1071,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
 
     // 触发源白名单（capture_switching_design.md §6）：仅 DeviceDisconnected
     // 驱动切换——记录待处理标志，restart 由 service_capture_switching
-    // （control tick，ioc 线程）执行；本回调运行在 backend event 线程，
+    // （CLI 专用 control 线程）执行；本回调运行在 backend event 线程，
     // stop/join/start 不得在此执行。设备错误不再迁移 Degraded（纯 capture
     // 设备错误不误杀会话）。禁止用 silence/low energy 等音频特征推断设备
     // 失效——"活着但无声"是 loopback 合法稳态。
