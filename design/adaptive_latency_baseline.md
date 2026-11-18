@@ -98,13 +98,13 @@ RT 音频回调 pull_playback
 | C4 | 换流/重启即死：SSRC 首包钉扎永久丢 + ts base 首帧定死 ext<base 丢弃；resync 不复位 → generation 机制不可达 | udp_client.cpp:240-264; frame_assembler.cpp:120-127 |
 | C5 | ioc 单线程兼收包+控制+设备事务，回滚重试 sleep 最长 2s → 收包停摆、64KB≈90ms 必溢出；服务端控制 tick 在 ioc 上做同步 WASAPI 枚举 | client_runtime.cpp:990-993,1086; playback_manager.cpp:372-374; server_main.cpp:126-157 |
 | C6 | 播放 RT 重活：pull 按值返回 8KB StoredPacket；stream_resampler vector::resize 在音频线程分配；AAudio 致命错误路径 RT 拿 mutex+同步回调 | packet_store.h:56-83; stream_resampler.cpp:66-69,84-86; aaudio_audio_playback.cpp:544-559 |
-| C7 | **丢包触发自激崩溃（2026-11-18 e2e 实测）**：1% 丢包经 S1 快攻 8s 顶到 T=106ms(cap) 后，~100% 到达包被判 OOW（oow≈500/s=到达率），DropToTarget 连发（epoch 与 drop 计数逐位相等 76/76、1233/1233），输出 ~55% 静音/fill，arr2spk 钉 10.5ms（pull 时 store 空）；clear 后 30s+ 不恢复、T 钉 98-106ms。疑似 epoch++→seq 映射/floor 前移→OOW→饥饿→drop 正反馈。比 S1 更严重：S1 只是延迟钉死，C7 是音频毁灭+永久锁死 | temp/p0_client_full.log 00:33:57–00:36:27; playout_controller.cpp:1199-1248; packet_store.cpp:155-181 |
+| C7 | **丢包/乱序触发自激崩溃（根因已锁定=几何锁死，会商稿 design/c7_root_cause_brief.md 017ed94）**：S1 快攻顶 T=cap−2 后，窗余量 4ms<采集块突发 10ms → 头部包 OOW → 内容头 H（media_frontier 仅 Accepted 前进）冻结 → DropToTarget 锚=冻结 H−T（不读到达头 A）→ A−H>cap 后数学不可恢复；epoch=drop 是恒等式（症状非因果），unwrap 不读 epoch（原猜想证伪）。1% 丢包 8s 顶满；**U[0,50] 零丢包乱序 ≤1.24s 顶满、24s 锁死**（temp/rj_client.log）。~100% OOW、~55-60% 静音、clear 后不自愈（实测 >6.5min） | temp/p0_client_full.log 00:33:57–00:36:27; temp/rj_client.log; playout_controller.cpp:1199-1248,1224-1230; packet_store.cpp:193-198,310-314 |
 
 ### 结构性（S 级，LAN-only 假设 / 与"自适应最低延迟"目标的偏差）
 
 | # | 缺陷 | 证据 |
 |---|---|---|
-| S1 | **丢包→永久延迟棘轮**：update_target 每包调用，loss 快攻 +1 槽/event，降最快 1 槽/10s。1% 丢包@5ms 包 ≈ +10ms/s vs −0.5ms/s → ~10s 顶到容量钉死。真丢包加深缓冲救不了，方向性错误 | client_runtime.cpp:867; playout_controller.cpp:511-519,598-632 |
+| S1 | **丢包/乱序→永久延迟棘轮**：update_target 每包调用，loss 快攻 +1 槽/event，降最快 1 槽/10s。**gap_events 对瞬态 seq 缺口立即计数、不等乱序包回填、永不撤回**（jitter_estimator.cpp:259-282）→ **乱序被当丢包**：U[0,50] 纯抖动（代理零丢包）下 est_gap≈109/s → **≤1.24s T 7→53 槽顶满**（2026-11-18 实测，temp/rj_client.log）；1% 真丢包 ≈8s 顶满。真丢包/乱序加深缓冲救不了，方向性错误。**WiFi 微扰（乱序）即触发 C7 的完整通路** | client_runtime.cpp:867; playout_controller.cpp:511-519,598-632; jitter_estimator.cpp:259-282 |
 | S2 | 无丢包恢复：FEC 显式关、无 NACK/RTX、pull 空洞永久跳过；上行只有心跳，服务端对丢包/RTT/带宽零感知 | media_codec.cpp:116; packet_store.cpp:289-294 |
 | S3 | 测量被自伤抖动污染：pacing 每包 ≥3 次堆分配+2 锁、共享 64 槽 tx 队列（一个慢客户端拖累全族）、C1/C5 → tail_p99/gap_p99 虚高 → T 压不到真最低 | udp_transport.cpp:450-463; network_frame.cpp:130 |
 | S4 | 弹性范围被 LAN 常数封顶：直方图 ≥64ms 溢出桶、stall cap 44ms、容量 110ms 连接时定死、±1 槽/5s 摆率 → WAN 尖峰测量饱和、T 追不上、OOW 重锚风暴 | jitter_estimator.cpp:395-424; buffer_config.h:117-131,163; playout_policy.h:127 |
@@ -113,6 +113,7 @@ RT 音频回调 pull_playback
 | S7 | 设备时钟未闭环：P 按交付帧数前进，OS SRC 在环外；AAudio 不设 bufferSize 输出延迟不受控 | playout_clock.h:94-107; aaudio_audio_playback.cpp:183-193 |
 | S8 | marker 可靠性假设：100ms 周期硬编码，丢 marker 误判源 gap/误入 Starved | playout_controller.cpp:30; jitter_estimator.cpp:253 |
 | S9 | 会话韧性缺失：Degraded 终态无重连；判死阈值竞态（客户端 ~9s vs 服务端 5s reap，配置写 5 实际用 3）；无认证（heartbeat 凭 id 可劫持，注释自认）；Disconnect 不校验 owner；服务端连接无空闲超时/上限 | client_runtime.cpp:1360-1408; control_client.cpp:18; session_manager.cpp:149-153; control_server.cpp:547-561 |
+| S10 | **乱序下 tail/gap 直方图系统性偏低**：乱序/迟到包在 estimator 提前 return、不进尾直方图与到达间隔直方图（jitter_estimator.cpp:384-388,427-429），按序子集偏小 delay → tail_p99/gap_p99 低估真实抖动跨度。实测 U[0,100] 真实尾部 ~98ms、tail 仅 25-28ms、gap_p99=14ms → desired 仅 21-26 槽（42-52ms），**估计驱动的 T 覆盖不了真实乱序跨度 → late/miss**（删快攻后此缺陷暴露，P2 late 闭环+估计修正）。stall_peak 同被乱序大间隔污染（实测 23-36ms） | jitter_estimator.cpp:384-388,427-429; temp/rj_client.log |
 
 ## 3. 目标设计（to-be）
 
@@ -140,7 +141,7 @@ PCM/Opus 是用户选择（PCM=LAN 极致零转换，Opus=公网容错），**�
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P0 | 恶劣网络试验台 + laptop 重新部署 | 可重复注入丢包/乱序/时延坡道/突发/带宽收缩；e2e 链路恢复 |
-| P1 | 正确性修复 C1-C7（含 S3 发送侧清理；C7 自激崩溃最优先） | ctest 全绿 + RT 契约审查 + LAN e2e 无回归 + 1% 丢包 60s 不崩溃 |
+| P1 | 正确性修复 C1-C7（C7 最优先，会商收敛：删 loss 快攻 + T_max headroom + F2 前向重锚修正版 + F5 bl_ewma + 观测一次补齐；含 S3 发送侧清理） | ctest 全绿 + RT 契约审查 + LAN e2e 无回归 + 1% 丢包 60s 不崩 + delay 0 50/100 抖动不锁死（media 连续、oow 有界）+ 强制 T=cap−2 单测旧 clamp 下必失败/新代码必恢复 + 干净段零 DropToTarget |
 | P2 | 丢包/延迟解耦 + Opus FEC（S1/S2） | 注入丢包下 T 不再棘轮钉死；FEC 救回孤立丢包；听感 |
 | P3 | miss 反馈 + 向下探测 + 弹性容量/直方图（S4/S5） | 干净网 T 收敛到真最小；损伤网 T 跟随且可回落；长跑收敛测试 |
 | P4 | 漂移加固 + 设备时钟闭环 + 采集周期通告（S6/S7/S8） | 地板下降；排队坡道下 FF 不失真 |
@@ -190,3 +191,58 @@ ALL PASS；全链路可闻冒烟（laptop 网易云 loopback → 代理 → desk
 
 日志存档：temp/p0_client_full.log、temp/s_p0.log、temp/impair_e2e.log、
 temp/p0_proxy_stats_final.json、temp/p0_phases.txt。
+
+## 8. C7 会商测量记录与收敛（2026-11-18）
+
+根因阐述稿 `design/c7_root_cause_brief.md`（017ed94）经另一 Agent 独立核验（因果链/epoch 证伪
+全部成立）+ 指挥复核，收敛出 P1 止血方案。会商中补测 ramp vs jitter（单机三进程、seed=42、
+一次连续 462s，资产 temp/rj_client.log / rj_server.log / rj_impair.log / rj_timeline.log /
+rj_parse.py 可复用解析器），关键数据：
+
+**ramp（`ramp down delay 0 50 10`，单向时延坡道）——"坡道≠jitter"证实：**
+- T 零净变化（基线 6 槽缓降至地板 5 槽），desired 恒 5，tail_p99 恒 1.0ms，gap_p99 恒 2.0；
+  **tr −8.16→+42.27ms（+50.4）**。
+- **口径修正：arr2spk 不随 ramp +50ms**（实测恒 27-30ms）。arr2spk = play_age + 端点自报延迟
+  = **到达→扬声器**（snapshot_view.cpp:377-381），网络 OWD 在到达之前，体现在 tr 与
+  capture→speaker 全链路。战役目标 arr2spk≤25ms 口径不变（T+端点）。
+- **坡道不是零代价**：10s 斜坡期一次性 miss+48 / late+26 / fill+48 槽 / sil+~28ms
+  （T=12ms 吃不下渐增 OWD，lead 亏空）；坡道结束 19s 后一次 DropToTarget（epoch 0→1，
+  触发分支待 P1 观测补齐后归因）；保持期 miss 慢渗 ~0.16/s（待验证）。
+  **这是 P2 "late/BL 亏空驱动升 T" 的实证需求**——当前 T 环对 lead 亏空盲（late_deficit
+  不在 T 评估输入，playout_controller.cpp:583-584）。
+- drift_ppm +11→−227（坡道被当时钟漂移，S6 实证，P4）。
+
+**jitter（`set down delay 0 50` / `0 100`，每包独立 U[0,jitter]，代理 drop_loss=0）：**
+- **重磅：乱序被当丢包 → 快攻 ≤1.24s 顶满 T**。U[0,50] 下 est_gap≈109/s、10s reord+3431，
+  T 7→53 槽仅 1.24s（≥37 槽/s，非投票 0.2 槽/s）；**注入 +23.6s media 冻结、C7 完整锁死**，
+  跨两次 clear 干净窗自持 >6.5min 至杀进程，T 缓降不解锁。机制：gap_events 对瞬态 seq 缺口
+  立即计数、不等回填、永不撤回（jitter_estimator.cpp:259-282）→ S1 登记更新。
+- **desired 路径 headroom 充足**：delay 0 50 → desired 18 槽（36ms，tail 17-19 / gap 14 /
+  stall 17-18）；delay 0 100 → desired 21-26 槽（42-52ms），远未触 cap−2=53 clamp。
+  **F1 headroom=10 槽（T_max=45）确认够用；F4 弹性容量留 P2**。
+- **S10 新登记**：tail/gap 直方图乱序系统性偏低（U[0,100] 真实尾部 ~98ms，tail 仅 25-28ms）
+  → 删快攻后估计驱动的 T 覆盖不了真实乱序跨度 → late/miss 暴露，**jitter 下 miss 预算属 P2**
+  （late 闭环 + 估计修正），P1 jitter 验收只要求不锁死/oow 有界/T≤T_max/clear 恢复。
+- clear 本身是扰动：delay 队列 flush 突发乱序 → 快攻 +1 槽 + epoch+1（clear1 实测）；
+  恢复计时从 flush  settled 起算。
+- 降侧速率实测：抖动驱动 0.033 槽/s ✓；地板驱动标称 0.1、锁死期实测 0.078（周期事件重置票，
+  待验证；P1 后无锁死应恢复 0.1）。**P2 降侧 = 干净窗估计跟踪快摆率（−2 槽/s）为主 +
+  辅助探底**（35 槽/20s 需 1.75 槽/s，纯探底与 miss 预算冲突）。
+- **C7 回归手段**：删快攻后**任何损伤注入都无法经控制律把 T 顶到 cap**（desired max ~26 槽）
+  → 回归以**强制 T=cap−2 单测为主**（旧 H clamp 下必失败、F2 新代码必恢复，硬验收）；
+  e2e delay 0 50/100 验"不锁死"，不验 F2 触发。
+
+**收敛后的 P1 止血（一个小提交，对方 Agent 出设计稿、指挥审核、用户批准）**：
+① 删 loss_events 快攻（保留输入：诊断 + drift 地板 clean 门控 :551）；
+② T_max = cap − headroom（10 槽，单点参数，policy hi / hold 共用）；
+③ F2 修正版：`p_target = max(H, A_frames) − T_frames`、前跳分支移除 H clamp（:1228-1230）、
+   谓词 `frontier_empty && A−H > (cap−T)×F`、re-prefill（started_=false）、epoch++ 保留 +
+   ForwardReanchor reason；fam clamp（只上抬）保留；真断流退化 H−T、marker 优先；
+④ F5 high_water 改 bl_ewma（τ=75ms，rate_actuator.h:55）+ 2 拍；
+⑤ 观测一次补齐（drop 分支+五量、floor、ah、consecutive_oow、T_max/headroom、po state）。
+验收：Q6①-④⑦⑧ + ctest + RT 契约；恢复口径 **T ≤ max(20ms, effective_floor) 于 20s 内**
+（drift 地板 30s 收敛 + S6 交互，绝对 20ms 待 P4 漂移加固）。
+P2：late/BL 亏空 + tail/stall 驱动升（OOW 不作升 T 信号——upper=H+(cap−T)，升 T 反收窄余量）；
+快摆率降 + 探底（20s/20ms）；容量/窗口解耦（ring 300ms + 独立接受窗，resize 移出 RT）；
+直方图 64→256/对数桶、stall_cap 参数化、block/tail 去重、gap_events 乱序甄别（S10）。
+P3：FEC/设备时钟/S6/S9。
