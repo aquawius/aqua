@@ -524,6 +524,38 @@ bool ServerRuntime::start()
         bind_outcome.served.to_string(), udp_.local_endpoint().port(),
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" });
+    // 媒体环 + 流表必须在 dispatcher 线程与采集 RT 启动**之前**就绪（C1 附带，
+    // 设计 §V3.1）：on_capture_block 接受 Starting 态并直接解引用 block_ring_，
+    // 而 dispatcher 的环指针 set 后从不清除——若在线程已跑后才 emplace 原地重建，
+    // 首启存在空 optional 解引用窗口、encode/send 存在读旧环的数据竞争窗口。
+    // 几何（effective_format_/F）与 rtp_ssrc_ 构造期已定稿，这里提前构建无依赖
+    // 问题;control_config.streams 仍在下方控制面配置处接线。
+    {
+        net::ServerCapabilities caps;
+        // 两种 codec 都可以提供给客户端：PCM 是直通，Opus 用同一帧重新编码。
+        // 能不能真的服务由 validate_stream_key 判（Opus 的 48k/声道/帧长白名单），
+        // 不由"服务端自己跑的是哪个"预先排除——否则 PCM 服务端永远无法并行提供 Opus，
+        // 而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
+        caps.allow_pcm = true;
+        caps.allow_opus = true;
+        // 每流不同帧长需要块环（帧队列只能供一种帧长）。
+        caps.per_stream_packet_duration = true;
+        caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
+        caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
+        caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+        // ring 是唯一媒体分发路径（服务单流/多流）。环携带以帧为单位的源媒体时钟
+        // （含跳变）;RTP 随机偏移由 dispatcher 统一加一次，不在环里叠加。
+        // seqlock 跳变历史在环构造期一次性预分配，RT 首拍起即无锁无分配。
+        block_ring_.emplace(effective_format_.frame_bytes(), config::BLOCK_RING_CAPACITY_FRAMES);
+        dispatcher_.set_block_ring(&*block_ring_);
+        log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames, {} per frame)",
+            block_ring_->capacity_frames(), block_ring_->bytes_per_frame());
+        // 流表：种子用本 run 的 rtp_ssrc_，让第一条流的 SSRC 与 UDP 数据面一致
+        // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
+        stream_table_.emplace(caps, rtp_ssrc_);
+        // 发送侧按流表驱动：每条流一个编码器、一个 SSRC、一套序号、自己的打包帧长。
+        dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
+    }
     if (!dispatcher_.start()) {
         log_error("ServerRuntime: failed to start audio network dispatcher");
         stop_locked();
@@ -616,32 +648,8 @@ bool ServerRuntime::start()
     control_config.tcp_port = config_.tcp_port;
     control_config.udp_port = config_.udp_port;
     control_config.profile = profile;
-    // 流表：种子用本 run 的 rtp_ssrc_，让第一条流的 SSRC 与 UDP 数据面一致
-    // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
-    {
-        net::ServerCapabilities caps;
-        // 两种 codec 都可以提供给客户端：PCM 是直通，Opus 用同一帧重新编码。
-        // 能不能真的服务由 validate_stream_key 判（Opus 的 48k/声道/帧长白名单），
-        // 不由"服务端自己跑的是哪个"预先排除——否则 PCM 服务端永远无法并行提供 Opus，
-        // 而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
-        caps.allow_pcm = true;
-        caps.allow_opus = true;
-        // 每流不同帧长需要块环（帧队列只能供一种帧长）。
-        caps.per_stream_packet_duration = true;
-        caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
-        caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
-        caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
-        // ring 是唯一媒体分发路径（服务单流/多流）。环携带以帧为单位的源媒体时钟
-        // （含跳变）;RTP 随机偏移由 dispatcher 统一加一次，不在环里叠加。
-        block_ring_.emplace(effective_format_.frame_bytes(), config::BLOCK_RING_CAPACITY_FRAMES);
-        dispatcher_.set_block_ring(&*block_ring_);
-        log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames, {} per frame)",
-            block_ring_->capacity_frames(), block_ring_->bytes_per_frame());
-        stream_table_.emplace(caps, rtp_ssrc_);
-        control_config.streams = &*stream_table_;
-        // 发送侧按流表驱动：每条流一个编码器、一个 SSRC、一套序号、自己的打包帧长。
-        dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
-    }
+    // 流表已在 dispatcher/采集启动之前构建（见上方 C1 附带注释）；控制面在此接线。
+    control_config.streams = &*stream_table_;
     // 控制面不承载媒体：音频只走 UDP（architecture.md §5.1）。
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     if (const auto control_started = control_->start(); !control_started) {
@@ -948,6 +956,12 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         log_trace_fmt("ServerRT capture block dropped: state={} bytes={}",
             runtime_state_name(state), block.data.size());
 #endif
+        return;
+    }
+    // 媒体环先于采集启动构建（start() 顺序保证，见 C1 附带注释）。防御性空检查：
+    //  engaged 标志只在采集线程启动前由控制线程写一次（线程创建 happens-before），
+    //  RT 读它是普通 bool 读，无锁无分配;防未来重排 reintroduce 空 optional 解引用。
+    if (!block_ring_.has_value()) {
         return;
     }
 

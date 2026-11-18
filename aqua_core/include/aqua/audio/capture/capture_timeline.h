@@ -16,14 +16,18 @@
 // 掩盖完全在 playback：接收端把跳过的槽自行掩盖（PLC→静音）。capture 不造一个假样本。
 //
 // Sink 契约：媒体环（AudioBlockRing）实现 write(span) 与 skip(frames)，均 noexcept、
-// 采集线程调用。write 无锁;skip 罕见（切歌/停采）。
+// 采集线程调用。write 无锁;skip 无锁无分配（定长环 + seqlock）——静默期 tick 是
+// 50Hz 常态路径，不是罕见事件。
 //
-// 线程契约：仅 capture 生产者线程调用 push/close_stream/reset。
+// 线程契约：push 仅 capture 生产者线程（RT）;close_stream/reset 仅控制线程且必须
+// 在 capture stop（join RT）之后。诊断 getter 任意线程可调：计数器为 relaxed 原子，
+// 逐字段近似读（server_diagnostics_snapshot.h 契约），RT 写不受诊断读阻塞。
 
 #include "aqua/audio/audio_block.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/logger/logger.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <span>
@@ -69,7 +73,7 @@ public:
         }
         const auto frame_bytes = format_.frame_bytes();
         if (block.data.size() % frame_bytes != 0) {
-            ++rejected_unaligned_blocks_;
+            rejected_unaligned_blocks_.fetch_add(1, std::memory_order_relaxed);
             return; // 未对齐块：无可信帧数，丢弃
         }
         const auto frames = static_cast<std::uint32_t>(block.data.size() / frame_bytes);
@@ -80,14 +84,14 @@ public:
                 ? block.qpc_ns - last_end_qpc_ns_
                 : 0;
             if (gap_ns >= kGapThresholdNs) {
-                ++discontinuities_;
-                last_gap_ns_ = gap_ns;
+                discontinuities_.fetch_add(1, std::memory_order_relaxed);
+                last_gap_ns_.store(gap_ns, std::memory_order_relaxed);
                 const auto capped = gap_ns < kMaxSkipNs ? gap_ns : kMaxSkipNs;
                 const auto skip_frames = frames_for_ns(capped);
                 if (skip_frames != 0) {
                     sink.skip(skip_frames);
-                    ++skipped_gaps_;
-                    skipped_frames_ += skip_frames;
+                    skipped_gaps_.fetch_add(1, std::memory_order_relaxed);
+                    skipped_frames_.fetch_add(skip_frames, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
                     log_debug_fmt("CaptureTimeline gap skipped: gap={:.2f}ms frames={}",
                         static_cast<double>(gap_ns) / 1e6, skip_frames);
@@ -98,11 +102,11 @@ public:
 
         // 真实样本原样入环（不打包、不合成）。
         sink.write(block.data);
-        input_blocks_++;
-        input_frames_ += frames;
+        input_blocks_.fetch_add(1, std::memory_order_relaxed);
+        input_frames_.fetch_add(frames, std::memory_order_relaxed);
 
         if (has_block_flag(block.flags, AudioBlockFlag::DataDiscontinuity)) {
-            ++discontinuity_flags_;
+            discontinuity_flags_.fetch_add(1, std::memory_order_relaxed);
         }
         if (block.qpc_ns != 0) {
             last_end_qpc_ns_ = block.qpc_ns + frames_to_ns(frames);
@@ -122,27 +126,54 @@ public:
     {
         last_end_qpc_ns_ = 0;
         have_last_qpc_ = false;
-        discontinuities_ = 0;
-        discontinuity_flags_ = 0;
-        last_gap_ns_ = 0;
-        skip_ticks_ = 0;
-        skipped_gaps_ = 0;
-        skipped_frames_ = 0;
-        input_blocks_ = 0;
-        input_frames_ = 0;
-        rejected_unaligned_blocks_ = 0;
+        discontinuities_.store(0, std::memory_order_relaxed);
+        discontinuity_flags_.store(0, std::memory_order_relaxed);
+        last_gap_ns_.store(0, std::memory_order_relaxed);
+        skip_ticks_.store(0, std::memory_order_relaxed);
+        skipped_gaps_.store(0, std::memory_order_relaxed);
+        skipped_frames_.store(0, std::memory_order_relaxed);
+        input_blocks_.store(0, std::memory_order_relaxed);
+        input_frames_.store(0, std::memory_order_relaxed);
+        rejected_unaligned_blocks_.store(0, std::memory_order_relaxed);
     }
 
-    // ---- 诊断 ----
-    [[nodiscard]] std::uint64_t discontinuities() const noexcept { return discontinuities_; }
-    [[nodiscard]] std::uint64_t discontinuity_flags() const noexcept { return discontinuity_flags_; }
-    [[nodiscard]] std::uint64_t last_gap_ns() const noexcept { return last_gap_ns_; }
-    [[nodiscard]] std::uint64_t skipped_gaps() const noexcept { return skipped_gaps_; }
-    [[nodiscard]] std::uint64_t skip_ticks() const noexcept { return skip_ticks_; }
-    [[nodiscard]] std::uint64_t skipped_frames() const noexcept { return skipped_frames_; }
-    [[nodiscard]] std::uint64_t input_blocks() const noexcept { return input_blocks_; }
-    [[nodiscard]] std::uint64_t input_frames() const noexcept { return input_frames_; }
-    [[nodiscard]] std::uint64_t rejected_unaligned_blocks() const noexcept { return rejected_unaligned_blocks_; }
+    // ---- 诊断（任意线程;relaxed 逐字段近似读，精确累计语义不变）----
+    [[nodiscard]] std::uint64_t discontinuities() const noexcept
+    {
+        return discontinuities_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t discontinuity_flags() const noexcept
+    {
+        return discontinuity_flags_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t last_gap_ns() const noexcept
+    {
+        return last_gap_ns_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t skipped_gaps() const noexcept
+    {
+        return skipped_gaps_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t skip_ticks() const noexcept
+    {
+        return skip_ticks_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t skipped_frames() const noexcept
+    {
+        return skipped_frames_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t input_blocks() const noexcept
+    {
+        return input_blocks_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t input_frames() const noexcept
+    {
+        return input_frames_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t rejected_unaligned_blocks() const noexcept
+    {
+        return rejected_unaligned_blocks_.load(std::memory_order_relaxed);
+    }
 
 private:
     // 1ms：吸收 QPC 整数 ns 舍入;更大的空洞才是真丢内容。
@@ -165,9 +196,9 @@ private:
         }
         sink.skip(frames);
         last_end_qpc_ns_ += frames_to_ns(frames);
-        last_gap_ns_ = gap_ns;
-        ++skip_ticks_;
-        skipped_frames_ += frames;
+        last_gap_ns_.store(gap_ns, std::memory_order_relaxed);
+        skip_ticks_.fetch_add(1, std::memory_order_relaxed);
+        skipped_frames_.fetch_add(frames, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
         log_debug_fmt("CaptureTimeline quiescent skip: gap={:.2f}ms frames={}",
             static_cast<double>(gap_ns) / 1e6, frames);
@@ -186,17 +217,23 @@ private:
     }
 
     AudioFormat format_;
+    // RT 私有墙钟锚点：仅 capture 生产者线程读写（push/push_tick）。唯一跨线程写是
+    // close_stream（控制线程，在 capture stop join RT 之后，happens-before 已保证），
+    // 无诊断读者，保持普通成员。
     std::uint64_t last_end_qpc_ns_ = 0;
     bool have_last_qpc_ = false;
-    std::uint64_t discontinuities_ = 0;
-    std::uint64_t discontinuity_flags_ = 0;
-    std::uint64_t last_gap_ns_ = 0;
-    std::uint64_t skip_ticks_ = 0;
-    std::uint64_t skipped_gaps_ = 0;
-    std::uint64_t skipped_frames_ = 0;
-    std::uint64_t input_blocks_ = 0;
-    std::uint64_t input_frames_ = 0;
-    std::uint64_t rejected_unaligned_blocks_ = 0;
+    // 诊断计数器（C2）：capture RT 写（relaxed fetch_add/store），诊断线程读
+    // （relaxed load）。lifecycle_mutex_ 只挡 start/stop/switch，RT push 不拿它，
+    // 原子化后 RT 写与诊断读之间不再有数据竞争。
+    std::atomic<std::uint64_t> discontinuities_ { 0 };
+    std::atomic<std::uint64_t> discontinuity_flags_ { 0 };
+    std::atomic<std::uint64_t> last_gap_ns_ { 0 };
+    std::atomic<std::uint64_t> skip_ticks_ { 0 };
+    std::atomic<std::uint64_t> skipped_gaps_ { 0 };
+    std::atomic<std::uint64_t> skipped_frames_ { 0 };
+    std::atomic<std::uint64_t> input_blocks_ { 0 };
+    std::atomic<std::uint64_t> input_frames_ { 0 };
+    std::atomic<std::uint64_t> rejected_unaligned_blocks_ { 0 };
 };
 
 } // namespace aqua::audio

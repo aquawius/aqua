@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <thread>
 
 namespace aqua::audio {
 
@@ -98,36 +99,81 @@ void AudioBlockRing::skip(std::uint64_t frames) noexcept
     if (frames == 0) {
         return;
     }
-    const auto at = written_.load(std::memory_order_acquire);
-    std::lock_guard lock(skip_mutex_);
-    cumulative_skip_ += frames;
-    skip_history_.emplace_back(at, cumulative_skip_);
-    if (skip_history_.size() > kMaxSkipHistory) {
-        // 裁掉最旧一条;它的累计值成为早于新首条历史的下标的兜底偏移。
-        base_offset_ = skip_history_.front().second;
-        skip_history_.erase(skip_history_.begin());
+    // 采集 RT 路径（C1）：无 mutex、无堆分配、无 O(n) 搬移。
+    // written_ 由本线程写入，relaxed 读即是自己的锚点。
+    const auto at = written_.load(std::memory_order_relaxed);
+    // 累计计数每次调用都涨（不合并/不丢 tick）：poll_skip_markers 靠它探测
+    // 静默期同样本下标的连续 tick。独立于 seqlock，多读者 relaxed 安全。
+    const auto cum = cumulative_skip_.fetch_add(frames, std::memory_order_relaxed) + frames;
+
+    // seqlock 写侧：置奇（写入中）→ 写环槽 → 置偶（稳定）。临界区只有几条
+    // O(1) store，读者（encode 线程）复查 seq 重试，永不阻塞本线程。
+    const auto seq = skip_seq_.load(std::memory_order_relaxed);
+    skip_seq_.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    const auto head = skip_head_.load(std::memory_order_relaxed);
+    const auto tail = skip_tail_.load(std::memory_order_relaxed);
+    const auto slot = static_cast<std::size_t>(head & kSkipIndexMask);
+    if (head - tail == kMaxSkipHistory) {
+        // 满环：待覆盖槽恰是最旧一条。覆盖**之前**取其累计值作兜底偏移
+        // （与旧 vector 版"裁最旧、其 cum 成 base_offset_"语义逐位一致）。
+        base_offset_.store(skip_ring_[slot].cum.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        skip_tail_.store(tail + 1, std::memory_order_relaxed);
     }
+    skip_ring_[slot].at.store(at, std::memory_order_relaxed);
+    skip_ring_[slot].cum.store(cum, std::memory_order_relaxed);
+    skip_head_.store(head + 1, std::memory_order_relaxed);
+    skip_seq_.store(seq + 2, std::memory_order_release);
 }
 
 std::uint64_t AudioBlockRing::media_frame_at(std::uint64_t sample_index) const noexcept
 {
-    std::lock_guard lock(skip_mutex_);
-    if (skip_history_.empty()) {
-        return sample_index + base_offset_;
+    // seqlock 读侧（生产仅 encode jthread，非 WASAPI RT 回调）：无锁、无分配、
+    // 无拷贝——逻辑下标 + 掩码直接在环上二分（等价两段 upper_bound，自动处理
+    // wrap）。写侧临界区是几条 O(1) store 且无锁，读者重试必然收敛：先快自旋，
+    // 超过预算后 yield 继续（encode 线程可容忍调度让出）。绝不返回未经 seq
+    // 校验的近似值——媒体时钟必须精确，近似兜底会制造 ts 倒退。
+    constexpr int kFastSpinAttempts = 64;
+    for (int attempt = 0;; ++attempt) {
+        const auto seq = skip_seq_.load(std::memory_order_acquire);
+        if ((seq & 1u) == 0) {
+            const auto head = skip_head_.load(std::memory_order_relaxed);
+            const auto tail = skip_tail_.load(std::memory_order_relaxed);
+            const auto base = base_offset_.load(std::memory_order_relaxed);
+            const auto count = head - tail;
+            // 找最后一条 at <= sample_index 的跳变（升序二分，upper_bound 语义）。
+            std::uint64_t lo = 0;
+            std::uint64_t hi = count;
+            while (lo < hi) {
+                const auto mid = lo + (hi - lo) / 2;
+                const auto slot = static_cast<std::size_t>((tail + mid) & kSkipIndexMask);
+                if (skip_ring_[slot].at.load(std::memory_order_relaxed) <= sample_index) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            const auto offset = lo == 0
+                ? base
+                : skip_ring_[static_cast<std::size_t>((tail + lo - 1) & kSkipIndexMask)].cum.load(
+                      std::memory_order_relaxed);
+            // acquire 栅栏把载荷读钉在 seq 复查之前：复查通过 ⇒ 快照一致。
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (skip_seq_.load(std::memory_order_relaxed) == seq) {
+                return sample_index + offset;
+            }
+        }
+        if (attempt >= kFastSpinAttempts) {
+            std::this_thread::yield();
+        }
     }
-    // 找最后一条 sample_index <= 目标下标的跳变（升序二分）。
-    const auto it = std::upper_bound(skip_history_.begin(), skip_history_.end(), sample_index,
-        [](std::uint64_t value, const std::pair<std::uint64_t, std::uint64_t>& event) {
-            return value < event.first;
-        });
-    const auto offset = it == skip_history_.begin() ? base_offset_ : std::prev(it)->second;
-    return sample_index + offset;
 }
 
 std::uint64_t AudioBlockRing::total_skipped_frames() const noexcept
 {
-    std::lock_guard lock(skip_mutex_);
-    return cumulative_skip_;
+    // 独立原子累计（不进 seqlock）：encode/send/诊断多读者 relaxed 安全，单调。
+    return cumulative_skip_.load(std::memory_order_relaxed);
 }
 
 } // namespace aqua::audio

@@ -18,16 +18,18 @@
 //
 // 写满后覆盖最旧 PCM。落后超过容量的读者 read() 返回 0，由调用方重新对齐。
 //
-// 线程契约：write()/skip() 只在采集线程;read()/media_frame_at() 只在发送侧。
-// write() 无锁（原子 written_）;skip() 与 media_frame_at() 共用一把历史锁——skip 罕见
-// （切歌/停采），media_frame_at 每包一次但只是短二分，争用极小。
+// 线程契约：write()/skip() 只在采集 RT 线程;read()/media_frame_at() 只在发送侧
+// （media_frame_at 生产读者仅 encode jthread;total_skipped_frames 另有 send/诊断
+// 读者，relaxed 原子天然多读者安全）。write() 无锁（原子 written_）。
+// skip 历史 = 定长环 + seqlock（C1）：静默期 tick 是 50Hz 常态路径，RT 写侧
+// 无 mutex、无堆分配、无 O(n) 搬移;读侧（encode，非 WASAPI RT）无锁无分配，
+// 直接在环上二分并复查序列号，冲突则重试。
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <span>
-#include <utility>
 #include <vector>
 
 namespace aqua::audio {
@@ -40,8 +42,9 @@ public:
     // 只推进样本下标，不触碰媒体时钟跳变。无锁。
     std::size_t write(std::span<const std::byte> bytes) noexcept;
 
-    // 源媒体时钟跳变：源丢了 frames 帧内容（切歌/停采）。只推进媒体时钟，不写 PCM。
-    // 在写入下一块 PCM 之前调用，跳变作用于该块及之后。采集线程调用（罕见）。
+    // 源媒体时钟跳变：源丢了 frames 帧内容（切歌缺口/静默 tick）。只推进媒体时钟，
+    // 不写 PCM。在写入下一块 PCM 之前调用，跳变作用于该块及之后。采集 RT 线程调用：
+    // 无锁、无堆分配、O(1)（定长环覆盖最旧）。每次调用累计计数都增长（不合并 tick）。
     void skip(std::uint64_t frames) noexcept;
 
     // 从样本下标 from_frame 起最多复制 out.size()/bytes_per_frame 帧。
@@ -66,14 +69,30 @@ public:
     [[nodiscard]] std::uint64_t total_skipped_frames() const noexcept;
 
 private:
-    // 跳变历史：(跳变发生时的样本下标, 截至该点的累计跳变帧)。按样本下标升序。
-    // 裁剪到最近 kMaxSkipHistory 条;base_offset_ 记住被裁掉部分的累计值，供早于
-    // 首条历史的下标兜底（正常读者游标始终落在环窗口内，远新于被裁历史）。
-    static constexpr std::size_t kMaxSkipHistory = 1024;
-    mutable std::mutex skip_mutex_;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> skip_history_;
-    std::uint64_t base_offset_ = 0;
-    std::uint64_t cumulative_skip_ = 0;
+    // 跳变历史（C1）：定长环 + seqlock，构造期一次性预分配（无 RT 堆分配）。
+    // 事件 = (跳变发生时的样本下标 at, 截至该点的累计跳变帧 cum)，按样本下标升序。
+    // 保留最近 kMaxSkipHistory 条;base_offset_ 记住被裁掉部分的累计值，供早于
+    // 首条保留历史的下标兜底（正常读者游标始终落在环窗口内，远新于被裁历史）。
+    static constexpr std::size_t kMaxSkipHistory = 1024; // 2 的幂：取模用掩码
+    static constexpr std::uint64_t kSkipIndexMask = kMaxSkipHistory - 1;
+    // 槽位字段用 relaxed 原子：seqlock 的序列号复查保证快照一致性，原子载荷
+    // 消除形式上的数据竞争（x64 上 relaxed u64 load/store 即普通 mov，零开销）。
+    struct SkipEvent {
+        std::atomic<std::uint64_t> at { 0 };
+        std::atomic<std::uint64_t> cum { 0 };
+    };
+    // seqlock 序列号：奇 = 写入中，偶 = 稳定。写侧临界区只有几条 O(1) store。
+    mutable std::atomic<std::uint64_t> skip_seq_ { 0 };
+    std::array<SkipEvent, kMaxSkipHistory> skip_ring_ { };
+    // 绝对事件序号（单调不回绕）：head = 下一条写入位置，tail = 最旧保留位置。
+    // 仅 RT 写者推进（seqlock 奇窗口内）;读者在 seq 校验窗口内 relaxed 读。
+    std::atomic<std::uint64_t> skip_head_ { 0 };
+    std::atomic<std::uint64_t> skip_tail_ { 0 };
+    std::atomic<std::uint64_t> base_offset_ { 0 };
+    // 独立累计计数：每次 skip 都 fetch_add（relaxed），绝不合并/丢 tick——
+    // poll_skip_markers 靠"每 tick 都涨"探测静默期同下标的连续 tick。
+    // 多读者（encode + send + 诊断）relaxed load 天然安全，单调。
+    std::atomic<std::uint64_t> cumulative_skip_ { 0 };
 
     std::uint32_t bytes_per_frame_;
     std::size_t capacity_frames_;
