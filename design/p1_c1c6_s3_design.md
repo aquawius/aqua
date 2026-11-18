@@ -168,6 +168,8 @@ RT 违约点：emplace_back 扩容=RT 堆分配；erase(begin)=O(n) 搬移；std
 ## WP-F：C4 换流/重启 resync（**经 D7/D8 收窄为低-中风险，见 §V7.3**；原"最高危地雷区"框架已 supersede）
 
 > **v2.2 收窄**：重发起=新建对象（D7）→ core 状态天然全新，F.3 旧 A 地雷生产不咬人。C4 = 干净死 + 干净起 + 合成 resync 回归（test-only）；不必打通生产 SSRC/ts-base 放行路径。reset 覆盖（§V2）仅合成回归复用 controller 时需要。跨格式/重启恢复归 P6 GUI（D9）。下文 F.1-F.3 保留作合成回归与 reset 覆盖的技术参考，生产范围以 §V7.3 为准。
+>
+> **v2.3 吸收（C-2b 收窄决定）**：C-2b 已落地（commit 8dfc474）= 错误恢复/设备通知/C-API 设备事务移离 ioc + condvar 即时唤醒；**PushGate{Running,Quiescing,Quiesced} + resync 编排移离 ioc 移入本 WP-F**（§V6.5）——其唯一真实消费者是本包的合成 resync 回归（生产 resync 为死代码，C4/D8）。GUI 仍 tick-on-ioc 不消费 wake，设备错误恢复延迟即时→≤500ms，为 core 去 ioc post 的必然结果，GUI 深度改造（含 wake 采纳）后置 P6（D10），本包不修。
 
 证据：
 - SSRC 首包钉扎永久丢：udp_client.cpp:240-264（ssrc_pinned && pkt_ssrc!=expected → return，无解除路径）；状态 udp_client.h:218-221；**UdpClient 无 reset/clear API**，configure_assembly（:43-57）启动后拒再调。

@@ -75,9 +75,12 @@ inline constexpr double UDP_AUDIO_MIN_PACKET_MS = 0.5;
 // 显式指定 F（每包 sample frame 数）时的下限：再小则 RTP 头开销占比过高。
 inline constexpr std::uint32_t MIN_FRAMES_PER_SLOT = 16;
 
-// 用户态 transport pending 发送队列上限（按 datagram 个数）。
-// 当前策略为 drop-oldest；in-flight datagram 独立持有，永远不会被溢出策略移除。
-// executor 调度失败时 pending 队列也会明确丢弃，避免形成永久不进展的半死队列。
+// 用户态 transport pending 发送队列上限（按 datagram 个数，**每目标 endpoint
+// 独立**，P1 WP-D D-i）。每个目标一条 lane：外部发送线程→strand 泵的 SPSC 环
+// 满时 drop-newest（无锁槽位所有权约束：生产者不能动消费者持有的头槽）；
+// strand 本地队列（ACK 等 strand 内入队）满时 drop-oldest。溢出只影响该目标，
+// 不波及其它客户端。in-flight datagram 由完成回调独立持有，永不被溢出策略移除。
+// 容量必须是 2 的幂（环掩码定槽，udp_transport.h 有 static_assert）。
 inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS = 64;
 
 

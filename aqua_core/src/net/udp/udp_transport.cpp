@@ -431,10 +431,11 @@ void UdpTransport::send_to(const asio::ip::udp::endpoint& target,
     }
 }
 
-// 定向发送（共享缓冲）：调用线程只进入一个真正有界的 MPSC 风格用户态队列。
-// 队列由 mutex 保护，strand 只负责 socket async_send_to；连续多个 send_to_shared()
-// 最多触发一个等待中的发送泵 task，从结构上避免"一个 datagram 一个 asio::post"
-// 导致 executor 队列本身无界增长。
+// 定向发送（共享缓冲）：路由到目标 endpoint 自己的 lane（per-client 队列）。
+// 外部生产者（唯一发送线程）走 SPSC 环；strand 上的调用方（heartbeat ACK）走
+// strand 本地 deque。两条路径都不与发送泵共享任何锁：泵与完成回调直接捕获
+// lane 的 shared_ptr，从不触碰注册表锁——旧 tx_queue_mutex 的每包
+// send 线程↔ioc 泵 rendezvous 就此消除。溢出丢弃只影响本目标（lane）。
 void UdpTransport::send_to_shared(
     const asio::ip::udp::endpoint& target,
     std::shared_ptr<const std::vector<std::byte>> data)
@@ -442,96 +443,97 @@ void UdpTransport::send_to_shared(
     if (!data || data->empty() || target.port() == 0) {
         return;
     }
+    const auto& state = state_;
+    if (state->stopped.load(std::memory_order_acquire)) {
+        return;
+    }
 
+    const auto bytes = data->size();
     bool need_schedule = false;
-    bool dropped_oldest = false;
+    bool dropped = false;
+    bool newest_dropped = false;
+    std::shared_ptr<TxLane> lane;
     try {
-        {
-            std::lock_guard lock(state_->tx_queue_mutex);
-            if (state_->stopped.load(std::memory_order_acquire)) {
-                return;
+        lane = find_or_create_lane(state, target);
+        if (state->strand.running_in_this_thread()) {
+            // strand 本地队列：生产与消费同在 strand 单线程串行，无锁。
+            // ACK 类低频小包保持旧 drop-oldest 策略。
+            if (lane->local.size() >= config::UDP_MAX_QUEUED_DATAGRAMS) {
+                lane->local.pop_front();
+                state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                dropped = true;
             }
-
-            // 只有待发送项可被丢弃。in-flight 项由单独所有权持有，
-            // 永远不会因队列溢出而被移除。
-            if (state_->send_queue.size() >= config::UDP_MAX_QUEUED_DATAGRAMS) {
-                state_->send_queue.pop_front();
-                state_->tx_dropped.fetch_add(1, std::memory_order_relaxed);
-                dropped_oldest = true;
-            }
-
-            state_->send_queue.push_back(PendingSend { target, std::move(data) });
-            state_->tx_queue_depth.store(state_->send_queue.size(), std::memory_order_release);
-            if (log_level_enabled(LogLevel::Trace)) {
-                log_trace_fmt("UDP datagram queued: bytes={} target={} queue_depth={}",
-                    state_->send_queue.back().payload->size(),
-                    format_host_port(target.address().to_string(), target.port()),
-                    state_->send_queue.size());
-            }
-            if (!state_->send_pump_scheduled) {
-                state_->send_pump_scheduled = true;
-                need_schedule = true;
+            lane->local.push_back(std::move(data));
+            lane->queued.store(
+                lane->tail.load(std::memory_order_relaxed)
+                    - lane->head.load(std::memory_order_relaxed) + lane->local.size(),
+                std::memory_order_relaxed);
+        } else {
+            // SPSC 环：唯一外部生产者无锁入队。满则 drop-newest——生产者不得
+            // 触碰消费者持有的头槽（无锁槽位所有权约束，见头文件 TxLane 注释）。
+            const auto tail = lane->tail.load(std::memory_order_relaxed);
+            if (tail - lane->head.load(std::memory_order_acquire)
+                >= config::UDP_MAX_QUEUED_DATAGRAMS) {
+                state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                dropped = true;
+                newest_dropped = true;
+            } else {
+                lane->ring[tail & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)] = std::move(data);
+                lane->tail.store(tail + 1, std::memory_order_release);
+                lane->queued.store(tail + 1 - lane->head.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
             }
         }
 
-        if (dropped_oldest) {
-            // 曾经在 tx_queue_mutex 内直接打日志：一次落盘/控制台阻塞会把整个发送
-            // 队列锁住，所有 fan-out 调用者一起等。现在只在锁外、按秒节流地记一条。
+        if (dropped) {
+            // 节流日志在一切锁外（注册表锁早已释放）：落盘/控制台阻塞不得
+            // 拖住 pacing 线程或 strand。
             const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                                     .count();
-            const auto last = state_->tx_drop_log_ns.load(std::memory_order_relaxed);
+            const auto last = state->tx_drop_log_ns.load(std::memory_order_relaxed);
             if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
-                state_->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
+                state->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
                 log_warn_fmt(
-                    "UdpTransport TX queue full: dropped oldest pending datagram (limit={} "
-                    "dropped_total={})",
+                    "UdpTransport TX lane full: dropped {} datagram (limit={} "
+                    "dropped_total={} target={})",
+                    newest_dropped ? "newest" : "oldest",
                     config::UDP_MAX_QUEUED_DATAGRAMS,
-                    state_->tx_dropped.load(std::memory_order_relaxed));
+                    state->tx_dropped.load(std::memory_order_relaxed),
+                    format_host_port(target.address().to_string(), target.port()));
             }
+        }
+        if (log_level_enabled(LogLevel::Trace)) {
+            log_trace_fmt("UDP datagram queued: bytes={} target={} queue_depth={}",
+                bytes, format_host_port(target.address().to_string(), target.port()),
+                lane->queued.load(std::memory_order_relaxed));
         }
 
-        if (need_schedule) {
-            asio::post(state_->strand, [state = state_] { start_next_send(state); });
+        if (!lane->scheduled.exchange(true, std::memory_order_acq_rel)) {
+            need_schedule = true;
+            asio::post(state->strand, [state, lane] { pump_lane(state, lane); });
         }
     } catch (const std::system_error& e) {
-        state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        if (need_schedule) {
-            std::lock_guard lock(state_->tx_queue_mutex);
-            const auto pending = state_->send_queue.size();
-            state_->send_queue.clear();
-            state_->send_pump_scheduled = false;
-            state_->tx_queue_depth.store(0, std::memory_order_release);
-            if (pending != 0) {
-                state_->tx_dropped.fetch_add(pending, std::memory_order_relaxed);
-            }
+        state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        if (need_schedule && lane) {
+            // post 失败（极少见，如 bad_alloc）：释放调度标志，让下一次入队
+            // 重新安排泵。已入队数据保持有界滞留（≤64/lane），由后续泵或
+            // close 流程清掉——不像旧实现那样跨线程清空队列（SPSC 下生产者
+            // 无权动消费者侧）。
+            lane->scheduled.store(false, std::memory_order_release);
         }
         log_debug_fmt("UDP send not queued: code={} message={}",
             e.code().value(), format_system_error_message(e.code()));
     } catch (const std::exception& e) {
-        state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        if (need_schedule) {
-            std::lock_guard lock(state_->tx_queue_mutex);
-            const auto pending = state_->send_queue.size();
-            state_->send_queue.clear();
-            state_->send_pump_scheduled = false;
-            state_->tx_queue_depth.store(0, std::memory_order_release);
-            if (pending != 0) {
-                state_->tx_dropped.fetch_add(pending, std::memory_order_relaxed);
-            }
+        state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        if (need_schedule && lane) {
+            lane->scheduled.store(false, std::memory_order_release);
         }
         log_debug_fmt("UDP send not queued: {}", format_exception_message(e));
     } catch (...) {
-        state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        if (need_schedule) {
-            std::lock_guard lock(state_->tx_queue_mutex);
-            const auto pending = state_->send_queue.size();
-            state_->send_queue.clear();
-            state_->send_pump_scheduled = false;
-            state_->tx_queue_depth.store(0, std::memory_order_release);
-            if (pending != 0) {
-                state_->tx_dropped.fetch_add(pending, std::memory_order_relaxed);
-            }
+        state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+        if (need_schedule && lane) {
+            lane->scheduled.store(false, std::memory_order_release);
         }
         log_debug("UDP send not queued: unknown exception");
     }
@@ -559,118 +561,169 @@ void UdpTransport::send_shared(std::shared_ptr<const std::vector<std::byte>> dat
     send_to_shared(remote, std::move(data));
 }
 
-// 发送泵（strand 上执行）：从唯一的有界队列中串行发送 datagram。
-// 队列本身由 tx_queue_mutex 保护，因为 send_to_shared() 可以由任意业务/音频线程调用。
-// pump 在存在在途 async_send_to 时保持 scheduled 状态；发送完成后继续泵送下一项。
-// 队列清空时才释放 scheduled 状态，这样下一个生产者会重新安排一个 task。
-void UdpTransport::start_next_send(const std::shared_ptr<State>& state)
+// 查找/创建 target 的 lane。lanes_mutex 只在这里（及 stats/close）短暂持有，
+// 临界区是纳秒级指针扫描/拷贝；发送泵与完成回调捕获 lane 后永不取它。
+// 范式同 SessionManager::published_connected_mutex_（不用 atomic<shared_ptr>：
+// libc++/Android 无该特化）。
+std::shared_ptr<UdpTransport::TxLane> UdpTransport::find_or_create_lane(
+    const std::shared_ptr<State>& state, const asio::ip::udp::endpoint& target)
 {
-    if (state->stopped.load(std::memory_order_acquire) || !state->socket.is_open()) {
-        std::lock_guard lock(state->tx_queue_mutex);
-        // 让 in_flight 保活到 async_send_to 完成回调运行为止。完成回调自身持有 State，
-        // 因此即使 stop() 与在途发送并发调用，缓冲仍然有效。
-        const auto pending = state->send_queue.size();
-        state->send_pump_scheduled = false;
-        state->send_queue.clear();
-        state->tx_queue_depth.store(0, std::memory_order_release);
-        if (pending != 0) {
-            state->tx_dropped.fetch_add(pending, std::memory_order_relaxed);
+    std::lock_guard lock(state->lanes_mutex);
+    for (const auto& [ep, lane] : state->lanes) {
+        if (ep == target) {
+            return lane;
+        }
+    }
+    auto lane = std::make_shared<TxLane>();
+    lane->target = target;
+    state->lanes.emplace_back(target, lane);
+    return lane;
+}
+
+// strand 侧清空 lane 的全部待发项并计数。环槽位按消费者所有权逐个释放
+// （head 逐项 release 推进，让并发生产者尽早看到空位）；local 仅 strand 访问。
+void UdpTransport::drain_lane(const std::shared_ptr<State>& state,
+    const std::shared_ptr<TxLane>& lane) noexcept
+{
+    constexpr auto kMask = config::UDP_MAX_QUEUED_DATAGRAMS - 1;
+    std::size_t dropped = 0;
+    auto head = lane->head.load(std::memory_order_relaxed);
+    const auto tail = lane->tail.load(std::memory_order_acquire);
+    while (head != tail) {
+        lane->ring[head & kMask].reset();
+        ++head;
+        ++dropped;
+        lane->head.store(head, std::memory_order_release);
+    }
+    dropped += lane->local.size();
+    lane->local.clear();
+    if (dropped != 0) {
+        state->tx_dropped.fetch_add(dropped, std::memory_order_relaxed);
+    }
+    lane->queued.store(0, std::memory_order_relaxed);
+}
+
+// 发送泵（strand 上执行）：逐 lane 独立驱动——取一项、发起一个 async_send_to、
+// 由完成回调续泵。全程无锁：lane 由任务捕获，注册表锁不参与。一个 lane 的
+// 在途发送只让它自己等完成，其它 lane 的泵照常运行（单 ioc 线程上每个泵任务
+// 都短且不阻塞，慢客户端不再头端阻塞全族）。
+//
+// 调度协议（防丢唤醒）：生产者入队后 exchange(scheduled, true)，赢家 post 泵；
+// 泵空退时先 store(false) 再复查队列——若复查发现新项且重新赢得调度则继续泵，
+// 否则说明已有生产者 post 了泵任务，直接退出。
+void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
+    const std::shared_ptr<TxLane>& lane)
+{
+    constexpr auto kMask = config::UDP_MAX_QUEUED_DATAGRAMS - 1;
+    for (;;) {
+        const bool dead = state->stopped.load(std::memory_order_acquire)
+            || !state->socket.is_open();
+        if (!dead && lane->sending) {
+            return; // 在途发送的完成回调会续泵本 lane；scheduled 保持 true
+        }
+        bool initiate_failed = false;
+        if (!dead) {
+            std::shared_ptr<const std::vector<std::byte>> payload;
+            const auto head = lane->head.load(std::memory_order_relaxed);
+            if (head != lane->tail.load(std::memory_order_acquire)) {
+                payload = std::move(lane->ring[head & kMask]);
+                lane->head.store(head + 1, std::memory_order_release);
+            } else if (!lane->local.empty()) {
+                payload = std::move(lane->local.front());
+                lane->local.pop_front();
+            }
+            if (payload) {
+                lane->queued.store(
+                    lane->tail.load(std::memory_order_relaxed)
+                        - lane->head.load(std::memory_order_relaxed) + lane->local.size(),
+                    std::memory_order_relaxed);
+                lane->sending = true;
+                if (log_level_enabled(LogLevel::Trace)) {
+                    log_trace_fmt("UDP send begin: bytes={} target={}", payload->size(),
+                        format_host_port(lane->target.address().to_string(), lane->target.port()));
+                }
+                try {
+                    // payload 由完成回调捕获保活：即使 stop() 与在途发送并发，
+                    // 缓冲也有效到回调运行结束（in-flight 永不因溢出被移除）。
+                    state->socket.async_send_to(
+                        asio::buffer(*payload), lane->target,
+                        asio::bind_executor(state->strand,
+                            [state, lane, payload](const asio::error_code& ec, std::size_t sent) {
+                                lane->sending = false;
+                                if (ec) {
+                                    const bool expected_shutdown = ec == asio::error::operation_aborted
+                                        && state->stopped.load(std::memory_order_acquire);
+                                    if (!expected_shutdown) {
+                                        state->tx_errors.fetch_add(1, std::memory_order_relaxed);
+                                    }
+                                    if (ec != asio::error::operation_aborted
+                                        && !state->stopped.load(std::memory_order_acquire)) {
+                                        const auto now_ns
+                                            = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now().time_since_epoch())
+                                                  .count();
+                                        auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
+                                        if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
+                                            state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
+                                            log_debug_fmt(
+                                                "UDP send failed: {} (errors_total={})",
+                                                format_system_error_message(ec),
+                                                state->tx_errors.load(std::memory_order_relaxed));
+                                        }
+                                    }
+                                } else {
+                                    state->tx_packets.fetch_add(1, std::memory_order_relaxed);
+                                    state->tx_bytes.fetch_add(sent, std::memory_order_relaxed);
+                                    if (log_level_enabled(LogLevel::Trace)) {
+                                        log_trace_fmt("UDP send complete: bytes={}", sent);
+                                    }
+                                }
+                                pump_lane(state, lane);
+                            }));
+                    return; // 完成回调驱动下一项
+                } catch (const std::exception& e) {
+                    lane->sending = false;
+                    state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                    state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+                    log_error_fmt("UDP async_send_to initiation failed: {}", format_exception_message(e));
+                    initiate_failed = true; // 落到下方清空退出（与旧实现"发起失败即清空"同语义）。
+                } catch (...) {
+                    lane->sending = false;
+                    state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                    state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+                    log_error("UDP async_send_to initiation failed: unknown exception");
+                    initiate_failed = true;
+                }
+            }
+        }
+        // 退出路径分两类，只有 dead / 发起失败才清空：
+        // - dead / 发起失败：drain 清掉全部待发并计数。stopped 后生产者仍可能
+        //   有一笔已过 stopped 检查的在途入队，复查循环保证它最终被清掉
+        //   （生产者入口的 stopped 检查使这种入队有限）。
+        // - 活流空退（alive-empty）：绝不能 drain——与空退竞争的生产者入队 E
+        //   若 exchange 读到 scheduled==true 便不 post 泵（指望本泵处理 E）；
+        //   此时 drain 会把刚入队的 E 直接销毁计入 tx_dropped（丢包而非滞留，
+        //   fence 救不了已被销毁的数据）。正确做法是保留队列，走下方
+        //   store(false)+fence+复查：要么本泵复查看到 E 重新赢得调度继续泵，
+        //   要么生产者 exchange 读到 false 自行 post 泵——两条路都不丢不滞。
+        if (dead || initiate_failed) {
+            drain_lane(state, lane);
+        }
+        lane->scheduled.store(false, std::memory_order_release);
+        // Dekker store-load 防丢唤醒：release/acquire 不约束 store→load 重排
+        // （x86 TSO 下 store 可滞留 store buffer，复查 load 先执行）。若复查
+        // 读到旧 tail 而生产者 exchange 又读到旧 scheduled==true，双方都不
+        // 泵，数据滞留。seq_cst fence 与生产者的 locked exchange（全屏障）
+        // 配对，保证至少一方看到对方的写。
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (lane->head.load(std::memory_order_relaxed) != lane->tail.load(std::memory_order_acquire)
+            || !lane->local.empty()) {
+            if (lane->scheduled.exchange(true, std::memory_order_acq_rel)) {
+                return; // 已有泵任务拥有调度权，交给它
+            }
+            continue; // 重新赢得调度权，继续泵/清
         }
         return;
-    }
-
-    {
-        std::lock_guard lock(state->tx_queue_mutex);
-        if (state->in_flight.has_value()) {
-            return;
-        }
-        if (state->send_queue.empty()) {
-            state->send_pump_scheduled = false;
-            state->tx_queue_depth.store(0, std::memory_order_release);
-            return;
-        }
-        state->in_flight.emplace(std::move(state->send_queue.front()));
-        state->send_queue.pop_front();
-        state->tx_queue_depth.store(state->send_queue.size(), std::memory_order_release);
-    }
-
-    auto payload = state->in_flight->payload;
-    auto target = state->in_flight->target;
-    if (log_level_enabled(LogLevel::Trace)) {
-        log_trace_fmt("UDP send begin: bytes={} target={}", payload->size(),
-            format_host_port(target.address().to_string(), target.port()));
-    }
-
-    try {
-        state->socket.async_send_to(
-            asio::buffer(*payload), target,
-            asio::bind_executor(state->strand,
-                [state](const asio::error_code& ec, std::size_t sent) {
-                    {
-                        std::lock_guard lock(state->tx_queue_mutex);
-                        state->in_flight.reset();
-                        state->tx_queue_depth.store(state->send_queue.size(), std::memory_order_release);
-                        if (state->send_queue.empty()
-                            || state->stopped.load(std::memory_order_acquire)) {
-                            state->send_pump_scheduled = false;
-                        }
-                    }
-
-                    if (ec) {
-                        const bool expected_shutdown = ec == asio::error::operation_aborted
-                            && state->stopped.load(std::memory_order_acquire);
-                        if (!expected_shutdown) {
-                            state->tx_errors.fetch_add(1, std::memory_order_relaxed);
-                        }
-                        if (ec != asio::error::operation_aborted
-                            && !state->stopped.load(std::memory_order_acquire)) {
-                            const auto now_ns
-                                = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                    std::chrono::steady_clock::now().time_since_epoch())
-                                      .count();
-                            auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
-                            if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
-                                state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
-                                log_debug_fmt(
-                                    "UDP send failed: {} (errors_total={})",
-                                    format_system_error_message(ec),
-                                    state->tx_errors.load(std::memory_order_relaxed));
-                            }
-                        }
-                    } else {
-                        state->tx_packets.fetch_add(1, std::memory_order_relaxed);
-                        state->tx_bytes.fetch_add(sent, std::memory_order_relaxed);
-                        log_trace_fmt("UDP send complete: bytes={}", sent);
-                    }
-
-                    if (!state->stopped.load(std::memory_order_acquire)) {
-                        start_next_send(state);
-                    }
-                }));
-    } catch (const std::exception& e) {
-        {
-            std::lock_guard lock(state->tx_queue_mutex);
-            state->in_flight.reset();
-            const auto pending = state->send_queue.size();
-            state->send_queue.clear();
-            state->send_pump_scheduled = false;
-            state->tx_queue_depth.store(0, std::memory_order_release);
-            state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
-            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        }
-        log_error_fmt("UDP async_send_to initiation failed: {}", format_exception_message(e));
-    } catch (...) {
-        {
-            std::lock_guard lock(state->tx_queue_mutex);
-            state->in_flight.reset();
-            const auto pending = state->send_queue.size();
-            state->send_queue.clear();
-            state->send_pump_scheduled = false;
-            state->tx_queue_depth.store(0, std::memory_order_release);
-            state->tx_dropped.fetch_add(1 + pending, std::memory_order_relaxed);
-            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        }
-        log_error("UDP async_send_to initiation failed: unknown exception");
     }
 }
 
@@ -711,14 +764,13 @@ void UdpTransport::close_state(const std::shared_ptr<State>& state) noexcept
 {
     state->receiving = false;
     {
-        std::lock_guard lock(state->tx_queue_mutex);
-        const auto pending = state->send_queue.size();
-        state->send_pump_scheduled = false;
-        state->send_queue.clear();
-        state->tx_queue_depth.store(0, std::memory_order_release);
-        if (pending != 0) {
-            state->tx_dropped.fetch_add(pending, std::memory_order_relaxed);
+        std::lock_guard lock(state->lanes_mutex);
+        for (const auto& [ep, lane] : state->lanes) {
+            // stopped 已置位 ⇒ pump_lane 走清空分支（含防丢唤醒复查，
+            // 覆盖"生产者刚过 stopped 检查"的在途入队）。
+            pump_lane(state, lane);
         }
+        state->lanes.clear();
     }
     state->handler = { };
     // 连续错误计数归零：流已关闭，"上次错误后连续失败了 N 次"这件事到此结束。
@@ -746,11 +798,18 @@ asio::ip::udp::endpoint UdpTransport::local_endpoint() const noexcept
     return state_->local_endpoint;
 }
 
-// 聚合统计快照。计数项均为 relaxed 读，多线程下是近似值；tx_queue_depth 用
-// acquire 读，表示最近一次队列深度快照。
+// 聚合统计快照。计数项均为 relaxed 读，多线程下是近似值；tx_queue_depth 是
+// 所有 lane 待发深度之和（P1 D-i 起为 per-target 合计口径，仍不含 in-flight）。
 UdpTransportStats UdpTransport::stats() const noexcept
 {
     const auto& state = state_;
+    std::size_t depth = 0;
+    {
+        std::lock_guard lock(state->lanes_mutex);
+        for (const auto& [ep, lane] : state->lanes) {
+            depth += lane->queued.load(std::memory_order_relaxed);
+        }
+    }
     return UdpTransportStats {
         state->rx_packets.load(std::memory_order_relaxed),
         state->rx_bytes.load(std::memory_order_relaxed),
@@ -761,7 +820,7 @@ UdpTransportStats UdpTransport::stats() const noexcept
         state->tx_errors.load(std::memory_order_relaxed),
         state->tx_dropped.load(std::memory_order_relaxed),
         state->tx_enqueue_failures.load(std::memory_order_relaxed),
-        state->tx_queue_depth.load(std::memory_order_acquire),
+        depth,
         state->rx_consecutive_errors.load(std::memory_order_relaxed),
         static_cast<std::int32_t>(state->rx_last_error_code.load(std::memory_order_relaxed)),
     };

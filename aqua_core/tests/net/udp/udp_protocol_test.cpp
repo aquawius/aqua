@@ -6,6 +6,7 @@
 
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_client.h"
+#include "aqua/net/udp/udp_config.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/session/session_manager.h"
 
@@ -591,6 +592,93 @@ TEST(UdpProtocolTest, ServerSourceChangeRelearnedBySsrc)
     EXPECT_EQ(client.learned_peer_endpoint()->port(), c_ep.port());
 
     client.stop();
+}
+
+TEST(UdpProtocolTest, SlowSessionOverflowDoesNotStarveOtherSession)
+{
+    // P1 WP-D D-i 会话级隔离：两个绑定不同流的 session 共用同一条 v4
+    // transport，但各自拥有独立 tx lane。慢会话的 lane 灌满溢出
+    // （drop-newest 只丢它自己的包），快会话的广播数据报零丢弃、全部送达。
+    asio::io_context io;
+    auto sessions = std::make_shared<SessionManager>();
+    const auto slow_id = sessions->create_session();
+    const auto fast_id = sessions->create_session();
+    ASSERT_TRUE(slow_id.has_value());
+    ASSERT_TRUE(fast_id.has_value());
+    ASSERT_TRUE(sessions->set_session_stream(*slow_id, 1));
+    ASSERT_TRUE(sessions->set_session_stream(*fast_id, 2));
+
+    UdpServer server(io, sessions);
+    ASSERT_TRUE(server.bind("127.0.0.1", 0));
+    ASSERT_TRUE(server.start());
+
+    // 两个客户端用裸 socket：发 heartbeat 建连；快侧按长度计数音频
+    // （HeartbeatAck 5B ≠ 音频 datagram 长度，可区分）。
+    asio::ip::udp::socket slow_sock(io, asio::ip::udp::v4());
+    asio::ip::udp::socket fast_sock(io, asio::ip::udp::v4());
+    slow_sock.bind(asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 0));
+    fast_sock.bind(asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 0));
+    const auto server_ep = asio::ip::udp::endpoint(
+        asio::ip::address_v4::loopback(), server.local_endpoint().port());
+
+    const auto slow_audio = std::make_shared<const std::vector<std::byte>>(
+        make_audio(1, make_payload(0x51)));
+    const auto fast_audio = std::make_shared<const std::vector<std::byte>>(
+        make_audio(2, make_payload(0x52)));
+    const auto audio_bytes = fast_audio->size();
+
+    std::atomic<unsigned> fast_count { 0 };
+    std::vector<std::byte> fast_buf(2048);
+    asio::ip::udp::endpoint fast_sender;
+    std::function<void()> arm_fast = [&] {
+        fast_sock.async_receive_from(asio::buffer(fast_buf), fast_sender,
+            [&](const asio::error_code& ec, std::size_t bytes) {
+                if (ec) {
+                    return;
+                }
+                if (bytes == audio_bytes) {
+                    fast_count.fetch_add(1);
+                }
+                arm_fast();
+            });
+    };
+    arm_fast();
+
+    IoThread thread(io);
+    slow_sock.send_to(
+        asio::buffer(aqua::net::NetworkFrame::heartbeat(*slow_id).encode()), server_ep);
+    fast_sock.send_to(
+        asio::buffer(aqua::net::NetworkFrame::heartbeat(*fast_id).encode()), server_ep);
+    ASSERT_TRUE(wait_for([&] {
+        return sessions->is_connected(*slow_id) && sessions->is_connected(*fast_id);
+    }));
+    // 等 ACK 入队完成（ACK 走 strand 本地队列，不影响下面的溢出计数）。
+    ASSERT_TRUE(wait_for([&] { return server.heartbeat_ack_attempts() >= 2; }));
+
+    // 阻塞 ioc：两路广播全部积压在各自 lane，溢出确定化。
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    asio::post(io, [release_future] { release_future.wait(); });
+
+    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 16;
+    constexpr unsigned kFastBurst = 10;
+    for (std::size_t i = 0; i < kSlowBurst; ++i) {
+        ASSERT_EQ(server.broadcast_to(1, slow_audio), 1u);
+    }
+    for (unsigned i = 0; i < kFastBurst; ++i) {
+        ASSERT_EQ(server.broadcast_to(2, fast_audio), 1u);
+    }
+    // 丢弃全部归属慢会话；快会话的 10 个全部保留。
+    EXPECT_EQ(server.stats().tx_dropped,
+        kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+
+    release.set_value();
+    ASSERT_TRUE(wait_for([&] { return fast_count.load() >= kFastBurst; }));
+    EXPECT_EQ(fast_count.load(), kFastBurst);
+    EXPECT_EQ(server.stats().tx_dropped,
+        kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+
+    server.stop();
 }
 
 } // namespace

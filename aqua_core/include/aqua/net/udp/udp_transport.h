@@ -25,9 +25,19 @@
 //
 // 并发模型：
 //   配置阶段（open/bind/set_remote/stop）由 config_mutex_ 串行化；State 内的 socket、
-//   接收回调和发送泵只在本类 strand 上执行；用户态发送队列
-//   由 tx_queue_mutex 保护，允许任意业务/音频线程直接入队。因此 io_context
-//   可以安全地由多个线程 run()，transport 自身无需依赖"单 IO 线程"。
+//   接收回调和发送泵只在本类 strand 上执行。用户态发送队列**按目标 endpoint 独立**
+//   （per-client TxLane，P1 WP-D D-i）：
+//     - SPSC 环：唯一外部生产者线程（server = dispatcher 发送线程；client = ioc 线程）
+//       无锁入队，strand 泵是唯一消费者；热路径无 mutex、无 CAS。
+//     - strand 本地 deque：strand 上的调用方（如 heartbeat ACK 回包）直接入队，
+//       生产与消费同在 strand 单线程，无需任何同步。
+//   因此**同一时刻每个 transport 至多一个外部（非 strand）生产者线程**——旧 mutex
+//   队列允许任意多生产者，这是契约收窄（生产调用方天然满足：音频广播只跑在
+//   dispatcher 单一 send 线程，ACK 只跑在 strand）。
+//   lane 注册表（lanes_mutex）只在 endpoint 查找/建 lane/统计快照/关闭时短暂持有
+//   （纳秒级指针操作，范式同 SessionManager::published_connected_mutex_）；发送泵与
+//   完成回调直接捕获 lane 的 shared_ptr，**从不**取该锁——旧 tx_queue_mutex 的
+//   每包 send 线程↔ioc 泵 rendezvous 已消除。
 //   stopped / open 与统计计数器用 atomic，供任意线程读取。
 //
 // 使用约束：
@@ -48,9 +58,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace aqua::net {
@@ -70,7 +80,7 @@ struct UdpTransportStats {
     std::uint64_t tx_errors { 0 }; // 发送失败数（如对端关闭触发的 ICMP 错误）
     std::uint64_t tx_dropped { 0 }; // 发送队列超限或入队失败被丢弃的 datagram 数
     std::uint64_t tx_enqueue_failures { 0 }; // 应用层发送入队/泵调度失败次数
-    std::size_t tx_queue_depth { 0 }; // 采集时刻的发送队列深度
+    std::size_t tx_queue_depth { 0 }; // 采集时刻所有目标队列的待发深度合计（近似值，不含 in-flight）
     // ---- 2026-10-19 补：接收路径的退避与错误分类 ----
     // 连续收包错误数（**成功收包时清零，流关闭时也清零**）。它同时是退避阶梯的
     // 控制变量：>0 表示**下一次**收包错误会走退避重武装（≥8 起 5ms 起步）。
@@ -146,8 +156,13 @@ public:
     // 请用 send_to_shared() 避免逐包拷贝。
     void send_to(const asio::ip::udp::endpoint& target,
         std::span<const std::byte> data);
-    // 定向发送（共享缓冲）：队列只持有 shared_ptr，不重复拷贝 payload。
-    // 同一份缓冲可安全地发给多个 endpoint（广播场景）。
+    // 定向发送（共享缓冲）：每个目标 endpoint 一条独立有界队列（TxLane），
+    // 队列只持有 shared_ptr，不重复拷贝 payload。同一份缓冲可安全地发给多个
+    // endpoint（广播零拷贝扇出：各 lane 持有同一 shared_ptr）。溢出丢弃只影响
+    // 该目标，绝不波及其它客户端：SPSC 环 drop-newest（无锁槽位所有权约束，
+    // 生产者不能动消费者持有的头槽），strand 本地队列 drop-oldest。
+    // 调用方契约：同一时刻至多一个外部（非 strand）生产者线程；strand 内的
+    // 调用自动路由到本地队列（见文件头并发模型）。
     void send_to_shared(const asio::ip::udp::endpoint& target,
         std::shared_ptr<const std::vector<std::byte>> data);
 
@@ -177,11 +192,36 @@ public:
     [[nodiscard]] UdpTransportStats stats() const noexcept;
 
 private:
-    // 发送队列元素：目标 endpoint + 共享 payload（shared_ptr，不拷贝数据本体）。
-    struct PendingSend {
-        asio::ip::udp::endpoint target;
-        std::shared_ptr<const std::vector<std::byte>> payload;
+    // 每目标独立的发送队列（per-client lane，P1 WP-D D-i）。
+    //
+    // SPSC 环：生产者 = 唯一外部发送线程；消费者 = strand 泵。head 消费者所有
+    // （生产者只 acquire 读它判满），tail 生产者所有（消费者只 acquire 读它判空）；
+    // 自由运行计数 + 2 幂掩码定槽，槽位所有权经 release/acquire 交接，热路径
+    // 无 mutex、无 CAS（shared_ptr 引用计数原子是唯一的共享写，契约允许）。
+    // 环满 ⇒ drop-newest：无锁 SPSC 下生产者不得触碰消费者持有的头槽（否则与
+    // 消费者的 move-out 竞争同一 shared_ptr），因此无法替消费者淘汰最旧项。
+    // 溢出只发生在 ioc 病态停摆（≥64 包积压）时，正常 pacing 下环近乎恒空。
+    //
+    // local：strand 私有 deque。strand 上的调用方（heartbeat ACK）入队走这里，
+    // 与泵同线程串行，drop-oldest 可直接做。音频环优先于 local 出队。
+    struct TxLane {
+        asio::ip::udp::endpoint target { };
+        std::array<std::shared_ptr<const std::vector<std::byte>>,
+            config::UDP_MAX_QUEUED_DATAGRAMS> ring { };
+        // head/tail 各占一条缓存行，避免生产者/消费者伪共享。
+        alignas(64) std::atomic<std::size_t> head { 0 };
+        alignas(64) std::atomic<std::size_t> tail { 0 };
+        std::deque<std::shared_ptr<const std::vector<std::byte>>> local; // 仅 strand
+        bool sending { false }; // 仅 strand：本 lane 有在途 async_send_to
+        // 跨线程泵调度标志：false→true 的赢家负责 post 泵任务；泵空退时
+        // store(false) 后必须复查队列（防丢唤醒，见 pump_lane）。
+        std::atomic<bool> scheduled { false };
+        // 近似待发深度（环 + local，不含 in-flight），relaxed 写/读，仅供 stats。
+        std::atomic<std::size_t> queued { 0 };
     };
+    static_assert(config::UDP_MAX_QUEUED_DATAGRAMS > 0
+            && (config::UDP_MAX_QUEUED_DATAGRAMS & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)) == 0,
+        "tx ring capacity must be a power of two");
 
     // transport 的全部可变状态。独立于 UdpTransport 持有（shared_ptr），
     // 供异步 handler 捕获保活；strand 串行化内部访问，普通成员无需 atomic。
@@ -230,16 +270,16 @@ private:
         asio::ip::udp::endpoint recv_endpoint { }; // 当前收包来源（仅 strand 上访问）
         asio::ip::udp::endpoint local_endpoint { }; // bind 成功时的本地地址快照
 
-        // ---- 发送队列（生产者线程 + strand 共享）----
-        // 这是整个 transport 的唯一用户态发送队列，容量由 UDP_MAX_QUEUED_DATAGRAMS
-        // 严格限制。生产者入队时只持 tx_queue_mutex；strand 负责实际 async_send_to。
-        std::mutex tx_queue_mutex;
-        std::deque<PendingSend> send_queue;
-        std::optional<PendingSend> in_flight;
-
-        // true 表示已经有一个 strand 发送泵在运行/等待运行。这样连续 send_to_shared()
-        // 只会为一批积压数据 post 一个 drain task，而不是每个 datagram 一个 post。
-        bool send_pump_scheduled { false };
+        // ---- 每目标发送队列注册表（per-client lanes）----
+        // lanes_mutex 只保护"按 endpoint 找 lane / 建 lane / stats 遍历 / close
+        // 清空"这类纳秒级指针操作（范式同 SessionManager::published_connected_mutex_，
+        // 不用 std::atomic<shared_ptr>：libc++/Android 无该特化）。发送泵与完成
+        // 回调直接捕获 lane 的 shared_ptr，从不取这把锁——每包路径上发送线程与
+        // ioc 泵之间不存在锁 rendezvous。
+        // lane 运行期不回收（数量 = 历史对端 endpoint 数，每个 ~1.5KB；漫游/重连
+        // 才会新增），close_state / State 析构时统一释放。
+        std::mutex lanes_mutex;
+        std::vector<std::pair<asio::ip::udp::endpoint, std::shared_ptr<TxLane>>> lanes;
 
         // 接收循环是否在运行（仅 strand 上访问；普通 bool 即可，无需 atomic）
         bool receiving { false };
@@ -264,8 +304,7 @@ private:
         std::atomic<std::uint64_t> tx_errors { 0 };
         std::atomic<std::uint64_t> tx_dropped { 0 };
         std::atomic<std::uint64_t> tx_enqueue_failures { 0 };
-        std::atomic<std::size_t> tx_queue_depth { 0 };
-        // 发送侧异常日志的节流时间戳（ns）：drop-oldest 与 send 失败都可能按
+        // 发送侧异常日志的节流时间戳（ns）：溢出丢弃与 send 失败都可能按
         // 包频率持续发生，未节流的日志会把锁竞争带进 pacing 线程。
         std::atomic<std::int64_t> tx_drop_log_ns { 0 };
         std::atomic<std::int64_t> tx_error_log_ns { 0 };
@@ -280,8 +319,18 @@ private:
 
     // 接收循环：投递下一个 async_receive_from（仅 strand 上调用）。
     static void do_receive(const std::shared_ptr<State>& state);
-    // 发送泵：由单个 strand task 驱动队列，避免每个 datagram 都向 io_context post 一个 handler。
-    static void start_next_send(const std::shared_ptr<State>& state);
+    // 查找/创建 target 的 lane（短暂持 lanes_mutex，只拷贝 shared_ptr；
+    // 泵与完成回调不调用它）。
+    static std::shared_ptr<TxLane> find_or_create_lane(const std::shared_ptr<State>& state,
+        const asio::ip::udp::endpoint& target);
+    // 发送泵（仅 strand）：逐 lane 独立驱动，一个 lane 的在途发送不阻塞其它
+    // lane 的泵——慢客户端只拖延自己。空退前 store(false) + 复查防丢唤醒。
+    static void pump_lane(const std::shared_ptr<State>& state,
+        const std::shared_ptr<TxLane>& lane);
+    // strand 侧清空 lane 的全部待发项并计入 tx_dropped（仅 stop/close/发起失败
+    // 路径；活流空退不得清空，见 pump_lane 退出路径注释）。
+    static void drain_lane(const std::shared_ptr<State>& state,
+        const std::shared_ptr<TxLane>& lane) noexcept;
     // 关闭 socket、清空队列与回调（stop 流程使用，noexcept）。
     static void close_state(const std::shared_ptr<State>& state) noexcept;
 

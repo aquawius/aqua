@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -207,8 +208,11 @@ TEST(UdpEdgeTest, ServerBroadcastsSharedPayloadToMultipleClients)
     EXPECT_EQ(server.stats().tx_bytes, payload->size() * 2);
 }
 
-TEST(UdpEdgeTest, QueueOverflowDropsOldDataButKeepsNewestQueuedDatagram)
+TEST(UdpEdgeTest, QueueOverflowIsBoundedAndDropsNewest)
 {
+    // P1 WP-D D-i：外部生产者入队走 SPSC 环，溢出策略为 drop-newest——
+    // 无锁槽位所有权约束下生产者不能淘汰消费者持有的头槽（最旧项）。
+    // 断言意图不变：队列严格有界、溢出被精确计数、保留项照常发出。
     asio::io_context io;
     UdpTransport server(io);
     ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
@@ -216,21 +220,26 @@ TEST(UdpEdgeTest, QueueOverflowDropsOldDataButKeepsNewestQueuedDatagram)
     UdpTransport client(io);
     ASSERT_TRUE(client.set_remote(server.local_endpoint()));
 
-    std::promise<std::byte> newest_received;
-    auto newest_future = newest_received.get_future();
+    std::atomic<unsigned> received_count { 0 };
+    std::atomic<bool> saw_newest { false };
+    std::atomic<std::uint8_t> first_value { 0 };
     constexpr std::uint8_t newest_value = 0xee;
 
     ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
-        if (data.size() == 1 && data[0] == static_cast<std::byte>(newest_value)) {
-            try {
-                newest_received.set_value(data[0]);
-            } catch (...) {
-            }
+        if (data.size() != 1) {
+            return;
+        }
+        const auto value = static_cast<std::uint8_t>(data[0]);
+        if (received_count.fetch_add(1) == 0) {
+            first_value.store(value);
+        }
+        if (value == newest_value) {
+            saw_newest.store(true);
         }
     }));
 
-    // 入队前先阻塞 transport strand。最新入队的数据报必须在溢出后存活，
-    // 因为队列策略是显式的「丢弃最旧」。
+    // 入队前先阻塞 transport strand：溢出行为确定化（泵一个包都发不出去），
+    // 环里恰好保留最旧 64 个，其余（含最新）全部 drop-newest 并计数。
     std::promise<void> release;
     auto release_future = release.get_future().share();
     asio::post(io, [release_future] { release_future.wait(); });
@@ -244,12 +253,157 @@ TEST(UdpEdgeTest, QueueOverflowDropsOldDataButKeepsNewestQueuedDatagram)
 
     // 队列本身有界；队列满后，executor 的积压不得继续增长。
     EXPECT_EQ(client.stats().tx_queue_depth, aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(client.stats().tx_dropped,
+        total + 1 - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
 
     release.set_value();
 
-    ASSERT_EQ(newest_future.wait_for(2s), std::future_status::ready);
-    EXPECT_EQ(newest_future.get(), static_cast<std::byte>(newest_value));
-    EXPECT_GE(client.stats().tx_dropped, 1u);
+    // 保留的最旧 64 个全部送达；最新值在溢出时被丢弃，永远不会到达。
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (received_count.load() < aqua::config::UDP_MAX_QUEUED_DATAGRAMS
+        && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(received_count.load(), aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(first_value.load(), 0x01);
+    EXPECT_FALSE(saw_newest.load());
+}
+
+TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
+{
+    // P1 WP-D D-i 慢客户端隔离：同一 transport 上两个目标各自独立 lane。
+    // 目标 A（慢客户端）的队列灌满溢出，只丢 A 自己的包；目标 B 的包
+    // 既不被 A 的溢出淘汰，也不被 A 的在途发送队头阻塞。
+    asio::io_context io;
+    UdpTransport server(io);
+    ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
+
+    UdpTransport slow_receiver(io);
+    UdpTransport fast_receiver(io);
+    ASSERT_TRUE(slow_receiver.open());
+    ASSERT_TRUE(fast_receiver.open());
+    // receiver 本地地址是通配 0.0.0.0，回包目的地址用 loopback + 其端口。
+    const auto slow_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        slow_receiver.local_endpoint().port());
+    const auto fast_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        fast_receiver.local_endpoint().port());
+
+    std::atomic<unsigned> slow_count { 0 };
+    std::atomic<unsigned> fast_count { 0 };
+    ASSERT_TRUE(slow_receiver.start_receive(
+        [&](const auto&, const auto) { slow_count.fetch_add(1); }));
+    ASSERT_TRUE(fast_receiver.start_receive(
+        [&](const auto&, const auto) { fast_count.fetch_add(1); }));
+
+    // 阻塞 ioc：A/B 的入队全部积压在各自 lane，溢出确定化。
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    asio::post(io, [release_future] { release_future.wait(); });
+    IoThread thread(io);
+
+    const auto payload = std::make_shared<const std::vector<std::byte>>(make_payload(0xa1));
+    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 16;
+    constexpr unsigned kFastBurst = 10;
+    for (std::size_t i = 0; i < kSlowBurst; ++i) {
+        server.send_to_shared(slow_ep, payload);
+    }
+    for (unsigned i = 0; i < kFastBurst; ++i) {
+        server.send_to_shared(fast_ep, payload);
+    }
+
+    // 丢弃全部归属 A；B 的 10 个与 A 保留的 64 个都在队里。
+    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(server.stats().tx_queue_depth,
+        aqua::config::UDP_MAX_QUEUED_DATAGRAMS + kFastBurst);
+
+    release.set_value();
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (fast_count.load() < kFastBurst && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(fast_count.load(), kFastBurst);
+
+    while (slow_count.load() < aqua::config::UDP_MAX_QUEUED_DATAGRAMS
+        && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(slow_count.load(), aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+}
+
+TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
+{
+    // P1 WP-D D-i 回归：泵空退路径 store(scheduled,false)→load(tail) 是 Dekker
+    // store-load 对，消费侧缺全屏障时 TSO 允许重排，与生产者 exchange 互丢
+    // 唤醒——数据滞留环内且无人泵。既有溢出/隔离测试都阻塞 strand，泵在入队
+    // 期间从不退出，覆盖不到该路径。本测试不阻塞 strand：真实生产者线程逐包
+    // 入队、包间留微小间隙（自旋等待，避开 Windows sleep 粒度），让泵在包间
+    // 排空并退出，反复命中 store(false)+复查路径；断言每轮全部 N 包在截止期
+    // 内到达——尤其最后一包（转入空闲后无后续入队解滞，旧缺陷可永久滞留）。
+    constexpr unsigned kRounds = 5;
+    constexpr unsigned kPacketsPerRound = 2000;
+
+    asio::io_context io;
+    UdpTransport server(io);
+    ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
+
+    UdpTransport client(io);
+    ASSERT_TRUE(client.set_remote(server.local_endpoint()));
+
+    // seen 仅 io 线程 handler 写；主线程通过 received_count 的 release/acquire
+    // 同步后读（每轮收齐后 handler 不再触碰它）。
+    std::vector<unsigned> seen;
+    seen.reserve(kPacketsPerRound);
+    std::atomic<unsigned> received_count { 0 };
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
+        if (data.size() != sizeof(unsigned)) {
+            return;
+        }
+        unsigned seq = 0;
+        std::memcpy(&seq, data.data(), sizeof seq);
+        seen.push_back(seq);
+        received_count.store(static_cast<unsigned>(seen.size()), std::memory_order_release);
+    }));
+
+    IoThread thread(io);
+
+    for (unsigned round = 0; round < kRounds; ++round) {
+        seen.clear();
+        received_count.store(0, std::memory_order_relaxed);
+
+        std::jthread producer([&] {
+            for (unsigned i = 0; i < kPacketsPerRound; ++i) {
+                std::vector<std::byte> payload(sizeof i);
+                std::memcpy(payload.data(), &i, sizeof i);
+                client.send(payload);
+                // 50/200/500µs 交替间隙：泵（loopback 完成极快）在包间排空
+                // 退出，下一笔入队恰好与空退复查竞争调度标志。
+                const auto gap = (i % 3 == 0) ? 50us : (i % 3 == 1) ? 200us : 500us;
+                const auto until = std::chrono::steady_clock::now() + gap;
+                while (std::chrono::steady_clock::now() < until) {
+                }
+            }
+        });
+
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (received_count.load(std::memory_order_acquire) < kPacketsPerRound
+            && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        producer.join();
+
+        ASSERT_EQ(received_count.load(std::memory_order_acquire), kPacketsPerRound)
+            << "round " << round << ": datagram stranded in TxLane (lost wakeup)";
+        auto sorted = seen;
+        std::sort(sorted.begin(), sorted.end());
+        for (unsigned i = 0; i < kPacketsPerRound; ++i) {
+            ASSERT_EQ(sorted[i], i) << "round " << round << ": missing/duplicate seq";
+        }
+    }
+
+    EXPECT_EQ(client.stats().tx_dropped, 0u);
+    EXPECT_EQ(client.stats().tx_queue_depth, 0u);
 }
 
 } // namespace
