@@ -225,6 +225,14 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             for (const auto& old : *contexts_) {
                 if (old->stream_id == entry.stream_id && old->packetizer) {
                     from = old->packetizer->cursor();
+                    // 幸存流同样保留 wire seq 游标（D1 纯游标单调）：拓扑重建
+                    // 不得让 seq 回锚到媒体帧序号——多分片流的游标领先于帧序号，
+                    // 回锚即倒退。relaxed 读：另一线程可能仍在旧列表上发送。
+                    ctx->next_sequence.store(old->next_sequence.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
+                    ctx->sequence_initialized.store(
+                        old->sequence_initialized.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
                     break;
                 }
             }
@@ -247,8 +255,10 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
 
 void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
 {
-    // 与音频同口径量化：seq = 媒体帧 / 帧长，ts = 媒体帧（截断 u32）。marker 不占
-    // 内容 seq 空间——客户端按 PT 分流，这里的 seq 只作 RTP 头合法填充。
+    // marker 不占内容 seq 空间（D1）：内容 seq 是纯游标（每 datagram +1），marker
+    // 的 seq 按媒体帧量化（媒体帧 / 帧长），只作 RTP 头合法填充/时钟注解，与内容
+    // 游标是两套口径。客户端按 PT 在 ext 展开前分流 marker，不污染内容序号基准。
+    // ts = 媒体帧（截断 u32）。
     const auto sequence = media / ctx.frame_count;
     const auto timestamp = static_cast<std::uint32_t>(media);
     if (ctx.queue.push(sequence, timestamp, std::span<const std::byte> { }, true)) {
@@ -370,25 +380,26 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         }
         return;
     }
-    if (!ctx.sequence_initialized) {
-        ctx.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
-        ctx.sequence_initialized = true;
+    if (!ctx.sequence_initialized.load(std::memory_order_relaxed)) {
+        // 首帧锚定只定起点（RTP 允许任意初始 seq），此后纯游标、永不重锚（D1）。
+        ctx.next_sequence.store(static_cast<std::uint16_t>(frame.sequence & 0xFFFF),
+            std::memory_order_relaxed);
+        ctx.sequence_initialized.store(true, std::memory_order_relaxed);
     }
     const auto payload_type = ctx.codec == audio::MediaCodecKind::Opus
         ? net::kRtpPayloadTypeOpus : net::kRtpPayloadTypePcm;
     const auto budget = config::UDP_AUDIO_PAYLOAD_BYTES;
     const auto fragment_count = static_cast<std::uint8_t>((payload.size() + budget - 1) / budget);
-    // 单分帧 wire seq 锚到帧序号（虚拟跳变上线）;多分片按分片递增。
-    if (fragment_count == 1) {
-        ctx.next_sequence = static_cast<std::uint16_t>(frame.sequence & 0xFFFF);
-    }
+    // D1（C3）：wire seq 纯游标单调——每 datagram 严格 +1，跨分片、跨帧都不回锚。
+    // 媒体跳变只在 timestamp 表达（§5）;帧身份由接收端按 (ssrc, timestamp) 派生，
+    // 与 wire seq 无关。旧"单分片重锚到帧序号"在多分片帧之后会让 seq 倒退，已取消。
     const auto timestamp = static_cast<std::uint32_t>(frame.timestamp + rtp_timestamp_offset_);
     std::size_t total_recipients = 0;
     for (std::uint8_t index = 0; index < fragment_count; ++index) {
         const std::size_t begin = static_cast<std::size_t>(index) * budget;
         const std::size_t take = std::min<std::size_t>(budget, payload.size() - begin);
         const auto piece = payload.subspan(begin, take);
-        const auto seq = ctx.next_sequence++;
+        const auto seq = ctx.next_sequence.fetch_add(1, std::memory_order_relaxed);
         auto wire = net::NetworkFrame::audio(seq, timestamp, ctx.ssrc, piece, payload_type,
             fragment_count == 1 ? std::uint8_t { 0 } : index, fragment_count).encode();
         if (wire.empty()) {

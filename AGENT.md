@@ -101,7 +101,7 @@ WASAPI Capture RT / MMCSS      ← CaptureManager 持有，故障时重建端点
     → 两条发送源之一：
           ring（默认）：AudioBlockRing → 每流 StreamPacketizer（Dispatcher 内）
           queue（旧） ：AudioPacketizer → AudioFrameQueue (SPSC) → Dispatcher
-    → Dispatcher：每流自己的编码器 → 分片（≤1400B/片，seq 递增，同帧共享 timestamp）
+    → Dispatcher：每流自己的编码器 → 分片（≤1400B/片，wire seq 逐 datagram 严格 +1，同帧共享 timestamp）
     → UdpServer::broadcast_to(stream_id)
 ```
 
@@ -201,7 +201,10 @@ Client 的 `--rpc-ip` 必须是具体 IP 字面量（不解析 DNS），因此�
 - **打包时长（ms）是对外真值**，`frame_count = packet_ms × sample_rate / 1000` 派生；
   合法时长按 codec 不同（PCM 任意 ≥2 ms；Opus 2.5/5/10/20/40/60 ms）。
 - **音频帧在协议层可以分片**（v4 起）：单帧 payload > 1400 bytes 时切成多片，
-  单片 seq 递增、同帧共享 timestamp；接收侧 `FrameAssembler` 重组。
+  同帧共享 timestamp；接收侧 `FrameAssembler` 按 (ssrc, timestamp) 重组。
+  **wire seq 是纯游标（P1 D1）**：每内容 datagram 严格 +1，跨分片、跨帧、跨拓扑重建
+  都不重锚（首帧锚定只定起点）；媒体跳变只在 timestamp 表达，帧身份与 seq 无关。
+  时钟 marker（PT=98）不占内容 seq 空间，客户端在 ext 展开前按 PT 分流。
   1400 的来源：IPv6 1500 MTU 推 1440，再让 40B 隧道余量。
 - **PCM 零转换**；只有 Opus 会话在设备采样率 ≠ 48k 时于采集线程上做一次 SRC。
 - 设备可切换，**会话格式不可变**：切换后端点格式可以不同（客户端在会话格式上开会话，

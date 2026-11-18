@@ -100,6 +100,8 @@ private:
     // 每流上下文：编码侧与发送侧各用一部分字段，队列是 SPSC 交接。
     // 编码线程只碰 packetizer/frame_buffer/encoder/queue.push;
     // 发送线程只碰 queue.consume/next_send/next_sequence。两侧字段不重叠，无竞争。
+    // 例外：rebuild_contexts（持 contexts_mutex_，任一线程可执行）会跨线程读旧
+    // 上下文的 packetizer 游标与 seq 游标做保留——seq 游标用 relaxed 原子兜底。
     struct StreamContext {
         std::uint32_t stream_id = 0;
         std::uint32_t ssrc = 0;
@@ -122,8 +124,12 @@ private:
         audio::EncodedFrameQueue queue;
         // 发送侧
         std::chrono::steady_clock::time_point next_send { };
-        std::uint16_t next_sequence = 0;
-        bool sequence_initialized = false;
+        // wire seq 纯游标（D1/C3）：每内容 datagram 严格 +1，首帧锚定只定起点，
+        // 此后永不重锚;媒体跳变只在 timestamp 表达。atomic(relaxed) 仅为让
+        // rebuild_contexts（可能由另一线程执行）跨线程保留游标时形式上无竞争;
+        // 发送热路径上与普通 u16 读写同码（x64 mov），无锁无额外开销。
+        std::atomic<std::uint16_t> next_sequence { 0 };
+        std::atomic<bool> sequence_initialized { false };
 
         StreamContext(std::uint32_t id, std::uint32_t ssrc_value, std::uint32_t fc,
             audio::MediaCodecKind c, std::uint32_t queue_capacity, std::uint32_t max_payload)

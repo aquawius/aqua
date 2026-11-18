@@ -3,7 +3,9 @@
 //   - 每条流按自己的帧长从同一条环切帧，自己的 SSRC/序号发送；
 //   - 会话只收自己那条流的 datagram；
 //   - PCM 与 Opus 两条流各有自己的编码器，互不串包；
-//   - 流释放后不再产生该流的包。
+//   - 流释放后不再产生该流的包；
+//   - wire seq 纯游标单调（D1/C3）：2/3 分片帧内与跨帧严格 +1，单分片跨媒体跳变
+//     不回锚，拓扑重建保留游标;marker 不占内容 seq 空间。
 
 #include "aqua/runtime/audio_network_dispatcher.h"
 
@@ -45,6 +47,8 @@ struct ReceivedDatagram {
     std::size_t payload_bytes = 0;
     std::uint8_t first_byte = 0;
     std::vector<std::byte> payload;
+    std::uint8_t fragment_index = 0;
+    std::uint8_t fragment_count = 1;
 };
 
 // 接收端：只收、解码、记下元数据。ioc 由调用方轮询。
@@ -89,7 +93,8 @@ private:
                             frame->payload().empty()
                                 ? std::uint8_t { 0 }
                                 : std::to_integer<std::uint8_t>(frame->payload()[0]),
-                            std::vector<std::byte>(frame->payload().begin(), frame->payload().end()) });
+                            std::vector<std::byte>(frame->payload().begin(), frame->payload().end()),
+                            frame->fragment_index(), frame->fragment_count() });
                     }
                 }
                 if (!ec) {
@@ -120,12 +125,12 @@ bool pump_until(asio::io_context& ioc, Predicate predicate, std::chrono::millise
     return predicate();
 }
 
-StreamKey pcm_key(std::uint32_t packet_us)
+StreamKey pcm_key(std::uint32_t packet_us, std::uint32_t channels = 1)
 {
     StreamKey key;
     key.codec = aqua::audio::MediaCodecKind::Pcm;
     key.sample_rate = 48000;
-    key.channels = 1;
+    key.channels = channels;
     key.encoding = AudioEncoding::PCM_F32LE;
     key.packet_us = packet_us;
     key.opus_bitrate_kbps = 0;
@@ -512,6 +517,360 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
     EXPECT_EQ(packets[1].timestamp, 96u);
     EXPECT_EQ(packets[1].sequence, 12u);
     EXPECT_GE(dispatcher.markers_sent(), 1u);
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// D1/C3：2 分片帧（2ch f32 4ms = 1536B → 1400+136）。wire seq 逐 datagram 严格 +1，
+// 跨分片、跨帧都不回锚：第 k 帧首片 seq = 锚点+2k，领先媒体帧序号（锚点+k）——
+// 旧"单分片重锚到帧序号"的算术在多分片帧之后会让 seq 倒退，这里锁定纯游标口径。
+TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonotonic)
+{
+    asio::io_context ioc;
+    DatagramSink sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session = sessions->create_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session, sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x5555);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 2, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    // 历史 384 帧（= 2 个 192 帧的包）：新流从写入位置起跑，首帧锚点 = 384/192 = 2。
+    write_frames(ring, 384, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink.take();
+
+    const auto join = table.join(pcm_key(4000, /*channels=*/2)); // F=192，1536B → 2 分片
+    ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
+    ASSERT_EQ(join.entry.frame_count, 192u);
+    ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink.take();
+
+    // 5 帧内容 → 10 个 datagram。
+    write_frames(ring, 960, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 10; },
+        std::chrono::milliseconds(5000)))
+        << "2 分片流没有发出 10 个 datagram";
+
+    const auto packets = sink.take();
+    ASSERT_EQ(packets.size(), 10u);
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        EXPECT_EQ(packets[i].ssrc, join.entry.ssrc);
+        EXPECT_EQ(packets[i].payload_type, aqua::net::kRtpPayloadTypePcm);
+        EXPECT_EQ(packets[i].sequence, static_cast<std::uint16_t>(2 + i))
+            << "wire seq 必须逐 datagram 严格 +1（i=" << i << "）";
+        EXPECT_EQ(packets[i].fragment_count, 2u);
+        EXPECT_EQ(packets[i].fragment_index, static_cast<std::uint8_t>(i % 2));
+        EXPECT_EQ(packets[i].timestamp, 384u + static_cast<std::uint32_t>(i / 2) * 192)
+            << "同帧分片共享 timestamp";
+        EXPECT_EQ(packets[i].payload_bytes, i % 2 == 0 ? 1400u : 136u);
+        EXPECT_EQ(packets[i].first_byte, 0x22u);
+    }
+    // 反重锚显式断言：第 k 帧（k>=1）首片 seq = 2+2k，不等于媒体帧序号 2+k。
+    for (std::size_t k = 1; k < 5; ++k) {
+        EXPECT_EQ(packets[2 * k].sequence, static_cast<std::uint16_t>(2 + 2 * k));
+        EXPECT_NE(packets[2 * k].sequence, static_cast<std::uint16_t>(2 + k))
+            << "帧边界不得把游标拉回帧序号";
+    }
+    EXPECT_EQ(dispatcher.encode_failures(), 0u);
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// D1/C3：3 分片帧（8ch f32 2ms = 3072B → 1400+1400+272）。与 2 分片同口径：
+// 15 个 datagram 的 seq 严格 +1，帧内共享 timestamp，分片下标循环 0/1/2。
+TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonotonic)
+{
+    asio::io_context ioc;
+    DatagramSink sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session = sessions->create_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session, sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x6666);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 8, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    // 历史 192 帧（= 2 个 96 帧的包）：首帧锚点 = 192/96 = 2。
+    write_frames(ring, 192, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink.take();
+
+    const auto join = table.join(pcm_key(2000, /*channels=*/8)); // F=96，3072B → 3 分片
+    ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
+    ASSERT_EQ(join.entry.frame_count, 96u);
+    ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink.take();
+
+    // 5 帧内容 → 15 个 datagram。
+    write_frames(ring, 480, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 15; },
+        std::chrono::milliseconds(5000)))
+        << "3 分片流没有发出 15 个 datagram";
+
+    const auto packets = sink.take();
+    ASSERT_EQ(packets.size(), 15u);
+    constexpr std::size_t piece_bytes[3] = { 1400, 1400, 272 };
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        EXPECT_EQ(packets[i].ssrc, join.entry.ssrc);
+        EXPECT_EQ(packets[i].payload_type, aqua::net::kRtpPayloadTypePcm);
+        EXPECT_EQ(packets[i].sequence, static_cast<std::uint16_t>(2 + i))
+            << "wire seq 必须逐 datagram 严格 +1（i=" << i << "）";
+        EXPECT_EQ(packets[i].fragment_count, 3u);
+        EXPECT_EQ(packets[i].fragment_index, static_cast<std::uint8_t>(i % 3));
+        EXPECT_EQ(packets[i].timestamp, 192u + static_cast<std::uint32_t>(i / 3) * 96)
+            << "同帧分片共享 timestamp";
+        EXPECT_EQ(packets[i].payload_bytes, piece_bytes[i % 3]);
+        EXPECT_EQ(packets[i].first_byte, 0x22u);
+    }
+    // 反重锚：第 k 帧（k>=1）首片 seq = 2+3k，领先媒体帧序号 2+k。
+    for (std::size_t k = 1; k < 5; ++k) {
+        EXPECT_EQ(packets[3 * k].sequence, static_cast<std::uint16_t>(2 + 3 * k));
+        EXPECT_NE(packets[3 * k].sequence, static_cast<std::uint16_t>(2 + k))
+            << "帧边界不得把游标拉回帧序号";
+    }
+    EXPECT_EQ(dispatcher.encode_failures(), 0u);
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// D1/C3：单分片流跨媒体跳变不得重锚。源 skip 后 frame.sequence 前跳（媒体帧序号
+// 20..27），但 wire seq 必须从游标继续 12..19——旧实现把单分片 seq 重锚到帧序号，
+// 会在线上制造 seq 窟窿（本用例在旧实现下失败）。跳变只在 timestamp 表达（96→160），
+// marker 按媒体帧量化（seq=20）但不占内容 seq 空间：恢复首帧 seq 仍是 11+1=12。
+TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMediaSkip)
+{
+    asio::io_context ioc;
+    DatagramSink sink(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session = sessions->create_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session, sink.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x7777);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    write_frames(ring, 32, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink.take();
+
+    const auto join = table.join(pcm_key(167)); // F=8，32B → 单分片
+    ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink.take();
+
+    // 第一批内容：8 包，seq 4..11（锚点 32/8=4），ts 32..88。
+    write_frames(ring, 64, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; },
+        std::chrono::milliseconds(5000)));
+    const auto first_batch = sink.take();
+    ASSERT_EQ(first_batch.size(), 8u);
+    for (std::size_t i = 0; i < first_batch.size(); ++i) {
+        EXPECT_EQ(first_batch[i].sequence, static_cast<std::uint16_t>(4 + i));
+        EXPECT_EQ(first_batch[i].timestamp, 32u + static_cast<std::uint32_t>(i) * 8);
+        EXPECT_EQ(first_batch[i].fragment_count, 1u);
+    }
+
+    // 停采跳变 64 帧：只推进媒体时钟。marker 携带前沿 96+64=160，seq=160/8=20
+    // （媒体量化口径，仅注解;不占内容 seq 空间）。
+    ring.skip(64);
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; },
+        std::chrono::milliseconds(5000)))
+        << "停采跳变没有产生时钟 marker";
+    const auto markers = sink.take();
+    ASSERT_FALSE(markers.empty());
+    for (const auto& m : markers) {
+        EXPECT_EQ(m.payload_type, aqua::net::kRtpPayloadTypeClockMarker);
+        EXPECT_EQ(m.payload_bytes, 0u);
+        EXPECT_EQ(m.timestamp, 160u);
+        EXPECT_EQ(m.sequence, 20u);
+    }
+
+    // 恢复内容：媒体帧序号跳到 20..27，但 wire seq 必须从游标继续 12..19。
+    write_frames(ring, 64, std::byte { 0x33 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; },
+        std::chrono::milliseconds(5000)))
+        << "跳变恢复后没有发出 8 个内容包";
+    const auto resumed = sink.take();
+    ASSERT_EQ(resumed.size(), 8u);
+    for (std::size_t i = 0; i < resumed.size(); ++i) {
+        EXPECT_EQ(resumed[i].payload_type, aqua::net::kRtpPayloadTypePcm);
+        EXPECT_EQ(resumed[i].sequence, static_cast<std::uint16_t>(12 + i))
+            << "单分片 seq 不得重锚到媒体帧序号（20+i），必须游标续增";
+        EXPECT_EQ(resumed[i].timestamp, 160u + static_cast<std::uint32_t>(i) * 8)
+            << "媒体跳变只在 timestamp 表达";
+        EXPECT_EQ(resumed[i].first_byte, 0x33u);
+    }
+    // marker 不占内容 seq 空间：恢复首帧 = 跳变前末帧 seq + 1。
+    EXPECT_EQ(resumed[0].sequence, static_cast<std::uint16_t>(first_batch.back().sequence + 1));
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// D1/C3：拓扑重建（别的流加入）不得让幸存流的 wire seq 回锚。2 分片流发完 3 帧
+// （seq 2..7，游标停在 8，媒体帧序号才到 5）后新流加入触发 rebuild——旧上下文
+// 销毁时若不保留游标，首帧锚定会把 seq 拉回 5（倒退）。保留后必须续增 8..11。
+TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
+{
+    asio::io_context ioc;
+    DatagramSink sink_a(ioc);
+    DatagramSink sink_b(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session_a = sessions->create_session();
+    const auto session_b = sessions->create_session();
+    ASSERT_TRUE(session_a.has_value());
+    ASSERT_TRUE(session_b.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session_a, sink_a.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+    ASSERT_EQ(sessions->on_heartbeat(*session_b, sink_b.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x8888);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 2, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    write_frames(ring, 384, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink_a.take();
+
+    const auto join_a = table.join(pcm_key(4000, /*channels=*/2)); // F=192 → 2 分片
+    ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink_a.take();
+
+    // 3 帧 → 6 datagram，seq 2..7;游标停在 8，而下一帧的媒体帧序号是 5。
+    write_frames(ring, 576, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 6; },
+        std::chrono::milliseconds(5000)));
+    const auto before = sink_a.take();
+    ASSERT_EQ(before.size(), 6u);
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        EXPECT_EQ(before[i].sequence, static_cast<std::uint16_t>(2 + i));
+    }
+
+    // 新流加入 → 流表 generation 变化 → 上下文重建。
+    const auto join_b = table.join(pcm_key(2000, /*channels=*/2)); // F=96，768B → 单分片
+    ASSERT_EQ(join_b.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session_b, join_b.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink_a.take();
+    (void)sink_b.take();
+
+    // 再写 2 帧（流 A 视角）：seq 必须从 8 续增，不得回锚到媒体帧序号 5。
+    write_frames(ring, 384, std::byte { 0x33 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; },
+        std::chrono::milliseconds(5000)))
+        << "拓扑重建后流 A 没有继续发送";
+    const auto after = sink_a.take();
+    ASSERT_EQ(after.size(), 4u);
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        EXPECT_EQ(after[i].ssrc, join_a.entry.ssrc);
+        EXPECT_EQ(after[i].sequence, static_cast<std::uint16_t>(8 + i))
+            << "拓扑重建不得让幸存流的 wire seq 回锚/倒退";
+        EXPECT_EQ(after[i].fragment_count, 2u);
+        EXPECT_EQ(after[i].timestamp, 960u + static_cast<std::uint32_t>(i / 2) * 192);
+        EXPECT_EQ(after[i].first_byte, 0x33u);
+    }
+    (void)sink_b.take();
 
     dispatcher.stop();
     udp.stop();
