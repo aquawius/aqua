@@ -846,6 +846,9 @@ namespace {
     // 回归：显式换设备时，若只有"刚关闭的上一设备"是瞬时不可用（移动端 A2DP /
     // USB 摘除是异步的），必须靠有界重试回到上一设备保住会话，而不是让候选链
     // 耗尽的 Fatal 把整条连接带崩（用户观感：换个设备结果断线）。
+    // C5 / D2 tick pacing：重试不再在调用线程 sleep——switch_to 返回 RetryPending
+    // （state 保持 Switching），由 tick() 到期驱动；本用例同时锁住"非阻塞返回"
+    // 与"挂起期间 restart_on_error / restart 不双重驱动"。
     TEST(PlaybackManagerSwitchTest, ExplicitSwitchRetriesPreviousBeforeFatal)
     {
         auto mock = std::make_unique<MockAudioPlayback>(
@@ -859,25 +862,254 @@ namespace {
                 .has_value());
 
         // 目标设备与系统默认"永久"不可用；上一设备（mock-default）瞬时不可用
-        // 一次后恢复。链式尝试全灭后，重试应当救回会话。
+        // 一次后恢复。链式尝试全灭后，tick 驱动的重试应当救回会话。
         mock_ptr->fail_device(AudioDeviceId("speaker-new"), AudioError::DeviceDisconnected);
         mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
         mock_ptr->fail_device_times(
             AudioDeviceId("mock-default"), AudioError::DeviceDisconnected, 1);
 
+        const auto seq_before = manager.switch_seq();
+        const auto call_started = std::chrono::steady_clock::now();
         const auto result = manager.set_playback_device(AudioDeviceId("speaker-new"));
+        const auto call_elapsed = std::chrono::steady_clock::now() - call_started;
         ASSERT_TRUE(result.has_value());
-        EXPECT_EQ(result->outcome, SwitchOutcome::RolledBack);
-        EXPECT_EQ(manager.state(), PlaybackState::Running);
-        EXPECT_TRUE(manager.is_running());
-        // 初始 + 目标 + previous(瞬时失败) + nullopt + previous(重试成功)
-        ASSERT_EQ(mock_ptr->start_requests().size(), 5U);
+        EXPECT_EQ(result->outcome, SwitchOutcome::RetryPending);
+        EXPECT_EQ(result->last_error, AudioError::DeviceDisconnected);
+        // 非阻塞：旧实现首次重试前至少 sleep 200ms（整段最长 2s）；现在必须
+        // 立即返回，且不得提前落 Fatal。
+        EXPECT_LT(call_elapsed, std::chrono::milliseconds(150));
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_FALSE(manager.is_running());
+        // 初始 + 目标 + previous(瞬时失败) + nullopt；重试尚未发起。
+        ASSERT_EQ(mock_ptr->start_requests().size(), 4U);
         EXPECT_EQ(mock_ptr->start_requests()[1], DeviceOpt(AudioDeviceId("speaker-new")));
         EXPECT_EQ(mock_ptr->start_requests()[2], DeviceOpt(AudioDeviceId("mock-default")));
         EXPECT_EQ(mock_ptr->start_requests()[3], std::nullopt);
+        EXPECT_EQ(manager.switch_seq(), seq_before + 1);
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::RetryPending);
+
+        // 未到期（backoff 200ms）：tick 空操作，不触后端。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 4U);
+        // 挂起期间 restart_on_error 原样返回 RetryPending：不重跑候选链、
+        // 不消费预算、不触后端（驱动权唯一归属 tick，避免双重尝试）。
+        const auto parked = manager.restart_on_error();
+        ASSERT_TRUE(parked.has_value());
+        EXPECT_EQ(parked->outcome, SwitchOutcome::RetryPending);
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_EQ(mock_ptr->start_attempts(), 4U);
+        // 同设备 restart 同样被拒：不得用失败目标的 active_config_ 拆掉重试计划。
+        EXPECT_FALSE(manager.restart().has_value());
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_EQ(mock_ptr->start_attempts(), 4U);
+
+        // 过了首次 backoff：tick 驱动重试成功 -> RolledBack（会话保住）。
+        std::this_thread::sleep_for(std::chrono::milliseconds(210));
+        EXPECT_TRUE(manager.tick());
+        EXPECT_EQ(manager.state(), PlaybackState::Running);
+        EXPECT_TRUE(manager.is_running());
+        ASSERT_EQ(mock_ptr->start_requests().size(), 5U);
         EXPECT_EQ(mock_ptr->start_requests()[4], DeviceOpt(AudioDeviceId("mock-default")));
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::RolledBack);
+        EXPECT_EQ(manager.last_switch_result()->last_error, AudioError::None);
+        // 回滚落定是独立的事务落点：seq 在"挂起"之外再递增一次。
+        EXPECT_EQ(manager.switch_seq(), seq_before + 2);
         // 回滚不算切换成功：sticky 意图仍是用户选的设备（设备回归可自动切回）。
         EXPECT_EQ(manager.intent_owner(), RouteIntentOwner::User);
+        // 落定后挂起已清：tick 不再驱动重试（测试构造无设备入口 -> false）。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 5U);
+
+        manager.stop();
+    }
+
+    // C5 / D2：回滚重试全部失败（瞬时）-> 恰好 kSwitchRetryAttempts(4) 次
+    // tick 驱动的尝试后 Fatal，不多不少；每次尝试之间未到期的 tick 是空操作。
+    // backoff 200/400/600/800ms 由 next_attempt_at 表达，测试睡过各到期点驱动。
+    TEST(PlaybackManagerSwitchTest, TickPacedRollbackRetryExhaustionIsFatal)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+
+        // 全部候选（含上一设备）永久瞬时不可用：重试救不回来，必须有界收敛。
+        mock_ptr->fail_device(AudioDeviceId("speaker-new"), AudioError::DeviceDisconnected);
+        mock_ptr->fail_device(AudioDeviceId("mock-default"), AudioError::DeviceDisconnected);
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+
+        const auto result = manager.set_playback_device(AudioDeviceId("speaker-new"));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->outcome, SwitchOutcome::RetryPending);
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        ASSERT_EQ(mock_ptr->start_requests().size(), 4U); // 初始 + 3 候选
+
+        for (unsigned attempt = 1; attempt <= 4; ++attempt) {
+            // 到期前：空操作，不触后端（pacing 的证据）。
+            const auto attempts_before = mock_ptr->start_attempts();
+            EXPECT_FALSE(manager.tick()) << "before deadline of attempt " << attempt;
+            EXPECT_EQ(mock_ptr->start_attempts(), attempts_before);
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(200 * attempt + 30));
+            EXPECT_TRUE(manager.tick()) << "attempt " << attempt;
+            if (attempt < 4) {
+                // 仍瞬时且未超限：保持挂起，不落 Fatal。
+                EXPECT_EQ(manager.state(), PlaybackState::Switching);
+                EXPECT_FALSE(manager.is_running());
+                ASSERT_TRUE(manager.last_switch_result().has_value());
+                EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::RetryPending);
+            }
+        }
+        EXPECT_EQ(manager.state(), PlaybackState::Fatal);
+        EXPECT_FALSE(manager.is_running());
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::Fatal);
+        EXPECT_EQ(manager.last_switch_result()->last_error, AudioError::DeviceDisconnected);
+        // 初始 + 3 候选 + 恰好 4 次重试，全部打在上一设备上。
+        ASSERT_EQ(mock_ptr->start_requests().size(), 8U);
+        for (std::size_t i = 4; i < 8; ++i) {
+            EXPECT_EQ(mock_ptr->start_requests()[i], DeviceOpt(AudioDeviceId("mock-default")));
+        }
+        // Fatal 终态：tick 不再动作。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 8U);
+
+        manager.stop();
+    }
+
+    // C5 / D2：重试期间错误性质改变（瞬时 -> 格式不兼容）必须提前收敛 Fatal，
+    // 不再排后续尝试——重试无意义，只会把 Fatal 推迟并污染 start 计数。
+    TEST(PlaybackManagerSwitchTest, TickPacedRollbackRetryNonTransientErrorBreaksEarly)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+
+        // 链以瞬时错误耗尽（上一设备瞬时失败一次）-> 挂起回滚重试。
+        mock_ptr->fail_device(AudioDeviceId("speaker-new"), AudioError::DeviceDisconnected);
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+        mock_ptr->fail_device_times(
+            AudioDeviceId("mock-default"), AudioError::DeviceDisconnected, 1);
+        const auto result = manager.set_playback_device(AudioDeviceId("speaker-new"));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->outcome, SwitchOutcome::RetryPending);
+
+        // 挂起期间上一设备变为格式不兼容（如 SCO/HFP 接入）：首次重试即 Fatal。
+        mock_ptr->fail_device(AudioDeviceId("mock-default"), AudioError::FormatUnsupported);
+        EXPECT_FALSE(manager.tick()); // 未到期
+        std::this_thread::sleep_for(std::chrono::milliseconds(210));
+        EXPECT_TRUE(manager.tick());
+        EXPECT_EQ(manager.state(), PlaybackState::Fatal);
+        EXPECT_FALSE(manager.is_running());
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::Fatal);
+        EXPECT_EQ(manager.last_switch_result()->last_error, AudioError::FormatUnsupported);
+        // 初始 + 3 候选 + 恰好 1 次重试：非瞬时错误不再排后续尝试。
+        EXPECT_EQ(mock_ptr->start_requests().size(), 5U);
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 5U);
+
+        manager.stop();
+    }
+
+    // C5 / D2：nullopt（用户改选"跟随系统"）路径不受影响——单候选直达，
+    // 瞬时失败即 Fatal，不挂起回滚重试，tick 不驱动任何重试。
+    TEST(PlaybackManagerSwitchTest, FollowSystemSelectionHasNoRollbackRetry)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+        const auto result = manager.set_playback_device(std::nullopt);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), AudioError::DeviceDisconnected);
+        EXPECT_EQ(manager.state(), PlaybackState::Fatal);
+        // 初始 nullopt + 本次 nullopt：previous（mock-default）未被尝试。
+        ASSERT_EQ(mock_ptr->start_requests().size(), 2U);
+        EXPECT_EQ(mock_ptr->start_requests()[1], std::nullopt);
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::Fatal);
+        // 无挂起：tick 不驱动任何重试。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 2U);
+
+        manager.stop();
+    }
+
+    // C5 / D2：挂起状态的生命周期边界——stop() 作废挂起（tick 不再驱动）；
+    // 新的显式选择取代挂起（新事务自己的候选链重新决策）。
+    TEST(PlaybackManagerSwitchTest, PendingRollbackResetByStopAndSupersededByNewSelection)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+        mock_ptr->fail_device(AudioDeviceId("speaker-new"), AudioError::DeviceDisconnected);
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+        mock_ptr->fail_device_times(
+            AudioDeviceId("mock-default"), AudioError::DeviceDisconnected, 1);
+        ASSERT_TRUE(manager.set_playback_device(AudioDeviceId("speaker-new")).has_value());
+        ASSERT_EQ(manager.state(), PlaybackState::Switching);
+        ASSERT_EQ(mock_ptr->start_attempts(), 4U);
+
+        // stop() 作废挂起：其后 tick 不得再发起重试。
+        manager.stop();
+        EXPECT_EQ(manager.state(), PlaybackState::Inactive);
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), 4U);
+
+        // 新会话 + 再次挂起，随后用户改选另一台（已恢复可用的）设备：
+        // 新事务取代挂起的回滚重试，直接 Switched。
+        mock_ptr->clear_fail_rules();
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+        mock_ptr->fail_device(AudioDeviceId("speaker-new"), AudioError::DeviceDisconnected);
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+        mock_ptr->fail_device_times(
+            AudioDeviceId("mock-default"), AudioError::DeviceDisconnected, 1);
+        const auto parked = manager.set_playback_device(AudioDeviceId("speaker-new"));
+        ASSERT_TRUE(parked.has_value());
+        EXPECT_EQ(parked->outcome, SwitchOutcome::RetryPending);
+        ASSERT_EQ(manager.state(), PlaybackState::Switching);
+
+        mock_ptr->clear_fail_rules(); // 设备恢复可用
+        const auto selected = manager.set_playback_device(AudioDeviceId("usb-dac"));
+        ASSERT_TRUE(selected.has_value());
+        EXPECT_EQ(selected->outcome, SwitchOutcome::Switched);
+        EXPECT_EQ(manager.state(), PlaybackState::Running);
+        EXPECT_EQ(manager.stream_info().device_id.value(), "usb-dac");
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::Switched);
+        // 挂起已被取代：tick 不再驱动旧的重试计划。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(manager.stream_info().device_id.value(), "usb-dac");
 
         manager.stop();
     }

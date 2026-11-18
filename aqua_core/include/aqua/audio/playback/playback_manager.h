@@ -27,9 +27,12 @@
 //   播放窗口）-> 依次尝试去重候选 [target, previous, system_default]
 //   -> 首个成功者 Running；链耗尽 -> 先对"刚关闭的上一设备"做有界重试
 //   （仅瞬时错误，见 playback_manager.cpp 顶部 kSwitchRetry*：移动端的设备摘除
-//   是异步的，且系统默认此刻常与 previous 同一落点，三层链会退化成一层），
-//   重试成功即 RolledBack（会话保住），仍失败才 Fatal（终态，supervision 将
-//   stop runtime）。全程不触碰播放窗口 / playhead / 诊断计数。
+//   是异步的，且系统默认此刻常与 previous 同一落点，三层链会退化成一层）。
+//   重试**不在调用线程 sleep**（C5 / D2 tick pacing）：switch_to 挂起 pending
+//   rollback 并返回 RetryPending（state 保持 Switching），由 tick() 按
+//   next_attempt_at 分次驱动；重试成功即 RolledBack（会话保住），仍失败才
+//   Fatal（终态，supervision 将 stop runtime）。全程不触碰播放窗口 / playhead /
+//   诊断计数。
 //
 // 两类失败必须分开计数（§5）：
 //   设备丢失    —— 流跑了一段时间才死。走 kMaxErrorRestarts（10s/3）预算，
@@ -45,8 +48,11 @@
 // 额度并直接 Fatal（实测：4 次尝试全挤在 256ms 内，会话被断）。
 //
 // 线程约定：start/restart/set_playback_device/restart_on_error/stop/
-// on_devices_changed 必须由同一控制线程串行调用（与 ClientRuntime 生命周期
-// 路径一致）；查询（state/stream_info/intent_owner/last_switch_result）任意线程。
+// on_devices_changed/tick 必须由同一控制线程串行调用（与 ClientRuntime 生命周期
+// 路径一致，实际经 lifecycle_mutex_ 串行化——设备错误恢复 post 仍在 ioc 上执行，
+// 但与 control 线程的 tick 共用同一把锁）；查询（state/stream_info/intent_owner/
+// last_switch_result）任意线程。pending rollback 重试状态（pending_rollback_）
+// 只在这些串行入口内读写，无跨线程访问。
 
 #include "aqua/audio/audio_switch_result.h"
 #include "aqua/audio/audio_stream_event.h"
@@ -114,7 +120,10 @@ public:
     // 走完整候选链（target -> previous -> system_default 去重）；
     // 成功后更新 RoutePolicy（有 id -> User sticky，nullopt -> None）。
     // 用户显式选择不计入任何预算并重置窗口。
-    // 链耗尽：PlaybackState -> Fatal 并返回链上最后一个错误。
+    // 链耗尽：显式 target + 瞬时错误 -> 挂起 tick 驱动的回滚重试，返回
+    // RetryPending（state 保持 Switching，终态由 tick 收敛到 RolledBack/Fatal）；
+    // 其余（非瞬时错误 / nullopt 跟随）-> PlaybackState -> Fatal 并返回链上
+    // 最后一个错误。
     std::expected<SwitchResult, AudioError>
     set_playback_device(std::optional<AudioDeviceId> target) noexcept;
 
@@ -136,6 +145,10 @@ public:
     // settle 预算耗尽 = 「路由未稳定」假设被证伪，降级到系统默认（消费设备
     // 丢失预算以约束次数），两级都耗尽才 Fatal。
     // 其余情况（含流还活着的显式 restart 请求）才走 kMaxErrorRestarts。
+    //
+    // 回滚重试挂起期间（pending rollback active）：本方法**不重跑候选链、
+    // 不消费任何预算、不改任何状态**，原样返回 RetryPending——驱动权唯一
+    // 归属 tick()，避免错误恢复 post 与 supervision tick 双重尝试。
     std::expected<SwitchResult, AudioError> restart_on_error() noexcept;
 
     // 停止回放并等待回调线程退出（AudioPlayback::stop 契约：返回后
@@ -225,8 +238,12 @@ public:
     }
 
     // 路由状态轮询（由 ClientRuntime 的 supervision tick 每 500ms 调用，已在
-    // lifecycle 串行路径内）。两步，都收敛在本类（持 AudioDeviceManager 引用），
-    // 不污染 backend 与 runtime：
+    // lifecycle 串行路径内）。第 0 步 + 两步，都收敛在本类（持 AudioDeviceManager
+    // 引用），不污染 backend 与 runtime：
+    //   0. 挂起的回滚重试（pending rollback，C5 / D2 tick pacing）：到期
+    //      （now >= next_attempt_at）即对上一设备发起一次 start_stream——
+    //      成功 RolledBack / 超限或非瞬时错误 Fatal / 仍瞬时失败则排下一次。
+    //      挂起期间设备轮询暂停（事务自身负责路由，与 Switching 语义一致）。
     //   1. 设备集合轮询（**所有归属**）：DeviceSetPoller 去抖后把确认过的集合
     //      交给 on_devices_changed 决策。Windows 上这是"钉住设备回归自动切回"
     //      的唯一触发源——notify_devices_changed 只有 JNI 调用者，而本函数原先
@@ -287,6 +304,13 @@ private:
     // 直达当前默认，不回滚 previous（跟随语义下旧设备正是要离开的）。
     std::expected<SwitchResult, AudioError>
     switch_to(std::optional<AudioDeviceId> target) noexcept;
+
+    // 驱动挂起的回滚重试（tick 第 0 步，唯一驱动者）。到期即对 previous 发起
+    // 一次 start_stream：成功 -> RolledBack + Running；仍瞬时失败且未超限 ->
+    // 排下一次（attempt+1，next_attempt_at = now + backoff*attempt）；超限或
+    // 非瞬时错误 -> Fatal。返回 true = 本次执行了一次重试尝试（事务），供
+    // ClientRuntime 吸收待处理设备错误标志；未到期返回 false（空操作）。
+    bool drive_pending_rollback() noexcept;
 
     // 内部自动跟随（tick 轮询 / 快照新增驱动）：目标恒为 nullopt（当前默认）。
     // 走过去独立的跟随额度（kFollowWindow/kMaxFollows）：**绝不 Fatal**，耗尽只是
@@ -413,6 +437,26 @@ private:
         = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_settle_attempt_ { };
     unsigned settle_restarts_in_window_ = 0;
+
+    // ---- 链末回滚重试的挂起状态（C5 / D2 tick pacing）----
+    // switch_to 链耗尽（显式 target + previous + 瞬时错误）时挂起，tick() 按
+    // next_attempt_at 分次驱动，取代原先在调用线程（ioc）上最长 2s 的 sleep
+    // 重试循环。仅控制线程串行路径读写（lifecycle_mutex_ 内）；start()/stop()
+    // 与新事务（switch_to 入口）重置，终态（RolledBack/Fatal）清空。
+    // 挂起期间 state_ 保持 Switching：silent-death 兜底（Running && !is_running）
+    // 不会触发，on_playback_event 的 Switching gate 也不派发恢复——驱动权唯一
+    // 归属 tick，不会与错误恢复 post 双重尝试。
+    struct PendingRollbackRetry {
+        bool active = false;
+        AudioDeviceId previous; // 回滚目标（链耗尽前捕获的实际设备）
+        unsigned attempt = 0; // 下一次要执行的尝试序号（1..kSwitchRetryAttempts）
+        std::chrono::steady_clock::time_point next_attempt_at { };
+        AudioError last_error = AudioError::None; // 最近一次失败原因
+        // 原 switch_to 事务的起点：终态 SwitchResult.duration_ms 从它结算，
+        // 保持"整笔事务墙钟耗时"的诊断口径（含 pacing 等待窗口）。
+        std::chrono::steady_clock::time_point switch_started { };
+    };
+    PendingRollbackRetry pending_rollback_;
 };
 
 } // namespace aqua::audio

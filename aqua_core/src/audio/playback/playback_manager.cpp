@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <thread>
 #include <vector>
 
 namespace aqua::audio {
@@ -37,6 +36,14 @@ namespace {
 // （nullopt 与 previous 解析到同一落点），于是 [target, previous, nullopt]
 // 三层链实际退化成一层——一次瞬时失败就直达 Fatal，用户观感是"换个设备把整
 // 条连接搞断了"。下面的有界重试只在这种情形兜底，能回到上一设备即保住会话。
+//
+// 计时口径（C5 / D2 tick pacing）：旧实现在调用线程（设备错误恢复 post 时为
+// ioc 线程）上 sleep 200ms*attempt（200/400/600/800，合计 2s）——期间 UDP recv
+// 停摆（64KB 内核缓冲 ~90ms 即溢出）、lifecycle_mutex_ 被持（CLI 控制 poll/stop
+// 卡死）、heartbeat ACK 停。现改为挂起 pending rollback：next_attempt_at =
+// now + backoff*attempt，由 500ms 的 supervision tick 到期驱动（复用 settle
+// Throttled 的 pacing 范式）。有效间隔 = max(tick 周期, backoff*attempt)，
+// 总恢复窗口仍 ~2s，但分摊在非阻塞的 tick 上，调用线程永不 sleep（AGENT.md §4.4）。
 constexpr unsigned kSwitchRetryAttempts = 4;
 constexpr unsigned kSwitchRetryBackoffMs = 200;
 
@@ -190,6 +197,8 @@ std::expected<void, AudioError> PlaybackManager::start(
     settle_restarts_in_window_ = 0;
     settle_window_start_ = now;
     last_settle_attempt_ = { };
+    // 新会话不继承上一会话挂起的回滚重试。
+    pending_rollback_ = { };
     last_switch_result_.store(SwitchResult { }, std::memory_order_release);
     state_.store(PlaybackState::Running, std::memory_order_release);
     // 与 CaptureManager::start 对称：一次性打出本条会话的路由**决策状态**。
@@ -216,6 +225,13 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
         // Fatal 是终态：与 set_playback_device / restart_on_error 一致，拒绝降级回 Inactive。
         log_warn("PlaybackManager: restart rejected in Fatal state");
         return std::unexpected(AudioError::BackendFailed);
+    }
+    if (pending_rollback_.active) {
+        // 回滚重试挂起中：同设备 rebuild 会用 active_config_（仍指向失败的
+        // 目标路由）拆掉重试计划。拒绝并原样保留挂起状态，驱动权归 tick()。
+        // （resync 路径先 stop() 再 restart()：stop 已按生命周期语义清掉挂起。）
+        log_warn("PlaybackManager: restart rejected while rollback retry pending (tick owns the drive)");
+        return std::unexpected(AudioError::DeviceDisconnected);
     }
     if (!callbacks_) {
         // 尚未成功 start 过，没有"旧配置"可重启。
@@ -282,6 +298,9 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // fetch_add 而非 store：本方法只在控制线程串行调用，仍需原子以跨线程读。
     switch_seq_.fetch_add(1, std::memory_order_acq_rel);
     state_.store(PlaybackState::Switching, std::memory_order_release);
+    // 新事务取代任何挂起的回滚重试（用户重新选择 / 新的错误驱动目标）：
+    // 旧的重试计划随之作废，由本事务自己的候选链与链末兜底重新决策。
+    pending_rollback_ = { };
     // 撤销对旧流的认领：teardown 期间到达的事件在 start_stream 的过滤里被丢弃。
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
 
@@ -362,41 +381,33 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // 保持"单候选直达、失败即 Fatal"。
     if (target.has_value() && previous.has_value()
         && is_transient_switch_error(last_error)) {
-        // 这一段最长会阻塞 sum(200ms * n) = 2s，且只有失败才出声；入口先打一行
-        // info，否则日志上表现为"switch begin 之后长时间沉默然后突然 Fatal"。
+        // C5 / D2 tick pacing：这里**不再 sleep**。挂起 pending rollback，由
+        // tick()（500ms supervision）按 next_attempt_at 分次驱动。state_ 保持
+        // Switching（旧流已停、新流未成）：silent-death 兜底（Running &&
+        // !is_running）不会触发，on_playback_event 的 Switching gate 也不派发
+        // 恢复——重试的驱动权唯一归属 tick，不会双重尝试。入口打一行 info，
+        // 否则日志上表现为"switch begin 之后长时间沉默然后突然 RolledBack/Fatal"。
         log_info_fmt(
-            "PlaybackManager switch chain exhausted, retrying previous device '{}' "
-            "(last_error={} max_attempts={} backoff={}ms*n)",
+            "PlaybackManager switch chain exhausted, scheduling tick-paced retry of previous "
+            "device '{}' (last_error={} max_attempts={} backoff={}ms*n)",
             previous->value(), audio_error_name(last_error),
             kSwitchRetryAttempts, kSwitchRetryBackoffMs);
-        for (unsigned attempt = 1; attempt <= kSwitchRetryAttempts; ++attempt) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(kSwitchRetryBackoffMs) * attempt);
-            auto cfg = active_config_;
-            cfg.route = candidate_route(previous);
-            const auto retry = start_stream(cfg, callbacks_);
-            if (retry.has_value()) {
-                active_config_ = cfg;
-                cache_active_device(previous);
-                const SwitchResult switch_result { SwitchOutcome::RolledBack,
-                    AudioError::None, switch_duration_ms(switch_started) };
-                last_switch_result_.store(switch_result, std::memory_order_release);
-                state_.store(PlaybackState::Running, std::memory_order_release);
-                log_info_fmt(
-                    "PlaybackManager switch chain exhausted, recovered by retrying previous device: "
-                    "device={} attempt={}/{} waited_ms={} duration_ms={}",
-                    previous->value(), attempt, kSwitchRetryAttempts,
-                    kSwitchRetryBackoffMs * attempt, switch_result.duration_ms);
-                return switch_result;
-            }
-            last_error = retry.error();
-            active_generation_.store(kNoStreamGeneration, std::memory_order_release);
-            log_warn_fmt("PlaybackManager switch retry {} on previous device {} failed: {}",
-                attempt, previous->value(), audio_error_name(last_error));
-            if (!is_transient_switch_error(last_error)) {
-                break; // 错误性质变了（如格式不兼容）：重试无意义
-            }
-        }
+        pending_rollback_ = PendingRollbackRetry {
+            .active = true,
+            .previous = *previous,
+            .attempt = 1,
+            .next_attempt_at = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(kSwitchRetryBackoffMs),
+            .last_error = last_error,
+            .switch_started = switch_started,
+        };
+        // 中间态结果：不是成功也不是终态。调用方（ClientRuntime）据此不清错误
+        // 通道；终态（RolledBack/Fatal）由 tick 写入 last_switch_result_。
+        const SwitchResult switch_result {
+            SwitchOutcome::RetryPending, last_error, switch_duration_ms(switch_started)
+        };
+        last_switch_result_.store(switch_result, std::memory_order_release);
+        return switch_result;
     }
 
     // 链耗尽 = 格式不兼容（或重试超限后进入本路径）：Fatal 终态。
@@ -570,6 +581,13 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
         log_warn("PlaybackManager: restart_on_error rejected in Fatal state");
         return std::unexpected(AudioError::BackendFailed);
     }
+    if (pending_rollback_.active) {
+        // 回滚重试挂起中：不重跑候选链、不消费预算、不改状态，原样返回中间态。
+        // 驱动权唯一归属 tick()（drive_pending_rollback）——错误恢复 post 与
+        // supervision tick 都经 lifecycle_mutex_ 串行到这里，不会双重尝试。
+        return SwitchResult { SwitchOutcome::RetryPending, pending_rollback_.last_error,
+            switch_duration_ms(pending_rollback_.switch_started) };
+    }
 
     // ---- 失败分类（§5）----
     // 「流刚起来就死了」= 平台路由尚未稳定（Android AudioPolicy 在设备转换期
@@ -667,11 +685,75 @@ void PlaybackManager::stop() noexcept
         playback_->stop();
     }
     active_device_.reset();
+    // 生命周期终止：挂起的回滚重试随之作废（tick 不再驱动）。
+    pending_rollback_ = { };
     state_.store(PlaybackState::Inactive, std::memory_order_release);
+}
+
+bool PlaybackManager::drive_pending_rollback() noexcept
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (now < pending_rollback_.next_attempt_at) {
+        return false; // 未到期：空操作，等下一拍 tick。
+    }
+    const auto previous = pending_rollback_.previous;
+    const unsigned attempt = pending_rollback_.attempt;
+    auto cfg = active_config_;
+    cfg.route = candidate_route(previous);
+    const auto retry = start_stream(cfg, callbacks_);
+    if (retry.has_value()) {
+        active_config_ = cfg;
+        cache_active_device(previous);
+        const SwitchResult switch_result { SwitchOutcome::RolledBack,
+            AudioError::None, switch_duration_ms(pending_rollback_.switch_started) };
+        last_switch_result_.store(switch_result, std::memory_order_release);
+        state_.store(PlaybackState::Running, std::memory_order_release);
+        // 回滚落定是一笔独立的事务落点（switch_to 入口已计过一次"挂起"）：
+        // 序号再递增，诊断/UI 能区分"挂起"与"落定"两个时刻。
+        switch_seq_.fetch_add(1, std::memory_order_acq_rel);
+        log_info_fmt(
+            "PlaybackManager switch chain exhausted, recovered by tick-paced retry of previous "
+            "device: device={} attempt={}/{} duration_ms={}",
+            previous.value(), attempt, kSwitchRetryAttempts, switch_result.duration_ms);
+        pending_rollback_ = { };
+        return true;
+    }
+    const auto last_error = retry.error();
+    // 该次尝试失败：撤销认领，避免它的迟到事件被误当成当前流。
+    active_generation_.store(kNoStreamGeneration, std::memory_order_release);
+    pending_rollback_.last_error = last_error;
+    log_warn_fmt("PlaybackManager switch retry {} on previous device {} failed: {}",
+        attempt, previous.value(), audio_error_name(last_error));
+    if (is_transient_switch_error(last_error) && attempt < kSwitchRetryAttempts) {
+        // 仍瞬时且未超限：排下一次。backoff 随 attempt 线性增长，实际间隔
+        // 由 tick 周期（500ms）兜底取大——见文件顶部计时口径说明。
+        pending_rollback_.attempt = attempt + 1;
+        pending_rollback_.next_attempt_at = now
+            + std::chrono::milliseconds(kSwitchRetryBackoffMs) * (attempt + 1);
+        return true;
+    }
+    // 超限或错误性质变了（如格式不兼容，重试无意义）：Fatal 终态。
+    const SwitchResult switch_result {
+        SwitchOutcome::Fatal, last_error, switch_duration_ms(pending_rollback_.switch_started)
+    };
+    last_switch_result_.store(switch_result, std::memory_order_release);
+    state_.store(PlaybackState::Fatal, std::memory_order_release);
+    switch_seq_.fetch_add(1, std::memory_order_acq_rel);
+    log_error_fmt("PlaybackManager switch exhausted fallback chain (tick-paced rollback retry): {}",
+        audio_error_name(last_error));
+    pending_rollback_ = { };
+    return true;
 }
 
 bool PlaybackManager::tick() noexcept
 {
+    // ---- 第 0 步：驱动挂起的回滚重试（C5 / D2 tick pacing）----
+    // 挂起期间 state_ == Switching，设备轮询暂停（事务自身负责路由）；
+    // 返回 true = 本拍执行了一次重试尝试，ClientRuntime 据此吸收待处理的
+    // 设备错误标志（仅 Running 时才清错误通道，见 service_default_device_follow）。
+    if (pending_rollback_.active) {
+        return drive_pending_rollback();
+    }
     if (state_.load(std::memory_order_acquire) != PlaybackState::Running) {
         return false; // Switching 事务自身负责路由；Fatal/Inactive 不动作。
     }

@@ -180,8 +180,9 @@ public:
         return state_.load(std::memory_order_acquire);
     }
     // 当前音频错误（错误通道，不属于诊断快照）：None = 当前无未恢复错误。
-    // 成功的恢复事务（restart_on_error / set_playback_device 非 Fatal）会
-    // 清零——值语义是"正在发生"，不是"曾经发生"的锁存残值。
+    // 成功的恢复事务（restart_on_error / set_playback_device 落定成功）会
+    // 清零——值语义是"正在发生"，不是"曾经发生"的锁存残值。RetryPending
+    // （回滚重试挂起，tick 驱动）不算成功，不清零。
     [[nodiscard]] audio::AudioError last_audio_error() const noexcept
     {
         return static_cast<audio::AudioError>(
@@ -246,7 +247,10 @@ public:
     // playback_switching_design.md §5/§6）。事务在 ioc 线程就地执行
     // （stop+start，JB 不清空 = 结转），阻塞窗口内 heartbeat 定时器延迟一拍
     // （1s 间隔 / 5s 超时，无害）。链耗尽 → PlaybackState=Fatal，
-    // supervision 随后按 Fatal 终止整个 runtime。
+    // supervision 随后按 Fatal 终止整个 runtime。链耗尽但可回滚重试 →
+    // RetryPending（C5 / D2 tick pacing）：本方法不 sleep、不清错误，重试由
+    // PlaybackManager::tick（service_default_device_follow，同一把
+    // lifecycle_mutex_ 串行）分次驱动到 RolledBack/Fatal。
     // 线程安全（内部 lifecycle_mutex_）；非 Running 状态为 no-op。
     void service_playback_recovery() noexcept;
 

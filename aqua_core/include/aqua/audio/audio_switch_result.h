@@ -21,6 +21,12 @@ enum class SwitchOutcome : std::uint8_t {
     RolledBack, // 目标失败，回滚 previous_active_device 成功
     FellBackToSystem, // 目标与回滚均失败，落系统默认成功
     Fatal, // 候选链耗尽（格式不兼容 / 重试超限）
+    // 中间态（仅 playback 侧产生）：链耗尽后对上一设备的回滚重试已挂起，
+    // 由 supervision tick 分次驱动（C5 / D2 tick pacing，不在调用线程 sleep）。
+    // 终态仍收敛到 RolledBack（救回会话）或 Fatal（重试超限 / 非瞬时错误）。
+    // capture 侧无回滚重试，永不产生此值。追加在 Fatal 之后：C API 枚举镜像
+    // （AQUA_SWITCH_* = 0..4）的既有值不变。
+    RetryPending,
 };
 
 // 值语义 POD（PlaybackManager / CaptureManager 以 std::atomic<SwitchResult> 持有，
@@ -65,6 +71,8 @@ struct SwitchResult {
         return "fell_back_to_system";
     case SwitchOutcome::Fatal:
         return "fatal";
+    case SwitchOutcome::RetryPending:
+        return "retry_pending";
     }
     return "unknown";
 }

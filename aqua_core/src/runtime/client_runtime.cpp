@@ -1086,10 +1086,15 @@ void ClientRuntime::service_playback_recovery() noexcept
     log_info_fmt("client runtime: starting playback recovery (trigger={})",
         had_flag ? "device_error" : "silent_stream_death");
     // 链耗尽 → PlaybackState=Fatal；supervision 下一 tick 按 Fatal 终止。
+    // 链耗尽但可回滚重试 → RetryPending（state 保持 Switching）：重试由
+    // PlaybackManager::tick 分次驱动（C5 / D2 tick pacing），此处不 sleep。
     const auto result = playback_->restart_on_error();
-    if (result.has_value()) {
+    if (result.has_value()
+        && result->outcome != audio::SwitchOutcome::RetryPending) {
         // 恢复成功（含降级成功）：错误不再是"正在发生"，清零（epoch 递增
         // 通知轮询方）；Fatal 路径保留错误供停止原因查询。
+        // RetryPending 不是成功：回滚重试尚未落定，保留错误通道，终态由
+        // tick 收敛（成功时 service_default_device_follow 吸收清零）。
         clear_audio_error();
     }
 }
@@ -1347,12 +1352,16 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
     const auto result = playback_->set_playback_device(std::move(target));
     log_info_fmt("client runtime: set_playback_device done: {}",
         result.has_value() ? "ok" : audio::audio_error_name(result.error()));
-    if (result.has_value()) {
+    if (result.has_value()
+        && result->outcome != audio::SwitchOutcome::RetryPending) {
         // 切换成功：吸收切换事务期间（以及旧流 stop() 阶段）投递的设备错误
         // 标志——否则下一次 service_playback_recovery 会把它当成"设备出了事"，
         // 在**刚切好的新流**上再做一次多余 restart（stop+start），轻则多一段
         // 静音、重则耗尽重试预算直达 Fatal 把整条连接停掉。与自动跟随路径
         // （service_default_device_follow）的吸收语义对称。
+        // RetryPending（回滚重试挂起，tick 驱动）不算落定：不清错误也不吸收
+        // 标志——终态 RolledBack 时由 tick 路径吸收，Fatal 时保留错误供停止
+        // 原因查询。
         playback_device_error_pending_.store(false, std::memory_order_release);
         // 用户显式切换成功（含回滚/兜底）：此前的设备错误已被手动恢复覆盖。
         clear_audio_error();
