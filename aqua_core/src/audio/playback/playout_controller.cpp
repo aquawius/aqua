@@ -606,13 +606,22 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
     const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
     const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+    // 纯观测：本轮评估的决策结果。rise/fall=本轮实际 ±1 槽；wait-*=票未到阈值、
+    // T 原地不动；hold=desired==current（原本静默清票的分支）。只喂日志，不参与控制。
+    const char* eval_decision = "hold";
+#endif
     if (desired > current) {
         target_fall_votes_ = 0;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        eval_decision = "wait-rise";
+#endif
         if (++target_rise_votes_ >= 2) {
             target_rise_votes_ = 0;
             current_target_packets_.store(current + 1, std::memory_order_relaxed);
             ++target_changes_;
 #if AQUA_CLIENT_RT_DEBUG_LOG
+            eval_decision = "rise";
             log_debug_fmt(
                 "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
@@ -623,11 +632,15 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
     else if (desired < current) {
         target_rise_votes_ = 0;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        eval_decision = "wait-fall";
+#endif
         if (++target_fall_votes_ >= fall_threshold) {
             target_fall_votes_ = 0;
             current_target_packets_.store(current - 1, std::memory_order_relaxed);
             ++target_changes_;
 #if AQUA_CLIENT_RT_DEBUG_LOG
+            eval_decision = "fall";
             log_debug_fmt(
                 "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms floor_driven={})",
@@ -640,6 +653,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         target_rise_votes_ = 0;
         target_fall_votes_ = 0;
     }
+#if AQUA_CLIENT_RT_DEBUG_LOG
+    // 每次实际评估（5s 门之后）打一行：detector 输入 | 公式中间量 | 票进度与决策。
+    // cur 是本轮评估前的槽数；若 decision=rise/fall，实际变更见上面的 rise/fall 行。
+    // 票计数是本轮结束后的值（发生 ±1 槽时已清 0，靠 decision 区分 rise/fall 与 wait-*）。
+    log_debug_fmt(
+        "playout target eval: tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} | "
+        "block={:.2f} floor={:.1f} max={:.1f} target_ms={:.2f} desired={} cur={} | "
+        "rise={}/2 fall={}/{} floor_driven={} decision={}",
+        input.tail_p99_ms, input.stall_peak_ms, input.loss_events, input.arrival_gap_p99_ms,
+        block_ms, effective_floor_ms, max_target_ms, target_ms, desired, current,
+        target_rise_votes_, target_fall_votes_, fall_threshold, floor_driven_fall,
+        eval_decision);
+#endif
 }
 
 std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
