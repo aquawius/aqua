@@ -1,7 +1,7 @@
 # P1 正确性修复设计稿 — C1-C6 + S3（C7 已收口）
 
-状态：**v2.1 评审收敛（用户已批准 scoping + P1 C7 WiFi 验收），待实现指派**。实现前不动代码。
-v2.1 附录（§V1-V6）回应同行评审 5 条 + 改进项，含两处改变 WP-F/WP-A 范围的新事实（C4 generation 生产死代码、C1 环重建非静止窗口）。
+状态：**v2.2 用户裁定锁定（重发起=新建对象 / C4 收窄 / 跨格式恢复归 P6 GUI / 优先收尾 core 单会话），待实现指派**。实现前不动代码。
+v2.1 附录（§V1-V6）回应同行评审 5 条；**v2.2 §V7 用户裁定**收窄 C4、定重发起方式与优先级（ supersede WP-F 原"最高危"框架）。
 基线：design/adaptive_latency_baseline.md §2 缺陷登记册 / §4 P1 验收。
 前置：C7 止血已落地（7a78836，ctest 833×3，单机 5 场景 + 双机 WiFi 结构验收 PASS）。
 核实：四个只读子 Agent 已逐文件核对，**C1-C6/S3 全部在 C7 后原样存在**，下文 file:line 均为当前代码（HEAD 7a78836）实测，非基线旧行号。
@@ -165,7 +165,9 @@ RT 违约点：emplace_back 扩容=RT 堆分配；erase(begin)=O(n) 搬移；std
 
 ---
 
-## WP-F：C4 换流/重启 resync 可达（最高危，C7 地雷区）
+## WP-F：C4 换流/重启 resync（**经 D7/D8 收窄为低-中风险，见 §V7.3**；原"最高危地雷区"框架已 supersede）
+
+> **v2.2 收窄**：重发起=新建对象（D7）→ core 状态天然全新，F.3 旧 A 地雷生产不咬人。C4 = 干净死 + 干净起 + 合成 resync 回归（test-only）；不必打通生产 SSRC/ts-base 放行路径。reset 覆盖（§V2）仅合成回归复用 controller 时需要。跨格式/重启恢复归 P6 GUI（D9）。下文 F.1-F.3 保留作合成回归与 reset 覆盖的技术参考，生产范围以 §V7.3 为准。
 
 证据：
 - SSRC 首包钉扎永久丢：udp_client.cpp:240-264（ssrc_pinned && pkt_ssrc!=expected → return，无解除路径）；状态 udp_client.h:218-221；**UdpClient 无 reset/clear API**，configure_assembly（:43-57）启动后拒再调。
@@ -224,7 +226,11 @@ RT 违约点：emplace_back 扩容=RT 堆分配；erase(begin)=O(n) 搬移；std
 - **D3（S3 asio op 分配）✓ 本包先做池化+分队列+降锁**，asio IOCP 每 op 分配登记后续（代价过高时单独评估）。
 - **D4（C4 归属）✓ 留 P1，sequencing 最后**（待 C5 静止机制 + C7 reset 覆盖就位，F.3 硬回归前置）。
 - **D5（sequencing）✓ A→B→E→C→D→F**（低风险测量包先行，架构包居中，高危 C4 收尾）。
-- **D6（C4 触发源/e2e 口径）✓ 见 §V1**：P1 验"同会话合成流身份变化→数据面 resync"，server 进程重启→恢复归 P6（S9 重连）；WP-F 必须先打通会话内流身份变化的数据面路径（否则 generation 生产死代码）。
+- **D6（C4 触发源/e2e 口径）✓ 见 §V1**：P1 验"同会话合成流身份变化→数据面 resync"，server 进程重启→恢复归 P6；**经 D7/D8 进一步收窄：合成回归 test-only，不必打通生产身份变化路径**。
+- **D7（重发起方式）✓ 新建 ClientRuntime**（§V7.2，用户裁定）：core 状态天然全新，F.3 地雷生产不咬人；core 不做 reconnect/re-session/format-hot-switch。
+- **D8（C4 收窄）✓ 干净死 + 干净起 + 合成 resync 回归**（§V7.3）：WP-F 风险高→低-中，reset 覆盖仅合成回归复用 controller 时需要。
+- **D9（跨格式/重启恢复归属）✓ P6 GUI 会话编排**（§V7.4）：出 P1 core；core 侧跨格式不停机增强明确不做（§12）。
+- **D10（优先级）✓ 先收尾 P1 core 单会话 A→B→E→C→D→收窄 F**（§V7.5，用户裁定）；P6 GUI 编排后置。
 
 ## 验收总口径（P1 收口）
 
@@ -375,3 +381,37 @@ UdpClient SSRC 钉扎、FrameAssembler ts-base、estimator_ 必须按流身份�
    - **超时/失败**：Quiesced 在 X ms 内未达成→resync 失败（log + 重试/放弃，不半活）；X 取值 WP-C 实现定（须 > 单 push handler 最坏执行时间）。
    - **playback_->stop() join 期间**：push 已 gated（Quiesced），RT pull 正在 join，无 push  reach store——替代旧"单 ioc.run() 串行→push 静止"假设（client_runtime.cpp:1106-1109）。
    - 此机制是 WP-F 依赖；WP-C 实现时细化为可测状态机（含超时分支单测）。
+
+## §V7 用户裁定（v2.2 — 重发起方式 / C4 收窄 / 格式问题归档 / 优先级）
+
+来源：用户澄清"core 不该承担 restart，应由 GUI 判定后重新发起会话，core 只做 core"，并追问跨格式设备切换（48K↔44.1K，PCM 致命）是否 C4 要解决。子 Agent 核实格式路径后，用户裁定：**重发起=新建对象；同意跨格式恢复归 P6 GUI；优先收尾 core 单会话**。
+
+### V7.1 格式问题核实归档（C4 ≠ 格式变化；正确性已挡死，缺口是可用性）
+- **C4 复位流身份（SSRC/ts），与格式（采样率/声道/位深）无关**，两回事。
+- **格式漂移正确性已被 §7 "Format immutable" + §12 "format hot switching 非目标" 挡死**：会话格式 start() 一次钉死（server_runtime.cpp:243-244 effective_format_）；切换候选必须原生支持钉死格式（capture_manager.cpp:180-183 钉给候选、:135-148 FormatUnsupported 复核）；WASAPI 采集连 S_FALSE 都拒（wasapi_audio_capture.cpp:538-548，不做重采样）。**48K→44.1K-only 设备 → FormatUnsupported → 候选链耗尽 → Fatal → 服务端停机 → 客户端 Degraded 退出。wire 格式永不漂移，不存在"播错格式"路径。**
+- **PCM/Opus 行为一致**：Opus 48K 归一化只吸收启动时首设备差异（resampler start() 建一次、切换不重建），钉给候选的是 capture_format_（设备原生）非会话 48K → Opus 跨格式切换同样 Fatal。无"PCM 致命/Opus 吸收"分野。
+- **真正缺口 = 可用性**：跨格式切换 = 会话终止（§4.2 已知缺陷"健康会话被一次插拔耳机带走"）。播放端设备切换则格式透明（WASAPI playback 接受 S_FALSE 由 OS 混音转换，client_runtime.cpp:639）。
+- **无会话内重协商/格式通知/自动重连**：协议严格请求/响应无推送（control_protocol.h:18-20），无 FormatChange 消息；重协商只有断开后重新 Connect。
+
+### V7.2 决策 D7 — 重发起方式 = 新建 ClientRuntime（用户裁定）
+- GUI 观察到 Degraded/Fatal/需换流 → **销毁旧 ClientRuntime、新建一个、重新 Connect**（重新协商格式、core 全新状态）。
+- **推论：core 状态天然全新，旧流 A/gap/floor 无机会带入 → F.3 reset 地雷（reset 不清 last_seen_extended_ 引爆 C7）在生产不咬人。**
+- core 职责边界纯化为：① 活会话内数据面正确性；② 控制面死 → 可靠 Degraded/Fatal + 干净 teardown；③ 全新 start 状态干净。**core 不长 reconnect/re-session/format-hot-switch 代码**（§7/§12）。
+
+### V7.3 决策 D8 — C4 收窄（ supersede WP-F 原"最高危地雷区"框架）
+会话内既不变格式（Format immutable）也无变 SSRC 的生产触发器（§V1.2），任何真实换流/换格式/重启 = 新会话 = GUI 新建对象。故 C4 收窄为三条：
+1. **干净死**：Degraded/Fatal 信号可靠、teardown 干净（不挂死不半活）。现状基本已有（client_runtime.cpp:1391-1404），核实+补强即可。
+2. **干净起**：新建对象全新状态（D7 天然满足）；核实 start() 路径无残留即可。
+3. **合成会话内 resync 回归（test-only）**：现有 generation→Resync 路径（绕过 UDP 直驱 controller+tracker，playout_controller_test.cpp:1844 范式）作为韧性回归保留。**F.3 reset 覆盖（§V2 清单）仅在此合成回归复用同一 controller 跨 generation 时需要**；生产新建对象不需要。
+- **不再需要打通 SSRC 钉扎/ts-base 的生产放行路径**（无生产触发器，§V1.3 的"generation 生产死代码"不再是必修项，合成回归直驱即可）。WP-F 风险从"高"降为"低-中"，sequencing 仍最后但不再是地雷区。
+- WP-F 验收据此收窄：合成 resync 回归（含 reset 覆盖断言，若复用 controller）+ 干净死/起核实 + 设备切换 NO reset（§7 不回归）；**删去"打通生产数据面身份变化路径"与"server 重启→恢复出声"**。
+
+### V7.4 决策 D9 — 跨格式切换可用性 + server 重启恢复 → P6 GUI 会话编排（出 P1 core）
+- "插不同采样率耳机致 Fatal 后恢复""server 重启后恢复"= **GUI 观察 Degraded/Fatal → 新建对象重发起**（D7），属 P6 会话韧性的 **app 层编排**，非 core 功能。
+- 今天 GUI 也仅 Degraded 即停（client_session.cpp:545），"GUI 自动重发起"是 P6 待做 app 功能。
+- 可选的 core 侧增强（跨格式切换不停机：切换时按新设备重建 resampler 到钉死会话格式）违反"PCM 零转换/采集不重采样"原则，**明确不做**（§12）；跨格式恢复一律走 GUI 新会话。
+
+### V7.5 决策 D10 — 优先级：先收尾 P1 core 单会话（用户裁定）
+- **先把 core 单会话内的工作收尾**：WP-A（C1+C2）→ WP-B（C6）→ WP-E（C3）→ WP-C（C5）→ WP-D（S3）→ WP-F（收窄 C4）。用户判断完成度已高。
+- P6 GUI 会话编排（跨格式/重启恢复、自动重发起）**后置**，不在本轮。
+- 本轮收口口径 = §验收总口径（P1 收口）+ C4 按 D8 收窄；测量真实化按 §V6.4 同刺激/同周期/修前后口径。
