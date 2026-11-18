@@ -142,6 +142,10 @@ struct PlayoutPolicyConfig {
     // 运行期地板由 PlayoutController 以原子持有（control 线程几何校正会改写），
     // 本字段只在构造时播种，公式 target_ms_for 经 floor_ms 参数读运行期值。
     double target_floor_ms = 0.0;
+    // P1 C7 改动 2：T_max = cap − headroom（**仅 u64**；u16 冻结保留 cap−2）。
+    // 10 槽 = 20ms 前向余量（5 槽采集突发 + 2–3 槽抖动 + 1 槽阶跃）。T_max=45 是
+    // P1 安全帽，不是产品常数（S10 修正后 100ms jitter 需 ~56 槽 > cap → P2 F4）。
+    std::uint32_t target_headroom_slots = 10;
     // ---- P1.2d T 地板漂移项（controller 侧合成 floor_ms，target_ms_for 纯函数不变）----
     // 闭环瞬态窗 TC_floor = max(time_constant_ms, 2/Kp)。Kp=1/time_constant_ms=2e-4 →
     // 2/Kp=10s ≥ 5s，故取 10s。临界阻尼对阶跃 drift 的响应 x(t)=drift·t·e^(−Kp·t/2)，
@@ -184,11 +188,13 @@ struct PlayoutPolicyConfig {
     }
     // target 的毫秒公式（单一真相：controller 也调它）。
     //   jitter = max(tail, min(stall, stall_cap))   ← 两项取 max，相加会重复计
-    //   target = jitter + block + packet，钳在 [floor, capacity/2]
+    //   target = jitter + block + packet，钳在 [floor, max_target_ms]
     // floor_ms 由调用方传入（controller 持有运行期原子地板）：本结构体是不可变
     // 配置快照，公式不读任何会被并发改写的成员，纯函数无竞争。
+    // P1 C7 改动 2：第 5 参从 capacity_ms 改为 max_target_ms（调用方按 u64/u16
+    // 路径派生：u64 = (cap−headroom)×packet_ms，u16 = capacity_ms−2×packet_ms）。
     [[nodiscard]] double target_ms_for(double tail_p99_ms, double stall_peak_ms,
-        double block_ms, double packet_ms, double capacity_ms, double floor_ms) const noexcept
+        double block_ms, double packet_ms, double max_target_ms, double floor_ms) const noexcept
     {
         if (packet_ms <= 0.0) {
             return 0.0;
@@ -196,10 +202,11 @@ struct PlayoutPolicyConfig {
         const auto stall_ms = std::min(stall_peak_ms, stall_cap_ms);
         const auto jitter_ms = std::max(tail_p99_ms, stall_ms);
         const auto lo_ms = floor_ms > 0.0 ? floor_ms : block_ms + packet_ms;
-        // 上限只该防"设定值顶到窗口边缘"，不参与"该缓冲多深"的判断。留两包余量：
-        // 让 push 的 arrival - floor >= capacity 判定不因一两个迟到包就触发 OutOfWindow——
-        // 重锚是兜底，不该被设定值挤出来。stall_cap_ms 仍是绝对 44（两者语义不同）。
-        const auto hi_ms = std::max(lo_ms, capacity_ms - 2.0 * packet_ms);
+        // 上限只该防"设定值顶到窗口边缘"，不参与"该缓冲多深"的判断。u64 留
+        // headroom 槽前向余量（C7：T 顶满旧 cap−2 会冻结 H、挤掉迟到包引发 OOW
+        // 自激）；u16 冻结路径由调用方传 capacity−2 包保持逐位不变。
+        // stall_cap_ms 仍是绝对 44（两者语义不同）。
+        const auto hi_ms = std::max(lo_ms, max_target_ms);
         return std::clamp(jitter_ms + block_ms + packet_ms, lo_ms, hi_ms);
     }
     // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。

@@ -179,6 +179,18 @@ public:
         return have_u64_media_.load(std::memory_order_relaxed);
     }
 
+    // P1 C7 观测（R2）：播放 floor 的只读快照（消费者 advance/reanchor 写、诊断线程读）。
+    // play_floor() 是**落地 floor**（可能停在空洞上），不等于 first_available()；
+    // have_play_floor()==false 时 play_floor() 无意义（diag 取 0 哨兵，N3）。
+    [[nodiscard]] std::uint64_t play_floor() const noexcept
+    {
+        return play_floor_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool have_play_floor() const noexcept
+    {
+        return have_play_floor_.load(std::memory_order_relaxed);
+    }
+
     // Caller owns stream/reanchor policy. Quiesce producer and consumer first;
     // reset never runs implicitly and never silently replaces an in-window slot.
     void reset() noexcept;

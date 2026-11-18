@@ -23,11 +23,13 @@ constexpr double kCapacityOpusMs = 12 * kPacketOpus; // 120 ms
 } // namespace
 
 // stall = 60 ms 被 cap 在 44；tail = 5。
+// P1 C7 C2：target_ms_for 第 5 参语义 capacity_ms → max_target_ms，各处显式传
+// 旧 hi = cap−2×packet（期望值不变，不静默漂移）。
 TEST(PlayoutStallTermTest, StallIsCappedAtFortyFour)
 {
     aqua::audio::PlayoutPolicyConfig config;
-    // 用 32 槽的容量（320 ms，hi = 160 ms），否则 capacity/2 会先于 stall cap 生效。
-    const auto target_ms = config.target_ms_for(5.0, 60.0, kBlockMs, kPacketOpus, 32 * kPacketOpus, config.target_floor_ms);
+    // 用 32 槽的容量（hi = 300 ms），否则上限会先于 stall cap 生效。
+    const auto target_ms = config.target_ms_for(5.0, 60.0, kBlockMs, kPacketOpus, 32 * kPacketOpus - 2 * kPacketOpus, config.target_floor_ms);
     // jitter = 44 → 44 + 10 + 10 = 64 ms → 7 包（若没 cap：5? 60+10+10=80 → 8 包）
     const auto packets = static_cast<std::uint32_t>(std::ceil(target_ms / kPacketOpus));
     std::printf("STALL 60ms target_ms=%.2f packets=%u\n", target_ms, packets);
@@ -39,7 +41,7 @@ TEST(PlayoutStallTermTest, StallIsCappedAtFortyFour)
 TEST(PlayoutStallTermTest, StallWinsOverTailWhenLarger)
 {
     aqua::audio::PlayoutPolicyConfig config;
-    const auto target_ms = config.target_ms_for(5.0, 20.0, kBlockMs, kPacketOpus, kCapacityOpusMs, config.target_floor_ms);
+    const auto target_ms = config.target_ms_for(5.0, 20.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
     const auto packets = static_cast<std::uint32_t>(std::ceil(target_ms / kPacketOpus));
     std::printf("STALL 20ms target_ms=%.2f packets=%u\n", target_ms, packets);
     EXPECT_DOUBLE_EQ(target_ms, 20.0 + kBlockMs + kPacketOpus);
@@ -50,8 +52,8 @@ TEST(PlayoutStallTermTest, StallWinsOverTailWhenLarger)
 TEST(PlayoutStallTermTest, ZeroStallKeepsTheTailOnlyBehaviour)
 {
     aqua::audio::PlayoutPolicyConfig config;
-    const auto with_zero = config.target_ms_for(5.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs, config.target_floor_ms);
-    const auto tail_only = config.target_ms_for(5.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs, config.target_floor_ms);
+    const auto with_zero = config.target_ms_for(5.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
+    const auto tail_only = config.target_ms_for(5.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
     std::printf("STALL 0ms target_ms=%.2f packets=%u\n", with_zero,
         static_cast<std::uint32_t>(std::ceil(with_zero / kPacketOpus)));
     EXPECT_DOUBLE_EQ(with_zero, tail_only);
@@ -62,8 +64,8 @@ TEST(PlayoutStallTermTest, ZeroStallKeepsTheTailOnlyBehaviour)
 TEST(PlayoutPtimeTest, TargetMsDifferenceEqualsThePacketDurationDifference)
 {
     aqua::audio::PlayoutPolicyConfig config;
-    const auto pcm = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketPcm, kCapacityPcmMs, config.target_floor_ms);
-    const auto opus = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs, config.target_floor_ms);
+    const auto pcm = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketPcm, kCapacityPcmMs - 2 * kPacketPcm, config.target_floor_ms);
+    const auto opus = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
     const auto difference = opus - pcm;
     std::printf("PTIME pcm=%.4fms opus=%.4fms diff=%.4fms expected=%.4fms\n",
         pcm, opus, difference, kPacketOpus - kPacketPcm);

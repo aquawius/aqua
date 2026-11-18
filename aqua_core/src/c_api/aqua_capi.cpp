@@ -416,6 +416,15 @@ int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_di
         out->bl_ewma_ms = po.bl_ewma_ms;
         out->rate_integral = po.rate_integral;
         out->drift_floor_ms = po.drift_floor_ms;
+        // P1 C7 改动 5（索引 32–39，顺序对齐 aqua_client_store_diag_t / JNI values）。
+        out->playout_state = po.playout_state;
+        out->play_floor_slot = po.play_floor_slot;
+        out->arrival_ahead_slots = po.arrival_ahead_slots;
+        out->consecutive_oow = po.consecutive_oow;
+        out->max_target_slots = po.max_target_slots;
+        out->target_headroom_slots = po.target_headroom_slots;
+        out->forward_reanchors = po.forward_reanchors;
+        out->last_drop_reason = po.last_drop_reason;
         return AQUA_OK;
     } catch (...) {
         return AQUA_ERR_INTERNAL;

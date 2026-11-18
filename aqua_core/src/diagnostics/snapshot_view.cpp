@@ -7,6 +7,7 @@
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_state.h"
+#include "aqua/audio/playback/playout_controller.h" // P1 C7：PlayoutState/DropReason 名字渲染
 #include "aqua/runtime/runtime_state.h"
 
 #include <format>
@@ -417,7 +418,19 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
             s.source_clock.valid ? 1 : 0, s.source_clock.generation,
             s.source_clock.frontier_media, s.source_clock.exact_source_media,
             s.source_clock.playhead_media, s.source_clock.gap_cause,
-            s.source_clock.source_silence ? 1 : 0, s.source_clock.marker_media));
+            s.source_clock.source_silence ? 1 : 0, s.source_clock.marker_media))
+        // P1 C7 改动 5：锁死归因观测。freanc=F2 前向重锚（区别于 fwd 稳态前推，R3）；
+        // pfloor=store 落地 play floor（区别于 floor 几何地板）；ah=A−H（锁死最早期指标）。
+        .field("state", std::string_view(audio::playout_state_name(
+            static_cast<audio::PlayoutState>(po.playout_state))))
+        .field("pfloor", po.play_floor_slot)
+        .field("ah", po.arrival_ahead_slots)
+        .field("oow_now", po.consecutive_oow)
+        .field("tmax", po.max_target_slots)
+        .field("hr", po.target_headroom_slots)
+        .field("freanc", po.forward_reanchors)
+        .field("drop_r", std::string_view(audio::playout_drop_reason_name(
+            static_cast<audio::DropReason>(po.last_drop_reason))));
     return b.str();
 }
 

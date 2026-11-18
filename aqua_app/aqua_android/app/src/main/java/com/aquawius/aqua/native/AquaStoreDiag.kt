@@ -46,6 +46,15 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     val blEwmaMs: Double get() = valueAt(29) / 1000.0       // µs → ms
     val rateIntegral: Double get() = valueAt(30) / 1000000.0 // ×1e6 → 相对量
     val driftFloorMs: Double get() = valueAt(31) / 1000.0   // µs → ms
+    // P1 C7 改动 5：锁死归因观测（slot/u32/i64/u64 原样，不走 µs 规则）。
+    val playoutState: Int get() = intAt(32)          // PlayoutState 0–6
+    val playFloorSlot: Long get() = longAt(33)       // 落地 play floor 槽（未落地=0）
+    val arrivalAheadSlots: Long get() = longAt(34)   // A−H 槽（可为负）
+    val consecutiveOow: Int get() = intAt(35)
+    val maxTargetSlots: Int get() = intAt(36)        // T_max（u64 45 / u16 53）
+    val targetHeadroomSlots: Int get() = intAt(37)   // headroom（u64 10 / u16 2）
+    val forwardReanchors: Long get() = longAt(38)    // F2 前向重锚计数
+    val lastDropReason: Int get() = intAt(39)        // DropReason 0–5
 
     private fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0
@@ -58,7 +67,7 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
 
     companion object {
         /** 与 C 头 AQUA_STORE_DIAG_FIELD_COUNT 一致。 */
-        const val EXPECTED_FIELD_COUNT = 32
+        const val EXPECTED_FIELD_COUNT = 40
 
         fun fromArray(raw: LongArray?): AquaStoreDiag =
             if (raw == null) AquaStoreDiag(LongArray(0)) else AquaStoreDiag(raw)

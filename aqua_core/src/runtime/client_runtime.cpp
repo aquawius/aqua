@@ -779,6 +779,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         playout_store_ = std::move(*store_player);
         // 毫秒口径的地基：packet_ms / lead_ms 都靠它换算，必须在任何 pull 之前接上。
         playout_store_->set_sample_rate(connect_result_.audio_format.sample_rate);
+        // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
+        // 供 e2e 确定性复现 C7 锁死（删快攻后控制律自身顶不到 cap）。
+        playout_store_->set_test_forced_target_slots(config_.jb_test_force_target_slots);
         // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
             playout_store_->set_decoder(decoder_.get());
@@ -1660,6 +1663,18 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.resync_events = playout_store_->resync_events();
         po.target_floor_ms = playout_store_->target_floor_ms();
         po.drift_floor_ms = playout_store_->drift_floor_ms();
+        // P1 C7 改动 5：锁死归因观测（N1：tmax/hr 与 max_target_ms 同一 has_u64_media
+        // 守卫派生；N3：play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
+        po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
+        po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
+        po.arrival_ahead_slots = static_cast<std::int64_t>(playout_store_->frontier())
+            - static_cast<std::int64_t>(playout_store_->media_frontier()
+                / (frame_count_ != 0 ? frame_count_ : 1u));
+        po.consecutive_oow = playout_store_->consecutive_out_of_window();
+        po.max_target_slots = playout_store_->max_target_slots();
+        po.target_headroom_slots = playout_store_->target_headroom_slots();
+        po.forward_reanchors = playout_store_->forward_reanchors();
+        po.last_drop_reason = static_cast<std::uint32_t>(playout_store_->last_drop_reason());
         if (estimator_ != nullptr) {
             po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;
         }

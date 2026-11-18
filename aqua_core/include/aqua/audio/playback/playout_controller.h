@@ -25,7 +25,8 @@
 //
 // 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_ /
 //   policy_ 配置（构造后不可变）。跨线程动态量走原子：target_floor_ms_（control 写、
-//   push/audio 读）、pull_interval_ewma_ms_（audio 写、push/audio 读）。
+//   push/audio 读）、pull_interval_ewma_ms_（audio 写、push/audio 读）、
+//   bl_ewma_ms_（stage 写、audio 读）、test_forced_target_slots_（control 写、push strand 读）。
 // 注意 update_target 跑在 push strand（收包线程，非音频线程）：它独占 target_rise_votes_ /
 //   target_fall_votes_ / last_target_eval_ns_ / target_changes_，只读上述原子与不可变配置。
 //
@@ -66,6 +67,57 @@ enum class PlayoutState : std::uint8_t {
     DropToTarget, // 高水位/OOW/卡死/hold 超时：P=clamp(H−T,first_available,H) 淡入
     Resync,       // generation/SSRC 变化：待控制线程编排 reset→Prebuffer（pull 只输出静音）
 };
+
+// P1 C7（C1）：DropToTarget 触发源细分。每个 drop_beat 触发源都写 last_drop_reason_
+//（Starved 三支优先级 oow > stuck > hold；high_water；F2 forward 覆盖初值）。
+enum class DropReason : std::uint8_t {
+    None = 0,
+    HighWater = 1,        // BL_ewma > T + max(10ms, gap_p99) 持续≥2 拍
+    StarvedOow = 2,       // Starved + 连续越窗
+    StarvedStuck = 3,     // Starved + late 分数>0.5 + fill 增长
+    HoldTimeout = 4,      // Starved hold 预算耗尽（含 marker 丢失转 hold 超时）
+    ForwardReanchor = 5,  // F2：H 冻结且 A 不可达 → 落点 A−T，re-prefill
+};
+
+[[nodiscard]] constexpr const char* playout_drop_reason_name(DropReason reason) noexcept
+{
+    switch (reason) {
+    case DropReason::None:
+        return "none";
+    case DropReason::HighWater:
+        return "high_water";
+    case DropReason::StarvedOow:
+        return "starved_oow";
+    case DropReason::StarvedStuck:
+        return "starved_stuck";
+    case DropReason::HoldTimeout:
+        return "hold_timeout";
+    case DropReason::ForwardReanchor:
+        return "forward_reanchor";
+    }
+    return "unknown";
+}
+
+[[nodiscard]] constexpr const char* playout_state_name(PlayoutState state) noexcept
+{
+    switch (state) {
+    case PlayoutState::Prebuffer:
+        return "prebuffer";
+    case PlayoutState::Content:
+        return "content";
+    case PlayoutState::Conceal:
+        return "conceal";
+    case PlayoutState::Starved:
+        return "starved";
+    case PlayoutState::SourceSilence:
+        return "source_silence";
+    case PlayoutState::DropToTarget:
+        return "drop_to_target";
+    case PlayoutState::Resync:
+        return "resync";
+    }
+    return "unknown";
+}
 
 struct PlayoutPullResult {
     std::uint32_t frames_filled = 0;
@@ -215,6 +267,35 @@ public:
     {
         return drop_frames_.load(std::memory_order_relaxed);
     }
+    // P1 C7：F2 前向重锚计数（drop 的子类，消费者写、任意线程读）与最近一次 drop
+    // 触发源（C1：每个 drop_beat 触发源都赋值，不只是 F2）。
+    [[nodiscard]] std::uint64_t forward_reanchors() const noexcept
+    {
+        return forward_reanchor_count_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] DropReason last_drop_reason() const noexcept
+    {
+        return static_cast<DropReason>(last_drop_reason_.load(std::memory_order_relaxed));
+    }
+    // P1 C7 观测：连续越窗瞬时值（push strand 写、诊断读）。
+    [[nodiscard]] std::uint32_t consecutive_out_of_window() const noexcept
+    {
+        return consecutive_out_of_window_.load(std::memory_order_relaxed);
+    }
+    // P1 C7（N1）：T_max/headroom 按 has_u64_media() 同一守卫派生（u64 cap−headroom；
+    // u16 冻结 cap−2/headroom=2）。update_target 与 diag 共用，不硬编码 45/10。
+    [[nodiscard]] std::uint32_t target_headroom_slots() const noexcept
+    {
+        return has_u64_media() ? policy_.config().target_headroom_slots : 2u;
+    }
+    [[nodiscard]] std::uint32_t max_target_slots() const noexcept
+    {
+        const auto headroom = target_headroom_slots();
+        return capacity_slots_ > headroom ? capacity_slots_ - headroom : 1u;
+    }
+    // P1 C7（R2）：落地 play floor 转发（store 只读快照；have=false 时 diag 取 0）。
+    [[nodiscard]] std::uint64_t play_floor() const noexcept { return store_->play_floor(); }
+    [[nodiscard]] bool have_play_floor() const noexcept { return store_->have_play_floor(); }
     // P1.1b Phase 3：P0.6c 窗内 late 分数（0–100，样本不足=0），供卡死判据/诊断。
     [[nodiscard]] std::uint32_t late_fraction_pct() const noexcept
     {
@@ -289,12 +370,27 @@ public:
         double tail_p99_ms = 0.0;
         double stall_peak_ms = 0.0;
         // 网络丢包累计（estimator gap_events，marker 权威分类后只剩真丢包）。
-        // 用于 target 快攻：丢包立即抬 T；源断档（timeline_gap）不进这里、永不抬 T。
+        // P1 C7 改动 1：不再驱动 T 快攻（C7 第一推动力已删）；只用于 clean_window
+        // 判"无新丢包"（target_eval_loss_events_）。源断档永不进这里。
         std::uint64_t loss_events = 0;
         // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms（P0.4）。
         double arrival_gap_p99_ms = -1.0;
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
+    // P1 C7 改动 4（F5）：高水位判据改用速率环的 bl_ewma（τ=75ms EWMA，滤掉采集突发
+    // 与 T 阶跃的 PI 滞后）。StorePlaybackStage 每拍 actuator_.update 之后喂入（push/
+    // audio 之外的 stage 所在线程写、pull 读，relaxed 原子；1 拍滞后由 2 拍判据覆盖）。
+    void note_bl_ewma_ms(double bl_ewma_ms) noexcept
+    {
+        bl_ewma_ms_.store(bl_ewma_ms, std::memory_order_relaxed);
+    }
+    // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
+    //（C7 复现必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
+    // 只影响 T 设定值；播放头/窗/掩盖不变。
+    void set_test_forced_target_slots(std::uint32_t slots) noexcept
+    {
+        test_forced_target_slots_.store(slots, std::memory_order_relaxed);
+    }
     // 引擎几何校正：target 设定值的下限（毫秒）。只改设定值，不动播放头。
     // 原子写：control 线程几何校正与 push strand / audio 线程的读并发安全。
     void set_target_floor_ms(double floor_ms) noexcept
@@ -581,6 +677,9 @@ private:
     // P1.1b Phase 3：DropToTarget 计数（消费者写、任意线程读）。
     std::atomic<std::uint64_t> drop_events_ { 0 };
     std::atomic<std::uint64_t> drop_frames_ { 0 };
+    // P1 C7：F2 前向重锚计数与最近 drop 触发源（消费者写、任意线程读；reset 清零）。
+    std::atomic<std::uint64_t> forward_reanchor_count_ { 0 };
+    std::atomic<std::uint8_t> last_drop_reason_ { 0 }; // DropReason
     // P1.1b Phase 4：Resync 标志（pull 写、控制线程读清）与累计事件数（service_resync 写）。
     std::atomic<bool> resync_pending_ { false };
     std::atomic<std::uint64_t> resync_events_ { 0 };
@@ -604,6 +703,11 @@ private:
     // P1.1b Phase 3：实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
     // pull 读，做 DropToTarget 高水位判据 high_water=max(10ms, p99)。
     std::atomic<double> arrival_gap_p99_ms_ { -1.0 };
+    // P1 C7 F5：速率环 bl_ewma（ms）快照。stage 喂（note_bl_ewma_ms）、pull 读，
+    // 替代 raw BL 做高水位判据（τ=75ms 平滑，hold/ratchet 冻结、Reset 重播种为 T）。
+    std::atomic<double> bl_ewma_ms_ { 0.0 };
+    // P1 C7 §8：强制 T 测试钩子（0=off；control 写、push strand 读）。
+    std::atomic<std::uint32_t> test_forced_target_slots_ { 0 };
     // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数（P0.3）。
     std::atomic<std::uint64_t> render_gap_threshold_ns_ { 0 };
     std::atomic<std::uint64_t> render_gap_events_ { 0 };
@@ -625,7 +729,7 @@ private:
     // stall/Starved 即清零并弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不是置信判据。
     std::uint32_t drift_floor_clean_votes_ = 0;
     bool drift_floor_converged_ = false;
-    // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；区别于快攻消费的 last_loss_events_）。
+    // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；P1 C7 后 loss 不再快攻）。
     std::uint64_t target_eval_loss_events_ = 0;
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
@@ -651,8 +755,6 @@ private:
     std::atomic<bool> source_silence_ { false };
     std::atomic<std::uint64_t> conceal_source_slots_ { 0 };
     std::atomic<std::uint64_t> conceal_loss_slots_ { 0 };
-    // target 快攻：上次见过的网络丢包累计（push strand 独占，update_target 内）。
-    std::uint64_t last_loss_events_ = 0;
 };
 
 } // namespace aqua::audio

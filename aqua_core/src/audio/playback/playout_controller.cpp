@@ -505,17 +505,17 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 {
     // P1.1b Phase 3：发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
     arrival_gap_p99_ms_.store(input.arrival_gap_p99_ms, std::memory_order_relaxed);
-    // P0.5 快攻：网络丢包（loss_events）立即抬 T 一槽，绕过 5s 慢评估门。源断档
-    // 不计入 loss_events（marker 权威分类后只剩真丢包），永不抬 T——否则切歌/暂停
-    // 会把延迟越抬越高。慢放仍由下面的 5s 评估在干净窗口后逐步回落。
-    if (input.loss_events > last_loss_events_) {
-        last_loss_events_ = input.loss_events;
-        const auto cur = current_target_packets_.load(std::memory_order_relaxed);
+    // P1 C7 改动 1：删除 P0.5 loss 快攻（丢包立即抬 T 一槽）。C7 锁死链的第一推动力：
+    // 乱序被 estimator 记成 gap_events → 快攻 T+1 → T 顶满旧上限 → H 冻结 → OOW 自激。
+    // loss_events 只保留 clean_window 用途（target_eval_loss_events_），不再驱动 T。
+    // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
+    //（C7 复现必需，不是 T_max），绕过 5s 评估门与涨跌投票。只改设定值，不动播放头。
+    if (const auto forced = test_forced_target_slots_.load(std::memory_order_relaxed);
+        forced != 0) {
         const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
-        if (cur < cap) {
-            current_target_packets_.store(cur + 1, std::memory_order_relaxed);
-            ++target_changes_;
-        }
+        current_target_packets_.store(std::min(forced, cap), std::memory_order_relaxed);
+        ++target_changes_;
+        return;
     }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
     constexpr std::uint64_t kEvalPeriodNs = 5'000'000'000ull;
@@ -580,8 +580,14 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     target_eval_loss_events_ = input.loss_events;
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
+    // P1 C7 改动 2（N1）：T_max 按 has_u64_media() 同一守卫派生——u64 上限
+    // cap−headroom（55−10=45 槽，给前向余量留 10 槽），u16 冻结路径保持 cap−2。
+    // 与 diag 的 tmax/hr 共用 max_target_slots()/target_headroom_slots()，不硬编码。
+    const auto max_target_ms = has_u64_media()
+        ? static_cast<double>(max_target_slots()) * packet_ms()
+        : capacity_ms() - 2.0 * packet_ms();
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
-        input.stall_peak_ms, block_ms, packet_ms(), capacity_ms(), effective_floor_ms);
+        input.stall_peak_ms, block_ms, packet_ms(), max_target_ms, effective_floor_ms);
     // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
     const auto desired = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
@@ -1152,17 +1158,23 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto t_frames = static_cast<std::uint64_t>(
         current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
     const auto p_entry = clock_.media_frames();
-    const auto bl = content_head > p_entry ? content_head - p_entry : 0ull;
-    // 高水位：BL > T + max(10ms, arrival_gap_p99)，持续≥2拍 → DropToTarget（避免单拍误判）。
+    // P1 C7 改动 4（F5）：高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍
+    // actuator_.update 后喂入），替代 raw BL——滤掉采集突发与 T 阶跃的 PI 滞后；
+    // hold/ratchet 冻结、Reset 重播种为 T → 锁死/静默期不误火。1 拍滞后由 2 拍判据覆盖。
+    // high_water_ms 仍 max(10ms, arrival_gap_p99)；持续≥2 拍 → DropToTarget。
     const auto high_water_ms = std::max(10.0, arrival_gap_p99_ms_.load(std::memory_order_relaxed));
-    const auto high_water_frames = static_cast<std::uint64_t>(
-        high_water_ms * static_cast<double>(sample_rate_) / 1000.0);
-    const bool high_water = u64_media && started_ && bl > t_frames + high_water_frames;
+    const auto target_ms = static_cast<double>(
+        current_target_packets_.load(std::memory_order_relaxed)) * packet_ms();
+    const bool high_water = u64_media && started_
+        && bl_ewma_ms_.load(std::memory_order_relaxed) > target_ms + high_water_ms;
     high_water_beats_ = high_water ? high_water_beats_ + 1 : 0;
 
     bool hold_beat = false;
     bool ss_beat = false;   // SourceSilence ratchet 拍（P 声明前进，豁免 forward_jumps）
     bool drop_beat = false; // DropToTarget 拍（P 声明跳变，豁免 forward_jumps）
+    // P1 C7（N2）：每个 drop_beat 触发源都写 reason；F2 成立时在动作块内覆盖为
+    // ForwardReanchor。优先级 oow > stuck > hold（Starved 支）。
+    auto drop_reason = DropReason::None;
     if (frontier_empty && src_silence && source_clock_ != nullptr) {
         const auto sc = source_clock_->snapshot();
         // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动，设计 §3）。
@@ -1175,6 +1187,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 hold_frames_ += complete_frames;
             } else {
                 drop_beat = true; // hold 预算耗尽兜底
+                drop_reason = DropReason::HoldTimeout;
             }
         } else {
             ss_beat = true;
@@ -1203,12 +1216,16 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             && fill_growing_.load(std::memory_order_relaxed);
         if (oow || stuck || hold_frames_ >= hold_cap_frames()) {
             drop_beat = true; // 退出改 DropToTarget（不 legacy 自由前进，设计 §5.2/§9）
+            drop_reason = oow ? DropReason::StarvedOow
+                : stuck ? DropReason::StarvedStuck
+                        : DropReason::HoldTimeout;
         } else {
             hold_beat = true;
             hold_frames_ += complete_frames;
         }
     } else if (high_water_beats_ >= 2) {
         drop_beat = true; // 高水位积压 → DropToTarget
+        drop_reason = DropReason::HighWater;
     } else {
         hold_frames_ = 0; // 有内容/源静默无观测器/prefill：下次饥饿是新 episode
     }
@@ -1217,16 +1234,31 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     result.drop_frames = 0;
     result.fast_start = false;
 
-    // DropToTarget 动作（设计 §5.4）：P=clamp(H−T, first_available_media, H)，永远减 T
-    // 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
+    // DropToTarget 动作（设计 §5.4）：正常支 P=clamp(H−T, first_available_media, H)，
+    // 永远减 T 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
+    // P1 C7 改动 3（F2）：frontier 抽干且 A 不可达（A−H > 前向余量 (cap−T)×F）时
+    // 前向重锚 P=A−T，绕过 H clamp（锁死时 A−T>H，旧 clamp 会把 F2 压回 H 归零），
+    // re-prefill（started_=false，不 fast_start）打破"H 冻结→OOW 自激"。
     if (drop_beat) {
         hold_frames_ = 0;
-        std::uint64_t p_target = content_head >= t_frames ? content_head - t_frames : 0ull;
-        if (const auto fam = store_->first_available_media(); fam && p_target < *fam) {
-            p_target = *fam; // clamp 到最早可用（fam≤H−F<H，天然不落 H）
+        const auto t_slots = current_target_packets_.load(std::memory_order_relaxed);
+        const auto a_frames = last_seen_extended_.load(std::memory_order_relaxed) * frame_count_;
+        // 加法防下溢：不先做 A_frames−H。frontier_empty 已含 u64 && started_。
+        const bool forward = frontier_empty && t_slots < capacity_slots_
+            && a_frames > content_head + (capacity_slots_ - t_slots) * frame_count_;
+        std::uint64_t p_target = forward
+            ? (a_frames >= t_frames ? a_frames - t_frames : 0ull)
+            : (content_head >= t_frames ? content_head - t_frames : 0ull);
+        const auto fam = store_->first_available_media();
+        if (fam && p_target < *fam) {
+            p_target = *fam; // clamp 到最早可用（只上抬；锁死期 store 空 → 不 clamp）
         }
-        if (p_target > content_head) {
-            p_target = content_head;
+        if (!forward && p_target > content_head) {
+            p_target = content_head; // 仅非 forward 保留 H clamp（forward 必须绕过）
+        }
+        if (forward) {
+            drop_reason = DropReason::ForwardReanchor; // 覆盖触发源初值（N2）
+            forward_reanchor_count_.fetch_add(1, std::memory_order_relaxed);
         }
         const auto k = p_target / frame_count_;
         store_->reanchor_play_floor_to(k);
@@ -1236,7 +1268,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         continuity_pending_ = true;
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
         const auto depth = content_head > p_target ? content_head - p_target : 0ull;
-        fast_start_ = depth < t_frames; // 可用内容<T → 立即开播（不 prefill）
+        // forward：re-prefill 不 fast_start（下一拍 ready 要求 BL≥T，新包到达后
+        // 走 !started_ 的 P=H_new−T 开播）；正常支保持"drop 后立即播"。
+        fast_start_ = !forward && depth < t_frames;
         const auto jumped = p_target > p_entry ? p_target - p_entry : p_entry - p_target;
         drop_events_.fetch_add(1, std::memory_order_relaxed);
         drop_frames_.fetch_add(jumped, std::memory_order_relaxed);
@@ -1244,7 +1278,17 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.fast_start = fast_start_;
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
         consecutive_plc_ = 0;
-        // started_ 保持 true：drop 后立即播（fast_start），不回 prefill 等 T。
+        last_drop_reason_.store(static_cast<std::uint8_t>(drop_reason),
+            std::memory_order_relaxed);
+        if (forward) {
+            started_ = false; // re-prefill：等够 T 再开播，避免落点深度 0 连续 underrun
+        }
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        log_debug_fmt("playout drop: reason={} H={} P={} fam={} p_target={} A={} T={} epoch={}",
+            playout_drop_reason_name(drop_reason), content_head, p_entry,
+            fam ? static_cast<std::int64_t>(*fam) : -1, p_target, a_frames, t_frames,
+            clock_.epoch());
+#endif
     }
 
     std::uint32_t produced = 0;
@@ -1589,7 +1633,11 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_gate_.store(0, std::memory_order_relaxed);
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
-    last_loss_events_ = 0;
+    // P1 C7：F5 水位快照 / F2 触发源与计数随会话重置（forward_reanchors 是会话内
+    // 累计，与 drop_events 同生命周期；test 钩子不清——由测试显式 set 0 关闭）。
+    bl_ewma_ms_.store(0.0, std::memory_order_relaxed);
+    last_drop_reason_.store(0, std::memory_order_relaxed);
+    forward_reanchor_count_.store(0, std::memory_order_relaxed);
     previous_slot_valid_ = false;
     continuity_pending_ = false;
     std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);

@@ -140,6 +140,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         const double effective_lead_ms = no_content ? target_ms : lead_ms;
         ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
     }
+    // P1 C7 改动 4（F5）：把速率环滤波后水位喂给 pull 高水位判据（relaxed 原子；
+    // u16 分支 high_water 不生效，调用无害）。必须在 actuator_.update 之后取本拍值。
+    controller_->note_bl_ewma_ms(actuator_.bl_ewma());
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据

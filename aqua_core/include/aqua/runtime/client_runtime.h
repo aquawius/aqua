@@ -123,6 +123,10 @@ struct ClientRuntimeConfig {
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
     // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。
     double drop_audio_percent = 0.0;
+    // TEST ONLY（P1 C7 §8，`--jb-test-force-target-slots`，默认 0=off）：强制 T 设定值
+    // （钳到旧几何 cap−2=53），绕过 5s 评估与涨跌投票。删快攻后控制律自身顶不到 cap，
+    // e2e 复现 C7 锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
+    std::uint32_t jb_test_force_target_slots = 0;
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
     // 到 net::PacketStore 并逐字节比对，用于 P1 迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。

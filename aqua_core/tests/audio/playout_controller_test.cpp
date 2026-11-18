@@ -688,9 +688,10 @@ TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
     EXPECT_EQ(c->reanchor_count(), 1u) << "连续 Late burst 只重锚一次，新 detector 不重复";
 }
 
-// P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss），
-// 且 loss_events 快攻抬 T 一次（同一 loss_events 不重复抬）。
-TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)
+// P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss）。
+// P1 C7 改动 1：loss_events 快攻已删——T 是 jitter buffer，不是丢包计数器；
+// 乱序/丢失不再经控制律抬 T（C7 触发器）。掩盖断言保留，抬 T 断言反转为不变。
+TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0.0;
@@ -712,15 +713,15 @@ TEST(PlayoutControllerTest, NetworkLossConcealsAndRaisesTargetOnce)
     EXPECT_GE(c->conceal_loss_slots(), 1u);
     EXPECT_EQ(c->conceal_source_slots(), 0u);
     // 先 prime 慢评估时钟（loss_events=0），再在 5s 窗口内推进 now：慢评估被门控，
-    // 只有快攻生效，隔离验证"一次丢包抬 T 一槽"。
+    // 隔离验证"丢包不抬 T"（快攻已删，loss_events 只用于 loss_clean 与诊断）。
     c->update_target({ 0.0, 0.0, 0 }, now);
     const auto tc = c->target_changes();
     const auto t0 = c->target_packets();
-    c->update_target({ 0.0, 0.0, 1 }, now + 1'000'000ull); // 一次网络丢包 → 抬 T 一槽
-    EXPECT_EQ(c->target_changes(), tc + 1);
-    EXPECT_EQ(c->target_packets(), t0 + 1);
-    c->update_target({ 0.0, 0.0, 1 }, now + 2'000'000ull); // 同一 loss_events 不重复抬
-    EXPECT_EQ(c->target_packets(), t0 + 1);
+    c->update_target({ 0.0, 0.0, 1 }, now + 1'000'000ull); // 一次网络丢包 → T 不变
+    EXPECT_EQ(c->target_changes(), tc);
+    EXPECT_EQ(c->target_packets(), t0);
+    c->update_target({ 0.0, 0.0, 1 }, now + 2'000'000ull); // 同一 loss_events 也不抬
+    EXPECT_EQ(c->target_packets(), t0);
 }
 
 // P0.3 回归 C：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
@@ -784,12 +785,14 @@ TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
     EXPECT_EQ(c->reanchor_count(), 0u);
     EXPECT_EQ(c->play_sequence(), 70001u);
     // P1.1b Phase 3：OOW 退出走 DropToTarget（取代 legacy 自由前进，设计 §5.2/§9）。
-    // T=0（make_controller）→ P=H−T=H，drop 落点 k 不变；drop 不是网络缺口重锚。
+    // P1 C7 F2：抽干态（frontier_empty）OOW 必满足前向谓词（A≥floor+cap ⇒
+    // A_frames>H+(cap−T)F）→ 落点 A_frames−T_frames=880000（T=0），不是旧 H−T。
     const auto r = c->pull(out, 0);
     EXPECT_EQ(r.silence_frames, kFrameCount);
     EXPECT_EQ(r.state, PlayoutState::DropToTarget);
     EXPECT_EQ(c->drop_events(), 1u);
-    EXPECT_EQ(c->play_sequence(), 70001u);
+    EXPECT_EQ(c->play_sequence(), 110000u) << "F2 前向重锚锚到达头 A−T";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::ForwardReanchor);
     EXPECT_EQ(c->reanchor_count(), 0u) << "drop 与网络缺口重锚分开计数";
 }
 
@@ -1207,6 +1210,8 @@ TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
 // P1.1b Phase 5：u64 backward 重锚由 DropToTarget 接管（push 不再投递、手动 LateBurst
 // 不承接）。落点数学相同 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，精确
 // BL==T；核心落点断言保留，路径改断言 drop_events（与网络重锚分开）。
+// P1 C7 F2 迁移：抽干态 OOW 必触发前向重锚（A−T 落点，见 c7_stopgap 硬回归），
+// 本用例改 hold 超时触发（A≈H，谓词假）以保留 H−T 亚槽精确落点覆盖。
 TEST(PlayoutControllerTest, DropToTargetLandsExactMediaDepthT)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -1233,19 +1238,23 @@ TEST(PlayoutControllerTest, DropToTargetLandsExactMediaDepthT)
     const auto H = c->media_frontier() + F; // 1010+96=1106（亚槽 +F）
     EXPECT_EQ(H, 1106u);
     ASSERT_GT(c->playhead_media(), 530u);
-    // OOW 触发 DropToTarget（u64 push 不再投递 backward；远前方包越窗）。
-    EXPECT_EQ(c->push(100ull, 9650ull, 9650u, 0x1u, aqua::net::kRtpPayloadTypePcm,
-                  payload(100), 100),
-        aqua::net::PacketStorePushResult::OutOfWindow);
-    std::vector<std::byte> empty;
-    const auto r = c->pull(empty, 1'000'000'000ull); // OOW→DropToTarget，空缓冲观测落点
-    EXPECT_EQ(r.state, PlayoutState::DropToTarget);
+    // hold 超时触发 DropToTarget（A≈H：last_seen=10 → A_frames=960<H，前向谓词假）。
+    // hold_cap=min(110−12−2,200)=96ms=4608 帧；每拍交付 1152 帧 → 4 拍 hold 后超时。
+    aqua::audio::PlayoutPullResult r { };
+    bool dropped = false;
+    for (int i = 0; i < 10 && !dropped; ++i) {
+        r = c->pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i) * 2'000'000ull);
+        dropped = r.state == PlayoutState::DropToTarget;
+    }
+    EXPECT_TRUE(dropped);
     EXPECT_EQ(c->drop_events(), 1u);
     EXPECT_EQ(c->reanchor_count(), 0u) << "DropToTarget 与网络缺口重锚分开计数";
     EXPECT_EQ(c->playhead_media(), 530u) << "P_t=H−T=530 精确，不槽量化到 5×96=480";
     EXPECT_EQ(c->play_sequence(), 5u) << "k_t=floor(530/96)=5";
     EXPECT_EQ(H - c->playhead_media(), 576u) << "精确 BL==T（576 帧）";
     EXPECT_EQ(c->lead_frames(), 576u) << "exact BL gate ready，published_lead=精确 BL";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
+    EXPECT_EQ(c->forward_reanchors(), 0u);
 }
 
 // Missing 长洞（>cap）精确跳 P=m_next−T（first_available_media 真值），深度==T。
@@ -1623,7 +1632,8 @@ void push_u64_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arr)
 
 } // namespace
 
-// 高水位（BL>T+high_water 持续≥2拍）→ DropToTarget P=H−T（精确，不落 H），drop 计数。
+// 高水位（BL_ewma>T+high_water 持续≥2拍）→ DropToTarget P=H−T（精确，不落 H），drop 计数。
+// P1 C7 F5：判据改用 bl_ewma（stage 每拍喂）；单测直接 note_bl_ewma_ms 驱动。
 TEST(PlayoutControllerTest, DropToTargetHighWaterLandsExactDepthT)
 {
     auto c = make_silence_controller();
@@ -1634,12 +1644,14 @@ TEST(PlayoutControllerTest, DropToTargetHighWaterLandsExactDepthT)
     std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
     (void)c->pull(out, 1'000'000'000ull); // 开播 P=576，消费 96 → P=672
     ASSERT_EQ(c->playhead_media(), 672u);
-    // 积压内容：seq12..40 → H=3936，BL=3264 > T+high_water(576+480=1056)。
+    // 积压内容：seq12..40 → H=3936，BL=3264（68ms）> T+high_water(12+10=22ms)。
     for (std::uint64_t s = 12; s <= 40; ++s) {
         push_u64_aligned(*c, s, 100 + s);
     }
+    c->note_bl_ewma_ms(68.0);
     (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍（不 drop，需≥2）
     EXPECT_EQ(c->drop_events(), 0u);
+    c->note_bl_ewma_ms(68.0);
     std::vector<std::byte> empty;
     const auto r = c->pull(empty, 1'000'200'000ull); // 第 2 拍 → drop，空缓冲观测落点
     EXPECT_EQ(c->state(), PlayoutState::DropToTarget);
@@ -1649,6 +1661,7 @@ TEST(PlayoutControllerTest, DropToTargetHighWaterLandsExactDepthT)
     EXPECT_GT(c->drop_frames(), 0u) << "计 drop_frames";
     EXPECT_GT(r.drop_frames, 0u);
     EXPECT_FALSE(r.fast_start) << "可用内容充足，非 fast_start";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HighWater);
 }
 
 // H−T < first_available_media：可用内容<T → 落最早可用 + fast_start（不落 H，depth<T）。
@@ -1667,7 +1680,9 @@ TEST(PlayoutControllerTest, DropToTargetClampsToFirstAvailableFastStart)
     // 只有 seq20（mf1920）在前方：H=2016，first_available=1920，H−T=1440<1920。
     // 洞 1344<cap2400 → 不触发 P1.1a Missing 长洞跳（隔离 DropToTarget clamp）。
     push_u64_aligned(*c, 20, 2);
-    (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍（BL=1440>1056）
+    c->note_bl_ewma_ms(30.0); // F5：BL=1440 帧=30ms > T+high_water=22ms
+    (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍
+    c->note_bl_ewma_ms(30.0);
     std::vector<std::byte> empty;
     const auto r = c->pull(empty, 1'000'200'000ull); // 第 2 拍 → drop
     EXPECT_EQ(c->state(), PlayoutState::DropToTarget);
@@ -1675,6 +1690,7 @@ TEST(PlayoutControllerTest, DropToTargetClampsToFirstAvailableFastStart)
     EXPECT_TRUE(r.fast_start) << "可用内容<T → fast_start";
     EXPECT_EQ(c->lead_frames(), 96u) << "depth=H−P=96<T（不落 H=2016 depth0）";
     EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HighWater);
 }
 
 // hold_cap 超时 → DropToTarget（不再 legacy 自由前进）：P=H−T，drop 计数。
@@ -1702,9 +1718,13 @@ TEST(PlayoutControllerTest, DropToTargetOnHoldCapTimeout)
     EXPECT_TRUE(dropped) << "hold_cap 超时必须 DropToTarget（不 legacy 自由前进）";
     EXPECT_EQ(c->drop_events(), 1u);
     EXPECT_EQ(c->playhead_media(), 1152u - kSilenceT) << "超时 drop P=H−T=576";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
+    EXPECT_EQ(c->forward_reanchors(), 0u) << "A≈H（真断流）不前跳";
 }
 
-// producer OOW → DropToTarget（OOW 不再永远排除在外）：P=H−T，drop 计数。
+// producer OOW → DropToTarget。P1 C7 F2：抽干态 OOW 必满足前向谓词（A≥floor+cap ⇒
+// A_frames>H+(cap−T)F）→ 落点 A_frames−T_frames=9600−576=9024（绕过 H clamp），
+// 不是旧 H−T=576（旧落点会让后续包永远 OOW → C7 自激）。
 TEST(PlayoutControllerTest, DropToTargetOnProducerOutOfWindow)
 {
     auto c = make_silence_controller();
@@ -1726,7 +1746,10 @@ TEST(PlayoutControllerTest, DropToTargetOnProducerOutOfWindow)
     const auto r = c->pull(empty, 0);
     EXPECT_EQ(c->state(), PlayoutState::DropToTarget) << "OOW 退出走 DropToTarget";
     EXPECT_EQ(c->drop_events(), 1u);
-    EXPECT_EQ(c->playhead_media(), 1152u - kSilenceT) << "OOW drop P=H−T=576";
+    EXPECT_EQ(c->playhead_media(), 9600u - kSilenceT) << "F2 前向重锚 P=A−T=9024";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::ForwardReanchor);
+    EXPECT_EQ(c->forward_reanchors(), 1u);
+    EXPECT_FALSE(r.fast_start) << "前跳 re-prefill，不 fast_start";
 }
 
 // 卡死（late分数>0.5 + fill增长）→ DropToTarget；瞬时 dip（late分数低）→ Starved hold 不跳。
@@ -1790,6 +1813,8 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         EXPECT_TRUE(fraction_high) << "构造：late 分数>0.5 已喂入状态机判据";
         EXPECT_GT(c->drop_events(), 0u) << "卡死（late分数>0.5+fill增）隔离走 DropToTarget";
         EXPECT_EQ(c->reanchor_count(), reanc_before) << "u64 不再走 P0.6c backward reanchor";
+        EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::StarvedStuck)
+            << "触发源细分：卡死支（A≈H，非 forward）";
     }
 }
 

@@ -472,7 +472,7 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
     if (aqua_client_get_store_diag(client, &store) != AQUA_OK) {
         return nullptr;
     }
-    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 32,
+    static_assert(AQUA_STORE_DIAG_FIELD_COUNT == 40,
         "加字段后需同步本函数、Kotlin AquaStoreDiag 的解码与 AQUA_STORE_DIAG_FIELD_COUNT");
     constexpr jsize kSize = static_cast<jsize>(AQUA_STORE_DIAG_FIELD_COUNT);
     const auto us = [](double v) { return static_cast<jlong>(v * 1000.0); };
@@ -511,6 +511,15 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
         us(store.bl_ewma_ms),                    // [29] ms→µs
         micro(store.rate_integral),              // [30] 相对量→×1e6（Kotlin /1e6）
         us(store.drift_floor_ms),                // [31] ms→µs
+        // P1 C7 改动 5：slot/u32/i64/u64 原样（不走 ms×1000 规则）。
+        static_cast<jlong>(store.playout_state),         // [32] PlayoutState 0–6
+        static_cast<jlong>(store.play_floor_slot),       // [33] 落地 play floor 槽
+        static_cast<jlong>(store.arrival_ahead_slots),   // [34] A−H 槽（i64，可为负）
+        static_cast<jlong>(store.consecutive_oow),       // [35]
+        static_cast<jlong>(store.max_target_slots),      // [36] T_max 槽
+        static_cast<jlong>(store.target_headroom_slots), // [37] headroom 槽
+        static_cast<jlong>(store.forward_reanchors),     // [38] F2 计数
+        static_cast<jlong>(store.last_drop_reason),      // [39] DropReason 0–5
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {

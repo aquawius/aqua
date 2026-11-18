@@ -165,6 +165,15 @@ struct ClientDiagnosticsSnapshot {
         double bl_ewma_ms = 0.0;     // 速率环滤波后水位（ms，PI 实际输入）
         double rate_integral = 0.0;  // PI 积分项（相对量；稳态 → drift_true − drift_ff）
         double drift_floor_ms = 0.0; // T 地板漂移项（ms；与几何地板取 max 后驱动 T）
+        // P1 C7 改动 5：锁死归因观测（C API 33–40 / 索引 32–39，末尾追加）。
+        std::uint32_t playout_state = 0;        // audio::PlayoutState 0–6
+        std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0，N3）
+        std::int64_t arrival_ahead_slots = 0;   // frontier − media_frontier/F（A−H；锁死最早期指标）
+        std::uint32_t consecutive_oow = 0;      // 连续越窗瞬时值
+        std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom=45 / u16 cap−2=53，N1）
+        std::uint32_t target_headroom_slots = 0; // headroom（u64 10 / u16 2，N1 同守卫派生）
+        std::uint64_t forward_reanchors = 0;    // F2 前向重锚计数（文本键 freanc，区别于 fwd）
+        std::uint32_t last_drop_reason = 0;     // audio::DropReason（§5 C1）
     } playout;
 
     // ---- P1.0b 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----
