@@ -1704,6 +1704,36 @@ void PlayoutController::reset() noexcept
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);
     published_state_.store(0, std::memory_order_relaxed);
+    // P1 WP-F F-1：C4×C7 reset 覆盖增补（设计 §V2.2/V2.3）。双方静止契约下
+    // push-strand / pull 独占字段可安全清。
+    // 最高优先：last_seen_extended_（A，含被拒包）不清则新流低 frame_index + 旧流
+    // 巨大 A → F2 判据恒真 → 首拍伪 ForwardReanchor 锚到旧 A−T → 新包全 Late/OOW
+    //（C7 自激形态，F.3 地雷）。
+    last_seen_extended_.store(0, std::memory_order_relaxed);
+    // 旧到达节奏 P99 回"未建立"：pull 高水位退回 max(10ms, ·) 的 10ms 下限。
+    arrival_gap_p99_ms_.store(-1.0, std::memory_order_relaxed);
+    // 漂移地板诊断原子 + 降档门控票：新流从保守档重新收敛，不带旧流相位。
+    drift_floor_ms_.store(0.0, std::memory_order_relaxed);
+    drift_floor_converged_ = false;
+    drift_floor_clean_votes_ = 0;
+    // 5s 评估门相位清零：新流首个 update_target 立即评估，不被旧相位推迟最多 5s。
+    last_target_eval_ns_ = 0;
+    target_rise_votes_ = 0;
+    target_fall_votes_ = 0;
+    // loss 基线清零（与 estimator 复位策略配套，设计 §V2.6）：estimator 属
+    // ClientRuntime（F-2 按流复位）。在其复位落地前，延续的累计 loss 会让新流首
+    // eval 判"有新丢包"→ 保守档（fail-safe 方向）；基线每 eval 重写，次轮即自愈。
+    target_eval_loss_events_ = 0;
+    // §V2.3：published lead 与其余 published_* 对齐（reset 直调方的 stale 窗口）；
+    // last_pull_ns_ 清 0 防 resync 空档后首拍误判断流（stream_restart_reanchor）、
+    // EWMA 不吃空档样本。
+    published_lead_frames_.store(0, std::memory_order_relaxed);
+    published_lead_slots_.store(0, std::memory_order_relaxed);
+    last_pull_ns_ = 0;
+    // 有意保留（§V2.5）：target_floor_ms_（端点几何，control 写）、
+    // render_gap_threshold_ns_、pull_interval_ewma_ms_（设备节奏）、累计诊断
+    //（resync_events_/target_changes_/stream_restart_reanchor_/render_gap_events_）、
+    // test_forced_target_slots_（test 钩子由测试显式 set 0 关闭）。
 }
 
 void PlayoutController::service_resync() noexcept

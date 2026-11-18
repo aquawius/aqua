@@ -1911,6 +1911,167 @@ TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
     EXPECT_EQ(c->resync_events(), 0u);
 }
 
+// ---- P1 WP-F F-1：F.3 硬回归（C4×C7 地雷，设计 §V2.7，仿 C7 forced-T 旧红新绿范式）----
+//
+// 旧流高 A（last_seen_extended_）+ 旧 arrival_gap_p99 + 旧漂移地板收敛档 + 旧 5s 评估
+// 相位 → generation 变化 → service_resync **复用同一 controller** → 新流低 frame_index。
+// reset() 若不清 §V2.2 字段：新流抽干拍 F2 判据 `A×F > H+(cap−T)×F` 恒真 → 伪
+// ForwardReanchor 把播放头锚到旧流 A−T → 新包全 Late/OOW（C7 自激形态）。
+// 本测试在旧 reset()（不清 A 等）下必失败、新 reset() 下必通过。
+TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanchor)
+{
+    SourceClockTracker tracker(48000, kHoldF);
+    auto c = make_silence_controller(); // cap=55，T=6 槽=576 帧，packet_ms=2
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    c->set_test_forced_target_slots(0); // §V2.5：test 钩子 reset 不清，必须显式关
+
+    // ---- 阶段 1：旧流状态构造 ----
+    // 推 30001 包（seq0..30000，60s 名义节奏）：A=30000 巨大；ts 按 +0.2% 源率推进
+    // 喂 tracker 连续漂移窗 ≥60s → drift_valid（收敛档前置）。每批 40 推 + 40 槽拉，
+    // 播放头恒落后前沿 5 槽（窗口不越界、状态恒 Content）。
+    constexpr std::uint64_t kOldMaxSeq = 30000;
+    const auto push_old = [&](std::uint64_t s) {
+        const auto mf = s * kHoldF;
+        const auto ts = static_cast<std::uint32_t>(
+            1000 + std::llround(static_cast<double>(mf) * 1.002));
+        const auto arr = s * 2'000'000ull;
+        EXPECT_EQ(c->push(s, mf, ts, 0x1u, aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
+            aqua::net::PacketStorePushResult::Accepted) << "old seq=" << s;
+        tracker.observe(s, ts, 0x1u, static_cast<std::int64_t>(arr));
+        tracker.publish(mf, 0, 0, 0);
+    };
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    std::uint64_t next_seq = 0;
+    for (; next_seq < 55; ++next_seq) {
+        push_old(next_seq);
+    }
+    (void)c->pull(out, 0); // 开播 P=H−T，留 5 槽余量
+    while (next_seq <= kOldMaxSeq) {
+        std::uint32_t batch = 0;
+        for (; batch < 40 && next_seq <= kOldMaxSeq; ++batch, ++next_seq) {
+            push_old(next_seq);
+        }
+        std::vector<std::byte> batch_out(static_cast<std::size_t>(batch) * kHoldF * kHoldFB);
+        (void)c->pull(batch_out, 0);
+    }
+    ASSERT_TRUE(tracker.snapshot().drift_valid) << "构造：60s 连续漂移窗已 valid";
+    ASSERT_EQ(c->frontier(), kOldMaxSeq) << "构造：旧流 A=30000（含拒绝包前沿）";
+    ASSERT_EQ(c->state(), PlayoutState::Content) << "构造：旧流有内容（clean eval 前提）";
+    // 旧 arrival_gap_p99=40ms + 7 次干净评估（5s 间隔）：收敛档地板 = 4+2+40+2 = 48ms，
+    // 评估相位停在 130s（5s 门会推迟下一次评估到 135s）。
+    for (int k = 0; k < 7; ++k) {
+        c->update_target({ 0.0, 0.0, 0, 40.0 },
+            100'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_NEAR(c->drift_floor_ms(), 48.0, 0.5) << "构造：旧流收敛档地板 48ms";
+    EXPECT_GT(c->target_packets(), 6u) << "构造：旧流评估已抬 T（reset 应重播种回 6）";
+
+    // ---- 阶段 2：generation 变化 → Resync → service_resync（复用同一 controller）----
+    constexpr std::uint64_t kResyncNs = 131'000'000'000ull;
+    tracker.observe(0, 0, 0x2u, static_cast<std::int64_t>(kResyncNs));
+    tracker.publish(0, 0, 0, 0);
+    const auto rs = c->pull(out, kResyncNs);
+    ASSERT_TRUE(c->resync_pending()) << "generation 变化置 resync_pending";
+    ASSERT_EQ(rs.state, PlayoutState::Resync);
+    c->service_resync();
+    EXPECT_EQ(c->resync_events(), 1u);
+
+    // ---- 阶段 3：reset 覆盖直断（§V2.2）----
+    EXPECT_EQ(c->frontier(), 0u)
+        << "F.3 地雷：last_seen_extended_ 必须清零——旧 A=30000 残留会让新流 F2 判据恒真";
+    EXPECT_DOUBLE_EQ(c->drift_floor_ms(), 0.0) << "旧漂移地板诊断原子必须清零";
+    EXPECT_EQ(c->target_packets(), 6u) << "T 重播种为 policy 默认（不带旧流抬升）";
+
+    // ---- 阶段 4：新流（ssrc=2，seq 从 0 起）正常开播，不 Late/OOW ----
+    // 新流到达紧跟 generation 变化时刻（漂移锚点不被空档污染）。
+    for (std::uint64_t s = 0; s <= 4; ++s) {
+        push_ssrc(*c, tracker, s, 0x2u, kResyncNs + s * 2'000'000ull);
+    }
+    const auto pre = c->pull(out, kResyncNs + 8'000'000ull);
+    EXPECT_TRUE(pre.holding) << "新流重新 Prebuffer（H=480<T=576）";
+    EXPECT_EQ(c->state(), PlayoutState::Prebuffer);
+    push_ssrc(*c, tracker, 5, 0x2u, kResyncNs + 10'000'000ull);
+    const auto go = c->pull(out, kResyncNs + 10'000'000ull);
+    EXPECT_FALSE(go.holding) << "攒够 T 开播";
+    EXPECT_EQ(c->state(), PlayoutState::Content);
+    EXPECT_EQ(go.late, 0u) << "新流开播不得有 Late 误计";
+    EXPECT_EQ(go.out_of_window, 0u) << "新流开播不得有 OOW 误计";
+    EXPECT_EQ(c->drop_events(), 0u) << "干净开播零 drop";
+    EXPECT_EQ(c->reanchor_count(), 0u) << "干净开播零重锚";
+    EXPECT_EQ(c->forward_reanchors(), 0u);
+    EXPECT_EQ(c->consecutive_out_of_window(), 0u);
+    EXPECT_EQ(c->stream_restart_reanchor_count(), 0u) << "resync 空档不得误判断流重锚";
+
+    // ---- 阶段 5：high_water 用 10ms 下限（arrival_gap_p99 已回 −1）----
+    // 积压 BL_ewma=27ms：新流判据 T+max(10,−1)=22ms → 2 拍 DropToTarget(HighWater)；
+    // 旧 p99=40 残留则阈值 52ms → 永不触发（掩盖真 HighWater）。
+    for (std::uint64_t s = 6; s <= 15; ++s) {
+        push_ssrc(*c, tracker, s, 0x2u, kResyncNs + s * 2'000'000ull);
+    }
+    std::uint64_t now = kResyncNs + 32'000'000ull;
+    c->note_bl_ewma_ms(27.0);
+    (void)c->pull(out, now); // 高水位第 1 拍（需 ≥2）
+    EXPECT_EQ(c->drop_events(), 0u);
+    now += 2'000'000ull;
+    c->note_bl_ewma_ms(27.0);
+    const auto hw = c->pull(out, now);
+    EXPECT_EQ(hw.state, PlayoutState::DropToTarget)
+        << "arrival_gap_p99 复位 → high_water 退 10ms 下限，27ms 积压必须触发";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HighWater);
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->playhead_media(), 1536u - kSilenceT) << "P=H−T=960（新流坐标，非旧 A−T）";
+    EXPECT_EQ(c->forward_reanchors(), 0u);
+
+    // ---- 阶段 6：新流首次评估立即执行（last_target_eval_ns_ 已清 0）----
+    // now=131.036s 距旧评估相位 130s 仅 1.036s：旧代码 5s 门推迟到 135s（地板停 48）；
+    // 新代码相位清 0 → 立即评估，未建立 gap 回退 block=10 → 冷启地板 4+2+10+2=18ms。
+    c->update_target({ 0.0, 0.0, 0, -1.0 }, kResyncNs + 36'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
+        << "新流首评估必须立即执行（不被旧 5s 相位推迟），地板按新流输入重算";
+
+    // ---- 阶段 7：F2 地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
+    // 抽干到前沿（拍数随阶段 5 落点不同，按 lead 收敛循环）；bl_ewma 每拍喂真实 BL
+    //（模拟 stage 行为，避免残留 27ms 反复触发高水位）。
+    for (int i = 0; i < 20 && c->lead_frames() > 0; ++i) {
+        now += 2'000'000ull;
+        c->note_bl_ewma_ms(static_cast<double>(c->lead_frames()) * 1000.0 / 48000.0);
+        (void)c->pull(out, now);
+    }
+    ASSERT_EQ(c->lead_frames(), 0u) << "构造：新流抽干到前沿";
+    // hold_cap=min(110−12−2,200)=96ms=48 拍 → HoldTimeout drop_beat。此拍 F2 判据读 A：
+    // 新代码 A=15（新流）→ 1440 > 1536+4704 不成立 → 正常 HoldTimeout P=H−T；
+    // 旧代码 A=30000 残留 → 2880000 > 6240 恒真 → 伪 ForwardReanchor P=2879424。
+    bool dropped = false;
+    for (int i = 0; i < 60 && !dropped; ++i) {
+        now += 2'000'000ull;
+        c->note_bl_ewma_ms(0.0);
+        const auto r = c->pull(out, now);
+        dropped = r.state == PlayoutState::DropToTarget;
+    }
+    EXPECT_TRUE(dropped) << "hold 超时必须走 DropToTarget";
+    EXPECT_EQ(c->forward_reanchors(), 0u)
+        << "F.3 地雷：旧流 A 残留 → F2 恒真 → 伪 ForwardReanchor 锚到旧 A−T（C7 自激）";
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
+    EXPECT_EQ(c->playhead_media(), 1536u - kSilenceT) << "落点在新流坐标 H−T=960，非旧 A−T";
+    EXPECT_EQ(c->drop_events(), 2u);
+
+    // ---- 阶段 8：drop 后新流继续收包不 Late/OOW（C7 自激链断死）----
+    for (std::uint64_t s = 16; s <= 22; ++s) {
+        now += 2'000'000ull;
+        push_ssrc(*c, tracker, s, 0x2u, now); // 旧代码 floor=29994 → 这里全 Late
+    }
+    now += 2'000'000ull;
+    const auto rec = c->pull(out, now);
+    EXPECT_EQ(rec.state, PlayoutState::Content) << "新流恢复 Content，不被旧 A 锁死";
+    EXPECT_EQ(rec.late, 0u) << "C7 自激形态：伪 ForwardReanchor 后新包全 Late";
+    EXPECT_EQ(rec.out_of_window, 0u);
+    EXPECT_EQ(c->consecutive_out_of_window(), 0u);
+    EXPECT_EQ(c->reanchor_count(), 0u);
+    EXPECT_EQ(c->forward_reanchors(), 0u);
+    EXPECT_EQ(c->resync_events(), 1u);
+}
+
 // ---- P1.1b Phase 6：PI 接口预留（P1.2 用）+ diag surface ----
 
 // rate_target_ms() 暴露速率环设定值（target_packets×packet_ms），exact BL（lead_frames）
