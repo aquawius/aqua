@@ -168,7 +168,7 @@ struct ClientDiagnosticsSnapshot {
         // P1 C7 改动 5：锁死归因观测（C API 33–40 / 索引 32–39，末尾追加）。
         std::uint32_t playout_state = 0;        // audio::PlayoutState 0–6
         std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0，N3）
-        std::int64_t arrival_ahead_slots = 0;   // frontier − media_frontier/F（A−H；锁死最早期指标）
+        std::int64_t arrival_ahead_slots = 0;   // §V5：ah=A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）
         std::uint32_t consecutive_oow = 0;      // 连续越窗瞬时值
         std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom=45 / u16 cap−2=53，N1）
         std::uint32_t target_headroom_slots = 0; // headroom（u64 10 / u16 2，N1 同守卫派生）

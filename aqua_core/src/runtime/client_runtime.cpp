@@ -1760,9 +1760,16 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         // 守卫派生；N3：play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
         po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
         po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
-        po.arrival_ahead_slots = static_cast<std::int64_t>(playout_store_->frontier())
-            - static_cast<std::int64_t>(playout_store_->media_frontier()
-                / (frame_count_ != 0 ? frame_count_ : 1u));
+        // §V5 口径修正：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
+        //（槽单位、向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效：
+        // u16 路径 media_frontier≡0，ah 无意义 → 0 哨兵。正常稳态（前沿槽==已接受槽）
+        // = −1；>0 = 到达领先内容前沿（锁死最早期指标）。纯诊断，控制律不消费。
+        po.arrival_ahead_slots = playout_store_->has_u64_media()
+            ? static_cast<std::int64_t>(playout_store_->frontier())
+                - static_cast<std::int64_t>(playout_store_->media_frontier()
+                    / (frame_count_ != 0 ? frame_count_ : 1u))
+                - 1
+            : 0;
         po.consecutive_oow = playout_store_->consecutive_out_of_window();
         po.max_target_slots = playout_store_->max_target_slots();
         po.target_headroom_slots = playout_store_->target_headroom_slots();

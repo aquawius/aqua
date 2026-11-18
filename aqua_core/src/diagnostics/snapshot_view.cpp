@@ -420,7 +420,9 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
             s.source_clock.playhead_media, s.source_clock.gap_cause,
             s.source_clock.source_silence ? 1 : 0, s.source_clock.marker_media))
         // P1 C7 改动 5：锁死归因观测。freanc=F2 前向重锚（区别于 fwd 稳态前推，R3）；
-        // pfloor=store 落地 play floor（区别于 floor 几何地板）；ah=A−H（锁死最早期指标）。
+        // pfloor=store 落地 play floor（区别于 floor 几何地板）；ah=A−H_slot=
+        // frontier−floor(media_frontier/F)−1（§V5：槽单位、向下取整，<1 槽量化误差；
+        // 仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）。
         .field("state", std::string_view(audio::playout_state_name(
             static_cast<audio::PlayoutState>(po.playout_state))))
         .field("pfloor", po.play_floor_slot)
