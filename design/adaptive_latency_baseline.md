@@ -277,3 +277,85 @@ P3：FEC/设备时钟/S6/S9。
   gap 延迟到缺口滑出乱序窗未回填再计 loss、回填即撤回；保留 marker 权威（S8）。
 - **定位共识**：P1 = 拆触发器 + 几何兜底 + 观测，**不宣传为 WiFi 低延迟方案**；
   WiFi 低延迟 = P2（S10 测量修正 + late/BL 闭环 + 容量/窗口解耦）。
+
+## 9. P1 合并 e2e 验收记录（2026-11-19，post ah-fix 65b39dd，指挥审核）
+
+用户批准顺序 **A→D→B→C**（手动优先）。四部分全部完成，日志 temp/p1final_{a,d,b,c}_* +
+s_p1final_{a,b}.log + p1final_phases.txt；分析器 temp/analyze_p1final.py（windows/stats）+
+scan_impair_modes.py（代理 stats 增量重建注入窗）。
+
+**Part A 双机 LAN 直连（laptop loopback→desktop，PCM 2ch/48k F=96 cap55）PASS：**
+- A1 normal 120s：T=6 槽(12ms)/arr2spk 28.44→29.82/dfloor 11/drift +45ppm valid/gap_p99 3.0/
+  epoch=drop=reanc=resync=freanc=oow=late=plc=0/0 warn。**纯干净段零 DropToTarget ✓**。
+- A2 切歌 ABC 60s×3：epoch=1/drop=1（high_water，842 帧，切歌刺激合法回落）/T≡12ms 无棘轮/
+  oow=reanc=freanc=resync=0。**单次 drop 恢复 ≤3s**（04:17:28.784 drop→04:17:31 miss 率回 0、
+  state=content、T 仍 12ms）。miss 累计 425 率 0。
+
+**Part D 双机 WiFi（laptop 192.168.120.183 server+proxy→desktop）§10.1 PASS：**
+- D1 normal 120s：T 24→20ms（12→10 槽）/gap_p99 8-10ms（WiFi 天然抖动）/dfloor 17/arr2spk 40-44。
+- D2 1% loss 60s：**T 不棘轮**（9 槽 18ms 稳定，min 8 max 10）/miss Δ587（≈1%×500/s×96 帧）/
+  oow=epoch 增量 0/drift_ok=false（loss_clean=false）。
+- D3 recovery 60s：**T≡18ms 无回升**（n_chg=0）/dfloor 17 地板驱动/miss Δ3 率 0/arr2spk 35.3。
+- 全程 epoch 无周期自增、oow=0、media 无冻结、0 warn。**WiFi 地板保守（dfloor 17）属 P4，非棘轮**。
+
+**Part B 单机损伤批（desktop loopback:53150→proxy:53160 seed42→client，trace）§10.1 PASS：**
+- B0 clean warmup：冷启动 drift 2213ppm 瞬态（T 15→17 过充，S6 冷启动 P4 范畴）。
+- B1 1% loss 60s：**T 17→11 槽下降（删快攻决定性证明，旧 8s 棘轮顶 cap）**/miss Δ656/oow=0/epoch Δ0。
+- B1r clean：T 11→5 槽回落/dfloor 10/arr2spk 27.7/0 drop。
+- B2 delay050 60s：T 5→11 槽慢升（desired 驱动，**非旧 1.24s 顶 53**）/**oow=0**/late Δ12299/
+  drop Δ10（high_water+starved_stuck 真损伤）/tail 19/stall 20.2/gap_p99 14。
+- B2r clean：T 11→6 回落/0 drop。
+- B3 delay100 60s：T 6→12 槽/**oow=0**/late Δ17462/drop Δ111（真损伤）/tail 26/stall 29.7/gap_p99 14。
+- B3r clean tail 120s：T 12→5 槽/**仅 1 drop@04:36:56（clear flush+1.1s 瞬态）其后 0 drop**/
+  arr2spk 27.8/gap_p99 2/dfloor 10/drift −3ppm valid/ah=−1。
+- **干净段（B0/B1r/B2r/B3r 稳态）零 DropToTarget ✓**；epoch=drop=124 全部损伤窗驱动（B2+10/B3+111/
+  B3r flush+1），无干净段周期自增；oow 全程 0；freanc=reanc=resync=0；0 warn。
+
+**Part C 单机 forced-T=53 干净网（test-only 旋钮）C7 回归 PASS：**
+- tgt≡53(106ms) 钉死；60s 窗 freanc=5/epoch=5/drop=5 **全 forward_reanchor**；
+  p_target=A−T 精确（A=784512 T=5088→p_target=779424>H=778661 绕过 clamp，fam=−1 不 clamp）。
+- **media 单调前进 0→890789→…→5355077 无冻结**（旧 C7 永久冻结 >6.5min 的对照）；每次恢复 state=content；
+  ~10s 周期是 forced 应力预期（lead  recharge→采集突发 OOW→F2 恢复→repeat）。
+- forced 产物 arr2spk~97/miss3075/oow2374 不计质量。与 p1c7_forcedT 基线（freanc=25 同周期）一致。
+
+**§V6.4 测量真实化同刺激对比（修前锚=p1clean_client.log Nov18 debug，修后=B Nov19 trace，
+同 seed42 proxy/同 60s/同 PCM 2ch/48k F=96 cap55；注入窗经代理 stats 重建：修前 delay050
+14:01:20/delay100 14:03:44/loss 14:05:03）：**
+
+| 窗 | 量 | 修前 | 修后 | 判读 |
+|---|---|---|---|---|
+| delay050 | gap_p99 | 14.0 | 14.0 | 注入主导，恒等 |
+| | tail(obs) med | 18.5 | 19.0 | ±1ms，无系统下降 |
+| | stall(obs) med | 17.1 | 20.2 | 注入主导 |
+| | stall_peak max | 49.4 | 33.1 | 修后低 |
+| | T 首→末 | 6→12 | 5→11 | 同向慢升 |
+| delay100 | gap_p99 | 14.0 | 14.0 | 恒等 |
+| | tail(obs) med | 25.0 | 26.0 | ±1ms |
+| | T 首→末 | 14→19 | 6→12 | 初值不同（窗序异）|
+| | drop Δ | 2 | 111 | 初值 confound（修前 T14 起 vs 修后 T6 起，低 T 余量小→high_water 多）|
+| loss1% | gap_p99 | 3.0 | 3.0 | 恒等 |
+| | tail(obs) med | 1.0 | 0.0 | 修后低 |
+| | T 首→末 | 21→15 | 17→11 | 同向下降（无棘轮）|
+| clean 稳态 | tail(obs) | 1.0 | 0.0 | 自伤抖动去除 |
+| | gap_p99 | 2.0 | 2.0 | 恒等 |
+| | T | 5–7 槽(10–14ms) | 5 槽(10ms) | 修后略低 |
+
+**诚实结论（不夸大）**：损伤窗下 tail/gap/stall **估计值基本不变**——注入抖动 U[0,50]/U[0,100]
+远大于自伤抖动，估计被刺激主导，测量真实化 WP 在损伤下不产生显著 tail 下降。干净窗 tail(obs)
+1.0→0.0ms、稳态 T 10ms（修前 10–14ms）**小幅改善、无回归**。**修前锚（p1clean，Nov18）已含
+C7 止血+P1.2f 地板去保守，干净 T 本就低**，故 WP-A/B/C/D/E 的边际延迟收益小；其价值在
+**RT 正确性 + 结构鲁棒（无棘轮/无锁死/线程边界）而非估计值大幅下降**。主导剩余延迟项 =
+采集块 10ms + 端点 ~10.5ms + 回调 ~7ms（与 P1.2f "LAN floor 28-30ms output-side" 一致），非自伤抖动。
+口径注：修后 trace（修前 debug）逐包日志开销是修后的 handicap，干净 tail 仍更低→保守可信；
+窗序异（修前 050→100→loss，修后 loss→050→100）使各窗 T 初值不同，跨窗 T 首末比有 confound，
+窗内轨迹方向/单调性才是有效对比。
+
+**D-ii/D3 判定（用户 "留测量后"）**：干净 tail_p99 ~0–1ms、gap_p99 2–3ms，**无值得追的余量**
+→ encode 池化 / asio 每 op IOCP 分配优化**当前数字不支持**，留 P3+ 若 WAN 尖峰暴露再议。
+
+**收口判定（design :239 逐项）**：ctest 882/882×2 0 disabled ✓｜RT 契约审查 ✓｜LAN 无回归 ✓｜
+1% loss 60s 不崩 ✓（B1/D2）｜delay050/100 不锁死 ✓（B2/B3 oow=0 media 前进）｜C7 forced-T 回归 ✓
+（C freanc=5 + 单测）｜C4 F.3 硬回归 ✓（882 内）｜干净段零 DropToTarget ✓｜测量真实化 §V6.4
+同口径对比 ✓（方法满足/无回归/干净小幅改善，损伤下估计刺激主导如实记录）｜双机 WiFi §10.1 ✓。
+**P1 结构/正确性判据全部 PASS。** 残留信心项（非阻塞）：0.1%/0.02% 10min + clean 10min endurance、
+ramp 未跑（1% 已 50× 于 C7 最小触发阈 0.02% 且 PASS）；WiFi 绝对低延迟 = P2。
