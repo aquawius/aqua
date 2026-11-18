@@ -389,10 +389,17 @@ bool ClientRuntime::start()
         if (const auto started = udp_.start_receive(expected_payload_bytes,
                 [playout_store = playout_store_.get(), payload_type,
                     drop_ppm = drop_ppm_, injected = &injected_drops_,
+                    push_gate = push_gate_,
                     jb_trace = config_.jb_packet_trace](
                     std::uint64_t sequence, std::uint64_t media_frame,
                     std::uint32_t timestamp, std::uint32_t ssrc,
                     std::span<const std::byte> payload) {
+                    // PushGate（WP-F F-2a）：resync 静止期（Quiescing/Quiesced）
+                    // 不 push 进 store——瞬态包丢弃（§F.2），保证编排期间 store
+                    // 静止。Running 时只多一次原子 load，热路径无锁无分配。
+                    if (!push_gate->allows_push()) {
+                        return;
+                    }
                     // --jb-trace 伴生行：JBT（arrival 观测）不带 media_frame，
                     // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
                     if (jb_trace) {
@@ -479,13 +486,15 @@ void ClientRuntime::stop() noexcept
 {
     // ---- 先停 keepalive 探活，且**不能持 lifecycle_mutex_** ----
     // control_.stop_keepalive() 会 join ping 线程；而 ping 线程的失败回调经
-    // callback_gate_ 投递（gate->invoke 要拿 gate.mutex）。与此同时 ioc 线程可能
-    // 正持 gate.mutex 等 lifecycle_mutex_（resync ioc 任务的 gate->invoke 要这把锁；
-    // GUI 的 control==ioc，poll_control 的设备事务同样经 ioc）。于是：
+    // callback_gate_ 投递（gate->invoke 要拿 gate.mutex）。历史上 ioc 线程可能
+    // 正持 gate.mutex 等 lifecycle_mutex_（旧 resync ioc 任务在 gate->invoke 内
+    // 取这把锁；F-2a 已把 resync 编排搬离 ioc，现存 gate->invoke 路径只取
+    // device_events_/control_wake_ 短临界区，不再取 lifecycle_mutex_）。于是：
     //     stop 线程 持 lifecycle_mutex_ → 等 ping 线程
     //     ping 线程              → 等 gate.mutex
     //     ioc 线程 持 gate.mutex → 等 lifecycle_mutex_
     // 三方成环 = 死锁（Android 上表现为"断开"按钮永远不返回 / ANR）。
+    // 保留 join 在锁外的纪律作纵深防御（gate->invoke 内不得新增 lifecycle 取锁）。
     //
     // join 不是 UAF 安全的必要条件：迟到的 ping 回调由 gate 的 detach 丢弃
     // （见 stop_locked 里的注释），而 on_control_plane_dead 只碰原子量、不取
@@ -518,6 +527,11 @@ void ClientRuntime::stop_locked() noexcept
     // 锁序：lifecycle_mutex_ → device_events_ 内部 mutex；反向不存在
     // （record/take_due 的临界区不取 lifecycle_mutex_，决策在锁外）。
     device_events_.cancel();
+
+    // 取消进行中的 resync 静止（WP-F F-2a）：gate 还原 Running + 状态机回
+    // Idle。迟到的 recv strand drain 确认因 CAS 失败而 no-op（push_gate_
+    // 由 shared_ptr 保活，残留任务不野）。不半活：teardown 后 push 门不残留。
+    resync_quiescence_.finish();
 
     if (playback_) {
         log_debug("ClientRuntime stopping playback backend");
@@ -811,6 +825,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         [estimator = estimator_, store = playout_store_.get(), packet_ms,
             tracker = source_clock_.get(),
             adaptive = config_.jb_adaptive_target,
+            push_gate = push_gate_,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
             // 在这里跳了；而 seq 仍是连续的，客户端若只看 seq 会把两段相差 N ms 的
@@ -822,6 +837,15 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             jb_trace = config_.jb_packet_trace](
             std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
+            // PushGate（WP-F F-2a）：resync 静止期整体跳过观测——estimator /
+            // tracker / update_target 都写 strand 封闭状态或读 store，编排期间
+            // 控制线程要 reset estimator（strand 封闭状态），必须保证 observe
+            // 不并发。Quiesced 由 strand drain 确认（先于它的 handler 全部排空，
+            // 后于它的都见非 Running 跳过）→ 控制线程 reset 无竞争。
+            // 瞬态包不观测属 §F.2 瞬态；Running 时只多一次原子 load。
+            if (!push_gate->allows_push()) {
+                return;
+            }
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
             const auto jump_delta = observe_timeline_jump(have_prev_ts, prev_seq,
                 prev_ts, sequence, timestamp, frame_count, ts_jumps);
@@ -886,8 +910,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
     udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get(),
-        tracker = source_clock_.get(), frame_count = frame_count](
+        tracker = source_clock_.get(), frame_count = frame_count,
+        push_gate = push_gate_](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
+        // PushGate（WP-F F-2a）：marker tap 同样写 estimator（note_marker）并
+        // 读 store（play_sequence/late_deficit/note_source_gap），静止期跳过。
+        if (!push_gate->allows_push()) {
+            return;
+        }
         estimator->note_marker(timestamp, ssrc, arrival_ns);
         // P1.0b：marker 喂源时钟观测（源静默/marker 媒体位置）。
         if (tracker != nullptr) {
@@ -1089,43 +1119,87 @@ void ClientRuntime::service_playback_recovery() noexcept
 
 void ClientRuntime::service_playback_resync() noexcept
 {
-    // P1.1b Phase 4：generation/SSRC 变化（pull 置 resync_pending_）→ 编排 reset+Prebuffer。
-    if (playout_store_ == nullptr || !playout_store_->resync_pending()) {
+    // P1.1b Phase 4 / WP-F F-2a：generation/SSRC 变化（pull 置 resync_pending_）
+    // → 编排 reset+Prebuffer。**编排在控制线程就地执行**（D2 目标态：流/设备
+    // 事务全部离开网络 ioc），tick 驱动状态机（ResyncQuiescence，范式同
+    // drive_pending_rollback）：不 sleep、不阻塞 ioc、不 post ioc 任务。
+    // push 静止由 PushGate + recv strand drain 确认保证（design §V6.5），
+    // 替代旧"单 ioc.run() 线程与 push handler 串行"假设——control≠ioc 后
+    // 该假设不再成立。GUI control==ioc 同样成立（drain 排在两次 tick 之间）。
+    const auto step = resync_quiescence_.advance();
+    if (step == ResyncQuiescence::Step::Timeout) {
+        // 超时终态（不半活）：advance 已把 gate 还原 Running——WaitDrain 期间
+        // playback 从未 stop，push 恢复流动，会话照常播放。resync_pending 保留，
+        // 下一 tick 重新 begin 重试。strand 真死（ioc 停摆）时 heartbeat/控制面
+        // 探活会先把会话判死（Degraded），不会无限重试下去。
+        log_warn_fmt("client runtime: resync quiescence timed out ({}ms, recv strand stalled); "
+                     "gate restored to Running, resync retried next tick",
+            ResyncQuiescence::kQuiesceTimeout.count());
         return;
     }
-    if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+    if (step == ResyncQuiescence::Step::Execute) {
+        std::lock_guard lock(lifecycle_mutex_);
+        // 锁内双检（对称旧 ioc 任务）：静止等待期间状态可能已变（stop/Degraded）。
+        if (state_.load(std::memory_order_acquire) != RuntimeState::Running
+            || playback_ == nullptr || playout_store_ == nullptr
+            || !playout_store_->resync_pending()) {
+            resync_quiescence_.finish(); // gate 还原 Running，不留半活
+            return;
+        }
+        log_info("ClientRuntime: playback resync (generation/SSRC change) → reset + Prebuffer");
+        // pull 静止：stop 同步 join 音频回调线程（AudioPlayback::stop 契约：返回后
+        // 旧回调不再访问播放窗口）。push 静止：gate 已 Quiesced（recv strand drain
+        // 确认在途 handler 排空），三个 tap 见非 Running 即跳过 → store/estimator
+        // 无并发访问。
+        playback_->stop();
+        // 双方静止 → 安全 reset 清状态 → Prebuffer（不在 pull 线程 reset）。
+        playout_store_->service_resync();
+        // estimator per-stream reset（design §V2.6）：不清则新流 TargetInput
+        // 新旧混合、几何地板读到的 arrival_gap_p99 被旧流污染。Quiesced 期间
+        // observe/note_marker 被门跳过，控制线程直接 reset strand 封闭状态无竞争。
+        if (estimator_ != nullptr) {
+            estimator_->reset();
+        }
+        // 同设备 restart（stop 幂等 + start，复用记住的 config/callback）→ 重新攒 T。
+        const auto result = playback_->restart();
+        if (result.has_value()) {
+            clear_audio_error();
+        }
+        // 事务落定（含 restart 失败——Fatal/RetryPending 交给既有监督/回滚路径）：
+        // gate 一律还原 Running，绝不把 push 门留在静止态。
+        resync_quiescence_.finish();
         return;
     }
-    // post 到 ioc：所有模型都是单 ioc.run() 线程，任务与 push（UDP strand handler）串行
-    // → 任务执行期间 push 静止。经 callback_gate_ 保活（析构 detach，残留任务不触碰已销毁
-    // runtime）。c_api/GUI control==ioc：任务排在 poll_control 返回之后（异步，不死锁）；
-    // CLI control≠ioc：任务在 ioc 线程，lifecycle_mutex_ 与控制线程播放操作串行。
-    try {
-        asio::post(ioc_, [gate = callback_gate_]() noexcept {
-            gate->invoke([](ClientRuntime& owner) noexcept {
-                std::lock_guard lock(owner.lifecycle_mutex_);
-                if (owner.state_.load(std::memory_order_acquire) != RuntimeState::Running
-                    || owner.playback_ == nullptr || owner.playout_store_ == nullptr
-                    || !owner.playout_store_->resync_pending()) {
-                    return;
-                }
-                log_info("ClientRuntime: playback resync (generation/SSRC change) → reset + Prebuffer");
-                // pull 静止：stop 同步 join 音频回调线程（AudioPlayback::stop 契约：返回后
-                // 旧回调不再访问播放窗口）。push 静止：本任务在单 ioc 线程与收包 handler 串行。
-                owner.playback_->stop();
-                // 双方静止 → 安全 reset 清状态 → Prebuffer（不在 pull 线程 reset）。
-                owner.playout_store_->service_resync();
-                // 同设备 restart（stop 幂等 + start，复用记住的 config/callback）→ 重新攒 T。
-                const auto result = owner.playback_->restart();
-                if (result.has_value()) {
-                    owner.clear_audio_error();
-                }
-            });
+    if (step == ResyncQuiescence::Step::WaitDrain) {
+        return; // drain 确认未到（drain 任务会 wake_control 即时推进），本 tick 无事
+    }
+    // Idle：检测新的 resync 请求。锁内读 playout_store_（与 stop/destroy 并发安全）。
+    std::lock_guard lock(lifecycle_mutex_);
+    if (state_.load(std::memory_order_acquire) != RuntimeState::Running
+        || playback_ == nullptr || playout_store_ == nullptr
+        || !playout_store_->resync_pending()) {
+        return;
+    }
+    resync_quiescence_.begin();
+    // drain 确认投到 recv strand：strand FIFO 保证先于它入队的 push handler
+    // 全部执行完；任务只做 CAS Quiescing→Quiesced + wake_control（经
+    // callback_gate_ 保活，析构 detach 后残留任务是 no-op）。
+    // 锁序：drain 任务不取 lifecycle_mutex_（gate 是原子；wake 只取
+    // control_wake_mutex_ 短临界区）；控制线程等 Quiesced 期间**不持**
+    // lifecycle_mutex_（tick 之间释放）→ 无锁环。迟到的上一轮 drain 任务
+    // CAS 失败（gate 已 Running）→ no-op，不会误 gate 本轮。
+    const bool posted = udp_.post_on_receive_strand(
+        [gate = push_gate_, cb = callback_gate_]() noexcept {
+            if (gate->try_mark_quiesced()) {
+                cb->invoke([](ClientRuntime& owner) noexcept {
+                    owner.wake_control();
+                });
+            }
         });
-    } catch (const std::exception& e) {
-        log_warn_fmt("client runtime: resync dispatch failed: {}", format_exception_message(e));
-    } catch (...) {
-        log_warn("client runtime: resync dispatch failed");
+    if (!posted) {
+        // 派发失败（transport 已 stop / 调度异常）：还原 gate，pending 保留下 tick 重试。
+        resync_quiescence_.finish();
+        log_warn("client runtime: resync drain dispatch failed; gate restored to Running, retried next tick");
     }
 }
 

@@ -412,6 +412,33 @@ std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler
     return { };
 }
 
+// 向 strand 投递任务（WP-F PushGate drain 确认等静止协议）。与 start_receive
+// 同模型：快速检查 stopped 后 post；任务只捕获 State 保活，不捕获 this。
+// 任务体内不复查 stopped——调用方的任务自带守卫（如 PushGate 的 CAS，gate
+// 已被 stop 路径还原时 CAS 自然失败），stop 后执行残留任务是 no-op。
+bool UdpTransport::post_on_strand(std::function<void()> task)
+{
+    if (!task) {
+        return false;
+    }
+    const auto& state = state_;
+    if (state->stopped.load(std::memory_order_acquire)) {
+        return false;
+    }
+    try {
+        asio::post(state->strand, [state, task = std::move(task)]() mutable {
+            task();
+        });
+        return true;
+    } catch (const std::exception& e) {
+        log_debug_fmt("UdpTransport::post_on_strand failed: {}", format_exception_message(e));
+        return false;
+    } catch (...) {
+        log_debug("UdpTransport::post_on_strand failed");
+        return false;
+    }
+}
+
 // 定向发送（拷贝语义）：把 data 复制进新分配的 shared_ptr 缓冲后走 send_to_shared 入队。
 // 异常（bad_alloc 等）不允许传出——调用方可能是 packetizer 或 IO 回调线程，
 // 抛出会使其异常退出；统一降级为 debug 日志。

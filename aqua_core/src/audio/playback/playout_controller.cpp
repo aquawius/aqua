@@ -1738,9 +1738,10 @@ void PlayoutController::reset() noexcept
 
 void PlayoutController::service_resync() noexcept
 {
-    // 控制线程在 push/pull 双方静止后调用（runtime 经 ioc 任务编排，单 ioc.run() 线程
-    // 与 push 串行 + playback stop  join pull）。reset 清状态→Prebuffer；generation
-    // 跟踪重置（下次 pull 重新锚定新流）；resync_events_ 累计（reset 不清它）。
+    // 控制线程在 push/pull 双方静止后调用（WP-F F-2a：runtime 在控制线程编排，
+    // PushGate Quiesced + recv strand drain 保证 push 静止，playback stop join
+    // pull）。reset 清状态→Prebuffer；generation 跟踪重置（下次 pull 重新锚定
+    // 新流）；resync_events_ 累计（reset 不清它）。
     reset();
     have_generation_ = false;
     resync_pending_.store(false, std::memory_order_release);

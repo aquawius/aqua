@@ -215,6 +215,125 @@ private:
     std::chrono::steady_clock::time_point deadline_ { };
 };
 
+// PushGate（P1 WP-F F-2a，design §V6.5）：resync 编排的 push 静止门。
+// recv strand 上的三个 tap（帧 push / arrival 观测 / marker 观测）每次入口
+// 做一次 acquire load：Running 照常，Quiescing/Quiesced 整体跳过（瞬态包
+// 丢弃，属 §F.2 瞬态；不缓冲——resync 后旧窗口作废，缓冲无意义）。
+// 控制线程编排写状态；shared_ptr 持有让 strand 残留任务/drain 确认不野
+// （与 estimator_ 的 shared_ptr 保活同模型）。门是纯原子，无锁——RT pull
+// 路径不读它，push 热路径只多一次原子 load（AGENT.md §4.4）。
+// **resync 专用**：设备切换 restart（§7 Timeline continuous）不触碰本门。
+struct PushGate {
+    enum class State : std::uint8_t { Running = 0,
+        Quiescing,
+        Quiesced };
+
+    // push/观测 tap 的热路径判据：仅 Running 放行。
+    [[nodiscard]] bool allows_push() const noexcept
+    {
+        return state.load(std::memory_order_acquire) == State::Running;
+    }
+
+    // recv strand drain 确认任务：Quiescing→Quiesced（CAS）。迟到任务
+    // （超时/stop 已把 gate 还原 Running，或已是 Quiesced）CAS 失败 → no-op，
+    // 不会误 gate 新一轮的 Running。成功 = 此刻无任何 push handler 在跑
+    // （strand FIFO：先于 drain 入队的 handler 全部执行完；后入队的 handler
+    // 读到非 Running 会跳过），控制线程可安全 reset store/estimator。
+    bool try_mark_quiesced() noexcept
+    {
+        auto expected = State::Quiescing;
+        return state.compare_exchange_strong(expected, State::Quiesced,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+
+    std::atomic<State> state { State::Running };
+};
+
+// Resync 静止协议的控制线程状态机（P1 WP-F F-2a，design §V6.5；tick pacing
+// 范式同 PlaybackManager::drive_pending_rollback / DeviceEventMergeWindow）：
+// poll_control 每 tick advance()，不 sleep、不阻塞 ioc、不等 condvar。
+//   Idle ──begin()──> WaitDrain ──gate Quiesced──> Execute（调用方执行事务）
+//                        │                            │ finish()
+//                        └──deadline 到期──> Timeout ─┴──> Idle（gate 还原 Running）
+// 超时/取消一律还原 gate=Running（不半活：WaitDrain 期间 playback 从未 stop，
+// push 恢复流动；resync_pending 保留，下一 tick 重试）。now 缺省取真实
+// steady_clock，测试注入假时钟确定性覆盖超时分支。
+class ResyncQuiescence {
+public:
+    // 静止确认超时。取值理由：须 > 单 push handler 最坏执行时间（组装 +
+    // Opus 解码 + store push，正常几十 µs，病态抢占下也 ≪100ms）+ strand
+    // 积压排空（274 包/s 下 socket 缓冲积压也在百 ms 量级）；2s 覆盖两个
+    // 数量级余量，且与 C5 既有事务尺度（C-2a 回滚 2s pacing）一致。
+    // 必须 > GUI 的 500ms control tick（GUI control==ioc：drain 任务排在
+    // 两次 tick 之间执行，超时窗口内必然有机会运行）。
+    static constexpr auto kQuiesceTimeout = std::chrono::milliseconds(2000);
+
+    // advance() 的返回：调用方（service_playback_resync）据此分派。
+    enum class Step : std::uint8_t {
+        Idle, // 无进行中事务（调用方检测 resync_pending 决定是否 begin）
+        WaitDrain, // 已置 Quiescing，等 recv strand drain 确认（本 tick 无事）
+        Execute, // gate 已 Quiesced：执行 stop→reset→estimator reset→restart→finish
+        Timeout, // 超时：gate 已还原 Running，事务放弃（pending 保留下 tick 重试）
+    };
+
+    explicit ResyncQuiescence(std::shared_ptr<PushGate> gate) noexcept
+        : gate_(std::move(gate))
+    {
+    }
+
+    // 控制线程：开启一轮静止（仅在 Idle 且锁内确认 resync_pending 后调用）。
+    // 置 Quiescing 后调用方须向 recv strand 投递 drain 确认（try_mark_quiesced）。
+    void begin(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept
+    {
+        std::lock_guard lock(mutex_);
+        phase_ = Phase::WaitDrain;
+        deadline_ = now + kQuiesceTimeout;
+        gate_->state.store(PushGate::State::Quiescing, std::memory_order_release);
+    }
+
+    // 控制线程每 tick：推进状态机。Execute 不改 phase——事务完成（或锁内
+    // 双检失败）后由调用方 finish() 收尾；Timeout 内部已还原 gate 并回 Idle。
+    [[nodiscard]] Step advance(
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept
+    {
+        std::lock_guard lock(mutex_);
+        if (phase_ == Phase::Idle) {
+            return Step::Idle;
+        }
+        if (gate_->state.load(std::memory_order_acquire) == PushGate::State::Quiesced) {
+            return Step::Execute;
+        }
+        if (now >= deadline_) {
+            gate_->state.store(PushGate::State::Running, std::memory_order_release);
+            phase_ = Phase::Idle;
+            return Step::Timeout;
+        }
+        return Step::WaitDrain;
+    }
+
+    // 控制线程：事务完成 / 双检失败 / stop 取消 → 还原 Running、回 Idle。
+    // 幂等；迟到的 drain 确认因 CAS 失败而 no-op（见 PushGate::try_mark_quiesced）。
+    // stop 线程可并发调用（stop_locked 内）：phase/deadline 由 mutex_ 守护
+    // （范式同 DeviceEventMergeWindow；临界区只有标量读写，不做事务）。
+    // 锁序：lifecycle_mutex_ → mutex_（begin/finish 都在 lifecycle 内或
+    // advance 单独取）；反向不存在，drain 任务只碰 gate 原子不取本锁。
+    void finish() noexcept
+    {
+        std::lock_guard lock(mutex_);
+        gate_->state.store(PushGate::State::Running, std::memory_order_release);
+        phase_ = Phase::Idle;
+    }
+
+private:
+    enum class Phase : std::uint8_t { Idle,
+        WaitDrain };
+
+    std::shared_ptr<PushGate> gate_;
+    std::mutex mutex_;
+    Phase phase_ = Phase::Idle;
+    std::chrono::steady_clock::time_point deadline_ { };
+};
+
 class ClientRuntime final {
 public:
     ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& config);
@@ -305,14 +424,17 @@ public:
     // 线程安全（内部 lifecycle_mutex_）；非 Running 状态为 no-op。
     void service_playback_recovery() noexcept;
 
-    // P1.1b Phase 4：Resync 编排（generation/SSRC 变化）。poll_control 每 tick 检查
-    // playout_store_->resync_pending()；置位则 post 一个 ioc 任务执行 reset+restart。
-    // **reset 不在 pull 线程**：任务在单 ioc.run() 线程与 push（UDP strand）串行 → push
-    // 静止；playback_->stop() join 音频回调 → pull 静止；双方静止后 service_resync()
-    // →Prebuffer，再 restart()。CLI/C API control≠ioc（任务在 ioc 线程，
-    // lifecycle_mutex_ 串行播放操作）；GUI control==ioc（任务排在 poll_control 之后，
-    // 异步不死锁）。**本方法有意保留 ioc post**（C-2b 范围锁定）：单 ioc 线程与
-    // push 串行是 push 静止的前提，搬离需 PushGate（WP-F）。
+    // P1.1b Phase 4 / WP-F F-2a：Resync 编排（generation/SSRC 变化），在
+    // **控制线程**就地执行（poll_control 每 tick 驱动 ResyncQuiescence 状态机，
+    // 不再 post 到 ioc——D2 目标态：流/设备事务全部离开网络 ioc）。协议
+    // （design §V6.5）：检测到 resync_pending → gate=Quiescing → 向 recv strand
+    // 投递 drain 确认（strand FIFO 排空在途 push handler 后置 Quiesced +
+    // wake_control 即时推进）→ 下一 tick 见 Quiesced 执行 playback_->stop()
+    // （join RT pull）→ service_resync()（reset+Prebuffer）→ estimator per-stream
+    // reset → restart() → gate=Running。push 静止由 PushGate 保证（三个 tap
+    // 见非 Running 即跳过），替代旧"单 ioc.run() 串行"假设。超时（2s 未
+    // Quiesced）→ gate 还原 Running + 保留 pending 下 tick 重试（不半活）。
+    // GUI control==ioc 同样成立：drain 任务排在两次 tick 之间执行。
     void service_playback_resync() noexcept;
 
     // 系统默认设备变化跟随（FollowSystem 模式）：由 supervision tick 每
@@ -526,6 +648,13 @@ private:
     // 设备事件合并窗口（C5：替代旧 ioc steady_timer）：notify 线程 record，
     // 控制线程 poll_control take_due；跨线程快照/deadline 由其内部 mutex 守护。
     DeviceEventMergeWindow device_events_;
+    // ---- Resync push 静止门（WP-F F-2a，design §V6.5）----
+    // shared_ptr：recv strand 的三个 tap 与 drain 确认任务按值捕获保活，
+    // runtime 析构后残留 strand 任务不野。声明先于 resync_quiescence_（构造引用）。
+    std::shared_ptr<PushGate> push_gate_ = std::make_shared<PushGate>();
+    // 静止协议状态机：仅控制线程（poll_control → service_playback_resync）
+    // 与 stop_locked（lifecycle_mutex_ 内取消）访问；gate 原子跨线程共享。
+    ResyncQuiescence resync_quiescence_ { push_gate_ };
     // ---- 控制线程唤醒原语（C5）----
     // flag 由 control_wake_mutex_ 守护（condvar 谓词要求）；wake 端是
     // backend/平台线程经 callback_gate_ 的短临界区，wait 端是控制线程

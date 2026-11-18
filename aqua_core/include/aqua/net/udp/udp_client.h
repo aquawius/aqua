@@ -120,6 +120,12 @@ public:
     // 停止收发、取消 Heartbeat 定时器并关闭 socket（幂等）。停止后不可复用。
     void stop() noexcept;
 
+    // 向收包 strand（收包 handler 的串行执行域，即 transport strand）投递任务。
+    // WP-F PushGate 静止协议：控制线程置 Quiescing 后投递 drain 确认任务，
+    // strand FIFO 保证任务执行时所有先于它入队的收包 handler 已执行完毕。
+    // 任务禁止阻塞；已 stop / 调度失败返回 false。
+    bool post_on_receive_strand(std::function<void()> task);
+
     // ---- 状态透传（诊断用）----
 
     [[nodiscard]] bool has_remote() const noexcept;

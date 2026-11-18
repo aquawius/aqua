@@ -151,6 +151,13 @@ public:
     // 重复调用（接收循环已在运行）会被忽略，并记录 warning。
     [[nodiscard]] std::expected<void, NetError> start_receive(ReceiveHandler handler);
 
+    // 向本 transport 的 strand 投递一个任务（与收包 handler / 发送泵同一串行
+    // 执行域）。WP-F PushGate 静止协议用它投递 drain 确认：strand FIFO 保证
+    // 任务执行时，所有先于它入队的收包 handler 都已执行完毕。任务禁止阻塞
+    // （strand 契约）；生命周期由调用方自保（内部只捕获 State 保活 strand）。
+    // 已 stop / 任务为空 / 调度失败返回 false。
+    bool post_on_strand(std::function<void()> task);
+
     // 定向发送（拷贝语义）：先把 data 复制进新分配的共享缓冲再入队，
     // 调用方无需保活 data。适合 Heartbeat/ACK 等低频小包；音频广播等高频路径
     // 请用 send_to_shared() 避免逐包拷贝。

@@ -481,6 +481,13 @@ void UdpClient::stop() noexcept
     st->transport->stop();
 }
 
+bool UdpClient::post_on_receive_strand(std::function<void()> task)
+{
+    // 收包 handler 运行在 transport strand（不是本类 State 的 heartbeat strand）；
+    // drain 确认必须投到同一串行执行域才能排在在途 push handler 之后。
+    return state_->transport->post_on_strand(std::move(task));
+}
+
 void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint32_t threshold)
 {
     // miss 计数只有一份原子状态（strand 直接读写 relaxed，串行执行域保证

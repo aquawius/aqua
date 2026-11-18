@@ -38,6 +38,7 @@ set(AQUA_NET_TEST_SOURCES
         runtime/client_runtime_config_test.cpp
         runtime/client_runtime_diagnostics_test.cpp
         runtime/client_runtime_control_wake_test.cpp
+        runtime/client_runtime_push_gate_test.cpp
         runtime/timeline_jump_test.cpp
 )
 
