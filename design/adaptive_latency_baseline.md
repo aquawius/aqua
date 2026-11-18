@@ -246,3 +246,31 @@ P2：late/BL 亏空 + tail/stall 驱动升（OOW 不作升 T 信号——upper=H
 快摆率降 + 探底（20s/20ms）；容量/窗口解耦（ring 300ms + 独立接受窗，resize 移出 RT）；
 直方图 64→256/对数桶、stall_cap 参数化、block/tail 去重、gap_events 乱序甄别（S10）。
 P3：FEC/设备时钟/S6/S9。
+
+**验收口径钉死（第二轮会商，双方一致）**：
+- **P1 只做"不锁死"，不做"WiFi 低延迟"**。20s/20ms 恢复 = **P2 验收**：评估周期 5s，
+  −2 槽/s = 10 槽/评估，不是投票阈值小改，需多槽摆率 + 干净窗门控 + 损伤即停 = P2 控制律工作。
+  **P1 降侧机制不动**（最小改动面、归因干净）。P1 jitter 恢复验收 = flush settled 后 ≤5s 出声 +
+  T 单调回落无回升 + 120s 观测窗内持续向 floor 回落（不设紧时限）。
+- **T_max=45 = P1 安全帽（当前被低估的估计器口径），不是产品常数**。S10 修正后
+  desired ≈ jitter_span + block + packet：delay 0 50 → ~62ms=31 槽 < 45 ✓；
+  delay 0 100 → ~112ms=56 槽 > cap 55 → **P2 必须 F4 弹性接受窗 + ring 300ms（resize 移出 RT）**，
+  T_max 由 burst + 修正 p99 + margin 重新推导。
+- **delay 0 100 "有界"定义（删快攻后几何推导）**：H 跟随最小 delay 到达 ≈ 发送前沿，
+  floor ≈ sf−T，late 截止 ≈ 2T ms → T≈26 槽(52ms) 时 U[0,100] 约 48% 包 late；
+  delay 0 50 T≈18 槽(36ms) 约 28% late；OOW（早到越上界）在此几何下少见。
+  **数值质量上限在 P1 必然不达标 → P1 门槛只设结构判据**：media 无 >1s 冻结（有到达即前进）、
+  epoch 无周期自增（drop 仅真损伤）、oow ≠ ≈100% 到达率、clear ≤5s 出声；
+  **late%/oow%/PLC% 记录为 P2 基线数据，不设 P1 阈值**（质量达标 = P2 S10+late 闭环）。
+- **F2 回归**：硬回归 = controller+store **集成单测**（真类真 push/pull、构造 T=cap−2 与 A/H 几何，
+  旧 clamp 必失败/新代码必恢复）。delay step 100→0 的 e2e 分析：step 瞬间 seq 跳 ~50 槽、
+  新包落窗上界外 → 瞬态 A−H>cap−T，F2 谓词**可能**成立，但在途包 100ms 内回填解冻 H →
+  概率性、时序敏感，列为附加场景（断言恢复）不作硬回归。建议 P1 观测批加 **debug-only
+  强制 T CLI 旋钮**（config 覆盖、绕过 eval、RT 安全）→ e2e 确定性复现锁死→F2 恢复。
+- **gap_events 乱序甄别+回填 = P2**（P1 保留语义：诊断 + drift 地板 clean 门控 :551）。
+  jitter 下 loss_clean=false → dfloor 偏高（实测 21-22ms）→ **P1 恢复判据
+  T ≤ max(20ms, effective_floor)，不承诺绝对 20ms**（绝对值待 P4 漂移加固）。
+  P2 回填设计抓手：window_bits_ 已维护乱序窗状态（jitter_estimator.cpp:173-197），
+  gap 延迟到缺口滑出乱序窗未回填再计 loss、回填即撤回；保留 marker 权威（S8）。
+- **定位共识**：P1 = 拆触发器 + 几何兜底 + 观测，**不宣传为 WiFi 低延迟方案**；
+  WiFi 低延迟 = P2（S10 测量修正 + late/BL 闭环 + 容量/窗口解耦）。
