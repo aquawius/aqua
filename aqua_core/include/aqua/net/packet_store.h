@@ -51,42 +51,40 @@ enum class PacketStoreCreateError : std::uint8_t {
     AllocationFailed,
 };
 
-// Owned packet returned by pull(). Payload remains independent of PacketStore
-// slot reuse and is bounded by the current NetworkFrame/profile MTU limit.
-struct StoredPacket {
-    std::uint16_t raw_sequence = 0;
-    std::uint64_t extended_sequence = 0;
-    std::uint64_t media_frame = 0; // P1.0a：relative exact media（只存不用，P1.1a 消费）
-    std::uint32_t timestamp = 0;
-    std::uint32_t ssrc = 0;
-    std::uint8_t payload_type = 0;
-    std::uint64_t arrival_ns = 0;
-    std::uint16_t payload_size = 0;
-    // 单帧 payload 上限：一帧可跨多个 datagram（分片），所以这里按**帧**上限而不是
-    // MTU 预算分配。定长数组是为了让 pull() 不分配——容量代价是每槽 8 KB。
-    std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload_storage {};
-
-    [[nodiscard]] std::span<const std::byte> payload() const noexcept
-    {
-        return { payload_storage.data(), payload_size };
-    }
-};
-
 enum class PacketStorePullKind : std::uint8_t {
     Packet,
     Missing,
 };
 
+// P1 C6（WP-B.1）：pull 的瘦结果——kind + 元数据，**不再按值携带 8KB payload**。
+// payload 由 pull(expected, out_payload) 一次 memcpy 直达调用方缓冲（播放 RT 的
+// current_slot_），消除旧 StoredPacket 中间结构的每调用 8KB 清零 + 双拷贝。
+//
+// 尺寸语义（C7 槽协议不变）：
+//   payload_size = 槽内实际 payload 字节数（恒 ≤ UDP_AUDIO_MAX_FRAME_BYTES）。
+//   copied_size  = 实际写入 out_payload 的字节数。out_payload 装得下整个 payload
+//                  时 copied_size == payload_size；装不下时**整包不拷**
+//                  （copied_size = 0），调用方按几何错误分类丢弃——槽仍按协议
+//                  推进 floor 并释放（消费已完成，只是内容被调用方拒收）。
+// Missing 时所有字段为 0。
 struct PacketStorePullResult {
     PacketStorePullKind kind = PacketStorePullKind::Missing;
-    StoredPacket packet {};
+    std::uint16_t raw_sequence = 0; // wire 诊断用
+    std::uint64_t extended_sequence = 0;
+    std::uint64_t media_frame = 0; // P1.0a：relative exact media（亚槽余数）
+    std::uint32_t timestamp = 0;
+    std::uint32_t ssrc = 0;
+    std::uint8_t payload_type = 0;
+    std::uint64_t arrival_ns = 0;
+    std::uint16_t payload_size = 0;
+    std::uint16_t copied_size = 0;
 };
 
 // Fixed-capacity SPSC packet store. One producer may call push() concurrently
 // with one consumer calling pull(); multiple producers or consumers require
-// external serialization. pull() copies a matched packet into its owned return
-// value before releasing the slot. reset() is only valid after both sides are
-// quiescent.
+// external serialization. pull() copies a matched packet into the caller's
+// out_payload buffer before releasing the slot. reset() is only valid after
+// both sides are quiescent.
 //
 // Result classification, and why SlotConflict is rare:
 //   - Before any pull, the window is "the span of stored sequences", so a packet
@@ -138,7 +136,14 @@ public:
 
     // expected_sequence must advance monotonically within an epoch. Missing is
     // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
-    [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence) noexcept;
+    //
+    // P1 C6（WP-B.1）：命中时 payload 一次 memcpy 直拷 out_payload（调用方缓冲），
+    // 返回瘦结果（kind + 元数据 + payload_size/copied_size）。C7 槽协议不变：
+    // CAS 占 Reading → 拷贝完成 → advance_play_floor → 置 Empty；拷贝/消费完成前
+    // floor 不前进、槽不释放，生产者期间见 Reading 返回 SlotConflict（丢重复包）。
+    // out_payload 装不下整个 payload 时整包不拷（copied_size=0），槽协议照常走完。
+    [[nodiscard]] PacketStorePullResult pull(std::uint64_t expected_sequence,
+        std::span<std::byte> out_payload) noexcept;
 
     // 消费者侧的重锚：把播放 floor 单调推进到 sequence（只前进，不回退）。
     // 这是为"时间线跳过一段"准备的：推进之后，落后于 floor 的槽由生产者按
@@ -213,15 +218,16 @@ private:
         std::uint8_t payload_type = 0;
         std::uint64_t arrival_ns = 0;
         std::uint16_t payload_size = 0;
-        // 与 StoredPacket 同源：一槽存一整帧（可能来自多个 datagram 的重组）。
+        // 一槽存一整帧（可能来自多个 datagram 的重组）。定长数组让 pull() 不分配。
         std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload {};
     };
 
     explicit PacketStore(std::size_t capacity_slots);
 
     [[nodiscard]] bool is_valid_payload(const PacketStoreInput& packet) const noexcept;
+    // 命中槽 → 瘦结果 + payload 直拷 out_payload（装不下则整包不拷，copied_size=0）。
     [[nodiscard]] PacketStorePullResult copy_packet(const Slot& slot,
-        PacketStorePullKind kind) const noexcept;
+        std::span<std::byte> out_payload) const noexcept;
     void advance_play_floor(std::uint64_t expected_sequence) noexcept;
 
     const std::size_t capacity_slots_;

@@ -18,8 +18,13 @@
 // `frames_needed` 会扣掉缓冲里还没消费的帧，所以多推/少推一帧都会在下一拍自动纠正，
 // 不会积累成系统性漂移。
 //
-// 线程契约：只在 pull（消费）线程使用；push/pull 可能分配（仅扩容），不持锁。
+// 线程契约：只在 pull（消费）线程使用；不持锁。
+// P1 C6（WP-B.2）：configure() 在控制线程按最坏界一次性预分配内部缓冲；此后
+// reset() 保留 capacity，push/pull 在 RT 上**永不分配**——需求超出预分配容量
+// 属配置错误，push 丢弃 / pull_s16 兜底静音并计 capacity_overflows()，绝不扩容。
+// 未 configure 的实例（旧用法/单测直构）保留按需扩容的 legacy 行为。
 
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -33,7 +38,14 @@ public:
 
     StreamResampler() = default;
 
+    // P1 C6（WP-B.2）：控制线程调用。按最坏界 ceil(max_frames×(1+max_ratio))+margin
+    // 一次性 reserve buffer_/float_scratch_（margin 覆盖 3 帧历史/前瞻 + 预算余量）。
+    // max_frames=0 退回 kMaxFramesPerProcess 上界。内部先 reset(channels)。
+    // 此后 RT 路径永不 resize 扩容；设备切换重新 configure 只增 capacity（控制线程）。
+    void configure(std::uint32_t channels, std::uint32_t max_frames, double max_ratio) noexcept;
+
     // 初始化声道数。采样率只用于诊断，不参与计算（比例是相对的）。
+    // clear() 保留 capacity：configure 过的实例 reset 后仍不分配。
     void reset(std::uint32_t channels) noexcept;
     void reset() noexcept;
 
@@ -50,6 +62,13 @@ public:
     [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
     [[nodiscard]] std::uint32_t buffered_frames() const noexcept { return size_; }
     [[nodiscard]] bool primed() const noexcept { return primed_; }
+    // P1 C6：预分配容量不足导致的 RT 兜底次数（push 丢弃 / pull_s16 静音）。
+    // 正常配置下恒为 0；非 0 = 几何/配置错误，诊断用（pull RT 写、任意线程读，
+    // 与 C2 诊断计数器同口径 relaxed 原子，避免跨线程数据竞争）。
+    [[nodiscard]] std::uint64_t capacity_overflows() const noexcept
+    {
+        return capacity_overflows_.load(std::memory_order_relaxed);
+    }
 
 private:
     [[nodiscard]] std::uint32_t usable_frames() const noexcept;
@@ -61,6 +80,9 @@ private:
     std::uint32_t size_ = 0; // 有效帧数
     double head_ = 0.0; // 读取位置（帧，含小数）
     bool primed_ = false;
+    // P1 C6：configure() 置位后 RT 路径永不扩容（容量不足 → 兜底 + 计数）。
+    bool preallocated_ = false;
+    std::atomic<std::uint64_t> capacity_overflows_ { 0 };
 };
 
 } // namespace aqua::audio

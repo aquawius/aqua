@@ -165,4 +165,63 @@ TEST(StreamResamplerTest, SteadyRatioKeepsBufferBoundedOverTenSeconds)
     EXPECT_LE(resampler.buffered_frames(), kBound);
 }
 
+// P1 C6（WP-B.2）：configure 预分配后，稳态运行与 legacy 行为一致且不触发容量兜底；
+// reset（含 no_content 切换那种 RT reset）保留 capacity，之后仍正常工作。
+TEST(StreamResamplerTest, PreallocatedModeIsSteadyAndResetKeepsCapacity)
+{
+    constexpr std::uint32_t kPull = 240;
+    constexpr double kRatio = 1.01;
+    constexpr int kPulls = 500;
+
+    StreamResampler resampler;
+    resampler.configure(kChannels, kPull + kLookahead, 0.01);
+    std::vector<float> in(64 * 1024, 0.25F);
+    std::vector<float> out(static_cast<std::size_t>(kPull) * kChannels, 0.0F);
+
+    for (int i = 0; i < kPulls; ++i) {
+        const auto need = resampler.frames_needed(kPull, kRatio);
+        ASSERT_LE(need, in.size());
+        resampler.push_f32(std::span<float>(in.data(), need), need);
+        resampler.pull_f32(std::span<float>(out.data(), out.size()), kPull, kRatio);
+        ASSERT_LE(resampler.buffered_frames(), 8u * kPull);
+    }
+    EXPECT_EQ(resampler.capacity_overflows(), 0u) << "正确配置下不应触发容量兜底";
+
+    // RT 上的 reset（P0.7 no_content 切换）只清内容，不丢 capacity。
+    resampler.reset(kChannels);
+    EXPECT_EQ(resampler.buffered_frames(), 0u);
+    for (int i = 0; i < 50; ++i) {
+        const auto need = resampler.frames_needed(kPull, kRatio);
+        resampler.push_f32(std::span<float>(in.data(), need), need);
+        resampler.pull_f32(std::span<float>(out.data(), out.size()), kPull, kRatio);
+    }
+    EXPECT_EQ(resampler.capacity_overflows(), 0u) << "reset 后仍走预分配容量，不再分配";
+}
+
+// P1 C6（WP-B.2）：预分配容量不足 = 配置错误 → RT 兜底（push 丢弃 / pull_s16 静音）
+// + 计数，绝不扩容、绝不崩溃。
+TEST(StreamResamplerTest, PreallocatedOverflowFallsBackWithoutGrowing)
+{
+    StreamResampler resampler;
+    resampler.configure(kChannels, 8, 0.01); // 容量上界 ≈ ceil(8×1.01)+8 = 17 帧
+
+    // 远超容量的 push：整批丢弃并计数，缓冲不落任何样本。
+    const std::vector<float> big(2000, 0.5F);
+    resampler.push_f32(big, 1000);
+    EXPECT_EQ(resampler.capacity_overflows(), 1u);
+    EXPECT_EQ(resampler.buffered_frames(), 0u);
+
+    // 容量内的 push 仍然正常。
+    const auto small = make_ramp(16);
+    resampler.push_f32(small, 16);
+    EXPECT_EQ(resampler.buffered_frames(), 16u);
+
+    // 远超容量的 pull_s16：兜底静音 + 计数（float_scratch 不扩容）。
+    std::vector<std::int16_t> out(2000, 0x7F);
+    resampler.pull_s16(out, 1000, 1.0);
+    EXPECT_EQ(resampler.capacity_overflows(), 2u);
+    EXPECT_TRUE(std::all_of(out.begin(), out.end(),
+        [](std::int16_t v) { return v == 0; })) << "容量不足必须输出静音";
+}
+
 } // namespace

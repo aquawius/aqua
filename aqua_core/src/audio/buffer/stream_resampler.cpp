@@ -18,10 +18,27 @@ namespace {
 
 } // namespace
 
+void StreamResampler::configure(std::uint32_t channels, std::uint32_t max_frames,
+    double max_ratio) noexcept
+{
+    // P1 C6（WP-B.2）：控制线程一次性预分配。最坏界与 StorePlaybackStage 的
+    // scratch 同口径 ceil(max_frames×(1+max_ratio))，再留 8 帧 margin（3 帧
+    // 历史/前瞻 + compact 残留 + 预算余量）。reserve 只增不减：设备切换后
+    // 重新 configure 不会缩容，也就不会在后续 RT 路径上触发再分配。
+    reset(channels);
+    const auto bound_frames = max_frames != 0 ? max_frames : kMaxFramesPerProcess;
+    const auto ratio = max_ratio > 0.0 ? max_ratio : 0.0;
+    const auto worst = static_cast<std::size_t>(
+        std::ceil(static_cast<double>(bound_frames) * (1.0 + ratio))) + 8u;
+    buffer_.reserve(worst * channels_);
+    float_scratch_.reserve(worst * channels_);
+    preallocated_ = true;
+}
+
 void StreamResampler::reset(std::uint32_t channels) noexcept
 {
     channels_ = std::clamp<std::uint32_t>(channels, 1, 8);
-    buffer_.clear();
+    buffer_.clear(); // clear 保留 capacity：configure 过的实例 reset 后仍不分配
     size_ = 0;
     head_ = 0.0;
     primed_ = false;
@@ -29,7 +46,7 @@ void StreamResampler::reset(std::uint32_t channels) noexcept
 
 void StreamResampler::reset() noexcept
 {
-    buffer_.clear();
+    buffer_.clear(); // 同上：保留 capacity
     size_ = 0;
     head_ = 0.0;
     primed_ = false;
@@ -64,8 +81,14 @@ void StreamResampler::push_f32(std::span<const float> in, std::uint32_t frames) 
         return;
     }
     const auto need = static_cast<std::size_t>(size_ + frames) * channels_;
+    // P1 C6：预分配实例在 RT 上永不扩容。need 超 capacity 属配置错误——丢弃
+    // 本次 push 并计数（兜底），绝不分配。未 configure（legacy/单测）保持扩容。
+    if (preallocated_ && need > buffer_.capacity()) {
+        capacity_overflows_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (buffer_.size() < need) {
-        buffer_.resize(need);
+        buffer_.resize(need); // 预分配实例：need ≤ capacity ⇒ 无分配
     }
     const auto count = static_cast<std::size_t>(frames) * channels_;
     const auto n = std::min(count, in.size());
@@ -81,8 +104,13 @@ void StreamResampler::push_s16(std::span<const std::int16_t> in, std::uint32_t f
         return;
     }
     const auto need = static_cast<std::size_t>(size_ + frames) * channels_;
+    // P1 C6：同 push_f32——预分配实例 RT 永不扩容，超容量丢弃 + 计数。
+    if (preallocated_ && need > buffer_.capacity()) {
+        capacity_overflows_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (buffer_.size() < need) {
-        buffer_.resize(need);
+        buffer_.resize(need); // 预分配实例：need ≤ capacity ⇒ 无分配
     }
     const auto count = static_cast<std::size_t>(frames) * channels_;
     const auto n = std::min(count, in.size());
@@ -160,7 +188,15 @@ void StreamResampler::pull_s16(std::span<std::int16_t> out, std::uint32_t out_fr
         return;
     }
     // 复用 float 路径：先是浮点输出，再量化回 s16（clamp + 四舍五入）。
-    float_scratch_.resize(out_count);
+    // P1 C6：预分配实例 RT 永不扩容；scratch 装不下属配置错误 → 兜底静音 + 计数。
+    if (preallocated_ && out_count > float_scratch_.capacity()) {
+        capacity_overflows_.fetch_add(1, std::memory_order_relaxed);
+        std::fill_n(out.begin(), out_count, static_cast<std::int16_t>(0));
+        return;
+    }
+    if (float_scratch_.size() < out_count) {
+        float_scratch_.resize(out_count); // 预分配实例：≤ capacity ⇒ 无分配
+    }
     pull_f32(std::span<float>(float_scratch_.data(), out_count), out_frames, ratio);
     for (std::size_t i = 0; i < out_count; ++i) {
         const float clamped = std::clamp(float_scratch_[i], -1.0F, 1.0F);

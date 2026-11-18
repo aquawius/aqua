@@ -91,15 +91,21 @@ private:
 
     void publish_error(AudioError error) noexcept;
 
-    // 运行期致命错误的一次性上报（error callback 线程 / data callback 异常
-    // 路径共用）：发布 pending error（data callback 观察后返回 STOP）、
-    // 将 running_ 置 false（is_running 如实反映流已死）、并即时调用
-    // event_callback_ 进入错误驱动恢复。fatal_reported_ 保证每次 start
-    // 生命周期内只投递一次；stop() 据此跳过重复投递。
+    // 运行期致命错误的一次性上报（**仅 error callback 线程 / 控制线程**调用）：
+    // 发布 pending error（data callback 观察后返回 STOP）、将 running_ 置 false
+    // （is_running 如实反映流已死）、并即时调用 event_callback_ 进入错误驱动恢复。
+    // fatal_reported_ 保证每次 start 生命周期内只投递一次；stop() 据此跳过重复投递。
     //
     // slot->generation 与 live_generation_ 不符时直接返回：那是已退役流的
     // 迟到讣告，绝不能让它把复用了本实例的新流标记为已死。
     void report_fatal_once(const StreamSlot& slot, AudioError error) noexcept;
+
+    // P1 C6（WP-B.3）：data callback（RT）兜底路径的致命错误上报——**只做原子操作**
+    // （generation 校验 + publish_error + running_=false），不拿 mutex、不同步回调、
+    // 不打日志、不分配。事件投递交由 error callback 线程的 report_fatal_once 或
+    // stop() 的 pending_error 投递路径完成（fatal_reported_ 的派发权不在 RT 抢占，
+    // 否则 stop() 会因 claimed==false 跳过投递，事件永久丢失）。RT 侧随后返回 STOP。
+    void report_fatal_rt(const StreamSlot& slot, AudioError error) noexcept;
 
     AudioDeviceManager& device_manager_;
 
@@ -136,8 +142,9 @@ private:
     //
     // 改成 shared_ptr：派发方在锁内拷一份引用、锁外调用；stop() 只把成员移出，
     // 目标在最后一个引用消失时才析构，必然晚于在途派发结束。锁只覆盖指针拷贝
-    // （纳秒级），因此可安全在 RT 线程获取（data callback 的异常路径会经
-    // report_fatal_once 走到这里）。
+    // （纳秒级）。P1 C6（WP-B.3）后派发方只剩 error callback 线程与控制线程
+    // （stop()）——data callback（RT）兜底改走 report_fatal_rt（纯原子），不再
+    // 在 RT 上获取本 mutex / 同步调用回调。
     std::shared_ptr<AudioPlaybackEventCallback> event_callback_;
     mutable std::mutex event_callback_mutex_;
 

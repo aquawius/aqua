@@ -475,6 +475,8 @@ void AAudioAudioPlayback::stop() noexcept
 
     // error callback 发布的 pending error（若有）在此投递：stop 路径的
     // event_callback_ 调用发生在控制线程，满足"不在回调线程内调 stop"契约。
+    // P1 C6（WP-B.3）：data callback（RT）兜底经 report_fatal_rt 只发布
+    // pending_error_（不抢派发权），其事件也在这里投递。
     // 已即时投递过的错误（report_fatal_once）不重复投递，避免一次错误触发
     // 两次错误驱动恢复（多余的 stop/start 会拉长静音窗口）。
     const AudioError error = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
@@ -552,7 +554,8 @@ void AAudioAudioPlayback::dispatch_event(const AudioStreamEvent& event) noexcept
     try {
         (*callback)(event);
     } catch (...) {
-        // 可由 data callback（RT 线程）调用：同步日志有锁 + IO，必须门控。
+        // P1 C6 后调用方只剩 error callback 线程 / 控制线程（stop()），非 RT；
+        // 日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         log_error("AAudio playback event callback exception");
 #endif
@@ -565,6 +568,28 @@ void AAudioAudioPlayback::publish_error(AudioError error) noexcept
         return;
     }
     pending_error_.store(error, std::memory_order_release);
+}
+
+void AAudioAudioPlayback::report_fatal_rt(const StreamSlot& slot, AudioError error) noexcept
+{
+    // P1 C6（WP-B.3）：RT（data callback）兜底路径——只置原子标志，不做事件投递。
+    // 旧实现经 report_fatal_once → dispatch_event 在 RT 上拿 event_callback_mutex_
+    // 并同步调用回调（spdlog 锁/IO + asio::post 分配），违反 RT 契约。
+    // 投递留给 error callback 线程（report_fatal_once）或 stop() 的 pending_error
+    // 路径；**不在这里抢 fatal_reported_ 派发权**——否则 stop() 会因 claimed==false
+    // 跳过投递，一次物理错误的事件永久丢失。data callback 随后返回 STOP。
+    if (error == AudioError::None) {
+        return;
+    }
+    // 流归属边界与 report_fatal_once 相同：退役流的迟到兜底不得触碰新流状态。
+    if (slot.generation != live_generation_.load(std::memory_order_acquire)) {
+        stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    publish_error(error);
+    // 流已死（即将被 data callback STOP）：is_running 必须如实反映，
+    // 否则诊断/监督看到 Running 的假阳性，静默死流无法被兜底检测。
+    running_.store(false, std::memory_order_release);
 }
 
 void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError error) noexcept
@@ -580,7 +605,7 @@ void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError e
     // 指针在 close 之后可能被新流复用（ABA），不能当身份。
     if (slot.generation != live_generation_.load(std::memory_order_acquire)) {
         stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
-        // 本函数可由 data callback（RT 线程）调用，同步日志必须门控。
+        // 本函数由 error callback 线程调用（非 RT）；日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         log_debug_fmt("AAudio playback: dropped {} from retired stream generation {}",
             audio_error_name(error), slot.generation);
@@ -596,12 +621,13 @@ void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError e
     //
     // exchange 抢占派发权：stop() 侧也必须用 exchange。原先 stop() 用
     // load()+store(true)，那不是原子声明——两线程可以同时看到 false，于是一次
-    // 物理错误被投递两次，上层据此做两次恢复。
+    // 物理错误被投递两次，上层据此做两次恢复。RT 兜底（report_fatal_rt）不抢
+    // 派发权，只发布 pending_error_，由本路径或 stop() 完成投递。
     if (fatal_reported_.exchange(true, std::memory_order_acq_rel)) {
         return; // 另一路径已投递过本次错误
     }
-    // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）：本函数可由
-    // data callback 调用，fatal_reported_ 保证每条流至多投递一次。
+    // 本函数由 error callback 线程调用（非 RT）；fatal_reported_ 保证每条流至多
+    // 投递一次。日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_debug_fmt("AAudio playback: dispatching runtime error event: {} (generation {})",
         audio_error_name(error), slot.generation);
@@ -654,7 +680,8 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
             log_error("AAudio playback data callback exception");
 #endif
             std::ranges::fill(output, context->silence_byte);
-            self->report_fatal_once(*slot, AudioError::BackendFailed);
+            // P1 C6：RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
+            self->report_fatal_rt(*slot, AudioError::BackendFailed);
             return AAUDIO_CALLBACK_RESULT_STOP;
         }
     }
@@ -681,7 +708,8 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
             written_frames, num_frames);
 #endif
         std::ranges::fill(output, context->silence_byte);
-        self->report_fatal_once(*slot, AudioError::BackendFailed);
+        // P1 C6：RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
+        self->report_fatal_rt(*slot, AudioError::BackendFailed);
         return AAUDIO_CALLBACK_RESULT_STOP;
     }
 

@@ -34,9 +34,13 @@ PacketStoreInput make_input(std::uint16_t seq, std::span<const std::byte> payloa
     return input;
 }
 
+// P1 C6（WP-B.1）：pull 直拷调用方缓冲。本文件的用例串行运行（gtest 默认），
+// 共用一个帧上限大小的接收缓冲；payload 断言都对着它读。
+std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buf {};
+
 // 一个 push 的内容必须原样出现在 pull 的结果里——包括 raw/ext 双序号。
 void expect_same_packet(const PacketStoreInput& in, std::uint64_t expected_ext,
-    const aqua::net::StoredPacket& out)
+    const aqua::net::PacketStorePullResult& out, std::span<const std::byte> payload)
 {
     EXPECT_EQ(out.raw_sequence, in.raw_sequence);
     EXPECT_EQ(out.extended_sequence, expected_ext);
@@ -45,7 +49,8 @@ void expect_same_packet(const PacketStoreInput& in, std::uint64_t expected_ext,
     EXPECT_EQ(out.payload_type, in.payload_type);
     EXPECT_EQ(out.arrival_ns, in.arrival_ns);
     ASSERT_EQ(out.payload_size, in.payload.size());
-    EXPECT_TRUE(std::equal(in.payload.begin(), in.payload.end(), out.payload_storage.begin()));
+    ASSERT_EQ(out.copied_size, out.payload_size) << "缓冲足够时必须整包直拷";
+    EXPECT_TRUE(std::equal(in.payload.begin(), in.payload.end(), payload.begin()));
 }
 
 } // namespace
@@ -65,9 +70,9 @@ TEST(PacketStoreTest, PushThenPullReturnsTheSamePacket)
 
     EXPECT_EQ((*store)->push(make_input(7, payload)), PacketStorePushResult::Accepted);
 
-    const auto pulled = (*store)->pull(7);
+    const auto pulled = (*store)->pull(7, pull_buf);
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
-    expect_same_packet(make_input(7, payload), 7, pulled.packet);
+    expect_same_packet(make_input(7, payload), 7, pulled, pull_buf);
 }
 
 TEST(PacketStoreTest, PayloadGeometryIsValidatedPerPayloadType)
@@ -88,7 +93,7 @@ TEST(PacketStoreTest, PayloadGeometryIsValidatedPerPayloadType)
 
     // 合法的那一条仍然能取出来，说明前面几次拒绝没有污染槽。
     EXPECT_EQ((*store)->push(make_input(4, payload)), PacketStorePushResult::Accepted);
-    EXPECT_EQ((*store)->pull(4).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(4, pull_buf).kind, PacketStorePullKind::Packet);
 }
 
 TEST(PacketStoreTest, DuplicateIsReportedAndDeliveredOnce)
@@ -100,8 +105,8 @@ TEST(PacketStoreTest, DuplicateIsReportedAndDeliveredOnce)
     EXPECT_EQ((*store)->push(make_input(10, payload)), PacketStorePushResult::Accepted);
     EXPECT_EQ((*store)->push(make_input(10, payload)), PacketStorePushResult::Duplicate);
 
-    EXPECT_EQ((*store)->pull(10).kind, PacketStorePullKind::Packet);
-    EXPECT_EQ((*store)->pull(10).kind, PacketStorePullKind::Missing);
+    EXPECT_EQ((*store)->pull(10, pull_buf).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(10, pull_buf).kind, PacketStorePullKind::Missing);
 }
 
 // 首次 pull 之前按"已存跨度的 min/max"限制乱序，跨度达到 capacity 即拒收。
@@ -117,10 +122,10 @@ TEST(PacketStoreTest, PrePlayoutSpanIsBoundedByCapacity)
     EXPECT_EQ((*store)->push(make_input(4, payload)), PacketStorePushResult::OutOfWindow);
 
     // 从 0 开始按序取，能取到 0 和 3；1/2 是 Missing。
-    EXPECT_EQ((*store)->pull(0).kind, PacketStorePullKind::Packet);
-    EXPECT_EQ((*store)->pull(1).kind, PacketStorePullKind::Missing);
-    EXPECT_EQ((*store)->pull(2).kind, PacketStorePullKind::Missing);
-    EXPECT_EQ((*store)->pull(3).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(0, pull_buf).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(1, pull_buf).kind, PacketStorePullKind::Missing);
+    EXPECT_EQ((*store)->pull(2, pull_buf).kind, PacketStorePullKind::Missing);
+    EXPECT_EQ((*store)->pull(3, pull_buf).kind, PacketStorePullKind::Packet);
 }
 
 // 播放 floor 建立之后：低于 floor 是 Late，超出窗口是 OutOfWindow。
@@ -131,7 +136,7 @@ TEST(PacketStoreTest, FloorSeparatesLateFromOutOfWindow)
     const auto payload = make_payload(8, std::byte { 4 });
 
     ASSERT_EQ((*store)->push(make_input(20, payload)), PacketStorePushResult::Accepted);
-    ASSERT_EQ((*store)->pull(20).kind, PacketStorePullKind::Packet); // floor = 21
+    ASSERT_EQ((*store)->pull(20, pull_buf).kind, PacketStorePullKind::Packet); // floor = 21
 
     EXPECT_EQ((*store)->push(make_input(20, payload)), PacketStorePushResult::Late);
     EXPECT_EQ((*store)->push(make_input(21, payload)), PacketStorePushResult::Accepted);
@@ -151,9 +156,33 @@ TEST(PacketStoreTest, SameModuloSlotIsNotOverwrittenInsideTheWindow)
     EXPECT_EQ((*store)->push(make_input(4, payload)), PacketStorePushResult::OutOfWindow);
 
     // 取走 0（floor = 1）之后，0 已落后，槽可以回收给 4。
-    ASSERT_EQ((*store)->pull(0).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(0, pull_buf).kind, PacketStorePullKind::Packet);
     EXPECT_EQ((*store)->push(make_input(4, payload)), PacketStorePushResult::Accepted);
-    EXPECT_EQ((*store)->pull(4).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(4, pull_buf).kind, PacketStorePullKind::Packet);
+}
+
+// P1 C6（WP-B.1）：调用方缓冲装不下整个 payload 时整包不拷（copied_size=0，
+// 不写半包），但 C7 槽协议照常走完：floor 前进、槽释放、同模新包可被接受。
+TEST(PacketStoreTest, UndersizedOutBufferStillConsumesSlot)
+{
+    auto store = PacketStore::create(4);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(64, std::byte { 0x77 });
+    ASSERT_EQ((*store)->push(make_input(0, payload)), PacketStorePushResult::Accepted);
+
+    std::array<std::byte, 16> small {};
+    const auto pulled = (*store)->pull(0, small);
+    ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
+    EXPECT_EQ(pulled.payload_size, 64u);
+    EXPECT_EQ(pulled.copied_size, 0u) << "装不下整包就不拷，也不写半包";
+    EXPECT_EQ(pulled.extended_sequence, 0u);
+
+    // floor 已前进到 1：槽 0 已释放，同模的 seq 4 可被接受并完整取回。
+    EXPECT_EQ((*store)->push(make_input(4, payload)), PacketStorePushResult::Accepted);
+    const auto next = (*store)->pull(4, pull_buf);
+    ASSERT_EQ(next.kind, PacketStorePullKind::Packet);
+    EXPECT_EQ(next.copied_size, 64u);
+    EXPECT_TRUE(std::equal(payload.begin(), payload.end(), pull_buf.begin()));
 }
 
 // 16 位序号回绕：ext 必须跨过 65535 → 0 的边界，且 pull 按 ext 匹配。
@@ -167,19 +196,19 @@ TEST(PacketStoreTest, SequenceWrapsFromSixtyFiveThousandFiveHundredThirtyFive)
     ASSERT_EQ((*store)->push(make_input(65535, payload)), PacketStorePushResult::Accepted);
     ASSERT_EQ((*store)->push(make_input(0, payload)), PacketStorePushResult::Accepted);
 
-    const auto a = (*store)->pull(65534);
+    const auto a = (*store)->pull(65534, pull_buf);
     ASSERT_EQ(a.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(a.packet.extended_sequence, 65534u);
+    EXPECT_EQ(a.extended_sequence, 65534u);
 
-    const auto b = (*store)->pull(65535);
+    const auto b = (*store)->pull(65535, pull_buf);
     ASSERT_EQ(b.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(b.packet.extended_sequence, 65535u);
+    EXPECT_EQ(b.extended_sequence, 65535u);
 
     // 65535 的下一个是 65536，raw 是 0。
-    const auto c = (*store)->pull(65536);
+    const auto c = (*store)->pull(65536, pull_buf);
     ASSERT_EQ(c.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(c.packet.raw_sequence, 0u);
-    EXPECT_EQ(c.packet.extended_sequence, 65536u);
+    EXPECT_EQ(c.raw_sequence, 0u);
+    EXPECT_EQ(c.extended_sequence, 65536u);
 }
 
 // reset 显式开启新 epoch：旧的 floor 与扩展基准都不再影响新流。
@@ -190,14 +219,14 @@ TEST(PacketStoreTest, ResetStartsANewEpoch)
     const auto payload = make_payload(8, std::byte { 7 });
 
     ASSERT_EQ((*store)->push(make_input(100, payload)), PacketStorePushResult::Accepted);
-    ASSERT_EQ((*store)->pull(100).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(100, pull_buf).kind, PacketStorePullKind::Packet);
     EXPECT_EQ((*store)->push(make_input(50, payload)), PacketStorePushResult::Late);
 
     (*store)->reset();
 
     // floor 与 max 都清空：小序号重新可用。
     EXPECT_EQ((*store)->push(make_input(50, payload)), PacketStorePushResult::Accepted);
-    EXPECT_EQ((*store)->pull(50).kind, PacketStorePullKind::Packet);
+    EXPECT_EQ((*store)->pull(50, pull_buf).kind, PacketStorePullKind::Packet);
 }
 
 // 后退重锚：长停顿恢复后播放头领先于发送端，新到的包全是 Late。允许消费者把
@@ -209,17 +238,17 @@ TEST(PacketStoreTest, FloorCanMoveBackwardToRecoverFromALateBurst)
     const auto payload = make_payload(32, std::byte { 0x11 });
 
     ASSERT_EQ((*store)->push(make_input(0, payload)), PacketStorePushResult::Accepted);
-    ASSERT_EQ((*store)->pull(0).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(0, pull_buf).kind, PacketStorePullKind::Packet);
     ASSERT_EQ((*store)->push(make_input(2, payload)), PacketStorePushResult::Accepted);
-    ASSERT_EQ((*store)->pull(2).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(2, pull_buf).kind, PacketStorePullKind::Packet);
     // floor 现在是 3：seq 1 已经落在后面。
     EXPECT_EQ((*store)->push(make_input(1, payload)), PacketStorePushResult::Late);
 
     (*store)->reanchor_play_floor_to(1);
     EXPECT_EQ((*store)->push(make_input(1, payload)), PacketStorePushResult::Accepted);
-    const auto pulled = (*store)->pull(1);
+    const auto pulled = (*store)->pull(1, pull_buf);
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(pulled.packet.raw_sequence, 1);
+    EXPECT_EQ(pulled.raw_sequence, 1);
 }
 
 // first_available：最早实存可播包（只扫 Ready 槽），nullopt=无包；与 play_floor 解耦
@@ -242,7 +271,7 @@ TEST(PacketStoreTest, FirstAvailableScansReadySlots)
     EXPECT_EQ(*first, 5u);
 
     // 消费 5：最早变 7。
-    ASSERT_EQ((*store)->pull(5).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(5, pull_buf).kind, PacketStorePullKind::Packet);
     first = (*store)->first_available();
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(*first, 7u);
@@ -282,10 +311,10 @@ TEST(PacketStoreTest, MediaFrameStoredAndRetrieved)
     // media_frame=479（亚槽余数 479%96=95），frame_index=479/96=4。
     ASSERT_EQ((*store)->push_u64(4, 479, payload, aqua::net::kRtpPayloadTypePcm, 1, ext),
         PacketStorePushResult::Accepted);
-    const auto pulled = (*store)->pull(4);
+    const auto pulled = (*store)->pull(4, pull_buf);
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(pulled.packet.extended_sequence, 4u);
-    EXPECT_EQ(pulled.packet.media_frame, 479u) << "exact relative media 必须原样取出";
+    EXPECT_EQ(pulled.extended_sequence, 4u);
+    EXPECT_EQ(pulled.media_frame, 479u) << "exact relative media 必须原样取出";
 }
 
 // reset 必须清 media_frame，避免旧值污染 reset 后的 u16 路径包（media_frame 默认 0）。
@@ -300,9 +329,9 @@ TEST(PacketStoreTest, MediaFrameClearedOnReset)
     (*store)->reset();
     // reset 后走 u16 路径（media_sequence=nullopt，media_frame 默认 0）。
     ASSERT_EQ((*store)->push(make_input(4, payload), ext), PacketStorePushResult::Accepted);
-    const auto pulled = (*store)->pull(4);
+    const auto pulled = (*store)->pull(4, pull_buf);
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
-    EXPECT_EQ(pulled.packet.media_frame, 0u) << "reset 后 media_frame 不应残留旧值 479";
+    EXPECT_EQ(pulled.media_frame, 0u) << "reset 后 media_frame 不应残留旧值 479";
 }
 
 // P1.0a 诊断：media_frontier 只记已接受 u64 包的 exact media 前沿（单调）；
@@ -349,7 +378,7 @@ TEST(PacketStoreTest, FirstAvailableMediaReturnsEarliestReadyMediaFrame)
     ASSERT_TRUE((*store)->first_available_media().has_value());
     EXPECT_EQ(*(*store)->first_available_media(), 192u);
     // 消费 seq2 后最早变 seq4 → 479。
-    ASSERT_EQ((*store)->pull(2).kind, PacketStorePullKind::Packet);
+    ASSERT_EQ((*store)->pull(2, pull_buf).kind, PacketStorePullKind::Packet);
     EXPECT_EQ(*(*store)->first_available_media(), 479u);
     (*store)->reset();
     EXPECT_FALSE((*store)->first_available_media().has_value());

@@ -858,25 +858,40 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     const auto expected = clock_.sequence();
-    const auto pulled = store_->pull(expected);
+    // P1 C6（WP-B.1）：payload 一次 memcpy 直达 current_slot_（消除旧 8KB
+    // StoredPacket 中间结构的每调用清零 + 双拷贝）。Opus 路径解码后就地覆盖；
+    // payload 装不下 current_slot_ 时 store 整包不拷（copied_size=0），按几何
+    // 错误分类（WrongSize），槽协议照常推进 floor。
+    const auto pulled = store_->pull(expected,
+        std::span<std::byte>(current_slot_.data(), current_slot_.size()));
     switch (pulled.kind) {
     case net::PacketStorePullKind::Packet: {
         // P1.1a：喂包精确媒体起点 m（=media_frame，含亚槽余数）。media_frame==0 回退 k×F：
         // u16 legacy 路径 media_frame 默认 0（对齐网格）；u64 帧 0 的 m=0 也==k×F；
         // k>0 的 u64 包 media_frame≥F>0，故 0 唯一对应 u16/帧0，回退安全。
-        clock_.set_packet_start(pulled.packet.media_frame != 0
-            ? pulled.packet.media_frame
+        clock_.set_packet_start(pulled.media_frame != 0
+            ? pulled.media_frame
             : expected * frame_count_);
         const auto payload = std::span<const std::byte>(
-            pulled.packet.payload_storage.data(), pulled.packet.payload_size);
+            current_slot_.data(), pulled.copied_size);
         if (decoder_ != nullptr) {
             // 解码钩子：Opus 等压缩 payload 在这里解成 F 帧 PCM。
             // decode() 返回内部缓冲的 span（不分配），这里只做一次 memcpy。
+            if (pulled.copied_size != pulled.payload_size) {
+                // payload 超出槽缓冲（几何错误）：store 未拷贝，无法解码。
+                decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+                current_slot_kind_ = SlotKind::WrongSize;
+                return current_slot_kind_;
+            }
             const auto pcm = decoder_->decode(payload, frame_count_);
             if (pcm.size() == slot_bytes_) {
-                std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
+                // 直通型解码器（PCM/mock）返回 payload 自身——已在 current_slot_，
+                // 跳过自拷贝；Opus 返回内部缓冲，需要一次 memcpy。
+                if (pcm.data() != current_slot_.data()) {
+                    std::memcpy(current_slot_.data(), pcm.data(), slot_bytes_);
+                }
                 current_slot_valid_ = true;
-                current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+                current_slot_arrival_ns_ = pulled.arrival_ns;
 #if AQUA_CLIENT_RT_DEBUG_LOG
                 if (consecutive_plc_ != 0) {
                     log_debug_fmt("playout conceal end: expected={} run={} slots (decoded)",
@@ -891,10 +906,11 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_kind_ = SlotKind::WrongSize;
             return current_slot_kind_;
         }
-        if (payload.size() == slot_bytes_) {
-            std::memcpy(current_slot_.data(), payload.data(), slot_bytes_);
+        if (pulled.payload_size == slot_bytes_) {
+            // payload 已由 pull 直拷就位（copied_size == payload_size == slot_bytes_），
+            // 不再二次 memcpy。
             current_slot_valid_ = true;
-            current_slot_arrival_ns_ = pulled.packet.arrival_ns;
+            current_slot_arrival_ns_ = pulled.arrival_ns;
 #if AQUA_CLIENT_RT_DEBUG_LOG
             if (consecutive_plc_ != 0) {
                 log_debug_fmt("playout conceal end: expected={} run={} slots (pcm)",

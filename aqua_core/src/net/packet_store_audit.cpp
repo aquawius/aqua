@@ -43,7 +43,7 @@ bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
     // 洞里可能有更早的乱序包被 store 保存着：取到就计数，但不比较字节，
     // 因为到达时的原始字节已经不在手里了。
     while (expected_ < expected) {
-        const auto result = store_->pull(expected_);
+        const auto result = store_->pull(expected_, pull_buffer_);
         if (result.kind != PacketStorePullKind::Missing) {
             out_of_order_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -53,19 +53,22 @@ bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
         ++expected_;
     }
 
-    const auto result = store_->pull(expected_);
+    const auto result = store_->pull(expected_, pull_buffer_);
     ++expected_;
     if (result.kind == PacketStorePullKind::Missing) {
         holes_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
-    if (result.packet.extended_sequence != expected) {
+    if (result.extended_sequence != expected) {
         // store 交付的包序号与请求的不一致 —— 槽复用错误会以这个形式出现。
         mismatch_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (!payload_equal(result.packet.payload(), expected_payload)) {
+    // P1 C6：payload 已直拷 pull_buffer_（copied_size 字节）；装不下时 copied_size=0，
+    // 与期望 payload 的尺寸比较自然失败 → mismatch。
+    const std::span<const std::byte> pulled_payload(pull_buffer_.data(), result.copied_size);
+    if (!payload_equal(pulled_payload, expected_payload)) {
         mismatch_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }

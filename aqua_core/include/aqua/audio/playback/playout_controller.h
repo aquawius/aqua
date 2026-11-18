@@ -199,9 +199,11 @@ public:
         std::uint64_t now_ns = 0) noexcept;
 
     // 只读、不推进播放头（对账用）。消费者线程调用。
-    [[nodiscard]] net::PacketStorePullResult pull_sequence(std::uint64_t expected) noexcept
+    // P1 C6：payload 直拷 out_payload（瘦结果 + 元数据，不再按值携带 8KB）。
+    [[nodiscard]] net::PacketStorePullResult pull_sequence(std::uint64_t expected,
+        std::span<std::byte> out_payload) noexcept
     {
-        return store_->pull(expected);
+        return store_->pull(expected, out_payload);
     }
 
     // 新会话：清空所有状态。调用方保证双方静止。

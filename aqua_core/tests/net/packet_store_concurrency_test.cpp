@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -46,14 +47,17 @@ struct PayloadMismatch {
     std::atomic<std::uint64_t> first_sequence { 0 };
 };
 
-bool payload_matches(const aqua::net::StoredPacket& packet, std::uint64_t extended)
+// P1 C6：payload 由 pull 直拷消费者自己的缓冲；瘦结果只带元数据。
+bool payload_matches(const aqua::net::PacketStorePullResult& result,
+    std::span<const std::byte> payload, std::uint64_t extended)
 {
-    if (packet.extended_sequence != extended || packet.payload_size != kPayloadBytes) {
+    if (result.extended_sequence != extended || result.payload_size != kPayloadBytes
+        || result.copied_size != kPayloadBytes) {
         return false;
     }
     const auto expected = payload_for(extended);
     for (std::uint16_t i = 0; i < kPayloadBytes; ++i) {
-        if (packet.payload_storage[i] != expected[i]) {
+        if (payload[i] != expected[i]) {
             return false;
         }
     }
@@ -108,6 +112,8 @@ TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
     });
 
     std::thread consumer([&] {
+        // 消费者独占的接收缓冲（C6：pull 直拷这里，不再按值返回 8KB）。
+        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
         std::uint64_t expected = 0;
         while (expected < kTotal) {
             // 等 producer 至少领先 kLag 个，保证该序号已经发布。
@@ -116,9 +122,9 @@ TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
                 && !producer_done.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
             }
-            const auto result = store.pull(expected);
+            const auto result = store.pull(expected, buf);
             if (result.kind == PacketStorePullKind::Packet) {
-                if (!payload_matches(result.packet, expected)) {
+                if (!payload_matches(result, buf, expected)) {
                     record_mismatch(mismatch, expected);
                 }
             }
@@ -176,6 +182,7 @@ TEST(PacketStoreConcurrencyTest, ConcurrentAccessAcrossWrapKeepsPayloadsIntact)
     });
 
     std::thread consumer([&] {
+        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
         std::uint64_t expected = kBase;
         const auto last = kBase + kTotal;
         while (expected < last) {
@@ -183,9 +190,9 @@ TEST(PacketStoreConcurrencyTest, ConcurrentAccessAcrossWrapKeepsPayloadsIntact)
                 && !producer_done.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
             }
-            const auto result = store.pull(expected);
+            const auto result = store.pull(expected, buf);
             if (result.kind == PacketStorePullKind::Packet) {
-                if (!payload_matches(result.packet, expected)) {
+                if (!payload_matches(result, buf, expected)) {
                     record_mismatch(mismatch, expected);
                 }
             }
@@ -233,11 +240,12 @@ TEST(PacketStoreConcurrencyTest, FastConsumerSeesOnlyConsistentPackets)
     });
 
     std::thread consumer([&] {
+        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
         std::uint64_t expected = 0;
         while (expected < kTotal) {
-            const auto result = store.pull(expected);
+            const auto result = store.pull(expected, buf);
             if (result.kind == PacketStorePullKind::Packet) {
-                if (!payload_matches(result.packet, expected)) {
+                if (!payload_matches(result, buf, expected)) {
                     record_mismatch(mismatch, expected);
                 }
                 delivered.fetch_add(1, std::memory_order_relaxed);

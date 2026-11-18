@@ -44,7 +44,9 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     }
     actuator_.set_config(config_.actuator);
     actuator_.reset();
-    resampler_.reset(config_.channels);
+    // P1 C6（WP-B.2）：configure 期（控制线程）按最坏界预分配重采样器内部缓冲，
+    // RT 路径（push/pull、no_content 切换的 reset）此后永不分配。内部含 reset。
+    resampler_.configure(config_.channels, config_.max_frames, config_.actuator.max_ratio);
     last_pull_ = std::chrono::steady_clock::time_point { };
     accum_ = 0.0;
     last_ratio_ = 1.0;

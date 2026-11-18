@@ -19,6 +19,7 @@
 
 #include "aqua/net/packet_store.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -86,6 +87,9 @@ private:
         std::span<const std::byte> expected_payload, std::uint8_t expected_payload_type) noexcept;
 
     std::unique_ptr<PacketStore> store_;
+    // P1 C6：pull 直拷调用方缓冲。对账用的 8KB 接收缓冲是对象成员（create() 时
+    // 一次性堆分配），不在每次 pull 的栈上清零；observe 单线程串行使用。
+    std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buffer_ {};
     // 单生产者私有状态：期望的下一个序号，以及是否已建立。
     std::uint64_t expected_ = 0;
     bool have_expected_ = false;

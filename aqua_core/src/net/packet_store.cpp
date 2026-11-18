@@ -1,6 +1,7 @@
 #include "aqua/net/packet_store.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <new>
 
@@ -215,20 +216,26 @@ PacketStorePushResult PacketStore::push_u64(std::uint64_t media_sequence,
 }
 
 PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
-    PacketStorePullKind kind) const noexcept
+    std::span<std::byte> out_payload) const noexcept
 {
+    // P1 C6（WP-B.1）：瘦结果 + payload 直拷调用方缓冲。不再构造 8KB 中间结构
+    //（旧实现每次 pull 值初始化清零 8KB，命中再双拷贝）。
     PacketStorePullResult result;
-    result.kind = kind;
-    result.packet.raw_sequence = slot.raw_sequence;
-    result.packet.extended_sequence = slot.extended_sequence;
-    result.packet.media_frame = slot.media_frame;
-    result.packet.timestamp = slot.timestamp;
-    result.packet.ssrc = slot.ssrc;
-    result.packet.payload_type = slot.payload_type;
-    result.packet.arrival_ns = slot.arrival_ns;
-    result.packet.payload_size = slot.payload_size;
-    std::copy_n(slot.payload.begin(), slot.payload_size,
-        result.packet.payload_storage.begin());
+    result.kind = PacketStorePullKind::Packet;
+    result.raw_sequence = slot.raw_sequence;
+    result.extended_sequence = slot.extended_sequence;
+    result.media_frame = slot.media_frame;
+    result.timestamp = slot.timestamp;
+    result.ssrc = slot.ssrc;
+    result.payload_type = slot.payload_type;
+    result.arrival_ns = slot.arrival_ns;
+    result.payload_size = slot.payload_size;
+    // 调用方缓冲装不下整个 payload：整包不拷（copied_size=0），由调用方按几何
+    // 错误分类。槽协议（floor 前进 + 释放）在 pull 里照常走完，不受影响。
+    if (static_cast<std::size_t>(slot.payload_size) <= out_payload.size()) {
+        std::memcpy(out_payload.data(), slot.payload.data(), slot.payload_size);
+        result.copied_size = slot.payload_size;
+    }
     return result;
 }
 
@@ -250,8 +257,10 @@ void PacketStore::advance_play_floor(std::uint64_t expected_sequence) noexcept
     }
 }
 
-PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence) noexcept
+PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
+    std::span<std::byte> out_payload) noexcept
 {
+    // 瘦结果（kind + 元数据）：Missing 路径不再零初始化 8KB 中间结构。
     PacketStorePullResult result;
     const bool have_floor = have_play_floor_.load(std::memory_order_acquire);
     const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
@@ -264,7 +273,10 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence) noexcep
     if (slot.state.compare_exchange_strong(state, SlotState::Reading,
             std::memory_order_acquire, std::memory_order_relaxed)) {
         if (slot.extended_sequence == expected_sequence) {
-            result = copy_packet(slot, PacketStorePullKind::Packet);
+            // C7 槽协议：CAS 占 Reading → 直拷调用方缓冲 → advance_play_floor →
+            // Empty。拷贝完成前 floor 不前进、槽不释放；生产者期间见 Reading
+            // 返回 SlotConflict（丢重复包）。零拷贝改造只缩短 Reading 窗口。
+            result = copy_packet(slot, out_payload);
             // Keep Reading ownership until the new floor is visible. A producer
             // cannot reclaim/rewrite this slot between packet copy and floor.
             advance_play_floor(expected_sequence);
