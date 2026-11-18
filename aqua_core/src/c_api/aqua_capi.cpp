@@ -12,6 +12,7 @@
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -114,31 +115,42 @@ struct aqua_client {
     asio::io_context ioc;
     aqua::runtime::ClientRuntimeConfig config;
     std::unique_ptr<aqua::runtime::ClientRuntime> runtime;
+    // 线程声明顺序 = 析构逆序 join：control_thread / io_thread 都先于 runtime
+    // 析构（控制线程的 poll_control / 唤醒等待不会触碰已销毁对象）。
     std::jthread io_thread;
+    std::jthread control_thread;
 
     explicit aqua_client(aqua::runtime::ClientRuntimeConfig cfg)
         : config(std::move(cfg))
     {
     }
 
-    // CLI control timer 的等价物：500ms 监督 tick（playback_switching_design.md §6）：
+    // 网络线程：只驱动 ioc（recv/push strand + heartbeat/tx 泵 + resync ioc
+    // 任务）。C5（C-2b）：监督 tick 与设备事务已搬 control_thread，ioc 不再
+    // 承载 poll_control——设备枚举/切换的数百 ms 阻塞不会卡住收包与心跳 ACK。
+    void io_main()
+    {
+        ioc.run();
+    }
+
+    // CLI control jthread 的等价物（client_main.cpp 同构）：500ms 监督 tick
+    // （playback_switching_design.md §6）+ 设备事件 condvar 即时唤醒：
     //   RuntimeState::Degraded（网络/控制面）→ stop()   [含 proto keepalive 判死]
     //   PlaybackState::Fatal → stop()                    [链耗尽]
     //   heartbeat_failed → 不动作（与 Degraded 同 tick 锁存；UDP 路径死亡与控制面
     //     死亡都经 handler 置 Degraded，本监督只看 Degraded）
-    //   Switching / 设备错误 → 不动作（错误驱动的恢复在下方先执行）
-    // 运行在 io_thread 上（唯一 ioc.run() 调用者）。
-    void supervision_main()
+    //   Switching / 设备错误 → 不动作（错误驱动的恢复在 poll_control 内先执行）
+    // 等待分片 ≤50ms：stop 请求至多晚一个分片被观察到；设备错误/快照通知
+    // 经 wait_control_wake 立即唤醒（恢复延迟不等 500ms tick）。
+    void control_main(std::stop_token st)
     {
-        auto timer = std::make_shared<asio::steady_timer>(ioc);
-        std::function<void(const asio::error_code&)> tick;
-        tick = [this, timer, &tick](const asio::error_code& ec) {
-            if (ec) {
-                return;
-            }
-            // 错误驱动的播放恢复 + 默认设备跟随 + 终态裁决（单实现见
-            // ClientRuntime::poll_control；Android 设备跟随为 no-op，
-            // 由 notify_devices_changed 推送驱动）。
+        const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+        // poll + 终态裁决：周期 tick 与事件唤醒两分支共用。
+        // 返回 false = 观察到终态（已 stop runtime + ioc，线程应退出）。
+        const auto poll_once = [this]() -> bool {
+            // 错误驱动的播放恢复 + 默认设备跟随 + 到期设备快照决策 + 终态
+            // 裁决（单实现见 ClientRuntime::poll_control；Android 设备跟随
+            // 为 no-op，由 notify_devices_changed 推送驱动）。
             const auto verdict = runtime->poll_control();
             if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
                 const auto snapshot = runtime->take_diagnostics_snapshot();
@@ -147,13 +159,35 @@ struct aqua_client {
                     aqua::audio::playback_state_name(snapshot.playback_state));
                 runtime->stop();
                 ioc.stop();
+                return false;
+            }
+            return true;
+        };
+        auto next = std::chrono::steady_clock::now() + period;
+        while (!st.stop_requested()) {
+            const auto remaining = next - std::chrono::steady_clock::now();
+            auto shard = std::min<std::chrono::milliseconds>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(remaining),
+                std::chrono::milliseconds { 50 });
+            if (shard < std::chrono::milliseconds { 0 }) {
+                shard = std::chrono::milliseconds { 0 };
+            }
+            const bool event = runtime->wait_control_wake(shard);
+            if (st.stop_requested()) {
                 return;
             }
-            timer->expires_after(aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL);
-            timer->async_wait(tick);
-        };
-        tick(asio::error_code { });
-        ioc.run();
+            if (std::chrono::steady_clock::now() >= next) {
+                next = std::chrono::steady_clock::now() + period;
+                if (!poll_once()) {
+                    return;
+                }
+            } else if (event) {
+                // 事件即时路径：不重置周期锚点，500ms tick 节奏不变。
+                if (!poll_once()) {
+                    return;
+                }
+            }
+        }
     }
 };
 
@@ -276,11 +310,11 @@ int aqua_client_start(aqua_client_t* client)
         if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
             return AQUA_ERR_INVALID_ARGUMENT;
         }
-        // 单飞语义（见头文件契约）：已有监督线程在跑时拒绝二次启动。
+        // 单飞语义（见头文件契约）：已有监督/网络线程在跑时拒绝二次启动。
         // 正常路径下 runtime 的 Created→Starting CAS 已保证二次 start() 恒失败，
         // 这里是纵深防御——一旦 joinable 线程被 move-assign 覆盖就是 std::terminate，
         // 无恢复余地，必须在赋值前拦截。
-        if (client->io_thread.joinable()) {
+        if (client->io_thread.joinable() || client->control_thread.joinable()) {
             aqua::log_error("capi: client start rejected: supervision thread already running");
             return AQUA_ERR_INVALID_ARGUMENT;
         }
@@ -291,15 +325,33 @@ int aqua_client_start(aqua_client_t* client)
 
         try {
             client->io_thread = std::jthread([client](std::stop_token st) {
-                // stop 请求 → ioc.stop()：supervision_main 阻塞在 ioc.run()，不打断则
+                // stop 请求 → ioc.stop()：io_main 阻塞在 ioc.run()，不打断则
                 // jthread 析构的 auto-join 会挂死。ioc 声明在 io_thread 之前，析构安全。
                 std::stop_callback cb(st, [client] { client->ioc.stop(); });
-                client->supervision_main();
+                client->io_main();
             });
         } catch (...) {
             // 线程创建失败：runtime 已 Running 但无人驱动 io_context（heartbeat 定时器
             // 不会走）。按失败处理，回滚到 Stopped。
             client->runtime->stop();
+            return AQUA_ERR_START_FAILED;
+        }
+        try {
+            // 监督/设备事务专用控制线程（C5：poll_control 离开 ioc）。
+            // stop 请求由 control_main 的分片等待（≤50ms）自行观察，无需
+            // stop_callback 打断；终态路径自己 stop runtime + ioc。
+            client->control_thread = std::jthread([client](std::stop_token st) {
+                client->control_main(st);
+            });
+        } catch (...) {
+            // 控制线程创建失败：回滚 runtime 与已启动的网络线程（ioc.stop 让
+            // io_main 返回；join 收拢线程后再报错，不留半活会话）。
+            client->runtime->stop();
+            client->ioc.stop();
+            client->io_thread.request_stop();
+            if (client->io_thread.joinable()) {
+                client->io_thread.join();
+            }
             return AQUA_ERR_START_FAILED;
         }
         return AQUA_OK;
@@ -317,6 +369,14 @@ int aqua_client_stop(aqua_client_t* client)
     try {
         client->runtime->stop();
         client->ioc.stop();
+        // 先收控制线程再收网络线程：控制线程可能正阻塞在一次设备事务里
+        // （runtime->stop 已与其 lifecycle_mutex_ 串行），分片等待保证
+        // request_stop 至多晚 50ms 被观察到；两者都 join 完才允许 destroy
+        // 释放 runtime（成员声明顺序亦保证析构路径同序）。
+        client->control_thread.request_stop();
+        if (client->control_thread.joinable()) {
+            client->control_thread.join();
+        }
         client->io_thread.request_stop();
         if (client->io_thread.joinable()) {
             client->io_thread.join();

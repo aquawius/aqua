@@ -102,7 +102,6 @@ namespace {
 ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& config)
     : config_(config)
     , ioc_(ioc)
-    , device_event_timer_(ioc)
     , control_()
     , udp_(ioc)
     , callback_gate_(std::make_shared<CallbackGate>(this))
@@ -481,8 +480,8 @@ void ClientRuntime::stop() noexcept
     // ---- 先停 keepalive 探活，且**不能持 lifecycle_mutex_** ----
     // control_.stop_keepalive() 会 join ping 线程；而 ping 线程的失败回调经
     // callback_gate_ 投递（gate->invoke 要拿 gate.mutex）。与此同时 ioc 线程可能
-    // 正持 gate.mutex 等 lifecycle_mutex_（service_devices_changed /
-    // service_playback_recovery 都要这把锁）。于是：
+    // 正持 gate.mutex 等 lifecycle_mutex_（resync ioc 任务的 gate->invoke 要这把锁；
+    // GUI 的 control==ioc，poll_control 的设备事务同样经 ioc）。于是：
     //     stop 线程 持 lifecycle_mutex_ → 等 ping 线程
     //     ping 线程              → 等 gate.mutex
     //     ioc 线程 持 gate.mutex → 等 lifecycle_mutex_
@@ -514,23 +513,11 @@ void ClientRuntime::stop_locked() noexcept
     // 与"start 刚失败"的瞬间重合。
     control_.stop_keepalive();
 
-    // 取消设备事件合并窗口（挂起的 handler 以 operation_aborted 返回，不决策）。
-    // post 可能抛 std::bad_alloc；本函数是 noexcept，未捕获会直接 terminate
-    // （对称 server_runtime 的同构写法）。派发失败只意味着定时器随 ioc 停止，
-    // 不影响 teardown 正确性。
-    try {
-        asio::post(ioc_, [gate = callback_gate_]() noexcept {
-            gate->invoke([](ClientRuntime& owner) noexcept {
-                owner.device_event_timer_.cancel();
-                owner.device_event_pending_ = false;
-            });
-        });
-    } catch (const std::exception& e) {
-        log_debug_fmt("ClientRuntime: failed to cancel device event window: {}",
-            format_exception_message(e));
-    } catch (...) {
-        log_debug("ClientRuntime: failed to cancel device event window");
-    }
+    // 取消设备事件合并窗口（C5：窗口已不在 ioc 上，直接清挂起快照即可，
+    // 无需 post；对称旧 device_event_timer_.cancel() 的"不决策"语义）。
+    // 锁序：lifecycle_mutex_ → device_events_ 内部 mutex；反向不存在
+    // （record/take_due 的临界区不取 lifecycle_mutex_，决策在锁外）。
+    device_events_.cancel();
 
     if (playback_) {
         log_debug("ClientRuntime stopping playback backend");
@@ -977,29 +964,30 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
         return;
     }
 
-    // 设备类错误（拔出/不可用/消失）：置标志并立即把派发请求 post 到 ioc
-    // （§7：本回调运行在 backend event 线程，restart 的 stop/join/start
-    // 不得在此执行；不等待控制线程的下一个 500ms tick——检测延迟是设备
-    // 切换静音期的大头）。派发经 callback_gate_（析构时 detach），ioc 上
-    // 残留的任务不会触碰已销毁的 runtime；service_playback_recovery 在
-    // ioc 线程就地执行 restart 事务（stop+start，JB 不清空 = 结转）。
+    // 设备类错误（拔出/不可用/消失）：置标志并立即唤醒控制线程（C5：恢复
+    // 派发不再 post 到网络 ioc——restart 的 stop/join/start 是数百 ms 的阻塞
+    // 事务，不得卡住收包/心跳）。§7：本回调运行在 backend event 线程，事务
+    // 不得在此执行；condvar 即时唤醒保住恢复延迟（不等待控制线程的下一个
+    // 500ms tick——检测延迟是设备切换静音期的大头），service_playback_recovery
+    // 由控制线程在 poll_control 内就地执行（stop+start，JB 不清空 = 结转）。
+    // 唤醒经 callback_gate_（析构时 detach），runtime 销毁后的残留通知是
+    // no-op，不会触碰已销毁对象。
     if (event.is_device_loss()) {
         playback_device_error_pending_.store(true, std::memory_order_release);
         log_warn_fmt("client runtime: device error {}, recovery dispatching",
             audio::audio_error_name(error));
-        // post 可能抛 std::bad_alloc；本回调签名是 noexcept，未捕获会 terminate。
-        // 派发失败时保留待处理标志，由 supervision tick（500ms）兜底恢复。
+        // gate->invoke 与 wake_control 均 noexcept；try/catch 是纵深防御
+        // （本回调签名是 noexcept，任何逃逸都会 terminate）。派发失败时保留
+        // 待处理标志，由 supervision tick（500ms）兜底恢复。
         try {
-            asio::post(ioc_, [gate = callback_gate_]() noexcept {
-                gate->invoke([](ClientRuntime& owner) noexcept {
-                    owner.service_playback_recovery();
-                });
+            callback_gate_->invoke([](ClientRuntime& owner) noexcept {
+                owner.wake_control();
             });
         } catch (const std::exception& e) {
-            log_warn_fmt("client runtime: playback recovery dispatch failed, falling back to supervision tick: {}",
+            log_warn_fmt("client runtime: playback recovery wake failed, falling back to supervision tick: {}",
                 format_exception_message(e));
         } catch (...) {
-            log_warn("client runtime: playback recovery dispatch failed, falling back to supervision tick");
+            log_warn("client runtime: playback recovery wake failed, falling back to supervision tick");
         }
         return;
     }
@@ -1230,6 +1218,12 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     service_playback_recovery();
     service_playback_resync();
     service_default_device_follow();
+    // 设备快照合并窗口到期决策（C5：notify_devices_changed 任意线程记录 +
+    // 唤醒，替代旧 ioc steady_timer；到期只决策一次，最新快照胜出）。
+    // 快照在 device_events_ 锁内 move 出来，决策（lifecycle_mutex_）在锁外。
+    if (auto due_ids = device_events_.take_due()) {
+        service_devices_changed(std::move(*due_ids));
+    }
     // 设备切换事务可能改变 callback 几何：用实际值校正几何地板。
     sync_geometric_floor();
     if (state_.load(std::memory_order_acquire) == RuntimeState::Degraded) {
@@ -1241,50 +1235,47 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     return ControlPoll::Continue;
 }
 
+void ClientRuntime::wake_control() noexcept
+{
+    {
+        std::lock_guard lock(control_wake_mutex_);
+        control_wake_flag_ = true;
+    }
+    control_wake_cv_.notify_one();
+}
+
+bool ClientRuntime::wait_control_wake(std::chrono::milliseconds timeout) noexcept
+{
+    std::unique_lock lock(control_wake_mutex_);
+    const bool woke = control_wake_cv_.wait_for(lock, timeout,
+        [this] { return control_wake_flag_; });
+    control_wake_flag_ = false;
+    return woke;
+}
+
 void ClientRuntime::notify_devices_changed(
     std::vector<audio::AudioDeviceId> present_ids) noexcept
 {
-    // 任意线程可调用（Kotlin lifecycle executor / 平台回调线程）：合并去抖
-    // 与决策都在 ioc 线程，经 callback_gate_ 保活（析构 detach 后残留任务
-    // 不触碰 runtime）。post 可能抛 std::bad_alloc；本函数是 noexcept，
-    // 未捕获会 terminate。派发失败时丢弃该份快照——设备快照是幂等的，
-    // 后续事件或 FollowSystem 轮询会重新覆盖。
-    try {
-        asio::post(ioc_,
-            [gate = callback_gate_, ids = std::move(present_ids)]() mutable noexcept {
-                gate->invoke([&ids, gate](ClientRuntime& owner) noexcept {
-                    // 1s 合并窗口（ioc 线程串行）：窗口内最新快照覆盖，到期只
-                    // 决策一次（蓝牙连接风暴常伴随多次 add/remove）。
-                    owner.pending_device_ids_ = std::move(ids);
-                    if (owner.device_event_pending_) {
-                        return;
-                    }
-                    owner.device_event_pending_ = true;
-                    owner.device_event_timer_.expires_after(kDeviceEventMergeWindow);
-                    owner.device_event_timer_.async_wait(
-                        [gate](const asio::error_code& ec) noexcept {
-                            if (ec) {
-                                return; // 窗口被取消（stop 路径）：不决策
-                            }
-                            gate->invoke([](ClientRuntime& owner) noexcept {
-                                owner.service_devices_changed();
-                            });
-                        });
-                });
-            });
-    } catch (const std::exception& e) {
-        log_warn_fmt("client runtime: device event dispatch failed, snapshot dropped: {}",
-            format_exception_message(e));
-    } catch (...) {
-        log_warn("client runtime: device event dispatch failed, snapshot dropped");
-    }
+    // 任意线程可调用（Kotlin lifecycle executor / 平台回调线程 / GUI 枚举
+    // 线程）：这里只记录快照 + 合并窗口 deadline 并唤醒控制线程，不做设备
+    // 事务（C5：决策在控制线程 poll_control 到期执行，网络 ioc 不再承载
+    // 设备切换）。首份通知钉死 1s deadline，窗口内后续通知只覆盖快照、
+    // 不重置 deadline（蓝牙连接风暴合并，到期只决策一次）。
+    // 经 callback_gate_ 保活（析构 detach 后残留通知是 no-op，不触碰已销毁
+    // runtime）；gate->invoke 内部兜住异常。派发失败时丢弃该份快照——设备
+    // 快照是幂等的，后续事件或 FollowSystem 轮询会重新覆盖。
+    callback_gate_->invoke(
+        [ids = std::move(present_ids)](ClientRuntime& owner) mutable noexcept {
+            owner.device_events_.record(std::move(ids));
+            owner.wake_control();
+        });
 }
 
-void ClientRuntime::service_devices_changed() noexcept
+void ClientRuntime::service_devices_changed(
+    std::vector<audio::AudioDeviceId> present_ids) noexcept
 {
-    device_event_pending_ = false;
     std::lock_guard lock(lifecycle_mutex_);
-    // 非运行期不决策（快照留在 pending_device_ids_；下一份事件重新进入窗口）。
+    // 非运行期不决策（快照已被 take_due 消费；下一份事件重新进入窗口）。
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
         return;
     }
@@ -1294,7 +1285,7 @@ void ClientRuntime::service_devices_changed() noexcept
     // 路由决策全部在 PlaybackManager（跟随 / eager 回退 / 自动切回）。
     // 触发了事务则吸收可能待处理的设备错误标志：notify 驱动的 eager
     // restart 与错误驱动恢复处理的是同一次设备消失，避免双重 restart。
-    if (playback_->on_devices_changed(pending_device_ids_)) {
+    if (playback_->on_devices_changed(present_ids)) {
         playback_device_error_pending_.store(false, std::memory_order_release);
         // 事务完成且仍在运行 = 设备错误已被此次切换处理完毕：清零锁存
         // （epoch 递增通知轮询方）。否则"设备已断开"会作为残值永久挂在

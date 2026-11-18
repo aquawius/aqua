@@ -14,9 +14,9 @@
 //   - 只暴露 opaque handle 与纯 C 类型，不泄漏 C++ STL 类型；
 //   - 业务全部由 aqua::runtime::ClientRuntime 实现，本 API 是薄 wrapper，
 //     不是第二个 runtime；
-//   - 监督逻辑（CLI control timer 的等价物：Degraded → stop；
+//   - 监督逻辑（CLI control jthread 的等价物：Degraded → stop；
 //     UDP 路径死亡与控制面死亡都致命，经 handler 置 Degraded）
-//     由内部 IO 线程执行，与 aqua_client_cli 语义一致。
+//     由内部专用控制线程执行（C5：不在网络 IO 线程上），与 aqua_client_cli 语义一致。
 //
 // 生命周期（一次性，与 ClientRuntime 相同）：
 //   aqua_client_create -> (Created)
@@ -27,9 +27,9 @@
 // 线程约定：
 //   - create/start/stop/destroy 必须由同一个控制线程按序调用（同 ClientRuntime）；
 //   - 查询类 API（get_state/get_diagnostics/get_audio_format/version）线程安全，
-//     可被任意线程轮询（Android 侧 500ms 轮询模型；core 内部 io_context 的
+//     可被任意线程轮询（Android 侧 500ms 轮询模型；core 内部专用控制线程的
 //     监督 tick 同为 500ms，见 RUNTIME_CONTROL_POLL_INTERVAL）；
-//   - start() 内部会拉起 IO/监督线程；stop()/destroy() 会停止并 join 它。
+//   - start() 内部会拉起 IO 线程与监督控制线程；stop()/destroy() 会停止并 join 它们。
 
 #include <stdint.h>
 
@@ -547,7 +547,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config);
 // 已停止的 handle 重调返回 AQUA_ERR_START_FAILED（runtime 一次性，不可复用）。
 int aqua_client_start(aqua_client_t* client);
 
-// 停止（幂等）：停止 runtime、关闭控制连接、join IO 线程。
+// 停止（幂等）：停止 runtime、关闭控制连接、join IO/监督控制线程。
 int aqua_client_stop(aqua_client_t* client);
 
 // 销毁并释放 handle（含隐式 stop）。传 NULL 安全。

@@ -34,6 +34,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -164,6 +165,56 @@ struct ClientRuntimeConfig {
 // （AGENT.md §8：CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
 
+// 设备事件合并窗口（C5：设备事务离开网络 ioc，替代旧 asio steady_timer 合并）。
+// notify_devices_changed 在任意线程 record 快照：**首份通知钉死 1s deadline**，
+// 窗口内后续通知只覆盖快照、不重置 deadline（蓝牙连接风暴常伴随多次 add/remove，
+// 到期只决策一次，最新快照胜出）。控制线程在 poll_control 里 take_due 统一消费。
+// 跨线程状态全部由 mutex_ 守护；临界区只有快照 move 与标量读写，不做设备事务。
+// now 参数缺省取真实 steady_clock，测试可注入假时钟确定性覆盖合并时序。
+class DeviceEventMergeWindow {
+public:
+    // 合并窗口时长（playback_switching_design.md §5：1s，最新快照胜出）。
+    static constexpr auto kDeviceEventMergeWindow = std::chrono::seconds(1);
+
+    void record(std::vector<audio::AudioDeviceId> present_ids,
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
+    {
+        std::lock_guard lock(mutex_);
+        pending_ids_ = std::move(present_ids);
+        if (!pending_) {
+            pending_ = true;
+            deadline_ = now + kDeviceEventMergeWindow;
+        }
+    }
+
+    // 到期消费：返回最新快照并清空 pending（一次性决策）；未到期/无事件返回
+    // nullopt。空 vector 是合法快照（设备全空），与"无事件"（nullopt）可区分。
+    [[nodiscard]] std::optional<std::vector<audio::AudioDeviceId>> take_due(
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
+    {
+        std::lock_guard lock(mutex_);
+        if (!pending_ || now < deadline_) {
+            return std::nullopt;
+        }
+        pending_ = false;
+        return std::optional<std::vector<audio::AudioDeviceId>>(std::move(pending_ids_));
+    }
+
+    // stop 路径取消挂起窗口（对称旧 device_event_timer_.cancel()）：不决策。
+    void cancel() noexcept
+    {
+        std::lock_guard lock(mutex_);
+        pending_ = false;
+        pending_ids_.clear();
+    }
+
+private:
+    std::mutex mutex_;
+    bool pending_ = false;
+    std::vector<audio::AudioDeviceId> pending_ids_;
+    std::chrono::steady_clock::time_point deadline_ { };
+};
+
 class ClientRuntime final {
 public:
     ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& config);
@@ -240,13 +291,13 @@ public:
         return playback_ != nullptr ? playback_->state() : audio::PlaybackState::Inactive;
     }
 
-    // 错误驱动的播放恢复：由 on_playback_event 即时 post 到 ioc 执行
-    // （supervision tick 每 500ms 轮询兜底——两者都消费同一设备错误标志，
-    // 双检查保证只执行一次）。观察标志并执行 PlaybackManager 的
-    // restart_on_error 事务（路由模式推导目标 + fallback 链 + 重试上限；
-    // playback_switching_design.md §5/§6）。事务在 ioc 线程就地执行
-    // （stop+start，JB 不清空 = 结转），阻塞窗口内 heartbeat 定时器延迟一拍
-    // （1s 间隔 / 5s 超时，无害）。链耗尽 → PlaybackState=Fatal，
+    // 错误驱动的播放恢复：由 on_playback_event 置设备错误标志 + wake_control()
+    // 即时唤醒控制线程，在 poll_control 内执行（supervision tick 每 500ms 轮询
+    // 兜底——两者都消费同一设备错误标志，双检查保证只执行一次）。观察标志并
+    // 执行 PlaybackManager 的 restart_on_error 事务（路由模式推导目标 +
+    // fallback 链 + 重试上限；playback_switching_design.md §5/§6）。事务在
+    // **控制线程**就地执行（C5：不再 post 到网络 ioc；stop+start，JB 不清空
+    // = 结转），收包/心跳不受设备事务阻塞。链耗尽 → PlaybackState=Fatal，
     // supervision 随后按 Fatal 终止整个 runtime。链耗尽但可回滚重试 →
     // RetryPending（C5 / D2 tick pacing）：本方法不 sleep、不清错误，重试由
     // PlaybackManager::tick（service_default_device_follow，同一把
@@ -258,8 +309,10 @@ public:
     // playout_store_->resync_pending()；置位则 post 一个 ioc 任务执行 reset+restart。
     // **reset 不在 pull 线程**：任务在单 ioc.run() 线程与 push（UDP strand）串行 → push
     // 静止；playback_->stop() join 音频回调 → pull 静止；双方静止后 service_resync()
-    // →Prebuffer，再 restart()。c_api/GUI control==ioc（任务排在 poll_control 之后，
-    // 异步不死锁）；CLI control≠ioc（任务在 ioc 线程，lifecycle_mutex_ 串行播放操作）。
+    // →Prebuffer，再 restart()。CLI/C API control≠ioc（任务在 ioc 线程，
+    // lifecycle_mutex_ 串行播放操作）；GUI control==ioc（任务排在 poll_control 之后，
+    // 异步不死锁）。**本方法有意保留 ioc post**（C-2b 范围锁定）：单 ioc 线程与
+    // push 串行是 push 静止的前提，搬离需 PushGate（WP-F）。
     void service_playback_resync() noexcept;
 
     // 系统默认设备变化跟随（FollowSystem 模式）：由 supervision tick 每
@@ -271,21 +324,35 @@ public:
     // （notify_devices_changed，playback_switching_design.md §5）。
     void service_default_device_follow() noexcept;
 
-    // 监督轮询单实现（CLI control timer 与 C API supervision_main 共用，
-    // 逐行同构的重复逻辑收敛于此）：依次执行错误驱动恢复 + 默认设备跟随，
-    // 然后给出终态裁决。Continue = 无事；StopDegraded = 网络/控制面死亡；
-    // StopFatal = 播放链耗尽。本函数只裁决不 stop（各前端停自己的 io_context）。
+    // 监督轮询单实现（CLI / C API 的专用控制 jthread 与 GUI tick 共用，
+    // 逐行同构的重复逻辑收敛于此）：依次执行错误驱动恢复 + resync 检查 +
+    // 默认设备跟随 + 到期设备快照决策，然后给出终态裁决。Continue = 无事；
+    // StopDegraded = 网络/控制面死亡；StopFatal = 播放链耗尽。
+    // 本函数只裁决不 stop（各前端停自己的 io_context）。
     enum class ControlPoll : std::uint8_t { Continue = 0,
         StopDegraded,
         StopFatal };
     ControlPoll poll_control() noexcept;
 
+    // ---- 控制线程唤醒（C5：设备事务离开网络 ioc 的即时性保障）----
+    // 设备错误回调 / 设备快照通知运行在 backend/平台线程，只置标志并经
+    // wake_control() 唤醒；真正的设备事务由控制线程在 poll_control 内执行。
+    // 控制循环用 wait_control_wake(分片≤50ms) 替代纯 sleep：周期 500ms tick
+    // 节奏不变，设备事件立即到达（恢复延迟不回退到等 tick），stop 请求至多
+    // 晚一个分片被观察到。唤醒派发经 callback_gate_（析构 detach），残留
+    // 通知不触碰已销毁的 runtime；控制线程在 runtime 析构前 join（jthread
+    // 声明顺序），不存在存活的等待者。
+    void wake_control() noexcept;
+    // true = 被事件唤醒（标志已消费）；false = 超时（周期 tick 到期）。
+    [[nodiscard]] bool wait_control_wake(std::chrono::milliseconds timeout) noexcept;
+
     // 设备集合变化推送入口（平台推送模型；Android AudioManager 回调经
     // C API 转发）。present_ids = 当前可选输出设备 id 全集（后端词汇，
-    // 如 "android:N"）。任意线程可调用：内部 post 到 ioc 做 1s 合并去抖
-    // （最新快照胜出），决策全部在 PlaybackManager::on_devices_changed
+    // 如 "android:N"）。任意线程可调用：内部只记录快照 + 1s 合并窗口
+    // deadline（DeviceEventMergeWindow，最新快照胜出）并唤醒控制线程，
+    // 到期决策在 poll_control → PlaybackManager::on_devices_changed
     // （跟随 / eager 回退 / PreferredDevice 自动切回）；调用方不做任何
-    // 路由决策。未连接 / 非 Running 时为 no-op（快照仍记录为基线）。
+    // 路由决策。未连接 / 非 Running 时决策为 no-op（快照仍记录为基线）。
     void notify_devices_changed(std::vector<audio::AudioDeviceId> present_ids) noexcept;
 
     // 显式切换播放设备（用户选择；nullopt = 跟随系统）。
@@ -355,16 +422,16 @@ private:
     // 控制面死亡（proto keepalive 首次非 Ok：传输中断或会话已不在）：
     // 直接 Degraded（supervision 观察到后 stop + 退出），不重试。
     void on_control_plane_dead(net::ControlClient::KeepaliveStatus status) noexcept;
-    // 设备事件合并窗口触发后的决策转发（ioc 线程；lifecycle_mutex_ 串行化）。
-    void service_devices_changed() noexcept;
+    // 设备事件合并窗口到期后的决策转发（控制线程 poll_control；
+    // lifecycle_mutex_ 串行化）。快照由 take_due 在 device_events_ 锁内
+    // move 出来后按值传入，本方法不再读共享成员。
+    void service_devices_changed(std::vector<audio::AudioDeviceId> present_ids) noexcept;
     // 错误通道维护：置位新错误 / 恢复清零，值变化时递增纪元（见 audio_error_state_）。
     void latch_audio_error(audio::AudioError error) noexcept;
     void clear_audio_error() noexcept;
 
     ClientRuntimeConfig config_;
     asio::io_context& ioc_;
-    // 设备事件合并窗口定时器（notify_devices_changed；仅 ioc 线程访问）。
-    asio::steady_timer device_event_timer_;
     std::unique_ptr<audio::AudioDeviceManager> device_mgr_;
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
@@ -456,13 +523,16 @@ private:
     static_assert(static_cast<std::uint64_t>(std::to_underlying(audio::AudioError::BackendFailed))
             <= kAudioErrorMask,
         "AudioError 值必须 <= kAudioErrorMask（低 8 位），否则 epoch 打包会静默截断");
-    // 设备事件合并窗口（仅 ioc 线程访问）：pending=true 期间新快照只覆盖
-    // pending_device_ids_，窗口到期统一决策一次（蓝牙风暴合并）。
-    bool device_event_pending_ = false;
-    std::vector<audio::AudioDeviceId> pending_device_ids_;
-    // 设备事件合并窗口时长（playback_switching_design.md §5：1s，
-    // 最新快照胜出）。
-    static constexpr auto kDeviceEventMergeWindow = std::chrono::seconds(1);
+    // 设备事件合并窗口（C5：替代旧 ioc steady_timer）：notify 线程 record，
+    // 控制线程 poll_control take_due；跨线程快照/deadline 由其内部 mutex 守护。
+    DeviceEventMergeWindow device_events_;
+    // ---- 控制线程唤醒原语（C5）----
+    // flag 由 control_wake_mutex_ 守护（condvar 谓词要求）；wake 端是
+    // backend/平台线程经 callback_gate_ 的短临界区，wait 端是控制线程
+    // （分片≤50ms）。不触碰 lifecycle_mutex_，无锁序交叠。
+    std::mutex control_wake_mutex_;
+    std::condition_variable control_wake_cv_;
+    bool control_wake_flag_ = false;
     // 设备类错误标志：backend event 线程置位，控制线程（supervision）
     // 在 service_playback_recovery() 中消费。回调线程不执行 restart
     // （stop/join/start 必须在控制线程，playback_switching_design.md §7）。

@@ -136,20 +136,15 @@ int main(int argc, char** argv)
         // 接收共用一个 ioc 时，每 500ms 就有一次收包空档；长跑中超过 stall 门
         // 还会被当成网络断流。设备打开/切换本来也是数百毫秒的阻塞操作——
         // 放在专用线程上，网络线程只做收发。
+        // C5（C-2b）：错误恢复 / 设备快照决策也归本线程（core 不再 post 到
+        // ioc）。等待用 wait_control_wake 分片（≤50ms）：周期 500ms tick 节奏
+        // 不变；设备错误/快照通知经 condvar 立即唤醒（恢复延迟不等 tick）；
+        // stop 请求至多晚一个分片被观察到。
         std::jthread control_thread([&client, &ioc, &exit_failure](std::stop_token st) {
             const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
-            auto next = std::chrono::steady_clock::now() + period;
-            while (!st.stop_requested()) {
-                while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
-                    std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            next - std::chrono::steady_clock::now()),
-                        std::chrono::milliseconds { 50 }));
-                }
-                if (st.stop_requested()) {
-                    return;
-                }
-                next += period;
+            // poll + 终态裁决：周期 tick 与事件唤醒两分支共用。
+            // 返回 false = 观察到终态（已 stop，线程应退出）。
+            const auto poll_once = [&]() -> bool {
                 if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
                     aqua::log_trace_fmt(
                         "client: control poll tick state={} heartbeat_failed={} playback_state={}",
@@ -181,7 +176,34 @@ int main(int argc, char** argv)
                     }
                     client.stop();
                     ioc.stop();
+                    return false;
+                }
+                return true;
+            };
+            auto next = std::chrono::steady_clock::now() + period;
+            while (!st.stop_requested()) {
+                const auto remaining = next - std::chrono::steady_clock::now();
+                auto shard = std::min<std::chrono::milliseconds>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(remaining),
+                    std::chrono::milliseconds { 50 });
+                if (shard < std::chrono::milliseconds { 0 }) {
+                    shard = std::chrono::milliseconds { 0 };
+                }
+                const bool event = client.wait_control_wake(shard);
+                if (st.stop_requested()) {
                     return;
+                }
+                if (std::chrono::steady_clock::now() >= next) {
+                    next = std::chrono::steady_clock::now() + period;
+                    if (!poll_once()) {
+                        return;
+                    }
+                } else if (event) {
+                    // 事件即时路径（设备错误恢复 / 设备快照唤醒）：立即 poll，
+                    // 但**不重置周期锚点**——500ms tick 节奏不受事件风暴影响。
+                    if (!poll_once()) {
+                        return;
+                    }
                 }
             }
         });
