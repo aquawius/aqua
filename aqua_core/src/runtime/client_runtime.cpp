@@ -243,13 +243,22 @@ bool ClientRuntime::start()
         config_.playback.low_latency,
         config_.playback_prefer_current);
 
-    device_mgr_ = audio::create_device_manager();
-    if (!device_mgr_) {
-        log_error("ClientRuntime: audio device manager is unavailable on this platform");
-        stop_locked();
-        return false;
+    // TEST ONLY 注入缝（WP-F F-2b，design §V7.3 D8 item 3）：测试注入了携带
+    // mock backend 的 PlaybackManager 时跳过真实设备管理器创建——device_mgr_
+    // 保持 nullptr，测试不依赖声卡（setup_playback 的设备查询与
+    // PlaybackManager::tick 均有 null 守护）。生产路径 test_playback_ 恒空，
+    // 走原工厂逻辑，行为逐行不变。
+    if (test_playback_) {
+        playback_ = std::move(test_playback_);
+    } else {
+        device_mgr_ = audio::create_device_manager();
+        if (!device_mgr_) {
+            log_error("ClientRuntime: audio device manager is unavailable on this platform");
+            stop_locked();
+            return false;
+        }
+        playback_ = std::make_unique<audio::PlaybackManager>(*device_mgr_);
     }
-    playback_ = std::make_unique<audio::PlaybackManager>(*device_mgr_);
     if (!playback_->available()) {
         log_error("ClientRuntime: audio playback backend is unavailable on this platform");
         stop_locked();
@@ -939,6 +948,16 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
 std::uint64_t ClientRuntime::playback_pull_calls() const noexcept { return playback_pull_calls_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_frames() const noexcept { return playback_pull_frames_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_silence_frames() const noexcept { return playback_pull_silence_frames_.load(std::memory_order_relaxed); }
+
+// ---- TEST ONLY（WP-F F-2b）：合成 resync e2e 回归的注入缝 ----
+void ClientRuntime::set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept
+{
+    test_playback_ = std::move(playback);
+}
+
+audio::PlayoutController* ClientRuntime::test_playout_store() noexcept { return playout_store_.get(); }
+audio::SourceClockTracker* ClientRuntime::test_source_clock() noexcept { return source_clock_.get(); }
+std::shared_ptr<PushGate> ClientRuntime::test_push_gate() noexcept { return push_gate_; }
 
 void ClientRuntime::latch_audio_error(audio::AudioError error) noexcept
 {

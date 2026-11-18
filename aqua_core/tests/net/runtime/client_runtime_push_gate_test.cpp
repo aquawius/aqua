@@ -10,7 +10,9 @@
 //   3. 真实 recv strand（UdpTransport 环回 + 受控投递）：drain 确认排在
 //      在途 push handler 之后；Quiesced 期间瞬态包被门拦截、Running 恢复后
 //      push 恢复；strand 停摆（handler 阻塞 / ioc 不 run）→ 超时终态不半活。
-// ClientRuntime 级合成 resync e2e 回归属 F-2b（需要真实数据面注入）。
+// ClientRuntime 级合成 resync e2e 回归属 F-2b（需要真实数据面注入）：
+// 见 client_runtime_resync_resilience_test.cpp（真实 ControlServer/UdpServer +
+// set_test_playback 注入缝，含设备切换 NO-reset 与干净死亡/起步）。
 
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/net/udp/udp_client.h"

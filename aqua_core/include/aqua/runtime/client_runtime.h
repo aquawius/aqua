@@ -488,6 +488,21 @@ public:
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ClientDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 
+    // ---- TEST ONLY（WP-F F-2b，design §V7.3 D8 item 3）----
+    // ClientRuntime 级合成 resync e2e 回归的注入缝：start() 前注入携带
+    // mock backend 的 PlaybackManager，则跳过真实 create_device_manager()
+    // （device_mgr_ 保持 nullptr → 无 WASAPI 端点查询，测试不依赖声卡；
+    // setup_playback / PlaybackManager::tick 均有 null 守护）。生产路径
+    // 不设置此成员，行为逐行不变。仅在 start() 前调用。
+    void set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept;
+    // 以下访问器仅供测试在**控制/测试线程**（驱动 start() 与 poll_control()
+    // 的同一线程）读取：playout_store_/source_clock_ 在 start() 成功后创建、
+    // 随 runtime 对象析构销毁（stop 后仍可读，但不再被任何线程推动）；
+    // push_gate_ 恒存活。
+    [[nodiscard]] audio::PlayoutController* test_playout_store() noexcept;
+    [[nodiscard]] audio::SourceClockTracker* test_source_clock() noexcept;
+    [[nodiscard]] std::shared_ptr<PushGate> test_push_gate() noexcept;
+
 private:
     struct CallbackGate {
         explicit CallbackGate(ClientRuntime* owner) noexcept
@@ -558,6 +573,9 @@ private:
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
+    // TEST ONLY（F-2b）：set_test_playback 注入的 mock PlaybackManager，
+    // start() 内 move 进 playback_（一次性）；生产路径恒为空。
+    std::unique_ptr<audio::PlaybackManager> test_playback_;
     // Preconfigured session PCM -> endpoint PCM boundary. Identity is direct passthrough;
     // mono -> stereo uses this stage's preallocated per-callback scratch, never a queue.
     audio::PlaybackFormatStage playback_format_stage_;
