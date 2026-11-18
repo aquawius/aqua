@@ -240,8 +240,11 @@ rj_parse.py 可复用解析器），关键数据：
    ForwardReanchor reason；fam clamp（只上抬）保留；真断流退化 H−T、marker 优先；
 ④ F5 high_water 改 bl_ewma（τ=75ms，rate_actuator.h:55）+ 2 拍；
 ⑤ 观测一次补齐（drop 分支+五量、floor、ah、consecutive_oow、T_max/headroom、po state）。
-验收：Q6①-④⑦⑧ + ctest + RT 契约；恢复口径 **T ≤ max(20ms, effective_floor) 于 20s 内**
-（drift 地板 30s 收敛 + S6 交互，绝对 20ms 待 P4 漂移加固）。
+验收：Q6①-④⑦⑧ + ctest + RT 契约。
+> **勘误（P1 设计稿评审）**：本行原写"恢复口径 T ≤ max(20ms, effective_floor) 于 20s 内"，
+> 与下方第二轮"验收口径钉死"冲突。**以第二轮为准**：20s/20ms 快降归 **P2**；
+> P1 恢复判据 = flush settled 后 ≤5s 出声 + T 单调回落无回升 + T ≤ max(20ms, effective_floor)
+> （不承诺绝对 20ms、不设紧时限），见 :251-254 / :271-272。
 P2：late/BL 亏空 + tail/stall 驱动升（OOW 不作升 T 信号——upper=H+(cap−T)，升 T 反收窄余量）；
 快摆率降 + 探底（20s/20ms）；容量/窗口解耦（ring 300ms + 独立接受窗，resize 移出 RT）；
 直方图 64→256/对数桶、stall_cap 参数化、block/tail 去重、gap_events 乱序甄别（S10）。
