@@ -1,8 +1,9 @@
-# P2 WP-1.5 设计稿：#27 到达时间戳噪声（asio 早戳机制 + 测量门控）
+# P2 WP-1.5 设计稿 v2：#27 到达时间戳噪声（asio 早戳机制 + 测量门控）
 
-> 状态：**mini-design 草稿（与 P2 v3.2 并行起草，对方已批准并行）；实现等 v3.2 复审 + 用户批准**。
-> 定位：P2 前置（WP-1.5），独立于 P2 控制本体（A1/A2/B）。**先测量后修，<0.5ms 降级 harness**。
-> 权威基线：`design/adaptive_latency_baseline.md`、`design/p2_control_design.md`（v3.2 §5.1/§6 WP-1.5）。
+> 状态：**mini-design v2 草稿（收复审 3 点：口径三戳分离 / receive 空窗丢包 / 宏门控）；实现等 v3.2 用户批准 + 本稿复审**。
+> v1→v2 修正：①**测量期 arrival_ns 保持 udp_client.cpp:200 原 now() 不动**，early_ns/strand_start_ns 只作额外诊断；queue_only 与 arrival_noise 分开，门控用 arrival_noise（全量可消除噪声）②**receive 空窗丢包**：1.5a 单 buffer+内核丢弃计数零丢包证明；1.5b 必须 buffer 池+early handler 立即 re-arm（空窗比当前更短）③**1.5a 非 test-only**：编译宏 AQUA_ARRIVAL_EARLY_MEASURE 默认 OFF 门控，生产逐位不变。
+> 定位：P2 前置（WP-1.5），独立于 P2 控制本体（A1/A2/B）。**先测量后修，arrival_noise p99 <0.5ms 降级 harness**。
+> 权威基线：`design/adaptive_latency_baseline.md`、`design/p2_control_design.md`（v3.2 §5.1/§6 WP-1.5，**v3.2 对方复审已通过**）。
 > 旧 doc（`aqua_core/doc/`、`aqua_app/cli/doc/`）禁读。代码行号以 adaptive HEAD（c8a8ab7）为准（已源码复核）。
 
 ---
@@ -45,26 +46,42 @@ state->socket.async_receive_from(
 
 - **用户态最早可取戳点 = IOCP 完成 dequeue**（io_context 线程拿到完成通知那一刻），**不是内核 RX 时刻**。
 - 内核 RX → IOCP dequeue 的延迟是**用户态不可避免底噪**（无内核时间戳接口时无法消除），**非 #27 能修**。
-- #27 能隔离/消除的是 **IOCP dequeue → strand 执行** 的**排队延迟**（早戳 vs strand 内戳之差）。
+- #27 能消除的是 **IOCP dequeue → 当前取戳点（:200）** 的全量自伤 `arrival_noise`（含 strand 排队 + transport 统计处理 + 帧组装）；其中 `queue_only`（strand 排队段）单独归因。早戳把 arrival 提前到 IOCP dequeue，消除 arrival_noise 全量。
 - **Windows 无 `SO_TIMESTAMPNS`**（Linux 内核收包时间戳 socket 选项），不假设可用；先用户态早戳。若未来需内核 RX 戳，Windows 走 `SIO_TIMESTAMPING`/`WSAIoctl` 另议（本稿不做）。
 
 ---
 
-## §3 测量先行（门控决策，表征测先行）
+## §3 测量先行（门控决策，三戳分离，宏门控，表征测先行）
 
-**目的**：量化 strand 排队延迟分布，决定修代码 vs 降级 harness。**不预设结论**。
+**目的**：量化当前 arrival 自伤噪声分布，决定修代码 vs 降级 harness。**不预设结论**。
 
-**instrumented 重构（WP-1.5a，test-only 口径不变）**：
-- 完成 handler **改挂 io_context executor**（去 `bind_executor(strand)`），handler 内**先取 `early_ns = steady_clock::now()`**（IOCP dequeue 戳），**再 `asio::post(state->strand, …)` 携带 early_ns + bytes + endpoint 副本**。
-- strand lambda 起点取 `strand_ns = steady_clock::now()`，`queue_delay_ns = strand_ns − early_ns`。
-- **测量期 arrival_ns 仍用 strand_ns（当前口径逐位不变）**，early_ns/queue_delay 只进诊断（原子 p50/p99/max + 直方图），**不改控制输入**。
-- 负载下采集（干净 LAN + 损伤注入 + Prime95 应力，覆盖 strand 拥塞场景），跑 ≥3min 取 p99/max。
+**三戳分离（v2 点 1，口径不漂移）**：
+- `early_ns`：完成 handler 挂 io_context executor，**IOCP dequeue 后最早用户态戳**（strand 排队 + transport 处理之前）。
+- `strand_start_ns`：post 进 strand 的 lambda **入口**戳。
+- `current_arrival_ns`：**udp_client.cpp:200 原 `now()` 逐位不动**（transport 调 handler 之后、帧组装后）——**测量期控制输入仍用它，口径不漂移**。
+- 两个诊断差值（只进诊断原子 p50/p99/max + 直方图，**不进控制**）：
+  - `queue_only = strand_start_ns − early_ns`（**纯 strand 排队**）。
+  - `arrival_noise = current_arrival_ns − early_ns`（**含 transport 统计 :944-952 + 帧组装**，与当前 arrival 同口径 = 早戳可消除的全量自伤）。
+- **不能拿一个 strand_ns 同时当"当前 arrival"和"排队终点"**（v1 错）；current_arrival_ns 与 strand_start_ns 必须分开。
 
-**门控（v3.2 §5.1）**：
-- `queue_delay p99 ≥ 0.5ms` → **WP-1.5b 修代码**：arrival_ns 改用 early_ns（§4）。
-- `queue_delay p99 < 0.5ms` → **降级**：回退 instrumented 重构（恢复 bind_executor(strand)），**harness 参数化建模 strand 排队噪声**（§6），不改生产代码。
+**instrumented 重构（WP-1.5a，宏门控，非 test-only）**：
+- 完成 handler 去 `bind_executor(strand)` 改挂 io_context executor，先取 early_ns，再 `asio::post(state->strand, …)` 携 early_ns + bytes + endpoint 副本；strand lambda 入口取 strand_start_ns。
+- early_ns 作**额外诊断参数**透传到 UdpClient 回调（与 current_arrival_ns 并存算 arrival_noise）；**:200 的 now() 保留作 arrival_ns**。
+- **编译宏 `AQUA_ARRIVAL_EARLY_MEASURE` 门控（v2 点 3）**：默认 **OFF → 生产路径逐位不变**（bind_executor(strand) + :200 取戳原样）；ON 才是 instrumented 构建。**测完必回退（OFF）或推进 1.5b，不留生产默认**。与项目 RT 日志宏门控同模式。
 
-**表征测先行**：钉当前 arrival_interval 口径（strand 内取戳）；instrumented 后断言 arrival_ns≡strand_ns（测量期口径不漂移）；queue_delay 诊断字段发布正确。
+**receive 空窗丢包防护（v2 点 2，测量完整性）**：
+- **事实补正**：当前 `bind_executor(strand)` 路径**本就含 strand 排队空窗**（re-arm 在 :969 handler 末尾，strand 忙则排队）；1.5a 的 early handler 只多 O(1) 取戳+post，**不实质加宽空窗**。但空窗（现有+新增）负载下可致内核缓冲溢出丢包 → 污染 arrival_interval p99 → 门控无效。
+- **1.5a 取单 buffer + 零丢包证明**（最小改动）：
+  - 采集**内核 UDP 丢弃计数**窗内 delta（Windows `GetIpStatistics` 的 `dwInDiscards`/`dwInErrors`，或 `netstat -s -p udp` Receive Errors/Datagrams Discarded）；
+  - 核 `SO_RCVBUF` 足够吸收最坏空窗 × 包率（~500 pkt/s × 最坏排队 ms × ~1400B；默认 64KB+ 通常够，须实测确认）；
+  - **断言测量期零丢包**；若丢包 → p99 作废，须增大 SO_RCVBUF 重测或转 buffer 池（§4 选项 a）。
+- 负载采集：干净 LAN + 损伤注入 + Prime95 应力（覆盖 strand 拥塞），≥3min 取 p99/max + 丢弃 delta。
+
+**门控（v3.2 §5.1，v2 改用 arrival_noise）**：
+- `arrival_noise p99 ≥ 0.5ms` → **WP-1.5b 修代码**：arrival_ns 改用 early_ns（§4）。queue_only 归因（多少排队 vs 处理）随报告。
+- `arrival_noise p99 < 0.5ms` → **降级**：宏 OFF 回退（生产逐位还原），**harness 参数化建模 arrival_noise**（§6），不改生产代码。
+
+**表征测先行**：钉当前 arrival_interval 口径（:200 取戳）；宏 ON 后断言 **arrival_ns ≡ current_arrival_ns（:200 原值，测量期不漂移）**；early_ns/strand_start_ns/arrival_noise/queue_only 诊断发布正确；宏 OFF 后生产路径逐位等价（编译/运行对照）。
 
 ---
 
@@ -72,66 +89,76 @@ state->socket.async_receive_from(
 
 **核心（点 9，非简单挪一行）**：`bind_executor(strand)` 使 handler 本就跑在 strand 上，**把 :200 那行往上挪没用**——必须改 executor 绑定 + post 携戳。
 
+**buffer 池 + early handler 立即 re-arm（v2 点 2，生产必须）**：早戳架构的 post 空窗固有，生产不能增丢包 ⇒ **不能单 buffer 等 strand 处理完才 re-arm**。改 buffer 池，early handler 在 io_context 线程**立即 re-arm 到池中另一 buffer**，把已完成 buffer + early_ns post 给 strand：
+
 ```cpp
-// udp_transport.cpp do_receive：完成 handler 挂 io_context executor（不绑 strand）
+// State：recv_buf 单成员 → buffer 池（如 std::array<std::vector<std::byte>, N> + 空闲栈）
+// do_receive：从池取一 buffer 投递
 state->socket.async_receive_from(
-    asio::buffer(state->recv_buf), state->recv_endpoint,
-    [state](const asio::error_code& ec, std::size_t bytes) {
-        // io_context 线程：IOCP dequeue 后最早用户态戳（strand 排队之前）
-        const auto early_ns = static_cast<std::uint64_t>(
-            duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
-        auto endpoint = state->recv_endpoint; // 拷贝（strand 处理前 recv_endpoint 可能被下轮覆盖？单 outstanding 保证不会，仍拷贝防御）
-        asio::post(state->strand, [state, ec, bytes, early_ns, endpoint] {
-            // … 现有 strand body（错误处理/退避/统计/handler 调用/re-arm）…
-            // 成功路径：handler 携 early_ns
-            state->handler(endpoint, span{state->recv_buf.data(), bytes}, early_ns);
-            …
-            do_receive(state); // re-arm 仍在 strand、handler 之后
+    asio::buffer(buf), state->recv_endpoint,
+    [state, buf_idx](const asio::error_code& ec, std::size_t bytes) {
+        // io_context 线程：IOCP dequeue 最早用户态戳
+        const auto early_ns = …now()…;
+        auto endpoint = state->recv_endpoint; // 拷贝
+        // 立即 re-arm 到另一 buffer（不等 strand）⇒ 空窗 = 仅 early handler O(1)，比当前更短
+        if (!ec && !state->stopped) { do_receive_next_buffer(state); }
+        // 已完成 buffer + 戳 post 给 strand 处理
+        asio::post(state->strand, [state, ec, bytes, early_ns, endpoint, buf_idx] {
+            // … 错误处理/退避/统计 …
+            state->handler(endpoint, span{pool[buf_idx].data(), bytes}, early_ns);
+            recycle_buffer(state, buf_idx); // 处理完归还池
         });
     });
 ```
 
+- **空窗对比**：当前 = strand 排队 + 处理；1.5b = 仅 early handler 取戳+re-arm+post（O(1)）⇒ **空窗更短、丢包风险更低**（不仅不增，反而减）。
+- **池容量 N**：须 ≥ 最坏 strand 排队期间到达包数（排队 ms × 包率）；N 不足则 early handler 无空闲 buffer 可 re-arm → 退化空窗。N 由 1.5a 实测最坏排队标定（如 8–16），**待复审**。
+- **顺序**：单 UDP socket 多 outstanding 完成按内核收序 FIFO；strand 串行化处理；每 task 携自身 buffer+early_ns+endpoint ⇒ 配对正确。估计器本就按 RTP seq 排序 + window_bits_ 处理乱序，处理顺序不敏感。
+
 **跨层传递**：
-- `state->handler` 签名扩 `arrival_ns` 参数（`void(endpoint, span, uint64_t arrival_ns)`）。
-- UdpClient on_datagram 回调**用传入 early_ns 替代 :200 的 `now()`**（:200-203 删除/改读传入戳）。
-- 其余用到 `now()` 的诊断点（如 :177 payload mismatch 节流）**不改**（它们量的是处理时刻，非到达时刻，语义不同）。
+- `state->handler` 签名扩 `arrival_ns`（`void(endpoint, span, uint64_t arrival_ns)`）；**server/client 共享 ReceiveHandler（udp_transport.h:103-105），两侧 lambda 同改，server 忽略 arrival_ns（良性）**。
+- UdpClient on_datagram 回调**用传入 early_ns 替代 :200 的 `now()`**。
+- **分片帧（帧观测单位，:191-199）**：arrival_ns = **末片 early_ns**（组装完成时刻）；组装器须记每片 early_ns，帧完成取末片戳，保帧语义（不能用首片戳）。
+- 其余 `now()` 诊断点（:177 payload mismatch 节流）**不改**（量处理时刻非到达时刻）。
 
-**buffer/并发安全（单 outstanding 保证）**：
-- 任一时刻只有一个 async_receive_from 在途（re-arm 在 strand handler 末尾）⇒ early handler 与 strand 处理之间**不会有新完成覆盖 recv_buf**。
-- recv_buf 是 State 成员，state shared_ptr 保活；strand handler 读 recv_buf 后才 re-arm ⇒ 无 race。
-- 多 io_context 线程：单 outstanding ⇒ 完成实质串行，early_ns 反映 dequeue 时刻；strand 串行化处理保顺序。
-- **错误路径**（ec）：early_ns 无意义，strand body 错误处理/退避 timer（:920 绑 strand）原样保留。
+**并发安全**：
+- buffer 池：early handler re-arm 用空闲 buffer，strand 处理用已完成 buffer，**两者不共享同一 buffer** ⇒ 无覆盖 race；归还池在 strand 处理末（串行）。
+- 池空闲栈的取/还须线程安全（early handler 在 io_context 线程取，strand 还）⇒ 轻量自旋锁或无锁栈（**待复审实现细节**）；或 io_context 单线程 run 则取/还同线程无竞态（须确认线程模型）。
+- state shared_ptr 保活池；错误路径 early_ns 无意义，退避 timer（:920 绑 strand）原样。
 
-**RT 契约**：early handler 在 io_context 线程只做 `now()` + post（O(1)，无锁无分配-heavy）；重活仍在 strand。不新增 RT 路径日志（诊断走原子/节流）。
+**RT 契约**：early handler 在 io_context 线程做 now() + 取空闲 buffer + re-arm + post（O(1)，池取还轻锁）；重活仍在 strand。不新增 RT 路径日志（诊断原子/节流）。
 
 ---
 
 ## §5 验收
 
-- **表征测**：修后 arrival_interval 口径 = early_ns（IOCP dequeue），不含 strand 排队；钉 queue_delay 已从 arrival 剔除。
-- **对比测**：同刺激下修前（strand 戳）vs 修后（early 戳）arrival_interval_p99 / tail_p99 差异 = queue_delay 贡献；修后 tail/stall 自伤底噪下降。
-- **harness 口径对齐**：修后 harness arrival 噪声口径 = early 戳（无 strand 排队）；降级路径 harness 建模 queue_delay（§6）。**二选一写明，不漂移**（v3.2 §5.1）。
-- **ctest 双配置全绿**；u16/u64 路径均不回归（取戳点与媒体路径无关）。
-- **实机**（加分）：干净 LAN queue_delay p99 报告 + 修前后 tail_p99 对比。
+- **表征测**：修后 arrival_interval 口径 = early_ns（IOCP dequeue），不含 arrival_noise（strand 排队+transport 处理+组装）；钉 early 戳已从 :200 替换。
+- **对比测**：同刺激下修前（:200 戳）vs 修后（early 戳）arrival_interval_p99 / tail_p99 差异 = arrival_noise 贡献；修后 tail/stall 自伤底噪下降。
+- **丢包零增**：修后内核 UDP 丢弃 delta ≤ 修前（buffer 池立即 re-arm 空窗更短，应不增反减）；池容量足够无饥饿。
+- **harness 口径对齐**：修后 harness arrival 噪声口径 = early 戳（无 arrival_noise）；降级路径 harness 建模 arrival_noise（§6）。**二选一写明，不漂移**（v3.2 §5.1）。
+- **ctest 双配置全绿**；u16/u64 路径均不回归（取戳点与媒体路径无关）；宏 OFF 生产逐位等价。
+- **实机**（加分）：干净 LAN arrival_noise/queue_only p99 报告 + 修前后 tail_p99 对比 + 丢弃 delta。
 
 ---
 
-## §6 降级路径（门控 <0.5ms）
+## §6 降级路径（arrival_noise p99 <0.5ms）
 
-- 回退 WP-1.5a instrumented 重构（恢复 `bind_executor(strand)` + :200 取戳），生产代码逐位还原。
-- **harness 参数化建模 strand 排队噪声**：arrival_ns = 理想到达 + queue_delay 分布（用 WP-1.5a 实测 p50/p99/max 标定），使仿真 arrival 口径与实机当前一致。
-- queue_delay 诊断字段可保留（纯观测，不进控制）或一并回退（待复审）。
-- **理由**：<0.5ms 排队对 tail_p99（ms 级桶）贡献淹没在量化噪声里，修代码收益不抵 asio 重构风险；harness 建模即可对准实机。
+- **宏 OFF 回退** WP-1.5a instrumented 重构（恢复 `bind_executor(strand)` + :200 取戳 + 单 recv_buf），生产代码逐位还原。
+- **harness 参数化建模 arrival_noise**：arrival_ns = 理想到达 + arrival_noise 分布（用 WP-1.5a 实测 p50/p99/max 标定，含 strand 排队+处理），使仿真 arrival 口径与实机当前一致。
+- arrival_noise/queue_only 诊断字段可保留（纯观测，不进控制）或一并回退（待复审）。
+- **理由**：<0.5ms 自伤对 tail_p99（ms 级桶）贡献淹没在量化噪声里，修代码收益不抵 buffer 池/asio 重构风险；harness 建模即可对准实机。
 
 ---
 
 ## §7 边界/风险/残留
 
-- **内核 RX→IOCP dequeue 底噪不可修**（用户态最早点限制，§2）；#27 只消 strand 排队段。
+- **内核 RX→IOCP dequeue 底噪不可修**（用户态最早点限制，§2）；#27 消 arrival_noise 全量（strand 排队+transport 处理+组装），不含内核→IOCP 段。
 - **handler 签名变更（已核实）**：`UdpTransport::ReceiveHandler = std::function<void(endpoint, span)>`（udp_transport.h:103-105）**server/client 共享**——`udp_server.cpp:151` 与 `udp_client.cpp:101` 都调 `start_receive(handler)`。加 `arrival_ns` 参数须**同时改两侧 lambda 签名**；server 收的是控制/heartbeat（非音频到达观测），**忽略 arrival_ns 即可（良性）**，但签名必须兼容编译。client 侧 UdpClient::start_receive（udp_client.cpp:59/101）包装回调也须透传。
-- **asio executor 语义**：去 bind_executor 后完成 handler 跑在 io_context 默认 executor；须确认 io_context 线程模型（单线程 run vs 线程池）不引入额外并发（单 outstanding 已保 buffer 安全）。
-- **测量期口径不漂移**：WP-1.5a arrival 仍 strand 戳，early 仅诊断；避免测量本身改控制输入。
-- **与 P2 时序**：#27 先于 harness/估计（v3.2 §6）；但**实现等 v3.2 批准**，mini-design 可先行复审。
+- **buffer 池并发（v2 新增）**：early handler（io_context 线程）取空闲 buffer + re-arm，strand 处理完归还 ⇒ 池空闲栈跨线程取/还须轻锁或无锁栈；io_context 单线程 run 则无竞态（**须确认线程模型**）。池容量 N 不足 → early handler 无 buffer 可 re-arm → 退化空窗丢包（N 由 1.5a 最坏排队标定）。
+- **receive 空窗丢包（v2 点 2）**：当前 bind_executor 路径本就有空窗；1.5a 单 buffer 测量须**零丢包证明**（内核丢弃 delta + SO_RCVBUF 足够），否则 p99 作废；1.5b buffer 池立即 re-arm 空窗更短（不增反减）。
+- **测量期口径不漂移（v2 点 1）**：WP-1.5a arrival_ns 仍 :200 原 now()，early_ns/strand_start_ns 仅诊断；arrival_noise/queue_only 分开，不拿 strand_ns 冒充当前 arrival。
+- **宏门控（v2 点 3）**：AQUA_ARRIVAL_EARLY_MEASURE 默认 OFF 生产逐位不变；1.5a 非 test-only（改生产 executor/签名），测完必回退/推进。
+- **与 P2 时序**：#27 先于 harness/估计（v3.2 §6）；**实现等 v3.2 用户批准**，mini-design 可先行复审。
 
 ---
 
@@ -139,19 +166,21 @@ state->socket.async_receive_from(
 
 | 序 | WP | 内容 | commit | 门控 |
 |---|---|---|---|---|
-| 1.5a | **测量 instrumented** | §3 早戳重构（arrival 仍 strand 戳）+ queue_delay 诊断 + 表征测 + 负载采集 | test-only/观测 | v3.2 批准后 |
-| — | **门控决策** | queue_delay p99 ≥0.5ms? | 数据定 | — |
-| 1.5b | **修代码**（≥0.5ms） | §4 arrival 改 early_ns + handler 签名 + 跨层 + 验收 | 独立 commit | 门控通过 |
-| 1.5c | **降级**（<0.5ms） | §6 回退重构 + harness 建模 queue_delay | test-only | 门控不通过 |
+| 1.5a | **测量 instrumented（宏门控）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 单 buffer 零丢包证明 + 表征测 + 负载采集 | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控，非 test-only**；默认 OFF 生产不变 | v3.2 用户批准后 |
+| — | **门控决策** | arrival_noise p99 ≥0.5ms? + 零丢包确认 | 数据定 | — |
+| 1.5b | **修代码**（≥0.5ms） | §4 arrival 改 early_ns + **buffer 池+立即 re-arm** + handler 签名 + 分片末片戳 + 跨层 + 验收 | 独立 commit | 门控通过 |
+| 1.5c | **降级**（<0.5ms） | §6 宏 OFF 回退 + harness 建模 arrival_noise | 回退生产 + harness test-only | 门控不通过 |
 
-**禁 push**；一主题一提交；1.5a 与 1.5b/c 分开；不与 P2 控制本体（A1/A2/B）混 commit。
+**禁 push**；一主题一提交；1.5a 与 1.5b/c 分开；不与 P2 控制本体（A1/A2/B）混 commit。**1.5a 测完必回退（OFF）或推进 1.5b，instrumented 路径不留生产默认**。
 
 ---
 
 ## §9 待复审开放问题
 
 1. ~~server 侧 handler 签名影响~~ **已核实**：ReceiveHandler server/client 共享（§7），加 arrival_ns 须改两侧 lambda，server 忽略（良性）；剩余复审点 = 是否给 server 也做早戳（本稿不做，server 无音频到达观测需求）。
-2. io_context 线程模型（单 run vs 池）对 early handler 并发的影响（单 outstanding 已保 buffer，但需确认）。
-3. queue_delay 诊断字段去留（降级路径保留观测 vs 回退）。
-4. 0.5ms 门控阈值是否按 ptime/采样率标定（2ms ptime 下 0.5ms=0.25 槽，tail 桶 1ms 量化；阈值合理性待测数据）。
-5. 内核 RX 戳（Windows SIO_TIMESTAMPING）是否值得后续 WP（本稿不做，用户态早戳先行）。
+2. **io_context 线程模型（单 run vs 池）+ buffer 池空闲栈并发**：单线程 run 则取/还无竞态；多线程须轻锁/无锁栈。须确认实机 io_context 跑法（client/server）。
+3. **buffer 池容量 N**：由 1.5a 实测最坏 strand 排队 × 包率标定（初估 8–16）；N 不足退化空窗丢包。
+4. arrival_noise/queue_only 诊断字段去留（降级路径保留观测 vs 回退）。
+5. 0.5ms 门控阈值是否按 ptime/采样率标定（2ms ptime 下 0.5ms=0.25 槽，tail 桶 1ms 量化；阈值合理性待测数据）。
+6. 内核 RX 戳（Windows SIO_TIMESTAMPING）是否值得后续 WP（本稿不做，用户态早戳先行）。
+7. **分片帧末片 early_ns 追踪**：组装器记每片戳、帧完成取末片（§4），实现细节待复审。
