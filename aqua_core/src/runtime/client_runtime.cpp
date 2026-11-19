@@ -886,11 +886,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     0, estimates.gap_events, store != nullptr ? store->late_deficit() : 0);
             }
             // 动态目标水位：跟随实测抖动，只改设定值，不动播放头。
+            // P2pre-3：末四项播放侧反馈 observe-only（只记录+诊断，不进 T）。
             if (store != nullptr && adaptive) {
                 store->update_target(
                     audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
                         estimates.stall_peak_ms, estimates.gap_events,
-                        estimates.arrival_gap_p99_ms },
+                        estimates.arrival_gap_p99_ms, store->lead_frames(),
+                        store->late_deficit(), store->rate_saturated(),
+                        store->conceal_loss_slots() },
                     arrival_ns);
             }
             if (estimates.stall_events != last_stalls) {
@@ -1775,6 +1778,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.target_headroom_slots = playout_store_->target_headroom_slots();
         po.forward_reanchors = playout_store_->forward_reanchors();
         po.last_drop_reason = static_cast<std::uint32_t>(playout_store_->last_drop_reason());
+        // P2pre-3 observe-only：经 atomic 访问器读（push strand 写、诊断线程跨读）。
+        // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复发布。
+        po.obs_rate_saturated = playout_store_->obs_rate_saturated();
+        po.obs_late_deficit = playout_store_->obs_late_deficit();
         if (estimator_ != nullptr) {
             po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;
         }

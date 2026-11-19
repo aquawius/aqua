@@ -174,6 +174,10 @@ struct ClientDiagnosticsSnapshot {
         std::uint32_t target_headroom_slots = 0; // headroom（u64 10 / u16 2，N1 同守卫派生）
         std::uint64_t forward_reanchors = 0;    // F2 前向重锚计数（文本键 freanc，区别于 fwd）
         std::uint32_t last_drop_reason = 0;     // audio::DropReason（§5 C1）
+        // P2pre-3 observe-only：播放侧反馈快照（update_target 记录，不进 T）。
+        // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复。
+        std::uint64_t obs_rate_saturated = 0;   // 速率环饱和累计（stage 递增时发布）
+        std::int64_t obs_late_deficit = 0;      // late deficit 快照（push strand 喂入）
     } playout;
 
     // ---- P1.0b 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----

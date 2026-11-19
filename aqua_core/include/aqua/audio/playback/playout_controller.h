@@ -377,6 +377,12 @@ public:
         std::uint64_t loss_events = 0;
         // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms（P0.4）。
         double arrival_gap_p99_ms = -1.0;
+        // P2pre-3 observe-only：播放侧反馈快照，只记录+诊断，**不是控制输入**
+        //（target_ms_for/漂移地板/涨跌投票/clean_window 均不读；P2 闭环才接控制）。
+        std::uint64_t lead_frames = 0;        // controller.lead_frames()（published_lead_frames_ atomic）
+        std::int64_t late_deficit = 0;        // controller.late_deficit()（plain，push strand 同域）
+        std::uint64_t rate_saturated = 0;     // controller.rate_saturated()（atomic，stage 发布）
+        std::uint64_t conceal_loss_slots = 0; // controller.conceal_loss_slots()（atomic）
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
     // P1 C7 改动 4（F5）：高水位判据改用速率环的 bl_ewma（τ=75ms EWMA，滤掉采集突发
@@ -385,6 +391,17 @@ public:
     void note_bl_ewma_ms(double bl_ewma_ms) noexcept
     {
         bl_ewma_ms_.store(bl_ewma_ms, std::memory_order_relaxed);
+    }
+    // P2pre-3：速率环饱和累计快照。stage 的 saturated_ 是音频线程 plain，push strand
+    // 不能直读 → 经此原子发布（stage/audio 写、push strand 读，同 bl_ewma_ms_ 的 C5
+    // 口径）。仅递增时发布，避免每拍原子写。observe-only，不进 T。
+    void note_rate_saturated(std::uint64_t n) noexcept
+    {
+        rate_saturated_.store(n, std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t rate_saturated() const noexcept
+    {
+        return rate_saturated_.load(std::memory_order_relaxed);
     }
     // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
     //（C7 复现必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
@@ -435,6 +452,23 @@ public:
     [[nodiscard]] double drift_floor_ms() const noexcept
     {
         return drift_floor_ms_.load(std::memory_order_relaxed);
+    }
+    // P2pre-3 observe-only 快照访问器（诊断/测试读，值不进任何控制决策）。
+    // obs_lead_frames_ 是 push strand 封闭 plain（不单独发布到 po——po.lead_ms 已直读
+    // lead_frames()），仅同 strand（update_target/测试）读；其余三个诊断线程跨读 →
+    // atomic relaxed（P1-2：plain 跨线程读是 data race）。
+    [[nodiscard]] std::uint64_t obs_lead_frames() const noexcept { return obs_lead_frames_; }
+    [[nodiscard]] std::int64_t obs_late_deficit() const noexcept
+    {
+        return obs_late_deficit_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t obs_rate_saturated() const noexcept
+    {
+        return obs_rate_saturated_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t obs_conceal_loss_slots() const noexcept
+    {
+        return obs_conceal_loss_slots_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint64_t target_changes() const noexcept
     {
@@ -708,6 +742,8 @@ private:
     // P1 C7 F5：速率环 bl_ewma（ms）快照。stage 喂（note_bl_ewma_ms）、pull 读，
     // 替代 raw BL 做高水位判据（τ=75ms 平滑，hold/ratchet 冻结、Reset 重播种为 T）。
     std::atomic<double> bl_ewma_ms_ { 0.0 };
+    // P2pre-3：速率饱和累计快照（stage/audio 经 note_rate_saturated 写、push strand 读）。
+    std::atomic<std::uint64_t> rate_saturated_ { 0 };
     // P1 C7 §8：强制 T 测试钩子（0=off；control 写、push strand 读）。
     std::atomic<std::uint32_t> test_forced_target_slots_ { 0 };
     // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数（P0.3）。
@@ -733,6 +769,13 @@ private:
     bool drift_floor_converged_ = false;
     // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；P1 C7 后 loss 不再快攻）。
     std::uint64_t target_eval_loss_events_ = 0;
+    // P2pre-3 observe-only 快照（update_target 写，止步于诊断，不进任何控制决策）。
+    // obs_lead_frames_ push strand 封闭 plain（不发布到 po）；其余三个诊断线程跨读
+    // → atomic relaxed（P1-2）。
+    std::uint64_t obs_lead_frames_ = 0;
+    std::atomic<std::int64_t> obs_late_deficit_ { 0 };
+    std::atomic<std::uint64_t> obs_rate_saturated_ { 0 };
+    std::atomic<std::uint64_t> obs_conceal_loss_slots_ { 0 };
     // pull 间隔的 EWMA（ms）：阈值 = max(restart_gap_ms, 3 x 典型间隔)，
     // 这样 100 ms callback 的慢设备不会把每一次正常 pull 都当成中断。
     // 原子：audio 线程（pull）唯一写者，push strand（update_target）与 audio 线程读。

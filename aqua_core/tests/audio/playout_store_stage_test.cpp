@@ -624,3 +624,60 @@ TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
     EXPECT_NEAR(rig.stage.bl_ewma(), rig.lead_ms(), 2.0)
         << "reanchor 后 PI 应从落点重新收敛（ewma 贴住新 lead）";
 }
+
+// ---------------------------------------------------------------------------
+// P2pre-3（设计 §3.2）：饱和计数跨线程发布。stage 的 saturated_ 是音频线程 plain，
+// push strand 只能经 controller.rate_saturated() 原子快照读。驱动 ratio 顶到
+// max_ratio，断言原子快照与 stage 计数逐拍一致（仅递增时发布，通道端到端通）。
+// ---------------------------------------------------------------------------
+TEST(StorePlaybackStageTest, SaturationPublishesRateSaturatedToController)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
+    policy.reanchor_after_rejects = 1000;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    PlayoutController& c = **created;
+    // u16 纯 P 路径（无 DropToTarget/高水位重置干扰）：lead≫T → P 项顶满限幅。
+    // 开播拍会把 lead 锚到 T（跳过多余深度），故高水位必须在开播**之后**再堆。
+    feed(c, 0, 16);
+    ASSERT_FALSE(c.has_u64_media());
+    EXPECT_EQ(c.rate_saturated(), 0u);
+
+    auto config = config_for(true, 512);
+    config.actuator.slew_per_second = 100.0; // 去掉斜率瓶颈：饱和只等 bl_ewma 收敛（~17 拍）
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(c, config));
+    std::vector<std::byte> out(350 * kFrameBytes); // 2 槽/拍
+    std::uint64_t now = 1'000'000'000ull;
+    std::uint64_t next_seq = 16;
+    bool saw_saturation = false;
+    for (int i = 0; i < 20; ++i) {
+        if (i == 1) {
+            feed(c, next_seq, 20); // 开播后堆高 lead≈T+20 槽（≫deadband，P 项顶满）
+            next_seq += 20;
+        }
+        // 喂 2 槽/拍 ≈ 消耗（ratio≤1.01），lead 保持 ≫T，饱和持续。
+        feed(c, next_seq, 2);
+        next_seq += 2;
+        now += 7'291'666ull;
+        const auto r = stage.pull(out, now);
+        EXPECT_EQ(r.frames_filled, 350u);
+        // 原子快照必须与 stage 本地计数逐拍一致（含未饱和拍：不得提前/多发布）。
+        EXPECT_EQ(c.rate_saturated(), stage.saturated_pulls()) << "beat " << i;
+        if (i == 0) {
+            // 首拍 no_content（尚未开播）→ neutral lead → ratio=1，不得发布。
+            EXPECT_EQ(stage.saturated_pulls(), 0u);
+            EXPECT_EQ(c.rate_saturated(), 0u);
+        }
+        if (std::abs(stage.last_ratio() - 1.0) >= config.actuator.max_ratio - 1e-9) {
+            saw_saturation = true;
+            EXPECT_GT(c.rate_saturated(), 0u) << "饱和拍原子快照必须已递增";
+        }
+    }
+    EXPECT_TRUE(saw_saturation) << "构造必须真实顶到限幅（不是没饱和）";
+    EXPECT_GT(c.rate_saturated(), 0u);
+    EXPECT_EQ(c.rate_saturated(), stage.saturated_pulls());
+    EXPECT_EQ(stage.scratch_overflows(), 0u);
+}

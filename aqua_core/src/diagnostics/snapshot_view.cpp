@@ -432,7 +432,10 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("hr", po.target_headroom_slots)
         .field("freanc", po.forward_reanchors)
         .field("drop_r", std::string_view(audio::playout_drop_reason_name(
-            static_cast<audio::DropReason>(po.last_drop_reason))));
+            static_cast<audio::DropReason>(po.last_drop_reason))))
+        // P2pre-3 observe-only（只记录不进 T）：饱和累计 / late deficit 快照。
+        .field("obs_sat", po.obs_rate_saturated)
+        .field("obs_late", po.obs_late_deficit);
     return b.str();
 }
 

@@ -505,6 +505,14 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 {
     // P1.1b Phase 3：发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
     arrival_gap_p99_ms_.store(input.arrival_gap_p99_ms, std::memory_order_relaxed);
+    // P2pre-3 observe-only：记录播放侧反馈快照，不进 target_ms_for/地板/投票/clean_window。
+    // 在 forced-T/5s 门早退之前记录，早退拍也留痕。obs_lead_frames_ 不发布到 po
+    //（po.lead_ms 已直读 lead_frames()），push strand 封闭可 plain；其余三个诊断线程
+    // 跨读 → atomic（P1-2：plain 跨线程读是 data race）。
+    obs_lead_frames_ = input.lead_frames;
+    obs_late_deficit_.store(input.late_deficit, std::memory_order_relaxed);
+    obs_rate_saturated_.store(input.rate_saturated, std::memory_order_relaxed);
+    obs_conceal_loss_slots_.store(input.conceal_loss_slots, std::memory_order_relaxed);
     // P1 C7 改动 1：删除 P0.5 loss 快攻（丢包立即抬 T 一槽）。C7 锁死链的第一推动力：
     // 乱序被 estimator 记成 gap_events → 快攻 T+1 → T 顶满旧上限 → H 冻结 → OOW 自激。
     // loss_events 只保留 clean_window 用途（target_eval_loss_events_），不再驱动 T。

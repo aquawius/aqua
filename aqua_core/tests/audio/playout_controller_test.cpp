@@ -2564,3 +2564,100 @@ TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
     EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0)
         << "loss 递增 → clean 窗口重置 → 退保守档 max(2000,400)ppm（残留路径 intentional 保留）";
 }
+
+// ---- P2pre-3（design/p2_pre_stall_dt_observe_design.md §3.5）----
+// TargetInput 末四项播放侧反馈 observe-only：只记录+诊断，零控制副作用。
+// A 段四字段恒 0 vs B 段剧烈变化，其余输入（tail/stall/loss/arrival/drift/几何）
+// 全固定 → target_packets() 必须逐拍一致；obs 访问器必须如实反映 B 段值（通道通）。
+
+namespace {
+
+// B 段第 k 拍的剧烈变化 observe 值（lead 高 / late 大 / saturated 增 / conceal 增）。
+PlayoutController::TargetInput obs_input(int k)
+{
+    PlayoutController::TargetInput in;
+    // 控制输入固定：tail=30 → desired 19 槽 > 初始 6 槽，T 会真实爬升（非空转对照）。
+    in.tail_p99_ms = 30.0;
+    in.stall_peak_ms = 0.0;
+    in.loss_events = 0;
+    in.arrival_gap_p99_ms = 6.0;
+    in.lead_frames = 100'000ull + static_cast<std::uint64_t>(k) * 997ull;
+    in.late_deficit = 5'000 + static_cast<std::int64_t>(k) * 131;
+    in.rate_saturated = static_cast<std::uint64_t>(k) * 3ull;
+    in.conceal_loss_slots = static_cast<std::uint64_t>(k) * 7ull + 11ull;
+    return in;
+}
+
+} // namespace
+
+// 值不改 T：A（obs 恒 0）与 B（obs 剧烈变化）逐拍 target_packets/drift_floor 完全一致。
+// 若任一 obs 字段泄漏进 target_ms_for/地板/投票/clean_window，本测试必分叉。
+TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
+{
+    SourceClockTracker tracker_a(48000, kDriftF);
+    SourceClockTracker tracker_b(48000, kDriftF);
+    auto a = make_drift_controller();
+    auto b = make_drift_controller();
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    enable_u64(*a);
+    enable_u64(*b);
+    a->set_source_clock(&tracker_a);
+    b->set_source_clock(&tracker_b);
+    // drift 输入两侧相同（+0.2% 连续 60s → valid，走 u64 漂移地板/clean_window 分支）。
+    feed_drift(tracker_a, 0, 30001, 0.002);
+    feed_drift(tracker_b, 0, 30001, 0.002);
+    ASSERT_TRUE(tracker_a.snapshot().drift_valid);
+    ASSERT_TRUE(tracker_b.snapshot().drift_valid);
+    const auto start = a->target_packets();
+    for (int k = 0; k < 12; ++k) {
+        const auto now = 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
+        auto in_a = obs_input(k);
+        in_a.lead_frames = 0;
+        in_a.late_deficit = 0;
+        in_a.rate_saturated = 0;
+        in_a.conceal_loss_slots = 0;
+        a->update_target(in_a, now);
+        b->update_target(obs_input(k), now);
+        EXPECT_EQ(a->target_packets(), b->target_packets())
+            << "beat " << k << "：observe-only 字段不得改 T";
+        EXPECT_DOUBLE_EQ(a->drift_floor_ms(), b->drift_floor_ms())
+            << "beat " << k << "：observe-only 字段不得动漂移地板";
+    }
+    EXPECT_GT(a->target_packets(), start) << "T 确实爬升过（对照非空转：rise 投票在跑）";
+}
+
+// 通道通：obs 访问器如实记录输入快照——含 5s 门早退拍与 forced-T 早退拍
+//（记录点在两处早退之前）。obs_lead_frames_ 同 strand plain 读（测试即 push strand）。
+TEST(PlayoutControllerTest, ObserveChannelRecordsInputSnapshot)
+{
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    const auto expect_recorded = [](const PlayoutController& ctl,
+                                     const PlayoutController::TargetInput& in, int beat) {
+        EXPECT_EQ(ctl.obs_lead_frames(), in.lead_frames) << "beat " << beat;
+        EXPECT_EQ(ctl.obs_late_deficit(), in.late_deficit) << "beat " << beat;
+        EXPECT_EQ(ctl.obs_rate_saturated(), in.rate_saturated) << "beat " << beat;
+        EXPECT_EQ(ctl.obs_conceal_loss_slots(), in.conceal_loss_slots) << "beat " << beat;
+    };
+    // 正常评估拍。
+    auto in = obs_input(1);
+    c->update_target(in, 5'000'000'000ull);
+    expect_recorded(*c, in, 1);
+    // 5s 门早退拍（+1s < 5s）：不评估但仍必须记录。
+    in = obs_input(2);
+    c->update_target(in, 6'000'000'000ull);
+    expect_recorded(*c, in, 2);
+    // forced-T 早退拍：绕过 eval/涨跌，仍必须记录；T 被钩子钳到 forced 值。
+    c->set_test_forced_target_slots(20);
+    in = obs_input(3);
+    c->update_target(in, 12'000'000'000ull);
+    expect_recorded(*c, in, 3);
+    EXPECT_EQ(c->target_packets(), 20u) << "forced-T 钩子语义不受记录点影响";
+    c->set_test_forced_target_slots(0);
+    // 再来一个正常评估拍，确认快照随输入更新（不是只记首拍）。
+    in = obs_input(4);
+    c->update_target(in, 20'000'000'000ull);
+    expect_recorded(*c, in, 4);
+}

@@ -159,6 +159,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据
+        // P2pre-3：saturated_ 是音频线程 plain，push strand 经原子快照读；
+        // 仅递增时发布（避免每拍原子写）。observe-only，不进 T。
+        controller_->note_rate_saturated(saturated_);
     }
 
     // 平滑的源帧预算：只由 ratio 决定，不受重采样器缓冲余量影响。
