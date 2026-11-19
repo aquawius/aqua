@@ -44,7 +44,7 @@ struct JitterEstimates {
     bool base_set = false; // base_delay 是否已确立。**不能拿 base==0 当"未建立"哨兵**：
         // 干净链路上 transit 恒 0，哨兵每包都成立（见 base_set_ 注释）。
     double arrival_interval_ms = 0.0; // 相邻包到达间隔（诊断用）
-    // 到达间隔的滑动窗口 P99（ms，排除源断档/stall）：发送/采集节奏的实测上界，
+    // 到达间隔的滑动窗口 P99（ms，排除源断档/stall/纯丢包）：发送/采集节奏的实测上界，
     // 供 target 的 block 项用实测替代写死的 10ms（P0.4）。<0 = 样本不足。
     double arrival_gap_p99_ms = -1.0;
     std::uint64_t packets = 0; // 观测包总数（含 duplicate，不含 SSRC 切换前的旧流）
@@ -53,6 +53,11 @@ struct JitterEstimates {
     std::uint64_t late = 0; // 落后窗口之外（太晚，Phase 0 只计数不利用）
     std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与 JB 缺口统计口径独立）
     std::uint64_t missing_packets = 0; // 缺口累计缺失包数
+    // P2pre-1 三分类：纯丢包 burst（seq 缺口 + 无 marker + 超出发送时间轴 ≤ 阈值，
+    // diff≈0）。与 gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含
+    // loss+delay）；observe-only 归因"丢包 vs 延迟"，不进任何控制。
+    std::uint64_t loss_gap_events = 0; // 纯丢包 burst 事件数
+    std::uint64_t loss_gap_packets = 0; // 纯丢包累计缺失包数
     // 源虚拟跳变（CaptureTimeline 在断档处 seq+ts 同步跳过）：seq 跳了 N 槽、ts 恰好
     // 跳 N×F、到达间隔与发送间隔一致（diff≈0）。这不是网络丢包/断流，单独计数，
     // 不进 gap_events、不抬 stall 峰值。与丢包不可完全区分（见 observe 注释），
@@ -67,14 +72,18 @@ struct JitterEstimates {
     std::uint64_t marker_confirmed_skips = 0; // marker 判源跳变 且 影子启发式同意（成比例）
     std::uint64_t marker_heuristic_only_skips = 0; // 无 marker（判丢包）但影子启发式会判跳变（marker 丢失回归信号）
     std::uint64_t marker_only_skips = 0; // marker 判源跳变 但 影子启发式漏判（非成比例/亚包跳变）
-    // stall（时间断流，与 seq 缺口独立）：到达间隔超过 stall_threshold 个包
-    // 周期。这类事件不进 RFC3550 J（见 jitter_estimator.cpp），只在这里计数。
+    // stall（网络延迟断流，P2pre-1 三分类之一）：超出发送时间轴的量
+    // excess = 到达间隔 − 发送间隔 **严格**超过 stall 阈值。纯丢包 burst（diff≈0）
+    // 归 loss_gap 不在此列；源跳变/源暂停归 timeline_gap。这类事件不进 RFC3550 J
+    // （见 jitter_estimator.cpp），只在这里计数。
     std::uint64_t stall_events = 0;
-    double last_stall_gap_ms = 0.0; // 最近一次 stall 的到达间隔（诊断）
-    // 近期最坏到达间隙的衰减最大值（NetEq 式 peak detection）：每次 stall
-    // 刷新为 max(峰值, 本次间隙)，无 stall 时线性衰减（速率见
-    // config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。播放策略
-    // 用它把 target 抬到能挺过近期最坏间隙的水位——被 stall 门剔除出 J
+    double last_stall_gap_ms = 0.0; // 最近一次 stall 的到达间隔（RAW legacy 口径，诊断）
+    double last_stall_excess_ms = 0.0; // 最近一次 stall 超出发送时间轴的量（诊断）
+    // 近期最坏网络断流的衰减最大值（NetEq 式 peak detection）：每次 stall
+    // 刷新为 max(峰值, 本次 excess)——buffer 须独自挺过的是超出发送时间轴的
+    // 净延迟（P2pre-1 I4，不再取 RAW 间隔；纯丢包的大间隔不进这里）。无 stall
+    // 时线性衰减（速率见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。
+    // 播放策略用它把 target 抬到能挺过近期最坏间隙的水位——被 stall 门剔除出 J
     // 的尾部由这项补回。
     double stall_peak_ms = 0.0;
     // ---- 尾部直方图（抖动项的输入，唯一的预测项）----
@@ -93,8 +102,9 @@ class JitterEstimator {
 public:
     // timestamp_rate_hz = RTP timestamp 时钟（即 sample_rate）；
     // frames_per_packet = 每包媒体帧数（决定包周期，用于 stall 判定）。
-    // stall_threshold_packet_periods：到达间隔超过这么多**个包周期**即判为 stall
-    // （时间断流）并从 J 中剔除。默认值与取值理由见
+    // stall_threshold_packet_periods：超出发送时间轴的量（到达间隔 − 发送间隔）
+    // 超过这么多**个包周期**即判为 stall（网络延迟断流）并从 J 中剔除（P2pre-1
+    // 三分类；纯丢包 diff≈0 归 loss_gap，不触发）。默认值与取值理由见
     // config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（buffer_config.h）。
     // **≤ 0 = 关闭 stall 检测**（每个间隔都进 J，回到裸 RFC 3550）——这是验证
     // "stall 剔除到底有没有用"的唯一 A/B 手段。
@@ -178,8 +188,8 @@ private:
     std::uint32_t tail_head_ = 0; // 下一个写入位置
     std::uint32_t tail_count_ = 0; // 窗内有效样本数（≤ WINDOW）
     std::uint32_t tail_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
-    // 到达间隔直方图（P0.4，与尾部直方图同构）：只收非源断档/非 stall 的按序到达
-    // 间隔，P99 作为发送节奏上界（block 项）。strand 封闭，对外经原子发布。
+    // 到达间隔直方图（P0.4，与尾部直方图同构）：只收非源断档/非 stall/非纯丢包的
+    // 按序到达间隔，P99 作为发送节奏上界（block 项）。strand 封闭，对外经原子发布。
     std::uint32_t arrival_ring_[config::JB_TAIL_WINDOW_PACKETS] = { };
     std::uint32_t arrival_head_ = 0;
     std::uint32_t arrival_count_ = 0;
@@ -211,6 +221,8 @@ private:
     std::atomic<std::uint64_t> late_ { 0 };
     std::atomic<std::uint64_t> gap_events_ { 0 };
     std::atomic<std::uint64_t> missing_packets_ { 0 };
+    std::atomic<std::uint64_t> loss_gap_events_ { 0 };
+    std::atomic<std::uint64_t> loss_gap_packets_ { 0 };
     std::atomic<std::uint64_t> timeline_gap_events_ { 0 };
     std::atomic<std::uint64_t> timeline_gap_packets_ { 0 };
     std::atomic<std::uint64_t> markers_noted_ { 0 };
@@ -219,6 +231,7 @@ private:
     std::atomic<std::uint64_t> marker_only_skips_ { 0 };
     std::atomic<std::uint64_t> stall_events_ { 0 };
     std::atomic<double> last_stall_gap_ms_ { 0.0 };
+    std::atomic<double> last_stall_excess_ms_ { 0.0 };
     std::atomic<double> stall_peak_ms_out_ { 0.0 };
 };
 

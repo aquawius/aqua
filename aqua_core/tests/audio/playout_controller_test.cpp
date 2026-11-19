@@ -1,5 +1,6 @@
 #include "aqua/audio/playback/playout_controller.h"
 
+#include "aqua/audio/buffer/jitter_estimator.h"
 #include "aqua/audio/playback/playout_policy.h"
 #include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/runtime/timeline_jump.h"
@@ -2455,4 +2456,111 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
         EXPECT_LT(c->target_packets(), cap) << "F2 谓词 t<capacity 必须保持可满足，eval #" << k;
     }
     EXPECT_EQ(c->target_packets(), t_max) << "钳制恰在 T_max：地板仍驱动 T 抬到安全帽，不被过度压低";
+}
+
+// ---- P2pre-1（design/p2_pre_stall_dt_observe_design.md §1.5 集成层）----
+// I1：loss 不经 stall_peak/block/tail 抬 T——TargetInput 的 tail/stall/arrival 取自
+//     真实 estimator 输出，但 loss_events 与 drift 输入显式固定（隔离 clean_window：
+//     整包直用 estimator 输出会让 loss_events 动漂移地板，那条路径见 I2）。
+// I2：loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，WP-1 不关）。
+
+namespace {
+
+// 生产口径 estimator（floor=15 → 阈值 15ms @2ms 包）+ 确定性 feeder。
+struct EstFeeder {
+    aqua::audio::JitterEstimator est;
+    std::uint64_t seq = 0;
+    std::uint32_t ts = 0;
+    std::int64_t arrival = 1'000'000'000;
+
+    EstFeeder()
+        : est(48000, kDriftF,
+              aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+              aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+              aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS)
+    {
+    }
+
+    void packet(double extra_ms = 0.0)
+    {
+        ts += kDriftF;
+        arrival += kDriftPktNs + static_cast<std::int64_t>(extra_ms * 1'000'000.0);
+        est.observe(seq, ts, 0x1u, arrival);
+        ++seq;
+    }
+
+    void skip(std::uint32_t count)
+    {
+        ts += count * kDriftF;
+        arrival += static_cast<std::int64_t>(count) * kDriftPktNs;
+        seq += count;
+    }
+};
+
+} // namespace
+
+// I1：丢10包 burst 序列 vs 干净序列，tail/stall/arrival 经真实 estimator →
+// target_packets() 逐拍一致。旧分类下 loss 恢复包 stall_peak=22（RAW）→
+// desired 抬到 13 槽 → 2 票后 T 分叉，本测试旧代码下必失败。
+TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
+{
+    auto clean_c = make_drift_controller();
+    auto loss_c = make_drift_controller();
+    ASSERT_NE(clean_c, nullptr);
+    ASSERT_NE(loss_c, nullptr);
+    enable_u64(*clean_c);
+    enable_u64(*loss_c);
+    // drift 输入固定：两侧都不挂 tracker → 恒保守档（raw_drift=0 → 400ppm 界），
+    // 地板只依赖固定几何/block，不随 loss 变。
+    EstFeeder clean;
+    EstFeeder loss;
+    for (int i = 0; i < 200; ++i) { // 过 128 样本冷启动门：tail/arrival P99 真实发布
+        clean.packet();
+        loss.packet();
+    }
+    std::uint64_t now = 5'000'000'000ull;
+    for (int beat = 0; beat < 10; ++beat) {
+        for (int i = 0; i < 150; ++i) {
+            if (beat == 3 && i == 0) {
+                loss.skip(10); // 连续丢 10 包（生产 15ms 门需 ≥7 包才触发 RAW gap）
+            }
+            clean.packet();
+            loss.packet();
+        }
+        const auto ec = clean.est.estimates();
+        const auto el = loss.est.estimates();
+        // loss_events 显式固定 0：隔离 clean_window（I2 单独覆盖该通路）。
+        clean_c->update_target({ ec.tail_p99_ms, ec.stall_peak_ms, 0, ec.arrival_gap_p99_ms }, now);
+        loss_c->update_target({ el.tail_p99_ms, el.stall_peak_ms, 0, el.arrival_gap_p99_ms }, now);
+        EXPECT_EQ(clean_c->target_packets(), loss_c->target_packets())
+            << "beat " << beat << "：loss 不得经 stall/block/tail 抬 T";
+        now += 5'000'000'000ull;
+    }
+    const auto el = loss.est.estimates();
+    EXPECT_EQ(el.gap_events, 1u) << "丢包 burst 确实发生（不是没注入）";
+    EXPECT_EQ(el.loss_gap_events, 1u) << "三分类把 burst 归纯丢包";
+    EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0) << "纯丢包不得喂 stall_peak";
+}
+
+// I2（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——u64 + drift_valid +
+// raw_drift>400ppm 时，loss 递增拍重置 drift_floor_converged_、drift_used 退保守档。
+// 证明 loss→clean_window→drift floor 间接路径仍在（intentional，WP-1 不关）。
+TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 30001, 0.002); // +0.2%（2000ppm > 400ppm 界）连续 60s → valid
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 400.0);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    ASSERT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "先收敛（收敛档 4ms 项 + 14ms）";
+    // 仅 loss_events 递增（tail/stall/arrival 与 drift 输入全固定）。
+    c->update_target({ 0.0, 0.0, 1, -1.0 }, 40'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0)
+        << "loss 递增 → clean 窗口重置 → 退保守档 max(2000,400)ppm（残留路径 intentional 保留）";
 }

@@ -430,7 +430,8 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
         feeder.packet();
     }
     // B: 无 marker 丢 5 包 → seq_gap=6：gap+1/missing+5/mk_heur+1；
-    //    到达间隔 60ms > 50ms 门 → 同时 stall+1（峰值 60），|D|=0 进尾样本。
+    //    P2pre-1：arrival 60ms 虽 > 50ms RAW 门，但 diff≈0 → loss_gap（不再 stall），
+    //    不进峰值/J/尾样本；loss_gap+1/loss_gap_packets+5。
     feeder.skip(5);
     feeder.packet();
     // C: 10 干净包 seq 36..45。
@@ -446,7 +447,7 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
     estimator.observe(47, 47 * kFrames, kSsrcA, feeder.arrival_ns + kPacketNs);
     // F: 重复 seq 49（窗内已见）→ duplicates+1。
     estimator.observe(49, 49 * kFrames, kSsrcA, feeder.arrival_ns + 2 * kPacketNs);
-    // G: 160ms 断流（seq 连续、ts 只 +F）→ stall+1，峰值刷到 160，进尾样本。
+    // G: 160ms 断流（seq 连续、ts 只 +F）→ stall+1，峰值刷到 excess 150，进尾样本。
     feeder.packet(150.0); // seq 50
     // H: 源暂停 500ms（seq 连续、ts 同步 +510ms、diff≈0）→ timeline 豁免，
     //    不计 stall/不抬峰值/不进尾样本，也不增 timeline_gap_events（seq_gap=1）。
@@ -462,6 +463,8 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
     EXPECT_EQ(e.packets, 77u);
     EXPECT_EQ(e.gap_events, 1u); // B
     EXPECT_EQ(e.missing_packets, 5u); // B
+    EXPECT_EQ(e.loss_gap_events, 1u); // B（P2pre-1：纯丢包，diff≈0）
+    EXPECT_EQ(e.loss_gap_packets, 5u); // B
     EXPECT_EQ(e.timeline_gap_events, 1u); // D（H 的 seq_gap=1 不计数）
     EXPECT_EQ(e.timeline_gap_packets, 3u); // D
     EXPECT_EQ(e.markers_noted, 1u);
@@ -471,15 +474,16 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
     EXPECT_EQ(e.reordered, 1u); // E
     EXPECT_EQ(e.duplicates, 1u); // F
     EXPECT_EQ(e.late, 1u); // J
-    EXPECT_EQ(e.stall_events, 2u); // B(60ms) + G(160ms)
-    EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 160.0);
-    EXPECT_EQ(e.tail_samples, 71u); // 29(A)+1(B)+10(C)+1(G)+30(I)
-    EXPECT_DOUBLE_EQ(e.tail_p99_ms, -1.0); // 71 < 128 冷启动门
+    EXPECT_EQ(e.stall_events, 1u); // G(160ms)；B 是 loss_gap 不再计 stall（P2pre-1）
+    EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 160.0); // RAW legacy 口径
+    EXPECT_DOUBLE_EQ(e.last_stall_excess_ms, 150.0); // excess = 160 − 10
+    EXPECT_EQ(e.tail_samples, 70u); // 29(A)+10(C)+1(G)+30(I)；B 纯丢包不进尾部
+    EXPECT_DOUBLE_EQ(e.tail_p99_ms, -1.0); // 70 < 128 冷启动门
     EXPECT_DOUBLE_EQ(e.arrival_gap_p99_ms, -1.0); // 69 < 128
     EXPECT_DOUBLE_EQ(e.jitter_ms, 0.0); // 进 J 的样本 diff 全 0
-    // 峰值：G 刷到 160，H(510ms)+I(300ms) 按 decay 线性衰减；J 提前 return 不衰减。
+    // 峰值：G 刷到 excess 150，H(510ms)+I(300ms) 按 decay 线性衰减；J 提前 return 不衰减。
     const double decay = aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
-    EXPECT_NEAR(e.stall_peak_ms, 160.0 - 0.810 * decay, 0.01);
+    EXPECT_NEAR(e.stall_peak_ms, 150.0 - 0.810 * decay, 0.01);
     EXPECT_GE(e.transit_step_events, 1u); // G 的 +150ms 台阶
 }
 
@@ -615,7 +619,10 @@ TEST(JitterEstimatorTest, LatePacketWithNormalTimestampIsStillStall)
 
     const auto estimates = estimator.estimates();
     EXPECT_EQ(estimates.stall_events, 1u);
-    EXPECT_DOUBLE_EQ(estimates.stall_peak_ms, 510.0);
+    // P2pre-1 I4：峰值取 excess（510−10=500），RAW 间隔只留诊断列。
+    EXPECT_DOUBLE_EQ(estimates.stall_peak_ms, 500.0);
+    EXPECT_DOUBLE_EQ(estimates.last_stall_gap_ms, 510.0);
+    EXPECT_DOUBLE_EQ(estimates.last_stall_excess_ms, 500.0);
 }
 
 TEST(JitterEstimatorTest, SubThresholdGapStillCountsAsJitter)
@@ -649,9 +656,9 @@ TEST(JitterEstimatorTest, StallDetectionCanBeDisabled)
     EXPECT_GT(estimates.jitter_ms, 1.0);
 }
 
-// stall 峰值跟踪（NetEq 式 peak detection）：stall 刷新为 max，无 stall 时
-// 按 JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC 线性衰减。target 的 margin
-// 峰值项靠它覆盖被 stall 门剔除的尾部。
+// stall 峰值跟踪（NetEq 式 peak detection）：stall 刷新为 max(峰值, excess)，无 stall
+// 时按 JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC 线性衰减。target 的 margin
+// 峰值项靠它覆盖被 stall 门剔除的尾部。P2pre-1：峰值口径 = excess（到达 − 发送）。
 TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
 {
     JitterEstimator estimator(kRate, kFrames);
@@ -659,21 +666,22 @@ TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
     for (int i = 0; i < 10; ++i) {
         feeder.packet();
     }
-    // 100ms 断流 → interval 110ms > 50ms 阈值 → 峰值 = 110。
+    // 100ms 断流 → interval 110ms、excess 100ms > 50ms 阈值 → 峰值 = 100。
     feeder.packet(100.0);
-    EXPECT_DOUBLE_EQ(estimator.estimates().stall_peak_ms, 110.0);
+    EXPECT_DOUBLE_EQ(estimator.estimates().stall_peak_ms, 100.0);
 
     // 衰减速率取自常量而不是写死（该常量 2026-10 由 10ms/s 调为 5ms/s，
     // 写死会跟着腐烂）：10 个干净包共 100ms → 衰减 0.1*decay；随后一个
-    // 60ms 间隔（仍 > 50ms 阈值）在刷新前先衰减 0.06*decay，再 max(峰值, 60)
-    // 保持峰值不降（decayed max，不是最近值）。
+    // 70ms 间隔（excess 60 仍 > 50ms 阈值；P2pre-1 严格 >，excess 恰=50 不触发）
+    // 在刷新前先衰减 0.07*decay，再 max(峰值, 60) 保持峰值不降（decayed max，
+    // 不是最近值）。
     const double decay = aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
     for (int i = 0; i < 10; ++i) {
         feeder.packet();
     }
-    feeder.packet(50.0);
+    feeder.packet(60.0);
     EXPECT_EQ(estimator.estimates().stall_events, 2u);
-    EXPECT_NEAR(estimator.estimates().stall_peak_ms, 110.0 - 0.16 * decay, 0.01);
+    EXPECT_NEAR(estimator.estimates().stall_peak_ms, 100.0 - 0.17 * decay, 0.01);
 
     // 无 stall 继续 10s（1000 包 @10ms）：再衰减 decay × 10s。
     for (int i = 0; i < 1000; ++i) {
@@ -682,7 +690,7 @@ TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
     // 峰值在 0 处夹底：decay 调到 20ms/s 后，10s 的衰减量（200ms）已经超过初始峰值，
     // 旧写法会得到负数。测试的意图是"以 decay 的速率线性回落"，不是"必须为正"。
     EXPECT_NEAR(estimator.estimates().stall_peak_ms,
-        std::max(0.0, 110.0 - 0.16 * decay - 10.0 * decay), 0.01);
+        std::max(0.0, 100.0 - 0.17 * decay - 10.0 * decay), 0.01);
 }
 
 // 亚阈值间隙（进 J 不进 stall）不刷峰值；峰值只靠衰减缓慢回落。
@@ -705,7 +713,7 @@ TEST(JitterEstimatorTest, StallPeakClearedOnReset)
         feeder.packet();
     }
     feeder.packet(100.0);
-    ASSERT_DOUBLE_EQ(estimator.estimates().stall_peak_ms, 110.0);
+    ASSERT_DOUBLE_EQ(estimator.estimates().stall_peak_ms, 100.0); // excess = 110 − 10
     estimator.reset();
     EXPECT_DOUBLE_EQ(estimator.estimates().stall_peak_ms, 0.0);
 }
@@ -968,4 +976,283 @@ TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
     packet(20'000'000);
     EXPECT_EQ(estimator.estimates().stall_events, 1u);
     EXPECT_GE(estimator.estimates().last_stall_gap_ms, 19.0);
+}
+
+// ---- P2pre-1（design/p2_pre_stall_dt_observe_design.md §1）：stall 三分类 ----
+// timeline_gap（源跳变/源暂停）/ stall（超出发送时间轴的净延迟）/ loss_gap（纯丢包）。
+// 判别核心：纯丢包 burst 的到达间隔大是因为丢掉的包不占到达时间（diff≈0），
+// 不是网络延迟——不得以 RAW 间隔喂 stall_peak 抬 T。
+// 组件层：F=96@48k → 2ms 包，periods=3、floor=0 → 阈值 6ms。
+// 生产层：floor=15 → 阈值 15ms（两层语义不同，必须分层钉死）。
+
+namespace {
+
+constexpr std::uint32_t kF2ms = 96; // 2ms @48k
+constexpr std::int64_t kPkt2msNs = 2'000'000;
+
+// 2ms 槽确定性 feeder（与上方 Feeder 同构，包周期 2ms）。
+struct Feeder2ms {
+    JitterEstimator& estimator;
+    std::uint64_t seq = 0;
+    std::uint32_t timestamp = 0;
+    std::int64_t arrival_ns = kT0;
+
+    void packet(double extra_delay_ms = 0.0, double ts_advance_frames = kF2ms)
+    {
+        timestamp += static_cast<std::uint32_t>(ts_advance_frames);
+        arrival_ns += kPkt2msNs + static_cast<std::int64_t>(extra_delay_ms * 1'000'000.0);
+        estimator.observe(seq, timestamp, kSsrcA, arrival_ns);
+        ++seq;
+    }
+
+    void skip(std::uint32_t count)
+    {
+        // 丢包：游标前进但不观测（发送端时间轴正常前进，wire 上缺失）。
+        timestamp += count * kF2ms;
+        arrival_ns += static_cast<std::int64_t>(count) * kPkt2msNs;
+        seq += count;
+    }
+};
+
+} // namespace
+
+// C-源跳变(marker)：marker 权威源跳变仍是 timeline_gap——不是丢包也不是 stall，
+// tail/arrival/J 全部不动。
+TEST(JitterEstimatorThreeWayTest, MarkerSourceSkipStaysTimelineGap)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    const auto base = est.estimates();
+    f.skip(10);
+    est.note_marker(f.timestamp, kSsrcA, f.arrival_ns);
+    f.packet(); // seq_gap=11、ts 跳 11F、arrival 22ms、diff≈0
+    const auto e = est.estimates();
+    EXPECT_EQ(e.timeline_gap_events, 1u);
+    EXPECT_EQ(e.timeline_gap_packets, 10u);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.loss_gap_events, 0u) << "marker 源跳变不是丢包";
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_EQ(e.tail_samples, base.tail_samples) << "源跳变不进 tail";
+    EXPECT_DOUBLE_EQ(e.arrival_gap_p99_ms, base.arrival_gap_p99_ms);
+    EXPECT_DOUBLE_EQ(e.jitter_ms, base.jitter_ms);
+}
+
+// C-丢10包(纯loss)：无 marker、seq_gap=11、ts 跳 11F、arrival 22ms（>6ms RAW 门）、
+// diff≈0 → loss_gap：gap/missing 照计，但 stall/峰值/tail/arrival/J 全不动。
+// 旧分类下这包 is_stall=true、stall_peak=22（RAW）——本测试旧代码下必失败。
+TEST(JitterEstimatorThreeWayTest, PureLossTenPacketsIsNotStall)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    const auto base = est.estimates();
+    f.skip(10);
+    f.packet();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 10u);
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 10u);
+    EXPECT_EQ(e.timeline_gap_events, 0u);
+    EXPECT_EQ(e.stall_events, 0u) << "纯丢包不是延迟，不得判 stall（残留 loss→T 通路）";
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_EQ(e.tail_samples, base.tail_samples) << "|D|≈0 恢复样本不得稀释尾部";
+    EXPECT_DOUBLE_EQ(e.arrival_gap_p99_ms, base.arrival_gap_p99_ms);
+    EXPECT_DOUBLE_EQ(e.jitter_ms, base.jitter_ms);
+    // reset 清新计数（新流不背旧账）。
+    est.reset();
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u);
+    EXPECT_EQ(est.estimates().loss_gap_packets, 0u);
+}
+
+// C-丢5包：arrival 12ms > 6ms RAW 门（arrival_gap=true）但 excess≈0 → 仍 loss_gap。
+TEST(JitterEstimatorThreeWayTest, PureLossFivePacketsAboveRawGateIsStillLossGap)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet(); // seq_gap=6、arrival 12ms、diff≈0
+    const auto e = est.estimates();
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 5u);
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 5u);
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+}
+
+// C-held-burst(延迟)：扣住 N 包再放行，burst 前沿恢复包 seq 连续、ts +1F、
+// arrival 22ms、sender 2ms、diff 20ms → stall，峰值取 excess（20）不是 RAW（22）。
+TEST(JitterEstimatorThreeWayTest, HeldBurstFrontPacketIsStallWithExcessPeak)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.packet(20.0); // seq 连续、无 marker
+    const auto e = est.estimates();
+    EXPECT_EQ(e.stall_events, 1u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 20.0) << "峰值取超出发送时间轴的净延迟（excess）";
+    EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 22.0) << "legacy 诊断保留 RAW 口径";
+    EXPECT_DOUBLE_EQ(e.last_stall_excess_ms, 20.0);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.loss_gap_events, 0u);
+    EXPECT_EQ(e.timeline_gap_events, 0u);
+    est.reset();
+    EXPECT_DOUBLE_EQ(est.estimates().last_stall_excess_ms, 0.0);
+}
+
+// C-loss+delay：seq_gap=5 且 diff 50ms 超阈 → 既丢包又延迟：gap_events 照计（I2），
+// stall 同时触发，峰值取 excess 50（不是 RAW 60）。
+TEST(JitterEstimatorThreeWayTest, LossPlusDelayCountsBothGapAndStall)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    const auto base = est.estimates();
+    f.skip(4);
+    f.packet(50.0); // seq_gap=5、arrival 60ms、sender 10ms、diff 50ms
+    const auto e = est.estimates();
+    EXPECT_EQ(e.stall_events, 1u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 50.0);
+    EXPECT_DOUBLE_EQ(e.last_stall_excess_ms, 50.0);
+    EXPECT_EQ(e.gap_events, 1u) << "loss+delay 的丢包计数不因 stall 标签丢失";
+    EXPECT_EQ(e.missing_packets, 4u);
+    EXPECT_EQ(e.loss_gap_events, 0u) << "excess 超阈 → stall，不是纯丢包";
+    EXPECT_EQ(e.tail_samples, base.tail_samples + 1) << "stall 的 |D| 是合法尾样本";
+}
+
+// C-源暂停（I1 护栏）：seq 连续、ts 按墙钟前跳、arrival 40ms、diff≈0 →
+// timeline_gap（第二子句必须保持 RAW 间隔判据，改 excess 会漏判源暂停）。
+// 注：timeline_gap_events 只在 marker 佐证的 seq_gap>1 分支计数（既有口径，I2 不动），
+// seq 连续的源暂停不增该计数——分类经"不进 stall/tail/J"验证。
+TEST(JitterEstimatorThreeWayTest, SourcePauseStaysTimelineGapViaRawCriterion)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    const auto base = est.estimates();
+    f.packet(38.0, 20.0 * kF2ms); // arrival 40ms、ts 同步 +40ms
+    const auto e = est.estimates();
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_EQ(e.gap_events, 0u);
+    EXPECT_EQ(e.tail_samples, base.tail_samples) << "源暂停不是网络样本，不进 tail";
+    EXPECT_DOUBLE_EQ(e.jitter_ms, base.jitter_ms);
+}
+
+// C-边界(严格>)：diff 恰=6ms（=阈值）不触发；diff=6.01ms 触发。
+TEST(JitterEstimatorThreeWayTest, ExcessGateIsStrictlyGreaterThanThreshold)
+{
+    JitterEstimator est(kRate, kF2ms, 3.0);
+    Feeder2ms f { est };
+    for (int i = 0; i < 10; ++i) {
+        f.packet();
+    }
+    f.packet(6.0); // arrival 8ms、sender 2ms、diff 恰=6ms
+    EXPECT_EQ(est.estimates().stall_events, 0u) << "恰等阈值不触发（严格 >）";
+    EXPECT_DOUBLE_EQ(est.estimates().stall_peak_ms, 0.0);
+    f.packet(6.01); // diff=6.01ms
+    EXPECT_EQ(est.estimates().stall_events, 1u);
+    EXPECT_NEAR(est.estimates().stall_peak_ms, 6.01, 0.01);
+}
+
+// ---- 生产层：floor=15ms（client_runtime 实际口径），2ms 包 → 阈值 15ms ----
+
+// P-丢5包不触发：arrival 12ms < 15ms（RAW 门都不触发），diff≈0 → loss_gap，
+// gap_events 照计（I3：loss_gap 不依赖 arrival_gap 阈值）。
+TEST(JitterEstimatorProductionGateTest, LossFiveBelowFloorIsLossGapNotStall)
+{
+    JitterEstimator est(kRate, kF2ms,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+    Feeder2ms f { est };
+    for (int i = 0; i < 20; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet(); // seq_gap=6、arrival 12ms、diff≈0
+    const auto e = est.estimates();
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 5u);
+    EXPECT_EQ(e.loss_gap_events, 1u) << "I3：loss_gap 不依赖 arrival_gap 阈值";
+    EXPECT_EQ(e.loss_gap_packets, 5u);
+}
+
+// P-丢10 vs held-burst（核心判别对）：两者 arrival_interval 同为 22ms，
+// 丢包（seq_gap=11、diff≈0）→ loss_gap、stall_peak=0；
+// 延迟（seq 连续、diff 20ms）→ stall、stall_peak=20。旧分类下两者都 stall。
+TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentClass)
+{
+    JitterEstimator loss(kRate, kF2ms,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+    Feeder2ms fl { loss };
+    for (int i = 0; i < 20; ++i) {
+        fl.packet();
+    }
+    fl.skip(10);
+    fl.packet(); // arrival 22ms、diff≈0
+    const auto el = loss.estimates();
+    EXPECT_EQ(el.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0);
+    EXPECT_EQ(el.gap_events, 1u);
+    EXPECT_EQ(el.loss_gap_events, 1u);
+    EXPECT_EQ(el.loss_gap_packets, 10u);
+
+    JitterEstimator delay(kRate, kF2ms,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+    Feeder2ms fd { delay };
+    for (int i = 0; i < 20; ++i) {
+        fd.packet();
+    }
+    fd.packet(20.0); // seq 连续、arrival 22ms、diff 20ms
+    const auto ed = delay.estimates();
+    EXPECT_EQ(ed.stall_events, 1u);
+    EXPECT_DOUBLE_EQ(ed.stall_peak_ms, 20.0);
+    EXPECT_EQ(ed.gap_events, 0u);
+    EXPECT_EQ(ed.loss_gap_events, 0u);
+
+    EXPECT_DOUBLE_EQ(el.arrival_interval_ms, 22.0);
+    EXPECT_DOUBLE_EQ(el.arrival_interval_ms, ed.arrival_interval_ms)
+        << "同 arrival_interval，不同归类——判别靠 seq_gap/excess，不靠 RAW 间隔";
+}
+
+// P-边界15ms：diff 恰=15ms 不刷新峰值；diff=15.01ms 刷新（严格 >，生产口径钉死）。
+TEST(JitterEstimatorProductionGateTest, ExcessGateStrictAtFloor15ms)
+{
+    JitterEstimator est(kRate, kF2ms,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+    Feeder2ms f { est };
+    for (int i = 0; i < 10; ++i) {
+        f.packet();
+    }
+    f.packet(15.0); // arrival 17ms、sender 2ms、diff 恰=15ms
+    EXPECT_EQ(est.estimates().stall_events, 0u);
+    EXPECT_DOUBLE_EQ(est.estimates().stall_peak_ms, 0.0);
+    f.packet(15.01); // diff=15.01ms
+    EXPECT_EQ(est.estimates().stall_events, 1u);
+    EXPECT_NEAR(est.estimates().stall_peak_ms, 15.01, 0.01);
 }
