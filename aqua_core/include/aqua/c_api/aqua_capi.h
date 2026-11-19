@@ -619,8 +619,8 @@ typedef struct {
     uint64_t play_floor_slot;        // store 落地 play floor（未落地=0 哨兵）
     int64_t arrival_ahead_slots;     // §V5：A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先，锁死最早期指标）
     uint32_t consecutive_oow;        // 连续越窗瞬时值
-    uint32_t max_target_slots;       // T_max（u64 45 / u16 53）
-    uint32_t target_headroom_slots;  // headroom（u64 10 / u16 2）
+    uint32_t max_target_slots;       // T_max（u64 cap−headroom / u16 cap−2；2ms 下 45/53）
+    uint32_t target_headroom_slots;  // headroom（u64 由 20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2）
     uint64_t forward_reanchors;      // F2 前向重锚计数
     uint32_t last_drop_reason;       // audio::DropReason 0–5
 } aqua_client_store_diag_t;

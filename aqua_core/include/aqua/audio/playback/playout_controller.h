@@ -44,6 +44,7 @@
 
 #include <atomic>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -286,9 +287,19 @@ public:
     }
     // P1 C7（N1）：T_max/headroom 按 has_u64_media() 同一守卫派生（u64 cap−headroom；
     // u16 冻结 cap−2/headroom=2）。update_target 与 diag 共用，不硬编码 45/10。
+    // P2 pre-step（§2.3）：u64 headroom 由时间量 target_headroom_ms 派生槽数
+    // ceil(ms/packet_ms)——写死 10 槽仅 2ms ptime 成立，10/20ms 会把 T_max 压到 1 槽。
     [[nodiscard]] std::uint32_t target_headroom_slots() const noexcept
     {
-        return has_u64_media() ? policy_.config().target_headroom_slots : 2u;
+        if (!has_u64_media()) {
+            return 2u; // u16 冻结路径：恒 2 槽，逐位不变。
+        }
+        const auto ptime = packet_ms();
+        if (ptime <= 0.0) {
+            return 0u;
+        }
+        return static_cast<std::uint32_t>(
+            std::ceil(policy_.config().target_headroom_ms / ptime));
     }
     [[nodiscard]] std::uint32_t max_target_slots() const noexcept
     {

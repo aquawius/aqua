@@ -42,6 +42,7 @@ add_executable(aqua_playout_tests
         playout_pcm_fill_test.cpp
         playout_controller_test.cpp
         playout_c7_stopgap_test.cpp
+        playout_headroom_ptime_test.cpp
         source_clock_tracker_test.cpp
         playout_clock_policy_test.cpp
         jitter_estimator_test.cpp

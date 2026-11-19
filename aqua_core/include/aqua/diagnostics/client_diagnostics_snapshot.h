@@ -170,8 +170,8 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0，N3）
         std::int64_t arrival_ahead_slots = 0;   // §V5：ah=A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）
         std::uint32_t consecutive_oow = 0;      // 连续越窗瞬时值
-        std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom=45 / u16 cap−2=53，N1）
-        std::uint32_t target_headroom_slots = 0; // headroom（u64 10 / u16 2，N1 同守卫派生）
+        std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom / u16 cap−2，N1；2ms 下 45/53）
+        std::uint32_t target_headroom_slots = 0; // headroom（u64 由 target_headroom_ms=20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2，N1 同守卫派生）
         std::uint64_t forward_reanchors = 0;    // F2 前向重锚计数（文本键 freanc，区别于 fwd）
         std::uint32_t last_drop_reason = 0;     // audio::DropReason（§5 C1）
         // P2pre-3 observe-only：播放侧反馈快照（update_target 记录，不进 T）。

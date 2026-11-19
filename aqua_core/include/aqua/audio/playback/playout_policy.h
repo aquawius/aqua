@@ -143,9 +143,11 @@ struct PlayoutPolicyConfig {
     // 本字段只在构造时播种，公式 target_ms_for 经 floor_ms 参数读运行期值。
     double target_floor_ms = 0.0;
     // P1 C7 改动 2：T_max = cap − headroom（**仅 u64**；u16 冻结保留 cap−2）。
-    // 10 槽 = 20ms 前向余量（5 槽采集突发 + 2–3 槽抖动 + 1 槽阶跃）。T_max=45 是
-    // P1 安全帽，不是产品常数（S10 修正后 100ms jitter 需 ~56 槽 > cap → P2 F4）。
-    std::uint32_t target_headroom_slots = 10;
+    // 前向余量是**时间量**（毫秒）：20ms = 采集突发 + 抖动 + 阶跃余量，与 ptime 解耦
+    //（同 stall_cap_ms/max_plc_ms 风格）。槽数由 controller 按 ceil(ms/packet_ms) 派生：
+    // 2ms→10 槽、10ms→2 槽、20ms→1 槽，各 ptime 的余量恒 ≈20ms。T_max=cap−headroom
+    // 是 P1 安全帽，不是产品常数（S10 修正后 100ms jitter 需 ~56 槽 > cap → P2 F4）。
+    double target_headroom_ms = 20.0;
     // ---- P1.2d T 地板漂移项（controller 侧合成 floor_ms，target_ms_for 纯函数不变）----
     // 闭环瞬态窗 TC_floor = max(time_constant_ms, 2/Kp)。Kp=1/time_constant_ms=2e-4 →
     // 2/Kp=10s ≥ 5s，故取 10s。临界阻尼对阶跃 drift 的响应 x(t)=drift·t·e^(−Kp·t/2)，

@@ -547,7 +547,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     const auto block_ms = std::max(measured_block_ms,
         pull_interval_ewma_ms_.load(std::memory_order_relaxed));
     // P1 C7 改动 2（N1）：T_max 按 has_u64_media() 同一守卫派生——u64 上限
-    // cap−headroom（55−10=45 槽，给前向余量留 10 槽），u16 冻结路径保持 cap−2。
+    // cap−headroom（headroom 由 target_headroom_ms=20ms 折槽，2ms 下 55−10=45），
+    // u16 冻结路径保持 cap−2。
     // 与 diag 的 tmax/hr 共用 max_target_slots()/target_headroom_slots()，不硬编码。
     // P1 C8：提前到漂移地板分支之前——地板钳制要读 T_max（它只依赖几何，与地板无关）。
     const auto max_target_ms = has_u64_media()
