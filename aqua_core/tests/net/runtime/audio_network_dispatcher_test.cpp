@@ -6,6 +6,7 @@
 //   - 流释放后不再产生该流的包；
 //   - wire seq 纯游标单调（D1/C3）：2/3 分片帧内与跨帧严格 +1，单分片跨媒体跳变
 //     不回锚，拓扑重建保留游标;marker 不占内容 seq 空间。
+//   - 拓扑重建 delta 复用幸存上下文：已编码未发的队列积压零丢失（ts 全序列连续）。
 
 #include "aqua/runtime/audio_network_dispatcher.h"
 
@@ -871,6 +872,120 @@ TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
         EXPECT_EQ(after[i].first_byte, 0x33u);
     }
     (void)sink_b.take();
+
+    dispatcher.stop();
+    udp.stop();
+}
+
+// C3 残留/S3：拓扑重建不得丢掉幸存流"已编码未发出"的队列积压。4ms 帧长让编码
+// 跑在发送前面形成队列深度：burst 上线后立刻让另一条流加入触发 rebuild——全量
+// 重建随旧 context 销毁旧队列，积压帧凭空消失（媒体 timestamp 缺口）;delta 复用
+// 保留队列，内容零丢失。WireSeqCursorSurvivesTopologyRebuild 在 rebuild 前后
+// take() 丢数据、只验 seq 续增，抓不到这种丢失;本用例以 ts 全序列连续为判据。
+// Opus 编码器状态保留黑盒难断言，由"复用同一 ctx"构造保证。
+TEST(AudioNetworkDispatcherRingTest, SurvivingStreamKeepsEncodedBacklogAcrossTopologyRebuild)
+{
+    asio::io_context ioc;
+    DatagramSink sink_a(ioc);
+    DatagramSink sink_b(ioc);
+
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    ASSERT_TRUE(udp.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(udp.start().has_value());
+
+    const auto session_a = sessions->create_session();
+    const auto session_b = sessions->create_session();
+    ASSERT_TRUE(session_a.has_value());
+    ASSERT_TRUE(session_b.has_value());
+    ASSERT_EQ(sessions->on_heartbeat(*session_a, sink_a.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+    ASSERT_EQ(sessions->on_heartbeat(*session_b, sink_b.endpoint(), aqua::net::IpFamily::V4),
+        aqua::session::SessionManager::HeartbeatOutcome::Established);
+
+    ServerCapabilities caps;
+    caps.allow_pcm = true;
+    caps.allow_opus = false;
+    caps.per_stream_packet_duration = true;
+    caps.min_frame_count = 1;
+    caps.max_frame_bytes = 8192;
+    StreamTable table(caps, /*ssrc_seed=*/0x9999);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 2, 48000 };
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/16384);
+
+    AudioNetworkDispatcher dispatcher(udp);
+    dispatcher.set_block_ring(&ring);
+    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    ASSERT_TRUE(dispatcher.start());
+
+    // 历史 384 帧：流 A 从写入位置 384 起跑，首帧锚点 = 384/192 = 2。
+    write_frames(ring, 384, std::byte { 0x11 });
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(10));
+    (void)sink_a.take();
+
+    const auto join_a = table.join(pcm_key(4000, /*channels=*/2)); // F=192，pacing 4ms，2 分片
+    ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
+    ASSERT_EQ(join_a.entry.frame_count, 192u);
+    ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    ioc.run_for(std::chrono::milliseconds(150));
+    (void)sink_a.take();
+
+    // burst 24 帧（< 队列容量 32，绝不溢出丢帧）：编码线程一次唤醒切完全部，
+    // 发送线程按 4ms/帧 pacing → 队列积压 ~20 帧，排空需 ~90ms。
+    constexpr std::uint32_t burst1_frames = 24;
+    constexpr std::uint32_t burst2_frames = 8;
+    write_frames(ring, burst1_frames * 192, std::byte { 0x22 });
+    dispatcher.publish_from_realtime(true);
+    // 见到 2 帧上线 = 编码已跑在发送前面，队列必有未发帧;此刻立刻 join，
+    // rebuild 在 ms 级落地，远早于积压排空——丢失窗口确定存在。
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; },
+        std::chrono::milliseconds(5000)))
+        << "burst 没有开始发送，无法构造已编码未发积压";
+
+    const auto join_b = table.join(pcm_key(2000, /*channels=*/2)); // F=96 → 单分片
+    ASSERT_EQ(join_b.reject, aqua::net::StreamReject::None);
+    ASSERT_TRUE(sessions->set_session_stream(*session_b, join_b.entry.stream_id));
+    dispatcher.publish_from_realtime(true);
+    // 拓扑刷新余量（与既有用例同口径）;期间无写入，B 从写入位置 5000 起跑。
+    ioc.run_for(std::chrono::milliseconds(150));
+
+    // 第二批内容：A 续 8 帧;B 按自己的帧长切同一段 PCM。
+    write_frames(ring, burst2_frames * 192, std::byte { 0x33 });
+    dispatcher.publish_from_realtime(true);
+    constexpr std::size_t expected_a = (burst1_frames + burst2_frames) * 2; // 2 分片/帧
+    ASSERT_TRUE(pump_until(ioc, [&] {
+        return sink_a.count() >= expected_a && sink_b.count() >= 1;
+    }, std::chrono::milliseconds(5000)))
+        << "幸存流 A 内容不完整: a=" << sink_a.count() << "/" << expected_a
+        << " b=" << sink_b.count()
+        << " dropped=" << dispatcher.dropped_frames();
+
+    // 队列从未溢出：ts 缺口只可能来自 rebuild 丢积压，而非容量丢帧。
+    EXPECT_EQ(dispatcher.dropped_frames(), 0u);
+    EXPECT_EQ(dispatcher.ring_skipped_frames(), 0u);
+
+    const auto packets = sink_a.take();
+    ASSERT_EQ(packets.size(), expected_a);
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        EXPECT_EQ(packets[i].ssrc, join_a.entry.ssrc);
+        EXPECT_EQ(packets[i].payload_type, aqua::net::kRtpPayloadTypePcm);
+        EXPECT_EQ(packets[i].fragment_count, 2u);
+        EXPECT_EQ(packets[i].fragment_index, static_cast<std::uint8_t>(i % 2));
+        EXPECT_EQ(packets[i].sequence, static_cast<std::uint16_t>(2 + i));
+        EXPECT_EQ(packets[i].timestamp, 384u + static_cast<std::uint32_t>(i / 2) * 192)
+            << "媒体 timestamp 必须跨 rebuild 边界完整连续（帧 " << i / 2 << "）";
+        EXPECT_EQ(packets[i].payload_bytes, i % 2 == 0 ? 1400u : 136u);
+        EXPECT_EQ(packets[i].first_byte, i < burst1_frames * 2 ? 0x22u : 0x33u);
+    }
+
+    const auto b_packets = sink_b.take();
+    ASSERT_FALSE(b_packets.empty());
+    for (const auto& p : b_packets) {
+        EXPECT_EQ(p.ssrc, join_b.entry.ssrc);
+    }
 
     dispatcher.stop();
     udp.stop();

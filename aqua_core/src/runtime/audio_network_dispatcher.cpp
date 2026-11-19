@@ -206,38 +206,37 @@ AudioNetworkDispatcher::acquire_contexts() noexcept
 
 void AudioNetworkDispatcher::rebuild_contexts() noexcept
 {
-    // 调用方已持 contexts_mutex_。每流独立编码器（Opus 有状态，绝不跨流共享）。
+    // 调用方已持 contexts_mutex_。delta 重建：幸存流原样复用旧 ctx（shared_ptr
+    // 共享所有权，另一线程的旧列表快照可安全继续迭代）。全量重建会随旧 context
+    // 丢弃"已编码未发出"的队列积压、重置编码器/pacing/marker 状态 → 幸存流可闻
+    // gap;复用则队列/游标/wire seq/相位天然保留，也不再跨线程快照拷贝游标。
     const auto entries = stream_table_->snapshot();
     auto next = std::make_shared<ContextList>();
     next->reserve(entries.size());
     const auto bytes_per_frame = block_ring_->bytes_per_frame();
     for (const auto& entry : entries) {
-        auto ctx = std::make_unique<StreamContext>(entry.stream_id, entry.ssrc, entry.frame_count,
+        // 幸存流（id + 几何匹配，防御性校验）：绝不重置任何字段。
+        if (contexts_) {
+            const auto it = std::find_if(contexts_->begin(), contexts_->end(),
+                [&entry](const std::shared_ptr<StreamContext>& old) {
+                    return old->stream_id == entry.stream_id
+                        && old->frame_count == entry.frame_count
+                        && old->codec == entry.key.codec;
+                });
+            if (it != contexts_->end()) {
+                next->push_back(*it);
+                continue;
+            }
+        }
+        // 新流才构造（每流独立编码器，Opus 有状态，绝不跨流共享）。
+        auto ctx = std::make_shared<StreamContext>(entry.stream_id, entry.ssrc, entry.frame_count,
             entry.key.codec, config::ENCODED_FRAME_QUEUE_CAPACITY_SLOTS,
             config::UDP_AUDIO_MAX_FRAME_BYTES);
         ctx->packetizer = std::make_unique<audio::StreamPacketizer>(entry.frame_count, bytes_per_frame);
         ctx->frame_buffer.assign(static_cast<std::size_t>(entry.frame_count) * bytes_per_frame,
             std::byte { });
-        // 幸存流保留原游标：拓扑变化（别的流加入/离开）不得让它丢掉
-        // "已编码位置 -> 写入位置"之间的音频。新流从写入位置起，不回头播历史。
-        auto from = block_ring_->written_frames();
-        if (contexts_) {
-            for (const auto& old : *contexts_) {
-                if (old->stream_id == entry.stream_id && old->packetizer) {
-                    from = old->packetizer->cursor();
-                    // 幸存流同样保留 wire seq 游标（D1 纯游标单调）：拓扑重建
-                    // 不得让 seq 回锚到媒体帧序号——多分片流的游标领先于帧序号，
-                    // 回锚即倒退。relaxed 读：另一线程可能仍在旧列表上发送。
-                    ctx->next_sequence.store(old->next_sequence.load(std::memory_order_relaxed),
-                        std::memory_order_relaxed);
-                    ctx->sequence_initialized.store(
-                        old->sequence_initialized.load(std::memory_order_relaxed),
-                        std::memory_order_relaxed);
-                    break;
-                }
-            }
-        }
-        ctx->packetizer->reset(from);
+        // 新流从写入位置起，不回头播历史。
+        ctx->packetizer->reset(block_ring_->written_frames());
         // 建流前的跳变是历史，不补发 marker;只注解建流之后源发生的跳变。
         ctx->last_skip_total = block_ring_->total_skipped_frames();
         ctx->owned_encoder = audio::make_media_encoder(entry.key.codec, stream_format_,
@@ -249,6 +248,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             entry.frame_count, entry.ssrc);
         next->push_back(std::move(ctx));
     }
+    // 被移除的流不入新列表：旧 shared_ptr 随旧列表释放自然析构。
     contexts_ = std::move(next);
     contexts_generation_ = stream_table_->generation();
 }

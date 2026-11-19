@@ -100,8 +100,9 @@ private:
     // 每流上下文：编码侧与发送侧各用一部分字段，队列是 SPSC 交接。
     // 编码线程只碰 packetizer/frame_buffer/encoder/queue.push;
     // 发送线程只碰 queue.consume/next_send/next_sequence。两侧字段不重叠，无竞争。
-    // 例外：rebuild_contexts（持 contexts_mutex_，任一线程可执行）会跨线程读旧
-    // 上下文的 packetizer 游标与 seq 游标做保留——seq 游标用 relaxed 原子兜底。
+    // delta 重建经 shared_ptr 共享幸存 ctx 所有权：单 encode + 单 send 保证同角色
+    // 线程不并发碰同一 ctx，且 rebuild 不改幸存流任何字段，故复用安全;另一线程
+    // 可能仍持旧列表迭代，共享所有权保证旧列表释放前 ctx 不死。
     struct StreamContext {
         std::uint32_t stream_id = 0;
         std::uint32_t ssrc = 0;
@@ -125,9 +126,9 @@ private:
         // 发送侧
         std::chrono::steady_clock::time_point next_send { };
         // wire seq 纯游标（D1/C3）：每内容 datagram 严格 +1，首帧锚定只定起点，
-        // 此后永不重锚;媒体跳变只在 timestamp 表达。atomic(relaxed) 仅为让
-        // rebuild_contexts（可能由另一线程执行）跨线程保留游标时形式上无竞争;
-        // 发送热路径上与普通 u16 读写同码（x64 mov），无锁无额外开销。
+        // 此后永不重锚;媒体跳变只在 timestamp 表达。delta 重建整体复用 ctx，
+        // 游标不再跨线程拷贝，仅发送线程读写;atomic(relaxed) 在发送热路径上
+        // 与普通 u16 读写同码（x64 mov），无锁无额外开销。
         std::atomic<std::uint16_t> next_sequence { 0 };
         std::atomic<bool> sequence_initialized { false };
 
@@ -138,11 +139,14 @@ private:
         {
         }
     };
-    using ContextList = std::vector<std::unique_ptr<StreamContext>>;
+    // shared_ptr 而非 unique_ptr：rebuild 时另一线程可能仍持旧列表迭代，
+    // 幸存 ctx 由新旧列表共享所有权，旧列表释放前不会被销毁。
+    using ContextList = std::vector<std::shared_ptr<StreamContext>>;
 
     void encode_run(std::stop_token st) noexcept;
     void send_run(std::stop_token st) noexcept;
-    // 按流表 generation 重建上下文（mutex 保护;两线程谁先发现变化谁重建）。
+    // 按流表 generation delta 重建上下文（mutex 保护;两线程谁先发现变化谁重建）：
+    // 幸存流原样复用，只有新流才构造。
     std::shared_ptr<ContextList> acquire_contexts() noexcept;
     void rebuild_contexts() noexcept;
     // 编码线程：切一帧 + 编码 + 入队。返回 false = 暂无整帧。
