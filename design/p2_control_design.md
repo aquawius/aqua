@@ -1,6 +1,7 @@
-# P2 控制设计稿 v3.1（估计正确性地基 + 控制动力学 + 单位契约）
+# P2 控制设计稿 v3.2（估计正确性地基 + 控制动力学 + 单位契约）
 
-> 状态：**v3.1 草稿（v3 收复审 1 关键接线 + 3 规格修正），待复审 → 用户批准 → 派控制实现**。
+> 状态：**v3.2 草稿（v3.1 收复审批准前最后一处文档矛盾修正），待用户最终批准 → 派控制实现**。
+> v3.1→v3.2 修正：§4.1 残留"20ms→15s ptime 标定"句与 §5.2 frames-exact（50ms 全 ptime 10s）冲突 → 改为**退化备注**（仅退回每拍整槽量化才 15s，frames-exact 验收仍 10s）；§2.2 "量化到槽只是执行末端"措辞同步为 frames 精确累加/槽派生。对方已批准 v3.1 实质内容（关键接线/rise 触发/u16 冻结/timeline 措辞），仅此文档矛盾待修。
 > v3→v3.1 修正：①**关键：`TargetInput.loss_events` 接线改 `loss_gap_events`**（现接 gap_events 含乱序→S10 回填不进 clean_window，§3.3）②快攻击触发=`desired>current` gap（含 floor/block，非 only stall/tail，§4.1）③验收 ≤10s 与 20ms 15s 矛盾→frames 精确累加 ptime 独立公式（§5.2，与点 8 耦合）④u16 冻结控制态写明（u64 才切 frames，§2.1）⑤timeline 第二子句计数措辞修正 + timeline_pause_events 后置（§3.1）。
 > v2→v3 修正：①timeline 第六类（两子句）+ normal 显式排除 ②stall_threshold 继承动态 `max(5×packet_ms,15)`（规格 bug 非代码 bug）+ 先 stall 后 loss_delay ③五/六分类映射回现有三门（净增量=拆 is_loss_gap + loss_delay 进 J/tail + S10，非推倒）④两 tolerance 分开（loss_tol=2ms vs timeline_tolerance=packet_ms×N）⑤S10 回填窗时间量 50ms + 粗 ptime 乱序测 ⑥快降 anti-sawtooth 帽按 ms（算术自洽）⑦reserve 独立 `target_reserve_ms_` + 30s clean（不共享 drift_floor 计数器）⑧控制态 frames ⑨#27 asio 早戳机制 mini-design ⑩loss 分账键保留 loss_gap 总 ⑪harness 含 StorePlaybackStage+pull cadence+全窗口+噪声建模 ⑫F4 出 P2 验收（只 0→50ms）。
 > **指挥 5 增加**：(a) J/tail 门表达式同但 J 的 stall 排除是结构性的（else-of-is_stall），须保留不对称 + 表征测；(b) 快降 −10ms/s 与 20ms/5s 帽矛盾（帽恒绑→有效 4ms/s），统一算术；(c) 控制相关净增量聚焦 tail（J 不进 target_ms_for，仅诊断）；(d) S10 窗是 estimator 记账侧不延迟 playback，harness 须建模 50ms 记账延迟；(e) #27 用户态最早点=IOCP 完成 dequeue 非内核 RX。
@@ -62,7 +63,7 @@
 
 ### §2.2 摆率时间常数必须 ptime 不变
 
-当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（快攻击 5ms/s、快降有效 4ms/s，§4），与 ptime 解耦；量化到槽只是执行末端。**验收 ±1 槽按 ptime 标定**（±1 槽=±packet_ms）。
+当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（快攻击 5ms/s、快降有效 4ms/s，§4），与 ptime 解耦；**frames 精确累加、槽仅派生显示**（§2.1/§5.2，非每拍整槽量化）。**验收 ±1 槽容差按 ptime 标定**（±1 槽=±packet_ms，只吸收派生量化，不改收敛拍数）。
 
 ### §2.3 headroom pre-step（已落地 b526553，对方复核通过）
 
@@ -175,9 +176,9 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 **当前**：desired>current → rise_votes++ ≥2 → current+1 槽（:638-660），即 +1 槽/10s。
 
 **P2**：按 **ms/s 攻击率**攻击，而非固定 +1 槽：
-- `max_rise_rate_ms_per_s = 5`。每评估拍（5s）rise 步长 = `min(gap_ms, 5×5s=25ms)`，gap_ms = desired_ms − current_ms，折 frames 累加，末端量化到槽。
-- **算术自洽**：25ms/5s = 5ms/s → 50ms 阶跃 ~10s 追上（2ms ptime）。
-- **ptime 标定**：20ms ptime 下 25ms 步长量化成 1 槽=20ms → 50ms 阶跃需 3 槽 ~15s。**验收 ±1 槽/10s 按 ptime 标定**（±1 槽=±packet_ms），不能只写 2ms 结论。
+- `max_rise_rate_ms_per_s = 5`。每评估拍（5s）rise 步长 = `min(gap_ms, 5×5s=25ms)`，gap_ms = desired_ms − current_ms，折 **frames 精确累加**（`step_frames=min(gap_frames, 25ms×rate)`，不每拍量化整槽），`target_packets=ceil(frames/F)` 仅派生显示（点 8，§2.1）。
+- **算术自洽（frames-exact，ptime 独立）**：25ms/5s = 5ms/s → 50ms 阶跃 = 2400 frames、每拍 +1200 frames → **2 拍=10s，全 ptime 一致**（验收公式与前置见 §5.2）。
+- **退化备注（非验收口径）**：**仅当实现退回每拍整槽量化**（旧槽态病）时，20ms ptime 下 25ms 步长→1 槽=20ms、50ms 需 3 拍 ~15s。**frames-exact 口径下验收仍为 10s（§5.2），不取 15s**；±1 槽容差只吸收派生显示量化（±packet_ms），不改收敛拍数。
 - **衰减 reserve（点 7，独立计数器）**：攻击买入的余量存 `target_reserve_ms_`（**独立字段**），随 **30s clean 窗**衰减，不永久持有 → 不棘轮。**不共享 `drift_floor_clean_votes_` 计数器**（共享 clean **判据**可以——loss_clean && stall_clean && state_clean，:566-568；但 reserve 的衰减票独立计，避免与 drift floor 的 clean 票互相干扰）。
 - **触发条件（v3.1 规格 1 修正）**：rise 触发 = **`desired_ms > current_ms` 的 gap**（代码事实 playout_controller.cpp:639 `if (desired > current)`）。desired 来自 `target_ms_for(tail_p99, stall_peak, block, floor)`（:609）——**floor/block 单独抬 desired 也触发快攻击**，不只 stall/tail。v3 "only stall/tail" 措辞错（会漏 D 的 floor 10→24/block16 驱动→仍慢爬），废弃。
 - **唯一禁止**：**`loss_events` 直接驱动 rise**（P1 已删 loss 快攻不得复活）。loss_events 只进 clean_window（§3.3），不进 target_ms_for/rise，故 desired>current 触发天然 loss-无关。
