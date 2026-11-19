@@ -189,7 +189,8 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 |---|---|---|---|---|
 | **1.5a-pre** | **可行性 rehearsal（v3.1 前移，先于一切测量）— ✅ PASS（已执行，§4.1 结论入档）** | spike 验 `socket(strand)`+completion `bind_executor(inner_io_executor)` **真在 strand 派发前于 io_context 线程跑**（§4.1）。**1.5a 与 1.5b 同依赖此语义**：若 completion 仍经 socket strand 派发，1.5a 的 early_ns 落 strand 内 → queue_only≈0、arrival_noise 只剩 transport 处理 → **真实排队噪声被判小、门控误判 <0.5ms**。故 rehearsal 必须先于 1.5a。**结论：Option S 成立，1.5a 可测；initiation 须 strand（asio 硬约束）** | spike `udp_arrival_executor_rehearsal_test.cpp`，332/332×2 | **v3.2 用户批准后第一步（已完成）** |
 | — | **rehearsal 失败处置** | 若 asio 强制经 socket strand：1.5a **不能按现方案测**（会采假 p99）→ 换测量机制（如 socket 改 io_context executor 构造 + receive 投递串行化后再测）或放弃该口径转降级；**不先花 3min 采假数据** | 结论定路径 | rehearsal 失败 |
-| 1.5a | **测量 instrumented（宏门控）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 单 buffer 零丢包证明 + 表征测 + 负载采集 | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控，非 test-only**；默认 OFF 生产不变 | **1.5a-pre 通过** |
+| 1.5a | **测量 instrumented（宏门控）— ✅ 代码完成（独立验证：OFF Debug/Release 919×2 全绿、ON Debug 926 全绿、表征 8/8×4 零 flake）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 分片末片戳 + 内核丢弃计数代码支持 + 表征测。**实机负载采集（零丢包证明 + p99/max）待与用户协调，尚未执行** | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控（PUBLIC，改公共头类型/布局），非 test-only**；默认 OFF 生产逐位不变 | **1.5a-pre 通过** |
+| — | **1.5a 实机负载采集** | clean LAN + 损伤注入 + Prime95 应力 ≥3min，arrival_noise/queue_only p99/max + 内核丢弃 delta（基线扣除，零丢包证明）；确认 io_context 跑法（单 run vs 池）对 early 戳影响（§9） | 数据定门控 | 代码完成（已就绪） |
 | — | **门控决策** | arrival_noise p99 ≥0.5ms? + 零丢包确认 | 数据定 | — |
 | 1.5b | **修代码 Option S**（≥0.5ms） | §4.1 单 outstanding + completion 绑 io_context 取 early_ns + **re-arm 留 strand** + handler 签名 + 分片末片戳 + 跨层 + **udp_transport.h:277 契约注释同步** + 验收 | 独立 commit | 门控通过（rehearsal 已先验） |
 | 1.5c | **降级**（<0.5ms） | §6 宏 OFF 回退 + harness 建模 arrival_noise | 回退生产 + harness test-only | 门控不通过 |

@@ -62,6 +62,11 @@ option(AQUA_DEBUG "Enable debug build definitions" OFF)
 option(AQUA_SERVER_RT_DEBUG_LOG "Enable synchronous realtime-thread diagnostic logging on the server audio path (capture callback, packetizer, paced dispatcher, broadcast; development only, breaks RT contract)" OFF)
 option(AQUA_CLIENT_RT_DEBUG_LOG "Enable synchronous realtime-thread diagnostic logging on the client audio path (JitterBuffer pull/decide, playback callback; development only, breaks RT contract)" OFF)
 option(AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG "Enable control-plane diagnostic logging for the client JB target loop (JitterEstimator / TargetController / ClientRuntime decisions; development only)" OFF)
+# WP-1.5a（#27）到达时间戳早戳测量 instrumentation：宏 ON 时 UDP completion 改绑
+# io_context executor 取 early_ns（strand 派发前），三戳诊断（queue_only/arrival_noise）
+# 只进诊断原子；arrival_ns 仍用 udp_client.cpp 原 now()（测量期口径不漂移）。
+# 默认 OFF = 生产路径逐位不变。测完必回退 OFF 或推进 1.5b，不留生产默认。
+option(AQUA_ARRIVAL_EARLY_MEASURE "Enable arrival-timestamp early-stamp measurement instrumentation (development only; default OFF keeps production bit-identical)" OFF)
 
 # 应用层（CLI 等原生前端，位于 aqua_app/）；Android 等移动端为独立工程（gradle），不参与本 CMake
 option(AQUA_BUILD_APPS "Build application targets under aqua_app/" ON)

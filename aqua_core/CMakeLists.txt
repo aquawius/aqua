@@ -38,6 +38,7 @@ add_library(aqua_core_base STATIC
         src/diagnostics/snapshot_line.cpp
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
+        src/diagnostics/kernel_udp_counters.cpp
         src/session/session_manager.cpp
         src/net/address/address_utils.cpp
         src/net/address/ip_family.cpp
@@ -163,6 +164,19 @@ foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
     endif ()
     if (AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG)
         target_compile_definitions(${core_target} PRIVATE AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG=1)
+    endif ()
+    # WP-1.5a（#27）早戳测量 instrumentation。与上面三个日志宏不同，这里必须
+    # **PUBLIC**：该宏改变公共头的类型/布局（UdpTransport::ReceiveHandler 签名、
+    # FrameAssembler::push 签名、ClientDiagnosticsSnapshot 末尾字段），所有包含
+    # 这些头的消费者（测试 / aqua_capi / CLI / GUI）必须与 core 看到同一宏状态，
+    # 否则 ODR/ABI 不一致。OFF（默认）时不定义，源文件 #ifndef 兜底为 0，生产
+    # 路径逐位不变。
+    if (AQUA_ARRIVAL_EARLY_MEASURE)
+        target_compile_definitions(${core_target} PUBLIC AQUA_ARRIVAL_EARLY_MEASURE=1)
+        if (WIN32)
+            # 零丢包证明的内核计数 API（GetUdpStatistics/GetIpStatistics）在 iphlpapi。
+            target_link_libraries(${core_target} PUBLIC iphlpapi)
+        endif ()
     endif ()
 endforeach ()
 
