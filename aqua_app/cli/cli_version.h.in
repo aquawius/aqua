@@ -10,4 +10,7 @@
 // 客户端 CLI 版本（aqua_client --version 输出）。
 #define AQUA_CLIENT_CLI_VERSION "@AQUA_CLIENT_CLI_VERSION@"
 
+// configure 时的 git 短哈希（可能带 -dirty 后缀；无 git 时为 "unknown"）。
+#define AQUA_GIT_HASH "@AQUA_GIT_HASH@"
+
 #endif // AQUA_CLI_VERSION_H

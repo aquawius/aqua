@@ -12,6 +12,31 @@ set(AQUA_CLIENT_CLI_VERSION "${AQUA_VERSION}")
 # 正则解析并计算 versionName/versionCode，故此处不再派生 Android 专用变量（曾有一对
 # AQUA_ANDROID_VERSION / AQUA_ANDROID_VERSION_CODE，无任何消费者，已删）。
 
+# CLI --version 附带的 git 短哈希：configure 时探测（非 build 时），
+# 即 CMake 重新 configure 时才刷新；找不到 git / 非 git 检出时回退 "unknown"。
+# -dirty 只看已跟踪文件的改动（--untracked-files=no），忽略 temp/、.workbuddy/ 等未跟踪目录。
+find_package(Git QUIET)
+set(AQUA_GIT_HASH "unknown")
+if (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            OUTPUT_VARIABLE AQUA_GIT_HASH
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+    if (AQUA_GIT_HASH STREQUAL "")
+        set(AQUA_GIT_HASH "unknown")
+    else ()
+        execute_process(COMMAND ${GIT_EXECUTABLE} status --porcelain --untracked-files=no
+                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE aqua_git_status_output
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET)
+        if (NOT aqua_git_status_output STREQUAL "")
+            string(APPEND AQUA_GIT_HASH "-dirty")
+        endif ()
+    endif ()
+endif ()
+
 ###################################### PROJECT ########################################
 project(aqua VERSION "${AQUA_VERSION}" LANGUAGES CXX)
 

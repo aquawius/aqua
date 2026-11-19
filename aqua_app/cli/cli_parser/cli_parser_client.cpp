@@ -108,7 +108,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         }
 
         if (result["version"].as<bool>()) {
-            std::cout << "aqua_client " AQUA_CLIENT_CLI_VERSION << '\n';
+            std::cout << "aqua_client " AQUA_CLIENT_CLI_VERSION " (" AQUA_GIT_HASH ")\n";
             return ParseOutcome::Version;
         }
 
