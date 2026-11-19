@@ -123,6 +123,14 @@ state->socket.async_receive_from(
 
 **可行性 rehearsal（1.5a-pre，先于 1.5a 测量与 1.5b，bold-refactor 先验可行性；v3.1 前移）**：`socket(strand)` 的 socket executor 是 strand；须小 spike 确认 completion handler `bind_executor(inner_io_executor)` **真能在 strand 派发前于 io_context 线程跑**（asio completion executor 语义：handler 关联 executor 覆盖 socket 默认 executor）。**1.5a 与 1.5b 同依赖此语义**——若 asio 仍强制经 socket strand 派发 completion，则 1.5a 的 early_ns 实际落在 strand 内（派发排队之后）→ `queue_only≈0`、`arrival_noise` 只剩 transport 处理+组装（漏掉 strand 排队段）→ **真实排队噪声被判小、门控误判 <0.5ms → 采到假 p99**。故 **rehearsal 必须先于 1.5a**（§8 1.5a-pre）；失败则 1.5a 不能按现方案测，须换测量机制（socket 改 io_context executor 构造 + receive 投递串行化）或放弃该口径转降级，**不先采假数据**。spike 结论同时决定 1.5b Option S 形态。
 
+**rehearsal 结论（已执行，PASS，2026-11-20）**：spike = `aqua_core/tests/net/udp/udp_arrival_executor_rehearsal_test.cpp`（raw asio 镜像 Option S，4 线程 io 池，test-only 零生产改动）。
+- **断言 A 成立**：completion handler（`bind_executor(strand.get_inner_executor())`，socket 仍 `socket(strand)`）内 `strand.running_in_this_thread() == false`，16+ 轮含拥塞场景无一例外 → asio **不**因 socket executor 是 strand 而强制 completion 经 strand 派发（handler 关联 executor 覆盖 socket 默认）。
+- **断言 B 成立**：strand 被阻塞任务占住、hold 80ms 才放行，拥塞 `queue_only = strand_start − early` 实测 **83–95ms**（≈hold+调度开销），基线（无拥塞）**12–32µs**，相差 ~4 数量级 → early_ns 确落在 strand 派发**之前**，queue_only 真实反映排队。
+- **裁定**：**Option S 语义成立，1.5a 可按现方案测**（early_ns 不落 strand 内、arrival_noise 不漏排队段、门控不会误判），1.5b Option S 形态同样成立，**无需换 socket executor 机制**。
+- **附带硬约束（spike 实证）**：`socket(strand)` 的 **initiation 必须在 strand 上**（asio initiating-thread 契约）——spike 经 `asio::post(strand, …)` 发起 async_receive_from，只有 completion 绑 io_context。1.5a/1.5b 的 `do_receive` 本就在 strand 调用，天然满足；**印证 re-arm 留 strand 不仅是契约偏好更是 asio 硬要求**。
+- **多线程池陷阱实证**：单 io 线程会被 strand 阻塞任务卡住无法 dequeue completion → queue_only≈0 假阴性；4 线程池下空闲线程立即 dequeue 取早戳（queue_only≈92ms）。1.5a 实机测量须确认 io_context 跑法（client 单 run vs 池）对 early 戳的影响（§9）。
+- 复核：Debug+Release 各 rehearsal 3/3 + 全套 aqua_net_tests 332/332 PASS，重复 5 次零 flake（拥塞阈值 20ms vs 实测 ~92ms，4.6× 裕量）。
+
 ### §4.2 Option M（多 outstanding buffer 池）— 明确不选，留作可选
 
 early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`std::array<endpoint,N>` 配 buffer 池）+ receive 投递串行执行器/锁（io_context 线程 re-arm 不能碰 strand-only 态）+ **socket executor 从 strand 解耦**（`socket(strand)` 把投递绑 strand）+ close/send 与新 receive executor 同步。**大重构，v3 不选**——Option S 已达成早戳目标且不增丢包；仅当 1.5a 实测当前固有窗丢包严重才另议 Option M（届时单独设计 receive 并发模型，不在本 WP 草率带过）。
@@ -179,7 +187,7 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 
 | 序 | WP | 内容 | commit | 门控 |
 |---|---|---|---|---|
-| **1.5a-pre** | **可行性 rehearsal（v3.1 前移，先于一切测量）** | spike 验 `socket(strand)`+completion `bind_executor(inner_io_executor)` **真在 strand 派发前于 io_context 线程跑**（§4.1）。**1.5a 与 1.5b 同依赖此语义**：若 completion 仍经 socket strand 派发，1.5a 的 early_ns 落 strand 内 → queue_only≈0、arrival_noise 只剩 transport 处理 → **真实排队噪声被判小、门控误判 <0.5ms**。故 rehearsal 必须先于 1.5a | 小 spike，结论入档 | **v3.2 用户批准后第一步** |
+| **1.5a-pre** | **可行性 rehearsal（v3.1 前移，先于一切测量）— ✅ PASS（已执行，§4.1 结论入档）** | spike 验 `socket(strand)`+completion `bind_executor(inner_io_executor)` **真在 strand 派发前于 io_context 线程跑**（§4.1）。**1.5a 与 1.5b 同依赖此语义**：若 completion 仍经 socket strand 派发，1.5a 的 early_ns 落 strand 内 → queue_only≈0、arrival_noise 只剩 transport 处理 → **真实排队噪声被判小、门控误判 <0.5ms**。故 rehearsal 必须先于 1.5a。**结论：Option S 成立，1.5a 可测；initiation 须 strand（asio 硬约束）** | spike `udp_arrival_executor_rehearsal_test.cpp`，332/332×2 | **v3.2 用户批准后第一步（已完成）** |
 | — | **rehearsal 失败处置** | 若 asio 强制经 socket strand：1.5a **不能按现方案测**（会采假 p99）→ 换测量机制（如 socket 改 io_context executor 构造 + receive 投递串行化后再测）或放弃该口径转降级；**不先花 3min 采假数据** | 结论定路径 | rehearsal 失败 |
 | 1.5a | **测量 instrumented（宏门控）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 单 buffer 零丢包证明 + 表征测 + 负载采集 | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控，非 test-only**；默认 OFF 生产不变 | **1.5a-pre 通过** |
 | — | **门控决策** | arrival_noise p99 ≥0.5ms? + 零丢包确认 | 数据定 | — |
