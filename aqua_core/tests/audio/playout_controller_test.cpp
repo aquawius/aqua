@@ -2406,3 +2406,53 @@ TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
     c->update_target({ 20.0, 0.0, 0, 3.0 }, 30'000'000'000ull);
     EXPECT_EQ(c->target_packets(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
 }
+
+// ---- P1 C8：漂移地板无上限击穿 T_max（clamp 反转）——u64 防御性钳制 ----
+// 因果链：raw_drift 无上界 → 污染估计（延迟阶跃几万 ppm）把 drift_floor 推到数百 ms →
+// target_ms_for 的 hi_ms=max(lo_ms,max_target_ms) 让上界给下界让位（clamp 反转）→
+// desired/rise 突破 T_max 乃至 capacity → F2 谓词 t_slots<capacity 永假，复活 C7 自激锁死。
+// 修复只在 controller 侧 u64 门控内钳 floor/desired/rise；policy 纯函数与 u16 不动。
+
+// 污染漂移 5%（≈50000ppm）短窗 → invalid → 保守档用全量估计：
+// 修复前 drift_floor ≈ 0.05×10s + 14ms = 514ms ≫ T_max=54 槽×2ms=108ms。
+TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.05); // 10s 窗 → invalid；估计 ≈50000ppm
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0) << "污染估计须真实进入保守档";
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
+    EXPECT_LE(c->drift_floor_ms(), t_max_ms)
+        << "C8：dfloor 诊断必须反映钳制后的实际地板（≤T_max=108ms）";
+}
+
+// 同污染 setup 长跑 200 次评估：T 每 2 评 +1 槽，修复前 desired=ceil(514/2)=257，
+// current 从 6 爬过 54（T_max）乃至 64（capacity，F2 失效）。修复后 floor/desired/rise
+// 全部钳在 T_max：T 恰好停在 54（地板仍驱动抬升，只是不得击穿安全帽）。
+// desired 无诊断访问器，其 ≤T_max 由 current 上界间接覆盖（rise 每轮至多 +1 朝 desired）。
+TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    feed_drift(tracker, 0, 5000, 0.05);
+    ASSERT_FALSE(tracker.snapshot().drift_valid);
+    const auto t_max = c->max_target_slots(); // 54
+    const auto cap = c->capacity_slots();     // 64
+    ASSERT_LT(t_max, cap);
+    for (int k = 0; k < 200; ++k) {
+        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        EXPECT_LE(c->target_packets(), t_max) << "C8：T 不得击穿安全帽，eval #" << k;
+        EXPECT_LT(c->target_packets(), cap) << "F2 谓词 t<capacity 必须保持可满足，eval #" << k;
+    }
+    EXPECT_EQ(c->target_packets(), t_max) << "钳制恰在 T_max：地板仍驱动 T 抬到安全帽，不被过度压低";
+}

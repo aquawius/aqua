@@ -538,6 +538,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         : policy_.config().capture_block_ms;
     const auto block_ms = std::max(measured_block_ms,
         pull_interval_ewma_ms_.load(std::memory_order_relaxed));
+    // P1 C7 改动 2（N1）：T_max 按 has_u64_media() 同一守卫派生——u64 上限
+    // cap−headroom（55−10=45 槽，给前向余量留 10 槽），u16 冻结路径保持 cap−2。
+    // 与 diag 的 tmax/hr 共用 max_target_slots()/target_headroom_slots()，不硬编码。
+    // P1 C8：提前到漂移地板分支之前——地板钳制要读 T_max（它只依赖几何，与地板无关）。
+    const auto max_target_ms = has_u64_media()
+        ? static_cast<double>(max_target_slots()) * packet_ms()
+        : capacity_ms() - 2.0 * packet_ms();
     // P1.2d：漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
     // 只改设定值、永不移动 P。drift_used 用 FF 误差界/全量两档，**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
@@ -569,8 +576,18 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // P1.2f：block 项与几何地板同源（measured_block_ms），不再读写死 cfg.capture_block_ms。
         const double drift_floor = drift_used * cfg.drift_floor_tc_ms
             + packet_ms() + measured_block_ms + cfg.drift_floor_margin_ms;
-        drift_floor_ms_.store(drift_floor, std::memory_order_relaxed);
-        effective_floor_ms = std::max(geometric_floor_ms, drift_floor);
+        // C8：安全帽 T_max 不可被下界击穿——drift_floor > T_max 时 target_ms_for 的
+        // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使 F2 失效
+        //（复活 C7）。raw_drift 无上界（延迟阶跃可产几万 ppm），此处防御性钳制；
+        // dfloor 诊断存钳制后的值，反映实际生效地板。
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        if (drift_floor > max_target_ms) {
+            log_debug_fmt("playout C8 floor capped: drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
+                drift_floor, max_target_ms);
+        }
+#endif
+        drift_floor_ms_.store(std::min(drift_floor, max_target_ms), std::memory_order_relaxed);
+        effective_floor_ms = std::min(std::max(geometric_floor_ms, drift_floor), max_target_ms);
     }
     else {
         drift_floor_ms_.store(0.0, std::memory_order_relaxed);
@@ -580,17 +597,16 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     target_eval_loss_events_ = input.loss_events;
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
     // 相加会重复计。stall 项有上限（见 stall_cap_ms 的理由）。
-    // P1 C7 改动 2（N1）：T_max 按 has_u64_media() 同一守卫派生——u64 上限
-    // cap−headroom（55−10=45 槽，给前向余量留 10 槽），u16 冻结路径保持 cap−2。
-    // 与 diag 的 tmax/hr 共用 max_target_slots()/target_headroom_slots()，不硬编码。
-    const auto max_target_ms = has_u64_media()
-        ? static_cast<double>(max_target_slots()) * packet_ms()
-        : capacity_ms() - 2.0 * packet_ms();
     const auto target_ms = policy_.config().target_ms_for(input.tail_p99_ms,
         input.stall_peak_ms, block_ms, packet_ms(), max_target_ms, effective_floor_ms);
     // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
-    const auto desired = std::max(1u,
+    auto desired = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
+    // C8 安全网（仅 u64）：地板已钳到 T_max，desired 理论上不会超；防 ceil 舍入与
+    // 未来公式改动击穿安全帽。u16 冻结路径保持原样。
+    if (has_u64_media()) {
+        desired = std::min(desired, max_target_slots());
+    }
 
 
 
@@ -618,14 +634,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #endif
         if (++target_rise_votes_ >= 2) {
             target_rise_votes_ = 0;
-            current_target_packets_.store(current + 1, std::memory_order_relaxed);
+            // C8 安全网（仅 u64）：desired 钳制后必有 current < desired ≤ T_max，
+            // 此钳制纯防御；u16 冻结路径保持 current+1。
+            const auto risen = has_u64_media()
+                ? std::min(current + 1, max_target_slots())
+                : current + 1;
+            current_target_packets_.store(risen, std::memory_order_relaxed);
             ++target_changes_;
 #if AQUA_CLIENT_RT_DEBUG_LOG
             eval_decision = "rise";
             log_debug_fmt(
                 "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
                 "floor={:.1f}ms)",
-                current, current + 1, desired, input.tail_p99_ms, input.stall_peak_ms,
+                current, risen, desired, input.tail_p99_ms, input.stall_peak_ms,
                 effective_floor_ms);
 #endif
         }
