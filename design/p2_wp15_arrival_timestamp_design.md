@@ -1,11 +1,12 @@
-# P2 WP-1.5 设计稿 v3：#27 到达时间戳噪声（asio 早戳机制 + 测量门控）
+# P2 WP-1.5 设计稿 v3.1：#27 到达时间戳噪声（asio 早戳机制 + 测量门控）
 
-> 状态：**mini-design v3 草稿（收复审 3 点：strand 契约 Option S / 内核丢弃 API / 1.5a 分片末片戳）；实现等 v3.2 用户批准 + 本稿复审**。
-> v2→v3 修正：①**1.5b 并发模型写死 Option S**（单 outstanding，completion 绑 io_context 取 early_ns，**re-arm 留 strand** 守 do_receive/recv_endpoint/receiving strand-only 契约；唯一修订 = recv_endpoint off-strand 读在单 outstanding 稳定不变量下良性）；v2 的 early re-arm 多 outstanding buffer 池违约 → 降为 Option M 明确不选；**asio completion executor 语义须先 rehearsal spike**②**内核丢弃 API 修正**：GetUdpStatistics(dwInErrors/dwInDatagrams)+GetIpStatistics(dwInDiscards)（MIB_IPSTATS 无 dwInErrors、UDP 无 dwInDiscards），全局计数须隔离/基线扣除③**1.5a 分片帧 arrival_noise 用末片 early_ns**（组装器记录）+ 分片帧测。
+> 状态：**mini-design v3.1（对方批准 v3 实质 Option S/API/分片，收 1 流程 blocker：rehearsal 前移 + 契约注释同步）；实现等 v3.2 用户批准 + 本稿复审**。
+> v3→v3.1 修正：①**rehearsal 前移到 1.5a 之前（1.5a-pre）**——1.5a 测量自身也依赖 completion 绑 io_context 的 asio 语义；若 socket(strand) 强制经 strand 派发，1.5a early_ns 落 strand 内 → queue_only≈0、arrival_noise 漏排队段 → 门控误判 <0.5ms（假 p99）。故先验 executor 再测量；失败换机制/转降级，不采假数据。WP 序：用户批准→1.5a-pre→1.5a→门控→harness→A1/A2/B。②**契约注释同步落代码**：1.5b 改 udp_transport.h:277 recv_endpoint 注释（读允许 io_context completion handler/单 outstanding 不变量，写/re-arm 仍 strand-only），非仅设计稿。
+> v2→v3 修正（保留）：①1.5b Option S（单 outstanding，completion 绑 io_context 取 early_ns，re-arm 留 strand 守契约；endpoint off-strand 读单 outstanding 稳定不变量良性）；Option M 明确不选②内核丢弃 API GetUdpStatistics(dwInErrors/dwInDatagrams)+GetIpStatistics(dwInDiscards)，全局计数隔离/基线扣除③1.5a 分片帧 arrival_noise 用末片 early_ns+分片帧测。
 > v1→v2 修正（保留）：三戳分离（arrival 仍 :200 原值）/ 宏 AQUA_ARRIVAL_EARLY_MEASURE 门控 / 零丢包证明方向。
-> 定位：P2 前置（WP-1.5），独立于 P2 控制本体（A1/A2/B）。**先测量后修，arrival_noise p99 <0.5ms 降级 harness**。**用户批准后先做 #27 1.5a，再 harness，再 A1/A2/B（对方复审定的 WP 序）**。
+> 定位：P2 前置（WP-1.5），独立于 P2 控制本体（A1/A2/B）。**先测量后修，arrival_noise p99 <0.5ms 降级 harness**。**WP 序（对方定）：用户批准→1.5a-pre rehearsal→1.5a 测量→门控→harness→A1/A2/B（A1/A2/B 不得先开）**。
 > 权威基线：`design/adaptive_latency_baseline.md`、`design/p2_control_design.md`（v3.2 §5.1/§6 WP-1.5，**v3.2 对方复审已通过，等用户点头**）。
-> 旧 doc（`aqua_core/doc/`、`aqua_app/cli/doc/`）禁读。代码行号以 adaptive HEAD（38a24a4）为准（已源码复核）。
+> 旧 doc（`aqua_core/doc/`、`aqua_app/cli/doc/`）禁读。代码行号以 adaptive HEAD（8c6be3a）为准（已源码复核）。
 
 ---
 
@@ -66,7 +67,8 @@ state->socket.async_receive_from(
 - **不能拿一个 strand_ns 同时当"当前 arrival"和"排队终点"**（v1 错）；current_arrival_ns 与 strand_start_ns 必须分开。
 - **分片帧 arrival_noise 口径（v3 点 3，1.5a 也要）**：current_arrival_ns 在帧组装后（:200）取，对应**末片到达**；arrival_noise 必须用**末片 early_ns**（同帧语义），不能用首片或逐包戳，否则分片帧 arrival_noise 偏大/偏小、门控失真。**1.5a 组装器须记录每片 early_ns、帧完成取末片戳算 arrival_noise**；queue_only 可逐 datagram 诊断（每片 strand_start − 该片 early）。补分片帧表征测（多片帧 arrival_noise = current − 末片 early）。
 
-**instrumented 重构（WP-1.5a，宏门控，非 test-only）**：
+**instrumented 重构（WP-1.5a，宏门控，非 test-only；前置 1.5a-pre rehearsal 通过）**：
+- **前置（v3.1）**：1.5a 的 early_ns 同样靠 completion 绑 io_context executor 取在 strand 派发前——**必须先过 1.5a-pre rehearsal**（§4.1/§8）确认该语义成立，否则 early_ns 落 strand 内、arrival_noise 漏排队段、门控误判（不采假 p99）。
 - 完成 handler 去 `bind_executor(strand)` 改挂 io_context executor，先取 early_ns，再 `asio::post(state->strand, …)` 携 early_ns + bytes + endpoint 副本；strand lambda 入口取 strand_start_ns。
 - early_ns 作**额外诊断参数**透传到 UdpClient 回调（与 current_arrival_ns 并存算 arrival_noise）；**:200 的 now() 保留作 arrival_ns**。
 - **编译宏 `AQUA_ARRIVAL_EARLY_MEASURE` 门控（v2 点 3）**：默认 **OFF → 生产路径逐位不变**（bind_executor(strand) + :200 取戳原样）；ON 才是 instrumented 构建。**测完必回退（OFF）或推进 1.5b，不留生产默认**。与项目 RT 日志宏门控同模式。
@@ -119,7 +121,7 @@ state->socket.async_receive_from(
         }));
 ```
 
-**可行性 rehearsal（派 1.5b 前必做，bold-refactor 先验可行性）**：`socket(strand)` 的 socket executor 是 strand；须小 spike 确认 completion handler `bind_executor(io_context_executor)` **真能在 strand 派发前于 io_context 线程跑**（asio completion executor 语义：handler 关联 executor 覆盖 socket 默认 executor）。若 asio 仍强制经 socket 的 strand 派发 completion，则 Option S 需把 socket 改 io_context executor 构造 + receive 投递串行化——**spike 结论决定 1.5b 具体形态，先验再派**。
+**可行性 rehearsal（1.5a-pre，先于 1.5a 测量与 1.5b，bold-refactor 先验可行性；v3.1 前移）**：`socket(strand)` 的 socket executor 是 strand；须小 spike 确认 completion handler `bind_executor(inner_io_executor)` **真能在 strand 派发前于 io_context 线程跑**（asio completion executor 语义：handler 关联 executor 覆盖 socket 默认 executor）。**1.5a 与 1.5b 同依赖此语义**——若 asio 仍强制经 socket strand 派发 completion，则 1.5a 的 early_ns 实际落在 strand 内（派发排队之后）→ `queue_only≈0`、`arrival_noise` 只剩 transport 处理+组装（漏掉 strand 排队段）→ **真实排队噪声被判小、门控误判 <0.5ms → 采到假 p99**。故 **rehearsal 必须先于 1.5a**（§8 1.5a-pre）；失败则 1.5a 不能按现方案测，须换测量机制（socket 改 io_context executor 构造 + receive 投递串行化）或放弃该口径转降级，**不先采假数据**。spike 结论同时决定 1.5b Option S 形态。
 
 ### §4.2 Option M（多 outstanding buffer 池）— 明确不选，留作可选
 
@@ -131,6 +133,7 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 - UdpClient on_datagram 回调**用传入 early_ns 替代 :200 的 `now()`**。
 - **分片帧（帧观测单位，:191-199）**：arrival_ns = **末片 early_ns**（组装完成时刻）；组装器记每片 early_ns，帧完成取末片戳，保帧语义（不能用首片戳）。**1.5a 同样须记末片 early_ns 算 arrival_noise（§3 点 3）**。
 - 其余 `now()` 诊断点（:177 payload mismatch 节流）**不改**（量处理时刻非到达时刻）。
+- **契约注释同步（v3.1 点 2，1.5b 必做，不能只写设计稿）**：`udp_transport.h:277` `recv_endpoint` 现注释"仅 strand 上访问"须改为"**读**允许 io_context completion handler（单 outstanding 稳定性不变量：完成→strand re-arm 间不被覆盖）；**写/re-arm 仍 strand-only**"。`do_receive`(:328)/`receiving`(:292) 注释**不变**（仍 strand-only）。这是契约变更，代码注释须与 Option S 一致，避免后续维护者按旧注释判 off-strand 读为 bug。
 
 **RT 契约**：early handler 在 io_context 线程做 now() + 拷 endpoint + post（O(1)，无锁、无重活）；重活仍在 strand。不新增 RT 路径日志（诊断原子/节流）。
 
@@ -161,7 +164,8 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 - **内核 RX→IOCP dequeue 底噪不可修**（用户态最早点限制，§2）；#27 消 arrival_noise 全量（strand 排队+transport 处理+组装），不含内核→IOCP 段。
 - **handler 签名变更（已核实）**：`UdpTransport::ReceiveHandler = std::function<void(endpoint, span)>`（udp_transport.h:103-105）**server/client 共享**——`udp_server.cpp:151` 与 `udp_client.cpp:101` 都调 `start_receive(handler)`。加 `arrival_ns` 参数须**同时改两侧 lambda 签名**；server 收的是控制/heartbeat（非音频到达观测），**忽略 arrival_ns 即可（良性）**，但签名必须兼容编译。client 侧 UdpClient::start_receive（udp_client.cpp:59/101）包装回调也须透传。
 - **strand 契约（v3 点 1，Option S）**：re-arm/do_receive/receiving/recv_endpoint **写**仍 strand-only（守住）；唯一修订 = recv_endpoint **读**允许 io_context completion handler（**单 outstanding 稳定性不变量**：完成到 strand re-arm 间不被覆盖）。**若改多 outstanding（Option M）此不变量失效**，须 per-buffer endpoint + receive 串行化 + socket executor 解耦——v3 不选（§4.2）。
-- **asio completion executor 可行性（v3，rehearsal 必做）**：`socket(strand)` 下 completion handler `bind_executor(io_context)` 是否真在 strand 派发前跑，须小 spike 验证（§4.1）；若 asio 强制经 socket strand 派发，Option S 须改 socket executor 构造 + receive 投递串行化，spike 结论定 1.5b 形态。
+- **asio completion executor 可行性（v3.1，1.5a-pre rehearsal 先于测量）**：`socket(strand)` 下 completion handler `bind_executor(inner_io_executor)` 是否真在 strand 派发前跑，须小 spike 验证（§4.1）。**1.5a 测量与 1.5b 同依赖**：若强制经 socket strand 派发，1.5a early_ns 落 strand 内 → arrival_noise 漏排队段 → 门控误判 <0.5ms（假 p99）。故 rehearsal 前移到 1.5a 之前；失败须换测量机制（socket 改 io_context executor + receive 串行化）或转降级，不采假数据。
+- **契约注释同步（v3.1 点 2）**：1.5b 须改 udp_transport.h:277 recv_endpoint 注释（读允许 io_context completion handler/单 outstanding 不变量，写/re-arm 仍 strand-only）；do_receive/receiving 注释不变。契约变更落代码非仅设计稿（§4.3）。
 - **receive 空窗丢包（v2 点 2 / v3）**：Option S 单 outstanding 空窗与当前同（re-arm 仍在处理末）⇒ 不增丢包；1.5a 仍须**零丢包证明**（内核丢弃 delta + SO_RCVBUF 足够 + 环境隔离/基线扣除），否则 p99 作废。
 - **内核丢弃 API（v3 点 2）**：GetUdpStatistics(dwInErrors/dwInDatagrams) + GetIpStatistics(dwInDiscards)；全局计数须隔离/基线扣除（§3.1）。
 - **分片帧 arrival_noise（v3 点 3）**：1.5a/1.5b 均用末片 early_ns（组装器记录），补分片帧测（§3）。
@@ -175,20 +179,22 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 
 | 序 | WP | 内容 | commit | 门控 |
 |---|---|---|---|---|
-| 1.5a | **测量 instrumented（宏门控）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 单 buffer 零丢包证明 + 表征测 + 负载采集 | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控，非 test-only**；默认 OFF 生产不变 | v3.2 用户批准后 |
+| **1.5a-pre** | **可行性 rehearsal（v3.1 前移，先于一切测量）** | spike 验 `socket(strand)`+completion `bind_executor(inner_io_executor)` **真在 strand 派发前于 io_context 线程跑**（§4.1）。**1.5a 与 1.5b 同依赖此语义**：若 completion 仍经 socket strand 派发，1.5a 的 early_ns 落 strand 内 → queue_only≈0、arrival_noise 只剩 transport 处理 → **真实排队噪声被判小、门控误判 <0.5ms**。故 rehearsal 必须先于 1.5a | 小 spike，结论入档 | **v3.2 用户批准后第一步** |
+| — | **rehearsal 失败处置** | 若 asio 强制经 socket strand：1.5a **不能按现方案测**（会采假 p99）→ 换测量机制（如 socket 改 io_context executor 构造 + receive 投递串行化后再测）或放弃该口径转降级；**不先花 3min 采假数据** | 结论定路径 | rehearsal 失败 |
+| 1.5a | **测量 instrumented（宏门控）** | §3 三戳分离（arrival 仍 :200 原值）+ early/strand_start/arrival_noise/queue_only 诊断 + 单 buffer 零丢包证明 + 表征测 + 负载采集 | **宏 AQUA_ARRIVAL_EARLY_MEASURE 门控，非 test-only**；默认 OFF 生产不变 | **1.5a-pre 通过** |
 | — | **门控决策** | arrival_noise p99 ≥0.5ms? + 零丢包确认 | 数据定 | — |
-| 1.5b-pre | **可行性 rehearsal**（≥0.5ms 才做） | spike 验 `socket(strand)`+completion `bind_executor(io_context)` 真在 strand 派发前跑（§4.1）；定 Option S 形态 | 小 spike，结论入档 | 门控通过 |
-| 1.5b | **修代码 Option S**（≥0.5ms） | §4.1 单 outstanding + completion 绑 io_context 取 early_ns + **re-arm 留 strand** + handler 签名 + 分片末片戳 + 跨层 + 验收 | 独立 commit | rehearsal 通过 |
+| 1.5b | **修代码 Option S**（≥0.5ms） | §4.1 单 outstanding + completion 绑 io_context 取 early_ns + **re-arm 留 strand** + handler 签名 + 分片末片戳 + 跨层 + **udp_transport.h:277 契约注释同步** + 验收 | 独立 commit | 门控通过（rehearsal 已先验） |
 | 1.5c | **降级**（<0.5ms） | §6 宏 OFF 回退 + harness 建模 arrival_noise | 回退生产 + harness test-only | 门控不通过 |
 
-**禁 push**；一主题一提交；1.5a 与 1.5b/c 分开；不与 P2 控制本体（A1/A2/B）混 commit。**1.5a 测完必回退（OFF）或推进 1.5b，instrumented 路径不留生产默认**。
+**WP 序（对方定，v3.1）**：用户批准 → **1.5a-pre rehearsal → 1.5a 测量 → 门控 → harness → A1/A2/B**（A1/A2/B 不得先开）。
+**禁 push**；一主题一提交；1.5a-pre/1.5a/1.5b/c 分开；不与 P2 控制本体（A1/A2/B）混 commit。**1.5a 测完必回退（OFF）或推进 1.5b，instrumented 路径不留生产默认**。
 
 ---
 
 ## §9 待复审开放问题
 
 1. ~~server 侧 handler 签名影响~~ **已核实**：ReceiveHandler server/client 共享（§7），加 arrival_ns 须改两侧 lambda，server 忽略（良性）；剩余复审点 = 是否给 server 也做早戳（本稿不做，server 无音频到达观测需求）。
-2. **asio completion executor 语义（v3，rehearsal）**：`socket(strand)` + completion `bind_executor(io_context)` 是否真在 strand 派发前于 io_context 线程跑（§4.1 spike）；若强制经 socket strand，Option S 须改 socket executor + receive 投递串行化。io_context 单 run vs 池影响 early handler 线程，但 Option S 单 outstanding 下 recv_endpoint 读稳定性不变量与线程数无关（只一个在途）。
+2. **asio completion executor 语义（v3.1，1.5a-pre rehearsal 先于测量）**：`socket(strand)` + completion `bind_executor(inner_io_executor)` 是否真在 strand 派发前于 io_context 线程跑（§4.1 spike）。**1.5a 与 1.5b 同依赖**——失败则 1.5a early_ns 落 strand 内、arrival_noise 漏排队段、门控误判（假 p99），须换测量机制（socket 改 io_context executor + receive 投递串行化）或转降级。io_context 单 run vs 池影响 early handler 线程，但 Option S 单 outstanding 下 recv_endpoint 读稳定性不变量与线程数无关（只一个在途）。
 3. **内核丢弃计数隔离/基线（v3 点 2）**：GetUdpStatistics/GetIpStatistics 全局计数，测量环境须隔离无关 UDP 流量或基线扣除；实机背景 UDP 流量水平待测（影响零丢包证明有效性）。
 4. arrival_noise/queue_only 诊断字段去留（降级路径保留观测 vs 回退）。
 5. 0.5ms 门控阈值是否按 ptime/采样率标定（2ms ptime 下 0.5ms=0.25 槽，tail 桶 1ms 量化；阈值合理性待测数据）。
