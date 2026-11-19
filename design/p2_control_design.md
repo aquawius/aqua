@@ -1,10 +1,11 @@
-# P2 控制设计稿 v2（估计正确性地基 + 控制动力学 + 单位契约）
+# P2 控制设计稿 v3（估计正确性地基 + 控制动力学 + 单位契约）
 
-> 状态：**v2 草稿（已收会商 6 点修正），待复审 → 用户批准 → 派实现**。
-> v1→v2 修正：①四分类补 loss_early 负 diff ②快攻击速率统一 ms/s（5ms/s 非 25ms/s）③快降改 ms/s ④F4 移出 P2 验收（只做 0→50ms）⑤#27 列 WP-1.5 P2 前修 + harness 补 StorePlaybackStage/pull cadence ⑥§0 收口口径精确化。
+> 状态：**v3 草稿（已收会商 12 点 + 指挥 5 增加），待复审 → 用户批准 → 派控制实现**。
+> v2→v3 修正：①timeline 第六类（两子句）+ normal 显式排除 ②stall_threshold 继承动态 `max(5×packet_ms,15)`（规格 bug 非代码 bug）+ 先 stall 后 loss_delay ③五/六分类映射回现有三门（净增量=拆 is_loss_gap + loss_delay 进 J/tail + S10，非推倒）④两 tolerance 分开（loss_tol=2ms vs timeline_tolerance=packet_ms×N）⑤S10 回填窗时间量 50ms + 粗 ptime 乱序测 ⑥快降 anti-sawtooth 帽按 ms（算术自洽）⑦reserve 独立 `target_reserve_ms_` + 30s clean（不共享 drift_floor 计数器）⑧控制态 frames ⑨#27 asio 早戳机制 mini-design ⑩loss 分账键保留 loss_gap 总 ⑪harness 含 StorePlaybackStage+pull cadence+全窗口+噪声建模 ⑫F4 出 P2 验收（只 0→50ms）。
+> **指挥 5 增加**：(a) J/tail 门表达式同但 J 的 stall 排除是结构性的（else-of-is_stall），须保留不对称 + 表征测；(b) 快降 −10ms/s 与 20ms/5s 帽矛盾（帽恒绑→有效 4ms/s），统一算术；(c) 控制相关净增量聚焦 tail（J 不进 target_ms_for，仅诊断）；(d) S10 窗是 estimator 记账侧不延迟 playback，harness 须建模 50ms 记账延迟；(e) #27 用户态最早点=IOCP 完成 dequeue 非内核 RX。
 > 权威基线：`design/adaptive_latency_baseline.md`（§6 决策状态/路线图）、`design/p2_pre_stall_dt_observe_design.md`（P2pre 第一档）。
 > 旧 doc（`aqua_core/doc/`、`aqua_app/cli/doc/`）禁读。
-> 本稿不替代基线，只展开 P2 控制层。所有代码行号以 reflect 分支当前 HEAD 为准（已源码复核）。
+> 本稿不替代基线，只展开 P2 控制层。代码行号以 adaptive 分支当前 HEAD（b526553）为准（已源码复核）。
 
 ---
 
@@ -15,14 +16,14 @@
 - P1.2 地板去保守（a380e7b）。
 - P2pre 第一档：WP-1 stall 三分类 / WP-2 now_ns dt / WP-3 observe-only 四字段（b5ef1c8，909 绿）。
 - P2pre burst-loss 实机 e2e（**口径精确**）：**A–C 分类 PASS；D 分类 PASS、QoE OPEN（慢爬假收敛）；E 回落 PASS 但慢**。四消费者 per-consumer 分账实机证实（burst 丢包 stall_peak≡0 / T 不棘轮 / loss_gap 攀升；纯延迟 stall_peak≈30 / desired 升）。**D 的"分类 PASS"≠"延迟控制 PASS"**——cur T 摆率未收敛是 P2 要解决的（OPEN1）。
+- **headroom pre-step（b526553，已落地 + 对方独立复核通过）**：`target_headroom_ms=20.0` 时间量、u64 `ceil(ms/packet_ms)` 派生、u16 恒 2 槽；ptime 矩阵 6 测；2ms 逐位不变；make_c7 未改；公式/投票/播放头/rate_actuator 未动；Debug/Release 915×2 全绿。详见 §2.3。
 
 **OPEN（P2 要解决的）**：
 1. **控制质量（D 段慢爬假收敛）**：纯延迟阶跃下 desired/floor ~10s 内响应（floor 10→24ms、desired→40ms），但**实际生效 cur T 被摆率限制器钉在 +1 槽/10s**（playout_controller.cpp:643 rise=2 票×5s）。D 末 cur=16 槽(32ms) vs desired=20 槽(40ms)，差 4 槽未收敛；50ms 阶跃需 ~25 槽 → ~250s。**瓶颈是 cur 摆率，不是估计**。这是 P2 第一优先。
-2. **估计不对称缺陷（五分类）**：P2pre `is_loss_gap = seq_gap>1 && !source_skip && !excess_gap` 把"丢包 + 亚阈延迟(0<excess<15ms)"整体归 pure loss → 该延迟对 tail/J/arrival **不可见**；负 diff（loss_early） likewise 被漏（v2 补）。
+2. **估计不对称缺陷（六分类）**：P2pre `is_loss_gap = seq_gap>1 && !source_skip && !excess_gap` 把"丢包 + 亚阈延迟(0<excess≤stall_threshold)"整体归 pure loss → 该延迟对 tail/J **不可见**；负 diff（loss_early）likewise 被漏。且 `normal=其余` 会漏掉 timeline（源暂停/marker skip）→ 污染 tail/J/arrival（v3 补第六类）。
 3. **S10 乱序甄别**：`gap_events` 对瞬态 seq 缺口立即计数、不等回填（jitter_estimator.cpp:259-282）→ 乱序被当丢包 → 删 loss 快攻后 tail/gap 直方图偏低 → desired 偏低 → 快攻击会追一个偏低的 desired。**必须先于/伴随快攻击**。
-4. **headroom 槽硬编码（多 codec 缺陷）**：`target_headroom_slots=10`（playout_policy.h:148）写死槽数，仅 2ms 成立；Opus 5/10/20ms 的 T_max 算错（见 §2.3）。PCM 2ms 生产不受影响，但属 P1 C7 遗留异类，**P2 开工前先小修**。
 
-**非目标（P2 不做）**：全局 ms 重命名（会毁 PacketStore 槽索引/窗口/播放头整数语义）；FEC(Opus LBRR)/F4 弹性窗/miss 反馈+向下探测（P3+）；P0-2 loss→clean_window→drift floor 间接路径（P3 评估）；GUI/Android（P6）。
+**非目标（P2 不做）**：全局 ms 重命名（会毁 PacketStore 槽索引/窗口/播放头整数语义）；FEC(Opus LBRR)/F4 弹性窗/miss 反馈+向下探测（P3+）；P0-2 loss→clean_window→drift floor 间接路径（P3 评估）；GUI/Android（P6）；estimator stall_threshold 代码（已动态正确，v3 只继承不改）。
 
 ---
 
@@ -31,100 +32,114 @@
 **目标函数（不变）**：min T s.t. miss 率 ≤ 1 次/分钟；LAN arr2spk ≤ 25ms 为 headline（输出侧杠杆 P5，P2 不碰）。
 
 **P2 范围 = 两块共设计（估计地基是控制动力学的输入，不可分开验收）**：
-- **A 估计正确性地基**：五分类 per-consumer 分账（§3.1，含 loss_early）+ S10 乱序/gap 回填（§3.2）。产出"无偏、按消费者口径正确"的 tail/J/arrival/stall_peak。
+- **A 估计正确性地基**：六分类 per-consumer 分账（§3.1，含 loss_early + timeline）+ S10 乱序/gap 回填（§3.2）。产出"无偏、按消费者口径正确"的 tail/J/arrival/stall_peak。
 - **B 控制动力学**：有界快攻击 + 衰减 reserve + 快降（§4），在 A 的无偏 desired 上把 cur T 快速、有界、可回落地驱动到 desired。
 
 **硬约束（C7 护栏，全程不可破）**：快攻击**有界**（钳 T_max）、**衰减**（reserve 随干净窗衰减，不永久棘轮）、**干净门控**（回落只认干净证据）、**绝不 loss 驱动**（P1 已删 loss 快攻，不得复活）、high_water 用 effective target/bl_ewma（P1 C7 F5 不动）。
 
 ---
 
-## §2 单位契约（三层）+ headroom pre-step
+## §2 单位契约（三层）+ headroom（已落地）
 
 ### §2.1 三层单位（采纳会商共识，不做全局重命名）
 
 | 层 | 单位 | 量 | 理由 |
 |---|---|---|---|
 | 媒体/控制精确量 | **frames**（u64） | lead_frames / target_frames / floor_frames / H / P / A_frames | 精确、无量化损失；控制律的"差多少"按 frames/ms 算 |
-| 策略/时间常数 | **ms**（double） | 5s 评估门 / 摆率时间常数 / stall_cap44 / max_plc50 / headroom20 / T_max90 / clean 窗30s | 与 ptime 解耦（policy 里 stall_cap/max_plc/threshold 早已 ms 化，:94/:125/:132） |
+| 策略/时间常数 | **ms**（double） | 5s 评估门 / 摆率时间常数 / stall_cap44 / max_plc50 / headroom20 / T_max90 / clean 窗30s / reserve / loss_tol2 / fall_step20 | 与 ptime 解耦（policy 里 stall_cap/max_plc/threshold/headroom 早已 ms 化） |
 | 存储/窗口 | **slots**（u32 整数） | capacity_slots / PacketStore 索引 / play_floor / P/H 槽位 | 整数索引/位图，浮点会更糟 |
 
-**控制状态单一真相 = frames（或 ms），`target_packets()` 仅派生**。当前 `current_target_packets_`（槽，playout_controller.cpp:628）是控制态——P2 改为持有 `current_target_frames_`（或 ms），槽数 = ceil(frames / frame_count) 派生给 store/诊断。涨跌票/快攻击按 **ms gap** 计算步长，最后量化到槽。
+**控制状态单一真相 = frames（v3 拍板，点 8）**：当前 `current_target_packets_`（槽，playout_controller.cpp:628）是控制态——P2 改为持有 `current_target_frames_`（u64），`target_packets = ceil(current_target_frames_ / frame_count)` 派生给 store/诊断。涨跌票/快攻击/快降按 **ms gap** 计算步长 → 折 frames 累加 → 末端量化到槽。**ms 只做策略/公式输入，不做控制态存储**（避免浮点累积漂移；frames 整数精确）。
 
 **诊断口径**：同打 `tgt=17(34ms) desired=20(40ms)`（槽+ms 双显），消除"desired 当 cur"的误读（D 段教训）。
 
 ### §2.2 摆率时间常数必须 ptime 不变
 
-当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（如快攻击 X ms/s、快降 −Y ms/s），与 ptime 解耦；量化到槽只是执行末端。
+当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（快攻击 5ms/s、快降有效 4ms/s，§4），与 ptime 解耦；量化到槽只是执行末端。**验收 ±1 槽按 ptime 标定**（±1 槽=±packet_ms）。
 
-### §2.3 headroom pre-step bugfix（独立小提交，先于 P2 控制重构）
+### §2.3 headroom pre-step（已落地 b526553，对方复核通过）
 
-**bug 实锤**：
-- `target_headroom_slots = 10`（playout_policy.h:148，注释"10槽=20ms前向余量"仅 2ms 成立）。
-- `max_target_slots() = capacity_slots_ − headroom`（controller.h:293-296，u64 headroom=10 / u16=2，不足兜底 1u）。
-- `max_target_ms = max_target_slots() × packet_ms()`（controller.cpp:553-554）。
-- capacity_slots 按 110ms 换算：`cap = ceil(110/packet_ms)`。
+**bug 实锤（修复前）**：`target_headroom_slots=10` 写死槽数，"10槽=20ms前向余量"仅 2ms 成立；`max_target_slots=cap−headroom`，cap=ceil(110/packet_ms)：
 
-| ptime | cap(槽) | headroom=10槽 | T_max(槽) | T_max(ms) | 应为 |
-|---|---|---|---|---|---|
-| 2ms | 55 | 20ms | 45 | **90** ✓ | 90 |
-| 2.5ms | 44 | 25ms | 34 | 85 | ~90 |
-| 5ms | 22 | 50ms | 12 | **60** ✗ | ~90 |
-| 10ms | 11 | 100ms | 1 | **10** ✗ | ~90 |
-| 20ms | 6 | 200ms | 1u兜底 | **20** ✗ | ~90 |
+| ptime | cap(槽) | 修前 headroom | 修前 T_max(ms) | 修后 T_max(ms) |
+|---|---|---|---|---|
+| 2ms | 55 | 10槽=20ms | 90 ✓ | 90（逐位不变） |
+| 2.5ms | 44 | 10槽=25ms | 85 | ~90 |
+| 5ms | 22 | 10槽=50ms | 60 ✗ | ~90 |
+| 10ms | 11 | 10槽=100ms | 10 ✗ | ~90 |
+| 20ms | 6 | 10槽=200ms→1u兜底 | 20 ✗ | ~100（cap 取整，±1槽容差） |
 
-**修法（最小）**：
-1. `target_headroom_slots` → `target_headroom_ms = 20.0`（时间量，与 stall_cap/max_plc 同风格）。
-2. `target_headroom_slots()` 由 ms 派生：`ceil(headroom_ms / packet_ms)`（u64）；u16 冻结路径保持 2 槽不变。
-3. T_max 仍 = cap − headroom_slots，但 headroom 来自时间量 → 各 ptime 的前向余量恒 ≈20ms。
-4. **新增 ptime 矩阵单测**：2/2.5/5/10/20ms 各断言 `T_max_ms ≈ 90`（容差 ±1 槽量化）、`headroom_ms ≈ 20`。当前 5/10/20ms 必红。
+**已实施修法**：
+1. `target_headroom_slots` → `target_headroom_ms = 20.0`（playout_policy.h:145-150，时间量）。
+2. `target_headroom_slots()`（controller.h:289-303）：u64 `ceil(target_headroom_ms/packet_ms)`；u16 冻结恒 2 槽；ptime≤0 兜底 0u。
+3. `max_target_slots()` 仍 = cap−headroom_slots（不足兜底 1u），headroom 来自时间量 → 各 ptime 前向余量恒 ≈20ms。
+4. ptime 矩阵单测 `playout_headroom_ptime_test.cpp`（5 几何 + u16 冻结 = 6 测）：headroom_ms≈20 / T_max_ms≈90 ±1 槽；非 2ms headroom≠10。
 
-**纠正会商一处证据错误**：`make_c7` 用的是 **`kF=96`（2ms 槽）**（playout_c7_stopgap_test.cpp:32 `constexpr kF=96; // 2 ms 槽`、:52 `create(kCap=55, kF=96,…)`），**不是 480/10ms**。c7 测试 `T_max=45槽×2ms=90ms` 本身就是正确生产几何。bug 没被抓到**不是测试几何错，而是缺 ptime 矩阵覆盖**。故修法是**新增矩阵测**，**不改 make_c7**（它已对）。
+**复核结论（对方独立）**：ceil 派生/u16 恒 2/公式投票播放头 rate_actuator 未动/2ms 逐位不变/make_c7 未改/独立重建 Debug 915 Release 915 全绿/C7+U16 定向 16/16/与 6ee52d2 未混。**make_c7 用 kF=96（2ms 生产几何）本就对，bug 是缺 ptime 矩阵覆盖非测试几何错**（会商已认错收敛）。
 
-**边界**：本 bugfix 只动 headroom/T_max 派生，**不动 target 公式/投票/播放头**（风险低，救 Opus 5/10/20ms）。与 P2 快攻击**分开 commit**（D 慢攻击是独立问题：2ms 下 T_max 本已 90ms，仍 10s/槽，快攻击仍要做）。
+**边界**：本 bugfix 只动 headroom/T_max 派生，与 P2 快攻击分开 commit（D 慢攻击独立：2ms 下 T_max 本已 90ms 仍 10s/槽）。**已完成，P2 控制重构在其之上**。
 
 ---
 
 ## §3 估计正确性地基（A）
 
-### §3.1 五分类 per-consumer 分账
+### §3.1 六分类 per-consumer 分账（点 1/2/3/4）
 
-**当前缺陷**：P2pre 三分类把 `is_loss_gap`（seq_gap>1 && !source_skip && !excess_gap）整体当 pure loss，**亚阈延迟(0<excess<15ms)被吞**。
+**当前缺陷**：P2pre 三分类把 `is_loss_gap`（seq_gap>1 && !source_skip && !excess_gap）整体当 pure loss，**亚阈延迟(0<excess≤stall_threshold)被吞**；`normal=其余` 漏 timeline。
 
-**五分类**（diff = excess = arrival_interval_ms − sender_ms；**tol = 2ms**，ptime 独立常数，**不用 packet_ms 当 tol**；stall_threshold=15ms 生产值）：
+**两个独立 tolerance（点 4，不可混用）**：
+- **loss_tol = 2ms**（ptime 独立常数）：判 pure_loss / loss_early / loss_delay 的 diff 边界。**不用 packet_ms**。
+- **timeline_tolerance = packet_ms × JB_TIMELINE_GAP_TOLERANCE_PACKETS**（jitter_estimator.cpp:244-245，ptime 相关）：判 is_timeline_gap 第二子句的 |diff| 容差。沿用现有，不改。
+
+**动态 stall_threshold（点 2，继承不改代码）**：`stall_threshold_ms_ = max(stall_threshold_packet_periods × packet_ms, stall_floor_ms)`（jitter_estimator.cpp:36-42；默认 packet_periods=5、floor=15）→ **2/2.5ms=15、5ms=25、10ms=50、20ms=100**。**这是规格 bug 非代码 bug**（v2 误写"15ms 生产值"仅 2ms 成立）；v3 继承 `stall_threshold_ms_`，**不改 estimator 阈值代码**。
+
+**计算顺序（点 2，避免循环引用）**：先算 `excess_gap = stall_threshold_ms_>0 && diff_ms > stall_threshold_ms_`（STRICT >，:265-267）与 `is_stall = excess_gap && !is_timeline_gap`，**再**算 loss_delay（其谓词含 `!is_stall`）。
+
+**六分类**（diff = diff_ms = excess = arrival_interval_ms − sender_ms；seq_gap>1 且 !source_skip 为 loss 三类的共同前提）：
 
 | 类 | 谓词 |
 |---|---|
-| pure_loss | seq_gap>1 && !source_skip && \|diff\| ≤ tol |
-| **loss_early** | seq_gap>1 && !source_skip && **diff < −tol**（包到得比发送时间轴早） |
-| loss_delay | seq_gap>1 && !source_skip && diff > tol && !stall |
-| stall | diff > stall_threshold && !is_timeline_gap |
-| normal | 其余 |
+| **timeline** | `is_timeline_gap`（两子句：`source_skip` **或** `arrival_gap && seq_contiguous && within_timeline_tolerance`，:262-263） |
+| stall | `diff > stall_threshold_ms_ && !timeline` |
+| pure_loss | `seq_gap>1 && !source_skip && \|diff\| ≤ loss_tol` |
+| **loss_early** | `seq_gap>1 && !source_skip && diff < −loss_tol` |
+| loss_delay | `seq_gap>1 && !source_skip && loss_tol < diff ≤ stall_threshold_ms_ && !stall` |
+| normal | 其余 **&& !timeline**（显式排除，点 1） |
 
-> **v2 修正（负 diff）**：v1 四分类漏了 `diff < −tol` 的丢包——它既不 pure_loss 也不 loss_delay/stall，会落到 normal 被 tail/J/arrival 全收，再污染一遍。补 loss_early，与 pure_loss 同口径：**不进 tail/J/arrival**，gap_events/loss 计数保留。（等价替代：pure_loss 谓词改 `diff ≤ tol` 含负侧；本稿取显式 loss_early 类便于诊断分账。）tol 在 2/2.5/5/10/20ms 上测；若 5ms 下噪声大再讨论 ptime-aware，不默认 packet_ms。
+> **timeline 第六类（点 1）**：v2 `normal=其余` 会把 timeline（源暂停 seq 连续大间隔 / marker skip）漏进 tail/J/arrival。第六类显式捕获**两子句**：①source_skip（marker_preceded，:259）②seq 连续的源暂停（RAW arrival 大、diff≈0、within_timeline_tolerance，I1 保 RAW）。timeline **不进 tail/J/arrival/stall_peak**，只进 timeline_gap 计数（:291 区）。补 source pause / marker skip 测试。
+> **loss_early（负 diff）**：包到得比发送时间轴早，不是真实抖动，与 pure_loss 同口径**不进 tail/J/arrival**，gap/loss 计数保留。tol 在 2/2.5/5/10/20ms 上测；若 5ms 下噪声大再讨论 ptime-aware，不默认 packet_ms。
 
-**per-consumer 口径（关键代码事实：J/tail 吃 diff_ms=excess，arrival 吃 RAW arrival_interval）**：
+**per-consumer 口径 + 现有门映射（点 3，关键代码事实：J/tail 吃 diff_ms=excess，arrival 吃 RAW arrival_interval）**：
 
-| 消费者 | 收 | 喂入量 | 位置 |
-|---|---|---|---|
-| tail_p99 | normal + loss_delay + stall | diff_ms(excess) | jitter_estimator.cpp:413 |
-| J(jitter) | normal + loss_delay | diff_ms(excess) | :348 |
-| arrival_gap | **只 normal** | RAW arrival_interval | :456 |
-| stall_peak | **只 stall** | excess | WP-1 |
-| pure_loss + loss_early | **不进 tail/J/arrival** | — | :411 稀释注释正是排除理由 |
+| 消费者 | 现门（代码） | 现收 | v3 门 | v3 收 | 净增量 |
+|---|---|---|---|---|---|
+| **J(jitter)** | `if(is_stall){…} else if(!timeline && !loss_gap)`（:326/:346） | normal | else 内 `!timeline && !pure_loss && !loss_early` | normal + **loss_delay** | 拆 loss_gap + 放行 loss_delay |
+| **tail_p99** | `if(!timeline && !loss_gap)`（:412，独立） | normal + stall | `!timeline && !pure_loss && !loss_early` | normal + stall + **loss_delay** | 同上 |
+| **arrival_gap** | `if(!timeline && !stall && !loss_gap)`（:455） | **只 normal** | **完全不变** | 只 normal | 无 |
+| **stall_peak** | 只 stall（:326-337，WP-1） | 只 stall | **完全不变** | 只 stall | 无 |
+| **gap_events** | 全量非 marker seq 缺口（:291） | 全量 | **完全不变**（S10 只改判 loss 时机，§3.2） | 全量 | 无 |
+| pure_loss + loss_early | — | 不进 tail/J/arrival | 同 | 不进 | 分账键新增（§9） |
 
-**理由**：pure_loss 的 |diff|≈0 会稀释 tail 尾部（:411）；loss_early 的负 diff 同样不是真实抖动，进 tail/J 会污染（且 arrival 吃 RAW interval，放行任何 loss 跨度都污染 → arrival 只收 normal）；loss_delay 是"丢包伴随的真实延迟"，tail/J 应见、arrival 不应见其 RAW 跨度。
+> **指挥增加 (a)——J/tail 不对称是结构性的，必须保留**：J 与 tail 的 v3 类排除表达式**相同**（`!timeline && !pure && !early`），但 **J 必须留在 `else of if(is_stall)` 结构里**（:326/:346）才排除 stall（J=normal+loss_delay，**不含 stall**）；tail 是独立 if（:412），stall 通过（tail=normal+stall+loss_delay）。**若把 J 重构成独立门用同表达式，J 会误吸 stall**——这是回归红线。表征测：**stall 样本 → J 不动、tail 动**；loss_delay 样本 → J 动、tail 动、arrival 不动。
+> **指挥增加 (c)——控制相关净增量聚焦 tail**：`target_ms_for` 吃 `tail_p99_ms / stall_peak_ms / block_ms(=arrival_gap_p99)`（playout_controller.cpp:608），**不吃 jitter_ms**。J（jitter_ms_out_）只进 est 诊断块。故 **loss_delay→tail 才是控制相关改动**（抬 tail_p99→desired）；loss_delay→J 仅诊断、低风险；arrival 门不变→block 输入不变。回归测试重心放 **tail/stall/arrival**，J 次要。
+> **理由**：pure_loss |diff|≈0 稀释 tail 尾部（:411 注释）；loss_early 负 diff 非真实抖动；loss_delay 是"丢包伴随的真实延迟"（excess=arrival−sender，sender 已含丢失包时长，故 excess 是净延迟非 loss 跨度），tail/J 应见、arrival 不应见其 RAW 跨度。
 
-**表征测试迁移**：P2pre 4 条 `JitterEstimatorP2preCharacterizationTest` 钉当前语义（临时锚点），P2 落地后随新语义更新/移除（会商已定）。
+**表征测试迁移**：P2pre 4 条 `JitterEstimatorP2preCharacterizationTest` 钉当前语义（临时锚点），P2 落地后随新语义更新/移除（会商已定）。**新增锚点**：六分类边界（loss_tol=2ms 两侧 / stall_threshold 各 ptime 15/15/25/50/100 边界）+ J/tail stall 不对称 + timeline 两子句 + loss_delay 进 J/tail 不进 arrival。
 
-### §3.2 S10 乱序甄别 + gap 回填
+### §3.2 S10 乱序甄别 + gap 回填（点 5）
 
 **缺陷**：gap_events 对瞬态 seq 缺口立即计数、不等回填（:259-282）→ 乱序当丢包 → tail/gap 直方图偏低 → desired 偏低。
 
-**修法**：利用已有乱序窗基础设施 `window_bits_`（:173-197），seq 缺口先入窗等待回填，**回填到达则不计 gap/loss**；超窗未回填才判真丢包。乱序与真丢包分离计数。
+**修法**：利用已有乱序窗基础设施 `window_bits_`（:173-197），seq 缺口先入窗等待回填，**回填到达则不计 loss**；超窗未回填才判真丢包。乱序与真丢包分离计数。
+
+**回填窗 = 时间量 50ms（点 5）**：`window_bits_` 的 64 包是**存储上限非语义窗**；语义回填等待窗 = **50ms**（时间量，ptime 解耦）。
+- **粗 ptime 乱序测**：2/5/20ms 各注入乱序，断言回填窗内乱序不计 loss。
+- **20ms 边界**：50ms = 2.5 包；若 3 包(60ms)乱序被误判 loss，则窗改 `max(50ms, 3×packet_ms)`（**数据定，不预设**）。
+- **指挥增加 (d)——窗是 estimator 记账侧，不延迟 playback**：回填窗只决定"何时把 seq 缺口判 loss vs reorder"，**与 PacketStore 播放投递无关**（不推迟音频）。loss/gap 计数延迟至多 50ms；loss 已不驱动 T（P1 删快攻），对控制良性。**harness 须建模这 50ms 记账延迟**（§5.1），否则仿真 loss 计数时序与实机差。
 
 **时序约束**：S10 **必须先于/伴随快攻击**落地——否则快攻击追一个被乱序压低的 desired，越追越偏低。
 
-**待复审**：回填等待窗时长（与 reanchor_after_rejects/抖动量级权衡）；乱序窗与五分类谓词的交互（reorder 不应误判 loss_delay/loss_early）。
+**待复审**：乱序窗与六分类谓词交互（reorder 回填后不应误判 loss_delay/loss_early）；50ms 窗与 reanchor_after_rejects/抖动量级权衡（粗 ptime 测数据定）。
 
 ---
 
@@ -135,24 +150,30 @@
 **当前**：desired>current → rise_votes++ ≥2 → current+1 槽（:638-660），即 +1 槽/10s。
 
 **P2**：按 **ms/s 攻击率**攻击，而非固定 +1 槽：
-- 定义 `max_rise_rate_ms_per_s = 5`（**v2 修正：5ms/s，不是 v1 误写的 25ms/s**）。每评估拍（5s）rise 步长 = `min(gap_ms, max_rise_rate_ms_per_s × 5s)` = `min(gap_ms, 25ms)`，gap_ms = desired_ms − current_ms，最后量化到槽。
+- `max_rise_rate_ms_per_s = 5`。每评估拍（5s）rise 步长 = `min(gap_ms, 5×5s=25ms)`，gap_ms = desired_ms − current_ms，折 frames 累加，末端量化到槽。
 - **算术自洽**：25ms/5s = 5ms/s → 50ms 阶跃 ~10s 追上（2ms ptime）。
-- **ptime 标定（v2 修正）**：20ms ptime 下 25ms 步长只能量化成 1 槽=20ms → 50ms 阶跃需 3 槽 ~15s。**验收的 ±1 槽/10s 必须按 ptime 标定**（粗槽量化误差 ±1 槽 = ±packet_ms），不能只写 2ms 结论。
-- **衰减 reserve**：攻击买入的余量随干净窗衰减（复用 `drift_floor_clean_votes_`/clean 窗基础设施 :571-579），不永久持有 → 不棘轮。
+- **ptime 标定**：20ms ptime 下 25ms 步长量化成 1 槽=20ms → 50ms 阶跃需 3 槽 ~15s。**验收 ±1 槽/10s 按 ptime 标定**（±1 槽=±packet_ms），不能只写 2ms 结论。
+- **衰减 reserve（点 7，独立计数器）**：攻击买入的余量存 `target_reserve_ms_`（**独立字段**），随 **30s clean 窗**衰减，不永久持有 → 不棘轮。**不共享 `drift_floor_clean_votes_` 计数器**（共享 clean **判据**可以——loss_clean && stall_clean && state_clean，:566-568；但 reserve 的衰减票独立计，避免与 drift floor 的 clean 票互相干扰）。
 - **干净门控**：攻击只在 stall/tail 证据驱动下发生，**loss_events 绝不驱动 rise**（P1 删快攻不得复活）。
 - **C7/C8 护栏保留**：rise 钳 `max_target_slots`（:648）、desired 钳 T_max（:616）、地板钳 T_max（:597）全部不动。
 
-### §4.2 快降（fall）
+### §4.2 快降（fall，指挥增加 (b) 算术自洽）
 
 **当前**：地板驱动 2 票/10s −1 槽，抖动驱动 6 票/30s −1 槽（:632/667）。E 段 40→14ms 用 ~120s。
 
-**P2（v2 修正：ms/s 不是槽/s）**：干净窗下快降 **`max_fall_rate_ms_per_s = 10`（−10ms/s）**，每 5s 评估步长 = `min(gap_ms, 10×5s=50ms)`，量化到槽；30s 干净窗内回落到 floor。**−2 槽/s 在 2ms=4ms/s、20ms=40ms/s（差 10×），与 §2.2 矛盾，故废弃槽/s 表达**。抖动驱动下降仍保留 anti-sawtooth 慢放（避免追抖动来回摆）。
+**P2（ms 单一真相 + anti-sawtooth 帽，点 6）**：
+- 干净窗下快降，每 5s 评估步长 = `min(gap_ms, max_fall_step_ms)`，**`max_fall_step_ms = 20ms`（时间量，非槽）**，折 frames 累减，末端量化到槽。
+- **算术自洽（指挥增加 (b)）**：理论 `max_fall_rate_ms_per_s = 10` → 50ms/5s；但 **20ms 帽恒绑定**（20<50）→ **有效 4ms/s**（20ms/5s）。**headline 写有效 4ms/s**；10ms/s 仅作理论上限标注，不让实现以为一拍降 50ms（重演 v1 25ms/s 误导）。
+- **anti-sawtooth 理由**：2ms 下一拍降 50ms=25 槽 → DropToTarget 一次丢 25 槽音频可闻；帽 20ms=10 槽更平滑。
+- **30s 回落验算**：90→floor12ms=78ms @4ms/s≈20s ✓；50→12ms=38ms≈10s ✓。仍达 §5.2 的 30s 回落。
+- **粗 ptime 上限矩阵（点 6）**：2/2.5/5/10/20ms 各测每拍降步长 ≤20ms（量化 ±1 槽），20ms ptime 下 20ms=1 槽（最粗，帽即 1 槽/拍）。
+- 抖动驱动下降仍保留 anti-sawtooth 慢放（避免追抖动来回摆）。
 
 ### §4.3 C7 护栏硬约束（验收红线）
 
 快攻击/快降全程：
 - 有界：cur ≤ T_max（任何 ptime）。
-- 衰减：reserve 随干净窗衰减，无永久棘轮。
+- 衰减：reserve 随 30s clean 窗衰减，无永久棘轮。
 - 干净门控：回落只认干净证据（loss_clean && stall_clean && state_clean，:566-568）。
 - 非 loss 驱动：loss_events 不进 rise。
 - high_water 用 bl_ewma + effective target（P1 C7 F5 不动）。
@@ -162,26 +183,33 @@
 
 ## §5 验证方法
 
-### §5.1 确定性闭环仿真 harness（P2 前置，deepseek 认可）
+### §5.1 确定性闭环仿真 harness（P2 前置，点 11）
 
 **动机**：基线 §V6.4 已证实**实机注入淹没小改进**（注入>>自伤，刺激主导），控制动力学的边际收益在实机难分辨。
 
-**harness（v2 修正：补全闭环组件）**：虚拟时钟驱动 **`JitterEstimator + PlayoutController + PacketStore + StorePlaybackStage` + 虚拟 pull 节奏** 闭环，确定性喂到达序列（可控 delay/loss/reorder/burst），断言 cur T 轨迹 **+ 实际缓冲 lead/BL/rate**。无网络/设备噪声，可复现、可回归。
-> **必须含 StorePlaybackStage**（playout_store_stage.h:57，pull/PI dt/rate/lead/BL 都在这层）：v1 只包三件套会让 T 跳、lead/BL/rate 不跟，测不到"T 轨迹"和"实际缓冲"。pull cadence 至少最小版建模（虚拟设备回调节奏），全窗口语义建模（Q8 收敛：全窗口 + pull cadence）。
+**harness（点 11，补全闭环组件）**：虚拟时钟驱动 **`JitterEstimator + PlayoutController + PacketStore + StorePlaybackStage` + 虚拟 pull cadence** 闭环，确定性喂到达序列（可控 delay/loss/reorder/burst），断言 **cur T 轨迹 + 实际缓冲 lead/BL/rate**。无网络/设备噪声，可复现、可回归。
+> **必须含 StorePlaybackStage**（playout_store_stage.h:57，pull/PI dt/rate/lead/BL 都在这层）：只包三件套会让 T 跳、lead/BL/rate 不跟，测不到"T 轨迹"和"实际缓冲"。pull cadence 至少最小版建模（虚拟设备回调节奏），**全窗口语义建模**（Q8 收敛：全窗口 + pull cadence）。
+> **S10 记账延迟建模（指挥增加 (d)）**：harness 须建模 §3.2 的 50ms loss 记账延迟，使仿真 loss/gap 计数时序与实机一致。
+> **#27 噪声建模（点 11）**：#27 先于 harness（输入口径干净后 harness 才对准实机）**或** harness 显式建模当前 strand 排队噪声（参数化，可仿真 pre/post-#27 两口径）。**不能口径漂移**——harness 的 arrival 噪声口径必须与实机当前（或 #27 修后）一致，二选一并写明。
 
-**到达时间戳噪声（#27，v2 决定：P2 前修，WP-1.5）**：`arrival_ns` 在 udp_client.cpp:200-203 于 **transport-strand 收包 handler 内**取 `steady_clock::now()`（:486 注释明示 handler 跑在 transport strand）→ 含 strand 派发排队延迟 → arrival_interval 自伤噪声 → **tail/stall 输入口径污染**。**不是纯仿真问题，是真实输入口径**，故 P2 前先修（WP-1.5），不只靠 harness 建模噪声。修法方向：捕获点前移到 socket 完成最早点（或内核收包时间戳），表征测试先行钉当前噪声口径。**需独立 mini-design + 批准后实现**（见 §6 WP-1.5）。
+**到达时间戳噪声（#27，WP-1.5，P2 前修，点 9 + 指挥增加 (e)）**：
+- **现状**：`arrival_ns` 在 udp_client.cpp:200-203 于 **transport-strand 收包 handler 内**取 `steady_clock::now()`（:486 注释明示 handler 跑在 transport strand，asio `bind_executor(strand)`）→ 含 strand 派发排队延迟 → arrival_interval 自伤噪声 → **tail/stall 输入口径污染**。
+- **asio 机制（点 9，非简单挪一行）**：收包**完成 handler 挂 io_context executor**（不绑 strand），handler 内**先取 `now()`**，**再 post 进 strand 并携带该戳**。这样早戳在 strand 排队**之前**取，隔离排队延迟。**不是把 :200 那行往上挪**——bind_executor 使 handler 本就跑在 strand 上，必须改 executor 绑定 + post 携戳。
+- **指挥增加 (e)——用户态最早点 = IOCP 完成 dequeue，非内核 RX**：早戳仍含内核→用户态完成端口 dequeue 延迟，只是不含 strand 排队。早戳 vs strand 内戳隔离的是 **strand 排队那一段**；剩余 IOCP dequeue 是用户态不可避免底噪，非 #27 能修。
+- **测量先行（点 9）**：量化早戳 vs strand 内戳的排队延迟分布。**Windows 不假设 SO_TIMESTAMPNS**（无此 socket 选项），先用户态。**若 strand 排队 <0.5ms → 降级为 harness 建模噪声**（不修代码，避免无收益改动）；≥0.5ms 才修。
+- **表征测试先行**钉当前噪声口径。**需独立 mini-design + 批准后实现**（§6 WP-1.5，可与 v3 并行起草，实现等 v3 批准）。
 
-### §5.2 轨迹验收判据（新增，替代"末值收敛"误读）
+### §5.2 轨迹验收判据（替代"末值收敛"误读，点 12）
 
 | 判据 | 阈值 |
 |---|---|
-| 0→50ms 阶跃 | cur T **≤10s** 进 desired±1 槽（**按 ptime 标定**：粗槽 ±1 槽=±packet_ms，20ms ptime 可 ~15s） |
+| 0→50ms 阶跃 | cur T **≤10s** 进 desired±1 槽（**按 ptime 标定**：±1 槽=±packet_ms，20ms ptime 可 ~15s） |
 | 爬升期 conceal-miss | ≤1 次/分钟（预算） |
 | 干净 30s 回落 | cur T 回到 floor（±1 槽） |
 | 全程 loss 棘轮 | 0（loss 段 T 不升） |
 | 实机 D 复测 | **3–5min**（120s 不够，慢爬假收敛教训） |
 
-> **F4 边界（v2 决定）**：**P2 控制验收只做 0→50ms**（不撞 cap）。**delay100 归 F4/P3**，单独设计、单独验收；P2 不声称 100ms 可用。若产品要求 100ms 进 P2，F4 必须是**独立 WP**，不能作为"最小版"混进控制改动。这样快攻击验收不会撞 cap，也不把 D 的 50ms 结论外推到 100ms。
+> **F4 边界（点 12）**：**P2 控制验收只做 0→50ms**（不撞 cap）。**delay100 归 F4/P3**，单独设计、单独验收；P2 不声称 100ms 可用。S10 修正后 delay100 desired~56 槽>cap(55) → 必须 F4 弹性窗。若产品要求 100ms 进 P2，F4 必须是**独立 WP**，不能作"最小版"混进控制改动。
 
 ### §5.3 实机 e2e（加分项，主判据=仿真+单测+ctest）
 
@@ -191,37 +219,63 @@
 
 ## §6 WP 切分与 commit 顺序
 
-| 序 | WP | 内容 | commit |
-|---|---|---|---|
-| 0 | **headroom pre-step** | §2.3 headroom_ms + ptime 矩阵测 | 独立小提交（**已派，先于 P2**） |
-| 1.5 | **#27 到达时间戳** | §5.1 捕获点前移 + 表征测（**P2 前修**） | 独立 mini-design→批准→实现 |
-| 1 | **仿真 harness** | §5.1 虚拟时钟闭环（含 StorePlaybackStage+pull cadence）+ 轨迹断言 | test-only |
-| 2 | **A1 五分类** | §3.1 per-consumer 分账（含 loss_early）+ 表征迁移 | 估计地基 |
-| 3 | **A2 S10** | §3.2 乱序窗/gap 回填（先于/伴随 B） | 估计地基 |
-| 4 | **B 控制动力学** | §4 快攻击(5ms/s)+衰减reserve+快降(−10ms/s)（ms 单一真相） | 控制（依赖 A1/A2） |
-| 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc |
+| 序 | WP | 内容 | commit | 状态 |
+|---|---|---|---|---|
+| 0 | **headroom pre-step** | §2.3 headroom_ms + ptime 矩阵测 | 独立小提交 | **已完成 b526553（复核通过）** |
+| 1.5 | **#27 到达时间戳** | §5.1 asio 早戳机制 + 排队测量 + <0.5ms 降级门 + 表征测 | 独立 mini-design→批准→实现 | mini-design 可并行起草，实现等 v3 批准 |
+| 1 | **仿真 harness** | §5.1 虚拟时钟闭环（StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径）+ 轨迹断言 | test-only | 待派 |
+| 2 | **A1 六分类** | §3.1 per-consumer 分账（loss_early+timeline）+ 现有门映射 + J/tail 不对称表征 + 表征迁移 | 估计地基 | 待派（v3 批准后） |
+| 3 | **A2 S10** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测（先于/伴随 B） | 估计地基 | 待派 |
+| 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | 待派（v3 批准后） |
+| 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc | 待派 |
 
-**依赖**：B 依赖 A1/A2（无偏 desired）；headroom(0) 独立先行（已派）；**#27(1.5) 先于 harness/估计**（输入口径干净后 harness 才对准实机）；harness(1) 是 B 的验证前置。**F4 不在 P2**（delay100→P3 独立 WP）。
+**依赖**：B 依赖 A1/A2（无偏 desired）；headroom(0) 已完成先行；**#27(1.5) 先于 harness/估计**（输入口径干净后 harness 才对准实机）；harness(1) 是 B 的验证前置。**F4 不在 P2**（delay100→P3 独立 WP）。**v3 复审通过 + 用户批准前不派控制实现（A1/A2/B）；#27 mini-design 可并行起草但实现等批准**。
 
 ---
 
 ## §7 风险/边界/残留
 
 - **P0-2 残留（P3）**：loss→clean_window→drift floor 间接路径（u64-only，raw_drift>400ppm 时 T 可变）。E 末 drift-507/dfloor12.4 是延迟扰动后漂移 EWMA 恢复中，**非 stall 棘轮**（stall=0）。P2 不写"任何 loss 通路都断"过强表述。
-- **FEC/F4/miss 反馈/向下探测（P3+，v2 决定）**：P2 不做。T_max=cap−headroom 是安全帽；S10 修正后 delay100 desired~56 槽>cap → **delay100 归 F4/P3 独立 WP**，P2 验收只做 0→50ms 不撞 cap（§5.2）。P2 不声称 100ms 可用。
+- **FEC/F4/miss 反馈/向下探测（P3+）**：P2 不做。T_max=cap−headroom 是安全帽；S10 修正后 delay100 desired~56 槽>cap → **delay100 归 F4/P3 独立 WP**，P2 验收只 0→50ms 不撞 cap（§5.2）。
 - **心跳判死（P6）**：重 burst 下 ACK 丢失致 client 优雅退出（设计退出非崩溃），会话韧性 P6。
-- **#27 到达时间戳噪声（v2 决定：P2 前修 WP-1.5）**：transport-strand 派发后取 steady_clock 的自伤噪声污染 tail/stall 输入口径，P2 前先修（§5.1/§6），不只靠 harness 建模。
+- **#27 到达时间戳噪声（P2 前修 WP-1.5）**：transport-strand 派发后取 steady_clock 的自伤噪声污染 tail/stall 输入口径；asio 早戳机制 + 排队测量 + <0.5ms 降级 harness（§5.1/§6）。
+- **J/tail 门不对称回归（指挥增加 (a)）**：J 的 stall 排除是 else-of-is_stall 结构性，重构须保留，表征测钉死。
+- **快降帽算术（指挥增加 (b)）**：有效 4ms/s（20ms 帽绑定），非 headline 10ms/s；实现按 20ms/拍。
 
 ---
 
-## §8 待复审开放问题（v2 已收敛项移除）
+## §8 复审拍板状态（v3 收敛）
 
-**v2 已定**：tol=2ms（ptime 独立）；快攻击 5ms/s；快降 −10ms/s；F4 归 P3（P2 只 0→50ms）；#27 P2 前修 WP-1.5；harness 含 StorePlaybackStage+pull cadence+全窗口语义。
+**v3 已定（会商 12 点 + 指挥 5 增加）**：
+- 六分类（含 timeline 两子句 + loss_early）+ normal 显式排除 timeline。
+- 动态 stall_threshold 继承 `max(5×packet_ms,15)`，先 stall 后 loss_delay，不改阈值代码。
+- 映射回现有三门（J else-of-stall / tail 独立 / arrival 不变 / stall_peak 不变 / gap_events 不变）；净增量=拆 is_loss_gap + loss_delay 进 J/tail + S10。
+- 两 tolerance 分开：loss_tol=2ms / timeline_tolerance=packet_ms×N。
+- S10 回填窗 50ms 时间量 + 粗 ptime 乱序测（20ms 下若 3 包误判→max(50ms,3×ptime) 数据定）；窗是记账侧不延迟 playback。
+- 快攻击 5ms/s；快降 20ms/5s 帽（有效 4ms/s，10ms/s 仅理论上限）。
+- reserve 独立 `target_reserve_ms_` + 30s clean（共享判据不共享 drift_floor 计数器）。
+- 控制态 frames（`current_target_frames_`，target_packets=ceil(frames/F) 派生，诊断双显 ms+slots）。
+- #27 asio 早戳（io_context executor 取 now→post strand 携戳）+ 排队测量 + Windows 不假设 SO_TIMESTAMPNS + <0.5ms 降级 harness；用户态最早点=IOCP dequeue。
+- loss 分账键保留 loss_gap 总 + 新增 pure/early/delay（§9）。
+- harness 含 StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径（不漂移）。
+- F4 出 P2 验收（只 0→50ms，delay100 归 F4/P3）。
+- J/tail stall 不对称结构性保留 + 表征测；控制相关净增量聚焦 tail（J 仅诊断）。
 
-**仍开放（复审拍板）**：
-1. tol=2ms 在 5ms ptime 下若噪声大，是否 ptime-aware（待 ptime 矩阵测数据，不默认 packet_ms）。
-2. S10 回填等待窗时长；乱序窗与五分类谓词交互（reorder 不得误判 loss_delay/loss_early）。
-3. 衰减 reserve 的衰减时间常数（复用 30s clean 窗？独立常数？）；攻击率 5ms/s 已定。
-4. 控制态单一真相 frames vs ms 取舍（frames 精确但大数；ms 直观但浮点）。
-5. **#27 捕获点具体方案**（socket 完成最早点取 now vs 内核收包时间戳 SO_TIMESTAMPNS）——需独立 mini-design + 表征测钉当前噪声口径。
-6. loss_early 诊断分账键名（与 loss_gap/pure_loss 计数如何并列呈现）。
+**仍开放（复审/数据定）**：
+1. loss_tol=2ms 在 5ms ptime 下若噪声大，是否 ptime-aware（待 ptime 矩阵测数据，不默认 packet_ms）。
+2. S10 回填窗 50ms 在 20ms ptime 下若 3 包(60ms)乱序误判 → `max(50ms,3×packet_ms)`（粗 ptime 测数据定）；乱序窗与六分类谓词交互。
+3. reserve 衰减时间常数细节（30s clean 窗已定；衰减步长/曲线待 harness 标定）。
+4. #27 strand 排队实测分布（<0.5ms 降级 harness vs ≥0.5ms 修代码，测量定）。
+
+---
+
+## §9 诊断分账键（点 10）
+
+**保留 + 新增（末尾追加，保 ABI；C API/JNI/Kotlin 同步另行 WP，P2 先 core+CLI）**：
+- `loss_gap_events`（**保留总**）= pure + early + delay（与当前 is_loss_gap 口径逐位等价：seq_gap>1 && !source_skip && diff≤stall_threshold = !excess_gap）。**P2pre `loss_gap_events=1` 测试不破**。
+- 新增 `loss_pure_events` / `loss_early_events` / `loss_delay_events`（分账，和=loss_gap_events）。
+- `gap_events`（**全量不变**，非 marker seq 缺口；S10 只改判 loss 时机不改 gap 全量计数）。
+- `timeline_gap_events` / `timeline_gap_packets`（现有，第六类计数沿用）。
+- 控制态诊断：`tgt=<slots>(<ms>) desired=<slots>(<ms>)` 双显 + `reserve_ms` + `drift_floor_ms`（现有）并列。
+
+> 分账键命名待复审确认（loss_pure_*/loss_early_*/loss_delay_* 前缀）；C API 索引末尾追加，kDiagFormat 递增 + 改名表（client_diagnostics_snapshot.h:27-28 约定）。
