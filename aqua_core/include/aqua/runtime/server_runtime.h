@@ -248,11 +248,12 @@ private:
     // 共享 PCM 块环：服务端唯一媒体分发路径（单流/多流都由它供数）。
     // optional：容量依赖 start 时才定稿的 effective_format_。
     std::optional<audio::AudioBlockRing> block_ring_;
+    // 按客户端编码的流表（V4 P3）。dispatcher_/control_ 持有指向它的裸指针，所以它必须比
+    // 两者活得久：声明在 dispatcher_/control_ **之前**，逆序析构时它后析构（S11：原声明在
+    // 两者之后，析构顺序与"必须活得久"的注释相反，是潜在 UAF 陷阱）。block_ring_ 同理在前。
+    std::optional<net::StreamTable> stream_table_;
     AudioNetworkDispatcher dispatcher_;
     std::unique_ptr<net::ControlServer> control_;
-    // 按客户端编码的流表（V4 P3）。control_ 持有指向它的裸指针，所以它必须比
-    // control_ 活得久：两者都是本对象的成员，析构顺序由这里控制。
-    std::optional<net::StreamTable> stream_table_;
     std::jthread control_thread_;
     struct ReapState {
         using Strand = asio::strand<asio::io_context::executor_type>;

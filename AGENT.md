@@ -117,7 +117,7 @@ WASAPI Capture RT / MMCSS      ← CaptureManager 持有，故障时重建端点
 producer；如果需要补静音，应优先让 capture backend 生成与真实 `AudioBlock` 相同语义的输入（欠账驱动的时间轴补偿）。
 
 切换事务（stop → join → start）由 `CaptureManager` 在控制线程执行：packetizer、queue、dispatcher、UDP 与 session 一律不重建。
-**注意（已知缺陷）**：默认设备跟随失败当前会计入重试预算，3 次后**致命停机**；健康会话会被一次插拔耳机带走。
+**默认设备跟随限速（非缺陷）**：跟随系统默认变化共享 10s/3 重启预算，但跟随**不是**音频故障——限速触发时**这次不跟了**，会话继续跑在当前设备上（不置 Fatal，`capture_manager.cpp` tick）。只有音频故障候选链耗尽 / 错误驱动重启预算耗尽才进 Fatal 终态（§5）。旧"插拔一次耳机带走健康会话"的致命停机已修复。
 
 ### 4.3 Client 播放路径
 
