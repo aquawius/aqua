@@ -133,7 +133,7 @@ early re-arm 缩空窗（比当前更短）但需：per-buffer endpoint 池（`s
 - UdpClient on_datagram 回调**用传入 early_ns 替代 :200 的 `now()`**。
 - **分片帧（帧观测单位，:191-199）**：arrival_ns = **末片 early_ns**（组装完成时刻）；组装器记每片 early_ns，帧完成取末片戳，保帧语义（不能用首片戳）。**1.5a 同样须记末片 early_ns 算 arrival_noise（§3 点 3）**。
 - 其余 `now()` 诊断点（:177 payload mismatch 节流）**不改**（量处理时刻非到达时刻）。
-- **契约注释同步（v3.1 点 2，1.5b 必做，不能只写设计稿）**：`udp_transport.h:277` `recv_endpoint` 现注释"仅 strand 上访问"须改为"**读**允许 io_context completion handler（单 outstanding 稳定性不变量：完成→strand re-arm 间不被覆盖）；**写/re-arm 仍 strand-only**"。`do_receive`(:328)/`receiving`(:292) 注释**不变**（仍 strand-only）。这是契约变更，代码注释须与 Option S 一致，避免后续维护者按旧注释判 off-strand 读为 bug。
+- **契约注释同步（v3.1 点 2 + 对方非阻塞提醒，1.5a 宏 ON 与 1.5b 均须，不能只写设计稿）**：`udp_transport.h:277` `recv_endpoint` 现注释"仅 strand 上访问"须改为"**读**允许 io_context completion handler（单 outstanding 稳定性不变量：完成→strand re-arm 间不被覆盖）；**写/re-arm 仍 strand-only**"。`do_receive`(:328)/`receiving`(:292) 注释**不变**（仍 strand-only）。**1.5a 宏 ON 时同样 off-strand 读 recv_endpoint**，故该注释须在 1.5a instrumented 代码里就同步（或写成通用契约），避免 1.5a 期间注释与代码不一致；1.5b 沿用。这是契约变更，代码注释须与 Option S 一致，避免后续维护者按旧注释判 off-strand 读为 bug。
 
 **RT 契约**：early handler 在 io_context 线程做 now() + 拷 endpoint + post（O(1)，无锁、无重活）；重活仍在 strand。不新增 RT 路径日志（诊断原子/节流）。
 
