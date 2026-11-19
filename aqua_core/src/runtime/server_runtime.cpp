@@ -570,30 +570,12 @@ bool ServerRuntime::start()
     } else {
         capture_cfg.format.reset();
     }
-    // 采集路由来自用户配置（capture_switching_design.md §4）：device 为空 =
-    // FollowSystem，有值 = PreferredDevice。构造期解析的 effective_capture_device_
-    // 只用于格式探测（packetizer 几何），不再钉给运行期流——设备故障/默认变化
-    // 由 CaptureManager 候选链重建端点。首流若恰遇默认设备在探测与启动之间
-    // 变化，下方格式校验会以明确错误拒绝（而非静默改变流几何）。
-    const auto capture_start = capture_manager_->start(capture_cfg,
-        [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); },
-        [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); },
-        [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
-    if (!capture_start) {
-        log_error_fmt("ServerRuntime: failed to start audio capture: {}",
-            audio::audio_error_name(capture_start.error()));
-        stop_locked();
-        return false;
-    }
-    if (capture_manager_->info().format != capture_format_) {
-        log_error_fmt("ServerRuntime: capture backend selected format {}ch/{}Hz/enc={} but runtime expected {}ch/{}Hz/enc={}",
-            capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
-            static_cast<int>(capture_manager_->info().format.encoding),
-            capture_format_.channels, capture_format_.sample_rate,
-            static_cast<int>(capture_format_.encoding));
-        stop_locked();
-        return false;
-    }
+    // resampler_/resample_scratch_ 是 on_capture_block 的 RT 读成员（非原子），
+    // 必须在采集 RT 启动**之前**完全初始化（同 block_ring_ 的 C1 前移原则，
+    // 设计 §V3.1）：否则启动窗内 RT 与 control 线程并发读写 = 数据竞争，且
+    // resampler_ 尚空时 RT 走 bypass，错率音频进 48k 环。只依赖构造期定稿的
+    // capture_format_/effective_format_，与 capture 是否启动无关。后端若选了
+    // 不同格式，由下方 post-start 格式校验拒绝（info() 要 start 后才可得）。
     // 设备与会话采样率不同 → 建一个流式转换器（P4）。只在 Opus 会话 + 非 48k 设备
     // 时出现；PCM 会话恒等，不建转换器也就没有额外延迟。
     if (capture_format_.sample_rate != effective_format_.sample_rate) {
@@ -625,7 +607,30 @@ bool ServerRuntime::start()
             capture_format_.sample_rate, effective_format_.sample_rate,
             audio::media_codec_kind_name(config_.codec), resample_latency_ms_);
     }
-
+    // 采集路由来自用户配置（capture_switching_design.md §4）：device 为空 =
+    // FollowSystem，有值 = PreferredDevice。构造期解析的 effective_capture_device_
+    // 只用于格式探测（packetizer 几何），不再钉给运行期流——设备故障/默认变化
+    // 由 CaptureManager 候选链重建端点。首流若恰遇默认设备在探测与启动之间
+    // 变化，下方格式校验会以明确错误拒绝（而非静默改变流几何）。
+    const auto capture_start = capture_manager_->start(capture_cfg,
+        [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); },
+        [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); },
+        [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
+    if (!capture_start) {
+        log_error_fmt("ServerRuntime: failed to start audio capture: {}",
+            audio::audio_error_name(capture_start.error()));
+        stop_locked();
+        return false;
+    }
+    if (capture_manager_->info().format != capture_format_) {
+        log_error_fmt("ServerRuntime: capture backend selected format {}ch/{}Hz/enc={} but runtime expected {}ch/{}Hz/enc={}",
+            capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
+            static_cast<int>(capture_manager_->info().format.encoding),
+            capture_format_.channels, capture_format_.sample_rate,
+            static_cast<int>(capture_format_.encoding));
+        stop_locked();
+        return false;
+    }
     log_debug_fmt("ServerRuntime capture started: format={}ch/{}Hz frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
         effective_frame_count_, static_cast<int>(capture_cfg.source));
