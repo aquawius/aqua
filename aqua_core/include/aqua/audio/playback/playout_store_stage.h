@@ -18,7 +18,6 @@
 #include "aqua/audio/playback/playout_controller.h"
 #include "aqua/audio/playback/playback_format_stage.h"
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -69,6 +68,9 @@ public:
     // P1.2e 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
     [[nodiscard]] double bl_ewma() const noexcept { return actuator_.bl_ewma(); }
     [[nodiscard]] double integral() const noexcept { return actuator_.integral(); }
+    // 最近一次速率路径 pull 实际使用的 dt（ms）。观测/单测用（虚拟钟 dt 断言）；
+    // 直通/overflow 回退拍不更新。
+    [[nodiscard]] double last_dt_ms() const noexcept { return last_dt_ms_; }
     // 单测用来构造"k×1.01 > scratch"那个真实会踩的场景。
     [[nodiscard]] std::size_t scratch_capacity_frames() const noexcept { return scratch_frames_; }
 
@@ -82,7 +84,9 @@ private:
     std::vector<std::byte> scratch_;
     std::size_t scratch_frames_ = 0;
     double accum_ = 0.0;
-    std::chrono::steady_clock::time_point last_pull_ { };
+    // PI dt 时钟域 = 传入 now_ns（P2pre-2）；0 = 未播种哨兵，下一拍回标称 dt。
+    std::uint64_t last_pull_ns_ = 0;
+    double last_dt_ms_ = 0.0;
     std::uint64_t overflows_ = 0;
     std::uint64_t saturated_ = 0;
     double last_ratio_ = 1.0;

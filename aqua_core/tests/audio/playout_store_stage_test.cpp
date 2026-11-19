@@ -8,11 +8,13 @@
 
 #include "aqua/audio/playback/playout_store_stage.h"
 
+#include "aqua/audio/playback/playout_policy.h"
 #include "aqua/audio/playback/source_clock_tracker.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,8 +22,11 @@
 
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
+using aqua::audio::PlayoutReanchorReason;
+using aqua::audio::PlayoutState;
 using aqua::audio::SourceClockTracker;
 using aqua::audio::StorePlaybackConfig;
+using aqua::audio::StorePlaybackResult;
 using aqua::audio::StorePlaybackStage;
 
 namespace {
@@ -336,4 +341,286 @@ TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
             << "clamp ±max_ratio：异常估计不得顶死 ratio";
     }
     EXPECT_EQ(stage.scratch_overflows(), 0u);
+}
+
+// ---------------------------------------------------------------------------
+// P2pre-2（设计 §2.3）：PI 的 dt 必须与 controller 同用传入 now_ns（虚拟钟），
+// 不再读墙钟。以下用例以合成 now_ns 序列驱动 u64 PI 闭环，钉死确定性与重置点。
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::uint64_t kBeatNs = 7'291'666ull; // 2 槽（350 帧）@48kHz 的仿真拍长
+constexpr std::uint32_t kPiPullFrames = 350;
+constexpr double kPacketMs = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
+constexpr double kBlTauMs = 75.0; // RateActuatorConfig 默认 bl_ewma_tau_ms
+constexpr double kTargetMs = 6 * kPacketMs; // initial_target = 6 槽
+
+struct PiSample {
+    double ratio = 0.0;
+    double bl_ewma = 0.0;
+    double integral = 0.0;
+};
+
+// u64 PI 虚拟钟台架：每拍喂 2 包（=350 帧）并拉 350 帧，水位近似恒定，
+// PI 轨迹只由合成 now_ns 决定（不读墙钟 → 可逐位重放）。
+struct VirtualClockPi {
+    std::unique_ptr<PlayoutController> controller;
+    StorePlaybackStage stage;
+    std::vector<std::byte> out;
+    std::uint64_t now = 1'000'000'000ull;
+    std::uint64_t next_seq = 0;
+
+    bool init(std::uint32_t restart_gap_ms = 100)
+    {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = kTargetMs;
+        policy.reanchor_after_rejects = 1000;
+        policy.restart_gap_ms = restart_gap_ms;
+        auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+            std::byte { 0 }, policy);
+        if (!created.has_value()) {
+            return false;
+        }
+        controller = std::move(*created);
+        out.resize(static_cast<std::size_t>(kPiPullFrames) * kFrameBytes);
+        return stage.configure(*controller, config_for(true, 512));
+    }
+
+    void push(std::uint64_t count)
+    {
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto seq = next_seq++;
+            const auto payload = payload_for(seq);
+            const auto mf = seq * kFrameCount;
+            EXPECT_EQ(controller->push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                          aqua::net::kRtpPayloadTypePcm, payload, now),
+                aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+        }
+    }
+
+    StorePlaybackResult beat(std::uint64_t dt_ns = kBeatNs)
+    {
+        now += dt_ns;
+        return stage.pull(out, now);
+    }
+
+    [[nodiscard]] double lead_ms() const
+    {
+        return static_cast<double>(controller->lead_frames()) * 1000.0 / 48000.0;
+    }
+
+    [[nodiscard]] PiSample sample() const
+    {
+        return { stage.last_ratio(), stage.bl_ewma(), stage.integral() };
+    }
+};
+
+} // namespace
+
+// §2.3-1：虚拟钟 PI 轨迹逐位确定（同序列两次运行完全一致），且 PI 真实收敛：
+// lead > T → ratio 向正修正爬升、I 正向积累、bl_ewma 贴住 lead。
+TEST(StorePlaybackStageTest, VirtualClockPiTrajectoryIsDeterministicAndConverges)
+{
+    const auto run = [] {
+        VirtualClockPi rig;
+        EXPECT_TRUE(rig.init());
+        rig.push(16);
+        std::vector<PiSample> trace;
+        for (int i = 0; i < 200; ++i) {
+            if (i == 1) {
+                // 开播后抬高水位 +4 槽（≈+14.6ms，开播拍已耗 2 槽 → 稳态 lead≈T+7.3ms）。
+                // 必须低于高水位线 T+10ms，否则 DropToTarget 会重置 PI（不是本用例对象）。
+                rig.push(4);
+            }
+            rig.push(2); // 喂入 == 消耗（350 帧/拍）
+            const auto r = rig.beat();
+            EXPECT_EQ(r.frames_filled, kPiPullFrames);
+            if (i == 199) {
+                EXPECT_NEAR(rig.stage.bl_ewma(), rig.lead_ms(), 2.0)
+                    << "bl_ewma 应收敛到 lead 附近";
+            }
+            trace.push_back(rig.sample());
+        }
+        return trace;
+    };
+    const auto a = run();
+    const auto b = run();
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_DOUBLE_EQ(a[i].ratio, b[i].ratio) << "beat " << i;
+        EXPECT_DOUBLE_EQ(a[i].bl_ewma, b[i].bl_ewma) << "beat " << i;
+        EXPECT_DOUBLE_EQ(a[i].integral, b[i].integral) << "beat " << i;
+    }
+    EXPECT_GT(a.back().ratio, 1.0008) << "lead > T：ratio 必须正向收敛";
+    EXPECT_GT(a.back().integral, 0.0);
+    EXPECT_GT(a.back().bl_ewma, kTargetMs + 2.0);
+}
+
+// §2.3-2：仿真时间跳变 +50ms → dt 必须等于仿真 50ms（不是墙钟）；+500ms → 钳到
+// 100ms。用 bl_ewma 低通 alpha=1−exp(−dt/τ) 与积分增量 I+=Ki·e·dt 解析反推 dt。
+TEST(StorePlaybackStageTest, SimTimeJumpDtFollowsVirtualClockAndClamps)
+{
+    const auto run = [] {
+        VirtualClockPi rig;
+        EXPECT_TRUE(rig.init(1000)); // 抬高渲染断流阈值：跳变拍不得触发 stream-restart
+        rig.push(16);
+        std::vector<PiSample> trace;
+        for (int i = 0; i < 10; ++i) {
+            if (i == 1) {
+                rig.push(4); // lead≈T+7.3ms：低于高水位线 T+10ms，不触发 DropToTarget
+            }
+            rig.push(2);
+            (void)rig.beat();
+            trace.push_back(rig.sample());
+        }
+        EXPECT_EQ(rig.controller->state(), PlayoutState::Content);
+
+        // 跳变前再抬一次水位，让 lead−bl_ewma 有可观测的差（alpha 可反推）。
+        rig.push(4);
+        const auto lead_before = rig.lead_ms();
+        const auto bl_before = rig.stage.bl_ewma();
+        const auto i_before = rig.stage.integral();
+        EXPECT_GT(std::abs(lead_before - bl_before), 1.0);
+        (void)rig.beat(50'000'000ull); // +50ms
+        trace.push_back(rig.sample());
+        const double alpha50 = 1.0 - std::exp(-50.0 / kBlTauMs);
+        const double expected_bl = bl_before + (lead_before - bl_before) * alpha50;
+        EXPECT_NEAR(rig.stage.bl_ewma(), expected_bl, 1e-9)
+            << "dt 必须=仿真 50ms（墙钟驱动会落在 clamp 下限 0.1ms）";
+        const double error = expected_bl - kTargetMs;
+        EXPECT_NEAR(rig.stage.integral(), i_before + 1e-8 * error * 50.0, 1e-12)
+            << "积分增量必须按仿真 dt=50ms 累计";
+
+        rig.push(4);
+        const auto lead2 = rig.lead_ms();
+        const auto bl2 = rig.stage.bl_ewma();
+        EXPECT_GT(std::abs(lead2 - bl2), 1.0);
+        (void)rig.beat(500'000'000ull); // +500ms → dt 钳到 100ms
+        trace.push_back(rig.sample());
+        const double alpha100 = 1.0 - std::exp(-100.0 / kBlTauMs);
+        EXPECT_NEAR(rig.stage.bl_ewma(), bl2 + (lead2 - bl2) * alpha100, 1e-9)
+            << "dt 上限钳制 100ms 必须保留";
+        return trace;
+    };
+    const auto a = run();
+    const auto b = run();
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_DOUBLE_EQ(a[i].ratio, b[i].ratio) << "beat " << i;
+        EXPECT_DOUBLE_EQ(a[i].bl_ewma, b[i].bl_ewma) << "beat " << i;
+        EXPECT_DOUBLE_EQ(a[i].integral, b[i].integral) << "beat " << i;
+    }
+}
+
+// §2.3-3：now_ns==0 回退 steady 仍可用，且回退种子必须是 ns 域
+// （duration_cast<nanoseconds>，同 steady_now_ns）：下一拍传显式 steady+10ms，
+// 反推 dt≈10ms；若裸 .count()（MSVC 100ns period）种子小 100×，dt 会顶到 100ms 钳制。
+TEST(StorePlaybackStageTest, ZeroNowNsFallsBackToSteadyClockInNanoseconds)
+{
+    VirtualClockPi rig;
+    ASSERT_TRUE(rig.init());
+    rig.push(16);
+    // 旧式调用（不传时钟）：仍交付 k 帧、ratio 有限。开播/进出 no_content 的转换
+    // 重置会发生在 dt 块之后，故多走几拍让 steady 种子在无转换拍上存活。
+    for (int i = 0; i < 3; ++i) {
+        if (i < 2) {
+            rig.push(2);
+        }
+        const auto r = rig.stage.pull(rig.out, 0);
+        EXPECT_EQ(r.frames_filled, kPiPullFrames);
+        EXPECT_TRUE(std::isfinite(rig.stage.last_ratio()));
+    }
+    const auto lead_before = rig.lead_ms();
+    const auto bl_before = rig.stage.bl_ewma();
+    ASSERT_GT(std::abs(lead_before - bl_before), 1.0);
+    const auto steady_ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    const auto r = rig.stage.pull(rig.out, steady_ns + 10'000'000ull);
+    EXPECT_EQ(r.frames_filled, kPiPullFrames);
+    const double alpha = (rig.stage.bl_ewma() - bl_before) / (lead_before - bl_before);
+    ASSERT_GT(alpha, 0.0);
+    ASSERT_LT(alpha, 1.0);
+    const double dt_implied_ms = -kBlTauMs * std::log(1.0 - alpha);
+    EXPECT_GE(dt_implied_ms, 8.0);
+    EXPECT_LE(dt_implied_ms, 50.0) << "回退时钟必须是 ns（不是 100ns tick，否则 dt 顶到 100ms）";
+}
+
+// §2.3-4：reanchor 重置点。构造"从未开播"（lead<T → no_content 恒 true，无
+// no_content 转换重置可借道）隔离验证：reanchor 拍后 last_pull_ns_=0，下一拍
+// 即使跨 500ms 空档，dt 也回标称 packet_ms 而非 clamp(500)=100。
+TEST(StorePlaybackStageTest, ReanchorReseedsDtToNominalPacketMs)
+{
+    VirtualClockPi rig;
+    ASSERT_TRUE(rig.init());
+    rig.push(4); // 4 槽 < T=6：永不满足开播门槛
+    const auto t0 = rig.now;
+    (void)rig.stage.pull(rig.out, t0); // 首拍：no_content 转换（转换重置在 dt 块之后）
+    EXPECT_NEAR(rig.stage.last_dt_ms(), kPacketMs, 1e-12);
+    (void)rig.stage.pull(rig.out, t0 + 10'000'000ull); // 无转换拍：dt=标称（未播种）并播种
+    EXPECT_NEAR(rig.stage.last_dt_ms(), kPacketMs, 1e-12);
+    ASSERT_TRUE(rig.controller->no_content());
+
+    rig.controller->request_reanchor(2, PlayoutReanchorReason::TimestampJump);
+    const auto r = rig.stage.pull(rig.out, t0 + 20'000'000ull);
+    EXPECT_TRUE(r.reanchor);
+    EXPECT_EQ(rig.controller->reanchor_count(), 1u);
+    EXPECT_NEAR(rig.stage.last_dt_ms(), 10.0, 1e-9) << "reanchor 拍本身仍用仿真 dt";
+    ASSERT_TRUE(rig.controller->no_content());
+
+    (void)rig.stage.pull(rig.out, t0 + 520'000'000ull); // 跨 500ms 空档
+    EXPECT_TRUE(rig.controller->no_content()); // 无转换重置可借道
+    EXPECT_NEAR(rig.stage.last_dt_ms(), kPacketMs, 1e-12)
+        << "reanchor 后下一拍 dt 必须回标称，不得吃进跨断流的巨大 dt";
+}
+
+// §2.3-5（P1-3）：reanchor × RateLoopState::Reset 交互。正常 reanchor 前后
+// ratio 连续：不反向跳变（dt 回标称不得让 PI 误修正），每拍变化 ≤ slew×dt。
+TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
+{
+    VirtualClockPi rig;
+    ASSERT_TRUE(rig.init(1000));
+    rig.push(16);
+    double prev_ratio = 1.0;
+    // slew_per_second(0.01) × 标称拍长：任何一拍的 ratio 变化都不得超过它。
+    const double max_step = 0.01 * (static_cast<double>(kBeatNs) / 1e9);
+    for (int i = 0; i < 150; ++i) {
+        if (i == 1) {
+            rig.push(4); // lead≈T+7.3ms（高水位线 T+10ms 之下）：ratio 进入正修正区
+        }
+        rig.push(2);
+        (void)rig.beat();
+        const double ratio = rig.stage.last_ratio();
+        EXPECT_LE(std::abs(ratio - prev_ratio), max_step + 1e-9) << "beat " << i;
+        prev_ratio = ratio;
+    }
+    ASSERT_GT(prev_ratio, 1.0008) << "reanchor 前 ratio 应已离开 unity（正修正）";
+
+    rig.controller->request_reanchor(rig.controller->play_sequence() + 2,
+        PlayoutReanchorReason::TimestampJump);
+    const auto r = rig.beat();
+    EXPECT_TRUE(r.reanchor);
+    EXPECT_LE(std::abs(rig.stage.last_ratio() - prev_ratio), max_step + 1e-9);
+    prev_ratio = rig.stage.last_ratio();
+
+    for (int i = 0; i < 60; ++i) {
+        rig.push(2);
+        (void)rig.beat();
+        const double ratio = rig.stage.last_ratio();
+        if (i == 0) {
+            // 落点 lead≥T → controller 在 reanchor 拍内即重新开播（no_content 不转换）：
+            // 本拍 dt 回标称完全靠 reanchor 重置点。若无该重置，dt 会是整拍 kBeatNs。
+            EXPECT_NEAR(rig.stage.last_dt_ms(), kPacketMs, 1e-12)
+                << "reanchor 重置：下一拍 dt 必须回标称（不借道 no_content 转换）";
+        }
+        // 连续性即 P1-3 判据：dt 回标称后任何一拍的修正都必须在 slew×标称 dt 界内。
+        // 若 dt 误吃跨断流大值（如 100ms），单步可达 1e-3，远超此界 → 反向跳变被抓。
+        // （落点 lead<T 时 PI 缓慢 slew 到 1 以下是合法收敛，不是跳变。）
+        EXPECT_LE(std::abs(ratio - prev_ratio), max_step + 1e-9)
+            << "reanchor 后第 " << i << " 拍：ratio 必须连续（slew 界内）";
+        prev_ratio = ratio;
+    }
+    EXPECT_NEAR(rig.stage.bl_ewma(), rig.lead_ms(), 2.0)
+        << "reanchor 后 PI 应从落点重新收敛（ewma 贴住新 lead）";
 }

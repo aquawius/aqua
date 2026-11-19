@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout_store_stage.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -47,7 +48,8 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     // P1 C6（WP-B.2）：configure 期（控制线程）按最坏界预分配重采样器内部缓冲，
     // RT 路径（push/pull、no_content 切换的 reset）此后永不分配。内部含 reset。
     resampler_.configure(config_.channels, config_.max_frames, config_.actuator.max_ratio);
-    last_pull_ = std::chrono::steady_clock::time_point { };
+    last_pull_ns_ = 0;
+    last_dt_ms_ = 0.0;
     accum_ = 0.0;
     last_ratio_ = 1.0;
     was_no_content_ = false;
@@ -98,14 +100,23 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         return passthrough(output, now_ns);
     }
 
-    // 时间步长：第一拍用标称包时长，之后用单调时钟实测（>0 且限幅）。
-    const auto now = std::chrono::steady_clock::now();
+    // 时间步长与 controller 同时钟域（传入 now_ns）：第一拍/重置拍用标称包时长，
+    // 之后用虚拟钟实测（>0 且限幅）。now_ns==0 退 steady（兼容不传时钟的旧调用）。
+    std::uint64_t now = now_ns;
+    if (now == 0) {
+        // 必须 duration_cast<nanoseconds>：MSVC steady_clock period 是 100ns，
+        // 裸 .count() 与 ns 混用会差 100×（同 ClientRuntime::steady_now_ns 口径）。
+        now = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
     double dt_ms = config_.packet_ms > 0.0 ? config_.packet_ms : 10.0;
-    if (last_pull_ != std::chrono::steady_clock::time_point { }) {
-        dt_ms = std::chrono::duration<double, std::milli>(now - last_pull_).count();
+    if (last_pull_ns_ != 0 && now > last_pull_ns_) {
+        dt_ms = static_cast<double>(now - last_pull_ns_) / 1e6;
         dt_ms = std::clamp(dt_ms, 0.1, 100.0);
     }
-    last_pull_ = now;
+    last_pull_ns_ = now;
+    last_dt_ms_ = dt_ms;
 
     // 用**帧**换算成 ms：不再有"序列差 × packet_ms"这种槽制中间量。
     const double lead_ms = config_.sample_rate != 0
@@ -120,7 +131,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     if (no_content != was_no_content_) {
         resampler_.reset(config_.channels);
         accum_ = 0.0;
-        last_pull_ = std::chrono::steady_clock::time_point { };
+        last_pull_ns_ = 0;
         was_no_content_ = no_content;
     }
     // P1.2c u64 门控：u64 走 PI + 漂移前馈 + state 门控；u16 退回纯 P + P0.7 neutral lead
@@ -178,6 +189,11 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         result.plc_fail_slots += pulled.plc_fail_slots;
         result.decode_fail_slots += pulled.decode_fail_slots;
         result.reanchor = result.reanchor || pulled.reanchor;
+        // 重锚（渲染断流/时间线跳变）后重新播种 dt：下一拍回标称 packet_ms，
+        // 避免一个横跨断流空档的巨大 dt 喂进 PI。
+        if (pulled.reanchor) {
+            last_pull_ns_ = 0;
+        }
         result.play_age_ns = pulled.play_age_ns;
         if (config_.encoding == AudioEncoding::PCM_F32LE) {
             resampler_.push_f32(
