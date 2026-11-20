@@ -260,7 +260,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 | 1.5 | **#27 到达时间戳** | §5.1 asio 早戳机制 + 排队测量 + <0.5ms 降级门 + 表征测 | 独立 mini-design→批准→实现 | **✅ 测量完成→1.5c 降级批准（2026-11-20）；1.5b 取消；生产宏 OFF 已就位；harness 噪声建模随 WP1** |
 | 1 | **仿真 harness** | §5.1 虚拟时钟闭环（StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径）+ 轨迹断言 | test-only | **✅ WP-1 收口（2f9b838，指挥独立审核）**：真实生产类闭环、push 序+TargetInput 八字段逐字镜像 ClientRuntime、零墙钟固定种子逐位确定；pre-B golden baseline 复现 C/D/E 慢爬（+1槽/10s、120s gap=4 未收敛、地板慢降）供 B 翻转；1.5c 噪声模型校准 p50≈10/p99≈20/max≈294µs，clean ON/OFF 轨迹逐位同（1.5c 收口证据随此提交，无空提交）；S10 50ms 记账延迟 hook（仅记账不动播放）。Debug/Release 各 935/935（919+16 新）0 disabled、宏 OFF、flake×3 双配置零失败、零生产改动。**B 验证前置已就绪** |
 | 2 | **A1 六分类** | §3.1 per-consumer 分账（loss_early+timeline）+ 现有门映射 + J/tail 不对称表征 + 表征迁移 | 估计地基 | **✅ CLOSED（0828916，指挥独立审核+双配置 ctest）**：六分类谓词逐字对齐 §3.1、先 stall 后 loss_delay、loss_tol=2ms ptime 独立、阈值代码继承不改；J 留 else of is_stall（红线）/tail 独立同表达式收 stall+loss_delay/arrival·stall_peak·gap_events 门不变/loss_gap 总账逐位等价（三账互斥和=总账）；分账键末尾追加保 ABI（C API/JNI/GUI 后置）；4 表征迁移+9 SixWay 新锚点（timeline 两子句/loss_early/±2ms 取等/ptime 矩阵 15/15/25/50/100 STRICT>/分账和=总账/总账 diff 扫掠等价）。Debug/Release 各 944/944（935+9）0 disabled、宏 OFF、flake×3 双配置零失败、clean/delay-no-loss harness 逐位不变、零控制律改动。**未动 loss_events 接线(A2)/S10/target 公式投票播放头 rate(B)/u16** |
-| 3 | **A2 S10 + loss_events 接线** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测 + **§3.3 loss_events 改接 loss_gap_events + clean 窗验收测**（先于/伴随 B） | 估计地基 | 待派 |
+| 3 | **A2 S10 + loss_events 接线** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测 + **§3.3 loss_events 改接 loss_gap_events + clean 窗验收测**（先于/伴随 B） | 估计地基 | **✅ CLOSED（指挥独立审核+双配置 ctest）**：estimator 延迟承诺 pending 固定环 32（零分配 RT 契约，溢出强制承诺最旧=存储护栏非语义窗）；有效窗=max(JB_REORDER_BACKFILL_MS=50ms,3×packet_ms) 时间量（20ms 3 包边界对照实验实证：平窗 50ms 误计 1 包、max=60ms 全回填）；observe 顶部每包 flush deadline<=arrival、behind reordered 分支按 seq 范围抵扣 unfilled（duplicate/late 不抵扣）；gap_events/missing_packets 即时全量不变（§9）、loss_gap_*（含三分账）延迟承诺、class 随观测拍 A1 谓词沿用（class3=stall 关闭只计总账保 A1 口径）；client_runtime TargetInput.loss_events 改接 loss_gap_events（tracker.publish gap_events 确认纯诊断 dsc.loss_events 不动）；controller.cpp 零逻辑改动（仅 .h 注释）。A1 谓词/顺序/J else-of-is_stall/tail·arrival·stall_peak 门零改动；A1 立即总账测 flush-aware 合法更新（重复包探针 +200ms，behind 早退不动时间统计，谓词不改）。10 S10 新测（窗内/超窗自然到期/部分回填/重复抵扣/ptime 矩阵 50/50/60/20ms 边界/stall 不入 pending/reset 清/分账随承诺/环溢出）+3 clean 窗验收（真实 controller+estimator 先收敛 18ms：乱序回填不清票含反事实旧接线弹 34ms/真丢包清票须重攒 6 票/stall 合取保护）+2 PostA2（clean 跨接线开关逐位同/delay-only 每拍 fed==0）；harness 默认 OFF 保 pre-B golden 逐位不变、reorder golden 合法翻转（loss_gap>1000→0）、S10 hook 重语境（post-A2 ON+delay0 避免双延迟+legacy leg）。Debug/Release 各 959/959（944+15）0 disabled、宏 OFF、flake×3 双配置 100/100 零失败、clean/delay-no-loss 逐位不变。**未动 A1 谓词/controller rise·fall·投票·播放头·rate·target 公式(B)/u16** |
 | 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | 待派（v3 批准后） |
 | 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc | 待派 |
 
@@ -305,10 +305,11 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 
 **仍开放（复审/数据定）**：
 1. loss_tol=2ms 在 5ms ptime 下若噪声大，是否 ptime-aware（待 ptime 矩阵测数据，不默认 packet_ms）。
-2. S10 回填窗 50ms 在 20ms ptime 下若 3 包(60ms)乱序误判 → `max(50ms,3×packet_ms)`（粗 ptime 测数据定）；乱序窗与六分类谓词交互。
+2. ~~S10 回填窗 50ms 在 20ms ptime 下若 3 包(60ms)乱序误判~~ **已决（A2 数据定）：窗=max(50ms,3×packet_ms)，20ms 3 包边界对照实验实证平窗 50ms 误计 1 包、max=60ms 全回填（TwentyMsThreePacketBoundaryProvesMaxWindow）；乱序窗与六分类交互已测（reorder 回填不误判 loss_delay/early，stall 伴随缺口不入 pending）**。
 3. reserve 衰减时间常数细节（30s clean 窗已定；衰减步长/曲线待 harness 标定）。
 4. ~~#27 strand 排队实测分布~~ **已决（2026-11-20）：1.5a 实测 p99 16–22µs≪0.5ms → 1.5c 降级，噪声建模随 harness WP-1（2f9b838），1.5b 取消**。
 5. **B 前非阻塞（peer 2026-11-20 提醒）**：harness `sync_geometric_floor` 是 1Hz 更新，生产 `poll_control` 是 500ms。pre-B baseline 不受影响（floor 慢变），但 **B 验收前须对齐 cadence 或明确记录差异**（否则 B 的地板驱动快降轨迹仿真与实机有 2× 采样差）。
+6. **非阻塞边界（peer 2026-11-20 A1 复核）**：`stall_threshold_ms_ <= 0`（禁用 stall 检测）时 `is_loss_delay` 谓词 `diff <= stall_threshold_ms_` 恒空 → loss_delay 分账为空，pure+early+delay ≠ loss_gap 包数（诊断分账不全）。J/tail/arrival 控制口径仍对（只是不排除 pure/early）。生产默认阈值 >0 不影响 A2/B；若 CLI 允许 0 且要分账严格，后续把 loss_delay 谓词改 `diff>tol && !is_stall`（或 disabled 时归入 delay）并补测。
 
 ---
 
