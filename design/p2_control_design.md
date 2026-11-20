@@ -1,6 +1,7 @@
-# P2 控制设计稿 v3.2（估计正确性地基 + 控制动力学 + 单位契约）
+# P2 控制设计稿 v3.3（估计正确性地基 + 控制动力学 + 单位契约）
 
-> 状态：**v3.2 草稿（v3.1 收复审批准前最后一处文档矛盾修正），待用户最终批准 → 派控制实现**。
+> 状态：**v3.3（B 已落地 bf69652，peer 独立复核通过；回落口径按 peer 裁定修正），WP-5 验收已放行**。
+> v3.2→v3.3 修正（peer 2026-11-20 裁定，B 代码保留不改）：**floor-driven fall 的 per-eval 帽是 20ms（4ms/s 是上限，非实际回落率）；实际 clean 回落由 `fall_target=max(desired, floor+reserve)` 的 30s reserve 衰减限速，约 25s；§5.2「干净 30s」从 clean 窗起点计（estimator 排水后），不是刺激沿**。理由：reserve 是安全余量，硬按 4ms/s 降会先烧余量、下次 stall 更易欠载；reserve-gated fall 更保守符合 C7 反棘轮。§2.2/§4.2/§5.2/§7/§8 措辞同步，不得把「有效 4ms/s」写成实际行为（否则 WP-5 报告自相矛盾）。
 > v3.1→v3.2 修正：§4.1 残留"20ms→15s ptime 标定"句与 §5.2 frames-exact（50ms 全 ptime 10s）冲突 → 改为**退化备注**（仅退回每拍整槽量化才 15s，frames-exact 验收仍 10s）；§2.2 "量化到槽只是执行末端"措辞同步为 frames 精确累加/槽派生。对方已批准 v3.1 实质内容（关键接线/rise 触发/u16 冻结/timeline 措辞），仅此文档矛盾待修。
 > v3→v3.1 修正：①**关键：`TargetInput.loss_events` 接线改 `loss_gap_events`**（现接 gap_events 含乱序→S10 回填不进 clean_window，§3.3）②快攻击触发=`desired>current` gap（含 floor/block，非 only stall/tail，§4.1）③验收 ≤10s 与 20ms 15s 矛盾→frames 精确累加 ptime 独立公式（§5.2，与点 8 耦合）④u16 冻结控制态写明（u64 才切 frames，§2.1）⑤timeline 第二子句计数措辞修正 + timeline_pause_events 后置（§3.1）。
 > v2→v3 修正：①timeline 第六类（两子句）+ normal 显式排除 ②stall_threshold 继承动态 `max(5×packet_ms,15)`（规格 bug 非代码 bug）+ 先 stall 后 loss_delay ③五/六分类映射回现有三门（净增量=拆 is_loss_gap + loss_delay 进 J/tail + S10，非推倒）④两 tolerance 分开（loss_tol=2ms vs timeline_tolerance=packet_ms×N）⑤S10 回填窗时间量 50ms + 粗 ptime 乱序测 ⑥快降 anti-sawtooth 帽按 ms（算术自洽）⑦reserve 独立 `target_reserve_ms_` + 30s clean（不共享 drift_floor 计数器）⑧控制态 frames ⑨#27 asio 早戳机制 mini-design ⑩loss 分账键保留 loss_gap 总 ⑪harness 含 StorePlaybackStage+pull cadence+全窗口+噪声建模 ⑫F4 出 P2 验收（只 0→50ms）。
@@ -63,7 +64,7 @@
 
 ### §2.2 摆率时间常数必须 ptime 不变
 
-当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（快攻击 5ms/s、快降有效 4ms/s，§4），与 ptime 解耦；**frames 精确累加、槽仅派生显示**（§2.1/§5.2，非每拍整槽量化）。**验收 ±1 槽容差按 ptime 标定**（±1 槽=±packet_ms，只吸收派生量化，不改收敛拍数）。
+当前 +1 槽/10s 在 2ms ptime = 0.2ms/s，在 20ms ptime = 2ms/s（差 10×）。P2 摆率按 **ms/s** 定义（快攻击 5ms/s、快降 20ms/拍帽=4ms/s 上限，§4），与 ptime 解耦；**frames 精确累加、槽仅派生显示**（§2.1/§5.2，非每拍整槽量化）。**验收 ±1 槽容差按 ptime 标定**（±1 槽=±packet_ms，只吸收派生量化，不改收敛拍数）。
 
 ### §2.3 headroom pre-step（已落地 b526553，对方复核通过）
 
@@ -191,9 +192,10 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 
 **P2（ms 单一真相 + anti-sawtooth 帽，点 6）**：
 - 干净窗下快降，每 5s 评估步长 = `min(gap_ms, max_fall_step_ms)`，**`max_fall_step_ms = 20ms`（时间量，非槽）**，折 frames 累减，末端量化到槽。
-- **算术自洽（指挥增加 (b)）**：理论 `max_fall_rate_ms_per_s = 10` → 50ms/5s；但 **20ms 帽恒绑定**（20<50）→ **有效 4ms/s**（20ms/5s）。**headline 写有效 4ms/s**；10ms/s 仅作理论上限标注，不让实现以为一拍降 50ms（重演 v1 25ms/s 误导）。
+- **帽是上限，非实际回落率（v3.3 peer 裁定）**：20ms/拍 = **4ms/s 上限**（理论 `max_fall_rate_ms_per_s=10`→50ms/5s 仅标注，不让实现以为一拍降 50ms）。**实际 clean 回落由 reserve 门控限速**：`fall_target = max(desired_frames, floor_frames + reserve_frames)`，reserve 随 30s clean 窗线性衰减（6 拍），故 clean 回落约 **25s**（reserve 衰减绑定，20ms 帽少绑定）。**不得把「有效 4ms/s」写成实际行为**。
+- **reserve-gated 理由（peer 2026-11-20）**：reserve 是攻击买入的安全余量；若硬按 4ms/s 降会先烧掉余量，下一次 stall 更易再欠载。reserve-gated fall 更保守，符合 C7 反棘轮。
 - **anti-sawtooth 理由**：2ms 下一拍降 50ms=25 槽 → DropToTarget 一次丢 25 槽音频可闻；帽 20ms=10 槽更平滑。
-- **30s 回落验算**：90→floor12ms=78ms @4ms/s≈20s ✓；50→12ms=38ms≈10s ✓。仍达 §5.2 的 30s 回落。
+- **30s 回落验算（v3.3 按 reserve 限速重标）**：clean 窗起点（estimator 排水 stall_peak==0 && desired==floor，约刺激沿+10s）后，reserve 6 拍线性衰减→约 25-30s 达 floor±1。实证 RecoveryFall golden clean 锚 t190→t215=**25s≤30s** ✓。**「干净 30s」从 clean 窗起点计，非刺激沿**（脏窗不衰减 reserve，物理正确）。
 - **粗 ptime 上限矩阵（点 6）**：2/2.5/5/10/20ms 各测每拍降步长 ≤20ms（量化 ±1 槽），20ms ptime 下 20ms=1 槽（最粗，帽即 1 槽/拍）。
 - 抖动驱动下降仍保留 anti-sawtooth 慢放（避免追抖动来回摆）。
 
@@ -234,7 +236,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 |---|---|
 | 0→50ms 阶跃 | cur T 进 desired±1 槽 **≤ `ceil(gap_ms/25ms)×5s`**（50ms→**10s，ptime 独立**；frames 精确累加前置，见下） |
 | 爬升期 conceal-miss | ≤1 次/分钟（预算） |
-| 干净 30s 回落 | cur T 回到 floor（±1 槽） |
+| 干净 30s 回落 | cur T 回到 floor（±1 槽）；**从 clean 窗起点计（非刺激沿），实际由 reserve 30s 衰减限速约 25s（v3.3）** |
 | 全程 loss 棘轮 | 0（loss 段 T 不升） |
 | 实机 D 复测 | **3–5min**（120s 不够，慢爬假收敛教训） |
 
@@ -242,7 +244,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 > "20ms→15s" 的前提是 **rise 每拍量化整槽**（旧槽态：25ms 步长→1 槽=20ms，50ms 需 3 拍）。但**点 8 已把控制态改 frames**：rise 按 `step_frames = min(gap_frames, 25ms×sample_rate/1000)` **精确累加**，`target_packets=ceil(frames/F)` 只派生显示。故 50ms gap=2400 frames、每拍 +1200 frames → **2 拍=10s，ptime 无关**；20ms 下 eval1 后派生 ceil(1200/960)=2 槽 vs desired 3 槽，**差 1 槽已进 ±1 容差**。
 > **验收公式**：`收敛 ≤ ceil(gap_ms / (max_rise_rate_ms_per_s×5s)) × 5s = ceil(gap_ms/25ms)×5s`（frames 精确、ptime 独立）；±1 槽容差吸收派生量化。**前置 = frames 精确累加（点 8）**——若实现退回每拍整槽量化，20ms 才退化 ~15s（那是旧槽态病，非 frames 态）。harness 按公式逐 ptime 断言（2/2.5/5/10/20ms 均 50ms→10s）。
 > 对方建议 `max(10s, ceil(gap_ms/5ms)×5s)` 量纲错（50ms/5ms×5s=50s），弃用；分档 ≤15s@20ms 仅作"退回整槽量化"的退化备注，非 frames 态验收口径。
-> **快降同公式**：fall frames 精确，`收敛 ≤ ceil(gap_ms/20ms)×5s`（90→12ms=78ms→4 拍=20s，ptime 独立，§4.2）。
+> **快降公式（v3.3 帽上限 vs 实际）**：fall frames 精确，**帽上限** `≤ ceil(gap_ms/20ms)×5s`（90→12ms=78ms→4 拍=20s，ptime 独立）——**仅当 reserve 不绑定时成立**。**实际 clean 回落由 `fall_target=max(desired, floor+reserve)` 的 30s reserve 衰减限速，约 25s（从 clean 窗起点计）**，20ms 帽少绑定。验收按 clean 锚 +30s 断言（实证 25s），不按 4ms/s 帽公式断言实际回落率（§4.2）。
 
 > **F4 边界（点 12）**：**P2 控制验收只做 0→50ms**（不撞 cap）。**delay100 归 F4/P3**，单独设计、单独验收；P2 不声称 100ms 可用。S10 修正后 delay100 desired~56 槽>cap(55) → 必须 F4 弹性窗。若产品要求 100ms 进 P2，F4 必须是**独立 WP**，不能作"最小版"混进控制改动。
 
@@ -261,7 +263,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 | 1 | **仿真 harness** | §5.1 虚拟时钟闭环（StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径）+ 轨迹断言 | test-only | **✅ WP-1 收口（2f9b838，指挥独立审核）**：真实生产类闭环、push 序+TargetInput 八字段逐字镜像 ClientRuntime、零墙钟固定种子逐位确定；pre-B golden baseline 复现 C/D/E 慢爬（+1槽/10s、120s gap=4 未收敛、地板慢降）供 B 翻转；1.5c 噪声模型校准 p50≈10/p99≈20/max≈294µs，clean ON/OFF 轨迹逐位同（1.5c 收口证据随此提交，无空提交）；S10 50ms 记账延迟 hook（仅记账不动播放）。Debug/Release 各 935/935（919+16 新）0 disabled、宏 OFF、flake×3 双配置零失败、零生产改动。**B 验证前置已就绪** |
 | 2 | **A1 六分类** | §3.1 per-consumer 分账（loss_early+timeline）+ 现有门映射 + J/tail 不对称表征 + 表征迁移 | 估计地基 | **✅ CLOSED（0828916，指挥独立审核+双配置 ctest）**：六分类谓词逐字对齐 §3.1、先 stall 后 loss_delay、loss_tol=2ms ptime 独立、阈值代码继承不改；J 留 else of is_stall（红线）/tail 独立同表达式收 stall+loss_delay/arrival·stall_peak·gap_events 门不变/loss_gap 总账逐位等价（三账互斥和=总账）；分账键末尾追加保 ABI（C API/JNI/GUI 后置）；4 表征迁移+9 SixWay 新锚点（timeline 两子句/loss_early/±2ms 取等/ptime 矩阵 15/15/25/50/100 STRICT>/分账和=总账/总账 diff 扫掠等价）。Debug/Release 各 944/944（935+9）0 disabled、宏 OFF、flake×3 双配置零失败、clean/delay-no-loss harness 逐位不变、零控制律改动。**未动 loss_events 接线(A2)/S10/target 公式投票播放头 rate(B)/u16** |
 | 3 | **A2 S10 + loss_events 接线** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测 + **§3.3 loss_events 改接 loss_gap_events + clean 窗验收测**（先于/伴随 B） | 估计地基 | **✅ CLOSED（指挥独立审核+双配置 ctest）**：estimator 延迟承诺 pending 固定环 32（零分配 RT 契约，溢出强制承诺最旧=存储护栏非语义窗）；有效窗=max(JB_REORDER_BACKFILL_MS=50ms,3×packet_ms) 时间量（20ms 3 包边界对照实验实证：平窗 50ms 误计 1 包、max=60ms 全回填）；observe 顶部每包 flush deadline<=arrival、behind reordered 分支按 seq 范围抵扣 unfilled（duplicate/late 不抵扣）；gap_events/missing_packets 即时全量不变（§9）、loss_gap_*（含三分账）延迟承诺、class 随观测拍 A1 谓词沿用（class3=stall 关闭只计总账保 A1 口径）；client_runtime TargetInput.loss_events 改接 loss_gap_events（tracker.publish gap_events 确认纯诊断 dsc.loss_events 不动）；controller.cpp 零逻辑改动（仅 .h 注释）。A1 谓词/顺序/J else-of-is_stall/tail·arrival·stall_peak 门零改动；A1 立即总账测 flush-aware 合法更新（重复包探针 +200ms，behind 早退不动时间统计，谓词不改）。10 S10 新测（窗内/超窗自然到期/部分回填/重复抵扣/ptime 矩阵 50/50/60/20ms 边界/stall 不入 pending/reset 清/分账随承诺/环溢出）+3 clean 窗验收（真实 controller+estimator 先收敛 18ms：乱序回填不清票含反事实旧接线弹 34ms/真丢包清票须重攒 6 票/stall 合取保护）+2 PostA2（clean 跨接线开关逐位同/delay-only 每拍 fed==0）；harness 默认 OFF 保 pre-B golden 逐位不变、reorder golden 合法翻转（loss_gap>1000→0）、S10 hook 重语境（post-A2 ON+delay0 避免双延迟+legacy leg）。Debug/Release 各 959/959（944+15）0 disabled、宏 OFF、flake×3 双配置 100/100 零失败、clean/delay-no-loss 逐位不变。**未动 A1 谓词/controller rise·fall·投票·播放头·rate·target 公式(B)/u16** |
-| 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | **✅ CLOSED（bf69652，指挥独立审核+双配置 ctest）**：u64 控制态单一真相 `current_target_frames_`（push 独占 plain，每拍 `ceil(frames/F)` 派生发布到既有 atomic 槽态，audio 读路径签名不变；re-seed 自愈 frames==0‖ceil≠published，forced-T 钩子早退不碰 frames）；rise 触发 desired>current gap（含 floor/block）每拍 `step=min(gap,25ms×rate/1000=1200frames@48k)` 精确累加（取代 2 票×5s+1 槽），钳 max_frames；fall **clean 门控**（!clean 持 T 不降）`fall_target=max(desired, floor+reserve)`，floor-driven 快降 `min(gap,20ms 帽=960frames)` 有效 4ms/s、jitter-driven 保 6 票/30s−F 慢放；**独立 reserve** base=risen−floor 线性 6 拍 30s 衰减（独立 `target_reserve_clean_votes_` 不共享 drift_floor 票，仅共享 clean 谓词），non-clean 重置票 base 保持，reset 清零无跨流棘轮；u16 else 逐位冻结（current+1 无钳/2 票/6 票/frames==0/reserve==0）；C7 loss 不驱动 rise/C8 rise·desired·drift_floor 钳 T_max/high_water bl_ewma 全在。policy +3 常数 max_rise_rate_ms_per_s=5/max_fall_step_ms=20/target_reserve_decay_ms=30000。estimator/S10/接线/target_ms_for/播放头/rate 全未动。golden PreB→PostB 4 翻转（DelayStep ±1 收敛/RiseCadence 多槽快攻击签名/NoiseOn 快爬/RecoveryFall clean 锚点+30s 回落+reserve 衰减）+3 方向锚保绿；6 严谨 B 锚点（frames-exact 首拍恒 1200 帧 ptime 矩阵/fall 帽 960 绑定/reserve 18→0 线性+drift floor 恒 11ms 独立计数器/floor-block-only 快攻击/u16 冻结逐位）。Debug/Release 各 965/965（959+6）0 disabled、宏 OFF、flake×3 双配置 174/174 零失败。**解读待 peer 确认（开放项 3 落地）：reserve gate fall → clean 回落 reserve 衰减限速 ~25-30s（帽少绑定），§5.2「干净 30s」从 clean 窗起点（estimator 排水 ~刺激沿+10s）计** |
+| 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | **✅ CLOSED（bf69652，指挥独立审核+双配置 ctest）**：u64 控制态单一真相 `current_target_frames_`（push 独占 plain，每拍 `ceil(frames/F)` 派生发布到既有 atomic 槽态，audio 读路径签名不变；re-seed 自愈 frames==0‖ceil≠published，forced-T 钩子早退不碰 frames）；rise 触发 desired>current gap（含 floor/block）每拍 `step=min(gap,25ms×rate/1000=1200frames@48k)` 精确累加（取代 2 票×5s+1 槽），钳 max_frames；fall **clean 门控**（!clean 持 T 不降）`fall_target=max(desired, floor+reserve)`，floor-driven 快降 `min(gap,20ms 帽=960frames)` 有效 4ms/s、jitter-driven 保 6 票/30s−F 慢放；**独立 reserve** base=risen−floor 线性 6 拍 30s 衰减（独立 `target_reserve_clean_votes_` 不共享 drift_floor 票，仅共享 clean 谓词），non-clean 重置票 base 保持，reset 清零无跨流棘轮；u16 else 逐位冻结（current+1 无钳/2 票/6 票/frames==0/reserve==0）；C7 loss 不驱动 rise/C8 rise·desired·drift_floor 钳 T_max/high_water bl_ewma 全在。policy +3 常数 max_rise_rate_ms_per_s=5/max_fall_step_ms=20/target_reserve_decay_ms=30000。estimator/S10/接线/target_ms_for/播放头/rate 全未动。golden PreB→PostB 4 翻转（DelayStep ±1 收敛/RiseCadence 多槽快攻击签名/NoiseOn 快爬/RecoveryFall clean 锚点+30s 回落+reserve 衰减）+3 方向锚保绿；6 严谨 B 锚点（frames-exact 首拍恒 1200 帧 ptime 矩阵/fall 帽 960 绑定/reserve 18→0 线性+drift floor 恒 11ms 独立计数器/floor-block-only 快攻击/u16 冻结逐位）。Debug/Release 各 965/965（959+6）0 disabled、宏 OFF、flake×3 双配置 174/174 零失败。**peer 已确认（2026-11-20，接受 reserve-gated fall，B 代码保留）（开放项 3 落地）：reserve gate fall → clean 回落 reserve 衰减限速 ~25-30s（帽少绑定），§5.2「干净 30s」从 clean 窗起点（estimator 排水 ~刺激沿+10s）计** |
 | 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc | 待派 |
 
 **依赖**：B 依赖 A1/A2（无偏 desired）；headroom(0) 已完成先行；**#27(1.5) 先于 harness/估计**（输入口径干净后 harness 才对准实机）；harness(1) 是 B 的验证前置。**F4 不在 P2**（delay100→P3 独立 WP）。**v3 复审通过 + 用户批准前不派控制实现（A1/A2/B）；#27 mini-design 可并行起草但实现等批准**。
@@ -275,7 +277,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 - **心跳判死（P6）**：重 burst 下 ACK 丢失致 client 优雅退出（设计退出非崩溃），会话韧性 P6。
 - **#27 到达时间戳噪声（P2 前修 WP-1.5）**：transport-strand 派发后取 steady_clock 的自伤噪声污染 tail/stall 输入口径；asio 早戳机制 + 排队测量 + <0.5ms 降级 harness（§5.1/§6）。
 - **J/tail 门不对称回归（指挥增加 (a)）**：J 的 stall 排除是 else-of-is_stall 结构性，重构须保留，表征测钉死。
-- **快降帽算术（指挥增加 (b)）**：有效 4ms/s（20ms 帽绑定），非 headline 10ms/s；实现按 20ms/拍。
+- **快降帽算术（指挥增加 (b)，v3.3 peer 修正）**：20ms/拍帽 = **4ms/s 上限**（非 headline 10ms/s，亦非实际回落率）；**实际 clean 回落由 reserve 30s 衰减限速约 25s**（fall_target=max(desired,floor+reserve)，帽少绑定）。
 
 ---
 
@@ -287,7 +289,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 - 映射回现有三门（J else-of-stall / tail 独立 / arrival 不变 / stall_peak 不变 / gap_events 不变）；净增量=拆 is_loss_gap + loss_delay 进 J/tail + S10。
 - 两 tolerance 分开：loss_tol=2ms / timeline_tolerance=packet_ms×N。
 - S10 回填窗 50ms 时间量 + 粗 ptime 乱序测（20ms 下若 3 包误判→max(50ms,3×ptime) 数据定）；窗是记账侧不延迟 playback。
-- 快攻击 5ms/s；快降 20ms/5s 帽（有效 4ms/s，10ms/s 仅理论上限）。
+- 快攻击 5ms/s；快降 20ms/5s 帽（**4ms/s 上限**，10ms/s 仅理论上限；**实际 clean 回落 reserve 限速约 25s，v3.3**）。
 - reserve 独立 `target_reserve_ms_` + 30s clean（共享判据不共享 drift_floor 计数器）。
 - 控制态 frames（`current_target_frames_`，target_packets=ceil(frames/F) 派生，诊断双显 ms+slots）。
 - #27 asio 早戳（io_context executor 取 now→post strand 携戳）+ 排队测量 + Windows 不假设 SO_TIMESTAMPNS + <0.5ms 降级 harness；用户态最早点=IOCP dequeue。
@@ -306,7 +308,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 **仍开放（复审/数据定）**：
 1. loss_tol=2ms 在 5ms ptime 下若噪声大，是否 ptime-aware（待 ptime 矩阵测数据，不默认 packet_ms）。
 2. ~~S10 回填窗 50ms 在 20ms ptime 下若 3 包(60ms)乱序误判~~ **已决（A2 数据定）：窗=max(50ms,3×packet_ms)，20ms 3 包边界对照实验实证平窗 50ms 误计 1 包、max=60ms 全回填（TwentyMsThreePacketBoundaryProvesMaxWindow）；乱序窗与六分类交互已测（reorder 回填不误判 loss_delay/early，stall 伴随缺口不入 pending）**。
-3. ~~reserve 衰减时间常数细节（30s clean 窗已定；衰减步长/曲线待 harness 标定）~~ **已决（B bf69652 落地+ harness 标定）：base=risen−floor_frames（攻击买入余量），独立票线性 6 拍 30s 衰减 reserve=base×(6−votes)/6，fall_target=max(desired, floor+reserve)。实证 ReserveDecaysOver30sCleanNoRatchetU64（18→15→12→9→6→3→0，drift floor 恒 11ms 证独立计数器）+ RecoveryFall golden（clean 锚 t190→t215 达地板 25s≤30s）。解读待 peer 确认：reserve gate fall → clean 回落由 reserve 衰减限速 ~25-30s（20ms 帽少绑定），「有效 4ms/s」是帽上限非实际回落率；§5.2「干净 30s」从 clean 窗起点（estimator 排水 ~刺激沿+10s）计。**
+3. ~~reserve 衰减时间常数细节（30s clean 窗已定；衰减步长/曲线待 harness 标定）~~ **已决（B bf69652 落地+ harness 标定）：base=risen−floor_frames（攻击买入余量），独立票线性 6 拍 30s 衰减 reserve=base×(6−votes)/6，fall_target=max(desired, floor+reserve)。实证 ReserveDecaysOver30sCleanNoRatchetU64（18→15→12→9→6→3→0，drift floor 恒 11ms 证独立计数器）+ RecoveryFall golden（clean 锚 t190→t215 达地板 25s≤30s）。peer 已确认（2026-11-20，接受 reserve-gated fall，B 代码保留）：reserve gate fall → clean 回落由 reserve 衰减限速 ~25-30s（20ms 帽少绑定），「有效 4ms/s」是帽上限非实际回落率；§5.2「干净 30s」从 clean 窗起点（estimator 排水 ~刺激沿+10s）计。**
 4. ~~#27 strand 排队实测分布~~ **已决（2026-11-20）：1.5a 实测 p99 16–22µs≪0.5ms → 1.5c 降级，噪声建模随 harness WP-1（2f9b838），1.5b 取消**。
 5. ~~**B 前非阻塞（peer 2026-11-20 提醒）**：harness `sync_geometric_floor` 是 1Hz 更新，生产 `poll_control` 是 500ms~~ **已决（B 前置 2c7c450）：harness floor 同步解耦到独立 500ms 网格（引用 runtime::RUNTIME_CONTROL_POLL_INTERVAL），drain_before 双网格按虚拟时间归并、整秒先 floor 同步后 snapshot，per_second 保 1Hz；7 golden 经 post_a2() 接线后轨迹逐位不变（仅 Reorder fed-counter 语义翻转），B 地板驱动快降轨迹仿真与实机 cadence 已对齐无 2× 采样差**。
 6. **非阻塞边界（peer 2026-11-20 A1 复核）**：`stall_threshold_ms_ <= 0`（禁用 stall 检测）时 `is_loss_delay` 谓词 `diff <= stall_threshold_ms_` 恒空 → loss_delay 分账为空，pure+early+delay ≠ loss_gap 包数（诊断分账不全）。J/tail/arrival 控制口径仍对（只是不排除 pure/early）。生产默认阈值 >0 不影响 A2/B；若 CLI 允许 0 且要分账严格，后续把 loss_delay 谓词改 `diff>tol && !is_stall`（或 disabled 时归入 delay）并补测。
