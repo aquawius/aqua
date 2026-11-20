@@ -33,6 +33,10 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
     , packet_ms_(timestamp_rate_hz > 0 && frames_per_packet > 0
               ? static_cast<double>(frames_per_packet) * 1000.0 / timestamp_rate_hz_
               : 0.0)
+    // S10 effective backfill window = max(50ms, 3*packet_ms) (time quantity,
+    // ptime-decoupled floor; design §3.2). packet_ms_==0 (invalid params) -> 50ms.
+    , reorder_backfill_ns_(static_cast<std::int64_t>(
+          std::max(config::JB_REORDER_BACKFILL_MS, 3.0 * packet_ms_) * kNsPerMs))
     , stall_threshold_ms_(
           // 阈值必须显著大于 burst 串间间隔（≈2.7 包周期），否则会把正常发包
           // 误当 stall；<= 0 视为关闭（不做 stall 剔除）。
@@ -105,6 +109,9 @@ void JitterEstimator::reset() noexcept
     timeline_gap_events_.store(0, std::memory_order_relaxed);
     timeline_gap_packets_.store(0, std::memory_order_relaxed);
     marker_pending_ = false;
+    // S10: drop all pending gaps (uncommitted loss is discarded with the stream;
+    // ring contents are bounded by pending_count_, no need to clear the array).
+    pending_count_ = 0;
     markers_noted_.store(0, std::memory_order_relaxed);
     marker_confirmed_skips_.store(0, std::memory_order_relaxed);
     marker_heuristic_only_skips_.store(0, std::memory_order_relaxed);
@@ -119,6 +126,74 @@ void JitterEstimator::reset() noexcept
     loss_early_packets_.store(0, std::memory_order_relaxed);
     loss_delay_events_.store(0, std::memory_order_relaxed);
     loss_delay_packets_.store(0, std::memory_order_relaxed);
+}
+
+// ---- P2 A2 S10 deferred loss commitment helpers (strand-confined) ----
+
+void JitterEstimator::commit_pending_gap(const PendingGap& gap) noexcept
+{
+    if (gap.unfilled == 0) {
+        return; // fully backfilled within the window -> reorder, not loss
+    }
+    // One event per gap (A1 semantics), packets = unfilled count only. The class
+    // was fixed at the observation beat; sub-accounts stay mutually exclusive and
+    // sum to the total. Class 3 (stall detection off) increments the total only,
+    // mirroring A1 where pure/early/delay do not cover the total when threshold<=0.
+    loss_gap_events_.fetch_add(1, std::memory_order_relaxed);
+    loss_gap_packets_.fetch_add(gap.unfilled, std::memory_order_relaxed);
+    switch (gap.loss_class) {
+    case 0:
+        loss_pure_events_.fetch_add(1, std::memory_order_relaxed);
+        loss_pure_packets_.fetch_add(gap.unfilled, std::memory_order_relaxed);
+        break;
+    case 1:
+        loss_early_events_.fetch_add(1, std::memory_order_relaxed);
+        loss_early_packets_.fetch_add(gap.unfilled, std::memory_order_relaxed);
+        break;
+    case 2:
+        loss_delay_events_.fetch_add(1, std::memory_order_relaxed);
+        loss_delay_packets_.fetch_add(gap.unfilled, std::memory_order_relaxed);
+        break;
+    default:
+        break; // unclassified: total only
+    }
+}
+
+void JitterEstimator::flush_pending_gaps(std::int64_t now_ns) noexcept
+{
+    // Compact in place: expired entries commit (or vanish if backfilled), live
+    // entries shift forward. Bounded by kMaxPendingGaps -> O(1) per packet, zero
+    // allocation. Deadlines are monotonic with arrivals in production; scanning
+    // all entries also stays correct if a caller feeds non-monotonic arrival_ns.
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < pending_count_; ++i) {
+        if (pending_gaps_[i].deadline_ns <= now_ns) {
+            commit_pending_gap(pending_gaps_[i]);
+        } else {
+            pending_gaps_[kept] = pending_gaps_[i];
+            ++kept;
+        }
+    }
+    pending_count_ = kept;
+}
+
+void JitterEstimator::enqueue_pending_gap(std::uint64_t first_missing_seq,
+    std::uint64_t total_missing, std::int64_t deadline_ns, std::uint8_t loss_class) noexcept
+{
+    if (pending_count_ == kMaxPendingGaps) {
+        // Storage guard (pathological batch arrival): force-commit the oldest so
+        // accounting is never dropped — conservative (loss counted early). This
+        // is a capacity bound, NOT the semantic time window.
+        commit_pending_gap(pending_gaps_[0]);
+        for (std::size_t i = 1; i < pending_count_; ++i) {
+            pending_gaps_[i - 1] = pending_gaps_[i];
+        }
+        --pending_count_;
+    }
+    pending_gaps_[pending_count_] = PendingGap {
+        first_missing_seq, total_missing, total_missing, deadline_ns, loss_class
+    };
+    ++pending_count_;
 }
 
 void JitterEstimator::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
@@ -149,6 +224,12 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
 #endif
         reset();
     }
+    // S10 flush BEFORE processing the current packet: commit every pending gap
+    // whose deadline has passed (deadline <= arrival_ns). Runs for every packet
+    // (forward/behind/first) so the window advances with arrivals even when the
+    // current packet itself creates no gap. A backfill arriving exactly at the
+    // deadline is too late (committed here first) — the window is a hard bound.
+    flush_pending_gaps(arrival_ns);
     packets_.fetch_add(1, std::memory_order_relaxed);
 
     if (!have_packets_) {
@@ -184,6 +265,20 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         } else if (behind < config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS) {
             reordered_.fetch_add(1, std::memory_order_relaxed);
             window_bits_ |= (std::uint64_t { 1 } << behind);
+            // S10 backfill: this newly-seen late seq cancels one unfilled slot of
+            // the pending gap whose range covers it (ranges are disjoint, so at
+            // most one matches). Only the reordered branch decrements: duplicates
+            // (bit already set) must not double-cancel, and late (outside the
+            // 64-packet storage window) cannot be tracked here. pending carries
+            // its own unfilled count, independent of window_bits_ shifting.
+            for (std::size_t i = 0; i < pending_count_; ++i) {
+                auto& g = pending_gaps_[i];
+                if (g.unfilled > 0 && ext >= g.first_missing_seq
+                    && ext < g.first_missing_seq + g.total_missing) {
+                    --g.unfilled;
+                    break;
+                }
+            }
         } else {
             late_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -315,19 +410,19 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             // loss+delay（excess_gap）这里照计且下方同时触发 stall。loss_gap_* 只计
             // 非 stall 丢包（总数），A1 起再按 pure/early/delay 分账（三账互斥，
             // 和 = loss_gap_*；分账不改变总账口径）。
+            // P2 A2 S10：loss_gap_*（含三分账）不再立即自增——缺口先入 pending 窗
+            // 等待回填，窗内全回填则不计 loss（瞬态乱序），超窗未回填才按 unfilled
+            // 承诺（flush_pending_gaps）。分类仍在本拍按 A1 谓词决定并随承诺沿用，
+            // 谓词/顺序/门映射零改动。gap_events_/missing_packets_ 保持立即全量。
             if (is_loss_gap) {
-                loss_gap_events_.fetch_add(1, std::memory_order_relaxed);
-                loss_gap_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-                if (is_pure_loss) {
-                    loss_pure_events_.fetch_add(1, std::memory_order_relaxed);
-                    loss_pure_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-                } else if (is_loss_early) {
-                    loss_early_events_.fetch_add(1, std::memory_order_relaxed);
-                    loss_early_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-                } else if (is_loss_delay) {
-                    loss_delay_events_.fetch_add(1, std::memory_order_relaxed);
-                    loss_delay_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
-                }
+                // 0=pure,1=early,2=delay,3=unclassified（stall 检测关闭时三类皆
+                // false 但 is_loss_gap 仍真——与 A1 总账口径一致，只计总账不分账）。
+                const std::uint8_t loss_class = is_pure_loss ? 0
+                    : is_loss_early                                  ? 1
+                    : is_loss_delay                                  ? 2
+                                                                     : 3;
+                enqueue_pending_gap(ext - seq_gap + 1, seq_gap - 1,
+                    arrival_ns + reorder_backfill_ns_, loss_class);
             }
             // 无 marker 但影子启发式会判源跳变 = 可能的 marker 丢失回归信号（A/B 重点）。
             if (proportional_jump) {

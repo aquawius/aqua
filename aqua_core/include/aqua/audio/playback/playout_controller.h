@@ -382,7 +382,8 @@ public:
     struct TargetInput {
         double tail_p99_ms = 0.0;
         double stall_peak_ms = 0.0;
-        // 网络丢包累计（estimator gap_events，marker 权威分类后只剩真丢包）。
+        // 网络丢包累计（P2 A2 §3.3 起接 estimator loss_gap_events：S10 回填后已剔
+        // 瞬态乱序的真丢包；不再接 gap_events 全量，否则乱序污染 clean 窗）。
         // P1 C7 改动 1：不再驱动 T 快攻（C7 第一推动力已删）；只用于 clean_window
         // 判"无新丢包"（target_eval_loss_events_）。源断档永不进这里。
         std::uint64_t loss_events = 0;

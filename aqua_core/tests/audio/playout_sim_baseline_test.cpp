@@ -213,12 +213,16 @@ TEST(PlayoutSimPreBGolden, BurstLossConcealsWithoutTargetRatchet)
     EXPECT_EQ(run.final.late_rejects, 0u);
 }
 
-// S10 defect characterization: zero-loss reorder is counted as gap/loss events
-// by the CURRENT estimator wiring (transient seq gaps are never backfilled),
-// yet playback loses nothing and T does not ratchet (C7 removed loss attack).
-// This pins the defect that A2 (50ms backfill) will fix; the harness S10 hook
-// models the accounting delay, not the backfill itself.
-TEST(PlayoutSimPreBGolden, ReorderPollutesLossAccountingButNotPlayback)
+// S10 characterization, UPDATED for P2 A2 (backfill window landed in the
+// production estimator): zero-loss reorder still shows up in the immediate
+// full gap account (§9: gap_events/missing_packets unchanged), but the
+// deferred loss account now cancels every in-window backfill (~6ms << 50ms)
+// -> loss_gap_events/packets stay 0. Playback loses nothing and T does not
+// ratchet. The harness default wiring (loss_events = gap_events) is kept for
+// golden-baseline continuity, so the fed counter and the whole trajectory
+// remain bit-identical to pre-A2; the §3.3 production wiring is covered by
+// PlayoutSimS10Hook/PlayoutSimPostA2.
+TEST(PlayoutSimPreBGolden, ReorderBackfillsLossAccountingButNotPlayback)
 {
     const auto run = ClosedLoopHarness(reorder_scenario(60.0, 60.0, 7, 6.0)).run();
     ASSERT_EQ(run.per_second.size(), 120u);
@@ -226,11 +230,16 @@ TEST(PlayoutSimPreBGolden, ReorderPollutesLossAccountingButNotPlayback)
     EXPECT_EQ(run.packets_lost, 0u);
     EXPECT_EQ(run.packets_delivered, run.packets_sent);
     // ~30000/7 delayed packets in the reorder phase -> thousands of transient
-    // gaps counted as loss (S10: reorder bias in BOTH counters, diff ~= 0).
+    // gaps in the immediate full account (unchanged by A2, §9)...
     EXPECT_GT(run.final.reordered, 1000u);
     EXPECT_GT(run.final.gap_events, 1000u);
-    EXPECT_GT(run.final.loss_gap_events, 1000u);
+    // ...but every gap backfills inside the 50ms window -> zero committed loss
+    // (pre-A2 defect "loss_gap_events > 1000" is fixed; this is the A2 flip).
+    EXPECT_EQ(run.final.loss_gap_events, 0u);
+    EXPECT_EQ(run.final.loss_gap_packets, 0u);
     EXPECT_EQ(run.final.stall_events, 0u);
+    // Default (pre-A2) wiring still feeds gap_events: bit-identical baseline.
+    EXPECT_EQ(run.final.loss_events_fed, run.final.gap_events);
     // Playback is untouched: every packet lands inside the window, no holes.
     EXPECT_EQ(run.final.missing_slots, 0u);
     EXPECT_EQ(run.final.fill_slots, 0u);

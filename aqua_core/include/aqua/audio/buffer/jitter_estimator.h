@@ -21,6 +21,7 @@
 #include "aqua/audio/buffer/buffer_config.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace aqua::audio {
@@ -57,6 +58,9 @@ struct JitterEstimates {
     // gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含 loss+delay）。
     // P2 A1 起为 pure+early+delay 三账之**和**（口径与 P2pre 逐位等价），
     // 分账见末尾 loss_pure_*/loss_early_*/loss_delay_*。
+    // P2 A2 S10：承诺延迟至回填窗（max(50ms,3×ptime)）——窗内回填的瞬态乱序
+    // **不计** loss_gap（gap_events 仍立即全量计）；超窗未回填才按 unfilled 承诺。
+    // 故本计数只反映**已承诺**的真丢包，estimates() 快照可能滞后真实缺口至多一窗。
     std::uint64_t loss_gap_events = 0; // 丢包 burst 事件总数（pure+early+delay）
     std::uint64_t loss_gap_packets = 0; // 丢包累计缺失包总数
     // 源虚拟跳变（CaptureTimeline 在断档处 seq+ts 同步跳过）：seq 跳了 N 槽、ts 恰好
@@ -112,6 +116,28 @@ struct JitterEstimates {
     std::uint64_t loss_delay_packets = 0; // 亚阈延迟丢包累计缺失包数
 };
 
+// P2 A2 S10 deferred loss commitment (design/p2_control_design.md §3.2).
+// A transient seq gap (forward packet, seq_gap>1, no marker, is_loss_gap) is
+// NOT counted as loss immediately. It is held here until either every missing
+// seq backfills (-> reorder, no loss) or the time window expires with unfilled
+// slots (-> real loss, committed for the unfilled count only). The loss class
+// is decided at the gap-observation beat using the unchanged A1 predicates and
+// carried through to commitment, so the three sub-accounts stay mutually
+// exclusive and sum to the loss_gap total. gap_events_/missing_packets_ are
+// still counted immediately (full diagnostics, §9); only loss_gap_* (and its
+// pure/early/delay split) is deferred. Stall-accompanied gaps (excess_gap,
+// is_loss_gap=false) never enter here — stall_events stays immediate and the
+// controller's stall_clean conjunct protects the clean window.
+struct PendingGap {
+    std::uint64_t first_missing_seq = 0; // old max_ext_ + 1
+    std::uint64_t total_missing = 0; // seq_gap - 1 at observation
+    std::uint64_t unfilled = 0; // still-missing count (decremented on backfill)
+    std::int64_t deadline_ns = 0; // arrival_ns + effective backfill window
+    // 0=pure, 1=early, 2=delay, 3=unclassified (stall detection off: total only,
+    // mirrors A1 where the sub-accounts do not cover the total when threshold<=0).
+    std::uint8_t loss_class = 0;
+};
+
 class JitterEstimator {
 public:
     // timestamp_rate_hz = RTP timestamp 时钟（即 sample_rate）；
@@ -161,6 +187,9 @@ private:
     const double timestamp_rate_hz_;
     const std::uint32_t frames_per_packet_ = 0; // 每包媒体帧数 F（源跳变成比例判定用）
     const double packet_ms_ = 0.0; // 一个包的媒体时长（ms），stall/台阶阈值的时间基
+    // S10 effective backfill window (ns) = max(JB_REORDER_BACKFILL_MS, 3*packet_ms).
+    // Time quantity, ptime-decoupled floor; see buffer_config.h. Accounting only.
+    const std::int64_t reorder_backfill_ns_ = 0;
     const double stall_threshold_ms_ = 0.0; // = packet_ms_ × stall_threshold_packet_periods
     const double transit_step_threshold_ms_ = 0.0; // = packet_ms_ × JB_TRANSIT_STEP_PACKETS
     const double stall_peak_decay_ms_per_sec_ = 0.0; // stall 峰值衰减速率（0 = 不衰减）
@@ -175,6 +204,30 @@ private:
     // 自上一个 max 前进音频包以来是否见过 marker（strand 封闭）。note_marker 置位，
     // observe 在处理 max 前进包时取走并清零——跳变恢复音频恰好消费它，正常包把它清掉。
     bool marker_pending_ = false;
+    // ---- S10 pending-gap queue (strand-confined, zero allocation, bounded) ----
+    // Fixed ring instead of std::deque to honor the component's no-dynamic-
+    // allocation / O(1)-per-packet contract. Capacity is a STORAGE bound (like
+    // window_bits_' 64 packets), not the semantic window: the time window
+    // (reorder_backfill_ns_) decides commitment. 32 covers the worst realistic
+    // pending count (2ms ptime, alternating loss -> a gap every 4ms -> ~13 live
+    // within 50ms) with margin. On overflow the OLDEST pending is force-committed
+    // (conservative: counts loss early rather than dropping accounting) — a
+    // pathological batch-arrival guard, never hit on sane links.
+    static constexpr std::size_t kMaxPendingGaps = 32;
+    PendingGap pending_gaps_[kMaxPendingGaps] = {};
+    std::size_t pending_count_ = 0;
+    // Flush every pending whose deadline <= now_ns: unfilled>0 commits loss_gap_*
+    // (+ class sub-account) for the unfilled count; unfilled==0 (fully backfilled)
+    // commits nothing. Runs at the TOP of observe() for EVERY packet (including
+    // behind/first) so deadlines advance with arrivals. No later arrival -> no
+    // commitment (stream-stall case; loss does not drive control, benign).
+    void flush_pending_gaps(std::int64_t now_ns) noexcept;
+    // Commit one pending gap's unfilled slots to the loss counters (class carried
+    // from the observation beat). unfilled==0 -> no-op (reorder, not loss).
+    void commit_pending_gap(const PendingGap& gap) noexcept;
+    // Enqueue a newly observed loss gap; force-commits the oldest on overflow.
+    void enqueue_pending_gap(std::uint64_t first_missing_seq, std::uint64_t total_missing,
+        std::int64_t deadline_ns, std::uint8_t loss_class) noexcept;
     // transit 锚点（首包 / 时间轴重置时建立；timestamp 随机 offset 在此消去）。
     std::uint32_t anchor_timestamp_ = 0;
     std::int64_t anchor_arrival_ns_ = 0;

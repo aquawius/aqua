@@ -76,6 +76,20 @@ inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 // 相关）是另一回事，两者不可混用（design/p2_control_design.md §3.1 点 4）。
 inline constexpr double JB_LOSS_TOL_MS = 2.0;
 
+// S10 reorder backfill window (P2 A2, design/p2_control_design.md §3.2). Unit is
+// **milliseconds (ptime-decoupled)**, NOT a packet count: a transient seq gap is
+// held pending for this long waiting for a late backfill before it is committed
+// as real loss. window_bits_' 64 packets is a STORAGE bound, not this semantic
+// window. The effective window is max(JB_REORDER_BACKFILL_MS, 3 * packet_ms):
+// at coarse ptime a 3-packet reorder block can take longer than 50ms to fully
+// backfill (20ms ptime -> 3 packets = 60ms > 50ms), so the floor scales with the
+// packet period. Confirmed by the 20ms 3-packet reorder boundary test: a fixed
+// 50ms window misclassifies the tail backfill as loss, max(50, 3*20)=60ms does
+// not. This window is estimator ACCOUNTING only — it never delays playback
+// (PacketStore delivery is untouched); loss/gap commitment is deferred at most
+// one window, and loss no longer drives T (P1 removed the fast attack).
+inline constexpr double JB_REORDER_BACKFILL_MS = 50.0;
+
 // stall 峰值的衰减速度（ms/s）。estimator 跟踪"近期最坏到达间隙"的衰减最大
 // 值（NetEq DelayManager 的 peak detection 思路：每次 stall 刷新为
 // max(峰值, 本次间隙)，无 stall 时按本速率线性回落），播放策略

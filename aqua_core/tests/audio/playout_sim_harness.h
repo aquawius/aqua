@@ -25,17 +25,21 @@
 //   * Push strand emulation (per arrival, in order):
 //       estimator.observe -> tracker.observe/publish -> controller.push(u64)
 //       -> controller.update_target(TargetInput, arrival_ns)
-//     TargetInput.loss_events = estimates.gap_events (CURRENT production
-//     wiring, client_runtime.cpp:898; the §3.3 switch to loss_gap_events is
-//     future A2 work — selectable here via loss_events_from_loss_gap for
-//     forward-compat experiments, default OFF).
-//   * S10 accounting-delay hook (§3.2 / 指挥增加(d)): the loss counter fed to
-//     TargetInput can be delayed by s10_accounting_delay_ms (default 0 =
-//     current production timing; 50 = models the future S10 50ms backfill
-//     window). The hook delays ACCOUNTING ONLY — packets are pushed to the
-//     store immediately, playback/concealment timing is unaffected. Backfill
-//     cancellation itself (reorder not counted as loss) is A2 production work
-//     and is intentionally NOT modeled here.
+//     TargetInput.loss_events: production wiring is NOW (P2 A2 landed)
+//     estimates.loss_gap_events (client_runtime.cpp, §3.3). The harness keeps
+//     loss_events_from_loss_gap selectable: default OFF reproduces the PRE-A2
+//     wiring (= gap_events) so the pre-B golden baselines stay bit-identical;
+//     ON = post-A2 production wiring. Post-A2 config = ON + delay 0 (the S10
+//     backfill window now lives INSIDE the real estimator; adding hook delay
+//     on top would double-delay the accounting).
+//   * S10 accounting-delay hook (§3.2 / 指挥增加(d)): legacy modeling tool.
+//     The loss counter fed to TargetInput can be delayed by
+//     s10_accounting_delay_ms (default 0). Since A2 the production estimator
+//     itself defers loss_gap commitment by max(50ms, 3*ptime) and cancels
+//     in-window reorder backfill, so the hook is only needed to model the
+//     PRE-A2 external-delay approximation. The hook delays ACCOUNTING ONLY —
+//     packets are pushed to the store immediately, playback/concealment
+//     timing is unaffected.
 //   * Audio-thread emulation (virtual device callback rhythm): every
 //     pull_period_ns (= pull_frames / sample_rate, default 336 frames = 7ms,
 //     the WASAPI minimum-period callback observed on the lab machine) calls
@@ -178,11 +182,14 @@ struct HarnessConfig {
     double base_owd_ms = 1.0; // constant path delay (cancels in diff statistics)
     std::uint64_t impairment_seed = 42; // fixed seed for delay-jitter draws
     ArrivalNoiseConfig noise; // #27 parametric arrival noise (default OFF)
-    // S10 accounting-delay hook (§3.2): 0 = current production timing,
-    // 50 = model the future 50ms loss-accounting (backfill window) delay.
+    // S10 accounting-delay hook (§3.2, legacy modeling tool): 0 = production
+    // timing (post-A2 the backfill window lives inside the real estimator).
+    // Nonzero only models the PRE-A2 external-delay approximation; do NOT
+    // combine nonzero delay with loss_events_from_loss_gap=true (double delay).
     double s10_accounting_delay_ms = 0.0;
-    // false = CURRENT wiring TargetInput.loss_events = gap_events
-    // true  = post-A2 §3.3 wiring (= loss_gap_events). Default reproduces today.
+    // false = PRE-A2 wiring TargetInput.loss_events = gap_events (default,
+    //         keeps pre-B golden baselines bit-identical).
+    // true  = post-A2 §3.3 production wiring (= loss_gap_events, S10-aware).
     bool loss_events_from_loss_gap = false;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset

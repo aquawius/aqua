@@ -2303,6 +2303,153 @@ TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
     EXPECT_EQ(c.drift_floor_ms(), 0.0) << "u16 纯 P 冻结：地板漂移项恒 0";
 }
 
+// ---- P2 A2 §3.3：clean 窗验收（真实 JitterEstimator → loss_events 接线）----
+// 接线后 TargetInput.loss_events = estimates.loss_gap_events（S10 回填后的真丢包），
+// 不再是 gap_events 全量。三条验收：乱序回填不清票 / 真丢包清票 / stall 伴随缺口
+// 经 stall_clean 合取项仍清票。全部驱动真实生产类（controller + estimator），
+// 先收敛到 18ms 档再注入事件观察地板档位。
+
+namespace {
+
+// 生产构造 estimator（2ms 包、floor=15ms，与 client_runtime 同口径）。
+aqua::audio::JitterEstimator make_clean_window_estimator()
+{
+    return aqua::audio::JitterEstimator(48000, kDriftF,
+        aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::JB_ESTIMATOR_STALL_FLOOR_MS);
+}
+
+// 30 个干净 2ms 包热身（首包建锚点）。游标由调用方持有。
+void warmup_estimator(aqua::audio::JitterEstimator& est, std::uint64_t& seq,
+    std::int64_t& arrival_ns)
+{
+    for (int i = 0; i < 30; ++i) {
+        est.observe(seq, static_cast<std::uint32_t>((seq + 1) * kDriftF), 0x1u, arrival_ns);
+        ++seq;
+        arrival_ns += kDriftPktNs;
+    }
+}
+
+// 收敛到 18ms 档（drift_valid + 7 次干净评估），返回控制器。
+void converge_drift_floor(PlayoutController& c, SourceClockTracker& tracker)
+{
+    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    ASSERT_TRUE(tracker.snapshot().drift_valid);
+    for (int k = 0; k < 7; ++k) {
+        eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    ASSERT_NEAR(c.drift_floor_ms(), 18.0, 0.5);
+}
+
+} // namespace
+
+// §3.3 验收1：乱序回填 → loss_gap_events 不增（gap_events 照计），clean 窗不清票，
+// 地板留在收敛档 18ms。反事实对照：若仍接 gap_events（旧接线）同场景会清票弹回 34ms。
+TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    converge_drift_floor(*c, tracker);
+
+    auto est = make_clean_window_estimator();
+    std::uint64_t seq = 0;
+    std::int64_t arrival = 1'000'000'000;
+    warmup_estimator(est, seq, arrival);
+    // 5 包乱序块：缺口观测后 5 包全部在 50ms 窗内补到。
+    const auto first_missing = seq;
+    seq += 5;
+    arrival += 5 * kDriftPktNs;
+    est.observe(seq, static_cast<std::uint32_t>((seq + 1) * kDriftF), 0x1u,
+        arrival + kDriftPktNs); // 恢复包准点：diff≈0 → pure loss 前提
+    ++seq;
+    const auto t_gap = arrival + kDriftPktNs;
+    for (std::uint64_t k = 0; k < 5; ++k) {
+        est.observe(first_missing + k, 0, 0x1u, t_gap + 5'000'000 * (k + 1));
+    }
+    est.observe(seq - 1, 0, 0x1u, t_gap + 200'000'000); // flush（重复包探针）
+    const auto e = est.estimates();
+    ASSERT_EQ(e.gap_events, 1u) << "gap 全量口径：乱序缺口确实被观测";
+    ASSERT_EQ(e.loss_gap_events, 0u) << "S10 全回填 → 不是丢包";
+
+    // 新接线：loss_events = loss_gap_events → 无新丢包 → 票数延续、档位不弹。
+    c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "乱序回填不得重置 clean 窗";
+    c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 45'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
+
+    // 反事实（旧接线缺陷复现）：同一 estimator 输出若接 gap_events=1 → 清票弹回保守档。
+    c->update_target({ 0.0, 0.0, e.gap_events, -1.0 }, 50'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "对照：gap_events 接线会误清票（A2 修复的缺陷）";
+}
+
+// §3.3 验收2：真丢包（超窗未回填）→ loss_gap_events 自增 → clean 窗清票，
+// 地板立即弹回保守档 34ms；后续干净评估须重新攒 6 票（30s）才降档。
+TEST(PlayoutControllerTest, CleanWindowTrueLossResetsVotes)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    converge_drift_floor(*c, tracker);
+
+    auto est = make_clean_window_estimator();
+    std::uint64_t seq = 0;
+    std::int64_t arrival = 1'000'000'000;
+    warmup_estimator(est, seq, arrival);
+    seq += 5; // 真丢 5 包：无任何回填
+    arrival += 5 * kDriftPktNs;
+    est.observe(seq, static_cast<std::uint32_t>((seq + 1) * kDriftF), 0x1u,
+        arrival + kDriftPktNs);
+    ++seq;
+    est.observe(seq - 1, 0, 0x1u, arrival + kDriftPktNs + 200'000'000); // 超窗 flush
+    const auto e = est.estimates();
+    ASSERT_EQ(e.gap_events, 1u);
+    ASSERT_EQ(e.loss_gap_events, 1u) << "超窗未回填 → 真丢包承诺";
+    ASSERT_EQ(e.loss_gap_packets, 5u);
+
+    c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "真丢包 → 清票弹回保守档";
+    // 下一拍 loss_events 持平（无新丢包）→ 重新攒票，但 1 票不足以降档。
+    c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 45'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "降档须重新连续 6 次干净评估";
+}
+
+// §3.3 验收3：stall 伴随缺口 → loss_gap_events 不增（excess_gap 排除），但
+// stall_peak>0 → stall_clean=false → 合取保护仍清票。丢包账干净不代表网络干净。
+TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
+{
+    SourceClockTracker tracker(48000, kDriftF);
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    c->set_source_clock(&tracker);
+    converge_drift_floor(*c, tracker);
+
+    auto est = make_clean_window_estimator();
+    std::uint64_t seq = 0;
+    std::int64_t arrival = 1'000'000'000;
+    warmup_estimator(est, seq, arrival);
+    seq += 5; // 5 缺失 + 20ms 净延迟（diff=20 > 15 → stall，非 loss_gap）
+    arrival += 5 * kDriftPktNs;
+    est.observe(seq, static_cast<std::uint32_t>((seq + 1) * kDriftF), 0x1u,
+        arrival + kDriftPktNs + 20'000'000);
+    ++seq;
+    const auto e = est.estimates();
+    ASSERT_EQ(e.gap_events, 1u) << "I2：stall 伴随缺口照计 gap";
+    ASSERT_EQ(e.loss_gap_events, 0u) << "excess_gap → 不进 loss 账（也不进 pending）";
+    ASSERT_EQ(e.stall_events, 1u);
+    ASSERT_GT(e.stall_peak_ms, 15.0);
+
+    // loss_clean=true 但 stall_clean=false → 合取不满足 → 清票弹回保守档。
+    c->update_target({ 0.0, e.stall_peak_ms, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "stall 合取项保护：丢包账干净也要清票";
+}
+
 // ---- P1.2f：地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
 
 // #1 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。

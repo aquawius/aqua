@@ -1012,6 +1012,23 @@ struct Feeder2ms {
         arrival_ns += static_cast<std::int64_t>(count) * kPkt2msNs;
         seq += count;
     }
+
+    // P2 A2 (S10): loss_gap accounting is deferred until the backfill window
+    // expires. To read committed loss accounts mid-trace, force a flush by
+    // observing a duplicate packet 200ms in the future (> max(50ms, 3*ptime)
+    // for every ptime used here). The behind/duplicate path early-returns
+    // before any time statistic, so only packets_/duplicates_ move; all
+    // feeder cursors are restored afterwards.
+    void flush_pending_loss()
+    {
+        const auto saved_seq = seq;
+        const auto saved_ts = timestamp;
+        const auto saved_arrival = arrival_ns;
+        estimator.observe(seq - 1, timestamp, kSsrcA, arrival_ns + 200'000'000);
+        seq = saved_seq;
+        timestamp = saved_ts;
+        arrival_ns = saved_arrival;
+    }
 };
 
 } // namespace
@@ -1054,6 +1071,8 @@ TEST(JitterEstimatorThreeWayTest, PureLossTenPacketsIsNotStall)
     const auto base = est.estimates();
     f.skip(10);
     f.packet();
+    // P2 A2: loss accounts commit only after the backfill window expires.
+    f.flush_pending_loss();
     const auto e = est.estimates();
     EXPECT_EQ(e.gap_events, 1u);
     EXPECT_EQ(e.missing_packets, 10u);
@@ -1081,6 +1100,7 @@ TEST(JitterEstimatorThreeWayTest, PureLossFivePacketsAboveRawGateIsStillLossGap)
     }
     f.skip(5);
     f.packet(); // seq_gap=6、arrival 12ms、diff≈0
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.gap_events, 1u);
     EXPECT_EQ(e.missing_packets, 5u);
@@ -1187,6 +1207,7 @@ TEST(JitterEstimatorProductionGateTest, LossFiveBelowFloorIsLossGapNotStall)
     }
     f.skip(5);
     f.packet(); // seq_gap=6、arrival 12ms、diff≈0
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.stall_events, 0u);
     EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
@@ -1211,6 +1232,7 @@ TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentCl
     }
     fl.skip(10);
     fl.packet(); // arrival 22ms、diff≈0
+    fl.flush_pending_loss(); // P2 A2: commit deferred loss accounts (loss est only)
     const auto el = loss.estimates();
     EXPECT_EQ(el.stall_events, 0u);
     EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0);
@@ -1281,6 +1303,7 @@ TEST(JitterEstimatorP2A1CharacterizationTest, PureLossFiveKeepsAllConsumersUncha
     const auto base = est.estimates();
     f.skip(5);
     f.packet(); // seq_gap=6、sender 12ms、arrival 12ms、diff≈0
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 12.0, 0.01);
     EXPECT_EQ(e.loss_gap_events, 1u);
@@ -1317,6 +1340,7 @@ TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSubthresholdDelayEnter
         f.skip(5);
         f.packet(10.0); // seq_gap=6、sender 12ms、arrival 22ms、diff=10 ∈ (2,15]
     }
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 22.0, 0.01);
     EXPECT_EQ(e.loss_gap_events, 5u) << "总账口径不变：亚阈 excess 仍是 loss_gap";
@@ -1435,6 +1459,19 @@ struct PtimeFeeder {
         arrival_ns += static_cast<std::int64_t>(count) * packet_ns;
         seq += count;
     }
+
+    // P2 A2 (S10): same duplicate-packet flush as Feeder2ms::flush_pending_loss.
+    // 200ms > max(50ms, 3*ptime) for every ptime in the matrix (max 20ms).
+    void flush_pending_loss()
+    {
+        const auto saved_seq = seq;
+        const auto saved_ts = timestamp;
+        const auto saved_arrival = arrival_ns;
+        estimator.observe(seq - 1, timestamp, kSsrcA, arrival_ns + 200'000'000);
+        seq = saved_seq;
+        timestamp = saved_ts;
+        arrival_ns = saved_arrival;
+    }
 };
 
 // 生产构造（floor=15ms）便捷工厂。
@@ -1513,6 +1550,7 @@ TEST(JitterEstimatorA1SixWayTest, LossEarlyNegativeDiffExcludedFromAllConsumers)
     const auto base = est.estimates();
     f.skip(5);
     f.packet(-5.0); // seq_gap=6、sender 12ms、arrival 7ms、diff=−5 < −2
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 7.0, 0.01);
     EXPECT_EQ(e.gap_events, 1u);
@@ -1543,6 +1581,7 @@ TEST(JitterEstimatorA1SixWayTest, LossDelayEntersJAndTailNotArrival)
     const auto base = est.estimates();
     f.skip(5);
     f.packet(10.0); // diff=10 ∈ (2,15] → loss_delay
+    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.loss_delay_events, 1u);
     EXPECT_EQ(e.loss_delay_packets, 5u);
@@ -1564,20 +1603,25 @@ TEST(JitterEstimatorA1SixWayTest, LossTolBoundaryTwoMsBothSides)
         f.packet();
     }
     const auto base = est.estimates();
+    // P2 A2: loss accounts are deferred; flush before every intermediate read.
     f.skip(5);
     f.packet(2.0); // diff=+2 恰等 tol → pure（≤ 取等）
+    f.flush_pending_loss();
     EXPECT_EQ(est.estimates().loss_pure_events, 1u);
     EXPECT_EQ(est.estimates().loss_delay_events, 0u);
     f.skip(5);
     f.packet(-2.0); // diff=−2 恰等 −tol → pure（|diff|≤tol）
+    f.flush_pending_loss();
     EXPECT_EQ(est.estimates().loss_pure_events, 2u);
     EXPECT_EQ(est.estimates().loss_early_events, 0u);
     f.skip(5);
     f.packet(2.01); // diff=+2.01 > tol → delay
+    f.flush_pending_loss();
     EXPECT_EQ(est.estimates().loss_delay_events, 1u);
     EXPECT_EQ(est.estimates().loss_pure_events, 2u);
     f.skip(5);
     f.packet(-2.01); // diff=−2.01 < −tol → early
+    f.flush_pending_loss();
     const auto e = est.estimates();
     EXPECT_EQ(e.loss_early_events, 1u);
     EXPECT_EQ(e.loss_pure_events, 2u);
@@ -1632,8 +1676,10 @@ TEST(JitterEstimatorA1SixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLos
             f.packet();
         }
         // diff 恰等阈值：STRICT > 不触发 stall；loss 前提下归 loss_delay（≤阈值）。
+        // P2 A2: flush deferred loss accounts before every loss read.
         f.skip(5);
         f.packet(threshold);
+        f.flush_pending_loss();
         EXPECT_EQ(est.estimates().stall_events, 0u) << "恰等阈值不触发（严格 >）";
         EXPECT_DOUBLE_EQ(est.estimates().stall_peak_ms, 0.0);
         EXPECT_EQ(est.estimates().loss_delay_events, 1u);
@@ -1648,12 +1694,15 @@ TEST(JitterEstimatorA1SixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLos
         // loss_tol 恒 2ms（ptime 独立）：+2 pure / +2.01 delay / −2.01 early。
         f.skip(5);
         f.packet(2.0);
+        f.flush_pending_loss();
         EXPECT_EQ(est.estimates().loss_pure_events, 1u);
         f.skip(5);
         f.packet(2.01);
+        f.flush_pending_loss();
         EXPECT_EQ(est.estimates().loss_delay_events, 2u);
         f.skip(5);
         f.packet(-2.01);
+        f.flush_pending_loss();
         const auto e = est.estimates();
         EXPECT_EQ(e.loss_early_events, 1u);
         EXPECT_EQ(e.loss_pure_events, 1u);
@@ -1684,6 +1733,9 @@ TEST(JitterEstimatorA1SixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears
     for (int i = 0; i < 10; ++i) {
         f.packet(); // normal 收尾
     }
+    // P2 A2: 10×2ms trailing packets only advance 20ms < 50ms backfill window;
+    // force commitment before reading loss accounts.
+    f.flush_pending_loss();
     const auto e = est.estimates();
     EXPECT_EQ(e.loss_pure_events, 1u);
     EXPECT_EQ(e.loss_early_events, 1u);
@@ -1728,6 +1780,7 @@ TEST(JitterEstimatorA1SixWayTest, LossGapTotalBitwiseEquivalentToP2prePredicate)
         }
         f.skip(5);
         f.packet(diff);
+        f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
         const auto e = est.estimates();
         const bool old_predicate = diff <= 15.0; // !excess_gap（STRICT > 阈值）
         EXPECT_EQ(e.loss_gap_events, old_predicate ? 1u : 0u);
@@ -1737,4 +1790,316 @@ TEST(JitterEstimatorA1SixWayTest, LossGapTotalBitwiseEquivalentToP2prePredicate)
         EXPECT_EQ(e.loss_pure_events + e.loss_early_events + e.loss_delay_events,
             e.loss_gap_events) << "任何 diff 下分账和=总账";
     }
+}
+
+// ---- P2 A2 S10：乱序回填窗（design/p2_control_design.md §3.2/§9）----
+// loss_gap 总账+分账改为延迟承诺：seq 缺口进 pending 窗（时间量
+// max(JB_REORDER_BACKFILL_MS=50ms, 3×ptime)），窗内回填 → 不算丢包；
+// 到期未回填 → 真丢包承诺。gap_events/missing_packets 保持即时全量（§9）；
+// stall 伴随缺口（excess_gap）不进 pending。回填窗只影响记账，永不延迟播放。
+
+// S10-窗内回填：5 缺失全部在窗内补到 → flush 后 loss_gap=0；
+// gap_events/missing 在缺口观测时即时可见（不等承诺）。
+TEST(JitterEstimatorS10Test, InWindowReorderBackfillCommitsNoLoss)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet(); // seq_gap=6、diff≈0 → pure loss 前提，进 pending
+    const auto gap_seq = f.seq - 1; // 恢复包 seq；缺失 = [gap_seq-5, gap_seq)
+    const auto t_gap = f.arrival_ns;
+    // 即时口径（§9）：gap/missing 立刻可见，loss 账尚未承诺。
+    EXPECT_EQ(est.estimates().gap_events, 1u);
+    EXPECT_EQ(est.estimates().missing_packets, 5u);
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "A2：loss 账延迟到窗到期";
+    EXPECT_EQ(est.estimates().loss_gap_packets, 0u);
+    // 5 个缺失包在 +5/+10/.../+25ms 乱序补到（全部 < 50ms 窗）。
+    for (std::uint64_t k = 0; k < 5; ++k) {
+        est.observe(gap_seq - 5 + k, 0, kSsrcA, t_gap + 5'000'000 * (k + 1));
+    }
+    f.flush_pending_loss();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 0u) << "窗内全回填 → 不是丢包";
+    EXPECT_EQ(e.loss_gap_packets, 0u);
+    EXPECT_EQ(e.loss_pure_events, 0u);
+    EXPECT_EQ(e.gap_events, 1u) << "gap 全量口径不变（观测事实）";
+    EXPECT_EQ(e.missing_packets, 5u);
+    EXPECT_EQ(e.reordered, 5u);
+}
+
+// S10-超窗真丢包：无任何回填，尾包推进 >50ms → 自然到期承诺（不用 flush helper，
+// 证明承诺由时间驱动而非测试钩子）。
+TEST(JitterEstimatorS10Test, OverWindowExpiryCommitsRealLoss)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet();
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "窗未到期";
+    for (int i = 0; i < 24; ++i) {
+        f.packet(); // 48ms：仍 < 50ms 窗
+    }
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "48ms < 50ms，尚未承诺";
+    f.packet(); // +2ms → 恰 50ms：deadline <= now → 承诺
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 5u);
+    EXPECT_EQ(e.loss_pure_events, 1u);
+    EXPECT_EQ(e.loss_pure_packets, 5u);
+}
+
+// S10-部分回填：5 缺失补回 2 → 到期只承诺未回填的 3（事件仍 1 起）。
+TEST(JitterEstimatorS10Test, PartialBackfillCommitsUnfilledOnly)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet();
+    const auto gap_seq = f.seq - 1;
+    const auto t_gap = f.arrival_ns;
+    est.observe(gap_seq - 5, 0, kSsrcA, t_gap + 10'000'000);
+    est.observe(gap_seq - 3, 0, kSsrcA, t_gap + 20'000'000);
+    f.flush_pending_loss();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 3u) << "只承诺未回填的 3 包";
+    EXPECT_EQ(e.loss_pure_packets, 3u);
+    EXPECT_EQ(e.missing_packets, 5u) << "missing 即时全量不回填抵扣";
+}
+
+// S10-重复回填不重复抵扣：同一缺失 seq 到两次（reordered+duplicate），
+// 只抵扣 1 个 unfilled。
+TEST(JitterEstimatorS10Test, DuplicateBackfillDoesNotDoubleCancel)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(3);
+    f.packet();
+    const auto gap_seq = f.seq - 1;
+    const auto t_gap = f.arrival_ns;
+    est.observe(gap_seq - 3, 0, kSsrcA, t_gap + 10'000'000); // reordered
+    est.observe(gap_seq - 3, 0, kSsrcA, t_gap + 15'000'000); // duplicate
+    EXPECT_EQ(est.estimates().reordered, 1u);
+    EXPECT_EQ(est.estimates().duplicates, 1u);
+    f.flush_pending_loss(); // 注意：flush 探针自身也是 duplicate（+1）
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 2u) << "重复包不得二次抵扣";
+}
+
+// S10-ptime 矩阵 2/5/20ms：窗 = max(50, 3×ptime) = 50/50/60ms。
+// 同一构造（3 缺失、回填迟到 d）：d=窗−5ms → 0 丢包；d=窗+5ms → 3 包真丢。
+TEST(JitterEstimatorS10Test, PtimeMatrixBackfillWindowBoundaries)
+{
+    constexpr double kPtimes[] = { 2.0, 5.0, 20.0 };
+    constexpr double kWindows[] = { 50.0, 50.0, 60.0 };
+    for (int g = 0; g < 3; ++g) {
+        const double ptime = kPtimes[g];
+        const double window = kWindows[g];
+        const auto frames = static_cast<std::uint32_t>(ptime * 48.0);
+        const auto packet_ns = static_cast<std::int64_t>(ptime * 1'000'000.0);
+        for (const bool inside : { true, false }) {
+            SCOPED_TRACE(::testing::Message()
+                << "ptime=" << ptime << " window=" << window << " inside=" << inside);
+            auto est = make_production_estimator(frames);
+            PtimeFeeder f { est, frames, packet_ns };
+            for (int i = 0; i < 30; ++i) {
+                f.packet();
+            }
+            f.skip(3);
+            f.packet(); // diff≈0 → pure loss 前提
+            const auto gap_seq = f.seq - 1;
+            const auto t_gap = f.arrival_ns;
+            const double lateness = inside ? window - 5.0 : window + 5.0;
+            const auto backfill_ns = t_gap + static_cast<std::int64_t>(lateness * 1'000'000.0);
+            for (std::uint64_t k = 0; k < 3; ++k) {
+                est.observe(gap_seq - 3 + k, 0, kSsrcA, backfill_ns);
+            }
+            f.flush_pending_loss();
+            const auto e = est.estimates();
+            EXPECT_EQ(e.loss_gap_events, inside ? 0u : 1u);
+            EXPECT_EQ(e.loss_gap_packets, inside ? 0u : 3u);
+            EXPECT_EQ(e.gap_events, 1u);
+            EXPECT_EQ(e.missing_packets, 3u);
+        }
+    }
+}
+
+// S10-20ms 3 包边界（max() 数据证据，指挥要求）：3 包块整体迟到，恢复包准点
+// 观测缺口后，块内包按序陆续补到，最后一包迟到 55ms（>50ms、<60ms）。
+// 对照实验：同一迟到时间线 {+15,+35,+55}ms 喂给两个生产 estimator——
+//   2ms ptime（窗=max(50,6)=50ms）：+50ms 探针到期承诺 unfilled=1 → 误计 1 包丢包；
+//   20ms ptime（窗=max(50,60)=60ms）：+50ms 探针不承诺（证明窗>50ms），
+//   +55ms 末包回填 → 全回填 loss_gap=0。
+// 结论：20ms ptime 下平窗 50ms 会把 3 包乱序误判为 1 包丢包；max(50,3×ptime)=60ms
+// 才能容纳 3 包块的完整回填跨度。
+TEST(JitterEstimatorS10Test, TwentyMsThreePacketBoundaryProvesMaxWindow)
+{
+    // --- 对照组：2ms ptime → 窗 50ms（平窗语义的代理）---
+    {
+        auto est = make_production_estimator(kF2ms);
+        Feeder2ms f { est };
+        for (int i = 0; i < 30; ++i) {
+            f.packet();
+        }
+        f.skip(3);
+        f.packet(); // 缺口观测：3 缺失、diff≈0 → pure
+        const auto gap_seq = f.seq - 1;
+        const auto t_gap = f.arrival_ns;
+        est.observe(gap_seq - 3, 0, kSsrcA, t_gap + 15'000'000);
+        est.observe(gap_seq - 2, 0, kSsrcA, t_gap + 35'000'000);
+        // +50ms 探针（重复包，只触发 flush 不抵扣）：deadline==now → 承诺。
+        est.observe(gap_seq, 0, kSsrcA, t_gap + 50'000'000);
+        const auto mid = est.estimates();
+        EXPECT_EQ(mid.loss_gap_events, 1u) << "50ms 窗：55ms 迟到必然误计";
+        EXPECT_EQ(mid.loss_gap_packets, 1u) << "第 3 包尚未到就被判丢";
+        EXPECT_EQ(mid.loss_pure_packets, 1u);
+        est.observe(gap_seq - 1, 0, kSsrcA, t_gap + 55'000'000); // 迟到回填已无济于事
+        f.flush_pending_loss();
+        const auto e = est.estimates();
+        EXPECT_EQ(e.loss_gap_events, 1u);
+        EXPECT_EQ(e.loss_gap_packets, 1u) << "承诺不可撤销";
+    }
+    // --- 实验组：20ms ptime → 窗 max(50,60)=60ms ---
+    {
+        constexpr std::uint32_t kF20ms = 960;
+        auto est = make_production_estimator(kF20ms);
+        PtimeFeeder f { est, kF20ms, 20'000'000 };
+        for (int i = 0; i < 30; ++i) {
+            f.packet();
+        }
+        f.skip(3);
+        f.packet(); // 恢复包准点：interval 80ms、sender 80ms、diff≈0 → pure
+        const auto gap_seq = f.seq - 1;
+        const auto t_gap = f.arrival_ns;
+        est.observe(gap_seq - 3, 0, kSsrcA, t_gap + 15'000'000);
+        est.observe(gap_seq - 2, 0, kSsrcA, t_gap + 35'000'000);
+        // +50ms 探针：若窗是平 50ms 此刻已误承诺；max()=60ms 必须仍为 0。
+        est.observe(gap_seq, 0, kSsrcA, t_gap + 50'000'000);
+        const auto mid = est.estimates();
+        EXPECT_EQ(mid.loss_gap_events, 0u) << "数据证据：窗必须 >50ms（=60ms）";
+        EXPECT_EQ(mid.loss_gap_packets, 0u);
+        est.observe(gap_seq - 1, 0, kSsrcA, t_gap + 55'000'000); // 55ms < 60ms → 回填成功
+        f.flush_pending_loss();
+        const auto e = est.estimates();
+        EXPECT_EQ(e.loss_gap_events, 0u) << "max(50,3×20)=60ms 容纳 3 包块全回填";
+        EXPECT_EQ(e.loss_gap_packets, 0u);
+        EXPECT_EQ(e.gap_events, 1u);
+        EXPECT_EQ(e.missing_packets, 3u);
+        EXPECT_EQ(e.reordered, 3u);
+    }
+}
+
+// S10-stall 伴随缺口不进 pending：excess_gap → is_loss_gap=false，
+// stall/gap/missing 全即时，flush 前后 loss 账恒 0；回填也不产生负账。
+TEST(JitterEstimatorS10Test, StallAccompaniedGapNeverEntersPending)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet(20.0); // diff=20 > 15 → stall（伴随 5 缺失）
+    const auto gap_seq = f.seq - 1;
+    const auto t_gap = f.arrival_ns;
+    const auto e0 = est.estimates();
+    EXPECT_EQ(e0.stall_events, 1u) << "stall 即时（不延迟）";
+    EXPECT_EQ(e0.gap_events, 1u);
+    EXPECT_EQ(e0.missing_packets, 5u);
+    EXPECT_EQ(e0.loss_gap_events, 0u);
+    for (std::uint64_t k = 0; k < 5; ++k) {
+        est.observe(gap_seq - 5 + k, 0, kSsrcA, t_gap + 5'000'000 * (k + 1));
+    }
+    f.flush_pending_loss();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 0u) << "stall 缺口本就不在 loss 账，回填无影响";
+    EXPECT_EQ(e.loss_gap_packets, 0u);
+    EXPECT_EQ(e.stall_events, 1u);
+}
+
+// S10-reset 清 pending：未承诺缺口在 reset 后不得幽灵承诺（新流不背旧账）。
+TEST(JitterEstimatorS10Test, ResetClearsPendingGaps)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(5);
+    f.packet(); // pending 未承诺
+    est.reset();
+    Feeder2ms g { est };
+    for (int i = 0; i < 40; ++i) {
+        g.packet(); // 80ms > 50ms：若 pending 残留会在此窗口内幽灵承诺
+    }
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 0u);
+    EXPECT_EQ(e.loss_gap_packets, 0u);
+    EXPECT_EQ(e.gap_events, 0u);
+}
+
+// S10-分账随承诺落账：delay 事件部分回填 → 承诺只进 delay 分账，和=总账。
+TEST(JitterEstimatorS10Test, SubAccountsCommitWithClassAfterPartialBackfill)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    f.skip(4);
+    f.packet(8.0); // diff=8 ∈ (2,15] → loss_delay 前提
+    const auto gap_seq = f.seq - 1;
+    const auto t_gap = f.arrival_ns;
+    est.observe(gap_seq - 4, 0, kSsrcA, t_gap + 10'000'000); // 回填 1/4
+    f.flush_pending_loss();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 1u);
+    EXPECT_EQ(e.loss_gap_packets, 3u);
+    EXPECT_EQ(e.loss_delay_events, 1u);
+    EXPECT_EQ(e.loss_delay_packets, 3u) << "分账按承诺时点的 unfilled 落账";
+    EXPECT_EQ(e.loss_pure_events, 0u);
+    EXPECT_EQ(e.loss_early_events, 0u);
+    EXPECT_EQ(e.loss_pure_packets + e.loss_early_packets + e.loss_delay_packets,
+        e.loss_gap_packets);
+}
+
+// S10-存储护栏（非语义窗）：pending 环 32 槽，溢出强制承诺最旧缺口。
+// 构造：到达时间不前进（burst 交付，extra_delay=-4ms 抵消 skip+packet 的 4ms），
+// 缺口 sender 时间每 4ms 产生一个 → 时间窗永不自然到期，第 33 个缺口触发溢出承诺。
+TEST(JitterEstimatorS10Test, PendingRingOverflowForceCommitsOldest)
+{
+    auto est = make_production_estimator(kF2ms);
+    Feeder2ms f { est };
+    for (int i = 0; i < 30; ++i) {
+        f.packet();
+    }
+    for (int i = 0; i < 32; ++i) {
+        f.skip(1);
+        f.packet(-4.0); // arrival 不前进：diff=-4 → early loss 前提
+    }
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "32 槽恰满，无溢出无到期";
+    f.skip(1);
+    f.packet(-4.0); // 第 33 个缺口 → 溢出强制承诺最旧
+    EXPECT_EQ(est.estimates().loss_gap_events, 1u);
+    EXPECT_EQ(est.estimates().loss_gap_packets, 1u);
+    EXPECT_EQ(est.estimates().loss_early_events, 1u);
+    f.flush_pending_loss();
+    const auto e = est.estimates();
+    EXPECT_EQ(e.loss_gap_events, 33u) << "其余 32 个到期全承诺";
+    EXPECT_EQ(e.loss_gap_packets, 33u);
+    EXPECT_EQ(e.loss_early_packets, 33u);
+    EXPECT_EQ(e.gap_events, 33u);
 }

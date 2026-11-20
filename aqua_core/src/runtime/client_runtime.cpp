@@ -892,10 +892,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             }
             // 动态目标水位：跟随实测抖动，只改设定值，不动播放头。
             // P2pre-3：末四项播放侧反馈 observe-only（只记录+诊断，不进 T）。
+            // P2 A2 §3.3：loss_events 接 loss_gap_events（S10 回填后已剔瞬态乱序），
+            // 不再接 gap_events（全量含乱序，会污染 controller clean 窗）。loss_events
+            // 唯一用途 = clean_window（loss_clean），不驱动 T。tracker->publish 的
+            // gap_events 是源时钟纯观测/诊断（只进 dsc.loss_events），保持不变。
             if (store != nullptr && adaptive) {
                 store->update_target(
                     audio::PlayoutController::TargetInput { estimates.tail_p99_ms,
-                        estimates.stall_peak_ms, estimates.gap_events,
+                        estimates.stall_peak_ms, estimates.loss_gap_events,
                         estimates.arrival_gap_p99_ms, store->lead_frames(),
                         store->late_deficit(), store->rate_saturated(),
                         store->conceal_loss_slots() },
