@@ -82,8 +82,9 @@ TEST(PlayoutSimHarness, CleanSettlesToFloorWithoutConcealment)
     // Construction mirrors ClientRuntime: nominal 10ms engine -> floor 10 slots,
     // initial target = max(min 11ms->6, floor+1=11) = 11 slots (22ms).
     EXPECT_EQ(run.per_second.front().cur_slots, 11u);
-    // 1Hz floor sync with measured gap_p99=2ms -> floor 5 slots (10ms);
-    // floor-driven fall is -1 slot / 2 evals (10s): 11 -> 5 by ~55s.
+    // 500ms floor sync (production poll_control cadence) with measured
+    // gap_p99=2ms -> floor 5 slots (10ms); floor-driven fall is -1 slot / 2
+    // evals (10s): 11 -> 5 by ~55s.
     EXPECT_EQ(run.at_sec(1).geometric_floor_ms, 10.0);
     EXPECT_EQ(run.at_sec(30).cur_slots, 8u);
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u);

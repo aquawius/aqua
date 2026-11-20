@@ -1,11 +1,21 @@
-// P2 WP-1 PRE-B GOLDEN BASELINE (TEST-ONLY, design/p2_control_design.md §4.1/§5.2).
+// P2 PRE-B GOLDEN BASELINE — post-A2 production reference (TEST-ONLY,
+// design/p2_control_design.md §4.1/§5.2/§3.3).
 //
 // Pins the CURRENT (pre-B) slow-climb control dynamics as characterization
-// tests, so the later P2 control WPs (A1/A2/B) have a golden "before" trajectory
-// to diff against. These assertions describe TODAY'S production law and are
-// EXPECTED to be rewritten by WP-B (post-B targets: 0->50ms converge in ~10s,
-// clean fall to floor in 30s). Do NOT "fix" the production law to make the
-// post-B targets pass here — that is WP-B's job, gated on this baseline.
+// tests, so WP-B has a golden "before" trajectory to diff against. These
+// assertions describe TODAY'S production control law and are EXPECTED to be
+// rewritten by WP-B (post-B targets: 0->50ms converge in ~10s, clean fall to
+// floor in 30s). Do NOT "fix" the production law to make the post-B targets
+// pass here — that is WP-B's job, gated on this baseline.
+//
+// Reference caliber (B 前置, design §6 open item 5 + §3.3): every golden run
+// uses the POST-A2 production wiring via post_a2() — TargetInput.loss_events =
+// estimates.loss_gap_events (S10-aware) with zero accounting hook delay — and
+// the harness floor sync runs at the production 500ms poll_control cadence.
+// The control law itself is still PRE-B (slow +1 slot/10s climb, slow fall).
+// This is the post-A2 pre-B reference WP-B flips against; the harness DEFAULT
+// wiring stays pre-A2 (loss_events_from_loss_gap=false) for the legacy S10
+// hook leg / PlayoutSimPostA2 controls, which are NOT routed through post_a2().
 //
 // Real-machine direction anchors (design/adaptive_latency_baseline.md §9):
 //   C: arr2spk 30->40ms, target +1 slot/10s, 120s not converged;
@@ -35,10 +45,11 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
         }
         const auto& x = run.at_sec(s);
         std::printf("[sim t=%3zus] cur=%2u slots (%4.1fms) desired=%2u (%4.1fms) "
-                    "tail=%5.1f stall=%5.1f gap99=%4.1f lead=%5.1fms bl=%5.1fms "
-                    "late=%llu fill=%llu drop=%llu\n",
+                    "tail=%5.1f stall=%5.1f gap99=%4.1f floor=%4.1f dfloor=%4.1f "
+                    "lead=%5.1fms bl=%5.1fms late=%llu fill=%llu drop=%llu\n",
             s, x.cur_slots, x.cur_ms, x.desired_slots, x.desired_ms,
             x.tail_p99_ms, x.stall_peak_ms, x.arrival_gap_p99_ms,
+            x.geometric_floor_ms, x.drift_floor_ms,
             x.lead_ms, x.bl_ewma_ms,
             static_cast<unsigned long long>(x.late_rejects),
             static_cast<unsigned long long>(x.fill_slots),
@@ -46,11 +57,25 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
     }
 }
 
+// Post-A2 production wiring for the pre-B golden reference (design §3.3).
+// loss_events = estimates.loss_gap_events (S10-aware: in-window reorder
+// backfill cancels transient gaps) with ZERO accounting hook delay — the
+// max(50ms, 3*ptime) backfill window already lives INSIDE the production
+// estimator, so a nonzero s10_accounting_delay_ms would double-delay the
+// loss accounting. The control law stays PRE-B; only the estimator wiring is
+// aligned to production (the 500ms floor cadence is aligned harness-wide).
+HarnessConfig post_a2(HarnessConfig cfg)
+{
+    cfg.loss_events_from_loss_gap = true; // §3.3 production wiring
+    cfg.s10_accounting_delay_ms = 0.0; // S10 window is inside the estimator
+    return cfg;
+}
+
 // The golden stimulus: 60s clean warmup (T settles 11 -> 5 slots), then 120s
 // of per-packet U[0,50]ms delay jitter (proxy "set down delay 0 50").
 TEST(PlayoutSimPreBGolden, DelayStepSlowClimbNotConvergedAt120s)
 {
-    const auto run = ClosedLoopHarness(delay_step_scenario(60.0, 120.0)).run();
+    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 180u);
     dump_checkpoints(run, { 1, 30, 60, 70, 90, 120, 150, 180 });
 
@@ -86,7 +111,8 @@ TEST(PlayoutSimPreBGolden, DelayStepSlowClimbNotConvergedAt120s)
 
 TEST(PlayoutSimPreBGolden, RiseCadenceIsExactlyOneSlotPerTwoEvals)
 {
-    const auto run = ClosedLoopHarness(delay_step_scenario(60.0, 120.0)).run();
+    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
+    dump_checkpoints(run, { 60, 70, 90, 120, 150, 180 });
     // Collect eval indices where cur actually rose.
     std::vector<std::size_t> rises;
     for (std::size_t i = 1; i < run.evals.size(); ++i) {
@@ -111,7 +137,8 @@ TEST(PlayoutSimPreBGolden, RiseCadenceIsExactlyOneSlotPerTwoEvals)
 
 TEST(PlayoutSimPreBGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
 {
-    const auto run = ClosedLoopHarness(delay_step_scenario(60.0, 120.0)).run();
+    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
+    dump_checkpoints(run, { 60, 120, 180 });
     const auto& before = run.at_sec(60);
     const auto& after = run.at_sec(180);
     // Real C direction: arr2spk (lead/BL) grows with T, 30->40ms class motion.
@@ -134,10 +161,11 @@ TEST(PlayoutSimPreBGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
 // bucket flip at the tail quantile cannot change the +1/10s climb dynamics).
 TEST(PlayoutSimPreBGolden, NoiseOnDoesNotChangeSlowClimb)
 {
-    auto cfg = delay_step_scenario(60.0, 120.0);
+    auto cfg = post_a2(delay_step_scenario(60.0, 120.0));
     cfg.noise.enabled = true;
     const auto run = ClosedLoopHarness(cfg).run();
     ASSERT_EQ(run.per_second.size(), 180u);
+    dump_checkpoints(run, { 60, 90, 120, 180 });
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u);
     EXPECT_GE(run.at_sec(180).cur_slots, 15u);
     EXPECT_LE(run.at_sec(180).cur_slots, 17u);
@@ -153,7 +181,7 @@ TEST(PlayoutSimPreBGolden, NoiseOnDoesNotChangeSlowClimb)
 // post-B (§5.2) must be at floor +/-1 within 30s — this assertion flips then.
 TEST(PlayoutSimPreBGolden, RecoveryFallIsSlowNotThirtySeconds)
 {
-    const auto run = ClosedLoopHarness(delay_step_scenario(60.0, 120.0, 120.0)).run();
+    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
     dump_checkpoints(run, { 180, 190, 210, 240, 270, 300 });
     const auto& peak = run.at_sec(180);
@@ -182,7 +210,7 @@ TEST(PlayoutSimPreBGolden, RecoveryFallIsSlowNotThirtySeconds)
 // ratchet up on loss alone. Characterizes the current loss/delay decoupling.
 TEST(PlayoutSimPreBGolden, BurstLossConcealsWithoutTargetRatchet)
 {
-    const auto run = ClosedLoopHarness(burst_loss_scenario(60.0, 60.0, 10, 5000)).run();
+    const auto run = ClosedLoopHarness(post_a2(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
     ASSERT_EQ(run.per_second.size(), 120u);
     dump_checkpoints(run, { 60, 70, 90, 120 });
     // 6 bursts x 10 packets = 60 lost, each burst one gap event.
@@ -218,13 +246,14 @@ TEST(PlayoutSimPreBGolden, BurstLossConcealsWithoutTargetRatchet)
 // full gap account (§9: gap_events/missing_packets unchanged), but the
 // deferred loss account now cancels every in-window backfill (~6ms << 50ms)
 // -> loss_gap_events/packets stay 0. Playback loses nothing and T does not
-// ratchet. The harness default wiring (loss_events = gap_events) is kept for
-// golden-baseline continuity, so the fed counter and the whole trajectory
-// remain bit-identical to pre-A2; the §3.3 production wiring is covered by
-// PlayoutSimS10Hook/PlayoutSimPostA2.
+// ratchet. This golden now runs the POST-A2 §3.3 production wiring (post_a2:
+// loss_events = loss_gap_events = 0), so the fed loss counter is 0 rather than
+// the polluted gap_events. The T trajectory is unchanged: loss_events only
+// gates the drift-floor clean window, already pinned at its 400ppm minimum
+// (10ms) in this zero-stall run, so loss_clean true-vs-false moves nothing.
 TEST(PlayoutSimPreBGolden, ReorderBackfillsLossAccountingButNotPlayback)
 {
-    const auto run = ClosedLoopHarness(reorder_scenario(60.0, 60.0, 7, 6.0)).run();
+    const auto run = ClosedLoopHarness(post_a2(reorder_scenario(60.0, 60.0, 7, 6.0))).run();
     ASSERT_EQ(run.per_second.size(), 120u);
     dump_checkpoints(run, { 60, 90, 120 });
     EXPECT_EQ(run.packets_lost, 0u);
@@ -238,8 +267,12 @@ TEST(PlayoutSimPreBGolden, ReorderBackfillsLossAccountingButNotPlayback)
     EXPECT_EQ(run.final.loss_gap_events, 0u);
     EXPECT_EQ(run.final.loss_gap_packets, 0u);
     EXPECT_EQ(run.final.stall_events, 0u);
-    // Default (pre-A2) wiring still feeds gap_events: bit-identical baseline.
-    EXPECT_EQ(run.final.loss_events_fed, run.final.gap_events);
+    // Post-A2 §3.3 wiring feeds loss_gap_events (= 0): reorder is not loss.
+    // The fed counter flips from the polluted gap_events (>1000) to 0; the T
+    // trajectory below is unchanged (loss_events only gates the drift-floor
+    // clean window, already at its 400ppm minimum in this zero-stall run).
+    EXPECT_EQ(run.final.loss_events_fed, run.final.loss_gap_events);
+    EXPECT_EQ(run.final.loss_events_fed, 0u);
     // Playback is untouched: every packet lands inside the window, no holes.
     EXPECT_EQ(run.final.missing_slots, 0u);
     EXPECT_EQ(run.final.fill_slots, 0u);

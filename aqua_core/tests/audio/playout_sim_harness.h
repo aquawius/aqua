@@ -45,11 +45,15 @@
 //     the WASAPI minimum-period callback observed on the lab machine) calls
 //     stage.pull(out, now_ns). The stage feeds note_bl_ewma_ms /
 //     note_rate_saturated back into the controller exactly as in production.
-//   * Control-thread emulation: once per virtual second, recompute the
-//     geometric floor from the measured arrival-gap P99 and callback geometry
+//   * Control-thread emulation: every RUNTIME_CONTROL_POLL_INTERVAL (500ms,
+//     the production poll_control cadence, aqua_capi.cpp control_main) recompute
+//     the geometric floor from the measured arrival-gap P99 and callback geometry
 //     (same formula as ClientRuntime::sync_geometric_floor) and publish it via
-//     set_target_floor_ms. Initial floor / initial target mirror the runtime
-//     construction path (nominal 10ms engine, min-target 11ms, cap ratio 2/3).
+//     set_target_floor_ms. The floor grid is DECOUPLED from the 1Hz per-second
+//     snapshot grid (design §6 open item 5: a 1Hz floor would sample the
+//     floor-driven fall dynamics at half the real-machine rate). Initial floor /
+//     initial target mirror the runtime construction path (nominal 10ms engine,
+//     min-target 11ms, cap ratio 2/3).
 //   * Event ordering: arrivals and pulls are merged by virtual time; on an
 //     exact tie the arrival is processed first (deterministic convention).
 //
@@ -81,6 +85,7 @@
 #include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/net/packet_store.h"
 #include "aqua/net/udp/network_frame.h"
+#include "aqua/runtime/runtime_state.h"
 
 #include <algorithm>
 #include <cmath>
@@ -246,7 +251,8 @@ struct SimSnapshot {
 
 struct SimRun {
     // per_second[k] = state just BEFORE relative time (k+1) seconds
-    // (floor synced at the boundary; see drain_before in run()).
+    // (floor synced at the boundary on the 500ms control grid; see
+    // drain_before in run()). Snapshots stay 1Hz regardless of floor cadence.
     std::vector<SimSnapshot> per_second;
     // one entry per real 5s target evaluation (inputs fresh, desired exact).
     std::vector<SimSnapshot> evals;
@@ -415,17 +421,37 @@ public:
         std::size_t ai = 0;
         std::uint64_t next_pull = t0 + pull_period_ns;
         std::uint64_t next_sec = t0 + kNsPerSecond;
+        // Floor sync runs on the PRODUCTION control-thread cadence
+        // (RUNTIME_CONTROL_POLL_INTERVAL = 500ms), decoupled from the 1Hz
+        // snapshot grid (design §6 open item 5). The 500ms grid is aligned
+        // with the 1s grid: every second floor sync coincides with a snapshot.
+        const std::uint64_t floor_period_ns = static_cast<std::uint64_t>(
+            runtime::RUNTIME_CONTROL_POLL_INTERVAL.count()) * kNsPerMs;
+        std::uint64_t next_floor = t0 + floor_period_ns;
         const std::uint64_t end_ns = t0 + duration_ns;
         // Per-second snapshots capture the state JUST BEFORE each boundary
         // (drained before processing the first event at/after the boundary).
         // This keeps the sampled control trajectory invariant to us-level
         // arrival-stamp shifts (#27 noise): a 5s eval landing a few us either
         // side of a whole second must not change which bucket it is seen in.
+        // Both grids drain in virtual-time order before the event; at a whole
+        // second the floor sync runs BEFORE the snapshot, preserving the old
+        // coupled-path boundary semantics (snapshot sees the fresh floor).
         const auto drain_before = [&](std::uint64_t event_ns) {
-            while (next_sec < event_ns && next_sec <= end_ns) {
-                sync_geometric_floor(); // 1Hz control-thread emulation
-                result.per_second.push_back(make_snapshot(next_sec - t0, false));
-                next_sec += kNsPerSecond;
+            for (;;) {
+                const bool floor_due = next_floor < event_ns && next_floor <= end_ns;
+                const bool sec_due = next_sec < event_ns && next_sec <= end_ns;
+                if (!floor_due && !sec_due) {
+                    break;
+                }
+                if (floor_due && (!sec_due || next_floor <= next_sec)) {
+                    sync_geometric_floor(); // 500ms control-thread emulation
+                    next_floor += floor_period_ns;
+                }
+                else {
+                    result.per_second.push_back(make_snapshot(next_sec - t0, false));
+                    next_sec += kNsPerSecond;
+                }
             }
         };
         while (ai < deliveries.size() || next_pull <= end_ns) {
@@ -442,11 +468,9 @@ public:
                 next_pull += pull_period_ns;
             }
         }
-        while (next_sec <= end_ns) {
-            sync_geometric_floor();
-            result.per_second.push_back(make_snapshot(next_sec - t0, false));
-            next_sec += kNsPerSecond;
-        }
+        // Tail drain: end_ns + 1 makes the strict "<" grid conditions cover
+        // every remaining floor/snapshot point at/before end_ns, in time order.
+        drain_before(end_ns + 1);
         result.final = make_snapshot(duration_ns, false);
         result.last_dt_ms = stage_.last_dt_ms();
         result.final_estimates = estimator_->estimates();
