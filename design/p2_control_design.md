@@ -258,7 +258,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 |---|---|---|---|---|
 | 0 | **headroom pre-step** | §2.3 headroom_ms + ptime 矩阵测 | 独立小提交 | **已完成 b526553（复核通过）** |
 | 1.5 | **#27 到达时间戳** | §5.1 asio 早戳机制 + 排队测量 + <0.5ms 降级门 + 表征测 | 独立 mini-design→批准→实现 | **✅ 测量完成→1.5c 降级批准（2026-11-20）；1.5b 取消；生产宏 OFF 已就位；harness 噪声建模随 WP1** |
-| 1 | **仿真 harness** | §5.1 虚拟时钟闭环（StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径）+ 轨迹断言 | test-only | 待派（**#27 口径已定=1.5c 建模 arrival_noise p50≈10µs/p99≈16–22µs/max≈298µs；须复现 C/D 旧慢爬作 B 验收 baseline**） |
+| 1 | **仿真 harness** | §5.1 虚拟时钟闭环（StorePlaybackStage+pull cadence+全窗口+S10 记账延迟+#27 噪声口径）+ 轨迹断言 | test-only | **✅ WP-1 收口（2f9b838，指挥独立审核）**：真实生产类闭环、push 序+TargetInput 八字段逐字镜像 ClientRuntime、零墙钟固定种子逐位确定；pre-B golden baseline 复现 C/D/E 慢爬（+1槽/10s、120s gap=4 未收敛、地板慢降）供 B 翻转；1.5c 噪声模型校准 p50≈10/p99≈20/max≈294µs，clean ON/OFF 轨迹逐位同（1.5c 收口证据随此提交，无空提交）；S10 50ms 记账延迟 hook（仅记账不动播放）。Debug/Release 各 935/935（919+16 新）0 disabled、宏 OFF、flake×3 双配置零失败、零生产改动。**B 验证前置已就绪** |
 | 2 | **A1 六分类** | §3.1 per-consumer 分账（loss_early+timeline）+ 现有门映射 + J/tail 不对称表征 + 表征迁移 | 估计地基 | 待派（v3 批准后） |
 | 3 | **A2 S10 + loss_events 接线** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测 + **§3.3 loss_events 改接 loss_gap_events + clean 窗验收测**（先于/伴随 B） | 估计地基 | 待派 |
 | 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | 待派（v3 批准后） |
