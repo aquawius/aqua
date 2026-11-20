@@ -53,11 +53,12 @@ struct JitterEstimates {
     std::uint64_t late = 0; // 落后窗口之外（太晚，Phase 0 只计数不利用）
     std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与 JB 缺口统计口径独立）
     std::uint64_t missing_packets = 0; // 缺口累计缺失包数
-    // P2pre-1 三分类：纯丢包 burst（seq 缺口 + 无 marker + 超出发送时间轴 ≤ 阈值，
-    // diff≈0）。与 gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含
-    // loss+delay）；observe-only 归因"丢包 vs 延迟"，不进任何控制。
-    std::uint64_t loss_gap_events = 0; // 纯丢包 burst 事件数
-    std::uint64_t loss_gap_packets = 0; // 纯丢包累计缺失包数
+    // 丢包 burst 总数（seq 缺口 + 无 marker + 超出发送时间轴 ≤ 阈值）。与
+    // gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含 loss+delay）。
+    // P2 A1 起为 pure+early+delay 三账之**和**（口径与 P2pre 逐位等价），
+    // 分账见末尾 loss_pure_*/loss_early_*/loss_delay_*。
+    std::uint64_t loss_gap_events = 0; // 丢包 burst 事件总数（pure+early+delay）
+    std::uint64_t loss_gap_packets = 0; // 丢包累计缺失包总数
     // 源虚拟跳变（CaptureTimeline 在断档处 seq+ts 同步跳过）：seq 跳了 N 槽、ts 恰好
     // 跳 N×F、到达间隔与发送间隔一致（diff≈0）。这不是网络丢包/断流，单独计数，
     // 不进 gap_events、不抬 stall 峰值。与丢包不可完全区分（见 observe 注释），
@@ -96,6 +97,19 @@ struct JitterEstimates {
     // tail<0 取抖动项 0 落地板。**0.0 是合法测量值**（干净链路 P99 就是 0），不能当哨兵。
     double tail_p99_ms = -1.0; // 窗内单包偏差的 P99（ms）；<0 = 无尾部观测
     std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = JB_TAIL_WINDOW_PACKETS）
+    // ---- P2 A1 六分类丢包分账（末尾追加，保 ABI；design/p2_control_design.md §3.1/§9）----
+    // loss_gap_* 保留为**总数**（口径与 P2pre 逐位等价：seq_gap>1 && !source_skip
+    // && !excess_gap）。下面三组把它按 diff = arrival_interval − sender_ms 分账
+    // （容差 config::JB_LOSS_TOL_MS，ptime 独立）：pure（|diff|≤tol）/ early
+    // （diff<−tol）/ delay（tol<diff≤stall_threshold 且非 stall）。三者互斥，
+    // 事件/包数之和 = loss_gap_events / loss_gap_packets（stall 检测开启时）。
+    // per-consumer：pure/early 不进 tail/J/arrival；delay 进 tail/J、不进 arrival。
+    std::uint64_t loss_pure_events = 0; // 纯丢包（diff≈0）事件数
+    std::uint64_t loss_pure_packets = 0; // 纯丢包累计缺失包数
+    std::uint64_t loss_early_events = 0; // 丢包恢复包早到（diff<−tol）事件数
+    std::uint64_t loss_early_packets = 0; // 早到丢包累计缺失包数
+    std::uint64_t loss_delay_events = 0; // 丢包伴随亚阈延迟（tol<diff≤阈值）事件数
+    std::uint64_t loss_delay_packets = 0; // 亚阈延迟丢包累计缺失包数
 };
 
 class JitterEstimator {
@@ -233,6 +247,13 @@ private:
     std::atomic<double> last_stall_gap_ms_ { 0.0 };
     std::atomic<double> last_stall_excess_ms_ { 0.0 };
     std::atomic<double> stall_peak_ms_out_ { 0.0 };
+    // P2 A1 六分类丢包分账（末尾追加，保 ABI；strand 内自增，relaxed 范式同上）。
+    std::atomic<std::uint64_t> loss_pure_events_ { 0 };
+    std::atomic<std::uint64_t> loss_pure_packets_ { 0 };
+    std::atomic<std::uint64_t> loss_early_events_ { 0 };
+    std::atomic<std::uint64_t> loss_early_packets_ { 0 };
+    std::atomic<std::uint64_t> loss_delay_events_ { 0 };
+    std::atomic<std::uint64_t> loss_delay_packets_ { 0 };
 };
 
 } // namespace aqua::audio

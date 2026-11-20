@@ -321,6 +321,13 @@ struct ClientDiagnosticsSnapshot {
         // aqua_connect_result_t 里，不在诊断快照里——"我到底在跟谁说话"这个问题
         // 在诊断侧无从回答。空 = 尚未学到（还没收到过对端回包）。
         std::string learned_peer_endpoint; // "ip:port"
+        // ---- P2 A1 六分类丢包分账（末尾追加；C API/JNI/Kotlin/GUI 同步后置 WP）----
+        // estimator 的 loss_gap 总账按 diff 拆三账（和 = loss_gap_events）：
+        // pure（|diff|≤2ms）/ early（diff<−2ms）/ delay（2ms<diff≤stall 阈值）。
+        // delay 进 tail/J 不进 arrival（控制相关净增量）；pure/early 全排除。
+        std::uint64_t estimator_loss_pure_events = 0; // 纯丢包（diff≈0）事件数
+        std::uint64_t estimator_loss_early_events = 0; // 丢包恢复包早到事件数
+        std::uint64_t estimator_loss_delay_events = 0; // 丢包伴随亚阈延迟事件数
     } net_ex;
 
     // ---- 抖动缓冲：第三项序列 + 开关可见性（0 = 没触发 还是 功能没开？）----

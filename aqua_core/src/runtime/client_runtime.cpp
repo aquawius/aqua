@@ -1675,6 +1675,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         ne.estimator_marker_heuristic_only_skips = estimates.marker_heuristic_only_skips;
         ne.estimator_marker_only_skips = estimates.marker_only_skips;
         ne.estimator_base_set = estimates.base_set;
+        // P2 A1 六分类丢包分账（只进诊断，不进控制；总账 loss_gap 口径不变）。
+        ne.estimator_loss_pure_events = estimates.loss_pure_events;
+        ne.estimator_loss_early_events = estimates.loss_early_events;
+        ne.estimator_loss_delay_events = estimates.loss_delay_events;
     }
     snapshot.net.transport = udp_.stats();
     snapshot.net.audio_frames_accepted = udp_.audio_frames_accepted();

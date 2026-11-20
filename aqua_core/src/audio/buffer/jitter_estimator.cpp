@@ -113,6 +113,12 @@ void JitterEstimator::reset() noexcept
     last_stall_gap_ms_.store(0.0, std::memory_order_relaxed);
     last_stall_excess_ms_.store(0.0, std::memory_order_relaxed);
     stall_peak_ms_out_.store(0.0, std::memory_order_relaxed);
+    loss_pure_events_.store(0, std::memory_order_relaxed);
+    loss_pure_packets_.store(0, std::memory_order_relaxed);
+    loss_early_events_.store(0, std::memory_order_relaxed);
+    loss_early_packets_.store(0, std::memory_order_relaxed);
+    loss_delay_events_.store(0, std::memory_order_relaxed);
+    loss_delay_packets_.store(0, std::memory_order_relaxed);
 }
 
 void JitterEstimator::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
@@ -228,7 +234,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     const double sender_ms = static_cast<double>(delta_ts) * 1000.0 / timestamp_rate_hz_;
     const double diff_ms = arrival_interval_ms - sender_ms;
 
-    // 到达间隔变大有三种成因，必须分开（P2pre-1 三分类）：
+    // 到达间隔变大有三种成因，必须分开（P2pre 三分类 → P2 A1 六分类，见下方分账）：
     //   网络断流（stall）：seq 连续（或伴随丢包），ts 只前进一个包周期，只有到达
     //             变晚——超出发送时间轴的量 excess = arrival_interval − sender_ms 超阈；
     //   纯丢包（loss_gap）：seq 缺口、无 marker、发送端时间轴正常前进（diff≈0）——
@@ -264,11 +270,26 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 超出发送时间轴的量（网络延迟的净超出）。严格 >：恰等阈值不触发。
     const double excess_ms = diff_ms;
     const bool excess_gap = stall_threshold_ms_ > 0.0 && excess_ms > stall_threshold_ms_;
-    // 三分类互斥（max 前进包）：seq_gap>1 时 seq_contiguous=false → 无 marker 则
-    // is_timeline_gap=false，loss_gap 与 stall 由 excess_gap 二分；seq_gap==1 的包
-    // is_loss_gap 恒 false，按 excess 落 stall 或 normal。
+    // P2 A1 六分类（design/p2_control_design.md §3.1）：timeline / stall /
+    // pure_loss / loss_early / loss_delay / normal。计算顺序：先 excess_gap/
+    // is_stall，再 loss_delay（其谓词含 !is_stall，避免循环引用）。
+    // seq_gap==1 的包 loss 三类恒 false，按 excess 落 stall 或 normal。
     const bool is_stall = excess_gap && !is_timeline_gap;
+    // loss_gap 保留为**总数**（口径与 P2pre 逐位等价：!excess_gap ⇔ diff≤阈值，
+    // stall 检测开启时）。arrival 门与 loss_gap_* 计数仍用它，不改口径。
     const bool is_loss_gap = seq_gap > 1 && !source_skip && !excess_gap;
+    // loss 三分账共同前提：seq 缺口 + 无 marker。容差 JB_LOSS_TOL_MS 是 ptime
+    // 独立常数（≠ timeline_tolerance，后者 ptime 相关，两者不可混用）。
+    const bool loss_precondition = seq_gap > 1 && !source_skip;
+    const bool is_pure_loss = loss_precondition && std::abs(diff_ms) <= config::JB_LOSS_TOL_MS;
+    const bool is_loss_early = loss_precondition && diff_ms < -config::JB_LOSS_TOL_MS;
+    // 亚阈延迟（丢包伴随的真实延迟）：tol < diff ≤ 阈值 且非 stall。stall 检测
+    // 关闭（阈值≤0）时本类为空（规格谓词 diff≤stall_threshold_ms_ 使然）。
+    const bool is_loss_delay = loss_precondition && diff_ms > config::JB_LOSS_TOL_MS
+        && diff_ms <= stall_threshold_ms_ && !is_stall;
+    // normal = 其余 && !timeline（显式排除第六类）。门映射（§3.1 点 3）：
+    //   J（else of is_stall）收 normal+loss_delay；tail（独立 if）收
+    //   normal+stall+loss_delay；arrival 只 normal；stall_peak 只 stall。
 
     // seq 缺口分流：marker 佐证的源跳变记 timeline_gap（不是网络丢包）;无 marker 记 gap/missing。
     if (seq_gap > 1) {
@@ -291,10 +312,22 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             gap_events_.fetch_add(1, std::memory_order_relaxed);
             missing_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
             // I2：gap/missing 计所有非 marker seq 缺口，独立于 loss/stall 标签——
-            // loss+delay（excess_gap）这里照计且下方同时触发 stall。loss_gap_* 只计纯丢包。
+            // loss+delay（excess_gap）这里照计且下方同时触发 stall。loss_gap_* 只计
+            // 非 stall 丢包（总数），A1 起再按 pure/early/delay 分账（三账互斥，
+            // 和 = loss_gap_*；分账不改变总账口径）。
             if (is_loss_gap) {
                 loss_gap_events_.fetch_add(1, std::memory_order_relaxed);
                 loss_gap_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+                if (is_pure_loss) {
+                    loss_pure_events_.fetch_add(1, std::memory_order_relaxed);
+                    loss_pure_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+                } else if (is_loss_early) {
+                    loss_early_events_.fetch_add(1, std::memory_order_relaxed);
+                    loss_early_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+                } else if (is_loss_delay) {
+                    loss_delay_events_.fetch_add(1, std::memory_order_relaxed);
+                    loss_delay_packets_.fetch_add(seq_gap - 1, std::memory_order_relaxed);
+                }
             }
             // 无 marker 但影子启发式会判源跳变 = 可能的 marker 丢失回归信号（A/B 重点）。
             if (proportional_jump) {
@@ -343,8 +376,11 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
             stall_events_.load(std::memory_order_relaxed), seq, jitter_ms_);
 #endif
-    } else if (!is_timeline_gap && !is_loss_gap) {
-        // RFC 3550 A.8：J += (|D| - J) / 16。stall/纯丢包样本不入统计。
+    } else if (!is_timeline_gap && !is_pure_loss && !is_loss_early) {
+        // RFC 3550 A.8：J += (|D| - J) / 16。**必须留在 else of is_stall 结构里**
+        // （A1 回归红线）：排除表达式与 tail 相同，但 else 结构额外排除 stall——
+        // J 收 normal+loss_delay，不含 stall；重构成独立 if 会误吸 stall。
+        // pure_loss（|diff|≈0 稀释均值）/loss_early（负 diff 非真实抖动）不入统计。
         const double abs_d = diff_ms >= 0.0 ? diff_ms : -diff_ms;
         jitter_ms_ += (abs_d - jitter_ms_) * kRfc3550Gain;
         jitter_ms_out_.store(jitter_ms_, std::memory_order_relaxed);
@@ -408,8 +444,10 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // margin 只需覆盖网络抖动）。只进走到这里的包（按序 + 时间轴有效；
     // 乱序/迟到/重置包提前 return）。stall 包也进——它的 |D| 是合法尾部样本，
     // 只是密度不到 1% 时 P99 看不见（由 stall_peak 项负责它），分工明确。
-    // 源暂停与纯丢包不进：那不是网络延迟样本，|D|≈0 会毫无意义地稀释尾部窗口。
-    if (!is_timeline_gap && !is_loss_gap) {
+    // 源暂停与 pure_loss/loss_early 不进：那不是网络延迟样本，|D|≈0/负 diff 会
+    // 毫无意义地稀释尾部窗口。loss_delay（丢包伴随的真实亚阈延迟）A1 起进 tail
+    // ——这是控制相关净增量（tail_p99 → desired，design §3.1 指挥增加(c)）。
+    if (!is_timeline_gap && !is_pure_loss && !is_loss_early) {
         double dev_ms = diff_ms >= 0.0 ? diff_ms : -diff_ms;
         if (!(dev_ms >= 0.0)) {
             dev_ms = 0.0; // NaN 防御，不应发生
@@ -539,6 +577,12 @@ JitterEstimates JitterEstimator::estimates() const noexcept
     out.tail_p99_ms = tail_p99_ms_out_.load(std::memory_order_relaxed);
     out.tail_samples = tail_samples_out_.load(std::memory_order_relaxed);
     out.arrival_gap_p99_ms = arrival_gap_p99_ms_out_.load(std::memory_order_relaxed);
+    out.loss_pure_events = loss_pure_events_.load(std::memory_order_relaxed);
+    out.loss_pure_packets = loss_pure_packets_.load(std::memory_order_relaxed);
+    out.loss_early_events = loss_early_events_.load(std::memory_order_relaxed);
+    out.loss_early_packets = loss_early_packets_.load(std::memory_order_relaxed);
+    out.loss_delay_events = loss_delay_events_.load(std::memory_order_relaxed);
+    out.loss_delay_packets = loss_delay_packets_.load(std::memory_order_relaxed);
     return out;
 }
 

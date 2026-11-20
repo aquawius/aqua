@@ -361,6 +361,13 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("anoise_max_us", am.arrival_noise.max_us, 1)
         .field("anoise_n", am.arrival_noise.count);
 #endif
+    // P2 A1 六分类丢包分账（末尾追加，不改既有字段顺序）：lpure = 纯丢包
+    // （|diff|≤2ms）；learly = 丢包恢复包早到（diff<−2ms）；ldelay = 丢包伴随
+    // 亚阈延迟（2ms<diff≤stall 阈值，进 tail/J 不进 arrival）。三账之和 =
+    // estimator loss_gap 总账（est_gap 是全量非 marker 缺口，含 stall 伴随丢包）。
+    b.rate("est_lpure", net_est_lpure_, s.net_ex.estimator_loss_pure_events)
+        .rate("est_learly", net_est_learly_, s.net_ex.estimator_loss_early_events)
+        .rate("est_ldelay", net_est_ldelay_, s.net_ex.estimator_loss_delay_events);
     return b.str();
 }
 
