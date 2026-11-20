@@ -79,14 +79,18 @@ TEST(PlayoutSimHarness, CleanSettlesToFloorWithoutConcealment)
     EXPECT_EQ(run.packets_delivered, 30000u);
     EXPECT_EQ(run.packets_lost, 0u);
 
-    // Construction mirrors ClientRuntime: nominal 10ms engine -> floor 10 slots,
-    // initial target = max(min 11ms->6, floor+1=11) = 11 slots (22ms).
-    EXPECT_EQ(run.per_second.front().cur_slots, 11u);
-    // 500ms floor sync (production poll_control cadence) with measured
-    // gap_p99=2ms -> floor 5 slots (10ms); floor-driven fall is -1 slot / 2
-    // evals (10s): 11 -> 5 by ~55s.
+    // Construction mirrors ClientRuntime: nominal 10ms engine -> initial floor
+    // 10 slots (20ms), initial target = max(min 11ms->6, floor+1=11) = 11 slots (22ms).
+    // POST-B (§4.2 floor-driven fast fall, 20ms/eval cap, frames-exact): the first
+    // eval immediately closes the 1-slot gap to the initial 20ms floor (11 -> 10);
+    // the 500ms floor sync (gap_p99=2ms -> floor 5 slots/10ms) then lets the next
+    // eval close the remaining 10ms gap in ONE beat (10ms <= 20ms cap) -> settled at
+    // the floor by ~5-10s. Pre-B was -1 slot/10s (8 at 30s, 5 at ~55s); the clean
+    // fall is now fast but still bounded (<=20ms/beat) and concealment-free.
+    EXPECT_EQ(run.per_second.front().cur_slots, 10u);
     EXPECT_EQ(run.at_sec(1).geometric_floor_ms, 10.0);
-    EXPECT_EQ(run.at_sec(30).cur_slots, 8u);
+    EXPECT_EQ(run.at_sec(10).cur_slots, 5u);
+    EXPECT_EQ(run.at_sec(30).cur_slots, 5u);
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u);
     EXPECT_EQ(run.final.cur_ms, 10.0);
     // Clean link: no concealment, no holes, no drops, no reanchors, ever.

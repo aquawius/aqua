@@ -465,6 +465,20 @@ public:
     {
         return drift_floor_ms_.load(std::memory_order_relaxed);
     }
+    // P2 WP-B (§2.1/§4.1): u64 control state single truth = frames. target_packets()
+    // is the DERIVED slot view ceil(current_target_frames_/F) published to the audio
+    // read path (signatures unchanged). u16 frozen path keeps current_target_frames_
+    // unused (slot state stays the truth). Exposed for frames-exact characterization
+    // tests (push-strand exclusive write; read here on the same strand / after run).
+    [[nodiscard]] std::uint64_t target_frames() const noexcept { return current_target_frames_; }
+    // P2 WP-B (§4.1 pt7 / §8 item 3): independent attack-bought reserve (ms), decays
+    // to 0 over a 30s clean window (linear, independent decay votes). push strand
+    // publishes the derived ms each eval; diag/test cross-read via relaxed atomic
+    // (same pattern as drift_floor_ms_). u16 frozen path恒 0.
+    [[nodiscard]] double target_reserve_ms() const noexcept
+    {
+        return target_reserve_ms_.load(std::memory_order_relaxed);
+    }
     // P2pre-3 observe-only 快照访问器（诊断/测试读，值不进任何控制决策）。
     // obs_lead_frames_ 是 push strand 封闭 plain（不单独发布到 po——po.lead_ms 已直读
     // lead_frames()），仅同 strand（update_target/测试）读；其余三个诊断线程跨读 →
@@ -743,6 +757,13 @@ private:
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     std::atomic<std::uint32_t> current_target_packets_ { 0 };
+    // P2 WP-B (§2.1): u64 control state single truth = frames (push-strand exclusive
+    // write, plain). current_target_packets_ becomes the DERIVED published slot view
+    // ceil(current_target_frames_/F) for the audio read path / diag (unchanged
+    // signatures). u16 frozen path never reads/writes this (slot state stays truth).
+    // 0 = unseeded; update_target re-seeds from the published slot view on first u64
+    // eval and whenever the two diverge (forced-T hook release / reset self-heal).
+    std::uint64_t current_target_frames_ = 0;
     // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
     // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
     std::atomic<double> target_floor_ms_ { 0.0 };
@@ -781,6 +802,16 @@ private:
     bool drift_floor_converged_ = false;
     // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；P1 C7 后 loss 不再快攻）。
     std::uint64_t target_eval_loss_events_ = 0;
+    // P2 WP-B (§4.1 pt7 / §8 item 3): independent reserve state (push-strand exclusive).
+    // base = cushion bought by the last fast attack above the then-floor (frames);
+    // decays linearly to 0 over target_reserve_decay_ms of CLEAN window via an
+    // INDEPENDENT vote counter (NOT drift_floor_clean_votes_ — shares the clean
+    // predicate loss_clean && stall_clean && state_clean only). Non-clean resets the
+    // votes (reserve held at base, no decay) -> no permanent ratchet: sustained 30s
+    // clean drives reserve to 0 and T back to the floor. ms view published atomically.
+    std::uint64_t target_reserve_base_frames_ = 0;
+    std::uint32_t target_reserve_clean_votes_ = 0;
+    std::atomic<double> target_reserve_ms_ { 0.0 };
     // P2pre-3 observe-only 快照（update_target 写，止步于诊断，不进任何控制决策）。
     // obs_lead_frames_ push strand 封闭 plain（不发布到 po）；其余三个诊断线程跨读
     // → atomic relaxed（P1-2）。

@@ -166,6 +166,25 @@ struct PlayoutPolicyConfig {
     double drift_cold_bound = 0.0004;
     // 地板余量（ms）：drift_floor = drift_used×TC_floor + packet + capture_block + margin。
     double drift_floor_margin_ms = 2.0;
+    // ---- P2 WP-B control dynamics (design/p2_control_design.md §4.1/§4.2/§8 item 3) ----
+    // Time-layer policy constants (ms / ms-per-s), ptime-decoupled. The u64 control
+    // state accumulates in FRAMES exactly (§2.1); these ms values are converted to a
+    // per-eval frame step (rate ms * sample_rate / 1000) and never stored as float
+    // control state. u16 frozen path ignores all three (pure P, +1 slot / votes).
+    // Fast attack rate (§4.1): 5 ms/s -> per 5s eval step cap = 25ms. A 50ms gap
+    // closes in ceil(50/25)=2 evals = 10s, ptime-independent (frames-exact, §5.2).
+    double max_rise_rate_ms_per_s = 5.0;
+    // Fast fall per-eval step cap (§4.2, time not slots): 20ms. Theoretical rate
+    // 10ms/s (50ms/5s) but the 20ms cap binds -> effective 4ms/s headline. Anti-
+    // sawtooth: 2ms ptime would otherwise drop 25 slots in one beat (audible).
+    double max_fall_step_ms = 20.0;
+    // Independent reserve decay window (§4.1 pt7 / §8 item 3): the cushion bought
+    // by fast attack decays to 0 over 30s of CLEAN window (6 consecutive 5s evals),
+    // linearly. Independent decay votes (NOT drift_floor_clean_votes_); shares the
+    // clean predicate only. No permanent ratchet: sustained 30s clean -> reserve 0.
+    // Milliseconds (30s = 30000ms); the controller derives the decay vote count as
+    // round(target_reserve_decay_ms / 5000ms eval period) = 6.
+    double target_reserve_decay_ms = 30000.0;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
     // 跨过 56 ms，固定值等于没有冷却。EWMA 未建立（第一拍）时退回固定下限。

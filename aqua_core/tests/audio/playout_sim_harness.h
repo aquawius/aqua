@@ -217,6 +217,9 @@ struct SimSnapshot {
     double arrival_gap_p99_ms = -1.0;
     double drift_floor_ms = 0.0;
     double geometric_floor_ms = 0.0;
+    // P2 WP-B (§4.1 pt7): independent attack-bought reserve cushion (ms), decays
+    // to 0 over a 30s clean window. Published by the controller (u64 path only).
+    double reserve_ms = 0.0;
     // actual buffer / rate loop (StorePlaybackStage + controller published)
     std::uint64_t lead_frames = 0;
     double lead_ms = 0.0;
@@ -606,6 +609,7 @@ private:
         s.arrival_gap_p99_ms = last_est_.arrival_gap_p99_ms;
         s.drift_floor_ms = controller_->drift_floor_ms();
         s.geometric_floor_ms = geometric_floor_ms_;
+        s.reserve_ms = controller_->target_reserve_ms();
         s.lead_frames = controller_->lead_frames();
         s.lead_ms = static_cast<double>(s.lead_frames) * 1000.0
             / static_cast<double>(config_.sample_rate);

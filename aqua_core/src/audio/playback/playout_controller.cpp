@@ -559,6 +559,11 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
     double effective_floor_ms = geometric_floor_ms;
+    // P2 WP-B (§4.1/§4.3): clean-window predicate shared by the drift-floor tier gate
+    // AND the independent reserve decay (separate vote counters). Captured here BEFORE
+    // target_eval_loss_events_ is rewritten below (loss_clean compares against the
+    // PREVIOUS eval's loss baseline). u16 frozen path leaves it false (no reserve).
+    bool clean_window = false;
     if (has_u64_media()) {
         const auto& cfg = policy_.config();
         const auto sc = source_clock_ != nullptr ? source_clock_->snapshot() : SourceClockSnapshot { };
@@ -567,6 +572,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         const bool loss_clean = input.loss_events == target_eval_loss_events_;
         const bool stall_clean = input.stall_peak_ms <= 0.0;
         const bool state_clean = state() != PlayoutState::Starved;
+        clean_window = loss_clean && stall_clean && state_clean;
         // 降档门控：保守档→收敛档须连续 6 次干净评估（30s）且 drift_valid；任一不满足即
         // 清零弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不等于"误差 ≤0.04%"。
         if (drift_valid && loss_clean && stall_clean && state_clean) {
@@ -619,80 +625,219 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
 
 
-    // 涨跌节奏分开：抖动是突发的（连续 2 次评估 ≈10 s 就 +1 槽），
-    // 恢复是渐进的（连续 6 次 ≈30 s 才 -1 槽）——避免 target 追着抖动来回摆。
-    // 每次仍最多 1 槽。
-    // P1.2f：地板驱动的下降（desired 钉在地板）走 2 票/10 s 快通道——地板是安全下界，
-    // 向它回落不会抽空，慢放只会让 T 卡在高位（起步种子 ~22ms 落不下来）。抖动驱动的
-    // 下降（desired 仍在地板之上）保持 6 票/30 s 慢放，保留 anti-sawtooth。仅 u64；
-    // u16 纯 P 冻结，恒 6 票（fall_threshold 不受地板通道影响）。
+    // P2 WP-B (§2.1/§4.1/§4.2): u64 control state single truth = FRAMES. Rise/fall
+    // steps come from the ms gap -> frames exact accumulation (no per-beat whole-slot
+    // quantization); the published slot view ceil(frames/F) feeds the unchanged audio
+    // read path. Fast attack 5ms/s (25ms/eval cap), floor-driven fast fall 20ms/eval
+    // cap (effective 4ms/s), independent reserve decays over a 30s clean window.
+    // u16 frozen path (§2.1) keeps slot state + pure P (+1 slot, 2-vote rise / 6-vote
+    // fall, cap-2, no floor channel) BIT-EXACT in the else branch.
     const auto current = current_target_packets_.load(std::memory_order_relaxed);
     const auto floor_slots = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
     const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
     const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    // 纯观测：本轮评估的决策结果。rise/fall=本轮实际 ±1 槽；wait-*=票未到阈值、
-    // T 原地不动；hold=desired==current（原本静默清票的分支）。只喂日志，不参与控制。
+    // Pure observation: this eval's decision. rise/fall = an actual change this beat;
+    // wait-* = votes below threshold / reserve hold, T unchanged; hold = desired==cur.
     const char* eval_decision = "hold";
 #endif
-    if (desired > current) {
-        target_fall_votes_ = 0;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-        eval_decision = "wait-rise";
-#endif
-        if (++target_rise_votes_ >= 2) {
-            target_rise_votes_ = 0;
-            // C8 安全网（仅 u64）：desired 钳制后必有 current < desired ≤ T_max，
-            // 此钳制纯防御；u16 冻结路径保持 current+1。
-            const auto risen = has_u64_media()
-                ? std::min(current + 1, max_target_slots())
-                : current + 1;
-            current_target_packets_.store(risen, std::memory_order_relaxed);
+    if (has_u64_media()) {
+        const auto& cfg = policy_.config();
+        const std::uint64_t F = frame_count_;
+        const double rate = static_cast<double>(sample_rate_);
+        const auto ceil_div = [](std::uint64_t a, std::uint64_t b) -> std::uint64_t {
+            return b != 0 ? (a + b - 1) / b : 0ull;
+        };
+        // Re-seed frames from the published slot view when unseeded or diverged
+        // (first u64 eval / forced-T hook release / reset). The forced hook early-
+        // returns above WITHOUT touching frames, so this self-heals on release and
+        // keeps the hook semantics intact. Steady state: ceil(frames/F)==published.
+        if (current_target_frames_ == 0
+            || ceil_div(current_target_frames_, F) != static_cast<std::uint64_t>(current)) {
+            current_target_frames_ = static_cast<std::uint64_t>(current) * F;
+        }
+        const std::uint64_t cur_frames = current_target_frames_;
+        const std::uint64_t desired_frames = static_cast<std::uint64_t>(desired) * F;
+        const std::uint64_t floor_frames = static_cast<std::uint64_t>(floor_slots) * F;
+        const std::uint64_t max_frames = static_cast<std::uint64_t>(max_target_slots()) * F;
+        // Independent reserve decay (§4.1 pt7 / §8 item 3): linear to 0 over the clean
+        // window. Shares the clean PREDICATE, NOT drift_floor_clean_votes_. Non-clean
+        // resets the votes (reserve held at base) -> sustained 30s clean drives it to 0.
+        const auto reserve_evals = std::max(1u, static_cast<std::uint32_t>(
+            std::llround(cfg.target_reserve_decay_ms / 5000.0)));
+        if (clean_window) {
+            if (target_reserve_clean_votes_ < reserve_evals) {
+                ++target_reserve_clean_votes_;
+            }
+        }
+        else {
+            target_reserve_clean_votes_ = 0;
+        }
+        const std::uint64_t reserve_frames = target_reserve_base_frames_
+            * (reserve_evals - target_reserve_clean_votes_) / reserve_evals;
+        target_reserve_ms_.store(rate > 0.0
+                ? static_cast<double>(reserve_frames) * 1000.0 / rate : 0.0,
+            std::memory_order_relaxed);
+        // Per-eval frame step caps from the ms policy constants (ptime-decoupled):
+        // rise 5ms/s * 5s = 25ms; fall 20ms cap (effective 4ms/s, §4.2 headline).
+        const std::uint64_t rise_step_cap = static_cast<std::uint64_t>(
+            cfg.max_rise_rate_ms_per_s * 5.0 * rate / 1000.0);
+        const std::uint64_t fall_step_cap = static_cast<std::uint64_t>(
+            cfg.max_fall_step_ms * rate / 1000.0);
+        if (desired_frames > cur_frames) {
+            // Fast attack (§4.1): trigger = desired>current gap (incl floor/block alone).
+            // loss_events NEVER drives rise (only gates clean_window above) — C7 red line.
+            target_fall_votes_ = 0;
+            const std::uint64_t gap = desired_frames - cur_frames;
+            const std::uint64_t step = std::min(gap, rise_step_cap);
+            const std::uint64_t risen = std::min(cur_frames + step, max_frames); // C8 clamp
+            current_target_frames_ = risen;
+            // Record the cushion bought above the then-floor; restart its clean decay.
+            target_reserve_base_frames_ = risen > floor_frames ? risen - floor_frames : 0;
+            target_reserve_clean_votes_ = 0;
+            const auto risen_slots = static_cast<std::uint32_t>(ceil_div(risen, F));
+            current_target_packets_.store(risen_slots, std::memory_order_relaxed);
             ++target_changes_;
 #if AQUA_CLIENT_RT_DEBUG_LOG
             eval_decision = "rise";
             log_debug_fmt(
-                "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
-                "floor={:.1f}ms)",
-                current, risen, desired, input.tail_p99_ms, input.stall_peak_ms,
-                effective_floor_ms);
+                "playout target rise: {} -> {} slots ({} -> {} frames, desired={} tail={:.2f}ms "
+                "stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms)",
+                current, risen_slots, cur_frames, risen, desired, input.tail_p99_ms,
+                input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
 #endif
         }
-    }
-    else if (desired < current) {
-        target_rise_votes_ = 0;
+        else if (desired_frames < cur_frames) {
+            target_rise_votes_ = 0;
+            // §4.3 clean-gated fall: descent only on clean evidence (loss_clean &&
+            // stall_clean && state_clean). No clean window -> hold T (no fall), even
+            // when reserve base is 0 (e.g. a high initial seed during a loss burst).
+            if (!clean_window) {
+                target_fall_votes_ = 0;
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        eval_decision = "wait-fall";
+                eval_decision = "wait-fall";
 #endif
-        if (++target_fall_votes_ >= fall_threshold) {
+            }
+            else {
+                // Fall target = max(desired, floor+reserve): the reserve holds the bought
+                // cushion during the clean window and decays to the floor over 30s (§4.1).
+                const std::uint64_t fall_target = std::max(desired_frames, floor_frames + reserve_frames);
+                if (cur_frames > fall_target) {
+                    if (floor_driven_fall) {
+                        // Floor-driven fast fall (§4.2): step=min(gap, 20ms cap), frames
+                        // exact. Clean-gated: reserve only decays / fall proceeds on clean
+                        // evidence (clean_window false -> reserve held at base above).
+                        const std::uint64_t gap = cur_frames - fall_target;
+                        const std::uint64_t step = std::min(gap, fall_step_cap);
+                        const std::uint64_t fallen = cur_frames - step;
+                        current_target_frames_ = fallen;
+                        const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
+                        current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
+                        ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                        eval_decision = "fall";
+                        log_debug_fmt(
+                            "playout target fall: {} -> {} slots ({} -> {} frames, desired={} "
+                            "tail={:.2f}ms stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms floor_driven=1)",
+                            current, fallen_slots, cur_frames, fallen, desired, input.tail_p99_ms,
+                            input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
+#endif
+                    }
+                    else {
+                        // Jitter-driven fall keeps the anti-sawtooth slow release (§4.2):
+                        // 6 votes / 30s, -1 slot (F frames), never below fall_target.
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                        eval_decision = "wait-fall";
+#endif
+                        if (++target_fall_votes_ >= 6) {
+                            target_fall_votes_ = 0;
+                            const std::uint64_t fallen = std::max(cur_frames - F, fall_target);
+                            current_target_frames_ = fallen;
+                            const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
+                            current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
+                            ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                            eval_decision = "fall";
+                            log_debug_fmt(
+                                "playout target fall: {} -> {} slots ({} -> {} frames, desired={} "
+                                "tail={:.2f}ms stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms floor_driven=0)",
+                                current, fallen_slots, cur_frames, fallen, desired, input.tail_p99_ms,
+                                input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
+#endif
+                        }
+                    }
+                }
+                else {
+                    target_fall_votes_ = 0; // at/below fall target (reserve hold): no fall
+                }
+            }
+        }
+        else {
+            target_rise_votes_ = 0;
             target_fall_votes_ = 0;
-            current_target_packets_.store(current - 1, std::memory_order_relaxed);
-            ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            eval_decision = "fall";
-            log_debug_fmt(
-                "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
-                "floor={:.1f}ms floor_driven={})",
-                current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                effective_floor_ms, floor_driven_fall);
-#endif
         }
     }
     else {
-        target_rise_votes_ = 0;
-        target_fall_votes_ = 0;
+        // ---- u16 FROZEN path (§2.1, bit-exact): slot state + pure P, cap-2, ----
+        // ---- 2-vote rise / 6-vote fall, no floor channel, no frames/reserve. ----
+        if (desired > current) {
+            target_fall_votes_ = 0;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            eval_decision = "wait-rise";
+#endif
+            if (++target_rise_votes_ >= 2) {
+                target_rise_votes_ = 0;
+                const auto risen = current + 1;
+                current_target_packets_.store(risen, std::memory_order_relaxed);
+                ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                eval_decision = "rise";
+                log_debug_fmt(
+                    "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
+                    "floor={:.1f}ms)",
+                    current, risen, desired, input.tail_p99_ms, input.stall_peak_ms,
+                    effective_floor_ms);
+#endif
+            }
+        }
+        else if (desired < current) {
+            target_rise_votes_ = 0;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+            eval_decision = "wait-fall";
+#endif
+            if (++target_fall_votes_ >= fall_threshold) {
+                target_fall_votes_ = 0;
+                current_target_packets_.store(current - 1, std::memory_order_relaxed);
+                ++target_changes_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                eval_decision = "fall";
+                log_debug_fmt(
+                    "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
+                    "floor={:.1f}ms floor_driven={})",
+                    current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
+                    effective_floor_ms, floor_driven_fall);
+#endif
+            }
+        }
+        else {
+            target_rise_votes_ = 0;
+            target_fall_votes_ = 0;
+        }
     }
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    // 每次实际评估（5s 门之后）打一行：detector 输入 | 公式中间量 | 票进度与决策。
-    // cur 是本轮评估前的槽数；若 decision=rise/fall，实际变更见上面的 rise/fall 行。
-    // 票计数是本轮结束后的值（发生 ±1 槽时已清 0，靠 decision 区分 rise/fall 与 wait-*）。
+    // One line per real eval (after the 5s gate): detector inputs | formula intermediates
+    // | dual unit display tgt/desired (slots+ms, §2.1/§9) + reserve_ms | votes & decision.
+    // cur is the pre-eval slot count; an actual change is logged on the rise/fall line.
     log_debug_fmt(
         "playout target eval: tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} | "
-        "block={:.2f} floor={:.1f} max={:.1f} target_ms={:.2f} desired={} cur={} | "
+        "block={:.2f} floor={:.1f} max={:.1f} target_ms={:.2f} | "
+        "tgt={}({:.1f}ms) desired={}({:.1f}ms) reserve={:.1f}ms | "
         "rise={}/2 fall={}/{} floor_driven={} decision={}",
         input.tail_p99_ms, input.stall_peak_ms, input.loss_events, input.arrival_gap_p99_ms,
-        block_ms, effective_floor_ms, max_target_ms, target_ms, desired, current,
+        block_ms, effective_floor_ms, max_target_ms, target_ms,
+        current, static_cast<double>(current) * packet_ms(),
+        desired, static_cast<double>(desired) * packet_ms(), target_reserve_ms(),
         target_rise_votes_, target_fall_votes_, fall_threshold, floor_driven_fall,
         eval_decision);
 #endif
@@ -1750,6 +1895,14 @@ void PlayoutController::reset() noexcept
     last_target_eval_ns_ = 0;
     target_rise_votes_ = 0;
     target_fall_votes_ = 0;
+    // P2 WP-B (§2.1/§4.1): frames control state + independent reserve reset with the
+    // session. frames=0 -> next u64 eval re-seeds from the re-seeded published slot
+    // view (default target, no stale-stream cushion). reserve base/votes/ms cleared
+    // so a new stream never inherits the old attack-bought margin (no ratchet).
+    current_target_frames_ = 0;
+    target_reserve_base_frames_ = 0;
+    target_reserve_clean_votes_ = 0;
+    target_reserve_ms_.store(0.0, std::memory_order_relaxed);
     // loss 基线清零（与 estimator 复位策略配套，设计 §V2.6）：estimator 属
     // ClientRuntime（F-2 按流复位）。在其复位落地前，延续的累计 loss 会让新流首
     // eval 判"有新丢包"→ 保守档（fail-safe 方向）；基线每 eval 重写，次轮即自愈。

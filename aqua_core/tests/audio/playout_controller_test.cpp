@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -2030,6 +2031,11 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     c->update_target({ 0.0, 0.0, 0, -1.0 }, kResyncNs + 36'000'000ull);
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
         << "新流首评估必须立即执行（不被旧 5s 相位推迟），地板按新流输入重算";
+    // POST-B (§4.1 fast attack): desired=ceil(18ms/2ms)=9 槽 > reset 种子 6 槽 → 首评估
+    // 即快攻击抬 T 到地板 9 槽（gap=6ms<=25ms 帽，1 拍）。pre-B 2 票慢升此拍仍 6 槽。
+    // 阶段 7 落点 H−T 随之用 post-B T（核心断言"新流坐标 H−T 非旧 A−T"不变）。
+    const auto t_phase6 = c->target_packets();
+    EXPECT_EQ(t_phase6, 9u) << "post-B 快攻击：地板 18ms 驱动 T 6->9 槽（1 评估）";
 
     // ---- 阶段 7：F2 地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
     // 抽干到前沿（拍数随阶段 5 落点不同，按 lead 收敛循环）；bl_ewma 每拍喂真实 BL
@@ -2040,9 +2046,9 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
         (void)c->pull(out, now);
     }
     ASSERT_EQ(c->lead_frames(), 0u) << "构造：新流抽干到前沿";
-    // hold_cap=min(110−12−2,200)=96ms=48 拍 → HoldTimeout drop_beat。此拍 F2 判据读 A：
-    // 新代码 A=15（新流）→ 1440 > 1536+4704 不成立 → 正常 HoldTimeout P=H−T；
-    // 旧代码 A=30000 残留 → 2880000 > 6240 恒真 → 伪 ForwardReanchor P=2879424。
+    // hold_cap=min(110−T_ms−2,200)：post-B T=9 槽=18ms → 90ms=45 拍 → HoldTimeout drop_beat。
+    // 此拍 F2 判据读 A：新代码 A=15（新流）→ 1440 > 1536+(cap−T)×F 不成立 → 正常
+    // HoldTimeout P=H−T；旧代码 A=30000 残留 → 2880000 > 6240 恒真 → 伪 ForwardReanchor。
     bool dropped = false;
     for (int i = 0; i < 60 && !dropped; ++i) {
         now += 2'000'000ull;
@@ -2054,7 +2060,8 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->forward_reanchors(), 0u)
         << "F.3 地雷：旧流 A 残留 → F2 恒真 → 伪 ForwardReanchor 锚到旧 A−T（C7 自激）";
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
-    EXPECT_EQ(c->playhead_media(), 1536u - kSilenceT) << "落点在新流坐标 H−T=960，非旧 A−T";
+    EXPECT_EQ(c->playhead_media(), 1536u - t_phase6 * kHoldF)
+        << "落点在新流坐标 H−T（post-B T=9 槽→672），非旧 A−T";
     EXPECT_EQ(c->drop_events(), 2u);
 
     // ---- 阶段 8：drop 后新流继续收包不 Late/OOW（C7 自激链断死）----
@@ -2506,9 +2513,12 @@ TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
     EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "冷启档同源 block3 + 400ppm 界 → 11ms";
 }
 
-// #3 地板驱动下降走 2 票/10s：desired 钉在地板（clean tail/stall，gap3 → 地板 11ms/6 槽），
-// T 起步高于地板 → 每 2 次评估降 1 槽。source_clock 未设 → 冷启档地板稳定（不降档干扰）。
-TEST(PlayoutControllerTest, FloorDrivenDescentUses10sChannelU64)
+// #3 POST-B (§4.2): floor-driven descent is now FAST fall (20ms/eval cap, frames-exact),
+// replacing the pre-B 2-vote/10s -1 slot channel. desired pinned at the floor (clean
+// tail/stall, gap3 -> floor 11ms/6 slots); T starts above the floor. A 12ms gap (<=20ms
+// cap) closes in ONE eval (5s); the 20ms cap binds only for gaps >20ms (B ptime matrix).
+// source_clock unset -> cold-tier floor stable (no tier-drop interference).
+TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 24.0; // 12 槽起步，高于地板 6 槽
@@ -2522,13 +2532,38 @@ TEST(PlayoutControllerTest, FloorDrivenDescentUses10sChannelU64)
     const auto start = c->target_packets();
     ASSERT_GT(start, 6u) << "起步须高于地板 6 槽才有下降空间";
     // 地板 = 400ppm×10s + packet2 + 实测 block3 + margin2 = 11ms → 6 槽；desired 钉地板。
+    // 干净窗（loss0/stall0/非 Starved）→ 快降门控通过；gap=12ms<=20ms 帽 → 一拍到地板。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), start) << "第 1 票不降（阈值 2）";
+    EXPECT_EQ(c->target_packets(), 6u) << "12ms gap <= 20ms 帽 → 1 次评估（5s）到地板（非 pre-B 10s/槽）";
+    EXPECT_EQ(c->target_frames(), 6u * kDriftF) << "frames-exact：6 槽×96 帧（控制态单一真相）";
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "无攻击买入 → reserve 恒 0（不棘轮）";
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), start - 1u) << "第 2 票降 1 槽（10s/槽）";
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 15'000'000'000ull);
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 20'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), start - 2u) << "4 次评估降 2 槽（地板驱动 10s/槽）";
+    EXPECT_EQ(c->target_packets(), 6u) << "钉在地板（无 sawtooth、无棘轮）";
+}
+
+// #3 POST-B (§4.2) 帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
+// 起步 40ms/20 槽，地板 11ms/6 槽 → gap=28ms：第 1 拍降 20ms（10 槽）→ 10 槽，第 2 拍
+// 降余下 8ms → 6 槽。验证 20ms 帽按时间量（非槽）绑定、frames 精确累减。
+TEST(PlayoutControllerTest, FloorDrivenFastFallCapBindsAt20msU64)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 40.0; // 20 槽起步
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    enable_u64(*c);
+    ASSERT_EQ(c->target_packets(), 20u);
+    // 地板 11ms/6 槽，desired 钉地板；gap=28ms > 20ms 帽。
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 10u) << "第 1 拍降 20ms=10 槽（帽绑定，非整 gap）";
+    EXPECT_EQ(c->target_frames(), 10u * kDriftF) << "frames-exact 累减 960 帧（20ms×48k）";
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 6u) << "第 2 拍降余下 8ms → 地板（2 拍=10s，28ms gap）";
 }
 
 // #3 对照：抖动驱动下降（desired 仍在地板之上）保持 6 票/30s，保留 anti-sawtooth。
@@ -2553,6 +2588,235 @@ TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
     }
     c->update_target({ 20.0, 0.0, 0, 3.0 }, 30'000'000'000ull);
     EXPECT_EQ(c->target_packets(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
+}
+
+// ---- P2 WP-B anchor tests (design §4.1/§4.2/§4.3/§5.2, frames-exact) ----
+namespace {
+
+// Build a u64 controller at an arbitrary ptime (frame_count F @48k). cap=64 keeps
+// T_max well above the 50ms test steps so the attack/fall caps (not T_max) bind.
+// target_floor_ms=0 -> the drift floor governs; source_clock unset -> cold tier
+// (raw_drift=0 -> 400ppm bound) so the floor is stable across clean evals.
+std::unique_ptr<PlayoutController> make_b_controller(std::uint32_t F, double initial_ms)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = initial_ms;
+    policy.target_floor_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, F, 4, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+// Flip has_u64_media() with one u64 push at the controller's ptime.
+void enable_u64_ptime(PlayoutController& c, std::uint32_t F)
+{
+    std::vector<std::byte> payload(static_cast<std::size_t>(F) * 4, std::byte { 1 });
+    EXPECT_EQ(c.push(0ull, 0ull, 1000u, 0x1u, aqua::net::kRtpPayloadTypePcm, payload,
+                  1'000'000ull),
+        aqua::net::PacketStorePushResult::Accepted);
+    EXPECT_TRUE(c.has_u64_media());
+}
+
+} // namespace
+
+// §5.2 frames-exact fast attack, ptime-independent: a 50ms desired gap closes in
+// ceil(50/25)=2 evals (10s) at EVERY ptime (2/2.5/5/10/20ms). The first eval rises
+// EXACTLY 1200 frames (25ms*48k/1000) regardless of F — proving frames-exact
+// accumulation, NOT the pre-B whole-slot +1 quantization (which at 20ms ptime
+// would give 960 frames/beat and degrade to ~15s, the §5.2 "degenerate" note).
+TEST(PlayoutControllerTest, FastAttackFramesExactPtimeMatrixU64)
+{
+    constexpr std::uint32_t kRate = 48000;
+    constexpr std::uint64_t kRiseCapFrames = 1200; // 25ms * 48k / 1000
+    const std::uint32_t ptimes[] = { 96, 120, 240, 480, 960 }; // 2/2.5/5/10/20ms
+    for (const auto F : ptimes) {
+        const double ptime_ms = static_cast<double>(F) * 1000.0 / kRate;
+        SCOPED_TRACE(::testing::Message() << "ptime F=" << F << " (" << ptime_ms << "ms)");
+        auto c = make_b_controller(F, 30.0);
+        ASSERT_NE(c, nullptr);
+        enable_u64_ptime(*c, F);
+        // Settle at desired_ms=30 (tail=30-ptime, block0): cur=ceil(30/ptime).
+        for (int k = 0; k < 3; ++k) {
+            c->update_target({ 30.0 - ptime_ms, 0.0, 0, 0.0 },
+                5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        }
+        const auto cur_slots0 = c->target_packets();
+        const double cur_ms0 = static_cast<double>(cur_slots0) * ptime_ms;
+        const auto frames0 = c->target_frames();
+        EXPECT_EQ(frames0, static_cast<std::uint64_t>(cur_slots0) * F);
+        // Step desired up by exactly 50ms: tail = cur_ms0 + 50 - ptime (block0).
+        const double tail_step = cur_ms0 + 50.0 - ptime_ms;
+        const auto desired_slots = static_cast<std::uint32_t>(
+            std::ceil((cur_ms0 + 50.0) / ptime_ms));
+        const auto desired_frames = static_cast<std::uint64_t>(desired_slots) * F;
+        ASSERT_GT(desired_frames, frames0);
+        // Eval 1: gap >= 2400 frames (50ms) at every ptime -> the 25ms cap binds
+        // and the rise is EXACTLY 1200 frames (frames-exact, ptime-independent).
+        const std::uint64_t gap0 = desired_frames - frames0;
+        c->update_target({ tail_step, 0.0, 0, 0.0 }, 20'000'000'000ull);
+        const auto frames1 = c->target_frames();
+        EXPECT_EQ(frames1 - frames0, std::min(gap0, kRiseCapFrames))
+            << "rise step = min(gap_frames, 25ms cap), frames-exact";
+        EXPECT_EQ(frames1 - frames0, kRiseCapFrames)
+            << "25ms cap binds at every ptime (1200 frames, NOT whole-slot quantized)";
+        // Eval 2: cur T enters desired±1 slot within ceil(50/25)=2 evals (10s).
+        // (±1 slot absorbs the derived ceil quantization; at 20ms ptime the slot
+        // view converges in 2 evals while frames keep catching up — §5.2.)
+        c->update_target({ tail_step, 0.0, 0, 0.0 }, 25'000'000'000ull);
+        const auto cur_slots2 = c->target_packets();
+        EXPECT_LE(cur_slots2, desired_slots) << "never overshoots desired";
+        EXPECT_GE(cur_slots2 + 1u, desired_slots)
+            << "0->50ms converges within 2 evals (10s), ptime-independent";
+    }
+}
+
+// §4.2 fast fall cap ptime matrix (点6): floor-driven descent drops <= 20ms
+// (960 frames @48k) per eval at EVERY ptime; at 20ms ptime the cap is exactly
+// 1 slot/beat (the coarsest geometry). Frames-exact decrement, monotone, no
+// sawtooth, reserve 0 (no attack bought a cushion).
+TEST(PlayoutControllerTest, FastFallCapPtimeMatrixU64)
+{
+    constexpr std::uint32_t kRate = 48000;
+    constexpr std::uint64_t kFallCapFrames = 960; // 20ms * 48k / 1000
+    const std::uint32_t ptimes[] = { 96, 120, 240, 480, 960 };
+    for (const auto F : ptimes) {
+        const double ptime_ms = static_cast<double>(F) * 1000.0 / kRate;
+        SCOPED_TRACE(::testing::Message() << "ptime F=" << F << " (" << ptime_ms << "ms)");
+        auto c = make_b_controller(F, 80.0); // start high above the floor
+        ASSERT_NE(c, nullptr);
+        enable_u64_ptime(*c, F);
+        // desired pinned at floor (tail0/stall0/block0 -> floor=6+ptime ms).
+        const auto floor_slots = static_cast<std::uint32_t>(
+            std::ceil((6.0 + ptime_ms) / ptime_ms));
+        const auto max_slot_drop = static_cast<std::uint32_t>(std::ceil(20.0 / ptime_ms)) + 1u;
+        auto prev_slots = c->target_packets();
+        ASSERT_GT(prev_slots, floor_slots);
+        for (int k = 0; k < 16; ++k) {
+            const auto before = c->target_frames();
+            c->update_target({ 0.0, 0.0, 0, 0.0 },
+                5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+            const auto after = c->target_frames();
+            const auto cur_slots = c->target_packets();
+            if (after < before) {
+                EXPECT_LE(before - after, kFallCapFrames)
+                    << "per-beat fall <= 20ms cap (frames-exact, time not slots)";
+                EXPECT_LE(prev_slots - cur_slots, max_slot_drop)
+                    << "derived slot drop within ±1 of 20ms/ptime quantization";
+            }
+            EXPECT_LE(cur_slots, prev_slots) << "monotone non-increasing (no sawtooth)";
+            prev_slots = cur_slots;
+            if (cur_slots <= floor_slots) {
+                break;
+            }
+        }
+        EXPECT_EQ(c->target_packets(), floor_slots) << "fast fall reaches the floor";
+        EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "no attack -> reserve 0";
+    }
+}
+
+// §4.1 pt7 / §8 item3: the independent reserve decays LINEARLY to 0 over a 30s
+// clean window (6 consecutive 5s evals), on its OWN vote counter (NOT
+// drift_floor_clean_votes_). No permanent ratchet: after 30s clean a fall returns
+// all the way to the floor. The drift floor stays at its cold-tier 11ms throughout
+// (source_clock unset), proving the two clean-vote counters are independent.
+TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
+{
+    constexpr std::uint32_t F = 96; // 2ms
+    auto c = make_b_controller(F, 12.0); // 6 slots start
+    ASSERT_NE(c, nullptr);
+    enable_u64_ptime(*c, F);
+    // block3 -> floor = 4+2+3+2 = 11ms = 6 slots. Attack desired to 30ms (15 slots)
+    // via tail=25 (25+3+2=30): gap=18ms=864 frames <= 25ms cap -> ONE eval attack.
+    c->update_target({ 25.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 15u) << "fast attack buys 15 slots in one eval";
+    EXPECT_EQ(c->target_frames(), 15u * F);
+    // reserve base = risen - floor = (15-6)*96 = 864 frames = 18ms. Hold desired==cur
+    // (clean: stall0/loss0) -> reserve decays 18->0 linearly over 6 clean evals (30s).
+    constexpr double kBaseMs = 18.0;
+    double prev_reserve = kBaseMs;
+    for (int k = 1; k <= 6; ++k) {
+        c->update_target({ 25.0, 0.0, 0, 3.0 },
+            5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        const double expect = kBaseMs * static_cast<double>(6 - k) / 6.0;
+        EXPECT_NEAR(c->target_reserve_ms(), expect, 0.01)
+            << "linear reserve decay at clean eval " << k;
+        EXPECT_LT(c->target_reserve_ms(), prev_reserve) << "monotone decay (no ratchet)";
+        EXPECT_EQ(c->target_packets(), 15u)
+            << "reserve decay alone does not move T while desired==cur";
+        prev_reserve = c->target_reserve_ms();
+    }
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "30s clean -> reserve fully decayed";
+    // Independent counter: drift floor stayed at cold-tier 11ms while reserve decayed.
+    EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5);
+    // No ratchet: once reserve is 0, a clean fall returns all the way to the floor.
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 40'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 6u) << "fall to floor (reserve 0, no permanent cushion)";
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
+}
+
+// §4.1 v3.1: floor/block ALONE (no tail, no stall) raising desired triggers the
+// SAME fast attack (5ms/s), not the pre-B +1 slot/10s slow climb. This is the D
+// scenario (floor 10->24ms, block16) that the deprecated v3 "only stall/tail"
+// wording missed.
+TEST(PlayoutControllerTest, FloorBlockOnlyStepFastAttackU64)
+{
+    constexpr std::uint32_t F = 96; // 2ms
+    auto c = make_b_controller(F, 12.0); // 6 slots
+    ASSERT_NE(c, nullptr);
+    enable_u64_ptime(*c, F);
+    // block3 settles floor=11ms/6 slots, desired=floor (tail0/stall0).
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 6u);
+    // Step BLOCK 3->40ms (no tail/stall): floor=4+2+40+2=48ms=24 slots, desired=24.
+    // gap = 24-6 = 18 slots = 36ms -> ceil(36/25)=2 evals at 5ms/s.
+    c->update_target({ 0.0, 0.0, 0, 40.0 }, 10'000'000'000ull);
+    EXPECT_GE(c->target_packets(), 15u)
+        << "floor/block-only fast attack: >=9 slots in one eval (pre-B was +1)";
+    EXPECT_LE(c->target_frames() - 6u * F, 1200u) << "rise capped at 25ms (1200 frames)";
+    c->update_target({ 0.0, 0.0, 0, 40.0 }, 15'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 24u) << "converges to floor/block desired in 2 evals (10s)";
+    EXPECT_EQ(c->target_frames(), 24u * F);
+}
+
+// §2.1 u16 FROZEN path bit-exact under WP-B: no frames state, no reserve, pure P
+// +1 slot / 2-vote rise / 6-vote fall (the pre-B law). has_u64_media()=false (no
+// u64 push) keeps the else branch; B's frames/reserve/fast caps never engage.
+TEST(PlayoutControllerTest, U16FrozenPathUnchangedByB)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 30.0; // 6 slots @5ms
+    policy.target_floor_ms = 0.0;
+    auto created = PlayoutController::create(32, 240, 4, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    ASSERT_FALSE(c->has_u64_media()) << "no u64 push -> frozen u16 path";
+    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_frames(), 0u) << "u16: no frames control state";
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "u16: no reserve channel";
+    std::uint64_t now = 1'000'000'000ull;
+    // Heavy jitter raises desired above cur. u16 rise needs 2 votes (+1 slot only).
+    now += 5'000'000'000ull;
+    c->update_target({ 40.0, 0.0 }, now);
+    EXPECT_EQ(c->target_packets(), 6u) << "u16 first eval only counts a vote (no fast attack)";
+    EXPECT_EQ(c->target_frames(), 0u);
+    now += 5'000'000'000ull;
+    c->update_target({ 40.0, 0.0 }, now);
+    EXPECT_EQ(c->target_packets(), 7u) << "u16 +1 slot after 2 votes (10s), NOT 25ms fast attack";
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
+    // u16 fall needs 6 votes (-1 slot), unchanged by B.
+    for (int k = 0; k < 5; ++k) {
+        now += 5'000'000'000ull;
+        c->update_target({ 2.0, 0.0 }, now);
+        EXPECT_EQ(c->target_packets(), 7u) << "u16 <6 votes no fall";
+    }
+    now += 5'000'000'000ull;
+    c->update_target({ 2.0, 0.0 }, now);
+    EXPECT_EQ(c->target_packets(), 6u) << "u16 -1 slot after 6 votes (30s)";
+    EXPECT_EQ(c->target_frames(), 0u);
+    EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
 }
 
 // ---- P1 C8：漂移地板无上限击穿 T_max（clamp 反转）——u64 防御性钳制 ----

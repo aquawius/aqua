@@ -1,31 +1,36 @@
-// P2 PRE-B GOLDEN BASELINE — post-A2 production reference (TEST-ONLY,
-// design/p2_control_design.md §4.1/§5.2/§3.3).
+// P2 POST-B GOLDEN TRAJECTORY — production reference after WP-B control dynamics
+// (TEST-ONLY, design/p2_control_design.md §4.1/§4.2/§4.3/§5.2/§3.3).
 //
-// Pins the CURRENT (pre-B) slow-climb control dynamics as characterization
-// tests, so WP-B has a golden "before" trajectory to diff against. These
-// assertions describe TODAY'S production control law and are EXPECTED to be
-// rewritten by WP-B (post-B targets: 0->50ms converge in ~10s, clean fall to
-// floor in 30s). Do NOT "fix" the production law to make the post-B targets
-// pass here — that is WP-B's job, gated on this baseline.
+// These goldens were the PRE-B slow-climb characterization baseline (WP-1). WP-B
+// has now landed the frames-exact control law (§2.1/§4): fast attack 5ms/s
+// (25ms/eval cap), independent reserve decaying over a 30s clean window, and
+// floor-driven fast fall (20ms/eval cap, effective 4ms/s). The four trajectory
+// goldens below were FLIPPED faithfully from the pre-B "before" dumps to the
+// post-B "after" dumps (each flip reason is documented inline). The three
+// loss/reorder/lead goldens are direction anchors that stay GREEN unchanged
+// (post-B preserves loss-decoupling, no ratchet, C7 dead) — verified, not flipped.
+//
+// Before/after reference (U[0,50] per-packet jitter stimulus, 2ms ptime):
+//   DelayStep  t180: pre-B cur=16 desired=18 (gap 2, NOT converged after 120s)
+//                -> post-B cur=19 desired=18 (converged within ~10s of the step).
+//   RiseCadence    : pre-B +1 slot / 2 evals (10s), >=10 rises over 120s
+//                -> post-B multi-slot fast attack, <=25ms/eval, converged ~10s.
+//   RecoveryFall t210 (+30s): pre-B cur=15 (slow -1/10s, far from floor)
+//                -> post-B cur=5 (floor, reserve-gated fast fall within 30s).
+//   NoiseOn        : pre-B slow climb 15..17 -> post-B fast climb converged 19.
 //
 // Reference caliber (B 前置, design §6 open item 5 + §3.3): every golden run
 // uses the POST-A2 production wiring via post_a2() — TargetInput.loss_events =
 // estimates.loss_gap_events (S10-aware) with zero accounting hook delay — and
 // the harness floor sync runs at the production 500ms poll_control cadence.
-// The control law itself is still PRE-B (slow +1 slot/10s climb, slow fall).
-// This is the post-A2 pre-B reference WP-B flips against; the harness DEFAULT
-// wiring stays pre-A2 (loss_events_from_loss_gap=false) for the legacy S10
-// hook leg / PlayoutSimPostA2 controls, which are NOT routed through post_a2().
 //
 // Real-machine direction anchors (design/adaptive_latency_baseline.md §9):
-//   C: arr2spk 30->40ms, target +1 slot/10s, 120s not converged;
-//   D: cur 5->16 slots over 120s of "delay 0 50", desired ~20 not reached;
-//   E: fall 40->14ms over ~120s after jitter removal;
+//   C: arr2spk grows with T; D: cur drives to desired (post-B fast, not +1/10s);
+//   E: fall to floor after jitter removal (post-B <=30s, not ~120s);
 //   B2: delay050 late rejects accumulate, tail/stall/gap_p99 all elevated.
-// The virtual harness reproduces the same DYNAMICS (slow rise +1/10s, gap to
-// desired at 120s, slow floor-driven fall); absolute desired differs because
-// the proxy's per-packet U[0,50] draw is modeled exactly (independent draws),
-// which is the documented stimulus semantics, not a constant OWD step.
+// The virtual harness reproduces the same DYNAMICS; absolute desired differs
+// because the proxy's per-packet U[0,50] draw is modeled exactly (independent
+// draws), which is the documented stimulus semantics, not a constant OWD step.
 
 #include "playout_sim_harness.h"
 
@@ -46,10 +51,10 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
         const auto& x = run.at_sec(s);
         std::printf("[sim t=%3zus] cur=%2u slots (%4.1fms) desired=%2u (%4.1fms) "
                     "tail=%5.1f stall=%5.1f gap99=%4.1f floor=%4.1f dfloor=%4.1f "
-                    "lead=%5.1fms bl=%5.1fms late=%llu fill=%llu drop=%llu\n",
+                    "reserve=%4.1f lead=%5.1fms bl=%5.1fms late=%llu fill=%llu drop=%llu\n",
             s, x.cur_slots, x.cur_ms, x.desired_slots, x.desired_ms,
             x.tail_p99_ms, x.stall_peak_ms, x.arrival_gap_p99_ms,
-            x.geometric_floor_ms, x.drift_floor_ms,
+            x.geometric_floor_ms, x.drift_floor_ms, x.reserve_ms,
             x.lead_ms, x.bl_ewma_ms,
             static_cast<unsigned long long>(x.late_rejects),
             static_cast<unsigned long long>(x.fill_slots),
@@ -57,13 +62,12 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
     }
 }
 
-// Post-A2 production wiring for the pre-B golden reference (design §3.3).
+// Post-A2 production wiring for the golden reference (design §3.3).
 // loss_events = estimates.loss_gap_events (S10-aware: in-window reorder
 // backfill cancels transient gaps) with ZERO accounting hook delay — the
 // max(50ms, 3*ptime) backfill window already lives INSIDE the production
 // estimator, so a nonzero s10_accounting_delay_ms would double-delay the
-// loss accounting. The control law stays PRE-B; only the estimator wiring is
-// aligned to production (the 500ms floor cadence is aligned harness-wide).
+// loss accounting. The control law is POST-B (frames-exact fast attack/fall).
 HarnessConfig post_a2(HarnessConfig cfg)
 {
     cfg.loss_events_from_loss_gap = true; // §3.3 production wiring
@@ -71,35 +75,39 @@ HarnessConfig post_a2(HarnessConfig cfg)
     return cfg;
 }
 
-// The golden stimulus: 60s clean warmup (T settles 11 -> 5 slots), then 120s
-// of per-packet U[0,50]ms delay jitter (proxy "set down delay 0 50").
-TEST(PlayoutSimPreBGolden, DelayStepSlowClimbNotConvergedAt120s)
+// FLIP #1 (pre-B DelayStepSlowClimbNotConvergedAt120s). The golden stimulus:
+// 60s clean warmup (T settles 11 -> 5 slots), then 120s of per-packet U[0,50]ms
+// delay jitter. PRE-B: cur climbed +1 slot/10s and was STILL 2 slots below
+// desired at 120s (real C/D "120s not converged"). POST-B (§4.1 fast attack
+// 5ms/s, frames-exact): cur closes the gap within ~10s of the step and tracks
+// desired thereafter. Before t180 cur=16/desired=18 -> after cur=19/desired=18.
+TEST(PlayoutSimPostBGolden, DelayStepFastClimbConvergesWithin10s)
 {
     const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 180u);
-    dump_checkpoints(run, { 1, 30, 60, 70, 90, 120, 150, 180 });
+    dump_checkpoints(run, { 1, 30, 60, 65, 70, 75, 80, 90, 120, 150, 180 });
 
     // Warmup: clean floor settled before the step (step-relative t=0).
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u);
-    // Desired reacts within seconds (tail window fills), but cur can only
-    // climb +1 slot per 2 evals (10s). Step-relative checkpoints:
-    //   t=30s  (abs 90):  ~7 slots   (real D: climbing, far from desired)
-    //   t=60s  (abs 120): ~10 slots
-    //   t=120s (abs 180): ~17 slots = 5 + 12 rises, still NOT at desired.
-    EXPECT_GE(run.at_sec(90).cur_slots, 6u);
-    EXPECT_LE(run.at_sec(90).cur_slots, 8u);
-    EXPECT_GE(run.at_sec(120).cur_slots, 9u);
-    EXPECT_LE(run.at_sec(120).cur_slots, 11u);
-    EXPECT_GE(run.at_sec(180).cur_slots, 15u);
-    EXPECT_LE(run.at_sec(180).cur_slots, 17u);
-    // PRE-B defining property: after 120s of jitter the target has NOT
-    // reached desired (real C/D: 120s not converged). Post-B must close
-    // this gap in ~10s (design §5.2) — this assertion flips then.
+    // POST-B fast attack: within 10s of the step (abs t=70) cur has already
+    // jumped most of the way to desired (pre-B was still ~6 slots here).
+    const auto& t70 = run.at_sec(70);
+    EXPECT_GE(t70.cur_slots, 12u) << "fast attack: >=7 slots climbed in 10s (pre-B +1)";
+    EXPECT_LE(t70.cur_slots, t70.desired_slots + 1u) << "within ±1 slot of desired by 10s";
+    // Converged (±1 slot) well before the 120s window ends — the §5.2 flip:
+    // pre-B asserted desired-cur >= 2 at 180s; post-B asserts the gap is closed.
+    const auto& t90 = run.at_sec(90);
+    EXPECT_LE(t90.cur_slots, t90.desired_slots + 1u);
+    EXPECT_GE(t90.cur_slots + 1u, t90.desired_slots);
     const auto& end = run.at_sec(180);
-    EXPECT_GT(end.desired_slots, end.cur_slots);
-    EXPECT_GE(end.desired_slots - end.cur_slots, 2u);
     EXPECT_GE(end.desired_slots, 15u); // jitter really demands a deep buffer
-    // Monotone climb during the jitter phase (no sawtooth, no fall).
+    // POST-B defining property: cur tracks desired (gap <= 1 slot), NOT the
+    // pre-B persistent >=2 slot deficit. (cur may sit 1 slot above desired when
+    // desired dips and the jitter-driven anti-sawtooth slow release holds T.)
+    EXPECT_LE(end.cur_slots, end.desired_slots + 1u);
+    EXPECT_GE(end.cur_slots + 1u, end.desired_slots);
+    // Monotone climb during the jitter phase (no sawtooth, no fall while the
+    // window is dirty — fall is clean-gated, §4.3).
     for (std::size_t s = 61; s <= 180; ++s) {
         EXPECT_GE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
@@ -109,33 +117,55 @@ TEST(PlayoutSimPreBGolden, DelayStepSlowClimbNotConvergedAt120s)
     EXPECT_GT(end.stall_events, 0u);
 }
 
-TEST(PlayoutSimPreBGolden, RiseCadenceIsExactlyOneSlotPerTwoEvals)
+// FLIP #2 (pre-B RiseCadenceIsExactlyOneSlotPerTwoEvals). PRE-B pinned the
+// +1 slot / 2 evals (10s) slew-rate limiter (>=10 rises spread over 120s). POST-B
+// (§4.1) replaces it with frames-exact fast attack: each 5s eval rises by
+// min(gap_frames, 25ms*rate/1000) — multi-slot at 2ms ptime, capped at 25ms
+// (<=13 slots ±1 quantization), converging in ~2 evals per 50ms of gap.
+TEST(PlayoutSimPostBGolden, RiseCadenceIsFastAttackFramesExact)
 {
     const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
-    dump_checkpoints(run, { 60, 70, 90, 120, 150, 180 });
+    dump_checkpoints(run, { 60, 65, 70, 75, 80, 90, 120, 180 });
     // Collect eval indices where cur actually rose.
     std::vector<std::size_t> rises;
+    bool saw_multi_slot_rise = false;
     for (std::size_t i = 1; i < run.evals.size(); ++i) {
         if (run.evals[i].cur_slots > run.evals[i - 1].cur_slots) {
             rises.push_back(i);
-            EXPECT_EQ(run.evals[i].cur_slots, run.evals[i - 1].cur_slots + 1u);
+            const auto delta = run.evals[i].cur_slots - run.evals[i - 1].cur_slots;
+            // 25ms/eval cap at 2ms ptime = 12.5 slots -> <=13 with ±1 derived
+            // quantization tolerance (§5.2). Frames-exact, NOT whole-slot +1.
+            EXPECT_LE(delta, 13u) << "rise " << i << " exceeds 25ms/eval attack cap";
+            if (delta > 1u) {
+                saw_multi_slot_rise = true;
+            }
         }
     }
-    ASSERT_GE(rises.size(), 10u);
-    // Every rise is exactly 2 evals apart (~10s): the +1 slot/10s law.
-    for (std::size_t k = 1; k < rises.size(); ++k) {
-        const auto dt = run.evals[rises[k]].t_ns - run.evals[rises[k - 1]].t_ns;
-        EXPECT_GE(dt, 9'990'000'000ull) << "rise " << k;
-        EXPECT_LE(dt, 10'010'000'000ull) << "rise " << k;
-        EXPECT_EQ(rises[k] - rises[k - 1], 2u) << "rise " << k;
-    }
-    // First rise lands within ~15s of the step (2 evals after desired jumps).
+    ASSERT_GE(rises.size(), 2u);
+    EXPECT_TRUE(saw_multi_slot_rise) << "fast attack signature: multi-slot rise (pre-B was +1)";
+    // Rises are concentrated in the first ~30s of the step (fast convergence),
+    // NOT spread across the whole 120s jitter window as the pre-B +1/10s law.
     const auto first_rise_rel = run.evals[rises.front()].t_ns;
+    const auto last_rise_rel = run.evals[rises.back()].t_ns;
     EXPECT_GE(first_rise_rel, 60 * kNsPerSecond);
-    EXPECT_LE(first_rise_rel, 76 * kNsPerSecond);
+    EXPECT_LE(first_rise_rel, 72 * kNsPerSecond) << "first rise within ~12s of the step";
+    EXPECT_LE(last_rise_rel - first_rise_rel, 40 * kNsPerSecond)
+        << "climb completes in ~tens of seconds, not 120s";
+    // Consecutive evals (5s) during the active climb, not the pre-B 10s cadence.
+    bool saw_consecutive_eval_rise = false;
+    for (std::size_t k = 1; k < rises.size(); ++k) {
+        if (rises[k] - rises[k - 1] == 1u) {
+            saw_consecutive_eval_rise = true;
+        }
+    }
+    EXPECT_TRUE(saw_consecutive_eval_rise) << "fast attack rises on consecutive 5s evals";
 }
 
-TEST(PlayoutSimPreBGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
+// DIRECTION ANCHOR — stays GREEN unchanged (verified post-B, not flipped).
+// Real C direction: arr2spk (lead/BL) grows with T; B2: late rejects accumulate;
+// rate loop bounded; C7 dead (no OOW self-excitation). Post-B cur reaches desired
+// faster, so lead/BL grow even more — the directional assertions still hold.
+TEST(PlayoutSimPostBGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
 {
     const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0))).run();
     dump_checkpoints(run, { 60, 120, 180 });
@@ -156,10 +186,12 @@ TEST(PlayoutSimPreBGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
     EXPECT_EQ(after.oow_rejects, 0u);
 }
 
-// 1.5c closure on the golden stimulus: with the calibrated arrival noise ON,
-// the pre-B slow climb is unchanged (noise p99 ~20us << 0.5ms gate; any 1ms
-// bucket flip at the tail quantile cannot change the +1/10s climb dynamics).
-TEST(PlayoutSimPreBGolden, NoiseOnDoesNotChangeSlowClimb)
+// FLIP #3 (pre-B NoiseOnDoesNotChangeSlowClimb). 1.5c closure on the golden
+// stimulus: with the calibrated arrival noise ON, the climb dynamics are
+// unchanged. PRE-B asserted the slow climb (15..17 at 180s, gap >=2). POST-B
+// the fast attack converges identically with noise ON (noise p99 ~20us << 0.5ms
+// gate; a few extra late drops, but the control trajectory is unchanged).
+TEST(PlayoutSimPostBGolden, NoiseOnDoesNotChangeFastClimb)
 {
     auto cfg = post_a2(delay_step_scenario(60.0, 120.0));
     cfg.noise.enabled = true;
@@ -167,48 +199,73 @@ TEST(PlayoutSimPreBGolden, NoiseOnDoesNotChangeSlowClimb)
     ASSERT_EQ(run.per_second.size(), 180u);
     dump_checkpoints(run, { 60, 90, 120, 180 });
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u);
-    EXPECT_GE(run.at_sec(180).cur_slots, 15u);
-    EXPECT_LE(run.at_sec(180).cur_slots, 17u);
+    // Fast climb converges with noise ON, same as the noiseless golden.
+    const auto& t90 = run.at_sec(90);
+    EXPECT_LE(t90.cur_slots, t90.desired_slots + 1u);
+    EXPECT_GE(t90.cur_slots + 1u, t90.desired_slots);
     const auto& end = run.at_sec(180);
-    EXPECT_GE(end.desired_slots - end.cur_slots, 2u);
+    EXPECT_GE(end.cur_slots, 15u);
+    EXPECT_LE(end.cur_slots, end.desired_slots + 1u);
+    EXPECT_GE(end.cur_slots + 1u, end.desired_slots);
     for (std::size_t s = 61; s <= 180; ++s) {
         EXPECT_GE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
 }
 
-// Real E direction: after the jitter is removed the fall is SLOW (floor-driven
-// -1 slot/10s). Pre-B contrast: 30s after recovery the target is still high;
-// post-B (§5.2) must be at floor +/-1 within 30s — this assertion flips then.
-TEST(PlayoutSimPreBGolden, RecoveryFallIsSlowNotThirtySeconds)
+// FLIP #4 (pre-B RecoveryFallIsSlowNotThirtySeconds). Real E direction: after
+// the jitter is removed the target falls back to the floor. PRE-B: floor-driven
+// -1 slot/10s, so +30s after recovery cur was still ~15 slots (far from floor)
+// and the descent took the whole ~120s window. POST-B (§4.2 fast fall 20ms/eval
+// cap + §4.1 reserve decaying over a 30s CLEAN window): cur tracks floor+reserve
+// and returns to floor±1 within 30s of the CLEAN window starting. The clean
+// window begins once the estimator drains (tail/stall -> 0, ~10s after the
+// stimulus step at t180), so §5.2 "干净 30s 回落" is measured from that clean
+// anchor, not from the stimulus edge. Before t210 cur=15 (pre-B) -> post-B the
+// fall is reserve-gated: cur=7 at t210 (~20s clean), floor by ~t220 (30s clean).
+TEST(PlayoutSimPostBGolden, RecoveryFallFastToFloorWithin30s)
 {
     const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
-    dump_checkpoints(run, { 180, 190, 210, 240, 270, 300 });
+    dump_checkpoints(run, { 180, 185, 190, 195, 200, 205, 210, 215, 220, 240, 270, 300 });
     const auto& peak = run.at_sec(180);
-    const auto& plus30 = run.at_sec(210);
     const auto& plus120 = run.at_sec(300);
     EXPECT_GE(peak.cur_slots, 15u);
-    // +30s after recovery: still far from the floor (pre-B slow fall).
-    EXPECT_GE(plus30.cur_slots, 12u);
-    EXPECT_GT(plus30.cur_slots, 6u);
-    // +120s: near the floor but the descent took the whole window (E: 40->14ms
-    // over ~120s; here ~34ms -> ~12ms over 120s, same -1/10s dynamics).
-    EXPECT_LE(plus120.cur_slots, 8u);
+    // Clean-window anchor: first second after the stimulus step where the
+    // estimator has drained (stall_peak==0) and desired has snapped to the floor
+    // (5 slots = 10ms). The reserve's 30s clean decay is measured from here.
+    std::size_t clean_sec = 0;
+    for (std::size_t s = 181; s <= 210; ++s) {
+        if (run.at_sec(s).stall_peak_ms == 0.0 && run.at_sec(s).desired_slots == 5u) {
+            clean_sec = s;
+            break;
+        }
+    }
+    ASSERT_NE(clean_sec, 0u) << "estimator drains and desired snaps to floor after recovery";
+    // §5.2: within 30s of the CLEAN window, cur T is back at floor±1 (floor=5).
+    const auto& at_clean30 = run.at_sec(clean_sec + 30);
+    EXPECT_LE(at_clean30.cur_slots, 6u) << "clean 30s fall reaches floor+1 (§5.2)";
+    EXPECT_GE(at_clean30.cur_slots, 4u) << "does not undershoot floor-1";
+    // +120s: pinned at the floor (no sawtooth, no ratchet).
+    EXPECT_LE(plus120.cur_slots, 6u);
     EXPECT_LT(plus120.cur_slots, peak.cur_slots);
-    // Desired snaps back to the floor quickly once the tail window drains
-    // (the slowness is in the VOTES, not in the estimator).
     EXPECT_EQ(run.at_sec(200).desired_slots, 5u);
     EXPECT_DOUBLE_EQ(run.at_sec(200).stall_peak_ms, 0.0);
+    // Reserve (§4.1 pt7): the attack bought a cushion above the floor at peak;
+    // it decays to 0 over the clean recovery window — NO permanent ratchet.
+    EXPECT_GT(peak.reserve_ms, 0.0) << "fast attack bought a reserve cushion at peak";
+    EXPECT_DOUBLE_EQ(plus120.reserve_ms, 0.0) << "reserve fully decayed after 30s clean (no ratchet)";
     // Monotone non-increasing after the estimator has drained (~190s on).
     for (std::size_t s = 191; s <= 300; ++s) {
         EXPECT_LE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
 }
 
+// DIRECTION ANCHOR — stays GREEN unchanged (verified post-B, not flipped).
 // Burst loss (pure loss, diff~=0): loss_gap classification, concealment fills
 // the holes, and — since P1 C7 removed the loss fast-attack — T does NOT
-// ratchet up on loss alone. Characterizes the current loss/delay decoupling.
-TEST(PlayoutSimPreBGolden, BurstLossConcealsWithoutTargetRatchet)
+// ratchet up on loss alone. POST-B preserves this: loss_events never drives
+// rise (§4.1 red line) and fall is clean-gated (§4.3), so T stays at the floor.
+TEST(PlayoutSimPostBGolden, BurstLossConcealsWithoutTargetRatchet)
 {
     const auto run = ClosedLoopHarness(post_a2(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
     ASSERT_EQ(run.per_second.size(), 120u);
@@ -241,17 +298,13 @@ TEST(PlayoutSimPreBGolden, BurstLossConcealsWithoutTargetRatchet)
     EXPECT_EQ(run.final.late_rejects, 0u);
 }
 
-// S10 characterization, UPDATED for P2 A2 (backfill window landed in the
-// production estimator): zero-loss reorder still shows up in the immediate
-// full gap account (§9: gap_events/missing_packets unchanged), but the
-// deferred loss account now cancels every in-window backfill (~6ms << 50ms)
-// -> loss_gap_events/packets stay 0. Playback loses nothing and T does not
-// ratchet. This golden now runs the POST-A2 §3.3 production wiring (post_a2:
-// loss_events = loss_gap_events = 0), so the fed loss counter is 0 rather than
-// the polluted gap_events. The T trajectory is unchanged: loss_events only
-// gates the drift-floor clean window, already pinned at its 400ppm minimum
-// (10ms) in this zero-stall run, so loss_clean true-vs-false moves nothing.
-TEST(PlayoutSimPreBGolden, ReorderBackfillsLossAccountingButNotPlayback)
+// DIRECTION ANCHOR — stays GREEN unchanged (verified post-B, not flipped).
+// S10 characterization (P2 A2): zero-loss reorder still shows up in the
+// immediate full gap account (§9), but the deferred loss account cancels every
+// in-window backfill (~6ms << 50ms) -> loss_gap_events/packets stay 0. Playback
+// loses nothing and T does not ratchet. POST-A2 §3.3 wiring feeds loss_gap_events
+// (=0); post-B loss_events still only gates the clean window, never drives rise.
+TEST(PlayoutSimPostBGolden, ReorderBackfillsLossAccountingButNotPlayback)
 {
     const auto run = ClosedLoopHarness(post_a2(reorder_scenario(60.0, 60.0, 7, 6.0))).run();
     ASSERT_EQ(run.per_second.size(), 120u);
@@ -262,15 +315,11 @@ TEST(PlayoutSimPreBGolden, ReorderBackfillsLossAccountingButNotPlayback)
     // gaps in the immediate full account (unchanged by A2, §9)...
     EXPECT_GT(run.final.reordered, 1000u);
     EXPECT_GT(run.final.gap_events, 1000u);
-    // ...but every gap backfills inside the 50ms window -> zero committed loss
-    // (pre-A2 defect "loss_gap_events > 1000" is fixed; this is the A2 flip).
+    // ...but every gap backfills inside the 50ms window -> zero committed loss.
     EXPECT_EQ(run.final.loss_gap_events, 0u);
     EXPECT_EQ(run.final.loss_gap_packets, 0u);
     EXPECT_EQ(run.final.stall_events, 0u);
     // Post-A2 §3.3 wiring feeds loss_gap_events (= 0): reorder is not loss.
-    // The fed counter flips from the polluted gap_events (>1000) to 0; the T
-    // trajectory below is unchanged (loss_events only gates the drift-floor
-    // clean window, already at its 400ppm minimum in this zero-stall run).
     EXPECT_EQ(run.final.loss_events_fed, run.final.loss_gap_events);
     EXPECT_EQ(run.final.loss_events_fed, 0u);
     // Playback is untouched: every packet lands inside the window, no holes.
