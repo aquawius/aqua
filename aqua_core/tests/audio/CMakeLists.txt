@@ -51,6 +51,7 @@ add_executable(aqua_playout_tests
         stream_resampler_test.cpp
         playout_sim_harness_test.cpp
         playout_sim_baseline_test.cpp
+        playout_sim_wp5_acceptance_test.cpp
 )
 
 target_link_libraries(aqua_playout_tests PRIVATE
