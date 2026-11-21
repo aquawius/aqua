@@ -22,12 +22,16 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- 本文件所属的文档迁移批次是**纯文档变更**，没有改代码/测试/CMake，因此没有重新跑 ctest。
-- 最近一次完整基线：P2 收口时点（提交 `54f9630`）Debug 与 Release 各 967 个用例全绿、
-  0 disabled。这是**历史记录**，不是长期契约；本文档不承诺未来用例数量，只陈述
-  “当时全绿”这一事实。
+- **当前基线（0.5.0，提交 `5715cd4`，tag `0.5.0-alpha1`，2026-11-21）**：Debug 与 Release
+  各 965 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。这是本文件记录时点的
+  当前状态。
+- **历史基线（P2 收口时点，提交 `54f9630`）**：Debug 与 Release 各 967 个用例全绿、
+  0 disabled。仅作历史记录，与当前基线分开；数量与当前的 965 不同不代表回归，也不把
+  967 当长期契约。
+- 文档本身是**纯文档变更**，没有改代码/测试/CMake，因此本次修正没有重新跑 ctest。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
-  `ctest --preset windows-x64-debug`；Release 把 `debug` 换成 `release`。
+  `ctest --preset windows-x64-debug`；Release 把 `debug` 换成 `release`；并行可加
+  `-j6`。
 
 ## 3. 阶段表
 
