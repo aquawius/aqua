@@ -506,10 +506,11 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `ClientRuntime config:` | Debug | client 运行期配置（容量、min-target、心跳、播放设备） |
 | `ClientRuntime playback pipeline ready:` | Debug | 会话几何、槽数、解码器建立 |
 | `ClientRuntime: playback served by PacketStore ...` | Info | 播放窗口 prefill / capacity |
+| `ClientRuntime: playout starts ...` | Info | 开播后一行（`start_skip==0` 也出）；`init_tgt`=策略初始目标、`tgt`=实际动态 T、`gen`=其代次 |
 | `ClientRuntime: rate control ...` | Debug | 速率执行器是否启用（编码不支持时 warn 并禁用） |
 | `ClientRuntime geometric floor recalibrated ...` | Info | 设备切换/callback 几何变化后地板校正 |
-| `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J |
-| `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场 |
+| `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
+| `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
 | `JBT seq=...` | Trace，`--jb-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `JitterEstimator ...`（anchor/milestone/transit/SSRC reset） | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | 观测/判定层里程碑 |
 | `EST_STALL` / `EST_SOURCE_SKIP` / `EST_TIMELINE_GAP` | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `TGT_EVAL`/`TGT_CHG` 同一单调钟）、seq、gap/excess/threshold、arrival/sender/diff、marker 佐证 |

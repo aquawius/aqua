@@ -861,10 +861,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             if (jump_delta != 0) {
                 const bool first = !ts_jump_log.logged;
                 if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
+                    // t_ns = transport strand 的 arrival_ns，与 TGT_*/EST_* 行同一单调钟，
+                    // 可直接把"源时间线跳变"与 target 决策/estimator 事件按时间 join。
                     log_warn_fmt(
-                        "ClientRuntime timeline jump: seq {}->{} timestamp +{} (expected {}) "
-                        "= +{:.1f}ms (cum {})",
-                        prev_seq, sequence, jump_delta, frame_count,
+                        "ClientRuntime timeline jump: t_ns={} seq {}->{} timestamp +{} "
+                        "(expected {}) = +{:.1f}ms (cum {})",
+                        arrival_ns, prev_seq, sequence, jump_delta, frame_count,
                         static_cast<double>(jump_delta) * 1000.0
                             / static_cast<double>(sample_rate),
                         ts_jumps);
@@ -901,9 +903,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     arrival_ns);
             }
             if (estimates.stall_events != last_stalls) {
+                // t_ns 与 timeline jump / TGT_* / EST_* 同域（arrival_ns），
+                // 便于把"网络断流"与当次 target 评估/变更按时间对齐。
                 log_debug_fmt(
-                    "ClientRuntime network stall: gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by the stall-peak target term/concealment/reanchor",
-                    estimates.last_stall_gap_ms, packet_ms,
+                    "ClientRuntime network stall: t_ns={} gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by the stall-peak target term/concealment/reanchor",
+                    arrival_ns, estimates.last_stall_gap_ms, packet_ms,
                     estimates.stall_events, estimates.jitter_ms, estimates.transit_ms,
                     estimates.stall_peak_ms);
                 last_stalls = estimates.stall_events;
@@ -1851,7 +1855,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             po.decode_p99_us = dec.p99_us;
             po.decode_max_us = dec.max_us;
         }
-        if (!start_skip_logged_ && po.start_skip_ms > 0.0) {
+        // 开播行：**无论是否发生过跳槽**都要出一次。start_lead 在控制器第一次 ready
+        // 的 pull（!started_ → started_）时锁存，start_skip 只有"开播即目标深度"需要
+        // 前跳时才非 0——正常几何下 skip==0，旧条件 (skip>0) 会把这条行整个吞掉。
+        if (!start_skip_logged_ && (po.start_skip_ms > 0.0 || po.start_lead_ms > 0.0)) {
             start_skip_logged_ = true;
             // tgt= 是**开播时实际生效**的动态 T（不是策略初始值）；gen= 是它的代次
             // （可能为 0/初始——尚未发生过实际变更）。init_tgt= 仍保留策略初始目标。

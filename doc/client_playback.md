@@ -292,9 +292,10 @@ drift_used     = 收敛档(连续 6 次干净评估) ? 0.0004
 开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
 `max(min_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
 目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，诊断里 `tgt` 是当前
-动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。开播时（发生过跳槽时）的
+动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。开播后的第一条
 `ClientRuntime: playout starts ... init_tgt=<策略初始目标> tgt=<实际动态 T> gen=<T 代次>`
-一行同时给出两者与代次，`gen=0` 表示本次会话尚未发生过实际 T 变更。
+Info 行（无论开播时是否发生过跳槽都会出一次）同时给出两者与代次，`gen=0` 表示本次
+会话尚未发生过实际 T 变更。
 
 ## 6. 播放 RT：pull 的硬动作
 
