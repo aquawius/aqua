@@ -341,6 +341,9 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
     // 入队、包间留微小间隙（自旋等待，避开 Windows sleep 粒度），让泵在包间
     // 排空并退出，反复命中 store(false)+复查路径；断言每轮全部 N 包在截止期
     // 内到达——尤其最后一包（转入空闲后无后续入队解滞，旧缺陷可永久滞留）。
+    // 另：并行 ctest 下 ioc 线程可能被 OS 抢占，固定间隙不再保证泵已排空，
+    // 生产者按 lane 余量节流，避免把有界队列的溢出丢包误判为滞留（断言不
+    // 因此放宽：仍然要求全数到达）。
     constexpr unsigned kRounds = 5;
     constexpr unsigned kPacketsPerRound = 2000;
 
@@ -372,8 +375,21 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
         seen.clear();
         received_count.store(0, std::memory_order_relaxed);
 
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+
         std::jthread producer([&] {
             for (unsigned i = 0; i < kPacketsPerRound; ++i) {
+                // 并行 ctest 下本进程的 ioc 线程可能被 OS 抢占一个调度量子
+                // （~16ms）；此时固定间隙不再保证泵已排空，继续入队会让 64 槽
+                // 环按设计 drop-newest（tx_dropped）——那是"有界队列溢出丢包"，
+                // 不是本测试要抓的"滞留/丢唤醒"。入队前等环有空位；若真丢唤醒，
+                // 生产侧会等到本轮截止仍无进展而停发，由下方"全数到达"断言暴露。
+                while (client.stats().tx_queue_depth
+                    >= aqua::config::UDP_MAX_QUEUED_DATAGRAMS) {
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        return;
+                    }
+                }
                 std::vector<std::byte> payload(sizeof i);
                 std::memcpy(payload.data(), &i, sizeof i);
                 client.send(payload);
@@ -386,7 +402,6 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
             }
         });
 
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
         while (received_count.load(std::memory_order_acquire) < kPacketsPerRound
             && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(1ms);
@@ -394,7 +409,9 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
         producer.join();
 
         ASSERT_EQ(received_count.load(std::memory_order_acquire), kPacketsPerRound)
-            << "round " << round << ": datagram stranded in TxLane (lost wakeup)";
+            << "round " << round << ": datagram stranded in TxLane (lost wakeup)"
+            << " (tx_queue_depth=" << client.stats().tx_queue_depth
+            << " tx_dropped=" << client.stats().tx_dropped << ")";
         auto sorted = seen;
         std::sort(sorted.begin(), sorted.end());
         for (unsigned i = 0; i < kPacketsPerRound; ++i) {
