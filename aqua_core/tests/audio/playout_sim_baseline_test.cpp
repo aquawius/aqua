@@ -26,9 +26,9 @@
 // and the harness floor sync runs at the production 500ms poll_control cadence.
 //
 // Real-machine direction anchors:
-//   C: arr2spk grows with T; D: cur drives to desired (fast, not +1/10s);
-//   E: fall to floor after jitter removal (<=30s, not ~120s);
-//   B2: delay050 late rejects accumulate, tail/stall/gap_p99 all elevated.
+//   * arr2spk grows with T; cur drives to desired (fast, not +1/10s);
+//   * fall to floor after jitter removal (<=30s, not ~120s);
+//   * delay050 late rejects accumulate, tail/stall/gap_p99 all elevated.
 // The virtual harness reproduces the same DYNAMICS; absolute desired differs
 // because the proxy's per-packet U[0,50] draw is modeled exactly (independent
 // draws), which is the documented stimulus semantics, not a constant OWD step.
@@ -77,7 +77,7 @@ HarnessConfig loss_wiring_config(HarnessConfig cfg)
     return cfg;
 }
 
-// FLIP #1 (DelayStepSlowClimbNotConvergedAt120s). The golden stimulus:
+// FLIP (DelayStepSlowClimbNotConvergedAt120s). The golden stimulus:
 // 60s clean warmup (T settles 11 -> 5 slots), then 120s of per-packet U[0,50]ms
 // delay jitter. The legacy law climbed +1 slot/10s and was STILL 2 slots below
 // desired at 120s (real C/D "120s not converged"). The current law (fast
@@ -120,7 +120,7 @@ TEST(PlayoutSimControlGolden, DelayStepFastClimbConvergesWithin10s)
     EXPECT_GT(end.stall_events, 0u);
 }
 
-// FLIP #2 (RiseCadenceIsExactlyOneSlotPerTwoEvals). The legacy golden pinned
+// FLIP (RiseCadenceIsExactlyOneSlotPerTwoEvals). The legacy golden pinned
 // the +1 slot / 2 evals (10s) slew-rate limiter (>=10 rises spread over 120s).
 // The current law replaces it with frames-exact fast attack: each 5s
 // eval rises by
@@ -166,7 +166,7 @@ TEST(PlayoutSimControlGolden, RiseCadenceIsFastAttackFramesExact)
 }
 
 // DIRECTION ANCHOR — stays GREEN unchanged (verified, not flipped).
-// Real C direction: arr2spk (lead/BL) grows with T; B2: late rejects accumulate;
+// Real-machine direction: arr2spk (lead/BL) grows with T; late rejects accumulate;
 // rate loop bounded; no OOW self-excitation. The current law reaches desired
 // faster, so lead/BL grow even more — the directional assertions still hold.
 TEST(PlayoutSimControlGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
@@ -175,12 +175,12 @@ TEST(PlayoutSimControlGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
     dump_checkpoints(run, { 60, 120, 180 });
     const auto& before = run.at_sec(60);
     const auto& after = run.at_sec(180);
-    // Real C direction: arr2spk (lead/BL) grows with T, 30->40ms class motion.
+    // Real-machine direction: arr2spk (lead/BL) grows with T, 30->40ms class motion.
     EXPECT_GT(after.bl_ewma_ms, before.bl_ewma_ms + 5.0);
     EXPECT_GT(after.lead_ms, before.lead_ms + 5.0);
     // BL tracks the rising setpoint (PI lag bounded, no runaway).
     EXPECT_NEAR(after.bl_ewma_ms, after.cur_ms, 8.0);
-    // Real B2 direction: jittered packets arrive behind the playhead -> Late.
+    // Real-machine direction: jittered packets arrive behind the playhead -> Late.
     EXPECT_GT(after.late_rejects, 0u);
     EXPECT_GT(after.late_rejects, before.late_rejects);
     // Rate loop stays inside the +/-1% actuator authority.
@@ -190,7 +190,7 @@ TEST(PlayoutSimControlGolden, LeadAndBlFollowTargetUpwardLateRejectsAccumulate)
     EXPECT_EQ(after.oow_rejects, 0u);
 }
 
-// FLIP #3 (NoiseOnDoesNotChangeSlowClimb). Closure on the golden stimulus:
+// FLIP (NoiseOnDoesNotChangeSlowClimb). Closure on the golden stimulus:
 // with the calibrated arrival noise ON, the climb dynamics are unchanged. The
 // legacy golden asserted the slow climb (15..17 at 180s, gap >=2). The current
 // fast attack converges identically with noise ON (noise p99 ~20us << 0.5ms
@@ -216,7 +216,7 @@ TEST(PlayoutSimControlGolden, NoiseOnDoesNotChangeFastClimb)
     }
 }
 
-// FLIP #4 (RecoveryFallIsSlowNotThirtySeconds). Real E direction: after the
+// FLIP (RecoveryFallIsSlowNotThirtySeconds). Real-machine direction: after the
 // jitter is removed the target falls back to the floor. The legacy law was
 // floor-driven -1 slot/10s, so +30s after recovery cur was still ~15 slots
 // (far from floor) and the descent took the whole ~120s window. The current
@@ -248,7 +248,7 @@ TEST(PlayoutSimControlGolden, RecoveryFallFastToFloorWithin30s)
     ASSERT_NE(clean_sec, 0u) << "estimator drains and desired snaps to floor after recovery";
     // Within 30s of the CLEAN window, cur T is back at floor±1 (floor=5).
     const auto& at_clean30 = run.at_sec(clean_sec + 30);
-    EXPECT_LE(at_clean30.cur_slots, 6u) << "clean 30s fall reaches floor+1 (§5.2)";
+    EXPECT_LE(at_clean30.cur_slots, 6u) << "clean 30s fall reaches floor+1";
     EXPECT_GE(at_clean30.cur_slots, 4u) << "does not undershoot floor-1";
     // +120s: pinned at the floor (no sawtooth, no ratchet).
     EXPECT_LE(plus120.cur_slots, 6u);

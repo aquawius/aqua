@@ -1,5 +1,5 @@
 // TRAJECTORY ACCEPTANCE — consolidated control-trajectory acceptance
-// (TEST-ONLY, report-grade artifact; v3.3 caliber, peer 2026-11-20 verdict).
+// (TEST-ONLY, report-grade artifact).
 //
 // Configuration: production wiring (TargetInput.loss_events =
 // estimates.loss_gap_events, reorder-backfill window inside the real estimator,
@@ -8,7 +8,7 @@
 // floor-driven fast fall with a 20ms/eval cap). The harness drives the REAL
 // production classes bit-identically (playout_sim_harness.h).
 //
-// v3.3 FALL CALIBER (mandatory wording, do NOT drift):
+// FALL CALIBER (do NOT drift):
 //   * The floor-driven fall per-eval cap is 20ms. 4ms/s (=20ms/5s) is the CAP
 //     UPPER BOUND, NOT the actual fall rate.
 //   * The actual clean fall is rate-limited by fall_target = max(desired,
@@ -25,12 +25,11 @@
 //      loss never ratchets T / fall is clean-gated and monotone). Same
 //      direction as the PlayoutSimControlGolden suite,集中 as ONE auditable
 //      acceptance run with a full trajectory dump.
-//   2. ClimbConcealMissPerMinuteCharacterization — row 2 "爬升期
-//      conceal-miss <=1 次/分钟（预算）". MEASUREMENT FIRST: the observed rate
-//      under the U[0,50] stimulus EXCEEDS the budget by orders of magnitude
-//      (see the dump). Per the acceptance task order this test is left as a
+//   2. ClimbConcealMissPerMinuteCharacterization — 爬升期 "conceal-miss <=1 次/分钟（预算）".
+//      MEASUREMENT FIRST: the observed rate under the U[0,50] stimulus EXCEEDS
+//      the budget by orders of magnitude (see the dump). This test is left as a
 //      CHARACTERIZATION (prints the measured rates, no always-false hard
-//      assert, budget NOT relaxed). Verdict belongs to the commander/peer.
+//      assert, budget NOT relaxed).
 //      Root cause is the documented estimator-span under-coverage
 //      (tail/gap histograms built
 //      from the in-order subset underestimate the true U[0,50] span, so
@@ -101,7 +100,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     // recovery. Production wiring + current control law.
     const auto run = ClosedLoopHarness(loss_wiring_config(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
-    std::printf("== §5.2 consolidated trajectory (production wiring, v3.3 caliber) ==\n");
+    std::printf("== consolidated control trajectory (production wiring) ==\n");
     dump_checkpoints(run, { 1, 30, 60, 65, 70, 75, 80, 90, 120, 150, 180,
         185, 190, 195, 200, 205, 210, 215, 220, 240, 270, 300 });
 
@@ -109,7 +108,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     const auto max_target_slots = static_cast<std::uint32_t>(
         static_cast<double>(55) * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO);
 
-    // ---- Criterion 1 (row 1): 0->50ms climb, cur enters desired±1 slot
+    // ---- Criterion 1 (climb): 0->50ms climb, cur enters desired±1 slot
     // within ceil(gap_ms/25ms)*5s = 10s (frames-exact, ptime independent).
     // Step at t60 -> converged by t70. ±1 slot absorbs derived display
     // quantization only (target_packets = ceil(frames/F)), not eval count.
@@ -136,7 +135,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
         EXPECT_GE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
 
-    // ---- Criterion 2 (row 3): clean 30s fall, measured FROM THE
+    // ---- Criterion 2 (clean fall): clean 30s fall, measured FROM THE
     // CLEAN WINDOW START. Dynamic anchor = first second after the stimulus
     // edge where the estimator has drained (stall_peak==0) AND desired has
     // snapped to the geometric floor. The reserve's 30s linear decay (6 evals)
@@ -164,7 +163,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     }
     ASSERT_NE(fall_done_sec, 0u) << "clean fall must reach floor+1 within 30s of the clean anchor";
     std::printf("[acceptance] criterion2 fall: floor+1 reached at t=%zus = clean anchor +%zus "
-                "(v3.3: reserve-limited ~25s, NOT the 4ms/s cap)\n",
+                "(reserve-limited ~25s, NOT the 4ms/s cap)\n",
         fall_done_sec, fall_done_sec - clean_sec);
     EXPECT_LE(fall_done_sec - clean_sec, 30u);
     // Hard gate: at clean anchor + 30s, cur is back at floor±1.
@@ -184,7 +183,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     EXPECT_DOUBLE_EQ(at_clean30.reserve_ms, 0.0) << "reserve fully decayed 30s into the clean window";
     EXPECT_DOUBLE_EQ(run.at_sec(300).reserve_ms, 0.0) << "no permanent reserve ratchet at +120s";
 
-    // ---- Criterion 3 (row 4): no ratchet anywhere. Fall is
+    // ---- Criterion 3: no ratchet anywhere. Fall is
     // clean-gated and monotone once the estimator has drained; T stays bounded
     // by T_max for the WHOLE run; no OOW self-excitation.
     for (std::size_t s = clean_sec + 1; s <= 300; ++s) {
@@ -197,13 +196,13 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     }
     EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
-    // ---- Criterion 3, loss leg (row 4 "loss 段 T 不升"): pure burst loss
+    // ---- Criterion 3, loss leg ("loss 段 T 不升"): pure burst loss
     // never drives rise (loss_events only gates the clean window) and never
     // trips the stall gate (diff ~= 0). T stays at the floor;
     // holes are concealed, not dropped/reanchored.
     const auto loss_run = ClosedLoopHarness(loss_wiring_config(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
     ASSERT_EQ(loss_run.per_second.size(), 120u);
-    std::printf("== §5.2 loss leg (burst 10/5000, production wiring) ==\n");
+    std::printf("== loss leg (burst 10/5000, production wiring) ==\n");
     dump_checkpoints(loss_run, { 60, 70, 90, 120 });
     EXPECT_EQ(loss_run.packets_lost, 60u);
     EXPECT_EQ(loss_run.final.loss_gap_events, 6u);
@@ -221,7 +220,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 2 — row 2 "爬升期 conceal-miss <=1 次/分钟（预算）".
+// TEST 2 — 爬升期 "conceal-miss <=1 次/分钟（预算）".
 //
 // MISS CALIBER (source-anchored, defensible per-minute accounting):
 //   * FACT counter = SimSnapshot.missing_slots = sum of per-pull
@@ -253,12 +252,12 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 // VERDICT (measured, deterministic seed 42): the budget is EXCEEDED by orders
 // of magnitude in EVERY jitter minute under ALL THREE measures (first minute
 // ~3.1e3 slots/min, second minute ~1.5e2 slots/min; even the quietest minute
-// is >>1/min). Per the acceptance task order this test therefore stays a
+// is >>1/min). This test therefore stays a
 // CHARACTERIZATION: it prints the measured rates and pins only sanity anchors
 // (stimulus produces misses; fill ⊆ miss; clean recovery adds ZERO misses).
 // There is deliberately NO <=1/min assertion here (it would be always-false)
-// and the budget has NOT been relaxed. Acceptance verdict on row 2 is
-// deferred to the commander/peer. Root cause = estimator-span under-coverage,
+// and the budget has NOT been relaxed. The acceptance verdict remains open.
+// Root cause = estimator-span under-coverage,
 // outside the control-dynamics scope.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
@@ -266,7 +265,7 @@ TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
     const auto run = ClosedLoopHarness(loss_wiring_config(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
 
-    std::printf("== §5.2 row2 conceal-miss characterization (budget <=1/min, NOT asserted) ==\n");
+    std::printf("== climb-phase conceal-miss characterization (budget <=1/min, NOT asserted) ==\n");
     std::printf("[acceptance] caliber: miss=missing_slots (production 'miss' diagnostic, snapshot_view.cpp:415); "
                 "event≈late_reject (isolated 2ms hole); active-sec=coarse episode proxy\n");
 
@@ -352,11 +351,11 @@ TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
     EXPECT_EQ(run.final.drop_events, 2u); // step drop + recovery DropToTarget (fast fall)
     EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
-    std::printf("[acceptance] VERDICT: §5.2 row2 budget <=1 conceal-miss/min is EXCEEDED "
+    std::printf("[acceptance] VERDICT: climb-phase budget <=1 conceal-miss/min is EXCEEDED "
                 "(worst jitter minute %.1f miss-slots/min ≈ %.0fx budget; even the quietest "
                 "jitter minute is >>1/min under all three measures). Characterization only — "
-                "NO budget assertion pinned, budget NOT relaxed. Pending commander/peer verdict. "
-                "Root cause: estimator-span under-coverage (baseline), not control dynamics.\n",
+                "NO budget assertion pinned, budget NOT relaxed. Verdict remains open. "
+                "Root cause: estimator-span under-coverage, not control dynamics.\n",
         worst_slots_per_min, worst_slots_per_min);
 }
 

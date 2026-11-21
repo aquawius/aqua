@@ -99,7 +99,7 @@ TEST(PlayoutControllerTest, ExternalTimestampJumpRequestReanchors)
 
 // 长停顿恢复（采集端冻结媒体时钟、从原处继续）在接收端的对应动作：
 // 播放头已经在停顿期间推进过去了，新到的包全部是 Late。连续 Late 达到时间阈值
-// 后必须**后退重锚**——否则流会永久静音（见 architecture.md §10 "迟到的包交给重锚"）。
+// 后必须**后退重锚**——否则流会永久静音（"迟到的包交给重锚"）。
 TEST(PlayoutControllerTest, AStructuralLateBurstReanchorsBackward)
 {
     PlayoutPolicyConfig policy;
@@ -241,7 +241,7 @@ TEST(PlayoutControllerTest, MissingSlotBecomesSilenceAndTimelineAdvances)
     // 第 0 槽是真实数据，第 1 槽全静音，第 2 槽是 seq=2。
     EXPECT_EQ(out[0], std::byte { 1 });
     EXPECT_EQ(out[static_cast<std::size_t>(kFrameCount) * kFrameBytes], std::byte { 0 });
-    // 静音之后回到真实音频要淡入（接缝淡化，architecture.md §8.2）：
+    // 静音之后回到真实音频要淡入（接缝淡化）：
     // 槽首从 0 起坡，槽尾必须是本包的原值——用它确认"下一包没有错位"。
     const auto slot2 = static_cast<std::size_t>(2) * kFrameCount * kFrameBytes;
     const auto as_float = [&out](std::size_t index) {
@@ -342,7 +342,7 @@ TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
     EXPECT_EQ(c->epoch(), 0u) << "亚槽跳变不应触发 TimestampJump 重锚（该动作已删）";
 }
 
-// 回归 D（源断档）：marker 佐证区间内的 Missing 槽按源断档静音掩盖，
+// 回归：源断档——marker 佐证区间内的 Missing 槽按源断档静音掩盖，
 // 不计丢包掩盖，且源断档永不抬 target。
 TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
 {
@@ -457,7 +457,7 @@ TEST(PlayoutControllerTest, ClientStartsDuringSourceSilence)
     EXPECT_EQ(c->conceal_source_slots(), 0u);
 }
 
-// Task 2a 主红测试（切歌卡死）：22ms stall 把 playhead 推前几槽（薄 buffer），之后
+// 主红测试（切歌卡死）：22ms stall 把 playhead 推前几槽（薄 buffer），之后
 // 新旧内容交替（Accepted/Late 混合）把 consecutive_late_ 不停清零 → late_burst 永不
 // 触发 → 稳态 fill。修复（late-rate 卡死检测）后应 backward reanchor、fill 停止。
 TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
@@ -691,7 +691,7 @@ TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
     EXPECT_EQ(c->reanchor_count(), 1u) << "连续 Late burst 只重锚一次，新 detector 不重复";
 }
 
-// 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss）。
+// 回归：网络丢包——无 marker 的 Missing 槽走 PLC/fill（conceal_loss）。
 // loss_events 快攻已删——T 是 jitter buffer，不是丢包计数器；乱序/丢失不再经
 // 控制律抬 T（旧触发器）。掩盖断言保留，抬 T 断言反转为不变。
 TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
@@ -727,8 +727,8 @@ TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
     EXPECT_EQ(c->target_packets(), t0);
 }
 
-// 回归 C：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
-// 恰好一次恢复。固定 100ms 阈值会漏掉 70ms（known_issue §34 的 15–25s 缓降根因）。
+// 回归：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
+// 恰好一次恢复。固定 100ms 阈值会漏掉 70ms（15–25s 缓降的根因）。
 TEST(PlayoutControllerTest, RenderGapThresholdCatches70msDeviceSwitch)
 {
     constexpr std::uint32_t F = 96; // PCM 2ms
@@ -853,7 +853,7 @@ TEST(PlayoutControllerTest, U64PushPlaysAcrossTheU16Wrap)
 // 实测指纹（写进注释防误读）：episode 期间 arr2spk 26→11.5ms、play_age≈1ms 不是健康信号，
 // 是"贴着前沿播 fill"——lead=0、play≈frontier、late≈360/s、acc≈140/s（3:1）。
 
-// 红测试 A：3:1 late:accepted 锁相 + lead=0 + store 后方空。
+// 红测试：3:1 late:accepted 锁相 + lead=0 + store 后方空。
 // WASAPI 量化消费 × 平滑到达的离散复现：每周期 3 Late(P-3..P-1) + 1 Accepted(P)，
 // pull 4 槽（1 real + 3 fill），play+=4，偏移守恒。deficit 旧算法 3-3×1=0 恒不触发；
 // late 分数窗 + lead<target 不衰减的组合必须在 ~400ms 内自愈。
@@ -952,7 +952,7 @@ TEST(PlayoutControllerTest, LateFractionFiresFirstAtLowRate)
     EXPECT_LT(c->play_sequence(), P) << "播放头应已后退";
 }
 
-// 红测试 A2：隔离压制区——lead=0（published）+ store 后方空 + 前方有 Ready 包。
+// 红测试：隔离压制区——lead=0（published）+ store 后方空 + 前方有 Ready 包。
 // 后退落点 seen-T 被 first_available clamp 抬到 >=playhead → 旧代码每次压制。
 // no_content 跳过 clamp，落点 seen-T 空洞应被应用。
 TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlayhead)
@@ -2390,7 +2390,7 @@ TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
 
     // 反事实（旧接线缺陷复现）：同一 estimator 输出若接 gap_events=1 → 清票弹回保守档。
     c->update_target({ 0.0, 0.0, e.gap_events, -1.0 }, 50'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "对照：gap_events 接线会误清票（A2 修复的缺陷）";
+    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "对照：gap_events 接线会误清票（旧接线的缺陷）";
 }
 
 // 验收2：真丢包（超窗未回填）→ loss_gap_events 自增 → clean 窗清票，
@@ -2447,7 +2447,7 @@ TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
         arrival + kDriftPktNs + 20'000'000);
     ++seq;
     const auto e = est.estimates();
-    ASSERT_EQ(e.gap_events, 1u) << "I2：stall 伴随缺口照计 gap";
+    ASSERT_EQ(e.gap_events, 1u) << "stall 伴随缺口照计 gap";
     ASSERT_EQ(e.loss_gap_events, 0u) << "excess_gap → 不进 loss 账（也不进 pending）";
     ASSERT_EQ(e.stall_events, 1u);
     ASSERT_GT(e.stall_peak_ms, 15.0);
@@ -2459,7 +2459,7 @@ TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
 
 // ---- 地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
 
-// #1 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。
+// 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。
 TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2477,7 +2477,7 @@ TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
     EXPECT_LT(c->drift_floor_ms(), 14.0) << "block 同源后不再是写死 10ms 的 18ms";
 }
 
-// #2 cold_bound 0.2%→0.04%：小估计（100ppm）冷启档 → max(100,400)=400ppm → 4ms 项。
+// cold_bound 0.2%→0.04%：小估计（100ppm）冷启档 → max(100,400)=400ppm → 4ms 项。
 // block fallback 10（gap 未建立）→ 地板 18ms；旧 2000ppm 界会给 34ms。
 TEST(PlayoutControllerTest, DriftFloorColdBoundLoweredToCrystalWorstCase)
 {
@@ -2496,7 +2496,7 @@ TEST(PlayoutControllerTest, DriftFloorColdBoundLoweredToCrystalWorstCase)
     EXPECT_LT(c->drift_floor_ms(), 30.0) << "不再给 2000ppm worst-case 白留 34ms";
 }
 
-// #1+#2 合效果：冷启档 + 小估计 + 实测 block3 → 地板 4+2+3+2=11ms（冷启 34→~11ms）。
+// 两处修正合效果：冷启档 + 小估计 + 实测 block3 → 地板 4+2+3+2=11ms（冷启 34→~11ms）。
 TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2513,10 +2513,10 @@ TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
     EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "冷启档同源 block3 + 400ppm 界 → 11ms";
 }
 
-// #3 当前控制律：floor-driven descent is FAST fall (20ms/eval cap, frames-exact),
+// 当前控制律：floor-driven descent is FAST fall (20ms/eval cap, frames-exact),
 // replacing the legacy 2-vote/10s -1 slot channel. desired pinned at the floor (clean
 // tail/stall, gap3 -> floor 11ms/6 slots); T starts above the floor. A 12ms gap (<=20ms
-// cap) closes in ONE eval (5s); the 20ms cap binds only for gaps >20ms (B ptime matrix).
+// cap) closes in ONE eval (5s); the 20ms cap binds only for gaps >20ms (ptime matrix).
 // source_clock unset -> cold-tier floor stable (no tier-drop interference).
 TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
 {
@@ -2543,7 +2543,7 @@ TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
     EXPECT_EQ(c->target_packets(), 6u) << "钉在地板（无 sawtooth、无棘轮）";
 }
 
-// #3 当前控制律帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
+// 当前控制律帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
 // 起步 40ms/20 槽，地板 11ms/6 槽 → gap=28ms：第 1 拍降 20ms（10 槽）→ 10 槽，第 2 拍
 // 降余下 8ms → 6 槽。验证 20ms 帽按时间量（非槽）绑定、frames 精确累减。
 TEST(PlayoutControllerTest, FloorDrivenFastFallCapBindsAt20msU64)
@@ -2566,7 +2566,7 @@ TEST(PlayoutControllerTest, FloorDrivenFastFallCapBindsAt20msU64)
     EXPECT_EQ(c->target_packets(), 6u) << "第 2 拍降余下 8ms → 地板（2 拍=10s，28ms gap）";
 }
 
-// #3 对照：抖动驱动下降（desired 仍在地板之上）保持 6 票/30s，保留 anti-sawtooth。
+// 对照：抖动驱动下降（desired 仍在地板之上）保持 6 票/30s，保留 anti-sawtooth。
 TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
 {
     PlayoutPolicyConfig policy;
@@ -2758,8 +2758,8 @@ TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
 }
 
 // Floor/block ALONE (no tail, no stall) raising desired triggers the
-// SAME fast attack (5ms/s), not the legacy +1 slot/10s slow climb. This is the D
-// scenario (floor 10->24ms, block16) that the deprecated v3 "only stall/tail"
+// SAME fast attack (5ms/s), not the legacy +1 slot/10s slow climb. This is the
+// floor/block scenario (floor 10->24ms, block16) that the legacy "only stall/tail"
 // wording missed.
 TEST(PlayoutControllerTest, FloorBlockOnlyStepFastAttackU64)
 {
@@ -2871,10 +2871,10 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
 }
 
 // ---- stall 三分类集成层 ----
-// I1：loss 不经 stall_peak/block/tail 抬 T——TargetInput 的 tail/stall/arrival 取自
+// 隔离路径：loss 不经 stall_peak/block/tail 抬 T——TargetInput 的 tail/stall/arrival 取自
 //     真实 estimator 输出，但 loss_events 与 drift 输入显式固定（隔离 clean_window：
-//     整包直用 estimator 输出会让 loss_events 动漂移地板，那条路径见 I2）。
-// I2：loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，该路径有意保留）。
+//     整包直用 estimator 输出会让 loss_events 动漂移地板；该间接路径另有独立覆盖）。
+// loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，该路径有意保留）。
 
 namespace {
 
@@ -2911,7 +2911,7 @@ struct EstFeeder {
 
 } // namespace
 
-// I1：丢10包 burst 序列 vs 干净序列，tail/stall/arrival 经真实 estimator →
+// 丢10包 burst 序列 vs 干净序列，tail/stall/arrival 经真实 estimator →
 // target_packets() 逐拍一致。旧分类下 loss 恢复包 stall_peak=22（RAW）→
 // desired 抬到 13 槽 → 2 票后 T 分叉，本测试旧代码下必失败。
 TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
@@ -2941,7 +2941,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
         }
         const auto ec = clean.est.estimates();
         const auto el = loss.est.estimates();
-        // loss_events 显式固定 0：隔离 clean_window（I2 单独覆盖该通路）。
+        // loss_events 显式固定 0：隔离 clean_window（该通路另有独立覆盖）。
         clean_c->update_target({ ec.tail_p99_ms, ec.stall_peak_ms, 0, ec.arrival_gap_p99_ms }, now);
         loss_c->update_target({ el.tail_p99_ms, el.stall_peak_ms, 0, el.arrival_gap_p99_ms }, now);
         EXPECT_EQ(clean_c->target_packets(), loss_c->target_packets())
@@ -2954,7 +2954,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
     EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0) << "纯丢包不得喂 stall_peak";
 }
 
-// I2（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——u64 + drift_valid +
+// loss→clean_window 路径（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——u64 + drift_valid +
 // raw_drift>400ppm 时，loss 递增拍重置 drift_floor_converged_、drift_used 退保守档。
 // 证明 loss→clean_window→drift floor 间接路径仍在（intentional，该路径有意保留）。
 TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)

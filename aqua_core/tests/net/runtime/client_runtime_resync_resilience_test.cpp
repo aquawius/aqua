@@ -1,30 +1,30 @@
 // resync 韧性测试包 —— 三层覆盖。
 //
-//   1. 设备切换 NO-reset 回归（AGENT.md §7）：PlaybackManager + 真实
+//   1. 设备切换 NO-reset 回归（设备切换契约）：PlaybackManager + 真实
 //      PlayoutController + mock backend，证明 restart 事务（显式切换 /
 //      错误驱动 / 同设备 restart）**绝不** reset 播放窗口——Timeline 连续、
 //      seq/frontier/playhead/lead/target 结转、resync_events 恒 0、
 //      PushGate 恒 Running（runtime 级）。reset 的可观测代理：frontier 归零 /
 //      playhead 重锚 / lead 丢失 / target 重播种 / resync_events++，任一发生
 //      即说明事务误走了 service_resync/reset 路径（旧实现会失败）。
-//   2. ClientRuntime 级合成 resync e2e（D8 item 3，test-only）：真实控制面
+//   2. ClientRuntime 级合成 resync e2e（test-only）：真实控制面
 //      （ControlServer）+ 真实 UDP 数据面（UdpServer.broadcast）+ 注入的
 //      mock PlaybackManager（set_test_playback 缝）。旧流走真实 recv strand
 //      （SSRC pinning / 组装 / 三个 gated tap 全在生产路径上）；新流身份
-//      （generation++）按 D8 直接驱动 tracker（生产重发起 = 全新 runtime，
+//      （generation++）直接驱动 tracker（生产重发起 = 全新 runtime，
 //      generation→Resync 路径在生产是死代码，不做 SSRC pass-through）。
-//      覆盖 F-2a 全编排：Quiescing→drain→Quiesced→Execute（stop join pull →
+//      覆盖全编排：Quiescing→drain→Quiesced→Execute（stop join pull →
 //      service_resync → estimator reset → restart）→gate Running；瞬态包被
 //      门拦截（accepted 涨而 frontier/estimator 冻结）；新流干净
 //      Prebuffer→Content，无假前向重锚。manual 与 threaded 两种 backend。
-//   3. 干净死亡 / 干净起步（D8 items 1/2）：控制面死亡→Degraded→StopDegraded、
+//   3. 干净死亡 / 干净起步：控制面死亡→Degraded→StopDegraded、
 //      播放链耗尽→Fatal→StopFatal、WaitDrain 期间 stop（gate 还原 Running，
 //      迟到 drain no-op）；teardown 后 gate Running / playback Inactive /
-//      poll_control 安全 / stop 幂等。fresh start 无残留（D7：一次性生命周期，
+//      poll_control 安全 / stop 幂等。fresh start 无残留（一次性生命周期，
 //      重发起 = 新对象，新 runtime 快照全零）。
 //
-// 与 F-2a（client_runtime_push_gate_test.cpp：协议/状态机/strand 单元层）和
-// F-1（playout_controller_test.cpp：controller reset 覆盖）非同构：本文件是
+// 与协议/状态机/strand 单元层（client_runtime_push_gate_test.cpp）和
+// controller reset 单元层（playout_controller_test.cpp）非同构：本文件是
 // 唯一驱动「真实数据面 + 完整编排 + 设备事务」的集成层。
 
 #include "aqua/runtime/client_runtime.h"
@@ -342,7 +342,7 @@ struct ResyncServerFixture {
         return true;
     }
 
-    // 控制面死亡（D8 item 1 的 Degraded 信号源）：shutdown + join 后**销毁
+    // 控制面死亡（Degraded 信号源）：shutdown + join 后**销毁
     // server 对象**——close_all() 只关 acceptor，已建立连接的 socket 由 io
     // 队列里的 handler 持有，对象析构才释放（FIN 发出）。这才等价于真实
     // server 进程死亡（OS 回收全部 socket）；只 shutdown 不析构会让 client
@@ -430,7 +430,7 @@ bool drive_to_content(MockPlayback& mock, audio::PlayoutController& store, int m
     return store.state() == audio::PlayoutState::Content;
 }
 
-// 新流身份（D8 test-only）：SSRC 变化 → tracker generation++。生产重发起 =
+// 新流身份（test-only）：SSRC 变化 → tracker generation++。生产重发起 =
 // 全新 ClientRuntime（UDP SSRC pinning 丢新 SSRC 包），此路径在生产是死代码；
 // 合成回归直接驱动 tracker（范式同 playout_controller_test.cpp 的 push_ssrc）。
 void bump_source_generation(audio::SourceClockTracker& tracker)
@@ -439,7 +439,7 @@ void bump_source_generation(audio::SourceClockTracker& tracker)
     tracker.publish(0, 0, 0, 0);
 }
 
-// 新流内容（D8 test-only）：直接 drive store+tracker（测试线程是此刻唯一的
+// 新流内容（test-only）：直接 drive store+tracker（测试线程是此刻唯一的
 // push 生产者——recv strand 无新包到达；SPSC 契约成立）。ts 从 0 起新基线。
 void push_new_stream(audio::PlayoutController& store, audio::SourceClockTracker& tracker,
     std::uint32_t slots)
@@ -456,7 +456,7 @@ void push_new_stream(audio::PlayoutController& store, audio::SourceClockTracker&
     }
 }
 
-// ---- 1. 设备切换 NO-reset（AGENT.md §7：Timeline continuous）----
+// ---- 1. 设备切换 NO-reset（Timeline continuous）----
 
 // PlaybackManager 级：三种 restart 事务（显式切换 / 错误驱动 / 同设备 restart）
 // 都不 reset 播放窗口。硬回归口径：若事务误走 service_resync/reset，
@@ -546,7 +546,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
     expect_same(before_switch, "set_playback_device");
     EXPECT_EQ(mock->stop_calls(), 1u); // break-before-make：旧流被 stop
     EXPECT_EQ(mock->start_calls(), 2u);
-    EXPECT_EQ(tracker.snapshot().generation, 0u); // 身份不动（§7 SSRC unchanged；首条流 generation=0）
+    EXPECT_EQ(tracker.snapshot().generation, 0u); // 身份不动（SSRC unchanged；首条流 generation=0）
     mock->invoke_callback();
     EXPECT_EQ(decode_seq(mock->last_output()), seq_before + 1) << "timeline must continue across switch";
     EXPECT_EQ(store->playhead_media(), before_switch.playhead + kF);
@@ -582,7 +582,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
     manager.stop();
 }
 
-// ---- 2. ClientRuntime 级合成 resync e2e（D8 item 3）----
+// ---- 2. ClientRuntime 级合成 resync e2e ----
 
 // 全编排（manual backend，确定性时序）：真实 UDP 旧流 → Content → 合成
 // generation++ → pull 置 pending/Resync → tick1 begin（gate 拦截）→ drain
@@ -622,7 +622,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_EQ(store->target_packets(), expected_initial);
     const std::uint64_t playhead_before = store->playhead_media();
 
-    // 合成新流身份（D8 test-only）：generation 0→1。
+    // 合成新流身份（test-only）：generation 0→1。
     bump_source_generation(*tracker);
     EXPECT_EQ(tracker->snapshot().generation, 1u);
     mock->invoke_callback(); // RT pull 检测 generation 变化
@@ -665,9 +665,9 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_EQ(mock->stop_calls(), 1u);
     EXPECT_EQ(mock->start_calls(), 2u);
     const auto snap_reset = rt.take_diagnostics_snapshot();
-    EXPECT_EQ(snap_reset.net_ex.estimator_packets, 0u) << "estimator per-stream reset (§V2.6)";
+    EXPECT_EQ(snap_reset.net_ex.estimator_packets, 0u) << "estimator per-stream reset";
     EXPECT_DOUBLE_EQ(snap_reset.net.estimator_jitter_ms, 0.0);
-    EXPECT_DOUBLE_EQ(snap_reset.playout.arrival_gap_p99_ms, -1.0) << "§V2: p99 → −1";
+    EXPECT_DOUBLE_EQ(snap_reset.playout.arrival_gap_p99_ms, -1.0) << "p99 → −1";
     EXPECT_EQ(snap_reset.playout.resync_events, 1u);
 
     // 新流（test-only 直接 drive）：干净 Prebuffer→Content，无假前向重锚。
@@ -761,7 +761,7 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
     EXPECT_EQ(mock->max_concurrent_callbacks(), 1) << "no double consumer across the whole session";
 }
 
-// runtime 级设备切换 NO-reset（§7）：真实数据面旧流在播，显式切换 + 切回
+// runtime 级设备切换 NO-reset：真实数据面旧流在播，显式切换 + 切回
 // 跟随——PushGate 全程 Running（resync 门与设备事务正交）、store 时间轴结转、
 // source_clock generation 不变（SSRC 身份不动）、resync_events 恒 0。
 TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
@@ -805,7 +805,7 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     EXPECT_FALSE(store->resync_pending());
     EXPECT_EQ(store->resync_events(), 0u);
     EXPECT_EQ(rt.take_diagnostics_snapshot().source_clock.generation, generation)
-        << "§7: SSRC identity unchanged across device switch";
+        << "SSRC identity unchanged across device switch";
     EXPECT_TRUE(rt.playback_running());
     EXPECT_EQ(rt.playback_state(), audio::PlaybackState::Running);
     EXPECT_EQ(mock->start_calls(), 2u);
@@ -838,11 +838,11 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     EXPECT_TRUE(gate->allows_push());
 }
 
-// ---- 3. 干净起步（D8 item 2 / D7）----
+// ---- 3. 干净起步 ----
 
 // fresh start 无残留：快照全零（resync/frontier/estimator/source_clock）、
 // gate Running、Prebuffer。stop 后同一对象 start() 拒绝（一次性生命周期）；
-// 重发起 = 新对象（D7），新 runtime 在同一 server 上同样全零——estimator /
+// 重发起 = 新对象，新 runtime 在同一 server 上同样全零——estimator /
 // tracker / gate / store 都不携带上一会话的任何状态。
 TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
 {
@@ -880,10 +880,10 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         mock->invoke_callback(); // 留下"用过"的痕迹（frontier/estimator/generation 非零）
         rt.stop();
         EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
-        EXPECT_FALSE(rt.start()) << "lifecycle is one-shot (D7): re-initiation = new object";
+        EXPECT_FALSE(rt.start()) << "lifecycle is one-shot: re-initiation = new object";
     }
 
-    // D7：全新 ClientRuntime（同一 server fixture）——无任何上一会话残留。
+    // 全新 ClientRuntime（同一 server fixture）——无任何上一会话残留。
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     runtime::ClientRuntime rt2(fixture.io, make_runtime_config(fixture.tcp_port));
     rt2.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
@@ -894,7 +894,7 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
     EXPECT_TRUE(rt2.test_push_gate()->allows_push());
 }
 
-// ---- 4. 干净死亡（D8 item 1）----
+// ---- 4. 干净死亡 ----
 
 // 控制面死亡：keepalive 判死 → Degraded → poll_control=StopDegraded → stop
 // 干净（gate Running / playback Inactive / poll_control 事后安全 / stop 幂等）。

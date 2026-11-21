@@ -186,7 +186,7 @@ TEST(ControlProtocolTest, ConnectRoundTripsPinnedBytes)
     request.capabilities = 0x00000005;
 
     const auto wire = net::encode_message(request);
-    // 手算（v3）：8B 头 + [u16 len=3]["abc"] + [u32 caps=5]
+    // 手算：8B 头 + [u16 len=3]["abc"] + [u32 caps=5]
     //   + desired 键 18B（全零 = 不要求）
     //   + [u8 acceptable_count=0] + [u32 max_datagram_bytes=0]
     ASSERT_EQ(wire.size(), 8u + 2u + 3u + 4u + 18u + 1u + 4u);
@@ -408,7 +408,7 @@ TEST(ControlProtocolTest, MediaReadyRoundTrip)
     EXPECT_EQ(out.detail, "ok");
 }
 
-// ---- 握手协商字段（v3）----
+// ---- 握手协商字段 ----
 
 TEST(ControlProtocolTest, ConnectCarriesDesiredAndAlternatives)
 {

@@ -205,7 +205,7 @@ TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
 }
 
 // Opus 编码器的原生输入只有 s16 / f32。s24/s32/u8 在编码器内部就是一次隐式
-// 位深转换，而被 architecture.md §1 明确禁止——必须在协商层拒绝，而不是靠
+// 位深转换，而被音频格式契约明确禁止——必须在协商层拒绝，而不是靠
 // StreamProfile::is_valid 在更晚的地方兜底。
 TEST(StreamKeyValidationTest, OpusRejectsNonNativeSampleEncodings)
 {

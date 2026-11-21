@@ -1,4 +1,4 @@
-// PlaybackManager restart 事务专项测试（playback_switching_design.md §11）。
+// PlaybackManager restart 事务专项测试。
 //
 // 覆盖三个底线验证（全部使用 mock 后端 + 真实 JitterBuffer）：
 //   1. RestartWhileCallbackActive：回调线程正在消费 JB 时发起 restart，
@@ -1393,7 +1393,7 @@ namespace {
         manager.stop();
     }
 
-    // ---- 设备集合推送（on_devices_changed，playback_switching_design.md §5 rev2）----
+    // ---- 设备集合推送（on_devices_changed）----
 
     TEST(PlaybackManagerDeviceEventTest, FirstSnapshotIsBaselineOnly)
     {

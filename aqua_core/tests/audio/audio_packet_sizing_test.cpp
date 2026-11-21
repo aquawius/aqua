@@ -1,5 +1,5 @@
-// 包时长 → 帧数（F）的纯函数口径：帧长不是配置项，是打包时长的派生事实
-// （architecture.md §7）。服务端默认值由 udp_config.h 的产品常量给出
+// 包时长 → 帧数（F）的纯函数口径：帧长不是配置项，是打包时长的派生事实。
+// 服务端默认值由 udp_config.h 的产品常量给出
 // （PCM 2 ms / Opus 5 ms），这里锁定推导本身与默认档位的结果。
 
 #include "aqua/audio/audio_format.h"

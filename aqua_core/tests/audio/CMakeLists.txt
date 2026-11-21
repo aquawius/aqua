@@ -89,7 +89,7 @@ target_link_libraries(aqua_capture_timeline_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_capture_timeline_tests)
 
-# CaptureManager restart 事务测试（capture_switching_design.md §11）：
+# CaptureManager restart 事务测试：
 # mock 后端 + mock 设备管理器，跨平台（不依赖 Windows 音频设备）。
 add_executable(aqua_capture_manager_tests
         capture_manager_test.cpp

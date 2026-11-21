@@ -1,4 +1,4 @@
-// CaptureManager restart 事务专项测试（capture_switching_design.md §11）。
+// CaptureManager restart 事务专项测试。
 //
 // 覆盖底线验证（mock 后端 + mock 设备管理器，跨平台不依赖真实音频设备）：
 //   1. 候选链：Switched / RolledBack / FellBackToSystem / Fatal（链耗尽）；
@@ -669,7 +669,7 @@ namespace {
         manager.stop();
     }
 
-    // ---- tick 跟随系统默认（§6 路径 2）----
+    // ---- tick 跟随系统默认 ----
 
     TEST(CaptureManagerTickTest, FollowSystemFollowsDefaultChange)
     {

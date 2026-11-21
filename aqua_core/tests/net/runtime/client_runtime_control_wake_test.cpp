@@ -114,7 +114,7 @@ TEST(DeviceEventMergeWindowTest, EmptySnapshotIsDistinctFromNoEvent)
     EXPECT_FALSE(window.take_due(t0 + 2000ms).has_value());
 }
 
-// 合并窗口时长契约：1s（playback_switching_design.md §5）。
+// 合并窗口时长契约：1s。
 TEST(DeviceEventMergeWindowTest, MergeWindowIsOneSecond)
 {
     EXPECT_EQ(DeviceEventMergeWindow::kDeviceEventMergeWindow,

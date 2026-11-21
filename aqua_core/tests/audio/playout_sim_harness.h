@@ -4,7 +4,7 @@
 // Deterministic virtual-clock closed-loop simulation harness (TEST-ONLY).
 //
 // Design: deterministic closed-loop harness covering the full window,
-// loss-accounting delay and #27 noise caliber, plus trajectory acceptance. This
+// loss-accounting delay and arrival-noise caliber, plus trajectory acceptance. This
 // header wires the REAL
 // production classes
 //   JitterEstimator + PlayoutController + PacketStore (owned by the controller)
@@ -19,7 +19,7 @@
 //   * Network model: per-phase impairment (delay jitter U[min,max] per packet,
 //     periodic burst loss, deterministic reorder). Delivery events are sorted
 //     by delivery time (stable, ties keep send order).
-//   * Arrival stamp (#27 caliber): arrival_ns = delivery time + arrival_noise,
+//   * Arrival stamp (arrival-noise caliber): arrival_ns = delivery time + arrival_noise,
 //     taken in DELIVERY order and clamped monotonic — this models the CURRENT
 //     real-machine stamp at udp_client.cpp:200 (transport-strand handler,
 //     INCLUDES arrival_noise). NOT the early-stamp caliber (cancelled).
@@ -71,7 +71,7 @@
 // virtual cadence). desired is exact at eval snapshots; between evals it is a
 // diagnostic approximation.
 //
-// #27 arrival_noise model (real-machine arrival-timestamp analysis):
+// arrival_noise model (real-machine arrival-timestamp analysis):
 // parametric lognormal body + rare uniform tail, calibrated from a
 // real-machine measurement (293 windows):
 //   p50 ~= 10us, p99 ~= 16-22us (model default 20us), conservative max ~= 298us
@@ -103,10 +103,10 @@ inline constexpr std::uint64_t kNsPerSecond = 1'000'000'000ull;
 inline constexpr std::uint64_t kNsPerMs = 1'000'000ull;
 
 // ---------------------------------------------------------------------------
-// #27 arrival_noise parametric model (closure evidence).
+// arrival_noise parametric model (closure evidence).
 // Caliber = real-machine CURRENT :200 strand stamp (includes arrival_noise).
 // Calibration source: real-machine measurement, arrival-timestamp analysis
-// (2026-11-20 verdict: p99 ~= 16-22us << 0.5ms gate, global max 298us).
+// (p99 ~= 16-22us << 0.5ms gate, global max 298us).
 // ---------------------------------------------------------------------------
 struct ArrivalNoiseConfig {
     bool enabled = false; // false = ideal noiseless arrivals (on/off toggle)
@@ -187,7 +187,7 @@ struct HarnessConfig {
     std::uint32_t pull_frames = 336; // 7ms virtual device callback
     double base_owd_ms = 1.0; // constant path delay (cancels in diff statistics)
     std::uint64_t impairment_seed = 42; // fixed seed for delay-jitter draws
-    ArrivalNoiseConfig noise; // #27 parametric arrival noise (default OFF)
+    ArrivalNoiseConfig noise; // parametric arrival noise (default OFF)
     // loss-accounting-delay hook (legacy modeling tool): 0 = production
     // timing (the backfill window lives inside the real estimator).
     // Nonzero only models the legacy external-delay approximation; do NOT
@@ -409,7 +409,7 @@ public:
         }
         std::stable_sort(deliveries.begin(), deliveries.end(),
             [](const Delivery& a, const Delivery& b) { return a.raw_ns < b.raw_ns; });
-        // Arrival stamps in DELIVERY order (strand handler order), #27 caliber:
+        // Arrival stamps in DELIVERY order (strand handler order), arrival-noise caliber:
         // stamp = delivery + arrival_noise, monotonic (single-threaded handler).
         std::uint64_t prev_stamp = 0;
         for (auto& d : deliveries) {
@@ -436,7 +436,7 @@ public:
         // Per-second snapshots capture the state JUST BEFORE each boundary
         // (drained before processing the first event at/after the boundary).
         // This keeps the sampled control trajectory invariant to us-level
-        // arrival-stamp shifts (#27 noise): a 5s eval landing a few us either
+        // arrival-stamp shifts (arrival noise): a 5s eval landing a few us either
         // side of a whole second must not change which bucket it is seen in.
         // Both grids drain in virtual-time order before the event; at a whole
         // second the floor sync runs BEFORE the snapshot, preserving the old

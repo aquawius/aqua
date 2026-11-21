@@ -203,7 +203,7 @@ TEST(PlayoutTargetTest, UpdateTargetUsesTheSessionSampleRate)
         << "update_target 的换算与 packet_ms() 不同源（硬编码 48k）";
 }
 
-// D1 等价性：initial_target_ms = 7 × packet_ms 必须与旧"7 槽"门槛逐位重合。
+// 等价性：initial_target_ms = 7 × packet_ms 必须与旧"7 槽"门槛逐位重合。
 // 第 7 包到达时 holding（buffered = 6 < 7），第 8 包到达后 ready。
 TEST(PlayoutTargetTest, SevenPacketThresholdMatchesTheOldSlotGate)
 {
@@ -250,7 +250,7 @@ TEST(PlayoutTargetTest, OddCapacityDoesNotResliceThePolicyClamp)
     EXPECT_EQ(controller.target_packets(), 11u);
     EXPECT_LE(controller.target_packets(), 13u - 2u) << "留两包余量";
 }
-// A4｜极小窗口：capacity 4 槽 @10 ms = 40 ms。
+// 极小窗口：capacity 4 槽 @10 ms = 40 ms。
 //   lo = block + packet = 10 + 10 = 20 ms；hi = 40 - 2*10 = 20 ms → 两者相等，不得出现负区间。
 TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
 {
@@ -269,7 +269,7 @@ TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
     EXPECT_EQ(controller.target_packets(), 2u) << "lo = hi = 20 ms / 10 ms = 2 包";
     EXPECT_LE(controller.target_packets(), 4u - 2u) << "留两包余量";
 }
-// A5｜stall 项上限（--jb-stall-peak-cap）：0 = 关闭该项，只留尾部项。
+// stall 项上限（--jb-stall-peak-cap）：0 = 关闭该项，只留尾部项。
 // 公式 target = max(tail, min(stall_peak, cap)) + block + packet。
 TEST(PlayoutTargetTest, StallCapZeroDisablesTheStallTerm)
 {

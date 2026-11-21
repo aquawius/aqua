@@ -444,7 +444,7 @@ TEST(ControlServerTest, ADurationRequestMatchesTheSameGeometryAtANonDivisibleRat
 
     ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
     EXPECT_EQ(ack.frame_count, 220u);
-    // 回传的是**实际**时长，不是请求值（architecture.md §7）。
+    // 回传的是**实际**时长，不是请求值。
     EXPECT_EQ(ack.packet_us, 4989u);
 }
 

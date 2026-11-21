@@ -228,7 +228,7 @@ TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 12.0) << "Reset 把 ewma 重播种为落点 lead(=T)";
 }
 
-// #2：cold_bound 降到 400ppm（真实晶振 worst-case ±100–200ppm 的 2–4×）。地板漂移项
+// cold_bound 降到 400ppm（真实晶振 worst-case ±100–200ppm 的 2–4×）。地板漂移项
 // = 400ppm×TC_floor(10s) = 4ms，是临界阻尼阶跃峰值 dip(0.368×drift×TC≈1.47ms) 的 ~2.7× 保守
 // 上界。T = 地板 11ms（drift4 + packet2 + 实测 block3 + margin2）必须覆盖 400ppm 阶跃瞬态
 // 不抽空，且 PI 稳态 lead≈T。证明降界后地板仍覆盖瞬态（不是只靠 e2e）。

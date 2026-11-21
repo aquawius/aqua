@@ -38,7 +38,7 @@ auto make_capture_cb(CaptureProbe& probe)
     return [&probe](const AudioBlock& block) noexcept {
         probe.callbacks.fetch_add(1, std::memory_order_relaxed);
         // 源静默（空闲 endpoint / 设备切换）时 backend 每轮发一个 TimelineTick：
-        // data 为空、frames = 0、只带 QPC。这是 §4.2 的契约，不是空帧。
+        // data 为空、frames = 0、只带 QPC。这是 TimelineTick 的契约，不是空帧。
         if (aqua::audio::has_block_flag(block.flags, aqua::audio::AudioBlockFlag::TimelineTick)) {
             probe.ticks.fetch_add(1, std::memory_order_relaxed);
             if (block.frames != 0 || !block.data.empty()) {

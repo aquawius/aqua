@@ -53,7 +53,7 @@ TEST(ServerRuntimeConfigTest, DefaultConfigurationMatchesZeroArgumentServerBasel
 {
     const aqua::runtime::ServerRuntimeConfig cfg;
 
-    // D8：只有两个地址，控制面与数据面共用；两个端口各管一条面。
+    // 只有两个地址，控制面与数据面共用；两个端口各管一条面。
     EXPECT_EQ(cfg.ipv4, aqua::config::DEFAULT_UDP_IPV4);
     EXPECT_EQ(cfg.ipv6, aqua::config::DEFAULT_UDP_IPV6);
     EXPECT_EQ(cfg.tcp_port, aqua::config::DEFAULT_TCP_PORT);

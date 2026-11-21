@@ -1,7 +1,7 @@
 // Harness core tests (TEST-ONLY).
 //
 // Covers: virtual-clock closed-loop sanity (clean settle + full-window
-// semantics), determinism (fixed seeds, zero wall clock), #27 arrival_noise
+// semantics), determinism (fixed seeds, zero wall clock), arrival_noise
 // parametric calibration + closure evidence (noise ON/OFF control
 // trajectories identical on clean link), the legacy loss-accounting-delay
 // hook, and production-wiring acceptance (backfill window timing, production
@@ -155,7 +155,7 @@ TEST(PlayoutSimHarness, DeterministicAcrossRepeatedRuns)
 }
 
 // ---------------------------------------------------------------------------
-// #27 arrival_noise model: calibration evidence.
+// arrival_noise model: calibration evidence.
 // Measured (293 windows): p50 ~10us, p99 16-22us, global max 298us.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimArrivalNoise, CalibrationMatchesMeasuredDistribution)
@@ -277,7 +277,7 @@ TEST(PlayoutSimLossAccountingHook, BackfillWindowDelaysLossVisibilityByOneEval)
     EXPECT_EQ(wired.final.loss_gap_events, 1u) << "burst committed after window expiry";
     EXPECT_EQ(wired.final.loss_gap_packets, 5u);
     const auto& wired_25 = eval_near(wired, 25.0);
-    EXPECT_GE(wired_25.gap_events, 1u) << "§9: gap counter is immediate/full";
+    EXPECT_GE(wired_25.gap_events, 1u) << "gap counter is immediate/full";
     EXPECT_EQ(wired_25.loss_events_fed, 0u) << "50ms window not expired at ~25.001s eval";
     EXPECT_GE(eval_near(wired, 30.0).loss_events_fed, 1u) << "committed by the next eval";
 
@@ -340,7 +340,7 @@ TEST(PlayoutSimLossAccountingHook, LossEventsSourceDefaultsToCurrentGapEventsWir
     EXPECT_EQ(wired.final.loss_events_fed, wired.final.loss_gap_events);
     EXPECT_EQ(wired.final.loss_gap_events, 0u) << "zero-loss reorder is not loss";
     EXPECT_EQ(wired.final.loss_gap_packets, 0u);
-    EXPECT_GT(wired.final.gap_events, 100u) << "§9: gap full/immediate account unchanged";
+    EXPECT_GT(wired.final.gap_events, 100u) << "gap full/immediate account unchanged";
     EXPECT_GT(wired.final.reordered, 100u);
     EXPECT_EQ(wired.final.missing_slots, 0u);
 }
