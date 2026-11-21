@@ -1,7 +1,7 @@
 #ifndef AQUA_NET_CONTROL_STREAM_TABLE_H
 #define AQUA_NET_CONTROL_STREAM_TABLE_H
 
-// 按客户端编码的**流表**（V4 P3）。
+// 按客户端编码的**流表**。
 //
 // 模型：一条"流"= 一个 codec 配置 + 一个编码器 + 一个 SSRC + 一套序号。客户端在握手时
 // 请求配置；配置完全相同就**复用同一条流**（一个编码器、一份 datagram，扇出给多个订阅者），

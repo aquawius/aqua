@@ -54,10 +54,10 @@
 
 namespace aqua::audio {
 
-class SourceClockTracker; // P1.1b：pull 读其快照取 marker_media（set_source_clock 注入）
+class SourceClockTracker; // pull 读其快照取 marker_media（set_source_clock 注入）
 
-// P1.1b Recover 状态机（pull 线程独占分类，每拍 O(1)，无锁/无分配）。
-// Phase 1 骨架四态；SourceSilence/DropToTarget/Resync 在 Phase 2–4 加入。
+// Recover 状态机（pull 线程独占分类，每拍 O(1)，无锁/无分配）。
+// 四态骨架；SourceSilence/DropToTarget/Resync 为扩展态。
 // 量纲按 has_u64_media 分支：u64 走 exact BL=H−P，u16 保持槽基（hold 仅 u64）。
 enum class PlayoutState : std::uint8_t {
     Prebuffer,    // 未开播（攒够 T 前）
@@ -69,15 +69,15 @@ enum class PlayoutState : std::uint8_t {
     Resync,       // generation/SSRC 变化：待控制线程编排 reset→Prebuffer（pull 只输出静音）
 };
 
-// P1 C7（C1）：DropToTarget 触发源细分。每个 drop_beat 触发源都写 last_drop_reason_
-//（Starved 三支优先级 oow > stuck > hold；high_water；F2 forward 覆盖初值）。
+// DropToTarget 触发源细分。每个 drop_beat 触发源都写 last_drop_reason_
+//（Starved 三支优先级 oow > stuck > hold；high_water；前向重锚覆盖初值）。
 enum class DropReason : std::uint8_t {
     None = 0,
     HighWater = 1,        // BL_ewma > T + max(10ms, gap_p99) 持续≥2 拍
     StarvedOow = 2,       // Starved + 连续越窗
     StarvedStuck = 3,     // Starved + late 分数>0.5 + fill 增长
     HoldTimeout = 4,      // Starved hold 预算耗尽（含 marker 丢失转 hold 超时）
-    ForwardReanchor = 5,  // F2：H 冻结且 A 不可达 → 落点 A−T，re-prefill
+    ForwardReanchor = 5,  // H 冻结且 A 不可达 → 落点 A−T，re-prefill
 };
 
 [[nodiscard]] constexpr const char* playout_drop_reason_name(DropReason reason) noexcept
@@ -149,9 +149,9 @@ struct PlayoutPullResult {
     std::uint32_t start_skip_slots = 0; // 派生：ceil(start_skip_frames / F)
     bool seeded = false;
     bool holding = false;
-    // P1.1b：本拍的 Recover 状态（holding 仍只表 prefill；Starved hold 看 state）。
+    // 本拍的 Recover 状态（holding 仍只表 prefill；Starved hold 看 state）。
     PlayoutState state = PlayoutState::Prebuffer;
-    // P1.1b Phase 3：本拍 DropToTarget 跳过的帧数（0=非 drop 拍）；可用内容<T 落最早可用。
+    // 本拍 DropToTarget 跳过的帧数（0=非 drop 拍）；可用内容<T 落最早可用。
     std::uint64_t drop_frames = 0;
     bool fast_start = false;
 };
@@ -187,8 +187,8 @@ public:
         std::uint8_t payload_type, std::span<const std::byte> payload,
         std::uint64_t arrival_ns) noexcept;
 
-    // P1.0a：u64 媒体序号 + exact relative media 直通（store 不走 extend_rtp_sequence）。
-    // u16 重载保留给现有测试/生产（Commit 4 才切换）；本重载先只被新测试使用。
+    // u64 媒体序号 + exact relative media 直通（store 不走 extend_rtp_sequence）。
+    // u16 重载保留给现有测试/生产（当前尚未切换）；本重载先只被新测试使用。
     [[nodiscard]] net::PacketStorePushResult push(std::uint64_t media_sequence,
         std::uint64_t media_frame, std::uint32_t timestamp, std::uint32_t ssrc,
         std::uint8_t payload_type, std::span<const std::byte> payload,
@@ -200,7 +200,7 @@ public:
         std::uint64_t now_ns = 0) noexcept;
 
     // 只读、不推进播放头（对账用）。消费者线程调用。
-    // P1 C6：payload 直拷 out_payload（瘦结果 + 元数据，不再按值携带 8KB）。
+    // payload 直拷 out_payload（瘦结果 + 元数据，不再按值携带 8KB）。
     [[nodiscard]] net::PacketStorePullResult pull_sequence(std::uint64_t expected,
         std::span<std::byte> out_payload) noexcept
     {
@@ -209,7 +209,7 @@ public:
 
     // 新会话：清空所有状态。调用方保证双方静止。
     void reset() noexcept;
-    // P1.1b Phase 4：Resync 编排入口（控制线程在 push/pull 双方静止后调用）：reset 清状态
+    // Resync 编排入口（控制线程在 push/pull 双方静止后调用）：reset 清状态
     // →Prebuffer，清 resync_pending_，计 resync_events_。**不在 pull 线程调用**（reset 需
     // 双方静止；pull 只置 resync_pending_ 并输出静音等待）。
     void service_resync() noexcept;
@@ -219,7 +219,7 @@ public:
     {
         return published_play_sequence_.load(std::memory_order_relaxed);
     }
-    // P1.1a：播放头精确媒体位置 P（帧，消费者线程读）。亚槽下 ≠ play_sequence×F。
+    // 播放头精确媒体位置 P（帧，消费者线程读）。亚槽下 ≠ play_sequence×F。
     [[nodiscard]] std::uint64_t playhead_media() const noexcept { return clock_.media_frames(); }
     [[nodiscard]] std::uint64_t epoch() const noexcept
     {
@@ -229,7 +229,7 @@ public:
     {
         return published_seeded_.load(std::memory_order_relaxed);
     }
-    // P1.1b：最近一拍的 Recover 状态（消费者写、任意线程读）。
+    // 最近一拍的 Recover 状态（消费者写、任意线程读）。
     [[nodiscard]] PlayoutState state() const noexcept
     {
         return static_cast<PlayoutState>(published_state_.load(std::memory_order_relaxed));
@@ -261,7 +261,7 @@ public:
     {
         return forward_jumps_.load(std::memory_order_relaxed);
     }
-    // P1.1b Phase 3：DropToTarget 事件数 / 累计跳过帧数（与网络缺口重锚分开计数）。
+    // DropToTarget 事件数 / 累计跳过帧数（与网络缺口重锚分开计数）。
     [[nodiscard]] std::uint64_t drop_events() const noexcept
     {
         return drop_events_.load(std::memory_order_relaxed);
@@ -270,8 +270,8 @@ public:
     {
         return drop_frames_.load(std::memory_order_relaxed);
     }
-    // P1 C7：F2 前向重锚计数（drop 的子类，消费者写、任意线程读）与最近一次 drop
-    // 触发源（C1：每个 drop_beat 触发源都赋值，不只是 F2）。
+    // 前向重锚计数（drop 的子类，消费者写、任意线程读）与最近一次 drop
+    // 触发源（每个 drop_beat 触发源都赋值，不只是前向重锚）。
     [[nodiscard]] std::uint64_t forward_reanchors() const noexcept
     {
         return forward_reanchor_count_.load(std::memory_order_relaxed);
@@ -280,14 +280,14 @@ public:
     {
         return static_cast<DropReason>(last_drop_reason_.load(std::memory_order_relaxed));
     }
-    // P1 C7 观测：连续越窗瞬时值（push strand 写、诊断读）。
+    // 锁死归因观测：连续越窗瞬时值（push strand 写、诊断读）。
     [[nodiscard]] std::uint32_t consecutive_out_of_window() const noexcept
     {
         return consecutive_out_of_window_.load(std::memory_order_relaxed);
     }
-    // P1 C7（N1）：T_max/headroom 按 has_u64_media() 同一守卫派生（u64 cap−headroom；
+    // T_max/headroom 按 has_u64_media() 同一守卫派生（u64 cap−headroom；
     // u16 冻结 cap−2/headroom=2）。update_target 与 diag 共用，不硬编码 45/10。
-    // P2 pre-step（§2.3）：u64 headroom 由时间量 target_headroom_ms 派生槽数
+    // u64 headroom 由时间量 target_headroom_ms 派生槽数
     // ceil(ms/packet_ms)——写死 10 槽仅 2ms ptime 成立，10/20ms 会把 T_max 压到 1 槽。
     [[nodiscard]] std::uint32_t target_headroom_slots() const noexcept
     {
@@ -306,15 +306,15 @@ public:
         const auto headroom = target_headroom_slots();
         return capacity_slots_ > headroom ? capacity_slots_ - headroom : 1u;
     }
-    // P1 C7（R2）：落地 play floor 转发（store 只读快照；have=false 时 diag 取 0）。
+    // 落地 play floor 转发（store 只读快照；have=false 时 diag 取 0）。
     [[nodiscard]] std::uint64_t play_floor() const noexcept { return store_->play_floor(); }
     [[nodiscard]] bool have_play_floor() const noexcept { return store_->have_play_floor(); }
-    // P1.1b Phase 3：P0.6c 窗内 late 分数（0–100，样本不足=0），供卡死判据/诊断。
+    // 窗内 late 分数（0–100，样本不足=0），供卡死判据/诊断。
     [[nodiscard]] std::uint32_t late_fraction_pct() const noexcept
     {
         return late_fraction_pct_.load(std::memory_order_relaxed);
     }
-    // P1.1b Phase 4：Resync（generation/SSRC 变化）待处理标志（pull 置位、控制线程编排
+    // Resync（generation/SSRC 变化）待处理标志（pull 置位、控制线程编排
     // reset 后清）与累计 resync 事件数（与 drop/reanchor 分开计数）。
     [[nodiscard]] bool resync_pending() const noexcept
     {
@@ -338,8 +338,8 @@ public:
     }
     // 无内容态：播放头前面没有缓冲音频（lead==0），或重锚后尚未重新开播（started_=false
     // 的 prefill 阶段，此时 published lead 仍是旧值）。速率环据此喂 neutral lead，
-    // 避免静默期把 lead=0 当成"缓冲不足"驱动 ratio 漂移（P0.7）。不阻止播放头前进
-    // （hold/ratchet 是 P1）；长静默的容量问题由重锚→prefill 兜底。
+    // 避免静默期把 lead=0 当成"缓冲不足"驱动 ratio 漂移。不阻止播放头前进
+    //（hold/ratchet 属于 Recover 状态机）；长静默的容量问题由重锚→prefill 兜底。
     [[nodiscard]] bool no_content() const noexcept
     {
         return published_lead_frames_.load(std::memory_order_relaxed) == 0 || !started_;
@@ -372,7 +372,7 @@ public:
     // 可选解码钩子：非空时 Packet payload 交给它解成 PCM（PCM 会话保持空）。
     // 解码器必须比本对象活得久；decode() 不得在音频线程分配（由实现保证）。
     void set_decoder(MediaDecoder* decoder) noexcept { decoder_ = decoder; }
-    // P1.1b：源时钟观测器（pull 线程读快照取 marker_media 做 SourceSilence ratchet）。
+    // 源时钟观测器（pull 线程读快照取 marker_media 做 SourceSilence ratchet）。
     // tracker 必须比本对象活得久（audio 线程先于二者停止）；nullptr = 无观测器，
     // SourceSilence 不生效（退回 legacy）。只读，不反写 tracker。
     void set_source_clock(const SourceClockTracker* tracker) noexcept { source_clock_ = tracker; }
@@ -382,31 +382,31 @@ public:
     struct TargetInput {
         double tail_p99_ms = 0.0;
         double stall_peak_ms = 0.0;
-        // 网络丢包累计（P2 A2 §3.3 起接 estimator loss_gap_events：S10 回填后已剔
+        // 网络丢包累计（直接接入 estimator loss_gap_events：回填窗关闭后已剔
         // 瞬态乱序的真丢包；不再接 gap_events 全量，否则乱序污染 clean 窗）。
-        // P1 C7 改动 1：不再驱动 T 快攻（C7 第一推动力已删）；只用于 clean_window
+        // 不再驱动 T 快攻（初始推动力已删）；只用于 clean_window
         // 判"无新丢包"（target_eval_loss_events_）。源断档永不进这里。
         std::uint64_t loss_events = 0;
-        // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms（P0.4）。
+        // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms。
         double arrival_gap_p99_ms = -1.0;
-        // P2pre-3 observe-only：播放侧反馈快照，只记录+诊断，**不是控制输入**
-        //（target_ms_for/漂移地板/涨跌投票/clean_window 均不读；P2 闭环才接控制）。
+        // observe-only：播放侧反馈快照，只记录+诊断，**不是控制输入**
+        //（target_ms_for/漂移地板/涨跌投票/clean_window 均不读；闭环后才接控制）。
         std::uint64_t lead_frames = 0;        // controller.lead_frames()（published_lead_frames_ atomic）
         std::int64_t late_deficit = 0;        // controller.late_deficit()（plain，push strand 同域）
         std::uint64_t rate_saturated = 0;     // controller.rate_saturated()（atomic，stage 发布）
         std::uint64_t conceal_loss_slots = 0; // controller.conceal_loss_slots()（atomic）
     };
     void update_target(const TargetInput& input, std::uint64_t now_ns) noexcept;
-    // P1 C7 改动 4（F5）：高水位判据改用速率环的 bl_ewma（τ=75ms EWMA，滤掉采集突发
+    // 高水位判据改用速率环的 bl_ewma（τ=75ms EWMA，滤掉采集突发
     // 与 T 阶跃的 PI 滞后）。StorePlaybackStage 每拍 actuator_.update 之后喂入（push/
     // audio 之外的 stage 所在线程写、pull 读，relaxed 原子；1 拍滞后由 2 拍判据覆盖）。
     void note_bl_ewma_ms(double bl_ewma_ms) noexcept
     {
         bl_ewma_ms_.store(bl_ewma_ms, std::memory_order_relaxed);
     }
-    // P2pre-3：速率环饱和累计快照。stage 的 saturated_ 是音频线程 plain，push strand
-    // 不能直读 → 经此原子发布（stage/audio 写、push strand 读，同 bl_ewma_ms_ 的 C5
-    // 口径）。仅递增时发布，避免每拍原子写。observe-only，不进 T。
+    // 速率环饱和累计快照。stage 的 saturated_ 是音频线程 plain，push strand
+    // 不能直读 → 经此原子发布（stage/audio 写、push strand 读，与 bl_ewma_ms_ 同一口径）。
+    // 仅递增时发布，避免每拍原子写。observe-only，不进 T。
     void note_rate_saturated(std::uint64_t n) noexcept
     {
         rate_saturated_.store(n, std::memory_order_relaxed);
@@ -415,8 +415,8 @@ public:
     {
         return rate_saturated_.load(std::memory_order_relaxed);
     }
-    // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
-    //（C7 复现必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
+    // 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
+    //（复现锁死必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
     // 只影响 T 设定值；播放头/窗/掩盖不变。
     void set_test_forced_target_slots(std::uint32_t slots) noexcept
     {
@@ -432,7 +432,7 @@ public:
     }
     // 渲染断流阈值（ns）：由 runtime 按端点几何设定 = endpoint_buffer + callback +
     // slack。0 = 未设定，退回 policy 的 restart_gap_ms。比固定 100ms 更能抓住
-    // 70–85ms 的设备切换空档（P0.3）。control 线程写、pull 线程读。
+    // 70–85ms 的设备切换空档。control 线程写、pull 线程读。
     void set_render_gap_threshold_ns(std::uint64_t threshold_ns) noexcept
     {
         render_gap_threshold_ns_.store(threshold_ns, std::memory_order_relaxed);
@@ -445,10 +445,10 @@ public:
     {
         return current_target_packets_.load(std::memory_order_relaxed);
     }
-    // P1.1b Phase 6（P1.2 PI 接口预留）：速率环目标水位（ms）= target_packets × packet_ms。
-    // PI 控制律（P1.2）以 exact BL（lead_frames()=H−P，帧）为输入、此目标为设定值；
+    // 速率环目标水位（ms）= target_packets × packet_ms。
+    // PI 控制律以 exact BL（lead_frames()=H−P，帧）为输入、此目标为设定值；
     // 本 accessor 只暴露设定值，**不改 T/rate 行为**（执行器仍是 StorePlaybackStage 的
-    // RateActuator，纯比例；P1.2 才加积分）。
+    // RateActuator，纯比例；积分项尚未实现）。
     [[nodiscard]] double rate_target_ms() const noexcept
     {
         return static_cast<double>(current_target_packets_.load(std::memory_order_relaxed))
@@ -458,20 +458,20 @@ public:
     {
         return target_floor_ms_.load(std::memory_order_relaxed);
     }
-    // P1.2d：最近一次评估合成的漂移地板项（ms）= drift_used×TC_floor + packet +
+    // 最近一次评估合成的漂移地板项（ms）= drift_used×TC_floor + packet +
     // capture_block + margin。u16（无 u64 media）恒 0。push strand 写、诊断/测试读。
     // 与几何地板 target_floor_ms() 取 max 后才是 target_ms_for 的实际下限。
     [[nodiscard]] double drift_floor_ms() const noexcept
     {
         return drift_floor_ms_.load(std::memory_order_relaxed);
     }
-    // P2 WP-B (§2.1/§4.1): u64 control state single truth = frames. target_packets()
+    // 控制律 (§2.1/§4.1): u64 control state single truth = frames. target_packets()
     // is the DERIVED slot view ceil(current_target_frames_/F) published to the audio
     // read path (signatures unchanged). u16 frozen path keeps current_target_frames_
     // unused (slot state stays the truth). Exposed for frames-exact characterization
     // tests (push-strand exclusive write; read here on the same strand / after run).
     [[nodiscard]] std::uint64_t target_frames() const noexcept { return current_target_frames_; }
-    // P2 WP-B (§4.1 pt7 / §8 item 3): independent attack-bought reserve (ms), decays
+    // 控制律 (§4.1 pt7 / §8 item 3): independent attack-bought reserve (ms), decays
     // to 0 over a 30s clean window (linear, independent decay votes). push strand
     // publishes the derived ms each eval; diag/test cross-read via relaxed atomic
     // (same pattern as drift_floor_ms_). u16 frozen path恒 0.
@@ -479,10 +479,10 @@ public:
     {
         return target_reserve_ms_.load(std::memory_order_relaxed);
     }
-    // P2pre-3 observe-only 快照访问器（诊断/测试读，值不进任何控制决策）。
+    // observe-only 快照访问器（诊断/测试读，值不进任何控制决策）。
     // obs_lead_frames_ 是 push strand 封闭 plain（不单独发布到 po——po.lead_ms 已直读
     // lead_frames()），仅同 strand（update_target/测试）读；其余三个诊断线程跨读 →
-    // atomic relaxed（P1-2：plain 跨线程读是 data race）。
+    // atomic relaxed（plain 跨线程读是 data race）。
     [[nodiscard]] std::uint64_t obs_lead_frames() const noexcept { return obs_lead_frames_; }
     [[nodiscard]] std::int64_t obs_late_deficit() const noexcept
     {
@@ -501,7 +501,7 @@ public:
         return target_changes_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
-    // lead_slots 的窗口分布（任意线程读，读后清零）。P2.1 判"是否需要 drop 路径"的依据。
+    // lead_slots 的窗口分布（任意线程读，读后清零）。用于判断"是否需要 drop 路径"的依据。
     struct LeadStats {
         std::uint64_t samples = 0;
         double p50_ms = 0.0; // 1 ms 桶的桶号
@@ -521,11 +521,11 @@ public:
     // 状态），而非网络丢包 PLC。内容恢复（push Accepted 越过该位置）后清除。
     void note_source_gap(std::uint32_t marker_ts) noexcept;
 
-    // P0.6b：更新 late deficit 并在卡死（高 late 速率 + buffer 低于 target）时
+    // 更新 late deficit 并在卡死（高 late 速率 + buffer 低于 target）时
     // 投递 backward reanchor。push strand 调用（Accepted/Late 分类后）。
     void update_late_deficit(bool accepted, std::uint64_t arrival_ns) noexcept;
 
-    // 掩盖分类计数（P0.6）：源断档静音槽 / 网络丢包 PLC/fill 槽。任意线程读。
+    // 掩盖分类计数：源断档静音槽 / 网络丢包 PLC/fill 槽。任意线程读。
     [[nodiscard]] std::uint64_t conceal_source_slots() const noexcept
     {
         return conceal_source_slots_.load(std::memory_order_relaxed);
@@ -542,27 +542,27 @@ public:
     {
         return consecutive_late_.load(std::memory_order_relaxed);
     }
-    // P1.0b 观测：当前 late deficit（push strand 独占写；同 strand 的 arrival 观测读）。
+    // 观测：当前 late deficit（push strand 独占写；同 strand 的 arrival 观测读）。
     // 仅供 SourceClockSnapshot 聚合，不驱动播放决策。
     [[nodiscard]] std::int64_t late_deficit() const noexcept { return late_deficit_; }
     [[nodiscard]] std::uint64_t frontier() const noexcept
     {
         return last_seen_extended_.load(std::memory_order_relaxed);
     }
-    // P1.0a 诊断：已接受 u64 包的 exact media 前沿（store 观测量转发）。
-    // media_frontier()/F 与 frontier() 对账；播放策略不消费（P1.1a 才用）。
+    // 诊断：已接受 u64 包的 exact media 前沿（store 观测量转发）。
+    // media_frontier()/F 与 frontier() 对账；播放策略不消费（当前未用）。
     [[nodiscard]] std::uint64_t media_frontier() const noexcept
     {
         return store_->media_frontier();
     }
-    // P1.2b：是否已收到 u64 exact-media 包（store 动态标志，首包 u64 push 后置位）。
+    // 是否已收到 u64 exact-media 包（store 动态标志，首包 u64 push 后置位）。
     // StorePlaybackStage 据此每拍门控速率环：u64 走 PI+前馈，u16 退回纯 P（冻结边界）。
     // 不能在 configure 时静态判定——标志在首个 u64 push 才置位。
     [[nodiscard]] bool has_u64_media() const noexcept
     {
         return store_->has_u64_media();
     }
-    // P1.2c：源时钟漂移前馈（比例；源快于设备为正）。读 tracker 快照，invalid/未播种 → 0
+    // 源时钟漂移前馈（比例；源快于设备为正）。读 tracker 快照，invalid/未播种 → 0
     //（PI 独自扛）。StorePlaybackStage 的 u64 分支喂之前再 clamp ±max_ratio；u16 不读。
     [[nodiscard]] double source_drift() const noexcept;
 
@@ -583,7 +583,7 @@ public:
     {
         return reanchor_suppressed_.load(std::memory_order_relaxed);
     }
-    // P0.6c：触发源 / 压制原因区分（诊断与 e2e 对账用）。
+    // 触发源 / 压制原因区分（诊断与 e2e 对账用）。
     [[nodiscard]] std::uint64_t reanchor_deficit_posts() const noexcept
     {
         return reanchor_deficit_posts_.load(std::memory_order_relaxed);
@@ -624,7 +624,7 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
-    // P1.1b：Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)（设计 §3/§8）。
+    // Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)（设计 §3/§8）。
     [[nodiscard]] std::uint64_t hold_cap_frames() const noexcept;
     // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
     // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
@@ -663,12 +663,12 @@ private:
     // 被 store 接受的包累计（Task 1）：与 rejected_late_ 对照得 late_fraction，
     // 确认切歌后 Accepted/Late 交替把 consecutive_late_ 清零的卡死机制。
     std::atomic<std::uint64_t> accepted_slots_ { 0 };
-    // P0.6b 卡死检测（push strand 独占）：late 累积、Accepted 渐衰（非清零）。
+    // 卡死检测（push strand 独占）：late 累积、Accepted 渐衰（非清零）。
     // 持续高 late 速率 + buffer 低于 target → backward reanchor，取代被穿插
     // Accepted 清零的"连续 Late"脆弱触发。
     std::int64_t late_deficit_ = 0;
     std::uint64_t late_rate_reanchor_ns_ = 0;
-    // P0.6c：late 分数滑动窗（push strand 独占，无分配，O(1) 摊销）。与 deficit 双信号：
+    // late 分数滑动窗（push strand 独占，无分配，O(1) 摊销）。与 deficit 双信号：
     // 窗内 late/(late+accepted)>0.5 + lead<target + 窗内 loss 掩盖增长 → backward。
     // 治 3:1 锁相盲区（deficit 的 Accepted−3 在该比例下净零）。arrival_ns 单调，环形按时间淘汰。
     static constexpr std::size_t kLateWinCap = 256;
@@ -682,15 +682,15 @@ private:
     std::size_t late_win_head_ = 0;
     std::size_t late_win_count_ = 0;
     std::uint32_t late_win_lates_ = 0;
-    // P1.1b Phase 3：把 P0.6c 窗内 late 分数 / fill 增长发布给 pull 线程做卡死判据
-    //（push strand 写、pull 读；复用 P0.6c 口径，检测逻辑不变）。分数 0–100，样本不足=0。
+    // 把窗内 late 分数 / fill 增长发布给 pull 线程做卡死判据
+    //（push strand 写、pull 读；复用口径，检测逻辑不变）。分数 0–100，样本不足=0。
     std::atomic<std::uint32_t> late_fraction_pct_ { 0 };
     std::atomic<bool> fill_growing_ { false };
-    // P0.6c：触发源区分（投递成功才计；钉死 deficit vs consecutive vs fraction）。
+    // 触发源区分（投递成功才计；钉死 deficit vs consecutive vs fraction）。
     std::atomic<std::uint64_t> reanchor_deficit_posts_ { 0 };
     std::atomic<std::uint64_t> reanchor_consecutive_posts_ { 0 };
     std::atomic<std::uint64_t> reanchor_fraction_posts_ { 0 };
-    // P0.6c：压制原因区分（reanchor_suppressed_ 是总和；pending 另见 dropped_）。
+    // 压制原因区分（reanchor_suppressed_ 是总和；pending 另见 dropped_）。
     std::atomic<std::uint64_t> reanchor_suppressed_cooldown_ { 0 };
     std::atomic<std::uint64_t> reanchor_suppressed_gate_ { 0 };
     std::atomic<std::uint8_t> reanchor_request_ { 0 }; // PlayoutReanchorReason
@@ -702,16 +702,16 @@ private:
     // ---- 消费者独占 ----
     PlayoutClock clock_;
     bool started_ = false;
-    // P1.1b Phase 1：Recover 状态机骨架（pull 线程独占）。
+    // Recover 状态机骨架（pull 线程独占）。
     PlayoutState state_ = PlayoutState::Prebuffer;
-    // P1.1b Phase 4：tracker generation 跟踪（pull 独占）；变化→Resync。SSRC 变化由
+    // tracker generation 跟踪（pull 独占）；变化→Resync。SSRC 变化由
     // tracker 内部 generation++ 表达，故只跟 generation（ts 回退不单独判，避免误判）。
     std::uint64_t last_generation_ = 0;
     bool have_generation_ = false;
     // Starved hold 累计交付的静音帧；>= hold_cap_frames() 后退出 hold 走 legacy 自由
-    // 前进（Phase 3 改 DropToTarget）。有内容/源静默/prefill 时清零（新饥饿 episode）。
+    // 前进（改用 DropToTarget）。有内容/源静默/prefill 时清零（新饥饿 episode）。
     std::uint64_t hold_frames_ = 0;
-    // P1.1b Phase 3：高水位（BL>T+high_water）连续拍数（≥2 触发 DropToTarget）；
+    // 高水位（BL>T+high_water）连续拍数（≥2 触发 DropToTarget）；
     // 最近一次 drop 是否因可用内容<T 落最早可用（fast_start）。
     std::uint32_t high_water_beats_ = 0;
     bool fast_start_ = false;
@@ -736,13 +736,13 @@ private:
     std::atomic<std::uint64_t> start_lead_frames_ { 0 };
     std::atomic<std::uint64_t> start_skip_frames_ { 0 };
     std::atomic<std::uint64_t> forward_jumps_ { 0 };
-    // P1.1b Phase 3：DropToTarget 计数（消费者写、任意线程读）。
+    // DropToTarget 计数（消费者写、任意线程读）。
     std::atomic<std::uint64_t> drop_events_ { 0 };
     std::atomic<std::uint64_t> drop_frames_ { 0 };
-    // P1 C7：F2 前向重锚计数与最近 drop 触发源（消费者写、任意线程读；reset 清零）。
+    // 前向重锚计数与最近 drop 触发源（消费者写、任意线程读；reset 清零）。
     std::atomic<std::uint64_t> forward_reanchor_count_ { 0 };
     std::atomic<std::uint8_t> last_drop_reason_ { 0 }; // DropReason
-    // P1.1b Phase 4：Resync 标志（pull 写、控制线程读清）与累计事件数（service_resync 写）。
+    // Resync 标志（pull 写、控制线程读清）与累计事件数（service_resync 写）。
     std::atomic<bool> resync_pending_ { false };
     std::atomic<std::uint64_t> resync_events_ { 0 };
     std::atomic<std::uint32_t> fill_slots_ { 0 };
@@ -757,7 +757,7 @@ private:
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     std::atomic<std::uint32_t> current_target_packets_ { 0 };
-    // P2 WP-B (§2.1): u64 control state single truth = frames (push-strand exclusive
+    // 控制律 (§2.1): u64 control state single truth = frames (push-strand exclusive
     // write, plain). current_target_packets_ becomes the DERIVED published slot view
     // ceil(current_target_frames_/F) for the audio read path / diag (unchanged
     // signatures). u16 frozen path never reads/writes this (slot state stays truth).
@@ -767,19 +767,19 @@ private:
     // 运行期 target 地板（ms）：control 线程经 set_target_floor_ms 写，push strand
     // （update_target）与 audio 线程读。构造时从 policy 配置的 target_floor_ms 播种。
     std::atomic<double> target_floor_ms_ { 0.0 };
-    // P1.2d：最近一次评估合成的漂移地板项（ms，u16 恒 0）。push strand 写、诊断/测试读。
+    // 最近一次评估合成的漂移地板项（ms，u16 恒 0）。push strand 写、诊断/测试读。
     std::atomic<double> drift_floor_ms_ { 0.0 };
-    // P1.1b Phase 3：实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
+    // 实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
     // pull 读，做 DropToTarget 高水位判据 high_water=max(10ms, p99)。
     std::atomic<double> arrival_gap_p99_ms_ { -1.0 };
-    // P1 C7 F5：速率环 bl_ewma（ms）快照。stage 喂（note_bl_ewma_ms）、pull 读，
+    // 速率环 bl_ewma（ms）快照。stage 喂（note_bl_ewma_ms）、pull 读，
     // 替代 raw BL 做高水位判据（τ=75ms 平滑，hold/ratchet 冻结、Reset 重播种为 T）。
     std::atomic<double> bl_ewma_ms_ { 0.0 };
-    // P2pre-3：速率饱和累计快照（stage/audio 经 note_rate_saturated 写、push strand 读）。
+    // 速率饱和累计快照（stage/audio 经 note_rate_saturated 写、push strand 读）。
     std::atomic<std::uint64_t> rate_saturated_ { 0 };
-    // P1 C7 §8：强制 T 测试钩子（0=off；control 写、push strand 读）。
+    // 强制 T 测试钩子（0=off；control 写、push strand 读）。
     std::atomic<std::uint32_t> test_forced_target_slots_ { 0 };
-    // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数（P0.3）。
+    // 渲染断流阈值（ns，0=未设定退回 restart_gap_ms）与断流恢复计数。
     std::atomic<std::uint64_t> render_gap_threshold_ns_ { 0 };
     std::atomic<std::uint64_t> render_gap_events_ { 0 };
     std::atomic<std::uint64_t> published_lead_frames_ { 0 };
@@ -795,14 +795,14 @@ private:
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;
-    // P1.2d 漂移地板降档门控（push strand 独占）：保守档（invalid，~20ms 项）→ 收敛档
+    // 漂移地板降档门控（push strand 独占）：保守档（invalid，~20ms 项）→ 收敛档
     // （valid，~4ms 项）必须连续 6 次干净评估（30s）且 drift_valid；一次切歌/源 gap/丢包/
     // stall/Starved 即清零并弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不是置信判据。
     std::uint32_t drift_floor_clean_votes_ = 0;
     bool drift_floor_converged_ = false;
-    // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；P1 C7 后 loss 不再快攻）。
+    // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；此后 loss 不再快攻）。
     std::uint64_t target_eval_loss_events_ = 0;
-    // P2 WP-B (§4.1 pt7 / §8 item 3): independent reserve state (push-strand exclusive).
+    // 控制律 (§4.1 pt7 / §8 item 3): independent reserve state (push-strand exclusive).
     // base = cushion bought by the last fast attack above the then-floor (frames);
     // decays linearly to 0 over target_reserve_decay_ms of CLEAN window via an
     // INDEPENDENT vote counter (NOT drift_floor_clean_votes_ — shares the clean
@@ -812,9 +812,9 @@ private:
     std::uint64_t target_reserve_base_frames_ = 0;
     std::uint32_t target_reserve_clean_votes_ = 0;
     std::atomic<double> target_reserve_ms_ { 0.0 };
-    // P2pre-3 observe-only 快照（update_target 写，止步于诊断，不进任何控制决策）。
+    // observe-only 快照（update_target 写，止步于诊断，不进任何控制决策）。
     // obs_lead_frames_ push strand 封闭 plain（不发布到 po）；其余三个诊断线程跨读
-    // → atomic relaxed（P1-2）。
+    // → atomic relaxed。
     std::uint64_t obs_lead_frames_ = 0;
     std::atomic<std::int64_t> obs_late_deficit_ { 0 };
     std::atomic<std::uint64_t> obs_rate_saturated_ { 0 };
@@ -824,7 +824,7 @@ private:
     // 原子：audio 线程（pull）唯一写者，push strand（update_target）与 audio 线程读。
     std::atomic<double> pull_interval_ewma_ms_ { 0.0 };
     MediaDecoder* decoder_ = nullptr;
-    // P1.1b：源时钟观测器（只读快照；消费者 pull 线程读，控制线程 set_source_clock 写）。
+    // 源时钟观测器（只读快照；消费者 pull 线程读，控制线程 set_source_clock 写）。
     const SourceClockTracker* source_clock_ = nullptr;
     // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 256; // 1 ms 一桶，覆盖 256 ms
@@ -836,7 +836,7 @@ private:
     // 源断档区间（扩展序号）：播放头 < 此值的 Missing 槽按源断档掩盖。0 = 无活跃
     // 源断档。push strand 经 note_source_gap 写、Accepted 内容越过时清；pull 读。
     std::atomic<std::uint64_t> source_gap_until_seq_ { 0 };
-    // P1.1a：恢复包精确媒体起点（含亚槽余数），供 P<m 亚槽洞源/网络分类（槽×F 会漏判）。
+    // 恢复包精确媒体起点（含亚槽余数），供 P<m 亚槽洞源/网络分类（槽×F 会漏判）。
     std::atomic<std::uint64_t> source_gap_until_media_ { 0 };
     // 源静默状态：marker 持续置位（静默期）、Accepted 音频清除。与 source_gap_until_seq_
     // 取或判定源断档——长静默抽干（lead→0，播放头追上 gap_until）时仍靠它判源静默。

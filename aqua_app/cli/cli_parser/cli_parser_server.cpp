@@ -237,7 +237,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             config.capture.route = audio::AudioRoute::follow_system();
         }
         config.tcp_port = result["tcp-port"].as<std::uint16_t>();
-        // 逐族绑定：`none` = 关闭该族（控制面与数据面一起关，D8）；否则必须是
+        // 逐族绑定：`none` = 关闭该族（控制面与数据面一起关）；否则必须是
         // **本族原生**字面量（v4 槽不收 v6/v4-mapped，反之亦然）。
         const auto ipv4 = parse_family_bind_address(
             result["ipv4"].as<std::string>(), "--ipv4", ::aqua::net::IpFamily::V4);

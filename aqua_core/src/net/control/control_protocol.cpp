@@ -478,7 +478,7 @@ bool decode_message(std::span<const std::byte> body, ErrorMessage& out)
     return true;
 }
 
-// ---- 已退休的 TCP 媒体通道（S8）：只保留"能被拒绝"的编解码 ----
+// ---- 已退休的 TCP 媒体通道：只保留"能被拒绝"的编解码 ----
 
 std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg)
 {

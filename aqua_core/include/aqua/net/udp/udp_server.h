@@ -100,7 +100,7 @@ public:
     // → 抬高 target（AGENT.md §4.4 的 RT 约束同样适用于它）。
     [[nodiscard]] std::optional<std::size_t> broadcast(std::shared_ptr<const std::vector<std::byte>> datagram) noexcept;
 
-    // 只发给绑定到该流的会话（V4 P3）。stream_id 为 0 = 未绑定的会话（旧路径），
+    // 只发给绑定到该流的会话。stream_id 为 0 = 未绑定的会话（旧路径），
     // 同样参与发送——否则升级过程中已连接但未协商的老会话会突然静音。
     [[nodiscard]] std::optional<std::size_t> broadcast_to(std::uint32_t stream_id,
         std::shared_ptr<const std::vector<std::byte>> datagram) noexcept;

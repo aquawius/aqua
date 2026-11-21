@@ -417,7 +417,7 @@ void draw_config_card(ServerUiState& s)
     ImGui::BeginDisabled(!editable);
 
     // ---- 两个端口（标签一行、输入一行）----
-    // 地址不在这里：它按族在下面那张表里配，且**两条面共用同一个地址**（D8）。
+    // 地址不在这里：它按族在下面那张表里配，且**两条面共用同一个地址**。
     if (ImGui::BeginTable("##ports", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("tcp", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("udp", ImGuiTableColumnFlags_WidthStretch, 1.0f);

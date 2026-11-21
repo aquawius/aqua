@@ -66,7 +66,7 @@ inline constexpr double JB_ESTIMATOR_STALL_FLOOR_MS = 15.0;
 // 免得把"晚了半个门"的真丢包误判成源暂停。2 个包周期 = 7.3ms @F=175/48k。
 inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 
-// 丢包三分账（P2 A1 六分类）的 diff 容差（**ms，ptime 独立常数**）。
+// 丢包三分账（到达丢包六分类）的 diff 容差（**ms，ptime 独立常数**）。
 // loss 三类共同前提 seq_gap>1 && !source_skip，再按 diff = arrival_interval −
 // sender_ms 分账：|diff| ≤ 本值 = pure_loss（纯丢包，diff≈0）；diff < −本值 =
 // loss_early（到得比发送时间轴早，非真实抖动）；本值 < diff ≤ stall_threshold
@@ -76,7 +76,7 @@ inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 // 相关）是另一回事，两者不可混用（design/p2_control_design.md §3.1 点 4）。
 inline constexpr double JB_LOSS_TOL_MS = 2.0;
 
-// S10 reorder backfill window (P2 A2, design/p2_control_design.md §3.2). Unit is
+// Reorder-backfill window (design/p2_control_design.md §3.2). Unit is
 // **milliseconds (ptime-decoupled)**, NOT a packet count: a transient seq gap is
 // held pending for this long waiting for a late backfill before it is committed
 // as real loss. window_bits_' 64 packets is a STORAGE bound, not this semantic
@@ -87,7 +87,7 @@ inline constexpr double JB_LOSS_TOL_MS = 2.0;
 // 50ms window misclassifies the tail backfill as loss, max(50, 3*20)=60ms does
 // not. This window is estimator ACCOUNTING only — it never delays playback
 // (PacketStore delivery is untouched); loss/gap commitment is deferred at most
-// one window, and loss no longer drives T (P1 removed the fast attack).
+// one window, and loss no longer drives T (removed the fast attack).
 inline constexpr double JB_REORDER_BACKFILL_MS = 50.0;
 
 // stall 峰值的衰减速度（ms/s）。estimator 跟踪"近期最坏到达间隙"的衰减最大

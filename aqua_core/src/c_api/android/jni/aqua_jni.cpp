@@ -251,9 +251,9 @@ jstring nativeGetLastErrorName(JNIEnv* env, jobject, jlong handle)
     // [61..63]   playback 分组 3 项
     // [64..72]   stream 分组 9 项（6 参数 + 3 运行期统计：callback_count,
     //            current_padding_frames, xrun_count）
-    // [73..78]   Phase 0 网络观测 6 项（estimator jitter/base/transit/reord/dup/late）
-    // [79..80]   Phase 1 自适应 target 2 项（target_slots, target_ms）
-    // [81..89]   Phase 2 欠载预算 + concealment 9 项（underrun_events/frames/
+    // [73..78] 网络观测 6 项（estimator jitter/base/transit/reord/dup/late）
+    // [79..80] 自适应 target 2 项（target_slots, target_ms）
+    // [81..89] 欠载预算 + concealment 9 项（underrun_events/frames/
     //            max_consecutive_slots, concealed/saturated slots, late_useful,
     //            underrun_ratio, fill_duty, drop_duty）
     // [90]       lead_ms（lead 与 target/jitter 同快照）
@@ -376,7 +376,7 @@ constexpr DiagnosticsBuild build_diagnostics(const aqua_client_diagnostics_t& di
     writeI32(values, i, static_cast<std::int32_t>(diag.stream.current_padding_frames));
     writeU64(values, i, diag.stream.xrun_count);
 
-    // Phase 0 网络观测（0.3.0 末尾追加，与 C 结构体顺序一致；double 位模式）。
+    // 网络观测（0.3.0 末尾追加，与 C 结构体顺序一致；double 位模式）。
     writeF64(values, i, diag.estimator_jitter_ms);
     writeF64(values, i, diag.estimator_base_delay_ms);
     writeF64(values, i, diag.estimator_transit_ms);
@@ -384,11 +384,11 @@ constexpr DiagnosticsBuild build_diagnostics(const aqua_client_diagnostics_t& di
     writeU64(values, i, diag.estimator_duplicate_packets);
     writeU64(values, i, diag.estimator_late_packets);
 
-    // Phase 1 自适应 target（末尾追加，与 C 结构体顺序一致）。
+    // 自适应 target（末尾追加，与 C 结构体顺序一致）。
     writeI32(values, i, static_cast<std::int32_t>(diag.target_slots));
     writeF64(values, i, diag.target_ms);
 
-    // Phase 2 欠载预算 + PCM concealment（末尾追加）。
+    // 欠载预算 + PCM concealment（末尾追加）。
     writeU64(values, i, diag.underrun_events);
     writeU64(values, i, diag.underrun_frames);
     writeU64(values, i, diag.max_consecutive_underrun_slots);
@@ -503,22 +503,22 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
         us(store.init_target_ms),
         us(store.target_now_ms),
         static_cast<jlong>(store.target_changes),
-        static_cast<jlong>(store.drop_events),   // [24] P1.1b
+        static_cast<jlong>(store.drop_events),   // [24] 状态机恢复计数
         static_cast<jlong>(store.drop_frames),   // [25]
         static_cast<jlong>(store.resync_events), // [26]
-        us(store.drift_ppm),                     // [27] P1.2e 毫 ppm（Kotlin /1000）
+        us(store.drift_ppm),                     // [27] drift_ppm（毫 ppm，Kotlin /1000）
         static_cast<jlong>(store.drift_valid),   // [28] 0/1
         us(store.bl_ewma_ms),                    // [29] ms→µs
         micro(store.rate_integral),              // [30] 相对量→×1e6（Kotlin /1e6）
         us(store.drift_floor_ms),                // [31] ms→µs
-        // P1 C7 改动 5：slot/u32/i64/u64 原样（不走 ms×1000 规则）。
+        // slot/u32/i64/u64 原样（不走 ms×1000 规则）。
         static_cast<jlong>(store.playout_state),         // [32] PlayoutState 0–6
         static_cast<jlong>(store.play_floor_slot),       // [33] 落地 play floor 槽
         static_cast<jlong>(store.arrival_ahead_slots),   // [34] §V5：A−H_slot 槽（i64；稳态 −1，>0=到达领先；仅 u64 有效，u16=0 哨兵）
         static_cast<jlong>(store.consecutive_oow),       // [35]
         static_cast<jlong>(store.max_target_slots),      // [36] T_max 槽
         static_cast<jlong>(store.target_headroom_slots), // [37] headroom 槽
-        static_cast<jlong>(store.forward_reanchors),     // [38] F2 计数
+        static_cast<jlong>(store.forward_reanchors),     // [38] 前向重锚计数
         static_cast<jlong>(store.last_drop_reason),      // [39] DropReason 0–5
     };
     jlongArray array = env->NewLongArray(kSize);
@@ -691,13 +691,13 @@ jlongArray nativeGetJbDiag(JNIEnv* env, jobject, jlong handle)
         static_cast<jlong>(jb.reanchor_sanity_rejections),
         static_cast<jlong>(jb.last_reanchor_sequence),
         static_cast<jlong>(jb.reanchor_pending),
-        // [56..60] 此前漏扁平化（Kotlin 恒读 0）；P1.0a 补齐。
+        // [56..60] 此前漏扁平化（Kotlin 恒读 0）；已补齐。
         static_cast<jlong>(jb.push_rejected_slot_busy),
         static_cast<jlong>(jb.push_rejected_invalid),
         static_cast<jlong>(jb.push_rejected_sanity),
         static_cast<jlong>(jb.late_useful_packets),
         static_cast<jlong>(jb.reanchor_target_sequence),
-        static_cast<jlong>(jb.media_frontier), // [61] P1.0a
+        static_cast<jlong>(jb.media_frontier), // [61] exact media 前沿
     };
     jlongArray array = env->NewLongArray(kSize);
     if (array == nullptr) {

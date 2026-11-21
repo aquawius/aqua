@@ -9,7 +9,7 @@ namespace aqua::audio {
 
 namespace {
 
-// P1.2b：Recover 状态 → 速率环控制动作（§15.1 硬规则，一拍内 {PI,Drop,hold} 最多一个）。
+// Recover 状态 → 速率环控制动作（§15.1 硬规则，一拍内 {PI,Drop,hold} 最多一个）。
 [[nodiscard]] RateLoopState rate_loop_state_for(PlayoutState s) noexcept
 {
     switch (s) {
@@ -45,7 +45,7 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     }
     actuator_.set_config(config_.actuator);
     actuator_.reset();
-    // P1 C6（WP-B.2）：configure 期（控制线程）按最坏界预分配重采样器内部缓冲，
+    // configure 期（控制线程）按最坏界预分配重采样器内部缓冲，
     // RT 路径（push/pull、no_content 切换的 reset）此后永不分配。内部含 reset。
     resampler_.configure(config_.channels, config_.max_frames, config_.actuator.max_ratio);
     last_pull_ns_ = 0;
@@ -126,7 +126,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
     const double target_ms = static_cast<double>(controller_->target_packets())
         * config_.packet_ms;
-    // P0.7：无内容态（静默/抽干）进出重置重采样器/预算/时钟，恢复首拍无残留样本。
+    // 无内容态（静默/抽干）进出重置重采样器/预算/时钟，恢复首拍无残留样本。
     const bool no_content = controller_->no_content();
     if (no_content != was_no_content_) {
         resampler_.reset(config_.channels);
@@ -134,7 +134,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         last_pull_ns_ = 0;
         was_no_content_ = no_content;
     }
-    // P1.2c u64 门控：u64 走 PI + 漂移前馈 + state 门控；u16 退回纯 P + P0.7 neutral lead
+    // u64 门控：u64 走 PI + 漂移前馈 + state 门控；u16 退回纯 P + neutral lead
     // （七条冻结边界不动，FF 不接 u16——u16 无 exact media）。has_u64_media 是动态标志
     // （首个 u64 push 置位），故每拍判定，不能在 configure 时静态门控。
     double ratio;
@@ -153,13 +153,13 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         const double effective_lead_ms = no_content ? target_ms : lead_ms;
         ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
     }
-    // P1 C7 改动 4（F5）：把速率环滤波后水位喂给 pull 高水位判据（relaxed 原子；
+    // 把速率环滤波后水位喂给 pull 高水位判据（relaxed 原子；
     // u16 分支 high_water 不生效，调用无害）。必须在 actuator_.update 之后取本拍值。
     controller_->note_bl_ewma_ms(actuator_.bl_ewma());
     last_ratio_ = ratio;
     if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据
-        // P2pre-3：saturated_ 是音频线程 plain，push strand 经原子快照读；
+        // saturated_ 是音频线程 plain，push strand 经原子快照读；
         // 仅递增时发布（避免每拍原子写）。observe-only，不进 T。
         controller_->note_rate_saturated(saturated_);
     }

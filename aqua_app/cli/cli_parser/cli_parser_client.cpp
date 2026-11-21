@@ -136,7 +136,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --jb-capacity-ms: must be > 0\n";
             return ParseOutcome::Error;
         }
-        // 握手偏好（V4 P3）：空/0 = 不表态。
+        // 握手偏好：空/0 = 不表态。
         {
             const auto codec_name = result["request-codec"].as<std::string>();
             if (codec_name == "pcm") {
@@ -163,7 +163,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
             throw std::invalid_argument("--drop-audio-percent must be within 0..100");
         }
-        // P1 C7 §8 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
+        // 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
         config.jb_test_force_target_slots = result["jb-test-force-target-slots"].as<std::uint32_t>();
 
         config.jb_min_target_ms = result["jb-min-target-ms"].as<double>();

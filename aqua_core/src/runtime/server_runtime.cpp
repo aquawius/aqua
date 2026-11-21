@@ -304,7 +304,7 @@ void ServerRuntime::enter_stopped() noexcept
 
 // ---- 控制面可达族 / 覆盖判定 ----
 //
-// v2 起控制面与数据面**共用同一族绑定地址**（D8），所以"控制面可达族"恒等于
+// v2 起控制面与数据面**共用同一族绑定地址**，所以"控制面可达族"恒等于
 // "数据面服务族"：某族没绑上，两条面就都不监听。这条曾经的运行期判定（以及它
 // 为 gRPC 双栈写的地址推断）因此整体删除。
 
@@ -361,7 +361,7 @@ bool ServerRuntime::start()
         return false;
     }
     // 会话 profile：格式 / codec / F 只在这里解析一次，之后 dispatcher、控制面握手、
-    // 客户端都读同一个结构（S2：不允许任何一层自行推导）。
+    // 客户端都读同一个结构（不允许任何一层自行推导）。
     const session::StreamProfile profile {
         .format = effective_format_,
         .codec = config_.codec,
@@ -427,7 +427,7 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    // 逐族绑定地址（控制面与数据面共用，D8）：解析 + 族一致性校验 + link-local zone。
+    // 逐族绑定地址（控制面与数据面共用）：解析 + 族一致性校验 + link-local zone。
     const auto v4_plane = resolve_family_plane("--ipv4", "", config_.ipv4, "", net::IpFamily::V4);
     if (!v4_plane) {
         stop_locked();
@@ -524,7 +524,7 @@ bool ServerRuntime::start()
         bind_outcome.served.to_string(), udp_.local_endpoint().port(),
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" });
-    // 媒体环 + 流表必须在 dispatcher 线程与采集 RT 启动**之前**就绪（C1 附带，
+    // 媒体环 + 流表必须在 dispatcher 线程与采集 RT 启动**之前**就绪（启动顺序，
     // 设计 §V3.1）：on_capture_block 接受 Starting 态并直接解引用 block_ring_，
     // 而 dispatcher 的环指针 set 后从不清除——若在线程已跑后才 emplace 原地重建，
     // 首启存在空 optional 解引用窗口、encode/send 存在读旧环的数据竞争窗口。
@@ -571,12 +571,12 @@ bool ServerRuntime::start()
         capture_cfg.format.reset();
     }
     // resampler_/resample_scratch_ 是 on_capture_block 的 RT 读成员（非原子），
-    // 必须在采集 RT 启动**之前**完全初始化（同 block_ring_ 的 C1 前移原则，
+    // 必须在采集 RT 启动**之前**完全初始化（同 block_ring_ 的启动顺序前移，
     // 设计 §V3.1）：否则启动窗内 RT 与 control 线程并发读写 = 数据竞争，且
     // resampler_ 尚空时 RT 走 bypass，错率音频进 48k 环。只依赖构造期定稿的
     // capture_format_/effective_format_，与 capture 是否启动无关。后端若选了
     // 不同格式，由下方 post-start 格式校验拒绝（info() 要 start 后才可得）。
-    // 设备与会话采样率不同 → 建一个流式转换器（P4）。只在 Opus 会话 + 非 48k 设备
+    // 设备与会话采样率不同 → 建一个流式转换器。只在 Opus 会话 + 非 48k 设备
     // 时出现；PCM 会话恒等，不建转换器也就没有额外延迟。
     if (capture_format_.sample_rate != effective_format_.sample_rate) {
         const audio::SampleRateConverterConfig conv_cfg {
@@ -641,7 +641,7 @@ bool ServerRuntime::start()
     capture_last_gap_frames_.store(0, std::memory_order_release);
     capture_quiescent_logged_ = false;
 
-    // 控制面：与数据面**共用每个族的绑定地址**（D8）。只对实际绑定成功的族开监听，
+    // 控制面：与数据面**共用每个族的绑定地址**。只对实际绑定成功的族开监听，
     // 于是"能连上控制面 ⟹ 该族数据面在服务"由构造成立，不再需要运行期族准入。
     net::ControlServerConfig control_config;
     if (bind_outcome.served.v4 && v4_plane->bind) {
@@ -653,7 +653,7 @@ bool ServerRuntime::start()
     control_config.tcp_port = config_.tcp_port;
     control_config.udp_port = config_.udp_port;
     control_config.profile = profile;
-    // 流表已在 dispatcher/采集启动之前构建（见上方 C1 附带注释）；控制面在此接线。
+    // 流表已在 dispatcher/采集启动之前构建（见上方启动顺序注释）；控制面在此接线。
     control_config.streams = &*stream_table_;
     // 控制面不承载媒体：音频只走 UDP（architecture.md §5.1）。
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
@@ -847,7 +847,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.encode_mean_us = enc.mean_us;
         snapshot.dispatcher.encode_p99_us = enc.p99_us;
         snapshot.dispatcher.encode_max_us = enc.max_us;
-        // ---- 延迟账本（P4）----
+        // ---- 延迟账本----
         // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立
         // 的总延迟测量，所以 total 只是各段之和：账本可读，但不是校验。端到端的
         // 校验在客户端（e2e 是独立测量值）。
@@ -963,7 +963,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
 #endif
         return;
     }
-    // 媒体环先于采集启动构建（start() 顺序保证，见 C1 附带注释）。防御性空检查：
+    // 媒体环先于采集启动构建（start() 顺序保证，见启动顺序注释）。防御性空检查：
     //  engaged 标志只在采集线程启动前由控制线程写一次（线程创建 happens-before），
     //  RT 读它是普通 bool 读，无锁无分配;防未来重排 reintroduce 空 optional 解引用。
     if (!block_ring_.has_value()) {
@@ -995,7 +995,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 块龄：块首样本的采集时刻。包从"被采集"到"入队"的延迟由它给出上界
     // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
     const auto block_qpc_ns = block.qpc_ns;
-    // 设备采样率 ≠ 会话采样率时先转换（P4）。转换在**采集线程**上做：流式、无分配
+    // 设备采样率 ≠ 会话采样率时先转换。转换在**采集线程**上做：流式、无分配
     // （输出写进启动时预留的 resample_scratch_），且时间线看到的帧数与会话率一致。
     audio::AudioBlock converted = block;
     if (resampler_ && !block.data.empty()) {

@@ -100,7 +100,7 @@ private:
     // 迟到讣告，绝不能让它把复用了本实例的新流标记为已死。
     void report_fatal_once(const StreamSlot& slot, AudioError error) noexcept;
 
-    // P1 C6（WP-B.3）：data callback（RT）兜底路径的致命错误上报——**只做原子操作**
+    // data callback（RT）兜底路径的致命错误上报——**只做原子操作**
     // （generation 校验 + publish_error + running_=false），不拿 mutex、不同步回调、
     // 不打日志、不分配。事件投递交由 error callback 线程的 report_fatal_once 或
     // stop() 的 pending_error 投递路径完成（fatal_reported_ 的派发权不在 RT 抢占，
@@ -142,7 +142,7 @@ private:
     //
     // 改成 shared_ptr：派发方在锁内拷一份引用、锁外调用；stop() 只把成员移出，
     // 目标在最后一个引用消失时才析构，必然晚于在途派发结束。锁只覆盖指针拷贝
-    // （纳秒级）。P1 C6（WP-B.3）后派发方只剩 error callback 线程与控制线程
+    // （纳秒级）。改造后派发方只剩 error callback 线程与控制线程
     // （stop()）——data callback（RT）兜底改走 report_fatal_rt（纯原子），不再
     // 在 RT 上获取本 mutex / 同步调用回调。
     std::shared_ptr<AudioPlaybackEventCallback> event_callback_;

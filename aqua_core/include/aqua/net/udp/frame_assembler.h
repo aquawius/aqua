@@ -1,7 +1,7 @@
 #ifndef AQUA_NET_UDP_FRAME_ASSEMBLER_H
 #define AQUA_NET_UDP_FRAME_ASSEMBLER_H
 
-// 分片重组（V4 P2）。把同一帧的 1..N 个 datagram 拼回一帧，交给 PacketStore。
+// 分片重组。把同一帧的 1..N 个 datagram 拼回一帧，交给 PacketStore。
 //
 // 规则照 RTP：同一帧的所有分片共享 timestamp；seq 逐 datagram 递增；分片头给出
 // frag_index / frag_count。重组键是 (ssrc, timestamp)。
@@ -41,8 +41,8 @@ struct FrameAssemblerConfig {
 
 struct AssembledFrame {
     std::uint64_t frame_index = 0; // unwrap(timestamp) / frame_count
-    // P1.0a：relative exact media = ext_ts − base_timestamp_ext_（采样帧单位）。
-    // frame_index = media_frame / F；余数是 P1.1a 采样级播放头要的 sub-slot。
+    // relative exact media = ext_ts − base_timestamp_ext_（采样帧单位）。
+    // frame_index = media_frame / F；余数是采样级播放头要的 sub-slot。
     // 本阶段只存不用。F=0（未配置帧长）时退化为 ext_ts 本身，无 sub-slot 概念。
     std::uint64_t media_frame = 0;
     std::uint32_t timestamp = 0;

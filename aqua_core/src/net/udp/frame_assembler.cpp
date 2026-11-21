@@ -127,7 +127,7 @@ std::optional<FrameAssembler::FramePosition> FrameAssembler::frame_position_for(
     }
     // 减去首帧的扩展 timestamp 再除：RTP timestamp 起点随机，直接除会把连续几帧
     // 映射到同一个下标（余数），store 随后把它们当成重复包拒收——症状是"帧都在、
-    // 播放头却永远起不来、一直播静音"。media_frame 保留余数（P1.1a 的 sub-slot）。
+    // 播放头却永远起不来、一直播静音"。media_frame 保留余数（采样级播放头的 sub-slot）。
     const std::uint64_t media = ext - *base_timestamp_ext_;
     return FramePosition { media / config_.frame_count, media };
 }

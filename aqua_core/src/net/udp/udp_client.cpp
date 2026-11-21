@@ -77,7 +77,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
     if (!st->transport->is_open()) {
         // 正常调用序下这里不可达：remote 只能由 set_remote() 写入，而它一定会按远端
         // 地址族打开 socket。**绝不**退回 UdpTransport::open()——它硬编码 0.0.0.0，
-        // 会把 v6 客户端锁死在 AF_INET（known_issue #10 的那个死分支）。
+        // 会把 v6 客户端锁死在 AF_INET（已知问题中的那个死分支）。
         // 调用序被破坏（例如先 stop 再 start_receive）时响亮失败，而不是静默开一个
         // 错误地址族的 socket。
         log_error("UdpClient::start_receive: socket is not open although a remote endpoint is set "
@@ -188,7 +188,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                 }
                 return;
             }
-            // Phase 0 arrival 观测：上报能通过 SSRC 钉住、且**尺寸合法**的 Audio 包。
+            // arrival 观测：上报能通过 SSRC 钉住、且**尺寸合法**的 Audio 包。
             //
             // 观测单位必须是**媒体单元（帧）**，不是 datagram：
             //   - 分片下 seq 逐 datagram 递增，估计器会把一帧数成 N 个包、每个都"缺 N-1"；
@@ -265,7 +265,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             // 时钟 marker：源媒体时钟注解，不是内容。已通过 endpoint/SSRC 校验，
             // 在此分流——不展开 ext_seq、不进组装器/估计器/PacketStore，也不触碰
             // 内容序号基准（marker 不占内容 seq 空间）。计数后交给 marker 观测 tap
-            // 做时钟跟踪/跳变判别（P3）;无观测者时安全收下即丢。
+            // 做时钟跟踪/跳变判别;无观测者时安全收下即丢。
             if (frame->is_clock_marker()) {
                 st->markers_received.fetch_add(1, std::memory_order_relaxed);
                 if (st->marker_observer) {
@@ -321,7 +321,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             }
 
             // 观测单位是帧（见上方注释）：seq 直接使用 u64 frame_sequence
-            // （P1.0a：estimator 不再截 u16 重扩展）；分片不再被数成 N 个包。
+            // （estimator 不再截 u16 重扩展）；分片不再被数成 N 个包。
             if (st->arrival_observer) {
                 try {
                     st->arrival_observer(frame_sequence,

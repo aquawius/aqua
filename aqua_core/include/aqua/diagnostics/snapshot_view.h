@@ -86,7 +86,7 @@ public:
     std::string render_state(const ClientDiagnosticsSnapshot& s) const;
     std::string render_net(const ClientDiagnosticsSnapshot& s) const;
     std::string render_playout(const ClientDiagnosticsSnapshot& s) const;
-    // P1.2 影子对账行；未开启时返回空串（调用方跳过空源）。
+    // 影子对账行；未开启时返回空串（调用方跳过空源）。
     std::string render_playback(const ClientDiagnosticsSnapshot& s,
         std::string_view last_audio_error_name) const;
     std::string render_stream(const ClientDiagnosticsSnapshot& s) const;
@@ -100,7 +100,7 @@ private:
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
     // 第二轮诊断扩充（2026-10-19）：estimator 的观测分母与缺口计数。
     mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_, net_est_tgap_, net_est_tslot_;
-    // P2 A1 六分类丢包分账（pure/early/delay，和 = estimator loss_gap 总账）。
+    // 到达丢包六分类分账（pure/early/delay，和 = estimator loss_gap 总账）。
     mutable RateCounter net_est_lpure_, net_est_learly_, net_est_ldelay_;
     // playout 模块（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）
     mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_,

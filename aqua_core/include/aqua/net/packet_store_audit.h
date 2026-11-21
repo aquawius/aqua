@@ -3,7 +3,7 @@
 
 // 影子对账：让 PacketStore 跑在真实接收流量旁边，但**不接管播放**。
 //
-// 目的不是"再实现一遍 JB"，而是回答 P1 必须先回答的问题：把存储换成
+// 目的不是"再实现一遍 JB"，而是回答必须先回答的问题：把存储换成
 // PacketStore 之后，包的序号落点、payload 归属、乱序/重复分类和 marker
 // 语义是否与今天观察到的一致。因此这里只做三件事：
 //
@@ -87,7 +87,7 @@ private:
         std::span<const std::byte> expected_payload, std::uint8_t expected_payload_type) noexcept;
 
     std::unique_ptr<PacketStore> store_;
-    // P1 C6：pull 直拷调用方缓冲。对账用的 8KB 接收缓冲是对象成员（create() 时
+    // pull 直拷调用方缓冲。对账用的 8KB 接收缓冲是对象成员（create() 时
     // 一次性堆分配），不在每次 pull 的栈上清零；observe 单线程串行使用。
     std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buffer_ {};
     // 单生产者私有状态：期望的下一个序号，以及是否已建立。

@@ -26,7 +26,7 @@
 // 并发模型：
 //   配置阶段（open/bind/set_remote/stop）由 config_mutex_ 串行化；State 内的 socket、
 //   接收回调和发送泵只在本类 strand 上执行。用户态发送队列**按目标 endpoint 独立**
-//   （per-client TxLane，P1 WP-D D-i）：
+// （per-client TxLane）：
 //     - SPSC 环：唯一外部生产者线程（server = dispatcher 发送线程；client = ioc 线程）
 //       无锁入队，strand 泵是唯一消费者；热路径无 mutex、无 CAS。
 //     - strand 本地 deque：strand 上的调用方（如 heartbeat ACK 回包）直接入队，
@@ -152,7 +152,7 @@ public:
     [[nodiscard]] std::expected<void, NetError> start_receive(ReceiveHandler handler);
 
     // 向本 transport 的 strand 投递一个任务（与收包 handler / 发送泵同一串行
-    // 执行域）。WP-F PushGate 静止协议用它投递 drain 确认：strand FIFO 保证
+    // 执行域）。PushGate 静止协议用它投递 drain 确认：strand FIFO 保证
     // 任务执行时，所有先于它入队的收包 handler 都已执行完毕。任务禁止阻塞
     // （strand 契约）；生命周期由调用方自保（内部只捕获 State 保活 strand）。
     // 已 stop / 任务为空 / 调度失败返回 false。
@@ -199,7 +199,7 @@ public:
     [[nodiscard]] UdpTransportStats stats() const noexcept;
 
 private:
-    // 每目标独立的发送队列（per-client lane，P1 WP-D D-i）。
+    // 每目标独立的发送队列（per-client lane）。
     //
     // SPSC 环：生产者 = 唯一外部发送线程；消费者 = strand 泵。head 消费者所有
     // （生产者只 acquire 读它判满），tail 生产者所有（消费者只 acquire 读它判空）；

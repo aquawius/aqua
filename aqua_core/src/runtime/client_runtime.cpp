@@ -74,7 +74,7 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
         }
     }
     if (playout_store != nullptr && !payload.empty()) {
-        // P1.0a：u64 直通（不再截 u16）；media_frame 只存不用（P1.1a 消费）。
+        // u64 直通（不再截 u16）；media_frame 只存不用（采样级播放头消费）。
         (void)playout_store->push(sequence, media_frame, timestamp, ssrc,
             payload_type, payload, steady_now_ns());
     }
@@ -84,7 +84,7 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
 
 namespace {
 
-    // reanchor 应用事件的节流状态（#9）：每次重锚定都意味着扔掉
+    // reanchor 应用事件的节流状态：每次重锚定都意味着扔掉
     // 一批已缓存音频（可闻断裂），值得一行 warn；风暴期按秒汇总次数，
     // 不逐次刷屏。同样只在 arrival observer 内读写。
     struct ReanchorLogState {
@@ -93,7 +93,7 @@ namespace {
         bool logged = false;
     };
 
-    // push strand 事件节流周期（reject #7 门内日志与 reanchor #9 无门日志共用）。
+    // push strand 事件节流周期（reject 门内日志与 reanchor 无门日志共用）。
     constexpr std::int64_t kJbRejectLogIntervalNs
         = static_cast<std::int64_t>(config::JB_CONTROL_LOG_REJECT_INTERVAL_MS * 1'000'000.0);
 
@@ -243,7 +243,7 @@ bool ClientRuntime::start()
         config_.playback.low_latency,
         config_.playback_prefer_current);
 
-    // TEST ONLY 注入缝（WP-F F-2b，design §V7.3 D8 item 3）：测试注入了携带
+    // TEST ONLY 注入缝（design §V7.3 item 3）：测试注入了携带
     // mock backend 的 PlaybackManager 时跳过真实设备管理器创建——device_mgr_
     // 保持 nullptr，测试不依赖声卡（setup_playback 的设备查询与
     // PlaybackManager::tick 均有 null 守护）。生产路径 test_playback_ 恒空，
@@ -294,8 +294,8 @@ bool ClientRuntime::start()
         return false;
     }
 
-    // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级，D12）。
-    // S7 之前只有 PCM 实现。
+    // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级）。
+    // Opus 支持前只有 PCM 实现。
     const session::StreamProfile profile {
         connect_result_.audio_format, connect_result_.codec, connect_result_.frame_count,
         connect_result_.timeline_filler,
@@ -403,8 +403,8 @@ bool ClientRuntime::start()
                     std::uint64_t sequence, std::uint64_t media_frame,
                     std::uint32_t timestamp, std::uint32_t ssrc,
                     std::span<const std::byte> payload) {
-                    // PushGate（WP-F F-2a）：resync 静止期（Quiescing/Quiesced）
-                    // 不 push 进 store——瞬态包丢弃（§F.2），保证编排期间 store
+                    // PushGate：resync 静止期（Quiescing/Quiesced）
+                    // 不 push 进 store——瞬态包丢弃，保证编排期间 store
                     // 静止。Running 时只多一次原子 load，热路径无锁无分配。
                     if (!push_gate->allows_push()) {
                         return;
@@ -497,7 +497,7 @@ void ClientRuntime::stop() noexcept
     // control_.stop_keepalive() 会 join ping 线程；而 ping 线程的失败回调经
     // callback_gate_ 投递（gate->invoke 要拿 gate.mutex）。历史上 ioc 线程可能
     // 正持 gate.mutex 等 lifecycle_mutex_（旧 resync ioc 任务在 gate->invoke 内
-    // 取这把锁；F-2a 已把 resync 编排搬离 ioc，现存 gate->invoke 路径只取
+    // 取这把锁；resync 编排已搬离 ioc，现存 gate->invoke 路径只取
     // device_events_/control_wake_ 短临界区，不再取 lifecycle_mutex_）。于是：
     //     stop 线程 持 lifecycle_mutex_ → 等 ping 线程
     //     ping 线程              → 等 gate.mutex
@@ -531,13 +531,13 @@ void ClientRuntime::stop_locked() noexcept
     // 与"start 刚失败"的瞬间重合。
     control_.stop_keepalive();
 
-    // 取消设备事件合并窗口（C5：窗口已不在 ioc 上，直接清挂起快照即可，
+    // 取消设备事件合并窗口（窗口已不在 ioc 上，直接清挂起快照即可，
     // 无需 post；对称旧 device_event_timer_.cancel() 的"不决策"语义）。
     // 锁序：lifecycle_mutex_ → device_events_ 内部 mutex；反向不存在
     // （record/take_due 的临界区不取 lifecycle_mutex_，决策在锁外）。
     device_events_.cancel();
 
-    // 取消进行中的 resync 静止（WP-F F-2a）：gate 还原 Running + 状态机回
+    // 取消进行中的 resync 静止：gate 还原 Running + 状态机回
     // Idle。迟到的 recv strand drain 确认因 CAS 失败而 no-op（push_gate_
     // 由 shared_ptr 保活，残留任务不野）。不半活：teardown 后 push 门不残留。
     resync_quiescence_.finish();
@@ -789,8 +789,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         playout_store_ = std::move(*store_player);
         // 毫秒口径的地基：packet_ms / lead_ms 都靠它换算，必须在任何 pull 之前接上。
         playout_store_->set_sample_rate(connect_result_.audio_format.sample_rate);
-        // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
-        // 供 e2e 确定性复现 C7 锁死（删快攻后控制律自身顶不到 cap）。
+        // 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
+        // 供 e2e 确定性复现锁死（删除快攻后控制律自身顶不到 cap）。
         playout_store_->set_test_forced_target_slots(config_.jb_test_force_target_slots);
         // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
@@ -814,17 +814,17 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
             initial_target_slots, playout_capacity_slots_);
     }
-    // Phase 0 estimator 与 JB 同几何构造（timestamp_rate = sample_rate）。
-    // Phase 1 controller 与 estimator 同寿（自适应开时）。
+    // estimator 与 JB 同几何构造（timestamp_rate = sample_rate）。
+    // controller 与 estimator 同寿（自适应开时）。
     // stall 门阈值与峰值衰减速率都可配（--jb-stall-threshold / --jb-stall-decay）：
     // 前者是"stall 剔除到底有没有用"的唯一 A/B 手段（≤0 = 回到裸 RFC 3550），
     // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 buffer_config.h。
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
         config_.jb_stall_peak_decay_ms_per_sec, config::JB_ESTIMATOR_STALL_FLOOR_MS);
-    // P1.0b：源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
+    // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
-    // P1.1b：pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
+    // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
     if (playout_store_ != nullptr) {
         playout_store_->set_source_clock(source_clock_.get());
     }
@@ -846,12 +846,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             jb_trace = config_.jb_packet_trace](
             std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
-            // PushGate（WP-F F-2a）：resync 静止期整体跳过观测——estimator /
+            // PushGate：resync 静止期整体跳过观测——estimator /
             // tracker / update_target 都写 strand 封闭状态或读 store，编排期间
             // 控制线程要 reset estimator（strand 封闭状态），必须保证 observe
             // 不并发。Quiesced 由 strand drain 确认（先于它的 handler 全部排空，
             // 后于它的都见非 Running 跳过）→ 控制线程 reset 无竞争。
-            // 瞬态包不观测属 §F.2 瞬态；Running 时只多一次原子 load。
+            // 瞬态包不观测（resync 期间丢弃）；Running 时只多一次原子 load。
             if (!push_gate->allows_push()) {
                 return;
             }
@@ -877,17 +877,17 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             have_prev_ts = true;
 
             const auto estimates = estimator->estimates();
-            // P1.0b：源时钟观测 + 快照发布（纯观测）。playhead/loss/deficit 读现有访问器，
+            // 源时钟观测 + 快照发布（纯观测）。playhead/loss/deficit 读现有访问器，
             // 不反写 controller/store/estimator。playhead_media 用槽量化 play_sequence×F
-            //（亚槽偏移 P1.1a 才精确发布）。
+            //（亚槽偏移才精确发布）。
             if (tracker != nullptr) {
                 tracker->observe(sequence, timestamp, ssrc, arrival_ns);
                 tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
                     0, estimates.gap_events, store != nullptr ? store->late_deficit() : 0);
             }
             // 动态目标水位：跟随实测抖动，只改设定值，不动播放头。
-            // P2pre-3：末四项播放侧反馈 observe-only（只记录+诊断，不进 T）。
-            // P2 A2 §3.3：loss_events 接 loss_gap_events（S10 回填后已剔瞬态乱序），
+            // 末四项播放侧反馈 observe-only（只记录+诊断，不进 T）。
+            // loss_events 接 loss_gap_events（乱序回填窗关闭后已剔瞬态乱序），
             // 不再接 gap_events（全量含乱序，会污染 controller clean 窗）。loss_events
             // 唯一用途 = clean_window（loss_clean），不驱动 T。tracker->publish 的
             // gap_events 是源时钟纯观测/诊断（只进 dsc.loss_events），保持不变。
@@ -924,27 +924,27 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     arrival_observer_ = arrival_observer;
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
-    // 做跳变佐证（P3 仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
+    // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
     udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get(),
         tracker = source_clock_.get(), frame_count = frame_count,
         push_gate = push_gate_](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
-        // PushGate（WP-F F-2a）：marker tap 同样写 estimator（note_marker）并
+        // PushGate：marker tap 同样写 estimator（note_marker）并
         // 读 store（play_sequence/late_deficit/note_source_gap），静止期跳过。
         if (!push_gate->allows_push()) {
             return;
         }
         estimator->note_marker(timestamp, ssrc, arrival_ns);
-        // P1.0b：marker 喂源时钟观测（源静默/marker 媒体位置）。
+        // marker 喂源时钟观测（源静默/marker 媒体位置）。
         if (tracker != nullptr) {
             tracker->note_marker(timestamp, ssrc, arrival_ns);
-            // P1.1b：静默期只有 marker 无音频，arrival observer 的 publish 不会触发；
+            // 静默期只有 marker 无音频，arrival observer 的 publish 不会触发；
             // 这里补 publish，pull 线程才能读到新鲜 marker_media 做 SourceSilence ratchet。
             tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
                 0, estimator->estimates().gap_events,
                 store != nullptr ? store->late_deficit() : 0);
         }
-        // P0.6：把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
+        // 把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
         if (store != nullptr) {
             store->note_source_gap(timestamp);
         }
@@ -956,7 +956,7 @@ std::uint64_t ClientRuntime::playback_pull_calls() const noexcept { return playb
 std::uint64_t ClientRuntime::playback_pull_frames() const noexcept { return playback_pull_frames_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_silence_frames() const noexcept { return playback_pull_silence_frames_.load(std::memory_order_relaxed); }
 
-// ---- TEST ONLY（WP-F F-2b）：合成 resync e2e 回归的注入缝 ----
+// ---- TEST ONLY：合成 resync e2e 回归的注入缝 ----
 void ClientRuntime::set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept
 {
     test_playback_ = std::move(playback);
@@ -1020,7 +1020,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
         return;
     }
 
-    // 设备类错误（拔出/不可用/消失）：置标志并立即唤醒控制线程（C5：恢复
+    // 设备类错误（拔出/不可用/消失）：置标志并立即唤醒控制线程（恢复
     // 派发不再 post 到网络 ioc——restart 的 stop/join/start 是数百 ms 的阻塞
     // 事务，不得卡住收包/心跳）。§7：本回调运行在 backend event 线程，事务
     // 不得在此执行；condvar 即时唤醒保住恢复延迟（不等待控制线程的下一个
@@ -1131,7 +1131,7 @@ void ClientRuntime::service_playback_recovery() noexcept
         had_flag ? "device_error" : "silent_stream_death");
     // 链耗尽 → PlaybackState=Fatal；supervision 下一 tick 按 Fatal 终止。
     // 链耗尽但可回滚重试 → RetryPending（state 保持 Switching）：重试由
-    // PlaybackManager::tick 分次驱动（C5 / D2 tick pacing），此处不 sleep。
+    // PlaybackManager::tick 分次驱动（tick pacing），此处不 sleep。
     const auto result = playback_->restart_on_error();
     if (result.has_value()
         && result->outcome != audio::SwitchOutcome::RetryPending) {
@@ -1145,8 +1145,8 @@ void ClientRuntime::service_playback_recovery() noexcept
 
 void ClientRuntime::service_playback_resync() noexcept
 {
-    // P1.1b Phase 4 / WP-F F-2a：generation/SSRC 变化（pull 置 resync_pending_）
-    // → 编排 reset+Prebuffer。**编排在控制线程就地执行**（D2 目标态：流/设备
+    // generation/SSRC 变化（pull 置 resync_pending_）
+    // → 编排 reset+Prebuffer。**编排在控制线程就地执行**（目标态：流/设备
     // 事务全部离开网络 ioc），tick 驱动状态机（ResyncQuiescence，范式同
     // drive_pending_rollback）：不 sleep、不阻塞 ioc、不 post ioc 任务。
     // push 静止由 PushGate + recv strand drain 确认保证（design §V6.5），
@@ -1276,7 +1276,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
     if (callback_frames == 0 || frame_count_ == 0) {
         return; // 尚无任何几何信息（playback 未起 / 后端未上报），下次 poll 再试
     }
-    // P0.3：渲染断流阈值按端点几何 = endpoint_buffer + callback + slack，抓住
+    // 渲染断流阈值按端点几何 = endpoint_buffer + callback + slack，抓住
     // 70–85ms 设备切换空档（固定 100ms 会漏）。取 max(2×callback, 该和) 防误判。
     if (playback_ != nullptr && sample_rate_ != 0) {
         const auto info = playback_->stream_info();
@@ -1288,7 +1288,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
         playout_store_->set_render_gap_threshold_ns(
             static_cast<std::uint64_t>(render_gap_ms * 1'000'000.0));
     }
-    // P0.4：几何地板的采集块用实测到达节奏 P99（替代写死 10ms）；未建立时退回默认。
+    // 几何地板的采集块用实测到达节奏 P99（替代写死 10ms）；未建立时退回默认。
     std::uint32_t capture_block_frames = 0;
     if (estimator_ != nullptr && sample_rate_ != 0) {
         const auto gap_p99 = estimator_->estimates().arrival_gap_p99_ms;
@@ -1318,7 +1318,7 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     service_playback_recovery();
     service_playback_resync();
     service_default_device_follow();
-    // 设备快照合并窗口到期决策（C5：notify_devices_changed 任意线程记录 +
+    // 设备快照合并窗口到期决策（notify_devices_changed 任意线程记录 +
     // 唤醒，替代旧 ioc steady_timer；到期只决策一次，最新快照胜出）。
     // 快照在 device_events_ 锁内 move 出来，决策（lifecycle_mutex_）在锁外。
     if (auto due_ids = device_events_.take_due()) {
@@ -1358,7 +1358,7 @@ void ClientRuntime::notify_devices_changed(
 {
     // 任意线程可调用（Kotlin lifecycle executor / 平台回调线程 / GUI 枚举
     // 线程）：这里只记录快照 + 合并窗口 deadline 并唤醒控制线程，不做设备
-    // 事务（C5：决策在控制线程 poll_control 到期执行，网络 ioc 不再承载
+    // 事务（决策在控制线程 poll_control 到期执行，网络 ioc 不再承载
     // 设备切换）。首份通知钉死 1s deadline，窗口内后续通知只覆盖快照、
     // 不重置 deadline（蓝牙连接风暴合并，到期只决策一次）。
     // 经 callback_gate_ 保活（析构 detach 后残留通知是 no-op，不触碰已销毁
@@ -1674,7 +1674,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         ne.estimator_marker_heuristic_only_skips = estimates.marker_heuristic_only_skips;
         ne.estimator_marker_only_skips = estimates.marker_only_skips;
         ne.estimator_base_set = estimates.base_set;
-        // P2 A1 六分类丢包分账（只进诊断，不进控制；总账 loss_gap 口径不变）。
+        // 到达丢包六分类分账（只进诊断，不进控制；总账 loss_gap 口径不变）。
         ne.estimator_loss_pure_events = estimates.loss_pure_events;
         ne.estimator_loss_early_events = estimates.loss_early_events;
         ne.estimator_loss_delay_events = estimates.loss_delay_events;
@@ -1739,7 +1739,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.reanchor_fraction_posts = playout_store_->reanchor_fraction_posts();
         po.reanchor_suppressed_cooldown = playout_store_->reanchor_suppressed_cooldown();
         po.reanchor_suppressed_gate = playout_store_->reanchor_suppressed_gate();
-        // P1.0b：源时钟观测快照（纯观测，读 tracker 发布的 double-buffer）。
+        // 源时钟观测快照（纯观测，读 tracker 发布的 double-buffer）。
         if (source_clock_ != nullptr) {
             const auto sc = source_clock_->snapshot();
             auto& dsc = snapshot.source_clock;
@@ -1753,7 +1753,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             dsc.marker_media = sc.marker_media;
             dsc.loss_events = sc.loss_events;
             dsc.late_deficit = sc.late_deficit;
-            // P1.2e：漂移前馈观测进 po{}（与 scp 同源快照）。
+            // 漂移前馈观测进 po{}（与 scp 同源快照）。
             po.drift_ppm = sc.drift_ppm;
             po.drift_valid = sc.drift_valid;
         }
@@ -1761,14 +1761,14 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.conceal_source_slots = playout_store_->conceal_source_slots();
         po.conceal_loss_slots = playout_store_->conceal_loss_slots();
         po.render_gap_events = playout_store_->render_gap_events();
-        // P1.1b：状态机恢复计数（u64 恢复信号，与 reanchor_count 分开）。
+        // 状态机恢复计数（u64 恢复信号，与 reanchor_count 分开）。
         po.drop_events = playout_store_->drop_events();
         po.drop_frames = playout_store_->drop_frames();
         po.resync_events = playout_store_->resync_events();
         po.target_floor_ms = playout_store_->target_floor_ms();
         po.drift_floor_ms = playout_store_->drift_floor_ms();
-        // P1 C7 改动 5：锁死归因观测（N1：tmax/hr 与 max_target_ms 同一 has_u64_media
-        // 守卫派生；N3：play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
+        // 锁死归因观测（tmax/hr 与 max_target_ms 同一 has_u64_media
+        // 守卫派生；play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
         po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
         po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
         // §V5 口径修正：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
@@ -1786,7 +1786,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.target_headroom_slots = playout_store_->target_headroom_slots();
         po.forward_reanchors = playout_store_->forward_reanchors();
         po.last_drop_reason = static_cast<std::uint32_t>(playout_store_->last_drop_reason());
-        // P2pre-3 observe-only：经 atomic 访问器读（push strand 写、诊断线程跨读）。
+        // observe-only：经 atomic 访问器读（push strand 写、诊断线程跨读）。
         // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复发布。
         po.obs_rate_saturated = playout_store_->obs_rate_saturated();
         po.obs_late_deficit = playout_store_->obs_late_deficit();

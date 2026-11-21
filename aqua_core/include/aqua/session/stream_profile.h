@@ -26,7 +26,7 @@ struct StreamProfile {
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     // 每个媒体单元的 PCM 帧数（= F）。PCM 由 MTU/时长推导，Opus 由帧长决定。
     std::uint32_t frame_count = 0;
-    // 源静默是否用零负载时间线标记表达（S6）。未实现前恒 false。
+    // 源静默是否用零负载时间线标记表达。未实现前恒 false。
     bool timeline_filler = false;
 
     [[nodiscard]] bool is_valid() const noexcept
@@ -67,7 +67,7 @@ struct StreamProfile {
         return audio::is_valid_opus_frame_count(frames);
     }
 
-    // 一个媒体单元的时长（ms）。延迟预算与 JB 阈值都按 ms 表达（I10）。
+    // 一个媒体单元的时长（ms）。延迟预算与 JB 阈值都按 ms 表达。
     [[nodiscard]] double unit_ms() const noexcept
     {
         return format.duration_ms(frame_count);

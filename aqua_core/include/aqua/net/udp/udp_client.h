@@ -48,16 +48,16 @@ public:
     // payload 是非拥有视图，仅回调内有效；它仍是**编码后的**媒体字节（PCM
     // passthrough 时即 PCM，Opus 时是编码包），由上层 MediaDecoder 解码成
     // F 帧 PCM——net 层不构造 audio-domain 对象。
-    // P1.0a 五元组：sequence=u64 frame_index；media_frame=relative exact media
-    //（ext_ts−base，frame_index=media_frame/F，余数=P1.1a sub-slot；未配置组装器
+    // 五元组：sequence=u64 frame_index；media_frame=relative exact media
+    //（ext_ts−base，frame_index=media_frame/F，余数=采样级播放头 sub-slot；未配置组装器
     // 的旧路径为 0）；timestamp/ssrc 为 wire 原值。
     // 回调类型经 compat 别名声明（MSVC = move_only_function；libc++ 回退 std::function）。
     using FrameHandler = compat::MoveOnlyFunction<
         void(std::uint64_t sequence, std::uint64_t media_frame, std::uint32_t timestamp,
             std::uint32_t ssrc, std::span<const std::byte> payload)>;
-    // Phase 0 自适应延迟改造：arrival 观测 tap（transport strand 上触发）。
+    // 自适应延迟改造：arrival 观测 tap（transport strand 上触发）。
     // 每个解码成功的 Audio 包（无论下游接受与否——观测的是网络本身）上报
-    // u64 媒体帧序号（frame_index，P1.0a 起不再截 u16）/时间戳/SSRC + 到达时钟
+    // u64 媒体帧序号（frame_index，当前不再截 u16）/时间戳/SSRC + 到达时钟
     // （steady ns），供 audio 域 JitterEstimator 更新。为空 = 不观测（默认；零开销）。
     // 必须在 start_receive() 之前设置。
     using ArrivalObserver = compat::MoveOnlyFunction<void(
@@ -121,7 +121,7 @@ public:
     void stop() noexcept;
 
     // 向收包 strand（收包 handler 的串行执行域，即 transport strand）投递任务。
-    // WP-F PushGate 静止协议：控制线程置 Quiescing 后投递 drain 确认任务，
+    // PushGate 静止协议：控制线程置 Quiescing 后投递 drain 确认任务，
     // strand FIFO 保证任务执行时所有先于它入队的收包 handler 已执行完毕。
     // 任务禁止阻塞；已 stop / 调度失败返回 false。
     bool post_on_receive_strand(std::function<void()> task);
@@ -152,8 +152,8 @@ public:
     [[nodiscard]] std::uint64_t wrong_session_acks() const noexcept;
     [[nodiscard]] std::uint64_t audio_payload_mismatches() const noexcept;
     [[nodiscard]] std::uint64_t non_audio_datagrams() const noexcept;
-    // 时钟 marker（PT=98 零负载注解）收到数。P2 只安全收下并计数，不进内容/估计路径;
-    // P3 才用它做时钟跟踪与跳变/丢包判别。
+    // 时钟 marker（PT=98 零负载注解）收到数。当前只安全收下并计数，不进内容/估计路径;
+    // 当前只把它用于做时钟跟踪与跳变/丢包判别。
     [[nodiscard]] std::uint64_t markers_received() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_handshake_send_attempts() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_ack_miss_events() const noexcept;
@@ -184,7 +184,7 @@ private:
         // 运行期只在 transport strand 上使用。未配置时按"每 datagram 一帧"处理。
         std::optional<FrameAssembler> assembler;
 
-        // Phase 0 arrival 观测 tap（启动前配置，运行期只在 transport strand 读；
+        // arrival 观测 tap（启动前配置，运行期只在 transport strand 读；
         // 与 set_remote 同模型：配置阶段调用方保证 happens-before）。
         ArrivalObserver arrival_observer;
         // 时钟 marker 观测 tap（同 arrival_observer 的启动前配置模型）。

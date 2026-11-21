@@ -59,7 +59,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         return PacketStorePushResult::Invalid;
     }
 
-    // P1.0a：media_sequence 有值 → u64 直通作 extended（不走 extend_rtp_sequence，修
+    // media_sequence 有值 → u64 直通作 extended（不走 extend_rtp_sequence，修
     // wrap）；否则退回 raw_sequence 的 u16 扩展路径（旧 controller 仍用）。
     const std::uint64_t extended_sequence = packet.media_sequence.has_value()
         ? *packet.media_sequence
@@ -190,7 +190,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         // Reading/Empty means pull claimed this publication; do not touch the
         // slot or report a rejected packet that the consumer may actually emit.
     }
-    // P1.0a 诊断：只记真正被接受的 u64 包的 exact media 前沿（单调）。
+    // 诊断：只记真正被接受的 u64 包的 exact media 前沿（单调）。
     if (result == PacketStorePushResult::Accepted && packet.media_sequence.has_value()) {
         have_u64_media_.store(true, std::memory_order_relaxed);
         if (packet.media_frame > media_frontier_.load(std::memory_order_relaxed)) {
@@ -218,7 +218,7 @@ PacketStorePushResult PacketStore::push_u64(std::uint64_t media_sequence,
 PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
     std::span<std::byte> out_payload) const noexcept
 {
-    // P1 C6（WP-B.1）：瘦结果 + payload 直拷调用方缓冲。不再构造 8KB 中间结构
+    // 瘦结果 + payload 直拷调用方缓冲。不再构造 8KB 中间结构
     //（旧实现每次 pull 值初始化清零 8KB，命中再双拷贝）。
     PacketStorePullResult result;
     result.kind = PacketStorePullKind::Packet;
@@ -273,7 +273,7 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
     if (slot.state.compare_exchange_strong(state, SlotState::Reading,
             std::memory_order_acquire, std::memory_order_relaxed)) {
         if (slot.extended_sequence == expected_sequence) {
-            // C7 槽协议：CAS 占 Reading → 直拷调用方缓冲 → advance_play_floor →
+            // 槽协议：CAS 占 Reading → 直拷调用方缓冲 → advance_play_floor →
             // Empty。拷贝完成前 floor 不前进、槽不释放；生产者期间见 Reading
             // 返回 SlotConflict（丢重复包）。零拷贝改造只缩短 Reading 窗口。
             result = copy_packet(slot, out_payload);

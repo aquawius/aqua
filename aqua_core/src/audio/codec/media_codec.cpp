@@ -111,7 +111,7 @@ namespace {
             (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(5));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
             // DTX 会在静音期产出 0 字节包，与"一个包承载 F 帧媒体单元"的契约冲突；
-            // 源静默由时间线标记表达（S6），不靠 codec 少发包。
+            // 源静默由时间线标记表达，不靠 codec 少发包。
             (void)opus_encoder_ctl(encoder_, OPUS_SET_DTX(0));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_INBAND_FEC(0));
         }

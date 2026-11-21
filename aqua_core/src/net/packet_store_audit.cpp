@@ -65,7 +65,7 @@ bool PacketStoreAudit::pull_and_compare(std::uint64_t expected,
         mismatch_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    // P1 C6：payload 已直拷 pull_buffer_（copied_size 字节）；装不下时 copied_size=0，
+    // payload 已直拷 pull_buffer_（copied_size 字节）；装不下时 copied_size=0，
     // 与期望 payload 的尺寸比较自然失败 → mismatch。
     const std::span<const std::byte> pulled_payload(pull_buffer_.data(), result.copied_size);
     if (!payload_equal(pulled_payload, expected_payload)) {

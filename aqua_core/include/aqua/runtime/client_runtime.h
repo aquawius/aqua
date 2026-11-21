@@ -51,7 +51,7 @@ namespace aqua::runtime {
 // 回放设备在 start() 时按 playback.device 起步解析；运行期切换经
 // set_playback_device() 走 PlaybackManager 事务链（playback_switching_design.md）。
 struct ClientRuntimeConfig {
-    // 容量/硬下限的**权威单位是毫秒**（S4-b）：槽不是无量纲的，同一个 3 槽在
+    // 容量/硬下限的**权威单位是毫秒**：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
     // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
     double jb_capacity_ms = config::JB_DEFAULT_CAPACITY_MS;
@@ -114,7 +114,7 @@ struct ClientRuntimeConfig {
     // 音量：274 包/s（48k/175 帧）≈ 1.5MB/min ≈ 90MB/h，建议配合 --log-file。
     bool jb_packet_trace = false;
 
-    // 握手时表达的流偏好（V4 P3）。0 = 不指定：跟随服务端当前配置（旧行为）。
+    // 握手时表达的流偏好。0 = 不指定：跟随服务端当前配置（旧行为）。
     // 只想换 codec 时只填 request_codec，几何由服务端补齐。
     // optional：PCM 的枚举值是 0，用 0 表示"不指定"会和"我要 PCM"混为一谈。
     std::optional<audio::MediaCodecKind> request_codec;
@@ -124,19 +124,19 @@ struct ClientRuntimeConfig {
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
     // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。
     double drop_audio_percent = 0.0;
-    // TEST ONLY（P1 C7 §8，`--jb-test-force-target-slots`，默认 0=off）：强制 T 设定值
+    // TEST ONLY（`--jb-test-force-target-slots`，默认 0=off）：强制 T 设定值
     // （钳到旧几何 cap−2=53），绕过 5s 评估与涨跌投票。删快攻后控制律自身顶不到 cap，
-    // e2e 复现 C7 锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
+    // e2e 复现锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
     std::uint32_t jb_test_force_target_slots = 0;
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
-    // 到 net::PacketStore 并逐字节比对，用于 P1 迁移前证明新存储的序号落点、
+    // 到 net::PacketStore 并逐字节比对，用于迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
     // 播放路由起步（playback_switching_design.md §4）：true = PreferCurrent
     // （首流成功后钉住实际设备），false = FollowSystem
     // （跟随系统默认）。路由是连接属性，不持久化，每次连接按设置起步。
     bool playback_prefer_current = false;
     // 控制面目标：具体 IP 字面量（不解析 DNS）。数据面地址由控制连接的
-    // remote_endpoint 推导（D9），因此 udp_force_port 只保留给调试用。
+    // remote_endpoint 推导，因此 udp_force_port 只保留给调试用。
     // （字段名 rpc_ip/rpc_port 是历史名，语义已经是"控制面 TCP 端点"；改名会
     //  连带 C API / JNI / GUI 设置文件，单独一步做。）
     std::string rpc_ip = "127.0.0.1";
@@ -165,7 +165,7 @@ struct ClientRuntimeConfig {
 // （AGENT.md §8：CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
 
-// 设备事件合并窗口（C5：设备事务离开网络 ioc，替代旧 asio steady_timer 合并）。
+// 设备事件合并窗口（设备事务离开网络 ioc，替代旧 asio steady_timer 合并）。
 // notify_devices_changed 在任意线程 record 快照：**首份通知钉死 1s deadline**，
 // 窗口内后续通知只覆盖快照、不重置 deadline（蓝牙连接风暴常伴随多次 add/remove，
 // 到期只决策一次，最新快照胜出）。控制线程在 poll_control 里 take_due 统一消费。
@@ -215,10 +215,10 @@ private:
     std::chrono::steady_clock::time_point deadline_ { };
 };
 
-// PushGate（P1 WP-F F-2a，design §V6.5）：resync 编排的 push 静止门。
+// PushGate（design §V6.5）：resync 编排的 push 静止门。
 // recv strand 上的三个 tap（帧 push / arrival 观测 / marker 观测）每次入口
 // 做一次 acquire load：Running 照常，Quiescing/Quiesced 整体跳过（瞬态包
-// 丢弃，属 §F.2 瞬态；不缓冲——resync 后旧窗口作废，缓冲无意义）。
+// 丢弃（resync 瞬态）；不缓冲——resync 后旧窗口作废，缓冲无意义）。
 // 控制线程编排写状态；shared_ptr 持有让 strand 残留任务/drain 确认不野
 // （与 estimator_ 的 shared_ptr 保活同模型）。门是纯原子，无锁——RT pull
 // 路径不读它，push 热路径只多一次原子 load（AGENT.md §4.4）。
@@ -249,7 +249,7 @@ struct PushGate {
     std::atomic<State> state { State::Running };
 };
 
-// Resync 静止协议的控制线程状态机（P1 WP-F F-2a，design §V6.5；tick pacing
+// Resync 静止协议的控制线程状态机（design §V6.5；tick pacing
 // 范式同 PlaybackManager::drive_pending_rollback / DeviceEventMergeWindow）：
 // poll_control 每 tick advance()，不 sleep、不阻塞 ioc、不等 condvar。
 //   Idle ──begin()──> WaitDrain ──gate Quiesced──> Execute（调用方执行事务）
@@ -263,7 +263,7 @@ public:
     // 静止确认超时。取值理由：须 > 单 push handler 最坏执行时间（组装 +
     // Opus 解码 + store push，正常几十 µs，病态抢占下也 ≪100ms）+ strand
     // 积压排空（274 包/s 下 socket 缓冲积压也在百 ms 量级）；2s 覆盖两个
-    // 数量级余量，且与 C5 既有事务尺度（C-2a 回滚 2s pacing）一致。
+    // 数量级余量，且与既有事务尺度（回滚 2s pacing）一致。
     // 必须 > GUI 的 500ms control tick（GUI control==ioc：drain 任务排在
     // 两次 tick 之间执行，超时窗口内必然有机会运行）。
     static constexpr auto kQuiesceTimeout = std::chrono::milliseconds(2000);
@@ -415,18 +415,18 @@ public:
     // 兜底——两者都消费同一设备错误标志，双检查保证只执行一次）。观察标志并
     // 执行 PlaybackManager 的 restart_on_error 事务（路由模式推导目标 +
     // fallback 链 + 重试上限；playback_switching_design.md §5/§6）。事务在
-    // **控制线程**就地执行（C5：不再 post 到网络 ioc；stop+start，JB 不清空
+    // **控制线程**就地执行（不再 post 到网络 ioc；stop+start，JB 不清空
     // = 结转），收包/心跳不受设备事务阻塞。链耗尽 → PlaybackState=Fatal，
     // supervision 随后按 Fatal 终止整个 runtime。链耗尽但可回滚重试 →
-    // RetryPending（C5 / D2 tick pacing）：本方法不 sleep、不清错误，重试由
+    // RetryPending（tick pacing）：本方法不 sleep、不清错误，重试由
     // PlaybackManager::tick（service_default_device_follow，同一把
     // lifecycle_mutex_ 串行）分次驱动到 RolledBack/Fatal。
     // 线程安全（内部 lifecycle_mutex_）；非 Running 状态为 no-op。
     void service_playback_recovery() noexcept;
 
-    // P1.1b Phase 4 / WP-F F-2a：Resync 编排（generation/SSRC 变化），在
+    // Resync 编排（generation/SSRC 变化），在
     // **控制线程**就地执行（poll_control 每 tick 驱动 ResyncQuiescence 状态机，
-    // 不再 post 到 ioc——D2 目标态：流/设备事务全部离开网络 ioc）。协议
+    // 不再 post 到 ioc——目标态：流/设备事务全部离开网络 ioc）。协议
     // （design §V6.5）：检测到 resync_pending → gate=Quiescing → 向 recv strand
     // 投递 drain 确认（strand FIFO 排空在途 push handler 后置 Quiesced +
     // wake_control 即时推进）→ 下一 tick 见 Quiesced 执行 playback_->stop()
@@ -456,7 +456,7 @@ public:
         StopFatal };
     ControlPoll poll_control() noexcept;
 
-    // ---- 控制线程唤醒（C5：设备事务离开网络 ioc 的即时性保障）----
+    // ---- 控制线程唤醒（设备事务离开网络 ioc 的即时性保障）----
     // 设备错误回调 / 设备快照通知运行在 backend/平台线程，只置标志并经
     // wake_control() 唤醒；真正的设备事务由控制线程在 poll_control 内执行。
     // 控制循环用 wait_control_wake(分片≤50ms) 替代纯 sleep：周期 500ms tick
@@ -488,7 +488,7 @@ public:
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ClientDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 
-    // ---- TEST ONLY（WP-F F-2b，design §V7.3 D8 item 3）----
+    // ---- TEST ONLY（design §V7.3 item 3）----
     // ClientRuntime 级合成 resync e2e 回归的注入缝：start() 前注入携带
     // mock backend 的 PlaybackManager，则跳过真实 create_device_manager()
     // （device_mgr_ 保持 nullptr → 无 WASAPI 端点查询，测试不依赖声卡；
@@ -573,7 +573,7 @@ private:
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （playback_switching_design.md；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
-    // TEST ONLY（F-2b）：set_test_playback 注入的 mock PlaybackManager，
+    // TEST ONLY：set_test_playback 注入的 mock PlaybackManager，
     // start() 内 move 进 playback_（一次性）；生产路径恒为空。
     std::unique_ptr<audio::PlaybackManager> test_playback_;
     // Preconfigured session PCM -> endpoint PCM boundary. Identity is direct passthrough;
@@ -583,7 +583,7 @@ private:
     std::atomic<std::uint64_t> playback_format_overflow_ { 0 };
     net::ControlClient control_;
     // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
-    // 连续速率执行器（S5）：把水位误差变成 ±0.5% 的播放速度修正，
+    // 连续速率执行器：把水位误差变成 ±0.5% 的播放速度修正，
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。
     audio::StorePlaybackStage store_stage_;
@@ -603,7 +603,7 @@ private:
     [[nodiscard]] double playout_age_p99_ms() const noexcept;
     // 两条传输共用的到达观测链（estimator → controller → target）。
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
-    // P1.0a：序号是 u64 媒体帧序号（frame_index），与 ArrivalObserver 同型。
+    // 序号是 u64 媒体帧序号（frame_index），与 ArrivalObserver 同型。
     std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
     // 解析后的几何（毫秒口径 → 槽），随会话固定；诊断与日志都读它。
     std::uint32_t resolved_capacity_slots_ = 0;
@@ -617,7 +617,7 @@ private:
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
     std::unique_ptr<audio::MediaDecoder> decoder_;
-    // P1.0b：源时钟观测（push strand 写快照；P1.1b pull 读 marker_media 做 ratchet）。
+    // 源时钟观测（push strand 写快照；pull 读 marker_media 做 ratchet）。
     // 声明在 playout_store_ 之前 → 析构更晚，保证 tracker 比 controller 长寿（pull 持裸指针）。
     std::unique_ptr<audio::SourceClockTracker> source_clock_;
     // 唯一持时窗口与播放器（PacketStore + PlayoutController）。
@@ -640,7 +640,7 @@ private:
     // 重锚抑制/丢弃计数的上次快照（诊断线程）：变化时打一行解释"为什么没重锚"。
     mutable std::uint64_t last_reanchor_suppressed_ = 0;
     mutable std::uint64_t last_reanchor_dropped_ = 0;
-    // Phase 0 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
+    // 网络观测（只观察不驱动 JB）：push strand 经 arrival observer 更新，
     // 诊断线程读 estimates()。shared_ptr 让 observer 回调持有， strand 残留
     // handler 析构后不野（UdpClient State 可能短暂存活）。
     std::shared_ptr<audio::JitterEstimator> estimator_;
@@ -663,17 +663,17 @@ private:
     static_assert(static_cast<std::uint64_t>(std::to_underlying(audio::AudioError::BackendFailed))
             <= kAudioErrorMask,
         "AudioError 值必须 <= kAudioErrorMask（低 8 位），否则 epoch 打包会静默截断");
-    // 设备事件合并窗口（C5：替代旧 ioc steady_timer）：notify 线程 record，
+    // 设备事件合并窗口（替代旧 ioc steady_timer）：notify 线程 record，
     // 控制线程 poll_control take_due；跨线程快照/deadline 由其内部 mutex 守护。
     DeviceEventMergeWindow device_events_;
-    // ---- Resync push 静止门（WP-F F-2a，design §V6.5）----
+    // ---- Resync push 静止门（design §V6.5）----
     // shared_ptr：recv strand 的三个 tap 与 drain 确认任务按值捕获保活，
     // runtime 析构后残留 strand 任务不野。声明先于 resync_quiescence_（构造引用）。
     std::shared_ptr<PushGate> push_gate_ = std::make_shared<PushGate>();
     // 静止协议状态机：仅控制线程（poll_control → service_playback_resync）
     // 与 stop_locked（lifecycle_mutex_ 内取消）访问；gate 原子跨线程共享。
     ResyncQuiescence resync_quiescence_ { push_gate_ };
-    // ---- 控制线程唤醒原语（C5）----
+    // ---- 控制线程唤醒原语----
     // flag 由 control_wake_mutex_ 守护（condvar 谓词要求）；wake 端是
     // backend/平台线程经 callback_gate_ 的短临界区，wait 端是控制线程
     // （分片≤50ms）。不触碰 lifecycle_mutex_，无锁序交叠。

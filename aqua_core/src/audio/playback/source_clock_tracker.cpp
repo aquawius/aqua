@@ -6,7 +6,7 @@ namespace aqua::audio {
 
 namespace {
 
-// P1.2c 漂移前馈（设计 §4）：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
+// 漂移前馈（设计 §4）：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
 constexpr double kDriftTauMs = 60000.0; // EWMA 时间常数 60s
 constexpr std::int64_t kDriftSeedWindowNs = 1'000'000'000; // ≥1s 才播种（整数量化噪声可忽略）
 constexpr std::int64_t kDriftValidWindowNs = 60'000'000'000; // 连续窗 ≥60s 才 valid
@@ -120,7 +120,7 @@ void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_
 void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t timestamp,
     std::uint32_t ssrc, std::int64_t arrival_ns) noexcept
 {
-    // SSRC 变化 = 新流：generation++、状态重置（P1.1b Resync 据 generation 丢旧快照）。
+    // SSRC 变化 = 新流：generation++、状态重置（Resync 据 generation 丢旧快照）。
     if (have_first_ && ssrc != current_ssrc_) {
         ++generation_;
         reset_stream_state();
@@ -150,7 +150,7 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         frontier_media_ = media_sequence;
         frontier_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
         // 精确源媒体只在前沿前进时更新：late/reorder 包携带更旧的源位置，不得拉回 exact
-        //（P1.1a 播放头 / P1.1b 落点 / P1.2 BL 都读它，必须单调）。
+        //（播放头 / 落点 / BL 都读它，必须单调）。
         if (ext >= base_ts_ext_) {
             exact_source_media_ = ext - base_ts_ext_;
         }
@@ -158,7 +158,7 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         have_prev_seq_ = true;
         marker_pending_ = false; // 内容消费 marker 标志
         source_silence_ = false; // 内容恢复清源静默
-        // P1.2c 漂移窗：首包 / 源 gap（虚拟跳变虚增 Δmedia）/ 静默恢复 → 重播种锚点；
+        // 漂移窗：首包 / 源 gap（虚拟跳变虚增 Δmedia）/ 静默恢复 → 重播种锚点；
         // 否则连续累积。网络 gap（ts/arrival 成比例跳过）不污染源率，窗保持连续。
         if (first_advance || source_gap || drift_reseed_pending_) {
             reseed_drift_anchor(exact_source_media_, arrival_ns);
@@ -181,7 +181,7 @@ void SourceClockTracker::note_marker(std::uint32_t timestamp, std::uint32_t ssrc
     }
     marker_pending_ = true;
     source_silence_ = true;
-    // P1.2c：源静默暂停漂移累积（FF 立即失效），下一内容包重播种锚点（静默 span 不计入窗）。
+    // 源静默暂停漂移累积（FF 立即失效），下一内容包重播种锚点（静默 span 不计入窗）。
     drift_valid_ = false;
     drift_reseed_pending_ = true;
     const std::uint64_t ext = unwrap_ts(timestamp);

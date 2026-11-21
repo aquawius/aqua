@@ -1,19 +1,19 @@
 #ifndef AQUA_AUDIO_PLAYBACK_SOURCE_CLOCK_TRACKER_H
 #define AQUA_AUDIO_PLAYBACK_SOURCE_CLOCK_TRACKER_H
 
-// SourceClockTracker（P1.0b）：源时钟观测 + gap 分类 + RT-safe 快照发布。
+// SourceClockTracker：源时钟观测 + gap 分类 + RT-safe 快照发布。
 //
 // 职责边界（playback_redesign_proposal.md §10 / playback_p1_addendum.md §1–§4）：
 //   只观测源媒体时钟（内容/marker 的 (arrival, ts)）、判定源静默、分类 gap（源/网络），
 //   把结果写进 double-buffer 的 SourceClockSnapshot，用原子索引发布。
 //   **不拥有播放头/策略**：controller 只读快照；estimator/store 不反向写 tracker。
-//   P1.0b 纯观测——controller/store/estimator 的播放决策一行不改；快照供 diag 与
-//   后续 P1.1a（采样级播放头）/P1.1b（Recover）/P1.2（PI）消费。
+// 纯观测——controller/store/estimator 的播放决策一行不改；快照供 diag 与
+// 后续由采样级播放头 / Recover / PI 消费。
 //
 // 线程契约：observe()/note_marker()/publish()/reset() 只在 push strand（UDP 收包）调用；
 // snapshot() 任意线程（pull/诊断）无锁读，允许落后一拍。内部无动态分配。
 //
-// 身份：SSRC 变化 = 新流 → generation++、内部状态重置（P1.1b Resync 据 generation 丢旧快照）。
+// 身份：SSRC 变化 = 新流 → generation++、内部状态重置（Resync 据 generation 丢旧快照）。
 
 #include <array>
 #include <atomic>
@@ -21,10 +21,10 @@
 
 namespace aqua::audio {
 
-// gap 单一分类（取代 P0 的源静默/丢包双信号）。P1.0b 仅观测记录，不驱动掩盖选型。
+// gap 单一分类（取代旧的源静默/丢包双信号）。仅观测记录，不驱动掩盖选型。
 enum class GapCause : std::uint8_t { Unknown, Source, Network };
 
-// 漂移前馈/静默外推锚点（P1.2/P1.1b 消费）：某时刻的精确源媒体 + 到达 + 名义率。
+// 漂移前馈/静默外推锚点（PI/Recover 消费）：某时刻的精确源媒体 + 到达 + 名义率。
 struct RateAnchor {
     std::uint64_t media = 0; // 锚点精确源媒体（帧）
     std::int64_t arrival_ns = 0;
@@ -32,7 +32,7 @@ struct RateAnchor {
     bool valid = false;
 };
 
-// 最近一次 gap（P1.1a 洞长 / P1.1b 恢复落点）。
+// 最近一次 gap（洞长 / 恢复落点）。
 struct LatestGap {
     std::uint64_t start_media = 0; // gap 起点（跳变前的前沿媒体序号）
     std::uint64_t length_slots = 0; // 跳过槽数（seq_gap − 1）
@@ -40,7 +40,7 @@ struct LatestGap {
     bool valid = false;
 };
 
-// POD 快照（无分配）。字段一次列全（addendum §1 前向兼容）：P1.0b 填 tracker 直接观测量，
+// POD 快照（无分配）。字段一次列全（addendum §1 前向兼容）：填 tracker 直接观测量，
 // playhead_media/offset/loss_events/late_deficit 由接线层读现有原子访问器填入。
 struct SourceClockSnapshot {
     std::uint64_t generation = 0;
@@ -50,10 +50,10 @@ struct SourceClockSnapshot {
     std::uint64_t frontier_arrival_ns = 0; // 前沿到达时刻
     std::uint64_t exact_source_media = 0; // ext_ts − base（采样帧精确，余数=sub-slot）
     RateAnchor rate_anchor; // 连续漂移窗起点（首包/源 gap/静默恢复重播种）
-    double drift_ppm = 0.0; // P1.2c 源时钟漂移前馈（ppm；源快于设备为正，源慢为负）
+    double drift_ppm = 0.0; // 源时钟漂移前馈（ppm；源快于设备为正，源慢为负）
     bool drift_valid = false; // 连续无 source gap ≥60s EWMA 且样本足够；false → 消费方 FF=0
-    std::uint64_t playhead_media = 0; // 接线层填：controller play_sequence × F（P1.0b 槽量化）
-    std::uint32_t playhead_offset = 0; // P1.1a 发布精确亚槽偏移；P1.0b 恒 0
+    std::uint64_t playhead_media = 0; // 接线层填：controller play_sequence × F（槽量化）
+    std::uint32_t playhead_offset = 0; // 发布精确亚槽偏移；当前恒 0
     std::uint64_t marker_media = 0; // 最近 marker 的源媒体位置
     std::uint64_t marker_arrival_ns = 0;
     GapCause gap_cause = GapCause::Unknown; // 最近 gap 分类
@@ -93,9 +93,9 @@ private:
     // 32 位 ts 半窗展开（与 FrameAssembler 同算法）；基准只前进。
     [[nodiscard]] std::uint64_t unwrap_ts(std::uint32_t raw) noexcept;
     void reset_stream_state() noexcept;
-    // P1.2c 漂移窗：重播种锚点（首包/源 gap/静默恢复），清空 EWMA 与 valid。
+    // 漂移窗：重播种锚点（首包/源 gap/静默恢复），清空 EWMA 与 valid。
     void reseed_drift_anchor(std::uint64_t media, std::int64_t arrival_ns) noexcept;
-    // P1.2c 漂移窗：连续累积一拍（Δexact_media/Δarrival → 60s EWMA），更新 valid。
+    // 漂移窗：连续累积一拍（Δexact_media/Δarrival → 60s EWMA），更新 valid。
     void update_drift(std::uint64_t media, std::int64_t arrival_ns) noexcept;
 
     const std::uint32_t nominal_rate_hz_;
@@ -122,7 +122,7 @@ private:
     LatestGap latest_gap_;
     GapCause gap_cause_ = GapCause::Unknown;
 
-    // ---- P1.2c 漂移前馈估计（push strand 独占；锚点=rate_anchor_，连续窗起点）----
+    // ---- 漂移前馈估计（push strand 独占；锚点=rate_anchor_，连续窗起点）----
     bool have_drift_ = false; // EWMA 已播种（连续窗 ≥1s 后，避开整数量化噪声）
     double drift_ewma_ = 0.0; // 漂移比例 EWMA（τ=60s；drift = source_rate/nominal − 1）
     double drift_ppm_ = 0.0; // drift_ewma_ × 1e6（未播种时 0）

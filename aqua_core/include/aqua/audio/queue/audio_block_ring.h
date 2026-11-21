@@ -21,7 +21,7 @@
 // 线程契约：write()/skip() 只在采集 RT 线程;read()/media_frame_at() 只在发送侧
 // （media_frame_at 生产读者仅 encode jthread;total_skipped_frames 另有 send/诊断
 // 读者，relaxed 原子天然多读者安全）。write() 无锁（原子 written_）。
-// skip 历史 = 定长环 + seqlock（C1）：静默期 tick 是 50Hz 常态路径，RT 写侧
+// skip 历史 = 定长环 + seqlock：静默期 tick 是 50Hz 常态路径，RT 写侧
 // 无 mutex、无堆分配、无 O(n) 搬移;读侧（encode，非 WASAPI RT）无锁无分配，
 // 直接在环上二分并复查序列号，冲突则重试。
 
@@ -69,7 +69,7 @@ public:
     [[nodiscard]] std::uint64_t total_skipped_frames() const noexcept;
 
 private:
-    // 跳变历史（C1）：定长环 + seqlock，构造期一次性预分配（无 RT 堆分配）。
+    // 跳变历史：定长环 + seqlock，构造期一次性预分配（无 RT 堆分配）。
     // 事件 = (跳变发生时的样本下标 at, 截至该点的累计跳变帧 cum)，按样本下标升序。
     // 保留最近 kMaxSkipHistory 条;base_offset_ 记住被裁掉部分的累计值，供早于
     // 首条保留历史的下标兜底（正常读者游标始终落在环窗口内，远新于被裁历史）。

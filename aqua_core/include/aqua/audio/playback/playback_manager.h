@@ -28,7 +28,7 @@
 //   -> 首个成功者 Running；链耗尽 -> 先对"刚关闭的上一设备"做有界重试
 //   （仅瞬时错误，见 playback_manager.cpp 顶部 kSwitchRetry*：移动端的设备摘除
 //   是异步的，且系统默认此刻常与 previous 同一落点，三层链会退化成一层）。
-//   重试**不在调用线程 sleep**（C5 / D2 tick pacing）：switch_to 挂起 pending
+// 重试**不在调用线程 sleep**（tick pacing）：switch_to 挂起 pending
 //   rollback 并返回 RetryPending（state 保持 Switching），由 tick() 按
 //   next_attempt_at 分次驱动；重试成功即 RolledBack（会话保住），仍失败才
 //   Fatal（终态，supervision 将 stop runtime）。全程不触碰播放窗口 / playhead /
@@ -240,7 +240,7 @@ public:
     // 路由状态轮询（由 ClientRuntime 的 supervision tick 每 500ms 调用，已在
     // lifecycle 串行路径内）。第 0 步 + 两步，都收敛在本类（持 AudioDeviceManager
     // 引用），不污染 backend 与 runtime：
-    //   0. 挂起的回滚重试（pending rollback，C5 / D2 tick pacing）：到期
+    // 0. 挂起的回滚重试（pending rollback，tick pacing）：到期
     //      （now >= next_attempt_at）即对上一设备发起一次 start_stream——
     //      成功 RolledBack / 超限或非瞬时错误 Fatal / 仍瞬时失败则排下一次。
     //      挂起期间设备轮询暂停（事务自身负责路由，与 Switching 语义一致）。
@@ -438,7 +438,7 @@ private:
     std::chrono::steady_clock::time_point last_settle_attempt_ { };
     unsigned settle_restarts_in_window_ = 0;
 
-    // ---- 链末回滚重试的挂起状态（C5 / D2 tick pacing）----
+    // ---- 链末回滚重试的挂起状态（tick pacing）----
     // switch_to 链耗尽（显式 target + previous + 瞬时错误）时挂起，tick() 按
     // next_attempt_at 分次驱动，取代原先在调用线程（ioc）上最长 2s 的 sleep
     // 重试循环。仅控制线程串行路径读写（lifecycle_mutex_ 内）；start()/stop()

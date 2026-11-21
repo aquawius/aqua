@@ -136,7 +136,7 @@ struct ServerDiagnosticsSnapshot {
         // 块龄：从块首样本被采集到写入环（引擎块大小对延迟的贡献）。
         double block_age_ms = 0.0;
         double block_age_p99_ms = 0.0; // 以最大值近似（无分位数埋点）
-        // 编码耗时（µs）：P0 的判据——若 p99 接近 packet interval，编码就
+        // 编码耗时（µs）：基础判据——若 p99 接近 packet interval，编码就
         // 不能留在 RT 路径上（解耦架构里它只阻塞编码线程，不拖发送节拍）。
         double encode_mean_us = 0.0;
         double encode_p99_us = 0.0;
@@ -243,7 +243,7 @@ struct ServerDiagnosticsSnapshot {
             // 锯齿状的，单看它容易误判成"会话在反复重建"。
     } session;
 
-    // ---- 延迟账本（P4）----
+    // ---- 延迟账本----
     // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立的
     // 总延迟测量，所以 total = 各段之和（`total_measured=false`），账本可读但不能
     // 当校验；端到端的校验在客户端。

@@ -99,7 +99,7 @@ void AudioBlockRing::skip(std::uint64_t frames) noexcept
     if (frames == 0) {
         return;
     }
-    // 采集 RT 路径（C1）：无 mutex、无堆分配、无 O(n) 搬移。
+    // 采集 RT 路径：无 mutex、无堆分配、无 O(n) 搬移。
     // written_ 由本线程写入，relaxed 读即是自己的锚点。
     const auto at = written_.load(std::memory_order_relaxed);
     // 累计计数每次调用都涨（不合并/不丢 tick）：poll_skip_markers 靠它探测

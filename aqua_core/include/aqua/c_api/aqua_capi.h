@@ -16,7 +16,7 @@
 //     不是第二个 runtime；
 //   - 监督逻辑（CLI control jthread 的等价物：Degraded → stop；
 //     UDP 路径死亡与控制面死亡都致命，经 handler 置 Degraded）
-//     由内部专用控制线程执行（C5：不在网络 IO 线程上），与 aqua_client_cli 语义一致。
+// 由内部专用控制线程执行（不在网络 IO 线程上），与 aqua_client_cli 语义一致。
 //
 // 生命周期（一次性，与 ClientRuntime 相同）：
 //   aqua_client_create -> (Created)
@@ -158,11 +158,11 @@ typedef struct {
     // playback_prefer_current。设备失效/格式不兼容时首流回退系统默认
     // （连接不因此失败），降级结果经诊断 route_mode 观察。
     const char* playback_device_id;
-    // Phase 1 自适应 target（末尾追加）：0 = 自适应开（默认，快启小水位 +
+    // 自适应 target（末尾追加）：0 = 自适应开（默认，快启小水位 +
     // 按到达抖动动态调 target）；非 0 = 关闭，用既有固定 target/startup。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_fixed_target;
-    // Phase 2 PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
+    // PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
     // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
@@ -426,7 +426,7 @@ typedef struct {
     aqua_jitter_buffer_stats_t jitter_buffer;
     aqua_playback_stats_t playback;
     aqua_stream_info_t stream;
-    // Phase 0 网络观测（JitterEstimator 纯观察；末尾追加，老字段位置不动）。
+    // 网络观测（JitterEstimator 纯观察；末尾追加，老字段位置不动）。
     // double 以位模式过 JNI（writeF64），与 water_level 同机制。
     double estimator_jitter_ms; // RFC 3550 interarrival jitter（观测量 ≠ target）
     double estimator_base_delay_ms; // 路径底噪
@@ -434,11 +434,11 @@ typedef struct {
     uint64_t estimator_reordered_packets; // 乱序到达
     uint64_t estimator_duplicate_packets; // 重复到达
     uint64_t estimator_late_packets; // 落后观测窗之外
-    // Phase 1 自适应 target（末尾追加）：与实际 lead、estimator jitter
+    // 自适应 target（末尾追加）：与实际 lead、estimator jitter
     // 同一快照可读，可解释 target 为什么变化、JB 为什么没达到 target。
     uint32_t target_slots; // 当前 target（固定模式 = 构造值；自适应 = controller 输出）
     double target_ms; // target 换算毫秒
-    // Phase 2 欠载预算 + PCM concealment（末尾追加）。underrun = 播放头推进到
+    // 欠载预算 + PCM concealment（末尾追加）。underrun = 播放头推进到
     // 没有真实 PCM 可用的 slot（conceal 掩盖帧也算），不含 pre-roll/Hold 静音。
     uint64_t underrun_events; // 缺帧 run 次数
     uint64_t underrun_frames; // 掩盖帧 + 缺帧静音帧
@@ -604,24 +604,24 @@ typedef struct {
     double init_target_ms;
     double target_now_ms;
     uint64_t target_changes;
-    // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
+    // 状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
     uint64_t drop_events;
     uint64_t drop_frames;
     uint64_t resync_events;
-    // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 rate_integral/drift_floor_ms 恒 0）。
+    // 速率环 PI/FF + 漂移地板观测（u64；u16 rate_integral/drift_floor_ms 恒 0）。
     double drift_ppm;       // 源时钟漂移前馈估计（ppm）
     uint32_t drift_valid;   // 连续窗 ≥60s + 样本足够（0/1）
     double bl_ewma_ms;      // 速率环滤波后水位（ms）
     double rate_integral;   // PI 积分项（相对量）
     double drift_floor_ms;  // T 地板漂移项（ms）
-    // P1 C7 改动 5：锁死归因观测（索引 32–39；slot/u32/i64/u64 原样，不走 ms×1000）。
+    // 锁死归因观测（索引 32–39；slot/u32/i64/u64 原样，不走 ms×1000）。
     uint32_t playout_state;          // audio::PlayoutState 0–6
     uint64_t play_floor_slot;        // store 落地 play floor（未落地=0 哨兵）
     int64_t arrival_ahead_slots;     // §V5：A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先，锁死最早期指标）
     uint32_t consecutive_oow;        // 连续越窗瞬时值
     uint32_t max_target_slots;       // T_max（u64 cap−headroom / u16 cap−2；2ms 下 45/53）
     uint32_t target_headroom_slots;  // headroom（u64 由 20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2）
-    uint64_t forward_reanchors;      // F2 前向重锚计数
+    uint64_t forward_reanchors;      // 前向重锚计数
     uint32_t last_drop_reason;       // audio::DropReason 0–5
 } aqua_client_store_diag_t;
 
@@ -765,7 +765,7 @@ typedef struct {
     uint64_t push_rejected_sanity; // 因合理性检查拒收
     uint64_t late_useful_packets; // 迟到但落在 conceal 窗口内（本可用）
     uint64_t reanchor_target_sequence; // 待应用重锚目标序列（无 = 0）
-    // P1.0a：已接受 u64 包的最大 media_frame（relative exact media）。
+    // 已接受 u64 包的最大 media_frame（relative exact media）。
     // media_frontier/F 与 highest_received_sequence 对账；0 = 从未观测。
     uint64_t media_frontier;
 } aqua_client_jb_diag_t;

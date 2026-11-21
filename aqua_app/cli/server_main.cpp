@@ -66,7 +66,7 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        // 启动行：两族各自的绑定地址 + 两条面的端口。控制面与数据面共用地址（D8），
+        // 启动行：两族各自的绑定地址 + 两条面的端口。控制面与数据面共用地址，
         // 所以没有"两个面族不同"这回事了。
         const auto served_families = server->udp_served_families();
         aqua::log_info_fmt(
@@ -130,7 +130,7 @@ int main(int argc, char** argv)
         // 错误驱动的 restart_on_error（stop/join/start 设备事务）更是数百毫秒的
         // 阻塞操作。放在主 ioc 上时，每 500ms 卡停的不只 recv，还有**音频发送泵
         // + 心跳 ACK**——客户端会把这段空档计入 arrival gap，甚至误判 UDP 路径
-        // 死亡（S3 测量污染的服务端来源）。专用 jthread 承担枚举与设备事务，
+        // 死亡（测量污染的服务端来源）。专用 jthread 承担枚举与设备事务，
         // 主 ioc 只留 recv / send 泵 / heartbeat / tx。
         // service_capture_switching 经 lifecycle_mutex_ 与 start()/stop()/诊断
         // 快照串行化，内部无 ioc/strand 依赖，任意专用线程可调（客户端

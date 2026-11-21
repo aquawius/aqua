@@ -55,7 +55,7 @@ enum class MessageType : std::uint8_t {
     Keepalive = 5,
     KeepaliveAck = 6,
     Error = 7,
-    // ---- 已退休的 TCP 媒体通道（S8）----
+    // ---- 已退休的 TCP 媒体通道----
     // 音频恒走 UDP（architecture.md §5.1），这三个编号**永不重用**：旧对端仍可能
     // 发 8。服务端对 MediaSubscribe 回一条明确的拒绝（MediaReady + InvalidArgument），
     // 让对端能区分"功能退役"与"网络失败"；Media/MediaReady 不会再被发出。
@@ -174,7 +174,7 @@ struct ConnectRequest {
     std::uint32_t max_datagram_bytes = 0; // 0 = 客户端不关心
 };
 
-// 握手成功的响应。**只带客户端推不出来的东西**（D9）：
+// 握手成功的响应。**只带客户端推不出来的东西**：
 //   - 数据面地址不在这里：客户端用控制连接的 remote_endpoint().address()；
 //   - 数据面端口必须带：客户端无法推导服务端的 --udp-port。
 // 数据面不可用（UDP 绑定失败）时服务端直接返回失败状态，不下发一个用不了的端点。
@@ -185,7 +185,7 @@ struct ConnectAck {
     audio::AudioFormat format;
     std::uint32_t frame_count = 0;
     // StreamProfile 的编码相关部分。timeline_filler 是历史字段（恒 false）。
-    // 客户端必须支持服务端选定的 codec，否则本次连接失败（不静默降级，D12）。
+    // 客户端必须支持服务端选定的 codec，否则本次连接失败（不静默降级）。
     std::uint8_t codec = 0; // audio::MediaCodecKind 的线上取值
     bool timeline_filler = false;
     std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
@@ -201,7 +201,7 @@ struct ConnectAck {
     std::vector<std::string> server_can;
 };
 
-// ---- 已退休的 TCP 媒体通道（S8）----
+// ---- 已退休的 TCP 媒体通道----
 
 // 客户端在媒体连接上的第一帧。协议已退役，保留编解码只为能**明确拒绝**它。
 struct MediaSubscribeRequest {

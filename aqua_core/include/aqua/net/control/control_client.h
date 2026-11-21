@@ -9,7 +9,7 @@
 //   disconnect(session_id)        best-effort，失败不阻塞退出
 //   start_keepalive(...)         独立探活线程：TransportDead / SessionGone 判死一次
 //
-// 数据面地址由**控制连接的 remote_endpoint**推导（D9）：服务端不再下发地址。
+// 数据面地址由**控制连接的 remote_endpoint**推导：服务端不再下发地址。
 //
 // 线程：connect_to_server / connect / disconnect 应在同一线程按序调用；探活线程
 // 是唯一例外（start_keepalive 内部创建）。所有请求串行化在同一把锁下，因此同一条
@@ -70,7 +70,7 @@ struct ConnectResult {
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     bool timeline_filler = false;
     std::uint32_t frame_count = 0;
-    // 协商结果（V4 P3）：客户端被放在哪条流上。0 = 服务端未协商（旧路径）。
+    // 协商结果：客户端被放在哪条流上。0 = 服务端未协商（旧路径）。
     // 上面的 codec / frame_count 已经是**这条流**的值，不是会话的。
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
@@ -107,7 +107,7 @@ public:
         const std::string& ip, std::uint16_t port);
 
     // Connect 往返。成功时 out 携带 session 与数据面参数；服务端拒绝时返回 Rejected。
-    // 客户端的流偏好（V4 P3）。0 = 不指定，由服务端用会话配置补齐。
+    // 客户端的流偏好。0 = 不指定，由服务端用会话配置补齐。
     // 只表达"我想要什么"，不含服务端才能决定的几何（采样率/声道/帧数）。
     struct StreamPreference {
         // 想表达"我要哪种 codec"时必须填：PCM 的枚举值是 0，和"不表态"无法区分，

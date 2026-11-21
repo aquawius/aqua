@@ -162,7 +162,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
         return std::unexpected(ControlClientError::Rejected);
     }
 
-    // 数据面地址 = 控制连接的 server 地址（D9：服务端不再下发地址）。
+    // 数据面地址 = 控制连接的 server 地址（服务端不再下发地址）。
     std::error_code ec;
     const auto remote = socket_->remote_endpoint(ec);
     if (ec) {
@@ -191,7 +191,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
             result.session_id, result.udp_port, result.frame_count, result.audio_format.is_valid());
         return std::unexpected(ControlClientError::MalformedReply);
     }
-    // profile 的合法性由**一个**函数判定（S2）：PCM 看 payload 预算，Opus 看 48k 与帧长。
+    // profile 的合法性由**一个**函数判定：PCM 看 payload 预算，Opus 看 48k 与帧长。
     const session::StreamProfile profile {
         result.audio_format, result.codec, result.frame_count, result.timeline_filler };
     if (!profile.is_valid()) {

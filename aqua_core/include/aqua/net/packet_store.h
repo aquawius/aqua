@@ -27,12 +27,12 @@ struct PacketStoreInput {
     std::uint8_t payload_type = kRtpPayloadTypePcm;
     std::uint64_t arrival_ns = 0;
     std::span<const std::byte> payload;
-    // P1.0a：u64 媒体序号（frame_index）。有值时直接作 extended，**不走
+    // u64 媒体序号（frame_index）。有值时直接作 extended，**不走
     // extend_rtp_sequence**（修 wrap）；nullopt 时退回 raw_sequence 的 u16 扩展路径。
     // **0 是合法首帧，不用 0 当哨兵**，故用 optional。
     std::optional<std::uint64_t> media_sequence;
-    // P1.0a：relative exact media（assembler ext_ts − base），frame_index=media_frame/F，
-    // 余数是 P1.1a 采样级播放头要的 sub-slot。本阶段只存不用。
+    // relative exact media（assembler ext_ts − base），frame_index=media_frame/F，
+    // 余数是采样级播放头要的 sub-slot。本阶段只存不用。
     std::uint64_t media_frame = 0;
 };
 
@@ -56,11 +56,11 @@ enum class PacketStorePullKind : std::uint8_t {
     Missing,
 };
 
-// P1 C6（WP-B.1）：pull 的瘦结果——kind + 元数据，**不再按值携带 8KB payload**。
+// pull 的瘦结果——kind + 元数据，**不再按值携带 8KB payload**。
 // payload 由 pull(expected, out_payload) 一次 memcpy 直达调用方缓冲（播放 RT 的
 // current_slot_），消除旧 StoredPacket 中间结构的每调用 8KB 清零 + 双拷贝。
 //
-// 尺寸语义（C7 槽协议不变）：
+// 尺寸语义（槽协议不变）：
 //   payload_size = 槽内实际 payload 字节数（恒 ≤ UDP_AUDIO_MAX_FRAME_BYTES）。
 //   copied_size  = 实际写入 out_payload 的字节数。out_payload 装得下整个 payload
 //                  时 copied_size == payload_size；装不下时**整包不拷**
@@ -71,7 +71,7 @@ struct PacketStorePullResult {
     PacketStorePullKind kind = PacketStorePullKind::Missing;
     std::uint16_t raw_sequence = 0; // wire 诊断用
     std::uint64_t extended_sequence = 0;
-    std::uint64_t media_frame = 0; // P1.0a：relative exact media（亚槽余数）
+    std::uint64_t media_frame = 0; // relative exact media（亚槽余数）
     std::uint32_t timestamp = 0;
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = 0;
@@ -127,7 +127,7 @@ public:
     [[nodiscard]] PacketStorePushResult push(const PacketStoreInput& packet,
         std::uint64_t& extended_sequence) noexcept;
 
-    // P1.0a：u64 媒体序号直通（不走 extend_rtp_sequence，修 wrap）。media_sequence 直接
+    // u64 媒体序号直通（不走 extend_rtp_sequence，修 wrap）。media_sequence 直接
     // 作 extended；media_frame 是 relative exact media（只存不用）。raw_sequence 仅诊断。
     [[nodiscard]] PacketStorePushResult push_u64(std::uint64_t media_sequence,
         std::uint64_t media_frame, std::span<const std::byte> payload,
@@ -137,8 +137,8 @@ public:
     // expected_sequence must advance monotonically within an epoch. Missing is
     // immediate: no waiting, PLC, playback-clock decision, or water-level policy.
     //
-    // P1 C6（WP-B.1）：命中时 payload 一次 memcpy 直拷 out_payload（调用方缓冲），
-    // 返回瘦结果（kind + 元数据 + payload_size/copied_size）。C7 槽协议不变：
+    // 命中时 payload 一次 memcpy 直拷 out_payload（调用方缓冲），
+    // 返回瘦结果（kind + 元数据 + payload_size/copied_size）。槽协议不变：
     // CAS 占 Reading → 拷贝完成 → advance_play_floor → 置 Empty；拷贝/消费完成前
     // floor 不前进、槽不释放，生产者期间见 Reading 返回 SlotConflict（丢重复包）。
     // out_payload 装不下整个 payload 时整包不拷（copied_size=0），槽协议照常走完。
@@ -166,27 +166,27 @@ public:
     // "刚被回收"的陈旧值——调用方只把它当 clamp/诊断参考，不当强一致真值。
     [[nodiscard]] std::optional<std::uint64_t> first_available() const noexcept;
 
-    // P1.1a：最早实存可播包的**精确媒体起点** media_frame（与 first_available 同槽）。
+    // 最早实存可播包的**精确媒体起点** media_frame（与 first_available 同槽）。
     // 供 Missing 洞按下一已知 m 定洞长（store 权威，不用 m+=F 猜测）。nullopt = 无可播包。
     [[nodiscard]] std::optional<std::uint64_t> first_available_media() const noexcept;
 
-    // P1.0a 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
+    // 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
     // 0 = 从未观测（u16 旧路径不推进它）。生产者写、诊断线程读，relaxed 原子。
-    // 只供观测：media_frame/F 与扩展序号前沿对账，播放策略不消费（P1.1a 才用）。
+    // 只供观测：media_frame/F 与扩展序号前沿对账，播放策略不消费（当前未用）。
     [[nodiscard]] std::uint64_t media_frontier() const noexcept
     {
         return media_frontier_.load(std::memory_order_relaxed);
     }
-    // P1.1a：是否收到过 u64 媒体路径包（media_sequence 有值）。区分 u16 legacy 与 u64
+    // 是否收到过 u64 媒体路径包（media_sequence 有值）。区分 u16 legacy 与 u64
     // 首包 m=0 的歧义（media_frontier==0 不能单独作 u16 哨兵）。供 controller 重锚双路径判定。
     [[nodiscard]] bool has_u64_media() const noexcept
     {
         return have_u64_media_.load(std::memory_order_relaxed);
     }
 
-    // P1 C7 观测（R2）：播放 floor 的只读快照（消费者 advance/reanchor 写、诊断线程读）。
+    // 锁死归因观测：播放 floor 的只读快照（消费者 advance/reanchor 写、诊断线程读）。
     // play_floor() 是**落地 floor**（可能停在空洞上），不等于 first_available()；
-    // have_play_floor()==false 时 play_floor() 无意义（diag 取 0 哨兵，N3）。
+    // have_play_floor()==false 时 play_floor() 无意义（diag 取 0 哨兵）。
     [[nodiscard]] std::uint64_t play_floor() const noexcept
     {
         return play_floor_.load(std::memory_order_relaxed);
@@ -212,7 +212,7 @@ private:
         std::atomic<SlotState> state { SlotState::Empty };
         std::uint16_t raw_sequence = 0;
         std::uint64_t extended_sequence = 0;
-        std::uint64_t media_frame = 0; // P1.0a：relative exact media
+        std::uint64_t media_frame = 0; // relative exact media
         std::uint32_t timestamp = 0;
         std::uint32_t ssrc = 0;
         std::uint8_t payload_type = 0;
@@ -245,7 +245,7 @@ private:
     std::atomic<bool> have_play_floor_ { false };
     std::atomic<std::uint64_t> play_floor_ { 0 };
 
-    // P1.0a 诊断观测量（生产者单写者推进，诊断线程 relaxed 读）。
+    // 诊断观测量（生产者单写者推进，诊断线程 relaxed 读）。
     std::atomic<std::uint64_t> media_frontier_ { 0 };
     std::atomic<bool> have_u64_media_ { false };
 };

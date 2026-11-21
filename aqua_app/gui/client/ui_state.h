@@ -53,7 +53,7 @@ struct SessionData {
     // 空 / 0 = 当前没有会话：UI 一律显示占位（"—" / "-"），不显示上一场会话的残留。
     std::uint64_t session_id = 0;
     std::string data_plane;     // "ip:port"；空 = 未通告
-    // 协商结果（V4 P3）：客户端被放在哪条流上。0 = 服务端未协商。
+    // 协商结果：客户端被放在哪条流上。0 = 服务端未协商。
     // 打包时长已在下面（packet_ms，由 F 与采样率派生），不再重复定义。
     std::uint32_t stream_id = 0;
     std::string audio_format;   // 一行摘要："48 kHz · 立体声 · PCM F32LE · 3072 kbps · 175 帧 ≈ 3.6 ms"

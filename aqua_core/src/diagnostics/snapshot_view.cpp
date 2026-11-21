@@ -7,7 +7,7 @@
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_state.h"
-#include "aqua/audio/playback/playout_controller.h" // P1 C7：PlayoutState/DropReason 名字渲染
+#include "aqua/audio/playback/playout_controller.h" // PlayoutState/DropReason 名字渲染
 #include "aqua/runtime/runtime_state.h"
 
 #include <format>
@@ -327,7 +327,7 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .rate("est_miss", net_est_miss_, s.net_ex.estimator_missing_packets)
         .rate("est_tgap", net_est_tgap_, s.net_ex.estimator_timeline_gap_events)
         .rate("est_tslot", net_est_tslot_, s.net_ex.estimator_timeline_gap_packets)
-        // 时钟 marker 佐证（P3 并列观测，累计）：mk_rx 收到的 marker;mk_conf 启发式与
+        // 时钟 marker 佐证（并列观测，累计）：mk_rx 收到的 marker;mk_conf 启发式与
         // marker 一致判跳变;mk_heur 仅启发式判跳变（无 marker）;mk_only 仅 marker 判跳变
         // （启发式漏判）。干净链路上 mk_conf 应主导，mk_only/mk_heur 近 0。
         .field("mk_rx", s.net_ex.markers_received)
@@ -342,7 +342,7 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("learned", std::string_view(s.net_ex.learned_peer_endpoint));
     // 测试注入丢弃的音频包（累计；0 = 未开启）。放末尾，不改既有字段顺序。
     b.field("dropinj", n.injected_audio_drops);
-    // P2 A1 六分类丢包分账（末尾追加，不改既有字段顺序）：lpure = 纯丢包
+    // 到达丢包六分类分账（末尾追加，不改既有字段顺序）：lpure = 纯丢包
     // （|diff|≤2ms）；learly = 丢包恢复包早到（diff<−2ms）；ldelay = 丢包伴随
     // 亚阈延迟（2ms<diff≤stall 阈值，进 tail/J 不进 arrival）。三账之和 =
     // estimator loss_gap 总账（est_gap 是全量非 marker 缺口，含 stall 伴随丢包）。
@@ -402,31 +402,31 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .rate("dec_fail", po_dec_fail_, po.decode_fail_slots)
         .field("uratio", po.underrun_ratio, 6)
         .field("fduty", po.fill_duty, 6)
-        // P1.0a：到达前沿与 exact media 前沿（media/F == frontier 对账）。放末尾。
+        // 到达前沿与 exact media 前沿（media/F == frontier 对账）。放末尾。
         .field("frontier", po.frontier)
         .field("media", po.media_frontier)
-        // P0.6c：后退重锚触发源 deficit/consecutive/fraction 与压制原因 cooldown/gate。
+        // 后退重锚触发源 deficit/consecutive/fraction 与压制原因 cooldown/gate。
         .field("reanc_src", std::format("{}/{}/{}", po.reanchor_deficit_posts,
             po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
         .field("supp", std::format("{}/{}", po.reanchor_suppressed_cooldown,
             po.reanchor_suppressed_gate))
-        // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync，reanc/reanc_src 趋零）。
+        // 状态机恢复计数（u64 走 DropToTarget/Resync，reanc/reanc_src 趋零）。
         .field("drop", po.drop_events)
         .field("drop_fr", po.drop_frames)
         .field("resync", po.resync_events)
-        // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 I=0/dfloor=0）。
+        // 速率环 PI/FF + 漂移地板观测（u64；u16 I=0/dfloor=0）。
         .field("drift", po.drift_ppm, 1)
         .field("drift_ok", po.drift_valid)
         .field("bl_ewma", po.bl_ewma_ms, 2)
         .field("I", po.rate_integral, 6)
         .field("dfloor", po.drift_floor_ms, 1)
-        // P1.0b：源时钟观测（valid/generation/frontier/exact/playhead/gap_cause/silence）。
+        // 源时钟观测（valid/generation/frontier/exact/playhead/gap_cause/silence）。
         .field("scp", std::format("v{} g{} f{} e{} ph{} gap{} sil{} mk{}",
             s.source_clock.valid ? 1 : 0, s.source_clock.generation,
             s.source_clock.frontier_media, s.source_clock.exact_source_media,
             s.source_clock.playhead_media, s.source_clock.gap_cause,
             s.source_clock.source_silence ? 1 : 0, s.source_clock.marker_media))
-        // P1 C7 改动 5：锁死归因观测。freanc=F2 前向重锚（区别于 fwd 稳态前推，R3）；
+        // 锁死归因观测。freanc=前向重锚（区别于 fwd 稳态前推）；
         // pfloor=store 落地 play floor（区别于 floor 几何地板）；ah=A−H_slot=
         // frontier−floor(media_frontier/F)−1（§V5：槽单位、向下取整，<1 槽量化误差；
         // 仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）。
@@ -440,7 +440,7 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("freanc", po.forward_reanchors)
         .field("drop_r", std::string_view(audio::playout_drop_reason_name(
             static_cast<audio::DropReason>(po.last_drop_reason))))
-        // P2pre-3 observe-only（只记录不进 T）：饱和累计 / late deficit 快照。
+        // observe-only（只记录不进 T）：饱和累计 / late deficit 快照。
         .field("obs_sat", po.obs_rate_saturated)
         .field("obs_late", po.obs_late_deficit);
     return b.str();

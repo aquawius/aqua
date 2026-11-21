@@ -475,7 +475,7 @@ void AAudioAudioPlayback::stop() noexcept
 
     // error callback 发布的 pending error（若有）在此投递：stop 路径的
     // event_callback_ 调用发生在控制线程，满足"不在回调线程内调 stop"契约。
-    // P1 C6（WP-B.3）：data callback（RT）兜底经 report_fatal_rt 只发布
+    // data callback（RT）兜底经 report_fatal_rt 只发布
     // pending_error_（不抢派发权），其事件也在这里投递。
     // 已即时投递过的错误（report_fatal_once）不重复投递，避免一次错误触发
     // 两次错误驱动恢复（多余的 stop/start 会拉长静音窗口）。
@@ -554,7 +554,7 @@ void AAudioAudioPlayback::dispatch_event(const AudioStreamEvent& event) noexcept
     try {
         (*callback)(event);
     } catch (...) {
-        // P1 C6 后调用方只剩 error callback 线程 / 控制线程（stop()），非 RT；
+        // 改造后调用方只剩 error callback 线程 / 控制线程（stop()），非 RT；
         // 日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         log_error("AAudio playback event callback exception");
@@ -572,7 +572,7 @@ void AAudioAudioPlayback::publish_error(AudioError error) noexcept
 
 void AAudioAudioPlayback::report_fatal_rt(const StreamSlot& slot, AudioError error) noexcept
 {
-    // P1 C6（WP-B.3）：RT（data callback）兜底路径——只置原子标志，不做事件投递。
+    // RT（data callback）兜底路径——只置原子标志，不做事件投递。
     // 旧实现经 report_fatal_once → dispatch_event 在 RT 上拿 event_callback_mutex_
     // 并同步调用回调（spdlog 锁/IO + asio::post 分配），违反 RT 契约。
     // 投递留给 error callback 线程（report_fatal_once）或 stop() 的 pending_error
@@ -680,7 +680,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
             log_error("AAudio playback data callback exception");
 #endif
             std::ranges::fill(output, context->silence_byte);
-            // P1 C6：RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
+            // RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
             self->report_fatal_rt(*slot, AudioError::BackendFailed);
             return AAUDIO_CALLBACK_RESULT_STOP;
         }
@@ -708,7 +708,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
             written_frames, num_frames);
 #endif
         std::ranges::fill(output, context->silence_byte);
-        // P1 C6：RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
+        // RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
         self->report_fatal_rt(*slot, AudioError::BackendFailed);
         return AAUDIO_CALLBACK_RESULT_STOP;
     }

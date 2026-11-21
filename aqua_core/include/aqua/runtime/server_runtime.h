@@ -50,13 +50,13 @@ struct ServerRuntimeConfig {
     // 打包时长是音频域概念；MTU 与分片属于网络层，不应参与"一包多长"的决定。
     double packet_duration_ms = 0.0;
     std::uint32_t frame_count = 0;
-    // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**（D8）。空字符串 = 关闭该族
+    // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**。空字符串 = 关闭该族
     // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。
     std::string ipv4 = config::DEFAULT_UDP_IPV4;
     std::string ipv6 = config::DEFAULT_UDP_IPV6;
     // 控制面端口（TCP；数据面恒走 UDP，同一数字端口互不冲突）。
     std::uint16_t tcp_port = config::DEFAULT_TCP_PORT;
-    // 会话 codec（`--codec`）。一次运行一个值；广播模型下所有客户端共享它（D12）。
+    // 会话 codec（`--codec`）。一次运行一个值；广播模型下所有客户端共享它。
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     // 两族共用的数据面端口。必须 > 0：临时端口一旦被握手通告出去就是错的
     // （本层校验，不依赖 CLI 是否拦过）。
@@ -224,7 +224,7 @@ private:
     // **设备格式**（采集后端实际给的）与会话格式是两个概念（V4 §7）：
     //   capture_format_   = 设备/混音格式，采集块的数据就是这个几何；
     //   effective_format_ = 会话格式，编码器与 packetizer 认它；Opus 会话固定 48 kHz。
-    // 两者采样率不同时由 resampler_ 在采集回调里转换（P4）。
+    // 两者采样率不同时由 resampler_ 在采集回调里转换。
     audio::AudioFormat capture_format_;
     audio::AudioFormat effective_format_;
     std::unique_ptr<audio::SampleRateConverter> resampler_;
@@ -248,8 +248,8 @@ private:
     // 共享 PCM 块环：服务端唯一媒体分发路径（单流/多流都由它供数）。
     // optional：容量依赖 start 时才定稿的 effective_format_。
     std::optional<audio::AudioBlockRing> block_ring_;
-    // 按客户端编码的流表（V4 P3）。dispatcher_/control_ 持有指向它的裸指针，所以它必须比
-    // 两者活得久：声明在 dispatcher_/control_ **之前**，逆序析构时它后析构（S11：原声明在
+    // 按客户端编码的流表。dispatcher_/control_ 持有指向它的裸指针，所以它必须比
+    // 两者活得久：声明在 dispatcher_/control_ **之前**，逆序析构时它后析构（原声明在
     // 两者之后，析构顺序与"必须活得久"的注释相反，是潜在 UAF 陷阱）。block_ring_ 同理在前。
     std::optional<net::StreamTable> stream_table_;
     AudioNetworkDispatcher dispatcher_;

@@ -255,7 +255,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
 
 void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
 {
-    // marker 不占内容 seq 空间（D1）：内容 seq 是纯游标（每 datagram +1），marker
+    // marker 不占内容 seq 空间（wire seq 游标）：内容 seq 是纯游标（每 datagram +1），marker
     // 的 seq 按媒体帧量化（媒体帧 / 帧长），只作 RTP 头合法填充/时钟注解，与内容
     // 游标是两套口径。客户端按 PT 在 ext 展开前分流 marker，不污染内容序号基准。
     // ts = 媒体帧（截断 u32）。
@@ -381,7 +381,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         return;
     }
     if (!ctx.sequence_initialized.load(std::memory_order_relaxed)) {
-        // 首帧锚定只定起点（RTP 允许任意初始 seq），此后纯游标、永不重锚（D1）。
+        // 首帧锚定只定起点（RTP 允许任意初始 seq），此后纯游标、永不重锚（wire seq 游标）。
         ctx.next_sequence.store(static_cast<std::uint16_t>(frame.sequence & 0xFFFF),
             std::memory_order_relaxed);
         ctx.sequence_initialized.store(true, std::memory_order_relaxed);
@@ -390,7 +390,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         ? net::kRtpPayloadTypeOpus : net::kRtpPayloadTypePcm;
     const auto budget = config::UDP_AUDIO_PAYLOAD_BYTES;
     const auto fragment_count = static_cast<std::uint8_t>((payload.size() + budget - 1) / budget);
-    // D1（C3）：wire seq 纯游标单调——每 datagram 严格 +1，跨分片、跨帧都不回锚。
+    // wire seq 纯游标单调——每 datagram 严格 +1，跨分片、跨帧都不回锚。
     // 媒体跳变只在 timestamp 表达（§5）;帧身份由接收端按 (ssrc, timestamp) 派生，
     // 与 wire seq 无关。旧"单分片重锚到帧序号"在多分片帧之后会让 seq 倒退，已取消。
     const auto timestamp = static_cast<std::uint32_t>(frame.timestamp + rtp_timestamp_offset_);

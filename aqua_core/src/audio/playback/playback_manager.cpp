@@ -37,7 +37,7 @@ namespace {
 // 三层链实际退化成一层——一次瞬时失败就直达 Fatal，用户观感是"换个设备把整
 // 条连接搞断了"。下面的有界重试只在这种情形兜底，能回到上一设备即保住会话。
 //
-// 计时口径（C5 / D2 tick pacing）：旧实现在调用线程（设备错误恢复 post 时为
+// 计时口径（tick pacing）：旧实现在调用线程（设备错误恢复 post 时为
 // ioc 线程）上 sleep 200ms*attempt（200/400/600/800，合计 2s）——期间 UDP recv
 // 停摆（64KB 内核缓冲 ~90ms 即溢出）、lifecycle_mutex_ 被持（CLI 控制 poll/stop
 // 卡死）、heartbeat ACK 停。现改为挂起 pending rollback：next_attempt_at =
@@ -381,7 +381,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // 保持"单候选直达、失败即 Fatal"。
     if (target.has_value() && previous.has_value()
         && is_transient_switch_error(last_error)) {
-        // C5 / D2 tick pacing：这里**不再 sleep**。挂起 pending rollback，由
+        // tick pacing：这里**不再 sleep**。挂起 pending rollback，由
         // tick()（500ms supervision）按 next_attempt_at 分次驱动。state_ 保持
         // Switching（旧流已停、新流未成）：silent-death 兜底（Running &&
         // !is_running）不会触发，on_playback_event 的 Switching gate 也不派发
@@ -747,7 +747,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
 
 bool PlaybackManager::tick() noexcept
 {
-    // ---- 第 0 步：驱动挂起的回滚重试（C5 / D2 tick pacing）----
+    // ---- 第 0 步：驱动挂起的回滚重试（tick pacing）----
     // 挂起期间 state_ == Switching，设备轮询暂停（事务自身负责路由）；
     // 返回 true = 本拍执行了一次重试尝试，ClientRuntime 据此吸收待处理的
     // 设备错误标志（仅 Running 时才清错误通道，见 service_default_device_follow）。

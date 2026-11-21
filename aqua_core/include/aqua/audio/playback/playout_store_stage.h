@@ -65,7 +65,7 @@ public:
     [[nodiscard]] std::uint64_t scratch_overflows() const noexcept { return overflows_; }
     [[nodiscard]] std::uint64_t saturated_pulls() const noexcept { return saturated_; }
     [[nodiscard]] double last_ratio() const noexcept { return last_ratio_; }
-    // P1.2e 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
+    // 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
     [[nodiscard]] double bl_ewma() const noexcept { return actuator_.bl_ewma(); }
     [[nodiscard]] double integral() const noexcept { return actuator_.integral(); }
     // 最近一次速率路径 pull 实际使用的 dt（ms）。观测/单测用（虚拟钟 dt 断言）；
@@ -84,13 +84,13 @@ private:
     std::vector<std::byte> scratch_;
     std::size_t scratch_frames_ = 0;
     double accum_ = 0.0;
-    // PI dt 时钟域 = 传入 now_ns（P2pre-2）；0 = 未播种哨兵，下一拍回标称 dt。
+    // PI dt 时钟域 = 传入 now_ns；0 = 未播种哨兵，下一拍回标称 dt。
     std::uint64_t last_pull_ns_ = 0;
     double last_dt_ms_ = 0.0;
     std::uint64_t overflows_ = 0;
     std::uint64_t saturated_ = 0;
     double last_ratio_ = 1.0;
-    // P0.7：上一拍是否无内容态。进出该态时重置重采样器/预算/时钟，避免恢复首拍
+    // 上一拍是否无内容态。进出该态时重置重采样器/预算/时钟，避免恢复首拍
     // 播出静默前残留的重采样器样本。
     bool was_no_content_ = false;
 };

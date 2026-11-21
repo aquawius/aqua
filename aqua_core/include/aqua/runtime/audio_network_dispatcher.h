@@ -125,7 +125,7 @@ private:
         audio::EncodedFrameQueue queue;
         // 发送侧
         std::chrono::steady_clock::time_point next_send { };
-        // wire seq 纯游标（D1/C3）：每内容 datagram 严格 +1，首帧锚定只定起点，
+        // wire seq 纯游标：每内容 datagram 严格 +1，首帧锚定只定起点，
         // 此后永不重锚;媒体跳变只在 timestamp 表达。delta 重建整体复用 ctx，
         // 游标不再跨线程拷贝，仅发送线程读写;atomic(relaxed) 在发送热路径上
         // 与普通 u16 读写同码（x64 mov），无锁无额外开销。

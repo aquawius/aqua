@@ -222,7 +222,7 @@ private:
     // 无诊断读者，保持普通成员。
     std::uint64_t last_end_qpc_ns_ = 0;
     bool have_last_qpc_ = false;
-    // 诊断计数器（C2）：capture RT 写（relaxed fetch_add/store），诊断线程读
+    // 诊断计数器：capture RT 写（relaxed fetch_add/store），诊断线程读
     // （relaxed load）。lifecycle_mutex_ 只挡 start/stop/switch，RT push 不拿它，
     // 原子化后 RT 写与诊断读之间不再有数据竞争。
     std::atomic<std::uint64_t> discontinuities_ { 0 };

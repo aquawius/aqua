@@ -412,7 +412,7 @@ std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler
     return { };
 }
 
-// 向 strand 投递任务（WP-F PushGate drain 确认等静止协议）。与 start_receive
+// 向 strand 投递任务（PushGate drain 确认等静止协议）。与 start_receive
 // 同模型：快速检查 stopped 后 post；任务只捕获 State 保活，不捕获 this。
 // 任务体内不复查 stopped——调用方的任务自带守卫（如 PushGate 的 CAS，gate
 // 已被 stop 路径还原时 CAS 自然失败），stop 后执行残留任务是 no-op。
@@ -826,7 +826,7 @@ asio::ip::udp::endpoint UdpTransport::local_endpoint() const noexcept
 }
 
 // 聚合统计快照。计数项均为 relaxed 读，多线程下是近似值；tx_queue_depth 是
-// 所有 lane 待发深度之和（P1 D-i 起为 per-target 合计口径，仍不含 in-flight）。
+// 所有 lane 待发深度之和（当前为 per-target 合计口径，仍不含 in-flight）。
 UdpTransportStats UdpTransport::stats() const noexcept
 {
     const auto& state = state_;

@@ -126,7 +126,7 @@ struct aqua_client {
     }
 
     // 网络线程：只驱动 ioc（recv/push strand + heartbeat/tx 泵 + resync ioc
-    // 任务）。C5（C-2b）：监督 tick 与设备事务已搬 control_thread，ioc 不再
+    // 任务）。监督 tick 与设备事务已搬 control_thread，ioc 不再
     // 承载 poll_control——设备枚举/切换的数百 ms 阻塞不会卡住收包与心跳 ACK。
     void io_main()
     {
@@ -337,7 +337,7 @@ int aqua_client_start(aqua_client_t* client)
             return AQUA_ERR_START_FAILED;
         }
         try {
-            // 监督/设备事务专用控制线程（C5：poll_control 离开 ioc）。
+            // 监督/设备事务专用控制线程（poll_control 离开 ioc）。
             // stop 请求由 control_main 的分片等待（≤50ms）自行观察，无需
             // stop_callback 打断；终态路径自己 stop runtime + ioc。
             client->control_thread = std::jthread([client](std::stop_token st) {
@@ -476,7 +476,7 @@ int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_di
         out->bl_ewma_ms = po.bl_ewma_ms;
         out->rate_integral = po.rate_integral;
         out->drift_floor_ms = po.drift_floor_ms;
-        // P1 C7 改动 5（索引 32–39，顺序对齐 aqua_client_store_diag_t / JNI values）。
+        // 锁死归因观测（索引 32–39，顺序对齐 aqua_client_store_diag_t / JNI values）。
         out->playout_state = po.playout_state;
         out->play_floor_slot = po.play_floor_slot;
         out->arrival_ahead_slots = po.arrival_ahead_slots;
@@ -876,7 +876,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
         out->stream.callback_count = s.stream.callback_count;
         out->stream.current_padding_frames = s.stream.current_padding_frames;
         out->stream.xrun_count = s.stream.xrun_count;
-        // Phase 0 观测（末尾追加，与 C 结构体顺序一致）。
+        // 网络观测（末尾追加，与 C 结构体顺序一致）。
         out->estimator_jitter_ms = s.net.estimator_jitter_ms;
         out->estimator_base_delay_ms = s.net.estimator_base_delay_ms;
         out->estimator_transit_ms = s.net.estimator_transit_ms;

@@ -25,7 +25,7 @@ int silence_byte_value(std::byte value) noexcept
     return static_cast<int>(std::to_integer<unsigned int>(value));
 }
 
-// P1.1b：源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
+// 源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
 // SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
 constexpr std::uint64_t kSourceMarkerPeriodNs = 100'000'000ull;
 
@@ -154,7 +154,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint16_t raw_sequence,
     input.payload_type = payload_type;
     input.payload = payload;
     input.arrival_ns = arrival_ns;
-    // u16 旧路径：media_sequence=nullopt → store 走 raw_sequence 扩展（Commit 4 才切换）。
+    // u16 旧路径：media_sequence=nullopt → store 走 raw_sequence 扩展（当前尚未切换）。
     return push_impl(input);
 }
 
@@ -166,7 +166,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint64_t media_sequence,
     net::PacketStoreInput input;
     input.raw_sequence = static_cast<std::uint16_t>(media_sequence & 0xFFFF); // 仅 wire 诊断
     input.media_sequence = media_sequence; // u64 直通，store 不走 extend_rtp_sequence
-    input.media_frame = media_frame;       // relative exact media（只存不用，P1.1a 消费）
+    input.media_frame = media_frame;       // relative exact media（只存不用，采样级播放头消费）
     input.timestamp = timestamp;
     input.ssrc = ssrc;
     input.payload_type = payload_type;
@@ -207,7 +207,7 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
         // gap_until 保留到播放头越过它（见 load_next_slot）。
         if (source_silence_.load(std::memory_order_relaxed)) {
             source_gap_until_seq_.store(extended, std::memory_order_relaxed);
-            // P1.1a：亚槽洞分类用恢复包的**精确媒体起点**（含余数），不用槽×F（会漏判
+            // 亚槽洞分类用恢复包的**精确媒体起点**（含余数），不用槽×F（会漏判
             // 槽内亚槽洞为网络）。u16 legacy media_frame=0 回退 extended×F。
             source_gap_until_media_.store(input.media_frame != 0
                 ? input.media_frame
@@ -242,8 +242,8 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     if (reason == PlayoutReanchorReason::None) {
         return result;
     }
-    // P1.1b Phase 5：u64 恢复由 pull 状态机接管（DropToTarget/Resync），push 不再投递
-    // 重锚（避免 push-strand 遮蔽状态机）；u16 legacy 保留 P0.6b/c 投递（冻结边界）。
+    // u64 恢复由 pull 状态机接管（DropToTarget/Resync），push 不再投递
+    // 重锚（避免 push-strand 遮蔽状态机）；u16 legacy 保留原有投递（冻结边界）。
     // 计数（consecutive_out_of_window_/consecutive_late_）已在上面更新，状态机 OOW 判据仍读。
     if (store_->has_u64_media()) {
         return result;
@@ -290,10 +290,10 @@ void PlayoutController::request_reanchor(
 
 void PlayoutController::note_source_gap(std::uint32_t marker_ts) noexcept
 {
-    // P0.6a：只置源静默状态。marker_ts 是**绝对 RTP 坐标**（含随机 offset），不能
+    // 只置源静默状态。marker_ts 是**绝对 RTP 坐标**（含随机 offset），不能
     // 直接当 store 的相对 frame_index=(ts−base)/F 用（差 base/F，随机偏前/偏后）。
     // gap_until 改由 push Accepted 用恢复包的真实 store 序号设定。marker_ts 的精确
-    // 源时钟跟踪留 P1 的 SourceClockTracker。
+    // 源时钟跟踪交给 SourceClockTracker。
     (void)marker_ts;
     source_silence_.store(true, std::memory_order_relaxed);
 }
@@ -310,8 +310,8 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
     const bool starving = lead < target_frames;
 
-    // P0.6c：Accepted 渐衰（-3）只在 lead>=target（健康）时生效。卡死态（lead<target）
-    // 不让穿插 Accepted 抵掉信号——3:1 锁相下旧算法 3-3×1=0 恒不触发（p10a 30s 盲区）。
+    // Accepted 渐衰（-3）只在 lead>=target（健康）时生效。卡死态（lead<target）
+    // 不让穿插 Accepted 抵掉信号——3:1 锁相下旧算法 3-3×1=0 恒不触发（历史 e2e 30s 盲区）。
     if (accepted) {
         if (!starving) {
             late_deficit_ = late_deficit_ > 3 ? late_deficit_ - 3 : 0;
@@ -320,7 +320,7 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         ++late_deficit_;
     }
 
-    // P0.6c：late 分数滑动窗（与 deficit 双信号，谁先满足谁触发）。arrival_ns==0（部分单测）
+    // late 分数滑动窗（与 deficit 双信号，谁先满足谁触发）。arrival_ns==0（部分单测）
     // 不进窗，避免 u64 下溢。窗内累积 >=50 样本即可评估，不必等满 300ms。
     bool fraction_fire = false;
     if (arrival_ns != 0) {
@@ -357,14 +357,14 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
         fraction_fire = late_win_count_ >= kLateWinMinSamples
             && late_win_lates_ * 2 > late_win_count_ // late 分数 > 0.5
             && starving && fill_growing;
-        // P1.1b Phase 3：发布窗内 late 分数 / fill 增长给 pull 线程卡死判据（P0.6c 口径复用）。
+        // 发布窗内 late 分数 / fill 增长给 pull 线程卡死判据（口径复用）。
         late_fraction_pct_.store(late_win_count_ >= kLateWinMinSamples
                 ? late_win_lates_ * 100 / late_win_count_ : 0u,
             std::memory_order_relaxed);
         fill_growing_.store(fill_growing, std::memory_order_relaxed);
     }
 
-    // P1.1b Phase 5：u64 卡死由 pull 状态机判（late_fraction_pct_/fill_growing_ 已发布），
+    // u64 卡死由 pull 状态机判（late_fraction_pct_/fill_growing_ 已发布），
     // push 不再投递 backward（避免遮蔽 DropToTarget）；u16 legacy 保留 deficit/fraction
     // 投递（冻结边界，reanc_src 计数 u16 侧对账用）。
     if (store_->has_u64_media()) {
@@ -430,7 +430,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     const bool backward = requested == PlayoutReanchorReason::LateBurst;
-    // P1.1b Phase 5：u64 backward 不再承接（恢复由状态机 DropToTarget/Resync 接管，
+    // u64 backward 不再承接（恢复由状态机 DropToTarget/Resync 接管，
     // 设计 §4）；u64 的 LateBurst 请求（含手动 request_reanchor）压制。u16 legacy 保留
     // backward（冻结边界）。u64 落点数学已移除（DropToTarget 复用同一 H−T clamp）。
     if (backward && store_->has_u64_media()) {
@@ -443,9 +443,9 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     std::uint64_t k_target = 0;
     if (backward) {
         // u16 legacy：保持原始槽基落点（last_seen − target，含拒绝包；gate/clamp 按槽），
-        // 行为与 P1.1a 前完全一致（RestartUnderrunRecovery 等依赖此口径）。
-        // P0.6c：no_content（lead==0 / prefill）时 store 后方无存货，clamp 会把落点抬到
-        // >=playhead 使每次后退被压制（p10a 42 次/15s）。此时允许落在落点空洞。
+        // 行为与旧的槽量化路径完全一致（RestartUnderrunRecovery 等依赖此口径）。
+        // no_content（lead==0 / prefill）时 store 后方无存货，clamp 会把落点抬到
+        // >=playhead 使每次后退被压制（历史 e2e 42 次/15s）。此时允许落在落点空洞。
         const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
             || !started_;
         const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
@@ -487,7 +487,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
         playout_reanchor_reason_name(requested), play_before, clock_.sequence(), clock_.epoch());
 #endif
-    // P0.1：重锚→重新 prefill。不立即开播（started_=false），复用现有 !started_
+    // 重锚→重新 prefill。不立即开播（started_=false），复用现有 !started_
     // 开播路径等够 T 再以目标深度开播，避免"重锚到前沿、深度 0、随后连续 underrun"。
     started_ = false;
     last_reanchor_ns_ = now_ns;
@@ -503,21 +503,21 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
 
 void PlayoutController::update_target(const TargetInput& input, std::uint64_t now_ns) noexcept
 {
-    // P1.1b Phase 3：发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
+    // 发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
     arrival_gap_p99_ms_.store(input.arrival_gap_p99_ms, std::memory_order_relaxed);
-    // P2pre-3 observe-only：记录播放侧反馈快照，不进 target_ms_for/地板/投票/clean_window。
+    // observe-only：记录播放侧反馈快照，不进 target_ms_for/地板/投票/clean_window。
     // 在 forced-T/5s 门早退之前记录，早退拍也留痕。obs_lead_frames_ 不发布到 po
     //（po.lead_ms 已直读 lead_frames()），push strand 封闭可 plain；其余三个诊断线程
-    // 跨读 → atomic（P1-2：plain 跨线程读是 data race）。
+    // 跨读 → atomic（plain 跨线程读是 data race）。
     obs_lead_frames_ = input.lead_frames;
     obs_late_deficit_.store(input.late_deficit, std::memory_order_relaxed);
     obs_rate_saturated_.store(input.rate_saturated, std::memory_order_relaxed);
     obs_conceal_loss_slots_.store(input.conceal_loss_slots, std::memory_order_relaxed);
-    // P1 C7 改动 1：删除 P0.5 loss 快攻（丢包立即抬 T 一槽）。C7 锁死链的第一推动力：
+    // 删除“丢包立即抬 T”的快攻（历史事故链的初始推动力：乱序被记成 gap_events →
     // 乱序被 estimator 记成 gap_events → 快攻 T+1 → T 顶满旧上限 → H 冻结 → OOW 自激。
     // loss_events 只保留 clean_window 用途（target_eval_loss_events_），不再驱动 T。
-    // P1 C7 §8 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
-    //（C7 复现必需，不是 T_max），绕过 5s 评估门与涨跌投票。只改设定值，不动播放头。
+    // 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
+    //（复现锁死必需，不是 T_max），绕过 5s 评估门与涨跌投票。只改设定值，不动播放头。
     if (const auto forced = test_forced_target_slots_.load(std::memory_order_relaxed);
         forced != 0) {
         const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
@@ -538,7 +538,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     //   block_ms   ：一批到达的粒度——一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包；
     //   packet_ms  ：相位余量——下一个包到达之前的那一包。
     const auto geometric_floor_ms = target_floor_ms_.load(std::memory_order_relaxed);
-    // P0.4/P1.2f：block 项用实测到达节奏 P99，与几何地板 sync_geometric_floor 同源
+    // block 项用实测到达节奏 P99，与几何地板 sync_geometric_floor 同源
     // （capture_block_frames = gap_p99×rate）；未建立时退回 capture_block_ms。漂移地板与
     // target 公式共用此实测 block——不再让漂移地板单独读写死 10ms（那会把收敛地板抬到 18ms）。
     const auto measured_block_ms = input.arrival_gap_p99_ms >= 0.0
@@ -546,20 +546,20 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         : policy_.config().capture_block_ms;
     const auto block_ms = std::max(measured_block_ms,
         pull_interval_ewma_ms_.load(std::memory_order_relaxed));
-    // P1 C7 改动 2（N1）：T_max 按 has_u64_media() 同一守卫派生——u64 上限
+    // T_max 按 has_u64_media() 同一守卫派生——u64 上限
     // cap−headroom（headroom 由 target_headroom_ms=20ms 折槽，2ms 下 55−10=45），
     // u16 冻结路径保持 cap−2。
     // 与 diag 的 tmax/hr 共用 max_target_slots()/target_headroom_slots()，不硬编码。
-    // P1 C8：提前到漂移地板分支之前——地板钳制要读 T_max（它只依赖几何，与地板无关）。
+    // 提前到漂移地板分支之前——地板钳制要读 T_max（它只依赖几何，与地板无关）。
     const auto max_target_ms = has_u64_media()
         ? static_cast<double>(max_target_slots()) * packet_ms()
         : capacity_ms() - 2.0 * packet_ms();
-    // P1.2d：漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
+    // 漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
     // 只改设定值、永不移动 P。drift_used 用 FF 误差界/全量两档，**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
     double effective_floor_ms = geometric_floor_ms;
-    // P2 WP-B (§4.1/§4.3): clean-window predicate shared by the drift-floor tier gate
+    // 控制律 (§4.1/§4.3): clean-window predicate shared by the drift-floor tier gate
     // AND the independent reserve decay (separate vote counters). Captured here BEFORE
     // target_eval_loss_events_ is rewritten below (loss_clean compares against the
     // PREVIOUS eval's loss baseline). u16 frozen path leaves it false (no reserve).
@@ -588,12 +588,12 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         const double drift_used = drift_floor_converged_
             ? cfg.drift_ff_error_bound
             : std::max(raw_drift, cfg.drift_cold_bound);
-        // P1.2f：block 项与几何地板同源（measured_block_ms），不再读写死 cfg.capture_block_ms。
+        // block 项与几何地板同源（measured_block_ms），不再读写死 cfg.capture_block_ms。
         const double drift_floor = drift_used * cfg.drift_floor_tc_ms
             + packet_ms() + measured_block_ms + cfg.drift_floor_margin_ms;
-        // C8：安全帽 T_max 不可被下界击穿——drift_floor > T_max 时 target_ms_for 的
-        // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使 F2 失效
-        //（复活 C7）。raw_drift 无上界（延迟阶跃可产几万 ppm），此处防御性钳制；
+        // 安全帽 T_max 不可被下界击穿——drift_floor > T_max 时 target_ms_for 的
+        // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使前向重锚失效
+        //（否则会复活越窗自激）。raw_drift 无上界（延迟阶跃可产几万 ppm），此处防御性钳制；
         // dfloor 诊断存钳制后的值，反映实际生效地板。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         if (drift_floor > max_target_ms) {
@@ -617,7 +617,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 只做一次换算：clamp 已经在 target_ms_for 里完成，这里不再重算上下限。
     auto desired = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(target_ms / packet_ms())));
-    // C8 安全网（仅 u64）：地板已钳到 T_max，desired 理论上不会超；防 ceil 舍入与
+    // 安全网（仅 u64）：地板已钳到 T_max，desired 理论上不会超；防 ceil 舍入与
     // 未来公式改动击穿安全帽。u16 冻结路径保持原样。
     if (has_u64_media()) {
         desired = std::min(desired, max_target_slots());
@@ -625,7 +625,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
 
 
-    // P2 WP-B (§2.1/§4.1/§4.2): u64 control state single truth = FRAMES. Rise/fall
+    // 控制律 (§2.1/§4.1/§4.2): u64 control state single truth = FRAMES. Rise/fall
     // steps come from the ms gap -> frames exact accumulation (no per-beat whole-slot
     // quantization); the published slot view ceil(frames/F) feeds the unchanged audio
     // read path. Fast attack 5ms/s (25ms/eval cap), floor-driven fast fall 20ms/eval
@@ -687,11 +687,11 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             cfg.max_fall_step_ms * rate / 1000.0);
         if (desired_frames > cur_frames) {
             // Fast attack (§4.1): trigger = desired>current gap (incl floor/block alone).
-            // loss_events NEVER drives rise (only gates clean_window above) — C7 red line.
+            // loss_events NEVER drives rise (only gates clean_window above) — red line.
             target_fall_votes_ = 0;
             const std::uint64_t gap = desired_frames - cur_frames;
             const std::uint64_t step = std::min(gap, rise_step_cap);
-            const std::uint64_t risen = std::min(cur_frames + step, max_frames); // C8 clamp
+            const std::uint64_t risen = std::min(cur_frames + step, max_frames); // 安全帽钳制
             current_target_frames_ = risen;
             // Record the cushion bought above the then-floor; restart its clean decay.
             target_reserve_base_frames_ = risen > floor_frames ? risen - floor_frames : 0;
@@ -845,7 +845,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
 std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
 {
-    // P0.3：地板优先用 runtime 按端点几何设定的渲染断流阈值（endpoint_buffer +
+    // 地板优先用 runtime 按端点几何设定的渲染断流阈值（endpoint_buffer +
     // callback + slack），比固定 100ms 更能抓住 70–85ms 设备切换空档；未设定退回
     // policy 的 restart_gap_ms。
     const auto configured_ns = render_gap_threshold_ns_.load(std::memory_order_relaxed);
@@ -1033,7 +1033,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     const auto expected = clock_.sequence();
-    // P1 C6（WP-B.1）：payload 一次 memcpy 直达 current_slot_（消除旧 8KB
+    // payload 一次 memcpy 直达 current_slot_（消除旧 8KB
     // StoredPacket 中间结构的每调用清零 + 双拷贝）。Opus 路径解码后就地覆盖；
     // payload 装不下 current_slot_ 时 store 整包不拷（copied_size=0），按几何
     // 错误分类（WrongSize），槽协议照常推进 floor。
@@ -1041,7 +1041,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         std::span<std::byte>(current_slot_.data(), current_slot_.size()));
     switch (pulled.kind) {
     case net::PacketStorePullKind::Packet: {
-        // P1.1a：喂包精确媒体起点 m（=media_frame，含亚槽余数）。media_frame==0 回退 k×F：
+        // 喂包精确媒体起点 m（=media_frame，含亚槽余数）。media_frame==0 回退 k×F：
         // u16 legacy 路径 media_frame 默认 0（对齐网格）；u64 帧 0 的 m=0 也==k×F；
         // k>0 的 u64 包 media_frame≥F>0，故 0 唯一对应 u16/帧0，回退安全。
         clock_.set_packet_start(pulled.media_frame != 0
@@ -1101,9 +1101,9 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         return current_slot_kind_;
     }
     case net::PacketStorePullKind::Missing: {
-        // 无包：m 回槽网格 k×F（整槽洞，Phase 3 细化为按下一已知 m 的帧粒度洞）。
+        // 无包：m 回槽网格 k×F（整槽洞，细化为按下一已知 m 的帧粒度洞）。
         clock_.set_packet_start(expected * frame_count_);
-        // P0.6 源断档：源静默状态（marker 持续置位）或播放头仍在 gap_until 之前。
+        // 源断档：源静默状态（marker 持续置位）或播放头仍在 gap_until 之前。
         // 长静默抽干（lead→0，播放头追上 gap_until）时靠状态标志;恢复后播放头滞后
         // 于到达前沿的那段缺口靠 gap_until（播放头越过它才清，不在 Accepted 时清）。
         auto gap_until = source_gap_until_seq_.load(std::memory_order_relaxed);
@@ -1219,7 +1219,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         clock_.seed(first_accepted_.load(std::memory_order_relaxed), frame_count_);
     }
 
-    // P1.1b Phase 4：Resync（generation/SSRC 变化，tracker 快照判定）。pull 只置标志 +
+    // Resync（generation/SSRC 变化，tracker 快照判定）。pull 只置标志 +
     // 输出静音等待，**不在此 reset**（reset 需 push/pull 双方静止，由控制线程编排
     // service_resync，设计 §5.5）。ts 回退不单独判（亚槽/大 gap 会误判）；generation
     // 变化才 Resync（SSRC 变化由 tracker generation++ 表达）。
@@ -1298,8 +1298,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto highest = producer_highest_.load(std::memory_order_relaxed);
     // 稳态前推检测基准：精确媒体位置 P（帧）。亚槽下 sequence×F+offset 不再等于 P。
     const auto media_before = clock_.media_frames();
-    // P1.1a Phase 6：exact BL 量纲。内容前沿精确媒体 H：u64=media_frontier+F（亚槽），
-    // u16=(highest+1)×F（网格，与 P1.1a 前槽口径等价）。BL=H−P。u16 路径行为不变。
+    // exact BL 量纲。内容前沿精确媒体 H：u64=media_frontier+F（亚槽），
+    // u16=(highest+1)×F（网格，与旧的槽口径等价）。BL=H−P。u16 路径行为不变。
     const bool u64_media = store_->has_u64_media();
     const auto content_head = u64_media
         ? store_->media_frontier() + frame_count_
@@ -1309,7 +1309,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     bool ready;
     if (u64_media) {
-        // u64：exact BL（帧）>= target_frames 才开播（修 P4 发现的槽 gate 5<6 holding 失配）。
+        // u64：exact BL（帧）>= target_frames 才开播（修此前发现的槽 gate 5<6 holding 失配）。
         const auto bl = content_head > media_before ? content_head - media_before : 0ull;
         ready = clock_.seeded() && (started_ || bl >= target_frames);
     } else {
@@ -1367,7 +1367,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         started_ = true;
     }
 
-    // P1.1b Recover 状态机（仅 u64 exact；u16 槽基冻结，P0.6b/c 边界依赖 stall 期 P
+    // Recover 状态机（仅 u64 exact；u16 槽基冻结，卡死检测边界依赖 stall 期 P
     // 自由前进）。设计 §2/§3/§5.4：SourceSilence ratchet / Starved hold / DropToTarget。
     const bool frontier_empty = u64_media && started_
         && content_head <= clock_.media_frames();
@@ -1375,7 +1375,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto t_frames = static_cast<std::uint64_t>(
         current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
     const auto p_entry = clock_.media_frames();
-    // P1 C7 改动 4（F5）：高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍
+    // 高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍
     // actuator_.update 后喂入），替代 raw BL——滤掉采集突发与 T 阶跃的 PI 滞后；
     // hold/ratchet 冻结、Reset 重播种为 T → 锁死/静默期不误火。1 拍滞后由 2 拍判据覆盖。
     // high_water_ms 仍 max(10ms, arrival_gap_p99)；持续≥2 拍 → DropToTarget。
@@ -1389,7 +1389,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     bool hold_beat = false;
     bool ss_beat = false;   // SourceSilence ratchet 拍（P 声明前进，豁免 forward_jumps）
     bool drop_beat = false; // DropToTarget 拍（P 声明跳变，豁免 forward_jumps）
-    // P1 C7（N2）：每个 drop_beat 触发源都写 reason；F2 成立时在动作块内覆盖为
+    // 每个 drop_beat 触发源都写 reason；前向重锚成立时在动作块内覆盖为
     // ForwardReanchor。优先级 oow > stuck > hold（Starved 支）。
     auto drop_reason = DropReason::None;
     if (frontier_empty && src_silence && source_clock_ != nullptr) {
@@ -1453,8 +1453,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // DropToTarget 动作（设计 §5.4）：正常支 P=clamp(H−T, first_available_media, H)，
     // 永远减 T 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
-    // P1 C7 改动 3（F2）：frontier 抽干且 A 不可达（A−H > 前向余量 (cap−T)×F）时
-    // 前向重锚 P=A−T，绕过 H clamp（锁死时 A−T>H，旧 clamp 会把 F2 压回 H 归零），
+    // frontier 抽干且 A 不可达（A−H > 前向余量 (cap−T)×F）时
+    // 前向重锚 P=A−T，绕过 H clamp（锁死时 A−T>H，旧 clamp 会把前向重锚压回 H 归零），
     // re-prefill（started_=false，不 fast_start）打破"H 冻结→OOW 自激"。
     if (drop_beat) {
         hold_frames_ = 0;
@@ -1474,7 +1474,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             p_target = content_head; // 仅非 forward 保留 H clamp（forward 必须绕过）
         }
         if (forward) {
-            drop_reason = DropReason::ForwardReanchor; // 覆盖触发源初值（N2）
+            drop_reason = DropReason::ForwardReanchor; // 覆盖触发源初值
             forward_reanchor_count_.fetch_add(1, std::memory_order_relaxed);
         }
         const auto k = p_target / frame_count_;
@@ -1549,7 +1549,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         const std::uint64_t m = clock_.packet_start();
         auto* dst = output.data() + static_cast<std::size_t>(produced) * frame_bytes_;
 
-        // P1.1a Missing 长洞精确跳：到下一已知包洞长 > cap → 静音跳到 P=m_next−T（深度 T），
+        // Missing 长洞精确跳：到下一已知包洞长 > cap → 静音跳到 P=m_next−T（深度 T），
         // 不逐槽掩盖。m_next 用 first_available_media 真值（不用 m+=F 猜测）；store 空
         // （nullopt）不跳，走 no_content 有界静音。跳后 P/k 与 floor 由后续 pull 对齐。
         if (current_slot_kind_ == SlotKind::Missing && !current_slot_valid_) {
@@ -1576,8 +1576,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             }
         }
 
-        // P1.1a 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
-        // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与 P1.1a 前一致）。
+        // 亚槽洞 [P, m)：P 在包精确起点之前（源亚槽跳变余数）。先出洞，P 推进到 m
+        // 再拷包内容。对齐流 m=k×F、P 从 m 起，此分支不触发（与旧的槽量化路径一致）。
         if (P < m) {
             concealed_hole = true; // Content 子态 Conceal：已知洞 P<m 且 H>P
             const auto hole = static_cast<std::uint32_t>(
@@ -1586,7 +1586,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             const std::uint64_t first_slot = P / frame_count_;
             const std::uint64_t last_slot = (m - 1) / frame_count_;
             const auto slots_touched = static_cast<std::uint32_t>(last_slot - first_slot + 1);
-            // P0.6a 分类（exact media）：源静默标志 / P 在恢复包精确起点之前 → 源断档（静音）；
+            // 分类（exact media）：源静默标志 / P 在恢复包精确起点之前 → 源断档（静音）；
             // 否则网络丢包（fill/PLC）。gap_until_media 含亚槽余数（槽×F 会漏判槽内洞）。
             const auto gap_until_media = source_gap_until_media_.load(std::memory_order_relaxed);
             const bool is_source = source_silence_.load(std::memory_order_relaxed)
@@ -1613,7 +1613,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 result.fill_slots += slots_touched;
             } else if (decoder_ != nullptr
                        && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
-                // P1.1a Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
+                // Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
                 const auto plc = decoder_->decode_plc(frame_count_);
                 if (plc.size() == slot_bytes_) {
                     const auto n = std::min(hole, frame_count_);
@@ -1680,7 +1680,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
-    // P1.1b：hold（P 不动）/SourceSilence ratchet/DropToTarget（P 声明前进/跳变）拍
+    // hold（P 不动）/SourceSilence ratchet/DropToTarget（P 声明前进/跳变）拍
     // 交付静音或跳变后内容，判据豁免（设计 §9 改动点 1）。
     if (!started_now && !hold_beat && !ss_beat && !drop_beat) {
         const auto frames_after = clock_.media_frames();
@@ -1689,7 +1689,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         }
     }
 
-    // P1.1b：本拍 Recover 状态分类（DropToTarget 跳变优先；SourceSilence ratchet；
+    // 本拍 Recover 状态分类（DropToTarget 跳变优先；SourceSilence ratchet；
     // Starved 含 marker 丢失转 hold；Conceal 是 Content 子态）。
     if (drop_beat) {
         state_ = PlayoutState::DropToTarget;
@@ -1717,8 +1717,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.lead_frames = 0;
     }
     else {
-        // P1.1a Phase 6：exact BL = H − P（u64 H=media_frontier+F 亚槽；u16 H=(highest+1)×F
-        // 与旧槽口径等价）。P0.6b/c 的 starving/late_burst/fraction 读此值，随 exact 量纲。
+        // exact BL = H − P（u64 H=media_frontier+F 亚槽；u16 H=(highest+1)×F
+        // 与旧槽口径等价）。卡死检测的 starving/late_burst/fraction 读此值，随 exact 量纲。
         const std::uint64_t media = clock_.media_frames();
         result.lead_frames = content_head > media ? content_head - media : 0;
     }
@@ -1810,7 +1810,7 @@ void PlayoutController::reset() noexcept
     started_ = false;
     state_ = PlayoutState::Prebuffer;
     hold_frames_ = 0;
-    // P1.1b Phase 4：Resync 跟踪重置（resync_events_ 是累计计数，不随 reset 清）。
+    // Resync 跟踪重置（resync_events_ 是累计计数，不随 reset 清）。
     resync_pending_.store(false, std::memory_order_relaxed);
     have_generation_ = false;
     last_generation_ = 0;
@@ -1850,7 +1850,7 @@ void PlayoutController::reset() noexcept
     reanchor_suppressed_gate_.store(0, std::memory_order_relaxed);
     conceal_source_slots_.store(0, std::memory_order_relaxed);
     conceal_loss_slots_.store(0, std::memory_order_relaxed);
-    // P1 C7：F5 水位快照 / F2 触发源与计数随会话重置（forward_reanchors 是会话内
+    // 高水位快照 / 前向重锚触发源与计数随会话重置（forward_reanchors 是会话内
     // 累计，与 drop_events 同生命周期；test 钩子不清——由测试显式 set 0 关闭）。
     bl_ewma_ms_.store(0.0, std::memory_order_relaxed);
     last_drop_reason_.store(0, std::memory_order_relaxed);
@@ -1879,11 +1879,11 @@ void PlayoutController::reset() noexcept
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);
     published_state_.store(0, std::memory_order_relaxed);
-    // P1 WP-F F-1：C4×C7 reset 覆盖增补（设计 §V2.2/V2.3）。双方静止契约下
+    // resync 与锁死 reset 覆盖增补（设计 §V2.2/V2.3）。双方静止契约下
     // push-strand / pull 独占字段可安全清。
     // 最高优先：last_seen_extended_（A，含被拒包）不清则新流低 frame_index + 旧流
-    // 巨大 A → F2 判据恒真 → 首拍伪 ForwardReanchor 锚到旧 A−T → 新包全 Late/OOW
-    //（C7 自激形态，F.3 地雷）。
+    // 巨大 A → 前向重锚判据恒真 → 首拍伪 ForwardReanchor 锚到旧 A−T → 新包全 Late/OOW
+    //（越窗自激形态，旧流残留地雷）。
     last_seen_extended_.store(0, std::memory_order_relaxed);
     // 旧到达节奏 P99 回"未建立"：pull 高水位退回 max(10ms, ·) 的 10ms 下限。
     arrival_gap_p99_ms_.store(-1.0, std::memory_order_relaxed);
@@ -1895,7 +1895,7 @@ void PlayoutController::reset() noexcept
     last_target_eval_ns_ = 0;
     target_rise_votes_ = 0;
     target_fall_votes_ = 0;
-    // P2 WP-B (§2.1/§4.1): frames control state + independent reserve reset with the
+    // 控制律 (§2.1/§4.1): frames control state + independent reserve reset with the
     // session. frames=0 -> next u64 eval re-seeds from the re-seeded published slot
     // view (default target, no stale-stream cushion). reserve base/votes/ms cleared
     // so a new stream never inherits the old attack-bought margin (no ratchet).
@@ -1904,7 +1904,7 @@ void PlayoutController::reset() noexcept
     target_reserve_clean_votes_ = 0;
     target_reserve_ms_.store(0.0, std::memory_order_relaxed);
     // loss 基线清零（与 estimator 复位策略配套，设计 §V2.6）：estimator 属
-    // ClientRuntime（F-2 按流复位）。在其复位落地前，延续的累计 loss 会让新流首
+    // ClientRuntime（按流复位）。在其复位落地前，延续的累计 loss 会让新流首
     // eval 判"有新丢包"→ 保守档（fail-safe 方向）；基线每 eval 重写，次轮即自愈。
     target_eval_loss_events_ = 0;
     // §V2.3：published lead 与其余 published_* 对齐（reset 直调方的 stale 窗口）；
@@ -1921,7 +1921,7 @@ void PlayoutController::reset() noexcept
 
 void PlayoutController::service_resync() noexcept
 {
-    // 控制线程在 push/pull 双方静止后调用（WP-F F-2a：runtime 在控制线程编排，
+    // 控制线程在 push/pull 双方静止后调用（runtime 在控制线程编排，
     // PushGate Quiesced + recv strand drain 保证 push 静止，playback stop join
     // pull）。reset 清状态→Prebuffer；generation 跟踪重置（下次 pull 重新锚定
     // 新流）；resync_events_ 累计（reset 不清它）。

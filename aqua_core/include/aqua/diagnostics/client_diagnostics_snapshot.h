@@ -54,7 +54,7 @@ struct ClientDiagnosticsSnapshot {
         bool heartbeat_failed = false; // liveness 失败锁存（握手期/稳态任一超限即置位，只置一次）
         std::uint64_t heartbeat_handshake_send_attempts = 0; // 握手期 heartbeat 发送总数（建连后冻结）
         std::uint64_t heartbeat_ack_miss_events = 0; // miss tick 累计数（阈值穿越不单独计数）
-        // ---- Phase 0 网络观测（JitterEstimator 纯观察：只进诊断，不驱动 JB）----
+        // ---- 网络观测（JitterEstimator 纯观察：只进诊断，不驱动 JB）----
         double estimator_jitter_ms = 0.0; // RFC 3550 interarrival jitter（观测量 ≠ target）
         double estimator_base_delay_ms = 0.0; // 路径底噪（transit 累积最小）
         double estimator_transit_ms = 0.0; // 当前相对 transit
@@ -87,7 +87,7 @@ struct ClientDiagnosticsSnapshot {
         double packet_ms = 0.0; // 一槽的毫秒数（快照边界由 F / rate 算出）
         bool anchored = false; // 播放头已锚定
         std::uint64_t play_sequence = 0;
-        // P1.0a：到达前沿（已见最大扩展序号，含越窗拒绝）与 exact media 前沿
+        // 到达前沿（已见最大扩展序号，含越窗拒绝）与 exact media 前沿
         //（已接受 u64 包的最大 media_frame）。稳态下 media_frontier/F == frontier。
         std::uint64_t frontier = 0;
         std::uint64_t media_frontier = 0;
@@ -109,7 +109,7 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t forward_jumps = 0;
         std::uint64_t reanchor_count = 0;
         std::int32_t last_reanchor_reason = 0; // audio::PlayoutReanchorReason
-        // P0.6c：后退重锚触发源（deficit/consecutive/fraction 投递成功数）与
+        // 后退重锚触发源（deficit/consecutive/fraction 投递成功数）与
         // 压制原因（cooldown/gate；pending 另计 dropped）区分，e2e 对账用。
         std::uint64_t reanchor_deficit_posts = 0;
         std::uint64_t reanchor_consecutive_posts = 0;
@@ -122,7 +122,7 @@ struct ClientDiagnosticsSnapshot {
         double playout_age_p99_ms = 0.0;
         double playout_age_max_ms = 0.0;
         double e2e_ms = 0.0;
-        // 解码耗时（µs）：P0 判据——p99 决定解码能否留在 callback。
+        // 解码耗时（µs）：基础判据——p99 决定解码能否留在 callback。
         double decode_mean_us = 0.0;
         double decode_p99_us = 0.0;
         double decode_max_us = 0.0;
@@ -144,49 +144,49 @@ struct ClientDiagnosticsSnapshot {
         // 流重启（设备切换 / 停顿恢复）触发的重锚累计，与 reanchor_count（网络缺口 /
         // 时间戳跳变）分开计;两者都推进 epoch。epoch > reanchor_count 即由此而来。
         std::uint64_t stream_restart_reanchors = 0;
-        // 掩盖分类（P0.6）：源断档静音槽（marker 佐证，不碰解码器状态）/ 网络丢包
+        // 掩盖分类：源断档静音槽（marker 佐证，不碰解码器状态）/ 网络丢包
         // PLC/fill 槽。源断档永不抬 target，网络丢包才快攻抬 T。
         std::uint64_t conceal_source_slots = 0;
         std::uint64_t conceal_loss_slots = 0;
-        // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数（P0.3）。
+        // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数。
         std::uint64_t render_gap_events = 0;
-        // P1.1b：状态机恢复计数（与 reanchor_count 分开）。u64 恢复走 DropToTarget/Resync，
+        // 状态机恢复计数（与 reanchor_count 分开）。u64 恢复走 DropToTarget/Resync，
         // reanchor_count/reanc_src 在 u64 下趋零（push 不再投递）；drop/resync 才是 u64 恢复信号。
         std::uint64_t drop_events = 0;      // DropToTarget 次数（高水位/OOW/卡死/hold 超时）
         std::uint64_t drop_frames = 0;      // DropToTarget 累计跳过帧
         std::uint64_t resync_events = 0;    // Resync（generation/SSRC 变化）次数
-        // P0.5a：target 决策可解释性——实测到达节奏 P99（ms，<0=未建立）与运行期
+        // target 决策可解释性——实测到达节奏 P99（ms，<0=未建立）与运行期
         // target 地板（ms）。两者驱动 T，进日志才能解释 tgt 为何是该值。
         double arrival_gap_p99_ms = -1.0;
         double target_floor_ms = 0.0;
-        // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 纯 P，rate_integral/drift_floor 恒 0）。
+        // 速率环 PI/FF + 漂移地板观测（u64；u16 纯 P，rate_integral/drift_floor 恒 0）。
         double drift_ppm = 0.0;      // 源时钟漂移前馈估计（ppm；源快于设备为正，源慢为负）
         bool drift_valid = false;    // 连续无源 gap ≥60s EWMA 且样本足够（false → FF=0）
         double bl_ewma_ms = 0.0;     // 速率环滤波后水位（ms，PI 实际输入）
         double rate_integral = 0.0;  // PI 积分项（相对量；稳态 → drift_true − drift_ff）
         double drift_floor_ms = 0.0; // T 地板漂移项（ms；与几何地板取 max 后驱动 T）
-        // P1 C7 改动 5：锁死归因观测（C API 33–40 / 索引 32–39，末尾追加）。
+        // 锁死归因观测（C API 33–40 / 索引 32–39，末尾追加）。
         std::uint32_t playout_state = 0;        // audio::PlayoutState 0–6
-        std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0，N3）
+        std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0）
         std::int64_t arrival_ahead_slots = 0;   // §V5：ah=A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）
         std::uint32_t consecutive_oow = 0;      // 连续越窗瞬时值
-        std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom / u16 cap−2，N1；2ms 下 45/53）
-        std::uint32_t target_headroom_slots = 0; // headroom（u64 由 target_headroom_ms=20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2，N1 同守卫派生）
-        std::uint64_t forward_reanchors = 0;    // F2 前向重锚计数（文本键 freanc，区别于 fwd）
-        std::uint32_t last_drop_reason = 0;     // audio::DropReason（§5 C1）
-        // P2pre-3 observe-only：播放侧反馈快照（update_target 记录，不进 T）。
+        std::uint32_t max_target_slots = 0;     // T_max（u64 cap−headroom / u16 cap−2，2ms 下 45/53）
+        std::uint32_t target_headroom_slots = 0; // headroom（u64 由 target_headroom_ms=20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2，同守卫派生）
+        std::uint64_t forward_reanchors = 0;    // 前向重锚计数（文本键 freanc，区别于 fwd）
+        std::uint32_t last_drop_reason = 0;     // audio::DropReason（§5）
+        // observe-only：播放侧反馈快照（update_target 记录，不进 T）。
         // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复。
         std::uint64_t obs_rate_saturated = 0;   // 速率环饱和累计（stage 递增时发布）
         std::int64_t obs_late_deficit = 0;      // late deficit 快照（push strand 喂入）
     } playout;
 
-    // ---- P1.0b 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----
+    // ---- 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----
     struct SourceClock {
         bool valid = false;
         std::uint64_t generation = 0;
         std::uint64_t frontier_media = 0; // 已见最大媒体序号（槽量化）
         std::uint64_t exact_source_media = 0; // ext_ts−base（采样帧精确）
-        std::uint64_t playhead_media = 0; // play_sequence×F（P1.0b 槽量化）
+        std::uint64_t playhead_media = 0; // play_sequence×F（槽量化）
         std::int32_t gap_cause = 0; // 0 Unknown 1 Source 2 Network
         bool source_silence = false;
         std::uint64_t marker_media = 0;
@@ -296,10 +296,10 @@ struct ClientDiagnosticsSnapshot {
         std::uint64_t estimator_missing_packets = 0; // estimator 累计缺失包数
         std::uint64_t estimator_timeline_gap_events = 0; // 源虚拟跳变事件数（非网络丢包）
         std::uint64_t estimator_timeline_gap_packets = 0; // 源虚拟跳变累计跳过槽数
-        // 时钟 marker 佐证（P3 并列观测）：marker 与成比例启发式的一致率。
+        // 时钟 marker 佐证（并列观测）：marker 与成比例启发式的一致率。
         std::uint64_t markers_received = 0; // 收到的时钟 marker 总数（UdpClient）
         std::uint64_t estimator_markers_noted = 0; // estimator 收到的 marker 总数
-        // P4b 纯 marker 权威（source_skip=有 marker）;下列为与影子启发式的 A/B 对照。
+        // marker 权威（source_skip=有 marker）;下列为与影子启发式的 A/B 对照。
         std::uint64_t estimator_marker_confirmed_skips = 0; // marker 判跳变且影子启发式同意
         std::uint64_t estimator_marker_heuristic_only_skips = 0; // 无 marker 判丢包但启发式会判跳变（marker 丢失信号）
         std::uint64_t estimator_marker_only_skips = 0; // marker 判跳变但启发式漏判（非成比例）
@@ -312,7 +312,7 @@ struct ClientDiagnosticsSnapshot {
         // aqua_connect_result_t 里，不在诊断快照里——"我到底在跟谁说话"这个问题
         // 在诊断侧无从回答。空 = 尚未学到（还没收到过对端回包）。
         std::string learned_peer_endpoint; // "ip:port"
-        // ---- P2 A1 六分类丢包分账（末尾追加；C API/JNI/Kotlin/GUI 同步后置 WP）----
+        // ---- 到达丢包六分类分账（末尾追加；C API/JNI/Kotlin/GUI 后续同步）----
         // estimator 的 loss_gap 总账按 diff 拆三账（和 = loss_gap_events）：
         // pure（|diff|≤2ms）/ early（diff<−2ms）/ delay（2ms<diff≤stall 阈值）。
         // delay 进 tail/J 不进 arrival（控制相关净增量）；pure/early 全排除。
@@ -330,12 +330,12 @@ struct ClientDiagnosticsSnapshot {
         std::uint32_t frame_count = 0; // 每包采样帧数 F（槽→ms 换算的另一个输入）
     } remote;
 
-    // ---- lead 趋势（S3）：回答"水位为什么在慢慢变" ----
+    // ---- lead 趋势：回答"水位为什么在慢慢变" ----
     // 瞬时 lead 每拍都在抖；斜率才区分得开"时钟漂移"（单向、分钟级）、
-    // "网络丢包"（伴随 underrun）与"源暂停"（S6 之后不再产生 underrun）。
+    // "网络丢包"（伴随 underrun）与"源暂停"（源暂停路径不再产生 underrun）。
     LeadTrend::Stats lead_trend;
 
-    // ---- 延迟账本（P4）----
+    // ---- 延迟账本----
     // 到达 → 解码 → 存店等待 → 端点缓冲 → 出声。各段互不重叠，总和应与 e2e 对上；
     // `unaccounted` 就是"有环节没记账"的量化值，应当接近 0。
     LatencyLedger ledger;

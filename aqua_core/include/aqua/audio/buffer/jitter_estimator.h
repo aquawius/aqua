@@ -15,7 +15,7 @@
 //
 // 输入是观测三元组（u64 媒体帧序号 + RTP timestamp + 到达时钟），不依赖播放窗口
 // 内部状态：timestamp 跳变/非单调、丢包、乱序在这里只记统计，不产生播放动作。
-// P1.0a：序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
+// 序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
 // 重扩展——wrap/大 gap 下不再选错方向。
 
 #include "aqua/audio/buffer/buffer_config.h"
@@ -28,7 +28,7 @@ namespace aqua::audio {
 
 // 滑动观测窗：[max_ext - (W-1), max_ext] 内见过的 seq 标记位。
 // duplicate = 窗内已见；reordered = 窗内未见但落后 max（乱但可能有用）；
-// late = 落后窗口之外（Phase 0 只计数，是否利用由 Phase 0/1 数据决定）。
+// late = 落后窗口之外（当前只计数，是否利用由实测数据决定）。
 // 窗宽 W 见 config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS（buffer_config.h）。
 
 struct JitterEstimates {
@@ -46,19 +46,19 @@ struct JitterEstimates {
         // 干净链路上 transit 恒 0，哨兵每包都成立（见 base_set_ 注释）。
     double arrival_interval_ms = 0.0; // 相邻包到达间隔（诊断用）
     // 到达间隔的滑动窗口 P99（ms，排除源断档/stall/纯丢包）：发送/采集节奏的实测上界，
-    // 供 target 的 block 项用实测替代写死的 10ms（P0.4）。<0 = 样本不足。
+    // 供 target 的 block 项用实测替代写死的 10ms。<0 = 样本不足。
     double arrival_gap_p99_ms = -1.0;
     std::uint64_t packets = 0; // 观测包总数（含 duplicate，不含 SSRC 切换前的旧流）
     std::uint64_t duplicates = 0; // 窗内已见 seq 重复到达
     std::uint64_t reordered = 0; // 落后 max 但在窗内（乱序到达）
-    std::uint64_t late = 0; // 落后窗口之外（太晚，Phase 0 只计数不利用）
+    std::uint64_t late = 0; // 落后窗口之外（太晚，当前只计数不利用）
     std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与 JB 缺口统计口径独立）
     std::uint64_t missing_packets = 0; // 缺口累计缺失包数
     // 丢包 burst 总数（seq 缺口 + 无 marker + 超出发送时间轴 ≤ 阈值）。与
     // gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含 loss+delay）。
-    // P2 A1 起为 pure+early+delay 三账之**和**（口径与 P2pre 逐位等价），
+    // 当前为 pure+early+delay 三账之**和**（口径与早先的三分类逐位等价），
     // 分账见末尾 loss_pure_*/loss_early_*/loss_delay_*。
-    // P2 A2 S10：承诺延迟至回填窗（max(50ms,3×ptime)）——窗内回填的瞬态乱序
+    // 承诺延迟至回填窗（max(50ms,3×ptime)）——窗内回填的瞬态乱序
     // **不计** loss_gap（gap_events 仍立即全量计）；超窗未回填才按 unfilled 承诺。
     // 故本计数只反映**已承诺**的真丢包，estimates() 快照可能滞后真实缺口至多一窗。
     std::uint64_t loss_gap_events = 0; // 丢包 burst 事件总数（pure+early+delay）
@@ -69,15 +69,15 @@ struct JitterEstimates {
     // 低丢包链路上把这类成比例跳变归源跳变是正确取舍。
     std::uint64_t timeline_gap_events = 0; // 源跳变事件数
     std::uint64_t timeline_gap_packets = 0; // 源跳变累计跳过槽数
-    // ---- 时钟 marker 佐证（P3 仅观测，不改分类;P4 才据此切换判别）----
+    // ---- 时钟 marker 佐证（仅观测，不改分类;后续才据此切换判别）----
     // marker 在源跳变恢复前 flush 上线，故"跳变前是否刚收到 marker"是跳变的显式证据。
     // 下面三个计数把成比例启发式与 marker 证据并列，供两机实测对比一致率：
     std::uint64_t markers_noted = 0; // estimator 收到的 marker 总数
-    // P4b 纯 marker 权威：source_skip = 有 marker 佐证。下列为与影子成比例启发式的 A/B 对照。
+    // marker 权威：source_skip = 有 marker 佐证。下列为与影子成比例启发式的 A/B 对照。
     std::uint64_t marker_confirmed_skips = 0; // marker 判源跳变 且 影子启发式同意（成比例）
     std::uint64_t marker_heuristic_only_skips = 0; // 无 marker（判丢包）但影子启发式会判跳变（marker 丢失回归信号）
     std::uint64_t marker_only_skips = 0; // marker 判源跳变 但 影子启发式漏判（非成比例/亚包跳变）
-    // stall（网络延迟断流，P2pre-1 三分类之一）：超出发送时间轴的量
+    // stall（网络延迟断流，三分类之一）：超出发送时间轴的量
     // excess = 到达间隔 − 发送间隔 **严格**超过 stall 阈值。纯丢包 burst（diff≈0）
     // 归 loss_gap 不在此列；源跳变/源暂停归 timeline_gap。这类事件不进 RFC3550 J
     // （见 jitter_estimator.cpp），只在这里计数。
@@ -86,7 +86,7 @@ struct JitterEstimates {
     double last_stall_excess_ms = 0.0; // 最近一次 stall 超出发送时间轴的量（诊断）
     // 近期最坏网络断流的衰减最大值（NetEq 式 peak detection）：每次 stall
     // 刷新为 max(峰值, 本次 excess)——buffer 须独自挺过的是超出发送时间轴的
-    // 净延迟（P2pre-1 I4，不再取 RAW 间隔；纯丢包的大间隔不进这里）。无 stall
+    // 净延迟（三分类，不再取 RAW 间隔；纯丢包的大间隔不进这里）。无 stall
     // 时线性衰减（速率见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。
     // 播放策略用它把 target 抬到能挺过近期最坏间隙的水位——被 stall 门剔除出 J
     // 的尾部由这项补回。
@@ -101,8 +101,8 @@ struct JitterEstimates {
     // tail<0 取抖动项 0 落地板。**0.0 是合法测量值**（干净链路 P99 就是 0），不能当哨兵。
     double tail_p99_ms = -1.0; // 窗内单包偏差的 P99（ms）；<0 = 无尾部观测
     std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = JB_TAIL_WINDOW_PACKETS）
-    // ---- P2 A1 六分类丢包分账（末尾追加，保 ABI；design/p2_control_design.md §3.1/§9）----
-    // loss_gap_* 保留为**总数**（口径与 P2pre 逐位等价：seq_gap>1 && !source_skip
+    // ---- 到达丢包六分类分账（末尾追加，保 ABI；design/p2_control_design.md §3.1/§9）----
+    // loss_gap_* 保留为**总数**（口径与早先的三分类逐位等价：seq_gap>1 && !source_skip
     // && !excess_gap）。下面三组把它按 diff = arrival_interval − sender_ms 分账
     // （容差 config::JB_LOSS_TOL_MS，ptime 独立）：pure（|diff|≤tol）/ early
     // （diff<−tol）/ delay（tol<diff≤stall_threshold 且非 stall）。三者互斥，
@@ -116,13 +116,13 @@ struct JitterEstimates {
     std::uint64_t loss_delay_packets = 0; // 亚阈延迟丢包累计缺失包数
 };
 
-// P2 A2 S10 deferred loss commitment (design/p2_control_design.md §3.2).
+// Deferred loss commitment (design/p2_control_design.md §3.2).
 // A transient seq gap (forward packet, seq_gap>1, no marker, is_loss_gap) is
 // NOT counted as loss immediately. It is held here until either every missing
 // seq backfills (-> reorder, no loss) or the time window expires with unfilled
 // slots (-> real loss, committed for the unfilled count only). The loss class
-// is decided at the gap-observation beat using the unchanged A1 predicates and
-// carried through to commitment, so the three sub-accounts stay mutually
+// is decided at the gap-observation beat using the same classification predicates
+// and carried through to commitment, so the three sub-accounts stay mutually
 // exclusive and sum to the loss_gap total. gap_events_/missing_packets_ are
 // still counted immediately (full diagnostics, §9); only loss_gap_* (and its
 // pure/early/delay split) is deferred. Stall-accompanied gaps (excess_gap,
@@ -134,7 +134,7 @@ struct PendingGap {
     std::uint64_t unfilled = 0; // still-missing count (decremented on backfill)
     std::int64_t deadline_ns = 0; // arrival_ns + effective backfill window
     // 0=pure, 1=early, 2=delay, 3=unclassified (stall detection off: total only,
-    // mirrors A1 where the sub-accounts do not cover the total when threshold<=0).
+    // mirrors the total-only case where sub-accounts do not cover it when threshold<=0).
     std::uint8_t loss_class = 0;
 };
 
@@ -143,7 +143,7 @@ public:
     // timestamp_rate_hz = RTP timestamp 时钟（即 sample_rate）；
     // frames_per_packet = 每包媒体帧数（决定包周期，用于 stall 判定）。
     // stall_threshold_packet_periods：超出发送时间轴的量（到达间隔 − 发送间隔）
-    // 超过这么多**个包周期**即判为 stall（网络延迟断流）并从 J 中剔除（P2pre-1
+    // 超过这么多**个包周期**即判为 stall（网络延迟断流）并从 J 中剔除（三分类判据；
     // 三分类；纯丢包 diff≈0 归 loss_gap，不触发）。默认值与取值理由见
     // config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（buffer_config.h）。
     // **≤ 0 = 关闭 stall 检测**（每个间隔都进 J，回到裸 RFC 3550）——这是验证
@@ -174,7 +174,7 @@ public:
 
     // 记录一个时钟 marker（与 observe 同 strand 调用）。marker 携带源媒体时钟位置，
     // 在源跳变恢复前 flush 上线。这里只置"自上一音频包以来见过 marker"标志，供
-    // observe 在做 seq 缺口分类时并列佐证（P3 仅观测，不改分类）。
+    // observe 在做 seq 缺口分类时并列佐证（仅观测，不改分类）。
     void note_marker(std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) noexcept;
 
     // 跨线程读快照（supervision/诊断线程）；原子 relaxed 读，不保证多字段一致。
@@ -187,7 +187,7 @@ private:
     const double timestamp_rate_hz_;
     const std::uint32_t frames_per_packet_ = 0; // 每包媒体帧数 F（源跳变成比例判定用）
     const double packet_ms_ = 0.0; // 一个包的媒体时长（ms），stall/台阶阈值的时间基
-    // S10 effective backfill window (ns) = max(JB_REORDER_BACKFILL_MS, 3*packet_ms).
+    // Reorder-backfill window (ns) = max(JB_REORDER_BACKFILL_MS, 3*packet_ms).
     // Time quantity, ptime-decoupled floor; see buffer_config.h. Accounting only.
     const std::int64_t reorder_backfill_ns_ = 0;
     const double stall_threshold_ms_ = 0.0; // = packet_ms_ × stall_threshold_packet_periods
@@ -204,7 +204,7 @@ private:
     // 自上一个 max 前进音频包以来是否见过 marker（strand 封闭）。note_marker 置位，
     // observe 在处理 max 前进包时取走并清零——跳变恢复音频恰好消费它，正常包把它清掉。
     bool marker_pending_ = false;
-    // ---- S10 pending-gap queue (strand-confined, zero allocation, bounded) ----
+    // ---- 待承诺缺口队列 (strand-confined, zero allocation, bounded) ----
     // Fixed ring instead of std::deque to honor the component's no-dynamic-
     // allocation / O(1)-per-packet contract. Capacity is a STORAGE bound (like
     // window_bits_' 64 packets), not the semantic window: the time window
@@ -255,13 +255,13 @@ private:
     std::uint32_t tail_head_ = 0; // 下一个写入位置
     std::uint32_t tail_count_ = 0; // 窗内有效样本数（≤ WINDOW）
     std::uint32_t tail_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
-    // 到达间隔直方图（P0.4，与尾部直方图同构）：只收非源断档/非 stall/非纯丢包的
+    // 到达间隔直方图（与尾部直方图同构）：只收非源断档/非 stall/非纯丢包的
     // 按序到达间隔，P99 作为发送节奏上界（block 项）。strand 封闭，对外经原子发布。
     std::uint32_t arrival_ring_[config::JB_TAIL_WINDOW_PACKETS] = { };
     std::uint32_t arrival_head_ = 0;
     std::uint32_t arrival_count_ = 0;
     std::uint32_t arrival_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
-    // 控制面日志的里程碑计数（#3：J 从 0 到收敛的 1/16/64/256 样本）。
+    // 控制面日志的里程碑计数（J 从 0 到收敛的 1/16/64/256 样本）。
     // 仅 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 开启时递增，缺省构建下恒为 0。
     std::uint64_t jitter_sample_count_ = 0;
     // 台阶日志节流状态（strand 封闭）：首次即时，之后每秒最多一行，行内给增量。
@@ -300,7 +300,7 @@ private:
     std::atomic<double> last_stall_gap_ms_ { 0.0 };
     std::atomic<double> last_stall_excess_ms_ { 0.0 };
     std::atomic<double> stall_peak_ms_out_ { 0.0 };
-    // P2 A1 六分类丢包分账（末尾追加，保 ABI；strand 内自增，relaxed 范式同上）。
+    // 到达丢包六分类分账（末尾追加，保 ABI；strand 内自增，relaxed 范式同上）。
     std::atomic<std::uint64_t> loss_pure_events_ { 0 };
     std::atomic<std::uint64_t> loss_pure_packets_ { 0 };
     std::atomic<std::uint64_t> loss_early_events_ { 0 };

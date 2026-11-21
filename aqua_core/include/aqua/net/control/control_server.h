@@ -3,7 +3,7 @@
 
 // 控制面服务端（TCP，自有协议；见 control_protocol.h）。
 //
-// 逐族监听（D7/D8）：每个启用的族一条 acceptor，v6 侧 socket 保持 v6_only。
+// 逐族监听：每个启用的族一条 acceptor，v6 侧 socket 保持 v6_only。
 // 因此**连接来自哪条 acceptor，peer 的族就是确定的**——不需要解析对端地址，
 // 也不会出现 ::ffff: 或"族未定"。
 //
@@ -55,7 +55,7 @@ enum class ControlError {
 
 // 服务端在一次运行内固定的会话参数 + 监听计划。
 struct ControlServerConfig {
-    // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**（D8）。
+    // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**。
     //   ""         不监听该族（= 该族两条面都关闭）
     //   "0.0.0.0"  所有 IPv4 接口
     //   "::"       所有 IPv6 接口（socket 内部强制 v6_only）
@@ -63,11 +63,11 @@ struct ControlServerConfig {
     std::string ipv6;
     // 控制面端口；0 = 内核分配（测试用）。两族共用同一个端口。
     std::uint16_t tcp_port = 0;
-    // 握手下发的数据面端口（D9：不再下发数据面地址）。0 = 配置非法。
+    // 握手下发的数据面端口（不再下发数据面地址）。0 = 配置非法。
     std::uint16_t udp_port = 0;
     // 本次运行的会话 profile（格式 / codec / F / filler）。所有连接共享它。
     session::StreamProfile profile;
-    // 按客户端编码的流表（V4 P3）。nullptr = 不做协商，沿用"服务端定格式"的旧路径
+    // 按客户端编码的流表。nullptr = 不做协商，沿用"服务端定格式"的旧路径
     // （测试与单流部署走这条）。非空时 Connect 会走 negotiate() 并在应答里回传
     // stream_id / ssrc / 实际打包时长；客户端请求不合适时返回结构化拒绝。
     // 生命周期由 ServerRuntime 持有，必须比 ControlServer 长。
