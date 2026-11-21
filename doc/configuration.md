@@ -1,0 +1,526 @@
+# Aqua 配置
+
+本文是**默认值、上限与固定值的唯一速查表**。每一项都给出定义位置；其他文档只引用
+本表，不复制第二份数值。行为以当前代码为准，设计稿与旧文档只用于解释取舍。
+
+约定：
+
+- **默认值**指编译进二进制的值；CLI / C API 可以覆盖。
+- `F` = 每个音频包承载的采样帧数（`frame_count`），也是播放窗口一槽的帧数。
+- `packet_ms = 1000 × F / sample_rate`；同一个“槽”在不同 codec/ptime 下不是同一个
+  毫秒数，所以容量/下限的权威输入是**毫秒**，槽只在构造期换算。
+- 三层单位：控制/媒体精确量用**帧**（u64），策略时间常数用**毫秒**，存储/窗口索引
+  用**槽**。不要把毫秒存成控制状态，也不要把槽写进跨 ptime 的策略公式。
+
+## 1. 会话几何与音频格式
+
+### 1.1 会话格式
+
+一个会话只有一套 PCM 格式（编码/声道/采样率），在 `start()` 前解析一次，会话内
+不可变。服务端只维护一个 `effective_format_` 与一个 `AudioBlockRing`。
+
+| 项 | 默认 / 限制 | 定义位置 |
+|---|---|---|
+| 会话 codec | `pcm`（server 默认；也是未表态客户端的默认） | `aqua_app/cli/cli_parser/cli_parser_server.cpp`、`runtime/server_runtime.h` |
+| PCM 编码 | `s16` / `s24` / `s32` / `f32` / `u8` | `aqua_core/include/aqua/audio/audio_format.h` |
+| 最大声道 | 64 | `audio_format.h` `AUDIO_FORMAT_MAX_CHANNELS` |
+| 最大采样率 | 768000 Hz | `audio_format.h` `AUDIO_FORMAT_MAX_SAMPLE_RATE` |
+| 最小显式 F | 16 帧 | `aqua_core/include/aqua/net/udp/udp_config.h` `MIN_FRAMES_PER_SLOT` |
+| 单帧 payload 上限 | 8192 字节（分片前） | `udp_config.h` `UDP_AUDIO_MAX_FRAME_BYTES` |
+| 单 datagram payload 上限 | 1400 字节 | `udp_config.h` `UDP_AUDIO_PAYLOAD_BYTES` |
+| 包时长下限 | 0.5 ms | `udp_config.h` `UDP_AUDIO_MIN_PACKET_MS` |
+| CLI 包时长上限 | 100 ms（0 = 未指定） | `cli_parser_server.cpp` / `cli_parser_client.cpp` |
+
+### 1.2 codec 与打包时长
+
+F 的决策优先级：**显式 `--audio-packet-frames` > 显式 `--packet-duration-ms` >
+codec 产品默认**。两个显式参数互斥。F 由 `sample_rate × duration` 向下取整，
+实际时长以握手回传的 `packet_us` 为准（例如 44.1kHz 的 2ms 落在 88 帧 =
+1.995ms）。
+
+| codec | 默认时长 | 允许的打包时长 | 采样率/声道 | 编码 | 其他约束 |
+|---|---:|---|---|---|---|
+| PCM | 2.0 ms | 任意 >0 且满足 F≥16、帧≤8192B、包时长≥0.5ms | 与会话一致；1..64 声道、1..768000Hz | s16/s24/s32/f32/u8 | 一帧可跨多个 datagram |
+| Opus | 5.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧） | **固定 48kHz**、1–2 声道 | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
+
+Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做
+一次流式 SRC。PCM 会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读
+不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI 允许端点混音由系统转换，
+AAudio 要求完全一致，否则 `FormatUnsupported`）。
+
+Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
+
+| 项 | 值 |
+|---|---|
+| 默认码率 | 64 kbps（`kDefaultOpusBitrateKbps`） |
+| 服务端接受码率 | 6..512 kbps（`ServerCapabilities::opus_min_kbps` / `opus_max_kbps`） |
+| complexity | 5 |
+| DTX / INBAND_FEC | 0 / 0 |
+| signal | music |
+| 编码 payload 缓冲上限 | 4096 字节（内部，`kMaxOpusPayloadBytes`） |
+
+### 1.3 会话内多流
+
+一条流 = 一组 `(codec, packet_us, sample_rate, channels, encoding, opus_bitrate)`。
+配置完全相同的客户端共享一条流（一个编码器、一份 datagram、一个 SSRC）。
+
+- 会话的**采样率/声道/位深**是所有流的上限；第二条流不能改这三项。
+- 第二条流**可以**改 codec 与打包时长：块环按流自己的 `StreamPacketizer` 切帧，
+  所以 PCM 2ms 会话可以同时开 Opus 5ms 流（反之亦然，前提是 Opus 菜单合法）。
+- 不做“已切好帧的二次重打包”；这是“一个采集帧不能按客户端重新分帧”的结构边界。
+- 流表上限默认 8 条（`ServerCapabilities::max_streams`）；达到上限返回
+  `stream_limit_reached`。
+
+## 2. 网络、会话与协议默认值
+
+### 2.1 TCP/UDP 与绑定
+
+| 常量 / 项 | 值 | 定义位置 |
+|---|---|---|
+| 控制面 TCP 端口 | 50051 | `aqua_core/include/aqua/net/control/control_config.h` `DEFAULT_TCP_PORT` |
+| 数据面 UDP 端口 | 50051 | `udp_config.h` `DEFAULT_UDP_PORT` |
+| 默认 IPv4 绑定 | `0.0.0.0` | `runtime/runtime_config.h` `DEFAULT_UDP_IPV4` |
+| 默认 IPv6 绑定 | `::` | `runtime_config.h` `DEFAULT_UDP_IPV6` |
+| 默认 client 名 | `aqua-client` | `control_config.h` `DEFAULT_CLIENT_NAME` |
+| 最大 client 名 | 128 字节 | `control_config.h` `CONTROL_MAX_CLIENT_NAME_BYTES` |
+| UDP 接收缓冲 | 64 KiB（SO_RCVBUF） | `udp_config.h` `UDP_RECV_BUFFER_BYTES` |
+| UDP 发送缓冲 | 64 KiB（SO_SNDBUF） | `udp_config.h` `UDP_SEND_BUFFER_BYTES` |
+| 每目标发送 lane 上限 | 64 datagram（2 的幂） | `udp_config.h` `UDP_MAX_QUEUED_DATAGRAMS` |
+| 收包错误退避阈值 | 连续 8 次 | `udp_config.h` `UDP_RX_BACKOFF_THRESHOLD` |
+| 收包退避起步 / 上限 | 5ms / 250ms | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS` |
+
+两族各一条 socket，共用同一端口；v6 socket 保持 `v6_only`，永不出现 `::ffff:`。
+`--ipv4 none` / `--ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。
+数据面没有地址通告：客户端用控制连接的对端地址作为 UDP 目标，端口由 `ConnectAck`
+下发；`--udp-force-port` 只覆盖端口。
+
+### 2.2 会话存活
+
+| 常量 | 值 | 定义位置 / 说明 |
+|---|---:|---|
+| `SESSION_TIMEOUT` | 5000 ms | `udp_config.h`；reaper 判定门限，只看控制面 Keepalive 刷新的 `last_seen` |
+| `SESSION_REAP_INTERVAL` | 200 ms | `udp_config.h`；扫描周期 |
+| `HEARTBEAT_HANDSHAKE_INTERVAL` | 1000 ms | `udp_config.h`；association 建立前 |
+| `HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD` | 3 | `udp_config.h`；握手期连续 3 周期无 ACK 判失败 |
+| `HEARTBEAT_INTERVAL` | 1000 ms | `udp_config.h`；association 建立后 |
+| `HEARTBEAT_ACK_MISS_THRESHOLD` | 5 | `udp_config.h`；稳态连续 5 周期无 ACK 判路径死亡 |
+| `CONTROL_IO_TIMEOUT` | 2000 ms | `control_config.h`；connect/disconnect/keepalive 同步 IO 超时 |
+| `CONTROL_KEEPALIVE_INTERVAL` | 1000 ms | `control_config.h`；控制面探活节奏 |
+| `CONTROL_KEEPALIVE_MISS_THRESHOLD` | 5（**未被使用**） | `control_config.h`；实际判死阈值见 §10.1 |
+
+存活分层：TCP Keepalive 管 session/控制面存活；UDP heartbeat 管 association 建立
+与 NAT/endpoint 续命。两者独立，互不替代。
+
+### 2.3 控制协议固定值
+
+| 项 | 值 | 定义位置 |
+|---|---|---|
+| magic | `0x4151`（`'A''Q'`） | `aqua_core/include/aqua/net/control/control_protocol.h` |
+| 版本 | 3 | `control_protocol.h` `kProtocolVersion` |
+| 帧头 | 8 字节（magic u16 + version u8 + type u8 + body_len u32） | 同上 |
+| body 上限 | 4096 字节 | `kMaxBodyBytes` |
+| client 名上限 | 128 字节 | `kMaxClientNameBytes` |
+| 地址字符串上限 | 64 字节 | `kMaxAddressBytes` |
+| 错误 detail 上限 | 256 字节 | `kMaxDetailBytes` |
+| 候选流上限 | 4 | `kMaxStreamCandidates` |
+| `server_can` 条目上限 | 4 × 96 字节 | `kMaxServerCanEntries` / `kMaxCapabilityEntryBytes` |
+| 消息类型 | Connect 1、ConnectAck 2、Disconnect 3、DisconnectAck 4、Keepalive 5、KeepaliveAck 6、Error 7 | `MessageType` |
+| 已退休类型 | MediaSubscribe 8、MediaReady 9、Media 10（永不重用） | 同上 |
+| 连接模型 | 一 TCP 连接一客户端；请求/响应严格交替；不支持服务端主动推送 | 同上 |
+
+### 2.4 UDP 音频 wire 固定值
+
+| 项 | 值 | 定义位置 |
+|---|---|---|
+| RTP 头 | 12 字节，大端 | `aqua_core/include/aqua/net/udp/network_frame.h` |
+| 分片头 | 2 字节（frag_index + frag_count），恒存在 | `network_frame.h` |
+| Audio header 合计 | 14 字节 | `kAudioHeaderBytes` |
+| PT | 96 = PCM-LE、97 = Opus、98 = 时钟 marker（零负载） | `network_frame.h` |
+| marker 语义 | 不占内容 seq、不进 PacketStore、不喂内容缺口统计 | 同上 |
+| sequence | u16，接收端按 RFC 3550 展开成 u64；每个内容 datagram 严格 +1 | 同上 |
+| timestamp | u32，媒体时钟；同一帧的各分片共享 | 同上 |
+| SSRC | u32，每 run/每流随机，非零 | 同上 |
+| M 位 | 恒 0；置位即非法 | 同上 |
+| Heartbeat / HeartbeatAck | 5 字节，小端（type u8 + session_id u32） | 同上 |
+| 单 datagram 协议上界 | 12 + 2 + 1400 = 1414 字节 | `udp_config.h` `UDP_MAX_DATAGRAM_BYTES` |
+| 路径 MTU 不变量 | audio header + 1400 + UDP 8 + IPv6 40 ≤ 1500 | `network_frame.h` static_assert |
+
+## 3. 发送路径、队列与节奏
+
+| 常量 / 项 | 值 | 定义位置 / 说明 |
+|---|---:|---|
+| 共享 PCM 块环容量 | 9600 帧（≈200ms@48k） | `runtime_config.h` `BLOCK_RING_CAPACITY_FRAMES` |
+| 每流编码帧队列 | 32 槽 | `runtime_config.h` `ENCODED_FRAME_QUEUE_CAPACITY_SLOTS` |
+| 发送追赶上限 | 一次唤醒最多 5 帧 | `runtime_config.h` `DISPATCH_MAX_CATCHUP_BURST` |
+| 发送空转睡眠 | 1 ms | `runtime_config.h` `DISPATCH_IDLE_SLEEP` |
+| 时钟 marker 节流 | 100 ms | `runtime_config.h` `CLOCK_MARKER_THROTTLE` |
+| 块环跳变历史 | 1024 条（seqlock 定长环） | `audio/queue/audio_block_ring.h` `kMaxSkipHistory` |
+
+溢出策略（不是“调大就更稳”）：
+
+- 块环写满覆盖最旧 PCM；落后超过容量的读者 `read()` 返回 0，由切分器重对齐并计
+  resync。环是“已写入但未被各流取走”的积压窗口，稳态近空。
+- 编码帧队列满丢**最新**帧；队列只装预编码帧，深度不引入稳态延迟。
+- 每个目标 endpoint 一条发送 lane：外部生产者入队满时 drop-newest；strand 本地
+  入队满时 drop-oldest；in-flight 不受影响。慢客户端不影响其他客户端。
+- 发送线程晚醒时最多补发 5 帧恢复相位；超过上限才钉回相位并计 `phase_resets`。
+
+## 4. 播放窗口数值
+
+### 4.1 容量、起步与结构边界
+
+| 常量 / 项 | 值 | 定义位置 / 说明 |
+|---|---:|---|
+| 容量默认 | 110 ms | `audio/buffer/buffer_config.h` `JB_DEFAULT_CAPACITY_MS` |
+| 容量槽下限 / 上限 | 4 / 512 | `buffer_config.h` `JB_MIN_CAPACITY_SLOTS` / `JB_MAX_CAPACITY_SLOTS` |
+| target 起步下限默认 | 11 ms | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS` |
+| 固定模式起步 target | 4 槽 | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS` |
+| 起步 target 结构上限 | `capacity × 2/3` | `buffer_config.h` `JB_ADAPTIVE_TARGET_CAPACITY_RATIO` |
+| target 评估周期 | 5 s | `buffer_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
+| 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
+
+- 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
+  否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
+- 起步 target = `max(min_target_slots, 几何地板 + 1)`，再钳到
+  `[1, floor(capacity × 2/3)]`；固定模式取 4 槽。
+- `--jb-min-target-ms` 只抬高**起步** target；运行期地板由几何地板与漂移地板合成，
+  不是持续生效的硬下限。
+
+### 4.2 几何地板、T_max、headroom
+
+```text
+geometric_slots = ceil((callback_frames + capture_block) / F)
+                  + (packet_ms >= 9ms ? 1 : 0)
+construct_floor = min(geometric_slots, capacity - 1)
+T_max_slots     = max(1, capacity - ceil(20ms / packet_ms))   // u64
+T_max_slots_u16 = capacity - 2                                // u16 冻结
+```
+
+| 项 | 值 / 口径 | 定义位置 |
+|---|---|---|
+| headroom | 20 ms（时间量） | `audio/playback/playout_policy.h` `target_headroom_ms` |
+| T_max | `capacity − headroom_slots`；2ms 槽下 55−10=45 槽（90ms） | `playout_controller.h` `max_target_slots()` |
+| u16 headroom | 恒 2 槽 | `playout_controller.h` `target_headroom_slots()` |
+| callback 权威输入 | 实际 callback 帧数；未建立时用引擎周期/名义 10ms | `runtime/client_runtime.cpp` `sync_geometric_floor()` |
+| capture_block | 实测到达间隔 P99 折帧；未建立时 10ms | 同上、`playout_policy.h` `capture_block_ms` |
+| 粗槽 | `packet_ms ≥ 9ms` 时 +1 槽 | `playout_policy.h` `geometric_floor_slots()` |
+| 构造期夹取 | `capacity − 1` | `client_runtime.cpp` |
+
+T_max 是**安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都
+必须先被 T_max 夹住；地板若超过 T_max 也要先钳到 T_max，不能让 clamp 反转。
+
+### 4.3 target 公式与漂移地板
+
+```text
+jitter_ms = max(tail_p99_ms, min(stall_peak_ms, stall_cap_ms))
+block_ms  = max(measured_arrival_gap_p99_ms 或 10ms, pull_interval_ewma_ms)
+target_ms = clamp(jitter_ms + block_ms + packet_ms, floor_ms, T_max_ms)
+desired   = max(1, ceil(target_ms / packet_ms))
+floor_ms  = min(max(geometric_floor_ms, drift_floor_ms), T_max_ms)
+
+drift_floor_ms = drift_used × drift_floor_tc_ms + packet_ms + measured_block_ms
+                 + drift_floor_margin_ms
+drift_used     = 收敛档 ? drift_ff_error_bound
+                         : max(|drift_ppm| × 1e-6, drift_cold_bound)
+```
+
+| 常量 | 值 | 定义位置 |
+|---|---:|---|
+| `stall_cap_ms` | 44 ms | `playout_policy.h` |
+| `capture_block_ms` | 10 ms | `playout_policy.h` |
+| `target_floor_ms` 初始种子 | 0（= 公式下限 block+packet） | `playout_policy.h` |
+| `drift_floor_tc_ms` | 10000 ms | `playout_policy.h` |
+| `drift_ff_error_bound` | 0.0004（400ppm） | `playout_policy.h` |
+| `drift_cold_bound` | 0.0004（400ppm） | `playout_policy.h` |
+| `drift_floor_margin_ms` | 2 ms | `playout_policy.h` |
+| `max_rise_rate_ms_per_s` | 5 ms/s | `playout_policy.h` |
+| `max_fall_step_ms` | 20 ms/评估 | `playout_policy.h` |
+| `target_reserve_decay_ms` | 30000 ms | `playout_policy.h` |
+
+- 快攻（rise）：每次评估步长 `min(gap, 5ms/s × 5s)`，即最多 25ms，**按帧精确累加**；
+  上界钳到 `max_target_slots`。loss **绝不驱动** rise。
+- 快降（fall）：只有 clean 窗才降。地板驱动时每评估最多 20ms（理论上限 4ms/s，
+  不是实际回落率）；抖动驱动保留 6 票/30s、每次 −1 槽的慢放。实际 clean 回落由
+  reserve 衰减限速，约 25s（从 clean 窗起点计）。
+- reserve：rise 买到的、高于当时地板的 cushion（帧）。clean 窗内线性衰减到 0；
+  `reserve_evals = round(30000 / 5000) = 6`。`reserve_frames = base × (6−clean_votes)/6`。
+- clean 窗 = `loss_clean && stall_clean && state_clean`：无新 loss_gap、`stall_peak≤0`、
+  上一拍不是 `Starved`。非 clean 不降，票清零，reserve 保持。
+- 漂移地板只在 u64 路径存在；u16 冻结路径 `drift_floor_ms ≡ 0`，也没有 reserve。
+
+### 4.4 掩盖、重锚与速率
+
+| 项 | 值 | 定义位置 / 说明 |
+|---|---:|---|
+| Opus PLC 上限 | 50 ms | `playout_policy.h` `max_plc_ms`；超过转静音 |
+| PCM 填补上限 | 50 ms | `playout_policy.h` `pcm_fill_ms`；0 = 关闭 |
+| PCM 接缝淡化 | 1.33 ms | `playout_policy.h` `pcm_fade_ms` |
+| 连续越窗判重锚 | 3 次 | `playout_policy.h` `reanchor_after_rejects` |
+| 重锚冷却 | 56 ms，且 `max(56, 2×pull 间隔 EWMA)` | `playout_policy.h` `reanchor_cooldown_ms` / `effective_cooldown_ms` |
+| 连续 Late 判后退 | 100 ms | `playout_policy.h` `late_reanchor_ms` |
+| 渲染断流判据 | 相邻 pull 间隔 > 100ms；运行期按端点几何覆盖 | `playout_policy.h` `restart_gap_ms` |
+| 恢复时 lead 超 target 才动手 | 15 ms | `playout_policy.h` `restart_lead_ms` |
+| 速率执行器死区 | 3 ms（仅纯 P/u16 路径） | `audio/buffer/rate_actuator.h` `deadband_ms` |
+| 速率上限 | ±1% | `rate_actuator.h` `max_ratio` |
+| 速率时间常数 | 5000 ms | `rate_actuator.h` `time_constant_ms` |
+| 速率变化斜率 | 1%/s | `rate_actuator.h` `slew_per_second` |
+| BL EWMA 时间常数 | 75 ms | `rate_actuator.h` `bl_ewma_tau_ms` |
+| PI 积分增益 | 1e-8 ms⁻² | `rate_actuator.h` `ki_per_ms2` |
+
+速率执行器只修播放时钟与媒体时钟的缓慢漂移，不修缺口/丢包；缺口交给掩盖，
+迟到/越窗交给重锚/DropToTarget。速率控制要求会话编码为 `f32` 或 `s16`
+（其它位深会禁用并打 warn）。
+
+### 4.5 估计器与源时钟观测常量
+
+| 常量 | 值 | 定义位置 |
+|---|---:|---|
+| `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `buffer_config.h` |
+| `JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `buffer_config.h` |
+| `JB_ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `buffer_config.h` |
+| 动态 stall 阈值 | `max(5×packet_ms, 15ms)` | `jitter_estimator.cpp` |
+| `JB_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `buffer_config.h` |
+| `JB_LOSS_TOL_MS` | 2 ms | `buffer_config.h` |
+| `JB_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `buffer_config.h` |
+| `JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC` | 20 ms/s | `buffer_config.h` |
+| `JB_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `buffer_config.h` |
+| `JB_TAIL_WINDOW_PACKETS` | 2048 | `buffer_config.h` |
+| `JB_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `buffer_config.h` |
+| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `buffer_config.h` |
+| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 1 s | `buffer_config.h` |
+| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `buffer_config.h` |
+| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `buffer_config.h` |
+
+### 4.6 u16 冻结路径
+
+u16 是旧数据通路的遗留，只由冻结回归覆盖，**不是产品行为**。它的数值契约与
+u64 生产路径不同：
+
+| 项 | u16 冻结值 |
+|---|---|
+| 控制状态 | 槽（`current_target_packets_`） |
+| 速率环 | 纯 P，无积分/前馈 |
+| 上界 | `capacity − 2×packet_ms` |
+| 涨 / 跌 | 2 票上涨 / 6 票下降，每次 1 槽 |
+| 控制态帧 | 无 |
+| 漂移地板 / reserve | 无（`drift_floor_ms ≡ 0`、reserve ≡ 0） |
+| headroom | 恒 2 槽 |
+
+生产代码在首个 u64 包到达后由 `has_u64_media()` 门控到 u64 分支；u16 分支逐位冻结。
+
+## 5. 诊断、控制与设备节奏
+
+| 常量 / 项 | 值 | 定义位置 |
+|---|---:|---|
+| 诊断快照间隔 | 1000 ms | `aqua_core/include/aqua/diagnostics/diagnostics_config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
+| 热路径日志节流 | 1 s | 同上 `LOG_THROTTLE_INTERVAL_NS` |
+| control poll | 500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL` |
+| 设备事件合并窗口 | 1000 ms | `runtime/client_runtime.h` `DeviceEventMergeWindow` |
+| push 拒绝汇总节流 | 1000 ms | `buffer_config.h` `JB_CONTROL_LOG_REJECT_INTERVAL_MS` |
+
+## 6. 设备切换预算
+
+| 项 | 值 | 定义位置 |
+|---|---|---|
+| 候选链 | `[目标设备, 先前的实际设备, 系统默认]`，去重 | `PlaybackManager` / `CaptureManager` |
+| 候选链内瞬时错误重试 | 4 次，退避 200ms × n | `playback_manager.cpp` `kSwitchRetryAttempts` / `kSwitchRetryBackoffMs` |
+| 设备丢失 restart 预算 | 10s 窗口 3 次，耗尽 Fatal | `playback_manager.h` `kRetryWindow` / `kMaxErrorRestarts` |
+| 默认跟随预算 | 10s 窗口 3 次，耗尽只暂停跟随、不 Fatal | `playback_manager.h` `kFollowWindow` / `kMaxFollows` |
+| 跟随合并 | 200 ms | `playback_manager.h` `kFollowCoalesce` |
+| 路由未稳定窗口 | 400 ms | `playback_manager.h` `kRouteSettleWindow` |
+| settle 重试间隔 / 窗口 / 次数 | 200ms / 5s / 8 | `playback_manager.h` `kSettleRetryInterval` / `kSettleWindow` / `kMaxSettleRestarts` |
+| 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `playback_manager.cpp` `drive_pending_rollback()` |
+
+capture 侧没有 settle 预算；capture 的 pinned 源丢失是严格 Fatal，不做静默换源。
+client 侧设备丢失/跟随/显式选择是三条独立预算；显式 `set_playback_device` 只重置
+error/settle 两套窗口，不动跟随额度。
+
+## 7. CLI
+
+两个 CLI 都先解析参数，再构造 runtime。`--help`/`--version`/`--list-devices` 是
+提前退出路径；其余错误退出码 1。数值旋钮的 0/负值语义在各表后单独说明。
+
+### 7.1 aqua_server
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--ipv4` | `0.0.0.0` | 控制面 + 数据面共用的 IPv4 绑定；`none` 关闭该族 |
+| `--ipv6` | `::` | 同上，IPv6；v6_only |
+| `--tcp-port` | 50051 | 控制面 TCP 端口，1..65535 |
+| `--udp-port` | 50051 | 数据面 UDP 端口，两族共用，1..65535 |
+| `--codec` | `pcm` | `pcm` / `opus`；决定服务端自己的流与未表态客户端默认 |
+| `--audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给 |
+| `--audio-channels` | 后端默认格式 | 1..64 |
+| `--audio-sample-rate` | 后端默认格式 | 1..768000 |
+| `--packet-duration-ms` | 0（codec 默认） | 0 或 (0,100]；与 `--audio-packet-frames` 互斥 |
+| `--audio-packet-frames` | 0（由时长派生） | 显式 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
+| `--capture` | `loopback` | `loopback` / `input` |
+| `--capture-device-id` | 跟随系统 | 必须匹配 capture 方向；解析失败拒绝启动 |
+| `--session-timeout-ms` | 5000 | >0 |
+| `--session-reap-interval-ms` | 200 | >0 |
+| `--log-level` | Info | trace/debug/info/warn/error/fatal |
+| `--log-file` | 无 | 同时写文件；启动截断、逐条 flush |
+| `--list-devices` | — | 列出 INPUT/OUTPUT 后退出 |
+| `--version` / `--help` | — | 打印后退出 |
+
+已移除、不要再写进新文档的 server 参数：`--dispatch-source`、`--audio-queue-capacity`
+（块环是唯一媒体分发路径）。
+
+### 7.2 aqua_client
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--rpc-ip` | 必填 | 具体 IPv4/IPv6 字面量；不解析 DNS，不接受通配地址/ v4-mapped |
+| `--rpc-port` | 50051 | 控制面 TCP 端口，1..65535 |
+| `--udp-force-port` | 服务端通告 | 只覆盖端口，不覆盖地址；0 拒绝 |
+| `--client-name` | `aqua-client` | 1..128 字节 |
+| `--request-codec` | 空（不表态） | `pcm` / `opus` |
+| `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
+| `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
+| `--jb-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
+| `--jb-min-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target |
+| `--jb-stall-peak-cap` | -1 | >0 = 槽覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms |
+| `--jb-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
+| `--jb-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
+| `--jb-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
+| `--jb-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
+| `--jb-no-splice` | off | 关闭接缝 crossfade |
+| `--jb-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
+| `--jb-no-rate-control` | off | `--jb-rate-control=false` 的简写；见 §7.3 |
+| `--jb-trace` | off | 每包一行 `JBT`（trace 级；需 `--log-level trace`） |
+| `--drop-audio-percent` | 0 | **仅测试**：0..100，按序号哈希丢弃已收包 |
+| `--jb-test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
+| `--playback-buffer-frames` | 0 | 设备 I/O 粒度；0 = 后端最小周期；不是网络 F |
+| `--playback-endpoint-padding-periods` | 1.5 | WASAPI 端点水位；≤0 = 灌满；>0 钳到 [1 周期, buffer] |
+| `--playback-device-id` | 跟随系统 | OUTPUT endpoint id；启动期解析失败拒绝启动 |
+| `--log-level` | Info | 同上 |
+| `--log-file` | 无 | 同上 |
+| `--list-devices` | — | 列出 OUTPUT 后退出 |
+| `--version` / `--help` | — | 打印后退出 |
+
+已移除的 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
+现在 CLI 只提供毫秒口径；C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots`
+作为显式槽覆盖（0 = 由毫秒默认换算）。
+
+### 7.3 数值语义与优先级
+
+- `--jb-rate-control`：cxxopts 布尔值，显式 `true` / `false` 都生效。实际赋值：
+  `config.jb_rate_control = !no_rate_control && rate_control`。因此
+  `--jb-no-rate-control` 为真时**覆盖** `--jb-rate-control=true`；
+  `--jb-no-rate-control=false` 不构成关闭。
+- `--jb-stall-peak-cap` / `--jb-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
+- `--jb-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
+- `--jb-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
+- `--jb-min-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
+- `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
+  `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
+- `--jb-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
+  `--log-file`，否则控制台会被逐包行淹没。
+- 这些 `--jb-*` 都是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
+
+## 8. C API 默认值（Android）
+
+C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core 默认值**。
+“关闭机制”的极值只在 CLI 暴露。以下默认值在 `aqua_core/src/c_api/aqua_capi.cpp`
+中映射到 `ClientRuntimeConfig`。
+
+| C API 字段 | 0 / 空值语义 | 实际默认 | 备注 |
+|---|---|---|---|
+| `rpc_ip` | 必填 | — | 非空字符串；经 `validate_client_endpoint` |
+| `rpc_port` | 0 = 默认 | 50051 | 1..65535 |
+| `client_name` | null/空 = 默认 | `aqua-client` | 1..128 字节 |
+| `jb_capacity_slots` | 0 = 由毫秒换算 | 110ms | 非 0 时 4..512 槽 |
+| `heartbeat_handshake_interval_ms` | 0 = 默认 | 1000ms | 仅建连前 |
+| `playback_frames_per_buffer` | 0 = 后端自选 | 0 | WASAPI 最小周期；AAudio 容量上限 |
+| `udp_force_port` | 0 = 通告值 | — | 非 0 覆盖 |
+| `log_level` | -1 = 保持当前 | Info | 0..5 |
+| `playback_low_latency` | 0 = NONE+SHARED | 0 | 非 0 = LOW_LATENCY+SHARED（仅 Android） |
+| `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
+| `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
+| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = 固定 target |
+| `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
+| `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
+| `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖 |
+| `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |
+| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；**不能经 C API 关检测** |
+| `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
+
+C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴露
+`--jb-test-force-target-slots` / `--drop-audio-percent` 等测试钩子。
+
+## 9. 不能通过 CLI/C API 修改的协议固定项
+
+- 控制面 v3、8 字节帧头、4096 字节 body 上限、消息类型编号与退休编号。
+- Audio wire：12B RTP + 2B 分片头、PT 96/97/98、u16 seq、u32 timestamp/SSRC、
+  Heartbeat 5 字节小端、单 datagram 1414B 协议上界。
+- 一个会话一套采样率/声道/位深；协议**不携带** `capture_block_frames`（没有 v4，
+  该字段未上线）。客户端几何地板用观测到的到达 P99，未建立时用 10ms 名义值。
+- 会话内 `AudioFormat` 与 `F` 固定；设备可运行期切换，格式不可热切换。
+- 每个内容 datagram 的 wire seq 严格 +1；同一帧的各分片共享 timestamp；
+  时钟 marker 不占内容 seq。
+- 没有 TCP 媒体通道；音频恒走 UDP。
+
+## 10. 已知的常量/注释冲突（按行为记录）
+
+以下不是“代码 bug”，是文档/注释与当前行为不一致。**文档以行为为准**，不要为了
+迎合旧常量去改代码。
+
+1. **控制面 keepalive 判死阈值**：`control_config.h` 的
+   `CONTROL_KEEPALIVE_MISS_THRESHOLD = 5` **没有调用点**；`control_client.cpp`
+   的实际阈值是局部 `constexpr int kKeepaliveMissThreshold = 3`。因此
+   “连续 5 次失败判死”是旧口径；实际是 3 次（周期为 `interval + RPC`，最坏受
+   `CONTROL_IO_TIMEOUT` 影响）。
+2. **`max_datagram_bytes` 被忽略**：`ConnectRequest.max_datagram_bytes` 能编码/
+   解码，但服务端裁决不使用它；`ServerCapabilities::max_datagram_bytes` 虽然被赋成
+   1400，`validate_stream_key()` 也不读它。实际单 datagram 预算恒为
+   `UDP_AUDIO_PAYLOAD_BYTES = 1400`。不要把它写成“客户端可协商的 MTU”。
+3. **capabilities 只记录、不门控**：客户端当前以 `capabilities = 0` 连接；
+   服务端把原始 bits 打进 debug 日志，但协商不看 `kOpus` / `kKnownMask`。
+   能力位不是当前的功能开关。
+4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为
+   静音样本、线上不再有零负载标记”，但当前代码仍发送 PT=98 marker（零负载、不占
+   内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
+5. **扁平 JNI 字段数注释过期**：`aqua_jni.cpp` 顶部仍写 `LongArray(157)` /
+   `fromArray` 校验 166，而当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
+   （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
+6. **C API `jb_min_target_slots` 注释**：注释写“0 = 默认 3”；实际默认来自
+   `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11ms`（2ms 槽下 6 槽）。以毫秒默认值链为准。
+7. **`--jb-min-target-ms` 的 help 文案**：help 仍写 “hard lower bound”，实际只
+   抬高**起步** target；运行期地板由几何/漂移地板合成。以行为为准。
+8. **`DEFAULT_BIND_IP` 未使用**：`runtime_config.h` 仍保留
+   `DEFAULT_BIND_IP = "0.0.0.0"` 并带 gRPC 时代注释；当前 server 绑定走
+   `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--ipv4/--ipv6`。
+9. **`StreamProfile::is_valid` 的单 datagram 注释**：注释写 PCM 单元“必须装得进一个
+   UDP datagram”，代码实际判 `UDP_AUDIO_MAX_FRAME_BYTES = 8192`（允许分片）。
+   单 datagram 预算由分片器负责，不是流合法性的判据。
+10. **速率执行器头注释**：文件开头仍写“纯比例、刻意不用积分项”，但当前 u64 路径
+    使用 5 参 PI（`ki_per_ms2`）+ 漂移前馈；纯 P 只保留给 u16 冻结路径。
+11. **`CLI effective JB options` 的来源后缀**：`prov.capacity` / `prov.min_target`
+    没有赋值点（跟踪它们的是已删除的 `--jb-capacity` / `--jb-min-target`），
+    所以显式传毫秒参数也打印 `default`。以数值为准。
+12. **reserve 衰减除数**：`target_reserve_decay_ms / 5000.0` 里的 5000ms 是字面量，
+    没有引用 `PLAYOUT_TARGET_EVAL_PERIOD_NS`；当前两者都是 5s，不是行为冲突，
+    但改评估周期时必须同步这里。
+13. **旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
+    `aqua_client_jitter_control_stats_t` 的多数字段（`desired_slots`、水位带、
+    episode、`push_*` 等）没有数据源，恒 0；它们只为 ABI/Kotlin 旧解码保留。
+14. **`jb_underrun_penalty_slots`**：注释明确“已无实现”，C API 不读取；不要把它
+    当成可调旋钮。
+
+## 11. 验证入口
+
+| 内容 | 权威位置 |
+|---|---|
+| 会话格式/编码/上限 | `aqua_core/include/aqua/audio/audio_format.h` |
+| 几何决策（F、codec 默认、帧上限） | `aqua_core/include/aqua/runtime/packet_geometry.h` |
+| 流合法性/协商 | `aqua_core/include/aqua/net/control/stream_table.h`、`src/net/control/stream_table.cpp` |
+| 控制协议固定值 | `aqua_core/include/aqua/net/control/control_protocol.h` |
+| UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`udp_config.h` |
+| 控制/UDP 默认值 | `control_config.h`、`udp_config.h` |
+| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime.h` |
+| 播放策略/控制律 | `audio/playback/playout_policy.h`、`src/audio/playback/playout_controller.cpp` |
+| 估计器/源时钟常量 | `audio/buffer/buffer_config.h` |
+| 速率执行器 | `audio/buffer/rate_actuator.h`、`src/audio/buffer/rate_actuator.cpp` |
+| 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |
+| CLI 解析 | `aqua_app/cli/cli_parser/cli_parser_client.cpp`、`cli_parser_server.cpp` |
+| C API 默认/搬运 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp` |
