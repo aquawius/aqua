@@ -34,13 +34,6 @@ namespace aqua::net {
 
 namespace {
 
-    // 收包错误退避：连续错误达到阈值后延迟重新武装接收。
-    // 阈值取得较高（8）——偶发的单包错误（正常的 ICMP port unreachable）不受
-    // 影响，仍立即重新武装；只有"每次收包都失败"的病态循环才退避。
-    constexpr std::uint32_t kRxBackoffThreshold = 8;
-    constexpr std::uint32_t kRxBackoffBaseMs = 5;
-    constexpr std::uint32_t kRxBackoffMaxMs = 250;
-
     // 判定 ec 是否为“对端不可达”伪错误：这类错误不表示本端 socket 损坏，
     // 只是内核把上一次 sendto 触发的 ICMP（port / net unreachable）回送给了
     // 收包路径。socket 仍然可用，必须继续收包，只是不该计入真故障。
@@ -910,11 +903,12 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                             format_system_error_message(ec), consec);
                     }
                     if (state->socket.is_open()) {
-                        if (consec >= kRxBackoffThreshold) {
+                        if (consec >= config::UDP_RX_BACKOFF_THRESHOLD) {
                             const auto shift = std::min<std::uint32_t>(
-                                consec - kRxBackoffThreshold, 5u);
+                                consec - config::UDP_RX_BACKOFF_THRESHOLD, 5u);
                             const auto delay_ms = std::min<std::uint32_t>(
-                                kRxBackoffMaxMs, kRxBackoffBaseMs << shift);
+                                config::UDP_RX_BACKOFF_MAX_MS,
+                                config::UDP_RX_BACKOFF_BASE_MS << shift);
                             // timer 绑定到 strand，回调与收发路径同线程序；
                             // 捕获 timer/state 的 shared_ptr 保证两者存活。
                             auto timer = std::make_shared<asio::steady_timer>(state->strand);

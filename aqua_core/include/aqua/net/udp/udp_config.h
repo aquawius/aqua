@@ -83,6 +83,12 @@ inline constexpr std::uint32_t MIN_FRAMES_PER_SLOT = 16;
 // 容量必须是 2 的幂（环掩码定槽，udp_transport.h 有 static_assert）。
 inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS = 64;
 
+// 收包错误退避：连续错误达到阈值后延迟重新武装接收。
+// 阈值取得较高（8）——偶发的单包错误（正常的 ICMP port unreachable）不受
+// 影响，仍立即重新武装；只有"每次收包都失败"的病态循环才退避。
+inline constexpr std::uint32_t UDP_RX_BACKOFF_THRESHOLD = 8;
+inline constexpr std::uint32_t UDP_RX_BACKOFF_BASE_MS = 5;
+inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 
 // ---- session 存活（UDP heartbeat 建连续命）与超时 ----
 // 存活模型（分层）：

@@ -3,6 +3,7 @@
 #include "aqua/audio/playback/source_clock_tracker.h"
 #include "aqua/audio/buffer/buffer_config.h"
 #include "aqua/logger/logger.h"
+#include "aqua/runtime/runtime_config.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,7 +28,8 @@ int silence_byte_value(std::byte value) noexcept
 
 // 源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
 // SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
-constexpr std::uint64_t kSourceMarkerPeriodNs = 100'000'000ull;
+constexpr std::uint64_t kSourceMarkerPeriodNs
+    = static_cast<std::uint64_t>(config::CLOCK_MARKER_THROTTLE.count()) * 1'000'000ull;
 
 } // namespace
 
@@ -526,9 +528,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         return;
     }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
-    constexpr std::uint64_t kEvalPeriodNs = 5'000'000'000ull;
     if (last_target_eval_ns_ != 0 && now_ns > last_target_eval_ns_
-        && (now_ns - last_target_eval_ns_) < kEvalPeriodNs) {
+        && (now_ns - last_target_eval_ns_) < config::PLAYOUT_TARGET_EVAL_PERIOD_NS) {
         return;
     }
     last_target_eval_ns_ = now_ns;

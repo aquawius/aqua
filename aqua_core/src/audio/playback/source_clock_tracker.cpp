@@ -1,18 +1,10 @@
 #include "aqua/audio/playback/source_clock_tracker.h"
 
+#include "aqua/audio/buffer/buffer_config.h"
+
 #include <cmath>
 
 namespace aqua::audio {
-
-namespace {
-
-// 漂移前馈：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
-constexpr double kDriftTauMs = 60000.0; // EWMA 时间常数 60s
-constexpr std::int64_t kDriftSeedWindowNs = 1'000'000'000; // ≥1s 才播种（整数量化噪声可忽略）
-constexpr std::int64_t kDriftValidWindowNs = 60'000'000'000; // 连续窗 ≥60s 才 valid
-constexpr std::uint64_t kDriftMinSamples = 256; // 样本足够下限
-
-} // namespace
 
 SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz,
     std::uint32_t frame_count) noexcept
@@ -101,20 +93,20 @@ void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_
     if (!have_drift_) {
         // 窗 ≥1s 才播种：此时整数量化（≤0.5 帧）相对误差可忽略，EWMA 从可信值起步，
         // 避免从 0 起步需 ~1.6τ 才收敛到 ±0.04%（60s 内达不到）。
-        if (dt_ns >= kDriftSeedWindowNs) {
+        if (dt_ns >= config::SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS) {
             drift_ewma_ = window_drift;
             have_drift_ = true;
         }
     } else {
         const double sample_dt_ms = static_cast<double>(arrival_ns - drift_last_ns_) / 1e6;
-        const double alpha = 1.0 - std::exp(-sample_dt_ms / kDriftTauMs);
+        const double alpha = 1.0 - std::exp(-sample_dt_ms / config::SOURCE_CLOCK_DRIFT_TAU_MS);
         drift_ewma_ += alpha * (window_drift - drift_ewma_);
     }
     drift_last_ns_ = arrival_ns;
     drift_ppm_ = have_drift_ ? drift_ewma_ * 1e6 : 0.0;
     // valid：已播种 + 连续窗 ≥60s + 样本足够。任何源 gap/静默都重播种 → 窗重置 → 此处 false。
-    drift_valid_ = have_drift_ && dt_ns >= kDriftValidWindowNs
-        && drift_sample_count_ >= kDriftMinSamples;
+    drift_valid_ = have_drift_ && dt_ns >= config::SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS
+        && drift_sample_count_ >= config::SOURCE_CLOCK_DRIFT_MIN_SAMPLES;
 }
 
 void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t timestamp,

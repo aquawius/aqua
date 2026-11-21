@@ -1,7 +1,8 @@
 #ifndef AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H
 #define AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H
 
-// 抖动观测（JitterEstimator）与播放策略（掩盖/重锚/目标水位）的常量集中地。
+// 抖动观测（JitterEstimator）、源时钟漂移观测（SourceClockTracker）与播放策略
+// （掩盖/重锚/目标水位）的常量集中地。
 //
 // 所有常量位于 aqua::config 命名空间，与 udp_config.h / control_config.h /
 // runtime_config.h 共用同一命名空间，避免多个 config 命名空间互相遮蔽。
@@ -154,6 +155,23 @@ inline constexpr double JB_TAIL_QUANTILE = 0.99;
 // 显示窗口填充进度），controller 按 tail<0 取抖动项 0 落到地板。
 inline constexpr std::uint32_t JB_TAIL_MIN_SAMPLES = 128;
 
+// ==================== 源时钟漂移观测（SourceClockTracker）====================
+//
+// 源率 = 连续窗 Δexact_media / Δarrival。播放侧用它做漂移前馈与 target 地板项；
+// 下面四个值只决定估计何时播种、何时可信、平滑多快，不移动播放时间线。
+
+// EWMA 时间常数（ms）：60s 平滑源率，滤掉采样级量化与到达抖动。
+inline constexpr double SOURCE_CLOCK_DRIFT_TAU_MS = 60000.0;
+
+// 播种窗（ns）：连续窗 ≥1s 才播种，整数量化（≤0.5 帧）的相对误差已可忽略。
+inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS = 1'000'000'000;
+
+// valid 窗（ns）：连续无 source gap ≥60s 才发布 drift_valid。
+inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS = 60'000'000'000;
+
+// valid 所需的最少样本数。
+inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
+
 // ==================== 目标水位 ====================
 
 // target 的结构上限 = capacity × 本比例（默认 2/3）。
@@ -166,6 +184,10 @@ inline constexpr double JB_ADAPTIVE_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 // 固定 target 模式（--jb-fixed-target）下的起步槽数；自适应模式由
 // ClientRuntime 按几何地板 + 1 与 min-target 注入 initial_target_ms。
 inline constexpr std::uint32_t JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS = 4;
+
+// target 评估周期（ns）：target 是秒级慢变设定值，每 5s 才评估一次；上涨/下降
+// 投票与 reserve 衰减都以这个周期为拍。
+inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
 
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
