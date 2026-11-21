@@ -89,8 +89,6 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/net/control/control_client.cpp
                 src/net/udp/udp_client.cpp
             src/net/packet_store.cpp
-
-            src/net/packet_store_audit.cpp
             src/audio/playback/audio_playback_factory.cpp
             src/audio/playback/playback_manager.cpp
 

@@ -24,7 +24,6 @@ set(AQUA_NET_TEST_SOURCES
         udp/stream_table_test.cpp
         packet_store_test.cpp
         packet_store_concurrency_test.cpp
-        packet_store_audit_test.cpp
         control/control_protocol_test.cpp
         control/control_server_test.cpp
         control/control_client_test.cpp
