@@ -30,11 +30,6 @@
 #include <system_error>
 #include <utility>
 
-// WP-1.5a（#27）早戳测量 instrumentation 门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::net {
 
 namespace {
@@ -872,32 +867,8 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
     // 起停由 start/stop 行覆盖。
     state->socket.async_receive_from(
         asio::buffer(state->recv_buf), state->recv_endpoint,
-        asio::bind_executor(
-#if AQUA_ARRIVAL_EARLY_MEASURE
-            // WP-1.5a instrumented：completion 绑 io_context executor（非 strand）
-            // → handler 在 IOCP dequeue 线程、strand 派发之前跑（1.5a-pre
-            // rehearsal PASS，commit 57a0048）。initiation（本 do_receive）仍在
-            // strand 上调用——socket(strand) 的 asio initiating-thread 契约天然满足。
-            state->strand.get_inner_executor(),
-#else
-            state->strand,
-#endif
+        asio::bind_executor(state->strand,
             [state](const asio::error_code& ec, std::size_t bytes) {
-#if AQUA_ARRIVAL_EARLY_MEASURE
-                // io_context 线程：只做 O(1) 三件事（RT 契约：无锁、无重活、无日志）。
-                const auto early_ns = static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-                // 单 outstanding 不变量：本次完成 → strand re-arm 之间 recv_endpoint
-                // 不被覆盖，off-strand 读/拷贝良性（契约见 udp_transport.h recv_endpoint）。
-                const auto endpoint = state->recv_endpoint;
-                // 错误路径 early_ns 无意义，但同样 post 到 strand 走原错误处理。
-                // 重活（错误处理/退避/统计/handler/re-arm）全部留 strand。
-                asio::post(state->strand, [state, ec, bytes, early_ns, endpoint] {
-                    receive_completion_on_strand(state, ec, bytes, early_ns, endpoint);
-                });
-#else
                 if (ec) {
                     // operation_aborted：socket 被 stop() 取消/关闭，正常退出，
                     // 不再投递接收。
@@ -999,132 +970,7 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                 } else {
                     state->receiving = false;
                 }
-#endif // AQUA_ARRIVAL_EARLY_MEASURE
             }));
 }
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-
-// WP-1.5a instrumented 路径的 strand 侧 body：与 OFF 路径（上方 #else 分支）
-// 逐位同语义——错误处理/退避/统计/handler 调用/re-arm 全部保留在 strand，
-// 仅追加三戳诊断（queue_only + 最近原始戳）与 handler 的 early_ns 透传。
-// 由 completion handler post 进 strand 后在 lambda 入口直接调用（入口即取
-// strand_start_ns，中间无任何其它工作）。单 outstanding 不变：re-arm 仍在
-// 本 body 末尾，空窗与 OFF 路径完全相同。
-void UdpTransport::receive_completion_on_strand(const std::shared_ptr<State>& state,
-    const asio::error_code& ec, std::size_t bytes, std::uint64_t early_ns,
-    const asio::ip::udp::endpoint& endpoint)
-{
-    // strand lambda 入口戳（三戳之二）：queue_only = strand_start_ns − early_ns。
-    const auto strand_start_ns = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-    if (ec) {
-        // operation_aborted：socket 被 stop() 取消/关闭，正常退出，不再投递接收。
-        if (ec == asio::error::operation_aborted
-            || state->stopped.load(std::memory_order_acquire)) {
-            state->receiving = false;
-            return;
-        }
-        // 其它错误不终止接收循环；连续出错按退避重武装（语义与 OFF 路径一致）。
-        const auto consec = state->rx_consecutive_errors.fetch_add(
-                                1, std::memory_order_relaxed)
-            + 1;
-        state->rx_last_error_code.store(
-            static_cast<std::uint32_t>(ec.value()), std::memory_order_relaxed);
-        if (is_unreachable_noise(ec)) {
-            state->rx_unreachable.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            state->rx_errors.fetch_add(1, std::memory_order_relaxed);
-        }
-        if (consec == 1) {
-            log_debug_fmt("UDP recv error: {} (consecutive=1)",
-                format_system_error_message(ec));
-        } else {
-            log_trace_fmt("UDP recv error: {} (consecutive={})",
-                format_system_error_message(ec), consec);
-        }
-        if (state->socket.is_open()) {
-            if (consec >= kRxBackoffThreshold) {
-                const auto shift = std::min<std::uint32_t>(
-                    consec - kRxBackoffThreshold, 5u);
-                const auto delay_ms = std::min<std::uint32_t>(
-                    kRxBackoffMaxMs, kRxBackoffBaseMs << shift);
-                auto timer = std::make_shared<asio::steady_timer>(state->strand);
-                timer->expires_after(std::chrono::milliseconds(delay_ms));
-                timer->async_wait([state, timer](const asio::error_code&) {
-                    if (!state->stopped.load(std::memory_order_acquire)
-                        && state->socket.is_open()) {
-                        do_receive(state);
-                    } else {
-                        state->receiving = false;
-                    }
-                });
-            } else {
-                do_receive(state); // 继续保活接收循环
-            }
-        } else {
-            state->receiving = false;
-        }
-        return;
-    }
-
-    // 成功收包：更新统计后上交回调（与 OFF 路径一致）。
-    if (log_level_enabled(LogLevel::Trace)) {
-        log_trace_fmt("UDP datagram received: bytes={} from={}", bytes,
-            format_host_port(state->recv_endpoint.address().to_string(), state->recv_endpoint.port()));
-    }
-    state->rx_packets.fetch_add(1, std::memory_order_relaxed);
-    state->rx_bytes.fetch_add(bytes, std::memory_order_relaxed);
-    const auto prev_errors = state->rx_consecutive_errors.exchange(
-        0, std::memory_order_relaxed);
-    if (prev_errors > 1) {
-        log_debug_fmt("UDP recv recovered after {} consecutive errors", prev_errors);
-    }
-
-    // 三戳诊断（只进诊断原子，不进控制）：queue_only = 纯 strand 排队段。
-    // 原子加法 + 分桶（ArrivalMeasure 范式同 CodecTiming），无锁无日志。
-    if (strand_start_ns >= early_ns) {
-        state->queue_only.note(strand_start_ns - early_ns);
-    }
-    state->last_early_ns.store(early_ns, std::memory_order_relaxed);
-    state->last_strand_start_ns.store(strand_start_ns, std::memory_order_relaxed);
-
-    if (state->handler) {
-        try {
-            // early_ns 仅作额外诊断参数透传；测量期 arrival_ns 仍由 UdpClient
-            // 原 now() 取（口径不漂移）。endpoint 用 completion 拷贝的副本
-            //（单 outstanding 下与 state->recv_endpoint 等值）。
-            state->handler(endpoint,
-                std::span<const std::byte> { state->recv_buf.data(), bytes }, early_ns);
-        } catch (const std::exception& e) {
-            log_error_fmt("UDP receive handler exception: {}", format_exception_message(e));
-        } catch (...) {
-            log_error("UDP receive handler unknown exception");
-        }
-    }
-
-    // 回调执行期间 stop() 可能已发生，此时不应再投递新的接收。
-    // re-arm 仍在 strand handler 末尾（单 outstanding，空窗与 OFF 相同；
-    // 且 socket(strand) 的 initiation 必须在 strand——asio 硬约束）。
-    if (!state->stopped.load(std::memory_order_acquire)) {
-        do_receive(state); // 继续接收
-    } else {
-        state->receiving = false;
-    }
-}
-
-// WP-1.5a 测量诊断快照：queue_only 窗口分布（读清）+ 最近一次成功收包原始戳。
-UdpTransport::QueueOnlyMeasure UdpTransport::take_queue_only_measure() const noexcept
-{
-    QueueOnlyMeasure out;
-    out.queue_only = state_->queue_only.take();
-    out.last_early_ns = state_->last_early_ns.load(std::memory_order_relaxed);
-    out.last_strand_start_ns = state_->last_strand_start_ns.load(std::memory_order_relaxed);
-    return out;
-}
-
-#endif // AQUA_ARRIVAL_EARLY_MEASURE
 
 } // namespace aqua::net

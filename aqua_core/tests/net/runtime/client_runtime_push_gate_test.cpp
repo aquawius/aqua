@@ -241,7 +241,7 @@ TEST(PushGateStrandTest, DrainOrdersAfterInFlightPushAndGatesTransient)
     std::atomic<int> received { 0 };
     std::atomic<int> pushed { 0 };
     ASSERT_TRUE(receiver.start_receive(
-        [&received, &pushed, gate](const auto&, std::span<const std::byte>, auto...) {
+        [&received, &pushed, gate](const auto&, std::span<const std::byte>) {
             received.fetch_add(1, std::memory_order_release);
             if (gate->allows_push()) {
                 pushed.fetch_add(1, std::memory_order_release);
@@ -302,7 +302,7 @@ TEST(PushGateStrandTest, StalledStrandTimesOutWithoutHalfAlive)
     std::atomic<bool> entered { false };
     std::atomic<int> pushed { 0 };
     ASSERT_TRUE(receiver.start_receive(
-        [&entered, &pushed, gate, release_future](const auto&, std::span<const std::byte>, auto...) {
+        [&entered, &pushed, gate, release_future](const auto&, std::span<const std::byte>) {
             entered.store(true, std::memory_order_release);
             release_future.wait(); // 模拟病态停摆的 push handler
             if (gate->allows_push()) {

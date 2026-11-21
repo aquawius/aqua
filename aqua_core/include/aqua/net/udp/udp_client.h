@@ -24,11 +24,6 @@
 #include "aqua/net/udp/frame_assembler.h"
 #include "aqua/net/udp/udp_transport.h"
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 #include <asio.hpp>
 
 #include <atomic>
@@ -163,20 +158,6 @@ public:
     [[nodiscard]] std::uint64_t heartbeat_handshake_send_attempts() const noexcept;
     [[nodiscard]] std::uint64_t heartbeat_ack_miss_events() const noexcept;
 
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // ---- WP-1.5a 早戳测量诊断（只进诊断，不进控制；宏 OFF 时本组 API 不存在）----
-    // arrival_noise = current_arrival_ns（原 now()，口径不漂移）− 末片 early_ns，
-    // 含 strand 排队 + transport 统计 + 帧组装（早戳可消除的全量自伤）。
-    // 窗口分布（take 语义：读出并清零），观测单位 = 帧（与 arrival_observer 同）。
-    [[nodiscard]] diagnostics::ArrivalMeasureStats take_arrival_noise_measure() const noexcept;
-    // transport 侧 queue_only（纯 strand 排队）窗口分布 + 最近原始戳透传
-    //（take 语义：分布读出并清零）。
-    [[nodiscard]] UdpTransport::QueueOnlyMeasure take_queue_only_measure() const noexcept;
-    // 最近一个完成帧的末片 early_ns 与 arrival_noise 原始样本（表征测对账用）。
-    [[nodiscard]] std::uint64_t last_frame_early_ns() const noexcept;
-    [[nodiscard]] std::uint64_t last_arrival_noise_ns() const noexcept;
-#endif
-
 private:
     // 全部可变状态：transport + 帧回调 + Heartbeat 定时器。
     // 独立 shared_ptr 持有，供收包 handler 与定时器回调捕获保活。
@@ -259,14 +240,6 @@ private:
         std::atomic<std::uint32_t> heartbeat_ack_misses { 0 };
         std::atomic<std::uint64_t> heartbeat_ack_miss_events { 0 };
         std::atomic<std::int64_t> last_heartbeat_ack_ms { 0 };
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-        // WP-1.5a 早戳测量诊断：arrival_noise 直方图（收包 strand 单写者，
-        // 诊断线程 take() 读清；范式同 CodecTiming）+ 最近帧的原始差值样本。
-        diagnostics::ArrivalMeasure arrival_noise;
-        std::atomic<std::uint64_t> last_frame_early_ns { 0 };
-        std::atomic<std::uint64_t> last_arrival_noise_ns { 0 };
-#endif
     };
 
     // 存活节拍调度（单一定时器，节奏按 phase 定）：未 association 按

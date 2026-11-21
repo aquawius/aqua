@@ -18,9 +18,6 @@
 #include <thread>
 #include <vector>
 
-// WP-1.5a（#27）：宏 AQUA_ARRIVAL_EARLY_MEASURE=ON 时 UdpTransport::ReceiveHandler
-// 扩第三参数 early_ns（仅诊断）。本文件的收包 lambda 统一加变参尾 `auto...`：
-// OFF（2 参）/ON（3 参）两态都可转换，OFF 行为逐位不变。
 namespace {
 
 using namespace std::chrono_literals;
@@ -42,7 +39,7 @@ TEST(UdpLoopbackTest, StartReceiveBeforeOpenFails)
     asio::io_context io;
     UdpTransport client(io);
 
-    EXPECT_FALSE(client.start_receive([](const auto&, std::span<const std::byte>, auto...) { }));
+    EXPECT_FALSE(client.start_receive([](const auto&, std::span<const std::byte>) { }));
     EXPECT_FALSE(client.is_open());
 }
 
@@ -63,7 +60,7 @@ TEST(UdpLoopbackTest, ServerClientRoundTripIPv4)
     auto future = received.get_future();
     std::atomic<bool> completed { false };
 
-    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto data) {
         if (completed.exchange(true)) {
             return;
         }
@@ -105,7 +102,7 @@ TEST(UdpLoopbackTest, ServerClientRoundTripIPv6)
     std::promise<std::vector<std::byte>> received;
     auto future = received.get_future();
 
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         received.set_value(std::vector<std::byte>(data.begin(), data.end()));
     }));
 
@@ -132,7 +129,7 @@ TEST(UdpLoopbackTest, SharedPayloadCanBeSentToMultipleClients)
     std::condition_variable cv;
     std::vector<std::vector<std::byte>> received;
 
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         {
             std::lock_guard lock(mutex);
             received.emplace_back(data.begin(), data.end());
@@ -162,8 +159,8 @@ TEST(UdpLoopbackTest, DuplicateStartReceiveIsIgnored)
 
     std::atomic<unsigned> first_calls { 0 };
     std::atomic<unsigned> second_calls { 0 };
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto, auto...) { ++first_calls; }));
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto, auto...) { ++second_calls; }));
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto) { ++first_calls; }));
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto) { ++second_calls; }));
 
     UdpTransport client(io);
     ASSERT_TRUE(client.set_remote(server.local_endpoint()));
@@ -185,10 +182,10 @@ TEST(UdpLoopbackTest, ConcurrentStartReceiveSelectsExactlyOneHandler)
 
     std::atomic<unsigned> calls { 0 };
     std::jthread first([&] {
-        (void)server.start_receive([&](const auto&, const auto, auto...) { calls.fetch_add(1, std::memory_order_relaxed); });
+        (void)server.start_receive([&](const auto&, const auto) { calls.fetch_add(1, std::memory_order_relaxed); });
     });
     std::jthread second([&] {
-        (void)server.start_receive([&](const auto&, const auto, auto...) { calls.fetch_add(1, std::memory_order_relaxed); });
+        (void)server.start_receive([&](const auto&, const auto) { calls.fetch_add(1, std::memory_order_relaxed); });
     });
     first.join();
     second.join();
@@ -216,7 +213,7 @@ TEST(UdpLoopbackTest, StatisticsTrackTransmitAndReceive)
 
     std::promise<void> received;
     auto future = received.get_future();
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto, auto...) { received.set_value(); }));
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto) { received.set_value(); }));
 
     const auto payload = bytes({ 1, 2, 3, 4, 5 });
     IoThread thread(io);
@@ -245,12 +242,12 @@ TEST(UdpLoopbackTest, StopIsIdempotentAndPreventsFurtherWork)
     ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
     ASSERT_TRUE(server.is_open());
 
-    ASSERT_TRUE(server.start_receive([](const auto&, const auto, auto...) { }));
+    ASSERT_TRUE(server.start_receive([](const auto&, const auto) { }));
     server.stop();
     server.stop();
 
     EXPECT_FALSE(server.is_open());
-    EXPECT_FALSE(server.start_receive([](const auto&, const auto, auto...) { }));
+    EXPECT_FALSE(server.start_receive([](const auto&, const auto) { }));
 }
 
 TEST(UdpLoopbackTest, ClientRejectsZeroPortAndMissingRemote)
@@ -370,13 +367,13 @@ TEST(UdpLoopbackTest, ServerRepliesToClientSenderEndpoint)
     // 其本地 endpoint 地址（通配）不能作为目的地址，必须用来源 endpoint。
     std::promise<asio::ip::udp::endpoint> got_beat;
     auto beat_future = got_beat.get_future();
-    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto) {
         got_beat.set_value(sender);
     }));
 
     std::promise<std::vector<std::byte>> received;
     auto reply_future = received.get_future();
-    ASSERT_TRUE(client.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(client.start_receive([&](const auto&, const auto data) {
         received.set_value(std::vector<std::byte>(data.begin(), data.end()));
     }));
 
@@ -512,7 +509,7 @@ TEST(UdpLoopbackTest, SendCopyOwnsItsPayloadBeforeIoRuns)
     const auto expected = bytes({ 9, 8, 7, 6 });
     std::promise<std::vector<std::byte>> received;
     auto future = received.get_future();
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         received.set_value(std::vector<std::byte>(data.begin(), data.end()));
     }));
 
@@ -536,7 +533,7 @@ TEST(UdpLoopbackTest, ReceiveHandlerExceptionDoesNotStopReceiveLoop)
     std::atomic<unsigned> calls { 0 };
     std::promise<void> second_packet;
     auto future = second_packet.get_future();
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto) {
         if (calls.fetch_add(1) == 0) {
             throw std::runtime_error("test exception");
         }

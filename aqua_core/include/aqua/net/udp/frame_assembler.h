@@ -19,11 +19,6 @@
 
 #include "aqua/net/udp/network_frame.h"
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -54,12 +49,6 @@ struct AssembledFrame {
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = 0;
     std::uint64_t arrival_ns = 0; // 首片的到达时间
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a：**末片**（补齐帧的那一片，按到达序）的 early_ns（IOCP dequeue
-    // 早戳）。arrival_noise = current_arrival_ns − 本值（帧语义：current 在组装
-    // 后取，对应末片到达；不能用首片/逐包戳，否则分片帧口径失真）。
-    std::uint64_t last_early_ns = 0;
-#endif
     std::span<const std::byte> payload; // 指向内部缓冲，下一次 push 前有效
 };
 
@@ -68,14 +57,8 @@ public:
     explicit FrameAssembler(const FrameAssemblerConfig& config);
 
     // 喂一个已解码的音频分片。整帧凑齐时返回它；否则返回 nullopt。
-    // WP-1.5a 宏 ON：early_ns = 本片的 IOCP dequeue 早戳（仅诊断记录；默认 0
-    // 保持旧调用点兼容）。宏 OFF 签名原样。
     [[nodiscard]] std::optional<AssembledFrame> push(
-        const NetworkFrame& frame, std::uint64_t arrival_ns
-#if AQUA_ARRIVAL_EARLY_MEASURE
-        , std::uint64_t early_ns = 0
-#endif
-        ) noexcept;
+        const NetworkFrame& frame, std::uint64_t arrival_ns) noexcept;
 
     // 丢弃超时的未完成帧，返回丢弃的帧数（每个 = 一次真实丢帧）。
     [[nodiscard]] std::uint32_t expire(std::uint64_t now_ns) noexcept;
@@ -93,10 +76,6 @@ private:
         std::uint8_t payload_type = 0;
         std::uint8_t expected = 0; // frag_count
         std::uint64_t first_arrival_ns = 0;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-        // WP-1.5a：每收到一个新分片就覆盖为本片 early_ns；帧补齐时即"末片戳"。
-        std::uint64_t last_early_ns = 0;
-#endif
         std::uint32_t received = 0; // 已收到的分片数
         std::uint32_t payload_bytes = 0;
         std::array<std::uint64_t, 4> mask { }; // 256 位分片位图

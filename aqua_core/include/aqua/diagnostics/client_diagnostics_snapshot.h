@@ -19,15 +19,6 @@
 #include "aqua/net/udp/udp_transport.h"
 #include "aqua/runtime/runtime_state.h"
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 快照布局与生产逐位一致）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-#include "aqua/diagnostics/arrival_measure.h"
-#endif
-
 #include <cstdint>
 
 namespace aqua::diagnostics {
@@ -348,24 +339,6 @@ struct ClientDiagnosticsSnapshot {
     // 到达 → 解码 → 存店等待 → 端点缓冲 → 出声。各段互不重叠，总和应与 e2e 对上；
     // `unaccounted` 就是"有环节没记账"的量化值，应当接近 0。
     LatencyLedger ledger;
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // ---- WP-1.5a 早戳测量诊断（宏门控，末尾追加；只进诊断，不进控制）----
-    // 三戳分离：early_ns（IOCP dequeue 早戳）/ strand_start_ns（strand 入口）/
-    // current_arrival_ns（udp_client 原 now()，测量期控制输入仍用它，口径不漂移）。
-    // queue_only = strand_start − early（纯 strand 排队，transport 侧）；
-    // arrival_noise = current − 末片 early（含 transport 统计 + 帧组装，client 侧）。
-    // 分布为窗口统计（take 语义：每次快照读出并清零）。C API/JNI/Kotlin/GUI
-    // 同步后置（本 WP 不做）；宏 OFF 时本块不存在，快照布局与生产一致。
-    struct ArrivalEarlyMeasure {
-        ArrivalMeasureStats queue_only;
-        ArrivalMeasureStats arrival_noise;
-        std::uint64_t last_early_ns = 0; // transport 最近一次成功收包早戳
-        std::uint64_t last_strand_start_ns = 0; // 对应 strand 入口戳
-        std::uint64_t last_frame_early_ns = 0; // 最近完成帧的末片早戳
-        std::uint64_t last_arrival_noise_ns = 0; // 最近帧的 arrival_noise 原始样本
-    } arrival_early_measure;
-#endif
 };
 
 } // namespace aqua::diagnostics

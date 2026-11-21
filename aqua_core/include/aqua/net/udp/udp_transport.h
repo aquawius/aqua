@@ -47,17 +47,6 @@
 #include "aqua/net/net_error.h"
 #include "aqua/net/udp/udp_config.h"
 
-// WP-1.5a（#27）早戳测量 instrumentation 门控（默认 0 = 生产路径逐位不变）。
-// CMake 选项 AQUA_ARRIVAL_EARLY_MEASURE=ON 时经 PUBLIC 编译定义置 1（必须
-// PUBLIC：本宏改变 ReceiveHandler 签名等公共头类型，消费者须与 core 同状态）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-#include "aqua/diagnostics/arrival_measure.h"
-#endif
-
 #include <asio.hpp>
 
 #include <array>
@@ -111,19 +100,9 @@ public:
     // 收包回调。sender 为对端（NAT 映射后的）地址；data 指向内部预分配缓冲，
     // 仅在本次回调内有效（下一次 async_receive_from 会复用同一缓冲），
     // 需要跨回调保活的数据必须自行拷贝。回调在 strand 上触发，禁止阻塞。
-    // WP-1.5a 宏 ON：额外透传 early_ns（IOCP dequeue 后最早用户态戳，io_context
-    // completion handler 取，strand 派发之前）——**仅诊断**，测量期 arrival_ns
-    // 仍由 UdpClient 原 now() 取（口径不漂移）。server 侧忽略该参数（良性）。
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    using ReceiveHandler = std::function<void(
-        const asio::ip::udp::endpoint& sender,
-        std::span<const std::byte> data,
-        std::uint64_t early_ns)>;
-#else
     using ReceiveHandler = std::function<void(
         const asio::ip::udp::endpoint& sender,
         std::span<const std::byte> data)>;
-#endif
 
     // 创建 transport（仅创建 State：strand + socket），不打开 socket；
     // 打开由 bind()（server 固定端口）或 open()/set_remote()（client）完成。
@@ -219,18 +198,6 @@ public:
     // 采集统计快照（字段含义见 UdpTransportStats）。
     [[nodiscard]] UdpTransportStats stats() const noexcept;
 
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a 测量诊断：queue_only = strand_start_ns − early_ns（纯 strand 排队）
-    // 的窗口分布（take 语义：读出并清零）+ 最近一次成功收包的三戳原始值。
-    // 只进诊断，不进控制；宏 OFF 时本 API 不存在。
-    struct QueueOnlyMeasure {
-        diagnostics::ArrivalMeasureStats queue_only;
-        std::uint64_t last_early_ns = 0; // 最近一次成功收包的 IOCP dequeue 早戳
-        std::uint64_t last_strand_start_ns = 0; // 对应 strand handler 入口戳
-    };
-    [[nodiscard]] QueueOnlyMeasure take_queue_only_measure() const noexcept;
-#endif
-
 private:
     // 每目标独立的发送队列（per-client lane，P1 WP-D D-i）。
     //
@@ -307,13 +274,7 @@ private:
             "receive buffer below the maximum UDP payload: an oversized datagram would fail "
             "the receive with WSAEMSGSIZE and drive the shared per-transport backoff");
         std::array<std::byte, RECV_BUF_SIZE> recv_buf { };
-        // 当前收包来源。**读**允许 io_context completion handler（WP-1.5a 宏 ON
-        // 早戳路径；单 outstanding 稳定性不变量：本次完成 → strand re-arm 之间
-        // 只有一个在途 async_receive_from，recv_endpoint 不会被下一次收包覆盖，
-        // off-strand 读/拷贝良性）。**写/re-arm 仍 strand-only**：写只由
-        // async_receive_from 完成产生，投递（do_receive）只在 strand 上调用。
-        // 若改多 outstanding（Option M）此不变量失效，须 per-buffer endpoint。
-        asio::ip::udp::endpoint recv_endpoint { };
+        asio::ip::udp::endpoint recv_endpoint { }; // 当前收包来源（仅 strand 上访问）
         asio::ip::udp::endpoint local_endpoint { }; // bind 成功时的本地地址快照
 
         // ---- 每目标发送队列注册表（per-client lanes）----
@@ -354,16 +315,6 @@ private:
         // 包频率持续发生，未节流的日志会把锁竞争带进 pacing 线程。
         std::atomic<std::int64_t> tx_drop_log_ns { 0 };
         std::atomic<std::int64_t> tx_error_log_ns { 0 };
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-        // ---- WP-1.5a 早戳测量诊断（只进诊断，不进控制）----
-        // queue_only 直方图：strand handler 单写者（成功收包路径），诊断线程
-        // take() 读清；范式同 CodecTiming（原子加法 + 分桶，无锁无日志）。
-        diagnostics::ArrivalMeasure queue_only;
-        // 最近一次成功收包的三戳原始值（strand 写、诊断线程 relaxed 读）。
-        std::atomic<std::uint64_t> last_early_ns { 0 };
-        std::atomic<std::uint64_t> last_strand_start_ns { 0 };
-#endif
     };
 
     // 根据 bind_ip 的地址族打开 IPv4/IPv6 socket，配置内核缓冲（SO_RCVBUF/SO_SNDBUF），
@@ -375,16 +326,6 @@ private:
 
     // 接收循环：投递下一个 async_receive_from（仅 strand 上调用）。
     static void do_receive(const std::shared_ptr<State>& state);
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a：instrumented 路径的 strand 侧收包处理 body（错误处理/退避/统计/
-    // handler 调用/re-arm，语义与 OFF 路径逐位一致）。由 io_context completion
-    // handler post 进 strand 后在 lambda 入口调用；strand_start_ns 在入口取。
-    // endpoint 是 completion handler 拷贝的副本（单 outstanding 不变量下与
-    // state->recv_endpoint 等值）。仅 strand 上调用。
-    static void receive_completion_on_strand(const std::shared_ptr<State>& state,
-        const asio::error_code& ec, std::size_t bytes, std::uint64_t early_ns,
-        const asio::ip::udp::endpoint& endpoint);
-#endif
     // 查找/创建 target 的 lane（短暂持 lanes_mutex，只拷贝 shared_ptr；
     // 泵与完成回调不调用它）。
     static std::shared_ptr<TxLane> find_or_create_lane(const std::shared_ptr<State>& state,

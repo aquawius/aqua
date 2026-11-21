@@ -14,11 +14,6 @@
 #define AQUA_SERVER_RT_DEBUG_LOG 0
 #endif
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::net {
 
 UdpServer::State::State(asio::io_context& ioc, std::shared_ptr<session::SessionManager> sess)
@@ -154,13 +149,7 @@ std::expected<void, NetError> UdpServer::start()
         // 回包会直接丢；族则显式下传（不从地址反推），供 SessionManager 做族粘性判断。
         const std::weak_ptr<State> weak_st = st;
         const auto started = transport->start_receive(
-            [weak_st, transport, family](const asio::ip::udp::endpoint& sender, std::span<const std::byte> data
-#if AQUA_ARRIVAL_EARLY_MEASURE
-                // WP-1.5a：ReceiveHandler 宏 ON 扩 early_ns 诊断参数；server 收的是
-                // heartbeat/控制包，无音频到达观测需求，忽略即可（良性）。
-                , std::uint64_t /*early_ns*/
-#endif
-                ) {
+            [weak_st, transport, family](const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) {
                 const auto st = weak_st.lock();
                 if (!st) {
                     return;

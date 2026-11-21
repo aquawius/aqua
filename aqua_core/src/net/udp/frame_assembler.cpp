@@ -5,11 +5,6 @@
 #include <algorithm>
 #include <cstring>
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::net {
 namespace {
 
@@ -90,9 +85,6 @@ void FrameAssembler::clear(Slot& slot) noexcept
     slot.payload_type = 0;
     slot.expected = 0;
     slot.first_arrival_ns = 0;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    slot.last_early_ns = 0;
-#endif
     slot.received = 0;
     slot.payload_bytes = 0;
     slot.mask.fill(0);
@@ -141,11 +133,7 @@ std::optional<FrameAssembler::FramePosition> FrameAssembler::frame_position_for(
 }
 
 std::optional<AssembledFrame> FrameAssembler::push(
-    const NetworkFrame& frame, std::uint64_t arrival_ns
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    , std::uint64_t early_ns
-#endif
-    ) noexcept
+    const NetworkFrame& frame, std::uint64_t arrival_ns) noexcept
 {
     if (frame.type() != PacketType::Audio || config_.max_frame_bytes == 0) {
         return std::nullopt;
@@ -169,9 +157,6 @@ std::optional<AssembledFrame> FrameAssembler::push(
         out.ssrc = frame.ssrc();
         out.payload_type = frame.payload_type();
         out.arrival_ns = arrival_ns;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-        out.last_early_ns = early_ns; // 单分片：本片即末片
-#endif
         out.payload = frame.payload();
         return out;
     }
@@ -213,11 +198,6 @@ std::optional<AssembledFrame> FrameAssembler::push(
     if (!mark_received(*slot, frag_index)) {
         return std::nullopt; // 重复分片
     }
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a：记录每片 early_ns（覆盖式）——帧补齐时最后一次写入即"末片"
-    //（按到达序补齐帧的那一片，乱序到达时也成立）。重复分片不更新（上面已返回）。
-    slot->last_early_ns = early_ns;
-#endif
     if (slot->received != slot->expected) {
         return std::nullopt;
     }
@@ -234,9 +214,6 @@ std::optional<AssembledFrame> FrameAssembler::push(
     out.ssrc = slot->ssrc;
     out.payload_type = slot->payload_type;
     out.arrival_ns = slot->first_arrival_ns;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    out.last_early_ns = slot->last_early_ns; // 末片戳（帧语义，见头文件注释）
-#endif
     out.payload = std::span<const std::byte>(slot->data.data(), slot->payload_bytes);
     // 不能在这里 clear：返回的 payload 指向 slot 的缓冲。调用方用完（拷贝进 store）后，
     // 下一次 push 同键会复用；保留 used 直到超时或淘汰，语义上等价于"已完成"。

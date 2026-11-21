@@ -13,11 +13,6 @@
 #include <format>
 #include <string>
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 诊断文本与生产逐位一致）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::diagnostics {
 
 namespace {
@@ -347,20 +342,6 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("learned", std::string_view(s.net_ex.learned_peer_endpoint));
     // 测试注入丢弃的音频包（累计；0 = 未开启）。放末尾，不改既有字段顺序。
     b.field("dropinj", n.injected_audio_drops);
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a 三戳测量诊断（宏门控，末尾追加；只观测不进控制）：
-    // qonly = 纯 strand 排队；anoise = current_arrival − 末片 early（早戳可消除
-    // 的全量自伤）。窗口统计（每次快照读清）；门控阈值 arrival_noise p99 0.5ms。
-    const auto& am = s.arrival_early_measure;
-    b.field("qonly_p50_us", am.queue_only.p50_us, 1)
-        .field("qonly_p99_us", am.queue_only.p99_us, 1)
-        .field("qonly_max_us", am.queue_only.max_us, 1)
-        .field("qonly_n", am.queue_only.count)
-        .field("anoise_p50_us", am.arrival_noise.p50_us, 1)
-        .field("anoise_p99_us", am.arrival_noise.p99_us, 1)
-        .field("anoise_max_us", am.arrival_noise.max_us, 1)
-        .field("anoise_n", am.arrival_noise.count);
-#endif
     // P2 A1 六分类丢包分账（末尾追加，不改既有字段顺序）：lpure = 纯丢包
     // （|diff|≤2ms）；learly = 丢包恢复包早到（diff<−2ms）；ldelay = 丢包伴随
     // 亚阈延迟（2ms<diff≤stall 阈值，进 tail/J 不进 arrival）。三账之和 =

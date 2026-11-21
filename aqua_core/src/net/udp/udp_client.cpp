@@ -8,11 +8,6 @@
 
 #include <algorithm>
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::net {
 
 UdpClient::State::State(asio::io_context& ioc)
@@ -107,13 +102,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         [weak_st, expected_payload_bytes, exact_payload, handler,
             drop_logged = false, last_drop_log_ns = std::int64_t { 0 },
             ssrc_logged = false, last_ssrc_log_ns = std::int64_t { 0 }](
-            const asio::ip::udp::endpoint& sender, std::span<const std::byte> data
-#if AQUA_ARRIVAL_EARLY_MEASURE
-            // WP-1.5a：transport 透传的 IOCP dequeue 早戳（仅诊断；测量期
-            // arrival_ns 仍用下方原 now()，口径不漂移）。
-            , std::uint64_t early_ns
-#endif
-            ) mutable {
+            const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) mutable {
             const auto st = weak_st.lock();
             if (!st) {
                 return;
@@ -312,25 +301,13 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             std::uint32_t frame_timestamp = 0;
             std::span<const std::byte> frame_payload;
             bool have_frame = false;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-            // WP-1.5a：帧的末片 early_ns（分片帧 = 补齐帧的那一片；单分片/无组装器
-            // = 本 datagram 的 early_ns）。arrival_noise 必须用末片戳（帧语义）。
-            std::uint64_t frame_early_ns = early_ns;
-#endif
             if (st->assembler.has_value()) {
-                if (const auto assembled = st->assembler->push(*frame, arrival_ns
-#if AQUA_ARRIVAL_EARLY_MEASURE
-                        , early_ns
-#endif
-                        )) {
+                if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
                     frame_sequence = assembled->frame_index;
                     frame_media_frame = assembled->media_frame;
                     frame_timestamp = assembled->timestamp;
                     frame_payload = assembled->payload;
                     have_frame = true;
-#if AQUA_ARRIVAL_EARLY_MEASURE
-                    frame_early_ns = assembled->last_early_ns;
-#endif
                 }
                 (void)st->assembler->expire(arrival_ns);
             } else {
@@ -342,19 +319,6 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             if (!have_frame) {
                 return;
             }
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-            // WP-1.5a 三戳诊断（只进诊断原子，不进控制）：
-            // arrival_noise = current_arrival_ns（上方原 now()，逐位不动）− 末片
-            // early_ns，含 strand 排队 + transport 统计 + 帧组装。观测单位 = 帧
-            //（与 arrival_observer 同口径：通过 endpoint/SSRC 门且组装完成）。
-            if (arrival_ns >= frame_early_ns) {
-                const auto noise_ns = arrival_ns - frame_early_ns;
-                st->arrival_noise.note(noise_ns);
-                st->last_frame_early_ns.store(frame_early_ns, std::memory_order_relaxed);
-                st->last_arrival_noise_ns.store(noise_ns, std::memory_order_relaxed);
-            }
-#endif
 
             // 观测单位是帧（见上方注释）：seq 直接使用 u64 frame_sequence
             // （P1.0a：estimator 不再截 u16 重扩展）；分片不再被数成 N 个包。
@@ -733,28 +697,5 @@ std::uint64_t UdpClient::rx_audio_sequence_gap_events() const noexcept { return 
 std::uint64_t UdpClient::rx_audio_sequence_missing_frames() const noexcept { return state_->rx_audio_missing_frames.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::heartbeat_handshake_send_attempts() const noexcept { return state_->heartbeat_handshake_send_attempts.load(std::memory_order_relaxed); }
 std::uint64_t UdpClient::heartbeat_ack_miss_events() const noexcept { return state_->heartbeat_ack_miss_events.load(std::memory_order_relaxed); }
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-// ---- WP-1.5a 早戳测量诊断（只进诊断，不进控制）----
-diagnostics::ArrivalMeasureStats UdpClient::take_arrival_noise_measure() const noexcept
-{
-    return state_->arrival_noise.take();
-}
-
-UdpTransport::QueueOnlyMeasure UdpClient::take_queue_only_measure() const noexcept
-{
-    return state_->transport->take_queue_only_measure();
-}
-
-std::uint64_t UdpClient::last_frame_early_ns() const noexcept
-{
-    return state_->last_frame_early_ns.load(std::memory_order_relaxed);
-}
-
-std::uint64_t UdpClient::last_arrival_noise_ns() const noexcept
-{
-    return state_->last_arrival_noise_ns.load(std::memory_order_relaxed);
-}
-#endif // AQUA_ARRIVAL_EARLY_MEASURE
 
 } // namespace aqua::net

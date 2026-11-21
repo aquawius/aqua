@@ -27,11 +27,6 @@
 #define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
 #endif
 
-// WP-1.5a（#27）早戳测量门控（默认 0 = 生产路径逐位不变）。
-#ifndef AQUA_ARRIVAL_EARLY_MEASURE
-#define AQUA_ARRIVAL_EARLY_MEASURE 0
-#endif
-
 namespace aqua::runtime {
 
 namespace {
@@ -1693,22 +1688,6 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
     snapshot.net.wrong_session_acks = udp_.wrong_session_acks();
     snapshot.net.audio_payload_mismatches = udp_.audio_payload_mismatches();
     snapshot.net.non_audio_datagrams = udp_.non_audio_datagrams();
-
-#if AQUA_ARRIVAL_EARLY_MEASURE
-    // WP-1.5a 三戳测量诊断（只进诊断，不进控制）：queue_only（transport 侧纯
-    // strand 排队）+ arrival_noise（client 侧 current − 末片 early，含统计+组装）。
-    // take 语义：窗口统计，读出并清零（范式同 decode timing）。
-    {
-        auto& am = snapshot.arrival_early_measure;
-        const auto qm = udp_.take_queue_only_measure();
-        am.queue_only = qm.queue_only;
-        am.last_early_ns = qm.last_early_ns;
-        am.last_strand_start_ns = qm.last_strand_start_ns;
-        am.arrival_noise = udp_.take_arrival_noise_measure();
-        am.last_frame_early_ns = udp_.last_frame_early_ns();
-        am.last_arrival_noise_ns = udp_.last_arrival_noise_ns();
-    }
-#endif
 
     // ---- 播放窗口（PacketStore + PlayoutController，唯一持时窗口）----
     auto& po = snapshot.playout;

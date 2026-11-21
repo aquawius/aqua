@@ -17,9 +17,6 @@
 #include <thread>
 #include <vector>
 
-// WP-1.5a（#27）：宏 AQUA_ARRIVAL_EARLY_MEASURE=ON 时 UdpTransport::ReceiveHandler
-// 扩第三参数 early_ns（仅诊断）。本文件的收包 lambda 统一加变参尾 `auto...`：
-// OFF（2 参）/ON（3 参）两态都可转换，OFF 行为逐位不变。
 namespace {
 
 using namespace std::chrono_literals;
@@ -43,7 +40,7 @@ TEST(UdpEdgeTest, SendSharedKeepsPayloadAliveAfterCallerReset)
     const auto expected = make_payload(0x7b);
     std::promise<std::vector<std::byte>> received;
     auto future = received.get_future();
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         received.set_value(std::vector<std::byte>(data.begin(), data.end()));
     }));
 
@@ -63,7 +60,7 @@ TEST(UdpEdgeTest, StopCancelsPendingReceive)
     ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
 
     std::atomic<unsigned> callbacks { 0 };
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto) {
         callbacks.fetch_add(1, std::memory_order_relaxed);
     }));
 
@@ -75,7 +72,7 @@ TEST(UdpEdgeTest, StopCancelsPendingReceive)
 
     EXPECT_EQ(callbacks.load(std::memory_order_relaxed), before);
     EXPECT_FALSE(server.is_open());
-    EXPECT_FALSE(server.start_receive([](const auto&, const auto, auto...) { }));
+    EXPECT_FALSE(server.start_receive([](const auto&, const auto) { }));
 }
 
 TEST(UdpEdgeTest, StopDuringQueuedSendDrainsWithoutCrash)
@@ -153,7 +150,7 @@ TEST(UdpEdgeTest, ServerBroadcastsSharedPayloadToMultipleClients)
 
     std::mutex mutex;
     std::vector<asio::ip::udp::endpoint> senders;
-    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto& sender, const auto) {
         {
             std::lock_guard lock(mutex);
             senders.push_back(sender);
@@ -168,13 +165,13 @@ TEST(UdpEdgeTest, ServerBroadcastsSharedPayloadToMultipleClients)
         }
     }));
 
-    ASSERT_TRUE(first.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(first.start_receive([&](const auto&, const auto data) {
         try {
             first_reply.set_value(std::vector<std::byte>(data.begin(), data.end()));
         } catch (...) {
         }
     }));
-    ASSERT_TRUE(second.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(second.start_receive([&](const auto&, const auto data) {
         try {
             second_reply.set_value(std::vector<std::byte>(data.begin(), data.end()));
         } catch (...) {
@@ -228,7 +225,7 @@ TEST(UdpEdgeTest, QueueOverflowIsBoundedAndDropsNewest)
     std::atomic<std::uint8_t> first_value { 0 };
     constexpr std::uint8_t newest_value = 0xee;
 
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         if (data.size() != 1) {
             return;
         }
@@ -294,9 +291,9 @@ TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
     std::atomic<unsigned> slow_count { 0 };
     std::atomic<unsigned> fast_count { 0 };
     ASSERT_TRUE(slow_receiver.start_receive(
-        [&](const auto&, const auto, auto...) { slow_count.fetch_add(1); }));
+        [&](const auto&, const auto) { slow_count.fetch_add(1); }));
     ASSERT_TRUE(fast_receiver.start_receive(
-        [&](const auto&, const auto, auto...) { fast_count.fetch_add(1); }));
+        [&](const auto&, const auto) { fast_count.fetch_add(1); }));
 
     // 阻塞 ioc：A/B 的入队全部积压在各自 lane，溢出确定化。
     std::promise<void> release;
@@ -359,7 +356,7 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
     std::vector<unsigned> seen;
     seen.reserve(kPacketsPerRound);
     std::atomic<unsigned> received_count { 0 };
-    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data, auto...) {
+    ASSERT_TRUE(server.start_receive([&](const auto&, const auto data) {
         if (data.size() != sizeof(unsigned)) {
             return;
         }
