@@ -34,7 +34,7 @@ PacketStoreInput make_input(std::uint16_t seq, std::span<const std::byte> payloa
     return input;
 }
 
-// P1 C6（WP-B.1）：pull 直拷调用方缓冲。本文件的用例串行运行（gtest 默认），
+// pull 直拷调用方缓冲。本文件的用例串行运行（gtest 默认），
 // 共用一个帧上限大小的接收缓冲；payload 断言都对着它读。
 std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buf {};
 
@@ -161,8 +161,8 @@ TEST(PacketStoreTest, SameModuloSlotIsNotOverwrittenInsideTheWindow)
     EXPECT_EQ((*store)->pull(4, pull_buf).kind, PacketStorePullKind::Packet);
 }
 
-// P1 C6（WP-B.1）：调用方缓冲装不下整个 payload 时整包不拷（copied_size=0，
-// 不写半包），但 C7 槽协议照常走完：floor 前进、槽释放、同模新包可被接受。
+// 调用方缓冲装不下整个 payload 时整包不拷（copied_size=0，
+// 不写半包），但槽协议照常走完：floor 前进、槽释放、同模新包可被接受。
 TEST(PacketStoreTest, UndersizedOutBufferStillConsumesSlot)
 {
     auto store = PacketStore::create(4);
@@ -281,7 +281,7 @@ TEST(PacketStoreTest, FirstAvailableScansReadySlots)
     EXPECT_FALSE((*store)->first_available().has_value());
 }
 
-// P1.0a：u64 直通修 wrap。原 u16 截断 + store 重扩展在 gap>半窗（32768 槽）时选错
+// u64 直通修 wrap。原 u16 截断 + store 重扩展在 gap>半窗（32768 槽）时选错
 // wrap（110000→44464，独立潜在缺陷，**非**切歌杂音触发器）；u64 媒体序号直通不再重扩展，
 // 正确映射 110000。原 DISABLED_ 前缀去除转绿。
 TEST(PacketStoreTest, SequenceWrapLatchOnLargeGap)
@@ -301,7 +301,7 @@ TEST(PacketStoreTest, SequenceWrapLatchOnLargeGap)
     EXPECT_EQ(ext, 110000u) << "u64 直通修 wrap：110000 不应被重扩展成 44464";
 }
 
-// P1.0a：exact relative media 随包存储/取出（本阶段只存不用，P1.1a 消费 sub-slot）。
+// exact relative media 随包存储/取出（只存不用，sub-slot 由后续消费）。
 TEST(PacketStoreTest, MediaFrameStoredAndRetrieved)
 {
     auto store = PacketStore::create(8);
@@ -334,7 +334,7 @@ TEST(PacketStoreTest, MediaFrameClearedOnReset)
     EXPECT_EQ(pulled.media_frame, 0u) << "reset 后 media_frame 不应残留旧值 479";
 }
 
-// P1.0a 诊断：media_frontier 只记已接受 u64 包的 exact media 前沿（单调）；
+// 诊断：media_frontier 只记已接受 u64 包的 exact media 前沿（单调）；
 // 乱序补洞不回退、越窗拒绝不推进、u16 旧路径不推进；reset 清零。
 TEST(PacketStoreTest, MediaFrontierTracksAcceptedU64Only)
 {
@@ -361,7 +361,7 @@ TEST(PacketStoreTest, MediaFrontierTracksAcceptedU64Only)
     EXPECT_EQ((*store)->media_frontier(), 0u);
 }
 
-// P1.1a：first_available_media 返回最早实存可播包的精确 media_frame（store 权威，
+// first_available_media 返回最早实存可播包的精确 media_frame（store 权威，
 // 供 Missing 洞按下一已知 m 定洞长，不用 m+=F 猜测）。
 TEST(PacketStoreTest, FirstAvailableMediaReturnsEarliestReadyMediaFrame)
 {

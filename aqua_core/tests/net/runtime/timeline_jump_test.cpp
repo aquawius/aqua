@@ -1,4 +1,4 @@
-// observe_timeline_jump 的 u64 语义（P1.0a Commit 3）：seq==prev+1 且 ts 差 != F
+// observe_timeline_jump 的 u64 语义：seq==prev+1 且 ts 差 != F
 // 才计跳变（只观测，不触发播放动作）。u64 天然跨 wrap；相隔 65536 的序号不再
 // 因 u16 截断别名成"相邻"。
 
@@ -53,7 +53,7 @@ TEST(TimelineJumpTest, JumpAcrossU16WrapIsObserved)
     EXPECT_EQ(jumps, 1u);
 }
 
-// P1.0a 修复：u16 截断下相隔 65536 的序号别名成"相邻"（65535→131072 的 raw
+// 修复：u16 截断下相隔 65536 的序号别名成"相邻"（65535→131072 的 raw
 // 都是 0 == u16(65535+1)），会误计跳变；u64 下这是大 gap，不得计数。
 TEST(TimelineJumpTest, AliasedU16AdjacencyIsNotContiguousInU64)
 {

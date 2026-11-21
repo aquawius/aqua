@@ -274,7 +274,7 @@ TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
 TEST(PlayoutTargetTest, StallCapZeroDisablesTheStallTerm)
 {
     PlayoutPolicyConfig policy;
-    // P1 C7 C2：第 5 参语义 capacity_ms → max_target_ms。旧 cap=110/packet=2 的
+    // 第 5 参语义 capacity_ms → max_target_ms。旧 cap=110/packet=2 的
     // hi = 110−2×2 = 106，显式传 106（期望值不变）。
     // cap = 44ms（默认）：stall 500ms 被截到 44 → 44 + 10 + 2 = 56ms。
     EXPECT_DOUBLE_EQ(policy.target_ms_for(1.0, 500.0, 10.0, 2.0, 106.0, policy.target_floor_ms), 56.0);

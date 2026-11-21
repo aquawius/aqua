@@ -1,4 +1,4 @@
-// P3.0：store 播放路径的解码钩子。
+// store 播放路径的解码钩子。
 //
 // store 原本只接受 payload_size == slot_bytes 的包，也就是**只能播 PCM**。
 // 这套架构存在的理由恰恰是让 Opus 按播放序解码，所以钩子必须证明：
@@ -318,7 +318,7 @@ TEST(PlayoutDecoderTest, DecodeBudgetOverManyPackets)
     EXPECT_LT(timing.p99_us, 1000.0) << "解码 p99 超过一槽预算的 20%";
 }
 
-// ---- P1.1a Phase 5：Opus 解码帧内偏移 + 亚槽洞 PLC ----
+// ---- Opus 解码帧内偏移 + 亚槽洞 PLC ----
 
 namespace {
 // mock 解码器：decode 把 payload 当 PCM 直通（F 帧），decode_plc 返回固定 0x7F 图样。

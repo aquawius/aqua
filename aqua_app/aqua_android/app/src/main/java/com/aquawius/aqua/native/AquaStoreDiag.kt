@@ -36,24 +36,24 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     val initTargetMs: Double get() = valueAt(21) / 1000.0
     val targetNowMs: Double get() = valueAt(22) / 1000.0
     val targetChanges: Long get() = longAt(23)
-    // P1.1b：状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
+    // 状态机恢复计数（u64 走 DropToTarget/Resync；reanchors 在 u64 下趋零）。
     val dropEvents: Long get() = longAt(24)
     val dropFrames: Long get() = longAt(25)
     val resyncEvents: Long get() = longAt(26)
-    // P1.2e：速率环 PI/FF + 漂移地板观测（u64；u16 rateIntegral/driftFloorMs 恒 0）。
+    // 速率环 PI/FF + 漂移地板观测（u64；u16 rateIntegral/driftFloorMs 恒 0）。
     val driftPpm: Double get() = valueAt(27) / 1000.0       // 毫 ppm → ppm
     val driftValid: Boolean get() = longAt(28) != 0L
     val blEwmaMs: Double get() = valueAt(29) / 1000.0       // µs → ms
     val rateIntegral: Double get() = valueAt(30) / 1000000.0 // ×1e6 → 相对量
     val driftFloorMs: Double get() = valueAt(31) / 1000.0   // µs → ms
-    // P1 C7 改动 5：锁死归因观测（slot/u32/i64/u64 原样，不走 µs 规则）。
+    // 锁死归因观测（slot/u32/i64/u64 原样，不走 µs 规则）。
     val playoutState: Int get() = intAt(32)          // PlayoutState 0–6
     val playFloorSlot: Long get() = longAt(33)       // 落地 play floor 槽（未落地=0）
     val arrivalAheadSlots: Long get() = longAt(34)   // §V5：A−H_slot 槽（槽单位、向下取整；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿）
     val consecutiveOow: Int get() = intAt(35)
     val maxTargetSlots: Int get() = intAt(36)        // T_max（u64 45 / u16 53）
     val targetHeadroomSlots: Int get() = intAt(37)   // headroom（u64 10 / u16 2）
-    val forwardReanchors: Long get() = longAt(38)    // F2 前向重锚计数
+    val forwardReanchors: Long get() = longAt(38)    // 前向重锚计数
     val lastDropReason: Int get() = intAt(39)        // DropReason 0–5
 
     private fun intAt(index: Int): Int =

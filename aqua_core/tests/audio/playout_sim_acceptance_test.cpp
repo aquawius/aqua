@@ -1,9 +1,9 @@
-// P2 WP-5 ACCEPTANCE — design/p2_control_design.md §5.2 trajectory acceptance
+// TRAJECTORY ACCEPTANCE — design §5.2 trajectory acceptance
 // (TEST-ONLY, report-grade artifact; v3.3 caliber, peer 2026-11-20 verdict).
 //
-// Configuration: POST-A2 production wiring (TargetInput.loss_events =
-// estimates.loss_gap_events, S10 backfill window inside the real estimator,
-// zero accounting hook delay) + POST-B control law (frames-exact fast attack
+// Configuration: production wiring (TargetInput.loss_events =
+// estimates.loss_gap_events, reorder-backfill window inside the real estimator,
+// zero accounting hook delay) + current control law (frames-exact fast attack
 // 5ms/s = 25ms/eval cap, independent reserve decaying over a 30s CLEAN window,
 // floor-driven fast fall with a 20ms/eval cap). The harness drives the REAL
 // production classes bit-identically (playout_sim_harness.h).
@@ -23,19 +23,19 @@
 //      three criteria with settled calibers (0->50ms climb <=10s ±1 slot;
 //      clean-anchored 30s fall to floor±1 with reserve->0, no ratchet;
 //      loss never ratchets T / fall is clean-gated and monotone). Same
-//      direction as the PlayoutSimPostBGolden suite,集中 as ONE auditable
+//      direction as the PlayoutSimControlGolden suite,集中 as ONE auditable
 //      acceptance run with a full trajectory dump.
 //   2. ClimbConcealMissPerMinuteCharacterization — §5.2 row 2 "爬升期
 //      conceal-miss <=1 次/分钟（预算）". MEASUREMENT FIRST: the observed rate
 //      under the U[0,50] stimulus EXCEEDS the budget by orders of magnitude
-//      (see the dump). Per the WP-5 task order this test is left as a
+//      (see the dump). Per the acceptance task order this test is left as a
 //      CHARACTERIZATION (prints the measured rates, no always-false hard
 //      assert, budget NOT relaxed). Verdict belongs to the commander/peer.
-//      Root cause is the documented S10 estimator span under-coverage
-//      (design/adaptive_latency_baseline.md §S10: tail/gap histograms built
+//      Root cause is the documented estimator-span under-coverage
+//      (design/adaptive_latency_baseline.md: tail/gap histograms built
 //      from the in-order subset underestimate the true U[0,50] span, so
 //      desired ~18-19 slots = 36-38ms < 50ms -> late packets -> holes);
-//      WP-B control dynamics do not claim to fix estimator coverage.
+//      the control dynamics do not claim to fix estimator coverage.
 
 #include "playout_sim_harness.h"
 
@@ -50,14 +50,14 @@ namespace {
 // Harness default geometry: F=96 @48k -> 2ms/slot (design/adaptive_latency_baseline.md).
 constexpr double kPacketMs = 2.0;
 
-// Post-A2 production wiring (design §3.3), mirrors the golden helper:
-// loss_events = estimates.loss_gap_events (S10-aware) with ZERO accounting
+// Production wiring (design §3.3), mirrors the golden helper:
+// loss_events = estimates.loss_gap_events (backfill-aware) with ZERO accounting
 // hook delay — the max(50ms, 3*ptime) backfill window already lives INSIDE the
 // production estimator; a nonzero hook delay would double-delay the account.
-HarnessConfig post_a2(HarnessConfig cfg)
+HarnessConfig loss_wiring_config(HarnessConfig cfg)
 {
     cfg.loss_events_from_loss_gap = true; // §3.3 production wiring
-    cfg.s10_accounting_delay_ms = 0.0; // S10 window is inside the estimator
+    cfg.loss_accounting_delay_ms = 0.0; // backfill window is inside the estimator
     return cfg;
 }
 
@@ -69,7 +69,7 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
             continue;
         }
         const auto& x = run.at_sec(s);
-        std::printf("[wp5 t=%3zus] cur=%2u (%4.1fms) desired=%2u (%4.1fms) "
+        std::printf("[acceptance t=%3zus] cur=%2u (%4.1fms) desired=%2u (%4.1fms) "
                     "tail=%5.1f stall=%5.1f gap99=%4.1f floor=%4.1f dfloor=%4.1f "
                     "reserve=%4.1f lead=%5.1f bl=%5.1f | late=%llu miss=%llu "
                     "fill=%llu sil=%llu drop=%llu\n",
@@ -93,19 +93,19 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
 // ---------------------------------------------------------------------------
 // TEST 1 — consolidated §5.2 trajectory acceptance (three settled criteria).
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
+TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 {
     // §5.2 stimulus: 60s clean warmup, 120s per-packet U[0,50]ms delay jitter
     // (proxy "set down delay 0 50" semantics — NOT a constant OWD shift, which
     // produces no sustained desired under the jitter-driven law), 120s clean
-    // recovery. Post-A2 wiring + post-B control law.
-    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0, 120.0))).run();
+    // recovery. Production wiring + current control law.
+    const auto run = ClosedLoopHarness(loss_wiring_config(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
-    std::printf("== WP-5 §5.2 consolidated trajectory (post-A2 + post-B, v3.3 caliber) ==\n");
+    std::printf("== §5.2 consolidated trajectory (production wiring, v3.3 caliber) ==\n");
     dump_checkpoints(run, { 1, 30, 60, 65, 70, 75, 80, 90, 120, 150, 180,
         185, 190, 195, 200, 205, 210, 215, 220, 240, 270, 300 });
 
-    // T_max = cap(55) * 2/3 = 36 slots (C7/C8 guardrail, §4.1/§4.3).
+    // T_max = cap(55) * 2/3 = 36 slots (guardrail, §4.1/§4.3).
     const auto max_target_slots = static_cast<std::uint32_t>(
         static_cast<double>(55) * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO);
 
@@ -123,7 +123,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
         }
     }
     ASSERT_NE(converged_sec, 0u) << "climb must enter desired±1 within 10s of the step";
-    std::printf("[wp5] criterion1 climb: converged at t=%zus (step t60, %zus <= 10s)\n",
+    std::printf("[acceptance] criterion1 climb: converged at t=%zus (step t60, %zus <= 10s)\n",
         converged_sec, converged_sec - 60);
     EXPECT_LE(converged_sec, 70u);
     const auto& t70 = run.at_sec(70);
@@ -152,7 +152,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
     }
     ASSERT_NE(clean_sec, 0u) << "estimator drains and desired snaps to floor after recovery";
     const auto floor_slots = floor_slots_of(run.at_sec(clean_sec));
-    std::printf("[wp5] criterion2 clean anchor: t=%zus (stimulus edge t180, drain +%zus), floor=%u slots\n",
+    std::printf("[acceptance] criterion2 clean anchor: t=%zus (stimulus edge t180, drain +%zus), floor=%u slots\n",
         clean_sec, clean_sec - 180, floor_slots);
     // Measured fall completion: first second at/after the anchor with cur <= floor+1.
     std::size_t fall_done_sec = 0;
@@ -163,7 +163,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
         }
     }
     ASSERT_NE(fall_done_sec, 0u) << "clean fall must reach floor+1 within 30s of the clean anchor";
-    std::printf("[wp5] criterion2 fall: floor+1 reached at t=%zus = clean anchor +%zus "
+    std::printf("[acceptance] criterion2 fall: floor+1 reached at t=%zus = clean anchor +%zus "
                 "(v3.3: reserve-limited ~25s, NOT the 4ms/s cap)\n",
         fall_done_sec, fall_done_sec - clean_sec);
     EXPECT_LE(fall_done_sec - clean_sec, 30u);
@@ -178,7 +178,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
     for (const auto& x : run.per_second) {
         reserve_peak = std::max(reserve_peak, x.reserve_ms);
     }
-    std::printf("[wp5] criterion2 reserve: peak=%.1fms, anchor+30=%.1fms, t300=%.1fms\n",
+    std::printf("[acceptance] criterion2 reserve: peak=%.1fms, anchor+30=%.1fms, t300=%.1fms\n",
         reserve_peak, at_clean30.reserve_ms, run.at_sec(300).reserve_ms);
     EXPECT_GT(reserve_peak, 0.0) << "fast attack bought a reserve cushion";
     EXPECT_DOUBLE_EQ(at_clean30.reserve_ms, 0.0) << "reserve fully decayed 30s into the clean window";
@@ -186,7 +186,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
 
     // ---- Criterion 3 (§5.2 row 4 + §4.3): no ratchet anywhere. Fall is
     // clean-gated and monotone once the estimator has drained; T stays bounded
-    // by T_max for the WHOLE run; C7 stays dead (no OOW self-excitation).
+    // by T_max for the WHOLE run; no OOW self-excitation.
     for (std::size_t s = clean_sec + 1; s <= 300; ++s) {
         EXPECT_LE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
@@ -195,15 +195,15 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
     for (std::size_t s = 1; s <= 300; ++s) {
         EXPECT_LE(run.at_sec(s).cur_slots, max_target_slots) << "second " << s;
     }
-    EXPECT_EQ(run.final.oow_rejects, 0u); // C7 dead
+    EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
     // ---- Criterion 3, loss leg (§5.2 row 4 "loss 段 T 不升"): pure burst loss
     // never drives rise (loss_events only gates the clean window, §4.1 red
     // line) and never trips the stall gate (diff ~= 0). T stays at the floor;
     // holes are concealed, not dropped/reanchored.
-    const auto loss_run = ClosedLoopHarness(post_a2(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
+    const auto loss_run = ClosedLoopHarness(loss_wiring_config(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
     ASSERT_EQ(loss_run.per_second.size(), 120u);
-    std::printf("== WP-5 §5.2 loss leg (burst 10/5000, post-A2 + post-B) ==\n");
+    std::printf("== §5.2 loss leg (burst 10/5000, production wiring) ==\n");
     dump_checkpoints(loss_run, { 60, 70, 90, 120 });
     EXPECT_EQ(loss_run.packets_lost, 60u);
     EXPECT_EQ(loss_run.final.loss_gap_events, 6u);
@@ -238,7 +238,7 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
 //     Δlate_rejects ≈ Δmissing_slots (empirically fill ≈ late + a few
 //     frontier-touch slots). The harness exposes cumulative counters at 1Hz
 //     only (per-pull episode segmentation is not observable without changing
-//     the harness, which WP-5 forbids), so we report THREE per-minute
+//     the harness, which the acceptance harness forbids), so we report THREE per-minute
 //     measures that bracket the event rate:
 //       - miss slots/min  = Δmissing_slots/min  (UPPER bound on episodes/min,
 //         every episode touches >=1 slot; also the production miss caliber);
@@ -253,29 +253,29 @@ TEST(PlayoutSimWp5Acceptance, DelayStepTrajectoryMeetsSection52)
 // VERDICT (measured, deterministic seed 42): the budget is EXCEEDED by orders
 // of magnitude in EVERY jitter minute under ALL THREE measures (first minute
 // ~3.1e3 slots/min, second minute ~1.5e2 slots/min; even the quietest minute
-// is >>1/min). Per the WP-5 task order this test therefore stays a
+// is >>1/min). Per the acceptance task order this test therefore stays a
 // CHARACTERIZATION: it prints the measured rates and pins only sanity anchors
 // (stimulus produces misses; fill ⊆ miss; clean recovery adds ZERO misses).
 // There is deliberately NO <=1/min assertion here (it would be always-false)
 // and the budget has NOT been relaxed. Acceptance verdict on §5.2 row 2 is
-// deferred to the commander/peer. Root cause = S10 estimator span
-// under-coverage (baseline §S10), outside WP-B control-dynamics scope.
+// deferred to the commander/peer. Root cause = estimator-span under-coverage
+// (baseline), outside the control-dynamics scope.
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimWp5Acceptance, ClimbConcealMissPerMinuteCharacterization)
+TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
 {
-    const auto run = ClosedLoopHarness(post_a2(delay_step_scenario(60.0, 120.0, 120.0))).run();
+    const auto run = ClosedLoopHarness(loss_wiring_config(delay_step_scenario(60.0, 120.0, 120.0))).run();
     ASSERT_EQ(run.per_second.size(), 300u);
 
-    std::printf("== WP-5 §5.2 row2 conceal-miss characterization (budget <=1/min, NOT asserted) ==\n");
-    std::printf("[wp5] caliber: miss=missing_slots (production 'miss' diagnostic, snapshot_view.cpp:415); "
+    std::printf("== §5.2 row2 conceal-miss characterization (budget <=1/min, NOT asserted) ==\n");
+    std::printf("[acceptance] caliber: miss=missing_slots (production 'miss' diagnostic, snapshot_view.cpp:415); "
                 "event≈late_reject (isolated 2ms hole); active-sec=coarse episode proxy\n");
 
     // Per-second climb dump (t60..90): cumulative counters + per-second deltas.
-    std::printf("[wp5] per-second climb (t60 step -> t90 settled):\n");
+    std::printf("[acceptance] per-second climb (t60 step -> t90 settled):\n");
     for (std::size_t s = 60; s <= 90; ++s) {
         const auto& x = run.at_sec(s);
         const auto& p = run.at_sec(s - 1);
-        std::printf("[wp5 t=%3zus] cur=%2u miss=%llu(+%llu) fill=%llu(+%llu) "
+        std::printf("[acceptance t=%3zus] cur=%2u miss=%llu(+%llu) fill=%llu(+%llu) "
                     "late=%llu(+%llu) sil=%llu(+%llu)\n",
             s, x.cur_slots,
             static_cast<unsigned long long>(x.missing_slots),
@@ -319,7 +319,7 @@ TEST(PlayoutSimWp5Acceptance, ClimbConcealMissPerMinuteCharacterization)
         const double slots_per_min = static_cast<double>(d_miss) / minutes;
         const double late_per_min = static_cast<double>(d_late) / minutes;
         const double active_per_min = static_cast<double>(active_sec) / minutes;
-        std::printf("[wp5] %-26s dmiss=%5llu dfill=%5llu dlate=%5llu dsil=%6llu "
+        std::printf("[acceptance] %-26s dmiss=%5llu dfill=%5llu dlate=%5llu dsil=%6llu "
                     "active_sec=%3zu | miss/min=%8.1f late/min=%8.1f active/min=%5.1f "
                     "(budget <=1/min)\n",
             w.name,
@@ -349,14 +349,14 @@ TEST(PlayoutSimWp5Acceptance, ClimbConcealMissPerMinuteCharacterization)
     EXPECT_GT(run.final.missing_slots, 0u);
     EXPECT_GT(run.final.late_rejects, 0u);
     EXPECT_LE(run.final.fill_slots, run.final.missing_slots);
-    EXPECT_EQ(run.final.drop_events, 2u); // step drop + recovery DropToTarget (post-B fall)
-    EXPECT_EQ(run.final.oow_rejects, 0u); // C7 dead
+    EXPECT_EQ(run.final.drop_events, 2u); // step drop + recovery DropToTarget (fast fall)
+    EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
-    std::printf("[wp5] VERDICT: §5.2 row2 budget <=1 conceal-miss/min is EXCEEDED "
+    std::printf("[acceptance] VERDICT: §5.2 row2 budget <=1 conceal-miss/min is EXCEEDED "
                 "(worst jitter minute %.1f miss-slots/min ≈ %.0fx budget; even the quietest "
                 "jitter minute is >>1/min under all three measures). Characterization only — "
                 "NO budget assertion pinned, budget NOT relaxed. Pending commander/peer verdict. "
-                "Root cause: S10 estimator span under-coverage (baseline §S10), not WP-B dynamics.\n",
+                "Root cause: estimator-span under-coverage (baseline), not control dynamics.\n",
         worst_slots_per_min, worst_slots_per_min);
 }
 

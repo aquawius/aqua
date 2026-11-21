@@ -300,7 +300,7 @@ TEST(PlayoutControllerTest, WrongSizedPayloadIsNotCountedAsLoss)
 // A/B：同一条无损且顺序到达的 trace，喂给 JitterBuffer 与 PlayoutController，
 // 两者交付的"真实帧"总量必须一致（JB 有 pre-roll 静音，所以比总量而不是偏移）。
 
-// P0.2 回归（p4b 五连亚槽跳变）：seq 连续但 ts 跳 479/480/481（!= F=96）是
+// 回归（五连亚槽跳变）：seq 连续但 ts 跳 479/480/481（!= F=96）是
 // 亚槽源跳变的量化伪影，**不应**触发 TimestampJump 重锚。observe_timeline_jump
 // 只观测计数、不再请求重锚 → epoch 不变。
 TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
@@ -339,10 +339,10 @@ TEST(PlayoutControllerTest, SubSlotSkipMustNotReanchor)
     std::vector<std::byte> out(static_cast<std::size_t>(F) * 8);
     (void)c->pull(out, now_ns);
     EXPECT_GT(ts_jumps, 0u) << "时间戳跳变观测计数应保留";
-    EXPECT_EQ(c->epoch(), 0u) << "亚槽跳变不应触发 TimestampJump 重锚（P0.2 删动作）";
+    EXPECT_EQ(c->epoch(), 0u) << "亚槽跳变不应触发 TimestampJump 重锚（该动作已删）";
 }
 
-// P0.6 回归 D（源断档）：marker 佐证区间内的 Missing 槽按源断档静音掩盖，
+// 回归 D（源断档）：marker 佐证区间内的 Missing 槽按源断档静音掩盖，
 // 不计丢包掩盖，且源断档永不抬 target。
 TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
 {
@@ -370,7 +370,7 @@ TEST(PlayoutControllerTest, SourceGapConcealsAsSilenceNotLoss)
     EXPECT_EQ(c->target_changes(), tc);
 }
 
-// P0.6a 回归（非零 base + 巨大 RTP offset）：恢复包到达（Accepted）会清源静默状态，
+// 回归（非零 base + 巨大 RTP offset）：恢复包到达（Accepted）会清源静默状态，
 // 但播放头滞后于到达前沿，缺口槽还没播到。gap_until 必须用恢复包的**真实 store 序号**
 // （相对 frame_index），保留到播放头越过它。marker_ts 是绝对坐标（含随机 offset），
 // 不能参与 gap_until 计算。base=0 是盲区，这里用非零 base。
@@ -402,9 +402,9 @@ TEST(PlayoutControllerTest, SourceGapPersistsUntilPlayheadPasses)
     EXPECT_EQ(c->conceal_loss_slots(), 0u);
 }
 
-// P0.6a 回归（RTP offset 无关性）：marker_ts 含随机 offset（绝对坐标），store 序号是
+// 回归（RTP offset 无关性）：marker_ts 含随机 offset（绝对坐标），store 序号是
 // 相对 frame_index。note_source_gap 不得用 marker_ts/F 当 store 序号——否则 gap_until
-// 随机偏前/偏后，per-gap 恢复窗被误判丢包（p0_fix.log conceal_loss=436 指纹）。
+// 随机偏前/偏后，per-gap 恢复窗被误判丢包（conceal_loss=436 指纹）。
 TEST(PlayoutControllerTest, SourceGapIndependentOfRtpOffset)
 {
     PlayoutPolicyConfig policy;
@@ -431,7 +431,7 @@ TEST(PlayoutControllerTest, SourceGapIndependentOfRtpOffset)
     EXPECT_EQ(c->conceal_loss_slots(), 0u) << "RTP offset 不得污染 per-gap 源断档分类";
 }
 
-// P0.6a 回归（客户端在源静默中启动）：marker 先于任何内容到达（last_seen==0）。
+// 回归（客户端在源静默中启动）：marker 先于任何内容到达（last_seen==0）。
 // 不得用 marker_ts/F 造出巨大 gap_until，把后续真实网络丢包误判成源断档。
 TEST(PlayoutControllerTest, ClientStartsDuringSourceSilence)
 {
@@ -459,7 +459,7 @@ TEST(PlayoutControllerTest, ClientStartsDuringSourceSilence)
 
 // Task 2a 主红测试（切歌卡死）：22ms stall 把 playhead 推前几槽（薄 buffer），之后
 // 新旧内容交替（Accepted/Late 混合）把 consecutive_late_ 不停清零 → late_burst 永不
-// 触发 → 稳态 fill。修复（P0.6b late-rate 卡死检测）后应 backward reanchor、fill 停止。
+// 触发 → 稳态 fill。修复（late-rate 卡死检测）后应 backward reanchor、fill 停止。
 TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
 {
     constexpr std::uint32_t F = 96; // 2ms
@@ -515,12 +515,12 @@ TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
     EXPECT_LT(c->consecutive_late(), 50u) << "连续 Late 被清零，到不了阈值";
     EXPECT_GT(c->conceal_loss_slots(), loss_before + 50u) << "playhead 卡在前端持续 fill";
     // 期望行为（当前代码红）：卡死态应被 late-rate 检测拉回（backward reanchor），
-    // 而不是依赖连续 Late 计数（被 Accepted 清零）永远不重锚。P0.6b 修复后转绿。
+    // 而不是依赖连续 Late 计数（被 Accepted 清零）永远不重锚。修复后转绿。
     EXPECT_GT(c->reanchor_count(), reanc_before)
-        << "P0.6b：late-rate + lead≈0 + 持续 fill 应触发 backward reanchor 解除卡死";
+        << "late-rate + lead≈0 + 持续 fill 应触发 backward reanchor 解除卡死";
 }
 
-// P0.6b 边界 1：buffer 充足（lead>=target）时即使 late 速率高也不触发卡死重锚。
+// 边界 1：buffer 充足（lead>=target）时即使 late 速率高也不触发卡死重锚。
 TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -561,7 +561,7 @@ TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
     EXPECT_GT(c->lead_slots(), c->target_packets());
 }
 
-// P0.6b 边界 2：源断档（Missing，非 Late）不触发 deficit 检测。
+// 边界 2：源断档（Missing，非 Late）不触发 deficit 检测。
 TEST(PlayoutControllerTest, SourceSilenceDoesNotTriggerDeficit)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -591,7 +591,7 @@ TEST(PlayoutControllerTest, SourceSilenceDoesNotTriggerDeficit)
     EXPECT_EQ(c->consecutive_late(), 0u);
 }
 
-// P0.6b 边界 3：正常 Accepted/Late 比例（deficit 衰减到 0）不触发。
+// 边界 3：正常 Accepted/Late 比例（deficit 衰减到 0）不触发。
 TEST(PlayoutControllerTest, NormalAcceptedLateRatioNoTrigger)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -625,7 +625,7 @@ TEST(PlayoutControllerTest, NormalAcceptedLateRatioNoTrigger)
     EXPECT_EQ(c->reanchor_count(), 0u) << "正常 Accepted/Late 比例 deficit 衰减到 0，不触发";
 }
 
-// P0.6b 边界 4：late_reanchor_ms=0 整体关闭（含 deficit 检测）。
+// 边界 4：late_reanchor_ms=0 整体关闭（含 deficit 检测）。
 TEST(PlayoutControllerTest, LateReanchorDisabledNoDeficitTrigger)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -660,7 +660,7 @@ TEST(PlayoutControllerTest, LateReanchorDisabledNoDeficitTrigger)
     EXPECT_EQ(c->reanchor_count(), 0u) << "late_reanchor_ms=0 时 deficit 检测也关闭";
 }
 
-// P0.6b 边界 5：真实连续 Late burst 仍走原 late_burst，reanchor_count 只 +1（不重复）。
+// 边界 5：真实连续 Late burst 仍走原 late_burst，reanchor_count 只 +1（不重复）。
 TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -691,9 +691,9 @@ TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
     EXPECT_EQ(c->reanchor_count(), 1u) << "连续 Late burst 只重锚一次，新 detector 不重复";
 }
 
-// P0.6 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss）。
-// P1 C7 改动 1：loss_events 快攻已删——T 是 jitter buffer，不是丢包计数器；
-// 乱序/丢失不再经控制律抬 T（C7 触发器）。掩盖断言保留，抬 T 断言反转为不变。
+// 回归 D（网络丢包）：无 marker 的 Missing 槽走 PLC/fill（conceal_loss）。
+// loss_events 快攻已删——T 是 jitter buffer，不是丢包计数器；乱序/丢失不再经
+// 控制律抬 T（旧触发器）。掩盖断言保留，抬 T 断言反转为不变。
 TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
 {
     PlayoutPolicyConfig policy;
@@ -727,7 +727,7 @@ TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
     EXPECT_EQ(c->target_packets(), t0);
 }
 
-// P0.3 回归 C：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
+// 回归 C：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
 // 恰好一次恢复。固定 100ms 阈值会漏掉 70ms（known_issue §34 的 15–25s 缓降根因）。
 TEST(PlayoutControllerTest, RenderGapThresholdCatches70msDeviceSwitch)
 {
@@ -761,7 +761,7 @@ TEST(PlayoutControllerTest, RenderGapThresholdCatches70msDeviceSwitch)
     EXPECT_EQ(c->render_gap_events(), 1u) << "70ms 空档应被几何阈值抓住并恢复一次";
 }
 
-// ---- P1.0a Commit 2：u64 媒体序号 + exact media 直通 ----
+// ---- u64 媒体序号 + exact media 直通 ----
 // u16 旧路径（extend_rtp_sequence）在 gap>半窗（32768 槽）时选错 wrap：
 // 70000→110000 会被重扩展成 44464（见 PacketStoreTest.SequenceWrapLatchOnLargeGap）。
 // u64 重载不走重扩展：extended 就是媒体序号本身。
@@ -787,21 +787,21 @@ TEST(PlayoutControllerTest, U64PushLargeGapMapsExtendedWithoutReanchor)
     EXPECT_EQ(c->media_frontier(), 70000ull * kFrameCount) << "越窗拒绝不推进 exact media 前沿";
     EXPECT_EQ(c->reanchor_count(), 0u);
     EXPECT_EQ(c->play_sequence(), 70001u);
-    // P1.1b Phase 3：OOW 退出走 DropToTarget（取代 legacy 自由前进，设计 §5.2/§9）。
-    // P1 C7 F2：抽干态（frontier_empty）OOW 必满足前向谓词（A≥floor+cap ⇒
+    // OOW 退出走 DropToTarget（取代 legacy 自由前进，设计 §5.2/§9）。
+    // 前向重锚：抽干态（frontier_empty）OOW 必满足前向谓词（A≥floor+cap ⇒
     // A_frames>H+(cap−T)F）→ 落点 A_frames−T_frames=880000（T=0），不是旧 H−T。
     const auto r = c->pull(out, 0);
     EXPECT_EQ(r.silence_frames, kFrameCount);
     EXPECT_EQ(r.state, PlayoutState::DropToTarget);
     EXPECT_EQ(c->drop_events(), 1u);
-    EXPECT_EQ(c->play_sequence(), 110000u) << "F2 前向重锚锚到达头 A−T";
+    EXPECT_EQ(c->play_sequence(), 110000u) << "前向重锚锚到达头 A−T";
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::ForwardReanchor);
     EXPECT_EQ(c->reanchor_count(), 0u) << "drop 与网络缺口重锚分开计数";
 }
 
 // exact relative media + 完整元数据必须经 u64 重载原样入库：生产路径走完整
 // PacketStoreInput，而不是 store 的 push_u64 便利重载（后者 ts/ssrc 为 0）。
-// media_frame 只存不用（P1.1a 消费 sub-slot）；u16 旧路径 media_frame 保持 0。
+// media_frame 只存不用（sub-slot 由后续消费）；u16 旧路径 media_frame 保持 0。
 TEST(PlayoutControllerTest, U64PushStoresExactMediaAndFullMetadata)
 {
     auto c = make_controller();
@@ -810,7 +810,7 @@ TEST(PlayoutControllerTest, U64PushStoresExactMediaAndFullMetadata)
     ASSERT_EQ(c->push(4ull, kMediaFrame, 1234u, 0xABCDu,
                   aqua::net::kRtpPayloadTypePcm, payload_for(4), 1),
         aqua::net::PacketStorePushResult::Accepted);
-    // P1 C6：pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
+    // pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
     std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
     const auto pulled = c->pull_sequence(4, buf);
     ASSERT_EQ(pulled.kind, aqua::net::PacketStorePullKind::Packet);
@@ -849,14 +849,14 @@ TEST(PlayoutControllerTest, U64PushPlaysAcrossTheU16Wrap)
     EXPECT_EQ(c->reanchor_count(), 0u);
 }
 
-// ---- P0.6c：3:1 锁相盲区 + no_content 落点压制区（p10a e2e 45s 杂音的两个叠加缺陷）----
+// ---- 3:1 锁相盲区 + no_content 落点压制区（端到端 45s 杂音的两个叠加缺陷）----
 // 实测指纹（写进注释防误读）：episode 期间 arr2spk 26→11.5ms、play_age≈1ms 不是健康信号，
 // 是"贴着前沿播 fill"——lead=0、play≈frontier、late≈360/s、acc≈140/s（3:1）。
 
 // 红测试 A：3:1 late:accepted 锁相 + lead=0 + store 后方空。
 // WASAPI 量化消费 × 平滑到达的离散复现：每周期 3 Late(P-3..P-1) + 1 Accepted(P)，
 // pull 4 槽（1 real + 3 fill），play+=4，偏移守恒。deficit 旧算法 3-3×1=0 恒不触发；
-// P0.6c（late 分数窗 + lead<target 不衰减）必须在 ~400ms 内自愈。
+// late 分数窗 + lead<target 不衰减的组合必须在 ~400ms 内自愈。
 TEST(PlayoutControllerTest, LateFractionLockPhaseReanchorsWithinWindow)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -954,7 +954,7 @@ TEST(PlayoutControllerTest, LateFractionFiresFirstAtLowRate)
 
 // 红测试 A2：隔离压制区——lead=0（published）+ store 后方空 + 前方有 Ready 包。
 // 后退落点 seen-T 被 first_available clamp 抬到 >=playhead → 旧代码每次压制。
-// P0.6c：no_content 跳过 clamp，落点 seen-T 空洞应被应用。
+// no_content 跳过 clamp，落点 seen-T 空洞应被应用。
 TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlayhead)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -998,7 +998,7 @@ TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlay
     EXPECT_LT(c->play_sequence(), P0) << "播放头应后退到 seen-T";
 }
 
-// 绿测试 B（p0b 经典几何）：store 空（first_available=nullopt）、播放头领先、连续 Late。
+// 绿测试 B（经典几何）：store 空（first_available=nullopt）、播放头领先、连续 Late。
 // 经典后退路径必须仍应用且 suppressed=0——clamp 豁免不能破坏它。
 TEST(PlayoutControllerTest, ClassicLateBurstEmptyStoreAppliesWithoutSuppression)
 {
@@ -1064,7 +1064,7 @@ TEST(PlayoutControllerTest, NormalThinLeadJitterDoesNotTriggerFraction)
     EXPECT_EQ(c->reanchor_count(), 0u) << "正常薄 lead 偶发 Late（20%）不应触发后退重锚";
 }
 
-// ---- P1.1a Phase 2：亚槽洞精确（u64 media_frame，F=8）----
+// ---- 亚槽洞精确（u64 media_frame，F=8）----
 
 // 包精确起点 m=k×F+r（亚槽余数 r）：P<m 的洞 [P,m) 精确出静音，不再被槽量化丢掉。
 TEST(PlayoutControllerTest, SubSlotHoleBeforePacketIsPreserved)
@@ -1137,7 +1137,7 @@ TEST(PlayoutControllerTest, AlignedU64StreamHasNoSubSlotHole)
     }
 }
 
-// ---- P1.1a Phase 3：亚槽洞源/网络分类 + 槽当量 conceal 计数 ----
+// ---- 亚槽洞源/网络分类 + 槽当量 conceal 计数 ----
 
 // 源亚槽洞（marker 佐证恢复包精确起点 gap_until_media）→ conceal_src，静音，不计 loss。
 TEST(PlayoutControllerTest, SourceSubSlotHoleCountsConcealSource)
@@ -1186,7 +1186,7 @@ TEST(PlayoutControllerTest, NetworkSubSlotHoleCountsConcealLossAndFills)
     EXPECT_GE(r.fill_slots, 1u) << "网络亚槽洞帧粒度 fill";
 }
 
-// 槽当量计数单调增：多个亚槽洞 → conceal_loss_slots_ 逐洞 +1（P0.6c fill_growing 窗内增量联动）。
+// 槽当量计数单调增：多个亚槽洞 → conceal_loss_slots_ 逐洞 +1（fill_growing 窗内增量联动）。
 TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
 {
     PlayoutPolicyConfig policy;
@@ -1210,12 +1210,12 @@ TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
     EXPECT_EQ(c->conceal_source_slots(), 0u);
 }
 
-// ---- P1.1a Phase 4：重锚精确落点 P=H−T + Missing 长洞跳 ----
+// ---- 重锚精确落点 P=H−T + Missing 长洞跳 ----
 
-// P1.1b Phase 5：u64 backward 重锚由 DropToTarget 接管（push 不再投递、手动 LateBurst
+// u64 backward 重锚由 DropToTarget 接管（push 不再投递、手动 LateBurst
 // 不承接）。落点数学相同 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，精确
 // BL==T；核心落点断言保留，路径改断言 drop_events（与网络重锚分开）。
-// P1 C7 F2 迁移：抽干态 OOW 必触发前向重锚（A−T 落点，见 c7_stopgap 硬回归），
+// 前向重锚迁移：抽干态 OOW 必触发前向重锚（A−T 落点，见 playout_stopgap_test.cpp 硬回归），
 // 本用例改 hold 超时触发（A≈H，谓词假）以保留 H−T 亚槽精确落点覆盖。
 TEST(PlayoutControllerTest, DropToTargetLandsExactMediaDepthT)
 {
@@ -1277,7 +1277,7 @@ TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
     auto payload = [](std::uint64_t s) {
         return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
     };
-    // seq0/1/2 起播；Phase 6 exact startup 跳 P=H−T=288−192=96，消费 3 槽后 P=384。
+    // seq0/1/2 起播；exact startup 跳 P=H−T=288−192=96，消费 3 槽后 P=384。
     for (std::uint64_t s = 0; s <= 2; ++s) {
         ASSERT_EQ(c->push(s, s * 96, static_cast<std::uint32_t>(s * 96), 0x1u,
                       aqua::net::kRtpPayloadTypePcm, payload(s), s + 1),
@@ -1297,7 +1297,7 @@ TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
     EXPECT_EQ(2880u - c->playhead_media(), 192u) << "跳后深度==T";
 }
 
-// P1.1a 验收：479/480/481 亚槽跳变循环不累积偏移、不触发量化 late_burst。
+// 验收：479/480/481 亚槽跳变循环不累积偏移、不触发量化 late_burst。
 // 旧槽量化播放头会把亚槽余数丢成隐性速率误差→累积偏移→late_burst；exact P 跟踪 mf 无漂移。
 TEST(PlayoutControllerTest, NoQuantizationLateBurstOnSubSlotStream)
 {
@@ -1329,11 +1329,11 @@ TEST(PlayoutControllerTest, NoQuantizationLateBurstOnSubSlotStream)
     EXPECT_EQ(c->forward_jumps(), 0u) << "无未声明前推";
 }
 
-// ---- P1.1b Phase 1：Recover 状态机骨架 + Starved hold（u64 exact 路径）----
+// ---- Recover 状态机骨架 + Starved hold（u64 exact 路径）----
 //
-// 设计 playback_p1_1b_design.md §2/§3/§7/§9：Starved（H≤P、无 marker、无 producer OOW）
+// 设计文档 §2/§3/§7/§9：Starved（H≤P、无 marker、无 producer OOW）
 // 时 P 完全不动、不 pull、输出静音；hold 期 forward_jumps 豁免、lead/BL 仍发布（=0）。
-// u16 槽基路径保持冻结（P0.6b/c 边界依赖 stall 期 P 自由前进），hold 只走 has_u64_media。
+// u16 槽基路径保持冻结（旧边界依赖 stall 期 P 自由前进），hold 只走 has_u64_media。
 
 namespace {
 
@@ -1462,7 +1462,7 @@ TEST(PlayoutControllerTest, KnownHoleConcealsWhileFrontierEmptyHolds)
     }
 }
 
-// ---- P1.1b Phase 2：SourceSilence marker ratchet（u64 exact，P 随 marker 单调前进）----
+// ---- SourceSilence marker ratchet（u64 exact，P 随 marker 单调前进）----
 //
 // 设计 §3：marker 确认源静默时 P=max(P, marker_media−T) + floor 同步（不是 hold）；
 // 两 marker 间 P 不动；marker 丢失末次+名义率外推，>2×周期转 Starved；BL>0 有内容走
@@ -1618,7 +1618,7 @@ TEST(PlayoutControllerTest, SourceSilenceMarkerWithContentAheadStaysContent)
     EXPECT_EQ(c->reanchor_count(), 0u);
 }
 
-// ---- P1.1b Phase 3：DropToTarget（clamp 不落 H）+ 卡死 vs dip + hold_cap/OOW 退出 ----
+// ---- DropToTarget（clamp 不落 H）+ 卡死 vs dip + hold_cap/OOW 退出 ----
 //
 // 设计 §5.4：P=clamp(H−T, first_available_media, H)（永远减 T，可用内容<T 落最早可用
 // +fast_start）；floor 推 P 槽、清槽淡入、drop_events/frames 计数。触发：高水位
@@ -1638,7 +1638,7 @@ void push_u64_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arr)
 } // namespace
 
 // 高水位（BL_ewma>T+high_water 持续≥2拍）→ DropToTarget P=H−T（精确，不落 H），drop 计数。
-// P1 C7 F5：判据改用 bl_ewma（stage 每拍喂）；单测直接 note_bl_ewma_ms 驱动。
+// 高水位判据改用 bl_ewma（stage 每拍喂）；单测直接 note_bl_ewma_ms 驱动。
 TEST(PlayoutControllerTest, DropToTargetHighWaterLandsExactDepthT)
 {
     auto c = make_silence_controller();
@@ -1683,9 +1683,9 @@ TEST(PlayoutControllerTest, DropToTargetClampsToFirstAvailableFastStart)
     }
     ASSERT_EQ(c->playhead_media(), 576u); // 抽干 P=H_old=576，k0..k5 全消费（无陈旧 Ready）
     // 只有 seq20（mf1920）在前方：H=2016，first_available=1920，H−T=1440<1920。
-    // 洞 1344<cap2400 → 不触发 P1.1a Missing 长洞跳（隔离 DropToTarget clamp）。
+    // 洞 1344<cap2400 → 不触发 Missing 长洞跳（隔离 DropToTarget clamp）。
     push_u64_aligned(*c, 20, 2);
-    c->note_bl_ewma_ms(30.0); // F5：BL=1440 帧=30ms > T+high_water=22ms
+    c->note_bl_ewma_ms(30.0); // BL=1440 帧=30ms > T+high_water=22ms
     (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍
     c->note_bl_ewma_ms(30.0);
     std::vector<std::byte> empty;
@@ -1727,9 +1727,9 @@ TEST(PlayoutControllerTest, DropToTargetOnHoldCapTimeout)
     EXPECT_EQ(c->forward_reanchors(), 0u) << "A≈H（真断流）不前跳";
 }
 
-// producer OOW → DropToTarget。P1 C7 F2：抽干态 OOW 必满足前向谓词（A≥floor+cap ⇒
+// producer OOW → DropToTarget。前向重锚：抽干态 OOW 必满足前向谓词（A≥floor+cap ⇒
 // A_frames>H+(cap−T)F）→ 落点 A_frames−T_frames=9600−576=9024（绕过 H clamp），
-// 不是旧 H−T=576（旧落点会让后续包永远 OOW → C7 自激）。
+// 不是旧 H−T=576（旧落点会让后续包永远 OOW → 锁死自激）。
 TEST(PlayoutControllerTest, DropToTargetOnProducerOutOfWindow)
 {
     auto c = make_silence_controller();
@@ -1751,7 +1751,7 @@ TEST(PlayoutControllerTest, DropToTargetOnProducerOutOfWindow)
     const auto r = c->pull(empty, 0);
     EXPECT_EQ(c->state(), PlayoutState::DropToTarget) << "OOW 退出走 DropToTarget";
     EXPECT_EQ(c->drop_events(), 1u);
-    EXPECT_EQ(c->playhead_media(), 9600u - kSilenceT) << "F2 前向重锚 P=A−T=9024";
+    EXPECT_EQ(c->playhead_media(), 9600u - kSilenceT) << "前向重锚 P=A−T=9024";
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::ForwardReanchor);
     EXPECT_EQ(c->forward_reanchors(), 1u);
     EXPECT_FALSE(r.fast_start) << "前跳 re-prefill，不 fast_start";
@@ -1781,7 +1781,7 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         EXPECT_EQ(c->drop_events(), 0u) << "dip 不 drop";
     }
     // 卡死：构造 late分数>0.5 + fill增长 → 状态机卡死判据触发 DropToTarget。
-    // P1.1b Phase 5 隔离验证：u64 的 P0.6b/c push 投递已移除（信号仍发布），双跑遮蔽消失
+    // 隔离验证：u64 的旧 push 投递已移除（信号仍发布），双跑遮蔽消失
     // → 卡死唯一出口是 DropToTarget（drop_events>0），不再走 backward reanchor（reanchor 不增）。
     {
         auto c = make_silence_controller(50.0); // fill on
@@ -1802,7 +1802,7 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         }
         ASSERT_GT(c->conceal_loss_slots(), 0u) << "构造：fill 发生";
         const auto reanc_before = c->reanchor_count();
-        // 大量 Late（落后 playhead）+ 少量 Accepted → late分数>0.5（喂 P0.6c 窗）。
+        // 大量 Late（落后 playhead）+ 少量 Accepted → late分数>0.5（喂 late 分数窗）。
         const auto ph = c->play_sequence();
         bool fraction_high = false;
         for (int i = 0; i < 60; ++i) {
@@ -1817,13 +1817,13 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         }
         EXPECT_TRUE(fraction_high) << "构造：late 分数>0.5 已喂入状态机判据";
         EXPECT_GT(c->drop_events(), 0u) << "卡死（late分数>0.5+fill增）隔离走 DropToTarget";
-        EXPECT_EQ(c->reanchor_count(), reanc_before) << "u64 不再走 P0.6c backward reanchor";
+        EXPECT_EQ(c->reanchor_count(), reanc_before) << "u64 不再走 backward reanchor";
         EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::StarvedStuck)
             << "触发源细分：卡死支（A≈H，非 forward）";
     }
 }
 
-// ---- P1.1b Phase 4：Resync（generation/SSRC 变化 → 控制线程编排 reset → Prebuffer）----
+// ---- Resync（generation/SSRC 变化 → 控制线程编排 reset → Prebuffer）----
 //
 // 设计 §5.5：generation/SSRC 变化（tracker 快照判定，ts 回退不单独判）→ pull 置
 // resync_pending_ + 输出静音（不在 pull reset）；控制线程双方静止后 service_resync()
@@ -1913,12 +1913,12 @@ TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
     EXPECT_EQ(c->resync_events(), 0u);
 }
 
-// ---- P1 WP-F F-1：F.3 硬回归（C4×C7 地雷，设计 §V2.7，仿 C7 forced-T 旧红新绿范式）----
+// ---- Resync 硬回归（旧流残留 × 锁死地雷，设计 §V2.7）----
 //
 // 旧流高 A（last_seen_extended_）+ 旧 arrival_gap_p99 + 旧漂移地板收敛档 + 旧 5s 评估
 // 相位 → generation 变化 → service_resync **复用同一 controller** → 新流低 frame_index。
-// reset() 若不清 §V2.2 字段：新流抽干拍 F2 判据 `A×F > H+(cap−T)×F` 恒真 → 伪
-// ForwardReanchor 把播放头锚到旧流 A−T → 新包全 Late/OOW（C7 自激形态）。
+// reset() 若不清 §V2.2 字段：新流抽干拍前向重锚判据 `A×F > H+(cap−T)×F` 恒真 →
+// 伪 ForwardReanchor 把播放头锚到旧流 A−T → 新包全 Late/OOW（锁死自激形态）。
 // 本测试在旧 reset()（不清 A 等）下必失败、新 reset() 下必通过。
 TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanchor)
 {
@@ -1928,7 +1928,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     c->set_source_clock(&tracker);
     c->set_test_forced_target_slots(0); // §V2.5：test 钩子 reset 不清，必须显式关
 
-    // ---- 阶段 1：旧流状态构造 ----
+    // ---- 旧流状态构造 ----
     // 推 30001 包（seq0..30000，60s 名义节奏）：A=30000 巨大；ts 按 +0.2% 源率推进
     // 喂 tracker 连续漂移窗 ≥60s → drift_valid（收敛档前置）。每批 40 推 + 40 槽拉，
     // 播放头恒落后前沿 5 槽（窗口不越界、状态恒 Content）。
@@ -1969,7 +1969,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_NEAR(c->drift_floor_ms(), 48.0, 0.5) << "构造：旧流收敛档地板 48ms";
     EXPECT_GT(c->target_packets(), 6u) << "构造：旧流评估已抬 T（reset 应重播种回 6）";
 
-    // ---- 阶段 2：generation 变化 → Resync → service_resync（复用同一 controller）----
+    // ---- generation 变化 → Resync → service_resync（复用同一 controller）----
     constexpr std::uint64_t kResyncNs = 131'000'000'000ull;
     tracker.observe(0, 0, 0x2u, static_cast<std::int64_t>(kResyncNs));
     tracker.publish(0, 0, 0, 0);
@@ -1979,13 +1979,13 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     c->service_resync();
     EXPECT_EQ(c->resync_events(), 1u);
 
-    // ---- 阶段 3：reset 覆盖直断（§V2.2）----
+    // ---- reset 覆盖直断（§V2.2）----
     EXPECT_EQ(c->frontier(), 0u)
-        << "F.3 地雷：last_seen_extended_ 必须清零——旧 A=30000 残留会让新流 F2 判据恒真";
+        << "旧流残留地雷：last_seen_extended_ 必须清零——旧 A=30000 残留会让前向重锚判据恒真";
     EXPECT_DOUBLE_EQ(c->drift_floor_ms(), 0.0) << "旧漂移地板诊断原子必须清零";
     EXPECT_EQ(c->target_packets(), 6u) << "T 重播种为 policy 默认（不带旧流抬升）";
 
-    // ---- 阶段 4：新流（ssrc=2，seq 从 0 起）正常开播，不 Late/OOW ----
+    // ---- 新流（ssrc=2，seq 从 0 起）正常开播，不 Late/OOW ----
     // 新流到达紧跟 generation 变化时刻（漂移锚点不被空档污染）。
     for (std::uint64_t s = 0; s <= 4; ++s) {
         push_ssrc(*c, tracker, s, 0x2u, kResyncNs + s * 2'000'000ull);
@@ -2005,7 +2005,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->consecutive_out_of_window(), 0u);
     EXPECT_EQ(c->stream_restart_reanchor_count(), 0u) << "resync 空档不得误判断流重锚";
 
-    // ---- 阶段 5：high_water 用 10ms 下限（arrival_gap_p99 已回 −1）----
+    // ---- high_water 用 10ms 下限（arrival_gap_p99 已回 −1）----
     // 积压 BL_ewma=27ms：新流判据 T+max(10,−1)=22ms → 2 拍 DropToTarget(HighWater)；
     // 旧 p99=40 残留则阈值 52ms → 永不触发（掩盖真 HighWater）。
     for (std::uint64_t s = 6; s <= 15; ++s) {
@@ -2025,20 +2025,20 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->playhead_media(), 1536u - kSilenceT) << "P=H−T=960（新流坐标，非旧 A−T）";
     EXPECT_EQ(c->forward_reanchors(), 0u);
 
-    // ---- 阶段 6：新流首次评估立即执行（last_target_eval_ns_ 已清 0）----
+    // ---- 新流首次评估立即执行（last_target_eval_ns_ 已清 0）----
     // now=131.036s 距旧评估相位 130s 仅 1.036s：旧代码 5s 门推迟到 135s（地板停 48）；
     // 新代码相位清 0 → 立即评估，未建立 gap 回退 block=10 → 冷启地板 4+2+10+2=18ms。
     c->update_target({ 0.0, 0.0, 0, -1.0 }, kResyncNs + 36'000'000ull);
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
         << "新流首评估必须立即执行（不被旧 5s 相位推迟），地板按新流输入重算";
-    // POST-B (§4.1 fast attack): desired=ceil(18ms/2ms)=9 槽 > reset 种子 6 槽 → 首评估
-    // 即快攻击抬 T 到地板 9 槽（gap=6ms<=25ms 帽，1 拍）。pre-B 2 票慢升此拍仍 6 槽。
-    // 阶段 7 落点 H−T 随之用 post-B T（核心断言"新流坐标 H−T 非旧 A−T"不变）。
-    const auto t_phase6 = c->target_packets();
-    EXPECT_EQ(t_phase6, 9u) << "post-B 快攻击：地板 18ms 驱动 T 6->9 槽（1 评估）";
+    // 当前控制律（§4.1 fast attack）：desired=ceil(18ms/2ms)=9 槽 > reset 种子 6 槽 → 首评估
+    // 即快攻击抬 T 到地板 9 槽（gap=6ms<=25ms 帽，1 拍）。旧 2 票慢升此拍仍 6 槽。
+    // 前跳落点 H−T 随之用当前控制律的 T（核心断言"新流坐标 H−T 非旧 A−T"不变）。
+    const auto t_first_eval = c->target_packets();
+    EXPECT_EQ(t_first_eval, 9u) << "快攻击：地板 18ms 驱动 T 6->9 槽（1 评估）";
 
-    // ---- 阶段 7：F2 地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
-    // 抽干到前沿（拍数随阶段 5 落点不同，按 lead 收敛循环）；bl_ewma 每拍喂真实 BL
+    // ---- 前向重锚地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
+    // 抽干到前沿（拍数随前跳落点不同，按 lead 收敛循环）；bl_ewma 每拍喂真实 BL
     //（模拟 stage 行为，避免残留 27ms 反复触发高水位）。
     for (int i = 0; i < 20 && c->lead_frames() > 0; ++i) {
         now += 2'000'000ull;
@@ -2046,8 +2046,8 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
         (void)c->pull(out, now);
     }
     ASSERT_EQ(c->lead_frames(), 0u) << "构造：新流抽干到前沿";
-    // hold_cap=min(110−T_ms−2,200)：post-B T=9 槽=18ms → 90ms=45 拍 → HoldTimeout drop_beat。
-    // 此拍 F2 判据读 A：新代码 A=15（新流）→ 1440 > 1536+(cap−T)×F 不成立 → 正常
+    // hold_cap=min(110−T_ms−2,200)：T=9 槽=18ms → 90ms=45 拍 → HoldTimeout drop_beat。
+    // 此拍前向重锚判据读 A：新代码 A=15（新流）→ 1440 > 1536+(cap−T)×F 不成立 → 正常
     // HoldTimeout P=H−T；旧代码 A=30000 残留 → 2880000 > 6240 恒真 → 伪 ForwardReanchor。
     bool dropped = false;
     for (int i = 0; i < 60 && !dropped; ++i) {
@@ -2058,13 +2058,13 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     }
     EXPECT_TRUE(dropped) << "hold 超时必须走 DropToTarget";
     EXPECT_EQ(c->forward_reanchors(), 0u)
-        << "F.3 地雷：旧流 A 残留 → F2 恒真 → 伪 ForwardReanchor 锚到旧 A−T（C7 自激）";
+        << "旧流残留地雷：旧流 A 残留 → 前向重锚判据恒真 → 伪 ForwardReanchor 锚到旧 A−T（锁死自激）";
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
-    EXPECT_EQ(c->playhead_media(), 1536u - t_phase6 * kHoldF)
-        << "落点在新流坐标 H−T（post-B T=9 槽→672），非旧 A−T";
+    EXPECT_EQ(c->playhead_media(), 1536u - t_first_eval * kHoldF)
+        << "落点在新流坐标 H−T（T=9 槽→672），非旧 A−T";
     EXPECT_EQ(c->drop_events(), 2u);
 
-    // ---- 阶段 8：drop 后新流继续收包不 Late/OOW（C7 自激链断死）----
+    // ---- drop 后新流继续收包不 Late/OOW（锁死自激链断死）----
     for (std::uint64_t s = 16; s <= 22; ++s) {
         now += 2'000'000ull;
         push_ssrc(*c, tracker, s, 0x2u, now); // 旧代码 floor=29994 → 这里全 Late
@@ -2072,7 +2072,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     now += 2'000'000ull;
     const auto rec = c->pull(out, now);
     EXPECT_EQ(rec.state, PlayoutState::Content) << "新流恢复 Content，不被旧 A 锁死";
-    EXPECT_EQ(rec.late, 0u) << "C7 自激形态：伪 ForwardReanchor 后新包全 Late";
+    EXPECT_EQ(rec.late, 0u) << "锁死自激形态：伪 ForwardReanchor 后新包全 Late";
     EXPECT_EQ(rec.out_of_window, 0u);
     EXPECT_EQ(c->consecutive_out_of_window(), 0u);
     EXPECT_EQ(c->reanchor_count(), 0u);
@@ -2080,7 +2080,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->resync_events(), 1u);
 }
 
-// ---- P1.1b Phase 6：PI 接口预留（P1.2 用）+ diag surface ----
+// ---- PI 接口预留（后续控制律使用）+ diag surface ----
 
 // rate_target_ms() 暴露速率环设定值（target_packets×packet_ms），exact BL（lead_frames）
 // 是 PI 输入；只暴露设定值，不改 T/rate 行为。
@@ -2091,11 +2091,11 @@ TEST(PlayoutControllerTest, RateTargetMsExposesSettingValue)
     EXPECT_EQ(c->target_packets(), 6u);
     EXPECT_DOUBLE_EQ(c->packet_ms(), 2.0);
     EXPECT_DOUBLE_EQ(c->rate_target_ms(), 12.0) << "rate_target_ms = target_packets × packet_ms";
-    // exact BL 输入接口存在（lead_frames=H−P）；PI 控制律 P1.2 才实现，此处仅接口预留。
+    // exact BL 输入接口存在（lead_frames=H−P）；PI 控制律后续实现，此处仅接口预留。
     EXPECT_EQ(c->lead_frames(), 0u);
 }
 
-// P1.2c：source_drift() 读 tracker 快照——冷启动/静默 invalid→0（FF=0，PI 独自扛），
+// source_drift() 读 tracker 快照——冷启动/静默 invalid→0（FF=0，PI 独自扛），
 // valid→漂移比例（ppm×1e-6）。u64 分支消费，u16 不读。
 TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
 {
@@ -2122,18 +2122,18 @@ TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
     EXPECT_EQ(c.source_drift(), 0.0) << "静默 invalid → FF=0";
 }
 
-// ---- P1.2d：T 地板漂移项（两档 + 30s 降档；drift_used 用误差界/全量，不是点估计残差）----
+// ---- T 地板漂移项（两档 + 30s 降档；drift_used 用误差界/全量，不是点估计残差）----
 //
 // 设计 §5（v3 修正）：地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），
 // |drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。改用：
 //   收敛档（drift_valid 且过 30s 干净窗）：drift_used = ff_error_bound(0.04%) → 4ms 项；
 //   保守档（!drift_valid）：drift_used = max(|drift_est|, cold_bound) → 估计大时主导。
 // drift_floor = drift_used×TC_floor(10s) + packet(2) + block + margin(2)。
-// P1.2f：block 与几何地板同源（实测 gap_p99，未建立 fallback capture_block_ms=10）；
+// block 与几何地板同源（实测 gap_p99，未建立 fallback capture_block_ms=10）；
 //   cold_bound 0.2%→0.04%（400ppm 覆盖真实晶振 worst-case，2000ppm 是 20× 过保守）。
-// 下面 6 条 P1.2d 测试喂 gap_p99=-1（block fallback 10）+ drift=0.2%（估计>界，主导），
+// 下面 6 条测试喂 gap_p99=-1（block fallback 10）+ drift=0.2%（估计>界，主导），
 //   故仍验两档机制本身：收敛 18ms、保守 34ms、差 16ms。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
-//   实测 block 同源 / 小估计冷启界 / 10s 跌速的新行为由其后 P1.2f 测试覆盖。
+//   实测 block 同源 / 小估计冷启界 / 10s 跌速的新行为由其后测试覆盖。
 
 namespace {
 
@@ -2310,8 +2310,8 @@ TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
     EXPECT_EQ(c.drift_floor_ms(), 0.0) << "u16 纯 P 冻结：地板漂移项恒 0";
 }
 
-// ---- P2 A2 §3.3：clean 窗验收（真实 JitterEstimator → loss_events 接线）----
-// 接线后 TargetInput.loss_events = estimates.loss_gap_events（S10 回填后的真丢包），
+// ---- §3.3：clean 窗验收（真实 JitterEstimator → loss_events 接线）----
+// 接线后 TargetInput.loss_events = estimates.loss_gap_events（回填后的真丢包），
 // 不再是 gap_events 全量。三条验收：乱序回填不清票 / 真丢包清票 / stall 伴随缺口
 // 经 stall_clean 合取项仍清票。全部驱动真实生产类（controller + estimator），
 // 先收敛到 18ms 档再注入事件观察地板档位。
@@ -2380,7 +2380,7 @@ TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
     est.observe(seq - 1, 0, 0x1u, t_gap + 200'000'000); // flush（重复包探针）
     const auto e = est.estimates();
     ASSERT_EQ(e.gap_events, 1u) << "gap 全量口径：乱序缺口确实被观测";
-    ASSERT_EQ(e.loss_gap_events, 0u) << "S10 全回填 → 不是丢包";
+    ASSERT_EQ(e.loss_gap_events, 0u) << "全回填 → 不是丢包";
 
     // 新接线：loss_events = loss_gap_events → 无新丢包 → 票数延续、档位不弹。
     c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
@@ -2457,7 +2457,7 @@ TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
     EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "stall 合取项保护：丢包账干净也要清票";
 }
 
-// ---- P1.2f：地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
+// ---- 地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
 
 // #1 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。
 TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
@@ -2513,8 +2513,8 @@ TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
     EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "冷启档同源 block3 + 400ppm 界 → 11ms";
 }
 
-// #3 POST-B (§4.2): floor-driven descent is now FAST fall (20ms/eval cap, frames-exact),
-// replacing the pre-B 2-vote/10s -1 slot channel. desired pinned at the floor (clean
+// #3 当前控制律 (§4.2): floor-driven descent is FAST fall (20ms/eval cap, frames-exact),
+// replacing the legacy 2-vote/10s -1 slot channel. desired pinned at the floor (clean
 // tail/stall, gap3 -> floor 11ms/6 slots); T starts above the floor. A 12ms gap (<=20ms
 // cap) closes in ONE eval (5s); the 20ms cap binds only for gaps >20ms (B ptime matrix).
 // source_clock unset -> cold-tier floor stable (no tier-drop interference).
@@ -2534,7 +2534,7 @@ TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
     // 地板 = 400ppm×10s + packet2 + 实测 block3 + margin2 = 11ms → 6 槽；desired 钉地板。
     // 干净窗（loss0/stall0/非 Starved）→ 快降门控通过；gap=12ms<=20ms 帽 → 一拍到地板。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u) << "12ms gap <= 20ms 帽 → 1 次评估（5s）到地板（非 pre-B 10s/槽）";
+    EXPECT_EQ(c->target_packets(), 6u) << "12ms gap <= 20ms 帽 → 1 次评估（5s）到地板（非旧 10s/槽）";
     EXPECT_EQ(c->target_frames(), 6u * kDriftF) << "frames-exact：6 槽×96 帧（控制态单一真相）";
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "无攻击买入 → reserve 恒 0（不棘轮）";
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
@@ -2543,7 +2543,7 @@ TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
     EXPECT_EQ(c->target_packets(), 6u) << "钉在地板（无 sawtooth、无棘轮）";
 }
 
-// #3 POST-B (§4.2) 帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
+// #3 当前控制律 (§4.2) 帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
 // 起步 40ms/20 槽，地板 11ms/6 槽 → gap=28ms：第 1 拍降 20ms（10 槽）→ 10 槽，第 2 拍
 // 降余下 8ms → 6 槽。验证 20ms 帽按时间量（非槽）绑定、frames 精确累减。
 TEST(PlayoutControllerTest, FloorDrivenFastFallCapBindsAt20msU64)
@@ -2590,14 +2590,14 @@ TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
     EXPECT_EQ(c->target_packets(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
 }
 
-// ---- P2 WP-B anchor tests (design §4.1/§4.2/§4.3/§5.2, frames-exact) ----
+// ---- Control-law anchor tests (design §4.1/§4.2/§4.3/§5.2, frames-exact) ----
 namespace {
 
 // Build a u64 controller at an arbitrary ptime (frame_count F @48k). cap=64 keeps
 // T_max well above the 50ms test steps so the attack/fall caps (not T_max) bind.
 // target_floor_ms=0 -> the drift floor governs; source_clock unset -> cold tier
 // (raw_drift=0 -> 400ppm bound) so the floor is stable across clean evals.
-std::unique_ptr<PlayoutController> make_b_controller(std::uint32_t F, double initial_ms)
+std::unique_ptr<PlayoutController> make_control_law_controller(std::uint32_t F, double initial_ms)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = initial_ms;
@@ -2625,7 +2625,7 @@ void enable_u64_ptime(PlayoutController& c, std::uint32_t F)
 // §5.2 frames-exact fast attack, ptime-independent: a 50ms desired gap closes in
 // ceil(50/25)=2 evals (10s) at EVERY ptime (2/2.5/5/10/20ms). The first eval rises
 // EXACTLY 1200 frames (25ms*48k/1000) regardless of F — proving frames-exact
-// accumulation, NOT the pre-B whole-slot +1 quantization (which at 20ms ptime
+// accumulation, NOT the legacy whole-slot +1 quantization (which at 20ms ptime
 // would give 960 frames/beat and degrade to ~15s, the §5.2 "degenerate" note).
 TEST(PlayoutControllerTest, FastAttackFramesExactPtimeMatrixU64)
 {
@@ -2635,7 +2635,7 @@ TEST(PlayoutControllerTest, FastAttackFramesExactPtimeMatrixU64)
     for (const auto F : ptimes) {
         const double ptime_ms = static_cast<double>(F) * 1000.0 / kRate;
         SCOPED_TRACE(::testing::Message() << "ptime F=" << F << " (" << ptime_ms << "ms)");
-        auto c = make_b_controller(F, 30.0);
+        auto c = make_control_law_controller(F, 30.0);
         ASSERT_NE(c, nullptr);
         enable_u64_ptime(*c, F);
         // Settle at desired_ms=30 (tail=30-ptime, block0): cur=ceil(30/ptime).
@@ -2685,7 +2685,7 @@ TEST(PlayoutControllerTest, FastFallCapPtimeMatrixU64)
     for (const auto F : ptimes) {
         const double ptime_ms = static_cast<double>(F) * 1000.0 / kRate;
         SCOPED_TRACE(::testing::Message() << "ptime F=" << F << " (" << ptime_ms << "ms)");
-        auto c = make_b_controller(F, 80.0); // start high above the floor
+        auto c = make_control_law_controller(F, 80.0); // start high above the floor
         ASSERT_NE(c, nullptr);
         enable_u64_ptime(*c, F);
         // desired pinned at floor (tail0/stall0/block0 -> floor=6+ptime ms).
@@ -2725,7 +2725,7 @@ TEST(PlayoutControllerTest, FastFallCapPtimeMatrixU64)
 TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
 {
     constexpr std::uint32_t F = 96; // 2ms
-    auto c = make_b_controller(F, 12.0); // 6 slots start
+    auto c = make_control_law_controller(F, 12.0); // 6 slots start
     ASSERT_NE(c, nullptr);
     enable_u64_ptime(*c, F);
     // block3 -> floor = 4+2+3+2 = 11ms = 6 slots. Attack desired to 30ms (15 slots)
@@ -2758,13 +2758,13 @@ TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
 }
 
 // §4.1 v3.1: floor/block ALONE (no tail, no stall) raising desired triggers the
-// SAME fast attack (5ms/s), not the pre-B +1 slot/10s slow climb. This is the D
+// SAME fast attack (5ms/s), not the legacy +1 slot/10s slow climb. This is the D
 // scenario (floor 10->24ms, block16) that the deprecated v3 "only stall/tail"
 // wording missed.
 TEST(PlayoutControllerTest, FloorBlockOnlyStepFastAttackU64)
 {
     constexpr std::uint32_t F = 96; // 2ms
-    auto c = make_b_controller(F, 12.0); // 6 slots
+    auto c = make_control_law_controller(F, 12.0); // 6 slots
     ASSERT_NE(c, nullptr);
     enable_u64_ptime(*c, F);
     // block3 settles floor=11ms/6 slots, desired=floor (tail0/stall0).
@@ -2774,17 +2774,18 @@ TEST(PlayoutControllerTest, FloorBlockOnlyStepFastAttackU64)
     // gap = 24-6 = 18 slots = 36ms -> ceil(36/25)=2 evals at 5ms/s.
     c->update_target({ 0.0, 0.0, 0, 40.0 }, 10'000'000'000ull);
     EXPECT_GE(c->target_packets(), 15u)
-        << "floor/block-only fast attack: >=9 slots in one eval (pre-B was +1)";
+        << "floor/block-only fast attack: >=9 slots in one eval (legacy was +1)";
     EXPECT_LE(c->target_frames() - 6u * F, 1200u) << "rise capped at 25ms (1200 frames)";
     c->update_target({ 0.0, 0.0, 0, 40.0 }, 15'000'000'000ull);
     EXPECT_EQ(c->target_packets(), 24u) << "converges to floor/block desired in 2 evals (10s)";
     EXPECT_EQ(c->target_frames(), 24u * F);
 }
 
-// §2.1 u16 FROZEN path bit-exact under WP-B: no frames state, no reserve, pure P
-// +1 slot / 2-vote rise / 6-vote fall (the pre-B law). has_u64_media()=false (no
-// u64 push) keeps the else branch; B's frames/reserve/fast caps never engage.
-TEST(PlayoutControllerTest, U16FrozenPathUnchangedByB)
+// §2.1 u16 FROZEN path bit-exact under the current control law: no frames state,
+// no reserve, pure P +1 slot / 2-vote rise / 6-vote fall (the legacy law).
+// has_u64_media()=false (no u64 push) keeps the else branch; the current law's
+// frames/reserve/fast caps never engage.
+TEST(PlayoutControllerTest, U16FrozenPathUnchangedByControlLaw)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 30.0; // 6 slots @5ms
@@ -2819,10 +2820,10 @@ TEST(PlayoutControllerTest, U16FrozenPathUnchangedByB)
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
 }
 
-// ---- P1 C8：漂移地板无上限击穿 T_max（clamp 反转）——u64 防御性钳制 ----
+// ---- 漂移地板无上限击穿 T_max（clamp 反转）——u64 防御性钳制 ----
 // 因果链：raw_drift 无上界 → 污染估计（延迟阶跃几万 ppm）把 drift_floor 推到数百 ms →
 // target_ms_for 的 hi_ms=max(lo_ms,max_target_ms) 让上界给下界让位（clamp 反转）→
-// desired/rise 突破 T_max 乃至 capacity → F2 谓词 t_slots<capacity 永假，复活 C7 自激锁死。
+// desired/rise 突破 T_max 乃至 capacity → 前向重锚谓词 t_slots<capacity 永假，复活锁死自激。
 // 修复只在 controller 侧 u64 门控内钳 floor/desired/rise；policy 纯函数与 u16 不动。
 
 // 污染漂移 5%（≈50000ppm）短窗 → invalid → 保守档用全量估计：
@@ -2842,11 +2843,11 @@ TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
     }
     const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
     EXPECT_LE(c->drift_floor_ms(), t_max_ms)
-        << "C8：dfloor 诊断必须反映钳制后的实际地板（≤T_max=108ms）";
+        << "dfloor 诊断必须反映钳制后的实际地板（≤T_max=108ms）";
 }
 
 // 同污染 setup 长跑 200 次评估：T 每 2 评 +1 槽，修复前 desired=ceil(514/2)=257，
-// current 从 6 爬过 54（T_max）乃至 64（capacity，F2 失效）。修复后 floor/desired/rise
+// current 从 6 爬过 54（T_max）乃至 64（capacity，前向重锚谓词失效）。修复后 floor/desired/rise
 // 全部钳在 T_max：T 恰好停在 54（地板仍驱动抬升，只是不得击穿安全帽）。
 // desired 无诊断访问器，其 ≤T_max 由 current 上界间接覆盖（rise 每轮至多 +1 朝 desired）。
 TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
@@ -2863,17 +2864,17 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
     ASSERT_LT(t_max, cap);
     for (int k = 0; k < 200; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
-        EXPECT_LE(c->target_packets(), t_max) << "C8：T 不得击穿安全帽，eval #" << k;
-        EXPECT_LT(c->target_packets(), cap) << "F2 谓词 t<capacity 必须保持可满足，eval #" << k;
+        EXPECT_LE(c->target_packets(), t_max) << "T 不得击穿安全帽，eval #" << k;
+        EXPECT_LT(c->target_packets(), cap) << "前向重锚谓词 t<capacity 必须保持可满足，eval #" << k;
     }
     EXPECT_EQ(c->target_packets(), t_max) << "钳制恰在 T_max：地板仍驱动 T 抬到安全帽，不被过度压低";
 }
 
-// ---- P2pre-1（design/p2_pre_stall_dt_observe_design.md §1.5 集成层）----
+// ---- stall 三分类集成层（design §1.5）----
 // I1：loss 不经 stall_peak/block/tail 抬 T——TargetInput 的 tail/stall/arrival 取自
 //     真实 estimator 输出，但 loss_events 与 drift 输入显式固定（隔离 clean_window：
 //     整包直用 estimator 输出会让 loss_events 动漂移地板，那条路径见 I2）。
-// I2：loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，WP-1 不关）。
+// I2：loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，该路径有意保留）。
 
 namespace {
 
@@ -2955,7 +2956,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
 
 // I2（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——u64 + drift_valid +
 // raw_drift>400ppm 时，loss 递增拍重置 drift_floor_converged_、drift_used 退保守档。
-// 证明 loss→clean_window→drift floor 间接路径仍在（intentional，WP-1 不关）。
+// 证明 loss→clean_window→drift floor 间接路径仍在（intentional，该路径有意保留）。
 TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2976,7 +2977,7 @@ TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
         << "loss 递增 → clean 窗口重置 → 退保守档 max(2000,400)ppm（残留路径 intentional 保留）";
 }
 
-// ---- P2pre-3（design/p2_pre_stall_dt_observe_design.md §3.5）----
+// ---- 饱和计数跨线程发布（design §3.5）----
 // TargetInput 末四项播放侧反馈 observe-only：只记录+诊断，零控制副作用。
 // A 段四字段恒 0 vs B 段剧烈变化，其余输入（tail/stall/loss/arrival/drift/几何）
 // 全固定 → target_packets() 必须逐拍一致；obs 访问器必须如实反映 B 段值（通道通）。

@@ -315,7 +315,7 @@ TEST(UdpLoopbackTest, TransportRejectsV4MappedLiteralAsRemote)
 
 TEST(UdpLoopbackTest, SharedSendQueueDropsNewestWhenIoIsDelayed)
 {
-    // P1 WP-D D-i：队列按目标独立（SPSC 环），溢出策略为 drop-newest——
+    // 队列按目标独立（SPSC 环），溢出策略为 drop-newest——
     // 无锁槽位所有权约束下生产者不能淘汰消费者持有的最旧项。断言意图不变：
     // ioc 停摆时队列严格有界、溢出被计数，不形成无界积压。
     asio::io_context io;

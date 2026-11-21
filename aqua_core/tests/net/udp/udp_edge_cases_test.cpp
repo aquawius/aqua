@@ -210,7 +210,7 @@ TEST(UdpEdgeTest, ServerBroadcastsSharedPayloadToMultipleClients)
 
 TEST(UdpEdgeTest, QueueOverflowIsBoundedAndDropsNewest)
 {
-    // P1 WP-D D-i：外部生产者入队走 SPSC 环，溢出策略为 drop-newest——
+    // 外部生产者入队走 SPSC 环，溢出策略为 drop-newest——
     // 无锁槽位所有权约束下生产者不能淘汰消费者持有的头槽（最旧项）。
     // 断言意图不变：队列严格有界、溢出被精确计数、保留项照常发出。
     asio::io_context io;
@@ -271,7 +271,7 @@ TEST(UdpEdgeTest, QueueOverflowIsBoundedAndDropsNewest)
 
 TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
 {
-    // P1 WP-D D-i 慢客户端隔离：同一 transport 上两个目标各自独立 lane。
+    // 慢客户端隔离：同一 transport 上两个目标各自独立 lane。
     // 目标 A（慢客户端）的队列灌满溢出，只丢 A 自己的包；目标 B 的包
     // 既不被 A 的溢出淘汰，也不被 A 的在途发送队头阻塞。
     asio::io_context io;
@@ -334,7 +334,7 @@ TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
 
 TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
 {
-    // P1 WP-D D-i 回归：泵空退路径 store(scheduled,false)→load(tail) 是 Dekker
+    // 回归：泵空退路径 store(scheduled,false)→load(tail) 是 Dekker
     // store-load 对，消费侧缺全屏障时 TSO 允许重排，与生产者 exchange 互丢
     // 唤醒——数据滞留环内且无人泵。既有溢出/隔离测试都阻塞 strand，泵在入队
     // 期间从不退出，覆盖不到该路径。本测试不阻塞 strand：真实生产者线程逐包

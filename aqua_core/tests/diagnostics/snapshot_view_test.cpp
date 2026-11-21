@@ -162,18 +162,18 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     EXPECT_NE(block.find("oow=2/"), std::string::npos) << block;
     EXPECT_NE(block.find("plc=3/"), std::string::npos) << block;
     EXPECT_NE(block.find("fill=5/"), std::string::npos) << block;
-    // P1.1b：状态机恢复计数（与 reanc 同口径渲染）。
+    // 状态机恢复计数（与 reanc 同口径渲染）。
     EXPECT_NE(block.find("drop=4"), std::string::npos) << block;
     EXPECT_NE(block.find("drop_fr=1000"), std::string::npos) << block;
     EXPECT_NE(block.find("resync=2"), std::string::npos) << block;
-    // P1.2e：漂移/PI/地板观测字段一次改净（5 字段）。
+    // 漂移/PI/地板观测字段一次改净（5 字段）。
     EXPECT_NE(block.find("drift=2000.0"), std::string::npos) << block;
     EXPECT_NE(block.find("drift_ok=true"), std::string::npos) << block;
     EXPECT_NE(block.find("bl_ewma=12.34"), std::string::npos) << block;
     EXPECT_NE(block.find("I=0.000123"), std::string::npos) << block;
     EXPECT_NE(block.find("dfloor=18.0"), std::string::npos) << block;
     EXPECT_EQ(block.find("mk="), std::string::npos) << "退役的 marker 计数不应再渲染: " << block;
-    // P1 C7 改动 5：锁死归因 8 键（state/pfloor/ah/oow_now/tmax/hr/freanc/drop_r）。
+    // 锁死归因 8 键（state/pfloor/ah/oow_now/tmax/hr/freanc/drop_r）。
     // freanc 区别于 fwd（稳态前推）；pfloor 区别于 floor（几何地板）。
     s.playout.playout_state = 5; // DropToTarget
     s.playout.play_floor_slot = 147;
@@ -183,13 +183,13 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     s.playout.target_headroom_slots = 10;
     s.playout.forward_reanchors = 1;
     s.playout.last_drop_reason = 5; // ForwardReanchor
-    const auto c7 = view.render_playout(s);
-    EXPECT_NE(c7.find("state=drop_to_target"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("pfloor=147"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("ah=-3"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("oow_now=2"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("tmax=45"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("hr=10"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("freanc=1"), std::string::npos) << c7;
-    EXPECT_NE(c7.find("drop_r=forward_reanchor"), std::string::npos) << c7;
+    const auto rendered = view.render_playout(s);
+    EXPECT_NE(rendered.find("state=drop_to_target"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("pfloor=147"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("ah=-3"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("oow_now=2"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("tmax=45"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("hr=10"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("freanc=1"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("drop_r=forward_reanchor"), std::string::npos) << rendered;
 }

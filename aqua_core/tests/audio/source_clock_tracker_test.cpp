@@ -1,4 +1,4 @@
-// SourceClockTracker（P1.0b）单测：纯观测语义。
+// SourceClockTracker 单测：纯观测语义。
 // 漂移 / 阶跃（源跳变）/ marker 丢失 / 长 gap 跨 wrap / generation 切换 / 双缓冲发布。
 // 确定性 (media_sequence, ts, ssrc, arrival) 序列，无 socket、无 controller/store。
 
@@ -195,7 +195,7 @@ TEST(SourceClockTrackerTest, ResetInvalidatesButKeepsGeneration)
     EXPECT_EQ(s.generation, 1u); // 身份计数保留
 }
 
-// late/reorder 包不得拉回 exact_source_media / frontier（P1.1a/b/P1.2 读它，必须单调）。
+// late/reorder 包不得拉回 exact_source_media / frontier（播放头读取，必须单调）。
 TEST(SourceClockTrackerTest, LateOrReorderedPacketDoesNotRegressExactMedia)
 {
     SourceClockTracker t(kRate, kF);
@@ -220,7 +220,7 @@ TEST(SourceClockTrackerTest, LateOrReorderedPacketDoesNotRegressExactMedia)
     EXPECT_EQ(t.snapshot().frontier_media, 6u);
 }
 
-// ---- P1.2c 漂移前馈估计：连续窗 Δexact_media/Δarrival → 60s EWMA ----
+// ---- 漂移前馈估计：连续窗 Δexact_media/Δarrival → 60s EWMA ----
 
 // 注入漂移的连续流：packet i → seq=start_seq+i，ts=start_ts+round(i×F×(1+drift))，
 // arrival=start_arrival+i×2ms。i=0 即锚点包本身（媒体偏移 0）。

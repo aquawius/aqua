@@ -71,7 +71,7 @@ TEST(PlayoutClockTest, JumpDoesNotChangeEpochButReanchorAndInvalidateDo)
     EXPECT_EQ(clock.epoch(), 0u);
 }
 
-// ---- P1.1a Phase 1：精确 P ↔ 槽 k 映射（亚槽余数不丢）----
+// ---- 精确 P ↔ 槽 k 映射（亚槽余数不丢）----
 
 // P 落在槽中间：m_k ≠ k×F（亚槽相位 r=32），offset=P−m，P 不被量化到 k×F。
 TEST(PlayoutClockTest, ExactMediaDecoupledFromSlotGrid)
@@ -118,7 +118,7 @@ TEST(PlayoutClockTest, AdvanceCrossesPacketBoundaryNotGrid)
     EXPECT_EQ(clock.advance(46), 1u); // P=896 >= 896 → 跨 1 包
     EXPECT_EQ(clock.media_frames(), 896u);
     EXPECT_EQ(clock.sequence(), 9u);
-    // m+=F=896（连续包假设；Phase 2 pull 会喂真实 m_9）；P=896 精确。
+    // m+=F=896（连续包假设；pull 路径会喂真实 m_9）；P=896 精确。
     EXPECT_EQ(clock.packet_start(), 896u);
 }
 
@@ -154,7 +154,7 @@ TEST(PlayoutPolicyTest, TargetFormulaClampsBetweenFloorAndWindowEdge)
 {
     PlayoutPolicyConfig cfg;
     cfg.stall_cap_ms = 44.0;
-    // P1 C7 C2：第 5 参语义 capacity_ms → max_target_ms。旧 cap=100/packet=5 的
+    // 第 5 参语义 capacity_ms → max_target_ms。旧 cap=100/packet=5 的
     // hi = 100−2×5 = 90，显式传 90（期望值不变，不静默漂移）。
     // 下限 = block + packet = 15；上限 = max_target_ms = 90。
     EXPECT_DOUBLE_EQ(cfg.target_ms_for(0.0, 0.0, 10.0, 5.0, 90.0, cfg.target_floor_ms), 15.0);
@@ -244,7 +244,7 @@ TEST(PlayoutPolicyTest, GeometricFloorCoversOneCallbackPlusOneCaptureBlock)
     EXPECT_EQ(geometric_floor_slots(336, 0, 48000), 0u);
 }
 
-// P0.4：几何地板的采集块可用实测值替代写死 10ms。PCM 2ms 槽（F=96）、336 帧回调：
+// 几何地板的采集块可用实测值替代写死 10ms。PCM 2ms 槽（F=96）、336 帧回调：
 // 默认 10ms 块 → 9 槽；实测 7ms 块（336 帧）→ 7 槽。地板下降，target 随之下降。
 TEST(PlayoutPolicyTest, GeometricFloorUsesMeasuredCaptureBlock)
 {

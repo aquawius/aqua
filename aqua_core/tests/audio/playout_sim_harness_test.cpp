@@ -1,10 +1,10 @@
-// P2 WP-1 harness core tests (TEST-ONLY, design/p2_control_design.md §5.1).
+// Harness core tests (TEST-ONLY, design §5.1).
 //
 // Covers: virtual-clock closed-loop sanity (clean settle + full-window
 // semantics), determinism (fixed seeds, zero wall clock), #27 arrival_noise
-// parametric calibration + 1.5c closure evidence (noise ON/OFF control
-// trajectories identical on clean link), the legacy S10 accounting-delay
-// hook, and post-A2 acceptance (production backfill window timing, §3.3
+// parametric calibration + closure evidence (noise ON/OFF control
+// trajectories identical on clean link), the legacy loss-accounting-delay
+// hook, and production-wiring acceptance (backfill window timing, §3.3
 // wiring switch, loss-free trajectory bit-identity).
 //
 // All production classes are the REAL ones (JitterEstimator / PlayoutController
@@ -26,7 +26,7 @@ namespace {
 // PI micro-state (lead/bl_ewma/ratio) is intentionally NOT compared for
 // noise ON/OFF: us-level arrival shifts can reorder an arrival vs a pull
 // on the same virtual instant, which perturbs the PI integrator in the
-// last bits without touching any control decision (1.5c: << 0.5ms gate).
+// last bits without touching any control decision (<< 0.5ms gate).
 void expect_same_control_trajectory(const SimRun& a, const SimRun& b)
 {
     ASSERT_EQ(a.per_second.size(), b.per_second.size());
@@ -81,12 +81,13 @@ TEST(PlayoutSimHarness, CleanSettlesToFloorWithoutConcealment)
 
     // Construction mirrors ClientRuntime: nominal 10ms engine -> initial floor
     // 10 slots (20ms), initial target = max(min 11ms->6, floor+1=11) = 11 slots (22ms).
-    // POST-B (§4.2 floor-driven fast fall, 20ms/eval cap, frames-exact): the first
-    // eval immediately closes the 1-slot gap to the initial 20ms floor (11 -> 10);
-    // the 500ms floor sync (gap_p99=2ms -> floor 5 slots/10ms) then lets the next
-    // eval close the remaining 10ms gap in ONE beat (10ms <= 20ms cap) -> settled at
-    // the floor by ~5-10s. Pre-B was -1 slot/10s (8 at 30s, 5 at ~55s); the clean
-    // fall is now fast but still bounded (<=20ms/beat) and concealment-free.
+    // The current control law (§4.2 floor-driven fast fall, 20ms/eval cap,
+    // frames-exact): the first eval immediately closes the 1-slot gap to the
+    // initial 20ms floor (11 -> 10); the 500ms floor sync (gap_p99=2ms -> floor 5
+    // slots/10ms) then lets the next eval close the remaining 10ms gap in ONE beat
+    // (10ms <= 20ms cap) -> settled at the floor by ~5-10s. The legacy law was
+    // -1 slot/10s (8 at 30s, 5 at ~55s); the clean fall is now fast but still
+    // bounded (<=20ms/beat) and concealment-free.
     EXPECT_EQ(run.per_second.front().cur_slots, 10u);
     EXPECT_EQ(run.at_sec(1).geometric_floor_ms, 10.0);
     EXPECT_EQ(run.at_sec(10).cur_slots, 5u);
@@ -154,8 +155,8 @@ TEST(PlayoutSimHarness, DeterministicAcrossRepeatedRuns)
 }
 
 // ---------------------------------------------------------------------------
-// #27 arrival_noise model: calibration evidence for the 1.5c closure.
-// Measured (WP-1.5a, 293 windows): p50 ~10us, p99 16-22us, global max 298us.
+// #27 arrival_noise model: calibration evidence.
+// Measured (293 windows): p50 ~10us, p99 16-22us, global max 298us.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimArrivalNoise, CalibrationMatchesMeasuredDistribution)
 {
@@ -177,7 +178,7 @@ TEST(PlayoutSimArrivalNoise, CalibrationMatchesMeasuredDistribution)
     EXPECT_LE(p50, 12.0);
     EXPECT_GE(p99, 16.0);
     EXPECT_LE(p99, 22.0);
-    // Conservative bound = Phase B global max; the rare tail must actually
+    // Conservative bound = measured global max; the rare tail must actually
     // reach into the few-hundred-us regime (not a truncated body).
     EXPECT_LE(max, 298.0);
     EXPECT_GE(max, 250.0);
@@ -209,7 +210,7 @@ TEST(PlayoutSimArrivalNoise, FixedSeedDeterminismAndToggle)
     }
 }
 
-// 1.5c closure evidence: on a clean link the us-level arrival noise cannot
+// Closure evidence: on a clean link the us-level arrival noise cannot
 // move any 1ms histogram bucket, so every control decision (T trajectory,
 // desired, conceal/miss accounting) is IDENTICAL with noise ON vs OFF.
 TEST(PlayoutSimArrivalNoise, CleanLinkControlTrajectoryUnchangedByNoise)
@@ -224,10 +225,10 @@ TEST(PlayoutSimArrivalNoise, CleanLinkControlTrajectoryUnchangedByNoise)
 }
 
 // ---------------------------------------------------------------------------
-// S10 loss-accounting timing (design §3.2). Since P2 A2 the backfill window
-// lives INSIDE the production estimator (deferred loss_gap commitment,
-// max(50ms, 3*ptime)); the s10_accounting_delay_ms hook remains as a legacy
-// modeling tool for the PRE-A2 external-delay approximation.
+// Loss-accounting timing (design §3.2). The backfill window lives INSIDE the
+// production estimator (deferred loss_gap commitment, max(50ms, 3*ptime)); the
+// loss_accounting_delay_ms hook remains as a legacy modeling tool for the
+// external-delay approximation.
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -235,7 +236,7 @@ namespace {
 // then clean again. The gap event lands at ~24.991s; the eval at ~25.001s
 // sees gap_events immediately but loss_gap_events only after the 50ms
 // backfill window expires (~25.041s) — i.e. at the NEXT eval (~30s).
-HarnessConfig s10_timing_scenario()
+HarnessConfig loss_accounting_timing_scenario()
 {
     HarnessConfig cfg;
     cfg.phases.push_back(Phase { 24980.0, ImpairmentKind::None });
@@ -260,31 +261,30 @@ const SimSnapshot& eval_near(const SimRun& run, double sec)
 
 } // namespace
 
-// Recontextualized for post-A2 (was: external hook delay shifted gap_events
-// visibility). The production estimator now defers loss_gap commitment by
-// the backfill window itself: with the post-A2 wiring (switch ON, delay 0 —
-// hook delay would double-delay) the ~25s eval sees gap_events immediately
-// but loss_events_fed == 0 (gap still pending); the ~30s eval sees the
-// committed loss. A legacy leg pins that the external hook still reproduces
-// the same one-eval shift on the PRE-A2 wiring (switch OFF, delay 50).
-TEST(PlayoutSimS10Hook, BackfillWindowDelaysLossVisibilityByOneEval)
+// The production estimator defers loss_gap commitment by the backfill window
+// itself: with the production wiring (switch ON, delay 0 — hook delay would
+// double-delay) the ~25s eval sees gap_events immediately but
+// loss_events_fed == 0 (gap still pending); the ~30s eval sees the committed
+// loss. A legacy leg pins that the external hook still reproduces the same
+// one-eval shift on the gap_events wiring (switch OFF, delay 50).
+TEST(PlayoutSimLossAccountingHook, BackfillWindowDelaysLossVisibilityByOneEval)
 {
-    // Post-A2 production config: loss_events = loss_gap_events, no hook delay.
-    auto cfg_a2 = s10_timing_scenario();
-    cfg_a2.loss_events_from_loss_gap = true;
-    const auto a2 = ClosedLoopHarness(cfg_a2).run();
-    EXPECT_GE(a2.final.gap_events, 1u);
-    EXPECT_EQ(a2.final.loss_gap_events, 1u) << "burst committed after window expiry";
-    EXPECT_EQ(a2.final.loss_gap_packets, 5u);
-    const auto& a2_25 = eval_near(a2, 25.0);
-    EXPECT_GE(a2_25.gap_events, 1u) << "§9: gap counter is immediate/full";
-    EXPECT_EQ(a2_25.loss_events_fed, 0u) << "50ms window not expired at ~25.001s eval";
-    EXPECT_GE(eval_near(a2, 30.0).loss_events_fed, 1u) << "committed by the next eval";
+    // Production config: loss_events = loss_gap_events, no hook delay.
+    auto cfg_loss_wiring = loss_accounting_timing_scenario();
+    cfg_loss_wiring.loss_events_from_loss_gap = true;
+    const auto wired = ClosedLoopHarness(cfg_loss_wiring).run();
+    EXPECT_GE(wired.final.gap_events, 1u);
+    EXPECT_EQ(wired.final.loss_gap_events, 1u) << "burst committed after window expiry";
+    EXPECT_EQ(wired.final.loss_gap_packets, 5u);
+    const auto& wired_25 = eval_near(wired, 25.0);
+    EXPECT_GE(wired_25.gap_events, 1u) << "§9: gap counter is immediate/full";
+    EXPECT_EQ(wired_25.loss_events_fed, 0u) << "50ms window not expired at ~25.001s eval";
+    EXPECT_GE(eval_near(wired, 30.0).loss_events_fed, 1u) << "committed by the next eval";
 
-    // Legacy hook leg (PRE-A2 wiring + external 50ms delay): same shift.
-    auto cfg0 = s10_timing_scenario();
+    // Legacy hook leg (gap_events wiring + external 50ms delay): same shift.
+    auto cfg0 = loss_accounting_timing_scenario();
     auto cfg50 = cfg0;
-    cfg50.s10_accounting_delay_ms = 50.0;
+    cfg50.loss_accounting_delay_ms = 50.0;
     const auto immediate = ClosedLoopHarness(cfg0).run();
     const auto delayed = ClosedLoopHarness(cfg50).run();
     EXPECT_GE(immediate.final.gap_events, 1u);
@@ -299,11 +299,11 @@ TEST(PlayoutSimS10Hook, BackfillWindowDelaysLossVisibilityByOneEval)
     EXPECT_GE(eval_near(immediate, 30.0).loss_events_fed, 1u);
 }
 
-TEST(PlayoutSimS10Hook, PlaybackTimingUnaffectedByAccountingDelay)
+TEST(PlayoutSimLossAccountingHook, PlaybackTimingUnaffectedByAccountingDelay)
 {
-    auto cfg0 = s10_timing_scenario();
+    auto cfg0 = loss_accounting_timing_scenario();
     auto cfg50 = cfg0;
-    cfg50.s10_accounting_delay_ms = 50.0;
+    cfg50.loss_accounting_delay_ms = 50.0;
     const auto immediate = ClosedLoopHarness(cfg0).run();
     const auto delayed = ClosedLoopHarness(cfg50).run();
     ASSERT_EQ(immediate.per_second.size(), delayed.per_second.size());
@@ -321,9 +321,9 @@ TEST(PlayoutSimS10Hook, PlaybackTimingUnaffectedByAccountingDelay)
     EXPECT_GE(immediate.final.fill_slots, 5u); // the 5-packet hole was concealed
 }
 
-TEST(PlayoutSimS10Hook, LossEventsSourceDefaultsToCurrentGapEventsWiring)
+TEST(PlayoutSimLossAccountingHook, LossEventsSourceDefaultsToCurrentGapEventsWiring)
 {
-    // PRE-A2 wiring (kept as harness default for golden-baseline continuity):
+    // Legacy wiring (kept as harness default for reference-golden continuity):
     // loss_events = gap_events. The reorder scenario pollutes gap_events with
     // transient reorder gaps while no packet is actually lost.
     auto cfg = reorder_scenario(20.0, 20.0);
@@ -331,31 +331,32 @@ TEST(PlayoutSimS10Hook, LossEventsSourceDefaultsToCurrentGapEventsWiring)
     EXPECT_GT(current.final.gap_events, 100u);
     EXPECT_EQ(current.final.loss_events_fed, current.final.gap_events);
     EXPECT_EQ(current.final.missing_slots, 0u); // nothing actually lost
-    // Post-A2 §3.3 production wiring: feed loss_gap_events instead. The S10
-    // backfill window cancels every in-window reorder gap (~6ms << 50ms), so
-    // the fed loss counter stays ~0 while gap_events keeps the full record.
-    auto cfg_a2 = cfg;
-    cfg_a2.loss_events_from_loss_gap = true;
-    const auto a2 = ClosedLoopHarness(cfg_a2).run();
-    EXPECT_EQ(a2.final.loss_events_fed, a2.final.loss_gap_events);
-    EXPECT_EQ(a2.final.loss_gap_events, 0u) << "A2: zero-loss reorder is not loss";
-    EXPECT_EQ(a2.final.loss_gap_packets, 0u);
-    EXPECT_GT(a2.final.gap_events, 100u) << "§9: gap full/immediate account unchanged";
-    EXPECT_GT(a2.final.reordered, 100u);
-    EXPECT_EQ(a2.final.missing_slots, 0u);
+    // §3.3 production wiring: feed loss_gap_events instead. The backfill
+    // window cancels every in-window reorder gap (~6ms << 50ms), so the fed
+    // loss counter stays ~0 while gap_events keeps the full record.
+    auto cfg_loss_wiring = cfg;
+    cfg_loss_wiring.loss_events_from_loss_gap = true;
+    const auto wired = ClosedLoopHarness(cfg_loss_wiring).run();
+    EXPECT_EQ(wired.final.loss_events_fed, wired.final.loss_gap_events);
+    EXPECT_EQ(wired.final.loss_gap_events, 0u) << "zero-loss reorder is not loss";
+    EXPECT_EQ(wired.final.loss_gap_packets, 0u);
+    EXPECT_GT(wired.final.gap_events, 100u) << "§9: gap full/immediate account unchanged";
+    EXPECT_GT(wired.final.reordered, 100u);
+    EXPECT_EQ(wired.final.missing_slots, 0u);
 }
 
 // ---------------------------------------------------------------------------
-// Post-A2 hard acceptance: on loss-free trajectories (clean / delay-only) the
-// §3.3 wiring switch must not move ANY control bit — loss_gap_events == 0 ==
-// gap_events there, so the fed counter is identical and the whole trajectory
-// is bit-identical between PRE-A2 (switch OFF) and post-A2 (switch ON) wiring.
+// Production-wiring hard acceptance: on loss-free trajectories (clean /
+// delay-only) the §3.3 wiring switch must not move ANY control bit —
+// loss_gap_events == 0 == gap_events there, so the fed counter is identical
+// and the whole trajectory is bit-identical between legacy (switch OFF) and
+// production (switch ON) wiring.
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimPostA2, CleanTrajectoryBitIdenticalAcrossWiringSwitch)
+TEST(PlayoutSimLossWiring, CleanTrajectoryBitIdenticalAcrossWiringSwitch)
 {
     auto off = clean_scenario(60.0);
     auto on = off;
-    on.loss_events_from_loss_gap = true; // post-A2 production wiring, delay 0
+    on.loss_events_from_loss_gap = true; // production wiring, delay 0
     const auto a = ClosedLoopHarness(off).run();
     const auto b = ClosedLoopHarness(on).run();
     expect_identical_runs(a, b);
@@ -364,13 +365,13 @@ TEST(PlayoutSimPostA2, CleanTrajectoryBitIdenticalAcrossWiringSwitch)
     EXPECT_EQ(b.final.loss_events_fed, 0u);
 }
 
-TEST(PlayoutSimPostA2, DelayStepFeedsZeroLossUnderPostA2Wiring)
+TEST(PlayoutSimLossWiring, DelayStepFeedsZeroLossUnderLossWiring)
 {
     // U[0,50]ms delay jitter reorders deliveries (transient seq gaps), but no
     // packet is lost: every backfill lands within delay_spread - ptime <= 48ms
-    // < 50ms window, so the post-A2 loss account stays 0 while gap_events
+    // < 50ms window, so the committed loss account stays 0 while gap_events
     // keeps the full immediate record (§9). The fed loss counter must be 0 at
-    // EVERY eval — delay alone can never pollute the clean window post-A2.
+    // EVERY eval — delay alone can never pollute the clean window.
     auto off = delay_step_scenario(30.0, 30.0);
     auto on = off;
     on.loss_events_from_loss_gap = true;
@@ -385,7 +386,7 @@ TEST(PlayoutSimPostA2, DelayStepFeedsZeroLossUnderPostA2Wiring)
     for (const auto& s : b.evals) {
         EXPECT_EQ(s.loss_events_fed, 0u) << "eval at " << s.t_ns / kNsPerSecond << "s";
     }
-    // Post-A2 wiring is itself deterministic (same config -> identical run).
+    // Production wiring is itself deterministic (same config -> identical run).
     const auto b2 = ClosedLoopHarness(on).run();
     expect_identical_runs(b, b2);
 }

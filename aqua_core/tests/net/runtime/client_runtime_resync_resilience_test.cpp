@@ -1,4 +1,4 @@
-// WP-F F-2b（design §V7.3 D8）：resync 韧性 TEST 包 —— 三层覆盖。
+// resync 韧性测试包 —— 三层覆盖（design §V7.3）。
 //
 //   1. 设备切换 NO-reset 回归（AGENT.md §7）：PlaybackManager + 真实
 //      PlayoutController + mock backend，证明 restart 事务（显式切换 /
@@ -16,7 +16,7 @@
 //      覆盖 F-2a 全编排：Quiescing→drain→Quiesced→Execute（stop join pull →
 //      service_resync → estimator reset → restart）→gate Running；瞬态包被
 //      门拦截（accepted 涨而 frontier/estimator 冻结）；新流干净
-//      Prebuffer→Content，无假 F2/重锚。manual 与 threaded 两种 backend。
+//      Prebuffer→Content，无假前向重锚。manual 与 threaded 两种 backend。
 //   3. 干净死亡 / 干净起步（D8 items 1/2）：控制面死亡→Degraded→StopDegraded、
 //      播放链耗尽→Fatal→StopFatal、WaitDrain 期间 stop（gate 还原 Running，
 //      迟到 drain no-op）；teardown 后 gate Running / playback Inactive /
@@ -588,7 +588,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
 // generation++ → pull 置 pending/Resync → tick1 begin（gate 拦截）→ drain
 // Quiesced → 瞬态包被三个 tap 拦截（accepted 涨、frontier/estimator 冻结）→
 // tick2 Execute（stop join → service_resync → estimator reset → restart）→
-// gate Running → 新流干净 Prebuffer→Content（无假 F2/重锚）→ 干净 stop。
+// gate Running → 新流干净 Prebuffer→Content（无假前向重锚）→ 干净 stop。
 TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
 {
     ResyncServerFixture fixture;
@@ -670,12 +670,12 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_DOUBLE_EQ(snap_reset.playout.arrival_gap_p99_ms, -1.0) << "§V2: p99 → −1";
     EXPECT_EQ(snap_reset.playout.resync_events, 1u);
 
-    // 新流（D8 test-only 直接 drive）：干净 Prebuffer→Content，无假 F2/重锚。
+    // 新流（test-only 直接 drive）：干净 Prebuffer→Content，无假前向重锚。
     push_new_stream(*store, *tracker, store->target_packets() + 1);
     ASSERT_TRUE(drive_to_content(*mock, *store));
     const auto snap_new = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap_new.playout.resync_events, 1u) << "no second resync on the new stream";
-    EXPECT_EQ(snap_new.playout.forward_reanchors, 0u) << "no false F2";
+    EXPECT_EQ(snap_new.playout.forward_reanchors, 0u) << "no false forward reanchor";
     EXPECT_EQ(snap_new.playout.reanchor_count, 0u);
     EXPECT_EQ(snap_new.playout.drop_events, 0u);
     EXPECT_EQ(snap_new.playout.late, 0u);
@@ -695,7 +695,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
 
 // threaded backend：Execute 必须 join 真实 RT 回调线程（stop 契约），全程
 // 无双重消费（max_concurrent_callbacks==1），编排完成后 gate Running、
-// 新流无假 F2/二次 resync，stop 干净。断言刻意宽松（threaded 时序不确定）：
+// 新流无假前向重锚/二次 resync，stop 干净。断言刻意宽松（threaded 时序不确定）：
 // 本用例的判别力在 RT join 与消费者唯一性，不在精确水位。
 TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
 {
@@ -745,7 +745,7 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
     EXPECT_GE(mock->start_calls(), 2u);
     EXPECT_EQ(mock->max_concurrent_callbacks(), 1) << "Execute must join the old RT thread";
 
-    // 新流 burst：无假 F2、无二次 resync（threaded 消费可能合法 Starved/drop，
+    // 新流 burst：无假前向重锚、无二次 resync（threaded 消费可能合法 Starved/drop，
     // 不在此断言水位终态）。
     push_new_stream(*store, *tracker, store->target_packets() + 2);
     std::this_thread::sleep_for(60ms);

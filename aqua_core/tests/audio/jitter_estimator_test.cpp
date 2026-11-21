@@ -1,7 +1,7 @@
-// Phase 0 合成 trace 测试：JitterEstimator 纯观察语义。
+// 合成 trace 测试：JitterEstimator 纯观察语义。
 // 确定性 (u64 seq, timestamp, arrival_ns) 序列，无 socket、无 JB、无 playback。
 // sample_rate=48000, F=480 → 包时长 10ms。
-// P1.0a：seq 是 u64 媒体帧序号（不再 u16 回绕）；wrap 边界用例钉住修复后的口径。
+// seq 是 u64 媒体帧序号（不再 u16 回绕）；wrap 边界用例钉住修复后的口径。
 
 #include "aqua/audio/buffer/jitter_estimator.h"
 
@@ -25,7 +25,7 @@ constexpr std::int64_t kT0 = 1'000'000'000;
 // 确定性 feeder：维护 seq/ts/arrival 三游标。
 struct Feeder {
     JitterEstimator& estimator;
-    std::uint64_t seq = 0; // u64 媒体帧序号（P1.0a：不再 u16 回绕）
+    std::uint64_t seq = 0; // u64 媒体帧序号（不再 u16 回绕）
     std::uint32_t timestamp = 0;
     std::int64_t arrival_ns = kT0;
     std::uint32_t ssrc = kSsrcA;
@@ -307,7 +307,7 @@ TEST(JitterEstimatorTest, TimestampWrapKeepsTransitContinuous)
     EXPECT_LT(estimates.jitter_ms, 1e-6);
 }
 
-// P1.0a：u64 直通天然跨 65535→65536（旧路径靠半窗展开，此处分类口径必须不变）。
+// u64 直通天然跨 65535→65536（旧路径靠半窗展开，此处分类口径必须不变）。
 TEST(JitterEstimatorTest, SequenceWrapExtendsContinuously)
 {
     JitterEstimator estimator(kRate, kFrames);
@@ -322,7 +322,7 @@ TEST(JitterEstimatorTest, SequenceWrapExtendsContinuously)
     EXPECT_EQ(estimates.missing_packets, 0u);
 }
 
-// P1.0a 修复：wrap 后的大 gap（>半窗 32768）。旧 u16 半窗展开选错 wrap：
+// 修复：wrap 后的大 gap（>半窗 32768）。旧 u16 半窗展开选错 wrap：
 // 110000 被重扩展成 44464，落后 max 25536 → 误判 late；u64 直通保持前向缺口。
 TEST(JitterEstimatorTest, LargeGapBeyondHalfWindowKeepsForwardDirection)
 {
@@ -401,7 +401,7 @@ TEST(JitterEstimatorTest, MarkerConfirmedGapAcrossU16Wrap)
     EXPECT_EQ(e.marker_confirmed_skips, 1u);
 }
 
-// P1.0a：超出 u16 范围的媒体帧序号直接可观测（全链路无截断）。
+// 超出 u16 范围的媒体帧序号直接可观测（全链路无截断）。
 TEST(JitterEstimatorTest, U64SequenceBeyondU16RangeIsContiguous)
 {
     JitterEstimator estimator(kRate, kFrames);
@@ -417,7 +417,7 @@ TEST(JitterEstimatorTest, U64SequenceBeyondU16RangeIsContiguous)
     EXPECT_EQ(e.late, 0u);
 }
 
-// P1.0a 回归快照：一条混合 trace（干净/丢包 burst/marker 源跳变/乱序/重复/
+// 回归快照：一条混合 trace（干净/丢包 burst/marker 源跳变/乱序/重复/
 // stall/源暂停/late）把 mk_*/est_* 全部计数逐项钉死。u64 改造前后（seq 全程
 // <65536，旧半窗展开与 u64 直通坐标一致）这些计数必须逐项相同。
 // 门限：默认 stall 5 包周期=50ms；timeline 容差 2 包=20ms；reorder 窗 64。
@@ -430,7 +430,7 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
         feeder.packet();
     }
     // B: 无 marker 丢 5 包 → seq_gap=6：gap+1/missing+5/mk_heur+1；
-    //    P2pre-1：arrival 60ms 虽 > 50ms RAW 门，但 diff≈0 → loss_gap（不再 stall），
+    //    arrival 60ms 虽 > 50ms RAW 门，但 diff≈0 → loss_gap（不再 stall），
     //    不进峰值/J/尾样本；loss_gap+1/loss_gap_packets+5。
     feeder.skip(5);
     feeder.packet();
@@ -463,7 +463,7 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
     EXPECT_EQ(e.packets, 77u);
     EXPECT_EQ(e.gap_events, 1u); // B
     EXPECT_EQ(e.missing_packets, 5u); // B
-    EXPECT_EQ(e.loss_gap_events, 1u); // B（P2pre-1：纯丢包，diff≈0）
+    EXPECT_EQ(e.loss_gap_events, 1u); // B（纯丢包，diff≈0）
     EXPECT_EQ(e.loss_gap_packets, 5u); // B
     EXPECT_EQ(e.timeline_gap_events, 1u); // D（H 的 seq_gap=1 不计数）
     EXPECT_EQ(e.timeline_gap_packets, 3u); // D
@@ -474,7 +474,7 @@ TEST(JitterEstimatorTest, SyntheticMixedTraceCountersMatchItemByItem)
     EXPECT_EQ(e.reordered, 1u); // E
     EXPECT_EQ(e.duplicates, 1u); // F
     EXPECT_EQ(e.late, 1u); // J
-    EXPECT_EQ(e.stall_events, 1u); // G(160ms)；B 是 loss_gap 不再计 stall（P2pre-1）
+    EXPECT_EQ(e.stall_events, 1u); // G(160ms)；B 是 loss_gap 不再计 stall
     EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 160.0); // RAW legacy 口径
     EXPECT_DOUBLE_EQ(e.last_stall_excess_ms, 150.0); // excess = 160 − 10
     EXPECT_EQ(e.tail_samples, 70u); // 29(A)+10(C)+1(G)+30(I)；B 纯丢包不进尾部
@@ -619,7 +619,7 @@ TEST(JitterEstimatorTest, LatePacketWithNormalTimestampIsStillStall)
 
     const auto estimates = estimator.estimates();
     EXPECT_EQ(estimates.stall_events, 1u);
-    // P2pre-1 I4：峰值取 excess（510−10=500），RAW 间隔只留诊断列。
+    // 峰值取 excess（510−10=500），RAW 间隔只留诊断列。
     EXPECT_DOUBLE_EQ(estimates.stall_peak_ms, 500.0);
     EXPECT_DOUBLE_EQ(estimates.last_stall_gap_ms, 510.0);
     EXPECT_DOUBLE_EQ(estimates.last_stall_excess_ms, 500.0);
@@ -658,7 +658,7 @@ TEST(JitterEstimatorTest, StallDetectionCanBeDisabled)
 
 // stall 峰值跟踪（NetEq 式 peak detection）：stall 刷新为 max(峰值, excess)，无 stall
 // 时按 JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC 线性衰减。target 的 margin
-// 峰值项靠它覆盖被 stall 门剔除的尾部。P2pre-1：峰值口径 = excess（到达 − 发送）。
+// 峰值项靠它覆盖被 stall 门剔除的尾部。峰值口径 = excess（到达 − 发送）。
 TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
 {
     JitterEstimator estimator(kRate, kFrames);
@@ -672,7 +672,7 @@ TEST(JitterEstimatorTest, StallRefreshesPeakAndDecayForgetsIt)
 
     // 衰减速率取自常量而不是写死（该常量 2026-10 由 10ms/s 调为 5ms/s，
     // 写死会跟着腐烂）：10 个干净包共 100ms → 衰减 0.1*decay；随后一个
-    // 70ms 间隔（excess 60 仍 > 50ms 阈值；P2pre-1 严格 >，excess 恰=50 不触发）
+    // 70ms 间隔（excess 60 仍 > 50ms 阈值；严格 >，excess 恰=50 不触发）
     // 在刷新前先衰减 0.07*decay，再 max(峰值, 60) 保持峰值不降（decayed max，
     // 不是最近值）。
     const double decay = aqua::config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
@@ -978,7 +978,7 @@ TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
     EXPECT_GE(estimator.estimates().last_stall_gap_ms, 19.0);
 }
 
-// ---- P2pre-1（design/p2_pre_stall_dt_observe_design.md §1）：stall 三分类 ----
+// ---- stall 三分类 ----
 // timeline_gap（源跳变/源暂停）/ stall（超出发送时间轴的净延迟）/ loss_gap（纯丢包）。
 // 判别核心：纯丢包 burst 的到达间隔大是因为丢掉的包不占到达时间（diff≈0），
 // 不是网络延迟——不得以 RAW 间隔喂 stall_peak 抬 T。
@@ -1013,8 +1013,8 @@ struct Feeder2ms {
         seq += count;
     }
 
-    // P2 A2 (S10): loss_gap accounting is deferred until the backfill window
-    // expires. To read committed loss accounts mid-trace, force a flush by
+    // loss_gap accounting is deferred until the backfill window expires. To
+    // read committed loss accounts mid-trace, force a flush by
     // observing a duplicate packet 200ms in the future (> max(50ms, 3*ptime)
     // for every ptime used here). The behind/duplicate path early-returns
     // before any time statistic, so only packets_/duplicates_ move; all
@@ -1071,7 +1071,7 @@ TEST(JitterEstimatorThreeWayTest, PureLossTenPacketsIsNotStall)
     const auto base = est.estimates();
     f.skip(10);
     f.packet();
-    // P2 A2: loss accounts commit only after the backfill window expires.
+    // loss accounts commit only after the backfill window expires.
     f.flush_pending_loss();
     const auto e = est.estimates();
     EXPECT_EQ(e.gap_events, 1u);
@@ -1100,7 +1100,7 @@ TEST(JitterEstimatorThreeWayTest, PureLossFivePacketsAboveRawGateIsStillLossGap)
     }
     f.skip(5);
     f.packet(); // seq_gap=6、arrival 12ms、diff≈0
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.gap_events, 1u);
     EXPECT_EQ(e.missing_packets, 5u);
@@ -1207,7 +1207,7 @@ TEST(JitterEstimatorProductionGateTest, LossFiveBelowFloorIsLossGapNotStall)
     }
     f.skip(5);
     f.packet(); // seq_gap=6、arrival 12ms、diff≈0
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.stall_events, 0u);
     EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
@@ -1232,7 +1232,7 @@ TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentCl
     }
     fl.skip(10);
     fl.packet(); // arrival 22ms、diff≈0
-    fl.flush_pending_loss(); // P2 A2: commit deferred loss accounts (loss est only)
+    fl.flush_pending_loss(); // commit deferred loss accounts (loss est only)
     const auto el = loss.estimates();
     EXPECT_EQ(el.stall_events, 0u);
     EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0);
@@ -1279,18 +1279,18 @@ TEST(JitterEstimatorProductionGateTest, ExcessGateStrictAtFloor15ms)
     EXPECT_NEAR(est.estimates().stall_peak_ms, 15.01, 0.01);
 }
 
-// ---- P2 A1 表征测试（design/p2_control_design.md §3.1，自 P2pre 表征迁移）----
-// 原 P2pre 4 条钉 WP-1 三分类语义（亚阈延迟被 loss_gap 整体吞掉）；A1 六分类
-// 落地后按新语义更新（设计明示"落地后随新语义更新/移除"）：loss_gap 拆
-// pure/early/delay 三账，loss_delay 进 tail/J、不进 arrival；pure/early 仍全
-// 排除；timeline 第六类显式排除；J/tail stall 不对称保留（J 在 else of is_stall
-// 结构里，tail 独立 if）。全部用生产构造（floor=15 → 2ms 包阈值 15ms）；基线
-// 统一喂 200 个正常包越过冷启动门（JB_TAIL_MIN_SAMPLES=128），使 p99 已发布、
-// 消费者断言有意义。注：首包只建锚点不进直方图，故基线 tail_samples=199。
+// ---- 分类表征测试（design §3.1，自旧三分类表征迁移）----
+// 原有 4 条钉三分类语义（亚阈延迟被 loss_gap 整体吞掉）；六分类落地后按新语义
+// 更新（设计明示"落地后随新语义更新/移除"）：loss_gap 拆 pure/early/delay 三账，
+// loss_delay 进 tail/J、不进 arrival；pure/early 仍全排除；timeline 第六类显式
+// 排除；J/tail stall 不对称保留（J 在 else of is_stall 结构里，tail 独立 if）。
+// 全部用生产构造（floor=15 → 2ms 包阈值 15ms）；基线统一喂 200 个正常包越过
+// 冷启动门（JB_TAIL_MIN_SAMPLES=128），使 p99 已发布、消费者断言有意义。
+// 注：首包只建锚点不进直方图，故基线 tail_samples=199。
 
 // 表征1-纯丢包5（extra=0）：diff≈0 → pure_loss，gap/missing/loss_gap 总账照计，
-// tail/arrival/J 三消费者全不动——纯丢包不抬 T、不稀释尾部（A1 后仍成立）。
-TEST(JitterEstimatorP2A1CharacterizationTest, PureLossFiveKeepsAllConsumersUnchanged)
+// tail/arrival/J 三消费者全不动——纯丢包不抬 T、不稀释尾部（六分类后仍成立）。
+TEST(JitterEstimatorClassificationCharacterizationTest, PureLossFiveKeepsAllConsumersUnchanged)
 {
     JitterEstimator est(kRate, kF2ms,
         aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
@@ -1303,7 +1303,7 @@ TEST(JitterEstimatorP2A1CharacterizationTest, PureLossFiveKeepsAllConsumersUncha
     const auto base = est.estimates();
     f.skip(5);
     f.packet(); // seq_gap=6、sender 12ms、arrival 12ms、diff≈0
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 12.0, 0.01);
     EXPECT_EQ(e.loss_gap_events, 1u);
@@ -1322,10 +1322,10 @@ TEST(JitterEstimatorP2A1CharacterizationTest, PureLossFiveKeepsAllConsumersUncha
     EXPECT_DOUBLE_EQ(e.jitter_ms, base.jitter_ms) << "纯丢包不进 J（不抬 T）";
 }
 
-// 表征2-丢包5+亚阈延迟10ms（A1 修复锚点，原 P2pre 缺陷表征翻转）：diff=10 ∈
+// 表征2-丢包5+亚阈延迟10ms（分类修复锚点，旧缺陷表征翻转）：diff=10 ∈
 // (2,15] → loss_delay。10ms 真实网络延迟现在进 tail/J（控制相关净增量聚焦
 // tail），arrival 仍不见其 RAW 跨度。5 次事件使 10ms 样本占比 >1% → p99 可见。
-TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSubthresholdDelayEntersTailAndJNotArrival)
+TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSubthresholdDelayEntersTailAndJNotArrival)
 {
     JitterEstimator est(kRate, kF2ms,
         aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
@@ -1340,12 +1340,12 @@ TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSubthresholdDelayEnter
         f.skip(5);
         f.packet(10.0); // seq_gap=6、sender 12ms、arrival 22ms、diff=10 ∈ (2,15]
     }
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 22.0, 0.01);
     EXPECT_EQ(e.loss_gap_events, 5u) << "总账口径不变：亚阈 excess 仍是 loss_gap";
     EXPECT_EQ(e.loss_gap_packets, 25u);
-    EXPECT_EQ(e.loss_delay_events, 5u) << "A1：亚阈延迟分账到 loss_delay";
+    EXPECT_EQ(e.loss_delay_events, 5u) << "亚阈延迟分账到 loss_delay";
     EXPECT_EQ(e.loss_delay_packets, 25u);
     EXPECT_EQ(e.loss_pure_events, 0u);
     EXPECT_EQ(e.loss_early_events, 0u);
@@ -1353,19 +1353,19 @@ TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSubthresholdDelayEnter
     EXPECT_EQ(e.missing_packets, 25u);
     EXPECT_EQ(e.stall_events, 0u);
     EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
-    EXPECT_EQ(e.tail_samples, base.tail_samples + 5) << "A1：loss_delay 进 tail";
+    EXPECT_EQ(e.tail_samples, base.tail_samples + 5) << "loss_delay 进 tail";
     EXPECT_NEAR(e.tail_p99_ms, 10.0, 0.01) << "5/204 >1% → p99 看见 10ms 延迟";
     EXPECT_DOUBLE_EQ(e.arrival_gap_p99_ms, base.arrival_gap_p99_ms)
         << "arrival 门不变：loss_delay 的 RAW 跨度不进 arrival";
-    EXPECT_GT(e.jitter_ms, base.jitter_ms) << "A1：loss_delay 进 J（仅诊断）";
+    EXPECT_GT(e.jitter_ms, base.jitter_ms) << "loss_delay 进 J（仅诊断）";
 }
 
 // 表征3-连续亚阈延迟（无 seam，证明三消费者口径差）：seq 连续、每包
 // diff=10 < 15 → normal（arrival 12 < 15 → 非 timeline；无缺口 → 非 loss）。
 // 20 spike / 219 总样本 ≈ 9% > 1% → p99 抬升可见。钉死口径：
 //   tail 吃 excess（|diff|=10）、arrival 吃 RAW（interval=12）、J 吃 excess。
-// A1 后与表征2 对照：同样 10ms 延迟，seq 连续与伴随丢包（loss_delay）都可见。
-TEST(JitterEstimatorP2A1CharacterizationTest, ContinuousSubthresholdDelayTailEatsExcessArrivalEatsRaw)
+// 与表征2 对照：同样 10ms 延迟，seq 连续与伴随丢包（loss_delay）都可见。
+TEST(JitterEstimatorClassificationCharacterizationTest, ContinuousSubthresholdDelayTailEatsExcessArrivalEatsRaw)
 {
     JitterEstimator est(kRate, kF2ms,
         aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
@@ -1398,7 +1398,7 @@ TEST(JitterEstimatorP2A1CharacterizationTest, ContinuousSubthresholdDelayTailEat
 // gap/missing 照计（I2 丢包计数不因 stall 标签丢失）；stall 进 tail
 // （|D| 是合法尾样本）但**不进 arrival、不进 J**（J/tail stall 不对称，
 // 指挥增加(a) 结构红线：J 在 else of is_stall 里）；峰值取 excess=20 不是 RAW=32。
-TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSuprathresholdDelayIsStallEntersTailNotArrival)
+TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSuprathresholdDelayIsStallEntersTailNotArrival)
 {
     JitterEstimator est(kRate, kF2ms,
         aqua::config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
@@ -1429,10 +1429,10 @@ TEST(JitterEstimatorP2A1CharacterizationTest, LossFivePlusSuprathresholdDelayIsS
         << "结构红线：stall 不进 J（J 在 else of is_stall 里，tail 独立 if）";
 }
 
-// ---- P2 A1 六分类新增锚点（design/p2_control_design.md §3.1 表征测试迁移节）----
+// ---- 六分类新增锚点（design §3.1 表征测试迁移节）----
 // timeline 两子句 / loss_early 负 diff / loss_tol=2ms 两侧边界 / J-tail stall
 // 不对称 / ptime 矩阵（stall_threshold 15/15/25/50/100，loss_tol 恒 2ms）/
-// 分账和=总账 / loss_gap 总账逐位等价 P2pre 口径。
+// 分账和=总账 / loss_gap 总账逐位等价现行谓词口径。
 
 namespace {
 
@@ -1460,7 +1460,7 @@ struct PtimeFeeder {
         seq += count;
     }
 
-    // P2 A2 (S10): same duplicate-packet flush as Feeder2ms::flush_pending_loss.
+    // Same duplicate-packet flush as Feeder2ms::flush_pending_loss.
     // 200ms > max(50ms, 3*ptime) for every ptime in the matrix (max 20ms).
     void flush_pending_loss()
     {
@@ -1487,7 +1487,7 @@ JitterEstimator make_production_estimator(std::uint32_t frames)
 
 // timeline 第一子句（marker source skip）：即使 diff=30 超 stall 阈值，marker
 // 佐证的源跳变仍是 timeline——tail/J/arrival/stall_peak 全不动，只计 timeline_gap。
-TEST(JitterEstimatorA1SixWayTest, TimelineMarkerSkipExcludedFromAllConsumers)
+TEST(JitterEstimatorSixWayTest, TimelineMarkerSkipExcludedFromAllConsumers)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1516,8 +1516,8 @@ TEST(JitterEstimatorA1SixWayTest, TimelineMarkerSkipExcludedFromAllConsumers)
 
 // timeline 第二子句（seq 连续源暂停，I1 保 RAW 判据）：arrival 40ms 大间隔、
 // ts 同步前跳 40ms、diff≈0 → timeline。四消费者全不动；timeline_gap_events
-// 沿用现状**不自增**（该计数只在 marker 分支，第二子句只 log——A1 不改）。
-TEST(JitterEstimatorA1SixWayTest, TimelineSourcePauseRawCriterionExcludedFromAllConsumers)
+// 沿用现状**不自增**（该计数只在 marker 分支，第二子句只 log）。
+TEST(JitterEstimatorSixWayTest, TimelineSourcePauseRawCriterionExcludedFromAllConsumers)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1529,7 +1529,7 @@ TEST(JitterEstimatorA1SixWayTest, TimelineSourcePauseRawCriterionExcludedFromAll
     const auto e = est.estimates();
     EXPECT_EQ(e.stall_events, 0u);
     EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
-    EXPECT_EQ(e.timeline_gap_events, 0u) << "第二子句只 log 不自增（既有计数行为，A1 不改）";
+    EXPECT_EQ(e.timeline_gap_events, 0u) << "第二子句只 log 不自增（既有计数行为）";
     EXPECT_EQ(e.gap_events, 0u);
     EXPECT_EQ(e.loss_gap_events, 0u);
     EXPECT_EQ(e.tail_samples, base.tail_samples) << "源暂停不是网络样本，不进 tail";
@@ -1540,7 +1540,7 @@ TEST(JitterEstimatorA1SixWayTest, TimelineSourcePauseRawCriterionExcludedFromAll
 
 // loss_early（diff=−5 < −2ms）：丢包恢复包早到，非真实抖动——tail/J/arrival
 // 全不动（与 pure_loss 同口径），gap/missing/loss_gap 总账保留，分账到 early。
-TEST(JitterEstimatorA1SixWayTest, LossEarlyNegativeDiffExcludedFromAllConsumers)
+TEST(JitterEstimatorSixWayTest, LossEarlyNegativeDiffExcludedFromAllConsumers)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1550,7 +1550,7 @@ TEST(JitterEstimatorA1SixWayTest, LossEarlyNegativeDiffExcludedFromAllConsumers)
     const auto base = est.estimates();
     f.skip(5);
     f.packet(-5.0); // seq_gap=6、sender 12ms、arrival 7ms、diff=−5 < −2
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_NEAR(e.arrival_interval_ms, 7.0, 0.01);
     EXPECT_EQ(e.gap_events, 1u);
@@ -1571,7 +1571,7 @@ TEST(JitterEstimatorA1SixWayTest, LossEarlyNegativeDiffExcludedFromAllConsumers)
 
 // loss_delay 单事件：进 J（EWMA 向 10 收敛）+ tail（样本+1），不进 arrival。
 // p99 的可见运动由表征2（5 事件 >1%）覆盖，这里钉单事件的消费者门。
-TEST(JitterEstimatorA1SixWayTest, LossDelayEntersJAndTailNotArrival)
+TEST(JitterEstimatorSixWayTest, LossDelayEntersJAndTailNotArrival)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1581,7 +1581,7 @@ TEST(JitterEstimatorA1SixWayTest, LossDelayEntersJAndTailNotArrival)
     const auto base = est.estimates();
     f.skip(5);
     f.packet(10.0); // diff=10 ∈ (2,15] → loss_delay
-    f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+    f.flush_pending_loss(); // commit deferred loss accounts
     const auto e = est.estimates();
     EXPECT_EQ(e.loss_delay_events, 1u);
     EXPECT_EQ(e.loss_delay_packets, 5u);
@@ -1595,7 +1595,7 @@ TEST(JitterEstimatorA1SixWayTest, LossDelayEntersJAndTailNotArrival)
 
 // loss_tol=2ms 两侧边界（取等归 pure）：+2/−2 → pure；+2.01 → delay；−2.01 →
 // early。同一 estimator 顺序注入四个事件，累计计数钉互斥分账。
-TEST(JitterEstimatorA1SixWayTest, LossTolBoundaryTwoMsBothSides)
+TEST(JitterEstimatorSixWayTest, LossTolBoundaryTwoMsBothSides)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1603,7 +1603,7 @@ TEST(JitterEstimatorA1SixWayTest, LossTolBoundaryTwoMsBothSides)
         f.packet();
     }
     const auto base = est.estimates();
-    // P2 A2: loss accounts are deferred; flush before every intermediate read.
+    // loss accounts are deferred; flush before every intermediate read.
     f.skip(5);
     f.packet(2.0); // diff=+2 恰等 tol → pure（≤ 取等）
     f.flush_pending_loss();
@@ -1639,7 +1639,7 @@ TEST(JitterEstimatorA1SixWayTest, LossTolBoundaryTwoMsBothSides)
 // J/tail stall 不对称（指挥增加(a) 结构红线，seq 连续版）：stall 样本 →
 // J 逐位不动、tail 动、arrival 不动、stall_peak 刷新。与表征4（伴随丢包版）
 // 一起钉死"J 必须留在 else of is_stall 结构里"。
-TEST(JitterEstimatorA1SixWayTest, StallSampleKeepsJStillButMovesTail)
+TEST(JitterEstimatorSixWayTest, StallSampleKeepsJStillButMovesTail)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1661,7 +1661,7 @@ TEST(JitterEstimatorA1SixWayTest, StallSampleKeepsJStillButMovesTail)
 // ptime 矩阵 2/2.5/5/10/20ms：stall_threshold = max(5×ptime,15) = 15/15/25/50/100。
 // 每个几何钉：diff 恰等阈值不触发 stall（STRICT >）且归 loss_delay；阈值+0.01
 // 触发 stall；loss_tol 恒 2ms 不随 ptime（+2 pure / +2.01 delay / −2.01 early）。
-TEST(JitterEstimatorA1SixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLossTol)
+TEST(JitterEstimatorSixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLossTol)
 {
     constexpr double kPtimes[] = { 2.0, 2.5, 5.0, 10.0, 20.0 };
     constexpr double kThresholds[] = { 15.0, 15.0, 25.0, 50.0, 100.0 };
@@ -1676,7 +1676,7 @@ TEST(JitterEstimatorA1SixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLos
             f.packet();
         }
         // diff 恰等阈值：STRICT > 不触发 stall；loss 前提下归 loss_delay（≤阈值）。
-        // P2 A2: flush deferred loss accounts before every loss read.
+        // flush deferred loss accounts before every loss read.
         f.skip(5);
         f.packet(threshold);
         f.flush_pending_loss();
@@ -1715,7 +1715,7 @@ TEST(JitterEstimatorA1SixWayTest, PtimeMatrixStallThresholdBoundariesAndFixedLos
 
 // 分账和=总账（事件与包数双口径）+ reset 清零。混合注入 pure/early/delay/stall
 // 四类事件：stall 伴随缺口计 gap/missing 但不进 loss_gap 总账与任何分账。
-TEST(JitterEstimatorA1SixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears)
+TEST(JitterEstimatorSixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1733,7 +1733,7 @@ TEST(JitterEstimatorA1SixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears
     for (int i = 0; i < 10; ++i) {
         f.packet(); // normal 收尾
     }
-    // P2 A2: 10×2ms trailing packets only advance 20ms < 50ms backfill window;
+    // 10×2ms trailing packets only advance 20ms < 50ms backfill window;
     // force commitment before reading loss accounts.
     f.flush_pending_loss();
     const auto e = est.estimates();
@@ -1764,10 +1764,10 @@ TEST(JitterEstimatorA1SixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears
     EXPECT_EQ(r.loss_gap_packets, 0u);
 }
 
-// loss_gap 总账逐位等价 P2pre 口径：seq_gap>1 && !source_skip && !excess_gap。
+// loss_gap 总账逐位等价现行谓词口径：seq_gap>1 && !source_skip && !excess_gap。
 // diff 扫掠（负/零/正/恰等阈值/超阈）：loss_gap_events 当且仅当 diff ≤ 15 自增，
-// 与分账无关——A1 只拆分账，不改总账谓词（P2pre loss_gap_events=1 测不破）。
-TEST(JitterEstimatorA1SixWayTest, LossGapTotalBitwiseEquivalentToP2prePredicate)
+// 与分账无关——分类只拆分账，不改总账谓词（旧口径 loss_gap_events=1 测不破）。
+TEST(JitterEstimatorSixWayTest, LossGapTotalBitwiseEquivalentToCurrentPredicate)
 {
     constexpr double kDiffs[] = { -10.0, -2.01, -2.0, 0.0, 2.0, 2.01, 10.0, 14.99, 15.0,
         15.01, 20.0, 50.0 };
@@ -1780,11 +1780,11 @@ TEST(JitterEstimatorA1SixWayTest, LossGapTotalBitwiseEquivalentToP2prePredicate)
         }
         f.skip(5);
         f.packet(diff);
-        f.flush_pending_loss(); // P2 A2: commit deferred loss accounts
+        f.flush_pending_loss(); // commit deferred loss accounts
         const auto e = est.estimates();
-        const bool old_predicate = diff <= 15.0; // !excess_gap（STRICT > 阈值）
-        EXPECT_EQ(e.loss_gap_events, old_predicate ? 1u : 0u);
-        EXPECT_EQ(e.loss_gap_packets, old_predicate ? 5u : 0u);
+        const bool expected_loss_gap = diff <= 15.0; // !excess_gap（STRICT > 阈值）
+        EXPECT_EQ(e.loss_gap_events, expected_loss_gap ? 1u : 0u);
+        EXPECT_EQ(e.loss_gap_packets, expected_loss_gap ? 5u : 0u);
         EXPECT_EQ(e.gap_events, 1u) << "gap 全量与 diff 无关";
         EXPECT_EQ(e.missing_packets, 5u);
         EXPECT_EQ(e.loss_pure_events + e.loss_early_events + e.loss_delay_events,
@@ -1792,15 +1792,15 @@ TEST(JitterEstimatorA1SixWayTest, LossGapTotalBitwiseEquivalentToP2prePredicate)
     }
 }
 
-// ---- P2 A2 S10：乱序回填窗（design/p2_control_design.md §3.2/§9）----
+// ---- 乱序回填窗（design §3.2/§9）----
 // loss_gap 总账+分账改为延迟承诺：seq 缺口进 pending 窗（时间量
 // max(JB_REORDER_BACKFILL_MS=50ms, 3×ptime)），窗内回填 → 不算丢包；
 // 到期未回填 → 真丢包承诺。gap_events/missing_packets 保持即时全量（§9）；
 // stall 伴随缺口（excess_gap）不进 pending。回填窗只影响记账，永不延迟播放。
 
-// S10-窗内回填：5 缺失全部在窗内补到 → flush 后 loss_gap=0；
+// 窗内回填：5 缺失全部在窗内补到 → flush 后 loss_gap=0；
 // gap_events/missing 在缺口观测时即时可见（不等承诺）。
-TEST(JitterEstimatorS10Test, InWindowReorderBackfillCommitsNoLoss)
+TEST(JitterEstimatorReorderBackfillTest, InWindowReorderBackfillCommitsNoLoss)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1814,7 +1814,7 @@ TEST(JitterEstimatorS10Test, InWindowReorderBackfillCommitsNoLoss)
     // 即时口径（§9）：gap/missing 立刻可见，loss 账尚未承诺。
     EXPECT_EQ(est.estimates().gap_events, 1u);
     EXPECT_EQ(est.estimates().missing_packets, 5u);
-    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "A2：loss 账延迟到窗到期";
+    EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "loss 账延迟到窗到期";
     EXPECT_EQ(est.estimates().loss_gap_packets, 0u);
     // 5 个缺失包在 +5/+10/.../+25ms 乱序补到（全部 < 50ms 窗）。
     for (std::uint64_t k = 0; k < 5; ++k) {
@@ -1830,9 +1830,9 @@ TEST(JitterEstimatorS10Test, InWindowReorderBackfillCommitsNoLoss)
     EXPECT_EQ(e.reordered, 5u);
 }
 
-// S10-超窗真丢包：无任何回填，尾包推进 >50ms → 自然到期承诺（不用 flush helper，
+// 超窗真丢包：无任何回填，尾包推进 >50ms → 自然到期承诺（不用 flush helper，
 // 证明承诺由时间驱动而非测试钩子）。
-TEST(JitterEstimatorS10Test, OverWindowExpiryCommitsRealLoss)
+TEST(JitterEstimatorReorderBackfillTest, OverWindowExpiryCommitsRealLoss)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1854,8 +1854,8 @@ TEST(JitterEstimatorS10Test, OverWindowExpiryCommitsRealLoss)
     EXPECT_EQ(e.loss_pure_packets, 5u);
 }
 
-// S10-部分回填：5 缺失补回 2 → 到期只承诺未回填的 3（事件仍 1 起）。
-TEST(JitterEstimatorS10Test, PartialBackfillCommitsUnfilledOnly)
+// 部分回填：5 缺失补回 2 → 到期只承诺未回填的 3（事件仍 1 起）。
+TEST(JitterEstimatorReorderBackfillTest, PartialBackfillCommitsUnfilledOnly)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1876,9 +1876,9 @@ TEST(JitterEstimatorS10Test, PartialBackfillCommitsUnfilledOnly)
     EXPECT_EQ(e.missing_packets, 5u) << "missing 即时全量不回填抵扣";
 }
 
-// S10-重复回填不重复抵扣：同一缺失 seq 到两次（reordered+duplicate），
+// 重复回填不重复抵扣：同一缺失 seq 到两次（reordered+duplicate），
 // 只抵扣 1 个 unfilled。
-TEST(JitterEstimatorS10Test, DuplicateBackfillDoesNotDoubleCancel)
+TEST(JitterEstimatorReorderBackfillTest, DuplicateBackfillDoesNotDoubleCancel)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -1899,9 +1899,9 @@ TEST(JitterEstimatorS10Test, DuplicateBackfillDoesNotDoubleCancel)
     EXPECT_EQ(e.loss_gap_packets, 2u) << "重复包不得二次抵扣";
 }
 
-// S10-ptime 矩阵 2/5/20ms：窗 = max(50, 3×ptime) = 50/50/60ms。
+// ptime 矩阵 2/5/20ms：窗 = max(50, 3×ptime) = 50/50/60ms。
 // 同一构造（3 缺失、回填迟到 d）：d=窗−5ms → 0 丢包；d=窗+5ms → 3 包真丢。
-TEST(JitterEstimatorS10Test, PtimeMatrixBackfillWindowBoundaries)
+TEST(JitterEstimatorReorderBackfillTest, PtimeMatrixBackfillWindowBoundaries)
 {
     constexpr double kPtimes[] = { 2.0, 5.0, 20.0 };
     constexpr double kWindows[] = { 50.0, 50.0, 60.0 };
@@ -1937,7 +1937,7 @@ TEST(JitterEstimatorS10Test, PtimeMatrixBackfillWindowBoundaries)
     }
 }
 
-// S10-20ms 3 包边界（max() 数据证据，指挥要求）：3 包块整体迟到，恢复包准点
+// 20ms 3 包边界（max() 数据证据，指挥要求）：3 包块整体迟到，恢复包准点
 // 观测缺口后，块内包按序陆续补到，最后一包迟到 55ms（>50ms、<60ms）。
 // 对照实验：同一迟到时间线 {+15,+35,+55}ms 喂给两个生产 estimator——
 //   2ms ptime（窗=max(50,6)=50ms）：+50ms 探针到期承诺 unfilled=1 → 误计 1 包丢包；
@@ -1945,7 +1945,7 @@ TEST(JitterEstimatorS10Test, PtimeMatrixBackfillWindowBoundaries)
 //   +55ms 末包回填 → 全回填 loss_gap=0。
 // 结论：20ms ptime 下平窗 50ms 会把 3 包乱序误判为 1 包丢包；max(50,3×ptime)=60ms
 // 才能容纳 3 包块的完整回填跨度。
-TEST(JitterEstimatorS10Test, TwentyMsThreePacketBoundaryProvesMaxWindow)
+TEST(JitterEstimatorReorderBackfillTest, TwentyMsThreePacketBoundaryProvesMaxWindow)
 {
     // --- 对照组：2ms ptime → 窗 50ms（平窗语义的代理）---
     {
@@ -2002,9 +2002,9 @@ TEST(JitterEstimatorS10Test, TwentyMsThreePacketBoundaryProvesMaxWindow)
     }
 }
 
-// S10-stall 伴随缺口不进 pending：excess_gap → is_loss_gap=false，
+// stall 伴随缺口不进 pending：excess_gap → is_loss_gap=false，
 // stall/gap/missing 全即时，flush 前后 loss 账恒 0；回填也不产生负账。
-TEST(JitterEstimatorS10Test, StallAccompaniedGapNeverEntersPending)
+TEST(JitterEstimatorReorderBackfillTest, StallAccompaniedGapNeverEntersPending)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -2030,8 +2030,8 @@ TEST(JitterEstimatorS10Test, StallAccompaniedGapNeverEntersPending)
     EXPECT_EQ(e.stall_events, 1u);
 }
 
-// S10-reset 清 pending：未承诺缺口在 reset 后不得幽灵承诺（新流不背旧账）。
-TEST(JitterEstimatorS10Test, ResetClearsPendingGaps)
+// reset 清 pending：未承诺缺口在 reset 后不得幽灵承诺（新流不背旧账）。
+TEST(JitterEstimatorReorderBackfillTest, ResetClearsPendingGaps)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -2051,8 +2051,8 @@ TEST(JitterEstimatorS10Test, ResetClearsPendingGaps)
     EXPECT_EQ(e.gap_events, 0u);
 }
 
-// S10-分账随承诺落账：delay 事件部分回填 → 承诺只进 delay 分账，和=总账。
-TEST(JitterEstimatorS10Test, SubAccountsCommitWithClassAfterPartialBackfill)
+// 分账随承诺落账：delay 事件部分回填 → 承诺只进 delay 分账，和=总账。
+TEST(JitterEstimatorReorderBackfillTest, SubAccountsCommitWithClassAfterPartialBackfill)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };
@@ -2076,10 +2076,10 @@ TEST(JitterEstimatorS10Test, SubAccountsCommitWithClassAfterPartialBackfill)
         e.loss_gap_packets);
 }
 
-// S10-存储护栏（非语义窗）：pending 环 32 槽，溢出强制承诺最旧缺口。
+// 存储护栏（非语义窗）：pending 环 32 槽，溢出强制承诺最旧缺口。
 // 构造：到达时间不前进（burst 交付，extra_delay=-4ms 抵消 skip+packet 的 4ms），
 // 缺口 sender 时间每 4ms 产生一个 → 时间窗永不自然到期，第 33 个缺口触发溢出承诺。
-TEST(JitterEstimatorS10Test, PendingRingOverflowForceCommitsOldest)
+TEST(JitterEstimatorReorderBackfillTest, PendingRingOverflowForceCommitsOldest)
 {
     auto est = make_production_estimator(kF2ms);
     Feeder2ms f { est };

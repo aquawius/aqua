@@ -179,7 +179,7 @@ TEST(PlayoutStreamTest, GapsRecoverAndLargeGapReanchors)
 }
 
 // 重复 / 迟到 / 尺寸不符：分类只影响计数，不改变播放头。
-TEST(PlayoutStreamTest, ClassificationMatchesP1Semantics)
+TEST(PlayoutStreamTest, ClassificationMatchesCurrentSemantics)
 {
     auto controller = make_controller(32, policy_with(1, 100)); // 关掉自动重锚干扰
     ASSERT_TRUE(controller != nullptr);
@@ -248,7 +248,7 @@ TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
     }
 }
 
-// P0.1 回归（p3 大跳重锚）：大跳（远超 capacity）触发重锚后**重新 prefill**
+// 回归（大跳重锚）：大跳（远超 capacity）触发重锚后**重新 prefill**
 // （started=false → holding），新内容攒够 T 后以目标深度开播，而不是重锚即开播 depth 0。
 // 修复前 apply_pending_reanchor 置 started_=true → 重锚那一拍就开播（holding=false）。
 TEST(PlayoutStreamTest, LargeGapReanchorReprefillsToTarget)
@@ -284,7 +284,7 @@ TEST(PlayoutStreamTest, LargeGapReanchorReprefillsToTarget)
     const auto r = c->pull(out, now_ns); // 应用重锚
     EXPECT_GT(c->epoch(), epoch_before) << "大跳应重锚";
     EXPECT_TRUE(r.reanchor);
-    EXPECT_TRUE(r.holding) << "重锚后应重新 prefill，不立即开播（P0.1）";
+    EXPECT_TRUE(r.holding) << "重锚后应重新 prefill，不立即开播";
     // 新内容 200..213 攒够 T 后开播，深度≈T
     for (std::uint16_t s = 200; s <= 213; ++s) {
         (void)c->push(s, s * F, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(s), now_ns);

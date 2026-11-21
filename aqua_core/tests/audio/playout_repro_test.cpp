@@ -1,4 +1,4 @@
-// 任务单 P2.0 第 1 节四条判断的回归测试。
+// 任务单第 1 节四条判断的回归测试。
 //
 // 本文件最初断言的是**修复前**的行为（四条缺陷确实存在，四条测试当时全部通过）。
 // 修复之后它们反过来了：现在断言的是正确行为。名字保留在 PlayoutRegressionTest
@@ -138,7 +138,7 @@ TEST(PlayoutRegressionTest, TimestampAndSsrcSurviveTheStore)
                   payload, 0),
         aqua::net::PacketStorePushResult::Accepted);
 
-    // P1 C6：pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
+    // pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
     std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
     const auto pulled = controller->pull_sequence(7, buf);
     ASSERT_EQ(pulled.kind, aqua::net::PacketStorePullKind::Packet);

@@ -159,11 +159,11 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     ASSERT_EQ(aqua_client_get_store_diag(client, &store), AQUA_OK);
     EXPECT_EQ(store.field_count, AQUA_STORE_DIAG_FIELD_COUNT);
     EXPECT_EQ(store.enabled, 0U);
-    // P1.1b：状态机恢复计数字段存在（未连接时全 0），与 po{} 同口径。
+    // 状态机恢复计数字段存在（未连接时全 0），与 po{} 同口径。
     EXPECT_EQ(store.drop_events, 0U);
     EXPECT_EQ(store.drop_frames, 0U);
     EXPECT_EQ(store.resync_events, 0U);
-    // P1.2e：漂移/PI/地板观测字段存在（未连接时无估计/无环，全 0、drift_valid=0）。
+    // 漂移/PI/地板观测字段存在（未连接时无估计/无环，全 0、drift_valid=0）。
     EXPECT_DOUBLE_EQ(store.drift_ppm, 0.0);
     EXPECT_EQ(store.drift_valid, 0U);
     EXPECT_DOUBLE_EQ(store.bl_ewma_ms, 0.0);

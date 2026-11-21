@@ -1,5 +1,5 @@
 // 第 16 步 D：用 60 s 确定性 PCM → Opus，跑 steady / gaps 两个 profile，
-// 回答 P3 真正的问题——**Opus 能不能解码在音频线程上**。
+// 回答架构问题——**Opus 能不能解码在音频线程上**。
 //
 // 报：decode_p99_us / decode_max_us / plc_slots / plc_fail_slots / dry（und）/ age p50，
 // 并做 PLC 无咔哒检查（PLC 拍内相邻样本最大跳变 vs 正常拍的包络）。
@@ -372,6 +372,6 @@ TEST(PlayoutOpusBenchTest, TenMinuteRunKeepsDepthStable)
         EXPECT_EQ(controller.forward_jumps(), 0u);
         // 判据：lead p99 不随时间单调上升——末段不得比首段高出一槽以上。
         EXPECT_LE(lead_p99[kSegments - 1], lead_p99[0] + 1.0)
-            << "长跑里深度缓慢上升：target 与真实抖动不匹配（P2.1 的事，不在这里调参）";
+            << "长跑里深度缓慢上升：target 与真实抖动不匹配（目标跟踪的事，不在这里调参）";
     }
 }

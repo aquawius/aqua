@@ -1,4 +1,4 @@
-// WP-F F-2a（design §V6.5）：PushGate + ResyncQuiescence 静止协议。
+// PushGate + ResyncQuiescence 静止协议（design §V6.5）。
 //
 // 覆盖三层：
 //   1. PushGate 原子门：Running 放行 / Quiescing、Quiesced 拦截 /

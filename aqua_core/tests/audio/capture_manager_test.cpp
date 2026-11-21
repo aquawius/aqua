@@ -1,4 +1,4 @@
-// CaptureManager restart 事务专项测试（capture_switching_design.md §11 Phase S1）。
+// CaptureManager restart 事务专项测试（capture_switching_design.md §11）。
 //
 // 覆盖底线验证（mock 后端 + mock 设备管理器，跨平台不依赖真实音频设备）：
 //   1. 候选链：Switched / RolledBack / FellBackToSystem / Fatal（链耗尽）；

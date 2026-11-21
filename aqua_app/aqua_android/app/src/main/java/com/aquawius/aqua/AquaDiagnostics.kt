@@ -103,7 +103,7 @@ class AquaDiagnostics(
     val jbLeadSlots: Int get() = jbDiag.leadSlots
     val jbPlaySequence: Long get() = jbDiag.playSequence
     val jbHighestReceivedSequence: Long get() = jbDiag.highestReceivedSequence
-    /** P1.0a：exact media 前沿（media/F 与 jbHighestReceivedSequence 对账）。 */
+    /** exact media 前沿（media/F 与 jbHighestReceivedSequence 对账）。 */
     val jbMediaFrontier: Long get() = jbDiag.mediaFrontier
     val jbConsecutiveSilenceFrames: Long get() = jbDiag.consecutiveSilenceFrames
     val jbMaxSilenceRunFrames: Long get() = jbDiag.maxSilenceRunFrames

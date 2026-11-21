@@ -104,7 +104,7 @@ TEST(MediaCodecTest, FactoryRejectsInvalidGeometryAndUnimplementedCodec)
 
 } // namespace
 
-// ---- Opus（S7）----
+// ---- Opus ----
 
 TEST(MediaCodecTest, OpusRoundTripsAFrameOfAudio)
 {
@@ -201,7 +201,7 @@ TEST(MediaCodecTest, OpusDecoderRejectsEmptyAndBatGeometry)
 }
 
 // CodecTiming：直方图分位数与"读后清零"的契约。
-// 它决定 P3 的架构分叉（解码放 callback 还是 worker），所以数字本身也要有测试。
+// 它决定解码放 callback 还是 worker 的架构分叉，所以数字本身也要有测试。
 TEST(CodecTimingTest, PercentilesAndReset)
 {
     aqua::audio::CodecTiming timing;

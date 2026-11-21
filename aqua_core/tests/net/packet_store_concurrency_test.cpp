@@ -47,7 +47,7 @@ struct PayloadMismatch {
     std::atomic<std::uint64_t> first_sequence { 0 };
 };
 
-// P1 C6：payload 由 pull 直拷消费者自己的缓冲；瘦结果只带元数据。
+// payload 由 pull 直拷消费者自己的缓冲；瘦结果只带元数据。
 bool payload_matches(const aqua::net::PacketStorePullResult& result,
     std::span<const std::byte> payload, std::uint64_t extended)
 {
@@ -112,7 +112,7 @@ TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
     });
 
     std::thread consumer([&] {
-        // 消费者独占的接收缓冲（C6：pull 直拷这里，不再按值返回 8KB）。
+        // 消费者独占的接收缓冲（pull 直拷这里，不再按值返回 8KB）。
         std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
         std::uint64_t expected = 0;
         while (expected < kTotal) {

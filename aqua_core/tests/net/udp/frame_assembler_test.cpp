@@ -1,4 +1,4 @@
-// 分片重组（V4 P2）的边界用例。
+// 分片重组的边界用例。
 //
 // 这组用例锁三件事：
 //   1. 同帧分片按 index 落到正确偏移，乱序也能拼；
@@ -123,7 +123,7 @@ TEST(FrameAssemblerTest, FrameIndexComesFromTimestampSoDroppedFramesDoNotShiftLa
     EXPECT_EQ(f1->frame_index, 1u);
     // 关键：帧 2 丢了，帧 3 的下标仍是 3（差 2 说明恰好缺了一帧，不是两帧）。
     EXPECT_EQ(f3->frame_index, 3u);
-    // P1.0a：exact media 与下标同口径（丢帧不漂移）。
+    // exact media 与下标同口径（丢帧不漂移）。
     EXPECT_EQ(f0->media_frame, 0u);
     EXPECT_EQ(f1->media_frame, kFrameCount);
     EXPECT_EQ(f3->media_frame, 3u * kFrameCount);
@@ -226,7 +226,7 @@ TEST(FrameAssemblerTest, LatePacketNearTheWrapDoesNotPoisonTheNextFrame)
     EXPECT_EQ(f2->frame_index, 2u);
 }
 
-// ---- P1.0a：media_frame（relative exact media）与 frame_index 的一致性 ----
+// ---- media_frame（relative exact media）与 frame_index 的一致性 ----
 
 // 首包恒 0（RTP 起点随机，base=首帧 ext_ts）；对齐流里 media == index × F。
 TEST(FrameAssemblerTest, MediaFrameIsZeroBasedAndConsistentWithFrameIndex)
@@ -247,7 +247,7 @@ TEST(FrameAssemblerTest, MediaFrameIsZeroBasedAndConsistentWithFrameIndex)
 }
 
 // 亚槽源跳变（ts 跳 479 而 F=96）：media_frame 保留余数，frame_index 量化到槽。
-// 余数正是 P1.1a 采样级播放头要的 sub-slot。
+// 余数正是采样级播放头要的 sub-slot。
 TEST(FrameAssemblerTest, MediaFrameKeepsSubSlotRemainder)
 {
     FrameAssembler assembler(make_config());

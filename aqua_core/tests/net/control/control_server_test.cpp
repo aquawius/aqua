@@ -131,7 +131,7 @@ struct ServerFixture {
         thread = std::jthread { }; // join
     }
 
-    // negotiate = true 时启用按客户端编码的流表（V4 P3）；否则保持"服务端定格式"。
+    // negotiate = true 时启用按客户端编码的流表；否则保持"服务端定格式"。
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
         bool negotiate = false, std::uint32_t frame_count = kFrameCount,
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
@@ -190,7 +190,7 @@ struct ServerFixture {
     return ack;
 }
 
-// ---- 协商（V4 P3）：握手要么给出一条流，要么给出可读的拒绝 ----
+// ---- 协商：握手要么给出一条流，要么给出可读的拒绝 ----
 
 TEST(ControlServerTest, ConnectPlacesTheClientOnAStreamWhenNegotiationIsEnabled)
 {

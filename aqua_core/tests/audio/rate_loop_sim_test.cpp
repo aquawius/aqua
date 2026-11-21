@@ -1,6 +1,6 @@
-// P1.2 速率环仿真骨架：被控对象 = 积分器 d(BL)/dt = drift − (ratio−1)，lead 测量带
-// 锯齿（每包跳 F）+ 到达批次噪声。P1.2a 验 BL_ewma 滤波 + 纯 P 静态误差 baseline；
-// P1.2b 验 PI 消静态误差（lead≈T）、临界阻尼无过冲/无 30s 振荡、anti-windup、state 门控。
+// 速率环仿真骨架：被控对象 = 积分器 d(BL)/dt = drift − (ratio−1)，lead 测量带
+// 锯齿（每包跳 F）+ 到达批次噪声。验证 BL_ewma 滤波 + 纯 P 静态误差 baseline；
+// 验证 PI 消静态误差（lead≈T）、临界阻尼无过冲/无 30s 振荡、anti-windup、state 门控。
 //
 // 控制律要点（PI 路径）：e=bl_ewma−T 全误差进 P 与 I（**PI 不再用 deadband**——
 // ewma 已压噪；若只给 P 加 deadband 而 I 积全误差，带内 P=0 失去阻尼 → x''+Ki·x=0
@@ -37,7 +37,7 @@ struct SimResult {
 
 // 闭环仿真：actuator 看到带锯齿的 lead 测量，对象 BL 按积分器连续演化。
 // drift = 源率/设备率 − 1（负 = 源慢，lead 下降，抽空风险）。pi=true 走 5 参 PI（u64），
-// false 走 3 参纯 P（u16/legacy）。drift_ff 前馈（P1.2b 恒 0，P1.2c 接入）。
+// false 走 3 参纯 P（u16/legacy）。drift_ff 前馈（初始恒 0，后续接入）。
 SimResult simulate(const RateActuatorConfig& cfg, double drift, double target_ms,
     double duration_ms, double initial_bl, bool sawtooth, bool pi = false,
     double drift_ff = 0.0)
@@ -81,7 +81,7 @@ SimResult simulate(const RateActuatorConfig& cfg, double drift, double target_ms
     return r;
 }
 
-// ---- P1.2a：BL_ewma 滤波 + 纯 P baseline（行为不变）----
+// ---- BL_ewma 滤波 + 纯 P baseline（行为不变）----
 
 // BL_ewma 把 lead 锯齿压到 <1ms；τ=0（关闭滤波）作对照，证明滤波是 load-bearing。
 // 注：dt=7ms 对 2ms 锯齿采样会混叠，原始纹波约 1ms（非 2ms）；判据取"压到 <0.5ms
@@ -145,7 +145,7 @@ TEST(RateLoopSimTest, BlEwmaSeedsOnFirstCall)
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 8.0) << "reset 后重新播种";
 }
 
-// ---- P1.2b：PI 消静态误差 + 临界阻尼 + anti-windup ----
+// ---- PI 消静态误差 + 临界阻尼 + anti-windup ----
 
 // 0.2% 源慢：纯 P 在 T=12ms 抽空（lead<0），PI 把 lead 拉回 T（稳态误差 <1ms），
 // 瞬态 dip ≈ drift×(2/Kp)×e⁻¹ ≈ 7.4ms（>0，不抽空），ratio→1+drift。
@@ -162,7 +162,7 @@ TEST(RateLoopSimTest, PIEliminatesStaticErrorAt02PercentDrift)
     EXPECT_NEAR(pi.min_bl_all, 12.0 - 7.36, 1.5) << "dip≈drift×(2/Kp)×e⁻¹";
 }
 
-// 0.5% 源慢：T=30ms 下 PI 仍 lead≈T（dip~18.4ms 不抽空）；低 T 的抽空由 P1.2d 地板管。
+// 0.5% 源慢：T=30ms 下 PI 仍 lead≈T（dip~18.4ms 不抽空）；低 T 的抽空由地板管。
 TEST(RateLoopSimTest, PIEliminatesStaticErrorAt05PercentDrift)
 {
     RateActuatorConfig cfg;
@@ -228,7 +228,7 @@ TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
     EXPECT_DOUBLE_EQ(act.bl_ewma(), 12.0) << "Reset 把 ewma 重播种为落点 lead(=T)";
 }
 
-// P1.2f #2：cold_bound 降到 400ppm（真实晶振 worst-case ±100–200ppm 的 2–4×）。地板漂移项
+// #2：cold_bound 降到 400ppm（真实晶振 worst-case ±100–200ppm 的 2–4×）。地板漂移项
 // = 400ppm×TC_floor(10s) = 4ms，是临界阻尼阶跃峰值 dip(0.368×drift×TC≈1.47ms) 的 ~2.7× 保守
 // 上界。T = 地板 11ms（drift4 + packet2 + 实测 block3 + margin2）必须覆盖 400ppm 阶跃瞬态
 // 不抽空，且 PI 稳态 lead≈T。证明降界后地板仍覆盖瞬态（不是只靠 e2e）。

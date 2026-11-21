@@ -1,4 +1,4 @@
-// P2 pre-step（design/p2_control_design.md §2.3）：headroom/T_max 的 ptime 矩阵表征。
+// headroom/T_max 的 ptime 矩阵表征（设计文档 §2.3）。
 //
 // bug：target_headroom_slots=10 写死槽数，"10 槽 = 20ms 前向余量"仅 2ms ptime 成立。
 // cap = ceil(110ms / packet_ms)，T_max = cap − headroom：
@@ -8,7 +8,7 @@
 //
 // 本文件先红后绿：修复前 2.5/5/10/20ms 必失败（headroom_ms 与 T_max_ms 双断言），
 // 2ms 与 u16 冻结路径修复前后都必须绿（生产几何不回归）。
-// 几何与 make_c7（playout_c7_stopgap_test.cpp，kF=96=2ms 生产几何）同源，只换 ptime。
+// 几何与 make_stopgap_controller（playout_stopgap_test.cpp，kF=96=2ms 生产几何）同源，只换 ptime。
 
 #include "aqua/audio/playback/playout_controller.h"
 
@@ -58,7 +58,7 @@ std::unique_ptr<PlayoutController> make_controller(const Geometry& g)
     return created.has_value() ? std::move(*created) : nullptr;
 }
 
-// 一个 u64 exact-media 包（mirror push_c7）：只为置位 has_u64_media()。
+// 一个 u64 exact-media 包（mirror push_stopgap_packet）：只为置位 has_u64_media()。
 void push_one_u64(PlayoutController& c, std::uint32_t frames)
 {
     const std::vector<std::byte> payload(static_cast<std::size_t>(frames) * kFB,

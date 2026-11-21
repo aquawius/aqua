@@ -1,4 +1,4 @@
-// WP-A 观测批（design §V5）：ah（arrival_ahead_slots）1 槽偏移修正的硬回归。
+// 观测批（design §V5）：ah（arrival_ahead_slots）1 槽偏移修正的硬回归。
 //
 // 口径：ah = A − H_slot = frontier − floor(media_frontier/F) − 1（槽单位、
 // 向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效（u16 路径

@@ -1,4 +1,4 @@
-// PlaybackManager restart 事务专项测试（playback_switching_design.md §11 Phase A-0）。
+// PlaybackManager restart 事务专项测试（playback_switching_design.md §11）。
 //
 // 覆盖三个底线验证（全部使用 mock 后端 + 真实 JitterBuffer）：
 //   1. RestartWhileCallbackActive：回调线程正在消费 JB 时发起 restart，
@@ -846,7 +846,7 @@ namespace {
     // 回归：显式换设备时，若只有"刚关闭的上一设备"是瞬时不可用（移动端 A2DP /
     // USB 摘除是异步的），必须靠有界重试回到上一设备保住会话，而不是让候选链
     // 耗尽的 Fatal 把整条连接带崩（用户观感：换个设备结果断线）。
-    // C5 / D2 tick pacing：重试不再在调用线程 sleep——switch_to 返回 RetryPending
+    // Tick pacing：重试不再在调用线程 sleep——switch_to 返回 RetryPending
     // （state 保持 Switching），由 tick() 到期驱动；本用例同时锁住"非阻塞返回"
     // 与"挂起期间 restart_on_error / restart 不双重驱动"。
     TEST(PlaybackManagerSwitchTest, ExplicitSwitchRetriesPreviousBeforeFatal)
@@ -925,7 +925,7 @@ namespace {
         manager.stop();
     }
 
-    // C5 / D2：回滚重试全部失败（瞬时）-> 恰好 kSwitchRetryAttempts(4) 次
+    // 回滚重试全部失败（瞬时）-> 恰好 kSwitchRetryAttempts(4) 次
     // tick 驱动的尝试后 Fatal，不多不少；每次尝试之间未到期的 tick 是空操作。
     // backoff 200/400/600/800ms 由 next_attempt_at 表达，测试睡过各到期点驱动。
     TEST(PlaybackManagerSwitchTest, TickPacedRollbackRetryExhaustionIsFatal)
@@ -984,7 +984,7 @@ namespace {
         manager.stop();
     }
 
-    // C5 / D2：重试期间错误性质改变（瞬时 -> 格式不兼容）必须提前收敛 Fatal，
+    // 重试期间错误性质改变（瞬时 -> 格式不兼容）必须提前收敛 Fatal，
     // 不再排后续尝试——重试无意义，只会把 Fatal 推迟并污染 start 计数。
     TEST(PlaybackManagerSwitchTest, TickPacedRollbackRetryNonTransientErrorBreaksEarly)
     {
@@ -1025,7 +1025,7 @@ namespace {
         manager.stop();
     }
 
-    // C5 / D2：nullopt（用户改选"跟随系统"）路径不受影响——单候选直达，
+    // nullopt（用户改选"跟随系统"）路径不受影响——单候选直达，
     // 瞬时失败即 Fatal，不挂起回滚重试，tick 不驱动任何重试。
     TEST(PlaybackManagerSwitchTest, FollowSystemSelectionHasNoRollbackRetry)
     {
@@ -1056,7 +1056,7 @@ namespace {
         manager.stop();
     }
 
-    // C5 / D2：挂起状态的生命周期边界——stop() 作废挂起（tick 不再驱动）；
+    // 挂起状态的生命周期边界——stop() 作废挂起（tick 不再驱动）；
     // 新的显式选择取代挂起（新事务自己的候选链重新决策）。
     TEST(PlaybackManagerSwitchTest, PendingRollbackResetByStopAndSupersededByNewSelection)
     {

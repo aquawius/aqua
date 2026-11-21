@@ -332,7 +332,7 @@ TEST(SessionManagerTest, PendingFamilyCountsTrackTheConnectTimeFamily)
     EXPECT_EQ(manager.connected_family_counts().v4, 1u);
 }
 
-// 会话与流绑定（V4 P3）：扇出按 stream_id 筛选，所以绑定必须进快照。
+// 会话与流绑定：扇出按 stream_id 筛选，所以绑定必须进快照。
 TEST(SessionManagerTest, StreamBindingIsVisibleInTheFanoutSnapshot)
 {
     SessionManager manager;

@@ -1,11 +1,12 @@
 #ifndef AQUA_TESTS_AUDIO_PLAYOUT_SIM_HARNESS_H
 #define AQUA_TESTS_AUDIO_PLAYOUT_SIM_HARNESS_H
 
-// P2 WP-1: deterministic virtual-clock closed-loop simulation harness (TEST-ONLY).
+// Deterministic virtual-clock closed-loop simulation harness (TEST-ONLY).
 //
-// Design: design/p2_control_design.md §5.1 (harness components + full-window
-// semantics + S10 accounting delay + #27 noise caliber) and §5.2 (trajectory
-// acceptance). This header wires the REAL production classes
+// Design: the adaptive playout control design document, §5.1 (harness
+// components + full-window semantics + loss-accounting delay + #27 noise
+// caliber) and §5.2 (trajectory acceptance). This header wires the REAL
+// production classes
 //   JitterEstimator + PlayoutController + PacketStore (owned by the controller)
 //   + StorePlaybackStage + SourceClockTracker
 // into a closed loop driven by a single virtual clock. It does NOT reimplement
@@ -21,23 +22,23 @@
 //   * Arrival stamp (#27 caliber): arrival_ns = delivery time + arrival_noise,
 //     taken in DELIVERY order and clamped monotonic — this models the CURRENT
 //     real-machine stamp at udp_client.cpp:200 (transport-strand handler,
-//     INCLUDES arrival_noise). NOT the early-stamp caliber (1.5b cancelled).
+//     INCLUDES arrival_noise). NOT the early-stamp caliber (cancelled).
 //   * Push strand emulation (per arrival, in order):
 //       estimator.observe -> tracker.observe/publish -> controller.push(u64)
 //       -> controller.update_target(TargetInput, arrival_ns)
-//     TargetInput.loss_events: production wiring is NOW (P2 A2 landed)
+//     TargetInput.loss_events: production wiring feeds
 //     estimates.loss_gap_events (client_runtime.cpp, §3.3). The harness keeps
-//     loss_events_from_loss_gap selectable: default OFF reproduces the PRE-A2
-//     wiring (= gap_events) so the pre-B golden baselines stay bit-identical;
-//     ON = post-A2 production wiring. Post-A2 config = ON + delay 0 (the S10
-//     backfill window now lives INSIDE the real estimator; adding hook delay
-//     on top would double-delay the accounting).
-//   * S10 accounting-delay hook (§3.2 / 指挥增加(d)): legacy modeling tool.
+//     loss_events_from_loss_gap selectable: default OFF reproduces the legacy
+//     wiring (= gap_events) so the reference goldens stay bit-identical;
+//     ON = production loss-gap wiring. Production config = ON + delay 0 (the
+//     reorder-backfill window now lives INSIDE the real estimator; adding hook
+//     delay on top would double-delay the accounting).
+//   * loss-accounting-delay hook (§3.2): legacy modeling tool.
 //     The loss counter fed to TargetInput can be delayed by
-//     s10_accounting_delay_ms (default 0). Since A2 the production estimator
-//     itself defers loss_gap commitment by max(50ms, 3*ptime) and cancels
-//     in-window reorder backfill, so the hook is only needed to model the
-//     PRE-A2 external-delay approximation. The hook delays ACCOUNTING ONLY —
+//     loss_accounting_delay_ms (default 0). The production estimator itself
+//     defers loss_gap commitment by max(50ms, 3*ptime) and cancels in-window
+//     reorder backfill, so the hook is only needed to model the legacy
+//     external-delay approximation. The hook delays ACCOUNTING ONLY —
 //     packets are pushed to the store immediately, playback/concealment
 //     timing is unaffected.
 //   * Audio-thread emulation (virtual device callback rhythm): every
@@ -70,11 +71,11 @@
 // virtual cadence). desired is exact at eval snapshots; between evals it is a
 // diagnostic approximation.
 //
-// #27 arrival_noise model (1.5c closure evidence, design/p2_wp15_arrival_timestamp_design.md
-// §6/§8): parametric lognormal body + rare uniform tail, calibrated from the
-// WP-1.5a real-machine measurement (293 windows, phases A/B/C):
+// #27 arrival_noise model (design's arrival-timestamp analysis, §6/§8):
+// parametric lognormal body + rare uniform tail, calibrated from a
+// real-machine measurement (293 windows):
 //   p50 ~= 10us, p99 ~= 16-22us (model default 20us), conservative max ~= 298us
-//   (Phase B global max). Toggleable (enabled=false reproduces a noiseless
+//   (measured global max). Toggleable (enabled=false reproduces a noiseless
 //   ideal link). See ArrivalNoiseConfig below.
 
 #include "aqua/audio/buffer/buffer_config.h"
@@ -102,17 +103,17 @@ inline constexpr std::uint64_t kNsPerSecond = 1'000'000'000ull;
 inline constexpr std::uint64_t kNsPerMs = 1'000'000ull;
 
 // ---------------------------------------------------------------------------
-// #27 arrival_noise parametric model (WP-1.5c closure evidence).
+// #27 arrival_noise parametric model (closure evidence).
 // Caliber = real-machine CURRENT :200 strand stamp (includes arrival_noise).
-// Calibration source: WP-1.5a measurement, design/p2_wp15_arrival_timestamp_design.md §8
-// (2026-11-20 verdict: p99 ~= 16-22us << 0.5ms gate, global max 298us Phase B).
+// Calibration source: real-machine measurement, arrival-timestamp analysis §8
+// (2026-11-20 verdict: p99 ~= 16-22us << 0.5ms gate, global max 298us).
 // ---------------------------------------------------------------------------
 struct ArrivalNoiseConfig {
-    bool enabled = false; // false = ideal noiseless arrivals (A/B toggle)
+    bool enabled = false; // false = ideal noiseless arrivals (on/off toggle)
     std::uint64_t seed = 0x2715C0DEull; // fixed seed -> deterministic
     double p50_us = 10.0; // measured median ~10us
     double p99_us = 20.0; // measured p99 band 16-22us; default mid-band
-    double max_us = 298.0; // conservative long-tail bound = Phase B global max
+    double max_us = 298.0; // conservative long-tail bound = measured global max
     // Rare heavy-tail events (CPU preemption / strand bursts). 0.05% of packets
     // draw uniformly from [p99, max]; at 500 pkt/s that is ~1 event / 4s,
     // matching the measured "p99 tiny, occasional few-hundred-us max" shape.
@@ -187,14 +188,14 @@ struct HarnessConfig {
     double base_owd_ms = 1.0; // constant path delay (cancels in diff statistics)
     std::uint64_t impairment_seed = 42; // fixed seed for delay-jitter draws
     ArrivalNoiseConfig noise; // #27 parametric arrival noise (default OFF)
-    // S10 accounting-delay hook (§3.2, legacy modeling tool): 0 = production
-    // timing (post-A2 the backfill window lives inside the real estimator).
-    // Nonzero only models the PRE-A2 external-delay approximation; do NOT
+    // loss-accounting-delay hook (§3.2, legacy modeling tool): 0 = production
+    // timing (the backfill window lives inside the real estimator).
+    // Nonzero only models the legacy external-delay approximation; do NOT
     // combine nonzero delay with loss_events_from_loss_gap=true (double delay).
-    double s10_accounting_delay_ms = 0.0;
-    // false = PRE-A2 wiring TargetInput.loss_events = gap_events (default,
-    //         keeps pre-B golden baselines bit-identical).
-    // true  = post-A2 §3.3 production wiring (= loss_gap_events, S10-aware).
+    double loss_accounting_delay_ms = 0.0;
+    // false = legacy wiring TargetInput.loss_events = gap_events (default,
+    //         keeps reference goldens bit-identical).
+    // true  = §3.3 production wiring (= loss_gap_events, backfill-aware).
     bool loss_events_from_loss_gap = false;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset
@@ -217,7 +218,7 @@ struct SimSnapshot {
     double arrival_gap_p99_ms = -1.0;
     double drift_floor_ms = 0.0;
     double geometric_floor_ms = 0.0;
-    // P2 WP-B (§4.1 pt7): independent attack-bought reserve cushion (ms), decays
+    // §4.1 pt7: independent attack-bought reserve cushion (ms), decays
     // to 0 over a 30s clean window. Published by the controller (u64 path only).
     double reserve_ms = 0.0;
     // actual buffer / rate loop (StorePlaybackStage + controller published)
@@ -226,7 +227,7 @@ struct SimSnapshot {
     double bl_ewma_ms = 0.0;
     double ratio = 1.0;
     // estimator accounting
-    std::uint64_t loss_events_fed = 0; // value actually fed to TargetInput (S10-delayed)
+    std::uint64_t loss_events_fed = 0; // value actually fed to TargetInput (accounting-delayed)
     std::uint64_t gap_events = 0; // raw estimator counters (undelayed)
     std::uint64_t loss_gap_events = 0;
     std::uint64_t loss_gap_packets = 0;
@@ -419,8 +420,8 @@ public:
         result.packets_delivered = deliveries.size();
 
         // ---- merged virtual-clock event loop ----
-        const std::uint64_t s10_delay_ns = static_cast<std::uint64_t>(
-            std::llround(config_.s10_accounting_delay_ms * kNsPerMs));
+        const std::uint64_t loss_delay_ns = static_cast<std::uint64_t>(
+            std::llround(config_.loss_accounting_delay_ms * kNsPerMs));
         std::size_t ai = 0;
         std::uint64_t next_pull = t0 + pull_period_ns;
         std::uint64_t next_sec = t0 + kNsPerSecond;
@@ -464,7 +465,7 @@ public:
             drain_before(event_ns);
             if (arrival_next) {
                 const auto& d = deliveries[ai++];
-                on_arrival(d.seq, d.arrival_ns, s10_delay_ns, result);
+                on_arrival(d.seq, d.arrival_ns, loss_delay_ns, result);
             }
             else {
                 on_pull(next_pull, result);
@@ -511,7 +512,7 @@ private:
     }
 
     void on_arrival(std::uint64_t seq, std::uint64_t arrival_ns,
-        std::uint64_t s10_delay_ns, SimRun& result)
+        std::uint64_t loss_delay_ns, SimRun& result)
     {
         const auto ts = static_cast<std::uint32_t>(config_.ts_base + seq * config_.frame_count);
         estimator_->observe(seq, ts, config_.ssrc, static_cast<std::int64_t>(arrival_ns));
@@ -522,10 +523,10 @@ private:
         const auto payload = payload_for(seq);
         (void)controller_->push(seq, seq * config_.frame_count, ts, config_.ssrc,
             aqua::net::kRtpPayloadTypePcm, payload, arrival_ns);
-        // S10 accounting-delay hook: queue the counter snapshot, feed the latest
+        // loss-accounting-delay hook: queue the counter snapshot, feed the latest
         // entry whose due time has passed. delay=0 -> due==arrival -> identical
         // to current production timing. Playback (push above) is NOT delayed.
-        accounting_.push_back(AccountingEntry { arrival_ns + s10_delay_ns,
+        accounting_.push_back(AccountingEntry { arrival_ns + loss_delay_ns,
             est.gap_events, est.loss_gap_events });
         while (!accounting_.empty() && accounting_.front().due_ns <= arrival_ns) {
             fed_ = accounting_.front();
@@ -659,7 +660,7 @@ private:
     double geometric_floor_ms_ = 0.0;
     audio::PlayoutController::TargetInput last_input_;
     audio::JitterEstimates last_est_;
-    // S10 accounting delay queue
+    // loss-accounting delay queue
     std::deque<AccountingEntry> accounting_;
     AccountingEntry fed_ { 0, 0, 0 };
     // cumulative pull-side counters
@@ -684,8 +685,8 @@ private:
 }
 
 // (a) 0->50ms delay step: clean warmup, then per-packet U[0,50]ms delay jitter
-// (real proxy "set down delay 0 50" semantics that produced P2pre Phase D /
-// WP-1.5a Phase C observations), optional clean recovery tail.
+// (real proxy "set down delay 0 50" semantics matching the measurement
+// campaigns), optional clean recovery tail.
 [[nodiscard]] inline HarnessConfig delay_step_scenario(double warmup_s = 60.0,
     double jitter_s = 120.0, double recovery_s = 0.0, double jitter_max_ms = 50.0)
 {

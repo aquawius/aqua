@@ -1,4 +1,4 @@
-// WP-C C-2b（C5 客户端线程边界）：控制唤醒原语 + 设备事件合并窗口。
+// 控制唤醒原语 + 设备事件合并窗口（客户端线程边界）。
 //
 // 覆盖两层：
 //   1. DeviceEventMergeWindow 单元级合并时序（假时钟注入，确定性）：
@@ -171,7 +171,7 @@ TEST(ClientRuntimeControlWakeTest, CrossThreadWakeIsImmediate)
     EXPECT_LT(elapsed.count(), 1000); // 远小于超时；≈30ms + 调度
 }
 
-// notify_devices_changed 的唤醒接线**不再依赖 ioc.run()**（C5：旧实现
+// notify_devices_changed 的唤醒接线**不再依赖 ioc.run()**（旧实现
 // post 到 ioc，ioc 不跑则永远不派发；新实现记录快照 + condvar 唤醒）。
 // Created 态（未连接）调用安全：快照记录为基线，决策由 poll_control 兜底。
 TEST(ClientRuntimeControlWakeTest, NotifyDevicesChangedWakesWithoutRunningIoc)

@@ -165,7 +165,7 @@ TEST(StreamResamplerTest, SteadyRatioKeepsBufferBoundedOverTenSeconds)
     EXPECT_LE(resampler.buffered_frames(), kBound);
 }
 
-// P1 C6（WP-B.2）：configure 预分配后，稳态运行与 legacy 行为一致且不触发容量兜底；
+// configure 预分配后，稳态运行与 legacy 行为一致且不触发容量兜底；
 // reset（含 no_content 切换那种 RT reset）保留 capacity，之后仍正常工作。
 TEST(StreamResamplerTest, PreallocatedModeIsSteadyAndResetKeepsCapacity)
 {
@@ -187,7 +187,7 @@ TEST(StreamResamplerTest, PreallocatedModeIsSteadyAndResetKeepsCapacity)
     }
     EXPECT_EQ(resampler.capacity_overflows(), 0u) << "正确配置下不应触发容量兜底";
 
-    // RT 上的 reset（P0.7 no_content 切换）只清内容，不丢 capacity。
+    // RT 上的 reset（no_content 切换）只清内容，不丢 capacity。
     resampler.reset(kChannels);
     EXPECT_EQ(resampler.buffered_frames(), 0u);
     for (int i = 0; i < 50; ++i) {
@@ -198,7 +198,7 @@ TEST(StreamResamplerTest, PreallocatedModeIsSteadyAndResetKeepsCapacity)
     EXPECT_EQ(resampler.capacity_overflows(), 0u) << "reset 后仍走预分配容量，不再分配";
 }
 
-// P1 C6（WP-B.2）：预分配容量不足 = 配置错误 → RT 兜底（push 丢弃 / pull_s16 静音）
+// 预分配容量不足 = 配置错误 → RT 兜底（push 丢弃 / pull_s16 静音）
 // + 计数，绝不扩容、绝不崩溃。
 TEST(StreamResamplerTest, PreallocatedOverflowFallsBackWithoutGrowing)
 {

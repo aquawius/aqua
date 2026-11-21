@@ -167,7 +167,7 @@ TEST(UdpFragmentedReceiveTest, ObservationAndGapAccountingUseMediaFrames)
         EXPECT_EQ(observed_sequences[1], 1u);
         EXPECT_EQ(observed_sequences[2], 3u);
         EXPECT_EQ(observed_timestamps[1], 1000u + kFrameCount);
-        // P1.0a：media_frame 与 frame_sequence 同口径（对齐流 media == index × F）。
+        // media_frame 与 frame_sequence 同口径（对齐流 media == index × F）。
         ASSERT_EQ(delivered_media_frames.size(), 3u);
         EXPECT_EQ(delivered_media_frames[0], 0u);
         EXPECT_EQ(delivered_media_frames[1], kFrameCount);

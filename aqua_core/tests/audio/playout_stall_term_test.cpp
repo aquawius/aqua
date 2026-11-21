@@ -23,7 +23,7 @@ constexpr double kCapacityOpusMs = 12 * kPacketOpus; // 120 ms
 } // namespace
 
 // stall = 60 ms 被 cap 在 44；tail = 5。
-// P1 C7 C2：target_ms_for 第 5 参语义 capacity_ms → max_target_ms，各处显式传
+// target_ms_for 第 5 参语义 capacity_ms → max_target_ms，各处显式传
 // 旧 hi = cap−2×packet（期望值不变，不静默漂移）。
 TEST(PlayoutStallTermTest, StallIsCappedAtFortyFour)
 {

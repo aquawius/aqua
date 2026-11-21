@@ -4,7 +4,7 @@
 //   - 会话只收自己那条流的 datagram；
 //   - PCM 与 Opus 两条流各有自己的编码器，互不串包；
 //   - 流释放后不再产生该流的包；
-//   - wire seq 纯游标单调（D1/C3）：2/3 分片帧内与跨帧严格 +1，单分片跨媒体跳变
+//   - wire seq 纯游标单调：2/3 分片帧内与跨帧严格 +1，单分片跨媒体跳变
 //     不回锚，拓扑重建保留游标;marker 不占内容 seq 空间。
 //   - 拓扑重建 delta 复用幸存上下文：已编码未发的队列积压零丢失（ts 全序列连续）。
 
@@ -523,7 +523,7 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
     udp.stop();
 }
 
-// D1/C3：2 分片帧（2ch f32 4ms = 1536B → 1400+136）。wire seq 逐 datagram 严格 +1，
+// 2 分片帧（2ch f32 4ms = 1536B → 1400+136）。wire seq 逐 datagram 严格 +1，
 // 跨分片、跨帧都不回锚：第 k 帧首片 seq = 锚点+2k，领先媒体帧序号（锚点+k）——
 // 旧"单分片重锚到帧序号"的算术在多分片帧之后会让 seq 倒退，这里锁定纯游标口径。
 TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonotonic)
@@ -604,7 +604,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonoton
     udp.stop();
 }
 
-// D1/C3：3 分片帧（8ch f32 2ms = 3072B → 1400+1400+272）。与 2 分片同口径：
+// 3 分片帧（8ch f32 2ms = 3072B → 1400+1400+272）。与 2 分片同口径：
 // 15 个 datagram 的 seq 严格 +1，帧内共享 timestamp，分片下标循环 0/1/2。
 TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonotonic)
 {
@@ -685,7 +685,7 @@ TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonot
     udp.stop();
 }
 
-// D1/C3：单分片流跨媒体跳变不得重锚。源 skip 后 frame.sequence 前跳（媒体帧序号
+// 单分片流跨媒体跳变不得重锚。源 skip 后 frame.sequence 前跳（媒体帧序号
 // 20..27），但 wire seq 必须从游标继续 12..19——旧实现把单分片 seq 重锚到帧序号，
 // 会在线上制造 seq 窟窿（本用例在旧实现下失败）。跳变只在 timestamp 表达（96→160），
 // marker 按媒体帧量化（seq=20）但不占内容 seq 空间：恢复首帧 seq 仍是 11+1=12。
@@ -784,7 +784,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     udp.stop();
 }
 
-// D1/C3：拓扑重建（别的流加入）不得让幸存流的 wire seq 回锚。2 分片流发完 3 帧
+// 拓扑重建（别的流加入）不得让幸存流的 wire seq 回锚。2 分片流发完 3 帧
 // （seq 2..7，游标停在 8，媒体帧序号才到 5）后新流加入触发 rebuild——旧上下文
 // 销毁时若不保留游标，首帧锚定会把 seq 拉回 5（倒退）。保留后必须续增 8..11。
 TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
@@ -877,7 +877,7 @@ TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
     udp.stop();
 }
 
-// C3 残留/S3：拓扑重建不得丢掉幸存流"已编码未发出"的队列积压。4ms 帧长让编码
+// 残留：拓扑重建不得丢掉幸存流"已编码未发出"的队列积压。4ms 帧长让编码
 // 跑在发送前面形成队列深度：burst 上线后立刻让另一条流加入触发 rebuild——全量
 // 重建随旧 context 销毁旧队列，积压帧凭空消失（媒体 timestamp 缺口）;delta 复用
 // 保留队列，内容零丢失。WireSeqCursorSurvivesTopologyRebuild 在 rebuild 前后

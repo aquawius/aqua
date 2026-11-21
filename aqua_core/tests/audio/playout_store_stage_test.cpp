@@ -216,7 +216,7 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
     EXPECT_EQ(stage.scratch_overflows(), 0u) << "8192 帧不该触发回退";
 }
 
-// P0.7 回归：无内容态（lead=0）喂 neutral lead，ratio 保持≈1，不被 lead=0 拖向
+// 回归：无内容态（lead=0）喂 neutral lead，ratio 保持≈1，不被 lead=0 拖向
 // 0.99。修复前 lead_ms=0、error=−target 会把 ratio 持续拉低。
 TEST(StorePlaybackStageTest, NoContentModeKeepsRatioNeutral)
 {
@@ -236,7 +236,7 @@ TEST(StorePlaybackStageTest, NoContentModeKeepsRatioNeutral)
     EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "静默期 ratio 不应漂向 0.99";
 }
 
-// P1.2b u64 门控：收到 u64 exact-media 包后 has_u64_media()=true，stage 每拍走 PI 路径
+// u64 门控：收到 u64 exact-media 包后 has_u64_media()=true，stage 每拍走 PI 路径
 // （5 参 update + state 映射），仍交付 k 帧、ratio 有限、不回退。u16 纯 P 路径由上面各
 // 用例覆盖（冻结边界）。PI 控制律本身由 rate_loop_sim_test 的对象模型仿真验证。
 TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
@@ -268,7 +268,7 @@ TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
     EXPECT_EQ(stage.scratch_overflows(), 0u);
 }
 
-// P1.2c：u16 纯 P 不接 FF。即便 tracker 有 valid 漂移（+0.2%），u16 路径（3 参 update，
+// u16 纯 P 不接 FF。即便 tracker 有 valid 漂移（+0.2%），u16 路径（3 参 update，
 // 无 drift_ff 形参）ratio 仍≈1（no_content neutral lead）；若误接 FF 会被推离 1.0 达 0.002。
 TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
 {
@@ -299,7 +299,7 @@ TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
     EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "u16 纯 P：漂移前馈不得泄漏";
 }
 
-// P1.2c：u64 分支喂 drift_ff，喂之前 clamp ±max_ratio。注入 +5%（远超 1%）异常估计，
+// u64 分支喂 drift_ff，喂之前 clamp ±max_ratio。注入 +5%（远超 1%）异常估计，
 // ratio 仍被限在 ±max_ratio，不被顶死；每拍交付 k 帧、有限、不回退。
 TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
 {
@@ -344,7 +344,7 @@ TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
 }
 
 // ---------------------------------------------------------------------------
-// P2pre-2（设计 §2.3）：PI 的 dt 必须与 controller 同用传入 now_ns（虚拟钟），
+// 设计 §2.3：PI 的 dt 必须与 controller 同用传入 now_ns（虚拟钟），
 // 不再读墙钟。以下用例以合成 now_ns 序列驱动 u64 PI 闭环，钉死确定性与重置点。
 // ---------------------------------------------------------------------------
 
@@ -575,7 +575,7 @@ TEST(StorePlaybackStageTest, ReanchorReseedsDtToNominalPacketMs)
         << "reanchor 后下一拍 dt 必须回标称，不得吃进跨断流的巨大 dt";
 }
 
-// §2.3-5（P1-3）：reanchor × RateLoopState::Reset 交互。正常 reanchor 前后
+// §2.3-5：reanchor × RateLoopState::Reset 交互。正常 reanchor 前后
 // ratio 连续：不反向跳变（dt 回标称不得让 PI 误修正），每拍变化 ≤ slew×dt。
 TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
 {
@@ -614,7 +614,7 @@ TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
             EXPECT_NEAR(rig.stage.last_dt_ms(), kPacketMs, 1e-12)
                 << "reanchor 重置：下一拍 dt 必须回标称（不借道 no_content 转换）";
         }
-        // 连续性即 P1-3 判据：dt 回标称后任何一拍的修正都必须在 slew×标称 dt 界内。
+        // 连续性即该判据：dt 回标称后任何一拍的修正都必须在 slew×标称 dt 界内。
         // 若 dt 误吃跨断流大值（如 100ms），单步可达 1e-3，远超此界 → 反向跳变被抓。
         // （落点 lead<T 时 PI 缓慢 slew 到 1 以下是合法收敛，不是跳变。）
         EXPECT_LE(std::abs(ratio - prev_ratio), max_step + 1e-9)
@@ -626,7 +626,7 @@ TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
 }
 
 // ---------------------------------------------------------------------------
-// P2pre-3（设计 §3.2）：饱和计数跨线程发布。stage 的 saturated_ 是音频线程 plain，
+// 设计 §3.2：饱和计数跨线程发布。stage 的 saturated_ 是音频线程 plain，
 // push strand 只能经 controller.rate_saturated() 原子快照读。驱动 ratio 顶到
 // max_ratio，断言原子快照与 stage 计数逐拍一致（仅递增时发布，通道端到端通）。
 // ---------------------------------------------------------------------------

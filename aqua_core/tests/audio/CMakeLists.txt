@@ -41,7 +41,7 @@ add_executable(aqua_playout_tests
         playout_ptime_compare_test.cpp
         playout_pcm_fill_test.cpp
         playout_controller_test.cpp
-        playout_c7_stopgap_test.cpp
+        playout_stopgap_test.cpp
         playout_headroom_ptime_test.cpp
         source_clock_tracker_test.cpp
         playout_clock_policy_test.cpp
@@ -51,7 +51,7 @@ add_executable(aqua_playout_tests
         stream_resampler_test.cpp
         playout_sim_harness_test.cpp
         playout_sim_baseline_test.cpp
-        playout_sim_wp5_acceptance_test.cpp
+        playout_sim_acceptance_test.cpp
 )
 
 target_link_libraries(aqua_playout_tests PRIVATE

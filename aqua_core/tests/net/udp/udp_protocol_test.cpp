@@ -596,7 +596,7 @@ TEST(UdpProtocolTest, ServerSourceChangeRelearnedBySsrc)
 
 TEST(UdpProtocolTest, SlowSessionOverflowDoesNotStarveOtherSession)
 {
-    // P1 WP-D D-i 会话级隔离：两个绑定不同流的 session 共用同一条 v4
+    // 会话级隔离：两个绑定不同流的 session 共用同一条 v4
     // transport，但各自拥有独立 tx lane。慢会话的 lane 灌满溢出
     // （drop-newest 只丢它自己的包），快会话的广播数据报零丢弃、全部送达。
     asio::io_context io;

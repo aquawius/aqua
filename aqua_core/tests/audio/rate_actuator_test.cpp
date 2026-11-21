@@ -1,4 +1,4 @@
-// RateActuator：把水位误差翻译成播放速度倍率（S5）。
+// RateActuator：把水位误差翻译成播放速度倍率。
 // 判据：死区内不动、死区外方向正确、输出与斜率都被限幅、关闭时恒等。
 
 #include "aqua/audio/buffer/rate_actuator.h"

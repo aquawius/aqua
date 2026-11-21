@@ -375,7 +375,7 @@ using net::MessageType;
 using net::parse_header;
 using net::StatusCode;
 
-// ---- TCP 媒体通道（S8）----
+// ---- TCP 媒体通道 ----
 
 TEST(ControlProtocolTest, MediaSubscribeRoundTrip)
 {
