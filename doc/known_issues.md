@@ -62,27 +62,26 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 |---:|---|---|---|---|
 | 1 | 网络侧估计上尾/跨度覆盖不足（P3） | 未启动 | 网络侧 `conceal_loss` 124/271（46%），late=90，`span_max` 51.1ms；U[0,50] 最坏档仍失败 | P3 开始时；或产品要求 WiFi 强鲁棒/低延迟 |
 | 2 | 采集侧源断档（P4） | 接受 | `conceal_src` 147/271（54%）；4 次采集停滞簇，服务端 net drop=0；根因（WiFi 负载/DPC、播放器 glitch、loopback 伪影）未定位 | 更换采集路径/硬件，或 P4 正式启动 |
-| 3 | loss → clean 窗 → 漂移地板的间接路径 | 未启动（归 P3 评估） | u64 路径 `drift_valid` 且原始漂移估计 >400ppm 时，loss 可经 clean 窗间接抬高地板；当前未关闭 | 评估网络侧估计/漂移地板时 |
-| 4 | 100ms 级抖动需要弹性容量 | 未启动 | 修正后的 desired 在 100ms 级抖动下可超过窗口容量；当前容量连接时定死、不自动扩容 | 产品要求 100ms 级抖动可用；单独立项 |
-| 5 | marker 可靠性假设 | 接受 | marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变可能被误判成网络丢失；无冗余 marker 通道 | 现场出现 marker 丢失导致的误判/锁死 |
-| 6 | 重 burst 下心跳判死、core 不重连 | 接受（P6 可选） | UDP 稳态 5 个周期无 ACK 判路径死亡；TCP 控制面连续 3 次失败判传输死；客户端优雅退出，恢复靠 App 层新建会话 | 用户把“断开后仍播数秒”当故障；或要求会话韧性 |
-| 7 | 生产 codec 不做丢包恢复 | 接受 | 没有 FEC / NACK / RTX；Opus PLC 与 PCM fill 只是掩盖，不是恢复原始样本 | 随机丢包被实测为 miss 主因，且确认非拥塞 |
-| 8 | 输出侧系统 SRC 不在账本 | 接受 | WASAPI 端点混音格式与会话不同时由引擎重采样，那段延迟账本看不到；输出侧 headline 瓶颈在端点 + callback，不在 T | P5 输出侧专项启动 |
-| 9 | u16 旧路径冻结 | 冻结 | 槽状态、纯 P、`cap−2`、2/6 票、无帧控制态/漂移地板/reserve；只有冻结回归覆盖 | u16 legacy 需要再次服务生产（当前无此计划） |
-| 10 | 协议 v4 / `capture_block_frames` 未上线 | 未上线 | 控制面仍是 v3，wire 没有该字段；客户端几何地板用观测到达 P99，未建立时 10ms 名义值 | 需要把采集块帧数作为协议能力下发时，单独立项 |
-| 11 | 设备切换后 lead 冲高 | 接受 | 切换空档约 70–85ms 的音频堆在 store，只能由 ±1% 速率环吐出；实测 15–25s 回落，期间延迟最多 +135ms，无丢音/跳帧 | “切换后延迟必须不变”成为明确需求 |
-| 12 | liveness 检测偏慢、无 transport 快路径 | 接受 | UDP 稳态 5s+reap；TCP 控制面为 3 次失败，最坏约 3×(1s 间隔 + 2s IO 超时)≈9s；拔网线/杀服务端只能等下一轮超时 | 现场把 3–9s 的终止延迟当故障 |
-| 13 | session_id 非 CSPRNG | 接受 | `thread_local mt19937_64` 播种一次，输出可逆；威胁模型只有局域网被动观察者 | 公网/主动攻击者进入威胁模型 |
-| 14 | OOM / 日志后端故障可打穿 `noexcept` | 接受 | 平台后端 `start()` 与 RT 回调声明 `noexcept`，内部仍可能分配；失败时 terminate 而非错误码 | 嵌入式/内存受限环境，或要求任何失败都收敛为错误码 |
-| 15 | server `UdpTransport` 与 `State` 的 shared_ptr 环 | 接受 | 回调捕获 transport，transport 持有 state；`stop()` 只 post 关闭任务，进程退出时由 OS 回收 | server 被嵌入长寿进程，或出现重启泄漏 |
-| 16 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
-| 17 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
-| 18 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
-| 19 | server 运行期终态失败退出码为 0 | 未启动 | `server_main.cpp` 的控制线程在 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走正常停止分支 `return 0`；`client_main.cpp` 对 `StopDegraded` / `StopFatal` 显式返回 1。脚本用 `aqua_server_cli && ...` 会把服务端终态失败当成功 | 用户要求脚本可判服务端失败，或发布检查要求两端退出码一致；修法是独立变更，不在文档里静默改成 1 |
-| 20 | 逐族数据面通告路径未被使用 | 未启动（代码残留） | `server_runtime.cpp` 的 `resolve_family_plane` 仍保留逐族通告计算（`FamilyPlane.advertised_address`），但两个调用点都传空通告值，算出的 `advertised_address` 从未被读取；`cli_common.h` 的 `validate_family_advertise_address` 没有调用者，CLI 也没有 `--udp-advertise-*` 选项 | 清理死代码，或确有“逐族数据面地址通告”需求时按新协议/CLI 端到端设计，不要恢复旧参数 |
+| 3 | 100ms 级抖动需要弹性容量 | 未启动 | 修正后的 desired 在 100ms 级抖动下可超过窗口容量；当前容量连接时定死、不自动扩容 | 产品要求 100ms 级抖动可用；单独立项 |
+| 4 | marker 可靠性假设 | 接受 | marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变可能被误判成网络丢失；无冗余 marker 通道 | 现场出现 marker 丢失导致的误判/锁死 |
+| 5 | 重 burst 下心跳判死、core 不重连 | 接受（P6 可选） | UDP 稳态 5 个周期无 ACK 判路径死亡；TCP 控制面连续 3 次失败判传输死；客户端优雅退出，恢复靠 App 层新建会话 | 用户把“断开后仍播数秒”当故障；或要求会话韧性 |
+| 6 | 生产 codec 不做丢包恢复 | 接受 | 没有 FEC / NACK / RTX；Opus PLC 与 PCM fill 只是掩盖，不是恢复原始样本 | 随机丢包被实测为 miss 主因，且确认非拥塞 |
+| 7 | 输出侧系统 SRC 不在账本 | 接受 | WASAPI 端点混音格式与会话不同时由引擎重采样，那段延迟账本看不到；输出侧 headline 瓶颈在端点 + callback，不在 T | P5 输出侧专项启动 |
+| 8 | u16 旧路径冻结 | 冻结 | 槽状态、纯 P、`cap−2`、2/6 票、无帧控制态/漂移地板/reserve；只有冻结回归覆盖 | u16 legacy 需要再次服务生产（当前无此计划） |
+| 9 | 协议 v4 / `capture_block_frames` 未上线 | 未上线 | 控制面仍是 v3，wire 没有该字段；客户端几何地板用观测到达 P99，未建立时 10ms 名义值 | 需要把采集块帧数作为协议能力下发时，单独立项 |
+| 10 | 设备切换后 lead 冲高 | 接受 | 切换空档约 70–85ms 的音频堆在 store，只能由 ±1% 速率环吐出；实测 15–25s 回落，期间延迟最多 +135ms，无丢音/跳帧 | “切换后延迟必须不变”成为明确需求 |
+| 11 | liveness 检测偏慢、无 transport 快路径 | 接受 | UDP 稳态 5s+reap；TCP 控制面为 3 次失败，最坏约 3×(1s 间隔 + 2s IO 超时)≈9s；拔网线/杀服务端只能等下一轮超时 | 现场把 3–9s 的终止延迟当故障 |
+| 12 | session_id 非 CSPRNG | 接受 | `thread_local mt19937_64` 播种一次，输出可逆；威胁模型只有局域网被动观察者 | 公网/主动攻击者进入威胁模型 |
+| 13 | OOM / 日志后端故障可打穿 `noexcept` | 接受 | 平台后端 `start()` 与 RT 回调声明 `noexcept`，内部仍可能分配；失败时 terminate 而非错误码 | 嵌入式/内存受限环境，或要求任何失败都收敛为错误码 |
+| 14 | server `UdpTransport` 与 `State` 的 shared_ptr 环 | 接受 | 回调捕获 transport，transport 持有 state；`stop()` 只 post 关闭任务，进程退出时由 OS 回收 | server 被嵌入长寿进程，或出现重启泄漏 |
+| 15 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
+| 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
+| 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
+| 18 | server 运行期终态失败退出码为 0 | 未启动 | `server_main.cpp` 的控制线程在 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走正常停止分支 `return 0`；`client_main.cpp` 对 `StopDegraded` / `StopFatal` 显式返回 1。脚本用 `aqua_server_cli && ...` 会把服务端终态失败当成功 | 用户要求脚本可判服务端失败，或发布检查要求两端退出码一致；修法是独立变更，不在文档里静默改成 1 |
+| 19 | 逐族数据面通告路径未被使用 | 未启动（代码残留） | `server_runtime.cpp` 的 `resolve_family_plane` 仍保留逐族通告计算（`FamilyPlane.advertised_address`），但两个调用点都传空通告值，算出的 `advertised_address` 从未被读取；`cli_common.h` 的 `validate_family_advertise_address` 没有调用者，CLI 也没有 `--udp-advertise-*` 选项 | 清理死代码，或确有“逐族数据面地址通告”需求时按新协议/CLI 端到端设计，不要恢复旧参数 |
 
-第 19 项是 **CLI 退出码契约不一致**，不是有意的产品残余；“未启动”表示修复尚未开始。
-当前行为的事实记录见 [cli.md](cli.md) §6.1。第 20 项是未接线的旧通告路径，属代码残留，
+第 18 项是 **CLI 退出码契约不一致**，不是有意的产品残余；“未启动”表示修复尚未开始。
+当前行为的事实记录见 [cli.md](cli.md) §6.1。第 19 项是未接线的旧通告路径，属代码残留，
 不是可用能力。
 
 ## 4. 到达时间戳测量
@@ -153,3 +152,4 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 切歌锁相杂音（旧 u16 检测器） | u64 采样级播放头 + Recover 状态机接管 | push 侧的 deficit/fraction 投递只保留在 u16 冻结路径 |
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--rpc-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
+| loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |

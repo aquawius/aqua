@@ -319,7 +319,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走
 “正常停止”分支 `return 0`；`client_main.cpp` 则显式维护 `exit_failure` 并返回 1。
 这不是文档笔误，是当前代码行为；已作为待修项记录在
-[known_issues.md](known_issues.md) §3（第 19 项），**没有为了文档好看而改代码或把它
+[known_issues.md](known_issues.md) §3（第 18 项），**没有为了文档好看而改代码或把它
 写成一致**。脚本当前若依赖 `aqua_server_cli && ...` 判断服务端是否健康，会漏掉
 Degraded / 采集链耗尽。
 

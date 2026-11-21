@@ -604,7 +604,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         ? static_cast<double>(max_target_slots()) * packet_ms()
         : capacity_ms() - 2.0 * packet_ms();
     // 漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
-    // 只改设定值、永不移动 P。drift_used 用三档，**不是点估计残差**——
+    // 只改设定值、永不移动 P。drift_used 只有两档、**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
     double effective_floor_ms = geometric_floor_ms;
@@ -622,8 +622,9 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         const bool stall_clean = input.stall_peak_ms <= 0.0;
         const bool state_clean = state() != PlayoutState::Starved;
         clean_window = loss_clean && stall_clean && state_clean;
-        // 降档门控：未收敛档→收敛档须连续 6 次干净评估（30s）且 drift_valid；任一不满足即
-        // 清零弹回未收敛档（快攻）。drift_valid 只表示"窗长够了"，不等于"误差 ≤0.04%"。
+        // 降档门控：冷启/未收敛档→收敛档须连续 6 次干净评估（30s）且 drift_valid；任一不满足即
+        // 清零弹回冷启档（快攻）。drift_valid 只表示"窗长/样本够了"，不等于"网络干净"：
+        // udp_impair 的随机延迟/乱序会污染 arrival-based drift_ppm，valid 也可能是污染值。
         if (drift_valid && loss_clean && stall_clean && state_clean) {
             if (++drift_floor_clean_votes_ >= 6) {
                 drift_floor_converged_ = true;
@@ -633,27 +634,23 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             drift_floor_clean_votes_ = 0;
             drift_floor_converged_ = false;
         }
-        // 三档：
+        // 两档（raw drift 一律不进地板）：
         //   收敛档（drift_valid 且过 30s 干净窗）→ FF 误差界；
-        //   有效未收敛 → max(全量估计, 冷启界)（估计可用）；
-        //   无效（短窗/源 gap/静默/切歌/未信任）→ 只用冷启界，**全量估计不得进地板**。
-        // 后者是必须的：启动/源 gap 后 drift_ppm 可能是数千至数万 ppm 的污染值，曾经
-        // 直接进地板把 target 顶到 T_max（5G/2.4G 实测地板被假漂移主导）。
-        const double raw_drift = sc.valid ? std::abs(sc.drift_ppm) * 1e-6 : 0.0;
+        //   其余（未收敛，含 valid 与 invalid）→ 冷启界。
+        // 这是刻意保守：drift_valid 的窗长/样本条件不能证明网络干净；随机延迟/乱序会沿
+        // arrival 估计出数千 ppm 的假漂移，曾把 target 地板顶到 T_max（5G/2.4G + udp_impair
+        // 实测）。30s 干净收敛前地板恒用冷启界；真实漂移由 rate 环的 FF/PI 吸收，不由地板兜。
         double drift_used = cfg.drift_cold_bound;
         if (drift_floor_converged_) {
             drift_used = cfg.drift_ff_error_bound;
-        }
-        else if (drift_valid) {
-            drift_used = std::max(raw_drift, cfg.drift_cold_bound);
         }
         // block 项与几何地板同源（measured_block_ms），不再读写死 cfg.capture_block_ms。
         const double drift_floor = drift_used * cfg.drift_floor_tc_ms
             + packet_ms() + measured_block_ms + cfg.drift_floor_margin_ms;
         // 安全帽 T_max 不可被下界击穿——drift_floor > T_max 时 target_ms_for 的
         // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使前向重锚失效
-        //（否则会复活越窗自激）。raw_drift 只在 valid 档进入且无上界（延迟阶跃可产几万 ppm），
-        // 此处防御性钳制；dfloor 诊断存钳制后的值，反映实际生效地板。
+        //（否则会复活越窗自激）。raw drift 已不进地板，但 block 项用实测到达 P99
+        //（延迟阶跃/积压可达数百 ms）没有上界，仍须防御性钳制；dfloor 诊断存钳制后的值。
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
         if (drift_floor > max_target_ms) {
             log_debug_fmt("playout drift floor capped: t_ns={} drift_floor={:.1f}ms -> {:.1f}ms (T_max)",

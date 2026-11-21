@@ -24,13 +24,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0，提交 `5715cd4`，tag `0.5.0-alpha1`，2026-11-21）**：Debug 与 Release
-  各 965 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。这是本文件记录时点的
-  当前状态。
+- **当前基线（0.5.0，`adaptive` 分支本次漂移地板修复后）**：Debug 与 Release 各 971 个
+  用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。这是本文件记录时点的当前状态。
 - **历史基线（P2 收口时点，提交 `54f9630`）**：Debug 与 Release 各 967 个用例全绿、
-  0 disabled。仅作历史记录，与当前基线分开；数量与当前的 965 不同不代表回归，也不把
+  0 disabled。仅作历史记录，与当前基线分开；数量与当前的 971 不同不代表回归，也不把
   967 当长期契约。
-- 文档迁移为**纯文档变更**，没有改代码/测试/CMake，因此没有重新跑 ctest。
+- 文档迁移为**纯文档变更**，没有改代码/测试/CMake；本次漂移地板修复已重跑 Debug/Release
+  ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
   `ctest --preset windows-x64-debug`；Release 把 `debug` 换成 `release`；并行可加
   `-j6`。
@@ -69,7 +69,8 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 | reserve 无永久棘轮 | 14ms → 0ms，独立计数器线性衰减 |
 | loss 段 T 不升 | loss 不驱动快攻，T 不变 |
 | 越窗自激 | 实网运行 oow/reanc/freanc 全 0；8 次 drop 全部是高水位修剪，不是失稳 |
-| 反棘轮护栏 | 有界（cur ≤ T_max）、衰减、干净门控、非 loss 驱动、高水位用 bl_ewma，全部保持；漂移地板项钳到 T_max，地板不会反转上界 clamp |
+| 反棘轮护栏 | 有界（cur ≤ T_max）、衰减、干净门控、非 loss 驱动、高水位用 bl_ewma，全部保持；漂移地板只信任 30s 干净收敛档，raw drift/random delay/reorder 不进地板；地板项钳到 T_max，不会反转上界 clamp |
+| 漂移地板抗污染 | valid 未收敛 + 2%/5% raw drift 仍用 400ppm 冷启界（18ms，不顶 T_max）；`drift_valid` 只作收敛门，不再授权 raw 进地板 |
 | u16 旧路径 | 逐位冻结，未被控制重构改动 |
 
 “控制/播放 CLOSED”**不等于**“P2 产品 miss 达标”。两者不可互相替代。
@@ -143,13 +144,11 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 2. **采集侧源断档（54%）**：P4 接受残余；根因（WiFi 负载/DPC、播放器 glitch、loopback
    伪影）未定位，需在开启 P4 时再查。
 3. **网络侧估计上尾（46%）**：P3 未启动；最坏合成刺激的失败证据保留。
-4. **loss → clean 窗 → 漂移地板的间接路径**：u64 路径上 `drift_valid` 且原始漂移估计 >400ppm 时，
-   loss 仍可能经 clean 窗间接抬高地板；未关闭，归 P3 评估。
-5. **100ms 级抖动**：修正后的 desired 会超过窗口容量，需要弹性容量；未实现，不声称可用。
-6. **重 burst 下心跳判死**：UDP 稳态连续 5 个周期无 ACK、控制面 keepalive 连续 3 次失败
+4. **100ms 级抖动**：修正后的 desired 会超过窗口容量，需要弹性容量；未实现，不声称可用。
+5. **重 burst 下心跳判死**：UDP 稳态连续 5 个周期无 ACK、控制面 keepalive 连续 3 次失败
    （最坏约 3–9s）会导致客户端按设计优雅退出；会话韧性归 P6。
-7. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op。
-8. **u16 路径冻结**：见 §6。
+6. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op。
+7. **u16 路径冻结**：见 §6。
 
 ## 8. 明确非目标
 

@@ -158,12 +158,15 @@ struct PlayoutPolicyConfig {
     // 估计，|drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。
     // 用误差界（设计假设的 FF 精度目标）而非同值相减。×TC_floor=4ms。
     double drift_ff_error_bound = 0.0004;
-    // 冷启动/FF 失效档（!drift_valid）的保守漂移界：0.04%（400ppm）。400ppm 已覆盖真实晶振
-    // worst-case（典型 ±100ppm、极端 ±200ppm）留 2–4× 余量；2000ppm 是 20× 过保守、给从不出现
-    // 的 worst-case 白留 20ms 地板。**!drift_valid 时只用本界**：启动/源 gap/静默/切歌后的
-    // drift_ppm 可能是数千至数万 ppm 的污染估计，不得进入地板；valid 非收敛时取
-    // max(|drift_est|, 本界)；收敛档用 drift_ff_error_bound。×TC_floor=4ms。
-    // 与 drift_ff_error_bound 同值但语义不同（本界="无估计兜底"，彼="FF 收敛残差界"），保留独立字段。
+    // 冷启/未收敛档（!drift_floor_converged_，含 !drift_valid 与 valid 未收敛）的保守漂移界：
+    // 0.04%（400ppm）。400ppm 已覆盖真实晶振 worst-case（典型 ±100ppm、极端 ±200ppm）留 2–4×
+    // 余量；2000ppm 是 20× 过保守、给从不出现的 worst-case 白留 20ms 地板。**raw drift_ppm
+    // 任何情况下都不进地板**：drift_valid 只表示"窗长/样本够了"，不等于网络干净；随机延迟/
+    // 乱序会沿 arrival 估计出数千至数万 ppm 的污染值，曾经把地板顶到 T_max。30s 干净收敛前
+    // 地板恒用本界，真实漂移由 rate 环的 FF/PI 吸收；收敛后才切到 drift_ff_error_bound。
+    // ×TC_floor=4ms。与 drift_ff_error_bound 当前同值但语义不同（本界="无收敛兜底"，
+    // 彼="FF 收敛残差界"），保留独立字段；两档切换由 controller 的 drift_floor_converged()
+    // 诊断/测试观测。
     double drift_cold_bound = 0.0004;
     // 地板余量（ms）：drift_floor = drift_used×TC_floor + packet + capture_block + margin。
     double drift_floor_margin_ms = 2.0;

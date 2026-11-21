@@ -235,21 +235,22 @@ geometric_slots = ceil((callback_frames + capture_block) / F)
 
 ```text
 drift_floor_ms = drift_used × 10000ms + packet_ms + measured_block_ms + 2ms
-drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
-                 : drift_valid ? max(|drift_ppm| × 1e-6, 0.0004)   // 有效未收敛
-                 : 0.0004                                          // 无效：全量估计不进地板
+drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004  // FF 残差界
+                 : 0.0004                                          // 冷启界：raw 一律不进地板
 ```
 
-- 0.0004 = 400ppm，是 FF 收敛残差界/冷启动兜底界；用它而不是点估计残差，是因为地板拿到的
-  drift 与 stage 喂的 FF 同源，同值相减会恒 0，导致 T 在 PI/FF 真正消误差前过早压低。
-- **`drift_valid == false` 时只用冷启动兜底界**（短窗、源 gap、静默、切歌、未信任）：此时
-  `drift_ppm` 可能是启动/源 gap 后的污染估计（数千至数万 ppm），不得进入地板；旧行为直接
-  取 `max(|drift_ppm|, 400ppm)`，会把地板抬到 `T_max`。因此启动/源 gap 期间的地板（以及
-  target 下界）比旧行为**低**。只有 `drift_valid == true` 且尚未收敛时才允许
-  `max(|drift_ppm|, 400ppm)` 参与；收敛后固定用 FF 误差界。
+- 0.0004 = 400ppm；两档当前同值，但保留独立语义：收敛档是 FF 收敛残差界，冷启档是“无收敛
+  兜底”界。只有 `drift_valid` 且连续 6 次（30s）干净评估的**收敛档**才使用 FF 界；其余
+  （短窗、源 gap、静默、切歌，以及 `drift_valid == true` 但尚未收敛）一律用冷启界。
+- **`drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示窗口长度/样本数够了，不是
+  “网络干净”判据：`udp_impair` 的随机延迟/乱序会让 arrival-based 漂移估计出现数千 ppm 的
+  假值；旧行为把 `max(|drift_ppm|, 400ppm)` 放进地板，曾把 target 顶到 `T_max`。30s 干净
+  收敛前地板保持冷启界，真实漂移由速率环的 FF/PI 吸收，不由地板兜底——这是刻意保守的
+  取舍：random delay/reorder 不能经地板抬高 target。
 - `TC_floor = 10s`，来自闭环临界阻尼瞬态窗 `max(time_constant, 2/Kp)`，不是随便取的窗口。
 - 漂移地板同样夹到 `T_max`；`T_max` 不可被下界击穿，否则 clamp 反转会让 T 突破 cap、前向
-  重锚失效。钳制只对有效漂移（可能仍含污染估计）有意义；无效漂移已由冷启界兜底。
+  重锚失效。raw drift 已不进地板，但 block 项用实测到达 P99（延迟阶跃/积压可达数百 ms）
+  没有上界，因此防御性钳制仍然必需。
 - u16 冻结路径没有漂移地板通道，`drift_floor_ms ≡ 0`。
 
 ### 5.3 涨、跌、reserve 与干净窗
@@ -273,8 +274,8 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
 - **reserve**：上涨买到的 cushion（帧），在 clean 窗内线性衰减到 0。衰减票独立于漂移地板降档票，
   共享 clean 谓词；`reserve_evals = round(30000ms / 5000ms) = 6`，即持续 30s clean 把 reserve
   降到 0，不永久棘轮。`reserve_frames = base × (6 − clean_votes) / 6`。
-- 5s 评估门与漂移地板降档门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
-  把降档票清零并弹回未收敛档（invalid 时进一步回冷启界）。
+- 5s 评估门与漂移地板收敛门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
+  把收敛票清零并弹回冷启界（valid 与否同值，均为 400ppm；raw 不进地板）。
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
@@ -593,19 +594,17 @@ Stopping
 4. **采集侧断档**：约占 54%，服务端没有发出样本，客户端只能静音/PLC；播放端无法修复。
 5. **marker 可靠性假设**：marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变
    可能被误判为网络丢失。没有冗余 marker 通道。
-6. **漂移估计的间接路径**：u64 路径上 `drift_valid` 且原始漂移估计 >400ppm 时，loss 仍可能经
-   clean 窗间接抬高漂移地板；未关闭，属网络侧/估计侧评估范围。
-7. **到达时间戳含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，包含
+6. **到达时间戳含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，包含
    strand 排队与 IOCP 完成 dequeue 的延迟；实测 p99 约 16–22µs，远低于 0.5ms 门限，因此不修
    代码，只在仿真 harness 里参数化建模。
-8. **resync 编排在生产没有触发器**：会话内既不变格式也不变 SSRC；真实重发起 = 新会话 = 新
+7. **resync 编排在生产没有触发器**：会话内既不变格式也不变 SSRC；真实重发起 = 新会话 = 新
    runtime。`PushGate`/resync 路径由合成回归测试覆盖，生产代码保留但基本不执行。
-9. **u16 冻结**：只用于冻结回归，不是产品行为；生产恒走 u64 精确媒体路径。
-10. **设备引擎 SRC 不在账本里**：WASAPI 端点混音格式与会话格式不同时由系统重采样，那段延迟
-    本路径看不到；输出侧 headline 的瓶颈在端点与 callback，不在 T。
-11. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op
+8. **u16 冻结**：只用于冻结回归，不是产品行为；生产恒走 u64 精确媒体路径。
+9. **设备引擎 SRC 不在账本里**：WASAPI 端点混音格式与会话格式不同时由系统重采样，那段延迟
+   本路径看不到；输出侧 headline 的瓶颈在端点与 callback，不在 T。
+10. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op
     （详见 [devices_and_switching.md](devices_and_switching.md)）。
-12. **生产 codec 不做丢包恢复**：Opus PLC 只是掩盖；没有 FEC/NACK/RTX。PCM 缺槽是“重复上一
+11. **生产 codec 不做丢包恢复**：Opus PLC 只是掩盖；没有 FEC/NACK/RTX。PCM 缺槽是“重复上一
     槽 + 淡出”，不是恢复原始样本。
 
 ## 13. 源码入口

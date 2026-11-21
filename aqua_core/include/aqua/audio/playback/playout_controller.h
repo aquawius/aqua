@@ -468,6 +468,13 @@ public:
     {
         return drift_floor_ms_.load(std::memory_order_relaxed);
     }
+    // 漂移地板收敛档状态（诊断/测试读）：true = drift_valid 且连续 6 次干净评估
+    // （30s）；只有收敛档允许用 drift_ff_error_bound，其余（含 valid 未收敛）用
+    // drift_cold_bound。push strand 独占写，同 strand（update_target/测试）读。
+    [[nodiscard]] bool drift_floor_converged() const noexcept
+    {
+        return drift_floor_converged_;
+    }
     // 控制律：u64 control state single truth = frames. target_packets()
     // is the DERIVED slot view ceil(current_target_frames_/F) published to the audio
     // read path (signatures unchanged). u16 frozen path keeps current_target_frames_
@@ -838,11 +845,11 @@ private:
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;
-    // 漂移地板降档门控（push strand 独占）：冷启档（invalid → drift_cold_bound）→ 收敛档
-    // （valid，drift_ff_error_bound）必须连续 6 次干净评估（30s）且 drift_valid；一次切歌/源 gap/
-    // 丢包/stall/Starved 即清零并弹回冷启档（快攻）。invalid 时全量漂移估计不进地板；
-    // 有效未收敛时 drift_used = max(|drift_est|, cold_bound)。drift_valid 只表示"窗长够了"，
-    // 不是置信判据。
+    // 漂移地板降档门控（push strand 独占）：冷启/未收敛档（含 valid 与 invalid →
+    // drift_cold_bound）→ 收敛档（drift_valid + 连续 6 次干净评估 → drift_ff_error_bound）。
+    // 一次切歌/源 gap/丢包/stall/Starved 即清零并弹回冷启档（快攻）。**raw drift_ppm 任何
+    // 情况下都不进地板**；drift_valid 只表示"窗长/样本够了"，不是网络干净判据——随机延迟/
+    // 乱序会污染 arrival-based 估计，只有 30s 干净收敛才授权 FF 误差界。
     std::uint32_t drift_floor_clean_votes_ = 0;
     bool drift_floor_converged_ = false;
     // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；此后 loss 不再快攻）。

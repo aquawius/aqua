@@ -2122,19 +2122,20 @@ TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
     EXPECT_EQ(c.source_drift(), 0.0) << "静默 invalid → FF=0";
 }
 
-// ---- T 地板漂移项（三档 + 30s 降档；drift_used 用误差界/全量，不是点估计残差）----
+// ---- T 地板漂移项（两档 + 30s 收敛门；只在收敛档用 FF 误差界）----
 //
 // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），
-// |drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。改用三档：
+// |drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。改用两档：
 //   收敛档（drift_valid 且过 30s 干净窗）：drift_used = ff_error_bound(0.04%) → 4ms 项；
-//   有效未收敛（drift_valid）：drift_used = max(|drift_est|, cold_bound) → 估计可用；
-//   无效（!drift_valid）：drift_used = cold_bound，全量估计**不得**进地板
-//     （启动/源 gap 后 drift_ppm 可能是数千至数万 ppm 的污染值）。
+//   其余（!drift_valid，或 valid 未收敛）：drift_used = cold_bound(0.04%)。
+// **raw drift_ppm 任何情况下都不进地板**：drift_valid 只表示窗长/样本够了，不等于网络干净；
+//   udp_impair 的随机延迟/乱序会沿 arrival 估计出数千 ppm 假漂移。30s 干净收敛前地板恒用
+//   冷启界，真实漂移由 rate 环 FF/PI 吸收；这样 random delay/reorder 不能把 target 顶到 T_max。
 // drift_floor = drift_used×TC_floor(10s) + packet(2) + block + margin(2)。
 // block 与几何地板同源（实测 gap_p99，未建立 fallback capture_block_ms=10）；
 //   cold_bound 0.2%→0.04%（400ppm 覆盖真实晶振 worst-case，2000ppm 是 20× 过保守）。
-// 下面 6 条测试喂 gap_p99=-1（block fallback 10）：收敛档 18ms、invalid 冷启档 18ms、
-//   valid 未收敛 34ms（0.2% 估计主导）。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
+// 下面测试喂 gap_p99=-1（block fallback 10）：冷启档/未收敛 18ms、收敛档 18ms（两界同值）；
+//   两档切换由 drift_floor_converged() 观测。仅 u64；u16 纯 P 冻结（drift_floor 恒 0）。
 //   实测 block 同源 / 小估计冷启界 / 10s 跌速的新行为由其后测试覆盖。
 
 namespace {
@@ -2198,6 +2199,7 @@ TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
+    EXPECT_TRUE(c->drift_floor_converged()) << "6 次干净评估（30s）后进入收敛档";
     // 4ms 漂移项 + packet2 + block10 + margin2 = 18ms；漂移项 ≠ 0（不是同值相减归零）。
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "收敛档 = FF 误差界 0.04%×10s + 14ms";
     EXPECT_GT(c->drift_floor_ms(), 14.0) << "drift_used ≠ 0：地板漂移项必须存在";
@@ -2221,13 +2223,16 @@ TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
     }
     const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
     ASSERT_GT(t_max_ms, 30.0) << "构造：T_max 远高于冷启地板";
+    EXPECT_FALSE(c->drift_floor_converged()) << "invalid 永不收敛";
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
         << "invalid → 冷启界 0.04%×10s + 14ms；2% 污染估计不得进地板";
     EXPECT_LT(c->drift_floor_ms(), 30.0) << "旧行为会到 214ms → 被 T_max 钳到 108ms";
 }
 
-// 30s 降档：invalid 冷启档 → valid 后先走"有效未收敛"（全量估计进地板），
-// 须连续 6 次干净评估（30s）才落到收敛档 18ms。
+// 30s 收敛门 + 回归：valid 只表示"窗长/样本够了"，不授权 raw drift。
+// 有效但未收敛 + 2%（≈20000ppm）→ 地板必须是冷启界 18ms，不是 raw 的 214ms/T_max；
+// 连续 6 次干净评估（30s）后才进入收敛档（drift_floor_converged() 证明），地板仍 18ms
+//（收敛档 FF 误差界与冷启界同为 400ppm）。
 TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2235,23 +2240,33 @@ TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 5000, 0.002); // 10s → invalid
-    eval_clean(*c, 5'000'000'000ull);
-    eval_clean(*c, 10'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "invalid → 冷启界（raw 不进地板）";
-    feed_drift(tracker, 5000, 25001, 0.002); // 续喂 seq 5000..30000 到 60s → valid（同连续窗）
+    feed_drift(tracker, 0, 30001, 0.02); // +2% 连续 60s → valid（未收敛）
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    eval_clean(*c, 15'000'000'000ull); // 第 1 次 valid 干净评估
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0)
-        << "valid 未收敛 → max(0.2%, 0.04%) = 0.2% → 34ms（raw 可用，不立即降档）";
-    for (int k = 0; k < 5; ++k) {
-        eval_clean(*c, 20'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 15000.0) << "有真实污染估计（≈20000ppm）";
+    const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
+    ASSERT_GT(t_max_ms, 30.0) << "构造：T_max 远高于冷启地板";
+    ASSERT_FALSE(c->drift_floor_converged());
+    eval_clean(*c, 5'000'000'000ull); // 第 1 次干净评估（1 票）
+    EXPECT_FALSE(c->drift_floor_converged()) << "valid 首拍不得立即收敛";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
+        << "valid 未收敛 → 冷启界 0.04%×10s + 14ms；2% raw 不得进地板";
+    EXPECT_LT(c->drift_floor_ms(), 30.0)
+        << "旧行为 2% 会到 214ms → 被 T_max 钳到 108ms";
+    EXPECT_LT(c->drift_floor_ms(), t_max_ms) << "valid 未收敛不得顶到 T_max";
+    for (int k = 0; k < 4; ++k) {
+        eval_clean(*c, 10'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        EXPECT_FALSE(c->drift_floor_converged()) << "5 票仍未收敛";
+        EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
     }
-    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "6 次干净评估（30s）后降到收敛档";
+    // 第 6 票（30s）才进入收敛档；两界同值，地板数值不变。
+    eval_clean(*c, 30'000'000'000ull);
+    EXPECT_TRUE(c->drift_floor_converged()) << "连续 6 次干净评估（30s）后才收敛";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "收敛档 FF 误差界（与冷启界同值）";
 }
 
-// 切歌清档：收敛后 marker 静默 → drift_valid=false → 地板立即回冷启界（raw 不进地板）；
-// 再喂 60s 才 valid（未收敛）→ 地板回到全量估计 34ms，证明收敛票确已清零（不残留 18ms）。
+// 切歌清档：收敛后 marker 静默 → drift_valid=false → 收敛票清零、地板回冷启界（raw 不进地板）；
+// 再喂 60s 才 valid（未收敛，raw 仍不进地板）→ drift_floor_converged() 必须仍为 false，
+// 证明收敛票确已清零（不残留 true）；须再连续 6 次干净评估才重新收敛。
 TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2263,19 +2278,29 @@ TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
-    ASSERT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "先收敛";
+    ASSERT_TRUE(c->drift_floor_converged()) << "先收敛";
+    ASSERT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
     tracker.note_marker(1000u + 30001u * 96u, 0x1u, 30001ll * kDriftPktNs); // 切歌/静默
     tracker.publish(0, 0, 0, 0);
     ASSERT_FALSE(tracker.snapshot().drift_valid);
     ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 1000.0) << "静默期 raw 估计仍在（≈2000ppm）";
     eval_clean(*c, 40'000'000'000ull);
+    EXPECT_FALSE(c->drift_floor_converged()) << "切歌 invalid → 收敛票清零";
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
         << "切歌 invalid → 冷启界；raw 2000ppm 不得把地板抬回 34ms";
-    // 续喂到 valid（新连续窗）：若收敛票未清，会停在 18ms；清了则回全量估计 34ms。
+    // 续喂到 valid（新连续窗）：若收敛票未清，会被误判仍收敛；raw 也不得进地板。
     feed_drift(tracker, 30001, 30001, 0.002);
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     eval_clean(*c, 45'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "valid 未收敛 → 全量估计（收敛票已清）";
+    EXPECT_FALSE(c->drift_floor_converged()) << "valid 未收敛 → 收敛票已清（不残留 true）";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "valid 未收敛 → 冷启界，raw 不进地板";
+    // 新窗重新攒票：再 5 次干净评估（共 6 票 / 30s）才收敛。
+    for (int k = 0; k < 4; ++k) {
+        eval_clean(*c, 50'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+    }
+    EXPECT_FALSE(c->drift_floor_converged()) << "5 票仍未收敛";
+    eval_clean(*c, 70'000'000'000ull);
+    EXPECT_TRUE(c->drift_floor_converged()) << "新窗重新攒满 6 票才收敛";
 }
 
 // T 变化永不移动 P：update_target 改地板/设定值，播放头不动。
@@ -2362,13 +2387,15 @@ void converge_drift_floor(PlayoutController& c, SourceClockTracker& tracker)
     for (int k = 0; k < 7; ++k) {
         eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
+    ASSERT_TRUE(c.drift_floor_converged());
     ASSERT_NEAR(c.drift_floor_ms(), 18.0, 0.5);
 }
 
 } // namespace
 
 // 验收1：乱序回填 → loss_gap_events 不增（gap_events 照计），clean 窗不清票，
-// 地板留在收敛档 18ms。反事实对照：若仍接 gap_events（旧接线）同场景会清票弹回 34ms。
+// 地板留在收敛档 18ms。反事实对照：若仍接 gap_events（旧接线）同场景会清票。
+// 新控制律下两档界同值（18ms），档位由 drift_floor_converged() 直接观测。
 TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2400,17 +2427,21 @@ TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
 
     // 新接线：loss_events = loss_gap_events → 无新丢包 → 票数延续、档位不弹。
     c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "乱序回填不得重置 clean 窗";
+    EXPECT_TRUE(c->drift_floor_converged()) << "乱序回填不得重置 clean 窗";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
     c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 45'000'000'000ull);
+    EXPECT_TRUE(c->drift_floor_converged());
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
 
     // 反事实（旧接线缺陷复现）：同一 estimator 输出若接 gap_events=1 → 清票弹回未收敛档。
     c->update_target({ 0.0, 0.0, e.gap_events, -1.0 }, 50'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "对照：gap_events 接线会误清票（旧接线的缺陷）";
+    EXPECT_FALSE(c->drift_floor_converged()) << "对照：gap_events 接线会误清票（旧接线的缺陷）";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "未收敛档仍是冷启界（两界同值）";
 }
 
 // 验收2：真丢包（超窗未回填）→ loss_gap_events 自增 → clean 窗清票，
-// 地板立即弹回未收敛档 34ms（drift 仍 valid → 全量估计进地板）；后续干净评估须重新攒 6 票（30s）才降档。
+// 收敛档立即弹回未收敛档（drift 仍 valid，但 raw 不进地板 → 冷启界 18ms）；
+// 后续干净评估须重新攒 6 票（30s）才降档。
 TEST(PlayoutControllerTest, CleanWindowTrueLossResetsVotes)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2436,10 +2467,12 @@ TEST(PlayoutControllerTest, CleanWindowTrueLossResetsVotes)
     ASSERT_EQ(e.loss_gap_packets, 5u);
 
     c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "真丢包 → 清票弹回未收敛档";
+    EXPECT_FALSE(c->drift_floor_converged()) << "真丢包 → 清票弹回未收敛档";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "未收敛档 = 冷启界（raw 不进地板）";
     // 下一拍 loss_events 持平（无新丢包）→ 重新攒票，但 1 票不足以降档。
     c->update_target({ 0.0, 0.0, e.loss_gap_events, -1.0 }, 45'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "降档须重新连续 6 次干净评估";
+    EXPECT_FALSE(c->drift_floor_converged()) << "降档须重新连续 6 次干净评估";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
 }
 
 // 验收3：stall 伴随缺口 → loss_gap_events 不增（excess_gap 排除），但
@@ -2470,7 +2503,8 @@ TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
 
     // loss_clean=true 但 stall_clean=false → 合取不满足 → 清票弹回未收敛档。
     c->update_target({ 0.0, e.stall_peak_ms, e.loss_gap_events, -1.0 }, 40'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0) << "stall 合取项保护：丢包账干净也要清票";
+    EXPECT_FALSE(c->drift_floor_converged()) << "stall 合取项保护：丢包账干净也要清票";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "未收敛档 = 冷启界";
 }
 
 // ---- 地板 block 同源 + cold_bound 降到晶振 worst-case + 地板驱动 10s 跌速 ----
@@ -2489,6 +2523,7 @@ TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
         c->update_target({ 0.0, 0.0, 0, 3.0 },
             5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
+    EXPECT_TRUE(c->drift_floor_converged());
     EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5) << "收敛档 4ms + packet2 + 实测 block3 + margin2";
     EXPECT_LT(c->drift_floor_ms(), 14.0) << "block 同源后不再是写死 10ms 的 18ms";
 }
@@ -2544,7 +2579,7 @@ TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
         AudioEncoding::PCM_F32LE);
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
-    enable_u64(*c); // has_u64_media；不设 source_clock → 冷启档 raw_drift=0 → 界 400ppm
+    enable_u64(*c); // has_u64_media；不设 source_clock → 冷启档 → 400ppm 界
     const auto start = c->target_packets();
     ASSERT_GT(start, 6u) << "起步须高于地板 6 槽才有下降空间";
     // 地板 = 400ppm×10s + packet2 + 实测 block3 + margin2 = 11ms → 6 槽；desired 钉地板。
@@ -2612,7 +2647,7 @@ namespace {
 // Build a u64 controller at an arbitrary ptime (frame_count F @48k). cap=64 keeps
 // T_max well above the 50ms test steps so the attack/fall caps (not T_max) bind.
 // target_floor_ms=0 -> the drift floor governs; source_clock unset -> cold tier
-// (raw_drift=0 -> 400ppm bound) so the floor is stable across clean evals.
+// (400ppm bound) so the floor is stable across clean evals.
 std::unique_ptr<PlayoutController> make_control_law_controller(std::uint32_t F, double initial_ms)
 {
     PlayoutPolicyConfig policy;
@@ -2837,14 +2872,15 @@ TEST(PlayoutControllerTest, U16FrozenPathUnchangedByControlLaw)
 }
 
 // ---- 漂移地板无上限击穿 T_max（clamp 反转）——u64 防御性钳制 ----
-// 因果链：raw_drift 无上界 → 污染估计（延迟阶跃几万 ppm）把 drift_floor 推到数百 ms →
+// 因果链：地板项无上界（延迟阶跃的实测 block 可达数百 ms）→ drift_floor 推到数百 ms →
 // target_ms_for 的 hi_ms=max(lo_ms,max_target_ms) 让上界给下界让位（clamp 反转）→
 // desired/rise 突破 T_max 乃至 capacity → 前向重锚谓词 t_slots<capacity 永假，复活锁死自激。
 // 修复只在 controller 侧 u64 门控内钳 floor/desired/rise；policy 纯函数与 u16 不动。
+// 新控制律下 raw drift 不进地板，能越过 T_max 的只剩实测 block，故用 block 触发同一钳制。
 
-// 安全帽：有效（valid）污染漂移 5%（≈50000ppm）→ 全量档 drift_floor ≈ 514ms ≫ T_max=108ms，
-// 必须钳到 T_max（否则 target_ms_for 的 clamp 反转会让 T 击穿 cap）。
-// 用 valid 而非 invalid：invalid 已由冷启界兜底、不再产生超大 floor（见上一条回归）。
+// 安全帽：valid 污染漂移 5%（≈50000ppm）首拍只给冷启界 18ms（raw 不进地板）；
+// 再用实测 block=200ms 把 drift_floor 推到 4+2+200+2=208ms ≫ T_max=108ms，必须钳到 T_max
+//（否则 target_ms_for 的 clamp 反转会让 T 击穿 cap）。
 TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2854,20 +2890,28 @@ TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
     c->set_source_clock(&tracker);
     feed_drift(tracker, 0, 30001, 0.05); // 60s → valid；估计 ≈50000ppm
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0) << "污染估计须真实进入全量档";
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0) << "有真实污染估计";
     const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
-    // 5 次干净评估 < 6 票降档门：停在有效未收敛档（全量估计），地板每拍都被钳到 T_max。
+    // 先验证 raw 不进地板：正常 block → 冷启界 18ms（不是 5% 对应的 514ms/T_max）。
+    eval_clean(*c, 5'000'000'000ull);
+    EXPECT_FALSE(c->drift_floor_converged());
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
+        << "valid 未收敛 + 5% raw → 冷启界，不是 raw 的 514ms/T_max";
+    // 实测 block=200ms → 地板 208ms，每拍都钳到 T_max（含 30s 后收敛档）。
     for (int k = 0; k < 5; ++k) {
-        eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        c->update_target({ 0.0, 0.0, 0, 200.0 },
+            10'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
         EXPECT_NEAR(c->drift_floor_ms(), t_max_ms, 0.01)
             << "dfloor 诊断必须反映钳制后的实际地板（=T_max=108ms），eval #" << k;
     }
+    EXPECT_TRUE(c->drift_floor_converged()) << "30s 干净窗后已收敛，钳制依旧";
+    EXPECT_NEAR(c->drift_floor_ms(), t_max_ms, 0.01);
 }
 
-// 同有效污染 setup 长跑 200 次评估：T 从 6 槽爬到 54（T_max）后停住，绝不进 64（capacity，
-// 前向重锚谓词失效）。每拍递增 loss_events 使 clean 窗不成立 → 降档门永不满足，
-// 地板保持全量估计并被钳到 T_max（不是靠 30s 后收敛降档来收场）。
-// desired 无诊断访问器，其 ≤T_max 由 current 上界间接覆盖（rise 每轮至多 +1 朝 desired）。
+// 同 setup 长跑 200 次评估：T 从 6 槽爬到 54（T_max）后停住，绝不进 64（capacity，
+// 前向重锚谓词失效）。每拍递增 loss_events 使 clean 窗不成立 → 收敛门永不满足；
+// 地板由实测 block=200ms 顶到 T_max（raw 5% 已被忽略，冷启界本身不会超 T_max）。
+// desired 无诊断访问器，其 ≤T_max 由 current 上界间接覆盖（rise 每轮朝 desired 逼近）。
 TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2875,15 +2919,17 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.05); // 60s → valid（污染全量估计进地板）
+    feed_drift(tracker, 0, 30001, 0.05); // 60s → valid；污染估计，但 raw 不进地板
     ASSERT_TRUE(tracker.snapshot().drift_valid);
+    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0);
     const auto t_max = c->max_target_slots(); // 54
     const auto cap = c->capacity_slots();     // 64
     ASSERT_LT(t_max, cap);
     const double t_max_ms = static_cast<double>(t_max) * c->packet_ms();
     for (int k = 0; k < 200; ++k) {
-        c->update_target({ 0.0, 0.0, static_cast<std::uint64_t>(k + 1), -1.0 },
+        c->update_target({ 0.0, 0.0, static_cast<std::uint64_t>(k + 1), 200.0 },
             5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
+        EXPECT_FALSE(c->drift_floor_converged()) << "loss 递增 → clean 窗不成立，eval #" << k;
         EXPECT_NEAR(c->drift_floor_ms(), t_max_ms, 0.01) << "地板恒钳在 T_max，eval #" << k;
         EXPECT_LE(c->target_packets(), t_max) << "T 不得击穿安全帽，eval #" << k;
         EXPECT_LT(c->target_packets(), cap) << "前向重锚谓词 t<capacity 必须保持可满足，eval #" << k;
@@ -2894,8 +2940,8 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
 // ---- stall 三分类集成层 ----
 // 隔离路径：loss 不经 stall_peak/block/tail 抬 T——TargetInput 的 tail/stall/arrival 取自
 //     真实 estimator 输出，但 loss_events 与 drift 输入显式固定（隔离 clean_window：
-//     整包直用 estimator 输出会让 loss_events 动漂移地板；该间接路径另有独立覆盖）。
-// loss→clean_window→drift floor 间接路径 intentional 保留（u64-only，该路径有意保留）。
+//     整包直用 estimator 输出会让 loss_events 动收敛票；该路径另有独立覆盖）。
+// loss→clean_window→收敛票的路径仍存在，但 raw drift 已不进地板，故 loss 不再间接抬高地板。
 
 namespace {
 
@@ -2943,7 +2989,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
     ASSERT_NE(loss_c, nullptr);
     enable_u64(*clean_c);
     enable_u64(*loss_c);
-    // drift 输入固定：两侧都不挂 tracker → 恒冷启档（invalid → raw_drift=0，只用 400ppm 界），
+    // drift 输入固定：两侧都不挂 tracker → 恒冷启档（只用 400ppm 界），
     // 地板只依赖固定几何/block，不随 loss 变。
     EstFeeder clean;
     EstFeeder loss;
@@ -2975,9 +3021,9 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
     EXPECT_DOUBLE_EQ(el.stall_peak_ms, 0.0) << "纯丢包不得喂 stall_peak";
 }
 
-// loss→clean_window 路径（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——u64 + drift_valid +
-// raw_drift>400ppm 时，loss 递增拍重置 drift_floor_converged_、drift_used 退未收敛档（drift 仍 valid）。
-// 证明 loss→clean_window→drift floor 间接路径仍在（intentional，该路径有意保留）。
+// loss→clean_window 路径（独立，回归护栏）：固定 tail/stall/arrival，仅变 loss_events——
+// loss 递增拍仍重置收敛票（drift_floor_converged_ → false）；但 raw drift 已不进地板，
+// 未收敛档 = 冷启界 18ms，loss 不再间接抬高地板（旧的 loss→地板抬升路径已关闭）。
 TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2985,17 +3031,20 @@ TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.002); // +0.2%（2000ppm > 400ppm 界）连续 60s → valid
+    feed_drift(tracker, 0, 30001, 0.002); // +0.2%（2000ppm）连续 60s → valid
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 400.0);
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
+    ASSERT_TRUE(c->drift_floor_converged()) << "先收敛";
     ASSERT_NEAR(c->drift_floor_ms(), 18.0, 0.5) << "先收敛（收敛档 4ms 项 + 14ms）";
     // 仅 loss_events 递增（tail/stall/arrival 与 drift 输入全固定）。
     c->update_target({ 0.0, 0.0, 1, -1.0 }, 40'000'000'000ull);
-    EXPECT_NEAR(c->drift_floor_ms(), 34.0, 1.0)
-        << "loss 递增 → clean 窗口重置 → 退未收敛档 max(2000,400)ppm（残留路径 intentional 保留）";
+    EXPECT_FALSE(c->drift_floor_converged())
+        << "loss 递增 → clean 窗口重置 → 收敛票清零";
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
+        << "未收敛档 = 冷启界；raw 2000ppm 不再进地板";
 }
 
 // ---- 饱和计数跨线程发布 ----

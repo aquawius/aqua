@@ -221,13 +221,17 @@ floor_ms  = min(max(geometric_floor_ms, drift_floor_ms), T_max_ms)
 drift_floor_ms = drift_used × drift_floor_tc_ms + packet_ms + measured_block_ms
                  + drift_floor_margin_ms
 drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bound
-                 : drift_valid ? max(|drift_ppm| × 1e-6, drift_cold_bound)
                  : drift_cold_bound
 ```
 
-`drift_valid == false`（短窗/源 gap/静默/切歌/未信任）时全量 `drift_ppm` **不进入地板**，
-只用 `drift_cold_bound` 兜底；因此启动/源 gap 期间地板（与 target 下界）比旧行为低。
-有效未收敛才允许 `max(|drift_ppm|, drift_cold_bound)`；收敛后固定用 FF 误差界。
+**raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
+不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
+`max(|drift_ppm|, drift_cold_bound)` 放进地板，曾把 target 顶到 `T_max`。现在只有连续 6 次
+（30s）干净评估且 `drift_valid` 的收敛档才使用 FF 误差界；其余（短窗、源 gap、静默、切歌，
+以及 valid 但未收敛）一律用冷启界。两界当前同为 400ppm，但语义独立：收敛档是 FF 残差界，
+冷启档是“无收敛兜底”界；真实漂移由速率环的 FF/PI 吸收，不由地板兜底。这样 random delay/
+reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不再产生大值，但 block 项用
+实测到达 P99（延迟阶跃/积压可达数百 ms）没有上界，防御性钳制仍必需。
 
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
