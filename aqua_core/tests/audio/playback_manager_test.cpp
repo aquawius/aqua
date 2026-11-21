@@ -11,7 +11,7 @@
 // RuntimeState 不受 restart 影响这一点由实现结构保证：restart 只调用
 // PlaybackManager 自身方法，不触碰 ClientRuntime 状态机（代码评审项）。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_manager.h"

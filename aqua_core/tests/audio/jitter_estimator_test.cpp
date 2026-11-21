@@ -3,7 +3,7 @@
 // sample_rate=48000, F=480 → 包时长 10ms。
 // seq 是 u64 媒体帧序号（不再 u16 回绕）；wrap 边界用例钉住修复后的口径。
 
-#include "aqua/audio/buffer/jitter_estimator.h"
+#include "aqua/audio/playback/playout/jitter_estimator.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>

@@ -1,5 +1,5 @@
-#ifndef AQUA_NET_PACKET_STORE_H
-#define AQUA_NET_PACKET_STORE_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_PACKET_STORE_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_PACKET_STORE_H
 
 // Client-side, fixed-capacity ownership for RTP-like audio packets.
 //
@@ -252,4 +252,4 @@ private:
 
 } // namespace aqua::net
 
-#endif // AQUA_NET_PACKET_STORE_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_PACKET_STORE_H

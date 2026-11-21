@@ -7,7 +7,7 @@
 // 上一版把开播块写在了 started_ = true 之前且没有 !started_ 守卫，于是它每拍都在跑，
 // 变成一条未声明的 drop-to-target 路径。这个测试就是为了让那种实现无法通过。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 #include "playout_test_clock.h"

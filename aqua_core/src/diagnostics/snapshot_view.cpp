@@ -2,13 +2,13 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_switch_result.h"
-#include "aqua/audio/buffer/rate_actuator.h" // RateLoopState 名字渲染（TGT_APPLY）
+#include "aqua/audio/playback/playout/rate_actuator.h" // RateLoopState 名字渲染（TGT_APPLY）
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_state.h"
-#include "aqua/audio/playback/playout_controller.h" // PlayoutState/DropReason 名字渲染
+#include "aqua/audio/playback/playout/playout_controller.h" // PlayoutState/DropReason 名字渲染
 #include "aqua/runtime/runtime_state.h"
 
 #include <format>

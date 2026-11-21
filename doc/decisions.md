@@ -14,8 +14,8 @@
 两次解释；实测中双水位会互相掩盖对方的欠载/积压信号。单一窗口让“持着多少、
 播放头在哪、下一步补偿什么”只有一个答案。
 
-**当前落点**：`aqua_core/include/aqua/net/packet_store.h`、
-`audio/playback/playout_controller.{h,cpp}`、`playout_store_stage.{h,cpp}`。
+**当前落点**：`aqua_core/include/aqua/audio/playback/playout/packet_store.h`、
+`audio/playback/playout/playout_controller.{h,cpp}`、`playout_store_stage.{h,cpp}`。
 
 **不要重新引入**：独立 playback ring、第二套 FILL/DROP 水位带状态机、按模块各自
 维护的播放头。“FILL/DROP”现在只是掩盖/跳过的动作，不是第二套控制律。
@@ -54,9 +54,9 @@ packetizer 层再做一次 per-client 重打包，复杂度和 RT 风险都不�
 但不能跨 ptime 当策略量。三者混用会产生“2ms 下对、5ms 下错”的静默漂移。
 u16 旧路径逐位冻结，是为了防止重构意外改变旧行为，不是产品分支。
 
-**当前落点**：`audio/playback/playout_controller.h`（`current_target_frames_`、
-`target_packets()` 派生）、`audio/playback/playout_policy.h`、
-`audio/buffer/buffer_config.h`。
+**当前落点**：`audio/playback/playout/playout_controller.h`（`current_target_frames_`、
+`target_packets()` 派生）、`audio/playback/playout/playout_policy.h`、
+`audio/playback/playout/buffer_config.h`。
 
 **不要重新引入**：把毫秒存成控制状态；把槽当成跨 ptime 的策略输入；在 u64 路径上
 恢复 u16 的纯 P/2 票/6 票逻辑。

@@ -6,7 +6,7 @@
 // ewma 已压噪；若只给 P 加 deadband 而 I 积全误差，带内 P=0 失去阻尼 → x''+Ki·x=0
 // 无阻尼振荡，周期 2π/√Ki≈63s）。Kp=1/tc，Ki=Kp²/4（ζ=1，闭环重根 −Kp/2，TC=2/Kp=10s）。
 
-#include "aqua/audio/buffer/rate_actuator.h"
+#include "aqua/audio/playback/playout/rate_actuator.h"
 
 #include <gtest/gtest.h>
 

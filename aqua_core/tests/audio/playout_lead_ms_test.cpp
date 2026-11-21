@@ -8,7 +8,7 @@
 // B：用与 percentile() 相同的最近秩算法从观测值算桶号，必须逐个相等。
 // C：分布退化成一个点（每推一包 pull 一包），此时百分位定义无歧义。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

@@ -18,7 +18,7 @@
 #include "aqua/audio/devices/audio_route.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_manager.h"
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/net/control/control_server.h"
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_server.h"

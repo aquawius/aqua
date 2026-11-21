@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
-#define AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
+#ifndef AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H
+#define AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H
 
 // StreamResampler：流式分数重采样器（Catmull-Rom 三次插值），供 RateActuator 使用。
 //
@@ -86,4 +86,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_BUFFER_STREAM_RESAMPLER_H
+#endif // AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H

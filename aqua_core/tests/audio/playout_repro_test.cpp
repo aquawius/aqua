@@ -4,7 +4,7 @@
 // 修复之后它们反过来了：现在断言的是正确行为。名字保留在 PlayoutRegressionTest
 // 下，因为"这四个形状"才是要长期守住的东西。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/audio_format.h"
 
 #include <gtest/gtest.h>

@@ -6,10 +6,10 @@
 //   4. 回退路径的诊断计数照常累计（不少报）；
 //   5. 两条路径的 frames_filled 语义差异是明确的、被断言的。
 
-#include "aqua/audio/playback/playout_store_stage.h"
+#include "aqua/audio/playback/playout/playout_store_stage.h"
 
-#include "aqua/audio/playback/playout_policy.h"
-#include "aqua/audio/playback/source_clock_tracker.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/audio/playback/playout/source_clock_tracker.h"
 
 #include <gtest/gtest.h>
 

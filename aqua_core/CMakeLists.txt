@@ -88,16 +88,16 @@ if (AQUA_BUILD_CLIENT_CORE)
     add_library(aqua_client_core STATIC
             src/net/control/control_client.cpp
                 src/net/udp/udp_client.cpp
-            src/net/packet_store.cpp
+            src/audio/playback/playout/packet_store.cpp
             src/audio/playback/audio_playback_factory.cpp
             src/audio/playback/playback_manager.cpp
 
-            src/audio/playback/playout_controller.cpp
-            src/audio/playback/source_clock_tracker.cpp
-            src/audio/playback/playout_store_stage.cpp
-            src/audio/buffer/jitter_estimator.cpp
-            src/audio/buffer/rate_actuator.cpp
-            src/audio/buffer/stream_resampler.cpp
+            src/audio/playback/playout/playout_controller.cpp
+            src/audio/playback/playout/source_clock_tracker.cpp
+            src/audio/playback/playout/playout_store_stage.cpp
+            src/audio/playback/playout/jitter_estimator.cpp
+            src/audio/playback/playout/rate_actuator.cpp
+            src/audio/format/stream_resampler.cpp
             src/runtime/client_runtime.cpp
     )
     if (WIN32)

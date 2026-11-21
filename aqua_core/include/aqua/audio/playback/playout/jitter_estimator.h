@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_BUFFER_JITTER_ESTIMATOR_H
-#define AQUA_AUDIO_BUFFER_JITTER_ESTIMATOR_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_JITTER_ESTIMATOR_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_JITTER_ESTIMATOR_H
 
 // 纯网络观测量（只观察，不驱动播放）。
 //
@@ -18,7 +18,7 @@
 // 序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
 // 重扩展——wrap/大 gap 下不再选错方向。
 
-#include "aqua/audio/buffer/buffer_config.h"
+#include "aqua/audio/playback/playout/buffer_config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -311,4 +311,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_BUFFER_JITTER_ESTIMATOR_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_JITTER_ESTIMATOR_H

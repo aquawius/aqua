@@ -7,10 +7,10 @@
 //
 // 几何：F=96 帧（2ms 槽）、cap=55、PCM f32 单声道。u64 exact-media 路径。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
-#include "aqua/audio/playback/playout_policy.h"
-#include "aqua/net/packet_store.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/audio/playback/playout/packet_store.h"
 
 #include <gtest/gtest.h>
 

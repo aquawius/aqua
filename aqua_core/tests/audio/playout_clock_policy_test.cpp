@@ -1,8 +1,8 @@
 // 播放时钟与播放策略的纯函数契约：不依赖设备、不依赖线程。
 // 这两块是播放路径的"规则层"，行为必须能从代码直接读出来，而不是靠集成测试猜。
 
-#include "aqua/audio/playback/playout_clock.h"
-#include "aqua/audio/playback/playout_policy.h"
+#include "aqua/audio/playback/playout/playout_clock.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
 
 #include <gtest/gtest.h>
 

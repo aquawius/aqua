@@ -7,7 +7,7 @@
 //      整条流能播完"。**不**在里面断言 real_after 这类与调度相关的量——上一版
 //      就是这么变 flaky 的（消费者自由跑，重锚后一路空跑过了刚推入的包）。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 #include "playout_test_clock.h"

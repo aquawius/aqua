@@ -1,7 +1,7 @@
 // 播放窗口的端到端语义：样本级续接、起始锚定、序号回绕、缺口与重锚、分类计数。
 // 风格与 playout_controller_test.cpp 一致。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

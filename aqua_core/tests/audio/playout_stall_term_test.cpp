@@ -4,7 +4,7 @@
 // E2：同一 tail/block 下，target_ms 的差必须恰好等于两个 ptime 的包时长之差
 //     （10.0 − 3.646 = 6.354 ms）——这条证明策略是毫秒语义，不是包语义。
 
-#include "aqua/audio/playback/playout_policy.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
 
 #include <gtest/gtest.h>
 

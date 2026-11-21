@@ -4,7 +4,7 @@
 // 一个括号错误（C1057），单独一个文件更容易一条一条加。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

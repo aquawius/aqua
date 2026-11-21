@@ -5,7 +5,7 @@
 //                  target_floor_slots（0 时回退 initial）, capacity/2)
 //   每 5 s 评估；涨：连续 2 次确认 +1 槽；降：连续 6 次确认 -1 槽。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

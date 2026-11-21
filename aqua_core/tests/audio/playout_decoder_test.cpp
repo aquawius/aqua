@@ -8,7 +8,7 @@
 //   4. 解码耗时分布报出来（只报数，不设硬门槛）。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 #include "playout_test_clock.h"

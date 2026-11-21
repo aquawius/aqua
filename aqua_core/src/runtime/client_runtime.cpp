@@ -1,6 +1,6 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
-#include "aqua/audio/buffer/buffer_config.h"
+#include "aqua/audio/playback/playout/buffer_config.h"
 
 #include "aqua/logger/logger.h"
 #include "aqua/session/stream_profile.h"

@@ -40,10 +40,10 @@
 // =====================================================================
 
 #include "aqua/audio/audio_error.h"
-#include "aqua/audio/playback/playout_clock.h"
-#include "aqua/audio/playback/playout_policy.h"
+#include "aqua/audio/playback/playout/playout_clock.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/net/packet_store.h"
+#include "aqua/audio/playback/playout/packet_store.h"
 
 #include <atomic>
 #include <array>

@@ -7,8 +7,8 @@
 //
 // 这条测试在修复前必挂。
 
-#include "aqua/audio/playback/playout_controller.h"
-#include "aqua/audio/playback/playout_store_stage.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_store_stage.h"
 #include "playout_test_clock.h"
 
 #include <gtest/gtest.h>

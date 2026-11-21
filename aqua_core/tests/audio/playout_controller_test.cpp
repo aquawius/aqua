@@ -1,8 +1,8 @@
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
-#include "aqua/audio/buffer/jitter_estimator.h"
-#include "aqua/audio/playback/playout_policy.h"
-#include "aqua/audio/playback/source_clock_tracker.h"
+#include "aqua/audio/playback/playout/jitter_estimator.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/audio/playback/playout/source_clock_tracker.h"
 #include "aqua/runtime/timeline_jump.h"
 
 #include <gtest/gtest.h>

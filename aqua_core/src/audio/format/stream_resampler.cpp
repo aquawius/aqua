@@ -1,4 +1,4 @@
-#include "aqua/audio/buffer/stream_resampler.h"
+#include "aqua/audio/format/stream_resampler.h"
 
 #include <algorithm>
 #include <cmath>

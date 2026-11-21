@@ -9,7 +9,7 @@
 //   2. PLC 期间的最大相邻样本跳变 ≤ 正常段的 2 倍 + 余量。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

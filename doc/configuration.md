@@ -171,7 +171,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 / 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| 容量默认 | 110 ms | `audio/buffer/buffer_config.h` `JB_DEFAULT_CAPACITY_MS` |
+| 容量默认 | 110 ms | `audio/playback/playout/buffer_config.h` `JB_DEFAULT_CAPACITY_MS` |
 | 容量槽下限 / 上限 | 4 / 512 | `buffer_config.h` `JB_MIN_CAPACITY_SLOTS` / `JB_MAX_CAPACITY_SLOTS` |
 | target 起步下限默认 | 11 ms | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS` |
 | 固定模式起步 target | 4 槽 | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS` |
@@ -198,7 +198,7 @@ T_max_slots_u16 = capacity - 2                                // u16 冻结
 
 | 项 | 值 / 口径 | 定义位置 |
 |---|---|---|
-| headroom | 20 ms（时间量） | `audio/playback/playout_policy.h` `target_headroom_ms` |
+| headroom | 20 ms（时间量） | `audio/playback/playout/playout_policy.h` `target_headroom_ms` |
 | T_max | `capacity − headroom_slots`；2ms 槽下 55−10=45 槽（90ms） | `playout_controller.h` `max_target_slots()` |
 | u16 headroom | 恒 2 槽 | `playout_controller.h` `target_headroom_slots()` |
 | callback 权威输入 | 实际 callback 帧数；未建立时用引擎周期/名义 10ms | `runtime/client_runtime.cpp` `sync_geometric_floor()` |
@@ -269,7 +269,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 连续 Late 判后退 | 100 ms | `playout_policy.h` `late_reanchor_ms` |
 | 渲染断流判据 | 相邻 pull 间隔 > 100ms；运行期按端点几何覆盖 | `playout_policy.h` `restart_gap_ms` |
 | 恢复时 lead 超 target 才动手 | 15 ms | `playout_policy.h` `restart_lead_ms` |
-| 速率执行器死区 | 3 ms（仅纯 P/u16 路径） | `audio/buffer/rate_actuator.h` `deadband_ms` |
+| 速率执行器死区 | 3 ms（仅纯 P/u16 路径） | `audio/playback/playout/rate_actuator.h` `deadband_ms` |
 | 速率上限 | ±1% | `rate_actuator.h` `max_ratio` |
 | 速率时间常数 | 5000 ms | `rate_actuator.h` `time_constant_ms` |
 | 速率变化斜率 | 1%/s | `rate_actuator.h` `slew_per_second` |
@@ -527,9 +527,9 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
 | UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`udp_config.h` |
 | 控制/UDP 默认值 | `control_config.h`、`udp_config.h` |
 | server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime.h` |
-| 播放策略/控制律 | `audio/playback/playout_policy.h`、`src/audio/playback/playout_controller.cpp` |
-| 估计器/源时钟常量 | `audio/buffer/buffer_config.h` |
-| 速率执行器 | `audio/buffer/rate_actuator.h`、`src/audio/buffer/rate_actuator.cpp` |
+| 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
+| 估计器/源时钟常量 | `audio/playback/playout/buffer_config.h` |
+| 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
 | 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |
 | CLI 解析 | `aqua_app/cli/cli_parser/cli_parser_client.cpp`、`cli_parser_server.cpp` |
 | C API 默认/搬运 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp` |

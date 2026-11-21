@@ -8,7 +8,7 @@
 // 第 1 条是 fixture 体检：它不绿说明没走到缺口，后面所有断言都不可信。\n//\n// 四条（gap / decay / ramp / seam）在实现前曾是 DISABLED 占位，红输出见 2528e3c；\n// 实现已落地，前缀已去掉，它们现在真正跑。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

@@ -2,7 +2,7 @@
 // 漂移 / 阶跃（源跳变）/ marker 丢失 / 长 gap 跨 wrap / generation 切换 / 双缓冲发布。
 // 确定性 (media_sequence, ts, ssrc, arrival) 序列，无 socket、无 controller/store。
 
-#include "aqua/audio/playback/source_clock_tracker.h"
+#include "aqua/audio/playback/playout/source_clock_tracker.h"
 
 #include <gtest/gtest.h>
 

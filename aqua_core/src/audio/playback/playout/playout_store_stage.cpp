@@ -1,4 +1,4 @@
-#include "aqua/audio/playback/playout_store_stage.h"
+#include "aqua/audio/playback/playout/playout_store_stage.h"
 
 #include <algorithm>
 #include <chrono>

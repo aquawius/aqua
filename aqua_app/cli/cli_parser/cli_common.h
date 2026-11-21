@@ -4,7 +4,7 @@
 // CLI parser 共用：音频参数解析、F 推导、解析结果枚举。
 
 #include "aqua/audio/audio_format.h"
-#include "aqua/audio/buffer/buffer_config.h"
+#include "aqua/audio/playback/playout/buffer_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"

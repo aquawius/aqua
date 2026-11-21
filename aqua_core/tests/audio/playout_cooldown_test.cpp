@@ -3,7 +3,7 @@
 // 规则：effective_cooldown_ms = max(reanchor_cooldown_ms, 2 × pull_interval_ewma_ms)。
 // 固定 56 ms 在 100 ms callback 的设备上一次 pull 就跨过去了，等于没有冷却。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "playout_test_clock.h"
 
 #include <gtest/gtest.h>

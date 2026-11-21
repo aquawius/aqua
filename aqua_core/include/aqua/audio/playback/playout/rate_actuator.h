@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_BUFFER_RATE_ACTUATOR_H
-#define AQUA_AUDIO_BUFFER_RATE_ACTUATOR_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_RATE_ACTUATOR_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_RATE_ACTUATOR_H
 
 // RateActuator：把"水位误差"翻译成"播放速度倍率"的连续执行器。
 //
@@ -126,4 +126,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_BUFFER_RATE_ACTUATOR_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_RATE_ACTUATOR_H

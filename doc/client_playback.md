@@ -614,16 +614,16 @@ Stopping
 | UDP 收包、endpoint/SSRC 门、marker 分流、重组、arrival/marker tap | `aqua_core/src/net/udp/udp_client.cpp` |
 | 分片重组与帧身份 | `aqua_core/include/aqua/net/udp/frame_assembler.h`、`aqua_core/src/net/udp/frame_assembler.cpp` |
 | wire 帧/PT/头长度 | `aqua_core/include/aqua/net/udp/network_frame.h`、`aqua_core/src/net/udp/network_frame.cpp` |
-| PacketStore | `aqua_core/include/aqua/net/packet_store.h`、`aqua_core/src/net/packet_store.cpp` |
-| 网络估计与六分类/延迟承诺 | `aqua_core/include/aqua/audio/buffer/jitter_estimator.h`、`aqua_core/src/audio/buffer/jitter_estimator.cpp` |
-| 源时钟/漂移/generation | `aqua_core/include/aqua/audio/playback/source_clock_tracker.h`、`aqua_core/src/audio/playback/source_clock_tracker.cpp` |
-| 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout_policy.h` |
-| 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout_controller.h`、`aqua_core/src/audio/playback/playout_controller.cpp` |
-| 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout_clock.h` |
-| 速率执行器（PI/P/EWMA） | `aqua_core/include/aqua/audio/buffer/rate_actuator.h`、`aqua_core/src/audio/buffer/rate_actuator.cpp` |
-| 流式分数重采样 | `aqua_core/include/aqua/audio/buffer/stream_resampler.h`、`aqua_core/src/audio/buffer/stream_resampler.cpp` |
-| store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout_store_stage.h`、`aqua_core/src/audio/playback/playout_store_stage.cpp` |
+| PacketStore | `aqua_core/include/aqua/audio/playback/playout/packet_store.h`、`aqua_core/src/audio/playback/playout/packet_store.cpp` |
+| 网络估计与六分类/延迟承诺 | `aqua_core/include/aqua/audio/playback/playout/jitter_estimator.h`、`aqua_core/src/audio/playback/playout/jitter_estimator.cpp` |
+| 源时钟/漂移/generation | `aqua_core/include/aqua/audio/playback/playout/source_clock_tracker.h`、`aqua_core/src/audio/playback/playout/source_clock_tracker.cpp` |
+| 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout/playout_policy.h` |
+| 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
+| 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
+| 速率执行器（PI/P/EWMA） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
+| 流式分数重采样 | `aqua_core/include/aqua/audio/format/stream_resampler.h`、`aqua_core/src/audio/format/stream_resampler.cpp` |
+| store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
 | Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
 | 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
-| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/audio/buffer/buffer_config.h` |
+| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/audio/playback/playout/buffer_config.h` |

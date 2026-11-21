@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H
-#define AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H
 
 // 抖动观测（JitterEstimator）、源时钟漂移观测（SourceClockTracker）与播放策略
 // （掩盖/重锚/目标水位）的常量集中地。
@@ -234,4 +234,4 @@ inline constexpr double JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11.0;
 }
 } // namespace aqua::config
 
-#endif // AQUA_AUDIO_BUFFER_BUFFER_CONFIG_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H

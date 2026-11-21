@@ -78,13 +78,13 @@
 //   (measured global max). Toggleable (enabled=false reproduces a noiseless
 //   ideal link). See ArrivalNoiseConfig below.
 
-#include "aqua/audio/buffer/buffer_config.h"
-#include "aqua/audio/buffer/jitter_estimator.h"
-#include "aqua/audio/playback/playout_controller.h"
-#include "aqua/audio/playback/playout_policy.h"
-#include "aqua/audio/playback/playout_store_stage.h"
-#include "aqua/audio/playback/source_clock_tracker.h"
-#include "aqua/net/packet_store.h"
+#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/jitter_estimator.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/audio/playback/playout/playout_store_stage.h"
+#include "aqua/audio/playback/playout/source_clock_tracker.h"
+#include "aqua/audio/playback/playout/packet_store.h"
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/runtime/runtime_state.h"
 

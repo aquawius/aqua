@@ -1,4 +1,4 @@
-#include "aqua/audio/buffer/rate_actuator.h"
+#include "aqua/audio/playback/playout/rate_actuator.h"
 
 #include <algorithm>
 #include <cmath>

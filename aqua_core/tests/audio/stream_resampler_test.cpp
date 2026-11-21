@@ -1,7 +1,7 @@
 // StreamResampler：流式分数重采样。
 // 判据：ratio=1 时逐样本恒等（有 1 帧群延迟）、非单位比例下连续有界、声道互不串扰。
 
-#include "aqua/audio/buffer/stream_resampler.h"
+#include "aqua/audio/format/stream_resampler.h"
 
 #include <gtest/gtest.h>
 

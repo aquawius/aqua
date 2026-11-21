@@ -15,7 +15,7 @@
 // 第 i 个包的偏移 = (u[i] - 0.5) × 8 ms（绝对毫秒、均值 0，不乘包数）。
 // 包数不同（15 s / 3.65 ms ≈ 4114 vs / 10 ms = 1500），但共同前缀的偏移逐位相同。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
 #include <gtest/gtest.h>
 

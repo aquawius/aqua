@@ -10,10 +10,10 @@
 // 2ms 与 u16 冻结路径修复前后都必须绿（生产几何不回归）。
 // 几何与 make_stopgap_controller（playout_stopgap_test.cpp，kF=96=2ms 生产几何）同源，只换 ptime。
 
-#include "aqua/audio/playback/playout_controller.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 
-#include "aqua/audio/playback/playout_policy.h"
-#include "aqua/net/packet_store.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/audio/playback/playout/packet_store.h"
 
 #include <gtest/gtest.h>
 
