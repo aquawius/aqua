@@ -94,7 +94,7 @@ public:
     };
 
     // 当前存活 session 的"最后活动"年龄（诊断 Gauge）。
-    // session 的 last_seen 由 proto Keepalive 刷新（UDP heartbeat 只在建连跃迁时
+    // session 的 last_seen 由控制面 Keepalive 刷新（UDP heartbeat 只在建连跃迁时
     // 刷新一次、续命不再碰），因此 age 直接回答"这个 client 的控制面多久没
     // 探活了"——active=1 但 age=29s 意味着它下一轮就会被 reap
     // （session_timeout 默认 5s）。
@@ -137,7 +137,7 @@ public:
     std::optional<asio::ip::udp::endpoint> get_endpoint(session_id_t id) const;
 
     // UDP heartbeat 入口：首包建立 association（并**钉住地址族**），之后只刷新
-    // NAT endpoint（漫游续命，不碰 last_seen）。session 存活由 proto Keepalive 刷新。
+    // NAT endpoint（漫游续命，不碰 last_seen）。session 存活由控制面 Keepalive 刷新。
     //
     // family 由**收到该包的那条 socket**给出（不是从地址反推）。拒绝条件：
     //   - family 不是 V4/V6（调用方没观测到族，写进去只会得到一个不确定的状态）；
@@ -148,7 +148,7 @@ public:
     HeartbeatOutcome on_heartbeat(session_id_t id, const asio::ip::udp::endpoint& endpoint,
         net::IpFamily family);
 
-    // proto Keepalive 的存活刷新：session 存在即更新 last_seen 并返回 true，
+    // 控制面 Keepalive 的存活刷新：session 存在即更新 last_seen 并返回 true，
     // 不存在返回 false（调用方应停止，而非重试）。不碰 endpoint 与状态。
     bool touch_session_liveness(session_id_t id);
 

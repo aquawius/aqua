@@ -135,7 +135,7 @@ struct aqua_client {
 
     // CLI control jthread 的等价物（client_main.cpp 同构）：500ms 监督 tick
     // （doc/cli.md §4.3）+ 设备事件 condvar 即时唤醒：
-    //   RuntimeState::Degraded（网络/控制面）→ stop()   [含 proto keepalive 判死]
+    //   RuntimeState::Degraded（网络/控制面）→ stop()   [含控制面 Keepalive 判死]
     //   PlaybackState::Fatal → stop()                    [链耗尽]
     //   heartbeat_failed → 不动作（与 Degraded 同 tick 锁存；UDP 路径死亡与控制面
     //     死亡都经 handler 置 Degraded，本监督只看 Degraded）

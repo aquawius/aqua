@@ -92,7 +92,7 @@ inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 
 // ---- session 存活（UDP heartbeat 建连续命）与超时 ----
 // 存活模型（分层）：
-//   proto Keepalive 负责 session/控制面存活（刷 last_seen，reaper 只看它）；
+//   控制面 Keepalive 负责 session 存活（刷 last_seen，reaper 只看它）；
 //   UDP heartbeat 负责 association 建立（首包）与 UDP 路径存活
 //   （NAT 映射 + server 端 endpoint 续命；不碰 last_seen）。
 // client→server 只有一种包；server 对每个合法 heartbeat 都回 ACK
@@ -100,12 +100,16 @@ inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 // 本值是 reaper 的**判定**门限，必须 >= 客户端判死所需时间，否则会出现
 // "服务端先把还活着的 session 摘掉、客户端随后拿到 session_valid=false"。
 //
-// 推导（此前写的是"间隔的 5 倍"，那是错的——间隔不是1s）：keepalive 线程**先睡满
-// interval 再发 RPC**，所以真实周期 = interval + RPC 耗时，最坏挂满 deadline：
-//     (1000 + 800) × 5 = 9000 ms
+// 推导：keepalive 线程**先睡满 interval 再发 RPC**（control_client.cpp 的
+// start_keepalive 循环），所以真实周期 = interval + RPC 耗时，RPC 最坏挂满 socket
+// 超时；连续 miss 满 kKeepaliveMissThreshold = 3 次才判 TransportDead —— 不是 5
+// （control_config.h 的 CONTROL_KEEPALIVE_MISS_THRESHOLD = 5 没有调用点）：
+//     最坏 (1000 + 2000) × 3 = 9000 ms 最快 1000 × 3 = 3000 ms
+// interval = config::CONTROL_KEEPALIVE_INTERVAL = 1000 ms（net/control/control_config.h），
+// RPC 上界 = control_client.cpp 的 kIoTimeoutMs = 2000 ms。
 // 也就是说本值 5000 小于客户端判死所需的最坏窗口。这**不会**误杀健康客户端：
 // 服务端摘 session 的前提是"5s 内没成功处理任何 Keepalive"，此时客户端的 RPC 同样
-// 必然失败、也会独立判死，两边只是**检测时刻不同**（server 5.0~5.2s / client 5.0~9.0s），
+// 必然失败、也会独立判死，两边只是**检测时刻不同**（server 5.0~5.2s / client 3.0~9.0s），
 // 不存在"只有服务端判死"的单边误杀。真风险是检测慢，不是误杀。
 // 若要收紧检测速度：调小控制面同步请求的 socket 超时（net/control/control_client.cpp
 // 的 kIoTimeoutMs，它就是上面式子里"RPC 耗时"的上界；LAN RTT ~0.2ms，它买到的

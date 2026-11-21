@@ -117,7 +117,7 @@ TEST(SessionManagerTest, ExpiredSessionsAreRemovedAtomically)
 
 TEST(SessionManagerTest, TouchRefreshesLivenessOnly)
 {
-    // proto Keepalive 的存活刷新：存在即更新 last_seen，不碰 endpoint/状态；
+    // 控制面 Keepalive 的存活刷新：存在即更新 last_seen，不碰 endpoint/状态；
     // 不存在返回 false（调用方应停止，而非重试）。
     // 对照设计：被 touch 的活着，没被 touch 的按超时清理（2ms 阈值 vs 5ms 静置，
     // 余量与既有测试同级）。
@@ -146,8 +146,8 @@ TEST(SessionManagerTest, TouchRefreshesLivenessOnly)
 
 TEST(SessionManagerTest, EstablishRefreshDoesNotTouchLiveness)
 {
-    // 已握手 session 的续命 heartbeat 只更新 endpoint：last_seen 是 proto
-    // Keepalive 的专属领地，UDP 续命永远续不了已死的控制面。
+    // 已握手 session 的续命 heartbeat 只更新 endpoint：last_seen 归控制面
+    // Keepalive 专属领地，UDP 续命永远续不了已死的控制面。
     SessionManager manager;
     const auto id = manager.create_session();
     ASSERT_TRUE(id.has_value());

@@ -179,9 +179,9 @@ namespace {
             //   client --rpc-ip 2001:db8::5   ⇒ 槽值 :: ⇒ 客户端拨 2001:db8::5:50051
             //   而服务端 v6 socket 绑在 fe80::1%24 ⇒ 内核丢弃 ⇒ 控制面通、session 建、
             //   心跳石沉大海 ⇒ 3 次 miss 后 Degraded。全程无告警。
-            // 剥掉 zone 下发具体地址正好落在 §5.3 已有的机制上：客户端
-            // apply_link_local_scope 会借 --rpc-ip 的 zone 补回来；借不到（控制面
-            // 是全局地址）时它会**响亮失败**，把静默丢失变成明确的连接错误。
+            // 剥掉 zone 下发具体地址正好落在客户端已有的 zone 借用机制上（doc/network.md
+            // §7.2）：客户端 apply_link_local_scope 会借 --rpc-ip 的 zone 补回来；借不到
+            // （控制面是全局地址）时它会**响亮失败**，把静默丢失变成明确的连接错误。
             //
             // 通配绑定（无 '%'）不受影响：advertised 仍是 `::`，sentinel 依旧正确。
             if (const auto pct = bind_address.find('%'); pct != std::string::npos) {

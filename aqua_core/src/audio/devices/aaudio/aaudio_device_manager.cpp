@@ -57,7 +57,7 @@ namespace {
 std::vector<AudioDevice> AAudioAudioDeviceManager::enumerate(
     AudioDeviceDirection direction) const
 {
-    // Android 无设备枚举 API（设计决议 §3.1）；设备列表由 Kotlin 层
+    // Android 无设备枚举 API（设计决议 §3.4）；设备列表由 Kotlin 层
     // AudioManager.getDevices() 提供，native 只报告系统默认条目，
     // 让 --list-devices 类 UI 有内容可显示而不是崩溃。
     return { make_system_default(direction) };
@@ -75,7 +75,8 @@ std::expected<AudioFormat, AudioError> AAudioAudioDeviceManager::default_format(
 {
     (void)requested;
     if (direction == AudioDeviceDirection::INPUT) {
-        // capture backend 未实现（设计决议 §4：后续阶段按实际回读格式上报）。
+        // capture backend 未实现（设计决议 §3.4：default_format(INPUT) 恒
+        // NotSupported）；后续阶段按实际回读格式上报。
         return std::unexpected(AudioError::NotSupported);
     }
     // client playback 的格式来自控制面 Connect 协商（ConnectAck），不从设备探测。

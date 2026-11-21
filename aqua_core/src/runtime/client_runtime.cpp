@@ -319,7 +319,7 @@ bool ClientRuntime::start()
         return false;
     }
 
-    // proto keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
+    // 控制面 Keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
     // 即 Degraded（supervision 观察到后 stop + 退出），不重试。
     control_.start_keepalive(connect_result_.session_id, config::CONTROL_KEEPALIVE_INTERVAL,
         [gate = callback_gate_](net::ControlClient::KeepaliveStatus status) noexcept {
@@ -520,7 +520,7 @@ void ClientRuntime::stop_locked() noexcept
         return;
     }
 
-    // 先取消 proto keepalive 探活（join ping 线程；之后不再有 on_control_plane_dead 投递）。
+    // 先取消控制面 Keepalive 探活（join ping 线程；之后不再有 on_control_plane_dead 投递）。
     // ping 线程只经 gate 派发，即使残留也因 detach 被丢弃，无 UAF。
     // 幂等：stop() 已在**取锁之前**停过一次（那里必须避开三方锁环，见其注释），
     // 这次调用是空操作（线程已 join，joinable() 为 false）。

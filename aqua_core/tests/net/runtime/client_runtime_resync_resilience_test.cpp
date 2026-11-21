@@ -347,7 +347,7 @@ struct ResyncServerFixture {
     // 队列里的 handler 持有，对象析构才释放（FIN 发出）。这才等价于真实
     // server 进程死亡（OS 回收全部 socket）；只 shutdown 不析构会让 client
     // 的 ping 写成功、读等满 2s SO_RCVTIMEO，判死节奏失真。UDP 数据面仍活
-    // 着（心跳继续被 ACK）——Degraded 纯由 proto keepalive 判出。
+    // 着（心跳继续被 ACK）——Degraded 纯由控制面 Keepalive 判出。
     void kill_control_plane()
     {
         if (control) {

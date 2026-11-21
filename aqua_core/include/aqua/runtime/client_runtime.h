@@ -150,7 +150,7 @@ struct ClientRuntimeConfig {
 //   数据面的拨号目标**。通配值（0.0.0.0 / ::）在客户端没有自洽含义：它会让 UDP 包
 //   发向一个未指定地址（成败取决于栈的实现，属静默错误）；v4-mapped 字面量则会开出
 //   AF_INET6 socket（文本 v6、语义 v4）。C API / JNI 是公共入口，不能依赖"CLI 是否
-//   拦过"（AGENT.md §8；doc/network.md §7.2）。
+//   拦过"（AGENT.md §4「C API 只服务 Android/JNI」；doc/network.md §7.2）。
 [[nodiscard]] std::optional<std::string> validate_client_endpoint(const ClientRuntimeConfig& config);
 
 // 校验客户端身份字段（client_name）：返回 nullopt = 合法，否则返回原因。
@@ -219,7 +219,8 @@ private:
 // 控制线程编排写状态；shared_ptr 持有让 strand 残留任务/drain 确认不野
 // （与 estimator_ 的 shared_ptr 保活同模型）。门是纯原子，无锁——RT pull
 // 路径不读它，push 热路径只多一次原子 load。
-// **resync 专用**：设备切换 restart（§7 Timeline continuous）不触碰本门。
+// **resync 专用**：设备切换 restart 不触碰本门（doc/devices_and_switching.md §7
+// 的 PushGate/Resync 行；timeline continuous 见同文档 §5.1 第 4 条）。
 struct PushGate {
     enum class State : std::uint8_t { Running = 0,
         Quiescing,
@@ -553,7 +554,7 @@ private:
     void enter_stopped() noexcept;
     void on_playback_event(const audio::AudioStreamEvent& event) noexcept;
     void on_network_liveness_failure(std::uint32_t consecutive_misses) noexcept;
-    // 控制面死亡（proto keepalive 首次非 Ok：传输中断或会话已不在）：
+    // 控制面死亡（Keepalive 首次非 Ok：传输中断或会话已不在）：
     // 直接 Degraded（supervision 观察到后 stop + 退出），不重试。
     void on_control_plane_dead(net::ControlClient::KeepaliveStatus status) noexcept;
     // 设备事件合并窗口到期后的决策转发（控制线程 poll_control；

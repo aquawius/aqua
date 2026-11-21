@@ -174,7 +174,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     it->second.family = family;
     it->second.state = SessionState::Connected;
     // last_seen 只在建连跃迁时刷新：续命 heartbeat 只更新 endpoint（漫游），
-    // session 存活由 proto Keepalive 刷新（见 touch_session_liveness）。
+    // session 存活由控制面 Keepalive 刷新（见 touch_session_liveness）。
     // 两层各管一摊，UDP 续命永远续不了已死的控制面。
     if (!was_connected) {
         it->second.last_seen = std::chrono::steady_clock::now();

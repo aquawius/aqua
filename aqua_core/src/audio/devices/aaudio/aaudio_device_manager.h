@@ -12,7 +12,7 @@
 //
 // capture 侧（后续阶段）：INPUT 方向同样跟随系统默认输入（麦克风）；
 // default_format(INPUT) 待 capture backend 实现时按实际回读格式补充
-// （设计决议 §4.1：实际格式如实上报为 server 契约）。
+// （实际格式如实上报为 server 契约）。
 
 #include "aqua/audio/devices/audio_device_manager.h"
 

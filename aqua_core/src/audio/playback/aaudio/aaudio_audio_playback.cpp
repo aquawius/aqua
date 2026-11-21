@@ -133,10 +133,10 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
 
     // 播放设备路由（doc/devices_and_switching.md §8.4）：Application 权威下把
     // "android:N" 编码的显式设备映射为 setDeviceId；System 权威**不设**——
-    // 这正是让系统输出切换器保有路由权的原因（设计决议 §3.1）。
+    // 这正是让系统输出切换器保有路由权的原因。
     //
-    // 注意 §3.1 记录的平台事实边界：setDeviceId 仅对 USB/BT 外接设备可靠，
-    // 对内建设备（扬声器/听筒）行为未定义。钉住内建设备时 AudioPolicy 可能
+    // 注意平台事实边界（doc/devices_and_switching.md §2.3）：setDeviceId 仅对 USB/BT
+    // 外接设备可靠，对内建设备（扬声器/听筒）行为未定义。钉住内建设备时 AudioPolicy 可能
     // 立刻把流断开，这由 PlaybackManager 的 settle 预算吸收（见
     // playback_manager.h 的 kRouteSettleWindow），backend 不做特判。
     // 只解析一次，两条 open 路径共用（避免重试重复打日志）。
@@ -167,7 +167,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         }
         const std::unique_ptr<AAudioStreamBuilder, BuilderDeleter> builder { raw_builder };
 
-        // 契约格式全量下发；采样率是否被系统 SRC 由回读校验决定（设计决议 §1）。
+        // 契约格式全量下发；采样率是否被系统 SRC 由回读校验决定（设计决议 §3.1）。
         AAudioStreamBuilder_setFormat(raw_builder, *requested_format);
         AAudioStreamBuilder_setChannelCount(raw_builder, static_cast<int32_t>(config.format.channels));
         AAudioStreamBuilder_setSampleRate(raw_builder, static_cast<int32_t>(config.format.sample_rate));
@@ -178,7 +178,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         if (pinned_device_id.has_value()) {
             AAudioStreamBuilder_setDeviceId(raw_builder, *pinned_device_id);
         }
-        // framesPerCallback 自适应（设计决议 §2）：不设固定回调粒度，
+        // framesPerCallback 自适应（设计决议 §3.2）：不设固定回调粒度，
         // AAudio 按设备原生 burst 分发，播放窗口的 prefill/几何地板最准。
         // config.frames_per_buffer 在这里只作为**容量上限**下发（0 = 不设置容量，由 AAudio
         // 按 performance mode 自行决定）。容量 != 实际 buffer size：`setBufferCapacityInFrames`
@@ -269,7 +269,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         clear_event_callback();
     };
 
-    // ---- 回读实际 stream 配置并做字节契约硬校验（设计决议 §1）----
+    // ---- 回读实际 stream 配置并做字节契约硬校验（设计决议 §3.1）----
     const auto actual_format = from_aaudio_format(AAudioStream_getFormat(raw_stream));
     const auto actual_channels = static_cast<std::uint32_t>(AAudioStream_getChannelCount(raw_stream));
     const auto actual_rate = static_cast<std::uint32_t>(AAudioStream_getSampleRate(raw_stream));
@@ -288,7 +288,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         return std::unexpected(AudioError::FormatUnsupported);
     }
     if (actual_rate != config.format.sample_rate) {
-        // 采样率允许系统 SRC：±1% 速率执行器吸收漂移（设计决议 §1.2）。
+        // 采样率允许系统 SRC：±1% 速率执行器吸收漂移（设计决议 §3.1）。
         log_info_fmt("AAudio playback: sample rate adjusted by system SRC: {} -> {} Hz",
             config.format.sample_rate, actual_rate);
     }
@@ -459,7 +459,7 @@ void AAudioAudioPlayback::stop() noexcept
         // **data** callback 返回。**error** callback 不在此列——它不与 close
         // 同步，这正是 retired_slot_ 与 event_callback_ 的 shared_ptr 持有方式
         // 存在的原因。回调内不做任何 close——死锁约束由本控制线程独占执行
-        // （设计决议 §5）。
+        // （设计决议 §3.3）。
         (void)AAudioStream_requestStop(stream_);
         AAudioStream_close(stream_);
         stream_ = nullptr;
@@ -771,7 +771,7 @@ void AAudioAudioPlayback::on_error_callback(
         aaudio_result_name(error), static_cast<int>(error), audio_error_name(mapped),
         slot->generation, slot->self->generation());
 
-    // 发布 pending error 并即时投递事件（不 close/stop，设计决议 §5）：
+    // 发布 pending error 并即时投递事件（不 close/stop，设计决议 §3.3）：
     // data callback 随后观察到 pending_error_ 自行返回 STOP；event 投递
     // 驱动 ClientRuntime 立即在 ioc 线程执行 restart 事务（与 WASAPI
     // 事件线程对等）。若只在 stop() 投递，流死后 runtime 无从感知——

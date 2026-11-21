@@ -13,8 +13,15 @@ namespace aqua::audio {
 inline constexpr std::uint32_t AUDIO_FORMAT_MAX_CHANNELS = 64;
 inline constexpr std::uint32_t AUDIO_FORMAT_MAX_SAMPLE_RATE = 768000;
 
-// 音频编码格式，与 aqua_service.proto 中 AudioFormat.Encoding 一一对应。
-// 枚举值必须保持同步，禁止随意修改。
+// 音频编码格式。枚举数值本身是跨边界契约，改数值会同时打断三处：
+//   - 控制面 wire 把 to_underlying(encoding) 原样写成 u8，read_format 只用
+//     "encoding <= PCM_U8" 判合法（src/net/control/control_protocol.cpp），因此
+//     值必须保持从 0 起连续、含义不变；
+//   - C ABI 把同一数值原样暴露给外部（include/aqua/c_api/aqua_capi.h 的
+//     audio_encoding / remote_encoding），Android 侧 Kotlin AquaEncoding(code)
+//     硬编码 0..5 解码；
+//   - 本头文件的 kBytesPerSample 以枚举数值为下标（下方 static_assert 锁定）。
+// 数据面 RTP 的 payload type 按 codec（PCM/Opus）选择，不读这些数值。
 enum class AudioEncoding : std::uint8_t {
     INVALID = 0,
     PCM_S16LE = 1,
