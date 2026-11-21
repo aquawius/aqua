@@ -37,7 +37,8 @@ namespace {
 ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfig& config,
     LogLevel& log_level, std::string& log_file)
 {
-    cxxopts::Options options("aqua_server", "Aqua audio server (TCP control + UDP data plane)");
+    cxxopts::Options options(program_name_from_argv(argc, argv, "aqua_server"),
+        "Aqua audio server (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
     options.add_options()
         ("ipv4", "IPv4 address the server binds to. The same address serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",

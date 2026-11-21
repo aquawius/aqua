@@ -40,7 +40,8 @@ namespace {
 ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfig& config,
     LogLevel& log_level, std::string& log_file)
 {
-    cxxopts::Options options("aqua_client", "Aqua audio client (TCP control + UDP data plane)");
+    cxxopts::Options options(program_name_from_argv(argc, argv, "aqua_client"),
+        "Aqua audio client (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
     options.add_options()
         ("rpc-ip", "IP address of the server to connect to (its TCP control-plane address). Required. Must be a concrete IP literal (IPv4 or IPv6) - DNS host names are not resolved and wildcard addresses are rejected.",
@@ -51,9 +52,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<std::uint16_t>())
         ("client-name", "Client name sent to the server, used only for identification and logging (1..128 bytes). Default 'aqua-client'.",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_CLIENT_NAME))
-        ("jb-no-rate-control", "Disable the continuous rate actuator and take the identity path instead: the playout window then hands slots to the device untouched, so the played bytes are exactly the stored bytes, and the resampler one-frame group delay disappears. Useful for bit-exact A/B. Normal playback should leave rate control on.",
+        ("jb-no-rate-control", "Disable the continuous rate actuator and take the identity path instead: the playout window then hands slots to the device untouched, so the played bytes are exactly the stored bytes, and the resampler one-frame group delay disappears. Useful for bit-exact A/B. Normal playback should leave rate control on. Shorthand for --jb-rate-control=false; it wins if both forms are supplied.",
             cxxopts::value<bool>()->default_value("false"))
-        ("jb-rate-control", "Enable the continuous rate actuator (default on): instead of skipping or repeating a whole slot, adjust playback speed by up to 1% through a cubic fractional resampler to absorb capture/playback clock drift. Missing data is still handled by concealment and the high/low water failsafes; a real clock difference can exceed the actuator range, so those remain.",
+        ("jb-rate-control", "Enable the continuous rate actuator (default on): instead of skipping or repeating a whole slot, adjust playback speed by up to 1% through a cubic fractional resampler to absorb capture/playback clock drift. Missing data is still handled by concealment and the high/low water failsafes; a real clock difference can exceed the actuator range, so those remain. Accepts an explicit --jb-rate-control=true/false; --jb-no-rate-control is the shorthand override and wins if both forms are supplied.",
             cxxopts::value<bool>()->default_value("true"))
         ("request-codec", "Ask the server for this session codec: pcm|opus. Empty (default) = no preference, follow whatever the server runs. The server may refuse; the reason is reported. A second codec can be served only when the frame geometry stays the same, because one capture frame cannot be repacketized per client.",
             cxxopts::value<std::string>()->default_value(""))
@@ -126,9 +127,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "missing required option --rpc-ip\n";
             return ParseOutcome::Error;
         }
-        // 速率控制默认是**开**的（帮助文字曾写 false，与代码不符，已改正）。
-        // --jb-no-rate-control 显式关闭，用于需要恒等直通（逐字节对账）的场合。
-        config.jb_rate_control = !result["jb-no-rate-control"].as<bool>();
+        // 速率控制默认是**开**的。--jb-rate-control 的显式 true/false 都生效；
+        // --jb-no-rate-control 是简写覆盖项，两种形式同时出现时以它为准。
+        config.jb_rate_control = !result["jb-no-rate-control"].as<bool>()
+            && result["jb-rate-control"].as<bool>();
         config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
         // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值；
         // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
@@ -171,6 +173,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --jb-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
+        // stall-peak-cap / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
+        // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
+        // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
         config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
         config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
         config.jb_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
@@ -187,34 +192,6 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.rpc_port = result["rpc-port"].as<std::uint16_t>();
         config.client_name = result["client-name"].as<std::string>();
 
-        // --jb-capacity 的下限是结构性的（低于 4 时 target 与窗口边界无法保持严格序），
-        // 上限只是护栏。
-        // min-target 不做区间限制：低于几何地板时被地板无条件托底，高于 capacity
-        // 时被夹回容量（另有 soft warning）。
-        // stall-peak-cap / stall-decay 同样不做区间限制：这两项的 0 与负值语义**不同**
-        // （0 = 关闭该机制，负值 = 退回默认），做区间检查会把极值实验的唯一入口砍掉。
-        // stall-threshold 是例外：它的 ≤ 0（含负值）一律 = 关检测，没有"退回默认"这一档
-        // （实现见 jitter_estimator.cpp：stall_threshold_packet_periods > 0 才取用）。
-        // 0 = 由 --jb-capacity-ms 推导（毫秒是权威单位）；非 0 才是显式槽覆盖。
-        if (config.jb_capacity_slots != 0
-            && (config.jb_capacity_slots < aqua::config::JB_MIN_CAPACITY_SLOTS
-                || config.jb_capacity_slots > kMaxJbCapacitySlots)) {
-            std::cerr << "invalid --jb-capacity: expected " << aqua::config::JB_MIN_CAPACITY_SLOTS
-                      << ".." << kMaxJbCapacitySlots
-                      << " (below " << aqua::config::JB_MIN_CAPACITY_SLOTS
-                      << " the target and window bounds cannot stay strictly ordered)\n";
-            return ParseOutcome::Error;
-        }
-        // soft warning（不阻断）：min-target 高于 capacity 会被 floor_target()
-        // 钳到容量，起步 target 直接顶满环、毫无抖动余量——几乎必然是填错了
-        // 数量级，值得出声提醒而不是静默钳制。
-        if (config.jb_min_target_slots != 0 && config.jb_capacity_slots != 0
-            && config.jb_min_target_slots > config.jb_capacity_slots) {
-            std::cerr << "warning: --jb-min-target " << config.jb_min_target_slots
-                      << " exceeds --jb-capacity " << config.jb_capacity_slots
-                      << "; the floor will be clamped to capacity and playback will start"
-                      << " pinned at a full buffer with no jitter headroom\n";
-        }
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，
         // 见 client_runtime.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
         // 等价规则却抄漏了 v4-mapped，于是 --rpc-ip ::ffff:127.0.0.1 能过 CLI、到 Core 才被拒。

@@ -6,9 +6,13 @@
 //   2. 参数面与 RuntimeConfig 一一对应——删掉的旋钮必须变成未知选项；
 //   3. 能在解析期判定的非法值必须当场拒绝，不留给运行期。
 //
+// 另外钉住前端身份：--help 的 usage 行取 argv[0] 的 basename；CLI 与 GUI 共用
+// 同一个 parser，所以本文件也用一段用例覆盖 server parser 的 usage。
+//
 // 只走参数解析：不碰设备、不绑 socket。
 
 #include "cli_parser_client.h"
+#include "cli_parser_server.h"
 
 #include "aqua/audio/codec/media_codec.h"
 
@@ -23,14 +27,15 @@ namespace {
 
 struct CliOutcome {
     aqua::cli::ParseOutcome outcome = aqua::cli::ParseOutcome::Error;
+    std::string stdout_text;
     std::string stderr_text;
     aqua::runtime::ClientRuntimeConfig config;
 };
 
-CliOutcome run_client_cli(const std::vector<std::string>& args)
+CliOutcome run_client_cli(const std::vector<std::string>& args, const char* program = "aqua_client")
 {
     std::vector<std::string> owned;
-    owned.emplace_back("aqua_client");
+    owned.emplace_back(program);
     owned.insert(owned.end(), args.begin(), args.end());
 
     std::vector<char*> argv;
@@ -40,15 +45,41 @@ CliOutcome run_client_cli(const std::vector<std::string>& args)
     }
 
     CliOutcome out;
-    std::ostringstream captured;
-    auto* const previous = std::cerr.rdbuf(captured.rdbuf());
+    std::ostringstream captured_out;
+    std::ostringstream captured_err;
+    auto* const previous_out = std::cout.rdbuf(captured_out.rdbuf());
+    auto* const previous_err = std::cerr.rdbuf(captured_err.rdbuf());
     aqua::LogLevel level = aqua::default_log_level();
     std::string log_file;
     out.outcome = aqua::cli::parse_client_cli(
         static_cast<int>(argv.size()), argv.data(), out.config, level, log_file);
-    std::cerr.rdbuf(previous);
-    out.stderr_text = captured.str();
+    std::cout.rdbuf(previous_out);
+    std::cerr.rdbuf(previous_err);
+    out.stdout_text = captured_out.str();
+    out.stderr_text = captured_err.str();
     return out;
+}
+
+// server parser 的 --help 也走同一套 argv[0] → usage 规则；这里只需要 stdout。
+aqua::cli::ParseOutcome run_server_help(const char* program, std::string& stdout_text)
+{
+    std::vector<std::string> owned { program, "--help" };
+    std::vector<char*> argv;
+    argv.reserve(owned.size());
+    for (auto& argument : owned) {
+        argv.push_back(argument.data());
+    }
+
+    aqua::runtime::ServerRuntimeConfig config;
+    aqua::LogLevel level = aqua::default_log_level();
+    std::string log_file;
+    std::ostringstream captured;
+    auto* const previous = std::cout.rdbuf(captured.rdbuf());
+    const auto outcome = aqua::cli::parse_server_cli(
+        static_cast<int>(argv.size()), argv.data(), config, level, log_file);
+    std::cout.rdbuf(previous);
+    stdout_text = captured.str();
+    return outcome;
 }
 
 CliOutcome run_with_defaults(std::vector<std::string> extra = {})
@@ -170,4 +201,46 @@ TEST(CliClientOptionsContractTest, CapacityAndMinTargetRejectValuesThatCannotBeE
     expect_error(run_with_defaults({ "--jb-capacity-ms", "0" }), "jb-capacity-ms");
     expect_error(run_with_defaults({ "--jb-capacity-ms", "-110" }), "jb-capacity-ms");
     expect_error(run_with_defaults({ "--jb-min-target-ms", "-1" }), "jb-min-target-ms");
+}
+
+// --jb-rate-control 的完整真值表：默认开、显式 true、显式 false、
+// --jb-no-rate-control 简写，以及两种写法同时出现时简写获胜。
+TEST(CliClientOptionsContractTest, RateControlTruthTableAndShorthandOverride)
+{
+    const auto defaulted = run_with_defaults();
+    ASSERT_EQ(defaulted.outcome, aqua::cli::ParseOutcome::Run) << defaulted.stderr_text;
+    EXPECT_TRUE(defaulted.config.jb_rate_control) << "两者都不传：速率控制默认开";
+
+    const auto explicit_true = run_with_defaults({ "--jb-rate-control=true" });
+    ASSERT_EQ(explicit_true.outcome, aqua::cli::ParseOutcome::Run) << explicit_true.stderr_text;
+    EXPECT_TRUE(explicit_true.config.jb_rate_control) << "显式 true 必须生效";
+
+    const auto explicit_false = run_with_defaults({ "--jb-rate-control=false" });
+    ASSERT_EQ(explicit_false.outcome, aqua::cli::ParseOutcome::Run) << explicit_false.stderr_text;
+    EXPECT_FALSE(explicit_false.config.jb_rate_control) << "显式 false 必须关掉执行器";
+
+    const auto shorthand = run_with_defaults({ "--jb-no-rate-control" });
+    ASSERT_EQ(shorthand.outcome, aqua::cli::ParseOutcome::Run) << shorthand.stderr_text;
+    EXPECT_FALSE(shorthand.config.jb_rate_control) << "--jb-no-rate-control 仍是否定简写";
+
+    const auto both = run_with_defaults({ "--jb-rate-control=true", "--jb-no-rate-control" });
+    ASSERT_EQ(both.outcome, aqua::cli::ParseOutcome::Run) << both.stderr_text;
+    EXPECT_FALSE(both.config.jb_rate_control) << "两种形式同时出现时 --jb-no-rate-control 获胜";
+}
+
+// 两个前端的 usage 都取 argv[0] 的 basename：CLI 与 GUI 复用同一个 parser 时，
+// 帮助行显示各自真实的入口名；--version 的短产品名与 usage 行互不影响。
+TEST(CliUsageContractTest, UsageLineUsesTheExecutableBasename)
+{
+    const auto client_help = run_client_cli({ "--help" }, "C:/tools/aqua_client_cli.exe");
+    ASSERT_EQ(client_help.outcome, aqua::cli::ParseOutcome::Help) << client_help.stderr_text;
+    EXPECT_NE(client_help.stdout_text.find("Usage:\n  aqua_client_cli.exe [OPTION...]"),
+        std::string::npos)
+        << "client usage 未采用 argv[0]: " << client_help.stdout_text;
+
+    std::string server_stdout;
+    const auto server_help = run_server_help("C:\\Aqua\\aqua_server_gui.exe", server_stdout);
+    ASSERT_EQ(server_help, aqua::cli::ParseOutcome::Help);
+    EXPECT_NE(server_stdout.find("Usage:\n  aqua_server_gui.exe [OPTION...]"), std::string::npos)
+        << "server/GUI usage 未采用 argv[0]: " << server_stdout;
 }

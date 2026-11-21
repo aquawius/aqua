@@ -53,6 +53,24 @@ enum class ParseOutcome {
     Error,
 };
 
+// --help 的 usage 行显示用户实际调用的入口名：取 argv[0] 的 basename
+// （POSIX '/' 与 Windows '\\' 分隔符都认）。argv[0] 缺失或为空时回退到产品名，
+// 保证被宿主以空 argv 复用时 usage 仍然可读；--version 不受影响，仍打印短产品名。
+[[nodiscard]] inline std::string program_name_from_argv(int argc, char** argv, std::string_view fallback)
+{
+    if (argc <= 0 || argv == nullptr || argv[0] == nullptr) {
+        return std::string(fallback);
+    }
+    std::string_view program(argv[0]);
+    if (const auto separator = program.find_last_of("/\\"); separator != std::string_view::npos) {
+        program.remove_prefix(separator + 1);
+    }
+    if (program.empty()) {
+        return std::string(fallback);
+    }
+    return std::string(program);
+}
+
 // 解析结果 → main 的退出码。Run 返回 nullopt（继续执行），
 // Help/ListDevices/Version 返回 0，Error 返回 1。供两个 CLI main 共用，避免重复 switch。
 [[nodiscard]] inline std::optional<int> cli_exit_code(ParseOutcome outcome)
@@ -126,7 +144,6 @@ inline std::string_view audio_encoding_name(audio::AudioEncoding encoding) noexc
     return "invalid";
 }
 inline constexpr std::uint32_t kMinPacketFrames = aqua::config::MIN_FRAMES_PER_SLOT;
-inline constexpr std::uint32_t kMaxJbCapacitySlots = aqua::config::JB_MAX_CAPACITY_SLOTS;
 
 inline bool validate_ip_literal(const std::string& value, const char* option_name, bool allow_wildcard = true)
 {
