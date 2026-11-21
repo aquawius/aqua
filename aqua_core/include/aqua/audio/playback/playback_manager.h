@@ -216,7 +216,7 @@ public:
     // 为什么需要：诊断里只有"最近一次结果"（outcome/error/duration），两笔不同
     // 的事务可能给出**完全相同**的结果值——典型是"手动 pin 蓝牙"与"蓝牙断开后
     // 自动回落扬声器"都是 Switched + None，UI 用"结果变化"当提示判据就会把后
-    // 一笔整个吞掉（V0.2.2 起的老问题）。序号让"又发生了一次切换"成为可判定的
+    // 一笔整个吞掉（长期存在的老问题）。序号让"又发生了一次切换"成为可判定的
     // 事实；设备 id 在部分平台回读为空（AAudio UNSPECIFIED），不能当唯一判据。
     [[nodiscard]] std::uint32_t switch_seq() const noexcept
     {

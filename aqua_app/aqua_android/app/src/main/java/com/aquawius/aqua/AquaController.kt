@@ -757,8 +757,8 @@ class AquaController(
                 requestedPlaybackDeviceId = requested
                 // 实际输出设备落点变化 = 一次"无声"切换（典型：蓝牙断开后自动
                 // 回落到扬声器）。这类切换的 outcome 常常与上一次相同（都是
-                // Switched），outcome 变化检测会把它整个吞掉——V0.2.2 起的老
-                // 问题就在这里。故以**设备落点**为判据补一次提示。
+                // Switched），outcome 变化检测会把它整个吞掉——这是长期存在的
+                // 老问题。故以**设备落点**为判据补一次提示。
                 val changed = streamPlaybackDeviceId.isNotEmpty() && stream.isNotEmpty()
                         && stream != streamPlaybackDeviceId
                 if (changed && !notified && !absorbNextDeviceChange && isRunning) {

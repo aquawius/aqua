@@ -32,7 +32,7 @@ inline constexpr std::size_t UDP_SEND_BUFFER_BYTES = 64 * 1024;
 // 仍可能越界分片，1400 是兼顾常见封装的保守取值。IPv4 预算（1460）自然同时满足。
 inline constexpr std::size_t UDP_AUDIO_PAYLOAD_BYTES = 1400;
 
-// 一个**音频帧**的 payload 上限（一帧可跨多个 datagram，见 architecture_v4 §5）。
+// 一个**音频帧**的 payload 上限（一帧可跨多个 datagram，分片规则见 network_frame.h）。
 // 它约束的是"打包时长 × 声道 × 位深"的乘积，而不是网络包大小——分片让这两件事解耦。
 //
 // 8100 覆盖本项目的档位包络：8ch / f32 / 5 ms @48k = 7680 B，再加上余量；

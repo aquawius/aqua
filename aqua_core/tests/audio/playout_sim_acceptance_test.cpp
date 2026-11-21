@@ -19,7 +19,7 @@
 //     NOT from the stimulus edge. A dirty window does not decay the reserve.
 //
 // Two tests:
-//   1. DelayStepTrajectoryMeetsSection52 — consolidated acceptance artifact for the
+//   1. DelayStepTrajectoryMeetsTargets — consolidated acceptance artifact for the
 //      three criteria with settled calibers (0->50ms climb <=10s ±1 slot;
 //      clean-anchored 30s fall to floor±1 with reserve->0, no ratchet;
 //      loss never ratchets T / fall is clean-gated and monotone). Same
@@ -92,7 +92,7 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
 // ---------------------------------------------------------------------------
 // TEST 1 — consolidated trajectory acceptance (three settled criteria).
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
+TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsTargets)
 {
     // Stimulus: 60s clean warmup, 120s per-packet U[0,50]ms delay jitter
     // (proxy "set down delay 0 50" semantics — NOT a constant OWD shift, which

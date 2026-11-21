@@ -221,7 +221,7 @@ private:
     // NOTE: must be declared before effective_format_ — resolve_effective_format reads
     // effective_capture_device_ during construction (members initialize in declaration order).
     std::optional<audio::AudioDeviceId> effective_capture_device_;
-    // **设备格式**（采集后端实际给的）与会话格式是两个概念（V4 §7）：
+    // **设备格式**（采集后端实际给的）与会话格式是两个概念：
     //   capture_format_   = 设备/混音格式，采集块的数据就是这个几何；
     //   effective_format_ = 会话格式，编码器与 packetizer 认它；Opus 会话固定 48 kHz。
     // 两者采样率不同时由 resampler_ 在采集回调里转换。
