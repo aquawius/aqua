@@ -1,0 +1,604 @@
+# Aqua 客户端播放路径
+
+本文件描述 Client 从 UDP 收包到设备回调的当前实现：收包/重组 → PacketStore → 网络观测与
+目标水位 → 播放 RT（解码/掩盖/速率/格式映射）→ WASAPI/AAudio；以及软速率环与各种硬着陆。
+设备切换事务见 [devices_and_switching.md](devices_and_switching.md)，系统级线程与所有权见
+[architecture.md](architecture.md)。行为以本文件列出的源码入口为准。
+
+> **状态口径**：控制/播放验收已 CLOSED；产品 miss 预算仍 OPEN，是用户接受的残余
+> （代表性实网约 26/min，采集侧约 54% / 网络侧约 46%，其中网络侧 late=90）。播放 chase 的是
+> 缓冲水位、目标水位 T 与播放节奏，**不是把丢失的音频追回来**；conceal 只让听感连续，
+> 不等于 recovered audio。网络侧、采集侧、输出侧稳定化均未启动。完整口径见
+> [status.md](status.md)。
+
+## 1. 端到端形状
+
+```text
+UDP datagram（transport strand）
+  → NetworkFrame::decode（RTP 12B + 分片 2B）
+  → endpoint/SSRC 校验、heartbeat 内部消化、PT=98 marker 分流
+  → FrameAssembler（按 (ssrc,timestamp) 重组；超时 max(20ms, 2×ptime)）
+  → 重组完成回调：(sequence = frame_index, media_frame, timestamp, ssrc, 仍编码的 payload)
+      ├─ arrival tap（同一 strand）：JitterEstimator / SourceClockTracker / update_target
+      └─ PushGate 放行时 PacketStore::push
+  → 播放 RT（设备 callback）
+      → ClientRuntime::pull_playback
+          → StorePlaybackStage::pull
+              → PlayoutController::pull
+                  ├─ PacketStore::pull(expected, out_payload)（payload 直达 current_slot）
+                  ├─ Opus 解码 / PCM 几何校验
+                  ├─ 缺槽分类：源断档 → 静音；网络侧缺失 → PLC/填充（≤50ms，之后静音）
+                  ├─ 接缝淡化（约 1.33ms）
+                  ├─ Recover 状态机：Content/Conceal/Starved/SourceSilence/DropToTarget/Resync
+                  └─ 高水位 / 越窗 / 卡死 / hold 超时 → DropToTarget（只改播放头与 floor）
+              → 速率执行器（±1%，PI + 漂移前馈，slew 限幅，分数重采样）
+              → PlaybackFormatStage（会话 → 端点几何；identity 或 mono→stereo）
+      → WASAPI / AAudio 设备缓冲
+```
+
+收包观测在 transport strand 上完成；解码、掩盖、速率与格式映射在播放 RT 回调内完成。两者之间
+只有 PacketStore 这一条 SPSC 持时窗口，没有第二个抖动缓冲。
+
+## 2. UDP 收包与帧重组
+
+### 2.1 接收门
+
+`UdpClient` 在单个 transport strand 上同步处理每个 datagram：
+
+- 先解码 `NetworkFrame`：12B RTP 头 + 2B 分片头；长度不足、V/PT/M 非法、payload 超上界均按
+  malformed 丢弃。
+- Heartbeat/HeartbeatAck 在传输层内部消化（建立/刷新 association，学习 peer endpoint），不进
+  音频路径。
+- 音频帧必须通过 endpoint 与 SSRC 门：首包钉住 SSRC（SSRC=0 丢弃；之后不等即丢并计数），
+  来源必须是已学习 endpoint（或 SSRC 命中已钉住流，用于服务端上游重定向）。
+- **PT=98 时钟 marker 不进入内容路径**：它不占内容序号、不进 FrameAssembler、不进 PacketStore；
+  通过校验后直接交给 marker tap。marker 的 timestamp 是源媒体时钟位置。
+- 音频 payload 尺寸按会话 codec 校验：PCM 精确等于 `F × frame_bytes`，Opus 只校验非空且
+  ≤ `UDP_AUDIO_PAYLOAD_BYTES`；分片包的尺寸交给组装器按总长判。不匹配的 datagram 按
+  `audio_payload_mismatches` 丢弃并计数（不是通用 malformed 计数）。
+
+### 2.2 分片重组
+
+`FrameAssembler` 按 `(ssrc, timestamp)` 把同一帧的 1..N 个 datagram 拼回一整帧：
+
+- 分片偏移由 `frag_index × 1400` 决定（发送端除最后一片外都发满），分片头不需要携带偏移。
+- 同时最多 8 个未完成帧；单帧超过 `timeout_ns` 未凑齐即丢弃并计一次真实丢帧；缓冲不足时淘汰
+  最旧帧并计数。超时由 `max(20ms, 2×ptime)` 决定：分片在同一拍内到达，超时只需覆盖抖动。
+- **帧序号由 timestamp 派生**：首帧的扩展 timestamp 记为 base；之后每帧的
+  `media_frame = ext_ts − base`（采样帧精确量，余数是亚槽偏移），
+  `frame_index = media_frame / F`。不能用 `ext_ts / F`：RTP 起点随机，余数会把连续几帧映射到
+  同一个下标；也不是“首分片的 wire seq”——丢一整帧时 wire seq 会跳 N，用 seq 作帧号会把 1 个
+  缺口数成 N 个。
+- 早于本流已交付首帧的帧（`ext < base`）按陈旧/乱序丢弃，不上交。
+- 一帧的 payload 上限取 `max(F × frame_bytes, 1400)`（PCM 等价），Opus 编码结果必然更小。
+
+重组完成后的回调先经过 `PushGate`：resync 编排期间三个 tap（arrival 观测、marker 观测、push）
+整体跳过，瞬态包直接丢弃，不缓冲。正常运行时只多一次原子 load。
+
+## 3. PacketStore：唯一持时窗口
+
+`PacketStore` 是固定容量、单生产者/单消费者的槽环，只做排序与有界存储；不等待、不重锚、
+不掩盖、不调度。
+
+- 容量默认按 `JB_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
+  `--jb-capacity-slots` 显式覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
+- 落槽身份：生产路径使用 u64 媒体序号（`frame_index`）直通；u16 旧路径才用 wire seq 扩展。
+- 窗口 = `[play_floor, play_floor + capacity)`。到达分类：
+
+| 结果 | 含义 |
+|---|---|
+| `Accepted` | 槽空闲/可回收，已发布 |
+| `Duplicate` | 同序号包已在槽内 |
+| `Late` | 序号严格小于 floor：播放头已越过 |
+| `OutOfWindow` | 序号 ≥ floor + capacity：在窗口之外 |
+| `SlotConflict` | 消费者正在读该槽的重复包，或槽状态竞争；丢重复包，不是丢音频 |
+| `Oversize` / `Invalid` | payload 超过单帧上限 / PT 或空 payload 非法 |
+
+- 尚未建立 floor（pre-playout）时，窗口是“已存序号的最小..最大跨度”：跨度 ≥ capacity 的包判
+  `OutOfWindow`，避免在播放头出现前无界接收。
+- `pull(expected, out_payload)` 命中后一次 memcpy 到调用方缓冲，**拷贝完成才推进 floor 并释放
+  槽**；payload 装不下时整包不拷（`copied_size=0`），调用方按几何错误分类，槽协议照常推进。
+- 空洞不等待：`Missing` 立即返回，`pull` 同时推进 floor。播放头只由消费者推进；重锚只动消费者
+  floor/播放头，不 reset 生产者状态。
+- `first_available()` / `first_available_media()` 供重锚 clamp 与长洞跳转使用；它们是低频诊断/
+  异常路径的 O(capacity) 扫描，不是强一致真值。
+
+## 4. 网络观测：estimator、loss 分账与源时钟
+
+### 4.1 观测点
+
+`arrival_observer_` 在每个重组帧上（push handler 之前）依次做：
+
+1. `JitterEstimator::observe(sequence, timestamp, ssrc, arrival_ns)`；
+2. `SourceClockTracker::observe(...)`，并发布快照（playhead/loss/deficit 从现有原子访问器读，
+   不反写 controller/store/estimator）；
+3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`。
+
+到达时间戳在 transport strand 的 handler 内取 `steady_clock::now()`，包含 strand 派发排队
+延迟与 IOCP 完成 dequeue 的用户态底噪（实测 p99 约 16–22µs，远低于 0.5ms 门限）；生产代码
+没有更早的到达戳路径。
+
+### 4.2 JitterEstimator
+
+Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新，pull/诊断只读快照。
+
+- `tail_p99_ms`：单包 `|到达间隔 − 发送间隔|` 的 2048 包滑动窗口 P99（1ms 桶 × 64，桶 64 以上
+  并入溢出桶）。样本数 < 128 时发布 −1，controller 按“无尾部观测”落地板。
+- `arrival_gap_p99_ms`：非 timeline、非 stall、非 loss_gap（纯丢包/早到/亚阈延迟）的按序到达
+  间隔 P99，作为发送/采集节奏的实测上界（target 的 block 项）。
+- `stall_threshold_ms = max(5 × ptime, 15ms)`（默认；5 包周期，物理下限 15ms）；到达间隔超过
+  它即判 stall。stall 的 `excess = 到达间隔 − 发送时间轴间隔` 刷新 `stall_peak_ms`，无新 stall
+  时按 `20ms/s` 线性衰减。stall 不进 RFC 3550 J；峰值由 target 的 stall 项补回。
+- RFC 3550 J 是均值型观测量，默认 stall 门开启时只收 `normal + loss_delay`；`pure_loss`
+  （|diff|≈0 会稀释均值）与 `loss_early`（负 diff 不是真实抖动）不进；`stall` 也不进。尾部分布
+  收 `normal + stall + loss_delay`；到达间隔分布只收 `normal`。
+- 另有 transit、transit 电平、transit 台阶等纯诊断量，不进入控制。
+
+### 4.3 到达缺口的六分类与延迟承诺
+
+对每个前向到达包：
+
+- `seq_gap = 本包 media_sequence − 上次最大 media_sequence`。`seq_gap == 1` 为连续；没有缺口时
+  仍会按到达间隔/timestamp 判 stall/normal。
+- `diff_ms = 到达间隔 − (Δtimestamp × 1000 / sample_rate)`。
+- **timeline gap（源跳变/源暂停）**：跳变前收到过 marker（`source_skip`），或到达间隔超过
+  stall 门且 `seq` 连续且 `|diff| ≤ 2 × ptime`（源暂停按墙钟前跳）。不计 gap/loss/stall。
+  注意计数口径：只有带 marker 的 **seq 缺口**会累加 `timeline_gap_events`/
+  `timeline_gap_packets`；`seq` 连续的源暂停只按 timeline 从 stall/J 中排除，不增加该计数。
+- **stall（网络延迟断流）**：`diff > stall_threshold` 且非 timeline。计 `stall_events`，刷新
+  stall_peak（用 excess，不是 RAW 间隔）。
+- **loss（网络丢包/晚到）**：`seq_gap > 1 && !source_skip && diff ≤ stall_threshold`。再按
+  `JB_LOSS_TOL_MS = 2ms` 分三账：
+  - `loss_pure`：`|diff| ≤ 2ms`；
+  - `loss_early`：`diff < −2ms`（恢复包比发送时间轴早到，不是真实抖动）；
+  - `loss_delay`：`2ms < diff ≤ stall_threshold`（丢包伴随亚阈延迟，尾部/J 应见、到达间隔不
+    应见）。
+  三账互斥，和 = `loss_gap`（stall 检测开启时）。
+- **normal**：其余（显式排除 timeline）。
+
+`gap_events`/`missing_packets` 对每个非 marker 的 seq 缺口**立即全量**计数；但 **`loss_gap_*`
+延迟承诺**：缺口先进入固定 32 条 pending 环，窗口 = `max(50ms, 3 × ptime)`。窗口内被乱序包
+回填的槽不计 loss；窗口到期仍缺的槽才按“观测时的分类”提交为 loss。环形满时强制提交最旧一条
+（保守：宁可早记丢包，不丢账）。因此 `loss_gap_events` 可能滞后真实缺口至多一个窗口；它只用于
+clean 窗判“无新丢包”，**不再驱动 T 上涨**。
+
+`TargetInput.loss_events = loss_gap_events`（不是全量 `gap_events`，后者含瞬态乱序会污染 clean
+窗）。estimator 快照里的 `gap_events` 另供源时钟/诊断，不参与 target。
+
+### 4.4 SourceClockTracker
+
+Tracker 只观测源媒体时钟，不拥有播放头/策略：
+
+- 用 32 位 timestamp 半窗展开求 `exact_source_media = ext_ts − base`；前沿 `frontier_media` 只在
+  前向包推进，late/reorder 包不拉回。
+- SSRC 变化 = 新流：`generation++`、内部状态重置。Pull 侧只跟 `generation`，变化即
+  `resync_pending`。
+- 漂移：固定锚点长基线 `Δexact_media / Δarrival` 得到源率，窗口 ≥1s 才播种，之后按相邻到达
+  间隔做 τ=60s 的 EWMA；连续无源 gap ≥60s 且样本 ≥256 才发布 `drift_valid`。源 gap/静默恢复
+  立即重播种，`drift_valid=false`（消费方 FF=0）。
+- `snapshot()` 是双缓冲 + 原子索引的 POD，任意线程无锁读，允许落后一拍；字段包括 exact media、
+  drift_ppm、drift_valid、marker_media/marker_arrival、源静默、最近 gap 分类。
+- `note_marker()` 置源静默、记 marker 媒体位置/到达；内容恢复时清源静默。
+
+## 5. 目标水位 T
+
+### 5.1 公式
+
+每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）。输入是实测抖动，不是播放头误差；公式
+输出的是期望设定值 `desired`，当前 T 再按 §5.3 的涨跌规则向它收敛，不移动播放头。
+
+```text
+jitter_ms = max(tail_p99_ms, min(stall_peak_ms, 44ms))
+block_ms  = max(measured_arrival_gap_p99_ms 或 10ms 名义值, pull_interval_ewma_ms)
+target_ms = clamp(jitter_ms + block_ms + packet_ms, floor_ms, T_max_ms)
+desired_slots = max(1, ceil(target_ms / packet_ms))
+```
+
+- `tail_p99` 为负（样本不足）时 jitter 项取 0。
+- `block` 优先用 estimator 的**实测到达间隔 P99**（源跳变/stall/所有 loss_gap——纯丢包、早到、
+  亚阈延迟——已剔除）；未建立时退回策略的 `capture_block_ms = 10ms` 名义值。再与 pull 间隔
+  EWMA 取较大者，覆盖“一批到达”的粒度。
+- `stall` 项上限 44ms：stall 是“恢复风险已经发生”的信号，不是稳态延迟要求；孤立的一次大停顿
+  不该买下长期高水位。
+- `T_max_ms = max_target_slots × packet_ms`，其中 `max_target_slots = capacity_slots −
+  ceil(20ms / packet_ms)`（不足 1 槽按 1）。20ms 是时间量，因此各 ptime 的前向余量恒约 20ms；
+  2ms 槽即 55−10=45 槽（90ms）。这是安全帽，不是产品常数。
+- u64 路径的 `desired` 再按 `max_target_slots` 夹一次（防 ceil 舍入击穿上界）。
+
+### 5.2 地板：几何地板与漂移地板
+
+```text
+floor_ms = min(max(geometric_floor_ms, drift_floor_ms), T_max_ms)
+```
+
+**几何地板**（每次 playback callback 消耗的包数 + 一个采集块，向上取整）：
+
+```text
+geometric_slots = ceil((callback_frames + capture_block) / F)
+                  + (packet_ms ≥ 9ms ? 1 : 0)     // 粗槽多留一槽
+```
+
+- `callback_frames` 是后端本次 callback 实际请求的帧数（`pull_session_playback` 写入
+  `last_callback_frames_`），是“一次回调用掉几个网络包”的权威口径；不是 `frames_per_burst`
+  之类的后端自报值。
+- `capture_block` 优先用 estimator 的**观测到达间隔 P99** 折算成帧；未建立时用 10ms 名义值。
+  即：**几何地板 = 实测到达 P99 优先，10ms 兜底**。这是本地观测值，不依赖控制面下发采集块
+  帧数。
+- 会话 start 时的初值只能用名义引擎周期（`frames_per_buffer` 或 `sample_rate/100`）估；start
+  返回后与之后每次 500ms 控制 tick 由 `sync_geometric_floor()` 用实际 callback 帧数和实测到达
+  P99 校正，值不变则不重复写。
+- 粗槽（包时长 ≥9ms，典型 Opus 10/20ms）额外 +1 槽：一槽本身已经很粗，需要再多一槽吸收
+  到达抖动。
+- 构造期几何地板会夹到 `capacity−1`，保证 target 不顶到窗口边缘。
+
+**漂移地板**（仅 u64 生产路径）：
+
+```text
+drift_floor_ms = drift_used × 10000ms + packet_ms + measured_block_ms + 2ms
+drift_used     = 收敛档(连续 6 次干净评估) ? 0.0004
+                 : max(|drift_ppm| × 1e-6, 0.0004)
+```
+
+- 0.0004 = 400ppm，是 FF 收敛残差界/冷启动兜底界；用它而不是点估计残差，是因为地板拿到的
+  drift 与 stage 喂的 FF 同源，同值相减会恒 0，导致 T 在 PI/FF 真正消误差前过早压低。
+- `TC_floor = 10s`，来自闭环临界阻尼瞬态窗 `max(time_constant, 2/Kp)`，不是随便取的窗口。
+- 漂移地板同样夹到 `T_max`；`T_max` 不可被下界击穿，否则 clamp 反转会让 T 突破 cap、前向
+  重锚失效。
+- u16 冻结路径没有漂移地板通道，`drift_floor_ms ≡ 0`。
+
+### 5.3 涨、跌、reserve 与干净窗
+
+控制状态在 u64 路径以**帧**为单一真相（`current_target_frames_`），槽值 `ceil(frames/F)` 只是
+派生显示；u16 路径仍以槽状态为准（见 §9）。
+
+- **涨（fast attack）**：触发条件 = `desired_frames > cur_frames`（包含地板/block 单独抬高）。
+  每次评估步长 = `min(gap, 5ms/s × 5s)`，即最多 25ms，按帧精确累加；绝不因丢包上涨（loss 只用于
+  clean 窗）。上涨后把“高于当时地板的部分”记为独立 reserve 基数，并重置 reserve 干净票。
+  上界夹到 `max_target_frames`。
+- **跌**：只有 clean 窗才允许。
+  - 地板驱动（`desired ≤ floor_slots`）：步长 = `min(gap, 20ms/评估)`，按帧精确；20ms 是**每
+    评估的帽**，理论上限 4ms/s，不是实际回落率。
+  - 抖动驱动：6 票（6 次评估 = 30s）才 −1 槽（F 帧），且不低于 `max(desired, floor + reserve)`。
+  - 非 clean：不跌，票清零，T 保持。
+- **clean 窗** = `loss_clean && stall_clean && state_clean`：
+  - `loss_clean`：本次评估的 `loss_events` 与上次评估相同（没有新 loss_gap）；
+  - `stall_clean`：`stall_peak_ms ≤ 0`；
+  - `state_clean`：上一拍 Recover 状态不是 `Starved`。
+- **reserve**：上涨买到的 cushion（帧），在 clean 窗内线性衰减到 0。衰减票独立于漂移地板降档票，
+  共享 clean 谓词；`reserve_evals = round(30000ms / 5000ms) = 6`，即持续 30s clean 把 reserve
+  降到 0，不永久棘轮。`reserve_frames = base × (6 − clean_votes) / 6`。
+- 5s 评估门与漂移地板降档门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
+  把降档票清零并弹回保守档。
+
+### 5.4 开播预填充与动态 T 的区别
+
+开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
+`max(min_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
+目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，诊断里 `tgt` 是当前
+动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
+
+## 6. 播放 RT：pull 的硬动作
+
+### 6.1 开播
+
+- 首个被接受的包提供 `first_accepted`；消费者用它 `seed` 播放头。
+- u64 路径：`ready = seeded && (started || BL ≥ initial_target_frames)`，其中
+  `BL = H − P`，`H = media_frontier + F`（精确媒体前沿）。
+- 未 ready：输出静音，状态 `Prebuffer`，`holding=true`；不推进播放头。
+- 第一次 ready：只做一次“开播即目标深度”：
+  - u64：若 `H > initial_target`，落点 `P = H − initial_target`（帧），同步推进 floor，
+    `jump_to_media` 保留槽内偏移；记录 `start_skip_frames`/`start_lead_frames`。
+  - u16：槽基 `jump_to(highest − initial_target_slots)`，行为冻结。
+  - 之后 `started=true`，播放头只按实际消耗的槽/帧前进。
+
+### 6.2 Recover 状态机
+
+| 状态 | 含义 | 播放头动作 |
+|---|---|---|
+| `Prebuffer` | 未开播/重锚后重新攒初始预填充深度 | 输出静音，P 不动 |
+| `Content` | 常规播放 | P 按交付帧数前进 |
+| `Conceal` | Content 子态：已知洞 `P < m` 且 H>P | 先出洞，P 前进到 m |
+| `Starved` | 前沿无内容 `H ≤ P`，无 marker/OOW | hold，P 完全不动 |
+| `SourceSilence` | marker 确认源静默 | P 随 marker ratchet 单调前进（不是 hold） |
+| `DropToTarget` | 高水位/OOW/卡死/hold 超时/前向重锚 | P 落到目标深度，epoch++ |
+| `Resync` | generation/SSRC 变化，等控制线程 reset | 只输出静音 |
+
+缺槽不阻塞 RT：每个 callback 继续填满请求帧数并前进时间轴；掩盖/静音是输出内容，不是停表。
+
+### 6.3 缺槽的掩盖与归因
+
+`load_next_slot()` 按 `expected = clock_.sequence()` 从 store 取槽：
+
+- 命中且尺寸正确：PCM 直通；Opus 解码成 F 帧 PCM。解码在播放回调线程，解码器状态构造期
+  预分配，不在 RT 分配。
+- `Missing` 且**源断档**（源静默标志，或播放头尚未越过恢复包的 `source_gap_until_seq_`；亚槽
+  洞则用精确媒体 `source_gap_until_media_`）：输出数字静音，`conceal_source_slots++`；不碰
+  解码器 PLC。
+- `Missing` 且**网络侧缺失**：
+  - Opus：解码器 PLC 外推一个 F 帧槽，直到连续 PLC 达到
+    `max_plc_packets = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0` 表示
+    关闭 PLC，缺口直接静音）；超过后直接静音并继续计数。
+  - PCM：重复上一槽 + 整槽淡出到静音，同样受 50ms 上限约束；没有上一槽时直接静音。
+  - 以上计入 `conceal_loss_slots++`；PLC 失败/几何错误另计。
+- 已知的亚槽洞 `P < m`：先按源/网络分类填洞（PCM 填充/Opus PLC/静音），再进入包内容；
+  洞触及的网格槽数计入对应 conceal 分账。
+- 长洞跳转：若下一个可用包的精确起点 `m_next` 与 P 的差超过 PLC 上限（`max_plc_packets × F`），
+  不逐槽掩盖，直接静音跳到 `m_next − T`（深度 T），继续播放；这是输出侧跳跃，不是 drop/epoch。
+- 接缝淡化：槽缝与恢复点用约 1.33ms 线性 crossfade（`pcm_fade_ms`，按声道逐个处理），
+  只改输出样本、不动时间轴；PCM 填补的整槽淡出不受 splice 开关影响。
+- **miss 与 conceal 的分账**：`missing_slots` 是播放窗口缺失槽总数（按槽计）；
+  `conceal_source_slots` / `conceal_loss_slots` 分别是其中被判为源断档 / 网络侧且实际执行了
+  掩盖（PLC/填充）的槽数。默认掩盖上限内两者覆盖全部缺失；连续整槽缺失超过 50ms 上限后
+  退化为静音，仍计入 `missing_slots`，但不再计入 `conceal_*`（亚槽洞的静音兜底仍按触及槽
+  计入 `conceal_loss`）。代表性实网的 271 = 147 + 124 是该次运行的实际闭合（没有超过上限的
+  长缺口），不是跨运行的恒等式。掩盖不是恢复的样本。
+
+### 6.4 解码、速率、格式的顺序
+
+一个 callback 内的顺序是契约，不得重排：
+
+```text
+PacketStore::pull（payload 直达 current_slot）
+  → decode（Opus）或 PCM 几何校验
+  → 缺槽掩盖/填充
+  → 接缝淡化
+  → 速率重采样（±1%）
+  → PlaybackFormatStage（identity 或 mono→stereo）
+  → 设备输出
+```
+
+速率在解码/掩盖之后、格式映射之前：Opus 会话的解码输出与会话 PCM 同几何，速率执行器在 PCM
+域工作。`PlaybackFormatStage` 只支持 identity 与 mono→stereo；不做 SRC、位深转换或队列。WASAPI
+共享模式可能由引擎做采样率转换（端点混音格式 ≠ 会话格式时），这段延迟不由本路径记账，文档与
+诊断必须如实说明。
+
+## 7. 软速率环（PI + 前馈 + 重采样）
+
+`StorePlaybackStage` 每拍从 controller 拉取源帧，用 `RateActuator` 把水位误差变成播放速度倍率，
+交给 `StreamResampler` 执行。它只修“播放时钟与媒体时钟的缓慢漂移”，不修缺口/丢包，也不移动
+播放头。
+
+### 7.1 控制律
+
+- 输入：`lead_ms = lead_frames × 1000 / sample_rate`；目标 `target_ms = current_T_slots ×
+  packet_ms`；`dt_ms` 由传入的 `now_ns` 实测（首拍/重置拍用标称 ptime，夹在 0.1..100ms）。
+- `bl_ewma`：lead 的一阶低通，τ=75ms；首拍播种，避免启动瞬态。
+- u64 路径（PI + FF）：
+  ```text
+  e     = bl_ewma_ms − target_ms
+  Kp    = 1 / 5000ms
+  I    += Ki × e × dt_ms          // Ki = 1e-8，条件积分 anti-windup，|I| ≤ 1%
+  ratio = 1 + clamp(FF + Kp×e + I, ±1%)
+  ```
+  `FF` = `SourceClockTracker` 的 `drift_ppm × 1e-6`，喂入前再夹 ±1%；`drift_valid=false` 或
+  tracker 无效时 FF=0，由 PI 独自收敛。输出再做 ±1% 限幅与 1%/s 斜率限幅。
+- 状态门控：
+  - `Normal`（Content/Conceal）：正常 PI；
+  - `Freeze`（Starved/Prebuffer/SourceSilence，或 `no_content`）：冻结 EWMA/I，ratio 保持上一
+    拍，不喂新 lead/target，避免静默结束首拍反向修正；
+  - `Reset`（DropToTarget/Resync）：I=0、ratio=1、EWMA 重播种为当前 lead（落点 BL≈T）。
+- u16 冻结路径：纯 P，死区 3ms，`ratio = 1 + clamp((e ∓ deadband)/5000ms, ±1%)`，无积分、
+  无 FF；`no_content` 时喂 `target` 作为 neutral lead。逐位冻结，只由回归测试覆盖。
+
+### 7.2 执行器与重采样
+
+- `want = k × ratio` 的平滑积分（`accum_ += k × ratio`，取整后消费）；这避免用
+  `frames_needed()` 的缓冲余量做输入（后者会带来约 0.9% 的消费抖动，比要修的时钟差还大）。
+- `StreamResampler` 是 Catmull-Rom 三次插值的**流式**分数重采样器，跨 pull 保持相位与历史；
+  ±1% 内带内失真约 −60dB。只支持 f32/s16；其他编码退回直通（`rate_control=false`）。
+- scratch 在 configure 期按 `ceil(max_frames × (1 + max_ratio)) + 2` 帧预分配；RT 路径不扩容。
+  需求超出 scratch 属契约违例：退回直通并计 `scratch_overflows`，绝不扩容。
+- 速率路径每拍交付恰好 k 帧（重采样器补齐）；直通路径 `frames_filled` 就是 controller 报告值。
+- 饱和计数：`|ratio−1|` 顶到 max_ratio 时累加，仅供诊断（“是否靠饱和硬撑”），不进 T。
+
+## 8. 硬着陆
+
+### 8.1 高水位
+
+```text
+high_water = bl_ewma_ms > T_ms + max(10ms, arrival_gap_p99_ms)
+```
+
+连续 **2 拍**成立 → DropToTarget。用速率环的 `bl_ewma`（τ=75ms）而不是 raw BL，滤掉采集突发与
+T 阶跃的 PI 滞后；hold/ratchet 冻结 EWMA、Reset 重播种为 T，因此锁死/静默期不会误火。1 拍
+滞后由 2 拍判据覆盖。
+
+### 8.2 DropToTarget
+
+触发源（每个 drop 拍都写 `last_drop_reason`）：
+
+| 触发源 | 条件 |
+|---|---|
+| `HighWater` | 上节判据连续 2 拍 |
+| `StarvedOow` | Starved 且连续越窗计数非 0 |
+| `StarvedStuck` | Starved 且窗内 late 分数 > 50% 且 loss 掩盖在增长 |
+| `HoldTimeout` | Starved hold 预算耗尽（含 marker 丢失转 hold） |
+| `ForwardReanchor` | 前沿抽干且到达前沿不可达（见 §8.3） |
+
+落点：
+
+```text
+正常：P_target = clamp(H − T, first_available_media, H)
+前向：P_target = A_frames − T，绕过 H clamp（见 §8.3）
+```
+
+- `H = content_head`（u64 = `media_frontier + F`；u16 = `(highest+1)×F`）。
+- 可用内容 < T 时落到最早可用，并 `fast_start`：下一拍立即播，不重新 prefill。
+- Drop 是**真跳变**：`reanchor_to_media` 使 epoch++，播放头/floor 同步，清槽与淡入状态，计
+  `drop_events`/`drop_frames`；解码器 PLC 连续计数清零。
+- 正常支 `started` 保持（fast_start），不重新 prefill；只有前向重锚重新 prefill。
+
+### 8.3 前向重锚（窗口锁死逃生）
+
+当 `H` 冻结（前沿没有新 Accepted 包）而到达前沿 A 已经跑远，播放头永远追不上，必须把落点从
+“冻结的 H”切到“真实到达前沿”：
+
+```text
+A_frames = last_seen_extended × F          // 含被拒 OOW 包的到达前沿
+forward  = frontier_empty
+           && T_slots < capacity_slots
+           && A_frames > H + (capacity_slots − T_slots) × F
+P_target = forward ? A_frames − T_frames : H − T_frames
+```
+
+- 谓词用**加法**写，避免 `A−H` 下溢；`frontier_empty` 已包含 u64 + started。
+- 落点先 clamp 到 `first_available_media`（只上抬）；**前向分支不得执行 `P_target > H` 的 H
+  clamp**，否则锁死时 `A−T > H` 会被压回 H，前向重锚归零。
+- 前向重锚后 `started=false`，**不 fast_start**：等新包到达、BL 达到初始预填充深度后按正常
+  开播路径重新 prefill，避免落点深度 0 连续 underrun。
+- 这是“丢音频换恢复”的硬动作：epoch++、`drop_frames` 计实际跳跃、`forward_reanchors` 单独
+  计数、`last_drop_reason=ForwardReanchor`。不变式：落点后窗上界
+  `floor+capacity = A_slot+(capacity−T_slot) > A_slot`，A 及后续包必在窗内，H 必解冻。
+
+### 8.4 源静默（SourceSilence ratchet）
+
+- marker 到达 → 源静默标志；播放头前面的缺口按源断档分类为静音（不计 PLC），不喂网络统计。
+- 当前沿抽干（`H ≤ P`）且源静默、tracker 可用时，进入 SourceSilence：播放头随 marker 的源
+  媒体位置单调前进（ratchet），而不是 hold。
+- marker 外推：距最近 marker 超过一个 marker 周期（100ms）时，用名义采样率外推
+  `s_est = marker_media + sample_rate × elapsed`；`P_target = s_est − T`，只允许前跳，不回拨；
+  ratchet 是“P 声明前进”，不 bump epoch（不是时间线断裂）。
+- marker 丢失：超过 2 个 marker 周期（200ms）没有新 marker，转 Starved hold；hold 预算
+  `hold_cap = min(capacity_ms − T_ms − packet_ms, 200ms)`，耗尽后 DropToTarget（HoldTimeout）。
+- 内容恢复时，Accepted 包把 `gap_until` 设为恢复包的真实 store 序号（以及精确媒体起点），
+  播放头越过它才清；恢复包之前的缺口按源断档静音，之后的缺口按网络侧 PLC/填充。
+- 注意：marker 是“源时钟注解”，不是内容；marker 丢失时源跳变可能被误判为网络缺口，这是当前
+  已知假设（见 §12）。
+
+### 8.5 设备重启 / 渲染断流
+
+每次 pull 用 `now_ns` 与上次 pull 的间隔判断流是否中断：
+
+```text
+threshold_ns = max(render_gap_threshold_ns, 3 × pull_interval_ewma_ms × 1e6)
+render_gap_threshold_ns =
+    max(2×callback_ms, output_buffering_ms + 2×callback_ms) × 1e6
+```
+
+- `render_gap_threshold_ns` 由控制线程按端点几何设定：`output_buffering_ms` 是当前压在设备
+  缓冲里的帧数折算的毫秒（`AudioStreamInfo::output_buffering_frames`），不是“端点容量”常数；
+  该值未上报（0）时按一个 callback 计。未设定阈值时退回策略 `restart_gap_ms=100ms`。阈值取
+  “当前端点缓冲 + 2 个 callback”与“2 个 callback”的较大者，能抓住 70–85ms 的设备切换空档，
+  而 100ms 固定值会漏。
+- 间隔超过阈值、且 `lead > T + 15ms` 时，把播放头重锚到 `seen − T`（`seen` 取
+  `producer_highest` 与 `last_seen_extended` 的较大者），epoch++，计 `render_gap_events` 与
+  `stream_restart_reanchor`。lead 不够大则不跳：设备切换留下的空档由正常缺槽掩盖吸收。
+- 这种重锚**不清 store**、不重置 seq/时间线，只改消费者 floor/播放头；下一拍照常 pull。
+
+### 8.6 Resync
+
+`SourceClockTracker` 的 generation 变化（SSRC 变化）会让 pull 置 `resync_pending` 并只输出
+静音。控制线程随后编排：
+
+```text
+PushGate Quiescing
+  → recv strand drain 确认（Quiesced）
+  → playback.stop()（join RT，切断消费者）
+  → PlayoutController::service_resync()（reset → Prebuffer）
+  → JitterEstimator::reset()
+  → playback.restart()（同设备重建）
+  → PushGate 还原 Running
+```
+
+超时（2s 未 Quiesced）会还原 gate、保留 pending，下一 tick 重试；不半活。生产会话内没有更换
+SSRC 的触发器（重发起 = 新会话 = 新 runtime），该路径基本只由合成回归测试覆盖。
+
+## 9. u64 生产路径与 u16 冻结路径
+
+- **生产恒为 u64 精确媒体**：帧身份 = 以首帧为基准的 `(timestamp − base) / F`（media_frame 保留
+  亚槽余数），不依赖 wire seq 做帧身份。architecture.md 里“timestamp / F”中的 timestamp 指
+  这个**相对首帧的媒体时间**，不是 wire 上的随机初值。控制状态在 u64 路径以帧为真相，速率环
+  走 PI + 漂移前馈，T_max 用 20ms headroom，
+  前向重锚/卡死判定/源静默 ratchet 都按精确媒体量工作。
+- **u16 是冻结的旧数据通路**：槽状态、纯 P 速率、`cap−2` 上界、2 票涨/6 票跌、无帧控制态、无
+  漂移地板通道、无 reserve。它被逐位冻结，只由冻结回归测试覆盖；存在的唯一理由是防止重构
+  意外改变旧路径。生产代码在首个 u64 包到达后由 `has_u64_media()` 动态门控到 u64 分支；文档
+  不得把 u16 行为写成当前产品行为。
+
+## 10. 播放设备与格式
+
+- 播放设备生命周期由 `PlaybackManager` 管理；`ClientRuntime` 只驱动 `pull_playback` 与控制线程
+  事务。设备切换是 break-before-make：stop 同步 join 回调线程，再按候选链 start；**不清空
+  PacketStore、不重置播放头/seq/时间线**，切换空档由 §8.5 的渲染断流判定吸收（详见
+  [devices_and_switching.md](devices_and_switching.md)）。
+- 打开播放流时使用**会话格式**，不做客户端 SRC。WASAPI 共享模式允许请求格式与端点混音格式
+  不同（`IsFormatSupported` 返回 S_FALSE 时由引擎重采样），日志会明确写出
+  “device mix N Hz vs session M Hz; engine resampling (conversion latency not accounted)”。
+  AAudio 则要求实际 format/channels/sample_rate 与请求完全一致，否则 `FormatUnsupported`；
+  AAudio 不查询端点格式，也不设置 buffer size（`frames_per_buffer` 只是容量上限）。
+- `PlaybackFormatStage` 只处理 identity 与 mono→stereo；其它几何映射在 configure 期失败。
+  当前生产装配按会话格式打开流，stage 实际是 identity；mono→stereo 是已实现的映射能力，
+  不是当前默认播放路径会走到的分支。
+- 设备切换后的 callback 帧数/引擎周期可能变化：`sync_geometric_floor()` 会用实际 callback
+  帧数重算几何地板（以及渲染断流阈值），只改设定值下限，不动播放头与已缓冲数据。
+
+## 11. 生命周期与 teardown
+
+停止顺序（与 [architecture.md](architecture.md) 一致）：
+
+```text
+Stopping
+  → control_.stop_keepalive()（锁外；先停探活并 join ping 线程）
+  → 取消设备事件合并窗口
+  → resync_quiescence_.finish()（还原 push 门、清挂起 resync）
+  → playback.stop()（切断消费者，join 音频线程）
+  → udp.stop()（收包/heartbeat/transport）
+  → TCP Disconnect（best effort；控制面已死/UDP 已判死/ACK 陈旧时跳过）
+  → Stopped
+```
+
+- 先停 keepalive 必须在锁外，避免 ping 线程、gate、lifecycle 锁三方死锁。
+- 先停 playback 是为了让 teardown 不与音频回调交叠；`AudioPlayback::stop()` 返回后旧回调不再
+  被调用。
+- 晚到通知（设备事件、ping 回调、resync drain）经 `CallbackGate`/`PushGate` 的 shared 状态
+  丢弃，不访问已销毁对象。
+- `stop()` 幂等；runtime 是一次性对象，`Stopped` 后不支持再次 `start()`。
+
+## 12. 已知限制
+
+以下都是当前实现与理想状态之间的真实差距；不要写成“已解决”。
+
+1. **容量是连接时定死的**：默认 110ms 的固定槽环，不自动扩容。修正后的 desired 在 100ms 级
+   抖动下可能超过窗口容量，需要弹性容量；未实现，不能声称可用。
+2. **掩盖有硬上限**：连续 PLC/填充最多 50ms，之后直接静音。掩盖不是数据恢复；miss 仍按槽
+   累计，`conceal_source` 与 `conceal_loss` 分开归属。
+3. **网络侧估计上尾**：代表性实网中网络侧占产品 miss 约 46%（late=90，span_max 51.1ms），
+   是 target 的估计上尾/跨度覆盖不足，不是靠播放端再掩盖能消掉的。该残余未关闭。
+4. **采集侧断档**：约占 54%，服务端没有发出样本，客户端只能静音/PLC；播放端无法修复。
+5. **marker 可靠性假设**：marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变
+   可能被误判为网络丢失。没有冗余 marker 通道。
+6. **漂移估计的间接路径**：u64 路径上原始漂移估计 >400ppm 时，loss 仍可能经 clean 窗间接抬高
+   漂移地板；未关闭，属网络侧/估计侧评估范围。
+7. **到达时间戳含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，包含
+   strand 排队与 IOCP 完成 dequeue 的延迟；实测 p99 约 16–22µs，远低于 0.5ms 门限，因此不修
+   代码，只在仿真 harness 里参数化建模。
+8. **resync 编排在生产没有触发器**：会话内既不变格式也不变 SSRC；真实重发起 = 新会话 = 新
+   runtime。`PushGate`/resync 路径由合成回归测试覆盖，生产代码保留但基本不执行。
+9. **u16 冻结**：只用于冻结回归，不是产品行为；生产恒走 u64 精确媒体路径。
+10. **设备引擎 SRC 不在账本里**：WASAPI 端点混音格式与会话格式不同时由系统重采样，那段延迟
+    本路径看不到；输出侧 headline 的瓶颈在端点与 callback，不在 T。
+11. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op
+    （详见 [devices_and_switching.md](devices_and_switching.md)）。
+12. **生产 codec 不做丢包恢复**：Opus PLC 只是掩盖；没有 FEC/NACK/RTX。PCM 缺槽是“重复上一
+    槽 + 淡出”，不是恢复原始样本。
+
+## 13. 源码入口
+
+| 职责 | 入口 |
+|---|---|
+| UDP 收包、endpoint/SSRC 门、marker 分流、重组、arrival/marker tap | `aqua_core/src/net/udp/udp_client.cpp` |
+| 分片重组与帧身份 | `aqua_core/include/aqua/net/udp/frame_assembler.h`、`aqua_core/src/net/udp/frame_assembler.cpp` |
+| wire 帧/PT/头长度 | `aqua_core/include/aqua/net/udp/network_frame.h`、`aqua_core/src/net/udp/network_frame.cpp` |
+| PacketStore | `aqua_core/include/aqua/net/packet_store.h`、`aqua_core/src/net/packet_store.cpp` |
+| 网络估计与六分类/延迟承诺 | `aqua_core/include/aqua/audio/buffer/jitter_estimator.h`、`aqua_core/src/audio/buffer/jitter_estimator.cpp` |
+| 源时钟/漂移/generation | `aqua_core/include/aqua/audio/playback/source_clock_tracker.h`、`aqua_core/src/audio/playback/source_clock_tracker.cpp` |
+| 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout_policy.h` |
+| 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout_controller.h`、`aqua_core/src/audio/playback/playout_controller.cpp` |
+| 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout_clock.h` |
+| 速率执行器（PI/P/EWMA） | `aqua_core/include/aqua/audio/buffer/rate_actuator.h`、`aqua_core/src/audio/buffer/rate_actuator.cpp` |
+| 流式分数重采样 | `aqua_core/include/aqua/audio/buffer/stream_resampler.h`、`aqua_core/src/audio/buffer/stream_resampler.cpp` |
+| store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout_store_stage.h`、`aqua_core/src/audio/playback/playout_store_stage.cpp` |
+| 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
+| Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
+| 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
+| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/audio/buffer/buffer_config.h` |
