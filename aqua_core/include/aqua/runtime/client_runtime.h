@@ -379,20 +379,9 @@ public:
     [[nodiscard]] std::uint32_t heartbeat_ack_misses() const noexcept { return udp_.consecutive_heartbeat_ack_misses(); }
     [[nodiscard]] std::int64_t heartbeat_ack_age_ms() const noexcept { return udp_.heartbeat_ack_age_ms(); }
     [[nodiscard]] bool udp_heartbeat_failed() const noexcept { return udp_.heartbeat_failed(); }
-    [[nodiscard]] net::UdpTransportStats udp_stats() const noexcept
-    {
-        return udp_.stats();
-    }
     [[nodiscard]] std::uint64_t udp_audio_frames_accepted() const noexcept { return udp_.audio_frames_accepted(); }
-    [[nodiscard]] std::uint64_t udp_malformed_datagrams() const noexcept { return udp_.malformed_datagrams(); }
-    [[nodiscard]] std::uint64_t udp_unexpected_sender_datagrams() const noexcept { return udp_.unexpected_sender_datagrams(); }
     // 当前学到的 UDP peer endpoint（HeartbeatAck 实际来源，建连时确定）；尚未学到返回 nullopt。
     [[nodiscard]] std::optional<asio::ip::udp::endpoint> learned_peer_endpoint() const noexcept { return udp_.learned_peer_endpoint(); }
-    [[nodiscard]] std::uint64_t udp_wrong_session_acks() const noexcept { return udp_.wrong_session_acks(); }
-    [[nodiscard]] std::uint64_t udp_audio_payload_mismatches() const noexcept { return udp_.audio_payload_mismatches(); }
-    [[nodiscard]] std::uint64_t udp_non_audio_datagrams() const noexcept { return udp_.non_audio_datagrams(); }
-    [[nodiscard]] std::uint64_t udp_heartbeat_handshake_send_attempts() const noexcept { return udp_.heartbeat_handshake_send_attempts(); }
-    [[nodiscard]] std::uint64_t udp_heartbeat_ack_miss_events() const noexcept { return udp_.heartbeat_ack_miss_events(); }
     [[nodiscard]] std::uint64_t playback_pull_calls() const noexcept;
     [[nodiscard]] std::uint64_t playback_pull_frames() const noexcept;
     [[nodiscard]] std::uint64_t playback_pull_silence_frames() const noexcept;
@@ -540,9 +529,6 @@ private:
     void stop_locked() noexcept;
     std::uint32_t pull_playback(std::span<std::byte> output) noexcept;
     std::uint32_t pull_session_playback(std::span<std::byte> output) noexcept;
-    // 播放侧对账：first_seq 起、slots 个槽，逐个与 store 里的包比较。
-    void check_playout_store(std::uint64_t first_seq, std::uint32_t slots,
-        std::span<const std::byte> played) noexcept;
     // 几何地板校正：用 pull_playback 观测到的实际 callback 帧数（而非 start
     // 时的请求值——backend 实际周期可能更大，尤其 frames_per_buffer=0 让
     // backend 自选时）重算 floor 并更新 controller。幂等（值未变不更新），

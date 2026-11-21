@@ -108,17 +108,6 @@ public:
     {
         return dispatcher_.dispatch_failures();
     }
-    [[nodiscard]] std::uint64_t udp_heartbeat_received() const noexcept { return udp_.heartbeat_received(); }
-    [[nodiscard]] std::uint64_t udp_heartbeat_rejected() const noexcept { return udp_.heartbeat_rejected(); }
-    [[nodiscard]] std::uint64_t udp_sessions_established() const noexcept { return udp_.sessions_established(); }
-    [[nodiscard]] std::uint64_t udp_sessions_refreshed() const noexcept { return udp_.sessions_refreshed(); }
-    [[nodiscard]] std::uint64_t udp_heartbeat_ack_attempts() const noexcept { return udp_.heartbeat_ack_attempts(); }
-    [[nodiscard]] std::uint64_t udp_malformed_datagrams() const noexcept { return udp_.malformed_datagrams(); }
-    [[nodiscard]] std::uint64_t udp_non_heartbeat_datagrams() const noexcept { return udp_.non_heartbeat_datagrams(); }
-    [[nodiscard]] net::UdpTransportStats udp_stats() const noexcept
-    {
-        return udp_.stats();
-    }
     // 数据面**绑定成功**的族（语义与 `UdpServer::served_families()` 一致：`bind()` 是唯一
     // 写入者、`stop()` 不清除）。运行期读它等价于"正在服务的族"；但**停机后不要**拿它当
     // "当前还在服务"用。未服务的族在这里为 false，对应的通告槽也会是空的（客户端据此硬失败，
@@ -128,33 +117,13 @@ public:
     {
         return udp_.local_endpoint().port();
     }
-    [[nodiscard]] std::uint64_t frames_dropped_before_network() const noexcept
-    {
-        return dispatcher_.dropped_frames();
-    }
-    [[nodiscard]] std::uint64_t packetizer_rejected_unaligned_blocks() const noexcept
-    {
-        return timeline_.rejected_unaligned_blocks();
-    }
     [[nodiscard]] session::SessionManager::Stats session_stats() const noexcept { return sessions_->stats(); }
     // 存活 session 的一致性快照（GUI 的连接列表 / 排障用；冷路径，别在 RT 线程调）。
     [[nodiscard]] std::vector<session::SessionManager::SessionInfo> sessions_snapshot() const;
-    [[nodiscard]] std::uint64_t packetizer_input_blocks() const noexcept { return timeline_.input_blocks(); }
     [[nodiscard]] audio::AudioCaptureStats capture_stats() const noexcept
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
-    [[nodiscard]] std::uint64_t packetizer_input_bytes() const noexcept
-    {
-        return timeline_.input_frames() * effective_format_.frame_bytes();
-    }
-    [[nodiscard]] std::uint64_t packetizer_frames_emitted() const noexcept
-    {
-        return block_ring_ ? block_ring_->written_frames() : 0;
-    }
-    [[nodiscard]] std::uint64_t dispatcher_published_frames() const noexcept { return dispatcher_.published_frames(); }
-    [[nodiscard]] std::uint64_t dispatcher_worker_wakeups() const noexcept { return dispatcher_.worker_wakeups(); }
-
     [[nodiscard]] const audio::AudioFormat& audio_format() const noexcept { return effective_format_; }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return effective_frame_count_; }
 
