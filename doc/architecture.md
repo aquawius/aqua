@@ -130,7 +130,8 @@ WASAPI Capture RT（MMCSS）                       ← CaptureManager 持有，�
 4. **发送 pacing**：发送线程按各流的 `next_send` 醒来取预编码帧发送；晚醒时最多补发
    `DISPATCH_MAX_CATCHUP_BURST` 帧恢复相位，超过则钉回相位（`phase_resets`，正常应为 0）。
    队列深度不引入稳态延迟：发送时刻由 pacing 决定，队列只是预编码帧候车。
-5. **扇出**：同一条 datagram 只发给绑定了该 stream_id 的会话（stream_id=0 的旧会话也发）。
+5. **扇出**：同一条 datagram 只发给 `stream_id` 精确相等的会话；未绑定（0）不参与。生产环境始终有
+   流表，会话在 Connect 时即绑定；未配置流表的旧/测试路径才走全广播。
    目标集合来自 SessionManager 的不可变快照；per-destination lane 让慢客户端只影响自己。
 6. **时钟 marker**：编码线程按累计 skip 增量探测源跳变（累计计数每 tick 都增长，能覆盖
    “同下标的连续静默 tick”），以零负载帧与音频共用队列，保证“跳变注解先于其后音频”。

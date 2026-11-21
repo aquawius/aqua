@@ -592,7 +592,7 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 | `max_datagram_bytes` | 线上字段存在、严格编解码；服务端协商不使用它 | 客户端 `ControlClient` 当前恒留 0；服务端按 1400/8192 自己的上限处理 |
 | 保留状态码 | 服务端只发 `Ok` / `InvalidArgument` / `Internal` | `PreconditionFailed` / `SessionNotFound` / `UnsupportedVersion` 是保留值；版本不匹配直接断连，没有错误帧 |
 | `timeline_filler` | 恒 `false`，仅保留字段布局 | 历史字段，不表示当前存在 filler 机制 |
-| `stream_id=0` 的扇出 | `broadcast_to` 精确匹配 `stream_id`，未绑定会话不接收该流；只有未配置流表的旧路径走全广播 | `UdpServer::broadcast_to` 头注释（以及 [architecture.md](architecture.md) 的扇出概述）写“0 也参与发送”，与实现不符；生产始终有流表，会话在 Connect 时即绑定 |
+| `stream_id=0` 的扇出 | `broadcast_to` 精确匹配 `stream_id`，未绑定会话不接收该流；只有未配置流表的旧路径走全广播 | `UdpServer::broadcast_to` 头注释仍写“0 也参与发送”，与实现不符；生产始终有流表，会话在 Connect 时即绑定 |
 | 生产协商函数 | `ControlServer` 使用内部 `negotiate_session_stream()` | `stream_table.h` 的通用 `negotiate()` 当前只有测试调用；两者对“第二流是否必须沿用会话几何”的约束不同，本文按生产路径写 |
 
 ## 11. 源码入口

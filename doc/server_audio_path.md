@@ -3,7 +3,7 @@
 本文件描述 Server 从采集回调到 UDP 发包的当前实现：采集后端 → 采集时间线 → 共享 PCM 块环 →
 每流切分/编码 → 编码帧队列 → pacing/分片/扇出。系统级的线程、所有权与失败模型见
 [architecture.md](architecture.md)；设备生命周期与切换事务见
-[devices_and_switching.md](devices_and_switching.md)；线格式与会话协议见 `network.md`（待迁移）。
+[devices_and_switching.md](devices_and_switching.md)；线格式与会话协议见 [network.md](network.md)。
 行为以本文件列出的源码入口为准。
 
 > **状态口径**：控制/播放验收已 CLOSED；产品 miss 预算仍 OPEN，是用户接受的残余
