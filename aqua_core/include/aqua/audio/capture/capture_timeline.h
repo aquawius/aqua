@@ -1,7 +1,7 @@
 #ifndef AQUA_AUDIO_CAPTURE_CAPTURE_TIMELINE_H
 #define AQUA_AUDIO_CAPTURE_CAPTURE_TIMELINE_H
 
-// CaptureTimeline：采集侧的时间线规范化层（architecture.md §7 / §10）。
+// CaptureTimeline：采集侧的时间线规范化层（doc/server_audio_path.md §3）。
 //
 // 职责（重构后只做三件）：
 //   1) 用块级 QPC 与墙钟对账，发现源丢内容的缺口（切歌 ~9ms/次、停采）;

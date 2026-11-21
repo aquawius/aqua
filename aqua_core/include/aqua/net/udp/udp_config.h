@@ -58,9 +58,9 @@ inline constexpr std::size_t AUDIO_FRAGMENT_HEADER_BYTES = 2;
 inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
     = RTP_HEADER_BYTES + AUDIO_FRAGMENT_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
 
-// 打包时长的产品默认值（architecture.md §7）：服务端不指定 --packet-duration-ms
+// 打包时长的产品默认值（doc/configuration.md §1.2）：服务端不指定 --packet-duration-ms
 // 时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
-// （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（§6.4 的平衡点）。
+// （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（产品档位的平衡点）。
 inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
 inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
 

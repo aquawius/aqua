@@ -281,7 +281,7 @@ private fun ConnectButton(controller: AquaController, modifier: Modifier = Modif
     }
 }
 
-/** 播放设备切换降级横幅（playback_switching_design.md §9）：目标失败但
+/** 播放设备切换降级横幅（doc/devices_and_switching.md §5.4）：目标失败但
  *  已兜底成功时的用户提示；由 Controller 自动过期清除。 */
 @Composable
 private fun SwitchNoticeBanner(text: String) {
@@ -303,7 +303,7 @@ private fun SwitchNoticeBanner(text: String) {
     }
 }
 
-/** 播放设备选择弹层：跟随系统 + 各输出设备（playback_switching_design.md §9）。
+/** 播放设备选择弹层：跟随系统 + 各输出设备（doc/devices_and_switching.md §3）。
  *  当前选择 = 路由模式 + 请求设备；实际输出（stream 回读）显示在副标题。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

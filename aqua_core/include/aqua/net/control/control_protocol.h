@@ -56,7 +56,7 @@ enum class MessageType : std::uint8_t {
     KeepaliveAck = 6,
     Error = 7,
     // ---- 已退休的 TCP 媒体通道----
-    // 音频恒走 UDP（architecture.md §5.1），这三个编号**永不重用**：旧对端仍可能
+    // 音频恒走 UDP（doc/network.md §1），这三个编号**永不重用**：旧对端仍可能
     // 发 8。服务端对 MediaSubscribe 回一条明确的拒绝（MediaReady + InvalidArgument），
     // 让对端能区分"功能退役"与"网络失败"；Media/MediaReady 不会再被发出。
     MediaSubscribe = 8,

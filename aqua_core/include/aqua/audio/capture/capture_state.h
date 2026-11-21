@@ -2,7 +2,7 @@
 #define AQUA_AUDIO_CAPTURE_CAPTURE_STATE_H
 
 // CaptureSwitchState：采集生命周期的管理级状态维度
-// （doc/capture_switching_design.md §7，对称 playback 侧 playback_state.h）。
+// （doc/diagnostics.md §3.2，对称 playback 侧 playback_state.h）。
 //
 // 两个正交状态维度，独立观测：
 //   - 流级 AudioCaptureState（Active/Silent/Starved，audio_capture.h）：
@@ -19,7 +19,7 @@
 //     耗尽/预算超限，control timer 观察到后将 stop 整个 runtime（≤500ms）
 //
 // Fatal 不是普通 capture 失败，而是 restart 事务候选链耗尽的终态
-// （capture_switching_design.md §5；无 capture 的 server 会话无意义）。
+// （doc/devices_and_switching.md §5.3；无 capture 的 server 会话无意义）。
 
 #include <cstdint>
 

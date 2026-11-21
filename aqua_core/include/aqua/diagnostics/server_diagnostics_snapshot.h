@@ -98,7 +98,7 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t last_position_steady_ns = 0;
     } capture;
 
-    // ---- capture_switch（CaptureManager 管理级状态，capture_switching_design.md §7）----
+    // ---- capture_switch（CaptureManager 管理级状态，doc/diagnostics.md §3.2）----
     // 与流级 capture.state 正交：这里反映设备切换事务与路由，而非时间轴。
     struct CaptureSwitchStats {
         audio::CaptureSwitchState state = audio::CaptureSwitchState::Inactive;

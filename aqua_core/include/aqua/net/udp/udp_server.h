@@ -9,7 +9,7 @@
 //     都回 HeartbeatAck（首包是建连确认，之后是路径探活回执）；
 //   - 把已编码的 datagram 扇出给所有 Connected session。
 //
-// **数据面逐族**（doc/network_design.md §2）：内部持有两条严格单族的 transport ——
+// **数据面逐族**（doc/network.md §7.1）：内部持有两条严格单族的 transport ——
 //   v4: AF_INET socket；v6: AF_INET6 socket 且 v6_only=true。
 // 两者共用同一端口（v6_only=true 是"同端口共存"能成立的前提），
 // 各自一条接收循环。这样绑定 `0.0.0.0` 只接受原生 IPv4 来源、绑定 `::` 只接受

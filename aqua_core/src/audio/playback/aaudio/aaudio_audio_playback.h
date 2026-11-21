@@ -3,7 +3,7 @@
 
 // AAudio 回放后端（Android）。
 //
-// 设计决议见 aqua_core/doc/aaudio_backend_design.md：
+// 设计决议见 doc/android.md §3：
 //   - 格式协商：请求 server 契约格式；open 后回读实际配置，编码/声道必须
 //     一致（字节布局硬约束），采样率允许系统 SRC（水位机制吸收漂移）；
 //   - LOW_LATENCY/NONE + SHARED 由 AudioPlaybackConfig::low_latency 选择，
@@ -190,7 +190,7 @@ private:
     std::atomic<std::uint64_t> stats_callback_overruns_ { 0 };
     std::atomic<std::uint64_t> stats_period_ns_ { 0 }; // burst 时长（start 时算一次）
 
-    // 实际输出设备回读（"android:N"；playback_switching_design.md §8）：
+    // 实际输出设备回读（"android:N"；doc/devices_and_switching.md §8.4）：
     // 字符串不能原子化，mutex 保护诊断冷路径。
     mutable std::mutex info_device_mutex_;
     std::string info_device_id_;

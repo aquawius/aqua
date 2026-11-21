@@ -49,7 +49,7 @@
 namespace aqua::runtime {
 
 // 回放设备在 start() 时按 playback.device 起步解析；运行期切换经
-// set_playback_device() 走 PlaybackManager 事务链（playback_switching_design.md）。
+// set_playback_device() 走 PlaybackManager 事务链（doc/devices_and_switching.md §5.4）。
 struct ClientRuntimeConfig {
     // 容量/硬下限的**权威单位是毫秒**：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
@@ -65,7 +65,7 @@ struct ClientRuntimeConfig {
     // ---- 现场调优旋钮（仅 jb_adaptive_target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / buffer_config.h
-    // （候选清单见 configuration_reference.md §5）。
+    // （候选清单见 doc/configuration.md §4）。
     // target 硬下限（毫秒）。有效下限 = max(本值, 几何地板 × 包时长)：
     // 几何地板无条件托底，本旋钮只用于**抬高**最低延迟。
     double jb_min_target_ms = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS;
@@ -131,7 +131,7 @@ struct ClientRuntimeConfig {
     // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
     // 到 net::PacketStore 并逐字节比对，用于迁移前证明新存储的序号落点、
     // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
-    // 播放路由起步（playback_switching_design.md §4）：true = PreferCurrent
+    // 播放路由起步（doc/devices_and_switching.md §3.3）：true = PreferCurrent
     // （首流成功后钉住实际设备），false = FollowSystem
     // （跟随系统默认）。路由是连接属性，不持久化，每次连接按设置起步。
     bool playback_prefer_current = false;
@@ -153,7 +153,7 @@ struct ClientRuntimeConfig {
 //   数据面的拨号目标**。通配值（0.0.0.0 / ::）在客户端没有自洽含义：它会让 UDP 包
 //   发向一个未指定地址（成败取决于栈的实现，属静默错误）；v4-mapped 字面量则会开出
 //   AF_INET6 socket（文本 v6、语义 v4）。C API / JNI 是公共入口，不能依赖"CLI 是否
-//   拦过"（AGENT.md §8；doc/network_design.md INV-8）。
+//   拦过"（AGENT.md §8；doc/network.md §7.2）。
 [[nodiscard]] std::optional<std::string> validate_client_endpoint(const ClientRuntimeConfig& config);
 
 // 校验客户端身份字段（client_name）：返回 nullopt = 合法，否则返回原因。
@@ -173,7 +173,7 @@ struct ClientRuntimeConfig {
 // now 参数缺省取真实 steady_clock，测试可注入假时钟确定性覆盖合并时序。
 class DeviceEventMergeWindow {
 public:
-    // 合并窗口时长（playback_switching_design.md §5：1s，最新快照胜出）。
+    // 合并窗口时长（doc/devices_and_switching.md §6.1：1s，最新快照胜出）。
     static constexpr auto kDeviceEventMergeWindow = std::chrono::seconds(1);
 
     void record(std::vector<audio::AudioDeviceId> present_ids,
@@ -404,7 +404,7 @@ public:
         return playback_ != nullptr && playback_->is_running();
     }
 
-    // 本地播放生命的平行状态维度（playback_switching_design.md §3）。
+    // 本地播放生命的平行状态维度（doc/devices_and_switching.md §5.5）。
     [[nodiscard]] audio::PlaybackState playback_state() const noexcept
     {
         return playback_ != nullptr ? playback_->state() : audio::PlaybackState::Inactive;
@@ -414,7 +414,7 @@ public:
     // 即时唤醒控制线程，在 poll_control 内执行（supervision tick 每 500ms 轮询
     // 兜底——两者都消费同一设备错误标志，双检查保证只执行一次）。观察标志并
     // 执行 PlaybackManager 的 restart_on_error 事务（路由模式推导目标 +
-    // fallback 链 + 重试上限；playback_switching_design.md §5/§6）。事务在
+    // fallback 链 + 重试上限；doc/devices_and_switching.md §5.4/§6.3）。事务在
     // **控制线程**就地执行（不再 post 到网络 ioc；stop+start，JB 不清空
     // = 结转），收包/心跳不受设备事务阻塞。链耗尽 → PlaybackState=Fatal，
     // supervision 随后按 Fatal 终止整个 runtime。链耗尽但可回滚重试 →
@@ -443,7 +443,7 @@ public:
     // 本方法只做生命周期门禁 + lifecycle_mutex_ 串行化后转发。
     // Android 的 default_device 返回空 id（合成条目），PlaybackManager::tick
     // 在 Android 上为 no-op——Android 的设备跟随由推送模型驱动
-    // （notify_devices_changed，playback_switching_design.md §5）。
+    // （notify_devices_changed，doc/devices_and_switching.md §6.1）。
     void service_default_device_follow() noexcept;
 
     // 监督轮询单实现（CLI / C API 的专用控制 jthread 与 GUI tick 共用，
@@ -571,7 +571,7 @@ private:
     asio::io_context& ioc_;
     std::unique_ptr<audio::AudioDeviceManager> device_mgr_;
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
-    // （playback_switching_design.md；PlaybackState 由 manager 维护）。
+    // （doc/devices_and_switching.md §5.4；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
     // TEST ONLY：set_test_playback 注入的 mock PlaybackManager，
     // start() 内 move 进 playback_（一次性）；生产路径恒为空。
@@ -682,7 +682,7 @@ private:
     bool control_wake_flag_ = false;
     // 设备类错误标志：backend event 线程置位，控制线程（supervision）
     // 在 service_playback_recovery() 中消费。回调线程不执行 restart
-    // （stop/join/start 必须在控制线程，playback_switching_design.md §7）。
+    // （stop/join/start 必须在控制线程，doc/architecture.md §7.3）。
     std::atomic<bool> playback_device_error_pending_ { false };
     // 控制面死亡 latch（ping 线程置位；stop 时跳过必超时的 Disconnect）。
     std::atomic<bool> control_plane_dead_ { false };

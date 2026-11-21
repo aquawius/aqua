@@ -146,7 +146,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
         return HeartbeatOutcome::Rejected;
     }
 
-    // 信任模型（见 aqua_core/doc/audio_design.md §7 及 UDP 协议注释）：heartbeat 只携带
+    // 信任模型（见 doc/network.md §9 及 UDP 协议注释）：heartbeat 只携带
     // session_id，没有任何鉴权。任何知道合法 session_id 的主机都可以伪造 heartbeat
     // 覆盖该 session 的 endpoint，把别人的音频流引到自己（或恶意把 endpoint 指
     // 向第三者实施放大）。这在"可信内网"的设计假设下可接受；公网部署前需要

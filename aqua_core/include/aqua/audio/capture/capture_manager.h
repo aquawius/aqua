@@ -1,7 +1,7 @@
 #ifndef AQUA_AUDIO_CAPTURE_CAPTURE_MANAGER_H
 #define AQUA_AUDIO_CAPTURE_CAPTURE_MANAGER_H
 
-// CaptureManager：采集生命周期的管理边界（doc/capture_switching_design.md）。
+// CaptureManager：采集生命周期的管理边界（doc/devices_and_switching.md §5.3）。
 //
 // 层级：ServerRuntime --> CaptureManager --> AudioCapture --> WASAPI
 //
@@ -13,7 +13,7 @@
 // AudioCapture 不提供 switch_device 之类的策略 API；restart 事务全部在
 // CaptureManager 内编排为 stop -> start 序列。
 //
-// restart 事务链（capture_switching_design.md §5）：
+// restart 事务链（doc/devices_and_switching.md §5.3）：
 //   Switching -> 捕获 previous_active_device -> stop 旧流（同步 join 音频
 //   线程，AudioCapture::stop 契约保证返回后旧回调不再访问 packetizer）
 //   -> 依次尝试去重候选 [target, previous, system_default]
@@ -123,7 +123,7 @@ public:
     //   2. 仅跟随系统时查询该 source 方向的系统默认设备，与当前实际设备不同
     //      则 restart 跟随（与错误驱动共享重试预算）。钉住意图不查询也不跟随。
     // capture **没有**自动切回：钉住丢失是 Fatal，不存在"降级后等设备回来"的
-    // 中间态（playback_switching_design.md §16.1）。
+    // 中间态（doc/devices_and_switching.md §5.3）。
     //
     // 返回值：本次调用是否执行了切换事务（switch_to / restart_on_error）。
     // true = 已执行（结果看 state()/last_switch_result()，可能成功也可能

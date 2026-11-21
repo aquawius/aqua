@@ -1,5 +1,5 @@
-// Android 最小设备管理器实现。设计决议：aaudio_backend_design.md §3.2；
-// 播放设备路由扩展：playback_switching_design.md §8。
+// Android 最小设备管理器实现。设计决议：doc/android.md §3.4；
+// 播放设备路由扩展：doc/devices_and_switching.md §8.4。
 
 #include "audio/devices/aaudio/aaudio_device_manager.h"
 
@@ -25,7 +25,7 @@ namespace {
         return device;
     }
 
-    // "android:N" 编码（playback_switching_design.md §9）：N = Java 层
+    // "android:N" 编码（doc/devices_and_switching.md §3.1）：N = Java 层
     // AudioManager 的 int device id，JNI 侧直接编码，Kotlin 无字符串拼接。
     constexpr std::string_view kAndroidDevicePrefix = "android:";
 
@@ -92,7 +92,7 @@ std::expected<AudioDevice, AudioError> AAudioAudioDeviceManager::resolve(
         return std::unexpected(AudioError::NotSupported);
     }
     if (requested.has_value() && !requested->empty()) {
-        // 播放设备路由（playback_switching_design.md §8）：放行
+        // 播放设备路由（doc/devices_and_switching.md §8.4）：放行
         // "android:N"（Java 层 AudioManager id）；其余格式不支持。
         if (parse_android_device_id(*requested).has_value()) {
             AudioDevice device;

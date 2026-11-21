@@ -175,7 +175,7 @@ std::expected<void, AudioError> PlaybackManager::start(
         device_poller_->reset();
     }
 
-    // 路由策略（playback_switching_design.md §4）：显式 pin -> User（sticky，
+    // 路由策略（doc/devices_and_switching.md §3.2）：显式 pin -> User（sticky，
     // 设备回归自动切回）；跟随系统 -> None，除非本连接要求 prefer_current
     // （`playback_prefer_current`）——那时把首流实际落点钉成 Application 意图，
     // 后续错误驱动 restart 锚定它而不跟随新的系统默认。后端读不到实际落点
@@ -315,7 +315,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // break-before-make：stop() 同步 join 旧回调线程。
     playback_->stop();
 
-    // 候选链（playback_switching_design.md §5）：形态由 target 决定——
+    // 候选链（doc/devices_and_switching.md §5.2）：形态由 target 决定——
     //   显式 target（指定设备 / 用户选择 / Application 意图推导）：完整 fallback
     //     链 [target, previous, system_default]，按 optional<AudioDeviceId>
     //     相等去重（nullopt 与 nullopt 亦相等）。链固定三层，不做全设备遍历；

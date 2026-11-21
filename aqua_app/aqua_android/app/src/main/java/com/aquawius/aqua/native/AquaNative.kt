@@ -16,12 +16,12 @@ package com.aquawius.aqua.native
  *   advertisedUdpAddress / learnedUdpAddress 单独查询。
  * - nativeCreate 末两参数 playbackLowLatency / playbackPreferCurrent：
  *   false = NONE + SHARED / FollowSystem，true = LOW_LATENCY + SHARED / PreferCurrent。
- * - 设备路由（playback_switching_design.md §9）：
+ * - 设备路由（doc/devices_and_switching.md §3）：
  *   nativeSetPlaybackDevice(handle, int deviceId)：-1 = 跟随系统；否则由 JNI
  *   编码为 "android:N"（Kotlin 不做字符串拼接）。结果经诊断的
  *   routeMode / switchOutcome 观察。设备 id 字符串经
  *   nativeGetPlaybackDeviceIds 查询（Array(2)：[requested, stream]，空串 = 无）。
- * - 设备集合推送（playback_switching_design.md §5）：
+ * - 设备集合推送（doc/devices_and_switching.md §6.1）：
  *   nativeNotifyDevicesChanged(handle, IntArray)：当前可选输出设备 id 全集；
  *   core 内部 1s 合并去抖 + 全部路由决策（跟随 / 回退 / 自动切回），
  *   Kotlin 只转发快照，不做任何路由决策。
@@ -42,7 +42,7 @@ object AquaNative {
      *
      * minTargetSlots / stallPeakCap / stallPeakDecayMsPerSec /
      * stallThresholdPackets / underrunPenaltySlots = JB 自适应调优旋钮（与 CLI
-     * 同名项一一对应，语义见 aqua_core/doc/configuration_reference.md §5.1）。
+     * 同名项一一对应，语义见 doc/configuration.md §4）。
      * **0 = 采用 core 默认值**（zero-init 惯例，与其它数值参数一致）；因为 0 在
      * C API 上表示"默认"，所以 "把机制关掉" 的极值（stallPeakCap=0 关峰值项、
      * stallThreshold=0 回裸 RFC 3550、underrunPenalty=0 关反馈闭环）只在 CLI
@@ -145,7 +145,7 @@ object AquaNative {
     /** 库版本字符串（aqua_version()，全局，无需句柄）；JNI OOM 时可能为 null。 */
     external fun nativeGetVersion(): String?
 
-    // ---- 播放设备切换（playback_switching_design.md §9）----
+    // ---- 播放设备切换（doc/devices_and_switching.md §5.4）----
     /** 显式切换播放设备：deviceId = -1 跟随系统（FollowSystem）；否则编码为
      *  "android:N"（PreferredDevice）。同步执行完整候选链（target -> previous
      *  -> system_default），返回 0 = 事务完成（含降级成功，细节看诊断）。 */

@@ -141,7 +141,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
         return std::unexpected(ControlClientError::MalformedReply);
     }
     if (ack.status != StatusCode::Ok) {
-        // 拒绝是结构化的（architecture §5.3）：原因枚举 + 人类可读说明 + 服务端实际
+        // 拒绝是结构化的（doc/network.md §4.2）：原因枚举 + 人类可读说明 + 服务端实际
         // 能提供什么。三者都打出来，用户才知道该换成什么参数重试。
         std::string context = ack.detail;
         if (ack.reject_reason != 0) {

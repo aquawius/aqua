@@ -111,7 +111,7 @@ TEST(ServerCliContractTest, CodecOptionIsParsedAndValidated)
 
 TEST(ServerCliContractTest, OpusOnlyOpensTheProductPacketDurations)
 {
-    // 产品档位 = 2.5/5/10/20 ms（architecture.md §6.4）。40/60 ms 是编码器能力，
+    // 产品档位 = 2.5/5/10/20 ms（doc/configuration.md §1.2）。40/60 ms 是编码器能力，
     // 但不在产品选项里：必须在解析期拒绝，而不是启动后才在协商里失败。
     for (const char* ms : { "2.5", "5", "10", "20" }) {
         const auto ok = run_server_cli({ "--codec", "opus", "--packet-duration-ms", ms });

@@ -1,7 +1,7 @@
 #ifndef AQUA_AUDIO_PLAYBACK_PLAYBACK_MANAGER_H
 #define AQUA_AUDIO_PLAYBACK_PLAYBACK_MANAGER_H
 
-// PlaybackManager：播放生命周期的管理边界（doc/playback_switching_design.md）。
+// PlaybackManager：播放生命周期的管理边界（doc/devices_and_switching.md §5.4）。
 //
 // 层级：ClientRuntime --> PlaybackManager --> AudioPlayback --> AAudio/WASAPI
 //
@@ -21,7 +21,7 @@
 // server 采集侧的 Fatal 相反——这个差别由 RouteLossAction 表达，不再靠
 // 两个同名不同义的 RouteMode 枚举隐含。
 //
-// restart 事务链（playback_switching_design.md §5）：
+// restart 事务链（doc/devices_and_switching.md §5.2）：
 //   Switching -> 捕获 previous_active_device（stream_info 回读）-> stop 旧流
 //   （同步 join 回调线程，AudioPlayback::stop 契约保证返回后旧回调不再访问
 //   播放窗口）-> 依次尝试去重候选 [target, previous, system_default]
@@ -102,7 +102,7 @@ public:
         AudioPlaybackCallback callback,
         AudioPlaybackEventCallback event_callback = { }) noexcept;
 
-    // 连接起步路由覆盖（playback_switching_design.md §4）："自动切换播放
+    // 连接起步路由覆盖（doc/devices_and_switching.md §3.3）："自动切换播放
     // 设备"关的会话，首流成功后把实际设备（stream_info 回读）钉进
     // active_config，错误驱动 restart 锚定该设备而不跟随新的系统默认。
     // 必须在 start() 前调用，只影响下一次 start()。
@@ -258,7 +258,7 @@ public:
     // 设备错误标志，避免与错误驱动恢复双重 restart）。
     [[nodiscard]] bool tick() noexcept;
 
-    // 设备集合变化事件（playback_switching_design.md §5）。两个调用源，
+    // 设备集合变化事件（doc/devices_and_switching.md §6.1）。两个调用源，
     // 决策逻辑同一份：
     //   - 推送：Android 由 Kotlin AudioManager 回调经 C API 转发（设备发现留在
     //     Kotlin，core 不建注册表，只消费事件快照）；

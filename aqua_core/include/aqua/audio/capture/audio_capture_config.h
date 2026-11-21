@@ -42,7 +42,7 @@ struct AudioCaptureConfig {
     //   - OUTPUT_LOOPBACK（server 默认）：只能停在引擎默认周期 —— `InitializeSharedAudioStream`
     //     只接受 AUDCLNT_STREAMFLAGS_EVENTCALLBACK，带 LOOPBACK 返回
     //     AUDCLNT_E_INVALID_STREAM_FLAG（实机实测），而 loopback 必须要它。
-    // 实测数值与 API 行为见 `doc/modules/capture.md` 的「设备缓冲（引擎周期）停在哪里」。
+    // 实测数值与 API 行为见 `doc/server_audio_path.md` §2.2 的引擎周期与端点缓冲。
     std::uint32_t frames_per_buffer = 0;
 };
 

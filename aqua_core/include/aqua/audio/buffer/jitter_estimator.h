@@ -3,7 +3,7 @@
 
 // 纯网络观测量（只观察，不驱动播放）。
 //
-// 职责边界（见 architecture.md §8）：
+// 职责边界（见 doc/client_playback.md §4）：
 //   JitterEstimator = 只负责观察网络（arrival statistics、尾部、stall 峰值）
 //   PlayoutPolicy   = 用这些观测量计算 target（5s 慢评估）
 //   PacketStore / PlayoutController = 负责存储、掩盖、速率与重锚

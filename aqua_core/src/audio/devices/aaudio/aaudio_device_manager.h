@@ -1,14 +1,14 @@
 #ifndef AQUA_AUDIO_DEVICES_AAUDIO_AAUDIO_DEVICE_MANAGER_H
 #define AQUA_AUDIO_DEVICES_AAUDIO_AAUDIO_DEVICE_MANAGER_H
 
-// Android 最小设备管理器。设计决议：aqua_core/doc/aaudio_backend_design.md §3；
-// 播放设备路由扩展：playback_switching_design.md §8。
+// Android 最小设备管理器。设计决议：doc/android.md §3.4；
+// 播放设备路由扩展：doc/devices_and_switching.md §8.4。
 //
 // Android 音频路由由 AudioPolicy 集中决策，AAudio 无设备枚举 API；
 // 本实现提供「系统默认输出」合成条目，并放行 "android:N" 格式的显式
 // 播放设备（N = Java 层 AudioManager 的 int device id，由 JNI 编码，
 // playback backend 映射为 AAudioStreamBuilder_setDeviceId）。
-// 设备切换 = PlaybackManager restart 事务（playback_switching_design.md）。
+// 设备切换 = PlaybackManager restart 事务（doc/devices_and_switching.md §5.4）。
 //
 // capture 侧（后续阶段）：INPUT 方向同样跟随系统默认输入（麦克风）；
 // default_format(INPUT) 待 capture backend 实现时按实际回读格式补充

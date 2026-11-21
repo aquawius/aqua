@@ -37,7 +37,7 @@ namespace {
 
     [[nodiscard]] bool is_opus_frame_duration(std::uint32_t packet_us) noexcept
     {
-        // 产品档位（architecture.md §6.4）：2.5/5/10/20 ms。40/60 ms 是 codec 能力，
+        // 产品档位（doc/configuration.md §1.2）：2.5/5/10/20 ms。40/60 ms 是 codec 能力，
         // 但不在产品可选项里——协商层必须拒绝，否则服务端会提供一条自己已声明
         // 不支持的流。
         switch (packet_us) {
@@ -95,7 +95,7 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
             return out;
         }
         // 编码器原生输入只有 s16 / f32；其他位深在编码器内部就是一次隐式转换，
-        // 而 architecture.md §1 禁止任何隐式转换。
+        // 而 doc/decisions.md §10 禁止任何隐式转换。
         if (key.encoding != audio::AudioEncoding::PCM_S16LE
             && key.encoding != audio::AudioEncoding::PCM_F32LE) {
             out.reject = StreamReject::CodecUnsupported;

@@ -2,7 +2,7 @@
 #define AQUA_RUNTIME_PACKET_GEOMETRY_H
 
 // 会话帧几何的**唯一决策规则**：显式 F > 显式打包时长 > codec 产品默认
-// （architecture.md §7：PCM 2 ms / Opus 5 ms）。
+// （doc/configuration.md §1.2：PCM 2 ms / Opus 5 ms）。
 //
 // 从 ServerRuntime 的匿名函数提取出来，是为了让"默认值、产品档位、帧上限、
 // 包时长下限"这几条对外承诺可以被单测直接钉住——它们不依赖设备，也不该只在
@@ -41,7 +41,7 @@ struct PacketGeometry {
         return { 0, PacketGeometry::Error::InvalidFormat };
     }
     if (codec == audio::MediaCodecKind::Opus) {
-        // Opus 的 F 只由产品档位决定（§6.4），与 MTU/帧字节上限无关。
+        // Opus 的 F 只由产品档位决定（doc/configuration.md §1.2），与 MTU/帧字节上限无关。
         std::uint32_t frames = requested_frames;
         if (requested_ms > 0.0) {
             frames = audio::frame_count_for_duration(format, requested_ms);

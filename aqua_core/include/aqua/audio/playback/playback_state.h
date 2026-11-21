@@ -1,7 +1,7 @@
 #ifndef AQUA_AUDIO_PLAYBACK_PLAYBACK_STATE_H
 #define AQUA_AUDIO_PLAYBACK_PLAYBACK_STATE_H
 
-// PlaybackState：本地播放生命周期的平行状态维度（见 doc/playback_switching_design.md §3）。
+// PlaybackState：本地播放生命周期的平行状态维度（见 doc/devices_and_switching.md §5.5）。
 //
 // RuntimeState 语义收窄为“网络会话生命”；PlaybackState 描述 ClientRuntime 内
 // playback 流的管理状态，两者独立观测：
@@ -11,7 +11,7 @@
 //     supervision 观察到后将 stop 整个 runtime（≤500ms）
 //
 // Fatal 不是普通 playback 失败，而是 restart 事务 fallback 链耗尽的终态
-// （playback_switching_design.md §3.2）。
+// （doc/devices_and_switching.md §5.5）。
 
 #include <cstdint>
 

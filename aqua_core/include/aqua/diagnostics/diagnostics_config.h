@@ -1,11 +1,11 @@
 #ifndef AQUA_DIAGNOSTICS_DIAGNOSTICS_CONFIG_H
 #define AQUA_DIAGNOSTICS_DIAGNOSTICS_CONFIG_H
 
-// 诊断层的节奏常量（唯一一处；数值口径见 configuration_reference.md）。
+// 诊断层的节奏常量（唯一一处；数值口径见 doc/configuration.md §5）。
 //
 // 本文件只放"多久采一次/打一次"这类节奏，不放字段语义（字段契约在
 // client_diagnostics_snapshot.h / server_diagnostics_snapshot.h，读法在
-// doc/diagnostics.md，日志点位在 doc/modules/observability.md）。
+// doc/diagnostics.md，日志点位见 §8）。
 //
 // 为什么单独成文件而不是留在 runtime_config.h：诊断是独立关注点，它的节奏
 // 被 CLI 的两个 main 使用，与 runtime 的生命周期无关；混在 runtime_config.h

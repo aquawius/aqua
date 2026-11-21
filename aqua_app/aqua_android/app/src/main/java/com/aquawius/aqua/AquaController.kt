@@ -37,7 +37,7 @@ class AquaController(
     initialClientName: String = "aqua_android",
     initialUdpForcePort: String = "",   // 空 = 0 = server 通告值
     initialLogLevel: Int = -1,          // -1 = 默认（Info）
-    // ---- JB 自适应调优（高级页；0 = core 默认值，含义见 configuration_reference.md §5.1）----
+    // ---- JB 自适应调优（高级页；0 = core 默认值，含义见 doc/configuration.md §4）----
     initialMinTargetSlots: Int = 0,
     initialStallPeakCapSlots: Double = 0.0,
     initialStallPeakDecayMsPerSec: Double = 0.0,
@@ -206,7 +206,7 @@ class AquaController(
     var connectResult by mutableStateOf<AquaConnectResult?>(null)
         private set
 
-    // ---- 播放设备路由（playback_switching_design.md §9 + §5）----
+    // ---- 播放设备路由（doc/devices_and_switching.md §3 + §5）----
     // 设备事件只做转发：快照经 nativeNotifyDevicesChanged 推给 core，
     // 跟随 / 回退 / 自动切回的全部决策在 core 完成（Kotlin 无路由策略）。
     /** 可选输出设备列表（AudioDeviceMonitor 推送；弹层数据源）。 */
@@ -502,7 +502,7 @@ class AquaController(
         }
     }
 
-    // ---- 播放设备路由（playback_switching_design.md §9 + §5）----
+    // ---- 播放设备路由（doc/devices_and_switching.md §3 + §5）----
 
     /** 最近一次全集快照 id（未过滤；core 存在性判断用）。主线程写，
      *  lifecycleExecutor 读；连接成功后重推一次作新会话基线（监视器是进程级，

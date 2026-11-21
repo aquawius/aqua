@@ -1,4 +1,4 @@
-// AAudio 回放后端实现。设计决议：aqua_core/doc/aaudio_backend_design.md。
+// AAudio 回放后端实现。设计决议：doc/android.md §3。
 
 #include "audio/playback/aaudio/aaudio_audio_playback.h"
 
@@ -22,7 +22,7 @@
 // RT（AAudio data callback）诊断日志开关：默认关闭。data callback 运行在
 // AAudio 的实时线程上，spdlog 内部有锁，同步调用会破坏实时契约；仅离线排查
 // 时临时置 1。不覆盖 on_error_callback：按 AAudio 语义它由独立的错误回调
-// 线程投递（见 playback.md / audio_playback.h），非 RT 渲染线程。
+// 线程投递（见 doc/android.md §3.3 / audio_playback.h），非 RT 渲染线程。
 #ifndef AQUA_CLIENT_RT_DEBUG_LOG
 #define AQUA_CLIENT_RT_DEBUG_LOG 0
 #endif
@@ -131,7 +131,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     pending_error_.store(AudioError::None, std::memory_order_release);
     fatal_reported_.store(false, std::memory_order_release);
 
-    // 播放设备路由（playback_switching_design.md §8）：Application 权威下把
+    // 播放设备路由（doc/devices_and_switching.md §8.4）：Application 权威下把
     // "android:N" 编码的显式设备映射为 setDeviceId；System 权威**不设**——
     // 这正是让系统输出切换器保有路由权的原因（设计决议 §3.1）。
     //
@@ -210,7 +210,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     if (result == AAUDIO_ERROR_UNAVAILABLE && config.low_latency) {
         // ---- 低延迟降级重试（只此一次）----
         // AAUDIO_ERROR_UNAVAILABLE 的语义含混（设备不可用 vs 请求的配置不可用，见
-        // known_issue.md §3）。老设备 / 被裁剪的音频栈可能拒绝低延迟配置，此时用普通
+        // doc/known_issues.md §7）。老设备 / 被裁剪的音频栈可能拒绝低延迟配置，此时用普通
         // 性能模式重开一次仍能出流 —— 比直接判死划算。降级后 getPerformanceMode() 会
         // 回读为 none，诊断页的「性能模式」与启动日志都会如实显示，不需要额外上报通道。
         //
@@ -359,7 +359,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     const auto frames_per_burst = AAudioStream_getFramesPerBurst(raw_stream);
     const auto capacity = AAudioStream_getBufferCapacityInFrames(raw_stream);
     const auto buffer_size = AAudioStream_getBufferSizeInFrames(raw_stream);
-    // 实际输出设备回读（playback_switching_design.md §8）：UNSPECIFIED 时
+    // 实际输出设备回读（doc/devices_and_switching.md §8.4）：UNSPECIFIED 时
     // 留空（未知）；restart 事务的 previous_active_device 由此捕获。
     const auto actual_device_id = AAudioStream_getDeviceId(raw_stream);
     if (actual_device_id != AAUDIO_UNSPECIFIED) {

@@ -142,7 +142,7 @@ struct AudioStreamInfo {
     std::uint64_t endpoint_latency_ns = 0; // 端点自报的输出延迟（0 = 未上报）
     std::uint64_t clock_position_ticks = 0; // 设备播放位置（**设备时钟计数**，每 16 拍取一次）
     std::uint64_t clock_frequency_hz = 0; // 设备时钟频率（算漂移 ∝ 位置/时间 的分母）
-    // 实际输出设备的回读（playback_switching_design.md §8；空 = 未知/未上报）。
+    // 实际输出设备的回读（doc/devices_and_switching.md §8；空 = 未知/未上报）。
     // restart 事务的 previous_active_device 由此捕获。
     AudioDeviceId device_id;
 };

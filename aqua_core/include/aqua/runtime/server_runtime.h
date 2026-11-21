@@ -39,7 +39,7 @@ namespace aqua::runtime {
 
 // 音频格式在构造时一次性解析（config.format 优先，否则用后端默认格式），
 // 会话内不可变（Format immutable）。采集设备运行期可切换：设备故障/默认
-// 设备变化由 CaptureManager 按候选链重建采集端点（capture_switching_design.md），
+// 设备变化由 CaptureManager 按候选链重建采集端点（doc/devices_and_switching.md §5.3），
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
     // nullopt = use capture backend shared-mode default format.
@@ -163,7 +163,7 @@ public:
         return capture_manager_ != nullptr && capture_manager_->is_running();
     }
 
-    // capture 切换决策的执行结果（capture_switching_design.md §6 决策表）。
+    // capture 切换决策的执行结果（doc/devices_and_switching.md §5.3 决策表）。
     enum class CaptureServiceAction : std::uint8_t {
         None, // 无事发生（无待处理错误、默认设备未变化）
         Restarted, // 执行了 restart 事务且成功（Running）
@@ -210,7 +210,7 @@ private:
     ServerRuntimeConfig config_;
     asio::io_context& ioc_;
     std::unique_ptr<audio::AudioDeviceManager> device_mgr_;
-    // capture 生命周期管理边界（capture_switching_design.md §3）：设备故障 /
+    // capture 生命周期管理边界（doc/devices_and_switching.md §5.3）：设备故障 /
     // 默认设备变化时按候选链重建采集端点，会话与时间线不受影响。
     // start() 内创建（晚于 device_mgr_）；stop_locked 停止。
     std::unique_ptr<audio::CaptureManager> capture_manager_;
@@ -276,7 +276,7 @@ private:
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
     std::atomic<audio::AudioError> last_audio_error_ { audio::AudioError::None };
-    // capture 设备错误待处理标志（capture_switching_design.md §6 路径 1）：
+    // capture 设备错误待处理标志（doc/devices_and_switching.md §5.3 路径 1）：
     // on_capture_event（backend event 线程）只置位，restart 事务由
     // service_capture_switching（CLI 专用 control 线程）执行——stop/join/start
     // 不得在回调线程执行。

@@ -85,7 +85,7 @@ int main(int argc, char** argv)
         // 先刷新一次，保证同一行内各模块块来自同一份近似读值。每个模块由 ServerSnapshotView
         // 渲染成一段紧凑块（audio{...} capture{...} pktz{...} ring{...} dsp{...} net{...}
         // sess{...}）；模块内速率以 T/D/R 缩写（total / 距上次快照增量 / 每秒速率），详见
-        // aqua_core/doc/diagnostics.md。tick 于 SnapshotLine 求值在专用 diag 线程上顺序执行（不得占用
+        // doc/diagnostics.md §3。tick 于 SnapshotLine 求值在专用 diag 线程上顺序执行（不得占用
         // 网络 ioc，见下方 diag_thread 注释），快照内只有该线程一个读写者。
         auto snapshot = std::make_shared<aqua::diagnostics::ServerDiagnosticsSnapshot>(
             server->take_diagnostics_snapshot());
@@ -162,7 +162,7 @@ int main(int argc, char** argv)
                     ioc.stop();
                     return;
                 }
-                // capture 切换决策（capture_switching_design.md §6：决策者 = CLI
+                // capture 切换决策（doc/devices_and_switching.md §6：决策者 = CLI
                 // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
                 // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
                 // 是唯一新增终止条件——无 capture 的会话无意义。

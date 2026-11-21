@@ -188,7 +188,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::Error;
         }
         if (config.codec == audio::MediaCodecKind::Opus) {
-            // 产品档位（architecture.md §6.4）：40/60 ms 编码器支持，但产品不开放。
+            // 产品档位（doc/configuration.md §1.2）：40/60 ms 编码器支持，但产品不开放。
             const auto is_product_ms = [](double ms) {
                 return ms == 2.5 || ms == 5.0 || ms == 10.0 || ms == 20.0;
             };

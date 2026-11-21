@@ -267,7 +267,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
         }
     }
 
-    // 候选链（capture_switching_design.md §5）：候选保持“未解析”形态，
+    // 候选链（doc/devices_and_switching.md §5.3）：候选保持“未解析”形态，
     // 每次尝试由 start_stream 按当前 source 方向（input->INPUT /
     // loopback->OUTPUT）重新 resolve——nullopt 永远指向尝试那一刻的
     // 系统默认，跟随语义不因事务中途的默认变化而失效。禁止提前解析

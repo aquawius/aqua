@@ -10,7 +10,7 @@
 // 非 C++ 的未来接入者若要走 C 边界，需另行补充设备枚举、server 侧与事件推送
 // 等整套 C API（本 API 只有 client 播放侧），不得把本头当通用接入层。
 //
-// 设计约束（见 aqua_core/doc/android_roadmap.md 第4节）：
+// 设计约束（见 doc/android.md §4）：
 //   - 只暴露 opaque handle 与纯 C 类型，不泄漏 C++ STL 类型；
 //   - 业务全部由 aqua::runtime::ClientRuntime 实现，本 API 是薄 wrapper，
 //     不是第二个 runtime；
@@ -69,7 +69,7 @@ enum aqua_runtime_state {
 };
 
 // aqua::audio::PlaybackState（本地播放生命的平行状态维度，
-// playback_switching_design.md §3；Fatal = restart fallback 链耗尽终态）
+// 见 doc/devices_and_switching.md §5.5；Fatal = restart fallback 链耗尽终态）
 enum aqua_playback_state {
     AQUA_PLAYBACK_INACTIVE = 0,
     AQUA_PLAYBACK_STARTING = 1,
@@ -78,7 +78,7 @@ enum aqua_playback_state {
     AQUA_PLAYBACK_FATAL = 4,
 };
 
-// aqua::audio::RouteIntentOwner（playback_switching_design.md §4 / §16.1）。
+// aqua::audio::RouteIntentOwner（doc/devices_and_switching.md §3.2）。
 // 底层取值与该 C++ 枚举按构造一致，由 aqua_capi.cpp 的
 // AQUA_CAPI_ASSERT_ENUM_MIRROR static assert 锁定。
 enum aqua_route_mode {
@@ -87,7 +87,7 @@ enum aqua_route_mode {
     AQUA_ROUTE_PREFERRED_DEVICE = 2,
 };
 
-// aqua::audio::SwitchOutcome（playback_switching_design.md §9）
+// aqua::audio::SwitchOutcome（doc/devices_and_switching.md §5.2）
 enum aqua_switch_outcome {
     AQUA_SWITCH_NONE = 0, // 尚未发生切换事务
     AQUA_SWITCH_SWITCHED = 1, // 目标一次成功
@@ -148,7 +148,7 @@ typedef struct {
     // Android/AAudio 播放低延迟模式：0 = NONE + SHARED，非 0 = LOW_LATENCY + SHARED。
     // 不启用 Exclusive。其它平台忽略。
     int32_t playback_low_latency;
-    // 播放路由起步（playback_switching_design.md §4）：0 = FollowSystem
+    // 播放路由起步（doc/devices_and_switching.md §3.3）：0 = FollowSystem
     // （0 = 跟随系统默认），非 0 = PreferCurrent（钉住首流
     // 实际设备，不跟随新的系统默认）。路由是连接属性，不持久化。
     int32_t playback_prefer_current;
@@ -181,11 +181,11 @@ typedef struct {
     //
     // 注意 0 本身的**极值语义**（关闭 stall 峰值项 / 峰值永久保持 / 关闭 stall
     // 检测）只在 CLI 上提供：那是实验入口，产品路径不该因为"字段没填"而静默关掉
-    // 一层保护机制。语义详见 configuration_reference.md。
+    // 一层保护机制。语义详见 doc/configuration.md §8。
     double jb_stall_peak_cap_slots;
     double jb_stall_peak_decay_ms_per_sec;
     double jb_stall_threshold_packets;
-    // 已无实现：播放策略没有"欠载反馈项"（architecture §8.3 不引入第三套控制律）。
+    // 已无实现：播放策略没有"欠载反馈项"（doc/client_playback.md §7 不引入第三套控制律）。
     // 字段保留仅为 ABI 兼容，C API 不再读取；Android 收敛时随结构体版本一起删除。
     double jb_underrun_penalty_slots;
 } aqua_client_config_t;
@@ -415,7 +415,7 @@ typedef struct {
     // 独立通道上报（epoch 变化检测 + 恢复清零语义）。
     int32_t playback_running;
     int32_t playback_state; // AQUA_PLAYBACK_*
-    // 播放路由与切换事务（playback_switching_design.md §9）
+    // 播放路由与切换事务（doc/devices_and_switching.md §5.4）
     int32_t route_mode; // AQUA_ROUTE_*
     int32_t switch_outcome; // AQUA_SWITCH_*
     int32_t switch_error; // AQUA_AUDIO_*（切换链上最后失败原因）
@@ -502,7 +502,7 @@ typedef struct {
 //   3. Kotlin 侧用 [0] 校验，字段数不足时按已读部分截断（新 core + 旧 UI 不崩）；
 //   4. 加字段只改本组四处：C 头、capi 搬运、JNI 写入、Kotlin 本组解码。
 //
-// 延迟账本的语义见 doc/diagnostics.md §5.5：各段之和 + 未归因 = 总延迟。
+// 延迟账本的语义见 doc/diagnostics.md §5：各段之和 + 未归因 = 总延迟。
 // ---------------------------------------------------------------------
 #define AQUA_LEDGER_FIELD_COUNT 7
 
@@ -905,7 +905,7 @@ int aqua_client_get_state_diag(const aqua_client_t* client, aqua_client_state_t*
 // out 为 NULL 或 handle 非法返回 AQUA_ERR_INVALID_ARGUMENT。
 int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* out);
 
-// ---- 播放设备切换（playback_switching_design.md §9）----
+// ---- 播放设备切换（doc/devices_and_switching.md §5.4）----
 
 // 显式切换播放设备（用户选择）。device_id == NULL 表示跟随系统
 // （FollowSystem）；否则为后端格式 id（Android = "android:N"，由 JNI 编码，
@@ -916,7 +916,7 @@ int aqua_client_get_ledger(const aqua_client_t* client, aqua_client_ledger_t* ou
 // AQUA_ERR_INVALID_ARGUMENT = 参数非法；AQUA_ERR_SWITCH_FAILED = 链耗尽等终态拒绝。
 int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id);
 
-// 播放设备集合变化推送（playback_switching_design.md §5，平台推送模型）：
+// 播放设备集合变化推送（doc/devices_and_switching.md §6.1，平台推送模型）：
 // present_ids = 当前可选输出设备 id 全集（后端词汇：Android = "android:N"，
 // 由 JNI 编码；WASAPI = endpoint id），count = 元素数（0 / NULL = 空集）。
 // core 内部做 1s 合并去抖（最新快照胜出），随后按路由模式完成全部决策

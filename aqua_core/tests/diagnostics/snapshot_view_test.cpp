@@ -3,7 +3,7 @@
 // 且每个块以预期的领先键开头。这等价于 server_main / client_main 里注册给
 // SnapshotLine 的 lambda 所产出的内容（外层 module{...} 由 SnapshotLine 加）。
 //
-// 读法见 aqua_core/doc/diagnostics.md。
+// 读法见 doc/diagnostics.md §1。
 
 #include "aqua/audio/capture/audio_capture_config.h"
 #include "aqua/diagnostics/snapshot_view.h"

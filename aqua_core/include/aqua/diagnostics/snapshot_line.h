@@ -16,7 +16,7 @@
 // ServerDiagnosticsSnapshot 这两份快照契约，**不经过本类**：快照是
 // 无时间状态的 POD，速率在 App 侧由 `AquaRates.kt` 自己差分。
 //
-// 读法见 aqua_core/doc/diagnostics.md。
+// 读法见 doc/diagnostics.md §1。
 
 #include <functional>
 #include <string>

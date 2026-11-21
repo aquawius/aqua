@@ -25,7 +25,7 @@ namespace aqua::net {
 // 有效地址族。
 // Unknown 有两个真实用途，都不是占位：
 //   1. **会话已由 Connect 创建、但首个 UDP heartbeat 还没到**——此时族尚未被观测到
-//      （族只能由"收到包的那个 socket"确定，见 doc/network_design.md §4.1）。
+//      （族只能由"收到包的那个 socket"确定，见 doc/network.md §7.3）。
 //   2. 运算结果无法判定。
 // Unknown 永远不参与路由：它不是任何 socket 的族，FamilySet::contains() 恒为 false。
 enum class IpFamily : std::uint8_t {

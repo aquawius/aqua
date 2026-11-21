@@ -138,7 +138,7 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsNonLiteralAndZeroPort)
 TEST(ClientRuntimeConfigTest, EndpointValidatorRequiresZoneForLinkLocalRpcIp)
 {
     // link-local 缺 zone 时连控制面都发不出去（内核对无 scope 的 link-local 一律 EINVAL），
-    // 更没有 zone 可以借给数据面。这条兑现 modules/address.md 的"两端都缺 zone 就报明确错误"，
+    // 更没有 zone 可以借给数据面。这条兑现 doc/network.md §1 的"两端都缺 zone 就报明确错误"，
     // 且与 ServerRuntime 数据面 bind 侧的校验对称。
     auto missing = make_valid_config();
     missing.rpc_ip = "fe80::1";

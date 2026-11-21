@@ -133,7 +133,7 @@ struct AudioFormat {
 };
 
 // 由打包时长的帧数（向下取整）：F = floor(sample_rate × duration_ms / 1000)。
-// 帧长本身不是配置项，它是打包时长的派生值（architecture.md §7）。
+// 帧长本身不是配置项，它是打包时长的派生值（doc/configuration.md §1.2）。
 // format 非法、duration_ms <= 0 或不足一帧（或溢出）→ 0。
 [[nodiscard]] constexpr std::uint32_t frame_count_for_duration(const AudioFormat& format,
     double max_duration_ms) noexcept

@@ -161,7 +161,7 @@ data class AquaConnectResult(
  * "往右拖反而更低延迟 / 更弱保护"的自相矛盾档位（实测 LAN/50ms/公网三档曾违反此约束，
  * 2026-09-16 又修了「Wi-Fi 拥挤」与「公网」取值全同）。
  * 另有一条硬约束：**下限 ≤ 2/3 × 容量**——否则下限会被结构上限悄悄夹住、拖了不生效
- * （见 configuration_reference.md §6 的「最低水位 ↔ 缓冲容量」双向绑定）。
+ * （见 doc/configuration.md §4.1 的「容量 × 2/3 结构上限」）。
  *
  * **为什么每个档位都把 stall 两项写死**（2026-10）：core 的
  * `JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS` / `JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC`
@@ -174,11 +174,11 @@ data class AquaConnectResult(
  * 弱网 / 200ms）用 5ms/s、恶劣档 3ms/s：**空口拥塞是瞬时的**（重传、AP 排队，一次几十毫秒），
  * 不该换来几分钟的高水位；公网 / VPN / 蜂窝的断流**稀疏但反复**，值得跨 stall 记住。
  * 未写出的字段按 0 = 跟随 core 处理。⚠️ **容量也是五条单调轴之一**，所以严格按
- * configuration_reference.md §6 的规矩它也该显式固化；目前 LAN / Wi-Fi 三档是靠
+ * doc/configuration.md §4.1 的规矩它也该显式固化；目前 LAN / Wi-Fi 三档是靠
  * "core 默认容量 30 恰好夹在 ULTRA_LOW 的 16 与 WAN 的 60 之间"这个巧合维持单调的。
  * core 一旦把 `JB_DEFAULT_CAPACITY_SLOTS` 上调过 60，这四档的有效容量会集体漂移并
  * 反超 WAN 档 —— 要让阶梯对 core 免疫，就把这四档的容量也写死 30
- * （`known_issue.md` §32 记的正是"阶梯没有机器守护"）。改档位后请重新校验五条轴单调。
+ * （`doc/known_issues.md` §7 记的正是"阶梯没有机器守护"）。改档位后请重新校验五条轴单调。
  *
  * 注意 **cap 不追随 core 默认值**：LAN / WIFI 的 8 / 10 低于 core 现在的 12 是刻意的
  * （阶梯上要给右侧档位留出空间）。不要把 WIFI 的 10 改成 12 —— 那会与「Wi-Fi 稳定优先」
@@ -349,7 +349,7 @@ class AquaClient(
     val initialPlaybackDeviceId: Int = -1, // 起步目标设备（首流初始化前选定）：-1 = 未指定
     // ---- JB 自适应调优（高级页；与 CLI --jb-* 同名项对齐）----
     // 全部沿用 C API 的 zero-init 惯例：**0.0 / 0 = 采用 core 默认值**。
-    // 参数含义与调整方向见 aqua_core/doc/configuration_reference.md §5.1。
+    // 参数含义与调整方向见 doc/configuration.md §4。
     val minTargetSlots: Int = 0, // target 硬下限（默认 3 槽）；只能抬高，几何地板无条件托底
     val stallPeakCapSlots: Double = 0.0, // stall 峰值项上限（默认 12.0 槽 = 44ms）
     val stallPeakDecayMsPerSec: Double = 0.0, // stall 峰值衰减（默认 5.0 ms/s）；越小记得越久

@@ -2,8 +2,8 @@
 #define AQUA_AUDIO_AUDIO_SWITCH_RESULT_H
 
 // 切换结果共享类型：playback（PlaybackManager）与 capture（CaptureManager）
-// 两侧的 restart 事务使用同一份结果词汇（playback_switching_design.md §9 /
-// capture_switching_design.md §5）。两侧设计文档独立成文，但结果类型共享，
+// 两侧的 restart 事务使用同一份结果词汇（doc/devices_and_switching.md §5.2 /
+// §5.3）。两侧切换语义独立成文，但结果类型共享，
 // 避免同名枚举在两个头文件中重复定义造成 ODR 冲突。
 
 #include "aqua/audio/audio_error.h"

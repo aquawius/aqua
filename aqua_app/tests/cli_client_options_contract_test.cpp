@@ -181,7 +181,7 @@ TEST(CliClientOptionsContractTest, StallCapKeepsTheSlotOverrideAndTheDefaultMark
 
 TEST(CliClientOptionsContractTest, RemovedUnderrunPenaltyIsNoLongerAnOption)
 {
-    // 播放策略没有欠载反馈项（architecture §8.3）；旋钮必须彻底消失，
+    // 播放策略没有欠载反馈项（doc/client_playback.md §7）；旋钮必须彻底消失，
     // 而不是被静默忽略——否则用户会以为它在生效。
     expect_error(run_with_defaults({ "--jb-underrun-penalty", "1" }), "jb-underrun-penalty");
 }

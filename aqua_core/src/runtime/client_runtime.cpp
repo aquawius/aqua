@@ -22,7 +22,7 @@
 // 决策与判定日志会同步打 spdlog；仅开发期使用。
 // 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调与播放窗口
 // pull() 的日志归 AQUA_CLIENT_RT_DEBUG_LOG。点位全表见
-// aqua_core/doc/modules/observability.md。
+// doc/diagnostics.md §8。
 #ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
 #define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
 #endif
@@ -175,7 +175,7 @@ std::optional<std::string> validate_client_endpoint(const ClientRuntimeConfig& c
     }
     // link-local 必须带 zone：缺了它连控制面都拨不通（内核对无 scope 的 link-local 一律 EINVAL），
     // 更没有 zone 可以借给数据面。这条与 ServerRuntime 的数据面 bind 校验对称，
-    // 也兑现 modules/address.md 的"两端都缺 zone 就报明确错误"。
+    // 也兑现 doc/network.md §1 的"两端都缺 zone 就报明确错误"。
     if (const auto scoped = ::aqua::net::apply_link_local_scope(config.rpc_ip, config.rpc_ip);
         scoped.error.has_value()) {
         return scoped.error;
@@ -711,7 +711,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
     // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
     // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
-    // （architecture.md §8.2 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
+    // （doc/client_playback.md §6.4 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
     rate_control_enabled_ = config_.jb_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);

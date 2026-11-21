@@ -7,7 +7,7 @@ package com.aquawius.aqua.native
  *  - 新 core + 旧 UI：UI 读到 `raw.size` 与 `raw[0]` 不一致时按已读部分截断，不崩；
  *  - 加字段只改本文件（与本组的 C 头 / JNI 写入），**不会移动**扁平数组里其它模块的下标。
  *
- * 语义见 `doc/diagnostics.md §5.5`：各段之和 + 未归因 = 总延迟。
+ * 语义见 `doc/diagnostics.md §5`：各段之和 + 未归因 = 总延迟。
  *   total_ms       独立测量的总延迟（到达→出声）
  *   sum_ms         各段之和（只含参与求和的段）
  *   unaccounted_ms total − sum；持续偏大 = 有环节没埋点

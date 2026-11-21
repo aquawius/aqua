@@ -118,7 +118,7 @@ namespace {
     //   - v6 link-local 绑定必须带 zone id（否则内核 EINVAL，这里先给可读消息）；
     //   - advertise 为空 ⇒ 跟随 bind；bind 为通配 ⇒ 下发通配 sentinel；
     //   - advertise 非空 ⇒ 必须是本族**具体**地址（不通配）、不带 zone（INV-10）；
-    //   - advertise 的族必须与 bind 同族（禁止跨族通告，见 doc/network_design.md §4.3；
+    //   - advertise 的族必须与 bind 同族（禁止跨族通告，见 doc/network.md §7.1；
     //     配置期响亮失败）。
     [[nodiscard]] std::optional<FamilyPlane> resolve_family_plane(
         const char* bind_option, const char* advertise_option,
@@ -607,7 +607,7 @@ bool ServerRuntime::start()
             capture_format_.sample_rate, effective_format_.sample_rate,
             audio::media_codec_kind_name(config_.codec), resample_latency_ms_);
     }
-    // 采集路由来自用户配置（capture_switching_design.md §4）：device 为空 =
+    // 采集路由来自用户配置（doc/devices_and_switching.md §3.2）：device 为空 =
     // FollowSystem，有值 = PreferredDevice。构造期解析的 effective_capture_device_
     // 只用于格式探测（packetizer 几何），不再钉给运行期流——设备故障/默认变化
     // 由 CaptureManager 候选链重建端点。首流若恰遇默认设备在探测与启动之间
@@ -655,7 +655,7 @@ bool ServerRuntime::start()
     control_config.profile = profile;
     // 流表已在 dispatcher/采集启动之前构建（见上方启动顺序注释）；控制面在此接线。
     control_config.streams = &*stream_table_;
-    // 控制面不承载媒体：音频只走 UDP（architecture.md §5.1）。
+    // 控制面不承载媒体：音频只走 UDP（doc/network.md §1）。
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("ServerRuntime: control plane failed to start: {}",
@@ -909,7 +909,7 @@ void ServerRuntime::stop_locked() noexcept
         return;
     }
 
-    // 停止顺序与启动相反（architecture.md §11）：先停止接受连接与信令，再停
+    // 停止顺序与启动相反（doc/architecture.md §8.3）：先停止接受连接与信令，再停
     // 发送侧，最后停采集。反序（先停采集）会让 teardown 窗口里新连上的客户端
     // 拿到一个永远不会有音频的会话，也会让数据面比会话活得更久。
     if (control_) {
@@ -1065,7 +1065,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
     // 自身的候选链负责，不再置待处理标志——否则一次 tick/错误驱动的切换
     // 会在下一 control tick 叠加一次多余的 restart_on_error（二次 restart
     // 状态机缺陷，对称 client 侧 on_playback_event 的 Switching gate，
-    // 见 playback_switching_design.md §16.2）。新流事务窗口内的真实错误
+    // 见 doc/devices_and_switching.md §5.1）。新流事务窗口内的真实错误
     // 由 silent_death 兜底（Running && !is_running -> 下一 tick 恢复）。
     if (capture_manager_ != nullptr
         && capture_manager_->state() == audio::CaptureSwitchState::Switching) {
@@ -1074,7 +1074,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
         return;
     }
 
-    // 触发源白名单（capture_switching_design.md §6）：仅 DeviceDisconnected
+    // 触发源白名单（doc/devices_and_switching.md §5.3）：仅 DeviceDisconnected
     // 驱动切换——记录待处理标志，restart 由 service_capture_switching
     // （CLI 专用 control 线程）执行；本回调运行在 backend event 线程，
     // stop/join/start 不得在此执行。设备错误不再迁移 Degraded（纯 capture
@@ -1171,7 +1171,7 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
             // 事务成功 = 设备错误已被此次切换处理完毕：清零锁存错误。
             // 时序安全：旧流临终错误在事务 stop() 阶段 latch（join 保证
             // 先于事务返回），清零必在其后（对称 client 侧修复，见
-            // playback_switching_design.md §16.2）。
+            // doc/devices_and_switching.md §5.1）。
             last_audio_error_.store(audio::AudioError::None, std::memory_order_release);
             return CaptureServiceAction::Restarted;
         }

@@ -32,10 +32,10 @@ struct ClientDiagnosticsSnapshot {
     // 通道上报（epoch 变化检测 + 恢复清零语义）。
     runtime::RuntimeState state = runtime::RuntimeState::Created;
     bool playback_running = false;
-    // 本地播放生命的平行状态维度（playback_switching_design.md §3）。
+    // 本地播放生命的平行状态维度（doc/diagnostics.md §2.1）。
     audio::PlaybackState playback_state = audio::PlaybackState::Inactive;
 
-    // ---- 播放路由与切换事务（playback_switching_design.md §9）----
+    // ---- 播放路由与切换事务（doc/diagnostics.md §2.1）----
     // 意图归属（RoutePolicy 的诊断投影；取值即 aqua_route_mode 编码）。
     audio::RouteIntentOwner route_mode = audio::RouteIntentOwner::None;
     // 最近一次切换事务的结果（None = 尚未发生切换）。

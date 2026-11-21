@@ -133,7 +133,7 @@ struct AudioCaptureStats {
     // ---- 引擎断流信号 ----
     // GetBuffer 返回的 AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY：Windows 官方在说
     // "引擎在底下重建了渲染流，紧随其后的音频与之前不连续"——**切歌的典型场景**，
-    // 也是 xrun 的潜在来源（见 doc/modules/capture.md / threading_and_lifecycle.md）。
+    // 也是 xrun 的潜在来源（见 doc/server_audio_path.md §2 / doc/architecture.md §7）。
     std::uint64_t data_discontinuity_events = 0;
 
     // WASAPI device/QPC position telemetry for capture-clock diagnosis. Position samples

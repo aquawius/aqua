@@ -9,7 +9,7 @@
 // 控制面（决策层）日志开关：默认关闭。开启后本编译单元的决策日志会同步调用
 // spdlog（内部有锁），组件因此不再满足"无 IO"约束——仅开发期使用。
 // 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调日志归
-// AQUA_CLIENT_RT_DEBUG_LOG。点位全表见 doc/modules/observability.md。
+// AQUA_CLIENT_RT_DEBUG_LOG。点位全表见 doc/diagnostics.md §8。
 #ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
 #define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
 #endif
@@ -497,7 +497,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         if (step >= transit_step_threshold_ms_ || step <= -transit_step_threshold_ms_) {
             transit_step_events_.fetch_add(1, std::memory_order_relaxed);
             last_transit_step_ms_.store(step, std::memory_order_relaxed);
-            // 控制面日志（见 doc/modules/observability.md 点位表）：transit 台阶的
+            // 控制面日志（见 doc/diagnostics.md §8 点位表）：transit 台阶的
             // 方向 + 幅度 + 电平前后值。stall 行回答"到达断了多久"，这行回答
             // "路径电平跳了多少"——同一事件的两面（大 stall 两行都有）。
             // 节流（首次即时，之后 1s 一行，行内给与上次打印之间的增量）：台阶在
