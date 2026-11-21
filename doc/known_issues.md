@@ -78,6 +78,10 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 16 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
 | 17 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 18 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
+| 19 | server 运行期终态失败退出码为 0 | 未启动 | `server_main.cpp` 的控制线程在 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走正常停止分支 `return 0`；`client_main.cpp` 对 `StopDegraded` / `StopFatal` 显式返回 1。脚本用 `aqua_server_cli && ...` 会把服务端终态失败当成功 | 用户要求脚本可判服务端失败，或发布检查要求两端退出码一致；修法是独立变更，不在文档里静默改成 1 |
+
+第 19 项是 **CLI 退出码契约不一致**，不是有意的产品残余；“未启动”表示修复尚未开始。
+当前行为的事实记录见 [cli.md](cli.md) §6.1。
 
 ## 4. 到达时间戳测量（1.5a / 1.5b / 1.5c）
 
