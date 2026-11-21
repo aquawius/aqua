@@ -1,0 +1,349 @@
+# Aqua 测试
+
+本文说明当前测试矩阵、怎么运行、每个测试目标在证明什么，以及哪些东西**没有**被自动化覆盖。
+测试代码本身是权威：用例名、断言与 fixture 以 `aqua_core/tests/`、`aqua_app/tests/`、
+`aqua_app/tools/udp_impair/tests/` 为准；本文只解释结构与口径。
+
+当前基线（Windows x64，Debug 与 Release 都开 `AQUA_BUILD_C_API`）：
+
+| 项 | 值 |
+|---|---|
+| 用例数 | **965/965**（Debug/Release 各 965 个注册用例） |
+| 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
+| 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
+| 记录时点 | 提交 `5715cd4`，2026-11-21 |
+| 历史基线 | 提交 `54f9630` 时每个配置 967 个；仅作历史记录，**不是当前契约**，数量差 2 不代表回归 |
+
+965 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
+WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
+本次文档批次没有改代码/测试/CMake。
+
+## 1. 运行方式
+
+标准入口是 CMake preset：
+
+```powershell
+cmake --preset windows-x64-debug
+cmake --build --preset windows-x64-debug --parallel
+ctest --preset windows-x64-debug
+```
+
+Release 把 `debug` 换成 `release`。常用变体：
+
+```powershell
+# 全量并行（基线同时要求串行与 6 路并行通过）
+ctest --preset windows-x64-debug -j6
+
+# 按套件/用例名过滤（正则）
+ctest --preset windows-x64-debug -R PlayoutStopgapTest --output-on-failure
+
+# 只重跑上一轮失败项
+ctest --preset windows-x64-debug --rerun-failed --output-on-failure
+
+# 不用 test preset 时显式给目录与配置
+ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
+```
+
+要点：
+
+- 用例在 **build 时**由 `gtest_discover_tests()` 注册到 CTest；新增/改名测试后必须重新
+  configure + build，`ctest -N` 才会看到变化。
+- `ctest --preset` 已带 configuration；用 `--test-dir` 的写法要自己加 `-C`/`--build-config`。
+- 过滤是 CTest 正则；按 gtest 名字精确跑时用 `-R '^Suite\.Case$'` 更稳。
+- 想直接跑可执行文件时，测试 exe 默认在各测试子目录下（如
+  `cmake_build/windows-x64-debug/aqua_core/tests/audio/Debug/aqua_playout_tests.exe`），
+  `aqua_capi_test.exe` 在 `<build>/bin/<Config>/`。直接跑时可加
+  `--gtest_filter='Suite.Case'`；`--gtest_list_tests` 列出用例。
+- **Android 没有 test preset，也不构建测试**：两个 Android preset 都设置
+  `AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`，只构建 `aqua_capi`。
+- 若把 `AQUA_BUILD_SERVER_CORE` 或 `AQUA_BUILD_CLIENT_CORE` 关掉，`AQUA_BUILD_TEST=ON`
+  只会 configure 成“跳过测试”并打 warning；这不是测试通过。
+
+## 2. 测试分层
+
+分层按“测试宿主与要证明的契约”划分，不按文件名/开发阶段划分：
+
+| 层 | 主要目标 | 证明什么 | 边界 |
+|---|---|---|---|
+| 单元/领域 | `aqua_tests`、`aqua_diagnostics_tests`、`aqua_audio_tests` 的领域部分、`aqua_net_tests` 的协议/地址/帧部分 | 纯函数/对象契约：格式校验、字节/帧对齐、队列语义、snapshot 渲染、线格式编解码 | 不碰真实 socket/设备 |
+| 组件/进程内集成 | `aqua_net_tests` 的 loopback、`aqua_playout_tests`、`aqua_playback_manager_tests`、`aqua_capture_manager_tests`、`aqua_capture_timeline_tests`、`aqua_audio_tests` 的设备管理部分 | 真实组件在环回/受控时间下的组合：UDP 环回、控制面握手、PacketStore + controller、设备事务、时间线 | 仍在单进程、合成/环回环境 |
+| 契约/冻结 | `aqua_playout_tests` 中的冻结与回归、`aqua_cli_contract_tests`、`aqua_capi_test` | 不允许被重构改变的边界：u16 冻结路径、CLI↔Core 校验一致性、C API 版本/枚举契约、JNI 编译期字段条数 | 不证明平台运行期行为 |
+| 确定性仿真 | `aqua_playout_tests` 中的 sim/golden/acceptance 用例 | 闭环控制轨迹、到达噪声口径、乱序回填与丢失分账、阶跃/回落/突发/乱序的可重复轨迹 | 模型是虚拟时钟/合成网络，不是实网 |
+| 平台后端 | `aqua_wasapi_*_tests`（仅 Windows） | WASAPI COM/事件/缓冲/格式/MMCSS 与真实回调生命周期 | 依赖真实端点；无设备时 SKIP |
+| 工具 | `aqua_udp_impair_test` | 损伤引擎、控制行协议、relay 集成 | 只测工具，不进产品路径 |
+| 端到端 | **无自动化 ctest** | 真实二进制、真实设备、真实链路 | 只能按 §8 手工复跑 |
+
+不要从“某层绿了”推断另一层也覆盖：例如 `aqua_capi_test` 通过不代表 Android JNI 运行时正确；
+仿真轨迹通过不代表实网无线链路达标。
+
+## 3. 测试目标清单
+
+| 目标 | 主要内容 | 平台/条件 |
+|---|---|---|
+| `aqua_tests` | logger | 全平台 |
+| `aqua_diagnostics_tests` | SnapshotLine / FieldBlock / SnapshotView / LeadTrend / LatencyLedger | 全平台 |
+| `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、控制协议与 loopback server/client、session/stream table、PacketStore（含并发/审计）、runtime config/diagnostics、dispatcher、PushGate/resync | 全平台 |
+| `aqua_audio_tests` | AudioFormat、EncodedFrameQueue、packet sizing、MediaCodec、SRC、AudioBlockRing、路由策略、设备集合轮询、播放格式映射 | 全平台 |
+| `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |
+| `aqua_playback_manager_tests` | PlaybackManager 切换事务、settle 预算、设备丢失/跟随预算、provenance 过滤 | mock 后端，无真实设备 |
+| `aqua_capture_timeline_tests` | CaptureTimeline 的墙钟/媒体帧对账、跳变、stop | 全平台 |
+| `aqua_capture_manager_tests` | CaptureManager 切换事务、候选链、重试预算、generation 过滤 | mock 后端，无真实设备 |
+| `aqua_wasapi_device_manager_tests` | WASAPI 设备枚举/默认设备/格式解析 | 仅 Windows；无设备时 SKIP |
+| `aqua_wasapi_capture_tests` | WASAPI 采集 loopback/input、格式/生命周期 | 仅 Windows；无设备时 SKIP |
+| `aqua_wasapi_playback_tests` | WASAPI 回放、引擎周期、端点水位、MMCSS、stop/start | 仅 Windows；无设备时 SKIP |
+| `aqua_capi_test` | C API 版本/枚举名、生命周期、null handle 防护、初始播放设备 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
+| `aqua_cli_contract_tests` | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项 | `AQUA_BUILD_APPS=ON` |
+| `aqua_udp_impair_test` | 损伤引擎确定性、控制命令解析、relay 集成 | host-only；需 `AQUA_BUILD_APPS=ON` |
+
+所有测试目标都经 `gtest_discover_tests` 注册。目标之间各自独立进程；除 logger tee 回归用的
+临时文件与显式 loopback socket 外，不依赖跨目标共享状态。
+
+## 4. 关键契约
+
+### 4.1 播放窗口、目标与掩盖
+
+`aqua_playout_tests` 用真实 `PlayoutController` / `StorePlaybackStage` 锁住这些行为：
+
+- **目标上界**：u64 的 `T_max = capacity − headroom`（headroom 是 20ms 时间量，折槽随
+  ptime 变），目标不得贴到窗口边缘；u16 冻结分支保持旧的 `cap−2`。
+- **loss 不驱动上涨**：`loss_events` 不抬 T；快攻只由 `desired` 的 gap 驱动，且受速率/上界
+  约束。
+- **前向重锚**：只在“前沿为空且到达头不可达”时触发，落点用到达头而非被冻结的 H，重锚后
+  重新 prefill；高水位判据只认 `bl_ewma` + 2 拍，不被单次突发误触发。
+- **headroom 与 ptime 解耦**：`PlayoutHeadroomPtimeTest` 对 2ms/5ms/10ms 等 ptime 参数化，
+  验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
+- **forced-T 测试钩子**：`--jb-test-force-target-slots` 把 T 钉到“旧窗口几何”的
+  `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
+- **掩盖上限**：PCM 填充与 Opus PLC 都按毫秒封顶，超限静音；缺失/迟到/重锚是不同路径。
+- **速率执行**：±1% 重采样、身份路径、欠载恢复与 u16 纯 P 冻结路径分别有回归。
+
+### 4.2 resync 与 PushGate
+
+`aqua_net_tests` 的 PushGate/Resync 用例覆盖：
+
+- 原子门语义：`Running` 放行，`Quiescing`/`Quiesced` 拦截；
+- 完整编排：`begin → WaitDrain → drain 确认 → Execute → finish`，以及超时/stop 分支还原
+  `Running`，不出现“半活”状态；
+- 真实 recv strand 上的 drain 排序：drain 确认排在在途 push handler 之后，先发的包全部落
+  store；门在 resync 期间拦截瞬态包；
+- 迟到 drain 的 CAS：超时/stop 后是 no-op，不会把新一轮 gate 住。
+
+生产会话内没有 resync 触发器（格式/SSRC 在会话内不变），这条路径由合成回归保证；不要把它
+写成生产常态。
+
+### 4.3 CLI 与 Core 的端点契约
+
+`aqua_cli_contract_tests` 只测参数解析层，不碰设备/socket。核心不是“能解析”，而是
+**CLI 拒绝 ⟺ `runtime::validate_client_endpoint` 拒绝**：客户端 parser 直接调用 Core 的
+同一份校验函数，两个方向都会红（parser 更严/更松都不行）。覆盖 v4-mapped、通配地址、
+端口 0、非字面量、无 zone 的 link-local、合法字面量落配置、缺 `--rpc-ip` 的独立消息。
+
+### 4.4 C API / JNI 位置契约
+
+`aqua_capi_test` 在 host 上验证：
+
+- C API 版本与枚举名镜像；
+- Created → FailedStart → Stopped 生命周期、失败启动不可重试、重复 create/destroy；
+- null handle 查询安全、初始播放设备参数被接受。
+
+**它不验证诊断字段数/顺序**：JNI 各分组的写入条数由 `aqua_jni.cpp` 的 `static_assert`
+在 **Android 编译期**锁定（条数与 C 头常量一致），host 测试不执行 JNI，也不校验扁平数组的
+运行期长度。字段数变化时仍要同时改 C 头、capi 搬运、JNI 写入与 Kotlin 解码（字段/分组清单
+见 [diagnostics.md](diagnostics.md)）。
+
+### 4.5 网络边界与 UDP TxLane
+
+`aqua_net_tests` 覆盖 malformed datagram、错误类型、payload 尺寸、错误 session、异常 sender、
+heartbeat 建连/刷新/超时、断连幂等、双族绑定/族粘性、分片重组与 loopback 全链路。
+
+`udp_edge_cases_test.cpp` 的溢出/隔离用例使用一个**测试专用闸门**：先向 io_context post 一个
+阻塞在 `std::promise` 上的 handler，把 transport strand（发送泵）冻住，再让生产者把每条
+TxLane 灌到容量上限，从而确定性地断言 `tx_dropped`、保留项数量与慢客户端隔离；`release`
+之后泵才排空并发送保留的 datagram。这个闸门只用于调度确定性，**不代表生产 TxLane 需要
+“drain gate”**，也不是生产缺陷的证据。生产 TxLane 的无丢唤醒/空退复查由另一个用例
+（`SteadyStatePumpDoesNotStrandDatagrams`）覆盖：不阻塞 strand，真实生产者逐包入队并在
+包间让泵空退，要求每轮全部 datagram 到达。不要把这个测试闸门复制进产品代码，也不要把
+“测试里需要先冻住再放行”解读成“lane 会滞留”。
+
+### 4.6 设备切换
+
+`aqua_playback_manager_tests` / `aqua_capture_manager_tests` 用 mock 后端 + mock 设备管理器，
+不依赖真实音频设备，覆盖：
+
+- 候选链四种结果：`Switched` / `RolledBack` / `FellBackToSystem` / `Fatal`；`Fatal` 是终态；
+- 10s/3 的预算、settle 的 5s/8 + 200ms 节流、跟随预算与设备丢失预算分离；settle 耗尽先降级、
+  两级都耗尽才 Fatal；
+- 格式钉死、回调活跃期 restart 无死锁、generation 过滤旧流事件、stale 事件的可观测计数；
+- poller 的空集/无信息/去抖语义。
+
+这些测试证明管理器决策，不证明真实 WASAPI/AAudio 驱动行为；后者由平台测试或真机手动覆盖。
+
+## 5. 确定性播放仿真 harness
+
+位置：`aqua_core/tests/audio/playout_sim_harness.h`，由 `aqua_playout_tests` 使用。它是
+**TEST-ONLY**：不参与产品构建，也不把控制律复制一份。
+
+### 5.1 结构
+
+```text
+发送模型：包 i 的 media_sequence=i、media_frame=i×F、wire ts=ts_base+i×F，均匀 pacing 发出
+网络模型：按 phase 施加 delay jitter / burst loss / reorder；按投递时间稳定排序
+到达戳：delivery + arrival_noise，按投递顺序单调化（模拟 transport strand 的当前戳）
+push 模拟：estimator.observe → tracker.observe/publish → controller.push(u64)
+          → controller.update_target(TargetInput, arrival_ns)
+播放线程：每 pull_period 调 stage.pull(...)，把 bl_ewma / rate_saturated 回喂 controller
+控制线程：每 500ms 按实测到达间隔 P99 重算几何地板并 set_target_floor_ms
+```
+
+一切都跑在**虚拟 ns 时钟**上，没有 wall clock、没有 sleep。随机源是固定种子的
+`std::mt19937_64`；同一配置两次运行轨迹逐位一致。可用输入：
+
+- `HarnessConfig`：采样率、F、声道、容量、pull 帧数、基础单向延迟、impairment seed、phase 列表；
+- `ImpairmentKind::{None, DelayJitter, BurstLoss, Reorder}`；
+- `arrival_noise`：默认关闭；打开后是标定过的对数正态主体 + 稀有均匀长尾
+  （p50≈10µs、p99≈20µs、保守最大值≈298µs、尾部概率 0.05%），用于验证“到达戳底噪不改变
+  干净链路控制轨迹”；
+- loss 记账延迟钩子：默认 0（生产时钟）；非 0 只用于模拟旧的“外部延迟记账”，不延迟播放；
+- `loss_events_from_loss_gap`：默认 false 保持旧参考 golden 逐位不变；true 是生产接线
+  （`TargetInput.loss_events = loss_gap_events`，回填感知）。生产配置 = true + delay 0。
+
+### 5.2 它锁住什么
+
+| 用例组 | 断言 |
+|---|---|
+| `PlayoutSimHarness.*` | 干净链路收敛到地板且无掩盖；虚拟时钟/全窗口语义；同一配置多次运行逐位一致；到达噪声分布标定、固定种子、开关确定性；干净链路控制轨迹不受噪声影响 |
+| `PlayoutSimControlGolden.*` | 阶跃快爬 10s 内收敛；快攻逐帧节奏；lead/bl 跟随；噪声不改变快爬；干净回落 30s 内到地板；突发丢包只掩盖不抬 T；乱序回填只影响记账不延迟播放 |
+| `PlayoutSimAcceptance.*` | 目标轨迹验收；最坏合成刺激下的 miss/min 特征值（作为失败证据保留，不是通过证据） |
+| `PlayoutSimLossAccountingHook.*` / `PlayoutSimLossWiring.*` | 记账延迟只影响一个评估窗；播放时间不受影响；旧/生产 loss 接线的轨迹关系 |
+
+仿真只证明“控制律在给定模型下可重复、边界正确”。它不证明真实无线链路、真实设备 callback
+或感知质量；最坏刺激的失败证据不要用“平均一下”消掉，完整口径见 [known_issues.md](known_issues.md)。
+
+## 6. UDP 损伤代理（`aqua_udp_impair`）
+
+工具源码在 `aqua_app/tools/udp_impair/`，是 **host-only、非产品数据路径**；CMake 目标
+`aqua_udp_impair`（可执行）与 `aqua_udp_impair_test`（gtest），只依赖 asio/spdlog，不链接
+core。Android 不构建。
+
+### 6.1 拓扑与接线
+
+```text
+client --UDP--> proxy:listen-port --UDP--> server:upstream-port   (up)
+client <--UDP-- proxy:listen-port <--UDP-- server:upstream-port   (down)
+```
+
+代理跑在 **server 主机**上；客户端用 `--udp-force-port <listen-port>` 把服务端通告的 UDP
+端口覆盖成代理端口。代理从第一个 up 包学习真实客户端 endpoint（单客户端）；`--upstream-host`
+必须是 server UDP socket 的 **源/绑定地址**，down 包按 `sender == upstream endpoint` 分类。
+启动示例（占位值按现场替换）：
+
+```powershell
+.\aqua_udp_impair.exe --listen-port 52000 --upstream-port 50051 --upstream-host <server-bind-ip> --seed 42
+.\aqua_client_cli.exe --rpc-ip <server-ip> --udp-force-port 52000
+```
+
+### 6.2 损伤模型与控制
+
+每个方向独立配置：Bernoulli loss、GE burst（坏概率 + 平均坏时长）、`base + U[0,jitter]` 延迟、
+每 n 包 hold 的 reorder、dup、token bucket rate。命令行可直接给初始值，也可通过 localhost
+TCP 控制端口（默认 `listen-port+1`）逐行修改：
+
+```text
+set <down|up> loss <p>
+set <down|up> burst <p> <mean_ms>
+set <down|up> delay <base> [jitter]
+set <down|up> reorder <nth> <hold_ms>
+set <down|up> dup <p>
+set <down|up> rate <bytes_per_sec>
+ramp <down|up> delay <from_ms> <to_ms> <dur_s>
+clear <down|up>
+stats
+reset
+```
+
+每条命令回 `OK` / `ERR <reason>`（连接保持）；`stats` 每个方向一行 JSON，另每 1s 自动打印。
+seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0 = 正常/help，1 = 启动/运行失败，
+2 = 用法错误。非目标：多客户端、TCP 损伤、GUI、替代真实网络测试/产品路径。
+
+## 7. 平台与前端测试边界
+
+- **WASAPI**：三个目标只在 Windows 构建；没有默认输入/输出端点时用例 `GTEST_SKIP`，所以
+  一台无声卡 CI 机器上“全绿”不等于采集/回放路径真的执行过。有设备时应串行跑一次，
+  确认 skip 数为 0（或在预期内）。
+- **Android**：没有 ctest、没有 `app/src/test` 或 `app/src/androidTest`；C API/JNI 只有 host
+  冒烟 + 编译期 `static_assert`。AAudio 后端、路由、前台服务、R8 行为都靠真机回归。
+- **GUI**：`aqua_client_gui` / `aqua_server_gui` 没有测试目标；它们复用 CLI parser，所以
+  parser 契约由 `aqua_cli_contract_tests` 覆盖，但 GUI 的会话线程、控制 tick、设置 IO、
+  渲染与设备交互**没有自动化覆盖**。GUI 的控制 tick 仍在自己的 io_context 上（CLI/C API
+  已移到专用线程），见 [architecture.md](architecture.md) 的已知偏差。
+- **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，
+  不证明这两个平台能出声。
+- **C API/JNI**：host C API 测试覆盖版本/枚举、生命周期与 null 防护；JNI 字段条数只有
+  Android 编译期 `static_assert`，两者都不执行 Android 运行期，真机行为由手动验证。
+
+## 8. 复现失败
+
+1. **先确认失败面**：是单个用例、整个目标，还是只在并行时失败。记下 preset、配置
+   （Debug/Release）、是否 C API、是否 Windows 设备环境。
+2. **单用例重跑**：
+
+   ```powershell
+   ctest --preset windows-x64-debug -R '^PlayoutStopgapTest\.TargetMaxClampsToCapacityMinusHeadroom$' --output-on-failure
+   ```
+
+   需要 gtest 级别的控制时，直接跑对应 exe：
+
+   ```powershell
+   .\cmake_build\windows-x64-debug\aqua_core\tests\audio\Debug\aqua_playout_tests.exe --gtest_filter='PlayoutStopgapTest.*'
+   ```
+
+3. **串行/并行对照**：基线要求 `-j1` 与 `-j6` 都过。只在并行时失败，优先查端口复用、
+   真实 socket 的时序假设、测试间共享临时资源；不要先改断言。
+4. **重复运行**：并发/时间相关失败用同一命令重复多次，区分稳定失败与 flake；仿真用例的
+   固定 seed/虚拟时钟应逐位稳定，若不稳定先查是否误用了 wall clock/未固定 seed。
+5. **看失败现场**：`--output-on-failure` 会打印 gtest failure 与用例 `printf` 的轨迹
+   （仿真/bench 用例会打印 per-second 摘要）；需要完整日志时加 `--log-file <path>` 跑真实
+   二进制，再用 `scripts/analyze_cli_log.py <client.log> [server.log]` 汇总。
+6. **真实链路复跑**：server/client 都用 Debug 构建，客户端加
+   `--log-level debug --log-file <path>`；需要逐包语料再加
+   `--jb-trace --log-level trace --log-file <path>`（trace 会改变 timing，不能作为性能基线）。
+   损伤复现用 `aqua_udp_impair` 固定 seed，并在每轮前 `reset`。
+7. **设备相关失败**：先看是 `GTEST_SKIP` 还是断言失败；WASAPI 用例在没有端点时跳过是预期，
+   断言失败要看具体 endpoint/格式/错误码，不要用“换一台有声音的机器”掩盖配置错误。
+8. **Android/GUI**：没有 ctest 入口；按 §7 的平台边界在真机上复跑（连接/断开、设备切换、
+   前后台、音频焦点、logcat `aqua`），保留构建日志，不要用 host C API 测试替代。
+
+调试日志/宏的门控与 `--jb-trace` 的开关语义见 [diagnostics.md](diagnostics.md)；不要长期
+开着 RT 日志或逐包 trace 做性能/稳定性结论。
+
+## 9. 未覆盖与明确不做
+
+- **无自动化进程级 e2e**：真实 CLI 双进程、真实设备、真实链路的探针是手动流程；仓库没有
+  把它们接进 ctest。
+- **无真实无线/损伤网络自动化**：`aqua_udp_impair` 是可复现工具，但没有 CI 的实网/损伤矩阵。
+- **无 Android 运行时测试**：没有 AAudio 自动化、JNI 真机测试、R8 回归或性能测试。
+- **无 GUI 自动化**：渲染、设置、会话生命周期、设备交互都没有测试目标。
+- **无音频感知质量/声学延迟测试**：PLC/填充只验证计数与上限，不验证“听感达标”；延迟账本
+  不包含系统端点 SRC。
+- **无多客户端规模/长稳/内存浸泡**：环回用例覆盖正确性，不覆盖几十客户端或长时间运行。
+- **无安全/认证测试**：协议按可信局域网设计，没有 TLS/认证/限流/重放保护，测试也不覆盖
+  这些威胁。
+- **无 link-local 端到端**：地址解析/族逻辑有用例，但没有真实 link-local 网卡 + 对端的
+  端到端测试。
+- **无重连/会话恢复测试**：core 不做重连；resync 是合成回归，生产没有触发器。
+- **不测未实现能力**：FEC/NACK/RTX、自适应码率、100ms 级弹性容量、协议 v4 字段都没有实现，
+  因此没有对应测试，也不应写成“待补测试”。
+- **平台覆盖有条件**：WASAPI 依赖真实端点；Linux/macOS 无音频后端；Android 只构建 APK。
+
+## 10. 关联文档
+
+- 系统边界、线程与生命周期：[architecture.md](architecture.md)
+- 服务端采集/编码/pacing：[server_audio_path.md](server_audio_path.md)
+- 客户端窗口/目标/掩盖与仿真对象：[client_playback.md](client_playback.md)
+- 控制面、UDP wire、分片与族语义：[network.md](network.md)
+- 快照字段、日志点位与测试钩子：[diagnostics.md](diagnostics.md)
+- 数值/默认值与测试专用 CLI 参数：[configuration.md](configuration.md)
+- 当前残余与失败证据口径：[known_issues.md](known_issues.md)、[status.md](status.md)
+- 构建/preset/Android 打包：[build_and_release.md](build_and_release.md)
+- 现场排障入口：[operations.md](operations.md)

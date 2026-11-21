@@ -59,9 +59,9 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | [diagnostics.md](diagnostics.md) | 快照分组/字段、渲染键、决策输入、日志点位与调试宏 | 已就位 |
 | [configuration.md](configuration.md) | 全部默认值/上限及其定义位置、codec/ptime 矩阵、CLI 参数、C API 默认值、协议固定值 | 已就位 |
 | [cli.md](cli.md) | CLI 架构、解析契约、主循环、诊断/控制节奏、退出码与帮助语义 | 待迁移 |
-| [build_and_release.md](build_and_release.md) | 依赖、preset、target、版本来源、Android 构建、发布检查 | 待迁移 |
-| [testing.md](testing.md) | 测试分层、契约测试、确定性仿真 harness、端到端与损伤代理用法 | 待迁移 |
-| [operations.md](operations.md) | 症状→检查→动作手册、延迟/抖动归因、设备与终态区分、部署限制 | 待迁移 |
+| [build_and_release.md](build_and_release.md) | 依赖、preset、target、版本来源、Android 构建、发布检查 | 已就位 |
+| [testing.md](testing.md) | 测试分层、契约测试、确定性仿真 harness、端到端与损伤代理用法 | 已就位 |
+| [operations.md](operations.md) | 症状→检查→动作手册、延迟/抖动归因、设备与终态区分、部署限制 | 已就位 |
 | [known_issues.md](known_issues.md) | 当前接受的取舍/残余，含状态、证据与重开条件；已关闭项集中附录 | 已就位 |
 | [decisions.md](decisions.md) | 已冻结的决策与“不要再引入”的说明（含被否决的方案） | 已就位 |
 | [android.md](android.md) | Android 当前状态与缺口、AAudio 后端、C API/JNI 边界 | 待迁移 |
