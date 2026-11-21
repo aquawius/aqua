@@ -33,6 +33,9 @@ void print_help()
     std::puts(
         "aqua_udp_impair — UDP impairment proxy (adaptive-latency testbed)\n"
         "\n"
+        "TEST ONLY: this tool injects artificial loss, delay, reordering, duplication and\n"
+        "rate limits into a UDP audio path. It is not part of the product data path.\n"
+        "\n"
         "Topology: client --UDP--> proxy:listen-port --UDP--> server:upstream-port (up)\n"
         "          client <--UDP-- proxy:listen-port <--UDP-- server:upstream-port (down)\n"
         "Run on the server host; client uses --udp-force-port <listen-port>.\n"
@@ -42,12 +45,12 @@ void print_help()
         "\n"
         "Usage: aqua_udp_impair --listen-port <port> --upstream-port <port> [options]\n"
         "  --listen-port <port>        UDP listen port (required)\n"
-        "  --upstream-host <host>      server host (default 127.0.0.1, IPv4)\n"
+        "  --upstream-host <host>      server IPv4 host or name (default 127.0.0.1)\n"
         "  --upstream-port <port>      server UDP port (required)\n"
         "  --ctl-port <port>           localhost TCP control port (default listen-port+1)\n"
         "  --seed <u64>                deterministic PRNG seed (default 42)\n"
         "  --log-file <path>           write banner/stats to file instead of stdout\n"
-        "  --help                      this text\n"
+        "  -h, --help                  this text\n"
         "\n"
         "Initial impairments (all optional; per direction, down=server->client):\n"
         "  --down-loss <p>             --up-loss <p>            Bernoulli loss, p in [0,1]\n"
@@ -64,7 +67,10 @@ void print_help()
         "  clear <down|up> | stats | reset\n"
         "Replies: OK / ERR <reason> (connection stays open); stats prints one JSON\n"
         "line per direction (down first). Stats also print every 1s.\n"
-        "Example: printf 'set down loss 0.01\\n' | nc 127.0.0.1 53161\n");
+        "Example: printf 'set down loss 0.01\\n' | nc 127.0.0.1 53161\n"
+        "\n"
+        "Exit codes: 0 = success (help or clean shutdown), 1 = startup/runtime failure,\n"
+        "2 = usage error.\n");
 }
 
 bool parse_double(std::string_view tok, double& out)

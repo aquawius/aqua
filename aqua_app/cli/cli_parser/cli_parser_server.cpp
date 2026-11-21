@@ -40,7 +40,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
     cxxopts::Options options("aqua_server", "Aqua audio server (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
     options.add_options()
-        ("ipv4", "IPv4 address the server binds to. The **same address** serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
+        ("ipv4", "IPv4 address the server binds to. The same address serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV4))
         ("ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV6))
@@ -75,7 +75,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         ("list-devices", "List available INPUT and OUTPUT audio devices with their IDs and default formats, then exit.",
             cxxopts::value<bool>()->default_value("false"))
         ("h,help", "Print this help text and exit.")
-        ("version", "Print the server version and exit.",
+        ("version", "Print the server version and git commit hash, then exit.",
             cxxopts::value<bool>()->default_value("false"));
     // clang-format on
 
@@ -113,7 +113,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         if (any_format_option) {
             const auto enc = parse_encoding(result["audio-encoding"].as<std::string>());
             if (!enc) {
-                std::cerr << "invalid --audio-encoding\n";
+                std::cerr << "invalid --audio-encoding: expected s16|s24|s32|f32|u8\n";
                 return ParseOutcome::Error;
             }
             const auto format = make_format(*enc,
