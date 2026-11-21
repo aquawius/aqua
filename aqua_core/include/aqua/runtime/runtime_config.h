@@ -17,13 +17,6 @@
 
 namespace aqua::config {
 
-// server 控制面绑定地址的**历史默认值：当前没有任何引用点**（口径见
-// doc/configuration.md 的已知偏差条目）。
-// 现行的绑定模型：控制面 TCP 与数据面 UDP **共用** `--ipv4` / `--ipv6` 的逐族绑定
-// 地址（CLI 默认取下面的 DEFAULT_UDP_IPV4 / DEFAULT_UDP_IPV6），每一族各一条
-// acceptor，v6 侧强制 v6_only——通配绑定**不自带双栈**，一个地址也只服务一族。
-inline constexpr char DEFAULT_BIND_IP[] = "0.0.0.0";
-
 // 数据面默认绑定地址：**逐族各一条 socket**，两族共用同一端口。
 // 绑定通配时该族只接受**该族原生**来源：v4 socket 用 AF_INET，v6 socket 用
 // AF_INET6 + v6_only(true)，因此 0.0.0.0 不会接受来自 IPv6 的连接、:: 不会接受

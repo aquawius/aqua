@@ -664,12 +664,7 @@ private:
     // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
     [[nodiscard]] float sample_at(std::span<const std::byte> buf, std::uint32_t i) const noexcept;
     void set_sample(std::span<std::byte> buf, std::uint32_t i, float v) noexcept;
-    // 一帧（所有声道）的样本数。
     [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
-    [[nodiscard]] std::uint32_t samples_per_slot() const noexcept
-    {
-        return frame_count_ * channels_;
-    }
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
     // target trace：一次实际 T 变更的统一出口（push strand / reset 调用）。

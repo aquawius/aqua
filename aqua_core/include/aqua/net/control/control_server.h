@@ -91,7 +91,6 @@ public:
     // 通知 run() 返回（线程安全、幂等）。
     void shutdown() noexcept;
 
-    [[nodiscard]] bool is_started() const noexcept { return started_.load(std::memory_order_acquire); }
     [[nodiscard]] bool serves(net::IpFamily family) const noexcept;
     // 实际监听的端口（配置为 0 时为内核分配的端口）；未启动返回 0。
     [[nodiscard]] std::uint16_t bound_port() const noexcept { return bound_port_.load(std::memory_order_acquire); }

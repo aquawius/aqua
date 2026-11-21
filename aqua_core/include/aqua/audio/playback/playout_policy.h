@@ -254,8 +254,6 @@ public:
 
     [[nodiscard]] const PlayoutPolicyConfig& config() const noexcept { return config_; }
 
-    void set_initial_target_ms(double ms) noexcept { config_.initial_target_ms = ms; }
-
     // 起步判定：**只约束开始，不约束继续**。
     //
     // started=true 之后必须无条件返回 true。"highest < playhead"（播放头跑到了

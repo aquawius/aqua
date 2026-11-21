@@ -27,11 +27,6 @@ namespace {
         return std::format("{}ch/{}/enc{}", f.channels, sr, static_cast<int>(f.encoding));
     }
 
-    const char* jb_episode(int state)
-    {
-        return state == 1 ? "filling" : (state == 2 ? "dropping" : "none");
-    }
-
 } // namespace
 
 // ============================================================

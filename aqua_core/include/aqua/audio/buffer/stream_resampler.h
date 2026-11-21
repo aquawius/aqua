@@ -61,7 +61,6 @@ public:
 
     [[nodiscard]] std::uint32_t channels() const noexcept { return channels_; }
     [[nodiscard]] std::uint32_t buffered_frames() const noexcept { return size_; }
-    [[nodiscard]] bool primed() const noexcept { return primed_; }
     // 预分配容量不足导致的 RT 兜底次数（push 丢弃 / pull_s16 静音）。
     // 正常配置下恒为 0；非 0 = 几何/配置错误，诊断用（pull RT 写、任意线程读，
     // 与诊断计数器同口径 relaxed 原子，避免跨线程数据竞争）。
