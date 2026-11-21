@@ -488,7 +488,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     UINT32 default_period_frames = 0; // 引擎默认周期（仅 IAudioClient3）
     UINT32 min_period_frames = 0; // 设备允许的最小周期
     UINT32 max_period_frames = 0; // 设备允许的最大周期
-    UINT32 fundamental_period_frames = 0; // 引擎基本周期（选���周期的"粒度单位"）
+    UINT32 fundamental_period_frames = 0; // 引擎基本周期（选定周期的"粒度单位"）
     bool engine_resampling = false; // 端点混音格式 ≠ 请求格式 ⇒ OS SRC 在线路里
     UINT32 mix_sample_rate = 0;
     UINT32 mix_channels = 0;
@@ -682,7 +682,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     // 而真正传给 InitializeSharedAudioStream 的是 period_frames（requested==0 时通常是
     // fundamental 的整数倍，可能差数倍）——ClientRuntime 的几何地板回退值拿它当"引擎
     // 周期"会算错数倍。现在存**选定周期**；fundamental 单列一个字段（它是选定周期的
-    // "粒度单位"——选���周期必是它的整数倍，两个都报出来才解释得了"周期为什么是 336
+    // "粒度单位"——选定周期必是它的整数倍，两个都报出来才解释得了"周期为什么是 336
     // 而最小周期是 48"）。
     // legacy（非 client3）路径三个周期界都未知，period_frames 也是 0。
     const UINT32 reported_burst = (period_frames != 0) ? period_frames : fundamental_period;

@@ -908,7 +908,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
         out->switch_seq = s.switch_seq;
 
         // ---- 末尾追加区 ----
-        // 由 AQUA_DIAGNOSTICS_TAIL_FIELDS 清单生成：结构体声明、这里��搬运、
+        // 由 AQUA_DIAGNOSTICS_TAIL_FIELDS 清单生成：结构体声明、这里的搬运、
         // JNI 的扁平写入序三处同源，不会再出现"加了字段忘了搬运 ⇒ 读出全 0"
         // 那种静默失败（这里真的发生过一次）。清单见 aqua_capi.h。
 #define AQUA_CAPI_TAIL_U32(name, src) \
