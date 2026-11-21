@@ -597,7 +597,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // dfloor 诊断存钳制后的值，反映实际生效地板。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         if (drift_floor > max_target_ms) {
-            log_debug_fmt("playout C8 floor capped: drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
+            log_debug_fmt("playout drift floor capped: drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
                 drift_floor, max_target_ms);
         }
 #endif

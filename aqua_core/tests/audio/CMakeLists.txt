@@ -62,7 +62,7 @@ target_link_libraries(aqua_playout_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_playout_tests)
 
-# PlaybackManager restart 事务测试（Phase A-0）：mock 后端 + 真实 PlayoutController，
+# PlaybackManager restart 事务测试：mock 后端 + 真实 PlayoutController，
 # 跨平台（不依赖 Windows 音频设备）。
 add_executable(aqua_playback_manager_tests
         playback_manager_test.cpp
@@ -89,7 +89,7 @@ target_link_libraries(aqua_capture_timeline_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_capture_timeline_tests)
 
-# CaptureManager restart 事务测试（capture_switching_design.md §11 Phase S1）：
+# CaptureManager restart 事务测试（capture_switching_design.md §11）：
 # mock 后端 + mock 设备管理器，跨平台（不依赖 Windows 音频设备）。
 add_executable(aqua_capture_manager_tests
         capture_manager_test.cpp

@@ -1,4 +1,4 @@
-# UDP 损伤代理（自适应低延迟 P0 试验台工具，规格 design/udp_impair_proxy_spec.md）。
+# UDP 损伤代理（自适应低延迟试验台工具，规格 design/udp_impair_proxy_spec.md）。
 # host-only：Android preset 已 AQUA_BUILD_APPS=OFF，父目录再按平台守卫一次。
 # 依赖仅 asio / spdlog，不链接 aqua_core_*（工具独立，不进音频路径）。
 

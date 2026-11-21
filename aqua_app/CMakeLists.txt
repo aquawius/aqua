@@ -194,7 +194,7 @@ if (AQUA_BUILD_GUI)
     endif ()
 endif ()
 
-# ---- UDP 损伤代理（P0 试验台工具，host-only）----
+# ---- UDP 损伤代理（自适应低延迟试验台工具，host-only）----
 # Android 交叉编译不构建（preset 已 AQUA_BUILD_APPS=OFF；这里再按平台守卫，
 # 防止未来 Android preset 打开 APPS 时把 host 工具带进交叉编译）。
 if (NOT ANDROID)

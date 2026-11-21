@@ -31,7 +31,7 @@ using namespace aqua::impair;
 void print_help()
 {
     std::puts(
-        "aqua_udp_impair — UDP impairment proxy (adaptive-latency P0 testbed)\n"
+        "aqua_udp_impair — UDP impairment proxy (adaptive-latency testbed)\n"
         "\n"
         "Topology: client --UDP--> proxy:listen-port --UDP--> server:upstream-port (up)\n"
         "          client <--UDP-- proxy:listen-port <--UDP-- server:upstream-port (down)\n"
