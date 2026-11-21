@@ -52,6 +52,9 @@ add_executable(aqua_playout_tests
         playout_sim_harness_test.cpp
         playout_sim_baseline_test.cpp
         playout_sim_acceptance_test.cpp
+        # TEMPORARY refactor sentinel (bit-level "logic unchanged" guard); removed before the
+        # refactor closes.
+        playout_sim_trace_oracle_test.cpp
 )
 
 target_link_libraries(aqua_playout_tests PRIVATE
