@@ -50,7 +50,7 @@ class AudioDeviceManager;
 //     device_id = open 后 getDeviceId() 回读（"android:N"；UNSPECIFIED 留空）。
 //   - WASAPI：performance_mode 复用统一词汇（low_latency = IAudioClient3，
 //     none = legacy IAudioClient）；frames_per_burst = **选定的引擎周期**
-//     （2026-10-19 修正：此前存的是 fundamental 基本周期，与真正传给
+//     （此前存的是 fundamental 基本周期，与真正传给
 //     InitializeSharedAudioStream 的 period_frames 可能差数倍，几何地板的
 //     回退值因此算错；fundamental 现由 engine_period_default_frames 承担）；
 //     buffer_capacity_frames = 端点缓冲帧数；
@@ -72,7 +72,7 @@ struct AudioStreamInfo {
     std::int32_t performance_mode = 0;
     std::uint32_t frames_per_burst = 0;
     std::uint32_t buffer_capacity_frames = 0;
-    // ---- 输出侧延迟（2026-10-19 补）----
+    // ---- 输出侧延迟 ----
     // buffer_size_frames：后端**实际**的缓冲帧数。
     //   WASAPI = 端点缓冲（与 buffer_capacity_frames 同值）；
     //   AAudio = AAudioStream_getBufferSizeInFrames —— **真正决定 AAudio 输出延迟
@@ -86,7 +86,7 @@ struct AudioStreamInfo {
     //   两者同在"采样帧"这条时间轴上，无需时钟标定；除以采样率即毫秒。
     //   0 = 未上报（设备没起来 / 后端不提供该读数）。
     std::uint32_t output_buffering_frames = 0;
-    // ---- 引擎周期与格式协商（2026-10-19 补；一次性快照，start 时写）----
+    // ---- 引擎周期与格式协商（一次性快照，start 时写）----
     // frames_per_burst 历史上在 WASAPI 存的是 fundamental_period（引擎基本周期），
     // 而真正传给 InitializeSharedAudioStream 的是 period_frames（fundamental 的整数倍，
     // requested==0 时通常大好几倍）——几何地板拿它当"引擎周期"会差数倍。
@@ -107,7 +107,7 @@ struct AudioStreamInfo {
     std::uint64_t callback_count = 0; // 后端实际回调次数（WASAPI 事件渲染趟 / AAudio data callback）
     std::uint32_t current_padding_frames = 0; // 端点缓冲当前填充帧数（WASAPI GetCurrentPadding 缓存；AAudio 未知=0）
     std::uint64_t xrun_count = 0; // 欠载/超限（AAudio xRun；WASAPI 暂不统计）
-    // ---- 2026-10-19 补：WASAPI 侧此前完全没有 underrun 计数 ----
+    // ---- WASAPI 侧此前完全没有 underrun 计数 ----
     std::uint64_t empty_event_skips = 0; // 事件到了但端点缓冲**已满**、无事可写而
         // 跳过渲染的次数。⚠️ **它不是 underrun**：缓冲满 = 设备还没消费完 = 我们
         // 跑在设备前面（输出延迟顶到上限）。真正的"我们迟到了"信号是
@@ -116,7 +116,7 @@ struct AudioStreamInfo {
     std::uint32_t catchup_frames = 0; // 上一次事件时可写的帧数（≈ 迟到多少帧；
         // 正常 ≈ 引擎周期，**远大于周期即"我们迟到了"**）
     std::uint32_t catchup_frames_max = 0; // 本次运行最大可写帧数
-    // ---- 2026-10-20 补：回调自身的开销（RT 线程两次 steady_clock 读）----
+    // ---- 回调自身的开销（RT 线程两次 steady_clock 读）----
     // 单位是 **ns**（不是 ms：音频格式会变，ms↔帧的换算随之变化，内部量一律用
     // 绝对时间/帧数）。"这一拍能不能更短"只有这组数能回答：
     // cost 配引擎周期才是判据 —— cost=1ms@period=3.6ms 安全，@period=1.2ms 每拍都迟到。
@@ -128,7 +128,7 @@ struct AudioStreamInfo {
     // 回调占了 60% 预算时，整拍仍然可能因为那两次 COM 调用而超时——这种
     // 情况**不会**被这个计数捕获。判断"够不够"要看 cost/预算的比值。
     std::uint64_t callback_overruns = 0;
-    // ---- 2026-10-20 补：端点自报的输出延迟 + 设备时钟 ----
+    // ---- 端点自报的输出延迟 + 设备时钟 ----
     // 与"输出已压帧数"是两条独立证据：一个是我们的记账差，一个是端点自报。
     // 采样在 audio 线程（COM 对象的所有者），诊断线程只读原子缓存。
     //

@@ -238,8 +238,8 @@ private:
     // base 是否已确立。不能拿 base == 0.0 当"未初始化"哨兵：干净链路上
     // transit 恒为 0，哨兵每包都成立，首个 spike 会把 base 抬成 spike 值，
     // 相对时延（transit - base）归零——尾部直方图与 base 诊断同时变脏。
-    // 2026-10-19 改原子：诊断快照线程（控制面）经 estimates().base_set 读它，
-    // 而它由 observe() 在 push strand 写——此前是普通 bool，跨线程读是数据竞争。
+    // 必须是原子：诊断快照线程（控制面）经 estimates().base_set 读它，
+    // 而它由 observe() 在 push strand 写——普通 bool 就是跨线程数据竞争。
     // （同组的 transit_level_ms_ / prev_transit_ms_ 仍是 strand 封闭的普通值：
     //   它们不进入诊断快照，故无需原子。）
     std::atomic<bool> base_set_ { false };

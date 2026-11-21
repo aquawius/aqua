@@ -98,7 +98,7 @@ private:
     mutable RateCounter net_tx_err_, net_tx_drop_, net_tx_enqf_, net_hb_ack_, net_hb_miss_ev_;
     mutable RateCounter net_hshk_, net_audio_, net_gap_, net_gap_frames_, net_mal_, net_unexp_;
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
-    // 第二轮诊断扩充（2026-10-19）：estimator 的观测分母与缺口计数。
+    // estimator 的观测分母与缺口计数。
     mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_, net_est_tgap_, net_est_tslot_;
     // 到达丢包六分类分账（pure/early/delay，和 = estimator loss_gap 总账）。
     mutable RateCounter net_est_lpure_, net_est_learly_, net_est_ldelay_;
@@ -107,7 +107,7 @@ private:
         po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_;
     // playback 模块
     mutable RateCounter pb_pull_, pb_frames_, pb_silence_, stream_xrun_;
-    // 第二轮诊断扩充（2026-10-19）：播放事件归属契约 + WASAPI underrun 信号。
+    // 播放事件归属契约 + WASAPI underrun 信号。
     mutable RateCounter pb_stale_, pb_empty_skip_;
 };
 

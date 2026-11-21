@@ -194,7 +194,7 @@ struct ServerDiagnosticsSnapshot {
                 t.tx_dropped += v6.tx_dropped;
                 t.tx_enqueue_failures += v6.tx_enqueue_failures;
                 t.tx_queue_depth = std::max(t.tx_queue_depth, v6.tx_queue_depth);
-                // 2026-10-19 补：连续错误数取较大者（"正在退避"是状态量，相加无意义），
+                // 连续错误数取较大者（"正在退避"是状态量，相加无意义），
                 // 错误码取非零的那个（一族干净时它的 last_error_code 为 0）。
                 t.rx_consecutive_errors = std::max(t.rx_consecutive_errors, v6.rx_consecutive_errors);
                 if (t.rx_last_error_code == 0) {
@@ -229,7 +229,7 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t removed = 0;
         std::uint64_t expired = 0;
         std::uint64_t removed_by_clear = 0;
-        // 2026-10-19 补：活跃度年龄。active 只说"有几个"，不说"它们多久没动"。
+        // 活跃度年龄：active 只说"有几个"，不说"它们多久没动"。
         // "active=1 但 oldest_age=29s"意味着那个 session 下一轮就会被 reap
         // （session_timeout 默认 5s）——半死的连接在聚合计数里完全看不出来。
         // 多 session 时 oldest 比单一 age 更有意义（最老的那个才是要死的）。

@@ -320,7 +320,6 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
         .field("reord", n.estimator_reordered_packets)
         .field("dup", n.estimator_duplicate_packets)
         .field("late", n.estimator_late_packets)
-        // 第二轮诊断扩充（2026-10-19）：
         // · 观测分母：est_pk 是丢包率的分母（此前只有分子）
         // · base_set：消掉 "base_delay=0 是没建立还是真为 0" 的歧义
         // · rx_consec：接收路径正在退避（>0 时 5→250ms 退避生效，是直接的延迟项）
@@ -480,7 +479,6 @@ std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot&
         .rate("pf", pb_frames_, s.playback.pull_frames)
         .rate("sil", pb_silence_, s.playback.pull_silence_frames)
         .field("fmt_ovf", s.playback.format_stage_overflows)
-        // 第二轮诊断扩充（2026-10-19）：
         // · stale：事件归属契约的"唯一可观测量"（文档钦定，此前两个快照里都没有）
         // · empty_skip：WASAPI 侧唯一的 underrun 信号（AAudio 有 xRun，Windows 没有）
         // · catchup：上次事件时可写帧数，远大于引擎周期即"迟到了多少帧"
@@ -491,7 +489,7 @@ std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot&
         .field("catchup_max", s.playback_ex.catchup_frames_max)
         .field("cb_frames", s.playback_ex.callback_frames)
         .field("rate_adj", s.playback_ex.sample_rate_adjusted)
-        // 回调开销（2026-10-20）：ns 口径；cb_cost 与 ep 的比值才是判据，
+        // 回调开销：ns 口径；cb_cost 与 ep 的比值才是判据，
         // cb_over 才是"这一拍来不及"的次数。
         .field("cb_cost_ns", s.playback_ex.callback_cost_ns)
         .field("cb_cost_max_ns", s.playback_ex.callback_cost_max_ns)
@@ -517,10 +515,9 @@ std::string ClientSnapshotView::render_stream(const ClientDiagnosticsSnapshot& s
         .field("cb", st.callback_count)
         .field("pad", st.current_padding_frames)
         .rate("xrun", stream_xrun_, st.xrun_count)
-        // 第二轮诊断扩充（2026-10-19）：
         // · ep_*：引擎周期四界。fpb 现在报的是**选定周期**（历史报 fundamental，
         //   与真正传给 InitializeSharedAudioStream 的周期可能差数倍——几何地板
-        //   因此算错，2026-10-19 已修）。ep_fund 是它的"粒度单位"（选定周期必是
+        //   因此算错）。ep_fund 是它的"粒度单位"（选定周期必是
         //   它的整数倍），两个都报才解释得了"周期为什么是 336 而最小是 48"
         // · resample：端点混音格式 ≠ 请求格式 ⇒ OS SRC 在线路里（Windows 上
         //   音频发飘/发晚的头号原因）
@@ -537,7 +534,7 @@ std::string ClientSnapshotView::render_stream(const ClientDiagnosticsSnapshot& s
         // 不是 capacity）；out_buf = 此刻压在输出设备缓冲里的帧数。
         .field("buf_size", st.buffer_size_frames)
         .field("out_buf", st.output_buffering_frames)
-        // IAudioClock / 端点自报延迟（2026-10-20）：与 out_buf（我们的记账差）
+        // IAudioClock / 端点自报延迟：与 out_buf（我们的记账差）
         // 是两条独立证据。0 = 该后端没有这个接口（AAudio）。
         .field("clk_lat_ns", s.stream_ex.endpoint_latency_ns)
         .field("clk_pos", s.stream_ex.clock_position_ticks)

@@ -79,7 +79,7 @@ private:
     std::atomic<std::int32_t> info_performance_mode_ { 0 };
     std::atomic<std::uint32_t> info_frames_per_burst_ { 0 };
     std::atomic<std::uint32_t> info_buffer_frames_ { 0 };
-    // 2026-10-19 诊断扩充：引擎周期界 + 混音格式（start 时一次性写入，同上面的约定）。
+    // 引擎周期界 + 混音格式（start 时一次性写入，同上面的约定）。
     std::atomic<std::uint32_t> info_engine_period_frames_ { 0 };
     std::atomic<std::uint32_t> info_engine_period_min_frames_ { 0 };
     std::atomic<std::uint32_t> info_engine_period_max_frames_ { 0 };
@@ -94,7 +94,7 @@ private:
     std::atomic<std::uint64_t> stats_empty_event_skips_ { 0 };
     std::atomic<std::uint32_t> info_catchup_frames_ { 0 }; // 上一次事件时可写帧数
     std::atomic<std::uint32_t> info_catchup_frames_max_ { 0 };
-    // 回调开销（2026-10-20）：frame_callback_ 前后两次 steady_clock，**ns** 口径。
+    // 回调开销：frame_callback_ 前后两次 steady_clock，**ns** 口径。
     // overruns = cost > 引擎周期 的次数（真正的"这一拍来不及"）。
     std::atomic<std::uint64_t> stats_callback_cost_ns_ { 0 };
     std::atomic<std::uint64_t> stats_callback_cost_max_ns_ { 0 };

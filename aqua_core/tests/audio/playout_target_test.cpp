@@ -1,4 +1,4 @@
-// 第 21 步 C：动态 target 的判据（下界 = 几何地板，涨跌节奏分开）。
+// 动态 target 的判据（下界 = 几何地板，涨跌节奏分开）。
 //
 // 规则（写死）：
 //   target = clamp(ceil((max(tail_p99, stall_peak) + 20ms) / packet_ms),

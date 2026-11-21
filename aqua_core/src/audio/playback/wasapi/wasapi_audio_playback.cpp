@@ -457,7 +457,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     log_debug_fmt("WASAPI playback stream format requested: block_align={} samples_per_sec={} bits_per_sample={}",
         stream_format->nBlockAlign, stream_format->nSamplesPerSec, stream_format->wBitsPerSample);
 
-    // ---- 诊断：端点混音格式 vs 请求格式（2026-10-19）----
+    // ---- 诊断：端点混音格式 vs 请求格式 ----
     // 两者不一致 ⇒ Windows 的 SRC 在线路里（Windows 上音频发飘 / 发晚的头号原因）。
     // 此前只有一行启动日志，运行期完全不可见。
     //
@@ -484,7 +484,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     bool use_client3 = false;
     UINT32 period_frames = 0;
     UINT32 fundamental_period = 0; // 引擎基本周期（仅 IAudioClient3 可知；诊断用）
-    // 2026-10-19 诊断扩充：把已经算出来/问出来但只进日志的值接进 stream_info。
+    // 把已经算出来/问出来但只进日志的值接进 stream_info。
     UINT32 default_period_frames = 0; // 引擎默认周期（仅 IAudioClient3）
     UINT32 min_period_frames = 0; // 设备允许的最小周期
     UINT32 max_period_frames = 0; // 设备允许的最大周期
@@ -745,7 +745,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         return;
     }
 
-    // ---- IAudioClock / 端点自报延迟（2026-10-20）----
+    // ---- IAudioClock / 端点自报延迟 ----
     // 两条互不依赖的证据：IAudioClock 给设备时钟频率与播放位置（位置在渲染
     // 循环里每 16 拍采一次），IAudioClient::GetStreamLatency 给端点自己报的
     // 输出延迟。与"输出已压帧数"（我们的记账差）对比着看才能分清是"我们算错"
@@ -871,7 +871,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         std::span<std::byte> output(
             reinterpret_cast<std::byte*>(data), output_bytes);
 
-        // ---- 回调开销（2026-10-20）：只量 frame_callback_ 本身，不含
+        // ---- 回调开销：只量 frame_callback_ 本身，不含
         // GetBuffer/ReleaseBuffer（那两条是引擎的阻塞调用，混进来就分不清
         // "我们慢"还是"引擎慢"）。两次 steady_clock ≈ 40ns，占空比可忽略。----
         const auto cost_t0 = std::chrono::steady_clock::now();

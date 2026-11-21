@@ -890,7 +890,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.session.removed = sess.removed;
     snapshot.session.expired = sess.expired;
     snapshot.session.removed_by_clear = sess.removed_by_clear;
-    // 活跃度年龄（2026-10-19）：SessionManager::activity_age() 早就写好了，
+    // 活跃度年龄：SessionManager::activity_age() 早就写好了，
     // 此前零调用点——"哪个 client 快掉了"在 server 侧无法回答。
     if (sessions_) {
         const auto age = sessions_->activity_age();

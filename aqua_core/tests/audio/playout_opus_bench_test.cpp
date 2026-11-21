@@ -1,4 +1,4 @@
-// 第 16 步 D：用 60 s 确定性 PCM → Opus，跑 steady / gaps 两个 profile，
+// 用 60 s 确定性 PCM → Opus，跑 steady / gaps 两个 profile，
 // 回答架构问题——**Opus 能不能解码在音频线程上**。
 //
 // 报：decode_p99_us / decode_max_us / plc_slots / plc_fail_slots / dry（und）/ age p50，
@@ -284,7 +284,7 @@ TEST(PlayoutOpusBenchTest, PlcQualityVersusGapLength)
     EXPECT_LT(snr[3], snr[0]) << "PLC 质量没有随缺口长度下降：数据不可信";
 }
 
-// C：10 分钟长跑（确定性 bench）。报每 60 s 的 lead p50/p99、reanchor、und、forward_jumps。
+// 10 分钟长跑（确定性 bench）。报每 60 s 的 lead p50/p99、reanchor、und、forward_jumps。
 // 判据：forward_jumps == 0；lead p99 不随时间单调上升；reanchor 总数 ≤ 个位数。
 TEST(PlayoutOpusBenchTest, TenMinuteRunKeepsDepthStable)
 {

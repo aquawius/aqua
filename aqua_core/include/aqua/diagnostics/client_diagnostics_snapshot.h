@@ -240,8 +240,8 @@ struct ClientDiagnosticsSnapshot {
     std::uint32_t switch_seq = 0;
 
     // =====================================================================
-    // 第二轮诊断扩充（2026-10-19；**全部末尾追加，排在 switch_seq 之后**——
-    // C API 只能末尾追加才保 ABI，见 aqua_capi.h 的约定）
+    // 以下扩充字段**全部末尾追加，排在 switch_seq 之后**——
+    // C API 只能末尾追加才保 ABI，见 aqua_capi.h 的约定。
     //
     // 统一单位规则：**内部计量一律 frames / slots / ns**，任何 *_ms 只在
     // 快照边界按 F/sample_rate 派生（音频格式会变，ms↔帧的换算随之变化，
@@ -265,12 +265,12 @@ struct ClientDiagnosticsSnapshot {
             // 发飘/发晚的头号原因）。纯位深/编码差异不置位（等精度转换，无害）。
         std::uint32_t mix_sample_rate = 0; // 端点混音格式采样率（0 = 未上报）
         std::uint32_t mix_channels = 0; // 端点混音格式声道数（0 = 未上报）
-        // ---- 输出侧延迟（2026-10-19 补）----
+        // ---- 输出侧延迟 ----
         std::uint32_t buffer_size_frames = 0; // 后端实际缓冲帧数（AAudio = 真正
             // 决定输出延迟的 buffer size；WASAPI = 端点缓冲）。0 = 未上报
         std::uint32_t output_buffering_frames = 0; // **此刻**压在输出设备缓冲里的
             // 帧数（= 输出侧延迟地板；除以采样率即毫秒）。0 = 未上报
-        // ---- IAudioClock（WASAPI，2026-10-20）：端点**自己报**的时钟 ----
+        // ---- IAudioClock（WASAPI）：端点**自己报**的时钟 ----
         // 与上面的 output_buffering_frames 是两条独立证据：那个是我们的记账差，
         // 这三个是端点自报。AAudio 无 IAudioClock 接口 = 0（未上报）。
         std::uint64_t endpoint_latency_ns = 0; // 端点自报输出延迟（ns）
@@ -292,7 +292,7 @@ struct ClientDiagnosticsSnapshot {
         std::uint32_t callback_frames = 0; // 最近一次设备回调请求的帧数
             // （几何地板的权威输入；stream.frames_per_burst 是启动期回退值）
         bool sample_rate_adjusted = false; // AAudio：系统 SRC 改过采样率（WASAPI 恒 false）
-        // ---- 回调开销（2026-10-20）：**ns** 口径，只量 frame_callback 本身 ----
+        // ---- 回调开销：**ns** 口径，只量 frame_callback 本身 ----
         // "这一拍还能不能更短"唯一的判据是 cost 与引擎周期的比值（不是 ms：
         // 换采样率/换周期后 ms 的含义就变了）。overruns 才是"这一拍来不及"。
         std::uint64_t callback_cost_ns = 0; // 最近一次
