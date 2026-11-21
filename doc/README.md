@@ -52,7 +52,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | [README.md](README.md) | 本索引：文档规则、阅读路径、源码映射、术语约定 | 已就位 |
 | [status.md](status.md) | 产品状态、阶段表、测试基线、P2 双结论、残余与开放工作 | 已就位 |
 | [architecture.md](architecture.md) | 平面/分层、端到端数据流、线程与 strand、所有权/生命周期、背压、错误模型、关键不变量 | 已就位 |
-| [server_audio_path.md](server_audio_path.md) | 采集后端 → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出，含 SRC 与 codec 矩阵 | 已就位 |
+| [server_audio_path.md](server_audio_path.md) | 采集后端 → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出，含 SRC 与 codec 约束 | 已就位 |
 | [client_playback.md](client_playback.md) | 收包/重组 → PacketStore → 目标水位/估计/时钟跟踪 → 解码/掩盖/速率 → 设备；含 u16 冻结路径 | 已就位 |
 | [network.md](network.md) | 控制面 v3、UDP wire/分片/marker、会话、存活、地址族、安全边界 | 待迁移 |
 | [devices_and_switching.md](devices_and_switching.md) | 设备模型、路由轴、切换事务、重试/结算预算、轮询、WASAPI/AAudio 契约 | 已就位 |

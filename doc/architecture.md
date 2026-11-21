@@ -86,7 +86,8 @@ net 层不构造 audio 域对象（接收侧把编码后的 payload 交给上层
   媒体时钟向前跳；各流按自己的 F 量化成 timestamp。
 - 真正的静默期由采集后端按墙钟发 `TimelineTick`：不写 PCM，只推进媒体时钟；
   dispatcher 以节流后的零负载 **时钟 marker（PT=98）** 注解“源时钟走到这里、此处无内容”。
-- 客户端帧身份 = 重组后的 `timestamp / F`（u64，含亚槽余数）；wire seq 只做排序/丢包
+- 客户端帧身份 = 以本流首帧为基准的重组媒体 timestamp：`frame_index = (wire_ts − base_ts) / F`
+  （u64，含亚槽余数；base_ts 是本流首个重组帧的媒体 timestamp）。wire seq 只做排序/丢包
   检测，**每内容 datagram 严格 +1**（跨分片、跨帧不重锚）。marker 不占内容 seq 空间，
   接收端在展开序号之前按 PT 分流，不进 PacketStore、不喂内容缺口统计。
 - 唯一允许时间戳跳变的来源：源内容缺口（采集侧）、流身份变化（新会话/合成 resync）。
@@ -474,7 +475,7 @@ RT 线程”的设计。
 | INV-2 | **一个会话一套几何**：一个会话格式、一个块环、一个采集时间线；PCM 不重采样，Opus 仅采集侧一次 SRC；设备切换不重协商格式 |
 | INV-3 | **时间轴连续**：设备切换允许包空档，禁止 seq 重置/时间轴重置/会话重建 |
 | INV-4 | **媒体时钟 = 样本 + 累计跳过**；内容缺口以 timestamp 跳变表达，不用假样本填充；marker 只注解时钟，不占内容 seq |
-| INV-5 | **帧身份 = 重组 timestamp / F**；wire seq 只做排序，每内容 datagram 严格 +1，不重锚 |
+| INV-5 | **帧身份 = `(wire_ts − base_ts) / F`**（相对本流首帧的媒体 timestamp，u64，含亚槽余数）；wire seq 只做排序，每内容 datagram 严格 +1，不重锚 |
 | INV-6 | **单生产者**：采集时间线/块环一个 RT 写者；encode worker 单线程；send worker 单线程；PacketStore 一生产者一消费者；每条 TxLane 一个外部生产者 |
 | INV-7 | **唯一播放路径**：PacketStore + PlayoutController；处理顺序 decode → conceal/fill → splice → rate → format，不得重排 |
 | INV-8 | **播放头只由消费者推进**；重锚只动消费者 floor/播放头；缺帧不得阻塞 RT |
