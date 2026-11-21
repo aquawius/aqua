@@ -617,7 +617,7 @@ typedef struct {
     // 锁死归因观测（索引 32–39；slot/u32/i64/u64 原样，不走 ms×1000）。
     uint32_t playout_state;          // audio::PlayoutState 0–6
     uint64_t play_floor_slot;        // store 落地 play floor（未落地=0 哨兵）
-    int64_t arrival_ahead_slots;     // §V5：A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先，锁死最早期指标）
+    int64_t arrival_ahead_slots;     // A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先，锁死最早期指标）
     uint32_t consecutive_oow;        // 连续越窗瞬时值
     uint32_t max_target_slots;       // T_max（u64 cap−headroom / u16 cap−2；2ms 下 45/53）
     uint32_t target_headroom_slots;  // headroom（u64 由 20ms 折槽 ceil(20/packet_ms)，2ms→10 / u16 恒 2）

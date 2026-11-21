@@ -1,4 +1,4 @@
-// TRAJECTORY ACCEPTANCE — design §5.2 trajectory acceptance
+// TRAJECTORY ACCEPTANCE — consolidated control-trajectory acceptance
 // (TEST-ONLY, report-grade artifact; v3.3 caliber, peer 2026-11-20 verdict).
 //
 // Configuration: production wiring (TargetInput.loss_events =
@@ -14,25 +14,25 @@
 //   * The actual clean fall is rate-limited by fall_target = max(desired,
 //     floor + reserve): the attack-bought reserve decays linearly over a 30s
 //     clean window (6 evals), so the observed clean fall takes ~25s.
-//   * §5.2 "干净 30s" is measured FROM THE CLEAN WINDOW START (estimator
+//   * "干净 30s" is measured FROM THE CLEAN WINDOW START (estimator
 //     drained: stall_peak==0 && desired==floor, ~10s after the stimulus edge),
 //     NOT from the stimulus edge. A dirty window does not decay the reserve.
 //
 // Two tests:
-//   1. DelayStepTrajectoryMeetsSection52 — consolidated §5.2 artifact for the
+//   1. DelayStepTrajectoryMeetsSection52 — consolidated acceptance artifact for the
 //      three criteria with settled calibers (0->50ms climb <=10s ±1 slot;
 //      clean-anchored 30s fall to floor±1 with reserve->0, no ratchet;
 //      loss never ratchets T / fall is clean-gated and monotone). Same
 //      direction as the PlayoutSimControlGolden suite,集中 as ONE auditable
 //      acceptance run with a full trajectory dump.
-//   2. ClimbConcealMissPerMinuteCharacterization — §5.2 row 2 "爬升期
+//   2. ClimbConcealMissPerMinuteCharacterization — row 2 "爬升期
 //      conceal-miss <=1 次/分钟（预算）". MEASUREMENT FIRST: the observed rate
 //      under the U[0,50] stimulus EXCEEDS the budget by orders of magnitude
 //      (see the dump). Per the acceptance task order this test is left as a
 //      CHARACTERIZATION (prints the measured rates, no always-false hard
 //      assert, budget NOT relaxed). Verdict belongs to the commander/peer.
 //      Root cause is the documented estimator-span under-coverage
-//      (design/adaptive_latency_baseline.md: tail/gap histograms built
+//      (tail/gap histograms built
 //      from the in-order subset underestimate the true U[0,50] span, so
 //      desired ~18-19 slots = 36-38ms < 50ms -> late packets -> holes);
 //      the control dynamics do not claim to fix estimator coverage.
@@ -47,16 +47,16 @@
 namespace aqua::sim {
 namespace {
 
-// Harness default geometry: F=96 @48k -> 2ms/slot (design/adaptive_latency_baseline.md).
+// Harness default geometry: F=96 @48k -> 2ms/slot.
 constexpr double kPacketMs = 2.0;
 
-// Production wiring (design §3.3), mirrors the golden helper:
+// Production wiring, mirrors the golden helper:
 // loss_events = estimates.loss_gap_events (backfill-aware) with ZERO accounting
 // hook delay — the max(50ms, 3*ptime) backfill window already lives INSIDE the
 // production estimator; a nonzero hook delay would double-delay the account.
 HarnessConfig loss_wiring_config(HarnessConfig cfg)
 {
-    cfg.loss_events_from_loss_gap = true; // §3.3 production wiring
+    cfg.loss_events_from_loss_gap = true; // production wiring
     cfg.loss_accounting_delay_ms = 0.0; // backfill window is inside the estimator
     return cfg;
 }
@@ -91,11 +91,11 @@ void dump_checkpoints(const SimRun& run, std::initializer_list<std::size_t> seco
 }
 
 // ---------------------------------------------------------------------------
-// TEST 1 — consolidated §5.2 trajectory acceptance (three settled criteria).
+// TEST 1 — consolidated trajectory acceptance (three settled criteria).
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 {
-    // §5.2 stimulus: 60s clean warmup, 120s per-packet U[0,50]ms delay jitter
+    // Stimulus: 60s clean warmup, 120s per-packet U[0,50]ms delay jitter
     // (proxy "set down delay 0 50" semantics — NOT a constant OWD shift, which
     // produces no sustained desired under the jitter-driven law), 120s clean
     // recovery. Production wiring + current control law.
@@ -105,11 +105,11 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     dump_checkpoints(run, { 1, 30, 60, 65, 70, 75, 80, 90, 120, 150, 180,
         185, 190, 195, 200, 205, 210, 215, 220, 240, 270, 300 });
 
-    // T_max = cap(55) * 2/3 = 36 slots (guardrail, §4.1/§4.3).
+    // T_max = cap(55) * 2/3 = 36 slots (guardrail).
     const auto max_target_slots = static_cast<std::uint32_t>(
         static_cast<double>(55) * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO);
 
-    // ---- Criterion 1 (§5.2 row 1): 0->50ms climb, cur enters desired±1 slot
+    // ---- Criterion 1 (row 1): 0->50ms climb, cur enters desired±1 slot
     // within ceil(gap_ms/25ms)*5s = 10s (frames-exact, ptime independent).
     // Step at t60 -> converged by t70. ±1 slot absorbs derived display
     // quantization only (target_packets = ceil(frames/F)), not eval count.
@@ -130,13 +130,13 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     EXPECT_LE(t70.cur_slots, t70.desired_slots + 1u);
     EXPECT_GE(t70.cur_slots + 1u, t70.desired_slots);
     EXPECT_GE(run.at_sec(180).desired_slots, 15u); // jitter really demands a deep buffer
-    // Monotone climb while the window is dirty: fall is CLEAN-GATED (§4.3),
+    // Monotone climb while the window is dirty: fall is CLEAN-GATED,
     // so T never falls during the jitter phase (no sawtooth).
     for (std::size_t s = 61; s <= 180; ++s) {
         EXPECT_GE(run.at_sec(s).cur_slots, run.at_sec(s - 1).cur_slots) << "second " << s;
     }
 
-    // ---- Criterion 2 (§5.2 row 3, v3.3): clean 30s fall, measured FROM THE
+    // ---- Criterion 2 (row 3): clean 30s fall, measured FROM THE
     // CLEAN WINDOW START. Dynamic anchor = first second after the stimulus
     // edge where the estimator has drained (stall_peak==0) AND desired has
     // snapped to the geometric floor. The reserve's 30s linear decay (6 evals)
@@ -167,11 +167,11 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
                 "(v3.3: reserve-limited ~25s, NOT the 4ms/s cap)\n",
         fall_done_sec, fall_done_sec - clean_sec);
     EXPECT_LE(fall_done_sec - clean_sec, 30u);
-    // §5.2 hard gate: at clean anchor + 30s, cur is back at floor±1.
+    // Hard gate: at clean anchor + 30s, cur is back at floor±1.
     const auto& at_clean30 = run.at_sec(clean_sec + 30);
     EXPECT_LE(at_clean30.cur_slots, floor_slots + 1u);
     EXPECT_GE(at_clean30.cur_slots + 1u, floor_slots);
-    // Reserve (§4.1 pt7): attack bought a cushion; it decays to 0 over the
+    // Reserve: attack bought a cushion; it decays to 0 over the
     // clean window — NO permanent ratchet. Peak > 0, zero by anchor+30 and
     // at stimulus edge + 120s.
     double reserve_peak = 0.0;
@@ -184,7 +184,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     EXPECT_DOUBLE_EQ(at_clean30.reserve_ms, 0.0) << "reserve fully decayed 30s into the clean window";
     EXPECT_DOUBLE_EQ(run.at_sec(300).reserve_ms, 0.0) << "no permanent reserve ratchet at +120s";
 
-    // ---- Criterion 3 (§5.2 row 4 + §4.3): no ratchet anywhere. Fall is
+    // ---- Criterion 3 (row 4): no ratchet anywhere. Fall is
     // clean-gated and monotone once the estimator has drained; T stays bounded
     // by T_max for the WHOLE run; no OOW self-excitation.
     for (std::size_t s = clean_sec + 1; s <= 300; ++s) {
@@ -197,9 +197,9 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
     }
     EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
-    // ---- Criterion 3, loss leg (§5.2 row 4 "loss 段 T 不升"): pure burst loss
-    // never drives rise (loss_events only gates the clean window, §4.1 red
-    // line) and never trips the stall gate (diff ~= 0). T stays at the floor;
+    // ---- Criterion 3, loss leg (row 4 "loss 段 T 不升"): pure burst loss
+    // never drives rise (loss_events only gates the clean window) and never
+    // trips the stall gate (diff ~= 0). T stays at the floor;
     // holes are concealed, not dropped/reanchored.
     const auto loss_run = ClosedLoopHarness(loss_wiring_config(burst_loss_scenario(60.0, 60.0, 10, 5000))).run();
     ASSERT_EQ(loss_run.per_second.size(), 120u);
@@ -221,7 +221,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 2 — §5.2 row 2 "爬升期 conceal-miss <=1 次/分钟（预算）".
+// TEST 2 — row 2 "爬升期 conceal-miss <=1 次/分钟（预算）".
 //
 // MISS CALIBER (source-anchored, defensible per-minute accounting):
 //   * FACT counter = SimSnapshot.missing_slots = sum of per-pull
@@ -257,9 +257,9 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsSection52)
 // CHARACTERIZATION: it prints the measured rates and pins only sanity anchors
 // (stimulus produces misses; fill ⊆ miss; clean recovery adds ZERO misses).
 // There is deliberately NO <=1/min assertion here (it would be always-false)
-// and the budget has NOT been relaxed. Acceptance verdict on §5.2 row 2 is
-// deferred to the commander/peer. Root cause = estimator-span under-coverage
-// (baseline), outside the control-dynamics scope.
+// and the budget has NOT been relaxed. Acceptance verdict on row 2 is
+// deferred to the commander/peer. Root cause = estimator-span under-coverage,
+// outside the control-dynamics scope.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
 {
@@ -338,7 +338,7 @@ TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
         EXPECT_LE(d_fill, d_miss);
         if (w.begin >= 180) {
             // Clean-gated fall produces ZERO new misses (characterization fact
-            // supporting §4.3, not a relaxation of the climb budget).
+            // supporting clean-gated fall, not a relaxation of the climb budget).
             EXPECT_EQ(d_miss, 0u) << "clean recovery must not add conceal-miss";
             EXPECT_EQ(d_late, 0u);
         }

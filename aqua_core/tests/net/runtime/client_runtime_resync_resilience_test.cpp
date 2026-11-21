@@ -1,4 +1,4 @@
-// resync 韧性测试包 —— 三层覆盖（design §V7.3）。
+// resync 韧性测试包 —— 三层覆盖。
 //
 //   1. 设备切换 NO-reset 回归（AGENT.md §7）：PlaybackManager + 真实
 //      PlayoutController + mock backend，证明 restart 事务（显式切换 /
@@ -638,7 +638,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
         return gate->state.load(std::memory_order_acquire) == runtime::PushGate::State::Quiesced;
     })) << "recv strand drain must confirm quiescence";
 
-    // 瞬态包（§F.2）：旧 SSRC 续帧被 UDP 接受（pin 匹配），但三个 tap 全被门
+    // 瞬态包：旧 SSRC 续帧被 UDP 接受（pin 匹配），但三个 tap 全被门
     // 拦截——accepted 计数涨（handler 被调用），frontier 与 estimator 冻结。
     const auto accepted_before = rt.udp_audio_frames_accepted();
     const auto frontier_before = store->frontier();

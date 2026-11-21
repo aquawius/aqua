@@ -465,13 +465,13 @@ public:
     {
         return drift_floor_ms_.load(std::memory_order_relaxed);
     }
-    // 控制律 (§2.1/§4.1): u64 control state single truth = frames. target_packets()
+    // 控制律：u64 control state single truth = frames. target_packets()
     // is the DERIVED slot view ceil(current_target_frames_/F) published to the audio
     // read path (signatures unchanged). u16 frozen path keeps current_target_frames_
     // unused (slot state stays the truth). Exposed for frames-exact characterization
     // tests (push-strand exclusive write; read here on the same strand / after run).
     [[nodiscard]] std::uint64_t target_frames() const noexcept { return current_target_frames_; }
-    // 控制律 (§4.1 pt7 / §8 item 3): independent attack-bought reserve (ms), decays
+    // 控制律：independent attack-bought reserve (ms), decays
     // to 0 over a 30s clean window (linear, independent decay votes). push strand
     // publishes the derived ms each eval; diag/test cross-read via relaxed atomic
     // (same pattern as drift_floor_ms_). u16 frozen path恒 0.
@@ -624,7 +624,7 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
-    // Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)（设计 §3/§8）。
+    // Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)。
     [[nodiscard]] std::uint64_t hold_cap_frames() const noexcept;
     // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
     // 归一化到 [-1,1]。所有样本级运算（淡化/衰减/末样本）都必须走这里。
@@ -757,7 +757,7 @@ private:
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
     std::atomic<std::uint32_t> current_target_packets_ { 0 };
-    // 控制律 (§2.1): u64 control state single truth = frames (push-strand exclusive
+    // 控制律：u64 control state single truth = frames (push-strand exclusive
     // write, plain). current_target_packets_ becomes the DERIVED published slot view
     // ceil(current_target_frames_/F) for the audio read path / diag (unchanged
     // signatures). u16 frozen path never reads/writes this (slot state stays truth).
@@ -802,7 +802,7 @@ private:
     bool drift_floor_converged_ = false;
     // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；此后 loss 不再快攻）。
     std::uint64_t target_eval_loss_events_ = 0;
-    // 控制律 (§4.1 pt7 / §8 item 3): independent reserve state (push-strand exclusive).
+    // 控制律：independent reserve state (push-strand exclusive).
     // base = cushion bought by the last fast attack above the then-floor (frames);
     // decays linearly to 0 over target_reserve_decay_ms of CLEAN window via an
     // INDEPENDENT vote counter (NOT drift_floor_clean_votes_ — shares the clean

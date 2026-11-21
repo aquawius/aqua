@@ -73,10 +73,10 @@ inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 // = loss_delay（丢包伴随的真实亚阈延迟，tail/J 应见、arrival 不应见）。
 // **不用 packet_ms**：这是"丢包恢复包的到达时刻偏离发送时间轴多少还算纯丢包"
 // 的物理容差（覆盖调度/时钟噪声），与包周期无关；timeline 容差（上面，ptime
-// 相关）是另一回事，两者不可混用（design/p2_control_design.md §3.1 点 4）。
+// 相关）是另一回事，两者不可混用。
 inline constexpr double JB_LOSS_TOL_MS = 2.0;
 
-// Reorder-backfill window (design/p2_control_design.md §3.2). Unit is
+// Reorder-backfill window. Unit is
 // **milliseconds (ptime-decoupled)**, NOT a packet count: a transient seq gap is
 // held pending for this long waiting for a late backfill before it is committed
 // as real loss. window_bits_' 64 packets is a STORAGE bound, not this semantic

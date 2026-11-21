@@ -243,7 +243,7 @@ bool ClientRuntime::start()
         config_.playback.low_latency,
         config_.playback_prefer_current);
 
-    // TEST ONLY 注入缝（design §V7.3 item 3）：测试注入了携带
+    // TEST ONLY 注入缝：测试注入了携带
     // mock backend 的 PlaybackManager 时跳过真实设备管理器创建——device_mgr_
     // 保持 nullptr，测试不依赖声卡（setup_playback 的设备查询与
     // PlaybackManager::tick 均有 null 守护）。生产路径 test_playback_ 恒空，
@@ -1149,7 +1149,7 @@ void ClientRuntime::service_playback_resync() noexcept
     // → 编排 reset+Prebuffer。**编排在控制线程就地执行**（目标态：流/设备
     // 事务全部离开网络 ioc），tick 驱动状态机（ResyncQuiescence，范式同
     // drive_pending_rollback）：不 sleep、不阻塞 ioc、不 post ioc 任务。
-    // push 静止由 PushGate + recv strand drain 确认保证（design §V6.5），
+    // push 静止由 PushGate + recv strand drain 确认保证，
     // 替代旧"单 ioc.run() 线程与 push handler 串行"假设——control≠ioc 后
     // 该假设不再成立。GUI control==ioc 同样成立（drain 排在两次 tick 之间）。
     const auto step = resync_quiescence_.advance();
@@ -1180,7 +1180,7 @@ void ClientRuntime::service_playback_resync() noexcept
         playback_->stop();
         // 双方静止 → 安全 reset 清状态 → Prebuffer（不在 pull 线程 reset）。
         playout_store_->service_resync();
-        // estimator per-stream reset（design §V2.6）：不清则新流 TargetInput
+        // estimator per-stream reset：不清则新流 TargetInput
         // 新旧混合、几何地板读到的 arrival_gap_p99 被旧流污染。Quiesced 期间
         // observe/note_marker 被门跳过，控制线程直接 reset strand 封闭状态无竞争。
         if (estimator_ != nullptr) {
@@ -1771,7 +1771,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         // 守卫派生；play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
         po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
         po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
-        // §V5 口径修正：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
+        // ah 口径：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
         //（槽单位、向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效：
         // u16 路径 media_frontier≡0，ah 无意义 → 0 哨兵。正常稳态（前沿槽==已接受槽）
         // = −1；>0 = 到达领先内容前沿（锁死最早期指标）。纯诊断，控制律不消费。

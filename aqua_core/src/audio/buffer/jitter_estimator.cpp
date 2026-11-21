@@ -34,7 +34,7 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
               ? static_cast<double>(frames_per_packet) * 1000.0 / timestamp_rate_hz_
               : 0.0)
     // Reorder-backfill window = max(50ms, 3*packet_ms) (time quantity,
-    // ptime-decoupled floor; design §3.2). packet_ms_==0 (invalid params) -> 50ms.
+    // ptime-decoupled floor). packet_ms_==0 (invalid params) -> 50ms.
     , reorder_backfill_ns_(static_cast<std::int64_t>(
           std::max(config::JB_REORDER_BACKFILL_MS, 3.0 * packet_ms_) * kNsPerMs))
     , stall_threshold_ms_(
@@ -365,7 +365,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 超出发送时间轴的量（网络延迟的净超出）。严格 >：恰等阈值不触发。
     const double excess_ms = diff_ms;
     const bool excess_gap = stall_threshold_ms_ > 0.0 && excess_ms > stall_threshold_ms_;
-    // 到达丢包六分类（design/p2_control_design.md §3.1）：timeline / stall /
+    // 到达丢包六分类：timeline / stall /
     // pure_loss / loss_early / loss_delay / normal。计算顺序：先 excess_gap/
     // is_stall，再 loss_delay（其谓词含 !is_stall，避免循环引用）。
     // seq_gap==1 的包 loss 三类恒 false，按 excess 落 stall 或 normal。
@@ -382,7 +382,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 关闭（阈值≤0）时本类为空（规格谓词 diff≤stall_threshold_ms_ 使然）。
     const bool is_loss_delay = loss_precondition && diff_ms > config::JB_LOSS_TOL_MS
         && diff_ms <= stall_threshold_ms_ && !is_stall;
-    // normal = 其余 && !timeline（显式排除第六类）。门映射（§3.1 点 3）：
+    // normal = 其余 && !timeline（显式排除第六类）。门映射：
     //   J（else of is_stall）收 normal+loss_delay；tail（独立 if）收
     //   normal+stall+loss_delay；arrival 只 normal；stall_peak 只 stall。
 
@@ -541,7 +541,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 只是密度不到 1% 时 P99 看不见（由 stall_peak 项负责它），分工明确。
     // 源暂停与 pure_loss/loss_early 不进：那不是网络延迟样本，|D|≈0/负 diff 会
     // 毫无意义地稀释尾部窗口。loss_delay（丢包伴随的真实亚阈延迟）进入 tail
-    // ——这是控制相关净增量（tail_p99 → desired，design §3.1）。
+    // ——这是控制相关净增量（tail_p99 → desired）。
     if (!is_timeline_gap && !is_pure_loss && !is_loss_early) {
         double dev_ms = diff_ms >= 0.0 ? diff_ms : -diff_ms;
         if (!(dev_ms >= 0.0)) {

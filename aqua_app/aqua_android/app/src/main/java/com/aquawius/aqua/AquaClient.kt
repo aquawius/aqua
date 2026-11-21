@@ -145,7 +145,7 @@ data class AquaConnectResult(
 
 /**
  * JB 参数的延迟梯度预设：滑块从左到右 = 延迟从小到大 / 网络从优良到恶劣。
- * 取值参考 aqua_core/doc/jitter_buffer_control_design.md §9.1 的推荐起点，
+ * 按实测到达间隙标定推荐起点，
  * 并按"低延迟模式"这一默认配置定标（非低延迟模式设备取数更大，需要更右侧的档）。
  *
  * **0 = 采用 core 默认值**：预设只写"需要偏离默认"的项，其余留 0——这样 core

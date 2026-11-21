@@ -514,7 +514,7 @@ jlongArray nativeGetStoreDiag(JNIEnv* env, jobject, jlong handle)
         // slot/u32/i64/u64 原样（不走 ms×1000 规则）。
         static_cast<jlong>(store.playout_state),         // [32] PlayoutState 0–6
         static_cast<jlong>(store.play_floor_slot),       // [33] 落地 play floor 槽
-        static_cast<jlong>(store.arrival_ahead_slots),   // [34] §V5：A−H_slot 槽（i64；稳态 −1，>0=到达领先；仅 u64 有效，u16=0 哨兵）
+        static_cast<jlong>(store.arrival_ahead_slots),   // [34] A−H_slot 槽（i64；稳态 −1，>0=到达领先；仅 u64 有效，u16=0 哨兵）
         static_cast<jlong>(store.consecutive_oow),       // [35]
         static_cast<jlong>(store.max_target_slots),      // [36] T_max 槽
         static_cast<jlong>(store.target_headroom_slots), // [37] headroom 槽

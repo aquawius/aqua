@@ -3,9 +3,9 @@
 
 // Deterministic virtual-clock closed-loop simulation harness (TEST-ONLY).
 //
-// Design: the adaptive playout control design document, §5.1 (harness
-// components + full-window semantics + loss-accounting delay + #27 noise
-// caliber) and §5.2 (trajectory acceptance). This header wires the REAL
+// Design: deterministic closed-loop harness covering the full window,
+// loss-accounting delay and #27 noise caliber, plus trajectory acceptance. This
+// header wires the REAL
 // production classes
 //   JitterEstimator + PlayoutController + PacketStore (owned by the controller)
 //   + StorePlaybackStage + SourceClockTracker
@@ -27,13 +27,13 @@
 //       estimator.observe -> tracker.observe/publish -> controller.push(u64)
 //       -> controller.update_target(TargetInput, arrival_ns)
 //     TargetInput.loss_events: production wiring feeds
-//     estimates.loss_gap_events (client_runtime.cpp, §3.3). The harness keeps
+//     estimates.loss_gap_events (client_runtime.cpp). The harness keeps
 //     loss_events_from_loss_gap selectable: default OFF reproduces the legacy
 //     wiring (= gap_events) so the reference goldens stay bit-identical;
 //     ON = production loss-gap wiring. Production config = ON + delay 0 (the
 //     reorder-backfill window now lives INSIDE the real estimator; adding hook
 //     delay on top would double-delay the accounting).
-//   * loss-accounting-delay hook (§3.2): legacy modeling tool.
+//   * loss-accounting-delay hook: legacy modeling tool.
 //     The loss counter fed to TargetInput can be delayed by
 //     loss_accounting_delay_ms (default 0). The production estimator itself
 //     defers loss_gap commitment by max(50ms, 3*ptime) and cancels in-window
@@ -51,7 +51,7 @@
 //     the geometric floor from the measured arrival-gap P99 and callback geometry
 //     (same formula as ClientRuntime::sync_geometric_floor) and publish it via
 //     set_target_floor_ms. The floor grid is DECOUPLED from the 1Hz per-second
-//     snapshot grid (design §6 open item 5: a 1Hz floor would sample the
+//     snapshot grid (a 1Hz floor would sample the
 //     floor-driven fall dynamics at half the real-machine rate). Initial floor /
 //     initial target mirror the runtime construction path (nominal 10ms engine,
 //     min-target 11ms, cap ratio 2/3).
@@ -71,7 +71,7 @@
 // virtual cadence). desired is exact at eval snapshots; between evals it is a
 // diagnostic approximation.
 //
-// #27 arrival_noise model (design's arrival-timestamp analysis, §6/§8):
+// #27 arrival_noise model (real-machine arrival-timestamp analysis):
 // parametric lognormal body + rare uniform tail, calibrated from a
 // real-machine measurement (293 windows):
 //   p50 ~= 10us, p99 ~= 16-22us (model default 20us), conservative max ~= 298us
@@ -105,7 +105,7 @@ inline constexpr std::uint64_t kNsPerMs = 1'000'000ull;
 // ---------------------------------------------------------------------------
 // #27 arrival_noise parametric model (closure evidence).
 // Caliber = real-machine CURRENT :200 strand stamp (includes arrival_noise).
-// Calibration source: real-machine measurement, arrival-timestamp analysis §8
+// Calibration source: real-machine measurement, arrival-timestamp analysis
 // (2026-11-20 verdict: p99 ~= 16-22us << 0.5ms gate, global max 298us).
 // ---------------------------------------------------------------------------
 struct ArrivalNoiseConfig {
@@ -161,7 +161,7 @@ private:
 enum class ImpairmentKind {
     None, // clean uniform pacing
     DelayJitter, // per-packet extra delay ~ U[delay_min_ms, delay_max_ms]
-                 // (proxy "set down delay 0 50" semantics, baseline §8)
+                 // (proxy "set down delay 0 50" semantics)
     BurstLoss, // drop first burst_packets of every burst_period_packets window
     Reorder, // delay every reorder_every-th packet by reorder_delay_ms (zero loss)
 };
@@ -178,7 +178,7 @@ struct Phase {
 };
 
 struct HarnessConfig {
-    // Production LAN PCM geometry (design/adaptive_latency_baseline.md):
+    // Production LAN PCM geometry:
     // PCM 2ch/48k, F=96 (2ms packet), cap=55 slots (110ms), 336-frame callback.
     std::uint32_t sample_rate = 48000;
     std::uint32_t frame_count = 96;
@@ -188,14 +188,14 @@ struct HarnessConfig {
     double base_owd_ms = 1.0; // constant path delay (cancels in diff statistics)
     std::uint64_t impairment_seed = 42; // fixed seed for delay-jitter draws
     ArrivalNoiseConfig noise; // #27 parametric arrival noise (default OFF)
-    // loss-accounting-delay hook (§3.2, legacy modeling tool): 0 = production
+    // loss-accounting-delay hook (legacy modeling tool): 0 = production
     // timing (the backfill window lives inside the real estimator).
     // Nonzero only models the legacy external-delay approximation; do NOT
     // combine nonzero delay with loss_events_from_loss_gap=true (double delay).
     double loss_accounting_delay_ms = 0.0;
     // false = legacy wiring TargetInput.loss_events = gap_events (default,
     //         keeps reference goldens bit-identical).
-    // true  = §3.3 production wiring (= loss_gap_events, backfill-aware).
+    // true  = production wiring (= loss_gap_events, backfill-aware).
     bool loss_events_from_loss_gap = false;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset
@@ -218,7 +218,7 @@ struct SimSnapshot {
     double arrival_gap_p99_ms = -1.0;
     double drift_floor_ms = 0.0;
     double geometric_floor_ms = 0.0;
-    // §4.1 pt7: independent attack-bought reserve cushion (ms), decays
+    // Independent attack-bought reserve cushion (ms), decays
     // to 0 over a 30s clean window. Published by the controller (u64 path only).
     double reserve_ms = 0.0;
     // actual buffer / rate loop (StorePlaybackStage + controller published)
@@ -427,7 +427,7 @@ public:
         std::uint64_t next_sec = t0 + kNsPerSecond;
         // Floor sync runs on the PRODUCTION control-thread cadence
         // (RUNTIME_CONTROL_POLL_INTERVAL = 500ms), decoupled from the 1Hz
-        // snapshot grid (design §6 open item 5). The 500ms grid is aligned
+        // snapshot grid. The 500ms grid is aligned
         // with the 1s grid: every second floor sync coincides with a snapshot.
         const std::uint64_t floor_period_ns = static_cast<std::uint64_t>(
             runtime::RUNTIME_CONTROL_POLL_INTERVAL.count()) * kNsPerMs;

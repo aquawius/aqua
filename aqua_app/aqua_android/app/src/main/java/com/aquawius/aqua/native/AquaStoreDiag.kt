@@ -49,7 +49,7 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     // 锁死归因观测（slot/u32/i64/u64 原样，不走 µs 规则）。
     val playoutState: Int get() = intAt(32)          // PlayoutState 0–6
     val playFloorSlot: Long get() = longAt(33)       // 落地 play floor 槽（未落地=0）
-    val arrivalAheadSlots: Long get() = longAt(34)   // §V5：A−H_slot 槽（槽单位、向下取整；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿）
+    val arrivalAheadSlots: Long get() = longAt(34)   // A−H_slot 槽（槽单位、向下取整；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿）
     val consecutiveOow: Int get() = intAt(35)
     val maxTargetSlots: Int get() = intAt(36)        // T_max（u64 45 / u16 53）
     val targetHeadroomSlots: Int get() = intAt(37)   // headroom（u64 10 / u16 2）

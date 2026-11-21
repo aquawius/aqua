@@ -524,8 +524,8 @@ bool ServerRuntime::start()
         bind_outcome.served.to_string(), udp_.local_endpoint().port(),
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" });
-    // 媒体环 + 流表必须在 dispatcher 线程与采集 RT 启动**之前**就绪（启动顺序，
-    // 设计 §V3.1）：on_capture_block 接受 Starting 态并直接解引用 block_ring_，
+    // 媒体环 + 流表必须在 dispatcher 线程与采集 RT 启动**之前**就绪（启动顺序）：
+    // on_capture_block 接受 Starting 态并直接解引用 block_ring_，
     // 而 dispatcher 的环指针 set 后从不清除——若在线程已跑后才 emplace 原地重建，
     // 首启存在空 optional 解引用窗口、encode/send 存在读旧环的数据竞争窗口。
     // 几何（effective_format_/F）与 rtp_ssrc_ 构造期已定稿，这里提前构建无依赖
@@ -571,8 +571,8 @@ bool ServerRuntime::start()
         capture_cfg.format.reset();
     }
     // resampler_/resample_scratch_ 是 on_capture_block 的 RT 读成员（非原子），
-    // 必须在采集 RT 启动**之前**完全初始化（同 block_ring_ 的启动顺序前移，
-    // 设计 §V3.1）：否则启动窗内 RT 与 control 线程并发读写 = 数据竞争，且
+    // 必须在采集 RT 启动**之前**完全初始化（同 block_ring_ 的启动顺序前移）：
+    // 否则启动窗内 RT 与 control 线程并发读写 = 数据竞争，且
     // resampler_ 尚空时 RT 走 bypass，错率音频进 48k 环。只依赖构造期定稿的
     // capture_format_/effective_format_，与 capture 是否启动无关。后端若选了
     // 不同格式，由下方 post-start 格式校验拒绝（info() 要 start 后才可得）。

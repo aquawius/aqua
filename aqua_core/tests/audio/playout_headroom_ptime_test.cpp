@@ -1,4 +1,4 @@
-// headroom/T_max 的 ptime 矩阵表征（设计文档 §2.3）。
+// headroom/T_max 的 ptime 矩阵表征。
 //
 // bug：target_headroom_slots=10 写死槽数，"10 槽 = 20ms 前向余量"仅 2ms ptime 成立。
 // cap = ceil(110ms / packet_ms)，T_max = cap − headroom：

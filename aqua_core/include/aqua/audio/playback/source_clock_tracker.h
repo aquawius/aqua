@@ -3,7 +3,7 @@
 
 // SourceClockTracker：源时钟观测 + gap 分类 + RT-safe 快照发布。
 //
-// 职责边界（playback_redesign_proposal.md §10 / playback_p1_addendum.md §1–§4）：
+// 职责边界：
 //   只观测源媒体时钟（内容/marker 的 (arrival, ts)）、判定源静默、分类 gap（源/网络），
 //   把结果写进 double-buffer 的 SourceClockSnapshot，用原子索引发布。
 //   **不拥有播放头/策略**：controller 只读快照；estimator/store 不反向写 tracker。
@@ -40,7 +40,7 @@ struct LatestGap {
     bool valid = false;
 };
 
-// POD 快照（无分配）。字段一次列全（addendum §1 前向兼容）：填 tracker 直接观测量，
+// POD 快照（无分配）。字段一次列全（前向兼容）：填 tracker 直接观测量，
 // playhead_media/offset/loss_events/late_deficit 由接线层读现有原子访问器填入。
 struct SourceClockSnapshot {
     std::uint64_t generation = 0;

@@ -9,7 +9,7 @@ namespace aqua::audio {
 
 namespace {
 
-// Recover 状态 → 速率环控制动作（§15.1 硬规则，一拍内 {PI,Drop,hold} 最多一个）。
+// Recover 状态 → 速率环控制动作（一拍内 {PI,Drop,hold} 最多一个）。
 [[nodiscard]] RateLoopState rate_loop_state_for(PlayoutState s) noexcept
 {
     switch (s) {

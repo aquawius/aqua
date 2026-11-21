@@ -101,7 +101,7 @@ struct JitterEstimates {
     // tail<0 取抖动项 0 落地板。**0.0 是合法测量值**（干净链路 P99 就是 0），不能当哨兵。
     double tail_p99_ms = -1.0; // 窗内单包偏差的 P99（ms）；<0 = 无尾部观测
     std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = JB_TAIL_WINDOW_PACKETS）
-    // ---- 到达丢包六分类分账（末尾追加，保 ABI；design/p2_control_design.md §3.1/§9）----
+    // ---- 到达丢包六分类分账（末尾追加，保 ABI）----
     // loss_gap_* 保留为**总数**（口径与早先的三分类逐位等价：seq_gap>1 && !source_skip
     // && !excess_gap）。下面三组把它按 diff = arrival_interval − sender_ms 分账
     // （容差 config::JB_LOSS_TOL_MS，ptime 独立）：pure（|diff|≤tol）/ early
@@ -116,7 +116,7 @@ struct JitterEstimates {
     std::uint64_t loss_delay_packets = 0; // 亚阈延迟丢包累计缺失包数
 };
 
-// Deferred loss commitment (design/p2_control_design.md §3.2).
+// Deferred loss commitment.
 // A transient seq gap (forward packet, seq_gap>1, no marker, is_loss_gap) is
 // NOT counted as loss immediately. It is held here until either every missing
 // seq backfills (-> reorder, no loss) or the time window expires with unfilled
@@ -124,7 +124,7 @@ struct JitterEstimates {
 // is decided at the gap-observation beat using the same classification predicates
 // and carried through to commitment, so the three sub-accounts stay mutually
 // exclusive and sum to the loss_gap total. gap_events_/missing_packets_ are
-// still counted immediately (full diagnostics, §9); only loss_gap_* (and its
+// still counted immediately (full diagnostics); only loss_gap_* (and its
 // pure/early/delay split) is deferred. Stall-accompanied gaps (excess_gap,
 // is_loss_gap=false) never enter here — stall_events stays immediate and the
 // controller's stall_clean conjunct protects the clean window.

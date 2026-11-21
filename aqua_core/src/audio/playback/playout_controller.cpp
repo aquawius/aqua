@@ -430,8 +430,8 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     const bool backward = requested == PlayoutReanchorReason::LateBurst;
-    // u64 backward 不再承接（恢复由状态机 DropToTarget/Resync 接管，
-    // 设计 §4）；u64 的 LateBurst 请求（含手动 request_reanchor）压制。u16 legacy 保留
+    // u64 backward 不再承接（恢复由状态机 DropToTarget/Resync 接管）；
+    // u64 的 LateBurst 请求（含手动 request_reanchor）压制。u16 legacy 保留
     // backward（冻结边界）。u64 落点数学已移除（DropToTarget 复用同一 H−T clamp）。
     if (backward && store_->has_u64_media()) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
@@ -559,7 +559,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
     double effective_floor_ms = geometric_floor_ms;
-    // 控制律 (§4.1/§4.3): clean-window predicate shared by the drift-floor tier gate
+    // 控制律：clean-window predicate shared by the drift-floor tier gate
     // AND the independent reserve decay (separate vote counters). Captured here BEFORE
     // target_eval_loss_events_ is rewritten below (loss_clean compares against the
     // PREVIOUS eval's loss baseline). u16 frozen path leaves it false (no reserve).
@@ -625,12 +625,12 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 
 
 
-    // 控制律 (§2.1/§4.1/§4.2): u64 control state single truth = FRAMES. Rise/fall
+    // 控制律：u64 control state single truth = FRAMES. Rise/fall
     // steps come from the ms gap -> frames exact accumulation (no per-beat whole-slot
     // quantization); the published slot view ceil(frames/F) feeds the unchanged audio
     // read path. Fast attack 5ms/s (25ms/eval cap), floor-driven fast fall 20ms/eval
     // cap (effective 4ms/s), independent reserve decays over a 30s clean window.
-    // u16 frozen path (§2.1) keeps slot state + pure P (+1 slot, 2-vote rise / 6-vote
+    // u16 frozen path keeps slot state + pure P (+1 slot, 2-vote rise / 6-vote
     // fall, cap-2, no floor channel) BIT-EXACT in the else branch.
     const auto current = current_target_packets_.load(std::memory_order_relaxed);
     const auto floor_slots = std::max(1u,
@@ -661,7 +661,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         const std::uint64_t desired_frames = static_cast<std::uint64_t>(desired) * F;
         const std::uint64_t floor_frames = static_cast<std::uint64_t>(floor_slots) * F;
         const std::uint64_t max_frames = static_cast<std::uint64_t>(max_target_slots()) * F;
-        // Independent reserve decay (§4.1 pt7 / §8 item 3): linear to 0 over the clean
+        // Independent reserve decay: linear to 0 over the clean
         // window. Shares the clean PREDICATE, NOT drift_floor_clean_votes_. Non-clean
         // resets the votes (reserve held at base) -> sustained 30s clean drives it to 0.
         const auto reserve_evals = std::max(1u, static_cast<std::uint32_t>(
@@ -680,13 +680,13 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 ? static_cast<double>(reserve_frames) * 1000.0 / rate : 0.0,
             std::memory_order_relaxed);
         // Per-eval frame step caps from the ms policy constants (ptime-decoupled):
-        // rise 5ms/s * 5s = 25ms; fall 20ms cap (effective 4ms/s, §4.2 headline).
+        // rise 5ms/s * 5s = 25ms; fall 20ms cap (effective 4ms/s headline).
         const std::uint64_t rise_step_cap = static_cast<std::uint64_t>(
             cfg.max_rise_rate_ms_per_s * 5.0 * rate / 1000.0);
         const std::uint64_t fall_step_cap = static_cast<std::uint64_t>(
             cfg.max_fall_step_ms * rate / 1000.0);
         if (desired_frames > cur_frames) {
-            // Fast attack (§4.1): trigger = desired>current gap (incl floor/block alone).
+            // Fast attack: trigger = desired>current gap (incl floor/block alone).
             // loss_events NEVER drives rise (only gates clean_window above) — red line.
             target_fall_votes_ = 0;
             const std::uint64_t gap = desired_frames - cur_frames;
@@ -710,7 +710,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         }
         else if (desired_frames < cur_frames) {
             target_rise_votes_ = 0;
-            // §4.3 clean-gated fall: descent only on clean evidence (loss_clean &&
+            // Clean-gated fall: descent only on clean evidence (loss_clean &&
             // stall_clean && state_clean). No clean window -> hold T (no fall), even
             // when reserve base is 0 (e.g. a high initial seed during a loss burst).
             if (!clean_window) {
@@ -721,11 +721,11 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             }
             else {
                 // Fall target = max(desired, floor+reserve): the reserve holds the bought
-                // cushion during the clean window and decays to the floor over 30s (§4.1).
+                // cushion during the clean window and decays to the floor over 30s.
                 const std::uint64_t fall_target = std::max(desired_frames, floor_frames + reserve_frames);
                 if (cur_frames > fall_target) {
                     if (floor_driven_fall) {
-                        // Floor-driven fast fall (§4.2): step=min(gap, 20ms cap), frames
+                        // Floor-driven fast fall: step=min(gap, 20ms cap), frames
                         // exact. Clean-gated: reserve only decays / fall proceeds on clean
                         // evidence (clean_window false -> reserve held at base above).
                         const std::uint64_t gap = cur_frames - fall_target;
@@ -745,7 +745,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #endif
                     }
                     else {
-                        // Jitter-driven fall keeps the anti-sawtooth slow release (§4.2):
+                        // Jitter-driven fall keeps the anti-sawtooth slow release:
                         // 6 votes / 30s, -1 slot (F frames), never below fall_target.
 #if AQUA_CLIENT_RT_DEBUG_LOG
                         eval_decision = "wait-fall";
@@ -779,7 +779,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         }
     }
     else {
-        // ---- u16 FROZEN path (§2.1, bit-exact): slot state + pure P, cap-2, ----
+        // ---- u16 FROZEN path (bit-exact): slot state + pure P, cap-2, ----
         // ---- 2-vote rise / 6-vote fall, no floor channel, no frames/reserve. ----
         if (desired > current) {
             target_fall_votes_ = 0;
@@ -827,7 +827,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
 #if AQUA_CLIENT_RT_DEBUG_LOG
     // One line per real eval (after the 5s gate): detector inputs | formula intermediates
-    // | dual unit display tgt/desired (slots+ms, §2.1/§9) + reserve_ms | votes & decision.
+    // | dual unit display tgt/desired (slots+ms) + reserve_ms | votes & decision.
     // cur is the pre-eval slot count; an actual change is logged on the rise/fall line.
     log_debug_fmt(
         "playout target eval: tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} | "
@@ -971,7 +971,7 @@ std::uint32_t PlayoutController::fade_frames() const noexcept
 
 std::uint64_t PlayoutController::hold_cap_frames() const noexcept
 {
-    // 设计 §3/§8：hold_cap = min(capacity_ms − T_ms − F_ms, 200ms)，必须 < capacity−T，
+    // hold_cap = min(capacity_ms − T_ms − F_ms, 200ms)，必须 < capacity−T，
     // 否则 hold 期 store floor 不动而新内容持续到达会越窗。换算成帧（按当前采样率）。
     const auto pm = packet_ms();
     const auto target_ms = static_cast<double>(
@@ -1221,7 +1221,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
 
     // Resync（generation/SSRC 变化，tracker 快照判定）。pull 只置标志 +
     // 输出静音等待，**不在此 reset**（reset 需 push/pull 双方静止，由控制线程编排
-    // service_resync，设计 §5.5）。ts 回退不单独判（亚槽/大 gap 会误判）；generation
+    // service_resync）。ts 回退不单独判（亚槽/大 gap 会误判）；generation
     // 变化才 Resync（SSRC 变化由 tracker generation++ 表达）。
     if (source_clock_ != nullptr) {
         const auto sc = source_clock_->snapshot();
@@ -1368,7 +1368,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     }
 
     // Recover 状态机（仅 u64 exact；u16 槽基冻结，卡死检测边界依赖 stall 期 P
-    // 自由前进）。设计 §2/§3/§5.4：SourceSilence ratchet / Starved hold / DropToTarget。
+    // 自由前进）。SourceSilence ratchet / Starved hold / DropToTarget。
     const bool frontier_empty = u64_media && started_
         && content_head <= clock_.media_frames();
     const bool src_silence = source_silence_.load(std::memory_order_relaxed);
@@ -1394,7 +1394,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     auto drop_reason = DropReason::None;
     if (frontier_empty && src_silence && source_clock_ != nullptr) {
         const auto sc = source_clock_->snapshot();
-        // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动，设计 §3）。
+        // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动）。
         const bool marker_lost = now_ns != 0 && sc.marker_arrival_ns != 0
             && now_ns > sc.marker_arrival_ns
             && now_ns - sc.marker_arrival_ns > 2 * kSourceMarkerPeriodNs;
@@ -1410,7 +1410,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             ss_beat = true;
             hold_frames_ = 0;
             // 末次 marker + 名义率外推：超 1 周期未到的 marker 用名义率补 S（两 marker 间
-            // elapsed≤周期 → 不外推，P 不动）。v0 不引入时钟估计器（设计 §3）。
+            // elapsed≤周期 → 不外推，P 不动）。v0 不引入时钟估计器。
             std::uint64_t s_est = sc.marker_media;
             if (now_ns != 0 && sc.marker_arrival_ns != 0 && now_ns > sc.marker_arrival_ns) {
                 const auto elapsed = now_ns - sc.marker_arrival_ns;
@@ -1421,7 +1421,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             const std::uint64_t target = s_est >= t_frames ? s_est - t_frames : 0ull;
             if (target > p_entry) { // 单调只前进、不回拨（回拨会让已输出时间线倒流）
                 const auto k = target / frame_count_;
-                store_->reanchor_play_floor_to(k); // floor 同步（设计 §9 点 3）
+                store_->reanchor_play_floor_to(k); // floor 同步
                 clock_.jump_to_media(target, k);   // ratchet 非时间线断裂：不 bump epoch
                 current_slot_valid_ = false;       // m 由恢复后 load_next_slot 喂真实值
             }
@@ -1432,7 +1432,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         const bool stuck = late_fraction_pct_.load(std::memory_order_relaxed) > 50
             && fill_growing_.load(std::memory_order_relaxed);
         if (oow || stuck || hold_frames_ >= hold_cap_frames()) {
-            drop_beat = true; // 退出改 DropToTarget（不 legacy 自由前进，设计 §5.2/§9）
+            drop_beat = true; // 退出改 DropToTarget（不 legacy 自由前进）
             drop_reason = oow ? DropReason::StarvedOow
                 : stuck ? DropReason::StarvedStuck
                         : DropReason::HoldTimeout;
@@ -1451,7 +1451,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     result.drop_frames = 0;
     result.fast_start = false;
 
-    // DropToTarget 动作（设计 §5.4）：正常支 P=clamp(H−T, first_available_media, H)，
+    // DropToTarget 动作：正常支 P=clamp(H−T, first_available_media, H)，
     // 永远减 T 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
     // frontier 抽干且 A 不可达（A−H > 前向余量 (cap−T)×F）时
     // 前向重锚 P=A−T，绕过 H clamp（锁死时 A−T>H，旧 clamp 会把前向重锚压回 H 归零），
@@ -1681,7 +1681,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 稳态前推检测：本拍播放头前进的**帧数**必须恰好等于它交付的帧数。
     // 用帧总数而不是槽数比较，否则部分槽的 pull 会跨过槽边界而被误报。
     // hold（P 不动）/SourceSilence ratchet/DropToTarget（P 声明前进/跳变）拍
-    // 交付静音或跳变后内容，判据豁免（设计 §9 改动点 1）。
+    // 交付静音或跳变后内容，判据豁免。
     if (!started_now && !hold_beat && !ss_beat && !drop_beat) {
         const auto frames_after = clock_.media_frames();
         if (frames_after - media_before != produced) {
@@ -1879,7 +1879,7 @@ void PlayoutController::reset() noexcept
     published_epoch_.store(0, std::memory_order_relaxed);
     published_seeded_.store(false, std::memory_order_relaxed);
     published_state_.store(0, std::memory_order_relaxed);
-    // resync 与锁死 reset 覆盖增补（设计 §V2.2/V2.3）。双方静止契约下
+    // resync 与锁死 reset 覆盖增补。双方静止契约下
     // push-strand / pull 独占字段可安全清。
     // 最高优先：last_seen_extended_（A，含被拒包）不清则新流低 frame_index + 旧流
     // 巨大 A → 前向重锚判据恒真 → 首拍伪 ForwardReanchor 锚到旧 A−T → 新包全 Late/OOW
@@ -1895,7 +1895,7 @@ void PlayoutController::reset() noexcept
     last_target_eval_ns_ = 0;
     target_rise_votes_ = 0;
     target_fall_votes_ = 0;
-    // 控制律 (§2.1/§4.1): frames control state + independent reserve reset with the
+    // 控制律：frames control state + independent reserve reset with the
     // session. frames=0 -> next u64 eval re-seeds from the re-seeded published slot
     // view (default target, no stale-stream cushion). reserve base/votes/ms cleared
     // so a new stream never inherits the old attack-bought margin (no ratchet).
@@ -1903,17 +1903,17 @@ void PlayoutController::reset() noexcept
     target_reserve_base_frames_ = 0;
     target_reserve_clean_votes_ = 0;
     target_reserve_ms_.store(0.0, std::memory_order_relaxed);
-    // loss 基线清零（与 estimator 复位策略配套，设计 §V2.6）：estimator 属
+    // loss 基线清零（与 estimator 复位策略配套）：estimator 属
     // ClientRuntime（按流复位）。在其复位落地前，延续的累计 loss 会让新流首
     // eval 判"有新丢包"→ 保守档（fail-safe 方向）；基线每 eval 重写，次轮即自愈。
     target_eval_loss_events_ = 0;
-    // §V2.3：published lead 与其余 published_* 对齐（reset 直调方的 stale 窗口）；
+    // published lead 与其余 published_* 对齐（reset 直调方的 stale 窗口）；
     // last_pull_ns_ 清 0 防 resync 空档后首拍误判断流（stream_restart_reanchor）、
     // EWMA 不吃空档样本。
     published_lead_frames_.store(0, std::memory_order_relaxed);
     published_lead_slots_.store(0, std::memory_order_relaxed);
     last_pull_ns_ = 0;
-    // 有意保留（§V2.5）：target_floor_ms_（端点几何，control 写）、
+    // 有意保留：target_floor_ms_（端点几何，control 写）、
     // render_gap_threshold_ns_、pull_interval_ewma_ms_（设备节奏）、累计诊断
     //（resync_events_/target_changes_/stream_restart_reanchor_/render_gap_events_）、
     // test_forced_target_slots_（test 钩子由测试显式 set 0 关闭）。

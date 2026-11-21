@@ -1,10 +1,10 @@
-// Harness core tests (TEST-ONLY, design §5.1).
+// Harness core tests (TEST-ONLY).
 //
 // Covers: virtual-clock closed-loop sanity (clean settle + full-window
 // semantics), determinism (fixed seeds, zero wall clock), #27 arrival_noise
 // parametric calibration + closure evidence (noise ON/OFF control
 // trajectories identical on clean link), the legacy loss-accounting-delay
-// hook, and production-wiring acceptance (backfill window timing, §3.3
+// hook, and production-wiring acceptance (backfill window timing, production
 // wiring switch, loss-free trajectory bit-identity).
 //
 // All production classes are the REAL ones (JitterEstimator / PlayoutController
@@ -81,7 +81,7 @@ TEST(PlayoutSimHarness, CleanSettlesToFloorWithoutConcealment)
 
     // Construction mirrors ClientRuntime: nominal 10ms engine -> initial floor
     // 10 slots (20ms), initial target = max(min 11ms->6, floor+1=11) = 11 slots (22ms).
-    // The current control law (§4.2 floor-driven fast fall, 20ms/eval cap,
+    // The current control law (floor-driven fast fall, 20ms/eval cap,
     // frames-exact): the first eval immediately closes the 1-slot gap to the
     // initial 20ms floor (11 -> 10); the 500ms floor sync (gap_p99=2ms -> floor 5
     // slots/10ms) then lets the next eval close the remaining 10ms gap in ONE beat
@@ -225,7 +225,7 @@ TEST(PlayoutSimArrivalNoise, CleanLinkControlTrajectoryUnchangedByNoise)
 }
 
 // ---------------------------------------------------------------------------
-// Loss-accounting timing (design §3.2). The backfill window lives INSIDE the
+// Loss-accounting timing. The backfill window lives INSIDE the
 // production estimator (deferred loss_gap commitment, max(50ms, 3*ptime)); the
 // loss_accounting_delay_ms hook remains as a legacy modeling tool for the
 // external-delay approximation.
@@ -331,7 +331,7 @@ TEST(PlayoutSimLossAccountingHook, LossEventsSourceDefaultsToCurrentGapEventsWir
     EXPECT_GT(current.final.gap_events, 100u);
     EXPECT_EQ(current.final.loss_events_fed, current.final.gap_events);
     EXPECT_EQ(current.final.missing_slots, 0u); // nothing actually lost
-    // §3.3 production wiring: feed loss_gap_events instead. The backfill
+    // Production wiring: feed loss_gap_events instead. The backfill
     // window cancels every in-window reorder gap (~6ms << 50ms), so the fed
     // loss counter stays ~0 while gap_events keeps the full record.
     auto cfg_loss_wiring = cfg;
@@ -347,7 +347,7 @@ TEST(PlayoutSimLossAccountingHook, LossEventsSourceDefaultsToCurrentGapEventsWir
 
 // ---------------------------------------------------------------------------
 // Production-wiring hard acceptance: on loss-free trajectories (clean /
-// delay-only) the §3.3 wiring switch must not move ANY control bit —
+// delay-only) the production wiring switch must not move ANY control bit —
 // loss_gap_events == 0 == gap_events there, so the fed counter is identical
 // and the whole trajectory is bit-identical between legacy (switch OFF) and
 // production (switch ON) wiring.
@@ -370,7 +370,7 @@ TEST(PlayoutSimLossWiring, DelayStepFeedsZeroLossUnderLossWiring)
     // U[0,50]ms delay jitter reorders deliveries (transient seq gaps), but no
     // packet is lost: every backfill lands within delay_spread - ptime <= 48ms
     // < 50ms window, so the committed loss account stays 0 while gap_events
-    // keeps the full immediate record (§9). The fed loss counter must be 0 at
+    // keeps the full immediate record. The fed loss counter must be 0 at
     // EVERY eval — delay alone can never pollute the clean window.
     auto off = delay_step_scenario(30.0, 30.0);
     auto on = off;

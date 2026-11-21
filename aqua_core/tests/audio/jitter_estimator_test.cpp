@@ -1279,7 +1279,7 @@ TEST(JitterEstimatorProductionGateTest, ExcessGateStrictAtFloor15ms)
     EXPECT_NEAR(est.estimates().stall_peak_ms, 15.01, 0.01);
 }
 
-// ---- 分类表征测试（design §3.1，自旧三分类表征迁移）----
+// ---- 分类表征测试（自旧三分类表征迁移）----
 // 原有 4 条钉三分类语义（亚阈延迟被 loss_gap 整体吞掉）；六分类落地后按新语义
 // 更新（设计明示"落地后随新语义更新/移除"）：loss_gap 拆 pure/early/delay 三账，
 // loss_delay 进 tail/J、不进 arrival；pure/early 仍全排除；timeline 第六类显式
@@ -1429,7 +1429,7 @@ TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSuprathresho
         << "结构红线：stall 不进 J（J 在 else of is_stall 里，tail 独立 if）";
 }
 
-// ---- 六分类新增锚点（design §3.1 表征测试迁移节）----
+// ---- 六分类新增锚点（表征测试迁移节）----
 // timeline 两子句 / loss_early 负 diff / loss_tol=2ms 两侧边界 / J-tail stall
 // 不对称 / ptime 矩阵（stall_threshold 15/15/25/50/100，loss_tol 恒 2ms）/
 // 分账和=总账 / loss_gap 总账逐位等价现行谓词口径。
@@ -1792,10 +1792,10 @@ TEST(JitterEstimatorSixWayTest, LossGapTotalBitwiseEquivalentToCurrentPredicate)
     }
 }
 
-// ---- 乱序回填窗（design §3.2/§9）----
+// ---- 乱序回填窗 ----
 // loss_gap 总账+分账改为延迟承诺：seq 缺口进 pending 窗（时间量
 // max(JB_REORDER_BACKFILL_MS=50ms, 3×ptime)），窗内回填 → 不算丢包；
-// 到期未回填 → 真丢包承诺。gap_events/missing_packets 保持即时全量（§9）；
+// 到期未回填 → 真丢包承诺。gap_events/missing_packets 保持即时全量；
 // stall 伴随缺口（excess_gap）不进 pending。回填窗只影响记账，永不延迟播放。
 
 // 窗内回填：5 缺失全部在窗内补到 → flush 后 loss_gap=0；
@@ -1811,7 +1811,7 @@ TEST(JitterEstimatorReorderBackfillTest, InWindowReorderBackfillCommitsNoLoss)
     f.packet(); // seq_gap=6、diff≈0 → pure loss 前提，进 pending
     const auto gap_seq = f.seq - 1; // 恢复包 seq；缺失 = [gap_seq-5, gap_seq)
     const auto t_gap = f.arrival_ns;
-    // 即时口径（§9）：gap/missing 立刻可见，loss 账尚未承诺。
+    // 即时口径：gap/missing 立刻可见，loss 账尚未承诺。
     EXPECT_EQ(est.estimates().gap_events, 1u);
     EXPECT_EQ(est.estimates().missing_packets, 5u);
     EXPECT_EQ(est.estimates().loss_gap_events, 0u) << "loss 账延迟到窗到期";

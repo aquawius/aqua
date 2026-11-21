@@ -1,4 +1,4 @@
-// 播放止血回归与边界（设计文档 §9）：前向重锚、目标钳制、丢包事件与高水位。
+// 播放止血回归与边界：前向重锚、目标钳制、丢包事件与高水位。
 //
 // 锁死链：乱序 → gap_events → loss 快攻 T+1 → T 顶 cap−2 → 前向余量 2 槽 <
 // 采集突发 → 首个 OOW → H 冻结 → A 漂移 → DropToTarget 锚 H−T → 100% OOW 自激。
@@ -79,7 +79,7 @@ void evaluate(PlayoutController& c, std::uint64_t& now, double tail_ms, int time
 
 } // namespace
 
-// §9.1-1（硬回归）：H 冻结、A−H>cap−T 时，drop 落点必须是 A_frames−T_frames（绕过
+// 硬回归 1：H 冻结、A−H>cap−T 时，drop 落点必须是 A_frames−T_frames（绕过
 // H clamp），re-prefill 后新包入窗、media 前进、epoch 有界。旧 clamp 把落点压回 H−T
 //（甚至回拨播放头）→ 后续包永远 OOW → 本测试在旧代码下必失败。
 TEST(PlayoutStopgapTest, ForwardReanchorUsesArrivalHeadAndBypassesHClamp)
@@ -141,7 +141,7 @@ TEST(PlayoutStopgapTest, ForwardReanchorUsesArrivalHeadAndBypassesHClamp)
     EXPECT_EQ(c->drop_events(), 1u) << "恢复后不再 drop";
 }
 
-// §9.1-2：锁死几何表征——T=cap−2 时窗上界恰贴 H，5 包采集突发第 3+ 包 OOW、H 冻结、
+// 场景 2：锁死几何表征——T=cap−2 时窗上界恰贴 H，5 包采集突发第 3+ 包 OOW、H 冻结、
 // A（extended）继续前进。store 层不变式（改动前后都必须成立）。
 TEST(PlayoutStopgapTest, StoreWindowAtTEqualsCapMinusTwoRejectsBurst)
 {
@@ -173,7 +173,7 @@ TEST(PlayoutStopgapTest, StoreWindowAtTEqualsCapMinusTwoRejectsBurst)
     EXPECT_EQ(st.media_frontier(), 56u * kF);
 }
 
-// §9.1-3：前向重锚只在 frontier_empty 且 A 不可达时前跳。有内容（高水位 drop）→ 正常
+// 场景 3：前向重锚只在 frontier_empty 且 A 不可达时前跳。有内容（高水位 drop）→ 正常
 // H−T；真断流 A≈H → 退化旧 H−T。两种情况都不得计 forward_reanchors。
 TEST(PlayoutStopgapTest, ForwardReanchorOnlyWhenFrontierEmptyAndUnreachable)
 {
@@ -223,7 +223,7 @@ TEST(PlayoutStopgapTest, ForwardReanchorOnlyWhenFrontierEmptyAndUnreachable)
     }
 }
 
-// §9.1-4：前跳后 started_=false re-prefill（不 fast_start）：第一拍 holding/静音，
+// 场景 4：前跳后 started_=false re-prefill（不 fast_start）：第一拍 holding/静音，
 // 新包攒够 T 后以 P=H_new−T 开播、出声。
 TEST(PlayoutStopgapTest, ForwardReanchorRePrefillsBeforePlaying)
 {
@@ -262,7 +262,7 @@ TEST(PlayoutStopgapTest, ForwardReanchorRePrefillsBeforePlaying)
     EXPECT_EQ(c->start_lead_frames(), 576u) << "开播深度 == T（不 fast_start）";
 }
 
-// §9.1-5：u64 T_max = cap − headroom = 45 槽（90ms）。tail/stall 再高也钳在 45；
+// 场景 5：u64 T_max = cap − headroom = 45 槽（90ms）。tail/stall 再高也钳在 45；
 // floor 优先于 T_max（hi=max(lo,hi)）。旧 hi=cap−2=53 → 本测试旧代码下必失败。
 TEST(PlayoutStopgapTest, TargetMaxClampsToCapacityMinusHeadroom)
 {
@@ -283,7 +283,7 @@ TEST(PlayoutStopgapTest, TargetMaxClampsToCapacityMinusHeadroom)
     EXPECT_EQ(c->target_packets(), 45u) << "T_max = cap − headroom = 45（不是旧 53）";
 }
 
-// §9.1-6：删 loss 快攻——loss_events++ 不再抬 T（T 是 jitter buffer，不是丢包计数器）；
+// 场景 6：删 loss 快攻——loss_events++ 不再抬 T（T 是 jitter buffer，不是丢包计数器）；
 // tail 涨仍经慢评估抬 T。旧快攻下第一次 update_target 就 +1 → 必失败。
 TEST(PlayoutStopgapTest, LossEventsDoNotRaiseTarget)
 {
@@ -304,7 +304,7 @@ TEST(PlayoutStopgapTest, LossEventsDoNotRaiseTarget)
     EXPECT_EQ(c->target_packets(), t0 + 1) << "tail 涨仍经 2 票确认抬 T";
 }
 
-// §9.1-7：高水位用 bl_ewma——T 阶跃/5 槽突发（raw BL 冲高但 ewma 平滑）不 drop；
+// 场景 7：高水位用 bl_ewma——T 阶跃/5 槽突发（raw BL 冲高但 ewma 平滑）不 drop；
 // 持续积压（ewma 持续 > T+10ms）2 拍 drop。旧 raw BL 判据在突发段就误 drop → 必失败。
 TEST(PlayoutStopgapTest, HighWaterUsesBlEwmaAndIgnoresBurst)
 {
@@ -341,7 +341,7 @@ TEST(PlayoutStopgapTest, HighWaterUsesBlEwmaAndIgnoresBurst)
     EXPECT_EQ(c->forward_reanchors(), 0u);
 }
 
-// §9.1-8（R2）：store play_floor 只读访问器与 reanchor/消费同步；controller 转发可读。
+// 场景 8：store play_floor 只读访问器与 reanchor/消费同步；controller 转发可读。
 TEST(PlayoutStopgapTest, PlayFloorAccessorMatchesReanchor)
 {
     auto c = make_stopgap_controller(12.0);
@@ -363,7 +363,7 @@ TEST(PlayoutStopgapTest, PlayFloorAccessorMatchesReanchor)
     EXPECT_EQ(c->play_sequence(), 30u);
 }
 
-// §9.2（R1）：u16 路径 hi 逐位冻结 cap−2=53 槽，不走 u64 的 45。
+// u16 路径 hi 逐位冻结 cap−2=53 槽，不走 u64 的 45。
 TEST(PlayoutStopgapTest, U16TargetHiUnchanged)
 {
     auto c = make_stopgap_controller(12.0);
@@ -376,7 +376,7 @@ TEST(PlayoutStopgapTest, U16TargetHiUnchanged)
     EXPECT_EQ(c->target_packets(), 53u) << "u16 hi = cap−2 = 53（与改动前逐位一致）";
 }
 
-// §8：强制 T 测试钩子——n=53 → T=53（钳到旧几何 cap−2，绕过 5s 评估门）；
+// 强制 T 测试钩子——n=53 → T=53（钳到旧几何 cap−2，绕过 5s 评估门）；
 // n>cap−2 钳到 53；set 0 → 恢复正常控制律。钩子未实现时必失败。
 TEST(PlayoutStopgapTest, ForcedTargetTestHookCapsToOldGeometry)
 {

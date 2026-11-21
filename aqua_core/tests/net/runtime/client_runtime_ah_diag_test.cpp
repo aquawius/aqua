@@ -1,4 +1,4 @@
-// 观测批（design §V5）：ah（arrival_ahead_slots）1 槽偏移修正的硬回归。
+// ah（arrival_ahead_slots）1 槽偏移修正的硬回归。
 //
 // 口径：ah = A − H_slot = frontier − floor(media_frontier/F) − 1（槽单位、
 // 向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效（u16 路径
@@ -268,7 +268,7 @@ bool drive_to_content(ManualMockPlayback& mock, audio::PlayoutController& store,
     return store.state() == audio::PlayoutState::Content;
 }
 
-// ---- ① u64 正常稳态：前沿槽==已接受槽 → ah=−1（§V5：A−H_slot=−1 为正常）----
+// ---- ① u64 正常稳态：前沿槽==已接受槽 → ah=−1（A−H_slot=−1 为正常）----
 TEST(ClientRuntimeAhDiagTest, U64SteadyStateAhIsMinusOne)
 {
     AhServerFixture fixture;
@@ -293,7 +293,7 @@ TEST(ClientRuntimeAhDiagTest, U64SteadyStateAhIsMinusOne)
     const auto snap = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap.playout.frontier, 7u);
     EXPECT_EQ(snap.playout.media_frontier, 7u * kF);
-    // §V5：ah = A − H_slot = 7 − 8 = −1（旧式 A − floor(m/F) = 0，早一槽）。
+    // ah = A − H_slot = 7 − 8 = −1（旧式 A − floor(m/F) = 0，早一槽）。
     EXPECT_EQ(snap.playout.arrival_ahead_slots, -1);
 
     rt.stop();
@@ -329,7 +329,7 @@ TEST(ClientRuntimeAhDiagTest, U64ArrivalAheadAhIsLeadMinusOne)
     const auto snap = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap.playout.frontier, kAheadSeq);
     EXPECT_GE(snap.playout.consecutive_oow, 1u) << "seq 47 必须被 store 拒为越窗（push 侧计数）";
-    // §V5：ah = A − H_slot = 47 − 8 = 39 = j−1（旧式输出 j=40，早一槽触发）。
+    // ah = A − H_slot = 47 − 8 = 39 = j−1（旧式输出 j=40，早一槽触发）。
     EXPECT_EQ(snap.playout.arrival_ahead_slots, static_cast<std::int64_t>(kLead) - 1);
 
     rt.stop();

@@ -344,7 +344,7 @@ TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
 }
 
 // ---------------------------------------------------------------------------
-// 设计 §2.3：PI 的 dt 必须与 controller 同用传入 now_ns（虚拟钟），
+// PI 的 dt 必须与 controller 同用传入 now_ns（虚拟钟），
 // 不再读墙钟。以下用例以合成 now_ns 序列驱动 u64 PI 闭环，钉死确定性与重置点。
 // ---------------------------------------------------------------------------
 
@@ -418,7 +418,7 @@ struct VirtualClockPi {
 
 } // namespace
 
-// §2.3-1：虚拟钟 PI 轨迹逐位确定（同序列两次运行完全一致），且 PI 真实收敛：
+// 场景 1：虚拟钟 PI 轨迹逐位确定（同序列两次运行完全一致），且 PI 真实收敛：
 // lead > T → ratio 向正修正爬升、I 正向积累、bl_ewma 贴住 lead。
 TEST(StorePlaybackStageTest, VirtualClockPiTrajectoryIsDeterministicAndConverges)
 {
@@ -457,7 +457,7 @@ TEST(StorePlaybackStageTest, VirtualClockPiTrajectoryIsDeterministicAndConverges
     EXPECT_GT(a.back().bl_ewma, kTargetMs + 2.0);
 }
 
-// §2.3-2：仿真时间跳变 +50ms → dt 必须等于仿真 50ms（不是墙钟）；+500ms → 钳到
+// 场景 2：仿真时间跳变 +50ms → dt 必须等于仿真 50ms（不是墙钟）；+500ms → 钳到
 // 100ms。用 bl_ewma 低通 alpha=1−exp(−dt/τ) 与积分增量 I+=Ki·e·dt 解析反推 dt。
 TEST(StorePlaybackStageTest, SimTimeJumpDtFollowsVirtualClockAndClamps)
 {
@@ -513,7 +513,7 @@ TEST(StorePlaybackStageTest, SimTimeJumpDtFollowsVirtualClockAndClamps)
     }
 }
 
-// §2.3-3：now_ns==0 回退 steady 仍可用，且回退种子必须是 ns 域
+// 场景 3：now_ns==0 回退 steady 仍可用，且回退种子必须是 ns 域
 // （duration_cast<nanoseconds>，同 steady_now_ns）：下一拍传显式 steady+10ms，
 // 反推 dt≈10ms；若裸 .count()（MSVC 100ns period）种子小 100×，dt 会顶到 100ms 钳制。
 TEST(StorePlaybackStageTest, ZeroNowNsFallsBackToSteadyClockInNanoseconds)
@@ -547,7 +547,7 @@ TEST(StorePlaybackStageTest, ZeroNowNsFallsBackToSteadyClockInNanoseconds)
     EXPECT_LE(dt_implied_ms, 50.0) << "回退时钟必须是 ns（不是 100ns tick，否则 dt 顶到 100ms）";
 }
 
-// §2.3-4：reanchor 重置点。构造"从未开播"（lead<T → no_content 恒 true，无
+// 场景 4：reanchor 重置点。构造"从未开播"（lead<T → no_content 恒 true，无
 // no_content 转换重置可借道）隔离验证：reanchor 拍后 last_pull_ns_=0，下一拍
 // 即使跨 500ms 空档，dt 也回标称 packet_ms 而非 clamp(500)=100。
 TEST(StorePlaybackStageTest, ReanchorReseedsDtToNominalPacketMs)
@@ -575,7 +575,7 @@ TEST(StorePlaybackStageTest, ReanchorReseedsDtToNominalPacketMs)
         << "reanchor 后下一拍 dt 必须回标称，不得吃进跨断流的巨大 dt";
 }
 
-// §2.3-5：reanchor × RateLoopState::Reset 交互。正常 reanchor 前后
+// 场景 5：reanchor × RateLoopState::Reset 交互。正常 reanchor 前后
 // ratio 连续：不反向跳变（dt 回标称不得让 PI 误修正），每拍变化 ≤ slew×dt。
 TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
 {
@@ -626,7 +626,7 @@ TEST(StorePlaybackStageTest, ReanchorResetKeepsRatioContinuousAcrossReset)
 }
 
 // ---------------------------------------------------------------------------
-// 设计 §3.2：饱和计数跨线程发布。stage 的 saturated_ 是音频线程 plain，
+// 饱和计数跨线程发布。stage 的 saturated_ 是音频线程 plain，
 // push strand 只能经 controller.rate_saturated() 原子快照读。驱动 ratio 顶到
 // max_ratio，断言原子快照与 stage 计数逐拍一致（仅递增时发布，通道端到端通）。
 // ---------------------------------------------------------------------------

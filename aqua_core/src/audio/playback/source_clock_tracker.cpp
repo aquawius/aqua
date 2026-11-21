@@ -6,7 +6,7 @@ namespace aqua::audio {
 
 namespace {
 
-// 漂移前馈（设计 §4）：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
+// 漂移前馈：连续窗 Δexact_media/Δarrival 估源率，60s EWMA 平滑。
 constexpr double kDriftTauMs = 60000.0; // EWMA 时间常数 60s
 constexpr std::int64_t kDriftSeedWindowNs = 1'000'000'000; // ≥1s 才播种（整数量化噪声可忽略）
 constexpr std::int64_t kDriftValidWindowNs = 60'000'000'000; // 连续窗 ≥60s 才 valid

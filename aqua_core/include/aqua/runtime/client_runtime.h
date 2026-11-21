@@ -215,7 +215,7 @@ private:
     std::chrono::steady_clock::time_point deadline_ { };
 };
 
-// PushGate（design §V6.5）：resync 编排的 push 静止门。
+// PushGate：resync 编排的 push 静止门。
 // recv strand 上的三个 tap（帧 push / arrival 观测 / marker 观测）每次入口
 // 做一次 acquire load：Running 照常，Quiescing/Quiesced 整体跳过（瞬态包
 // 丢弃（resync 瞬态）；不缓冲——resync 后旧窗口作废，缓冲无意义）。
@@ -249,7 +249,7 @@ struct PushGate {
     std::atomic<State> state { State::Running };
 };
 
-// Resync 静止协议的控制线程状态机（design §V6.5；tick pacing
+// Resync 静止协议的控制线程状态机（tick pacing
 // 范式同 PlaybackManager::drive_pending_rollback / DeviceEventMergeWindow）：
 // poll_control 每 tick advance()，不 sleep、不阻塞 ioc、不等 condvar。
 //   Idle ──begin()──> WaitDrain ──gate Quiesced──> Execute（调用方执行事务）
@@ -426,8 +426,8 @@ public:
 
     // Resync 编排（generation/SSRC 变化），在
     // **控制线程**就地执行（poll_control 每 tick 驱动 ResyncQuiescence 状态机，
-    // 不再 post 到 ioc——目标态：流/设备事务全部离开网络 ioc）。协议
-    // （design §V6.5）：检测到 resync_pending → gate=Quiescing → 向 recv strand
+    // 不再 post 到 ioc——目标态：流/设备事务全部离开网络 ioc）。协议：
+    // 检测到 resync_pending → gate=Quiescing → 向 recv strand
     // 投递 drain 确认（strand FIFO 排空在途 push handler 后置 Quiesced +
     // wake_control 即时推进）→ 下一 tick 见 Quiesced 执行 playback_->stop()
     // （join RT pull）→ service_resync()（reset+Prebuffer）→ estimator per-stream
@@ -488,7 +488,7 @@ public:
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ClientDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 
-    // ---- TEST ONLY（design §V7.3 item 3）----
+    // ---- TEST ONLY ----
     // ClientRuntime 级合成 resync e2e 回归的注入缝：start() 前注入携带
     // mock backend 的 PlaybackManager，则跳过真实 create_device_manager()
     // （device_mgr_ 保持 nullptr → 无 WASAPI 端点查询，测试不依赖声卡；
@@ -592,7 +592,7 @@ private:
     // 源帧积分器：每拍累加 k/ratio，取整后作为这一拍从 JB 拉的帧数。
     // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
     // 等于 0.9% 的消费抖动，比它要修正的时钟偏差还大。
-    // 端到端延迟的客户端侧统计（doc §7.11）：到达 → 开播的等待时长。
+    // 端到端延迟的客户端侧统计：到达 → 开播的等待时长。
     // RT 线程只做无锁累加（1ms 桶直方图 + 原子计数），诊断线程读取后清零。
     static constexpr std::size_t kAgeBuckets = 128; // 0..126ms 逐毫秒，127 = ≥127ms
     mutable std::atomic<std::uint64_t> age_sum_ns_ { 0 };
@@ -666,7 +666,7 @@ private:
     // 设备事件合并窗口（替代旧 ioc steady_timer）：notify 线程 record，
     // 控制线程 poll_control take_due；跨线程快照/deadline 由其内部 mutex 守护。
     DeviceEventMergeWindow device_events_;
-    // ---- Resync push 静止门（design §V6.5）----
+    // ---- Resync push 静止门 ----
     // shared_ptr：recv strand 的三个 tap 与 drain 确认任务按值捕获保活，
     // runtime 析构后残留 strand 任务不野。声明先于 resync_quiescence_（构造引用）。
     std::shared_ptr<PushGate> push_gate_ = std::make_shared<PushGate>();
