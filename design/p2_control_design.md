@@ -1,6 +1,7 @@
-# P2 控制设计稿 v3.3（估计正确性地基 + 控制动力学 + 单位契约）
+# P2 控制设计稿 v3.4（估计正确性地基 + 控制动力学 + 单位契约）
 
-> 状态：**v3.3（B 已落地 bf69652，peer 独立复核通过；回落口径按 peer 裁定修正），WP-5 验收已放行**。
+> 状态：**v3.4 — P2 控制动力学 CLOSED（B bf69652 + WP-5 控制三条 54f9630）/ 产品 miss 预算 OPEN（U[0,50] 超预算归 P3）。P2 整体不 CLOSED**，待代表性实网 D miss≤1/min 或 P3 拉回 U[0,50]。
+> v3.3→v3.4 修正（用户裁定 2026-11-20）：**§5.2 row2 conceal-miss 预算 stimulus-split 两行**——P2 控制验收（代表性实网/真实 C/D，miss≤1/min）+ P3 鲁棒性验收（U[0,50] worst-case，miss≤1/min 为 P3 目标，before=12252/156/min 失败证据 54f9630）。**U[0,50] 漏尾归 P3**（估计跨度修正 max/上尾覆盖、miss 反馈、向下探测、F4），不在 P2 改 A1/A2。**P2 状态=控制 CLOSED / 产品 miss OPEN**，不整体 CLOSED；不得删 row2 或只改实网后宣全绿（藏最坏缺口）。实机 D 3-5min 由可选改**必做**（判产品闭环）。详见 §5.2 stimulus-split 注 + §6 WP-5 行。
 > v3.2→v3.3 修正（peer 2026-11-20 裁定，B 代码保留不改）：**floor-driven fall 的 per-eval 帽是 20ms（4ms/s 是上限，非实际回落率）；实际 clean 回落由 `fall_target=max(desired, floor+reserve)` 的 30s reserve 衰减限速，约 25s；§5.2「干净 30s」从 clean 窗起点计（estimator 排水后），不是刺激沿**。理由：reserve 是安全余量，硬按 4ms/s 降会先烧余量、下次 stall 更易欠载；reserve-gated fall 更保守符合 C7 反棘轮。§2.2/§4.2/§5.2/§7/§8 措辞同步，不得把「有效 4ms/s」写成实际行为（否则 WP-5 报告自相矛盾）。
 > v3.1→v3.2 修正：§4.1 残留"20ms→15s ptime 标定"句与 §5.2 frames-exact（50ms 全 ptime 10s）冲突 → 改为**退化备注**（仅退回每拍整槽量化才 15s，frames-exact 验收仍 10s）；§2.2 "量化到槽只是执行末端"措辞同步为 frames 精确累加/槽派生。对方已批准 v3.1 实质内容（关键接线/rise 触发/u16 冻结/timeline 措辞），仅此文档矛盾待修。
 > v3→v3.1 修正：①**关键：`TargetInput.loss_events` 接线改 `loss_gap_events`**（现接 gap_events 含乱序→S10 回填不进 clean_window，§3.3）②快攻击触发=`desired>current` gap（含 floor/block，非 only stall/tail，§4.1）③验收 ≤10s 与 20ms 15s 矛盾→frames 精确累加 ptime 独立公式（§5.2，与点 8 耦合）④u16 冻结控制态写明（u64 才切 frames，§2.1）⑤timeline 第二子句计数措辞修正 + timeline_pause_events 后置（§3.1）。
@@ -235,10 +236,13 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 | 判据 | 阈值 |
 |---|---|
 | 0→50ms 阶跃 | cur T 进 desired±1 槽 **≤ `ceil(gap_ms/25ms)×5s`**（50ms→**10s，ptime 独立**；frames 精确累加前置，见下） |
-| 爬升期 conceal-miss | ≤1 次/分钟（预算） |
+| 爬升期 conceal-miss（**P2 控制验收**，代表性实网/真实 C/D） | ≤1 次/分钟（预算）；**stimulus-qualified（v3.4）：适用代表性实网小抖动，非 U[0,50] 最坏合成** |
+| 爬升期 conceal-miss（**P3 鲁棒性验收**，U[0,50] worst-case） | ≤1 次/分钟为 **P3 目标**；当前 baseline **before=爬升 12252/min、最安静 jitter 分钟 156/min、恢复 0**（54f9630 表征，**失败证据非绿过**）；归 P3 估计跨度/miss 反馈/向下探测/F4，**不在 P2 改 A1/A2** |
 | 干净 30s 回落 | cur T 回到 floor（±1 槽）；**从 clean 窗起点计（非刺激沿），实际由 reserve 30s 衰减限速约 25s（v3.3）** |
 | 全程 loss 棘轮 | 0（loss 段 T 不升） |
-| 实机 D 复测 | **3–5min**（120s 不够，慢爬假收敛教训） |
+| 实机 D 复测 | **3–5min（v3.4 现必做非可选）**：代表性实网 miss 数据判 P2 产品闭环；≤1/min→representative network CLOSED/worst-case P3，超→直接进 P3（120s 不够，慢爬假收敛教训） |
+
+> **stimulus-split + P2 状态（v3.4，用户裁定 2026-11-20）**：WP-5 控制三条 PASS（爬升 6s/clean 锚+25s 回落/reserve 14→0 无棘轮/oow0），但 **U[0,50] 最坏合成刺激下 miss 超预算 3 个数量级是真实缺口**——根因 desired~18-19 槽=36-38ms **< 50ms 抖动跨度**，上尾迟到成洞；**B 快攻击/快降/reserve 只把 cur 追到 desired，desired 本身不够 B 无法修**，属估计 sizing/跨度覆盖非 B 动力学。裁定：**选项 2 口径 + 选项 1 归属配对**——row2 拆 stimulus-qualified 两行（上表），U[0,50] 漏尾归 P3（估计跨度修正 max/上尾覆盖、miss 反馈、向下探测、F4 弹性边界），不在 P2 回头改 A1/A2。**P2 状态=控制动力学 CLOSED / 产品 miss 预算 OPEN**；**P2 整体不宣布 CLOSED**，直到至少满足其一：①代表性实网 C/D miss≤1/min；②P3 跨度/miss 反馈把 U[0,50] 拉回预算。**不得删 row2 或只改「实网」后宣全绿（等于藏最坏缺口）**。54f9630 是 row2 失败证据 artifact，不放宽断言、不改生产硬过。
 
 > **验收公式与 frames 控制态耦合（v3.1 规格 2，解决 ≤10s vs 20ms 15s 矛盾）**：
 > "20ms→15s" 的前提是 **rise 每拍量化整槽**（旧槽态：25ms 步长→1 槽=20ms，50ms 需 3 拍）。但**点 8 已把控制态改 frames**：rise 按 `step_frames = min(gap_frames, 25ms×sample_rate/1000)` **精确累加**，`target_packets=ceil(frames/F)` 只派生显示。故 50ms gap=2400 frames、每拍 +1200 frames → **2 拍=10s，ptime 无关**；20ms 下 eval1 后派生 ceil(1200/960)=2 槽 vs desired 3 槽，**差 1 槽已进 ±1 容差**。
@@ -248,7 +252,9 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 
 > **F4 边界（点 12）**：**P2 控制验收只做 0→50ms**（不撞 cap）。**delay100 归 F4/P3**，单独设计、单独验收；P2 不声称 100ms 可用。S10 修正后 delay100 desired~56 槽>cap(55) → 必须 F4 弹性窗。若产品要求 100ms 进 P2，F4 必须是**独立 WP**，不能作"最小版"混进控制改动。
 
-### §5.3 实机 e2e（加分项，主判据=仿真+单测+ctest）
+### §5.3 实机 e2e（控制验收主判据=仿真+单测+ctest；**产品 miss 闭环判据=代表性实网 D，v3.4 必做**）
+
+> **v3.4**：控制动力学三条主判据仍是 harness/ctest；但 **P2 产品 miss 预算是否闭环必须由代表性实网（LAN/WiFi 真实小抖动，非 U[0,50] 最坏合成）实机 D 3-5min 判定**——实网 miss≤1/min→P2 可标 representative network CLOSED/worst-case P3；超→直接进 P3。U[0,50] worst-case 的 miss 缺口归 P3，不要求 P2 实机复现该最坏档来判产品闭环。
 
 双机 LAN+代理拓扑（基线/lab memory）：burst 可存活档 B=0.5/50、C=0.35/30（心跳判死约束 p¹⁰，lab memory）；delay `set down delay 0 50` 持续 stall 对照。报告补 **desired 与 cur tgt 双列**。
 
@@ -264,7 +270,7 @@ gap_events 只留诊断/全量统计（不进 loss_events）
 | 2 | **A1 六分类** | §3.1 per-consumer 分账（loss_early+timeline）+ 现有门映射 + J/tail 不对称表征 + 表征迁移 | 估计地基 | **✅ CLOSED（0828916，指挥独立审核+双配置 ctest）**：六分类谓词逐字对齐 §3.1、先 stall 后 loss_delay、loss_tol=2ms ptime 独立、阈值代码继承不改；J 留 else of is_stall（红线）/tail 独立同表达式收 stall+loss_delay/arrival·stall_peak·gap_events 门不变/loss_gap 总账逐位等价（三账互斥和=总账）；分账键末尾追加保 ABI（C API/JNI/GUI 后置）；4 表征迁移+9 SixWay 新锚点（timeline 两子句/loss_early/±2ms 取等/ptime 矩阵 15/15/25/50/100 STRICT>/分账和=总账/总账 diff 扫掠等价）。Debug/Release 各 944/944（935+9）0 disabled、宏 OFF、flake×3 双配置零失败、clean/delay-no-loss harness 逐位不变、零控制律改动。**未动 loss_events 接线(A2)/S10/target 公式投票播放头 rate(B)/u16** |
 | 3 | **A2 S10 + loss_events 接线** | §3.2 乱序窗 50ms/gap 回填 + 粗 ptime 乱序测 + **§3.3 loss_events 改接 loss_gap_events + clean 窗验收测**（先于/伴随 B） | 估计地基 | **✅ CLOSED（指挥独立审核+双配置 ctest）**：estimator 延迟承诺 pending 固定环 32（零分配 RT 契约，溢出强制承诺最旧=存储护栏非语义窗）；有效窗=max(JB_REORDER_BACKFILL_MS=50ms,3×packet_ms) 时间量（20ms 3 包边界对照实验实证：平窗 50ms 误计 1 包、max=60ms 全回填）；observe 顶部每包 flush deadline<=arrival、behind reordered 分支按 seq 范围抵扣 unfilled（duplicate/late 不抵扣）；gap_events/missing_packets 即时全量不变（§9）、loss_gap_*（含三分账）延迟承诺、class 随观测拍 A1 谓词沿用（class3=stall 关闭只计总账保 A1 口径）；client_runtime TargetInput.loss_events 改接 loss_gap_events（tracker.publish gap_events 确认纯诊断 dsc.loss_events 不动）；controller.cpp 零逻辑改动（仅 .h 注释）。A1 谓词/顺序/J else-of-is_stall/tail·arrival·stall_peak 门零改动；A1 立即总账测 flush-aware 合法更新（重复包探针 +200ms，behind 早退不动时间统计，谓词不改）。10 S10 新测（窗内/超窗自然到期/部分回填/重复抵扣/ptime 矩阵 50/50/60/20ms 边界/stall 不入 pending/reset 清/分账随承诺/环溢出）+3 clean 窗验收（真实 controller+estimator 先收敛 18ms：乱序回填不清票含反事实旧接线弹 34ms/真丢包清票须重攒 6 票/stall 合取保护）+2 PostA2（clean 跨接线开关逐位同/delay-only 每拍 fed==0）；harness 默认 OFF 保 pre-B golden 逐位不变、reorder golden 合法翻转（loss_gap>1000→0）、S10 hook 重语境（post-A2 ON+delay0 避免双延迟+legacy leg）。Debug/Release 各 959/959（944+15）0 disabled、宏 OFF、flake×3 双配置 100/100 零失败、clean/delay-no-loss 逐位不变。**未动 A1 谓词/controller rise·fall·投票·播放头·rate·target 公式(B)/u16** |
 | 4 | **B 控制动力学** | §4 快攻击 5ms/s + 独立 reserve + 快降 20ms 帽(有效4ms/s) + frames 控制态 | 控制（依赖 A1/A2） | **✅ CLOSED（bf69652，指挥独立审核+双配置 ctest）**：u64 控制态单一真相 `current_target_frames_`（push 独占 plain，每拍 `ceil(frames/F)` 派生发布到既有 atomic 槽态，audio 读路径签名不变；re-seed 自愈 frames==0‖ceil≠published，forced-T 钩子早退不碰 frames）；rise 触发 desired>current gap（含 floor/block）每拍 `step=min(gap,25ms×rate/1000=1200frames@48k)` 精确累加（取代 2 票×5s+1 槽），钳 max_frames；fall **clean 门控**（!clean 持 T 不降）`fall_target=max(desired, floor+reserve)`，floor-driven 快降 `min(gap,20ms 帽=960frames)` 有效 4ms/s、jitter-driven 保 6 票/30s−F 慢放；**独立 reserve** base=risen−floor 线性 6 拍 30s 衰减（独立 `target_reserve_clean_votes_` 不共享 drift_floor 票，仅共享 clean 谓词），non-clean 重置票 base 保持，reset 清零无跨流棘轮；u16 else 逐位冻结（current+1 无钳/2 票/6 票/frames==0/reserve==0）；C7 loss 不驱动 rise/C8 rise·desired·drift_floor 钳 T_max/high_water bl_ewma 全在。policy +3 常数 max_rise_rate_ms_per_s=5/max_fall_step_ms=20/target_reserve_decay_ms=30000。estimator/S10/接线/target_ms_for/播放头/rate 全未动。golden PreB→PostB 4 翻转（DelayStep ±1 收敛/RiseCadence 多槽快攻击签名/NoiseOn 快爬/RecoveryFall clean 锚点+30s 回落+reserve 衰减）+3 方向锚保绿；6 严谨 B 锚点（frames-exact 首拍恒 1200 帧 ptime 矩阵/fall 帽 960 绑定/reserve 18→0 线性+drift floor 恒 11ms 独立计数器/floor-block-only 快攻击/u16 冻结逐位）。Debug/Release 各 965/965（959+6）0 disabled、宏 OFF、flake×3 双配置 174/174 零失败。**peer 已确认（2026-11-20，接受 reserve-gated fall，B 代码保留）（开放项 3 落地）：reserve gate fall → clean 回落 reserve 衰减限速 ~25-30s（帽少绑定），§5.2「干净 30s」从 clean 窗起点（estimator 排水 ~刺激沿+10s）计** |
-| 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc | 待派 |
+| 5 | **验收** | §5.2 轨迹仿真（0→50ms）+ 实机 D 复测 3-5min | doc | **控制三条 CLOSED（54f9630 test artifact，967×2 绿）/ 产品 miss OPEN**：爬升 6s≤10s/clean 锚+25s≤30s/reserve 14→0 无棘轮/oow0/loss 腿 T≡5 全 PASS；**🔴 U[0,50] row2 miss 超预算（爬升 12252/min、最安静 156/min vs ≤1/min）= 失败证据非绿过**，stimulus-split 归 P3（§5.2 v3.4）。**P2 整体不 CLOSED**：待代表性实网 D miss≤1/min（实机 D 现必做）或 P3 拉回 U[0,50]。实机 D 3-5min 进行中 |
 
 **依赖**：B 依赖 A1/A2（无偏 desired）；headroom(0) 已完成先行；**#27(1.5) 先于 harness/估计**（输入口径干净后 harness 才对准实机）；harness(1) 是 B 的验证前置。**F4 不在 P2**（delay100→P3 独立 WP）。**v3 复审通过 + 用户批准前不派控制实现（A1/A2/B）；#27 mini-design 可并行起草但实现等批准**。
 
