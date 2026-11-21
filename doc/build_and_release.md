@@ -3,7 +3,7 @@
 本文描述当前仓库真实的构建、打包与发版方式。权威来源是 `CMakeLists.txt`、
 `CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/CMakeLists.txt`、
 `aqua_app/aqua_android/build_android.ps1` 与 `.github/workflows/`；本文解释它们，不另造一套
-参数。迁移期若还存在重复的旧构建说明，冲突一律以代码、CMake 与 CI 为准。
+参数。若与代码、CMake 或 CI 冲突，一律以后者为准。
 
 平台边界先说清：**实际音频后端只有 Windows/WASAPI（采集 + 播放）和 Android/AAudio（仅播放）**。
 Linux/macOS 的 preset 是工程骨架，能配置/编译，但没有音频后端；Android 没有采集后端。
@@ -390,7 +390,7 @@ CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的
    warning（以团队基线为准）。
 3. 两个 Windows 配置的全量 ctest 全绿；测试口径与当前基线见 [testing.md](testing.md)。
 4. CLI `--help` / `--version` 与 [configuration.md](configuration.md)、[cli.md](cli.md) 的
-   公开语义一致（`cli.md` 迁移完成后）。
+   公开语义一致。
 5. 启动日志确认实际音频格式、F、codec 与预期一致；Release 不开 RT 调试日志，也不把
    Debug 的 RT 日志结果当性能基线。
 6. 在真实部署地址（含 NAT/端口映射）验证 UDP advertised endpoint；必要配置见
@@ -453,7 +453,7 @@ APK，然后创建 GitHub Release。
    测试不执行 Android 运行时/JNI。不要把“APK 构建成功”当成“Android 行为已测试”。
 9. **CI 覆盖不是全平台。** 只有 Windows 与 Android job；Linux/macOS 配置、Android 测试、
    GUI 交互都没有 CI 覆盖。
-10. **重复的旧说明可能滞后。** 根 README 的版本徽章等展示值不在构建链里，迁移期可能落后于
+10. **重复的旧说明可能滞后。** 根 README 的版本徽章等展示值不在构建链里，可能落后于
     `CMakeLists.txt`；版本以代码与 §5.1 的 tag 口径为准，不以文案/徽章为准。
 
 ## 11. 关联文档

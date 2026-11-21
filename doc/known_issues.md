@@ -79,18 +79,20 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 17 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 18 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
 | 19 | server 运行期终态失败退出码为 0 | 未启动 | `server_main.cpp` 的控制线程在 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走正常停止分支 `return 0`；`client_main.cpp` 对 `StopDegraded` / `StopFatal` 显式返回 1。脚本用 `aqua_server_cli && ...` 会把服务端终态失败当成功 | 用户要求脚本可判服务端失败，或发布检查要求两端退出码一致；修法是独立变更，不在文档里静默改成 1 |
+| 20 | 逐族数据面通告路径未被使用 | 未启动（代码残留） | `server_runtime.cpp` 的 `resolve_family_plane` 仍保留逐族通告计算（`FamilyPlane.advertised_address`），但两个调用点都传空通告值，算出的 `advertised_address` 从未被读取；`cli_common.h` 的 `validate_family_advertise_address` 没有调用者，CLI 也没有 `--udp-advertise-*` 选项 | 清理死代码，或确有“逐族数据面地址通告”需求时按新协议/CLI 端到端设计，不要恢复旧参数 |
 
 第 19 项是 **CLI 退出码契约不一致**，不是有意的产品残余；“未启动”表示修复尚未开始。
-当前行为的事实记录见 [cli.md](cli.md) §6.1。
+当前行为的事实记录见 [cli.md](cli.md) §6.1。第 20 项是未接线的旧通告路径，属代码残留，
+不是可用能力。
 
-## 4. 到达时间戳测量（1.5a / 1.5b / 1.5c）
+## 4. 到达时间戳测量
 
 | 项 | 状态 | 结论 |
 |---|---|---|
-| 1.5a：三时间戳生产插桩路径 | **已移除** | 测量完成后从生产树删除；生产代码不存在该插桩路径或宏 |
-| 1.5b：把早戳改成协议/代码路径 | **取消** | 排队噪声远低于 0.5ms 门限，改代码没有收益 |
-| 1.5c：仿真 harness 参数化到达噪声 | **保留** | `arrival_noise` 模型（p50≈10µs、p99≈16–22µs、保守 max≈298µs）；clean 开/关轨迹逐位一致 |
-| 生产口到达戳 | **保持现状** | 仍在 transport strand 上取 `steady_clock::now()`；噪声口径与 1.5c 一致 |
+| 三时间戳生产插桩路径 | **已移除** | 测量完成后从生产树删除；生产代码不存在该插桩路径或宏 |
+| 把早戳改成协议/代码路径 | **取消** | 排队噪声远低于 0.5ms 门限，改代码没有收益 |
+| 仿真 harness 参数化到达噪声 | **保留** | `arrival_noise` 模型（p50≈10µs、p99≈16–22µs、保守 max≈298µs）；clean 开/关轨迹逐位一致 |
+| 生产口到达戳 | **保持现状** | 仍在 transport strand 上取 `steady_clock::now()`；噪声口径与仿真噪声模型一致 |
 
 测量结果：293 个 1s 窗，p99≈16–22µs、全局 max≈298µs，0/293 窗达到 0.5ms
 门限，零丢包。用户态最早点 = IOCP 完成 dequeue，不是内核 RX；Windows 没有
