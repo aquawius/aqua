@@ -40,10 +40,10 @@ public:
     // 不额外维护 Expired/Closed 历史状态。
     //
     // 所有权分层（存活分两层，各管一摊）：
-    //   Created   = gRPC Connect 已分配 session_id，等 UDP 首包。无 endpoint，
+    //   Created   = 控制面 Connect 已分配 session_id，等 UDP 首包。无 endpoint，
     //               server 还不知道 client 从哪个公网地址打过来。
     //   Connected = UDP heartbeat 已建连，endpoint 已知（NAT 映射地址）。
-    // last_seen 归 gRPC 层（proto Keepalive 经 touch_session_liveness 刷新）；
+    // last_seen 归控制面（Keepalive 经 touch_session_liveness 刷新）；
     // endpoint + Connected 状态归 UDP 层（on_heartbeat 维护）。
     enum class SessionState : std::uint8_t {
         Created = 0,
@@ -56,7 +56,7 @@ public:
     //   Established = 首包：Created→Connected，记 endpoint 并刷新 last_seen
     //                 （桥接 Connect 到首次 Keepalive 之间的空窗）。
     //   Refreshed   = 续命包：只覆盖 endpoint（NAT 重绑/漫游/IPv6 轮换时静默跟随），
-    //                 不碰 last_seen(有grpc刷新)。
+    //                 不碰 last_seen（控制面 Keepalive 负责刷新）。
     enum class HeartbeatOutcome : std::uint8_t {
         Rejected = 0,
         Established,
@@ -67,7 +67,7 @@ public:
         session_id_t session_id = 0;
         // 客户端在 Connect 里自报的显示名（协议已校验 1..CONTROL_MAX_CLIENT_NAME_BYTES）。
         // 只用于展示与排障：服务端不据此做任何决策，重名也允许。
-        // 空 = 不是经过 gRPC Connect 建立/没有上报（测试直接建会话时会这样）。
+        // 空 = 不是经过控制面 Connect 建立/没有上报（测试直接建会话时会这样）。
         std::string name;
         // 最近一次 heartbeat 刷新的 NAT 映射地址。Audio datagram 不更新 last_seen。
         asio::ip::udp::endpoint endpoint;
@@ -208,7 +208,8 @@ public:
     // 待决写者挡住，于是"控制面收一个心跳"可以阻塞发送线程一个调度量程。
     // 这不是洁癖：发送线程被推迟会直接变成 pacing 抖动，而 pacing 抖动会被
     // 对端 JitterEstimator 测成 jitter → 播放策略抬 target → 稳态延迟上升。
-    // 即 RT 线程的阻塞通过控制环反馈回延迟（AGENT.md §4.4）。
+    // 即 RT 线程的阻塞通过控制环反馈回延迟（RT 契约，见 doc/architecture.md 的
+    // 实时边界一节）。
     //
     // 契约：返回的快照是不可变的，调用方可以长期持有、无需再加锁拷贝。
     // **允许短暂陈旧**：快照只在成员/状态变化时重建（每 session 一次建连、一次

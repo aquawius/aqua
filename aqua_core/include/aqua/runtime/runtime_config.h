@@ -17,10 +17,11 @@
 
 namespace aqua::config {
 
-// server 控制面（gRPC）默认绑定地址：监听所有本地接口。
-// gRPC 在通配绑定下**自身就是双栈**（实测：0.0.0.0 与 :: 都会产生 v4+v6 两个
-// TCP 监听），所以这一个参数就足够让两族客户端都能连上控制面；它**不再**决定
-// 数据面的族（那是 --udp-ipv4 / --udp-ipv6 的职责）。
+// server 控制面绑定地址的**历史默认值：当前没有任何引用点**（口径见
+// doc/configuration.md 的已知偏差条目）。
+// 现行的绑定模型：控制面 TCP 与数据面 UDP **共用** `--ipv4` / `--ipv6` 的逐族绑定
+// 地址（CLI 默认取下面的 DEFAULT_UDP_IPV4 / DEFAULT_UDP_IPV6），每一族各一条
+// acceptor，v6 侧强制 v6_only——通配绑定**不自带双栈**，一个地址也只服务一族。
 inline constexpr char DEFAULT_BIND_IP[] = "0.0.0.0";
 
 // 数据面默认绑定地址：**逐族各一条 socket**，两族共用同一端口。

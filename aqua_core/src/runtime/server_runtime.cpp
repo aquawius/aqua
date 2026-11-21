@@ -177,7 +177,7 @@ namespace {
             // 就变成"把客户端自己的地址塞给一个只收另一个地址的 socket"：
             //   server --rpc-ip 2001:db8::5 --udp-ipv6 fe80::1%24
             //   client --rpc-ip 2001:db8::5   ⇒ 槽值 :: ⇒ 客户端拨 2001:db8::5:50051
-            //   而服务端 v6 socket 绑在 fe80::1%24 ⇒ 内核丢弃 ⇒ gRPC 通、session 建、
+            //   而服务端 v6 socket 绑在 fe80::1%24 ⇒ 内核丢弃 ⇒ 控制面通、session 建、
             //   心跳石沉大海 ⇒ 3 次 miss 后 Degraded。全程无告警。
             // 剥掉 zone 下发具体地址正好落在 §5.3 已有的机制上：客户端
             // apply_link_local_scope 会借 --rpc-ip 的 zone 补回来；借不到（控制面

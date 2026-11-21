@@ -79,7 +79,7 @@ enum class IpFamily : std::uint8_t {
 // link-local 的 IPv6 目标需要一个 **zone id**（scope id）才拨得通：它是逐主机本地的
 // 接口索引，因此**不能**出现在 wire 上（INV-10），只能由对端自己补。
 //
-// 本函数实现设计文档承诺的"client 自己补 zone"：
+// 本函数落实"client 自己补 zone"这条契约：
 //   - 目标不是 v6 link-local，或本来就带 zone  ⇒ 原样返回（无 error）；
 //   - 目标是无 zone 的 v6 link-local          ⇒ 借用 reference（客户端的 `--rpc-ip`）的 zone。
 //     控制面能连上就说明那块网卡面向这台 server，数据面复用同一个 scope 是对的；

@@ -107,8 +107,9 @@ inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 // 服务端摘 session 的前提是"5s 内没成功处理任何 Keepalive"，此时客户端的 RPC 同样
 // 必然失败、也会独立判死，两边只是**检测时刻不同**（server 5.0~5.2s / client 5.0~9.0s），
 // 不存在"只有服务端判死"的单边误杀。真风险是检测慢，不是误杀。
-// 若要收紧检测速度：把 GRPC_KEEPALIVE_DEADLINE 调小（LAN RTT ~0.2ms，800ms 买到
-// 的是检测延迟而不是容错余量），或让控制面在心跳失败时主动拆除连接。
+// 若要收紧检测速度：调小控制面同步请求的 socket 超时（net/control/control_client.cpp
+// 的 kIoTimeoutMs，它就是上面式子里"RPC 耗时"的上界；LAN RTT ~0.2ms，它买到的
+// 主要是检测延迟而不是容错余量），或让控制面在心跳失败时主动拆除连接。
 inline constexpr std::chrono::milliseconds SESSION_TIMEOUT { 5000 };
 // reaper 扫描周期。它直接叠加在上面的判定门限之上（最坏多等这么久才真正删除），
 // 所以它纯粹是拆除延迟：扫描是 O(sessions) 持锁，200ms 与 1000ms 的CPU 成本都

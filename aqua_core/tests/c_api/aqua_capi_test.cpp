@@ -54,7 +54,7 @@ TEST(AquaCapiTest, CreateRejectsInvalidArguments)
 
 TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
 {
-    // 指向本机无人监听的端口：gRPC connect 失败（阻塞至 core 超时）。
+    // 指向本机无人监听的端口：控制面连接失败（阻塞至 core 超时）。
     auto cfg = make_config("127.0.0.1", 59999);
     aqua_client_t* client = aqua_client_create(&cfg);
     ASSERT_NE(client, nullptr);

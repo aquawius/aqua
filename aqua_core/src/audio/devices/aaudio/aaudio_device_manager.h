@@ -41,7 +41,7 @@ public:
     default_device(AudioDeviceDirection direction) const override;
 
     // INPUT 方向暂不可用（capture backend 未实现）：返回 NotSupported。
-    // OUTPUT 方向跟随 server 契约（client 侧格式来自 gRPC，不查询设备）：
+    // OUTPUT 方向跟随 server 契约（client 侧格式来自控制面 Connect 协商，不查询设备）：
     // 返回 InvalidArgument。
     [[nodiscard]] std::expected<AudioFormat, AudioError>
     default_format(AudioDeviceDirection direction,

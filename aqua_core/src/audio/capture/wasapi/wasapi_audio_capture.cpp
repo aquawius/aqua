@@ -537,8 +537,8 @@ void WasapiAudioCapture::audio_thread_main_impl(
         const CoTaskPtr<WAVEFORMATEX> closest_match { raw_closest };
         // 与 playback 侧的 `FAILED(support_hr)` **有意不同**：这里连 S_FALSE 也拒绝。
         // S_FALSE = "请求格式不被原生支持，但引擎可用 closest_match 重采样"，
-        // 而本项目不做重采样（AGENT.md §7 格式不可变 / §12 非目标），采集到被
-        // 系统重采样过的音频会与会话格式不符，因此视为不支持。
+        // 而本项目不做重采样，采集到被系统重采样过的音频会与会话格式不符，
+        // 因此视为不支持。
         // playback 侧接受 S_FALSE 是另一回事：播放端由系统音频组件完成转换，
         // 不改变会话格式语义。此差异是设计决定，不要"顺手统一"。
         if (support_hr != S_OK) {
@@ -1023,7 +1023,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
 
         // 源静默：每轮超时发一个 tick（无样本、只有 QPC）。这是"源没有产生样本"的
         // 权威信号，CaptureTimeline 据此按墙钟 skip 推进媒体时钟（只跳不写 PCM）;
-        // backend 与 timeline 都不合成任何样本，掩盖完全在 playback（AGENT.md §4.2）。
+        // backend 与 timeline 都不合成任何样本，掩盖完全在 playback。
         if (quiescent) {
             AudioBlock tick { };
             tick.data = { };

@@ -78,7 +78,7 @@ std::expected<AudioFormat, AudioError> AAudioAudioDeviceManager::default_format(
         // capture backend 未实现（设计决议 §4：后续阶段按实际回读格式上报）。
         return std::unexpected(AudioError::NotSupported);
     }
-    // client playback 的格式来自 gRPC 契约，不从设备探测（设计决议 §3.2）。
+    // client playback 的格式来自控制面 Connect 协商（ConnectAck），不从设备探测。
     return std::unexpected(AudioError::InvalidArgument);
 }
 

@@ -115,7 +115,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             }
             if (frame->type() == PacketType::HeartbeatAck) {
                 // HeartbeatAck 是 UDP endpoint discovery：只校验 session_id，不校验来源
-                // 地址（IPv6 隐私扩展/多地址下，ACK 源可与 gRPC 通告地址不同）。
+                // 地址（IPv6 隐私扩展/多地址下，ACK 源可与控制面通告的地址不同）。
                 // 通过即学习/刷新实际对端 endpoint，同时标记 association 建立。
                 if (frame->session_id() == st->heartbeat_session_id.load(std::memory_order_acquire)
                     && frame->session_id() != 0) {

@@ -86,7 +86,7 @@ public:
     std::string render_state(const ClientDiagnosticsSnapshot& s) const;
     std::string render_net(const ClientDiagnosticsSnapshot& s) const;
     std::string render_playout(const ClientDiagnosticsSnapshot& s) const;
-    // 影子对账行；未开启时返回空串（调用方跳过空源）。
+    // 播放设备块（cli 的 `pb` 源）：设备状态/错误 + 拉取节奏与回调几何。
     std::string render_playback(const ClientDiagnosticsSnapshot& s,
         std::string_view last_audio_error_name) const;
     std::string render_stream(const ClientDiagnosticsSnapshot& s) const;

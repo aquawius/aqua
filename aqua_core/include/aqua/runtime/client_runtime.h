@@ -128,9 +128,6 @@ struct ClientRuntimeConfig {
     // （钳到旧几何 cap−2=53），绕过 5s 评估与涨跌投票。删快攻后控制律自身顶不到 cap，
     // e2e 复现锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
     std::uint32_t jb_test_force_target_slots = 0;
-    // PacketStore 影子对账（`--packet-store-audit`，默认关）：把每个收到的包另存一份
-    // 到 net::PacketStore 并逐字节比对，用于迁移前证明新存储的序号落点、
-    // payload 归属与分类和现路径一致。**不参与播放决定**，关闭时零开销。
     // 播放路由起步（doc/devices_and_switching.md §3.3）：true = PreferCurrent
     // （首流成功后钉住实际设备），false = FollowSystem
     // （跟随系统默认）。路由是连接属性，不持久化，每次连接按设置起步。
@@ -162,7 +159,7 @@ struct ClientRuntimeConfig {
 // 服务端 Connect 会硬拒空值与 >CONTROL_MAX_CLIENT_NAME_BYTES 的名字
 //（control_server.cpp）。只在 CLI parser 校验意味着 C API / JNI 入口绕过它，调用方
 // 拿到的只是一个无信息量的"控制面连接失败"。同 validate_client_endpoint 的理由
-// （AGENT.md §8：CLI 只做消息转译）。
+// （校验归 Core，CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
 
 // 设备事件合并窗口（设备事务离开网络 ioc，替代旧 asio steady_timer 合并）。
@@ -221,7 +218,7 @@ private:
 // 丢弃（resync 瞬态）；不缓冲——resync 后旧窗口作废，缓冲无意义）。
 // 控制线程编排写状态；shared_ptr 持有让 strand 残留任务/drain 确认不野
 // （与 estimator_ 的 shared_ptr 保活同模型）。门是纯原子，无锁——RT pull
-// 路径不读它，push 热路径只多一次原子 load（AGENT.md §4.4）。
+// 路径不读它，push 热路径只多一次原子 load。
 // **resync 专用**：设备切换 restart（§7 Timeline continuous）不触碰本门。
 struct PushGate {
     enum class State : std::uint8_t { Running = 0,
@@ -366,7 +363,7 @@ public:
         return audio_error_state_.load(std::memory_order_acquire) >> kAudioErrorEpochShift;
     }
     // 锁内按值拷贝：start() 在 lifecycle_mutex_ 下写，C API/JNI 轮询线程可
-    // 在 start() 阻塞于 gRPC 时并发读；返回引用会造成 std::string 撕裂。
+    // 在 start() 阻塞于控制面握手时并发读；返回引用会造成 std::string 撕裂。
     // take_diagnostics_snapshot() 同样持锁，此处对称处理。
     [[nodiscard]] net::ConnectResult connect_result() const noexcept
     {

@@ -43,7 +43,8 @@ namespace {
 // 卡死）、heartbeat ACK 停。现改为挂起 pending rollback：next_attempt_at =
 // now + backoff*attempt，由 500ms 的 supervision tick 到期驱动（复用 settle
 // Throttled 的 pacing 范式）。有效间隔 = max(tick 周期, backoff*attempt)，
-// 总恢复窗口仍 ~2s，但分摊在非阻塞的 tick 上，调用线程永不 sleep（AGENT.md §4.4）。
+// 总恢复窗口仍 ~2s，但分摊在非阻塞的 tick 上，调用线程永不 sleep（RT 契约，
+// 见 doc/architecture.md 的实时边界一节）。
 constexpr unsigned kSwitchRetryAttempts = 4;
 constexpr unsigned kSwitchRetryBackoffMs = 200;
 

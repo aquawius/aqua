@@ -137,7 +137,7 @@ TEST(CliEndpointContractTest, MissingRpcIpIsReportedAsMissing)
 
 // 回放设备 I/O 粒度：未指定时必须为 0 —— 语义是"后端取**设备允许的最小周期**"，
 // 而不是引擎默认周期。这一条钉住的是低延迟的默认行为，不是格式细节：几何地板
-// = ceil(本值 / F) + 1 是自适应 target 的硬下限（ADR-3），所以本值的默认值直接
+// = ceil(本值 / F) + 1 是自适应 target 的硬下限，所以本值的默认值直接
 // 决定 JB 能压到多低。
 TEST(CliPlaybackBufferContractTest, DefaultsToDeviceMinimumPeriod)
 {

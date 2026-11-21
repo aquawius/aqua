@@ -238,7 +238,7 @@ TEST(UdpProtocolTest, RejectsAudioFromUnexpectedSender)
 
 TEST(UdpProtocolTest, EndpointDiscoveryLearnsAckSourceAndPinsAudio)
 {
-    // gRPC 通告的 endpoint 是 A，但 HEARTBEAT_ACK 实际来自 B（IPv6 隐私扩展/多地址服务器）。
+    // 控制面通告的 endpoint 是 A，但 HEARTBEAT_ACK 实际来自 B（IPv6 隐私扩展/多地址服务器）。
     // client 应学习 B 作为音频 peer：来自 B 的音频接受，来自 A 的音频拒绝。
     asio::io_context io;
 
@@ -267,7 +267,7 @@ TEST(UdpProtocolTest, EndpointDiscoveryLearnsAckSourceAndPinsAudio)
     server_b.send_to(asio::buffer(ack), client_target);
     ASSERT_TRUE(wait_for([&] { return client.heartbeat_ack_count() >= 1; }));
 
-    // learned_peer_endpoint() 应返回实际学到的 B（而非 gRPC 通告的 A）。
+    // learned_peer_endpoint() 应返回实际学到的 B（而非控制面通告的 A）。
     const auto learned = client.learned_peer_endpoint();
     ASSERT_TRUE(learned.has_value());
     EXPECT_EQ(learned->port(), server_b.local_endpoint().port());
@@ -278,7 +278,7 @@ TEST(UdpProtocolTest, EndpointDiscoveryLearnsAckSourceAndPinsAudio)
         asio::buffer(make_audio(1, payload)), client_target);
     ASSERT_TRUE(wait_for([&] { return frame_calls.load(std::memory_order_relaxed) >= 1; }));
 
-    // 来自 A（gRPC 通告地址）的音频拒绝：SSRC 与钉住流不同，是陌生流。
+    // 来自 A（控制面通告地址）的音频拒绝：SSRC 与钉住流不同，是陌生流。
     server_a.send_to(
         asio::buffer(make_audio(2, payload, kOtherSsrc)), client_target);
     std::this_thread::sleep_for(100ms);

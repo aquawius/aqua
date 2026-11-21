@@ -97,7 +97,7 @@ public:
     //
     // 注意调用方：唯一调用方是 AudioNetworkDispatcher 的 worker 线程，也就是**发包
     // 时序敏感的 pacing 线程**。这里的阻塞/抖动会被对端JitterEstimator 读成 jitter
-    // → 抬高 target（AGENT.md §4.4 的 RT 约束同样适用于它）。
+    // → 抬高 target（RT 契约同样适用于它，见 doc/architecture.md 的实时边界一节）。
     [[nodiscard]] std::optional<std::size_t> broadcast(std::shared_ptr<const std::vector<std::byte>> datagram) noexcept;
 
     // 只发给绑定到该流的会话。stream_id 为 0 = 未绑定的会话（旧路径），
