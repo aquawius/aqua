@@ -98,26 +98,32 @@ UDP
 WASAPI Capture RT / MMCSS      ← CaptureManager 持有，故障时重建端点
     → [仅当会话是 Opus 且设备采样率 ≠ 48k] SampleRateConverter（采集线程内）
     → CaptureTimeline::push（timestamp + 连续 seq）
-    → 两条发送源之一：
-          ring（默认）：AudioBlockRing → 每流 StreamPacketizer（Dispatcher 内）
-          queue（旧） ：AudioPacketizer → AudioFrameQueue (SPSC) → Dispatcher
-    → Dispatcher：每流自己的编码器 → 分片（≤1400B/片，wire seq 逐 datagram 严格 +1，同帧共享 timestamp）
+    → AudioBlockRing（共享 PCM 块环，唯一媒体分发路径）
+    → [Dispatcher encode worker] 每流 StreamPacketizer + 编码器
+    → 每流 EncodedFrameQueue（SPSC 交接）
+    → [Dispatcher send worker] pacing + 分片（≤1400B/片，wire seq 逐 datagram 严格 +1）
     → UdpServer::broadcast_to(stream_id)
 ```
 
 **v4 起的关键变化**（旧的"单一 F、单一编码、无重采样"假设全部作废）：
 
 - **打包时长（ms）是对外真值**，`F` 由 `packet_ms × sample_rate` 派生。CLI 用 `--packet-duration-ms`；
-  旧 `--audio-packet-frames` 仍可用但与之互斥。
+  `--audio-packet-frames` 仍可用于开发/对照，但两者互斥。
 - **PCM 永不重采样**；只有 Opus 需要 48k，此时才在采集线程上转换（`audio/format/sample_rate_converter`）。
-- **每个客户端流可以有自己的编码与分片**（`StreamTable` 协商），`--dispatch-source ring` 下每流独立 packetizer。
-- `--dispatch-source queue` 是旧的单帧几何路径，**仅在其上** 才可能有 `frame_count` 与 `packet_ms` 不一致。
+- **每个客户端流可以有自己的编码、分片与帧长**（`StreamTable` 协商）：块环按各流帧长切帧，
+  per-stream packetizer 在 encode worker 内运行。
+- 旧的帧队列路径与 `--dispatch-source` / `--audio-queue-capacity` 已删除；块环是唯一发送源。
 
-**Packetizer 没有独立线程。** `push()` 在 Capture realtime thread 中执行。不要为了局部功能再引入第二个
-producer；如果需要补静音，应优先让 capture backend 生成与真实 `AudioBlock` 相同语义的输入（欠账驱动的时间轴补偿）。
+**Packetizer 没有独立线程。** `CaptureTimeline::push` / `AudioBlockRing::write` 在 Capture realtime
+thread 中执行；per-stream 切分与编码在 dispatcher 的 encode worker 上，发送在 send worker 上。
+不要为了局部功能再引入第二个 producer；如果需要补静音，应优先让 capture backend 生成与真实
+`AudioBlock` 相同语义的输入（欠账驱动的时间轴补偿）。
 
-切换事务（stop → join → start）由 `CaptureManager` 在控制线程执行：packetizer、queue、dispatcher、UDP 与 session 一律不重建。
-**默认设备跟随限速（非缺陷）**：跟随系统默认变化共享 10s/3 重启预算，但跟随**不是**音频故障——限速触发时**这次不跟了**，会话继续跑在当前设备上（不置 Fatal，`capture_manager.cpp` tick）。只有音频故障候选链耗尽 / 错误驱动重启预算耗尽才进 Fatal 终态（§5）。旧"插拔一次耳机带走健康会话"的致命停机已修复。
+切换事务（stop → join → start）由 `CaptureManager` 在控制线程执行：时间线、块环、stream table、
+dispatcher、UDP 与 session 一律不重建。
+**默认设备跟随限速（非缺陷）**：默认跟随使用独立 10s/3 额度，耗尽时**这次不跟了**，会话继续跑在
+当前设备上（不置 Fatal，`capture_manager.cpp` tick）。只有音频故障候选链耗尽 / 错误驱动重启预算
+耗尽才进 Fatal 终态（§5）。旧"插拔一次耳机带走健康会话"的致命停机已修复。
 
 ### 4.3 Client 播放路径
 
@@ -170,14 +176,12 @@ RT 路径禁止：
 
 ## 6. 网络与地址语义
 
-## 6. 网络与地址语义
-
 控制面（TCP）与数据面（UDP）**共用每个族的绑定地址**，只有端口分开：
 
 ```text
 ipv4 / ipv6      两条面共用的绑定地址；`none` = 关闭该族（控制面与数据面一起关）
                  v6 socket 保持 AF_INET6 + v6_only=true
-tcp-port         控制面（自有二进制协议；TCP 媒体与之复用同一条连接）
+tcp-port         控制面（自有二进制协议；只承载信令与媒体无关）
 udp-port         数据面（RTP 音频 + Heartbeat），两族共用
 ```
 
@@ -199,10 +203,11 @@ Client 的 `--rpc-ip` 必须是具体 IP 字面量（不解析 DNS），因此�
 
 - **会话格式由服务端在握手时决定**（`AudioFormat` + `frame_count`），客户端从 ConnectAck 获取，不自行猜测。
 - **打包时长（ms）是对外真值**，`frame_count = packet_ms × sample_rate / 1000` 派生；
-  合法时长按 codec 不同（PCM 任意 ≥2 ms；Opus 2.5/5/10/20/40/60 ms）。
+  合法时长按 codec 不同（PCM 任意 >0 ms，但受 F>=16 / 8 KiB 帧上限 / 0.5 ms 包时长下限约束；
+  Opus 产品档位 2.5/5/10/20 ms）。
 - **音频帧在协议层可以分片**（v4 起）：单帧 payload > 1400 bytes 时切成多片，
   同帧共享 timestamp；接收侧 `FrameAssembler` 按 (ssrc, timestamp) 重组。
-  **wire seq 是纯游标（P1 D1）**：每内容 datagram 严格 +1，跨分片、跨帧、跨拓扑重建
+  **wire seq 是纯游标**：每内容 datagram 严格 +1，跨分片、跨帧、跨拓扑重建
   都不重锚（首帧锚定只定起点）；媒体跳变只在 timestamp 表达，帧身份与 seq 无关。
   时钟 marker（PT=98）不占内容 seq 空间，客户端在 ext 展开前按 PT 分流。
   1400 的来源：IPv6 1500 MTU 推 1440，再让 40B 隧道余量。
@@ -262,7 +267,10 @@ capture device         system default OUTPUT endpoint
 rpc-port             50051
 UDP                     从握手 ConnectAck 获取
 playback device          system default OUTPUT
-jb-capacity             30
+播放窗口容量             110 ms（connect 时按会话 F 换算成槽）
+target 起步下限          11 ms
+速率执行器               开（±1%）
+端点缓冲水位             1.5 个引擎周期（仅 WASAPI）
 name                     aqua-client
 ```
 
@@ -313,7 +321,6 @@ aqua_core/doc/README.md
 aqua_core/doc/architecture.md
 aqua_core/doc/flow_model.md
 aqua_core/doc/audio_design.md
-aqua_core/doc/buffer_design.md
 aqua_core/doc/protocol.md
 aqua_core/doc/threading_and_lifecycle.md
 aqua_core/doc/configuration_reference.md
@@ -341,7 +348,10 @@ aqua_core/doc/modules/source_map.md
 
 ## 13. 协作约定
 
-- **不要执行 `git commit` / `git push` / 任何修改 git 状态的命令**（含建分支、update-ref、reset、checkout）。
-  需要提交时，把改动文件清单与完整提交信息交给用户，由用户手动提交。只读命令（`status` / `log` / `diff`）不受限制。
-- 文档与代码同步修改：改行为必须同时更新对应 `aqua_core/doc/` 文档；文档与代码冲突时以代码为准，并在文档中写清偏离原因。
+- Agent **可以**执行 `git add` / `git commit`（一个主题一次提交），但**绝不 push**；推送由用户执行。
+  不要 tag、不要建分支或改写历史；只读命令（`status` / `log` / `diff`）不受限制。
+- 提交前跑 `git diff --check`，并在 `git status` 里确认没有把 `.workbuddy/`、`temp/`、`.idea/`
+  或构建产物带进 index。这三类目录**永不提交**。
+- 没有用户明确授权时，不要修改 `design/**` 或 `aqua_core/doc/**` 等文档；行为变更的文档同步
+  属于授权范围。文档与代码冲突时以代码为准，并在文档中写清偏离原因。
 - 不要一次改多个不相关模块；一个主题一次提交。

@@ -1,27 +1,33 @@
 # 已知取舍（known issues）
 
+> **当前状态（2026-11-21）**：P1 crash-stopgap **CLOSED**；P2 控制/播放 **CLOSED**；
+> P2 产品 miss 预算 **OPEN**（user-accepted residual：采集侧 54%，网络侧 46%，不标
+> ≤1/min 技术达标）；P3（网络侧体验优化）、P4（采集加固）、P5（输出侧 headline）均
+> **未开始**。不要把"控制/播放 CLOSED"写成"全部 P2 绿"。
+
 本文记录**设计之初有意接受**的取舍：现象、放弃的另一边、接受的理由、重开条件。
 行为描述以代码为准；数值以 `buffer_config.h` / `udp_config.h` / 各 manager 头文件为准。
 与故障排查手册的关系：`operations_and_troubleshooting.md` 回答"坏了怎么看"，
 本文回答"为什么当初这样定"。
 
-## 1. 切换链末重试阻塞 ioc 最长 2s
+## 1. ~~切换链末重试阻塞 ioc 最长 2s~~（已关闭：回滚重试改为 tick pacing）
 
-`PlaybackManager::switch_to` 在候选链耗尽且末错误瞬时（`DeviceUnavailable` /
-`DeviceDisconnected` / `BackendFailed`）时，同步重试上一设备（4 次，退避
-200ms×n，累计约 2s）。错误驱动恢复跑在 ioc 线程，这 2s 内 UDP 心跳停摆，吃掉约
-40% 的 5s 会话预算。
+旧行为：`PlaybackManager::switch_to` 在候选链耗尽且末错误瞬时（`DeviceUnavailable` /
+`DeviceDisconnected` / `BackendFailed`）时同步重试上一设备（4 次，退避 200ms×n，累计约 2s），
+而错误驱动恢复跑在 ioc 线程，这 2s 内 UDP 心跳停摆。
 
-接受理由：这是"换设备别把整条连接带崩"的最后一道保险；可达窄——`DeviceNotFound` /
-`FormatUnsupported` 直接跳过重试，真拔设备不走这条路；2s 仍在 5s 预算内。
-重开条件：出现心跳被饿死导致的 Degraded 实测，或做 pending-retry 状态机
-（记截止时刻后返回，由 supervision tick 再驱动——改动涉及吸收点时序，需独立评审）。
+**现状**：同步重试已删除。链耗尽后只挂起 `PendingRollbackRetry`，由 500ms supervision tick
+的 `drive_pending_rollback()` 分次驱动（4 次，退避 200ms×n）；事务期间 state = Switching，
+网络 ioc / UDP 心跳 / 发送泵都不被阻塞。剩余代价只是恢复延迟（最坏近似 2s+tick 粒度），
+不再是"吃掉 40% 会话预算"。
 
-## 2. 跟随与错误共享 10s/3 预算
+## 2. ~~跟随与错误共享 10s/3 预算~~（已关闭：默认跟随额度独立）
 
-错误驱动 restart、内部跟随（tick/快照/自动切回）合并计数，风暴期打满即 `Fatal`。
-路由抖动已由独立 settle 预算分流，不烧这里的额度；1s 合并窗口先吸收蓝牙连接风暴。
-重开条件：出现"正常插拔风暴被判 Fatal"的实测。
+**现状**：错误驱动 restart 用 `kRetryWindow = 10s / kMaxErrorRestarts = 3`，耗尽落 Fatal；
+默认设备跟随用独立的 `kFollowWindow = 10s / kMaxFollows = 3`，耗尽只"本窗口内不再跟随"，
+流继续跑在当前设备上，**绝不 Fatal、不碰错误预算**。两条路径互不计数；用户显式
+`set_playback_device` 只重置 error / settle 两套窗口，不动跟随额度。另有
+`kFollowCoalesce = 200ms` 合并一次用户拨动产生的两次默认变化。
 
 ## 3. `AAUDIO_ERROR_UNAVAILABLE` 归入 `BackendFailed`
 
@@ -270,34 +276,19 @@ JB 按 sanity 拒绝陈旧包，放音不受影响。测试 `network_frame_test.
 
 **不要"顺手修"**：任何修改都会在信息不足时选错方向。排障读数时对照本条。
 
-## 25. 服务端每族一条共享发送队列：N 个客户端时余量被摊薄，且 ACK 与音频共用
+## 25. ~~服务端每族一条共享发送队列~~（已关闭：per-destination lane）
 
-`UdpTransport::state_->send_queue` 是**每族一条**（server 侧 v4/v6 各一条），
-`UdpServer::broadcast` 对所有 session 循环调`send_to_shared` 塞进同一条队列，
-上限 `UDP_MAX_QUEUED_DATAGRAMS = 64`，满了 drop-oldest（`udp_transport.cpp`）。
+**现状**：`UdpTransport` 的发送队列已从"每族一条"改为**每个目标 endpoint 一条 lane**
+（`state->lanes`；`UDP_MAX_QUEUED_DATAGRAMS = 64` 是**每条 lane** 的上限）。外部发送线程走
+SPSC 环、满则 drop-newest；strand 本地队列（heartbeat ACK 等）满则 drop-oldest。溢出只影响
+该目标，不波及其它客户端；in-flight datagram 由完成回调独立持有，不会被溢出策略移除。
 
-| 同族客户端数 | 每客户端余量 | 等效音频时间 |
-|---|---|---|
-| 2（当前实测规模） | 32 包 | ~117ms |
-| 10 | 6.4 包 | ~23ms |
-| 30 | 2.1 包 | ~7.8ms |
-| 64 | 1 包 | ~3.6ms |
+ACK 与音频也不再耦合：ACK 走 lane 的 strand-local 队列，不再被音频的 drop-newest 挤掉。
+`lanes_mutex` 只在查找/建 lane/统计/关闭时短暂持有，发送泵与完成回调捕获 lane 的
+`shared_ptr`，每包路径不取该锁。
 
-一个停摆的客户端（合盖笔记本、休眠手机、停止 ACK 的 Wi-Fi 客户端）会把该族的 64 格
-填满并开始挤掉**所有人**的音频。服务端一次 35ms 的调度停顿（正是
-`JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` 注释引用的实测常态）在 10 客户端时就足以触发。
-
-更糟的一层：**heartbeat ACK 走同一条队列**（`udp_server.cpp`的 ACK 回包），所以音频压力下
-ACK 会被同一个 drop-oldest 丢掉——而丢 ACK 正是客户端 liveness 的判据。数据面与控制面
-被一个 64 格缓冲区耦合。
-
-**当前影响：实测规模（1 笔记本 + 1 手机）无问题**，余量 32 包 ≈ 117ms，远大于任何瞬时抖动。
-未做改造的原因：(1) 触发需要高客户端数，而本产品定位是局域网小规模；
-(2) 正确改法是 per-destination 队列 + `EWOULDBLOCK` 时只丢那个目的地 + 控制流量单独队列，
-属发送泵的结构性改动，当前无测试手段验证（没有压测台），盲改的风险高于收益。
-
-重开条件：出现 ≥8 客户端，或实测到 `tx_dropped` / `heartbeat_ack_misses` 随客户端数上升。
-届时优先级最高的是把 ACK 从音频队列里拆出来（改动最小、解耦最直接）。
+**当前影响：无。** 重开条件：出现 `tx_dropped` / `heartbeat_ack_misses` 随客户端数上升
+（届时先核对是不是单条 lane 的 64 格被打满，而不是回到旧共享队列模型）。
 
 ## 26. 默认打包时长不与采集周期对齐 ⇒ packetizer 残留 + 冲发不均匀
 
@@ -326,66 +317,71 @@ reflect 把默认值改成产品默认（PCM 2 ms = 96 帧 / Opus 5 ms = 240 帧
 cb）再把它变成一个正式的预设（"低延迟/均衡/吞吐"三档）才有意义。重开条件：拿到 ≥3 台设备的
 采集周期与播放 cb 实测值。
 
-## 27. 到达时间戳取自用户态而非内核
+## 27. 到达时间戳取自用户态而非内核（已量化：接受现状，不做早戳）
 
 `udp_client.cpp` 的 arrival observer 用 `steady_clock::now()`，且是在
 `async_receive_from` 的完成处理里、**strand 派发之后**才取。于是该 strand 上的任何调度抖动
 都被直接注入 inter-arrival 统计 → 抬高 JitterEstimator 的尾部 → 播放策略抬 target →
-稳态延迟上升。这是自伤式噪声：本项目花了很大力气在 stall/尾部项上做"打折"，却让测量本身
-被派发路径污染。
+稳态延迟上升。这是自伤式噪声。
 
-正确做法是 `SO_TIMESTAMPNS`（内核到达时刻）。未做原因：需要 per-platform 的 `recvmsg` 分支
-（Windows 与 POSIX 的 cmsg 解析不同），且当前只在 Windows 编译，收益要在真机上用
-`estimator_jitter_ms` / `target` 的实测曲线才能确认值不值这个复杂度。
+**现状（2026-11-20 测量裁定）**：实机三相（干净 LAN / CPU 100% / 应力 + 0–50 ms 抖动）共
+293 个 1s 窗，arrival_noise p99 ≈ 16–22 µs、全局 max ≈ 298 µs，**0/293 窗达到 0.5 ms 门控**；
+queue_only（strand 排队段）p99 10–16 µs、独立非零分布。噪声比门控低 25–30×，所以：
 
-重开条件：真机实测发现 target 在空闲机器上仍明显高于几何地板（≈3 槽）。
+- **早戳修法取消**：不为 µs 级收益重做 asio completion executor + transport strand 契约；
+  `:200` 的 strand 内取戳保持为生产口径。
+- **测量脚手架已从生产树移除**（早期 instrumented 路径不再编译/运行）。
+- **没有内核时间戳**：Windows 的 `SIO_TIMESTAMPING` 未接，用户态最早点仍是 IOCP dequeue。
+- **仿真 harness 保留参数化 arrival_noise 模型**（p50 ≈ 10 µs / p99 ≈ 16–22 µs / 保守
+  max ≈ 298 µs，标定自上述实机数据），使仿真到达口径与生产 `:200` 戳一致，不漂移。
 
-## 28. 以"槽"计量、但所建模现象以时间计量的常量
+重开条件：真机实测发现 target 在空闲机器上仍明显高于几何地板（≈3 槽），或测量口径本身被
+证明失真（例如生产改为多 io 线程 / completion 派发路径改变）。
 
-以下常量的单位是槽，但它们约束的现象（采集周期突发深度）是时间量，因此**只在
-`F=175 @48kHz` 这一个格式上正确**：
+## 28. ~~以"槽"计量、但所建模现象以时间计量的常量~~（已关闭：改为帧/时间常量）
 
-- `DISPATCH_PACING_CATCHUP_DEPTH_SLOTS`(8)：8 槽 = 29ms @F=175，但 = 120ms @F=48、
-  = 3.6ms @F=911。
-- `DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS`(48)：175ms @F=175，= 43.7ms @192kHz。
-- `MIN_AUDIO_QUEUE_CAPACITY_SLOTS`(9)、`UDP_MAX_QUEUED_DATAGRAMS`(64)（后者见 §25）。
+**现状**：旧的槽常量（`DISPATCH_PACING_CATCHUP_DEPTH_SLOTS`、
+`DEFAULT_AUDIO_QUEUE_CAPACITY_SLOTS`、`MIN_AUDIO_QUEUE_CAPACITY_SLOTS` 等）已随帧队列
+路径删除。当前发送侧常量按帧或时间定义：
 
-根因是这些常量以槽计量，而 F 随打包时长变化（默认 PCM 2ms/Opus 5ms，显式 F 还可更小），
-槽数在构造期按 constexpr 固定。正确修法是改成**毫秒**
-并在解析出`frame_count`/`sample_rate` 之后换算成槽——但那会让
-`runtime_config.h` 的 constexpr 变成 `ServerRuntime` 的运行期解析结果，是一个真实的 API 变更。
+- `BLOCK_RING_CAPACITY_FRAMES = 9600`（帧；200 ms @48 kHz）；
+- `ENCODED_FRAME_QUEUE_CAPACITY_SLOTS = 32`（预编码帧数；队列深度不引入稳态延迟，满队列丢最新帧）；
+- `DISPATCH_MAX_CATCHUP_BURST = 5`（帧；晚醒超过它才 phase reset）；
+- `DISPATCH_IDLE_SLEEP = 1 ms`、`CLOCK_MARKER_THROTTLE = 100 ms`。
 
-重开条件：出现非 48kHz/非 F32 的实际部署格式，或实测到 pacing 在某格式下失效。
+JB 的容量/下限以毫秒配置，connect 时才按会话 F 换算成槽；`UDP_MAX_QUEUED_DATAGRAMS`
+已改为每目标 lane（§25），不再有"每族 N 客户端摊薄"的槽口径问题。
+
+重开条件：新增一个"约束时间现象"的常量却仍以槽为单位硬编码。
 
 ## 29. liveness 检测偏慢，且没有 transport 层快路径
 
-三处检测窗口（客户端被杀 / 拔网线 / 服务端被杀）目前是 **5.0~5.2s**（UDP 侧）/ **5.0~9.0s**（gRPC 侧），对局域网仍偏保守：
+控制面是自有 TCP 二进制协议（不是 gRPC）。当前检测窗口：
 
-- UDP heartbeat：1s × 5 = 5s，再加 `SESSION_REAP_INTERVAL`（200ms）的扫描周期 ⇒ 5.0~5.2s。
-  注意 reaper 走自己的 timer，与 `poll_control` 的 500ms tick 无关（曾误记为 6.5s）。
-- gRPC keepalive：周期是 `interval + RPC`（最坏挂满 800ms deadline）⇒ 5.0~9.0s。
-  **注意这不是误杀**（见 `udp_config.h` 的 `SESSION_TIMEOUT` 推导注释：服务端摘 session 的
-  前提是"5s 内没成功处理任何 Keepalive"，此时客户端必然也独立判死，两边只是检测时刻不同）。
+- **UDP association 未建立**（端口打错/防火墙）：handshake heartbeat 1s × 3 个周期
+  ⇒ 约 3s 判死。
+- **UDP 稳态路径死亡**：1s × 5 = 5s，再加 `SESSION_REAP_INTERVAL`（200ms）的扫描周期
+  ⇒ 5.0~5.2s（client / server 两侧各按自己的门限）。
+- **TCP 控制面死亡**：keepalive 周期 `interval + RPC`（1s + 最多 `CONTROL_IO_TIMEOUT`
+  2s），连续 5 次失败 ⇒ 最坏 **5.0~15.0s**；若对端已 RST、请求立即失败，约 5s。
+  `SessionGone`（服务端明确说会话不在）立即上报，不等 5 次。
 
-没有任何快路径：`grpc_client.cpp` 故意不调任何传输层参数（GOAWAY 顾虑是对的），但
-**connectivity state 监听是纯增量的**——它只能让客户端**更早**发现，不带 GOAWAY 死亡语义。
-订阅 `WatchConnectivityState`、把 READY→TRANSIENT_FAILURE 当即时 `TransportDead`，可以把
-"服务端被杀"从 ~5.5s 降到 ~50ms。
+没有任何 transport 层快路径：`ControlClient` 是同步 request/reply + 独立 keepalive 线程，
+没有 socket error 回调 / TCP 状态订阅，所以拔网线或服务端被杀都只能等下一轮超时。
+`HEARTBEAT_INTERVAL = 1000ms` 的"公网 NAT 30s+ 超时"理由对纯局域网仍偏保守（250ms 有
+120× 余量），但调快只缩短检测、不改正确性。
 
-另外 `HEARTBEAT_INTERVAL = 1000ms` 的理由（"NAT 锥形映射 30s+ 超时"）是从公网威胁模型搬来的，
-对纯局域网产品偏保守；250ms 仍有 120倍余量，检测可以快 4 倍。
-
-未做原因：检测慢不是正确性问题，而 connectivity-state 接入需要新的失败路径与测试（当前无
-故障注入台）。重开条件：实测中"断开服务端 → 客户端仍播 5s 以上"被用户当成故障。
+未做原因：检测慢不是正确性问题；接快路径需要新的失败路径和故障注入测试。重开条件：
+实测中"断开服务端 → 客户端仍播 5s 以上"被用户当成故障，或拔网线后控制面拖到 10s+。
 
 ## 30. 发送线程没有提优先级
 
-`AudioNetworkDispatcher::worker_` 与各 transport strand 全是默认优先级（全仓无
-`SetThreadPriority` / `SCHED_FIFO`）。在忙的宿主上这是 **pacing 抖动的最大来源**，而 pacing
-抖动会被对端测成 jitter → 抬 target。对一个以延迟为第一目标的产品这是最便宜的一笔，
+`AudioNetworkDispatcher` 的 encode / send 两个 worker 与各 transport strand 全是默认优先级
+（全仓无 `SetThreadPriority` / `SCHED_FIFO`）。在忙的宿主上这是 **pacing 抖动的最大来源**，
+而 pacing 抖动会被对端测成 jitter → 抬 target。对一个以延迟为第一目标的产品这是最便宜的一笔，
 但提优先级属于"用调度器配额换延迟"的取舍，且在桌面 OS 上可能被电源策略覆盖，收益需要实测。
 
-重开条件：做了 §27（内核时间戳）后仍有明显 pacing 抖动，再评估提优先级是否还有边际收益。
+重开条件：确认 pacing 抖动主要来自调度（而不是测量/网络）后，再评估提优先级的边际收益。
 
 ## 31. Android 电池优化白名单：保持现状（明确不上架 Google Play）
 
@@ -489,7 +485,7 @@ play 正常推进 338–342 槽/s；切换那秒少推进 19–23 槽（见下�
 **触发条件**：只有当"切换设备后延迟必须不变"成为明确需求时才动这两条。
 在此之前，本项按已知行为记录，不作为缺陷跟踪。
 
-## 35. 切歌锁相杂音：3:1 late:accepted 盲区 + no_content 落点压制（P0.6c 已修，治本待 P1.1）
+## 35. 切歌锁相杂音：3:1 late:accepted 盲区 + no_content 落点压制（P0.6c 已修；u64 生产路径已由 P1.1b/P1.2 接管）
 
 **现象（p10a e2e，2026-11-16，有线 PCM 2ms）。** 一次普通切歌瞬间形成持续杂音，
 `conceal_loss` 以 ≈360 槽/s 线性涨到 17466（≈45s），`lead=0` 全程；用户不动它，
@@ -543,11 +539,13 @@ e2e 证明的是"压制区已治 + 真实切歌快自愈 + 无 latch"，不是"3
 Step A 后短 e2e（p06c2，75 次慢+快切歌）：全部源跳变吸收，**0 重锚 / 0 误触发 / supp 0/0 /
 closs 44**——本轮调度干净无 stall，检测器未上场，fraction 实机翻转待有 stall 的 run（单测已证）。
 
-**残留取舍。**
-- P0.6c 仍是检测器止血：锁相偏移靠窗口检测+后退重锚消除，过渡期播放头仍自由跑、不锁源时钟。
-  治本是 P1.1a（采样级播放头）+ P1.1b（Recover 锁源时钟/hold/ratchet）+ P1.2（PI）。
-- **`no_content` 豁免偏宽**：`lead==0 || !started_` 在健康薄 buffer 的瞬时 dip 也成立；
-  C 测试（20% late）与 e2e 均未误触发，但"瞬时 lead0 + 一次真实 late burst"理论上仍可触发后退。
-  P1.1b 用正式状态区分"卡死空 buffer"与"瞬时 dip"。
-- 重开条件：P1.1 落地后以正式状态机取代 P0.6b/c（边界测试由正式状态测试替代仍绿，非删）；
-  或出现双信号仍漏判的新几何。
+**残留取舍（已随 P1.1a/P1.1b/P1.2 收口）。**
+- **u64 生产路径已不依赖 P0.6b/c 检测器**：采样级播放头 + Recover 状态机（hold/ratchet/
+  DropToTarget/Resync）+ PI/FF 速率环已接管恢复；push-strand 的 deficit/fraction 投递只保留在
+  **u16 legacy 冻结路径**，`po.reanc_src` / `po.supp` 也只有 u16 侧对账值。u64 的恢复计数看
+  `drop` / `drop_fr` / `resync`。
+- **`no_content` 豁免偏宽（仅 u16 legacy）**：`lead==0 || !started_` 在健康薄 buffer 的瞬时 dip
+  也成立；C 测试（20% late）与 e2e 均未误触发，但"瞬时 lead0 + 一次真实 late burst"理论上仍可
+  触发后退。u64 由正式状态区分"卡死空 buffer"与"瞬时 dip"。
+- P2 控制/播放已收口，但**产品 miss 预算仍 OPEN**（见文首状态）；本条不再作为该缺口的跟踪项。
+- 重开条件：u16 legacy 路径出现双信号仍漏判的新几何；或 u64 状态机复现同类锁相杂音。
