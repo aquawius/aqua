@@ -220,9 +220,14 @@ floor_ms  = min(max(geometric_floor_ms, drift_floor_ms), T_max_ms)
 
 drift_floor_ms = drift_used × drift_floor_tc_ms + packet_ms + measured_block_ms
                  + drift_floor_margin_ms
-drift_used     = 收敛档 ? drift_ff_error_bound
-                         : max(|drift_ppm| × 1e-6, drift_cold_bound)
+drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bound
+                 : drift_valid ? max(|drift_ppm| × 1e-6, drift_cold_bound)
+                 : drift_cold_bound
 ```
+
+`drift_valid == false`（短窗/源 gap/静默/切歌/未信任）时全量 `drift_ppm` **不进入地板**，
+只用 `drift_cold_bound` 兜底；因此启动/源 gap 期间地板（与 target 下界）比旧行为低。
+有效未收敛才允许 `max(|drift_ppm|, drift_cold_bound)`；收敛后固定用 FF 误差界。
 
 | 常量 | 值 | 定义位置 |
 |---|---:|---|

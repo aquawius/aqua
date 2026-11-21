@@ -235,15 +235,21 @@ geometric_slots = ceil((callback_frames + capture_block) / F)
 
 ```text
 drift_floor_ms = drift_used × 10000ms + packet_ms + measured_block_ms + 2ms
-drift_used     = 收敛档(连续 6 次干净评估) ? 0.0004
-                 : max(|drift_ppm| × 1e-6, 0.0004)
+drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
+                 : drift_valid ? max(|drift_ppm| × 1e-6, 0.0004)   // 有效未收敛
+                 : 0.0004                                          // 无效：全量估计不进地板
 ```
 
 - 0.0004 = 400ppm，是 FF 收敛残差界/冷启动兜底界；用它而不是点估计残差，是因为地板拿到的
   drift 与 stage 喂的 FF 同源，同值相减会恒 0，导致 T 在 PI/FF 真正消误差前过早压低。
+- **`drift_valid == false` 时只用冷启动兜底界**（短窗、源 gap、静默、切歌、未信任）：此时
+  `drift_ppm` 可能是启动/源 gap 后的污染估计（数千至数万 ppm），不得进入地板；旧行为直接
+  取 `max(|drift_ppm|, 400ppm)`，会把地板抬到 `T_max`。因此启动/源 gap 期间的地板（以及
+  target 下界）比旧行为**低**。只有 `drift_valid == true` 且尚未收敛时才允许
+  `max(|drift_ppm|, 400ppm)` 参与；收敛后固定用 FF 误差界。
 - `TC_floor = 10s`，来自闭环临界阻尼瞬态窗 `max(time_constant, 2/Kp)`，不是随便取的窗口。
 - 漂移地板同样夹到 `T_max`；`T_max` 不可被下界击穿，否则 clamp 反转会让 T 突破 cap、前向
-  重锚失效。
+  重锚失效。钳制只对有效漂移（可能仍含污染估计）有意义；无效漂移已由冷启界兜底。
 - u16 冻结路径没有漂移地板通道，`drift_floor_ms ≡ 0`。
 
 ### 5.3 涨、跌、reserve 与干净窗
@@ -268,7 +274,7 @@ drift_used     = 收敛档(连续 6 次干净评估) ? 0.0004
   共享 clean 谓词；`reserve_evals = round(30000ms / 5000ms) = 6`，即持续 30s clean 把 reserve
   降到 0，不永久棘轮。`reserve_frames = base × (6 − clean_votes) / 6`。
 - 5s 评估门与漂移地板降档门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
-  把降档票清零并弹回保守档。
+  把降档票清零并弹回未收敛档（invalid 时进一步回冷启界）。
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
@@ -587,8 +593,8 @@ Stopping
 4. **采集侧断档**：约占 54%，服务端没有发出样本，客户端只能静音/PLC；播放端无法修复。
 5. **marker 可靠性假设**：marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变
    可能被误判为网络丢失。没有冗余 marker 通道。
-6. **漂移估计的间接路径**：u64 路径上原始漂移估计 >400ppm 时，loss 仍可能经 clean 窗间接抬高
-   漂移地板；未关闭，属网络侧/估计侧评估范围。
+6. **漂移估计的间接路径**：u64 路径上 `drift_valid` 且原始漂移估计 >400ppm 时，loss 仍可能经
+   clean 窗间接抬高漂移地板；未关闭，属网络侧/估计侧评估范围。
 7. **到达时间戳含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，包含
    strand 排队与 IOCP 完成 dequeue 的延迟；实测 p99 约 16–22µs，远低于 0.5ms 门限，因此不修
    代码，只在仿真 harness 里参数化建模。

@@ -838,9 +838,11 @@ private:
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;
-    // 漂移地板降档门控（push strand 独占）：保守档（invalid，~20ms 项）→ 收敛档
-    // （valid，~4ms 项）必须连续 6 次干净评估（30s）且 drift_valid；一次切歌/源 gap/丢包/
-    // stall/Starved 即清零并弹回保守档（快攻）。drift_valid 只表示"窗长够了"，不是置信判据。
+    // 漂移地板降档门控（push strand 独占）：冷启档（invalid → drift_cold_bound）→ 收敛档
+    // （valid，drift_ff_error_bound）必须连续 6 次干净评估（30s）且 drift_valid；一次切歌/源 gap/
+    // 丢包/stall/Starved 即清零并弹回冷启档（快攻）。invalid 时全量漂移估计不进地板；
+    // 有效未收敛时 drift_used = max(|drift_est|, cold_bound)。drift_valid 只表示"窗长够了"，
+    // 不是置信判据。
     std::uint32_t drift_floor_clean_votes_ = 0;
     bool drift_floor_converged_ = false;
     // 上次评估时的网络丢包累计（clean_window 判"无新丢包"用；此后 loss 不再快攻）。
