@@ -142,6 +142,10 @@ wire seq 无关：wire seq 只是发送排序游标。
 `CaptureTimeline` 为诊断保留累计值：`input_blocks`、`input_frames`、`discontinuities`、
 `discontinuity_flags`、`last_gap_ns`、`skipped_gaps`、`skip_ticks`、`skipped_frames`、
 `rejected_unaligned_blocks`。计数都是 relaxed 原子：RT 写、诊断线程逐字段近似读。
+`ServerDiagnosticsSnapshot::capture` 里的 `last_timeline_gap_ms` 与
+`timeline_skipped_frames` 已渲染在 1s 诊断行（`capture{tgap_ms=… tskip_fr=…}`）；
+它们是 CaptureTimeline 按 QPC 补进时间戳的空洞，与采集后端自报的 `resume_gap_fr`
+不同源，不能相加。
 块环另记 `total_skipped_frames()` 与每条流切分器的 `resyncs()`/`skipped_frames()`；
 两者语义不同：前者是“源丢了多少内容”，后者是“这条流的读者掉队被环覆盖了多少”。
 

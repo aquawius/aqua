@@ -2,6 +2,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_switch_result.h"
+#include "aqua/audio/buffer/rate_actuator.h" // RateLoopState 名字渲染（TGT_APPLY）
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/devices/route_policy.h"
@@ -100,6 +101,10 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .rate("pos_invalid", cap_position_invalid_, c.position_invalid_events)
         // 时间线：最近一次恢复的墙钟欠账（采样帧）。
         .field("resume_gap_fr", c.last_resume_gap_frames)
+        // 时间线空洞：CaptureTimeline 按 QPC 补进时间戳的空洞时长与跳过帧数。
+        // 与 resume_gap_fr 不同源（那个是采集后端自报的恢复欠账），不能相加。
+        .field("tgap_ms", c.last_timeline_gap_ms, 1)
+        .field("tskip_fr", c.timeline_skipped_frames)
         // WASAPI clock probe: endpoints are valid only within the same generation/epoch.
         .field("capgen", c.stream_generation)
         .field("posepoch", c.position_epoch)
@@ -443,7 +448,25 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         // observe-only（只记录不进 T）：饱和累计 / late deficit 快照。
         .field("obs_sat", po.obs_rate_saturated)
         .field("obs_late", po.obs_late_deficit);
-    return b.str();
+    // target trace / audio-side application（末尾追加两个紧凑组，既有键顺序不动）：
+    //   apply{...} 音频侧这一秒实际应用的 T 与速率环执行状态；gen 是 T 代次，
+    //              与 TGT_EVAL/TGT_CHG 的 gen= 同一序列（"gen 不变 ⇒ T 不变"）。
+    //   hdrop{...} 最近一次 DropToTarget 硬动作：r=触发源名（同 drop_r），
+    //              tgt/gen 是动作时生效的 T 与代次，lead 是动作**前**的水位（槽）。
+    // 用花括号而不是平铺键：这两组是"同一时刻的一组读数"，不能与上面同名的
+    // tgt/lead/bl_ewma/ratio/I 混读（它们在快照边界各自近似）。
+    std::string out = b.str();
+    out += std::format(
+        " apply{{gen={} tgt={}({:.1f}ms) lead={}({:.1f}ms) bl={:.2f}ms ratio={:.5f} "
+        "I={:.6f} rate={} sat={}}}",
+        po.target_generation, po.target_slots, po.target_ms, po.lead_slots, po.lead_ms,
+        po.bl_ewma_ms, po.rate_ratio, po.rate_integral,
+        audio::rate_loop_state_name(static_cast<audio::RateLoopState>(po.rate_state)),
+        po.rate_saturated);
+    out += std::format(" hdrop{{r={} tgt={} gen={} lead={}}}",
+        audio::playout_drop_reason_name(static_cast<audio::DropReason>(po.last_drop_reason)),
+        po.last_drop_target_slots, po.last_drop_target_gen, po.last_drop_lead_slots);
+    return out;
 }
 
 std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot& s,

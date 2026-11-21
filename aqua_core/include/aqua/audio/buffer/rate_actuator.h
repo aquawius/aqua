@@ -31,6 +31,20 @@ namespace aqua::audio {
 // 用 actuator 本地枚举而非 PlayoutState，避免 buffer 层反向依赖 playback 层。
 enum class RateLoopState : std::uint8_t { Normal, Freeze, Reset };
 
+// 稳定短名（诊断渲染/日志用；不要改成数字码）。
+[[nodiscard]] constexpr const char* rate_loop_state_name(RateLoopState state) noexcept
+{
+    switch (state) {
+    case RateLoopState::Normal:
+        return "normal";
+    case RateLoopState::Freeze:
+        return "freeze";
+    case RateLoopState::Reset:
+        return "reset";
+    }
+    return "unknown";
+}
+
 struct RateActuatorConfig {
     // 总开关（--jb-rate-control off 时退回纯离散水位控制）。
     bool enabled = true;

@@ -1813,6 +1813,15 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.rate_ratio = store_stage_.last_ratio();
         po.bl_ewma_ms = store_stage_.bl_ewma();
         po.rate_integral = store_stage_.integral();
+        // target trace（只读）：T 代次把 1s 快照与 TGT_EVAL/TGT_CHG 串起来；
+        // rate_state/rate_saturated 是音频侧速率环最近一拍的执行状态。
+        po.target_generation = playout_store_->target_generation();
+        po.rate_state = static_cast<std::uint32_t>(store_stage_.rate_state());
+        po.rate_saturated = store_stage_.rate_saturated();
+        // 最近一次硬动作（DropToTarget）现场：reason/gen/T/lead 同一组读。
+        po.last_drop_target_slots = playout_store_->last_drop_target_slots();
+        po.last_drop_target_gen = playout_store_->last_drop_target_gen();
+        po.last_drop_lead_slots = playout_store_->last_drop_lead_slots();
         po.pull_calls = playback_pull_calls();
         po.pull_frames = playback_pull_frames();
         po.pull_silence_frames = playback_pull_silence_frames();
@@ -1844,11 +1853,15 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         }
         if (!start_skip_logged_ && po.start_skip_ms > 0.0) {
             start_skip_logged_ = true;
+            // tgt= 是**开播时实际生效**的动态 T（不是策略初始值）；gen= 是它的代次
+            // （可能为 0/初始——尚未发生过实际变更）。init_tgt= 仍保留策略初始目标。
             log_info_fmt(
-                "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) init_tgt={}",
+                "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) "
+                "init_tgt={} tgt={} gen={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
                 static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
-                playout_store_->policy().config().target_packets(packet_ms));
+                playout_store_->policy().config().target_packets(packet_ms),
+                playout_store_->target_packets(), playout_store_->target_generation());
         }
         // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
         if (playout_store_->seeded()) {

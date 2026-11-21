@@ -178,6 +178,21 @@ struct ClientDiagnosticsSnapshot {
         // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复。
         std::uint64_t obs_rate_saturated = 0;   // 速率环饱和累计（stage 递增时发布）
         std::int64_t obs_late_deficit = 0;      // late deficit 快照（push strand 喂入）
+        // ---- target trace / audio-side application（末尾追加；**只观察**）----
+        // 回答"现在生效的是哪一代 T、音频侧拿到的设定值与执行器状态是什么"。
+        // target_generation 与 TGT_EVAL/TGT_CHG 的 gen= 同一序列；语义：
+        // "gen 不变 ⇒ T 不变"。target_slots/target_ms/lead_*/rate_* 等既有字段
+        // 与之同快照可读，CLI 在 po{} 末尾用 apply{...} 组紧凑重复一份，便于
+        // 单点 grep。rate_state = audio::RateLoopState（0 Normal/1 Freeze/2 Reset），
+        // rate_saturated = 最近一拍速率环是否顶到 ±max_ratio。
+        std::uint64_t target_generation = 0;
+        std::uint32_t rate_state = 0;   // audio::RateLoopState
+        bool rate_saturated = false;    // 最近一拍是否顶到限幅
+        // 最近一次 DropToTarget 的硬动作现场（reason 复用 last_drop_reason）：
+        // 触发时生效的 T 槽数、当时的 target generation、动作前 lead 槽数。
+        std::uint32_t last_drop_target_slots = 0;
+        std::uint64_t last_drop_target_gen = 0;
+        std::uint32_t last_drop_lead_slots = 0;
     } playout;
 
     // ---- 源时钟观测（SourceClockTracker 快照，纯观测，不驱动播放）----

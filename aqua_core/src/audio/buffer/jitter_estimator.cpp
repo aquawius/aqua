@@ -399,8 +399,8 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             }
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
             log_debug_fmt(
-                "JitterEstimator source skip (marker): seq_gap={} ts_delta={} arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} heuristic_agree={} -> timeline gap, not loss/stall",
-                seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms, seq,
+                "EST_SOURCE_SKIP t_ns={} seq={} gap={} ts_delta={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} heuristic_agree={} -> timeline gap, not loss/stall",
+                arrival_ns, seq, seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms,
                 proportional_jump ? "yes" : "no");
 #endif
         } else {
@@ -433,8 +433,8 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
     if (is_timeline_gap) {
         log_debug_fmt(
-            "JitterEstimator timeline gap (source pause): arrival={:.2f}ms sender={:.2f}ms diff={:.2f}ms seq={} -> excluded from stall/J",
-            arrival_interval_ms, sender_ms, diff_ms, seq);
+            "EST_TIMELINE_GAP t_ns={} seq={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} -> excluded from stall/J",
+            arrival_ns, seq, arrival_interval_ms, sender_ms, diff_ms);
     }
 #endif
     // stall 峰值跟踪（NetEq DelayManager 的 peak detection 思路）：被 stall 门
@@ -465,11 +465,11 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         stall_peak_ms_ = std::max(stall_peak_ms_, excess_ms);
 #if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
         log_debug_fmt(
-            "JitterEstimator stall: gap={:.2f}ms excess={:.2f}ms threshold={:.2f}ms({:.2f} pkt) peak {:.2f} -> {:.2f}ms decay={:.1f}ms/s stalls={} seq={} jit_ms={:.2f}(kept)",
-            arrival_interval_ms, excess_ms, stall_threshold_ms_,
+            "EST_STALL t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} thr_ms={:.2f}({:.2f}pkt) peak_ms={:.2f}->{:.2f} decay_ms_s={:.1f} events={} jit_ms={:.2f}",
+            arrival_ns, seq, arrival_interval_ms, excess_ms, stall_threshold_ms_,
             packet_ms_ > 0.0 ? stall_threshold_ms_ / packet_ms_ : 0.0,
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
-            stall_events_.load(std::memory_order_relaxed), seq, jitter_ms_);
+            stall_events_.load(std::memory_order_relaxed), jitter_ms_);
 #endif
     } else if (!is_timeline_gap && !is_pure_loss && !is_loss_early) {
         // RFC 3550 A.8：J += (|D| - J) / 16。**必须留在 else of is_stall 结构里**

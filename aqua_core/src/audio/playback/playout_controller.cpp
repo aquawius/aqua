@@ -19,6 +19,13 @@ namespace aqua::audio {
 #define AQUA_CLIENT_RT_DEBUG_LOG 0
 #endif
 
+// 控制面（push strand / reset，非音频 RT）target 决策日志：TGT_EVAL / TGT_CHG。
+// 与 AQUA_CLIENT_RT_DEBUG_LOG 解耦——target 决策不在 RT 线程上，实验时不需要打开
+// 任何 RT 同步日志即可拿到完整 target trace。默认关；Debug preset 打开。
+#ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
+#endif
+
 namespace {
 
 int silence_byte_value(std::byte value) noexcept
@@ -503,6 +510,33 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     return true;
 }
 
+void PlayoutController::note_target_change(std::uint32_t from_slots,
+    std::uint32_t to_slots, std::uint64_t from_frames, std::uint64_t to_frames,
+    const char* why, std::uint32_t desired, double reserve_ms,
+    std::uint64_t now_ns) noexcept
+{
+    // 代次只随**实际**变更递增（调用方保证 to != from）。fetch_add 取回新值，
+    // 本行与随后的 TGT_EVAL 用同一个 gen 标签，快照里的 target_generation 亦然。
+    const auto generation = target_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+    log_debug_fmt(
+        "TGT_CHG t_ns={} gen={} from_slots={} to_slots={} from_frames={} to_frames={} "
+        "why={} desired={} reserve_ms={:.1f}",
+        now_ns, generation, from_slots, to_slots, from_frames, to_frames, why, desired,
+        reserve_ms);
+#else
+    (void)generation;
+    (void)from_slots;
+    (void)to_slots;
+    (void)from_frames;
+    (void)to_frames;
+    (void)why;
+    (void)desired;
+    (void)reserve_ms;
+    (void)now_ns;
+#endif
+}
+
 void PlayoutController::update_target(const TargetInput& input, std::uint64_t now_ns) noexcept
 {
     // 发布实测到达节奏 P99 给 pull 线程高水位判据（push 写、pull 读）。
@@ -523,8 +557,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     if (const auto forced = test_forced_target_slots_.load(std::memory_order_relaxed);
         forced != 0) {
         const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
-        current_target_packets_.store(std::min(forced, cap), std::memory_order_relaxed);
+        const auto pinned = std::min(forced, cap);
+        const auto previous = current_target_packets_.load(std::memory_order_relaxed);
+        current_target_packets_.store(pinned, std::memory_order_relaxed);
         ++target_changes_;
+        // 代次只在钉住值真的变化时递增（钩子每包调用一次，不能每包都算新代次）。
+        // 强制路径不写 frames 控制态（放开时由 eval 自愈），from/to_frames 用
+        // 槽视图派生，why=forced 标明这不是控制律动作。
+        if (pinned != previous) {
+            note_target_change(previous, pinned,
+                static_cast<std::uint64_t>(previous) * frame_count_,
+                static_cast<std::uint64_t>(pinned) * frame_count_, "forced", pinned,
+                target_reserve_ms(), now_ns);
+        }
         return;
     }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
@@ -533,6 +578,9 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         return;
     }
     last_target_eval_ns_ = now_ns;
+    // 真实评估序号（5s 门之后）：只进 TGT_EVAL，用于把同一次评估的多行日志
+    // 与快照对齐。不随 reset 清零（跨会话日志仍可排序）。
+    [[maybe_unused]] const auto eval_seq = ++target_eval_seq_;
 
     // 三项的物理含义（不再有魔法常数）：
     //   tail_p99_ms：网络尾部（实测，来自 estimator）；
@@ -596,10 +644,10 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使前向重锚失效
         //（否则会复活越窗自激）。raw_drift 无上界（延迟阶跃可产几万 ppm），此处防御性钳制；
         // dfloor 诊断存钳制后的值，反映实际生效地板。
-#if AQUA_CLIENT_RT_DEBUG_LOG
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
         if (drift_floor > max_target_ms) {
-            log_debug_fmt("playout drift floor capped: drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
-                drift_floor, max_target_ms);
+            log_debug_fmt("playout drift floor capped: t_ns={} drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
+                now_ns, drift_floor, max_target_ms);
         }
 #endif
         drift_floor_ms_.store(std::min(drift_floor, max_target_ms), std::memory_order_relaxed);
@@ -638,9 +686,10 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
     const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
     const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-    // Pure observation: this eval's decision. rise/fall = an actual change this beat;
-    // wait-* = votes below threshold / reserve hold, T unchanged; hold = desired==cur.
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+    // 本次评估的动作名（稳定 token，不带数字 phase 码）：实际变更用
+    // rise/fall_floor/fall_jitter 与 TGT_CHG 的 why 同一套；未变更用
+    // hold/wait_rise/wait_fall/rise_capped/reserve_hold 解释为什么没动。
     const char* eval_decision = "hold";
 #endif
     if (has_u64_media()) {
@@ -700,13 +749,12 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             const auto risen_slots = static_cast<std::uint32_t>(ceil_div(risen, F));
             current_target_packets_.store(risen_slots, std::memory_order_relaxed);
             ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            eval_decision = "rise";
-            log_debug_fmt(
-                "playout target rise: {} -> {} slots ({} -> {} frames, desired={} tail={:.2f}ms "
-                "stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms)",
-                current, risen_slots, cur_frames, risen, desired, input.tail_p99_ms,
-                input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
+            if (risen != cur_frames) {
+                note_target_change(current, risen_slots, cur_frames, risen, "rise", desired,
+                    target_reserve_ms(), now_ns);
+            }
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+            eval_decision = risen != cur_frames ? "rise" : "rise_capped";
 #endif
         }
         else if (desired_frames < cur_frames) {
@@ -716,8 +764,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             // when reserve base is 0 (e.g. a high initial seed during a loss burst).
             if (!clean_window) {
                 target_fall_votes_ = 0;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                eval_decision = "wait-fall";
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                eval_decision = "wait_fall";
 #endif
             }
             else {
@@ -736,20 +784,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                         const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
                         current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
                         ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                        eval_decision = "fall";
-                        log_debug_fmt(
-                            "playout target fall: {} -> {} slots ({} -> {} frames, desired={} "
-                            "tail={:.2f}ms stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms floor_driven=1)",
-                            current, fallen_slots, cur_frames, fallen, desired, input.tail_p99_ms,
-                            input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
+                        if (fallen != cur_frames) {
+                            note_target_change(current, fallen_slots, cur_frames, fallen,
+                                "fall_floor", desired, target_reserve_ms(), now_ns);
+                        }
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                        eval_decision = "fall_floor";
 #endif
                     }
                     else {
                         // Jitter-driven fall keeps the anti-sawtooth slow release:
                         // 6 votes / 30s, -1 slot (F frames), never below fall_target.
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                        eval_decision = "wait-fall";
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                        eval_decision = "wait_fall";
 #endif
                         if (++target_fall_votes_ >= 6) {
                             target_fall_votes_ = 0;
@@ -758,19 +805,21 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                             const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
                             current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
                             ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                            eval_decision = "fall";
-                            log_debug_fmt(
-                                "playout target fall: {} -> {} slots ({} -> {} frames, desired={} "
-                                "tail={:.2f}ms stall={:.2f}ms floor={:.1f}ms reserve={:.1f}ms floor_driven=0)",
-                                current, fallen_slots, cur_frames, fallen, desired, input.tail_p99_ms,
-                                input.stall_peak_ms, effective_floor_ms, target_reserve_ms());
+                            if (fallen != cur_frames) {
+                                note_target_change(current, fallen_slots, cur_frames, fallen,
+                                    "fall_jitter", desired, target_reserve_ms(), now_ns);
+                            }
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                            eval_decision = "fall_jitter";
 #endif
                         }
                     }
                 }
                 else {
                     target_fall_votes_ = 0; // at/below fall target (reserve hold): no fall
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                    eval_decision = "reserve_hold";
+#endif
                 }
             }
         }
@@ -784,40 +833,39 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // ---- 2-vote rise / 6-vote fall, no floor channel, no frames/reserve. ----
         if (desired > current) {
             target_fall_votes_ = 0;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            eval_decision = "wait-rise";
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+            eval_decision = "wait_rise";
 #endif
             if (++target_rise_votes_ >= 2) {
                 target_rise_votes_ = 0;
                 const auto risen = current + 1;
                 current_target_packets_.store(risen, std::memory_order_relaxed);
                 ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
+                // u16 无 frames 控制态：from/to_frames 由槽视图派生（F 帧/槽）。
+                note_target_change(current, risen,
+                    static_cast<std::uint64_t>(current) * frame_count_,
+                    static_cast<std::uint64_t>(risen) * frame_count_, "rise", desired,
+                    target_reserve_ms(), now_ns);
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
                 eval_decision = "rise";
-                log_debug_fmt(
-                    "playout target rise: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
-                    "floor={:.1f}ms)",
-                    current, risen, desired, input.tail_p99_ms, input.stall_peak_ms,
-                    effective_floor_ms);
 #endif
             }
         }
         else if (desired < current) {
             target_rise_votes_ = 0;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            eval_decision = "wait-fall";
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+            eval_decision = "wait_fall";
 #endif
             if (++target_fall_votes_ >= fall_threshold) {
                 target_fall_votes_ = 0;
                 current_target_packets_.store(current - 1, std::memory_order_relaxed);
                 ++target_changes_;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                eval_decision = "fall";
-                log_debug_fmt(
-                    "playout target fall: {} -> {} slots (desired={} tail={:.2f}ms stall={:.2f}ms "
-                    "floor={:.1f}ms floor_driven={})",
-                    current, current - 1, desired, input.tail_p99_ms, input.stall_peak_ms,
-                    effective_floor_ms, floor_driven_fall);
+                note_target_change(current, current - 1,
+                    static_cast<std::uint64_t>(current) * frame_count_,
+                    static_cast<std::uint64_t>(current - 1) * frame_count_, "fall_jitter",
+                    desired, target_reserve_ms(), now_ns);
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+                eval_decision = "fall_jitter";
 #endif
             }
         }
@@ -826,21 +874,23 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             target_fall_votes_ = 0;
         }
     }
-#if AQUA_CLIENT_RT_DEBUG_LOG
-    // One line per real eval (after the 5s gate): detector inputs | formula intermediates
-    // | dual unit display tgt/desired (slots+ms) + reserve_ms | votes & decision.
-    // cur is the pre-eval slot count; an actual change is logged on the rise/fall line.
+#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+    // One stable key=value line per real eval (after the 5s gate):
+    //   t_ns/eval/gen        —— 时间、评估序号、T 代次（与 TGT_CHG / 快照关联键）
+    //   tail/stall/loss/arrgap —— 决策输入（estimator 快照）
+    //   block/floor/dfloor/max/target_ms/desired/cur/reserve_ms —— 公式中间量
+    //   rise/fall            —— 评估结束时的涨跌票数
+    //   floor_driven/decision —— 实际动作名（与 TGT_CHG 的 why 同一套 token）
     log_debug_fmt(
-        "playout target eval: tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} | "
-        "block={:.2f} floor={:.1f} max={:.1f} target_ms={:.2f} | "
-        "tgt={}({:.1f}ms) desired={}({:.1f}ms) reserve={:.1f}ms | "
-        "rise={}/2 fall={}/{} floor_driven={} decision={}",
-        input.tail_p99_ms, input.stall_peak_ms, input.loss_events, input.arrival_gap_p99_ms,
-        block_ms, effective_floor_ms, max_target_ms, target_ms,
-        current, static_cast<double>(current) * packet_ms(),
-        desired, static_cast<double>(desired) * packet_ms(), target_reserve_ms(),
-        target_rise_votes_, target_fall_votes_, fall_threshold, floor_driven_fall,
-        eval_decision);
+        "TGT_EVAL t_ns={} eval={} gen={} tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} "
+        "block={:.2f} floor={:.1f} dfloor={:.1f} max={:.1f} target_ms={:.2f} desired={} "
+        "cur={} reserve_ms={:.1f} rise={} fall={} floor_driven={} decision={}",
+        now_ns, eval_seq, target_generation_.load(std::memory_order_relaxed),
+        input.tail_p99_ms, input.stall_peak_ms, input.loss_events,
+        input.arrival_gap_p99_ms, block_ms, effective_floor_ms,
+        drift_floor_ms_.load(std::memory_order_relaxed), max_target_ms, target_ms, desired,
+        current, target_reserve_ms(), target_rise_votes_, target_fall_votes_,
+        floor_driven_fall ? 1 : 0, eval_decision);
 #endif
 }
 
@@ -1478,6 +1528,18 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             drop_reason = DropReason::ForwardReanchor; // 覆盖触发源初值
             forward_reanchor_count_.fetch_add(1, std::memory_order_relaxed);
         }
+        // target trace：把这次硬动作的现场发布给诊断线程（低频，仅 drop 拍写原子）。
+        // lead 取**动作前**的 BL（H−P），槽值向上取整，与 po.lead 同口径：
+        // 它回答"动作为什么发生/是什么水位触发的"，不是落点后的 depth。
+        {
+            const auto lead_before_frames = content_head > p_entry ? content_head - p_entry : 0ull;
+            last_drop_target_slots_.store(t_slots, std::memory_order_relaxed);
+            last_drop_target_gen_.store(target_generation_.load(std::memory_order_relaxed),
+                std::memory_order_relaxed);
+            last_drop_lead_slots_.store(static_cast<std::uint32_t>(
+                    (lead_before_frames + frame_count_ - 1) / frame_count_),
+                std::memory_order_relaxed);
+        }
         const auto k = p_target / frame_count_;
         store_->reanchor_play_floor_to(k);
         clock_.reanchor_to_media(p_target, k); // 真跳变（丢音频）：epoch++
@@ -1820,8 +1882,21 @@ void PlayoutController::reset() noexcept
     pending_reanchor_ = false;
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
-    current_target_packets_.store(policy_.config().target_packets(packet_ms()),
-        std::memory_order_relaxed);
+    {
+        // 新会话的 target 重播种是**实际变更**（旧 T 不属于新流）：代次同样 +1，
+        // 保证"gen 不变 ⇒ T 不变"这条 trace 不变量在 reset 边界也成立。reset 在
+        // 控制线程且双方静止，不产生 RT 日志。
+        const auto reseeded = policy_.config().target_packets(packet_ms());
+        const auto previous = current_target_packets_.load(std::memory_order_relaxed);
+        current_target_packets_.store(reseeded, std::memory_order_relaxed);
+        if (reseeded != previous) {
+            target_generation_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // 硬动作现场属于会话：新会话清零（不是撤销历史；历史已在日志/快照里）。
+    last_drop_target_slots_.store(0, std::memory_order_relaxed);
+    last_drop_target_gen_.store(0, std::memory_order_relaxed);
+    last_drop_lead_slots_.store(0, std::memory_order_relaxed);
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);

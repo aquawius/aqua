@@ -91,6 +91,20 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
     EXPECT_NE(rendered.find("udp=9000"), std::string::npos);
 }
 
+// capture 1s 行必须渲染时间线空洞（此前只有快照字段，1s 行看不到）：
+// tgap_ms = CaptureTimeline 按 QPC 补进时间戳的空洞时长；
+// tskip_fr = 同一事件跳过的采样帧数。与 resume_gap_fr 不同源，不能相加。
+TEST(SnapshotViewServerTest, CaptureBlockRendersTimelineGaps)
+{
+    ServerDiagnosticsSnapshot s { };
+    s.capture.last_timeline_gap_ms = 23.4;
+    s.capture.timeline_skipped_frames = 1123;
+    ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
+    const auto block = view.render_capture(s);
+    EXPECT_NE(block.find("tgap_ms=23.4"), std::string::npos) << block;
+    EXPECT_NE(block.find("tskip_fr=1123"), std::string::npos) << block;
+}
+
 } // namespace
 // 播放窗口的计数**渲染格式**是 T/D/R（总计 / 增量 / 每秒速率）。
 TEST(SnapshotViewClientTest, PlayoutCountersRenderAsTotals)
@@ -192,4 +206,41 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     EXPECT_NE(rendered.find("hr=10"), std::string::npos) << rendered;
     EXPECT_NE(rendered.find("freanc=1"), std::string::npos) << rendered;
     EXPECT_NE(rendered.find("drop_r=forward_reanchor"), std::string::npos) << rendered;
+}
+
+// target trace / audio-side application：po 末尾的 apply{} / hdrop{} 两组。
+// apply{gen=...} 的 gen 与 TGT_EVAL/TGT_CHG 的 gen= 同一序列；rate= 是
+// RateLoopState 稳定短名；hdrop{} 是最近一次 DropToTarget 的动作现场。
+TEST(SnapshotViewClientTest, PlayoutBlockRendersTargetTraceGroups)
+{
+    aqua::diagnostics::ClientDiagnosticsSnapshot s { };
+    s.playout.target_slots = 6;
+    s.playout.target_ms = 12.0;
+    s.playout.lead_slots = 8;
+    s.playout.lead_ms = 16.0;
+    s.playout.bl_ewma_ms = 12.34;
+    s.playout.rate_ratio = 1.005;
+    s.playout.rate_integral = 0.000123;
+    s.playout.target_generation = 7;
+    s.playout.rate_state = 2; // RateLoopState::Reset
+    s.playout.rate_saturated = true;
+    s.playout.last_drop_reason = 1; // DropReason::HighWater
+    s.playout.last_drop_target_slots = 6;
+    s.playout.last_drop_target_gen = 5;
+    s.playout.last_drop_lead_slots = 28;
+
+    ClientSnapshotView view;
+    const auto block = view.render_playout(s);
+    EXPECT_NE(block.find("apply{gen=7 tgt=6(12.0ms) lead=8(16.0ms) bl=12.34ms "
+                         "ratio=1.00500 I=0.000123 rate=reset sat=true}"),
+        std::string::npos)
+        << block;
+    EXPECT_NE(block.find("hdrop{r=high_water tgt=6 gen=5 lead=28}"), std::string::npos)
+        << block;
+    // 默认值也必须渲染（不是空块）：gen=0 / rate=normal / hdrop 全 0 + r=none。
+    aqua::diagnostics::ClientDiagnosticsSnapshot defaults { };
+    const auto plain = view.render_playout(defaults);
+    EXPECT_NE(plain.find("apply{gen=0 "), std::string::npos) << plain;
+    EXPECT_NE(plain.find("rate=normal sat=false}"), std::string::npos) << plain;
+    EXPECT_NE(plain.find("hdrop{r=none tgt=0 gen=0 lead=0}"), std::string::npos) << plain;
 }

@@ -22,13 +22,16 @@
 //   clock_、started_、current_slot_*、reanchor_count_、
 //   last_reanchor_reason_、pending_reanchor_
 //   以及给诊断线程读的 published_play_sequence_ / published_epoch_（发布用原子）
+//   / last_drop_target_slots_ / last_drop_target_gen_ / last_drop_lead_slots_（发布用原子）
 //
 // 只读共享：frame_count_ / frame_bytes_ / slot_bytes_ / capacity_slots_ / silence_byte_ /
 //   policy_ 配置（构造后不可变）。跨线程动态量走原子：target_floor_ms_（control 写、
 //   push/audio 读）、pull_interval_ewma_ms_（audio 写、push/audio 读）、
 //   bl_ewma_ms_（stage 写、audio 读）、test_forced_target_slots_（control 写、push strand 读）。
 // 注意 update_target 跑在 push strand（收包线程，非音频线程）：它独占 target_rise_votes_ /
-//   target_fall_votes_ / last_target_eval_ns_ / target_changes_，只读上述原子与不可变配置。
+//   target_fall_votes_ / last_target_eval_ns_ / target_changes_ / target_eval_seq_，
+//   只读上述原子与不可变配置。target_generation_ 由 update_target 与 reset 写
+//   （都是控制面，非音频线程）；last_drop_* 是消费者（音频线程）写、任意线程读的原子。
 //
 // 关键约束：**push() 不得写任何消费者独占状态**，也不得调用 store_->reset()
 // （reset 要求双方静止）。时间线跳变由 pull() 在入口统一处理：先应用挂起的重锚，
@@ -500,6 +503,30 @@ public:
     {
         return target_changes_.load(std::memory_order_relaxed);
     }
+    // ---- target trace（诊断；只观察，不进任何控制决策）----
+    // target_generation：每次**实际** T 变更 +1（u64 帧级 / u16 槽级 rise & fall、
+    // 强制 T 测试钩子生效值变化、reset 重播种到不同值）。语义约定：
+    // "gen 不变 ⇒ T 不变"，诊断/日志用同一张 gen 标签把 eval、变更、快照串起来。
+    // 生命周期 = 控制器对象（reset 不清零、不重置），保证跨会话也可追。
+    [[nodiscard]] std::uint64_t target_generation() const noexcept
+    {
+        return target_generation_.load(std::memory_order_relaxed);
+    }
+    // 最近一次 DropToTarget 的动作现场（消费者写、任意线程读）：
+    // 触发时生效的 T 槽数 / 当时的 target generation / 动作前 lead（槽，向上取整）。
+    // reason 复用 last_drop_reason()；这些字段在 reset 时清零（新会话，不是撤销）。
+    [[nodiscard]] std::uint32_t last_drop_target_slots() const noexcept
+    {
+        return last_drop_target_slots_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t last_drop_target_gen() const noexcept
+    {
+        return last_drop_target_gen_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint32_t last_drop_lead_slots() const noexcept
+    {
+        return last_drop_lead_slots_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] MediaDecoder* decoder() const noexcept { return decoder_; }
     // lead_slots 的窗口分布（任意线程读，读后清零）。用于判断"是否需要 drop 路径"的依据。
     struct LeadStats {
@@ -637,6 +664,13 @@ private:
         return frame_count_ * channels_;
     }
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
+
+    // target trace：一次实际 T 变更的统一出口（push strand / reset 调用）。
+    // 递增 target_generation_，并在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 下打
+    // 一行 TGT_CHG（稳定 key=value）。**不**改 target_changes_（各站点原有语义不动）。
+    void note_target_change(std::uint32_t from_slots, std::uint32_t to_slots,
+        std::uint64_t from_frames, std::uint64_t to_frames, const char* why,
+        std::uint32_t desired, double reserve_ms, std::uint64_t now_ns) noexcept;
 
     std::unique_ptr<net::PacketStore> store_;
     PlayoutPolicy policy_;
@@ -792,6 +826,15 @@ private:
     // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
     std::atomic<std::uint64_t> target_changes_ { 0 };
+    // target trace：实际 T 变更代次（push strand / reset 写，任意线程读）与本次
+    // 会话的真实评估序号（push strand 独占 plain；只进 TGT_EVAL 行，不发布到快照）。
+    // 两者都**不**随 reset 清零：gen 保证"不变⇒T 不变"，eval 让跨会话日志仍可排序。
+    std::atomic<std::uint64_t> target_generation_ { 0 };
+    std::uint64_t target_eval_seq_ = 0;
+    // 最近一次 DropToTarget 的动作现场（消费者写、任意线程读；reset 清零）。
+    std::atomic<std::uint32_t> last_drop_target_slots_ { 0 };
+    std::atomic<std::uint64_t> last_drop_target_gen_ { 0 };
+    std::atomic<std::uint32_t> last_drop_lead_slots_ { 0 };
     // 涨跌确认计数：抖动是突发的（快升）、恢复是渐进的（慢降）。
     std::uint32_t target_rise_votes_ = 0;
     std::uint32_t target_fall_votes_ = 0;

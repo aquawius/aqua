@@ -270,12 +270,31 @@ drift_used     = 收敛档(连续 6 次干净评估) ? 0.0004
 - 5s 评估门与漂移地板降档门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
   把降档票清零并弹回保守档。
 
+**target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
+（帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
+"gen 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`
+门控（**不需要**打开 `AQUA_CLIENT_RT_DEBUG_LOG`，因此不扰动实验）：
+
+- `TGT_EVAL t_ns=… eval=… gen=… tail=… stall=… loss=… arrgap=… block=… floor=…
+  dfloor=… max=… target_ms=… desired=… cur=… reserve_ms=… rise=… fall=…
+  floor_driven=… decision=…`：每次真实 5s 评估一行，`decision` 是
+  `rise/fall_floor/fall_jitter/hold/wait_rise/wait_fall/rise_capped/reserve_hold`。
+- `TGT_CHG t_ns=… gen=… from_slots=… to_slots=… from_frames=… to_frames=… why=…
+  desired=… reserve_ms=…`：每次实际变更一行，`why=rise/fall_floor/fall_jitter/forced`。
+
+`t_ns` 与 estimator 的 `EST_*` 行是同一个单调钟（transport strand 的
+`steady_clock` 纳秒，即 `arrival_ns`/`update_target` 的 `now_ns`），用于把 target
+决策与网络/估算事件按时间对齐；1s 快照对应 `po.apply{gen=…}` / `po.hdrop{…}`，
+字段语义见 [diagnostics.md](diagnostics.md) §2.3/§4。
+
 ### 5.4 开播预填充与动态 T 的区别
 
 开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
 `max(min_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
 目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，诊断里 `tgt` 是当前
-动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
+动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。开播时（发生过跳槽时）的
+`ClientRuntime: playout starts ... init_tgt=<策略初始目标> tgt=<实际动态 T> gen=<T 代次>`
+一行同时给出两者与代次，`gen=0` 表示本次会话尚未发生过实际 T 变更。
 
 ## 6. 播放 RT：pull 的硬动作
 

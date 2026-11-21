@@ -18,6 +18,7 @@
 #include "aqua/audio/playback/playout_controller.h"
 #include "aqua/audio/playback/playback_format_stage.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -68,6 +69,17 @@ public:
     // 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
     [[nodiscard]] double bl_ewma() const noexcept { return actuator_.bl_ewma(); }
     [[nodiscard]] double integral() const noexcept { return actuator_.integral(); }
+    // 最近一拍速率环的控制动作（RateLoopState；passthrough 拍不更新）与
+    // 该拍是否顶到限幅。RT 写、诊断线程 relaxed 近似读（同 last_ratio_ 口径），
+    // 只用于 1s 快照的 TGT_APPLY 组，不反馈进控制。
+    [[nodiscard]] RateLoopState rate_state() const noexcept
+    {
+        return static_cast<RateLoopState>(rate_state_.load(std::memory_order_relaxed));
+    }
+    [[nodiscard]] bool rate_saturated() const noexcept
+    {
+        return rate_saturated_.load(std::memory_order_relaxed);
+    }
     // 最近一次速率路径 pull 实际使用的 dt（ms）。观测/单测用（虚拟钟 dt 断言）；
     // 直通/overflow 回退拍不更新。
     [[nodiscard]] double last_dt_ms() const noexcept { return last_dt_ms_; }
@@ -90,6 +102,9 @@ private:
     std::uint64_t overflows_ = 0;
     std::uint64_t saturated_ = 0;
     double last_ratio_ = 1.0;
+    // 最近一拍速率环动作与该拍饱和标志（RT 写、诊断读 → relaxed 原子）。
+    std::atomic<std::uint8_t> rate_state_ { 0 }; // RateLoopState
+    std::atomic<bool> rate_saturated_ { false };
     // 上一拍是否无内容态。进出该态时重置重采样器/预算/时钟，避免恢复首拍
     // 播出静默前残留的重采样器样本。
     bool was_no_content_ = false;

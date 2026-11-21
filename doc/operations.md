@@ -267,7 +267,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 | 归属 | 证据 | 进一步动作 |
 |---|---|---|
 | **采集侧** | client `conceal_src` 增长；server `audio{cstate,qst}`、`capture{qe,q_ms,resume_gap_fr}` 显示采集事件；server `dsp.bc` 仍可能发 marker | 查采集设备/源断档/loopback quiescence；这是服务端没产生内容，客户端不能恢复；见 §5 |
-| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 Debug 构建 + debug 日志的 `playout target eval`）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/WiFi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
+| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 `TGT_EVAL`，需 `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` + Debug 级别）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/WiFi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
 | **播放侧** | `stream.xrun`/`pb.cb_over`/`pb.catchup` 增长；`arr2spk` 高；`stream.ep`/`out_buf` 异常；`lead` 正常但输出仍断 | 查端点周期、回调耗时、设备独占/共享、系统 SRC；降 T 不能修端点问题 |
 
 `arr2spk` 是“到达 → 出声”，**不含网络段**，也不是采集→出声；系统端点 SRC 的延迟不在账本里。
@@ -299,8 +299,9 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 
 1. `net.rx` 速率与 `dsp.bc` 是否匹配（差一个数量级先查端口/族/过滤）；
 2. `net.jit` 与 `po.gap_p99`：稳态 `jit` 应在亚毫秒到低毫秒；周期性成对到达通常意味着
-   发送端 burst。`tail_p99` / `stall_peak` / `desired` / `reserve` 只在 Debug 构建
-   （RT 宏打开）+ debug 日志的 `playout target eval` 里（`playout_decision` 快照组 CLI 不渲染）；
+   发送端 burst。`tail_p99` / `stall_peak` / `desired` / `reserve` 只在 Debug 构建 +
+   `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` 的 `TGT_EVAL`/`TGT_CHG` 行里（`playout_decision`
+   快照组 CLI 不渲染；这两行是控制面日志，**不需要**打开 RT 日志宏）；
 3. `po.lead/tgt/floor/tmax/bl_ewma/ratio`：T 是否贴地板、是否被顶到上限、速率是否饱和；
 4. `po.late/oow/miss/conceal_*`：越窗与缺失的归属；
 5. `pb/stream`：callback 周期、`stream.xrun`、`pb.catchup`、`pb.cb_over`、端点缓冲。

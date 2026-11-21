@@ -3073,3 +3073,105 @@ TEST(PlayoutControllerTest, ObserveChannelRecordsInputSnapshot)
     c->update_target(in, 20'000'000'000ull);
     expect_recorded(*c, in, 4);
 }
+
+// ---- target trace：target_generation / 硬动作现场（TGT_EVAL / TGT_CHG 的关联键）----
+//
+// 不变量：**gen 不变 ⇒ T 不变**；每次实际变更（rise/fall_floor/fall_jitter/forced/
+// reset 重播种）恰好 +1。日志行本身不可断言（宏 + spdlog），这里钉住其数据源。
+
+// u64 路径：地板驱动快降 → gen=1；同一输入再评估（T 不变）→ gen 仍 1；
+// 随后 floor/block 抬高 desired 的快攻回升 → gen=2。
+TEST(PlayoutControllerTest, TargetGenerationBumpsOnActualRiseAndFall)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 24.0; // 12 槽起步，高于地板 6 槽
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    enable_u64(*c);
+    ASSERT_EQ(c->target_packets(), 12u);
+    ASSERT_EQ(c->target_generation(), 0u) << "构造后的初始 T 不是变更（gen 从 0 起）";
+
+    // 地板 11ms/6 槽，desired 钉地板；12ms gap ≤ 20ms 帽 → 一拍落到 6 槽。
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    ASSERT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_generation(), 1u) << "首次实际 fall 必须 +1";
+
+    // 同一输入（T 不变）：代次不得增长——否则 trace 会把 hold 当成新代次。
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
+    ASSERT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_generation(), 1u) << "T 不变 ⇒ gen 不变";
+
+    // block 40ms → 地板 48ms/24 槽，desired=24 → 快攻回升（单拍 ≤25ms）。
+    c->update_target({ 0.0, 0.0, 0, 40.0 }, 15'000'000'000ull);
+    EXPECT_GT(c->target_packets(), 6u) << "快攻必须真的抬高 T";
+    EXPECT_EQ(c->target_generation(), 2u) << "实际 rise 必须 +1";
+}
+
+// forced-T 测试钩子：钉住值变化才产生新代次；同一钉住值重复调用（钩子每包调用）
+// 不得把 gen 打成流量；放开后回到评估路径的首次变更继续 +1；reset 重播种到
+// 不同 T 也是实际变更（"gen 不变 ⇒ T 不变"在会话边界仍成立）。
+TEST(PlayoutControllerTest, TargetGenerationTracksForcedHookAndReset)
+{
+    auto c = make_drift_controller();
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    ASSERT_EQ(c->target_packets(), 6u);
+    ASSERT_EQ(c->target_generation(), 0u);
+
+    c->set_test_forced_target_slots(20);
+    c->update_target({ 0.0, 0.0, 0, -1.0 }, 1'000'000'000ull);
+    ASSERT_EQ(c->target_packets(), 20u);
+    EXPECT_EQ(c->target_generation(), 1u) << "forced 钉住值实际变化 → +1";
+    // 钩子每包都会被调用：值不变时不能产生新代次（否则 gen 变成包计数）。
+    c->update_target({ 0.0, 0.0, 0, -1.0 }, 2'000'000'000ull);
+    EXPECT_EQ(c->target_generation(), 1u) << "同一 forced 值重复应用不算变更";
+
+    // 放开钩子：首个评估拍从 20 槽向地板回落（20ms 帽未一次到 6 槽）。
+    c->set_test_forced_target_slots(0);
+    c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
+    EXPECT_LT(c->target_packets(), 20u);
+    EXPECT_EQ(c->target_generation(), 2u) << "放开后的首次实际 fall → +1";
+
+    // reset 把 T 重播种回策略初始值（12ms/6 槽），与当前值不同 → 也是实际变更。
+    const auto before_reset = c->target_generation();
+    c->reset();
+    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_generation(), before_reset + 1u)
+        << "reset 重播种到不同 T 必须推进代次（trace 不变量）";
+}
+
+// DropToTarget 硬动作现场：reason 之外还要能读出动作时生效的 T、它的代次、
+// 以及动作**前**的水位（槽），三者与 drive 它的输入对得上。
+TEST(PlayoutControllerTest, DropToTargetRecordsTargetAndPreDropLead)
+{
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_u64_aligned(*c, s, s + 1); // H=1152
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 1'000'000'000ull); // 开播 P=576，消费 96 → P=672
+    ASSERT_EQ(c->playhead_media(), 672u);
+    // 积压内容：seq12..40 → H=3936。第 1 拍高水位 pull 消费 96 帧（P 672→768），
+    // 第 2 拍（空缓冲）在入口看到动作前 lead = 3936−768 = 3168 帧 = 33 槽。
+    for (std::uint64_t s = 12; s <= 40; ++s) {
+        push_u64_aligned(*c, s, 100 + s);
+    }
+    c->note_bl_ewma_ms(68.0);
+    (void)c->pull(out, 1'000'100'000ull); // 高水位第 1 拍（不 drop）
+    ASSERT_EQ(c->drop_events(), 0u);
+    c->note_bl_ewma_ms(68.0);
+    std::vector<std::byte> empty;
+    (void)c->pull(empty, 1'000'200'000ull); // 第 2 拍 → HighWater drop
+
+    ASSERT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HighWater);
+    EXPECT_EQ(c->last_drop_target_slots(), 6u) << "动作时生效的 T = 6 槽";
+    EXPECT_EQ(c->last_drop_target_gen(), c->target_generation())
+        << "硬动作现场必须带当时的 T 代次";
+    EXPECT_EQ(c->last_drop_lead_slots(), 33u)
+        << "lead 是动作前水位（(3936−768)/96=33），不是落点后的 depth";
+}

@@ -24,6 +24,7 @@ using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutReanchorReason;
 using aqua::audio::PlayoutState;
+using aqua::audio::RateLoopState;
 using aqua::audio::SourceClockTracker;
 using aqua::audio::StorePlaybackConfig;
 using aqua::audio::StorePlaybackResult;
@@ -680,4 +681,75 @@ TEST(StorePlaybackStageTest, SaturationPublishesRateSaturatedToController)
     EXPECT_GT(c.rate_saturated(), 0u);
     EXPECT_EQ(c.rate_saturated(), stage.saturated_pulls());
     EXPECT_EQ(stage.scratch_overflows(), 0u);
+}
+
+// TGT_APPLY 观测：stage 必须发布最近一拍的 RateLoopState（Normal/Freeze/Reset 与
+// 控制器 Recover 状态一一映射）和该拍是否顶到限幅。RT 侧只做两次 relaxed 原子
+// store，不产生任何日志（日志只走 1s 快照）。
+TEST(StorePlaybackStageTest, RateStateSnapshotTracksLoopAction)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 2.0; // F=96 @48k → 2ms 槽，T=6 槽=576 帧
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(kCapacity, 96, kFrameBytes, std::byte { 0 },
+        policy, aqua::audio::AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+
+    StorePlaybackConfig config;
+    config.frame_bytes = kFrameBytes;
+    config.channels = 1;
+    config.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
+    config.packet_ms = 2.0;
+    config.sample_rate = 48000;
+    config.rate_control = true;
+    config.actuator = aqua::audio::RateActuatorConfig { };
+    config.max_frames = 512;
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(c, config));
+    EXPECT_EQ(stage.rate_state(), RateLoopState::Normal) << "configure 后默认 Normal";
+    EXPECT_FALSE(stage.rate_saturated());
+
+    const std::vector<std::byte> payload(96 * kFrameBytes, std::byte { 1 });
+    const auto push_u64 = [&](std::uint64_t seq) {
+        EXPECT_EQ(c.push(seq, seq * 96, static_cast<std::uint32_t>(1000u + seq * 96), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload,
+                      1'000'000ull + seq * 2'000'000ull),
+            aqua::net::PacketStorePushResult::Accepted);
+    };
+    std::vector<std::byte> out(96 * kFrameBytes);
+    push_u64(0); // has_u64_media=true，但内容 96 帧 < T=576 → 未开播
+    (void)stage.pull(out, 1'000'000'000ull);
+    EXPECT_EQ(stage.rate_state(), RateLoopState::Freeze)
+        << "no_content（未开播）→ Freeze（不喂假 lead）";
+
+    // 够 T 后开播：本拍读到的仍是上一拍的 Prebuffer → Freeze；下一拍 Content → Normal。
+    for (std::uint64_t s = 1; s <= 10; ++s) {
+        push_u64(s);
+    }
+    (void)stage.pull(out, 1'010'000'000ull);
+    (void)stage.pull(out, 1'020'000'000ull);
+    EXPECT_EQ(stage.rate_state(), RateLoopState::Normal) << "Content → Normal";
+    EXPECT_FALSE(stage.rate_saturated()) << "正常收敛拍不得误报饱和";
+
+    // 高水位判据读的是 stage 每拍喂给 controller 的 bl_ewma（不能手工塞：
+    // stage.pull 会用自己的 actuator 值覆盖）。持续积压 → ewma 向 lead 收敛 →
+    // 连续 2 拍 > T+high_water → DropToTarget；下一拍映射为 Reset。
+    for (std::uint64_t s = 11; s <= 60; ++s) {
+        push_u64(s);
+    }
+    bool dropped = false;
+    std::uint64_t now = 1'030'000'000ull;
+    for (int i = 0; i < 40; ++i) {
+        now += 10'000'000ull;
+        (void)stage.pull(out, now);
+        if (c.state() == PlayoutState::DropToTarget) {
+            dropped = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(dropped) << "持续积压必须触发 DropToTarget（bl_ewma 由 stage 喂入）";
+    (void)stage.pull(out, now + 10'000'000ull); // 本拍读到上一拍的 DropToTarget → Reset
+    EXPECT_EQ(stage.rate_state(), RateLoopState::Reset) << "DropToTarget → Reset";
 }

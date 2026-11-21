@@ -52,6 +52,9 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     last_dt_ms_ = 0.0;
     accum_ = 0.0;
     last_ratio_ = 1.0;
+    rate_state_.store(static_cast<std::uint8_t>(RateLoopState::Normal),
+        std::memory_order_relaxed);
+    rate_saturated_.store(false, std::memory_order_relaxed);
     was_no_content_ = false;
 
     // scratch 余量必须覆盖"最坏情况下的一次需求"：
@@ -138,16 +141,16 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // （七条冻结边界不动，FF 不接 u16——u16 无 exact media）。has_u64_media 是动态标志
     // （首个 u64 push 置位），故每拍判定，不能在 configure 时静态门控。
     double ratio;
+    RateLoopState loop_state = RateLoopState::Normal;
     if (controller_->has_u64_media()) {
         // no_content（lead==0/未开播）冻结 ewma/I，不喂 target（修正 3：避免静默结束
         // 首拍 ewma 是"假 T"导致 PI 反向修正）；否则按 Recover 状态映射控制动作。
-        const RateLoopState ls = no_content
-            ? RateLoopState::Freeze
-            : rate_loop_state_for(controller_->state());
+        loop_state = no_content ? RateLoopState::Freeze
+                                : rate_loop_state_for(controller_->state());
         // 漂移前馈：source_drift() invalid→0；喂之前 clamp ±max_ratio，防一次异常估计顶死 ratio。
         const double drift_ff = std::clamp(controller_->source_drift(),
             -config_.actuator.max_ratio, config_.actuator.max_ratio);
-        ratio = actuator_.update(lead_ms, target_ms, dt_ms, drift_ff, ls);
+        ratio = actuator_.update(lead_ms, target_ms, dt_ms, drift_ff, loop_state);
     }
     else {
         const double effective_lead_ms = no_content ? target_ms : lead_ms;
@@ -157,7 +160,12 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // u16 分支 high_water 不生效，调用无害）。必须在 actuator_.update 之后取本拍值。
     controller_->note_bl_ewma_ms(actuator_.bl_ewma());
     last_ratio_ = ratio;
-    if (std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9) {
+    // 诊断：本拍控制动作与该拍是否顶到限幅（只读快照用，不反馈控制）。
+    rate_state_.store(static_cast<std::uint8_t>(loop_state), std::memory_order_relaxed);
+    const bool saturated_beat
+        = std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9;
+    rate_saturated_.store(saturated_beat, std::memory_order_relaxed);
+    if (saturated_beat) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据
         // saturated_ 是音频线程 plain，push strand 经原子快照读；
         // 仅递增时发布（避免每拍原子写）。observe-only，不进 T。
