@@ -145,9 +145,6 @@ foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
                 ws2_32   # Winsock support
         )
     endif ()
-    if (AQUA_DEBUG)
-        target_compile_definitions(${core_target} PUBLIC AQUA_DEBUG)
-    endif ()
     # 三个调试日志开关对所有 core 目标生效（各 TU 按需取用，未定义的经源文件
     # #ifndef 兜底为 0）。SERVER_RT：server 音频实时链（采集回调/packetizer/
     # paced dispatcher/broadcast）；CLIENT_RT：client 音频实时链（JB pull/decide、

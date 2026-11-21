@@ -84,7 +84,7 @@ Windows 与 Android 使用不同缓存 key，Android 交叉编译还会复用 Wi
 
 | Preset | 生成器 | Triplet | 关键配置 |
 |---|---|---|---|
-| `windows-x64-debug` | Visual Studio 18 2026（x64） | `x64-windows` | Debug；`AQUA_DEBUG=ON`；三个调试日志宏 ON；`AQUA_BUILD_C_API=ON` |
+| `windows-x64-debug` | Visual Studio 18 2026（x64） | `x64-windows` | Debug；三个调试日志宏 ON；`AQUA_BUILD_C_API=ON` |
 | `windows-x64-release` | Visual Studio 18 2026（x64） | `x64-windows` | Release；三个调试日志宏 OFF；`AQUA_BUILD_C_API=ON` |
 | `linux-x64-debug` | Ninja Multi-Config | `x64-linux` | Debug；无音频后端；C API 默认 OFF |
 | `linux-x64-release` | Ninja Multi-Config | `x64-linux` | Release；无音频后端；C API 默认 OFF |
@@ -186,7 +186,6 @@ aqua/
 | `AQUA_BUILD_APPS` | ON | 是否把 `aqua_app` 加入构建（CLI、GUI 与 host 工具都在这个子目录里） |
 | `AQUA_BUILD_GUI` | ON | 桌面 GUI target；需 manifest feature `gui` |
 | `AQUA_BUILD_C_API` | OFF | C API / JNI 共享库；Windows preset 与 Android preset 打开 |
-| `AQUA_DEBUG` | OFF | Debug 附加定义 |
 | `AQUA_SERVER_RT_DEBUG_LOG` | OFF | server 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
 | `AQUA_CLIENT_RT_DEBUG_LOG` | OFF | client 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
 | `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | OFF | 决策层日志；不在音频 RT 线程，但每包路径带锁格式化 |

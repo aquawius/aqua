@@ -58,7 +58,6 @@ option(AQUA_BUILD_CLIENT_CORE "Build the aqua client core library" ON)
 
 # 测试与调试
 option(AQUA_BUILD_TEST "Build tests" ON)
-option(AQUA_DEBUG "Enable debug build definitions" OFF)
 option(AQUA_SERVER_RT_DEBUG_LOG "Enable synchronous realtime-thread diagnostic logging on the server audio path (capture callback, packetizer, paced dispatcher, broadcast; development only, breaks RT contract)" OFF)
 option(AQUA_CLIENT_RT_DEBUG_LOG "Enable synchronous realtime-thread diagnostic logging on the client audio path (JitterBuffer pull/decide, playback callback; development only, breaks RT contract)" OFF)
 option(AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG "Enable control-plane diagnostic logging for the client JB target loop (JitterEstimator / TargetController / ClientRuntime decisions; development only)" OFF)
