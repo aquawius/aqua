@@ -526,7 +526,7 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
 | 控制协议固定值 | `aqua_core/include/aqua/net/control/control_protocol.h` |
 | UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`udp_config.h` |
 | 控制/UDP 默认值 | `control_config.h`、`udp_config.h` |
-| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime.h` |
+| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime_config.h` |
 | 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
 | 估计器/源时钟常量 | `audio/playback/playout/buffer_config.h` |
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
