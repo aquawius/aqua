@@ -688,7 +688,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         return false;
     }
     resolved_capacity_slots_ = resolved_capacity_slots;
-    resolved_min_target_slots_ = resolved_min_target_slots;
     // ---- 连续速率执行器 ----
     // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
     // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
@@ -1420,8 +1419,20 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
         playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
         playout_store_ != nullptr ? playout_store_->target_packets() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));
-    log_info_fmt("event=client.set_playback_device_done status={}",
-        result.has_value() ? "ok" : audio::audio_error_name(result.error()));
+    if (!result.has_value()) {
+        log_warn_fmt("event=client.set_playback_device_failed err={}",
+            audio::audio_error_name(result.error()));
+    } else if (result->outcome == audio::SwitchOutcome::Switched
+        || result->outcome == audio::SwitchOutcome::None) {
+        log_info_fmt("event=client.set_playback_device_done outcome={} duration_ms={}",
+            audio::switch_outcome_name(result->outcome), result->duration_ms);
+    } else {
+        // RolledBack / FellBackToSystem / RetryPending / Fatal：事务没有一次成功，
+        // 用 warn 暴露降级并带上原因，便于现场区分"切成了"与"回滚/重试"。
+        log_warn_fmt("event=client.set_playback_device_done outcome={} duration_ms={} err={}",
+            audio::switch_outcome_name(result->outcome), result->duration_ms,
+            audio::audio_error_name(result->last_error));
+    }
     if (result.has_value()
         && result->outcome != audio::SwitchOutcome::RetryPending) {
         // 切换成功：吸收切换事务期间（以及旧流 stop() 阶段）投递的设备错误

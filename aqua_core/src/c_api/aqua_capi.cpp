@@ -262,8 +262,8 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
     // 0 = PCM concealment 开（默认）；非 0 = 关闭（缺帧静音 v1 行为）。
     cfg.playout_pcm_concealment = config->jb_disable_concealment == 0;
     // 播放窗口自适应微调（与 CLI --playback-min-target-ms 对齐）：
-    // min-target 0 = 默认 3，显式值经 controller 的几何地板托底与容量钳制
-    // 兜住，无需在此校验区间。
+    // min-target 0 = 由毫秒默认 PLAYOUT_DEFAULT_MIN_TARGET_MS 推导；显式值经
+    // controller 的几何地板托底与容量钳制兜住，无需在此校验区间。
     if (config->jb_min_target_slots != 0) {
         cfg.playout_min_target_slots = config->jb_min_target_slots;
     }

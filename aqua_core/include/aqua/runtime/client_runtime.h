@@ -307,7 +307,6 @@ private:
     std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
     // 解析后的几何（毫秒口径 → 槽），随会话固定；诊断与日志都读它。
     std::uint32_t resolved_capacity_slots_ = 0;
-    std::uint32_t resolved_min_target_slots_ = 0;
     mutable diagnostics::LeadTrend lead_trend_;
     // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
     mutable std::chrono::steady_clock::time_point anchor_at_ { };

@@ -727,7 +727,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // window. Shares the clean PREDICATE, NOT drift_floor_clean_votes_. Non-clean
         // resets the votes (reserve held at base) -> sustained 30s clean drives it to 0.
         const auto reserve_evals = std::max(1u, static_cast<std::uint32_t>(
-            std::llround(cfg.target_reserve_decay_ms / 5000.0)));
+            std::llround(cfg.target_reserve_decay_ms / config::PLAYOUT_TARGET_EVAL_PERIOD_MS)));
         if (clean_window) {
             if (target_reserve_clean_votes_ < reserve_evals) {
                 ++target_reserve_clean_votes_;

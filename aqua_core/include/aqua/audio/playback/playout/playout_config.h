@@ -190,6 +190,11 @@ inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 // 投票与 reserve 衰减都以这个周期为拍。
 inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
 
+// 同一周期的毫秒口径（double，供 reserve 票数这类"ms / 评估周期"的除法使用）。
+// 单一来源：由 NS 常量派生，避免两处字面量各自漂移。
+inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
+    = static_cast<double>(PLAYOUT_TARGET_EVAL_PERIOD_NS) / 1'000'000.0;
+
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
 

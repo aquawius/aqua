@@ -62,7 +62,7 @@ int main(int argc, char** argv)
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
-            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} min_target_ms={} min_target_source={} stall_peak_cap_slots={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_pkts={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
+            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} min_target_ms={} min_target_source={} stall_peak_cap_slots={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
                 cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
                 cfg.playout_min_target_ms, prov.min_target ? "cli" : "default",
                 cfg.playout_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",

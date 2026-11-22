@@ -13,9 +13,10 @@
 //   速率（ratio）       = 执行器：把 lead 平滑地拉回 target
 //   跳槽（skip/repeat）  = 兜底：重锚 / 切设备 / 大空洞
 //
-// 控制律：死区内不动（避免在目标附近来回抖），死区外**纯比例**，输出限幅
-// ±max_ratio，斜率限幅（每秒最多改变多少速度）防止在抖动下"抽搐"。
-// 刻意不用积分项：实测 PI 会在 30s 周期上振荡，纯比例 + 斜率限幅更稳。
+// 控制律：3 参（u16 冻结路径）死区内不动、死区外纯比例；5 参（u64 生产路径）
+// 用 PI + 源时钟漂移前馈。两者都输出限幅 ±max_ratio、斜率限幅，防止抖动下"抽搐"。
+// 旧"PI 在 30s 周期振荡"的实测是 Ki≈Kp²（ζ≈0.5）+ 饱和 windup 造成的；当前
+// Ki=Kp²/4（临界阻尼）且条件积分 anti-windup，不再有该问题。
 //
 // 线程契约：只在 pull（消费）线程调用；无分配、无锁、无日志。
 
@@ -65,7 +66,7 @@ struct RateActuatorConfig {
     // BL_ewma 时间常数（ms）：lead=H−P 每包跳 F（锯齿）+ 到达批次噪声，先一阶
     // 低通再进控制律，把锯齿压到 <1ms。50–100ms：远大于包周期（2ms）以压锯齿，远小于
     // 闭环时间常数（2/Kp≈10s）不拖慢响应。**0 = 关闭滤波**（退回原始 lead，u16 冻结用）。
-    // 仅滤波，不改控制律（当前仍纯 P；积分/前馈尚未接入）。
+    // 仅滤波，不改控制律。
     double bl_ewma_tau_ms = 75.0;
     // 积分增益 Ki（ms⁻²，仅 5 参 PI 路径用）。默认 1e-8 = Kp²/4，其中
     // Kp=1/time_constant_ms=2e-4 → 临界阻尼 ζ=1，闭环重根 −Kp/2，环路 TC=2/Kp=10s，
@@ -89,7 +90,8 @@ public:
     // 3 参 = 纯 P + BL_ewma（u16/legacy，冻结边界）；deadband 生效，无积分。
     double update(double lead_ms, double target_ms, double dt_ms) noexcept;
     // 5 参 = PI + 漂移前馈 + BL_ewma + state 门控（u64-only）。
-    // drift_ff = 源时钟漂移前馈（慢变 60s；当前未接入，恒 0，PI 独扛）。
+    // drift_ff = 源时钟漂移前馈（慢变 60s；playout_store_stage 从 controller 的
+    // source_drift() 喂入），PI 只修残差。
     // PI 用全误差 e=bl_ewma−T（无 deadband），Kp=1/tc，I+=Ki·e·dt（条件积分 anti-windup，
     // |I|≤max_ratio）；ratio=1+clamp(drift_ff+Kp·e+I,±max_ratio)，slew 沿用。
     double update(double lead_ms, double target_ms, double dt_ms, double drift_ff,

@@ -166,10 +166,11 @@ typedef struct {
     // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
-    // JB 自适应微调（末尾追加，与 CLI --playback-min-target-ms 对齐；
+    // 播放窗口自适应微调（末尾追加，与 CLI --playback-min-target-ms 对齐；
     // 仅 jb_fixed_target=0 自适应开时生效）：
-    // target 硬下限（slot 数）。0 = 默认 3。有效下限 = max(本值, 几何地板+1)：
-    // 只能抬高最低延迟（几何地板无条件托底）；高于 capacity 时被钳到容量。
+    // target 起步抬升项（slot 数）。0 = 由毫秒默认 PLAYOUT_DEFAULT_MIN_TARGET_MS 推导；
+    // 只抬高**起步** target，运行期地板由几何/漂移地板合成，不是持续硬下限。
+    // 显式值经几何地板托底；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
     // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --playback-stall-peak-cap /
     // --playback-stall-decay / --playback-stall-threshold 对齐；

@@ -4,8 +4,8 @@
 // 报：decode_p99_us / decode_max_us / plc_slots / plc_fail_slots / dry（und）/ age p50，
 // 并做 PLC 无咔哒检查（PLC 拍内相邻样本最大跳变 vs 正常拍的包络）。
 //
-// 判据（先写死）：
-//   1. decode_max_us < 一槽预算的 50%（F=480 → 10 ms 槽，取 5 ms）；
+// 判据：
+//   1. decode_p99_us < 1000（只断言 p99，对调度抢占稳健；decode_max 只打印）；
 //   2. PLC 期间的最大相邻样本跳变 ≤ 正常段的 2 倍 + 余量。
 
 #include "aqua/audio/codec/media_codec.h"

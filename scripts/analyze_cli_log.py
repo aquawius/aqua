@@ -93,8 +93,36 @@ SECTIONS = [
 
 
 def parse_block(text, name):
-    m = re.search(re.escape(name) + r"\{([^}]*)\}", text)
-    return dict(KV.findall(m.group(1))) if m else None
+    """取 `name{...}` 的**顶层**键值对，花括号配平。
+
+    块内允许嵌套组（po 的 source_clock{} / apply{} / hdrop{}）。旧实现用
+    `name\\{([^}]*)\\}` 会在第一个 `}` 处截断，漏掉组后的顶层键；这里做一次
+    深度扫描：嵌套组整段跳过（组内键与外层键同名，混读会串值），只保留
+    depth==1 的片段。
+    """
+    marker = name + "{"
+    start = text.find(marker)
+    if start < 0:
+        return None
+    segments = []
+    depth = 1
+    seg_start = start + len(marker)
+    i = seg_start
+    while i < len(text):
+        ch = text[i]
+        if ch == "{":
+            if depth == 1:
+                segments.append(text[seg_start:i])
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                segments.append(text[seg_start:i])
+                return dict(KV.findall(" ".join(segments)))
+            if depth == 1:
+                seg_start = i + 1
+        i += 1
+    return None
 
 
 def num(v):

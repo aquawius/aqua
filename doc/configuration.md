@@ -491,24 +491,21 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
 5. **扁平 JNI 字段数注释过期**：`aqua_jni.cpp` 顶部仍写 `LongArray(157)` /
    `fromArray` 校验 166，而当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
    （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
-6. **C API `jb_min_target_slots` 注释**：注释写“0 = 默认 3”；实际默认来自
-   `PLAYOUT_DEFAULT_MIN_TARGET_MS = 11ms`（2ms 槽下 6 槽）。以毫秒默认值链为准。
-7. **`--playback-min-target-ms` 的 help 文案**：help 仍写 “hard lower bound”，实际只
-   抬高**起步** target；运行期地板由几何/漂移地板合成。以行为为准。
-8. **`DEFAULT_BIND_IP` 未使用**：`runtime_config.h` 仍保留
-   `DEFAULT_BIND_IP = "0.0.0.0"` 并带 gRPC 时代注释；当前 server 绑定走
+6. **（已修正）C API `jb_min_target_slots` 注释**：原写“0 = 默认 3”；已改为
+   “0 = 由 `PLAYOUT_DEFAULT_MIN_TARGET_MS` 推导”，ABI 不变。
+7. **（已修正）`--playback-min-target-ms` 的 help 文案**：已改为“只抬高起步 target、
+   不是持续硬下限”，与行为一致。
+8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
    `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--ipv4/--ipv6`。
-9. **`StreamProfile::is_valid` 的单 datagram 注释**：注释写 PCM 单元“必须装得进一个
-   UDP datagram”，代码实际判 `UDP_AUDIO_MAX_FRAME_BYTES = 8192`（允许分片）。
-   单 datagram 预算由分片器负责，不是流合法性的判据。
-10. **速率执行器头注释**：文件开头仍写“纯比例、刻意不用积分项”，但当前 u64 路径
-    使用 5 参 PI（`ki_per_ms2`）+ 漂移前馈；纯 P 只保留给 u16 冻结路径。
+9. **（已修正）`StreamProfile::is_valid` 的注释**：已改为“帧上限（允许分片），
+   单 datagram 预算由分片器负责”。
+10. **（已修正）速率执行器头注释**：已改为 u64 路径使用 5 参 PI（`ki_per_ms2`）+
+    漂移前馈，纯 P 只保留给 u16 冻结路径。
 11. **`event=cli.playback_options` 的来源后缀**：`prov.capacity` / `prov.min_target`
     没有赋值点（跟踪它们的是已删除的历史名 `--jb-capacity` / `--jb-min-target`），
     所以显式传毫秒参数也打印 `default`。以数值为准。
-12. **reserve 衰减除数**：`target_reserve_decay_ms / 5000.0` 里的 5000ms 是字面量，
-    没有引用 `PLAYOUT_TARGET_EVAL_PERIOD_NS`；当前两者都是 5s，不是行为冲突，
-    但改评估周期时必须同步这里。
+12. **（已修正）reserve 衰减除数**：现在引用 `PLAYOUT_TARGET_EVAL_PERIOD_MS`
+    （由 NS 常量派生），不再有 5000.0 字面量。
 13. **旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
     `aqua_client_jitter_control_stats_t` 的多数字段（`desired_slots`、水位带、
     episode、`push_*` 等）没有数据源，恒 0；它们只为 ABI/Kotlin 旧解码保留。

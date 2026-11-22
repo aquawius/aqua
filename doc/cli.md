@@ -269,7 +269,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。必须与服务端打包时长一致（否则需要 per-client 重打包）。 |
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
 | `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
-| `--playback-min-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，运行期地板由几何/漂移地板合成；help 文案仍写“hard lower bound”，以行为为准（见 §8）。 |
+| `--playback-min-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，运行期地板由几何/漂移地板合成；help 文案已按此改写。 |
 | `--playback-stall-peak-cap <slots>` | stall 峰值项上限（槽口径）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认。仅自适应 target 开时生效。 |
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
 | `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
@@ -351,8 +351,8 @@ Degraded / 采集链耗尽。
 ## 8. 已知偏差与文档口径
 
 1. **server 终态退出码 0**：§6.1；待修，不在本文件“规范化”成 1。
-2. **`--playback-min-target-ms` help 文案**：仍写 “hard lower bound”，实际只抬高起步 target；
-   运行期地板由几何地板与漂移地板合成。以行为为准（[configuration.md](configuration.md) §10.7）。
+2. **（已修正）`--playback-min-target-ms` help 文案**：已改为“只抬高起步 target、
+   不是持续硬下限”，与行为一致（[configuration.md](configuration.md) §10.7）。
 3. **`event=cli.playback_options` 来源后缀**：capacity/min_target 恒为 `default`
    （[configuration.md](configuration.md) §10.11）。
 4. **旧参数残留**：`validate_family_advertise_address` 未被调用；不要在文档/脚本里恢复

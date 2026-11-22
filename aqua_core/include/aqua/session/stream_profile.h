@@ -36,7 +36,8 @@ struct StreamProfile {
         }
         switch (codec) {
         case audio::MediaCodecKind::Pcm: {
-            // PCM：一个媒体单元的字节数必须装得进一个 UDP datagram。
+            // PCM：一个媒体单元的字节数必须落在**帧上限**内（可以跨多个 datagram，
+            // 单 datagram 预算由分片器按 UDP_AUDIO_PAYLOAD_BYTES 负责）。
             const auto bytes = format.bytes_for_frames(frame_count);
             // 一帧可以跨多个 datagram（分片），所以这里判的是**帧上限**而不是 MTU 预算；
             // 单包不超预算是分片器的职责（它按 UDP_AUDIO_PAYLOAD_BYTES 切片）。

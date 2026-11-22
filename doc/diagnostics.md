@@ -556,7 +556,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.created` / `event=client.state` / `event=client.started` / `event=client.stopped` | Debug / Info | 生命周期：`from`/`to`、`session`/`codec`/`frames`/`capacity_slots` |
 | `event=client.start_failed` / `event=client.playback_setup_failed` / `event=client.control_connect_failed` / `event=client.stream_rejected` | Error | 启动失败的第一现场；共同键 `reason=`，异常文本在 `err="..."` |
 | `event=client.playback_event` / `event=client.device_error` / `event=client.recovery_start` / `event=client.resync` / `event=client.route_rejected` / `event=client.degraded` | Info / Warn | 运行期播放事件、设备错误、恢复/resync、路由拒绝、降级（`reason=` 区分 udp_path_dead/heartbeat_ack_missing/control_plane_dead） |
-| `event=client.set_playback_device` / `event=client.set_playback_device_done` | Info | 显式设备切换的请求现场（`device_target`/`lead_slots`/`target_slots`）与结果（`status=`） |
+| `event=client.set_playback_device` / `_done` / `_failed` | Info / Warn | 显式设备切换的请求现场（`device_target`/`lead_slots`/`target_slots`）与结果（`outcome=`/`duration_ms=`/`err=`；非一次成功的结果降为 Warn） |
 | `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
 | `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
 | `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
@@ -645,7 +645,8 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | domain | 主要 action | 主要键 / 说明 |
 |---|---|---|
-| `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, degraded, resync, disconnect | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`；runtime 与 CLI 的边界事实 |
+| `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, degraded, resync, disconnect, set_playback_device(_done/_failed) | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`；runtime 与 CLI 的边界事实 |
+| `cli.` | logging, config, playback_options, trace_filtered, session_ready, diag_tick, control_poll_*(_slow/_terminal), shutdown*, start_failed, fatal, network_degraded, playback_fatal, stopped | CLI 入口自己的事实；`file`/`flag`/`signal`/`reason`/`err` |
 | `server.` | created, state, config, started, udp_ready, capture_*, dispatch_*, stream_ready, udp_health, degraded, stop* | `bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`served`/`family`/`silent_ticks` |
 | `udp.` | created, bind(_failed), bind_outcome, send_*, recv_*, heartbeat*, session_established, association_established, datagram, malformed_dropped, audio_ignored, broadcast* | `local`/`peer`/`sender`/`bytes`/`queue_depth`/`consecutive`/`threshold` |
 | `control.` | listening, connected, accept(_failed), connect_rejected, session_created, session_ready, keepalive_*, config_rejected, handshake_failed, disconnect_*, io_stopped | `peer`/`address`/`session`/`family`/`reason`/`detail`/`server_can`/`misses` |

@@ -39,8 +39,8 @@ struct ClientRuntimeConfig {
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
-    // target 硬下限（毫秒）。有效下限 = max(本值, 几何地板 × 包时长)：
-    // 几何地板无条件托底，本旋钮只用于**抬高**最低延迟。
+    // 起步 target 的抬升项（毫秒），只影响开播那一刻：起步 = max(本值, 几何地板 + 1)。
+    // 运行期下限由几何地板与漂移地板合成，本旋钮不参与；它不是持续硬下限。
     double playout_min_target_ms = config::PLAYOUT_DEFAULT_MIN_TARGET_MS;
     // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
