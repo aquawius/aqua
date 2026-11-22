@@ -22,7 +22,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
 #include "aqua/audio/playback/playout/rate_actuator.h"
-#include "aqua/audio/format/stream_resampler.h"
+#include "aqua/audio/playback/playout/stream_resampler.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_config.h"

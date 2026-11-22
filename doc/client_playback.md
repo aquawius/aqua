@@ -621,7 +621,7 @@ Stopping
 | 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
 | 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
 | 速率执行器（PI/P/EWMA） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
-| 流式分数重采样 | `aqua_core/include/aqua/audio/format/stream_resampler.h`、`aqua_core/src/audio/format/stream_resampler.cpp` |
+| 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
 | store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
 | Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |

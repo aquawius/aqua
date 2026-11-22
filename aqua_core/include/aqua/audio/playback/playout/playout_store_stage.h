@@ -14,7 +14,7 @@
 #pragma once
 
 #include "aqua/audio/playback/playout/rate_actuator.h"
-#include "aqua/audio/format/stream_resampler.h"
+#include "aqua/audio/playback/playout/stream_resampler.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playback_format_stage.h"
 

@@ -48,10 +48,7 @@ add_executable(aqua_playout_tests
         playout/jitter_estimator_test.cpp
         playout/rate_actuator_test.cpp
         playout/rate_loop_sim_test.cpp
-        # 目录归 format/（被测头是 include/aqua/audio/format/stream_resampler.h），但目标留在本
-        # exe：StreamResampler 的实现在 aqua_client_core，而 aqua_audio_tests 只链 aqua_core_base，
-        # 移过去会是未定义符号。目录按源模块镜像，目标归属不动。
-        format/stream_resampler_test.cpp
+        playout/stream_resampler_test.cpp
         playout/playout_sim_harness_test.cpp
         playout/playout_sim_baseline_test.cpp
         playout/playout_sim_acceptance_test.cpp

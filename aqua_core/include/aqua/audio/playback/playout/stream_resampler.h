@@ -1,7 +1,11 @@
-#ifndef AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H
-#define AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_STREAM_RESAMPLER_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_STREAM_RESAMPLER_H
 
 // StreamResampler：流式分数重采样器（Catmull-Rom 三次插值），供 RateActuator 使用。
+//
+// 为什么在 playout/ 而不在 audio/format/：它做的是**变速**（±0.5% 播放速率修正，
+// 输出采样率不变），和 SampleRateConverter 做的**换率**（SpeexDSP，44.1k↔48k）是两件
+// 事；后者在采集侧与两端共用，前者只有播放速率链用。名字相近但归属与消费者都不同。
 //
 // 为什么是三次插值而不是 WSOLA / 相位声码器：修正量本来就在 ±0.5% 量级，听感上等价于
 // 一个缓慢移动的分数延迟；三次插值在 ±1% 内足以保持 ~-60dB 的带内失真，CPU 是每输出
@@ -86,4 +90,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_FORMAT_STREAM_RESAMPLER_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_STREAM_RESAMPLER_H
