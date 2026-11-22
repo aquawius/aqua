@@ -2,7 +2,7 @@
 
 #include "app_style.h"
 #include "app_settings.h"
-#include "jb_presets.h"
+#include "playout_presets.h"
 #include "log_buffer.h"
 #include "ui_layout.h"
 #include "ui_state.h"
@@ -242,7 +242,7 @@ void draw_connection_tab(UiState& s)
     const char* const values[3] = {
         endpoint,
         s.client_name,
-        s.custom_config ? "自定义预设参数" : jb_preset_label(s.preset_index),
+        s.custom_config ? "自定义预设参数" : playout_preset_label(s.preset_index),
     };
     for (int i = 0; i < 3; ++i) {
         ImGui::TextDisabled("%s", keys[i]);
@@ -254,16 +254,16 @@ void draw_connection_tab(UiState& s)
 // ---- 设置 → 高级 ----
 // 抖动缓冲的 6 个参数：勾「自定义预设参数」后逐项可调（与 Android 的 AdvancedScreen
 // 同一语义：滑条拖到 0 = 取 core 默认）；不勾时跟随主界面的网络预设档位，这里
-// 只读展示档位解析出的值。范围 / 单位 / 默认值一律取自 jb_param_specs()——
+// 只读展示档位解析出的值。范围 / 单位 / 默认值一律取自 playout_param_specs()——
 // 与主界面预设滑条的 tooltip 同一数据源，不会两处讲两套口径。
 void draw_advanced_tab(UiState& s)
 {
-    const JbParamSpec (&specs)[kJbParamCount] = jb_param_specs();
+    const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
     const ImGuiStyle& st = ImGui::GetStyle();
 
     ImGui::SeparatorText("抖动缓冲高级参数");
 
-    // JB 是连接属性：建连那一刻固定，连接中改了不生效——与主界面连接卡片
+    // 播放窗口是连接属性：建连那一刻固定，连接中改了不生效——与主界面连接卡片
     // 同一口径（连接中 / 已连接锁住；演示模式不锁，那里没有真实会话）。
     const bool locked = !s.demo
         && (s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting
@@ -273,7 +273,7 @@ void draw_advanced_tab(UiState& s)
     }
     bool custom = s.custom_config;
     if (ImGui::Checkbox("自定义预设参数", &custom)) {
-        set_custom_config(s, custom); // 开启那刻把当前档位的值抄进 jb_custom 当起点
+        set_custom_config(s, custom); // 开启那刻把当前档位的值抄进 playout_custom 当起点
     }
     if (locked) {
         ImGui::EndDisabled();
@@ -289,26 +289,26 @@ void draw_advanced_tab(UiState& s)
         ImGui::BeginDisabled();
     }
     if (ImGui::Button("重置为档位值")) {
-        s.jb_custom = jb_resolve(s.preset_index);
+        s.playout_custom = playout_resolve(s.preset_index);
     }
     if (!s.custom_config) {
         ImGui::EndDisabled();
     }
 
-    // 滑条要显示的当前值：自定义 = jb_custom 的原始值（0 = core 默认）；
+    // 滑条要显示的当前值：自定义 = playout_custom 的原始值（0 = core 默认）；
     // 跟随预设 = 档位解析值（非 0），explicit_set 标出哪些是档位没设的。
-    JbParamRow rows[kJbParamCount];
+    PlayoutParamRow rows[kPlayoutParamCount];
     if (s.custom_config) {
-        for (int i = 0; i < kJbParamCount; ++i) {
-            const double raw = jb_param_get(s.jb_custom, i);
-            rows[i] = JbParamRow { specs[i].name, specs[i].unit, specs[i].desc,
+        for (int i = 0; i < kPlayoutParamCount; ++i) {
+            const double raw = playout_param_get(s.playout_custom, i);
+            rows[i] = PlayoutParamRow { specs[i].name, specs[i].unit, specs[i].desc,
                 raw, raw != 0.0 };
         }
         ImGui::TextDisabled("逐项微调中：滑条拖到 0 = 取 core 默认 · 改动于下次连接生效。");
     } else {
-        jb_param_rows(s.preset_index, rows);
+        playout_param_rows(s.preset_index, rows);
         ImGui::TextDisabled("跟随主界面网络预设「%s」：以下为只读展示，勾选「自定义配置」后可逐项微调。",
-            jb_preset_label(s.preset_index));
+            playout_preset_label(s.preset_index));
     }
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
@@ -319,7 +319,7 @@ void draw_advanced_tab(UiState& s)
     // 依赖 imgui 在后续帧量内容宽度，头几帧会被压成一两个字宽（截图实测整列只剩
     // 「缓」「最」「断」几个字 + 滑条塌成一条缝）。直接给定值，第一帧就是对的。
     float name_w = 0.0f;
-    for (const JbParamSpec& spec : specs) {
+    for (const PlayoutParamSpec& spec : specs) {
         name_w = std::max(name_w, ImGui::CalcTextSize(spec.name).x);
     }
     name_w += st.CellPadding.x;
@@ -329,13 +329,13 @@ void draw_advanced_tab(UiState& s)
     if (!editable) {
         ImGui::BeginDisabled();
     }
-    if (ImGui::BeginTable("##jb_params", 2,
+    if (ImGui::BeginTable("##playout_params", 2,
             ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
         ImGui::TableSetupColumn("param", ImGuiTableColumnFlags_WidthFixed, name_w);
         ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        for (int i = 0; i < kJbParamCount; ++i) {
-            const JbParamSpec& spec = specs[i];
-            const JbParamRow& row = rows[i];
+        for (int i = 0; i < kPlayoutParamCount; ++i) {
+            const PlayoutParamSpec& spec = specs[i];
+            const PlayoutParamRow& row = rows[i];
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -362,18 +362,18 @@ void draw_advanced_tab(UiState& s)
             ImGui::PushID(i);
             if (spec.integer) {
                 int v = static_cast<int>(std::llround(row.value));
-                if (ImGui::SliderInt("##jb", &v, static_cast<int>(spec.min),
+                if (ImGui::SliderInt("##playout", &v, static_cast<int>(spec.min),
                         static_cast<int>(spec.max), fmt)) {
                     if (editable) {
-                        jb_param_set(s.jb_custom, i, static_cast<double>(v));
+                        playout_param_set(s.playout_custom, i, static_cast<double>(v));
                     }
                 }
             } else {
                 double v = row.value;
-                if (ImGui::SliderScalar("##jb", ImGuiDataType_Double, &v,
+                if (ImGui::SliderScalar("##playout", ImGuiDataType_Double, &v,
                         &spec.min, &spec.max, fmt)) {
                     if (editable) {
-                        jb_param_set(s.jb_custom, i, v);
+                        playout_param_set(s.playout_custom, i, v);
                     }
                 }
             }
@@ -407,27 +407,27 @@ void draw_advanced_tab(UiState& s)
 
     // 4 个开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
     // （播放窗口 / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
-    ImGui::Checkbox("自适应缓冲目标", &s.jb_adaptive_target);
+    ImGui::Checkbox("自适应缓冲目标", &s.playout_adaptive_target);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 播放策略按到达抖动动态调 target（默认）。\n"
                           "关 = 固定 4 槽起步且不跟随抖动（CLI 的 --jb-fixed-target），\n"
                           "用来做\"自适应到底有没有用\"的 A/B 对照。");
     }
 
-    ImGui::Checkbox("PCM 掩盖", &s.jb_concealment);
+    ImGui::Checkbox("PCM 掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 缺帧时重复上一个有效包 + 短淡出，超过连续上限转静音（默认）。\n"
                           "关 = 缺帧直接静音（CLI 的 --jb-no-conceal，v1 行为）。");
     }
 
-    ImGui::Checkbox("拼接淡入淡出", &s.jb_splice);
+    ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = DROP 着陆 / FILL 重播 / 掩盖进出都做 1.33ms 交叉淡入淡出，\n"
                           "只改输出样本、不动时间轴与控制（默认）。\n"
                           "关 = 整包硬拼接（CLI 的 --jb-no-splice），可 A/B 听感差别。");
     }
 
-    ImGui::Checkbox("逐包 trace 日志（开发者）", &s.jb_packet_trace);
+    ImGui::Checkbox("逐包 trace 日志（开发者）", &s.playout_packet_trace);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("每收到一个音频包打一行 JBT（到达 / 观测 / 决策），默认关。\n"
                           "约 274 行/秒（48k/175 帧）≈ 1.5MB/分钟。\n"
@@ -479,7 +479,7 @@ void draw_settings_window(UiState& s)
     // 按窄宽换行把高度炸开、底边溢出视口（曾致"东西显示在外面"）。
     const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
     const float max_h = std::max(320.0f, work.y - 40.0f);
-    // 默认 700：高级 tab 现在是"6 个 JB 滑条 + 播放与容错 6 项"两节，统计 tab 是
+    // 默认 700：高级 tab 现在是"6 个播放滑条 + 播放与容错 6 项"两节，统计 tab 是
     // 九节全量明细，640 高装不下（最后一两项被折在滚动区外，截图实测）。700 仍留
     // 出菜单栏与状态栏的余量；屏幕更小时由 max_h 夹住，用户也能拖动改大小。
     // 宽度 620 → 560、高度 700 → 660（用户 2026-10-19："框可以稍小一点，在正中间

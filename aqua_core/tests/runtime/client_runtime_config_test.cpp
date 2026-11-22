@@ -22,7 +22,7 @@ TEST(ClientRuntimeConfigTest, RejectsOversizedJitterBuffer)
 {
     asio::io_context io;
     auto cfg = make_valid_config();
-    cfg.jb_capacity_slots = aqua::config::PLAYOUT_MAX_CAPACITY_SLOTS + 1;
+    cfg.playout_capacity_slots = aqua::config::PLAYOUT_MAX_CAPACITY_SLOTS + 1;
 
     aqua::runtime::ClientRuntime runtime(io, cfg);
     EXPECT_FALSE(runtime.start());

@@ -279,7 +279,7 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
-"gen 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`
+"gen 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
 门控（**不需要**打开 `AQUA_CLIENT_RT_DEBUG_LOG`，因此不扰动实验）：
 
 - `TGT_EVAL t_ns=… eval=… gen=… tail=… stall=… loss=… arrgap=… block=… floor=…

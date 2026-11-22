@@ -188,7 +188,7 @@ aqua/
 | `AQUA_BUILD_C_API` | OFF | C API / JNI 共享库；Windows preset 与 Android preset 打开 |
 | `AQUA_SERVER_RT_DEBUG_LOG` | OFF | server 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
 | `AQUA_CLIENT_RT_DEBUG_LOG` | OFF | client 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
-| `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | OFF | 决策层日志；不在音频 RT 线程，但每包路径带锁格式化 |
+| `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | OFF | 决策层日志；不在音频 RT 线程，但每包路径带锁格式化 |
 
 平台后端按条件编入：WASAPI 仅 Windows，AAudio 仅 Android。Linux/macOS 可以 configure/build，
 但 `create_capture()` / `create_playback()` 返回 `nullptr`：设备列表为空，无法建立可播放会话。

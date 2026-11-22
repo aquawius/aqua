@@ -6,7 +6,7 @@
 // 它们在各自 .cpp 的 *PanelState 结构里，丢重置即可，见 ui_panels.h 说明。
 
 #include "app_style.h"
-#include "jb_presets.h"
+#include "playout_presets.h"
 #include "ui_prefs.h"
 
 #include <aqua/diagnostics/client_diagnostics_snapshot.h>
@@ -181,17 +181,17 @@ struct UiState {
     char client_name[129] = "aqua-client";
     int device_index = 0;          // 播放设备下标；0 = 系统默认（跟随）
     bool pin_device = false;       // true = 钉住所选设备；false = 跟随系统默认
-    int preset_index = 2;          // 网络预设下标（见 jb_presets.cpp 预设表；2 = Wi-Fi）
-    bool custom_config = false;    // 自定义配置：jb_custom 优先生效，预设滑条置灰
-    JbParams jb_custom;            // 自定义 JB 原始值（0 = core 默认，与 Android 滑条同语义）
+    int preset_index = 2;          // 网络预设下标（见 playout_presets.cpp 预设表；2 = Wi-Fi）
+    bool custom_config = false;    // 自定义配置：playout_custom 优先生效，预设滑条置灰
+    PlayoutParams playout_custom;  // 自定义播放参数原始值（0 = core 默认，与 Android 滑条同语义）
     // ---- 其余连接属性（设置 → 高级；CLI 早有对应开关，GUI 之前没暴露）----
-    // 全部在建连那一刻固化，运行期不可切——与上面 6 个 JB 参数同一套锁定规则。
+    // 全部在建连那一刻固化，运行期不可切——与上面 6 个播放参数同一套锁定规则。
     // 注：不暴露 playback.low_latency——它只有 AAudio（Android）后端读取，桌面
     // 后端忽略，放个开关在桌面上等于假开关。桌面端真正管延迟的是「回放缓冲」。
-    bool jb_adaptive_target = true;  // 自适应 target（关 = 固定 0.60N/0.50N，--jb-fixed-target）
-    bool jb_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--jb-no-conceal）
-    bool jb_splice = true;           // 拼接 crossfade（关 = 硬拼接，--jb-no-splice）
-    bool jb_packet_trace = false;    // 逐包 trace 日志（--jb-trace；需日志级别 Trace）
+    bool playout_adaptive_target = true;  // 自适应 target（关 = 固定 0.60N/0.50N，--jb-fixed-target）
+    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--jb-no-conceal）
+    bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--jb-no-splice）
+    bool playout_packet_trace = false;    // 逐包 trace 日志（--jb-trace；需日志级别 Trace）
     int playback_buffer_frames = 0;  // 回放设备 I/O 粒度（帧；0 = 设备允许的最小周期）
     bool auto_reconnect = true;    // 断线自动重连（设置 → 连接；会话层读取）
     int reconnect_delay_s = 3;     // 自动重连间隔秒数（1–10；会话层读取）
@@ -227,12 +227,12 @@ struct UiState {
 };
 
 // 开 / 关「自定义配置」的唯一入口（连接卡片的勾选框与设置→高级都走它）。
-// 开启那一刻把当前预设档位解析出的值抄进 jb_custom——起点 = 用户刚看过的
+// 开启那一刻把当前预设档位解析出的值抄进 playout_custom——起点 = 用户刚看过的
 // 档位，而不是一组毫不相干的 core 默认；关闭不回写预设（档位没被动过）。
 inline void set_custom_config(UiState& s, bool on)
 {
     if (on && !s.custom_config) {
-        s.jb_custom = jb_resolve(s.preset_index);
+        s.playout_custom = playout_resolve(s.preset_index);
     }
     s.custom_config = on;
 }

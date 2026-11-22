@@ -16,7 +16,7 @@
 // 日志：core 的 spdlog 输出由 log_sink 转发进运行日志面板，本类只补充少量
 // 用户视角的状态行（"正在连接 1.2.3.4:50051" 等）。
 
-#include "jb_presets.h"
+#include "playout_presets.h"
 #include "ui_state.h"
 
 #include <aqua/audio/devices/audio_device.h>
@@ -53,13 +53,13 @@ struct SessionConfig {
     aqua::audio::AudioDeviceId device_id; // 空 = 跟随系统默认
     bool auto_reconnect = false;
     int reconnect_delay_s = 3; // 断线后等待多少秒再重建（设置 → 连接，1–10 秒）
-    JbParams jb; // 已按预设解析好的 6 个参数
+    PlayoutParams playout; // 已按预设解析好的 6 个参数
     // ---- 其余连接属性（设置 → 高级；与 CLI 同名开关一一对应）----
     // 不含 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略（见 ui_state.h）。
-    bool jb_adaptive_target = true;   // 关 = 固定 target（--jb-fixed-target）
-    bool jb_concealment = true;       // 关 = 缺帧直接静音（--jb-no-conceal）
-    bool jb_splice = true;            // 关 = 整包硬拼接（--jb-no-splice）
-    bool jb_packet_trace = false;     // 逐包 trace 日志（--jb-trace）
+    bool playout_adaptive_target = true;   // 关 = 固定 target（--jb-fixed-target）
+    bool playout_concealment = true;       // 关 = 缺帧直接静音（--jb-no-conceal）
+    bool playout_splice = true;            // 关 = 整包硬拼接（--jb-no-splice）
+    bool playout_packet_trace = false;     // 逐包 trace 日志（--jb-trace）
     int playback_buffer_frames = 0;   // 回放设备 I/O 粒度（0 = 设备最小周期）
 };
 

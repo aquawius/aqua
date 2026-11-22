@@ -27,42 +27,42 @@ struct ClientRuntimeConfig {
     // 容量/硬下限的**权威单位是毫秒**：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
     // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
-    double jb_capacity_ms = config::PLAYOUT_DEFAULT_CAPACITY_MS;
-    std::uint32_t jb_capacity_slots = 0;
+    double playout_capacity_ms = config::PLAYOUT_DEFAULT_CAPACITY_MS;
+    std::uint32_t playout_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
     // 自适应 target（默认开）：开 = 起步取 max(min_target, 几何地板 + 1)，
     // 之后按尾部/stall 观测慢调（5s 一次评估）；关 = 固定 4 槽起步且不跟随抖动。
     // 连接属性（播放窗口构造时确定），运行期不可切换。
-    bool jb_adaptive_target = true;
-    // ---- 现场调优旋钮（仅 jb_adaptive_target 开时生效）----
+    bool playout_adaptive_target = true;
+    // ---- 现场调优旋钮（仅 playout_adaptive_target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
     // target 硬下限（毫秒）。有效下限 = max(本值, 几何地板 × 包时长)：
     // 几何地板无条件托底，本旋钮只用于**抬高**最低延迟。
-    double jb_min_target_ms = config::PLAYOUT_DEFAULT_MIN_TARGET_MS;
+    double playout_min_target_ms = config::PLAYOUT_DEFAULT_MIN_TARGET_MS;
     // ±1% 连续速率执行器（默认开；--jb-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
-    bool jb_rate_control = true;
-    audio::RateActuatorConfig jb_rate_actuator { };
-    std::uint32_t jb_min_target_slots = 0;
+    bool playout_rate_control = true;
+    audio::RateActuatorConfig playout_rate_actuator { };
+    std::uint32_t playout_min_target_slots = 0;
     // stall 峰值项的上限 = `--jb-stall-peak-cap`。stall 是"已经发生的恢复风险
     // 信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target 推多高。
     // 单位是**槽**（C API/GUI 的口径）；>0 = 槽覆盖（× 包时长换算成 ms），
     // **0 = 关闭 stall 峰值项**，<0 = 用策略默认 44ms（= 旧 12 槽 @3.65ms 的物理值）。
-    double jb_stall_peak_cap_slots = -1.0;
+    double playout_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--jb-stall-decay`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
     // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
-    double jb_stall_peak_decay_ms_per_sec = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
+    double estimator_stall_peak_decay_ms_per_sec = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
     // stall 门阈值（包周期倍数）= `--jb-stall-threshold`。**≤ 0 = 关检测**
     // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
     // 的唯一 A/B 手段。取值理由见 config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
-    double jb_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
+    double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // 每个 --jb-* 数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
-    struct JbOptionProvenance {
+    struct PlayoutOptionProvenance {
         bool capacity = false;
         bool min_target = false;
         bool stall_peak_cap = false;
@@ -70,22 +70,22 @@ struct ClientRuntimeConfig {
         bool stall_threshold = false;
         bool splice = false;
     };
-    JbOptionProvenance jb_option_provenance;
+    PlayoutOptionProvenance playout_option_provenance;
     // PCM 掩盖（产品默认开）：开 = 缺帧时重复上一槽 + 淡出，超过连续上限转静音；
     // 关 = 缺帧直接静音（`--jb-no-conceal`）。Opus 走解码器 PLC，不受本开关影响。
     // 连接属性，运行期不可切换。
-    bool jb_pcm_concealment = true;
+    bool playout_pcm_concealment = true;
     // 接缝 crossfade（产品默认开）：开 = 填补重播 / 掩盖进出 / 静音进出全部
     // 1.33ms 淡入淡出，只改输出样本、不动时间轴与控制；关 = 整包硬拼接
     // （`--jb-no-splice`）。连接属性，运行期不可切换。
-    bool jb_splice_enabled = true;
+    bool playout_splice_enabled = true;
     // 逐包 trace（`--jb-trace`，默认关）：push strand 上每收一个包打一行
     // `JBT seq= ts= arr_ns= jit_ms= p99_ms= stall_peak_ms= target= lead=`，
     // 用于离线复现现场（配合 --log-file 采集语料）。
     // **只有显式打开才有逐包日志**——这是 logger.h 顶部"热路径上不存在无门控逐包
     // 日志"这条不变量的前提，不要改成跟随 --log-level。
     // 音量：274 包/s（48k/175 帧）≈ 1.5MB/min ≈ 90MB/h，建议配合 --log-file。
-    bool jb_packet_trace = false;
+    bool playout_packet_trace = false;
 
     // 握手时表达的流偏好。0 = 不指定：跟随服务端当前配置（旧行为）。
     // 只想换 codec 时只填 request_codec，几何由服务端补齐。
@@ -100,7 +100,7 @@ struct ClientRuntimeConfig {
     // TEST ONLY（`--jb-test-force-target-slots`，默认 0=off）：强制 T 设定值
     // （钳到旧几何 cap−2=53），绕过 5s 评估与涨跌投票。删快攻后控制律自身顶不到 cap，
     // e2e 复现锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
-    std::uint32_t jb_test_force_target_slots = 0;
+    std::uint32_t playout_test_force_target_slots = 0;
     // 播放路由起步（doc/devices_and_switching.md §3.3）：true = PreferCurrent
     // （首流成功后钉住实际设备），false = FollowSystem
     // （跟随系统默认）。路由是连接属性，不持久化，每次连接按设置起步。

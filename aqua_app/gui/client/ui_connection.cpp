@@ -2,7 +2,7 @@
 
 #include "client_session.h"
 #include "app_style.h"
-#include "jb_presets.h"
+#include "playout_presets.h"
 #include "log_buffer.h"
 #include "ui_layout.h"
 #include "ui_main.h"
@@ -26,7 +26,7 @@ namespace aqua::gui {
 namespace {
 
 // 播放设备 / 网络预设 / 指标条的数据源分别见 DeviceCache（本文件）、
-// jb_presets.*（预设表与详细参数）、ui_metrics.cpp（指标口径）。
+// playout_presets.*（预设表与详细参数）、ui_metrics.cpp（指标口径）。
 
 // ---- 播放设备下拉的数据源 ----
 // 设备 ID 跨会话不稳定（WASAPI endpoint id 每次运行可能变），列表只作当期选择、
@@ -149,14 +149,14 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
 
     out.auto_reconnect = s.auto_reconnect;
     out.reconnect_delay_s = std::clamp(s.reconnect_delay_s, 1, 10);
-    // JB 参数：自定义预设参数（原始值 0 = core 默认）或预设档位解析，两者殊途同归
-    // —— jb_effective 保证 0 字段一律回落 core 默认，会话层拿到的永远是完整值。
-    out.jb = s.custom_config ? jb_effective(s.jb_custom) : jb_resolve(s.preset_index);
+    // 播放窗口参数：自定义预设参数（原始值 0 = core 默认）或预设档位解析，两者殊途同归
+    // —— playout_effective 保证 0 字段一律回落 core 默认，会话层拿到的永远是完整值。
+    out.playout = s.custom_config ? playout_effective(s.playout_custom) : playout_resolve(s.preset_index);
     // 其余连接属性（设置 → 高级；CLI 同名开关）。
-    out.jb_adaptive_target = s.jb_adaptive_target;
-    out.jb_concealment = s.jb_concealment;
-    out.jb_splice = s.jb_splice;
-    out.jb_packet_trace = s.jb_packet_trace;
+    out.playout_adaptive_target = s.playout_adaptive_target;
+    out.playout_concealment = s.playout_concealment;
+    out.playout_splice = s.playout_splice;
+    out.playout_packet_trace = s.playout_packet_trace;
     out.playback_buffer_frames = s.playback_buffer_frames;
     return true;
 }
@@ -286,7 +286,7 @@ void draw_connection_card(UiState& s)
     }
 
     // ---- 连接期间锁定连接参数 ----
-    // 地址 / 设备 / 网络预设都只在建连那一刻生效（JB 与路由都是连接属性），
+    // 地址 / 设备 / 网络预设都只在建连那一刻生效（播放窗口与路由都是连接属性），
     // 连接中改了不会生效。与其让控件"看起来能改"，不如明确锁住并给一行提示。
     // 演示模式不锁：那里没有真实会话，能自由操作控件正是预览界面的目的。
     // 连接中 / 已连接时锁住连接参数（地址 / 设备 / 网络预设都只在建连那一刻生效）。
@@ -522,22 +522,22 @@ void draw_connection_card(UiState& s)
     // 滑条把标签画在滑条框的右侧，若给滑条设填充宽度（-FLT_MIN）标签会被
     // 挤出内容区右缘遭裁切，因此标签用独立 Text、滑条用空标签填充剩余宽度；
     // 档位名由 format 参数画在框内。
-    // 悬浮提示（用户 2026-10-17："希望变得更详细"）：由 jb_presets 生成完整
+    // 悬浮提示（用户 2026-10-17："希望变得更详细"）：由 playout_presets 生成完整
     // 参数表（6 项 + 哪些是 core 默认），与设置→高级 tab 同一数据源。
     // 勾了「自定义预设参数」时整条置灰：档位不再生效，继续能拖只会误导。
     ImGui::Text("网络预设");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (!s.custom_config) {
-        if (ImGui::SliderInt("##preset", &s.preset_index, 0, kJbPresetCount - 1, jb_preset_label(s.preset_index))) {
-            // 拖动即换档；改动于下次连接生效（JB 参数是连接属性）。
+        if (ImGui::SliderInt("##preset", &s.preset_index, 0, kPlayoutPresetCount - 1, playout_preset_label(s.preset_index))) {
+            // 拖动即换档；改动于下次连接生效（播放窗口参数是连接属性）。
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", jb_preset_tooltip(s.preset_index).c_str());
+            ImGui::SetTooltip("%s", playout_preset_tooltip(s.preset_index).c_str());
         }
     } else {
         ImGui::BeginDisabled();
         int preset_ro = s.preset_index; // 置灰但仍显示当前档位名
-        ImGui::SliderInt("##preset", &preset_ro, 0, kJbPresetCount - 1, jb_preset_label(s.preset_index));
+        ImGui::SliderInt("##preset", &preset_ro, 0, kPlayoutPresetCount - 1, playout_preset_label(s.preset_index));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("已勾选「自定义预设参数」：抖动缓冲改用高级参数里的值，\n上面的网络预设档位不再生效。");
@@ -553,7 +553,7 @@ void draw_connection_card(UiState& s)
     const float adv_btn_w = ImGui::CalcTextSize("高级参数…").x + st.FramePadding.x * 2.0f;
     set_cursor_right_x(cc_cb_w + adv_btn_w + st.ItemInnerSpacing.x);
     // 走 set_custom_config（不直接绑字段）：开启那一刻把当前档位的值抄进
-    // jb_custom，高级 tab 的滑条从用户刚看过的档位起步，而不是 core 默认。
+    // playout_custom，高级 tab 的滑条从用户刚看过的档位起步，而不是 core 默认。
     bool custom = s.custom_config;
     if (ImGui::Checkbox("自定义预设参数", &custom)) {
         set_custom_config(s, custom);

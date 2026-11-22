@@ -164,7 +164,7 @@ target trace（末尾追加，只观察）：
 `adaptive`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、`stall_events`、
 `stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
-`TGT_EVAL` / `TGT_CHG` 行（见 §8；`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`
+`TGT_EVAL` / `TGT_CHG` 行（见 §8；`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
 门控，**不需要**打开 RT 日志宏）。C API 旧 `jitter_control.desired_slots`
 没有数据来源，恒为 0。`playout_decision` 组本身仍不由 CLI 的 1s 行渲染；
 同一秒内的 `tail`/`stall` 输入以 `TGT_EVAL` 行（5s 评估节奏）为准。
@@ -492,7 +492,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 |---|---|---|---|
 | `AQUA_SERVER_RT_DEBUG_LOG` | server 采集 RT / 切分 / 发送链路 | OFF（Debug preset ON） | 同步日志进入 RT，**破坏实时契约** |
 | `AQUA_CLIENT_RT_DEBUG_LOG` | client pull / 播放回调 / 重锚 / RT 侧 drop+conceal 明细 | OFF（Debug preset ON） | 同上 |
-| `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | estimator 观测/判定、push strand 跳变告警、target 评估与变更（`TGT_EVAL`/`TGT_CHG`） | OFF（Debug preset ON） | 非 RT（push strand / 控制线程），但每包路径带锁格式化 |
+| `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | estimator 观测/判定、push strand 跳变告警、target 评估与变更（`TGT_EVAL`/`TGT_CHG`） | OFF（Debug preset ON） | 非 RT（push strand / 控制线程），但每包路径带锁格式化 |
 
 这三个是**编译期**开关，改 `--log-level` 看不到；只能短时间复现问题，不能作为
 生产基线。Debug preset 打开、Release preset 关闭。
@@ -512,10 +512,10 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
 | `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
 | `JBT seq=...` | Trace，`--jb-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
-| `JitterEstimator ...`（anchor/milestone/transit/SSRC reset） | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | 观测/判定层里程碑 |
-| `EST_STALL` / `EST_SOURCE_SKIP` / `EST_TIMELINE_GAP` | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `TGT_EVAL`/`TGT_CHG` 同一单调钟）、seq、gap/excess/threshold、arrival/sender/diff、marker 佐证 |
-| `TGT_EVAL` | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval gen tail stall loss arrgap block floor dfloor max target_ms desired cur reserve_ms rise fall floor_driven decision` |
-| `TGT_CHG` | Debug，`AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns gen from_slots to_slots from_frames to_frames why desired reserve_ms`；`why=rise/fall_floor/fall_jitter/forced` |
+| `JitterEstimator ...`（anchor/milestone/transit/SSRC reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
+| `EST_STALL` / `EST_SOURCE_SKIP` / `EST_TIMELINE_GAP` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `TGT_EVAL`/`TGT_CHG` 同一单调钟）、seq、gap/excess/threshold、arrival/sender/diff、marker 佐证 |
+| `TGT_EVAL` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval gen tail stall loss arrgap block floor dfloor max target_ms desired cur reserve_ms rise fall floor_driven decision` |
+| `TGT_CHG` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns gen from_slots to_slots from_frames to_frames why desired reserve_ms`；`why=rise/fall_floor/fall_jitter/forced` |
 | `playout reanchor applied` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
 | `ClientRT pull:` / `ClientRT reanchor applied:` | Trace / Warn，`AQUA_CLIENT_RT_DEBUG_LOG` | 每拍 pull 摘要 / 应用重锚 |
 | `ServerRuntime config:` / `packet duration requested=... actual=...` / `dispatch source = block ring` | Debug / Info | server 启动期几何与路径 |
@@ -545,7 +545,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 - `TGT_CHG` 的 `from_frames`/`to_frames` 在 u16 与 forced 路径由槽视图 × F 派生，
   只有 u64 控制律路径是精确帧值；`why=forced` 表示测试钩子钉住值变化，不是控制律动作。
 - `TGT_EVAL` / `TGT_CHG` 是 `desired`/`reserve` 的唯一文本来源；两者在
-  `AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG`（Debug preset + Debug 级别）下出现，
+  `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（Debug preset + Debug 级别）下出现，
   **不需要打开任何 RT 日志宏**。Release 快照里没有 `desired`，不要去找。
 - `--jb-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
 

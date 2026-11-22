@@ -52,7 +52,7 @@ struct JitterEstimates {
     std::uint64_t duplicates = 0; // 窗内已见 seq 重复到达
     std::uint64_t reordered = 0; // 落后 max 但在窗内（乱序到达）
     std::uint64_t late = 0; // 落后窗口之外（太晚，当前只计数不利用）
-    std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与 JB 缺口统计口径独立）
+    std::uint64_t gap_events = 0; // ext 跳跃事件（seq 缺口，与播放窗口缺口统计口径独立）
     std::uint64_t missing_packets = 0; // 缺口累计缺失包数
     // 丢包 burst 总数（seq 缺口 + 无 marker + 超出发送时间轴 ≤ 阈值）。与
     // gap_events 并列（gap_events 仍计所有非 marker seq 缺口，含 loss+delay）。
@@ -165,7 +165,7 @@ public:
     JitterEstimator(const JitterEstimator&) = delete;
     JitterEstimator& operator=(const JitterEstimator&) = delete;
 
-    // 观测一个解码后的 Audio 包（push strand 调用；JB 是否接受它与此无关，
+    // 观测一个解码后的 Audio 包（push strand 调用；播放窗口是否接受它与此无关，
     // 观测的是网络本身）。arrival_ns = steady 时钟到达时刻。
     // media_sequence = u64 媒体帧序号（frame_index），直接作 extended，不走
     // extend_rtp_sequence。SSRC 变化 = 新流，内部全重置后按首包处理。
@@ -262,7 +262,7 @@ private:
     std::uint32_t arrival_count_ = 0;
     std::uint32_t arrival_hist_[config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS + 1] = { };
     // 控制面日志的里程碑计数（J 从 0 到收敛的 1/16/64/256 样本）。
-    // 仅 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 开启时递增，缺省构建下恒为 0。
+    // 仅 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 开启时递增，缺省构建下恒为 0。
     std::uint64_t jitter_sample_count_ = 0;
     // 台阶日志节流状态（strand 封闭）：首次即时，之后每秒最多一行，行内给增量。
     // 台阶在抖动链路上可能每秒几十次（如 WiFi 批量到达的系统性 +11ms），逐行打会淹掉 debug。

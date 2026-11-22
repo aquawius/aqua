@@ -414,7 +414,7 @@ error/settle 两套窗口，不动跟随额度。
 ### 7.3 数值语义与优先级
 
 - `--jb-rate-control`：cxxopts 布尔值，显式 `true` / `false` 都生效。实际赋值：
-  `config.jb_rate_control = !no_rate_control && rate_control`。因此
+  `config.playout_rate_control = !no_rate_control && rate_control`。因此
   `--jb-no-rate-control` 为真时**覆盖** `--jb-rate-control=true`；
   `--jb-no-rate-control=false` 不构成关闭。
 - `--jb-stall-peak-cap` / `--jb-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。

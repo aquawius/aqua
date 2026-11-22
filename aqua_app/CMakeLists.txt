@@ -100,7 +100,7 @@ if (AQUA_BUILD_GUI)
     # 客户端（依赖方向：数据 → 布局/契约 → 各面板 → 编排）：
     #   main.cpp         启动 + 主循环
     #   client_session.cpp 会话层：worker 线程跑 ClientRuntime + 快照发布 + 自动重连
-    #   jb_presets.cpp   网络预设表（JB 参数单一数据源）
+    #   playout_presets.cpp   网络预设表（播放参数单一数据源）
     #   ui_connection.cpp 连接卡片 + toggle_connection
     #   ui_metrics.cpp   指标（卡片简表 + 设置→统计详表）
     #   ui_telemetry.cpp 遥测面板（6 指标 + 60s 水位曲线）
@@ -114,7 +114,7 @@ if (AQUA_BUILD_GUI)
             gui/client/main.cpp
             gui/client/app_settings.cpp
             gui/client/client_session.cpp
-            gui/client/jb_presets.cpp
+            gui/client/playout_presets.cpp
             gui/client/ui_connection.cpp
             gui/client/ui_metrics.cpp
             gui/client/ui_telemetry.cpp

@@ -46,31 +46,31 @@ int main(int argc, char** argv)
         }
         // --jb-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
         // 告知，避免"开了却没有输出"。控制台只会刷屏，务必配 --log-file 落盘。
-        if (cfg.jb_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+        if (cfg.playout_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
             aqua::log_warn("--jb-trace is on but trace output is filtered out: add --log-level trace (and --log-file to capture it)");
         }
         aqua::log_debug_fmt("CLI config: log_level={} server={} client_name='{}' capacity_ms={:g} min_target_ms={:g} heartbeat_handshake_interval={}ms udp_force_port={} playback_device={} playback_buffer_frames={} jb_adaptive_target={} jb_pcm_concealment={} jb_splice={}",
             aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), cfg.client_name,
-            cfg.jb_capacity_ms, cfg.jb_min_target_ms, cfg.heartbeat_handshake_interval.count(),
+            cfg.playout_capacity_ms, cfg.playout_min_target_ms, cfg.heartbeat_handshake_interval.count(),
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
             cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system"),
-            cfg.playback.frames_per_buffer, cfg.jb_adaptive_target,
-            cfg.jb_pcm_concealment, cfg.jb_splice_enabled);
+            cfg.playback.frames_per_buffer, cfg.playout_adaptive_target,
+            cfg.playout_pcm_concealment, cfg.playout_splice_enabled);
         // --jb-* 的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
-        // 有意**不**挂在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 下——它是启动期一次性
+        // 有意**不**挂在 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 下——它是启动期一次性
         // 诊断，而 Release 现场（两个调试宏都关）恰恰最需要它。后缀 cli =
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
-            const auto& prov = cfg.jb_option_provenance;
+            const auto& prov = cfg.playout_option_provenance;
             aqua::log_debug_fmt(
                 "CLI effective JB options (src: cli=explicit, default=built-in): capacity={}ms({}) min_target={}ms({}) stall_peak_cap={:g}slot({}) stall_decay={:g}ms/s({}) stall_threshold={:g}pkt({}) adaptive={} concealment={} splice={}({})",
-                cfg.jb_capacity_ms, prov.capacity ? "cli" : "default",
-                cfg.jb_min_target_ms, prov.min_target ? "cli" : "default",
-                cfg.jb_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",
-                cfg.jb_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
-                cfg.jb_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",
-                cfg.jb_adaptive_target, cfg.jb_pcm_concealment,
-                cfg.jb_splice_enabled, prov.splice ? "cli" : "default");
+                cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
+                cfg.playout_min_target_ms, prov.min_target ? "cli" : "default",
+                cfg.playout_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",
+                cfg.estimator_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
+                cfg.estimator_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",
+                cfg.playout_adaptive_target, cfg.playout_pcm_concealment,
+                cfg.playout_splice_enabled, prov.splice ? "cli" : "default");
         }
 
         asio::io_context ioc;

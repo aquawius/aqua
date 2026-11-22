@@ -10,8 +10,8 @@
 // spdlog（内部有锁），组件因此不再满足"无 IO"约束——仅开发期使用。
 // 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调日志归
 // AQUA_CLIENT_RT_DEBUG_LOG。点位全表见 doc/diagnostics.md §8。
-#ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
-#define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
+#ifndef AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
+#define AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 0
 #endif
 
 namespace aqua::audio {
@@ -213,10 +213,10 @@ void JitterEstimator::note_marker(std::uint32_t timestamp, std::uint32_t ssrc,
 void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::uint32_t ssrc,
     std::int64_t arrival_ns) noexcept
 {
-    // SSRC 变化 = 新流：旧时间轴作废，全重置后按首包处理（JB 侧 SSRC 钉住同模型）。
+    // SSRC 变化 = 新流：旧时间轴作废，全重置后按首包处理（播放窗口侧 SSRC 钉住同模型）。
     if (have_packets_ && ssrc != current_ssrc_) {
         // 控制面日志（见本文件顶部说明）：SSRC 变化 = 新流，旧时间轴作废。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
             "JitterEstimator reset on SSRC change: 0x{:08X} -> 0x{:08X} (packets={} stalls={} jit_ms={:.2f} peak_ms={:.1f})",
             current_ssrc_, ssrc, packets_.load(std::memory_order_relaxed),
@@ -242,7 +242,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         anchor_timestamp_ = timestamp;
         anchor_arrival_ns_ = arrival_ns;
         // 控制面日志：开局窗口期的第一块拼图——锚点建立时刻。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
             "JitterEstimator anchor established (first packet): seq={} ts={} ssrc=0x{:08X} arrival_ns={}",
             seq, timestamp, ssrc, arrival_ns);
@@ -257,7 +257,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 唯一可靠的区分是序列号：源暂停时 seq 连续，丢包必有缺口。
     const bool seq_contiguous = (ext == max_ext_ + 1);
 
-    // ---- seq 分类（与 JB 接受与否无关，观测的是网络）----
+    // ---- seq 分类（与播放窗口接受与否无关，观测的是网络）----
     if (ext <= max_ext_) {
         const std::uint64_t behind = max_ext_ - ext;
         if (behind < config::ESTIMATOR_REORDER_WINDOW_PACKETS && (window_bits_ & (std::uint64_t { 1 } << behind)) != 0) {
@@ -307,7 +307,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     last_arrival_ns_ = arrival_ns;
 
     // timestamp 差用 u32 模运算（回绕安全）；非单调（dts <= 0）= 发送端时间轴
-    // 重置：重建 transit 锚点并跳过本次 J 更新，不触发任何 JB 动作。
+    // 重置：重建 transit 锚点并跳过本次 J 更新，不触发任何播放窗口动作。
     const std::int32_t delta_ts = static_cast<std::int32_t>(timestamp - last_timestamp_);
     last_timestamp_ = timestamp;
     if (delta_ts <= 0) {
@@ -319,7 +319,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         transit_level_ms_ = 0.0;
         transit_level_ms_out_.store(0.0, std::memory_order_relaxed);
         // 控制面日志：发送端时间轴重置 → transit 锚点重建，本包不进 J。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
             "JitterEstimator transit anchor rebuilt (sender timeline reset): delta_ts={} seq={} interval_ms={:.2f} jit_ms={:.2f}",
             delta_ts, seq, arrival_interval_ms, jitter_ms_);
@@ -397,7 +397,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             } else {
                 marker_only_skips_.fetch_add(1, std::memory_order_relaxed);
             }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             log_debug_fmt(
                 "EST_SOURCE_SKIP t_ns={} seq={} gap={} ts_delta={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} heuristic_agree={} -> timeline gap, not loss/stall",
                 arrival_ns, seq, seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms,
@@ -430,7 +430,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             }
         }
     }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     if (is_timeline_gap) {
         log_debug_fmt(
             "EST_TIMELINE_GAP t_ns={} seq={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} -> excluded from stall/J",
@@ -454,7 +454,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     if (is_stall) {
         // 控制面日志：峰值刷新前→后必须可见，否则"峰值为什么挂这么久"
         // 只能靠倒推。阈值同时给出包周期倍数，便于对照 --jb-stall-threshold。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         const double peak_before_ms = stall_peak_ms_;
 #endif
         stall_events_.fetch_add(1, std::memory_order_relaxed);
@@ -463,7 +463,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         // 峰值取 excess（超出发送时间轴的净延迟），不是 RAW 间隔——
         // 纯丢包的大间隔已归 loss_gap（is_stall=false），不再进这里抬 T。
         stall_peak_ms_ = std::max(stall_peak_ms_, excess_ms);
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
             "EST_STALL t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} thr_ms={:.2f}({:.2f}pkt) peak_ms={:.2f}->{:.2f} decay_ms_s={:.1f} events={} jit_ms={:.2f}",
             arrival_ns, seq, arrival_interval_ms, excess_ms, stall_threshold_ms_,
@@ -502,7 +502,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             // "路径电平跳了多少"——同一事件的两面（大 stall 两行都有）。
             // 节流（首次即时，之后 1s 一行，行内给与上次打印之间的增量）：台阶在
             // 抖动链路上可达每秒几十次，逐行打会淹掉 debug（WiFi 批量到达即一例）。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             {
                 const auto step_events = transit_step_events_.load(std::memory_order_relaxed);
                 constexpr std::int64_t kStepLogIntervalNs = 1'000'000'000;
@@ -627,7 +627,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 控制面日志（见本文件顶部说明）：开局 J 从 0 到收敛的里程碑。
     // 只在 1/16/64/256 个有效样本上各打一行——开局 ~60ms 窗口期的 target
     // 行为此前完全黑盒，这四行把"J 收敛到稳态"的过程钉在时间轴上。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     const auto sample_index = ++jitter_sample_count_;
     if (sample_index == 1 || sample_index == 16 || sample_index == 64
         || sample_index == 256) {

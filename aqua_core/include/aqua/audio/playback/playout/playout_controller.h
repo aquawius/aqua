@@ -228,7 +228,7 @@ public:
     {
         return resync_events_.load(std::memory_order_relaxed);
     }
-    // 最近一次 pull 的 lead（槽，已含"当前槽"，与 JB 同口径）。速率执行器要用。
+    // 最近一次 pull 的 lead（槽，已含"当前槽"，与播放窗口同口径）。速率执行器要用。
     // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
     // 连续 PLC 计数（测试/诊断用；消费者独占状态，只在音频线程读）。
     [[nodiscard]] std::uint32_t consecutive_plc() const noexcept { return consecutive_plc_; }
@@ -569,7 +569,7 @@ private:
     std::uint32_t fill_silence(std::span<std::byte> output, std::uint32_t frames) const noexcept;
 
     // target trace：一次实际 T 变更的统一出口（push strand / reset 调用）。
-    // 递增 target_generation_，并在 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 下打
+    // 递增 target_generation_，并在 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 下打
     // 一行 TGT_CHG（稳定 key=value）。**不**改 target_changes_（各站点原有语义不动）。
     void note_target_change(std::uint32_t from_slots, std::uint32_t to_slots,
         std::uint64_t from_frames, std::uint64_t to_frames, const char* why,

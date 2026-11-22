@@ -1,4 +1,4 @@
-#include "jb_presets.h"
+#include "playout_presets.h"
 
 #include <cmath>
 #include <cstdio>
@@ -7,11 +7,11 @@
 namespace aqua::gui {
 namespace {
 
-// 与 Android 的 JbPreset 逐档对齐（容量 / 下限 / stall 峰值 / 衰减 / 欠载惩罚）。
+// 与 Android 的预设表逐档对齐（容量 / 下限 / stall 峰值 / 衰减 / 欠载惩罚）。
 // 字段为 0 = 不显式设置、取 core 默认。
 // 与 Android 的一处有意分歧：Android 的 stallThresholdPackets 缺省传 0（= 关检测），
 // 桌面 GUI 与 CLI 一致——不传即 core 默认 5.0（检测开启）。
-struct JbPresetRow {
+struct PlayoutPresetRow {
     const char* label;
     const char* short_hint;
     std::uint32_t capacity = 0;
@@ -22,7 +22,7 @@ struct JbPresetRow {
     double underrun_penalty = 0.0;
 };
 
-constexpr JbPresetRow kJbPresets[] = {
+constexpr PlayoutPresetRow kPlayoutPresets[] = {
     { "极低延迟", "容量 16 槽", 16 },
     { "LAN", "下限 5 槽", 0, 5, 8.0, 10.0 },
     { "Wi-Fi", "下限 7 槽", 0, 7, 10.0, 10.0 },
@@ -36,21 +36,21 @@ constexpr JbPresetRow kJbPresets[] = {
     { "恶劣", "容量 160 槽", 160, 80, 24.0, 3.0, 0.0, 3.0 },
 };
 
-static_assert(static_cast<int>(sizeof(kJbPresets) / sizeof(kJbPresets[0])) == kJbPresetCount,
-    "kJbPresetCount 与预设表长度不一致");
+static_assert(static_cast<int>(sizeof(kPlayoutPresets) / sizeof(kPlayoutPresets[0])) == kPlayoutPresetCount,
+    "kPlayoutPresetCount 与预设表长度不一致");
 
-const JbPresetRow& preset_row(int index)
+const PlayoutPresetRow& preset_row(int index)
 {
-    if (index < 0 || index >= kJbPresetCount) {
+    if (index < 0 || index >= kPlayoutPresetCount) {
         index = 0; // 越界回落第 0 档（UI 下标由 UiState 夹住，这里双保险）
     }
-    return kJbPresets[index];
+    return kPlayoutPresets[index];
 }
 
-// 参数规格表（定义见 jb_presets.h 的 JbParamSpec）。
+// 参数规格表（定义见 playout_presets.h 的 PlayoutParamSpec）。
 // 标签 / 范围 / 默认值文案与 Android 的 AdvancedScreen 逐项一致；说明文字
 // 对齐 core 注释与 Android 的 tip，改语义时两边一起改。
-constexpr JbParamSpec kParamSpecs[kJbParamCount] = {
+constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
     { "缓冲容量", "槽",
       "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
       "target 最多用到它的 2/3。\n"
@@ -84,37 +84,37 @@ constexpr JbParamSpec kParamSpecs[kJbParamCount] = {
 
 } // namespace
 
-const JbParamSpec (&jb_param_specs())[kJbParamCount]
+const PlayoutParamSpec (&playout_param_specs())[kPlayoutParamCount]
 {
     return kParamSpecs;
 }
 
-JbParams jb_effective(JbParams raw)
+PlayoutParams playout_effective(PlayoutParams raw)
 {
     if (raw.capacity == 0) {
-        raw.capacity = kJbDefaultCapacity;
+        raw.capacity = kPlayoutDefaultCapacity;
     }
     if (raw.min_target == 0) {
-        raw.min_target = kJbDefaultMinTarget;
+        raw.min_target = kPlayoutDefaultMinTarget;
     }
     if (raw.stall_peak_cap == 0.0) {
-        raw.stall_peak_cap = kJbDefaultStallPeakCap;
+        raw.stall_peak_cap = kPlayoutDefaultStallPeakCap;
     }
     if (raw.stall_decay == 0.0) {
-        raw.stall_decay = kJbDefaultStallDecay;
+        raw.stall_decay = kPlayoutDefaultStallDecay;
     }
     if (raw.stall_threshold == 0.0) {
-        raw.stall_threshold = kJbDefaultStallThreshold;
+        raw.stall_threshold = kPlayoutDefaultStallThreshold;
     }
     if (raw.underrun_penalty == 0.0) {
-        raw.underrun_penalty = kJbDefaultUnderrunPenalty;
+        raw.underrun_penalty = kPlayoutDefaultUnderrunPenalty;
     }
     return raw;
 }
 
-// 下标 ↔ 字段的唯一映射（顺序 = kParamSpecs = JbParams 字段声明顺序）。
+// 下标 ↔ 字段的唯一映射（顺序 = kParamSpecs = PlayoutParams 字段声明顺序）。
 // 加参数时：先改 kParamSpecs，再在这里补 case，两处顺序必须一致。
-double jb_param_get(const JbParams& p, int index)
+double playout_param_get(const PlayoutParams& p, int index)
 {
     switch (index) {
     case 0: return static_cast<double>(p.capacity);
@@ -127,7 +127,7 @@ double jb_param_get(const JbParams& p, int index)
     }
 }
 
-void jb_param_set(JbParams& p, int index, double value)
+void playout_param_set(PlayoutParams& p, int index, double value)
 {
     switch (index) {
     case 0: p.capacity = static_cast<std::uint32_t>(std::llround(value)); break;
@@ -140,34 +140,34 @@ void jb_param_set(JbParams& p, int index, double value)
     }
 }
 
-const char* jb_preset_label(int index)
+const char* playout_preset_label(int index)
 {
     return preset_row(index).label;
 }
 
-JbParams jb_resolve(int index)
+PlayoutParams playout_resolve(int index)
 {
-    const JbPresetRow& row = preset_row(index);
-    JbParams raw;
+    const PlayoutPresetRow& row = preset_row(index);
+    PlayoutParams raw;
     raw.capacity = row.capacity;
     raw.min_target = row.min_target;
     raw.stall_peak_cap = row.stall_peak_cap;
     raw.stall_decay = row.stall_decay;
     raw.stall_threshold = row.stall_threshold;
     raw.underrun_penalty = row.underrun_penalty;
-    return jb_effective(raw);
+    return playout_effective(raw);
 }
 
-void jb_param_rows(int index, JbParamRow (&out)[kJbParamCount])
+void playout_param_rows(int index, PlayoutParamRow (&out)[kPlayoutParamCount])
 {
-    const JbPresetRow& row = preset_row(index);
-    const JbParams p = jb_resolve(index);
+    const PlayoutPresetRow& row = preset_row(index);
+    const PlayoutParams p = playout_resolve(index);
 
     struct Source {
         double value; // 表内原值（0 = 未显式设置）
         double resolved;
     };
-    const Source sources[kJbParamCount] = {
+    const Source sources[kPlayoutParamCount] = {
         { static_cast<double>(row.capacity), static_cast<double>(p.capacity) },
         { static_cast<double>(row.min_target), static_cast<double>(p.min_target) },
         { row.stall_peak_cap, p.stall_peak_cap },
@@ -176,18 +176,18 @@ void jb_param_rows(int index, JbParamRow (&out)[kJbParamCount])
         { row.underrun_penalty, p.underrun_penalty },
     };
 
-    for (int i = 0; i < kJbParamCount; ++i) {
-        const JbParamSpec& spec = kParamSpecs[i];
-        out[i] = JbParamRow { spec.name, spec.unit, spec.desc,
+    for (int i = 0; i < kPlayoutParamCount; ++i) {
+        const PlayoutParamSpec& spec = kParamSpecs[i];
+        out[i] = PlayoutParamRow { spec.name, spec.unit, spec.desc,
             sources[i].resolved, sources[i].value != 0.0 };
     }
 }
 
-std::string jb_preset_tooltip(int index)
+std::string playout_preset_tooltip(int index)
 {
-    const JbPresetRow& row = preset_row(index);
-    JbParamRow rows[kJbParamCount];
-    jb_param_rows(index, rows);
+    const PlayoutPresetRow& row = preset_row(index);
+    PlayoutParamRow rows[kPlayoutParamCount];
+    playout_param_rows(index, rows);
 
     std::string out;
     out.reserve(400);
@@ -195,7 +195,7 @@ std::string jb_preset_tooltip(int index)
     out += "（";
     out += row.short_hint;
     out += "）\n";
-    for (const JbParamRow& r : rows) {
+    for (const PlayoutParamRow& r : rows) {
         char line[128];
         std::snprintf(line, sizeof(line), "%s：%g %s%s\n",
             r.name, r.value, r.unit, r.explicit_set ? "" : "（core 默认）");

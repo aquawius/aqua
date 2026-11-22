@@ -24,8 +24,8 @@
 // 边界：运行在 push strand / 控制线程上的决策与判定；RT 音频回调与播放窗口
 // pull() 的日志归 AQUA_CLIENT_RT_DEBUG_LOG。点位全表见
 // doc/diagnostics.md §8。
-#ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
-#define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
+#ifndef AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
+#define AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 0
 #endif
 
 namespace aqua::runtime {
@@ -217,9 +217,9 @@ bool ClientRuntime::start()
         stop_locked();
         return false;
     }
-    if (config_.jb_capacity_slots != 0
-        && (config_.jb_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
-            || config_.jb_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
+    if (config_.playout_capacity_slots != 0
+        && (config_.playout_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
+            || config_.playout_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
         log_error_fmt("ClientRuntime: jb_capacity_slots must be {}..{}",
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
         stop_locked();
@@ -236,7 +236,7 @@ bool ClientRuntime::start()
     const auto pb_requested = config_.playback.route.endpoint_request();
     log_debug_fmt("ClientRuntime config: server={} client_name='{}' capacity_ms={:g} capacity_slots_override={} min_target_ms={:g} heartbeat_handshake_interval={}ms playback_route={} playback_device={} playback_buffer_frames={} playback_low_latency={} prefer_current={}",
         aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), config_.client_name,
-        config_.jb_capacity_ms, config_.jb_capacity_slots, config_.jb_min_target_ms,
+        config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_min_target_ms,
         config_.heartbeat_handshake_interval.count(),
         audio::audio_route_authority_name(config_.playback.route.authority),
         pb_requested ? pb_requested->value() : std::string("system"),
@@ -360,9 +360,9 @@ bool ClientRuntime::start()
     }
 
     // ---- 数据面：两种传输，二选一 ----
-    // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → JB"helper，
+    // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → 播放窗口"helper，
     // 因此 marker / 解码 / 几何校验的语义不会分叉。
-    // TCP 只承载信令；音频恒走 UDP（分片 + JB 掩盖丢包）。
+    // TCP 只承载信令；音频恒走 UDP（分片 + 播放窗口掩盖丢包）。
     {
         const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
         if (config_.udp_force_port) {
@@ -400,7 +400,7 @@ bool ClientRuntime::start()
                 [playout_store = playout_store_.get(), payload_type,
                     drop_ppm = drop_ppm_, injected = &injected_drops_,
                     push_gate = push_gate_,
-                    jb_trace = config_.jb_packet_trace](
+                    packet_trace = config_.playout_packet_trace](
                     std::uint64_t sequence, std::uint64_t media_frame,
                     std::uint32_t timestamp, std::uint32_t ssrc,
                     std::span<const std::byte> payload) {
@@ -412,7 +412,7 @@ bool ClientRuntime::start()
                     }
                     // --jb-trace 伴生行：JBT（arrival 观测）不带 media_frame，
                     // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
-                    if (jb_trace) {
+                    if (packet_trace) {
                         log_trace_fmt("JBF seq={} media={} ts={} ssrc=0x{:08X}",
                             sequence, media_frame, timestamp, ssrc);
                     }
@@ -676,7 +676,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         playback_format_stage_.identity() ? "identity" : "mono_to_stereo",
         require_endpoint_format_match);
     // 解码边界：几何在构造期锁定，decode() 只做一次 O(1) 校验（PCM）或
-    // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进 JB。
+    // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进播放窗口。
     decoder_ = audio::make_media_decoder(connect_result_.codec, format, frame_count);
     if (!decoder_) {
         log_error_fmt("ClientRuntime::setup_playback: failed to create decoder (codec={} frame_count={} frame_bytes={})",
@@ -687,12 +687,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 毫秒口径 → 槽：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
     // 换算结果随会话 ptime 变化（110ms 在 2ms 槽上是 55 槽、5ms 槽上是 22 槽），
     // 所以下面必须按换算后的槽值做边界检查。
-    const auto resolved_capacity_slots = config_.jb_capacity_slots != 0
-        ? config_.jb_capacity_slots
-        : config::slots_for_ms(config_.jb_capacity_ms, frame_count, format.sample_rate);
-    const auto resolved_min_target_slots = config_.jb_min_target_slots != 0
-        ? config_.jb_min_target_slots
-        : config::slots_for_ms(config_.jb_min_target_ms, frame_count, format.sample_rate);
+    const auto resolved_capacity_slots = config_.playout_capacity_slots != 0
+        ? config_.playout_capacity_slots
+        : config::slots_for_ms(config_.playout_capacity_ms, frame_count, format.sample_rate);
+    const auto resolved_min_target_slots = config_.playout_min_target_slots != 0
+        ? config_.playout_min_target_slots
+        : config::slots_for_ms(config_.playout_min_target_ms, frame_count, format.sample_rate);
     // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 5ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
@@ -700,7 +700,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         log_error_fmt(
             "ClientRuntime: playback window {} slots (capacity_ms={:g} packet_ms={:.3f}) is "
             "outside {}..{} slots",
-            resolved_capacity_slots, config_.jb_capacity_ms,
+            resolved_capacity_slots, config_.playout_capacity_ms,
             1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate),
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
         stop_locked();
@@ -713,16 +713,16 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
     // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
     // （doc/client_playback.md §6.4 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
-    rate_control_enabled_ = config_.jb_rate_control
+    rate_control_enabled_ = config_.playout_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
-    if (config_.jb_rate_control && !rate_control_enabled_) {
+    if (config_.playout_rate_control && !rate_control_enabled_) {
         log_warn_fmt("ClientRuntime: rate control requires f32/s16 PCM (encoding={}), disabled",
             static_cast<int>(format.encoding));
     }
     packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
     log_debug_fmt("ClientRuntime: rate control {} (requested={}, encoding={}, packet_ms={:.3f})",
-        rate_control_enabled_ ? "enabled" : "disabled", config_.jb_rate_control,
+        rate_control_enabled_ ? "enabled" : "disabled", config_.playout_rate_control,
         static_cast<int>(format.encoding), packet_ms_);
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
         / static_cast<double>(format.sample_rate);
@@ -738,7 +738,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
 
     // 起步 target（槽）：自适应模式取"几何地板 + 1"与配置下限的较大者；
     // 固定模式取历史默认 4 槽。上限是容量 × 结构比例——留给抖动吸收。
-    std::uint32_t initial_target_slots = config_.jb_adaptive_target
+    std::uint32_t initial_target_slots = config_.playout_adaptive_target
         ? std::max(resolved_min_target_slots,
               geometric_floor + static_cast<std::uint32_t>(1))
         : config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS;
@@ -769,13 +769,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     //   --jb-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
     //   --jb-no-splice ：关掉接缝淡化（身份路径 A/B）
     //   --jb-stall-peak-cap：>0 = 槽覆盖 → ms；0 = 关闭 stall 项；<0 = 策略默认 44ms
-    if (!config_.jb_pcm_concealment) {
+    if (!config_.playout_pcm_concealment) {
         policy.pcm_fill_ms = 0.0;
     }
-    policy.splice = config_.jb_splice_enabled;
-    if (config_.jb_stall_peak_cap_slots > 0.0) {
-        policy.stall_cap_ms = config_.jb_stall_peak_cap_slots * packet_ms;
-    } else if (config_.jb_stall_peak_cap_slots == 0.0) {
+    policy.splice = config_.playout_splice_enabled;
+    if (config_.playout_stall_peak_cap_slots > 0.0) {
+        policy.stall_cap_ms = config_.playout_stall_peak_cap_slots * packet_ms;
+    } else if (config_.playout_stall_peak_cap_slots == 0.0) {
         policy.stall_cap_ms = 0.0;
     }
     {
@@ -792,7 +792,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         playout_store_->set_sample_rate(connect_result_.audio_format.sample_rate);
         // 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
         // 供 e2e 确定性复现锁死（删除快攻后控制律自身顶不到 cap）。
-        playout_store_->set_test_forced_target_slots(config_.jb_test_force_target_slots);
+        playout_store_->set_test_forced_target_slots(config_.playout_test_force_target_slots);
         // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
             playout_store_->set_decoder(decoder_.get());
@@ -804,7 +804,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         stage_config.packet_ms = packet_ms_;
         stage_config.sample_rate = connect_result_.audio_format.sample_rate;
         stage_config.rate_control = rate_control_enabled_;
-        stage_config.actuator = config_.jb_rate_actuator;
+        stage_config.actuator = config_.playout_rate_actuator;
         stage_config.max_frames = static_cast<std::uint32_t>(
             std::max(config_.playback.frames_per_buffer,
                 audio::StreamResampler::kMaxFramesPerProcess));
@@ -815,14 +815,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
             initial_target_slots, playout_capacity_slots_);
     }
-    // estimator 与 JB 同几何构造（timestamp_rate = sample_rate）。
+    // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
     // controller 与 estimator 同寿（自适应开时）。
     // stall 门阈值与峰值衰减速率都可配（--jb-stall-threshold / --jb-stall-decay）：
     // 前者是"stall 剔除到底有没有用"的唯一 A/B 手段（≤0 = 回到裸 RFC 3550），
     // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
     estimator_ = std::make_shared<audio::JitterEstimator>(
-        format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
-        config_.jb_stall_peak_decay_ms_per_sec, config::ESTIMATOR_STALL_FLOOR_MS);
+        format.sample_rate, frame_count, config_.estimator_stall_threshold_packets,
+        config_.estimator_stall_peak_decay_ms_per_sec, config::ESTIMATOR_STALL_FLOOR_MS);
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
@@ -834,7 +834,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     auto arrival_observer =
         [estimator = estimator_, store = playout_store_.get(), packet_ms,
             tracker = source_clock_.get(),
-            adaptive = config_.jb_adaptive_target,
+            adaptive = config_.playout_adaptive_target,
             push_gate = push_gate_,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
@@ -844,7 +844,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             ts_jumps = std::uint64_t { 0 }, ts_jump_log = ReanchorLogState { },
             frame_count = frame_count, sample_rate = format.sample_rate,
             last_stalls = std::uint64_t { 0 },
-            jb_trace = config_.jb_packet_trace](
+            packet_trace = config_.playout_packet_trace](
             std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
             // PushGate：resync 静止期整体跳过观测——estimator /
@@ -915,7 +915,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             }
             // 逐包 trace（--jb-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
             // 尾巴是当时的观测与决策。级别 trace：274 行/s 不该进默认 debug 视图。
-            if (jb_trace) {
+            if (packet_trace) {
                 log_trace_fmt(
                     "JBT seq={} ts={} arr_ns={} jit_ms={:.3f} p99_ms={:.2f} tsamp={} stall_peak_ms={:.1f} target={} lead={} tr_ms={:.2f} trlvl_ms={:.2f} tstep={}",
                     sequence, timestamp, arrival_ns, estimates.jitter_ms,
@@ -1030,7 +1030,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
     // 事务，不得卡住收包/心跳）。§7：本回调运行在 backend event 线程，事务
     // 不得在此执行；condvar 即时唤醒保住恢复延迟（不等待控制线程的下一个
     // 500ms tick——检测延迟是设备切换静音期的大头），service_playback_recovery
-    // 由控制线程在 poll_control 内就地执行（stop+start，JB 不清空 = 结转）。
+    // 由控制线程在 poll_control 内就地执行（stop+start，播放窗口不清空 = 结转）。
     // 唤醒经 callback_gate_（析构时 detach），runtime 销毁后的残留通知是
     // no-op，不会触碰已销毁对象。
     if (event.is_device_loss()) {
@@ -1097,7 +1097,7 @@ void ClientRuntime::service_playback_recovery() noexcept
         return;
     }
     // 静默死流兜底：PlaybackState 认为 Running 但 backend 已停止消费
-    // （如回调线程因未投递的错误退出）。JB 只进不出会被打满且永久静音，
+    // （如回调线程因未投递的错误退出）。播放窗口只进不出会被打满且永久静音，
     // 与设备错误同等对待，走同一 restart 事务（受重试预算约束）。
     const bool silent_death = !flagged
         && playback_->state() == audio::PlaybackState::Running
@@ -1554,7 +1554,7 @@ double ClientRuntime::playout_age_p99_ms() const noexcept
 
 std::uint32_t ClientRuntime::pull_playback(std::span<std::byte> output) noexcept
 {
-    // Identity remains a direct JB/playout pull into the backend-owned buffer.
+    // Identity remains a direct playout pull into the backend-owned buffer.
     // The mapped case performs one same-callback pull into bounded preallocated
     // session scratch, then copies samples into the endpoint channel geometry.
     if (playback_format_stage_.identity()) {
@@ -1900,7 +1900,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     // ---- 目标水位的决策输入 ----
     auto& pd = snapshot.playout_decision;
-    pd.adaptive = config_.jb_adaptive_target;
+    pd.adaptive = config_.playout_adaptive_target;
     pd.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (estimator_ != nullptr) {
         const auto estimates = estimator_->estimates();

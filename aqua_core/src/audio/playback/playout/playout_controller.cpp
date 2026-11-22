@@ -22,8 +22,8 @@ namespace aqua::audio {
 // 控制面（push strand / reset，非音频 RT）target 决策日志：TGT_EVAL / TGT_CHG。
 // 与 AQUA_CLIENT_RT_DEBUG_LOG 解耦——target 决策不在 RT 线程上，实验时不需要打开
 // 任何 RT 同步日志即可拿到完整 target trace。默认关；Debug preset 打开。
-#ifndef AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
-#define AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 0
+#ifndef AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
+#define AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 0
 #endif
 
 namespace {
@@ -265,7 +265,7 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     reanchor_request_.store(static_cast<std::uint8_t>(reason), std::memory_order_release);
     if (reason == PlayoutReanchorReason::LateBurst) {
         reanchor_consecutive_posts_.fetch_add(1, std::memory_order_relaxed);
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt("late reanchor posted: source=consecutive target={} consecutive_late={}",
             extended, consecutive_late_.load(std::memory_order_relaxed));
 #endif
@@ -404,7 +404,7 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     } else {
         reanchor_fraction_posts_.fetch_add(1, std::memory_order_relaxed);
     }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     log_debug_fmt(
         "late reanchor posted: source={} target={} lead_frames={} deficit={} frac={}/{}",
         deficit_fire ? "deficit" : "fraction", target, lead, late_deficit_,
@@ -518,7 +518,7 @@ void PlayoutController::note_target_change(std::uint32_t from_slots,
     // 代次只随**实际**变更递增（调用方保证 to != from）。fetch_add 取回新值，
     // 本行与随后的 TGT_EVAL 用同一个 gen 标签，快照里的 target_generation 亦然。
     const auto generation = target_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     log_debug_fmt(
         "TGT_CHG t_ns={} gen={} from_slots={} to_slots={} from_frames={} to_frames={} "
         "why={} desired={} reserve_ms={:.1f}",
@@ -651,7 +651,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使前向重锚失效
         //（否则会复活越窗自激）。raw drift 已不进地板，但 block 项用实测到达 P99
         //（延迟阶跃/积压可达数百 ms）没有上界，仍须防御性钳制；dfloor 诊断存钳制后的值。
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         if (drift_floor > max_target_ms) {
             log_debug_fmt("playout drift floor capped: t_ns={} drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
                 now_ns, drift_floor, max_target_ms);
@@ -693,7 +693,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
     const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
     const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     // 本次评估的动作名（稳定 token，不带数字 phase 码）：实际变更用
     // rise/fall_floor/fall_jitter 与 TGT_CHG 的 why 同一套；未变更用
     // hold/wait_rise/wait_fall/rise_capped/reserve_hold 解释为什么没动。
@@ -760,7 +760,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 note_target_change(current, risen_slots, cur_frames, risen, "rise", desired,
                     target_reserve_ms(), now_ns);
             }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             eval_decision = risen != cur_frames ? "rise" : "rise_capped";
 #endif
         }
@@ -771,7 +771,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             // when reserve base is 0 (e.g. a high initial seed during a loss burst).
             if (!clean_window) {
                 target_fall_votes_ = 0;
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                 eval_decision = "wait_fall";
 #endif
             }
@@ -795,14 +795,14 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                             note_target_change(current, fallen_slots, cur_frames, fallen,
                                 "fall_floor", desired, target_reserve_ms(), now_ns);
                         }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                         eval_decision = "fall_floor";
 #endif
                     }
                     else {
                         // Jitter-driven fall keeps the anti-sawtooth slow release:
                         // 6 votes / 30s, -1 slot (F frames), never below fall_target.
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                         eval_decision = "wait_fall";
 #endif
                         if (++target_fall_votes_ >= 6) {
@@ -816,7 +816,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                                 note_target_change(current, fallen_slots, cur_frames, fallen,
                                     "fall_jitter", desired, target_reserve_ms(), now_ns);
                             }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                             eval_decision = "fall_jitter";
 #endif
                         }
@@ -824,7 +824,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 }
                 else {
                     target_fall_votes_ = 0; // at/below fall target (reserve hold): no fall
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                     eval_decision = "reserve_hold";
 #endif
                 }
@@ -840,7 +840,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // ---- 2-vote rise / 6-vote fall, no floor channel, no frames/reserve. ----
         if (desired > current) {
             target_fall_votes_ = 0;
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             eval_decision = "wait_rise";
 #endif
             if (++target_rise_votes_ >= 2) {
@@ -853,14 +853,14 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                     static_cast<std::uint64_t>(current) * frame_count_,
                     static_cast<std::uint64_t>(risen) * frame_count_, "rise", desired,
                     target_reserve_ms(), now_ns);
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                 eval_decision = "rise";
 #endif
             }
         }
         else if (desired < current) {
             target_rise_votes_ = 0;
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             eval_decision = "wait_fall";
 #endif
             if (++target_fall_votes_ >= fall_threshold) {
@@ -871,7 +871,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                     static_cast<std::uint64_t>(current) * frame_count_,
                     static_cast<std::uint64_t>(current - 1) * frame_count_, "fall_jitter",
                     desired, target_reserve_ms(), now_ns);
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                 eval_decision = "fall_jitter";
 #endif
             }
@@ -881,7 +881,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             target_fall_votes_ = 0;
         }
     }
-#if AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     // One stable key=value line per real eval (after the 5s gate):
     //   t_ns/eval/gen        —— 时间、评估序号、T 代次（与 TGT_CHG / 快照关联键）
     //   tail/stall/loss/arrgap —— 决策输入（estimator 快照）
@@ -1774,8 +1774,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     }
     result.state = state_;
 
-    // 口径与 JB 对齐：lead_slots = highest - playhead + 1，即"已缓冲的槽数"。
-    // 未锚定时为 0。这条差一槽曾让 store 与 JB 的每次对比都系统性偏一槽（3.58 ms）。
+    // 口径与播放窗口对齐：lead_slots = highest - playhead + 1，即"已缓冲的槽数"。
+    // 未锚定时为 0。这条差一槽曾让 store 与播放窗口的每次对比都系统性偏一槽（3.58 ms）。
     // lead 以**帧**为真值：(highest + 1) * F - media_frames()。
     // 减掉槽内偏移，lead_ms 才有亚包分辨率——速率环死区 3 ms，槽化会喂进比死区还粗的信号。
     // lead = 最高已接受序号那一整包的末尾 - 播放头的媒体位置。

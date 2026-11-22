@@ -76,7 +76,7 @@ class PlayoutHeadroomPtimeTest : public ::testing::TestWithParam<Geometry> { };
 TEST_P(PlayoutHeadroomPtimeTest, U64HeadroomAndTmaxArePtimeDecoupled)
 {
     const auto g = GetParam();
-    // 几何自检：cap 与生产 jb_capacity_ms=110 的换算一致。
+    // 几何自检：cap 与生产 playout_capacity_ms=110 的换算一致。
     EXPECT_EQ(g.cap, static_cast<std::uint32_t>(std::ceil(110.0 / g.ptime_ms))) << g.name;
     auto c = make_controller(g);
     ASSERT_NE(c, nullptr);

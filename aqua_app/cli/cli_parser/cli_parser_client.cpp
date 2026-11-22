@@ -130,12 +130,12 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         }
         // 速率控制默认是**开**的。--jb-rate-control 的显式 true/false 都生效；
         // --jb-no-rate-control 是简写覆盖项，两种形式同时出现时以它为准。
-        config.jb_rate_control = !result["jb-no-rate-control"].as<bool>()
+        config.playout_rate_control = !result["jb-no-rate-control"].as<bool>()
             && result["jb-rate-control"].as<bool>();
-        config.jb_capacity_ms = result["jb-capacity-ms"].as<double>();
+        config.playout_capacity_ms = result["jb-capacity-ms"].as<double>();
         // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值；
         // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
-        if (!(config.jb_capacity_ms > 0.0)) {
+        if (!(config.playout_capacity_ms > 0.0)) {
             std::cerr << "invalid --jb-capacity-ms: must be > 0\n";
             return ParseOutcome::Error;
         }
@@ -158,32 +158,32 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             config.request_packet_us = static_cast<std::uint32_t>(requested_ms * 1000.0 + 0.5);
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }
-        config.jb_adaptive_target = !result["jb-fixed-target"].as<bool>();
-        config.jb_pcm_concealment = !result["jb-no-conceal"].as<bool>();
-        config.jb_splice_enabled = !result["jb-no-splice"].as<bool>();
-        config.jb_packet_trace = result["jb-trace"].as<bool>();
+        config.playout_adaptive_target = !result["jb-fixed-target"].as<bool>();
+        config.playout_pcm_concealment = !result["jb-no-conceal"].as<bool>();
+        config.playout_splice_enabled = !result["jb-no-splice"].as<bool>();
+        config.playout_packet_trace = result["jb-trace"].as<bool>();
         config.drop_audio_percent = result["drop-audio-percent"].as<double>();
         if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
             throw std::invalid_argument("invalid --drop-audio-percent: must be within 0..100");
         }
         // 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
-        config.jb_test_force_target_slots = result["jb-test-force-target-slots"].as<std::uint32_t>();
+        config.playout_test_force_target_slots = result["jb-test-force-target-slots"].as<std::uint32_t>();
 
-        config.jb_min_target_ms = result["jb-min-target-ms"].as<double>();
-        if (config.jb_min_target_ms < 0.0) {
+        config.playout_min_target_ms = result["jb-min-target-ms"].as<double>();
+        if (config.playout_min_target_ms < 0.0) {
             std::cerr << "invalid --jb-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
         // stall-peak-cap / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
         // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
         // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
-        config.jb_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
-        config.jb_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
-        config.jb_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
+        config.playout_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
+        config.estimator_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
+        config.estimator_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
         // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
         // （client_main），不参与任何运行时决策。
         {
-            auto& prov = config.jb_option_provenance;
+            auto& prov = config.playout_option_provenance;
             prov.stall_peak_cap = result.count("jb-stall-peak-cap") != 0;
             prov.stall_decay = result.count("jb-stall-decay") != 0;
             prov.stall_threshold = result.count("jb-stall-threshold") != 0;

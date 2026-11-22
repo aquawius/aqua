@@ -1,6 +1,6 @@
 #include "app_settings.h"
 
-#include "jb_presets.h"
+#include "playout_presets.h"
 #include "log_buffer.h"
 #include "settings_io.h"
 #include "ui_state.h"
@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <string>
 
-// 客户端偏好持久化：只保存**用户偏好**（主题 / 字体 / 刷新率 / 连接参数 / JB
+// 客户端偏好持久化：只保存**用户偏好**（主题 / 字体 / 刷新率 / 连接参数 / 播放窗口
 // 参数 / 日志视图），不保存运行期状态（会话、指标、日志缓冲、窗口开关）。
 //
 // 通用的 key=value 读写与目录规则在 common/settings_io.*（server 端共用同一份）；
@@ -106,7 +106,7 @@ void load_settings(UiState& s)
         copy_cstr_utf8(s.client_name, sizeof(s.client_name), *v);
     }
     if (long v = 0; as_int("preset", v)) {
-        s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kJbPresetCount - 1));
+        s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
     }
     as_bool("custom_config", s.custom_config);
     as_bool("auto_reconnect", s.auto_reconnect);
@@ -114,23 +114,24 @@ void load_settings(UiState& s)
         s.reconnect_delay_s = static_cast<int>(std::clamp<long>(v, 1, 10));
     }
 
-    // ---- JB 参数（自定义预设参数用；0 = core 默认，范围取与滑条同一张规格表）----
+    // ---- 播放参数（自定义预设参数用；0 = core 默认，范围取与滑条同一张规格表）----
     {
-        const JbParamSpec (&specs)[kJbParamCount] = jb_param_specs();
-        constexpr const char* kKeys[kJbParamCount] = {
+        const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
+        // 键名是持久化格式，故意保留 jb_*（旧 settings.ini 必须继续可读）。
+        constexpr const char* kKeys[kPlayoutParamCount] = {
             "jb_capacity", "jb_min_target", "jb_stall_peak_cap",
             "jb_stall_decay", "jb_stall_threshold", "jb_underrun_penalty",
         };
-        for (int i = 0; i < kJbParamCount; ++i) {
+        for (int i = 0; i < kPlayoutParamCount; ++i) {
             if (double v = 0.0; as_double(kKeys[i], v)) {
-                jb_param_set(s.jb_custom, i, std::clamp(v, specs[i].min, specs[i].max));
+                playout_param_set(s.playout_custom, i, std::clamp(v, specs[i].min, specs[i].max));
             }
         }
     }
-    as_bool("jb_adaptive", s.jb_adaptive_target);
-    as_bool("jb_conceal", s.jb_concealment);
-    as_bool("jb_splice", s.jb_splice);
-    as_bool("jb_trace", s.jb_packet_trace);
+    as_bool("jb_adaptive", s.playout_adaptive_target);
+    as_bool("jb_conceal", s.playout_concealment);
+    as_bool("jb_splice", s.playout_splice);
+    as_bool("jb_trace", s.playout_packet_trace);
     if (long v = 0; as_int("playback_buffer_frames", v)) {
         s.playback_buffer_frames = static_cast<int>(std::clamp<long>(v, 0, 8192));
     }
@@ -169,17 +170,18 @@ bool save_settings(const UiState& s)
     appendf(text, "auto_reconnect=%d\n", s.auto_reconnect ? 1 : 0);
     appendf(text, "reconnect_delay=%d\n", s.reconnect_delay_s);
 
-    constexpr const char* kKeys[kJbParamCount] = {
+    // 键名是持久化格式，故意保留 jb_*（不要随 C++ 标识符改名）。
+    constexpr const char* kKeys[kPlayoutParamCount] = {
         "jb_capacity", "jb_min_target", "jb_stall_peak_cap",
         "jb_stall_decay", "jb_stall_threshold", "jb_underrun_penalty",
     };
-    for (int i = 0; i < kJbParamCount; ++i) {
-        appendf(text, "%s=%g\n", kKeys[i], jb_param_get(s.jb_custom, i));
+    for (int i = 0; i < kPlayoutParamCount; ++i) {
+        appendf(text, "%s=%g\n", kKeys[i], playout_param_get(s.playout_custom, i));
     }
-    appendf(text, "jb_adaptive=%d\n", s.jb_adaptive_target ? 1 : 0);
-    appendf(text, "jb_conceal=%d\n", s.jb_concealment ? 1 : 0);
-    appendf(text, "jb_splice=%d\n", s.jb_splice ? 1 : 0);
-    appendf(text, "jb_trace=%d\n", s.jb_packet_trace ? 1 : 0);
+    appendf(text, "jb_adaptive=%d\n", s.playout_adaptive_target ? 1 : 0);
+    appendf(text, "jb_conceal=%d\n", s.playout_concealment ? 1 : 0);
+    appendf(text, "jb_splice=%d\n", s.playout_splice ? 1 : 0);
+    appendf(text, "jb_trace=%d\n", s.playout_packet_trace ? 1 : 0);
     appendf(text, "playback_buffer_frames=%d\n", s.playback_buffer_frames);
 
     appendf(text, "log_level=%d\n", s.log_min_level);

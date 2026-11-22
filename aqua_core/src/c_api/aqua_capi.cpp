@@ -232,7 +232,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         cfg.client_name = config->client_name;
     }
     if (config->jb_capacity_slots != 0) {
-        cfg.jb_capacity_slots = config->jb_capacity_slots;
+        cfg.playout_capacity_slots = config->jb_capacity_slots;
     }
     if (config->heartbeat_handshake_interval_ms != 0) {
         cfg.heartbeat_handshake_interval = std::chrono::milliseconds(config->heartbeat_handshake_interval_ms);
@@ -258,28 +258,28 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         cfg.playback.route = aqua::audio::AudioRoute::follow_system();
     }
     // 0 = 自适应开（默认）；非 0 = 固定 target 既有行为。
-    cfg.jb_adaptive_target = config->jb_fixed_target == 0;
+    cfg.playout_adaptive_target = config->jb_fixed_target == 0;
     // 0 = PCM concealment 开（默认）；非 0 = 关闭（缺帧静音 v1 行为）。
-    cfg.jb_pcm_concealment = config->jb_disable_concealment == 0;
-    // JB 自适应微调（与 CLI --jb-min-target 对齐）：
+    cfg.playout_pcm_concealment = config->jb_disable_concealment == 0;
+    // 播放窗口自适应微调（与 CLI --jb-min-target 对齐）：
     // min-target 0 = 默认 3，显式值经 controller 的几何地板托底与容量钳制
     // 兜住，无需在此校验区间。
     if (config->jb_min_target_slots != 0) {
-        cfg.jb_min_target_slots = config->jb_min_target_slots;
+        cfg.playout_min_target_slots = config->jb_min_target_slots;
     }
     // 现场调优旋钮（--jb-stall-peak-cap / --jb-stall-decay / --jb-stall-threshold
     // 的 C API 镜像）：zero-init 惯例同上——0 / 负值 / 非有限 = core 默认值，
     // Kotlin 侧不填即保持既有行为。0 的极值语义（关闭对应机制）只在 CLI 暴露。
     if (config->jb_stall_peak_cap_slots > 0.0 && std::isfinite(config->jb_stall_peak_cap_slots)) {
-        cfg.jb_stall_peak_cap_slots = config->jb_stall_peak_cap_slots;
+        cfg.playout_stall_peak_cap_slots = config->jb_stall_peak_cap_slots;
     }
     if (config->jb_stall_peak_decay_ms_per_sec > 0.0
         && std::isfinite(config->jb_stall_peak_decay_ms_per_sec)) {
-        cfg.jb_stall_peak_decay_ms_per_sec = config->jb_stall_peak_decay_ms_per_sec;
+        cfg.estimator_stall_peak_decay_ms_per_sec = config->jb_stall_peak_decay_ms_per_sec;
     }
     if (config->jb_stall_threshold_packets > 0.0
         && std::isfinite(config->jb_stall_threshold_packets)) {
-        cfg.jb_stall_threshold_packets = config->jb_stall_threshold_packets;
+        cfg.estimator_stall_threshold_packets = config->jb_stall_threshold_packets;
     }
 
     // unique_ptr 中转 + catch：ClientRuntime 构造可能抛出（UdpClient 等成员

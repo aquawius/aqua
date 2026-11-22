@@ -16,7 +16,7 @@ aqua::runtime::ClientRuntimeConfig make_valid_config()
 
 } // namespace
 
-// 聚合快照的字段契约：Created 状态下全部为初始零值（jb_ 尚未创建，
+// 聚合快照的字段契约：Created 状态下全部为初始零值（播放窗口尚未创建，
 // capacity/used 为 0 而不是配置值）。
 TEST(ClientRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
 {

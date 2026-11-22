@@ -103,16 +103,16 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
-    EXPECT_DOUBLE_EQ(cfg.jb_capacity_ms, 110.0);
-    EXPECT_DOUBLE_EQ(cfg.jb_min_target_ms, 11.0);
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_peak_cap_slots, -1.0) << "-1 = 策略默认 44ms";
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_peak_decay_ms_per_sec, 20.0);
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_threshold_packets, 5.0);
-    EXPECT_TRUE(cfg.jb_adaptive_target);
-    EXPECT_TRUE(cfg.jb_pcm_concealment);
-    EXPECT_TRUE(cfg.jb_splice_enabled);
-    EXPECT_TRUE(cfg.jb_rate_control);
-    EXPECT_FALSE(cfg.jb_packet_trace);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 110.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_min_target_ms, 11.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0) << "-1 = 策略默认 44ms";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
+    EXPECT_TRUE(cfg.playout_adaptive_target);
+    EXPECT_TRUE(cfg.playout_pcm_concealment);
+    EXPECT_TRUE(cfg.playout_splice_enabled);
+    EXPECT_TRUE(cfg.playout_rate_control);
+    EXPECT_FALSE(cfg.playout_packet_trace);
     EXPECT_EQ(cfg.request_codec, std::nullopt);
     EXPECT_EQ(cfg.request_packet_us, 0u);
     EXPECT_EQ(cfg.request_opus_bitrate_kbps, 0u);
@@ -150,17 +150,17 @@ TEST(CliClientOptionsContractTest, JbKnobsReachTheConfigWithTheirExtremeValues)
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
-    EXPECT_DOUBLE_EQ(cfg.jb_capacity_ms, 88.0);
-    EXPECT_DOUBLE_EQ(cfg.jb_min_target_ms, 22.0);
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_peak_cap_slots, 0.0) << "0 = 关闭 stall 项";
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
-    EXPECT_DOUBLE_EQ(cfg.jb_stall_threshold_packets, 0.0) << "0 = 关检测";
-    EXPECT_FALSE(cfg.jb_adaptive_target);
-    EXPECT_FALSE(cfg.jb_pcm_concealment);
-    EXPECT_FALSE(cfg.jb_splice_enabled);
-    EXPECT_FALSE(cfg.jb_rate_control);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 88.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_min_target_ms, 22.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, 0.0) << "0 = 关闭 stall 项";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
+    EXPECT_FALSE(cfg.playout_adaptive_target);
+    EXPECT_FALSE(cfg.playout_pcm_concealment);
+    EXPECT_FALSE(cfg.playout_splice_enabled);
+    EXPECT_FALSE(cfg.playout_rate_control);
 
-    const auto& prov = cfg.jb_option_provenance;
+    const auto& prov = cfg.playout_option_provenance;
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
     EXPECT_TRUE(prov.stall_threshold);
@@ -172,11 +172,11 @@ TEST(CliClientOptionsContractTest, StallCapKeepsTheSlotOverrideAndTheDefaultMark
 {
     const auto negative = run_with_defaults({ "--jb-stall-peak-cap", "-5" });
     ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
-    EXPECT_DOUBLE_EQ(negative.config.jb_stall_peak_cap_slots, -5.0);
+    EXPECT_DOUBLE_EQ(negative.config.playout_stall_peak_cap_slots, -5.0);
 
     const auto slots = run_with_defaults({ "--jb-stall-peak-cap", "12" });
     ASSERT_EQ(slots.outcome, aqua::cli::ParseOutcome::Run) << slots.stderr_text;
-    EXPECT_DOUBLE_EQ(slots.config.jb_stall_peak_cap_slots, 12.0);
+    EXPECT_DOUBLE_EQ(slots.config.playout_stall_peak_cap_slots, 12.0);
 }
 
 TEST(CliClientOptionsContractTest, RemovedUnderrunPenaltyIsNoLongerAnOption)
@@ -209,23 +209,23 @@ TEST(CliClientOptionsContractTest, RateControlTruthTableAndShorthandOverride)
 {
     const auto defaulted = run_with_defaults();
     ASSERT_EQ(defaulted.outcome, aqua::cli::ParseOutcome::Run) << defaulted.stderr_text;
-    EXPECT_TRUE(defaulted.config.jb_rate_control) << "两者都不传：速率控制默认开";
+    EXPECT_TRUE(defaulted.config.playout_rate_control) << "两者都不传：速率控制默认开";
 
     const auto explicit_true = run_with_defaults({ "--jb-rate-control=true" });
     ASSERT_EQ(explicit_true.outcome, aqua::cli::ParseOutcome::Run) << explicit_true.stderr_text;
-    EXPECT_TRUE(explicit_true.config.jb_rate_control) << "显式 true 必须生效";
+    EXPECT_TRUE(explicit_true.config.playout_rate_control) << "显式 true 必须生效";
 
     const auto explicit_false = run_with_defaults({ "--jb-rate-control=false" });
     ASSERT_EQ(explicit_false.outcome, aqua::cli::ParseOutcome::Run) << explicit_false.stderr_text;
-    EXPECT_FALSE(explicit_false.config.jb_rate_control) << "显式 false 必须关掉执行器";
+    EXPECT_FALSE(explicit_false.config.playout_rate_control) << "显式 false 必须关掉执行器";
 
     const auto shorthand = run_with_defaults({ "--jb-no-rate-control" });
     ASSERT_EQ(shorthand.outcome, aqua::cli::ParseOutcome::Run) << shorthand.stderr_text;
-    EXPECT_FALSE(shorthand.config.jb_rate_control) << "--jb-no-rate-control 仍是否定简写";
+    EXPECT_FALSE(shorthand.config.playout_rate_control) << "--jb-no-rate-control 仍是否定简写";
 
     const auto both = run_with_defaults({ "--jb-rate-control=true", "--jb-no-rate-control" });
     ASSERT_EQ(both.outcome, aqua::cli::ParseOutcome::Run) << both.stderr_text;
-    EXPECT_FALSE(both.config.jb_rate_control) << "两种形式同时出现时 --jb-no-rate-control 获胜";
+    EXPECT_FALSE(both.config.playout_rate_control) << "两种形式同时出现时 --jb-no-rate-control 获胜";
 }
 
 // 两个前端的 usage 都取 argv[0] 的 basename：CLI 与 GUI 复用同一个 parser 时，

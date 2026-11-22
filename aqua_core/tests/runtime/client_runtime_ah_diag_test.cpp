@@ -225,7 +225,7 @@ runtime::ClientRuntimeConfig make_runtime_config(std::uint16_t port)
     cfg.rpc_port = port;
     cfg.client_name = "ah-diag-test";
     cfg.heartbeat_handshake_interval = 50ms; // 关联快速建立
-    cfg.jb_capacity_slots = kCapacitySlots;
+    cfg.playout_capacity_slots = kCapacitySlots;
     // 确定性回调几何：480 帧/拍 → 几何地板 3 槽、初始 T=4 槽。
     cfg.playback.frames_per_buffer = kF;
     return cfg;

@@ -331,7 +331,7 @@ void ClientSession::worker_main(SessionConfig config)
     // for(;;) 才开始，转换段在它外面）。
     try {
     // UI 侧配置 → core 配置（一次转换，重连复用同一个 runtime_config）。
-    // JB 参数与播放路由都是"连接属性"：ClientRuntime 构造时固化，运行期不可改
+    // 播放窗口参数与播放路由都是"连接属性"：ClientRuntime 构造时固化，运行期不可改
     // ——这正是连接期间锁住这些控件的原因。
     aqua::runtime::ClientRuntimeConfig runtime_config;
     runtime_config.rpc_ip = config.rpc_ip;
@@ -341,15 +341,15 @@ void ClientSession::worker_main(SessionConfig config)
     runtime_config.playback.route = (config.pin_device && !config.device_id.empty())
         ? aqua::audio::AudioRoute::pin(config.device_id)
         : aqua::audio::AudioRoute::follow_system();
-    runtime_config.jb_capacity_slots = config.jb.capacity;
-    runtime_config.jb_min_target_slots = config.jb.min_target;
-    runtime_config.jb_stall_peak_cap_slots = config.jb.stall_peak_cap;
-    runtime_config.jb_stall_peak_decay_ms_per_sec = config.jb.stall_decay;
-    runtime_config.jb_stall_threshold_packets = config.jb.stall_threshold;
-    runtime_config.jb_adaptive_target = config.jb_adaptive_target;
-    runtime_config.jb_pcm_concealment = config.jb_concealment;
-    runtime_config.jb_splice_enabled = config.jb_splice;
-    runtime_config.jb_packet_trace = config.jb_packet_trace;
+    runtime_config.playout_capacity_slots = config.playout.capacity;
+    runtime_config.playout_min_target_slots = config.playout.min_target;
+    runtime_config.playout_stall_peak_cap_slots = config.playout.stall_peak_cap;
+    runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_decay;
+    runtime_config.estimator_stall_threshold_packets = config.playout.stall_threshold;
+    runtime_config.playout_adaptive_target = config.playout_adaptive_target;
+    runtime_config.playout_pcm_concealment = config.playout_concealment;
+    runtime_config.playout_splice_enabled = config.playout_splice;
+    runtime_config.playout_packet_trace = config.playout_packet_trace;
     runtime_config.playback.frames_per_buffer =
         config.playback_buffer_frames > 0
         ? static_cast<std::uint32_t>(config.playback_buffer_frames)

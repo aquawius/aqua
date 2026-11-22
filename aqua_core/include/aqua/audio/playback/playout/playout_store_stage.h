@@ -33,7 +33,7 @@ struct StorePlaybackConfig {
     double packet_ms = 0.0; // 一槽多少毫秒（F / 采样率）
     std::uint32_t sample_rate = 48000; // lead_frames → ms 的换算
     bool rate_control = false;
-    // 执行器配置整包透传（唯一真相来源 = ClientRuntime 的 config_.jb_rate_actuator）。
+    // 执行器配置整包透传（唯一真相来源 = ClientRuntime 的 config_.playout_rate_actuator）。
     // 只传 max_ratio 会让 store 路径静默忽略将来新增的调节项。
     RateActuatorConfig actuator { };
     std::uint32_t max_frames = 0; // 单拍最多多少帧（后端决定）
