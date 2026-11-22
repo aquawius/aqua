@@ -8,7 +8,7 @@
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/playback/audio_playback.h"
 #include "aqua/audio/playback/playback_state.h"
-#include "aqua/audio/playback/playout/playout_controller.h" // PlayoutState/DropReason 名字渲染
+#include "aqua/audio/playback/playout/playout_types.h" // PlayoutState/DropReason 名字渲染
 #include "aqua/runtime/runtime_state.h"
 
 #include <format>
