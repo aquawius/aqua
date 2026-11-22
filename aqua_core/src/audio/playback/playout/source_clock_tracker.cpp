@@ -142,7 +142,7 @@ void SourceClockTracker::observe(std::uint64_t media_sequence, std::uint32_t tim
         frontier_media_ = media_sequence;
         frontier_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
         // 精确源媒体只在前沿前进时更新：late/reorder 包携带更旧的源位置，不得拉回 exact
-        //（播放头 / 落点 / BL 都读它，必须单调）。
+        // （播放头 / 落点 / BL 都读它，必须单调）。
         if (ext >= base_ts_ext_) {
             exact_source_media_ = ext - base_ts_ext_;
         }

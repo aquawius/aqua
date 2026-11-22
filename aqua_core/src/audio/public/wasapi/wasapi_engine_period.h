@@ -8,7 +8,7 @@
 //
 // 本文件**有意不依赖 Windows SDK**：输入就是
 // `IAudioClient3::GetSharedModeEnginePeriod` 直接给出的四个边界值
-//（在 Windows 上 `UINT32` 即 `unsigned int`，与 `std::uint32_t` 同类型）。
+// （在 Windows 上 `UINT32` 即 `unsigned int`，与 `std::uint32_t` 同类型）。
 
 #include <algorithm>
 #include <cstdint>

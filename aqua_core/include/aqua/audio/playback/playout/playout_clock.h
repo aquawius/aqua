@@ -4,7 +4,7 @@
 // 播放头（采样级）：精确媒体位置 P（帧）+ 槽 cursor k + 当前包起点 m。
 //
 // P 与槽网格解耦：P 以帧为单位连续前进；k 每消费一个包 +1；m = 当前包精确媒体起点
-//（= PacketStorePullResult.media_frame，由 pull 经 set_packet_start 喂入）。包内偏移 = P − m。
+// （= PacketStorePullResult.media_frame，由 pull 经 set_packet_start 喂入）。包内偏移 = P − m。
 // 亚槽余数（m ≠ k×F）由 m 携带，不再被槽量化丢掉。
 //
 // 兼容层：未喂 set_packet_start 时 m 默认 k×F（对齐流），此时 sequence()=k、

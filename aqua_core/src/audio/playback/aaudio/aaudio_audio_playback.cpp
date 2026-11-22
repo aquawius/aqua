@@ -66,7 +66,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         config.frames_per_buffer, config.low_latency);
 
     // 半死流防护：report_fatal_once() 把 running_ 置 false 但不 close
-    //（close 留给控制线程 stop()，避免在回调线程内关流死锁）。若不经 stop()
+    // （close 留给控制线程 stop()，避免在回调线程内关流死锁）。若不经 stop()
     // 直接 start()，旧 stream_ 会被覆盖泄漏且旧 data 回调仍在飞。
     // 对齐 WASAPI 两后端的 `running_ || thread.joinable()` 门禁。
     if (running_.load(std::memory_order_acquire) || stream_ != nullptr) {
@@ -186,7 +186,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         // （`AAudioStream_setBufferSizeInFrames`），本项目不设置。低延迟靠 `low_latency`
         // —— AAUDIO_PERFORMANCE_MODE_LOW_LATENCY 使用更小的缓冲区。
         // 折算走 frames_per_buffer_as_int32()：容量参数是 int32_t，u32 直转会让超大请求变负数
-        //（契约见 audio_playback_config.h）。
+        // （契约见 audio_playback_config.h）。
         if (config.frames_per_buffer != 0) {
             AAudioStreamBuilder_setBufferCapacityInFrames(
                 raw_builder, frames_per_buffer_as_int32(config.frames_per_buffer));

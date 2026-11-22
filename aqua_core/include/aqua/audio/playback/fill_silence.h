@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_FILL_SILENCE_H
-#define AQUA_AUDIO_FILL_SILENCE_H
+#ifndef AQUA_AUDIO_PLAYBACK_FILL_SILENCE_H
+#define AQUA_AUDIO_PLAYBACK_FILL_SILENCE_H
 
 // 播放后端共用的静音填充（RT 安全：无分配、无锁、无系统调用）。
 
@@ -22,4 +22,4 @@ inline void fill_silence_tail(std::span<std::byte> output, std::size_t written_b
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_FILL_SILENCE_H
+#endif // AQUA_AUDIO_PLAYBACK_FILL_SILENCE_H

@@ -543,7 +543,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     arrival_gap_p99_ms_.store(input.arrival_gap_p99_ms, std::memory_order_relaxed);
     // observe-only：记录播放侧反馈快照，不进 target_ms_for/地板/投票/clean_window。
     // 在 forced-T/5s 门早退之前记录，早退拍也留痕。obs_lead_frames_ 不发布到 po
-    //（po.lead_ms 已直读 lead_frames()），push strand 封闭可 plain；其余三个诊断线程
+    // （po.lead_ms 已直读 lead_frames()），push strand 封闭可 plain；其余三个诊断线程
     // 跨读 → atomic（plain 跨线程读是 data race）。
     obs_lead_frames_ = input.lead_frames;
     obs_late_deficit_.store(input.late_deficit, std::memory_order_relaxed);
@@ -553,7 +553,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 乱序被 estimator 记成 gap_events → 快攻 T+1 → T 顶满旧上限 → H 冻结 → OOW 自激。
     // loss_events 只保留 clean_window 用途（target_eval_loss_events_），不再驱动 T。
     // 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
-    //（复现锁死必需，不是 T_max），绕过 5s 评估门与涨跌投票。只改设定值，不动播放头。
+    // （复现锁死必需，不是 T_max），绕过 5s 评估门与涨跌投票。只改设定值，不动播放头。
     if (const auto forced = test_forced_target_slots_.load(std::memory_order_relaxed);
         forced != 0) {
         const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
@@ -649,8 +649,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             + packet_ms() + measured_block_ms + cfg.drift_floor_margin_ms;
         // 安全帽 T_max 不可被下界击穿——drift_floor > T_max 时 target_ms_for 的
         // hi_ms=max(lo,hi) 会让上界给下界让位（clamp 反转），T 突破 cap 使前向重锚失效
-        //（否则会复活越窗自激）。raw drift 已不进地板，但 block 项用实测到达 P99
-        //（延迟阶跃/积压可达数百 ms）没有上界，仍须防御性钳制；dfloor 诊断存钳制后的值。
+        // （否则会复活越窗自激）。raw drift 已不进地板，但 block 项用实测到达 P99
+        // （延迟阶跃/积压可达数百 ms）没有上界，仍须防御性钳制；dfloor 诊断存钳制后的值。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         if (drift_floor > max_target_ms) {
             log_debug_fmt("playout drift floor capped: t_ns={} drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
@@ -1966,7 +1966,7 @@ void PlayoutController::reset() noexcept
     // push-strand / pull 独占字段可安全清。
     // 最高优先：last_seen_extended_（A，含被拒包）不清则新流低 frame_index + 旧流
     // 巨大 A → 前向重锚判据恒真 → 首拍伪 ForwardReanchor 锚到旧 A−T → 新包全 Late/OOW
-    //（越窗自激形态，旧流残留地雷）。
+    // （越窗自激形态，旧流残留地雷）。
     last_seen_extended_.store(0, std::memory_order_relaxed);
     // 旧到达节奏 P99 回"未建立"：pull 高水位退回 max(10ms, ·) 的 10ms 下限。
     arrival_gap_p99_ms_.store(-1.0, std::memory_order_relaxed);
@@ -1998,7 +1998,7 @@ void PlayoutController::reset() noexcept
     last_pull_ns_ = 0;
     // 有意保留：target_floor_ms_（端点几何，control 写）、
     // render_gap_threshold_ns_、pull_interval_ewma_ms_（设备节奏）、累计诊断
-    //（resync_events_/target_changes_/stream_restart_reanchor_/render_gap_events_）、
+    // （resync_events_/target_changes_/stream_restart_reanchor_/render_gap_events_）、
     // test_forced_target_slots_（test 钩子由测试显式 set 0 关闭）。
 }
 

@@ -436,7 +436,7 @@ void ClientSession::worker_main(SessionConfig config)
 
         if (!started) {
             // 用户在这轮握手期间点了取消：按"已断开"收尾，不要报"连接失败"
-            //（那是我们把人家要连的东西掐了，不是服务器的问题）。
+            // （那是我们把人家要连的东西掐了，不是服务器的问题）。
             if (stop_requested_.load(std::memory_order_acquire)) {
                 clear_runtime_handles();
                 publish(UiPhase::Idle, "已断开");

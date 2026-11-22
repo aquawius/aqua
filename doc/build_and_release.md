@@ -123,6 +123,18 @@ ctest --test-dir cmake_build/windows-x64-debug --build-config Debug --output-on-
 - `ctest --preset` 已带 configuration，不再需要 `-C`；用 `--test-dir` 的写法才需要
   `--build-config`/`-C`。
 - 测试的完整矩阵、并行运行与过滤方式见 [testing.md](testing.md)。
+- **不跑全库 clang-format。** `.clang-format` 只描述仓库既有风格（clang-format
+  **22.1.3**，随 VS 18 的 LLVM 工具链安装，不在 PATH），不是统一改格式的开关：全库
+  格式化会打散手写 include 分组、注释断行与行尾对齐，破坏后续切片的可审性。只允许对
+  **单个文件**格式化，且先确认该文件零残余（`--output-replacements-xml` 输出为空）
+  再 `-i`：
+  ```powershell
+  & 'C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Tools\Llvm\x64\bin\clang-format.exe' `
+      --output-replacements-xml aqua_core/src/foo.cpp
+  ```
+  已知无法用配置消除的残余（不要为它们改代码）：空 braced-init `{}` 会被写成 `{ }`；
+  `ColumnLimit: 0` 下单行 enum 会被拆成多行；手工缩进的注释续行会被拉回代码缩进。
+  另外 `aqua_core/include/aqua/**` 中仍有极少数文件是混合行尾，格式化前先统一行尾。
 
 Android 不走通用 preset 命令行，而是由脚本先构建 `aqua_capi`：
 

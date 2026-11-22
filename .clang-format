@@ -1,1 +1,29 @@
+# Aqua 的 clang-format 配置。工具版本：clang-format 22.1.3（随 Visual Studio 18
+# 的 LLVM 工具链安装，不在 PATH）。本文件是"描述本仓库既有风格"，不是改造开关；
+# 仓库不跑全库格式化，单文件格式化的前置条件见 doc/build_and_release.md §3。
+#
+# 为什么是这几条：
+#   * BasedOnStyle: WebKit —— 与仓库主导写法最接近：4 空格缩进、函数/类大括号
+#     换行、NamespaceIndentation: Inner（外层 namespace 不缩进、内层匿名 namespace
+#     缩进）。不要改成 None：会与本仓库多数文件的匿名 namespace 写法冲突。
+#   * SortIncludes: Never —— include 顺序是手写的 own-header-first 分组
+#     （own header → 项目头 → 标准库/三方），自动排序会打散分组并放大 diff。
+#   * ReflowComments: false —— 注释是按阅读节奏手工断行的；续行可以是
+#     `//（...` 这类全角标点起头，重排会改写措辞与换行。
+#   * AlignTrailingComments: {Kind: Leave} —— 行尾注释由作者手工对齐（部分块对齐、
+#     部分单空格），格式化器不应重新对齐或压缩。
+#   * AlignEscapedNewlines: DontAlign —— 宏续行的反斜杠紧跟内容，不按列右对齐；
+#     WebKit 默认的 Right 会把整片宏体重排。
+#   * 不设 ColumnLimit（WebKit 默认 0）—— 手写换行就是最终换行；有限列宽会把
+#     人工断行重新拼成一行。代价是 ColumnLimit: 0 下 AllowShortEnumsOnASingleLine
+#     不生效，单行 enum 会被拆开（见下方残余说明）。
+#
+# 已知无法用配置消除的残余（改动代码才能消，本仓库不改）：空 braced-init `{}`
+# 会被写成 `{ }`；ColumnLimit: 0 下单行 enum 会被拆成多行；手工缩进的注释续行
+# 会被拉回代码缩进。对单文件格式化前先确认这些残余为零，否则不要 `-i`。
 BasedOnStyle: WebKit
+SortIncludes: Never
+ReflowComments: false
+AlignTrailingComments:
+  Kind: Leave
+AlignEscapedNewlines: DontAlign

@@ -15,6 +15,7 @@
 
 #include "aqua/audio/audio_format.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 

@@ -83,7 +83,7 @@ TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
 }
 
 // 2) 下界 = 几何地板：F=480 时公式下限 ceil(20/10)=2，地板 3 才会真正起作用。
-//（F=240 时公式下限是 ceil(20/5)=4，地板 3 够不到——这是 margin 决定的，不是 bug。）
+// （F=240 时公式下限是 ceil(20/5)=4，地板 3 够不到——这是 margin 决定的，不是 bug。）
 TEST(PlayoutTargetTest, FloorBindsWhenTheMarginIsSmallerThanTheFloor)
 {
     PlayoutPolicyConfig policy;

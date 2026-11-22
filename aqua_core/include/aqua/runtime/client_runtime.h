@@ -28,6 +28,7 @@
 #include "aqua/runtime/gating/resync_quiescence.h"
 #include "aqua/runtime/runtime_state.h"
 
+#include <array>
 #include <asio.hpp>
 
 #include <atomic>
@@ -36,6 +37,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <expected>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>

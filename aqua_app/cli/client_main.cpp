@@ -107,7 +107,7 @@ int main(int argc, char** argv)
 
         // 诊断 tick 用独立线程而非 ioc 定时器：即便诊断行已压缩成紧凑块，同步写
         // 控制台（Windows 控制台写可阻塞数 ms ~ 数十 ms）仍会卡住网络收发
-        //（async_receive 派发 / tx strand 泵）。独立线程承担格式化与写盘，避免在
+        // （async_receive 派发 / tx strand 泵）。独立线程承担格式化与写盘，避免在
         // 网络链路上制造周期性收包空隙。
         // take_diagnostics_snapshot / last_audio_error 是 C API 契约、任意线程
         // 可调，独立线程调用无并发问题。

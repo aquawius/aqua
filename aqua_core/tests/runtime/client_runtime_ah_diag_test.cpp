@@ -165,7 +165,7 @@ private:
 };
 
 // 真实服务端 fixture（同 resync_resilience）：SessionManager + ControlServer
-//（TCP 控制面，端口 0）+ UdpServer（数据面，端口 0）。析构序：控制面 shutdown +
+// （TCP 控制面，端口 0）+ UdpServer（数据面，端口 0）。析构序：控制面 shutdown +
 // join → udp stop → io stop + join；测试里的 runtime 先于 fixture 析构。
 struct AhServerFixture {
     std::shared_ptr<aqua::session::SessionManager> sessions
@@ -337,7 +337,7 @@ TEST(ClientRuntimeAhDiagTest, U64ArrivalAheadAhIsLeadMinusOne)
 
 // ---- ③ u16 路径：media_frontier≡0、ah 无意义 → 0 哨兵（has_u64_media 门控）----
 // 生产 recv 路径恒走 u64 push；u16 store 状态经 test_playout_store() 直接驱动
-//（此刻 recv strand 无音频到达，测试线程是唯一 push 生产者——SPSC 契约成立，
+// （此刻 recv strand 无音频到达，测试线程是唯一 push 生产者——SPSC 契约成立，
 // 范式同 resync_resilience 的 push_new_stream）。判别力：frontier=4 而
 // media_frontier=0，旧式会输出 4，新式必须输出 0 哨兵。
 TEST(ClientRuntimeAhDiagTest, U16PathAhIsZeroSentinel)

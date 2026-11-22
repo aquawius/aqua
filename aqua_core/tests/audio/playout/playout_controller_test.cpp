@@ -2039,7 +2039,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
 
     // ---- 前向重锚地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
     // 抽干到前沿（拍数随前跳落点不同，按 lead 收敛循环）；bl_ewma 每拍喂真实 BL
-    //（模拟 stage 行为，避免残留 27ms 反复触发高水位）。
+    // （模拟 stage 行为，避免残留 27ms 反复触发高水位）。
     for (int i = 0; i < 20 && c->lead_frames() > 0; ++i) {
         now += 2'000'000ull;
         c->note_bl_ewma_ms(static_cast<double>(c->lead_frames()) * 1000.0 / 48000.0);
@@ -2232,7 +2232,7 @@ TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
 // 30s 收敛门 + 回归：valid 只表示"窗长/样本够了"，不授权 raw drift。
 // 有效但未收敛 + 2%（≈20000ppm）→ 地板必须是冷启界 18ms，不是 raw 的 214ms/T_max；
 // 连续 6 次干净评估（30s）后才进入收敛档（drift_floor_converged() 证明），地板仍 18ms
-//（收敛档 FF 误差界与冷启界同为 400ppm）。
+// （收敛档 FF 误差界与冷启界同为 400ppm）。
 TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2880,7 +2880,7 @@ TEST(PlayoutControllerTest, U16FrozenPathUnchangedByControlLaw)
 
 // 安全帽：valid 污染漂移 5%（≈50000ppm）首拍只给冷启界 18ms（raw 不进地板）；
 // 再用实测 block=200ms 把 drift_floor 推到 4+2+200+2=208ms ≫ T_max=108ms，必须钳到 T_max
-//（否则 target_ms_for 的 clamp 反转会让 T 击穿 cap）。
+// （否则 target_ms_for 的 clamp 反转会让 T 击穿 cap）。
 TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -3110,7 +3110,7 @@ TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
 }
 
 // 通道通：obs 访问器如实记录输入快照——含 5s 门早退拍与 forced-T 早退拍
-//（记录点在两处早退之前）。obs_lead_frames_ 同 strand plain 读（测试即 push strand）。
+// （记录点在两处早退之前）。obs_lead_frames_ 同 strand plain 读（测试即 push strand）。
 TEST(PlayoutControllerTest, ObserveChannelRecordsInputSnapshot)
 {
     auto c = make_drift_controller();

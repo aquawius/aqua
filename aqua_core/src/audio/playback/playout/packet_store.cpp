@@ -219,7 +219,7 @@ PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
     std::span<std::byte> out_payload) const noexcept
 {
     // 瘦结果 + payload 直拷调用方缓冲。不再构造 8KB 中间结构
-    //（旧实现每次 pull 值初始化清零 8KB，命中再双拷贝）。
+    // （旧实现每次 pull 值初始化清零 8KB，命中再双拷贝）。
     PacketStorePullResult result;
     result.kind = PacketStorePullKind::Packet;
     result.raw_sequence = slot.raw_sequence;

@@ -124,7 +124,7 @@ std::optional<asio::ip::udp::endpoint> SessionManager::get_endpoint(session_id_t
     }
     // 未完成 UDP 握手（仍为 Created）时没有有效 endpoint，返回 nullopt ——
     // 与 session_manager.h 上 get_endpoint() 自己声明的契约一致
-    //（"获取已完成 UDP 握手的 NAT endpoint；Created 状态返回 nullopt"）。
+    // （"获取已完成 UDP 握手的 NAT endpoint；Created 状态返回 nullopt"）。
     if (it->second.state != SessionState::Connected) {
         return std::nullopt;
     }

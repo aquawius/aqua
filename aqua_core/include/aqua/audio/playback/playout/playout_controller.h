@@ -243,7 +243,7 @@ public:
     // 无内容态：播放头前面没有缓冲音频（lead==0），或重锚后尚未重新开播（started_=false
     // 的 prefill 阶段，此时 published lead 仍是旧值）。速率环据此喂 neutral lead，
     // 避免静默期把 lead=0 当成"缓冲不足"驱动 ratio 漂移。不阻止播放头前进
-    //（hold/ratchet 属于 Recover 状态机）；长静默的容量问题由重锚→prefill 兜底。
+    // （hold/ratchet 属于 Recover 状态机）；长静默的容量问题由重锚→prefill 兜底。
     [[nodiscard]] bool no_content() const noexcept
     {
         return published_lead_frames_.load(std::memory_order_relaxed) == 0 || !started_;
@@ -294,7 +294,7 @@ public:
         // 实测到达节奏 P99（ms，<0=未建立）：target 的 block 项用它替代写死 10ms。
         double arrival_gap_p99_ms = -1.0;
         // observe-only：播放侧反馈快照，只记录+诊断，**不是控制输入**
-        //（target_ms_for/漂移地板/涨跌投票/clean_window 均不读；闭环后才接控制）。
+        // （target_ms_for/漂移地板/涨跌投票/clean_window 均不读；闭环后才接控制）。
         std::uint64_t lead_frames = 0;        // controller.lead_frames()（published_lead_frames_ atomic）
         std::int64_t late_deficit = 0;        // controller.late_deficit()（plain，push strand 同域）
         std::uint64_t rate_saturated = 0;     // controller.rate_saturated()（atomic，stage 发布）
@@ -320,7 +320,7 @@ public:
         return rate_saturated_.load(std::memory_order_relaxed);
     }
     // 测试钩子（test-only，默认 0=off）：强制 T 设定值，钳到旧几何 cap−2
-    //（复现锁死必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
+    // （复现锁死必需，不是 T_max 45），绕过 eval/涨跌。control 线程写、push strand 读。
     // 只影响 T 设定值；播放头/窗/掩盖不变。
     void set_test_forced_target_slots(std::uint32_t slots) noexcept
     {
@@ -498,7 +498,7 @@ public:
         return store_->has_u64_media();
     }
     // 源时钟漂移前馈（比例；源快于设备为正）。读 tracker 快照，invalid/未播种 → 0
-    //（PI 独自扛）。StorePlaybackStage 的 u64 分支喂之前再 clamp ±max_ratio；u16 不读。
+    // （PI 独自扛）。StorePlaybackStage 的 u64 分支喂之前再 clamp ±max_ratio；u16 不读。
     [[nodiscard]] double source_drift() const noexcept;
 
     [[nodiscard]] std::uint64_t reanchor_count() const noexcept
@@ -620,7 +620,7 @@ private:
     std::size_t late_win_count_ = 0;
     std::uint32_t late_win_lates_ = 0;
     // 把窗内 late 分数 / fill 增长发布给 pull 线程做卡死判据
-    //（push strand 写、pull 读；复用口径，检测逻辑不变）。分数 0–100，样本不足=0。
+    // （push strand 写、pull 读；复用口径，检测逻辑不变）。分数 0–100，样本不足=0。
     std::atomic<std::uint32_t> late_fraction_pct_ { 0 };
     std::atomic<bool> fill_growing_ { false };
     // 触发源区分（投递成功才计；钉死 deficit vs consecutive vs fraction）。

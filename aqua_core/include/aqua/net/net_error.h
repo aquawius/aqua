@@ -9,6 +9,7 @@
 // 且 [[nodiscard]] 让"忽略返回值"成为显式行为。
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <utility>

@@ -19,7 +19,7 @@ enum class PlayoutState : std::uint8_t {
 };
 
 // DropToTarget 触发源细分。每个 drop_beat 触发源都写 last_drop_reason_
-//（Starved 三支优先级 oow > stuck > hold；high_water；前向重锚覆盖初值）。
+// （Starved 三支优先级 oow > stuck > hold；high_water；前向重锚覆盖初值）。
 enum class DropReason : std::uint8_t {
     None = 0,
     HighWater = 1,        // BL_ewma > T + max(10ms, gap_p99) 持续≥2 拍

@@ -81,7 +81,7 @@ void evaluate(PlayoutController& c, std::uint64_t& now, double tail_ms, int time
 
 // 硬回归 1：H 冻结、A−H>cap−T 时，drop 落点必须是 A_frames−T_frames（绕过
 // H clamp），re-prefill 后新包入窗、media 前进、epoch 有界。旧 clamp 把落点压回 H−T
-//（甚至回拨播放头）→ 后续包永远 OOW → 本测试在旧代码下必失败。
+// （甚至回拨播放头）→ 后续包永远 OOW → 本测试在旧代码下必失败。
 TEST(PlayoutStopgapTest, ForwardReanchorUsesArrivalHeadAndBypassesHClamp)
 {
     auto c = make_stopgap_controller(106.0); // T = cap−2 = 53 槽（锁死几何）

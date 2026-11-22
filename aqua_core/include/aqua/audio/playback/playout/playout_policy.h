@@ -144,7 +144,7 @@ struct PlayoutPolicyConfig {
     double target_floor_ms = 0.0;
     // T_max = cap − headroom（**仅 u64**；u16 冻结保留 cap−2）。
     // 前向余量是**时间量**（毫秒）：20ms = 采集突发 + 抖动 + 阶跃余量，与 ptime 解耦
-    //（同 stall_cap_ms/max_plc_ms 风格）。槽数由 controller 按 ceil(ms/packet_ms) 派生：
+    // （同 stall_cap_ms/max_plc_ms 风格）。槽数由 controller 按 ceil(ms/packet_ms) 派生：
     // 2ms→10 槽、10ms→2 槽、20ms→1 槽，各 ptime 的余量恒 ≈20ms。T_max=cap−headroom
     // 是安全帽，不是产品常数（乱序回填窗修正后 100ms jitter 需 ~56 槽 > cap → 容量扩展）。
     double target_headroom_ms = 20.0;

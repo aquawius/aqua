@@ -6,7 +6,8 @@
 // 起点 1e9 而不是 0：0 在 PlayoutController 里是"没有时间"的哨兵（旧调用点/未提供），
 // 用它当起点会让"第一拍"被当成"未提供时间"。
 
-#pragma once
+#ifndef AQUA_TESTS_AUDIO_PLAYOUT_PLAYOUT_TEST_CLOCK_H
+#define AQUA_TESTS_AUDIO_PLAYOUT_PLAYOUT_TEST_CLOCK_H
 
 #include <cstdint>
 
@@ -45,3 +46,5 @@ struct PlayoutTestClock {
 };
 
 } // namespace aqua::test
+
+#endif // AQUA_TESTS_AUDIO_PLAYOUT_PLAYOUT_TEST_CLOCK_H

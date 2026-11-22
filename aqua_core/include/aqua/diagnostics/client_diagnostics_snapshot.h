@@ -20,6 +20,7 @@
 #include "aqua/runtime/runtime_state.h"
 
 #include <cstdint>
+#include <string>
 
 namespace aqua::diagnostics {
 
@@ -88,7 +89,7 @@ struct ClientDiagnosticsSnapshot {
         bool anchored = false; // 播放头已锚定
         std::uint64_t play_sequence = 0;
         // 到达前沿（已见最大扩展序号，含越窗拒绝）与 exact media 前沿
-        //（已接受 u64 包的最大 media_frame）。稳态下 media_frontier/F == frontier。
+        // （已接受 u64 包的最大 media_frame）。稳态下 media_frontier/F == frontier。
         std::uint64_t frontier = 0;
         std::uint64_t media_frontier = 0;
         std::uint64_t epoch = 0; // 每次重锚 +1

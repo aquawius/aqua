@@ -13,6 +13,7 @@
 //   - control poll 节奏 -> runtime/runtime_state.h。
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 namespace aqua::config {

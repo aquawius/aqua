@@ -107,7 +107,7 @@ std::vector<SettingEntry> read_settings(const std::string& path)
         pending.append(line, chunk);
         // 一行超过 511 字节时 fgets 会分多次返回：先把余下片段续上再解析，
         // 否则后半截会被当成独立的一行，里面若带 '=' 就凭空多出一个假 key
-        //（手工编辑过的 ini / 粘贴进去的长 device id 都可能触发）。
+        // （手工编辑过的 ini / 粘贴进去的长 device id 都可能触发）。
         // 判据必须是「这一片段把缓冲区填满了」：只看"末字节不是 \n"的话，
         // 末行恰好 511×N 字节且无换行时 feof 尚未置位，会一路 continue 到
         // fgets 返回 nullptr 而整行丢失；CR-only 行尾也会被整份拼成一行。
@@ -216,7 +216,7 @@ void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src)
 bool write_settings_atomic(const std::string& path, const std::string& content)
 {
     // 临时文件名带进程内唯一后缀：两个实例 / 两次保存不会互相删掉对方的 .tmp
-    //（固定 "settings.ini.tmp" 时，A 刚写完就被 B 的 rename 抢走，A 保存失败）。
+    // （固定 "settings.ini.tmp" 时，A 刚写完就被 B 的 rename 抢走，A 保存失败）。
     static std::atomic<std::uint64_t> seq { 0 };
     const std::string tmp = path + ".tmp." + std::to_string(SDL_GetTicksNS())
         + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));

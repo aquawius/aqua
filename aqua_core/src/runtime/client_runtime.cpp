@@ -882,7 +882,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             const auto estimates = estimator->estimates();
             // 源时钟观测 + 快照发布（纯观测）。playhead/loss/deficit 读现有访问器，
             // 不反写 controller/store/estimator。playhead_media 用槽量化 play_sequence×F
-            //（亚槽偏移才精确发布）。
+            // （亚槽偏移才精确发布）。
             if (tracker != nullptr) {
                 tracker->observe(sequence, timestamp, ssrc, arrival_ns);
                 tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
@@ -1777,7 +1777,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
         po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
         // ah 口径：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
-        //（槽单位、向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效：
+        // （槽单位、向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效：
         // u16 路径 media_frontier≡0，ah 无意义 → 0 哨兵。正常稳态（前沿槽==已接受槽）
         // = −1；>0 = 到达领先内容前沿（锁死最早期指标）。纯诊断，控制律不消费。
         po.arrival_ahead_slots = playout_store_->has_u64_media()

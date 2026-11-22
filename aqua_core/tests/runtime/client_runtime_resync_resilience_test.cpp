@@ -24,7 +24,7 @@
 //      重发起 = 新对象，新 runtime 快照全零）。
 //
 // 与协议/状态机/strand 单元层（runtime/gating/）和 controller reset 单元层
-//（playout_controller_test.cpp）非同构：本文件是唯一驱动「真实数据面 + 完整编排 +
+// （playout_controller_test.cpp）非同构：本文件是唯一驱动「真实数据面 + 完整编排 +
 // 设备事务」的集成层。
 
 #include "aqua/runtime/client_runtime.h"

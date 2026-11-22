@@ -63,9 +63,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace aqua::audio {

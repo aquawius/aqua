@@ -28,6 +28,7 @@
 #include "aqua/audio/playback/audio_playback_config.h"
 #include "aqua/compat/move_only_function.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>

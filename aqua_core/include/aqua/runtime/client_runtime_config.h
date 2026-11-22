@@ -130,7 +130,7 @@ struct ClientRuntimeConfig {
 //
 // 为什么不变量必须由 Core 承担：client_name 不是自由文本，它是**协议约束** ——
 // 服务端 Connect 会硬拒空值与 >CONTROL_MAX_CLIENT_NAME_BYTES 的名字
-//（control_server.cpp）。只在 CLI parser 校验意味着 C API / JNI 入口绕过它，调用方
+// （control_server.cpp）。只在 CLI parser 校验意味着 C API / JNI 入口绕过它，调用方
 // 拿到的只是一个无信息量的"控制面连接失败"。同 validate_client_endpoint 的理由
 // （校验归 Core，CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);

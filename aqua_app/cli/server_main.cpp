@@ -136,7 +136,7 @@ int main(int argc, char** argv)
         // 快照串行化，内部无 ioc/strand 依赖，任意专用线程可调（客户端
         // poll_control 已验证同构路径）。
         // 声明顺序保证 control_thread 先于其引用的 server / ioc 析构
-        //（jthread 析构自动 request_stop + join，分片睡眠 ≤50ms 保证及时退出）。
+        // （jthread 析构自动 request_stop + join，分片睡眠 ≤50ms 保证及时退出）。
         std::jthread control_thread([&server, &ioc](std::stop_token st) {
             const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
             auto next = std::chrono::steady_clock::now() + period;

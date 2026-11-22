@@ -11,7 +11,8 @@
 //   · 若源帧需求超出 scratch（不应发生的契约违例）：退回直通，记 overflow，
 //     frames_filled 回到 controller 的值，且**所有诊断计数照常累计**。
 
-#pragma once
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_STORE_STAGE_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_STORE_STAGE_H
 
 #include "aqua/audio/playback/playout/rate_actuator.h"
 #include "aqua/audio/playback/playout/stream_resampler.h"
@@ -111,3 +112,5 @@ private:
 };
 
 } // namespace aqua::audio
+
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_STORE_STAGE_H

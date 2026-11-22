@@ -18,6 +18,7 @@
 #include "aqua/audio/codec/media_codec.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>

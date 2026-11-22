@@ -16,6 +16,7 @@
 //   - 超过 kWindow 的老样本自动过期（按时间过滤，不依赖拷环容量）；
 //   - 斜率单位是 ms/min：正 = buffer 在长，负 = 在缩（缩到 0 就是欠载）。
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>

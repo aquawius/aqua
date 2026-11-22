@@ -74,7 +74,7 @@ public:
     //
     // ⚠️ 存的是序号，不是 deque 下标：collect_indices 与 line_at 分两次加锁，
     // 中间只要 append 触发了 pop_front()，所有下标就左移一位——面板会显示错行
-    //（末尾还会取不到而少一行），直到下一帧 version 变化才纠正。序号单调不复用，
+    // （末尾还会取不到而少一行），直到下一帧 version 变化才纠正。序号单调不复用，
     // 环形滚动后仍能指向同一行（或明确返回 false 表示已被挤出）。
     void collect_indices(int min_level, std::vector<std::uint64_t>& out) const;
     // 按稳定序号取一行（拷贝一份给 UI；只对视口内的行调用）。序号已被挤出或

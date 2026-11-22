@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -49,7 +50,7 @@ public:
     // passthrough 时即 PCM，Opus 时是编码包），由上层 MediaDecoder 解码成
     // F 帧 PCM——net 层不构造 audio-domain 对象。
     // 五元组：sequence=u64 frame_index；media_frame=relative exact media
-    //（ext_ts−base，frame_index=media_frame/F，余数=采样级播放头 sub-slot；未配置组装器
+    // （ext_ts−base，frame_index=media_frame/F，余数=采样级播放头 sub-slot；未配置组装器
     // 的旧路径为 0）；timestamp/ssrc 为 wire 原值。
     // 回调类型经 compat 别名声明（MSVC = move_only_function；libc++ 回退 std::function）。
     using FrameHandler = compat::MoveOnlyFunction<
