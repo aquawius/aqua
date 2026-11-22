@@ -174,7 +174,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
 | 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
-| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--playback-floor-target-ms` |
+| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--playback-floor-target-ms`；仅 u64 路径 |
 | 固定模式起步 target | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS` |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
@@ -189,10 +189,12 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 - `--playback-startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
   合成；毫秒→槽用 `slots_for_ms_ceil`（向上取整，保证不低于指定值）。
   不是持续生效的硬下限。
-- `--playback-floor-target-ms`（高级 opt-in，默认 0 = 关闭）是**持续**硬下限：>0 时
-  起步 target 也抬到 `ceil(floor_ms / packet_ms)`；若该值超过起步结构比例
-  `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证 floor < T_max）。每次
-  target 评估取 `floor_ms = max(几何, 漂移, 手工)`。它不是自动 profile，也不替代
+- `--playback-floor-target-ms`（高级 opt-in，默认 0 = 关闭）是**仅 u64 exact-media
+  生产路径**的持续硬下限：>0 时 u64 起步 target 也抬到 `ceil(floor_ms / packet_ms)`；
+  若该值超过起步结构比例 `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证
+  floor < T_max）。u64 每次 target 评估取 `floor_ms = max(几何, 漂移, 手工)`。
+  **u16 legacy 是冻结路径：完全忽略本项**，轨迹与 floor=0 逐位相同（确认 u16 会话后
+  打一次 `event=playout.floor_target_ignored`）。它不是自动 profile，也不替代
   startup target；详见 §4.3。
 
 ### 4.2 几何地板、T_max、headroom
@@ -218,7 +220,8 @@ T_max_slots_u16 = capacity - 2                                // u16 冻结
 T_max 是**安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都
 必须先被 T_max 夹住；地板若超过 T_max 也要先钳到 T_max，不能让 clamp 反转。
 `--playback-floor-target-ms` 是唯一例外：它不允许被钳制——`>= T_max` 在启动/连接期
-直接拒绝（见 §4.3）。
+直接拒绝（见 §4.3）。该例外只作用于 **u64 exact-media 路径**；u16 legacy 是冻结路径，
+根本不读手工下限，轨迹与 floor=0 逐位相同。
 
 ### 4.3 target 公式与漂移地板
 
@@ -227,7 +230,8 @@ jitter_ms = max(tail_p99_ms, min(stall_peak_ms, stall_cap_ms))
 block_ms  = max(measured_arrival_gap_p99_ms 或 10ms, pull_interval_ewma_ms)
 target_ms = clamp(jitter_ms + block_ms + packet_ms, floor_ms, T_max_ms)
 desired   = max(1, ceil(target_ms / packet_ms))
-floor_ms  = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_max_ms)
+floor_ms  = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_max_ms)   // 仅 u64
+floor_ms  = geometric_floor_ms                                                           // u16 冻结
 
 drift_floor_ms = drift_used × drift_floor_tc_ms + packet_ms + measured_block_ms
                  + drift_floor_margin_ms
@@ -236,8 +240,10 @@ drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bou
 ```
 
 `floor_target_min_ms` = `--playback-floor-target-ms`（默认 0 = 不加这一项）。它只作为
-合成地板的第三项，**不进入** `drift_floor_ms` 诊断、不参与 drift 估计/FF、不新增评估
-节拍。连接期校验必须严格小于 T_max；越界拒绝启动，不静默钳制。
+**u64** 合成地板的第三项，**不进入** `drift_floor_ms` 诊断、不参与 drift 估计/FF、不新增
+评估节拍。u16 legacy 冻结路径不读它：`effective_floor` 只取几何地板，因此同一输入下
+floor=20ms 与 floor=0 的 u16 轨迹逐位相同。连接期校验必须严格小于 T_max；越界拒绝启动，
+不静默钳制。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -253,7 +259,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `stall_cap_ms` | 44 ms | `playout_policy.h` |
 | `capture_block_ms` | 10 ms | `playout_policy.h` |
 | `target_floor_ms` 初始种子 | 0（= 公式下限 block+packet） | `playout_policy.h` |
-| `target_floor_min_ms` 手工硬下限 | 0 ms（off）；CLI `--playback-floor-target-ms` | `playout_policy.h` |
+| `target_floor_min_ms` 手工硬下限 | 0 ms（off）；CLI `--playback-floor-target-ms`；仅 u64 | `playout_policy.h` |
 | `drift_floor_tc_ms` | 10000 ms | `playout_policy.h` |
 | `drift_ff_error_bound` | 0.0004（400ppm） | `playout_policy.h` |
 | `drift_cold_bound` | 0.0004（400ppm） | `playout_policy.h` |
@@ -415,12 +421,12 @@ error/settle 两套窗口，不动跟随额度。
 | `--rpc-port` | 50051 | 控制面 TCP 端口，1..65535 |
 | `--udp-force-port` | 服务端通告 | 只覆盖端口，不覆盖地址；0 拒绝 |
 | `--client-name` | `aqua-client` | 1..128 字节 |
-| `--request-codec` | 空（不表态） | `pcm` / `opus` |
+| `--request-codec` | 空（不表态） | `pcm` / `opus`；握手偏好，服务端可拒绝或协商不同打包时长，实际值见 `event=client.stream_negotiated` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
 | `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
 | `--playback-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
 | `--playback-startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
-| `--playback-floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限**；>0 = 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；不改 drift/FF/速率/评估节拍 |
+| `--playback-floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |
 | `--playback-stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
 | `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
 | `--playback-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
@@ -458,6 +464,9 @@ error/settle 两套窗口，不动跟随额度。
   `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）；解析期先按毫秒容量
   检查，连接期再按实际换算槽数/包时长精确检查，任一失败都拒绝启动。负值/非有限值
   解析期拒绝。不静默钳制；显式 `0` 在 `event=cli.playback_options` 里来源仍为 `cli`。
+  仅作用于 u64 exact-media 生产路径；u16 legacy 冻结路径忽略它（>0 时在确认 u16
+  会话后打一次 `event=playout.floor_target_ignored reason=u16_legacy`），**不因 u16
+  拒绝该选项**。
 - `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--playback-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用

@@ -812,10 +812,15 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
             * config::PLAYOUT_TARGET_CAPACITY_RATIO));
     initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
+    // ClientRuntime 只有一条媒体路径：u64 exact-media（push_received_frame 恒调用
+    // u64 push 重载）。u16 legacy 只存在于直接构造 PlayoutController 的旧调用方，
+    // 因此这里的 floor 播种只作用于 u64 生产会话；u16 冻结由 controller 内部的
+    // has_u64_media() 门控保证（startup_target_packets / update_target）。
+    constexpr bool kSessionUsesU64ExactMedia = true;
     // 手工硬下限也约束**起步**：开播/prefill/reset 重播种都走 policy.initial_target_ms
     // 与 controller 的 startup 口径；不抬这一项就会出现"开播低于请求下限、等第一次
     // 5s 评估才抬"的窗口。floor 只允许把上限从 2/3 比例放宽到 T_max，绝不越过 T_max。
-    if (config_.playout_floor_target_ms > 0.0) {
+    if (kSessionUsesU64ExactMedia && config_.playout_floor_target_ms > 0.0) {
         const auto floor_target_slots = config::slots_for_ms_ceil(
             config_.playout_floor_target_ms, frame_count, format.sample_rate);
         initial_target_slots = std::max(initial_target_slots, floor_target_slots);

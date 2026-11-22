@@ -3268,6 +3268,16 @@ std::unique_ptr<PlayoutController> make_floor_controller(double floor_ms, double
     return created.has_value() ? std::move(*created) : nullptr;
 }
 
+// u16 legacy push（无 media_sequence）：payload 与 kDriftF/kDriftFB 对齐。
+void push_u16_aligned(PlayoutController& c, std::uint64_t s)
+{
+    const std::vector<std::byte> payload(
+        static_cast<std::size_t>(kDriftF) * kDriftFB, static_cast<std::byte>(1));
+    EXPECT_EQ(c.push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s * kDriftF),
+                  0x1u, aqua::net::kRtpPayloadTypePcm, payload, s * kDriftPktNs),
+        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+}
+
 } // namespace
 
 // clean 链路上 target 恒不跌破 floor；floor 只保持该值，不产生周期性变更。
@@ -3345,11 +3355,14 @@ TEST(PlayoutControllerTest, FloorTargetIsHonoredFromStartupPrefillAndReset)
 {
     auto c = make_floor_controller(20.0, 0.0);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->target_packets(), 10u);
+    // 构造期媒体路径尚未确认（has_u64_media()==false），floor 不参与 u16/未知会话。
+    ASSERT_EQ(c->target_packets(), 0u);
 
     for (std::uint64_t s = 0; s < 9; ++s) {
         push_u64_aligned(*c, s, s + 1);
     }
+    EXPECT_EQ(c->target_packets(), 10u)
+        << "首个 u64 包确认 exact-media 后，起步 target 才补抬到 floor";
     std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
     const auto holding = c->pull(out, 1'000'000'000ull);
     EXPECT_TRUE(holding.holding) << "prefill 门槛必须用抬到 floor 的起步 target";
@@ -3383,4 +3396,56 @@ TEST(PlayoutControllerTest, ZeroFloorTargetKeepsLegacyTrajectory)
     eval_clean(*c, 10'000'000'000ull);
     EXPECT_EQ(c->target_packets(), 9u);
     EXPECT_EQ(c->target_generation(), 1u) << "T 不变 ⇒ gen 不变";
+}
+
+// u16 legacy 冻结路径：floor=20ms 与 floor=0 的整条轨迹必须逐位相同。
+// 这是"手工下限只服务 u64 exact-media 生产路径"的核心回归：起步 target、
+// 每次评估的 T/gen、开播落点与 reset 重播种都不得因 floor 改变。
+TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
+{
+    auto floored = make_floor_controller(20.0, 12.0);
+    auto plain = make_floor_controller(0.0, 12.0);
+    ASSERT_NE(floored, nullptr);
+    ASSERT_NE(plain, nullptr);
+    ASSERT_FALSE(floored->has_u64_media());
+    ASSERT_FALSE(plain->has_u64_media());
+    EXPECT_EQ(floored->target_packets(), plain->target_packets())
+        << "u16 起步 target 不得被 floor 抬起";
+    EXPECT_EQ(floored->target_packets(), 6u) << "仍是策略 initial_target_ms=12ms/2ms";
+
+    for (std::uint64_t s = 0; s < 12; ++s) {
+        push_u16_aligned(*floored, s);
+        push_u16_aligned(*plain, s);
+    }
+    ASSERT_FALSE(floored->has_u64_media()) << "u16 push 不得置 u64 标志";
+
+    // 混合抖动驱动的涨/跌票输入：任何 floor 泄漏都会把 effective_floor 抬到
+    // 20ms/10 槽并改变 T 轨迹（u16 不受 6 票降门控的 floor_driven 快降）。
+    const double tails[] = { 0.0, 20.0, 3.0, 0.0, 30.0, 0.0, 8.0, 0.0 };
+    for (int k = 0; k < 8; ++k) {
+        const auto now = 5'000'000'000ull
+            + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
+        floored->update_target({ tails[k], 0.0, 0, -1.0 }, now);
+        plain->update_target({ tails[k], 0.0, 0, -1.0 }, now);
+        EXPECT_EQ(floored->target_packets(), plain->target_packets())
+            << "eval #" << k;
+        EXPECT_EQ(floored->target_generation(), plain->target_generation())
+            << "eval #" << k;
+        EXPECT_DOUBLE_EQ(floored->drift_floor_ms(), plain->drift_floor_ms())
+            << "eval #" << k << "：u16 无漂移地板通道";
+    }
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kDriftF) * kDriftFB);
+    const auto floored_pull = floored->pull(out, 1'000'000'000ull);
+    const auto plain_pull = plain->pull(out, 1'000'000'000ull);
+    EXPECT_EQ(floored_pull.frames_filled, plain_pull.frames_filled);
+    EXPECT_EQ(floored_pull.silence_frames, plain_pull.silence_frames);
+    EXPECT_EQ(floored->start_lead_slots(), plain->start_lead_slots())
+        << "开播落点不得被 floor 改变";
+
+    floored->reset();
+    plain->reset();
+    EXPECT_EQ(floored->target_packets(), plain->target_packets())
+        << "reset 重播种同样不得应用 floor";
+    EXPECT_EQ(floored->target_packets(), 6u);
 }

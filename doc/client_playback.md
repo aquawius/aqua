@@ -204,10 +204,11 @@ desired_slots = max(1, ceil(target_ms / packet_ms))
 - `T_max_ms = max_target_slots × packet_ms`，其中 `max_target_slots = capacity_slots −
   ceil(20ms / packet_ms)`（不足 1 槽按 1）。20ms 是时间量，因此各 ptime 的前向余量恒约 20ms；
   2ms 槽即 55−10=45 槽（90ms）。这是安全帽，不是产品常数。
-- `floor_ms` 是合成地板（几何/漂移/可选手工下限取 max，见 §5.2）；手工下限默认关闭。
+- `floor_ms` 是合成地板（几何/漂移/可选手工下限取 max，见 §5.2）；手工下限默认关闭，
+  且只作用于 u64 exact-media 路径，u16 冻结路径不读它。
 - u64 路径的 `desired` 再按 `max_target_slots` 夹一次（防 ceil 舍入击穿上界）。
 
-### 5.2 地板：几何地板、漂移地板与手工下限
+### 5.2 地板：几何地板、漂移地板与手工下限（手工下限仅 u64）
 
 ```text
 floor_ms = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_max_ms)
@@ -255,23 +256,29 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
   没有上界，因此防御性钳制仍然必需。
 - u16 冻结路径没有漂移地板通道，`drift_floor_ms ≡ 0`。
 
-**手工下限（`--playback-floor-target-ms`，高级 opt-in，默认 0 = off）**：
+**手工下限（`--playback-floor-target-ms`，高级 opt-in，默认 0 = off，仅 u64 exact-media 路径）**：
 
 ```text
 floor_target_min_ms = 0                      // 默认：不改变任何基线行为
-                    = 用户请求的毫秒值      // >0：固定的第三项硬下限
-floor_ms = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_max_ms)
+                    = 用户请求的毫秒值      // >0：u64 固定的第三项硬下限
+floor_ms = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_max_ms)  // u64
+floor_ms = geometric_floor_ms                                                          // u16 冻结
 ```
 
-- 它是**手动延迟地板**，不是自动 profile，也不替代 startup target：>0 会持续抬高稳态
-  target（因此抬高延迟），并且**起步/prefill/reset 的 target 也抬到它**，所以不会先以
-  低于请求值的深度开播、再等第一次评估补抬。
-- 它**只**参与合成地板：不改 `drift_floor_ms` 诊断、不改 drift 估计/FF、不改速率执行器、
-  不新增评估节拍（仍是 5s 网格 + stall 事件触发）、不改 clean/fall/reserve/C2/stall cap/
-  high_water；也不要据它推断漂移地板发生了变化。
+- 它是**手动延迟地板**，不是自动 profile，也不替代 startup target：>0 会持续抬高 u64
+  稳态 target（因此抬高延迟），并且**u64 起步/prefill/reset 的 target 也抬到它**，所以
+  不会先以低于请求值的深度开播、再等第一次评估补抬。
+- **u16 legacy 是冻结路径，完全忽略本项**：不抬起步/prefill/reset，不进入 u16 的
+  `effective_floor`；同一输入下 floor=20ms 与 floor=0 的 u16 轨迹逐位相同。确认 u16
+  会话后只打一次稳定诊断 `event=playout.floor_target_ignored reason=u16_legacy`；
+  **不因 u16 拒绝该选项**。
+- 它**只**参与 u64 合成地板：不改 `drift_floor_ms` 诊断、不改 drift 估计/FF、不改速率
+  执行器、不新增评估节拍（仍是 5s 网格 + stall 事件触发）、不改 clean/fall/reserve/C2/
+  stall cap/high_water；也不要据它推断漂移地板发生了变化。
 - 必须严格小于 `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）。解析期先按毫秒
   容量检查，连接期再按换算后的实际 capacity 槽/包时长精确检查；`>= T_max` 明确拒绝启动，
   **不静默钳制**（下界顶穿上界会让 clamp 反转、安全帽失效）。负值/非有限值同样拒绝。
+  该拒绝只在 u64 exact-media 生产路径生效；u16 冻结路径忽略本项。
 - 与 `--playback-startup-target-ms` 的区别：后者只影响开播那一刻、不是运行期硬下限；本参数
   是持续硬下限且同时抬起步 target。两者可以同时给，起步取二者的较高者并受同一 T_max 约束。
 - 「目标保持 floor」是预期行为：干净链路上 `desired = floor`，不会周期性改 target；
@@ -344,9 +351,9 @@ floor_ms = min(max(geometric_floor_ms, drift_floor_ms, floor_target_min_ms), T_m
 `max(startup_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
 目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，快照里
 `target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
-手工下限 `--playback-floor-target-ms` 同时作用于两者：起步/prefill/reset 都取
+手工下限 `--playback-floor-target-ms`（仅 u64）同时作用于两者：u64 起步/prefill/reset 都取
 `max(策略初始目标, ceil(floor_ms / packet_ms))`，因此不会出现“开播低于请求下限”的窗口；
-它不改变“prefill 深度 ≠ 稳态动态 T”这条区分。
+u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”这条区分。
 
 开播后的第一条 Info 行
 `event=client.playout_start play_slot=… skipped_slots=… skipped_ms=… init_target_slots=<策略初始目标> target_slots=<实际动态 T> target_generation=<T 代次>`

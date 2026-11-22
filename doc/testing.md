@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **998/998**（Debug/Release 各 998 个注册用例） |
+| 用例数 | **1010/1010**（Debug/Release 各 1010 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | `--playback-floor-target-ms` 高级手工下限（+8：CLI 契约 +1、Core 校验 +3、controller 语义 +4），2026-11-23 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998。均仅作历史记录，**不是当前契约** |
+| 记录时点 | 手工 floor target 收口为 u64-only（+1：u16 legacy 冻结回归）；同期 server CLI/codec 能力扩展 +11，2026-11-23 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010。均仅作历史记录，**不是当前契约** |
 
-998 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1010 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -115,6 +115,9 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   重新 prefill；高水位判据只认 `bl_ewma` + 2 拍，不被单次突发误触发。
 - **headroom 与 ptime 解耦**：`PlayoutHeadroomPtimeTest` 对 2ms/5ms/10ms 等 ptime 参数化，
   验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
+- **手工 floor target 仅 u64**：u64 用例锁定 clean 保持、起步/prefill/reset 抬升、
+  drift/FF 隔离与 floor=0 基线；`U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor`
+  锁定 floor=20ms 与 floor=0 的 u16 起步/评估/开播/reset 轨迹逐位相同。
 - **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
 - **stall 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s

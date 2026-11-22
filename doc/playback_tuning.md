@@ -92,17 +92,20 @@ threshold = max(5 × packet_ms, 15ms)
 
 `--playback-floor-target-ms <ms>` 是**手工硬下限**，默认 `0` = 关闭（生产默认无行为变化）。
 
-- `>0` 时每次 target 评估取 `effective_floor = max(几何地板, 漂移地板, 本值)`，并且
-  起步/prefill/reset 的 target 也抬到本值——不会先低深度开播再等第一次评估补抬。
+- **仅 u64 exact-media 生产路径**；u16 legacy 是冻结路径，完全忽略本项（配置 >0 时在
+  确认 u16 会话后只打一次 `event=playout.floor_target_ignored`，不拒绝该选项）。
+- `>0` 时 u64 每次 target 评估取 `effective_floor = max(几何地板, 漂移地板, 本值)`，并且
+  u64 起步/prefill/reset 的 target 也抬到本值——不会先低深度开播再等第一次评估补抬。
 - 它是“手动延迟地板”，**不是自动 profile**：会持续抬高稳态延迟，不随链路自适应。
   不是 `--playback-startup-target-ms` 的替代（后者只影响起步，不是运行期硬下限）。
 - **不**影响 drift 估计/drift 地板诊断/FF、**不**改速率执行器、**不**新增评估节拍
   （仍是 5s 网格 + stall 事件触发）、**不**改 clean/fall/reserve/C2/stall cap/high_water。
 - 必须严格小于 `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）。
   `>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。
-- 适用场景：已经知道某条链路需要固定最低延迟余量、又不希望把它做成自动策略；
+  该约束只作用于 u64 路径。
+- 适用场景：已经知道某条 u64 链路需要固定最低延迟余量、又不希望把它做成自动策略；
   正常调参优先用 capacity/stall cap，不要默认打开它。
-- 例：`--playback-floor-target-ms 20` 表示 target 永不低于 20ms；clean 链路上 T 会
+- 例：`--playback-floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会
   稳定保持在 20ms（不再回落到 drift floor 的 18ms），burst 时仍可被抖动项抬高。
 
 ### stall cap
@@ -189,8 +192,8 @@ threshold = max(5 × packet_ms, 15ms)
 - 不要做弹性容量（当前收益不足）；
 - 不要给事件触发加一次性锁；
 - 不要改 clean/fall/high_water/floor；
-- 不要把 `--playback-floor-target-ms` 当自动 profile 或默认打开；它只服务“必须固定最低延迟”
-  的高级场景，会永久抬高延迟；
+- 不要把 `--playback-floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定
+  最低延迟”的高级场景，会永久抬高延迟；u16 冻结路径配置它不会生效（只有一次性诊断）；
 - 不要用 per-packet 高分位替换 tail；
 - 不要把 2.4G 的 drop 追到 0；
 - 不要用加大缓冲去修采集侧源断档。

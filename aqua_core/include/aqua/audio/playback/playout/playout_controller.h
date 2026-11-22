@@ -581,9 +581,12 @@ private:
         std::uint64_t from_frames, std::uint64_t to_frames, const char* why,
         std::uint32_t desired, double reserve_ms, std::uint64_t now_ns) noexcept;
 
-    // 起步/prefill/reset 的统一 target 槽数：策略 initial_target_ms 折槽，且不低于
-    // 手工硬下限 target_floor_min_ms（opt-in；0 = 不改变基线）。仅在构造/reset/
-    // 开播落点这些**设定值播种**点使用；稳态 T 由 update_target 评估。
+    // 起步/prefill/reset 的统一 target 槽数：策略 initial_target_ms 折槽；**仅当
+    // 会话已确认是 u64 exact-media 时**，再抬到手工硬下限 target_floor_min_ms。
+    // u16 legacy 是冻结路径：floor 对它必须逐位无影响，因此 u16 一律返回旧
+    // configured/startup 值（由调用方传入 u64_session；无参版本读 has_u64_media()）。
+    // 仅在构造/reset/开播落点这些**设定值播种**点使用；稳态 T 由 update_target 评估。
+    [[nodiscard]] std::uint32_t startup_target_packets(bool u64_session) const noexcept;
     [[nodiscard]] std::uint32_t startup_target_packets() const noexcept;
 
     std::unique_ptr<net::PacketStore> store_;
@@ -717,6 +720,10 @@ private:
     std::atomic<double> target_floor_ms_ { 0.0 };
     // 最近一次评估合成的漂移地板项（ms，u16 恒 0）。push strand 写、诊断/测试读。
     std::atomic<double> drift_floor_ms_ { 0.0 };
+    // 手工硬下限被 u16 冻结路径忽略时只打一次稳定诊断；push strand 写、跨线程读。
+    // 已收到过接受包（has_first_accepted_）后才判定，避免 u64 会话的"首包
+    // update_target 先于 push"被误报成 u16。
+    std::atomic<bool> floor_target_ignored_logged_ { false };
     // 实测到达节奏 P99（ms，<0=未建立），update_target（push strand）写、
     // pull 读，做 DropToTarget 高水位判据 high_water=max(10ms, p99)。
     std::atomic<double> arrival_gap_p99_ms_ { -1.0 };

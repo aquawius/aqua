@@ -146,8 +146,9 @@ struct PlayoutPolicyConfig {
     double target_floor_ms = 0.0;
     // 手工 target 硬下限（毫秒，**opt-in**；0 = 关闭，默认）。CLI
     // `--playback-floor-target-ms` 写入；不来自任何自动估计。
-    // >0 时每次 target 评估的合成地板 = max(geometric_floor, drift_floor, 本值)，
-    // 并且起步/prefill target 也抬到本值（不允许开播低于它）。它与上面的
+    // **仅 u64 exact-media 路径**：>0 时每次 target 评估的合成地板 =
+    // max(geometric_floor, drift_floor, 本值)，并且 u64 起步/prefill target 也抬到本值
+    // （不允许开播低于它）。u16 legacy 冻结路径完全不读本字段。它与上面的
     // target_floor_ms 是两回事：那个是几何地板的初始种子/诊断值，本字段是运行期
     // 第三项硬下限。**不**参与 drift 估计/FF、**不**新增评估节拍、**不**改涨跌
     // 控制律；>0 必须严格小于 T_max（连接期校验，越界拒绝而不是钳制）。

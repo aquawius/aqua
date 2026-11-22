@@ -44,12 +44,13 @@ struct ClientRuntimeConfig {
     // 漂移地板合成，本旋钮不参与，不是持续硬下限。
     double playout_startup_target_ms = config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS;
     // 手工 target 硬下限（毫秒，**opt-in 高级旋钮**）= `--playback-floor-target-ms`。
-    // **0 = 关闭（生产默认，行为与基线逐位一致）**；>0 时每次 target 评估取
-    // effective_floor = max(几何地板, 漂移地板, 本值)，且起步/prefill target 也抬到
-    // 本值（开播不低于它）。它不是自动 profile、不是 startup target 的替代：
-    // 持续抬高稳态延迟，但不改 drift 估计/FF、速率执行器、评估节拍或掩盖/重锚。
-    // 必须严格小于 T_max = capacity − 20ms headroom；连接期按会话几何校验，越界
-    // 直接拒绝启动（不静默钳制）。
+    // **0 = 关闭（生产默认，行为与基线逐位一致）**；>0 时**仅 u64 exact-media 生产
+    // 路径**每次 target 评估取 effective_floor = max(几何地板, 漂移地板, 本值)，且该
+    // 路径的起步/prefill/reset target 也抬到本值（开播不低于它）。u16 legacy 是冻结
+    // 路径，完全忽略本项（确认 u16 后打一次 event=playout.floor_target_ignored）。
+    // 它不是自动 profile、不是 startup target 的替代：持续抬高稳态延迟，但不改 drift
+    // 估计/FF、速率执行器、评估节拍或掩盖/重锚。必须严格小于 T_max = capacity − 20ms
+    // headroom；连接期按会话几何校验，越界直接拒绝启动（不静默钳制）。
     double playout_floor_target_ms = 0.0;
     // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。

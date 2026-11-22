@@ -138,12 +138,14 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     target_floor_ms_.store(policy_.config().target_floor_ms, std::memory_order_relaxed);
 }
 
-std::uint32_t PlayoutController::startup_target_packets() const noexcept
+std::uint32_t PlayoutController::startup_target_packets(bool u64_session) const noexcept
 {
+    // u16 legacy 冻结路径：手工下限完全不参与播种，返回旧的 configured/startup 值。
+    // 会话类型只能由 has_u64_media() 动态判定；构造/首包前调用方传 false。
     const auto configured = policy_.config().target_packets(packet_ms());
     const auto floor_min_ms = policy_.config().target_floor_min_ms;
     const auto ptime = packet_ms();
-    if (floor_min_ms <= 0.0 || ptime <= 0.0) {
+    if (!u64_session || floor_min_ms <= 0.0 || ptime <= 0.0) {
         return configured;
     }
     const auto floor_packets
@@ -153,6 +155,11 @@ std::uint32_t PlayoutController::startup_target_packets() const noexcept
     // 预填充深度推到容量之外。
     const auto ceiling = capacity_slots_ > 0 ? capacity_slots_ - 1 : 1u;
     return std::min(std::max(configured, floor_packets), ceiling);
+}
+
+std::uint32_t PlayoutController::startup_target_packets() const noexcept
+{
+    return startup_target_packets(has_u64_media());
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -222,6 +229,7 @@ net::PacketStorePushResult PlayoutController::push(std::uint64_t media_sequence,
 net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreInput& input) noexcept
 {
     const std::uint64_t arrival_ns = input.arrival_ns;
+    const bool had_u64_media = store_->has_u64_media();
     std::uint64_t extended = 0;
     const auto result = store_->push(input, extended);
     // 被拒的越窗包也要记：流中断后它们是"数据其实在更远处"的唯一证据。
@@ -259,6 +267,20 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
             source_silence_.store(false, std::memory_order_relaxed);
         }
         update_late_deficit(true, arrival_ns);
+        // 首个被接受的 u64 包确认本会话走 exact-media 路径：手工下限从这一刻起
+        // 适用，把构造期（会话类型未知）的 configured 起步值补抬到 floor。
+        // floor=0 时 startup_target_packets(true) 就等于 configured，不写任何状态；
+        // forced-T 测试钩子显式优先，不能被这拍重播种覆盖。不递增 target_generation：
+        // 这是启动播种，不是运行期变更（与构造期初值同语义）。
+        if (!had_u64_media && input.media_sequence.has_value()
+            && policy_.config().target_floor_min_ms > 0.0
+            && test_forced_target_slots_.load(std::memory_order_relaxed) == 0) {
+            const auto seeded = startup_target_packets(true);
+            const auto previous_target = current_target_packets_.load(std::memory_order_relaxed);
+            if (seeded != previous_target) {
+                current_target_packets_.store(seeded, std::memory_order_relaxed);
+            }
+        }
         return result;
     }
 
@@ -671,10 +693,12 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
     // 第三项 floor_min_ms = `--playback-floor-target-ms`（opt-in，0 = 关闭）：手工硬
-    // 下限，只参与合成地板，不参与 drift 估计/FF、不新增评估节拍。连接期保证
+    // 下限，只参与 u64 合成地板，不参与 drift 估计/FF、不新增评估节拍。连接期保证
     // floor_min_ms < T_max，因此 u64 分支把它并入后仍安全地钳到 T_max。
+    // u16 legacy 是冻结路径：effective_floor 只取几何地板，不读本项（见下方 else 的
+    // 一次性 ignored 诊断），保证 floor>0 时 u16 轨迹与 floor=0 逐位相同。
     const auto floor_min_ms = policy_.config().target_floor_min_ms;
-    double effective_floor_ms = std::max(geometric_floor_ms, floor_min_ms);
+    double effective_floor_ms = geometric_floor_ms;
     // 控制律：clean-window predicate shared by the drift-floor tier gate
     // AND the independent reserve decay (separate vote counters). Captured here BEFORE
     // target_eval_loss_events_ is rewritten below (loss_clean compares against the
@@ -734,6 +758,15 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         drift_floor_ms_.store(0.0, std::memory_order_relaxed);
         drift_floor_clean_votes_ = 0;
         drift_floor_converged_ = false;
+        // 只报告一次：手工下限已配置，但本会话是 u16 legacy 冻结路径，下限被忽略。
+        // 必须等 has_first_accepted_ 后再判——u64 会话的首包 update_target 先于 push
+        // 执行，此刻 has_u64_media() 还是 false，不能误报。
+        if (floor_min_ms > 0.0
+            && has_first_accepted_.load(std::memory_order_relaxed)
+            && !floor_target_ignored_logged_.exchange(true, std::memory_order_relaxed)) {
+            log_info_fmt("event=playout.floor_target_ignored reason=u16_legacy floor_target_ms={:g}",
+                floor_min_ms);
+        }
     }
     target_eval_loss_events_ = input.loss_events;
     // 两项取 max 而不是相加：tail 与 stall 量的是同一个物理事件的不同侧面，
@@ -1956,6 +1989,10 @@ PlayoutController::LeadStats PlayoutController::take_lead_stats() noexcept
 void PlayoutController::reset() noexcept
 {
     // 调用方保证双方静止（新会话、换流）。
+    // store_->reset() 会清 has_u64_media()（新会话动态重判），但 reset 重播种发生
+    // 在同一会话边界内：手工下限是否适用沿用**重置前**的会话类型，u64 会话不会
+    // 因为清标志而在 reset 时丢掉 floor；u16 会话则继续冻结。
+    const bool u64_session_before_reset = has_u64_media();
     store_->reset();
     clock_.clear();
     clock_.reset_epoch();
@@ -1975,7 +2012,7 @@ void PlayoutController::reset() noexcept
         // 新会话的 target 重播种是**实际变更**（旧 T 不属于新流）：代次同样 +1，
         // 保证"gen 不变 ⇒ T 不变"这条 trace 不变量在 reset 边界也成立。reset 在
         // 控制线程且双方静止，不产生 RT 日志。
-        const auto reseeded = startup_target_packets();
+        const auto reseeded = startup_target_packets(u64_session_before_reset);
         const auto previous = current_target_packets_.load(std::memory_order_relaxed);
         current_target_packets_.store(reseeded, std::memory_order_relaxed);
         if (reseeded != previous) {
