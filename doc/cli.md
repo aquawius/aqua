@@ -338,7 +338,7 @@ Degraded / 采集链耗尽。
 ## 7. 启动期日志（参数是否生效）
 
 - client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
-  `CLI config: ...`）；client 的该行包含 server/client name/capacity/min target/heartbeat/
+  `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/heartbeat/
   UDP override/device/buffer，并另打印 `event=cli.playback_options ...`（来源后缀
   `capacity_source=`/`min_target_source=`/`stall_*_source=` = `cli`|`default`）。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。

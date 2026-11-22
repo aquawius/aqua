@@ -45,10 +45,9 @@ int main(int argc, char** argv)
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
         if (!log_file.empty()) {
-            aqua::log_info_fmt("server: logging to {}", log_file);
+            aqua::log_info_fmt("event=cli.logging file=\"{}\"", log_file);
         }
-        aqua::log_debug_fmt(
-            "CLI config: log_level={} bind(v4)={} bind(v6)={} tcp_port={} udp_port={} format={}ch/{}Hz/enc={} packet_frames={} capture_source={} capture_device={}",
+        aqua::log_debug_fmt("event=cli.config log_level={} bind_v4={} bind_v6={} tcp_port={} udp_port={} channels={} sample_rate_hz={} encoding={} frame_count={} capture_source={} capture_device=\"{}\"",
             aqua::log_level_name(log_level),
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
             cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
@@ -62,15 +61,14 @@ int main(int argc, char** argv)
         asio::io_context ioc;
         auto server = std::make_shared<aqua::runtime::ServerRuntime>(ioc, cfg);
         if (!server->start()) {
-            aqua::log_fatal("server failed to start; see preceding error for details");
+            aqua::log_fatal("event=cli.start_failed");
             return 1;
         }
 
         // 启动行：两族各自的绑定地址 + 两条面的端口。控制面与数据面共用地址，
         // 所以没有"两个面族不同"这回事了。
         const auto served_families = server->udp_served_families();
-        aqua::log_info_fmt(
-            "server: bind(v4)={} bind(v6)={} tcp:{} udp:{} served={} codec={} ({}ch/{}Hz/enc={}, F={}, packet={:.3f}ms)",
+        aqua::log_info_fmt("event=cli.started bind_v4={} bind_v6={} tcp_port={} udp_port={} served={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f}",
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
             cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6, cfg.tcp_port,
             server->udp_port(), served_families.to_string(),
@@ -122,7 +120,7 @@ int main(int argc, char** argv)
                 }
             }
         });
-        aqua::log_debug("server: diagnostics snapshot interval=1000ms (dedicated thread)");
+        aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");
 
         // 控制 tick 必须**离开主 io_context 线程**（对称 client_main 9739fa4）：
         // service_capture_switching → CaptureManager::tick → DeviceSetPoller::poll
@@ -152,11 +150,11 @@ int main(int argc, char** argv)
                 }
                 next += period;
                 if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                    aqua::log_trace_fmt("server: control poll tick state={}",
+                    aqua::log_trace_fmt("event=cli.control_poll_tick state={}",
                         aqua::runtime::runtime_state_name(server->state()));
                 }
                 if (server->state() == aqua::runtime::RuntimeState::Degraded) {
-                    aqua::log_debug_fmt("server: control poll observed terminal condition: state={}",
+                    aqua::log_debug_fmt("event=cli.control_poll_terminal state={}",
                         aqua::runtime::runtime_state_name(server->state()));
                     server->stop();
                     ioc.stop();
@@ -168,14 +166,14 @@ int main(int argc, char** argv)
                 // 是唯一新增终止条件——无 capture 的会话无意义。
                 const auto action = server->service_capture_switching();
                 if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
-                    aqua::log_error("server: capture switch fatal (fallback chain exhausted), stopping");
+                    aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
                     server->stop();
                     ioc.stop();
                     return;
                 }
             }
         });
-        aqua::log_debug("server: control poll interval=500ms (dedicated thread)");
+        aqua::log_debug("event=cli.control_poll_config interval_ms=500 dedicated_thread=true");
 
 #ifdef _WIN32
         asio::io_context signal_ioc;
@@ -199,14 +197,13 @@ int main(int argc, char** argv)
             signals.async_wait(on_signal);
             const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (n == 1) {
-                aqua::log_info_fmt("server: graceful shutdown requested by signal {}", signal_number);
-                aqua::log_info("server: press Ctrl+C again to force quit without cleanup");
+                aqua::log_info_fmt("event=cli.shutdown signal={}", signal_number);
+                aqua::log_info("event=cli.shutdown_force_hint");
                 server->stop();
                 ioc.stop();
                 return;
             }
-            aqua::log_error_fmt(
-                "server: forced shutdown requested by signal {} (second signal, skipping cleanup)",
+            aqua::log_error_fmt("event=cli.shutdown_forced signal={} cleanup=skipped",
                 signal_number);
             // 强退前同步排空日志：否则正写到一半被杀，关机尾部断行。
             // 排空只等本地 sink 写完，不做任何 join/cleanup，
@@ -232,16 +229,15 @@ int main(int argc, char** argv)
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
 
-        aqua::log_info_fmt(
-            "server: stopped, frames_encoded={} frames_broadcast={} sessions={}",
+        aqua::log_info_fmt("event=cli.stopped frames_encoded={} frames_broadcast={} sessions={}",
             server->frames_encoded(), server->frames_broadcast(),
             server->sessions_snapshot().size());
         return 0;
     } catch (const std::exception& e) {
-        aqua::log_fatal_fmt("ServerRuntime fatal error: {}", aqua::format_exception_message(e));
+        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::format_exception_message(e));
         return 1;
     } catch (...) {
-        aqua::log_fatal("ServerRuntime fatal error: unknown exception");
+        aqua::log_fatal("event=cli.fatal");
         return 1;
     }
 }

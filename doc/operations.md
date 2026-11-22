@@ -58,9 +58,12 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 | 128 + signal | 第二次 Ctrl+C 强制退出，跳过清理但会排空一次日志 |
 
 **服务端退出码有口径差异**：服务端运行期终态（`Degraded` 或采集切换 `Fatal`）走正常
-`stop()` 后由 `main` 返回 **0**；只有启动失败/未捕获异常返回 1。因此脚本不能只凭
-`aqua_server_cli` 的退出码判断“服务端是否故障”，必须看日志尾部和最后一个 `state`。
-客户端则明确用 1 表示运行期终态失败（脚本里的 `aqua_client && ...` 不会把断流当成功）。
+`stop()` 后由 `main` 返回 **0**；只有启动失败/未捕获异常返回 1（日志分别为
+`event=cli.start_failed` / `event=cli.fatal`）。因此脚本不能只凭
+`aqua_server_cli` 的退出码判断“服务端是否故障”，必须看日志尾部和最后一个 `state`：
+运行期降级是 `event=server.degraded`，采集切换链耗尽是 `event=cli.capture_switch_fatal`，
+两者都会以 0 退出。客户端则明确用 1 表示运行期终态失败（脚本里的
+`aqua_client && ...` 不会把断流当成功）。
 这是当前代码行为，不是建议；如果要求两端退出码对称，需要改实现/契约，不能只改文档。
 
 ## 2. 常见症状
@@ -70,7 +73,7 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 按顺序检查：
 
 ```text
-server 启动行：bind(v4)=... bind(v6)=... tcp:<port> udp:<port> served=...
+server 启动行：event=cli.started bind_v4=... bind_v6=... tcp_port=... udp_port=... served=...
 client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_reason/server_can
 客户端 --rpc-ip 是否为具体字面量（不解析 DNS，不接受通配/ v4-mapped）
 客户端与服务端的地址族是否一致；被 --ipv4/--ipv6 none 关掉的族连控制面都没有
@@ -288,12 +291,19 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 
 服务端：
 
-1. 启动行是否出现 `pacing enabled`（含 wait mode）；退化到低分辨率定时器会让发送节拍变粗；
+1. `event=server.dispatch_pacing mode=` 是否出现（`high_res_timer` / `time_begin_period` /
+   `sleep_until_default`）；退化到低分辨率定时器会让发送节拍变粗；
 2. `dsp.paced`（paced sends）增速是否约等于发包率；明显偏低 = 排表被降速；
 3. `dsp.catchup` 是“追赶补发的帧数”，不是 episode 数；增长表示队列触发过追赶，单凭它
    不能证明 worker 被饿死，结合 `dsp.cu_reset`、`dsp.df/ef`、CPU 争用与客户端缺口判断；
 4. `audio.cstate`/`capture.q_ms`/`resume_gap_fr`、`ring.backlog`、`dsp.drop/df/ef` 是否异常；
-5. `net` 逐族心跳是否停摆；`sess` 是否异常增长。
+5. `net` 逐族心跳是否停摆；`sess` 是否异常增长；
+6. 运行期事件按 `event=server.*` 读：`event=server.degraded`（`err=`）是会话降级、
+   `event=server.capture_error` → `event=server.capture_recovery_start` 是采集设备错误与
+   恢复事务、`event=server.capture_quiescent`/`event=server.capture_resumed` 是源断档与
+   恢复、`event=server.udp_health state=degraded` 是逐族收包停摆；启动/退出路径是
+   `event=cli.config` / `event=server.config` / `event=cli.started` / `event=cli.shutdown*` /
+   `event=cli.stopped`（schema 见 [diagnostics.md](diagnostics.md) §8.3）。
 
 客户端：
 
@@ -423,8 +433,8 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 ### 7.1 级别与落盘
 
 - 默认 Info；1Hz 诊断行就是 Info，不需要 `debug`。
-- `--log-level debug`：启动配置（client 侧 `event=cli.config` / `event=cli.playback_options`）、
-  判定明细、设备切换细节。
+- `--log-level debug`：启动配置（client 侧 `event=cli.config` / `event=cli.playback_options`，
+  server 侧 `event=cli.config` / `event=server.config`）、判定明细、设备切换细节。
 - `--log-level trace`：逐包 `event=playout.pot`/`event=playout.pof`（需 `--playback-trace`）、底层收发。
 - `--log-file <path>`：同一日志流 tee 到文件；启动截断、逐条 flush。排障优先用它，
   控制台只作为实时观察。

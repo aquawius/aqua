@@ -96,9 +96,7 @@ namespace {
             return geometry.frames;
         }
         if (geometry.error == PacketGeometry::Error::PacketTooShort) {
-            log_warn_fmt(
-                "ServerRuntime: packet duration (requested_frames={} requested_ms={:.3f}) is "
-                "below the {}ms floor",
+            log_warn_fmt("event=server.config_rejected reason=packet_duration_too_short requested_frames={} requested_ms={:.3f} min_ms={}",
                 requested, requested_ms, config::UDP_AUDIO_MIN_PACKET_MS);
         }
         return 0;
@@ -131,7 +129,7 @@ namespace {
 
         if (bind_address.empty()) {
             if (!advertised_address.empty()) {
-                log_error_fmt("ServerRuntime: {} is disabled (none) but {} is set - remove one of them",
+                log_error_fmt("event=server.config_rejected reason=family_disabled_conflict option=\"{}\" conflicting_option=\"{}\"",
                     bind_option, advertise_option);
                 return std::nullopt;
             }
@@ -142,17 +140,16 @@ namespace {
         try {
             bind_addr = ::aqua::net::parse_ip_address(bind_address);
         } catch (const std::exception& e) {
-            log_error_fmt("ServerRuntime: {} '{}' is not a valid IP literal - {}",
+            log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
                 bind_option, bind_address, format_exception_message(e));
             return std::nullopt;
         }
         if (!net::is_native_family(bind_addr, family)) {
-            log_error_fmt("ServerRuntime: {} '{}' is not a native {} address",
+            log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={}",
                 bind_option, bind_address, family_name);
             if (family == net::IpFamily::V4 && bind_addr.is_v6() && bind_addr.to_v6().is_v4_mapped()) {
                 // 语义上是 IPv4，但文本形态是 IPv6：原样交给套接字层会开出 AF_INET6 socket。
-                log_error_fmt("ServerRuntime: note: '{}' is a v4-mapped IPv6 literal; write it as a plain "
-                              "IPv4 address to bind the IPv4 data plane",
+                log_error_fmt("event=server.config_rejected reason=v4_mapped_ipv6 address=\"{}\"",
                     bind_address);
             }
             return std::nullopt;
@@ -160,7 +157,7 @@ namespace {
         if (family == net::IpFamily::V6 && bind_addr.to_v6().is_link_local()
             && bind_address.find('%') == std::string::npos) {
             // scope id 是逐主机本地的接口索引；缺了它内核无法判断该走哪块网卡。
-            log_error_fmt("ServerRuntime: {} '{}' is link-local and needs a zone id (e.g. '{}%<ifIndex>')",
+            log_error_fmt("event=server.config_rejected reason=link_local_zone_missing option=\"{}\" address=\"{}\" zone_id_required_for=\"{}\"",
                 bind_option, bind_address, bind_address);
             return std::nullopt;
         }
@@ -187,10 +184,7 @@ namespace {
             // 通配绑定（无 '%'）不受影响：advertised 仍是 `::`，sentinel 依旧正确。
             if (const auto pct = bind_address.find('%'); pct != std::string::npos) {
                 plane.advertised_address = bind_address.substr(0, pct);
-                log_info_fmt(
-                    "ServerRuntime: {} '{}' carries a zone; advertising '{}' instead and letting the "
-                    "client borrow its own zone (a wildcard sentinel would point it at an address "
-                    "this socket does not accept)",
+                log_info_fmt("event=server.config_adjusted reason=zone_stripped option=\"{}\" bind_address=\"{}\" advertised_address=\"{}\"",
                     bind_option, bind_address, plane.advertised_address);
             } else {
                 plane.advertised_address = bind_address;
@@ -202,26 +196,24 @@ namespace {
         try {
             adv = ::aqua::net::parse_ip_address(advertised_address);
         } catch (const std::exception& e) {
-            log_error_fmt("ServerRuntime: {} '{}' is not a valid IP literal - {}",
+            log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
                 advertise_option, advertised_address, format_exception_message(e));
             return std::nullopt;
         }
         if (!net::is_native_family(adv, family)) {
-            log_error_fmt("ServerRuntime: {} '{}' is not a native {} address (it must match {} '{}')",
+            log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={} bind_option=\"{}\" bind_address=\"{}\"",
                 advertise_option, advertised_address, family_name, bind_option, bind_address);
             return std::nullopt;
         }
         if (adv.is_unspecified()) {
             // sentinel 是**下发**形态而不是配置值：要让客户端用自己的地址，留空即可。
-            log_error_fmt("ServerRuntime: {} '{}' must be a concrete address; leave it unset to "
-                          "advertise the wildcard sentinel",
+            log_error_fmt("event=server.config_rejected reason=advertise_not_concrete option=\"{}\" address=\"{}\"",
                 advertise_option, advertised_address);
             return std::nullopt;
         }
         if (family == net::IpFamily::V6 && advertised_address.find('%') != std::string::npos) {
             // INV-10：zone 是逐主机本地的接口索引，跨主机传递没有意义。
-            log_error_fmt("ServerRuntime: {} '{}' must not carry a zone id ('%') - the zone is "
-                          "host-local and does not survive the wire",
+            log_error_fmt("event=server.config_rejected reason=advertise_has_zone option=\"{}\" address=\"{}\"",
                 advertise_option, advertised_address);
             return std::nullopt;
         }
@@ -262,7 +254,7 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     } while (rtp_ssrc_ == 0);
     rtp_timestamp_offset_ = static_cast<std::uint32_t>(rng());
     dispatcher_.set_rtp_timestamp_offset(rtp_timestamp_offset_);
-    log_debug_fmt("ServerRuntime instance created: packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X}",
+    log_debug_fmt("event=server.created packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X}",
         effective_frame_count_, effective_format_.frame_bytes(), rtp_ssrc_);
 }
 
@@ -277,7 +269,7 @@ bool ServerRuntime::enter_starting() noexcept
     const bool entered = state_.compare_exchange_strong(expected, RuntimeState::Starting,
         std::memory_order_acq_rel, std::memory_order_acquire);
     if (entered) {
-        log_debug("ServerRuntime state: Created -> Starting");
+        log_debug("event=server.state from=created to=starting");
     }
     return entered;
 }
@@ -291,7 +283,7 @@ bool ServerRuntime::enter_stopping() noexcept
         }
         if (state_.compare_exchange_weak(state, RuntimeState::Stopping,
                 std::memory_order_acq_rel, std::memory_order_acquire)) {
-            log_debug("ServerRuntime state: -> Stopping");
+            log_debug("event=server.state to=stopping");
             return true;
         }
     }
@@ -300,7 +292,7 @@ bool ServerRuntime::enter_stopping() noexcept
 void ServerRuntime::enter_stopped() noexcept
 {
     state_.store(RuntimeState::Stopped, std::memory_order_release);
-    log_debug("ServerRuntime state: -> Stopped");
+    log_debug("event=server.state to=stopped");
 }
 
 // ---- 控制面可达族 / 覆盖判定 ----
@@ -316,7 +308,7 @@ bool ServerRuntime::start()
         return false;
     }
     if (weak_from_this().expired()) {
-        log_error("ServerRuntime must be owned by std::shared_ptr");
+        log_error("event=server.start_failed reason=not_shared_ptr");
         stop_locked();
         return false;
     }
@@ -326,9 +318,9 @@ bool ServerRuntime::start()
     // startup failure always carries an actionable reason at Error level.
     if (!effective_format_.is_valid()) {
         if (config_.format) {
-            log_error("ServerRuntime: invalid server audio format");
+            log_error("event=server.start_failed reason=invalid_audio_format");
         } else {
-            log_error("ServerRuntime: backend did not provide a usable default capture format");
+            log_error("event=server.start_failed reason=default_capture_format_unavailable");
         }
         stop_locked();
         return false;
@@ -337,24 +329,16 @@ bool ServerRuntime::start()
         if (config_.packet_duration_ms > 0.0) {
             // 打包时长这条路失败时，必须说清是"这个时长在当前 codec/格式下表达不出来"，
             // 而不是把用户送到 frame_count 的错误信息里（Opus 的产品档位只有 2.5/5/10/20 ms）。
-            log_error_fmt(
-                "ServerRuntime: --packet-duration-ms {} cannot be expressed for codec={} "
-                "format={}ch/{}Hz (derived frame count is invalid or exceeds the frame byte ceiling)",
+            log_error_fmt("event=server.config_rejected reason=packet_duration_not_expressible packet_duration_ms={} codec={} channels={} sample_rate_hz={}",
                 config_.packet_duration_ms, static_cast<int>(config_.codec),
                 effective_format_.channels, effective_format_.sample_rate);
         } else if (config_.frame_count != 0) {
-            log_error_fmt(
-                "ServerRuntime: --audio-packet-frames {} cannot be expressed for codec={} "
-                "format={}ch/{}Hz (below {} frames, exceeds the frame byte ceiling, or not a "
-                "valid Opus frame count)",
+            log_error_fmt("event=server.config_rejected reason=packet_frames_not_expressible frame_count={} codec={} channels={} sample_rate_hz={} min_frames={}",
                 config_.frame_count, static_cast<int>(config_.codec),
                 effective_format_.channels, effective_format_.sample_rate,
                 config::MIN_FRAMES_PER_SLOT);
         } else {
-            log_error_fmt(
-                "ServerRuntime: the codec default packet duration cannot be expressed for "
-                "codec={} format={}ch/{}Hz; give --packet-duration-ms or --audio-packet-frames "
-                "explicitly",
+            log_error_fmt("event=server.config_rejected reason=codec_default_packet_not_expressible codec={} channels={} sample_rate_hz={}",
                 static_cast<int>(config_.codec), effective_format_.channels,
                 effective_format_.sample_rate);
         }
@@ -376,11 +360,10 @@ bool ServerRuntime::start()
             ? static_cast<double>(effective_frame_count_) * 1000.0
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0;
-        log_info_fmt("ServerRuntime: packet duration requested={} actual={:.3f}ms F={} "
-                     "({}Hz {}ch {}B/frame)",
+        log_info_fmt("event=server.packet_duration requested={} actual_ms={:.3f} frame_count={} sample_rate_hz={} channels={} frame_bytes={}",
             config_.packet_duration_ms > 0.0
-                ? std::format("{:.3f}ms", config_.packet_duration_ms)
-                : std::string("codec-default"),
+                ? std::format("{:.3f}", config_.packet_duration_ms)
+                : std::string("codec_default"),
             actual_ms, effective_frame_count_,
             effective_format_.sample_rate, effective_format_.channels,
             effective_format_.frame_bytes());
@@ -388,35 +371,35 @@ bool ServerRuntime::start()
     if (!profile.is_valid()) {
         // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
         // StreamProfile::is_valid 里，不会散落到 runtime。
-        log_error_fmt("ServerRuntime: invalid stream profile (codec={} F={} format={}ch/{}Hz)",
+        log_error_fmt("event=server.start_failed reason=invalid_stream_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(config_.codec), effective_frame_count_,
             effective_format_.channels, effective_format_.sample_rate);
         stop_locked();
         return false;
     }
     if (config_.session_timeout <= std::chrono::milliseconds(0)) {
-        log_error_fmt("ServerRuntime: session_timeout={}ms must be > 0", config_.session_timeout.count());
+        log_error_fmt("event=server.config_rejected reason=session_timeout_not_positive session_timeout_ms={}", config_.session_timeout.count());
         stop_locked();
         return false;
     }
     if (config_.session_reap_interval <= std::chrono::milliseconds(0)) {
-        log_error_fmt("ServerRuntime: session_reap_interval={}ms must be > 0", config_.session_reap_interval.count());
+        log_error_fmt("event=server.config_rejected reason=session_reap_interval_not_positive session_reap_interval_ms={}", config_.session_reap_interval.count());
         stop_locked();
         return false;
     }
     if (config_.tcp_port == 0) {
-        log_error("ServerRuntime: tcp_port must be > 0");
+        log_error("event=server.config_rejected reason=tcp_port_not_positive");
         stop_locked();
         return false;
     }
     if (!timeline_.valid() || frame_bytes == 0) {
-        log_error("ServerRuntime: invalid audio geometry");
+        log_error("event=server.start_failed reason=invalid_audio_geometry");
         stop_locked();
         return false;
     }
     if (static_cast<std::size_t>(effective_frame_count_)
         > std::numeric_limits<std::size_t>::max() / frame_bytes) {
-        log_error("ServerRuntime: frame_count × frame_bytes overflows size_t");
+        log_error("event=server.start_failed reason=frame_geometry_overflow");
         stop_locked();
         return false;
     }
@@ -424,7 +407,7 @@ bool ServerRuntime::start()
     // 数据面端口必须显式 > 0：临时端口一旦被握手通告给客户端就是错的。本层自己守住
     // 这条不变量（Core 是公共入口，不依赖 CLI 是否拦过）。
     if (config_.udp_port == 0) {
-        log_error("ServerRuntime: udp_port must be > 0 (an OS-chosen ephemeral port cannot be advertised)");
+        log_error("event=server.config_rejected reason=udp_port_not_positive");
         stop_locked();
         return false;
     }
@@ -440,8 +423,7 @@ bool ServerRuntime::start()
         return false;
     }
     if (!v4_plane->bind && !v6_plane->bind) {
-        log_error("ServerRuntime: both families are disabled (--ipv4 none --ipv6 none); "
-                  "at least one is required");
+        log_error("event=server.config_rejected reason=no_family_enabled");
         stop_locked();
         return false;
     }
@@ -449,12 +431,12 @@ bool ServerRuntime::start()
     try {
         reap_state_ = std::make_shared<ReapState>(ioc_);
     } catch (const std::bad_alloc&) {
-        log_error("ServerRuntime: failed to allocate session reaper state");
+        log_error("event=server.start_failed reason=reaper_state_alloc");
         stop_locked();
         return false;
     }
 
-    log_debug_fmt("ServerRuntime config: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} codec={} format={}ch/{}Hz/enc={} packet_frames={} packet={:.3f}ms session_timeout={}ms session_reap_interval={}ms capture_source={} device={}",
+    log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
         config_.tcp_port, config_.udp_port, audio::media_codec_kind_name(config_.codec),
@@ -469,19 +451,19 @@ bool ServerRuntime::start()
         effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved"));
 
     if (!device_mgr_) {
-        log_error("ServerRuntime: audio device manager is unavailable on this platform");
+        log_error("event=server.start_failed reason=audio_device_manager_unavailable");
         stop_locked();
         return false;
     }
     if (!effective_capture_device_) {
-        log_error("ServerRuntime: capture device could not be resolved");
+        log_error("event=server.start_failed reason=capture_device_unresolved");
         stop_locked();
         return false;
     }
     capture_manager_ = std::make_unique<audio::CaptureManager>(*device_mgr_);
-    log_debug("ServerRuntime: audio device manager and capture manager created");
+    log_debug("event=server.capture_manager_created");
     if (!capture_manager_->available()) {
-        log_error("ServerRuntime: audio capture backend is unavailable on this platform");
+        log_error("event=server.start_failed reason=capture_backend_unavailable");
         stop_locked();
         return false;
     }
@@ -503,25 +485,24 @@ bool ServerRuntime::start()
     const bool v4_pinned_failed = bind_plan.v4 && bind_plan.v4->required && bind_outcome.v4_error.has_value();
     const bool v6_pinned_failed = bind_plan.v6 && bind_plan.v6->required && bind_outcome.v6_error.has_value();
     if (v4_pinned_failed || v6_pinned_failed) {
-        log_error_fmt("ServerRuntime: pinned UDP bind failed (v4_error={} v6_error={}); refusing to start",
+        log_error_fmt("event=server.udp_bind_failed v4_error={} v6_error={}",
             net_error_name_or_none(bind_outcome.v4_error), net_error_name_or_none(bind_outcome.v6_error));
         stop_locked();
         return false;
     }
     if (bind_outcome.v4_error || bind_outcome.v6_error) {
-        log_warn_fmt("ServerRuntime: family degraded to {} (v4_error={} v6_error={}) - "
-                     "the missing family serves neither control nor data plane",
+        log_warn_fmt("event=server.family_degraded served={} v4_error={} v6_error={}",
             bind_outcome.served.to_string(),
             net_error_name_or_none(bind_outcome.v4_error), net_error_name_or_none(bind_outcome.v6_error));
     }
 
     if (const auto started = udp_.start(); !started) {
-        log_error_fmt("ServerRuntime: failed to start UDP receive loop: {}",
+        log_error_fmt("event=server.udp_start_failed err={}",
             ::aqua::net::net_error_name(started.error()));
         stop_locked();
         return false;
     }
-    log_info_fmt("ServerRuntime UDP data plane ready: served={} port={} (v4_bind={} v6_bind={})",
+    log_info_fmt("event=server.udp_ready served={} port={} v4_bind={} v6_bind={}",
         bind_outcome.served.to_string(), udp_.local_endpoint().port(),
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" });
@@ -549,7 +530,7 @@ bool ServerRuntime::start()
         // seqlock 跳变历史在环构造期一次性预分配，RT 首拍起即无锁无分配。
         block_ring_.emplace(effective_format_.frame_bytes(), config::BLOCK_RING_CAPACITY_FRAMES);
         dispatcher_.set_block_ring(&*block_ring_);
-        log_info_fmt("ServerRuntime: dispatch source = block ring ({} frames, {} per frame)",
+        log_info_fmt("event=server.dispatch_source kind=block_ring capacity_frames={} bytes_per_frame={}",
             block_ring_->capacity_frames(), block_ring_->bytes_per_frame());
         // 流表：种子用本 run 的 rtp_ssrc_，让第一条流的 SSRC 与 UDP 数据面一致
         // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
@@ -558,7 +539,7 @@ bool ServerRuntime::start()
         dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
     }
     if (!dispatcher_.start()) {
-        log_error("ServerRuntime: failed to start audio network dispatcher");
+        log_error("event=server.dispatch_start_failed");
         stop_locked();
         return false;
     }
@@ -589,7 +570,7 @@ bool ServerRuntime::start()
         };
         auto created = audio::SampleRateConverter::create(conv_cfg);
         if (!created) {
-            log_error_fmt("ServerRuntime: cannot resample {} Hz -> {} Hz ({})",
+            log_error_fmt("event=server.resample_config_failed input_hz={} output_hz={} err={}",
                 capture_format_.sample_rate, effective_format_.sample_rate,
                 audio::audio_error_name(created.error()));
             stop_locked();
@@ -603,8 +584,7 @@ bool ServerRuntime::start()
         resample_scratch_.assign(
             static_cast<std::size_t>(max_out_frames + 64) * effective_format_.frame_bytes(),
             std::byte { });
-        log_info_fmt("ServerRuntime: resampling {} Hz -> {} Hz for codec={} "
-                     "(group delay {:.3f} ms, ledger entry 'resample')",
+        log_info_fmt("event=server.resampler_config input_hz={} output_hz={} codec={} group_delay_ms={:.3f} ledger_stage=resample",
             capture_format_.sample_rate, effective_format_.sample_rate,
             audio::media_codec_kind_name(config_.codec), resample_latency_ms_);
     }
@@ -618,13 +598,13 @@ bool ServerRuntime::start()
         [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); },
         [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
     if (!capture_start) {
-        log_error_fmt("ServerRuntime: failed to start audio capture: {}",
+        log_error_fmt("event=server.capture_start_failed err={}",
             audio::audio_error_name(capture_start.error()));
         stop_locked();
         return false;
     }
     if (capture_manager_->info().format != capture_format_) {
-        log_error_fmt("ServerRuntime: capture backend selected format {}ch/{}Hz/enc={} but runtime expected {}ch/{}Hz/enc={}",
+        log_error_fmt("event=server.capture_format_mismatch selected_channels={} selected_sample_rate_hz={} selected_encoding={} expected_channels={} expected_sample_rate_hz={} expected_encoding={}",
             capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
             static_cast<int>(capture_manager_->info().format.encoding),
             capture_format_.channels, capture_format_.sample_rate,
@@ -632,7 +612,7 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    log_debug_fmt("ServerRuntime capture started: format={}ch/{}Hz frame_count={} source={}",
+    log_debug_fmt("event=server.capture_started channels={} sample_rate_hz={} frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
         effective_frame_count_, static_cast<int>(capture_cfg.source));
 
@@ -659,12 +639,12 @@ bool ServerRuntime::start()
     // 控制面不承载媒体：音频只走 UDP（doc/network.md §1）。
     control_ = std::make_unique<net::ControlServer>(*sessions_, std::move(control_config));
     if (const auto control_started = control_->start(); !control_started) {
-        log_error_fmt("ServerRuntime: control plane failed to start: {}",
+        log_error_fmt("event=server.control_start_failed err={}",
             net::control_error_name(control_started.error()));
         stop_locked();
         return false;
     }
-    log_debug("ServerRuntime control server constructed and ready; starting worker thread");
+    log_debug("event=server.control_ready");
     try {
         control_thread_ = std::jthread([this](std::stop_token st) {
             // stop 请求 → shutdown：run() 阻塞在 io_context 上，不打断就永不返回
@@ -673,17 +653,17 @@ bool ServerRuntime::start()
             control_->run();
         });
     } catch (const std::system_error& e) {
-        log_error_fmt("ServerRuntime: failed to start control-plane worker thread: code={} message={}",
+        log_error_fmt("event=server.control_thread_start_failed code={} message=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
         stop_locked();
         return false;
     } catch (const std::exception& e) {
-        log_error_fmt("ServerRuntime: failed to start control-plane worker thread: {}",
+        log_error_fmt("event=server.control_thread_start_failed err=\"{}\"",
             format_exception_message(e));
         stop_locked();
         return false;
     } catch (...) {
-        log_error("ServerRuntime: failed to start control-plane worker thread");
+        log_error("event=server.control_thread_start_failed");
         stop_locked();
         return false;
     }
@@ -699,21 +679,19 @@ bool ServerRuntime::start()
                 schedule_reap(reap, weak_self, interval, timeout);
             });
         } catch (const std::exception& e) {
-            log_error_fmt("ServerRuntime: failed to schedule session reaper: {}", format_exception_message(e));
+            log_error_fmt("event=server.session_reap_failed err=\"{}\"", format_exception_message(e));
             stop_locked();
             return false;
         } catch (...) {
-            log_error("ServerRuntime: failed to schedule session reaper");
+            log_error("event=server.session_reap_failed");
             stop_locked();
             return false;
         }
     }
     const auto final_state = state_.load(std::memory_order_acquire);
-    log_debug_fmt("ServerRuntime startup completed with state={}", runtime_state_name(final_state));
+    log_debug_fmt("event=server.startup_completed state={}", runtime_state_name(final_state));
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
-        log_info_fmt(
-            "ServerRuntime started: bind(v4)={} bind(v6)={} tcp_port={} udp_port={} served={} "
-            "codec={} audio={}ch/{}Hz packet_frames={} packet={:.3f}ms",
+        log_info_fmt("event=server.started bind_v4={} bind_v6={} tcp_port={} udp_port={} served={} codec={} channels={} sample_rate_hz={} frame_count={} packet_ms={:.3f}",
             config_.ipv4.empty() ? std::string { "<none>" } : config_.ipv4,
             config_.ipv6.empty() ? std::string { "<none>" } : config_.ipv6,
             control_->bound_port(), udp_.local_endpoint().port(),
@@ -905,7 +883,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
 
 void ServerRuntime::stop_locked() noexcept
 {
-    log_debug("ServerRuntime stop requested");
+    log_debug("event=server.stop_requested");
     if (!enter_stopping()) {
         return;
     }
@@ -914,7 +892,7 @@ void ServerRuntime::stop_locked() noexcept
     // 发送侧，最后停采集。反序（先停采集）会让 teardown 窗口里新连上的客户端
     // 拿到一个永远不会有音频的会话，也会让数据面比会话活得更久。
     if (control_) {
-        log_debug("ServerRuntime shutting down control plane");
+        log_debug("event=server.control_shutdown");
         control_->shutdown();
     }
     // jthread：request_stop 触发线程体内 stop_callback（shutdown 幂等）；析构仍兜底。
@@ -934,17 +912,17 @@ void ServerRuntime::stop_locked() noexcept
             // 最后一个 shared 状态的析构会取消未完成的等待。
         }
     }
-    log_debug("ServerRuntime stopping audio network dispatcher");
+    log_debug("event=server.dispatch_stop");
     dispatcher_.stop();
-    log_debug("ServerRuntime stopping UDP transport");
+    log_debug("event=server.udp_stop");
     udp_.stop();
     if (capture_manager_) {
-        log_debug("ServerRuntime stopping capture manager");
+        log_debug("event=server.capture_stop");
         capture_manager_->stop();
     }
     sessions_->clear();
     enter_stopped();
-    log_info("ServerRuntime stopped");
+    log_info("event=server.stopped");
 }
 
 void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
@@ -959,7 +937,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
 #if AQUA_SERVER_RT_DEBUG_LOG
         // 静默丢弃也要留痕：停止/切换窗口期间采集仍在交付，这段“采到了但
         // 没进网络”的时长此前完全不可见。
-        log_trace_fmt("ServerRT capture block dropped: state={} bytes={}",
+        log_trace_fmt("event=capture.block_dropped state={} bytes={}",
             runtime_state_name(state), block.data.size());
 #endif
         return;
@@ -987,7 +965,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     {
         const auto bytes = block.data.size();
         const auto fb = effective_format_.frame_bytes();
-        log_trace_fmt("ServerRT capture block: bytes={} frames={} qpc_ns={}",
+        log_trace_fmt("event=capture.block bytes={} frames={} qpc_ns={}",
             bytes, fb != 0 ? bytes / fb : 0, block.qpc_ns);
     }
 #endif
@@ -1016,8 +994,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
             const auto dropped = block.frames - progress.consumed_frames;
             resample_short_consumed_.fetch_add(dropped, std::memory_order_relaxed);
             if (resample_warn_count_.fetch_add(1, std::memory_order_relaxed) == 0) {
-                log_warn_fmt("server: resampler consumed {}/{} frames ({} dropped); "
-                             "output scratch may be too small for this block size",
+                log_warn_fmt("event=server.resampler_underrun consumed_frames={} expected_frames={} dropped_frames={}",
                     progress.consumed_frames, block.frames, dropped);
             }
         }
@@ -1045,7 +1022,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     }
     dispatcher_.publish_from_realtime(true);
 #if AQUA_SERVER_RT_DEBUG_LOG
-    log_trace_fmt("ServerRT capture written: frames={} skipped_total={}",
+    log_trace_fmt("event=capture.written frames={} skipped_frames={}",
         timeline_.input_frames() - input_frames_before, timeline_.skipped_frames());
 #endif
 }
@@ -1068,7 +1045,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
     // 由 silent_death 兜底（Running && !is_running -> 下一 tick 恢复）。
     if (capture_manager_ != nullptr
         && capture_manager_->state() == audio::CaptureSwitchState::Switching) {
-        log_debug_fmt("server runtime: capture event {} during Switching, pending flag skipped (transaction owns routing)",
+        log_debug_fmt("event=server.capture_event_ignored error={} reason=switching pending=skipped",
             audio::audio_error_name(error));
         return;
     }
@@ -1081,7 +1058,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
     // 失效——"活着但无声"是 loopback 合法稳态。
     if (error == audio::AudioError::DeviceDisconnected) {
         capture_device_error_pending_.store(true, std::memory_order_release);
-        log_warn_fmt("server runtime: capture device error {}, switch pending",
+        log_warn_fmt("event=server.capture_error error={} recovery=switch_pending",
             audio::audio_error_name(error));
         return;
     }
@@ -1093,7 +1070,7 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
         if (state == RuntimeState::Starting || state == RuntimeState::Running) {
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
-                log_warn_fmt("server runtime degraded: {}", audio::audio_error_name(error));
+                log_warn_fmt("event=server.degraded err={}", audio::audio_error_name(error));
                 return;
             }
             continue;
@@ -1135,9 +1112,9 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
     if (quiescent != capture_quiescent_logged_) {
         capture_quiescent_logged_ = quiescent;
         if (quiescent) {
-            log_info("server runtime: capture source quiescent (no real data; receiver conceals)");
+            log_info("event=server.capture_quiescent reason=no_real_data");
         } else {
-            log_info_fmt("server runtime: capture source resumed (timeline gap {} frames)",
+            log_info_fmt("event=server.capture_resumed gap_frames={}",
                 capture_last_gap_frames_.load(std::memory_order_acquire));
         }
     }
@@ -1159,7 +1136,7 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
         && !capture_manager_->is_running();
 
     if (had_error || silent_death) {
-        log_info_fmt("server runtime: starting capture recovery (trigger={})",
+        log_info_fmt("event=server.capture_recovery_start trigger={}",
             had_error ? "device_error" : "silent_stream_death");
         const auto result = capture_manager_->restart_on_error();
         const auto after = capture_manager_->state();
@@ -1284,8 +1261,7 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
             // 只有"还有人在等、且心跳恢复了"才算恢复：session 散光了属于曲终人散，
             // 报 recovered 会误导（看起来像 socket 自愈了，其实只是没人等了）。
             if (ticks >= kSilentWarnTicks) {
-                log_info_fmt("UDP receive health recovered on {} after {} silent tick(s): "
-                             "heartbeat_received({})={}",
+                log_info_fmt("event=server.udp_health state=recovered family={} silent_ticks={} heartbeat_family={} heartbeat_received={}",
                     probe.label, ticks, probe.label, probe.heartbeats);
             }
             ticks = 0;
@@ -1296,12 +1272,7 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
         ++ticks;
         last = probe.heartbeats;
         if (ticks == kSilentWarnTicks || ticks % kSilentRepeatTicks == 0) {
-            log_warn_fmt("UDP receive health: no heartbeat on {} for {} consecutive tick(s) while {} "
-                         "session(s) of that family are waiting (heartbeat_received({}) frozen at {}, "
-                         "served={}) - rx(v4)={} rx(v6)={} waiting(v4)={} waiting(v6)={}"
-                         "{}; that family's receive path looks dead even though its socket is still "
-                         "open. Check that the client's family is served (--udp-ipv4/--udp-ipv6) and "
-                         "that UDP is not blocked by a firewall",
+            log_warn_fmt("event=server.udp_health state=degraded family={} silent_ticks={} waiting_sessions={} heartbeat_family={} heartbeat_received={} served={} rx_packets_v4={} rx_packets_v6={} waiting_v4={} waiting_v6={} detail=\"{}\"",
                 probe.label, ticks, probe.waiting, probe.label, probe.heartbeats, served.to_string(),
                 v4_stats.rx_packets, v6_stats.rx_packets, waiting_v4, waiting_v6,
                 pending.unknown > 0

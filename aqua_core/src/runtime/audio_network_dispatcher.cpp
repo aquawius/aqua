@@ -77,7 +77,7 @@ public:
     [[nodiscard]] const char* mode() const noexcept
     {
         return timer_ ? "high_res_timer"
-                      : (period_raised_ ? "timeBeginPeriod(1ms)" : "sleep_until(default)");
+                      : (period_raised_ ? "time_begin_period" : "sleep_until_default");
     }
 
     void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
@@ -130,7 +130,7 @@ public:
 AudioNetworkDispatcher::AudioNetworkDispatcher(net::UdpServer& udp) noexcept
     : udp_(udp)
 {
-    log_debug("AudioNetworkDispatcher configured (decoupled encode/send, block ring source)");
+    log_debug("event=server.dispatch_config mode=decoupled_encode_send source=block_ring");
 }
 
 AudioNetworkDispatcher::~AudioNetworkDispatcher()
@@ -141,7 +141,7 @@ AudioNetworkDispatcher::~AudioNetworkDispatcher()
 bool AudioNetworkDispatcher::start()
 {
     if (encode_worker_.joinable() || send_worker_.joinable()) {
-        log_warn("AudioNetworkDispatcher::start called while already running");
+        log_warn("event=server.dispatch_start_rejected reason=already_running");
         return false;
     }
     try {
@@ -155,13 +155,13 @@ bool AudioNetworkDispatcher::start()
         send_worker_ = std::jthread([this](std::stop_token st) {
             send_run(st);
         });
-        log_debug("AudioNetworkDispatcher started (encode + send threads)");
+        log_debug("event=server.dispatch_started");
         return true;
     } catch (const std::system_error& e) {
-        log_error_fmt("AudioNetworkDispatcher: failed to start worker: {}", format_exception_message(e));
+        log_error_fmt("event=server.dispatch_start_failed err=\"{}\"", format_exception_message(e));
         return false;
     } catch (...) {
-        log_error("AudioNetworkDispatcher: failed to start worker");
+        log_error("event=server.dispatch_start_failed");
         return false;
     }
 }
@@ -176,7 +176,7 @@ void AudioNetworkDispatcher::stop() noexcept
     if (send_worker_.joinable()) {
         send_worker_.join();
     }
-    log_debug_fmt("AudioNetworkDispatcher stopped (encoded={} paced_sends={} wakeups={})",
+    log_debug_fmt("event=server.dispatch_stopped frames_encoded={} paced_sends={} worker_wakeups={}",
         frames_encoded_.load(std::memory_order_relaxed),
         paced_sends_.load(std::memory_order_relaxed),
         worker_wakeups_.load(std::memory_order_relaxed));
@@ -244,7 +244,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             entry.frame_count, entry.key.opus_bitrate_kbps);
         ctx->encoder = ctx->owned_encoder.get();
         ctx->next_send = std::chrono::steady_clock::now();
-        log_info_fmt("dispatcher: stream ready id={} codec={} frames={} ssrc=0x{:08X}",
+        log_info_fmt("event=server.stream_ready id={} codec={} frames={} ssrc=0x{:08X}",
             entry.stream_id, audio::media_codec_kind_name(entry.key.codec),
             entry.frame_count, entry.ssrc);
         next->push_back(std::move(ctx));
@@ -375,7 +375,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         }
         dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
         if (should_log_send_error()) {
-            log_warn_fmt("dispatcher: clock marker send failed stream {} (occurrences={})",
+            log_warn_fmt("event=server.clock_marker_send_failed stream={} occurrences={}",
                 ctx.stream_id, dispatch_error_log_total_);
         }
         return;
@@ -405,7 +405,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         if (wire.empty()) {
             dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
             if (should_log_send_error()) {
-                log_warn_fmt("dispatcher: wire encode empty stream {} (occurrences={})",
+                log_warn_fmt("event=server.wire_encode_failed stream={} occurrences={}",
                     ctx.stream_id, dispatch_error_log_total_);
             }
             return;
@@ -415,7 +415,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         if (!recipients.has_value()) {
             dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
             if (should_log_send_error()) {
-                log_warn_fmt("dispatcher: broadcast failed stream {} (occurrences={})",
+                log_warn_fmt("event=server.broadcast_failed stream={} occurrences={}",
                     ctx.stream_id, dispatch_error_log_total_);
             }
             return;
@@ -430,7 +430,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
 
 void AudioNetworkDispatcher::encode_run(std::stop_token st) noexcept
 {
-    log_debug("AudioNetworkDispatcher encode thread entered");
+    log_debug("event=server.dispatch_worker thread=encode state=entered");
     while (!st.stop_requested()) {
         auto contexts = acquire_contexts();
         if (contexts) {
@@ -462,19 +462,19 @@ void AudioNetworkDispatcher::encode_run(std::stop_token st) noexcept
             worker_wakeups_.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    log_debug("AudioNetworkDispatcher encode thread exited");
+    log_debug("event=server.dispatch_worker thread=encode state=exited");
 }
 
 void AudioNetworkDispatcher::send_run(std::stop_token st) noexcept
 {
-    log_debug("AudioNetworkDispatcher send thread entered");
+    log_debug("event=server.dispatch_worker thread=send state=entered");
 #ifdef _WIN32
     // 发送线程承担 1ms 级 pacing，提到 Pro Audio 档减少调度抖动（与采集线程同档）。
     const audio::wasapi::ScopedMmcssTask mmcss(
         audio::wasapi::kMmcssTaskProAudio, audio::wasapi::kMmcssTaskPlayback);
 #endif
     PaceWaiter pace_waiter;
-    log_debug_fmt("AudioNetworkDispatcher send thread pacing mode: {}", pace_waiter.mode());
+    log_debug_fmt("event=server.dispatch_pacing mode={}", pace_waiter.mode());
     // 每流周期由自己的帧长派生（多流打包时长不同）。格式在 set_stream_context
     // 里校验过（is_valid ⇒ sample_rate != 0），这里无需兜底。
     const auto period_of = [this](const StreamContext& ctx) noexcept {
@@ -537,7 +537,7 @@ void AudioNetworkDispatcher::send_run(std::stop_token st) noexcept
             pace_waiter.wait_until(now + config::DISPATCH_IDLE_SLEEP);
         }
     }
-    log_debug("AudioNetworkDispatcher send thread exited");
+    log_debug("event=server.dispatch_worker thread=send state=exited");
 }
 
 std::chrono::steady_clock::time_point AudioNetworkDispatcher::next_stream_due(

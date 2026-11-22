@@ -569,17 +569,26 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=playout.reanchor` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
 | `event=playout.reanchor_posted` / `event=playout.drift_floor_capped` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | push strand 侧的后退重锚请求与漂移地板钳制 |
 | `event=client.playback_pull` / `event=client.reanchor` | Trace / Warn，`AQUA_CLIENT_RT_DEBUG_LOG` | 每拍 pull 摘要 / 应用重锚 |
-| `ServerRuntime config:` / `packet duration requested=... actual=...` / `dispatch source = block ring` | Debug / Info | server 启动期几何与路径 |
-| `ServerRuntime UDP data plane ready:` / `control server: listening on ...` / `UdpServer ... bound on ...` | Info | 绑定/数据面结果 |
-| `ServerRT capture block:` / `capture written:` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 采集块交付/写环（需宏 + trace） |
-| `ServerRT capture block dropped:` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 停止/切换窗口内采集仍交付但被丢弃 |
+| `event=cli.logging` / `event=cli.config` | Info / Debug，无宏 | server 启动期落盘路径与完整生效配置（`bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`capture_source`/`capture_device`） |
+| `event=server.created` / `event=server.state` / `event=server.startup_completed` / `event=server.started` | Debug / Info | server 生命周期与启动行；`server.started` 带 `bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`served`/`codec`/`channels`/`sample_rate_hz`/`frame_count`/`packet_ms` |
+| `event=server.config` / `event=server.packet_duration` / `event=server.dispatch_source` / `event=server.resampler_config` / `event=server.capture_manager_created` / `event=server.capture_started` / `event=server.control_ready` | Debug / Info | 启动期几何与路径：会话格式/超时/采集源（`config`）、实际打包时长（`requested` 无单位或 `codec_default`）、`block_ring` 分发源、重采样器组延迟与账本段、采集/控制面装配 |
+| `event=server.config_rejected` / `event=server.start_failed` | Error / Warn | 配置/启动失败的第一现场；共同键 `reason=`，异常文本在 `err="..."`（族/端口/超时/格式/几何各有一个 reason） |
+| `event=server.udp_bind_failed` / `event=server.family_degraded` / `event=server.udp_start_failed` / `event=server.udp_ready` | Error / Warn / Info | 逐族绑定结果：pin 地址失败致命、通配族失败降级；`udp_ready`=数据面就绪（`served`/`port`/`v4_bind`/`v6_bind`） |
+| `event=server.control_start_failed` / `event=server.control_thread_start_failed` / `event=server.session_reap_failed` | Error | 控制面启动、worker 线程与会话 reaper 装配失败 |
+| `event=server.capture_start_failed` / `event=server.capture_format_mismatch` / `event=server.capture_error` / `event=server.capture_event_ignored` / `event=server.degraded` | Error / Warn / Debug | 采集启动失败、后端自选格式与期望不符、设备错误（`recovery=switch_pending`）、Switching 事务窗口内忽略的事件（`reason=switching`）、非设备类错误 → Degraded（`err=`） |
+| `event=server.capture_quiescent` / `event=server.capture_resumed` / `event=server.capture_recovery_start` / `event=server.resampler_underrun` | Info / Warn | 采集源停采（`reason=no_real_data`）/恢复（`gap_frames`）/恢复事务起点（`trigger`）/重采样器未整块消费（`consumed_frames`/`expected_frames`/`dropped_frames`） |
+| `event=capture.block` / `event=capture.written` / `event=capture.block_dropped` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 采集块交付/写环/停止切换窗口内仍交付但被丢弃（需宏 + trace） |
 | `event=capture.discontinuity` / `event=capture.quiescent` | Debug，`AQUA_SERVER_RT_DEBUG_LOG` | `CaptureTimeline` 补时间线缺口 / 停采跳帧：`gap_ms`、`skipped_frames`（`reason=timeline_gap`） |
-| `dispatcher: stream ready` / `wire encode empty` / `broadcast failed` / `clock marker send failed` | Info / Warn | 每流建立与发送异常；异常日志按 1s 节流 |
+| `event=server.dispatch_config` / `event=server.dispatch_started` / `event=server.dispatch_start_rejected` / `event=server.dispatch_start_failed` / `event=server.dispatch_stopped` / `event=server.dispatch_worker` / `event=server.dispatch_pacing` | Debug / Info / Warn / Error | dispatcher 编/发线程生命周期与 pacing 模式（`thread=encode/send`、`state=entered/exited`、`mode=high_res_timer/time_begin_period/sleep_until_default`） |
+| `event=server.stream_ready` / `event=server.clock_marker_send_failed` / `event=server.wire_encode_failed` / `event=server.broadcast_failed` | Info / Warn | 每流建立（`id`/`codec`/`frames`/`ssrc`）与发送异常（`stream`/`occurrences`）；异常日志按 1s 节流 |
+| `event=server.udp_health` | Info（恢复）/ Warn（停摆） | 逐族心跳健康：`state=recovered` 或 `state=degraded`，`family`/`silent_ticks`/`heartbeat_received`/`served`/`rx_packets_v4`/`rx_packets_v6`/`waiting_v4`/`waiting_v6`；“族未定”桶在 `detail="..."` |
+| `event=server.dispatch_stop` / `event=server.udp_stop` / `event=server.capture_stop` / `event=server.control_shutdown` / `event=server.stop_requested` / `event=server.stopped` | Debug / Info | 停止顺序（控制面 → 发送侧 → 采集）与停止完成 |
+| `event=cli.diag_tick` / `event=cli.control_poll_tick` / `event=cli.control_poll_terminal` / `event=cli.control_poll_config` | Debug / Trace | diag 线程与 500ms 控制 tick |
+| `event=cli.capture_switch_fatal` / `event=cli.start_failed` / `event=cli.fatal` | Error / Fatal | 采集切换链耗尽（`reason=fallback_chain_exhausted`）、启动失败、未捕获异常（`err="..."`） |
+| `event=cli.shutdown` / `event=cli.shutdown_force_hint` / `event=cli.shutdown_forced` / `event=cli.stopped` | Info / Error | 两段式关闭信号与退出统计（`frames_encoded`/`frames_broadcast`/`sessions`） |
 | `UDP recv error:` / `UDP recv recovered` / `UDP send ...` | Debug/Trace | 收包错误、退避恢复、发送路径 |
-| `control server: session ... created` / `rejected connect` | Debug / Warn | 握手成功/拒绝（含 caps/stream/codec/F） |
+| `control server: listening on ...` / `control server: session ... created` / `rejected connect` | Info / Debug / Warn | 控制面绑定与握手成功/拒绝（含 caps/stream/codec/F） |
 | `event=client.recovery_start` / `event=client.resync` / `event=client.device_error` | Info / Warn | 播放恢复、resync、设备错误 |
-| `server runtime: capture source quiescent/resumed` | Info | 采集源停采/恢复（源断档的第一现场） |
-| `UDP receive health:` | Warn | 逐族心跳停摆告警 |
 | `WASAPI playback started` / `WASAPI capture started` / `AAudio playback started` | Info | 后端实际协商结果（含格式、周期、容量） |
 
 要点：
@@ -589,8 +598,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 - 自由文本行统一 `event=<domain>.<action>` 开头（`event=` 必须是第一个 token、每行
   恰好一次）；键 `snake_case`，单位只在键上（`_ns/_ms/_slots/_frames/_bytes/...`），
   含空格的值用双引号。client 侧 domain 是 `client.`（runtime）与 `cli.`（CLI main），
-  采集时间线是 `capture.`；错误行的 action 自带 `_failed/_rejected`，异常文本进
-  `err="..."`。本表的「前缀 / 位置」列即按此写法。
+  server 侧是 `server.`（runtime/dispatcher）与 `cli.`（CLI main），采集时间线以及
+  server 转发的采集事实是 `capture.`；错误行的 action 自带 `_failed/_rejected`，异常
+  文本进 `err="..."`。本表的「前缀 / 位置」列即按此写法。
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
@@ -648,9 +658,14 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
     `frames_emitted × 槽字节` 的差推算丢弃量。
 12. **`ring.backlog_ms` 与 `ring.written_frames`/`skipped_frames` 是两种维度**：
     前者是此刻积压时长，后者是累计流量；积压持续增长才是编码侧跟不上。
-13. **`event=<domain>.<action>` 行不是快照**：`event=client.*` / `event=cli.*` 是自由
-    文本，键不进 1s 快照，也不进 C API/JNI；`err="..."` 里的引号是 schema 的一部分
-    （值含空格必须引用），不要按空格硬切字段，也不要拿它当快照键去 grep。
+13. **`event=<domain>.<action>` 行不是快照**：`event=client.*` / `event=server.*` /
+    `event=cli.*` / `event=capture.*` 是自由文本，键不进 1s 快照，也不进 C API/JNI；
+    `err="..."` 里的引号是 schema 的一部分（值含空格必须引用），不要按空格硬切字段，
+    也不要拿它当快照键去 grep。
+14. **`event=server.udp_health state=degraded` 不是 runtime Degraded**：它是逐族收包
+    健康告警（`family`/`silent_ticks`），只说明该族此刻没有心跳；runtime 是否降级看
+    `state{state}` 与 `event=server.degraded`。同理 `event=server.family_degraded` 是
+    绑定期的族降级，不是会话终态。
 
 ## 10. 字段与点位的验证入口
 
