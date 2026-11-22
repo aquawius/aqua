@@ -2,6 +2,7 @@
 #include "aqua/runtime/timeline_jump.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/audio/playback/playout/playout_policy.h"
 
 #include "aqua/diagnostics/diagnostics_config.h"
 #include "aqua/logger/logger.h"
@@ -14,6 +15,7 @@
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <format>
@@ -210,6 +212,49 @@ double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double pa
     return audio::PlayoutPolicyConfig { }.stall_cap_ms;
 }
 
+// 见 client_runtime_config.h：手工 target 硬下限的合法性由 Core 守，CLI 只转译。
+// T_max 与 PlayoutController::max_target_slots() 同口径（u64 生产路径）：
+// capacity 槽减去 headroom 时间量折成的槽数，再乘回 packet_ms。下限 >= T_max 时
+// target_ms_for 的 [floor, T_max] 区间会反转，等于把安全帽击穿，所以必须拒绝。
+std::optional<std::string> validate_playout_floor_target(
+    const ClientRuntimeConfig& config, std::uint32_t capacity_slots, double packet_ms)
+{
+    const auto floor_ms = config.playout_floor_target_ms;
+    if (!std::isfinite(floor_ms)) {
+        return std::string { "playout_floor_target_ms must be a finite number" };
+    }
+    if (floor_ms < 0.0) {
+        return std::string { "playout_floor_target_ms must be >= 0 (0 = off)" };
+    }
+    if (floor_ms == 0.0) {
+        return std::nullopt;
+    }
+    const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
+    double t_max_ms = 0.0;
+    double capacity_ms = config.playout_capacity_ms;
+    if (capacity_slots != 0 && packet_ms > 0.0) {
+        const auto headroom_slots = static_cast<std::uint32_t>(
+            std::ceil(headroom_ms / packet_ms));
+        const auto max_slots = capacity_slots > headroom_slots
+            ? capacity_slots - headroom_slots
+            : 1u;
+        t_max_ms = static_cast<double>(max_slots) * packet_ms;
+        capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
+    } else {
+        // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
+        // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
+        t_max_ms = config.playout_capacity_ms - headroom_ms;
+    }
+    if (floor_ms >= t_max_ms) {
+        return std::format(
+            "playout_floor_target_ms ({:g} ms) must be strictly less than T_max "
+            "({:.3f} ms = capacity {:.3f} ms - {:g} ms headroom); raise "
+            "--playback-capacity-ms or lower --playback-floor-target-ms",
+            floor_ms, t_max_ms, capacity_ms, headroom_ms);
+    }
+    return std::nullopt;
+}
+
 bool ClientRuntime::start()
 {
     std::lock_guard lock(lifecycle_mutex_);
@@ -224,6 +269,14 @@ bool ClientRuntime::start()
     }
     if (const auto identity_error = validate_client_identity(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_identity err=\"{}\"", aqua::log_quote(*identity_error));
+        stop_locked();
+        return false;
+    }
+    // 手工 target 硬下限：先做与几何无关的合法性（有限、>=0、< capacity−headroom）。
+    // 连接成功后再按会话 F 换算出的真实 T_max 精确校验一次（槽取整）。
+    if (const auto floor_error = validate_playout_floor_target(config_)) {
+        log_error_fmt("event=client.config_rejected reason=invalid_floor_target err=\"{}\"",
+            aqua::log_quote(*floor_error));
         stop_locked();
         return false;
     }
@@ -723,6 +776,22 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         static_cast<int>(format.encoding), packet_ms_);
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
         / static_cast<double>(format.sample_rate);
+    // 手工 target 硬下限（--playback-floor-target-ms）：连接期用**会话实际几何**
+    // 精确校验。CLI/start 期只能按毫秒容量估算 T_max；这里 capacity 已换算成槽，
+    // 必须再验一次，越界直接拒绝启动（不静默钳制），否则 target_ms_for 的
+    // [floor, T_max] 区间会反转，安全帽被下界击穿。
+    if (const auto floor_error = validate_playout_floor_target(
+            config_, resolved_capacity_slots, packet_ms)) {
+        log_error_fmt("event=client.playback_setup_failed reason=invalid_floor_target capacity_slots={} packet_ms={:.3f} err=\"{}\"",
+            resolved_capacity_slots, packet_ms, aqua::log_quote(*floor_error));
+        stop_locked();
+        return false;
+    }
+    const auto headroom_slots = static_cast<std::uint32_t>(std::ceil(
+        audio::PlayoutPolicyConfig { }.target_headroom_ms / packet_ms));
+    const auto max_target_slots = resolved_capacity_slots > headroom_slots
+        ? resolved_capacity_slots - headroom_slots
+        : 1u;
     // 几何地板：一次 playback callback 能消耗的包数（向上取整）。target 低于它
     // 必然在每一拍抽空，所以它是策略层唯一无条件的下限。
     const auto engine_frames = config_.playback.frames_per_buffer == 0
@@ -743,6 +812,20 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
             * config::PLAYOUT_TARGET_CAPACITY_RATIO));
     initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
+    // 手工硬下限也约束**起步**：开播/prefill/reset 重播种都走 policy.initial_target_ms
+    // 与 controller 的 startup 口径；不抬这一项就会出现"开播低于请求下限、等第一次
+    // 5s 评估才抬"的窗口。floor 只允许把上限从 2/3 比例放宽到 T_max，绝不越过 T_max。
+    if (config_.playout_floor_target_ms > 0.0) {
+        const auto floor_target_slots = config::slots_for_ms_ceil(
+            config_.playout_floor_target_ms, frame_count, format.sample_rate);
+        initial_target_slots = std::max(initial_target_slots, floor_target_slots);
+        // 上限只从 2/3 比例放宽到 floor 本身；不因为开了 floor 就顺便抬其他项。
+        initial_target_slots = std::min(initial_target_slots,
+            std::max(target_cap, floor_target_slots));
+        log_info_fmt("event=client.playout_floor_target floor_target_ms={:g} t_max_ms={:.3f} max_target_slots={} initial_target_slots={}",
+            config_.playout_floor_target_ms, static_cast<double>(max_target_slots) * packet_ms,
+            max_target_slots, initial_target_slots);
+    }
     playout_capacity_slots_ = resolved_capacity_slots;
     playout_initial_target_ms_ = static_cast<double>(initial_target_slots) * packet_ms;
 
@@ -762,6 +845,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     audio::PlayoutPolicyConfig policy;
     policy.initial_target_ms = playout_initial_target_ms_;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
+    // 手工 target 硬下限（0 = 关闭，默认 → 策略行为逐位不变）。controller 在每次
+    // 评估里把它并进 effective_floor，并在构造/reset/prefill 时抬起步 target。
+    policy.target_floor_min_ms = config_.playout_floor_target_ms;
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
     //   --playback-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
     //   --playback-no-splice ：关掉接缝淡化（身份路径 A/B）

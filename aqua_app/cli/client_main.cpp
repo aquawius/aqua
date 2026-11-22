@@ -49,9 +49,10 @@ int main(int argc, char** argv)
         if (cfg.playout_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
             aqua::log_warn("event=cli.trace_filtered flag=\"--playback-trace\" required_level=trace log_file_flag=\"--log-file\"");
         }
-        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive_target={} pcm_concealment={} splice={}",
+        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} floor_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive_target={} pcm_concealment={} splice={}",
             aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), aqua::log_quote(cfg.client_name),
-            cfg.playout_capacity_ms, cfg.playout_startup_target_ms, cfg.heartbeat_handshake_interval.count(),
+            cfg.playout_capacity_ms, cfg.playout_startup_target_ms, cfg.playout_floor_target_ms,
+            cfg.heartbeat_handshake_interval.count(),
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
             aqua::log_quote(cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system")),
             cfg.playback.frames_per_buffer, cfg.playout_adaptive_target,
@@ -62,9 +63,10 @@ int main(int argc, char** argv)
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
-            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} stall_peak_cap_ms={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} event_eval_threshold_ms={:g} event_eval_threshold_source={} event_eval_interval_ms={:g} event_eval_interval_source={} adaptive={} concealment={} splice={} splice_source={}",
+            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} floor_target_ms={} floor_target_source={} stall_peak_cap_ms={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} event_eval_threshold_ms={:g} event_eval_threshold_source={} event_eval_interval_ms={:g} event_eval_interval_source={} adaptive={} concealment={} splice={} splice_source={}",
                 cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
                 cfg.playout_startup_target_ms, prov.startup_target ? "cli" : "default",
+                cfg.playout_floor_target_ms, prov.floor_target ? "cli" : "default",
                 cfg.playout_stall_peak_cap_ms, prov.stall_peak_cap ? "cli" : "default",
                 cfg.estimator_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
                 cfg.estimator_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",

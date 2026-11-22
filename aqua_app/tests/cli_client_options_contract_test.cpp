@@ -105,6 +105,8 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 110.0);
     EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 11.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 0.0) << "高级手工下限默认关闭";
+    EXPECT_FALSE(cfg.playout_option_provenance.floor_target);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
@@ -149,6 +151,7 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
 TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
 {
     const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
+        "--playback-floor-target-ms", "20",
         "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
         "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "250",
         "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
@@ -157,6 +160,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 88.0);
     EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 22.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 20.0);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
@@ -170,6 +174,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     const auto& prov = cfg.playout_option_provenance;
     EXPECT_TRUE(prov.capacity) << "显式传 --playback-capacity-ms 必须置位";
     EXPECT_TRUE(prov.startup_target) << "显式传 --playback-startup-target-ms 必须置位";
+    EXPECT_TRUE(prov.floor_target) << "显式传 --playback-floor-target-ms 必须置位";
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
     EXPECT_TRUE(prov.stall_threshold);
@@ -290,6 +295,47 @@ TEST(CliClientOptionsContractTest, CapacityAndMinTargetRejectValuesThatCannotBeE
     expect_error(run_with_defaults({ "--playback-capacity-ms", "0" }), "playback-capacity-ms");
     expect_error(run_with_defaults({ "--playback-capacity-ms", "-110" }), "playback-capacity-ms");
     expect_error(run_with_defaults({ "--playback-startup-target-ms", "-1" }), "playback-startup-target-ms");
+}
+
+// 高级手工下限：默认 0（off）；正值原样进入 config 并标记来源；负值/非有限值
+// 解析期拒绝；>= T_max（capacity − 20ms headroom）也解析期拒绝，绝不静默钳制。
+TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
+{
+    const auto defaults = run_with_defaults();
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
+    EXPECT_DOUBLE_EQ(defaults.config.playout_floor_target_ms, 0.0);
+    EXPECT_FALSE(defaults.config.playout_option_provenance.floor_target);
+
+    const auto positive = run_with_defaults({ "--playback-floor-target-ms", "20" });
+    ASSERT_EQ(positive.outcome, aqua::cli::ParseOutcome::Run) << positive.stderr_text;
+    EXPECT_DOUBLE_EQ(positive.config.playout_floor_target_ms, 20.0);
+    EXPECT_TRUE(positive.config.playout_option_provenance.floor_target);
+
+    // 默认 110ms capacity => T_max = 90ms。89.9 合法、90 及以上拒绝。
+    const auto below = run_with_defaults({ "--playback-floor-target-ms", "89.9" });
+    ASSERT_EQ(below.outcome, aqua::cli::ParseOutcome::Run) << below.stderr_text;
+    EXPECT_DOUBLE_EQ(below.config.playout_floor_target_ms, 89.9);
+    expect_error(run_with_defaults({ "--playback-floor-target-ms", "90" }), "T_max");
+    expect_error(run_with_defaults({ "--playback-floor-target-ms", "120" }), "T_max");
+
+    // 显式 capacity 同样影响 T_max：160ms capacity => 140ms 起拒绝。
+    expect_error(run_with_defaults({ "--playback-capacity-ms", "160",
+                                      "--playback-floor-target-ms", "140" }),
+        "T_max");
+    const auto big = run_with_defaults(
+        { "--playback-capacity-ms", "160", "--playback-floor-target-ms", "139.9" });
+    ASSERT_EQ(big.outcome, aqua::cli::ParseOutcome::Run) << big.stderr_text;
+    EXPECT_DOUBLE_EQ(big.config.playout_floor_target_ms, 139.9);
+
+    expect_error(run_with_defaults({ "--playback-floor-target-ms", "-1" }),
+        "playback-floor-target-ms");
+    // 非有限值由 cxxopts 的 double 解析直接拒绝（"failed to parse"），Core 的
+    // validate_playout_floor_target 另有一道 finite 检查覆盖程序化配置入口。
+    for (const auto* non_finite : { "inf", "nan" }) {
+        const auto out = run_with_defaults({ "--playback-floor-target-ms", non_finite });
+        EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << out.stderr_text;
+        EXPECT_FALSE(out.stderr_text.empty()) << "非有限值必须报错而不是静默接受";
+    }
 }
 
 // --playback-rate-control 的完整真值表：默认开、显式 true、显式 false、

@@ -5,6 +5,7 @@
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <string>
 
 namespace {
@@ -162,6 +163,91 @@ TEST(ClientRuntimeConfigTest, StartRejectsWildcardServerAddress)
     aqua::runtime::ClientRuntime runtime(io, cfg);
     EXPECT_FALSE(runtime.start());
     EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+// 手工 target 硬下限（--playback-floor-target-ms）的 Core 校验：
+//   0 = off 永远合法；负值 / 非有限值拒绝；>0 必须严格小于 T_max。
+// 尚无会话几何时 T_max 按毫秒容量 − 20ms headroom 估算；连接期还会用换算后的
+// 实际 capacity_slots/packet_ms 再验一次（见下面的 geometry 用例）。
+TEST(ClientRuntimeConfigTest, FloorTargetValidatorRejectsInvalidAndAtOrAboveTMax)
+{
+    auto cfg = make_valid_config();
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+
+    cfg.playout_floor_target_ms = 20.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+
+    cfg.playout_floor_target_ms = -1.0;
+    const auto negative = aqua::runtime::validate_playout_floor_target(cfg);
+    ASSERT_TRUE(negative.has_value());
+    EXPECT_NE(negative->find(">= 0"), std::string::npos) << *negative;
+
+    cfg.playout_floor_target_ms = std::numeric_limits<double>::infinity();
+    const auto infinite = aqua::runtime::validate_playout_floor_target(cfg);
+    ASSERT_TRUE(infinite.has_value());
+    EXPECT_NE(infinite->find("finite"), std::string::npos) << *infinite;
+
+    cfg.playout_floor_target_ms = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+
+    // 默认 capacity=110ms => T_max=90ms（headroom 20ms）：89.9 合法、90 及以上拒绝。
+    cfg.playout_floor_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+    cfg.playout_floor_target_ms = 90.0;
+    const auto at_tmax = aqua::runtime::validate_playout_floor_target(cfg);
+    ASSERT_TRUE(at_tmax.has_value());
+    EXPECT_NE(at_tmax->find("T_max"), std::string::npos) << *at_tmax;
+    cfg.playout_floor_target_ms = 120.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+
+    // CLI 的 --playback-capacity-ms 也移动 T_max：160ms => T_max 140ms。
+    cfg.playout_capacity_ms = 160.0;
+    cfg.playout_floor_target_ms = 139.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+    cfg.playout_floor_target_ms = 140.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+}
+
+// 连接期精确几何：capacity 55 槽 × 2ms = 110ms，headroom 20ms 折 10 槽，
+// T_max = 45 槽 × 2ms = 90ms。floor 必须严格小于它；这里是 Core 在
+// configure_playback 里做的那次校验的单一实现。
+TEST(ClientRuntimeConfigTest, FloorTargetValidatorUsesExactSessionGeometry)
+{
+    auto cfg = make_valid_config();
+    cfg.playout_floor_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg, 55, 2.0).has_value());
+    cfg.playout_floor_target_ms = 90.0;
+    const auto at_tmax = aqua::runtime::validate_playout_floor_target(cfg, 55, 2.0);
+    ASSERT_TRUE(at_tmax.has_value());
+    EXPECT_NE(at_tmax->find("T_max"), std::string::npos) << *at_tmax;
+
+    // 5ms 槽：capacity 22 槽 = 110ms，headroom 4 槽 => T_max = 18×5 = 90ms。
+    cfg.playout_floor_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg, 22, 5.0).has_value());
+    cfg.playout_floor_target_ms = 90.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg, 22, 5.0).has_value());
+
+    // 毫秒容量换算成槽会略微改变 T_max：110ms @7ms 帧 => 16 槽 = 112ms，
+    // headroom ceil(20/7)=3 槽 => T_max = 13×7 = 91ms。90ms 因此合法。
+    cfg.playout_floor_target_ms = 90.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg, 16, 7.0).has_value());
+    cfg.playout_floor_target_ms = 91.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg, 16, 7.0).has_value());
+}
+
+// start() 在碰设备/网络之前拒绝非法下限（原因写日志，状态回 Stopped）。
+TEST(ClientRuntimeConfigTest, StartRejectsInvalidFloorTarget)
+{
+    for (const auto floor : { -1.0, 90.0,
+             std::numeric_limits<double>::infinity() }) {
+        asio::io_context io;
+        auto cfg = make_valid_config();
+        cfg.playout_floor_target_ms = floor;
+        SCOPED_TRACE(floor);
+        aqua::runtime::ClientRuntime runtime(io, cfg);
+        EXPECT_FALSE(runtime.start());
+        EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+    }
 }
 
 } // namespace

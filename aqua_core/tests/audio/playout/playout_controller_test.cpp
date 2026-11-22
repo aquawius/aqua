@@ -3245,3 +3245,142 @@ TEST(PlayoutControllerTest, DropToTargetRecordsTargetAndPreDropLead)
     EXPECT_EQ(c->last_drop_lead_slots(), 33u)
         << "lead 是动作前水位（(3936−768)/96=33），不是落点后的 depth";
 }
+
+// ---- 手工 target 硬下限（--playback-floor-target-ms / policy.target_floor_min_ms）----
+//
+// opt-in 高级旋钮，0 = off（生产默认）。>0 时
+//   effective_floor = max(geometric_floor, drift_floor, floor_target)
+// 且起步/prefill/reset 的 target 也抬到 floor；它不改 drift 估计/FF、不新增评估
+// 节拍。下面是控制器层的语义边界（F=96/2ms 槽，capacity 64 ⇒ T_max=108ms）。
+
+namespace {
+
+std::unique_ptr<PlayoutController> make_floor_controller(double floor_ms, double initial_ms)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = initial_ms;
+    policy.target_floor_min_ms = floor_ms;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+} // namespace
+
+// clean 链路上 target 恒不跌破 floor；floor 只保持该值，不产生周期性变更。
+// 对照（floor=0）同一输入落到公式地板 12ms，差异完全来自 floor。
+TEST(PlayoutControllerTest, FloorTargetHoldsMinimumOnCleanEvaluations)
+{
+    auto floored = make_floor_controller(20.0, 0.0);
+    ASSERT_NE(floored, nullptr);
+    enable_u64(*floored);
+    // 起步 target 也尊重下限：ceil(20ms / 2ms) = 10 槽。
+    ASSERT_EQ(floored->target_packets(), 10u) << "起步 target 不得低于请求下限";
+    ASSERT_EQ(floored->target_generation(), 0u);
+
+    for (int k = 0; k < 6; ++k) {
+        const auto now = 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
+        floored->update_target({ 2.0, 0.0, 0, -1.0 }, now);
+        EXPECT_GE(static_cast<double>(floored->target_packets()) * floored->packet_ms(), 20.0)
+            << "clean eval #" << k << " 不得跌破 floor";
+        EXPECT_EQ(floored->target_packets(), 10u) << "clean eval #" << k;
+        EXPECT_EQ(floored->target_generation(), 0u)
+            << "floor 只保持，不引入周期性 target 变更";
+    }
+
+    auto plain = make_floor_controller(0.0, 0.0);
+    ASSERT_NE(plain, nullptr);
+    enable_u64(*plain);
+    ASSERT_EQ(plain->target_packets(), 0u);
+    eval_clean(*plain, 5'000'000'000ull);
+    EXPECT_EQ(plain->target_packets(), 9u)
+        << "无 floor：同一输入落到冷启漂移地板 18ms（< 20ms）";
+    EXPECT_LT(static_cast<double>(plain->target_packets()) * plain->packet_ms(), 20.0);
+}
+
+// 漂移/速率隔离：floor 不参与 drift 估计、不改 drift_floor 诊断与 FF 源
+// （source_drift 是 stage 喂给速率环的前馈）。对照两侧输入完全相同。
+TEST(PlayoutControllerTest, FloorTargetDoesNotPerturbDriftFloorOrFeedForward)
+{
+    SourceClockTracker tracker_floored(48000, kDriftF);
+    SourceClockTracker tracker_plain(48000, kDriftF);
+    auto floored = make_floor_controller(20.0, 12.0);
+    auto plain = make_floor_controller(0.0, 12.0);
+    ASSERT_NE(floored, nullptr);
+    ASSERT_NE(plain, nullptr);
+    enable_u64(*floored);
+    enable_u64(*plain);
+    floored->set_source_clock(&tracker_floored);
+    plain->set_source_clock(&tracker_plain);
+    feed_drift(tracker_floored, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    feed_drift(tracker_plain, 0, 30001, 0.002);
+    ASSERT_TRUE(tracker_floored.snapshot().drift_valid);
+    ASSERT_TRUE(tracker_plain.snapshot().drift_valid);
+
+    for (int k = 0; k < 7; ++k) {
+        const auto now = 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
+        eval_clean(*floored, now);
+        eval_clean(*plain, now);
+        EXPECT_DOUBLE_EQ(floored->drift_floor_ms(), plain->drift_floor_ms())
+            << "eval #" << k << "：floor target 不得改漂移地板估计";
+        EXPECT_EQ(floored->drift_floor_converged(), plain->drift_floor_converged())
+            << "eval #" << k << "：收敛档门控不受 floor 影响";
+        EXPECT_DOUBLE_EQ(floored->source_drift(), plain->source_drift())
+            << "eval #" << k << "：FF 源（source_drift）不受 floor 影响";
+        EXPECT_EQ(floored->target_packets(), 10u)
+            << "eval #" << k << "：floor 恒保持 20ms，无周期性变更";
+    }
+    EXPECT_TRUE(floored->drift_floor_converged());
+    EXPECT_NEAR(floored->drift_floor_ms(), 18.0, 0.5) << "漂移地板仍是 18ms";
+    EXPECT_EQ(plain->target_packets(), 9u) << "无 floor 时由 18ms 漂移地板驱动（9 槽）";
+    EXPECT_EQ(floored->target_generation(), 0u) << "起步已在 floor，后续无实际变更";
+}
+
+// 起步/prefill 交互：floor 抬到起步 target 后，prefill 门槛与开播落点都按 floor
+// 生效——9 包（864 帧）不够 10 槽×96=960 帧，不得以低于 floor 的深度开播。
+TEST(PlayoutControllerTest, FloorTargetIsHonoredFromStartupPrefillAndReset)
+{
+    auto c = make_floor_controller(20.0, 0.0);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->target_packets(), 10u);
+
+    for (std::uint64_t s = 0; s < 9; ++s) {
+        push_u64_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    const auto holding = c->pull(out, 1'000'000'000ull);
+    EXPECT_TRUE(holding.holding) << "prefill 门槛必须用抬到 floor 的起步 target";
+    EXPECT_EQ(c->playhead_media(), 0u) << "低于 floor 时播放头不得开始";
+
+    push_u64_aligned(*c, 9, 10);
+    const auto started = c->pull(out, 1'002'000'000ull);
+    ASSERT_GT(started.frames_filled, 0u);
+    EXPECT_EQ(c->start_lead_slots(), 10u) << "开播落点必须 ≥ floor";
+    EXPECT_DOUBLE_EQ(static_cast<double>(c->start_lead_slots()) * c->packet_ms(), 20.0);
+
+    // resync/新会话的 reset 重播种也必须回到 floor，而不是策略 initial_target_ms(0)。
+    c->update_target({ 30.0, 0.0, 0, -1.0 }, 5'000'000'000ull);
+    ASSERT_GT(c->target_packets(), 10u) << "先抬离 floor";
+    c->reset();
+    EXPECT_EQ(c->target_packets(), 10u) << "reset 重播种也必须尊重 floor";
+}
+
+// floor=0 明确关闭：目标轨迹与基线一致（12ms 起步 → 18ms 漂移地板/9 槽），
+// 保证生产默认没有行为变化。
+TEST(PlayoutControllerTest, ZeroFloorTargetKeepsLegacyTrajectory)
+{
+    auto c = make_floor_controller(0.0, 12.0);
+    ASSERT_NE(c, nullptr);
+    enable_u64(*c);
+    ASSERT_EQ(c->target_packets(), 6u) << "floor=0 时起步仍是策略初始值";
+    eval_clean(*c, 5'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 9u) << "与基线一致：18ms 漂移地板驱动 9 槽";
+    EXPECT_EQ(c->target_generation(), 1u);
+    EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
+    eval_clean(*c, 10'000'000'000ull);
+    EXPECT_EQ(c->target_packets(), 9u);
+    EXPECT_EQ(c->target_generation(), 1u) << "T 不变 ⇒ gen 不变";
+}

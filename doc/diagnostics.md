@@ -133,7 +133,8 @@ C API/JNI 字段里**（见 §7）。
 - `max_target_slots` 与 `target_headroom_slots` 由同一条 u64/u16
   守卫派生，不要写死某个会话的值；2ms/Opus 5ms 等不同 ptime 下它们不同。
 - `play_floor_slot` 是 store 落地的 play floor，不是几何地板；
-  `target_floor_ms` 是控制器运行期地板（几何与漂移的合成）。
+  `target_floor_ms` 是控制器持有的**几何**地板（control 线程几何校正写；不含
+  `drift_floor_ms`，也不含 `--playback-floor-target-ms` 的手工下限）。
 - `conceal_source_slots` 与 `conceal_loss_slots` 是两类掩盖的归属计数；`missing_slots`
   是总缺槽。不要把 `conceal_*` 当成"恢复的样本"。
 
@@ -366,7 +367,7 @@ led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 | `conceal_loss_slots` | 网络丢包 PLC/fill 槽 |
 | `render_gap_events` | 渲染断流恢复次数 |
 | `arrival_gap_p99_ms` | 实测到达间隔 P99（ms，负值 = 未建立） |
-| `target_floor_ms` | 运行期 target 地板（ms） |
+| `target_floor_ms` | 运行期几何 target 地板（ms；不含 drift_floor 与手工下限） |
 | `rate_ratio` | 速率执行器倍率（1.0 = 不修正） |
 | `start_lead_ms` | 开播时的起始深度（ms） |
 | `start_skip_ms` | 开播时跳过的槽折毫秒 |
@@ -559,6 +560,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.set_playback_device` / `_done` / `_failed` | Info / Warn | 显式设备切换的请求现场（`device_target`/`lead_slots`/`target_slots`）与结果（`outcome=`/`duration_ms=`/`err=`；非一次成功的结果降为 Warn） |
 | `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
 | `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
+| `event=client.playout_floor_target` | Info，无宏 | 仅 `--playback-floor-target-ms > 0` 时连接期打一行：`floor_target_ms`、按会话几何算出的 `t_max_ms`/`max_target_slots`、抬升后的 `initial_target_slots` |
 | `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
 | `event=playout.pot ...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
@@ -628,7 +630,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   `target_generation` 是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
   `current_slots` 是**评估前**的槽数（与 `event=playout.target_chg` 的 `from_slots`
   对齐，"这一拍变没变"看 `current_slots` 与 `to_slots`/`target_generation` 的组合）；
-  `drift_floor_ms` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`max_target_ms` 是 T_max
+  `drift_floor_ms` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`floor_ms` 是本次评估的
+  **合成**地板 = `min(max(几何地板, drift_floor, 手工下限), T_max)`（手工下限默认 0 = off；
+  它不改 `drift_floor_ms` 本身）；`max_target_ms` 是 T_max
   （ms）；`rise_votes`/`fall_votes` 是评估结束时的涨跌票数。一次实际变更在同一
   `t_ns`/`eval` 下先出 `event=playout.target_chg`、再出 `event=playout.target_eval`。
 - `event=playout.target_chg` 的 `from_frames`/`to_frames` 在 u16 与 forced 路径由槽视图

@@ -59,7 +59,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<bool>()->default_value("true"))
         ("request-codec", "Ask the server for this session codec: pcm|opus. Empty (default) = no preference, follow whatever the server runs. The server may refuse; the reason is reported. A second codec can be served only when the frame geometry stays the same, because one capture frame cannot be repacketized per client.",
             cxxopts::value<std::string>()->default_value(""))
-        ("request-packet-ms", "Ask for this packet duration in milliseconds (0 = no preference). Must match the server's own packet duration; a different one would need per-client repacketization.",
+        ("request-packet-ms", "Ask for this packet duration in milliseconds (0 = no preference). The server treats this as a preference: when its per-stream packet-duration capability allows it, the served stream may use a different duration, and the accepted value is reported in the session log (event=client.stream_negotiated).",
             cxxopts::value<double>()->default_value("0"))
         ("request-opus-kbps", "Ask for this Opus bitrate (0 = no preference; Opus only).",
             cxxopts::value<std::uint32_t>()->default_value("0"))
@@ -67,6 +67,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS)))
         ("playback-startup-target-ms", "Starting target for the adaptive playout window, in MILLISECONDS (default 11ms). The starting target is max(this, geometric floor + 1); the geometric floor (one playback pull + one 10ms capture block) always wins. Raise it to start with more buffer on a link that keeps underrunning. This knob only affects the STARTING target; the runtime floor is composed from the geometric and drift floors, so it is not a continuous hard lower bound.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS)))
+        ("playback-floor-target-ms", "Advanced opt-in: hard lower bound for the adaptive target, in MILLISECONDS (default 0 = off). >0 raises every target evaluation's floor to max(geometric floor, drift floor, this value) AND raises the starting/prefill target, so playback never begins or settles below it. This is a manual latency floor, not an automatic profile: it permanently raises steady-state latency and does not adapt to the link. It is distinct from --playback-startup-target-ms (start-only, not a runtime floor). It does NOT change drift estimation, the rate actuator/feed-forward, the 5s evaluation cadence, or concealment/reanchor. Must be strictly less than T_max = capacity - 20ms headroom (default capacity 110ms -> T_max 90ms); values >= T_max are rejected at startup/connect with a clear error and are never silently clamped. Negative and non-finite values are rejected.",
+            cxxopts::value<double>()->default_value("0"))
         ("playback-stall-peak-cap-ms", "Upper bound for the stall-peak term of the adaptive target, in MILLISECONDS (default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. The cap is independent of packet duration: 12 means 12 ms at both PCM 2 ms and Opus 5 ms. >0 = override in milliseconds; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default (44 ms).",
             cxxopts::value<double>()->default_value("-1"))
         ("playback-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
@@ -178,6 +180,14 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --playback-startup-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
+        // 手工 target 硬下限（opt-in）：0 = 关闭；>0 必须 < T_max。CLI 期只能按毫秒
+        // 容量估算 T_max（会话 F 未知），连接期 Core 会按实际槽/包时长再验一次；
+        // 这里先拒绝负数/非有限值/一眼越界的值，错误消息由 Core 的校验函数统一给出。
+        config.playout_floor_target_ms = result["playback-floor-target-ms"].as<double>();
+        if (const auto floor_error = runtime::validate_playout_floor_target(config)) {
+            std::cerr << "invalid --playback-floor-target-ms: " << *floor_error << "\n";
+            return ParseOutcome::Error;
+        }
         // stall-peak-cap-ms / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
         // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
         // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
@@ -210,6 +220,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             auto& prov = config.playout_option_provenance;
             prov.capacity = result.count("playback-capacity-ms") != 0;
             prov.startup_target = result.count("playback-startup-target-ms") != 0;
+            prov.floor_target = result.count("playback-floor-target-ms") != 0;
             prov.stall_peak_cap = result.count("playback-stall-peak-cap-ms") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
             prov.stall_threshold = result.count("playback-stall-threshold") != 0;

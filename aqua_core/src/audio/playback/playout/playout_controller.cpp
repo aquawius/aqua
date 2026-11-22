@@ -133,9 +133,26 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
-    current_target_packets_.store(policy_.config().target_packets(packet_ms()),
+    current_target_packets_.store(startup_target_packets(),
         std::memory_order_relaxed);
     target_floor_ms_.store(policy_.config().target_floor_ms, std::memory_order_relaxed);
+}
+
+std::uint32_t PlayoutController::startup_target_packets() const noexcept
+{
+    const auto configured = policy_.config().target_packets(packet_ms());
+    const auto floor_min_ms = policy_.config().target_floor_min_ms;
+    const auto ptime = packet_ms();
+    if (floor_min_ms <= 0.0 || ptime <= 0.0) {
+        return configured;
+    }
+    const auto floor_packets
+        = static_cast<std::uint32_t>(std::ceil(floor_min_ms / ptime));
+    // 结构性护栏：target 必须留在窗口内（capacity−1）。生产装配在连接期已拒绝
+    // floor >= T_max，因此这里不会触发；直接构造 controller 的调用方也不会把
+    // 预填充深度推到容量之外。
+    const auto ceiling = capacity_slots_ > 0 ? capacity_slots_ - 1 : 1u;
+    return std::min(std::max(configured, floor_packets), ceiling);
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -466,7 +483,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    const auto target_packets = policy_.config().target_packets(packet_ms());
+    const auto target_packets = startup_target_packets();
     std::uint64_t p_target = 0;
     std::uint64_t k_target = 0;
     if (backward) {
@@ -649,11 +666,15 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     const auto max_target_ms = has_u64_media()
         ? static_cast<double>(max_target_slots()) * packet_ms()
         : capacity_ms() - 2.0 * packet_ms();
-    // 漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移)，
-    // 只改设定值、永不移动 P。drift_used 只有两档、**不是点估计残差**——
+    // 漂移地板项（仅 u64；u16 纯 P 冻结，地板退回几何）。T 地板 = max(几何, 漂移,
+    // 手工下限)，只改设定值、永不移动 P。drift_used 只有两档、**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
-    double effective_floor_ms = geometric_floor_ms;
+    // 第三项 floor_min_ms = `--playback-floor-target-ms`（opt-in，0 = 关闭）：手工硬
+    // 下限，只参与合成地板，不参与 drift 估计/FF、不新增评估节拍。连接期保证
+    // floor_min_ms < T_max，因此 u64 分支把它并入后仍安全地钳到 T_max。
+    const auto floor_min_ms = policy_.config().target_floor_min_ms;
+    double effective_floor_ms = std::max(geometric_floor_ms, floor_min_ms);
     // 控制律：clean-window predicate shared by the drift-floor tier gate
     // AND the independent reserve decay (separate vote counters). Captured here BEFORE
     // target_eval_loss_events_ is rewritten below (loss_clean compares against the
@@ -706,7 +727,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         }
 #endif
         drift_floor_ms_.store(std::min(drift_floor, max_target_ms), std::memory_order_relaxed);
-        effective_floor_ms = std::min(std::max(geometric_floor_ms, drift_floor), max_target_ms);
+        effective_floor_ms = std::min(
+            std::max(std::max(geometric_floor_ms, drift_floor), floor_min_ms), max_target_ms);
     }
     else {
         drift_floor_ms_.store(0.0, std::memory_order_relaxed);
@@ -1419,7 +1441,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto content_head = u64_media
         ? store_->media_frontier() + frame_count_
         : (highest + 1) * frame_count_;
-    const auto target_slots = policy_.config().target_packets(packet_ms());
+    const auto target_slots = startup_target_packets();
     const auto target_frames = static_cast<std::uint64_t>(target_slots) * frame_count_;
 
     bool ready;
@@ -1953,7 +1975,7 @@ void PlayoutController::reset() noexcept
         // 新会话的 target 重播种是**实际变更**（旧 T 不属于新流）：代次同样 +1，
         // 保证"gen 不变 ⇒ T 不变"这条 trace 不变量在 reset 边界也成立。reset 在
         // 控制线程且双方静止，不产生 RT 日志。
-        const auto reseeded = policy_.config().target_packets(packet_ms());
+        const auto reseeded = startup_target_packets();
         const auto previous = current_target_packets_.load(std::memory_order_relaxed);
         current_target_packets_.store(reseeded, std::memory_order_relaxed);
         if (reseeded != previous) {

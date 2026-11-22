@@ -5,8 +5,8 @@
 [client_playback.md](client_playback.md)，诊断字段见 [diagnostics.md](diagnostics.md)。
 本文与上述文档冲突时，以代码和 `configuration.md` 为准。
 
-当前默认：`capacity=110ms`，`startup target=11ms`，`stall cap=44ms`，
-stall 事件触发评估 `30ms/1000ms`，WASAPI endpoint padding `1.5`。
+当前默认：`capacity=110ms`，`startup target=11ms`，`floor target=0ms（off）`，
+`stall cap=44ms`，stall 事件触发评估 `30ms/1000ms`，WASAPI endpoint padding `1.5`。
 
 本文的公式与 `T_max` 口径针对 **u64 生产路径**；u16 冻结路径保持旧的 `capacity−2`
 几何，不适用本指南，也不得作为产品行为宣传。
@@ -32,7 +32,8 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 3. 选 stall cap：要小于 `T_max`（约 `capacity - 20ms`），否则 capacity 会重新成为瓶颈。
 4. 选 stall 事件触发阈值：要高于 clean 段最大 stall。
 5. startup target：只影响起步，不影响稳态。
-6. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
+6. （可选）floor target：仅在需要固定最低延迟时使用（默认 off），必须 `< T_max`。
+7. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
 
 **一次只改一个参数，每次 2–4 分钟，不切歌。**
 
@@ -86,6 +87,23 @@ threshold = max(5 × packet_ms, 15ms)
 - 只影响第一次开播；
 - 11ms 在 5ms 槽会向上取整到 15ms；
 - 不要把它当运行期 floor。
+
+### floor target（高级 opt-in）
+
+`--playback-floor-target-ms <ms>` 是**手工硬下限**，默认 `0` = 关闭（生产默认无行为变化）。
+
+- `>0` 时每次 target 评估取 `effective_floor = max(几何地板, 漂移地板, 本值)`，并且
+  起步/prefill/reset 的 target 也抬到本值——不会先低深度开播再等第一次评估补抬。
+- 它是“手动延迟地板”，**不是自动 profile**：会持续抬高稳态延迟，不随链路自适应。
+  不是 `--playback-startup-target-ms` 的替代（后者只影响起步，不是运行期硬下限）。
+- **不**影响 drift 估计/drift 地板诊断/FF、**不**改速率执行器、**不**新增评估节拍
+  （仍是 5s 网格 + stall 事件触发）、**不**改 clean/fall/reserve/C2/stall cap/high_water。
+- 必须严格小于 `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）。
+  `>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。
+- 适用场景：已经知道某条链路需要固定最低延迟余量、又不希望把它做成自动策略；
+  正常调参优先用 capacity/stall cap，不要默认打开它。
+- 例：`--playback-floor-target-ms 20` 表示 target 永不低于 20ms；clean 链路上 T 会
+  稳定保持在 20ms（不再回落到 drift floor 的 18ms），burst 时仍可被抖动项抬高。
 
 ### stall cap
 
@@ -171,6 +189,8 @@ threshold = max(5 × packet_ms, 15ms)
 - 不要做弹性容量（当前收益不足）；
 - 不要给事件触发加一次性锁；
 - 不要改 clean/fall/high_water/floor；
+- 不要把 `--playback-floor-target-ms` 当自动 profile 或默认打开；它只服务“必须固定最低延迟”
+  的高级场景，会永久抬高延迟；
 - 不要用 per-packet 高分位替换 tail；
 - 不要把 2.4G 的 drop 追到 0；
 - 不要用加大缓冲去修采集侧源断档。

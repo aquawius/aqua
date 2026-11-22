@@ -43,6 +43,14 @@ struct ClientRuntimeConfig {
     // 毫秒→槽用向上取整（slots_for_ms_ceil）守住"不低于本值"；运行期下限由几何/
     // 漂移地板合成，本旋钮不参与，不是持续硬下限。
     double playout_startup_target_ms = config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS;
+    // 手工 target 硬下限（毫秒，**opt-in 高级旋钮**）= `--playback-floor-target-ms`。
+    // **0 = 关闭（生产默认，行为与基线逐位一致）**；>0 时每次 target 评估取
+    // effective_floor = max(几何地板, 漂移地板, 本值)，且起步/prefill target 也抬到
+    // 本值（开播不低于它）。它不是自动 profile、不是 startup target 的替代：
+    // 持续抬高稳态延迟，但不改 drift 估计/FF、速率执行器、评估节拍或掩盖/重锚。
+    // 必须严格小于 T_max = capacity − 20ms headroom；连接期按会话几何校验，越界
+    // 直接拒绝启动（不静默钳制）。
+    double playout_floor_target_ms = 0.0;
     // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
     bool playout_rate_control = true;
@@ -79,6 +87,7 @@ struct ClientRuntimeConfig {
     struct PlayoutOptionProvenance {
         bool capacity = false;
         bool startup_target = false;
+        bool floor_target = false;
         bool stall_peak_cap = false;
         bool stall_decay = false;
         bool stall_threshold = false;
@@ -156,6 +165,18 @@ struct ClientRuntimeConfig {
 // >= 0（含 0 = 关闭）时直接采用；< 0 时回退旧槽口径 `playout_stall_peak_cap_slots`
 // （只由 C ABI / GUI 写入），按会话 packet_ms 换算，保持旧前端行为不变。
 [[nodiscard]] double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept;
+
+// 校验手工 target 硬下限（`playout_floor_target_ms` / --playback-floor-target-ms）：
+// 有限、>= 0，且**严格小于** T_max。`capacity_slots` / `packet_ms` 为 0 时按配置的
+// 毫秒容量与策略 headroom 检查（CLI/start 期，尚无会话几何）；连接期传入换算后的
+// 实际槽数与包时长做精确检查（槽取整会让容量略偏离毫秒值）。
+//
+// T_max 与 PlayoutController::max_target_slots() 同一口径（u64 生产路径）：
+//   T_max = (capacity_slots − ceil(headroom_ms / packet_ms)) × packet_ms
+// 返回 nullopt = 合法；否则返回可直接写日志/转译的原因。0 = 关闭永远合法。
+[[nodiscard]] std::optional<std::string> validate_playout_floor_target(
+    const ClientRuntimeConfig& config, std::uint32_t capacity_slots = 0,
+    double packet_ms = 0.0);
 
 } // namespace aqua::runtime
 

@@ -581,6 +581,11 @@ private:
         std::uint64_t from_frames, std::uint64_t to_frames, const char* why,
         std::uint32_t desired, double reserve_ms, std::uint64_t now_ns) noexcept;
 
+    // 起步/prefill/reset 的统一 target 槽数：策略 initial_target_ms 折槽，且不低于
+    // 手工硬下限 target_floor_min_ms（opt-in；0 = 不改变基线）。仅在构造/reset/
+    // 开播落点这些**设定值播种**点使用；稳态 T 由 update_target 评估。
+    [[nodiscard]] std::uint32_t startup_target_packets() const noexcept;
+
     std::unique_ptr<net::PacketStore> store_;
     PlayoutPolicy policy_;
     const std::uint32_t capacity_slots_;

@@ -266,10 +266,11 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-rate-control[=true/false]` | 连续速率执行器（默认开）。显式 `=true` / `=false` 都生效；用 `=` 形式。 |
 | `--playback-no-rate-control` | `--playback-rate-control=false` 的简写覆盖项。**两者同时出现时它赢**；`--playback-no-rate-control=false` 不构成关闭。 |
 | `--request-codec <pcm 或 opus>` | 握手偏好；空 = 不表态，跟随服务端。服务端可拒绝并给结构化原因。 |
-| `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。必须与服务端打包时长一致（否则需要 per-client 重打包）。 |
+| `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。服务端按 `per_stream_packet_duration` 能力裁决：能力允许时**可以服务与请求不同的打包时长**，实际生效值见 `event=client.stream_negotiated`。 |
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
 | `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
 | `--playback-startup-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，毫秒→槽向上取整（不低于指定值）；运行期地板由几何/漂移地板合成。 |
+| `--playback-floor-target-ms <ms>` | **高级 opt-in 手工下限**：`0` = 关闭（默认，无行为变化）；`>0` = 每次 target 评估的硬下限 `effective_floor = max(几何地板, 漂移地板, 本值)`，并把起步/prefill/reset target 抬到本值（开播不低于它）。这是**手动延迟地板，不是自动 profile**：会持续抬高稳态延迟、不随链路自适应。与 `--playback-startup-target-ms` 不同（后者只影响起步，不是运行期硬下限）。不改 drift 估计/FF、速率执行器、5s 评估节拍、掩盖/重锚。必须**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。 |
 | `--playback-stall-peak-cap-ms <ms>` | stall 峰值项上限（**毫秒口径**）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认 44ms。与 ptime 解耦（12 在 2ms/5ms 包时长下都是 12ms）。仅自适应 target 开时生效。 |
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
 | `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
@@ -333,12 +334,14 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 ## 7. 启动期日志（参数是否生效）
 
 - client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
-  `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/heartbeat/
-  UDP override/device/buffer，并另打印 `event=cli.playback_options ...`（来源后缀
-  `capacity_source=`/`startup_target_source=`/`stall_*_source=` = `cli`|`default`）。
+  `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/
+  floor target/heartbeat/UDP override/device/buffer，并另打印
+  `event=cli.playback_options ...`（来源后缀 `capacity_source=`/
+  `startup_target_source=`/`floor_target_source=`/`stall_*_source=` = `cli`|`default`）。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
-- 来源后缀（`capacity_source=`/`startup_target_source=`/`stall_*_source=` = `cli`|`default`）
-  由 parser 显式赋值；显式传对应 `--playback-*` 时打印 `cli`。
+- 来源后缀（`capacity_source=`/`startup_target_source=`/`floor_target_source=`/
+  `stall_*_source=` = `cli`|`default`）由 parser 显式赋值；显式传对应 `--playback-*`
+  时打印 `cli`。`--playback-floor-target-ms` 显式传 `0`（关闭）也算 `cli`。
 - `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
   不会静默“开了没输出”。
 
@@ -352,6 +355,10 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
    capacity / startup_target，显式传参不再打印 `default`。
 4. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时
    看不到每秒指标；这不是故障。
+5. **（已修正）`--request-packet-ms` help 文案**：原写“必须与服务端打包时长一致”，
+   与当前服务端 `per_stream_packet_duration = true`（可按流服务不同打包时长）矛盾。
+   现已改为“握手偏好，服务端按能力裁决；能力允许时可服务不同时长”，实际值以
+   `event=client.stream_negotiated` 为准。
 
 ## 9. 关联文档
 

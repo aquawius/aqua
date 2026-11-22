@@ -28,6 +28,8 @@ TEST(PlayoutPolicyTest, TargetFormulaClampsBetweenFloorAndWindowEdge)
 {
     PlayoutPolicyConfig cfg;
     cfg.stall_cap_ms = 44.0;
+    // 手工硬下限 opt-in：默认 0 = 关闭；target_ms_for 不读它（合成在 controller）。
+    EXPECT_DOUBLE_EQ(cfg.target_floor_min_ms, 0.0);
     // 第 5 参语义 capacity_ms → max_target_ms。旧 cap=100/packet=5 的
     // hi = 100−2×5 = 90，显式传 90（期望值不变，不静默漂移）。
     // 下限 = block + packet = 15；上限 = max_target_ms = 90。
