@@ -56,6 +56,7 @@ add_executable(aqua_playout_tests
         playout/playout_sim_harness_test.cpp
         playout/playout_sim_control_golden_test.cpp
         playout/playout_sim_acceptance_test.cpp
+        playout/playout_sim_stability_test.cpp
         # PacketStore 实现在 src/audio/playback/playout/（client 侧），测试随模块归属
         # 从 tests/net/ 迁到 tests/audio/playout/，并编进本 client 侧播放目标；
         # 无需 server core。

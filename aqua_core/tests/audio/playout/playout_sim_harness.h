@@ -164,6 +164,18 @@ enum class ImpairmentKind {
                  // (proxy "set down delay 0 50" semantics)
     BurstLoss, // drop first burst_packets of every burst_period_packets window
     Reorder, // delay every reorder_every-th packet by reorder_delay_ms (zero loss)
+    // TEST-ONLY congestion-burst model (repeated true stalls): packets sent
+    // during a `delay_burst_window_ms` window every `delay_burst_period_ms` are
+    // HELD UNTIL THE WINDOW CLOSES (release at window end + optional
+    // delay_min..delay_max jitter), so arrival order still follows sequence
+    // order. The stream therefore sees a blackout of ~window_ms (seq-contiguous
+    // gap -> estimator stall, excess ~= window - ptime) followed by an in-order
+    // flush of the held packets (frontier jump -> high-water drop when T is too
+    // shallow). This is the shape measured on the 5G transient: repeated
+    // ~45-50ms stalls plus bunched recovery. A per-packet fixed ADDITIVE delay
+    // would let later packets overtake and be classified as pure loss (not
+    // stall), which is why the hold-until-window-end semantics is used.
+    DelayBurst,
 };
 
 struct Phase {
@@ -175,6 +187,43 @@ struct Phase {
     std::uint32_t burst_period_packets = 0;
     std::uint32_t reorder_every = 0;
     double reorder_delay_ms = 0.0;
+    // DelayBurst geometry (ignored by the other kinds).
+    double delay_burst_period_ms = 0.0;
+    double delay_burst_window_ms = 0.0;
+};
+
+// ---------------------------------------------------------------------------
+// TEST-ONLY event-triggered target-evaluation experiment.
+//
+// Candidate production direction: when the estimator sees a stall peak above a
+// threshold during a push, do not wait for the next 5s gate — evaluate (and let
+// the real rise law act) immediately. This harness knob models only the EVAL
+// PHASE: the decision itself still runs the REAL
+// PlayoutController::update_target (same formula, same 25ms/eval rise cap, same
+// fall gating). The controller consumes now_ns exclusively for the 5s gate and
+// for trace timestamps, so an event eval is emulated by advancing the virtual
+// eval clock by exactly one eval period (the controller then takes the normal
+// `last_target_eval_ns_ = now` path). The real 5s gate is untouched.
+//
+// Semantics:
+//   once_per_episode=true  (C1): at most one extra eval between estimator
+//                                 drains (stall_peak returns to 0).
+//   once_per_episode=false (C2): repeated evals, rate-limited to
+//                                 min_interval_ms of real time (>=1s in the
+//                                 experiment), while stall_peak > threshold.
+//   extra_evals_per_event=N (C3): N back-to-back evals in the same push, i.e.
+//                                 "raise toward desired in one step" with the
+//                                 production 25ms cap still applied per eval
+//                                 (one fewer if the event coincides with a
+//                                 periodic eval on the same push).
+// Default disabled => bit-identical production trajectory.
+// ---------------------------------------------------------------------------
+struct EventEvalConfig {
+    bool enabled = false;
+    double stall_threshold_ms = 30.0;
+    bool once_per_episode = true;
+    double min_interval_ms = 1000.0;
+    std::uint32_t extra_evals_per_event = 1;
 };
 
 struct HarnessConfig {
@@ -197,6 +246,12 @@ struct HarnessConfig {
     //         keeps reference goldens bit-identical).
     // true  = production wiring (= loss_gap_events, backfill-aware).
     bool loss_events_from_loss_gap = false;
+    // TEST-ONLY steady-margin experiment: extra ms added on top of the geometric
+    // floor published to the controller (initial seed AND every 500ms control-poll
+    // sync). 0 (default) = current production floor, bit-identical.
+    double target_floor_margin_ms = 0.0;
+    // TEST-ONLY event-triggered eval experiment (default disabled).
+    EventEvalConfig event_eval;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset
     std::vector<Phase> phases;
@@ -246,6 +301,7 @@ struct SimSnapshot {
     std::uint64_t late_rejects = 0;
     std::uint64_t oow_rejects = 0;
     std::uint64_t drop_events = 0;
+    std::uint64_t drop_frames = 0; // cumulative frames skipped by DropToTarget
     std::uint64_t reanchors = 0;
     std::uint64_t epoch = 0;
     std::uint64_t target_changes = 0;
@@ -267,6 +323,12 @@ struct SimRun {
     std::uint64_t pulls = 0;
     double last_dt_ms = 0.0; // stage PI dt of the last pull (virtual-clock proof)
     audio::JitterEstimates final_estimates;
+    // Event-eval experiment observability (0 for the default/disabled config).
+    std::uint64_t event_evals_requested = 0; // extra evals actually pushed
+    std::uint64_t event_threshold_crossings = 0; // pushes with stall_peak > threshold
+    // Peak stall observed at ANY arrival (the 1Hz snapshots can miss a spike that
+    // decays within the sampling interval in the 30s-clean 5G probe).
+    double max_stall_peak_ms = 0.0;
 
     // Convenience: snapshot at relative second s (1-based; s=60 -> per_second[59]).
     [[nodiscard]] const SimSnapshot& at_sec(std::size_t s) const { return per_second.at(s - 1); }
@@ -308,6 +370,8 @@ public:
             audio::geometric_floor_slots(engine_frames, geo.frame_count, geo.sample_rate),
             geo.capacity_slots > 1 ? geo.capacity_slots - 1 : 0);
         geometric_floor_ms_ = static_cast<double>(geom0) * packet_ms_;
+        const double initial_floor_ms
+            = geometric_floor_ms_ + config_.target_floor_margin_ms;
         const auto startup_target_slots = config::slots_for_ms_ceil(
             config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS, geo.frame_count, geo.sample_rate);
         const auto target_cap = std::max<std::uint32_t>(1,
@@ -317,7 +381,7 @@ public:
             std::max(startup_target_slots, geom0 + 1u), 1u, target_cap);
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_ms = static_cast<double>(initial_slots) * packet_ms_;
-        policy.target_floor_ms = geometric_floor_ms_;
+        policy.target_floor_ms = initial_floor_ms;
         policy_ = policy;
         auto created = audio::PlayoutController::create(geo.capacity_slots, geo.frame_count,
             frame_bytes_, std::byte { 0 }, policy, audio::AudioEncoding::PCM_S16LE);
@@ -397,6 +461,25 @@ public:
                     extra_ms = phase.reorder_delay_ms;
                 }
                 break;
+            case ImpairmentKind::DelayBurst: {
+                if (phase.delay_burst_period_ms > 0.0 && phase.delay_burst_window_ms > 0.0) {
+                    const double phase_pos_ms
+                        = std::fmod(static_cast<double>(idx) * packet_ms_,
+                              phase.delay_burst_period_ms);
+                    if (phase_pos_ms < phase.delay_burst_window_ms) {
+                        // Hold until the window closes, then release in send order.
+                        // The pos*1us/ms term models serialization inside the flush:
+                        // arrival stamps stay strictly increasing (the production 5s
+                        // gate assumes monotonic distinct now_ns; exact ties would
+                        // re-evaluate once per packet). It adds <=45us, negligible.
+                        extra_ms = phase.delay_burst_window_ms - phase_pos_ms
+                            + phase_pos_ms * 0.001
+                            + phase.delay_min_ms
+                            + (phase.delay_max_ms - phase.delay_min_ms) * unit(rng);
+                    }
+                }
+                break;
+            }
             }
             ++result.packets_sent;
             if (dropped) {
@@ -507,8 +590,17 @@ private:
         }
         const auto floor = audio::geometric_floor_slots(config_.pull_frames,
             config_.frame_count, config_.sample_rate, capture_block_frames);
-        geometric_floor_ms_ = static_cast<double>(floor) * packet_ms_;
-        controller_->set_target_floor_ms(geometric_floor_ms_);
+        const double base_floor_ms = static_cast<double>(floor) * packet_ms_;
+        // Display/observation keeps the raw geometric floor (same caliber as the
+        // production snapshot); the TEST-ONLY margin is added to the EFFECTIVE
+        // floor = max(geometric, drift) so "+4ms" really means +4ms on top of the
+        // floor the controller would use in this second.
+        geometric_floor_ms_ = base_floor_ms;
+        const double published_floor_ms = config_.target_floor_margin_ms > 0.0
+            ? std::max(base_floor_ms, controller_->drift_floor_ms())
+                + config_.target_floor_margin_ms
+            : base_floor_ms;
+        controller_->set_target_floor_ms(published_floor_ms);
     }
 
     void on_arrival(std::uint64_t seq, std::uint64_t arrival_ns,
@@ -544,14 +636,70 @@ private:
         input.conceal_loss_slots = controller_->conceal_loss_slots();
         last_input_ = input;
         last_est_ = est;
+        result.max_stall_peak_ms = std::max(result.max_stall_peak_ms, est.stall_peak_ms);
         // Mirror the production 5s eval gate for OBSERVATION only (snapshot
-        // timing); the decision itself runs inside update_target.
-        constexpr std::uint64_t kEvalPeriodNs = 5 * kNsPerSecond;
-        const bool evaluated = last_eval_ns_ == 0
-            || !(arrival_ns > last_eval_ns_ && arrival_ns - last_eval_ns_ < kEvalPeriodNs);
-        controller_->update_target(input, arrival_ns);
+        // timing); the decision itself runs inside update_target. The eval clock
+        // is shifted by eval_clock_offset_ns_ only by the TEST-ONLY event-eval
+        // experiment (offset stays 0 by default -> production-identical).
+        const auto eval_now_ns = arrival_ns + eval_clock_offset_ns_;
+        const bool evaluated = last_eval_clock_ns_ == 0
+            || !(eval_now_ns > last_eval_clock_ns_
+                && eval_now_ns - last_eval_clock_ns_ < config::PLAYOUT_TARGET_EVAL_PERIOD_NS);
+        controller_->update_target(input, eval_now_ns);
         if (evaluated) {
-            last_eval_ns_ = arrival_ns;
+            last_eval_clock_ns_ = eval_now_ns;
+            result.evals.push_back(make_snapshot(arrival_ns - kNsPerSecond, true));
+        }
+        maybe_event_evals(input, arrival_ns, evaluated, result);
+    }
+
+    // TEST-ONLY event-triggered evaluation (see EventEvalConfig). Feeds the REAL
+    // update_target, advancing only the eval clock to the next 5s-gate boundary.
+    // `regular_evaluated` coalesces an event that lands on the same push as a
+    // periodic eval (the decision already used the fresh stall input); the
+    // remaining extra_evals_per_event-1 chained evals still run for C3.
+    void maybe_event_evals(const audio::PlayoutController::TargetInput& input,
+        std::uint64_t arrival_ns, bool regular_evaluated, SimRun& result)
+    {
+        const auto& ev = config_.event_eval;
+        if (!ev.enabled) {
+            return;
+        }
+        const double peak = last_est_.stall_peak_ms;
+        if (peak <= 0.0) {
+            event_episode_fired_ = false; // estimator drained: next episode rearms
+        }
+        if (peak <= ev.stall_threshold_ms) {
+            return;
+        }
+        ++result.event_threshold_crossings;
+        if (ev.once_per_episode) {
+            if (event_episode_fired_) {
+                return;
+            }
+            event_episode_fired_ = true;
+        }
+        else {
+            const auto min_interval_ns = static_cast<std::uint64_t>(
+                std::llround(ev.min_interval_ms * kNsPerMs));
+            if (last_event_eval_arrival_ns_ != 0
+                && arrival_ns - last_event_eval_arrival_ns_ < min_interval_ns) {
+                return;
+            }
+        }
+        last_event_eval_arrival_ns_ = arrival_ns;
+        const auto wanted = std::max(1u, ev.extra_evals_per_event);
+        const auto count = regular_evaluated && wanted > 0 ? wanted - 1u : wanted;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto target_ns
+                = last_eval_clock_ns_ + config::PLAYOUT_TARGET_EVAL_PERIOD_NS;
+            // Move the eval clock exactly onto the next gate boundary so the real
+            // controller takes its normal eval path; subsequent arrivals are then
+            // gated 5s from this shifted boundary.
+            eval_clock_offset_ns_ += target_ns - (arrival_ns + eval_clock_offset_ns_);
+            controller_->update_target(input, target_ns);
+            last_eval_clock_ns_ = target_ns;
+            ++result.event_evals_requested;
             result.evals.push_back(make_snapshot(arrival_ns - kNsPerSecond, true));
         }
     }
@@ -587,7 +735,9 @@ private:
         const double max_target_ms = static_cast<double>(controller_->max_target_slots())
             * packet_ms_;
         const double eff_floor = std::min(
-            std::max(geometric_floor_ms_, controller_->drift_floor_ms()), max_target_ms);
+            std::max(geometric_floor_ms_, controller_->drift_floor_ms())
+                + config_.target_floor_margin_ms,
+            max_target_ms);
         const double target_ms = policy_.target_ms_for(last_input_.tail_p99_ms,
             last_input_.stall_peak_ms, block, packet_ms_, max_target_ms, eff_floor);
         const auto desired = std::min(
@@ -635,6 +785,7 @@ private:
         s.late_rejects = late_total_;
         s.oow_rejects = oow_total_;
         s.drop_events = controller_->drop_events();
+        s.drop_frames = controller_->drop_frames();
         s.reanchors = controller_->reanchor_count();
         s.epoch = controller_->epoch();
         s.target_changes = controller_->target_changes();
@@ -654,7 +805,10 @@ private:
     audio::StorePlaybackStage stage_;
     std::vector<std::byte> out_;
     // observation mirrors (never feed back into production decisions)
-    std::uint64_t last_eval_ns_ = 0;
+    std::uint64_t last_eval_clock_ns_ = 0; // eval-clock now_ns of the last real eval
+    std::uint64_t eval_clock_offset_ns_ = 0; // TEST-ONLY event-eval pacing offset
+    std::uint64_t last_event_eval_arrival_ns_ = 0;
+    bool event_episode_fired_ = false;
     std::uint64_t last_pull_ns_ = 0;
     double pull_ewma_ms_ = 0.0;
     double geometric_floor_ms_ = 0.0;
@@ -699,6 +853,87 @@ private:
     if (recovery_s > 0.0) {
         cfg.phases.push_back(Phase { recovery_s * 1000.0, ImpairmentKind::None });
     }
+    return cfg;
+}
+
+// (a2) TEST-ONLY congestion burst: 8s of repeated true stalls (packets sent
+// during a `stall_ms`-wide window every period_ms are held until the window
+// closes, then released in order; optional release jitter in [0,jitter_ms]).
+// Reproduces the measured 5G transient shape: a blackout of ~stall_ms followed
+// by an in-order flush of the held packets (conceal on the way down,
+// high-water/drop on the way up). A one-off path-OWD-step shape is covered
+// separately by delay_plateau_scenario().
+[[nodiscard]] inline HarnessConfig congestion_burst_scenario(double warmup_s = 30.0,
+    double burst_s = 8.0, double recovery_s = 45.0, double stall_ms = 45.0,
+    double period_ms = 500.0, double release_jitter_ms = 0.0)
+{
+    HarnessConfig cfg;
+    cfg.phases.push_back(Phase { warmup_s * 1000.0, ImpairmentKind::None });
+    Phase burst { burst_s * 1000.0, ImpairmentKind::DelayBurst };
+    burst.delay_burst_period_ms = period_ms;
+    burst.delay_burst_window_ms = stall_ms;
+    burst.delay_min_ms = 0.0; // release jitter min
+    burst.delay_max_ms = release_jitter_ms; // release jitter max
+    cfg.phases.push_back(burst);
+    if (recovery_s > 0.0) {
+        cfg.phases.push_back(Phase { recovery_s * 1000.0, ImpairmentKind::None });
+    }
+    return cfg;
+}
+
+// (a3) TEST-ONLY sustained path-delay plateau (all packets +delay_ms for
+// plateau_s). Unlike the periodic burst this is a single OWD step: one stall at
+// the onset and one reorder/flush at the trailing edge.
+[[nodiscard]] inline HarnessConfig delay_plateau_scenario(double warmup_s = 30.0,
+    double plateau_s = 8.0, double recovery_s = 45.0, double delay_ms = 48.0)
+{
+    HarnessConfig cfg;
+    cfg.phases.push_back(Phase { warmup_s * 1000.0, ImpairmentKind::None });
+    Phase plateau { plateau_s * 1000.0, ImpairmentKind::DelayJitter };
+    plateau.delay_min_ms = delay_ms;
+    plateau.delay_max_ms = delay_ms + 5.0;
+    cfg.phases.push_back(plateau);
+    if (recovery_s > 0.0) {
+        cfg.phases.push_back(Phase { recovery_s * 1000.0, ImpairmentKind::None });
+    }
+    return cfg;
+}
+
+// (a4) TEST-ONLY 5G-like clean link: small per-packet delay jitter, no stalls at
+// the 15ms stall gate (max arrival gap = ptime + jitter_max << 15ms). Raises the
+// measured arrival-gap P99 so the geometric floor settles around 14ms, matching
+// the measured 5G steady-state target; used to confirm margin/event thresholds
+// do not move a clean link.
+[[nodiscard]] inline HarnessConfig wifi_clean_scenario(double duration_s = 60.0,
+    double jitter_max_ms = 4.0)
+{
+    return delay_step_scenario(0.0, duration_s, 0.0, jitter_max_ms);
+}
+
+// (a5) TEST-ONLY clean-link max-stall probe: 5G-like jitter plus ONE isolated
+// ~20ms blackout (all 10 packets sent in a 20ms window are held 20ms; the
+// resulting arrival gap is ~20ms -> stall excess ~18ms, the measured clean-5G
+// max). Stall peak stays below the 30ms event threshold, so event-triggered eval
+// must not fire.
+[[nodiscard]] inline HarnessConfig wifi_clean_max_stall_scenario(double duration_s = 60.0,
+    double jitter_max_ms = 4.0, double stall_ms = 20.0)
+{
+    HarnessConfig cfg;
+    const double probe_at_ms = duration_s * 500.0; // half way
+    Phase before { probe_at_ms, ImpairmentKind::DelayJitter };
+    before.delay_min_ms = 0.0;
+    before.delay_max_ms = jitter_max_ms;
+    cfg.phases.push_back(before);
+    Phase probe { stall_ms, ImpairmentKind::DelayBurst };
+    probe.delay_burst_period_ms = 10'000.0; // single window inside this phase
+    probe.delay_burst_window_ms = stall_ms;
+    probe.delay_min_ms = 0.0;
+    probe.delay_max_ms = 0.0;
+    cfg.phases.push_back(probe);
+    Phase tail { duration_s * 1000.0 - probe_at_ms - stall_ms, ImpairmentKind::DelayJitter };
+    tail.delay_min_ms = 0.0;
+    tail.delay_max_ms = jitter_max_ms;
+    cfg.phases.push_back(tail);
     return cfg;
 }
 
