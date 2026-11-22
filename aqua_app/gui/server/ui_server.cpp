@@ -190,7 +190,7 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
 {
     const auto fail = [&s](std::string message) {
         // 表单拒绝也要进运行日志：无头回归靠它判"是被表单挡下的，而不是 core 报错"。
-        log_warn_fmt("server gui: form rejected: {}", message);
+        log_warn_fmt("event=gui.form_rejected err=\"{}\"", message);
         s.form_error = std::move(message);
         return false;
     };
@@ -1791,7 +1791,7 @@ void toggle_server(ServerUiState& s)
     if (phase == ServerPhase::Running || phase == ServerPhase::Starting) {
         s.form_error.clear();
         ServerSession::instance().stop();
-        aqua::log_info("server gui: stop requested");
+        aqua::log_info("event=gui.stop_requested");
         return;
     }
 
@@ -1809,7 +1809,7 @@ void toggle_server(ServerUiState& s)
         s.form_error = "上一轮服务仍在收尾，请稍后再试";
         return;
     }
-    aqua::log_info("server gui: start requested");
+    aqua::log_info("event=gui.start_requested");
 }
 
 void draw_server_window(ServerUiState& s)

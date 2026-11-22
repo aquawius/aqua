@@ -53,7 +53,7 @@ PlaybackManager::PlaybackManager(AudioDeviceManager& device_manager)
     , device_manager_(&device_manager)
 {
     if (!playback_) {
-        log_error("PlaybackManager: audio playback backend is unavailable on this platform");
+        log_error("event=playback.manager_unavailable reason=backend_missing");
     }
     // 输出方向恒定，故在构造期即可建轮询器（capture 侧方向取决于 config.source，
     // 只能在 start() 建）。
@@ -88,26 +88,26 @@ std::expected<void, AudioError> PlaybackManager::start_stream(
     // callback from interpreting a candidate's output span using stale channel count.
     if (config.require_endpoint_format_match) {
         if (device_manager_ == nullptr) {
-            log_error("PlaybackManager: endpoint format match required but no device manager is available");
+            log_error("event=playback.format_check_failed reason=no_device_manager");
             return std::unexpected(AudioError::FormatUnsupported);
         }
         try {
             const auto candidate_format = device_manager_->default_format(
                 AudioDeviceDirection::OUTPUT, config.route.endpoint_request());
             if (!candidate_format) {
-                log_error_fmt("PlaybackManager: endpoint format query failed for candidate route: {}",
+                log_error_fmt("event=playback.format_check_failed stage=query err={}",
                     audio_error_name(candidate_format.error()));
                 return std::unexpected(candidate_format.error());
             }
             if (*candidate_format != config.format) {
-                log_error_fmt("PlaybackManager: rejecting route candidate with incompatible endpoint format (candidate={}ch/{}Hz/enc={}, callback={}ch/{}Hz/enc={})",
+                log_error_fmt("event=playback.route_candidate_rejected reason=format_mismatch candidate_channels={} candidate_sample_rate_hz={} candidate_encoding={} callback_channels={} callback_sample_rate_hz={} callback_encoding={}",
                     candidate_format->channels, candidate_format->sample_rate,
                     static_cast<int>(candidate_format->encoding), config.format.channels,
                     config.format.sample_rate, static_cast<int>(config.format.encoding));
                 return std::unexpected(AudioError::FormatUnsupported);
             }
         } catch (...) {
-            log_error("PlaybackManager: endpoint format query threw while checking route candidate");
+            log_error("event=playback.format_check_failed stage=query err=exception");
             return std::unexpected(AudioError::BackendFailed);
         }
     }
@@ -208,7 +208,7 @@ std::expected<void, AudioError> PlaybackManager::start(
     // 自动行为（是否跟随默认、设备回归是否切回、丢失是否 Fatal）都由它决定。
     // prefer_current 会把首流落点钉成 Application，因此必须在 set_policy 之后打。
     const auto info = stream_info();
-    log_info_fmt("PlaybackManager started: route={} on_loss={} device={} format={}ch/{}Hz/enc={}",
+    log_info_fmt("event=playback.manager_started route={} on_loss={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction),
         active_device_ ? active_device_->value() : std::string("unknown"),
@@ -224,14 +224,14 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
     }
     if (state_.load(std::memory_order_acquire) == PlaybackState::Fatal) {
         // Fatal 是终态：与 set_playback_device / restart_on_error 一致，拒绝降级回 Inactive。
-        log_warn("PlaybackManager: restart rejected in Fatal state");
+        log_warn("event=playback.restart_rejected reason=fatal_state");
         return std::unexpected(AudioError::BackendFailed);
     }
     if (pending_rollback_.active) {
         // 回滚重试挂起中：同设备 rebuild 会用 active_config_（仍指向失败的
         // 目标路由）拆掉重试计划。拒绝并原样保留挂起状态，驱动权归 tick()。
         // （resync 路径先 stop() 再 restart()：stop 已按生命周期语义清掉挂起。）
-        log_warn("PlaybackManager: restart rejected while rollback retry pending (tick owns the drive)");
+        log_warn("event=playback.restart_rejected reason=rollback_pending");
         return std::unexpected(AudioError::DeviceDisconnected);
     }
     if (!callbacks_) {
@@ -239,7 +239,7 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
         return std::unexpected(AudioError::NotRunning);
     }
     const auto requested = active_config_.route.endpoint_request();
-    log_debug_fmt("PlaybackManager restart: same-device rebuild, route={} device={}",
+    log_debug_fmt("event=playback.restart route={} device=\"{}\"",
         audio_route_authority_name(active_config_.route.authority),
         requested ? requested->value() : std::string("system_default"));
 
@@ -252,13 +252,13 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
     if (!result) {
         // A-0 语义：无 fallback 链，失败即停。
         state_.store(PlaybackState::Inactive, std::memory_order_release);
-        log_error_fmt("PlaybackManager restart failed: {}",
+        log_error_fmt("event=playback.restart_failed err={}",
             audio_error_name(result.error()));
         return result;
     }
     cache_active_device(requested);
     state_.store(PlaybackState::Running, std::memory_order_release);
-    log_debug("PlaybackManager restart completed: playback stream rebuilt");
+    log_debug("event=playback.restarted");
     return result;
 }
 
@@ -308,7 +308,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // 捕获 previous_active_device（必须在 stop 前回读；backend stop 后 stream_info() 回读为空，
     // previous_active_device 的实时回读兜底层即失效，只能依赖 stop 前的缓存）。
     const auto previous = previous_active_device();
-    log_info_fmt("PlaybackManager switch begin: target={} previous={} route={}",
+    log_info_fmt("event=playback.switch_begin target=\"{}\" previous=\"{}\" route={}",
         target ? target->value() : std::string("system_default"),
         previous ? previous->value() : std::string("unknown"),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
@@ -358,8 +358,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
             };
             last_switch_result_.store(switch_result, std::memory_order_release);
             state_.store(PlaybackState::Running, std::memory_order_release);
-            log_info_fmt(
-                "PlaybackManager switch completed: outcome={} device={} (candidates={}) duration_ms={}",
+            log_info_fmt("event=playback.switch_completed outcome={} device=\"{}\" candidates={} duration_ms={}",
                 switch_outcome_name(outcome),
                 candidates[i] ? candidates[i]->value() : std::string("system_default"),
                 candidates.size(), switch_result.duration_ms);
@@ -368,7 +367,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
         last_error = result.error();
         // 该候选失败：撤销认领，避免它的迟到事件被误当成当前流。
         active_generation_.store(kNoStreamGeneration, std::memory_order_release);
-        log_warn_fmt("PlaybackManager switch candidate {} failed: {}",
+        log_warn_fmt("event=playback.switch_candidate_failed device=\"{}\" err={}",
             candidates[i] ? candidates[i]->value() : std::string("system_default"),
             audio_error_name(last_error));
     }
@@ -388,9 +387,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
         // !is_running）不会触发，on_playback_event 的 Switching gate 也不派发
         // 恢复——重试的驱动权唯一归属 tick，不会双重尝试。入口打一行 info，
         // 否则日志上表现为"switch begin 之后长时间沉默然后突然 RolledBack/Fatal"。
-        log_info_fmt(
-            "PlaybackManager switch chain exhausted, scheduling tick-paced retry of previous "
-            "device '{}' (last_error={} max_attempts={} backoff={}ms*n)",
+        log_info_fmt("event=playback.switch_retry_scheduled device=\"{}\" err={} max_attempts={} backoff_ms={}",
             previous->value(), audio_error_name(last_error),
             kSwitchRetryAttempts, kSwitchRetryBackoffMs);
         pending_rollback_ = PendingRollbackRetry {
@@ -417,7 +414,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     };
     last_switch_result_.store(switch_result, std::memory_order_release);
     state_.store(PlaybackState::Fatal, std::memory_order_release);
-    log_error_fmt("PlaybackManager switch exhausted fallback chain: {}",
+    log_error_fmt("event=playback.switch_exhausted err={}",
         audio_error_name(last_error));
     return std::unexpected(last_error);
 }
@@ -433,7 +430,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::set_playback_device(
     }
     if (state_.load(std::memory_order_acquire) == PlaybackState::Fatal) {
         // Fatal 是终态：链耗尽后不再接受事务（supervision 将 stop runtime）。
-        log_warn("PlaybackManager: set_playback_device rejected in Fatal state");
+        log_warn("event=playback.set_device_rejected reason=fatal_state");
         return std::unexpected(AudioError::BackendFailed);
     }
 
@@ -461,8 +458,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::set_playback_device(
             : RoutePolicy::follow_system(kLossAction));
     // 用户显式选择是切换事务的**入口**，必须自成一行的 info：紧随其后的
     // "switch begin" 里的 route= 已是新归属，看不出这次是谁发起、归属怎么变的。
-    log_info_fmt(
-        "PlaybackManager user device selection: target={} owner {} -> {} (both retry budgets reset)",
+    log_info_fmt("event=playback.user_device_selection target=\"{}\" owner_from={} owner_to={}",
         user_pinned ? target->value() : std::string("system_default"),
         route_intent_owner_label(previous_owner),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
@@ -481,7 +477,7 @@ bool PlaybackManager::consume_restart_budget() noexcept
         const SwitchResult switch_result { SwitchOutcome::Fatal, AudioError::BackendFailed };
         last_switch_result_.store(switch_result, std::memory_order_release);
         state_.store(PlaybackState::Fatal, std::memory_order_release);
-        log_error("PlaybackManager: restart retry budget exhausted");
+        log_error("event=playback.restart_budget_exhausted");
         return false;
     }
     ++error_restarts_in_window_;
@@ -501,8 +497,7 @@ bool PlaybackManager::consume_follow_budget(
         // 不碰 error_restarts_in_window_、不落 Fatal、不改 state_。
         if (!follow_suppressed_logged_) {
             follow_suppressed_logged_ = true;
-            log_warn_fmt(
-                "PlaybackManager: default-device follow suppressed ({} in {}s), staying on '{}'",
+            log_warn_fmt("event=playback.follow_suppressed max_follows={} window_s={} device=\"{}\"",
                 kMaxFollows,
                 std::chrono::duration_cast<std::chrono::seconds>(kFollowWindow).count(),
                 active_device_ ? active_device_->value() : std::string("unknown"));
@@ -549,7 +544,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::follow_system_default()
         return std::unexpected(AudioError::NotRunning);
     }
     if (state_.load(std::memory_order_acquire) == PlaybackState::Fatal) {
-        log_warn("PlaybackManager: follow_system_default rejected in Fatal state");
+        log_warn("event=playback.follow_rejected reason=fatal_state");
         return std::unexpected(AudioError::BackendFailed);
     }
     const auto follow_now = std::chrono::steady_clock::now();
@@ -563,7 +558,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::follow_system_default()
         return std::unexpected(AudioError::BackendFailed);
     }
     last_follow_at_ = follow_now;
-    log_info_fmt("PlaybackManager auto-follow: target=system_default retry={}/{} in 10s window",
+    log_info_fmt("event=playback.auto_follow target=system_default retry={} max_retries={}",
         follow_restarts_in_window_, kMaxFollows);
     // 不改变路由策略与 sticky 意图：调用方已处于跟随系统，intent_ 为空；
     // switch_to 只动 active_config_/active_device_。
@@ -579,7 +574,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
         return std::unexpected(AudioError::NotRunning);
     }
     if (state_.load(std::memory_order_acquire) == PlaybackState::Fatal) {
-        log_warn("PlaybackManager: restart_on_error rejected in Fatal state");
+        log_warn("event=playback.restart_on_error_rejected reason=fatal_state");
         return std::unexpected(AudioError::BackendFailed);
     }
     if (pending_rollback_.active) {
@@ -621,9 +616,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
     if (settling) {
         switch (consume_settle_budget()) {
         case SettleBudget::Granted:
-            log_info_fmt(
-                "PlaybackManager route-settle restart: stream died {}ms after start, "
-                "settle retry={}/{} (device-loss budget untouched)",
+            log_info_fmt("event=playback.settle_restart stream_age_ms={} settle_retry={} max_settle_retries={}",
                 std::chrono::duration_cast<std::chrono::milliseconds>(stream_age).count(),
                 settle_restarts_in_window_, kMaxSettleRestarts);
             break;
@@ -636,19 +629,14 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
             // 的流若也起来就死，降级会无限循环且永不 Fatal。两级预算都耗尽时
             // consume_restart_budget 内部落 Fatal——语义与既有的设备丢失路径一致。
             if (!consume_restart_budget()) {
-                log_error_fmt(
-                    "PlaybackManager: route settle budget exhausted ({} attempts in {}s) "
-                    "and device-loss budget exhausted too; not degrading further",
+                log_error_fmt("event=playback.settle_budget_exhausted attempts={} window_s={} device_budget=exhausted action=none",
                     kMaxSettleRestarts,
                     std::chrono::duration_cast<std::chrono::seconds>(kSettleWindow).count());
                 return std::unexpected(AudioError::BackendFailed);
             }
             // 日志在取额度**之后**：retry=N/3 是本次降级实际占用的序号，
             // 打在之前会显示 0/3，读日志的人得自己心算偏移。
-            log_warn_fmt(
-                "PlaybackManager: route settle budget exhausted ({} attempts in {}s), "
-                "route is broken rather than settling; degrading to system default "
-                "(device-loss budget retry={}/{})",
+            log_warn_fmt("event=playback.settle_budget_exhausted attempts={} window_s={} action=degrade_to_system device_retry={} max_device_retries={}",
                 kMaxSettleRestarts,
                 std::chrono::duration_cast<std::chrono::seconds>(kSettleWindow).count(),
                 error_restarts_in_window_, kMaxErrorRestarts);
@@ -667,8 +655,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
         ? std::optional<AudioDeviceId>(std::nullopt)
         : policy.restart_target(previous_active_device());
     if (!settling) {
-        log_info_fmt(
-            "PlaybackManager error-driven restart: route={} on_loss={} derived_target={} retry={}/{} in 10s window",
+        log_info_fmt("event=playback.error_restart route={} on_loss={} derived_target=\"{}\" retry={} max_retries={}",
             policy.label(), route_loss_action_name(policy.on_loss),
             target ? target->value() : std::string("system_default"),
             error_restarts_in_window_, kMaxErrorRestarts);
@@ -680,7 +667,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
 
 void PlaybackManager::stop() noexcept
 {
-    log_debug("PlaybackManager stop: tearing down playback stream");
+    log_debug("event=playback.stop_requested");
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     if (playback_) {
         playback_->stop();
@@ -712,9 +699,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
         // 回滚落定是一笔独立的事务落点（switch_to 入口已计过一次"挂起"）：
         // 序号再递增，诊断/UI 能区分"挂起"与"落定"两个时刻。
         switch_seq_.fetch_add(1, std::memory_order_acq_rel);
-        log_info_fmt(
-            "PlaybackManager switch chain exhausted, recovered by tick-paced retry of previous "
-            "device: device={} attempt={}/{} duration_ms={}",
+        log_info_fmt("event=playback.switch_retry_recovered device=\"{}\" attempt={} max_attempts={} duration_ms={}",
             previous.value(), attempt, kSwitchRetryAttempts, switch_result.duration_ms);
         pending_rollback_ = { };
         return true;
@@ -723,7 +708,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
     // 该次尝试失败：撤销认领，避免它的迟到事件被误当成当前流。
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     pending_rollback_.last_error = last_error;
-    log_warn_fmt("PlaybackManager switch retry {} on previous device {} failed: {}",
+    log_warn_fmt("event=playback.switch_retry_failed attempt={} device=\"{}\" err={}",
         attempt, previous.value(), audio_error_name(last_error));
     if (is_transient_switch_error(last_error) && attempt < kSwitchRetryAttempts) {
         // 仍瞬时且未超限：排下一次。backoff 随 attempt 线性增长，实际间隔
@@ -740,7 +725,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
     last_switch_result_.store(switch_result, std::memory_order_release);
     state_.store(PlaybackState::Fatal, std::memory_order_release);
     switch_seq_.fetch_add(1, std::memory_order_acq_rel);
-    log_error_fmt("PlaybackManager switch exhausted fallback chain (tick-paced rollback retry): {}",
+    log_error_fmt("event=playback.switch_exhausted source=tick err={}",
         audio_error_name(last_error));
     pending_rollback_ = { };
     return true;
@@ -777,7 +762,7 @@ bool PlaybackManager::tick() noexcept
             // debug 主要用来看 diagnostics。检测到了但决策为不动作时，这行是
             // 唯一的证据（不会有后续 info 切换行）。
             if (!change->added.empty() || !change->removed.empty()) {
-                log_debug_fmt("PlaybackManager device poll: added={} removed={}",
+                log_debug_fmt("event=playback.device_poll added=\"{}\" removed=\"{}\"",
                     format_device_ids(change->added),
                     format_device_ids(change->removed));
             }
@@ -807,8 +792,7 @@ bool PlaybackManager::tick() noexcept
     if (*active_device_ == current->id) {
         return false; // 默认设备未变化
     }
-    log_info_fmt(
-        "PlaybackManager: system default output changed from '{}' to '{}', following",
+    log_info_fmt("event=playback.default_changed from=\"{}\" to=\"{}\" action=follow",
         active_device_->value(), current->id.value());
     // 重路由到新默认（nullopt = 跟随系统）：内部跟随走完整预算约束，
     // 不重置重试窗口（只属于用户显式选择）。
@@ -829,7 +813,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
         // 每条连接只出现一次（start() 清基线）：它是"设备快照推送通道是否活着"
         // 的唯一证据。Windows 无人推送（notify_devices_changed 目前只有 JNI 调用），
         // 因此这行缺席本身就说明该平台的钉住回归只能靠流错误事件驱动。
-        log_info_fmt("PlaybackManager: device event baseline recorded ({} devices)",
+        log_info_fmt("event=playback.device_baseline devices={}",
             present.size());
         return false;
     }
@@ -859,9 +843,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
         // 是 sticky 的（RoutePolicy::auto_returns）。Application 只表达"别乱跑"，
         // None 根本没有意图可回。少了这个字段，读日志的人得先从 route= 标签
         // 反查归属语义才能判断后续行为。
-        log_info_fmt(
-            "PlaybackManager: active device '{}' no longer present, eager restart "
-            "(route={} auto_return={})",
+        log_info_fmt("event=playback.active_device_gone device=\"{}\" route={} auto_return={}",
             active->value(), route_intent_owner_label(owner),
             route_policy().auto_returns() ? "yes" : "no");
         (void)restart_on_error();
@@ -885,7 +867,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
                 }
             }
             if (default_changed) {
-                log_info("PlaybackManager: new output device appeared, following system default");
+                log_info("event=playback.follow_default reason=new_output_device");
                 (void)follow_system_default();
             }
         }
@@ -898,7 +880,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
         // 自动事务同样消费重试预算（防设备反复出现/消失的风暴；耗尽即
         // Fatal，与错误驱动/跟随同规则）；失败回滚后 intent_ 仍保留，
         // 下次回归可重试。
-        log_info_fmt("PlaybackManager: pinned device '{}' re-appeared, switching back",
+        log_info_fmt("event=playback.pinned_device_returned device=\"{}\"",
             intent_->value());
         if (consume_restart_budget()) {
             (void)switch_to(*intent_);

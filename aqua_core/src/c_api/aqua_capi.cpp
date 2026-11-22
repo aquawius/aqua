@@ -154,7 +154,7 @@ struct aqua_client {
             const auto verdict = runtime->poll_control();
             if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
                 const auto snapshot = runtime->take_diagnostics_snapshot();
-                aqua::log_debug_fmt("capi: supervision observed terminal condition: state={} heartbeat_failed={} playback_state={}",
+                aqua::log_debug_fmt("event=capi.supervision_terminal state={} heartbeat_failed={} playback_state={}",
                     aqua::runtime::runtime_state_name(snapshot.state), snapshot.net.heartbeat_failed,
                     aqua::audio::playback_state_name(snapshot.playback_state));
                 runtime->stop();
@@ -297,7 +297,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         }
         std::unique_ptr<aqua_client_t> client = std::make_unique<aqua_client_t>(std::move(cfg));
         client->runtime = std::make_unique<aqua::runtime::ClientRuntime>(client->ioc, client->config);
-        aqua::log_debug("capi: client handle created");
+        aqua::log_debug("event=capi.handle_created");
         return client.release();
     } catch (...) {
         return nullptr;
@@ -315,11 +315,11 @@ int aqua_client_start(aqua_client_t* client)
         // 这里是纵深防御——一旦 joinable 线程被 move-assign 覆盖就是 std::terminate，
         // 无恢复余地，必须在赋值前拦截。
         if (client->io_thread.joinable() || client->control_thread.joinable()) {
-            aqua::log_error("capi: client start rejected: supervision thread already running");
+            aqua::log_error("event=capi.start_rejected reason=supervision_thread_running");
             return AQUA_ERR_INVALID_ARGUMENT;
         }
         if (!client->runtime->start()) {
-            aqua::log_debug("capi: client start failed; handle is now Stopped, destroy to retry");
+            aqua::log_debug("event=capi.start_failed reason=runtime_start");
             return AQUA_ERR_START_FAILED;
         }
 
@@ -356,7 +356,7 @@ int aqua_client_start(aqua_client_t* client)
         }
         return AQUA_OK;
     } catch (...) {
-        aqua::log_error("capi: aqua_client_start aborted by C++ exception");
+        aqua::log_error("event=capi.start_failed reason=exception");
         return AQUA_ERR_START_FAILED;
     }
 }
@@ -385,7 +385,7 @@ int aqua_client_stop(aqua_client_t* client)
     } catch (...) {
         // join() 等可能抛 system_error；destroy 路径依赖本函数不抛（否则
         // delete 被跳过 → 句柄泄漏），必须兜住。
-        aqua::log_error("capi: aqua_client_stop aborted by C++ exception");
+        aqua::log_error("event=capi.stop_failed reason=exception");
         return AQUA_ERR_INTERNAL;
     }
 }
@@ -400,13 +400,13 @@ void aqua_client_destroy(aqua_client_t* client)
     if (!aqua_client_handle_valid(client)) {
         // 伪造句柄 / 二次 destroy（内存未复用时）：delete 一个来路不明的
         // 指针会破坏堆，必须拒绝。
-        aqua::log_error("capi: aqua_client_destroy called with an invalid handle");
+        aqua::log_error("event=capi.destroy_rejected reason=invalid_handle");
         return;
     }
     (void)aqua_client_stop(client);
     client->magic = 0; // 先失效再释放
     delete client;
-    aqua::log_debug("capi: client handle destroyed");
+    aqua::log_debug("event=capi.handle_destroyed");
 }
 
 // ---- 查询 ----
@@ -928,7 +928,7 @@ int aqua_client_get_diagnostics(const aqua_client_t* client,
 #undef AQUA_CAPI_TAIL_F64
         return AQUA_OK;
     } catch (...) {
-        aqua::log_error("capi: aqua_client_get_diagnostics aborted by C++ exception");
+        aqua::log_error("event=capi.diagnostics_failed reason=exception");
         return AQUA_ERR_INTERNAL;
     }
 }
@@ -943,7 +943,7 @@ int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id
         if (device_id != nullptr && device_id[0] != '\0') {
             target = aqua::audio::AudioDeviceId(device_id);
         }
-        aqua::log_info_fmt("capi: set_playback_device requested: {}",
+        aqua::log_info_fmt("event=capi.set_playback_device device=\"{}\"",
             target ? target->value() : std::string("follow_system"));
         const auto result = client->runtime->set_playback_device(std::move(target));
         if (!result.has_value()) {
@@ -959,7 +959,7 @@ int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id
         }
         return AQUA_OK;
     } catch (...) {
-        aqua::log_error("capi: aqua_client_set_playback_device aborted by C++ exception");
+        aqua::log_error("event=capi.set_playback_device_failed reason=exception");
         return AQUA_ERR_INTERNAL;
     }
 }
@@ -1023,7 +1023,7 @@ int aqua_client_get_connect_result(const aqua_client_t* client,
         }
         return AQUA_OK;
     } catch (...) {
-        aqua::log_error("capi: aqua_client_get_connect_result aborted by C++ exception");
+        aqua::log_error("event=capi.get_connect_result_failed reason=exception");
         return AQUA_ERR_INTERNAL;
     }
 }

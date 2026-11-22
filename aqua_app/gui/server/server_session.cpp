@@ -390,9 +390,10 @@ void ServerSession::worker_main_impl()
                 }
             }
             } catch (const std::exception& e) {
-                aqua::log_error(std::string("server: diagnostics thread aborted: ") + e.what());
+                aqua::log_error_fmt("event=gui.diagnostics_thread_failed err=\"{}\"",
+                    e.what());
             } catch (...) {
-                aqua::log_error("server: diagnostics thread aborted: unknown exception");
+                aqua::log_error("event=gui.diagnostics_thread_failed err=unknown_exception");
             }
         });
 
@@ -455,7 +456,7 @@ void ServerSession::worker_main()
 void ServerSession::fail_worker(std::string reason)
 {
     try {
-        aqua::log_error("server: " + reason);
+        aqua::log_error_fmt("event=gui.worker_failed reason=\"{}\"", reason);
     } catch (...) {
         // 收尾路径上日志本身再抛异常也不能越过线程边界。
     }

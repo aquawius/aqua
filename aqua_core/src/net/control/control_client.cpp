@@ -49,7 +49,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     std::error_code ec;
     const auto address = asio::ip::make_address(ip, ec);
     if (ec) {
-        log_error_fmt("control client: '{}' is not an IP literal ({})", ip, ec.message());
+        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", ip, ec.message());
         return std::unexpected(ControlClientError::InvalidAddress);
     }
     if (port == 0) {
@@ -61,7 +61,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     socket_.emplace(ioc_);
     socket_->connect(asio::ip::tcp::endpoint(address, port), ec);
     if (ec) {
-        log_error_fmt("control client: failed to connect to {}:{}: {}", ip, port, ec.message());
+        log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", ip, port, ec.message());
         socket_.reset();
         return std::unexpected(ControlClientError::ConnectFailed);
     }
@@ -69,7 +69,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
     server_ip_ = ip;
     server_port_ = port;
-    log_debug_fmt("control client: connected to {}:{}", ip, port);
+    log_debug_fmt("event=control.connected peer=\"{}:{}\"", ip, port);
     return { };
 }
 
@@ -150,10 +150,10 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
             offered += offered.empty() ? entry : "; " + entry;
         }
         if (offered.empty()) {
-            log_error_fmt("control client: server rejected connect: {} ({})",
+            log_error_fmt("event=control.connect_rejected status={} detail=\"{}\"",
                 status_code_name(ack.status), context);
         } else {
-            log_error_fmt("control client: server rejected connect: {} ({}); server can: {}",
+            log_error_fmt("event=control.connect_rejected status={} detail=\"{}\" server_can=\"{}\"",
                 status_code_name(ack.status), context, offered);
         }
         return std::unexpected(ControlClientError::Rejected);
@@ -173,7 +173,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.audio_format = ack.format;
     result.timeline_filler = ack.timeline_filler;
     if (ack.codec > static_cast<std::uint8_t>(audio::MediaCodecKind::Opus)) {
-        log_error_fmt("control client: server announced unknown codec {}", ack.codec);
+        log_error_fmt("event=control.handshake_failed reason=unknown_codec codec={}", ack.codec);
         return std::unexpected(ControlClientError::MalformedReply);
     }
     result.codec = static_cast<audio::MediaCodecKind>(ack.codec);
@@ -183,8 +183,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.packet_us = ack.packet_us;
     result.opus_bitrate_kbps = ack.opus_bitrate_kbps;
     if (!result.is_valid()) {
-        log_error_fmt("control client: server returned an unusable handshake "
-                      "(session=0x{:08X} udp_port={} frame_count={} format_valid={})",
+        log_error_fmt("event=control.handshake_failed reason=unusable session=0x{:08X} udp_port={} frame_count={} format_valid={}",
             result.session_id, result.udp_port, result.frame_count, result.audio_format.is_valid());
         return std::unexpected(ControlClientError::MalformedReply);
     }
@@ -192,13 +191,12 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     const session::StreamProfile profile {
         result.audio_format, result.codec, result.frame_count, result.timeline_filler };
     if (!profile.is_valid()) {
-        log_error_fmt("control client: server announced an invalid stream profile "
-                      "(codec={} F={} {}ch/{}Hz)",
+        log_error_fmt("event=control.handshake_failed reason=invalid_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(result.codec), result.frame_count,
             result.audio_format.channels, result.audio_format.sample_rate);
         return std::unexpected(ControlClientError::MalformedReply);
     }
-    log_debug_fmt("control client: session 0x{:08X} codec={} data plane {}:{} (family {})",
+    log_debug_fmt("event=control.session_ready session=0x{:08X} codec={} data_plane=\"{}:{}\" family={}",
         result.session_id, audio::media_codec_kind_name(result.codec), result.udp_address,
         result.udp_port, result.udp_family == net::IpFamily::V6 ? "v6" : "v4");
     return result;
@@ -210,7 +208,7 @@ bool ControlClient::disconnect(std::uint32_t session_id)
     request_msg.session_id = session_id;
     const auto reply = request(encode_message(request_msg));
     if (!reply) {
-        log_debug("control client: disconnect failed (connection already gone)");
+        log_debug("event=control.disconnect_failed reason=connection_gone");
         return false;
     }
     const auto frame = split_frame(*reply);
@@ -249,7 +247,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                 const auto reply = request(encode_message(request_msg));
                 if (!reply) {
                     if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
-                        log_warn_fmt("control client: keepalive transport dead after {} misses",
+                        log_warn_fmt("event=control.keepalive_dead misses={}",
                             misses);
                         on_failure(KeepaliveStatus::TransportDead);
                         return;
@@ -264,11 +262,11 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                     continue; // 畸形回复不判死：下个周期重试
                 }
                 if (ack.status == StatusCode::Ok && !ack.session_valid) {
-                    log_warn("control client: keepalive reported the session is gone");
+                    log_warn("event=control.keepalive_session_gone");
                     on_failure(KeepaliveStatus::SessionGone);
                     return;
                 }
-                log_trace_fmt("control client: keepalive ok (session=0x{:08X})", session_id);
+                log_trace_fmt("event=control.keepalive_ok session=0x{:08X}", session_id);
             }
         });
 }

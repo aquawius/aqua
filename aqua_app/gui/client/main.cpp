@@ -238,8 +238,8 @@ int main(int, char**)
     ui.dpi_scale = main_scale;
     // 启动行：日志面板在连接前也有内容，顺便验证 core 日志 → 面板的桥是通的。
     // 走 core 的 spdlog（而不是直接写 LogBuffer），面板里这一行才和终端同格式。
-    aqua::log_info(ui.demo ? "aqua_client_gui started (demo mode, no connection)"
-                           : "aqua_client_gui started, waiting for connection");
+    aqua::log_info(ui.demo ? "event=gui.started mode=demo"
+                           : "event=gui.started mode=waiting");
     aqua::gui::apply_theme(ui.theme, main_scale, ui.density, ui.rounding);
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontScaleDpi = main_scale; // 字体随 DPI 缩放（不重新烘焙图集）

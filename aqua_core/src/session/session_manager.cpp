@@ -14,7 +14,7 @@ namespace aqua::session {
 
 SessionManager::SessionManager()
 {
-    log_debug("SessionManager created");
+    log_debug("event=session.manager_created");
 }
 
 SessionManager::~SessionManager()
@@ -23,7 +23,7 @@ SessionManager::~SessionManager()
     auto count = sessions_.size();
     lock.unlock();
     if (count > 0) {
-        log_warn_fmt("SessionManager destroyed with {} session(s) still alive", count);
+        log_warn_fmt("event=session.manager_destroyed sessions={}", count);
     }
 }
 
@@ -41,7 +41,7 @@ std::optional<SessionManager::session_id_t> SessionManager::create_session(net::
     int attempts = 1;
     while (sessions_.contains(id)) {
         if (attempts >= kSessionIdCollisionAttempts) {
-            log_error("create_session: session id collision retries exhausted");
+            log_error("event=session.create_failed reason=id_collision_retries_exhausted");
             return std::nullopt;
         }
         id = generate_session_id();
@@ -63,8 +63,8 @@ std::optional<SessionManager::session_id_t> SessionManager::create_session(net::
     created_.fetch_add(1, std::memory_order_relaxed);
     const auto total = sessions_.size();
     lock.unlock();
-    log_trace_fmt("Session created internally: id=0x{:08X} state=Created total={}", id, total);
-    log_info_fmt("Session created: 0x{:08X} (total={})", id, total);
+    log_trace_fmt("event=session.created_internal session=0x{:08X} state=created total={}", id, total);
+    log_info_fmt("event=session.created session=0x{:08X} total={}", id, total);
     return id;
 }
 
@@ -97,10 +97,10 @@ bool SessionManager::remove_session(session_id_t id)
     const auto remaining = sessions_.size();
     lock.unlock();
     if (erased) {
-        log_trace_fmt("Session removed internally: id=0x{:08X} remaining={}", id, remaining);
-        log_info_fmt("Session removed: 0x{:08X} (remaining={})", id, remaining);
+        log_trace_fmt("event=session.removed_internal session=0x{:08X} remaining={}", id, remaining);
+        log_info_fmt("event=session.removed session=0x{:08X} remaining={}", id, remaining);
     } else {
-        log_trace_fmt("Session remove ignored: id=0x{:08X} not found", id);
+        log_trace_fmt("event=session.remove_ignored session=0x{:08X} reason=not_found", id);
     }
     return erased;
 }
@@ -137,11 +137,11 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     // family 必须已经是确定值（由收到包的那条 socket 给出）：Unknown 意味着调用方
     // 没有观测到族，此时写入只会留下一个不确定的状态、也无法做族粘性判断。
     if (family != net::IpFamily::V4 && family != net::IpFamily::V6) {
-        log_warn_fmt("Session heartbeat rejected: 0x{:08X} arrived with an undetermined address family", id);
+        log_warn_fmt("event=session.heartbeat_rejected session=0x{:08X} reason=family_undetermined", id);
         return HeartbeatOutcome::Rejected;
     }
     if (endpoint.port() == 0 || endpoint.address().is_unspecified()) {
-        log_trace_fmt("Session heartbeat rejected: invalid endpoint={}",
+        log_trace_fmt("event=session.heartbeat_rejected reason=invalid_endpoint endpoint=\"{}\"",
             aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
         return HeartbeatOutcome::Rejected;
     }
@@ -154,7 +154,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     std::unique_lock lock(mutex_);
     auto it = sessions_.find(id);
     if (it == sessions_.end()) {
-        log_trace_fmt("Session heartbeat rejected: id=0x{:08X} not found", id);
+        log_trace_fmt("event=session.heartbeat_rejected session=0x{:08X} reason=not_found", id);
         return HeartbeatOutcome::Rejected;
     }
     // 族粘性（INV-3）：已建连的 session 只接受**同一族**的 heartbeat。同 id 却换了
@@ -163,8 +163,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     if (it->second.state == SessionState::Connected && it->second.family != family) {
         const auto pinned = it->second.family;
         lock.unlock();
-        log_warn_fmt("Session heartbeat rejected: 0x{:08X} is pinned to {} but this heartbeat arrived on {}; "
-                     "changing family requires a reconnect (new session)",
+        log_warn_fmt("event=session.heartbeat_rejected session=0x{:08X} reason=family_pinned pinned={} arrived_on={} hint=reconnect",
             id, net::ip_family_name(pinned), net::ip_family_name(family));
         return HeartbeatOutcome::Rejected;
     }
@@ -182,7 +181,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
         // Created -> Connected 是**唯一**会让扇出集合变化的 heartbeat 跃迁，必须重建快照。
         republish_connected_locked();
         lock.unlock();
-        log_debug_fmt("Session established: 0x{:08X} endpoint={}", id,
+        log_debug_fmt("event=session.established session=0x{:08X} endpoint=\"{}\"", id,
             aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
         return HeartbeatOutcome::Established;
     }
@@ -197,11 +196,11 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     if (endpoint_changed) {
         // client 在 NAT 之后，自己感知不到映射变化（重绑/漫游/IPv6 轮换）；
         // server 侧是唯一能看见新地址的一方，这里是唯一的跟随点，值得 info。
-        log_info_fmt("Session endpoint changed: 0x{:08X} {} -> {}", id,
+        log_info_fmt("event=session.endpoint_changed session=0x{:08X} from=\"{}\" to=\"{}\"", id,
             aqua::net::format_host_port(old_endpoint.address().to_string(), old_endpoint.port()),
             aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
     } else {
-        log_trace_fmt("Session refreshed: 0x{:08X} endpoint={}", id,
+        log_trace_fmt("event=session.refreshed session=0x{:08X} endpoint=\"{}\"", id,
             aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
     }
     return HeartbeatOutcome::Refreshed;
@@ -254,9 +253,9 @@ std::vector<SessionManager::SessionInfo> SessionManager::remove_expired_sessions
     }
     lock.unlock();
     if (!removed.empty()) {
-        log_debug_fmt("remove_expired_sessions: removed {} session(s)", removed.size());
+        log_debug_fmt("event=session.expired removed={}", removed.size());
     } else {
-        log_trace("remove_expired_sessions: no expired sessions");
+        log_trace("event=session.expired removed=0");
     }
     std::ranges::sort(removed, {}, &SessionInfo::session_id);
     return removed;
@@ -375,7 +374,7 @@ size_t SessionManager::clear()
     removed_.fetch_add(count, std::memory_order_relaxed);
     lock.unlock();
     if (count > 0) {
-        log_debug_fmt("clear: removed {} session(s)", count);
+        log_debug_fmt("event=session.cleared removed={}", count);
     }
     return count;
 }
@@ -406,10 +405,10 @@ void SessionManager::republish_connected_locked()
             published_connected_ = std::move(next);
         }
     } catch (const std::exception& e) {
-        log_warn_fmt("SessionManager: failed to republish connected snapshot: {}",
+        log_warn_fmt("event=session.republish_failed err=\"{}\"",
             format_exception_message(e));
     } catch (...) {
-        log_warn("SessionManager: failed to republish connected snapshot: unknown exception");
+        log_warn("event=session.republish_failed err=unknown_exception");
     }
 }
 

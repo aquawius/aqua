@@ -589,11 +589,19 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=udp.created` / `event=udp.bind` / `event=udp.bind_failed` / `event=udp.send_queued` / `event=udp.send_failed` / `event=udp.recv_error` / `event=udp.recv_recovered` | Debug / Info / Error（逐包/逐发送行 Trace） | UDP 传输：创建（transport=`udp.created`，server/client=`udp.server_created`/`udp.client_created`；`stop_requested` 用 `component=` 区分）、逐族绑定、发送入队/失败、收包错误与退避恢复；`local`/`peer`/`bytes`/`queue_depth`/`err="..."` |
 | `event=udp.heartbeat` / `event=udp.heartbeat_ack` / `event=udp.heartbeat_miss` / `event=udp.heartbeat_rejected` / `event=udp.session_established` / `event=udp.association_established` | Trace / Debug / Info | UDP 心跳与 association：会话建立、ACK、拒绝、miss 阈值；`session=0x...`/`sender`/`peer`/`family`/`consecutive`/`threshold` |
 | `event=udp.datagram` / `event=udp.malformed_dropped` / `event=udp.non_heartbeat_ignored` / `event=udp.audio_ignored` / `event=udp.queue_overflow` / `event=udp.broadcast*` | Trace / Debug / Warn | 逐包收发、坏包/非心跳/异常来源丢弃、发送队列溢出与广播路径；`reason`/`policy`/`dropped_total` |
-| `control server: listening on ...` / `control server: session ... created` / `rejected connect` | Info / Debug / Warn | 控制面绑定与握手成功/拒绝（含 caps/stream/codec/F） |
+| `event=control.listening` / `event=control.accept` / `event=control.accept_failed` / `event=control.connection_closed` / `event=control.connected` / `event=control.connect_failed` / `event=control.connect_rejected` / `event=control.session_created` / `event=control.session_ready` / `event=control.keepalive_*` / `event=control.message_received` / `event=control.unexpected_message` / `event=control.disconnect_failed` / `event=control.disconnect_unknown` / `event=control.invalid_address` / `event=control.listen_failed` / `event=control.bind_failed` / `event=control.config_rejected` / `event=control.handshake_failed` / `event=control.io_stopped` | Info / Debug / Warn / Error | 控制面：监听地址（`address`）、握手会话（`session`/`family`/`name`/`caps`/`stream`/`codec`/`frame_count`）、拒绝（`peer`/`reason`/`detail`/`server_can`）、keepalive 存活/失联、启动期配置拒绝、坏握手与消息类型异常 |
 | `event=client.recovery_start` / `event=client.resync` / `event=client.device_error` | Info / Warn | 播放恢复、resync、设备错误 |
 | `event=playback.backend_created` / `event=playback.backend_started` / `event=playback.stream_ready` / `event=playback.config` / `event=playback.device_resolved` / `event=playback.error` / `event=playback.error_callback` / `event=playback.mmscss` / `event=playback.start_rejected` / `event=playback.start_failed` | Debug / Info / Warn / Error | WASAPI 与 AAudio 播放后端：`backend=` 区分 wasapi/aaudio；启动协商结果（`device`/`performance`/`frames_per_burst`/`capacity_frames`/`channels`/`sample_rate_hz`）、流就绪几何、MMCSS 注册结果、拒绝/失败原因（`reason=`/`stage=`/`err=`） |
 | `event=capture.backend_created` / `event=capture.backend_started` / `event=capture.stream_ready` / `event=capture.config` / `event=capture.device_resolved` / `event=capture.error` / `event=capture.mmscss` / `event=capture.discontinuity` / `event=capture.quiescent` / `event=capture.resumed` / `event=capture.start_rejected` / `event=capture.start_failed` | Debug / Info / Warn / Error（discontinuity/quiescent/resumed 需 `AQUA_SERVER_RT_DEBUG_LOG`） | WASAPI 采集后端（`backend=wasapi`）：启动/停采/恢复、引擎数据不连续、MMCSS 注册结果、拒绝/失败原因（`reason=`/`stage=`/`err=`） |
 | `event=device.enumerated` / `event=device.enumerate_completed` / `event=device.default_resolved` / `event=device.resolved` / `event=device.default_format` / `event=device.enumerate_failed` / `event=device.resolve_failed` / `event=device.default_resolve_failed` / `event=device.poll_failed` / `event=device.backend_selected` | Trace / Debug | WASAPI 设备枚举与默认设备/格式解析（成功枚举走 trace，避免 500ms 轮询刷屏）、`DeviceSetPoller` 枚举异常、AAudio 设备解析失败与工厂选择；`backend=` 区分 wasapi/aaudio（poller 用 `component=poller`） |
+| `event=playback.manager_started` / `event=playback.manager_unavailable` / `event=playback.format_check_failed` / `event=playback.route_candidate_rejected` / `event=playback.switch_begin` / `event=playback.switch_completed` / `event=playback.switch_candidate_failed` / `event=playback.switch_exhausted` / `event=playback.switch_retry_*` / `event=playback.restart_rejected` / `event=playback.restart_failed` / `event=playback.restarted` / `event=playback.restart_budget_exhausted` / `event=playback.restart_on_error_rejected` / `event=playback.set_device_rejected` / `event=playback.user_device_selection` / `event=playback.settle_restart` / `event=playback.settle_budget_exhausted` / `event=playback.error_restart` / `event=playback.auto_follow` / `event=playback.follow_rejected` / `event=playback.follow_suppressed` / `event=playback.follow_default` / `event=playback.default_changed` / `event=playback.pinned_device_returned` / `event=playback.device_poll` / `event=playback.device_baseline` / `event=playback.active_device_gone` / `event=playback.stop_requested` | Debug / Info / Warn / Error | `PlaybackManager` 的路由编排：启动决策（`route`/`on_loss`/`device`/`channels`/`sample_rate_hz`/`encoding`）、切换事务（`target`/`previous`/`outcome`/`candidates`/`duration_ms`）、候选失败/链耗尽/回滚重试、同设备 rebuild、默认设备跟随与抑制、设备基线/轮询/回归切回 |
+| `event=capture.manager_started` / `event=capture.manager_unavailable` / `event=capture.candidate_resolve_failed` / `event=capture.backend_format_mismatch` / `event=capture.switch_begin` / `event=capture.switch_completed` / `event=capture.switch_candidate_failed` / `event=capture.switch_exhausted` / `event=capture.restart_rejected` / `event=capture.restart_budget_exhausted` / `event=capture.error_restart` / `event=capture.default_changed` / `event=capture.follow_rate_limited` / `event=capture.active_device_gone` / `event=capture.device_poll` / `event=capture.producer_gap_hook_failed` / `event=capture.stop_requested` | Debug / Info / Warn / Error | `CaptureManager` 的候选解析/切换/重试预算/默认设备跟随；`backend_format_mismatch` 区分实际与会话 `channels`/`sample_rate_hz`/`encoding`；`producer_gap_hook_failed` 记录切换空档钩子异常 |
+| `event=session.manager_created` / `event=session.manager_destroyed` / `event=session.created` / `event=session.created_internal` / `event=session.removed` / `event=session.removed_internal` / `event=session.remove_ignored` / `event=session.established` / `event=session.endpoint_changed` / `event=session.refreshed` / `event=session.expired` / `event=session.cleared` / `event=session.heartbeat_rejected` / `event=session.create_failed` / `event=session.republish_failed` | Info / Debug / Trace / Warn / Error | 会话生命周期与 UDP 握手：`session=0x...`/`endpoint`/`from`/`to`/`total`/`remaining`；`heartbeat_rejected` 用 `reason=family_undetermined|invalid_endpoint|not_found|family_pinned` |
+| `event=capi.handle_created` / `event=capi.handle_destroyed` / `event=capi.start_rejected` / `event=capi.start_failed` / `event=capi.stop_failed` / `event=capi.destroy_rejected` / `event=capi.supervision_terminal` / `event=capi.set_playback_device` / `event=capi.set_playback_device_failed` / `event=capi.diagnostics_failed` / `event=capi.get_connect_result_failed` | Debug / Info / Error | C API 边界（C ABI 符号与结构不变，仅日志文本）：句柄生命周期、start/stop 结果、监督线程终态（`state`/`heartbeat_failed`/`playback_state`）、`set_playback_device` 请求（`device`）、异常兜底（`reason=exception`） |
+| `event=codec.encoder_created` / `event=codec.decoder_created` / `event=codec.encoder_rejected` / `event=codec.decoder_rejected` / `event=codec.create_failed` | Debug / Error | 编解码器工厂：`kind=pcm|opus`、`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`frame_bytes`/`bitrate_kbps`；拒绝原因 `reason=channels_unsupported|format_unsupported`，创建失败 `err="..."` |
+| `event=log.file_open_failed` | Warn | `--log-file` 打不开时退回纯控制台（`file="..."`/`err="..."`），日志系统不阻断启动 |
+| `event=diag.line_created` / `event=diag.source_registered` / `event=diag.assembled` / `event=diag.source_failed` | Debug / Trace | 快照行装配器自身的元日志（`component`/`source`/`sources`）；每秒快照正文仍是 `Client diag:`/`Server diag:` 行，不属于自由文本 schema |
+| `event=gui.started` / `event=gui.form_rejected` / `event=gui.start_requested` / `event=gui.stop_requested` / `event=gui.data_plane` / `event=gui.connect_failed` / `event=gui.session_start_failed` / `event=gui.session_thread_failed` / `event=gui.diagnostics_thread_failed` / `event=gui.worker_failed` / `event=gui.reconnect_exhausted` | Info / Warn / Error | GUI 会话层（domain 固定 `gui.`）：启动模式（`mode=demo|waiting|server`）、表单拒绝（`err`）、启停请求、数据面地址（`plane`）、连接/线程失败（`peer`/`err`/`reason`）与重连耗尽（`attempts`） |
 
 要点：
 
@@ -605,8 +613,11 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   server 侧是 `server.`（runtime/dispatcher）与 `cli.`（CLI main），采集时间线以及
   server 转发的采集事实是 `capture.`，UDP 传输/客户端/服务端是 `udp.`；播放/采集
   后端分别是 `playback.`/`capture.`（`backend=wasapi|aaudio`），设备枚举/默认设备/
-  轮询是 `device.`（`backend=` 同，poller 用 `component=poller`）。错误行的 action
-  自带 `_failed/_rejected`，异常文本进 `err="..."`。本表的「前缀 / 位置」列即按此写法。
+  轮询是 `device.`（`backend=` 同，poller 用 `component=poller`）；控制面是
+  `control.`，会话表是 `session.`，C API 是 `capi.`，编解码器工厂是 `codec.`，
+  日志系统自身是 `log.`，快照行装配器是 `diag.`，GUI 会话层是 `gui.`。错误行的 action
+  自带 `_failed/_rejected/_exhausted/_unavailable`，异常文本进 `err="..."`。本表的
+  「前缀 / 位置」列即按此写法。
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
@@ -625,7 +636,31 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   **不需要打开任何 RT 日志宏**。Release 快照里没有 `desired`，不要去找。
 - `--playback-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
 
-### 8.4 节流
+### 8.4 事件词汇表
+
+原始日志是**机器/grep 口径**：一行一条事实、`event=` 必须是第一个 token；
+人读汇总用 `python scripts/analyze_cli_log.py <logs>`（脚本按格式分流：
+`event=` 行只匹配事件正则，P8 之前的旧行仍匹配旧散文正则，两代日志都能读）。
+每域的主要 action 与键：
+
+| domain | 主要 action | 主要键 / 说明 |
+|---|---|---|
+| `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, degraded, resync, disconnect | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`；runtime 与 CLI 的边界事实 |
+| `server.` | created, state, config, started, udp_ready, capture_*, dispatch_*, stream_ready, udp_health, degraded, stop* | `bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`served`/`family`/`silent_ticks` |
+| `udp.` | created, bind(_failed), bind_outcome, send_*, recv_*, heartbeat*, session_established, association_established, datagram, malformed_dropped, audio_ignored, broadcast* | `local`/`peer`/`sender`/`bytes`/`queue_depth`/`consecutive`/`threshold` |
+| `control.` | listening, connected, accept(_failed), connect_rejected, session_created, session_ready, keepalive_*, config_rejected, handshake_failed, disconnect_*, io_stopped | `peer`/`address`/`session`/`family`/`reason`/`detail`/`server_can`/`misses` |
+| `session.` | created, removed, established, refreshed, endpoint_changed, expired, cleared, heartbeat_rejected, create_failed, republish_failed | `session=0x...`/`endpoint`/`from`/`to`/`total`/`remaining`/`reason` |
+| `playback.` | backend_created, manager_started, backend_started, config, stream_*, switch_*, restart*, follow_*, device_poll, error*, mmscss | `backend=wasapi|aaudio`/`device`/`route`/`on_loss`/`outcome`/`err` |
+| `capture.` | backend_created, manager_started, backend_started, config, switch_*, restart*, block*, discontinuity, quiescent, resumed, default_changed | `backend=wasapi`/`device`/`route`/`channels`/`sample_rate_hz`/`gap_frames` |
+| `device.` | enumerated, enumerate_completed, default_resolved, resolved, default_format, *_failed, poll_failed, backend_selected | `backend=`（poller 用 `component=poller`）/`direction`/`id`/`name`/`default` |
+| `playout.` | target_eval, target_chg, pot, pof, reanchor(_posted), stall, source_skip, timeline_gap, drop, conceal_*, estimator_* | `t_ns`/`seq`/`target_generation`/`*_slots`/`*_ms`/`reason` |
+| `diag.` | line_created, source_registered, assembled, source_failed | `component`/`source`/`sources`；快照正文行（`Client diag:`/`Server diag:`）不在自由文本 schema 内 |
+| `capi.` | handle_created, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed | `device`/`reason`；C ABI 不变，仅文本 |
+| `codec.` | encoder_created, decoder_created, encoder_rejected, decoder_rejected, create_failed | `kind=pcm|opus`/`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`bitrate_kbps`/`err` |
+| `log.` | init, file_open_failed, level_set | `file`/`err`；日志系统自身，初始化前的引导行不套 schema |
+| `gui.` | started, form_rejected, start_requested, stop_requested, data_plane, connect_failed, session_*_failed, diagnostics_thread_failed, worker_failed, reconnect_exhausted | `mode=demo|waiting|server`/`plane`/`peer`/`attempts`/`err` |
+
+### 8.5 节流
 
 热路径错误日志首条即时，之后按 `LOG_THROTTLE_INTERVAL_NS`（1s）汇总；
 `--playback-trace` 不受节流（它本身就是语料）。push 拒绝汇总用

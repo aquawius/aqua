@@ -38,7 +38,7 @@ CaptureManager::CaptureManager(AudioDeviceManager& device_manager)
     , device_manager_(&device_manager)
 {
     if (!capture_) {
-        log_error("CaptureManager: audio capture backend is unavailable on this platform");
+        log_error("event=capture.manager_unavailable reason=backend_missing");
     }
 }
 
@@ -78,7 +78,7 @@ std::expected<void, AudioError> CaptureManager::start_stream(
         const auto direction = route_direction(route_config.source);
         const auto resolved = device_manager_->resolve(direction, requested);
         if (!resolved) {
-            log_warn_fmt("CaptureManager: candidate resolve failed (device={}): {}",
+            log_warn_fmt("event=capture.candidate_resolve_failed device=\"{}\" err={}",
                 requested ? requested->value() : std::string("system_default"),
                 audio_error_name(resolved.error()));
             return std::unexpected(resolved.error());
@@ -137,7 +137,7 @@ std::expected<void, AudioError> CaptureManager::start_stream(
     // WASAPI 已校验；backend 未严格履约时在此兜底，该候选按
     // FormatUnsupported 处理）。
     if (route_config.format && info().format != *route_config.format) {
-        log_warn_fmt("CaptureManager: backend started with format {}ch/{}Hz/enc={} but session requires {}ch/{}Hz/enc={}",
+        log_warn_fmt("event=capture.backend_format_mismatch actual_channels={} actual_sample_rate_hz={} actual_encoding={} session_channels={} session_sample_rate_hz={} session_encoding={}",
             info().format.channels, info().format.sample_rate,
             static_cast<int>(info().format.encoding),
             route_config.format->channels, route_config.format->sample_rate,
@@ -199,7 +199,7 @@ std::expected<void, AudioError> CaptureManager::start(
     window_start_ = std::chrono::steady_clock::now();
     last_switch_result_.store(SwitchResult { }, std::memory_order_release);
     state_.store(CaptureSwitchState::Running, std::memory_order_release);
-    log_info_fmt("CaptureManager started: route={} on_loss={} device={} format={}ch/{}Hz/enc={}",
+    log_info_fmt("event=capture.manager_started route={} on_loss={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction),
         active_device_ ? active_device_->value() : std::string("unknown"),
@@ -242,7 +242,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
 
     // 捕获 previous_active_device（必须在 stop 前读取）。
     const auto previous = previous_active_device();
-    log_info_fmt("CaptureManager switch begin: target={} previous={} route={}",
+    log_info_fmt("event=capture.switch_begin target=\"{}\" previous=\"{}\" route={}",
         target ? target->value() : std::string("system_default"),
         previous ? previous->value() : std::string("unknown"),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
@@ -260,10 +260,10 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
         try {
             producer_gap_hook_();
         } catch (const std::exception& e) {
-            log_error_fmt("CaptureManager producer-gap hook threw: {}",
+            log_error_fmt("event=capture.producer_gap_hook_failed err=\"{}\"",
                 format_exception_message(e));
         } catch (...) {
-            log_error("CaptureManager producer-gap hook threw unknown exception");
+            log_error("event=capture.producer_gap_hook_failed err=unknown_exception");
         }
     }
 
@@ -319,8 +319,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
             const SwitchResult switch_result { outcome, AudioError::None, switch_duration_ms(switch_started) };
             last_switch_result_.store(switch_result, std::memory_order_release);
             state_.store(CaptureSwitchState::Running, std::memory_order_release);
-            log_info_fmt(
-                "CaptureManager switch completed: outcome={} device={} (candidates={}) duration_ms={}",
+            log_info_fmt("event=capture.switch_completed outcome={} device=\"{}\" candidates={} duration_ms={}",
                 switch_outcome_name(outcome),
                 active_device_ ? active_device_->value() : std::string("unknown"),
                 candidates.size(), switch_result.duration_ms);
@@ -329,7 +328,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
         last_error = result.error();
         // 该候选失败：撤销认领，避免它的迟到事件被误当成当前流。
         active_generation_.store(kNoStreamGeneration, std::memory_order_release);
-        log_warn_fmt("CaptureManager switch candidate {} failed: {}",
+        log_warn_fmt("event=capture.switch_candidate_failed device=\"{}\" err={}",
             candidates[i] ? candidates[i]->value() : std::string("system_default"),
             audio_error_name(last_error));
     }
@@ -342,7 +341,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
     };
     last_switch_result_.store(switch_result, std::memory_order_release);
     state_.store(CaptureSwitchState::Fatal, std::memory_order_release);
-    log_error_fmt("CaptureManager switch exhausted fallback chain: {}",
+    log_error_fmt("event=capture.switch_exhausted err={}",
         audio_error_name(last_error));
     return std::unexpected(last_error);
 }
@@ -357,7 +356,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::restart_on_error() noexc
     }
     if (state_.load(std::memory_order_acquire) == CaptureSwitchState::Fatal) {
         // Fatal 是终态：链耗尽后不再接受事务。
-        log_warn("CaptureManager: restart_on_error rejected in Fatal state");
+        log_warn("event=capture.restart_rejected reason=fatal_state");
         return std::unexpected(AudioError::BackendFailed);
     }
 
@@ -367,7 +366,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::restart_on_error() noexc
         const SwitchResult switch_result { SwitchOutcome::Fatal, AudioError::BackendFailed };
         last_switch_result_.store(switch_result, std::memory_order_release);
         state_.store(CaptureSwitchState::Fatal, std::memory_order_release);
-        log_error("CaptureManager: auto-restart retry budget exhausted (10s/3)");
+        log_error("event=capture.restart_budget_exhausted window_s=10 max_restarts=3");
         return std::unexpected(AudioError::BackendFailed);
     }
 
@@ -375,7 +374,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::restart_on_error() noexc
     // （始终指向用户钉住的设备，不因任何降级而改变——server 侧本就不降级）。
     const auto policy = route_policy();
     auto target = policy.restart_target(active_device_);
-    log_info_fmt("CaptureManager error-driven restart: route={} on_loss={} derived_target={} retry={}/{} in 10s window",
+    log_info_fmt("event=capture.error_restart route={} on_loss={} derived_target=\"{}\" retry={} max_retries={}",
         policy.label(), route_loss_action_name(policy.on_loss),
         target ? target->value() : std::string("system_default"),
         auto_restarts_in_window_, kMaxAutoRestarts);
@@ -406,7 +405,7 @@ bool CaptureManager::tick() noexcept
         if (const auto change = device_poller_->poll()) {
             // 只打**增量**，基线不打（理由同 PlaybackManager::tick）。
             if (!change->added.empty() || !change->removed.empty()) {
-                log_debug_fmt("CaptureManager device poll: added={} removed={}",
+                log_debug_fmt("event=capture.device_poll added=\"{}\" removed=\"{}\"",
                     format_device_ids(change->added),
                     format_device_ids(change->removed));
             }
@@ -435,8 +434,7 @@ bool CaptureManager::tick() noexcept
     if (*active_device_ == current->id) {
         return false; // 默认设备未变化
     }
-    log_info_fmt(
-        "CaptureManager: system default device changed from '{}' to '{}', following",
+    log_info_fmt("event=capture.default_changed from=\"{}\" to=\"{}\" action=follow",
         active_device_->value(), current->id.value());
     // 默认变化驱动的自动 restart（§6 路径 2）：与错误驱动共享重试
     // 预算（§5），目标 nullopt = 跟随新默认；不改变路由策略。
@@ -452,8 +450,7 @@ bool CaptureManager::tick() noexcept
             SwitchResult { SwitchOutcome::RolledBack, AudioError::BackendFailed }, std::memory_order_release);
         auto_restarts_in_window_ = 0;
         window_start_ = std::chrono::steady_clock::now();
-        log_warn("CaptureManager: default-device follow rate-limited; staying on the current device "
-                 "(capture keeps running)");
+        log_warn("event=capture.follow_rate_limited action=stay");
         return false;
     }
     (void)switch_to(std::nullopt);
@@ -479,9 +476,7 @@ bool CaptureManager::on_device_set_changed(
     // 投递流错误"提前到轮询，端点挂死而不报错时也能退出。
     // on_loss 直接回答后果：capture 恒为 fatal，钉住归属下这一行之后就是一路
     // 链耗尽 -> Fatal -> server 退出，绝不降级到别的采集源。
-    log_info_fmt(
-        "CaptureManager: active device '{}' no longer present, eager restart "
-        "(route={} on_loss={})",
+    log_info_fmt("event=capture.active_device_gone device=\"{}\" route={} on_loss={}",
         active_device_->value(),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction));
@@ -496,7 +491,7 @@ void CaptureManager::set_producer_gap_hook(std::function<void()> hook) noexcept
 
 void CaptureManager::stop() noexcept
 {
-    log_debug("CaptureManager stop: tearing down capture stream");
+    log_debug("event=capture.stop_requested");
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     if (capture_) {
         capture_->stop();

@@ -34,7 +34,7 @@ public:
         std::error_code ec;
         const auto peer = socket_.remote_endpoint(ec);
         if (!ec) {
-            log_debug_fmt("control server: connection accepted from {} (family={})",
+            log_debug_fmt("event=control.accept peer=\"{}\" family={}",
                 format_host_port(peer.address().to_string(), peer.port()),
                 family_ == net::IpFamily::V6 ? "v6" : "v4");
         }
@@ -71,8 +71,7 @@ public:
     {
         if (!closed_) {
             closed_ = true;
-            log_debug_fmt(
-                "control server: connection closed (family={} session=0x{:08X})",
+            log_debug_fmt("event=control.connection_closed family={} session=0x{:08X}",
                 family_ == net::IpFamily::V6 ? "v6" : "v4", session_id);
         }
         std::error_code ignored;
@@ -163,15 +162,15 @@ std::expected<void, ControlError> ControlServer::start()
     };
 
     if (config_.udp_port == 0) {
-        log_error("control server: udp_port must be non-zero (it is what the handshake advertises)");
+        log_error("event=control.config_rejected reason=udp_port_zero");
         return fail(ControlError::InvalidConfig);
     }
     if (!config_.profile.is_valid()) {
-        log_error("control server: stream profile invalid (format / codec / frame_count)");
+        log_error("event=control.config_rejected reason=stream_profile_invalid");
         return fail(ControlError::InvalidConfig);
     }
     if (config_.ipv4.empty() && config_.ipv6.empty()) {
-        log_error("control server: no address family enabled (both --ipv4 and --ipv6 are none)");
+        log_error("event=control.config_rejected reason=no_family");
         return fail(ControlError::InvalidConfig);
     }
 
@@ -184,7 +183,7 @@ std::expected<void, ControlError> ControlServer::start()
         std::error_code ec;
         const auto address = asio::ip::make_address(ip, ec);
         if (ec || !family_matches_slot(slot, address)) {
-            log_error_fmt("control server: listen address '{}' is not a valid IPv{} literal", ip,
+            log_error_fmt("event=control.config_rejected reason=invalid_listen_address address=\"{}\" family=ipv{}", ip,
                 slot == 0 ? 4 : 6);
             return fail(ControlError::InvalidConfig);
         }
@@ -205,17 +204,17 @@ std::expected<void, ControlError> ControlServer::start()
             acceptor.listen(asio::socket_base::max_listen_connections, ec);
         }
         if (ec) {
-            log_error_fmt("control server: failed to listen on {}:{}: {}", ip, port, ec.message());
+            log_error_fmt("event=control.listen_failed address=\"{}:{}\" err=\"{}\"", ip, port, ec.message());
             return fail(ControlError::BindFailed);
         }
         if (port == 0) {
             port = acceptor.local_endpoint(ec).port();
             if (ec || port == 0) {
-                log_error_fmt("control server: failed to read the assigned port: {}", ec.message());
+                log_error_fmt("event=control.bind_failed stage=assigned_port err=\"{}\"", ec.message());
                 return fail(ControlError::BindFailed);
             }
         }
-        log_info_fmt("control server: listening on {}:{}", ip, port);
+        log_info_fmt("event=control.listening address=\"{}:{}\"", ip, port);
         acceptors_[slot].emplace(std::move(acceptor));
         serving_[slot] = true;
         accept_on(slot);
@@ -238,7 +237,7 @@ void ControlServer::accept_on(std::size_t slot)
             }
             if (ec) {
                 if (ec != asio::error::operation_aborted) {
-                    log_warn_fmt("control server: accept failed: {}", ec.message());
+                    log_warn_fmt("event=control.accept_failed err=\"{}\"", ec.message());
                     accept_on(slot); // 单次失败不终止 listener
                 }
                 return;
@@ -450,7 +449,7 @@ namespace {
 void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, MessageType type,
     std::span<const std::byte> body)
 {
-    log_trace_fmt("control server: <- {} from connection session=0x{:08X}", message_type_name(type),
+    log_trace_fmt("event=control.message_received type={} session=0x{:08X}", message_type_name(type),
         connection->session_id);
     switch (type) {
     case MessageType::Connect: {
@@ -495,8 +494,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                         ack.reject_reason = static_cast<std::uint8_t>(outcome.reject);
                         ack.detail = outcome.detail;
                         ack.server_can = outcome.server_can;
-                        log_warn_fmt(
-                            "control server: rejected connect from '{}' (reason={} detail='{}')",
+                        log_warn_fmt("event=control.connect_rejected peer=\"{}\" reason={} detail=\"{}\"",
                             request.client_name, stream_reject_name(outcome.reject),
                             outcome.detail);
                         sessions_.remove_session(*session_id);
@@ -520,9 +518,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
                     (void)sessions_.set_session_stream(*session_id, outcome.entry.stream_id);
                 }
-                log_debug_fmt(
-                    "control server: session 0x{:08X} created (family={} name='{}' caps=0x{:08X} "
-                    "stream=0x{:08X} codec={} F={} packet_us={} bitrate={}kbps)",
+                log_debug_fmt("event=control.session_created session=0x{:08X} family={} name=\"{}\" caps=0x{:08X} stream=0x{:08X} codec={} frame_count={} packet_us={} bitrate_kbps={}",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
                     request.client_name, request.capabilities, ack.stream_id,
                     audio::media_codec_kind_name(
@@ -547,7 +543,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
             }
             // 幂等：session 不存在也返回 Ok（与旧 RPC 语义一致），只留一条 warning。
             if (!sessions_.remove_session(request.session_id)) {
-                log_warn_fmt("control server: disconnect for unknown session 0x{:08X}",
+                log_warn_fmt("event=control.disconnect_unknown session=0x{:08X}",
                     request.session_id);
             }
             if (released_stream != 0 && config_.streams != nullptr) {
@@ -589,7 +585,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         ErrorMessage error;
         error.status = StatusCode::InvalidArgument;
         error.detail = "unexpected message type";
-        log_warn_fmt("control server: unexpected message type {} from {} client",
+        log_warn_fmt("event=control.unexpected_message type={} family={}",
             static_cast<int>(type), connection->family() == net::IpFamily::V6 ? "v6" : "v4");
         connection->send(encode_message(error));
         return;
@@ -604,7 +600,7 @@ void ControlServer::run()
     }
     ioc_.run();
     close_all();
-    log_debug("control server: io_context stopped");
+    log_debug("event=control.io_stopped");
 }
 
 void ControlServer::shutdown() noexcept

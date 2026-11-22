@@ -100,7 +100,7 @@ namespace {
             if (encoder_ == nullptr || error != OPUS_OK) {
                 // 构造函数失败没法回传错误：把状态标成不可用，encode() 会返回空载荷，
                 // 上层按"编码失败"计数，而不是当作编码出了 0 字节。
-                log_error_fmt("Opus encoder creation failed: {}",
+                log_error_fmt("event=codec.create_failed kind=opus_encoder err=\"{}\"",
                     error == OPUS_OK ? "null encoder" : opus_strerror(error));
                 encoder_ = nullptr;
                 return;
@@ -179,7 +179,7 @@ namespace {
             int error = OPUS_OK;
             decoder_ = opus_decoder_create(48000, static_cast<int>(format.channels), &error);
             if (decoder_ == nullptr || error != OPUS_OK) {
-                log_error_fmt("Opus decoder creation failed: {}",
+                log_error_fmt("event=codec.create_failed kind=opus_decoder err=\"{}\"",
                     error == OPUS_OK ? "null decoder" : opus_strerror(error));
                 decoder_ = nullptr;
             }
@@ -274,7 +274,7 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
     }
     switch (codec) {
     case MediaCodecKind::Pcm:
-        log_debug_fmt("PCM encoder created: {}ch/{}Hz enc={} F={} bytes={}", pcm_format.channels,
+        log_debug_fmt("event=codec.encoder_created kind=pcm channels={} sample_rate_hz={} encoding={} frame_count={} frame_bytes={}", pcm_format.channels,
             pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count,
             pcm_format.bytes_for_frames(frame_count));
         return std::make_unique<PcmMediaEncoder>(pcm_format, frame_count);
@@ -283,17 +283,17 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
         // 但对象仍然非空——表现为"握手成功、永远没有声音"，属于最坏的一类静默降级。
         // 所以在构造之前就拒绝，让调用方拿到明确的失败。
         if (pcm_format.channels < 1 || pcm_format.channels > 2) {
-            log_error_fmt("Opus encoder supports mono/stereo only (got {} channels)",
+            log_error_fmt("event=codec.encoder_rejected kind=opus reason=channels_unsupported channels={}",
                 pcm_format.channels);
             return nullptr;
         }
         if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
-            log_error_fmt("Opus encoder requires 48k s16/f32 PCM (got {}Hz enc={})",
+            log_error_fmt("event=codec.encoder_rejected kind=opus reason=format_unsupported sample_rate_hz={} encoding={}",
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
-        log_debug_fmt("Opus encoder created: {}ch/{}Hz enc={} F={} bitrate={}kbps",
+        log_debug_fmt("event=codec.encoder_created kind=opus channels={} sample_rate_hz={} encoding={} frame_count={} bitrate_kbps={}",
             pcm_format.channels, pcm_format.sample_rate,
             static_cast<int>(pcm_format.encoding), frame_count, opus_bitrate_kbps);
         return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count,
@@ -311,24 +311,24 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
     }
     switch (codec) {
     case MediaCodecKind::Pcm:
-        log_debug_fmt("PCM decoder created: {}ch/{}Hz enc={} F={}", pcm_format.channels,
+        log_debug_fmt("event=codec.decoder_created kind=pcm channels={} sample_rate_hz={} encoding={} frame_count={}", pcm_format.channels,
             pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count);
         return std::make_unique<PcmMediaDecoder>(pcm_format, frame_count);
     case MediaCodecKind::Opus:
         // 声道数必须在这里拒绝：opus_decoder_create 对 >2 声道失败，而我们仍会
         // 返回一个非空对象——表现为"握手成功、永远没声音"。工厂失败就必须返回失败。
         if (pcm_format.channels < 1 || pcm_format.channels > 2) {
-            log_error_fmt("Opus decoder supports mono/stereo only (got {} channels)",
+            log_error_fmt("event=codec.decoder_rejected kind=opus reason=channels_unsupported channels={}",
                 pcm_format.channels);
             return nullptr;
         }
         if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
-            log_error_fmt("Opus decoder requires 48k s16/f32 PCM (got {}Hz enc={})",
+            log_error_fmt("event=codec.decoder_rejected kind=opus reason=format_unsupported sample_rate_hz={} encoding={}",
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
-        log_debug_fmt("Opus decoder created: {}ch/{}Hz enc={} F={}", pcm_format.channels,
+        log_debug_fmt("event=codec.decoder_created kind=opus channels={} sample_rate_hz={} encoding={} frame_count={}", pcm_format.channels,
             pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count);
         return std::make_unique<OpusMediaDecoder>(pcm_format, frame_count);
     }

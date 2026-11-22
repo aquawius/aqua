@@ -124,7 +124,7 @@ int main(int argc, char** argv)
     }
     aqua::set_log_level(log_level);
     aqua::gui::install_gui_log_sink();
-    aqua::log_info("aqua_server_gui started");
+    aqua::log_info("event=gui.started mode=server");
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         // 窗口程序没有控制台：这里必须弹框，否则用户看到的就是"双击没反应"。

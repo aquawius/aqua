@@ -12,9 +12,15 @@ Prints:
   - server encode/broadcast totals and session count
   - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
 
-Sections are matched against the union "pre-P8 prose | new `event=<domain>.<action>`"
-so a log written by either generation is classified; `k=v` values may be quoted
-(`key="value with space"`), as the free-text log schema requires.
+Sections are classified **by format**: a line whose message starts with `event=`
+is matched only against the P8 `event=<domain>.<action>` patterns; every other
+line is matched only against the pre-P8 prose patterns. Splitting the two
+generations is what keeps a bare prose substring (`degraded`, `failed`, ...)
+inside a new event's *value* from being misread as a fault. Old logs contain no
+`event=`-prefixed lines, so their output is byte-identical to before.
+
+Snapshot keys: the new P8 key is read first and the pre-P8 key is the fallback
+(`lead_ms`/`lead`, `rx_pkts`/`rx`, ...) — 新键优先、旧键兼容.
 
 Only reads text logs; no dependencies beyond the standard library.
 """
@@ -73,9 +79,17 @@ STREAM_EVENT = (r"(event=session\.created\b|event=session\.removed\b"
                 r"|event=control\.connect_rejected\b|event=udp\.session_established\b"
                 r"|event=udp\.association_established\b)")
 FAULT_EVENT = (r"(event=\S+\.degraded\b|event=\S+_failed\b|event=\S+_rejected\b"
-               r"|event=\S+_exhausted\b|event=\S+_overflow(?:ed)?\b|event=\S+mismatch\b"
+               r"|event=\S+_exhausted\b|event=\S+_unavailable\b"
+               r"|event=\S+_overflow(?:ed)?\b|event=\S+mismatch\b"
                r"|event=client\.timeline_jump\b|event=udp\.audio_ignored\b"
                r"|event=\S+\.(?:network_stall|stall)\b|event=\S+\.reanchor(?:ed)?\b)")
+
+# 逐段（旧散文, 新 event）配对；每行按 msg 是否以 `event=` 开头二选一。
+SECTIONS = [
+    ("startup", STARTUP_OLD, STARTUP_EVENT),
+    ("stream", STREAM_OLD, STREAM_EVENT),
+    ("fault", FAULT_OLD, FAULT_EVENT),
+]
 
 
 def parse_block(text, name):
@@ -137,20 +151,20 @@ def summarize(path):
     levels = Counter(lvl for _, lvl, _ in ev)
     print("levels:", " ".join(f"{k}={v}" for k, v in sorted(levels.items())))
 
-    # 分类正则 = 旧散文 ∪ 新 `event=` 模式：同一份脚本同时读 P8 前后两代日志，
-    # 旧串一条都不删（S8 收尾再清）。新格式只有 event=，不会命中旧串。
-    sections = [
-        ("startup", STARTUP_OLD + "|" + STARTUP_EVENT),
-        ("stream", STREAM_OLD + "|" + STREAM_EVENT),
-        ("fault", FAULT_OLD + "|" + FAULT_EVENT),
-    ]
-    for title, pattern in sections:
-        rx = re.compile(pattern, re.IGNORECASE)
+    # 按格式分流：`event=` 行只走新 event 正则，其余行只走旧散文正则。
+    # 快照行由 [playout]/[server] 段单独汇总；它们的键名可能含
+    # mismatch/overflow 等词，不能被散文分类误抓。
+    for title, old_pattern, event_pattern in SECTIONS:
+        rx_old = re.compile(old_pattern, re.IGNORECASE)
+        rx_event = re.compile(event_pattern, re.IGNORECASE)
         print(f"\n[{title}]")
-        # 快照行由 [playout]/[server] 段单独汇总；它们的键名可能含
-        # mismatch/overflow 等词，不能被散文分类误抓。
-        rows = [(ts, lvl, msg) for ts, lvl, msg in ev
-                if not msg.startswith(("Client diag:", "Server diag:")) and rx.search(msg)]
+        rows = []
+        for ts, lvl, msg in ev:
+            if msg.startswith(("Client diag:", "Server diag:")):
+                continue
+            rx = rx_event if msg.startswith("event=") else rx_old
+            if rx.search(msg):
+                rows.append((ts, lvl, msg))
         for ts, lvl, msg in rows[:60]:
             print(f"  {ts} {lvl:<7} {msg[:220]}")
         if not rows:

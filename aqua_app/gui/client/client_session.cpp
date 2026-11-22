@@ -220,7 +220,7 @@ bool ClientSession::connect(const SessionConfig& config)
     active_.store(true, std::memory_order_release);
     publish(UiPhase::Connecting, "正在连接 " + endpoint_text(config));
     // 不再额外写 "client: connecting"：core 自己会打
-    // "ClientRuntime: connecting to control plane …"，两行说同一件事是噪音。
+    // `event=client.control_connect`，两行说同一件事是噪音。
     // std::thread 构造会抛（线程资源耗尽 / OS 拒绝）；此时 active_ 与
     // "正在连接"已经发布，若让异常穿到 ImGui 回调里，界面会永久卡在连接中，
     // 而且没有任何线程会再把 active_ 复位。与 server_session::start 同口径：
@@ -230,12 +230,12 @@ bool ClientSession::connect(const SessionConfig& config)
     } catch (const std::exception& e) {
         active_.store(false, std::memory_order_release);
         publish(UiPhase::Failed, std::string("无法创建会话线程：") + e.what());
-        aqua::log_error(std::string("client: cannot start session thread: ") + e.what());
+        aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", e.what());
         return false;
     } catch (...) {
         active_.store(false, std::memory_order_release);
         publish(UiPhase::Failed, "无法创建会话线程（未知原因，详见运行日志）");
-        aqua::log_error("client: cannot start session thread: unknown exception");
+        aqua::log_error("event=gui.session_start_failed err=unknown_exception");
         return false;
     }
     return true;
@@ -372,8 +372,8 @@ void ClientSession::worker_main(SessionConfig config)
                 publish(UiPhase::Failed,
                     "自动重连已停止（" + std::to_string(kMaxReconnectAttempts) + " 次均失败）："
                     "请检查服务器地址 / 网络后手动重试");
-                aqua::log_error("client: giving up after "
-                    + std::to_string(kMaxReconnectAttempts) + " reconnect attempts");
+                aqua::log_error_fmt("event=gui.reconnect_exhausted attempts={}",
+                    kMaxReconnectAttempts);
                 break;
             }
             const int delay_s = reconnect_backoff_seconds(config.reconnect_delay_s, reconnect_attempt);
@@ -447,7 +447,8 @@ void ClientSession::worker_main(SessionConfig config)
                 // 或参数问题，自动重试只会让用户莫名等待；日志里已有具体原因。
                 publish(UiPhase::Failed,
                     "连接失败：" + endpoint_text(config) + "（详见运行日志）");
-                aqua::log_error("client: connect failed: " + endpoint_text(config));
+                aqua::log_error_fmt("event=gui.connect_failed peer=\"{}\"",
+                    endpoint_text(config));
                 clear_runtime_handles();
                 break;
             }
@@ -498,9 +499,9 @@ void ClientSession::worker_main(SessionConfig config)
         }
         publish(UiPhase::Connected, connected_text(config, result));
         // 只补一条 core 不会打的信息（数据面地址）；会话号 / 采样率 core 的
-        // "ClientRuntime started" 行里都有，重复一遍只是噪音。
+        // `event=client.started` 行里都有，重复一遍只是噪音。
         if (!plane.empty()) {
-            aqua::log_info("client: data plane " + plane);
+            aqua::log_info_fmt("event=gui.data_plane plane={}", plane);
         }
 
         // ---- 控制循环：500ms 一拍，先发诊断快照再裁决终态 ----
@@ -555,14 +556,14 @@ void ClientSession::worker_main(SessionConfig config)
         // 兜底：drain 到 UI 可见状态，并清掉 runtime / io_context 句柄——否则旧
         // runtime 会一直挂到下次 connect() 或进程退出（线程与 socket 都不释放）。
         try {
-            aqua::log_error(std::string("client: session thread aborted: ") + e.what());
+            aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", e.what());
             publish(UiPhase::Failed, std::string("会话线程异常终止：") + e.what());
         } catch (...) {
         }
         clear_runtime_handles();
     } catch (...) {
         try {
-            aqua::log_error("client: session thread aborted: unknown exception");
+            aqua::log_error("event=gui.session_thread_failed err=unknown_exception");
             publish(UiPhase::Failed, "会话线程异常终止（未知原因，详见运行日志）");
         } catch (...) {
         }
