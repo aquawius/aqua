@@ -61,9 +61,6 @@ add_executable(aqua_playout_tests
         # 无需 server core。
         playout/packet_store_test.cpp
         playout/packet_store_concurrency_test.cpp
-        # TEMPORARY refactor sentinel (bit-level "logic unchanged" guard); removed before the
-        # refactor closes.
-        playout/playout_sim_trace_oracle_test.cpp
 )
 
 target_link_libraries(aqua_playout_tests PRIVATE

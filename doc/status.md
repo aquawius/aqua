@@ -24,12 +24,12 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0，`adaptive` 分支本次漂移地板修复后）**：Debug 与 Release 各 971 个
-  用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。这是本文件记录时点的当前状态。
-- **历史基线（P2 收口时点，提交 `54f9630`）**：Debug 与 Release 各 967 个用例全绿、
-  0 disabled。仅作历史记录，与当前基线分开；数量与当前的 971 不同不代表回归，也不把
-  967 当长期契约。
-- 文档迁移为**纯文档变更**，没有改代码/测试/CMake；本次漂移地板修复已重跑 Debug/Release
+- **当前基线（Core+CLI 整理 campaign 收尾，2026-11-22）**：Debug 与 Release 各 964 个
+  用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。
+- **历史基线（0.5.0 漂移地板修复后）**：971 个。整理期间先 +1（临时 trace 哨兵）=
+  972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵 = 当前 964；仅作历史记录，不代表回归。
+- **历史基线（P2 收口时点，提交 `54f9630`）**：967 个，同样仅作历史记录。
+- 文档迁移为**纯文档变更**，没有改代码/测试/CMake；本次整理收尾已重跑 Debug/Release
   ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
   `ctest --preset windows-x64-debug`；Release 把 `debug` 换成 `release`；并行可加
