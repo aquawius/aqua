@@ -182,3 +182,35 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
    不要把残余写成“后续优化”这种无状态词。
 4. 历史证据只保留结论与关键数字（如 271=147+124）；运行日志、临时路径、实验机信息不进入文档。
 5. 状态与代码冲突时，先改代码或先改状态，不能让两者长期并存。
+
+## 11. 2026-11 Core+CLI 代码整理 campaign（已收口）
+
+范围仅 `aqua_core` + `aqua_app/cli` + core/CLI 测试与文档；`aqua_app/aqua_android/`、
+JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行为/控制律/语义零改动**，
+每片用 Debug/Release 964/964 + 逐字节搬运证明或注册用例名集合 diff 做门禁。
+
+- **提交**：31 个（`8e98394`…`16a06d1`）+ 3 个收口（两个审计修复与本节记录）。
+- **目录**：新建 `audio/playback/playout/`、`runtime/gating/`、`audio/buffer/`；测试树
+  与源码模块同构；`playout_types.h` / `client_runtime_config.h` / `playout_config.h`
+  从大文件抽出。`client_runtime.h` 695 → 约 400 行。
+- **删除**：24 个 runtime 转发壳、6 个孤儿符号、`PacketStoreAudit` 整簇 427 行、
+  `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
+- **命名**：内部 `jb_*` → `playout_*` / `estimator_*`；CLI 12 个 `--jb-*` 硬切为
+  `--playback-*`（无别名）；测试文件按被测类归位。核心/CLI 的 `jb` 已归零，仅
+  C ABI、JNI、GUI 持久化键（冻结）保留。
+- **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
+  `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
+  与 CLI log-level 解析收编。
+- **日志**：自由文本统一 `event=<domain>.<action> key=value`（678 个带字面量调用点，
+  0 例外）；1Hz 快照 15 个块的键名规范化并固定键序；`analyze_cli_log.py` 兼容新旧
+  两代日志（旧语料输出逐字节不变）。
+- **风格**：`.clang-format` 改为如实描述既有风格（残余 628→364 处，明确不做全库
+  重排）；补 20 个缺失的 IWYU include；`#pragma once` 归零。
+- **测试**：971 → 964（删 PacketStoreAudit −7、删临时哨兵 −1）；0 disabled；
+  Debug/Release 各 964/964。
+- **审计**：P13 独立审计 16 条结论；修复 dispatcher 重建 TOCTOU 与一批零行为问题，
+  剩余 6 条（GUI 槽口径、`slots_for_ms` 下界、日志引号转义、速率执行器死配置、
+  重组器计数器、provenance）记入 [known_issues.md](known_issues.md) §3。
+
+门禁命令见 [testing.md](testing.md)；日志 schema 与事件词汇表见
+[diagnostics.md](diagnostics.md) §8.3/§8.4。

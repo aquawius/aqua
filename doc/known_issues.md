@@ -78,6 +78,12 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
 | 18 | server 运行期终态失败退出码为 0 | 未启动 | `server_main.cpp` 的控制线程在 `Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走正常停止分支 `return 0`；`client_main.cpp` 对 `StopDegraded` / `StopFatal` 显式返回 1。脚本用 `aqua_server_cli && ...` 会把服务端终态失败当成功 | 用户要求脚本可判服务端失败，或发布检查要求两端退出码一致；修法是独立变更，不在文档里静默改成 1 |
+| 19 | GUI 播放参数始终以槽覆盖、默认档是旧 core 口径 | 未启动 | `gui/client/client_session.cpp` 把 `playout.capacity/min_target/stall_peak_cap` 以槽覆盖传给 core（毫秒口径在 GUI 失效）；`playout_presets.h` 的默认 30/3/12 槽是旧 core 默认（现为 110ms/11ms/44ms），tooltip 仍写“core 默认”；默认 WiFi 档实际 60ms(PCM)/150ms(Opus)，CLI 零参数 110ms | 产品决定 GUI 是否改为毫秒档位；修法需同时改预设表、映射与 tooltip |
+| 20 | `slots_for_ms` 对下界也四舍五入 | 未启动 | `PLAYOUT_DEFAULT_MIN_TARGET_MS=11ms` 在 5ms 槽上被舍成 2 槽=10ms（<11ms），违反 lower-bound 语义；容量向上舍无害 | 明确 min-target 需要严格“不小于”语义时，调用点改 ceil（会抬高起步延迟） |
+| 21 | 自由文本日志的字符串值不转义 | 接受 | `err="{}"` / `message="{}"` 等把含空格值加引号，但值内 `"` 未转义；`analyze_cli_log.py` 的 KV 能处理 `\"`，生产者不产生转义 | 现场日志出现引号导致解析错位时；修法是统一 `log_quote()` 辅助 |
+| 22 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时 |
+| 23 | 重组器丢弃/淘汰/在途计数不可观测 | 未启动 | `FrameAssembler::timeout_dropped()/evicted()/in_flight()` 零引用，`expire()` 返回值被 `(void)` 丢弃；重组失败无法从快照看见 | 需要定位重组丢失/容量问题时接进快照 |
+| 24 | `event=cli.playback_options` 的 capacity/min_target 来源恒 default | 接受 | `prov.capacity` / `prov.min_target` 无赋值点（对应历史 flag 已删除），显式传毫秒也打印 default | 需要准确的“是否显式指定”诊断时，在 parser 里补两个赋值点 |
 | 19 | 逐族数据面通告路径未被使用 | 未启动（代码残留） | `server_runtime.cpp` 的 `resolve_family_plane` 仍保留逐族通告计算（`FamilyPlane.advertised_address`），但两个调用点都传空通告值，算出的 `advertised_address` 从未被读取；`cli_common.h` 的 `validate_family_advertise_address` 没有调用者，CLI 也没有 `--udp-advertise-*` 选项 | 清理死代码，或确有“逐族数据面地址通告”需求时按新协议/CLI 端到端设计，不要恢复旧参数 |
 
 第 18 项是 **CLI 退出码契约不一致**，不是有意的产品残余；“未启动”表示修复尚未开始。
@@ -139,6 +145,11 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 
 | 旧问题 | 关闭方式 | 当前行为 |
 |---|---|---|
+| dispatcher 重建的 generation TOCTOU（新流可能永不出声） | `generation()` 改在 `snapshot()` 之前读并保存（`4cbcb86`） | 拓扑变更不会丢；最坏一次多余重建（幸存 ctx 复用） |
+| 12 个 `--jb-*` CLI flag 与内部 `jb_*` 命名 | 内部按职责改名 + CLI 硬切 `--playback-*`；C ABI/持久化键冻结 | 旧 flag 报未知选项；C ABI 与旧 `settings.ini` 不变 |
+| 快照行短键双义（`cap`/`miss`/`cb`/`late`/`lead` 与单位混在值里） | 全名 + 单位后缀 + 固定键序（`15f2fd6`） | 键唯一、单位在键上；块名、前缀、T/D/R 形状不变 |
+| 自由文本日志 9 种风格、散文漂移 | 统一 `event=<domain>.<action> key=value`（`7219cdf`…`389d431`） | 678 个带字面量调用点全部 `event=`；旧日志仍可分析 |
+| 临时 trace 哨兵 | 删除哨兵，基线回到 964 | bit-level 门禁已完成使命；golden 语料留在 `temp/` |
 | 切换链末同步重试阻塞 ioc 最长 2s | 改为 500ms tick 驱动 `drive_pending_rollback()` | 事务期间 state=Switching；UDP/心跳不被阻塞；代价只剩恢复延迟 |
 | 跟随与错误恢复共享 10s/3 预算 | 拆成独立 `kFollowWindow/kMaxFollows` 与 `kRetryWindow/kMaxErrorRestarts` | 跟随耗尽只暂停跟随、不 Fatal；显式选择只重置 error/settle |
 | 空/非法 UDP 通告静默回退 | 改为硬失败 + best-effort Disconnect | 只有通配 sentinel 保留“复用控制面地址”的回退 |
