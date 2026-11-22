@@ -4,6 +4,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/runtime/runtime_config.h"
+#include "aqua/util/steady_time.h"
 
 #include <algorithm>
 #include <chrono>
@@ -343,8 +344,7 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
     const audio::EncodedFrame& frame) noexcept
 {
     const auto should_log_send_error = [this]() noexcept {
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto now_ns = static_cast<std::int64_t>(util::steady_now_ns());
         ++dispatch_error_log_total_;
         if (dispatch_error_log_ns_ != 0
             && now_ns - dispatch_error_log_ns_ < config::LOG_THROTTLE_INTERVAL_NS) {

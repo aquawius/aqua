@@ -1,5 +1,6 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
+#include "aqua/audio/audio_format.h"
 #include "aqua/audio/playback/playout/playout_config.h"
 
 #include "aqua/diagnostics/diagnostics_config.h"
@@ -10,6 +11,7 @@
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/net_error.h"
 #include "aqua/net/udp/udp_config.h"
+#include "aqua/util/steady_time.h"
 
 #include <algorithm>
 #include <cstring>
@@ -31,15 +33,6 @@
 namespace aqua::runtime {
 
 namespace {
-
-// 单调时钟（ns）。只用于测量"到达 → 播放"的等待时长，不参与控制律。
-[[nodiscard]] std::uint64_t steady_now_ns() noexcept
-{
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
 
 // 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → 播放窗口"路径。
 // 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
@@ -77,7 +70,7 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
     if (playout_store != nullptr && !payload.empty()) {
         // u64 直通（不再截 u16）；media_frame 只存不用（采样级播放头消费）。
         (void)playout_store->push(sequence, media_frame, timestamp, ssrc,
-            payload_type, payload, steady_now_ns());
+            payload_type, payload, util::steady_now_ns());
     }
 }
 
@@ -340,10 +333,8 @@ bool ClientRuntime::start()
         // F 换算成槽（之前读 resolved_capacity_slots_ 只会得到 0）。
         const auto packet_us = connect_result_.packet_us != 0
             ? connect_result_.packet_us
-            : static_cast<std::uint32_t>(
-                (static_cast<std::uint64_t>(connect_result_.frame_count) * 1'000'000u
-                    + connect_result_.audio_format.sample_rate / 2)
-                / connect_result_.audio_format.sample_rate);
+            : audio::duration_us_for_frames(
+                connect_result_.frame_count, connect_result_.audio_format.sample_rate);
         log_info_fmt(
             "ClientRuntime: negotiated stream requested(codec={} packet={:.3f}ms kbps={}) "
             "actual(codec={} F={} packet={:.3f}ms kbps={}) stream=0x{:08X} ssrc=0x{:08X} "
@@ -1598,7 +1589,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         return 0;
     }
     // 取帧 / 解码 / 掩盖 / 速率修正全部在 StorePlaybackStage 内（可单测）。
-    const auto result = store_stage_.pull(output, steady_now_ns());
+    const auto result = store_stage_.pull(output, util::steady_now_ns());
     psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
     psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
     psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);

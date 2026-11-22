@@ -1,5 +1,6 @@
 #include "aqua/net/control/control_server.h"
 
+#include "aqua/audio/audio_format.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include <algorithm>
@@ -278,10 +279,7 @@ namespace {
         key.sample_rate = profile.format.sample_rate;
         key.channels = profile.format.channels;
         key.packet_us = profile.format.sample_rate > 0
-            ? static_cast<std::uint32_t>(
-                (static_cast<std::uint64_t>(profile.frame_count) * 1'000'000u
-                    + profile.format.sample_rate / 2)
-                / profile.format.sample_rate)
+            ? audio::duration_us_for_frames(profile.frame_count, profile.format.sample_rate)
             : 0;
         return key;
     }

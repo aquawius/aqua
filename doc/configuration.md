@@ -104,9 +104,9 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | `HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD` | 3 | `udp_config.h`；握手期连续 3 周期无 ACK 判失败 |
 | `HEARTBEAT_INTERVAL` | 1000 ms | `udp_config.h`；association 建立后 |
 | `HEARTBEAT_ACK_MISS_THRESHOLD` | 5 | `udp_config.h`；稳态连续 5 周期无 ACK 判路径死亡 |
-| `CONTROL_IO_TIMEOUT` | 2000 ms | `control_config.h`；connect/disconnect/keepalive 同步 IO 超时 |
+| `CONTROL_IO_TIMEOUT` | 2000 ms | `control_config.h`；connect/disconnect/keepalive 同步 IO 超时，`control_client.cpp` 使用 |
 | `CONTROL_KEEPALIVE_INTERVAL` | 1000 ms | `control_config.h`；控制面探活节奏 |
-| `CONTROL_KEEPALIVE_MISS_THRESHOLD` | 5（**未被使用**） | `control_config.h`；实际判死阈值见 §10.1 |
+| `CONTROL_KEEPALIVE_MISS_THRESHOLD` | 3 | `control_config.h`；transport 级连续 IO 失败判 TransportDead，`control_client.cpp` 使用 |
 
 存活分层：TCP Keepalive 管 session/控制面存活；UDP heartbeat 管 association 建立
 与 NAT/endpoint 续命。两者独立，互不替代。
@@ -474,11 +474,10 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
 以下不是“代码 bug”，是文档/注释与当前行为不一致。**文档以行为为准**，不要为了
 迎合旧常量去改代码。
 
-1. **控制面 keepalive 判死阈值**：`control_config.h` 的
-   `CONTROL_KEEPALIVE_MISS_THRESHOLD = 5` **没有调用点**；`control_client.cpp`
-   的实际阈值是局部 `constexpr int kKeepaliveMissThreshold = 3`。因此
-   “连续 5 次失败判死”是旧口径；实际是 3 次（周期为 `interval + RPC`，最坏受
-   `CONTROL_IO_TIMEOUT` 影响）。
+1. **控制面 keepalive 判死阈值（已收编，不再冲突）**：`CONTROL_KEEPALIVE_MISS_THRESHOLD`
+   与 `CONTROL_IO_TIMEOUT` 现在由 `control_config.h` 唯一定义、`control_client.cpp`
+   直接使用（阈值 3）。此前“常量 5、局部 `constexpr int kKeepaliveMissThreshold = 3`”
+   的两份口径已消除；判死周期为 `interval + RPC`，最坏受 `CONTROL_IO_TIMEOUT` 影响。
 2. **`max_datagram_bytes` 被忽略**：`ConnectRequest.max_datagram_bytes` 能编码/
    解码，但服务端裁决不使用它；`ServerCapabilities::max_datagram_bytes` 虽然被赋成
    1400，`validate_stream_key()` 也不读它。实际单 datagram 预算恒为

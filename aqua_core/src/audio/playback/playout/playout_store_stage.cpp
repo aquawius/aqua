@@ -1,4 +1,5 @@
 #include "aqua/audio/playback/playout/playout_store_stage.h"
+#include "aqua/util/steady_time.h"
 
 #include <algorithm>
 #include <chrono>
@@ -107,11 +108,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // 之后用虚拟钟实测（>0 且限幅）。now_ns==0 退 steady（兼容不传时钟的旧调用）。
     std::uint64_t now = now_ns;
     if (now == 0) {
-        // 必须 duration_cast<nanoseconds>：MSVC steady_clock period 是 100ns，
-        // 裸 .count() 与 ns 混用会差 100×（同 ClientRuntime::steady_now_ns 口径）。
-        now = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+        // util::steady_now_ns 内部已 duration_cast<nanoseconds>：MSVC steady_clock
+        // period 是 100ns，裸 .count() 与 ns 混用会差 100×。
+        now = util::steady_now_ns();
     }
     double dt_ms = config_.packet_ms > 0.0 ? config_.packet_ms : 10.0;
     if (last_pull_ns_ != 0 && now > last_pull_ns_) {

@@ -4,6 +4,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/udp/network_frame.h"
+#include "aqua/util/steady_time.h"
 
 #include <algorithm>
 #include <chrono>
@@ -255,9 +256,7 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
         }
         return delivered;
     } catch (const std::exception& e) {
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
+        const auto now_ns = static_cast<std::int64_t>(util::steady_now_ns());
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
@@ -337,9 +336,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
 #endif
         return delivered;
     } catch (const std::exception& e) {
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
+        const auto now_ns = static_cast<std::int64_t>(util::steady_now_ns());
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);

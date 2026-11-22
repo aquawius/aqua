@@ -7,6 +7,7 @@
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/runtime/packet_geometry.h"
 #include "aqua/session/stream_profile.h"
+#include "aqua/util/steady_time.h"
 
 #include <cstdint>
 #include <limits>
@@ -1037,9 +1038,7 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 打包/编码/发送由各流切分器在 dispatcher 里按各自帧长完成。
     timeline_.push(converted, *block_ring_);
     {
-        const auto enqueue_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+        const auto enqueue_ns = util::steady_now_ns();
         if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
             dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
         }

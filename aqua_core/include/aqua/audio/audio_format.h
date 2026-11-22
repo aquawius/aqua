@@ -157,6 +157,19 @@ struct AudioFormat {
     return static_cast<std::uint32_t>(count);
 }
 
+// 帧数 → 实际打包时长（微秒，四舍五入；sample_rate == 0 → 0）。
+// 帧数是权威几何，微秒只是它对外的真值（stream_table / 控制面 / 客户端协商共用）。
+[[nodiscard]] constexpr std::uint32_t duration_us_for_frames(
+    std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+{
+    if (sample_rate == 0) {
+        return 0;
+    }
+    return static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(frame_count) * 1'000'000u + sample_rate / 2)
+        / sample_rate);
+}
+
 // ---- 编译期自测：格式合法性与时长→帧数的关键档位 ----
 static_assert(!AudioFormat { }.is_valid());
 static_assert(!AudioFormat { AudioEncoding::PCM_S16LE, 0, 48000 }.is_valid());
@@ -165,6 +178,8 @@ static_assert(AudioFormat { AudioEncoding::PCM_S16LE, 2, 48000 }.frame_bytes() =
 static_assert(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }.frame_bytes() == 8);
 static_assert(frame_count_for_duration(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 2.0) == 96);
 static_assert(frame_count_for_duration(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }, 5.0) == 240);
+static_assert(duration_us_for_frames(96, 48000) == 2000);
+static_assert(duration_us_for_frames(220, 44100) == 4989);
 static_assert(AudioFormat { AudioEncoding::PCM_U8, 1, 48000 }.silence_byte() == std::byte { 0x80 });
 static_assert(AudioFormat { AudioEncoding::PCM_S16LE, 1, 48000 }.silence_byte() == std::byte { 0x00 });
 

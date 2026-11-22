@@ -69,7 +69,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_TIMEOUT.count())))
         ("session-reap-interval-ms", "How often the server scans for sessions that have been silent longer than --session-timeout-ms. Value in milliseconds, must be greater than 0. Default 200ms. It only controls how promptly an already-dead session is reclaimed, so keep it at or below --session-timeout-ms.",
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_REAP_INTERVAL.count())))
-        ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal.",
+        ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal. The one-second diagnostics snapshot is logged at info level; 'debug' adds the effective startup configuration.",
             cxxopts::value<std::string>()->default_value(aqua::log_level_name(aqua::default_log_level())))
         ("log-file", "Tee all log output to this file as well as the console (created/truncated at startup: one file per run). The file receives exactly the same stream as the console, so verbosity is still controlled by --log-level; to keep the console quiet while capturing everything, redirect stdout (e.g. `> NUL`).",
             cxxopts::value<std::string>())
@@ -257,12 +257,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         config.ipv4 = *ipv4;
         config.ipv6 = *ipv6;
 
-        const auto parsed_log_level = aqua::string_to_log_level_enum(result["log-level"].as<std::string>());
-        if (!parsed_log_level) {
-            std::cerr << "invalid --log-level: expected trace|debug|info|warn|error|fatal\n";
+        if (!apply_log_level_option(result["log-level"].as<std::string>(), log_level)) {
             return ParseOutcome::Error;
         }
-        log_level = *parsed_log_level;
         if (result.count("log-file") != 0) {
             log_file = result["log-file"].as<std::string>();
         }

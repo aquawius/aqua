@@ -102,17 +102,16 @@ inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 //
 // 推导：keepalive 线程**先睡满 interval 再发 RPC**（control_client.cpp 的
 // start_keepalive 循环），所以真实周期 = interval + RPC 耗时，RPC 最坏挂满 socket
-// 超时；连续 miss 满 kKeepaliveMissThreshold = 3 次才判 TransportDead —— 不是 5
-// （control_config.h 的 CONTROL_KEEPALIVE_MISS_THRESHOLD = 5 没有调用点）：
+// 超时；连续 miss 满 config::CONTROL_KEEPALIVE_MISS_THRESHOLD = 3 次才判 TransportDead：
 //     最坏 (1000 + 2000) × 3 = 9000 ms 最快 1000 × 3 = 3000 ms
 // interval = config::CONTROL_KEEPALIVE_INTERVAL = 1000 ms（net/control/control_config.h），
-// RPC 上界 = control_client.cpp 的 kIoTimeoutMs = 2000 ms。
+// RPC 上界 = config::CONTROL_IO_TIMEOUT = 2000 ms（同一头文件，control_client.cpp 使用）。
 // 也就是说本值 5000 小于客户端判死所需的最坏窗口。这**不会**误杀健康客户端：
 // 服务端摘 session 的前提是"5s 内没成功处理任何 Keepalive"，此时客户端的 RPC 同样
 // 必然失败、也会独立判死，两边只是**检测时刻不同**（server 5.0~5.2s / client 3.0~9.0s），
 // 不存在"只有服务端判死"的单边误杀。真风险是检测慢，不是误杀。
-// 若要收紧检测速度：调小控制面同步请求的 socket 超时（net/control/control_client.cpp
-// 的 kIoTimeoutMs，它就是上面式子里"RPC 耗时"的上界；LAN RTT ~0.2ms，它买到的
+// 若要收紧检测速度：调小控制面同步请求的 socket 超时（config::CONTROL_IO_TIMEOUT，
+// 它就是上面式子里"RPC 耗时"的上界；LAN RTT ~0.2ms，它买到的
 // 主要是检测延迟而不是容错余量），或让控制面在心跳失败时主动拆除连接。
 inline constexpr std::chrono::milliseconds SESSION_TIMEOUT { 5000 };
 // reaper 扫描周期。它直接叠加在上面的判定门限之上（最坏多等这么久才真正删除），

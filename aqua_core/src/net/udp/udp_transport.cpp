@@ -20,6 +20,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
+#include "aqua/util/steady_time.h"
 
 #include <asio/steady_timer.hpp>
 
@@ -508,9 +509,7 @@ void UdpTransport::send_to_shared(
         if (dropped) {
             // 节流日志在一切锁外（注册表锁早已释放）：落盘/控制台阻塞不得
             // 拖住 pacing 线程或 strand。
-            const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                                    .count();
+            const auto now_ns = static_cast<std::int64_t>(util::steady_now_ns());
             const auto last = state->tx_drop_log_ns.load(std::memory_order_relaxed);
             if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                 state->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
@@ -679,9 +678,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                                     if (ec != asio::error::operation_aborted
                                         && !state->stopped.load(std::memory_order_acquire)) {
                                         const auto now_ns
-                                            = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                std::chrono::steady_clock::now().time_since_epoch())
-                                                  .count();
+                                            = static_cast<std::int64_t>(util::steady_now_ns());
                                         auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
                                         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                                             state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);

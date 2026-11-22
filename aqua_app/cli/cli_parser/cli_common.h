@@ -87,6 +87,19 @@ enum class ParseOutcome {
     return 1;
 }
 
+// --log-level 的公共解析（client / server 共用）：成功时写入 log_level；
+// 失败时打印同一条错误信息并返回 false，调用方只需返回 ParseOutcome::Error。
+[[nodiscard]] inline bool apply_log_level_option(std::string_view name, LogLevel& log_level)
+{
+    const auto parsed = string_to_log_level_enum(name);
+    if (!parsed) {
+        std::cerr << "invalid --log-level: expected trace|debug|info|warn|error|fatal\n";
+        return false;
+    }
+    log_level = *parsed;
+    return true;
+}
+
 // encoding 字符串 → AudioEncoding；无法识别返回 nullopt。
 inline std::optional<audio::AudioEncoding> parse_encoding(std::string_view name)
 {

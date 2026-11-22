@@ -216,12 +216,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --client-name: " << *identity_error << "\n";
             return ParseOutcome::Error;
         }
-        const auto parsed_log_level = aqua::string_to_log_level_enum(result["log-level"].as<std::string>());
-        if (!parsed_log_level) {
-            std::cerr << "invalid --log-level: expected trace|debug|info|warn|error|fatal\n";
+        if (!apply_log_level_option(result["log-level"].as<std::string>(), log_level)) {
             return ParseOutcome::Error;
         }
-        log_level = *parsed_log_level;
         if (result.count("log-file") != 0) {
             log_file = result["log-file"].as<std::string>();
         }

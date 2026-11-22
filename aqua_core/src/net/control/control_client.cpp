@@ -1,6 +1,7 @@
 #include "aqua/net/control/control_client.h"
 
 #include "aqua/logger/logger.h"
+#include "aqua/net/control/control_config.h"
 #include "aqua/net/control/control_protocol.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/session/stream_profile.h"
@@ -12,10 +13,6 @@
 namespace aqua::net {
 
 namespace {
-
-    constexpr std::uint32_t kIoTimeoutMs = 2000;
-    // 连续失败多少次才判 TransportDead（容忍单次抖动）。
-    constexpr int kKeepaliveMissThreshold = 3;
 
     void set_io_timeouts(asio::ip::tcp::socket& socket, std::uint32_t ms) noexcept
     {
@@ -69,7 +66,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
         return std::unexpected(ControlClientError::ConnectFailed);
     }
     // 同步 IO 的超时依赖 socket 选项（asio 的同步调用没有 deadline 参数）。
-    set_io_timeouts(*socket_, kIoTimeoutMs);
+    set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
     server_ip_ = ip;
     server_port_ = port;
     log_debug_fmt("control client: connected to {}:{}", ip, port);
@@ -237,7 +234,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
     keepalive_thread_ = std::jthread(
         [this, session_id, interval, on_failure = std::move(on_failure)](
             std::stop_token stop) mutable {
-            int misses = 0;
+            std::uint32_t misses = 0;
             while (!stop.stop_requested()) {
                 // 可中断等待：stop 最多延迟一个 50ms 切片被观察到。
                 const auto deadline = std::chrono::steady_clock::now() + interval;
@@ -251,7 +248,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                 request_msg.session_id = session_id;
                 const auto reply = request(encode_message(request_msg));
                 if (!reply) {
-                    if (++misses >= kKeepaliveMissThreshold) {
+                    if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
                         log_warn_fmt("control client: keepalive transport dead after {} misses",
                             misses);
                         on_failure(KeepaliveStatus::TransportDead);

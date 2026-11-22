@@ -1,5 +1,6 @@
 #include "aqua/net/control/stream_table.h"
 
+#include "aqua/audio/audio_format.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/session/stream_profile.h"
 
@@ -12,7 +13,7 @@ namespace {
     // 打包时长（微秒）→ 帧数。与 audio::frame_count_for_duration 同一算式（向下取整），
     // 两者必须一致：服务端自己的会话几何由打包时长派生（floor），客户端请求同一个
     // "5 ms" 时若这里四舍五入（44.1 kHz → 221 而不是 220），协商会把它判成另一种
-    // 几何并拒绝。取整方向是"不超过请求时长"，实际时长由 actual_duration_us 回传。
+    // 几何并拒绝。取整方向是"不超过请求时长"，实际时长由 audio::duration_us_for_frames 回传。
     [[nodiscard]] constexpr std::uint32_t frames_for_duration_us(
         std::uint32_t sample_rate, std::uint32_t packet_us) noexcept
     {
@@ -21,18 +22,6 @@ namespace {
         }
         return static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(sample_rate) * packet_us / 1'000'000u);
-    }
-
-    // 帧数 → 实际打包时长（微秒，四舍五入）。这是对外的真值：帧数才是权威几何。
-    [[nodiscard]] constexpr std::uint32_t actual_duration_us(
-        std::uint32_t sample_rate, std::uint32_t frame_count) noexcept
-    {
-        if (sample_rate == 0) {
-            return 0;
-        }
-        return static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(frame_count) * 1'000'000u + sample_rate / 2)
-            / sample_rate);
     }
 
     [[nodiscard]] bool is_opus_frame_duration(std::uint32_t packet_us) noexcept
@@ -156,7 +145,7 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
             caps.max_frame_bytes);
         return out;
     }
-    out.actual_packet_us = actual_duration_us(key.sample_rate, out.frame_count);
+    out.actual_packet_us = audio::duration_us_for_frames(out.frame_count, key.sample_rate);
     return out;
 }
 

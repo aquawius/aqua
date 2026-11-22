@@ -20,7 +20,7 @@ inline constexpr std::uint16_t DEFAULT_TCP_PORT = 50051;
 // CONTROL_MAX_CLIENT_NAME_BYTES）。
 inline constexpr char DEFAULT_CLIENT_NAME[] = "aqua-client";
 
-// 同步请求的 IO 超时（connect / disconnect / keepalive 共用）。
+// 同步请求的 IO 超时（connect / disconnect / keepalive 共用），control_client.cpp 使用。
 // 对端 TCP 已连但不再回复时，防止客户端无限阻塞。
 inline constexpr std::chrono::milliseconds CONTROL_IO_TIMEOUT { 2000 };
 
@@ -30,10 +30,12 @@ inline constexpr std::size_t CONTROL_MAX_CLIENT_NAME_BYTES { 128 };
 // session 超时（SESSION_TIMEOUT = 5s）是间隔的 5 倍，单个 ping 抖动不误杀。
 inline constexpr std::chrono::milliseconds CONTROL_KEEPALIVE_INTERVAL { 1000 };
 
-// 传输失败容忍：连续 N 次 IO 失败才判 TransportDead（与 UDP 稳态
-// HEARTBEAT_ACK_MISS_THRESHOLD = 5、SESSION_TIMEOUT = 5s 对齐）。SessionGone
-// （server 明确说会话不在）仍立即上报——那是确定性结论，不是抖动。
-inline constexpr std::uint32_t CONTROL_KEEPALIVE_MISS_THRESHOLD = 5;
+// transport 级失败容忍：连续 N 次 IO 失败才判 TransportDead（control_client.cpp
+// 的 keepalive 循环使用），单次抖动不杀连接。这是 **transport 层**的阈值，与 UDP
+// 稳态 HEARTBEAT_ACK_MISS_THRESHOLD = 5（数据路径层）、SESSION_TIMEOUT = 5s
+// （session 层）判定的是不同对象；三处数值接近纯属历史巧合，不是需要同步的参数。
+// SessionGone（server 明确说会话不在）仍立即上报——那是确定性结论，不是抖动。
+inline constexpr std::uint32_t CONTROL_KEEPALIVE_MISS_THRESHOLD = 3;
 
 } // namespace aqua::config
 
