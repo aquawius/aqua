@@ -389,7 +389,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
 | `--playback-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
 | `--playback-startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
-| `--playback-stall-peak-cap` | -1 | >0 = 槽覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms |
+| `--playback-stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
 | `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
 | `--playback-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
 | `--playback-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
@@ -418,7 +418,7 @@ error/settle 两套窗口，不动跟随额度。
   `config.playout_rate_control = !no_rate_control && rate_control`。因此
   `--playback-no-rate-control` 为真时**覆盖** `--playback-rate-control=true`；
   `--playback-no-rate-control=false` 不构成关闭。
-- `--playback-stall-peak-cap` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
+- `--playback-stall-peak-cap-ms` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
 - `--playback-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
 - `--playback-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
 - `--playback-startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
@@ -450,10 +450,15 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = 固定 target |
 | `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
-| `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖 |
+| `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
 | `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |
 | `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；**不能经 C API 关检测** |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
+
+`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI/GUI 冻结口径）：core 仅在
+`playout_stall_peak_cap_ms < 0` 时回退到它——`>0` = `slots × packet_ms`、`0` = 关闭、
+`<0` = 策略默认 44ms。CLI 只写毫秒字段，因此同一 `12` 在 2ms/5ms ptime 下都是 12ms，
+不会再被换算成 24ms/60ms。
 
 C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也不暴露
 `--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子。

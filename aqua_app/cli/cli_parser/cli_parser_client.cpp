@@ -67,7 +67,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS)))
         ("playback-startup-target-ms", "Starting target for the adaptive playout window, in MILLISECONDS (default 11ms). The starting target is max(this, geometric floor + 1); the geometric floor (one playback pull + one 10ms capture block) always wins. Raise it to start with more buffer on a link that keeps underrunning. This knob only affects the STARTING target; the runtime floor is composed from the geometric and drift floors, so it is not a continuous hard lower bound.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS)))
-        ("playback-stall-peak-cap", "Upper bound for the stall-peak term of the adaptive target, in SLOTS (the cap is converted with packet_ms; default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. 44 ms is the physical value of the old 12-slot @3.65 ms cap and spans the third observed stall band (50 ms+ incidents). >0 = override in slots; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default.",
+        ("playback-stall-peak-cap-ms", "Upper bound for the stall-peak term of the adaptive target, in MILLISECONDS (default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. The cap is independent of packet duration: 12 means 12 ms at both PCM 2 ms and Opus 5 ms. >0 = override in milliseconds; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default (44 ms).",
             cxxopts::value<double>()->default_value("-1"))
         ("playback-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)))
@@ -174,10 +174,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --playback-startup-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
-        // stall-peak-cap / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
+        // stall-peak-cap-ms / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
         // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
         // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
-        config.playout_stall_peak_cap_slots = result["playback-stall-peak-cap"].as<double>();
+        config.playout_stall_peak_cap_ms = result["playback-stall-peak-cap-ms"].as<double>();
         config.estimator_stall_peak_decay_ms_per_sec = result["playback-stall-decay"].as<double>();
         config.estimator_stall_threshold_packets = result["playback-stall-threshold"].as<double>();
         // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
@@ -186,7 +186,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             auto& prov = config.playout_option_provenance;
             prov.capacity = result.count("playback-capacity-ms") != 0;
             prov.startup_target = result.count("playback-startup-target-ms") != 0;
-            prov.stall_peak_cap = result.count("playback-stall-peak-cap") != 0;
+            prov.stall_peak_cap = result.count("playback-stall-peak-cap-ms") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
             prov.stall_threshold = result.count("playback-stall-threshold") != 0;
             prov.splice = result.count("playback-no-splice") != 0;

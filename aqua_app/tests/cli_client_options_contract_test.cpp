@@ -105,7 +105,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 110.0);
     EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 11.0);
-    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0) << "-1 = 策略默认 44ms";
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
     EXPECT_TRUE(cfg.playout_adaptive_target);
@@ -145,14 +145,14 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
 TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
 {
     const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
-        "--playback-stall-peak-cap", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
+        "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
         "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 88.0);
     EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 22.0);
-    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, 0.0) << "0 = 关闭 stall 项";
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
     EXPECT_FALSE(cfg.playout_adaptive_target);
@@ -169,21 +169,54 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_TRUE(prov.splice);
 }
 
-TEST(CliClientOptionsContractTest, StallCapKeepsTheSlotOverrideAndTheDefaultMarker)
+TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsStillResolved)
 {
-    const auto negative = run_with_defaults({ "--playback-stall-peak-cap", "-5" });
-    ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
-    EXPECT_DOUBLE_EQ(negative.config.playout_stall_peak_cap_slots, -5.0);
+    // CLI 只写毫秒字段：默认 -1（策略默认 44ms）、0 = 关闭、正值 = 原样毫秒。
+    const auto defaults = run_with_defaults();
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
+    EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
+    EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_slots, -1.0) << "CLI 不再写槽口径";
 
-    const auto slots = run_with_defaults({ "--playback-stall-peak-cap", "12" });
-    ASSERT_EQ(slots.outcome, aqua::cli::ParseOutcome::Run) << slots.stderr_text;
-    EXPECT_DOUBLE_EQ(slots.config.playout_stall_peak_cap_slots, 12.0);
+    const auto zero = run_with_defaults({ "--playback-stall-peak-cap-ms", "0" });
+    ASSERT_EQ(zero.outcome, aqua::cli::ParseOutcome::Run) << zero.stderr_text;
+    EXPECT_DOUBLE_EQ(zero.config.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
+    EXPECT_TRUE(zero.config.playout_option_provenance.stall_peak_cap);
+
+    const auto negative = run_with_defaults({ "--playback-stall-peak-cap-ms", "-5" });
+    ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
+    EXPECT_DOUBLE_EQ(negative.config.playout_stall_peak_cap_ms, -5.0);
+
+    const auto twelve = run_with_defaults({ "--playback-stall-peak-cap-ms", "12" });
+    ASSERT_EQ(twelve.outcome, aqua::cli::ParseOutcome::Run) << twelve.stderr_text;
+    EXPECT_DOUBLE_EQ(twelve.config.playout_stall_peak_cap_ms, 12.0);
+
+    // 回归：毫秒口径不得再乘 packet_ms。12ms 在 2ms/5ms ptime 下都必须是 12ms
+    // （旧槽口径会得到 24ms / 60ms）。
+    auto resolved = twelve.config;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 2.0), 12.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 5.0), 12.0);
+
+    // 毫秒字段优先于旧槽字段（C ABI/GUI 的槽口径只在新字段 <0 时生效）。
+    resolved.playout_stall_peak_cap_slots = 12.0;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 2.0), 12.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 5.0), 12.0);
+
+    // 新字段 <0 时保留旧槽口径：>0 => slots × packet_ms；0 => 关闭；<0 => 策略默认 44ms。
+    auto legacy = run_with_defaults().config;
+    legacy.playout_stall_peak_cap_slots = 12.0;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 24.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 5.0), 60.0);
+    legacy.playout_stall_peak_cap_slots = 0.0;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 0.0);
+    legacy.playout_stall_peak_cap_slots = -5.0;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 44.0);
 }
 
-TEST(CliClientOptionsContractTest, RetiredJbKnobsAreRejectedAsUnknownOptions)
+TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions)
 {
-    // 旧 --jb-* 词族连同已退休的 --jb-underrun-penalty 必须彻底消失，而不是被
-    // 静默忽略——否则用户会以为它在生效。未知选项在解析期就抛，布尔 flag 不必补值。
+    // 旧 --jb-* 词族与这次硬切的槽口径 --playback-stall-peak-cap 必须彻底消失，
+    // 而不是被静默忽略——否则用户会以为它在生效。未知选项在解析期就抛，
+    // 布尔 flag 不必补值。
     const std::vector<std::string> retired {
         "--jb-capacity-ms",
         "--jb-min-target-ms",
@@ -198,6 +231,7 @@ TEST(CliClientOptionsContractTest, RetiredJbKnobsAreRejectedAsUnknownOptions)
         "--jb-trace",
         "--jb-test-force-target-slots",
         "--jb-underrun-penalty",
+        "--playback-stall-peak-cap",
     };
     for (const auto& flag : retired) {
         SCOPED_TRACE(flag);

@@ -267,9 +267,10 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
     if (config->jb_min_target_slots != 0) {
         cfg.playout_startup_target_slots = config->jb_min_target_slots;
     }
-    // 现场调优旋钮（--playback-stall-peak-cap / --playback-stall-decay / --playback-stall-threshold
-    // 的 C API 镜像）：zero-init 惯例同上——0 / 负值 / 非有限 = core 默认值，
-    // Kotlin 侧不填即保持既有行为。0 的极值语义（关闭对应机制）只在 CLI 暴露。
+    // 现场调优旋钮（--playback-stall-peak-cap-ms / --playback-stall-decay /
+    // --playback-stall-threshold 的 C API 镜像；stall 上限按槽传入）：zero-init
+    // 惯例同上——0 / 负值 / 非有限 = core 默认值，Kotlin 侧不填即保持既有行为。
+    // 0 的极值语义（关闭对应机制）只在 CLI 暴露。
     if (config->jb_stall_peak_cap_slots > 0.0 && std::isfinite(config->jb_stall_peak_cap_slots)) {
         cfg.playout_stall_peak_cap_slots = config->jb_stall_peak_cap_slots;
     }

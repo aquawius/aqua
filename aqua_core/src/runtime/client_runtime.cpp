@@ -193,6 +193,23 @@ std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& c
     return std::nullopt;
 }
 
+// 见 client_runtime_config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
+// C ABI/GUI 的兼容路径保留。策略默认值从 PlayoutPolicyConfig 自身取（44ms），
+// 不在 runtime 再写一份字面量。
+double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept
+{
+    if (config.playout_stall_peak_cap_ms >= 0.0) {
+        return config.playout_stall_peak_cap_ms;
+    }
+    if (config.playout_stall_peak_cap_slots > 0.0) {
+        return config.playout_stall_peak_cap_slots * packet_ms;
+    }
+    if (config.playout_stall_peak_cap_slots == 0.0) {
+        return 0.0;
+    }
+    return audio::PlayoutPolicyConfig { }.stall_cap_ms;
+}
+
 bool ClientRuntime::start()
 {
     std::lock_guard lock(lifecycle_mutex_);
@@ -748,16 +765,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
     //   --playback-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
     //   --playback-no-splice ：关掉接缝淡化（身份路径 A/B）
-    //   --playback-stall-peak-cap：>0 = 槽覆盖 → ms；0 = 关闭 stall 项；<0 = 策略默认 44ms
+    //   --playback-stall-peak-cap-ms：毫秒口径，>=0（含 0 = 关闭）直接生效；
+    //   <0 时回退旧的槽口径（C ABI/GUI），保持旧前端行为不变
     if (!config_.playout_pcm_concealment) {
         policy.pcm_fill_ms = 0.0;
     }
     policy.splice = config_.playout_splice_enabled;
-    if (config_.playout_stall_peak_cap_slots > 0.0) {
-        policy.stall_cap_ms = config_.playout_stall_peak_cap_slots * packet_ms;
-    } else if (config_.playout_stall_peak_cap_slots == 0.0) {
-        policy.stall_cap_ms = 0.0;
-    }
+    policy.stall_cap_ms = resolve_playout_stall_cap_ms(config_, packet_ms);
     {
         auto store_player = audio::PlayoutController::create(playout_capacity_slots_,
             frame_count_, format.frame_bytes(), format.silence_byte(), policy,

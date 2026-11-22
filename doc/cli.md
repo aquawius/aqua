@@ -270,7 +270,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
 | `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
 | `--playback-startup-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，毫秒→槽向上取整（不低于指定值）；运行期地板由几何/漂移地板合成。 |
-| `--playback-stall-peak-cap <slots>` | stall 峰值项上限（槽口径）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认。仅自适应 target 开时生效。 |
+| `--playback-stall-peak-cap-ms <ms>` | stall 峰值项上限（**毫秒口径**）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认 44ms。与 ptime 解耦（12 在 2ms/5ms 包时长下都是 12ms）。仅自适应 target 开时生效。 |
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
 | `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
 | `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |

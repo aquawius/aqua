@@ -123,7 +123,7 @@ struct PlayoutPolicyConfig {
     // stall 项的上限（毫秒）。理由：stall_peak 是"恢复风险已经发生"的信号，
     // 不是稳态延迟要求——孤立的一次大停顿不该买下十几槽的长期延迟。
     // 44 ms = 旧 JB 的 12 槽 @3.65 ms 的物理值；按毫秒表达后与 ptime 解耦，
-    // 也是 --playback-stall-peak-cap 未显式指定时的默认（<0 = 用本值）。
+    // 也是 --playback-stall-peak-cap-ms 未显式指定时的默认（<0 = 用本值）。
     double stall_cap_ms = 44.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。

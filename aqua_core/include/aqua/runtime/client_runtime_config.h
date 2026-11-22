@@ -49,10 +49,15 @@ struct ClientRuntimeConfig {
     // 速率环参数当前没有前端写入（CLI/GUI/C API 均未暴露），保留为后续对齐入口。
     audio::RateActuatorConfig playout_rate_actuator { };
     std::uint32_t playout_startup_target_slots = 0;
-    // stall 峰值项的上限 = `--playback-stall-peak-cap`。stall 是"已经发生的恢复风险
-    // 信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target 推多高。
-    // 单位是**槽**（C API/GUI 的口径）；>0 = 槽覆盖（× 包时长换算成 ms），
-    // **0 = 关闭 stall 峰值项**，<0 = 用策略默认 44ms（= 旧 12 槽 @3.65ms 的物理值）。
+    // stall 峰值项的上限（毫秒）= `--playback-stall-peak-cap-ms`。stall 是"已经发生的
+    // 恢复风险信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target
+    // 推多高。毫秒口径与 ptime 解耦：12 在 2ms/5ms 包时长下都是 12ms。
+    // >= 0 = 直接采用（**0 = 关闭 stall 峰值项**）；<0 = 用策略默认 44ms。
+    double playout_stall_peak_cap_ms = -1.0;
+    // 旧槽口径（C ABI `jb_stall_peak_cap_slots` / GUI 预设）——CLI 不再写入。
+    // 仅当 `playout_stall_peak_cap_ms < 0` 时回退到这里：>0 = 槽覆盖（× packet_ms
+    // 换算成 ms），0 = 关闭 stall 峰值项，<0 = 策略默认 44ms
+    // （= 旧 12 槽 @3.65ms 的物理值）。C ABI/GUI 行为因此不变。
     double playout_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--playback-stall-decay`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
@@ -137,6 +142,11 @@ struct ClientRuntimeConfig {
 // 拿到的只是一个无信息量的"控制面连接失败"。同 validate_client_endpoint 的理由
 // （校验归 Core，CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
+
+// 解析播放策略的 stall 峰值项上限（毫秒），单一来源：`playout_stall_peak_cap_ms`
+// >= 0（含 0 = 关闭）时直接采用；< 0 时回退旧槽口径 `playout_stall_peak_cap_slots`
+// （只由 C ABI / GUI 写入），按会话 packet_ms 换算，保持旧前端行为不变。
+[[nodiscard]] double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept;
 
 } // namespace aqua::runtime
 
