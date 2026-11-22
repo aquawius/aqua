@@ -324,7 +324,7 @@ u64 生产路径不同：
 | 诊断快照间隔 | 1000 ms | `aqua_core/include/aqua/diagnostics/diagnostics_config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
 | 热路径日志节流 | 1 s | 同上 `LOG_THROTTLE_INTERVAL_NS` |
 | control poll | 500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL` |
-| 设备事件合并窗口 | 1000 ms | `runtime/client_runtime.h` `DeviceEventMergeWindow` |
+| 设备事件合并窗口 | 1000 ms | `runtime/gating/device_event_window.h` `DeviceEventMergeWindow` |
 | push 拒绝汇总节流 | 1000 ms | `buffer_config.h` `JB_CONTROL_LOG_REJECT_INTERVAL_MS` |
 
 ## 6. 设备切换预算
