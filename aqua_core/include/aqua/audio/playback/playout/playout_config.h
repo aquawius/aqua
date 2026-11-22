@@ -183,7 +183,7 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
 // 固定 target 模式（--playback-fixed-target）下的起步槽数；自适应模式由
-// ClientRuntime 按几何地板 + 1 与 min-target 注入 initial_target_ms。
+// ClientRuntime 按几何地板 + 1 与 startup-target 注入 initial_target_ms。
 inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 
 // target 评估周期（ns）：target 是秒级慢变设定值，每 5s 才评估一次；上涨/下降
@@ -207,13 +207,13 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 // 110ms / 11ms 分别来自 master 的 30 槽 / 3 槽 @3.65ms；按毫秒表达后与 ptime
 // 解耦：2ms 槽得到 55/6 槽，5ms 槽得到 22/3 槽。
 inline constexpr double PLAYOUT_DEFAULT_CAPACITY_MS = 110.0;
-inline constexpr double PLAYOUT_DEFAULT_MIN_TARGET_MS = 11.0;
+// 起步 target 的抬升项默认值（只影响开播那一刻，不是运行期硬下限）。
+inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
 //
 // 取整方向：四舍五入让 110ms 在常见 ptime 上回到整数槽（110/2=55、110/5=22），
-// 向上取整会平白多一槽；"至少 N ms"的语义由几何地板 +1 与 min-target 负责，
-// 不需要在这里再向上取整。
+// 向上取整会平白多一槽。用于**容量**这类"值本身是目标"的换算。
 [[nodiscard]] constexpr std::uint32_t slots_for_ms(
     double ms, std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
 {
@@ -231,6 +231,30 @@ inline constexpr double PLAYOUT_DEFAULT_MIN_TARGET_MS = 11.0;
     // 四舍五入：默认毫秒值是按"30 槽 / 3 槽"反推的，向上取整会变成 31/4。
     const auto rounded = static_cast<std::uint32_t>(slots + 0.5);
     return rounded != 0 ? rounded : 1u;
+}
+
+// 毫秒 → 槽（向上取整，至少 1）。用于**下界**语义（如起步 target "不低于 N ms"）：
+// 四舍五入可能落到请求值以下（11ms @5ms 槽 → 2 槽 = 10ms），向上取整才守得住
+// "至少 N ms"。采样率未知时与 slots_for_ms 一样返回 0。
+[[nodiscard]] constexpr std::uint32_t slots_for_ms_ceil(
+    double ms, std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
+{
+    if (ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
+        return 0;
+    }
+    const double slot_ms = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(sample_rate);
+    if (slot_ms <= 0.0) {
+        return 0;
+    }
+    const double slots = ms / slot_ms;
+    if (slots >= 0xFFFFFFFFu) {
+        return 0xFFFFFFFFu;
+    }
+    auto whole = static_cast<std::uint32_t>(slots);
+    if (static_cast<double>(whole) < slots) {
+        ++whole; // 有小数就进一；不做 +0.5 的四舍五入
+    }
+    return whole != 0 ? whole : 1u;
 }
 } // namespace aqua::config
 

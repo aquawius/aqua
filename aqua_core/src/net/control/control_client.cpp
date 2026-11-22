@@ -49,7 +49,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     std::error_code ec;
     const auto address = asio::ip::make_address(ip, ec);
     if (ec) {
-        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", ip, ec.message());
+        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", aqua::log_quote(ip), aqua::log_quote(ec.message()));
         return std::unexpected(ControlClientError::InvalidAddress);
     }
     if (port == 0) {
@@ -61,7 +61,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     socket_.emplace(ioc_);
     socket_->connect(asio::ip::tcp::endpoint(address, port), ec);
     if (ec) {
-        log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", ip, port, ec.message());
+        log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip), port, aqua::log_quote(ec.message()));
         socket_.reset();
         return std::unexpected(ControlClientError::ConnectFailed);
     }
@@ -69,7 +69,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
     server_ip_ = ip;
     server_port_ = port;
-    log_debug_fmt("event=control.connected peer=\"{}:{}\"", ip, port);
+    log_debug_fmt("event=control.connected peer=\"{}:{}\"", aqua::log_quote(ip), port);
     return { };
 }
 
@@ -151,10 +151,10 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
         }
         if (offered.empty()) {
             log_error_fmt("event=control.connect_rejected status={} detail=\"{}\"",
-                status_code_name(ack.status), context);
+                status_code_name(ack.status), aqua::log_quote(context));
         } else {
             log_error_fmt("event=control.connect_rejected status={} detail=\"{}\" server_can=\"{}\"",
-                status_code_name(ack.status), context, offered);
+                status_code_name(ack.status), aqua::log_quote(context), aqua::log_quote(offered));
         }
         return std::unexpected(ControlClientError::Rejected);
     }
@@ -197,7 +197,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
         return std::unexpected(ControlClientError::MalformedReply);
     }
     log_debug_fmt("event=control.session_ready session=0x{:08X} codec={} data_plane=\"{}:{}\" family={}",
-        result.session_id, audio::media_codec_kind_name(result.codec), result.udp_address,
+        result.session_id, audio::media_codec_kind_name(result.codec), aqua::log_quote(result.udp_address),
         result.udp_port, result.udp_family == net::IpFamily::V6 ? "v6" : "v4");
     return result;
 }

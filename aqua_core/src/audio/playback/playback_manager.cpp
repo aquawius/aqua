@@ -211,7 +211,7 @@ std::expected<void, AudioError> PlaybackManager::start(
     log_info_fmt("event=playback.manager_started route={} on_loss={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction),
-        active_device_ ? active_device_->value() : std::string("unknown"),
+        aqua::log_quote(active_device_ ? active_device_->value() : std::string("unknown")),
         info.channels, info.sample_rate,
         static_cast<int>(active_config_.format.encoding));
     return result;
@@ -241,7 +241,7 @@ std::expected<void, AudioError> PlaybackManager::restart() noexcept
     const auto requested = active_config_.route.endpoint_request();
     log_debug_fmt("event=playback.restart route={} device=\"{}\"",
         audio_route_authority_name(active_config_.route.authority),
-        requested ? requested->value() : std::string("system_default"));
+        aqua::log_quote(requested ? requested->value() : std::string("system_default")));
 
     state_.store(PlaybackState::Switching, std::memory_order_release);
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
@@ -309,8 +309,8 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
     // previous_active_device 的实时回读兜底层即失效，只能依赖 stop 前的缓存）。
     const auto previous = previous_active_device();
     log_info_fmt("event=playback.switch_begin target=\"{}\" previous=\"{}\" route={}",
-        target ? target->value() : std::string("system_default"),
-        previous ? previous->value() : std::string("unknown"),
+        aqua::log_quote(target ? target->value() : std::string("system_default")),
+        aqua::log_quote(previous ? previous->value() : std::string("unknown")),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
 
     // break-before-make：stop() 同步 join 旧回调线程。
@@ -360,7 +360,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
             state_.store(PlaybackState::Running, std::memory_order_release);
             log_info_fmt("event=playback.switch_completed outcome={} device=\"{}\" candidates={} duration_ms={}",
                 switch_outcome_name(outcome),
-                candidates[i] ? candidates[i]->value() : std::string("system_default"),
+                aqua::log_quote(candidates[i] ? candidates[i]->value() : std::string("system_default")),
                 candidates.size(), switch_result.duration_ms);
             return switch_result;
         }
@@ -368,7 +368,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
         // 该候选失败：撤销认领，避免它的迟到事件被误当成当前流。
         active_generation_.store(kNoStreamGeneration, std::memory_order_release);
         log_warn_fmt("event=playback.switch_candidate_failed device=\"{}\" err={}",
-            candidates[i] ? candidates[i]->value() : std::string("system_default"),
+            aqua::log_quote(candidates[i] ? candidates[i]->value() : std::string("system_default")),
             audio_error_name(last_error));
     }
 
@@ -388,7 +388,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
         // 恢复——重试的驱动权唯一归属 tick，不会双重尝试。入口打一行 info，
         // 否则日志上表现为"switch begin 之后长时间沉默然后突然 RolledBack/Fatal"。
         log_info_fmt("event=playback.switch_retry_scheduled device=\"{}\" err={} max_attempts={} backoff_ms={}",
-            previous->value(), audio_error_name(last_error),
+            aqua::log_quote(previous->value()), audio_error_name(last_error),
             kSwitchRetryAttempts, kSwitchRetryBackoffMs);
         pending_rollback_ = PendingRollbackRetry {
             .active = true,
@@ -459,7 +459,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::set_playback_device(
     // 用户显式选择是切换事务的**入口**，必须自成一行的 info：紧随其后的
     // "switch begin" 里的 route= 已是新归属，看不出这次是谁发起、归属怎么变的。
     log_info_fmt("event=playback.user_device_selection target=\"{}\" owner_from={} owner_to={}",
-        user_pinned ? target->value() : std::string("system_default"),
+        aqua::log_quote(user_pinned ? target->value() : std::string("system_default")),
         route_intent_owner_label(previous_owner),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
 
@@ -500,7 +500,7 @@ bool PlaybackManager::consume_follow_budget(
             log_warn_fmt("event=playback.follow_suppressed max_follows={} window_s={} device=\"{}\"",
                 kMaxFollows,
                 std::chrono::duration_cast<std::chrono::seconds>(kFollowWindow).count(),
-                active_device_ ? active_device_->value() : std::string("unknown"));
+                aqua::log_quote(active_device_ ? active_device_->value() : std::string("unknown")));
         }
         return false;
     }
@@ -657,7 +657,7 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
     if (!settling) {
         log_info_fmt("event=playback.error_restart route={} on_loss={} derived_target=\"{}\" retry={} max_retries={}",
             policy.label(), route_loss_action_name(policy.on_loss),
-            target ? target->value() : std::string("system_default"),
+            aqua::log_quote(target ? target->value() : std::string("system_default")),
             error_restarts_in_window_, kMaxErrorRestarts);
     }
 
@@ -700,7 +700,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
         // 序号再递增，诊断/UI 能区分"挂起"与"落定"两个时刻。
         switch_seq_.fetch_add(1, std::memory_order_acq_rel);
         log_info_fmt("event=playback.switch_retry_recovered device=\"{}\" attempt={} max_attempts={} duration_ms={}",
-            previous.value(), attempt, kSwitchRetryAttempts, switch_result.duration_ms);
+            aqua::log_quote(previous.value()), attempt, kSwitchRetryAttempts, switch_result.duration_ms);
         pending_rollback_ = { };
         return true;
     }
@@ -709,7 +709,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     pending_rollback_.last_error = last_error;
     log_warn_fmt("event=playback.switch_retry_failed attempt={} device=\"{}\" err={}",
-        attempt, previous.value(), audio_error_name(last_error));
+        attempt, aqua::log_quote(previous.value()), audio_error_name(last_error));
     if (is_transient_switch_error(last_error) && attempt < kSwitchRetryAttempts) {
         // 仍瞬时且未超限：排下一次。backoff 随 attempt 线性增长，实际间隔
         // 由 tick 周期（500ms）兜底取大——见文件顶部计时口径说明。
@@ -763,8 +763,8 @@ bool PlaybackManager::tick() noexcept
             // 唯一的证据（不会有后续 info 切换行）。
             if (!change->added.empty() || !change->removed.empty()) {
                 log_debug_fmt("event=playback.device_poll added=\"{}\" removed=\"{}\"",
-                    format_device_ids(change->added),
-                    format_device_ids(change->removed));
+                    aqua::log_quote(format_device_ids(change->added)),
+                    aqua::log_quote(format_device_ids(change->removed)));
             }
             if (on_devices_changed(change->present)) {
                 return true;
@@ -793,7 +793,7 @@ bool PlaybackManager::tick() noexcept
         return false; // 默认设备未变化
     }
     log_info_fmt("event=playback.default_changed from=\"{}\" to=\"{}\" action=follow",
-        active_device_->value(), current->id.value());
+        aqua::log_quote(active_device_->value()), aqua::log_quote(current->id.value()));
     // 重路由到新默认（nullopt = 跟随系统）：内部跟随走完整预算约束，
     // 不重置重试窗口（只属于用户显式选择）。
     const auto result = follow_system_default();
@@ -844,7 +844,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
         // None 根本没有意图可回。少了这个字段，读日志的人得先从 route= 标签
         // 反查归属语义才能判断后续行为。
         log_info_fmt("event=playback.active_device_gone device=\"{}\" route={} auto_return={}",
-            active->value(), route_intent_owner_label(owner),
+            aqua::log_quote(active->value()), route_intent_owner_label(owner),
             route_policy().auto_returns() ? "yes" : "no");
         (void)restart_on_error();
     } else if (owner == RouteIntentOwner::None) {
@@ -881,7 +881,7 @@ bool PlaybackManager::on_devices_changed(const std::vector<AudioDeviceId>& prese
         // Fatal，与错误驱动/跟随同规则）；失败回滚后 intent_ 仍保留，
         // 下次回归可重试。
         log_info_fmt("event=playback.pinned_device_returned device=\"{}\"",
-            intent_->value());
+            aqua::log_quote(intent_->value()));
         if (consume_restart_budget()) {
             (void)switch_to(*intent_);
         }

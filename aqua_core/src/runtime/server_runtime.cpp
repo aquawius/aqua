@@ -130,7 +130,7 @@ namespace {
         if (bind_address.empty()) {
             if (!advertised_address.empty()) {
                 log_error_fmt("event=server.config_rejected reason=family_disabled_conflict option=\"{}\" conflicting_option=\"{}\"",
-                    bind_option, advertise_option);
+                    aqua::log_quote(bind_option), aqua::log_quote(advertise_option));
                 return std::nullopt;
             }
             return plane;
@@ -141,16 +141,16 @@ namespace {
             bind_addr = ::aqua::net::parse_ip_address(bind_address);
         } catch (const std::exception& e) {
             log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
-                bind_option, bind_address, format_exception_message(e));
+                aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(format_exception_message(e)));
             return std::nullopt;
         }
         if (!net::is_native_family(bind_addr, family)) {
             log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={}",
-                bind_option, bind_address, family_name);
+                aqua::log_quote(bind_option), aqua::log_quote(bind_address), family_name);
             if (family == net::IpFamily::V4 && bind_addr.is_v6() && bind_addr.to_v6().is_v4_mapped()) {
                 // 语义上是 IPv4，但文本形态是 IPv6：原样交给套接字层会开出 AF_INET6 socket。
                 log_error_fmt("event=server.config_rejected reason=v4_mapped_ipv6 address=\"{}\"",
-                    bind_address);
+                    aqua::log_quote(bind_address));
             }
             return std::nullopt;
         }
@@ -158,7 +158,7 @@ namespace {
             && bind_address.find('%') == std::string::npos) {
             // scope id 是逐主机本地的接口索引；缺了它内核无法判断该走哪块网卡。
             log_error_fmt("event=server.config_rejected reason=link_local_zone_missing option=\"{}\" address=\"{}\" zone_id_required_for=\"{}\"",
-                bind_option, bind_address, bind_address);
+                aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(bind_address));
             return std::nullopt;
         }
 
@@ -185,7 +185,7 @@ namespace {
             if (const auto pct = bind_address.find('%'); pct != std::string::npos) {
                 plane.advertised_address = bind_address.substr(0, pct);
                 log_info_fmt("event=server.config_adjusted reason=zone_stripped option=\"{}\" bind_address=\"{}\" advertised_address=\"{}\"",
-                    bind_option, bind_address, plane.advertised_address);
+                    aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(plane.advertised_address));
             } else {
                 plane.advertised_address = bind_address;
             }
@@ -197,24 +197,24 @@ namespace {
             adv = ::aqua::net::parse_ip_address(advertised_address);
         } catch (const std::exception& e) {
             log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
-                advertise_option, advertised_address, format_exception_message(e));
+                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address), aqua::log_quote(format_exception_message(e)));
             return std::nullopt;
         }
         if (!net::is_native_family(adv, family)) {
             log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={} bind_option=\"{}\" bind_address=\"{}\"",
-                advertise_option, advertised_address, family_name, bind_option, bind_address);
+                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address), family_name, aqua::log_quote(bind_option), aqua::log_quote(bind_address));
             return std::nullopt;
         }
         if (adv.is_unspecified()) {
             // sentinel 是**下发**形态而不是配置值：要让客户端用自己的地址，留空即可。
             log_error_fmt("event=server.config_rejected reason=advertise_not_concrete option=\"{}\" address=\"{}\"",
-                advertise_option, advertised_address);
+                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address));
             return std::nullopt;
         }
         if (family == net::IpFamily::V6 && advertised_address.find('%') != std::string::npos) {
             // INV-10：zone 是逐主机本地的接口索引，跨主机传递没有意义。
             log_error_fmt("event=server.config_rejected reason=advertise_has_zone option=\"{}\" address=\"{}\"",
-                advertise_option, advertised_address);
+                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address));
             return std::nullopt;
         }
         plane.advertised_address = advertised_address;
@@ -448,7 +448,7 @@ bool ServerRuntime::start()
             : 0.0,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
         static_cast<int>(config_.capture.source),
-        effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved"));
+        aqua::log_quote(effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved")));
 
     if (!device_mgr_) {
         log_error("event=server.start_failed reason=audio_device_manager_unavailable");
@@ -654,12 +654,12 @@ bool ServerRuntime::start()
         });
     } catch (const std::system_error& e) {
         log_error_fmt("event=server.control_thread_start_failed code={} message=\"{}\"",
-            e.code().value(), format_system_error_message(e.code()));
+            e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
         stop_locked();
         return false;
     } catch (const std::exception& e) {
         log_error_fmt("event=server.control_thread_start_failed err=\"{}\"",
-            format_exception_message(e));
+            aqua::log_quote(format_exception_message(e)));
         stop_locked();
         return false;
     } catch (...) {
@@ -679,7 +679,7 @@ bool ServerRuntime::start()
                 schedule_reap(reap, weak_self, interval, timeout);
             });
         } catch (const std::exception& e) {
-            log_error_fmt("event=server.session_reap_failed err=\"{}\"", format_exception_message(e));
+            log_error_fmt("event=server.session_reap_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
             stop_locked();
             return false;
         } catch (...) {
@@ -1275,9 +1275,9 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
             log_warn_fmt("event=server.udp_health state=degraded family={} silent_ticks={} waiting_sessions={} heartbeat_family={} heartbeat_received={} served={} rx_packets_v4={} rx_packets_v6={} waiting_v4={} waiting_v6={} detail=\"{}\"",
                 probe.label, ticks, probe.waiting, probe.label, probe.heartbeats, served.to_string(),
                 v4_stats.rx_packets, v6_stats.rx_packets, waiting_v4, waiting_v6,
-                pending.unknown > 0
+                aqua::log_quote(pending.unknown > 0
                     ? std::format(" waiting(family-undetermined)={}", pending.unknown)
-                    : std::string { });
+                    : std::string { }));
         }
     }
 }

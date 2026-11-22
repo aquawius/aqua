@@ -76,7 +76,7 @@ enum class PlayoutReanchorReason : std::uint8_t {
 
 struct PlayoutPolicyConfig {
     // 起步门槛（毫秒）：攒够这么多音频才开始推进播放头。由 runtime 注入
-    // （自适应 = max(min_target, 几何地板 + 1) 槽 × packet_ms；固定模式 = 4 槽）。
+    // （自适应 = max(startup_target, 几何地板 + 1) 槽 × packet_ms；固定模式 = 4 槽）。
     // 默认 30 ms 只服务产品装配，测试必须显式给值。
     double initial_target_ms = 30.0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，

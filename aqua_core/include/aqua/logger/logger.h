@@ -62,6 +62,23 @@ const char* log_level_name(LogLevel level) noexcept;
 // page when they are not.
 [[nodiscard]] std::string format_exception_message(const std::exception& e);
 
+// 把字符串转义成可安全放进 `key="..."` 的日志值：反斜杠与双引号前加反斜杠。
+// 只改日志文本，不改变被记录的值本身。所有"由引号包起来的自由文本值"都应先过它
+// （err= / message= / detail= / file= / name= / device= / address= 等），否则值里
+// 的 `"` 会提前终止 k=v 解析。
+[[nodiscard]] inline std::string log_quote(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size() + 2);
+    for (const char ch : text) {
+        if (ch == '\\' || ch == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 void set_log_level(LogLevel level);
 
 // 同步排空 logger 的 sink（noexcept，永不抛）。

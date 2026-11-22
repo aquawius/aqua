@@ -79,7 +79,7 @@ std::expected<void, AudioError> CaptureManager::start_stream(
         const auto resolved = device_manager_->resolve(direction, requested);
         if (!resolved) {
             log_warn_fmt("event=capture.candidate_resolve_failed device=\"{}\" err={}",
-                requested ? requested->value() : std::string("system_default"),
+                aqua::log_quote(requested ? requested->value() : std::string("system_default")),
                 audio_error_name(resolved.error()));
             return std::unexpected(resolved.error());
         }
@@ -202,7 +202,7 @@ std::expected<void, AudioError> CaptureManager::start(
     log_info_fmt("event=capture.manager_started route={} on_loss={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction),
-        active_device_ ? active_device_->value() : std::string("unknown"),
+        aqua::log_quote(active_device_ ? active_device_->value() : std::string("unknown")),
         info().format.channels, info().format.sample_rate,
         static_cast<int>(info().format.encoding));
     return { };
@@ -243,8 +243,8 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
     // 捕获 previous_active_device（必须在 stop 前读取）。
     const auto previous = previous_active_device();
     log_info_fmt("event=capture.switch_begin target=\"{}\" previous=\"{}\" route={}",
-        target ? target->value() : std::string("system_default"),
-        previous ? previous->value() : std::string("unknown"),
+        aqua::log_quote(target ? target->value() : std::string("system_default")),
+        aqua::log_quote(previous ? previous->value() : std::string("unknown")),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)));
 
     // break-before-make：stop() 同步 join 音频线程，返回后旧回调不再
@@ -261,7 +261,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
             producer_gap_hook_();
         } catch (const std::exception& e) {
             log_error_fmt("event=capture.producer_gap_hook_failed err=\"{}\"",
-                format_exception_message(e));
+                aqua::log_quote(format_exception_message(e)));
         } catch (...) {
             log_error("event=capture.producer_gap_hook_failed err=unknown_exception");
         }
@@ -321,7 +321,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
             state_.store(CaptureSwitchState::Running, std::memory_order_release);
             log_info_fmt("event=capture.switch_completed outcome={} device=\"{}\" candidates={} duration_ms={}",
                 switch_outcome_name(outcome),
-                active_device_ ? active_device_->value() : std::string("unknown"),
+                aqua::log_quote(active_device_ ? active_device_->value() : std::string("unknown")),
                 candidates.size(), switch_result.duration_ms);
             return switch_result;
         }
@@ -329,7 +329,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::switch_to(
         // 该候选失败：撤销认领，避免它的迟到事件被误当成当前流。
         active_generation_.store(kNoStreamGeneration, std::memory_order_release);
         log_warn_fmt("event=capture.switch_candidate_failed device=\"{}\" err={}",
-            candidates[i] ? candidates[i]->value() : std::string("system_default"),
+            aqua::log_quote(candidates[i] ? candidates[i]->value() : std::string("system_default")),
             audio_error_name(last_error));
     }
 
@@ -376,7 +376,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::restart_on_error() noexc
     auto target = policy.restart_target(active_device_);
     log_info_fmt("event=capture.error_restart route={} on_loss={} derived_target=\"{}\" retry={} max_retries={}",
         policy.label(), route_loss_action_name(policy.on_loss),
-        target ? target->value() : std::string("system_default"),
+        aqua::log_quote(target ? target->value() : std::string("system_default")),
         auto_restarts_in_window_, kMaxAutoRestarts);
 
     // 不改变路由策略：跟随系统的 fallback 是临时降级，用户意图不动。
@@ -406,8 +406,8 @@ bool CaptureManager::tick() noexcept
             // 只打**增量**，基线不打（理由同 PlaybackManager::tick）。
             if (!change->added.empty() || !change->removed.empty()) {
                 log_debug_fmt("event=capture.device_poll added=\"{}\" removed=\"{}\"",
-                    format_device_ids(change->added),
-                    format_device_ids(change->removed));
+                    aqua::log_quote(format_device_ids(change->added)),
+                    aqua::log_quote(format_device_ids(change->removed)));
             }
             if (on_device_set_changed(change->present)) {
                 return true;
@@ -435,7 +435,7 @@ bool CaptureManager::tick() noexcept
         return false; // 默认设备未变化
     }
     log_info_fmt("event=capture.default_changed from=\"{}\" to=\"{}\" action=follow",
-        active_device_->value(), current->id.value());
+        aqua::log_quote(active_device_->value()), aqua::log_quote(current->id.value()));
     // 默认变化驱动的自动 restart（§6 路径 2）：与错误驱动共享重试
     // 预算（§5），目标 nullopt = 跟随新默认；不改变路由策略。
     if (!consume_restart_budget()) {
@@ -477,7 +477,7 @@ bool CaptureManager::on_device_set_changed(
     // on_loss 直接回答后果：capture 恒为 fatal，钉住归属下这一行之后就是一路
     // 链耗尽 -> Fatal -> server 退出，绝不降级到别的采集源。
     log_info_fmt("event=capture.active_device_gone device=\"{}\" route={} on_loss={}",
-        active_device_->value(),
+        aqua::log_quote(active_device_->value()),
         route_intent_owner_label(intent_owner_.load(std::memory_order_acquire)),
         route_loss_action_name(kLossAction));
     (void)restart_on_error();

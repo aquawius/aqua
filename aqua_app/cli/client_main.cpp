@@ -42,18 +42,18 @@ int main(int argc, char** argv)
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
         if (!log_file.empty()) {
-            aqua::log_info_fmt("event=cli.logging file=\"{}\"", log_file);
+            aqua::log_info_fmt("event=cli.logging file=\"{}\"", aqua::log_quote(log_file));
         }
         // --playback-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
         // 告知，避免"开了却没有输出"。控制台只会刷屏，务必配 --log-file 落盘。
         if (cfg.playout_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
             aqua::log_warn("event=cli.trace_filtered flag=\"--playback-trace\" required_level=trace log_file_flag=\"--log-file\"");
         }
-        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} min_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive_target={} pcm_concealment={} splice={}",
-            aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), cfg.client_name,
-            cfg.playout_capacity_ms, cfg.playout_min_target_ms, cfg.heartbeat_handshake_interval.count(),
+        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive_target={} pcm_concealment={} splice={}",
+            aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), aqua::log_quote(cfg.client_name),
+            cfg.playout_capacity_ms, cfg.playout_startup_target_ms, cfg.heartbeat_handshake_interval.count(),
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
-            cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system"),
+            aqua::log_quote(cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system")),
             cfg.playback.frames_per_buffer, cfg.playout_adaptive_target,
             cfg.playout_pcm_concealment, cfg.playout_splice_enabled);
         // --playback-* 的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
@@ -62,9 +62,9 @@ int main(int argc, char** argv)
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
-            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} min_target_ms={} min_target_source={} stall_peak_cap_slots={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
+            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} stall_peak_cap_slots={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
                 cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
-                cfg.playout_min_target_ms, prov.min_target ? "cli" : "default",
+                cfg.playout_startup_target_ms, prov.startup_target ? "cli" : "default",
                 cfg.playout_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",
                 cfg.estimator_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
                 cfg.estimator_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",
@@ -262,7 +262,7 @@ int main(int argc, char** argv)
         aqua::log_info("event=cli.stopped");
         return exit_failure ? 1 : 0;
     } catch (const std::exception& e) {
-        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::format_exception_message(e));
+        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::log_quote(aqua::format_exception_message(e)));
         return 1;
     } catch (...) {
         aqua::log_fatal("event=cli.fatal");

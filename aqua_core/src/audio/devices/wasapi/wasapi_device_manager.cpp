@@ -303,7 +303,7 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
     // 设备清单，挤掉真正要看的 diagnostics。失败路径仍是 debug（见上）。
     for (const auto& device : devices) {
         log_trace_fmt("event=device.enumerated backend=wasapi direction={} id=\"{}\" name=\"{}\" default={}",
-            static_cast<int>(device.direction), device.id.value(), device.name, device.is_default);
+            static_cast<int>(device.direction), aqua::log_quote(device.id.value()), aqua::log_quote(device.name), device.is_default);
     }
     log_trace_fmt("event=device.enumerate_completed backend=wasapi direction={} count={}",
         static_cast<int>(direction), devices.size());
@@ -341,7 +341,7 @@ WasapiAudioDeviceManager::default_device(AudioDeviceDirection direction) const
     auto described = describe_device(*device, direction, true);
     if (described) {
         log_trace_fmt("event=device.default_resolved backend=wasapi direction={} id=\"{}\" name=\"{}\"",
-            static_cast<int>(direction), described->id.value(), described->name);
+            static_cast<int>(direction), aqua::log_quote(described->id.value()), aqua::log_quote(described->name));
     }
     return described;
 }
@@ -382,7 +382,7 @@ WasapiAudioDeviceManager::resolve(
             return std::unexpected(AudioError::DeviceNotFound);
         }
         log_debug_fmt("event=device.default_resolved backend=wasapi direction={} id=\"{}\" name=\"{}\"",
-            static_cast<int>(direction), described->id.value(), described->name);
+            static_cast<int>(direction), aqua::log_quote(described->id.value()), aqua::log_quote(described->name));
         return std::move(*described);
     }
 
@@ -418,7 +418,7 @@ WasapiAudioDeviceManager::resolve(
 
     described->is_default = described->id.value() == default_endpoint_id(*enumerator, flow);
     log_debug_fmt("event=device.resolved backend=wasapi direction={} id=\"{}\" name=\"{}\" default={}",
-        static_cast<int>(direction), described->id.value(), described->name, described->is_default);
+        static_cast<int>(direction), aqua::log_quote(described->id.value()), aqua::log_quote(described->name), described->is_default);
     return std::move(*described);
 }
 
@@ -471,7 +471,7 @@ WasapiAudioDeviceManager::default_format(
         return std::unexpected(AudioError::FormatUnsupported);
     }
     log_debug_fmt("event=device.default_format backend=wasapi direction={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
-        static_cast<int>(direction), resolved->id.value(), format->channels,
+        static_cast<int>(direction), aqua::log_quote(resolved->id.value()), format->channels,
         format->sample_rate, static_cast<int>(format->encoding));
     return *format;
 }

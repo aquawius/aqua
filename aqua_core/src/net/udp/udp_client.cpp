@@ -270,7 +270,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                         st->marker_observer(frame->timestamp(), pkt_ssrc, arrival_ns);
                     } catch (const std::exception& e) {
                         log_error_fmt("event=udp.marker_observer_failed err=\"{}\"",
-                            format_exception_message(e));
+                            aqua::log_quote(format_exception_message(e)));
                     } catch (...) {
                         log_error("event=udp.marker_observer_failed reason=unknown_exception");
                     }
@@ -325,7 +325,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                         frame_timestamp, pkt_ssrc, arrival_ns);
                 } catch (const std::exception& e) {
                     log_error_fmt("event=udp.arrival_observer_failed err=\"{}\"",
-                        format_exception_message(e));
+                        aqua::log_quote(format_exception_message(e)));
                 } catch (...) {
                     log_error("event=udp.arrival_observer_failed reason=unknown_exception");
                 }
@@ -431,7 +431,7 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                 log_trace_fmt("event=udp.heartbeat_sent session=0x{:08X}", session_id);
                 schedule_beat(st);
             } catch (const std::exception& e) {
-                log_error_fmt("event=udp.heartbeat_start_failed err=\"{}\"", format_exception_message(e));
+                log_error_fmt("event=udp.heartbeat_start_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
                 st->heartbeat_failed.store(true, std::memory_order_release);
                 st->heartbeat_stopped.store(true, std::memory_order_release);
                 st->heartbeat_timer.reset();
@@ -445,7 +445,7 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
         return true;
     } catch (const std::exception& e) {
         st->heartbeat_started.store(false, std::memory_order_release);
-        log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         return false;
     } catch (...) {
         st->heartbeat_started.store(false, std::memory_order_release);
@@ -458,6 +458,13 @@ void UdpClient::stop() noexcept
 {
     const auto st = state_;
     log_debug("event=udp.stop_requested component=client");
+    // 重组器的丢弃/淘汰/在途计数（relaxed 原子，任意线程可读）。低频一次，
+    // 用来回答"帧有没有在重组阶段丢、缓冲够不够"。
+    if (st->assembler.has_value()) {
+        log_info_fmt("event=udp.fragment_stats timeout_dropped={} evicted={} in_flight={}",
+            st->assembler->timeout_dropped(), st->assembler->evicted(),
+            st->assembler->in_flight());
+    }
     if (st->heartbeat_stopped.exchange(true, std::memory_order_acq_rel)) {
         st->transport->stop();
         return;
@@ -503,7 +510,7 @@ void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint3
                 try {
                     state->on_liveness_failure(misses);
                 } catch (const std::exception& e) {
-                    log_error_fmt("event=udp.liveness_handler_failed err=\"{}\"", format_exception_message(e));
+                    log_error_fmt("event=udp.liveness_handler_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
                 } catch (...) {
                     log_error("event=udp.liveness_handler_failed reason=unknown_exception");
                 }
@@ -564,7 +571,7 @@ void UdpClient::schedule_beat(const std::shared_ptr<State>& state)
                         // 发送失败不停止定时器：下周期重试（server 侧 5s 超时
                         // 才清理 session，本侧连续 miss 照常累积）。
                         log_debug_fmt("event=udp.heartbeat_send_failed err=\"{}\"",
-                            format_exception_message(e));
+                            aqua::log_quote(format_exception_message(e)));
                     } catch (...) {
                         log_debug("event=udp.heartbeat_send_failed reason=unknown_exception");
                     }
@@ -591,7 +598,7 @@ void UdpClient::schedule_beat(const std::shared_ptr<State>& state)
                     state->heartbeat_session_id.load(std::memory_order_relaxed));
                 schedule_beat(state);
             } catch (const std::exception& e) {
-                log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", format_exception_message(e));
+                log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
                 state->heartbeat_failed.store(true, std::memory_order_release);
                 state->heartbeat_stopped.store(true, std::memory_order_release);
                 state->heartbeat_timer.reset();

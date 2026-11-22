@@ -269,7 +269,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。必须与服务端打包时长一致（否则需要 per-client 重打包）。 |
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
 | `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
-| `--playback-min-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，运行期地板由几何/漂移地板合成；help 文案已按此改写。 |
+| `--playback-startup-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，毫秒→槽向上取整（不低于指定值）；运行期地板由几何/漂移地板合成。 |
 | `--playback-stall-peak-cap <slots>` | stall 峰值项上限（槽口径）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认。仅自适应 target 开时生效。 |
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
 | `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
@@ -292,7 +292,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 
 | 旧参数 | 现状 |
 |---|---|
-| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-min-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
+| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--ipv4` / `--ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
 
@@ -311,17 +311,14 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 | `runtime.start()` 失败（含连接失败、格式/设备不可用） | 1 | 1 | logger 写原因 |
 | 未捕获的 `std::exception` / 未知异常 | 1 | 1 | `log_fatal` |
 | 第一次信号优雅停止 | 0 | 0 | 正常退出 |
-| 运行期终态：Degraded / capture Fatal | **0（已知问题）** | 1 | client 的 `StopDegraded` / `StopFatal` 置 `exit_failure` |
+| 运行期终态：Degraded / capture Fatal | 1 | 1 | 控制线程置失败，main 返回 1 |
 | 第二次信号强制退出 | `128 + signo` | `128 + signo` | `_Exit`，不做清理 |
 | 正常结束（server stop / client stop） | 0 | 0 | — |
 
-**server 运行期终态返回 0 与 client 返回 1 不一致**：`server_main.cpp` 的控制线程在
-`Degraded` / `CaptureServiceAction::Fatal` 时只 `stop()` + `ioc.stop()`，主线程随后走
-“正常停止”分支 `return 0`；`client_main.cpp` 则显式维护 `exit_failure` 并返回 1。
-这不是文档笔误，是当前代码行为；已作为待修项记录在
-[known_issues.md](known_issues.md) §3（第 18 项），**没有为了文档好看而改代码或把它
-写成一致**。脚本当前若依赖 `aqua_server_cli && ...` 判断服务端是否健康，会漏掉
-Degraded / 采集链耗尽。
+**两端退出码已统一**：`server_main.cpp` 的控制线程在 `Degraded` /
+`CaptureServiceAction::Fatal` 时置 `terminal_failure`，主线程正常 teardown 后返回 1；
+`client_main.cpp` 的 `StopDegraded` / `StopFatal` 同样置 `exit_failure`。脚本可以直接用
+`aqua_server_cli && ...` 判断服务端是否健康。
 
 ### 6.2 帮助与错误语义
 
@@ -340,21 +337,21 @@ Degraded / 采集链耗尽。
 - client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
   `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/heartbeat/
   UDP override/device/buffer，并另打印 `event=cli.playback_options ...`（来源后缀
-  `capacity_source=`/`min_target_source=`/`stall_*_source=` = `cli`|`default`）。
+  `capacity_source=`/`startup_target_source=`/`stall_*_source=` = `cli`|`default`）。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
-- 已知来源后缀问题：`prov.capacity` / `prov.min_target` 没有赋值点（跟踪它们的是已删除的历史名
-  `--jb-capacity` / `--jb-min-target`），所以显式传毫秒参数也会打印 `default`。以数值为准，
-  见 [configuration.md](configuration.md) §10.11。
+- 来源后缀（`capacity_source=`/`startup_target_source=`/`stall_*_source=` = `cli`|`default`）
+  由 parser 显式赋值；显式传对应 `--playback-*` 时打印 `cli`。
 - `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
   不会静默“开了没输出”。
 
 ## 8. 已知偏差与文档口径
 
-1. **server 终态退出码 0**：§6.1；待修，不在本文件“规范化”成 1。
-2. **（已修正）`--playback-min-target-ms` help 文案**：已改为“只抬高起步 target、
+1. **（已修正）server 终态退出码**：Degraded / capture Fatal 现在与 client 一样返回 1；
+   脚本可继续使用退出码判断（§6.1）。
+2. **（已修正）`--playback-startup-target-ms` help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致（[configuration.md](configuration.md) §10.7）。
-3. **`event=cli.playback_options` 来源后缀**：capacity/min_target 恒为 `default`
-   （[configuration.md](configuration.md) §10.11）。
+3. **（已修正）`event=cli.playback_options` 来源后缀**：parser 现在显式置位
+   capacity / startup_target，显式传参不再打印 `default`。
 4. **旧参数残留**：`validate_family_advertise_address` 未被调用；不要在文档/脚本里恢复
    `--udp-advertise-*`。
 5. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时

@@ -616,7 +616,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     ASSERT_TRUE(drive_to_content(*mock, *store));
     EXPECT_TRUE(gate->allows_push());
     EXPECT_EQ(store->resync_events(), 0u);
-    // 初始 T = max(min_target 槽, 几何地板+1)；地板由会话几何决定（3 槽）。
+    // 初始 T = max(startup_target 槽, 几何地板+1)；地板由会话几何决定（3 槽）。
     const std::uint32_t expected_initial
         = std::max(1u, audio::geometric_floor_slots(kF, kF, kRate) + 1u);
     EXPECT_EQ(store->target_packets(), expected_initial);

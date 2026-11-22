@@ -92,8 +92,8 @@ std::expected<void, NetError> UdpServer::bind(const std::string& bind_ip, std::u
     try {
         address = ::aqua::net::parse_ip_address(bind_ip);
     } catch (const std::exception& e) {
-        log_error_fmt("event=udp.bind_rejected address=\"{}\" err=\"{}\"", bind_ip,
-            format_exception_message(e));
+        log_error_fmt("event=udp.bind_rejected address=\"{}\" err=\"{}\"", aqua::log_quote(bind_ip),
+            aqua::log_quote(format_exception_message(e)));
         return std::unexpected(NetError::InvalidEndpoint);
     }
 
@@ -109,7 +109,7 @@ std::expected<void, NetError> UdpServer::bind(const std::string& bind_ip, std::u
         plan.v4 = std::move(target);
     } else {
         log_error_fmt("event=udp.bind_rejected address=\"{}\" reason=v4_mapped_ipv6_literal",
-            bind_ip);
+            aqua::log_quote(bind_ip));
         return std::unexpected(NetError::InvalidEndpoint);
     }
 
@@ -259,8 +259,8 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
-            log_warn_fmt("event=udp.broadcast_to_failed err=\"{}\" throttle=\"{}\"", format_exception_message(e),
-                last == 0 ? "first" : "throttled 1/s");
+            log_warn_fmt("event=udp.broadcast_to_failed err=\"{}\" throttle=\"{}\"", aqua::log_quote(format_exception_message(e)),
+                aqua::log_quote(last == 0 ? "first" : "throttled 1/s"));
         }
         return std::nullopt;
     } catch (...) {
@@ -329,7 +329,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
                     endpoints += format_host_port(ep.address().to_string(), ep.port());
                 }
                 log_debug_fmt("event=udp.broadcast_recipients_changed n={} peers=\"{}\"",
-                    delivered_endpoints.size(), endpoints);
+                    delivered_endpoints.size(), aqua::log_quote(endpoints));
             }
         }
 #endif
@@ -339,8 +339,8 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
-            log_warn_fmt("event=udp.broadcast_failed err=\"{}\" throttle=\"{}\"", format_exception_message(e),
-                last == 0 ? "first" : "throttled 1/s");
+            log_warn_fmt("event=udp.broadcast_failed err=\"{}\" throttle=\"{}\"", aqua::log_quote(format_exception_message(e)),
+                aqua::log_quote(last == 0 ? "first" : "throttled 1/s"));
         }
         return std::nullopt;
     } catch (...) {

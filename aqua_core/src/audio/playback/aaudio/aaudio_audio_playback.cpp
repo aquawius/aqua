@@ -61,7 +61,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     const auto requested_device = config.route.endpoint_request();
     log_debug_fmt("event=playback.config backend=aaudio route={} device=\"{}\" channels={} sample_rate_hz={} encoding={} buffer_frames={} low_latency={}",
         audio_route_authority_name(config.route.authority),
-        requested_device ? requested_device->value() : std::string("system"),
+        aqua::log_quote(requested_device ? requested_device->value() : std::string("system")),
         config.format.channels, config.format.sample_rate, static_cast<int>(config.format.encoding),
         config.frames_per_buffer, config.low_latency);
 
@@ -97,7 +97,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         return std::unexpected(resolved.error());
     }
     log_debug_fmt("event=playback.device_resolved backend=aaudio id=\"{}\" name=\"{}\" default={}",
-        resolved->id.value(), resolved->name, resolved->is_default);
+        aqua::log_quote(resolved->id.value()), aqua::log_quote(resolved->name), resolved->is_default);
 
     // builder RAII：所有退出路径统一 delete。无状态 deleter 的 unique_ptr，
     // 取代局部 BuilderGuard（后者可拷贝、builder 未判空）。

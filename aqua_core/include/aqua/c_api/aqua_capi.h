@@ -166,9 +166,9 @@ typedef struct {
     // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
-    // 播放窗口自适应微调（末尾追加，与 CLI --playback-min-target-ms 对齐；
+    // 播放窗口自适应微调（末尾追加，与 CLI --playback-startup-target-ms 对齐；
     // 仅 jb_fixed_target=0 自适应开时生效）：
-    // target 起步抬升项（slot 数）。0 = 由毫秒默认 PLAYOUT_DEFAULT_MIN_TARGET_MS 推导；
+    // target 起步抬升项（slot 数）。0 = 由毫秒默认 PLAYOUT_DEFAULT_STARTUP_TARGET_MS 推导；
     // 只抬高**起步** target，运行期地板由几何/漂移地板合成，不是持续硬下限。
     // 显式值经几何地板托底；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
@@ -662,7 +662,7 @@ typedef struct {
     uint32_t band_warning_high;
     uint32_t conceal_run_slots;
     uint32_t underrun_run_slots;
-    uint32_t effective_min_slots; // 真正生效的下限（含几何地板与 --playback-min-target-ms）
+    uint32_t effective_min_slots; // 真正生效的起步下限（含几何地板与 --playback-startup-target-ms）
     uint32_t in_storm; // 0/1：当前处于风暴保持态
     double last_stall_margin_slots; // 峰值项本轮给了几槽
     double stall_peak_cap_slots; // 峰值项上限（槽）

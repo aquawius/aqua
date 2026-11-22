@@ -85,7 +85,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     log_debug_fmt("event=capture.config backend=wasapi source={} route={} device=\"{}\" channels={} sample_rate_hz={} encoding={} format_requested={} buffer_frames={}",
         static_cast<int>(config.source),
         audio_route_authority_name(config.route.authority),
-        requested_device ? requested_device->value() : std::string("default"),
+        aqua::log_quote(requested_device ? requested_device->value() : std::string("default")),
         config.format ? config.format->channels : 0,
         config.format ? config.format->sample_rate : 0,
         config.format ? static_cast<int>(config.format->encoding) : static_cast<int>(AudioEncoding::INVALID),
@@ -126,7 +126,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
         return std::unexpected(resolved.error());
     }
     log_debug_fmt("event=capture.device_resolved backend=wasapi id=\"{}\" name=\"{}\" direction={} default={}",
-        resolved->id.value(), resolved->name, static_cast<int>(resolved->direction), resolved->is_default);
+        aqua::log_quote(resolved->id.value()), aqua::log_quote(resolved->name), static_cast<int>(resolved->direction), resolved->is_default);
 
     ScopedHandle stop_event(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
     ScopedHandle audio_event(::CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -134,7 +134,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     if (!stop_event || !audio_event || !error_event) {
         const auto error = ::GetLastError();
         log_error_fmt("event=capture.start_failed backend=wasapi stage=sync_event_create code={} message=\"{}\"",
-            error, format_system_error_message(std::error_code(static_cast<int>(error), std::system_category())));
+            error, aqua::log_quote(format_system_error_message(std::error_code(static_cast<int>(error), std::system_category()))));
         return std::unexpected(AudioError::BackendFailed);
     }
 
@@ -212,7 +212,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
         // 超时：见 wasapi_lifecycle.h 的 kStartHandshakeTimeout 注释。采集侧的
         // 运行循环有 20ms 超时兜底，启动握手此前没有对应机制。
         log_error_fmt("event=capture.start_failed backend=wasapi stage=start_handshake timeout_ms={} device=\"{}\"",
-            kStartHandshakeTimeout.count(), resolved->id.value());
+            kStartHandshakeTimeout.count(), aqua::log_quote(resolved->id.value()));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     }
@@ -235,11 +235,11 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
         log_debug("event=capture.event_thread_started backend=wasapi");
     } catch (const std::system_error& e) {
         log_error_fmt("event=capture.start_failed backend=wasapi stage=event_thread_start code={} message=\"{}\"",
-            e.code().value(), format_system_error_message(e.code()));
+            e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (const std::exception& e) {
-        log_error_fmt("event=capture.start_failed backend=wasapi stage=event_thread_start err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=capture.start_failed backend=wasapi stage=event_thread_start err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (...) {
@@ -249,7 +249,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     }
 
     log_info_fmt("event=capture.backend_started backend=wasapi device=\"{}\" channels={} sample_rate_hz={} buffer_frames={}",
-        resolved->id.value(), info_.format.channels, info_.format.sample_rate,
+        aqua::log_quote(resolved->id.value()), info_.format.channels, info_.format.sample_rate,
         info_.frames_per_buffer);
     return { };
 }
@@ -387,7 +387,7 @@ void WasapiAudioCapture::audio_thread_main(
     try {
         audio_thread_main_impl(std::move(device_id), std::move(config), start_state);
     } catch (const std::exception& e) {
-        log_error_fmt("event=capture.error backend=wasapi thread=audio err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=capture.error backend=wasapi thread=audio err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         bool startup_pending = false;
         {
             std::lock_guard lock(start_state->mutex);
@@ -702,7 +702,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
 
     log_debug_fmt("event=capture.stream_ready backend=wasapi channels={} sample_rate_hz={} buffer_frames={} source={} low_latency_period={} device=\"{}\"",
         actual_info.format.channels, actual_info.format.sample_rate, actual_info.frames_per_buffer,
-        static_cast<int>(config.source), low_latency_period, device_id);
+        static_cast<int>(config.source), low_latency_period, aqua::log_quote(device_id));
 
     const HRESULT start_hr = audio_client->Start();
     if (FAILED(start_hr)) {
@@ -718,7 +718,7 @@ void WasapiAudioCapture::audio_thread_main_impl(
         info_ = actual_info;
     }
     log_debug_fmt("event=capture.stream_starting backend=wasapi device=\"{}\" channels={} sample_rate_hz={} buffer_frames={} loopback={}",
-        device_id, actual_info.format.channels, actual_info.format.sample_rate,
+        aqua::log_quote(device_id), actual_info.format.channels, actual_info.format.sample_rate,
         actual_info.frames_per_buffer, config.source == AudioCaptureSource::OUTPUT_LOOPBACK);
     running_.store(true, std::memory_order_release);
     signal_start_state(start_state, AudioError::None);

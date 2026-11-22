@@ -20,6 +20,7 @@
 #include "aqua/net/udp/network_frame.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -63,10 +64,21 @@ public:
     // 丢弃超时的未完成帧，返回丢弃的帧数（每个 = 一次真实丢帧）。
     [[nodiscard]] std::uint32_t expire(std::uint64_t now_ns) noexcept;
 
-    // 诊断：累计丢弃的帧数 / 因缓冲不足而淘汰的帧数。
-    [[nodiscard]] std::uint64_t timeout_dropped() const noexcept { return timeout_dropped_; }
-    [[nodiscard]] std::uint64_t evicted() const noexcept { return evicted_; }
-    [[nodiscard]] std::uint32_t in_flight() const noexcept { return in_flight_; }
+    // 诊断：累计丢弃的帧数 / 因缓冲不足而淘汰的帧数 / 在途帧数。
+    // 三个计数器是 relaxed 原子：写侧仍是收包 strand，读侧可以从任意线程（teardown
+    // 日志、诊断）安全取一次近似值，不改变 push()/expire() 的单线程契约。
+    [[nodiscard]] std::uint64_t timeout_dropped() const noexcept
+    {
+        return timeout_dropped_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t evicted() const noexcept
+    {
+        return evicted_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint32_t in_flight() const noexcept
+    {
+        return in_flight_.load(std::memory_order_relaxed);
+    }
 
 private:
     struct Slot {
@@ -95,9 +107,9 @@ private:
 
     FrameAssemblerConfig config_;
     std::vector<Slot> slots_;
-    std::uint32_t in_flight_ = 0;
-    std::uint64_t timeout_dropped_ = 0;
-    std::uint64_t evicted_ = 0;
+    std::atomic<std::uint32_t> in_flight_ { 0 };
+    std::atomic<std::uint64_t> timeout_dropped_ { 0 };
+    std::atomic<std::uint64_t> evicted_ { 0 };
     // 上次成功重组的 timestamp，用于 32 位回绕展开。
     std::optional<std::uint64_t> last_timestamp_ext_;
     // 首个帧的扩展 timestamp（帧序号的基准）。必须减掉它再用 F 除：RTP timestamp

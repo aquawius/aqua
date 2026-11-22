@@ -65,8 +65,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("playback-capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..512 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=96, 2ms slots) or Opus (F=240, 5ms slots), so switching codec does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS)))
-        ("playback-min-target-ms", "Lower bound for the STARTING adaptive target in MILLISECONDS (default 11ms). The starting target is max(this, geometric floor + 1); the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to start with more buffer on a link that keeps underrunning. It does NOT act as a continuous hard lower bound: the runtime floor is composed from the geometric and drift floors, and this knob is not part of it.",
-            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_MIN_TARGET_MS)))
+        ("playback-startup-target-ms", "Starting target for the adaptive playout window, in MILLISECONDS (default 11ms). The starting target is max(this, geometric floor + 1); the geometric floor (one playback pull + one 10ms capture block) always wins. Raise it to start with more buffer on a link that keeps underrunning. This knob only affects the STARTING target; the runtime floor is composed from the geometric and drift floors, so it is not a continuous hard lower bound.",
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS)))
         ("playback-stall-peak-cap", "Upper bound for the stall-peak term of the adaptive target, in SLOTS (the cap is converted with packet_ms; default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. 44 ms is the physical value of the old 12-slot @3.65 ms cap and spans the third observed stall band (50 ms+ incidents). >0 = override in slots; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default.",
             cxxopts::value<double>()->default_value("-1"))
         ("playback-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
@@ -169,9 +169,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
         config.playout_test_force_target_slots = result["playback-test-force-target-slots"].as<std::uint32_t>();
 
-        config.playout_min_target_ms = result["playback-min-target-ms"].as<double>();
-        if (config.playout_min_target_ms < 0.0) {
-            std::cerr << "invalid --playback-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
+        config.playout_startup_target_ms = result["playback-startup-target-ms"].as<double>();
+        if (config.playout_startup_target_ms < 0.0) {
+            std::cerr << "invalid --playback-startup-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
         // stall-peak-cap / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
@@ -184,6 +184,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // （client_main），不参与任何运行时决策。
         {
             auto& prov = config.playout_option_provenance;
+            prov.capacity = result.count("playback-capacity-ms") != 0;
+            prov.startup_target = result.count("playback-startup-target-ms") != 0;
             prov.stall_peak_cap = result.count("playback-stall-peak-cap") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
             prov.stall_threshold = result.count("playback-stall-threshold") != 0;

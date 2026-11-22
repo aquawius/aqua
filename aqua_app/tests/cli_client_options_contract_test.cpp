@@ -104,7 +104,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
 
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 110.0);
-    EXPECT_DOUBLE_EQ(cfg.playout_min_target_ms, 11.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 11.0);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
@@ -144,14 +144,14 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
 
 TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
 {
-    const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-min-target-ms", "22",
+    const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
         "--playback-stall-peak-cap", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
         "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
     EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 88.0);
-    EXPECT_DOUBLE_EQ(cfg.playout_min_target_ms, 22.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 22.0);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
@@ -161,11 +161,12 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_FALSE(cfg.playout_rate_control);
 
     const auto& prov = cfg.playout_option_provenance;
+    EXPECT_TRUE(prov.capacity) << "显式传 --playback-capacity-ms 必须置位";
+    EXPECT_TRUE(prov.startup_target) << "显式传 --playback-startup-target-ms 必须置位";
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
     EXPECT_TRUE(prov.stall_threshold);
     EXPECT_TRUE(prov.splice);
-    EXPECT_FALSE(prov.capacity) << "provenance 只跟踪槽覆盖字段，毫秒旋钮不置位";
 }
 
 TEST(CliClientOptionsContractTest, StallCapKeepsTheSlotOverrideAndTheDefaultMarker)
@@ -218,7 +219,7 @@ TEST(CliClientOptionsContractTest, CapacityAndMinTargetRejectValuesThatCannotBeE
 {
     expect_error(run_with_defaults({ "--playback-capacity-ms", "0" }), "playback-capacity-ms");
     expect_error(run_with_defaults({ "--playback-capacity-ms", "-110" }), "playback-capacity-ms");
-    expect_error(run_with_defaults({ "--playback-min-target-ms", "-1" }), "playback-min-target-ms");
+    expect_error(run_with_defaults({ "--playback-startup-target-ms", "-1" }), "playback-startup-target-ms");
 }
 
 // --playback-rate-control 的完整真值表：默认开、显式 true、显式 false、

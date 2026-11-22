@@ -31,7 +31,7 @@ struct ClientRuntimeConfig {
     std::uint32_t playout_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
-    // 自适应 target（默认开）：开 = 起步取 max(min_target, 几何地板 + 1)，
+    // 自适应 target（默认开）：开 = 起步取 max(startup_target, 几何地板 + 1)，
     // 之后按尾部/stall 观测慢调（5s 一次评估）；关 = 固定 4 槽起步且不跟随抖动。
     // 连接属性（播放窗口构造时确定），运行期不可切换。
     bool playout_adaptive_target = true;
@@ -40,13 +40,15 @@ struct ClientRuntimeConfig {
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
     // 起步 target 的抬升项（毫秒），只影响开播那一刻：起步 = max(本值, 几何地板 + 1)。
-    // 运行期下限由几何地板与漂移地板合成，本旋钮不参与；它不是持续硬下限。
-    double playout_min_target_ms = config::PLAYOUT_DEFAULT_MIN_TARGET_MS;
+    // 毫秒→槽用向上取整（slots_for_ms_ceil）守住"不低于本值"；运行期下限由几何/
+    // 漂移地板合成，本旋钮不参与，不是持续硬下限。
+    double playout_startup_target_ms = config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS;
     // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
     bool playout_rate_control = true;
+    // 速率环参数当前没有前端写入（CLI/GUI/C API 均未暴露），保留为后续对齐入口。
     audio::RateActuatorConfig playout_rate_actuator { };
-    std::uint32_t playout_min_target_slots = 0;
+    std::uint32_t playout_startup_target_slots = 0;
     // stall 峰值项的上限 = `--playback-stall-peak-cap`。stall 是"已经发生的恢复风险
     // 信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target 推多高。
     // 单位是**槽**（C API/GUI 的口径）；>0 = 槽覆盖（× 包时长换算成 ms），
@@ -64,7 +66,7 @@ struct ClientRuntimeConfig {
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
     struct PlayoutOptionProvenance {
         bool capacity = false;
-        bool min_target = false;
+        bool startup_target = false;
         bool stall_peak_cap = false;
         bool stall_decay = false;
         bool stall_threshold = false;

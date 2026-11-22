@@ -54,17 +54,13 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 | 退出码 | 含义 |
 |---:|---|
 | 0 | 用户停止（Ctrl+C 一次）、正常运行结束，或 `--help` / `--version` / `--list-devices` |
-| 1 | 参数/启动失败，或客户端运行期终态失败（Degraded / playback fatal；日志为 `event=cli.network_degraded` / `event=cli.playback_fatal`） |
+| 1 | 参数/启动失败，或运行期终态失败（客户端 Degraded / playback fatal；服务端 Degraded / 采集切换 Fatal） |
 | 128 + signal | 第二次 Ctrl+C 强制退出，跳过清理但会排空一次日志 |
 
-**服务端退出码有口径差异**：服务端运行期终态（`Degraded` 或采集切换 `Fatal`）走正常
-`stop()` 后由 `main` 返回 **0**；只有启动失败/未捕获异常返回 1（日志分别为
-`event=cli.start_failed` / `event=cli.fatal`）。因此脚本不能只凭
-`aqua_server_cli` 的退出码判断“服务端是否故障”，必须看日志尾部和最后一个 `state`：
-运行期降级是 `event=server.degraded`，采集切换链耗尽是 `event=cli.capture_switch_fatal`，
-两者都会以 0 退出。客户端则明确用 1 表示运行期终态失败（脚本里的
-`aqua_client && ...` 不会把断流当成功）。
-这是当前代码行为，不是建议；如果要求两端退出码对称，需要改实现/契约，不能只改文档。
+**两端终态失败都返回 1**：服务端在控制线程观察到 `Degraded` 或采集切换 `Fatal` 时
+置失败标志，正常 `stop()` 后 `main` 返回 1（日志分别为 `event=server.degraded` /
+`event=cli.capture_switch_fatal`）；客户端用 `event=cli.network_degraded` /
+`event=cli.playback_fatal`。脚本可以直接用退出码判断，也可以结合日志尾部确认原因。
 
 ## 2. 常见症状
 
@@ -333,7 +329,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 - 运行期地板 = `min(max(几何地板, 漂移地板), T_max)`；几何地板至少覆盖“一个回放 callback +
   一个采集块”折成的槽，粗槽 codec 还会多留一槽；
 - 上界 `T_max = capacity − headroom`，headroom 是时间量（不随 ptime 变成固定槽数）；
-- `--playback-min-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
+- `--playback-startup-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
 - 目标公式只应由实测抖动/到达块/包周期驱动；loss 不应直接抬 T。
 
 在无线链路上要覆盖 p99 空隙，只能把 T 抬到能盖住它，或增加容量（当前不自动扩容）。经验换算：

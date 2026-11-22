@@ -190,7 +190,7 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
 {
     const auto fail = [&s](std::string message) {
         // 表单拒绝也要进运行日志：无头回归靠它判"是被表单挡下的，而不是 core 报错"。
-        log_warn_fmt("event=gui.form_rejected err=\"{}\"", message);
+        log_warn_fmt("event=gui.form_rejected err=\"{}\"", aqua::log_quote(message));
         s.form_error = std::move(message);
         return false;
     };

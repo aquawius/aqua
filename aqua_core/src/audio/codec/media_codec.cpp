@@ -101,7 +101,7 @@ namespace {
                 // 构造函数失败没法回传错误：把状态标成不可用，encode() 会返回空载荷，
                 // 上层按"编码失败"计数，而不是当作编码出了 0 字节。
                 log_error_fmt("event=codec.create_failed kind=opus_encoder err=\"{}\"",
-                    error == OPUS_OK ? "null encoder" : opus_strerror(error));
+                    aqua::log_quote(error == OPUS_OK ? "null encoder" : opus_strerror(error)));
                 encoder_ = nullptr;
                 return;
             }
@@ -180,7 +180,7 @@ namespace {
             decoder_ = opus_decoder_create(48000, static_cast<int>(format.channels), &error);
             if (decoder_ == nullptr || error != OPUS_OK) {
                 log_error_fmt("event=codec.create_failed kind=opus_decoder err=\"{}\"",
-                    error == OPUS_OK ? "null decoder" : opus_strerror(error));
+                    aqua::log_quote(error == OPUS_OK ? "null decoder" : opus_strerror(error)));
                 decoder_ = nullptr;
             }
         }

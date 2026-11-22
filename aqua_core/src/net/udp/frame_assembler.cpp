@@ -70,7 +70,7 @@ FrameAssembler::Slot* FrameAssembler::find_or_allocate(
     // 只是回收缓冲——所以 evicted_ 上升不等于"丢了帧"。真正丢帧看 timeout_dropped_
     // 与上游的序列缺口统计。
     clear(*oldest);
-    ++evicted_;
+    evicted_.fetch_add(1, std::memory_order_relaxed);
     return oldest;
 }
 
@@ -78,7 +78,7 @@ void FrameAssembler::clear(Slot& slot) noexcept
 {
     if (slot.used) {
         slot.used = false;
-        --in_flight_;
+        in_flight_.fetch_sub(1, std::memory_order_relaxed);
     }
     slot.ssrc = 0;
     slot.timestamp = 0;
@@ -172,7 +172,7 @@ std::optional<AssembledFrame> FrameAssembler::push(
         slot->payload_type = frame.payload_type();
         slot->expected = frag_count;
         slot->first_arrival_ns = arrival_ns;
-        ++in_flight_;
+        in_flight_.fetch_add(1, std::memory_order_relaxed);
     } else if (slot->expected != frag_count) {
         // 同一帧的分片头互相矛盾：整帧作废，等超时清掉。
         return std::nullopt;
@@ -237,7 +237,7 @@ std::uint32_t FrameAssembler::expire(std::uint64_t now_ns) noexcept
         }
         clear(slot);
         ++dropped;
-        ++timeout_dropped_;
+        timeout_dropped_.fetch_add(1, std::memory_order_relaxed);
     }
     return dropped;
 }

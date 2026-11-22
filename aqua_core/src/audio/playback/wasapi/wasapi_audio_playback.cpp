@@ -70,7 +70,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     const auto requested_device = config.route.endpoint_request();
     log_debug_fmt("event=playback.config backend=wasapi route={} device=\"{}\" channels={} sample_rate_hz={} encoding={} buffer_frames={}",
         audio_route_authority_name(config.route.authority),
-        requested_device ? requested_device->value() : std::string("default"),
+        aqua::log_quote(requested_device ? requested_device->value() : std::string("default")),
         config.format.channels, config.format.sample_rate, static_cast<int>(config.format.encoding),
         config.frames_per_buffer);
 
@@ -94,7 +94,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
         return std::unexpected(resolved.error());
     }
     log_debug_fmt("event=playback.device_resolved backend=wasapi id=\"{}\" name=\"{}\" default={}",
-        resolved->id.value(), resolved->name, resolved->is_default);
+        aqua::log_quote(resolved->id.value()), aqua::log_quote(resolved->name), resolved->is_default);
 
     ScopedHandle stop_event(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
     ScopedHandle audio_event(::CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -102,7 +102,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     if (!stop_event || !audio_event || !error_event) {
         const auto error = ::GetLastError();
         log_error_fmt("event=playback.start_failed backend=wasapi stage=sync_event_create code={} message=\"{}\"",
-            error, format_system_error_message(std::error_code(static_cast<int>(error), std::system_category())));
+            error, aqua::log_quote(format_system_error_message(std::error_code(static_cast<int>(error), std::system_category()))));
         return std::unexpected(AudioError::BackendFailed);
     }
 
@@ -143,7 +143,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
         // stop() 会 request_stop + join——若COM 真的永久阻塞，join 也会随之等待，
         // 但至少这里留下一条 Error 级现场，而不是一个永不返回的 start()。
         log_error_fmt("event=playback.start_failed backend=wasapi stage=start_handshake timeout_ms={} device=\"{}\"",
-            kStartHandshakeTimeout.count(), resolved->id.value());
+            kStartHandshakeTimeout.count(), aqua::log_quote(resolved->id.value()));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     }
@@ -166,11 +166,11 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
         log_debug("event=playback.event_thread_started backend=wasapi");
     } catch (const std::system_error& e) {
         log_error_fmt("event=playback.start_failed backend=wasapi stage=event_thread_start code={} message=\"{}\"",
-            e.code().value(), format_system_error_message(e.code()));
+            e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (const std::exception& e) {
-        log_error_fmt("event=playback.start_failed backend=wasapi stage=event_thread_start err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=event_thread_start err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (...) {
@@ -180,7 +180,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     }
 
     log_info_fmt("event=playback.backend_started backend=wasapi device=\"{}\" performance={} frames_per_burst={} capacity_frames={} channels={} sample_rate_hz={}",
-        resolved->id.value(),
+        aqua::log_quote(resolved->id.value()),
         audio_stream_performance_name(info_performance_mode_.load(std::memory_order_relaxed)),
         info_frames_per_burst_.load(std::memory_order_relaxed),
         info_buffer_frames_.load(std::memory_order_relaxed),
@@ -333,7 +333,7 @@ void WasapiAudioPlayback::audio_thread_main(
     try {
         audio_thread_main_impl(std::move(device_id), std::move(config), start_state);
     } catch (const std::exception& e) {
-        log_error_fmt("event=playback.error backend=wasapi thread=audio err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=playback.error backend=wasapi thread=audio err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         bool startup_pending = false;
         {
             std::lock_guard lock(start_state->mutex);
@@ -652,7 +652,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         return;
     }
     log_debug_fmt("event=playback.stream_ready backend=wasapi device=\"{}\" mode={} period_frames={} buffer_frames={} block_align={} sample_rate_hz={} channels={} bits_per_sample={}",
-        device_id, use_client3 ? "client3" : "legacy", period_frames, buffer_frames,
+        aqua::log_quote(device_id), use_client3 ? "client3" : "legacy", period_frames, buffer_frames,
         stream_format->nBlockAlign, stream_format->nSamplesPerSec, stream_format->nChannels,
         stream_format->wBitsPerSample);
 
@@ -780,7 +780,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     }
 
     log_debug_fmt("event=playback.stream_starting backend=wasapi device=\"{}\" channels={} sample_rate_hz={} mode={} period_frames={} buffer_frames={}",
-        device_id, config.format.channels, config.format.sample_rate,
+        aqua::log_quote(device_id), config.format.channels, config.format.sample_rate,
         use_client3 ? "client3" : "legacy", period_frames, buffer_frames);
     running_.store(true, std::memory_order_release);
     signal_start_state(start_state, AudioError::None);
@@ -880,7 +880,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             written_frames = frame_callback_(output);
         } catch (const std::exception& e) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
-            log_error_fmt("event=playback.callback_error backend=wasapi err=\"{}\"", format_exception_message(e));
+            log_error_fmt("event=playback.callback_error backend=wasapi err=\"{}\"", aqua::log_quote(format_exception_message(e)));
 #else
             (void)e;
 #endif

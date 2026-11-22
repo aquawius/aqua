@@ -45,7 +45,7 @@ int main(int argc, char** argv)
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
         if (!log_file.empty()) {
-            aqua::log_info_fmt("event=cli.logging file=\"{}\"", log_file);
+            aqua::log_info_fmt("event=cli.logging file=\"{}\"", aqua::log_quote(log_file));
         }
         aqua::log_debug_fmt("event=cli.config log_level={} bind_v4={} bind_v6={} tcp_port={} udp_port={} channels={} sample_rate_hz={} encoding={} frame_count={} capture_source={} capture_device=\"{}\"",
             aqua::log_level_name(log_level),
@@ -56,7 +56,7 @@ int main(int argc, char** argv)
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
             cfg.frame_count,
             static_cast<int>(cfg.capture.source),
-            cfg.capture.route.is_pinned() ? cfg.capture.route.device->value() : std::string("system"));
+            aqua::log_quote(cfg.capture.route.is_pinned() ? cfg.capture.route.device->value() : std::string("system")));
 
         asio::io_context ioc;
         auto server = std::make_shared<aqua::runtime::ServerRuntime>(ioc, cfg);
@@ -135,7 +135,10 @@ int main(int argc, char** argv)
         // poll_control 已验证同构路径）。
         // 声明顺序保证 control_thread 先于其引用的 server / ioc 析构
         // （jthread 析构自动 request_stop + join，分片睡眠 ≤50ms 保证及时退出）。
-        std::jthread control_thread([&server, &ioc](std::stop_token st) {
+        // 运行期终态失败（Degraded / capture Fatal）由控制线程置位；主线程正常
+        // teardown 后按它返回 1，脚本用 `&&` 才能判出服务端失败（与 client 对齐）。
+        std::atomic<bool> terminal_failure { false };
+        std::jthread control_thread([&server, &ioc, &terminal_failure](std::stop_token st) {
             const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
             auto next = std::chrono::steady_clock::now() + period;
             while (!st.stop_requested()) {
@@ -154,6 +157,7 @@ int main(int argc, char** argv)
                         aqua::runtime::runtime_state_name(server->state()));
                 }
                 if (server->state() == aqua::runtime::RuntimeState::Degraded) {
+                    terminal_failure.store(true, std::memory_order_relaxed);
                     aqua::log_debug_fmt("event=cli.control_poll_terminal state={}",
                         aqua::runtime::runtime_state_name(server->state()));
                     server->stop();
@@ -166,6 +170,7 @@ int main(int argc, char** argv)
                 // 是唯一新增终止条件——无 capture 的会话无意义。
                 const auto action = server->service_capture_switching();
                 if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
+                    terminal_failure.store(true, std::memory_order_relaxed);
                     aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
                     server->stop();
                     ioc.stop();
@@ -232,9 +237,9 @@ int main(int argc, char** argv)
         aqua::log_info_fmt("event=cli.stopped frames_encoded={} frames_broadcast={} sessions={}",
             server->frames_encoded(), server->frames_broadcast(),
             server->sessions_snapshot().size());
-        return 0;
+        return terminal_failure.load(std::memory_order_relaxed) ? 1 : 0;
     } catch (const std::exception& e) {
-        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::format_exception_message(e));
+        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::log_quote(aqua::format_exception_message(e)));
         return 1;
     } catch (...) {
         aqua::log_fatal("event=cli.fatal");

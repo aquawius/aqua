@@ -299,7 +299,7 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
 ### 5.4 开播预填充与动态 T 的区别
 
 开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
-`max(min_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
+`max(startup_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
 目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，快照里
 `target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
 开播后的第一条 Info 行

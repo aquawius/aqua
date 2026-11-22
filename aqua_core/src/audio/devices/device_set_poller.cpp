@@ -45,7 +45,7 @@ std::optional<std::vector<AudioDeviceId>> DeviceSetPoller::enumerate_ids() const
         return ids;
     } catch (const std::exception& e) {
         log_debug_fmt("event=device.poll_failed component=poller reason=exception err=\"{}\"",
-            format_exception_message(e));
+            aqua::log_quote(format_exception_message(e)));
         return std::nullopt;
     } catch (...) {
         log_debug("event=device.poll_failed component=poller reason=unknown_exception");

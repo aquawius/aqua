@@ -173,7 +173,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 |---|---:|---|
 | 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
 | 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
-| target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_MIN_TARGET_MS` |
+| target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 固定模式起步 target | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS` |
 | 起步 target 结构上限 | `capacity × 2/3` | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
@@ -181,9 +181,10 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
   否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
-- 起步 target = `max(min_target_slots, 几何地板 + 1)`，再钳到
+- 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
   `[1, floor(capacity × 2/3)]`；固定模式取 4 槽。
-- `--playback-min-target-ms` 只抬高**起步** target；运行期地板由几何地板与漂移地板合成，
+- `--playback-startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
+  合成；毫秒→槽用 `slots_for_ms_ceil`（向上取整，保证不低于指定值）。
   不是持续生效的硬下限。
 
 ### 4.2 几何地板、T_max、headroom
@@ -387,7 +388,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
 | `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
 | `--playback-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
-| `--playback-min-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target |
+| `--playback-startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
 | `--playback-stall-peak-cap` | -1 | >0 = 槽覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms |
 | `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
 | `--playback-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
@@ -420,7 +421,7 @@ error/settle 两套窗口，不动跟随额度。
 - `--playback-stall-peak-cap` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
 - `--playback-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
 - `--playback-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
-- `--playback-min-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
+- `--playback-startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
 - `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--playback-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -492,8 +493,8 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
    `fromArray` 校验 166，而当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
    （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
 6. **（已修正）C API `jb_min_target_slots` 注释**：原写“0 = 默认 3”；已改为
-   “0 = 由 `PLAYOUT_DEFAULT_MIN_TARGET_MS` 推导”，ABI 不变。
-7. **（已修正）`--playback-min-target-ms` 的 help 文案**：已改为“只抬高起步 target、
+   “0 = 由 `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` 推导”，ABI 不变。
+7. **（已修正）`--playback-startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致。
 8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
    `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--ipv4/--ipv6`。
@@ -501,9 +502,8 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
    单 datagram 预算由分片器负责”。
 10. **（已修正）速率执行器头注释**：已改为 u64 路径使用 5 参 PI（`ki_per_ms2`）+
     漂移前馈，纯 P 只保留给 u16 冻结路径。
-11. **`event=cli.playback_options` 的来源后缀**：`prov.capacity` / `prov.min_target`
-    没有赋值点（跟踪它们的是已删除的历史名 `--jb-capacity` / `--jb-min-target`），
-    所以显式传毫秒参数也打印 `default`。以数值为准。
+11. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
+    `prov.capacity` / `prov.startup_target` 显式赋值，显式传毫秒参数打印 `cli`。
 12. **（已修正）reserve 衰减除数**：现在引用 `PLAYOUT_TARGET_EVAL_PERIOD_MS`
     （由 NS 常量派生），不再有 5000.0 字面量。
 13. **旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与

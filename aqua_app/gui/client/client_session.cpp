@@ -230,7 +230,7 @@ bool ClientSession::connect(const SessionConfig& config)
     } catch (const std::exception& e) {
         active_.store(false, std::memory_order_release);
         publish(UiPhase::Failed, std::string("无法创建会话线程：") + e.what());
-        aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", e.what());
+        aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", aqua::log_quote(e.what()));
         return false;
     } catch (...) {
         active_.store(false, std::memory_order_release);
@@ -342,7 +342,7 @@ void ClientSession::worker_main(SessionConfig config)
         ? aqua::audio::AudioRoute::pin(config.device_id)
         : aqua::audio::AudioRoute::follow_system();
     runtime_config.playout_capacity_slots = config.playout.capacity;
-    runtime_config.playout_min_target_slots = config.playout.min_target;
+    runtime_config.playout_startup_target_slots = config.playout.min_target;
     runtime_config.playout_stall_peak_cap_slots = config.playout.stall_peak_cap;
     runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_decay;
     runtime_config.estimator_stall_threshold_packets = config.playout.stall_threshold;
@@ -448,7 +448,7 @@ void ClientSession::worker_main(SessionConfig config)
                 publish(UiPhase::Failed,
                     "连接失败：" + endpoint_text(config) + "（详见运行日志）");
                 aqua::log_error_fmt("event=gui.connect_failed peer=\"{}\"",
-                    endpoint_text(config));
+                    aqua::log_quote(endpoint_text(config)));
                 clear_runtime_handles();
                 break;
             }
@@ -556,7 +556,7 @@ void ClientSession::worker_main(SessionConfig config)
         // 兜底：drain 到 UI 可见状态，并清掉 runtime / io_context 句柄——否则旧
         // runtime 会一直挂到下次 connect() 或进程退出（线程与 socket 都不释放）。
         try {
-            aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", e.what());
+            aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", aqua::log_quote(e.what()));
             publish(UiPhase::Failed, std::string("会话线程异常终止：") + e.what());
         } catch (...) {
         }

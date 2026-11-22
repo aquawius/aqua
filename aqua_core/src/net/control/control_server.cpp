@@ -35,7 +35,7 @@ public:
         const auto peer = socket_.remote_endpoint(ec);
         if (!ec) {
             log_debug_fmt("event=control.accept peer=\"{}\" family={}",
-                format_host_port(peer.address().to_string(), peer.port()),
+                aqua::log_quote(format_host_port(peer.address().to_string(), peer.port())),
                 family_ == net::IpFamily::V6 ? "v6" : "v4");
         }
         read_header();
@@ -183,7 +183,7 @@ std::expected<void, ControlError> ControlServer::start()
         std::error_code ec;
         const auto address = asio::ip::make_address(ip, ec);
         if (ec || !family_matches_slot(slot, address)) {
-            log_error_fmt("event=control.config_rejected reason=invalid_listen_address address=\"{}\" family=ipv{}", ip,
+            log_error_fmt("event=control.config_rejected reason=invalid_listen_address address=\"{}\" family=ipv{}", aqua::log_quote(ip),
                 slot == 0 ? 4 : 6);
             return fail(ControlError::InvalidConfig);
         }
@@ -204,17 +204,17 @@ std::expected<void, ControlError> ControlServer::start()
             acceptor.listen(asio::socket_base::max_listen_connections, ec);
         }
         if (ec) {
-            log_error_fmt("event=control.listen_failed address=\"{}:{}\" err=\"{}\"", ip, port, ec.message());
+            log_error_fmt("event=control.listen_failed address=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip), port, aqua::log_quote(ec.message()));
             return fail(ControlError::BindFailed);
         }
         if (port == 0) {
             port = acceptor.local_endpoint(ec).port();
             if (ec || port == 0) {
-                log_error_fmt("event=control.bind_failed stage=assigned_port err=\"{}\"", ec.message());
+                log_error_fmt("event=control.bind_failed stage=assigned_port err=\"{}\"", aqua::log_quote(ec.message()));
                 return fail(ControlError::BindFailed);
             }
         }
-        log_info_fmt("event=control.listening address=\"{}:{}\"", ip, port);
+        log_info_fmt("event=control.listening address=\"{}:{}\"", aqua::log_quote(ip), port);
         acceptors_[slot].emplace(std::move(acceptor));
         serving_[slot] = true;
         accept_on(slot);
@@ -237,7 +237,7 @@ void ControlServer::accept_on(std::size_t slot)
             }
             if (ec) {
                 if (ec != asio::error::operation_aborted) {
-                    log_warn_fmt("event=control.accept_failed err=\"{}\"", ec.message());
+                    log_warn_fmt("event=control.accept_failed err=\"{}\"", aqua::log_quote(ec.message()));
                     accept_on(slot); // 单次失败不终止 listener
                 }
                 return;
@@ -495,8 +495,8 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                         ack.detail = outcome.detail;
                         ack.server_can = outcome.server_can;
                         log_warn_fmt("event=control.connect_rejected peer=\"{}\" reason={} detail=\"{}\"",
-                            request.client_name, stream_reject_name(outcome.reject),
-                            outcome.detail);
+                            aqua::log_quote(request.client_name), stream_reject_name(outcome.reject),
+                            aqua::log_quote(outcome.detail));
                         sessions_.remove_session(*session_id);
                         connection->session_id = 0;
                         connection->send(encode_message(ack));
@@ -520,7 +520,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                 }
                 log_debug_fmt("event=control.session_created session=0x{:08X} family={} name=\"{}\" caps=0x{:08X} stream=0x{:08X} codec={} frame_count={} packet_us={} bitrate_kbps={}",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
-                    request.client_name, request.capabilities, ack.stream_id,
+                    aqua::log_quote(request.client_name), request.capabilities, ack.stream_id,
                     audio::media_codec_kind_name(
                         static_cast<audio::MediaCodecKind>(ack.codec)),
                     ack.frame_count, ack.packet_us, ack.opus_bitrate_kbps);

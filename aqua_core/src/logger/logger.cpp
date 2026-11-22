@@ -285,7 +285,7 @@ void init_logger(std::string_view log_file)
     spdlog::set_default_logger(std::move(logger));
     if (file == nullptr && !log_file.empty()) {
         // 到这里 default logger 已就绪，warn 能正常落地（日志失败不打断启动）。
-        log_warn_fmt("event=log.file_open_failed file=\"{}\" err=\"{}\"", log_file, file_error);
+        log_warn_fmt("event=log.file_open_failed file=\"{}\" err=\"{}\"", aqua::log_quote(log_file), aqua::log_quote(file_error));
     }
 }
 

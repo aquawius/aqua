@@ -105,7 +105,7 @@ std::expected<AudioDevice, AudioError> AAudioAudioDeviceManager::resolve(
         }
         log_debug_fmt(
             "event=device.resolve_failed backend=aaudio reason=unsupported_device_id_format device=\"{}\"",
-            requested->value());
+            aqua::log_quote(requested->value()));
         return std::unexpected(AudioError::DeviceNotFound);
     }
     return make_system_default(direction);

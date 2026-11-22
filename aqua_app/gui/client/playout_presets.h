@@ -9,7 +9,7 @@
 // Android 同口径），连接时作为显式槽覆盖传给 core；core 的权威默认是毫秒
 // （0 = 由 ms 推导，见 aqua_core/include/aqua/audio/playback/playout/playout_config.h）。
 //   capacity        → playout_capacity_slots（target 不超过它的 2/3）
-//   min_target      → playout_min_target_slots（target 硬下限）
+//   min_target      → playout_startup_target_slots（只影响起步 target）
 //   stall_peak_cap  → playout_stall_peak_cap_slots（一次大 stall 的 target 上限）
 //   stall_decay     → ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC（高位回落速率 ms/s）
 //   stall_threshold → ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（包周期）

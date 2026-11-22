@@ -158,7 +158,7 @@ bool AudioNetworkDispatcher::start()
         log_debug("event=server.dispatch_started");
         return true;
     } catch (const std::system_error& e) {
-        log_error_fmt("event=server.dispatch_start_failed err=\"{}\"", format_exception_message(e));
+        log_error_fmt("event=server.dispatch_start_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         return false;
     } catch (...) {
         log_error("event=server.dispatch_start_failed");

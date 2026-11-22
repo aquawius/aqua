@@ -142,7 +142,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     }
     if (endpoint.port() == 0 || endpoint.address().is_unspecified()) {
         log_trace_fmt("event=session.heartbeat_rejected reason=invalid_endpoint endpoint=\"{}\"",
-            aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
+            aqua::log_quote(aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port())));
         return HeartbeatOutcome::Rejected;
     }
 
@@ -182,7 +182,7 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
         republish_connected_locked();
         lock.unlock();
         log_debug_fmt("event=session.established session=0x{:08X} endpoint=\"{}\"", id,
-            aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
+            aqua::log_quote(aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port())));
         return HeartbeatOutcome::Established;
     }
     refreshed_.fetch_add(1, std::memory_order_relaxed);
@@ -197,11 +197,11 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
         // client 在 NAT 之后，自己感知不到映射变化（重绑/漫游/IPv6 轮换）；
         // server 侧是唯一能看见新地址的一方，这里是唯一的跟随点，值得 info。
         log_info_fmt("event=session.endpoint_changed session=0x{:08X} from=\"{}\" to=\"{}\"", id,
-            aqua::net::format_host_port(old_endpoint.address().to_string(), old_endpoint.port()),
-            aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
+            aqua::log_quote(aqua::net::format_host_port(old_endpoint.address().to_string(), old_endpoint.port())),
+            aqua::log_quote(aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port())));
     } else {
         log_trace_fmt("event=session.refreshed session=0x{:08X} endpoint=\"{}\"", id,
-            aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port()));
+            aqua::log_quote(aqua::net::format_host_port(endpoint.address().to_string(), endpoint.port())));
     }
     return HeartbeatOutcome::Refreshed;
 }
@@ -406,7 +406,7 @@ void SessionManager::republish_connected_locked()
         }
     } catch (const std::exception& e) {
         log_warn_fmt("event=session.republish_failed err=\"{}\"",
-            format_exception_message(e));
+            aqua::log_quote(format_exception_message(e)));
     } catch (...) {
         log_warn("event=session.republish_failed err=unknown_exception");
     }

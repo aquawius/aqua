@@ -208,9 +208,10 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   重排）；补 20 个缺失的 IWYU include；`#pragma once` 归零。
 - **测试**：971 → 964（删 PacketStoreAudit −7、删临时哨兵 −1）；0 disabled；
   Debug/Release 各 964/964。
-- **审计**：P13 独立审计 16 条结论；修复 dispatcher 重建 TOCTOU 与一批零行为问题，
-  剩余 6 条（GUI 槽口径、`slots_for_ms` 下界、日志引号转义、速率执行器死配置、
-  重组器计数器、provenance）记入 [known_issues.md](known_issues.md) §3。
+- **审计**：P13 独立审计 16 条结论；已修复 dispatcher 重建 TOCTOU、起步 target 下界取整、
+  日志值转义、重组器计数可观测、provenance、server 终态退出码，以及一批零行为问题。
+  剩余：GUI 槽口径（等 GUI 与 core 对齐时处理）、速率执行器配置（保留为后续入口）；
+  明细见 [known_issues.md](known_issues.md) §3/§8。
 
 门禁命令见 [testing.md](testing.md)；日志 schema 与事件词汇表见
 [diagnostics.md](diagnostics.md) §8.3/§8.4。

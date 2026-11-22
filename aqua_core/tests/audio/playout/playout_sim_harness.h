@@ -54,7 +54,7 @@
 //     snapshot grid (a 1Hz floor would sample the
 //     floor-driven fall dynamics at half the real-machine rate). Initial floor /
 //     initial target mirror the runtime construction path (nominal 10ms engine,
-//     min-target 11ms, cap ratio 2/3).
+//     startup-target 11ms, cap ratio 2/3).
 //   * Event ordering: arrivals and pulls are merged by virtual time; on an
 //     exact tie the arrival is processed first (deterministic convention).
 //
@@ -308,13 +308,13 @@ public:
             audio::geometric_floor_slots(engine_frames, geo.frame_count, geo.sample_rate),
             geo.capacity_slots > 1 ? geo.capacity_slots - 1 : 0);
         geometric_floor_ms_ = static_cast<double>(geom0) * packet_ms_;
-        const auto min_target_slots = config::slots_for_ms(
-            config::PLAYOUT_DEFAULT_MIN_TARGET_MS, geo.frame_count, geo.sample_rate);
+        const auto startup_target_slots = config::slots_for_ms_ceil(
+            config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS, geo.frame_count, geo.sample_rate);
         const auto target_cap = std::max<std::uint32_t>(1,
             static_cast<std::uint32_t>(static_cast<double>(geo.capacity_slots)
                 * config::PLAYOUT_TARGET_CAPACITY_RATIO));
         const auto initial_slots = std::clamp(
-            std::max(min_target_slots, geom0 + 1u), 1u, target_cap);
+            std::max(startup_target_slots, geom0 + 1u), 1u, target_cap);
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_ms = static_cast<double>(initial_slots) * packet_ms_;
         policy.target_floor_ms = geometric_floor_ms_;

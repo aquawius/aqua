@@ -62,10 +62,10 @@ std::string SnapshotLine::assemble() const
             line.push_back('}');
         } catch (const std::exception& e) {
             aqua::log_debug_fmt("event=diag.source_failed component={} source=\"{}\" err=\"{}\"",
-                component_name_, source.name, format_exception_message(e));
+                component_name_, aqua::log_quote(source.name), aqua::log_quote(format_exception_message(e)));
         } catch (...) {
             aqua::log_debug_fmt("event=diag.source_failed component={} source=\"{}\" err=unknown_exception",
-                component_name_, source.name);
+                component_name_, aqua::log_quote(source.name));
         }
     }
     return line;

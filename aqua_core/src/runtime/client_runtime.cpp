@@ -201,12 +201,12 @@ bool ClientRuntime::start()
     }
     // 端点配置是最先生效的前提：没有合法端点，后面的设备/资源副作用都不该发生。
     if (const auto endpoint_error = validate_client_endpoint(config_)) {
-        log_error_fmt("event=client.config_rejected reason=invalid_endpoint err=\"{}\"", *endpoint_error);
+        log_error_fmt("event=client.config_rejected reason=invalid_endpoint err=\"{}\"", aqua::log_quote(*endpoint_error));
         stop_locked();
         return false;
     }
     if (const auto identity_error = validate_client_identity(config_)) {
-        log_error_fmt("event=client.config_rejected reason=invalid_identity err=\"{}\"", *identity_error);
+        log_error_fmt("event=client.config_rejected reason=invalid_identity err=\"{}\"", aqua::log_quote(*identity_error));
         stop_locked();
         return false;
     }
@@ -227,12 +227,12 @@ bool ClientRuntime::start()
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
-    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} min_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} playback_device=\"{}\" playback_buffer_frames={} playback_low_latency={} prefer_current={}",
-        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), config_.client_name,
-        config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_min_target_ms,
+    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} playback_device=\"{}\" playback_buffer_frames={} playback_low_latency={} prefer_current={}",
+        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), aqua::log_quote(config_.client_name),
+        config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_startup_target_ms,
         config_.heartbeat_handshake_interval.count(),
         audio::audio_route_authority_name(config_.playback.route.authority),
-        pb_requested ? pb_requested->value() : std::string("system"),
+        aqua::log_quote(pb_requested ? pb_requested->value() : std::string("system")),
         config_.playback.frames_per_buffer,
         config_.playback.low_latency,
         config_.playback_prefer_current);
@@ -440,7 +440,7 @@ bool ClientRuntime::start()
         // 使 auto_return 与诊断与运行期 fallback 一致（否则永不自动切回）。
         const auto pinned_id = *pb_cfg.route.device;
         log_warn_fmt("event=client.playback_device_fallback device=\"{}\" error={} fallback=system",
-            pinned_id.value(), audio::audio_error_name(playback_start.error()));
+            aqua::log_quote(pinned_id.value()), audio::audio_error_name(playback_start.error()));
         pb_cfg.route = audio::AudioRoute::follow_system();
         playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [this](const audio::AudioStreamEvent& event) noexcept { on_playback_event(event); });
         if (playback_start) {
@@ -559,9 +559,9 @@ void ClientRuntime::stop_locked() noexcept
             (void)control_.disconnect(connect_result_.session_id);
         } catch (const std::system_error& e) {
             log_debug_fmt("event=client.disconnect_failed code={} message=\"{}\"",
-                e.code().value(), format_system_error_message(e.code()));
+                e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
         } catch (const std::exception& e) {
-            log_debug_fmt("event=client.disconnect_failed err=\"{}\"", format_exception_message(e));
+            log_debug_fmt("event=client.disconnect_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         } catch (...) {
             log_debug("event=client.disconnect_failed");
         }
@@ -673,9 +673,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     const auto resolved_capacity_slots = config_.playout_capacity_slots != 0
         ? config_.playout_capacity_slots
         : config::slots_for_ms(config_.playout_capacity_ms, frame_count, format.sample_rate);
-    const auto resolved_min_target_slots = config_.playout_min_target_slots != 0
-        ? config_.playout_min_target_slots
-        : config::slots_for_ms(config_.playout_min_target_ms, frame_count, format.sample_rate);
+    const auto resolved_startup_target_slots = config_.playout_startup_target_slots != 0
+        ? config_.playout_startup_target_slots
+        : config::slots_for_ms_ceil(config_.playout_startup_target_ms, frame_count, format.sample_rate);
     // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 5ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
@@ -719,7 +719,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 起步 target（槽）：自适应模式取"几何地板 + 1"与配置下限的较大者；
     // 固定模式取历史默认 4 槽。上限是容量 × 结构比例——留给抖动吸收。
     std::uint32_t initial_target_slots = config_.playout_adaptive_target
-        ? std::max(resolved_min_target_slots,
+        ? std::max(resolved_startup_target_slots,
               geometric_floor + static_cast<std::uint32_t>(1))
         : config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS;
     const auto target_cap = std::max<std::uint32_t>(1,
@@ -1023,7 +1023,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
             });
         } catch (const std::exception& e) {
             log_warn_fmt("event=client.recovery_wake_failed err=\"{}\"",
-                format_exception_message(e));
+                aqua::log_quote(format_exception_message(e)));
         } catch (...) {
             log_warn("event=client.recovery_wake_failed");
         }
@@ -1413,9 +1413,9 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
         }
     }
     log_info_fmt("event=client.set_playback_device device_target=\"{}\" route_mode={} active_device=\"{}\" lead_slots={} target_slots={}",
-        target ? target->value() : std::string("follow_system"),
+        aqua::log_quote(target ? target->value() : std::string("follow_system")),
         audio::route_intent_owner_label(playback_->intent_owner()),
-        playback_->active_device() ? playback_->active_device()->value() : std::string("unknown"),
+        aqua::log_quote(playback_->active_device() ? playback_->active_device()->value() : std::string("unknown")),
         playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
         playout_store_ != nullptr ? playout_store_->target_packets() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));

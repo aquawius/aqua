@@ -544,8 +544,8 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
-| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置、`--playback-*` 最终值与来源后缀；capacity/min-target 的来源后缀恒为 `default`（见 §11） |
-| `event=client.config` | Debug | client 运行期配置（容量、min-target、心跳、播放设备） |
+| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置、`--playback-*` 最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`） |
+| `event=client.config` | Debug | client 运行期配置（容量、startup-target、心跳、播放设备） |
 | `event=client.playback_ready` | Debug | 会话几何、槽数、解码器建立 |
 | `event=client.playout_store` | Info | 播放窗口 prefill / capacity |
 | `event=client.playout_start` | Info | 开播后一行（`start_skip==0` 也出）；`init_target_slots`=策略初始目标、`target_slots`=实际动态 T、`target_generation`=其代次 |
@@ -641,7 +641,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 原始日志是**机器/grep 口径**：一行一条事实、`event=` 必须是第一个 token；
 人读汇总用 `python scripts/analyze_cli_log.py <logs>`（脚本按格式分流：
 `event=` 行只匹配事件正则，P8 之前的旧行仍匹配旧散文正则，两代日志都能读）。
-每域的主要 action 与键：
+由引号包起来的自由文本值（`err=`/`message=`/`detail=`/`file=`/`name=`/`device=` 等）
+一律先过 `aqua::log_quote()`：它把 `\` 与 `"` 转义成 `\\` / `\"`，值内出现引号也不会
+提前终止 k=v 解析。每域的主要 action 与键：
 
 | domain | 主要 action | 主要键 / 说明 |
 |---|---|---|
@@ -732,10 +734,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
    `fromArray` 校验 `166`，而当前实际是 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
    （116 基础 + 35 尾部）。当前 Android 只消费模块化分组，扁平数组仅保留导出；
    不要按注释里的 157/166 做长度判断。
-2. **`event=cli.playback_options` 的来源后缀不完整**：`prov.capacity` /
-   `prov.min_target` 没有赋值点（跟踪它们的是已删除的槽覆盖参数），所以即使用户
-   显式传 `--playback-capacity-ms` / `--playback-min-target-ms`，后缀也打印 `default`。
-   行为以数值为准，不看后缀。
+2. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
+   `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--playback-capacity-ms` /
+   `--playback-startup-target-ms` 时后缀为 `cli`。
 3. **`jitter_control.desired_slots` 无来源**：TargetController 已删除，该字段恒 0；
    真正的 desired 只在 `event=playout.target_eval` 行。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再
