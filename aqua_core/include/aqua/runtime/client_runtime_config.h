@@ -9,7 +9,7 @@
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/audio_playback_config.h"
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/audio/playback/playout/rate_actuator.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_config.h"
@@ -27,7 +27,7 @@ struct ClientRuntimeConfig {
     // 容量/硬下限的**权威单位是毫秒**：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
     // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
-    double jb_capacity_ms = config::JB_DEFAULT_CAPACITY_MS;
+    double jb_capacity_ms = config::PLAYOUT_DEFAULT_CAPACITY_MS;
     std::uint32_t jb_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
@@ -37,11 +37,11 @@ struct ClientRuntimeConfig {
     bool jb_adaptive_target = true;
     // ---- 现场调优旋钮（仅 jb_adaptive_target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
-    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / buffer_config.h
+    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
     // target 硬下限（毫秒）。有效下限 = max(本值, 几何地板 × 包时长)：
     // 几何地板无条件托底，本旋钮只用于**抬高**最低延迟。
-    double jb_min_target_ms = config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS;
+    double jb_min_target_ms = config::PLAYOUT_DEFAULT_MIN_TARGET_MS;
     // ±1% 连续速率执行器（默认开；--jb-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
     bool jb_rate_control = true;
@@ -54,12 +54,12 @@ struct ClientRuntimeConfig {
     double jb_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--jb-stall-decay`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
-    // 取值理由见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
-    double jb_stall_peak_decay_ms_per_sec = config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
+    // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
+    double jb_stall_peak_decay_ms_per_sec = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
     // stall 门阈值（包周期倍数）= `--jb-stall-threshold`。**≤ 0 = 关检测**
     // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
-    // 的唯一 A/B 手段。取值理由见 config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
-    double jb_stall_threshold_packets = config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
+    // 的唯一 A/B 手段。取值理由见 config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
+    double jb_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // 每个 --jb-* 数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
     struct JbOptionProvenance {

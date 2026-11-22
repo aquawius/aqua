@@ -1,7 +1,7 @@
 #include "aqua/audio/playback/playout/playout_controller.h"
 
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/runtime/runtime_config.h"
 
@@ -129,7 +129,7 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
 {
     // 结构性下限：target 下限 = 几何地板 + 1，窗口再小就没有抖动吸收空间，
     // 策略的 [floor, floor] 区间会退化甚至反转。与 CLI/C API 的边界同一个值。
-    if (capacity_slots < config::JB_MIN_CAPACITY_SLOTS || frame_count == 0
+    if (capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS || frame_count == 0
         || frame_bytes == 0) {
         return std::unexpected(AudioError::InvalidArgument);
     }

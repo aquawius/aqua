@@ -106,7 +106,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsTargets)
 
     // T_max = cap(55) * 2/3 = 36 slots (guardrail).
     const auto max_target_slots = static_cast<std::uint32_t>(
-        static_cast<double>(55) * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO);
+        static_cast<double>(55) * config::PLAYOUT_TARGET_CAPACITY_RATIO);
 
     // ---- Criterion 1 (climb): 0->50ms climb, cur enters desired±1 slot
     // within ceil(gap_ms/25ms)*5s = 10s (frames-exact, ptime independent).

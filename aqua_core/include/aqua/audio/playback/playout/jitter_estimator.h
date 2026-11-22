@@ -18,7 +18,7 @@
 // 序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
 // 重扩展——wrap/大 gap 下不再选错方向。
 
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -29,12 +29,12 @@ namespace aqua::audio {
 // 滑动观测窗：[max_ext - (W-1), max_ext] 内见过的 seq 标记位。
 // duplicate = 窗内已见；reordered = 窗内未见但落后 max（乱但可能有用）；
 // late = 落后窗口之外（当前只计数，是否利用由实测数据决定）。
-// 窗宽 W 见 config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS（buffer_config.h）。
+// 窗宽 W 见 config::ESTIMATOR_REORDER_WINDOW_PACKETS（playout_config.h）。
 
 struct JitterEstimates {
     double transit_ms = 0.0; // 相对 transit（随机 offset 已消去，见 transit() 注释）
     // ---- transit 电平（纯诊断，不进控制）----
-    // transit 的慢跟随（EWMA，系数见 JB_TRANSIT_LEVEL_GAIN）：抖动只让它轻晃，
+    // transit 的慢跟随（EWMA，系数见 ESTIMATOR_TRANSIT_LEVEL_GAIN）：抖动只让它轻晃，
     // 路径延迟电平变化（AP 切换/路由跃迁/队列均衡点移动）会让它整段搬家。
     // base 是"历史最好"，level 是"现在在哪"——level - base 持续拉大 = 路径变差。
     double transit_level_ms = 0.0; // transit 慢跟随电平
@@ -87,7 +87,7 @@ struct JitterEstimates {
     // 近期最坏网络断流的衰减最大值（NetEq 式 peak detection）：每次 stall
     // 刷新为 max(峰值, 本次 excess)——buffer 须独自挺过的是超出发送时间轴的
     // 净延迟（三分类，不再取 RAW 间隔；纯丢包的大间隔不进这里）。无 stall
-    // 时线性衰减（速率见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。
+    // 时线性衰减（速率见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC）。
     // 播放策略用它把 target 抬到能挺过近期最坏间隙的水位——被 stall 门剔除出 J
     // 的尾部由这项补回。
     double stall_peak_ms = 0.0;
@@ -97,14 +97,14 @@ struct JitterEstimates {
     // 相对值会永远钉高位；差分天然漂移不变（漂移由 episodes + penalty 负责，
     // margin 只需覆盖网络抖动）。J 是均值，一包噪声就动；P99 只在尾部运动时
     // 搬家，所以拿它当抖动项（诊断 `tailm`/`p99`/`tsamp` 列）。
-    // 窗内样本 < JB_TAIL_MIN_SAMPLES 时发布 -1（reset 后同）：controller 按
+    // 窗内样本 < ESTIMATOR_TAIL_MIN_SAMPLES 时发布 -1（reset 后同）：controller 按
     // tail<0 取抖动项 0 落地板。**0.0 是合法测量值**（干净链路 P99 就是 0），不能当哨兵。
     double tail_p99_ms = -1.0; // 窗内单包偏差的 P99（ms）；<0 = 无尾部观测
-    std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = JB_TAIL_WINDOW_PACKETS）
+    std::uint64_t tail_samples = 0; // 窗内有效样本数（满窗 = ESTIMATOR_TAIL_WINDOW_PACKETS）
     // ---- 到达丢包六分类分账（末尾追加，保 ABI）----
     // loss_gap_* 保留为**总数**（口径与早先的三分类逐位等价：seq_gap>1 && !source_skip
     // && !excess_gap）。下面三组把它按 diff = arrival_interval − sender_ms 分账
-    // （容差 config::JB_LOSS_TOL_MS，ptime 独立）：pure（|diff|≤tol）/ early
+    // （容差 config::ESTIMATOR_LOSS_TOL_MS，ptime 独立）：pure（|diff|≤tol）/ early
     // （diff<−tol）/ delay（tol<diff≤stall_threshold 且非 stall）。三者互斥，
     // 事件/包数之和 = loss_gap_events / loss_gap_packets（stall 检测开启时）。
     // per-consumer：pure/early 不进 tail/J/arrival；delay 进 tail/J、不进 arrival。
@@ -145,21 +145,21 @@ public:
     // stall_threshold_packet_periods：超出发送时间轴的量（到达间隔 − 发送间隔）
     // 超过这么多**个包周期**即判为 stall（网络延迟断流）并从 J 中剔除（三分类判据；
     // 三分类；纯丢包 diff≈0 归 loss_gap，不触发）。默认值与取值理由见
-    // config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（buffer_config.h）。
+    // config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（playout_config.h）。
     // **≤ 0 = 关闭 stall 检测**（每个间隔都进 J，回到裸 RFC 3550）——这是验证
     // "stall 剔除到底有没有用"的唯一 A/B 手段。
     // stall_peak_decay_ms_per_sec：stall 峰值的衰减速度（ms/s）。**0 = 峰值永久
     // 保持**（极值实验：把"近期最坏间隙"变成"历史最坏间隙"）；负值 = 默认值。
-    // 取值理由见 config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
+    // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
     // 非法参数退化为 rate=1（不崩溃；ClientRuntime 传入前已校验）。
     // stall_floor_ms：stall 门的物理下限（ms）。阈值 = max(包周期倍数 × 包周期,
     // 本值)。细槽（2ms）时正常采集块的成串到达会超过 5 个包周期，没有下限会把
     // 稳态误判成断流；粗槽时本值不起作用。0 = 不设下限（组件单独使用/测试）。
     explicit JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t frames_per_packet,
         double stall_threshold_packet_periods
-        = config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+        = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
         double stall_peak_decay_ms_per_sec
-        = config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
         double stall_floor_ms = 0.0) noexcept;
 
     JitterEstimator(const JitterEstimator&) = delete;
@@ -187,11 +187,11 @@ private:
     const double timestamp_rate_hz_;
     const std::uint32_t frames_per_packet_ = 0; // 每包媒体帧数 F（源跳变成比例判定用）
     const double packet_ms_ = 0.0; // 一个包的媒体时长（ms），stall/台阶阈值的时间基
-    // Reorder-backfill window (ns) = max(JB_REORDER_BACKFILL_MS, 3*packet_ms).
-    // Time quantity, ptime-decoupled floor; see buffer_config.h. Accounting only.
+    // Reorder-backfill window (ns) = max(ESTIMATOR_REORDER_BACKFILL_MS, 3*packet_ms).
+    // Time quantity, ptime-decoupled floor; see playout_config.h. Accounting only.
     const std::int64_t reorder_backfill_ns_ = 0;
     const double stall_threshold_ms_ = 0.0; // = packet_ms_ × stall_threshold_packet_periods
-    const double transit_step_threshold_ms_ = 0.0; // = packet_ms_ × JB_TRANSIT_STEP_PACKETS
+    const double transit_step_threshold_ms_ = 0.0; // = packet_ms_ × ESTIMATOR_TRANSIT_STEP_PACKETS
     const double stall_peak_decay_ms_per_sec_ = 0.0; // stall 峰值衰减速率（0 = 不衰减）
 
     // strand 封闭状态（仅 update 侧读写）。
@@ -248,19 +248,19 @@ private:
     double stall_peak_ms_ = 0.0;
     std::int64_t stall_peak_last_ns_ = 0;
     // 尾部直方图（strand 封闭，抖动项的输入）：单包偏差滑动窗口。
-    // ring 存桶序号（止于 JB_TAIL_WINDOW_PACKETS），hist 做增量计数
+    // ring 存桶序号（止于 ESTIMATOR_TAIL_WINDOW_PACKETS），hist 做增量计数
     // （新样本 +1，滑出样本 -1），P99 每包现算 64 桶线性扫。
     // 约束与 J 本体一致：strand 内 O(1)/零分配/无锁，对外只经原子发布。
-    std::uint32_t tail_ring_[config::JB_TAIL_WINDOW_PACKETS] = { }; // 环内样本的桶序号
+    std::uint32_t tail_ring_[config::ESTIMATOR_TAIL_WINDOW_PACKETS] = { }; // 环内样本的桶序号
     std::uint32_t tail_head_ = 0; // 下一个写入位置
     std::uint32_t tail_count_ = 0; // 窗内有效样本数（≤ WINDOW）
-    std::uint32_t tail_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
+    std::uint32_t tail_hist_[config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS + 1] = { };
     // 到达间隔直方图（与尾部直方图同构）：只收非源断档/非 stall/非纯丢包的
     // 按序到达间隔，P99 作为发送节奏上界（block 项）。strand 封闭，对外经原子发布。
-    std::uint32_t arrival_ring_[config::JB_TAIL_WINDOW_PACKETS] = { };
+    std::uint32_t arrival_ring_[config::ESTIMATOR_TAIL_WINDOW_PACKETS] = { };
     std::uint32_t arrival_head_ = 0;
     std::uint32_t arrival_count_ = 0;
-    std::uint32_t arrival_hist_[config::JB_TAIL_HISTOGRAM_BUCKETS + 1] = { };
+    std::uint32_t arrival_hist_[config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS + 1] = { };
     // 控制面日志的里程碑计数（J 从 0 到收敛的 1/16/64/256 样本）。
     // 仅 AQUA_CLIENT_JB_TARGET_CONTROL_DEBUG_LOG 开启时递增，缺省构建下恒为 0。
     std::uint64_t jitter_sample_count_ = 0;

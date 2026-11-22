@@ -124,8 +124,8 @@ TEST(PlayoutSimHarness, VirtualClockAndFullWindowSemantics)
     // 12s / 7ms = 1714 pulls (floor); virtual grid, no wall-clock jitter.
     EXPECT_EQ(run.pulls, 12'000'000'000ull / 7'000'000ull);
     // Full-window semantics: 12s * 500pkt/s = 6000 samples > 2048 window.
-    EXPECT_EQ(run.final.tail_samples, config::JB_TAIL_WINDOW_PACKETS);
-    EXPECT_EQ(run.final_estimates.tail_samples, config::JB_TAIL_WINDOW_PACKETS);
+    EXPECT_EQ(run.final.tail_samples, config::ESTIMATOR_TAIL_WINDOW_PACKETS);
+    EXPECT_EQ(run.final_estimates.tail_samples, config::ESTIMATOR_TAIL_WINDOW_PACKETS);
     // Eval gate: first arrival evaluates immediately, then every >= 5s.
     ASSERT_GE(run.evals.size(), 3u);
     EXPECT_LT(run.evals.front().t_ns, 100'000'000ull); // ~1ms after start

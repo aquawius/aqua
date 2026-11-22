@@ -1,7 +1,8 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
+#include "aqua/diagnostics/diagnostics_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/session/stream_profile.h"
 #include "aqua/net/address/address_utils.h"
@@ -94,8 +95,8 @@ namespace {
     };
 
     // push strand 事件节流周期（reject 门内日志与 reanchor 无门日志共用）。
-    constexpr std::int64_t kJbRejectLogIntervalNs
-        = static_cast<std::int64_t>(config::JB_CONTROL_LOG_REJECT_INTERVAL_MS * 1'000'000.0);
+    constexpr std::int64_t kRejectLogIntervalNs
+        = static_cast<std::int64_t>(config::LOG_REJECT_INTERVAL_MS * 1'000'000.0);
 
 } // namespace
 
@@ -217,10 +218,10 @@ bool ClientRuntime::start()
         return false;
     }
     if (config_.jb_capacity_slots != 0
-        && (config_.jb_capacity_slots < config::JB_MIN_CAPACITY_SLOTS
-            || config_.jb_capacity_slots > config::JB_MAX_CAPACITY_SLOTS)) {
+        && (config_.jb_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
+            || config_.jb_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
         log_error_fmt("ClientRuntime: jb_capacity_slots must be {}..{}",
-            config::JB_MIN_CAPACITY_SLOTS, config::JB_MAX_CAPACITY_SLOTS);
+            config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
         stop_locked();
         return false;
     }
@@ -694,14 +695,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         : config::slots_for_ms(config_.jb_min_target_ms, frame_count, format.sample_rate);
     // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 5ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
-    if (resolved_capacity_slots < config::JB_MIN_CAPACITY_SLOTS
-        || resolved_capacity_slots > config::JB_MAX_CAPACITY_SLOTS) {
+    if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
+        || resolved_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS) {
         log_error_fmt(
             "ClientRuntime: playback window {} slots (capacity_ms={:g} packet_ms={:.3f}) is "
             "outside {}..{} slots",
             resolved_capacity_slots, config_.jb_capacity_ms,
             1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate),
-            config::JB_MIN_CAPACITY_SLOTS, config::JB_MAX_CAPACITY_SLOTS);
+            config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
         stop_locked();
         return false;
     }
@@ -740,10 +741,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     std::uint32_t initial_target_slots = config_.jb_adaptive_target
         ? std::max(resolved_min_target_slots,
               geometric_floor + static_cast<std::uint32_t>(1))
-        : config::JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS;
+        : config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS;
     const auto target_cap = std::max<std::uint32_t>(1,
         static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
-            * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO));
+            * config::PLAYOUT_TARGET_CAPACITY_RATIO));
     initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
     playout_capacity_slots_ = resolved_capacity_slots;
     playout_initial_target_ms_ = static_cast<double>(initial_target_slots) * packet_ms;
@@ -818,10 +819,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // controller 与 estimator 同寿（自适应开时）。
     // stall 门阈值与峰值衰减速率都可配（--jb-stall-threshold / --jb-stall-decay）：
     // 前者是"stall 剔除到底有没有用"的唯一 A/B 手段（≤0 = 回到裸 RFC 3550），
-    // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 buffer_config.h。
+    // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, config_.jb_stall_threshold_packets,
-        config_.jb_stall_peak_decay_ms_per_sec, config::JB_ESTIMATOR_STALL_FLOOR_MS);
+        config_.jb_stall_peak_decay_ms_per_sec, config::ESTIMATOR_STALL_FLOOR_MS);
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
@@ -860,7 +861,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 prev_ts, sequence, timestamp, frame_count, ts_jumps);
             if (jump_delta != 0) {
                 const bool first = !ts_jump_log.logged;
-                if (first || arrival_ns - ts_jump_log.last_log_ns >= kJbRejectLogIntervalNs) {
+                if (first || arrival_ns - ts_jump_log.last_log_ns >= kRejectLogIntervalNs) {
                     // t_ns = transport strand 的 arrival_ns，与 TGT_*/EST_* 行同一单调钟，
                     // 可直接把"源时间线跳变"与 target 决策/estimator 事件按时间 join。
                     log_warn_fmt(

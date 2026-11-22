@@ -339,7 +339,7 @@ cd aqua_app/aqua_android
    默认生效，不是文案里的 30/3 槽；以诊断的 `capacity_slots` / `target_ms` 和会话
    `packetMs` 为准。这是 UI 文案与 core 语义的已知偏差（本文件只记录，不改代码）。
 4. **C API 头注释有旧默认值**：`jb_min_target_slots` 注释仍写“0 = 默认 3”，实际默认来自
-   `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS`（11 ms）。以毫秒默认值链为准；汇总见
+   `PLAYOUT_DEFAULT_MIN_TARGET_MS`（11 ms）。以毫秒默认值链为准；汇总见
    [configuration.md](configuration.md) §10.6。
 5. **“欠载补偿”滑块已无实现**：App 仍把它作为 `jb_underrun_penalty_slots` 传给 C API，
    但该字段只保留 ABI，core 不读取（[configuration.md](configuration.md) §10.14）；拖动

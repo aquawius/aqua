@@ -171,12 +171,12 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 / 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| 容量默认 | 110 ms | `audio/playback/playout/buffer_config.h` `JB_DEFAULT_CAPACITY_MS` |
-| 容量槽下限 / 上限 | 4 / 512 | `buffer_config.h` `JB_MIN_CAPACITY_SLOTS` / `JB_MAX_CAPACITY_SLOTS` |
-| target 起步下限默认 | 11 ms | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS` |
-| 固定模式起步 target | 4 槽 | `buffer_config.h` `JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS` |
-| 起步 target 结构上限 | `capacity × 2/3` | `buffer_config.h` `JB_ADAPTIVE_TARGET_CAPACITY_RATIO` |
-| target 评估周期 | 5 s | `buffer_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
+| 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
+| 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
+| target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_MIN_TARGET_MS` |
+| 固定模式起步 target | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS` |
+| 起步 target 结构上限 | `capacity × 2/3` | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
+| target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
@@ -284,21 +284,21 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
-| `JB_ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `buffer_config.h` |
-| `JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `buffer_config.h` |
-| `JB_ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `buffer_config.h` |
+| `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h` |
+| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h` |
 | 动态 stall 阈值 | `max(5×packet_ms, 15ms)` | `jitter_estimator.cpp` |
-| `JB_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `buffer_config.h` |
-| `JB_LOSS_TOL_MS` | 2 ms | `buffer_config.h` |
-| `JB_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `buffer_config.h` |
-| `JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC` | 20 ms/s | `buffer_config.h` |
-| `JB_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `buffer_config.h` |
-| `JB_TAIL_WINDOW_PACKETS` | 2048 | `buffer_config.h` |
-| `JB_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `buffer_config.h` |
-| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `buffer_config.h` |
-| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 1 s | `buffer_config.h` |
-| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `buffer_config.h` |
-| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `buffer_config.h` |
+| `ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `playout_config.h` |
+| `ESTIMATOR_LOSS_TOL_MS` | 2 ms | `playout_config.h` |
+| `ESTIMATOR_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `playout_config.h` |
+| `ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC` | 20 ms/s | `playout_config.h` |
+| `ESTIMATOR_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `playout_config.h` |
+| `ESTIMATOR_TAIL_WINDOW_PACKETS` | 2048 | `playout_config.h` |
+| `ESTIMATOR_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 1 s | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `playout_config.h` |
 
 ### 4.6 u16 冻结路径
 
@@ -325,7 +325,7 @@ u64 生产路径不同：
 | 热路径日志节流 | 1 s | 同上 `LOG_THROTTLE_INTERVAL_NS` |
 | control poll | 500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL` |
 | 设备事件合并窗口 | 1000 ms | `runtime/gating/device_event_window.h` `DeviceEventMergeWindow` |
-| push 拒绝汇总节流 | 1000 ms | `buffer_config.h` `JB_CONTROL_LOG_REJECT_INTERVAL_MS` |
+| push 拒绝汇总节流 | 1000 ms | `aqua_core/include/aqua/diagnostics/diagnostics_config.h` `LOG_REJECT_INTERVAL_MS` |
 
 ## 6. 设备切换预算
 
@@ -493,7 +493,7 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
    `fromArray` 校验 166，而当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
    （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
 6. **C API `jb_min_target_slots` 注释**：注释写“0 = 默认 3”；实际默认来自
-   `JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11ms`（2ms 槽下 6 槽）。以毫秒默认值链为准。
+   `PLAYOUT_DEFAULT_MIN_TARGET_MS = 11ms`（2ms 槽下 6 槽）。以毫秒默认值链为准。
 7. **`--jb-min-target-ms` 的 help 文案**：help 仍写 “hard lower bound”，实际只
    抬高**起步** target；运行期地板由几何/漂移地板合成。以行为为准。
 8. **`DEFAULT_BIND_IP` 未使用**：`runtime_config.h` 仍保留
@@ -528,7 +528,7 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
 | 控制/UDP 默认值 | `control_config.h`、`udp_config.h` |
 | server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime_config.h` |
 | 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
-| 估计器/源时钟常量 | `audio/playback/playout/buffer_config.h` |
+| 估计器/源时钟常量 | `audio/playback/playout/playout_config.h` |
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
 | 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |
 | CLI 解析 | `aqua_app/cli/cli_parser/cli_parser_client.cpp`、`cli_parser_server.cpp` |

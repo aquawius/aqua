@@ -553,7 +553,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 热路径错误日志首条即时，之后按 `LOG_THROTTLE_INTERVAL_NS`（1s）汇总；
 `--jb-trace` 不受节流（它本身就是语料）。push 拒绝汇总用
-`JB_CONTROL_LOG_REJECT_INTERVAL_MS`。节流只影响日志密度，不影响计数。
+`LOG_REJECT_INTERVAL_MS`。节流只影响日志密度，不影响计数。
 
 ## 9. 判读顺序与常见误读
 

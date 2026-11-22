@@ -78,7 +78,7 @@
 //   (measured global max). Toggleable (enabled=false reproduces a noiseless
 //   ideal link). See ArrivalNoiseConfig below.
 
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/audio/playback/playout/jitter_estimator.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
@@ -309,10 +309,10 @@ public:
             geo.capacity_slots > 1 ? geo.capacity_slots - 1 : 0);
         geometric_floor_ms_ = static_cast<double>(geom0) * packet_ms_;
         const auto min_target_slots = config::slots_for_ms(
-            config::JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS, geo.frame_count, geo.sample_rate);
+            config::PLAYOUT_DEFAULT_MIN_TARGET_MS, geo.frame_count, geo.sample_rate);
         const auto target_cap = std::max<std::uint32_t>(1,
             static_cast<std::uint32_t>(static_cast<double>(geo.capacity_slots)
-                * config::JB_ADAPTIVE_TARGET_CAPACITY_RATIO));
+                * config::PLAYOUT_TARGET_CAPACITY_RATIO));
         const auto initial_slots = std::clamp(
             std::max(min_target_slots, geom0 + 1u), 1u, target_cap);
         audio::PlayoutPolicyConfig policy;
@@ -327,9 +327,9 @@ public:
         controller_ = std::move(*created);
         controller_->set_sample_rate(geo.sample_rate);
         estimator_ = std::make_unique<audio::JitterEstimator>(geo.sample_rate, geo.frame_count,
-            config::JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-            config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-            config::JB_ESTIMATOR_STALL_FLOOR_MS);
+            config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
+            config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+            config::ESTIMATOR_STALL_FLOOR_MS);
         tracker_ = std::make_unique<audio::SourceClockTracker>(geo.sample_rate, geo.frame_count);
         controller_->set_source_clock(tracker_.get());
         audio::StorePlaybackConfig stage_config;

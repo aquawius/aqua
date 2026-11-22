@@ -56,7 +56,7 @@ u16 旧路径逐位冻结，是为了防止重构意外改变旧行为，不是�
 
 **当前落点**：`audio/playback/playout/playout_controller.h`（`current_target_frames_`、
 `target_packets()` 派生）、`audio/playback/playout/playout_policy.h`、
-`audio/playback/playout/buffer_config.h`。
+`audio/playback/playout/playout_config.h`。
 
 **不要重新引入**：把毫秒存成控制状态；把槽当成跨 ptime 的策略输入；在 u64 路径上
 恢复 u16 的纯 P/2 票/6 票逻辑。

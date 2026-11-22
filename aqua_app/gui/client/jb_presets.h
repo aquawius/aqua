@@ -5,12 +5,12 @@
 // 数值与 Android 的 JbPreset / AdvancedScreen 逐项对齐；本模块同时是
 // UiState → ClientRuntimeConfig jb_* 字段的映射落点。
 //
-// 字段语义与 core 一一对应（见 aqua_core/include/aqua/audio/playback/playout/buffer_config.h）：
+// 字段语义与 core 一一对应（见 aqua_core/include/aqua/audio/playback/playout/playout_config.h）：
 //   capacity        → JB_DEFAULT_CAPACITY_SLOTS（target 不超过它的 2/3）
 //   min_target      → JB_ADAPTIVE_DEFAULT_MIN_TARGET_SLOTS（target 硬下限）
 //   stall_peak_cap  → JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS（一次大 stall 的 target 上限）
-//   stall_decay     → JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC（高位回落速率 ms/s）
-//   stall_threshold → JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（包周期）
+//   stall_decay     → ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC（高位回落速率 ms/s）
+//   stall_threshold → ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS（包周期）
 
 #include <cstdint>
 #include <string>

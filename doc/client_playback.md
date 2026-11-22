@@ -80,7 +80,7 @@ UDP datagram（transport strand）
 `PacketStore` 是固定容量、单生产者/单消费者的槽环，只做排序与有界存储；不等待、不重锚、
 不掩盖、不调度。
 
-- 容量默认按 `JB_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
+- 容量默认按 `PLAYOUT_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
   `--jb-capacity-slots` 显式覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
 - 落槽身份：生产路径使用 u64 媒体序号（`frame_index`）直通；u16 旧路径才用 wire seq 扩展。
 - 窗口 = `[play_floor, play_floor + capacity)`。到达分类：
@@ -148,7 +148,7 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
 - **stall（网络延迟断流）**：`diff > stall_threshold` 且非 timeline。计 `stall_events`，刷新
   stall_peak（用 excess，不是 RAW 间隔）。
 - **loss（网络丢包/晚到）**：`seq_gap > 1 && !source_skip && diff ≤ stall_threshold`。再按
-  `JB_LOSS_TOL_MS = 2ms` 分三账：
+  `ESTIMATOR_LOSS_TOL_MS = 2ms` 分三账：
   - `loss_pure`：`|diff| ≤ 2ms`；
   - `loss_early`：`diff < −2ms`（恢复包比发送时间轴早到，不是真实抖动）；
   - `loss_delay`：`2ms < diff ≤ stall_threshold`（丢包伴随亚阈延迟，尾部/J 应见、到达间隔不
@@ -626,4 +626,4 @@ Stopping
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
 | Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
 | 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
-| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/audio/playback/playout/buffer_config.h` |
+| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/audio/playback/playout/playout_config.h` |

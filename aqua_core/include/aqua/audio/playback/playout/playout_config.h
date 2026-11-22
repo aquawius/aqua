@@ -1,16 +1,17 @@
-#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H
-#define AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H
+#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
+#define AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
 
-// 抖动观测（JitterEstimator）、源时钟漂移观测（SourceClockTracker）与播放策略
-// （掩盖/重锚/目标水位）的常量集中地。
+// playout 模块（播放窗口几何 / 目标水位、JitterEstimator 网络观测、
+// SourceClockTracker 源时钟观测）的常量集中地；控制面日志节奏归
+// diagnostics/diagnostics_config.h（LOG_REJECT_INTERVAL_MS）。
 //
 // 所有常量位于 aqua::config 命名空间，与 udp_config.h / control_config.h /
 // runtime_config.h 共用同一命名空间，避免多个 config 命名空间互相遮蔽。
 //
 // 分层约定（与 udp_config.h 一致）：
-//   - 本文件 = Buffer 组件自己的默认取值，组件单独使用时也成立；
+//   - 本文件 = playout 模块自己的默认取值，模块单独使用时也成立；
 //   - runtime_config.h = runtime / CLI 层默认值与边界，引用本文件；
-//   - 三个组件头文件只保留类型与结构，默认数值一律从这里取；
+//   - playout 模块的三个组件头文件只保留类型与结构，默认数值一律从这里取；
 //   - CLI 的 --jb-* 默认值一律从这里取，避免同一旋钮两处定义。
 //
 // 调参提示：本文件的默认值是实测与仿真的结论，不是安全边界。多数常量可以
@@ -26,20 +27,20 @@ namespace aqua::config {
 // 环形槽数下限。低于 4 时 target 与窗口上下界无法保持严格序（几何地板 + 1
 // 会顶到窗口边缘，重锚兜底失去余量），PlayoutController::create 直接拒绝。
 // 这是**结构性**下限，不是经验值。
-inline constexpr std::uint32_t JB_MIN_CAPACITY_SLOTS = 4;
+inline constexpr std::uint32_t PLAYOUT_MIN_CAPACITY_SLOTS = 4;
 
 // 环形槽数上限。纯护栏，防误配置：一槽最多 8 KiB 帧（分片前），512 槽 ≈ 4 MiB
 // 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@5ms（Opus 默认）= 2.56s，
 // 已远超任何真实抖动需求。同时是 RT 护栏：重锚/窗口扫描是 O(capacity) 的
 // 低频异常路径，512 把单次扫描压在亚毫秒级。
-inline constexpr std::uint32_t JB_MAX_CAPACITY_SLOTS = 512;
+inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 512;
 
 // ==================== JitterEstimator（纯网络观测）====================
 
 // 滑动观测窗大小（包）：[max_ext-63, max_ext] 内见过的 seq 标记位。
 // 窗内已见 = duplicate；窗内未见但落后 max = reordered；窗外 = late。
 // 64 = u64 位图一位一包，零成本；再大要换结构。
-inline constexpr std::uint64_t JB_ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
+inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 
 // stall 判定阈值（**包周期**的倍数）：到达间隔超过它即判为 stall（时间断流），
 // 该间隔**不计入** RFC 3550 的 J，只记 stall_events。
@@ -50,14 +51,14 @@ inline constexpr std::uint64_t JB_ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // 回到裸 RFC 3550）。
 // 阈值保持 5 包周期（18ms）：文档里的真实网络停顿是 35–170ms，抬到 10 包周期
 // （36.5ms）就会漏掉下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
-inline constexpr double JB_ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
+inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 
 // stall 门的**物理下限**（ms）。阈值按"包周期倍数"配置，但包周期本身是派生的：
 // 2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~10ms）内多个包是成串到达的
 // ——正常发包的块间空档会被误判成断流，stall 峰值把 target 白白抬高 10ms。
 // 这个下限 = 一个 10ms 采集块 + 2.5 个 2ms 包：只在细槽（PCM 默认）上生效，
 // 粗槽（Opus 5ms 时 5 周期 = 25ms）本来就高于它。0 = 不设下限（组件单独使用）。
-inline constexpr double JB_ESTIMATOR_STALL_FLOOR_MS = 15.0;
+inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;
 
 // 源暂停（timeline gap）与网络 stall 的区分容差（**包周期**的倍数）。
 // 采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口前跳（seq 连续），
@@ -65,7 +66,7 @@ inline constexpr double JB_ESTIMATOR_STALL_FLOOR_MS = 15.0;
 // 发送间隔不变、只有到达变晚，差 ≈ 整个间隙。|差| ≤ 本容差才判为源暂停：
 // 容差覆盖两台机器 QPC 的晶振漂移与恢复包的调度延迟，又要远小于 stall 门，
 // 免得把"晚了半个门"的真丢包误判成源暂停。2 个包周期 = 7.3ms @F=175/48k。
-inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
+inline constexpr double ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 
 // 丢包三分账（到达丢包六分类）的 diff 容差（**ms，ptime 独立常数**）。
 // loss 三类共同前提 seq_gap>1 && !source_skip，再按 diff = arrival_interval −
@@ -75,13 +76,13 @@ inline constexpr double JB_TIMELINE_GAP_TOLERANCE_PACKETS = 2.0;
 // **不用 packet_ms**：这是"丢包恢复包的到达时刻偏离发送时间轴多少还算纯丢包"
 // 的物理容差（覆盖调度/时钟噪声），与包周期无关；timeline 容差（上面，ptime
 // 相关）是另一回事，两者不可混用。
-inline constexpr double JB_LOSS_TOL_MS = 2.0;
+inline constexpr double ESTIMATOR_LOSS_TOL_MS = 2.0;
 
 // Reorder-backfill window. Unit is
 // **milliseconds (ptime-decoupled)**, NOT a packet count: a transient seq gap is
 // held pending for this long waiting for a late backfill before it is committed
 // as real loss. window_bits_' 64 packets is a STORAGE bound, not this semantic
-// window. The effective window is max(JB_REORDER_BACKFILL_MS, 3 * packet_ms):
+// window. The effective window is max(ESTIMATOR_REORDER_BACKFILL_MS, 3 * packet_ms):
 // at coarse ptime a 3-packet reorder block can take longer than 50ms to fully
 // backfill (20ms ptime -> 3 packets = 60ms > 50ms), so the floor scales with the
 // packet period. Confirmed by the 20ms 3-packet reorder boundary test: a fixed
@@ -89,7 +90,7 @@ inline constexpr double JB_LOSS_TOL_MS = 2.0;
 // not. This window is estimator ACCOUNTING only — it never delays playback
 // (PacketStore delivery is untouched); loss/gap commitment is deferred at most
 // one window, and loss no longer drives T (removed the fast attack).
-inline constexpr double JB_REORDER_BACKFILL_MS = 50.0;
+inline constexpr double ESTIMATOR_REORDER_BACKFILL_MS = 50.0;
 
 // stall 峰值的衰减速度（ms/s）。estimator 跟踪"近期最坏到达间隙"的衰减最大
 // 值（NetEq DelayManager 的 peak detection 思路：每次 stall 刷新为
@@ -108,7 +109,7 @@ inline constexpr double JB_REORDER_BACKFILL_MS = 50.0;
 // 5 → 20 ms/s：一次 40ms 的到达间隙 2 秒内就衰减掉，而不是挂 8 秒。
 // 本机实测主机调度抖动会产生 20–55ms 的间隙，慢衰减会让 target 长时间停在
 // 高水位（"延迟棘轮"）。检测阈值不动，只加快回落。
-inline constexpr double JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 20.0;
+inline constexpr double ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 20.0;
 
 // ==================== JitterEstimator transit 台阶（纯诊断，不进控制）======================
 //
@@ -120,16 +121,16 @@ inline constexpr double JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC = 20.0;
 // 控制。固定毫秒阈值在这里是错的：F=480（10ms/包）时 10ms = 1 包，
 // 单包滑动就误报——这也是全仓检索后唯一的格式相关硬伤，其余控制量天然无量纲
 // （槽/包周期）或逐包换算，不受 F/采样率/声道影响。
-inline constexpr double JB_TRANSIT_STEP_PACKETS = 2.5;
+inline constexpr double ESTIMATOR_TRANSIT_STEP_PACKETS = 2.5;
 
 // transit 台阶的物理下限（ms）。与 stall 门同一类问题：2.5 个 2ms 包 = 5ms，
 // 低于采集块/QPC 时间线带来的正常 transit 波动（实测 6~7ms、约 1s 一次），
 // 会把采集时钟噪声报成"路径切换"。10ms 仍能覆盖实测的 +11~+38ms 路径跳变。
-inline constexpr double JB_TRANSIT_STEP_MIN_MS = 10.0;
+inline constexpr double ESTIMATOR_TRANSIT_STEP_MIN_MS = 10.0;
 
 // transit 电平的慢跟随系数（每包 EWMA）。1/64 @274 包/s ≈ 0.23s 时间常数：
 // 秒级跟住台阶，又不被单包抖动牵着走。诊断列 `trlvl` 即此值。
-inline constexpr double JB_TRANSIT_LEVEL_GAIN = 1.0 / 64.0;
+inline constexpr double ESTIMATOR_TRANSIT_LEVEL_GAIN = 1.0 / 64.0;
 
 // ==================== JitterEstimator 尾部直方图（默认抖动项输入）======================
 
@@ -139,21 +140,21 @@ inline constexpr double JB_TRANSIT_LEVEL_GAIN = 1.0 / 64.0;
 // 相对值钉高位；差分天然漂移不变。窗口滑出即遗忘——涨快（新极端立刻进 P99）
 // 跌慢（旧极端滑出才跌）天然不对称，不需要 dwell/限速第二套机制。
 // （大版本重构注：转正完成，尾部分位数就是抖动项本身；v1 的 ScaledJitter 已删除。）
-inline constexpr std::uint32_t JB_TAIL_WINDOW_PACKETS = 2048;
+inline constexpr std::uint32_t ESTIMATOR_TAIL_WINDOW_PACKETS = 2048;
 
 // 直方图桶数：1ms/桶，[0,64)ms + ≥64ms 溢出桶。64 桶线性扫求 P99，每包 O(64)
 // 可忽略；桶量化 1ms ≈ 0.27 槽，ceil 吸收。
-inline constexpr std::uint32_t JB_TAIL_HISTOGRAM_BUCKETS = 64;
+inline constexpr std::uint32_t ESTIMATOR_TAIL_HISTOGRAM_BUCKETS = 64;
 
 // 尾部分位数：P99。均值噪声碰不到它，只有尾部运动才搬得动 desired。
-inline constexpr double JB_TAIL_QUANTILE = 0.99;
+inline constexpr double ESTIMATOR_TAIL_QUANTILE = 0.99;
 
 // 尾部生效的最少样本数。窗口未满时 P99 ≈ 最大值（n<100 时单个 spike 直接
 // 就是 P99），冷启动一次断流能把 target 一步顶到顶——启动期水位本来就薄，
 // 未满时抖动项直接为 0（floor start）。128 包 ≈ 0.47s。
 // 未满时 estimator 发布 -1（诊断 p99 列显示 -1.0 = 暂无尾部数据，tsamples 列
 // 显示窗口填充进度），controller 按 tail<0 取抖动项 0 落到地板。
-inline constexpr std::uint32_t JB_TAIL_MIN_SAMPLES = 128;
+inline constexpr std::uint32_t ESTIMATOR_TAIL_MIN_SAMPLES = 128;
 
 // ==================== 源时钟漂移观测（SourceClockTracker）====================
 //
@@ -179,11 +180,11 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 // **硬性的结构约束，不是调优值**：target 顶到 capacity 时 lead 贴着窗口边缘，
 // 迟到包会直接变成 OutOfWindow 重锚；上 1/3 必须留给抖动吸收。历史实测顶穿
 // 的代价是 busy≈25% rx、underrun≈30%，而 UDP 零丢包。
-inline constexpr double JB_ADAPTIVE_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
+inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
 // 固定 target 模式（--jb-fixed-target）下的起步槽数；自适应模式由
 // ClientRuntime 按几何地板 + 1 与 min-target 注入 initial_target_ms。
-inline constexpr std::uint32_t JB_ADAPTIVE_DEFAULT_INITIAL_TARGET_SLOTS = 4;
+inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 
 // target 评估周期（ns）：target 是秒级慢变设定值，每 5s 才评估一次；上涨/下降
 // 投票与 reserve 衰减都以这个周期为拍。
@@ -191,12 +192,6 @@ inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
 
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
-
-// ==================== 控制面诊断日志 ====================
-
-// push 拒绝汇总日志的节流周期（ms）。首次拒绝立即打，之后最多每本周期一行；
-// 行内给出与上次打印之间的增量（累计计数器的差分）。同样是**日志节奏**。
-inline constexpr double JB_CONTROL_LOG_REJECT_INTERVAL_MS = 1000.0;
 
 // ---- 毫秒口径 ----
 //
@@ -206,8 +201,8 @@ inline constexpr double JB_CONTROL_LOG_REJECT_INTERVAL_MS = 1000.0;
 //
 // 110ms / 11ms 分别来自 master 的 30 槽 / 3 槽 @3.65ms；按毫秒表达后与 ptime
 // 解耦：2ms 槽得到 55/6 槽，5ms 槽得到 22/3 槽。
-inline constexpr double JB_DEFAULT_CAPACITY_MS = 110.0;
-inline constexpr double JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11.0;
+inline constexpr double PLAYOUT_DEFAULT_CAPACITY_MS = 110.0;
+inline constexpr double PLAYOUT_DEFAULT_MIN_TARGET_MS = 11.0;
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
 //
@@ -234,4 +229,4 @@ inline constexpr double JB_ADAPTIVE_DEFAULT_MIN_TARGET_MS = 11.0;
 }
 } // namespace aqua::config
 
-#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_BUFFER_CONFIG_H
+#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H

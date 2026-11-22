@@ -26,6 +26,10 @@ inline constexpr std::chrono::milliseconds DIAGNOSTICS_SNAPSHOT_INTERVAL { 1000 
 // 也会把调度抖动打进音频链路。
 inline constexpr std::int64_t LOG_THROTTLE_INTERVAL_NS = 1'000'000'000;
 
+// push 拒绝汇总日志的节流周期（ms）。首次拒绝立即打，之后最多每本周期一行；
+// 行内给出与上次打印之间的增量（累计计数器的差分）。同样是**日志节奏**。
+inline constexpr double LOG_REJECT_INTERVAL_MS = 1000.0;
+
 } // namespace aqua::config
 
 #endif // AQUA_DIAGNOSTICS_DIAGNOSTICS_CONFIG_H

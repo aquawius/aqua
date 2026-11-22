@@ -4,7 +4,6 @@
 #include "ui_state.h"
 
 #include <aqua/audio/audio_format.h>
-#include <aqua/audio/playback/playout/buffer_config.h>
 #include <aqua/audio/playback/audio_playback.h>
 #include <aqua/audio/playback/playout/playout_policy.h>
 #include <aqua/net/udp/udp_config.h>

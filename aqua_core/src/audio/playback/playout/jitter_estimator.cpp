@@ -1,5 +1,5 @@
 #include "aqua/audio/playback/playout/jitter_estimator.h"
-#include "aqua/audio/playback/playout/buffer_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include "aqua/logger/logger.h"
 
@@ -36,7 +36,7 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
     // Reorder-backfill window = max(50ms, 3*packet_ms) (time quantity,
     // ptime-decoupled floor). packet_ms_==0 (invalid params) -> 50ms.
     , reorder_backfill_ns_(static_cast<std::int64_t>(
-          std::max(config::JB_REORDER_BACKFILL_MS, 3.0 * packet_ms_) * kNsPerMs))
+          std::max(config::ESTIMATOR_REORDER_BACKFILL_MS, 3.0 * packet_ms_) * kNsPerMs))
     , stall_threshold_ms_(
           // 阈值必须显著大于 burst 串间间隔（≈2.7 包周期），否则会把正常发包
           // 误当 stall；<= 0 视为关闭（不做 stall 剔除）。
@@ -45,13 +45,13 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
                     stall_floor_ms > 0.0 ? stall_floor_ms : 0.0)
               : 0.0)
     , transit_step_threshold_ms_(packet_ms_ > 0.0
-              ? std::max(config::JB_TRANSIT_STEP_PACKETS * packet_ms_,
-                    config::JB_TRANSIT_STEP_MIN_MS)
+              ? std::max(config::ESTIMATOR_TRANSIT_STEP_PACKETS * packet_ms_,
+                    config::ESTIMATOR_TRANSIT_STEP_MIN_MS)
               : 0.0)
     // 0 = 峰值永久保持（合法极值，用于"历史最坏间隙"实验）；负值 = 默认值。
     , stall_peak_decay_ms_per_sec_(stall_peak_decay_ms_per_sec >= 0.0
               ? stall_peak_decay_ms_per_sec
-              : config::JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)
+              : config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)
 {
 }
 
@@ -260,9 +260,9 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // ---- seq 分类（与 JB 接受与否无关，观测的是网络）----
     if (ext <= max_ext_) {
         const std::uint64_t behind = max_ext_ - ext;
-        if (behind < config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS && (window_bits_ & (std::uint64_t { 1 } << behind)) != 0) {
+        if (behind < config::ESTIMATOR_REORDER_WINDOW_PACKETS && (window_bits_ & (std::uint64_t { 1 } << behind)) != 0) {
             duplicates_.fetch_add(1, std::memory_order_relaxed);
-        } else if (behind < config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS) {
+        } else if (behind < config::ESTIMATOR_REORDER_WINDOW_PACKETS) {
             reordered_.fetch_add(1, std::memory_order_relaxed);
             window_bits_ |= (std::uint64_t { 1 } << behind);
             // Reorder backfill: this newly-seen late seq cancels one unfilled slot of
@@ -296,7 +296,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         const std::uint64_t shift = seq_gap;
         max_ext_ = ext;
         // 窗口前移：老位丢弃（shift >= 64 则窗口全空）。
-        window_bits_ = (shift >= config::JB_ESTIMATOR_REORDER_WINDOW_PACKETS) ? 0 : (window_bits_ << shift);
+        window_bits_ = (shift >= config::ESTIMATOR_REORDER_WINDOW_PACKETS) ? 0 : (window_bits_ << shift);
         window_bits_ |= 1;
     }
 
@@ -343,7 +343,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     const bool arrival_gap
         = stall_threshold_ms_ > 0.0 && arrival_interval_ms > stall_threshold_ms_;
     const double timeline_tolerance_ms
-        = packet_ms_ * config::JB_TIMELINE_GAP_TOLERANCE_PACKETS;
+        = packet_ms_ * config::ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS;
     const bool within_tolerance = timeline_tolerance_ms > 0.0
         && std::abs(diff_ms) <= timeline_tolerance_ms;
     // 成比例跳变：seq 跳 N 槽且 ts 跳约 N×F。各流按自己帧长整除量化媒体时钟，
@@ -373,14 +373,14 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // loss_gap 保留为**总数**（口径与早先的三分类逐位等价：!excess_gap ⇔ diff≤阈值，
     // stall 检测开启时）。arrival 门与 loss_gap_* 计数仍用它，不改口径。
     const bool is_loss_gap = seq_gap > 1 && !source_skip && !excess_gap;
-    // loss 三分账共同前提：seq 缺口 + 无 marker。容差 JB_LOSS_TOL_MS 是 ptime
+    // loss 三分账共同前提：seq 缺口 + 无 marker。容差 ESTIMATOR_LOSS_TOL_MS 是 ptime
     // 独立常数（≠ timeline_tolerance，后者 ptime 相关，两者不可混用）。
     const bool loss_precondition = seq_gap > 1 && !source_skip;
-    const bool is_pure_loss = loss_precondition && std::abs(diff_ms) <= config::JB_LOSS_TOL_MS;
-    const bool is_loss_early = loss_precondition && diff_ms < -config::JB_LOSS_TOL_MS;
+    const bool is_pure_loss = loss_precondition && std::abs(diff_ms) <= config::ESTIMATOR_LOSS_TOL_MS;
+    const bool is_loss_early = loss_precondition && diff_ms < -config::ESTIMATOR_LOSS_TOL_MS;
     // 亚阈延迟（丢包伴随的真实延迟）：tol < diff ≤ 阈值 且非 stall。stall 检测
     // 关闭（阈值≤0）时本类为空（规格谓词 diff≤stall_threshold_ms_ 使然）。
-    const bool is_loss_delay = loss_precondition && diff_ms > config::JB_LOSS_TOL_MS
+    const bool is_loss_delay = loss_precondition && diff_ms > config::ESTIMATOR_LOSS_TOL_MS
         && diff_ms <= stall_threshold_ms_ && !is_stall;
     // normal = 其余 && !timeline（显式排除第六类）。门映射：
     //   J（else of is_stall）收 normal+loss_delay；tail（独立 if）收
@@ -510,7 +510,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
                     log_debug_fmt(
                         "JitterEstimator transit step: delta={:+.2f}ms level {:.2f} -> {:.2f}ms transit={:.2f}ms +{} (cum {}) seq={}",
                         step, transit_level_ms_,
-                        transit_level_ms_ + (transit_ms - transit_level_ms_) * config::JB_TRANSIT_LEVEL_GAIN,
+                        transit_level_ms_ + (transit_ms - transit_level_ms_) * config::ESTIMATOR_TRANSIT_LEVEL_GAIN,
                         transit_ms, step_events - step_log_events_, step_events, seq);
                     step_log_events_ = step_events;
                     step_log_last_ns_ = arrival_ns;
@@ -520,7 +520,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
 #endif
         }
         transit_level_ms_
-            += (transit_ms - transit_level_ms_) * config::JB_TRANSIT_LEVEL_GAIN;
+            += (transit_ms - transit_level_ms_) * config::ESTIMATOR_TRANSIT_LEVEL_GAIN;
         transit_level_ms_out_.store(transit_level_ms_, std::memory_order_relaxed);
     }
     if (!base_set_.load(std::memory_order_relaxed) || transit_ms < base_delay_ms_) {
@@ -549,29 +549,29 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         }
         // 先比较再转换：dev_ms 可能远大于 uint32 上限（病态 timestamp 差 /
         // 极低 timestamp_rate_hz），直接 static_cast 是 UB。
-        std::uint32_t bucket = dev_ms >= static_cast<double>(config::JB_TAIL_HISTOGRAM_BUCKETS)
-            ? config::JB_TAIL_HISTOGRAM_BUCKETS // ≥64ms 进溢出桶
+        std::uint32_t bucket = dev_ms >= static_cast<double>(config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS)
+            ? config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS // ≥64ms 进溢出桶
             : static_cast<std::uint32_t>(dev_ms);
-        if (tail_count_ < config::JB_TAIL_WINDOW_PACKETS) {
+        if (tail_count_ < config::ESTIMATOR_TAIL_WINDOW_PACKETS) {
             ++tail_count_;
         } else {
             // 满窗：先退役最老样本，窗口滑出即遗忘（跌慢的来源）。
             const auto old = tail_ring_[tail_head_];
-            if (old <= config::JB_TAIL_HISTOGRAM_BUCKETS) {
+            if (old <= config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS) {
                 --tail_hist_[old];
             }
         }
         tail_ring_[tail_head_] = bucket;
         ++tail_hist_[bucket];
-        tail_head_ = (tail_head_ + 1) % config::JB_TAIL_WINDOW_PACKETS;
+        tail_head_ = (tail_head_ + 1) % config::ESTIMATOR_TAIL_WINDOW_PACKETS;
         // 分位点现算：64 桶线性扫找 ceil(q×n) 累积点（每包 O(64)，可忽略）。
-        // q = config::JB_TAIL_QUANTILE（默认 0.99）。注意改 q 会让诊断列名 p99 不再贴切，
+        // q = config::ESTIMATOR_TAIL_QUANTILE（默认 0.99）。注意改 q 会让诊断列名 p99 不再贴切，
         // 所以要连字段名/文档一起改，别只动常量。
         const std::uint64_t threshold = static_cast<std::uint64_t>(
-            std::ceil(static_cast<double>(tail_count_) * config::JB_TAIL_QUANTILE));
+            std::ceil(static_cast<double>(tail_count_) * config::ESTIMATOR_TAIL_QUANTILE));
         std::uint64_t cum = 0;
         std::uint32_t p99 = 0;
-        for (std::uint32_t b = 0; b <= config::JB_TAIL_HISTOGRAM_BUCKETS; ++b) {
+        for (std::uint32_t b = 0; b <= config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS; ++b) {
             cum += tail_hist_[b];
             if (cum >= threshold) {
                 p99 = b;
@@ -587,25 +587,25 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 冷启动门与尾部一致（样本不足发布 -1）。
     if (!is_timeline_gap && !is_stall && !is_loss_gap) {
         const double gap_ms = arrival_interval_ms >= 0.0 ? arrival_interval_ms : 0.0;
-        const std::uint32_t bucket = gap_ms >= static_cast<double>(config::JB_TAIL_HISTOGRAM_BUCKETS)
-            ? config::JB_TAIL_HISTOGRAM_BUCKETS
+        const std::uint32_t bucket = gap_ms >= static_cast<double>(config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS)
+            ? config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS
             : static_cast<std::uint32_t>(gap_ms);
-        if (arrival_count_ < config::JB_TAIL_WINDOW_PACKETS) {
+        if (arrival_count_ < config::ESTIMATOR_TAIL_WINDOW_PACKETS) {
             ++arrival_count_;
         } else {
             const auto old = arrival_ring_[arrival_head_];
-            if (old <= config::JB_TAIL_HISTOGRAM_BUCKETS) {
+            if (old <= config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS) {
                 --arrival_hist_[old];
             }
         }
         arrival_ring_[arrival_head_] = bucket;
         ++arrival_hist_[bucket];
-        arrival_head_ = (arrival_head_ + 1) % config::JB_TAIL_WINDOW_PACKETS;
+        arrival_head_ = (arrival_head_ + 1) % config::ESTIMATOR_TAIL_WINDOW_PACKETS;
         const std::uint64_t threshold = static_cast<std::uint64_t>(
-            std::ceil(static_cast<double>(arrival_count_) * config::JB_TAIL_QUANTILE));
+            std::ceil(static_cast<double>(arrival_count_) * config::ESTIMATOR_TAIL_QUANTILE));
         std::uint64_t cum = 0;
         std::uint32_t p99 = 0;
-        for (std::uint32_t b = 0; b <= config::JB_TAIL_HISTOGRAM_BUCKETS; ++b) {
+        for (std::uint32_t b = 0; b <= config::ESTIMATOR_TAIL_HISTOGRAM_BUCKETS; ++b) {
             cum += arrival_hist_[b];
             if (cum >= threshold) {
                 p99 = b;
@@ -613,14 +613,14 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             }
         }
         arrival_gap_p99_ms_out_.store(
-            arrival_count_ < config::JB_TAIL_MIN_SAMPLES ? -1.0 : static_cast<double>(p99),
+            arrival_count_ < config::ESTIMATOR_TAIL_MIN_SAMPLES ? -1.0 : static_cast<double>(p99),
             std::memory_order_relaxed);
     }
-    // 冷启动门：样本不足时 P99≈最大值（tail_count_ < JB_TAIL_MIN_SAMPLES(128) 时单个 spike 就是 P99），直接驱动
-    // 会把启动期一次断流当成常态顶到顶。未满 JB_TAIL_MIN_SAMPLES 前发布 -1，
+    // 冷启动门：样本不足时 P99≈最大值（tail_count_ < ESTIMATOR_TAIL_MIN_SAMPLES(128) 时单个 spike 就是 P99），直接驱动
+    // 会把启动期一次断流当成常态顶到顶。未满 ESTIMATOR_TAIL_MIN_SAMPLES 前发布 -1，
     // controller 按 tail<0 取抖动项 0 落地板（floor start）。诊断 p99 列 -1.0
     // 即此状态，tsamp 列看填充进度。
-    if (tail_count_ < config::JB_TAIL_MIN_SAMPLES) {
+    if (tail_count_ < config::ESTIMATOR_TAIL_MIN_SAMPLES) {
         tail_p99_ms_out_.store(-1.0, std::memory_order_relaxed);
     }
 
