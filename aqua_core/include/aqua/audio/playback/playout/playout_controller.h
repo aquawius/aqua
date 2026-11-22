@@ -29,9 +29,9 @@
 //   push/audio 读）、pull_interval_ewma_ms_（audio 写、push/audio 读）、
 //   bl_ewma_ms_（stage 写、audio 读）、test_forced_target_slots_（control 写、push strand 读）。
 // 注意 update_target 跑在 push strand（收包线程，非音频线程）：它独占 target_rise_votes_ /
-//   target_fall_votes_ / last_target_eval_ns_ / target_changes_ / target_eval_seq_，
-//   只读上述原子与不可变配置。target_generation_ 由 update_target 与 reset 写
-//   （都是控制面，非音频线程）；last_drop_* 是消费者（音频线程）写、任意线程读的原子。
+//   target_fall_votes_ / last_target_eval_ns_ / last_event_eval_ns_ / target_changes_ /
+//   target_eval_seq_，只读上述原子与不可变配置。target_generation_ 由 update_target 与
+//   reset 写（都是控制面，非音频线程）；last_drop_* 是消费者（音频线程）写、任意线程读的原子。
 //
 // 关键约束：**push() 不得写任何消费者独占状态**，也不得调用 store_->reset()
 // （reset 要求双方静止）。时间线跳变由 pull() 在入口统一处理：先应用挂起的重锚，
@@ -411,6 +411,12 @@ public:
     {
         return target_changes_.load(std::memory_order_relaxed);
     }
+    // C2 事件触发评估的累计次数（诊断/测试读；u16 恒 0）。与 target_changes_ 相同，
+    // reset 不清零：它回答"本次进程里事件触发做过多少次评估"，不是会话内计数。
+    [[nodiscard]] std::uint64_t event_eval_count() const noexcept
+    {
+        return event_eval_count_.load(std::memory_order_relaxed);
+    }
     // ---- target trace（诊断；只观察，不进任何控制决策）----
     // target_generation：每次**实际** T 变更 +1（u64 帧级 / u16 槽级 rise & fall、
     // 强制 T 测试钩子生效值变化、reset 重播种到不同值）。语义约定：
@@ -728,7 +734,13 @@ private:
     std::uint32_t sample_rate_ = 48000;
     // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
+    // C2 事件触发评估的上一拍（push strand 独占 plain；reset 清零）。只用于最小间隔，
+    // **不参与 5s 网格**——事件评估不得重排周期评估的相位。
+    std::uint64_t last_event_eval_ns_ = 0;
     std::atomic<std::uint64_t> target_changes_ { 0 };
+    // 事件触发评估的累计次数（诊断/测试读；与 target_changes_ 一样**不**随 reset 清零，
+    // 跨会话日志仍可排序）。一次合并评估（周期+事件同拍）只计一次 event。
+    std::atomic<std::uint64_t> event_eval_count_ { 0 };
     // target trace：实际 T 变更代次（push strand / reset 写，任意线程读）与本次
     // 会话的真实评估序号（push strand 独占 plain；只进 TGT_EVAL 行，不发布到快照）。
     // 两者都**不**随 reset 清零：gen 保证"不变⇒T 不变"，eval 让跨会话日志仍可排序。

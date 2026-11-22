@@ -576,12 +576,37 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         return;
     }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
-    if (last_target_eval_ns_ != 0 && now_ns > last_target_eval_ns_
-        && (now_ns - last_target_eval_ns_) < config::PLAYOUT_TARGET_EVAL_PERIOD_NS) {
+    const bool periodic_due = last_target_eval_ns_ == 0 || now_ns <= last_target_eval_ns_
+        || (now_ns - last_target_eval_ns_) >= config::PLAYOUT_TARGET_EVAL_PERIOD_NS;
+    // C2 事件触发评估：真实 stall 峰值超过阈值 = 恢复风险已经发生，不能等最多 5s
+    // 的下一次网格。它只复用下面同一条评估体（同公式、同 25ms/eval 涨帽、同 clean
+    // 门控、同 reserve），不新增控制律分支；u16 冻结路径永不进入。一次触发一次评估，
+    // 重复触发受 min_interval 限速；与周期评估同拍时合并为一次，且**不**重排 5s
+    // 网格相位（周期相位只由 periodic_due 推进）。
+    const auto& event_cfg = policy_.config();
+    const bool event_due = event_cfg.event_eval_stall_threshold_ms > 0.0
+        && input.stall_peak_ms > event_cfg.event_eval_stall_threshold_ms
+        && has_u64_media() && event_cfg.event_eval_min_interval_ms > 0.0
+        && (last_event_eval_ns_ == 0 || now_ns <= last_event_eval_ns_
+            || static_cast<double>(now_ns - last_event_eval_ns_)
+                >= event_cfg.event_eval_min_interval_ms * 1'000'000.0);
+    if (!periodic_due && !event_due) {
         return;
     }
-    last_target_eval_ns_ = now_ns;
-    // 真实评估序号（5s 门之后）：只进 playout.target_eval，用于把同一次评估的多行日志
+    if (periodic_due) {
+        last_target_eval_ns_ = now_ns;
+    }
+    if (event_due) {
+        last_event_eval_ns_ = now_ns;
+        // 只进诊断/测试；与 target_changes_ 一样是累计值，reset 不清零。同拍合并
+        // （周期 + 事件）也计一次：该次评估确实同时满足了事件触发条件。
+        event_eval_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+#if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
+    // 稳定 token：本次评估由哪条门触发。同拍合并时周期门优先，因此只会是二者之一。
+    const char* eval_trigger = periodic_due ? "periodic" : "event";
+#endif
+    // 真实评估序号（评估门之后）：只进 playout.target_eval，用于把同一次评估的多行日志
     // 与快照对齐。不随 reset 清零（跨会话日志仍可排序）。
     [[maybe_unused]] const auto eval_seq = ++target_eval_seq_;
 
@@ -887,20 +912,24 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         }
     }
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
-    // One stable key=value line per real eval (after the 5s gate):
-    //   t_ns/eval/target_generation —— 时间、评估序号、T 代次（与 playout.target_chg / 快照关联键）
+    // One stable key=value line per real eval (after the eval gate):
+    //   t_ns/eval/trigger/event_eval_count —— 时间、评估序号、触发门
+    //   （periodic|event；同拍合并 = periodic）、累计事件评估次数
+    //   target_generation —— T 代次（与 playout.target_chg / 快照关联键）
     //   tail_p99_ms/stall_peak_ms/loss_events/arrival_gap_p99_ms —— 决策输入（estimator 快照）
     //   block_ms/floor_ms/drift_floor_ms/max_target_ms/target_ms/desired_slots/
     //   current_slots/reserve_ms —— 公式中间量
     //   rise_votes/fall_votes        —— 评估结束时的涨跌票数
     //   floor_driven/decision —— 实际动作名（与 playout.target_chg 的 reason 同一套 token）
     log_debug_fmt(
-        "event=playout.target_eval t_ns={} eval={} target_generation={} tail_p99_ms={:.2f} "
+        "event=playout.target_eval t_ns={} eval={} trigger={} event_eval_count={} target_generation={} tail_p99_ms={:.2f} "
         "stall_peak_ms={:.2f} loss_events={} arrival_gap_p99_ms={:.2f} "
         "block_ms={:.2f} floor_ms={:.1f} drift_floor_ms={:.1f} max_target_ms={:.1f} "
         "target_ms={:.2f} desired_slots={} "
         "current_slots={} reserve_ms={:.1f} rise_votes={} fall_votes={} floor_driven={} decision={}",
-        now_ns, eval_seq, target_generation_.load(std::memory_order_relaxed),
+        now_ns, eval_seq, eval_trigger,
+        event_eval_count_.load(std::memory_order_relaxed),
+        target_generation_.load(std::memory_order_relaxed),
         input.tail_p99_ms, input.stall_peak_ms, input.loss_events,
         input.arrival_gap_p99_ms, block_ms, effective_floor_ms,
         drift_floor_ms_.load(std::memory_order_relaxed), max_target_ms, target_ms, desired,
@@ -1988,7 +2017,9 @@ void PlayoutController::reset() noexcept
     drift_floor_converged_ = false;
     drift_floor_clean_votes_ = 0;
     // 5s 评估门相位清零：新流首个 update_target 立即评估，不被旧相位推迟最多 5s。
+    // 事件评估的限速相位同样清零：新会话的首个超阈值 stall 必须立即能评估。
     last_target_eval_ns_ = 0;
+    last_event_eval_ns_ = 0;
     target_rise_votes_ = 0;
     target_fall_votes_ = 0;
     // 控制律：frames control state + independent reserve reset with the

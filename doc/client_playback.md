@@ -184,7 +184,8 @@ Tracker 只观测源媒体时钟，不拥有播放头/策略：
 
 ### 5.1 公式
 
-每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）。输入是实测抖动，不是播放头误差；公式
+每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）；另有 C2 事件触发：单次 push 的
+`stall_peak_ms` 超过 30ms 时立即评估一次（见 §5.3）。输入是实测抖动，不是播放头误差；公式
 输出的是期望设定值 `desired`，当前 T 再按 §5.3 的涨跌规则向它收敛，不移动播放头。
 
 ```text
@@ -276,16 +277,29 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
   降到 0，不永久棘轮。`reserve_frames = base × (6 − clean_votes) / 6`。
 - 5s 评估门与漂移地板收敛门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
   把收敛票清零并弹回冷启界（valid 与否同值，均为 400ppm；raw 不进地板）。
+- **事件触发评估（C2，默认开）**：5s 网格之外，若本次 push 的 `stall_peak_ms >
+  event_eval_stall_threshold_ms`（默认 30ms）且距上次事件评估 ≥
+  `event_eval_min_interval_ms`（默认 1000ms），立即执行**一次**同一条评估体。仅 u64
+  生产路径参与，u16 冻结路径永不进入。一次触发一次评估，重复触发按间隔合并；与周期
+  评估同拍时合并为一次。事件评估**不推进也不重排** 5s 网格相位（只更新事件时间戳）。
+  25ms/eval 涨帽、clean 门控、reserve、`high_water` 与 clean 语义都不变；没有稳态
+  +4/+6ms 地板余量。阈值 0 关闭；启用事件触发时间隔必须 >0。
+  阈值 30ms 高于干净 5G 实测最大 stall（18.9ms，留约 11ms 余量）、低于实测拥塞瞬态
+  stall（~45ms）；2.4G PCM10 的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
+  预期不触发。这是**清洁安全的阈值取舍**，不是实网已验证结论：真机 5G 复测仍待完成；
+  默认开是 owner 对“稳定性优先于低延迟招牌”的取舍。事件评估不改写公式，只是把“已经
+  发生的恢复风险”提前兑现一次。
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
 "target_generation 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
 门控（**不需要**打开 `AQUA_CLIENT_RT_DEBUG_LOG`，因此不扰动实验）：
 
-- `event=playout.target_eval t_ns=… eval=… target_generation=… tail_p99_ms=… stall_peak_ms=…
+- `event=playout.target_eval t_ns=… eval=… trigger=… event_eval_count=… target_generation=… tail_p99_ms=… stall_peak_ms=…
   loss_events=… arrival_gap_p99_ms=… block_ms=… floor_ms=… drift_floor_ms=…
   max_target_ms=… target_ms=… desired_slots=… current_slots=… reserve_ms=… rise_votes=…
-  fall_votes=… floor_driven=… decision=…`：每次真实 5s 评估一行，`decision` 是
+  fall_votes=… floor_driven=… decision=…`：每次真实评估一行，`trigger=periodic|event`
+  （事件与周期同拍合并时记 `periodic`），`decision` 是
   `rise/fall_floor/fall_jitter/hold/wait_rise/wait_fall/rise_capped/reserve_hold`。
 - `event=playout.target_chg t_ns=… target_generation=… from_slots=… to_slots=…
   from_frames=… to_frames=… reason=… desired_slots=… reserve_ms=…`：每次实际变更一行，

@@ -67,6 +67,13 @@ struct ClientRuntimeConfig {
     // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
     // 的唯一 A/B 手段。取值理由见 config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
+    // C2 事件触发评估（仅 u64 生产路径、仅自适应 target）：
+    // `--playback-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
+    // 评估 target（不等 5s 网格）。默认 30ms；**0 = 关闭事件触发**；负值无效。
+    // `--playback-event-eval-interval-ms`：两次事件评估的最小真实间隔，默认 1000ms；
+    // 阈值 >0 时必须 >0。评估体/25ms 涨帽/clean 门控/reserve 都不变，周期网格不重排。
+    double playout_event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS;
+    double playout_event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
     // 每个 --playback-* 数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
     struct PlayoutOptionProvenance {
@@ -75,6 +82,8 @@ struct ClientRuntimeConfig {
         bool stall_peak_cap = false;
         bool stall_decay = false;
         bool stall_threshold = false;
+        bool event_eval_threshold = false;
+        bool event_eval_interval = false;
         bool splice = false;
     };
     PlayoutOptionProvenance playout_option_provenance;

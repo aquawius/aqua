@@ -177,6 +177,8 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 固定模式起步 target | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS` |
 | 起步 target 结构上限 | `capacity × 2/3` | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
+| 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS` |
+| 事件评估最小间隔 | 1000 ms | `playout_config.h` `PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS` |
 | 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
@@ -246,6 +248,20 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `max_rise_rate_ms_per_s` | 5 ms/s | `playout_policy.h` |
 | `max_fall_step_ms` | 20 ms/评估 | `playout_policy.h` |
 | `target_reserve_decay_ms` | 30000 ms | `playout_policy.h` |
+| `event_eval_stall_threshold_ms` | 30 ms（0 = 关） | `playout_policy.h`；CLI `--playback-event-eval-threshold-ms` |
+| `event_eval_min_interval_ms` | 1000 ms | `playout_policy.h`；CLI `--playback-event-eval-interval-ms` |
+
+- **事件触发评估（C2，默认开）**：5s 周期网格保持不变；单次 push 的
+  `stall_peak_ms > event_eval_stall_threshold_ms` 时，不等下一拍网格，立即走**同一条**
+  评估体一次。条件还包括：仅 u64 生产路径（u16 冻结路径永不进入）、
+  `event_eval_min_interval_ms > 0` 且距上次事件评估不少于该间隔。一次触发一次评估；
+  与周期评估同拍时合并为一次（只做一次评估）。事件评估只推进事件时间戳，**不推进也不重排**
+  5s 网格相位。25ms/eval 涨帽、clean 门控、reserve、`high_water` 与 clean 语义全部不变；
+  也没有稳态 +4/+6ms 地板余量。
+- 阈值 30ms 的依据：干净 5G 实测最大 stall 18.9ms（留约 11ms 余量），实测拥塞瞬态
+  stall ~45ms。2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
+  预期不触发。真机 5G 复测尚未完成；默认开是 owner 的取舍（稳定性优先于低延迟招牌），
+  不是“实网已验证”。`0` 关闭；启用事件触发时间隔必须 >0，否则 CLI 拒绝。
 
 - 快攻（rise）：每次评估步长 `min(gap, 5ms/s × 5s)`，即最多 25ms，**按帧精确累加**；
   上界钳到 `max_target_slots`。loss **绝不驱动** rise。

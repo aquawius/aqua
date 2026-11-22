@@ -62,12 +62,16 @@ int main(int argc, char** argv)
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
-            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} stall_peak_cap_ms={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
+            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} stall_peak_cap_ms={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_packets={:g} stall_threshold_source={} event_eval_threshold_ms={:g} event_eval_threshold_source={} event_eval_interval_ms={:g} event_eval_interval_source={} adaptive={} concealment={} splice={} splice_source={}",
                 cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
                 cfg.playout_startup_target_ms, prov.startup_target ? "cli" : "default",
                 cfg.playout_stall_peak_cap_ms, prov.stall_peak_cap ? "cli" : "default",
                 cfg.estimator_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
                 cfg.estimator_stall_threshold_packets, prov.stall_threshold ? "cli" : "default",
+                cfg.playout_event_eval_stall_threshold_ms,
+                prov.event_eval_threshold ? "cli" : "default",
+                cfg.playout_event_eval_min_interval_ms,
+                prov.event_eval_interval ? "cli" : "default",
                 cfg.playout_adaptive_target, cfg.playout_pcm_concealment,
                 cfg.playout_splice_enabled, prov.splice ? "cli" : "default");
         }

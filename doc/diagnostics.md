@@ -169,7 +169,7 @@ target trace（末尾追加，只观察）：
 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。C API 旧
 `jitter_control.desired_slots` 没有数据来源，恒为 0。`playout_decision` 组本身仍不由
 CLI 的 1s 行渲染；同一秒内的 `tail`/`stall` 输入以 `event=playout.target_eval` 行
-（5s 评估节奏）为准。
+（5s 网格 + C2 事件触发节奏）为准。
 
 `playback`（ClientRuntime 自有统计）：`pull_calls`、`pull_frames`、
 `pull_silence_frames`、`format_stage_overflows`。
@@ -564,7 +564,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
 | `event=playout.estimator_*`（anchor/anchor_rebuilt/milestone/transit/reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
 | `event=playout.stall` / `event=playout.source_skip` / `event=playout.timeline_gap` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `event=playout.target_eval`/`event=playout.target_chg` 同一单调钟）、`seq`、`gap_ms`/`excess_ms`/`threshold_ms`、`arrival_ms`/`sender_ms`/`diff_ms`、marker 佐证 |
-| `event=playout.target_eval` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval target_generation tail_p99_ms stall_peak_ms loss_events arrival_gap_p99_ms block_ms floor_ms drift_floor_ms max_target_ms target_ms desired_slots current_slots reserve_ms rise_votes fall_votes floor_driven decision` |
+| `event=playout.target_eval` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实评估一行：`t_ns eval trigger event_eval_count target_generation tail_p99_ms stall_peak_ms loss_events arrival_gap_p99_ms block_ms floor_ms drift_floor_ms max_target_ms target_ms desired_slots current_slots reserve_ms rise_votes fall_votes floor_driven decision`；`trigger=periodic/event` |
 | `event=playout.target_chg` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns target_generation from_slots to_slots from_frames to_frames reason desired_slots reserve_ms`；`reason=rise/fall_floor/fall_jitter/forced` |
 | `event=playout.reanchor` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
 | `event=playout.reanchor_posted` / `event=playout.drift_floor_capped` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | push strand 侧的后退重锚请求与漂移地板钳制 |
@@ -620,8 +620,11 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   「前缀 / 位置」列即按此写法。
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。
-- `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
-  `target_generation` 是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
+- `event=playout.target_eval` 字段口径：`eval` 是真实评估序号（评估门之后才递增，reset 不清）；
+  `trigger` 是**稳定 token**：`periodic` = 5s 网格触发，`event` = C2 事件触发；两者同拍时
+  合并为一次评估并记 `periodic`（事件不额外计费）。`event_eval_count` 是累计事件触发评估
+  次数（同拍合并也计一次，因为该次评估同时满足了事件条件；reset 不清）。`target_generation`
+  是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
   `current_slots` 是**评估前**的槽数（与 `event=playout.target_chg` 的 `from_slots`
   对齐，"这一拍变没变"看 `current_slots` 与 `to_slots`/`target_generation` 的组合）；
   `drift_floor_ms` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`max_target_ms` 是 T_max

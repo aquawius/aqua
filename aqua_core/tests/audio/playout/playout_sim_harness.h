@@ -382,6 +382,14 @@ public:
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_ms = static_cast<double>(initial_slots) * packet_ms_;
         policy.target_floor_ms = initial_floor_ms;
+        // The production C2 event gate is OFF in this harness: the simulation models
+        // event evaluation itself with the test-only EventEvalConfig eval-clock
+        // offset (so the "A" arm stays a pure 5s grid), and every golden/acceptance
+        // trajectory was locked against that grid. Leaving the real gate on here
+        // would both change those reference trajectories and double-trigger with
+        // the emulation when an experiment arm enables EventEvalConfig.
+        policy.event_eval_stall_threshold_ms = 0.0;
+        policy.event_eval_min_interval_ms = 0.0;
         policy_ = policy;
         auto created = audio::PlayoutController::create(geo.capacity_slots, geo.frame_count,
             frame_bytes_, std::byte { 0 }, policy, audio::AudioEncoding::PCM_S16LE);

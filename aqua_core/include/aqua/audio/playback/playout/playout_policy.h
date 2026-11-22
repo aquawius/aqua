@@ -8,6 +8,8 @@
 // 掩盖上限（按毫秒）与越窗重锚（兜底）。三者互不替代：慢的交速率、缺的交掩盖、
 // 迟到的交重锚。
 
+#include "aqua/audio/playback/playout/playout_config.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -189,6 +191,14 @@ struct PlayoutPolicyConfig {
     // Milliseconds (30s = 30000ms); the controller derives the decay vote count as
     // round(target_reserve_decay_ms / 5000ms eval period) = 6.
     double target_reserve_decay_ms = 30000.0;
+    // ---- C2 事件触发评估（仅 u64 生产路径；见 playout_config.h 的推导）----
+    // 一次 push 的 stall_peak_ms 超过本阈值时立即评估，而不等 5s 网格；评估体、
+    // 25ms/eval 涨帽、clean 门控与 reserve 全部复用，不新增控制律。0 = 关闭。
+    // 与周期评估同拍时合并为一次评估，且**不**重排 5s 网格相位。
+    double event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS;
+    // 两次事件评估之间的最小真实时间（ms）。<=0 = 关闭事件触发；>0 且阈值 >0 时，
+    // 反复超过阈值的 push 最多按此节奏各评估一次。
+    double event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
     // 实际生效的重锚冷却：去抖的目的是"让到达流在新时间线上稳定下来"，而稳定需要
     // 几个 **callback 周期**，不是几个固定毫秒。100 ms callback 的设备上一次 pull 就
     // 跨过 56 ms，固定值等于没有冷却。EWMA 未建立（第一拍）时退回固定下限。

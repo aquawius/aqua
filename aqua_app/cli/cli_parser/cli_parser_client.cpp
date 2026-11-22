@@ -73,6 +73,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)))
         ("playback-stall-threshold", "Stall gate in packet periods (default 5.0; only used when adaptive jitter is on). An arrival gap longer than this many packet periods counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). The physical threshold is floored at 15 ms (ESTIMATOR_STALL_FLOOR_MS): at a 2 ms ptime five periods are only 10 ms, i.e. shorter than a normal capture block's burst gap, which would misclassify steady-state sending as a stall. <= 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)))
+        ("playback-event-eval-threshold-ms", "C2 event-triggered target evaluation threshold in MILLISECONDS (default 30; only used when adaptive target is on and only on the u64 exact-media playback path). When one push sees an estimator stall peak above this value, the target is evaluated immediately instead of waiting for the next 5 s grid; the evaluation body, the 25 ms-per-eval rise cap, the clean-window fall gate and the reserve are all unchanged, and the periodic 5 s grid phase is NOT shifted. The 30 ms default sits above the measured clean-5G worst stall (~19 ms) and below the measured ~45 ms congestion-transient stalls; the 2.4G PCM10 profile has a 50 ms stall gate, so it is not expected to trigger. 0 DISABLES event evaluation (pure 5 s grid). Negative values are rejected.",
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS)))
+        ("playback-event-eval-interval-ms", "Minimum real time in MILLISECONDS between two event-triggered target evaluations (default 1000). One trigger performs one normal evaluation; repeated pushes above the threshold are coalesced to at most one evaluation per interval. Must be > 0 whenever --playback-event-eval-threshold-ms is > 0; values <= 0 are reported as invalid in that case. <= 0 together with a 0 threshold is inert and means event evaluation is off.",
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS)))
         ("playback-fixed-target", "Disable the adaptive target: start at the fixed 4-slot target and do not follow measured arrival jitter. Default is adaptive. Useful as an A/B baseline when tuning.",
             cxxopts::value<bool>()->default_value("false"))
         ("playback-no-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (up to 5 packets, then silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
@@ -180,6 +184,26 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.playout_stall_peak_cap_ms = result["playback-stall-peak-cap-ms"].as<double>();
         config.estimator_stall_peak_decay_ms_per_sec = result["playback-stall-decay"].as<double>();
         config.estimator_stall_threshold_packets = result["playback-stall-threshold"].as<double>();
+        // C2 事件触发：阈值 0 = 关闭；负值/非有限值无效。间隔只在事件启用时必须 >0
+        // （阈值 0 + 间隔 <=0 是"彻底关闭"，语义上自洽）。合法性由 parser 转译成
+        // 固定英文消息，避免 policy 层静默接受一个用户以为在生效的值。
+        config.playout_event_eval_stall_threshold_ms
+            = result["playback-event-eval-threshold-ms"].as<double>();
+        config.playout_event_eval_min_interval_ms
+            = result["playback-event-eval-interval-ms"].as<double>();
+        if (!std::isfinite(config.playout_event_eval_stall_threshold_ms)
+            || config.playout_event_eval_stall_threshold_ms < 0.0) {
+            std::cerr << "invalid --playback-event-eval-threshold-ms: must be >= 0 "
+                         "(0 disables event evaluation)\n";
+            return ParseOutcome::Error;
+        }
+        if (!std::isfinite(config.playout_event_eval_min_interval_ms)
+            || (config.playout_event_eval_stall_threshold_ms > 0.0
+                && config.playout_event_eval_min_interval_ms <= 0.0)) {
+            std::cerr << "invalid --playback-event-eval-interval-ms: must be > 0 "
+                         "when event evaluation is enabled\n";
+            return ParseOutcome::Error;
+        }
         // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
         // （client_main），不参与任何运行时决策。
         {
@@ -189,6 +213,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             prov.stall_peak_cap = result.count("playback-stall-peak-cap-ms") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
             prov.stall_threshold = result.count("playback-stall-threshold") != 0;
+            prov.event_eval_threshold = result.count("playback-event-eval-threshold-ms") != 0;
+            prov.event_eval_interval = result.count("playback-event-eval-interval-ms") != 0;
             prov.splice = result.count("playback-no-splice") != 0;
         }
         config.rpc_ip = result["rpc-ip"].as<std::string>();

@@ -195,6 +195,23 @@ inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
 inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
     = static_cast<double>(PLAYOUT_TARGET_EVAL_PERIOD_NS) / 1'000'000.0;
 
+// ---- C2 事件触发评估（仅 u64 生产路径）----
+//
+// 5s 网格是稳态节拍；一次真实 stall 已经发生"恢复风险"时，再等最多 5s 才评估
+// 会把恢复包的合流全部留给高水位修剪/掩盖。事件触发 = 该 push 的
+// `stall_peak_ms` 超过本阈值时立刻走**同一条**评估体（同一公式、同一 25ms/eval
+// 涨帽、同一 clean 门控、同一 reserve），不新增控制律分支。
+//
+// 阈值取 30ms：必须高于干净链路的实测最大 stall（5G 干净段 18.9ms），又低于
+// 实测拥塞瞬态（~45ms）；否则要么对干净 5G 误触发，要么在瞬态里不触发。
+// 2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 stall_peak，预期不触发。
+// 0 = 关闭事件触发（回到纯 5s 网格）。
+inline constexpr double PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS = 30.0;
+
+// 事件触发之间的最小真实时间间隔（ms）：一次触发只做一次常规评估，重复触发
+// 不得把评估节奏变成每包一次。默认 1000ms；<=0 = 关闭事件触发。
+inline constexpr double PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS = 1000.0;
+
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
 

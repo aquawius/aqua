@@ -108,6 +108,10 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 30.0) << "C2 默认开";
+    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
+    EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
+    EXPECT_FALSE(cfg.playout_option_provenance.event_eval_interval);
     EXPECT_TRUE(cfg.playout_adaptive_target);
     EXPECT_TRUE(cfg.playout_pcm_concealment);
     EXPECT_TRUE(cfg.playout_splice_enabled);
@@ -146,6 +150,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
 {
     const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
         "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
+        "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "250",
         "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
@@ -155,6 +160,8 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
+    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 0.0) << "0 = 关闭事件评估";
+    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
     EXPECT_FALSE(cfg.playout_adaptive_target);
     EXPECT_FALSE(cfg.playout_pcm_concealment);
     EXPECT_FALSE(cfg.playout_splice_enabled);
@@ -166,7 +173,36 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
     EXPECT_TRUE(prov.stall_threshold);
+    EXPECT_TRUE(prov.event_eval_threshold);
+    EXPECT_TRUE(prov.event_eval_interval);
     EXPECT_TRUE(prov.splice);
+}
+
+// C2 事件触发旋钮的边界：阈值 >=0（0 = 关闭）；事件启用时间隔必须 >0。
+// 阈值 0 + 间隔 0 表示"彻底关闭"，必须被接受而不是报错。
+TEST(CliClientOptionsContractTest, EventEvalThresholdAndIntervalAreValidated)
+{
+    const auto threshold_zero = run_with_defaults(
+        { "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "0" });
+    ASSERT_EQ(threshold_zero.outcome, aqua::cli::ParseOutcome::Run)
+        << threshold_zero.stderr_text;
+    EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_stall_threshold_ms, 0.0);
+    EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_min_interval_ms, 0.0);
+
+    const auto tuned = run_with_defaults(
+        { "--playback-event-eval-threshold-ms", "35", "--playback-event-eval-interval-ms", "500" });
+    ASSERT_EQ(tuned.outcome, aqua::cli::ParseOutcome::Run) << tuned.stderr_text;
+    EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_stall_threshold_ms, 35.0);
+    EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_min_interval_ms, 500.0);
+
+    expect_error(run_with_defaults({ "--playback-event-eval-threshold-ms", "-1" }),
+        "playback-event-eval-threshold-ms");
+    expect_error(
+        run_with_defaults({ "--playback-event-eval-interval-ms", "0" }),
+        "playback-event-eval-interval-ms");
+    expect_error(
+        run_with_defaults({ "--playback-event-eval-interval-ms", "-5" }),
+        "playback-event-eval-interval-ms");
 }
 
 TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsStillResolved)

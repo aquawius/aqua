@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **964/964**（Debug/Release 各 964 个注册用例） |
+| 用例数 | **981/981**（Debug/Release 各 981 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | Core+CLI 整理 campaign 收尾，2026-11-22 |
-| 历史基线 | 提交 `54f9630` 时每个配置 967 个；0.5.0 漂移地板修复后 971 个（其中临时 trace 哨兵 +1、删除 PacketStoreAudit 簇 −7）。均仅作历史记录，**不是当前契约** |
+| 记录时点 | C2 事件触发评估落地，2026-11-23 |
+| 历史基线 | 整理 campaign 收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；C2 生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981。均仅作历史记录，**不是当前契约** |
 
-964 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+981 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -117,6 +117,9 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
 - **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
+- **C2 事件触发评估**：`stall_peak_ms > 30ms` 且距上次事件评估 ≥1s 时提前走一次常规评估；
+  与 5s 周期评估同拍合并、不重排网格；阈值 0 或间隔 0 关闭；u16 冻结路径事件计数恒 0、
+  轨迹与关闭时逐拍一致。25ms/eval 涨帽、clean 门控、reserve、high_water 由既有用例继续锁定。
 - **掩盖上限**：PCM 填充与 Opus PLC 都按毫秒封顶，超限静音；缺失/迟到/重锚是不同路径。
 - **速率执行**：±1% 重采样、身份路径、欠载恢复与 u16 纯 P 冻结路径分别有回归。
 

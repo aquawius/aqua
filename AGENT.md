@@ -100,7 +100,7 @@ cmake --build --preset windows-x64-debug --parallel
 ctest --preset windows-x64-debug
 ```
 
-Release 把 `debug` 换成 `release`。当前基线是 Debug/Release 各 964 个用例全绿、0 disabled；
+Release 把 `debug` 换成 `release`。当前基线是 Debug/Release 各 981 个用例全绿、0 disabled；
 完整矩阵、并行运行与过滤见 [doc/testing.md](doc/testing.md)。Android 构建见
 [doc/build_and_release.md](doc/build_and_release.md) 与 [doc/android.md](doc/android.md)：
 Android preset 关闭 tests/apps，不在 Android 上运行 ctest。
