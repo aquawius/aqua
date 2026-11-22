@@ -9,7 +9,7 @@ Prints:
   - warnings and errors
   - 1 Hz diagnostics: playout lead/target/ratio/counters, rx rate, heartbeat misses
   - server encode/broadcast totals and session count
-  - with --jb-trace: UDP inter-arrival gap statistics (burst detection)
+  - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
 
 Only reads text logs; no dependencies beyond the standard library.
 """

@@ -269,7 +269,7 @@ TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
     EXPECT_EQ(controller.target_packets(), 2u) << "lo = hi = 20 ms / 10 ms = 2 包";
     EXPECT_LE(controller.target_packets(), 4u - 2u) << "留两包余量";
 }
-// stall 项上限（--jb-stall-peak-cap）：0 = 关闭该项，只留尾部项。
+// stall 项上限（--playback-stall-peak-cap）：0 = 关闭该项，只留尾部项。
 // 公式 target = max(tail, min(stall_peak, cap)) + block + packet。
 TEST(PlayoutTargetTest, StallCapZeroDisablesTheStallTerm)
 {

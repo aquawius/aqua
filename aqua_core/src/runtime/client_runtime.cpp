@@ -410,7 +410,7 @@ bool ClientRuntime::start()
                     if (!push_gate->allows_push()) {
                         return;
                     }
-                    // --jb-trace 伴生行：JBT（arrival 观测）不带 media_frame，
+                    // --playback-trace 伴生行：JBT（arrival 观测）不带 media_frame，
                     // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
                     if (packet_trace) {
                         log_trace_fmt("JBF seq={} media={} ts={} ssrc=0x{:08X}",
@@ -766,9 +766,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     policy.initial_target_ms = playout_initial_target_ms_;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
-    //   --jb-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
-    //   --jb-no-splice ：关掉接缝淡化（身份路径 A/B）
-    //   --jb-stall-peak-cap：>0 = 槽覆盖 → ms；0 = 关闭 stall 项；<0 = 策略默认 44ms
+    //   --playback-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
+    //   --playback-no-splice ：关掉接缝淡化（身份路径 A/B）
+    //   --playback-stall-peak-cap：>0 = 槽覆盖 → ms；0 = 关闭 stall 项；<0 = 策略默认 44ms
     if (!config_.playout_pcm_concealment) {
         policy.pcm_fill_ms = 0.0;
     }
@@ -817,7 +817,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
     // controller 与 estimator 同寿（自适应开时）。
-    // stall 门阈值与峰值衰减速率都可配（--jb-stall-threshold / --jb-stall-decay）：
+    // stall 门阈值与峰值衰减速率都可配（--playback-stall-threshold / --playback-stall-decay）：
     // 前者是"stall 剔除到底有没有用"的唯一 A/B 手段（≤0 = 回到裸 RFC 3550），
     // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
     estimator_ = std::make_shared<audio::JitterEstimator>(
@@ -913,7 +913,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     estimates.stall_peak_ms);
                 last_stalls = estimates.stall_events;
             }
-            // 逐包 trace（--jb-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
+            // 逐包 trace（--playback-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
             // 尾巴是当时的观测与决策。级别 trace：274 行/s 不该进默认 debug 视图。
             if (packet_trace) {
                 log_trace_fmt(

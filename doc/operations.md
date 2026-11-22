@@ -6,7 +6,7 @@
 `<server-ip>`、`<log-file>`、`<device-id>` 这类占位符，不写私有实验环境。
 
 一条总原则：**先分责，再调参。** 延迟/断续可能来自采集、网络、播放或设备端点；在证明属于
-哪一侧之前改 `--jb-*` 或加大缓冲，通常只是把问题搬到另一处。
+哪一侧之前改 `--playback-*` 或加大缓冲，通常只是把问题搬到另一处。
 
 ## 1. 快速分诊
 
@@ -317,7 +317,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 - 运行期地板 = `min(max(几何地板, 漂移地板), T_max)`；几何地板至少覆盖“一个回放 callback +
   一个采集块”折成的槽，粗槽 codec 还会多留一槽；
 - 上界 `T_max = capacity − headroom`，headroom 是时间量（不随 ptime 变成固定槽数）；
-- `--jb-min-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
+- `--playback-min-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
 - 目标公式只应由实测抖动/到达块/包周期驱动；loss 不应直接抬 T。
 
 在无线链路上要覆盖 p99 空隙，只能把 T 抬到能盖住它，或增加容量（当前不自动扩容）。经验换算：
@@ -331,7 +331,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 
 ### 4.5 测量装置本身
 
-- 长期开 `trace`/RT 日志会改变 timing，不能作为性能/稳定性基线；`--jb-trace` 是逐包语料，
+- 长期开 `trace`/RT 日志会改变 timing，不能作为性能/稳定性基线；`--playback-trace` 是逐包语料，
   不是长期运行模式。
 - 1Hz 诊断行在专用线程，但仍会写控制台/文件；重定向到慢速终端或网络盘可能反过来影响观测。
 - 测稳态至少连跑 60s；设备切换、起流、target 爬坡的头部数据要单独排除。
@@ -418,7 +418,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 
 - 默认 Info；1Hz 诊断行就是 Info，不需要 `debug`。
 - `--log-level debug`：启动配置、`CLI effective JB options`、判定明细、设备切换细节。
-- `--log-level trace`：逐包 `JBT`（需 `--jb-trace`）、底层收发。
+- `--log-level trace`：逐包 `JBT`（需 `--playback-trace`）、底层收发。
 - `--log-file <path>`：同一日志流 tee 到文件；启动截断、逐条 flush。排障优先用它，
   控制台只作为实时观察。
 - 编译期宏 `AQUA_SERVER_RT_DEBUG_LOG` / `AQUA_CLIENT_RT_DEBUG_LOG` /
@@ -442,10 +442,10 @@ python scripts/analyze_cli_log.py <client-log> <server-log>
 需要逐包到达语料时再短时开：
 
 ```powershell
-.\aqua_client_cli.exe --rpc-ip <server-ip> --jb-trace --log-level trace --log-file <trace-log>
+.\aqua_client_cli.exe --rpc-ip <server-ip> --playback-trace --log-level trace --log-file <trace-log>
 ```
 
-`--jb-trace` 行数随包率增长（Opus 5ms 约 200 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
+`--playback-trace` 行数随包率增长（Opus 5ms 约 200 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
 不要把它当性能基线长期开着。用 Git Bash 的 `kill` 停 Windows 原生进程不可靠（可能留下
 残留进程锁住 exe）；优先 Ctrl+C 一次优雅停止，日志尾部完整性依赖 `--log-file` 的 flush。
 

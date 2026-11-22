@@ -140,7 +140,7 @@ C API/JNI 字段里**（见 §7）。
 target trace（末尾追加，只观察）：
 
 - `target_generation`：每次**实际** T 变更 +1（u64 帧级 / u16 槽级的 rise、fall，
-  `--jb-test-force-target-slots` 钉住值变化，以及 reset 把 T 重播种到不同值）。
+  `--playback-test-force-target-slots` 钉住值变化，以及 reset 把 T 重播种到不同值）。
   语义约定 **"gen 不变 ⇒ T 不变"**：诊断/日志用同一个 `gen` 把快照、`TGT_EVAL`
   与 `TGT_CHG` 串起来。构造后初始 T 不算变更（从 0 起），reset 不清零。
 - `rate_state`：音频侧最近一拍速率环的控制动作（`0` normal / `1` freeze /
@@ -421,7 +421,7 @@ led{dec=0.87* store=16.3 ep=4.2 sum=21.4 tot=21.6 un=+0.2}
 | 项 | 生产默认 | 说明 |
 |---|---|---|
 | `injected_audio_drops` / `--drop-audio-percent` | 0 | 测试注入：到达 estimator 之后按序号哈希丢包，只影响播放观察，不改变 target |
-| `--jb-test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
+| `--playback-test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
 | `jitter_control` 旧组（`desired_slots`、水位带、episode 等） | 0 | TargetController 已删除，仅保留 ABI；多数字段无来源 |
 | `jitter_buffer` 旧组 | 部分映射 | 只搬有来源的计数（water/used/capacity/reanchor/pull 等）；`push_*`、`fill_episodes`、`drop_episodes`、`episode_state` 等为 0；`push_rejected_late` 实际映射 `po.late`，`fill_corrected_slots` 映射 `po.fill_slots` |
 | u16 路径相关字段 | 0 哨兵 | `reanc_src` / `supp` 只在 u16 对账；`ah` 仅 u64 有效 |
@@ -476,7 +476,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 - `loss_pure` / `loss_early` / `loss_delay`：只在 CLI 的 `est_lpure/learly/ldelay`。
 - `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、`scp`、`ah` 的
   完整来源链：只有 CLI/内部快照；C API 只暴露其中一部分（store/jc/net 组）。
-- `--jb-trace` 的 `JBT` 行只进日志，不进快照。
+- `--playback-trace` 的 `JBT` 行只进日志，不进快照。
 
 ## 8. 日志点位与调试开关
 
@@ -502,7 +502,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
 | `CLI config:` | Debug，无宏 | 启动期完整生效配置（client） |
-| `CLI effective JB options ...` | Debug，无宏 | 启动期 `--jb-*` 最终值与来源后缀；capacity/min-target 的来源后缀恒为 `default`（见 §9） |
+| `CLI effective JB options ...` | Debug，无宏 | 启动期 `--playback-*` 最终值与来源后缀；capacity/min-target 的来源后缀恒为 `default`（见 §9） |
 | `ClientRuntime config:` | Debug | client 运行期配置（容量、min-target、心跳、播放设备） |
 | `ClientRuntime playback pipeline ready:` | Debug | 会话几何、槽数、解码器建立 |
 | `ClientRuntime: playback served by PacketStore ...` | Info | 播放窗口 prefill / capacity |
@@ -511,7 +511,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `ClientRuntime geometric floor recalibrated ...` | Info | 设备切换/callback 几何变化后地板校正 |
 | `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
 | `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
-| `JBT seq=...` | Trace，`--jb-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
+| `JBT seq=...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `JitterEstimator ...`（anchor/milestone/transit/SSRC reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
 | `EST_STALL` / `EST_SOURCE_SKIP` / `EST_TIMELINE_GAP` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `TGT_EVAL`/`TGT_CHG` 同一单调钟）、seq、gap/excess/threshold、arrival/sender/diff、marker 佐证 |
 | `TGT_EVAL` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval gen tail stall loss arrgap block floor dfloor max target_ms desired cur reserve_ms rise fall floor_driven decision` |
@@ -547,12 +547,12 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 - `TGT_EVAL` / `TGT_CHG` 是 `desired`/`reserve` 的唯一文本来源；两者在
   `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（Debug preset + Debug 级别）下出现，
   **不需要打开任何 RT 日志宏**。Release 快照里没有 `desired`，不要去找。
-- `--jb-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
+- `--playback-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
 
 ### 8.4 节流
 
 热路径错误日志首条即时，之后按 `LOG_THROTTLE_INTERVAL_NS`（1s）汇总；
-`--jb-trace` 不受节流（它本身就是语料）。push 拒绝汇总用
+`--playback-trace` 不受节流（它本身就是语料）。push 拒绝汇总用
 `LOG_REJECT_INTERVAL_MS`。节流只影响日志密度，不影响计数。
 
 ## 9. 判读顺序与常见误读
@@ -611,7 +611,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
    不要按注释里的 157/166 做长度判断。
 2. **`CLI effective JB options` 的来源后缀不完整**：`prov.capacity` /
    `prov.min_target` 没有赋值点（跟踪它们的是已删除的槽覆盖参数），所以即使用户
-   显式传 `--jb-capacity-ms` / `--jb-min-target-ms`，后缀也打印 `default`。
+   显式传 `--playback-capacity-ms` / `--playback-min-target-ms`，后缀也打印 `default`。
    行为以数值为准，不看后缀。
 3. **`jitter_control.desired_slots` 无来源**：TargetController 已删除，该字段恒 0；
    真正的 desired 只在 `TGT_EVAL` 行。

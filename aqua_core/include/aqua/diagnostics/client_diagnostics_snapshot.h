@@ -211,7 +211,7 @@ struct ClientDiagnosticsSnapshot {
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
     struct PlayoutDecision {
-        bool adaptive = false; // --jb-fixed-target 时为 false
+        bool adaptive = false; // --playback-fixed-target 时为 false
         std::uint32_t geometric_floor_slots = 0; // 一次 callback + 一个采集块
         double tail_p99_ms = -1.0; // 尾部达分位；<0 = 窗口未满
         std::uint64_t tail_samples = 0;

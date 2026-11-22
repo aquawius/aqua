@@ -56,10 +56,10 @@ struct SessionConfig {
     PlayoutParams playout; // 已按预设解析好的 6 个参数
     // ---- 其余连接属性（设置 → 高级；与 CLI 同名开关一一对应）----
     // 不含 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略（见 ui_state.h）。
-    bool playout_adaptive_target = true;   // 关 = 固定 target（--jb-fixed-target）
-    bool playout_concealment = true;       // 关 = 缺帧直接静音（--jb-no-conceal）
-    bool playout_splice = true;            // 关 = 整包硬拼接（--jb-no-splice）
-    bool playout_packet_trace = false;     // 逐包 trace 日志（--jb-trace）
+    bool playout_adaptive_target = true;   // 关 = 固定 target（--playback-fixed-target）
+    bool playout_concealment = true;       // 关 = 缺帧直接静音（--playback-no-conceal）
+    bool playout_splice = true;            // 关 = 整包硬拼接（--playback-no-splice）
+    bool playout_packet_trace = false;     // 逐包 trace 日志（--playback-trace）
     int playback_buffer_frames = 0;   // 回放设备 I/O 粒度（0 = 设备最小周期）
 };
 

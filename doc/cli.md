@@ -202,7 +202,7 @@ main ioc（单线程）
 - 控制线程等待用 `wait_control_wake(分片 ≤50ms)`：周期 tick、事件唤醒、stop 请求
   三者都能在 ≤50ms 内被观察到；设备错误恢复不必等满 500ms。
 - 控制线程里会打印耗时 ≥5ms 的 poll（debug），但设备枚举/切换本身已经不在网络 ioc 上。
-- CLI 的 `--jb-trace` 打开而日志级别不到 trace 时，启动期发一条 warn（行被过滤掉）。
+- CLI 的 `--playback-trace` 打开而日志级别不到 trace 时，启动期发一条 warn（行被过滤掉）。
 - CLI **不做自动重连**：`Degraded`/`Fatal` 是终态，重连属于 App/GUI 层的会话编排
   （Android App 的做法见 [android.md](android.md)）。
 
@@ -217,7 +217,7 @@ main ioc（单线程）
 | TCP 控制面 Keepalive | 1s | 1s | `CONTROL_KEEPALIVE_INTERVAL` |
 | UDP 握手期 heartbeat | 1s | 1s | `HEARTBEAT_HANDSHAKE_INTERVAL` |
 | UDP 稳态 heartbeat | 1s | 1s | `HEARTBEAT_INTERVAL` |
-| `--jb-trace` 逐包行 | — | 跟随收包速率（trace 级） | `client_main` + push strand |
+| `--playback-trace` 逐包行 | — | 跟随收包速率（trace 级） | `client_main` + push strand |
 | 第二次信号强制退出 | 立即 | 立即 | `_Exit(128+signo)` |
 
 数字的完整清单与判死阈值见 [configuration.md](configuration.md) §2.2 / §5；本表只说明
@@ -263,36 +263,36 @@ CLI 侧由谁、以什么节奏驱动。
 | `--rpc-port <port>` | 控制面 TCP 端口；0 被拒绝。 |
 | `--udp-force-port <port>` | 覆盖服务端通告的 UDP **端口**，不覆盖地址（地址恒为控制连接对端）。0 被拒绝。 |
 | `--client-name <name>` | 协议身份；长度不变量由 Core `validate_client_identity` 守。解析器只转译失败原因。 |
-| `--jb-rate-control[=true/false]` | 连续速率执行器（默认开）。显式 `=true` / `=false` 都生效；用 `=` 形式。 |
-| `--jb-no-rate-control` | `--jb-rate-control=false` 的简写覆盖项。**两者同时出现时它赢**；`--jb-no-rate-control=false` 不构成关闭。 |
+| `--playback-rate-control[=true/false]` | 连续速率执行器（默认开）。显式 `=true` / `=false` 都生效；用 `=` 形式。 |
+| `--playback-no-rate-control` | `--playback-rate-control=false` 的简写覆盖项。**两者同时出现时它赢**；`--playback-no-rate-control=false` 不构成关闭。 |
 | `--request-codec <pcm 或 opus>` | 握手偏好；空 = 不表态，跟随服务端。服务端可拒绝并给结构化原因。 |
 | `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。必须与服务端打包时长一致（否则需要 per-client 重打包）。 |
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
-| `--jb-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
-| `--jb-min-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，运行期地板由几何/漂移地板合成；help 文案仍写“hard lower bound”，以行为为准（见 §8）。 |
-| `--jb-stall-peak-cap <slots>` | stall 峰值项上限（槽口径）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认。仅自适应 target 开时生效。 |
-| `--jb-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
-| `--jb-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
-| `--jb-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
-| `--jb-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
-| `--jb-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
-| `--jb-trace` | 逐包一行 `JBT`（trace 级）；打开但级别不到 trace 时启动期 warn。建议配 `--log-file`。 |
+| `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
+| `--playback-min-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，运行期地板由几何/漂移地板合成；help 文案仍写“hard lower bound”，以行为为准（见 §8）。 |
+| `--playback-stall-peak-cap <slots>` | stall 峰值项上限（槽口径）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认。仅自适应 target 开时生效。 |
+| `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
+| `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
+| `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
+| `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
+| `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
+| `--playback-trace` | 逐包一行 `JBT`（trace 级）；打开但级别不到 trace 时启动期 warn。建议配 `--log-file`。 |
 | `--drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |
-| `--jb-test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
+| `--playback-test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
 | `--playback-buffer-frames <frames>` | 播放设备 I/O 粒度（音频层缓冲），不是网络 F。0 = 后端最小周期（WASAPI）/后端自选（AAudio）；WASAPI 取最接近的引擎周期并钳到端点范围。 |
 | `--playback-endpoint-padding-periods <n>` | WASAPI 端点缓冲水位（引擎周期倍数）：必须有限；`≤0` = 灌满端点；正值钳到 `[1 周期, 端点 buffer]`。非 WASAPI 忽略。 |
 | `--playback-device-id <id>` | 钉住 OUTPUT 播放设备；启动期解析失败拒绝启动；运行期设备消失则回退系统默认。 |
 | `--log-level` / `--log-file` / `--list-devices` / `--version` / `--help` | 见 §5.1。 |
 
-`--jb-*` 与 `--playback-*` 是**连接属性**：播放窗口/设备在 connect/start 时构造，运行期
-不可切换；改完要重新连接。`--drop-audio-percent` 与 `--jb-test-force-target-slots` 是
+`--playback-*` 是**连接属性**：播放窗口/设备在 connect/start 时构造，运行期
+不可切换；改完要重新连接。`--drop-audio-percent` 与 `--playback-test-force-target-slots` 是
 test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) §18）。
 
 ### 5.4 已移除 / 不要使用
 
 | 旧参数 | 现状 |
 |---|---|
-| `--jb-capacity`、`--jb-min-target` | **已移除**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--jb-capacity-ms` / `--jb-min-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
+| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-min-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--ipv4` / `--ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
 
@@ -341,15 +341,15 @@ Degraded / 采集链耗尽。
   server/client name/capacity/min target/heartbeat/UDP override/device/buffer，并另打印
   `CLI effective JB options (src: cli=explicit, default=built-in)`。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
-- 已知来源后缀问题：`prov.capacity` / `prov.min_target` 没有赋值点（跟踪它们的是已删除的
+- 已知来源后缀问题：`prov.capacity` / `prov.min_target` 没有赋值点（跟踪它们的是已删除的历史名
   `--jb-capacity` / `--jb-min-target`），所以显式传毫秒参数也会打印 `default`。以数值为准，
   见 [configuration.md](configuration.md) §10.11。
-- `--jb-trace` 的行是 trace 级；级别不够时只有启动 warn，不会静默“开了没输出”。
+- `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn，不会静默“开了没输出”。
 
 ## 8. 已知偏差与文档口径
 
 1. **server 终态退出码 0**：§6.1；待修，不在本文件“规范化”成 1。
-2. **`--jb-min-target-ms` help 文案**：仍写 “hard lower bound”，实际只抬高起步 target；
+2. **`--playback-min-target-ms` help 文案**：仍写 “hard lower bound”，实际只抬高起步 target；
    运行期地板由几何地板与漂移地板合成。以行为为准（[configuration.md](configuration.md) §10.7）。
 3. **`CLI effective JB options` 来源后缀**：capacity/min_target 恒为 `default`
    （[configuration.md](configuration.md) §10.11）。

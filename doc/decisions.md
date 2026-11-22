@@ -311,7 +311,7 @@ v6_only，`::ffff:` 永不进入系统。诊断、绑定、统计、收包健康
 
 ## 18. 测试钩子与生产路径隔离
 
-**决策**：`--drop-audio-percent`、`--jb-test-force-target-slots`、仿真 harness、
+**决策**：`--drop-audio-percent`、`--playback-test-force-target-slots`、仿真 harness、
 u16 冻结分支都是 test-only/冻结路径；不得成为生产默认，也不得作为产品行为宣传。
 测试钩子只改被声明的目标（例如只改 T 设定值，不动播放头/窗口/掩盖）。
 

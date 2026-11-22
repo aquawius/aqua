@@ -12,7 +12,7 @@
 //   - 本文件 = playout 模块自己的默认取值，模块单独使用时也成立；
 //   - runtime_config.h = runtime / CLI 层默认值与边界，引用本文件；
 //   - playout 模块的三个组件头文件只保留类型与结构，默认数值一律从这里取；
-//   - CLI 的 --jb-* 默认值一律从这里取，避免同一旋钮两处定义。
+//   - CLI 的 --playback-* 默认值一律从这里取，避免同一旋钮两处定义。
 //
 // 调参提示：本文件的默认值是实测与仿真的结论，不是安全边界。多数常量可以
 // 直接改动观察效果；真正"改了会坏"的只有少数几个（已逐个标注）——不要把
@@ -182,7 +182,7 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 // 的代价是 busy≈25% rx、underrun≈30%，而 UDP 零丢包。
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
-// 固定 target 模式（--jb-fixed-target）下的起步槽数；自适应模式由
+// 固定 target 模式（--playback-fixed-target）下的起步槽数；自适应模式由
 // ClientRuntime 按几何地板 + 1 与 min-target 注入 initial_target_ms。
 inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 

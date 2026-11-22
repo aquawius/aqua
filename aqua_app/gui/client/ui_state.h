@@ -188,10 +188,10 @@ struct UiState {
     // 全部在建连那一刻固化，运行期不可切——与上面 6 个播放参数同一套锁定规则。
     // 注：不暴露 playback.low_latency——它只有 AAudio（Android）后端读取，桌面
     // 后端忽略，放个开关在桌面上等于假开关。桌面端真正管延迟的是「回放缓冲」。
-    bool playout_adaptive_target = true;  // 自适应 target（关 = 固定 0.60N/0.50N，--jb-fixed-target）
-    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--jb-no-conceal）
-    bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--jb-no-splice）
-    bool playout_packet_trace = false;    // 逐包 trace 日志（--jb-trace；需日志级别 Trace）
+    bool playout_adaptive_target = true;  // 自适应 target（关 = 固定 0.60N/0.50N，--playback-fixed-target）
+    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--playback-no-conceal）
+    bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--playback-no-splice）
+    bool playout_packet_trace = false;    // 逐包 trace 日志（--playback-trace；需日志级别 Trace）
     int playback_buffer_frames = 0;  // 回放设备 I/O 粒度（帧；0 = 设备允许的最小周期）
     bool auto_reconnect = true;    // 断线自动重连（设置 → 连接；会话层读取）
     int reconnect_delay_s = 3;     // 自动重连间隔秒数（1–10；会话层读取）

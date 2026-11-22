@@ -115,7 +115,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   重新 prefill；高水位判据只认 `bl_ewma` + 2 拍，不被单次突发误触发。
 - **headroom 与 ptime 解耦**：`PlayoutHeadroomPtimeTest` 对 2ms/5ms/10ms 等 ptime 参数化，
   验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
-- **forced-T 测试钩子**：`--jb-test-force-target-slots` 把 T 钉到“旧窗口几何”的
+- **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
 - **掩盖上限**：PCM 填充与 Opus PLC 都按毫秒封顶，超限静音；缺失/迟到/重锚是不同路径。
 - **速率执行**：±1% 重采样、身份路径、欠载恢复与 u16 纯 P 冻结路径分别有回归。
@@ -309,14 +309,14 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
    二进制，再用 `scripts/analyze_cli_log.py <client.log> [server.log]` 汇总。
 6. **真实链路复跑**：server/client 都用 Debug 构建，客户端加
    `--log-level debug --log-file <path>`；需要逐包语料再加
-   `--jb-trace --log-level trace --log-file <path>`（trace 会改变 timing，不能作为性能基线）。
+   `--playback-trace --log-level trace --log-file <path>`（trace 会改变 timing，不能作为性能基线）。
    损伤复现用 `aqua_udp_impair` 固定 seed，并在每轮前 `reset`。
 7. **设备相关失败**：先看是 `GTEST_SKIP` 还是断言失败；WASAPI 用例在没有端点时跳过是预期，
    断言失败要看具体 endpoint/格式/错误码，不要用“换一台有声音的机器”掩盖配置错误。
 8. **Android/GUI**：没有 ctest 入口；按 §7 的平台边界在真机上复跑（连接/断开、设备切换、
    前后台、音频焦点、logcat `aqua`），保留构建日志，不要用 host C API 测试替代。
 
-调试日志/宏的门控与 `--jb-trace` 的开关语义见 [diagnostics.md](diagnostics.md)；不要长期
+调试日志/宏的门控与 `--playback-trace` 的开关语义见 [diagnostics.md](diagnostics.md)；不要长期
 开着 RT 日志或逐包 trace 做性能/稳定性结论。
 
 ## 9. 未覆盖与明确不做

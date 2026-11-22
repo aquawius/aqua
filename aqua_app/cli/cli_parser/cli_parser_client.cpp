@@ -53,9 +53,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<std::uint16_t>())
         ("client-name", "Client name sent to the server, used only for identification and logging (1..128 bytes). Default 'aqua-client'.",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_CLIENT_NAME))
-        ("jb-no-rate-control", "Disable the continuous rate actuator and take the identity path instead: the playout window then hands slots to the device untouched, so the played bytes are exactly the stored bytes, and the resampler one-frame group delay disappears. Useful for bit-exact A/B. Normal playback should leave rate control on. Shorthand for --jb-rate-control=false; it wins if both forms are supplied.",
+        ("playback-no-rate-control", "Disable the continuous rate actuator and take the identity path instead: the playout window then hands slots to the device untouched, so the played bytes are exactly the stored bytes, and the resampler one-frame group delay disappears. Useful for bit-exact A/B. Normal playback should leave rate control on. Shorthand for --playback-rate-control=false; it wins if both forms are supplied.",
             cxxopts::value<bool>()->default_value("false"))
-        ("jb-rate-control", "Enable the continuous rate actuator (default on): instead of skipping or repeating a whole slot, adjust playback speed by up to 1% through a cubic fractional resampler to absorb capture/playback clock drift. Missing data is still handled by concealment and the high/low water failsafes; a real clock difference can exceed the actuator range, so those remain. Accepts an explicit --jb-rate-control=true/false; --jb-no-rate-control is the shorthand override and wins if both forms are supplied.",
+        ("playback-rate-control", "Enable the continuous rate actuator (default on): instead of skipping or repeating a whole slot, adjust playback speed by up to 1% through a cubic fractional resampler to absorb capture/playback clock drift. Missing data is still handled by concealment and the high/low water failsafes; a real clock difference can exceed the actuator range, so those remain. Accepts an explicit --playback-rate-control=true/false; --playback-no-rate-control is the shorthand override and wins if both forms are supplied.",
             cxxopts::value<bool>()->default_value("true"))
         ("request-codec", "Ask the server for this session codec: pcm|opus. Empty (default) = no preference, follow whatever the server runs. The server may refuse; the reason is reported. A second codec can be served only when the frame geometry stays the same, because one capture frame cannot be repacketized per client.",
             cxxopts::value<std::string>()->default_value(""))
@@ -63,27 +63,27 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value("0"))
         ("request-opus-kbps", "Ask for this Opus bitrate (0 = no preference; Opus only).",
             cxxopts::value<std::uint32_t>()->default_value("0"))
-        ("jb-capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..512 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=96, 2ms slots) or Opus (F=240, 5ms slots), so switching codec does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
+        ("playback-capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..512 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whether the session is PCM (F=96, 2ms slots) or Opus (F=240, 5ms slots), so switching codec does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS)))
-        ("jb-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning.",
+        ("playback-min-target-ms", "Hard lower bound in MILLISECONDS for the adaptive target (default 11ms). The effective floor is max(this, geometric floor), and the geometric floor (one playback pull + one 10ms capture block) always wins - it exists for the same reason as this knob: the buffer must cover one consumption burst plus one production burst. Raise it to buy a higher latency floor on a link that keeps underrunning.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_MIN_TARGET_MS)))
-        ("jb-stall-peak-cap", "Upper bound for the stall-peak term of the adaptive target, in SLOTS (the cap is converted with packet_ms; default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. 44 ms is the physical value of the old 12-slot @3.65 ms cap and spans the third observed stall band (50 ms+ incidents). >0 = override in slots; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default.",
+        ("playback-stall-peak-cap", "Upper bound for the stall-peak term of the adaptive target, in SLOTS (the cap is converted with packet_ms; default -1 = the policy default 44 ms). A stall is a recovery-risk signal that already happened, not a new steady-state latency requirement, so this value decides how much target one isolated large stall may buy. 44 ms is the physical value of the old 12-slot @3.65 ms cap and spans the third observed stall band (50 ms+ incidents). >0 = override in slots; 0 DISABLES the stall-peak term (target falls back to the pure tail term), which is the cleanest way to isolate how much of the target comes from the peak term; negative = policy default.",
             cxxopts::value<double>()->default_value("-1"))
-        ("jb-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
+        ("playback-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when adaptive jitter is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values silently fall back to the default.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)))
-        ("jb-stall-threshold", "Stall gate in packet periods (default 5.0; only used when adaptive jitter is on). An arrival gap longer than this many packet periods counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). The physical threshold is floored at 15 ms (ESTIMATOR_STALL_FLOOR_MS): at a 2 ms ptime five periods are only 10 ms, i.e. shorter than a normal capture block's burst gap, which would misclassify steady-state sending as a stall. <= 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'.",
+        ("playback-stall-threshold", "Stall gate in packet periods (default 5.0; only used when adaptive jitter is on). An arrival gap longer than this many packet periods counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). The physical threshold is floored at 15 ms (ESTIMATOR_STALL_FLOOR_MS): at a 2 ms ptime five periods are only 10 ms, i.e. shorter than a normal capture block's burst gap, which would misclassify steady-state sending as a stall. <= 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)))
-        ("jb-fixed-target", "Disable the adaptive target: start at the fixed 4-slot target and do not follow measured arrival jitter. Default is adaptive. Useful as an A/B baseline when tuning.",
+        ("playback-fixed-target", "Disable the adaptive target: start at the fixed 4-slot target and do not follow measured arrival jitter. Default is adaptive. Useful as an A/B baseline when tuning.",
             cxxopts::value<bool>()->default_value("false"))
-        ("jb-no-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (up to 5 packets, then silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
+        ("playback-no-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (up to 5 packets, then silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
             cxxopts::value<bool>()->default_value("false"))
-        ("jb-no-splice", "Disable splice crossfade: use hard whole-packet splices at DROP landings, FILL replays, concealment edges, silence transitions and post-reanchor holds. Default is crossfade on (1.33ms fade from the last played sample; output samples only, timeline and control untouched). Turn it off for a bit-exact A/B of whether crossfade smears transients.",
+        ("playback-no-splice", "Disable splice crossfade: use hard whole-packet splices at DROP landings, FILL replays, concealment edges, silence transitions and post-reanchor holds. Default is crossfade on (1.33ms fade from the last played sample; output samples only, timeline and control untouched). Turn it off for a bit-exact A/B of whether crossfade smears transients.",
             cxxopts::value<bool>()->default_value("false"))
-        ("jb-trace", "Log one line per received audio packet on the push strand (seq, RTP timestamp, arrival time, jitter, P99 tail, stall peak, resulting target and lead), so a real field run can be replayed offline. Off by default: the rate follows the packet rate (~200 lines/s at the Opus 5 ms default, ~500/s at PCM 2 ms), so pair it with --log-file and redirect stdout (the console cannot usefully display a firehose). Requires --log-level trace: the lines are trace level, and a startup warning is printed if the level filters them out.",
+        ("playback-trace", "Log one line per received audio packet on the push strand (seq, RTP timestamp, arrival time, jitter, P99 tail, stall peak, resulting target and lead), so a real field run can be replayed offline. Off by default: the rate follows the packet rate (~200 lines/s at the Opus 5 ms default, ~500/s at PCM 2 ms), so pair it with --log-file and redirect stdout (the console cannot usefully display a firehose). Requires --log-level trace: the lines are trace level, and a startup warning is printed if the level filters them out.",
             cxxopts::value<bool>()->default_value("false"))
         ("drop-audio-percent", "TEST ONLY: inject artificial loss on the audio path by discarding this percentage of received audio packets (0..100, default 0 = no injection and no cost). Dropped packets are dropped after the arrival estimator has already seen them, so the adaptive target does not react - the point is to isolate how playback behaves around a gap, not to simulate a network. Selection is a deterministic hash of the sequence number, so two runs with the same frame size and percentage drop exactly the same packets. Control-plane traffic is unaffected.",
             cxxopts::value<double>()->default_value("0"))
-        ("jb-test-force-target-slots", "TEST ONLY: force the playout target setting to this many slots (0 = off, default 0), clamped to the old window geometry capacity-2 (53 slots at the default 55-slot window). Bypasses the 5s target evaluation and the raise/lower voting, so the target stays pinned for the whole session. After the loss fast-attack removal the control law can no longer push the target to the window edge on its own; this hook deterministically recreates the forward-reanchor recovery geometry (T = capacity-2) so the recovery path can be reproduced end-to-end. Only the target setting is affected - playhead, window and concealment are untouched.",
+        ("playback-test-force-target-slots", "TEST ONLY: force the playout target setting to this many slots (0 = off, default 0), clamped to the old window geometry capacity-2 (53 slots at the default 55-slot window). Bypasses the 5s target evaluation and the raise/lower voting, so the target stays pinned for the whole session. After the loss fast-attack removal the control law can no longer push the target to the window edge on its own; this hook deterministically recreates the forward-reanchor recovery geometry (T = capacity-2) so the recovery path can be reproduced end-to-end. Only the target setting is affected - playhead, window and concealment are untouched.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("playback-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the packet duration (PCM 2 ms / Opus 5 ms by default) and is chosen by the server. The two only meet in the playout window's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the playout window can neither observe nor conceal.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
@@ -128,15 +128,15 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "missing required option --rpc-ip\n";
             return ParseOutcome::Error;
         }
-        // 速率控制默认是**开**的。--jb-rate-control 的显式 true/false 都生效；
-        // --jb-no-rate-control 是简写覆盖项，两种形式同时出现时以它为准。
-        config.playout_rate_control = !result["jb-no-rate-control"].as<bool>()
-            && result["jb-rate-control"].as<bool>();
-        config.playout_capacity_ms = result["jb-capacity-ms"].as<double>();
+        // 速率控制默认是**开**的。--playback-rate-control 的显式 true/false 都生效；
+        // --playback-no-rate-control 是简写覆盖项，两种形式同时出现时以它为准。
+        config.playout_rate_control = !result["playback-no-rate-control"].as<bool>()
+            && result["playback-rate-control"].as<bool>();
+        config.playout_capacity_ms = result["playback-capacity-ms"].as<double>();
         // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值；
         // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
         if (!(config.playout_capacity_ms > 0.0)) {
-            std::cerr << "invalid --jb-capacity-ms: must be > 0\n";
+            std::cerr << "invalid --playback-capacity-ms: must be > 0\n";
             return ParseOutcome::Error;
         }
         // 握手偏好：空/0 = 不表态。
@@ -158,36 +158,36 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             config.request_packet_us = static_cast<std::uint32_t>(requested_ms * 1000.0 + 0.5);
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }
-        config.playout_adaptive_target = !result["jb-fixed-target"].as<bool>();
-        config.playout_pcm_concealment = !result["jb-no-conceal"].as<bool>();
-        config.playout_splice_enabled = !result["jb-no-splice"].as<bool>();
-        config.playout_packet_trace = result["jb-trace"].as<bool>();
+        config.playout_adaptive_target = !result["playback-fixed-target"].as<bool>();
+        config.playout_pcm_concealment = !result["playback-no-conceal"].as<bool>();
+        config.playout_splice_enabled = !result["playback-no-splice"].as<bool>();
+        config.playout_packet_trace = result["playback-trace"].as<bool>();
         config.drop_audio_percent = result["drop-audio-percent"].as<double>();
         if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
             throw std::invalid_argument("invalid --drop-audio-percent: must be within 0..100");
         }
         // 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
-        config.playout_test_force_target_slots = result["jb-test-force-target-slots"].as<std::uint32_t>();
+        config.playout_test_force_target_slots = result["playback-test-force-target-slots"].as<std::uint32_t>();
 
-        config.playout_min_target_ms = result["jb-min-target-ms"].as<double>();
+        config.playout_min_target_ms = result["playback-min-target-ms"].as<double>();
         if (config.playout_min_target_ms < 0.0) {
-            std::cerr << "invalid --jb-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
+            std::cerr << "invalid --playback-min-target-ms: must be >= 0 (0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
         // stall-peak-cap / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
         // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
         // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
-        config.playout_stall_peak_cap_slots = result["jb-stall-peak-cap"].as<double>();
-        config.estimator_stall_peak_decay_ms_per_sec = result["jb-stall-decay"].as<double>();
-        config.estimator_stall_threshold_packets = result["jb-stall-threshold"].as<double>();
+        config.playout_stall_peak_cap_slots = result["playback-stall-peak-cap"].as<double>();
+        config.estimator_stall_peak_decay_ms_per_sec = result["playback-stall-decay"].as<double>();
+        config.estimator_stall_threshold_packets = result["playback-stall-threshold"].as<double>();
         // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
         // （client_main），不参与任何运行时决策。
         {
             auto& prov = config.playout_option_provenance;
-            prov.stall_peak_cap = result.count("jb-stall-peak-cap") != 0;
-            prov.stall_decay = result.count("jb-stall-decay") != 0;
-            prov.stall_threshold = result.count("jb-stall-threshold") != 0;
-            prov.splice = result.count("jb-no-splice") != 0;
+            prov.stall_peak_cap = result.count("playback-stall-peak-cap") != 0;
+            prov.stall_decay = result.count("playback-stall-decay") != 0;
+            prov.stall_threshold = result.count("playback-stall-threshold") != 0;
+            prov.splice = result.count("playback-no-splice") != 0;
         }
         config.rpc_ip = result["rpc-ip"].as<std::string>();
         config.rpc_port = result["rpc-port"].as<std::uint16_t>();

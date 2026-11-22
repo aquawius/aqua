@@ -142,11 +142,11 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
     expect_error(run_with_defaults({ "--request-packet-ms", "101" }), "request-packet-ms");
 }
 
-TEST(CliClientOptionsContractTest, JbKnobsReachTheConfigWithTheirExtremeValues)
+TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
 {
-    const auto result = run_with_defaults({ "--jb-capacity-ms", "88", "--jb-min-target-ms", "22",
-        "--jb-stall-peak-cap", "0", "--jb-stall-decay", "0", "--jb-stall-threshold", "0",
-        "--jb-fixed-target", "--jb-no-conceal", "--jb-no-splice", "--jb-no-rate-control" });
+    const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-min-target-ms", "22",
+        "--playback-stall-peak-cap", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
+        "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
@@ -170,20 +170,38 @@ TEST(CliClientOptionsContractTest, JbKnobsReachTheConfigWithTheirExtremeValues)
 
 TEST(CliClientOptionsContractTest, StallCapKeepsTheSlotOverrideAndTheDefaultMarker)
 {
-    const auto negative = run_with_defaults({ "--jb-stall-peak-cap", "-5" });
+    const auto negative = run_with_defaults({ "--playback-stall-peak-cap", "-5" });
     ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
     EXPECT_DOUBLE_EQ(negative.config.playout_stall_peak_cap_slots, -5.0);
 
-    const auto slots = run_with_defaults({ "--jb-stall-peak-cap", "12" });
+    const auto slots = run_with_defaults({ "--playback-stall-peak-cap", "12" });
     ASSERT_EQ(slots.outcome, aqua::cli::ParseOutcome::Run) << slots.stderr_text;
     EXPECT_DOUBLE_EQ(slots.config.playout_stall_peak_cap_slots, 12.0);
 }
 
-TEST(CliClientOptionsContractTest, RemovedUnderrunPenaltyIsNoLongerAnOption)
+TEST(CliClientOptionsContractTest, RetiredJbKnobsAreRejectedAsUnknownOptions)
 {
-    // 播放策略没有欠载反馈项（doc/client_playback.md §7）；旋钮必须彻底消失，
-    // 而不是被静默忽略——否则用户会以为它在生效。
-    expect_error(run_with_defaults({ "--jb-underrun-penalty", "1" }), "jb-underrun-penalty");
+    // 旧 --jb-* 词族连同已退休的 --jb-underrun-penalty 必须彻底消失，而不是被
+    // 静默忽略——否则用户会以为它在生效。未知选项在解析期就抛，布尔 flag 不必补值。
+    const std::vector<std::string> retired {
+        "--jb-capacity-ms",
+        "--jb-min-target-ms",
+        "--jb-stall-peak-cap",
+        "--jb-stall-decay",
+        "--jb-stall-threshold",
+        "--jb-fixed-target",
+        "--jb-no-conceal",
+        "--jb-no-splice",
+        "--jb-rate-control",
+        "--jb-no-rate-control",
+        "--jb-trace",
+        "--jb-test-force-target-slots",
+        "--jb-underrun-penalty",
+    };
+    for (const auto& flag : retired) {
+        SCOPED_TRACE(flag);
+        expect_error(run_with_defaults({ flag }), flag.c_str() + 2);
+    }
 }
 
 TEST(CliClientOptionsContractTest, DropAudioPercentIsBounded)
@@ -198,34 +216,34 @@ TEST(CliClientOptionsContractTest, DropAudioPercentIsBounded)
 
 TEST(CliClientOptionsContractTest, CapacityAndMinTargetRejectValuesThatCannotBeExpressed)
 {
-    expect_error(run_with_defaults({ "--jb-capacity-ms", "0" }), "jb-capacity-ms");
-    expect_error(run_with_defaults({ "--jb-capacity-ms", "-110" }), "jb-capacity-ms");
-    expect_error(run_with_defaults({ "--jb-min-target-ms", "-1" }), "jb-min-target-ms");
+    expect_error(run_with_defaults({ "--playback-capacity-ms", "0" }), "playback-capacity-ms");
+    expect_error(run_with_defaults({ "--playback-capacity-ms", "-110" }), "playback-capacity-ms");
+    expect_error(run_with_defaults({ "--playback-min-target-ms", "-1" }), "playback-min-target-ms");
 }
 
-// --jb-rate-control 的完整真值表：默认开、显式 true、显式 false、
-// --jb-no-rate-control 简写，以及两种写法同时出现时简写获胜。
+// --playback-rate-control 的完整真值表：默认开、显式 true、显式 false、
+// --playback-no-rate-control 简写，以及两种写法同时出现时简写获胜。
 TEST(CliClientOptionsContractTest, RateControlTruthTableAndShorthandOverride)
 {
     const auto defaulted = run_with_defaults();
     ASSERT_EQ(defaulted.outcome, aqua::cli::ParseOutcome::Run) << defaulted.stderr_text;
     EXPECT_TRUE(defaulted.config.playout_rate_control) << "两者都不传：速率控制默认开";
 
-    const auto explicit_true = run_with_defaults({ "--jb-rate-control=true" });
+    const auto explicit_true = run_with_defaults({ "--playback-rate-control=true" });
     ASSERT_EQ(explicit_true.outcome, aqua::cli::ParseOutcome::Run) << explicit_true.stderr_text;
     EXPECT_TRUE(explicit_true.config.playout_rate_control) << "显式 true 必须生效";
 
-    const auto explicit_false = run_with_defaults({ "--jb-rate-control=false" });
+    const auto explicit_false = run_with_defaults({ "--playback-rate-control=false" });
     ASSERT_EQ(explicit_false.outcome, aqua::cli::ParseOutcome::Run) << explicit_false.stderr_text;
     EXPECT_FALSE(explicit_false.config.playout_rate_control) << "显式 false 必须关掉执行器";
 
-    const auto shorthand = run_with_defaults({ "--jb-no-rate-control" });
+    const auto shorthand = run_with_defaults({ "--playback-no-rate-control" });
     ASSERT_EQ(shorthand.outcome, aqua::cli::ParseOutcome::Run) << shorthand.stderr_text;
-    EXPECT_FALSE(shorthand.config.playout_rate_control) << "--jb-no-rate-control 仍是否定简写";
+    EXPECT_FALSE(shorthand.config.playout_rate_control) << "--playback-no-rate-control 仍是否定简写";
 
-    const auto both = run_with_defaults({ "--jb-rate-control=true", "--jb-no-rate-control" });
+    const auto both = run_with_defaults({ "--playback-rate-control=true", "--playback-no-rate-control" });
     ASSERT_EQ(both.outcome, aqua::cli::ParseOutcome::Run) << both.stderr_text;
-    EXPECT_FALSE(both.config.playout_rate_control) << "两种形式同时出现时 --jb-no-rate-control 获胜";
+    EXPECT_FALSE(both.config.playout_rate_control) << "两种形式同时出现时 --playback-no-rate-control 获胜";
 }
 
 // 两个前端的 usage 都取 argv[0] 的 basename：CLI 与 GUI 复用同一个 parser 时，

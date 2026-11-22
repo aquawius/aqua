@@ -196,7 +196,7 @@ TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
 }
 
 // 5b) 关掉 splice：缺口槽整段照抄上一槽，首样本与上一槽首样本逐位相同
-// （没有向"上一槽末样本"的淡入）。这是 --jb-no-splice 的可观测契约。
+// （没有向"上一槽末样本"的淡入）。这是 --playback-no-splice 的可观测契约。
 TEST(PlayoutPcmFillTest, SpliceDisabledKeepsTheHardSlotSeam)
 {
     Rig rig;

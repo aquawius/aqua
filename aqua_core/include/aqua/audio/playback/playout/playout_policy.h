@@ -102,7 +102,7 @@ struct PlayoutPolicyConfig {
     // 弥合长度（毫秒）：槽缝与恢复点的淡化长度。1.33 ms ≈ 48 kHz 下 64 帧，
     // 与旧 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
     double pcm_fade_ms = 1.33;
-    // 接缝淡化开关（--jb-no-splice）：false = 整包硬拼接，只改输出样本、不动时间轴
+    // 接缝淡化开关（--playback-no-splice）：false = 整包硬拼接，只改输出样本、不动时间轴
     // 与控制；用于 A/B "crossfade 是否涂抹瞬态"。PCM 填补的整槽淡出不受它影响。
     bool splice = true;
     // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
@@ -123,7 +123,7 @@ struct PlayoutPolicyConfig {
     // stall 项的上限（毫秒）。理由：stall_peak 是"恢复风险已经发生"的信号，
     // 不是稳态延迟要求——孤立的一次大停顿不该买下十几槽的长期延迟。
     // 44 ms = 旧 JB 的 12 槽 @3.65 ms 的物理值；按毫秒表达后与 ptime 解耦，
-    // 也是 --jb-stall-peak-cap 未显式指定时的默认（<0 = 用本值）。
+    // 也是 --playback-stall-peak-cap 未显式指定时的默认（<0 = 用本值）。
     double stall_cap_ms = 44.0;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。

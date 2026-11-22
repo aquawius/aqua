@@ -166,13 +166,13 @@ typedef struct {
     // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
-    // JB 自适应微调（末尾追加，与 CLI --jb-min-target 对齐；
+    // JB 自适应微调（末尾追加，与 CLI --playback-min-target-ms 对齐；
     // 仅 jb_fixed_target=0 自适应开时生效）：
     // target 硬下限（slot 数）。0 = 默认 3。有效下限 = max(本值, 几何地板+1)：
     // 只能抬高最低延迟（几何地板无条件托底）；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
-    // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --jb-stall-peak-cap /
-    // --jb-stall-decay / --jb-stall-threshold / --jb-underrun-penalty 对齐；
+    // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --playback-stall-peak-cap /
+    // --playback-stall-decay / --playback-stall-threshold 对齐；
     // 仅 jb_fixed_target == 0 自适应开时生效）----
     //
     // zero-init 惯例（与本结构体其它数值旋钮一致）：**0 / 负值 / 非有限 =
@@ -303,7 +303,7 @@ typedef struct {
 // 与 Kotlin 的解码序。
 typedef struct {
     // ---- 决策层（legacy 字段名，值来自 playout_decision；adaptive=0 时全 0）----
-    int32_t adaptive; // 0 = 固定模式（--jb-fixed-target），target 不由 controller 输出
+    int32_t adaptive; // 0 = 固定模式（--playback-fixed-target），target 不由 controller 输出
     uint32_t desired_slots; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
     uint32_t min_slots; // 生效下限 = max(jb_min_target_slots, 几何地板 + 1)
     uint32_t max_slots; // 结构上限 = 2/3 × jb_capacity_slots
@@ -661,7 +661,7 @@ typedef struct {
     uint32_t band_warning_high;
     uint32_t conceal_run_slots;
     uint32_t underrun_run_slots;
-    uint32_t effective_min_slots; // 真正生效的下限（含几何地板与 --jb-min-target）
+    uint32_t effective_min_slots; // 真正生效的下限（含几何地板与 --playback-min-target-ms）
     uint32_t in_storm; // 0/1：当前处于风暴保持态
     double last_stall_margin_slots; // 峰值项本轮给了几槽
     double stall_peak_cap_slots; // 峰值项上限（槽）

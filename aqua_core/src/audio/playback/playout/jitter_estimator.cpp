@@ -453,7 +453,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     }
     if (is_stall) {
         // 控制面日志：峰值刷新前→后必须可见，否则"峰值为什么挂这么久"
-        // 只能靠倒推。阈值同时给出包周期倍数，便于对照 --jb-stall-threshold。
+        // 只能靠倒推。阈值同时给出包周期倍数，便于对照 --playback-stall-threshold。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         const double peak_before_ms = stall_peak_ms_;
 #endif

@@ -183,7 +183,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
   否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
 - 起步 target = `max(min_target_slots, 几何地板 + 1)`，再钳到
   `[1, floor(capacity × 2/3)]`；固定模式取 4 槽。
-- `--jb-min-target-ms` 只抬高**起步** target；运行期地板由几何地板与漂移地板合成，
+- `--playback-min-target-ms` 只抬高**起步** target；运行期地板由几何地板与漂移地板合成，
   不是持续生效的硬下限。
 
 ### 4.2 几何地板、T_max、headroom
@@ -386,19 +386,19 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-codec` | 空（不表态） | `pcm` / `opus` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
 | `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
-| `--jb-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
-| `--jb-min-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target |
-| `--jb-stall-peak-cap` | -1 | >0 = 槽覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms |
-| `--jb-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
-| `--jb-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
-| `--jb-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
-| `--jb-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
-| `--jb-no-splice` | off | 关闭接缝 crossfade |
-| `--jb-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
-| `--jb-no-rate-control` | off | `--jb-rate-control=false` 的简写；见 §7.3 |
-| `--jb-trace` | off | 每包一行 `JBT`（trace 级；需 `--log-level trace`） |
+| `--playback-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
+| `--playback-min-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target |
+| `--playback-stall-peak-cap` | -1 | >0 = 槽覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms |
+| `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
+| `--playback-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
+| `--playback-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
+| `--playback-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
+| `--playback-no-splice` | off | 关闭接缝 crossfade |
+| `--playback-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
+| `--playback-no-rate-control` | off | `--playback-rate-control=false` 的简写；见 §7.3 |
+| `--playback-trace` | off | 每包一行 `JBT`（trace 级；需 `--log-level trace`） |
 | `--drop-audio-percent` | 0 | **仅测试**：0..100，按序号哈希丢弃已收包 |
-| `--jb-test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
+| `--playback-test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
 | `--playback-buffer-frames` | 0 | 设备 I/O 粒度；0 = 后端最小周期；不是网络 F |
 | `--playback-endpoint-padding-periods` | 1.5 | WASAPI 端点水位；≤0 = 灌满；>0 钳到 [1 周期, buffer] |
 | `--playback-device-id` | 跟随系统 | OUTPUT endpoint id；启动期解析失败拒绝启动 |
@@ -407,25 +407,25 @@ error/settle 两套窗口，不动跟随额度。
 | `--list-devices` | — | 列出 OUTPUT 后退出 |
 | `--version` / `--help` | — | 打印后退出 |
 
-已移除的 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
+已移除的历史 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
 现在 CLI 只提供毫秒口径；C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots`
 作为显式槽覆盖（0 = 由毫秒默认换算）。
 
 ### 7.3 数值语义与优先级
 
-- `--jb-rate-control`：cxxopts 布尔值，显式 `true` / `false` 都生效。实际赋值：
+- `--playback-rate-control`：cxxopts 布尔值，显式 `true` / `false` 都生效。实际赋值：
   `config.playout_rate_control = !no_rate_control && rate_control`。因此
-  `--jb-no-rate-control` 为真时**覆盖** `--jb-rate-control=true`；
-  `--jb-no-rate-control=false` 不构成关闭。
-- `--jb-stall-peak-cap` / `--jb-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
-- `--jb-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
-- `--jb-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
-- `--jb-min-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
+  `--playback-no-rate-control` 为真时**覆盖** `--playback-rate-control=true`；
+  `--playback-no-rate-control=false` 不构成关闭。
+- `--playback-stall-peak-cap` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
+- `--playback-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
+- `--playback-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
+- `--playback-min-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
 - `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
-- `--jb-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
+- `--playback-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
   `--log-file`，否则控制台会被逐包行淹没。
-- 这些 `--jb-*` 都是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
+- 这些 `--playback-*` 都是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
 
 ## 8. C API 默认值（Android）
 
@@ -454,8 +454,8 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；**不能经 C API 关检测** |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
 
-C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴露
-`--jb-test-force-target-slots` / `--drop-audio-percent` 等测试钩子。
+C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也不暴露
+`--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子。
 
 ## 9. 不能通过 CLI/C API 修改的协议固定项
 
@@ -494,7 +494,7 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
    （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
 6. **C API `jb_min_target_slots` 注释**：注释写“0 = 默认 3”；实际默认来自
    `PLAYOUT_DEFAULT_MIN_TARGET_MS = 11ms`（2ms 槽下 6 槽）。以毫秒默认值链为准。
-7. **`--jb-min-target-ms` 的 help 文案**：help 仍写 “hard lower bound”，实际只
+7. **`--playback-min-target-ms` 的 help 文案**：help 仍写 “hard lower bound”，实际只
    抬高**起步** target；运行期地板由几何/漂移地板合成。以行为为准。
 8. **`DEFAULT_BIND_IP` 未使用**：`runtime_config.h` 仍保留
    `DEFAULT_BIND_IP = "0.0.0.0"` 并带 gRPC 时代注释；当前 server 绑定走
@@ -505,7 +505,7 @@ C API 不暴露 `--jb-no-splice`（内部 bool 固定生产默认），也不暴
 10. **速率执行器头注释**：文件开头仍写“纯比例、刻意不用积分项”，但当前 u64 路径
     使用 5 参 PI（`ki_per_ms2`）+ 漂移前馈；纯 P 只保留给 u16 冻结路径。
 11. **`CLI effective JB options` 的来源后缀**：`prov.capacity` / `prov.min_target`
-    没有赋值点（跟踪它们的是已删除的 `--jb-capacity` / `--jb-min-target`），
+    没有赋值点（跟踪它们的是已删除的历史名 `--jb-capacity` / `--jb-min-target`），
     所以显式传毫秒参数也打印 `default`。以数值为准。
 12. **reserve 衰减除数**：`target_reserve_decay_ms / 5000.0` 里的 5000ms 是字面量，
     没有引用 `PLAYOUT_TARGET_EVAL_PERIOD_NS`；当前两者都是 5s，不是行为冲突，
