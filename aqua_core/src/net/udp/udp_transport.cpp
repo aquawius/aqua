@@ -88,8 +88,7 @@ namespace {
         if (rc_connreset != 0 && rc_netreset != 0) {
             // 平台不支持时不影响建链：上层仍会把这类错误归类为不可达噪声，
             // 不计入真故障，也不终止接收循环。
-            log_debug_fmt("UdpTransport: SIO_UDP_CONNRESET/NETRESET unavailable (rc={}/{}), "
-                          "ICMP unreachable will still surface on receive",
+            log_debug_fmt("event=udp.unreachable_filter_unavailable rc_connreset={} rc_netreset={}",
                 rc_connreset, rc_netreset);
         }
     }
@@ -102,7 +101,7 @@ namespace {
 UdpTransport::UdpTransport(asio::io_context& ioc)
     : state_(std::make_shared<State>(ioc))
 {
-    log_debug("UdpTransport created");
+    log_debug("event=udp.created");
 }
 
 // 析构：自动 stop() 关闭 socket、清空发送队列。
@@ -116,17 +115,17 @@ UdpTransport::~UdpTransport()
 std::expected<void, NetError> UdpTransport::bind(const std::string& bind_ip, std::uint16_t port)
 {
     std::lock_guard lock(config_mutex_);
-    log_debug_fmt("UdpTransport bind requested: {}", format_host_port(bind_ip, port));
+    log_debug_fmt("event=udp.bind_requested local={}", format_host_port(bind_ip, port));
     return open_and_bind_locked(bind_ip, port);
 }
 
 std::expected<void, NetError> UdpTransport::open()
 {
     std::lock_guard lock(config_mutex_);
-    log_debug("UdpTransport open requested: ephemeral local endpoint");
+    log_debug("event=udp.open_requested ephemeral=true");
     if (state_->open.load(std::memory_order_acquire)) {
         const auto current = state_->local_endpoint;
-        log_debug_fmt("UdpTransport open already satisfied: local={}",
+        log_debug_fmt("event=udp.open_already_satisfied local={}",
             format_host_port(current.address().to_string(), current.port()));
         return { }; // 幂等：已打开直接成功
     }
@@ -139,7 +138,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
 {
     const auto& state = state_;
     if (state->stopped.load(std::memory_order_acquire)) {
-        log_debug("UdpTransport open ignored: transport already stopped");
+        log_debug("event=udp.open_ignored reason=stopped");
         return std::unexpected(NetError::Stopped);
     }
 
@@ -155,8 +154,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         // 公共 API，也是"地址原样交给套接字层"的最后一个关口，因此自己再拒绝一次。
         if (!::aqua::net::is_native_family(bind_address,
                 ::aqua::net::effective_family(bind_address))) {
-            log_error_fmt("UdpTransport::bind rejected {}: a v4-mapped IPv6 literal has no consistent "
-                          "address family (write the plain IPv4 address instead)",
+            log_error_fmt("event=udp.bind_rejected address=\"{}\" reason=v4_mapped_ipv6_literal",
                 bind_ip);
             return std::unexpected(NetError::InvalidEndpoint);
         }
@@ -171,11 +169,11 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         if (is_open()) {
             const auto& current = state->local_endpoint;
             if (bind_address == current.address() && port == current.port()) {
-                log_debug_fmt("UdpTransport open ignored: transport already bound on {}",
+                log_debug_fmt("event=udp.open_ignored reason=already_bound local={}",
                     current.address().to_string());
                 return { };
             }
-            log_debug_fmt("UdpTransport open rejected: already bound on {}, requested {}",
+            log_debug_fmt("event=udp.open_rejected local={} requested={}",
                 format_host_port(current.address().to_string(), current.port()),
                 format_host_port(bind_ip, port));
             return std::unexpected(NetError::AlreadyBound);
@@ -204,7 +202,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         state->socket.set_option(
             asio::socket_base::receive_buffer_size(config::UDP_RECV_BUFFER_BYTES), rcvbuf_ec);
         if (rcvbuf_ec) {
-            log_warn_fmt("UdpTransport: failed to set SO_RCVBUF on {} - {}",
+            log_warn_fmt("event=udp.rcvbuf_failed local={} err=\"{}\"",
                 format_host_port(bind_ip, port), format_system_error_message(rcvbuf_ec));
         }
         // **回读**实际生效值：请求值不等于生效值。Linux 会为自身记账把请求值翻倍、
@@ -219,8 +217,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         const auto granted = rcvbuf_query.value();
         if (!rcvbuf_read_ec && granted > 0 && granted < config::UDP_RECV_BUFFER_BYTES) {
             log_warn_fmt(
-                "UdpTransport: SO_RCVBUF capped below the request on {}: requested={} granted={} "
-                "(raise net.core.rmem_max / SO_RCVBUFFORCE, or burst loss will show up as jitter)",
+                "event=udp.rcvbuf_capped local={} requested={} granted={}",
                 format_host_port(bind_ip, port), config::UDP_RECV_BUFFER_BYTES, granted);
         }
 
@@ -230,7 +227,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         state->socket.set_option(
             asio::socket_base::send_buffer_size(config::UDP_SEND_BUFFER_BYTES), sndbuf_ec);
         if (sndbuf_ec) {
-            log_warn_fmt("UdpTransport: failed to set SO_SNDBUF on {} - {}",
+            log_warn_fmt("event=udp.sndbuf_failed local={} err=\"{}\"",
                 format_host_port(bind_ip, port), format_system_error_message(sndbuf_ec));
         }
 
@@ -241,15 +238,15 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         // 避免跨线程访问 socket（bind 后 local_endpoint 不再变化）。
         state->local_endpoint = state->socket.local_endpoint();
         state->open.store(true, std::memory_order_release);
-        log_debug_fmt("UdpTransport socket configured: family={} rcvbuf_requested={} sndbuf={}",
-            bind_address.is_v6() ? "IPv6" : "IPv4", config::UDP_RECV_BUFFER_BYTES,
+        log_debug_fmt("event=udp.socket_configured family={} rcvbuf_requested={} sndbuf_requested={}",
+            bind_address.is_v6() ? "v6" : "v4", config::UDP_RECV_BUFFER_BYTES,
             config::UDP_SEND_BUFFER_BYTES);
         const auto bound_endpoint = ::aqua::net::format_host_port(
             state->local_endpoint.address().to_string(), state->local_endpoint.port());
         if (port == 0) {
-            log_debug_fmt("UdpTransport opened ephemeral socket on {}", bound_endpoint);
+            log_debug_fmt("event=udp.opened local={} ephemeral=true", bound_endpoint);
         } else {
-            log_info_fmt("UdpTransport bound on {}", bound_endpoint);
+            log_info_fmt("event=udp.bind local={}", bound_endpoint);
         }
         return { };
     } catch (const std::system_error& e) {
@@ -258,7 +255,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         state->socket.close(ec);
         state->local_endpoint = { };
         state->open.store(false, std::memory_order_release);
-        log_error_fmt("UdpTransport bind failed on {} - code={} message={}",
+        log_error_fmt("event=udp.bind_failed local={} code={} err=\"{}\"",
             format_host_port(bind_ip, port), e.code().value(), format_system_error_message(e.code()));
         return std::unexpected(NetError::BindFailed);
     } catch (const std::exception& e) {
@@ -266,7 +263,7 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         state->socket.close(ec);
         state->local_endpoint = { };
         state->open.store(false, std::memory_order_release);
-        log_error_fmt("UdpTransport bind failed on {} - {}", format_host_port(bind_ip, port), format_exception_message(e));
+        log_error_fmt("event=udp.bind_failed local={} err=\"{}\"", format_host_port(bind_ip, port), format_exception_message(e));
         return std::unexpected(NetError::BindFailed);
     }
 }
@@ -278,7 +275,7 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
     // 端口 0 不是合法对端（0 表示"未指定/通配"），直接拒绝，避免后续
     // send 把数据发往无效目标。
     if (remote.port() == 0) {
-        log_error("UdpTransport::set_remote rejected: remote port is 0");
+        log_error("event=udp.remote_rejected reason=port_zero");
         return std::unexpected(NetError::InvalidEndpoint);
     }
     // 与 bind 同一条规则：v4-mapped 目标必须在这里被拒绝。它归一化后是 v4，
@@ -287,8 +284,7 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
     // 已经拒绝过这类地址，本层再拦一次，保证最底层不依赖上层。
     if (!::aqua::net::is_native_family(remote.address(),
             ::aqua::net::effective_family(remote.address()))) {
-        log_error_fmt("UdpTransport::set_remote rejected {}: a v4-mapped IPv6 literal has no "
-                      "consistent address family (write the plain IPv4 address instead)",
+        log_error_fmt("event=udp.remote_rejected peer=\"{}\" reason=v4_mapped_ipv6_literal",
             ::aqua::net::format_host_port(remote.address().to_string(), remote.port()));
         return std::unexpected(NetError::InvalidEndpoint);
     }
@@ -301,7 +297,7 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
             return opened;
         }
     } else if (state_->local_endpoint.address().is_v4() != remote.address().is_v4()) {
-        log_error("UdpTransport::set_remote rejected: remote address family differs from open socket");
+        log_error("event=udp.remote_rejected reason=address_family_mismatch");
         return std::unexpected(NetError::AddressFamilyMismatch);
     }
     {
@@ -309,7 +305,7 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
         std::lock_guard remote_lock(remote_mutex_);
         remote_ = remote;
     }
-    log_debug_fmt("UdpTransport remote set to {}", ::aqua::net::format_host_port(remote.address().to_string(), remote.port()));
+    log_debug_fmt("event=udp.remote_set peer={}", ::aqua::net::format_host_port(remote.address().to_string(), remote.port()));
     return { };
 }
 
@@ -318,14 +314,14 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
 std::expected<void, NetError> UdpTransport::set_remote(const std::string& remote_ip, std::uint16_t port)
 {
     if (port == 0) {
-        log_error_fmt("UdpTransport::set_remote rejected: remote port is 0 for {}", remote_ip);
+        log_error_fmt("event=udp.remote_rejected address=\"{}\" reason=port_zero", remote_ip);
         return std::unexpected(NetError::InvalidEndpoint);
     }
     try {
         return set_remote(asio::ip::udp::endpoint(::aqua::net::parse_ip_address(remote_ip), port));
     } catch (const std::exception& e) {
         // make_address 对非法 IP 字面量抛异常，转为返回 false 并记录。
-        log_error_fmt("UdpTransport set_remote failed: invalid address {} - {}",
+        log_error_fmt("event=udp.remote_set_failed address={} err=\"{}\"",
             format_host_port(remote_ip, port), format_exception_message(e));
         return std::unexpected(NetError::InvalidEndpoint);
     }
@@ -353,7 +349,7 @@ std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler
     const auto& state = state_;
     if (!state->open.load(std::memory_order_acquire)
         || state->stopped.load(std::memory_order_acquire)) {
-        log_debug("UdpTransport::start_receive ignored: socket is not open");
+        log_debug("event=udp.receive_start_ignored reason=socket_not_open");
         return std::unexpected(NetError::NotOpen);
     }
 
@@ -369,7 +365,7 @@ std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler
             }
             // 防重复启动：receiving 为 true 说明已有接收循环在跑，忽略第二次调用。
             if (state->receiving) {
-                log_warn("UdpTransport::start_receive called twice, ignoring");
+                log_warn("event=udp.receive_start_ignored reason=already_started");
                 return;
             }
             state->handler = std::move(handler);
@@ -379,30 +375,30 @@ std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler
             } catch (const std::system_error& e) {
                 state->handler = { };
                 state->receiving = false;
-                log_error_fmt("UdpTransport::start_receive failed: code={} message={}",
+                log_error_fmt("event=udp.receive_start_failed code={} err=\"{}\"",
                     e.code().value(), format_system_error_message(e.code()));
             } catch (const std::exception& e) {
                 state->handler = { };
                 state->receiving = false;
-                log_error_fmt("UdpTransport::start_receive failed: {}", format_exception_message(e));
+                log_error_fmt("event=udp.receive_start_failed err=\"{}\"", format_exception_message(e));
             } catch (...) {
                 state->handler = { };
                 state->receiving = false;
-                log_error("UdpTransport::start_receive failed: unknown exception");
+                log_error("event=udp.receive_start_failed reason=unknown_exception");
             }
         });
     } catch (const std::system_error& e) {
-        log_error_fmt("UdpTransport::start_receive scheduling failed: code={} message={}",
+        log_error_fmt("event=udp.receive_schedule_failed code={} err=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
         return std::unexpected(NetError::ReceiveStartFailed);
     } catch (const std::exception& e) {
-        log_error_fmt("UdpTransport::start_receive scheduling failed: {}", format_exception_message(e));
+        log_error_fmt("event=udp.receive_schedule_failed err=\"{}\"", format_exception_message(e));
         return std::unexpected(NetError::ReceiveStartFailed);
     } catch (...) {
-        log_error("UdpTransport::start_receive scheduling failed: unknown exception");
+        log_error("event=udp.receive_schedule_failed reason=unknown_exception");
         return std::unexpected(NetError::ReceiveStartFailed);
     }
-    log_debug_fmt("UdpTransport receive loop start scheduled on {}", format_host_port(state->local_endpoint.address().to_string(), state->local_endpoint.port()));
+    log_debug_fmt("event=udp.receive_scheduled local={}", format_host_port(state->local_endpoint.address().to_string(), state->local_endpoint.port()));
     return { };
 }
 
@@ -425,10 +421,10 @@ bool UdpTransport::post_on_strand(std::function<void()> task)
         });
         return true;
     } catch (const std::exception& e) {
-        log_debug_fmt("UdpTransport::post_on_strand failed: {}", format_exception_message(e));
+        log_debug_fmt("event=udp.post_failed err=\"{}\"", format_exception_message(e));
         return false;
     } catch (...) {
-        log_debug("UdpTransport::post_on_strand failed");
+        log_debug("event=udp.post_failed reason=unknown_exception");
         return false;
     }
 }
@@ -444,11 +440,11 @@ void UdpTransport::send_to(const asio::ip::udp::endpoint& target,
         send_to_shared(target, std::move(buf));
     } catch (const std::system_error& e) {
         state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        log_debug_fmt("UDP send not queued: code={} message={}",
+        log_debug_fmt("event=udp.send_failed code={} err=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
     } catch (...) {
         state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-        log_debug("UDP send not queued: unknown exception");
+        log_debug("event=udp.send_failed reason=unknown_exception");
     }
 }
 
@@ -514,8 +510,7 @@ void UdpTransport::send_to_shared(
             if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                 state->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
                 log_warn_fmt(
-                    "UdpTransport TX lane full: dropped {} datagram (limit={} "
-                    "dropped_total={} target={})",
+                    "event=udp.queue_overflow policy={} limit={} dropped_total={} peer={}",
                     newest_dropped ? "newest" : "oldest",
                     config::UDP_MAX_QUEUED_DATAGRAMS,
                     state->tx_dropped.load(std::memory_order_relaxed),
@@ -523,7 +518,7 @@ void UdpTransport::send_to_shared(
             }
         }
         if (log_level_enabled(LogLevel::Trace)) {
-            log_trace_fmt("UDP datagram queued: bytes={} target={} queue_depth={}",
+            log_trace_fmt("event=udp.send_queued bytes={} peer={} queue_depth={}",
                 bytes, format_host_port(target.address().to_string(), target.port()),
                 lane->queued.load(std::memory_order_relaxed));
         }
@@ -541,20 +536,20 @@ void UdpTransport::send_to_shared(
             // 无权动消费者侧）。
             lane->scheduled.store(false, std::memory_order_release);
         }
-        log_debug_fmt("UDP send not queued: code={} message={}",
+        log_debug_fmt("event=udp.send_failed code={} err=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
     } catch (const std::exception& e) {
         state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
         if (need_schedule && lane) {
             lane->scheduled.store(false, std::memory_order_release);
         }
-        log_debug_fmt("UDP send not queued: {}", format_exception_message(e));
+        log_debug_fmt("event=udp.send_failed err=\"{}\"", format_exception_message(e));
     } catch (...) {
         state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
         if (need_schedule && lane) {
             lane->scheduled.store(false, std::memory_order_release);
         }
-        log_debug("UDP send not queued: unknown exception");
+        log_debug("event=udp.send_failed reason=unknown_exception");
     }
 }
 
@@ -563,7 +558,7 @@ void UdpTransport::send(std::span<const std::byte> data)
 {
     const auto remote = remote_endpoint();
     if (remote.port() == 0) {
-        log_debug("UdpTransport::send ignored: remote endpoint not set");
+        log_debug("event=udp.send_ignored reason=remote_not_set");
         return;
     }
     send_to(remote, data);
@@ -574,7 +569,7 @@ void UdpTransport::send_shared(std::shared_ptr<const std::vector<std::byte>> dat
 {
     const auto remote = remote_endpoint();
     if (remote.port() == 0) {
-        log_debug("UdpTransport::send_shared ignored: remote endpoint not set");
+        log_debug("event=udp.send_shared_ignored reason=remote_not_set");
         return;
     }
     send_to_shared(remote, std::move(data));
@@ -658,7 +653,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                     std::memory_order_relaxed);
                 lane->sending = true;
                 if (log_level_enabled(LogLevel::Trace)) {
-                    log_trace_fmt("UDP send begin: bytes={} target={}", payload->size(),
+                    log_trace_fmt("event=udp.send_started bytes={} peer={}", payload->size(),
                         format_host_port(lane->target.address().to_string(), lane->target.port()));
                 }
                 try {
@@ -683,7 +678,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                                         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                                             state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
                                             log_debug_fmt(
-                                                "UDP send failed: {} (errors_total={})",
+                                                "event=udp.send_failed err=\"{}\" errors_total={}",
                                                 format_system_error_message(ec),
                                                 state->tx_errors.load(std::memory_order_relaxed));
                                         }
@@ -692,7 +687,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                                     state->tx_packets.fetch_add(1, std::memory_order_relaxed);
                                     state->tx_bytes.fetch_add(sent, std::memory_order_relaxed);
                                     if (log_level_enabled(LogLevel::Trace)) {
-                                        log_trace_fmt("UDP send complete: bytes={}", sent);
+                                        log_trace_fmt("event=udp.send_completed bytes={}", sent);
                                     }
                                 }
                                 pump_lane(state, lane);
@@ -702,13 +697,13 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                     lane->sending = false;
                     state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                     state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-                    log_error_fmt("UDP async_send_to initiation failed: {}", format_exception_message(e));
+                    log_error_fmt("event=udp.send_initiate_failed err=\"{}\"", format_exception_message(e));
                     initiate_failed = true; // 落到下方清空退出（与旧实现"发起失败即清空"同语义）。
                 } catch (...) {
                     lane->sending = false;
                     state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                     state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
-                    log_error("UDP async_send_to initiation failed: unknown exception");
+                    log_error("event=udp.send_initiate_failed reason=unknown_exception");
                     initiate_failed = true;
                 }
             }
@@ -753,7 +748,7 @@ void UdpTransport::stop() noexcept
     if (state->stopped.exchange(true, std::memory_order_acq_rel)) {
         return; // 已经停止，跳过重复关闭
     }
-    log_debug("UdpTransport stop requested");
+    log_debug("event=udp.stop_requested component=transport");
     state->open.store(false, std::memory_order_release);
 
     try {
@@ -761,15 +756,15 @@ void UdpTransport::stop() noexcept
         // 执行，这里只 post，不在调用方线程直接碰 socket。
         asio::post(state->strand, [state] { close_state(state); });
     } catch (const std::system_error& e) {
-        log_debug_fmt("UdpTransport stop could not be queued: code={} message={}",
+        log_debug_fmt("event=udp.stop_enqueue_failed code={} err=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
     } catch (const std::exception& e) {
         // post 失败（极少见，如 executor 不再可用）：不跨线程直接操作 socket，
         // 避免破坏 strand 的并发边界；最终由 State 析构关闭底层句柄。此时调用方
         // 应保持 io_context 运行直到关闭任务可执行，或在 stop() 后尽快析构 transport。
-        log_debug_fmt("UdpTransport stop could not be queued: {}", format_exception_message(e));
+        log_debug_fmt("event=udp.stop_enqueue_failed err=\"{}\"", format_exception_message(e));
     } catch (...) {
-        log_debug("UdpTransport stop could not be queued: unknown exception");
+        log_debug("event=udp.stop_enqueue_failed reason=unknown_exception");
         // 同上：若 io_context 已无法继续执行 handler，最终由 State 析构释放句柄。
     }
 }
@@ -798,7 +793,7 @@ void UdpTransport::close_state(const std::shared_ptr<State>& state) noexcept
     asio::error_code ec;
     state->socket.cancel(ec); // 取消在途异步操作
     state->socket.close(ec); // 关闭底层句柄
-    log_debug("UdpTransport socket closed on strand");
+    log_debug("event=udp.socket_closed");
 }
 
 // 是否已打开：读 open 快照（bind/open 成功时由 open_and_bind_locked 写入）。
@@ -893,10 +888,10 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                     // WSAECONNRESET，consecutive 会一路涨到上百，debug 刷屏反而淹没真正信号。
                     // 退避逻辑仍按 consec 阈值生效，不受日志级别影响。
                     if (consec == 1) {
-                        log_debug_fmt("UDP recv error: {} (consecutive=1)",
+                        log_debug_fmt("event=udp.recv_error err=\"{}\" consecutive=1",
                             format_system_error_message(ec));
                     } else {
-                        log_trace_fmt("UDP recv error: {} (consecutive={})",
+                        log_trace_fmt("event=udp.recv_error err=\"{}\" consecutive={}",
                             format_system_error_message(ec), consec);
                     }
                     if (state->socket.is_open()) {
@@ -929,7 +924,7 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
 
                 // 成功收包：更新统计后上交回调。
                 if (log_level_enabled(LogLevel::Trace)) {
-                    log_trace_fmt("UDP datagram received: bytes={} from={}", bytes,
+                    log_trace_fmt("event=udp.datagram bytes={} peer={}", bytes,
                         format_host_port(state->recv_endpoint.address().to_string(), state->recv_endpoint.port()));
                 }
                 state->rx_packets.fetch_add(1, std::memory_order_relaxed);
@@ -939,7 +934,7 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                 const auto prev_errors = state->rx_consecutive_errors.exchange(
                     0, std::memory_order_relaxed);
                 if (prev_errors > 1) {
-                    log_debug_fmt("UDP recv recovered after {} consecutive errors", prev_errors);
+                    log_debug_fmt("event=udp.recv_recovered consecutive_errors={}", prev_errors);
                 }
 
                 if (state->handler) {
@@ -949,9 +944,9 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                     } catch (const std::exception& e) {
                         // 用户回调不能把异常带出 asio handler，否则 IO 线程会
                         // 直接 terminate，表现为"网络突然静默"。继续保活接收循环。
-                        log_error_fmt("UDP receive handler exception: {}", format_exception_message(e));
+                        log_error_fmt("event=udp.receive_handler_failed err=\"{}\"", format_exception_message(e));
                     } catch (...) {
-                        log_error("UDP receive handler unknown exception");
+                        log_error("event=udp.receive_handler_failed reason=unknown_exception");
                     }
                 }
 

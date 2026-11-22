@@ -586,7 +586,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=cli.diag_tick` / `event=cli.control_poll_tick` / `event=cli.control_poll_terminal` / `event=cli.control_poll_config` | Debug / Trace | diag 线程与 500ms 控制 tick |
 | `event=cli.capture_switch_fatal` / `event=cli.start_failed` / `event=cli.fatal` | Error / Fatal | 采集切换链耗尽（`reason=fallback_chain_exhausted`）、启动失败、未捕获异常（`err="..."`） |
 | `event=cli.shutdown` / `event=cli.shutdown_force_hint` / `event=cli.shutdown_forced` / `event=cli.stopped` | Info / Error | 两段式关闭信号与退出统计（`frames_encoded`/`frames_broadcast`/`sessions`） |
-| `UDP recv error:` / `UDP recv recovered` / `UDP send ...` | Debug/Trace | 收包错误、退避恢复、发送路径 |
+| `event=udp.created` / `event=udp.bind` / `event=udp.bind_failed` / `event=udp.send_queued` / `event=udp.send_failed` / `event=udp.recv_error` / `event=udp.recv_recovered` | Debug / Info / Error（逐包/逐发送行 Trace） | UDP 传输：创建（transport=`udp.created`，server/client=`udp.server_created`/`udp.client_created`；`stop_requested` 用 `component=` 区分）、逐族绑定、发送入队/失败、收包错误与退避恢复；`local`/`peer`/`bytes`/`queue_depth`/`err="..."` |
+| `event=udp.heartbeat` / `event=udp.heartbeat_ack` / `event=udp.heartbeat_miss` / `event=udp.heartbeat_rejected` / `event=udp.session_established` / `event=udp.association_established` | Trace / Debug / Info | UDP 心跳与 association：会话建立、ACK、拒绝、miss 阈值；`session=0x...`/`sender`/`peer`/`family`/`consecutive`/`threshold` |
+| `event=udp.datagram` / `event=udp.malformed_dropped` / `event=udp.non_heartbeat_ignored` / `event=udp.audio_ignored` / `event=udp.queue_overflow` / `event=udp.broadcast*` | Trace / Debug / Warn | 逐包收发、坏包/非心跳/异常来源丢弃、发送队列溢出与广播路径；`reason`/`policy`/`dropped_total` |
 | `control server: listening on ...` / `control server: session ... created` / `rejected connect` | Info / Debug / Warn | 控制面绑定与握手成功/拒绝（含 caps/stream/codec/F） |
 | `event=client.recovery_start` / `event=client.resync` / `event=client.device_error` | Info / Warn | 播放恢复、resync、设备错误 |
 | `WASAPI playback started` / `WASAPI capture started` / `AAudio playback started` | Info | 后端实际协商结果（含格式、周期、容量） |
@@ -599,8 +601,8 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   恰好一次）；键 `snake_case`，单位只在键上（`_ns/_ms/_slots/_frames/_bytes/...`），
   含空格的值用双引号。client 侧 domain 是 `client.`（runtime）与 `cli.`（CLI main），
   server 侧是 `server.`（runtime/dispatcher）与 `cli.`（CLI main），采集时间线以及
-  server 转发的采集事实是 `capture.`；错误行的 action 自带 `_failed/_rejected`，异常
-  文本进 `err="..."`。本表的「前缀 / 位置」列即按此写法。
+  server 转发的采集事实是 `capture.`，UDP 传输/客户端/服务端是 `udp.`；错误行的 action
+  自带 `_failed/_rejected`，异常文本进 `err="..."`。本表的「前缀 / 位置」列即按此写法。
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
@@ -659,7 +661,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 12. **`ring.backlog_ms` 与 `ring.written_frames`/`skipped_frames` 是两种维度**：
     前者是此刻积压时长，后者是累计流量；积压持续增长才是编码侧跟不上。
 13. **`event=<domain>.<action>` 行不是快照**：`event=client.*` / `event=server.*` /
-    `event=cli.*` / `event=capture.*` 是自由文本，键不进 1s 快照，也不进 C API/JNI；
+    `event=cli.*` / `event=capture.*` / `event=udp.*` 是自由文本，键不进 1s 快照，也不进 C API/JNI；
     `err="..."` 里的引号是 schema 的一部分（值含空格必须引用），不要按空格硬切字段，
     也不要拿它当快照键去 grep。
 14. **`event=server.udp_health state=degraded` 不是 runtime Degraded**：它是逐族收包

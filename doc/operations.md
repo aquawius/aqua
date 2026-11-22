@@ -244,7 +244,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 - `v4hb`/`v6hb` 恒 0 而该族 `rx` 在涨：有包进来但没有合法心跳，常见于客户端族与所连 socket
   不匹配；先查地址族与绑定。
 - `rx` 有流量但 `ack` 不涨：服务端没回 ACK（未知会话/族冲突/发送队列长期满）或回包路径不通；
-  对照 server `net` 与 `heartbeat` 日志。
+  对照 server `net` 与 `event=udp.heartbeat*` 日志。
 - `learned` 为空：客户端从未收到服务端 UDP 回包；数据面目标可能错（NAT/`--udp-force-port`）。
 - `q`/`tx_dropped` 持续增长：发送队列满，先区分慢客户端隔离（只有该 lane）还是全网拥塞。
 - `sess.rem/exp` 增长：客户端消失/超时；reaper 清会话是正常，不代表服务端主动踢人。

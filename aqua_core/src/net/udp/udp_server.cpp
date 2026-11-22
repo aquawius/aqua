@@ -27,7 +27,7 @@ UdpServer::State::State(asio::io_context& ioc, std::shared_ptr<session::SessionM
 UdpServer::UdpServer(asio::io_context& ioc, std::shared_ptr<session::SessionManager> sessions)
     : state_(std::make_shared<State>(ioc, std::move(sessions)))
 {
-    log_debug("UdpServer created");
+    log_debug("event=udp.server_created");
 }
 
 UdpServer::~UdpServer()
@@ -39,7 +39,7 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
 {
     const auto st = state_;
     UdpBindOutcome outcome;
-    log_debug_fmt("UdpServer bind requested: v4={} v6={} port={}",
+    log_debug_fmt("event=udp.bind_requested v4={} v6={} port={}",
         plan.v4 ? plan.v4->address : std::string("<disabled>"),
         plan.v6 ? plan.v6->address : std::string("<disabled>"), plan.port);
 
@@ -50,7 +50,7 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
     if (plan.v4) {
         if (const auto bound = st->v4_transport->bind(plan.v4->address, plan.port); !bound) {
             outcome.v4_error = bound.error();
-            log_error_fmt("UdpServer: IPv4 data plane bind failed on {}: {}",
+            log_error_fmt("event=udp.bind_failed family=v4 local={} err={}",
                 format_host_port(plan.v4->address, plan.port), net_error_name(bound.error()));
         } else {
             st->v4_bound.store(true, std::memory_order_release);
@@ -60,14 +60,14 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
             }
             // 打印**实际**端口而不是请求值：port==0 时 v4 拿到的是 OS 分配值，
             // 而日志里写 0 会让排查者以为绑定到了端口 0（也会掩盖"两族是否真的同端口"）。
-            log_info_fmt("UdpServer IPv4 data plane bound on {} (AF_INET socket)",
+            log_info_fmt("event=udp.bind family=v4 local={}",
                 format_host_port(plan.v4->address, st->v4_transport->local_endpoint().port()));
         }
     }
     if (plan.v6) {
         if (const auto bound = st->v6_transport->bind(plan.v6->address, v6_port); !bound) {
             outcome.v6_error = bound.error();
-            log_error_fmt("UdpServer: IPv6 data plane bind failed on {}: {}",
+            log_error_fmt("event=udp.bind_failed family=v6 local={} err={}",
                 format_host_port(plan.v6->address, v6_port), net_error_name(bound.error()));
         } else {
             st->v6_bound.store(true, std::memory_order_release);
@@ -75,12 +75,12 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
             // v6_only=true 由 UdpTransport 保证：这是"两族同端口共存"的前提，
             // 也是"原生 v6 与 ::ffff: 两种表示不混入系统"的前提。
             // 端口同理用实际值（v6 跟随 v4 时 v6_port 就是那个值）。
-            log_info_fmt("UdpServer IPv6 data plane bound on {} (v6_only=true)",
+            log_info_fmt("event=udp.bind family=v6 local={} v6_only=true",
                 format_host_port(plan.v6->address, st->v6_transport->local_endpoint().port()));
         }
     }
 
-    log_info_fmt("UdpServer data plane bind outcome: served={} v4_failed={} v6_failed={}",
+    log_info_fmt("event=udp.bind_outcome served={} v4_failed={} v6_failed={}",
         outcome.served.to_string(), outcome.v4_error.has_value() ? "yes" : "no",
         outcome.v6_error.has_value() ? "yes" : "no");
     return outcome;
@@ -92,7 +92,7 @@ std::expected<void, NetError> UdpServer::bind(const std::string& bind_ip, std::u
     try {
         address = ::aqua::net::parse_ip_address(bind_ip);
     } catch (const std::exception& e) {
-        log_error_fmt("UdpServer::bind rejected invalid address {} - {}", bind_ip,
+        log_error_fmt("event=udp.bind_rejected address=\"{}\" err=\"{}\"", bind_ip,
             format_exception_message(e));
         return std::unexpected(NetError::InvalidEndpoint);
     }
@@ -108,8 +108,7 @@ std::expected<void, NetError> UdpServer::bind(const std::string& bind_ip, std::u
     } else if (is_native_family(address, IpFamily::V4)) {
         plan.v4 = std::move(target);
     } else {
-        log_error_fmt("UdpServer::bind rejected {}: a v4-mapped IPv6 literal has no consistent "
-                      "address family (write the plain IPv4 address instead)",
+        log_error_fmt("event=udp.bind_rejected address=\"{}\" reason=v4_mapped_ipv6_literal",
             bind_ip);
         return std::unexpected(NetError::InvalidEndpoint);
     }
@@ -131,7 +130,7 @@ std::expected<void, NetError> UdpServer::start()
 {
     const auto st = state_;
     if (st->served().empty()) {
-        log_error("UdpServer::start rejected: no data-plane family is bound");
+        log_error("event=udp.start_rejected reason=no_family_bound");
         return std::unexpected(NetError::NotOpen);
     }
 
@@ -141,7 +140,7 @@ std::expected<void, NetError> UdpServer::start()
             continue;
         }
         const auto local = transport->local_endpoint();
-        log_debug_fmt("UdpServer receive configuration: family={} local={}",
+        log_debug_fmt("event=udp.receive_config family={} local={}",
             ip_family_name(family),
             format_host_port(local.address().to_string(), local.port()));
 
@@ -158,7 +157,7 @@ std::expected<void, NetError> UdpServer::start()
                 const auto frame = NetworkFrame::decode(data);
                 if (!frame) {
                     st->malformed_datagrams.fetch_add(1, std::memory_order_relaxed);
-                    log_trace_fmt("UdpServer ignored malformed datagram: bytes={}", data.size());
+                    log_trace_fmt("event=udp.malformed_dropped bytes={}", data.size());
                     return;
                 }
                 if (frame->type() == PacketType::Heartbeat) {
@@ -170,7 +169,7 @@ std::expected<void, NetError> UdpServer::start()
                     st->heartbeat_received.fetch_add(1, std::memory_order_relaxed);
                     st->heartbeat_received_for(family).fetch_add(1, std::memory_order_relaxed);
                     if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                        log_trace_fmt("UdpServer heartbeat received: session=0x{:08X} sender={} bytes={}",
+                        log_trace_fmt("event=udp.heartbeat session=0x{:08X} sender={} bytes={}",
                             frame->session_id(), sender.address().to_string(), data.size());
                     }
                     using aqua::session::SessionManager;
@@ -179,19 +178,19 @@ std::expected<void, NetError> UdpServer::start()
                         st->heartbeat_rejected.fetch_add(1, std::memory_order_relaxed);
                         st->heartbeat_rejected_for(family).fetch_add(1, std::memory_order_relaxed);
                         if (aqua::log_level_enabled(aqua::LogLevel::Debug)) {
-                            log_debug_fmt("UDP heartbeat rejected: session=0x{:08X} sender={}",
+                            log_debug_fmt("event=udp.heartbeat_rejected session=0x{:08X} sender={}",
                                 frame->session_id(), sender.address().to_string());
                         }
                         return;
                     case SessionManager::HeartbeatOutcome::Refreshed:
                         if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                            log_trace_fmt("UDP heartbeat refreshed: session=0x{:08X} sender={}",
+                            log_trace_fmt("event=udp.heartbeat_refreshed session=0x{:08X} sender={}",
                                 frame->session_id(), sender.address().to_string());
                         }
                         break; // 落到下方统一回 ACK（路径探活回执）
                     case SessionManager::HeartbeatOutcome::Established:
                         log_info_fmt(
-                            "UDP session established: session=0x{:08X} sender={} family={}",
+                            "event=udp.session_established session=0x{:08X} sender={} family={}",
                             frame->session_id(),
                             format_host_port(sender.address().to_string(), sender.port()),
                             ip_family_name(sender.address().is_v6() ? IpFamily::V6
@@ -201,30 +200,30 @@ std::expected<void, NetError> UdpServer::start()
                     const auto ack = NetworkFrame::heartbeat_ack(frame->session_id()).encode();
                     transport->send_to(sender, ack);
                     st->heartbeat_ack_attempts.fetch_add(1, std::memory_order_relaxed);
-                    log_trace_fmt("UDP heartbeat ACK queued: session=0x{:08X}", frame->session_id());
+                    log_trace_fmt("event=udp.heartbeat_ack_queued session=0x{:08X}", frame->session_id());
                     return;
                 }
                 st->non_heartbeat_datagrams.fetch_add(1, std::memory_order_relaxed);
-                log_trace_fmt("UdpServer ignored non-heartbeat datagram: bytes={}", data.size());
+                log_trace_fmt("event=udp.non_heartbeat_ignored bytes={}", data.size());
                 return;
             });
         if (!started) {
             // 留下"绑定了但收不到"的半个数据面是最难诊断的状态（客户端会一直
             // 收不到 ACK 而服务端毫无察觉），因此整体回滚并让上层启动失败。
-            log_error_fmt("UdpServer: failed to start receive loop for {}: {}", ip_family_name(family),
+            log_error_fmt("event=udp.receive_start_failed family={} err={}", ip_family_name(family),
                 net_error_name(started.error()));
             stop();
             return started;
         }
     }
 
-    log_debug_fmt("UdpServer receive loops started: served={}", st->served().to_string());
+    log_debug_fmt("event=udp.receive_loops_started served={}", st->served().to_string());
     return { };
 }
 
 void UdpServer::stop() noexcept
 {
-    log_debug("UdpServer stop requested");
+    log_debug("event=udp.stop_requested component=server");
     const auto st = state_;
     st->v4_transport->stop();
     st->v6_transport->stop();
@@ -260,12 +259,12 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
-            log_warn_fmt("UdpServer::broadcast_to failed: {} ({})", format_exception_message(e),
+            log_warn_fmt("event=udp.broadcast_to_failed err=\"{}\" throttle=\"{}\"", format_exception_message(e),
                 last == 0 ? "first" : "throttled 1/s");
         }
         return std::nullopt;
     } catch (...) {
-        log_warn("UdpServer::broadcast_to failed: unknown exception");
+        log_warn("event=udp.broadcast_to_failed reason=unknown_exception");
         return std::nullopt;
     }
 }
@@ -297,7 +296,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
             if (!transport) {
                 // 该族数据面未服务（理论上不该存在这样的 session）；跳过而不是
                 // 硬发，否则会在 AF_INET6 socket 上用 AF_INET 目标抛 EAFNOSUPPORT。
-                log_trace_fmt("UdpServer broadcast skipped session 0x{:08X}: its family is not served",
+                log_trace_fmt("event=udp.broadcast_skipped session=0x{:08X} reason=family_not_served",
                     session.session_id);
                 continue;
             }
@@ -329,7 +328,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
                     }
                     endpoints += format_host_port(ep.address().to_string(), ep.port());
                 }
-                log_debug_fmt("UdpServer broadcast recipients changed: n={} [{}]",
+                log_debug_fmt("event=udp.broadcast_recipients_changed n={} peers=\"{}\"",
                     delivered_endpoints.size(), endpoints);
             }
         }
@@ -340,12 +339,12 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
         const auto last = state_->broadcast_error_log_ns.load(std::memory_order_relaxed);
         if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
             state_->broadcast_error_log_ns.store(now_ns, std::memory_order_relaxed);
-            log_warn_fmt("UdpServer::broadcast failed: {} ({})", format_exception_message(e),
+            log_warn_fmt("event=udp.broadcast_failed err=\"{}\" throttle=\"{}\"", format_exception_message(e),
                 last == 0 ? "first" : "throttled 1/s");
         }
         return std::nullopt;
     } catch (...) {
-        log_warn("UdpServer::broadcast failed: unknown exception");
+        log_warn("event=udp.broadcast_failed reason=unknown_exception");
         return std::nullopt;
     }
 }

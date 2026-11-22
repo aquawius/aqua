@@ -20,7 +20,7 @@ UdpClient::State::State(asio::io_context& ioc)
 UdpClient::UdpClient(asio::io_context& ioc)
     : state_(std::make_shared<State>(ioc))
 {
-    log_debug("UdpClient created");
+    log_debug("event=udp.client_created");
 }
 
 UdpClient::~UdpClient()
@@ -34,7 +34,7 @@ std::expected<void, NetError> UdpClient::set_remote(const std::string& remote_ip
     const auto st = state_;
     if (st->receive_started.load(std::memory_order_acquire)
         || st->heartbeat_started.load(std::memory_order_acquire)) {
-        log_warn("UdpClient::set_remote ignored after data-plane startup");
+        log_warn("event=udp.remote_set_ignored reason=data_plane_started");
         return std::unexpected(NetError::AlreadyStarted);
     }
     return st->transport->set_remote(remote_ip, port);
@@ -46,7 +46,7 @@ void UdpClient::configure_assembly(std::uint32_t frame_count,
     // 组装器在收包 strand 上每包读它；进入运行期后再换会与收包路径竞争。
     // 与 set_arrival_observer 同一条纪律：启动前配置。
     if (state_->receive_started.load(std::memory_order_acquire)) {
-        log_warn("UdpClient::configure_assembly ignored after receive startup");
+        log_warn("event=udp.assembly_config_ignored reason=receive_started");
         return;
     }
     FrameAssemblerConfig config;
@@ -60,7 +60,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
     FrameHandler on_frame, bool exact_payload)
 {
     if (expected_payload_bytes == 0 || !on_frame) {
-        log_error("UdpClient::start_receive rejected: payload size must be non-zero and handler must be set");
+        log_error("event=udp.receive_start_rejected reason=invalid_payload_or_handler");
         return std::unexpected(NetError::InvalidArgument);
     }
     const auto st = state_;
@@ -70,7 +70,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
     // 选择到不兼容的地址族。
     const auto remote = st->transport->remote_endpoint();
     if (remote.port() == 0) {
-        log_error("UdpClient::start_receive rejected: remote endpoint is not set");
+        log_error("event=udp.receive_start_rejected reason=remote_not_set");
         return std::unexpected(NetError::InvalidEndpoint);
     }
 
@@ -80,21 +80,20 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         // 会把 v6 客户端锁死在 AF_INET（已知问题中的那个死分支）。
         // 调用序被破坏（例如先 stop 再 start_receive）时响亮失败，而不是静默开一个
         // 错误地址族的 socket。
-        log_error("UdpClient::start_receive: socket is not open although a remote endpoint is set "
-                  "(set_remote() is what opens it); refusing to fall back to an IPv4-only socket");
+        log_error("event=udp.receive_start_rejected reason=socket_not_open");
         return std::unexpected(NetError::NotOpen);
     }
 
     bool expected = false;
     if (!st->receive_started.compare_exchange_strong(expected, true,
             std::memory_order_acq_rel, std::memory_order_acquire)) {
-        log_warn("UdpClient::start_receive called twice, ignoring");
+        log_warn("event=udp.receive_start_ignored reason=already_started");
         return std::unexpected(NetError::AlreadyStarted);
     }
     auto handler = std::make_shared<FrameHandler>(std::move(on_frame));
     const std::weak_ptr<State> weak_st = st;
     const auto local_endpoint = st->transport->local_endpoint();
-    log_debug_fmt("UdpClient receive configuration: local={} expected_payload={} remote={}",
+    log_debug_fmt("event=udp.receive_config local={} expected_payload_bytes={} remote={}",
         format_host_port(local_endpoint.address().to_string(), local_endpoint.port()),
         expected_payload_bytes,
         format_host_port(remote.address().to_string(), remote.port()));
@@ -110,7 +109,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             const auto frame = NetworkFrame::decode(data);
             if (!frame) {
                 st->malformed_datagrams.fetch_add(1, std::memory_order_relaxed);
-                log_trace_fmt("UdpClient ignored malformed datagram: bytes={}", data.size());
+                log_trace_fmt("event=udp.malformed_dropped bytes={}", data.size());
                 return;
             }
             if (frame->type() == PacketType::HeartbeatAck) {
@@ -126,7 +125,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     st->heartbeat_ack_generation.fetch_add(1, std::memory_order_acq_rel);
                     st->heartbeat_ack_count.fetch_add(1, std::memory_order_relaxed);
                     if (aqua::log_level_enabled(aqua::LogLevel::Debug)) {
-                        log_debug_fmt("UdpClient heartbeat ACK received: session=0x{:08X} endpoint={}",
+                        log_debug_fmt("event=udp.heartbeat_ack session=0x{:08X} peer={}",
                             frame->session_id(),
                             format_host_port(sender.address().to_string(), sender.port()));
                     }
@@ -135,8 +134,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     // miss 记账同模型，阈值按 phase 取。
                     if (!st->associated.exchange(true, std::memory_order_acq_rel)) {
                         log_info_fmt(
-                            "UdpClient association established: session=0x{:08X} peer={} "
-                            "family={} (switching to heartbeat)",
+                            "event=udp.association_established session=0x{:08X} peer={} family={}",
                             frame->session_id(),
                             format_host_port(sender.address().to_string(), sender.port()),
                             aqua::net::ip_family_name(
@@ -179,8 +177,8 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                                         .count();
                 if (!drop_logged || now_ns - last_drop_log_ns >= config::LOG_THROTTLE_INTERVAL_NS) {
                     log_debug_fmt(
-                        "UdpClient: dropping audio (payload mismatch{}: seq={} payload={} drops={})",
-                        drop_logged ? ", throttled 1/s" : " first",
+                        "event=udp.audio_dropped reason=payload_mismatch throttle={} seq={} payload_bytes={} drops={}",
+                        drop_logged ? "throttled" : "first",
                         frame->rtp_sequence(), frame->payload().size(),
                         st->audio_payload_mismatches.load(std::memory_order_relaxed));
                     drop_logged = true;
@@ -213,7 +211,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     if (!stream_match) {
                         st->unexpected_sender_datagrams.fetch_add(1, std::memory_order_relaxed);
                         if (aqua::log_level_enabled(aqua::LogLevel::Debug)) {
-                            log_debug_fmt("UdpClient ignored audio from unlearned sender: {}",
+                            log_debug_fmt("event=udp.audio_ignored reason=unlearned_sender sender={}",
                                 format_host_port(sender.address().to_string(), sender.port()));
                         }
                         return;
@@ -222,7 +220,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     // endpoint 发现只做一次，这里是运行期续命）。
                     st->learned_peer_endpoint = sender;
                     if (aqua::log_level_enabled(aqua::LogLevel::Info)) {
-                        log_info_fmt("UdpClient peer endpoint re-learned: {} (SSRC=0x{:08X} matched)",
+                        log_info_fmt("event=udp.peer_relearned peer={} ssrc=0x{:08X}",
                             format_host_port(sender.address().to_string(), sender.port()),
                             pkt_ssrc);
                     }
@@ -234,7 +232,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             const bool ssrc_pinned = st->rtp_ssrc_valid.load(std::memory_order_relaxed);
             if (pkt_ssrc == 0) {
                 st->malformed_datagrams.fetch_add(1, std::memory_order_relaxed);
-                log_trace_fmt("UdpClient ignored audio with zero SSRC");
+                log_trace_fmt("event=udp.audio_ignored reason=zero_ssrc");
                 return;
             }
             if (ssrc_pinned && pkt_ssrc != st->expected_rtp_ssrc.load(std::memory_order_relaxed)) {
@@ -249,10 +247,9 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                                         .count();
                 if (!ssrc_logged || now_ns - last_ssrc_log_ns >= config::LOG_THROTTLE_INTERVAL_NS) {
                     log_debug_fmt(
-                        "UdpClient ignored audio with unexpected SSRC: got=0x{:08X} "
-                        "expected=0x{:08X} mismatches={}{}",
+                        "event=udp.audio_ignored reason=unexpected_ssrc ssrc=0x{:08X} expected_ssrc=0x{:08X} mismatches={} throttle={}",
                         pkt_ssrc, st->expected_rtp_ssrc.load(std::memory_order_relaxed),
-                        mismatches, ssrc_logged ? " (throttled 1/s)" : " (first)");
+                        mismatches, ssrc_logged ? "throttled" : "first");
                     ssrc_logged = true;
                     last_ssrc_log_ns = now_ns;
                 }
@@ -272,10 +269,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     try {
                         st->marker_observer(frame->timestamp(), pkt_ssrc, arrival_ns);
                     } catch (const std::exception& e) {
-                        log_error_fmt("UdpClient marker observer exception: {}",
+                        log_error_fmt("event=udp.marker_observer_failed err=\"{}\"",
                             format_exception_message(e));
                     } catch (...) {
-                        log_error("UdpClient marker observer unknown exception");
+                        log_error("event=udp.marker_observer_failed reason=unknown_exception");
                     }
                 }
                 return;
@@ -327,10 +324,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     st->arrival_observer(frame_sequence,
                         frame_timestamp, pkt_ssrc, arrival_ns);
                 } catch (const std::exception& e) {
-                    log_error_fmt("UdpClient arrival observer exception: {}",
+                    log_error_fmt("event=udp.arrival_observer_failed err=\"{}\"",
                         format_exception_message(e));
                 } catch (...) {
-                    log_error("UdpClient arrival observer unknown exception");
+                    log_error("event=udp.arrival_observer_failed reason=unknown_exception");
                 }
             }
 
@@ -372,24 +369,24 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
 {
     const auto st = state_;
     if (session_id == 0) {
-        log_error("UdpClient::start_heartbeat rejected: session_id is 0");
+        log_error("event=udp.heartbeat_start_rejected reason=session_id_zero");
         return false;
     }
     if (handshake_interval <= std::chrono::milliseconds(0)) {
-        log_error("UdpClient::start_heartbeat rejected: interval must be > 0");
+        log_error("event=udp.heartbeat_start_rejected reason=interval_not_positive");
         return false;
     }
     if (st->heartbeat_stopped.load(std::memory_order_acquire)) {
         return false;
     }
     if (!st->transport->has_remote()) {
-        log_error("UdpClient::start_heartbeat rejected: remote endpoint is not set");
+        log_error("event=udp.heartbeat_start_rejected reason=remote_not_set");
         return false;
     }
     bool expected_heartbeat_started = false;
     if (!st->heartbeat_started.compare_exchange_strong(expected_heartbeat_started, true,
             std::memory_order_acq_rel, std::memory_order_acquire)) {
-        log_warn("UdpClient::start_heartbeat called twice, ignoring");
+        log_warn("event=udp.heartbeat_start_ignored reason=already_started");
         return false;
     }
     try {
@@ -400,7 +397,7 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                     return;
                 }
                 if (!st->transport->has_remote()) {
-                    log_error("UdpClient::start_heartbeat rejected: remote endpoint is not set");
+                    log_error("event=udp.heartbeat_start_rejected reason=remote_not_set");
                     return;
                 }
                 st->heartbeat_session_id.store(session_id, std::memory_order_release);
@@ -414,7 +411,7 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                 st->heartbeat_timer = std::make_unique<asio::steady_timer>(st->strand);
                 const auto local_endpoint = st->transport->local_endpoint();
                 const auto remote_endpoint = st->transport->remote_endpoint();
-                log_debug_fmt("UdpClient heartbeat configuration: session=0x{:08X} local={} remote={} handshake_interval={}ms handshake_miss_threshold={} steady_miss_threshold={}",
+                log_debug_fmt("event=udp.heartbeat_config session=0x{:08X} local={} remote={} handshake_interval_ms={} handshake_miss_threshold={} steady_miss_threshold={}",
                     session_id,
                     format_host_port(local_endpoint.address().to_string(), local_endpoint.port()),
                     format_host_port(remote_endpoint.address().to_string(), remote_endpoint.port()),
@@ -430,16 +427,16 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                         .count(),
                     std::memory_order_release);
                 st->heartbeat_handshake_send_attempts.fetch_add(1, std::memory_order_relaxed);
-                log_debug_fmt("UdpClient initial heartbeat sent: session=0x{:08X}", session_id);
-                log_trace_fmt("UdpClient heartbeat sent: session=0x{:08X}", session_id);
+                log_debug_fmt("event=udp.heartbeat_sent initial=true session=0x{:08X}", session_id);
+                log_trace_fmt("event=udp.heartbeat_sent session=0x{:08X}", session_id);
                 schedule_beat(st);
             } catch (const std::exception& e) {
-                log_error_fmt("UdpClient: failed to start heartbeat scheduler: {}", format_exception_message(e));
+                log_error_fmt("event=udp.heartbeat_start_failed err=\"{}\"", format_exception_message(e));
                 st->heartbeat_failed.store(true, std::memory_order_release);
                 st->heartbeat_stopped.store(true, std::memory_order_release);
                 st->heartbeat_timer.reset();
             } catch (...) {
-                log_error("UdpClient: failed to start heartbeat scheduler");
+                log_error("event=udp.heartbeat_start_failed reason=unknown_exception");
                 st->heartbeat_failed.store(true, std::memory_order_release);
                 st->heartbeat_stopped.store(true, std::memory_order_release);
                 st->heartbeat_timer.reset();
@@ -448,11 +445,11 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
         return true;
     } catch (const std::exception& e) {
         st->heartbeat_started.store(false, std::memory_order_release);
-        log_error_fmt("UdpClient::start_heartbeat failed to schedule: {}", format_exception_message(e));
+        log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", format_exception_message(e));
         return false;
     } catch (...) {
         st->heartbeat_started.store(false, std::memory_order_release);
-        log_error("UdpClient::start_heartbeat failed to schedule");
+        log_error("event=udp.heartbeat_schedule_failed reason=unknown_exception");
         return false;
     }
 }
@@ -460,7 +457,7 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
 void UdpClient::stop() noexcept
 {
     const auto st = state_;
-    log_debug("UdpClient stop requested");
+    log_debug("event=udp.stop_requested component=client");
     if (st->heartbeat_stopped.exchange(true, std::memory_order_acq_rel)) {
         st->transport->stop();
         return;
@@ -472,7 +469,7 @@ void UdpClient::stop() noexcept
                 st->heartbeat_timer->cancel(ec);
                 st->heartbeat_timer.reset();
             }
-            log_debug("UdpClient heartbeat scheduler stopped on strand");
+            log_debug("event=udp.heartbeat_scheduler_stopped");
         });
     } catch (...) {
         // 若已无法再 post，State 会保活定时器直到所有待处理 handler/引用消失；
@@ -496,7 +493,7 @@ void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint3
         == state->heartbeat_ack_generation_seen) {
         const auto misses = state->heartbeat_ack_misses.fetch_add(1, std::memory_order_relaxed) + 1;
         state->heartbeat_ack_miss_events.fetch_add(1, std::memory_order_relaxed);
-        log_trace_fmt("UdpClient heartbeat ACK miss: consecutive={} threshold={}", misses, threshold);
+        log_trace_fmt("event=udp.heartbeat_miss consecutive={} threshold={}", misses, threshold);
         if (!state->liveness_failed && misses >= threshold) {
             state->liveness_failed = true;
             // 对外锁存同步镜像：heartbeat_failed() 是 strand 外可见的唯一失败信号
@@ -506,16 +503,16 @@ void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint3
                 try {
                     state->on_liveness_failure(misses);
                 } catch (const std::exception& e) {
-                    log_error_fmt("UdpClient liveness handler exception: {}", format_exception_message(e));
+                    log_error_fmt("event=udp.liveness_handler_failed err=\"{}\"", format_exception_message(e));
                 } catch (...) {
-                    log_error("UdpClient liveness handler unknown exception");
+                    log_error("event=udp.liveness_handler_failed reason=unknown_exception");
                 }
             }
         }
     } else {
         state->heartbeat_ack_generation_seen = state->heartbeat_ack_generation.load(std::memory_order_acquire);
         state->heartbeat_ack_misses.store(0, std::memory_order_relaxed);
-        log_trace("UdpClient heartbeat ACK observed; liveness miss counter reset");
+        log_trace("event=udp.heartbeat_ack_observed misses_reset=true");
     }
 }
 
@@ -561,15 +558,15 @@ void UdpClient::schedule_beat(const std::shared_ptr<State>& state)
                                             .encode();
                         state->transport->send(hb);
                         state->last_tx_ms.store(now_ms, std::memory_order_release);
-                        log_trace_fmt("UdpClient heartbeat sent: session=0x{:08X}",
+                        log_trace_fmt("event=udp.heartbeat_sent session=0x{:08X}",
                             state->heartbeat_session_id.load(std::memory_order_relaxed));
                     } catch (const std::exception& e) {
                         // 发送失败不停止定时器：下周期重试（server 侧 5s 超时
                         // 才清理 session，本侧连续 miss 照常累积）。
-                        log_debug_fmt("UdpClient heartbeat send failed: {}",
+                        log_debug_fmt("event=udp.heartbeat_send_failed err=\"{}\"",
                             format_exception_message(e));
                     } catch (...) {
-                        log_debug("UdpClient heartbeat send failed");
+                        log_debug("event=udp.heartbeat_send_failed reason=unknown_exception");
                     }
                 }
                 schedule_beat(state);
@@ -590,16 +587,16 @@ void UdpClient::schedule_beat(const std::shared_ptr<State>& state)
                     std::memory_order_release);
                 // 握手期每次发送都计数（heartbeat 期不经此处，不计数）。
                 state->heartbeat_handshake_send_attempts.fetch_add(1, std::memory_order_relaxed);
-                log_trace_fmt("UdpClient heartbeat sent: session=0x{:08X}",
+                log_trace_fmt("event=udp.heartbeat_sent session=0x{:08X}",
                     state->heartbeat_session_id.load(std::memory_order_relaxed));
                 schedule_beat(state);
             } catch (const std::exception& e) {
-                log_error_fmt("UdpClient: heartbeat scheduling failed: {}", format_exception_message(e));
+                log_error_fmt("event=udp.heartbeat_schedule_failed err=\"{}\"", format_exception_message(e));
                 state->heartbeat_failed.store(true, std::memory_order_release);
                 state->heartbeat_stopped.store(true, std::memory_order_release);
                 state->heartbeat_timer.reset();
             } catch (...) {
-                log_error("UdpClient: heartbeat scheduling failed");
+                log_error("event=udp.heartbeat_schedule_failed reason=unknown_exception");
                 state->heartbeat_failed.store(true, std::memory_order_release);
                 state->heartbeat_stopped.store(true, std::memory_order_release);
                 state->heartbeat_timer.reset();
@@ -617,7 +614,7 @@ void UdpClient::set_arrival_observer(ArrivalObserver observer)
     const auto st = state_;
     if (st->receive_started.load(std::memory_order_acquire)
         || st->heartbeat_started.load(std::memory_order_acquire)) {
-        log_warn("UdpClient::set_arrival_observer ignored after data-plane startup");
+        log_warn("event=udp.arrival_observer_set_ignored reason=data_plane_started");
         return;
     }
     st->arrival_observer = std::move(observer);
@@ -628,7 +625,7 @@ void UdpClient::set_marker_observer(MarkerObserver observer)
     const auto st = state_;
     if (st->receive_started.load(std::memory_order_acquire)
         || st->heartbeat_started.load(std::memory_order_acquire)) {
-        log_warn("UdpClient::set_marker_observer ignored after data-plane startup");
+        log_warn("event=udp.marker_observer_set_ignored reason=data_plane_started");
         return;
     }
     st->marker_observer = std::move(observer);
