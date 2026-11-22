@@ -211,6 +211,12 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
     // 共享所有权，另一线程的旧列表快照可安全继续迭代）。全量重建会随旧 context
     // 丢弃"已编码未发出"的队列积压、重置编码器/pacing/marker 状态 → 幸存流可闻
     // gap;复用则队列/游标/wire seq/相位天然保留，也不再跨线程快照拷贝游标。
+    //
+    // 版本号必须在 snapshot **之前**读：若在 snapshot 之后再读 generation()，
+    // 落在"snapshot → 第二次读"窗口内的 join/leave 会被永久记为已处理
+    //（contexts_generation_ 已是最新）→ 新流永远没有 ctx / 旧流留下僵尸 ctx。
+    // 先读版本再取快照，最坏只是一次多余重建（幸存 ctx 复用，代价可忽略）。
+    const auto generation = stream_table_->generation();
     const auto entries = stream_table_->snapshot();
     auto next = std::make_shared<ContextList>();
     next->reserve(entries.size());
@@ -251,7 +257,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
     }
     // 被移除的流不入新列表：旧 shared_ptr 随旧列表释放自然析构。
     contexts_ = std::move(next);
-    contexts_generation_ = stream_table_->generation();
+    contexts_generation_ = generation;
 }
 
 void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
