@@ -89,7 +89,7 @@ std::expected<AudioDevice, AudioError> AAudioAudioDeviceManager::resolve(
 {
     if (direction == AudioDeviceDirection::INPUT) {
         // playback 阶段不解析 INPUT；capture backend 落地后开放。
-        log_debug("AAudioAudioDeviceManager: INPUT resolution deferred to capture phase");
+        log_debug("event=device.resolve_failed backend=aaudio reason=input_deferred direction=input");
         return std::unexpected(AudioError::NotSupported);
     }
     if (requested.has_value() && !requested->empty()) {
@@ -104,7 +104,7 @@ std::expected<AudioDevice, AudioError> AAudioAudioDeviceManager::resolve(
             return device;
         }
         log_debug_fmt(
-            "AAudioAudioDeviceManager: unsupported device id format '{}'",
+            "event=device.resolve_failed backend=aaudio reason=unsupported_device_id_format device=\"{}\"",
             requested->value());
         return std::unexpected(AudioError::DeviceNotFound);
     }

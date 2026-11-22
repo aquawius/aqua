@@ -52,7 +52,7 @@ namespace aqua::audio::wasapi {
 WasapiAudioPlayback::WasapiAudioPlayback(AudioDeviceManager& device_manager)
     : device_manager_(device_manager)
 {
-    log_debug("WASAPI playback backend instance created");
+    log_debug("event=playback.backend_created backend=wasapi");
 }
 
 WasapiAudioPlayback::~WasapiAudioPlayback()
@@ -68,32 +68,32 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     // 路由请求（devices/audio_route.h）：System = 由平台解析默认端点；
     // Application = 绑定到显式 endpoint。
     const auto requested_device = config.route.endpoint_request();
-    log_debug_fmt("WASAPI playback config: route={} device={} format={}ch/{}Hz/enc={} buffer_frames={}",
+    log_debug_fmt("event=playback.config backend=wasapi route={} device=\"{}\" channels={} sample_rate_hz={} encoding={} buffer_frames={}",
         audio_route_authority_name(config.route.authority),
         requested_device ? requested_device->value() : std::string("default"),
         config.format.channels, config.format.sample_rate, static_cast<int>(config.format.encoding),
         config.frames_per_buffer);
 
     if (running_.load(std::memory_order_acquire) || audio_thread_.joinable() || event_thread_.joinable()) {
-        log_error("WASAPI playback: start rejected because playback is already running");
+        log_error("event=playback.start_rejected backend=wasapi reason=already_running");
         return std::unexpected(AudioError::AlreadyRunning);
     }
 
     if (!callback) {
-        log_error("WASAPI playback: start rejected because callback is empty");
+        log_error("event=playback.start_rejected backend=wasapi reason=callback_empty");
         return std::unexpected(AudioError::InvalidArgument);
     }
     if (!config.format.is_valid()) {
-        log_error("WASAPI playback: start rejected because requested format is invalid");
+        log_error("event=playback.start_rejected backend=wasapi reason=format_invalid");
         return std::unexpected(AudioError::InvalidArgument);
     }
 
     const auto resolved = device_manager_.resolve(AudioDeviceDirection::OUTPUT, requested_device);
     if (!resolved) {
-        log_error_fmt("WASAPI playback: device resolution failed: {}", audio_error_name(resolved.error()));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=device_resolve err={}", audio_error_name(resolved.error()));
         return std::unexpected(resolved.error());
     }
-    log_debug_fmt("WASAPI playback device resolved: id='{}' name='{}' default={}",
+    log_debug_fmt("event=playback.device_resolved backend=wasapi id=\"{}\" name=\"{}\" default={}",
         resolved->id.value(), resolved->name, resolved->is_default);
 
     ScopedHandle stop_event(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -101,7 +101,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     ScopedHandle error_event(::CreateEventW(nullptr, FALSE, FALSE, nullptr));
     if (!stop_event || !audio_event || !error_event) {
         const auto error = ::GetLastError();
-        log_error_fmt("WASAPI playback: failed to create synchronization events (code={} message={})",
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=sync_event_create code={} message=\"{}\"",
             error, format_system_error_message(std::error_code(static_cast<int>(error), std::system_category())));
         return std::unexpected(AudioError::BackendFailed);
     }
@@ -142,14 +142,14 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
         // 超时：音频线程仍卡在启动期的 COM 调用里（坏驱动 / 设备被拔）。
         // stop() 会 request_stop + join——若COM 真的永久阻塞，join 也会随之等待，
         // 但至少这里留下一条 Error 级现场，而不是一个永不返回的 start()。
-        log_error_fmt("WASAPI playback: start handshake timed out after {}ms (device='{}')",
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=start_handshake timeout_ms={} device=\"{}\"",
             kStartHandshakeTimeout.count(), resolved->id.value());
         stop();
         return std::unexpected(AudioError::BackendFailed);
     }
 
     if (start_state->result != AudioError::None) {
-        log_debug_fmt("WASAPI playback initialization failed before event thread start: {}", audio_error_name(start_state->result));
+        log_debug_fmt("event=playback.start_failed backend=wasapi stage=init err={}", audio_error_name(start_state->result));
         stop();
         return std::unexpected(start_state->result);
     }
@@ -163,23 +163,23 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
             });
             event_thread_main(this_generation);
         });
-        log_debug("WASAPI playback error-event thread started");
+        log_debug("event=playback.event_thread_started backend=wasapi");
     } catch (const std::system_error& e) {
-        log_error_fmt("WASAPI playback: failed to start error event thread: code={} message={}",
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=event_thread_start code={} message=\"{}\"",
             e.code().value(), format_system_error_message(e.code()));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (const std::exception& e) {
-        log_error_fmt("WASAPI playback: failed to start error event thread: {}", format_exception_message(e));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=event_thread_start err=\"{}\"", format_exception_message(e));
         stop();
         return std::unexpected(AudioError::BackendFailed);
     } catch (...) {
-        log_error("WASAPI playback: failed to start error event thread");
+        log_error("event=playback.start_failed backend=wasapi stage=event_thread_start reason=unknown_exception");
         stop();
         return std::unexpected(AudioError::BackendFailed);
     }
 
-    log_info_fmt("WASAPI playback started: device={} performance={} frames_per_burst={} capacity={} format={}ch/{}Hz",
+    log_info_fmt("event=playback.backend_started backend=wasapi device=\"{}\" performance={} frames_per_burst={} capacity_frames={} channels={} sample_rate_hz={}",
         resolved->id.value(),
         audio_stream_performance_name(info_performance_mode_.load(std::memory_order_relaxed)),
         info_frames_per_burst_.load(std::memory_order_relaxed),
@@ -244,7 +244,7 @@ AudioStreamInfo WasapiAudioPlayback::stream_info() const noexcept
 
 void WasapiAudioPlayback::stop() noexcept
 {
-    log_debug("WASAPI playback stop requested");
+    log_debug("event=playback.stop_requested backend=wasapi");
     // 先同时置位两个事件：无论 stop() 从哪个线程调用，audio/event 两个工作
     // 线程都会被唤醒并退出（自连接场景下当前线程在返回后由自身循环体退出）。
     // jthread：request_stop 同步执行线程体内注册的 stop_callback（SetEvent 唤醒
@@ -333,7 +333,7 @@ void WasapiAudioPlayback::audio_thread_main(
     try {
         audio_thread_main_impl(std::move(device_id), std::move(config), start_state);
     } catch (const std::exception& e) {
-        log_error_fmt("WASAPI playback audio thread exception: {}", format_exception_message(e));
+        log_error_fmt("event=playback.error backend=wasapi thread=audio err=\"{}\"", format_exception_message(e));
         bool startup_pending = false;
         {
             std::lock_guard lock(start_state->mutex);
@@ -349,7 +349,7 @@ void WasapiAudioPlayback::audio_thread_main(
             }
         }
     } catch (...) {
-        log_error("WASAPI playback audio thread exception: unknown exception");
+        log_error("event=playback.error backend=wasapi thread=audio reason=unknown_exception");
         bool startup_pending = false;
         {
             std::lock_guard lock(start_state->mutex);
@@ -384,11 +384,11 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     // 因此永远无从知晓。位置安全：音频线程尚未进入实时循环。
     const ScopedMmcssTask mmcss { kMmcssTaskProAudio, kMmcssTaskPlayback };
     if (mmcss.outcome() == ScopedMmcssTask::Outcome::Preferred) {
-        log_info("WASAPI(playback): MMCSS task 'Pro Audio' registered");
+        log_info("event=playback.mmscss backend=wasapi outcome=preferred task=\"Pro Audio\"");
     } else if (mmcss.outcome() == ScopedMmcssTask::Outcome::Fallback) {
-        log_warn("WASAPI(playback): MMCSS 'Pro Audio' unavailable; registered 'Playback' instead (lower priority)");
+        log_warn("event=playback.mmscss backend=wasapi outcome=fallback task=\"Playback\" preferred_task=\"Pro Audio\"");
     } else {
-        log_warn_fmt("WASAPI(playback): MMCSS unavailable (tried 'Pro Audio', 'Playback'), code={}; RT thread stays at default priority",
+        log_warn_fmt("event=playback.mmscss backend=wasapi outcome=unavailable preferred_task=\"Pro Audio\" fallback_task=\"Playback\" code={}",
             mmcss.last_error());
     }
 
@@ -400,7 +400,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         __uuidof(IMMDeviceEnumerator),
         reinterpret_cast<void**>(&raw_enumerator));
     if (FAILED(hr) || raw_enumerator == nullptr) {
-        log_error_fmt("WASAPI playback: CoCreateInstance(MMDeviceEnumerator) failed: {}",
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=device_enumerator err={}",
             hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
@@ -428,7 +428,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         nullptr,
         reinterpret_cast<void**>(&raw_audio_client));
     if (FAILED(hr) || raw_audio_client == nullptr) {
-        log_error_fmt("WASAPI playback: Activate(IAudioClient) failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=activate err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
@@ -437,14 +437,14 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     WAVEFORMATEX* raw_mix_format = nullptr;
     hr = audio_client->GetMixFormat(&raw_mix_format);
     if (FAILED(hr) || raw_mix_format == nullptr) {
-        log_error_fmt("WASAPI playback: GetMixFormat failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=mix_format err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
     // CoTaskPtr 接管：下面的日志会分配（可抛 bad_alloc），裸 CoTaskMemFree 会被跳过。
     // （capture 侧早已是 unique_ptr 风格，此处对齐；对象 8 字节、无函数指针开销。）
     const CoTaskPtr<WAVEFORMATEX> mix_format(raw_mix_format);
-    log_debug_fmt("WASAPI playback device mix format: tag={} channels={} rate={} bits={} block_align={}",
+    log_debug_fmt("event=playback.mix_format backend=wasapi tag={} channels={} sample_rate_hz={} bits_per_sample={} block_align={}",
         mix_format->wFormatTag, mix_format->nChannels, mix_format->nSamplesPerSec,
         mix_format->wBitsPerSample, mix_format->nBlockAlign);
 
@@ -454,7 +454,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         return;
     }
     const WAVEFORMATEX* stream_format = requested_wave->get();
-    log_debug_fmt("WASAPI playback stream format requested: block_align={} samples_per_sec={} bits_per_sample={}",
+    log_debug_fmt("event=playback.format_requested backend=wasapi block_align={} sample_rate_hz={} bits_per_sample={}",
         stream_format->nBlockAlign, stream_format->nSamplesPerSec, stream_format->wBitsPerSample);
 
     // ---- 诊断：端点混音格式 vs 请求格式 ----
@@ -496,7 +496,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     mix_sample_rate = mix_format->nSamplesPerSec;
     mix_channels = mix_format->nChannels;
     engine_resampling = mix_differs_from_request;
-    log_debug_fmt("WASAPI playback: IAudioClient3 {}", audio_client3 ? "available" : "unavailable");
+    log_debug_fmt("event=playback.iaudioclient3 backend=wasapi state={}", audio_client3 ? "available" : "unavailable");
     if (audio_client3) {
         AudioClientProperties properties { };
         properties.cbSize = sizeof(properties);
@@ -541,7 +541,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
                     if (period_frames != 0) {
                         use_client3 = true;
                         log_debug_fmt(
-                            "WASAPI playback: IAudioClient3 period default={} fundamental={} min={} max={} selected={}",
+                            "event=playback.engine_period backend=wasapi default_frames={} fundamental_frames={} min_frames={} max_frames={} selected_frames={}",
                             default_period,
                             fundamental_period,
                             minimum_period,
@@ -550,11 +550,11 @@ void WasapiAudioPlayback::audio_thread_main_impl(
                     }
                 }
             } else if (support_hr != AUDCLNT_E_UNSUPPORTED_FORMAT) {
-                log_warn_fmt("WASAPI playback: IAudioClient3 IsFormatSupported failed: {}",
+                log_warn_fmt("event=playback.start_failed backend=wasapi stage=client3_format_check err={}",
                     hresult_hex(support_hr));
             }
         } else {
-            log_warn_fmt("WASAPI playback: IAudioClient3::SetClientProperties failed: {}",
+            log_warn_fmt("event=playback.start_failed backend=wasapi stage=client3_properties err={}",
                 hresult_hex(properties_hr));
         }
     }
@@ -570,7 +570,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         // 转换）。仅 FAILED 才是真正不支持。
         // 诊断（是否重采样）由 mix format 判定，见上面 GetMixFormat 处的说明。
         if (FAILED(support_hr)) {
-            log_error_fmt("WASAPI playback: requested format unsupported: {}", hresult_hex(support_hr));
+            log_error_fmt("event=playback.start_failed backend=wasapi stage=format_check err={}", hresult_hex(support_hr));
             signal_start_state(start_state,
                 support_hr == AUDCLNT_E_UNSUPPORTED_FORMAT
                     ? AudioError::FormatUnsupported
@@ -600,7 +600,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         // 静默变成死代码（采集侧的 LOOPBACK 就是这种形态，见 wasapi_audio_capture.cpp）。
         if (FAILED(hr)) {
             log_warn_fmt(
-                "WASAPI playback: IAudioClient3::InitializeSharedAudioStream failed: {}; falling back to IAudioClient",
+                "event=playback.client3_init_failed backend=wasapi err={} fallback=legacy",
                 hresult_hex(hr));
             use_client3 = false;
 
@@ -632,14 +632,14 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             nullptr);
     }
     if (FAILED(hr)) {
-        log_error_fmt("WASAPI playback: initialize shared stream failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=initialize err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
 
     hr = audio_client->SetEventHandle(static_cast<HANDLE>(audio_event_));
     if (FAILED(hr)) {
-        log_error_fmt("WASAPI playback: SetEventHandle failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=set_event_handle err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
@@ -647,12 +647,12 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     UINT32 buffer_frames = 0;
     hr = audio_client->GetBufferSize(&buffer_frames);
     if (FAILED(hr) || buffer_frames == 0) {
-        log_error_fmt("WASAPI playback: GetBufferSize failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=get_buffer_size err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
-    log_debug_fmt("WASAPI playback stream ready: device={} mode={} period_frames={} buffer_frames={} block_align={} rate={} channels={} bits={}",
-        device_id, use_client3 ? "IAudioClient3" : "IAudioClient", period_frames, buffer_frames,
+    log_debug_fmt("event=playback.stream_ready backend=wasapi device=\"{}\" mode={} period_frames={} buffer_frames={} block_align={} sample_rate_hz={} channels={} bits_per_sample={}",
+        device_id, use_client3 ? "client3" : "legacy", period_frames, buffer_frames,
         stream_format->nBlockAlign, stream_format->nSamplesPerSec, stream_format->nChannels,
         stream_format->wBitsPerSample);
 
@@ -708,7 +708,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         __uuidof(IAudioRenderClient),
         reinterpret_cast<void**>(&raw_render_client));
     if (FAILED(hr) || raw_render_client == nullptr) {
-        log_error_fmt("WASAPI playback: GetService(IAudioRenderClient) failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=render_client err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
@@ -723,7 +723,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     BYTE* data = nullptr;
     hr = render_client->GetBuffer(prefill_frames, &data);
     if (FAILED(hr) || data == nullptr) {
-        log_error_fmt("WASAPI playback: initial GetBuffer failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=initial_get_buffer err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
@@ -733,14 +733,14 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         silence_fill);
     hr = render_client->ReleaseBuffer(prefill_frames, 0);
     if (FAILED(hr)) {
-        log_error_fmt("WASAPI playback: initial ReleaseBuffer failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=initial_release_buffer err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
 
     hr = audio_client->Start();
     if (FAILED(hr)) {
-        log_error_fmt("WASAPI playback: Start failed: {}", hresult_hex(hr));
+        log_error_fmt("event=playback.start_failed backend=wasapi stage=start err={}", hresult_hex(hr));
         signal_start_state(start_state, map_start_hresult(hr));
         return;
     }
@@ -761,7 +761,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
                 info_clock_frequency_hz_.store(frequency, std::memory_order_relaxed);
             }
         } else {
-            log_debug_fmt("WASAPI playback: IAudioClock unavailable: {}", hresult_hex(hr));
+            log_debug_fmt("event=playback.audio_clock_unavailable backend=wasapi err={}", hresult_hex(hr));
         }
         // 端点自报延迟来自 IAudioClient::GetStreamLatency（100ns 单位），
         // 不是 IAudioClock 的方法（IAudioClock 只有 Frequency/Position）。
@@ -773,15 +773,15 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         }
         // 0 / 失败 = 该端点未上报（界面上显示"—"）。把 hr 一起打出来，免得
         // "为什么这一行总是空"变成下一个要猜的问题。
-        log_debug_fmt("WASAPI playback: IAudioClock frequency={} Hz latency={} (hr={})",
+        log_debug_fmt("event=playback.audio_clock backend=wasapi frequency_hz={} latency_ns={} hr={}",
             info_clock_frequency_hz_.load(std::memory_order_relaxed),
             info_clock_latency_ns_.load(std::memory_order_relaxed),
             hresult_hex(latency_hr));
     }
 
-    log_debug_fmt("WASAPI playback starting stream: device={} format={}ch/{}Hz mode={} period_frames={} buffer_frames={}",
+    log_debug_fmt("event=playback.stream_starting backend=wasapi device=\"{}\" channels={} sample_rate_hz={} mode={} period_frames={} buffer_frames={}",
         device_id, config.format.channels, config.format.sample_rate,
-        use_client3 ? "IAudioClient3" : "IAudioClient", period_frames, buffer_frames);
+        use_client3 ? "client3" : "legacy", period_frames, buffer_frames);
     running_.store(true, std::memory_order_release);
     signal_start_state(start_state, AudioError::None);
 
@@ -806,7 +806,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
         if (wait_result == WAIT_OBJECT_0) {
             // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-            log_debug("WASAPI playback stop event received");
+            log_debug("event=playback.stop_event_received backend=wasapi");
 #endif
             break;
         }
@@ -880,7 +880,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             written_frames = frame_callback_(output);
         } catch (const std::exception& e) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
-            log_error_fmt("WASAPI playback callback exception: {}", format_exception_message(e));
+            log_error_fmt("event=playback.callback_error backend=wasapi err=\"{}\"", format_exception_message(e));
 #else
             (void)e;
 #endif
@@ -888,7 +888,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             pending_error_.store(AudioError::BackendFailed, std::memory_order_release);
         } catch (...) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
-            log_error("WASAPI playback callback exception: unknown exception");
+            log_error("event=playback.callback_error backend=wasapi reason=unknown_exception");
 #endif
             written_frames = 0;
             pending_error_.store(AudioError::BackendFailed, std::memory_order_release);
@@ -914,7 +914,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
             // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
             log_error_fmt(
-                "WASAPI playback callback returned {} frames, but only {} are available",
+                "event=playback.callback_overrun backend=wasapi returned_frames={} available_frames={}",
                 written_frames,
                 write_frames);
 #endif
@@ -953,13 +953,13 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     running_.store(false, std::memory_order_release);
     // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    log_debug("WASAPI playback audio thread exited");
+    log_debug("event=playback.audio_thread_exited backend=wasapi");
 #endif
 }
 
 void WasapiAudioPlayback::event_thread_main(StreamGeneration generation) noexcept
 {
-    log_debug("WASAPI playback error-event thread entered");
+    log_debug("event=playback.event_thread_entered backend=wasapi");
     const HANDLE wait_handles[2] {
         static_cast<HANDLE>(stop_event_),
         static_cast<HANDLE>(error_event_),
@@ -968,11 +968,11 @@ void WasapiAudioPlayback::event_thread_main(StreamGeneration generation) noexcep
     for (;;) {
         const DWORD result = ::WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
         if (result == WAIT_OBJECT_0) {
-            log_debug("WASAPI playback error-event thread stopped by shutdown");
+            log_debug("event=playback.event_thread_stopped backend=wasapi");
             return;
         }
         if (result != WAIT_OBJECT_0 + 1) {
-            log_error_fmt("WASAPI playback error-event thread wait failed: result={}", result);
+            log_error_fmt("event=playback.error_thread_wait_failed backend=wasapi result={}", result);
             return;
         }
 
@@ -981,16 +981,16 @@ void WasapiAudioPlayback::event_thread_main(StreamGeneration generation) noexcep
         if (error == AudioError::None) {
             continue;
         }
-        log_debug_fmt("WASAPI playback error event received: {} (stream generation {})",
+        log_debug_fmt("event=playback.event backend=wasapi err={} stream_generation={}",
             audio_error_name(error), generation);
         if (event_callback_) {
             try {
                 event_callback_(AudioStreamEvent { error, generation });
             } catch (...) {
-                log_error("WASAPI playback event callback exception");
+                log_error("event=playback.event_callback_exception backend=wasapi");
             }
         } else {
-            log_warn_fmt("WASAPI playback runtime error: {}", audio::audio_error_name(error));
+            log_warn_fmt("event=playback.error backend=wasapi err={}", audio::audio_error_name(error));
         }
         return;
     }

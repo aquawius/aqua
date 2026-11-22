@@ -11,11 +11,11 @@ namespace aqua::audio {
 std::unique_ptr<AudioCapture> create_capture(AudioDeviceManager& device_manager)
 {
 #ifdef _WIN32
-    log_debug("AudioCapture factory: selecting WASAPI backend");
+    log_debug("event=capture.backend_selected backend=wasapi");
     return std::make_unique<wasapi::WasapiAudioCapture>(device_manager);
 #else
     static_cast<void>(device_manager);
-    log_debug("AudioCapture factory: no backend available on this platform");
+    log_debug("event=capture.backend_unavailable");
     // Linux / macOS / Android 后端尚未实现。
     return nullptr;
 #endif

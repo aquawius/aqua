@@ -44,11 +44,11 @@ std::optional<std::vector<AudioDeviceId>> DeviceSetPoller::enumerate_ids() const
         std::ranges::sort(ids);
         return ids;
     } catch (const std::exception& e) {
-        log_debug_fmt("DeviceSetPoller: enumeration threw, treating as no information: {}",
+        log_debug_fmt("event=device.poll_failed component=poller reason=exception err=\"{}\"",
             format_exception_message(e));
         return std::nullopt;
     } catch (...) {
-        log_debug("DeviceSetPoller: enumeration threw, treating as no information");
+        log_debug("event=device.poll_failed component=poller reason=unknown_exception");
         return std::nullopt;
     }
 }

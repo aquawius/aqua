@@ -15,14 +15,14 @@ namespace aqua::audio {
 std::unique_ptr<AudioPlayback> create_playback(AudioDeviceManager& device_manager)
 {
 #ifdef _WIN32
-    log_debug("AudioPlayback factory: selecting WASAPI backend");
+    log_debug("event=playback.backend_selected backend=wasapi");
     return std::make_unique<wasapi::WasapiAudioPlayback>(device_manager);
 #elif defined(__ANDROID__)
-    log_debug("AudioPlayback factory: selecting AAudio backend");
+    log_debug("event=playback.backend_selected backend=aaudio");
     return std::make_unique<aaudio::AAudioAudioPlayback>(device_manager);
 #else
     static_cast<void>(device_manager);
-    log_debug("AudioPlayback factory: no backend available on this platform");
+    log_debug("event=playback.backend_unavailable");
     // Linux / macOS 后端尚未实现。
     return nullptr;
 #endif

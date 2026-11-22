@@ -43,7 +43,7 @@ namespace {
 AAudioAudioPlayback::AAudioAudioPlayback(AudioDeviceManager& device_manager)
     : device_manager_(device_manager)
 {
-    log_debug("AAudio playback backend instance created");
+    log_debug("event=playback.backend_created backend=aaudio");
 }
 
 AAudioAudioPlayback::~AAudioAudioPlayback()
@@ -59,7 +59,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     // 路由请求（devices/audio_route.h）：跟随系统 = 不带端点 id，AudioPolicy
     // 保有路由权；Application = 绑定到具体 id。
     const auto requested_device = config.route.endpoint_request();
-    log_debug_fmt("AAudio playback config: route={} device={} format={}ch/{}Hz/enc={} buffer_frames={} low_latency={}",
+    log_debug_fmt("event=playback.config backend=aaudio route={} device=\"{}\" channels={} sample_rate_hz={} encoding={} buffer_frames={} low_latency={}",
         audio_route_authority_name(config.route.authority),
         requested_device ? requested_device->value() : std::string("system"),
         config.format.channels, config.format.sample_rate, static_cast<int>(config.format.encoding),
@@ -70,21 +70,21 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     // 直接 start()，旧 stream_ 会被覆盖泄漏且旧 data 回调仍在飞。
     // 对齐 WASAPI 两后端的 `running_ || thread.joinable()` 门禁。
     if (running_.load(std::memory_order_acquire) || stream_ != nullptr) {
-        log_error("AAudio playback: start rejected because playback is already running");
+        log_error("event=playback.start_rejected backend=aaudio reason=already_running");
         return std::unexpected(AudioError::AlreadyRunning);
     }
     if (!callback) {
-        log_error("AAudio playback: start rejected because callback is empty");
+        log_error("event=playback.start_rejected backend=aaudio reason=callback_empty");
         return std::unexpected(AudioError::InvalidArgument);
     }
     if (!config.format.is_valid()) {
-        log_error("AAudio playback: start rejected because requested format is invalid");
+        log_error("event=playback.start_rejected backend=aaudio reason=format_invalid");
         return std::unexpected(AudioError::InvalidArgument);
     }
 
     const auto requested_format = to_aaudio_format(config.format.encoding);
     if (!requested_format) {
-        log_error_fmt("AAudio playback: encoding {} has no AAudio representation",
+        log_error_fmt("event=playback.start_rejected backend=aaudio reason=encoding_not_supported encoding={}",
             static_cast<int>(config.format.encoding));
         return std::unexpected(requested_format.error());
     }
@@ -93,10 +93,10 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     // setDeviceId 分支按路由权威决定。
     const auto resolved = device_manager_.resolve(AudioDeviceDirection::OUTPUT, requested_device);
     if (!resolved) {
-        log_error_fmt("AAudio playback: device resolution failed: {}", audio_error_name(resolved.error()));
+        log_error_fmt("event=playback.start_failed backend=aaudio stage=device_resolve err={}", audio_error_name(resolved.error()));
         return std::unexpected(resolved.error());
     }
-    log_debug_fmt("AAudio playback device resolved: id='{}' name='{}' default={}",
+    log_debug_fmt("event=playback.device_resolved backend=aaudio id=\"{}\" name=\"{}\" default={}",
         resolved->id.value(), resolved->name, resolved->is_default);
 
     // builder RAII：所有退出路径统一 delete。无状态 deleter 的 unique_ptr，
@@ -144,7 +144,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     if (config.route.is_pinned()) {
         pinned_device_id = parse_aaudio_device_id(*requested_device);
         if (pinned_device_id.has_value()) {
-            log_debug_fmt("AAudio playback: routing to explicit device id {}", *pinned_device_id);
+            log_debug_fmt("event=playback.routing backend=aaudio device_id={}", *pinned_device_id);
         }
         // 非法格式已在 resolve() 阶段拒绝，这里防御性跳过。
     }
@@ -216,7 +216,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         //
         // 不重试其它结果：格式不符 / 设备已断开不是换个性能模式能解决的。
         log_warn_fmt(
-            "AAudio playback: openStream refused the low-latency request ({}); retrying with PERFORMANCE_MODE_NONE",
+            "event=playback.low_latency_retry backend=aaudio aaudio_result={} fallback=performance_none",
             aaudio_result_name(result));
         // 对失败的 openStream 不做任何假设（AAudio 未承诺失败时不动出参）：把出参显式
         // 清回 nullptr，让"有没有流"只由下面这一次调用决定。
@@ -227,10 +227,10 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         // 两个分支各写一次：log_*_fmt 的格式串是 consteval 校验的，必须字面量，
         // 不能用三元表达式在运行期选。
         if (builder_create_ok) {
-            log_error_fmt("AAudio playback: openStream failed: {} ({})",
+            log_error_fmt("event=playback.start_failed backend=aaudio stage=open_stream aaudio_result={} code={}",
                 aaudio_result_name(result), static_cast<int>(result));
         } else {
-            log_error_fmt("AAudio playback: createStreamBuilder failed: {} ({})",
+            log_error_fmt("event=playback.start_failed backend=aaudio stage=create_builder aaudio_result={} code={}",
                 aaudio_result_name(result), static_cast<int>(result));
         }
         // 流从未存在，不可能有回调绑定到它：槽位可直接释放。
@@ -275,28 +275,28 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     const auto actual_rate = static_cast<std::uint32_t>(AAudioStream_getSampleRate(raw_stream));
 
     if (actual_format != config.format.encoding) {
-        log_error_fmt("AAudio playback: actual encoding {} != requested {} (rejected: byte-layout contract)",
+        log_error_fmt("event=playback.start_rejected backend=aaudio reason=encoding_mismatch actual_encoding={} requested_encoding={}",
             static_cast<int>(actual_format.value_or(AudioEncoding::INVALID)),
             static_cast<int>(config.format.encoding));
         abandon();
         return std::unexpected(AudioError::FormatUnsupported);
     }
     if (actual_channels != config.format.channels) {
-        log_error_fmt("AAudio playback: actual channels {} != requested {} (rejected: remix semantics uncontrolled)",
+        log_error_fmt("event=playback.start_rejected backend=aaudio reason=channels_mismatch actual_channels={} requested_channels={}",
             actual_channels, config.format.channels);
         abandon();
         return std::unexpected(AudioError::FormatUnsupported);
     }
     if (actual_rate != config.format.sample_rate) {
         // 采样率允许系统 SRC：±1% 速率执行器吸收漂移（设计决议 §3.1）。
-        log_info_fmt("AAudio playback: sample rate adjusted by system SRC: {} -> {} Hz",
+        log_info_fmt("event=playback.sample_rate_adjusted backend=aaudio requested_sample_rate_hz={} actual_sample_rate_hz={} reason=system_src",
             config.format.sample_rate, actual_rate);
     }
 
     current_slot_->context->frame_bytes = config.format.frame_bytes();
     current_slot_->context->silence_byte = config.format.silence_byte();
     if (current_slot_->context->frame_bytes == 0) {
-        log_error("AAudio playback: frame_bytes resolved to 0");
+        log_error("event=playback.start_rejected backend=aaudio reason=frame_bytes_zero");
         abandon();
         return std::unexpected(AudioError::InvalidArgument);
     }
@@ -312,7 +312,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     info_output_buffering_frames_.store(0, std::memory_order_relaxed);
     result = AAudioStream_requestStart(raw_stream);
     if (result != AAUDIO_OK) {
-        log_error_fmt("AAudio playback: requestStart failed: {} ({})",
+        log_error_fmt("event=playback.start_failed backend=aaudio stage=request_start aaudio_result={} code={}",
             aaudio_result_name(result), static_cast<int>(result));
         abandon(); // 内含 live_generation_ 清零
         return std::unexpected(map_aaudio_error(result));
@@ -336,7 +336,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         const AudioError error
             = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
         log_warn_fmt(
-            "AAudio playback: stream died during requestStart ({}); reporting start as failed",
+            "event=playback.start_failed backend=aaudio stage=request_start_died err={}",
             audio_error_name(error));
         abandon();
         return std::unexpected(error == AudioError::None
@@ -393,7 +393,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
             : 0U,
         std::memory_order_relaxed);
 
-    log_info_fmt("AAudio playback started: performance={} frames_per_burst={} capacity={} buffer_size={} format={}ch/{}Hz (requested {}Hz)",
+    log_info_fmt("event=playback.backend_started backend=aaudio performance={} frames_per_burst={} capacity_frames={} buffer_size_frames={} channels={} sample_rate_hz={} requested_sample_rate_hz={}",
         audio_stream_performance_name(performance_mode),
         frames_per_burst, capacity, buffer_size,
         actual_channels, actual_rate, config.format.sample_rate);
@@ -439,7 +439,7 @@ AudioStreamInfo AAudioAudioPlayback::stream_info() const noexcept
 
 void AAudioAudioPlayback::stop() noexcept
 {
-    log_debug("AAudio playback stop requested");
+    log_debug("event=playback.stop_requested backend=aaudio");
     if (!running_.load(std::memory_order_acquire) && stream_ == nullptr) {
         return;
     }
@@ -486,7 +486,7 @@ void AAudioAudioPlayback::stop() noexcept
     // 时，双方都可能看到 false 并各投递一次。
     const bool claimed = !fatal_reported_.exchange(true, std::memory_order_acq_rel);
     if (error != AudioError::None && claimed) {
-        log_debug_fmt("AAudio playback stopped with error: {} (stream generation {})",
+        log_debug_fmt("event=playback.stopped_with_error backend=aaudio err={} stream_generation={}",
             audio_error_name(error), stopping_generation);
         dispatch_event(AudioStreamEvent { error, stopping_generation });
     }
@@ -521,7 +521,7 @@ void AAudioAudioPlayback::stop() noexcept
         info_device_id_.clear();
     }
 
-    log_debug_fmt("AAudio playback stopped (stale events dropped so far: {})",
+    log_debug_fmt("event=playback.stopped backend=aaudio stale_events_dropped={}",
         stale_events_dropped_.load(std::memory_order_relaxed));
 }
 
@@ -557,7 +557,7 @@ void AAudioAudioPlayback::dispatch_event(const AudioStreamEvent& event) noexcept
         // 改造后调用方只剩 error callback 线程 / 控制线程（stop()），非 RT；
         // 日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        log_error("AAudio playback event callback exception");
+        log_error("event=playback.event_callback_exception backend=aaudio");
 #endif
     }
 }
@@ -607,7 +607,7 @@ void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError e
         stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
         // 本函数由 error callback 线程调用（非 RT）；日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        log_debug_fmt("AAudio playback: dropped {} from retired stream generation {}",
+        log_debug_fmt("event=playback.stale_event_dropped backend=aaudio err={} stream_generation={}",
             audio_error_name(error), slot.generation);
 #endif
         return;
@@ -629,7 +629,7 @@ void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError e
     // 本函数由 error callback 线程调用（非 RT）；fatal_reported_ 保证每条流至多
     // 投递一次。日志门控保留作离线排查开关。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    log_debug_fmt("AAudio playback: dispatching runtime error event: {} (generation {})",
+    log_debug_fmt("event=playback.error_dispatch backend=aaudio err={} stream_generation={}",
         audio_error_name(error), slot.generation);
 #endif
     dispatch_event(AudioStreamEvent { error, slot.generation });
@@ -677,7 +677,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
         } catch (...) {
             // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-            log_error("AAudio playback data callback exception");
+            log_error("event=playback.callback_error backend=aaudio reason=exception");
 #endif
             std::ranges::fill(output, context->silence_byte);
             // RT 上只置原子 fatal 标志；事件投递交错误线程 / stop() 路径。
@@ -704,7 +704,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
     if (written_frames > static_cast<std::uint32_t>(num_frames)) {
         // RT 线程日志（见本文件顶部 AQUA_CLIENT_RT_DEBUG_LOG）。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        log_error_fmt("AAudio playback callback returned {} frames, but only {} requested",
+        log_error_fmt("event=playback.callback_overrun backend=aaudio returned_frames={} requested_frames={}",
             written_frames, num_frames);
 #endif
         std::ranges::fill(output, context->silence_byte);
@@ -767,7 +767,7 @@ void AAudioAudioPlayback::on_error_callback(
     const AudioError mapped = map_aaudio_error(error);
     // 两个 generation 都打出来：本次 Android 断连之所以难定位，正是因为日志
     // 无法回答"这条 DISCONNECTED 属于哪条流"。
-    log_warn_fmt("AAudio playback error callback: {} ({}) -> {} stream_generation={} live_generation={}",
+    log_warn_fmt("event=playback.error_callback backend=aaudio aaudio_result={} code={} err={} stream_generation={} live_generation={}",
         aaudio_result_name(error), static_cast<int>(error), audio_error_name(mapped),
         slot->generation, slot->self->generation());
 

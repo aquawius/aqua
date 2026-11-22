@@ -591,7 +591,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=udp.datagram` / `event=udp.malformed_dropped` / `event=udp.non_heartbeat_ignored` / `event=udp.audio_ignored` / `event=udp.queue_overflow` / `event=udp.broadcast*` | Trace / Debug / Warn | 逐包收发、坏包/非心跳/异常来源丢弃、发送队列溢出与广播路径；`reason`/`policy`/`dropped_total` |
 | `control server: listening on ...` / `control server: session ... created` / `rejected connect` | Info / Debug / Warn | 控制面绑定与握手成功/拒绝（含 caps/stream/codec/F） |
 | `event=client.recovery_start` / `event=client.resync` / `event=client.device_error` | Info / Warn | 播放恢复、resync、设备错误 |
-| `WASAPI playback started` / `WASAPI capture started` / `AAudio playback started` | Info | 后端实际协商结果（含格式、周期、容量） |
+| `event=playback.backend_created` / `event=playback.backend_started` / `event=playback.stream_ready` / `event=playback.config` / `event=playback.device_resolved` / `event=playback.error` / `event=playback.error_callback` / `event=playback.mmscss` / `event=playback.start_rejected` / `event=playback.start_failed` | Debug / Info / Warn / Error | WASAPI 与 AAudio 播放后端：`backend=` 区分 wasapi/aaudio；启动协商结果（`device`/`performance`/`frames_per_burst`/`capacity_frames`/`channels`/`sample_rate_hz`）、流就绪几何、MMCSS 注册结果、拒绝/失败原因（`reason=`/`stage=`/`err=`） |
+| `event=capture.backend_created` / `event=capture.backend_started` / `event=capture.stream_ready` / `event=capture.config` / `event=capture.device_resolved` / `event=capture.error` / `event=capture.mmscss` / `event=capture.discontinuity` / `event=capture.quiescent` / `event=capture.resumed` / `event=capture.start_rejected` / `event=capture.start_failed` | Debug / Info / Warn / Error（discontinuity/quiescent/resumed 需 `AQUA_SERVER_RT_DEBUG_LOG`） | WASAPI 采集后端（`backend=wasapi`）：启动/停采/恢复、引擎数据不连续、MMCSS 注册结果、拒绝/失败原因（`reason=`/`stage=`/`err=`） |
+| `event=device.enumerated` / `event=device.enumerate_completed` / `event=device.default_resolved` / `event=device.resolved` / `event=device.default_format` / `event=device.enumerate_failed` / `event=device.resolve_failed` / `event=device.default_resolve_failed` / `event=device.poll_failed` / `event=device.backend_selected` | Trace / Debug | WASAPI 设备枚举与默认设备/格式解析（成功枚举走 trace，避免 500ms 轮询刷屏）、`DeviceSetPoller` 枚举异常、AAudio 设备解析失败与工厂选择；`backend=` 区分 wasapi/aaudio（poller 用 `component=poller`） |
 
 要点：
 
@@ -601,7 +603,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   恰好一次）；键 `snake_case`，单位只在键上（`_ns/_ms/_slots/_frames/_bytes/...`），
   含空格的值用双引号。client 侧 domain 是 `client.`（runtime）与 `cli.`（CLI main），
   server 侧是 `server.`（runtime/dispatcher）与 `cli.`（CLI main），采集时间线以及
-  server 转发的采集事实是 `capture.`，UDP 传输/客户端/服务端是 `udp.`；错误行的 action
+  server 转发的采集事实是 `capture.`，UDP 传输/客户端/服务端是 `udp.`；播放/采集
+  后端分别是 `playback.`/`capture.`（`backend=wasapi|aaudio`），设备枚举/默认设备/
+  轮询是 `device.`（`backend=` 同，poller 用 `component=poller`）。错误行的 action
   自带 `_failed/_rejected`，异常文本进 `err="..."`。本表的「前缀 / 位置」列即按此写法。
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。

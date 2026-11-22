@@ -225,7 +225,7 @@ namespace {
 
 WasapiAudioDeviceManager::WasapiAudioDeviceManager()
 {
-    log_debug("WASAPI AudioDeviceManager backend instance created");
+    log_debug("event=device.manager_created backend=wasapi");
 }
 
 std::vector<AudioDevice>
@@ -234,19 +234,19 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
     std::vector<AudioDevice> devices;
     const EDataFlow flow = to_data_flow(direction);
     if (flow != eCapture && flow != eRender) {
-        log_debug_fmt("WASAPI enumerate ignored invalid direction={}", static_cast<int>(direction));
+        log_debug_fmt("event=device.enumerate_ignored backend=wasapi reason=invalid_direction direction={}", static_cast<int>(direction));
         return devices;
     }
 
     const ScopedComInitialization com;
     if (!com.usable()) {
-        log_debug("WASAPI enumerate: COM initialization unavailable");
+        log_debug("event=device.enumerate_failed backend=wasapi reason=com_unavailable");
         return devices;
     }
 
     auto enumerator = create_enumerator();
     if (!enumerator) {
-        log_debug("WASAPI enumerate: failed to create MMDeviceEnumerator");
+        log_debug("event=device.enumerate_failed backend=wasapi reason=enumerator_create");
         return devices;
     }
 
@@ -256,7 +256,7 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
         DEVICE_STATE_ACTIVE,
         &raw_collection);
     if (FAILED(collection_hr) || raw_collection == nullptr) {
-        log_debug_fmt("WASAPI enumerate: EnumAudioEndpoints failed hr=0x{:08X}", static_cast<unsigned>(collection_hr));
+        log_debug_fmt("event=device.enumerate_failed backend=wasapi reason=enum_endpoints err=0x{:08X}", static_cast<unsigned>(collection_hr));
         return devices;
     }
     ComPtr<IMMDeviceCollection> collection(raw_collection);
@@ -264,7 +264,7 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
     UINT count = 0;
     const HRESULT count_hr = collection->GetCount(&count);
     if (FAILED(count_hr)) {
-        log_debug_fmt("WASAPI enumerate: IMMDeviceCollection::GetCount failed hr=0x{:08X}", static_cast<unsigned>(count_hr));
+        log_debug_fmt("event=device.enumerate_failed backend=wasapi reason=collection_count err=0x{:08X}", static_cast<unsigned>(count_hr));
         return devices;
     }
 
@@ -273,7 +273,7 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
         IMMDevice* raw_device = nullptr;
         const HRESULT item_hr = collection->Item(index, &raw_device);
         if (FAILED(item_hr) || raw_device == nullptr) {
-            log_trace_fmt("WASAPI enumerate: device index {} unavailable hr=0x{:08X}",
+            log_trace_fmt("event=device.enumerate_skipped backend=wasapi index={} err=0x{:08X}",
                 index, static_cast<unsigned>(item_hr));
             continue;
         }
@@ -302,10 +302,10 @@ WasapiAudioDeviceManager::enumerate(AudioDeviceDirection direction) const
     // DeviceSetPoller 每 500ms 的热路径，逐设备打在 debug 会把 debug 日志刷成
     // 设备清单，挤掉真正要看的 diagnostics。失败路径仍是 debug（见上）。
     for (const auto& device : devices) {
-        log_trace_fmt("WASAPI device: direction={} id='{}' name='{}' default={}",
+        log_trace_fmt("event=device.enumerated backend=wasapi direction={} id=\"{}\" name=\"{}\" default={}",
             static_cast<int>(device.direction), device.id.value(), device.name, device.is_default);
     }
-    log_trace_fmt("WASAPI device enumeration complete: direction={} count={}",
+    log_trace_fmt("event=device.enumerate_completed backend=wasapi direction={} count={}",
         static_cast<int>(direction), devices.size());
     return devices;
 }
@@ -320,27 +320,27 @@ WasapiAudioDeviceManager::default_device(AudioDeviceDirection direction) const
 
     const ScopedComInitialization com;
     if (!com.usable()) {
-        log_debug("WASAPI default_device: COM initialization unavailable");
+        log_debug("event=device.default_resolve_failed backend=wasapi reason=com_unavailable");
         return std::nullopt;
     }
 
     auto enumerator = create_enumerator();
     if (!enumerator) {
-        log_debug("WASAPI default_device: failed to create MMDeviceEnumerator");
+        log_debug("event=device.default_resolve_failed backend=wasapi reason=enumerator_create");
         return std::nullopt;
     }
 
     IMMDevice* raw_device = nullptr;
     const HRESULT hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &raw_device);
     if (FAILED(hr) || raw_device == nullptr) {
-        log_debug_fmt("WASAPI default device lookup failed: direction={} hr=0x{:08X}", static_cast<int>(direction), static_cast<unsigned>(hr));
+        log_debug_fmt("event=device.default_resolve_failed backend=wasapi direction={} err=0x{:08X}", static_cast<int>(direction), static_cast<unsigned>(hr));
         return std::nullopt;
     }
     ComPtr<IMMDevice> device(raw_device);
 
     auto described = describe_device(*device, direction, true);
     if (described) {
-        log_trace_fmt("WASAPI default device: direction={} id='{}' name='{}'",
+        log_trace_fmt("event=device.default_resolved backend=wasapi direction={} id=\"{}\" name=\"{}\"",
             static_cast<int>(direction), described->id.value(), described->name);
     }
     return described;
@@ -358,18 +358,18 @@ WasapiAudioDeviceManager::resolve(
 
     const ScopedComInitialization com;
     if (!com.usable()) {
-        log_debug("WASAPI resolve: COM initialization unavailable");
+        log_debug("event=device.resolve_failed backend=wasapi reason=com_unavailable");
         return std::unexpected(AudioError::BackendFailed);
     }
 
     auto enumerator = create_enumerator();
     if (!enumerator) {
-        log_debug("WASAPI resolve: failed to create MMDeviceEnumerator");
+        log_debug("event=device.resolve_failed backend=wasapi reason=enumerator_create");
         return std::unexpected(AudioError::BackendFailed);
     }
 
     if (!requested) {
-        log_debug_fmt("WASAPI resolving default device: direction={}", static_cast<int>(direction));
+        log_debug_fmt("event=device.resolve_default backend=wasapi direction={}", static_cast<int>(direction));
         IMMDevice* raw_device = nullptr;
         const HRESULT hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &raw_device);
         if (FAILED(hr) || raw_device == nullptr) {
@@ -381,25 +381,25 @@ WasapiAudioDeviceManager::resolve(
         if (!described) {
             return std::unexpected(AudioError::DeviceNotFound);
         }
-        log_debug_fmt("WASAPI resolved default device: direction={} id='{}' name='{}'",
+        log_debug_fmt("event=device.default_resolved backend=wasapi direction={} id=\"{}\" name=\"{}\"",
             static_cast<int>(direction), described->id.value(), described->name);
         return std::move(*described);
     }
 
     if (requested->empty()) {
-        log_error("WASAPI resolve: requested device id is empty");
+        log_error("event=device.resolve_failed backend=wasapi reason=device_id_empty");
         return std::unexpected(AudioError::InvalidArgument);
     }
 
     const std::wstring wide_id = wide_from_utf8(requested->value());
     if (wide_id.empty()) {
-        log_error("WASAPI resolve: requested device id could not be converted from UTF-8");
+        log_error("event=device.resolve_failed backend=wasapi reason=device_id_utf8");
         return std::unexpected(AudioError::InvalidArgument);
     }
     IMMDevice* raw_device = nullptr;
     const HRESULT get_hr = enumerator->GetDevice(wide_id.c_str(), &raw_device);
     if (FAILED(get_hr) || raw_device == nullptr) {
-        log_debug_fmt("WASAPI resolve: requested device not found hr=0x{:08X}", static_cast<unsigned>(get_hr));
+        log_debug_fmt("event=device.resolve_failed backend=wasapi reason=device_not_found err=0x{:08X}", static_cast<unsigned>(get_hr));
         // 非空但无法解析的 id 视为「设备未找到」，
         // 即使 GetDevice 会以 E_INVALIDARG 拒绝格式非法的字符串。
         return std::unexpected(AudioError::DeviceNotFound);
@@ -412,12 +412,12 @@ WasapiAudioDeviceManager::resolve(
     }
 
     if (described->direction != direction) {
-        log_debug_fmt("WASAPI resolve: device direction mismatch requested={} actual={}", static_cast<int>(direction), static_cast<int>(described->direction));
+        log_debug_fmt("event=device.resolve_failed backend=wasapi reason=direction_mismatch requested={} actual={}", static_cast<int>(direction), static_cast<int>(described->direction));
         return std::unexpected(AudioError::DeviceNotFound);
     }
 
     described->is_default = described->id.value() == default_endpoint_id(*enumerator, flow);
-    log_debug_fmt("WASAPI resolved device: direction={} id='{}' name='{}' default={}",
+    log_debug_fmt("event=device.resolved backend=wasapi direction={} id=\"{}\" name=\"{}\" default={}",
         static_cast<int>(direction), described->id.value(), described->name, described->is_default);
     return std::move(*described);
 }
@@ -470,7 +470,7 @@ WasapiAudioDeviceManager::default_format(
     if (!format) {
         return std::unexpected(AudioError::FormatUnsupported);
     }
-    log_debug_fmt("WASAPI default stream format: direction={} device='{}' format={}ch/{}Hz/enc={}",
+    log_debug_fmt("event=device.default_format backend=wasapi direction={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
         static_cast<int>(direction), resolved->id.value(), format->channels,
         format->sample_rate, static_cast<int>(format->encoding));
     return *format;
