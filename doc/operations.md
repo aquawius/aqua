@@ -338,7 +338,9 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 ```
 
 但**先确认空隙属于网络侧**；采集侧断档加大 T 只会增加延迟，不会恢复样本。100ms 级抖动
-需要弹性容量，当前未实现，不能声称可用（见 [known_issues.md](known_issues.md)）。
+需要弹性容量，当前未实现，不能声称可用（见 [known_issues.md](known_issues.md)）。容量、
+stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度见
+[playback_tuning.md](playback_tuning.md)。
 
 ### 4.5 测量装置本身
 

@@ -184,7 +184,7 @@ Tracker 只观测源媒体时钟，不拥有播放头/策略：
 
 ### 5.1 公式
 
-每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）；另有 C2 事件触发：单次 push 的
+每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）；另有 stall 事件触发评估：单次 push 的
 `stall_peak_ms` 超过 30ms 时立即评估一次（见 §5.3）。输入是实测抖动，不是播放头误差；公式
 输出的是期望设定值 `desired`，当前 T 再按 §5.3 的涨跌规则向它收敛，不移动播放头。
 
@@ -277,7 +277,7 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
   降到 0，不永久棘轮。`reserve_frames = base × (6 − clean_votes) / 6`。
 - 5s 评估门与漂移地板收敛门（连续 6 次干净 + `drift_valid`）是两套独立计数；任何非 clean 都会
   把收敛票清零并弹回冷启界（valid 与否同值，均为 400ppm；raw 不进地板）。
-- **事件触发评估（C2，默认开）**：5s 网格之外，若本次 push 的 `stall_peak_ms >
+- **stall 事件触发评估（默认开）**：5s 网格之外，若本次 push 的 `stall_peak_ms >
   event_eval_stall_threshold_ms`（默认 30ms），且 `now_ns` **严格晚于**上次事件评估、
   间隔 ≥ `event_eval_min_interval_ms`（默认 1000ms），立即执行**一次**同一条评估体。
   相等 `now_ns` 的重复 push 合并为同一拍（不评估、不消耗限速窗口）；`now_ns` 回退按
@@ -288,9 +288,12 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
   +4/+6ms 地板余量。阈值 0 关闭；启用事件触发时间隔必须 >0。
   阈值 30ms 高于干净 5G 实测最大 stall（18.9ms，留约 11ms 余量）、低于实测拥塞瞬态
   stall（~45ms）；2.4G PCM10 的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
-  预期不触发。这是**清洁安全的阈值取舍**，不是实网已验证结论：真机 5G 复测仍待完成；
-  默认开是 owner 对“稳定性优先于低延迟招牌”的取舍。事件评估不改写公式，只是把“已经
-  发生的恢复风险”提前兑现一次。
+  预期不触发。真机 5G 已跑通事件触发路径（clean/burst/切换会话里都实际触发过，最高
+  评估时 `stall_peak_ms` 约 113ms，未观察到 estimator 显式乱序计数），但**没有做
+  关闭/开启的收益 A/B**：恢复包乱序仍可能把部分 flush 归为纯 loss、使 stall 分类不触发，
+  收益未量化。默认开是 owner 对“稳定性优先于低延迟招牌”的取舍，不写成实网已验证。
+  事件评估不改写公式，只是把“已经发生的恢复风险”提前兑现一次；调参梯度见
+  [playback_tuning.md](playback_tuning.md)。
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定

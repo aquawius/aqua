@@ -169,7 +169,7 @@ target trace（末尾追加，只观察）：
 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。C API 旧
 `jitter_control.desired_slots` 没有数据来源，恒为 0。`playout_decision` 组本身仍不由
 CLI 的 1s 行渲染；同一秒内的 `tail`/`stall` 输入以 `event=playout.target_eval` 行
-（5s 网格 + C2 事件触发节奏）为准。
+（5s 网格 + stall 事件触发节奏）为准。
 
 `playback`（ClientRuntime 自有统计）：`pull_calls`、`pull_frames`、
 `pull_silence_frames`、`format_stage_overflows`。
@@ -621,7 +621,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 - `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
   也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实评估序号（评估门之后才递增，reset 不清）；
-  `trigger` 是**稳定 token**：`periodic` = 5s 网格触发，`event` = C2 事件触发；两者同拍时
+  `trigger` 是**稳定 token**：`periodic` = 5s 网格触发，`event` = stall 事件触发；两者同拍时
   合并为一次评估并记 `periodic`（事件不额外计费）。同一 `now_ns` 的重复 push 不会产生新的
   评估行（相等时间戳合并）；`now_ns` 回退按 reset 语义到期并产生评估行。`event_eval_count`
   是累计事件触发评估次数（同拍合并也计一次，因为该次评估同时满足了事件条件；reset 不清）。
@@ -644,7 +644,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 原始日志是**机器/grep 口径**：一行一条事实、`event=` 必须是第一个 token；
 人读汇总用 `python scripts/analyze_cli_log.py <logs>`（脚本按格式分流：
-`event=` 行只匹配事件正则，P8 之前的旧行仍匹配旧散文正则，两代日志都能读）。
+`event=` 行只匹配事件正则，事件化日志格式之前的旧行仍匹配旧散文正则，两代日志都能读）。
 由引号包起来的自由文本值（`err=`/`message=`/`detail=`/`file=`/`name=`/`device=` 等）
 一律先过 `aqua::log_quote()`：它把 `\` 与 `"` 转义成 `\\` / `\"`，值内出现引号也不会
 提前终止 k=v 解析。每域的主要 action 与键：

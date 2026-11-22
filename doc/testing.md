@@ -11,8 +11,8 @@
 | 用例数 | **990/990**（Debug/Release 各 990 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | C2 评估门相等时间戳修复 + cap120 实验，2026-11-23 |
-| 历史基线 | 整理 campaign 收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；C2 生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；cap120 实验 +6 = 987；评估门回归 +3 = 990。均仅作历史记录，**不是当前契约** |
+| 记录时点 | stall 事件触发评估门相等时间戳修复 + 仅测试的 stall cap 120ms 仿真实验，2026-11-23 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990。均仅作历史记录，**不是当前契约** |
 
 990 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
@@ -117,7 +117,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
 - **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
-- **C2 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s
+- **stall 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s
   时提前走一次常规评估；相等时间戳的重复 push 合并为同一拍，时钟回退按 reset 语义到期。
   与 5s 周期评估同拍合并、不重排网格；阈值 0 或间隔 0 关闭；u16 冻结路径事件计数恒 0、
   轨迹与关闭时逐拍一致。25ms/eval 涨帽、clean 门控、reserve、high_water 由既有用例继续锁定。
@@ -347,6 +347,7 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
 - 系统边界、线程与生命周期：[architecture.md](architecture.md)
 - 服务端采集/编码/pacing：[server_audio_path.md](server_audio_path.md)
 - 客户端窗口/目标/掩盖与仿真对象：[client_playback.md](client_playback.md)
+- 调参顺序、profile 梯度与参数取舍：[playback_tuning.md](playback_tuning.md)
 - 控制面、UDP wire、分片与族语义：[network.md](network.md)
 - 快照字段、日志点位与测试钩子：[diagnostics.md](diagnostics.md)
 - 数值/默认值与测试专用 CLI 参数：[configuration.md](configuration.md)

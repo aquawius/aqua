@@ -1,0 +1,184 @@
+# Aqua playback 调参指南：从低延迟到高延迟
+
+本文是**播放调参顺序与取舍**，不是新的控制律。行为以代码和测试为准；默认值/上限以
+[configuration.md](configuration.md) 为唯一权威来源，公式与语义见
+[client_playback.md](client_playback.md)，诊断字段见 [diagnostics.md](diagnostics.md)。
+本文与上述文档冲突时，以代码和 `configuration.md` 为准。
+
+当前默认：`capacity=110ms`，`startup target=11ms`，`stall cap=44ms`，
+stall 事件触发评估 `30ms/1000ms`，WASAPI endpoint padding `1.5`。
+
+本文的公式与 `T_max` 口径针对 **u64 生产路径**；u16 冻结路径保持旧的 `capacity−2`
+几何，不适用本指南，也不得作为产品行为宣传。
+
+## 1. 先理解三个量
+
+```text
+capacity C      窗口物理大小；决定 T_max ≈ C - 20ms（headroom 20ms 向上折槽）
+target T        实际目标水位；由 tail/stall/block/floor 决定
+actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms）
+```
+
+- **capacity 不是延迟**；它只是上限。
+- LAN/5G clean 的 T 很低，capacity 增大不会自动抬高 T。
+- 2.4G 的问题是 stall 深度超过 T_max，所以需要更大 capacity。
+- stall cap 是 target 抖动项的上限，不是容量；stall 事件触发阈值是独立的时间量，
+  也不是容量。
+
+## 2. 调参顺序
+
+1. 选 ptime / codec（2ms PCM、5ms、10ms）。
+2. 选 capacity：先按“最坏可接受 stall + 20ms headroom + block”估算。
+3. 选 stall cap：要小于 `T_max`（约 `capacity - 20ms`），否则 capacity 会重新成为瓶颈。
+4. 选 stall 事件触发阈值：要高于 clean 段最大 stall。
+5. startup target：只影响起步，不影响稳态。
+6. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
+
+**一次只改一个参数，每次 2–4 分钟，不切歌。**
+
+## 3. Profile 梯度
+
+| Profile | 适用 | capacity | T_max | startup target | stall cap | 事件触发阈值 | 说明 |
+|---|---|---:|---:|---:|---:|---:|---|
+| L0 极限低延迟 | LAN，干净 | 90ms | 70ms | 10–11ms | 44ms | 30ms | 只建议 LAN，不建议弱网 |
+| L1 低延迟默认 | LAN / 5G | **110ms** | **90ms** | **11ms** | **44ms** | **30ms** | 当前默认 |
+| L2 5G 稳健 | 5G 有间歇 stall | 160ms | 140ms | 15ms | 80ms | 30ms | 兼顾延迟与 burst |
+| L3 公网/弱网 | 高抖动、可接受延迟 | 220ms | 200ms | 20ms | 120ms | 30ms | 不建议作为默认 |
+| L4 2.4G best-effort | 2.4G | 260ms | 240ms | 20ms | 120ms | 30ms | PCM10；仍可能有 drop |
+
+注意：
+
+- L0/L1 的 T_max 只限制 target，不会把 clean target 抬高。
+- L2/L3/L4 的 stall cap 必须 `< T_max`。
+- **capacity 500ms 不作为默认**；它放宽病理护栏，收益边际。
+- 弹性容量未实现（见 [known_issues.md](known_issues.md)）；固定中等容量更简单。
+
+## 4. ptime 对 stall 判定的影响
+
+stall 判定：
+
+```text
+threshold = max(5 × packet_ms, 15ms)
+```
+
+| ptime | 500pps? | stall 检测阈值 |
+|---:|---:|---:|
+| 2ms | 500 | 15ms |
+| 5ms | 200 | 25ms |
+| 10ms | 100 | 50ms |
+
+这意味着：
+
+- 2.4G PCM10 的 35–50ms 延迟可能**不算 stall**，只进 tail/arrival；
+- stall 事件触发的 30ms 阈值与 stall 检测阈值独立；
+- 2.4G 需要 capacity 260ms / stall cap 120ms 时，stall 仍可能漏检一部分。
+
+## 5. 每个参数怎么调
+
+### capacity
+
+- OOW 高、target 贴 T_max、drop 大 → 加 capacity；
+- 加容量后 clean T 不变，但 burst 峰值会更高；
+- 不要为了 clean 高 target 加容量，那不是容量问题。
+
+### startup target
+
+- 只影响第一次开播；
+- 11ms 在 5ms 槽会向上取整到 15ms；
+- 不要把它当运行期 floor。
+
+### stall cap
+
+- target 在 burst 中贴 T_max、drop 但 OOW=0 → 可适度加 cap；
+- cap 必须 < T_max；
+- cap 太高会把 burst 延迟拖长；
+- 单次 111ms stall 下，stall cap 44ms 与 120ms 的 drop 可能相同，因为 high_water 先触发。
+
+### stall 事件触发评估
+
+- 默认 30ms / 1000ms（`--playback-event-eval-threshold-ms` /
+  `--playback-event-eval-interval-ms`）；
+- 阈值要高于 clean 段最大 stall（当前 clean 5G max 18.9ms，留裕量）；
+- 不要给事件触发加一次性锁；电平 + 1s 限速 + 无效评估不改变 target，就是正确语义；
+- 事件触发只提前评估，不绕过 25ms/eval 涨帽，也不推进或重排 5s 网格相位；
+- 阈值 0 关闭；启用事件触发时最小间隔必须 >0。
+
+### endpoint padding
+
+- 只影响输出 headline，不影响 target；
+- 默认 1.5（`--playback-endpoint-padding-periods`）；降到 1.0 只有约 3.5ms 收益，
+  且零 endpoint 余量；
+- 不为稳定性调 padding。
+
+### rate control / conceal / high_water
+
+- 保持默认；
+- 不要为了 2.4G 关闭 high_water；
+- 不要用更大缓冲去“修复”采集侧源断档；那只会抬高延迟，不恢复样本
+  （见 [known_issues.md](known_issues.md) 第 2 项）。
+
+## 6. 怎么看日志决定下一步
+
+| 现象 | 结论 | 动作 |
+|---|---|---|
+| target 贴 T_max，OOW 高 | capacity 不够 | 升 L2/L3/L4 |
+| target 贴 T_max，OOW=0，drop 大 | rise/stall 覆盖 | 看 stall cap/事件触发，不要只加 capacity |
+| target 不高但 drop 大 | high_water/瞬态 | 先看 drop_frames 和 timestamp，不要乱加 capacity |
+| clean target 高 | floor/block/arrival | 查端点/capture，不要调 capacity |
+| 切歌 source gap | capture 时间线断层 | 采集侧问题，不是 target 调参 |
+| `event_eval_count` 很多但 rise 少 | 事件触发多为 no-op | 正常，不要加锁 |
+| 2.4G OOW=0 但 drop 仍多 | 深 stall 覆盖残差 | 接受 best-effort，或升 stall cap（边际递减） |
+
+## 7. 推荐命令
+
+以下参数追加到 `aqua_client_cli` 命令行。完整参数语义见 [cli.md](cli.md)，默认值见
+[configuration.md](configuration.md)。
+
+### L1 默认（LAN/5G）
+
+```powershell
+--playback-capacity-ms 110
+--playback-startup-target-ms 11
+--playback-stall-peak-cap-ms 44
+--playback-event-eval-threshold-ms 30
+--playback-event-eval-interval-ms 1000
+```
+
+### L2 5G 稳健
+
+```powershell
+--playback-capacity-ms 160
+--playback-startup-target-ms 15
+--playback-stall-peak-cap-ms 80
+--playback-event-eval-threshold-ms 30
+--playback-event-eval-interval-ms 1000
+```
+
+### L4 2.4G best-effort（PCM10）
+
+```powershell
+--playback-capacity-ms 260
+--playback-startup-target-ms 20
+--playback-stall-peak-cap-ms 120
+--playback-event-eval-threshold-ms 30
+--playback-event-eval-interval-ms 1000
+```
+
+## 8. 不要做的事
+
+- 不要把 capacity 500ms 设成全局默认；
+- 不要把 stall cap 120ms 设成所有链路默认；
+- 不要做弹性容量（当前收益不足）；
+- 不要给事件触发加一次性锁；
+- 不要改 clean/fall/high_water/floor；
+- 不要用 per-packet 高分位替换 tail；
+- 不要把 2.4G 的 drop 追到 0；
+- 不要用加大缓冲去修采集侧源断档。
+
+## 9. 一句话
+
+```text
+先 capacity，再 stall cap，再事件触发评估；
+clean 目标不动，burst 才加延迟；
+2.4G 接受 best-effort，LAN/5G 保持低延迟。
+```

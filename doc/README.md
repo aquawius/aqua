@@ -41,13 +41,13 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | 第一次使用 / 集成方 | 根 [README](../README.md) → [configuration.md](configuration.md) → [cli.md](cli.md) → [operations.md](operations.md) |
 | Core 维护者 | [architecture.md](architecture.md) → [server_audio_path.md](server_audio_path.md) / [client_playback.md](client_playback.md) → [network.md](network.md) → [diagnostics.md](diagnostics.md) |
 | 排障 / 运维 | [operations.md](operations.md) → [diagnostics.md](diagnostics.md) → [known_issues.md](known_issues.md) |
-| 音质与延迟调优 | [status.md](status.md) → [client_playback.md](client_playback.md) → [testing.md](testing.md) → [configuration.md](configuration.md) |
+| 音质与延迟调优 | [status.md](status.md) → [client_playback.md](client_playback.md) → [playback_tuning.md](playback_tuning.md) → [testing.md](testing.md) → [configuration.md](configuration.md) |
 | 平台 / 打包 | [android.md](android.md) → [devices_and_switching.md](devices_and_switching.md) → [build_and_release.md](build_and_release.md) |
 | 了解“为什么这样定” | [decisions.md](decisions.md) → [known_issues.md](known_issues.md) |
 
 ## 3. 文档索引
 
-16 份文档全部完成并入，状态均为“已就位”；本索引即最终文档集。
+17 份文档全部完成并入，状态均为“已就位”；本索引即最终文档集。
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
@@ -56,6 +56,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | [architecture.md](architecture.md) | 平面/分层、端到端数据流、线程与 strand、所有权/生命周期、背压、错误模型、关键不变量 | 已就位 |
 | [server_audio_path.md](server_audio_path.md) | 采集后端 → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出，含 SRC 与 codec 约束 | 已就位 |
 | [client_playback.md](client_playback.md) | 收包/重组 → PacketStore → 目标水位/估计/时钟跟踪 → 解码/掩盖/速率 → 设备；含 u16 冻结路径 | 已就位 |
+| [playback_tuning.md](playback_tuning.md) | 调参顺序、profile 梯度（容量/起步 target/stall cap/事件触发）、参数取舍与日志判读 | 已就位 |
 | [network.md](network.md) | 控制面 v3、UDP wire/分片/marker、会话、存活、地址族、安全边界 | 已就位 |
 | [devices_and_switching.md](devices_and_switching.md) | 设备模型、路由轴、切换事务、重试/结算预算、轮询、WASAPI/AAudio 契约 | 已就位 |
 | [diagnostics.md](diagnostics.md) | 快照分组/字段、渲染键、决策输入、日志点位与调试宏 | 已就位 |
@@ -77,7 +78,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 |---|---|---|
 | 运行时总装（server/client） | architecture.md、status.md | `aqua_core/include/aqua/runtime/`（`server_runtime.h`、`client_runtime.h`、`audio_network_dispatcher.h`、`runtime_config.h`、`runtime_state.h`、`packet_geometry.h`）、`aqua_core/src/runtime/` |
 | 服务端采集与发送 | server_audio_path.md | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/src/runtime/audio_network_dispatcher.cpp`、`aqua_core/include/aqua/audio/capture/`、`aqua_core/include/aqua/audio/buffer/`、`aqua_core/src/audio/codec/media_codec.cpp` |
-| 客户端播放与自适应 | client_playback.md | `aqua_core/include/aqua/audio/playback/`、`aqua_core/src/audio/playback/`、`aqua_core/include/aqua/audio/format/`、`aqua_core/include/aqua/audio/playback/playout/packet_store.h`、`aqua_core/src/audio/playback/playout/packet_store.cpp` |
+| 客户端播放与自适应 | client_playback.md、playback_tuning.md | `aqua_core/include/aqua/audio/playback/`、`aqua_core/src/audio/playback/`、`aqua_core/include/aqua/audio/format/`、`aqua_core/include/aqua/audio/playback/playout/packet_store.h`、`aqua_core/src/audio/playback/playout/packet_store.cpp` |
 | 控制面与 UDP 数据面 | network.md | `aqua_core/include/aqua/net/control/`、`aqua_core/src/net/control/`、`aqua_core/include/aqua/net/udp/`、`aqua_core/src/net/udp/`、`aqua_core/include/aqua/session/` |
 | 设备与切换 | devices_and_switching.md | `aqua_core/include/aqua/audio/devices/`、`aqua_core/src/audio/devices/`、`aqua_core/src/audio/capture/capture_manager.cpp`、`aqua_core/src/audio/playback/playback_manager.cpp`、各平台后端目录 |
 | 诊断 | diagnostics.md | `aqua_core/include/aqua/diagnostics/`、`aqua_core/src/diagnostics/`、`aqua_core/include/aqua/logger/` |
@@ -120,7 +121,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 
 迁移已完成，当前只有这一套正式文档：
 
-1. 本目录 16 份文档全部“已就位”，内部链接全部可解析。
+1. 本目录 17 份文档全部“已就位”，内部链接全部可解析。
 2. 旧文档树、根构建指南与设计草稿已删除；正式文档与根文档不再引用这些路径。
 3. 根 [README.md](../README.md) / [README_zh.md](../README_zh.md) / [AGENT.md](../AGENT.md)
    已收薄为入口页，细节统一指向本目录。

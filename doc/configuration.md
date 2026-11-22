@@ -251,7 +251,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `event_eval_stall_threshold_ms` | 30 ms（0 = 关） | `playout_policy.h`；CLI `--playback-event-eval-threshold-ms` |
 | `event_eval_min_interval_ms` | 1000 ms | `playout_policy.h`；CLI `--playback-event-eval-interval-ms` |
 
-- **事件触发评估（C2，默认开）**：5s 周期网格保持不变；单次 push 的
+- **stall 事件触发评估（默认开）**：5s 周期网格保持不变；单次 push 的
   `stall_peak_ms > event_eval_stall_threshold_ms` 时，不等下一拍网格，立即走**同一条**
   评估体一次。条件还包括：仅 u64 生产路径（u16 冻结路径永不进入）、
   `event_eval_min_interval_ms > 0` 且 `now_ns` 严格晚于上次事件评估、距上次不少于该间隔。
@@ -261,8 +261,9 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
   `high_water` 与 clean 语义全部不变；也没有稳态 +4/+6ms 地板余量。
 - 阈值 30ms 的依据：干净 5G 实测最大 stall 18.9ms（留约 11ms 余量），实测拥塞瞬态
   stall ~45ms。2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
-  预期不触发。真机 5G 复测尚未完成；默认开是 owner 的取舍（稳定性优先于低延迟招牌），
-  不是“实网已验证”。`0` 关闭；启用事件触发时间隔必须 >0，否则 CLI 拒绝。
+  预期不触发。真机 5G 已跑通事件触发路径，但没有做关闭/开启的收益 A/B；默认开是 owner
+  的取舍（稳定性优先于低延迟招牌），不是“实网已验证”。`0` 关闭；启用事件触发时间隔
+  必须 >0，否则 CLI 拒绝。调参建议见 [playback_tuning.md](playback_tuning.md)。
 
 - 快攻（rise）：每次评估步长 `min(gap, 5ms/s × 5s)`，即最多 25ms，**按帧精确累加**；
   上界钳到 `max_target_slots`。loss **绝不驱动** rise。
