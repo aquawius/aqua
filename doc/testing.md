@@ -183,7 +183,7 @@ TxLane 灌到容量上限，从而确定性地断言 `tx_dropped`、保留项数
 
 ## 5. 确定性播放仿真 harness
 
-位置：`aqua_core/tests/audio/playout_sim_harness.h`，由 `aqua_playout_tests` 使用。它是
+位置：`aqua_core/tests/audio/playout/playout_sim_harness.h`，由 `aqua_playout_tests` 使用。它是
 **TEST-ONLY**：不参与产品构建，也不把控制律复制一份。
 
 ### 5.1 结构

@@ -320,7 +320,7 @@ u16 路径如果被当成产品行为，会让文档与代码分叉。
 
 **当前落点**：`cli_parser_client.cpp` 的 TEST ONLY 注释、
 `client_runtime.h` 的 `jb_test_force_target_slots` / `drop_audio_percent`、
-`tests/audio/playout_sim_harness.h`。
+`tests/audio/playout/playout_sim_harness.h`。
 
 **不要重新引入**：把测试钩子写进产品默认；用 0 值在 C API 上静默关闭保护机制
 （C API 的 0 = 默认）；把 u16 行为写成当前产品。

@@ -84,7 +84,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | 配置 | configuration.md | `aqua_core/include/aqua/runtime/runtime_config.h`、`aqua_core/include/aqua/net/udp/udp_config.h`、`aqua_core/include/aqua/net/control/control_config.h`、`aqua_core/include/aqua/audio/playback/playout/buffer_config.h`、`aqua_core/include/aqua/audio/playback/playout/playout_policy.h`、`aqua_app/cli/cli_parser/` |
 | CLI | cli.md | `aqua_app/cli/`（`client_main.cpp`、`server_main.cpp`、`cli_parser/`） |
 | 构建与发布 | build_and_release.md | `CMakeLists.txt`、`CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/aqua_android/build_android.ps1`、`scripts/`、`.github/workflows/` |
-| 测试 | testing.md | `aqua_core/tests/`、`aqua_app/tests/`、`aqua_app/tools/udp_impair/`、`aqua_core/tests/audio/playout_sim_harness.h` |
+| 测试 | testing.md | `aqua_core/tests/`、`aqua_app/tests/`、`aqua_app/tools/udp_impair/`、`aqua_core/tests/audio/playout/playout_sim_harness.h` |
 | 运维/排障 | operations.md | 上述运行时代码 + 诊断代码；不引入第二套实现 |
 | 已知问题/决策 | known_issues.md、decisions.md | 每条结论必须能回指到现有代码/配置或测试 |
 | Android / C API | android.md | `aqua_app/aqua_android/`、`aqua_core/include/aqua/c_api/`、`aqua_core/src/c_api/` |
