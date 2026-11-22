@@ -52,6 +52,11 @@ add_executable(aqua_playout_tests
         playout_sim_harness_test.cpp
         playout_sim_baseline_test.cpp
         playout_sim_acceptance_test.cpp
+        # PacketStore 实现在 src/audio/playback/playout/（client 侧），测试随模块归属
+        # 从 tests/net/ 迁到 tests/audio/playout/，并编进本 client 侧播放目标；
+        # 无需 server core。
+        playout/packet_store_test.cpp
+        playout/packet_store_concurrency_test.cpp
         # TEMPORARY refactor sentinel (bit-level "logic unchanged" guard); removed before the
         # refactor closes.
         playout_sim_trace_oracle_test.cpp

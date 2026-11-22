@@ -42,7 +42,7 @@
 #include "aqua/session/session_manager.h"
 #include "aqua/session/stream_profile.h"
 
-#include "io_thread.h"
+#include "support/io_thread.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>

@@ -67,7 +67,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | 层 | 主要目标 | 证明什么 | 边界 |
 |---|---|---|---|
 | 单元/领域 | `aqua_tests`、`aqua_diagnostics_tests`、`aqua_audio_tests` 的领域部分、`aqua_net_tests` 的协议/地址/帧部分 | 纯函数/对象契约：格式校验、字节/帧对齐、队列语义、snapshot 渲染、线格式编解码 | 不碰真实 socket/设备 |
-| 组件/进程内集成 | `aqua_net_tests` 的 loopback、`aqua_playout_tests`、`aqua_playback_manager_tests`、`aqua_capture_manager_tests`、`aqua_capture_timeline_tests`、`aqua_audio_tests` 的设备管理部分 | 真实组件在环回/受控时间下的组合：UDP 环回、控制面握手、PacketStore + controller、设备事务、时间线 | 仍在单进程、合成/环回环境 |
+| 组件/进程内集成 | `aqua_net_tests` 的 loopback、`aqua_runtime_tests`、`aqua_playout_tests`、`aqua_playback_manager_tests`、`aqua_capture_manager_tests`、`aqua_capture_timeline_tests`、`aqua_audio_tests` 的设备管理部分 | 真实组件在环回/受控时间下的组合：UDP 环回、控制面握手、PacketStore + controller、设备事务、时间线 | 仍在单进程、合成/环回环境 |
 | 契约/冻结 | `aqua_playout_tests` 中的冻结与回归、`aqua_cli_contract_tests`、`aqua_capi_test` | 不允许被重构改变的边界：u16 冻结路径、CLI↔Core 校验一致性、C API 版本/枚举契约、JNI 编译期字段条数 | 不证明平台运行期行为 |
 | 确定性仿真 | `aqua_playout_tests` 中的 sim/golden/acceptance 用例 | 闭环控制轨迹、到达噪声口径、乱序回填与丢失分账、阶跃/回落/突发/乱序的可重复轨迹 | 模型是虚拟时钟/合成网络，不是实网 |
 | 平台后端 | `aqua_wasapi_*_tests`（仅 Windows） | WASAPI COM/事件/缓冲/格式/MMCSS 与真实回调生命周期 | 依赖真实端点；无设备时 SKIP |
@@ -83,7 +83,9 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 |---|---|---|
 | `aqua_tests` | logger | 全平台 |
 | `aqua_diagnostics_tests` | SnapshotLine / FieldBlock / SnapshotView / LeadTrend / LatencyLedger | 全平台 |
-| `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、控制协议与 loopback server/client、session/stream table、PacketStore（含并发/审计）、runtime config/diagnostics、dispatcher、PushGate/resync | 全平台 |
+| `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、网络帧与重组、控制协议与 loopback server/client、stream table | 全平台 |
+| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴 | 全平台；链接 server + client 两个 core |
+| `aqua_session_tests` | SessionManager 状态机/收割/endpoint 漫游、StreamProfile 合法性 | 全平台；链接 `aqua_core_base` |
 | `aqua_audio_tests` | AudioFormat、EncodedFrameQueue、packet sizing、MediaCodec、SRC、AudioBlockRing、路由策略、设备集合轮询、播放格式映射 | 全平台 |
 | `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |
 | `aqua_playback_manager_tests` | PlaybackManager 切换事务、settle 预算、设备丢失/跟随预算、provenance 过滤 | mock 后端，无真实设备 |
@@ -120,7 +122,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 
 ### 4.2 resync 与 PushGate
 
-`aqua_net_tests` 的 PushGate/Resync 用例覆盖：
+`aqua_runtime_tests` 的 PushGate/Resync 用例覆盖：
 
 - 原子门语义：`Running` 放行，`Quiescing`/`Quiesced` 拦截；
 - 完整编排：`begin → WaitDrain → drain 确认 → Execute → finish`，以及超时/stop 分支还原
