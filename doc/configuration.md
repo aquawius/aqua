@@ -254,10 +254,11 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 - **事件触发评估（C2，默认开）**：5s 周期网格保持不变；单次 push 的
   `stall_peak_ms > event_eval_stall_threshold_ms` 时，不等下一拍网格，立即走**同一条**
   评估体一次。条件还包括：仅 u64 生产路径（u16 冻结路径永不进入）、
-  `event_eval_min_interval_ms > 0` 且距上次事件评估不少于该间隔。一次触发一次评估；
-  与周期评估同拍时合并为一次（只做一次评估）。事件评估只推进事件时间戳，**不推进也不重排**
-  5s 网格相位。25ms/eval 涨帽、clean 门控、reserve、`high_water` 与 clean 语义全部不变；
-  也没有稳态 +4/+6ms 地板余量。
+  `event_eval_min_interval_ms > 0` 且 `now_ns` 严格晚于上次事件评估、距上次不少于该间隔。
+  相等时间戳的重复 push 合并为同一拍（不评估、不消耗限速窗口）；时钟回退按 reset 语义
+  视为到期。一次触发一次评估；与周期评估同拍时合并为一次（只做一次评估）。事件评估只
+  推进事件时间戳，**不推进也不重排** 5s 网格相位。25ms/eval 涨帽、clean 门控、reserve、
+  `high_water` 与 clean 语义全部不变；也没有稳态 +4/+6ms 地板余量。
 - 阈值 30ms 的依据：干净 5G 实测最大 stall 18.9ms（留约 11ms 余量），实测拥塞瞬态
   stall ~45ms。2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
   预期不触发。真机 5G 复测尚未完成；默认开是 owner 的取舍（稳定性优先于低延迟招牌），

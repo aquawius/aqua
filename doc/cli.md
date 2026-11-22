@@ -274,7 +274,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
 | `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
 | `--playback-event-eval-threshold-ms <ms>` | C2 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。 |
-| `--playback-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估，重复触发按本间隔合并；不重排 5s 周期网格。 |
+| `--playback-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
 | `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
 | `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
 | `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |

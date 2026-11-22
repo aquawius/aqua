@@ -622,9 +622,10 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实评估序号（评估门之后才递增，reset 不清）；
   `trigger` 是**稳定 token**：`periodic` = 5s 网格触发，`event` = C2 事件触发；两者同拍时
-  合并为一次评估并记 `periodic`（事件不额外计费）。`event_eval_count` 是累计事件触发评估
-  次数（同拍合并也计一次，因为该次评估同时满足了事件条件；reset 不清）。`target_generation`
-  是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
+  合并为一次评估并记 `periodic`（事件不额外计费）。同一 `now_ns` 的重复 push 不会产生新的
+  评估行（相等时间戳合并）；`now_ns` 回退按 reset 语义到期并产生评估行。`event_eval_count`
+  是累计事件触发评估次数（同拍合并也计一次，因为该次评估同时满足了事件条件；reset 不清）。
+  `target_generation` 是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
   `current_slots` 是**评估前**的槽数（与 `event=playout.target_chg` 的 `from_slots`
   对齐，"这一拍变没变"看 `current_slots` 与 `to_slots`/`target_generation` 的组合）；
   `drift_floor_ms` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`max_target_ms` 是 T_max

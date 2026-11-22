@@ -479,12 +479,18 @@ TEST(PlayoutSimStability, CongestionBurst60StallCapInteraction)
         EXPECT_LE(t.max_cur_ms, 54.0 + 0.01);
         EXPECT_EQ(t.oow, 0u) << "no OOW self-excitation";
     }
-    // Baseline still suffers drops; event eval removes them and cuts fills, but
-    // leaves the ~6ms/deep-stall shortfall (small PCM fills) by design.
+    // Baseline still suffers drops. Event eval cuts them sharply, but after the
+    // eval-gate fix a same-arrival-timestamp tie is coalesced instead of buying
+    // one extra eval per tied packet, so the repeated-event C2 arm keeps a small
+    // residual (6 drop events / 3 phases) and the one-shot C1 arm also loses
+    // part of its old tie-driven benefit; the multi-eval C3 arms still remove
+    // drops entirely. The old "C2 exactly 0" expectation was an artifact of the
+    // equal-timestamp double eval, not a production property.
     EXPECT_GT(total_of("A").drop_events, 0u);
     EXPECT_GT(total_of("A").drop_frames, 20'000u);
     EXPECT_LT(total_of("C2").miss, total_of("A").miss);
-    EXPECT_EQ(total_of("C2").drop_events, 0u);
+    EXPECT_LT(total_of("C2").drop_events, total_of("A").drop_events);
+    EXPECT_LT(total_of("C2").drop_frames, total_of("A").drop_frames);
     EXPECT_EQ(total_of("C3").drop_events, 0u);
     // C3 one-step raise hits the formula cap exactly, not just asymptotically.
     EXPECT_LE(total_of("C3").shortfall_ms_s, total_of("C2").shortfall_ms_s);

@@ -252,6 +252,20 @@ struct HarnessConfig {
     double target_floor_margin_ms = 0.0;
     // TEST-ONLY event-triggered eval experiment (default disabled).
     EventEvalConfig event_eval;
+    // TEST-ONLY policy override for the stall term cap (ms). <0 (default) keeps
+    // the production PlayoutPolicyConfig value (44ms) -> every existing
+    // reference trajectory stays bit-identical. >=0 is passed through verbatim
+    // (0 = stall term disabled, same semantics as the CLI option).
+    double stall_cap_ms = -1.0;
+    // TEST-ONLY: enable the REAL production C2 event gate inside
+    // PlayoutController (threshold > 0). Default 0/0 = gate disabled, exactly
+    // the pre-C2 harness behavior every golden/acceptance trajectory was
+    // locked against. This is NOT the same knob as EventEvalConfig above:
+    // EventEvalConfig emulates the eval phase by advancing the eval clock,
+    // while these fields set the production policy and let the controller's
+    // own event_due path run (no eval-clock shift, 5s grid phase untouched).
+    double production_event_eval_stall_threshold_ms = 0.0;
+    double production_event_eval_min_interval_ms = 0.0;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset
     std::vector<Phase> phases;
@@ -305,6 +319,14 @@ struct SimSnapshot {
     std::uint64_t reanchors = 0;
     std::uint64_t epoch = 0;
     std::uint64_t target_changes = 0;
+    // TEST-ONLY observability (never feeds back into a control decision):
+    // REAL production C2 event-eval counter (u16 / gate-off = 0), and target
+    // rises/falls observed after each update_target call. `rise_count` counts
+    // eval actions that INCREASED the published target, so it separates "the
+    // gate fired" from "the gate fired AND the target actually rose".
+    std::uint64_t event_eval_count = 0;
+    std::uint64_t rise_count = 0;
+    std::uint64_t fall_count = 0;
     audio::PlayoutState state = audio::PlayoutState::Prebuffer;
     bool evaluated = false; // snapshot taken immediately after a real 5s eval
 };
@@ -382,14 +404,21 @@ public:
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_ms = static_cast<double>(initial_slots) * packet_ms_;
         policy.target_floor_ms = initial_floor_ms;
-        // The production C2 event gate is OFF in this harness: the simulation models
-        // event evaluation itself with the test-only EventEvalConfig eval-clock
-        // offset (so the "A" arm stays a pure 5s grid), and every golden/acceptance
-        // trajectory was locked against that grid. Leaving the real gate on here
-        // would both change those reference trajectories and double-trigger with
-        // the emulation when an experiment arm enables EventEvalConfig.
-        policy.event_eval_stall_threshold_ms = 0.0;
-        policy.event_eval_min_interval_ms = 0.0;
+        // The production C2 event gate is OFF by default in this harness: the
+        // simulation can model event evaluation itself with the test-only
+        // EventEvalConfig eval-clock offset (so the "A" arm stays a pure 5s grid),
+        // and every golden/acceptance trajectory was locked against that grid.
+        // Setting `production_event_eval_stall_threshold_ms > 0` opts into the
+        // REAL controller gate instead (new stall-cap/C2 experiment); the two
+        // mechanisms must not be enabled together (the emulation would
+        // double-trigger the real gate), so the tests use one or the other.
+        policy.event_eval_stall_threshold_ms
+            = config_.production_event_eval_stall_threshold_ms;
+        policy.event_eval_min_interval_ms
+            = config_.production_event_eval_min_interval_ms;
+        if (config_.stall_cap_ms >= 0.0) {
+            policy.stall_cap_ms = config_.stall_cap_ms;
+        }
         policy_ = policy;
         auto created = audio::PlayoutController::create(geo.capacity_slots, geo.frame_count,
             frame_bytes_, std::byte { 0 }, policy, audio::AudioEncoding::PCM_S16LE);
@@ -477,9 +506,10 @@ public:
                     if (phase_pos_ms < phase.delay_burst_window_ms) {
                         // Hold until the window closes, then release in send order.
                         // The pos*1us/ms term models serialization inside the flush:
-                        // arrival stamps stay strictly increasing (the production 5s
-                        // gate assumes monotonic distinct now_ns; exact ties would
-                        // re-evaluate once per packet). It adds <=45us, negligible.
+                        // arrival stamps stay strictly increasing, i.e. every packet
+                        // consumes its own eval timestamp (equal timestamps are
+                        // coalesced by the production eval gate, so 0ms ties would
+                        // only under-count eval opportunities). <=45us, negligible.
                         extra_ms = phase.delay_burst_window_ms - phase_pos_ms
                             + phase_pos_ms * 0.001
                             + phase.delay_min_ms
@@ -651,9 +681,13 @@ private:
         // experiment (offset stays 0 by default -> production-identical).
         const auto eval_now_ns = arrival_ns + eval_clock_offset_ns_;
         const bool evaluated = last_eval_clock_ns_ == 0
-            || !(eval_now_ns > last_eval_clock_ns_
-                && eval_now_ns - last_eval_clock_ns_ < config::PLAYOUT_TARGET_EVAL_PERIOD_NS);
+            || eval_now_ns < last_eval_clock_ns_
+            || (eval_now_ns > last_eval_clock_ns_
+                && eval_now_ns - last_eval_clock_ns_
+                    >= config::PLAYOUT_TARGET_EVAL_PERIOD_NS);
+        const auto target_before = controller_->target_packets();
         controller_->update_target(input, eval_now_ns);
+        note_target_motion(target_before);
         if (evaluated) {
             last_eval_clock_ns_ = eval_now_ns;
             result.evals.push_back(make_snapshot(arrival_ns - kNsPerSecond, true));
@@ -705,10 +739,25 @@ private:
             // controller takes its normal eval path; subsequent arrivals are then
             // gated 5s from this shifted boundary.
             eval_clock_offset_ns_ += target_ns - (arrival_ns + eval_clock_offset_ns_);
+            const auto target_before = controller_->target_packets();
             controller_->update_target(input, target_ns);
+            note_target_motion(target_before);
             last_eval_clock_ns_ = target_ns;
             ++result.event_evals_requested;
             result.evals.push_back(make_snapshot(arrival_ns - kNsPerSecond, true));
+        }
+    }
+
+    // TEST-ONLY observation: count target rises/falls caused by an eval action
+    // (the update_target call just returned; the published slot view is exact).
+    void note_target_motion(std::uint32_t before) noexcept
+    {
+        const auto after = controller_->target_packets();
+        if (after > before) {
+            ++rise_total_;
+        }
+        else if (after < before) {
+            ++fall_total_;
         }
     }
 
@@ -797,6 +846,9 @@ private:
         s.reanchors = controller_->reanchor_count();
         s.epoch = controller_->epoch();
         s.target_changes = controller_->target_changes();
+        s.event_eval_count = controller_->event_eval_count();
+        s.rise_count = rise_total_;
+        s.fall_count = fall_total_;
         s.state = controller_->state();
         s.evaluated = evaluated;
         return s;
@@ -818,6 +870,9 @@ private:
     std::uint64_t last_event_eval_arrival_ns_ = 0;
     bool event_episode_fired_ = false;
     std::uint64_t last_pull_ns_ = 0;
+    // TEST-ONLY observation counters (see SimSnapshot).
+    std::uint64_t rise_total_ = 0;
+    std::uint64_t fall_total_ = 0;
     double pull_ewma_ms_ = 0.0;
     double geometric_floor_ms_ = 0.0;
     audio::PlayoutController::TargetInput last_input_;

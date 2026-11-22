@@ -34,6 +34,23 @@ int silence_byte_value(std::byte value) noexcept
     return static_cast<int>(std::to_integer<unsigned int>(value));
 }
 
+// 评估门的时间判据（5s 周期门与 C2 事件限速共用同一语义）：
+//   last == 0    → 首次评估，到期；
+//   now  <  last → 时钟回退，按 reset 语义到期（相位随之下移）；
+//   now  >  last → 只有间隔达到 interval_ns 才到期；
+//   now == last  → **不**到期。同一到达时间戳的多个包共享一拍：相等即到期会
+//                  让每个包各评估一次，从而绕过 1s 事件限速 / 5s 周期网格。
+// 即每次评估都必须消费一个严格更新的时间戳，与推流路径的单调到达时钟一致。
+bool eval_interval_due(
+    std::uint64_t now_ns, std::uint64_t last_ns, double interval_ns) noexcept
+{
+    if (last_ns == 0 || now_ns < last_ns) {
+        return true;
+    }
+    return now_ns > last_ns
+        && static_cast<double>(now_ns - last_ns) >= interval_ns;
+}
+
 // 源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
 // SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
 constexpr std::uint64_t kSourceMarkerPeriodNs
@@ -576,20 +593,21 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         return;
     }
     // 每 5 s 评估一次：target 是设定值，必须是秒级慢变，不能追着抖动摆。
-    const bool periodic_due = last_target_eval_ns_ == 0 || now_ns <= last_target_eval_ns_
-        || (now_ns - last_target_eval_ns_) >= config::PLAYOUT_TARGET_EVAL_PERIOD_NS;
+    // 相等时间戳不评估（见 eval_interval_due）——同一到达时刻的多个包只共享一拍，
+    // 不能各自把 5s 网格往前推。
+    const bool periodic_due = eval_interval_due(now_ns, last_target_eval_ns_,
+        static_cast<double>(config::PLAYOUT_TARGET_EVAL_PERIOD_NS));
     // C2 事件触发评估：真实 stall 峰值超过阈值 = 恢复风险已经发生，不能等最多 5s
     // 的下一次网格。它只复用下面同一条评估体（同公式、同 25ms/eval 涨帽、同 clean
     // 门控、同 reserve），不新增控制律分支；u16 冻结路径永不进入。一次触发一次评估，
-    // 重复触发受 min_interval 限速；与周期评估同拍时合并为一次，且**不**重排 5s
-    // 网格相位（周期相位只由 periodic_due 推进）。
+    // 重复触发受 min_interval 限速（相等时间戳同样被合并，不消耗限速窗口）；与周期
+    // 评估同拍时合并为一次，且**不**重排 5s 网格相位（周期相位只由 periodic_due 推进）。
     const auto& event_cfg = policy_.config();
     const bool event_due = event_cfg.event_eval_stall_threshold_ms > 0.0
         && input.stall_peak_ms > event_cfg.event_eval_stall_threshold_ms
         && has_u64_media() && event_cfg.event_eval_min_interval_ms > 0.0
-        && (last_event_eval_ns_ == 0 || now_ns <= last_event_eval_ns_
-            || static_cast<double>(now_ns - last_event_eval_ns_)
-                >= event_cfg.event_eval_min_interval_ms * 1'000'000.0);
+        && eval_interval_due(now_ns, last_event_eval_ns_,
+            event_cfg.event_eval_min_interval_ms * 1'000'000.0);
     if (!periodic_due && !event_due) {
         return;
     }

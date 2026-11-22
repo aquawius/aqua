@@ -183,9 +183,9 @@ UDP datagram（transport strand）
    `source_gap_until` 的缺口 → 源断档（静音），计入 `conceal_src`；其余缺槽 → 网络侧，
    计入 `conceal_loss`（PLC/填充）。两者都算 miss，但归因不同。
 7. **自适应目标水位**：5s 网格评估；单次 push 的 stall 峰值超过 30ms 时另有一次 C2
-   事件触发评估（≥1s 限速、与网格同拍合并、不重排网格）。输入是 tail P99、stall 峰值、
-   实测 block、几何/漂移地板、丢包基线（只用于 clean 窗）。输出是目标设定值 T（帧精确），
-   涨跌不移动播放头。
+   事件触发评估（≥1s 限速、相等时间戳合并、与网格同拍合并、不重排网格）。输入是
+   tail P99、stall 峰值、实测 block、几何/漂移地板、丢包基线（只用于 clean 窗）。输出是
+   目标设定值 T（帧精确），涨跌不移动播放头。
 8. **重锚/丢弃**：连续越窗，或迟到占比持续偏高且填充增长（卡死判定）→ DropToTarget；
    H 冻结且到达前沿不可达（`A−H > cap−T`）→ 前向重锚（落点 `max(H, A_frames) − T`，
    re-prefill）；高水位由 `bl_ewma` + 2 拍确认，避免采集突发误触发。u16 旧路径另有
