@@ -296,10 +296,6 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--ipv4` / `--ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
 
-`cli_common.h` 里仍保留一个未被调用的 `validate_family_advertise_address`（旧通告参数的
-历史残留）。不要因为它存在就推断 `--udp-advertise-*` 还能用；以 parser 的 `add_options()`
-为准。
-
 ## 6. 帮助、错误与退出码契约
 
 ### 6.1 退出码
@@ -352,9 +348,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
    不是持续硬下限”，与行为一致（[configuration.md](configuration.md) §10.7）。
 3. **（已修正）`event=cli.playback_options` 来源后缀**：parser 现在显式置位
    capacity / startup_target，显式传参不再打印 `default`。
-4. **旧参数残留**：`validate_family_advertise_address` 未被调用；不要在文档/脚本里恢复
-   `--udp-advertise-*`。
-5. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时
+4. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时
    看不到每秒指标；这不是故障。
 
 ## 9. 关联文档

@@ -207,37 +207,6 @@ inline const char* family_option_hint(::aqua::net::IpFamily family) noexcept
     return value;
 }
 
-// 校验逐族数据面**通告**参数（--udp-advertise-ipv4 / -ipv6）：
-//   必须是与本族同族的**具体**（非通配）原生字面量；v6 不得带 zone id（INV-10：
-//   zone 是逐主机本地的接口索引，跨主机传递没有意义）。
-// 要让客户端改用它自己的地址，留空该参数即可（绑定为通配时服务端自然下发 sentinel）。
-inline bool validate_family_advertise_address(
-    const std::string& value, const char* option_name, ::aqua::net::IpFamily family)
-{
-    try {
-        const auto address = ::aqua::net::parse_ip_address(value);
-        if (!::aqua::net::is_native_family(address, family)) {
-            std::cerr << "invalid " << option_name << ": must be an " << family_option_hint(family)
-                      << " address (same family as the matching --udp-ipv4 / --udp-ipv6)\n";
-            return false;
-        }
-        if (address.is_unspecified()) {
-            std::cerr << "invalid " << option_name
-                      << ": must be a concrete reachable IP (omit it to advertise the wildcard sentinel)\n";
-            return false;
-        }
-        if (family == ::aqua::net::IpFamily::V6 && value.find('%') != std::string::npos) {
-            std::cerr << "invalid " << option_name
-                      << ": a zone id ('%') is host-local and must not be advertised\n";
-            return false;
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "invalid " << option_name << ": " << format_exception_message(e) << "\n";
-        return false;
-    }
-    return true;
-}
-
 } // namespace aqua::cli
 
 #endif // AQUA_CLI_PARSER_COMMON_H

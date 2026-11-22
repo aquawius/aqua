@@ -106,33 +106,19 @@ namespace {
     struct FamilyPlane {
         // nullopt = 该族数据面被关闭（CLI 的 `none`）。
         std::optional<net::UdpBindTarget> bind;
-        // 已解析的通告地址。绑定为通配时，这里是**通配字面量**（= 下发给客户端的
-        // sentinel）；绑定为带 zone 的 link-local 时，这里是**剥掉 zone 的具体地址**。
-        std::string advertised_address;
     };
 
-    // 解析并校验一个族的数据面配置（绑定地址 + 通告地址）；失败时打印可操作错误并返回 nullopt。
-    //   - bind 为空 = 关闭该族；此时不允许再配该族通告（自相矛盾的配置）；
+    // 解析并校验一个族的数据面绑定配置；失败时打印可操作错误并返回 nullopt。
+    //   - bind 为空 = 关闭该族；
     //   - bind 必须是**本族**字面量（v4 槽不收 v6/v4-mapped，反之亦然）；
-    //   - v6 link-local 绑定必须带 zone id（否则内核 EINVAL，这里先给可读消息）；
-    //   - advertise 为空 ⇒ 跟随 bind；bind 为通配 ⇒ 下发通配 sentinel；
-    //   - advertise 非空 ⇒ 必须是本族**具体**地址（不通配）、不带 zone（INV-10）；
-    //   - advertise 的族必须与 bind 同族（禁止跨族通告，见 doc/network.md §7.1；
-    //     配置期响亮失败）。
+    //   - v6 link-local 绑定必须带 zone id（否则内核 EINVAL，这里先给可读消息）。
     [[nodiscard]] std::optional<FamilyPlane> resolve_family_plane(
-        const char* bind_option, const char* advertise_option,
-        const std::string& bind_address, const std::string& advertised_address,
-        net::IpFamily family)
+        const char* bind_option, const std::string& bind_address, net::IpFamily family)
     {
         const char* family_name = family == net::IpFamily::V4 ? "IPv4" : "IPv6";
         FamilyPlane plane;
 
         if (bind_address.empty()) {
-            if (!advertised_address.empty()) {
-                log_error_fmt("event=server.config_rejected reason=family_disabled_conflict option=\"{}\" conflicting_option=\"{}\"",
-                    aqua::log_quote(bind_option), aqua::log_quote(advertise_option));
-                return std::nullopt;
-            }
             return plane;
         }
 
@@ -164,60 +150,6 @@ namespace {
 
         // 显式 pin 具体地址 ⇒ 绑定失败必须致命；通配默认 ⇒ 允许降级（INV-5）。
         plane.bind = net::UdpBindTarget { bind_address, !bind_addr.is_unspecified() };
-
-        if (advertised_address.empty()) {
-            // 跟随绑定地址。
-            //
-            // 带 zone 的要**剥掉 zone 下发具体地址**，而不是回落成通配 sentinel。
-            // 通配 sentinel 的语义是"用你自己连控制面时用的地址"，它成立的前提是
-            // 数据面**通配绑定**（socket 收所有接口，客户端用什么地址都能到）。
-            // 一旦绑定是具体的（link-local 钉接口、或带 zone 的全局地址），sentinel
-            // 就变成"把客户端自己的地址塞给一个只收另一个地址的 socket"：
-            //   server --rpc-ip 2001:db8::5 --udp-ipv6 fe80::1%24
-            //   client --rpc-ip 2001:db8::5   ⇒ 槽值 :: ⇒ 客户端拨 2001:db8::5:50051
-            //   而服务端 v6 socket 绑在 fe80::1%24 ⇒ 内核丢弃 ⇒ 控制面通、session 建、
-            //   心跳石沉大海 ⇒ 3 次 miss 后 Degraded。全程无告警。
-            // 剥掉 zone 下发具体地址正好落在客户端已有的 zone 借用机制上（doc/network.md
-            // §7.2）：客户端 apply_link_local_scope 会借 --rpc-ip 的 zone 补回来；借不到
-            // （控制面是全局地址）时它会**响亮失败**，把静默丢失变成明确的连接错误。
-            //
-            // 通配绑定（无 '%'）不受影响：advertised 仍是 `::`，sentinel 依旧正确。
-            if (const auto pct = bind_address.find('%'); pct != std::string::npos) {
-                plane.advertised_address = bind_address.substr(0, pct);
-                log_info_fmt("event=server.config_adjusted reason=zone_stripped option=\"{}\" bind_address=\"{}\" advertised_address=\"{}\"",
-                    aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(plane.advertised_address));
-            } else {
-                plane.advertised_address = bind_address;
-            }
-            return plane;
-        }
-
-        asio::ip::address adv {};
-        try {
-            adv = ::aqua::net::parse_ip_address(advertised_address);
-        } catch (const std::exception& e) {
-            log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
-                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address), aqua::log_quote(format_exception_message(e)));
-            return std::nullopt;
-        }
-        if (!net::is_native_family(adv, family)) {
-            log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={} bind_option=\"{}\" bind_address=\"{}\"",
-                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address), family_name, aqua::log_quote(bind_option), aqua::log_quote(bind_address));
-            return std::nullopt;
-        }
-        if (adv.is_unspecified()) {
-            // sentinel 是**下发**形态而不是配置值：要让客户端用自己的地址，留空即可。
-            log_error_fmt("event=server.config_rejected reason=advertise_not_concrete option=\"{}\" address=\"{}\"",
-                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address));
-            return std::nullopt;
-        }
-        if (family == net::IpFamily::V6 && advertised_address.find('%') != std::string::npos) {
-            // INV-10：zone 是逐主机本地的接口索引，跨主机传递没有意义。
-            log_error_fmt("event=server.config_rejected reason=advertise_has_zone option=\"{}\" address=\"{}\"",
-                aqua::log_quote(advertise_option), aqua::log_quote(advertised_address));
-            return std::nullopt;
-        }
-        plane.advertised_address = advertised_address;
         return plane;
     }
 
@@ -412,12 +344,12 @@ bool ServerRuntime::start()
         return false;
     }
     // 逐族绑定地址（控制面与数据面共用）：解析 + 族一致性校验 + link-local zone。
-    const auto v4_plane = resolve_family_plane("--ipv4", "", config_.ipv4, "", net::IpFamily::V4);
+    const auto v4_plane = resolve_family_plane("--ipv4", config_.ipv4, net::IpFamily::V4);
     if (!v4_plane) {
         stop_locked();
         return false;
     }
-    const auto v6_plane = resolve_family_plane("--ipv6", "", config_.ipv6, "", net::IpFamily::V6);
+    const auto v6_plane = resolve_family_plane("--ipv6", config_.ipv6, net::IpFamily::V6);
     if (!v6_plane) {
         stop_locked();
         return false;

@@ -52,7 +52,7 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.frame_count, 144U);
 }
 
-// 启动失败（通告地址非法）后：快照状态与 state() 一致（Stopped），
+// 启动失败（绑定地址非法）后：快照状态与 state() 一致（Stopped），
 // 查询不产生崩溃或异常。
 TEST(ServerRuntimeDiagnosticsTest, SnapshotReflectsFailedStartState)
 {

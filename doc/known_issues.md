@@ -79,10 +79,8 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
 | 18 | GUI 播放参数始终以槽覆盖、默认档是旧 core 口径 | 未启动（等 GUI 对齐） | `gui/client/client_session.cpp` 把 `playout.capacity/min_target/stall_peak_cap` 以槽覆盖传给 core（毫秒口径在 GUI 失效）；`playout_presets.h` 的默认 30/3/12 槽是旧 core 默认（现为 110ms/11ms/44ms），tooltip 仍写“core 默认”；默认 WiFi 档实际 60ms(PCM)/150ms(Opus)，CLI 零参数 110ms | GUI 与 core 对齐时改毫秒档位（预设表 + 映射 + tooltip） |
 | 19 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
-| 20 | 逐族数据面通告路径未被使用 | 未启动（代码残留） | `server_runtime.cpp` 的 `resolve_family_plane` 仍保留逐族通告计算（`FamilyPlane.advertised_address`），但两个调用点都传空通告值，算出的 `advertised_address` 从未被读取；`cli_common.h` 的 `validate_family_advertise_address` 没有调用者，CLI 也没有 `--udp-advertise-*` 选项 | 清理死代码，或确有“逐族数据面地址通告”需求时按新协议/CLI 端到端设计，不要恢复旧参数 |
 
-第 20 项是未接线的旧通告路径，属代码残留，不是可用能力。CLI 退出码契约已统一
-（server 终态失败返回 1），见 §8。
+CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 
 ## 4. 到达时间戳测量
 

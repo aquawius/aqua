@@ -81,8 +81,7 @@ client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_r
 - 服务端只绑定了某一族、客户端却用另一族地址：换地址或调整 `--ipv4`/`--ipv6`；
 - `--rpc-ip` 写主机名/通配地址：改成具体的 IP 字面量；link-local IPv6 必须带
   `%<ifIndex>`；
-- 服务端在 NAT/端口映射后：检查 `--udp-advertise-*` 与 `--tcp-port`/`--udp-port` 的实际
-  映射，见 §8；
+- 服务端在 NAT/端口映射后：检查 `--tcp-port`/`--udp-port` 的实际映射，见 §8；
 - 握手被拒绝：错误消息会带服务端能力/原因（codec、几何、流数上限等），按消息修正请求，
   不要反复重试同一组参数。
 
@@ -251,8 +250,8 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 1. 看客户端是否已经 `ConnectAck` 成功、`udp_fam` 是否与 server 的 `served` 一致；
 2. 看客户端 `learned` 是否非空；为空则 UDP 回程不通或端口指错；
 3. 若 `--udp-force-port` 指到错误端口：无音频、heartbeat 无 ACK → `Degraded`，客户端退出码 1；
-4. 若在 NAT/端口映射后：确认 `--udp-advertise-ipv4/6` 与 `--udp-advertise-port`，客户端
-   `--udp-force-port` 只覆盖端口、不覆盖地址；
+4. 若在 NAT/端口映射后：确认 `--tcp-port`/`--udp-port` 的实际映射；客户端数据面目标是
+   控制连接的远端地址 + `ConnectAck` 端口，`--udp-force-port` 只覆盖端口、不覆盖地址；
 5. 服务端被 `--ipv4 none` / `--ipv6 none` 关掉的族连控制面都没有，不存在“控制面通但数据面
    没服务”的组合；启动行 `served=` 就是答案。
 
@@ -481,11 +480,10 @@ heartbeat 改写 endpoint；音频包没有逐包 MAC。**不要把控制端口/
 
 - 控制面与数据面共用同一族绑定地址；`--ipv4`/`--ipv6` 的 `none` 会同时关掉该族控制面与
   数据面。`served=v4+v6 / v4 / v6` 是启动期的事实。
-- IPv6 socket 是 v6_only；link-local 必须带 zone（`fe80::...%<ifIndex>`），通告地址不得带
-  zone；`::ffff:` 在传输层被拒。
-- NAT/端口映射：服务端用 `--udp-advertise-ipv4` / `--udp-advertise-ipv6` /
-  `--udp-advertise-port` 通知客户端可达 endpoint；客户端 `--udp-force-port` 只覆盖**端口**，
-  不覆盖地址。数据面目标 = 控制连接的远端地址 + 通告端口。
+- IPv6 socket 是 v6_only；link-local 必须带 zone（`fe80::...%<ifIndex>`）；`::ffff:` 在传输层被拒。
+- NAT/端口映射：服务端用 `--tcp-port` / `--udp-port` 指定实际映射端口；客户端的数据面目标是
+  控制连接的远端地址 + `ConnectAck` 端口，`--udp-force-port` 只覆盖**端口**，不覆盖地址。
+  服务端不下发数据面地址，没有逐族地址通告参数。
 - 多网卡/容器/端口映射场景要同时验证控制面 TCP 与数据面 UDP 的实际映射；只测 TCP 通不够。
 
 ### 8.3 会话与规模限制
