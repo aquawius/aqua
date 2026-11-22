@@ -276,7 +276,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
 | `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
 | `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
-| `--playback-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 warn。建议配 `--log-file`。 |
+| `--playback-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 `event=cli.trace_filtered` warn。建议配 `--log-file`。 |
 | `--drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |
 | `--playback-test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
 | `--playback-buffer-frames <frames>` | 播放设备 I/O 粒度（音频层缓冲），不是网络 F。0 = 后端最小周期（WASAPI）/后端自选（AAudio）；WASAPI 取最接近的引擎周期并钳到端点范围。 |
@@ -337,21 +337,23 @@ Degraded / 采集链耗尽。
 
 ## 7. 启动期日志（参数是否生效）
 
-- 两个 CLI 在 `--log-level debug` 下各打印一行 `CLI config: ...`；client 的该行包含
-  server/client name/capacity/min target/heartbeat/UDP override/device/buffer，并另打印
-  `CLI effective JB options (src: cli=explicit, default=built-in)`。
+- client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
+  `CLI config: ...`）；client 的该行包含 server/client name/capacity/min target/heartbeat/
+  UDP override/device/buffer，并另打印 `event=cli.playback_options ...`（来源后缀
+  `capacity_source=`/`min_target_source=`/`stall_*_source=` = `cli`|`default`）。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
 - 已知来源后缀问题：`prov.capacity` / `prov.min_target` 没有赋值点（跟踪它们的是已删除的历史名
   `--jb-capacity` / `--jb-min-target`），所以显式传毫秒参数也会打印 `default`。以数值为准，
   见 [configuration.md](configuration.md) §10.11。
-- `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn，不会静默“开了没输出”。
+- `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
+  不会静默“开了没输出”。
 
 ## 8. 已知偏差与文档口径
 
 1. **server 终态退出码 0**：§6.1；待修，不在本文件“规范化”成 1。
 2. **`--playback-min-target-ms` help 文案**：仍写 “hard lower bound”，实际只抬高起步 target；
    运行期地板由几何地板与漂移地板合成。以行为为准（[configuration.md](configuration.md) §10.7）。
-3. **`CLI effective JB options` 来源后缀**：capacity/min_target 恒为 `default`
+3. **`event=cli.playback_options` 来源后缀**：capacity/min_target 恒为 `default`
    （[configuration.md](configuration.md) §10.11）。
 4. **旧参数残留**：`validate_family_advertise_address` 未被调用；不要在文档/脚本里恢复
    `--udp-advertise-*`。

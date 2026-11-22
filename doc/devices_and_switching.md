@@ -141,8 +141,8 @@ struct RoutePolicy { RouteIntentOwner owner; RouteLossAction on_loss; optional<A
   转换）。
 - WASAPI 共享模式：请求格式与端点混音格式不同是允许的。`IsFormatSupported` 返回 S_FALSE 时
   引擎会重采样；只有 FAILED 才是 `FormatUnsupported`。当端点混音采样率/声道数与会话不同时，
-  启动日志明确写出“device mix N Hz but session M Hz; engine resampling（conversion latency
-  not accounted）”，`AudioStreamInfo.engine_resampling` 记录该事实。
+  启动日志明确写出 `event=client.device_mix device_sample_rate_hz=… session_sample_rate_hz=…`
+  （引擎在重采样，那段转换延迟不在账本里），`AudioStreamInfo.engine_resampling` 记录该事实。
 - AAudio：打开后回读实际 format/channels/sample_rate，必须与请求完全一致，否则
   `FormatUnsupported`；AAudio 不查询端点格式，也不做应用侧转换。
 - `PlaybackFormatStage` 只支持 identity 与 mono→stereo（同采样率、同编码、1→2 声道）；其它

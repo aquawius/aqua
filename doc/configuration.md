@@ -503,7 +503,7 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
    单 datagram 预算由分片器负责，不是流合法性的判据。
 10. **速率执行器头注释**：文件开头仍写“纯比例、刻意不用积分项”，但当前 u64 路径
     使用 5 参 PI（`ki_per_ms2`）+ 漂移前馈；纯 P 只保留给 u16 冻结路径。
-11. **`CLI effective JB options` 的来源后缀**：`prov.capacity` / `prov.min_target`
+11. **`event=cli.playback_options` 的来源后缀**：`prov.capacity` / `prov.min_target`
     没有赋值点（跟踪它们的是已删除的历史名 `--jb-capacity` / `--jb-min-target`），
     所以显式传毫秒参数也打印 `default`。以数值为准。
 12. **reserve 衰减除数**：`target_reserve_decay_ms / 5000.0` 里的 5000ms 是字面量，

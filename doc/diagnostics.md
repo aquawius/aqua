@@ -544,16 +544,22 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
-| `CLI config:` | Debug，无宏 | 启动期完整生效配置（client） |
-| `CLI effective JB options ...` | Debug，无宏 | 启动期 `--playback-*` 最终值与来源后缀；capacity/min-target 的来源后缀恒为 `default`（见 §9） |
-| `ClientRuntime config:` | Debug | client 运行期配置（容量、min-target、心跳、播放设备） |
-| `ClientRuntime playback pipeline ready:` | Debug | 会话几何、槽数、解码器建立 |
-| `ClientRuntime: playback served by PacketStore ...` | Info | 播放窗口 prefill / capacity |
-| `ClientRuntime: playout starts ...` | Info | 开播后一行（`start_skip==0` 也出）；`init_tgt`=策略初始目标、`tgt`=实际动态 T、`gen`=其代次 |
-| `ClientRuntime: rate control ...` | Debug | 速率执行器是否启用（编码不支持时 warn 并禁用） |
-| `ClientRuntime geometric floor recalibrated ...` | Info | 设备切换/callback 几何变化后地板校正 |
-| `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `event=playout.*` 行同一单调钟 |
-| `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `event=playout.*` 行同一单调钟 |
+| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置、`--playback-*` 最终值与来源后缀；capacity/min-target 的来源后缀恒为 `default`（见 §11） |
+| `event=client.config` | Debug | client 运行期配置（容量、min-target、心跳、播放设备） |
+| `event=client.playback_ready` | Debug | 会话几何、槽数、解码器建立 |
+| `event=client.playout_store` | Info | 播放窗口 prefill / capacity |
+| `event=client.playout_start` | Info | 开播后一行（`start_skip==0` 也出）；`init_target_slots`=策略初始目标、`target_slots`=实际动态 T、`target_generation`=其代次 |
+| `event=client.rate_control` / `event=client.rate_control_disabled` | Debug / Warn | 速率执行器是否启用（编码不支持时 warn 并禁用） |
+| `event=client.geometric_floor` | Info | 设备切换/callback 几何变化后地板校正 |
+| `event=client.network_stall` | Debug，无宏 | estimator 判定 stall 时；`gap_ms`/`packet_ms`/`stall_peak_ms` 等稳定键；`t_ns` 与 `event=playout.*` 行同一单调钟 |
+| `event=client.timeline_jump` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `event=playout.*` 行同一单调钟 |
+| `event=client.created` / `event=client.state` / `event=client.started` / `event=client.stopped` | Debug / Info | 生命周期：`from`/`to`、`session`/`codec`/`frames`/`capacity_slots` |
+| `event=client.start_failed` / `event=client.playback_setup_failed` / `event=client.control_connect_failed` / `event=client.stream_rejected` | Error | 启动失败的第一现场；共同键 `reason=`，异常文本在 `err="..."` |
+| `event=client.playback_event` / `event=client.device_error` / `event=client.recovery_start` / `event=client.resync` / `event=client.route_rejected` / `event=client.degraded` | Info / Warn | 运行期播放事件、设备错误、恢复/resync、路由拒绝、降级（`reason=` 区分 udp_path_dead/heartbeat_ack_missing/control_plane_dead） |
+| `event=client.set_playback_device` / `event=client.set_playback_device_done` | Info | 显式设备切换的请求现场（`device_target`/`lead_slots`/`target_slots`）与结果（`status=`） |
+| `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
+| `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
+| `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
 | `event=playout.pot ...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
 | `event=playout.estimator_*`（anchor/anchor_rebuilt/milestone/transit/reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
@@ -562,15 +568,16 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=playout.target_chg` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns target_generation from_slots to_slots from_frames to_frames reason desired_slots reserve_ms`；`reason=rise/fall_floor/fall_jitter/forced` |
 | `event=playout.reanchor` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
 | `event=playout.reanchor_posted` / `event=playout.drift_floor_capped` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | push strand 侧的后退重锚请求与漂移地板钳制 |
-| `ClientRT pull:` / `ClientRT reanchor applied:` | Trace / Warn，`AQUA_CLIENT_RT_DEBUG_LOG` | 每拍 pull 摘要 / 应用重锚 |
+| `event=client.playback_pull` / `event=client.reanchor` | Trace / Warn，`AQUA_CLIENT_RT_DEBUG_LOG` | 每拍 pull 摘要 / 应用重锚 |
 | `ServerRuntime config:` / `packet duration requested=... actual=...` / `dispatch source = block ring` | Debug / Info | server 启动期几何与路径 |
 | `ServerRuntime UDP data plane ready:` / `control server: listening on ...` / `UdpServer ... bound on ...` | Info | 绑定/数据面结果 |
 | `ServerRT capture block:` / `capture written:` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 采集块交付/写环（需宏 + trace） |
 | `ServerRT capture block dropped:` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 停止/切换窗口内采集仍交付但被丢弃 |
+| `event=capture.discontinuity` / `event=capture.quiescent` | Debug，`AQUA_SERVER_RT_DEBUG_LOG` | `CaptureTimeline` 补时间线缺口 / 停采跳帧：`gap_ms`、`skipped_frames`（`reason=timeline_gap`） |
 | `dispatcher: stream ready` / `wire encode empty` / `broadcast failed` / `clock marker send failed` | Info / Warn | 每流建立与发送异常；异常日志按 1s 节流 |
 | `UDP recv error:` / `UDP recv recovered` / `UDP send ...` | Debug/Trace | 收包错误、退避恢复、发送路径 |
 | `control server: session ... created` / `rejected connect` | Debug / Warn | 握手成功/拒绝（含 caps/stream/codec/F） |
-| `client runtime: starting playback recovery` / `resync` / `device error` | Info / Warn | 播放恢复、resync、设备错误 |
+| `event=client.recovery_start` / `event=client.resync` / `event=client.device_error` | Info / Warn | 播放恢复、resync、设备错误 |
 | `server runtime: capture source quiescent/resumed` | Info | 采集源停采/恢复（源断档的第一现场） |
 | `UDP receive health:` | Warn | 逐族心跳停摆告警 |
 | `WASAPI playback started` / `WASAPI capture started` / `AAudio playback started` | Info | 后端实际协商结果（含格式、周期、容量） |
@@ -579,8 +586,13 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 - 每秒诊断行本身是 **Info**；`--log-level debug` 增加启动配置与判定明细，
   `trace` 才包含逐包 `event=playout.pot`/`event=playout.pof` 和底层收发。
-- `ClientRuntime network stall` 与 `timeline jump` 不在编译期宏里（Release 也能看到），
-  但前者是 Debug 级，后者是 Warn 级。
+- 自由文本行统一 `event=<domain>.<action>` 开头（`event=` 必须是第一个 token、每行
+  恰好一次）；键 `snake_case`，单位只在键上（`_ns/_ms/_slots/_frames/_bytes/...`），
+  含空格的值用双引号。client 侧 domain 是 `client.`（runtime）与 `cli.`（CLI main），
+  采集时间线是 `capture.`；错误行的 action 自带 `_failed/_rejected`，异常文本进
+  `err="..."`。本表的「前缀 / 位置」列即按此写法。
+- `event=client.network_stall` 与 `event=client.timeline_jump` 不在编译期宏里（Release
+  也能看到），但前者是 Debug 级，后者是 Warn 级。
 - `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
   `target_generation` 是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
   `current_slots` 是**评估前**的槽数（与 `event=playout.target_chg` 的 `from_slots`
@@ -636,6 +648,9 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
     `frames_emitted × 槽字节` 的差推算丢弃量。
 12. **`ring.backlog_ms` 与 `ring.written_frames`/`skipped_frames` 是两种维度**：
     前者是此刻积压时长，后者是累计流量；积压持续增长才是编码侧跟不上。
+13. **`event=<domain>.<action>` 行不是快照**：`event=client.*` / `event=cli.*` 是自由
+    文本，键不进 1s 快照，也不进 C API/JNI；`err="..."` 里的引号是 schema 的一部分
+    （值含空格必须引用），不要按空格硬切字段，也不要拿它当快照键去 grep。
 
 ## 10. 字段与点位的验证入口
 
@@ -660,7 +675,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
    `fromArray` 校验 `166`，而当前实际是 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
    （116 基础 + 35 尾部）。当前 Android 只消费模块化分组，扁平数组仅保留导出；
    不要按注释里的 157/166 做长度判断。
-2. **`CLI effective JB options` 的来源后缀不完整**：`prov.capacity` /
+2. **`event=cli.playback_options` 的来源后缀不完整**：`prov.capacity` /
    `prov.min_target` 没有赋值点（跟踪它们的是已删除的槽覆盖参数），所以即使用户
    显式传 `--playback-capacity-ms` / `--playback-min-target-ms`，后缀也打印 `default`。
    行为以数值为准，不看后缀。

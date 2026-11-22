@@ -100,7 +100,7 @@ ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& c
     , udp_(ioc)
     , callback_gate_(std::make_shared<CallbackGate>(this))
 {
-    log_debug("ClientRuntime instance created");
+    log_debug("event=client.created");
 }
 
 ClientRuntime::~ClientRuntime()
@@ -117,7 +117,7 @@ bool ClientRuntime::enter_starting() noexcept
     const bool entered = state_.compare_exchange_strong(expected, RuntimeState::Starting,
         std::memory_order_acq_rel, std::memory_order_acquire);
     if (entered) {
-        log_debug("ClientRuntime state: Created -> Starting");
+        log_debug("event=client.state from=created to=starting");
     }
     return entered;
 }
@@ -131,7 +131,7 @@ bool ClientRuntime::enter_stopping() noexcept
         }
         if (state_.compare_exchange_weak(state, RuntimeState::Stopping,
                 std::memory_order_acq_rel, std::memory_order_acquire)) {
-            log_debug("ClientRuntime state: -> Stopping");
+            log_debug("event=client.state to=stopping");
             return true;
         }
     }
@@ -140,7 +140,7 @@ bool ClientRuntime::enter_stopping() noexcept
 void ClientRuntime::enter_stopped() noexcept
 {
     state_.store(RuntimeState::Stopped, std::memory_order_release);
-    log_debug("ClientRuntime state: -> Stopped");
+    log_debug("event=client.state to=stopped");
 }
 
 // 见 client_runtime.h 的说明：rpc_ip 既是控制面目标，也是 sentinel 回落时数据面的
@@ -201,33 +201,33 @@ bool ClientRuntime::start()
     }
     // 端点配置是最先生效的前提：没有合法端点，后面的设备/资源副作用都不该发生。
     if (const auto endpoint_error = validate_client_endpoint(config_)) {
-        log_error_fmt("ClientRuntime: invalid endpoint configuration - {}", *endpoint_error);
+        log_error_fmt("event=client.config_rejected reason=invalid_endpoint err=\"{}\"", *endpoint_error);
         stop_locked();
         return false;
     }
     if (const auto identity_error = validate_client_identity(config_)) {
-        log_error_fmt("ClientRuntime: invalid client identity - {}", *identity_error);
+        log_error_fmt("event=client.config_rejected reason=invalid_identity err=\"{}\"", *identity_error);
         stop_locked();
         return false;
     }
     if (config_.playout_capacity_slots != 0
         && (config_.playout_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
             || config_.playout_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
-        log_error_fmt("ClientRuntime: jb_capacity_slots must be {}..{}",
+        log_error_fmt("event=client.config_rejected reason=capacity_slots_out_of_range min_slots={} max_slots={}",
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
         stop_locked();
         return false;
     }
 
     if (config_.heartbeat_handshake_interval <= std::chrono::milliseconds(0)) {
-        log_error_fmt("ClientRuntime: invalid configuration: heartbeat_handshake_interval={}ms must be > 0",
+        log_error_fmt("event=client.config_rejected reason=invalid_heartbeat_interval heartbeat_handshake_interval_ms={}",
             config_.heartbeat_handshake_interval.count());
         stop_locked();
         return false;
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
-    log_debug_fmt("ClientRuntime config: server={} client_name='{}' capacity_ms={:g} capacity_slots_override={} min_target_ms={:g} heartbeat_handshake_interval={}ms playback_route={} playback_device={} playback_buffer_frames={} playback_low_latency={} prefer_current={}",
+    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} min_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} playback_device=\"{}\" playback_buffer_frames={} playback_low_latency={} prefer_current={}",
         aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), config_.client_name,
         config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_min_target_ms,
         config_.heartbeat_handshake_interval.count(),
@@ -247,23 +247,23 @@ bool ClientRuntime::start()
     } else {
         device_mgr_ = audio::create_device_manager();
         if (!device_mgr_) {
-            log_error("ClientRuntime: audio device manager is unavailable on this platform");
+            log_error("event=client.start_failed reason=audio_device_manager_unavailable");
             stop_locked();
             return false;
         }
         playback_ = std::make_unique<audio::PlaybackManager>(*device_mgr_);
     }
     if (!playback_->available()) {
-        log_error("ClientRuntime: audio playback backend is unavailable on this platform");
+        log_error("event=client.start_failed reason=audio_playback_backend_unavailable");
         stop_locked();
         return false;
     }
 
     connect_result_ = { };
-    log_info_fmt("ClientRuntime: connecting to control plane {}",
+    log_info_fmt("event=client.control_connect peer={}",
         aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
     if (!control_.connect_to_server(config_.rpc_ip, config_.rpc_port)) {
-        log_error_fmt("ClientRuntime: control-plane connection to {} failed",
+        log_error_fmt("event=client.control_connect_failed peer={}",
             aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
         stop_locked();
         return false;
@@ -275,14 +275,14 @@ bool ClientRuntime::start()
     const auto handshake = control_.connect(
         config_.client_name, /*capabilities*/ 0, preference);
     if (!handshake) {
-        log_error_fmt("ClientRuntime: control-plane handshake failed: {}",
+        log_error_fmt("event=client.control_connect_failed stage=handshake error={}",
             net::control_client_error_name(handshake.error()));
         stop_locked();
         return false;
     }
     connect_result_ = *handshake;
     if (!connect_result_.is_valid()) {
-        log_error_fmt("ClientRuntime: control-plane connection to {} failed",
+        log_error_fmt("event=client.control_connect_failed peer={}",
             aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
         stop_locked();
         return false;
@@ -295,8 +295,7 @@ bool ClientRuntime::start()
         connect_result_.timeline_filler,
     };
     if (!profile.is_valid()) {
-        log_error_fmt("ClientRuntime: server announced an invalid stream profile "
-                      "(codec={} F={} {}ch/{}Hz)",
+        log_error_fmt("event=client.stream_rejected reason=invalid_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
             connect_result_.audio_format.channels, connect_result_.audio_format.sample_rate);
         stop_locked();
@@ -308,7 +307,7 @@ bool ClientRuntime::start()
         ? connect_result_.audio_format.bytes_for_frames(connect_result_.frame_count)
         : aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
     if (expected_payload_bytes == 0) {
-        log_error("ClientRuntime: remote frame geometry overflows");
+        log_error("event=client.stream_rejected reason=frame_geometry_overflow");
         stop_locked();
         return false;
     }
@@ -322,11 +321,11 @@ bool ClientRuntime::start()
             });
         });
     if (!setup_playback(connect_result_.audio_format, connect_result_.frame_count)) {
-        log_error("ClientRuntime: failed to create the playback pipeline");
+        log_error("event=client.start_failed reason=playback_pipeline_create");
         stop_locked();
         return false;
     }
-    log_debug_fmt("ClientRuntime playback pipeline ready: frame_count={} frame_bytes={} slots={}",
+    log_debug_fmt("event=client.playback_ready frame_count={} frame_bytes={} slots={}",
         frame_count_, frame_bytes_, resolved_capacity_slots_);
     {
         // 请求是意图、回复是事实。放在 setup_playback 之后：此时毫秒容量已按会话
@@ -335,10 +334,7 @@ bool ClientRuntime::start()
             ? connect_result_.packet_us
             : audio::duration_us_for_frames(
                 connect_result_.frame_count, connect_result_.audio_format.sample_rate);
-        log_info_fmt(
-            "ClientRuntime: negotiated stream requested(codec={} packet={:.3f}ms kbps={}) "
-            "actual(codec={} F={} packet={:.3f}ms kbps={}) stream=0x{:08X} ssrc=0x{:08X} "
-            "payload_bytes={} capacity={}slots",
+        log_info_fmt("event=client.stream_negotiated requested_codec={} requested_packet_ms={:.3f} requested_opus_bitrate_kbps={} codec={} frame_count={} packet_ms={:.3f} opus_bitrate_kbps={} stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity_slots={}",
             config_.request_codec.has_value()
                 ? audio::media_codec_kind_name(*config_.request_codec)
                 : "any",
@@ -357,19 +353,19 @@ bool ClientRuntime::start()
     {
         const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
         if (config_.udp_force_port) {
-            log_info_fmt("ClientRuntime: overriding Server-advertised UDP port {} with forced port {}",
+            log_info_fmt("event=client.udp_port_override announced_port={} forced_port={}",
                 connect_result_.udp_port, *config_.udp_force_port);
         }
         if (const auto remote = udp_.set_remote(connect_result_.udp_address, effective_udp_port);
             !remote) {
-            log_error_fmt("ClientRuntime: failed to configure UDP remote {}: {}",
+            log_error_fmt("event=client.udp_remote_failed peer={} error={}",
                 aqua::net::format_host_port(connect_result_.udp_address, effective_udp_port),
                 aqua::net::net_error_name(remote.error()));
             stop_locked();
             return false;
         }
 
-        log_debug_fmt("ClientRuntime: starting UDP receive, expected payload={} bytes", expected_payload_bytes);
+        log_debug_fmt("event=client.udp_start expected_payload_bytes={}", expected_payload_bytes);
         // 分片重组配置：帧身份 = unwrap(timestamp) / F（客户端唯一的帧序号语义）。
         // 一帧的上限按"PCM 等价"取 F × frame_bytes，Opus 的编码结果必然更小；
         // 超时取 max(20ms, 2 × packet_ms)——分片在同一拍内到达，超时只需覆盖抖动。
@@ -412,13 +408,13 @@ bool ClientRuntime::start()
                 },
                 exact_payload);
             !started) {
-            log_error_fmt("ClientRuntime: failed to start UDP receive loop: {}",
+            log_error_fmt("event=client.udp_start_failed error={}",
                 aqua::net::net_error_name(started.error()));
             stop_locked();
             return false;
         }
-        log_debug("ClientRuntime UDP receive loop started");
-        log_debug_fmt("ClientRuntime: starting heartbeat, handshake interval={}ms",
+        log_debug("event=client.udp_started");
+        log_debug_fmt("event=client.heartbeat_start handshake_interval_ms={}",
             config_.heartbeat_handshake_interval.count());
         if (!udp_.start_heartbeat(connect_result_.session_id, config_.heartbeat_handshake_interval,
                 [gate = callback_gate_](std::uint32_t misses) noexcept {
@@ -426,11 +422,11 @@ bool ClientRuntime::start()
                         owner.on_network_liveness_failure(misses);
                     });
                 })) {
-            log_error("ClientRuntime: failed to start heartbeat");
+            log_error("event=client.heartbeat_start_failed");
             stop_locked();
             return false;
         }
-        log_debug("ClientRuntime heartbeat started");
+        log_debug("event=client.heartbeat_started");
     }
 
     auto pb_cfg = config_.playback;
@@ -443,7 +439,7 @@ bool ClientRuntime::start()
         // 一次（"永不主动静音"），连接不因此失败；回退成功后补装 sticky 意图，
         // 使 auto_return 与诊断与运行期 fallback 一致（否则永不自动切回）。
         const auto pinned_id = *pb_cfg.route.device;
-        log_warn_fmt("ClientRuntime: initial playback device '{}' failed ({}), falling back to system default",
+        log_warn_fmt("event=client.playback_device_fallback device=\"{}\" error={} fallback=system",
             pinned_id.value(), audio::audio_error_name(playback_start.error()));
         pb_cfg.route = audio::AudioRoute::follow_system();
         playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [this](const audio::AudioStreamEvent& event) noexcept { on_playback_event(event); });
@@ -452,22 +448,20 @@ bool ClientRuntime::start()
         }
     }
     if (!playback_start) {
-        log_error_fmt("ClientRuntime: failed to start audio playback: {}",
+        log_error_fmt("event=client.playback_start_failed error={}",
             audio::audio_error_name(playback_start.error()));
         stop_locked();
         return false;
     }
-    log_debug("ClientRuntime playback backend started");
+    log_debug("event=client.playback_start");
 
     RuntimeState expected = RuntimeState::Starting;
     (void)state_.compare_exchange_strong(expected, RuntimeState::Running,
         std::memory_order_acq_rel, std::memory_order_acquire);
     const auto final_state = state_.load(std::memory_order_acquire);
-    log_debug_fmt("ClientRuntime startup completed with state={}", runtime_state_name(final_state));
+    log_debug_fmt("event=client.startup_completed state={}", runtime_state_name(final_state));
     if (final_state == RuntimeState::Running || final_state == RuntimeState::Degraded) {
-        log_info_fmt(
-            "ClientRuntime started: session=0x{:08X} server={} codec={} audio={}ch/{}Hz F={} "
-            "packet={:.3f}ms capacity={} slots",
+        log_info_fmt("event=client.started session=0x{:08X} server={} codec={} channels={} sample_rate_hz={} frame_count={} packet_ms={:.3f} capacity_slots={}",
             connect_result_.session_id, connect_result_.udp_address,
             audio::media_codec_kind_name(connect_result_.codec),
             connect_result_.audio_format.channels, connect_result_.audio_format.sample_rate,
@@ -507,7 +501,7 @@ void ClientRuntime::stop() noexcept
 
 void ClientRuntime::stop_locked() noexcept
 {
-    log_debug("ClientRuntime stop requested");
+    log_debug("event=client.stop_requested");
     if (!enter_stopping()) {
         return;
     }
@@ -535,10 +529,10 @@ void ClientRuntime::stop_locked() noexcept
     resync_quiescence_.finish();
 
     if (playback_) {
-        log_debug("ClientRuntime stopping playback backend");
+        log_debug("event=client.stopping_playback");
         playback_->stop();
     }
-    log_debug("ClientRuntime stopping UDP transport");
+    log_debug("event=client.stopping_udp");
     // 两条传输都停；未启动的那条是幂等空操作。
     udp_.stop();
     // 控制面已死时跳过 Disconnect：对端不可达，RPC 必超时，只会白白拖延退出
@@ -560,31 +554,31 @@ void ClientRuntime::stop_locked() noexcept
         && !control_plane_dead_.load(std::memory_order_acquire)
         && !udp_.heartbeat_failed()
         && !ack_stale) {
-        log_debug_fmt("ClientRuntime disconnecting session=0x{:08X}", connect_result_.session_id);
+        log_debug_fmt("event=client.disconnect session=0x{:08X}", connect_result_.session_id);
         try {
             (void)control_.disconnect(connect_result_.session_id);
         } catch (const std::system_error& e) {
-            log_debug_fmt("ClientRuntime disconnect threw during stop: code={} message={}",
+            log_debug_fmt("event=client.disconnect_failed code={} message=\"{}\"",
                 e.code().value(), format_system_error_message(e.code()));
         } catch (const std::exception& e) {
-            log_debug_fmt("ClientRuntime disconnect threw during stop: {}", format_exception_message(e));
+            log_debug_fmt("event=client.disconnect_failed err=\"{}\"", format_exception_message(e));
         } catch (...) {
-            log_debug("ClientRuntime disconnect threw during stop");
+            log_debug("event=client.disconnect_failed");
         }
     }
     enter_stopped();
-    log_info("ClientRuntime stopped");
+    log_info("event=client.stopped");
 }
 
 bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     std::uint32_t frame_count)
 {
     if (state_.load(std::memory_order_acquire) != RuntimeState::Starting) {
-        log_error("ClientRuntime::setup_playback: not in Starting state");
+        log_error("event=client.playback_setup_failed reason=not_starting");
         return false;
     }
     if (!format.is_valid() || frame_count == 0) {
-        log_error_fmt("ClientRuntime::setup_playback: invalid geometry (format_valid={} frame_count={})",
+        log_error_fmt("event=client.playback_setup_failed reason=invalid_geometry format_valid={} frame_count={}",
             format.is_valid(), frame_count);
         return false;
     }
@@ -592,7 +586,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     if (frame_bytes == 0
         || static_cast<std::size_t>(frame_count)
             > std::numeric_limits<std::size_t>::max() / frame_bytes) {
-        log_error_fmt("ClientRuntime::setup_playback: frame geometry overflows (frame_count={} frame_bytes={})",
+        log_error_fmt("event=client.playback_setup_failed reason=frame_geometry_overflow frame_count={} frame_bytes={}",
             frame_count, frame_bytes);
         return false;
     }
@@ -621,13 +615,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 endpoint_format = *fallback;
             } else if (queried.error() != audio::AudioError::NotSupported
                 && queried.error() != audio::AudioError::InvalidArgument) {
-                log_error_fmt("ClientRuntime::setup_playback: endpoint and fallback format queries failed (requested={} fallback={})",
+                log_error_fmt("event=client.playback_setup_failed reason=endpoint_format_query requested_error={} fallback_error={}",
                     audio::audio_error_name(queried.error()), audio::audio_error_name(fallback.error()));
                 return false;
             }
         } else if (queried.error() != audio::AudioError::NotSupported
             && queried.error() != audio::AudioError::InvalidArgument) {
-            log_error_fmt("ClientRuntime::setup_playback: endpoint format query failed: {}",
+            log_error_fmt("event=client.playback_setup_failed reason=endpoint_format_query error={}",
                 audio::audio_error_name(queried.error()));
             return false;
         }
@@ -641,9 +635,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     require_endpoint_format_match = false;
     if (endpoint_format.has_value()
         && endpoint_format->sample_rate != format.sample_rate) {
-        log_info_fmt("ClientRuntime: device mix is {} Hz but the session is {} Hz; "
-                     "opening playback at the session rate and letting the audio engine "
-                     "resample (that conversion latency is not accounted)",
+        log_info_fmt("event=client.device_mix device_sample_rate_hz={} session_sample_rate_hz={}",
             endpoint_format->sample_rate, format.sample_rate);
     }
     const auto stage_max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
@@ -651,7 +643,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     const auto stage_result = playback_format_stage_.configure(
         format, playback_endpoint_format_, stage_max_frames);
     if (!stage_result) {
-        log_error_fmt("ClientRuntime::setup_playback: unsupported session-to-endpoint format map (session={}ch/{}Hz/enc={} endpoint={}ch/{}Hz/enc={} error={})",
+        log_error_fmt("event=client.playback_setup_failed reason=unsupported_format_map session_channels={} session_sample_rate_hz={} session_encoding={} endpoint_channels={} endpoint_sample_rate_hz={} endpoint_encoding={} error={}",
             format.channels, format.sample_rate, static_cast<int>(format.encoding),
             playback_endpoint_format_.channels, playback_endpoint_format_.sample_rate,
             static_cast<int>(playback_endpoint_format_.encoding),
@@ -660,7 +652,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     config_.playback.format = playback_endpoint_format_;
     config_.playback.require_endpoint_format_match = require_endpoint_format_match;
-    log_info_fmt("ClientRuntime: playback format stage session={}ch/{}Hz/enc={} endpoint={}ch/{}Hz/enc={} mode={} strict_endpoint_match={}",
+    log_info_fmt("event=client.playback_format session_channels={} session_sample_rate_hz={} session_encoding={} endpoint_channels={} endpoint_sample_rate_hz={} endpoint_encoding={} mode={} strict_endpoint_match={}",
         format.channels, format.sample_rate, static_cast<int>(format.encoding),
         playback_endpoint_format_.channels, playback_endpoint_format_.sample_rate,
         static_cast<int>(playback_endpoint_format_.encoding),
@@ -670,7 +662,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 定长解码（Opus）。失败的 payload 由 receive 侧直接丢弃，不进播放窗口。
     decoder_ = audio::make_media_decoder(connect_result_.codec, format, frame_count);
     if (!decoder_) {
-        log_error_fmt("ClientRuntime::setup_playback: failed to create decoder (codec={} frame_count={} frame_bytes={})",
+        log_error_fmt("event=client.playback_setup_failed reason=decoder_create codec={} frame_count={} frame_bytes={}",
             audio::media_codec_kind_name(connect_result_.codec), frame_count, frame_bytes);
         return false;
     }
@@ -688,9 +680,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
         || resolved_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS) {
-        log_error_fmt(
-            "ClientRuntime: playback window {} slots (capacity_ms={:g} packet_ms={:.3f}) is "
-            "outside {}..{} slots",
+        log_error_fmt("event=client.playback_setup_failed reason=window_out_of_range capacity_slots={} capacity_ms={:g} packet_ms={:.3f} min_slots={} max_slots={}",
             resolved_capacity_slots, config_.playout_capacity_ms,
             1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate),
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
@@ -708,11 +698,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
     if (config_.playout_rate_control && !rate_control_enabled_) {
-        log_warn_fmt("ClientRuntime: rate control requires f32/s16 PCM (encoding={}), disabled",
+        log_warn_fmt("event=client.rate_control_disabled reason=unsupported_encoding encoding={}",
             static_cast<int>(format.encoding));
     }
     packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
-    log_debug_fmt("ClientRuntime: rate control {} (requested={}, encoding={}, packet_ms={:.3f})",
+    log_debug_fmt("event=client.rate_control state={} requested={} encoding={} packet_ms={:.3f}",
         rate_control_enabled_ ? "enabled" : "disabled", config_.playout_rate_control,
         static_cast<int>(format.encoding), packet_ms_);
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
@@ -743,14 +733,14 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 测试注入：按比例换算出万分比；0 时完全零开销（不走到哈希）。
     drop_ppm_ = static_cast<std::uint32_t>(config_.drop_audio_percent * 100.0);
     if (drop_ppm_ != 0) {
-        log_info_fmt("client: injecting audio drops {:.2f}% (test only, estimator unaffected)",
+        log_info_fmt("event=client.audio_drops_injected drop_pct={:.2f}",
             config_.drop_audio_percent);
     }
 
     // PacketStore + PlayoutController 是**唯一**的播放路径（旧 JitterBuffer 已删除）。
     // 门槛：非 PCM 会话必须有可用解码器，否则 store 会把压缩字节当 PCM 播。
     if (connect_result_.codec != audio::MediaCodecKind::Pcm && decoder_ == nullptr) {
-        log_error_fmt("ClientRuntime: playback requires a working decoder for this codec");
+        log_error_fmt("event=client.playback_setup_failed reason=decoder_required");
         return false;
     }
     audio::PlayoutPolicyConfig policy;
@@ -774,7 +764,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             frame_count_, format.frame_bytes(), format.silence_byte(), policy,
             format.encoding);
         if (!store_player) {
-            log_error_fmt("ClientRuntime: playout store create failed: {}",
+            log_error_fmt("event=client.playback_setup_failed reason=playout_store_create error={}",
                 audio::audio_error_name(store_player.error()));
             return false;
         }
@@ -800,10 +790,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             std::max(config_.playback.frames_per_buffer,
                 audio::StreamResampler::kMaxFramesPerProcess));
         if (!store_stage_.configure(*playout_store_, stage_config)) {
-            log_error_fmt("ClientRuntime: store playback stage configure failed");
+            log_error_fmt("event=client.playback_setup_failed reason=store_stage_configure");
             return false;
         }
-        log_info_fmt("ClientRuntime: playback served by PacketStore (prefill={} slots, capacity={})",
+        log_info_fmt("event=client.playout_store prefill_slots={} capacity_slots={}",
             initial_target_slots, playout_capacity_slots_);
     }
     // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
@@ -855,9 +845,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 if (first || arrival_ns - ts_jump_log.last_log_ns >= kRejectLogIntervalNs) {
                     // t_ns = transport strand 的 arrival_ns，与 TGT_*/EST_* 行同一单调钟，
                     // 可直接把"源时间线跳变"与 target 决策/estimator 事件按时间 join。
-                    log_warn_fmt(
-                        "ClientRuntime timeline jump: t_ns={} seq {}->{} timestamp +{} "
-                        "(expected {}) = +{:.1f}ms (cum {})",
+                    log_warn_fmt("event=client.timeline_jump t_ns={} prev_seq={} seq={} delta_frames={} expected_frames={} delta_ms={:.1f} cumulative_jumps={}",
                         arrival_ns, prev_seq, sequence, jump_delta, frame_count,
                         static_cast<double>(jump_delta) * 1000.0
                             / static_cast<double>(sample_rate),
@@ -897,8 +885,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             if (estimates.stall_events != last_stalls) {
                 // t_ns 与 timeline jump / TGT_* / EST_* 同域（arrival_ns），
                 // 便于把"网络断流"与当次 target 评估/变更按时间对齐。
-                log_debug_fmt(
-                    "ClientRuntime network stall: t_ns={} gap={:.1f}ms ({}ms/pkt) stalls={} jit_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f} - not into J, handled by the stall-peak target term/concealment/reanchor",
+                log_debug_fmt("event=client.network_stall t_ns={} gap_ms={:.1f} packet_ms={} stalls={} jitter_ms={:.2f} transit_ms={:.1f} stall_peak_ms={:.1f}",
                     arrival_ns, estimates.last_stall_gap_ms, packet_ms,
                     estimates.stall_events, estimates.jitter_ms, estimates.transit_ms,
                     estimates.stall_peak_ms);
@@ -1011,7 +998,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
     // 拉长静音窗口并消耗重试预算。
     if (playback_ != nullptr
         && playback_->state() == audio::PlaybackState::Switching) {
-        log_debug_fmt("client runtime: playback event {} during Switching, recovery dispatch skipped (transaction owns routing)",
+        log_debug_fmt("event=client.playback_event kind={} reason=switching recovery=skipped",
             audio::audio_error_name(error));
         return;
     }
@@ -1026,7 +1013,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
     // no-op，不会触碰已销毁对象。
     if (event.is_device_loss()) {
         playback_device_error_pending_.store(true, std::memory_order_release);
-        log_warn_fmt("client runtime: device error {}, recovery dispatching",
+        log_warn_fmt("event=client.device_error error={} recovery=dispatching",
             audio::audio_error_name(error));
         // gate->invoke 与 wake_control 均 noexcept；try/catch 是纵深防御
         // （本回调签名是 noexcept，任何逃逸都会 terminate）。派发失败时保留
@@ -1036,10 +1023,10 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
                 owner.wake_control();
             });
         } catch (const std::exception& e) {
-            log_warn_fmt("client runtime: playback recovery wake failed, falling back to supervision tick: {}",
+            log_warn_fmt("event=client.recovery_wake_failed err=\"{}\"",
                 format_exception_message(e));
         } catch (...) {
-            log_warn("client runtime: playback recovery wake failed, falling back to supervision tick");
+            log_warn("event=client.recovery_wake_failed");
         }
         return;
     }
@@ -1050,7 +1037,7 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
         if (state == RuntimeState::Starting || state == RuntimeState::Running) {
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
-                log_warn_fmt("client runtime degraded: {}", audio::audio_error_name(error));
+                log_warn_fmt("event=client.degraded reason=playback_error error={}", audio::audio_error_name(error));
                 return;
             }
             continue;
@@ -1076,7 +1063,7 @@ void ClientRuntime::service_playback_recovery() noexcept
         bool still_set = true;
         if (playback_device_error_pending_.compare_exchange_strong(still_set, false,
                 std::memory_order_acq_rel, std::memory_order_acquire)) {
-            log_debug("client runtime: stale device error flag absorbed (error already cleared)");
+            log_debug("event=client.device_error_stale error=cleared");
             flagged = false;
         }
     }
@@ -1118,12 +1105,11 @@ void ClientRuntime::service_playback_recovery() noexcept
     // （is_running() == false），因此不会误吞真阳性。
     if (had_flag && playback_->state() == audio::PlaybackState::Running
         && playback_->is_running()) {
-        log_info_fmt("client runtime: device error flag ignored - current stream is healthy "
-                     "(stale error from a replaced stream, trigger=device_error)");
+        log_info_fmt("event=client.device_error_ignored reason=stale_replaced_stream trigger=device_error");
         clear_audio_error();
         return;
     }
-    log_info_fmt("client runtime: starting playback recovery (trigger={})",
+    log_info_fmt("event=client.recovery_start trigger={}",
         had_flag ? "device_error" : "silent_stream_death");
     // 链耗尽 → PlaybackState=Fatal；supervision 下一 tick 按 Fatal 终止。
     // 链耗尽但可回滚重试 → RetryPending（state 保持 Switching）：重试由
@@ -1154,8 +1140,7 @@ void ClientRuntime::service_playback_resync() noexcept
         // playback 从未 stop，push 恢复流动，会话照常播放。resync_pending 保留，
         // 下一 tick 重新 begin 重试。strand 真死（ioc 停摆）时 heartbeat/控制面
         // 探活会先把会话判死（Degraded），不会无限重试下去。
-        log_warn_fmt("client runtime: resync quiescence timed out ({}ms, recv strand stalled); "
-                     "gate restored to Running, resync retried next tick",
+        log_warn_fmt("event=client.resync_timeout timeout_ms={} reason=recv_strand_stalled gate=running retry=next_tick",
             ResyncQuiescence::kQuiesceTimeout.count());
         return;
     }
@@ -1168,7 +1153,7 @@ void ClientRuntime::service_playback_resync() noexcept
             resync_quiescence_.finish(); // gate 还原 Running，不留半活
             return;
         }
-        log_info("ClientRuntime: playback resync (generation/SSRC change) → reset + Prebuffer");
+        log_info("event=client.resync reason=generation_ssrc_change action=reset_prebuffer");
         // pull 静止：stop 同步 join 音频回调线程（AudioPlayback::stop 契约：返回后
         // 旧回调不再访问播放窗口）。push 静止：gate 已 Quiesced（recv strand drain
         // 确认在途 handler 排空），三个 tap 见非 Running 即跳过 → store/estimator
@@ -1221,7 +1206,7 @@ void ClientRuntime::service_playback_resync() noexcept
     if (!posted) {
         // 派发失败（transport 已 stop / 调度异常）：还原 gate，pending 保留下 tick 重试。
         resync_quiescence_.finish();
-        log_warn("client runtime: resync drain dispatch failed; gate restored to Running, retried next tick");
+        log_warn("event=client.resync_dispatch_failed gate=running retry=next_tick");
     }
 }
 
@@ -1266,7 +1251,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
             : info.frames_per_burst;
         if (burst > 0) {
             callback_frames = burst;
-            source = "engine period";
+            source = "engine_period";
         }
     }
     if (callback_frames == 0 || frame_count_ == 0) {
@@ -1301,9 +1286,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
     applied_geometric_floor_slots_.store(floor, std::memory_order_relaxed);
     // target 的地板只影响"设定值的下限"；播放头与已缓冲数据不动。
     playout_store_->set_target_floor_ms(static_cast<double>(floor) * packet_ms_);
-    log_info_fmt(
-        "ClientRuntime geometric floor recalibrated from {}: "
-        "callback_frames={} frame_count={} floor={} (was {})",
+    log_info_fmt("event=client.geometric_floor source={} callback_frames={} frame_count={} floor_slots={} previous_floor_slots={}",
         source, callback_frames, frame_count_, floor, previous);
 }
 
@@ -1413,12 +1396,12 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
             const auto target_format = device_mgr_->default_format(
                 audio::AudioDeviceDirection::OUTPUT, target);
             if (!target_format) {
-                log_error_fmt("ClientRuntime: rejecting playback route change; endpoint format query failed: {}",
+                log_error_fmt("event=client.route_rejected reason=endpoint_format_query error={}",
                     audio::audio_error_name(target_format.error()));
                 return std::unexpected(target_format.error());
             }
             if (*target_format != playback_endpoint_format_) {
-                log_error_fmt("ClientRuntime: rejecting playback route change before stopping current stream (target={}ch/{}Hz/enc={}, configured={}ch/{}Hz/enc={})",
+                log_error_fmt("event=client.route_rejected reason=format_mismatch target_channels={} target_sample_rate_hz={} target_encoding={} configured_channels={} configured_sample_rate_hz={} configured_encoding={}",
                     target_format->channels, target_format->sample_rate,
                     static_cast<int>(target_format->encoding), playback_endpoint_format_.channels,
                     playback_endpoint_format_.sample_rate,
@@ -1426,18 +1409,18 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
                 return std::unexpected(audio::AudioError::FormatUnsupported);
             }
         } catch (...) {
-            log_error("ClientRuntime: endpoint format query threw during playback route change");
+            log_error("event=client.route_rejected reason=endpoint_format_query_threw");
             return std::unexpected(audio::AudioError::BackendFailed);
         }
     }
-    log_info_fmt("client runtime: set_playback_device target={} route_mode={} active_device={} lead={} target={}",
+    log_info_fmt("event=client.set_playback_device device_target=\"{}\" route_mode={} active_device=\"{}\" lead_slots={} target_slots={}",
         target ? target->value() : std::string("follow_system"),
         audio::route_intent_owner_label(playback_->intent_owner()),
         playback_->active_device() ? playback_->active_device()->value() : std::string("unknown"),
         playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
         playout_store_ != nullptr ? playout_store_->target_packets() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));
-    log_info_fmt("client runtime: set_playback_device done: {}",
+    log_info_fmt("event=client.set_playback_device_done status={}",
         result.has_value() ? "ok" : audio::audio_error_name(result.error()));
     if (result.has_value()
         && result->outcome != audio::SwitchOutcome::RetryPending) {
@@ -1469,11 +1452,10 @@ void ClientRuntime::on_network_liveness_failure(std::uint32_t consecutive_misses
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
                 if (associated) {
-                    log_warn_fmt(
-                        "client runtime degraded: UDP path dead (no heartbeat ACK for {} intervals, association was established)",
+                    log_warn_fmt("event=client.degraded reason=udp_path_dead misses={} association=established",
                         consecutive_misses);
                 } else {
-                    log_warn_fmt("client runtime degraded: no heartbeat ACK for {} consecutive intervals",
+                    log_warn_fmt("event=client.degraded reason=heartbeat_ack_missing misses={} association=not_established",
                         consecutive_misses);
                 }
                 return;
@@ -1494,10 +1476,10 @@ void ClientRuntime::on_control_plane_dead(net::ControlClient::KeepaliveStatus st
         if (state == RuntimeState::Starting || state == RuntimeState::Running) {
             if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
                     std::memory_order_acq_rel, std::memory_order_acquire)) {
-                log_warn_fmt("client runtime degraded: control plane dead ({})",
+                log_warn_fmt("event=client.degraded reason=control_plane_dead cause={}",
                     status == net::ControlClient::KeepaliveStatus::SessionGone
-                        ? "session gone"
-                        : "transport dead");
+                        ? "session_gone"
+                        : "transport_dead");
                 return;
             }
             continue;
@@ -1603,7 +1585,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
         // 重锚 = 可闻的时间线断点。RT 线程日志，必须与其它 RT 行同门控。
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        log_warn_fmt("ClientRT reanchor applied: reason={} epoch={} play={} lead={} target={}",
+        log_warn_fmt("event=client.reanchor reason={} epoch={} play_slot={} lead_slots={} target_slots={}",
             audio::playout_reanchor_reason_name(playout_store_->last_reanchor_reason()),
             playout_store_->epoch(), playout_store_->play_sequence(),
             playout_store_->lead_slots(), playout_store_->target_packets());
@@ -1614,7 +1596,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
     playback_pull_frames_.fetch_add(result.frames_filled, std::memory_order_relaxed);
     playback_pull_silence_frames_.fetch_add(result.silence_frames, std::memory_order_relaxed);
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    log_trace_fmt("ClientRT pull: req={}fr filled={} sil={} lead={} target={}",
+    log_trace_fmt("event=client.playback_pull req_frames={} filled_frames={} silence_frames={} lead_slots={} target_slots={}",
         output.size() / frame_bytes_, result.frames_filled, result.silence_frames,
         playout_store_->lead_slots(), playout_store_->target_packets());
 #endif
@@ -1795,9 +1777,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             const auto suppressed = playout_store_->reanchor_suppressed();
             const auto dropped = playout_store_->dropped_reanchor_requests();
             if (suppressed != last_reanchor_suppressed_ || dropped != last_reanchor_dropped_) {
-                log_debug_fmt(
-                    "ClientRuntime: reanchor requests suppressed={} (+{}) dropped={} (+{}) "
-                    "(cooldown/gate vs pending request)",
+                log_debug_fmt("event=client.reanchor_requests suppressed={} suppressed_added={} dropped={} dropped_added={}",
                     suppressed, suppressed - last_reanchor_suppressed_, dropped,
                     dropped - last_reanchor_dropped_);
                 last_reanchor_suppressed_ = suppressed;
@@ -1854,9 +1834,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             start_skip_logged_ = true;
             // tgt= 是**开播时实际生效**的动态 T（不是策略初始值）；gen= 是它的代次
             // （可能为 0/初始——尚未发生过实际变更）。init_tgt= 仍保留策略初始目标。
-            log_info_fmt(
-                "ClientRuntime: playout starts at slot {} (skipped {} slots = {:.1f}ms) "
-                "init_tgt={} tgt={} gen={}",
+            log_info_fmt("event=client.playout_start play_slot={} skipped_slots={} skipped_ms={:.1f} init_target_slots={} target_slots={} target_generation={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
                 static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
                 playout_store_->policy().config().target_packets(packet_ms),

@@ -42,14 +42,14 @@ int main(int argc, char** argv)
         aqua::init_logger(log_file);
         aqua::set_log_level(log_level);
         if (!log_file.empty()) {
-            aqua::log_info_fmt("client: logging to {}", log_file);
+            aqua::log_info_fmt("event=cli.logging file=\"{}\"", log_file);
         }
         // --playback-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
         // 告知，避免"开了却没有输出"。控制台只会刷屏，务必配 --log-file 落盘。
         if (cfg.playout_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-            aqua::log_warn("--playback-trace is on but trace output is filtered out: add --log-level trace (and --log-file to capture it)");
+            aqua::log_warn("event=cli.trace_filtered flag=\"--playback-trace\" required_level=trace log_file_flag=\"--log-file\"");
         }
-        aqua::log_debug_fmt("CLI config: log_level={} server={} client_name='{}' capacity_ms={:g} min_target_ms={:g} heartbeat_handshake_interval={}ms udp_force_port={} playback_device={} playback_buffer_frames={} jb_adaptive_target={} jb_pcm_concealment={} jb_splice={}",
+        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} min_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive_target={} pcm_concealment={} splice={}",
             aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), cfg.client_name,
             cfg.playout_capacity_ms, cfg.playout_min_target_ms, cfg.heartbeat_handshake_interval.count(),
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
@@ -62,8 +62,7 @@ int main(int argc, char** argv)
         // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
-            aqua::log_debug_fmt(
-                "CLI effective JB options (src: cli=explicit, default=built-in): capacity={}ms({}) min_target={}ms({}) stall_peak_cap={:g}slot({}) stall_decay={:g}ms/s({}) stall_threshold={:g}pkt({}) adaptive={} concealment={} splice={}({})",
+            aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} min_target_ms={} min_target_source={} stall_peak_cap_slots={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_pkts={:g} stall_threshold_source={} adaptive={} concealment={} splice={} splice_source={}",
                 cfg.playout_capacity_ms, prov.capacity ? "cli" : "default",
                 cfg.playout_min_target_ms, prov.min_target ? "cli" : "default",
                 cfg.playout_stall_peak_cap_slots, prov.stall_peak_cap ? "cli" : "default",
@@ -76,13 +75,12 @@ int main(int argc, char** argv)
         asio::io_context ioc;
         aqua::runtime::ClientRuntime client(ioc, cfg);
         if (!client.start()) {
-            aqua::log_fatal("client failed to start; see preceding error for details");
+            aqua::log_fatal("event=cli.start_failed");
             return 1;
         }
 
         const auto cr = client.connect_result();
-        aqua::log_info_fmt(
-            "client: session=0x{:08X} server={} codec={} ({}ch/{}Hz/enc={}, F={}, packet_us={})",
+        aqua::log_info_fmt("event=cli.session_ready session=0x{:08X} server={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_us={}",
             cr.session_id, aqua::net::format_host_port(cr.udp_address, cr.udp_port),
             aqua::audio::media_codec_kind_name(cr.codec), cr.audio_format.channels,
             cr.audio_format.sample_rate, static_cast<int>(cr.audio_format.encoding),
@@ -126,7 +124,7 @@ int main(int argc, char** argv)
                 }
             }
         });
-        aqua::log_debug("client: diagnostics snapshot interval=1000ms (dedicated thread)");
+        aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");
 
         // 运行时终态失败（网络降级 / 播放致命）不是"用户停止"，退出码必须区分：
         // 脚本里 `aqua_client && ...` 不能把一次断流当成成功。
@@ -146,8 +144,7 @@ int main(int argc, char** argv)
             // 返回 false = 观察到终态（已 stop，线程应退出）。
             const auto poll_once = [&]() -> bool {
                 if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                    aqua::log_trace_fmt(
-                        "client: control poll tick state={} heartbeat_failed={} playback_state={}",
+                    aqua::log_trace_fmt("event=cli.control_poll_tick state={} heartbeat_failed={} playback_state={}",
                         aqua::runtime::runtime_state_name(client.state()),
                         client.udp_heartbeat_failed(),
                         aqua::audio::playback_state_name(client.playback_state()));
@@ -159,20 +156,18 @@ int main(int argc, char** argv)
                         .count();
                     poll_us >= 5000) {
                     // 设备枚举本身的耗时（已不在网络线程上，仅作观测）。
-                    aqua::log_debug_fmt("client: control poll took {}us", poll_us);
+                    aqua::log_debug_fmt("event=cli.control_poll_slow elapsed_us={}", poll_us);
                 }
                 if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
-                    aqua::log_debug_fmt(
-                        "client: control poll observed terminal condition: state={} heartbeat_failed={} "
-                        "playback_state={}",
+                    aqua::log_debug_fmt("event=cli.control_poll_terminal state={} heartbeat_failed={} playback_state={}",
                         aqua::runtime::runtime_state_name(client.state()),
                         client.udp_heartbeat_failed(),
                         aqua::audio::playback_state_name(client.playback_state()));
                     exit_failure = true;
                     if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
-                        aqua::log_info("client: network degraded, exiting");
+                        aqua::log_info("event=cli.network_degraded");
                     } else {
-                        aqua::log_info("client: playback fatal, exiting");
+                        aqua::log_info("event=cli.playback_fatal");
                     }
                     client.stop();
                     ioc.stop();
@@ -234,14 +229,13 @@ int main(int argc, char** argv)
             signals.async_wait(on_signal);
             const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (n == 1) {
-                aqua::log_info_fmt("client: shutdown requested by signal {}", signal_number);
-                aqua::log_info("client: press Ctrl+C again to force quit without cleanup");
+                aqua::log_info_fmt("event=cli.shutdown signal={}", signal_number);
+                aqua::log_info("event=cli.shutdown_force_hint");
                 client.stop();
                 ioc.stop();
                 return;
             }
-            aqua::log_error_fmt(
-                "client: forced shutdown requested by signal {} (second signal, skipping cleanup)",
+            aqua::log_error_fmt("event=cli.shutdown_forced signal={} cleanup=skipped",
                 signal_number);
             aqua::shutdown_logger();
             ::_Exit(128 + signal_number);
@@ -265,13 +259,13 @@ int main(int argc, char** argv)
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
 
-        aqua::log_info("client: stopped");
+        aqua::log_info("event=cli.stopped");
         return exit_failure ? 1 : 0;
     } catch (const std::exception& e) {
-        aqua::log_fatal_fmt("ClientRuntime fatal error: {}", aqua::format_exception_message(e));
+        aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::format_exception_message(e));
         return 1;
     } catch (...) {
-        aqua::log_fatal("ClientRuntime fatal error: unknown exception");
+        aqua::log_fatal("event=cli.fatal");
         return 1;
     }
 }

@@ -12,6 +12,10 @@ Prints:
   - server encode/broadcast totals and session count
   - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
 
+Sections are matched against the union "pre-P8 prose | new `event=<domain>.<action>`"
+so a log written by either generation is classified; `k=v` values may be quoted
+(`key="value with space"`), as the free-text log schema requires.
+
 Only reads text logs; no dependencies beyond the standard library.
 """
 import re
@@ -20,7 +24,8 @@ import sys
 from collections import Counter
 
 LINE = re.compile(r"^\[(?P<ts>[^\]]+)\] \[[^\]]+\] \[(?P<lvl>[a-z]+)\] (?P<msg>.*)$")
-KV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s{}]+)")
+# 值可以带双引号（schema 规定含空白的字符串值必须引用）；引号内允许空白与 `{}`。
+KV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(\"(?:\\.|[^\"\\])*\"|[^\s{}]+)")
 NUM = re.compile(r"^-?\d+(?:\.\d+)?")
 # 旧格式（P8 快照键规范化之前）：`lead=6(12.0ms)` / `tgt=6(12.0ms)`。
 OLD_LEAD = re.compile(r"^(-?\d+)\((-?\d+(?:\.\d+)?)ms\)$")
@@ -48,6 +53,30 @@ NET_RX_LABELS = {NET_RX_KEYS[0]: "rx_pkts", NET_RX_KEYS[1]: "rx_pkt"}
 NET_HB_MISS_KEYS = ("heartbeat_ack_misses", "miss")
 NET_HB_MISS_LABELS = {NET_HB_MISS_KEYS[0]: "heartbeat_ack_misses", NET_HB_MISS_KEYS[1]: "hb_miss"}
 
+# 三段的旧散文串（P8 之前的日志；p8 schema 的 27 条"散文→event"映射的旧侧）。
+STARTUP_OLD = (r"(logging to|CLI config:|ServerRuntime started|ClientRuntime started"
+               r"|negotiated stream|playback format stage|playback served by PacketStore"
+               r"|control server: listening|UDP data plane ready)")
+STREAM_OLD = (r"(Session created:|Session removed:|session 0x[0-9A-F]+ created"
+              r"|stream ready id=|stream released id=|rejected connect"
+              r"|UDP session established|association established)")
+FAULT_OLD = (r"(degraded|failed|rejected|exhausted|overflow|mismatch|timeline jump"
+             r"|ignored audio|stall:|reanchor)")
+# 新格式：同一条事实的 `event=<domain>.<action>` 形式（P8 起）。
+STARTUP_EVENT = (r"(event=(?:cli|gui)\.logging\b|event=cli\.config\b"
+                 r"|event=server\.started\b|event=client\.started\b"
+                 r"|event=client\.stream_negotiated\b|event=client\.playback_format\b"
+                 r"|event=client\.playout_store\b|event=control\.listening\b"
+                 r"|event=server\.udp_ready\b)")
+STREAM_EVENT = (r"(event=session\.created\b|event=session\.removed\b"
+                r"|event=control\.session_created\b|event=server\.stream_ready\b"
+                r"|event=control\.connect_rejected\b|event=udp\.session_established\b"
+                r"|event=udp\.association_established\b)")
+FAULT_EVENT = (r"(event=\S+\.degraded\b|event=\S+_failed\b|event=\S+_rejected\b"
+               r"|event=\S+_exhausted\b|event=\S+_overflow(?:ed)?\b|event=\S+mismatch\b"
+               r"|event=client\.timeline_jump\b|event=udp\.audio_ignored\b"
+               r"|event=\S+\.(?:network_stall|stall)\b|event=\S+\.reanchor(?:ed)?\b)")
+
 
 def parse_block(text, name):
     m = re.search(re.escape(name) + r"\{([^}]*)\}", text)
@@ -57,6 +86,7 @@ def parse_block(text, name):
 def num(v):
     if v is None:
         return None
+    v = v.strip('"')
     m = NUM.match(v)
     return float(m.group(0)) if m else None
 
@@ -107,10 +137,12 @@ def summarize(path):
     levels = Counter(lvl for _, lvl, _ in ev)
     print("levels:", " ".join(f"{k}={v}" for k, v in sorted(levels.items())))
 
+    # 分类正则 = 旧散文 ∪ 新 `event=` 模式：同一份脚本同时读 P8 前后两代日志，
+    # 旧串一条都不删（S8 收尾再清）。新格式只有 event=，不会命中旧串。
     sections = [
-        ("startup", r"(logging to|CLI config:|ServerRuntime started|ClientRuntime started|negotiated stream|playback format stage|playback served by PacketStore|control server: listening|UDP data plane ready)"),
-        ("stream", r"(Session created:|Session removed:|session 0x[0-9A-F]+ created|stream ready id=|stream released id=|rejected connect|UDP session established|association established)"),
-        ("fault", r"(degraded|failed|rejected|exhausted|overflow|mismatch|timeline jump|ignored audio|stall:|reanchor)"),
+        ("startup", STARTUP_OLD + "|" + STARTUP_EVENT),
+        ("stream", STREAM_OLD + "|" + STREAM_EVENT),
+        ("fault", FAULT_OLD + "|" + FAULT_EVENT),
     ]
     for title, pattern in sections:
         rx = re.compile(pattern, re.IGNORECASE)

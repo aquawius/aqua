@@ -300,11 +300,12 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
 
 开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
 `max(min_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
-目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，诊断里 `tgt` 是当前
-动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。开播后的第一条
-`ClientRuntime: playout starts ... init_tgt=<策略初始目标> tgt=<实际动态 T> gen=<T 代次>`
-Info 行（无论开播时是否发生过跳槽都会出一次）同时给出两者与代次，`gen=0` 表示本次
-会话尚未发生过实际 T 变更。
+目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，快照里
+`target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
+开播后的第一条 Info 行
+`event=client.playout_start play_slot=… skipped_slots=… skipped_ms=… init_target_slots=<策略初始目标> target_slots=<实际动态 T> target_generation=<T 代次>`
+（无论开播时是否发生过跳槽都会出一次）同时给出两者与代次，`target_generation=0` 表示本次会话
+尚未发生过实际 T 变更。
 
 ## 6. 播放 RT：pull 的硬动作
 
@@ -552,7 +553,8 @@ SSRC 的触发器（重发起 = 新会话 = 新 runtime），该路径基本只�
   [devices_and_switching.md](devices_and_switching.md)）。
 - 打开播放流时使用**会话格式**，不做客户端 SRC。WASAPI 共享模式允许请求格式与端点混音格式
   不同（`IsFormatSupported` 返回 S_FALSE 时由引擎重采样），日志会明确写出
-  “device mix N Hz vs session M Hz; engine resampling (conversion latency not accounted)”。
+  `event=client.device_mix device_sample_rate_hz=… session_sample_rate_hz=…`（引擎在重采样，
+  那段转换延迟不在账本里）。
   AAudio 则要求实际 format/channels/sample_rate 与请求完全一致，否则 `FormatUnsupported`；
   AAudio 不查询端点格式，也不设置 buffer size（`frames_per_buffer` 只是容量上限）。
 - `PlaybackFormatStage` 只处理 identity 与 mono→stereo；其它几何映射在 configure 期失败。

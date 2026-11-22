@@ -94,7 +94,7 @@ public:
                     skipped_gaps_.fetch_add(1, std::memory_order_relaxed);
                     skipped_frames_.fetch_add(skip_frames, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
-                    log_debug_fmt("CaptureTimeline gap skipped: gap={:.2f}ms frames={}",
+                    log_debug_fmt("event=capture.discontinuity reason=timeline_gap gap_ms={:.2f} skipped_frames={}",
                         static_cast<double>(gap_ns) / 1e6, skip_frames);
 #endif
                 }
@@ -201,7 +201,7 @@ private:
         skip_ticks_.fetch_add(1, std::memory_order_relaxed);
         skipped_frames_.fetch_add(frames, std::memory_order_relaxed);
 #if AQUA_SERVER_RT_DEBUG_LOG
-        log_debug_fmt("CaptureTimeline quiescent skip: gap={:.2f}ms frames={}",
+        log_debug_fmt("event=capture.quiescent reason=timeline_gap gap_ms={:.2f} skipped_frames={}",
             static_cast<double>(gap_ns) / 1e6, frames);
 #endif
     }

@@ -54,7 +54,7 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 | 退出码 | 含义 |
 |---:|---|
 | 0 | 用户停止（Ctrl+C 一次）、正常运行结束，或 `--help` / `--version` / `--list-devices` |
-| 1 | 参数/启动失败，或客户端运行期终态失败（Degraded / playback fatal） |
+| 1 | 参数/启动失败，或客户端运行期终态失败（Degraded / playback fatal；日志为 `event=cli.network_degraded` / `event=cli.playback_fatal`） |
 | 128 + signal | 第二次 Ctrl+C 强制退出，跳过清理但会排空一次日志 |
 
 **服务端退出码有口径差异**：服务端运行期终态（`Degraded` 或采集切换 `Fatal`）走正常
@@ -304,7 +304,13 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
    快照组 CLI 不渲染；这两行是控制面日志，**不需要**打开 RT 日志宏）；
 3. `po.lead/tgt/floor/tmax/bl_ewma/ratio`：T 是否贴地板、是否被顶到上限、速率是否饱和；
 4. `po.late/oow/miss/conceal_*`：越窗与缺失的归属；
-5. `pb/stream`：callback 周期、`stream.xrun`、`pb.catchup`、`pb.cb_over`、端点缓冲。
+5. `pb/stream`：callback 周期、`stream.xrun`、`pb.catchup`、`pb.cb_over`、端点缓冲；
+6. 运行期事件按 `event=client.*` 读：`event=client.degraded`（`reason=udp_path_dead` /
+   `heartbeat_ack_missing` / `control_plane_dead`）、`event=client.device_error` →
+   `event=client.recovery_start`、`event=client.resync`、`event=client.route_rejected`、
+   `event=client.playout_start`；启动/退出路径是 `event=cli.config` /
+   `event=cli.session_ready` / `event=cli.shutdown*` / `event=cli.stopped`
+   （schema 见 [diagnostics.md](diagnostics.md) §8.3）。
 
 ### 4.4 延迟预算与唯一主旋钮
 
@@ -417,7 +423,8 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 ### 7.1 级别与落盘
 
 - 默认 Info；1Hz 诊断行就是 Info，不需要 `debug`。
-- `--log-level debug`：启动配置、`CLI effective JB options`、判定明细、设备切换细节。
+- `--log-level debug`：启动配置（client 侧 `event=cli.config` / `event=cli.playback_options`）、
+  判定明细、设备切换细节。
 - `--log-level trace`：逐包 `event=playout.pot`/`event=playout.pof`（需 `--playback-trace`）、底层收发。
 - `--log-file <path>`：同一日志流 tee 到文件；启动截断、逐条 flush。排障优先用它，
   控制台只作为实时观察。
