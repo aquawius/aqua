@@ -38,7 +38,7 @@ public:
     void add_source(std::string name, SourceFn fn);
 
     // 组装并输出一行，例如：
-    //   Client diag: state{running} net{...} jb{...} playback{...}
+    //   Client diag: state{...} net{...} po{...} pb{...} stream{...} led{...}
     // Debug 关闭时立即返回，不调用任何 source。
     void log_debug() const;
     // 同样的内容，info 级输出：每秒一条的长跑观测面。

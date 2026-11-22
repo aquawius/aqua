@@ -7,7 +7,8 @@ Usage:
 Prints:
   - startup / lifecycle / stream events (negotiation, session, stream ready/released)
   - warnings and errors
-  - 1 Hz diagnostics: playout lead/target/ratio/counters, rx rate, heartbeat misses
+  - 1 Hz diagnostics: playout lead_ms/target_ms/rate_ratio/counters, rx rate,
+    heartbeat misses (new snapshot keys; pre-P8 keys are still parsed as fallback)
   - server encode/broadcast totals and session count
   - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
 
@@ -21,8 +22,28 @@ from collections import Counter
 LINE = re.compile(r"^\[(?P<ts>[^\]]+)\] \[[^\]]+\] \[(?P<lvl>[a-z]+)\] (?P<msg>.*)$")
 KV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s{}]+)")
 NUM = re.compile(r"^-?\d+(?:\.\d+)?")
-LEAD = re.compile(r"^(-?\d+)\((-?\d+(?:\.\d+)?)ms\)$")
+# 旧格式（P8 快照键规范化之前）：`lead=6(12.0ms)` / `tgt=6(12.0ms)`。
+OLD_LEAD = re.compile(r"^(-?\d+)\((-?\d+(?:\.\d+)?)ms\)$")
 JBT_ARR = re.compile(r"JBT seq=\d+ ts=\d+ arr_ns=(\d+)")
+
+# 1 Hz 快照块的键在 P8 里改名。分片期间旧日志仍要能分析：优先读新键，
+# 取不到再回退旧键（P10 删 fallback）。标签跟着实际读到的键走，这样旧日志
+# 的输出与改名前逐字节一致，新日志则打印新短名。
+PO_MS_KEYS = (("lead_ms", "lead"), ("target_ms", "tgt"))
+PO_RATIO_KEYS = ("rate_ratio", "ratio")
+PO_COUNTER_KEYS = (
+    ("missing_slots", "miss"),
+    ("late_slots", "late"),
+    ("out_of_window_slots", "oow"),
+    ("plc_slots", "plc"),
+    ("fill_slots", "fill"),
+    ("plc_fail_slots", "plc_fail"),
+    ("decode_fail_slots", "dec_fail"),
+)
+NET_RX_KEYS = ("rx_pkts", "rx")
+NET_RX_LABELS = {NET_RX_KEYS[0]: "rx_pkts", NET_RX_KEYS[1]: "rx_pkt"}
+NET_HB_MISS_KEYS = ("heartbeat_ack_misses", "miss")
+NET_HB_MISS_LABELS = {NET_HB_MISS_KEYS[0]: "heartbeat_ack_misses", NET_HB_MISS_KEYS[1]: "hb_miss"}
 
 
 def parse_block(text, name):
@@ -40,8 +61,30 @@ def num(v):
 def lead_pair(v):
     if v is None:
         return None
-    m = LEAD.match(v)
+    m = OLD_LEAD.match(v)
     return (int(m.group(1)), float(m.group(2))) if m else None
+
+
+def pick(block, new_key, old_key):
+    """新键优先、旧键回退；返回 (值, 实际命中的键名)。"""
+    v = block.get(new_key)
+    if v is not None:
+        return v, new_key
+    v = block.get(old_key)
+    if v is not None:
+        return v, old_key
+    return None, new_key
+
+
+def snapshot_ms(block, new_key, old_key):
+    """lead/target 的毫秒值：新格式是裸毫秒，旧格式是 `N(X.Xms)`。"""
+    v, label = pick(block, new_key, old_key)
+    if v is None:
+        return None
+    if label == new_key:
+        return num(v)
+    pair = lead_pair(v)
+    return pair[1] if pair else None
 
 
 def load(path):
@@ -69,7 +112,10 @@ def summarize(path):
     for title, pattern in sections:
         rx = re.compile(pattern, re.IGNORECASE)
         print(f"\n[{title}]")
-        rows = [(ts, lvl, msg) for ts, lvl, msg in ev if rx.search(msg)]
+        # 快照行由 [playout]/[server] 段单独汇总；它们的键名可能含
+        # mismatch/overflow 等词，不能被散文分类误抓。
+        rows = [(ts, lvl, msg) for ts, lvl, msg in ev
+                if not msg.startswith(("Client diag:", "Server diag:")) and rx.search(msg)]
         for ts, lvl, msg in rows[:60]:
             print(f"  {ts} {lvl:<7} {msg[:220]}")
         if not rows:
@@ -83,6 +129,8 @@ def summarize(path):
     max_sessions = 0
     dsp_enc = dsp_bc = None
     jbt_arrivals = []
+    net_rx_label = "rx_pkt"
+    hb_miss_label = "hb_miss"
     for ts, lvl, msg in ev:
         m = JBT_ARR.search(msg)
         if m:
@@ -91,37 +139,44 @@ def summarize(path):
             po = parse_block(msg, "po")
             if po:
                 po_n += 1
-                lp = lead_pair(po.get("lead"))
-                if lp:
-                    leads.append(lp[1])
-                t = lead_pair(po.get("tgt"))
-                if t:
-                    tgts.append(t[1])
-                r = num(po.get("ratio"))
+                lead_ms = snapshot_ms(po, *PO_MS_KEYS[0])
+                if lead_ms is not None:
+                    leads.append(lead_ms)
+                target_ms = snapshot_ms(po, *PO_MS_KEYS[1])
+                if target_ms is not None:
+                    tgts.append(target_ms)
+                ratio, _ = pick(po, *PO_RATIO_KEYS)
+                r = num(ratio)
                 if r is not None:
                     ratios.append(r)
-                for k in ("miss", "late", "oow", "plc", "fill", "plc_fail", "dec_fail"):
-                    v = po.get(k)
+                for new_key, old_key in PO_COUNTER_KEYS:
+                    v, label = pick(po, new_key, old_key)
                     if v:
-                        totals[k] = max(totals[k], num(v.split("/")[0]) or 0)
+                        totals[label] = max(totals[label], num(v.split("/")[0]) or 0)
             net = parse_block(msg, "net")
             if net:
-                rx = net.get("rx")
+                rx, rx_key = pick(net, *NET_RX_KEYS)
                 if rx:
                     net_rx.append(num(rx.split("/")[-1]) or 0)
-                m2 = net.get("miss")
-                if m2 is not None:
-                    hb_miss.append(num(m2) or 0)
+                    net_rx_label = NET_RX_LABELS[rx_key]
+                miss, miss_key = pick(net, *NET_HB_MISS_KEYS)
+                if miss is not None:
+                    hb_miss.append(num(miss) or 0)
+                    hb_miss_label = NET_HB_MISS_LABELS[miss_key]
         elif msg.startswith("Server diag:"):
             st = parse_block(msg, "state")
-            if st and st.get("sess"):
-                max_sessions = max(max_sessions, int(num(st["sess"]) or 0))
+            if st:
+                sessions, _ = pick(st, "sessions", "sess")
+                if sessions:
+                    max_sessions = max(max_sessions, int(num(sessions) or 0))
             dsp = parse_block(msg, "dsp")
             if dsp:
-                if dsp.get("enc"):
-                    dsp_enc = num(dsp["enc"].split("/")[0])
-                if dsp.get("bc"):
-                    dsp_bc = num(dsp["bc"].split("/")[0])
+                enc, _ = pick(dsp, "frames_encoded", "enc")
+                if enc:
+                    dsp_enc = num(enc.split("/")[0])
+                bc, _ = pick(dsp, "frames_broadcast", "bc")
+                if bc:
+                    dsp_bc = num(bc.split("/")[0])
 
     if po_n:
         print("\n[playout]")
@@ -134,9 +189,9 @@ def summarize(path):
             print(f"  rate_ratio: min={min(ratios):.5f} max={max(ratios):.5f}")
         print("  totals(max seen):", " ".join(f"{k}={v:g}" for k, v in sorted(totals.items())))
         if net_rx:
-            print(f"  rx_pkt/s: avg={sum(net_rx)/len(net_rx):.1f} max={max(net_rx):.1f}")
+            print(f"  {net_rx_label}/s: avg={sum(net_rx)/len(net_rx):.1f} max={max(net_rx):.1f}")
         if hb_miss:
-            print(f"  hb_miss(max): {max(hb_miss):g}")
+            print(f"  {hb_miss_label}(max): {max(hb_miss):g}")
 
     if max_sessions or dsp_enc is not None:
         print("\n[server]")

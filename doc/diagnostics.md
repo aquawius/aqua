@@ -29,15 +29,15 @@ Client diag: state{...} net{...} po{...} pb{...} stream{...} led{...}
 
 ### 1.2 字段形态
 
-- **仪表值**：直接显示，如 `cap=55`、`anchored=true`、`state=drop_to_target`。
-- **速率字段**：显示 `累计/窗口增量/每秒速率` 三段，如 `pull=1200/60/59.8`。
+- **仪表值**：直接显示，如 `capacity_slots=55`、`anchored=true`、`playout_state=drop_to_target`。
+- **速率字段**：显示 `累计/窗口增量/每秒速率` 三段，如 `pull_calls=1200/60/59.8`。
   第三段才是速率；第一段是总计。首拍没有基线，显示 `T/0/0.0`；计数器回退时
   增量记 0，不出现负速率。
-- 浮点默认 2 位小数，渲染点可按需指定精度（例如 `ratio=1.00000`）。
-- 布尔打印 `true/false`；枚举打印稳定短名（如 `pstate=running`、`drop_r=high_water`）。
+- 浮点默认 2 位小数，渲染点可按需指定精度（例如 `rate_ratio=1.00000`）。
+- 布尔打印 `true/false`；枚举打印稳定短名（如 `playback_state=running`、`last_drop_reason=high_water`）。
 - **嵌套组**：块内可以有 `name{k=v ...}` 形式的嵌套组（如
-  `po{... apply{gen=2 ...}}`），表示"同一时刻的一组读数"；组内键与外层同名时
-  （如 `tgt`/`lead`）各自独立近似，不要跨组混读。
+  `po{... source_clock{...} ... apply{...} hdrop{...}}`），表示"同一时刻的一组读数"；
+  组内键与外层同名时（如 `target_slots`/`lead_slots`）各自独立近似，不要跨组混读。
 - 数值为零不等于"没工作"：先看字段是累计量、瞬时量，还是"该机制未启用"的哨兵。
 
 ### 1.3 快照不是事务
@@ -127,13 +127,13 @@ C API/JNI 字段里**（见 §7）。
 
 - `e2e_ms = playout_age_ms + 端点延迟`。端点延迟优先取后端自报值，没有时用输出
   缓冲帧数折算。它是"到达 → 出声"，**不含网络段**，也不是采集→出声。
-- `arrival_ahead_slots`（渲染键 `ah`）= `frontier − floor(media_frontier/F) − 1`，
+- `arrival_ahead_slots` = `frontier − floor(media_frontier/F) − 1`，
   槽单位向下取整。稳态约 −1；`>0` 表示到达流领先内容前沿，是锁死最早期指标。
   仅 u64 有效；u16 冻结路径为 0 哨兵。
-- `max_target_slots`（`tmax`）与 `target_headroom_slots`（`hr`）由同一条 u64/u16
+- `max_target_slots` 与 `target_headroom_slots` 由同一条 u64/u16
   守卫派生，不要写死某个会话的值；2ms/Opus 5ms 等不同 ptime 下它们不同。
-- `play_floor_slot`（`pfloor`）是 store 落地的 play floor，不是几何地板；
-  `target_floor_ms`（`floor`）是控制器运行期地板（几何与漂移的合成）。
+- `play_floor_slot` 是 store 落地的 play floor，不是几何地板；
+  `target_floor_ms` 是控制器运行期地板（几何与漂移的合成）。
 - `conceal_source_slots` 与 `conceal_loss_slots` 是两类掩盖的归属计数；`missing_slots`
   是总缺槽。不要把 `conceal_*` 当成"恢复的样本"。
 
@@ -150,7 +150,7 @@ target trace（末尾追加，只观察）：
   与累计量 `obs_rate_saturated` 不是一个东西。
 - `last_drop_target_slots` / `last_drop_target_gen` / `last_drop_lead_slots`：
   最近一次 DropToTarget 的动作现场——当时生效的 T 槽数、T 代次、动作**前**的
-  lead（槽，与 `po.lead` 同口径向上取整）；触发源仍看 `last_drop_reason`。
+  lead（槽，与 `po.lead_slots` 同口径向上取整）；触发源仍看 `last_drop_reason`。
   只在 drop 拍更新，reset 清零（新会话）。
 
 ### 2.4 `source_clock`、`playout_decision`、`playback`、`stream`
@@ -200,25 +200,44 @@ target trace（末尾追加，只观察）：
 （`play_sequence == 0`）不采样。CLI 只渲染斜率、窗口极值与样本数。正斜率 =
 水位在长，负斜率 = 在缩；斜率与残差一起看，才能区分"时钟漂移"与"来回喘"。
 
-### 2.6 Client 渲染键（短名）
+### 2.6 Client 渲染键
 
 ```text
-state:  state route ls seq fmt
-net:    rx rxB rxerr rxunr tx txB txerr drop enqf q ack miss hb_age hb_fail
-        hshk miss_ev af gap_ev gap_fr mal unsnd wsa plm nona jit base tr trlvl
-        tstep reord dup late est_pk est_gap est_miss est_tgap est_tslot
-        mk_rx mk_conf mk_heur mk_only base_set rx_consec rx_ecode udp_fam
-        sentinel learned dropinj est_lpure est_learly est_ldelay
+state:  state route switch_outcome switch_duration_ms switch_seq diag_format
+net:    rx_pkts rx_bytes rx_errors rx_unreachable tx_pkts tx_bytes tx_errors
+        tx_dropped_pkts tx_enqueue_failures tx_queue_depth heartbeat_ack_count
+        heartbeat_ack_misses heartbeat_ack_age_ms heartbeat_failed
+        heartbeat_handshake_sends heartbeat_ack_miss_events audio_frames_accepted
+        audio_gap_events audio_gap_frames malformed_pkts unexpected_sender_pkts
+        wrong_session_acks payload_mismatch_pkts non_audio_pkts
+        estimator_jitter_ms estimator_base_delay_ms estimator_transit_ms
+        estimator_transit_level_ms estimator_transit_steps
+        estimator_reordered_pkts estimator_duplicate_pkts estimator_late_pkts
+        estimator_pkts estimator_gap_events estimator_missing_pkts
+        estimator_timeline_gap_events estimator_timeline_gap_pkts
+        markers_received marker_confirmed_skips marker_heuristic_only_skips
+        marker_only_skips estimator_base_set rx_consecutive_errors
+        rx_last_error_code udp_family address_from_sentinel learned_peer
+        injected_audio_drops estimator_loss_pure_events
+        estimator_loss_early_events estimator_loss_delay_events
 po:     见 §4
-pb:     running pstate err pull pf sil fmt_ovf stale empty_skip catchup
-        catchup_max cb_frames rate_adj cb_cost_ns cb_cost_max_ns cb_over
-stream: backend rate ch perf fpb cap cb pad xrun ep ep_min ep_max ep_def
-        ep_fund resample mix_rate mix_ch buf_size out_buf clk_lat_ns clk_pos
-        clk_hz rmt_rate rmt_ch rmt_enc rmt_kbps rmt_F
-led:    dec* store ep sum tot un
+pb:     running playback_state err device_pull_calls device_pull_frames
+        device_pull_silence_frames format_stage_overflows stale_events
+        empty_event_skips catchup_frames catchup_max_frames callback_frames
+        sample_rate_adjusted callback_cost_ns callback_cost_max_ns callback_overruns
+stream: backend sample_rate_hz channels performance_mode frames_per_burst
+        capacity_frames callback_count padding_frames xrun_count
+        engine_period_frames engine_period_min_frames engine_period_max_frames
+        engine_period_default_frames engine_period_fundamental_frames
+        engine_resampling mix_sample_rate_hz mix_channels buffer_size_frames
+        output_buffering_frames endpoint_latency_ns clock_position_ticks
+        clock_frequency_hz remote_sample_rate_hz remote_channels remote_encoding
+        remote_bitrate_kbps remote_frames
+led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 ```
 
-短名与快照成员的对应关系见 §2.1–§2.5；`po` 的完整键表在 §4。
+渲染键大多与快照成员同名；`po` 的完整键表在 §4。数值字段的单位只在键上
+（`_ms` / `_us` / `_hz` / `_pkts` / `_frames` / `_slots` / `_ns`），值里不再带单位或括号。
 
 ## 3. Server 快照分组
 
@@ -239,9 +258,9 @@ led:    dec* store ep sum tot un
 | WASAPI 时钟探针 | `first_device_position`、`last_device_position`、`first_qpc_ns`、`last_qpc_ns`、`first_position_captured_frames`、`last_position_captured_frames`、`first_position_steady_ns`、`last_position_steady_ns` |
 | 事件归属 | `stale_events_dropped`、`stale_state_events_dropped`、`data_discontinuity_events` |
 
-`resume_gap_fr` 是采集后端报的"恢复欠账"，`last_timeline_gap_ms`（渲染键
-`tgap_ms`）是 CaptureTimeline 按 QPC 补进时间戳的空洞，`timeline_skipped_frames`
-（渲染键 `tskip_fr`）是同一事件跳过的采样帧数；三者不同源，不能相加解释成一次事件。
+`resume_gap_frames` 是采集后端报的"恢复欠账"，`timeline_gap_ms` 是 CaptureTimeline
+按 QPC 补进时间戳的空洞，`timeline_skipped_frames` 是同一事件跳过的采样帧数；
+三者不同源，不能相加解释成一次事件。
 WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内比较；
 `pos_valid=false` 时 0 不代表无数据。
 
@@ -283,113 +302,132 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 `removed_by_clear`、`activity_count`、`activity_oldest_age_ms`、
 `activity_newest_age_ms`、`session_age_ms`。
 `removed` 已包含 `expired` 与 `removed_by_clear`，三者不能相加求总数。
-`age_old` 是"距上次控制面 keepalive"（1Hz 下呈锯齿），`sess_ms` 是"最老会话存活
-时长"，两个量不要混。
+`activity_oldest_ms` 是"距上次控制面 keepalive"（1Hz 下呈锯齿），
+`oldest_session_age_ms` 是"最老会话存活时长"，两个量不要混。
 
-### 3.5 Server 渲染键（短名）
+### 3.5 Server 渲染键
 
 ```text
-state:   state sess udp
-audio:   capture err fmt F src cstate sw route [dev] ls cf cb pkt qst
-capture: ev poll empty ready getbuf cbk scb qe q_ms cf cby epbuf stale stale_st
-         disc_ev pos_invalid resume_gap_fr tgap_ms tskip_fr capgen posepoch posok
-         posdev posqpc_ns posfr possteady_ns
-pktz:    blk by frm unal
-ring:    backlog_ms wr skip
-dsp:     enc bc nocl ef df drop pub wake paced blk_age blk_age_p99 enc_us
-         enc_p99_us enc_max_us catchup cu_burst cu_maxburst cu_reset
-net:     served rx rxB rxerr rxunr tx txB txerr drop enqf q hb_recv hb_rej
-         sess_est sess_ref hb_ack mal nonhb [v4rx v4tx v4hb v6rx v6tx v6hb]
-sess:    act crt con ref rem exp rmbc age_n age_old age_new sess_ms
-led:     blk lag enc sum tot un
+state:   state sessions udp_port
+audio:   capture_running err fmt frame_count src capture_state switch_state route
+         [dev] switch_outcome switch_duration_ms captured_frames_total
+         captured_bytes_total packet_frames quiescent_window_ms
+capture: audio_events packet_queries packet_empty packets_ready get_buffer_ok
+         callbacks silent_callbacks quiescent_events quiescent_ms captured_frames
+         captured_bytes endpoint_buffer_frames stale_events stale_state_events
+         discontinuity_events position_invalid_events resume_gap_frames
+         timeline_gap_ms timeline_skipped_frames stream_generation position_epoch
+         position_valid device_position_frames qpc_ns position_frames steady_ns
+pktz:    input_blocks input_bytes frames_emitted unaligned_blocks
+ring:    backlog_ms written_frames skipped_frames
+dsp:     frames_encoded frames_broadcast frames_without_clients encode_failures
+         dispatch_failures frames_dropped frames_published worker_wakeups paced_sends
+         block_age_ms block_age_p99_ms encode_mean_us encode_p99_us encode_max_us
+         catchup_frames catchup_bursts max_burst_frames phase_resets
+net:     served rx_pkts rx_bytes rx_errors rx_unreachable tx_pkts tx_bytes tx_errors
+         tx_dropped_pkts tx_enqueue_failures tx_queue_depth heartbeat_received
+         heartbeat_rejected sessions_established sessions_refreshed
+         heartbeat_ack_attempts malformed_pkts non_heartbeat_pkts
+         [v4_rx_pkts v4_tx_pkts v4_heartbeat_received v6_rx_pkts v6_tx_pkts
+          v6_heartbeat_received]
+sess:    active created connected refreshed removed expired removed_by_clear
+         activity_count activity_oldest_ms activity_newest_ms oldest_session_age_ms
+led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 ```
 
-`audio.cf` 是累计采集帧（仪表），`capture.cf` 是同一计数的 `T/D/R` 视图；同名但
-显示口径不同，不要按同名把两个数字相加。`net` 的逐族键只在两族都服务时展开。
+`audio.captured_frames_total` 是累计采集帧（仪表），`capture.captured_frames` 是
+同一计数的 `T/D/R` 视图；同源、不同显示口径，不要按名字把两个数字相加。
+`packet_frames` 与 `quiescent_window_ms` 的值是 `last/min/max` 与 `now/max` 三段；
+`net` 的逐族键只在两族都服务时展开。
 
 ## 4. `po{}` 渲染键
 
 `po` 是播放窗口块。外层由 `SnapshotLine` 写成 `po{...}`，内部是空格分隔的
-`k=v`；下列键按 `snapshot_view.cpp` 的渲染顺序列出（顺序可能随版本微调，语义稳定）。
+`k=v`。下列键按 `snapshot_view.cpp` 的**固定键序**列出；`source_clock{}` 在
+中段固定槽位，`apply{}`/`hdrop{}` 固定在块尾，组内键序也固定。
 
 | 键 | 含义 / 来源 |
 |---|---|
-| `on` | 播放窗口已建立 |
-| `anchored` | 播放头已锚定；false 时 `play_age`/`arr2spk` 为 0 是"还没有数据"，不是 0ms 延迟 |
-| `cap` | 容量槽数 |
-| `lead` | `槽数(毫秒)`，当前水位 |
-| `tgt` | `槽数(毫秒)`，当前目标 T |
-| `lead_slope` | lead 趋势斜率（ms/min） |
-| `slope_n` | 趋势样本数 |
-| `span` | 趋势窗口内的 lead 极值（ms） |
-| `play` | 播放序列表头 |
+| `enabled` | 播放窗口已建立 |
+| `anchored` | 播放头已锚定；false 时 `playout_age_ms`/`e2e_ms` 为 0 是"还没有数据"，不是 0ms 延迟 |
+| `capacity_slots` | 容量槽数 |
+| `lead_slots` / `lead_ms` | 当前水位（槽 / 毫秒） |
+| `target_slots` / `target_ms` | 当前目标 T（槽 / 毫秒） |
+| `lead_slope_ms_per_min` | lead 趋势斜率（ms/min，带符号） |
+| `slope_samples` | 趋势样本数 |
+| `lead_span_ms` | 趋势窗口内的 lead 极值（`min..max`，ms） |
+| `play_sequence` | 播放序列表头 |
 | `epoch` | 重锚代次 |
-| `reanc` | 重锚计数（`T/D/R`） |
-| `restart_reanc` | 设备重启/停顿恢复触发的重锚累计 |
-| `conceal_src` | 源断档静音槽 |
-| `conceal_loss` | 网络丢包 PLC/fill 槽 |
-| `render_gap` | 渲染断流恢复次数 |
-| `gap_p99` | 实测到达间隔 P99（ms，负值 = 未建立） |
-| `floor` | 运行期 target 地板（ms） |
-| `ratio` | 速率执行器倍率（1.0 = 不修正） |
-| `lstart` | 开播时的起始深度（ms） |
-| `lskip` | 开播时跳过的槽折毫秒 |
-| `lp50` / `lp99` | lead 分位数（ms） |
-| `lover` | lead 超过双倍 target 的拍数 |
-| `fwd` | 稳态前推次数，正常恒 0 |
-| `tgt_chg` | target 变更动作计数（历史口径：升/降动作即计，含被 T_max 钳住的 rise 与 forced 重复钉住；与 `target_generation` 不保证相等，后者只计**实际**值变化） |
-| `play_age` / `play_age_p99` / `play_age_max` | 到达 → 开播（ms） |
-| `arr2spk` | 到达 → 出声 = `play_age` + 端点缓冲（不含网络段） |
-| `dec_us` / `dec_p99_us` / `dec_max_us` | 解码耗时（µs；PCM 恒 0） |
-| `pull` / `pf` / `sil` | pull 次数 / 帧 / 静音帧（`T/D/R`） |
-| `miss` | 缺失槽（`T/D/R`） |
-| `late` / `oow` | 迟到 / 窗外（`T/D/R`） |
-| `plc` / `fill` | Opus PLC 槽 / PCM 填补槽 |
-| `plc_fail` / `dec_fail` | PLC 失败 / 解码失败槽 |
-| `uratio` | `missing_frames / pull_frames` |
-| `fduty` | `fill_slots × F / pull_frames` |
+| `reanchors` | 重锚计数（`T/D/R`） |
+| `stream_restart_reanchors` | 设备重启/停顿恢复触发的重锚累计 |
+| `conceal_source_slots` | 源断档静音槽 |
+| `conceal_loss_slots` | 网络丢包 PLC/fill 槽 |
+| `render_gap_events` | 渲染断流恢复次数 |
+| `arrival_gap_p99_ms` | 实测到达间隔 P99（ms，负值 = 未建立） |
+| `target_floor_ms` | 运行期 target 地板（ms） |
+| `rate_ratio` | 速率执行器倍率（1.0 = 不修正） |
+| `start_lead_ms` | 开播时的起始深度（ms） |
+| `start_skip_ms` | 开播时跳过的槽折毫秒 |
+| `lead_p50_ms` / `lead_p99_ms` | lead 分位数（ms） |
+| `lead_over_double_target` | lead 超过双倍 target 的拍数 |
+| `forward_jumps` | 稳态前推次数，正常恒 0 |
+| `target_changes` | target 变更动作计数（历史口径：升/降动作即计，含被 T_max 钳住的 rise 与 forced 重复钉住；与 `target_generation` 不保证相等，后者只计**实际**值变化） |
+| `playout_age_ms` / `playout_age_p99_ms` / `playout_age_max_ms` | 到达 → 开播（ms） |
+| `e2e_ms` | 到达 → 出声 = `playout_age_ms` + 端点缓冲（不含网络段） |
+| `decode_mean_us` / `decode_p99_us` / `decode_max_us` | 解码耗时（µs；PCM 恒 0） |
+| `pull_calls` / `pull_frames` / `pull_silence_frames` | pull 次数 / 帧 / 静音帧（`T/D/R`） |
+| `missing_slots` | 缺失槽（`T/D/R`） |
+| `late_slots` / `out_of_window_slots` | 迟到 / 窗外（`T/D/R`） |
+| `plc_slots` / `fill_slots` | Opus PLC 槽 / PCM 填补槽 |
+| `plc_fail_slots` / `decode_fail_slots` | PLC 失败 / 解码失败槽 |
+| `underrun_ratio` | `missing_frames / pull_frames` |
+| `fill_duty` | `fill_slots × F / pull_frames` |
 | `frontier` | 已见最大扩展序号 |
-| `media` | exact media 前沿（media_frame） |
-| `reanc_src` | 后退重锚触发源 `deficit/consecutive/fraction`（u16 对账；u64 趋 0） |
-| `supp` | 压制原因 `cooldown/gate` |
-| `drop` / `drop_fr` | DropToTarget 次数 / 累计跳过帧 |
-| `resync` | Resync 次数 |
-| `drift` | 源时钟漂移前馈估计（ppm） |
-| `drift_ok` | 漂移估计是否 valid |
-| `bl_ewma` | 速率环滤波后水位（ms，PI 实际输入） |
-| `I` | PI 积分项（相对量） |
-| `dfloor` | 漂移地板项（ms） |
-| `scp` | 源时钟观测：`v<valid> g<generation> f<frontier> e<exact> ph<playhead> gap<cause> sil<0/1> mk<marker>` |
-| `state` | `PlayoutState` 短名（`prebuffer` / `content` / `conceal` / `starved` / `source_silence` / `drop_to_target` / `resync`） |
-| `pfloor` | store 落地 play floor（槽；无 = 0 哨兵） |
-| `ah` | `A−H` 槽（稳态约 −1，`>0` 表示到达领先内容前沿） |
-| `oow_now` | 连续越窗瞬时值 |
-| `tmax` | T_max（槽） |
-| `hr` | headroom（槽） |
-| `freanc` | 前向重锚计数（区别于 `fwd` 稳态前推） |
-| `drop_r` | 最近一次 DropToTarget 原因短名 |
-| `obs_sat` | 速率环饱和累计（只观察） |
-| `obs_late` | late deficit 快照（只观察） |
-| `apply{...}` | 音频侧应用组（末尾追加，与上面的同名键**分组隔离**）：`gen` = T 代次（与 `TGT_EVAL`/`TGT_CHG` 的 `gen=` 同一序列）、`tgt`/`lead` = 槽数(毫秒)、`bl` = 速率环 bl_ewma（ms）、`ratio`/`I` = 速率环输出/积分、`rate` = 最近一拍 `RateLoopState` 短名（normal/freeze/reset）、`sat` = 该拍是否顶到限幅 |
-| `hdrop{...}` | 最近一次 DropToTarget 硬动作现场（末尾追加）：`r` = 原因短名（同 `drop_r`）、`tgt` = 动作时 T 槽数、`gen` = 动作时 T 代次、`lead` = 动作**前**的 lead 槽数 |
+| `media_frontier` | exact media 前沿（media_frame） |
+| `reanchor_src` | 后退重锚触发源 `deficit/consecutive/fraction`（u16 对账；u64 趋 0） |
+| `reanchor_suppressed` | 压制原因 `cooldown/gate` |
+| `drop_events` / `drop_frames` | DropToTarget 次数 / 累计跳过帧 |
+| `resync_events` | Resync 次数 |
+| `drift_ppm` | 源时钟漂移前馈估计（ppm） |
+| `drift_valid` | 漂移估计是否 valid |
+| `bl_ewma_ms` | 速率环滤波后水位（ms，PI 实际输入） |
+| `rate_integral` | PI 积分项（相对量） |
+| `drift_floor_ms` | 漂移地板项（ms） |
+| `source_clock{...}` | 源时钟观测组：`valid`（true/false）、`generation`、`frontier`、`exact`、`playhead`、`gap`（0 Unknown / 1 Source / 2 Network）、`silence`（true/false）、`marker` |
+| `playout_state` | `PlayoutState` 短名（`prebuffer` / `content` / `conceal` / `starved` / `source_silence` / `drop_to_target` / `resync`） |
+| `play_floor_slot` | store 落地 play floor（槽；无 = 0 哨兵） |
+| `arrival_ahead_slots` | `A−H` 槽（稳态约 −1，`>0` 表示到达领先内容前沿） |
+| `consecutive_oow` | 连续越窗瞬时值 |
+| `max_target_slots` | T_max（槽） |
+| `target_headroom_slots` | headroom（槽） |
+| `forward_reanchors` | 前向重锚计数（区别于 `forward_jumps` 稳态前推） |
+| `last_drop_reason` | 最近一次 DropToTarget 原因短名 |
+| `obs_rate_saturated` | 速率环饱和累计（只观察） |
+| `obs_late_deficit` | late deficit 快照（只观察） |
+| `apply{...}` | 音频侧应用组（末尾固定，与外层同名键**分组隔离**）：`target_generation` = T 代次（与 `TGT_EVAL`/`TGT_CHG` 的 `gen=` 同一序列）、`target_slots`/`target_ms`、`lead_slots`/`lead_ms`、`bl_ewma_ms` = 速率环 bl_ewma（ms）、`rate_ratio`/`rate_integral` = 速率环输出/积分、`rate_state` = 最近一拍 `RateLoopState` 短名（normal/freeze/reset）、`rate_saturated` = 该拍是否顶到限幅 |
+| `hdrop{...}` | 最近一次 DropToTarget 硬动作现场（末尾固定）：`reason` = 原因短名（同 `last_drop_reason`）、`target_slots` = 动作时 T 槽数、`target_generation` = 动作时 T 代次、`lead_slots` = 动作**前**的 lead 槽数 |
 
 形状示例（值为占位，不要逐字对照现场）：
 
 ```text
-Client diag: state{state=running route=follow_system ls=none/0ms seq=0 fmt=3}
-  net{rx=... jit=0.40 ... est_lpure=... est_learly=... est_ldelay=...}
-  po{on=true anchored=true cap=55 lead=6(12.0ms) tgt=6(12.0ms)
-     lead_slope=+0.2ms/min slope_n=240 span=10.0..14.0ms play=1234 epoch=0
-     reanc=0/0/0.0 restart_reanc=0 conceal_src=0 conceal_loss=0 render_gap=0
-     gap_p99=7.9 floor=11.0 ratio=1.00000 lstart=12.0 lskip=0.0 lp50=12.0
-     lp99=14.0 lover=0 fwd=0 tgt_chg=0 play_age=2.0 ... miss=0/0/0.0
-     ... frontier=... media=... drop=0 drop_fr=0 resync=0 drift=0.0
-     drift_ok=false bl_ewma=12.0 I=0.000000 dfloor=0.0
-     scp=v0 g0 f0 e0 ph0 gap0 sil0 mk0 state=content pfloor=... ah=-1
-     oow_now=0 tmax=45 hr=10 freanc=0 drop_r=none obs_sat=0 obs_late=0
-     apply{gen=2 tgt=6(12.0ms) lead=8(16.0ms) bl=12.00ms ratio=1.00000 I=0.000000
-       rate=normal sat=false} hdrop{r=high_water tgt=6 gen=1 lead=34}}
-  pb{running=true pstate=running ...} stream{backend=wasapi ...} led{dec*=... store=... ep=... sum=... tot=... un=+...}
+Client diag: state{state=running route=follow_system switch_outcome=none switch_duration_ms=0 switch_seq=0 diag_format=3}
+  net{rx_pkts=... estimator_jitter_ms=0.40 ... estimator_loss_pure_events=... estimator_loss_early_events=... estimator_loss_delay_events=...}
+  po{enabled=true anchored=true capacity_slots=55 lead_slots=6 lead_ms=12.0 target_slots=6 target_ms=12.0
+     lead_slope_ms_per_min=+0.2 slope_samples=240 lead_span_ms=10.0..14.0 play_sequence=1234 epoch=0
+     reanchors=0/0/0.0 stream_restart_reanchors=0 conceal_source_slots=0 conceal_loss_slots=0 render_gap_events=0
+     arrival_gap_p99_ms=7.9 target_floor_ms=11.0 rate_ratio=1.00000 start_lead_ms=12.0 start_skip_ms=0.0
+     lead_p50_ms=12.0 lead_p99_ms=14.0 lead_over_double_target=0 forward_jumps=0 target_changes=0
+     playout_age_ms=2.0 ... missing_slots=0/0/0.0 ... frontier=... media_frontier=...
+     drop_events=0 drop_frames=0 resync_events=0 drift_ppm=0.0 drift_valid=false bl_ewma_ms=12.0
+     rate_integral=0.000000 drift_floor_ms=0.0
+     source_clock{valid=false generation=0 frontier=0 exact=0 playhead=0 gap=0 silence=false marker=0}
+     playout_state=content play_floor_slot=... arrival_ahead_slots=-1 consecutive_oow=0 max_target_slots=45
+     target_headroom_slots=10 forward_reanchors=0 last_drop_reason=none obs_rate_saturated=0 obs_late_deficit=0
+     apply{target_generation=2 target_slots=6 target_ms=12.0 lead_slots=8 lead_ms=16.0 bl_ewma_ms=12.00
+       rate_ratio=1.00000 rate_integral=0.000000 rate_state=normal rate_saturated=false}
+     hdrop{reason=high_water target_slots=6 target_generation=1 lead_slots=34}}
+  pb{running=true playback_state=running ...} stream{backend=wasapi ...}
+  led{dec_ms*=... store_ms=... ep_ms=... sum_ms=... tot_ms=... un_ms=+...}
 ```
 
 ## 5. 延迟账本（`led`）
@@ -398,23 +436,23 @@ Client diag: state{state=running route=follow_system ls=none/0ms seq=0 fmt=3}
 总延迟？** 未归因应接近 0；持续偏大说明有环节没埋点。
 
 ```text
-led{dec=0.87* store=16.3 ep=4.2 sum=21.4 tot=21.6 un=+0.2}
+led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 ```
 
 | 记号 | 含义 |
 |---|---|
-| `name=1.23` | 参与求和的段 |
-| `name*=1.23` | **参考值**：显示但不求和（它包在别的段内部，例如解码发生在 store 等待里） |
-| `name*=—` | 未埋点/本轮不适用；**不是 0**，不计入求和 |
-| `sum` | 各段之和（只含参与求和的段） |
-| `tot` | 独立测量的总延迟；没有独立测量时等于 `sum` |
-| `un` | `tot − sum`，应接近 0；偏大 = 有环节没记账 |
+| `name_ms=1.23` | 参与求和的段（段名统一带 `_ms`） |
+| `name_ms*=1.23` | **参考值**：显示但不求和（它包在别的段内部，例如解码发生在 store 等待里） |
+| `name_ms*=—` | 未埋点/本轮不适用；**不是 0**，不计入求和 |
+| `sum_ms` | 各段之和（只含参与求和的段） |
+| `tot_ms` | 独立测量的总延迟；没有独立测量时等于 `sum_ms` |
+| `un_ms` | `tot_ms − sum_ms`，应接近 0；偏大 = 有环节没记账 |
 
-- **Client**：`dec*`（解码，参考值）+ `store`（存店等待）+ `ep`（端点缓冲）= `tot`；
-  `tot` 来自 `e2e_ms`，是独立测量。
-- **Server**：`blk`（采集块首样本 → 写环）+ `lag`（环积压）+ `enc`（编码均耗时）。
-  服务端没有独立总延迟测量，`tot = sum`，账本可读但不能当校验；端到端校验在客户端。
-  `blk` 没有样本时渲染 `—`，不是 0。
+- **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）= `tot_ms`；
+  `tot_ms` 来自 `e2e_ms`，是独立测量。
+- **Server**：`blk_ms`（采集块首样本 → 写环）+ `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。
+  服务端没有独立总延迟测量，`tot_ms = sum_ms`，账本可读但不能当校验；端到端校验在客户端。
+  `blk_ms` 没有样本时渲染 `—`，不是 0。
 
 ## 6. 测试专用与生产路径
 
@@ -423,8 +461,8 @@ led{dec=0.87* store=16.3 ep=4.2 sum=21.4 tot=21.6 un=+0.2}
 | `injected_audio_drops` / `--drop-audio-percent` | 0 | 测试注入：到达 estimator 之后按序号哈希丢包，只影响播放观察，不改变 target |
 | `--playback-test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
 | `jitter_control` 旧组（`desired_slots`、水位带、episode 等） | 0 | TargetController 已删除，仅保留 ABI；多数字段无来源 |
-| `jitter_buffer` 旧组 | 部分映射 | 只搬有来源的计数（water/used/capacity/reanchor/pull 等）；`push_*`、`fill_episodes`、`drop_episodes`、`episode_state` 等为 0；`push_rejected_late` 实际映射 `po.late`，`fill_corrected_slots` 映射 `po.fill_slots` |
-| u16 路径相关字段 | 0 哨兵 | `reanc_src` / `supp` 只在 u16 对账；`ah` 仅 u64 有效 |
+| `jitter_buffer` 旧组 | 部分映射 | 只搬有来源的计数（water/used/capacity/reanchor/pull 等）；`push_*`、`fill_episodes`、`drop_episodes`、`episode_state` 等为 0；`push_rejected_late` 实际映射 `po.late_slots`，`fill_corrected_slots` 映射 `po.fill_slots` |
+| u16 路径相关字段 | 0 哨兵 | `reanchor_src` / `reanchor_suppressed` 只在 u16 对账；`arrival_ahead_slots` 仅 u64 有效 |
 | 三个 RT/决策日志宏 | OFF | Debug preset 打开；Release preset 关闭；不能作为生产基线 |
 
 ## 7. C API / JNI 暴露边界
@@ -473,9 +511,12 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
   `last_drop_target_slots`、`last_drop_target_gen`、`last_drop_lead_slots`）：
   只在内部快照与 CLI 的 `po{}`（`apply{}`/`hdrop{}`）；模块化 C API 分组尚未追加，
   需要时按“本组四处”一起改（§7.2）。
-- `loss_pure` / `loss_early` / `loss_delay`：只在 CLI 的 `est_lpure/learly/ldelay`。
-- `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、`scp`、`ah` 的
-  完整来源链：只有 CLI/内部快照；C API 只暴露其中一部分（store/jc/net 组）。
+- `loss_pure` / `loss_early` / `loss_delay`：只在 CLI 的
+  `estimator_loss_pure_events` / `estimator_loss_early_events` /
+  `estimator_loss_delay_events`。
+- `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、
+  `source_clock{}`、`arrival_ahead_slots` 的完整来源链：只有 CLI/内部快照；
+  C API 只暴露其中一部分（store/jc/net 组）。
 - `--playback-trace` 的 `JBT` 行只进日志，不进快照。
 
 ## 8. 日志点位与调试开关
@@ -566,25 +607,28 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 常见误读：
 
-1. **`po.anchored=false` 时的 `play_age=0`** 是"还没有数据"，不是 0ms 延迟。
-2. **`lead` 是水位，不是延迟**；`tgt` 是设定值，不是实际 lead。
-3. **`tgt` 与 `desired` 不是一回事**；快照只有 `tgt`（及其在 `apply{gen=}` 里的
-   代次标签），`desired` 只在 `TGT_EVAL` 日志行。
-4. **`reanc` 在 u64 路径趋零**；恢复看 `drop`/`drop_fr`/`resync`，不要拿
-   `reanc_src`/`supp` 解释生产恢复。
-5. **`conceal_src`/`conceal_loss` 不是丢包计数**；它们是播放侧掩盖槽的归属。
-   `miss = conceal_src + conceal_loss` 只在播放侧成立。
-6. **`empty_skip` 不是 underrun**；`catchup` 偏大才是"我们迟到了"。
-7. **`served` 与 `rx` 合计口径**：单族实例合计等于该族；两族都在服务时才展开
-   逐族明细。`v4hb`/`v6hb` 冻结而 `v4rx`/`v6rx` 有流量，说明该族收包路径死了。
-8. **`rem` 包含 `exp` 与 `rmbc`**，不能相加。
-9. **`stale` 是事件归属过滤的可观测量**；非零说明 provenance 过滤拦下了东西，
+1. **`po.anchored=false` 时的 `playout_age_ms=0`** 是"还没有数据"，不是 0ms 延迟。
+2. **`lead_slots`/`lead_ms` 是水位，不是延迟**；`target_slots`/`target_ms` 是设定值，
+   不是实际 lead。
+3. **`target_slots` 与 `desired` 不是一回事**；快照只有 `target_slots`（及其在
+   `apply{target_generation=}` 里的代次标签），`desired` 只在 `TGT_EVAL` 日志行。
+4. **`reanchors` 在 u64 路径趋零**；恢复看 `drop_events`/`drop_frames`/`resync_events`，
+   不要拿 `reanchor_src`/`reanchor_suppressed` 解释生产恢复。
+5. **`conceal_source_slots`/`conceal_loss_slots` 不是丢包计数**；它们是播放侧掩盖槽的
+   归属。`missing_slots = conceal_source_slots + conceal_loss_slots` 只在播放侧成立。
+6. **`empty_event_skips` 不是 underrun**；`catchup_frames` 偏大才是"我们迟到了"。
+7. **`served` 与 `rx_pkts` 合计口径**：单族实例合计等于该族；两族都在服务时才展开
+   逐族明细。`v4_heartbeat_received`/`v6_heartbeat_received` 冻结而
+   `v4_rx_pkts`/`v6_rx_pkts` 有流量，说明该族收包路径死了。
+8. **`removed` 包含 `expired` 与 `removed_by_clear`**，不能相加。
+9. **`stale_events` 是事件归属过滤的可观测量**；非零说明 provenance 过滤拦下了东西，
    不是"采集丢了这么多"。
-10. **`arr2spk` 不含网络段**，也不是采集→出声；系统端点 SRC 的延迟也不在账本里。
-11. **`pktz.blk/by` 不含 `unal`**：`input_blocks`/`input_bytes` 只计写入环的块，
-    未对齐块由 `unal` 单独计数；不要用 `by` 与 `frm × 槽字节` 的差推算丢弃量。
-12. **`ring.backlog_ms` 与 `ring.written/skip` 是两种维度**：前者是此刻积压时长，
-    后者是累计流量；积压持续增长才是编码侧跟不上。
+10. **`e2e_ms` 不含网络段**，也不是采集→出声；系统端点 SRC 的延迟也不在账本里。
+11. **`pktz.input_blocks`/`input_bytes` 不含 `unaligned_blocks`**：只计写入环的块，
+    未对齐块由 `unaligned_blocks` 单独计数；不要用 `input_bytes` 与
+    `frames_emitted × 槽字节` 的差推算丢弃量。
+12. **`ring.backlog_ms` 与 `ring.written_frames`/`skipped_frames` 是两种维度**：
+    前者是此刻积压时长，后者是累计流量；积压持续增长才是编码侧跟不上。
 
 ## 10. 字段与点位的验证入口
 
@@ -618,6 +662,6 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再
    有零负载 marker；当前代码仍发送 PT=98 时钟 marker（零负载、不占内容 seq）。
    行为以 `network_frame.h` 和 dispatcher 为准。
-5. **`stream.view` 里 `fpb` 的历史口径**：WASAPI 侧现在报**选定引擎周期**，
-   不是 fundamental；`ep_fund` 才是 fundamental。两列一起看才解释得了周期为何
-   是某个值。
+5. **`stream` 块里 `frames_per_burst` 的历史口径**：WASAPI 侧现在报**选定引擎周期**，
+   不是 fundamental；`engine_period_fundamental_frames` 才是 fundamental。两列一起看
+   才解释得了周期为何是某个值。

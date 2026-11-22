@@ -36,16 +36,16 @@ TEST(SnapshotViewServerTest, AllModuleBlocksRenderCompact)
     ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
 
     ExpectBlock(view.render_state(s, 1234), "state=");
-    ExpectBlock(view.render_audio(s), "capture=");
-    ExpectBlock(view.render_capture(s), "ev=");
-    ExpectBlock(view.render_packetizer(s), "blk=");
+    ExpectBlock(view.render_audio(s), "capture_running=");
+    ExpectBlock(view.render_capture(s), "audio_events=");
+    ExpectBlock(view.render_packetizer(s), "input_blocks=");
     ExpectBlock(view.render_ring(s), "backlog_ms=");
-    ExpectBlock(view.render_dispatcher(s), "enc=");
+    ExpectBlock(view.render_dispatcher(s), "frames_encoded=");
     // net 块以逐族 "served=" 开头（先说明本实例在服务哪几族），合计速率仍在同一行。
     const auto net_block = view.render_net(s);
     ExpectBlock(net_block, "served=");
-    EXPECT_NE(net_block.find("rx="), std::string::npos);
-    ExpectBlock(view.render_sessions(s), "act=");
+    EXPECT_NE(net_block.find("rx_pkts="), std::string::npos);
+    ExpectBlock(view.render_sessions(s), "active=");
 }
 
 TEST(SnapshotViewClientTest, AllModuleBlocksRenderCompact)
@@ -54,9 +54,9 @@ TEST(SnapshotViewClientTest, AllModuleBlocksRenderCompact)
     ClientSnapshotView view;
 
     ExpectBlock(view.render_state(s), "state=");
-    ExpectBlock(view.render_net(s), "rx=");
-    // anchored 现在排在最前（读任何"年龄"类指标前必须先看它）。
-    ExpectBlock(view.render_playout(s), "on=");
+    ExpectBlock(view.render_net(s), "rx_pkts=");
+    // enabled 排在最前（读任何"年龄"类指标前必须先看它）。
+    ExpectBlock(view.render_playout(s), "enabled=");
     ExpectBlock(view.render_playback(s, "None"), "running=");
     ExpectBlock(view.render_stream(s), "backend=");
 }
@@ -71,15 +71,15 @@ TEST(SnapshotViewServerTest, NetBlockShowsPerFamilyDetailOnlyWhenBothFamiliesSer
     s.net.transport.v4.rx_packets = 11;
     auto block = view.render_net(s);
     EXPECT_NE(block.find("served=v4 "), std::string::npos);
-    EXPECT_EQ(block.find("v4rx="), std::string::npos);
+    EXPECT_EQ(block.find("v4_rx_pkts="), std::string::npos);
 
     // 双族：展开逐族 rx/tx —— "哪一族零收包"必须能一眼看见。
     s.net.transport.served_v6 = true;
     s.net.transport.v6.rx_packets = 7;
     block = view.render_net(s);
     EXPECT_NE(block.find("served=v4+v6 "), std::string::npos);
-    EXPECT_NE(block.find("v4rx="), std::string::npos);
-    EXPECT_NE(block.find("v6rx="), std::string::npos);
+    EXPECT_NE(block.find("v4_rx_pkts="), std::string::npos);
+    EXPECT_NE(block.find("v6_rx_pkts="), std::string::npos);
 }
 
 TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
@@ -88,12 +88,12 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
     ServerSnapshotView view(AudioCaptureSource::OUTPUT_LOOPBACK);
     const std::string rendered = view.render_state(s, 9000);
     // udp 端口应出现在 state 块内。
-    EXPECT_NE(rendered.find("udp=9000"), std::string::npos);
+    EXPECT_NE(rendered.find("udp_port=9000"), std::string::npos);
 }
 
 // capture 1s 行必须渲染时间线空洞（此前只有快照字段，1s 行看不到）：
-// tgap_ms = CaptureTimeline 按 QPC 补进时间戳的空洞时长；
-// tskip_fr = 同一事件跳过的采样帧数。与 resume_gap_fr 不同源，不能相加。
+// timeline_gap_ms = CaptureTimeline 按 QPC 补进时间戳的空洞时长；
+// timeline_skipped_frames = 同一事件跳过的采样帧数。与 resume_gap_frames 不同源，不能相加。
 TEST(SnapshotViewServerTest, CaptureBlockRendersTimelineGaps)
 {
     ServerDiagnosticsSnapshot s { };
@@ -101,8 +101,8 @@ TEST(SnapshotViewServerTest, CaptureBlockRendersTimelineGaps)
     s.capture.timeline_skipped_frames = 1123;
     ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
     const auto block = view.render_capture(s);
-    EXPECT_NE(block.find("tgap_ms=23.4"), std::string::npos) << block;
-    EXPECT_NE(block.find("tskip_fr=1123"), std::string::npos) << block;
+    EXPECT_NE(block.find("timeline_gap_ms=23.4"), std::string::npos) << block;
+    EXPECT_NE(block.find("timeline_skipped_frames=1123"), std::string::npos) << block;
 }
 
 } // namespace
@@ -119,12 +119,12 @@ TEST(SnapshotViewClientTest, PlayoutCountersRenderAsTotals)
     ASSERT_FALSE(first.empty());
     const auto slashes = std::count(first.begin(), first.end(), '/');
     EXPECT_GE(slashes, 2) << "playout 计数器必须是 T/D/R：" << first;
-    EXPECT_NE(first.find("miss=5/"), std::string::npos) << first;
+    EXPECT_NE(first.find("missing_slots=5/"), std::string::npos) << first;
 
     // 第二次：累计值增长，总计必须 ≥ 第一次（不是归零后重新开始）。
     s.playout.missing_slots = 7;
     const auto second = view.render_playout(s);
-    EXPECT_NE(second.find("miss=7/"), std::string::npos) << second;
+    EXPECT_NE(second.find("missing_slots=7/"), std::string::npos) << second;
 }
 
 
@@ -162,33 +162,35 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
 
     ClientSnapshotView view;
     const auto block = view.render_playout(s);
-    EXPECT_NE(block.find("on=true"), std::string::npos) << block;
+    EXPECT_NE(block.find("enabled=true"), std::string::npos) << block;
     EXPECT_NE(block.find("anchored=true"), std::string::npos) << block;
-    EXPECT_NE(block.find("cap=55"), std::string::npos) << block;
-    EXPECT_NE(block.find("lead=10(18.2ms)"), std::string::npos) << block;
-    EXPECT_NE(block.find("tgt=11(22.0ms)"), std::string::npos) << block;
+    EXPECT_NE(block.find("capacity_slots=55"), std::string::npos) << block;
+    EXPECT_NE(block.find("lead_slots=10 lead_ms=18.2"), std::string::npos) << block;
+    EXPECT_NE(block.find("target_slots=11 target_ms=22.0"), std::string::npos) << block;
     EXPECT_NE(block.find("epoch=3"), std::string::npos) << block;
-    EXPECT_NE(block.find("reanc=2/"), std::string::npos) << block;
-    EXPECT_NE(block.find("restart_reanc=1"), std::string::npos) << block;
-    EXPECT_NE(block.find("ratio=1.01000"), std::string::npos) << block;
-    EXPECT_NE(block.find("dec_p99_us=70.0"), std::string::npos) << block;
-    EXPECT_NE(block.find("late=4/"), std::string::npos) << block;
-    EXPECT_NE(block.find("oow=2/"), std::string::npos) << block;
-    EXPECT_NE(block.find("plc=3/"), std::string::npos) << block;
-    EXPECT_NE(block.find("fill=5/"), std::string::npos) << block;
-    // 状态机恢复计数（与 reanc 同口径渲染）。
-    EXPECT_NE(block.find("drop=4"), std::string::npos) << block;
-    EXPECT_NE(block.find("drop_fr=1000"), std::string::npos) << block;
-    EXPECT_NE(block.find("resync=2"), std::string::npos) << block;
+    EXPECT_NE(block.find("reanchors=2/"), std::string::npos) << block;
+    EXPECT_NE(block.find("stream_restart_reanchors=1"), std::string::npos) << block;
+    EXPECT_NE(block.find("rate_ratio=1.01000"), std::string::npos) << block;
+    EXPECT_NE(block.find("decode_p99_us=70.0"), std::string::npos) << block;
+    EXPECT_NE(block.find("late_slots=4/"), std::string::npos) << block;
+    EXPECT_NE(block.find("out_of_window_slots=2/"), std::string::npos) << block;
+    EXPECT_NE(block.find("plc_slots=3/"), std::string::npos) << block;
+    EXPECT_NE(block.find("fill_slots=5/"), std::string::npos) << block;
+    // 状态机恢复计数（与 reanchors 同口径渲染）。
+    EXPECT_NE(block.find("drop_events=4"), std::string::npos) << block;
+    EXPECT_NE(block.find("drop_frames=1000"), std::string::npos) << block;
+    EXPECT_NE(block.find("resync_events=2"), std::string::npos) << block;
     // 漂移/PI/地板观测字段一次改净（5 字段）。
-    EXPECT_NE(block.find("drift=2000.0"), std::string::npos) << block;
-    EXPECT_NE(block.find("drift_ok=true"), std::string::npos) << block;
-    EXPECT_NE(block.find("bl_ewma=12.34"), std::string::npos) << block;
-    EXPECT_NE(block.find("I=0.000123"), std::string::npos) << block;
-    EXPECT_NE(block.find("dfloor=18.0"), std::string::npos) << block;
+    EXPECT_NE(block.find("drift_ppm=2000.0"), std::string::npos) << block;
+    EXPECT_NE(block.find("drift_valid=true"), std::string::npos) << block;
+    EXPECT_NE(block.find("bl_ewma_ms=12.34"), std::string::npos) << block;
+    EXPECT_NE(block.find("rate_integral=0.000123"), std::string::npos) << block;
+    EXPECT_NE(block.find("drift_floor_ms=18.0"), std::string::npos) << block;
     EXPECT_EQ(block.find("mk="), std::string::npos) << "退役的 marker 计数不应再渲染: " << block;
-    // 锁死归因 8 键（state/pfloor/ah/oow_now/tmax/hr/freanc/drop_r）。
-    // freanc 区别于 fwd（稳态前推）；pfloor 区别于 floor（几何地板）。
+    // 锁死归因 8 键（playout_state/play_floor_slot/arrival_ahead_slots/consecutive_oow/
+    // max_target_slots/target_headroom_slots/forward_reanchors/last_drop_reason）。
+    // forward_reanchors 区别于 forward_jumps（稳态前推）；play_floor_slot 区别于
+    // target_floor_ms（几何地板）。
     s.playout.playout_state = 5; // DropToTarget
     s.playout.play_floor_slot = 147;
     s.playout.arrival_ahead_slots = -3;
@@ -198,19 +200,19 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)
     s.playout.forward_reanchors = 1;
     s.playout.last_drop_reason = 5; // ForwardReanchor
     const auto rendered = view.render_playout(s);
-    EXPECT_NE(rendered.find("state=drop_to_target"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("pfloor=147"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("ah=-3"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("oow_now=2"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("tmax=45"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("hr=10"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("freanc=1"), std::string::npos) << rendered;
-    EXPECT_NE(rendered.find("drop_r=forward_reanchor"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("playout_state=drop_to_target"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("play_floor_slot=147"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("arrival_ahead_slots=-3"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("consecutive_oow=2"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("max_target_slots=45"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("target_headroom_slots=10"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("forward_reanchors=1"), std::string::npos) << rendered;
+    EXPECT_NE(rendered.find("last_drop_reason=forward_reanchor"), std::string::npos) << rendered;
 }
 
 // target trace / audio-side application：po 末尾的 apply{} / hdrop{} 两组。
-// apply{gen=...} 的 gen 与 TGT_EVAL/TGT_CHG 的 gen= 同一序列；rate= 是
-// RateLoopState 稳定短名；hdrop{} 是最近一次 DropToTarget 的动作现场。
+// apply{target_generation=...} 的代次与 TGT_EVAL/TGT_CHG 的 gen= 同一序列；
+// rate_state= 是 RateLoopState 稳定短名；hdrop{} 是最近一次 DropToTarget 的动作现场。
 TEST(SnapshotViewClientTest, PlayoutBlockRendersTargetTraceGroups)
 {
     aqua::diagnostics::ClientDiagnosticsSnapshot s { };
@@ -231,16 +233,21 @@ TEST(SnapshotViewClientTest, PlayoutBlockRendersTargetTraceGroups)
 
     ClientSnapshotView view;
     const auto block = view.render_playout(s);
-    EXPECT_NE(block.find("apply{gen=7 tgt=6(12.0ms) lead=8(16.0ms) bl=12.34ms "
-                         "ratio=1.00500 I=0.000123 rate=reset sat=true}"),
+    EXPECT_NE(block.find("apply{target_generation=7 target_slots=6 target_ms=12.0 "
+                         "lead_slots=8 lead_ms=16.0 bl_ewma_ms=12.34 rate_ratio=1.00500 "
+                         "rate_integral=0.000123 rate_state=reset rate_saturated=true}"),
         std::string::npos)
         << block;
-    EXPECT_NE(block.find("hdrop{r=high_water tgt=6 gen=5 lead=28}"), std::string::npos)
+    EXPECT_NE(block.find("hdrop{reason=high_water target_slots=6 target_generation=5 lead_slots=28}"),
+        std::string::npos)
         << block;
-    // 默认值也必须渲染（不是空块）：gen=0 / rate=normal / hdrop 全 0 + r=none。
+    // 默认值也必须渲染（不是空块）：target_generation=0 / rate_state=normal /
+    // hdrop 全 0 + reason=none。
     aqua::diagnostics::ClientDiagnosticsSnapshot defaults { };
     const auto plain = view.render_playout(defaults);
-    EXPECT_NE(plain.find("apply{gen=0 "), std::string::npos) << plain;
-    EXPECT_NE(plain.find("rate=normal sat=false}"), std::string::npos) << plain;
-    EXPECT_NE(plain.find("hdrop{r=none tgt=0 gen=0 lead=0}"), std::string::npos) << plain;
+    EXPECT_NE(plain.find("apply{target_generation=0 "), std::string::npos) << plain;
+    EXPECT_NE(plain.find("rate_state=normal rate_saturated=false}"), std::string::npos) << plain;
+    EXPECT_NE(plain.find("hdrop{reason=none target_slots=0 target_generation=0 lead_slots=0}"),
+        std::string::npos)
+        << plain;
 }

@@ -56,3 +56,6 @@ log/
 aqua_app/aqua_android/keystore.properties
 *.jks
 *.keystore
+
+# Python 工具缓存（scripts/analyze_cli_log.py 的 py_compile）
+__pycache__/

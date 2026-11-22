@@ -3,7 +3,7 @@
 
 // 诊断快照渲染视图：把一份快照（ClientDiagnosticsSnapshot /
 // ServerDiagnosticsSnapshot）渲染成若干个紧凑块，每个块一个模块
-// （client 侧 state/net/jb/jc/pb/stream，server 侧 state/audio/capture/pktz/ring/dsp/net/sess）。
+// （client 侧 state/net/po/pb/stream/led，server 侧 state/audio/capture/pktz/ring/dsp/net/sess/led）。
 // 本文件产出块的**内部内容**，外层 `module{...}` 由 SnapshotLine 加。
 //
 // **CLI-only**：与 SnapshotLine 一样只服务 CLI 日志；C API / JNI / Android 只消费
@@ -27,7 +27,7 @@
 
 namespace aqua::diagnostics {
 
-// ---- Server 侧：audio / capture / pktz / ring / dsp / net / sess ----
+// ---- Server 侧：state / audio / capture / pktz / ring / dsp / net / sess / led ----
 class ServerSnapshotView {
 public:
     explicit ServerSnapshotView(audio::AudioCaptureSource capture_source);
@@ -79,7 +79,7 @@ private:
     mutable RateCounter sess_expired_, sess_rmbyclear_;
 };
 
-// ---- Client 侧：state / net / playout / pb / stream ----
+// ---- Client 侧：state / net / po / pb / stream / led ----
 class ClientSnapshotView {
 public:
     // 每个方法渲染一个模块块的内部文本。

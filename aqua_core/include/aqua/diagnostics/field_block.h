@@ -5,8 +5,8 @@
 //
 // 设计动机：诊断行一度因为"每个计数器都展开成 total/delta/rate 三个长字段"
 // 而膨胀到 2.5KB、不可读。本项目把所有诊断量按**模块**聚合成一段段
-// `module{ k=v k=v ... }` 块（server 侧 audio/capture/pktz/queue/dsp/net/sess，
-// client 侧 net/jb/jc/pb/stream），每段块由对应模块的 `SnapshotView` 渲染。
+// `module{ k=v k=v ... }` 块（server 侧 state/audio/capture/pktz/ring/dsp/net/sess/led，
+// client 侧 state/net/po/pb/stream/led），每段块由对应模块的 `SnapshotView` 渲染。
 //
 // RateCounter 持有跨快照的持久状态，负责把"累计值"换算成人类关心的
 // "这一秒涨了多少 / 现在每秒多少"，渲染为紧凑的 `T/D/R`
