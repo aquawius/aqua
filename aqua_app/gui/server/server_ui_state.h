@@ -69,7 +69,7 @@ struct ServerUiState {
     int channels = 2;
     int encoding_index = 2;     // kEncodings 下标（2 = PCM F32LE）
     int packet_frames = 0;      // 每包帧数；0 = 自动
-    int codec_index = 0;        // 0 = PCM（默认）/ 1 = Opus（--codec 同义）
+    int codec_index = 0;        // 0 = PCM（默认）/ 1 = Opus（--default-codec 同义）
     int capture_source = 0;     // 0 = 系统输出（loopback）/ 1 = 输入设备
     bool pin_device = false;    // false = 跟随系统默认
     std::string pinned_device_id;

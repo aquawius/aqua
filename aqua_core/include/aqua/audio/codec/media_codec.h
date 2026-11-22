@@ -63,6 +63,13 @@ inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 64;
     return frames == 120 || frames == 240 || frames == 480 || frames == 960;
 }
 
+// 同一张产品菜单的毫秒表达（Opus 会话恒为 48 kHz，这里只判档位本身）。
+// CLI 的 --default-opus-packet-duration-ms 与启动期配置复核共用这一个判据。
+[[nodiscard]] constexpr bool is_product_opus_packet_duration_ms(double ms) noexcept
+{
+    return ms == 2.5 || ms == 5.0 || ms == 10.0 || ms == 20.0;
+}
+
 class MediaEncoder {
 public:
     virtual ~MediaEncoder() = default;

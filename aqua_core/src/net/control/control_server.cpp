@@ -293,7 +293,14 @@ namespace {
 
     // 请求里的 0 = "不指定"。客户端在握手前并不知道服务端的采样率/声道/帧数，
     // 它只能表达"我想要 Opus"这类意图；具体几何由服务端用会话配置补齐。
-    StreamKey resolve_against_session(const WireStreamKey& wire, const StreamKey& session)
+    //
+    // 打包时长的补齐分两种：
+    //   - 请求的 codec 与会话相同：沿用**会话实际时长**（它可能来自显式 F，
+    //     不能拿 per-codec 默认值覆盖）；
+    //   - 请求了另一种 codec 且没给时长：取该 codec 自己的默认时长（per-stream
+    //     能力允许时）。会话仍是 default_codec/default 时长，不被这条请求改写。
+    StreamKey resolve_against_session(const WireStreamKey& wire, const StreamKey& session,
+        const ServerCapabilities& caps)
     {
         StreamKey key = session;
         if (wire.codec != 0) {
@@ -310,6 +317,8 @@ namespace {
         }
         if (wire.packet_us != 0) {
             key.packet_us = wire.packet_us;
+        } else if (key.codec != session.codec && caps.per_stream_packet_duration) {
+            key.packet_us = caps.default_packet_us(key.codec);
         }
         if (wire.opus_bitrate_kbps != 0) {
             key.opus_bitrate_kbps = wire.opus_bitrate_kbps;
@@ -332,7 +341,8 @@ namespace {
         const session::StreamProfile& profile, const ConnectRequest& request)
     {
         const StreamKey session_key = stream_key_from_profile(profile);
-        const bool per_stream_duration = table.capabilities().per_stream_packet_duration;
+        const auto& caps = table.capabilities();
+        const bool per_stream_duration = caps.per_stream_packet_duration;
         const auto session_can_serve = [&session_key, &profile, per_stream_duration](
                                            const StreamKey& key) {
             // 帧几何按**帧数**比较，不按微秒：44.1 kHz 上请求 5 ms 与 4989 µs
@@ -389,7 +399,7 @@ namespace {
         // desired 先试，再按 acceptable 退让；0 字段用会话配置补齐后再判定。
         const auto try_wire = [&](const WireStreamKey& wire, std::size_t chosen)
             -> std::optional<NegotiationOutcome> {
-            const StreamKey key = resolve_against_session(wire, session_key);
+            const StreamKey key = resolve_against_session(wire, session_key, caps);
             if (session_can_serve(key)) {
                 return accept(key, chosen);
             }
@@ -406,7 +416,7 @@ namespace {
 
         NegotiationOutcome out;
         // 报"desired 为什么不行"：按最具体的成因给原因，而不是一律 codec。
-        const StreamKey wanted = resolve_against_session(request.desired, session_key);
+        const StreamKey wanted = resolve_against_session(request.desired, session_key, caps);
         // 最具体的一种：要 Opus，但会话的帧长不是合法 Opus 帧长（例如 2 ms = 96 帧）。
         // 这不是"帧几何不能改"的策略问题，而是 Opus 本身表达不了这个时长。
         if (wanted.codec == audio::MediaCodecKind::Opus

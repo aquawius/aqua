@@ -102,6 +102,16 @@ namespace {
         return 0;
     }
 
+    // 毫秒 → 微秒（ServerCapabilities 的 per-codec 默认时长用整数微秒表达）。
+    // 非法值（<=0 / >100 / NaN / inf）返回 0：start() 会先于能力使用拒绝配置。
+    [[nodiscard]] std::uint32_t packet_us_for_ms(double ms) noexcept
+    {
+        if (!config::is_valid_packet_duration_ms(ms)) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>(ms * 1000.0 + 0.5);
+    }
+
     // 单族数据面的配置解析结果。
     struct FamilyPlane {
         // nullopt = 该族数据面被关闭（CLI 的 `none`）。
@@ -160,15 +170,35 @@ namespace {
 
 } // namespace
 
+net::ServerCapabilities make_server_capabilities(const ServerRuntimeConfig& config) noexcept
+{
+    net::ServerCapabilities caps;
+    // 两种 codec 是否可以提供给客户端完全由配置决定：PCM 是直通，Opus 用同一帧
+    // 重新编码。能不能真的服务由 validate_stream_key 判（Opus 的 48k/声道/帧长
+    // 白名单），不由"服务端自己跑的是哪个"预先排除——否则 PCM 服务端永远无法
+    // 并行提供 Opus，而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
+    caps.allow_pcm = config.allow_pcm_connection;
+    caps.allow_opus = config.allow_opus_connection;
+    // 每流不同帧长需要块环（帧队列只能供一种帧长）。
+    caps.per_stream_packet_duration = true;
+    caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
+    caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
+    caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+    caps.default_pcm_packet_us = packet_us_for_ms(config.default_pcm_packet_duration_ms);
+    caps.default_opus_packet_us = packet_us_for_ms(config.default_opus_packet_duration_ms);
+    return caps;
+}
+
 ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& config)
     : config_(config)
     , ioc_(ioc)
     , device_mgr_(audio::create_device_manager())
     , effective_capture_device_(resolve_effective_capture_device(config_, device_mgr_.get()))
     , capture_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
-    , effective_format_(session_format_for(capture_format_, config_.codec))
+    , effective_format_(session_format_for(capture_format_, config_.default_codec))
     , effective_frame_count_(resolve_effective_frame_count(
-          config_.frame_count, config_.packet_duration_ms, effective_format_, config_.codec))
+          config_.frame_count, config_.session_packet_duration_ms(), effective_format_,
+          config_.default_codec))
     , sessions_(std::make_shared<session::SessionManager>())
     , udp_(ioc, sessions_)
     , timeline_(effective_format_)
@@ -245,6 +275,43 @@ bool ServerRuntime::start()
         return false;
     }
 
+    // ---- 配置期拒绝（在碰任何后端之前）----
+    // per-codec 默认打包时长是**会话与逐流协商共同**的输入，非法值不能等到
+    // 第一次握手才暴露；Opus 档位是产品菜单，不是编码器能力。
+    if (!config::is_valid_packet_duration_ms(config_.default_pcm_packet_duration_ms)) {
+        log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=pcm option=--default-pcm-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
+            config_.default_pcm_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
+        stop_locked();
+        return false;
+    }
+    if (!config::is_valid_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
+        log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=opus option=--default-opus-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
+            config_.default_opus_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
+        stop_locked();
+        return false;
+    }
+    if (!audio::is_product_opus_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
+        log_error_fmt("event=server.config_rejected reason=default_opus_packet_duration_not_product duration_ms={} product_ms=2.5/5/10/20",
+            config_.default_opus_packet_duration_ms);
+        stop_locked();
+        return false;
+    }
+    if (!config_.allow_pcm_connection && !config_.allow_opus_connection) {
+        log_error("event=server.config_rejected reason=no_codec_connection_allowed options=--allow-pcm-connection,--allow-opus-connection");
+        stop_locked();
+        return false;
+    }
+    if (config_.default_codec == audio::MediaCodecKind::Pcm && !config_.allow_pcm_connection) {
+        log_error("event=server.config_rejected reason=default_codec_disallowed codec=pcm option=--allow-pcm-connection=false");
+        stop_locked();
+        return false;
+    }
+    if (config_.default_codec == audio::MediaCodecKind::Opus && !config_.allow_opus_connection) {
+        log_error("event=server.config_rejected reason=default_codec_disallowed codec=opus option=--allow-opus-connection=false");
+        stop_locked();
+        return false;
+    }
+
     const auto frame_bytes = effective_format_.frame_bytes();
     // Validate user/configuration-facing invariants individually so the first visible
     // startup failure always carries an actionable reason at Error level.
@@ -258,21 +325,18 @@ bool ServerRuntime::start()
         return false;
     }
     if (effective_frame_count_ < config::MIN_FRAMES_PER_SLOT) {
-        if (config_.packet_duration_ms > 0.0) {
-            // 打包时长这条路失败时，必须说清是"这个时长在当前 codec/格式下表达不出来"，
-            // 而不是把用户送到 frame_count 的错误信息里（Opus 的产品档位只有 2.5/5/10/20 ms）。
-            log_error_fmt("event=server.config_rejected reason=packet_duration_not_expressible packet_duration_ms={} codec={} channels={} sample_rate_hz={}",
-                config_.packet_duration_ms, static_cast<int>(config_.codec),
-                effective_format_.channels, effective_format_.sample_rate);
-        } else if (config_.frame_count != 0) {
+        if (config_.frame_count != 0) {
             log_error_fmt("event=server.config_rejected reason=packet_frames_not_expressible frame_count={} codec={} channels={} sample_rate_hz={} min_frames={}",
-                config_.frame_count, static_cast<int>(config_.codec),
+                config_.frame_count, static_cast<int>(config_.default_codec),
                 effective_format_.channels, effective_format_.sample_rate,
                 config::MIN_FRAMES_PER_SLOT);
         } else {
-            log_error_fmt("event=server.config_rejected reason=codec_default_packet_not_expressible codec={} channels={} sample_rate_hz={}",
-                static_cast<int>(config_.codec), effective_format_.channels,
-                effective_format_.sample_rate);
+            // 默认时长这条路失败时，必须说清是"这个时长在当前 codec/格式下表达不出来"，
+            // 而不是把用户送到 frame_count 的错误信息里（Opus 的产品档位只有 2.5/5/10/20 ms）。
+            log_error_fmt("event=server.config_rejected reason=default_packet_duration_not_expressible codec={} duration_ms={} channels={} sample_rate_hz={}",
+                static_cast<int>(config_.default_codec),
+                config_.default_packet_duration_ms(config_.default_codec),
+                effective_format_.channels, effective_format_.sample_rate);
         }
         stop_locked();
         return false;
@@ -281,7 +345,7 @@ bool ServerRuntime::start()
     // 客户端都读同一个结构（不允许任何一层自行推导）。
     const session::StreamProfile profile {
         .format = effective_format_,
-        .codec = config_.codec,
+        .codec = config_.default_codec,
         .frame_count = effective_frame_count_,
         .timeline_filler = false,
     };
@@ -293,9 +357,9 @@ bool ServerRuntime::start()
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0;
         log_info_fmt("event=server.packet_duration requested={} actual_ms={:.3f} frame_count={} sample_rate_hz={} channels={} frame_bytes={}",
-            config_.packet_duration_ms > 0.0
-                ? std::format("{:.3f}", config_.packet_duration_ms)
-                : std::string("codec_default"),
+            config_.frame_count != 0
+                ? std::string("frame_override")
+                : std::format("{:.3f}", config_.default_packet_duration_ms(config_.default_codec)),
             actual_ms, effective_frame_count_,
             effective_format_.sample_rate, effective_format_.channels,
             effective_format_.frame_bytes());
@@ -304,7 +368,7 @@ bool ServerRuntime::start()
         // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
         // StreamProfile::is_valid 里，不会散落到 runtime。
         log_error_fmt("event=server.start_failed reason=invalid_stream_profile codec={} frame_count={} channels={} sample_rate_hz={}",
-            audio::media_codec_kind_name(config_.codec), effective_frame_count_,
+            audio::media_codec_kind_name(config_.default_codec), effective_frame_count_,
             effective_format_.channels, effective_format_.sample_rate);
         stop_locked();
         return false;
@@ -368,16 +432,19 @@ bool ServerRuntime::start()
         return false;
     }
 
-    log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
+    log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} default_codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} default_pcm_ms={:.3f} default_opus_ms={:.3f} allow_pcm={} allow_opus={} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
-        config_.tcp_port, config_.udp_port, audio::media_codec_kind_name(config_.codec),
-        effective_format_.channels, effective_format_.sample_rate, static_cast<int>(effective_format_.encoding),
-        effective_frame_count_,
+        config_.tcp_port, config_.udp_port,
+        audio::media_codec_kind_name(config_.default_codec),
+        effective_format_.channels, effective_format_.sample_rate,
+        static_cast<int>(effective_format_.encoding), effective_frame_count_,
         effective_format_.sample_rate > 0
             ? 1000.0 * static_cast<double>(effective_frame_count_)
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0,
+        config_.default_pcm_packet_duration_ms, config_.default_opus_packet_duration_ms,
+        config_.allow_pcm_connection, config_.allow_opus_connection,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
         static_cast<int>(config_.capture.source),
         aqua::log_quote(effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved")));
@@ -445,18 +512,7 @@ bool ServerRuntime::start()
     // 几何（effective_format_/F）与 rtp_ssrc_ 构造期已定稿，这里提前构建无依赖
     // 问题;control_config.streams 仍在下方控制面配置处接线。
     {
-        net::ServerCapabilities caps;
-        // 两种 codec 都可以提供给客户端：PCM 是直通，Opus 用同一帧重新编码。
-        // 能不能真的服务由 validate_stream_key 判（Opus 的 48k/声道/帧长白名单），
-        // 不由"服务端自己跑的是哪个"预先排除——否则 PCM 服务端永远无法并行提供 Opus，
-        // 而"PCM 低延迟 + Opus 省带宽并存"正是这个设计的用途。
-        caps.allow_pcm = true;
-        caps.allow_opus = true;
-        // 每流不同帧长需要块环（帧队列只能供一种帧长）。
-        caps.per_stream_packet_duration = true;
-        caps.max_frame_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
-        caps.min_frame_count = config::MIN_FRAMES_PER_SLOT;
-        caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+        const auto caps = make_server_capabilities(config_);
         // ring 是唯一媒体分发路径（服务单流/多流）。环携带以帧为单位的源媒体时钟
         // （含跳变）;RTP 随机偏移由 dispatcher 统一加一次，不在环里叠加。
         // seqlock 跳变历史在环构造期一次性预分配，RT 首拍起即无锁无分配。
@@ -518,7 +574,7 @@ bool ServerRuntime::start()
             std::byte { });
         log_info_fmt("event=server.resampler_config input_hz={} output_hz={} codec={} group_delay_ms={:.3f} ledger_stage=resample",
             capture_format_.sample_rate, effective_format_.sample_rate,
-            audio::media_codec_kind_name(config_.codec), resample_latency_ms_);
+            audio::media_codec_kind_name(config_.default_codec), resample_latency_ms_);
     }
     // 采集路由来自用户配置（doc/devices_and_switching.md §3.2）：device 为空 =
     // FollowSystem，有值 = PreferredDevice。构造期解析的 effective_capture_device_
@@ -628,7 +684,7 @@ bool ServerRuntime::start()
             config_.ipv6.empty() ? std::string { "<none>" } : config_.ipv6,
             control_->bound_port(), udp_.local_endpoint().port(),
             udp_.served_families().to_string(),
-            audio::media_codec_kind_name(config_.codec), effective_format_.channels,
+            audio::media_codec_kind_name(config_.default_codec), effective_format_.channels,
             effective_format_.sample_rate, effective_frame_count_,
             effective_format_.sample_rate > 0
                 ? 1000.0 * static_cast<double>(effective_frame_count_)

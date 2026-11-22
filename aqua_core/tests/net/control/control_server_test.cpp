@@ -650,3 +650,92 @@ TEST(ControlServerTest, NonProductOpusDurationKeepsTheSpecificRejection)
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
     EXPECT_EQ(fixture.streams->size(), 0u);
 }
+
+// 只表态 codec、不表态时长：服务端用**该 codec** 的 per-codec 默认时长补齐，
+// 而不是把会话的 PCM 2 ms 几何硬套到 Opus 上（后者会被帧长白名单拒绝）。
+TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration)
+{
+    ServerFixture fixture;
+    // PCM 会话 2 ms = 96 帧；Opus 的 per-codec 默认是 5 ms = 240 帧。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/96, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "opus-default-duration";
+    request.desired.codec = 2; // Opus（线上值 = 枚举 +1）
+    request.desired.encoding = 1; // s16（Opus 接受）
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.codec, 1u) << "Opus 的线上值 = 枚举 1";
+    EXPECT_EQ(ack.frame_count, 240u) << "Opus 默认 5 ms @48k";
+    EXPECT_EQ(ack.packet_us, 5000u);
+    EXPECT_EQ(fixture.streams->size(), 1u);
+}
+
+// 与会话同 codec、未表态时长：必须沿用**会话实际时长**（会话可能被显式 F 覆盖），
+// 不能拿 per-codec 默认值（这里是 PCM 2 ms）把会话几何改掉。
+TEST(ControlServerTest, SameCodecWithoutDurationKeepsTheSessionDuration)
+{
+    ServerFixture fixture;
+    // 会话 PCM 5 ms = 240 帧；per-codec PCM 默认仍是 2 ms（96 帧）。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "pcm-session-duration";
+    request.desired.codec = 1; // PCM（线上值 = 枚举 +1）：明确表态，非"未表态"
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.codec, 0u);
+    EXPECT_EQ(ack.frame_count, 240u) << "会话的 5 ms，不是 PCM 默认 2 ms";
+    EXPECT_EQ(ack.packet_us, 5000u);
+}
+
+// per_stream_packet_duration = false：帧队列只能供一种帧长，未表态时长必须
+// 回落到会话几何；per-codec 默认值不能在这里生效（否则会拒绝本可服务的请求）。
+TEST(ControlServerTest, PerCodecDefaultDurationOnlyAppliesWhenPerStreamDurationIsAllowed)
+{
+    ServerFixture fixture;
+    // 会话 PCM 10 ms = 480 帧；若错误地套用 Opus 默认 5 ms，帧数 240 ≠ 480 会被拒。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/480, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/false));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "opus-session-duration";
+    request.desired.codec = 2; // Opus，未表态时长
+    request.desired.encoding = 1; // s16
+    ASSERT_TRUE(probe.send(request));
+    const auto wire = probe.receive();
+    ASSERT_FALSE(wire.empty());
+    const auto frame = net::split_frame(wire);
+    ASSERT_TRUE(frame.has_value());
+    net::ConnectAck ack;
+    ASSERT_TRUE(net::decode_message(frame->body, ack));
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.frame_count, 480u) << "会话 10 ms";
+    EXPECT_EQ(ack.packet_us, 10000u);
+}

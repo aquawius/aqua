@@ -16,6 +16,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/net/udp/udp_config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -50,6 +51,14 @@ struct ServerCapabilities {
     std::uint32_t max_datagram_bytes = 1400;
     bool allow_pcm = true;
     bool allow_opus = true;
+    // 每条流自己的默认打包时长（微秒）。客户端只指定 codec、不指定 packet_us 时，
+    // 协商用这里的值补齐（与会话 codec 相同时仍沿用会话的实际时长——会话才是
+    // 服务端自己的流，也可能被显式 F 覆盖）。二者来自 ServerRuntimeConfig 的
+    // per-codec 默认值，不是第二套产品数字。
+    std::uint32_t default_pcm_packet_us
+        = static_cast<std::uint32_t>(config::DEFAULT_PCM_PACKET_MS * 1000.0);
+    std::uint32_t default_opus_packet_us
+        = static_cast<std::uint32_t>(config::DEFAULT_OPUS_PACKET_MS * 1000.0);
     // 是否支持**每条流自己的打包时长**。为 false 时第二条流必须与会话同帧几何
     // （帧队列只能供一种帧长）；为 true 时由块环按流切帧。
     bool per_stream_packet_duration = false;
@@ -58,6 +67,15 @@ struct ServerCapabilities {
     std::uint32_t opus_max_channels = 2;
     std::uint32_t opus_min_kbps = 6;
     std::uint32_t opus_max_kbps = 512;
+
+    // 该 codec 的默认打包时长（微秒）。未知 codec 按 PCM 处理：StreamKey 里
+    // 只有这两个产品 codec，没有第三种可协商值。
+    [[nodiscard]] constexpr std::uint32_t default_packet_us(
+        audio::MediaCodecKind codec) const noexcept
+    {
+        return codec == audio::MediaCodecKind::Opus ? default_opus_packet_us
+                                                    : default_pcm_packet_us;
+    }
 };
 
 // 拒绝原因：结构化，GUI 直接显示；detail 是给人看的一句话。

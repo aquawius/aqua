@@ -47,7 +47,7 @@ int main(int argc, char** argv)
         if (!log_file.empty()) {
             aqua::log_info_fmt("event=cli.logging file=\"{}\"", aqua::log_quote(log_file));
         }
-        aqua::log_debug_fmt("event=cli.config log_level={} bind_v4={} bind_v6={} tcp_port={} udp_port={} channels={} sample_rate_hz={} encoding={} frame_count={} capture_source={} capture_device=\"{}\"",
+        aqua::log_debug_fmt("event=cli.config log_level={} bind_v4={} bind_v6={} tcp_port={} udp_port={} channels={} sample_rate_hz={} encoding={} frame_count={} default_codec={} default_pcm_ms={:.3f} default_opus_ms={:.3f} allow_pcm={} allow_opus={} capture_source={} capture_device=\"{}\"",
             aqua::log_level_name(log_level),
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
             cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
@@ -55,6 +55,9 @@ int main(int argc, char** argv)
             cfg.format ? cfg.format->channels : 0, cfg.format ? cfg.format->sample_rate : 0,
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
             cfg.frame_count,
+            aqua::audio::media_codec_kind_name(cfg.default_codec),
+            cfg.default_pcm_packet_duration_ms, cfg.default_opus_packet_duration_ms,
+            cfg.allow_pcm_connection, cfg.allow_opus_connection,
             static_cast<int>(cfg.capture.source),
             aqua::log_quote(cfg.capture.route.is_pinned() ? cfg.capture.route.device->value() : std::string("system")));
 
@@ -72,7 +75,7 @@ int main(int argc, char** argv)
             cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
             cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6, cfg.tcp_port,
             server->udp_port(), served_families.to_string(),
-            aqua::audio::media_codec_kind_name(cfg.codec), server->audio_format().channels,
+            aqua::audio::media_codec_kind_name(cfg.default_codec), server->audio_format().channels,
             server->audio_format().sample_rate,
             static_cast<int>(server->audio_format().encoding), server->frame_count(),
             server->audio_format().sample_rate > 0

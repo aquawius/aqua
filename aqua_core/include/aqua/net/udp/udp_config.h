@@ -58,11 +58,21 @@ inline constexpr std::size_t AUDIO_FRAGMENT_HEADER_BYTES = 2;
 inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
     = RTP_HEADER_BYTES + AUDIO_FRAGMENT_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
 
-// 打包时长的产品默认值（doc/configuration.md §1.2）：服务端不指定 --packet-duration-ms
-// 时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
+// 打包时长的产品默认值（doc/configuration.md §1.2）：服务端未显式配置 per-codec
+// 默认时长时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
 // （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（产品档位的平衡点）。
 inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
 inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
+
+// 打包时长配置的合法区间（毫秒，两端开/闭：0 < ms <= 100）。
+// 上界是产品承诺（旧 --packet-duration-ms 同样只开放到 100 ms）；非有限值
+// （NaN/±inf）由比较自然判为非法——不要用 std::isfinite 另写一份口径。
+inline constexpr double UDP_AUDIO_MAX_PACKET_MS = 100.0;
+
+[[nodiscard]] constexpr bool is_valid_packet_duration_ms(double ms) noexcept
+{
+    return ms > 0.0 && ms <= UDP_AUDIO_MAX_PACKET_MS;
+}
 
 // 包时长下限（ms）：包时长 = F / sample_rate。显式 F 可以小到让包率超出
 // pacing 的实现精度（等效退化成突发），交接队列也会按槽迅速溢出——例如

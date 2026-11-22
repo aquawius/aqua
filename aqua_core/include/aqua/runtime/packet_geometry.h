@@ -1,7 +1,9 @@
 #ifndef AQUA_RUNTIME_PACKET_GEOMETRY_H
 #define AQUA_RUNTIME_PACKET_GEOMETRY_H
 
-// 会话帧几何的**唯一决策规则**：显式 F > 显式打包时长 > codec 产品默认
+// 会话帧几何的**唯一决策规则**：显式 F > 打包时长 > codec 产品默认。
+// 服务端把 per-codec 默认时长（--default-pcm/opus-packet-duration-ms）作为
+// requested_ms 传进来；requested_ms == 0 时这里才回落到产品常量
 // （doc/configuration.md §1.2：PCM 2 ms / Opus 5 ms）。
 //
 // 从 ServerRuntime 的匿名函数提取出来，是为了让"默认值、产品档位、帧上限、
@@ -32,7 +34,7 @@ struct PacketGeometry {
 };
 
 // requested_frames 与 requested_ms 都为 0 时取 codec 产品默认。
-// requested_frames 非 0 时优先（两者互斥由 CLI 保证）。
+// requested_frames 非 0 时优先（显式 F 覆盖会话默认时长）。
 [[nodiscard]] constexpr PacketGeometry resolve_packet_geometry(
     const audio::AudioFormat& format, audio::MediaCodecKind codec,
     std::uint32_t requested_frames, double requested_ms) noexcept

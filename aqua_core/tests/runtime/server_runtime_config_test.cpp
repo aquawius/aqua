@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -62,6 +63,66 @@ TEST(ServerRuntimeConfigTest, DefaultConfigurationMatchesZeroArgumentServerBasel
     EXPECT_FALSE(cfg.capture.route.endpoint_request().has_value());
     EXPECT_FALSE(cfg.format.has_value());
     EXPECT_EQ(cfg.frame_count, 0u);
+    EXPECT_EQ(cfg.default_codec, aqua::audio::MediaCodecKind::Pcm);
+    EXPECT_DOUBLE_EQ(cfg.default_pcm_packet_duration_ms, 2.0);
+    EXPECT_DOUBLE_EQ(cfg.default_opus_packet_duration_ms, 5.0);
+    EXPECT_TRUE(cfg.allow_pcm_connection);
+    EXPECT_TRUE(cfg.allow_opus_connection);
+}
+
+TEST(ServerRuntimeConfigTest, CapabilitiesCarryAllowFlagsAndPerCodecDefaults)
+{
+    auto cfg = make_valid_config();
+    cfg.default_pcm_packet_duration_ms = 2.5;
+    cfg.default_opus_packet_duration_ms = 10.0;
+    cfg.allow_pcm_connection = true;
+    cfg.allow_opus_connection = false;
+
+    const auto caps = aqua::runtime::make_server_capabilities(cfg);
+    EXPECT_TRUE(caps.allow_pcm);
+    EXPECT_FALSE(caps.allow_opus);
+    EXPECT_TRUE(caps.per_stream_packet_duration);
+    EXPECT_EQ(caps.default_pcm_packet_us, 2500u);
+    EXPECT_EQ(caps.default_opus_packet_us, 10000u);
+    EXPECT_EQ(caps.default_packet_us(aqua::audio::MediaCodecKind::Pcm), 2500u);
+    EXPECT_EQ(caps.default_packet_us(aqua::audio::MediaCodecKind::Opus), 10000u);
+    EXPECT_EQ(caps.max_frame_bytes, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
+    EXPECT_EQ(caps.max_datagram_bytes, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+}
+
+TEST(ServerRuntimeConfigTest, SessionDurationAndFormatComeFromTheDefaultCodec)
+{
+    // PCM 会话：会话 F 由 default_pcm 派生；显式 F 存在时默认时长不再参与。
+    {
+        auto cfg = make_valid_config();
+        cfg.frame_count = 0;
+        cfg.default_pcm_packet_duration_ms = 2.5;
+        asio::io_context io;
+        auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+        EXPECT_EQ(runtime->frame_count(), 120u) << "2.5 ms @48 kHz";
+    }
+    {
+        auto cfg = make_valid_config();
+        cfg.frame_count = 96;
+        cfg.default_pcm_packet_duration_ms = 10.0;
+        asio::io_context io;
+        auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+        EXPECT_EQ(runtime->frame_count(), 96u) << "显式 F 赢过默认时长";
+    }
+    // Opus 会话：F 由 default_opus 派生，且会话格式固定 48 kHz（采集 44.1k 时 SRC）。
+    {
+        auto cfg = make_valid_config();
+        cfg.format = aqua::audio::AudioFormat {
+            aqua::audio::AudioEncoding::PCM_F32LE, 2, 44100
+        };
+        cfg.frame_count = 0;
+        cfg.default_codec = aqua::audio::MediaCodecKind::Opus;
+        cfg.default_opus_packet_duration_ms = 10.0;
+        asio::io_context io;
+        auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+        EXPECT_EQ(runtime->audio_format().sample_rate, 48000u);
+        EXPECT_EQ(runtime->frame_count(), 480u) << "10 ms @48 kHz";
+    }
 }
 
 TEST(ServerRuntimeConfigTest, RejectsInvalidListenAddresses)
@@ -123,7 +184,51 @@ TEST(ServerRuntimeConfigTest, RejectsNonProductOpusFrameCount)
 {
     // Opus 已实现，但产品档位只认 120/240/480/960 帧；144 不在白名单。
     auto cfg = make_valid_config();
-    cfg.codec = aqua::audio::MediaCodecKind::Opus;
+    cfg.default_codec = aqua::audio::MediaCodecKind::Opus;
+    expect_start_rejected(cfg);
+}
+
+TEST(ServerRuntimeConfigTest, RejectsInvalidDefaultPacketDurations)
+{
+    // 非有限/0/负值必须在启动期（碰后端之前）拒绝；caps 会把这些值传给逐流协商，
+    // 留到第一次握手才失败会让服务端看起来"启动成功但没人能连"。
+    for (const double bad : { 0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity(), 101.0 }) {
+        auto cfg = make_valid_config();
+        cfg.default_pcm_packet_duration_ms = bad;
+        expect_start_rejected(cfg);
+
+        cfg = make_valid_config();
+        cfg.default_opus_packet_duration_ms = bad;
+        expect_start_rejected(cfg);
+    }
+
+    // 区间合法但不在 Opus 产品菜单：同样拒绝。
+    for (const double bad : { 3.0, 40.0, 60.0 }) {
+        auto cfg = make_valid_config();
+        cfg.default_opus_packet_duration_ms = bad;
+        expect_start_rejected(cfg);
+    }
+}
+
+TEST(ServerRuntimeConfigTest, RejectsCodecConnectionCombinationsThatLeaveNoStream)
+{
+    // 两种 codec 都禁：没有可服务的流。
+    auto cfg = make_valid_config();
+    cfg.allow_pcm_connection = false;
+    cfg.allow_opus_connection = false;
+    expect_start_rejected(cfg);
+
+    // 会话自己的 codec 被禁：即使另一种还开着，服务端也开不出自己的流。
+    cfg = make_valid_config();
+    cfg.allow_pcm_connection = false;
+    cfg.allow_opus_connection = true;
+    expect_start_rejected(cfg);
+
+    cfg = make_valid_config();
+    cfg.default_codec = aqua::audio::MediaCodecKind::Opus;
+    cfg.allow_pcm_connection = true;
+    cfg.allow_opus_connection = false;
     expect_start_rejected(cfg);
 }
 

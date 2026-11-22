@@ -1,10 +1,13 @@
-// Server CLI 与 Core 的配置契约（v2 地址模型）。
+// Server CLI 与 Core 的配置契约（v2 地址模型 + alpha 期 codec/时长命名）。
 //
-// 钉住三件事：
-//   1. 默认值就是"两族都开、两条面各一个端口"；
-// 2. `--ipv4/--ipv6` 是**两条面共用的绑定地址**，`none` 关掉整族；
+// 钉住四件事：
+//   1. 默认值就是"两族都开、两条面各一个端口、pcm 2 ms / opus 5 ms、两种 codec 都允许"；
+//   2. `--ipv4/--ipv6` 是**两条面共用的绑定地址**，`none` 关掉整族；
 //   3. gRPC 时代的选项（--rpc-ip / --rpc-port / --udp-ipv4 / --udp-advertise-*）
-//      已经不存在——传进来必须是解析期错误，而不是被静默忽略。
+//      以及被本次收编的含糊选项（--codec / --packet-duration-ms）已经不存在——传进来
+//      必须是解析期错误，而不是被静默忽略；
+//   4. --default-codec 是会话/主 codec，per-codec 默认时长与 allow 旗标在解析期
+//      各自独立校验（没有互斥关系）。
 //
 // 用例只走参数解析：不碰音频设备、不绑 socket。
 
@@ -24,6 +27,7 @@ namespace {
 
 struct CliOutcome {
     aqua::cli::ParseOutcome outcome = aqua::cli::ParseOutcome::Error;
+    std::string stdout_text;
     std::string stderr_text;
     aqua::runtime::ServerRuntimeConfig config;
 };
@@ -41,14 +45,18 @@ CliOutcome run_server_cli(const std::vector<std::string>& args)
     }
 
     CliOutcome out;
-    std::ostringstream captured;
-    auto* const previous = std::cerr.rdbuf(captured.rdbuf());
+    std::ostringstream captured_out;
+    std::ostringstream captured_err;
+    auto* const previous_out = std::cout.rdbuf(captured_out.rdbuf());
+    auto* const previous_err = std::cerr.rdbuf(captured_err.rdbuf());
     aqua::LogLevel level = aqua::default_log_level();
     std::string log_file;
     out.outcome = aqua::cli::parse_server_cli(
         static_cast<int>(argv.size()), argv.data(), out.config, level, log_file);
-    std::cerr.rdbuf(previous);
-    out.stderr_text = captured.str();
+    std::cout.rdbuf(previous_out);
+    std::cerr.rdbuf(previous_err);
+    out.stdout_text = captured_out.str();
+    out.stderr_text = captured_err.str();
     return out;
 }
 
@@ -96,41 +104,150 @@ TEST(ServerCliContractTest, RejectsFamilyMismatch)
     expect_rejected({ "--ipv4", "::ffff:127.0.0.1" }, "--ipv4");
 }
 
-TEST(ServerCliContractTest, CodecOptionIsParsedAndValidated)
+TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewCodecContract)
+{
+    const auto result = run_server_cli({ "--help" });
+    ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Help);
+    for (const char* option : { "--default-codec", "--default-pcm-packet-duration-ms",
+             "--default-opus-packet-duration-ms", "--allow-pcm-connection",
+             "--allow-opus-connection", "--audio-packet-frames" }) {
+        EXPECT_NE(result.stdout_text.find(option), std::string::npos)
+            << option << " missing from help";
+    }
+    // 含糊的旧名字必须从帮助里消失（不是"还列着但解析拒绝"）。
+    EXPECT_EQ(result.stdout_text.find("--codec"), std::string::npos)
+        << "old --codec still advertised";
+    EXPECT_EQ(result.stdout_text.find("--packet-duration-ms"), std::string::npos)
+        << "old --packet-duration-ms still advertised";
+    // 默认值也是帮助契约的一部分。
+    EXPECT_NE(result.stdout_text.find("default: pcm"), std::string::npos);
+    EXPECT_NE(result.stdout_text.find("default: 2"), std::string::npos);
+    EXPECT_NE(result.stdout_text.find("default: 5"), std::string::npos);
+    EXPECT_NE(result.stdout_text.find("default: true"), std::string::npos);
+}
+
+TEST(ServerCliContractTest, RemovedAmbiguousServerFlagsAreRejected)
+{
+    // alpha 期硬切：不存在别名或兼容层。
+    EXPECT_EQ(run_server_cli({ "--codec", "pcm" }).outcome, aqua::cli::ParseOutcome::Error);
+    EXPECT_EQ(run_server_cli({ "--codec", "opus" }).outcome, aqua::cli::ParseOutcome::Error);
+    EXPECT_EQ(run_server_cli({ "--packet-duration-ms", "2" }).outcome,
+        aqua::cli::ParseOutcome::Error);
+    EXPECT_EQ(run_server_cli({ "--packet-duration-ms", "0" }).outcome,
+        aqua::cli::ParseOutcome::Error);
+}
+
+TEST(ServerCliContractTest, DefaultCodecOptionIsParsedAndValidated)
 {
     const auto pcm = run_server_cli({});
     ASSERT_EQ(pcm.outcome, aqua::cli::ParseOutcome::Run);
-    EXPECT_EQ(pcm.config.codec, aqua::audio::MediaCodecKind::Pcm);
+    EXPECT_EQ(pcm.config.default_codec, aqua::audio::MediaCodecKind::Pcm);
 
-    const auto opus = run_server_cli({ "--codec", "opus" });
+    const auto opus = run_server_cli({ "--default-codec", "opus" });
     ASSERT_EQ(opus.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << opus.stderr_text;
-    EXPECT_EQ(opus.config.codec, aqua::audio::MediaCodecKind::Opus);
+    EXPECT_EQ(opus.config.default_codec, aqua::audio::MediaCodecKind::Opus);
 
-    expect_rejected({ "--codec", "flac" }, "--codec");
+    expect_rejected({ "--default-codec", "flac" }, "invalid --default-codec");
 }
 
-TEST(ServerCliContractTest, OpusOnlyOpensTheProductPacketDurations)
+TEST(ServerCliContractTest, OpusDefaultDurationStaysOnTheProductMenu)
 {
     // 产品档位 = 2.5/5/10/20 ms（doc/configuration.md §1.2）。40/60 ms 是编码器能力，
     // 但不在产品选项里：必须在解析期拒绝，而不是启动后才在协商里失败。
     for (const char* ms : { "2.5", "5", "10", "20" }) {
-        const auto ok = run_server_cli({ "--codec", "opus", "--packet-duration-ms", ms });
+        const auto ok = run_server_cli(
+            { "--default-codec", "opus", "--default-opus-packet-duration-ms", ms });
         EXPECT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run)
             << ms << " stderr: " << ok.stderr_text;
     }
-    expect_rejected({ "--codec", "opus", "--packet-duration-ms", "40" },
-        "--packet-duration-ms");
-    expect_rejected({ "--codec", "opus", "--packet-duration-ms", "60" },
-        "--packet-duration-ms");
+    expect_rejected(
+        { "--default-codec", "opus", "--default-opus-packet-duration-ms", "40" },
+        "--default-opus-packet-duration-ms");
+    expect_rejected(
+        { "--default-codec", "opus", "--default-opus-packet-duration-ms", "60" },
+        "--default-opus-packet-duration-ms");
+    // 即使会话自己跑 PCM，Opus 的 per-codec 默认时长仍会被逐流协商使用：
+    // 非法档位不能留到第一次 Opus 握手才暴露。
+    expect_rejected({ "--default-codec", "pcm", "--default-opus-packet-duration-ms", "3" },
+        "--default-opus-packet-duration-ms");
     // 显式 F 走同一张菜单（48k：120/240/480/960）。
-    const auto frames_ok = run_server_cli({ "--codec", "opus", "--audio-packet-frames", "960" });
+    const auto frames_ok = run_server_cli(
+        { "--default-codec", "opus", "--audio-packet-frames", "960" });
     EXPECT_EQ(frames_ok.outcome, aqua::cli::ParseOutcome::Run)
         << frames_ok.stderr_text;
-    expect_rejected({ "--codec", "opus", "--audio-packet-frames", "1920" },
+    expect_rejected({ "--default-codec", "opus", "--audio-packet-frames", "1920" },
         "--audio-packet-frames");
-    // PCM 不受这张菜单限制。
-    const auto pcm = run_server_cli({ "--codec", "pcm", "--packet-duration-ms", "40" });
+    // PCM 会话的显式 F 不受 Opus 菜单限制。
+    const auto pcm = run_server_cli(
+        { "--default-codec", "pcm", "--audio-packet-frames", "1920" });
     EXPECT_EQ(pcm.outcome, aqua::cli::ParseOutcome::Run) << pcm.stderr_text;
+}
+
+TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
+{
+    const auto defaults = run_server_cli({});
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
+    EXPECT_DOUBLE_EQ(defaults.config.default_pcm_packet_duration_ms, 2.0);
+    EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 5.0);
+    EXPECT_EQ(defaults.config.frame_count, 0u);
+
+    const auto configured = run_server_cli({ "--default-pcm-packet-duration-ms", "2.5",
+        "--default-opus-packet-duration-ms", "10" });
+    ASSERT_EQ(configured.outcome, aqua::cli::ParseOutcome::Run) << configured.stderr_text;
+    EXPECT_DOUBLE_EQ(configured.config.default_pcm_packet_duration_ms, 2.5);
+    EXPECT_DOUBLE_EQ(configured.config.default_opus_packet_duration_ms, 10.0);
+
+    for (const char* bad : { "0", "-1", "nan", "inf", "101" }) {
+        expect_rejected({ "--default-pcm-packet-duration-ms", bad },
+            "--default-pcm-packet-duration-ms");
+        expect_rejected({ "--default-opus-packet-duration-ms", bad },
+            "--default-opus-packet-duration-ms");
+    }
+    // PCM 只受区间约束（码率档位由启动期几何决定）。
+    const auto pcm_long = run_server_cli({ "--default-pcm-packet-duration-ms", "40" });
+    EXPECT_EQ(pcm_long.outcome, aqua::cli::ParseOutcome::Run) << pcm_long.stderr_text;
+}
+
+TEST(ServerCliContractTest, ExplicitFramesOverrideOnlyTheSessionDuration)
+{
+    // 默认时长与显式 F 不再互斥：前者服务客户端默认，后者是会话几何的 dev override。
+    const auto result = run_server_cli({ "--default-pcm-packet-duration-ms", "10",
+        "--default-opus-packet-duration-ms", "20", "--audio-packet-frames", "240" });
+    ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+    EXPECT_EQ(result.config.frame_count, 240u);
+    EXPECT_DOUBLE_EQ(result.config.default_pcm_packet_duration_ms, 10.0);
+    EXPECT_DOUBLE_EQ(result.config.default_opus_packet_duration_ms, 20.0);
+}
+
+TEST(ServerCliContractTest, AllowConnectionFlagsDefaultTrueAndAreEnforced)
+{
+    const auto defaults = run_server_cli({});
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
+    EXPECT_TRUE(defaults.config.allow_pcm_connection);
+    EXPECT_TRUE(defaults.config.allow_opus_connection);
+
+    const auto no_pcm = run_server_cli({ "--default-codec", "opus",
+        "--allow-pcm-connection=false" });
+    ASSERT_EQ(no_pcm.outcome, aqua::cli::ParseOutcome::Run) << no_pcm.stderr_text;
+    EXPECT_FALSE(no_pcm.config.allow_pcm_connection);
+    EXPECT_TRUE(no_pcm.config.allow_opus_connection);
+
+    const auto no_opus = run_server_cli({ "--default-codec", "pcm",
+        "--allow-opus-connection=false" });
+    ASSERT_EQ(no_opus.outcome, aqua::cli::ParseOutcome::Run) << no_opus.stderr_text;
+    EXPECT_TRUE(no_opus.config.allow_pcm_connection);
+    EXPECT_FALSE(no_opus.config.allow_opus_connection);
+
+    // 一个 codec 都不留：没有可服务的流。
+    expect_rejected({ "--allow-pcm-connection=false", "--allow-opus-connection=false" },
+        "at least one codec");
+    // 默认 codec 被自己禁掉：服务器连自己的流都开不出来。
+    expect_rejected({ "--default-codec", "pcm", "--allow-pcm-connection=false" },
+        "default-codec");
+    expect_rejected({ "--default-codec", "opus", "--allow-opus-connection=false" },
+        "default-codec");
+    // `--flag false` 不是布尔值语法；必须响亮拒绝而不是静默当成 true。
+    expect_rejected({ "--allow-pcm-connection", "false" }, "unexpected argument");
 }
 
 TEST(ServerCliContractTest, RejectsZeroPorts)
@@ -150,34 +267,17 @@ TEST(ServerCliContractTest, RemovedGrpcOptionsAreRejected)
     }
 }
 
-// 播放/打包相关默认值：0 = codec 产品默认（PCM 2ms / Opus 5ms），由服务端在
-// 启动期按 codec 解析；CLI 不在这里替它猜帧数。
-TEST(ServerCliContractTest, AudioDefaultsAreCodecDerived)
+TEST(ServerCliContractTest, AudioDefaultsComeFromTheSelectedDefaultCodec)
 {
     const auto result = run_server_cli({});
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
-    EXPECT_DOUBLE_EQ(result.config.packet_duration_ms, 0.0);
+    EXPECT_EQ(result.config.default_codec, aqua::audio::MediaCodecKind::Pcm);
     EXPECT_EQ(result.config.frame_count, 0u);
     EXPECT_EQ(result.config.capture.source, aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK);
     EXPECT_EQ(result.config.session_timeout.count(),
         aqua::config::SESSION_TIMEOUT.count());
     EXPECT_EQ(result.config.session_reap_interval.count(),
         aqua::config::SESSION_REAP_INTERVAL.count());
-}
-
-TEST(ServerCliContractTest, ExplicitPacketDurationReachesTheConfig)
-{
-    const auto result = run_server_cli({ "--packet-duration-ms", "2.5" });
-    ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
-    EXPECT_DOUBLE_EQ(result.config.packet_duration_ms, 2.5);
-}
-
-TEST(ServerCliContractTest, PacketDurationAndExplicitFramesAreMutuallyExclusive)
-{
-    expect_rejected({ "--packet-duration-ms", "5", "--audio-packet-frames", "240" },
-        "mutually exclusive");
-    expect_rejected({ "--packet-duration-ms", "-1" }, "packet-duration-ms");
-    expect_rejected({ "--packet-duration-ms", "101" }, "packet-duration-ms");
 }
 
 TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
@@ -210,7 +310,7 @@ TEST(ServerCliContractTest, SessionTimersAreBounded)
 
 TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)
 {
-    expect_rejected({ "--codec", "flac" }, "invalid --codec");
+    expect_rejected({ "--default-codec", "flac" }, "invalid --default-codec");
     // 编码/声道/采样率必须成组出现。
     expect_rejected({ "--audio-encoding", "f32" }, "audio-encoding");
     expect_rejected({ "--audio-encoding", "f32", "--audio-channels", "2" },

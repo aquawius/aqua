@@ -32,6 +32,22 @@ namespace {
         }
     }
 
+    // 默认时长用字符串接收后自己解析：这样 "nan"/"inf"/尾部垃圾都能给出
+    // 带选项名的错误，而不是 cxxopts 的 "Argument 'nan' failed to parse"。
+    [[nodiscard]] std::optional<double> parse_milliseconds(const std::string& text)
+    {
+        try {
+            std::size_t consumed = 0;
+            const double value = std::stod(text, &consumed);
+            if (consumed != text.size()) {
+                return std::nullopt;
+            }
+            return value;
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
+
 } // namespace
 
 ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfig& config,
@@ -49,7 +65,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
         ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50051, the same number as --tcp-port (TCP and UDP are different protocol spaces, so one number can serve both).",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
-        ("codec", "Session codec: pcm|opus. Sets the server's own stream and what a client that states no preference gets. A client may still negotiate the other codec when the frame geometry allows it (PCM is a passthrough of the same samples, Opus re-encodes them), so PCM-low-latency and Opus-bandwidth-saving receivers can coexist. Default pcm.",
+        ("default-codec", "Session/primary codec: pcm|opus. This is the server's own stream, the default for clients that state no codec preference, and it fixes the session format (Opus requires 48 kHz) and the session default packet duration (taken from the matching --default-*-packet-duration-ms). Clients may still negotiate the other codec as a per-stream codec when that codec is allowed. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
         ("audio-encoding", "PCM sample encoding for the stream; allowed values: s16|s24|s32|f32|u8. Must be set together with --audio-channels and --audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
@@ -57,9 +73,15 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint32_t>())
         ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
-        ("packet-duration-ms", "Packet duration in milliseconds: the audio-domain knob. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Opus accepts 2.5/5/10/20 ms (product menu); PCM accepts any duration whose frame fits the 8 KiB frame ceiling. 0 = the codec product default (PCM 2 ms, Opus 5 ms). Frames above the datagram budget are fragmented by the transport. Cannot be combined with --audio-packet-frames.",
-            cxxopts::value<double>()->default_value("0"))
-        ("audio-packet-frames", "Explicit sample-frame count F packed into each UDP audio packet, for dev/AB runs; 0 = derive F from --packet-duration-ms (or the codec default). Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
+        ("default-pcm-packet-duration-ms", "Default packet duration in milliseconds for PCM streams: used by the session itself when --default-codec=pcm, and by any client that requests PCM without an explicit packet duration. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Must be finite and within (0, 100] ms. Default 2. Explicit --audio-packet-frames overrides the session F only.",
+            cxxopts::value<std::string>()->default_value("2"))
+        ("default-opus-packet-duration-ms", "Default packet duration in milliseconds for Opus streams: used by the session itself when --default-codec=opus, and by any client that requests Opus without an explicit packet duration. The product menu is 2.5/5/10/20 ms only (48 kHz: 120/240/480/960 frames). Default 5. Explicit --audio-packet-frames overrides the session F only.",
+            cxxopts::value<std::string>()->default_value("5"))
+        ("allow-pcm-connection", "Allow clients to negotiate a PCM stream (yes|no, default yes). Use --allow-pcm-connection=false to refuse PCM; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. A bare --allow-pcm-connection means true; write the value with '=' for false.",
+            cxxopts::value<bool>()->default_value("true"))
+        ("allow-opus-connection", "Allow clients to negotiate an Opus stream (yes|no, default yes). Use --allow-opus-connection=false to refuse Opus; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. A bare --allow-opus-connection means true; write the value with '=' for false.",
+            cxxopts::value<bool>()->default_value("true"))
+        ("audio-packet-frames", "Explicit session sample-frame count F, for dev/AB runs; 0 = derive F from the session default packet duration (the --default-*-packet-duration-ms of --default-codec). Overrides only the session F; per-stream clients still resolve their own codec's default duration unless they request one. Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). With --default-codec=opus only the product counts 120/240/480/960 are accepted. F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("capture", "What the server captures; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device-id resolves in.",
             cxxopts::value<std::string>()->default_value("loopback"))
@@ -90,6 +112,15 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         if (result["version"].as<bool>()) {
             std::cout << "aqua_server " AQUA_SERVER_CLI_VERSION " (" AQUA_GIT_HASH ")\n";
             return ParseOutcome::Version;
+        }
+
+        // 布尔选项用 --name=false 表达；cxxopts 不会把 `--name false` 里的 false
+        // 当成值（会设置 true 并把 false 留成位置参数）。这里把任何剩余参数
+        // 响亮拒绝，避免"写了 false 却生效 true"。
+        if (!result.unmatched().empty()) {
+            std::cerr << "unexpected argument '" << result.unmatched().front()
+                      << "'; boolean options take their value with '=' (e.g. --allow-pcm-connection=false)\n";
+            return ParseOutcome::Error;
         }
 
         if (result["list-devices"].as<bool>()) {
@@ -129,26 +160,60 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             config.format.reset();
         }
 
-        const auto capture_mode = result["capture"].as<std::string>();
-        if (capture_mode != "loopback" && capture_mode != "input") {
-            std::cerr << "invalid --capture: expected loopback|input\n";
+        const auto default_codec_name = result["default-codec"].as<std::string>();
+        if (default_codec_name == "pcm") {
+            config.default_codec = aqua::audio::MediaCodecKind::Pcm;
+        } else if (default_codec_name == "opus") {
+            config.default_codec = aqua::audio::MediaCodecKind::Opus;
+        } else {
+            std::cerr << "invalid --default-codec: expected pcm|opus\n";
+            return ParseOutcome::Error;
+        }
+
+        const auto default_pcm_ms = parse_milliseconds(
+            result["default-pcm-packet-duration-ms"].as<std::string>());
+        if (!default_pcm_ms || !aqua::config::is_valid_packet_duration_ms(*default_pcm_ms)) {
+            std::cerr << "invalid --default-pcm-packet-duration-ms: must be finite and within (0, "
+                      << aqua::config::UDP_AUDIO_MAX_PACKET_MS << "] ms\n";
+            return ParseOutcome::Error;
+        }
+        config.default_pcm_packet_duration_ms = *default_pcm_ms;
+        const auto default_opus_ms = parse_milliseconds(
+            result["default-opus-packet-duration-ms"].as<std::string>());
+        if (!default_opus_ms || !aqua::config::is_valid_packet_duration_ms(*default_opus_ms)) {
+            std::cerr << "invalid --default-opus-packet-duration-ms: must be finite and within (0, "
+                      << aqua::config::UDP_AUDIO_MAX_PACKET_MS << "] ms\n";
+            return ParseOutcome::Error;
+        }
+        if (!aqua::audio::is_product_opus_packet_duration_ms(*default_opus_ms)) {
+            std::cerr << "invalid --default-opus-packet-duration-ms: the product offers "
+                         "2.5/5/10/20 ms only\n";
+            return ParseOutcome::Error;
+        }
+        config.default_opus_packet_duration_ms = *default_opus_ms;
+
+        config.allow_pcm_connection = result["allow-pcm-connection"].as<bool>();
+        config.allow_opus_connection = result["allow-opus-connection"].as<bool>();
+        if (!config.allow_pcm_connection && !config.allow_opus_connection) {
+            std::cerr << "invalid --allow-pcm-connection/--allow-opus-connection: at least one codec must stay allowed\n";
+            return ParseOutcome::Error;
+        }
+        if (config.default_codec == audio::MediaCodecKind::Pcm
+            && !config.allow_pcm_connection) {
+            std::cerr << "invalid --default-codec pcm: --allow-pcm-connection=false forbids "
+                         "the session's own codec\n";
+            return ParseOutcome::Error;
+        }
+        if (config.default_codec == audio::MediaCodecKind::Opus
+            && !config.allow_opus_connection) {
+            std::cerr << "invalid --default-codec opus: --allow-opus-connection=false forbids "
+                         "the session's own codec\n";
             return ParseOutcome::Error;
         }
 
         const auto requested_packet_frames = result["audio-packet-frames"].as<std::uint32_t>();
-        const auto requested_packet_ms = result["packet-duration-ms"].as<double>();
-        if (requested_packet_ms < 0.0 || requested_packet_ms > 100.0) {
-            std::cerr << "invalid --packet-duration-ms: must be 0 (unset) or within (0, 100] ms\n";
-            return ParseOutcome::Error;
-        }
-        if (requested_packet_ms > 0.0 && requested_packet_frames != 0) {
-            std::cerr << "--packet-duration-ms and --audio-packet-frames are mutually exclusive: "
-                         "the duration derives F, so give only one of them\n";
-            return ParseOutcome::Error;
-        }
-        config.packet_duration_ms = requested_packet_ms;
         if (requested_packet_frames != 0 && requested_packet_frames < kMinPacketFrames) {
-            std::cerr << "invalid --audio-packet-frames: must be 0 (derive from duration) or at "
+            std::cerr << "invalid --audio-packet-frames: must be 0 (use the default duration) or at "
                          "least "
                       << kMinPacketFrames << "\n";
             return ParseOutcome::Error;
@@ -164,6 +229,22 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
                 return ParseOutcome::Error;
             }
         }
+        // 显式 F 只在会话自己跑 Opus 时受产品帧长菜单约束；PCM 会话的 F 可以是
+        // 任意合法几何（请求 Opus 的客户端按 per-codec 默认时长单独成流）。
+        if (config.default_codec == audio::MediaCodecKind::Opus
+            && requested_packet_frames != 0
+            && !aqua::audio::is_product_opus_frame_count(requested_packet_frames)) {
+            std::cerr << "invalid --audio-packet-frames for Opus: the product offers "
+                         "120/240/480/960 frames (2.5/5/10/20 ms at 48 kHz) only\n";
+            return ParseOutcome::Error;
+        }
+        config.frame_count = requested_packet_frames;
+
+        const auto capture_mode = result["capture"].as<std::string>();
+        if (capture_mode != "loopback" && capture_mode != "input") {
+            std::cerr << "invalid --capture: expected loopback|input\n";
+            return ParseOutcome::Error;
+        }
 
         if (result["tcp-port"].as<std::uint16_t>() == 0) {
             std::cerr << "invalid --tcp-port: must be > 0\n";
@@ -178,33 +259,6 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::Error;
         }
 
-        const auto codec_name = result["codec"].as<std::string>();
-        if (codec_name == "pcm") {
-            config.codec = aqua::audio::MediaCodecKind::Pcm;
-        } else if (codec_name == "opus") {
-            config.codec = aqua::audio::MediaCodecKind::Opus;
-        } else {
-            std::cerr << "invalid --codec: expected pcm|opus\n";
-            return ParseOutcome::Error;
-        }
-        if (config.codec == audio::MediaCodecKind::Opus) {
-            // 产品档位（doc/configuration.md §1.2）：40/60 ms 编码器支持，但产品不开放。
-            const auto is_product_ms = [](double ms) {
-                return ms == 2.5 || ms == 5.0 || ms == 10.0 || ms == 20.0;
-            };
-            if (requested_packet_ms > 0.0 && !is_product_ms(requested_packet_ms)) {
-                std::cerr << "invalid --packet-duration-ms for Opus: the product offers "
-                             "2.5/5/10/20 ms only\n";
-                return ParseOutcome::Error;
-            }
-            if (requested_packet_frames != 0
-                && !aqua::audio::is_product_opus_frame_count(requested_packet_frames)) {
-                std::cerr << "invalid --audio-packet-frames for Opus: the product offers "
-                             "120/240/480/960 frames (2.5/5/10/20 ms at 48 kHz) only\n";
-                return ParseOutcome::Error;
-            }
-        }
-        config.frame_count = requested_packet_frames;
         config.udp_port = result["udp-port"].as<std::uint16_t>();
         if (config.udp_port == 0) {
             std::cerr << "invalid --udp-port: must be > 0\n";

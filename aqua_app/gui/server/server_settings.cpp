@@ -86,7 +86,7 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             out.audio_format = true;
         } else if (name == "audio-packet-frames") {
             out.packet_frames = true;
-        } else if (name == "codec") {
+        } else if (name == "default-codec") {
             out.codec = true;
         } else if (name == "log-level") {
             out.log_level = true;

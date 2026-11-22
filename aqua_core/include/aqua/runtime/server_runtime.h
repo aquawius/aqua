@@ -13,6 +13,7 @@
 #include "aqua/diagnostics/server_diagnostics_snapshot.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/control/control_server.h"
+#include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/audio_network_dispatcher.h"
@@ -45,20 +46,29 @@ namespace aqua::runtime {
 struct ServerRuntimeConfig {
     // nullopt = use capture backend shared-mode default format.
     std::optional<audio::AudioFormat> format;
-    // 会话的**打包时长**（毫秒）。这是用户面的输入，F 由 server 用会话采样率派生：
-    //   F = floor(packet_duration_ms × sample_rate / 1000)
-    // 0 = 未指定（按 codec 产品默认：PCM 2 ms / Opus 5 ms）。
-    // 打包时长是音频域概念；MTU 与分片属于网络层，不应参与"一包多长"的决定。
-    double packet_duration_ms = 0.0;
+    // 显式会话 F（`--audio-packet-frames`，开发/AB 用）：非 0 时**覆盖**会话默认
+    // 打包时长，是会话几何的唯一来源。0 = 由 default_codec 对应默认时长派生。
     std::uint32_t frame_count = 0;
+    // 各 codec 的默认打包时长（毫秒）。会话本身的默认时长取
+    // default_codec 那一项；客户端只指定 codec 而不指定时长时，按它请求的
+    // codec 取对应项（per-stream 协商）。合法区间 (0, 100] ms，Opus 还必须在
+    // 产品菜单 2.5/5/10/20 ms 内。校验在 CLI 与 start() 各有一道（Core 是公共入口）。
+    double default_pcm_packet_duration_ms = config::DEFAULT_PCM_PACKET_MS;
+    double default_opus_packet_duration_ms = config::DEFAULT_OPUS_PACKET_MS;
     // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**。空字符串 = 关闭该族
     // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。
     std::string ipv4 = config::DEFAULT_UDP_IPV4;
     std::string ipv6 = config::DEFAULT_UDP_IPV6;
     // 控制面端口（TCP；数据面恒走 UDP，同一数字端口互不冲突）。
     std::uint16_t tcp_port = config::DEFAULT_TCP_PORT;
-    // 会话 codec（`--codec`）。一次运行一个值；广播模型下所有客户端共享它。
-    audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
+    // 会话/主 codec（`--default-codec`）：服务端自己的流、未表态客户端的默认，
+    // 并决定会话格式（Opus 会话固定 48 kHz）与会话默认打包时长。一次运行一个值。
+    audio::MediaCodecKind default_codec { audio::MediaCodecKind::Pcm };
+    // 是否允许客户端按流协商 PCM / Opus（`--allow-pcm-connection` /
+    // `--allow-opus-connection`）。直接灌进 ServerCapabilities.allow_pcm/opus；
+    // 至少开一个，且 default_codec 必须在允许集合内。
+    bool allow_pcm_connection = true;
+    bool allow_opus_connection = true;
     // 两族共用的数据面端口。必须 > 0：临时端口一旦被握手通告出去就是错的
     // （本层校验，不依赖 CLI 是否拦过）。
     std::uint16_t udp_port = config::DEFAULT_UDP_PORT;
@@ -70,7 +80,31 @@ struct ServerRuntimeConfig {
         .format = std::nullopt,
         .frames_per_buffer = 0,
     };
+
+    // 该 codec 的默认打包时长（毫秒）。只读配置，不做 codec 合法性判断。
+    [[nodiscard]] double default_packet_duration_ms(audio::MediaCodecKind codec) const noexcept
+    {
+        return codec == audio::MediaCodecKind::Opus ? default_opus_packet_duration_ms
+                                                    : default_pcm_packet_duration_ms;
+    }
+
+    // 会话实际使用的打包时长请求（毫秒）：显式 F 存在时为 0（F 赢），否则取
+    // default_codec 的默认值。非法值返回 0，交由 start() 的显式校验拒绝；
+    // 这样构造期不会把 NaN/inf 喂进帧几何算式。
+    [[nodiscard]] double session_packet_duration_ms() const noexcept
+    {
+        if (frame_count != 0 || !config::is_valid_packet_duration_ms(
+                default_packet_duration_ms(default_codec))) {
+            return 0.0;
+        }
+        return default_packet_duration_ms(default_codec);
+    }
 };
+
+// 由配置生成握手能力（纯函数）：allow_pcm/opus 直接取配置，per-codec 默认
+// 打包时长按毫秒→微秒换算。start() 用同一函数，测试可不动设备直接钉住契约。
+[[nodiscard]] net::ServerCapabilities make_server_capabilities(
+    const ServerRuntimeConfig& config) noexcept;
 
 class ServerRuntime final : public std::enable_shared_from_this<ServerRuntime> {
 public:

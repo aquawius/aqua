@@ -202,6 +202,24 @@ TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
     ServerCapabilities caps = make_caps();
     caps.allow_opus = false;
     EXPECT_EQ(validate_stream_key(caps, opus_key()).reject, StreamReject::CodecUnsupported);
+
+    caps = make_caps();
+    caps.allow_pcm = false;
+    EXPECT_EQ(validate_stream_key(caps, pcm_key()).reject, StreamReject::CodecUnsupported);
+}
+
+// 能力里的 per-codec 默认打包时长是协商补齐的唯一来源；默认值必须与产品口径一致。
+TEST(ServerCapabilitiesTest, PerCodecDefaultPacketDurationsFollowTheProductDefaults)
+{
+    const ServerCapabilities caps;
+    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Pcm), 2000u);
+    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Opus), 5000u);
+
+    ServerCapabilities custom = caps;
+    custom.default_pcm_packet_us = 2500;
+    custom.default_opus_packet_us = 10000;
+    EXPECT_EQ(custom.default_packet_us(MediaCodecKind::Pcm), 2500u);
+    EXPECT_EQ(custom.default_packet_us(MediaCodecKind::Opus), 10000u);
 }
 
 // Opus 编码器的原生输入只有 s16 / f32。s24/s32/u8 在编码器内部就是一次隐式
