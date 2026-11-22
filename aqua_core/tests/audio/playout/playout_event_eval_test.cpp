@@ -1,4 +1,4 @@
-// C2 事件触发 target 评估的生产语义（u64 路径）。
+// stall 事件触发 target 评估的生产语义（u64 路径）。
 //
 // 几何：PCM F=96 @48k（2ms 槽），capacity 64 槽（128ms），初始 target 18ms =
 // 9 槽。u64 漂移地板 = 400ppm×10s(4ms) + packet(2ms) + 名义 block(10ms) +

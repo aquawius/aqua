@@ -108,7 +108,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
-    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 30.0) << "C2 默认开";
+    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 30.0) << "事件触发评估默认开";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_interval);
@@ -178,7 +178,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_TRUE(prov.splice);
 }
 
-// C2 事件触发旋钮的边界：阈值 >=0（0 = 关闭）；事件启用时间隔必须 >0。
+// stall 事件触发评估旋钮的边界：阈值 >=0（0 = 关闭）；事件启用时间隔必须 >0。
 // 阈值 0 + 间隔 0 表示"彻底关闭"，必须被接受而不是报错。
 TEST(CliClientOptionsContractTest, EventEvalThresholdAndIntervalAreValidated)
 {

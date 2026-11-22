@@ -772,7 +772,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     policy.splice = config_.playout_splice_enabled;
     policy.stall_cap_ms = resolve_playout_stall_cap_ms(config_, packet_ms);
-    // C2 事件触发评估：阈值 0 = 关闭；间隔 <=0 同样在 controller 门里关闭。
+    // stall 事件触发评估：阈值 0 = 关闭；间隔 <=0 同样在 controller 门里关闭。
     // 与 stall 上限一样，解析后的值必须真的接进策略，否则就是"解析了、没生效"。
     policy.event_eval_stall_threshold_ms = config_.playout_event_eval_stall_threshold_ms;
     policy.event_eval_min_interval_ms = config_.playout_event_eval_min_interval_ms;

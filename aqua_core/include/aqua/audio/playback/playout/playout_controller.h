@@ -411,7 +411,7 @@ public:
     {
         return target_changes_.load(std::memory_order_relaxed);
     }
-    // C2 事件触发评估的累计次数（诊断/测试读；u16 恒 0）。与 target_changes_ 相同，
+    // stall 事件触发评估的累计次数（诊断/测试读；u16 恒 0）。与 target_changes_ 相同，
     // reset 不清零：它回答"本次进程里事件触发做过多少次评估"，不是会话内计数。
     [[nodiscard]] std::uint64_t event_eval_count() const noexcept
     {
@@ -734,7 +734,7 @@ private:
     std::uint32_t sample_rate_ = 48000;
     // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
-    // C2 事件触发评估的上一拍（push strand 独占 plain；reset 清零）。只用于最小间隔，
+    // stall 事件触发评估的上一拍（push strand 独占 plain；reset 清零）。只用于最小间隔，
     // **不参与 5s 网格**——事件评估不得重排周期评估的相位。
     std::uint64_t last_event_eval_ns_ = 0;
     std::atomic<std::uint64_t> target_changes_ { 0 };

@@ -195,7 +195,7 @@ inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
 inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
     = static_cast<double>(PLAYOUT_TARGET_EVAL_PERIOD_NS) / 1'000'000.0;
 
-// ---- C2 事件触发评估（仅 u64 生产路径）----
+// ---- stall 事件触发评估（仅 u64 生产路径）----
 //
 // 5s 网格是稳态节拍；一次真实 stall 已经发生"恢复风险"时，再等最多 5s 才评估
 // 会把恢复包的合流全部留给高水位修剪/掩盖。事件触发 = 该 push 的

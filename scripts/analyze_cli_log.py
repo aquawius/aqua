@@ -8,19 +8,19 @@ Prints:
   - startup / lifecycle / stream events (negotiation, session, stream ready/released)
   - warnings and errors
   - 1 Hz diagnostics: playout lead_ms/target_ms/rate_ratio/counters, rx rate,
-    heartbeat misses (new snapshot keys; pre-P8 keys are still parsed as fallback)
+    heartbeat misses (new snapshot keys; legacy keys are still parsed as fallback)
   - server encode/broadcast totals and session count
   - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
 
 Sections are classified **by format**: a line whose message starts with `event=`
-is matched only against the P8 `event=<domain>.<action>` patterns; every other
-line is matched only against the pre-P8 prose patterns. Splitting the two
-generations is what keeps a bare prose substring (`degraded`, `failed`, ...)
-inside a new event's *value* from being misread as a fault. Old logs contain no
-`event=`-prefixed lines, so their output is byte-identical to before.
+is matched only against the event-schema `event=<domain>.<action>` patterns;
+every other line is matched only against the legacy prose patterns. Splitting
+the two generations is what keeps a bare prose substring (`degraded`, `failed`,
+...) inside a new event's *value* from being misread as a fault. Old logs
+contain no `event=`-prefixed lines, so their output is byte-identical to before.
 
-Snapshot keys: the new P8 key is read first and the pre-P8 key is the fallback
-(`lead_ms`/`lead`, `rx_pkts`/`rx`, ...) — 新键优先、旧键兼容.
+Snapshot keys: the new event-schema key is read first and the legacy key is the
+fallback (`lead_ms`/`lead`, `rx_pkts`/`rx`, ...) — 新键优先、旧键兼容.
 
 Only reads text logs; no dependencies beyond the standard library.
 """
@@ -33,15 +33,15 @@ LINE = re.compile(r"^\[(?P<ts>[^\]]+)\] \[[^\]]+\] \[(?P<lvl>[a-z]+)\] (?P<msg>.
 # 值可以带双引号（schema 规定含空白的字符串值必须引用）；引号内允许空白与 `{}`。
 KV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(\"(?:\\.|[^\"\\])*\"|[^\s{}]+)")
 NUM = re.compile(r"^-?\d+(?:\.\d+)?")
-# 旧格式（P8 快照键规范化之前）：`lead=6(12.0ms)` / `tgt=6(12.0ms)`。
+# 旧格式（快照键规范化之前）：`lead=6(12.0ms)` / `tgt=6(12.0ms)`。
 OLD_LEAD = re.compile(r"^(-?\d+)\((-?\d+(?:\.\d+)?)ms\)$")
-# 逐包到达语料：P8 起是 `event=playout.pot ... arrival_ns=...`；旧日志
-# （`JBT seq=... ts=... arr_ns=...`）保留 fallback，P10 再删。
+# 逐包到达语料：事件化日志格式起是 `event=playout.pot ... arrival_ns=...`；旧日志
+# （`JBT seq=... ts=... arr_ns=...`）保留 fallback，后续清理时再删。
 POT_ARR = re.compile(r"event=playout\.pot .*?\barrival_ns=(\d+)")
 JBT_ARR = re.compile(r"JBT seq=\d+ ts=\d+ arr_ns=(\d+)")
 
-# 1 Hz 快照块的键在 P8 里改名。分片期间旧日志仍要能分析：优先读新键，
-# 取不到再回退旧键（P10 删 fallback）。标签跟着实际读到的键走，这样旧日志
+# 1 Hz 快照块的键在事件化日志格式里改名。分片期间旧日志仍要能分析：优先读新键，
+# 取不到再回退旧键（后续清理时删 fallback）。标签跟着实际读到的键走，这样旧日志
 # 的输出与改名前逐字节一致，新日志则打印新短名。
 PO_MS_KEYS = (("lead_ms", "lead"), ("target_ms", "tgt"))
 PO_RATIO_KEYS = ("rate_ratio", "ratio")
@@ -59,7 +59,7 @@ NET_RX_LABELS = {NET_RX_KEYS[0]: "rx_pkts", NET_RX_KEYS[1]: "rx_pkt"}
 NET_HB_MISS_KEYS = ("heartbeat_ack_misses", "miss")
 NET_HB_MISS_LABELS = {NET_HB_MISS_KEYS[0]: "heartbeat_ack_misses", NET_HB_MISS_KEYS[1]: "hb_miss"}
 
-# 三段的旧散文串（P8 之前的日志；p8 schema 的 27 条"散文→event"映射的旧侧）。
+# 三段的旧散文串（事件化日志格式之前的日志；event schema 的 27 条"散文→event"映射的旧侧）。
 STARTUP_OLD = (r"(logging to|CLI config:|ServerRuntime started|ClientRuntime started"
                r"|negotiated stream|playback format stage|playback served by PacketStore"
                r"|control server: listening|UDP data plane ready)")
@@ -68,7 +68,7 @@ STREAM_OLD = (r"(Session created:|Session removed:|session 0x[0-9A-F]+ created"
               r"|UDP session established|association established)")
 FAULT_OLD = (r"(degraded|failed|rejected|exhausted|overflow|mismatch|timeline jump"
              r"|ignored audio|stall:|reanchor)")
-# 新格式：同一条事实的 `event=<domain>.<action>` 形式（P8 起）。
+# 新格式：同一条事实的 `event=<domain>.<action>` 形式（事件化日志格式起）。
 STARTUP_EVENT = (r"(event=(?:cli|gui)\.logging\b|event=cli\.config\b"
                  r"|event=server\.started\b|event=client\.started\b"
                  r"|event=client\.stream_negotiated\b|event=client\.playback_format\b"

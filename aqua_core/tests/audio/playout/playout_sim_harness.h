@@ -206,15 +206,15 @@ struct Phase {
 // `last_target_eval_ns_ = now` path). The real 5s gate is untouched.
 //
 // Semantics:
-//   once_per_episode=true  (C1): at most one extra eval between estimator
-//                                 drains (stall_peak returns to 0).
-//   once_per_episode=false (C2): repeated evals, rate-limited to
+//   once_per_episode=true  (one-shot evaluation): at most one extra eval between
+//                                 estimator drains (stall_peak returns to 0).
+//   once_per_episode=false (repeated evaluation): repeated evals, rate-limited to
 //                                 min_interval_ms of real time (>=1s in the
 //                                 experiment), while stall_peak > threshold.
-//   extra_evals_per_event=N (C3): N back-to-back evals in the same push, i.e.
-//                                 "raise toward desired in one step" with the
-//                                 production 25ms cap still applied per eval
-//                                 (one fewer if the event coincides with a
+//   extra_evals_per_event=N (multi-step evaluation): N back-to-back evals in the
+//                                 same push, i.e. "raise toward desired in one
+//                                 step" with the production 25ms cap still applied
+//                                 per eval (one fewer if the event coincides with a
 //                                 periodic eval on the same push).
 // Default disabled => bit-identical production trajectory.
 // ---------------------------------------------------------------------------
@@ -257,9 +257,9 @@ struct HarnessConfig {
     // reference trajectory stays bit-identical. >=0 is passed through verbatim
     // (0 = stall term disabled, same semantics as the CLI option).
     double stall_cap_ms = -1.0;
-    // TEST-ONLY: enable the REAL production C2 event gate inside
+    // TEST-ONLY: enable the REAL production stall-triggered event gate inside
     // PlayoutController (threshold > 0). Default 0/0 = gate disabled, exactly
-    // the pre-C2 harness behavior every golden/acceptance trajectory was
+    // the gate-disabled harness behavior every golden/acceptance trajectory was
     // locked against. This is NOT the same knob as EventEvalConfig above:
     // EventEvalConfig emulates the eval phase by advancing the eval clock,
     // while these fields set the production policy and let the controller's
@@ -320,7 +320,7 @@ struct SimSnapshot {
     std::uint64_t epoch = 0;
     std::uint64_t target_changes = 0;
     // TEST-ONLY observability (never feeds back into a control decision):
-    // REAL production C2 event-eval counter (u16 / gate-off = 0), and target
+    // REAL production stall-triggered event-eval counter (u16 / gate-off = 0), and target
     // rises/falls observed after each update_target call. `rise_count` counts
     // eval actions that INCREASED the published target, so it separates "the
     // gate fired" from "the gate fired AND the target actually rose".
@@ -404,12 +404,12 @@ public:
         audio::PlayoutPolicyConfig policy;
         policy.initial_target_ms = static_cast<double>(initial_slots) * packet_ms_;
         policy.target_floor_ms = initial_floor_ms;
-        // The production C2 event gate is OFF by default in this harness: the
+        // The production stall-triggered event gate is OFF by default in this harness: the
         // simulation can model event evaluation itself with the test-only
-        // EventEvalConfig eval-clock offset (so the "A" arm stays a pure 5s grid),
+        // EventEvalConfig eval-clock offset (so the baseline arm stays a pure 5s grid),
         // and every golden/acceptance trajectory was locked against that grid.
         // Setting `production_event_eval_stall_threshold_ms > 0` opts into the
-        // REAL controller gate instead (new stall-cap/C2 experiment); the two
+        // REAL controller gate instead (stall-cap/event-eval experiment); the two
         // mechanisms must not be enabled together (the emulation would
         // double-trigger the real gate), so the tests use one or the other.
         policy.event_eval_stall_threshold_ms
@@ -699,7 +699,7 @@ private:
     // update_target, advancing only the eval clock to the next 5s-gate boundary.
     // `regular_evaluated` coalesces an event that lands on the same push as a
     // periodic eval (the decision already used the fresh stall input); the
-    // remaining extra_evals_per_event-1 chained evals still run for C3.
+    // remaining extra_evals_per_event-1 chained evals still run for multi-step.
     void maybe_event_evals(const audio::PlayoutController::TargetInput& input,
         std::uint64_t arrival_ns, bool regular_evaluated, SimRun& result)
     {
@@ -903,7 +903,7 @@ private:
 
 // (a) 0->50ms delay step: clean warmup, then per-packet U[0,50]ms delay jitter
 // (real proxy "set down delay 0 50" semantics matching the measurement
-// campaigns), optional clean recovery tail.
+// runs), optional clean recovery tail.
 [[nodiscard]] inline HarnessConfig delay_step_scenario(double warmup_s = 60.0,
     double jitter_s = 120.0, double recovery_s = 0.0, double jitter_max_ms = 50.0)
 {

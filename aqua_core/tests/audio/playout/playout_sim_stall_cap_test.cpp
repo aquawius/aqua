@@ -1,14 +1,14 @@
-// STALL-CAP x C2 EXPERIMENT (TEST-ONLY characterization artifact).
+// STALL-CAP x EVENT-EVAL EXPERIMENT (TEST-ONLY characterization artifact).
 //
 // Question: does raising the target stall cap from the production default
-// 44ms to 120ms improve a 5G-like 100ms burst under production C2, WITHOUT
-// changing clean behavior?
+// 44ms to 120ms improve a 5G-like 100ms burst under stall-triggered target
+// evaluation, WITHOUT changing clean behavior?
 //
 // Arms (all use the REAL production classes through the deterministic
 // closed-loop harness; no control law is reimplemented):
-//   A  cap 44ms  + C2 ON   (production default: 30ms threshold, 1s interval)
-//   B  cap 120ms + C2 ON
-//   C  cap 120ms + C2 OFF  (separates the cap from the event gate)
+//   A  cap 44ms  + event eval ON   (production default: 30ms threshold, 1s interval)
+//   B  cap 120ms + event eval ON
+//   C  cap 120ms + event eval OFF  (separates the cap from the event gate)
 //
 // Geometry: production 5G-like PCM path — 500 pps, 2ms packets (F=96 @48k),
 // 336-frame (7ms) device callback, capacity 260ms (130 slots, the "cap260"
@@ -19,16 +19,17 @@
 // the window closes and then released in sequence order for 8s. Recovery is
 // the same clean 5G path for 35s.
 //
-// C2 fidelity: this file enables the REAL PlayoutPolicyConfig event gate
-// (production_event_eval_* harness knobs), not the older eval-clock emulation:
-// the controller's own event_due path runs, the 5s periodic phase is untouched,
-// and same-push coalescing is production behavior. The emulation remains for
-// the older stability experiments; the two are never enabled together.
+// Event-gate fidelity: this file enables the REAL PlayoutPolicyConfig event
+// gate (production_event_eval_* harness knobs), not the older eval-clock
+// emulation: the controller's own event_due path runs, the 5s periodic phase
+// is untouched, and same-push coalescing is production behavior. The emulation
+// remains for the older stability experiments; the two are never enabled
+// together.
 //
 // Metrics use 1Hz harness snapshots (target is a step function that holds
 // across seconds, so the sampled max is the plateau max): target at burst
 // start/end and 30s after burst end, PCM fill slots, drop events/frames,
-// seconds with T below the burst depth, and the REAL C2 counter plus the
+// seconds with T below the burst depth, and the REAL event_eval_count plus the
 // observed target-rise count. Five warmups (30..34s) sweep the 5s eval phase;
 // counters are summed over the 5 phases (40 burst-seconds) and targets are
 // reported as the phase range.
@@ -53,8 +54,8 @@
 namespace aqua::sim {
 namespace {
 
-constexpr double kC2ThresholdMs = 30.0;
-constexpr double kC2MinIntervalMs = 1000.0;
+constexpr double kEventEvalThresholdMs = 30.0;
+constexpr double kEventEvalMinIntervalMs = 1000.0;
 // "cap260": 260ms / 2ms packet = 130 slots. T_max = 130 - 10 headroom slots
 // = 240ms, so the 120ms stall cap is NOT clipped by the capacity safety cap.
 constexpr std::uint32_t kCapacitySlots260ms = 130;
@@ -67,7 +68,7 @@ constexpr double kStallDepthMs[] = { 100.0, 120.0 };
 struct Arm {
     const char* name;
     double stall_cap_ms;
-    bool c2;
+    bool event_eval;
 };
 
 constexpr Arm kArms[] = {
@@ -87,8 +88,8 @@ constexpr Arm kArms[] = {
 {
     cfg = production_wiring(std::move(cfg));
     cfg.stall_cap_ms = arm.stall_cap_ms;
-    cfg.production_event_eval_stall_threshold_ms = arm.c2 ? kC2ThresholdMs : 0.0;
-    cfg.production_event_eval_min_interval_ms = arm.c2 ? kC2MinIntervalMs : 0.0;
+    cfg.production_event_eval_stall_threshold_ms = arm.event_eval ? kEventEvalThresholdMs : 0.0;
+    cfg.production_event_eval_min_interval_ms = arm.event_eval ? kEventEvalMinIntervalMs : 0.0;
     return cfg;
 }
 
@@ -329,12 +330,12 @@ struct Aggregate {
 
 void print_row(double depth_ms, const Arm& arm, const Aggregate& a)
 {
-    std::printf("[cap-c2] depth=%3.0fms %s cap=%5.0f C2=%-3s | startT=%4.1f "
+    std::printf("[cap-event-eval] depth=%3.0fms %s cap=%5.0f event=%-3s | startT=%4.1f "
                 "maxT=[%5.1f..%5.1f] endT=[%5.1f..%5.1f] rec30T=[%4.1f..%4.1f] "
                 "| fill=%5llu miss=%4llu drop=%3llu/%6llu | below=%2zu/%2zu "
                 "| events=%3llu rises=%3llu | rec: fill=%5llu drop=%3llu/%6llu "
                 "events=%3llu rises=%3llu finalT=[%4.1f..%4.1f]\n",
-        depth_ms, arm.name, arm.stall_cap_ms, arm.c2 ? "on" : "off", a.start_min,
+        depth_ms, arm.name, arm.stall_cap_ms, arm.event_eval ? "on" : "off", a.start_min,
         a.max_min, a.max_max, a.end_min, a.end_max, a.rec30_min, a.rec30_max,
         static_cast<unsigned long long>(a.fill_burst),
         static_cast<unsigned long long>(a.miss_burst),
@@ -356,7 +357,7 @@ void print_row(double depth_ms, const Arm& arm, const Aggregate& a)
     double release_jitter_ms = 0.0)
 {
     std::vector<Aggregate> aggregates;
-    std::printf("== stall-cap x C2: depth=%.0fms, 8s burst x 5 eval phases, "
+    std::printf("== stall-cap x event-eval: depth=%.0fms, 8s burst x 5 eval phases, "
                 "in-order release%s ==\n",
         depth_ms, release_jitter_ms > 0.0 ? " + release jitter" : "");
     for (const auto& arm : kArms) {
@@ -397,7 +398,7 @@ const Aggregate& row_of(const std::vector<Aggregate>& rows, const char* name)
 }
 
 // ---------------------------------------------------------------------------
-// Clean no-op: cap 120 and C2 must be bit-invisible on a clean link.
+// Clean no-op: cap 120 and stall-triggered evaluation must be bit-invisible on a clean link.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimStallCap, CleanTrajectoriesBitIdentical)
 {
@@ -413,8 +414,8 @@ TEST(PlayoutSimStallCap, CleanTrajectoriesBitIdentical)
         wifi_runs.push_back(ClosedLoopHarness(arm_config(wifi, arm)).run());
         probe_runs.push_back(ClosedLoopHarness(arm_config(probe, arm)).run());
     }
-    // Legacy pre-C2 reference (harness gate-off default): proves C2 itself is
-    // also a clean-link no-op, not just the cap.
+    // Legacy gate-disabled reference (harness gate-off default): proves the event
+    // gate itself is also a clean-link no-op, not just the cap.
     auto legacy_cfg = production_wiring(clean_scenario(60.0));
     const auto legacy_lan = ClosedLoopHarness(legacy_cfg).run();
     auto legacy_wifi_cfg = production_wiring(wifi_clean_scenario(60.0));
@@ -442,12 +443,14 @@ TEST(PlayoutSimStallCap, CleanTrajectoriesBitIdentical)
         EXPECT_EQ(wifi_runs[i].final.fill_slots, 0u) << kArms[i].name;
         EXPECT_EQ(probe_runs[i].final.drop_events, 0u) << kArms[i].name;
         EXPECT_GE(probe_runs[i].max_stall_peak_ms, 15.0) << kArms[i].name;
-        EXPECT_LT(probe_runs[i].max_stall_peak_ms, kC2ThresholdMs)
+        EXPECT_LT(probe_runs[i].max_stall_peak_ms, kEventEvalThresholdMs)
             << kArms[i].name;
     }
-    expect_run_identical(lan_runs.front(), legacy_lan, "clean LAN: C2 vs pre-C2");
-    expect_run_identical(wifi_runs.front(), legacy_wifi, "clean 5G: C2 vs pre-C2");
-    std::printf("[cap-c2] clean 60s: LAN T=10ms, 5G T=14ms, 20ms probe "
+    expect_run_identical(lan_runs.front(), legacy_lan,
+        "clean LAN: event gate on vs off");
+    expect_run_identical(wifi_runs.front(), legacy_wifi,
+        "clean 5G: event gate on vs off");
+    std::printf("[cap-event-eval] clean 60s: LAN T=10ms, 5G T=14ms, 20ms probe "
                 "maxstall=%.1fms, all arms bit-identical (0 event evals)\n",
         probe_runs.front().max_stall_peak_ms);
 }
@@ -463,7 +466,7 @@ TEST(PlayoutSimStallCap, CleanBurstStartTargetBand)
         const auto& clean = run.at_sec(static_cast<std::size_t>(kWarmups[0]));
         EXPECT_GE(clean.cur_ms, 14.0);
         EXPECT_LE(clean.cur_ms, 18.0);
-        std::printf("[cap-c2] depth=%.0fms warmup=%.0fs clean T=%.1fms "
+        std::printf("[cap-event-eval] depth=%.0fms warmup=%.0fs clean T=%.1fms "
                     "stall_peak=%.1fms\n",
             depth, kWarmups[0], clean.cur_ms, clean.stall_peak_ms);
     }
@@ -535,7 +538,7 @@ struct SingleStallMetrics {
     return m;
 }
 
-TEST(PlayoutSimStallCap, SingleStall111msC2)
+TEST(PlayoutSimStallCap, SingleStall111msEventEval)
 {
     constexpr double kStallMs = 111.0;
     constexpr double kWarmupsSingle[] = { 31.0, 32.0, 33.0 };
@@ -591,11 +594,11 @@ TEST(PlayoutSimStallCap, SingleStall111msC2)
             row.events += m.events_5s;
             row.rises += m.rises_5s;
         }
-        std::printf("[cap-c2] single %.0fms %s cap=%5.0f C2=%-3s | startT=%4.1f "
+        std::printf("[cap-event-eval] single %.0fms %s cap=%5.0f event=%-3s | startT=%4.1f "
                     "T+1s=[%5.1f..%5.1f] T+5s=[%5.1f..%5.1f] T+30s=[%4.1f..%4.1f] "
                     "maxT=[%5.1f..%5.1f] | 1s: fill=%4llu miss=%3llu drop=%2llu/%5llu "
                     "| 5s: events=%2llu rises=%2llu\n",
-            kStallMs, arm.name, arm.stall_cap_ms, arm.c2 ? "on" : "off",
+            kStallMs, arm.name, arm.stall_cap_ms, arm.event_eval ? "on" : "off",
             row.start_min, row.t1_min, row.t1_max, row.t5_min, row.t5_max,
             row.t30_min, row.t30_max, row.max_min, row.max_max,
             static_cast<unsigned long long>(row.fill),
@@ -618,7 +621,7 @@ TEST(PlayoutSimStallCap, SingleStall111msC2)
     EXPECT_GT(rows[0].events, 0u);
     EXPECT_GT(rows[1].events, 0u);
     EXPECT_EQ(rows[2].events, 0u);
-    // C2 itself is worth ~28% of the dropped audio at onset (target 14 -> 40ms
+    // The event gate itself is worth ~28% of the dropped audio at onset (target 14 -> 40ms
     // before the high-water drop), even though the 120ms cap adds nothing yet.
     EXPECT_LT(rows[0].drop_frames, rows[2].drop_frames);
     EXPECT_GT(rows[1].t5_min, rows[0].t5_max)
@@ -628,14 +631,14 @@ TEST(PlayoutSimStallCap, SingleStall111msC2)
 // ---------------------------------------------------------------------------
 // Primary experiment: 100ms in-order burst.
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimStallCap, Burst100msC2)
+TEST(PlayoutSimStallCap, Burst100msEventEval)
 {
     const auto rows = run_depth_sweep(100.0);
     const auto& a = row_of(rows, "A");
     const auto& b = row_of(rows, "B");
     const auto& c = row_of(rows, "C");
 
-    // C2 separation: A/B take event evals, C is periodic-grid only.
+    // Event-gate separation: A/B take event evals, C is periodic-grid only.
     EXPECT_GT(a.event_evals_burst, 0u);
     EXPECT_GT(b.event_evals_burst, 0u);
     EXPECT_EQ(c.event_evals_burst, 0u);
@@ -653,7 +656,7 @@ TEST(PlayoutSimStallCap, Burst100msC2)
     EXPECT_GT(a.drop_events_burst, 0u);
     // C (cap without the gate) needs the periodic 5s grid and must not match
     // B's event-driven coverage; the cap alone is actually WORSE than the
-    // cap44+C2 baseline because the periodic grid rises too late.
+    // cap44+event-eval baseline because the periodic grid rises too late.
     EXPECT_GT(c.drop_frames_burst, a.drop_frames_burst);
     EXPECT_GT(c.drop_frames_burst, b.drop_frames_burst * 3u);
     EXPECT_GT(c.seconds_below_depth, b.seconds_below_depth + 20u);
@@ -700,7 +703,7 @@ TEST(PlayoutSimStallCap, Burst100msReleaseOrderSensitivity)
             }
             const auto m = measure_burst(
                 run, static_cast<std::size_t>(kSingleWarmup), kDepthMs);
-            std::printf("[cap-c2] jitter=%4.1fms %s | maxT=%5.1f fill=%4llu "
+            std::printf("[cap-event-eval] jitter=%4.1fms %s | maxT=%5.1f fill=%4llu "
                         "drop=%2llu/%6llu below=%2zu/8 stalls=%2llu "
                         "events=%2llu rises=%2llu\n",
                 jitter, arm.name, m.max_ms,
@@ -728,7 +731,7 @@ TEST(PlayoutSimStallCap, Burst100msReleaseOrderSensitivity)
     EXPECT_LT(at("B", 0.0).m.drop_frames_burst * 3u,
         at("A", 0.0).m.drop_frames_burst);
     // Release jitter stress (U[0,j] per held packet): the classifier still sees
-    // most blackouts (C2 keeps firing 8x), so the cap still cuts drops roughly
+    // most blackouts (the event gate keeps firing 8x), so the cap still cuts drops roughly
     // in half, BUT the measured excess shrinks with the flush's random first
     // arrival and the deeper target no longer reaches the 100ms depth: burst
     // coverage collapses. This is a calibration bound, not a real-link model.
@@ -748,7 +751,7 @@ TEST(PlayoutSimStallCap, Burst100msReleaseOrderSensitivity)
 // ---------------------------------------------------------------------------
 // Deeper variant: 120ms burst (covers the observed 111ms stall).
 // ---------------------------------------------------------------------------
-TEST(PlayoutSimStallCap, Burst120msC2)
+TEST(PlayoutSimStallCap, Burst120msEventEval)
 {
     const auto rows = run_depth_sweep(120.0);
     const auto& a = row_of(rows, "A");

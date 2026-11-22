@@ -8,18 +8,20 @@
 //
 // Arms compared with the deterministic closed-loop harness (REAL production
 // JitterEstimator + PlayoutController + PacketStore + StorePlaybackStage):
-//   A    baseline: 5s eval, 25ms rise cap, current floor.
+//   baseline  5s eval, 25ms rise cap, current floor.
 //   B4   steady margin: effective target floor +4ms (test-only policy floor).
 //   B6   steady margin: +6ms.
-//   C1   event-triggered eval: stall_peak > 30ms -> ONE extra eval per burst
-//        episode (one per estimator drain), same 25ms rise cap.
-//   C2   event-triggered eval: repeated evals >=1s apart while stall_peak > 30ms,
-//        same 25ms rise cap.
-//   C3   event-triggered one-step raise: on the first >30ms event, up to 4
-//        back-to-back evals in the same push (production 25ms/eval cap retained
-//        per call; aggregate rise up to 100ms), i.e. "raise toward desired in
-//        one step" without touching production policy constants.
-//   D4C2 / D6C3  best combinations of B and C.
+//   one_shot_event_eval  stall-triggered eval: stall_peak > 30ms -> ONE extra
+//        eval per burst episode (one per estimator drain), same 25ms rise cap.
+//   repeated_event_eval  stall-triggered eval: repeated evals >=1s apart while
+//        stall_peak > 30ms, same 25ms rise cap.
+//   multi_step_event_eval  stall-triggered one-step raise: on the first >30ms
+//        event, up to 4 back-to-back evals in the same push (production
+//        25ms/eval cap retained per call; aggregate rise up to 100ms), i.e.
+//        "raise toward desired in one step" without touching production policy
+//        constants.
+//   margin4_repeated_event_eval / margin6_multi_step_event_eval  best
+//        combinations of the steady-margin and event-eval arms.
 //
 // Stimulus models (both deterministic, seed fixed):
 //   * congestion burst = repeated TRUE stalls: every 500ms, packets sent during
@@ -240,7 +242,7 @@ struct CleanMetrics {
 
 void print_burst_totals(const char* label, double depth_ms, const BurstTotals& t)
 {
-    std::printf("[stability] %-6s depth=%4.0fms | miss=%4llu fill=%4llu late=%5llu | "
+    std::printf("[stability] %-28s depth=%4.0fms | miss=%4llu fill=%4llu late=%5llu | "
                 "drop=%3llu dframes=%6llu reanch=%2llu | Tmax=%5.1f cover=%2zu/%2zu "
                 "first=+%d never=%d shortfall=%8.1fms*s | recoverT=%5.1f | "
                 "stalls=%4llu cross=%5llu events=%llu\n",
@@ -262,14 +264,14 @@ void print_burst_totals(const char* label, double depth_ms, const BurstTotals& t
 [[nodiscard]] std::vector<Arm> arm_matrix()
 {
     return {
-        Arm { "A", 0.0, false },
+        Arm { "baseline", 0.0, false },
         Arm { "B4", 4.0, false },
         Arm { "B6", 6.0, false },
-        Arm { "C1", 0.0, true, true, 1000.0, 1 },
-        Arm { "C2", 0.0, true, false, 1000.0, 1 },
-        Arm { "C3", 0.0, true, true, 1000.0, 4 },
-        Arm { "D4C2", 4.0, true, false, 1000.0, 1 },
-        Arm { "D6C3", 6.0, true, true, 1000.0, 4 },
+        Arm { "one_shot_event_eval", 0.0, true, true, 1000.0, 1 },
+        Arm { "repeated_event_eval", 0.0, true, false, 1000.0, 1 },
+        Arm { "multi_step_event_eval", 0.0, true, true, 1000.0, 4 },
+        Arm { "margin4_repeated_event_eval", 4.0, true, false, 1000.0, 1 },
+        Arm { "margin6_multi_step_event_eval", 6.0, true, true, 1000.0, 4 },
     };
 }
 
@@ -297,7 +299,7 @@ TEST(PlayoutSimStability, CleanSegmentImpact)
         const auto cm = clean_metrics(a, 30);
         const auto wm = clean_metrics(b, 30);
         const auto sm = clean_metrics(c, 30);
-        std::printf("[stability] %-6s clean LAN: T=%5.1fms max=%5.1f miss=%llu drop=%llu "
+        std::printf("[stability] %-28s clean LAN: T=%5.1fms max=%5.1f miss=%llu drop=%llu "
                     "evals=%llu || clean 5G: T=%5.1fms maxstall=%4.1f miss=%llu drop=%llu "
                     "evals=%llu || 5G stall probe: T=%5.1fms maxstall=%4.1f evals=%llu\n",
             arm.name.c_str(), cm.final_cur_ms, cm.max_cur_ms,
@@ -406,28 +408,30 @@ TEST(PlayoutSimStability, CongestionBurst45)
     }
     // Baseline really reproduces the measured 5G signature: high-water drops
     // with hundreds of ms of dropped audio, and T below the burst depth.
-    EXPECT_GT(total_of("A").drop_events, 0u);
-    EXPECT_GT(total_of("A").drop_frames, 20'000u); // > 400ms dropped
-    EXPECT_GT(total_of("A").miss, 50u);
-    EXPECT_LT(total_of("A").covered_seconds, total_of("A").seconds / 2u);
+    EXPECT_GT(total_of("baseline").drop_events, 0u);
+    EXPECT_GT(total_of("baseline").drop_frames, 20'000u); // > 400ms dropped
+    EXPECT_GT(total_of("baseline").miss, 50u);
+    EXPECT_LT(total_of("baseline").covered_seconds, total_of("baseline").seconds / 2u);
     // Steady margin alone does NOT prevent the high-water drops.
     EXPECT_GT(total_of("B4").drop_events, 0u);
     EXPECT_GT(total_of("B6").drop_events, 0u);
     // Any event-triggered eval eliminates drops/dropped audio (flushes then fit
     // inside T+high_water); repeated eval also cuts PCM fills and improves
     // coverage; the one-step raise covers the full burst.
-    for (const char* name : { "C1", "C2", "C3", "D4C2", "D6C3" }) {
+    for (const char* name : { "one_shot_event_eval", "repeated_event_eval",
+             "multi_step_event_eval", "margin4_repeated_event_eval",
+             "margin6_multi_step_event_eval" }) {
         EXPECT_EQ(total_of(name).drop_events, 0u) << name;
         EXPECT_EQ(total_of(name).drop_frames, 0u) << name;
         EXPECT_GT(total_of(name).event_evals, 0u) << name;
-        EXPECT_LT(total_of(name).miss, total_of("A").miss) << name;
+        EXPECT_LT(total_of(name).miss, total_of("baseline").miss) << name;
     }
-    EXPECT_GT(total_of("C1").covered_seconds, total_of("A").covered_seconds);
-    EXPECT_GT(total_of("C2").covered_seconds, total_of("C1").covered_seconds);
-    EXPECT_GE(total_of("C2").covered_seconds, 30u);
-    EXPECT_GE(total_of("C3").covered_seconds, 38u);
-    EXPECT_DOUBLE_EQ(total_of("C3").shortfall_ms_s, 0.0);
-    EXPECT_LT(total_of("C2").shortfall_ms_s, total_of("A").shortfall_ms_s);
+    EXPECT_GT(total_of("one_shot_event_eval").covered_seconds, total_of("baseline").covered_seconds);
+    EXPECT_GT(total_of("repeated_event_eval").covered_seconds, total_of("one_shot_event_eval").covered_seconds);
+    EXPECT_GE(total_of("repeated_event_eval").covered_seconds, 30u);
+    EXPECT_GE(total_of("multi_step_event_eval").covered_seconds, 38u);
+    EXPECT_DOUBLE_EQ(total_of("multi_step_event_eval").shortfall_ms_s, 0.0);
+    EXPECT_LT(total_of("repeated_event_eval").shortfall_ms_s, total_of("baseline").shortfall_ms_s);
 }
 
 // ---------------------------------------------------------------------------
@@ -481,19 +485,20 @@ TEST(PlayoutSimStability, CongestionBurst60StallCapInteraction)
     }
     // Baseline still suffers drops. Event eval cuts them sharply, but after the
     // eval-gate fix a same-arrival-timestamp tie is coalesced instead of buying
-    // one extra eval per tied packet, so the repeated-event C2 arm keeps a small
-    // residual (6 drop events / 3 phases) and the one-shot C1 arm also loses
-    // part of its old tie-driven benefit; the multi-eval C3 arms still remove
-    // drops entirely. The old "C2 exactly 0" expectation was an artifact of the
-    // equal-timestamp double eval, not a production property.
-    EXPECT_GT(total_of("A").drop_events, 0u);
-    EXPECT_GT(total_of("A").drop_frames, 20'000u);
-    EXPECT_LT(total_of("C2").miss, total_of("A").miss);
-    EXPECT_LT(total_of("C2").drop_events, total_of("A").drop_events);
-    EXPECT_LT(total_of("C2").drop_frames, total_of("A").drop_frames);
-    EXPECT_EQ(total_of("C3").drop_events, 0u);
-    // C3 one-step raise hits the formula cap exactly, not just asymptotically.
-    EXPECT_LE(total_of("C3").shortfall_ms_s, total_of("C2").shortfall_ms_s);
+    // one extra eval per tied packet, so the repeated-event-eval arm keeps a small
+    // residual (6 drop events / 3 phases) and the one-shot arm also loses
+    // part of its old tie-driven benefit; the multi-step arms still remove
+    // drops entirely. The old "repeated_event_eval exactly 0" expectation was an
+    // artifact of the equal-timestamp double eval, not a production property.
+    EXPECT_GT(total_of("baseline").drop_events, 0u);
+    EXPECT_GT(total_of("baseline").drop_frames, 20'000u);
+    EXPECT_LT(total_of("repeated_event_eval").miss, total_of("baseline").miss);
+    EXPECT_LT(total_of("repeated_event_eval").drop_events, total_of("baseline").drop_events);
+    EXPECT_LT(total_of("repeated_event_eval").drop_frames, total_of("baseline").drop_frames);
+    EXPECT_EQ(total_of("multi_step_event_eval").drop_events, 0u);
+    // multi_step_event_eval one-step raise hits the formula cap exactly, not just
+    // asymptotically.
+    EXPECT_LE(total_of("multi_step_event_eval").shortfall_ms_s, total_of("repeated_event_eval").shortfall_ms_s);
 }
 
 // ---------------------------------------------------------------------------
@@ -511,11 +516,11 @@ TEST(PlayoutSimStability, CongestionBurst45ReorderedRecoveryRisk)
     constexpr double kWarmups[] = { 31.0, 32.0, 33.0 };
     constexpr std::size_t kBurstSec = 8;
     const Arm arms[] = {
-        { "A", 0.0, false },
+        { "baseline", 0.0, false },
         { "B4", 4.0, false },
-        { "C1", 0.0, true, true, 1000.0, 1 },
-        { "C2", 0.0, true, false, 1000.0, 1 },
-        { "C3", 0.0, true, true, 1000.0, 4 },
+        { "one_shot_event_eval", 0.0, true, true, 1000.0, 1 },
+        { "repeated_event_eval", 0.0, true, false, 1000.0, 1 },
+        { "multi_step_event_eval", 0.0, true, true, 1000.0, 4 },
     };
 
     std::printf("== 45ms blackouts with reordered recovery (0-20ms release jitter) ==\n");
@@ -545,34 +550,35 @@ TEST(PlayoutSimStability, CongestionBurst45ReorderedRecoveryRisk)
     };
     // The reordered-recovery model is materially harsher than the in-order one
     // (matches the measured ~133 fills / ~744ms dropped per 8s better).
-    EXPECT_GT(total_of("A").miss, 300u);
-    EXPECT_GT(total_of("A").drop_events, 30u);
-    EXPECT_GT(total_of("A").drop_frames, 60'000u);
+    EXPECT_GT(total_of("baseline").miss, 300u);
+    EXPECT_GT(total_of("baseline").drop_events, 30u);
+    EXPECT_GT(total_of("baseline").drop_frames, 60'000u);
     // Only a minority of the 48 flush windows are classified as stalls (later
     // packets overtake => seq gap + diff~=0 => pure loss, no stall_peak), so the
     // event trigger fires only once per phase and cannot recover the full
     // benefit. This is the explicit real-5G validation risk.
-    EXPECT_LT(total_of("A").stall_events, 48u);
-    EXPECT_GT(total_of("A").stall_events, 0u);
-    EXPECT_LT(total_of("C2").stall_events, 48u);
+    EXPECT_LT(total_of("baseline").stall_events, 48u);
+    EXPECT_GT(total_of("baseline").stall_events, 0u);
+    EXPECT_LT(total_of("repeated_event_eval").stall_events, 48u);
     // Direction only: still no worse than baseline, but the improvement is far
     // smaller than in the stall-rich model.
-    EXPECT_LE(total_of("C2").miss, total_of("A").miss);
-    EXPECT_LE(total_of("C2").drop_events, total_of("A").drop_events);
-    EXPECT_LE(total_of("C2").drop_frames, total_of("A").drop_frames);
+    EXPECT_LE(total_of("repeated_event_eval").miss, total_of("baseline").miss);
+    EXPECT_LE(total_of("repeated_event_eval").drop_events, total_of("baseline").drop_events);
+    EXPECT_LE(total_of("repeated_event_eval").drop_frames, total_of("baseline").drop_frames);
 }
 
 // ---------------------------------------------------------------------------
 // Detector robustness sweep: how much release reordering inside each flush does
 // the stall classifier tolerate? release_jitter_ms adds U[0,j] to the flush
 // release; j=0 is the in-order stall-rich burst, j=20 is the overtake-heavy risk
-// model. A/C2 only, one deterministic phase, to keep it fast.
+// model. baseline/repeated_event_eval only, one deterministic phase, to keep it fast.
 // ---------------------------------------------------------------------------
 TEST(PlayoutSimStability, EventTriggerReorderSensitivity)
 {
     constexpr double kDepthMs = 45.0;
     const double jitters[] = { 0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0 };
-    const Arm arms[] = { { "A", 0.0, false }, { "C2", 0.0, true, false, 1000.0, 1 } };
+    const Arm arms[] = { { "baseline", 0.0, false },
+        { "repeated_event_eval", 0.0, true, false, 1000.0, 1 } };
     struct Sweep {
         WindowMetrics m;
         std::uint64_t stalls = 0;
@@ -603,13 +609,13 @@ TEST(PlayoutSimStability, EventTriggerReorderSensitivity)
                 run.final.stall_events, run.event_evals_requested });
         }
     }
-    const auto& a0 = sweeps[0].front().m; // in-order, baseline
-    const auto& c0 = sweeps[1].front().m; // in-order, C2
-    const auto& a20 = sweeps[0].back().m; // reordered, baseline
-    const auto& c20 = sweeps[1].back().m; // reordered, C2
-    // In the stall-rich model, C2 removes the drops and most fills.
-    EXPECT_EQ(c0.drop_events, 0u);
-    EXPECT_LT(c0.miss, a0.miss);
+    const auto& base_in_order = sweeps[0].front().m; // in-order, baseline
+    const auto& repeated_in_order = sweeps[1].front().m; // in-order, repeated_event_eval
+    const auto& base_reordered = sweeps[0].back().m; // reordered, baseline
+    const auto& repeated_reordered = sweeps[1].back().m; // reordered, repeated_event_eval
+    // In the stall-rich model, repeated_event_eval removes the drops and most fills.
+    EXPECT_EQ(repeated_in_order.drop_events, 0u);
+    EXPECT_LT(repeated_in_order.miss, base_in_order.miss);
     EXPECT_GT(sweeps[1].front().events, 0u);
     // 16 blackouts in 8s: in-order release makes every one a stall; 20ms release
     // reordering makes most of them look like pure loss. The event trigger's
@@ -617,14 +623,19 @@ TEST(PlayoutSimStability, EventTriggerReorderSensitivity)
     EXPECT_EQ(sweeps[0].front().stalls, 16u);
     EXPECT_LT(sweeps[0].back().stalls, 8u);
     EXPECT_GT(sweeps[1].front().events, sweeps[1].back().events);
-    const auto gain_in_order = a0.miss > c0.miss ? a0.miss - c0.miss : 0u;
-    const auto gain_reordered = a20.miss > c20.miss ? a20.miss - c20.miss : 0u;
+    const auto gain_in_order = base_in_order.miss > repeated_in_order.miss
+        ? base_in_order.miss - repeated_in_order.miss
+        : 0u;
+    const auto gain_reordered = base_reordered.miss > repeated_reordered.miss
+        ? base_reordered.miss - repeated_reordered.miss
+        : 0u;
     EXPECT_GT(gain_in_order, 2u * gain_reordered)
         << "benefit collapses when recovery packets overtake";
 }
 
 // ---------------------------------------------------------------------------
-// Parameter sweep for the recommended event-triggered policy (C2 semantics):
+// Parameter sweep for the recommended event-triggered policy (repeated event
+// evaluation semantics):
 // stall threshold x minimum eval interval, one deterministic phase (warmup 31,
 // 45ms burst, depth 45ms). Justifies the 30ms / 1s recommendation and shows the
 // sensitivity to a too-late threshold / too-slow rate limit.
@@ -635,7 +646,7 @@ TEST(PlayoutSimStability, EventEvalParameterSweep)
     const double thresholds[] = { 25.0, 30.0, 35.0, 40.0 };
     const double intervals[] = { 500.0, 1000.0, 2000.0 };
 
-    std::printf("== C2 parameter sweep (warmup 31, depth 45ms) ==\n");
+    std::printf("== repeated-event-eval parameter sweep (warmup 31, depth 45ms) ==\n");
     struct SweepResult {
         double threshold = 0.0;
         double interval = 0.0;
@@ -741,9 +752,9 @@ TEST(PlayoutSimStability, DelayPlateauStepCharacterization)
 TEST(PlayoutSimStability, DeterministicReplay)
 {
     const auto base = congestion_burst_scenario(10.0, 8.0, 10.0, 45.0, 500.0);
-    const Arm c2 { "C2", 0.0, true, false, 1000.0, 1 };
-    const auto a = run_arm(base, c2);
-    const auto b = run_arm(base, c2);
+    const Arm repeated { "repeated_event_eval", 0.0, true, false, 1000.0, 1 };
+    const auto a = run_arm(base, repeated);
+    const auto b = run_arm(base, repeated);
     EXPECT_TRUE(same_control_trajectory(a, b));
     EXPECT_EQ(a.final.missing_slots, b.final.missing_slots);
     EXPECT_EQ(a.final.drop_frames, b.final.drop_frames);

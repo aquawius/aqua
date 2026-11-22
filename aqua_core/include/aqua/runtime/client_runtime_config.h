@@ -67,7 +67,7 @@ struct ClientRuntimeConfig {
     // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
     // 的唯一 A/B 手段。取值理由见 config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
-    // C2 事件触发评估（仅 u64 生产路径、仅自适应 target）：
+    // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
     // `--playback-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
     // 评估 target（不等 5s 网格）。默认 30ms；**0 = 关闭事件触发**；负值无效。
     // `--playback-event-eval-interval-ms`：两次事件评估的最小真实间隔，默认 1000ms；

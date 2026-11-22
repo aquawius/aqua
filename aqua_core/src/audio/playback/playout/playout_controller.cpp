@@ -34,7 +34,7 @@ int silence_byte_value(std::byte value) noexcept
     return static_cast<int>(std::to_integer<unsigned int>(value));
 }
 
-// 评估门的时间判据（5s 周期门与 C2 事件限速共用同一语义）：
+// 评估门的时间判据（5s 周期门与事件触发限速共用同一语义）：
 //   last == 0    → 首次评估，到期；
 //   now  <  last → 时钟回退，按 reset 语义到期（相位随之下移）；
 //   now  >  last → 只有间隔达到 interval_ns 才到期；
@@ -597,7 +597,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 不能各自把 5s 网格往前推。
     const bool periodic_due = eval_interval_due(now_ns, last_target_eval_ns_,
         static_cast<double>(config::PLAYOUT_TARGET_EVAL_PERIOD_NS));
-    // C2 事件触发评估：真实 stall 峰值超过阈值 = 恢复风险已经发生，不能等最多 5s
+    // stall 事件触发评估：真实 stall 峰值超过阈值 = 恢复风险已经发生，不能等最多 5s
     // 的下一次网格。它只复用下面同一条评估体（同公式、同 25ms/eval 涨帽、同 clean
     // 门控、同 reserve），不新增控制律分支；u16 冻结路径永不进入。一次触发一次评估，
     // 重复触发受 min_interval 限速（相等时间戳同样被合并，不消耗限速窗口）；与周期
