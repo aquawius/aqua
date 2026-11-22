@@ -23,6 +23,10 @@ set(AQUA_RUNTIME_TEST_SOURCES
         client_runtime_config_test.cpp
         client_runtime_diagnostics_test.cpp
         client_runtime_control_wake_test.cpp
+        gating/device_event_window_test.cpp
+        gating/push_gate_test.cpp
+        gating/resync_quiescence_test.cpp
+        gating/push_gate_strand_test.cpp
         client_runtime_push_gate_test.cpp
         client_runtime_resync_resilience_test.cpp
         client_runtime_ah_diag_test.cpp

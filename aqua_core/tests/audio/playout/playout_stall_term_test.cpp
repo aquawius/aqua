@@ -1,8 +1,6 @@
-// stall 项与跨 ptime 的毫秒语义。
-//
-// A：jitter = max(tail, min(stall, stall_cap=44))，即两项取 max 不相加、stall 有上限。
-// E2：同一 tail/block 下，target_ms 的差必须恰好等于两个 ptime 的包时长之差
-//     （10.0 − 3.646 = 6.354 ms）——这条证明策略是毫秒语义，不是包语义。
+// stall 项语义：jitter = max(tail, min(stall, stall_cap=44))，
+// 即两项取 max 不相加、stall 有上限。
+// 跨 ptime 的毫秒语义（E2）见 playout_ptime_compare_test.cpp。
 
 #include "aqua/audio/playback/playout/playout_policy.h"
 
@@ -14,10 +12,8 @@
 
 namespace {
 
-constexpr double kPacketPcm = 175.0 * 1000.0 / 48000.0; // 3.6458 ms
 constexpr double kPacketOpus = 480.0 * 1000.0 / 48000.0; // 10.0 ms
 constexpr double kBlockMs = 10.0;
-constexpr double kCapacityPcmMs = 32 * kPacketPcm; // ≈117 ms
 constexpr double kCapacityOpusMs = 12 * kPacketOpus; // 120 ms
 
 } // namespace
@@ -58,17 +54,4 @@ TEST(PlayoutStallTermTest, ZeroStallKeepsTheTailOnlyBehaviour)
         static_cast<std::uint32_t>(std::ceil(with_zero / kPacketOpus)));
     EXPECT_DOUBLE_EQ(with_zero, tail_only);
     EXPECT_DOUBLE_EQ(with_zero, 5.0 + kBlockMs + kPacketOpus);
-}
-
-// E2：同 tail/block 下，两个 ptime 的 target_ms 差 = 包时长之差。
-TEST(PlayoutPtimeTest, TargetMsDifferenceEqualsThePacketDurationDifference)
-{
-    aqua::audio::PlayoutPolicyConfig config;
-    const auto pcm = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketPcm, kCapacityPcmMs - 2 * kPacketPcm, config.target_floor_ms);
-    const auto opus = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
-    const auto difference = opus - pcm;
-    std::printf("PTIME pcm=%.4fms opus=%.4fms diff=%.4fms expected=%.4fms\n",
-        pcm, opus, difference, kPacketOpus - kPacketPcm);
-    EXPECT_NEAR(difference, kPacketOpus - kPacketPcm, 0.01)
-        << "策略必须是毫秒语义：差只等于包时长之差";
 }

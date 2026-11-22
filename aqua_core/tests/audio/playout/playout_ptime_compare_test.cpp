@@ -14,6 +14,10 @@
 // "同一剖面"的定义是可验证的：两条 run 共用同一个 u[]（固定种子），
 // 第 i 个包的偏移 = (u[i] - 0.5) × 8 ms（绝对毫秒、均值 0，不乘包数）。
 // 包数不同（15 s / 3.65 ms ≈ 4114 vs / 10 ms = 1500），但共同前缀的偏移逐位相同。
+//
+// E2（自 playout_stall_term_test.cpp 迁入）：同一 tail/block 下，target_ms 的差必须
+// 恰好等于两个 ptime 的包时长之差（10.0 − 3.646 = 6.354 ms）——证明策略是毫秒语义，
+// 不是包语义。
 
 #include "aqua/audio/playback/playout/playout_controller.h"
 
@@ -36,6 +40,13 @@ constexpr std::uint32_t kCallbackFrames = 336; // 7 ms，两条 run 相同
 constexpr double kJitterMs = 8.0;
 constexpr double kDurationMs = 15000.0;
 constexpr double kTargetMs = 30.0;
+
+// E2（跨 ptime 毫秒语义）用例的常量。
+constexpr double kPacketPcm = 175.0 * 1000.0 / 48000.0; // 3.6458 ms
+constexpr double kPacketOpus = 480.0 * 1000.0 / 48000.0; // 10.0 ms
+constexpr double kBlockMs = 10.0;
+constexpr double kCapacityPcmMs = 32 * kPacketPcm; // ≈117 ms
+constexpr double kCapacityOpusMs = 12 * kPacketOpus; // 120 ms
 
 struct Run {
     double packet_ms = 0.0;
@@ -199,4 +210,17 @@ TEST(PlayoutPtimeCompareTest, FixedGapsKeepTheWindowAndCountTheSamePackets)
     EXPECT_LE(pcm.p50_ms, static_cast<double>(pcm_pk) * pcm.packet_ms + 1.5 * pcm.packet_ms);
     EXPECT_GE(opus.p50_ms, static_cast<double>(opus_pk) * opus.packet_ms - 1.5 * opus.packet_ms);
     EXPECT_LE(opus.p50_ms, static_cast<double>(opus_pk) * opus.packet_ms + 1.5 * opus.packet_ms);
+}
+
+// E2：同 tail/block 下，两个 ptime 的 target_ms 差 = 包时长之差。
+TEST(PlayoutPtimeTest, TargetMsDifferenceEqualsThePacketDurationDifference)
+{
+    aqua::audio::PlayoutPolicyConfig config;
+    const auto pcm = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketPcm, kCapacityPcmMs - 2 * kPacketPcm, config.target_floor_ms);
+    const auto opus = config.target_ms_for(20.0, 0.0, kBlockMs, kPacketOpus, kCapacityOpusMs - 2 * kPacketOpus, config.target_floor_ms);
+    const auto difference = opus - pcm;
+    std::printf("PTIME pcm=%.4fms opus=%.4fms diff=%.4fms expected=%.4fms\n",
+        pcm, opus, difference, kPacketOpus - kPacketPcm);
+    EXPECT_NEAR(difference, kPacketOpus - kPacketPcm, 0.01)
+        << "策略必须是毫秒语义：差只等于包时长之差";
 }

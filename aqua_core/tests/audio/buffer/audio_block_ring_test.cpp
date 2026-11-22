@@ -1,16 +1,16 @@
-// 共享 PCM 块环与每流切分器：多打包时长并存的基础设施。
+// 共享 PCM 块环：多打包时长并存的基础设施（每流切分器见 stream_packetizer_test.cpp）。
 //
-// 这组用例锁的是三件事：
+// 这组用例锁的是：
 //   1. 环按**帧**存取的连续性（含环绕点），读出来的内容与写入完全一致；
 //   2. 掉队的读者不会读到撕裂数据，而是被明确告知"你已经落后到被覆盖"；
-//   3. 两条不同帧长的流读同一个环，各自切出各自的边界，样本内容不重不漏。
+//   3. skip 与环绕裁剪之后，媒体时钟（sample index / media frame）仍然可查。
 
 #include "aqua/audio/buffer/audio_block_ring.h"
-#include "aqua/audio/buffer/stream_packetizer.h"
+
+#include "audio_block_test_data.h"
 
 #include <gtest/gtest.h>
 
-#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -18,29 +18,6 @@
 namespace {
 
 using aqua::audio::AudioBlockRing;
-using aqua::audio::StreamPacketizer;
-
-constexpr std::uint32_t kBytesPerFrame = 8; // 立体声 f32
-
-// 每帧内容 = 帧序号（放在前两字节），便于断言"读到的是哪一帧"。
-std::vector<std::byte> make_frames(std::uint64_t first, std::uint32_t count)
-{
-    std::vector<std::byte> out(static_cast<std::size_t>(count) * kBytesPerFrame);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto value = static_cast<std::uint16_t>(first + i);
-        out[i * kBytesPerFrame] = static_cast<std::byte>(value & 0xFF);
-        out[i * kBytesPerFrame + 1] = static_cast<std::byte>(value >> 8);
-    }
-    return out;
-}
-
-std::uint16_t frame_id(const std::vector<std::byte>& buffer, std::size_t index)
-{
-    const auto offset = index * kBytesPerFrame;
-    return static_cast<std::uint16_t>(
-        std::to_integer<std::uint8_t>(buffer[offset])
-        | (std::to_integer<std::uint8_t>(buffer[offset + 1]) << 8));
-}
 
 TEST(AudioBlockRingTest, ReadsBackWhatItWroteAcrossTheWrap)
 {
@@ -87,86 +64,6 @@ TEST(AudioBlockRingTest, AvailableCountsOnlyTheUncoveredTail)
     EXPECT_EQ(ring.available(4), 0u) << "读到写者位置就没有数据了";
     ring.write(make_frames(4, 1));
     EXPECT_EQ(ring.available(3), 2u);
-}
-
-// ---- 每流切分器 ----
-
-TEST(StreamPacketizerTest, TwoStreamsSliceTheSameRingAtTheirOwnBoundaries)
-{
-    // 一条 2 ms 的流（96 帧）和一条 5 ms 的流（240 帧）读同一个环。
-    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/2000);
-    StreamPacketizer fast(96, kBytesPerFrame);
-    StreamPacketizer slow(240, kBytesPerFrame);
-
-    ring.write(make_frames(0, 480)); // 10 ms @48k
-
-    std::array<std::vector<std::byte>, 2> buffers { std::vector<std::byte>(96 * kBytesPerFrame),
-        std::vector<std::byte>(240 * kBytesPerFrame) };
-
-    // 2 ms 流切 5 帧，起点 0/96/192/288/384。
-    for (int i = 0; i < 5; ++i) {
-        const auto slice = fast.next(ring, buffers[0]);
-        ASSERT_TRUE(slice.has_value());
-        EXPECT_EQ(slice->first_frame, static_cast<std::uint64_t>(i) * 96);
-        EXPECT_EQ(slice->frame_count, 96u);
-        EXPECT_EQ(frame_id(buffers[0], 0), static_cast<std::uint16_t>(i * 96))
-            << "每帧内容必须从自己的起点开始（不重不漏）";
-    }
-    // 5 ms 流切 2 帧，起点 0/240。
-    for (int i = 0; i < 2; ++i) {
-        const auto slice = slow.next(ring, buffers[1]);
-        ASSERT_TRUE(slice.has_value());
-        EXPECT_EQ(slice->first_frame, static_cast<std::uint64_t>(i) * 240);
-        EXPECT_EQ(frame_id(buffers[1], 0), static_cast<std::uint16_t>(i * 240));
-    }
-    // 两条流都取完了：再要就没有了（不伪造补零帧）。
-    EXPECT_FALSE(fast.next(ring, buffers[0]).has_value());
-    EXPECT_FALSE(slow.next(ring, buffers[1]).has_value());
-}
-
-TEST(StreamPacketizerTest, WaitsForAWholeFrameInsteadOfSplittingOne)
-{
-    AudioBlockRing ring(kBytesPerFrame, 512);
-    StreamPacketizer packetizer(240, kBytesPerFrame);
-    std::vector<std::byte> out(240 * kBytesPerFrame);
-
-    ring.write(make_frames(0, 239));
-    EXPECT_FALSE(packetizer.next(ring, out).has_value()) << "差一帧就不能出包";
-    ring.write(make_frames(239, 1));
-    ASSERT_TRUE(packetizer.next(ring, out).has_value());
-    EXPECT_EQ(packetizer.cursor(), 240u);
-}
-
-TEST(StreamPacketizerTest, AStreamThatFellBehindResyncsAndCountsTheSkip)
-{
-    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/240);
-    StreamPacketizer packetizer(240, kBytesPerFrame);
-    std::vector<std::byte> out(240 * kBytesPerFrame);
-
-    // 读者一帧都没取，写者写满两圈：游标 0 已经落后到被覆盖。
-    ring.write(make_frames(0, 480));
-    const auto slice = packetizer.next(ring, out);
-    ASSERT_TRUE(slice.has_value()) << "掉队后必须重新对齐，而不是永远返回空";
-    EXPECT_EQ(slice->first_frame, 240u) << "对齐到最旧仍可读的帧";
-    EXPECT_EQ(packetizer.skipped_frames(), 240u);
-    EXPECT_EQ(packetizer.resyncs(), 1u);
-}
-
-TEST(StreamPacketizerTest, MediaClockIsSampleIndexWithoutSkips)
-{
-    AudioBlockRing ring(kBytesPerFrame, 512);
-    StreamPacketizer packetizer(96, kBytesPerFrame);
-    std::vector<std::byte> out(96 * kBytesPerFrame);
-
-    ring.write(make_frames(0, 192));
-    const auto first = packetizer.next(ring, out);
-    ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(ring.media_frame_at(first->first_frame), 0u);
-
-    const auto second = packetizer.next(ring, out);
-    ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(ring.media_frame_at(second->first_frame), 96u)
-        << "无跳变时媒体时钟 = 样本下标，按帧数递增";
 }
 
 // 跳变只推进媒体时钟、不推进样本下标;作用于跳变点及之后，之前的下标不受影响。

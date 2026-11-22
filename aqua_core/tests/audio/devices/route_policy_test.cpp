@@ -1,14 +1,11 @@
-// 路由两根轴 + 静音尾部填充的契约。两者都是纯数据/纯函数，定价极低，
-// 但一旦语义漂移，capture/playback 的降级与自动切回就会静默改变。
+// 路由两根轴（意图 / 损失动作）的契约。纯数据/纯函数，定价极低，但一旦语义漂移，
+// capture/playback 的降级与自动切回就会静默改变（静音填充见 playback/fill_silence_test.cpp）。
 
 #include "aqua/audio/devices/audio_route.h"
 #include "aqua/audio/devices/route_policy.h"
-#include "aqua/audio/playback/fill_silence.h"
 
 #include <gtest/gtest.h>
 
-#include <array>
-#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -16,7 +13,6 @@ namespace {
 
 using aqua::audio::AudioDeviceId;
 using aqua::audio::AudioRoute;
-using aqua::audio::fill_silence_tail;
 using aqua::audio::RouteIntentOwner;
 using aqua::audio::RouteLossAction;
 using aqua::audio::RoutePolicy;
@@ -109,29 +105,6 @@ TEST(RoutePolicyTest, DiagnosticProjectionIsStable)
     EXPECT_EQ(RoutePolicy::user_pinned(AudioDeviceId { "u" }).diagnostic_code(), 2);
     EXPECT_EQ(RoutePolicy::user_pinned(AudioDeviceId { "u" }).label(), "preferred_device");
     EXPECT_EQ(aqua::audio::route_loss_action_name(RouteLossAction::Fatal), "fatal");
-}
-
-TEST(FillSilenceTest, OnlyTheUnwrittenTailIsFilled)
-{
-    std::array<std::byte, 8> output { };
-    output.fill(std::byte { 0x5A });
-    fill_silence_tail(output, 3, std::byte { 0x80 });
-    EXPECT_EQ(output[2], std::byte { 0x5A }); // 已写部分不动
-    for (std::size_t i = 3; i < output.size(); ++i) {
-        EXPECT_EQ(output[i], std::byte { 0x80 });
-    }
-
-    // 写满 / 越界：no-op，不清掉真实音频。
-    std::array<std::byte, 4> full { };
-    full.fill(std::byte { 0x11 });
-    fill_silence_tail(full, full.size(), std::byte { 0x00 });
-    for (const auto b : full) {
-        EXPECT_EQ(b, std::byte { 0x11 });
-    }
-    fill_silence_tail(full, full.size() + 10, std::byte { 0x00 });
-    for (const auto b : full) {
-        EXPECT_EQ(b, std::byte { 0x11 });
-    }
 }
 
 } // namespace

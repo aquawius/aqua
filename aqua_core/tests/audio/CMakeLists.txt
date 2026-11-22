@@ -4,13 +4,16 @@
 
 add_executable(aqua_audio_tests
         audio_format_test.cpp
+        audio_frame_test.cpp
         buffer/encoded_frame_queue_test.cpp
         audio_packet_sizing_test.cpp
         codec/media_codec_test.cpp
         format/sample_rate_converter_test.cpp
         buffer/audio_block_ring_test.cpp
+        buffer/stream_packetizer_test.cpp
         devices/device_set_poller_test.cpp
         playback/playback_format_stage_test.cpp
+        playback/fill_silence_test.cpp
         devices/route_policy_test.cpp
 )
 
@@ -24,11 +27,11 @@ gtest_discover_tests(aqua_audio_tests)
 
 # 播放（store/controller/estimator/actuator）属于 client core。
 add_executable(aqua_playout_tests
-        playout/playout_repro_test.cpp
+        playout/playout_regression_test.cpp
         playout/playout_stream_test.cpp
         playout/playout_thread_ownership_test.cpp
         playout/playout_start_depth_test.cpp
-        playout/playout_store_stage_test.cpp
+        playout/store_playback_stage_test.cpp
         playout/playout_decoder_test.cpp
         playout/playout_opus_bench_test.cpp
         playout/playout_restart_test.cpp
@@ -44,13 +47,14 @@ add_executable(aqua_playout_tests
         playout/playout_stopgap_test.cpp
         playout/playout_headroom_ptime_test.cpp
         playout/source_clock_tracker_test.cpp
-        playout/playout_clock_policy_test.cpp
+        playout/playout_clock_test.cpp
+        playout/playout_policy_test.cpp
         playout/jitter_estimator_test.cpp
         playout/rate_actuator_test.cpp
         playout/rate_loop_sim_test.cpp
         playout/stream_resampler_test.cpp
         playout/playout_sim_harness_test.cpp
-        playout/playout_sim_baseline_test.cpp
+        playout/playout_sim_control_golden_test.cpp
         playout/playout_sim_acceptance_test.cpp
         # PacketStore 实现在 src/audio/playback/playout/（client 侧），测试随模块归属
         # 从 tests/net/ 迁到 tests/audio/playout/，并编进本 client 侧播放目标；

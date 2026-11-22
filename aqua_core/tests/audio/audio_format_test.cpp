@@ -1,18 +1,15 @@
 #include "aqua/audio/audio_format.h"
-#include "aqua/audio/audio_frame.h"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 
 namespace {
 
 using aqua::audio::AudioEncoding;
 using aqua::audio::AudioFormat;
-using aqua::audio::AudioFrame;
 
 AudioFormat make_valid_format()
 {
@@ -66,31 +63,6 @@ TEST(AudioFormatTest, FramesFromBytesRejectsInvalidFormat)
 
     ASSERT_FALSE(fmt.is_valid());
     EXPECT_EQ(fmt.frames_from_bytes(1024), std::nullopt);
-}
-
-TEST(AudioFrameTest, WellFormedFrame)
-{
-    const auto fmt = make_valid_format();
-    std::byte storage[1152] { };
-    AudioFrame frame {
-        1, // 序列号
-        144, // 帧数
-        std::span<const std::byte>(storage),
-    };
-    EXPECT_TRUE(frame.is_well_formed(fmt));
-}
-
-TEST(AudioFrameTest, MalformedFrameRejected)
-{
-    const auto fmt = make_valid_format();
-    std::byte storage[1152] { };
-    // frame_count 与 data 长度不匹配：143 frames 需要 1144 字节。
-    AudioFrame bad_frame {
-        2,
-        143,
-        std::span<const std::byte>(storage),
-    };
-    EXPECT_FALSE(bad_frame.is_well_formed(fmt));
 }
 
 } // namespace
