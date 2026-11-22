@@ -44,11 +44,14 @@ struct PacketGeometry {
     }
     if (codec == audio::MediaCodecKind::Opus) {
         // Opus 的 F 只由产品档位决定（doc/configuration.md §1.2），与 MTU/帧字节上限无关。
+        // 优先级与 PCM 相同：显式 F > 打包时长 > codec 产品默认。两个输入同时非 0
+        // 只是调用方的编程错误（ServerRuntime 不会这样传），这里仍按显式 F 赢，
+        // 避免同一份注释在两个分支里各说一套。
         std::uint32_t frames = requested_frames;
-        if (requested_ms > 0.0) {
-            frames = audio::frame_count_for_duration(format, requested_ms);
-        } else if (requested_frames == 0) {
-            frames = audio::frame_count_for_duration(format, config::DEFAULT_OPUS_PACKET_MS);
+        if (frames == 0) {
+            frames = requested_ms > 0.0
+                ? audio::frame_count_for_duration(format, requested_ms)
+                : audio::frame_count_for_duration(format, config::DEFAULT_OPUS_PACKET_MS);
         }
         return audio::is_product_opus_frame_count(frames)
             ? PacketGeometry { frames, PacketGeometry::Error::None }

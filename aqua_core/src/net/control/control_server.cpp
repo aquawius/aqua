@@ -251,22 +251,9 @@ void ControlServer::accept_on(std::size_t slot)
 
 namespace {
 
-    constexpr bool is_no_preference(const WireStreamKey& key) noexcept
+    [[nodiscard]] constexpr bool is_known_codec(audio::MediaCodecKind codec) noexcept
     {
-        return key.codec == 0 && key.encoding == 0 && key.sample_rate == 0
-            && key.channels == 0 && key.packet_us == 0 && key.opus_bitrate_kbps == 0;
-    }
-
-    StreamKey stream_key_from(const WireStreamKey& wire) noexcept
-    {
-        StreamKey key;
-        key.codec = static_cast<audio::MediaCodecKind>(wire.codec - 1);
-        key.encoding = static_cast<audio::AudioEncoding>(wire.encoding);
-        key.sample_rate = wire.sample_rate;
-        key.channels = wire.channels;
-        key.packet_us = wire.packet_us;
-        key.opus_bitrate_kbps = wire.opus_bitrate_kbps;
-        return key;
+        return codec == audio::MediaCodecKind::Pcm || codec == audio::MediaCodecKind::Opus;
     }
 
     // 会话 profile → 流身份。打包时长由 F 反算（微秒，四舍五入）。
@@ -331,52 +318,101 @@ namespace {
         return key;
     }
 
-    // 裁决：请求可以是"会话自己那条"，也可以是**只换 codec、帧几何不变**的第二条。
+    struct SessionServeRejection {
+        StreamReject reject = StreamReject::None;
+        std::string detail;
+    };
+
+    // 一条候选流为什么不能由当前会话提供。检查顺序固定：
+    //   未知 codec → 采样率 → 声道 → 编码 → Opus 帧长 →（仅 per-stream 关闭时）帧几何。
+    // 顺序很重要：PCM 来自 Opus 会话本身是合法的直通方向，不能因为 codec 不同就报
+    // CodecUnsupported；它只应在位深/采样率/声道等真实约束不匹配时失败。
+    [[nodiscard]] std::optional<SessionServeRejection> session_serve_rejection(
+        const StreamKey& key, const StreamKey& session_key,
+        const session::StreamProfile& profile, bool per_stream_duration)
+    {
+        if (!is_known_codec(key.codec)) {
+            return SessionServeRejection { StreamReject::CodecUnsupported,
+                std::format("unknown codec {} (only pcm/opus are negotiable)",
+                    static_cast<int>(std::to_underlying(key.codec))) };
+        }
+        if (key.sample_rate != session_key.sample_rate) {
+            return SessionServeRejection { StreamReject::RateUnsupported,
+                std::format("sample rate {} Hz differs from the session's {} Hz",
+                    key.sample_rate, session_key.sample_rate) };
+        }
+        if (key.channels != session_key.channels) {
+            return SessionServeRejection { StreamReject::ChannelsUnsupported,
+                std::format("channels {} differs from the session's {}",
+                    key.channels, session_key.channels) };
+        }
+
+        const auto frames_for = [](const StreamKey& value) {
+            return audio::frame_count_for_duration(
+                audio::AudioFormat { value.encoding, value.channels, value.sample_rate },
+                static_cast<double>(value.packet_us) / 1000.0);
+        };
+        if (key.codec == session_key.codec || key.codec == audio::MediaCodecKind::Pcm) {
+            // 同 codec 或 PCM-from-Opus：PCM 直通不做位深转换，编码必须与会话一致。
+            if (key.encoding != session_key.encoding) {
+                return SessionServeRejection { StreamReject::CodecUnsupported,
+                    std::format(
+                        "pcm stream encoding {} differs from the session encoding {} (no bit-depth conversion)",
+                        static_cast<int>(std::to_underlying(key.encoding)),
+                        static_cast<int>(std::to_underlying(session_key.encoding))) };
+            }
+        } else {
+            // Opus-from-non-Opus：编码器吃的是会话的 PCM 样本，只接受 s16/f32；
+            // 请求键声明的 Opus 输入编码也必须在同一白名单里。
+            if (session_key.encoding != audio::AudioEncoding::PCM_S16LE
+                && session_key.encoding != audio::AudioEncoding::PCM_F32LE) {
+                return SessionServeRejection { StreamReject::CodecUnsupported,
+                    std::format("opus needs s16/f32 session input, but the session encoding is {}",
+                        static_cast<int>(std::to_underlying(session_key.encoding))) };
+            }
+            if (key.encoding != audio::AudioEncoding::PCM_S16LE
+                && key.encoding != audio::AudioEncoding::PCM_F32LE) {
+                return SessionServeRejection { StreamReject::CodecUnsupported,
+                    std::format("opus input must be s16 or f32, not encoding {}",
+                        static_cast<int>(std::to_underlying(key.encoding))) };
+            }
+        }
+
+        if (key.codec == audio::MediaCodecKind::Opus) {
+            const auto frames = frames_for(key);
+            if (!session::StreamProfile::is_valid_opus_frame_count(frames)) {
+                return SessionServeRejection { StreamReject::PacketDurationUnsupported,
+                    std::format("opus accepts 2.5/5/10/20 ms only; {:.3f} ms at {} Hz is {} frames",
+                        static_cast<double>(key.packet_us) / 1000.0, key.sample_rate, frames) };
+            }
+        }
+
+        // 帧几何比较只在**不支持逐流打包时长**时适用；块环模式下每条流按自己的
+        // F 切帧，跨 codec/跨时长都是合法请求。
+        if (!per_stream_duration) {
+            // 按**帧数**比较，不按微秒：44.1 kHz 上请求 5 ms 与 4989 µs 折算后都是
+            // 220 帧，是同一件事；按 µs 比会把它们判成两种几何。
+            if (frames_for(key) != profile.frame_count) {
+                return SessionServeRejection { StreamReject::PacketDurationUnsupported,
+                    std::format(
+                        "per-stream packet duration is off; a second stream must keep the session geometry of {} frames",
+                        profile.frame_count) };
+            }
+        }
+        return std::nullopt;
+    }
+
+    // 裁决：请求可以是"会话自己那条"，也可以是**换 codec / 换打包时长**的第二条。
     //
-    // 为什么限制在"帧几何不变"：packetizer 产出的帧只有一种大小。同一帧可以喂给 Opus
-    // 编码器，也可以原样发出去，但要让一条流用 2 ms、另一条用 5 ms，就得为每条流重新
-    // 分帧——那是 packetizer 层的工作，不在这一步。所以帧时长与采样率/声道必须与会话
-    // 一致；codec 可以不同（PCM 低延迟 + Opus 省带宽并存正是这么用的）。
+    // 块环让每条流按自己的 F 切帧（per_stream_packet_duration=true），所以 codec 与
+    // 打包时长都可以不同；采样率/声道仍必须与会话一致。换 codec 的两种方向都要支持：
+    // PCM 直通、Opus 重编码；codec 相同则沿用会话实际时长。
     NegotiationOutcome negotiate_session_stream(StreamTable& table,
         const session::StreamProfile& profile, const ConnectRequest& request)
     {
         const StreamKey session_key = stream_key_from_profile(profile);
         const auto& caps = table.capabilities();
         const bool per_stream_duration = caps.per_stream_packet_duration;
-        const auto session_can_serve = [&session_key, &profile, per_stream_duration](
-                                           const StreamKey& key) {
-            // 帧几何按**帧数**比较，不按微秒：44.1 kHz 上请求 5 ms 与 4989 µs
-            // 折算后都是 220 帧，是同一件事；按 µs 比会把它们判成两种几何。
-            const auto frames = audio::frame_count_for_duration(
-                audio::AudioFormat { key.encoding, key.channels, key.sample_rate },
-                static_cast<double>(key.packet_us) / 1000.0);
-            if (!per_stream_duration && frames != profile.frame_count) {
-                return false;
-            }
-            if (key.sample_rate != session_key.sample_rate
-                || key.channels != session_key.channels) {
-                return false;
-            }
-            if (key.codec == session_key.codec) {
-                return key.encoding == session_key.encoding;
-            }
-            // 换 codec 有两种方向，都要支持，否则规则是单行道：
-            //   PCM 流 ← Opus 会话：直通，但位深必须与会话一致（不做位深转换）；
-            //   Opus 流 ← PCM 会话：编码器接受 s16/f32，且帧长必须是合法 Opus 帧长。
-            if (key.codec == audio::MediaCodecKind::Pcm) {
-                return key.encoding == session_key.encoding;
-            }
-            if (key.codec != audio::MediaCodecKind::Opus) {
-                return false;
-            }
-            if (session_key.encoding != audio::AudioEncoding::PCM_S16LE
-                && session_key.encoding != audio::AudioEncoding::PCM_F32LE) {
-                return false;
-            }
-            // 校验**请求键**的帧长是否合法 Opus 帧长（块环按流切帧，各流帧长独立），
-            // 不是会话帧长——否则 PCM 2ms 会话永远开不出 Opus 5ms 流。
-            return session::StreamProfile::is_valid_opus_frame_count(frames);
-        };
 
         const auto accept = [&](const StreamKey& key, std::size_t chosen) {
             NegotiationOutcome out;
@@ -391,18 +427,36 @@ namespace {
                 out.detail = join.detail.empty()
                     ? std::format("cannot add this stream: {}", stream_reject_name(out.reject))
                     : join.detail;
-                out.server_can = { describe_session_key(session_key) };
             }
             return out;
         };
 
         // desired 先试，再按 acceptable 退让；0 字段用会话配置补齐后再判定。
+        // 一个候选的 join 失败（例如流表已满）**不是终态**：后面的 acceptable 可能
+        // 命中一条可复用的已有流。只有全部候选都失败时才用第一个失败原因报告。
+        struct FirstFailure {
+            StreamReject reject = StreamReject::None;
+            std::string detail;
+        };
+        std::optional<FirstFailure> first_failure;
+        const auto record_failure = [&first_failure](StreamReject reject, std::string detail) {
+            if (!first_failure) {
+                first_failure = FirstFailure { reject, std::move(detail) };
+            }
+        };
         const auto try_wire = [&](const WireStreamKey& wire, std::size_t chosen)
             -> std::optional<NegotiationOutcome> {
             const StreamKey key = resolve_against_session(wire, session_key, caps);
-            if (session_can_serve(key)) {
-                return accept(key, chosen);
+            if (const auto rejection
+                = session_serve_rejection(key, session_key, profile, per_stream_duration)) {
+                record_failure(rejection->reject, rejection->detail);
+                return std::nullopt;
             }
+            auto outcome = accept(key, chosen);
+            if (outcome.ok()) {
+                return outcome;
+            }
+            record_failure(outcome.reject, outcome.detail);
             return std::nullopt;
         };
         if (const auto outcome = try_wire(request.desired, 0)) {
@@ -415,42 +469,24 @@ namespace {
         }
 
         NegotiationOutcome out;
-        // 报"desired 为什么不行"：按最具体的成因给原因，而不是一律 codec。
-        const StreamKey wanted = resolve_against_session(request.desired, session_key, caps);
-        // 最具体的一种：要 Opus，但会话的帧长不是合法 Opus 帧长（例如 2 ms = 96 帧）。
-        // 这不是"帧几何不能改"的策略问题，而是 Opus 本身表达不了这个时长。
-        if (wanted.codec == audio::MediaCodecKind::Opus
-            && !session::StreamProfile::is_valid_opus_frame_count(profile.frame_count)) {
-            out.reject = StreamReject::PacketDurationUnsupported;
-            out.detail = std::format(
-                "opus cannot represent {:.2f} ms at {} Hz (valid: 2.5/5/10/20 ms); "
-                "run the server at one of those durations",
-                static_cast<double>(session_key.packet_us) / 1000.0,
-                session_key.sample_rate);
-            out.server_can = { describe_session_key(session_key),
-                "or opus at 2.5/5/10/20 ms" };
-            return out;
-        }
-        if (wanted.codec != session_key.codec && wanted.codec != audio::MediaCodecKind::Opus) {
-            out.reject = StreamReject::CodecUnsupported;
-        } else if (audio::frame_count_for_duration(
-                       audio::AudioFormat { wanted.encoding, wanted.channels, wanted.sample_rate },
-                       static_cast<double>(wanted.packet_us) / 1000.0)
-            != profile.frame_count) {
-            out.reject = StreamReject::PacketDurationUnsupported;
-        } else if (wanted.sample_rate != session_key.sample_rate) {
-            out.reject = StreamReject::RateUnsupported;
-        } else if (wanted.channels != session_key.channels) {
-            out.reject = StreamReject::ChannelsUnsupported;
+        if (first_failure) {
+            out.reject = first_failure->reject;
+            out.detail = first_failure->detail;
         } else {
+            // 防御：没有 desired/acceptable 且没有失败记录时，仍要给出结构化拒绝。
             out.reject = StreamReject::CodecUnsupported;
+            out.detail = "no acceptable stream configuration";
         }
-        out.detail = std::format("this server runs {} at {} ms; a second stream may change "
-                                 "codec but not the frame geometry",
-            profile.codec == audio::MediaCodecKind::Opus ? "opus" : "pcm",
-            static_cast<double>(session_key.packet_us) / 1000.0);
-        out.server_can = { describe_session_key(session_key),
-            "or the same frame geometry with opus instead" };
+        out.server_can.push_back(describe_session_key(session_key));
+        if (caps.allow_opus && session_key.codec != audio::MediaCodecKind::Opus) {
+            out.server_can.emplace_back("or opus at 2.5/5/10/20 ms (48 kHz, 1-2 ch)");
+        }
+        if (caps.allow_pcm && session_key.codec != audio::MediaCodecKind::Pcm) {
+            out.server_can.emplace_back("or pcm with the session encoding");
+        }
+        out.server_can.emplace_back(per_stream_duration
+                ? "other streams may change codec and packet duration; rate/channels stay fixed"
+                : "other streams may change codec but must keep the session frame geometry");
         return out;
     }
 

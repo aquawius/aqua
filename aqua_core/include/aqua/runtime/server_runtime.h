@@ -106,6 +106,26 @@ struct ServerRuntimeConfig {
 [[nodiscard]] net::ServerCapabilities make_server_capabilities(
     const ServerRuntimeConfig& config) noexcept;
 
+// 每个被允许的 codec 都有一条"客户端只表态 codec、不表态时长"时使用的默认流。
+// 这条流必须能在**当前会话几何**下表达（帧数/帧字节/包时长下限），否则不能把
+// allow_xxx 广告出去。判定顺序固定为：先主 codec（config.default_codec），再次级
+// codec；主 codec 失败 = start() 必须拒绝；次级失败 = 关闭该 codec 的 allow 位
+// 并在启动日志里告警（例：44.1 kHz 会话无法提供 Opus，因为 Opus 固定 48 kHz）。
+// start() 与测试共用这一个函数，避免"广告能力"和"校验默认流"各写一套。
+struct DefaultStreamCapabilities {
+    net::ServerCapabilities caps;
+    // 非 None 表示主 codec 的默认流不可表达：start() 必须以该原因拒绝启动。
+    net::StreamReject reject = net::StreamReject::None;
+    std::string detail;
+    // 默认流不可表达、因而已被关闭的次级 codec（caps.allow_* 同步置 false）。
+    std::vector<audio::MediaCodecKind> disabled_codecs;
+    // 第一个被关闭 codec 的原因（人类可读，含 codec/时长/几何）。
+    std::string disabled_detail;
+};
+
+[[nodiscard]] DefaultStreamCapabilities validate_default_stream_capabilities(
+    const ServerRuntimeConfig& config, const audio::AudioFormat& session_format);
+
 class ServerRuntime final : public std::enable_shared_from_this<ServerRuntime> {
 public:
     ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& config);

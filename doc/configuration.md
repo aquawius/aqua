@@ -29,12 +29,14 @@
 | 单帧 payload 上限 | 8192 字节（分片前） | `udp_config.h` `UDP_AUDIO_MAX_FRAME_BYTES` |
 | 单 datagram payload 上限 | 1400 字节 | `udp_config.h` `UDP_AUDIO_PAYLOAD_BYTES` |
 | 包时长下限 | 0.5 ms | `udp_config.h` `UDP_AUDIO_MIN_PACKET_MS` |
-| CLI 包时长上限 | 100 ms（0 = 未指定） | `cli_parser_server.cpp` / `cli_parser_client.cpp` |
+| CLI 包时长上限 | 100 ms（server 默认时长必须 >0；client 请求 0 = 不表态） | `cli_parser_server.cpp` / `cli_parser_client.cpp` |
 
 ### 1.2 codec 与打包时长
 
-F 的决策优先级：**显式 `--audio-packet-frames` > 显式 `--packet-duration-ms` >
-codec 产品默认**。两个显式参数互斥。F 由 `sample_rate × duration` 向下取整，
+F 的决策优先级：**显式 `--audio-packet-frames` > `--default-codec` 对应的
+`--default-pcm-packet-duration-ms` / `--default-opus-packet-duration-ms` > codec 产品默认**。
+`--audio-packet-frames` 只覆盖**会话** F；只请求某 codec 而不指定时长的客户端按该 codec 的默认时长成流。
+F 由 `sample_rate × duration` 向下取整，
 实际时长以握手回传的 `packet_us` 为准（例如 44.1kHz 的 2ms 落在 88 帧 =
 1.995ms）。
 
@@ -42,6 +44,15 @@ codec 产品默认**。两个显式参数互斥。F 由 `sample_rate × duration
 |---|---:|---|---|---|---|
 | PCM | 2.0 ms | 任意 >0 且满足 F≥16、帧≤8192B、包时长≥0.5ms | 与会话一致；1..64 声道、1..768000Hz | s16/s24/s32/f32/u8 | 一帧可跨多个 datagram |
 | Opus | 5.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧） | **固定 48kHz**、1–2 声道 | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
+
+启动期会先构造每个**被允许** codec 的默认流（codec + 会话采样率/声道/编码 +
+该 codec 的默认打包时长），并用 `validate_stream_key` + 0.5ms 包时长下限校验其可表达性。
+主 codec（`--default-codec`）的默认流不可表达时拒绝启动
+（`event=server.config_rejected reason=default_packet_duration_not_expressible`）；
+次级 codec 不可表达时只关闭该 codec 的连接能力并告警
+（`event=server.codec_connection_disabled`），服务仍用主 codec 启动。典型例子是
+44.1kHz 会话上的 Opus：Opus 固定 48kHz，默认流无法表达，因此 `allow_opus` 会被置
+false；48kHz s24 等编码同理（Opus 只吃 s16/f32 输入）。
 
 Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做
 一次流式 SRC。PCM 会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读
@@ -395,12 +406,14 @@ error/settle 两套窗口，不动跟随额度。
 | `--ipv6` | `::` | 同上，IPv6；v6_only |
 | `--tcp-port` | 50051 | 控制面 TCP 端口，1..65535 |
 | `--udp-port` | 50051 | 数据面 UDP 端口，两族共用，1..65535 |
-| `--codec` | `pcm` | `pcm` / `opus`；决定服务端自己的流与未表态客户端默认 |
+| `--default-codec` | `pcm` | `pcm` / `opus`；服务端自己的流、未表态客户端默认，并决定会话格式与会话默认时长 |
 | `--audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给 |
 | `--audio-channels` | 后端默认格式 | 1..64 |
 | `--audio-sample-rate` | 后端默认格式 | 1..768000 |
-| `--packet-duration-ms` | 0（codec 默认） | 0 或 (0,100]；与 `--audio-packet-frames` 互斥 |
-| `--audio-packet-frames` | 0（由时长派生） | 显式 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
+| `--default-pcm-packet-duration-ms` | 2 | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用 |
+| `--default-opus-packet-duration-ms` | 5 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
+| `--allow-pcm-connection` / `--allow-opus-connection` | true | 允许协商对应 codec；至少一个 true，且默认 codec 必须被允许 |
+| `--audio-packet-frames` | 0（由默认时长派生） | 仅覆盖会话 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
 | `--capture` | `loopback` | `loopback` / `input` |
 | `--capture-device-id` | 跟随系统 | 必须匹配 capture 方向；解析失败拒绝启动 |
 | `--session-timeout-ms` | 5000 | >0 |

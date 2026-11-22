@@ -91,6 +91,15 @@ TEST(PacketGeometryTest, OpusDefaultsToFiveMilliseconds)
     }
 }
 
+TEST(PacketGeometryTest, OpusExplicitFramesWinOverDuration)
+{
+    // 与 PCM 同一优先级：两个输入同时非 0 时显式 F 赢（ServerRuntime 不会同时传，
+    // 但纯函数的口径必须和文件头注释一致）。
+    const auto geometry = resolve_packet_geometry(pcm_f32(), MediaCodecKind::Opus, 120, 5.0);
+    ASSERT_TRUE(geometry.ok());
+    EXPECT_EQ(geometry.frames, 120u);
+}
+
 TEST(PacketGeometryTest, OpusRejectsNonProductDurationsAndFrameCounts)
 {
     // 3 ms / 40 ms / 60 ms 是 codec 能力但不在产品菜单里。

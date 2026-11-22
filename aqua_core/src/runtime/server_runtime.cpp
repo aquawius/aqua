@@ -10,6 +10,7 @@
 #include "aqua/util/steady_time.h"
 
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <new>
 #include <random>
@@ -168,6 +169,49 @@ namespace {
         return error ? net::net_error_name(*error) : std::string_view { "none" };
     }
 
+    struct DefaultStreamFailure {
+        net::StreamReject reject = net::StreamReject::None;
+        std::string detail;
+    };
+
+    // 构造"只表态 codec、不表态时长"时客户端会拿到的默认流，并按会话几何验证。
+    // 包时长下限不在 validate_stream_key 里（它只管帧数/字节/Opus 白名单），所以
+    // 这里再判一次 requested 与 floor 后的实际时长：0.4 ms PCM 会被后者拒掉。
+    [[nodiscard]] std::optional<DefaultStreamFailure> check_default_stream(
+        const net::ServerCapabilities& caps, audio::MediaCodecKind codec,
+        const audio::AudioFormat& session_format)
+    {
+        net::StreamKey key;
+        key.codec = codec;
+        key.sample_rate = session_format.sample_rate;
+        key.channels = session_format.channels;
+        key.encoding = session_format.encoding;
+        key.packet_us = caps.default_packet_us(codec);
+        if (codec == audio::MediaCodecKind::Opus) {
+            key.opus_bitrate_kbps = audio::kDefaultOpusBitrateKbps;
+        }
+
+        const auto validation = net::validate_stream_key(caps, key);
+        if (!validation.ok()) {
+            return DefaultStreamFailure { validation.reject,
+                std::format("codec={} duration_ms={:.3f} sample_rate_hz={} channels={} detail={}",
+                    audio::media_codec_kind_name(codec),
+                    static_cast<double>(key.packet_us) / 1000.0, key.sample_rate,
+                    key.channels, validation.detail) };
+        }
+        const double requested_ms = static_cast<double>(key.packet_us) / 1000.0;
+        const double actual_ms = static_cast<double>(validation.actual_packet_us) / 1000.0;
+        if (requested_ms < config::UDP_AUDIO_MIN_PACKET_MS
+            || actual_ms < config::UDP_AUDIO_MIN_PACKET_MS) {
+            return DefaultStreamFailure { net::StreamReject::PacketDurationUnsupported,
+                std::format(
+                    "codec={} duration_ms={:.3f} actual_ms={:.3f} is below the {:.3f} ms minimum",
+                    audio::media_codec_kind_name(codec), requested_ms, actual_ms,
+                    config::UDP_AUDIO_MIN_PACKET_MS) };
+        }
+        return std::nullopt;
+    }
+
 } // namespace
 
 net::ServerCapabilities make_server_capabilities(const ServerRuntimeConfig& config) noexcept
@@ -187,6 +231,43 @@ net::ServerCapabilities make_server_capabilities(const ServerRuntimeConfig& conf
     caps.default_pcm_packet_us = packet_us_for_ms(config.default_pcm_packet_duration_ms);
     caps.default_opus_packet_us = packet_us_for_ms(config.default_opus_packet_duration_ms);
     return caps;
+}
+
+DefaultStreamCapabilities validate_default_stream_capabilities(
+    const ServerRuntimeConfig& config, const audio::AudioFormat& session_format)
+{
+    DefaultStreamCapabilities out;
+    out.caps = make_server_capabilities(config);
+
+    // 主 codec 的默认流不可表达 = 服务端连"未表态客户端"的默认请求都答不出来，
+    // 启动必须失败，而不是把 allow_xxx 广告出去再在第一次握手时拒人。
+    if (const auto primary = check_default_stream(out.caps, config.default_codec, session_format)) {
+        out.reject = primary->reject;
+        out.detail = primary->detail;
+        return out;
+    }
+
+    // 次级 codec 的默认流不可表达时，关闭它并保留主 codec 的服务能力（典型场景：
+    // 44.1 kHz PCM 会话 + 默认允许的 Opus；Opus 固定 48 kHz，会话里无法表达）。
+    const auto secondary = config.default_codec == audio::MediaCodecKind::Opus
+        ? audio::MediaCodecKind::Pcm
+        : audio::MediaCodecKind::Opus;
+    const bool secondary_allowed = secondary == audio::MediaCodecKind::Opus
+        ? out.caps.allow_opus
+        : out.caps.allow_pcm;
+    if (!secondary_allowed) {
+        return out;
+    }
+    if (const auto failure = check_default_stream(out.caps, secondary, session_format)) {
+        if (secondary == audio::MediaCodecKind::Opus) {
+            out.caps.allow_opus = false;
+        } else {
+            out.caps.allow_pcm = false;
+        }
+        out.disabled_codecs.push_back(secondary);
+        out.disabled_detail = failure->detail;
+    }
+    return out;
 }
 
 ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& config)
@@ -341,6 +422,31 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
+    // ---- 默认流能力校验（在广告 caps 之前）----
+    // 每个 allow 的 codec 都会有一条"只表态 codec、不表态时长"的默认流；它必须能在
+    // 当前会话几何下表达，否则不能写进握手能力。主 codec 失败 = 拒绝启动；次级
+    // codec 失败 = 关闭该 codec 并告警（44.1 kHz 会话无法提供 Opus 就是这条路）。
+    // caps 只在这里生成一次：流表/控制面协商与启动校验共用同一个对象，不会漂移。
+    auto default_caps = validate_default_stream_capabilities(config_, effective_format_);
+    if (default_caps.reject != net::StreamReject::None) {
+        log_error_fmt("event=server.config_rejected reason=default_packet_duration_not_expressible codec={} duration_ms={} channels={} sample_rate_hz={} detail=\"{}\"",
+            audio::media_codec_kind_name(config_.default_codec),
+            config_.default_packet_duration_ms(config_.default_codec),
+            effective_format_.channels, effective_format_.sample_rate,
+            aqua::log_quote(default_caps.detail));
+        stop_locked();
+        return false;
+    }
+    if (!default_caps.disabled_codecs.empty()) {
+        for (const auto codec : default_caps.disabled_codecs) {
+            log_warn_fmt("event=server.codec_connection_disabled reason=default_packet_duration_not_expressible codec={} duration_ms={} channels={} sample_rate_hz={} detail=\"{}\" action=allow_disabled",
+                audio::media_codec_kind_name(codec),
+                config_.default_packet_duration_ms(codec),
+                effective_format_.channels, effective_format_.sample_rate,
+                aqua::log_quote(default_caps.disabled_detail));
+        }
+    }
+    const auto& caps = default_caps.caps;
     // 会话 profile：格式 / codec / F 只在这里解析一次，之后 dispatcher、控制面握手、
     // 客户端都读同一个结构（不允许任何一层自行推导）。
     const session::StreamProfile profile {
@@ -512,7 +618,7 @@ bool ServerRuntime::start()
     // 几何（effective_format_/F）与 rtp_ssrc_ 构造期已定稿，这里提前构建无依赖
     // 问题;control_config.streams 仍在下方控制面配置处接线。
     {
-        const auto caps = make_server_capabilities(config_);
+        // caps 已在上方按默认流能力校验/收敛；这里直接复用同一个对象（不再重建）。
         // ring 是唯一媒体分发路径（服务单流/多流）。环携带以帧为单位的源媒体时钟
         // （含跳变）;RTP 随机偏移由 dispatcher 统一加一次，不在环里叠加。
         // seqlock 跳变历史在环构造期一次性预分配，RT 首拍起即无锁无分配。

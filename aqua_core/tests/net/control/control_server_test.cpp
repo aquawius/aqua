@@ -135,7 +135,8 @@ struct ServerFixture {
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
         bool negotiate = false, std::uint32_t frame_count = kFrameCount,
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
-        std::uint32_t sample_rate = 48000, bool per_stream_duration = false)
+        std::uint32_t sample_rate = 48000, bool per_stream_duration = false,
+        std::uint32_t max_streams = 8)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -153,6 +154,7 @@ struct ServerFixture {
             caps.allow_pcm = true;
             caps.allow_opus = true;
             caps.per_stream_packet_duration = per_stream_duration;
+            caps.max_streams = max_streams;
             streams.emplace(caps, 0x5A17u);
             config.streams = &*streams;
         }
@@ -172,6 +174,27 @@ struct ServerFixture {
     net::ConnectRequest request;
     request.client_name = name;
     request.capabilities = capabilities;
+    if (!probe.send(request)) {
+        return { };
+    }
+    const auto wire = probe.receive();
+    if (wire.empty()) {
+        return { };
+    }
+    const auto frame = net::split_frame(wire);
+    if (!frame || frame->type != net::MessageType::ConnectAck) {
+        return { };
+    }
+    net::ConnectAck ack;
+    if (!net::decode_message(frame->body, ack)) {
+        return { };
+    }
+    return ack;
+}
+
+// 发一条完整 ConnectRequest 并解回 ConnectAck（协商用例复用）。
+[[nodiscard]] net::ConnectAck connect_with(Probe& probe, const net::ConnectRequest& request)
+{
     if (!probe.send(request)) {
         return { };
     }
@@ -738,4 +761,141 @@ TEST(ControlServerTest, PerCodecDefaultDurationOnlyAppliesWhenPerStreamDurationI
     ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
     EXPECT_EQ(ack.frame_count, 480u) << "会话 10 ms";
     EXPECT_EQ(ack.packet_us, 10000u);
+}
+
+// 流表满时，desired 的 join 失败不是终态：acceptable 可能命中一条可复用的已有流。
+// 旧实现把失败的 accept() 当终态返回，客户端明明给了合法次选也连不上。
+TEST(ControlServerTest, AcceptableFallbackContinuesAfterAJoinFailure)
+{
+    ServerFixture fixture;
+    // 会话 5 ms = 240 帧；只有 1 个流槽位，第一个客户端先占满。
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true, /*max_streams=*/1));
+    Probe first(fixture.server->bound_port(), false);
+    ASSERT_TRUE(first.connected());
+    const auto first_ack = connect_and_wait(first, "first");
+    ASSERT_EQ(first_ack.status, net::StatusCode::Ok);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+
+    Probe second(fixture.server->bound_port(), false);
+    ASSERT_TRUE(second.connected());
+    net::ConnectRequest request;
+    request.client_name = "second";
+    // desired 合法，但需要新流 → 表满；acceptable 回到会话自己的 5 ms → 可复用。
+    request.desired.codec = 1; // PCM
+    request.desired.encoding = 3; // f32
+    request.desired.packet_us = 2000;
+    net::WireStreamKey fallback;
+    fallback.codec = 1; // PCM
+    fallback.encoding = 3;
+    fallback.packet_us = 5000;
+    request.acceptable.push_back(fallback);
+
+    const auto ack = connect_with(second, request);
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.stream_id, first_ack.stream_id) << "应命中已有的 5 ms 流";
+    EXPECT_EQ(ack.frame_count, 240u);
+    EXPECT_EQ(ack.packet_us, 5000u);
+    EXPECT_EQ(fixture.streams->size(), 1u);
+}
+
+// Opus 会话上的 PCM 直通是合法方向：codec 不同不是"不支持"，位深一致即可直通。
+// 逐流打包时长开启时还可以用与 Opus 会话不同的 PCM 时长（2 ms = 96 帧）。
+TEST(ControlServerTest, PcmFromAnOpusSessionKeepsItsOwnPacketDuration)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "pcm-2ms-from-opus";
+    request.desired.codec = 1; // PCM（线上值 = 枚举 +1）
+    request.desired.encoding = 3; // f32，与会话一致
+    request.desired.packet_us = 2000;
+    const auto ack = connect_with(probe, request);
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.codec, 0u);
+    EXPECT_EQ(ack.frame_count, 96u) << "PCM 2 ms @48k，与 Opus 会话的 240 帧不同";
+    EXPECT_EQ(ack.packet_us, 2000u);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    EXPECT_EQ(fixture.streams->snapshot().front().key.codec, aqua::audio::MediaCodecKind::Pcm);
+}
+
+// PCM-from-Opus 的真实约束不匹配必须报真实原因（采样率），不能因为 codec 不同
+// 就一律 CodecUnsupported。
+TEST(ControlServerTest, PcmFromAnOpusSessionReportsTheRealMismatch)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "pcm-wrong-rate";
+    request.desired.codec = 1; // PCM
+    request.desired.encoding = 3; // f32
+    request.desired.sample_rate = 44100; // 与会话 48 kHz 不同
+    const auto ack = connect_with(probe, request);
+
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::RateUnsupported))
+        << ack.detail;
+    EXPECT_NE(ack.detail.find("sample rate"), std::string::npos) << ack.detail;
+    EXPECT_FALSE(ack.server_can.empty());
+    EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
+// 逐流打包时长开启时，跨 codec 换时长是合法请求（PCM 5 ms 会话提供 Opus 10 ms 流）。
+TEST(ControlServerTest, PerStreamDurationCanChangeAcrossCodecs)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "opus-10ms-from-pcm-5ms";
+    request.desired.codec = 2; // Opus
+    request.desired.encoding = 1; // s16（Opus 接受）
+    request.desired.packet_us = 10000;
+    request.desired.opus_bitrate_kbps = 64;
+    const auto ack = connect_with(probe, request);
+
+    ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
+    EXPECT_EQ(ack.codec, 1u) << "Opus 的线上值 = 枚举 1";
+    EXPECT_EQ(ack.frame_count, 480u) << "10 ms @48k";
+    EXPECT_EQ(ack.packet_us, 10000u);
+    EXPECT_EQ(fixture.streams->size(), 1u);
+}
+
+// 线上 codec 值不是 pcm/opus 时必须拒绝，不能按 PCM 处理。
+TEST(ControlServerTest, UnknownWireCodecIsRejected)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "unknown-codec";
+    request.desired.codec = 99;
+    request.desired.encoding = 3;
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 5000;
+    const auto ack = connect_with(probe, request);
+
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::CodecUnsupported))
+        << ack.detail;
+    EXPECT_NE(ack.detail.find("unknown codec"), std::string::npos) << ack.detail;
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
 }

@@ -65,7 +65,7 @@ inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
 inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
 
 // 打包时长配置的合法区间（毫秒，两端开/闭：0 < ms <= 100）。
-// 上界是产品承诺（旧 --packet-duration-ms 同样只开放到 100 ms）；非有限值
+// 上界是产品承诺（CLI 的 per-codec 默认时长同样只开放到 100 ms）；非有限值
 // （NaN/±inf）由比较自然判为非法——不要用 std::isfinite 另写一份口径。
 inline constexpr double UDP_AUDIO_MAX_PACKET_MS = 100.0;
 

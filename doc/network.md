@@ -215,7 +215,9 @@ opus_bitrate_kbps（仅 Opus 有意义）
 服务端用会话 profile 补齐；因此客户端在握手前不知道服务端采样率/声道也能表达“我要 Opus”这类意图。
 
 服务端实际使用的协商函数是 `ControlServer` 内部的 `negotiate_session_stream()`（不是
-`stream_table.h` 里那个通用协商 helper `negotiate()`，后者当前只有测试调用）。生产约束：
+`stream_table.h` 里那个通用协商 helper `negotiate()`，后者当前只有测试调用）。请求只给 codec、
+不给 `packet_us` 时，生产协商按该 codec 的 per-codec 默认时长补齐；请求与会话同 codec 时沿用
+会话实际时长。生产约束：
 
 - **采样率与声道必须与会话一致**；第二流不能换采样率/声道，也不能触发重采样。
 - **codec 可以不同**：PCM 会话可以同时提供 PCM 直通流与 Opus 重编码流，Opus 会话也可以提供
@@ -593,7 +595,7 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 | 保留状态码 | 服务端只发 `Ok` / `InvalidArgument` / `Internal` | `PreconditionFailed` / `SessionNotFound` / `UnsupportedVersion` 是保留值；版本不匹配直接断连，没有错误帧 |
 | `timeline_filler` | 恒 `false`，仅保留字段布局 | 历史字段，不表示当前存在 filler 机制 |
 | `stream_id=0` 的扇出 | `broadcast_to` 精确匹配 `stream_id`，未绑定会话不接收该流；只有未配置流表的旧路径走全广播 | `UdpServer::broadcast_to` 头注释仍写“0 也参与发送”，与实现不符；生产始终有流表，会话在 Connect 时即绑定 |
-| 生产协商函数 | `ControlServer` 使用内部 `negotiate_session_stream()` | `stream_table.h` 的通用 `negotiate()` 当前只有测试调用；两者对“第二流是否必须沿用会话几何”的约束不同，本文按生产路径写 |
+| 生产协商函数 | `ControlServer` 使用内部 `negotiate_session_stream()` | `stream_table.h` 的通用 `negotiate()` 当前只有测试调用；生产协商在 `per_stream_packet_duration=true` 时允许逐流 codec/duration，只给 codec 时用该 codec 的默认时长 |
 
 ## 11. 源码入口
 

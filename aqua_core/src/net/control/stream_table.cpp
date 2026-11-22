@@ -46,6 +46,14 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
 {
     KeyValidation out;
 
+    // 先判 codec 身份：除了 PCM/Opus 没有第三种可协商值。未知 codec 若落到下面的
+    // PCM 分支，会被当成一条合法 PCM 流（错误的编码/能力判定都是静默的）。
+    if (key.codec != audio::MediaCodecKind::Pcm && key.codec != audio::MediaCodecKind::Opus) {
+        out.reject = StreamReject::CodecUnsupported;
+        out.detail = std::format("unknown codec {} (only pcm/opus are negotiable)",
+            static_cast<int>(std::to_underlying(key.codec)));
+        return out;
+    }
     if (key.sample_rate == 0 || key.sample_rate > audio::AUDIO_FORMAT_MAX_SAMPLE_RATE) {
         out.reject = StreamReject::RateUnsupported;
         out.detail = std::format("sample rate {} is outside 1..{} Hz", key.sample_rate,

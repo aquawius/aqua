@@ -68,13 +68,19 @@ struct ServerCapabilities {
     std::uint32_t opus_min_kbps = 6;
     std::uint32_t opus_max_kbps = 512;
 
-    // 该 codec 的默认打包时长（微秒）。未知 codec 按 PCM 处理：StreamKey 里
-    // 只有这两个产品 codec，没有第三种可协商值。
+    // 该 codec 的默认打包时长（微秒）。**未知 codec 返回 0**，不能回落到 PCM：
+    // 协商层先拒绝未知 codec；这里若把未知值当 PCM，会让"codec 填错"看起来像
+    // 一条合法的 PCM 默认流。
     [[nodiscard]] constexpr std::uint32_t default_packet_us(
         audio::MediaCodecKind codec) const noexcept
     {
-        return codec == audio::MediaCodecKind::Opus ? default_opus_packet_us
-                                                    : default_pcm_packet_us;
+        switch (codec) {
+        case audio::MediaCodecKind::Pcm:
+            return default_pcm_packet_us;
+        case audio::MediaCodecKind::Opus:
+            return default_opus_packet_us;
+        }
+        return 0;
     }
 };
 

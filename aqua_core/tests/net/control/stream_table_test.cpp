@@ -197,6 +197,17 @@ TEST(StreamKeyValidationTest, OpusStereoLimitAndBitrateRange)
     EXPECT_EQ(validate_stream_key(caps, slow).reject, StreamReject::BitrateUnsupported);
 }
 
+TEST(StreamKeyValidationTest, UnknownCodecIsRejectedInsteadOfFallingThroughToPcm)
+{
+    // 线上/配置里出现第三种 codec 值时，绝不能按 PCM 直通接受。
+    StreamKey key = pcm_key();
+    key.codec = static_cast<MediaCodecKind>(7);
+    const auto out = validate_stream_key(make_caps(), key);
+    EXPECT_FALSE(out.ok());
+    EXPECT_EQ(out.reject, StreamReject::CodecUnsupported);
+    EXPECT_NE(out.detail.find("unknown codec"), std::string::npos) << out.detail;
+}
+
 TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
 {
     ServerCapabilities caps = make_caps();
@@ -220,6 +231,8 @@ TEST(ServerCapabilitiesTest, PerCodecDefaultPacketDurationsFollowTheProductDefau
     custom.default_opus_packet_us = 10000;
     EXPECT_EQ(custom.default_packet_us(MediaCodecKind::Pcm), 2500u);
     EXPECT_EQ(custom.default_packet_us(MediaCodecKind::Opus), 10000u);
+    // 未知 codec 没有"PCM 默认值"可借用：返回 0，交由 validate_stream_key 拒绝。
+    EXPECT_EQ(custom.default_packet_us(static_cast<MediaCodecKind>(9)), 0u);
 }
 
 // Opus 编码器的原生输入只有 s16 / f32。s24/s32/u8 在编码器内部就是一次隐式
