@@ -236,12 +236,12 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     out.default_codec = (s.codec_index == 1) ? aqua::audio::MediaCodecKind::Opus
                                              : aqua::audio::MediaCodecKind::Pcm;
     // Opus 的两条硬约束（core 里只在启动后报一句完全没提 Opus 的错，用户查不到）：
-    //   F 只接受 120/240/480/960/1920/2880（0 = 自动）；
+    //   F 只接受产品档位 120/240/480/960（0 = 自动，5 ms = 240）；
     //   格式只接受 48 kHz + s16/f32。
     if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
         if (out.frame_count != 0
-            && !aqua::audio::is_valid_opus_frame_count(out.frame_count)) {
-            return fail("Opus 每包帧数只接受 120/240/480/960/1920/2880（2.5/5/10/20/40/60 ms）；"
+            && !aqua::audio::is_product_opus_frame_count(out.frame_count)) {
+            return fail("Opus 每包帧数只接受 120/240/480/960（2.5/5/10/20 ms）；"
                         "填 0 = 自动");
         }
         if (!s.follow_format
@@ -1293,7 +1293,7 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::EndCombo();
         }
         ImGui::TextDisabled(s.codec_index == 1
-                ? "Opus 需要 48 kHz + s16/f32；F 只接受 120/240/480/960/1920/2880（2.5–60 ms）。"
+                ? "Opus 需要 48 kHz + s16/f32；F 只接受 120/240/480/960（2.5/5/10/20 ms）。"
                 : "每个客户端都按同一 codec 接收；解不了的客户端在 Connect 阶段被拒，不会静默降级。");
     }
 
@@ -1392,7 +1392,10 @@ void draw_advanced_tab(ServerUiState& s)
             format_rate(static_cast<double>(preview_rate) / s.packet_frames).c_str(), kbps);
     } else {
         // F = 自动时包时长 / 包速都还没定（要等 core 按格式推导），只报确定的码率。
-        ImGui::TextDisabled("每包 自动（启动后按格式推导）· %u kbps", kbps);
+        ImGui::TextDisabled(s.codec_index == 1
+                ? "每包 自动（Opus 5 ms = 240 帧 @48k）· %u kbps"
+                : "每包 自动（启动后按格式推导）· %u kbps",
+            kbps);
     }
 
     ImGui::EndDisabled();
@@ -1700,8 +1703,8 @@ void normalize_form_for_codec(ServerUiState& s, bool frames_explicit, bool forma
     }
     if (!frames_explicit) {
         const int f = std::max(0, s.packet_frames);
-        // 0 是合法值（自动，Opus 自动档 480 = 10 ms），别把它当非法。
-        if (f != 0 && !aqua::audio::is_valid_opus_frame_count(static_cast<std::uint32_t>(f))) {
+        // 0 是合法值（自动，Opus 自动档 240 = 5 ms），别把它当非法。
+        if (f != 0 && !aqua::audio::is_product_opus_frame_count(static_cast<std::uint32_t>(f))) {
             s.packet_frames = 0;
         }
     }

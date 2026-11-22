@@ -124,6 +124,9 @@ TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewCodecContract)
     EXPECT_NE(result.stdout_text.find("default: 2"), std::string::npos);
     EXPECT_NE(result.stdout_text.find("default: 5"), std::string::npos);
     EXPECT_NE(result.stdout_text.find("default: true"), std::string::npos);
+    // 布尔选项的取值必须写成 cxxopts 真正接受的 true|false，而不是 yes|no。
+    EXPECT_NE(result.stdout_text.find("true|false"), std::string::npos);
+    EXPECT_EQ(result.stdout_text.find("yes|no"), std::string::npos);
 }
 
 TEST(ServerCliContractTest, RemovedAmbiguousServerFlagsAreRejected)
@@ -248,6 +251,10 @@ TEST(ServerCliContractTest, AllowConnectionFlagsDefaultTrueAndAreEnforced)
         "default-codec");
     // `--flag false` 不是布尔值语法；必须响亮拒绝而不是静默当成 true。
     expect_rejected({ "--allow-pcm-connection", "false" }, "unexpected argument");
+    // cxxopts 布尔值只认 true|false|1|0；`no` 必须解析失败，不能静默当成 true
+    // （帮助文案也据此写 true|false，而不是 yes|no）。
+    expect_rejected({ "--allow-pcm-connection=no" }, "failed to parse");
+    expect_rejected({ "--allow-opus-connection=no" }, "failed to parse");
 }
 
 TEST(ServerCliContractTest, RejectsZeroPorts)

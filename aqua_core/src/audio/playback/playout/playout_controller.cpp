@@ -2025,6 +2025,9 @@ void PlayoutController::reset() noexcept
     last_drop_lead_slots_.store(0, std::memory_order_relaxed);
     has_first_accepted_.store(false, std::memory_order_relaxed);
     first_accepted_.store(0, std::memory_order_relaxed);
+    // "下限被忽略"的告警是**每会话**一次：不清的话，同一次 controller 生命周期内
+    // 第二个 u16 会话永远不会再记录它（日志状态泄漏到下一会话）。
+    floor_target_ignored_logged_.store(false, std::memory_order_relaxed);
     producer_highest_.store(0, std::memory_order_relaxed);
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
@@ -2100,8 +2103,10 @@ void PlayoutController::reset() noexcept
     target_rise_votes_ = 0;
     target_fall_votes_ = 0;
     // 控制律：frames control state + independent reserve reset with the
-    // session. frames=0 -> next u64 eval re-seeds from the re-seeded published slot
-    // view (default target, no stale-stream cushion). reserve base/votes/ms cleared
+    // session. frames=0 is the explicit "no frames state belongs to this session"
+    // invariant: the first u64 eval (see update_target's re-seed branch) must
+    // rebuild frames from the freshly re-seeded published slot view, never from
+    // the previous stream's cushion. reserve base/votes/ms cleared
     // so a new stream never inherits the old attack-bought margin (no ratchet).
     current_target_frames_ = 0;
     target_reserve_base_frames_ = 0;

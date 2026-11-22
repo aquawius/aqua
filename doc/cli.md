@@ -91,7 +91,7 @@ return 退出码（见 §6.1）
 5. 其余语义校验（必填、互斥、范围、端点、设备解析）在这之后执行。
 
 因此 `--help` / `--version` / `--list-devices` **绕过业务校验**：例如
-`aqua_client_cli --list-devices` 不需要 `--rpc-ip`，`aqua_server_cli --version --codec bogus`
+`aqua_client_cli --list-devices` 不需要 `--rpc-ip`，`aqua_server_cli --version --default-codec bogus`
 也会先打印版本。但**语法错误仍然优先失败**：`--version --no-such-option` 退出 1。
 
 ### 3.3 argv[0]、help 与 version
@@ -243,12 +243,14 @@ CLI 侧由谁、以什么节奏驱动。
 | `--ipv6 <addr 或 none>` | 同上，IPv6（`v6_only`）。link-local 绑定需要 zone id（如 `fe80::1%24`）；zone 只用于本地绑定。 |
 | `--tcp-port <port>` | 控制面 TCP 端口；两族共用；0 被拒绝。 |
 | `--udp-port <port>` | 数据面 UDP 端口；两族共用；0 被拒绝。可以与 `--tcp-port` 同号（不同协议空间）。 |
-| `--codec <pcm 或 opus>` | 服务端自己的流与“未表态客户端”的默认 codec。客户端仍可协商另一种 codec（几何允许时）。 |
+| `--default-codec <pcm 或 opus>` | 会话/主 codec：服务端自己的流、未表态客户端的默认，并决定会话格式（Opus 固定 48kHz）与会话默认打包时长。客户端仍可按允许集合协商另一种 codec。 |
 | `--audio-encoding <s16/s24/s32/f32/u8>` | PCM 编码；必须与 `--audio-channels` / `--audio-sample-rate` **三者同时给或同时省略**。省略 = 采集设备默认格式。 |
 | `--audio-channels <n>` | 声道数；同上三者联动。 |
 | `--audio-sample-rate <hz>` | 采样率；同上三者联动。 |
-| `--packet-duration-ms <ms>` | 音频域打包时长：由 `F = floor(ms × rate / 1000)` 派生 F；0 = codec 默认。与 `--audio-packet-frames` 互斥。Opus 只接受产品档位。 |
-| `--audio-packet-frames <F>` | 显式每包帧数，供开发/AB；0 = 由时长派生。有最小 F 与帧字节上限；格式显式时解析期快错，格式走后端默认时启动期校验。F 在 server 生命周期内固定。 |
+| `--default-pcm-packet-duration-ms <ms>` | PCM 默认打包时长，默认 2ms；用于默认 codec 为 PCM 的会话，以及只请求 PCM、不指定时长的客户端。合法区间 `(0,100]`，非有限值/0/负值拒绝。 |
+| `--default-opus-packet-duration-ms <ms>` | Opus 默认打包时长，默认 5ms；用于默认 codec 为 Opus 的会话，以及只请求 Opus、不指定时长的客户端。只接受 2.5/5/10/20ms 产品档位。 |
+| `--allow-pcm-connection` / `--allow-opus-connection` | 是否允许客户端协商对应 codec，默认 true；至少一个为 true，且 `--default-codec` 本身必须被允许。布尔值用 `--flag=false` 形式。 |
+| `--audio-packet-frames <F>` | 显式会话 F，供开发/AB；0 = 由默认 codec 的默认时长派生。它只覆盖**会话** F；其他流的 codec/duration 仍按协商。有最小 F 与帧字节上限；格式显式时解析期快错，格式走后端默认时启动期校验。F 在 server 生命周期内固定。 |
 | `--capture <loopback 或 input>` | 采集方向：`loopback` 采集 OUTPUT 系统混音，`input` 采集 INPUT 端点；也决定 `--capture-device-id` 的解析方向。 |
 | `--capture-device-id <id>` | 钉住采集设备。必须匹配 capture 方向；解析失败拒绝启动；运行期该设备不可用是**严格 Fatal**，不静默换源。 |
 | `--session-timeout-ms <ms>` | 客户端多久没有控制面 Keepalive 即视为会话消失；>0。 |
@@ -325,7 +327,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 - 语法错误只打印异常消息（cxxopts 文本），不自动附 usage；用户需要完整帮助时显式
   `--help`。
 - 语义错误由 parser 用固定英文消息写 stderr（例如
-  `invalid --codec: expected pcm|opus`）；Core 校验错误统一以
+  `invalid --default-codec: expected pcm|opus`）；Core 校验错误统一以
   `invalid --rpc-ip/--rpc-port: ...`、`invalid --client-name: ...` 转译。
 - 运行时错误用 spdlog（默认 stdout，可 tee 到文件）；**不要假设它会出现在 stderr**。
 - Windows 控制台在解析前调用 `configure_console_utf8()`，把控制台输出代码页设为 UTF-8；
