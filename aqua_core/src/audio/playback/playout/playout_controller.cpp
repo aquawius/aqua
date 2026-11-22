@@ -19,7 +19,8 @@ namespace aqua::audio {
 #define AQUA_CLIENT_RT_DEBUG_LOG 0
 #endif
 
-// 控制面（push strand / reset，非音频 RT）target 决策日志：TGT_EVAL / TGT_CHG。
+// 控制面（push strand / reset，非音频 RT）target 决策日志：event=playout.target_eval /
+// event=playout.target_chg。
 // 与 AQUA_CLIENT_RT_DEBUG_LOG 解耦——target 决策不在 RT 线程上，实验时不需要打开
 // 任何 RT 同步日志即可拿到完整 target trace。默认关；Debug preset 打开。
 #ifndef AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
@@ -266,7 +267,8 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     if (reason == PlayoutReanchorReason::LateBurst) {
         reanchor_consecutive_posts_.fetch_add(1, std::memory_order_relaxed);
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
-        log_debug_fmt("late reanchor posted: source=consecutive target={} consecutive_late={}",
+        log_debug_fmt(
+            "event=playout.reanchor_posted reason=consecutive target_slots={} consecutive_late={}",
             extended, consecutive_late_.load(std::memory_order_relaxed));
 #endif
     }
@@ -406,7 +408,7 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     }
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     log_debug_fmt(
-        "late reanchor posted: source={} target={} lead_frames={} deficit={} frac={}/{}",
+        "event=playout.reanchor_posted reason={} target_slots={} lead_frames={} deficit={} late_fraction={}/{}",
         deficit_fire ? "deficit" : "fraction", target, lead, late_deficit_,
         late_win_lates_, late_win_count_);
 #endif
@@ -493,7 +495,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     consecutive_plc_ = 0;
     late_deficit_ = 0; // 任何重锚后清零，避免新 detector 与原 late_burst 重复触发
 #if AQUA_CLIENT_RT_DEBUG_LOG
-    log_debug_fmt("playout reanchor applied: reason={} play {}->{} epoch {}",
+    log_debug_fmt("event=playout.reanchor reason={} play_from={} play_to={} epoch={}",
         playout_reanchor_reason_name(requested), play_before, clock_.sequence(), clock_.epoch());
 #endif
     // 重锚→重新 prefill。不立即开播（started_=false），复用现有 !started_
@@ -516,12 +518,13 @@ void PlayoutController::note_target_change(std::uint32_t from_slots,
     std::uint64_t now_ns) noexcept
 {
     // 代次只随**实际**变更递增（调用方保证 to != from）。fetch_add 取回新值，
-    // 本行与随后的 TGT_EVAL 用同一个 gen 标签，快照里的 target_generation 亦然。
+    // 本行与随后的 playout.target_eval 用同一个 target_generation 标签，快照里的
+    // target_generation 亦然。
     const auto generation = target_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     log_debug_fmt(
-        "TGT_CHG t_ns={} gen={} from_slots={} to_slots={} from_frames={} to_frames={} "
-        "why={} desired={} reserve_ms={:.1f}",
+        "event=playout.target_chg t_ns={} target_generation={} from_slots={} to_slots={} "
+        "from_frames={} to_frames={} reason={} desired_slots={} reserve_ms={:.1f}",
         now_ns, generation, from_slots, to_slots, from_frames, to_frames, why, desired,
         reserve_ms);
 #else
@@ -563,7 +566,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         ++target_changes_;
         // 代次只在钉住值真的变化时递增（钩子每包调用一次，不能每包都算新代次）。
         // 强制路径不写 frames 控制态（放开时由 eval 自愈），from/to_frames 用
-        // 槽视图派生，why=forced 标明这不是控制律动作。
+        // 槽视图派生，reason=forced 标明这不是控制律动作。
         if (pinned != previous) {
             note_target_change(previous, pinned,
                 static_cast<std::uint64_t>(previous) * frame_count_,
@@ -578,7 +581,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         return;
     }
     last_target_eval_ns_ = now_ns;
-    // 真实评估序号（5s 门之后）：只进 TGT_EVAL，用于把同一次评估的多行日志
+    // 真实评估序号（5s 门之后）：只进 playout.target_eval，用于把同一次评估的多行日志
     // 与快照对齐。不随 reset 清零（跨会话日志仍可排序）。
     [[maybe_unused]] const auto eval_seq = ++target_eval_seq_;
 
@@ -653,7 +656,9 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // （延迟阶跃/积压可达数百 ms）没有上界，仍须防御性钳制；dfloor 诊断存钳制后的值。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         if (drift_floor > max_target_ms) {
-            log_debug_fmt("playout drift floor capped: t_ns={} drift_floor={:.1f}ms -> {:.1f}ms (T_max)",
+            log_debug_fmt(
+                "event=playout.drift_floor_capped t_ns={} drift_floor_from_ms={:.1f} "
+                "drift_floor_to_ms={:.1f}",
                 now_ns, drift_floor, max_target_ms);
         }
 #endif
@@ -695,7 +700,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     const std::uint32_t fall_threshold = floor_driven_fall ? 2u : 6u;
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     // 本次评估的动作名（稳定 token，不带数字 phase 码）：实际变更用
-    // rise/fall_floor/fall_jitter 与 TGT_CHG 的 why 同一套；未变更用
+    // rise/fall_floor/fall_jitter 与 playout.target_chg 的 reason 同一套；未变更用
     // hold/wait_rise/wait_fall/rise_capped/reserve_hold 解释为什么没动。
     const char* eval_decision = "hold";
 #endif
@@ -883,21 +888,24 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     }
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     // One stable key=value line per real eval (after the 5s gate):
-    //   t_ns/eval/gen        —— 时间、评估序号、T 代次（与 TGT_CHG / 快照关联键）
-    //   tail/stall/loss/arrgap —— 决策输入（estimator 快照）
-    //   block/floor/dfloor/max/target_ms/desired/cur/reserve_ms —— 公式中间量
-    //   rise/fall            —— 评估结束时的涨跌票数
-    //   floor_driven/decision —— 实际动作名（与 TGT_CHG 的 why 同一套 token）
+    //   t_ns/eval/target_generation —— 时间、评估序号、T 代次（与 playout.target_chg / 快照关联键）
+    //   tail_p99_ms/stall_peak_ms/loss_events/arrival_gap_p99_ms —— 决策输入（estimator 快照）
+    //   block_ms/floor_ms/drift_floor_ms/max_target_ms/target_ms/desired_slots/
+    //   current_slots/reserve_ms —— 公式中间量
+    //   rise_votes/fall_votes        —— 评估结束时的涨跌票数
+    //   floor_driven/decision —— 实际动作名（与 playout.target_chg 的 reason 同一套 token）
     log_debug_fmt(
-        "TGT_EVAL t_ns={} eval={} gen={} tail={:.2f} stall={:.2f} loss={} arrgap={:.2f} "
-        "block={:.2f} floor={:.1f} dfloor={:.1f} max={:.1f} target_ms={:.2f} desired={} "
-        "cur={} reserve_ms={:.1f} rise={} fall={} floor_driven={} decision={}",
+        "event=playout.target_eval t_ns={} eval={} target_generation={} tail_p99_ms={:.2f} "
+        "stall_peak_ms={:.2f} loss_events={} arrival_gap_p99_ms={:.2f} "
+        "block_ms={:.2f} floor_ms={:.1f} drift_floor_ms={:.1f} max_target_ms={:.1f} "
+        "target_ms={:.2f} desired_slots={} "
+        "current_slots={} reserve_ms={:.1f} rise_votes={} fall_votes={} floor_driven={} decision={}",
         now_ns, eval_seq, target_generation_.load(std::memory_order_relaxed),
         input.tail_p99_ms, input.stall_peak_ms, input.loss_events,
         input.arrival_gap_p99_ms, block_ms, effective_floor_ms,
         drift_floor_ms_.load(std::memory_order_relaxed), max_target_ms, target_ms, desired,
         current, target_reserve_ms(), target_rise_votes_, target_fall_votes_,
-        floor_driven_fall ? 1 : 0, eval_decision);
+        floor_driven_fall ? "true" : "false", eval_decision);
 #endif
 }
 
@@ -1127,7 +1135,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 current_slot_arrival_ns_ = pulled.arrival_ns;
 #if AQUA_CLIENT_RT_DEBUG_LOG
                 if (consecutive_plc_ != 0) {
-                    log_debug_fmt("playout conceal end: expected={} run={} slots (decoded)",
+                    log_debug_fmt("event=playout.conceal_end expected_slots={} run_slots={} mode=decoded",
                         expected, consecutive_plc_);
                 }
 #endif
@@ -1146,7 +1154,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             current_slot_arrival_ns_ = pulled.arrival_ns;
 #if AQUA_CLIENT_RT_DEBUG_LOG
             if (consecutive_plc_ != 0) {
-                log_debug_fmt("playout conceal end: expected={} run={} slots (pcm)",
+                log_debug_fmt("event=playout.conceal_end expected_slots={} run_slots={} mode=pcm",
                     expected, consecutive_plc_);
             }
 #endif
@@ -1184,7 +1192,8 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             if (plc.size() == slot_bytes_) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
                 if (consecutive_plc_ == 0) {
-                    log_debug_fmt("playout conceal start: expected={} (opus PLC, cap={} slots)",
+                    log_debug_fmt(
+                        "event=playout.conceal_start expected_slots={} mode=opus_plc max_plc_slots={}",
                         expected, policy_.config().max_plc_packets(packet_ms()));
                 }
 #endif
@@ -1205,7 +1214,8 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
             if (consecutive_plc_ == 0) {
-                log_debug_fmt("playout conceal start: expected={} (pcm fill, cap={} slots)",
+                log_debug_fmt(
+                    "event=playout.conceal_start expected_slots={} mode=pcm_fill max_plc_slots={}",
                     expected, policy_.config().max_plc_packets(packet_ms()));
             }
 #endif
@@ -1571,7 +1581,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             started_ = false; // re-prefill：等够 T 再开播，避免落点深度 0 连续 underrun
         }
 #if AQUA_CLIENT_RT_DEBUG_LOG
-        log_debug_fmt("playout drop: reason={} H={} P={} fam={} p_target={} A={} T={} epoch={}",
+        log_debug_fmt(
+            "event=playout.drop reason={} content_head_frames={} play_entry_frames={} "
+            "first_available_frame={} play_target_frames={} arrival_head_frames={} "
+            "target_frames={} epoch={}",
             playout_drop_reason_name(drop_reason), content_head, p_entry,
             fam ? static_cast<std::int64_t>(*fam) : -1, p_target, a_frames, t_frames,
             clock_.epoch());

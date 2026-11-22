@@ -279,17 +279,19 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
 
 **target trace（诊断，不参与控制）**：`target_generation` 在每次**实际** T 变更时 +1
 （帧级/槽级 rise、fall、强制 T 钩子生效值变化、reset 重播种到不同值），语义约定
-"gen 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
+"target_generation 不变 ⇒ T 不变"。控制面日志两行，都由 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
 门控（**不需要**打开 `AQUA_CLIENT_RT_DEBUG_LOG`，因此不扰动实验）：
 
-- `TGT_EVAL t_ns=… eval=… gen=… tail=… stall=… loss=… arrgap=… block=… floor=…
-  dfloor=… max=… target_ms=… desired=… cur=… reserve_ms=… rise=… fall=…
-  floor_driven=… decision=…`：每次真实 5s 评估一行，`decision` 是
+- `event=playout.target_eval t_ns=… eval=… target_generation=… tail_p99_ms=… stall_peak_ms=…
+  loss_events=… arrival_gap_p99_ms=… block_ms=… floor_ms=… drift_floor_ms=…
+  max_target_ms=… target_ms=… desired_slots=… current_slots=… reserve_ms=… rise_votes=…
+  fall_votes=… floor_driven=… decision=…`：每次真实 5s 评估一行，`decision` 是
   `rise/fall_floor/fall_jitter/hold/wait_rise/wait_fall/rise_capped/reserve_hold`。
-- `TGT_CHG t_ns=… gen=… from_slots=… to_slots=… from_frames=… to_frames=… why=…
-  desired=… reserve_ms=…`：每次实际变更一行，`why=rise/fall_floor/fall_jitter/forced`。
+- `event=playout.target_chg t_ns=… target_generation=… from_slots=… to_slots=…
+  from_frames=… to_frames=… reason=… desired_slots=… reserve_ms=…`：每次实际变更一行，
+  `reason=rise/fall_floor/fall_jitter/forced`。
 
-`t_ns` 与 estimator 的 `EST_*` 行是同一个单调钟（transport strand 的
+`t_ns` 与 estimator 的 `event=playout.*` 行是同一个单调钟（transport strand 的
 `steady_clock` 纳秒，即 `arrival_ns`/`update_target` 的 `now_ns`），用于把 target
 决策与网络/估算事件按时间对齐；1s 快照对应 `po.apply{gen=…}` / `po.hdrop{…}`，
 字段语义见 [diagnostics.md](diagnostics.md) §2.3/§4。

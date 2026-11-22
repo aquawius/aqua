@@ -30,7 +30,7 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 ```
 
 每秒一行是 **Info** 级，默认可见；`--log-level debug` 增加启动配置与判定明细，`trace` 才
-包含逐包 `JBT` 和底层收发。字段是独立原子的近似读值，**同一行不是同一瞬间的事务**，
+包含逐包 `event=playout.pot`/`event=playout.pof` 和底层收发。字段是独立原子的近似读值，**同一行不是同一瞬间的事务**，
 不要用单行内两个字段的小数差做因果结论（见 [diagnostics.md](diagnostics.md) §1.3）。
 
 ### 1.2 启动与退出码
@@ -267,7 +267,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 | 归属 | 证据 | 进一步动作 |
 |---|---|---|
 | **采集侧** | client `conceal_src` 增长；server `audio{cstate,qst}`、`capture{qe,q_ms,resume_gap_fr}` 显示采集事件；server `dsp.bc` 仍可能发 marker | 查采集设备/源断档/loopback quiescence；这是服务端没产生内容，客户端不能恢复；见 §5 |
-| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 `TGT_EVAL`，需 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` + Debug 级别）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/WiFi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
+| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 `event=playout.target_eval`，需 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` + Debug 级别）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/WiFi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
 | **播放侧** | `stream.xrun`/`pb.cb_over`/`pb.catchup` 增长；`arr2spk` 高；`stream.ep`/`out_buf` 异常；`lead` 正常但输出仍断 | 查端点周期、回调耗时、设备独占/共享、系统 SRC；降 T 不能修端点问题 |
 
 `arr2spk` 是“到达 → 出声”，**不含网络段**，也不是采集→出声；系统端点 SRC 的延迟不在账本里。
@@ -300,7 +300,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 1. `net.rx` 速率与 `dsp.bc` 是否匹配（差一个数量级先查端口/族/过滤）；
 2. `net.jit` 与 `po.gap_p99`：稳态 `jit` 应在亚毫秒到低毫秒；周期性成对到达通常意味着
    发送端 burst。`tail_p99` / `stall_peak` / `desired` / `reserve` 只在 Debug 构建 +
-   `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 的 `TGT_EVAL`/`TGT_CHG` 行里（`playout_decision`
+   `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 的 `event=playout.target_eval`/`event=playout.target_chg` 行里（`playout_decision`
    快照组 CLI 不渲染；这两行是控制面日志，**不需要**打开 RT 日志宏）；
 3. `po.lead/tgt/floor/tmax/bl_ewma/ratio`：T 是否贴地板、是否被顶到上限、速率是否饱和；
 4. `po.late/oow/miss/conceal_*`：越窗与缺失的归属；
@@ -418,7 +418,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 
 - 默认 Info；1Hz 诊断行就是 Info，不需要 `debug`。
 - `--log-level debug`：启动配置、`CLI effective JB options`、判定明细、设备切换细节。
-- `--log-level trace`：逐包 `JBT`（需 `--playback-trace`）、底层收发。
+- `--log-level trace`：逐包 `event=playout.pot`/`event=playout.pof`（需 `--playback-trace`）、底层收发。
 - `--log-file <path>`：同一日志流 tee 到文件；启动截断、逐条 flush。排障优先用它，
   控制台只作为实时观察。
 - 编译期宏 `AQUA_SERVER_RT_DEBUG_LOG` / `AQUA_CLIENT_RT_DEBUG_LOG` /

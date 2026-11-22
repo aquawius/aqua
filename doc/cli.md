@@ -276,7 +276,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
 | `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
 | `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
-| `--playback-trace` | 逐包一行 `JBT`（trace 级）；打开但级别不到 trace 时启动期 warn。建议配 `--log-file`。 |
+| `--playback-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 warn。建议配 `--log-file`。 |
 | `--drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |
 | `--playback-test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
 | `--playback-buffer-frames <frames>` | 播放设备 I/O 粒度（音频层缓冲），不是网络 F。0 = 后端最小周期（WASAPI）/后端自选（AAudio）；WASAPI 取最接近的引擎周期并钳到端点范围。 |

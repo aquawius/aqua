@@ -141,8 +141,9 @@ target trace（末尾追加，只观察）：
 
 - `target_generation`：每次**实际** T 变更 +1（u64 帧级 / u16 槽级的 rise、fall，
   `--playback-test-force-target-slots` 钉住值变化，以及 reset 把 T 重播种到不同值）。
-  语义约定 **"gen 不变 ⇒ T 不变"**：诊断/日志用同一个 `gen` 把快照、`TGT_EVAL`
-  与 `TGT_CHG` 串起来。构造后初始 T 不算变更（从 0 起），reset 不清零。
+  语义约定 **"target_generation 不变 ⇒ T 不变"**：诊断/日志用同一个
+  `target_generation` 把快照、`event=playout.target_eval` 与 `event=playout.target_chg`
+  串起来。构造后初始 T 不算变更（从 0 起），reset 不清零。
 - `rate_state`：音频侧最近一拍速率环的控制动作（`0` normal / `1` freeze /
   `2` reset，即 `audio::RateLoopState`），由 `StorePlaybackStage` 按控制器
   Recover 状态映射；直通（rate_control=off）拍不更新，保持 `0`。
@@ -164,10 +165,11 @@ target trace（末尾追加，只观察）：
 `adaptive`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、`stall_events`、
 `stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
-`TGT_EVAL` / `TGT_CHG` 行（见 §8；`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`
-门控，**不需要**打开 RT 日志宏）。C API 旧 `jitter_control.desired_slots`
-没有数据来源，恒为 0。`playout_decision` 组本身仍不由 CLI 的 1s 行渲染；
-同一秒内的 `tail`/`stall` 输入以 `TGT_EVAL` 行（5s 评估节奏）为准。
+`event=playout.target_eval` / `event=playout.target_chg` 行（见 §8；
+`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。C API 旧
+`jitter_control.desired_slots` 没有数据来源，恒为 0。`playout_decision` 组本身仍不由
+CLI 的 1s 行渲染；同一秒内的 `tail`/`stall` 输入以 `event=playout.target_eval` 行
+（5s 评估节奏）为准。
 
 `playback`（ClientRuntime 自有统计）：`pull_calls`、`pull_frames`、
 `pull_silence_frames`、`format_stage_overflows`。
@@ -404,7 +406,7 @@ led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 | `last_drop_reason` | 最近一次 DropToTarget 原因短名 |
 | `obs_rate_saturated` | 速率环饱和累计（只观察） |
 | `obs_late_deficit` | late deficit 快照（只观察） |
-| `apply{...}` | 音频侧应用组（末尾固定，与外层同名键**分组隔离**）：`target_generation` = T 代次（与 `TGT_EVAL`/`TGT_CHG` 的 `gen=` 同一序列）、`target_slots`/`target_ms`、`lead_slots`/`lead_ms`、`bl_ewma_ms` = 速率环 bl_ewma（ms）、`rate_ratio`/`rate_integral` = 速率环输出/积分、`rate_state` = 最近一拍 `RateLoopState` 短名（normal/freeze/reset）、`rate_saturated` = 该拍是否顶到限幅 |
+| `apply{...}` | 音频侧应用组（末尾固定，与外层同名键**分组隔离**）：`target_generation` = T 代次（与 `event=playout.target_eval`/`event=playout.target_chg` 的 `target_generation=` 同一序列）、`target_slots`/`target_ms`、`lead_slots`/`lead_ms`、`bl_ewma_ms` = 速率环 bl_ewma（ms）、`rate_ratio`/`rate_integral` = 速率环输出/积分、`rate_state` = 最近一拍 `RateLoopState` 短名（normal/freeze/reset）、`rate_saturated` = 该拍是否顶到限幅 |
 | `hdrop{...}` | 最近一次 DropToTarget 硬动作现场（末尾固定）：`reason` = 原因短名（同 `last_drop_reason`）、`target_slots` = 动作时 T 槽数、`target_generation` = 动作时 T 代次、`lead_slots` = 动作**前**的 lead 槽数 |
 
 形状示例（值为占位，不要逐字对照现场）：
@@ -506,7 +508,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 
 ### 7.4 没有跨过 C 边界的量
 
-- `desired`、`reserve`：只在 `TGT_EVAL` / `TGT_CHG` 日志里；快照、C API、JNI 都没有。
+- `desired`、`reserve`：只在 `event=playout.target_eval` / `event=playout.target_chg` 日志里；快照、C API、JNI 都没有。
 - target trace（`target_generation`、`rate_state`、`rate_saturated`、
   `last_drop_target_slots`、`last_drop_target_gen`、`last_drop_lead_slots`）：
   只在内部快照与 CLI 的 `po{}`（`apply{}`/`hdrop{}`）；模块化 C API 分组尚未追加，
@@ -517,7 +519,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 - `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、
   `source_clock{}`、`arrival_ahead_slots` 的完整来源链：只有 CLI/内部快照；
   C API 只暴露其中一部分（store/jc/net 组）。
-- `--playback-trace` 的 `JBT` 行只进日志，不进快照。
+- `--playback-trace` 的 `event=playout.pot` / `event=playout.pof` 行只进日志，不进快照。
 
 ## 8. 日志点位与调试开关
 
@@ -533,7 +535,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 |---|---|---|---|
 | `AQUA_SERVER_RT_DEBUG_LOG` | server 采集 RT / 切分 / 发送链路 | OFF（Debug preset ON） | 同步日志进入 RT，**破坏实时契约** |
 | `AQUA_CLIENT_RT_DEBUG_LOG` | client pull / 播放回调 / 重锚 / RT 侧 drop+conceal 明细 | OFF（Debug preset ON） | 同上 |
-| `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | estimator 观测/判定、push strand 跳变告警、target 评估与变更（`TGT_EVAL`/`TGT_CHG`） | OFF（Debug preset ON） | 非 RT（push strand / 控制线程），但每包路径带锁格式化 |
+| `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | estimator 观测/判定、push strand 跳变告警、target 评估与变更（`event=playout.target_eval`/`event=playout.target_chg`） | OFF（Debug preset ON） | 非 RT（push strand / 控制线程），但每包路径带锁格式化 |
 
 这三个是**编译期**开关，改 `--log-level` 看不到；只能短时间复现问题，不能作为
 生产基线。Debug preset 打开、Release preset 关闭。
@@ -550,14 +552,16 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `ClientRuntime: playout starts ...` | Info | 开播后一行（`start_skip==0` 也出）；`init_tgt`=策略初始目标、`tgt`=实际动态 T、`gen`=其代次 |
 | `ClientRuntime: rate control ...` | Debug | 速率执行器是否启用（编码不支持时 warn 并禁用） |
 | `ClientRuntime geometric floor recalibrated ...` | Info | 设备切换/callback 几何变化后地板校正 |
-| `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
-| `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `TGT_*`/`EST_*` 同一单调钟 |
-| `JBT seq=...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
-| `JitterEstimator ...`（anchor/milestone/transit/SSRC reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
-| `EST_STALL` / `EST_SOURCE_SKIP` / `EST_TIMELINE_GAP` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `TGT_EVAL`/`TGT_CHG` 同一单调钟）、seq、gap/excess/threshold、arrival/sender/diff、marker 佐证 |
-| `TGT_EVAL` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval gen tail stall loss arrgap block floor dfloor max target_ms desired cur reserve_ms rise fall floor_driven decision` |
-| `TGT_CHG` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns gen from_slots to_slots from_frames to_frames why desired reserve_ms`；`why=rise/fall_floor/fall_jitter/forced` |
-| `playout reanchor applied` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
+| `ClientRuntime network stall:` | Debug，无宏 | estimator 判定 stall 时；`not into J` 说明它没进 J；`t_ns` 与 `event=playout.*` 行同一单调钟 |
+| `ClientRuntime timeline jump:` | Warn，无宏，按 1s 节流 | 连续 seq 的 timestamp 差 ≠ F；请求重锚的第一现场；`t_ns` 与 `event=playout.*` 行同一单调钟 |
+| `event=playout.pot ...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
+| `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
+| `event=playout.estimator_*`（anchor/anchor_rebuilt/milestone/transit/reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
+| `event=playout.stall` / `event=playout.source_skip` / `event=playout.timeline_gap` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `event=playout.target_eval`/`event=playout.target_chg` 同一单调钟）、`seq`、`gap_ms`/`excess_ms`/`threshold_ms`、`arrival_ms`/`sender_ms`/`diff_ms`、marker 佐证 |
+| `event=playout.target_eval` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实 5s 评估一行：`t_ns eval target_generation tail_p99_ms stall_peak_ms loss_events arrival_gap_p99_ms block_ms floor_ms drift_floor_ms max_target_ms target_ms desired_slots current_slots reserve_ms rise_votes fall_votes floor_driven decision` |
+| `event=playout.target_chg` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns target_generation from_slots to_slots from_frames to_frames reason desired_slots reserve_ms`；`reason=rise/fall_floor/fall_jitter/forced` |
+| `event=playout.reanchor` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
+| `event=playout.reanchor_posted` / `event=playout.drift_floor_capped` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | push strand 侧的后退重锚请求与漂移地板钳制 |
 | `ClientRT pull:` / `ClientRT reanchor applied:` | Trace / Warn，`AQUA_CLIENT_RT_DEBUG_LOG` | 每拍 pull 摘要 / 应用重锚 |
 | `ServerRuntime config:` / `packet duration requested=... actual=...` / `dispatch source = block ring` | Debug / Info | server 启动期几何与路径 |
 | `ServerRuntime UDP data plane ready:` / `control server: listening on ...` / `UdpServer ... bound on ...` | Info | 绑定/数据面结果 |
@@ -574,18 +578,21 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 要点：
 
 - 每秒诊断行本身是 **Info**；`--log-level debug` 增加启动配置与判定明细，
-  `trace` 才包含逐包 `JBT` 和底层收发。
+  `trace` 才包含逐包 `event=playout.pot`/`event=playout.pof` 和底层收发。
 - `ClientRuntime network stall` 与 `timeline jump` 不在编译期宏里（Release 也能看到），
   但前者是 Debug 级，后者是 Warn 级。
-- `TGT_EVAL` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；`gen` 是评估后生效的
-  T 代次（本拍没有实际变更时就是上一行的值）；`cur` 是**评估前**的槽数（与
-  `TGT_CHG.from_slots` 对齐，"这一拍变没变"看 `cur` 与 `to_slots`/`gen` 的组合）；
-  `dfloor` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`max` 是 T_max（ms）；
-  `rise`/`fall` 是评估结束时的涨跌票数。一次实际变更在同一 `t_ns`/`eval` 下先出
-  `TGT_CHG`、再出 `TGT_EVAL`。
-- `TGT_CHG` 的 `from_frames`/`to_frames` 在 u16 与 forced 路径由槽视图 × F 派生，
-  只有 u64 控制律路径是精确帧值；`why=forced` 表示测试钩子钉住值变化，不是控制律动作。
-- `TGT_EVAL` / `TGT_CHG` 是 `desired`/`reserve` 的唯一文本来源；两者在
+- `event=playout.target_eval` 字段口径：`eval` 是真实 5s 评估序号（reset 不清）；
+  `target_generation` 是评估后生效的 T 代次（本拍没有实际变更时就是上一行的值）；
+  `current_slots` 是**评估前**的槽数（与 `event=playout.target_chg` 的 `from_slots`
+  对齐，"这一拍变没变"看 `current_slots` 与 `to_slots`/`target_generation` 的组合）；
+  `drift_floor_ms` 是钳到 T_max 后的漂移地板项（u16 恒 0）；`max_target_ms` 是 T_max
+  （ms）；`rise_votes`/`fall_votes` 是评估结束时的涨跌票数。一次实际变更在同一
+  `t_ns`/`eval` 下先出 `event=playout.target_chg`、再出 `event=playout.target_eval`。
+- `event=playout.target_chg` 的 `from_frames`/`to_frames` 在 u16 与 forced 路径由槽视图
+  × F 派生，只有 u64 控制律路径是精确帧值；`reason=forced` 表示测试钩子钉住值变化，
+  不是控制律动作。
+- `event=playout.target_eval` / `event=playout.target_chg` 是 `desired`/`reserve` 的唯一
+  文本来源；两者在
   `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（Debug preset + Debug 级别）下出现，
   **不需要打开任何 RT 日志宏**。Release 快照里没有 `desired`，不要去找。
 - `--playback-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
@@ -611,7 +618,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 2. **`lead_slots`/`lead_ms` 是水位，不是延迟**；`target_slots`/`target_ms` 是设定值，
    不是实际 lead。
 3. **`target_slots` 与 `desired` 不是一回事**；快照只有 `target_slots`（及其在
-   `apply{target_generation=}` 里的代次标签），`desired` 只在 `TGT_EVAL` 日志行。
+   `apply{target_generation=}` 里的代次标签），`desired` 只在 `event=playout.target_eval` 日志行。
 4. **`reanchors` 在 u64 路径趋零**；恢复看 `drop_events`/`drop_frames`/`resync_events`，
    不要拿 `reanchor_src`/`reanchor_suppressed` 解释生产恢复。
 5. **`conceal_source_slots`/`conceal_loss_slots` 不是丢包计数**；它们是播放侧掩盖槽的
@@ -658,7 +665,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
    显式传 `--playback-capacity-ms` / `--playback-min-target-ms`，后缀也打印 `default`。
    行为以数值为准，不看后缀。
 3. **`jitter_control.desired_slots` 无来源**：TargetController 已删除，该字段恒 0；
-   真正的 desired 只在 `TGT_EVAL` 行。
+   真正的 desired 只在 `event=playout.target_eval` 行。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再
    有零负载 marker；当前代码仍发送 PT=98 时钟 marker（零负载、不占内容 seq）。
    行为以 `network_frame.h` 和 dispatcher 为准。

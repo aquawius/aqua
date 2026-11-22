@@ -218,7 +218,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         // 控制面日志（见本文件顶部说明）：SSRC 变化 = 新流，旧时间轴作废。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
-            "JitterEstimator reset on SSRC change: 0x{:08X} -> 0x{:08X} (packets={} stalls={} jit_ms={:.2f} peak_ms={:.1f})",
+            "event=playout.estimator_reset ssrc_from=0x{:08X} ssrc_to=0x{:08X} packets={} stall_events={} jitter_ms={:.2f} stall_peak_ms={:.1f}",
             current_ssrc_, ssrc, packets_.load(std::memory_order_relaxed),
             stall_events_.load(std::memory_order_relaxed), jitter_ms_, stall_peak_ms_);
 #endif
@@ -244,7 +244,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         // 控制面日志：开局窗口期的第一块拼图——锚点建立时刻。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
-            "JitterEstimator anchor established (first packet): seq={} ts={} ssrc=0x{:08X} arrival_ns={}",
+            "event=playout.estimator_anchor seq={} timestamp={} ssrc=0x{:08X} arrival_ns={}",
             seq, timestamp, ssrc, arrival_ns);
 #endif
         return; // 首包只建基线：无 transit/jitter（相对量无参照）。
@@ -321,7 +321,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         // 控制面日志：发送端时间轴重置 → transit 锚点重建，本包不进 J。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
-            "JitterEstimator transit anchor rebuilt (sender timeline reset): delta_ts={} seq={} interval_ms={:.2f} jit_ms={:.2f}",
+            "event=playout.estimator_anchor_rebuilt reason=sender_timeline_reset timestamp_delta={} seq={} arrival_ms={:.2f} jitter_ms={:.2f}",
             delta_ts, seq, arrival_interval_ms, jitter_ms_);
 #endif
         return;
@@ -399,9 +399,9 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             }
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             log_debug_fmt(
-                "EST_SOURCE_SKIP t_ns={} seq={} gap={} ts_delta={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} heuristic_agree={} -> timeline gap, not loss/stall",
+                "event=playout.source_skip t_ns={} seq={} gap_pkts={} timestamp_delta={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} heuristic_agree={}",
                 arrival_ns, seq, seq_gap, delta_ts, arrival_interval_ms, sender_ms, diff_ms,
-                proportional_jump ? "yes" : "no");
+                proportional_jump ? "true" : "false");
 #endif
         } else {
             gap_events_.fetch_add(1, std::memory_order_relaxed);
@@ -433,7 +433,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
     if (is_timeline_gap) {
         log_debug_fmt(
-            "EST_TIMELINE_GAP t_ns={} seq={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f} -> excluded from stall/J",
+            "event=playout.timeline_gap t_ns={} seq={} arrival_ms={:.2f} sender_ms={:.2f} diff_ms={:.2f}",
             arrival_ns, seq, arrival_interval_ms, sender_ms, diff_ms);
     }
 #endif
@@ -465,7 +465,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         stall_peak_ms_ = std::max(stall_peak_ms_, excess_ms);
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
-            "EST_STALL t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} thr_ms={:.2f}({:.2f}pkt) peak_ms={:.2f}->{:.2f} decay_ms_s={:.1f} events={} jit_ms={:.2f}",
+            "event=playout.stall t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} threshold_ms={:.2f} threshold_packets={:.2f} peak_from_ms={:.2f} peak_to_ms={:.2f} decay_ms_per_s={:.1f} events={} jitter_ms={:.2f}",
             arrival_ns, seq, arrival_interval_ms, excess_ms, stall_threshold_ms_,
             packet_ms_ > 0.0 ? stall_threshold_ms_ / packet_ms_ : 0.0,
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
@@ -508,7 +508,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
                 constexpr std::int64_t kStepLogIntervalNs = 1'000'000'000;
                 if (!step_log_done_ || arrival_ns - step_log_last_ns_ >= kStepLogIntervalNs) {
                     log_debug_fmt(
-                        "JitterEstimator transit step: delta={:+.2f}ms level {:.2f} -> {:.2f}ms transit={:.2f}ms +{} (cum {}) seq={}",
+                        "event=playout.estimator_transit delta_ms={:+.2f} level_from_ms={:.2f} level_to_ms={:.2f} transit_ms={:.2f} new_events={} total_events={} seq={}",
                         step, transit_level_ms_,
                         transit_level_ms_ + (transit_ms - transit_level_ms_) * config::ESTIMATOR_TRANSIT_LEVEL_GAIN,
                         transit_ms, step_events - step_log_events_, step_events, seq);
@@ -619,7 +619,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     // 冷启动门：样本不足时 P99≈最大值（tail_count_ < ESTIMATOR_TAIL_MIN_SAMPLES(128) 时单个 spike 就是 P99），直接驱动
     // 会把启动期一次断流当成常态顶到顶。未满 ESTIMATOR_TAIL_MIN_SAMPLES 前发布 -1，
     // controller 按 tail<0 取抖动项 0 落地板（floor start）。诊断 p99 列 -1.0
-    // 即此状态，tsamp 列看填充进度。
+    // 即此状态，tail_samples 列看填充进度。
     if (tail_count_ < config::ESTIMATOR_TAIL_MIN_SAMPLES) {
         tail_p99_ms_out_.store(-1.0, std::memory_order_relaxed);
     }
@@ -632,7 +632,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     if (sample_index == 1 || sample_index == 16 || sample_index == 64
         || sample_index == 256) {
         log_debug_fmt(
-            "JitterEstimator J milestone: samples={} jit_ms={:.2f} transit_ms={:.1f} base_ms={:.1f} interval_ms={:.2f} peak_ms={:.1f}",
+            "event=playout.estimator_milestone samples={} jitter_ms={:.2f} transit_ms={:.1f} base_delay_ms={:.1f} arrival_ms={:.2f} stall_peak_ms={:.1f}",
             sample_index, jitter_ms_, transit_ms, base_delay_ms_,
             arrival_interval_ms, stall_peak_ms_);
     }

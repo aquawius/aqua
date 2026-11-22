@@ -396,7 +396,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--playback-no-splice` | off | 关闭接缝 crossfade |
 | `--playback-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
 | `--playback-no-rate-control` | off | `--playback-rate-control=false` 的简写；见 §7.3 |
-| `--playback-trace` | off | 每包一行 `JBT`（trace 级；需 `--log-level trace`） |
+| `--playback-trace` | off | 每包一行 `event=playout.pot`（trace 级；需 `--log-level trace`） |
 | `--drop-audio-percent` | 0 | **仅测试**：0..100，按序号哈希丢弃已收包 |
 | `--playback-test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
 | `--playback-buffer-frames` | 0 | 设备 I/O 粒度；0 = 后端最小周期；不是网络 F |

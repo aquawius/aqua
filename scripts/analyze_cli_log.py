@@ -24,6 +24,9 @@ KV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s{}]+)")
 NUM = re.compile(r"^-?\d+(?:\.\d+)?")
 # 旧格式（P8 快照键规范化之前）：`lead=6(12.0ms)` / `tgt=6(12.0ms)`。
 OLD_LEAD = re.compile(r"^(-?\d+)\((-?\d+(?:\.\d+)?)ms\)$")
+# 逐包到达语料：P8 起是 `event=playout.pot ... arrival_ns=...`；旧日志
+# （`JBT seq=... ts=... arr_ns=...`）保留 fallback，P10 再删。
+POT_ARR = re.compile(r"event=playout\.pot .*?\barrival_ns=(\d+)")
 JBT_ARR = re.compile(r"JBT seq=\d+ ts=\d+ arr_ns=(\d+)")
 
 # 1 Hz 快照块的键在 P8 里改名。分片期间旧日志仍要能分析：优先读新键，
@@ -132,7 +135,7 @@ def summarize(path):
     net_rx_label = "rx_pkt"
     hb_miss_label = "hb_miss"
     for ts, lvl, msg in ev:
-        m = JBT_ARR.search(msg)
+        m = POT_ARR.search(msg) or JBT_ARR.search(msg)
         if m:
             jbt_arrivals.append(int(m.group(1)))
         if msg.startswith("Client diag:"):

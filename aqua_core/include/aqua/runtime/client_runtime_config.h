@@ -80,7 +80,8 @@ struct ClientRuntimeConfig {
     // （`--playback-no-splice`）。连接属性，运行期不可切换。
     bool playout_splice_enabled = true;
     // 逐包 trace（`--playback-trace`，默认关）：push strand 上每收一个包打一行
-    // `JBT seq= ts= arr_ns= jit_ms= p99_ms= stall_peak_ms= target= lead=`，
+    // `event=playout.pot seq= timestamp= arrival_ns= jitter_ms= tail_p99_ms= tail_samples=
+    // stall_peak_ms= target_slots= lead_slots=`，
     // 用于离线复现现场（配合 --log-file 采集语料）。
     // **只有显式打开才有逐包日志**——这是 logger.h 顶部"热路径上不存在无门控逐包
     // 日志"这条不变量的前提，不要改成跟随 --log-level。

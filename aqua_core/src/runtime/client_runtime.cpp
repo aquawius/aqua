@@ -401,10 +401,10 @@ bool ClientRuntime::start()
                     if (!push_gate->allows_push()) {
                         return;
                     }
-                    // --playback-trace 伴生行：JBT（arrival 观测）不带 media_frame，
+                    // --playback-trace 伴生行：POT（arrival 观测）不带 media_frame，
                     // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
                     if (packet_trace) {
-                        log_trace_fmt("JBF seq={} media={} ts={} ssrc=0x{:08X}",
+                        log_trace_fmt("event=playout.pof seq={} media_frame={} timestamp={} ssrc=0x{:08X}",
                             sequence, media_frame, timestamp, ssrc);
                     }
                     push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
@@ -908,7 +908,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             // 尾巴是当时的观测与决策。级别 trace：274 行/s 不该进默认 debug 视图。
             if (packet_trace) {
                 log_trace_fmt(
-                    "JBT seq={} ts={} arr_ns={} jit_ms={:.3f} p99_ms={:.2f} tsamp={} stall_peak_ms={:.1f} target={} lead={} tr_ms={:.2f} trlvl_ms={:.2f} tstep={}",
+                    "event=playout.pot seq={} timestamp={} arrival_ns={} jitter_ms={:.3f} tail_p99_ms={:.2f} tail_samples={} stall_peak_ms={:.1f} target_slots={} lead_slots={} transit_ms={:.2f} transit_level_ms={:.2f} transit_steps={}",
                     sequence, timestamp, arrival_ns, estimates.jitter_ms,
                     estimates.tail_p99_ms, estimates.tail_samples, estimates.stall_peak_ms,
                     store != nullptr ? store->target_packets() : 0u,

@@ -352,7 +352,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     st->last_rx_audio_seq.store(rx_seq, std::memory_order_relaxed);
                 }
             }
-            // 注：接受即静默。observer 侧的 JBT 行已含 seq（JBT ⟹ 本帧进了观测；
+            // 注：接受即静默。observer 侧的 POT 行已含 seq（POT ⟹ 本帧进了观测；
             // 被尺寸/endpoint/SSRC 门丢掉的包各有 debug 行），再打一行 accepted
             // 只是把"包到了"说三遍。
             if (*handler) {
