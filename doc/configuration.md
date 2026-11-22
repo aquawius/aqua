@@ -154,7 +154,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 发送追赶上限 | 一次唤醒最多 5 帧 | `runtime_config.h` `DISPATCH_MAX_CATCHUP_BURST` |
 | 发送空转睡眠 | 1 ms | `runtime_config.h` `DISPATCH_IDLE_SLEEP` |
 | 时钟 marker 节流 | 100 ms | `runtime_config.h` `CLOCK_MARKER_THROTTLE` |
-| 块环跳变历史 | 1024 条（seqlock 定长环） | `audio/queue/audio_block_ring.h` `kMaxSkipHistory` |
+| 块环跳变历史 | 1024 条（seqlock 定长环） | `audio/buffer/audio_block_ring.h` `kMaxSkipHistory` |
 
 溢出策略（不是“调大就更稳”）：
 

@@ -1,4 +1,4 @@
-#include "aqua/audio/queue/audio_block_ring.h"
+#include "aqua/audio/buffer/audio_block_ring.h"
 
 #include <algorithm>
 #include <cstring>

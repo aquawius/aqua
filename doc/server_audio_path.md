@@ -381,9 +381,9 @@ Stopping
 | Server 总装、启动/停止、采集回调、格式/SRC、采集切换服务 | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/include/aqua/runtime/server_runtime.h` |
 | 编码/发送两个 worker、流上下文、marker、分片、扇出 | `aqua_core/src/runtime/audio_network_dispatcher.cpp`、`aqua_core/include/aqua/runtime/audio_network_dispatcher.h` |
 | 采集时间线、QPC 缺口、静默 tick | `aqua_core/include/aqua/audio/capture/capture_timeline.h` |
-| 块环、跳变历史、媒体时钟 | `aqua_core/include/aqua/audio/queue/audio_block_ring.h`、`aqua_core/src/audio/queue/audio_block_ring.cpp` |
-| 每流切分器 | `aqua_core/include/aqua/audio/queue/stream_packetizer.h`、`aqua_core/src/audio/queue/stream_packetizer.cpp` |
-| 编码帧队列 | `aqua_core/include/aqua/audio/queue/encoded_frame_queue.h` |
+| 块环、跳变历史、媒体时钟 | `aqua_core/include/aqua/audio/buffer/audio_block_ring.h`、`aqua_core/src/audio/buffer/audio_block_ring.cpp` |
+| 每流切分器 | `aqua_core/include/aqua/audio/buffer/stream_packetizer.h`、`aqua_core/src/audio/buffer/stream_packetizer.cpp` |
+| 编码帧队列 | `aqua_core/include/aqua/audio/buffer/encoded_frame_queue.h` |
 | PCM/Opus 编解码边界、帧长白名单 | `aqua_core/include/aqua/audio/codec/media_codec.h`、`aqua_core/src/audio/codec/media_codec.cpp` |
 | WASAPI 采集后端 | `aqua_core/src/audio/capture/wasapi/wasapi_audio_capture.cpp` |
 | 采集管理器与切换事务 | `aqua_core/src/audio/capture/capture_manager.cpp` |

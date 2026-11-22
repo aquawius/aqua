@@ -14,9 +14,9 @@
 
 #include "aqua/audio/audio_frame.h"
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/queue/audio_block_ring.h"
-#include "aqua/audio/queue/encoded_frame_queue.h"
-#include "aqua/audio/queue/stream_packetizer.h"
+#include "aqua/audio/buffer/audio_block_ring.h"
+#include "aqua/audio/buffer/encoded_frame_queue.h"
+#include "aqua/audio/buffer/stream_packetizer.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/runtime_config.h"

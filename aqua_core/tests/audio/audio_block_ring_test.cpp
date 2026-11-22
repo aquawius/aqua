@@ -5,8 +5,8 @@
 //   2. 掉队的读者不会读到撕裂数据，而是被明确告知"你已经落后到被覆盖"；
 //   3. 两条不同帧长的流读同一个环，各自切出各自的边界，样本内容不重不漏。
 
-#include "aqua/audio/queue/audio_block_ring.h"
-#include "aqua/audio/queue/stream_packetizer.h"
+#include "aqua/audio/buffer/audio_block_ring.h"
+#include "aqua/audio/buffer/stream_packetizer.h"
 
 #include <gtest/gtest.h>
 

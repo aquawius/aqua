@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_QUEUE_AUDIO_BLOCK_RING_H
-#define AQUA_AUDIO_QUEUE_AUDIO_BLOCK_RING_H
+#ifndef AQUA_AUDIO_BUFFER_AUDIO_BLOCK_RING_H
+#define AQUA_AUDIO_BUFFER_AUDIO_BLOCK_RING_H
 
 // 共享 PCM 块环 + 源媒体时钟：一个写者（采集线程），多个读者（发送线程里的每流切分器）。
 //
@@ -102,4 +102,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_QUEUE_AUDIO_BLOCK_RING_H
+#endif // AQUA_AUDIO_BUFFER_AUDIO_BLOCK_RING_H

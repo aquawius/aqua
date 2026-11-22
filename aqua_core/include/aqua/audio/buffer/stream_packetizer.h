@@ -1,5 +1,5 @@
-#ifndef AQUA_AUDIO_QUEUE_STREAM_PACKETIZER_H
-#define AQUA_AUDIO_QUEUE_STREAM_PACKETIZER_H
+#ifndef AQUA_AUDIO_BUFFER_STREAM_PACKETIZER_H
+#define AQUA_AUDIO_BUFFER_STREAM_PACKETIZER_H
 
 // 每流一个的切分器：从共享的 PCM 块环里，按**自己这条流的帧长**切帧。
 //
@@ -9,7 +9,7 @@
 // 单位：帧（一帧 = channels 个样本）。游标是**绝对帧下标**，与 AudioBlockRing 同一坐标系，
 // 媒体时间戳由 ring.media_frame_at(first_frame) 得到（含源跳变）。
 
-#include "aqua/audio/queue/audio_block_ring.h"
+#include "aqua/audio/buffer/audio_block_ring.h"
 
 #include <atomic>
 #include <cstddef>
@@ -74,4 +74,4 @@ private:
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_QUEUE_STREAM_PACKETIZER_H
+#endif // AQUA_AUDIO_BUFFER_STREAM_PACKETIZER_H

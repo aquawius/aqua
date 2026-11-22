@@ -1,4 +1,4 @@
-#include "aqua/audio/queue/stream_packetizer.h"
+#include "aqua/audio/buffer/stream_packetizer.h"
 
 #include <algorithm>
 

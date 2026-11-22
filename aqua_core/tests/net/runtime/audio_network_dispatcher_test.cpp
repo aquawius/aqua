@@ -11,7 +11,7 @@
 #include "aqua/runtime/audio_network_dispatcher.h"
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/queue/audio_block_ring.h"
+#include "aqua/audio/buffer/audio_block_ring.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_server.h"

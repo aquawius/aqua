@@ -1,7 +1,7 @@
 // EncodedFrameQueue：编码线程 -> 发送线程的 SPSC 交接队列。
 // 覆盖：顺序保真、变长 payload、满队列丢最新、超尺寸拒收、并发 SPSC 不丢不重。
 
-#include "aqua/audio/queue/encoded_frame_queue.h"
+#include "aqua/audio/buffer/encoded_frame_queue.h"
 
 #include <gtest/gtest.h>
 

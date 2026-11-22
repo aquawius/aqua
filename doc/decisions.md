@@ -32,8 +32,8 @@ packetizer 层再做一次 per-client 重打包，复杂度和 RT 风险都不�
 “一帧 PCM 不被二次切分”的边界。
 
 **当前落点**：`runtime/server_runtime.cpp`（一个 `effective_format_`、一个
-`block_ring_`）、`audio/queue/audio_block_ring.h`、
-`audio/queue/stream_packetizer.h`、`net/control/stream_table.{h,cpp}`。
+`block_ring_`）、`audio/buffer/audio_block_ring.h`、
+`audio/buffer/stream_packetizer.h`、`net/control/stream_table.{h,cpp}`。
 
 **不要重新引入**：按采样率分族的第二套缓冲/第二套 packetizer 生产者；
 “每个客户端任意几何”的协商；对已切帧的二次重打包。
@@ -153,8 +153,8 @@ EWMA 后干净段不再误 drop。
 **为什么**：队列深度不是稳定性；把缓冲当“等更多数据”的手段就是往端到端延迟上
 加时间。固定容量 + 明确丢包策略让“满了会怎样”可预测、可诊断。
 
-**当前落点**：`runtime_config.h`、`audio/queue/audio_block_ring.h`、
-`audio/queue/encoded_frame_queue.h`、`net/udp/udp_transport.h`、
+**当前落点**：`runtime_config.h`、`audio/buffer/audio_block_ring.h`、
+`audio/buffer/encoded_frame_queue.h`、`net/udp/udp_transport.h`、
 `net/control/control_protocol.h`。
 
 **不要重新引入**：无界队列；RT 线程阻塞等待；用“加大队列”解决欠载；把队列深度
@@ -171,7 +171,7 @@ EWMA 后干净段不再误 drop。
 客户端已经 conceal，形成双补偿；合成静音抹掉“源停顿”与“网络丢包”的区别。
 当前做法让两类失败在客户端可区分，也让“采集侧 54% / 网络侧 46%”的分账成立。
 
-**当前落点**：`audio/capture/capture_timeline.h`、`audio/queue/audio_block_ring.h`
+**当前落点**：`audio/capture/capture_timeline.h`、`audio/buffer/audio_block_ring.h`
 的 `skip()`、`server_runtime.cpp` 的 `on_capture_block()`、`network_frame.h` 的
 PT=98。
 
