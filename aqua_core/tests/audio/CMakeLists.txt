@@ -45,6 +45,7 @@ add_executable(aqua_playout_tests
         playout/playout_lead_ms_test.cpp
         playout/playout_ptime_compare_test.cpp
         playout/playout_pcm_fill_test.cpp
+        playout/playout_pcm_conceal_quality_test.cpp
         playout/playout_controller_test.cpp
         playout/playout_event_eval_test.cpp
         playout/playout_stopgap_test.cpp

@@ -1,0 +1,449 @@
+// PCM 掩盖质量验收（P0 基线 / P1 验收）。
+//
+// 这组用例不测"有没有掩盖"（那是 playout_pcm_fill_test.cpp 的职责），而是测
+// **掩盖听起来像不像原来的音乐**。内容按主场景选：立体声、和弦/持续音、整数 kHz
+// 分音（1ms 窗内正交 ⇒ 1ms RMS 恒定，可以把增益包络从载波里干净地分出来）。
+//
+// 夹具几何：initial_target_ms = 0（立即开播、不做 start jump），把所有真实槽一次
+// push 进 store，然后以 1ms 为单位 pull 完整条时间线。缺口固定为媒体时间
+// [120ms, 140ms)，在 2/5/10ms 三种包长下都正好是槽边界；因此三种 ptime 的
+// "同一段媒体时间"可以直接逐样本比较。
+//
+// 五项指标（P1 后应转绿）：
+//   1. 1ms RMS 包络在 1/ptime 及其谐波上的调制 ≤ -10dB（500Hz AM @2ms 是代表值）；
+//   2. 首个掩盖槽的电平与源在 ±3dB 内（当前实现整槽 1→0 斜坡，明显偏低）；
+//   3. 连续掩盖的包络按**时间**衰减，不按槽数累积（不出现 g^N 语料污染）；
+//   4. 缺口结束 → 真实音频恢复处没有阶跃（恢复 crossfade，而不是"填 0 后满幅起播"）；
+//   5. 同一媒体时间缺口在 2/5/10ms 下产生等价的掩盖输出（ptime 不变性）。
+//
+// P0 阶段这些断言是红的，作为当前缺陷的复现/基线；P1 时间域掩盖落地后转绿。
+
+#include "aqua/audio/playback/playout/playout_controller.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using aqua::audio::AudioEncoding;
+using aqua::audio::PlayoutController;
+using aqua::audio::PlayoutPolicyConfig;
+
+namespace {
+
+constexpr std::uint32_t kRate = 48000;
+constexpr std::uint32_t kChannels = 2;
+constexpr std::uint32_t kFrameBytes = kChannels * 4; // f32 stereo
+constexpr std::uint32_t kPullFrames = 48;            // 1 ms
+constexpr std::uint64_t kGapStartMs = 120;
+constexpr std::uint64_t kGapMs = 20;
+constexpr std::uint64_t kTotalMs = 160;
+constexpr double kPi = 3.14159265358979323846;
+
+// 立体声、持续、多分音。每个分音频率都是 1kHz 的整数倍，且相位恒定：任意对齐到
+// 1ms 的窗内 sin² 积分为整数个半周期、互积为零 ⇒ 1ms RMS 与相位无关。这样
+// RMS 包络的变化只可能来自掩盖增益本身，而不是载波的相位。
+float source_sample(std::uint64_t n, std::uint32_t ch)
+{
+    const double t = static_cast<double>(n);
+    if (ch == 0) {
+        return static_cast<float>(0.18 * std::sin(2.0 * kPi * 1000.0 * t / kRate + kPi / 2.0)
+            + 0.09 * std::sin(2.0 * kPi * 3000.0 * t / kRate + 1.2));
+    }
+    return static_cast<float>(0.15 * std::sin(2.0 * kPi * 2000.0 * t / kRate + 2.0)
+        + 0.07 * std::sin(2.0 * kPi * 4000.0 * t / kRate + 0.7));
+}
+
+// 缺口结束后第一个真实样本刻意落在高幅位置（1kHz 分音在整数 ms 处为 +1 相位），
+// 这样"填 0 → 满幅"的阶跃不会被相位碰巧掩盖。
+static_assert(kGapStartMs + kGapMs == 140, "recovery phase fixture assumes 140ms");
+
+std::vector<std::byte> slot_payload(std::uint64_t slot, std::uint32_t frames)
+{
+    std::vector<std::byte> data(static_cast<std::size_t>(frames) * kFrameBytes);
+    auto* samples = reinterpret_cast<float*>(data.data());
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const auto n = slot * frames + i;
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            samples[static_cast<std::size_t>(i) * kChannels + ch] = source_sample(n, ch);
+        }
+    }
+    return data;
+}
+
+struct Rig {
+    std::unique_ptr<PlayoutController> controller;
+    std::uint32_t frames = 0; // F, 每个槽的帧数
+    std::vector<std::byte> out; // 一次 pull 的字节
+    std::vector<float> captured; // 全时间线交织 PCM，按媒体帧下标
+    std::uint64_t now_ns = 1'000'000'000ull;
+    // 夹具自检用：整条时间线的掩盖分账。
+    std::uint32_t fill_slots = 0;
+    std::uint32_t missing_slots = 0;
+    std::uint32_t silence_frames = 0;
+};
+
+// 一次 push 全部真实槽（缺口槽不 push），然后 1ms 一拍 pull 整条时间线。
+// 缺口 [120ms, 140ms) 对 2/5/10ms 都是槽边界。
+bool build_rig(Rig& rig, std::uint32_t frames)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0; // 立即开播，不做 startup jump
+    policy.reanchor_after_rejects = 1000;
+    policy.max_plc_ms = 50.0;
+    policy.pcm_fill_ms = 50.0;
+    policy.splice = true;
+
+    auto created = PlayoutController::create(512, frames, kFrameBytes, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    if (!created) {
+        return false;
+    }
+    rig.controller = std::move(*created);
+    rig.controller->set_sample_rate(kRate);
+    rig.frames = frames;
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const std::uint64_t gap_end = (kGapStartMs + kGapMs) * kRate / 1000;
+    const std::uint64_t total_frames = kTotalMs * kRate / 1000;
+    const std::uint64_t total_slots = total_frames / frames;
+
+    for (std::uint64_t slot = 0; slot < total_slots; ++slot) {
+        const auto m0 = slot * frames;
+        if (m0 >= gap_start && m0 < gap_end) {
+            continue; // 网络缺口：不 push
+        }
+        const auto payload = slot_payload(slot, frames);
+        if (rig.controller->push(static_cast<std::uint16_t>(slot), 0, 0,
+                aqua::net::kRtpPayloadTypePcm, payload, slot + 1)
+            != aqua::net::PacketStorePushResult::Accepted) {
+            return false;
+        }
+    }
+
+    rig.out.assign(static_cast<std::size_t>(kPullFrames) * kFrameBytes, std::byte { 0 });
+    rig.captured.assign(static_cast<std::size_t>(total_frames) * kChannels, 0.0f);
+    return true;
+}
+
+// 按 1ms 节拍跑完整条时间线；输出按媒体位置写入 captured。
+// 返回 false 表示出现了夹具不该有的 holding/重锚/跳变。
+bool run_rig(Rig& rig)
+{
+    const std::uint64_t total_frames = kTotalMs * kRate / 1000;
+    std::uint64_t produced = 0;
+    while (produced < total_frames) {
+        const auto before = rig.controller->playhead_media();
+        const auto r = rig.controller->pull(rig.out, rig.now_ns);
+        rig.now_ns += 1'000'000ull;
+        if (r.holding || r.reanchor || r.frames_filled != kPullFrames
+            || rig.controller->playhead_media() != before + kPullFrames) {
+            std::printf("RIG_PULL_BAD produced=%llu before=%llu filled=%u holding=%d "
+                        "reanchor=%d state=%s\n",
+                static_cast<unsigned long long>(produced),
+                static_cast<unsigned long long>(before), r.frames_filled,
+                r.holding ? 1 : 0, r.reanchor ? 1 : 0,
+                aqua::audio::playout_state_name(r.state));
+            return false;
+        }
+        std::memcpy(rig.captured.data() + static_cast<std::size_t>(produced) * kChannels,
+            rig.out.data(), static_cast<std::size_t>(kPullFrames) * kFrameBytes);
+        rig.fill_slots += r.fill_slots;
+        rig.missing_slots += r.missing_slots;
+        rig.silence_frames += r.silence_frames;
+        produced += kPullFrames;
+    }
+    return true;
+}
+
+double mean_square_span(const Rig& rig, std::uint64_t start_frame, std::uint32_t frames,
+    std::uint32_t ch)
+{
+    double sum = 0.0;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const auto v = static_cast<double>(
+            rig.captured[(start_frame + i) * kChannels + ch]);
+        sum += v * v;
+    }
+    return frames == 0 ? 0.0 : sum / static_cast<double>(frames);
+}
+
+double rms_span(const Rig& rig, std::uint64_t start_frame, std::uint32_t frames,
+    std::uint32_t ch)
+{
+    return std::sqrt(mean_square_span(rig, start_frame, frames, ch));
+}
+
+// 两声道合并的 1ms RMS 包络（从 start_ms 起共 count_ms 个 1ms 窗）。
+std::vector<double> envelope_1ms(const Rig& rig, std::uint64_t start_ms, std::uint64_t count_ms)
+{
+    std::vector<double> env;
+    env.reserve(static_cast<std::size_t>(count_ms));
+    const std::uint64_t start = start_ms * kRate / 1000;
+    for (std::uint64_t k = 0; k < count_ms; ++k) {
+        double sum = 0.0;
+        for (std::uint32_t i = 0; i < kPullFrames; ++i) {
+            for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+                const auto v = static_cast<double>(
+                    rig.captured[(start + k * kPullFrames + i) * kChannels + ch]);
+                sum += v * v;
+            }
+        }
+        env.push_back(std::sqrt(sum / static_cast<double>(kPullFrames * kChannels)));
+    }
+    return env;
+}
+
+// 1ms 包络在 bin 处的"调制指数"：2|X_k| / X_0（纯余弦调制 A·cos 时 = A / 均值）。
+double modulation_index(const std::vector<double>& env, int bin)
+{
+    const auto n = static_cast<int>(env.size());
+    if (n == 0 || bin <= 0 || bin >= n) {
+        return 0.0;
+    }
+    std::complex<double> x { 0.0, 0.0 };
+    double dc = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const auto angle = -2.0 * kPi * static_cast<double>(bin) * static_cast<double>(i)
+            / static_cast<double>(n);
+        x += env[static_cast<std::size_t>(i)]
+            * std::complex<double>(std::cos(angle), std::sin(angle));
+        dc += env[static_cast<std::size_t>(i)];
+    }
+    return dc > 0.0 ? 2.0 * std::abs(x) / dc : 0.0;
+}
+
+// 1/ptime 及其谐波里、不落到 DC/Nyquist 别名的那些 bin。
+std::vector<int> slot_rate_bins(double ptime_ms, int env_len)
+{
+    std::vector<int> bins;
+    for (int h = 1; h <= 6; ++h) {
+        const double freq_hz = 1000.0 * static_cast<double>(h) / ptime_ms;
+        if (freq_hz > 500.0) { // 1ms 包络的采样率是 1kHz；500Hz 正在 Nyquist，必须保留
+            break;
+        }
+        const int bin = static_cast<int>(std::llround(freq_hz * env_len / 1000.0));
+        if (bin <= 0 || bin >= env_len) {
+            continue;
+        }
+        if (std::find(bins.begin(), bins.end(), bin) == bins.end()) {
+            bins.push_back(bin);
+        }
+    }
+    return bins;
+}
+
+double max_slot_rate_modulation(const Rig& rig, double ptime_ms)
+{
+    const auto env = envelope_1ms(rig, kGapStartMs, kGapMs);
+    double worst = 0.0;
+    for (const int bin : slot_rate_bins(ptime_ms, static_cast<int>(env.size()))) {
+        worst = std::max(worst, modulation_index(env, bin));
+    }
+    return worst;
+}
+
+double max_abs_diff(const std::vector<float>& a, const std::vector<float>& b,
+    std::uint64_t start_frame, std::uint32_t frames)
+{
+    double worst = 0.0;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            const auto idx = (start_frame + i) * kChannels + ch;
+            worst = std::max(worst,
+                std::fabs(static_cast<double>(a[idx]) - static_cast<double>(b[idx])));
+        }
+    }
+    return worst;
+}
+
+double rms_diff(const std::vector<float>& a, const std::vector<float>& b,
+    std::uint64_t start_frame, std::uint32_t frames)
+{
+    double sum = 0.0;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            const auto idx = (start_frame + i) * kChannels + ch;
+            const auto d = static_cast<double>(a[idx]) - static_cast<double>(b[idx]);
+            sum += d * d;
+        }
+    }
+    return std::sqrt(sum / static_cast<double>(frames * kChannels));
+}
+
+} // namespace
+
+// 夹具体检：缺口确实被掩盖顶替（不是静音），否则后面的质量指标都不可信。
+TEST(PlayoutPcmConcealQualityTest, FixtureConcealsTheGap)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96 /* 2ms */));
+    ASSERT_TRUE(run_rig(rig));
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const std::uint64_t gap_end = (kGapStartMs + kGapMs) * kRate / 1000;
+    const auto gap_rms = rms_span(rig, gap_start, static_cast<std::uint32_t>(gap_end - gap_start), 0);
+    std::printf("CONCEAL_QUALITY fixture gap_rms=%.5f fill_slots=%u missing=%u silence=%u "
+                "conceal_loss=%llu\n",
+        gap_rms, rig.fill_slots, rig.missing_slots, rig.silence_frames,
+        static_cast<unsigned long long>(rig.controller->conceal_loss_slots()));
+    EXPECT_GT(gap_rms, 0.01) << "缺口必须是可听内容，不是静音";
+    EXPECT_EQ(rig.fill_slots, kGapMs / 2) << "20ms 缺口在 2ms 包下应有 10 个填补槽";
+    EXPECT_EQ(rig.silence_frames, 0u) << "50ms 上限内不应有未掩盖静音";
+}
+
+// 1) 500Hz AM @2ms：1ms RMS 包络在 1/ptime 及其谐波上的调制至少比均值低 10dB。
+TEST(PlayoutPcmConcealQualityTest, EnvelopeModulationAtSlotRateIsAtLeast10DbDown)
+{
+    for (const std::uint32_t frames : { 96u, 240u, 480u }) { // 2 / 5 / 10 ms
+        Rig rig;
+        ASSERT_TRUE(build_rig(rig, frames));
+        ASSERT_TRUE(run_rig(rig));
+        const double ptime_ms = 1000.0 * frames / kRate;
+        const double worst = max_slot_rate_modulation(rig, ptime_ms);
+        const auto env = envelope_1ms(rig, kGapStartMs, kGapMs);
+        double dc = 0.0;
+        for (const auto v : env) {
+            dc += v;
+        }
+        std::printf("CONCEAL_QUALITY modulation ptime_ms=%.1f worst=%.4f (%.1f dB) "
+                    "env0=%.5f envN=%.5f\n",
+            ptime_ms, worst, worst > 0.0 ? 20.0 * std::log10(worst) : -999.0, env.front(),
+            env.back());
+        EXPECT_LE(worst, 0.316) << "500Hz AM @2ms / 1/ptime 谐波调制只有 "
+                                << 20.0 * std::log10(std::max(worst, 1e-9))
+                                << " dB（要求 <= -10 dB），ptime=" << ptime_ms << "ms";
+    }
+}
+
+// 2) 首填电平：掩盖开始后前 10ms 的 RMS 与缺口前 10ms 真实音频在 ±3dB 内，
+//    两个声道都要。20ms 整段也打印出来：当前实现整槽 1→0 斜坡叠加后约 -10.7dB，
+//    正是"首填比源低约 10dB"那条基线；P1 的时间包络在 10ms 窗内只低约 1.5dB。
+TEST(PlayoutPcmConcealQualityTest, FirstFillLevelMatchesSourceWithin3Db)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96));
+    ASSERT_TRUE(run_rig(rig));
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const auto frames_10ms = static_cast<std::uint32_t>(10 * kRate / 1000);
+    const auto frames_20ms = static_cast<std::uint32_t>(20 * kRate / 1000);
+    for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+        const auto src = rms_span(rig, gap_start - frames_10ms, frames_10ms, ch);
+        const auto fill = rms_span(rig, gap_start, frames_10ms, ch);
+        const auto src_20 = rms_span(rig, gap_start - frames_20ms, frames_20ms, ch);
+        const auto fill_20 = rms_span(rig, gap_start, frames_20ms, ch);
+        const double db = 20.0 * std::log10(std::max(fill, 1e-9) / std::max(src, 1e-9));
+        const double db_20 = 20.0 * std::log10(std::max(fill_20, 1e-9) / std::max(src_20, 1e-9));
+        std::printf("CONCEAL_QUALITY first_fill ch=%u src=%.5f fill=%.5f db=%.2f "
+                    "first20_db=%.2f\n",
+            ch, src, fill, db, db_20);
+        EXPECT_GE(db, -3.0) << "首填（前 10ms）电平比源低 " << -db << " dB（要求 <= 3 dB）";
+        EXPECT_LE(db, 3.0) << "首填（前 10ms）电平比源高 " << db << " dB（要求 <= 3 dB）";
+    }
+}
+
+// 3) 连续掩盖按时间衰减（2^(-0.5*t/10ms)），不是逐槽重复衰减 g^N（语料污染）。
+TEST(PlayoutPcmConcealQualityTest, ConsecutiveFillsFollowTimeEnvelopeNotSlotPower)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96));
+    ASSERT_TRUE(run_rig(rig));
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const double src = rms_span(rig, gap_start - 96, 96, 0);
+    for (std::uint32_t slot = 0; slot < kGapMs / 2; ++slot) {
+        const double t_ms = (static_cast<double>(slot) + 0.5) * 2.0;
+        const double expected = src * std::exp2(-0.5 * t_ms / 10.0);
+        const auto fill = rms_span(rig, gap_start + slot * 96, 96, 0);
+        const double db = 20.0 * std::log10(std::max(fill, 1e-9) / std::max(expected, 1e-9));
+        std::printf("CONCEAL_QUALITY decay slot=%u t_ms=%.1f fill=%.5f expected=%.5f db=%.2f\n",
+            slot, t_ms, fill, expected, db);
+        EXPECT_GE(db, -4.0) << "第 " << slot << " 个掩盖槽比时间包络低 " << -db
+                            << " dB（疑似 g^N 语料污染）";
+        EXPECT_LE(db, 4.0) << "第 " << slot << " 个掩盖槽比时间包络高 " << db << " dB";
+    }
+}
+
+// 4) 恢复接缝：最后一个掩盖样本（≈0）→ 第一个真实样本（刻意高幅）不得有阶跃。
+TEST(PlayoutPcmConcealQualityTest, RecoverySeamHasNoStep)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96));
+    ASSERT_TRUE(run_rig(rig));
+
+    const std::uint64_t gap_end = (kGapStartMs + kGapMs) * kRate / 1000;
+    double step = 0.0;
+    for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+        step = std::max(step,
+            std::fabs(static_cast<double>(rig.captured[gap_end * kChannels + ch])
+                - static_cast<double>(rig.captured[(gap_end - 1) * kChannels + ch])));
+    }
+
+    // 同一信号的自然相邻差（1ms 窗内），作为"音乐本身有多陡"的参照。
+    double natural = 0.0;
+    const std::uint64_t from = gap_end - kRate / 1000;
+    const std::uint64_t to = gap_end + kRate / 1000;
+    for (std::uint64_t n = from + 1; n < to; ++n) {
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            natural = std::max(natural,
+                std::fabs(static_cast<double>(source_sample(n, ch))
+                    - static_cast<double>(source_sample(n - 1, ch))));
+        }
+    }
+    const double limit = std::max(2.0 * natural, 0.10);
+    std::printf("CONCEAL_QUALITY recovery_seam step=%.5f natural=%.5f limit=%.5f "
+                "last_fill=%.5f first_real=%.5f\n",
+        step, natural, limit,
+        static_cast<double>(rig.captured[(gap_end - 1) * kChannels + 0]),
+        static_cast<double>(rig.captured[gap_end * kChannels + 0]));
+    EXPECT_LE(step, limit) << "恢复点阶跃 " << step << " > " << limit
+                           << "（当前 fixture 没有被相位碰巧掩盖）";
+}
+
+// 5) ptime 不变性：同一媒体时间缺口在 2/5/10ms 下产生等价掩盖输出（含恢复 10ms）。
+TEST(PlayoutPcmConcealQualityTest, ConcealOutputIsPtimeInvariantForTheSameMediaGap)
+{
+    Rig p2;
+    Rig p5;
+    Rig p10;
+    ASSERT_TRUE(build_rig(p2, 96));
+    ASSERT_TRUE(build_rig(p5, 240));
+    ASSERT_TRUE(build_rig(p10, 480));
+    ASSERT_TRUE(run_rig(p2));
+    ASSERT_TRUE(run_rig(p5));
+    ASSERT_TRUE(run_rig(p10));
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const auto gap_frames = static_cast<std::uint32_t>(kGapMs * kRate / 1000);
+    const auto recovery_frames = static_cast<std::uint32_t>(10 * kRate / 1000);
+
+    struct Pair {
+        const char* name;
+        const Rig* a;
+        const Rig* b;
+    };
+    for (const auto& pair : { Pair { "2v5", &p2, &p5 }, Pair { "2v10", &p2, &p10 },
+             Pair { "5v10", &p5, &p10 } }) {
+        const double gap_max = max_abs_diff(pair.a->captured, pair.b->captured, gap_start,
+            gap_frames);
+        const double gap_rms = rms_diff(pair.a->captured, pair.b->captured, gap_start,
+            gap_frames);
+        const double rec_max = max_abs_diff(pair.a->captured, pair.b->captured,
+            gap_start + gap_frames, recovery_frames);
+        std::printf("CONCEAL_QUALITY ptime_invariance %s gap_max=%.6f gap_rms=%.6f "
+                    "recovery_max=%.6f\n",
+            pair.name, gap_max, gap_rms, rec_max);
+        EXPECT_LE(gap_max, 0.01) << pair.name << " 掩盖输出在相同媒体时间上不一致";
+        EXPECT_LE(gap_rms, 0.005) << pair.name << " 掩盖输出 RMS 差过大";
+        EXPECT_LE(rec_max, 0.01) << pair.name << " 恢复段输出在相同媒体时间上不一致";
+    }
+}
