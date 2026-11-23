@@ -271,7 +271,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdapti
     runtime::ClientRuntime rt(fixture.io, cfg);
     rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -339,7 +339,7 @@ TEST(ClientRuntimeFixedTargetTest, LegacyFixedBoolStillStartsAtFourSlots)
     runtime::ClientRuntime rt(fixture.io, cfg);
     rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -379,7 +379,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     aqua::set_log_level(aqua::LogLevel::Warn);
 
     ASSERT_TRUE(rt.start()) << "低于几何地板只警告，不得拒绝启动";
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -444,7 +444,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         rt.set_test_playback(
             std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
         ASSERT_TRUE(rt.start()) << "87ms < 连接期 T_max 87.5ms，必须接受";
-        auto* store = rt.test_playout_store();
+        auto* store = rt.test_playout_controller();
         ASSERT_NE(store, nullptr);
         EXPECT_EQ(store->target_slots(), 24u)
             << "ceil(87 / 3.6458) = 24 槽（毫秒值仍严格小于 T_max）";

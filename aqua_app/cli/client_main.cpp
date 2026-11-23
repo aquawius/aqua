@@ -74,7 +74,7 @@ int main(int argc, char** argv)
                 cfg.estimator_stall_threshold_ms, prov.stall_threshold_ms ? "cli" : "default",
                 aqua::config::estimator_stall_gate_source_name(
                     aqua::runtime::resolve_estimator_stall_gate_source(cfg)),
-                cfg.playout_event_eval_stall_threshold_ms,
+                cfg.event_eval_stall_peak_ms,
                 prov.event_eval_threshold ? "cli" : "default",
                 cfg.playout_event_eval_min_interval_ms,
                 prov.event_eval_interval ? "cli" : "default",

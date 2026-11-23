@@ -40,7 +40,7 @@ const PlayoutNumericField kPlayoutNumericFields[] {
     { "estimator_stall_threshold_packets",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_packets },
     { "playout_event_eval_stall_threshold_ms",
-        &aqua::runtime::ClientRuntimeConfig::playout_event_eval_stall_threshold_ms },
+        &aqua::runtime::ClientRuntimeConfig::event_eval_stall_peak_ms },
     { "playout_event_eval_min_interval_ms",
         &aqua::runtime::ClientRuntimeConfig::playout_event_eval_min_interval_ms },
     { "drop_audio_percent", &aqua::runtime::ClientRuntimeConfig::drop_audio_percent },
@@ -539,7 +539,7 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentin
     cfg.estimator_stall_peak_decay_ms_per_sec = 0.0; // 0 = 峰值永久保持
     cfg.estimator_stall_threshold_ms = 0.0; // 0 = 关检测
     cfg.estimator_stall_threshold_packets = 0.0; // 旧包周期字段 0 也保持原义（合法）
-    cfg.playout_event_eval_stall_threshold_ms = 0.0; // 0 = 关闭事件触发
+    cfg.event_eval_stall_peak_ms = 0.0; // 0 = 关闭事件触发
     cfg.playout_event_eval_min_interval_ms = 0.0; // 阈值 0 时间隔可任意（含 0）
     cfg.drop_audio_percent = 100.0;
     EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
@@ -686,7 +686,7 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorRejectsOutOfRangeFields)
     expect_rejected(cfg, "T_max");
 
     cfg = make_valid_config();
-    cfg.playout_event_eval_stall_threshold_ms = -1.0;
+    cfg.event_eval_stall_peak_ms = -1.0;
     expect_rejected(cfg, "playout_event_eval_stall_threshold_ms");
 
     cfg = make_valid_config();

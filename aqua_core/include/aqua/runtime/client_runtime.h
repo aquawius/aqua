@@ -199,10 +199,10 @@ public:
     // 不设置此成员，行为逐行不变。仅在 start() 前调用。
     void set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept;
     // 以下访问器仅供测试在**控制/测试线程**（驱动 start() 与 poll_control()
-    // 的同一线程）读取：playout_store_/source_clock_ 在 start() 成功后创建、
+    // 的同一线程）读取：playout_controller_/source_clock_ 在 start() 成功后创建、
     // 随 runtime 对象析构销毁（stop 后仍可读，但不再被任何线程推动）；
     // push_gate_ 恒存活。
-    [[nodiscard]] audio::PlayoutController* test_playout_store() noexcept;
+    [[nodiscard]] audio::PlayoutController* test_playout_controller() noexcept;
     [[nodiscard]] audio::SourceClockTracker* test_source_clock() noexcept;
     [[nodiscard]] std::shared_ptr<PushGate> test_push_gate() noexcept;
 
@@ -305,8 +305,6 @@ private:
     // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
     // 序号是 u64 媒体帧序号（frame_index），与 ArrivalObserver 同型。
     std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
-    // 解析后的几何（毫秒口径 → 槽），随会话固定；诊断与日志都读它。
-    std::uint32_t resolved_capacity_slots_ = 0;
     mutable diagnostics::LeadTrend lead_trend_;
     // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
     mutable std::chrono::steady_clock::time_point anchor_at_ { };
@@ -317,11 +315,11 @@ private:
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
     std::unique_ptr<audio::MediaDecoder> decoder_;
     // 源时钟观测（push strand 写快照；pull 读 marker_media 做 ratchet）。
-    // 声明在 playout_store_ 之前 → 析构更晚，保证 tracker 比 controller 长寿（pull 持裸指针）。
+    // 声明在 playout_controller_ 之前 → 析构更晚，保证 tracker 比 controller 长寿（pull 持裸指针）。
     std::unique_ptr<audio::SourceClockTracker> source_clock_;
     // 唯一持时窗口与播放器（PacketStore + PlayoutController）。
-    std::unique_ptr<audio::PlayoutController> playout_store_;
-    // 窗口几何（start 时按会话格式解析一次）。
+    std::unique_ptr<audio::PlayoutController> playout_controller_;
+    // 窗口几何（start 时按会话格式解析一次；容量槽数的唯一成员，诊断与日志都读它）。
     std::uint32_t playout_capacity_slots_ = 0;
     double playout_initial_target_ms_ = 0.0;
     mutable std::atomic<std::uint64_t> psv_silence_ { 0 };
@@ -401,8 +399,9 @@ private:
     std::shared_ptr<CallbackGate> callback_gate_;
     // 测试注入：收到的音频包被丢弃的累计数（0 表示未开启）。
     std::atomic<std::uint64_t> injected_drops_ { 0 };
-    // 万分比（0..10000），由 config_.drop_audio_percent 计算；0 = 关闭。
-    std::uint32_t drop_ppm_ = 0;
+    // 万分比 / basis points（0..10000，1 = 0.01%），由 config_.drop_audio_percent 计算；0 = 关闭。
+    // 命名沿用实际粒度（不是百万分率 ppm）；注入判据仍是 splitmix32 % 10000。
+    std::uint32_t drop_basis_points_ = 0;
 };
 
 } // namespace aqua::runtime

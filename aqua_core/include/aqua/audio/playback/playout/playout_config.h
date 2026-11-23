@@ -244,8 +244,9 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 // 阈值取 30ms：必须高于干净链路的实测最大 stall（5G 干净段 18.9ms），又低于
 // 实测拥塞瞬态（~45ms）；否则要么对干净 5G 误触发，要么在瞬态里不触发。
 // 2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 stall_peak，预期不触发。
-// 0 = 关闭事件触发（回到纯 5s 网格）。
-inline constexpr double PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS = 30.0;
+// 0 = 关闭事件触发（回到纯 5s 网格）。内部名是"触发评估的 stall 峰值门"；
+// CLI/诊断键仍叫 `--stall-event-eval-threshold-ms`，不随本常量改名。
+inline constexpr double PLAYOUT_EVENT_EVAL_STALL_PEAK_MS = 30.0;
 
 // 事件触发之间的最小真实时间间隔（ms）：一次触发只做一次常规评估，重复触发
 // 不得把评估节奏变成每包一次。默认 1000ms；<=0 = 关闭事件触发。

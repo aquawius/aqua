@@ -104,9 +104,11 @@ struct ClientRuntimeConfig {
     // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
     // `--stall-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
     // 评估 target（不等 5s 网格）。默认 30ms；**0 = 关闭事件触发**；负值无效。
+    // 内部成员按"触发评估的 stall 峰值门"命名；CLI/诊断键名保持
+    // `--stall-event-eval-threshold-ms` / `event_eval_threshold_ms` 不变。
     // `--stall-event-eval-interval-ms`：两次事件评估的最小真实间隔，默认 1000ms；
     // 阈值 >0 时必须 >0。评估体/25ms 涨帽/clean 门控/reserve 都不变，周期网格不重排。
-    double playout_event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS;
+    double event_eval_stall_peak_ms = config::PLAYOUT_EVENT_EVAL_STALL_PEAK_MS;
     double playout_event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
     // 每个播放数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。

@@ -600,7 +600,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     ASSERT_TRUE(rt.start());
     ASSERT_EQ(rt.state(), runtime::RuntimeState::Running);
     auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     auto* tracker = rt.test_source_clock();
     ASSERT_NE(gate, nullptr);
     ASSERT_NE(store, nullptr);
@@ -710,7 +710,7 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
     rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
     auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     auto* tracker = rt.test_source_clock();
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
@@ -774,7 +774,7 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
     auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
     ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 8));
@@ -864,7 +864,7 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         EXPECT_EQ(snap.playout.playout_state, 0u); // Prebuffer
         EXPECT_TRUE(snap.playback_running);
         EXPECT_TRUE(rt.test_push_gate()->allows_push());
-        EXPECT_FALSE(rt.test_playout_store()->resync_pending());
+        EXPECT_FALSE(rt.test_playout_controller()->resync_pending());
         EXPECT_EQ(rt.last_audio_error(), audio::AudioError::None);
     };
 
@@ -876,7 +876,7 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         ASSERT_TRUE(rt.start());
         expect_clean(rt);
         ASSERT_TRUE(wait_associated(rt));
-        ASSERT_TRUE(seed_old_stream(fixture, rt, *rt.test_playout_store(), 3));
+        ASSERT_TRUE(seed_old_stream(fixture, rt, *rt.test_playout_controller(), 3));
         mock->invoke_callback(); // 留下"用过"的痕迹（frontier/estimator/generation 非零）
         rt.stop();
         EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -975,7 +975,7 @@ TEST(ClientRuntimeCleanDeathTest, StopDuringQuiesceRestoresGateAndTearsDown)
     rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
     auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_store();
+    auto* store = rt.test_playout_controller();
     auto* tracker = rt.test_source_clock();
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);

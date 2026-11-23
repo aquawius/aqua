@@ -84,7 +84,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         ("stall-threshold-ms", "Stall gate in MILLISECONDS (default -1 = auto: max(5 x packet_ms, 15ms); only used when the adaptive target is on). An arrival gap whose excess over the sender timeline is longer than this counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). >0 = EXACT physical gate in ms - an explicit value is honored as-is, with NO 15ms floor (10 really means 10ms). 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'. Any negative value means auto (the default sentinel is -1); NaN/Inf are rejected. NOTE: a gate below 15ms overlaps the normal 7-11ms capture-block burst gaps, so steady-state sending may be classified as a stall; such a value is accepted but logs one startup warning event=client.stall_gate_below_floor.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_THRESHOLD_AUTO_MS)))
         ("stall-event-eval-threshold-ms", "Stall-triggered target evaluation threshold in MILLISECONDS (default 30; only used when adaptive target is on and only on the u64 exact-media playback path). When one push sees an estimator stall peak above this value, the target is evaluated immediately instead of waiting for the next 5 s grid; the evaluation body, the 25 ms-per-eval rise cap, the clean-window fall gate and the reserve are all unchanged, and the periodic 5 s grid phase is NOT shifted. The 30 ms default sits above the measured clean-5G worst stall (~19 ms) and below the measured ~45 ms congestion-transient stalls; the 2.4G PCM10 profile has a 50 ms stall gate, so it is not expected to trigger. 0 DISABLES event evaluation (pure 5 s grid). Negative values are rejected.",
-            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS)))
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_STALL_PEAK_MS)))
         ("stall-event-eval-interval-ms", "Minimum real time in MILLISECONDS between two event-triggered target evaluations (default 1000). One trigger performs one normal evaluation; repeated pushes above the threshold are coalesced to at most one evaluation per interval. Must be > 0 whenever --stall-event-eval-threshold-ms is > 0; values <= 0 are reported as invalid in that case. <= 0 together with a 0 threshold is inert and means event evaluation is off.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS)))
         ("fixed-target-ms", "Fixed playout target in MILLISECONDS (default 0 = adaptive). 0 keeps the adaptive target (start = max(startup target, geometric floor + 1), then slow 5s re-evaluation from measured tail/stall jitter). >0 DISABLES the adaptive target entirely: no periodic or stall-triggered evaluation, no rise/fall voting, no reserve, no drift floor. The starting/prefill/reset target becomes slots_for_ms_ceil(this value) and stays put for the session; it is clamped only by structural capacity (capacity-1), not by the adaptive 2/3 starting cap. Must be finite and strictly less than T_max = capacity - 20ms headroom (default capacity 110ms -> T_max 90ms); values >= T_max are rejected at startup/connect and are never silently clamped. It cannot be combined with --floor-target-ms (the floor is only evaluated by the adaptive control law, so a fixed target would silently ignore it); --startup-target-ms is likewise ignored and logs a one-time warning. Distinct from both: startup target affects only the first start, floor target is a runtime hard floor inside adaptive evaluation, fixed target replaces the whole control law with a constant.",
@@ -230,18 +230,18 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // stall 事件触发评估：阈值 0 = 关闭；负值/非有限值无效。间隔只在启用时必须 >0
         // （阈值 0 + 间隔 <=0 是"彻底关闭"，语义上自洽）。合法性由 parser 转译成
         // 固定英文消息，避免 policy 层静默接受一个用户以为在生效的值。
-        config.playout_event_eval_stall_threshold_ms
+        config.event_eval_stall_peak_ms
             = result["stall-event-eval-threshold-ms"].as<double>();
         config.playout_event_eval_min_interval_ms
             = result["stall-event-eval-interval-ms"].as<double>();
-        if (!std::isfinite(config.playout_event_eval_stall_threshold_ms)
-            || config.playout_event_eval_stall_threshold_ms < 0.0) {
+        if (!std::isfinite(config.event_eval_stall_peak_ms)
+            || config.event_eval_stall_peak_ms < 0.0) {
             std::cerr << "invalid --stall-event-eval-threshold-ms: must be >= 0 "
                          "(0 disables event evaluation)\n";
             return ParseOutcome::Error;
         }
         if (!std::isfinite(config.playout_event_eval_min_interval_ms)
-            || (config.playout_event_eval_stall_threshold_ms > 0.0
+            || (config.event_eval_stall_peak_ms > 0.0
                 && config.playout_event_eval_min_interval_ms <= 0.0)) {
             std::cerr << "invalid --stall-event-eval-interval-ms: must be > 0 "
                          "when event evaluation is enabled\n";

@@ -210,7 +210,7 @@ struct PlayoutPolicyConfig {
     // 一次 push 的 stall_peak_ms 超过本阈值时立即评估，而不等 5s 网格；评估体、
     // 25ms/eval 涨帽、clean 门控与 reserve 全部复用，不新增控制律。0 = 关闭。
     // 与周期评估同拍时合并为一次评估，且**不**重排 5s 网格相位。
-    double event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS;
+    double event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_PEAK_MS;
     // 两次事件评估之间的最小真实时间（ms）。<=0 = 关闭事件触发；>0 且阈值 >0 时，
     // 反复超过阈值的 push 最多按此节奏各评估一次。
     double event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;

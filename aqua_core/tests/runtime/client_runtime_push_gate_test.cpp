@@ -24,7 +24,7 @@ aqua::runtime::ClientRuntimeConfig make_valid_config()
 
 // ---- ClientRuntime：非 Running 态安全性（C-2b 范式）----
 
-// Created 态（未连接、无 playout_store_）：poll_control 的 resync 状态机
+// Created 态（未连接、无 playout_controller_）：poll_control 的 resync 状态机
 // 分支安全 no-op；stop 取消静止后仍安全（幂等 teardown 路径）。
 TEST(ClientRuntimePushGateTest, PollControlSafeWhenNotRunning)
 {

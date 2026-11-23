@@ -114,7 +114,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "-1 = auto（max(5×ptime, 15ms)）";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0) << "CLI 不写旧包周期字段";
-    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 30.0) << "事件触发评估默认开";
+    EXPECT_DOUBLE_EQ(cfg.event_eval_stall_peak_ms, 30.0) << "事件触发评估默认开";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_interval);
@@ -212,7 +212,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, 0.0) << "0 = 关检测";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0)
         << "CLI 的 0 只写毫秒字段，旧包周期字段保持默认";
-    EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 0.0) << "0 = 关闭事件评估";
+    EXPECT_DOUBLE_EQ(cfg.event_eval_stall_peak_ms, 0.0) << "0 = 关闭事件评估";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
     EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不写旧自适应布尔";
     EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "本用例没有固定 target";
@@ -240,13 +240,13 @@ TEST(CliClientOptionsContractTest, EventEvalThresholdAndIntervalAreValidated)
         { "--stall-event-eval-threshold-ms", "0", "--stall-event-eval-interval-ms", "0" });
     ASSERT_EQ(threshold_zero.outcome, aqua::cli::ParseOutcome::Run)
         << threshold_zero.stderr_text;
-    EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_stall_threshold_ms, 0.0);
+    EXPECT_DOUBLE_EQ(threshold_zero.config.event_eval_stall_peak_ms, 0.0);
     EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_min_interval_ms, 0.0);
 
     const auto tuned = run_with_defaults(
         { "--stall-event-eval-threshold-ms", "35", "--stall-event-eval-interval-ms", "500" });
     ASSERT_EQ(tuned.outcome, aqua::cli::ParseOutcome::Run) << tuned.stderr_text;
-    EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_stall_threshold_ms, 35.0);
+    EXPECT_DOUBLE_EQ(tuned.config.event_eval_stall_peak_ms, 35.0);
     EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_min_interval_ms, 500.0);
 
     expect_error(run_with_defaults({ "--stall-event-eval-threshold-ms", "-1" }),

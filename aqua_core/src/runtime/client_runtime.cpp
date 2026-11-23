@@ -41,7 +41,7 @@ namespace {
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 // 确定性丢弃判据：splitmix32 把序号打散，无锁、无状态，同一 F 与比例两次运行
 // 丢的包完全相同（便于对账）。返回 true 表示"这一包被测试注入丢弃"。
-bool should_inject_drop(std::uint64_t sequence, std::uint32_t ppm) noexcept
+bool should_inject_drop(std::uint64_t sequence, std::uint32_t basis_points) noexcept
 {
     std::uint32_t x = static_cast<std::uint32_t>(sequence) + 0x9E3779B9u;
     x ^= x >> 16;
@@ -49,29 +49,29 @@ bool should_inject_drop(std::uint64_t sequence, std::uint32_t ppm) noexcept
     x ^= x >> 15;
     x *= 0x846CA68Bu;
     x ^= x >> 16;
-    return (x % 10000u) < ppm;
+    return (x % 10000u) < basis_points;
 }
 
 void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
     std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload,
-    audio::PlayoutController* playout_store, std::uint8_t payload_type,
-    std::uint32_t drop_ppm, std::atomic<std::uint64_t>* injected_drops) noexcept
+    audio::PlayoutController* playout_controller, std::uint8_t payload_type,
+    std::uint32_t drop_basis_points, std::atomic<std::uint64_t>* injected_drops) noexcept
 {
     // --test-drop-audio-percent（测试专用）：先判零，关闭时零开销。
     // **注入点故意放在这里**（arrival_observer_ 之后）：estimator 已经看见这个包，
     // 自适应 target 不会因为注入而抬高。目的只是隔离"播放侧对缺口的反应"，
     // 不等价于真实丢包（真实丢包对 estimator 是可见的）。
-    if (drop_ppm != 0) {
-        if (!payload.empty() && should_inject_drop(sequence, drop_ppm)) {
+    if (drop_basis_points != 0) {
+        if (!payload.empty() && should_inject_drop(sequence, drop_basis_points)) {
             if (injected_drops != nullptr) {
                 injected_drops->fetch_add(1, std::memory_order_relaxed);
             }
             return;
         }
     }
-    if (playout_store != nullptr && !payload.empty()) {
+    if (playout_controller != nullptr && !payload.empty()) {
         // u64 直通（不再截 u16）；media_frame 只存不用（采样级播放头消费）。
-        (void)playout_store->push(sequence, media_frame, timestamp, ssrc,
+        (void)playout_controller->push(sequence, media_frame, timestamp, ssrc,
             payload_type, payload, util::steady_now_ns());
     }
 }
@@ -259,10 +259,10 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return error;
     }
     if (const auto error = require_finite(
-            "playout_event_eval_stall_threshold_ms", config.playout_event_eval_stall_threshold_ms)) {
+            "playout_event_eval_stall_threshold_ms", config.event_eval_stall_peak_ms)) {
         return error;
     }
-    if (config.playout_event_eval_stall_threshold_ms < 0.0) {
+    if (config.event_eval_stall_peak_ms < 0.0) {
         return std::string {
             "playout_event_eval_stall_threshold_ms must be >= 0 (0 disables event evaluation)"
         };
@@ -271,7 +271,7 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
             "playout_event_eval_min_interval_ms", config.playout_event_eval_min_interval_ms)) {
         return error;
     }
-    if (config.playout_event_eval_stall_threshold_ms > 0.0
+    if (config.event_eval_stall_peak_ms > 0.0
         && !(config.playout_event_eval_min_interval_ms > 0.0)) {
         return std::string {
             "playout_event_eval_min_interval_ms must be > 0 when event evaluation is enabled"
@@ -690,10 +690,10 @@ bool ClientRuntime::start()
         return false;
     }
     log_debug_fmt("event=client.playback_ready frame_count={} frame_bytes={} slots={}",
-        frame_count_, frame_bytes_, resolved_capacity_slots_);
+        frame_count_, frame_bytes_, playout_capacity_slots_);
     {
         // 请求是意图、回复是事实。放在 setup_playback 之后：此时毫秒容量已按会话
-        // F 换算成槽（之前读 resolved_capacity_slots_ 只会得到 0）。
+        // F 换算成槽（之前读 playout_capacity_slots_ 只会得到 0）。
         const auto packet_us = connect_result_.packet_us != 0
             ? connect_result_.packet_us
             : audio::duration_us_for_frames(
@@ -707,7 +707,7 @@ bool ClientRuntime::start()
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
             static_cast<double>(packet_us) / 1000.0, packet_us, connect_result_.opus_bitrate_kbps,
             connect_result_.stream_id, connect_result_.ssrc, expected_payload_bytes,
-            resolved_capacity_slots_);
+            playout_capacity_slots_);
     }
 
     // ---- 数据面：两种传输，二选一 ----
@@ -748,8 +748,8 @@ bool ClientRuntime::start()
             ? net::kRtpPayloadTypeOpus
             : net::kRtpPayloadTypePcm;
         if (const auto started = udp_.start_receive(expected_payload_bytes,
-                [playout_store = playout_store_.get(), payload_type,
-                    drop_ppm = drop_ppm_, injected = &injected_drops_,
+                [playout_controller = playout_controller_.get(), payload_type,
+                    drop_basis_points = drop_basis_points_, injected = &injected_drops_,
                     push_gate = push_gate_,
                     packet_trace = config_.playout_packet_trace](
                     std::uint64_t sequence, std::uint64_t media_frame,
@@ -768,7 +768,7 @@ bool ClientRuntime::start()
                             sequence, media_frame, timestamp, ssrc);
                     }
                     push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
-                        playout_store, payload_type, drop_ppm, injected);
+                        playout_controller, payload_type, drop_basis_points, injected);
                 },
                 exact_payload);
             !started) {
@@ -832,7 +832,7 @@ bool ClientRuntime::start()
             connect_result_.frame_count,
             1000.0 * static_cast<double>(connect_result_.frame_count)
                 / static_cast<double>(connect_result_.audio_format.sample_rate),
-            resolved_capacity_slots_);
+            playout_capacity_slots_);
         // playback 已启动：若首 callback 已带出实际帧数，立即校正几何地板；
         // 否则（首回调未达）由 poll_control 的 500ms tick 兜底。
         sync_geometric_floor();
@@ -1051,7 +1051,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         stop_locked();
         return false;
     }
-    resolved_capacity_slots_ = resolved_capacity_slots;
     // ---- 连续速率执行器 ----
     // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
     // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
@@ -1165,9 +1164,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     playout_capacity_slots_ = resolved_capacity_slots;
     playout_initial_target_ms_ = static_cast<double>(initial_target_slots) * packet_ms;
 
-    // 测试注入：按比例换算出万分比；0 时完全零开销（不走到哈希）。
-    drop_ppm_ = static_cast<std::uint32_t>(config_.drop_audio_percent * 100.0);
-    if (drop_ppm_ != 0) {
+    // 测试注入：按比例换算出万分比 / basis points；0 时完全零开销（不走到哈希）。
+    drop_basis_points_ = static_cast<std::uint32_t>(config_.drop_audio_percent * 100.0);
+    if (drop_basis_points_ != 0) {
         log_info_fmt("event=client.audio_drops_injected drop_pct={:.2f}",
             config_.drop_audio_percent);
     }
@@ -1203,7 +1202,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     policy.stall_cap_ms = resolve_playout_stall_cap_ms(config_, packet_ms);
     // stall 事件触发评估：阈值 0 = 关闭；间隔 <=0 同样在 controller 门里关闭。
     // 与 stall 上限一样，解析后的值必须真的接进策略，否则就是"解析了、没生效"。
-    policy.event_eval_stall_threshold_ms = config_.playout_event_eval_stall_threshold_ms;
+    policy.event_eval_stall_threshold_ms = config_.event_eval_stall_peak_ms;
     policy.event_eval_min_interval_ms = config_.playout_event_eval_min_interval_ms;
     {
         auto store_player = audio::PlayoutController::create(playout_capacity_slots_,
@@ -1214,15 +1213,15 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 audio::audio_error_name(store_player.error()));
             return false;
         }
-        playout_store_ = std::move(*store_player);
+        playout_controller_ = std::move(*store_player);
         // 毫秒口径的地基：packet_ms / lead_ms 都靠它换算，必须在任何 pull 之前接上。
-        playout_store_->set_sample_rate(connect_result_.audio_format.sample_rate);
+        playout_controller_->set_sample_rate(connect_result_.audio_format.sample_rate);
         // 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
         // 供 e2e 确定性复现锁死（删除快攻后控制律自身顶不到 cap）。
-        playout_store_->set_test_forced_target_slots(config_.playout_test_force_target_slots);
+        playout_controller_->set_test_forced_target_slots(config_.playout_test_force_target_slots);
         // PCM 不注入（直通、字节不变）；Opus 注入同一会话的解码器。
         if (connect_result_.codec != audio::MediaCodecKind::Pcm) {
-            playout_store_->set_decoder(decoder_.get());
+            playout_controller_->set_decoder(decoder_.get());
         }
         audio::StorePlaybackConfig stage_config;
         stage_config.frame_bytes = frame_bytes_;
@@ -1235,7 +1234,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         stage_config.max_frames = static_cast<std::uint32_t>(
             std::max(config_.playback.frames_per_buffer,
                 audio::StreamResampler::kMaxFramesPerProcess));
-        if (!store_stage_.configure(*playout_store_, stage_config)) {
+        if (!store_stage_.configure(*playout_controller_, stage_config)) {
             log_error_fmt("event=client.playback_setup_failed reason=store_stage_configure");
             return false;
         }
@@ -1262,13 +1261,13 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
-    if (playout_store_ != nullptr) {
-        playout_store_->set_source_clock(source_clock_.get());
+    if (playout_controller_ != nullptr) {
+        playout_controller_->set_source_clock(source_clock_.get());
     }
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）store.update_target，全部在 push strand 上。
     auto arrival_observer =
-        [estimator = estimator_, store = playout_store_.get(), packet_ms,
+        [estimator = estimator_, store = playout_controller_.get(), packet_ms,
             tracker = source_clock_.get(),
             adaptive = playout_target_is_adaptive(config_),
             push_gate = push_gate_,
@@ -1363,7 +1362,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
-    udp_.set_marker_observer([estimator = estimator_, store = playout_store_.get(),
+    udp_.set_marker_observer([estimator = estimator_, store = playout_controller_.get(),
         tracker = source_clock_.get(), frame_count = frame_count,
         push_gate = push_gate_](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
@@ -1400,7 +1399,7 @@ void ClientRuntime::set_test_playback(std::unique_ptr<audio::PlaybackManager> pl
     test_playback_ = std::move(playback);
 }
 
-audio::PlayoutController* ClientRuntime::test_playout_store() noexcept { return playout_store_.get(); }
+audio::PlayoutController* ClientRuntime::test_playout_controller() noexcept { return playout_controller_.get(); }
 audio::SourceClockTracker* ClientRuntime::test_source_clock() noexcept { return source_clock_.get(); }
 std::shared_ptr<PushGate> ClientRuntime::test_push_gate() noexcept { return push_gate_; }
 
@@ -1603,8 +1602,8 @@ void ClientRuntime::service_playback_resync() noexcept
         std::lock_guard lock(lifecycle_mutex_);
         // 锁内双检（对称旧 ioc 任务）：静止等待期间状态可能已变（stop/Degraded）。
         if (state_.load(std::memory_order_acquire) != RuntimeState::Running
-            || playback_ == nullptr || playout_store_ == nullptr
-            || !playout_store_->resync_pending()) {
+            || playback_ == nullptr || playout_controller_ == nullptr
+            || !playout_controller_->resync_pending()) {
             resync_quiescence_.finish(); // gate 还原 Running，不留半活
             return;
         }
@@ -1615,7 +1614,7 @@ void ClientRuntime::service_playback_resync() noexcept
         // 无并发访问。
         playback_->stop();
         // 双方静止 → 安全 reset 清状态 → Prebuffer（不在 pull 线程 reset）。
-        playout_store_->service_resync();
+        playout_controller_->service_resync();
         // estimator per-stream reset：不清则新流 TargetInput
         // 新旧混合、几何地板读到的 arrival_gap_p99 被旧流污染。Quiesced 期间
         // observe/note_marker 被门跳过，控制线程直接 reset strand 封闭状态无竞争。
@@ -1635,11 +1634,11 @@ void ClientRuntime::service_playback_resync() noexcept
     if (step == ResyncQuiescence::Step::WaitDrain) {
         return; // drain 确认未到（drain 任务会 wake_control 即时推进），本 tick 无事
     }
-    // Idle：检测新的 resync 请求。锁内读 playout_store_（与 stop/destroy 并发安全）。
+    // Idle：检测新的 resync 请求。锁内读 playout_controller_（与 stop/destroy 并发安全）。
     std::lock_guard lock(lifecycle_mutex_);
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running
-        || playback_ == nullptr || playout_store_ == nullptr
-        || !playout_store_->resync_pending()) {
+        || playback_ == nullptr || playout_controller_ == nullptr
+        || !playout_controller_->resync_pending()) {
         return;
     }
     resync_quiescence_.begin();
@@ -1690,7 +1689,7 @@ void ClientRuntime::service_default_device_follow() noexcept
 
 void ClientRuntime::sync_geometric_floor() noexcept
 {
-    if (playout_store_ == nullptr) {
+    if (playout_controller_ == nullptr) {
         return;
     }
     // 观测来源优先级：实际 callback 帧数 > 后端已解析的引擎周期。
@@ -1721,7 +1720,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
             ? static_cast<double>(info.output_buffering_frames) * 1000.0 / sample_rate_
             : callback_ms;
         const double render_gap_ms = std::max(2.0 * callback_ms, endpoint_ms + 2.0 * callback_ms);
-        playout_store_->set_render_gap_threshold_ns(
+        playout_controller_->set_render_gap_threshold_ns(
             static_cast<std::uint64_t>(render_gap_ms * 1'000'000.0));
     }
     // 几何地板的采集块用实测到达节奏 P99（替代写死 10ms）；未建立时退回默认。
@@ -1740,7 +1739,7 @@ void ClientRuntime::sync_geometric_floor() noexcept
     }
     applied_geometric_floor_slots_.store(floor, std::memory_order_relaxed);
     // target 的地板只影响"设定值的下限"；播放头与已缓冲数据不动。
-    playout_store_->set_target_floor_ms(static_cast<double>(floor) * packet_ms_);
+    playout_controller_->set_target_floor_ms(static_cast<double>(floor) * packet_ms_);
     log_info_fmt("event=client.geometric_floor source={} callback_frames={} frame_count={} floor_slots={} previous_floor_slots={}",
         source, callback_frames, frame_count_, floor, previous);
 }
@@ -1872,8 +1871,8 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
         aqua::log_quote(target ? target->value() : std::string("follow_system")),
         audio::route_intent_owner_label(playback_->intent_owner()),
         aqua::log_quote(playback_->active_device() ? playback_->active_device()->value() : std::string("unknown")),
-        playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
-        playout_store_ != nullptr ? playout_store_->target_slots() : 0u);
+        playout_controller_ != nullptr ? playout_controller_->lead_slots() : 0u,
+        playout_controller_ != nullptr ? playout_controller_->target_slots() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));
     if (!result.has_value()) {
         log_warn_fmt("event=client.set_playback_device_failed err={}",
@@ -2032,7 +2031,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
             static_cast<std::uint32_t>(output.size() / frame_bytes_),
             std::memory_order_relaxed);
     }
-    if (playout_store_ == nullptr || frame_bytes_ == 0) {
+    if (playout_controller_ == nullptr || frame_bytes_ == 0) {
         std::fill(output.begin(), output.end(),
             connect_result_.audio_format.silence_byte());
         return 0;
@@ -2053,9 +2052,9 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         // 重锚 = 可闻的时间线断点。RT 线程日志，必须与其它 RT 行同门控。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         log_warn_fmt("event=client.reanchor reason={} epoch={} play_slot={} lead_slots={} target_slots={}",
-            audio::playout_reanchor_reason_name(playout_store_->last_reanchor_reason()),
-            playout_store_->epoch(), playout_store_->play_sequence(),
-            playout_store_->lead_slots(), playout_store_->target_slots());
+            audio::playout_reanchor_reason_name(playout_controller_->last_reanchor_reason()),
+            playout_controller_->epoch(), playout_controller_->play_sequence(),
+            playout_controller_->lead_slots(), playout_controller_->target_slots());
 #endif
     }
     accumulate_playout_age(result.play_age_ns);
@@ -2065,7 +2064,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_trace_fmt("event=client.playback_pull req_frames={} filled_frames={} silence_frames={} lead_slots={} target_slots={}",
         output.size() / frame_bytes_, result.frames_filled, result.silence_frames,
-        playout_store_->lead_slots(), playout_store_->target_slots());
+        playout_controller_->lead_slots(), playout_controller_->target_slots());
 #endif
     return result.frames_filled;
 }
@@ -2152,38 +2151,38 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             endpoint_ms = queued * 1000.0 / static_cast<double>(si.sample_rate);
         }
     }
-    if (playout_store_ != nullptr) {
+    if (playout_controller_ != nullptr) {
         po.enabled = true;
         po.capacity_slots = playout_capacity_slots_;
         po.packet_ms = packet_ms;
-        po.anchored = playout_store_->seeded();
-        po.play_sequence = playout_store_->play_sequence();
-        po.frontier = playout_store_->frontier();
-        po.media_frontier = playout_store_->media_frontier();
-        po.epoch = playout_store_->epoch();
-        po.lead_slots = playout_store_->lead_slots();
-        po.lead_ms = static_cast<double>(playout_store_->lead_frames()) * 1000.0
+        po.anchored = playout_controller_->seeded();
+        po.play_sequence = playout_controller_->play_sequence();
+        po.frontier = playout_controller_->frontier();
+        po.media_frontier = playout_controller_->media_frontier();
+        po.epoch = playout_controller_->epoch();
+        po.lead_slots = playout_controller_->lead_slots();
+        po.lead_ms = static_cast<double>(playout_controller_->lead_frames()) * 1000.0
             / (sample_rate != 0 ? static_cast<double>(sample_rate) : 1.0);
-        const auto lead = playout_store_->take_lead_stats();
+        const auto lead = playout_controller_->take_lead_stats();
         po.lead_p50_ms = lead.p50_ms;
         po.lead_p99_ms = lead.p99_ms;
         po.lead_over_double_target = lead.over_double_target;
-        po.target_slots = playout_store_->target_slots();
+        po.target_slots = playout_controller_->target_slots();
         po.target_ms = static_cast<double>(po.target_slots) * packet_ms;
         po.init_target_ms = static_cast<double>(
-            playout_store_->policy().config().initial_target_slots(packet_ms)) * packet_ms;
-        po.target_changes = playout_store_->target_changes();
-        po.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms
+            playout_controller_->policy().config().initial_target_slots(packet_ms)) * packet_ms;
+        po.target_changes = playout_controller_->target_changes();
+        po.start_lead_ms = static_cast<double>(playout_controller_->start_lead_frames()) * packet_ms
             / static_cast<double>(frame_count_);
-        po.start_skip_ms = static_cast<double>(playout_store_->start_skip_frames()) * packet_ms
+        po.start_skip_ms = static_cast<double>(playout_controller_->start_skip_frames()) * packet_ms
             / static_cast<double>(frame_count_);
-        po.forward_jumps = playout_store_->forward_jumps();
-        po.reanchor_count = playout_store_->reanchor_count();
-        po.reanchor_deficit_posts = playout_store_->reanchor_deficit_posts();
-        po.reanchor_consecutive_posts = playout_store_->reanchor_consecutive_posts();
-        po.reanchor_fraction_posts = playout_store_->reanchor_fraction_posts();
-        po.reanchor_suppressed_cooldown = playout_store_->reanchor_suppressed_cooldown();
-        po.reanchor_suppressed_gate = playout_store_->reanchor_suppressed_gate();
+        po.forward_jumps = playout_controller_->forward_jumps();
+        po.reanchor_count = playout_controller_->reanchor_count();
+        po.reanchor_deficit_posts = playout_controller_->reanchor_deficit_posts();
+        po.reanchor_consecutive_posts = playout_controller_->reanchor_consecutive_posts();
+        po.reanchor_fraction_posts = playout_controller_->reanchor_fraction_posts();
+        po.reanchor_suppressed_cooldown = playout_controller_->reanchor_suppressed_cooldown();
+        po.reanchor_suppressed_gate = playout_controller_->reanchor_suppressed_gate();
         // 源时钟观测快照（纯观测，读 tracker 发布的 double-buffer）。
         if (source_clock_ != nullptr) {
             const auto sc = source_clock_->snapshot();
@@ -2202,47 +2201,47 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             po.drift_ppm = sc.drift_ppm;
             po.drift_valid = sc.drift_valid;
         }
-        po.stream_restart_reanchors = playout_store_->stream_restart_reanchor_count();
-        po.conceal_source_slots = playout_store_->conceal_source_slots();
-        po.conceal_loss_slots = playout_store_->conceal_loss_slots();
-        po.render_gap_events = playout_store_->render_gap_events();
+        po.stream_restart_reanchors = playout_controller_->stream_restart_reanchor_count();
+        po.conceal_source_slots = playout_controller_->conceal_source_slots();
+        po.conceal_loss_slots = playout_controller_->conceal_loss_slots();
+        po.render_gap_events = playout_controller_->render_gap_events();
         // 状态机恢复计数（u64 恢复信号，与 reanchor_count 分开）。
-        po.drop_events = playout_store_->drop_events();
-        po.drop_frames = playout_store_->drop_frames();
-        po.resync_events = playout_store_->resync_events();
-        po.target_floor_ms = playout_store_->target_floor_ms();
-        po.drift_floor_ms = playout_store_->drift_floor_ms();
+        po.drop_events = playout_controller_->drop_events();
+        po.drop_frames = playout_controller_->drop_frames();
+        po.resync_events = playout_controller_->resync_events();
+        po.target_floor_ms = playout_controller_->target_floor_ms();
+        po.drift_floor_ms = playout_controller_->drift_floor_ms();
         // 锁死归因观测（tmax/hr 与 max_target_ms 同一 has_u64_media
         // 守卫派生；play_floor 未落地取 0 哨兵，have_play_floor 内部区分）。
-        po.playout_state = static_cast<std::uint32_t>(playout_store_->state());
-        po.play_floor_slot = playout_store_->have_play_floor() ? playout_store_->play_floor() : 0ull;
+        po.playout_state = static_cast<std::uint32_t>(playout_controller_->state());
+        po.play_floor_slot = playout_controller_->have_play_floor() ? playout_controller_->play_floor() : 0ull;
         // ah 口径：ah = A − H_slot = frontier − floor(media_frontier/F) − 1
         // （槽单位、向下取整；H 含亚槽余数，槽化有 <1 槽量化误差）。仅 u64 有效：
         // u16 路径 media_frontier≡0，ah 无意义 → 0 哨兵。正常稳态（前沿槽==已接受槽）
         // = −1；>0 = 到达领先内容前沿（锁死最早期指标）。纯诊断，控制律不消费。
-        po.arrival_ahead_slots = playout_store_->has_u64_media()
-            ? static_cast<std::int64_t>(playout_store_->frontier())
-                - static_cast<std::int64_t>(playout_store_->media_frontier()
+        po.arrival_ahead_slots = playout_controller_->has_u64_media()
+            ? static_cast<std::int64_t>(playout_controller_->frontier())
+                - static_cast<std::int64_t>(playout_controller_->media_frontier()
                     / (frame_count_ != 0 ? frame_count_ : 1u))
                 - 1
             : 0;
-        po.consecutive_oow = playout_store_->consecutive_out_of_window();
-        po.max_target_slots = playout_store_->max_target_slots();
-        po.target_headroom_slots = playout_store_->target_headroom_slots();
-        po.forward_reanchors = playout_store_->forward_reanchors();
-        po.last_drop_reason = static_cast<std::uint32_t>(playout_store_->last_drop_reason());
+        po.consecutive_oow = playout_controller_->consecutive_out_of_window();
+        po.max_target_slots = playout_controller_->max_target_slots();
+        po.target_headroom_slots = playout_controller_->target_headroom_slots();
+        po.forward_reanchors = playout_controller_->forward_reanchors();
+        po.last_drop_reason = static_cast<std::uint32_t>(playout_controller_->last_drop_reason());
         // observe-only：经 atomic 访问器读（push strand 写、诊断线程跨读）。
         // lead/conceal 复用上面的 lead_ms/conceal_loss_slots，不重复发布。
-        po.obs_rate_saturated = playout_store_->obs_rate_saturated();
-        po.obs_late_deficit = playout_store_->obs_late_deficit();
+        po.obs_rate_saturated = playout_controller_->obs_rate_saturated();
+        po.obs_late_deficit = playout_controller_->obs_late_deficit();
         if (estimator_ != nullptr) {
             po.arrival_gap_p99_ms = estimator_->estimates().arrival_gap_p99_ms;
         }
         // 重锚"该发生却没发生"只有这两个计数能解释：冷却/闸门压制 vs 已有挂起
         // 请求被丢弃。变化时打一行（冷路径、至多 1/s），避免把原因埋进计数器。
         {
-            const auto suppressed = playout_store_->reanchor_suppressed();
-            const auto dropped = playout_store_->dropped_reanchor_requests();
+            const auto suppressed = playout_controller_->reanchor_suppressed();
+            const auto dropped = playout_controller_->dropped_reanchor_requests();
             if (suppressed != last_reanchor_suppressed_ || dropped != last_reanchor_dropped_) {
                 log_debug_fmt("event=client.reanchor_requests suppressed={} suppressed_added={} dropped={} dropped_added={}",
                     suppressed, suppressed - last_reanchor_suppressed_, dropped,
@@ -2252,19 +2251,19 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             }
         }
         po.last_reanchor_reason =
-            static_cast<std::int32_t>(playout_store_->last_reanchor_reason());
+            static_cast<std::int32_t>(playout_controller_->last_reanchor_reason());
         po.rate_ratio = store_stage_.last_ratio();
         po.bl_ewma_ms = store_stage_.bl_ewma();
         po.rate_integral = store_stage_.integral();
         // target trace（只读）：T 代次把 1s 快照与 TGT_EVAL/TGT_CHG 串起来；
         // rate_state/rate_saturated 是音频侧速率环最近一拍的执行状态。
-        po.target_generation = playout_store_->target_generation();
+        po.target_generation = playout_controller_->target_generation();
         po.rate_state = static_cast<std::uint32_t>(store_stage_.rate_state());
         po.rate_saturated = store_stage_.rate_saturated();
         // 最近一次硬动作（DropToTarget）现场：reason/gen/T/lead 同一组读。
-        po.last_drop_target_slots = playout_store_->last_drop_target_slots();
-        po.last_drop_target_gen = playout_store_->last_drop_target_gen();
-        po.last_drop_lead_slots = playout_store_->last_drop_lead_slots();
+        po.last_drop_target_slots = playout_controller_->last_drop_target_slots();
+        po.last_drop_target_gen = playout_controller_->last_drop_target_gen();
+        po.last_drop_lead_slots = playout_controller_->last_drop_lead_slots();
         po.pull_calls = playback_pull_calls();
         po.pull_frames = playback_pull_frames();
         po.pull_silence_frames = playback_pull_silence_frames();
@@ -2302,13 +2301,13 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             // tgt= 是**开播时实际生效**的动态 T（不是策略初始值）；gen= 是它的代次
             // （可能为 0/初始——尚未发生过实际变更）。init_tgt= 仍保留策略初始目标。
             log_info_fmt("event=client.playout_start play_slot={} skipped_slots={} skipped_ms={:.1f} init_target_slots={} target_slots={} target_generation={}",
-                playout_store_->play_sequence(), playout_store_->start_skip_slots(),
-                static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
-                playout_store_->policy().config().initial_target_slots(packet_ms),
-                playout_store_->target_slots(), playout_store_->target_generation());
+                playout_controller_->play_sequence(), playout_controller_->start_skip_slots(),
+                static_cast<double>(playout_controller_->start_skip_slots()) * packet_ms,
+                playout_controller_->policy().config().initial_target_slots(packet_ms),
+                playout_controller_->target_slots(), playout_controller_->target_generation());
         }
         // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
-        if (playout_store_->seeded()) {
+        if (playout_controller_->seeded()) {
             const auto now_tp = std::chrono::steady_clock::now();
             if (anchor_at_ == std::chrono::steady_clock::time_point { }) {
                 anchor_at_ = now_tp;
