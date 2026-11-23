@@ -24,12 +24,12 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0-alpha4：CLI/Core 收口，2026-11-23）**：Debug 与 Release
-  各 1069 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
+- **当前基线（0.5.0-alpha4：Android P6c 毫秒迁移，2026-11-23）**：Debug 与 Release
+  各 1073 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
   毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
   毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
   毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present 位图 / 毫秒映射）
-  新增 7 个用例。
+  新增 7 个，Android JNI v2 `DoubleArray` 毫秒负载装配新增 4 个。
 - **历史基线（Core+CLI 代码整理收尾，2026-11-22）**：964 个。0.5.0 漂移地板修复后
   971；整理期间先 +1（临时 trace 哨兵）= 972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵
   = 964；随后加入仅测试用的稳定性实验 8 个仿真用例 = 972；stall 事件触发评估生产测试 +9
@@ -38,7 +38,8 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0
   毫秒→微秒共享换算 / finite 校验 +13 = 1034；ms-unit 清理 P2 +4 = 1038；
   ms-unit 清理 P3（stall 门毫秒权威口径）+7 = 1045；ms-unit 清理 P4（固定 target
-  毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069
+  毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；
+  Android JNI v2 毫秒负载装配 +4 = 1073
   （注册数以 2026-11-23 全量 ctest 为准）。历史数字仅作记录，
   不代表回归。
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
@@ -64,12 +65,22 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   `create_ex(NULL)` 与 legacy 同源、struct_size/abi_version/reserved/未知 present
   位拒绝、present 位语义（未置位忽略、ms 胜出、显式 0 压制 legacy）、七字段映射、
   Core finite/range 与 fixed+floor 互斥。JNI/wire/诊断字段未改；GUI 已改用 core 的
-  毫秒字段（P6b），JNI 尚未切到 v2。
+  毫秒字段（P6b），Android JNI 已在 P6c 切到 v2。
 - GUI 毫秒口径迁移（P6b，2026-11-23）：GUI 直链 core 的 `playout_*_ms` /
   `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
   持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
   旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
-  构建通过；GUI 没有 ctest 目标，因此无新增用例，Debug/Release 仍各 1069/1069。
+  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069，现为 1073）。
+- Android/JNI 毫秒迁移（P6c，2026-11-23）：新增 `nativeCreateV2`（固定 9 元
+  `DoubleArray` → `aqua_client_ms_config_t` → `aqua_client_create_ex`）；旧
+  `nativeCreate` / `aqua_client_config_t` 保持冻结，只在 stale `.so` 缺 V2 方法时
+  由 Kotlin 回退。App 的预设（按 3.645833 ms/槽换算）、默认值（110/11/44/20 ms/s、
+  门槛 auto、固定 0）、`config_version=2` 持久化与旧 `jb_*` 迁移、高级页标签/滑块
+  全部毫秒化，并删除已无实现的欠载惩罚项；非自定义模式由预设播种，修掉首启
+  “界面说 Wi-Fi、数值是 core 默认”的错位。host 新增 4 个 JNI 负载装配用例
+  （Debug/Release 各 1073/1073）；两个 Android native flavor 由
+  `build_android.ps1` 重建，`assembleDebug`/`assembleRelease` 通过。**无真机**：
+  首启预设、PCM/Opus 播放、重连、旧偏好升级仍待 USER-VERIFIED。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后

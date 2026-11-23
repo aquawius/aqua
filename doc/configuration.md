@@ -616,8 +616,9 @@ v2 的七个字段都是**毫秒口径**，只有 `present` 对应位为 1 时�
 create_ex 在 v2 结构合法时打一次 Debug 日志 `event=capi.ms_config present=0x...`；
 封装非法时打
 `event=capi.ms_config_rejected reason=struct_size|abi_version|reserved|unknown_present_bits`。
-JNI 尚未切到 v2；GUI 直接链 core，并已改用 core 的毫秒字段（P6b），不再写
-legacy 槽/包周期/布尔口径。
+JNI 已在 P6c 切到 v2（`nativeCreateV2`，固定 9 元 `DoubleArray` 负载）；旧
+`nativeCreate` 保持冻结，仅在 stale `.so` 缺少 V2 方法时由 Kotlin 回退。GUI 直接链
+core，并已改用 core 的毫秒字段（P6b），不再写 legacy 槽/包周期/布尔口径。
 
 C API 不暴露 `--disable-splice`（内部 bool 固定生产默认），也不暴露
 `--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子。v1 同样**不暴露**

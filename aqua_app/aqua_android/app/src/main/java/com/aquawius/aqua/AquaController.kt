@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.aquawius.aqua.AquaController.Companion.FOLLOW_SYSTEM_DEVICE_ID
 import com.aquawius.aqua.AquaController.Companion.RECONNECT_DELAY_MS
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,21 +33,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class AquaController(
     initialServerIp: String = "192.168.1.100",
-    initialJbCapacity: Int = 0,  // 0 = core 默认 30
+    initialCapacityMs: Int = 0,  // 0 = core 默认 110 ms
     initialHeartbeatHandshakeIntervalMs: Int = 0,    // 0 = core 默认 1000
     initialClientName: String = "aqua_android",
     initialUdpForcePort: String = "",   // 空 = 0 = server 通告值
     initialLogLevel: Int = -1,          // -1 = 默认（Info）
-    // ---- JB 自适应调优（高级页；0 = core 默认值，含义见 doc/configuration.md §4）----
-    initialMinTargetSlots: Int = 0,
-    initialStallPeakCapSlots: Double = 0.0,
+    // ---- 播放窗口调优（高级页；毫秒口径，0 = core 默认值，含义见 doc/configuration.md §4）----
+    initialStartupTargetMs: Int = 0,
+    initialStallPeakCapMs: Int = 0,
     initialStallPeakDecayMsPerSec: Double = 0.0,
-    initialStallThresholdPackets: Double = 0.0,
-    initialUnderrunPenaltySlots: Double = 0.0,
-    // 上次选中的 JB 预设（持久化）：非自定义时高级页滑块禁用。
-    initialJbPreset: JbPreset = JbPreset.WIFI,
-    /** 自定义开关（持久化）：开 = 逐项微调，关 = 只用预设。 */
-    initialJbCustom: Boolean = false,
+    initialStallThresholdMs: Int = PlayoutDefaults.STALL_THRESHOLD_AUTO_MS,
+    initialFixedTargetMs: Int = 0,
+    // 上次选中的播放预设（持久化；键名仍是 jb_preset）：非自定义时高级页滑块禁用。
+    initialPlayoutPreset: PlayoutPreset = PlayoutPreset.WIFI,
+    /** 自定义开关（持久化；键名仍是 jb_custom）：开 = 逐项微调，关 = 只用预设。 */
+    initialPlayoutCustom: Boolean = false,
     initialAutoReconnect: Boolean = false,
     initialKeepScreenOn: Boolean = false,
     initialAllowSimultaneousPlayback: Boolean = false,
@@ -58,7 +59,6 @@ class AquaController(
     // ---- 可编辑配置（首页 + 高级）----
     var rpcIp by mutableStateOf(initialServerIp)
     var rpcPort by mutableStateOf("50051")
-    var jbCapacity by mutableIntStateOf(initialJbCapacity)
     var heartbeatHandshakeIntervalMs by mutableIntStateOf(initialHeartbeatHandshakeIntervalMs)
     var clientName by mutableStateOf(initialClientName)
 
@@ -72,38 +72,51 @@ class AquaController(
     /** 日志级别（CLI --log-level）：-1 = 默认（Info）；0..5 = Trace..Fatal。 */
     var logLevel by mutableIntStateOf(initialLogLevel)
 
-    // ---- JB 自适应调优（高级页；与 CLI --jb-* 同名项对齐；0 = core 默认值）----
-    // 这些都是**连接属性**（JB 构造时确定），改动在下次连接生效。
-    /** target 硬下限（默认 3 槽）。有效下限 = max(本值, 几何地板 + 1)，只能抬高不能压低。 */
-    var minTargetSlots by mutableIntStateOf(initialMinTargetSlots)
+    // ---- 播放窗口调优（高级页；毫秒口径；0 = core 默认值）----
+    // 这些都是**连接属性**（播放窗口构造时确定），改动在下次连接生效。
+    /** 缓冲容量（0 = core 默认 110 ms）：水位能涨到多高的硬上限，不等于实际延迟。 */
+    var capacityMs by mutableIntStateOf(initialCapacityMs)
 
-    /** stall 峰值项上限（默认 12.0 槽 = 44ms）：一次孤立大 stall 最多把 target 推多高。 */
-    var stallPeakCapSlots by mutableDoubleStateOf(initialStallPeakCapSlots)
+    /** 起步 target 抬升（0 = core 默认 11 ms）：只影响开播，不是运行期硬下限。 */
+    var startupTargetMs by mutableIntStateOf(initialStartupTargetMs)
 
-    /** stall 峰值衰减（默认 5.0 ms/s）：峰值记多久；调小 = 记得久但延迟回落慢。 */
+    /** 断流应对上限（0 = core 默认 44 ms）：一次孤立大 stall 最多把 target 推多高。 */
+    var stallPeakCapMs by mutableIntStateOf(initialStallPeakCapMs)
+
+    /** 断流记忆衰减（0 = core 默认 20 ms/s）：峰值记多久；调小 = 记得久但延迟回落慢。 */
     var stallPeakDecayMsPerSec by mutableDoubleStateOf(initialStallPeakDecayMsPerSec)
 
-    /** stall 门阈值（默认 5.0 个包周期）：超过即判为断流、该间隔不进 J。 */
-    var stallThresholdPackets by mutableDoubleStateOf(initialStallThresholdPackets)
+    /** 断流判定门槛（-1 = auto，0 = 关检测，>0 = 精确毫秒门）：超过即判为断流。 */
+    var stallThresholdMs by mutableIntStateOf(initialStallThresholdMs)
 
-    /** 每次欠载抬升 target 下限的槽数（默认 1.0）：反馈闭环的安全网强度。 */
-    var underrunPenaltySlots by mutableDoubleStateOf(initialUnderrunPenaltySlots)
+    /** 固定 target（0 = 自适应）；>0 关闭全部自适应评估，必须小于容量 − 20 ms。 */
+    var fixedTargetMs by mutableIntStateOf(initialFixedTargetMs)
 
     /**
-     * 当前选中的 JB 预设（[JbPreset]）。它是**显式事实**而不是反推结果：
-     * [jbCustom] 关闭时高级页的 JB 滑块禁用（要改就先打开自定义开关），这样预设
+     * 当前选中的播放预设（[PlayoutPreset]）。它是**显式事实**而不是反推结果：
+     * [playoutCustom] 关闭时高级页滑块禁用（要改就先打开自定义开关），这样预设
      * 滑块与说明文字都不会随下面的拖动来回变（界面跳动）。
      */
-    var jbPreset by mutableStateOf(initialJbPreset)
+    var playoutPreset by mutableStateOf(initialPlayoutPreset)
 
     /**
-     * 自定义开关：开 = 下面 6 个 JB 滑块可动、预设滑块锁定；
+     * 自定义开关：开 = 下面 6 个播放滑块可动、预设滑块锁定；
      * 关 = 只能拖预设滑块，下面的高级滑块由预设整体赋值（不跟随滑动）。
      */
-    var jbCustom by mutableStateOf(initialJbCustom)
+    var playoutCustom by mutableStateOf(initialPlayoutCustom)
 
-    /** 高级页的 JB 滑块是否可动：只有自定义开关打开时允许逐项微调。 */
-    val jbSlidersEnabled: Boolean get() = jbCustom
+    /** 高级页的播放滑块是否可动：只有自定义开关打开时允许逐项微调。 */
+    val playoutSlidersEnabled: Boolean get() = playoutCustom
+
+    init {
+        // 预设是权威：非自定义模式下参数必须等于所选预设。这修掉两个长期错位：
+        // - 首次启动 / 未连接过（没有持久化调优值）：字段全 0，界面却写着「Wi-Fi」；
+        // - 持久化值来自旧槽口径：迁移后落到 core 默认，与预设标签对不上。
+        // 自定义模式保留调用方传入的（已迁移的）值，逐项以 0 = core 默认。
+        if (!playoutCustom) {
+            seedPlayoutFromPreset(playoutPreset)
+        }
+    }
 
     /**
      * 稳态心跳周期（ms）：association 建立后固定 1000 ms，镜像 core 的
@@ -114,60 +127,94 @@ class AquaController(
     val steadyHeartbeatIntervalMs: Int
         get() = CORE_HEARTBEAT_INTERVAL_MS
 
-    /** 拖动任一 JB 滑块 → 组合不再等于任何预设，打开自定义（同时解锁滑块）。 */
-    fun markJbCustom() {
-        if (!jbCustom) {
-            jbCustom = true
+    /** 拖动任一播放滑块 → 组合不再等于任何预设，打开自定义（同时解锁滑块）。 */
+    fun markPlayoutCustom() {
+        if (!playoutCustom) {
+            playoutCustom = true
         }
     }
 
     /**
-     * 设「最低水位」并同步「缓冲容量」：两者绑定，比例 1:2（不是 1:1）。
+     * 自定义开关（高级页「自定义配置」）。
      *
-     * 为什么必须绑：自动水位的上限只有容量的 2/3，容量不跟着涨，最低水位会被
+     * 关闭时必须回到预设整组值：只翻转布尔会让界面说「Wi-Fi 预设」、实际仍是
+     * 上一组自定义数值 —— 与首次启动的错位是同一类问题。
+     */
+    fun setPlayoutCustomEnabled(enabled: Boolean) {
+        if (enabled == playoutCustom) return
+        if (enabled) {
+            playoutCustom = true
+            return
+        }
+        playoutCustom = false
+        seedPlayoutFromPreset(playoutPreset)
+        appendLog("已切回预设「${playoutPreset.label}」（下次连接生效）")
+    }
+
+    /**
+     * 设「起步目标」并同步「缓冲容量」：两者绑定，比例 1:2（不是 1:1）。
+     *
+     * 为什么必须绑：自动 target 的上限只有容量的 2/3，容量不跟着涨，起步目标会被
      * 悄悄夹到 2/3 容量上——滑块拖上去了、实际没生效，这是最迷惑人的一种失败。
-     * 取 2 倍是留出余量：水位下限 = 容量的 1/2，上限 = 容量的 2/3，中间还有一段
-     * 自适应空间；同时下限不会顶到上限上去。
+     * 取 2 倍是留出余量：起步目标 = 容量的 1/2，上限 = 容量的 2/3，中间还有一段
+     * 自适应空间；同时起步目标不会顶到上限上去。
      */
-    fun updateMinTargetSlots(value: Int) {
-        markJbCustom()
-        val min = value.coerceAtMost(200)
-        minTargetSlots = min
-        // 容量至少是下限的 2 倍（Core 的结构约束是 ≤ 2/3，这里取更保守的 1/2，给
-        // 自适应留出余量），下限用 core 的结构最小值 4 而不是 30 —— 旧代码硬编码 30
-        // 并注释"低于它水位带会退化"，但那个说法不成立：core JB_MIN_CAPACITY_SLOTS=4
-        // 是唯一合法下界，"极低延迟"档自己就用16 槽。30 只会让低延迟用户被动扩容。
-        val wanted = (min * 2).coerceAtLeast(CORE_MIN_JB_CAPACITY_SLOTS)
-        // 比对用**解包后**的有效容量（见 effectiveJbCapacity）：jbCapacity == 0
-        // 时 `wanted > 0` 恒成立，会把"跟随 core 默认 30 槽"直接覆写成 wanted ——
-        // 用户每碰一次本滑块，容量就被偷偷改小（碰一下 1 就变 4 槽）。
-        if (wanted > effectiveJbCapacity()) {
-            jbCapacity = wanted
+    fun updateStartupTargetMs(value: Int) {
+        markPlayoutCustom()
+        val startup = value.coerceIn(0, MAX_STARTUP_TARGET_MS)
+        startupTargetMs = startup
+        val wanted = (startup * 2).coerceAtLeast(CORE_MIN_CAPACITY_MS)
+        // 比对用**解包后**的有效容量：capacityMs == 0（= core 默认 110 ms）时，
+        // 直接拿 0 去比会让 `wanted > 0` 恒成立，把"跟随 core 默认"覆写成 wanted——
+        // 用户每碰一次本滑块，容量就被偷偷改小。
+        if (wanted > effectiveCapacityMs()) {
+            capacityMs = wanted
         }
     }
 
     /**
-     * 设「缓冲容量」：反向夹住最低水位，保证水位下限 ≤ 容量的 1/2（与上面的
-     * 绑定同一条不变式，双向都要成立）。
+     * 设「缓冲容量」：反向夹住起步目标（≤ 容量的一半），并把固定目标压到
+     * 容量 − 20 ms 以下（Core 的固定 target 校验是严格小于 T_max）。
      */
-    fun updateJbCapacity(value: Int) {
-        markJbCustom()
-        val capacity = if (value in 1..3) 4 else value // 1~3 是 core 非法值
-        jbCapacity = capacity
-        // 反向夹同样要解包：容量 0 是"跟随 core 默认 30 槽"，按 0 算会把用户设过
-        // 的下限静默冲成 0。
-        val allowedMin = effectiveJbCapacity() / 2
-        if (minTargetSlots > allowedMin) {
-            minTargetSlots = allowedMin
+    fun updateCapacityMs(value: Int) {
+        markPlayoutCustom()
+        // 1..14 ms 在默认格式（3.6458 ms/槽）下会被 core 换算成 <4 槽而拒绝启动
+        // （实际下界随会话 ptime 变，见 doc/android.md §7）。比 15 ms 小的显式值
+        // 在常见 ptime 上没有合法的低延迟语义。
+        val capacity = if (value in 1 until CORE_MIN_CAPACITY_MS) CORE_MIN_CAPACITY_MS else value
+        capacityMs = capacity
+        // 0 = core 默认 110 ms：夹取用**解包后**的容量，否则容量归零会把起步目标
+        // 和固定目标一起冲到 0（旧实现同样用解包值做反向夹）。
+        val effective = PlayoutDefaults.effectiveCapacityMs(capacity)
+        val allowedStartup = effective / 2
+        if (startupTargetMs > allowedStartup) {
+            startupTargetMs = allowedStartup
+        }
+        val maxFixed = (effective - CORE_TARGET_HEADROOM_MS - 1).coerceAtLeast(0)
+        if (fixedTargetMs > maxFixed) {
+            fixedTargetMs = maxFixed
         }
     }
 
     /**
-     * `jbCapacity` 解包：`0` 是"跟随 core 默认 30 槽"的哨兵（C API 契约，UI 上也这么标）。
-     * **任何比较/展示都必须先解包** —— 拿裸 0 去比大小会让 `wanted > jbCapacity` 恒成立。
+     * 设「固定目标」（0 = 自适应）。固定 target 必须严格小于 capacity − 20 ms；
+     * 容量不够时先抬高容量，而不是让 core 在 start() 前拒绝整次连接。
      */
-    private fun effectiveJbCapacity(): Int =
-        if (jbCapacity == 0) CORE_DEFAULT_JB_CAPACITY_SLOTS else jbCapacity
+    fun updateFixedTargetMs(value: Int) {
+        markPlayoutCustom()
+        val fixed = value.coerceIn(0, MAX_FIXED_TARGET_MS)
+        val neededCapacity = fixed + CORE_TARGET_HEADROOM_MS + 1
+        if (fixed > 0 && neededCapacity > effectiveCapacityMs()) {
+            capacityMs = neededCapacity
+        }
+        fixedTargetMs = fixed
+    }
+
+    /**
+     * `capacityMs` 解包：`0` 是"跟随 core 默认 110 ms"的哨兵（C API 契约，UI 上也这么标）。
+     * **任何比较/展示都必须先解包** —— 拿裸 0 去比大小会让 `wanted > 0` 恒成立。
+     */
+    private fun effectiveCapacityMs(): Int = PlayoutDefaults.effectiveCapacityMs(capacityMs)
 
     // ---- 设置（MainActivity 在 onStop 持久化）----
     var autoReconnect by mutableStateOf(initialAutoReconnect)
@@ -349,22 +396,38 @@ class AquaController(
 
         // ---- 参数前置校验（core 对非法配置只写日志、不设 AudioError，
         // ---- 若不提前拒绝，App 只能兜底显示"无法连接服务器"，无法反馈真实原因）。
-        if (jbCapacity in 1 until CORE_MIN_JB_CAPACITY_SLOTS) {
+        if (capacityMs in 1 until CORE_MIN_CAPACITY_MS) {
             val msg =
-                "参数无效：抖动缓冲槽数 $jbCapacity 低于最小值 $CORE_MIN_JB_CAPACITY_SLOTS（0 = 默认 30）"
+                "参数无效：缓冲容量 $capacityMs ms 低于最小值 $CORE_MIN_CAPACITY_MS ms（0 = 默认 110 ms）"
             lastError = msg
             connectAttempted = true // 横幅显示"连接失败" + 具体原因
             appendLog(msg)
             return
         }
-        // 软告警（不阻断，与 CLI 同口径）：min-target 高于容量会被 core 钳到容量，
-        // 起步 target 直接顶满环、毫无抖动余量——几乎必然是填错了数量级。
-        val effectiveCapacity = effectiveJbCapacity()
-        if (minTargetSlots > effectiveCapacity) {
+        val effectiveCapacity = effectiveCapacityMs()
+        val effectiveStartup = PlayoutDefaults.effectiveStartupTargetMs(startupTargetMs)
+        val effectiveFixed = PlayoutDefaults.effectiveFixedTargetMs(fixedTargetMs)
+        // 固定 target 必须严格小于 T_max = capacity − 20 ms（core 在 start() 前
+        // 拒绝，不静默钳制）。UI 的 updateFixedTargetMs 已保证，这里兜持久化坏值。
+        val targetMaxMs = effectiveCapacity - CORE_TARGET_HEADROOM_MS
+        if (effectiveFixed > 0 && effectiveFixed >= targetMaxMs) {
+            val msg = "参数无效：固定目标 $effectiveFixed ms 必须小于容量减 " +
+                "$CORE_TARGET_HEADROOM_MS ms（= $targetMaxMs ms）"
+            lastError = msg
+            connectAttempted = true
+            appendLog(msg)
+            return
+        }
+        // 软告警（不阻断）：起步目标高于容量会被 core 钳到容量，起步直接顶满环、
+        // 毫无抖动余量——几乎必然是填错了数量级。
+        if (effectiveStartup > effectiveCapacity) {
             appendLog(
-                "提示：target 下限 $minTargetSlots 槽超过缓冲容量 $effectiveCapacity 槽，" +
-                        "会被钳到容量并顶满缓冲",
+                "提示：起步目标 $effectiveStartup ms 超过缓冲容量 $effectiveCapacity ms，" +
+                    "会被钳到容量并顶满缓冲",
             )
+        }
+        if (effectiveFixed > 0 && effectiveStartup > 0) {
+            appendLog("提示：固定目标模式下「起步目标」不参与（开播直接按固定目标）")
         }
         onConnectRequested?.invoke()
 
@@ -391,13 +454,26 @@ class AquaController(
         if (pendingPlaybackDeviceId != FOLLOW_SYSTEM_DEVICE_ID) {
             appendLog("起步播放设备：android:$pendingPlaybackDeviceId（首流直开，失效回退系统默认）")
         }
+        // 播放参数快照（毫秒口径：0 已解析成 core 默认；断流门槛 -1 = auto）。
+        val decayText = String.format(
+            Locale.US,
+            "%.1f",
+            PlayoutDefaults.effectiveStallPeakDecayMsPerSec(stallPeakDecayMsPerSec),
+        )
+        appendLog(
+            "播放参数：容量 $effectiveCapacity ms / 起步 $effectiveStartup ms / " +
+                (if (effectiveFixed > 0) "固定 $effectiveFixed ms" else "自适应") +
+                " / 断流上限 ${PlayoutDefaults.effectiveStallPeakCapMs(stallPeakCapMs)} ms / " +
+                "衰减 $decayText ms/s / " +
+                "门槛 ${stallThresholdText(PlayoutDefaults.effectiveStallThresholdMs(stallThresholdMs))}",
+        )
 
         // 连接参数快照在主线程捕获（Compose 状态不跨线程读取）。
         val newClient = AquaClient(
             rpcIp = rpcIp.trim().ifBlank { "127.0.0.1" },
             rpcPort = rpcPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 50051,
             clientName = clientName.trim().ifBlank { "aqua_android" },
-            jbCapacity = jbCapacity,
+            capacityMs = capacityMs,
             heartbeatHandshakeIntervalMs = heartbeatHandshakeIntervalMs,
             playbackFramesPerBuffer = 0, // backend 自适应（设计决议）
             udpForcePort = udpForcePort.trim().toIntOrNull()
@@ -406,11 +482,11 @@ class AquaController(
             playbackLowLatency = playbackLowLatency,
             playbackPreferCurrent = false, // 路由起步：跟随系统（除非起步指定设备）；自动切换开关已移除
             initialPlaybackDeviceId = pendingPlaybackDeviceId, // 起步目标设备（-1 = 未指定）
-            minTargetSlots = minTargetSlots,
-            stallPeakCapSlots = stallPeakCapSlots,
+            startupTargetMs = startupTargetMs,
+            stallPeakCapMs = stallPeakCapMs,
             stallPeakDecayMsPerSec = stallPeakDecayMsPerSec,
-            stallThresholdPackets = stallThresholdPackets,
-            underrunPenaltySlots = underrunPenaltySlots,
+            stallThresholdMs = stallThresholdMs,
+            fixedTargetMs = fixedTargetMs,
         )
 
         // 会话级记账回主线程：hasEverPlayed 由 poll 的主线程分支置位，
@@ -431,11 +507,14 @@ class AquaController(
                 if (rc != AquaClient.STATUS_OK) {
                     // 失败原因（老版行为：让用户看到具体错误）：
                     // C API 错误名只覆盖 AudioError，gRPC 层失败兜底为网络文案。
+                    // create 返回 0 是**播放参数被拒**（v2 负载/数值校验），不是网络
+                    // 问题——说清楚，避免用户反复改服务器地址。
                     val err = newClient.lastAudioError()
-                    val message = if (err != AquaAudioError.NONE) {
-                        err.label
-                    } else {
-                        "无法连接服务器 ${formatHostPort(newClient.rpcIp, newClient.rpcPort)}"
+                    val message = when {
+                        rc == AquaClient.STATUS_CREATE_FAILED ->
+                            "播放参数被 native 拒绝（详见 logcat tag aqua）"
+                        err != AquaAudioError.NONE -> err.label
+                        else -> "无法连接服务器 ${formatHostPort(newClient.rpcIp, newClient.rpcPort)}"
                     }
                     onMain {
                         lastError = message
@@ -780,11 +859,18 @@ class AquaController(
         /** 诊断刷新节流：每 N 个 poll tick（500ms）刷新一次诊断/连接结果（1s）。 */
         private const val POLL_TICKS_PER_DIAG = 2
 
-        /** core JB_MIN_CAPACITY_SLOTS：显式槽数的合法下界（0 = 默认 30）。 */
-        private const val CORE_MIN_JB_CAPACITY_SLOTS = 4
+        /** core 播放窗口容量的显式下界（毫秒）：默认格式 4 槽 ≈ 15 ms；
+         *  更小的值在多数会话上会被 core 按 ptime 换算成 <4 槽而拒绝启动。 */
+        private const val CORE_MIN_CAPACITY_MS = 15
 
-        /** core JB_DEFAULT_CAPACITY_SLOTS：jbCapacity = 0 时实际生效的槽数。 */
-        private const val CORE_DEFAULT_JB_CAPACITY_SLOTS = 30
+        /** 固定 target / floor target 的 T_max 余量：`capacity − 20 ms`。 */
+        private const val CORE_TARGET_HEADROOM_MS = 20
+
+        /** 起步目标的 UI 上限（毫秒）；只影响开播。 */
+        private const val MAX_STARTUP_TARGET_MS = 1000
+
+        /** 固定目标的 UI 上限（毫秒）；必须小于容量 − 20 ms。 */
+        private const val MAX_FIXED_TARGET_MS = 1000
 
         /**
          * core GRPC_MAX_CLIENT_NAME_BYTES：服务端 Connect 对 client_name 的硬上限。
@@ -813,43 +899,60 @@ class AquaController(
 
     /** 恢复高级参数默认值。 */
     fun restoreDefaults() {
-        jbCapacity = 0
+        capacityMs = 0
         heartbeatHandshakeIntervalMs = 0
         clientName = factoryClientName
         udpForcePort = ""
         logLevel = -1
-        // 默认档 = 「Wi-Fi」预设（下限 7 槽 ≈ 26ms / 断流余量 10 槽 ≈ 36ms / 衰减 10ms/s；
-        // 容量留空跟随 core 的 30 槽 ⇒ 结构上限 20 槽 ≈ 73ms）。
+        startupTargetMs = 0
+        stallPeakCapMs = 0
+        stallPeakDecayMsPerSec = 0.0
+        stallThresholdMs = PlayoutDefaults.STALL_THRESHOLD_AUTO_MS
+        fixedTargetMs = 0
+        // 默认档 = 「Wi-Fi」预设（起步 26 ms / 断流上限 36 ms / 衰减 10 ms/s；
+        // 容量留空跟随 core 的 110 ms ⇒ target 结构上限约 73 ms）。
         // 数值与选中态一起回该预设，避免"标签是一个档、数值是 core 全默认"的不一致。
-        // applyJbPreset 已顺手关掉 jbCustom。
+        // applyPlayoutPreset 已顺手关掉 playoutCustom。
         //
         // 为什么出厂是「Wi-Fi」而不是「极低延迟」：默认用户群就是手机 + 家用路由器，
-        // 实测日常到达空隙 p90 ≈ 24.5ms，而极低
-        // 延迟档的下限跟随几何地板（本机 ≈3 槽 ≈ 11ms）、断流余量只有 4 槽 —— 盖不住
-        // p90，默认态会先听到掩盖与欠载。纯净局域网（有线 / 机房直连）用户往左拖一档
-        // 即得那个档：梯度单调，越往左下限与上限都只会更低。
-        applyJbPreset(JbPreset.WIFI)
+        // 实测日常到达空隙 p90 ≈ 24.5 ms，而极低延迟档的起步目标跟随 core 默认
+        // （11 ms）、断流余量只有 15 ms —— 盖不住 p90，默认态会先听到掩盖与欠载。
+        // 纯净局域网（有线 / 机房直连）用户往左拖一档即得那个档：梯度单调，
+        // 越往左起步目标与上限都只会更低。
+        applyPlayoutPreset(PlayoutPreset.WIFI)
         appendLog("已恢复高级参数默认值")
     }
 
     /**
-     * 套用延迟梯度预设（[JbPreset]，值来自实测到达间隙的推荐起点）。
-     * 0 = 该参数用 core 默认值。JB 参数是连接属性：套用后需重新连接才生效
+     * 套用延迟梯度预设（[PlayoutPreset]，值来自实测到达间隙的推荐起点）。
+     * 0 = 该参数用 core 默认值。播放参数是连接属性：套用后需重新连接才生效
      * （会话中改不会打扰当前播放）。
      *
-     * 套用预设即关闭 [jbCustom]：下面的高级滑块由预设整体赋值，不再逐项可调
+     * 套用预设即关闭 [playoutCustom]：下面的高级滑块由预设整体赋值，不再逐项可调
      * （要微调请打开高级页的「自定义配置」开关）。
      */
-    fun applyJbPreset(preset: JbPreset) {
-        jbPreset = preset
-        jbCustom = false
-        jbCapacity = preset.jbCapacity
-        minTargetSlots = preset.minTargetSlots
-        stallPeakCapSlots = preset.stallPeakCapSlots
-        stallPeakDecayMsPerSec = preset.stallPeakDecayMsPerSec
-        stallThresholdPackets = preset.stallThresholdPackets
-        underrunPenaltySlots = preset.underrunPenaltySlots
+    fun applyPlayoutPreset(preset: PlayoutPreset) {
+        playoutPreset = preset
+        playoutCustom = false
+        seedPlayoutFromPreset(preset)
         appendLog("套用预设「${preset.label}」（下次连接生效）")
+    }
+
+    /** 把预设整组值写入可编辑字段（不改变选中态，不写日志）。 */
+    private fun seedPlayoutFromPreset(preset: PlayoutPreset) {
+        capacityMs = preset.capacityMs
+        startupTargetMs = preset.startupTargetMs
+        stallPeakCapMs = preset.stallPeakCapMs
+        stallPeakDecayMsPerSec = preset.stallPeakDecayMsPerSec
+        stallThresholdMs = preset.stallThresholdMs
+        fixedTargetMs = preset.fixedTargetMs
+    }
+
+    /** 断流门槛的显示文本（-1 = auto，0 = 关检测，>0 = 精确毫秒）。 */
+    private fun stallThresholdText(value: Int): String = when {
+        value < 0 -> "auto"
+        value == 0 -> "关闭"
+        else -> "$value ms"
     }
 
     /** 释放 native 句柄（串行队列，含隐式 stop；排在在途 connect 任务之后）。

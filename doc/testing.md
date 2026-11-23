@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1069/1069**（Debug/Release 各 1069 个注册用例） |
+| 用例数 | **1073/1073**（Debug/Release 各 1073 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7，2026-11-23 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069。均仅作历史记录，**不是当前契约** |
+| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4，2026-11-23 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073。均仅作历史记录，**不是当前契约** |
 
-1069 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1073 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -299,6 +299,10 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   确认 skip 数为 0（或在预期内）。
 - **Android**：没有 ctest、没有 `app/src/test` 或 `app/src/androidTest`；C API/JNI 只有 host
   冒烟 + 编译期 `static_assert`。AAudio 后端、路由、前台服务、R8 行为都靠真机回归。
+  P6c 的 JNI v2 毫秒负载**装配逻辑**已抽到 host 可编译的
+  `aqua_capi_jni_config.h`，由 `aqua_capi_test` 覆盖长度/版本/present/七字段映射；
+  但 `nativeCreateV2` 的 JNI 调用本身仍只在 Android 编译，真机 smoke（首启预设、
+  PCM/Opus、重连、旧偏好升级）仍是手动项。
 - **GUI**：`aqua_client_gui` / `aqua_server_gui` 没有测试目标；它们复用 CLI parser，所以
   parser 契约由 `aqua_cli_contract_tests` 覆盖，但 GUI 的会话线程、控制 tick、设置 IO、
   渲染与设备交互**没有自动化覆盖**。GUI 的控制 tick 仍在自己的 io_context 上（CLI/C API
@@ -307,8 +311,10 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   `AQUA_GUI_DATA_DIR` + `AQUA_GUI_SCREENSHOT` 跑一遍旧 `settings.ini` 的迁移截图。
 - **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，
   不证明这两个平台能出声。
-- **C API/JNI**：host C API 测试覆盖版本/枚举、生命周期与 null 防护；JNI 字段条数只有
-  Android 编译期 `static_assert`，两者都不执行 Android 运行期，真机行为由手动验证。
+- **C API/JNI**：host C API 测试覆盖版本/枚举、生命周期、null 防护与 v2 毫秒配置；
+  P6c 起还覆盖 JNI `DoubleArray` 负载的装配（实测实现与 Android 共用同一头文件）。
+  诊断字段条数仍只有 Android 编译期 `static_assert`；两者都不执行 Android 运行期，
+  真机行为由手动验证。
 
 ## 8. 复现失败
 

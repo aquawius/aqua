@@ -171,8 +171,8 @@ C API 的 zero-init 惯例：**0 / 负值 / 非有限 = 采用 core 默认值**�
 | `rpc_ip` | 必填 | 具体 IP 字面量，不解析 DNS；经 `validate_client_endpoint`。 |
 | `rpc_port` | 0 = 默认 | 控制面 TCP 端口。 |
 | `client_name` | null/空 = 默认 | 长度不变量由 Core 守。 |
-| `jb_capacity_slots` | 0 = 由毫秒默认换算 | **默认 110 ms 折槽**；非 0 时是显式槽覆盖。 |
-| `jb_min_target_slots` | 0 = 由毫秒默认换算 | **默认 11 ms 折槽**；非 0 时是显式槽覆盖（只抬高起步 target）。 |
+| `jb_capacity_slots` | 0 = 由毫秒默认换算 | **v1 兼容字段**；App 正常路径不再写它（见 v2）。 |
+| `jb_min_target_slots` | 0 = 由毫秒默认换算 | **v1 兼容字段**；App 正常路径不再写它。 |
 | `heartbeat_handshake_interval_ms` | 0 = 默认 | 只影响建连前；稳态 heartbeat 固定 1s。 |
 | `playback_frames_per_buffer` | 0 = 后端自选 | AAudio 上是 buffer 容量上限，不是实际 size。 |
 | `udp_force_port` | 0 = 服务端通告 | 只覆盖端口。 |
@@ -195,9 +195,20 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
   stall decay / stall threshold，全部毫秒口径；置位即胜出对应旧 `jb_*` 字段，显式 0
   也会压掉 legacy（capacity 的 0 是非法值，不是默认哨兵）。`fixed` 与 `floor` 同时
   >0 由 Core 拒绝。
-- 旧 `aqua_client_config_t` 的尾部**不得再追加字段**（不是二进制安全）；新增旋钮只能
-  走 v2 结构体。JNI 尚未切到 v2；桌面 GUI 直接链 core，已改用毫秒字段（P6b），
-  不再写 legacy 槽/包周期/布尔口径。
+- **JNI 正常路径已切到 v2**（P6c）：`nativeCreateV2` 用固定 9 元 `DoubleArray`
+  传 `[version, present, capacity, startup, fixed, floor, stall cap, stall decay,
+  stall threshold]`，JNI 侧校验长度/版本/present 后填 `aqua_client_ms_config_t`
+  并调用 `aqua_client_create_ex`。负载布局与装配在
+  `aqua_core/src/c_api/aqua_capi_jni_config.h`，host `aqua_capi_test` 直接覆盖
+  同一份实现（JNI 文件本身只在 Android 编译）。
+- 旧 `nativeCreate` / `aqua_client_config_t` **保持冻结**：只有设备上是旧
+  `libaqua.so`（没有 `nativeCreateV2`，Kotlin 侧 `UnsatisfiedLinkError`）时
+  AquaClient 才回退到它；V2 存在但返回 0（配置被拒）**不回退**，避免毫秒参数被
+  静默换成槽/包周期参数。旧 `aqua_client_config_t` 的尾部**不得再追加字段**
+  （不是二进制安全）。
+- App 的预设/默认值/持久化/UI 已全部毫秒化：0 = core 默认（容量 110 / 起步 11 /
+  断流上限 44 / 衰减 20 ms/s），断流门槛 -1 = auto；旧槽/包周期偏好只在新键缺失时
+  按 `1000×175/48000` 一次性迁移（见 §5.1）。
 
 完整字段与 C API 默认值见 [configuration.md](configuration.md) §8；不要在本文件再维护
 第二张 C API 数值表。
@@ -225,12 +236,15 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 ### 4.5 JNI 注册与 R8
 
 - `JNI_OnLoad` 动态注册 `com.aquawius.aqua.native.AquaNative` 的全部 native 方法；
-  Kotlin 对象只声明 `external fun`，没有 native 回调（轮询模型）。
+  Kotlin 对象只声明 `external fun`，没有 native 回调（轮询模型）。创建入口有两个：
+  `nativeCreate`（v1，冻结）与 `nativeCreateV2`（毫秒负载，正常路径）；两者的
+  JNI 签名都由注册表字符串锁定，签名写错即 `RegisterNatives` 失败。
 - release 开启 R8；`proguard-rules.pro` 保留 `AquaNative` 全名查找。JNI 方法签名或类名
   改动必须同时改 C++ 注册表、Kotlin 声明与 keep 规则。
 - 改过 C++/JNI 后必须重跑 `build_android.ps1` 再打包；Gradle 不会自动重建 native 库。
   只重建一个 flavor 会让另一个 APK 带旧 `.so`，首次调用新 native 方法即
-  `UnsatisfiedLinkError`（进程崩溃，不是可捕获错误）。
+  `UnsatisfiedLinkError`（进程崩溃，不是可捕获错误）——唯一例外是 Kotlin 对
+  `nativeCreateV2` 缺失的回退路径（见 §4.3）。
 
 ## 5. App 行为
 
@@ -243,8 +257,20 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 - core 的终态是 `STOPPED`。若用户没主动断开且“自动重连”开启，Controller 在停止检出后
   **3s** 重建会话；快速失败与慢失败共用同一退避。重连 = destroy 后重新 create，不复用
   已 stop 的句柄。
-- App 把上次成功连接的服务器地址、JB 参数、名称、UDP 覆盖、日志级别等持久化到
-  `SharedPreferences`；连接成功时保存。
+- App 把上次成功连接的服务器地址、播放窗口参数、名称、UDP 覆盖、日志级别等持久化到
+  `SharedPreferences`；连接成功时保存。播放参数自 P6c 起是 **`config_version=2`
+  毫秒键**（`playout_capacity_ms` / `playout_startup_target_ms` /
+  `playout_stall_peak_cap_ms` / `playout_stall_peak_decay_ms_per_sec` /
+  `playout_stall_threshold_ms` / `playout_fixed_target_ms`）；旧 `jb_capacity_slots`
+  / `jb_min_target_slots` / `jb_stall_peak_cap` / `jb_stall_peak_decay` /
+  `jb_stall_threshold` 只在新键缺失时一次性迁移：
+  - 容量/起步/断流上限的旧槽值 × `1000×175/48000` 四舍五入；旧 0 保持“core 默认”；
+  - 衰减本来就是 ms/s，原样保留；
+  - 旧断流门槛是包周期，一律迁移成 auto（-1），**不**把 5 包换算成 18.2 ms；
+  - 旧 `jb_underrun_penalty` 已无实现，忽略。
+  `jb_preset` / `jb_custom` 键名保留（枚举项名字是持久化格式）。非自定义模式下
+  AquaController 用所选预设重新播种参数，因此不会出现“界面写着 Wi-Fi、数值是 0”的
+  首次启动错位。
 
 ### 5.2 前台服务、通知与音频焦点
 
@@ -273,8 +299,11 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 
 - 主页按“音频契约 → 连接质量 → 抖动 → 缓冲 → 目标 → 输出 → 听感”展示指标卡；速率是
   App 层对相邻两次快照差分得到的 `/s`（`RateSampler`），core 只给累计计数。
-- 高级页有应用日志与 JB 预设/自定义参数；设置页有日志级别、低延迟、自动重连、屏幕常亮、
-  同时播放、电池优化、主题；关于页显示版本与设备信息。
+- 高级页有应用日志、网络环境预设与「播放窗口」毫秒参数（缓冲容量 / 起步目标 /
+  断流应对上限 / 断流记忆衰减 / 断流判定门槛 / 固定目标）；设置页有日志级别、低延迟、
+  自动重连、屏幕常亮、同时播放、电池优化、主题；关于页显示版本与设备信息。预设表
+  由旧槽值 × 3.645833 ms/槽换算，0 = core 默认（110/11/44/20 ms/s）、门槛 -1 = auto；
+  旧的“卡顿后加固步长”滑块已删除（core 不读取该 C ABI 字段）。
 - native 日志用 logcat，tag `aqua`；`log_level` 可调，默认 Info。
 
 ## 6. 构建与打包
@@ -339,8 +368,10 @@ cd aqua_app/aqua_android
 ### 6.3 测试边界
 
 - Android preset 关闭 tests/apps，也没有 Android test preset；仓库不在 Android 上跑 ctest。
-- `aqua_capi_test` 在 host 上覆盖 C API 版本/枚举/生命周期/初始播放设备；JNI 各分组字段
-  条数只有 Android 编译期 `static_assert` 锁定，host 不执行 JNI。
+- `aqua_capi_test` 在 host 上覆盖 C API 版本/枚举/生命周期/初始播放设备，以及 P6c 的
+  JNI v2 毫秒负载装配（长度/版本/present/七字段映射；实现与 Android 共用
+  `aqua_capi_jni_config.h`）。JNI 各分组字段条数只有 Android 编译期 `static_assert`
+  锁定，host 不执行 JNI 函数本身。
 - 没有 `app/src/test` 或 `app/src/androidTest`；设备/路由/前台服务/音频焦点只能真机手动
   验证。不要把“APK 构建成功”当成“Android 行为已测试”。
 
@@ -349,17 +380,15 @@ cd aqua_app/aqua_android
 1. **采集/服务端未实现**：没有 AAudio capture、没有 loopback、没有 Android server；
    manifest 也没有录音权限。Android 只能作为接收端。
 2. **没有自动化测试**：见 §6.3；JNI 运行期行为无 host 覆盖。
-3. **App 的 JB 文案仍是旧槽模型**：高级页/预设以槽为单位传参（C API 支持槽覆盖），但页面
-   上的“默认 30 槽 / 默认 3 槽 / 1 槽约 3.6 ms”是旧几何文案。core 当前以毫秒为权威：
-   容量默认 110 ms、起步下限 11 ms，1 槽的时长由会话 F/采样率决定。参数为 0 时按 core
-   默认生效，不是文案里的 30/3 槽；以诊断的 `capacity_slots` / `target_ms` 和会话
-   `packetMs` 为准。这是 UI 文案与 core 语义的已知偏差（本文件只记录，不改代码）。
+3. **P6c 真机验收未做**：本环境没有 Android 设备。两个 native flavor 与两个 APK 都能
+   构建，但以下只能在真机确认（USER-VERIFIED）：首启预设是否与界面一致、PCM/Opus
+   播放、重连、旧 `jb_*` 偏好升级、固定目标 / 断流门槛 -1 的生效情况。
 4. **（已修正）C API `jb_min_target_slots` 注释**：已改为“0 = 由
    `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` 推导”，ABI 不变；汇总见
    [configuration.md](configuration.md) §10.6。
-5. **“欠载补偿”滑块已无实现**：App 仍把它作为 `jb_underrun_penalty_slots` 传给 C API，
-   但该字段只保留 ABI，core 不读取（[configuration.md](configuration.md) §10.14）；拖动
-   不会改变播放行为。高频调参时不要用它解释延迟变化。
+5. **（已修正）App 的槽/包周期文案**：P6c 起高级页/预设/持久化全部毫秒口径，
+   旧的“默认 30 槽 / 默认 3 槽 / 1 槽约 3.6 ms”与“卡顿后加固步长”滑块已删除；
+   主页诊断仍显示槽（core 诊断契约未变）。
 6. **扁平诊断字段数注释滞后**：C 头/JNI 注释里的历史条数（157/166）不等于当前字段数；
    App 使用模块化分组，不以扁平数组下标签约。字段语义见 [diagnostics.md](diagnostics.md)。
 7. **release 签名可能是 debug 签名**：没有 `keystore.properties` 时仍能产出可安装 APK，
@@ -368,7 +397,11 @@ cd aqua_app/aqua_android
    播放，通知栏可能缺失。重开条件是实机出现 FC 或系统回收导致播放中断。
 9. **设备跟随依赖 Kotlin 推送**：native 不做 Android 设备枚举，`PlaybackManager::tick`
    在 Android 上是 no-op；Kotlin `AudioManager` 回调/SDK 行为变化会直接影响跟随与回退。
-10. **只支持 arm64-v8a**：没有 32 位或 x86_64 APK；模拟器需要 arm64 镜像或自行改 ABI
+10. **ms 容量的下限依赖会话 ptime**：`aqua_client_ms_config_t` 的 capacity 是毫秒，
+    core 连接时按会话 F 换算成槽并要求 4..512 槽；因此很小的容量（例如 15 ms）
+    在 10/20 ms 包长的会话上仍可能被拒绝。App 不再有“槽数下限”这种与 ptime 无关的
+    硬校验，连接失败原因看 core 日志（`event=client.config_rejected`）。
+11. **只支持 arm64-v8a**：没有 32 位或 x86_64 APK；模拟器需要 arm64 镜像或自行改 ABI
     （当前 preset/脚本不提供）。
 
 ## 8. 关联文档

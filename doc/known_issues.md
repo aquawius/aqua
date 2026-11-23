@@ -80,7 +80,8 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 19 | stall 事件触发评估未做真机 5G 收益复测 | 接受（owner 优先稳定性，默认开） | 真机 5G 已跑通事件路径：clean/burst/设备切换会话中都实际触发过（最高评估时 `stall_peak` 约 113ms），这些会话里未观察到 estimator 显式乱序计数；但未做“关闭 vs 开启”的收益 A/B。仿真只证明阈值/限速/网格相位/关闭/u16 边界的确定性语义；真实恢复包乱序仍可能把部分 flush 归为纯 loss，使 stall 分类不触发，收益可能明显小于 in-order 模型 | 代表性 5G 对照实测出现事件触发漏评估/误评估，或开启后恢复仍明显劣化 |
 | 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
 
-原 #18（GUI 播放参数以槽/包周期覆盖）已在 P6b 关闭，见 §8；编号保留不复用。
+原 #18（GUI 播放参数以槽/包周期覆盖）已在 P6b 关闭，Android 的同类问题已在 P6c
+关闭（见 §8）；编号保留不复用。
 
 CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 
@@ -129,7 +130,8 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 |---|---|---|
 | 采集 | AAudio 采集未实现；C API 只有 client 播放侧 | Android 不能当 server；需要时单独立项 |
 | 设备发现 | 由 Kotlin 推送设备全集，core 不做注册表；`DeviceSetPoller` 在 Android 上因合成空 id 返回“无信息”，轮询是 no-op | 跟随/回退完全依赖推送；重开条件是 JNI 透传更多设备类型/路由信息 |
-| 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与容量/最低水位绑定没有机器守护 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
+| 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与“起步目标 / 容量”联动没有机器守护 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
+| 播放参数迁移（P6c） | JNI v2 毫秒创建、预设/默认/持久化/UI 已迁移，host 覆盖装配；**无真机 smoke**：首启预设、PCM/Opus、重连、旧 `jb_*` 偏好升级、固定目标 / 门槛 auto 的生效情况未验证 | 重开条件是实机出现参数不生效、首启错位或升级后行为异常；验证清单见 [android.md](android.md) §7 |
 | 前台服务 | 自动重连会再次请求启动 FGS；会话停止时不降级/不 stopSelf；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |
 | 析构 | `AAudioAudioPlayback` 析构不等待“迟到 error callback 窗口” | NDK 文档说明 stop/close 不触发 error callback；重开条件是实机崩溃/ASan 报告 |
@@ -164,3 +166,4 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
 | GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | P6b：GUI 直链 core 的毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets`；预设/默认/标签/校验/`settings_version=2` 持久化全部毫秒 | 旧 `jb_*` 只在新键缺失时迁移读取，并在文件里保留一版；旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留，设置固定毫秒目标后消失；C ABI/JNI/wire 未变 |
+| Android 以槽/包周期传播放参数、UI 写“默认 30 槽 / 3 槽 / 1 槽≈3.6ms”、欠载滑块无实现（原 android.md §7 #3/#5） | P6c：JNI 新增 `nativeCreateV2`（`DoubleArray` → `aqua_client_ms_config_t` → `aqua_client_create_ex`）；预设按 3.645833 ms/槽换算，默认 110/11/44/20 ms/s + 门槛 auto + 固定 0；持久化 `config_version=2` 并迁移旧 `jb_*`；高级页毫秒化并删除欠载项 | 旧 `nativeCreate`/C ABI 冻结，只在 stale `.so` 缺 V2 方法时回退；旧槽 0 → core 默认、旧包周期 → auto，不把槽当毫秒；非自定义模式由预设播种，首启不再“说 Wi-Fi、值是零” |

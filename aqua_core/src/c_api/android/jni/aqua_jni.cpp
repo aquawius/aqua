@@ -20,6 +20,16 @@
 //   stallPeakDecayMsPerSec(double) / stallThresholdPackets(double) /
 //   underrunPenaltySlots(double)。（大版本重构注：jitterGain 已删除。）
 //   advertisedUdpAddress / learnedUdpAddress 单独查询（String）。
+// - nativeCreateV2：毫秒口径的创建入口（aqua_client_ms_config_t +
+//   aqua_client_create_ex）。基础参数与 nativeCreate 逐字段同源（不含 v1 的
+//   槽/包周期调优参数），末参为 DoubleArray 毫秒负载：
+//   [version, present_mask, capacity_ms, startup_target_ms, fixed_target_ms,
+//    floor_target_ms, stall_peak_cap_ms, stall_decay_ms_per_sec,
+//    stall_threshold_ms]。布局/封装校验在 aqua_capi_jni_config.h（与 host 测试
+//   共用同一份实现）；数值合法性仍由 Core 在 start() 前统一拒绝。
+//   **旧 nativeCreate 保持冻结**：Kotlin 只在 nativeCreateV2 不存在（stale
+//   libaqua.so → UnsatisfiedLinkError）时回退到它；v2 已存在但返回 0（配置被拒）
+//   不回退，避免"毫秒参数被静默换成槽参数"。
 // - 设备路由（doc/devices_and_switching.md §3.2）：
 //   nativeSetPlaybackDevice(handle, int deviceId)：-1 = 跟随系统；否则编码为
 //   "android:N"（Kotlin 无字符串拼接）；设备 id 字符串经
@@ -38,6 +48,7 @@
 #include "aqua/net/address/address_utils.h"
 
 #include "../../aqua_capi_internal.h"
+#include "../../aqua_capi_jni_config.h"
 
 #include <android/log.h>
 
@@ -52,6 +63,12 @@
 namespace {
 
 constexpr char kTagAqua[] = "aqua";
+
+// v2 毫秒负载的装配（纯函数，定义在 aqua_capi_jni_config.h；与 host 测试共用）。
+using aqua::capi::detail::kMsPayloadSize;
+using aqua::capi::detail::ms_payload_check_name;
+using aqua::capi::detail::MsPayloadCheck;
+using aqua::capi::detail::parse_ms_payload;
 
 // diagnostics LongArray 的字段数（真相源在 C 头，与结构体相邻——加字段忘改
 // 计数会在那里被看到）。
@@ -195,6 +212,88 @@ jlong nativeCreate(JNIEnv* env, jobject, jstring rpc_ip, jint rpc_port,
     config.jb_underrun_penalty_slots = underrun_penalty_slots;
 
     aqua_client_t* client = aqua_client_create(&config);
+    return reinterpret_cast<jlong>(client);
+}
+
+// 毫秒口径创建（v2）。基础参数与 nativeCreate 逐字段同源；v1 的 jb_capacity 与
+// 5 个 JB 调优参数由 DoubleArray 负载取代（布局见 aqua_capi_jni_config.h）。
+//
+// 失败语义（Kotlin 侧据此决定是否回退）：
+// - 负载缺失/长度或封装非法 → 返回 0 并打一条 error 日志（**配置错误，不回退**）；
+// - 数值非法（capacity<=0、fixed>=T_max 等）→ create_ex 接受、start() 前由
+//   Core 拒绝（同样不回退：回退会把毫秒参数静默换成槽参数）；
+// - 方法不存在（Kotlin 侧 UnsatisfiedLinkError，旧 .so）→ 由 Kotlin 回退到
+//   nativeCreate，JNI 侧不参与。
+jlong nativeCreateV2(JNIEnv* env, jobject, jstring rpc_ip, jint rpc_port,
+    jstring client_name, jint heartbeat_handshake_interval_ms,
+    jint playback_frames, jint udp_force_port, jint log_level,
+    jboolean playback_low_latency, jboolean playback_prefer_current,
+    jint initial_device_id, jdoubleArray ms_payload)
+{
+    if (rpc_ip == nullptr) {
+        return 0;
+    }
+    const UtfChars rpc_ip_utf(env, rpc_ip);
+    if (!rpc_ip_utf) {
+        return 0; // OOM 已抛出
+    }
+    const UtfChars client_name_utf(env, client_name);
+    if (client_name != nullptr && !client_name_utf) {
+        return 0; // OOM 已抛出
+    }
+
+    // 负载长度先挡：GetArrayLength 对非 null 数组安全；null 在 Kotlin 侧不会出现，
+    // 但 JNI 可被直接伪造调用，不能解引用。
+    const jsize ms_payload_len = ms_payload != nullptr ? env->GetArrayLength(ms_payload) : 0;
+    if (ms_payload == nullptr || ms_payload_len != static_cast<jsize>(kMsPayloadSize)) {
+        __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+            "event=jni.create_v2_rejected reason=ms_payload_length actual=%d expected=%zu",
+            static_cast<int>(ms_payload_len), kMsPayloadSize);
+        return 0;
+    }
+    jdouble payload[kMsPayloadSize] { };
+    env->GetDoubleArrayRegion(ms_payload, 0, static_cast<jsize>(kMsPayloadSize), payload);
+    // pending 异常（数组越界/非法参数）下继续调用任何 JNI 都是 UB；直接返回，
+    // Kotlin 侧看到 0 + 已抛出的 Java 异常。
+    if (env->ExceptionCheck()) {
+        return 0;
+    }
+
+    aqua_client_ms_config_t ms { };
+    const auto check = parse_ms_payload(payload, kMsPayloadSize, ms);
+    if (check != MsPayloadCheck::Ok) {
+        __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+            "event=jni.create_v2_rejected reason=%s version=%g present=%g",
+            ms_payload_check_name(check), payload[0], payload[1]);
+        return 0;
+    }
+
+    // 基础连接参数：与 nativeCreate 同一映射（v1 的 5 个 JB 调优字段在 v2 上
+    // 不写：毫秒负载的 present 位图决定覆盖哪些轴，未置位轴走 legacy 默认）。
+    aqua_client_config_t config { };
+    config.rpc_ip = rpc_ip_utf.get();
+    config.rpc_port = (rpc_port > 0 && rpc_port <= 65535) ? static_cast<std::uint16_t>(rpc_port) : 0;
+    config.client_name = client_name_utf.get();
+    config.heartbeat_handshake_interval_ms = heartbeat_handshake_interval_ms > 0
+        ? static_cast<std::uint32_t>(heartbeat_handshake_interval_ms)
+        : 0;
+    config.playback_frames_per_buffer = playback_frames > 0
+        ? static_cast<std::uint32_t>(playback_frames)
+        : 0;
+    config.udp_force_port = (udp_force_port > 0 && udp_force_port <= 65535)
+        ? static_cast<std::uint16_t>(udp_force_port)
+        : 0;
+    config.log_level = log_level; // -1 = 保持进程当前级别
+    config.playback_low_latency = playback_low_latency == JNI_TRUE ? 1 : 0;
+    config.playback_prefer_current = playback_prefer_current == JNI_TRUE ? 1 : 0;
+    char initial_device[32];
+    if (initial_device_id >= 0) {
+        std::snprintf(initial_device, sizeof(initial_device), "android:%d",
+            static_cast<int>(initial_device_id));
+        config.playback_device_id = initial_device;
+    }
+
+    aqua_client_t* client = aqua_client_create_ex(&config, &ms);
     return reinterpret_cast<jlong>(client);
 }
 
@@ -1068,6 +1167,10 @@ const JNINativeMethod kMethods[] = {
     { "nativeCreate",
         "(Ljava/lang/String;ILjava/lang/String;IIIIIZZIIDDDD)J",
         reinterpret_cast<void*>(&nativeCreate) },
+    // v2：String, int, String, 4×int, 2×boolean, int, DoubleArray → jlong
+    { "nativeCreateV2",
+        "(Ljava/lang/String;ILjava/lang/String;IIIIZZI[D)J",
+        reinterpret_cast<void*>(&nativeCreateV2) },
     { "nativeStart", "(J)I", reinterpret_cast<void*>(&nativeStart) },
     { "nativeStop", "(J)I", reinterpret_cast<void*>(&nativeStop) },
     { "nativeDestroy", "(J)V", reinterpret_cast<void*>(&nativeDestroy) },

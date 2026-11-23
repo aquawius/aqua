@@ -7,12 +7,15 @@
 
 // 私有测试缝：与 aqua_capi.cpp 共用同一份配置装配实现（不是测试副本）。
 #include "aqua_capi_config.h"
+// JNI DoubleArray 负载的装配实现：Android 的 nativeCreateV2 与 host 测试共用。
+#include "aqua_capi_jni_config.h"
 
 #include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/runtime/client_runtime_config.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -672,4 +675,200 @@ TEST(AquaCapiTest, CreateExDefersNumericValidationToCoreStart)
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
     aqua_client_destroy(client);
+}
+
+// ---- JNI v2：DoubleArray 毫秒负载 → aqua_client_ms_config_t（Android nativeCreateV2）----
+//
+// 这组用例覆盖 aqua_jni.cpp 的**唯一**数据映射逻辑：数组布局校验（长度/版本/
+// present）与七字段装配。JNI 本身只在 Android 编译，host 无法调用 external
+// function；把映射放在 aqua_capi_jni_config.h 后，生产路径与测试是同一份实现。
+
+namespace {
+
+using aqua::capi::detail::kMsPayloadSize;
+using aqua::capi::detail::MsPayloadCheck;
+using aqua::capi::detail::parse_ms_payload;
+
+// Android AquaClient 实际发送的默认负载：[version, present, capacity, startup,
+// fixed, floor, stall_cap, stall_decay, stall_threshold]。
+std::array<double, kMsPayloadSize> make_ms_payload(double capacity_ms,
+    double startup_ms, double stall_cap_ms, double stall_decay_ms_per_sec,
+    double stall_threshold_ms)
+{
+    return {
+        static_cast<double>(AQUA_CAPI_ABI_VERSION),
+        static_cast<double>(AQUA_MS_ALL),
+        capacity_ms,
+        startup_ms,
+        0.0, // fixed：0 = 自适应
+        0.0, // floor：Android 不暴露
+        stall_cap_ms,
+        stall_decay_ms_per_sec,
+        stall_threshold_ms,
+    };
+}
+
+} // namespace
+
+TEST(AquaCapiTest, JniMsPayloadMapsAllSevenFields)
+{
+    const auto payload = make_ms_payload(110.0, 11.0, 44.0, 20.0, -1.0);
+    aqua_client_ms_config_t ms { };
+    ASSERT_EQ(parse_ms_payload(payload.data(), payload.size(), ms), MsPayloadCheck::Ok);
+
+    // 封装：尺寸/版本/位图/保留位由 JNI 侧填好，Kotlin 不构造 C 结构体。
+    EXPECT_EQ(ms.struct_size, sizeof(aqua_client_ms_config_t));
+    EXPECT_EQ(ms.abi_version, AQUA_CAPI_ABI_VERSION);
+    EXPECT_EQ(ms.present, static_cast<uint32_t>(AQUA_MS_ALL));
+    EXPECT_EQ(ms.reserved, 0u);
+    EXPECT_DOUBLE_EQ(ms.playout_capacity_ms, 110.0);
+    EXPECT_DOUBLE_EQ(ms.playout_startup_target_ms, 11.0);
+    EXPECT_DOUBLE_EQ(ms.playout_fixed_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.playout_floor_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.playout_stall_peak_cap_ms, 44.0);
+    EXPECT_DOUBLE_EQ(ms.estimator_stall_peak_decay_ms_per_sec, 20.0);
+    EXPECT_DOUBLE_EQ(ms.estimator_stall_threshold_ms, -1.0);
+
+    // 装配后的 client 配置：毫秒字段直落 Core，legacy 槽/包周期字段不参与。
+    const auto legacy = make_populated_legacy_config();
+    const auto cfg = build_config(legacy, &ms);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 110.0);
+    EXPECT_EQ(cfg.playout_capacity_slots, 0u);
+    EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 11.0);
+    EXPECT_EQ(cfg.playout_startup_target_slots, 0u);
+    EXPECT_TRUE(cfg.playout_adaptive_target);
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 44.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets,
+        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS);
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    // 同一份装配结果经 create_ex 建立句柄；数值合法则 start 会走到网络（这里用
+    // 无人监听端口验证它至少不是"配置被拒"的失败路径）。
+    auto base = make_config("127.0.0.1", 59999);
+    aqua_client_t* client = aqua_client_create_ex(&base, &ms);
+    ASSERT_NE(client, nullptr);
+    EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_CREATED);
+    aqua_client_destroy(client);
+}
+
+TEST(AquaCapiTest, JniMsPayloadRejectsMalformedArray)
+{
+    const auto good = make_ms_payload(110.0, 11.0, 44.0, 20.0, -1.0);
+    const aqua_client_ms_config_t sentinel {
+        .struct_size = 1234U,
+        .abi_version = 99U,
+        .present = 0xDEADU,
+        .reserved = 7U,
+        .playout_capacity_ms = -123.0,
+        .playout_startup_target_ms = -123.0,
+        .playout_fixed_target_ms = -123.0,
+        .playout_floor_target_ms = -123.0,
+        .playout_stall_peak_cap_ms = -123.0,
+        .estimator_stall_peak_decay_ms_per_sec = -123.0,
+        .estimator_stall_threshold_ms = -123.0,
+    };
+    const auto expect_rejected = [&sentinel](const double* values, std::size_t count,
+                                  MsPayloadCheck expected) {
+        auto out = sentinel;
+        EXPECT_EQ(parse_ms_payload(values, count, out), expected);
+        // 失败时不得写 out（调用方结构体保持原样）。
+        EXPECT_EQ(out.struct_size, sentinel.struct_size);
+        EXPECT_EQ(out.present, sentinel.present);
+        EXPECT_DOUBLE_EQ(out.playout_capacity_ms, sentinel.playout_capacity_ms);
+    };
+
+    // 长度：null / 0 / 8 / 10 都拒绝（JNI doubleArray 的 GetArrayLength 已挡 null，
+    // 但 helper 自己也要安全）。
+    expect_rejected(nullptr, 0, MsPayloadCheck::WrongLength);
+    expect_rejected(good.data(), 0, MsPayloadCheck::WrongLength);
+    expect_rejected(good.data(), kMsPayloadSize - 1, MsPayloadCheck::WrongLength);
+    expect_rejected(good.data(), kMsPayloadSize + 1, MsPayloadCheck::WrongLength);
+
+    // 版本：旧/新/NaN/小数都拒绝，防止 stale .so 与 Kotlin 负载错配。
+    auto payload = good;
+    payload[0] = static_cast<double>(AQUA_CAPI_ABI_VERSION) - 1.0;
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::UnsupportedVersion);
+    payload[0] = static_cast<double>(AQUA_CAPI_ABI_VERSION) + 1.0;
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::UnsupportedVersion);
+    payload[0] = std::numeric_limits<double>::quiet_NaN();
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::UnsupportedVersion);
+
+    // present：NaN / 负数 / 超范围（未知位）/ 小数都拒绝。
+    payload = good;
+    payload[1] = std::numeric_limits<double>::quiet_NaN();
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::InvalidPresent);
+    payload[1] = -1.0;
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::InvalidPresent);
+    payload[1] = static_cast<double>(AQUA_MS_ALL) + 1.0;
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::InvalidPresent);
+    payload[1] = static_cast<double>(0x80000000u); // 高位 = 未知 present 位
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::InvalidPresent);
+    payload[1] = 1.5;
+    expect_rejected(payload.data(), payload.size(), MsPayloadCheck::InvalidPresent);
+
+    // 合法边界：present=0（空位图）与 present=AQUA_MS_ALL 都接受。
+    payload = good;
+    payload[1] = 0.0;
+    aqua_client_ms_config_t empty { };
+    ASSERT_EQ(parse_ms_payload(payload.data(), payload.size(), empty), MsPayloadCheck::Ok);
+    EXPECT_EQ(empty.present, 0u);
+    EXPECT_DOUBLE_EQ(empty.playout_capacity_ms, 0.0);
+    EXPECT_DOUBLE_EQ(empty.estimator_stall_threshold_ms, 0.0);
+}
+
+TEST(AquaCapiTest, JniMsPayloadReadsOnlyPresentFields)
+{
+    // 未置位的值字段可以是 NaN/垃圾（aqua_capi.h 契约）：helper 不得读它们。
+    auto payload = make_ms_payload(118.0, 0.0, 0.0, 0.0, 0.0);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    payload[1] = static_cast<double>(AQUA_MS_CAPACITY); // 只置 capacity
+    payload[3] = nan; // startup
+    payload[4] = nan; // fixed
+    payload[5] = nan; // floor
+    payload[6] = nan; // stall cap
+    payload[7] = nan; // stall decay
+    payload[8] = nan; // stall threshold
+
+    aqua_client_ms_config_t ms { };
+    ASSERT_EQ(parse_ms_payload(payload.data(), payload.size(), ms), MsPayloadCheck::Ok);
+    EXPECT_EQ(ms.present, static_cast<uint32_t>(AQUA_MS_CAPACITY));
+    EXPECT_DOUBLE_EQ(ms.playout_capacity_ms, 118.0);
+    EXPECT_DOUBLE_EQ(ms.playout_startup_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.playout_fixed_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.playout_floor_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.playout_stall_peak_cap_ms, 0.0);
+    EXPECT_DOUBLE_EQ(ms.estimator_stall_peak_decay_ms_per_sec, 0.0);
+    EXPECT_DOUBLE_EQ(ms.estimator_stall_threshold_ms, 0.0);
+
+    // 只置 capacity 时其余轴仍走 legacy 映射（未置位 = 不覆盖）。
+    const auto legacy = make_populated_legacy_config();
+    const auto cfg = build_config(legacy, &ms);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 118.0);
+    EXPECT_EQ(cfg.playout_capacity_slots, 0u);
+    EXPECT_EQ(cfg.playout_startup_target_slots, 3u) << "未置位必须保留 legacy 起步槽";
+    EXPECT_FALSE(cfg.playout_adaptive_target) << "未置位必须保留 legacy fixed 布尔";
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, 12.0)
+        << "未置位必须保留 legacy stall 槽";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 7.0);
+}
+
+TEST(AquaCapiTest, JniMsPayloadThresholdAutoDoesNotBecomePackets)
+{
+    // Android 预设全部把断流门槛写成 auto（-1）。它必须压掉 legacy 包周期字段
+    // 并保持 auto；把旧 "5 个包" 换算成 18.2ms 是错误迁移。
+    const auto payload = make_ms_payload(110.0, 11.0, 44.0, 20.0, -1.0);
+    aqua_client_ms_config_t ms { };
+    ASSERT_EQ(parse_ms_payload(payload.data(), payload.size(), ms), MsPayloadCheck::Ok);
+
+    const auto cfg = build_config(make_populated_legacy_config(), &ms);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets,
+        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)
+        << "auto 必须压掉 legacy 7.0 包周期，而不是换算成毫秒";
+    // auto 的解析结果：max(5 × packet_ms, 15ms)——5ms 包下是 25ms，不是 18.2ms。
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 25.0);
 }

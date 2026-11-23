@@ -80,9 +80,13 @@ class MainActivity : ComponentActivity() {
 
         // 进程级持有 controller：未声明的配置变更（如 locale）重建 Activity 时，
         // 播放会话不丢（新 Activity 复用同一 controller，服务/轮询无缝衔接）。
+        // 播放参数在构造时读取（config_version=2 毫秒键；旧 jb_* 键只做一次性迁移），
+        // 非自定义模式下 AquaController 会用所选预设重新播种——修掉"界面写着
+        // Wi-Fi、数值全是 0/core 默认"的首次启动错位。
+        val storedPlayout = PlayoutPreferences.load(prefs)
         controller = retainedController ?: AquaController(
             initialServerIp = prefs.getString(KEY_RPC_IP, null) ?: "192.168.1.100",
-            initialJbCapacity = prefs.getInt(KEY_JB_CAPACITY, 0),
+            initialCapacityMs = storedPlayout.capacityMs,
             initialHeartbeatHandshakeIntervalMs = prefs.getInt(
                 KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS,
                 0
@@ -90,40 +94,31 @@ class MainActivity : ComponentActivity() {
             initialClientName = prefs.getString(KEY_CLIENT_NAME, null) ?: deviceDisplayName(),
             initialUdpForcePort = prefs.getString(KEY_UDP_FORCE_PORT, "") ?: "",
             initialLogLevel = prefs.getInt(KEY_LOG_LEVEL, -1),
-            // JB 调优旋钮持久化：Double 用 Float 存取（滑块步进值如 5.5/10.0 在
-            // Float 上可精确往返；SharedPreferences 没有 putDouble）。
-            initialMinTargetSlots = prefs.getInt(KEY_MIN_TARGET_SLOTS, 0),
-            initialStallPeakCapSlots = prefs.getFloat(KEY_STALL_PEAK_CAP, 0f).toDouble(),
-            initialStallPeakDecayMsPerSec = prefs.getFloat(KEY_STALL_PEAK_DECAY, 0f).toDouble(),
-            initialStallThresholdPackets = prefs.getFloat(KEY_STALL_THRESHOLD, 0f).toDouble(),
-            initialUnderrunPenaltySlots = prefs.getFloat(KEY_UNDERRUN_PENALTY, 0f).toDouble(),
+            // 播放窗口调优（毫秒口径）：Double 用 Float 存取（滑块步进值如 10.0/3.0
+            // 在 Float 上可精确往返；SharedPreferences 没有 putDouble）。
+            initialStartupTargetMs = storedPlayout.startupTargetMs,
+            initialStallPeakCapMs = storedPlayout.stallPeakCapMs,
+            initialStallPeakDecayMsPerSec = storedPlayout.stallPeakDecayMsPerSec,
+            initialStallThresholdMs = storedPlayout.stallThresholdMs,
+            initialFixedTargetMs = storedPlayout.fixedTargetMs,
             // 预设按名字持久化（枚举改名即回落默认 Wi-Fi 档，不需要数据迁移；
             // 老用户存的 LAN_WIFI 也会落到这里，正好等于换默认档）。
-            initialJbPreset = prefs.getString(KEY_JB_PRESET, null)
-                ?.let { name -> JbPreset.entries.firstOrNull { it.name == name } }
-                ?: JbPreset.WIFI,
-            initialJbCustom = prefs.getBoolean(KEY_JB_CUSTOM, false),
+            initialPlayoutPreset = storedPlayout.preset,
+            initialPlayoutCustom = storedPlayout.custom,
             initialAutoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),
             initialKeepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false),
             initialAllowSimultaneousPlayback =
                 prefs.getBoolean(KEY_ALLOW_SIMULTANEOUS, false),
             initialPlaybackLowLatency = prefs.getBoolean(KEY_PLAYBACK_LOW_LATENCY, true),
             onConnected = { c ->
-                // 成功进入播放态：持久化连接与高级参数。
+                // 成功进入播放态：持久化连接与高级参数（播放参数键见 PlayoutPreferences）。
                 prefs.edit {
                     putString(KEY_RPC_IP, c.rpcIp.trim())
-                        .putInt(KEY_JB_CAPACITY, c.jbCapacity)
                         .putInt(KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS, c.heartbeatHandshakeIntervalMs)
                         .putString(KEY_CLIENT_NAME, c.clientName.trim())
                         .putString(KEY_UDP_FORCE_PORT, c.udpForcePort.trim())
                         .putInt(KEY_LOG_LEVEL, c.logLevel)
-                        .putInt(KEY_MIN_TARGET_SLOTS, c.minTargetSlots)
-                        .putFloat(KEY_STALL_PEAK_CAP, c.stallPeakCapSlots.toFloat())
-                        .putFloat(KEY_STALL_PEAK_DECAY, c.stallPeakDecayMsPerSec.toFloat())
-                        .putFloat(KEY_STALL_THRESHOLD, c.stallThresholdPackets.toFloat())
-                        .putFloat(KEY_UNDERRUN_PENALTY, c.underrunPenaltySlots.toFloat())
-                        .putString(KEY_JB_PRESET, c.jbPreset.name)
-                        .putBoolean(KEY_JB_CUSTOM, c.jbCustom)
+                    PlayoutPreferences.write(this, c)
                 }
             },
         ).also { retainedController = it }
@@ -349,18 +344,10 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "AquaMain"
 
         private const val KEY_RPC_IP = "rpc_ip"
-        private const val KEY_JB_CAPACITY = "jb_capacity_slots"
         private const val KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS = "heartbeat_handshake_interval_ms"
         private const val KEY_CLIENT_NAME = "client_name"
         private const val KEY_UDP_FORCE_PORT = "udp_force_port"
         private const val KEY_LOG_LEVEL = "log_level"
-        private const val KEY_MIN_TARGET_SLOTS = "jb_min_target_slots"
-        private const val KEY_STALL_PEAK_CAP = "jb_stall_peak_cap"
-        private const val KEY_STALL_PEAK_DECAY = "jb_stall_peak_decay"
-        private const val KEY_STALL_THRESHOLD = "jb_stall_threshold"
-        private const val KEY_UNDERRUN_PENALTY = "jb_underrun_penalty"
-        private const val KEY_JB_PRESET = "jb_preset"
-        private const val KEY_JB_CUSTOM = "jb_custom"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_ALLOW_SIMULTANEOUS = "allow_simultaneous_playback"

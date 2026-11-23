@@ -16,6 +16,14 @@ package com.aquawius.aqua.native
  *   advertisedUdpAddress / learnedUdpAddress 单独查询。
  * - nativeCreate 末两参数 playbackLowLatency / playbackPreferCurrent：
  *   false = NONE + SHARED / FollowSystem，true = LOW_LATENCY + SHARED / PreferCurrent。
+ * - nativeCreateV2：毫秒口径创建入口（`aqua_client_ms_config_t` +
+ *   `aqua_client_create_ex`）。基础参数与 nativeCreate 相同（不含槽/包周期调优
+ *   参数），末参 msPayload 为 DoubleArray(9)：
+ *   [version, present_mask, capacity_ms, startup_target_ms, fixed_target_ms,
+ *    floor_target_ms, stall_peak_cap_ms, stall_decay_ms_per_sec,
+ *    stall_threshold_ms]。布局/封装校验在 native 侧（与 host 测试共用），
+ *   不匹配返回 0。旧 nativeCreate 保持冻结，仅在 nativeCreateV2 不存在
+ *   （stale `.so` → UnsatisfiedLinkError）时由 AquaClient 回退。
  * - 设备路由（doc/devices_and_switching.md §3）：
  *   nativeSetPlaybackDevice(handle, int deviceId)：-1 = 跟随系统；否则由 JNI
  *   编码为 "android:N"（Kotlin 不做字符串拼接）。结果经诊断的
@@ -32,21 +40,20 @@ object AquaNative {
     }
 
     // ---- 生命周期 ----
-    /** 创建 native client；playbackLowLatency 仅控制 Android/AAudio 的
-     * performance mode，不启用 Exclusive；playbackPreferCurrent 现恒 false
-     * （"自动切换播放设备"开关已移除；保留参数对齐 JNI/C API）。
-     * initialDeviceId = 起步目标播放设备（首流初始化前选定）：-1 = 未指定
-     * （按 playbackPreferCurrent 起步）；否则首流直接在该设备打开，起步路由
-     * = PreferredDevice（覆盖 playbackPreferCurrent），设备失效时首流回退
-     * 系统默认（连接不因此失败，降级经诊断 routeMode 观察）。
+    /** 旧（v1）创建入口：槽/包周期口径，**保持冻结**。
+     *
+     * playbackLowLatency 仅控制 Android/AAudio 的 performance mode，不启用
+     * Exclusive；playbackPreferCurrent 现恒 false（"自动切换播放设备"开关已移除；
+     * 保留参数对齐 JNI/C API）。initialDeviceId = 起步目标播放设备（首流初始化前
+     * 选定）：-1 = 未指定（按 playbackPreferCurrent 起步）；否则首流直接在该设备
+     * 打开，起步路由 = PreferredDevice（覆盖 playbackPreferCurrent），设备失效时
+     * 首流回退系统默认（连接不因此失败，降级经诊断 routeMode 观察）。
      *
      * minTargetSlots / stallPeakCap / stallPeakDecayMsPerSec /
-     * stallThresholdPackets / underrunPenaltySlots = JB 自适应调优旋钮（与 CLI
-     * 同名项一一对应，语义见 doc/configuration.md §4）。
-     * **0 = 采用 core 默认值**（zero-init 惯例，与其它数值参数一致）；因为 0 在
-     * C API 上表示"默认"，所以 "把机制关掉" 的极值（stallPeakCap=0 关峰值项、
-     * stallThreshold=0 回裸 RFC 3550、underrunPenalty=0 关反馈闭环）只在 CLI
-     * 提供，App 侧不暴露 —— 产品路径不该因为"滑块拖到 0"而关掉一层保护。
+     * stallThresholdPackets / underrunPenaltySlots = 旧 C ABI 的 JB 调优旋钮
+     * （**槽/包周期口径，不是毫秒**）。App 正常路径已改走 [nativeCreateV2]；
+     * 本入口只在 stale `.so` 没有 V2 方法时兜底，且调用方全部传 0（= core 默认），
+     * 避免把毫秒值误当槽数。0 = core 默认；"关闭机制"的极值只在 CLI 提供。
      */
     external fun nativeCreate(
         rpcIp: String,
@@ -65,6 +72,33 @@ object AquaNative {
         stallPeakDecayMsPerSec: Double,
         stallThresholdPackets: Double,
         underrunPenaltySlots: Double,
+    ): Long
+
+    /**
+     * 毫秒口径创建（v2）：`aqua_client_create_ex` + `aqua_client_ms_config_t`。
+     *
+     * 与 [nativeCreate] 的关系：基础连接参数逐字段同源；槽/包周期调优参数由
+     * [msPayload] 取代。返回 0 = 配置被拒（负载长度/版本/present 非法，或
+     * create_ex 封装校验失败）——调用方**不得**把它当成"旧 .so"回退到
+     * [nativeCreate]；只有方法本身不存在（`UnsatisfiedLinkError`）才是回退条件。
+     *
+     * 负载布局（9 个 double）：`[version, present_mask, capacity_ms,
+     * startup_target_ms, fixed_target_ms, floor_target_ms, stall_peak_cap_ms,
+     * stall_decay_ms_per_sec, stall_threshold_ms]`；version 必须等于 native 的
+     * `AQUA_CAPI_ABI_VERSION`（2），present 只允许 `AQUA_MS_ALL` 的位。
+     */
+    external fun nativeCreateV2(
+        rpcIp: String,
+        rpcPort: Int,
+        clientName: String,
+        heartbeatHandshakeIntervalMs: Int,
+        playbackFramesPerBuffer: Int,
+        udpForcePort: Int,
+        logLevel: Int,
+        playbackLowLatency: Boolean,
+        playbackPreferCurrent: Boolean,
+        initialDeviceId: Int,
+        msPayload: DoubleArray,
     ): Long
 
     external fun nativeStart(handle: Long): Int
@@ -97,17 +131,17 @@ object AquaNative {
     external fun nativeGetLedger(handle: Long): LongArray?
 
     /**
-     * 运行状态分组（模块化诊断）：aw[0] = 本组字段数，与扁平数组里的同名字段暂时重复。
+     * 运行状态分组（模块化诊断）：`raw[0]` = 本组字段数，与扁平数组里的同名字段暂时重复。
      */
     external fun nativeGetStateDiag(handle: Long): LongArray?
 
     /**
-     * 输出流几何分组：aw[0] = 本组字段数；端点延迟以微秒上线。
+     * 输出流几何分组：`raw[0]` = 本组字段数；端点延迟以微秒上线。
      */
     external fun nativeGetStreamDiag(handle: Long): LongArray?
 
     /**
-     * 网络数据面分组：aw[0] = 本组字段数；estimator 的毫秒量以微秒上线。
+     * 网络数据面分组：`raw[0]` = 本组字段数；estimator 的毫秒量以微秒上线。
      */
     external fun nativeGetNetDiag(handle: Long): LongArray?
 

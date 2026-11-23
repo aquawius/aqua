@@ -349,9 +349,10 @@ cd aqua_app/aqua_android
 
 Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上不运行本仓库的 GTest。
 C API 的版本/枚举/生命周期由 host 上的 `aqua_capi_test` 覆盖（Windows 两个配置都开
-`AQUA_BUILD_C_API`）；JNI 各分组的写入条数只有 Android 编译期 `static_assert` 锁定，
-host 测试不执行 JNI，也不校验运行期字段数。Android 的真实设备/路由行为只能靠真机手动验证，
-自动化覆盖情况见 [testing.md](testing.md)。
+`AQUA_BUILD_C_API`）；P6c 起该测试还覆盖 JNI v2 毫秒负载的装配（实现与 Android 共用
+`aqua_capi_jni_config.h`）。JNI 各分组的写入条数只有 Android 编译期 `static_assert`
+锁定，host 测试不执行 JNI，也不校验运行期字段数。Android 的真实设备/路由行为只能靠
+真机手动验证，自动化覆盖情况见 [testing.md](testing.md)。
 
 ## 7. CI 与 Release workflow
 

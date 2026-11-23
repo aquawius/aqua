@@ -40,7 +40,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.aquawius.aqua.AquaController
-import com.aquawius.aqua.JbPreset
+import com.aquawius.aqua.PlayoutPreset
 import com.aquawius.aqua.ui.theme.AquaTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -50,8 +50,8 @@ import kotlin.math.roundToInt
  *
  * 分三块，顺序即推荐的使用顺序：
  *  1. 网络环境预设 —— 按链路类型一键套一组参数（值来自实测到达间隙的推荐起点）；
- *  2. 抖动缓冲 —— JB 自适应旋钮，每个都带说明（调整了什么 + 调大调小的代价）；
- *  3. 连接 —— 与 JB 无关的连接参数。
+ *  2. 播放窗口 —— 毫秒口径的容量 / 起步目标 / 断流应对 / 固定目标，每项都带说明；
+ *  3. 连接 —— 与播放窗口无关的连接参数。
  */
 @Composable
 fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
@@ -63,93 +63,95 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionHeader("网络环境预设")
-        // 「槽」是本页所有刻度与毫秒的来源，先把它讲清楚：槽 = 一个 UDP 音频包，
-        // 包长 = F ÷ 采样率，F 由服务端按会话格式定 ⇒ 毫秒随格式变、槽数不变。
-        // 已连接时顺带报出当前会话的真实值，提醒下面括号里的毫秒只是默认格式的估算。
-        val slotMsText = controller.connectResult?.packetMs?.takeIf { it > 0.0 }?.let {
-            String.format(Locale.US, "当前会话 1 槽 ≈ %.1f ms。", it)
-        } ?: "未连接，1 槽的时长未知。"
+        // 本页参数一律毫秒口径，与 ptime 解耦；槽只存在于主页诊断（显示用）。
         Text(
-            "「槽」= 一个 UDP 音频包。一个包有多长（= 1 槽多少毫秒）由服务端按会话音频格式决定：" +
-                    "包内帧数 F ÷ 采样率。默认格式（48kHz、每包 175 帧）约 3.6 ms。" + slotMsText + "\n" +
-                    "本页所有括号里的毫秒都按默认格式折算 —— 换采样率或声道数时毫秒按比例变、" +
-                    "槽数不变，所以看延迟请以「槽」为准。",
+            "本页播放参数一律以毫秒计，与打包时长（ptime）解耦：同一个 26 ms 在 2 ms / 5 ms / 10 ms 包下都是 26 ms。\n" +
+                    "0 = 采用 core 默认值（容量 110 / 起步 11 / 断流上限 44 / 衰减 20 ms/s）；" +
+                    "断流门槛 -1 = 自动、0 = 关闭。改动于下次连接生效。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         PresetCard(controller)
 
-        SectionHeader("抖动缓冲")
+        SectionHeader("播放窗口")
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 ParamSlider(
-                    label = "最低水位",
-                    valueText = if (controller.minTargetSlots == 0) "默认 3 槽" else "${controller.minTargetSlots} 槽",
-                    tip = "自动水位的最小值，决定延迟下限。\n" +
-                            "调大：断流频繁的网络更稳定，延迟下限随之抬高。\n" +
-                            "调小：延迟更低；低于设备单次取数所需时会因数据不足而卡顿。\n" +
-                            "与「缓冲容量」按 1:2 联动：调整本项时容量自动跟随至不小于其 2 倍，" +
-                            "否则会被容量的 2/3 上限截断而无法生效。\n" +
-                            "0 = 默认 3 槽；非低延迟模式建议不小于 40 槽。",
-                    value = controller.minTargetSlots.toFloat(),
-                    range = 0f..100f,
-                    enabled = controller.jbSlidersEnabled,
-                    onValueChange = { controller.updateMinTargetSlots(it.roundToInt()) },
+                    label = "缓冲容量",
+                    valueText = if (controller.capacityMs == 0) {
+                        "默认 110 ms"
+                    } else {
+                        "${controller.capacityMs} ms"
+                    },
+                    tip = "环形缓冲的「容量」（吸收抖动与断流的上限），不等于实际延迟。\n" +
+                            "稳态延迟由「起步目标」与自适应评估决定，所以 110 ms 的容量不代表 110 ms 的延迟。\n" +
+                            "容量决定的是「水位能涨到多高」以及断流时还剩多少余量；\n" +
+                            "水位最高为容量的 2/3（结构约束：顶满会让 DROP 失去权限、制造空洞）。\n" +
+                            "毫秒口径与打包时长（ptime）解耦：同一个 110 ms 在 2 ms / 5 ms / 10 ms 包下都是 110 ms。\n" +
+                            "调大：抖动与断流的吸收能力更强（上限更高，不是延迟更高）。\n" +
+                            "调小：上限更低、抗断流能力下降。\n" +
+                            "反向联动：调小容量时，「起步目标」会被压到容量的一半以内，" +
+                            "「固定目标」压到容量 − 20 ms 以下。\n" +
+                            "0 = 默认 110 ms。",
+                    value = controller.capacityMs.toFloat(),
+                    range = 0f..2000f,
+                    enabled = controller.playoutSlidersEnabled,
+                    onValueChange = { controller.updateCapacityMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "缓冲容量",
-                    valueText = if (controller.jbCapacity == 0) "默认 30 槽" else "${controller.jbCapacity} 槽",
-                    tip = "环形缓冲的「容量」（吸收抖动与断流的上限），不等于实际延迟。\n" +
-                            "稳态延迟由「最低水位」决定（自适应模式下更贴近它），\n" +
-                            "所以 30 槽的稳态延迟是「最低水位」那个量级（默认 3 槽，默认格式约 11 ms），\n" +
-                            "而不是 30 槽的量级 —— 30 槽只是硬上限（默认格式约 109 ms）。\n" +
-                            "容量决定的是「水位能涨到多高」以及断流时还剩多少余量。\n" +
-                            "水位最高为容量的 2/3（结构约束：顶满会让 DROP 失去权限、制造空洞）。\n" +
-                            "低于 4 槽无法启动。\n" +
-                            "调大：抖动与断流的吸收能力更强（上限更高，不是延迟更高）。\n" +
-                            "调小：上限更低、抗断流能力下降。\n" +
-                            "水位长期贴近上限且无法继续升高时，应调整本项。\n" +
-                            "反向联动：调小容量时，「最低水位」会被压到容量的一半以内。\n" +
-                            "0 = 默认 30 槽。",
-                    value = controller.jbCapacity.toFloat(),
-                    range = 0f..400f,
-                    enabled = controller.jbSlidersEnabled,
-                    onValueChange = { controller.updateJbCapacity(it.toInt()) },
+                    label = "起步目标",
+                    valueText = if (controller.startupTargetMs == 0) {
+                        "默认 11 ms"
+                    } else {
+                        "${controller.startupTargetMs} ms"
+                    },
+                    tip = "自动 target 的起步抬升量：开播时 target 至少抬到这里" +
+                            "（再与会话几何地板取大）。\n" +
+                            "只影响开播，不是运行期硬下限（运行期下限仍由几何 / 漂移地板合成）。\n" +
+                            "与「缓冲容量」按 1:2 联动：调整本项时容量自动跟随至不小于其 2 倍，" +
+                            "否则会被容量的 2/3 上限截断而无法生效。\n" +
+                            "「固定目标」>0 时本项不参与。\n" +
+                            "0 = 默认 11 ms。",
+                    value = controller.startupTargetMs.toFloat(),
+                    range = 0f..600f,
+                    enabled = controller.playoutSlidersEnabled,
+                    onValueChange = { controller.updateStartupTargetMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "断流应对上限",
-                    valueText = if (controller.stallPeakCapSlots == 0.0) {
-                        "默认 12.0 槽"
+                    valueText = if (controller.stallPeakCapMs == 0) {
+                        "默认 44 ms"
                     } else {
-                        "${halfText(controller.stallPeakCapSlots)} 槽"
+                        "${controller.stallPeakCapMs} ms"
                     },
-                    tip = "断流（到达间隔突增）期间允许追加的水位上限，默认 12 槽（默认格式约 44 ms）。\n" +
+                    tip = "断流（到达间隔突增）期间允许追加的水位上限，默认 44 ms。\n" +
+                            "毫秒口径与 ptime 解耦：58 ms 在 2 ms / 5 ms 包下都是 58 ms。\n" +
                             "调大：可覆盖更长的断流间隙，断流结束后延迟回落所需时间更长。\n" +
                             "调小：延迟回落更快，中等长度的断流可能转为欠载。\n" +
-                            "0 = 默认 12.0 槽。",
-                    value = controller.stallPeakCapSlots.toFloat(),
-                    range = 0f..40f,
-                    enabled = controller.jbSlidersEnabled,
+                            "0 = 默认 44 ms（本页 0 = 默认，不是关闭）。",
+                    value = controller.stallPeakCapMs.toFloat(),
+                    range = 0f..500f,
+                    enabled = controller.playoutSlidersEnabled,
                     onValueChange = {
-                        controller.markJbCustom()
-                        controller.stallPeakCapSlots = snapHalf(it)
+                        controller.markPlayoutCustom()
+                        controller.stallPeakCapMs = it.roundToInt()
                     },
                 )
                 HorizontalDivider()
                 // 本项的方向最容易读反：标签像"时长"，数值却是速率，而且**越小记得越久**。
                 // 所以说明里直接用当前值算出"多久忘光"，方向一眼可见；两个被除数（40 / 170 ms）
-                // 是断流间隙本身（绝对毫秒），与音频格式无关，不会像槽→毫秒那样随格式变。
+                // 是断流间隙本身（绝对毫秒），与音频格式无关。
                 val decayForTip = if (controller.stallPeakDecayMsPerSec == 0.0) {
-                    5.0
+                    20.0
                 } else {
                     controller.stallPeakDecayMsPerSec
                 }
                 ParamSlider(
                     label = "断流记忆衰减",
                     valueText = if (controller.stallPeakDecayMsPerSec == 0.0) {
-                        "默认 5.0 ms/s"
+                        "默认 20.0 ms/s"
                     } else {
                         "${halfText(controller.stallPeakDecayMsPerSec)} ms/s"
                     },
@@ -160,61 +162,64 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                             "${halfText(170.0 / decayForTip)} 秒。\n" +
                             "调小：断流稀疏的网络能跨两次断流记住上次的教训，代价是大断流后水位回落更慢。\n" +
                             "调大：水位回落更快，但两次断流之间水位可能掉得过低而再次欠载。\n" +
-                            "0 = 默认 5.0 ms/s。",
+                            "0 = 默认 20.0 ms/s。",
                     value = controller.stallPeakDecayMsPerSec.toFloat(),
-                    range = 0f..30f,
-                    enabled = controller.jbSlidersEnabled,
+                    range = 0f..100f,
+                    enabled = controller.playoutSlidersEnabled,
                     onValueChange = {
-                        controller.markJbCustom()
+                        controller.markPlayoutCustom()
                         controller.stallPeakDecayMsPerSec = snapHalf(it)
                     },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "断流判定门槛",
-                    valueText = if (controller.stallThresholdPackets == 0.0) {
-                        "默认 5.0 个包"
-                    } else {
-                        "${halfText(controller.stallThresholdPackets)} 个包"
+                    valueText = when {
+                        controller.stallThresholdMs < 0 -> "自动"
+                        controller.stallThresholdMs == 0 -> "关闭"
+                        else -> "${controller.stallThresholdMs} ms"
                     },
-                    tip = "判定为断流的到达间隔阈值，单位为包的时长；断流与普通抖动走不同的处理路径。\n" +
-                            "通常无需调整：调低会把正常发包误判为断流，调高会使真实断流被按抖动处理。\n" +
-                            "0 = 默认 5.0 个包。",
-                    value = controller.stallThresholdPackets.toFloat(),
-                    range = 0f..12f,
-                    enabled = controller.jbSlidersEnabled,
+                    tip = "到达间隔超过该值判为断流，该间隙不计入 J（抖动估计）。\n" +
+                            "-1 = 自动（默认）：max(5 × 包时长, 15 ms)，随会话 ptime 自适应；\n" +
+                            "0 = 关检测（所有间隙计入 J，回到裸 RFC 3550）；" +
+                            ">0 = 精确毫秒门（不套 15 ms 地板）。\n" +
+                            "通常无需调整：调低会把正常发包误判为断流，调高会使真实断流被按抖动处理。",
+                    value = controller.stallThresholdMs.toFloat(),
+                    range = -1f..300f,
+                    enabled = controller.playoutSlidersEnabled,
                     onValueChange = {
-                        controller.markJbCustom()
-                        controller.stallThresholdPackets = snapHalf(it)
+                        controller.markPlayoutCustom()
+                        controller.stallThresholdMs = it.roundToInt()
                     },
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "卡顿后加固步长",
-                    valueText = if (controller.underrunPenaltySlots == 0.0) {
-                        "默认 1.0 槽"
+                    label = "固定目标",
+                    valueText = if (controller.fixedTargetMs == 0) {
+                        "自适应"
                     } else {
-                        "${halfText(controller.underrunPenaltySlots)} 槽"
+                        "${controller.fixedTargetMs} ms"
                     },
-                    tip = "每次欠载后抬升水位下限的步长，为闭环补偿项，累计上限 6 槽，无欠载时逐步回落。\n" +
-                            "调大：丢包与抖动较大的链路恢复更快，延迟上限相应抬高。\n" +
-                            "链路正常时该值恒为 0，不引入额外延迟。\n" +
-                            "0 = 默认 1.0 槽。",
-                    value = controller.underrunPenaltySlots.toFloat(),
-                    range = 0f..6f,
-                    enabled = controller.jbSlidersEnabled,
-                    onValueChange = {
-                        controller.markJbCustom()
-                        controller.underrunPenaltySlots = snapHalf(it)
-                    },
+                    tip = "0 = 自适应（默认，推荐）。\n" +
+                            ">0 = 固定 target：关闭全部自适应评估（周期网格 / stall 事件触发 / " +
+                            "涨跌票 / reserve / 漂移地板），按该毫秒值起步并保持。\n" +
+                            "必须严格小于「容量 − 20 ms」（默认容量 110 ms ⇒ 上限 89 ms）；" +
+                            "固定模式下「起步目标」不参与。\n" +
+                            "只用于 A/B 对照或明确知道链路需要固定延迟的场景；" +
+                            "低于几何地板时每拍欠载是预期代价。\n" +
+                            "0 = 自适应。",
+                    value = controller.fixedTargetMs.toFloat(),
+                    range = 0f..1000f,
+                    enabled = controller.playoutSlidersEnabled,
+                    onValueChange = { controller.updateFixedTargetMs(it.roundToInt()) },
                 )
             }
         }
         Text(
-            if (controller.jbSlidersEnabled) {
+            if (controller.playoutSlidersEnabled) {
                 "自定义模式：改动于下次连接生效，不影响当前播放。"
             } else {
-                "当前套用预设「${controller.jbPreset.label}」，下方参数由预设统一赋值。" +
+                "当前套用预设「${controller.playoutPreset.label}」，下方参数由预设统一赋值。" +
                         "如需逐项微调，请开启「自定义配置」。改动于下次连接生效。"
             },
             style = MaterialTheme.typography.labelMedium,
@@ -288,15 +293,15 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
 /**
  * 网络环境预设：滑块从左到右 = 延迟从小到大 / 网络从优良到恶劣。
  *
- * 选中态是**显式事实**（[AquaController.jbPreset]），不是"反推当前参数等于哪个
+ * 选中态是**显式事实**（[AquaController.playoutPreset]），不是"反推当前参数等于哪个
  * 预设"：反推会让说明文字随下面的滑块拖动来回变长变短，整页跟着跳。
  * 自定义开关打开时本滑块锁定（改下面的高级滑块）；关闭时下面的高级滑块锁定
  * （由本滑块整体赋值）。
  */
 @Composable
 private fun PresetCard(controller: AquaController) {
-    val presets = JbPreset.entries
-    val index = presets.indexOf(controller.jbPreset).coerceAtLeast(0)
+    val presets = PlayoutPreset.entries
+    val index = presets.indexOf(controller.playoutPreset).coerceAtLeast(0)
     val selected = presets[index]
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(
@@ -307,13 +312,13 @@ private fun PresetCard(controller: AquaController) {
                 value = index.toFloat(),
                 onValueChange = { v ->
                     val picked = presets[v.roundToInt().coerceIn(0, presets.lastIndex)]
-                    if (picked != controller.jbPreset) {
-                        controller.applyJbPreset(picked)
+                    if (picked != controller.playoutPreset) {
+                        controller.applyPlayoutPreset(picked)
                     }
                 },
                 valueRange = 0f..(presets.lastIndex).toFloat(),
                 steps = presets.lastIndex - 1, // 档位数 - 2（首尾各算一档）
-                enabled = !controller.jbCustom,
+                enabled = !controller.playoutCustom,
                 // TalkBack 读滑块默认只报百分比；报出档位名才有用。
                 modifier = Modifier
                     .fillMaxWidth()
@@ -366,8 +371,8 @@ private fun PresetCard(controller: AquaController) {
             SettingSwitchInline(
                 title = "自定义配置",
                 subtitle = "使用自定义的微调选项，不使用预设",
-                checked = controller.jbCustom,
-                onCheckedChange = { controller.jbCustom = it },
+                checked = controller.playoutCustom,
+                onCheckedChange = { controller.setPlayoutCustomEnabled(it) },
             )
         }
     }
@@ -505,7 +510,7 @@ private fun ParamSlider(
             onValueChange = onValueChange,
             valueRange = range,
             enabled = enabled,
-            // TalkBack 读滑块默认只报百分比；把真实值（"7 槽"）报出去才有用。
+            // TalkBack 读滑块默认只报百分比；把真实值（"26 ms"）报出去才有用。
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { stateDescription = valueText },

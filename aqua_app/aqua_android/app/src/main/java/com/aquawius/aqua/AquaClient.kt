@@ -11,6 +11,13 @@ import com.aquawius.aqua.native.AquaStateDiag
 import com.aquawius.aqua.native.AquaStoreDiag
 import com.aquawius.aqua.native.AquaStreamDiag
 
+/** JNI v2 毫秒负载的布局版本：与 `AQUA_CAPI_ABI_VERSION` 一致（当前 2）。
+ *  native 侧逐值校验，不匹配返回 0（**不回退**到旧槽参数）。 */
+private const val MS_PAYLOAD_VERSION = 2.0
+
+/** `AQUA_MS_ALL`：七个毫秒字段全部置位（App 总是显式发送解析后的有效值）。 */
+private const val MS_PRESENT_ALL = 0x7F
+
 /**
  * 客户端运行状态，对应 C 侧 RuntimeState（aqua_runtime_state 枚举镜像）。
  * 数值与 core 枚举声明顺序一一对应，禁止改动。
@@ -127,9 +134,10 @@ data class AquaConnectResult(
     val learnedUdpAddress: String,
     val learnedUdpPort: Int,
 ) {
-    /** 一个「槽」的毫秒数 = 每包帧数 F ÷ 采样率。JB 所有槽数刻度**唯一的**换算基准，
+    /** 一个「槽」的毫秒数 = 每包帧数 F ÷ 采样率。诊断里所有槽数刻度**唯一的**换算基准，
      *  它**随会话格式变**（采样率 / 声道 / F 都由服务端按格式选定），所以 UI 里任何
      *  槽→毫秒的换算都必须用它 —— 写死 3.65 只在默认格式（48kHz、175 帧）下才成立。
+     *  播放调参自 P6c 起不再用槽（一律毫秒）；这里只服务诊断显示。
      *  0 = 尚未连接 / 未知。 */
     val packetMs: Double
         get() = if (sampleRate > 0 && frameCount > 0) frameCount * 1000.0 / sampleRate else 0.0
@@ -144,184 +152,202 @@ data class AquaConnectResult(
 }
 
 /**
- * JB 参数的延迟梯度预设：滑块从左到右 = 延迟从小到大 / 网络从优良到恶劣。
- * 按实测到达间隙标定推荐起点，
- * 并按"低延迟模式"这一默认配置定标（非低延迟模式设备取数更大，需要更右侧的档）。
+ * core 的播放窗口默认值（毫秒口径）与旧槽→毫秒换算因子。
  *
- * **0 = 采用 core 默认值**：预设只写"需要偏离默认"的项，其余留 0——这样 core
- * 默认值随版本演进时，预设不会被冻结成一份过期的显式旧值。（例外与理由见本文末
- * 那两段。）
- *
- * `hint` 是滑块下方的短说明（一句话），统一写「下限 …｜上限 …」两个数（上限 = 2/3 ×
- * 容量的结构上限），这样相邻两档能直接对比；断流余量、记忆时长等机制差异写在 `summary` 里。
- *
- * **排序约束（五条轴一起单调，"越右越抗网络"）**：容量、minTargetSlots、
- * stallPeakCapSlots、underrunPenaltySlots 从左到右单调**不减**，
- * stallPeakDecayMsPerSec 单调**不增**（记得越久）。任一出现回落，用户拖动滑块时就会遇到
- * "往右拖反而更低延迟 / 更弱保护"的自相矛盾档位（实测 LAN/50ms/公网三档曾违反此约束，
- * 2026-09-16 又修了「Wi-Fi 拥挤」与「公网」取值全同）。
- * 另有一条硬约束：**下限 ≤ 2/3 × 容量**——否则下限会被结构上限悄悄夹住、拖了不生效
- * （见 doc/configuration.md §4.1 的「容量 × 2/3 结构上限」）。
- *
- * **为什么每个档位都把 stall 两项写死**（2026-10）：core 的
- * `JB_ADAPTIVE_STALL_PEAK_CAP_SLOTS` / `JB_ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC`
- * 也在调优，但 App 的档位是一条**已标定好的阶梯**——留空跟随 core 会让下一次
- * core 调参悄悄改掉档位语义（本次若让 LAN 跟随，它的 cap 会从 8 漂到 12 而 WIFI
- * 仍是 10，直接破坏上面的"单调不减"约束）。所以这里一律显式固化：core 怎么变
- * 都与 App 无关；要让某个档位换用 core 的新值，改对应的那一行即可。
- * 当前取值：cap 4/8/10/12/14/16/16/16/16/20/24，decay 10/10/10/10/10/5/5/5/5/5/3
- * —— 左侧五档（极低延迟 / LAN / Wi-Fi 三档）用 10ms/s，公网族（公网 / 50ms / 100ms /
- * 弱网 / 200ms）用 5ms/s、恶劣档 3ms/s：**空口拥塞是瞬时的**（重传、AP 排队，一次几十毫秒），
- * 不该换来几分钟的高水位；公网 / VPN / 蜂窝的断流**稀疏但反复**，值得跨 stall 记住。
- * 未写出的字段按 0 = 跟随 core 处理。⚠️ **容量也是五条单调轴之一**，所以严格按
- * doc/configuration.md §4.1 的规矩它也该显式固化；目前 LAN / Wi-Fi 三档是靠
- * "core 默认容量 30 恰好夹在 ULTRA_LOW 的 16 与 WAN 的 60 之间"这个巧合维持单调的。
- * core 一旦把 `JB_DEFAULT_CAPACITY_SLOTS` 上调过 60，这四档的有效容量会集体漂移并
- * 反超 WAN 档 —— 要让阶梯对 core 免疫，就把这四档的容量也写死 30
- * （`doc/known_issues.md` §7 记的正是"阶梯没有机器守护"）。改档位后请重新校验五条轴单调。
- *
- * 注意 **cap 不追随 core 默认值**：LAN / WIFI 的 8 / 10 低于 core 现在的 12 是刻意的
- * （阶梯上要给右侧档位留出空间）。不要把 WIFI 的 10 改成 12 —— 那会与「Wi-Fi 稳定优先」
- * 的 cap 撞值，两档就只剩 minTargetSlots 一个差别了。
+ * **0 = 采用 core 默认值**（与 C API v2 的 field semantics 对齐：v2 的 present
+ * 位图让"未设置"与"显式 0"可区分；App 在发 JNI 前把 0 解析成这里的默认值，
+ * 因为 v2 的 capacity 不接受 0、startup 的 0 表示"只用几何地板"）。
+ * 数值与 `aqua_core` 的 `PLAYOUT_DEFAULT_*` / `ESTIMATOR_*` 保持一致，改 core 时同步。
  */
-enum class JbPreset(
+object PlayoutDefaults {
+    const val CAPACITY_MS = 110
+    const val STARTUP_TARGET_MS = 11
+    const val STALL_PEAK_CAP_MS = 44
+    const val STALL_PEAK_DECAY_MS_PER_SEC = 20.0
+    /** stall 门的 auto 哨兵：-1 = max(5 × 包时长, 15 ms)；0 = 关检测。 */
+    const val STALL_THRESHOLD_AUTO_MS = -1
+    const val FIXED_TARGET_MS = 0
+
+    /** 旧槽 → 毫秒的唯一换算因子：1000 × 175 / 48000 = 3.645833... ms/槽
+     *  （默认 PCM F=175 @48 kHz）。只用于读取旧 `jb_*` 偏好，绝不把旧槽数当毫秒。 */
+    const val LEGACY_SLOT_MS = 1000.0 * 175.0 / 48000.0
+
+    /** 0 = core 默认 110 ms。 */
+    fun effectiveCapacityMs(raw: Int): Int = if (raw > 0) raw else CAPACITY_MS
+
+    /** 0 = core 默认 11 ms（v2 上显式 0 是"只用几何地板"，由 core 校验接受）。 */
+    fun effectiveStartupTargetMs(raw: Int): Int = if (raw > 0) raw else STARTUP_TARGET_MS
+
+    /** 0 = core 默认 44 ms（**不是关闭**；关闭峰值项只在 CLI 暴露）。 */
+    fun effectiveStallPeakCapMs(raw: Int): Int = if (raw > 0) raw else STALL_PEAK_CAP_MS
+
+    /** 0 = core 默认 20 ms/s（不是永久保持）。 */
+    fun effectiveStallPeakDecayMsPerSec(raw: Double): Double =
+        if (raw > 0.0) raw else STALL_PEAK_DECAY_MS_PER_SEC
+
+    /** <0 = auto（原样保留 -1 哨兵）；0 = 关检测；>0 = 精确毫秒门。 */
+    fun effectiveStallThresholdMs(raw: Int): Int = if (raw < 0) STALL_THRESHOLD_AUTO_MS else raw
+
+    /** 0 = 自适应；负值收敛到 0。 */
+    fun effectiveFixedTargetMs(raw: Int): Int = if (raw > 0) raw else FIXED_TARGET_MS
+}
+
+/**
+ * 播放窗口参数的延迟梯度预设（毫秒口径）：滑块从左到右 = 延迟从小到大 / 网络从优良到恶劣。
+ *
+ * 预设表由旧的槽口径按 [PlayoutDefaults.LEGACY_SLOT_MS] 换算（默认 PCM
+ * F=175 @48 kHz），非 0 旧值四舍五入到毫秒；旧 0 保持 0 = 采用 core 默认
+ * （容量 110 / 起步 11 / 断流上限 44 / 衰减 20 ms/s），**不是 0 ms**。
+ * 旧断流门槛「5 个包周期」换成 core 的 auto（-1），不换算成 18.2 ms——包周期
+ * 没有包时长就无法变成毫秒，auto 与旧默认在语义上等价、且随 ptime 自适应。
+ * 旧的欠载惩罚已无实现，整项删除。
+ *
+ * **0 = 采用 core 默认值**（断流门槛的哨兵是 -1 = auto）：预设只写"需要偏离
+ * 默认"的项，这样 core 默认值随版本演进时预设不会被冻结成一份过期值。
+ *
+ * `hint` 是滑块下方的短说明；`summary` 是完整理由。毫秒与 ptime 解耦：同一个
+ * 26 ms 在 2 ms / 5 ms / 10 ms 包下都是 26 ms（诊断里的槽只用于显示）。
+ *
+ * **排序约束（五条轴一起单调，"越右越抗网络"）**：容量、起步目标、断流应对上限、
+ * 固定目标从左到右单调**不减**，断流记忆衰减单调**不增**（记得越久）；断流门槛
+ * 全部 auto。改档位后请重新校验单调。
+ */
+enum class PlayoutPreset(
     val label: String,
     val hint: String,
     val summary: String,
-    val jbCapacity: Int = 0,
-    val minTargetSlots: Int = 0,
-    val stallPeakCapSlots: Double = 0.0,
+    val capacityMs: Int = 0,
+    val startupTargetMs: Int = 0,
+    val stallPeakCapMs: Int = 0,
     val stallPeakDecayMsPerSec: Double = 0.0,
-    val stallThresholdPackets: Double = 0.0,
-    val underrunPenaltySlots: Double = 0.0,
+    val stallThresholdMs: Int = PlayoutDefaults.STALL_THRESHOLD_AUTO_MS,
+    val fixedTargetMs: Int = PlayoutDefaults.FIXED_TARGET_MS,
 ) {
     ULTRA_LOW(
         label = "极低延迟",
-        hint = "下限 几何地板（≥3 槽）｜上限 10 槽（约 36ms）",
-        summary = "容量 16 槽 → 上限 10 槽（约 36ms），断流应对余量 4 槽（约 15ms）。\n" +
-                "下限不写死，跟随几何地板（设备而定，≥3 槽 ≈ 11ms）：这是当前回放几何下压不下去的线。\n" +
+        hint = "容量 58 ms｜断流应对上限 15 ms",
+        summary = "容量 58 ms → target 上限约 38 ms（容量的 2/3），断流应对上限 15 ms。\n" +
+                "起步目标不写死（0 = core 默认 11 ms），运行期下限跟随几何地板：这是当前回放几何下压不下去的线。\n" +
                 "适用于局域网内的实时对讲与游戏语音。网络条件劣化时欠载概率上升，" +
                 "此时应选择右侧相邻档位。",
-        jbCapacity = 16,
-        stallPeakCapSlots = 4.0,
+        capacityMs = 58,
+        stallPeakCapMs = 15,
         stallPeakDecayMsPerSec = 10.0,
     ),
     LAN(
         label = "LAN",
-        hint = "有线：下限 5 槽（约 18ms）｜上限 20 槽（约 73ms）",
+        hint = "起步 18 ms｜断流应对上限 29 ms",
         summary = "同网段有线 / 机房直连：stall ≈ 0，网络干净时水位自己压到几何地板。\n" +
-                "下限 5 槽（约 18ms）只比 core 默认多一层保险（NIC 中断聚合、交换机缓存的偶发小间隙），\n" +
+                "起步目标 18 ms 只比 core 默认多一层保险（NIC 中断聚合、交换机缓存的偶发小间隙），\n" +
                 "不断流记忆、不加余量 —— 有线链路不需要为 p99 垫水位。若此档仍欠载，先查网卡 / 交换机 /\n" +
                 "发送端调度，而不是往右拖滑块。",
-        minTargetSlots = 5,
-        stallPeakCapSlots = 8.0,
+        startupTargetMs = 18,
+        stallPeakCapMs = 29,
         stallPeakDecayMsPerSec = 10.0,
     ),
     WIFI(
         label = "Wi-Fi",
-        hint = "默认：下限 7 槽（约 26ms）｜上限 20 槽（约 73ms）",
-        summary = "手机默认档：日常 Wi-Fi 到达空隙 p50 ≈ 20ms、p90 ≈ 24.5ms，\n" +
-                "下限 7 槽（约 26ms）盖住 p90；断流应对余量 10 槽（约 36ms）兜偶发的 40ms 级空隙，\n" +
-                "记忆衰减保持 10ms/s（空口拥塞是瞬时的，一次事故不该换来几分钟的高水位）。\n" +
-                "与右侧「稳定优先」的区别就是少 2 槽下限、少 2 槽余量 —— 网络好时水位能压更低，\n" +
+        hint = "默认：起步 26 ms｜断流应对上限 36 ms",
+        summary = "手机默认档：日常 Wi-Fi 到达空隙 p50 ≈ 20 ms、p90 ≈ 24.5 ms，\n" +
+                "起步目标 26 ms 盖住 p90；断流应对上限 36 ms 兜偶发的 40 ms 级空隙，\n" +
+                "记忆衰减保持 10 ms/s（空口拥塞是瞬时的，一次事故不该换来几分钟的高水位）。\n" +
+                "与右侧「稳定优先」的区别就是少 7 ms 起步、少 8 ms 余量 —— 网络好时水位能压更低，\n" +
                 "代价是 p99 空隙会先触发 concealment。欠载归零请右移一档。",
-        minTargetSlots = 7,
-        stallPeakCapSlots = 10.0,
+        startupTargetMs = 26,
+        stallPeakCapMs = 36,
         stallPeakDecayMsPerSec = 10.0,
     ),
     WIFI_SMOOTH(
         label = "Wi-Fi 稳定优先",
-        hint = "推荐起点：下限 9 槽（约 33ms）｜上限 20 槽（约 73ms）",
-        summary = "实测驱动的一档（软路由 / 家用 AP 的 Wi-Fi）：到达空隙中位数 20ms、\n" +
-                "99 分位 29ms、偶发 40ms 以上。把水位下限锁在 9 槽（约 33ms）直接覆盖 99 分位空隙，\n" +
-                "断流应对余量抬到 12 槽（约 44ms），实测可把欠载压到接近零；上限仍是 20 槽（约 73ms）。\n" +
-                "代价是网络好转时水位也不会低于 33ms —— 要更低延迟请退回左侧档位。",
-        minTargetSlots = 9,
-        stallPeakCapSlots = 12.0,
+        hint = "推荐起点：起步 33 ms｜断流应对上限 44 ms",
+        summary = "实测驱动的一档（软路由 / 家用 AP 的 Wi-Fi）：到达空隙中位数 20 ms、\n" +
+                "99 分位 29 ms、偶发 40 ms 以上。把起步目标锁在 33 ms 直接覆盖 99 分位空隙，\n" +
+                "断流应对上限抬到 44 ms，实测可把欠载压到接近零；容量跟随 core 默认 110 ms。\n" +
+                "代价是网络好转时水位也不会低于 33 ms —— 要更低延迟请退回左侧档位。",
+        startupTargetMs = 33,
+        stallPeakCapMs = 44,
         stallPeakDecayMsPerSec = 10.0,
     ),
     WIFI_CROWDED(
         label = "Wi-Fi 拥挤",
-        hint = "下限 12 槽（约 44ms）｜上限 20 槽（约 73ms）",
-        summary = "同一条局域网，但空口在抢：下限抬到 12 槽（约 44ms）覆盖更差的分位，\n" +
-                "断流应对余量 14 槽（约 51ms）。为什么只比上一档多 2 槽、而不取公网档的 16：\n" +
+        hint = "起步 44 ms｜断流应对上限 51 ms",
+        summary = "同一条局域网，但空口在抢：起步目标抬到 44 ms 覆盖更差的分位，\n" +
+                "断流应对上限 51 ms。为什么只比上一档多 11 ms、而不取公网档的 58：\n" +
                 "Wi-Fi 的拥塞是瞬时的（空口重传、AP 排队），一次事故不该换来几分钟的高水位，\n" +
-                "所以记忆衰减仍是 10ms/s（一次 300ms 断流约 30s 后余量开始回落）。\n" +
-                "上限仍是 20 槽（约 73ms）；要更大上限、更久记忆请用右侧「公网」。",
-        minTargetSlots = 12,
-        stallPeakCapSlots = 14.0,
+                "所以记忆衰减仍是 10 ms/s（一次 300 ms 断流约 30 s 后余量开始回落）。\n" +
+                "要更大上限、更久记忆请用右侧「公网」。",
+        startupTargetMs = 44,
+        stallPeakCapMs = 51,
         stallPeakDecayMsPerSec = 10.0,
     ),
     WAN(
         label = "公网",
-        hint = "下限 12 槽（约 44ms）｜上限 40 槽（约 146ms）",
-        summary = "跨地域 / VPN / 4G-5G：容量 60 槽 → 上限 40 槽（约 146ms）容纳持续抖动，\n" +
-                "下限同为 12 槽（约 44ms），断流应对余量 16 槽（约 58ms）覆盖常态化长间隙，\n" +
-                "记忆衰减放慢到 5ms/s（同样一次 300ms 断流要约 60s 才回落，比 Wi-Fi 档久一倍）。\n" +
-                "与「Wi-Fi 拥挤」的差别正在这三处：上限翻倍、余量多 2 槽、记忆久一倍。",
-        jbCapacity = 60,
-        minTargetSlots = 12,
-        stallPeakCapSlots = 16.0,
+        hint = "容量 219 ms｜起步 44 ms",
+        summary = "跨地域 / VPN / 4G-5G：容量 219 ms → target 上限约 146 ms 容纳持续抖动，\n" +
+                "起步目标同为 44 ms，断流应对上限 58 ms 覆盖常态化长间隙，\n" +
+                "记忆衰减放慢到 5 ms/s（同样一次 300 ms 断流要约 60 s 才回落，比 Wi-Fi 档久一倍）。\n" +
+                "与「Wi-Fi 拥挤」的差别正在这三处：上限翻倍、余量多 7 ms、记忆久一倍。",
+        capacityMs = 219,
+        startupTargetMs = 44,
+        stallPeakCapMs = 58,
         stallPeakDecayMsPerSec = 5.0,
     ),
     MS_50(
         label = "50 ms",
-        hint = "下限 14 槽（约 51ms）｜上限 40 槽（约 146ms）",
-        summary = "给水位划一条 50ms 的下限（14 槽；容量 60 槽 → 上限 40 槽 ≈ 146ms），\n" +
-                "断流应对余量 16 槽（约 58ms）。适用于抖动中等且不希望延迟进一步下探的场景。\n" +
-                "设定下限后，即使网络状况良好水位也不会低于该值，以固定延迟换取稳定性。",
-        jbCapacity = 60,
-        minTargetSlots = 14,
-        stallPeakCapSlots = 16.0,
+        hint = "起步 51 ms｜容量 219 ms",
+        summary = "起步目标 51 ms（约 50 ms；容量 219 ms → target 上限约 146 ms），\n" +
+                "断流应对上限 58 ms。适用于抖动中等且不希望开播水位进一步下探的场景。\n" +
+                "注意「起步目标」只影响开播，不是运行期硬下限——运行期下限仍由几何 / 漂移地板合成。",
+        capacityMs = 219,
+        startupTargetMs = 51,
+        stallPeakCapMs = 58,
         stallPeakDecayMsPerSec = 5.0,
     ),
     MS_100(
         label = "100 ms",
-        hint = "下限 27 槽（约 98ms）｜上限 40 槽（约 146ms）",
-        summary = "在公网档之上把水位下限抬到 27 槽（约 98ms）：相比依赖欠载反馈逐次抬升，\n" +
-                "直接设定下限可减少恢复过程中的欠载次数。上限 40 槽（约 146ms），断流应对余量 16 槽。\n" +
-                "适用于公网且对端时钟漂移较明显的链路。",
-        jbCapacity = 60,
-        minTargetSlots = 27,
-        stallPeakCapSlots = 16.0,
+        hint = "起步 98 ms｜容量 219 ms",
+        summary = "在公网档之上把起步目标抬到 98 ms（容量 219 ms → target 上限约 146 ms），\n" +
+                "断流应对上限 58 ms。开播即有较高水位，适合链路恢复慢、不愿反复欠载的场合。\n" +
+                "「起步目标」只影响开播，不是运行期硬下限。",
+        capacityMs = 219,
+        startupTargetMs = 98,
+        stallPeakCapMs = 58,
         stallPeakDecayMsPerSec = 5.0,
     ),
     WEAK(
         label = "弱网",
-        hint = "下限 32 槽（约 117ms）｜上限 53 槽（约 193ms）",
-        summary = "移动网络边缘 / 拥塞 AP：容量 80 槽（上限 53 槽 ≈ 193ms），下限 32 槽（约 117ms），\n" +
-                "断流应对余量 16 槽，并把「卡顿后加固步长」翻倍到 2 槽 —— 散点丢包只把到达间隔拉到约 2 个\n" +
-                "包周期，远低于断流判定门槛，断流应对项基本看不见它们，只能靠这条闭环补偿。",
-        jbCapacity = 80,
-        minTargetSlots = 32,
-        stallPeakCapSlots = 16.0,
+        hint = "容量 292 ms｜起步 117 ms",
+        summary = "移动网络边缘 / 拥塞 AP：容量 292 ms（target 上限约 195 ms），起步目标 117 ms，\n" +
+                "断流应对上限 58 ms。散点丢包只把到达间隔拉到约 2 个包周期，远低于断流判定\n" +
+                "门槛（auto），断流应对项基本看不见它们；这一档用更大的容量与更高的起步水位\n" +
+                "换连续播放，代价是延迟显著增加。",
+        capacityMs = 292,
+        startupTargetMs = 117,
+        stallPeakCapMs = 58,
         stallPeakDecayMsPerSec = 5.0,
-        underrunPenaltySlots = 2.0,
     ),
     MS_200(
         label = "200 ms",
-        hint = "下限 55 槽（约 201ms）｜上限 80 槽（约 292ms）",
-        summary = "容量 120 槽、水位下限 55 槽（约 201ms）：上限 80 槽（约 292ms）、断流应对余量 20 槽，\n" +
-                "并把「卡顿后加固步长」也设为 2 槽（与「弱网」齐平：档位越靠右，散点丢包越不该\n" +
-                "指望人去抖滑块）。持续劣化的链路用它换连续播放，代价为固定延迟显著增加。",
-        jbCapacity = 120,
-        minTargetSlots = 55,
-        stallPeakCapSlots = 20.0,
+        hint = "起步 201 ms｜容量 438 ms",
+        summary = "容量 438 ms（target 上限约 292 ms），起步目标 201 ms，断流应对上限 73 ms。\n" +
+                "持续劣化的链路用它换连续播放，代价为固定延迟显著增加；\n" +
+                "档位越靠右，越不该指望现场手动追参数。",
+        capacityMs = 438,
+        startupTargetMs = 201,
+        stallPeakCapMs = 73,
         stallPeakDecayMsPerSec = 5.0,
-        underrunPenaltySlots = 2.0,
     ),
     HOSTILE(
         label = "恶劣",
-        hint = "下限 80 槽（约 292ms）｜上限 106 槽（约 386ms）",
-        summary = "最后一档：容量 160 槽（上限 106 槽 ≈ 386ms），下限 80 槽，断流应对余量 24 槽、\n" +
-                "记忆衰减 3ms/s、卡顿加固 3 槽。\n" +
+        hint = "容量 583 ms｜起步 292 ms",
+        summary = "最后一档：容量 583 ms（target 上限约 388 ms），起步目标 292 ms，断流应对上限 88 ms、\n" +
+                "记忆衰减 3 ms/s。\n" +
                 "适用于链路质量极差、以播放连续性优先于实时性的场景（如弱信号下的单向收听）。" +
                 "若该档位仍无法满足，则已超出参数可调节范围。",
-        jbCapacity = 160,
-        minTargetSlots = 80,
-        stallPeakCapSlots = 24.0,
+        capacityMs = 583,
+        startupTargetMs = 292,
+        stallPeakCapMs = 88,
         stallPeakDecayMsPerSec = 3.0,
-        underrunPenaltySlots = 3.0,
     ),
 }
 
@@ -339,7 +365,7 @@ class AquaClient(
     val rpcIp: String,
     val rpcPort: Int,
     val clientName: String,
-    val jbCapacity: Int = 0,       // 0 = core 默认 30 slots
+    val capacityMs: Int = 0,       // 0 = core 默认 110 ms（不是 0 ms）
     val heartbeatHandshakeIntervalMs: Int = 0,         // 0 = core 默认 1000ms
     val playbackFramesPerBuffer: Int = 0, // 0 = backend 自适应（设计决议）
     val udpForcePort: Int = 0,            // 0 = 采用 server 通告
@@ -347,14 +373,16 @@ class AquaClient(
     val playbackLowLatency: Boolean = true, // Android AAudio: true = LOW_LATENCY + SHARED, false = NONE + SHARED
     val playbackPreferCurrent: Boolean = false, // 路由起步：Android 恒 false（自动切换开关已移除；保留参数对齐 C API）
     val initialPlaybackDeviceId: Int = -1, // 起步目标设备（首流初始化前选定）：-1 = 未指定
-    // ---- JB 自适应调优（高级页；与 CLI --jb-* 同名项对齐）----
-    // 全部沿用 C API 的 zero-init 惯例：**0.0 / 0 = 采用 core 默认值**。
-    // 参数含义与调整方向见 doc/configuration.md §4。
-    val minTargetSlots: Int = 0, // target 硬下限（默认 3 槽）；只能抬高，几何地板无条件托底
-    val stallPeakCapSlots: Double = 0.0, // stall 峰值项上限（默认 12.0 槽 = 44ms）
-    val stallPeakDecayMsPerSec: Double = 0.0, // stall 峰值衰减（默认 5.0 ms/s）；越小记得越久
-    val stallThresholdPackets: Double = 0.0, // stall 门阈值（默认 5.0 个包周期）
-    val underrunPenaltySlots: Double = 0.0, // 每次欠载抬升下限（默认 1.0 槽）
+    // ---- 播放窗口调优（高级页；毫秒口径，直落 C API v2）----
+    // 原始值沿用 zero-init 惯例：**0 = 采用 core 默认值**（断流门槛的哨兵是 -1 =
+    // auto）。发 JNI 前经 PlayoutDefaults 解析成有效值——v2 的 capacity 不接受 0，
+    // 且显式 0 有各自语义（startup=0 = 只用几何地板、fixed=0 = 自适应），
+    // 不能把"未设置"原样送进去。
+    val startupTargetMs: Int = 0, // 起步 target 抬升（默认 11 ms）；只影响开播
+    val stallPeakCapMs: Int = 0, // stall 峰值项上限（默认 44 ms）
+    val stallPeakDecayMsPerSec: Double = 0.0, // stall 峰值衰减（默认 20 ms/s）；越小记得越久
+    val stallThresholdMs: Int = PlayoutDefaults.STALL_THRESHOLD_AUTO_MS, // -1 = auto；0 = 关检测
+    val fixedTargetMs: Int = 0, // 0 = 自适应；>0 = 固定毫秒 target（关闭自适应评估）
 ) {
     @Volatile
     private var handle: Long = 0
@@ -382,29 +410,107 @@ class AquaClient(
             handle = 0L
             started = false
         }
-        handle = AquaNative.nativeCreate(
-            rpcIp = rpcIp,
-            rpcPort = rpcPort,
-            clientName = clientName,
-            jbCapacity = jbCapacity,
-            heartbeatHandshakeIntervalMs = heartbeatHandshakeIntervalMs,
-            playbackFramesPerBuffer = playbackFramesPerBuffer,
-            udpForcePort = udpForcePort,
-            logLevel = logLevel,
-            playbackLowLatency = playbackLowLatency,
-            playbackPreferCurrent = playbackPreferCurrent,
-            initialDeviceId = initialPlaybackDeviceId,
-            minTargetSlots = minTargetSlots,
-            stallPeakCap = stallPeakCapSlots,
-            stallPeakDecayMsPerSec = stallPeakDecayMsPerSec,
-            stallThresholdPackets = stallThresholdPackets,
-            underrunPenaltySlots = underrunPenaltySlots,
-        )
-        if (handle == 0L) return STATUS_CREATE_FAILED
+        handle = createNativeHandle()
+        if (handle == 0L) {
+            Log.e(
+                "AquaClient",
+                "native create failed (capacity=${effectiveCapacityMs()}ms, " +
+                    "startup=${effectiveStartupTargetMs()}ms, " +
+                    "fixed=${effectiveFixedTargetMs()}ms, " +
+                    "stallCap=${effectiveStallPeakCapMs()}ms, " +
+                    "stallDecay=${effectiveStallPeakDecayMsPerSec()}ms/s, " +
+                    "stallThreshold=${effectiveStallThresholdMs()}ms)",
+            )
+            return STATUS_CREATE_FAILED
+        }
         val rc = AquaNative.nativeStart(handle)
         started = rc == STATUS_OK
         return rc
     }
+
+    /**
+     * 走 v2 毫秒入口创建句柄；只有 **native 方法不存在**（stale `.so`）时回退到
+     * 旧 `nativeCreate`。
+     *
+     * 回退边界是刻意收窄的：`nativeCreateV2` 存在但返回 0（负载被拒 / 数值非法）
+     * 说明本次配置有问题，回退到旧槽/包周期路径会**静默改变用户参数语义**，
+     * 比明确失败更糟。`UnsatisfiedLinkError` 才代表"这台设备上的 libaqua.so 还是
+     * 旧版、没有这个方法"，此时旧入口是唯一可用路径。
+     */
+    private fun createNativeHandle(): Long {
+        return try {
+            AquaNative.nativeCreateV2(
+                rpcIp = rpcIp,
+                rpcPort = rpcPort,
+                clientName = clientName,
+                heartbeatHandshakeIntervalMs = heartbeatHandshakeIntervalMs,
+                playbackFramesPerBuffer = playbackFramesPerBuffer,
+                udpForcePort = udpForcePort,
+                logLevel = logLevel,
+                playbackLowLatency = playbackLowLatency,
+                playbackPreferCurrent = playbackPreferCurrent,
+                initialDeviceId = initialPlaybackDeviceId,
+                msPayload = msPayload(),
+            )
+        } catch (e: UnsatisfiedLinkError) {
+            // 旧 .so 没有 nativeCreateV2：JNI 方法解析阶段抛出，旧入口仍可用。
+            Log.w(
+                "AquaClient",
+                "nativeCreateV2 unavailable (stale libaqua.so?): ${e.message}; " +
+                    "falling back to legacy nativeCreate with slot/packet playout config",
+            )
+            AquaNative.nativeCreate(
+                rpcIp = rpcIp,
+                rpcPort = rpcPort,
+                clientName = clientName,
+                // 旧入口的槽/包周期参数没有可靠的毫秒→槽换算（包时长随会话变），
+                // 全部传 0 = 旧 C ABI 的 core 默认，避免把毫秒数误当槽数。
+                jbCapacity = 0,
+                heartbeatHandshakeIntervalMs = heartbeatHandshakeIntervalMs,
+                playbackFramesPerBuffer = playbackFramesPerBuffer,
+                udpForcePort = udpForcePort,
+                logLevel = logLevel,
+                playbackLowLatency = playbackLowLatency,
+                playbackPreferCurrent = playbackPreferCurrent,
+                initialDeviceId = initialPlaybackDeviceId,
+                minTargetSlots = 0,
+                stallPeakCap = 0.0,
+                stallPeakDecayMsPerSec = 0.0,
+                stallThresholdPackets = 0.0,
+                underrunPenaltySlots = 0.0,
+            )
+        }
+    }
+
+    /** JNI v2 毫秒负载：[version, present_mask, 七个毫秒字段]。
+     *  布局与封装校验见 `aqua_core/src/c_api/aqua_capi_jni_config.h`。
+     *  App 总是显式发送全部七个字段（present=ALL）：未设置项已在
+     *  [PlayoutDefaults] 解析成 core 默认，避免 legacy 字段回退参与。 */
+    private fun msPayload(): DoubleArray = doubleArrayOf(
+        MS_PAYLOAD_VERSION,
+        MS_PRESENT_ALL.toDouble(),
+        effectiveCapacityMs().toDouble(),
+        effectiveStartupTargetMs().toDouble(),
+        effectiveFixedTargetMs().toDouble(),
+        0.0, // floor target：Android 不暴露（0 = off）
+        effectiveStallPeakCapMs().toDouble(),
+        effectiveStallPeakDecayMsPerSec(),
+        effectiveStallThresholdMs().toDouble(),
+    )
+
+    fun effectiveCapacityMs(): Int = PlayoutDefaults.effectiveCapacityMs(capacityMs)
+
+    fun effectiveStartupTargetMs(): Int = PlayoutDefaults.effectiveStartupTargetMs(startupTargetMs)
+
+    fun effectiveStallPeakCapMs(): Int = PlayoutDefaults.effectiveStallPeakCapMs(stallPeakCapMs)
+
+    fun effectiveStallPeakDecayMsPerSec(): Double =
+        PlayoutDefaults.effectiveStallPeakDecayMsPerSec(stallPeakDecayMsPerSec)
+
+    fun effectiveStallThresholdMs(): Int =
+        PlayoutDefaults.effectiveStallThresholdMs(stallThresholdMs)
+
+    fun effectiveFixedTargetMs(): Int = PlayoutDefaults.effectiveFixedTargetMs(fixedTargetMs)
 
     /** 停止（幂等）：停止 runtime、断开 gRPC、join 内部 IO 线程。 */
     fun stop() {
