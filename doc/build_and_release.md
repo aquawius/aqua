@@ -274,7 +274,7 @@ Android **不消费 CMake 变量**：`app/build.gradle.kts` 直接读取根 `CMa
   Android `versionName` 或 C API 返回值。
 - 仓库里的预发布 tag 是 `0.5.0-alpha1` … `0.5.0-alpha4`：alpha1/alpha3/alpha4 是附注
   tag，alpha2 是轻量 tag，分别指向 0.5.0 迭代的里程碑提交（alpha4 指向 P6a 之前的
-  1021 用例提交）。`0.5.0-alpha5` **待打**：以毫秒口径审计修复后的 HEAD 为基线（1073/1073），
+  1021 用例提交）。`0.5.0-alpha5` 指向毫秒口径收口与审计修复后的提交（1073/1073），
   由 owner 复核本次审计修复后再打。它们都**不参与构建**，也不改变任何产物版本；
   不要从 tag 名推断代码里存在 alpha 版本字段——不存在。
 - 正式发布只走 `v<x.y.z>`（§8）；预发布 tag 不带 `v` 前缀，不会命中 release
@@ -426,11 +426,11 @@ git push origin v0.5.0
 `AQUA_VERSION` 完全一致的 tag。push 后 workflow 构建 Windows Release 包与 Android release
 APK，然后创建 GitHub Release。
 
-**关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha4`，以及待打的 `0.5.0-alpha5`）：**
+**关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha5`）：**
 
 - 它们是**纯 tag / 内部里程碑，不是发布版本号**。alpha1/alpha3/alpha4 是附注 tag，
-  alpha2 是轻量 tag；alpha4 指向 P6a 之前的 1021/1021 提交，`alpha5` 待打在
-  毫秒口径审计修复提交上（1073/1073），由 owner 复核后再打。
+  alpha2 是轻量 tag；alpha4 指向 P6a 之前的 1021/1021 提交，alpha5 指向
+  毫秒口径收口与审计修复提交（1073/1073）。
 - 它们都不带 `v` 前缀，`release.yml` 的 `tags: ["v*"]` 不会命中；即使手动 dispatch
   这些 tag，版本校验要求 `RELEASE_TAG == v0.5.0`，也会拒绝。
 - 代码版本仍是 0.5.0；CMake 版本头、CLI `--version`、C API `aqua_version()`、Android
