@@ -562,3 +562,159 @@ TEST(PlayoutPcmConcealQualityTest, ConcealOutputIsPtimeInvariantForTheSameMediaG
         EXPECT_LE(rec_max, 0.01) << pair.name << " 恢复段输出在相同媒体时间上不一致";
     }
 }
+
+// 9) 48k 逐位 golden：P1 的 40ms 历史窗口在 48k 本来就等于 1920 帧；历史环容量从
+//    2048 改成按采样率换算的 1920 后，输出必须逐位不变（不是"指标仍达标"）。
+//    冲突时先查环回位置/窗口取整，不要放宽成容差断言。
+TEST(PlayoutPcmConcealQualityTest, P1OutputAt48kIsBitIdenticalGolden)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96)); // 2ms，120–140ms 缺口，固定夹具
+    ASSERT_TRUE(run_rig(rig));
+
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const float v : rig.captured) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        for (int b = 0; b < 4; ++b) {
+            hash ^= static_cast<std::uint64_t>((bits >> (8 * b)) & 0xFFu);
+            hash *= 1099511628211ull;
+        }
+    }
+    std::printf("CONCEAL_QUALITY p1_golden_48k=0x%016llx frames=%llu\n",
+        static_cast<unsigned long long>(hash),
+        static_cast<unsigned long long>(rig.captured.size()));
+    EXPECT_EQ(hash, 0x782cb094ffe68fa7ull)
+        << "P1 48k 输出逐位 golden（记录于 26c0156；改历史环容量不得改样本）";
+}
+
+// 10) 历史窗口按采样率换算，不是固定 2048 帧：96k 必须 3840（40ms），192k 7680。
+TEST(PlayoutPcmConcealQualityTest, HistoryWindowIs40msAtEverySampleRate)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.max_plc_ms = 50.0;
+    policy.pcm_fill_ms = 50.0;
+
+    for (const std::uint32_t rate : { 48000u, 96000u, 192000u }) {
+        const auto frames = rate / 500; // 2ms
+        auto created = PlayoutController::create(64, frames, 4, std::byte { 0 }, policy,
+            AudioEncoding::PCM_F32LE);
+        ASSERT_TRUE(created.has_value());
+        auto& c = **created;
+        c.set_sample_rate(rate);
+
+        const auto expected_history
+            = static_cast<std::uint32_t>((40ull * rate + 999) / 1000);
+        const auto expected_cap = rate / 20; // 50ms
+        std::printf("CONCEAL_QUALITY history rate=%u frames=%u cap=%u window=%u\n", rate,
+            frames, c.pcm_conceal_cap_frames(), c.pcm_conceal_history_frames());
+        EXPECT_EQ(c.pcm_conceal_history_frames(), expected_history)
+            << rate << "Hz 历史窗口必须是 40ms，而不是固定 2048 帧";
+        EXPECT_EQ(c.pcm_conceal_cap_frames(), expected_cap);
+    }
+}
+
+// 11) 输出级证明：96k 缺口的第一段掩盖必须来自 40ms 前（3840 帧）的真实 PCM，
+//    而不是旧实现截断后的 21.3ms（2048 帧）。用确定性噪声源 + splice 关闭，
+//    使两段候选历史互不相关；相关峰直接指向真实读取位置。
+namespace {
+constexpr std::uint32_t kProbeRate = 96000;
+constexpr std::uint32_t kProbeFrames = 192; // 2ms
+constexpr std::uint32_t kProbeBytes = 4;    // mono f32
+constexpr std::uint64_t kProbeGapStart = 120ull * kProbeRate / 1000;
+constexpr std::uint64_t kProbeGapEnd = 140ull * kProbeRate / 1000;
+constexpr std::uint32_t kProbeHistory40 = 40u * kProbeRate / 1000; // 3840
+constexpr std::uint32_t kProbeHistoryOld = 2048; // 旧固定容量
+
+float probe_sample(std::uint64_t n)
+{
+    std::uint64_t x = n + 0x9E3779B97F4A7C15ull;
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    x ^= x >> 31;
+    const double unit = static_cast<double>(x >> 40) / 16777216.0; // [0,1)
+    return static_cast<float>((unit - 0.5) * 0.6);
+}
+
+double probe_correlation(const float* out, std::uint64_t source_start, std::uint32_t n)
+{
+    double mean_out = 0.0;
+    double mean_src = 0.0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        mean_out += static_cast<double>(out[i]);
+        mean_src += static_cast<double>(probe_sample(source_start + i));
+    }
+    mean_out /= static_cast<double>(n);
+    mean_src /= static_cast<double>(n);
+    double cov = 0.0;
+    double var_out = 0.0;
+    double var_src = 0.0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const double a = static_cast<double>(out[i]) - mean_out;
+        const double b = static_cast<double>(probe_sample(source_start + i)) - mean_src;
+        cov += a * b;
+        var_out += a * a;
+        var_src += b * b;
+    }
+    return (var_out > 0.0 && var_src > 0.0) ? cov / std::sqrt(var_out * var_src) : 0.0;
+}
+} // namespace
+
+TEST(PlayoutPcmConcealQualityTest, HistoryAt96kIs40msOfRealSamples)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.max_plc_ms = 50.0;
+    policy.pcm_fill_ms = 50.0;
+    policy.splice = false; // 缺口起点不做 crossfade，可直接对源样本
+
+    auto created = PlayoutController::create(512, kProbeFrames, kProbeBytes, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+    c.set_sample_rate(kProbeRate);
+    ASSERT_EQ(c.pcm_conceal_history_frames(), kProbeHistory40);
+
+    for (std::uint64_t slot = 0; slot * kProbeFrames < kProbeGapStart; ++slot) {
+        std::vector<std::byte> payload(
+            static_cast<std::size_t>(kProbeFrames) * kProbeBytes);
+        auto* samples = reinterpret_cast<float*>(payload.data());
+        for (std::uint32_t i = 0; i < kProbeFrames; ++i) {
+            samples[i] = probe_sample(slot * kProbeFrames + i);
+        }
+        ASSERT_EQ(c.push(static_cast<std::uint16_t>(slot), 0, 0,
+                      aqua::net::kRtpPayloadTypePcm, payload, slot + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+
+    constexpr std::uint32_t pull_frames = kProbeRate / 1000; // 1ms
+    std::vector<std::byte> out(static_cast<std::size_t>(pull_frames) * kProbeBytes);
+    std::vector<float> captured(kProbeGapEnd, 0.0f);
+    std::uint64_t now_ns = 1'000'000'000ull;
+    for (std::uint64_t produced = 0; produced < kProbeGapEnd; produced += pull_frames) {
+        const auto r = c.pull(out, now_ns);
+        now_ns += 1'000'000ull;
+        ASSERT_EQ(r.frames_filled, pull_frames);
+        ASSERT_FALSE(r.holding);
+        std::memcpy(captured.data() + produced, out.data(),
+            static_cast<std::size_t>(pull_frames) * kProbeBytes);
+    }
+
+    // 缺口前 5ms 是历史第一段的开头；窗口 40ms 时应与 gap_start−3840 对齐，
+    // 旧 2048 帧截断则对齐 gap_start−2048。两段噪声互不相关，相关峰唯一。
+    constexpr std::uint32_t probe_frames = 5 * kProbeRate / 1000; // 480
+    const auto* gap_out = captured.data() + kProbeGapStart;
+    const double corr_40ms
+        = probe_correlation(gap_out, kProbeGapStart - kProbeHistory40, probe_frames);
+    const double corr_21ms
+        = probe_correlation(gap_out, kProbeGapStart - kProbeHistoryOld, probe_frames);
+    std::printf("CONCEAL_QUALITY history96 corr_40ms=%.4f corr_2048=%.4f window=%u\n",
+        corr_40ms, corr_21ms, c.pcm_conceal_history_frames());
+    EXPECT_GT(corr_40ms, 0.99) << "96k 掩盖必须从 40ms 历史（3840 帧）读取";
+    EXPECT_LT(std::fabs(corr_21ms), 0.3) << "不得再回落到旧 2048 帧（21.3ms）窗口";
+}

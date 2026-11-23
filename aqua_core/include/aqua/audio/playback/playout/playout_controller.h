@@ -252,6 +252,8 @@ public:
     }
     // 测试/诊断：本会话 PCM 渲染器的真实帧上限（pcm_fill_ms 换算；0 = 关闭）。
     [[nodiscard]] std::uint32_t pcm_conceal_cap_frames() const noexcept;
+    // 测试/诊断：本会话 PCM 历史窗口帧数（40ms @ 当前采样率；0 = 关闭）。
+    [[nodiscard]] std::uint32_t pcm_conceal_history_frames() const noexcept;
     [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
     {
         return stream_restart_reanchor_.load(std::memory_order_relaxed);
@@ -739,7 +741,7 @@ private:
     std::atomic<std::uint64_t> resync_events_ { 0 };
     std::atomic<std::uint32_t> fill_slots_ { 0 };
     // 时间域 PCM 掩盖：只吃 SlotKind::Valid 的真实 PCM（40ms 历史环），绝不把
-    // 掩盖输出写回历史。create() 预分配，pull 路径零分配。
+    // 掩盖输出写回历史。create()/set_sample_rate() 预分配，pull 路径零分配。
     std::unique_ptr<PcmConcealer> concealer_;
     std::vector<float> real_frame_scratch_; // 每帧 channels 个样本（推历史用）
     std::vector<float> conceal_scratch_;    // F × channels（渲染落地用）

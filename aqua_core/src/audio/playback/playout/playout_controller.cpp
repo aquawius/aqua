@@ -1,5 +1,6 @@
 #include "aqua/audio/playback/playout/playout_controller.h"
 
+#include "aqua/audio/audio_format.h"
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 #include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/logger/logger.h"
@@ -114,8 +115,11 @@ bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encodi
 
 // ============================ 时间域 PCM 掩盖 ============================
 //
-// 只吃**真实解码 PCM**（SlotKind::Valid）。历史环 40ms（48k 下 1920 帧；分配
-// 2048 帧，更高采样率下按 2048 帧 = 可用时长截断），从不写回掩盖输出，因此不会
+// 只吃**真实解码 PCM**（SlotKind::Valid）。历史环固定 40ms：容量按会话采样率
+// 换算成 ceil(40ms×rate/1000) 帧（48k=1920、96k=3840、192k=7680），构造期按初始
+// 采样率预分配；create() 早于真实会话采样率时，set_sample_rate 在开播前一次性
+// 补足。采样率上限 AUDIO_FORMAT_MAX_SAMPLE_RATE（768k → 30720 帧/声道），所以
+// 40ms 在任何合法采样率下都不会被截断。历史从不写回掩盖输出，因此不会
 // 出现"重复已衰减语料 → g^N"的污染。合成第一版是历史重复 + 1.33ms 循环接缝
 // crossfade；没有 WSOLA/FFT/phase vocoder，也不做瞬态检测（P2）。
 //
@@ -132,19 +136,32 @@ constexpr double kPcmExponentialMs = 10.0; // 2^(-0.5·t/10ms)
 constexpr double kPcmEnergyTauMs = 200.0;
 constexpr double kPcmSilenceMsq = 1e-8; // 约 -80dBFS
 
+// 历史环容量只由毫秒决定：ceil(40ms × rate / 1000) 帧，至少 1 帧。上限沿用
+// 会话格式的 AUDIO_FORMAT_MAX_SAMPLE_RATE（768k），避免异常 rate 直接放大
+// 一次分配；合法会话在格式校验阶段已被同一个上限拒绝，因此不会截断 40ms。
+std::uint32_t pcm_history_capacity_for_rate(std::uint32_t rate) noexcept
+{
+    if (rate == 0) {
+        return 1;
+    }
+    const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
+    const double frames = std::ceil(kPcmHistoryMs * static_cast<double>(bounded_rate) / 1000.0);
+    return static_cast<std::uint32_t>(std::max(1.0, frames));
+}
+
 } // namespace
 
 class PcmConcealer final {
 public:
-    // 40ms @48k = 1920 帧；分配 2048 帧留余量并覆盖常见 44.1k/48k。
-    static constexpr std::uint32_t kHistoryCapFrames = 2048;
-
+    // 40ms 历史容量按会话采样率换算；构造期与 set_sample_rate 的容量增长时
+    // 分配，pull 路径零分配。768k / 8ch f32 约 1MiB（64ch 上限约 7.5MiB）。
     PcmConcealer(std::uint32_t channels, std::uint32_t sample_rate, double cap_ms,
         std::uint32_t fade_frames)
         : channels_(std::max(1u, channels))
         , cap_ms_(cap_ms)
         , fade_frames_cap_(fade_frames)
-        , history_(static_cast<std::size_t>(kHistoryCapFrames)
+        , history_capacity_frames_(pcm_history_capacity_for_rate(sample_rate))
+        , history_(static_cast<std::size_t>(history_capacity_frames_)
               * std::max(1u, channels), 0.0f)
         , last_output_(std::max(1u, channels), 0.0f)
         , splice_from_(std::max(1u, channels), 0.0f)
@@ -152,16 +169,37 @@ public:
         set_rate(sample_rate);
     }
 
-    // 只在控制线程/构造期调用（set_sample_rate）；不分配。
+    // 只在控制线程/构造期调用（set_sample_rate）。create() 发生在会话采样率
+    // 已知之前（默认 48k），所以带真实率的 set_sample_rate 可能在这里一次性
+    // 扩到 40ms 容量：控制线程、开播前完成，pull 路径仍零分配。
     void set_rate(std::uint32_t rate) noexcept
     {
         if (rate == 0) {
             return;
         }
+        const auto wanted_capacity = pcm_history_capacity_for_rate(rate);
+        if (wanted_capacity > history_capacity_frames_) {
+            try {
+                history_.assign(
+                    static_cast<std::size_t>(wanted_capacity) * channels_, 0.0f);
+                history_capacity_frames_ = wanted_capacity;
+                clear_history_state();
+            } catch (const std::bad_alloc&) {
+                // 只可能在 OOM 时走到这里：保留旧容量，窗口会短于 40ms。
+                // 用稳定错误日志留下证据，不静默截断。
+                log_error_fmt(
+                    "event=playout.conceal_history_alloc_failed rate={} wanted_frames={} "
+                    "capacity_frames={}",
+                    rate, wanted_capacity, history_capacity_frames_);
+            }
+        } else if (wanted_capacity < history_capacity_frames_) {
+            // 缩容不释放存储（换回高采样率时不用再分配），但环的模基数变了，
+            // 旧索引/历史样本必须丢弃。
+            history_capacity_frames_ = wanted_capacity;
+            clear_history_state();
+        }
         rate_ = rate;
-        history_window_frames_ = std::min(kHistoryCapFrames,
-            std::max(1u, static_cast<std::uint32_t>(
-                             std::llround(kPcmHistoryMs * static_cast<double>(rate) / 1000.0))));
+        history_window_frames_ = std::min(history_capacity_frames_, wanted_capacity);
         ten_ms_frames_ = std::max(1u,
             static_cast<std::uint32_t>(
                 std::llround(10.0 * static_cast<double>(rate) / 1000.0)));
@@ -173,6 +211,10 @@ public:
     void set_fade_frames(std::uint32_t frames) noexcept { fade_frames_cap_ = frames; }
     void set_splice(bool enabled) noexcept { splice_enabled_ = enabled; }
     [[nodiscard]] std::uint32_t cap_frames() const noexcept { return cap_frames_; }
+    [[nodiscard]] std::uint32_t history_window_frames() const noexcept
+    {
+        return history_window_frames_;
+    }
     [[nodiscard]] std::uint64_t elapsed_frames() const noexcept { return elapsed_frames_; }
     [[nodiscard]] bool has_history() const noexcept { return history_frames() != 0; }
 
@@ -194,8 +236,8 @@ public:
             msq += static_cast<double>(v) * static_cast<double>(v);
         }
         msq /= static_cast<double>(channels_);
-        history_write_ = (history_write_ + 1) % kHistoryCapFrames;
-        if (history_count_ < kHistoryCapFrames) {
+        history_write_ = (history_write_ + 1) % history_capacity_frames_;
+        if (history_count_ < history_capacity_frames_) {
             ++history_count_;
         }
         if (!ema_seeded_) {
@@ -219,10 +261,7 @@ public:
     // 时间线跳变/源断档/会话重置：旧时间线的 PCM 不得作为新时间线的语料。
     void reset_history() noexcept
     {
-        history_write_ = 0;
-        history_count_ = 0;
-        ema_msq_ = 0.0;
-        ema_seeded_ = false;
+        clear_history_state();
         end_episode();
     }
 
@@ -260,7 +299,7 @@ public:
             }
             ++elapsed_frames_;
             ++rendered;
-            read_index_ = (read_index_ + 1) % kHistoryCapFrames;
+            read_index_ = (read_index_ + 1) % history_capacity_frames_;
             if (read_remaining_ != 0) {
                 --read_remaining_;
             }
@@ -271,8 +310,8 @@ public:
                 if (window == 0) {
                     break;
                 }
-                read_index_ = (history_write_ + kHistoryCapFrames - window)
-                    % kHistoryCapFrames;
+                read_index_ = (history_write_ + history_capacity_frames_ - window)
+                    % history_capacity_frames_;
                 read_remaining_ = window;
                 splice_total_ = splice_enabled_ ? std::min(fade_frames_cap_, window) : 0u;
                 splice_remaining_ = splice_total_;
@@ -295,6 +334,15 @@ private:
         return std::min(history_count_, history_window_frames_);
     }
 
+    // 清空环形历史/能量 EMA；容量变化（采样率变化）与显式 reset 共用。
+    void clear_history_state() noexcept
+    {
+        history_write_ = 0;
+        history_count_ = 0;
+        ema_msq_ = 0.0;
+        ema_seeded_ = false;
+    }
+
     void recompute_cap() noexcept
     {
         if (!std::isfinite(cap_ms_) || cap_ms_ <= 0.0) {
@@ -315,11 +363,13 @@ private:
         }
         active_ = true;
         elapsed_frames_ = 0;
-        read_index_ = (history_write_ + kHistoryCapFrames - window) % kHistoryCapFrames;
+        read_index_ = (history_write_ + history_capacity_frames_ - window)
+            % history_capacity_frames_;
         read_remaining_ = window;
         splice_total_ = splice_enabled_ ? std::min(fade_frames_cap_, window) : 0u;
         splice_remaining_ = splice_total_;
-        const auto newest = (history_write_ + kHistoryCapFrames - 1) % kHistoryCapFrames;
+        const auto newest
+            = (history_write_ + history_capacity_frames_ - 1) % history_capacity_frames_;
         for (std::uint32_t ch = 0; ch < channels_; ++ch) {
             splice_from_[ch] = history_[newest * channels_ + ch];
             last_output_[ch] = splice_from_[ch];
@@ -333,8 +383,8 @@ private:
         const auto n = std::min(window, ten_ms_frames_);
         double last_msq = 0.0;
         for (std::uint32_t i = 0; i < n; ++i) {
-            const auto index
-                = (history_write_ + kHistoryCapFrames - n + i) % kHistoryCapFrames;
+            const auto index = (history_write_ + history_capacity_frames_ - n + i)
+                % history_capacity_frames_;
             for (std::uint32_t ch = 0; ch < channels_; ++ch) {
                 const auto v = static_cast<double>(history_[index * channels_ + ch]);
                 last_msq += v * v;
@@ -379,6 +429,7 @@ private:
     std::uint32_t ten_ms_frames_ = 1;
     std::uint32_t fade_frames_cap_ = 0;
     bool splice_enabled_ = true;
+    std::uint32_t history_capacity_frames_ = 0;
     std::vector<float> history_;
     std::size_t history_write_ = 0;
     std::uint32_t history_count_ = 0;
@@ -1470,6 +1521,11 @@ void PlayoutController::set_sample_rate(std::uint32_t rate) noexcept
 std::uint32_t PlayoutController::pcm_conceal_cap_frames() const noexcept
 {
     return concealer_ ? concealer_->cap_frames() : 0;
+}
+
+std::uint32_t PlayoutController::pcm_conceal_history_frames() const noexcept
+{
+    return concealer_ ? concealer_->history_window_frames() : 0;
 }
 
 std::uint64_t PlayoutController::opus_plc_cap_frames() const noexcept

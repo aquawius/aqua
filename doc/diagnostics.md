@@ -580,6 +580,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.fixed_target_startup_ignored` / `event=client.fixed_target_force_hook_ignored` | Warn，无宏，启动期各至多一次 | 固定 target 模式下显式配置了 `--startup-target-ms` / test-only `--test-force-target-slots`：它们不会生效（startup 只服务自适应起步；强制槽钩子位于 `update_target()` 内），只 warn 不拒绝 |
 | `event=client.stall_gate_below_floor` | Warn，无宏，每会话最多一次 | 显式 `--stall-threshold-ms` 在 `(0, 15ms)` 时打一行：`threshold_ms`/`floor_ms`/`threshold_source=exact`。值**不拒绝、不钳制**；提示正常采集块成串间隔约 7–11ms，稳态发送可能被判成 stall |
 | `event=playout.floor_target_ignored` | Info，无宏，每会话最多一次 | `--floor-target-ms > 0` 但会话被确认是 u16 legacy 冻结路径时打一次：`reason=u16_legacy`、`floor_target_ms`。不会拒绝该选项，也不改变 u16 轨迹 |
+| `event=playout.conceal_history_alloc_failed` | Error，无宏 | `set_sample_rate` 把 PCM 40ms 历史容量扩到新采样率时分配失败（OOM）：保留旧容量，窗口会短于 40ms。正常路径不会触发 |
 | `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
 | `event=playout.pot ...` | Trace，`--packet-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `event=playout.pof ...` | Trace，`--packet-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |

@@ -453,9 +453,11 @@ initial_target = prefill_target = reset_target = fixed_slots
   - Opus（有解码器）：`decode_plc` 外推一个 F 帧槽，直到连续掩盖达到
     `max_plc_slots = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0`
     表示关闭 Opus PLC）；超过后静音并继续计数。
-  - PCM（无解码器）：`PcmConcealer` 用**最近 40ms 真实解码 PCM** 合成，绝不把掩盖输出
-    写回历史（无 g^N 语料污染）。合成是"历史重复 + 接缝 crossfade"，第一版不做
-    WSOLA/FFT/phase vocoder，也不做瞬态检测。增益是**时间**的函数（按帧推进、不按槽）：
+  - PCM（无解码器）：`PcmConcealer` 用**最近 40ms 真实解码 PCM** 合成（历史环容量按
+    `ceil(40ms×rate/1000)` 帧换算，48k=1920、96k=3840、192k=7680；上限 768k，构造/
+    会话采样率确定时分配、pull 零分配），绝不把掩盖输出写回历史（无 g^N 语料污染）。
+    合成是"历史重复 + 接缝 crossfade"，第一版不做 WSOLA/FFT/phase vocoder，也不做
+    瞬态检测。增益是**时间**的函数（按帧推进、不按槽）：
     `g(t)=gain0·2^(-0.5·t/10ms)`（0–40ms），随后 raised-cosine 从 0.25 降到 0
     （40–50ms，`pcm_fill_ms` 更短时按 80% 处切分）；`t=cap` 严格为 0。`gain0` 来自
     真实音频通道平均均方的 EMA 与最近 10ms 均方之比，钳在 `[0.5,1]`：只衰减、不放大，
