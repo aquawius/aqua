@@ -1,7 +1,7 @@
 // PCM 缺槽掩盖（fill）：无解码器时用"重复上一槽 + 衰减 + 衔接淡化"顶替缺口。
 //
 // 缺口配方照抄 playout_plc_limit_test.cpp（仓库里已验证过的驱动方式）：
-//   initial_target_ms = 2 × 包长 → target_packets = 2
+//   initial_target_ms = 2 × 包长 → target_slots = 2
 //   先 push 恰好 target + 1 = 3 个槽，再开始 pull → desired = highest - target = 0，
 //   不开播跳，播放头在 0；之后每拍吃一个槽：0、1、2，第 4 拍就是缺口。
 //
@@ -76,7 +76,7 @@ float worst_delta(const std::vector<std::byte>& prev, const std::vector<std::byt
 PlayoutPolicyConfig policy_with(double fill_ms, bool splice = true)
 {
     PlayoutPolicyConfig policy;
-    policy.initial_target_ms = 2 * 5.0; // target_packets = 2
+    policy.initial_target_ms = 2 * 5.0; // target_slots = 2
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 50.0;
     policy.pcm_fill_ms = fill_ms;

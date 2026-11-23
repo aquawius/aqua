@@ -382,7 +382,7 @@ u64 生产路径不同：
 
 | 项 | u16 冻结值 |
 |---|---|
-| 控制状态 | 槽（`current_target_packets_`） |
+| 控制状态 | 槽（`current_target_slots_`） |
 | 速率环 | 纯 P，无积分/前馈 |
 | 上界 | `capacity − 2×packet_ms` |
 | 涨 / 跌 | 2 票上涨 / 6 票下降，每次 1 槽 |

@@ -79,14 +79,14 @@ enum class PlayoutReanchorReason : std::uint8_t {
 struct PlayoutPolicyConfig {
     // 起步门槛（毫秒）：攒够这么多音频才开始推进播放头。由 runtime 注入
     // （自适应 = max(startup_target, 几何地板 + 1) 槽 × packet_ms；旧固定模式 = 4 槽；
-    // 固定毫秒模式由下面的 initial_target_slots 直接给出槽数）。
+    // 固定毫秒模式由下面的 fixed_initial_target_slots 直接给出槽数）。
     // 默认 30 ms 只服务产品装配，测试必须显式给值。
     double initial_target_ms = 30.0;
     // 固定毫秒 target（--fixed-target-ms）解析出的**槽数**（0 = 由
-    // initial_target_ms 折槽）。>0 时 target_packets() 直接返回它：起步/prefill/reset
+    // initial_target_ms 折槽）。>0 时 initial_target_slots() 直接返回它：起步/prefill/reset
     // 与请求毫秒严格同槽，不受 ms→槽 ceil 的浮点往返影响。仅固定毫秒模式写入
     // （旧 4 槽/自适应保持 0，既有轨迹逐位不变）。
-    std::uint32_t initial_target_slots = 0;
+    std::uint32_t fixed_initial_target_slots = 0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
     std::uint32_t reanchor_after_rejects = 3;
@@ -224,21 +224,21 @@ struct PlayoutPolicyConfig {
         }
         return std::max(reanchor_cooldown_ms, 2.0 * pull_interval_ewma_ms);
     }
-    [[nodiscard]] std::uint32_t target_packets(double packet_ms) const noexcept
+    [[nodiscard]] std::uint32_t initial_target_slots(double packet_ms) const noexcept
     {
         if (packet_ms <= 0.0) {
             return 1u;
         }
         // 固定毫秒 target：runtime 已在几何边界解析成槽数，直接用（不再折扣）。
-        if (initial_target_slots != 0) {
-            return initial_target_slots;
+        if (fixed_initial_target_slots != 0) {
+            return fixed_initial_target_slots;
         }
-        // 0 表示"不预填充"（测试与"立即开播"的配置需要它）；正数才钳到至少 1 包。
+        // 0 表示"不预填充"（测试与"立即开播"的配置需要它）；正数才钳到至少 1 槽。
         if (initial_target_ms <= 0.0) {
             return 0u;
         }
-        const auto packets = static_cast<std::uint32_t>(std::ceil(initial_target_ms / packet_ms));
-        return std::max(1u, packets);
+        const auto slots = static_cast<std::uint32_t>(std::ceil(initial_target_ms / packet_ms));
+        return std::max(1u, slots);
     }
     // target 的毫秒公式（单一真相：controller 也调它）。
     //   jitter = max(tail, min(stall, stall_cap))   ← 两项取 max，相加会重复计
@@ -258,13 +258,13 @@ struct PlayoutPolicyConfig {
         const auto lo_ms = floor_ms > 0.0 ? floor_ms : block_ms + packet_ms;
         // 上限只该防"设定值顶到窗口边缘"，不参与"该缓冲多深"的判断。u64 留
         // headroom 槽前向余量（T 顶满旧 cap−2 会冻结 H、挤掉迟到包引发 OOW
-        // 越窗自激）；u16 冻结路径由调用方传 capacity−2 包保持逐位不变。
+        // 越窗自激）；u16 冻结路径由调用方传 capacity−2 槽保持逐位不变。
         // stall_cap_ms 仍是绝对 44（两者语义不同）。
         const auto hi_ms = std::max(lo_ms, max_target_ms);
         return std::clamp(jitter_ms + block_ms + packet_ms, lo_ms, hi_ms);
     }
-    // 允许的连续 PLC 包数。<= 0 = 关闭（不是"允许 1 包"）。
-    [[nodiscard]] std::uint32_t max_plc_packets(double packet_ms) const noexcept
+    // 允许的连续 PLC 槽数。<= 0 = 关闭（不是"允许 1 槽"）。
+    [[nodiscard]] std::uint32_t max_plc_slots(double packet_ms) const noexcept
     {
         if (packet_ms <= 0.0 || max_plc_ms <= 0.0) {
             return 0u;
@@ -290,7 +290,7 @@ public:
     // 并推进时间线，而不是把播放头冻住。冻住会让会话永久静音且时间线不再前进
     // （双线程测试实测：6000 次调用里 5923 次 holding）。
     [[nodiscard]] bool ready_to_play(bool seeded, bool started,
-        std::uint64_t buffered_packets, std::uint64_t target_packets) const noexcept
+        std::uint64_t buffered_slots, std::uint64_t target_slots) const noexcept
     {
         if (!seeded) {
             return false;
@@ -298,7 +298,7 @@ public:
         if (started) {
             return true;
         }
-        return buffered_packets >= target_packets;
+        return buffered_slots >= target_slots;
     }
 
     // 连续越窗是否已经构成"时间线跳变"。只认连续计数，单次抖动不触发。
@@ -312,7 +312,7 @@ public:
     }
 
     // 连续 Late 是否已经说明"播放头结构性地领先于发送端"（而不是偶发乱序）。
-    [[nodiscard]] std::uint32_t late_reanchor_packets(double packet_ms) const noexcept
+    [[nodiscard]] std::uint32_t late_reanchor_slots(double packet_ms) const noexcept
     {
         if (packet_ms <= 0.0 || config_.late_reanchor_ms <= 0.0) {
             return 0;
@@ -324,7 +324,7 @@ public:
     [[nodiscard]] PlayoutReanchorReason late_reanchor_reason(std::uint32_t consecutive_late,
         double packet_ms) const noexcept
     {
-        const auto threshold = late_reanchor_packets(packet_ms);
+        const auto threshold = late_reanchor_slots(packet_ms);
         if (threshold != 0 && consecutive_late >= threshold) {
             return PlayoutReanchorReason::LateBurst;
         }

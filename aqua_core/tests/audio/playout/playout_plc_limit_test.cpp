@@ -61,23 +61,23 @@ std::vector<std::vector<std::byte>> encode_slots(std::uint32_t count)
 
 } // namespace
 
-// 1) 换算：50 ms 在 10 / 5 / 3.65 ms 包下分别是 5 / 10 / 13 包；<= 0 关闭。
-TEST(PlayoutPlcLimitTest, ConvertsMillisecondsToPackets)
+// 1) 换算：50 ms 在 10 / 5 / 3.65 ms 包下分别是 5 / 10 / 13 槽；<= 0 关闭。
+TEST(PlayoutPlcLimitTest, ConvertsMillisecondsToSlots)
 {
     PlayoutPolicyConfig config;
     config.max_plc_ms = 50.0;
-    EXPECT_EQ(config.max_plc_packets(10.0), 5u);
-    EXPECT_EQ(config.max_plc_packets(5.0), 10u);
-    EXPECT_EQ(config.max_plc_packets(3.65), 13u);
+    EXPECT_EQ(config.max_plc_slots(10.0), 5u);
+    EXPECT_EQ(config.max_plc_slots(5.0), 10u);
+    EXPECT_EQ(config.max_plc_slots(3.65), 13u);
 
     config.max_plc_ms = 0.0;
-    EXPECT_EQ(config.max_plc_packets(10.0), 0u) << "0 = 关闭，不是允许 1 包";
+    EXPECT_EQ(config.max_plc_slots(10.0), 0u) << "0 = 关闭，不是允许 1 槽";
     config.max_plc_ms = -1.0;
-    EXPECT_EQ(config.max_plc_packets(10.0), 0u);
+    EXPECT_EQ(config.max_plc_slots(10.0), 0u);
 }
 
-// 2) 上限行为：允许 N 包，第 N+1 包转静音，且 missing 不少计。
-TEST(PlayoutPlcLimitTest, StopsConcealingAfterTheAllowedPackets)
+// 2) 上限行为：允许 N 槽，第 N+1 槽转静音，且 missing 不少计。
+TEST(PlayoutPlcLimitTest, StopsConcealingAfterTheAllowedSlots)
 {
     const auto payloads = encode_slots(4);
     ASSERT_EQ(payloads.size(), 4u) << "Opus 编码不可用";
@@ -87,7 +87,7 @@ TEST(PlayoutPlcLimitTest, StopsConcealingAfterTheAllowedPackets)
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1000;
-    policy.max_plc_ms = 50.0; // 5 ms 包 → 10 包
+    policy.max_plc_ms = 50.0; // 5 ms 包 → 10 槽
     auto created = PlayoutController::create(32, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;
@@ -110,11 +110,11 @@ TEST(PlayoutPlcLimitTest, StopsConcealingAfterTheAllowedPackets)
         missing += r.missing_slots;
         silence += r.silence_frames;
     }
-    const auto allowed = policy.max_plc_packets(5.0);
+    const auto allowed = policy.max_plc_slots(5.0);
     std::printf("PLC_LIMIT allowed=%u plc=%u missing=%llu silence=%llu\n", allowed, plc,
         static_cast<unsigned long long>(missing), static_cast<unsigned long long>(silence));
     EXPECT_EQ(allowed, 10u);
-    EXPECT_EQ(plc, allowed) << "PLC 必须在允许的包数处停止";
+    EXPECT_EQ(plc, allowed) << "PLC 必须在允许的槽数处停止";
     EXPECT_GT(silence, 0u) << "超过上限后应转静音";
     EXPECT_GE(missing, plc) << "missing 是事实口径，不得少于 plc";
 }
@@ -167,7 +167,7 @@ TEST(PlayoutPlcLimitTest, MissingEqualsPlcPlusFailPlusUnmaskedSilence)
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 2 * 5;
     policy.reanchor_after_rejects = 1000;
-    policy.max_plc_ms = 15.0; // 5 ms 包 → 3 包：能同时看到 plc 与未掩盖静音
+    policy.max_plc_ms = 15.0; // 5 ms 包 → 3 槽：能同时看到 plc 与未掩盖静音
     auto created = PlayoutController::create(32, kF, kFrameBytes, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
     PlayoutController& controller = **created;

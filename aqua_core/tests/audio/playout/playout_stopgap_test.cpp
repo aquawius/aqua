@@ -280,7 +280,7 @@ TEST(PlayoutStopgapTest, TargetMaxClampsToCapacityMinusHeadroom)
     EXPECT_EQ(c->target_headroom_slots(), 10u);
     std::uint64_t now = kSecond;
     evaluate(*c, now, 500.0, 120); // 一定顶到上限
-    EXPECT_EQ(c->target_packets(), 45u) << "T_max = cap − headroom = 45（不是旧 53）";
+    EXPECT_EQ(c->target_slots(), 45u) << "T_max = cap − headroom = 45（不是旧 53）";
 }
 
 // 场景 6：删 loss 快攻——loss_events++ 不再抬 T（T 是 jitter buffer，不是丢包计数器）；
@@ -292,16 +292,16 @@ TEST(PlayoutStopgapTest, LossEventsDoNotRaiseTarget)
     std::uint64_t now = kSecond;
     c->update_target({ 0.0, 0.0, 0, -1.0 }, now); // prime 慢评估时钟
     const auto tc = c->target_changes();
-    const auto t0 = c->target_packets();
+    const auto t0 = c->target_slots();
     c->update_target({ 0.0, 0.0, 3, -1.0 }, now + 1'000'000ull); // 3 次丢包
-    EXPECT_EQ(c->target_packets(), t0) << "loss_events 不得抬 T（触发器已拆）";
+    EXPECT_EQ(c->target_slots(), t0) << "loss_events 不得抬 T（触发器已拆）";
     EXPECT_EQ(c->target_changes(), tc);
     c->update_target({ 0.0, 0.0, 3, -1.0 }, now + 2'000'000ull);
-    EXPECT_EQ(c->target_packets(), t0);
+    EXPECT_EQ(c->target_slots(), t0);
     // tail 涨 → 慢评估照常抬 T（控制律本体不动）。
     c->update_target({ 40.0, 0.0, 3, -1.0 }, now + 5 * kSecond);
     c->update_target({ 40.0, 0.0, 3, -1.0 }, now + 10 * kSecond);
-    EXPECT_EQ(c->target_packets(), t0 + 1) << "tail 涨仍经 2 票确认抬 T";
+    EXPECT_EQ(c->target_slots(), t0 + 1) << "tail 涨仍经 2 票确认抬 T";
 }
 
 // 场景 7：高水位用 bl_ewma——T 阶跃/5 槽突发（raw BL 冲高但 ewma 平滑）不 drop；
@@ -373,7 +373,7 @@ TEST(PlayoutStopgapTest, U16TargetHiUnchanged)
     EXPECT_EQ(c->target_headroom_slots(), 2u);
     std::uint64_t now = kSecond;
     evaluate(*c, now, 500.0, 120);
-    EXPECT_EQ(c->target_packets(), 53u) << "u16 hi = cap−2 = 53（与改动前逐位一致）";
+    EXPECT_EQ(c->target_slots(), 53u) << "u16 hi = cap−2 = 53（与改动前逐位一致）";
 }
 
 // 强制 T 测试钩子——n=53 → T=53（钳到旧几何 cap−2，绕过 5s 评估门）；
@@ -386,11 +386,11 @@ TEST(PlayoutStopgapTest, ForcedTargetTestHookCapsToOldGeometry)
     c->update_target({ 0.0, 0.0, 0, -1.0 }, now); // prime 评估时钟
     c->set_test_forced_target_slots(53);
     c->update_target({ 0.0, 0.0, 0, -1.0 }, now + 1'000'000ull); // 5s 门内也生效
-    EXPECT_EQ(c->target_packets(), 53u) << "forced=53 → T=53（锁死复现几何）";
+    EXPECT_EQ(c->target_slots(), 53u) << "forced=53 → T=53（锁死复现几何）";
     c->set_test_forced_target_slots(80);
     c->update_target({ 0.0, 0.0, 0, -1.0 }, now + 2'000'000ull);
-    EXPECT_EQ(c->target_packets(), 53u) << "钳到 cap−2=53（不是 T_max 45）";
+    EXPECT_EQ(c->target_slots(), 53u) << "钳到 cap−2=53（不是 T_max 45）";
     c->set_test_forced_target_slots(0);
     evaluate(*c, now, 0.0, 120); // 恢复慢评估：干净链路向地板回落
-    EXPECT_LT(c->target_packets(), 53u) << "set 0 → 恢复正常控制律";
+    EXPECT_LT(c->target_slots(), 53u) << "set 0 → 恢复正常控制律";
 }

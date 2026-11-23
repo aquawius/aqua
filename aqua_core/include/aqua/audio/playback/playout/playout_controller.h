@@ -345,17 +345,17 @@ public:
     {
         return render_gap_events_.load(std::memory_order_relaxed);
     }
-    [[nodiscard]] std::uint32_t target_packets() const noexcept
+    [[nodiscard]] std::uint32_t target_slots() const noexcept
     {
-        return current_target_packets_.load(std::memory_order_relaxed);
+        return current_target_slots_.load(std::memory_order_relaxed);
     }
-    // 速率环目标水位（ms）= target_packets × packet_ms。
+    // 速率环目标水位（ms）= target_slots × packet_ms。
     // PI 控制律以 exact BL（lead_frames()=H−P，帧）为输入、此目标为设定值；
     // 本 accessor 只暴露设定值，**不改 T/rate 行为**（执行器仍是 StorePlaybackStage 的
     // RateActuator，纯比例；积分项尚未实现）。
     [[nodiscard]] double rate_target_ms() const noexcept
     {
-        return static_cast<double>(current_target_packets_.load(std::memory_order_relaxed))
+        return static_cast<double>(current_target_slots_.load(std::memory_order_relaxed))
             * packet_ms();
     }
     [[nodiscard]] double target_floor_ms() const noexcept
@@ -376,7 +376,7 @@ public:
     {
         return drift_floor_converged_;
     }
-    // 控制律：u64 control state single truth = frames. target_packets()
+    // 控制律：u64 control state single truth = frames. target_slots()
     // is the DERIVED slot view ceil(current_target_frames_/F) published to the audio
     // read path (signatures unchanged). u16 frozen path keeps current_target_frames_
     // unused (slot state stays the truth). Exposed for frames-exact characterization
@@ -586,8 +586,8 @@ private:
     // u16 legacy 是冻结路径：floor 对它必须逐位无影响，因此 u16 一律返回旧
     // configured/startup 值（由调用方传入 u64_session；无参版本读 has_u64_media()）。
     // 仅在构造/reset/开播落点这些**设定值播种**点使用；稳态 T 由 update_target 评估。
-    [[nodiscard]] std::uint32_t startup_target_packets(bool u64_session) const noexcept;
-    [[nodiscard]] std::uint32_t startup_target_packets() const noexcept;
+    [[nodiscard]] std::uint32_t startup_target_slots(bool u64_session) const noexcept;
+    [[nodiscard]] std::uint32_t startup_target_slots() const noexcept;
 
     std::unique_ptr<net::PacketStore> store_;
     PlayoutPolicy policy_;
@@ -707,9 +707,9 @@ private:
     std::atomic<std::uint32_t> plc_fail_slots_ { 0 };
     std::atomic<std::uint32_t> decode_fail_slots_ { 0 };
     std::atomic<std::uint32_t> published_lead_slots_ { 0 };
-    std::atomic<std::uint32_t> current_target_packets_ { 0 };
+    std::atomic<std::uint32_t> current_target_slots_ { 0 };
     // 控制律：u64 control state single truth = frames (push-strand exclusive
-    // write, plain). current_target_packets_ becomes the DERIVED published slot view
+    // write, plain). current_target_slots_ becomes the DERIVED published slot view
     // ceil(current_target_frames_/F) for the audio read path / diag (unchanged
     // signatures). u16 frozen path never reads/writes this (slot state stays truth).
     // 0 = unseeded; update_target re-seeds from the published slot view on first u64

@@ -52,7 +52,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 - 固定 target（ms-unit 清理 P4）：`--fixed-target-ms`（默认 0 = 自适应）把
   T 钉成毫秒常量并关闭全部自适应评估。CLI 契约覆盖默认 0、2.5/5/10/20/40/80 原样保留、
   负值/非有限值/`>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验
-  覆盖解析期与连接期两套 `T_max`；controller 覆盖 `initial_target_slots` 的
+  覆盖解析期与连接期两套 `T_max`；controller 覆盖 `fixed_initial_target_slots` 的
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
   `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。

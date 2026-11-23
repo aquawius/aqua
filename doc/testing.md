@@ -120,7 +120,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   锁定 floor=20ms 与 floor=0 的 u16 起步/评估/开播/reset 轨迹逐位相同。
 - **固定毫秒 target**：CLI 契约锁定默认 0、2.5/5/10/20/40/80 原样保留、负值/非有限值/
   `>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验覆盖解析期与
-  会话精确几何两套 `T_max`；controller 用例锁定 `policy.initial_target_slots` 的
+  会话精确几何两套 `T_max`；controller 用例锁定 `policy.fixed_initial_target_slots` 的
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；`aqua_runtime_tests` 的真实
   ClientRuntime 用例锁定连接期解析（`init_target_ms`/`target_ms` = 固定值）、
   `target_generation`/`target_changes`/`event_eval_count` 恒 0（自适应评估从未运行）、

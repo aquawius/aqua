@@ -133,19 +133,19 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     // 起步时允许第一次重锚：把冷却计数预置成"已过冷却窗口"。
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;
-    current_target_packets_.store(startup_target_packets(),
+    current_target_slots_.store(startup_target_slots(),
         std::memory_order_relaxed);
     target_floor_ms_.store(policy_.config().target_floor_ms, std::memory_order_relaxed);
 }
 
-std::uint32_t PlayoutController::startup_target_packets(bool u64_session) const noexcept
+std::uint32_t PlayoutController::startup_target_slots(bool u64_session) const noexcept
 {
-    const auto configured = policy_.config().target_packets(packet_ms());
+    const auto configured = policy_.config().initial_target_slots(packet_ms());
     // 固定毫秒 target（--fixed-target-ms）：槽数由 runtime 在几何边界解析，
     // 这里只做**结构性**上限（target 必须留在窗口内：capacity−1）。不套 capacity×2/3
     // 的产品比例，也不借用 floor/几何地板——固定就是固定，低于几何地板由 runtime
     // warn。u16 legacy 会话同样按固定值起步（固定模式没有 u64/u16 分叉）。
-    if (policy_.config().initial_target_slots != 0) {
+    if (policy_.config().fixed_initial_target_slots != 0) {
         const auto ceiling = capacity_slots_ > 0 ? capacity_slots_ - 1 : 1u;
         return std::min(configured, std::max(1u, ceiling));
     }
@@ -156,18 +156,18 @@ std::uint32_t PlayoutController::startup_target_packets(bool u64_session) const 
     if (!u64_session || floor_min_ms <= 0.0 || ptime <= 0.0) {
         return configured;
     }
-    const auto floor_packets
+    const auto floor_slots
         = static_cast<std::uint32_t>(std::ceil(floor_min_ms / ptime));
     // 结构性护栏：target 必须留在窗口内（capacity−1）。生产装配在连接期已拒绝
     // floor >= T_max，因此这里不会触发；直接构造 controller 的调用方也不会把
     // 预填充深度推到容量之外。
     const auto ceiling = capacity_slots_ > 0 ? capacity_slots_ - 1 : 1u;
-    return std::min(std::max(configured, floor_packets), ceiling);
+    return std::min(std::max(configured, floor_slots), ceiling);
 }
 
-std::uint32_t PlayoutController::startup_target_packets() const noexcept
+std::uint32_t PlayoutController::startup_target_slots() const noexcept
 {
-    return startup_target_packets(has_u64_media());
+    return startup_target_slots(has_u64_media());
 }
 
 PlayoutController::~PlayoutController() = default;
@@ -277,16 +277,16 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
         update_late_deficit(true, arrival_ns);
         // 首个被接受的 u64 包确认本会话走 exact-media 路径：手工下限从这一刻起
         // 适用，把构造期（会话类型未知）的 configured 起步值补抬到 floor。
-        // floor=0 时 startup_target_packets(true) 就等于 configured，不写任何状态；
+        // floor=0 时 startup_target_slots(true) 就等于 configured，不写任何状态；
         // forced-T 测试钩子显式优先，不能被这拍重播种覆盖。不递增 target_generation：
         // 这是启动播种，不是运行期变更（与构造期初值同语义）。
         if (!had_u64_media && input.media_sequence.has_value()
             && policy_.config().target_floor_min_ms > 0.0
             && test_forced_target_slots_.load(std::memory_order_relaxed) == 0) {
-            const auto seeded = startup_target_packets(true);
-            const auto previous_target = current_target_packets_.load(std::memory_order_relaxed);
+            const auto seeded = startup_target_slots(true);
+            const auto previous_target = current_target_slots_.load(std::memory_order_relaxed);
             if (seeded != previous_target) {
-                current_target_packets_.store(seeded, std::memory_order_relaxed);
+                current_target_slots_.store(seeded, std::memory_order_relaxed);
             }
         }
         return result;
@@ -382,7 +382,7 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     }
     const auto lead = published_lead_frames_.load(std::memory_order_relaxed);
     const auto target_frames = static_cast<std::uint64_t>(
-        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
     const bool starving = lead < target_frames;
 
     // Accepted 渐衰（-3）只在 lead>=target（健康）时生效。卡死态（lead<target）
@@ -513,7 +513,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         reanchor_suppressed_gate_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    const auto target_packets = startup_target_packets();
+    const auto target_slots = startup_target_slots();
     std::uint64_t p_target = 0;
     std::uint64_t k_target = 0;
     if (backward) {
@@ -524,7 +524,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         const bool no_content = published_lead_frames_.load(std::memory_order_relaxed) == 0
             || !started_;
         const auto seen = last_seen_extended_.load(std::memory_order_relaxed);
-        k_target = seen >= target_packets ? seen - target_packets : 0ull;
+        k_target = seen >= target_slots ? seen - target_slots : 0ull;
         if (!no_content) {
             if (const auto first = store_->first_available(); first && k_target < *first) {
                 k_target = *first;
@@ -625,8 +625,8 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         forced != 0) {
         const auto cap = capacity_slots_ > 2 ? capacity_slots_ - 2 : 1u;
         const auto pinned = std::min(forced, cap);
-        const auto previous = current_target_packets_.load(std::memory_order_relaxed);
-        current_target_packets_.store(pinned, std::memory_order_relaxed);
+        const auto previous = current_target_slots_.load(std::memory_order_relaxed);
+        current_target_slots_.store(pinned, std::memory_order_relaxed);
         ++target_changes_;
         // 代次只在钉住值真的变化时递增（钩子每包调用一次，不能每包都算新代次）。
         // 强制路径不写 frames 控制态（放开时由 eval 自愈），from/to_frames 用
@@ -799,7 +799,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // cap (effective 4ms/s), independent reserve decays over a 30s clean window.
     // u16 frozen path keeps slot state + pure P (+1 slot, 2-vote rise / 6-vote
     // fall, cap-2, no floor channel) BIT-EXACT in the else branch.
-    const auto current = current_target_packets_.load(std::memory_order_relaxed);
+    const auto current = current_target_slots_.load(std::memory_order_relaxed);
     const auto floor_slots = std::max(1u,
         static_cast<std::uint32_t>(std::ceil(effective_floor_ms / packet_ms())));
     const bool floor_driven_fall = has_u64_media() && desired <= floor_slots;
@@ -865,7 +865,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             target_reserve_base_frames_ = risen > floor_frames ? risen - floor_frames : 0;
             target_reserve_clean_votes_ = 0;
             const auto risen_slots = static_cast<std::uint32_t>(ceil_div(risen, F));
-            current_target_packets_.store(risen_slots, std::memory_order_relaxed);
+            current_target_slots_.store(risen_slots, std::memory_order_relaxed);
             ++target_changes_;
             if (risen != cur_frames) {
                 note_target_change(current, risen_slots, cur_frames, risen, "rise", desired,
@@ -900,7 +900,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                         const std::uint64_t fallen = cur_frames - step;
                         current_target_frames_ = fallen;
                         const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
-                        current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
+                        current_target_slots_.store(fallen_slots, std::memory_order_relaxed);
                         ++target_changes_;
                         if (fallen != cur_frames) {
                             note_target_change(current, fallen_slots, cur_frames, fallen,
@@ -921,7 +921,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                             const std::uint64_t fallen = std::max(cur_frames - F, fall_target);
                             current_target_frames_ = fallen;
                             const auto fallen_slots = static_cast<std::uint32_t>(ceil_div(fallen, F));
-                            current_target_packets_.store(fallen_slots, std::memory_order_relaxed);
+                            current_target_slots_.store(fallen_slots, std::memory_order_relaxed);
                             ++target_changes_;
                             if (fallen != cur_frames) {
                                 note_target_change(current, fallen_slots, cur_frames, fallen,
@@ -957,7 +957,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             if (++target_rise_votes_ >= 2) {
                 target_rise_votes_ = 0;
                 const auto risen = current + 1;
-                current_target_packets_.store(risen, std::memory_order_relaxed);
+                current_target_slots_.store(risen, std::memory_order_relaxed);
                 ++target_changes_;
                 // u16 无 frames 控制态：from/to_frames 由槽视图派生（F 帧/槽）。
                 note_target_change(current, risen,
@@ -976,7 +976,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #endif
             if (++target_fall_votes_ >= fall_threshold) {
                 target_fall_votes_ = 0;
-                current_target_packets_.store(current - 1, std::memory_order_relaxed);
+                current_target_slots_.store(current - 1, std::memory_order_relaxed);
                 ++target_changes_;
                 note_target_change(current, current - 1,
                     static_cast<std::uint64_t>(current) * frame_count_,
@@ -1151,7 +1151,7 @@ std::uint64_t PlayoutController::hold_cap_frames() const noexcept
     // 否则 hold 期 store floor 不动而新内容持续到达会越窗。换算成帧（按当前采样率）。
     const auto pm = packet_ms();
     const auto target_ms = static_cast<double>(
-        current_target_packets_.load(std::memory_order_relaxed)) * pm;
+        current_target_slots_.load(std::memory_order_relaxed)) * pm;
     const auto cap_ms = std::min(std::max(0.0, capacity_ms() - target_ms - pm), 200.0);
     return static_cast<std::uint64_t>(cap_ms * static_cast<double>(sample_rate_) / 1000.0);
 }
@@ -1297,14 +1297,14 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         }
         // 网络丢包 PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
         if (decoder_ != nullptr
-            && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+            && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
             const auto plc = decoder_->decode_plc(frame_count_);
             if (plc.size() == slot_bytes_) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
                 if (consecutive_plc_ == 0) {
                     log_debug_fmt(
                         "event=playout.conceal_start expected_slots={} mode=opus_plc max_plc_slots={}",
-                        expected, policy_.config().max_plc_packets(packet_ms()));
+                        expected, policy_.config().max_plc_slots(packet_ms()));
                 }
 #endif
                 std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
@@ -1319,14 +1319,14 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         else if (decoder_ != nullptr) {
             ++consecutive_plc_; // 超上限：继续计数，直到遇到真实包
         }
-        // PCM 填补（无解码器）：整槽重复上一槽 + 连填 ×0.5；上限复用 max_plc_packets()。
+        // PCM 填补（无解码器）：整槽重复上一槽 + 连填 ×0.5；上限复用 max_plc_slots()。
         else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
-            && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+            && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
             if (consecutive_plc_ == 0) {
                 log_debug_fmt(
                     "event=playout.conceal_start expected_slots={} mode=pcm_fill max_plc_slots={}",
-                    expected, policy_.config().max_plc_packets(packet_ms()));
+                    expected, policy_.config().max_plc_slots(packet_ms()));
             }
 #endif
             std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
@@ -1432,7 +1432,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             // 严格大于：100 ms callback 的正常间隔恰好等于 restart_gap_ms 的默认值，
             // 用 >= 会把每一次正常 pull 都判成停顿，EWMA 永远建立不起来。
             && (now_ns - last_pull_ns_) > restart_threshold_ns()) {
-            const auto target = target_packets();
+            const auto target = target_slots();
             const auto seen = std::max(producer_highest_.load(std::memory_order_relaxed),
                 last_seen_extended_.load(std::memory_order_relaxed));
             // lead 用帧算（先判大小再相减，避免下溢），再换成毫秒比较。
@@ -1482,7 +1482,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto content_head = u64_media
         ? store_->media_frontier() + frame_count_
         : (highest + 1) * frame_count_;
-    const auto target_slots = startup_target_packets();
+    const auto target_slots = startup_target_slots();
     const auto target_frames = static_cast<std::uint64_t>(target_slots) * frame_count_;
 
     bool ready;
@@ -1551,7 +1551,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         && content_head <= clock_.media_frames();
     const bool src_silence = source_silence_.load(std::memory_order_relaxed);
     const auto t_frames = static_cast<std::uint64_t>(
-        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
     const auto p_entry = clock_.media_frames();
     // 高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍
     // actuator_.update 后喂入），替代 raw BL——滤掉采集突发与 T 阶跃的 PI 滞后；
@@ -1559,7 +1559,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // high_water_ms 仍 max(10ms, arrival_gap_p99)；持续≥2 拍 → DropToTarget。
     const auto high_water_ms = std::max(10.0, arrival_gap_p99_ms_.load(std::memory_order_relaxed));
     const auto target_ms = static_cast<double>(
-        current_target_packets_.load(std::memory_order_relaxed)) * packet_ms();
+        current_target_slots_.load(std::memory_order_relaxed)) * packet_ms();
     const bool high_water = u64_media && started_
         && bl_ewma_ms_.load(std::memory_order_relaxed) > target_ms + high_water_ms;
     high_water_beats_ = high_water ? high_water_beats_ + 1 : 0;
@@ -1636,7 +1636,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // re-prefill（started_=false，不 fast_start）打破"H 冻结→OOW 自激"。
     if (drop_beat) {
         hold_frames_ = 0;
-        const auto t_slots = current_target_packets_.load(std::memory_order_relaxed);
+        const auto t_slots = current_target_slots_.load(std::memory_order_relaxed);
         const auto a_frames = last_seen_extended_.load(std::memory_order_relaxed) * frame_count_;
         // 加法防下溢：不先做 A_frames−H。frontier_empty 已含 u64 && started_。
         const bool forward = frontier_empty && t_slots < capacity_slots_
@@ -1748,10 +1748,10 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         if (current_slot_kind_ == SlotKind::Missing && !current_slot_valid_) {
             if (const auto m_next = store_->first_available_media(); m_next && *m_next > P) {
                 const auto cap_frames = static_cast<std::uint64_t>(
-                    policy_.config().max_plc_packets(packet_ms())) * frame_count_;
+                    policy_.config().max_plc_slots(packet_ms())) * frame_count_;
                 if (*m_next - P > cap_frames) {
                     const auto t_frames = static_cast<std::uint64_t>(
-                        current_target_packets_.load(std::memory_order_relaxed)) * frame_count_;
+                        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
                     const auto jump_to = *m_next >= t_frames ? *m_next - t_frames : P;
                     if (jump_to > P) {
                         const auto n = static_cast<std::uint32_t>(
@@ -1805,7 +1805,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 fill_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
                 result.fill_slots += slots_touched;
             } else if (decoder_ != nullptr
-                       && consecutive_plc_ < policy_.config().max_plc_packets(packet_ms())) {
+                       && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
                 // Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
                 const auto plc = decoder_->decode_plc(frame_count_);
                 if (plc.size() == slot_bytes_) {
@@ -1947,9 +1947,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 static_cast<std::uint64_t>(kLeadBuckets - 1)));
         lead_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
         lead_samples_.fetch_add(1, std::memory_order_relaxed);
-        const auto target_packets = policy_.config().target_packets(packet_ms());
-        const double target_ms = static_cast<double>(target_packets) * packet_ms();
-        if (target_packets != 0 && lead_ms > 2.0 * target_ms) {
+        const auto initial_slots = policy_.config().initial_target_slots(packet_ms());
+        const double target_ms = static_cast<double>(initial_slots) * packet_ms();
+        if (initial_slots != 0 && lead_ms > 2.0 * target_ms) {
             lead_over_double_target_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -2020,9 +2020,9 @@ void PlayoutController::reset() noexcept
         // 新会话的 target 重播种是**实际变更**（旧 T 不属于新流）：代次同样 +1，
         // 保证"gen 不变 ⇒ T 不变"这条 trace 不变量在 reset 边界也成立。reset 在
         // 控制线程且双方静止，不产生 RT 日志。
-        const auto reseeded = startup_target_packets(u64_session_before_reset);
-        const auto previous = current_target_packets_.load(std::memory_order_relaxed);
-        current_target_packets_.store(reseeded, std::memory_order_relaxed);
+        const auto reseeded = startup_target_slots(u64_session_before_reset);
+        const auto previous = current_target_slots_.load(std::memory_order_relaxed);
+        current_target_slots_.store(reseeded, std::memory_order_relaxed);
         if (reseeded != previous) {
             target_generation_.fetch_add(1, std::memory_order_relaxed);
         }

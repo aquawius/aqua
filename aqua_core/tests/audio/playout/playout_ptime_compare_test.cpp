@@ -8,7 +8,7 @@
 // 于是 lead 的期望值系统性变成 setpoint - J/2——那是剖面性质，不是实现性质，
 // 会把测试的通过与否绑在抖动分布上。
 //
-// 另外 target_packets = ceil(30 / packet_ms) 是向上取整，真实 setpoint 不是 30 ms：
+// 另外 target_slots = ceil(30 / packet_ms) 是向上取整，真实 setpoint 不是 30 ms：
 // PCM 9 包 = 32.81 ms，Opus 3 包 = 30.0 ms。判据必须围绕 setpoint，而不是名义值。
 //
 // "同一剖面"的定义是可验证的：两条 run 共用同一个 u[]（固定种子），
@@ -154,7 +154,7 @@ TEST(PlayoutPtimeCompareTest, SameJitterProfileLandsInTheSameWindow)
         static_cast<unsigned long long>(opus.plc), static_cast<unsigned long long>(opus.reanchor),
         static_cast<unsigned long long>(opus.forward_jumps));
 
-    // 1) 落窗：围绕**真实 setpoint**（ceil 后的包数 × 包长），而不是名义 30 ms。
+    // 1) 落窗：围绕**真实 setpoint**（ceil 后的槽数 × 包长），而不是名义 30 ms。
     const auto pcm_target_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / pcm.packet_ms));
     const auto opus_target_pk = static_cast<std::uint32_t>(std::ceil(kTargetMs / opus.packet_ms));
     const double pcm_setpoint = static_cast<double>(pcm_target_pk) * pcm.packet_ms;

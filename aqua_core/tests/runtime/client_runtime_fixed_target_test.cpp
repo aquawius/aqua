@@ -276,10 +276,10 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdapti
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
     // 连接期解析：initial target = ceil(40ms / 10ms) = 4 槽，且槽数作为权威值进入策略。
-    ASSERT_EQ(store->target_packets(), 4u);
-    ASSERT_EQ(store->policy().config().initial_target_slots, 4u);
+    ASSERT_EQ(store->target_slots(), 4u);
+    ASSERT_EQ(store->policy().config().fixed_initial_target_slots, 4u);
     EXPECT_DOUBLE_EQ(store->policy().config().initial_target_ms, 40.0);
-    EXPECT_EQ(store->policy().config().target_packets(store->packet_ms()), 4u)
+    EXPECT_EQ(store->policy().config().initial_target_slots(store->packet_ms()), 4u)
         << "ms→槽必须直接命中固定槽数，不得浮点往返漂移";
 
     // 推 8 槽：prefill 门槛 = 固定 4 槽；开播落点 = 固定槽数。
@@ -306,7 +306,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdapti
     for (int i = 0; i < 20; ++i) {
         mock->invoke_callback();
     }
-    EXPECT_EQ(store->target_packets(), 4u) << "固定 target 不随实测抖动/地板变化";
+    EXPECT_EQ(store->target_slots(), 4u) << "固定 target 不随实测抖动/地板变化";
     EXPECT_EQ(store->target_generation(), 0u) << "自适应评估从未运行（无实际 T 变更）";
     EXPECT_EQ(store->target_changes(), 0u) << "涨/跌/forced 动作计数必须为 0";
     EXPECT_EQ(store->event_eval_count(), 0u) << "stall 事件触发评估不得运行";
@@ -343,8 +343,8 @@ TEST(ClientRuntimeFixedTargetTest, LegacyFixedBoolStillStartsAtFourSlots)
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
-    EXPECT_EQ(store->target_packets(), 4u) << "C ABI 固定模式仍是 4 槽";
-    EXPECT_EQ(store->policy().config().initial_target_slots, 0u)
+    EXPECT_EQ(store->target_slots(), 4u) << "C ABI 固定模式仍是 4 槽";
+    EXPECT_EQ(store->policy().config().fixed_initial_target_slots, 0u)
         << "旧路径不写固定槽数覆盖，保持历史 initial_target_ms 路径";
     const auto snap = rt.take_diagnostics_snapshot();
     EXPECT_FALSE(snap.playout_decision.adaptive);
@@ -384,7 +384,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
     // 固定值不被几何地板抬起（也不被 startup target 抬高）。
-    EXPECT_EQ(store->target_packets(), 2u) << "固定就是固定：低于地板也不抬升";
+    EXPECT_EQ(store->target_slots(), 2u) << "固定就是固定：低于地板也不抬升";
     const auto snap = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap.playout_decision.geometric_floor_slots, 3u);
     EXPECT_EQ(snap.playout.target_slots, 2u);
@@ -392,7 +392,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     EXPECT_DOUBLE_EQ(snap.playout_decision.fixed_target_ms, 20.0);
 
     // test-only 强制槽钩子：评估不运行，所以钩子（在 update_target 内）恒不生效。
-    EXPECT_EQ(store->target_packets(), 2u) << "强制槽钩子在固定模式下必须 inert";
+    EXPECT_EQ(store->target_slots(), 2u) << "强制槽钩子在固定模式下必须 inert";
     EXPECT_EQ(store->target_generation(), 0u);
 
     {
@@ -446,7 +446,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         ASSERT_TRUE(rt.start()) << "87ms < 连接期 T_max 87.5ms，必须接受";
         auto* store = rt.test_playout_store();
         ASSERT_NE(store, nullptr);
-        EXPECT_EQ(store->target_packets(), 24u)
+        EXPECT_EQ(store->target_slots(), 24u)
             << "ceil(87 / 3.6458) = 24 槽（毫秒值仍严格小于 T_max）";
         rt.stop();
     }

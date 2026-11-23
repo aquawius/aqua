@@ -450,13 +450,13 @@ initial_target = prefill_target = reset_target = fixed_slots
   解码器 PLC。
 - `Missing` 且**网络侧缺失**：
   - Opus：解码器 PLC 外推一个 F 帧槽，直到连续 PLC 达到
-    `max_plc_packets = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0` 表示
+    `max_plc_slots = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0` 表示
     关闭 PLC，缺口直接静音）；超过后直接静音并继续计数。
   - PCM：重复上一槽 + 整槽淡出到静音，同样受 50ms 上限约束；没有上一槽时直接静音。
   - 以上计入 `conceal_loss_slots++`；PLC 失败/几何错误另计。
 - 已知的亚槽洞 `P < m`：先按源/网络分类填洞（PCM 填充/Opus PLC/静音），再进入包内容；
   洞触及的网格槽数计入对应 conceal 分账。
-- 长洞跳转：若下一个可用包的精确起点 `m_next` 与 P 的差超过 PLC 上限（`max_plc_packets × F`），
+- 长洞跳转：若下一个可用包的精确起点 `m_next` 与 P 的差超过 PLC 上限（`max_plc_slots × F`），
   不逐槽掩盖，直接静音跳到 `m_next − T`（深度 T），继续播放；这是输出侧跳跃，不是 drop/epoch。
 - 接缝淡化：槽缝与恢复点用约 1.33ms 线性 crossfade（`pcm_fade_ms`，按声道逐个处理），
   只改输出样本、不动时间轴；PCM 填补的整槽淡出不受 splice 开关影响。

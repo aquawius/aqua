@@ -546,7 +546,7 @@ TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
     // 窗口内 burst 51..98（98−44=54 < capacity 55 → Accepted），把前沿真正推到 98。
     for (std::uint16_t s = 51; s <= 98; ++s) { push(s); now += 2'000'000ull; }
     (void)c->pull(out, now); // 更新 published lead（不是 stale 值）
-    ASSERT_GT(c->lead_slots(), c->target_packets()) << "buffer 必须真正充足";
+    ASSERT_GT(c->lead_slots(), c->target_slots()) << "buffer 必须真正充足";
     const auto supp_before = c->reanchor_suppressed();
     // 68 个 Late（seq<floor）：deficit 累积但 lead>=target 不触发;旧 consecutive_late
     // 路径会挂起 LateBurst 请求。
@@ -558,7 +558,7 @@ TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
     EXPECT_EQ(c->reanchor_count(), 0u) << "buffer 充足时高 late 速率不应重锚";
     EXPECT_GT(c->reanchor_suppressed(), supp_before)
         << "旧 late_burst 请求被压制（验证真实路径，不是没请求）";
-    EXPECT_GT(c->lead_slots(), c->target_packets());
+    EXPECT_GT(c->lead_slots(), c->target_slots());
 }
 
 // 边界 2：源断档（Missing，非 Late）不触发 deficit 检测。
@@ -719,12 +719,12 @@ TEST(PlayoutControllerTest, NetworkLossConcealsWithoutRaisingTarget)
     // 隔离验证"丢包不抬 T"（快攻已删，loss_events 只用于 loss_clean 与诊断）。
     c->update_target({ 0.0, 0.0, 0 }, now);
     const auto tc = c->target_changes();
-    const auto t0 = c->target_packets();
+    const auto t0 = c->target_slots();
     c->update_target({ 0.0, 0.0, 1 }, now + 1'000'000ull); // 一次网络丢包 → T 不变
     EXPECT_EQ(c->target_changes(), tc);
-    EXPECT_EQ(c->target_packets(), t0);
+    EXPECT_EQ(c->target_slots(), t0);
     c->update_target({ 0.0, 0.0, 1 }, now + 2'000'000ull); // 同一 loss_events 也不抬
-    EXPECT_EQ(c->target_packets(), t0);
+    EXPECT_EQ(c->target_slots(), t0);
 }
 
 // 回归：几何阈值（~endpoint+callback+slack≈24ms）抓住 70ms 设备切换空档，
@@ -1967,7 +1967,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
             100'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
     EXPECT_NEAR(c->drift_floor_ms(), 48.0, 0.5) << "构造：旧流收敛档地板 48ms";
-    EXPECT_GT(c->target_packets(), 6u) << "构造：旧流评估已抬 T（reset 应重播种回 6）";
+    EXPECT_GT(c->target_slots(), 6u) << "构造：旧流评估已抬 T（reset 应重播种回 6）";
 
     // ---- generation 变化 → Resync → service_resync（复用同一 controller）----
     constexpr std::uint64_t kResyncNs = 131'000'000'000ull;
@@ -1983,7 +1983,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->frontier(), 0u)
         << "旧流残留地雷：last_seen_extended_ 必须清零——旧 A=30000 残留会让前向重锚判据恒真";
     EXPECT_DOUBLE_EQ(c->drift_floor_ms(), 0.0) << "旧漂移地板诊断原子必须清零";
-    EXPECT_EQ(c->target_packets(), 6u) << "T 重播种为 policy 默认（不带旧流抬升）";
+    EXPECT_EQ(c->target_slots(), 6u) << "T 重播种为 policy 默认（不带旧流抬升）";
 
     // ---- 新流（ssrc=2，seq 从 0 起）正常开播，不 Late/OOW ----
     // 新流到达紧跟 generation 变化时刻（漂移锚点不被空档污染）。
@@ -2034,7 +2034,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     // 当前控制律（fast attack）：desired=ceil(18ms/2ms)=9 槽 > reset 种子 6 槽 → 首评估
     // 即快攻击抬 T 到地板 9 槽（gap=6ms<=25ms 帽，1 拍）。旧 2 票慢升此拍仍 6 槽。
     // 前跳落点 H−T 随之用当前控制律的 T（核心断言"新流坐标 H−T 非旧 A−T"不变）。
-    const auto t_first_eval = c->target_packets();
+    const auto t_first_eval = c->target_slots();
     EXPECT_EQ(t_first_eval, 9u) << "快攻击：地板 18ms 驱动 T 6->9 槽（1 评估）";
 
     // ---- 前向重锚地雷拍——新流抽干 + hold 超时，不得伪 ForwardReanchor ----
@@ -2082,15 +2082,15 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
 
 // ---- PI 接口预留（后续控制律使用）+ diag surface ----
 
-// rate_target_ms() 暴露速率环设定值（target_packets×packet_ms），exact BL（lead_frames）
+// rate_target_ms() 暴露速率环设定值（target_slots×packet_ms），exact BL（lead_frames）
 // 是 PI 输入；只暴露设定值，不改 T/rate 行为。
 TEST(PlayoutControllerTest, RateTargetMsExposesSettingValue)
 {
     auto c = make_silence_controller(); // T=6 槽，packet_ms=2.0
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_slots(), 6u);
     EXPECT_DOUBLE_EQ(c->packet_ms(), 2.0);
-    EXPECT_DOUBLE_EQ(c->rate_target_ms(), 12.0) << "rate_target_ms = target_packets × packet_ms";
+    EXPECT_DOUBLE_EQ(c->rate_target_ms(), 12.0) << "rate_target_ms = target_slots × packet_ms";
     // exact BL 输入接口存在（lead_frames=H−P）；PI 控制律后续实现，此处仅接口预留。
     EXPECT_EQ(c->lead_frames(), 0u);
 }
@@ -2577,18 +2577,18 @@ TEST(PlayoutControllerTest, FloorDrivenDescentFastFallU64)
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
     enable_u64(*c); // has_u64_media；不设 source_clock → 冷启档 → 400ppm 界
-    const auto start = c->target_packets();
+    const auto start = c->target_slots();
     ASSERT_GT(start, 6u) << "起步须高于地板 6 槽才有下降空间";
     // 地板 = 400ppm×10s + packet2 + 实测 block3 + margin2 = 11ms → 6 槽；desired 钉地板。
     // 干净窗（loss0/stall0/非 Starved）→ 快降门控通过；gap=12ms<=20ms 帽 → 一拍到地板。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u) << "12ms gap <= 20ms 帽 → 1 次评估（5s）到地板（非旧 10s/槽）";
+    EXPECT_EQ(c->target_slots(), 6u) << "12ms gap <= 20ms 帽 → 1 次评估（5s）到地板（非旧 10s/槽）";
     EXPECT_EQ(c->target_frames(), 6u * kDriftF) << "frames-exact：6 槽×96 帧（控制态单一真相）";
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "无攻击买入 → reserve 恒 0（不棘轮）";
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 15'000'000'000ull);
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 20'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u) << "钉在地板（无 sawtooth、无棘轮）";
+    EXPECT_EQ(c->target_slots(), 6u) << "钉在地板（无 sawtooth、无棘轮）";
 }
 
 // 当前控制律帽绑定：gap > 20ms 时每拍降步长恰 20ms（frames-exact，有效 4ms/s）。
@@ -2605,13 +2605,13 @@ TEST(PlayoutControllerTest, FloorDrivenFastFallCapBindsAt20msU64)
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
     enable_u64(*c);
-    ASSERT_EQ(c->target_packets(), 20u);
+    ASSERT_EQ(c->target_slots(), 20u);
     // 地板 11ms/6 槽，desired 钉地板；gap=28ms > 20ms 帽。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 10u) << "第 1 拍降 20ms=10 槽（帽绑定，非整 gap）";
+    EXPECT_EQ(c->target_slots(), 10u) << "第 1 拍降 20ms=10 槽（帽绑定，非整 gap）";
     EXPECT_EQ(c->target_frames(), 10u * kDriftF) << "frames-exact 累减 960 帧（20ms×48k）";
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u) << "第 2 拍降余下 8ms → 地板（2 拍=10s，28ms gap）";
+    EXPECT_EQ(c->target_slots(), 6u) << "第 2 拍降余下 8ms → 地板（2 拍=10s，28ms gap）";
 }
 
 // 对照：抖动驱动下降（desired 仍在地板之上）保持 6 票/30s，保留 anti-sawtooth。
@@ -2626,16 +2626,16 @@ TEST(PlayoutControllerTest, JitterDrivenDescentKeeps30sChannelU64)
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
     enable_u64(*c);
-    const auto start = c->target_packets();
+    const auto start = c->target_slots();
     ASSERT_GT(start, 13u);
     // tail_p99=20 → jitter20 + block3 + packet2 = 25ms → desired 13 槽 > 地板 6 槽（抖动驱动）。
     for (int k = 0; k < 5; ++k) {
         c->update_target({ 20.0, 0.0, 0, 3.0 },
             5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
-        EXPECT_EQ(c->target_packets(), start) << "前 5 票不降（阈值 6）";
+        EXPECT_EQ(c->target_slots(), start) << "前 5 票不降（阈值 6）";
     }
     c->update_target({ 20.0, 0.0, 0, 3.0 }, 30'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
+    EXPECT_EQ(c->target_slots(), start - 1u) << "第 6 票才降 1 槽（30s/槽，抖动驱动慢放）";
 }
 
 // ---- Control-law anchor tests (frames-exact) ----
@@ -2691,7 +2691,7 @@ TEST(PlayoutControllerTest, FastAttackFramesExactPtimeMatrixU64)
             c->update_target({ 30.0 - ptime_ms, 0.0, 0, 0.0 },
                 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
         }
-        const auto cur_slots0 = c->target_packets();
+        const auto cur_slots0 = c->target_slots();
         const double cur_ms0 = static_cast<double>(cur_slots0) * ptime_ms;
         const auto frames0 = c->target_frames();
         EXPECT_EQ(frames0, static_cast<std::uint64_t>(cur_slots0) * F);
@@ -2714,7 +2714,7 @@ TEST(PlayoutControllerTest, FastAttackFramesExactPtimeMatrixU64)
         // (±1 slot absorbs the derived ceil quantization; at 20ms ptime the slot
         // view converges in 2 evals while frames keep catching up.)
         c->update_target({ tail_step, 0.0, 0, 0.0 }, 25'000'000'000ull);
-        const auto cur_slots2 = c->target_packets();
+        const auto cur_slots2 = c->target_slots();
         EXPECT_LE(cur_slots2, desired_slots) << "never overshoots desired";
         EXPECT_GE(cur_slots2 + 1u, desired_slots)
             << "0->50ms converges within 2 evals (10s), ptime-independent";
@@ -2740,14 +2740,14 @@ TEST(PlayoutControllerTest, FastFallCapPtimeMatrixU64)
         const auto floor_slots = static_cast<std::uint32_t>(
             std::ceil((6.0 + ptime_ms) / ptime_ms));
         const auto max_slot_drop = static_cast<std::uint32_t>(std::ceil(20.0 / ptime_ms)) + 1u;
-        auto prev_slots = c->target_packets();
+        auto prev_slots = c->target_slots();
         ASSERT_GT(prev_slots, floor_slots);
         for (int k = 0; k < 16; ++k) {
             const auto before = c->target_frames();
             c->update_target({ 0.0, 0.0, 0, 0.0 },
                 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
             const auto after = c->target_frames();
-            const auto cur_slots = c->target_packets();
+            const auto cur_slots = c->target_slots();
             if (after < before) {
                 EXPECT_LE(before - after, kFallCapFrames)
                     << "per-beat fall <= 20ms cap (frames-exact, time not slots)";
@@ -2760,7 +2760,7 @@ TEST(PlayoutControllerTest, FastFallCapPtimeMatrixU64)
                 break;
             }
         }
-        EXPECT_EQ(c->target_packets(), floor_slots) << "fast fall reaches the floor";
+        EXPECT_EQ(c->target_slots(), floor_slots) << "fast fall reaches the floor";
         EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "no attack -> reserve 0";
     }
 }
@@ -2779,7 +2779,7 @@ TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
     // block3 -> floor = 4+2+3+2 = 11ms = 6 slots. Attack desired to 30ms (15 slots)
     // via tail=25 (25+3+2=30): gap=18ms=864 frames <= 25ms cap -> ONE eval attack.
     c->update_target({ 25.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 15u) << "fast attack buys 15 slots in one eval";
+    EXPECT_EQ(c->target_slots(), 15u) << "fast attack buys 15 slots in one eval";
     EXPECT_EQ(c->target_frames(), 15u * F);
     // reserve base = risen - floor = (15-6)*96 = 864 frames = 18ms. Hold desired==cur
     // (clean: stall0/loss0) -> reserve decays 18->0 linearly over 6 clean evals (30s).
@@ -2792,7 +2792,7 @@ TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
         EXPECT_NEAR(c->target_reserve_ms(), expect, 0.01)
             << "linear reserve decay at clean eval " << k;
         EXPECT_LT(c->target_reserve_ms(), prev_reserve) << "monotone decay (no ratchet)";
-        EXPECT_EQ(c->target_packets(), 15u)
+        EXPECT_EQ(c->target_slots(), 15u)
             << "reserve decay alone does not move T while desired==cur";
         prev_reserve = c->target_reserve_ms();
     }
@@ -2801,7 +2801,7 @@ TEST(PlayoutControllerTest, ReserveDecaysOver30sCleanNoRatchetU64)
     EXPECT_NEAR(c->drift_floor_ms(), 11.0, 0.5);
     // No ratchet: once reserve is 0, a clean fall returns all the way to the floor.
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 40'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u) << "fall to floor (reserve 0, no permanent cushion)";
+    EXPECT_EQ(c->target_slots(), 6u) << "fall to floor (reserve 0, no permanent cushion)";
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
 }
 
@@ -2817,15 +2817,15 @@ TEST(PlayoutControllerTest, FloorBlockOnlyStepFastAttackU64)
     enable_u64_ptime(*c, F);
     // block3 settles floor=11ms/6 slots, desired=floor (tail0/stall0).
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_slots(), 6u);
     // Step BLOCK 3->40ms (no tail/stall): floor=4+2+40+2=48ms=24 slots, desired=24.
     // gap = 24-6 = 18 slots = 36ms -> ceil(36/25)=2 evals at 5ms/s.
     c->update_target({ 0.0, 0.0, 0, 40.0 }, 10'000'000'000ull);
-    EXPECT_GE(c->target_packets(), 15u)
+    EXPECT_GE(c->target_slots(), 15u)
         << "floor/block-only fast attack: >=9 slots in one eval (legacy was +1)";
     EXPECT_LE(c->target_frames() - 6u * F, 1200u) << "rise capped at 25ms (1200 frames)";
     c->update_target({ 0.0, 0.0, 0, 40.0 }, 15'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 24u) << "converges to floor/block desired in 2 evals (10s)";
+    EXPECT_EQ(c->target_slots(), 24u) << "converges to floor/block desired in 2 evals (10s)";
     EXPECT_EQ(c->target_frames(), 24u * F);
 }
 
@@ -2842,28 +2842,28 @@ TEST(PlayoutControllerTest, U16FrozenPathUnchangedByControlLaw)
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
     ASSERT_FALSE(c->has_u64_media()) << "no u64 push -> frozen u16 path";
-    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_slots(), 6u);
     EXPECT_EQ(c->target_frames(), 0u) << "u16: no frames control state";
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0) << "u16: no reserve channel";
     std::uint64_t now = 1'000'000'000ull;
     // Heavy jitter raises desired above cur. u16 rise needs 2 votes (+1 slot only).
     now += 5'000'000'000ull;
     c->update_target({ 40.0, 0.0 }, now);
-    EXPECT_EQ(c->target_packets(), 6u) << "u16 first eval only counts a vote (no fast attack)";
+    EXPECT_EQ(c->target_slots(), 6u) << "u16 first eval only counts a vote (no fast attack)";
     EXPECT_EQ(c->target_frames(), 0u);
     now += 5'000'000'000ull;
     c->update_target({ 40.0, 0.0 }, now);
-    EXPECT_EQ(c->target_packets(), 7u) << "u16 +1 slot after 2 votes (10s), NOT 25ms fast attack";
+    EXPECT_EQ(c->target_slots(), 7u) << "u16 +1 slot after 2 votes (10s), NOT 25ms fast attack";
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
     // u16 fall needs 6 votes (-1 slot), unchanged by B.
     for (int k = 0; k < 5; ++k) {
         now += 5'000'000'000ull;
         c->update_target({ 2.0, 0.0 }, now);
-        EXPECT_EQ(c->target_packets(), 7u) << "u16 <6 votes no fall";
+        EXPECT_EQ(c->target_slots(), 7u) << "u16 <6 votes no fall";
     }
     now += 5'000'000'000ull;
     c->update_target({ 2.0, 0.0 }, now);
-    EXPECT_EQ(c->target_packets(), 6u) << "u16 -1 slot after 6 votes (30s)";
+    EXPECT_EQ(c->target_slots(), 6u) << "u16 -1 slot after 6 votes (30s)";
     EXPECT_EQ(c->target_frames(), 0u);
     EXPECT_DOUBLE_EQ(c->target_reserve_ms(), 0.0);
 }
@@ -2928,10 +2928,10 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
             5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
         EXPECT_FALSE(c->drift_floor_converged()) << "loss 递增 → clean 窗不成立，eval #" << k;
         EXPECT_NEAR(c->drift_floor_ms(), t_max_ms, 0.01) << "地板恒钳在 T_max，eval #" << k;
-        EXPECT_LE(c->target_packets(), t_max) << "T 不得击穿安全帽，eval #" << k;
-        EXPECT_LT(c->target_packets(), cap) << "前向重锚谓词 t<capacity 必须保持可满足，eval #" << k;
+        EXPECT_LE(c->target_slots(), t_max) << "T 不得击穿安全帽，eval #" << k;
+        EXPECT_LT(c->target_slots(), cap) << "前向重锚谓词 t<capacity 必须保持可满足，eval #" << k;
     }
-    EXPECT_EQ(c->target_packets(), t_max) << "钳制恰在 T_max：地板仍驱动 T 抬到安全帽，不被过度压低";
+    EXPECT_EQ(c->target_slots(), t_max) << "钳制恰在 T_max：地板仍驱动 T 抬到安全帽，不被过度压低";
 }
 
 // ---- stall 三分类集成层 ----
@@ -2973,7 +2973,7 @@ struct EstFeeder {
 } // namespace
 
 // 丢10包 burst 序列 vs 干净序列，tail/stall/arrival 经真实 estimator →
-// target_packets() 逐拍一致。旧分类下 loss 恢复包 stall_peak=22（RAW）→
+// target_slots() 逐拍一致。旧分类下 loss 恢复包 stall_peak=22（RAW）→
 // desired 抬到 13 槽 → 2 票后 T 分叉，本测试旧代码下必失败。
 TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
 {
@@ -3005,7 +3005,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
         // loss_events 显式固定 0：隔离 clean_window（该通路另有独立覆盖）。
         clean_c->update_target({ ec.tail_p99_ms, ec.stall_peak_ms, 0, ec.arrival_gap_p99_ms }, now);
         loss_c->update_target({ el.tail_p99_ms, el.stall_peak_ms, 0, el.arrival_gap_p99_ms }, now);
-        EXPECT_EQ(clean_c->target_packets(), loss_c->target_packets())
+        EXPECT_EQ(clean_c->target_slots(), loss_c->target_slots())
             << "beat " << beat << "：loss 不得经 stall/block/tail 抬 T";
         now += 5'000'000'000ull;
     }
@@ -3044,7 +3044,7 @@ TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
 // ---- 饱和计数跨线程发布 ----
 // TargetInput 末四项播放侧反馈 observe-only：只记录+诊断，零控制副作用。
 // A 段四字段恒 0 vs B 段剧烈变化，其余输入（tail/stall/loss/arrival/drift/几何）
-// 全固定 → target_packets() 必须逐拍一致；obs 访问器必须如实反映 B 段值（通道通）。
+// 全固定 → target_slots() 必须逐拍一致；obs 访问器必须如实反映 B 段值（通道通）。
 
 namespace {
 
@@ -3066,7 +3066,7 @@ PlayoutController::TargetInput obs_input(int k)
 
 } // namespace
 
-// 值不改 T：A（obs 恒 0）与 B（obs 剧烈变化）逐拍 target_packets/drift_floor 完全一致。
+// 值不改 T：A（obs 恒 0）与 B（obs 剧烈变化）逐拍 target_slots/drift_floor 完全一致。
 // 若任一 obs 字段泄漏进 target_ms_for/地板/投票/clean_window，本测试必分叉。
 TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
 {
@@ -3085,7 +3085,7 @@ TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
     feed_drift(tracker_b, 0, 30001, 0.002);
     ASSERT_TRUE(tracker_a.snapshot().drift_valid);
     ASSERT_TRUE(tracker_b.snapshot().drift_valid);
-    const auto start = a->target_packets();
+    const auto start = a->target_slots();
     for (int k = 0; k < 12; ++k) {
         const auto now = 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
         auto in_a = obs_input(k);
@@ -3095,12 +3095,12 @@ TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
         in_a.conceal_loss_slots = 0;
         a->update_target(in_a, now);
         b->update_target(obs_input(k), now);
-        EXPECT_EQ(a->target_packets(), b->target_packets())
+        EXPECT_EQ(a->target_slots(), b->target_slots())
             << "beat " << k << "：observe-only 字段不得改 T";
         EXPECT_DOUBLE_EQ(a->drift_floor_ms(), b->drift_floor_ms())
             << "beat " << k << "：observe-only 字段不得动漂移地板";
     }
-    EXPECT_GT(a->target_packets(), start) << "T 确实爬升过（对照非空转：rise 投票在跑）";
+    EXPECT_GT(a->target_slots(), start) << "T 确实爬升过（对照非空转：rise 投票在跑）";
 }
 
 // 通道通：obs 访问器如实记录输入快照——含 5s 门早退拍与 forced-T 早退拍
@@ -3130,7 +3130,7 @@ TEST(PlayoutControllerTest, ObserveChannelRecordsInputSnapshot)
     in = obs_input(3);
     c->update_target(in, 12'000'000'000ull);
     expect_recorded(*c, in, 3);
-    EXPECT_EQ(c->target_packets(), 20u) << "forced-T 钩子语义不受记录点影响";
+    EXPECT_EQ(c->target_slots(), 20u) << "forced-T 钩子语义不受记录点影响";
     c->set_test_forced_target_slots(0);
     // 再来一个正常评估拍，确认快照随输入更新（不是只记首拍）。
     in = obs_input(4);
@@ -3156,22 +3156,22 @@ TEST(PlayoutControllerTest, TargetGenerationBumpsOnActualRiseAndFall)
     ASSERT_TRUE(created.has_value());
     auto c = std::move(*created);
     enable_u64(*c);
-    ASSERT_EQ(c->target_packets(), 12u);
+    ASSERT_EQ(c->target_slots(), 12u);
     ASSERT_EQ(c->target_generation(), 0u) << "构造后的初始 T 不是变更（gen 从 0 起）";
 
     // 地板 11ms/6 槽，desired 钉地板；12ms gap ≤ 20ms 帽 → 一拍落到 6 槽。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    ASSERT_EQ(c->target_packets(), 6u);
+    ASSERT_EQ(c->target_slots(), 6u);
     EXPECT_EQ(c->target_generation(), 1u) << "首次实际 fall 必须 +1";
 
     // 同一输入（T 不变）：代次不得增长——否则 trace 会把 hold 当成新代次。
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 10'000'000'000ull);
-    ASSERT_EQ(c->target_packets(), 6u);
+    ASSERT_EQ(c->target_slots(), 6u);
     EXPECT_EQ(c->target_generation(), 1u) << "T 不变 ⇒ gen 不变";
 
     // block 40ms → 地板 48ms/24 槽，desired=24 → 快攻回升（单拍 ≤25ms）。
     c->update_target({ 0.0, 0.0, 0, 40.0 }, 15'000'000'000ull);
-    EXPECT_GT(c->target_packets(), 6u) << "快攻必须真的抬高 T";
+    EXPECT_GT(c->target_slots(), 6u) << "快攻必须真的抬高 T";
     EXPECT_EQ(c->target_generation(), 2u) << "实际 rise 必须 +1";
 }
 
@@ -3183,12 +3183,12 @@ TEST(PlayoutControllerTest, TargetGenerationTracksForcedHookAndReset)
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
-    ASSERT_EQ(c->target_packets(), 6u);
+    ASSERT_EQ(c->target_slots(), 6u);
     ASSERT_EQ(c->target_generation(), 0u);
 
     c->set_test_forced_target_slots(20);
     c->update_target({ 0.0, 0.0, 0, -1.0 }, 1'000'000'000ull);
-    ASSERT_EQ(c->target_packets(), 20u);
+    ASSERT_EQ(c->target_slots(), 20u);
     EXPECT_EQ(c->target_generation(), 1u) << "forced 钉住值实际变化 → +1";
     // 钩子每包都会被调用：值不变时不能产生新代次（否则 gen 变成包计数）。
     c->update_target({ 0.0, 0.0, 0, -1.0 }, 2'000'000'000ull);
@@ -3197,13 +3197,13 @@ TEST(PlayoutControllerTest, TargetGenerationTracksForcedHookAndReset)
     // 放开钩子：首个评估拍从 20 槽向地板回落（20ms 帽未一次到 6 槽）。
     c->set_test_forced_target_slots(0);
     c->update_target({ 0.0, 0.0, 0, 3.0 }, 5'000'000'000ull);
-    EXPECT_LT(c->target_packets(), 20u);
+    EXPECT_LT(c->target_slots(), 20u);
     EXPECT_EQ(c->target_generation(), 2u) << "放开后的首次实际 fall → +1";
 
     // reset 把 T 重播种回策略初始值（12ms/6 槽），与当前值不同 → 也是实际变更。
     const auto before_reset = c->target_generation();
     c->reset();
-    EXPECT_EQ(c->target_packets(), 6u);
+    EXPECT_EQ(c->target_slots(), 6u);
     EXPECT_EQ(c->target_generation(), before_reset + 1u)
         << "reset 重播种到不同 T 必须推进代次（trace 不变量）";
 }
@@ -3282,15 +3282,15 @@ TEST(PlayoutControllerTest, FloorTargetHoldsMinimumOnCleanEvaluations)
     ASSERT_NE(floored, nullptr);
     enable_u64(*floored);
     // 起步 target 也尊重下限：ceil(20ms / 2ms) = 10 槽。
-    ASSERT_EQ(floored->target_packets(), 10u) << "起步 target 不得低于请求下限";
+    ASSERT_EQ(floored->target_slots(), 10u) << "起步 target 不得低于请求下限";
     ASSERT_EQ(floored->target_generation(), 0u);
 
     for (int k = 0; k < 6; ++k) {
         const auto now = 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
         floored->update_target({ 2.0, 0.0, 0, -1.0 }, now);
-        EXPECT_GE(static_cast<double>(floored->target_packets()) * floored->packet_ms(), 20.0)
+        EXPECT_GE(static_cast<double>(floored->target_slots()) * floored->packet_ms(), 20.0)
             << "clean eval #" << k << " 不得跌破 floor";
-        EXPECT_EQ(floored->target_packets(), 10u) << "clean eval #" << k;
+        EXPECT_EQ(floored->target_slots(), 10u) << "clean eval #" << k;
         EXPECT_EQ(floored->target_generation(), 0u)
             << "floor 只保持，不引入周期性 target 变更";
     }
@@ -3298,11 +3298,11 @@ TEST(PlayoutControllerTest, FloorTargetHoldsMinimumOnCleanEvaluations)
     auto plain = make_floor_controller(0.0, 0.0);
     ASSERT_NE(plain, nullptr);
     enable_u64(*plain);
-    ASSERT_EQ(plain->target_packets(), 0u);
+    ASSERT_EQ(plain->target_slots(), 0u);
     eval_clean(*plain, 5'000'000'000ull);
-    EXPECT_EQ(plain->target_packets(), 9u)
+    EXPECT_EQ(plain->target_slots(), 9u)
         << "无 floor：同一输入落到冷启漂移地板 18ms（< 20ms）";
-    EXPECT_LT(static_cast<double>(plain->target_packets()) * plain->packet_ms(), 20.0);
+    EXPECT_LT(static_cast<double>(plain->target_slots()) * plain->packet_ms(), 20.0);
 }
 
 // 漂移/速率隔离：floor 不参与 drift 估计、不改 drift_floor 诊断与 FF 源
@@ -3334,12 +3334,12 @@ TEST(PlayoutControllerTest, FloorTargetDoesNotPerturbDriftFloorOrFeedForward)
             << "eval #" << k << "：收敛档门控不受 floor 影响";
         EXPECT_DOUBLE_EQ(floored->source_drift(), plain->source_drift())
             << "eval #" << k << "：FF 源（source_drift）不受 floor 影响";
-        EXPECT_EQ(floored->target_packets(), 10u)
+        EXPECT_EQ(floored->target_slots(), 10u)
             << "eval #" << k << "：floor 恒保持 20ms，无周期性变更";
     }
     EXPECT_TRUE(floored->drift_floor_converged());
     EXPECT_NEAR(floored->drift_floor_ms(), 18.0, 0.5) << "漂移地板仍是 18ms";
-    EXPECT_EQ(plain->target_packets(), 9u) << "无 floor 时由 18ms 漂移地板驱动（9 槽）";
+    EXPECT_EQ(plain->target_slots(), 9u) << "无 floor 时由 18ms 漂移地板驱动（9 槽）";
     EXPECT_EQ(floored->target_generation(), 0u) << "起步已在 floor，后续无实际变更";
 }
 
@@ -3350,12 +3350,12 @@ TEST(PlayoutControllerTest, FloorTargetIsHonoredFromStartupPrefillAndReset)
     auto c = make_floor_controller(20.0, 0.0);
     ASSERT_NE(c, nullptr);
     // 构造期媒体路径尚未确认（has_u64_media()==false），floor 不参与 u16/未知会话。
-    ASSERT_EQ(c->target_packets(), 0u);
+    ASSERT_EQ(c->target_slots(), 0u);
 
     for (std::uint64_t s = 0; s < 9; ++s) {
         push_u64_aligned(*c, s, s + 1);
     }
-    EXPECT_EQ(c->target_packets(), 10u)
+    EXPECT_EQ(c->target_slots(), 10u)
         << "首个 u64 包确认 exact-media 后，起步 target 才补抬到 floor";
     std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
     const auto holding = c->pull(out, 1'000'000'000ull);
@@ -3370,9 +3370,9 @@ TEST(PlayoutControllerTest, FloorTargetIsHonoredFromStartupPrefillAndReset)
 
     // resync/新会话的 reset 重播种也必须回到 floor，而不是策略 initial_target_ms(0)。
     c->update_target({ 30.0, 0.0, 0, -1.0 }, 5'000'000'000ull);
-    ASSERT_GT(c->target_packets(), 10u) << "先抬离 floor";
+    ASSERT_GT(c->target_slots(), 10u) << "先抬离 floor";
     c->reset();
-    EXPECT_EQ(c->target_packets(), 10u) << "reset 重播种也必须尊重 floor";
+    EXPECT_EQ(c->target_slots(), 10u) << "reset 重播种也必须尊重 floor";
 }
 
 // floor=0 明确关闭：目标轨迹与基线一致（12ms 起步 → 18ms 漂移地板/9 槽），
@@ -3382,13 +3382,13 @@ TEST(PlayoutControllerTest, ZeroFloorTargetKeepsLegacyTrajectory)
     auto c = make_floor_controller(0.0, 12.0);
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
-    ASSERT_EQ(c->target_packets(), 6u) << "floor=0 时起步仍是策略初始值";
+    ASSERT_EQ(c->target_slots(), 6u) << "floor=0 时起步仍是策略初始值";
     eval_clean(*c, 5'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 9u) << "与基线一致：18ms 漂移地板驱动 9 槽";
+    EXPECT_EQ(c->target_slots(), 9u) << "与基线一致：18ms 漂移地板驱动 9 槽";
     EXPECT_EQ(c->target_generation(), 1u);
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5);
     eval_clean(*c, 10'000'000'000ull);
-    EXPECT_EQ(c->target_packets(), 9u);
+    EXPECT_EQ(c->target_slots(), 9u);
     EXPECT_EQ(c->target_generation(), 1u) << "T 不变 ⇒ gen 不变";
 }
 
@@ -3403,9 +3403,9 @@ TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
     ASSERT_NE(plain, nullptr);
     ASSERT_FALSE(floored->has_u64_media());
     ASSERT_FALSE(plain->has_u64_media());
-    EXPECT_EQ(floored->target_packets(), plain->target_packets())
+    EXPECT_EQ(floored->target_slots(), plain->target_slots())
         << "u16 起步 target 不得被 floor 抬起";
-    EXPECT_EQ(floored->target_packets(), 6u) << "仍是策略 initial_target_ms=12ms/2ms";
+    EXPECT_EQ(floored->target_slots(), 6u) << "仍是策略 initial_target_ms=12ms/2ms";
 
     for (std::uint64_t s = 0; s < 12; ++s) {
         push_u16_aligned(*floored, s);
@@ -3421,7 +3421,7 @@ TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
             + static_cast<std::uint64_t>(k) * 5'000'000'000ull;
         floored->update_target({ tails[k], 0.0, 0, -1.0 }, now);
         plain->update_target({ tails[k], 0.0, 0, -1.0 }, now);
-        EXPECT_EQ(floored->target_packets(), plain->target_packets())
+        EXPECT_EQ(floored->target_slots(), plain->target_slots())
             << "eval #" << k;
         EXPECT_EQ(floored->target_generation(), plain->target_generation())
             << "eval #" << k;
@@ -3439,15 +3439,15 @@ TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
 
     floored->reset();
     plain->reset();
-    EXPECT_EQ(floored->target_packets(), plain->target_packets())
+    EXPECT_EQ(floored->target_slots(), plain->target_slots())
         << "reset 重播种同样不得应用 floor";
-    EXPECT_EQ(floored->target_packets(), 6u);
+    EXPECT_EQ(floored->target_slots(), 6u);
 }
 
 // ---- 固定毫秒 target（--fixed-target-ms）的起步/prefill/reset 播种 ----
 //
 // runtime 在会话几何边界把 fixed_ms 解析成槽数（slots_for_ms_ceil），经
-// policy.initial_target_slots 交给 controller；controller 只做结构性上限
+// policy.fixed_initial_target_slots 交给 controller；controller 只做结构性上限
 // （capacity−1），不套 capacity×2/3、也不借用 floor/几何地板。下面钉住
 // "起步 = prefill = reset = 该槽数"这条路径（自适应评估在 runtime 侧根本不调用）。
 
@@ -3458,7 +3458,7 @@ std::unique_ptr<PlayoutController> make_fixed_slots_controller(std::uint32_t fix
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0.0; // 固定槽数优先，不靠 ms 折槽
-    policy.initial_target_slots = fixed_slots;
+    policy.fixed_initial_target_slots = fixed_slots;
     policy.reanchor_after_rejects = 1000;
     policy.pcm_fill_ms = 0.0;
     auto created = PlayoutController::create(capacity, kDriftF, kDriftFB, std::byte { 0 },
@@ -3484,7 +3484,7 @@ TEST(PlayoutControllerTest, FixedTargetSlotsSeedStartupAndPrefill)
 {
     auto c = make_fixed_slots_controller(7);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->target_packets(), 7u) << "起步 target = 解析后的固定槽数";
+    EXPECT_EQ(c->target_slots(), 7u) << "起步 target = 解析后的固定槽数";
     EXPECT_EQ(c->target_generation(), 0u) << "构造初始 T 不是变更";
 
     for (std::uint64_t s = 0; s < 6; ++s) {
@@ -3500,7 +3500,7 @@ TEST(PlayoutControllerTest, FixedTargetSlotsSeedStartupAndPrefill)
     ASSERT_GT(started.frames_filled, 0u);
     EXPECT_EQ(c->start_lead_slots(), 7u) << "开播落点 = 固定槽数";
     EXPECT_DOUBLE_EQ(static_cast<double>(c->start_lead_slots()) * c->packet_ms(), 14.0);
-    EXPECT_EQ(c->target_packets(), 7u);
+    EXPECT_EQ(c->target_slots(), 7u);
     EXPECT_EQ(c->target_generation(), 0u) << "固定模式不评估：T 不产生变更";
 }
 
@@ -3509,16 +3509,16 @@ TEST(PlayoutControllerTest, FixedTargetSlotsReseedOnReset)
 {
     auto c = make_fixed_slots_controller(7);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->target_packets(), 7u);
+    ASSERT_EQ(c->target_slots(), 7u);
 
     // 用 test-only 强制槽钩子把 T 钉离固定值（模拟"reset 前 T 已经变了"），
     // 放开钩子后 reset 必须回到固定槽数。
     c->set_test_forced_target_slots(20);
     c->update_target({ 0.0, 0.0, 0, -1.0 }, 1'000'000'000ull);
-    ASSERT_EQ(c->target_packets(), 20u);
+    ASSERT_EQ(c->target_slots(), 20u);
     c->set_test_forced_target_slots(0);
     c->reset();
-    EXPECT_EQ(c->target_packets(), 7u) << "reset 重播种 = 固定槽数";
+    EXPECT_EQ(c->target_slots(), 7u) << "reset 重播种 = 固定槽数";
 }
 
 // 固定槽数只受结构容量（capacity−1）约束：capacity 8 时 20 槽被钳到 7；
@@ -3527,23 +3527,23 @@ TEST(PlayoutControllerTest, FixedTargetSlotsClampOnlyByStructuralCapacity)
 {
     auto wide = make_fixed_slots_controller(50, 64);
     ASSERT_NE(wide, nullptr);
-    EXPECT_EQ(wide->target_packets(), 50u)
+    EXPECT_EQ(wide->target_slots(), 50u)
         << "64 槽窗口：不套 2/3 比例（42），固定值原样保留";
 
     auto narrow = make_fixed_slots_controller(20, 8);
     ASSERT_NE(narrow, nullptr);
-    EXPECT_EQ(narrow->target_packets(), 7u) << "结构上限 = capacity−1";
+    EXPECT_EQ(narrow->target_slots(), 7u) << "结构上限 = capacity−1";
 }
 
-// 0 = 不写固定槽数：target_packets 仍按 initial_target_ms 折槽（默认路径逐位不变）。
+// 0 = 不写固定槽数：target_slots 仍按 initial_target_ms 折槽（默认路径逐位不变）。
 TEST(PlayoutControllerTest, ZeroFixedTargetSlotsKeepsMillisecondInitialTarget)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 24.0; // 12 槽 @2ms
-    policy.initial_target_slots = 0;
+    policy.fixed_initial_target_slots = 0;
     policy.pcm_fill_ms = 0.0;
     auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
         AudioEncoding::PCM_F32LE);
     ASSERT_TRUE(created.has_value());
-    EXPECT_EQ((*created)->target_packets(), 12u);
+    EXPECT_EQ((*created)->target_slots(), 12u);
 }

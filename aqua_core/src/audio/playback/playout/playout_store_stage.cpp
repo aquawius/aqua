@@ -126,7 +126,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
             / static_cast<double>(config_.sample_rate)
         : 0.0;
     // 动态设定值：跟随实测抖动，由 runtime 每 5 s 更新（这里只读）。
-    const double target_ms = static_cast<double>(controller_->target_packets())
+    const double target_ms = static_cast<double>(controller_->target_slots())
         * config_.packet_ms;
     // 无内容态（静默/抽干）进出重置重采样器/预算/时钟，恢复首拍无残留样本。
     const bool no_content = controller_->no_content();

@@ -54,32 +54,32 @@ TEST(PlayoutTargetTest, TargetFollowsTheFormulaWithAsymmetricSteps)
 {
     auto controller = make(6);
     ASSERT_NE(controller, nullptr);
-    EXPECT_EQ(controller->target_packets(), 6u) << "起步值必须是 initial_target_slots";
+    EXPECT_EQ(controller->target_slots(), 6u) << "起步值必须是 initial_target_slots";
 
     std::uint64_t now = kSecond;
     // 轻抖动：ceil((2+20)/5)=5 → 低于 floor(6) → 钳到 6，不动。
     evaluate(*controller, now, 2.0, 1);
-    EXPECT_EQ(controller->target_packets(), 6u);
+    EXPECT_EQ(controller->target_slots(), 6u);
 
     // 重抖动：ceil((40+20)/5)=12。上升需连续 2 次确认。
     evaluate(*controller, now, 40.0, 1);
-    EXPECT_EQ(controller->target_packets(), 6u) << "第 1 次评估只计票";
+    EXPECT_EQ(controller->target_slots(), 6u) << "第 1 次评估只计票";
     evaluate(*controller, now, 40.0, 1);
-    EXPECT_EQ(controller->target_packets(), 7u) << "连续 2 次确认后 +1 槽";
+    EXPECT_EQ(controller->target_slots(), 7u) << "连续 2 次确认后 +1 槽";
 
-    // 一直抬到上限：capacity_ms - 2*packet = 160 - 10 = 150 ms = 30 包。
+    // 一直抬到上限：capacity_ms - 2*packet = 160 - 10 = 150 ms = 30 槽。
     // 120 次评估（60 次确认）足够从 6 爬到 30——40 次只够 +20，会停在评估次数上。
     evaluate(*controller, now, 200.0, 120);
-    EXPECT_EQ(controller->target_packets(), 30u) << "150 ms / 5 ms = 30，来源 capacity_ms - 2*packet";
+    EXPECT_EQ(controller->target_slots(), 30u) << "150 ms / 5 ms = 30，来源 capacity_ms - 2*packet";
     // 构造性断言：公式值 200 + block 10 + packet 5 = 215 ms > 150 ms，
     // 本用例按设计是"上限受限"，不是被公式或评估次数限制。
     EXPECT_GT(215.0, 150.0);
 
     // 下降需连续 6 次确认。
     evaluate(*controller, now, 2.0, 5);
-    EXPECT_EQ(controller->target_packets(), 30u) << "不足 6 次确认不得下降";
+    EXPECT_EQ(controller->target_slots(), 30u) << "不足 6 次确认不得下降";
     evaluate(*controller, now, 2.0, 1);
-    EXPECT_EQ(controller->target_packets(), 29u) << "6 次确认后恰好回落 1 包";
+    EXPECT_EQ(controller->target_slots(), 29u) << "6 次确认后恰好回落 1 槽";
 }
 
 // 2) 下界 = 几何地板：F=480 时公式下限 ceil(20/10)=2，地板 3 才会真正起作用。
@@ -95,23 +95,23 @@ TEST(PlayoutTargetTest, FloorBindsWhenTheMarginIsSmallerThanTheFloor)
     auto controller = std::move(*created);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 0.0, 60);
-    EXPECT_EQ(controller->target_packets(), 3u) << "公式下限 2 应被几何地板 3 兜住";
+    EXPECT_EQ(controller->target_slots(), 3u) << "公式下限 2 应被几何地板 3 兜住";
 }
 
 // 3) 未提供地板（0）时回退到起步值，不能掉进"地板 0"。
 // 语义变更（不是回归）：target_floor_ms = 0 现在表示"用公式下限 block + packet"，
 // 不再回退到起步值。本用例 F=240（5 ms 包）、block = 10 ms：
-//   公式下限 = ceil((10 + 5) / 5) = 3 包；
-//   而 update_target 仍带 kMarginMs = 20（下一步才删），desired = ceil((0 + 20) / 5) = 4 包，
-//   高于下限，所以稳态落在 4 包。
+//   公式下限 = ceil((10 + 5) / 5) = 3 槽；
+//   而 update_target 仍带 kMarginMs = 20（下一步才删），desired = ceil((0 + 20) / 5) = 4 槽，
+//   高于下限，所以稳态落在 4 槽。
 TEST(PlayoutTargetTest, MissingFloorUsesTheFormulaFloor)
 {
     auto controller = make(6, 0);
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 0.0, 60);
-    // 删掉 20 ms margin 后：desired = ceil((0 + 10 + 5) / 5) = 3 包，正好等于公式下限。
-    EXPECT_EQ(controller->target_packets(), 3u) << "变 1 包是删 margin 造成的，不是回归";
+    // 删掉 20 ms margin 后：desired = ceil((0 + 10 + 5) / 5) = 3 槽，正好等于公式下限。
+    EXPECT_EQ(controller->target_slots(), 3u) << "变 1 槽是删 margin 造成的，不是回归";
 }
 
 // 4) 抖动突变：10 s 内跟上（+1 槽），且不前推播放头。
@@ -121,9 +121,9 @@ TEST(PlayoutTargetTest, JitterStepRaisesTargetWithinTenSeconds)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 2.0, 12);
-    const auto light = controller->target_packets();
+    const auto light = controller->target_slots();
     evaluate(*controller, now, 40.0, 2); // 10 s
-    const auto after_10s = controller->target_packets();
+    const auto after_10s = controller->target_slots();
     std::printf("TARGET light=%u after10s=%u changes=%llu\n", light, after_10s,
         static_cast<unsigned long long>(controller->target_changes()));
     EXPECT_GE(after_10s, light + 1) << "10 s 内没有跟上抖动变化";
@@ -137,12 +137,12 @@ TEST(PlayoutTargetTest, JitterRecoveryFallsBackSlowly)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 200.0, 120); // 120 次才够爬到 30（上限 = 160 - 10 = 150 ms）
-    const auto high = controller->target_packets();
+    const auto high = controller->target_slots();
     ASSERT_EQ(high, 30u);
     const auto changes_before = controller->target_changes();
 
     evaluate(*controller, now, 2.0, 6); // 30 s
-    const auto after_30s = controller->target_packets();
+    const auto after_30s = controller->target_slots();
     const auto changes = controller->target_changes() - changes_before;
     std::printf("TARGET recovery high=%u after30s=%u changes=%llu\n", high, after_30s,
         static_cast<unsigned long long>(changes));
@@ -157,7 +157,7 @@ TEST(PlayoutTargetTest, ReadyGateStillUsesTheInitialTarget)
     ASSERT_NE(controller, nullptr);
     std::uint64_t now = kSecond;
     evaluate(*controller, now, 200.0, 40);
-    ASSERT_GT(controller->target_packets(), 6u);
+    ASSERT_GT(controller->target_slots(), 6u);
 
     for (std::uint64_t slot = 0; slot < 3; ++slot) {
         std::vector<std::byte> payload(static_cast<std::size_t>(kF) * kFrameBytes, std::byte { 1 });
@@ -169,7 +169,7 @@ TEST(PlayoutTargetTest, ReadyGateStillUsesTheInitialTarget)
     EXPECT_TRUE(r.holding) << "起步门槛必须仍用 initial_target_slots";
 }
 
-// 44.1k：update_target 的"包数 ↔ 毫秒"换算必须与 packet_ms() 一致。
+// 44.1k：update_target 的"槽数 ↔ 毫秒"换算必须与 packet_ms() 一致。
 // 修复前 update_target 内部硬编码 48000 算 desired，与成员 packet_ms_ 不同源——
 // 这条在修复前必挂。
 TEST(PlayoutTargetTest, UpdateTargetUsesTheSessionSampleRate)
@@ -191,15 +191,15 @@ TEST(PlayoutTargetTest, UpdateTargetUsesTheSessionSampleRate)
         now += 5'000'000'000ull;
         controller.update_target({ 41.0, 0.0 }, now);
     }
-    // target 是包数：其毫秒表示必须落在 packet_ms 的整数倍上，且与 packet_ms() 同源。
-    const double target_ms = static_cast<double>(controller.target_packets()) * packet_ms;
-    std::printf("TARGET44 target_packets=%u packet_ms=%.4f target_ms=%.4f\n",
-        controller.target_packets(), packet_ms, target_ms);
+    // target 是槽数：其毫秒表示必须落在 packet_ms 的整数倍上，且与 packet_ms() 同源。
+    const double target_ms = static_cast<double>(controller.target_slots()) * packet_ms;
+    std::printf("TARGET44 target_slots=%u packet_ms=%.4f target_ms=%.4f\n",
+        controller.target_slots(), packet_ms, target_ms);
     // 期望：ceil((20 + 20) / packet_ms) 附近（margin 仍在时），按真实 packet_ms 折算。
-    // 新公式：tail 41 + block 10 + packet ≈ 56.4 ms → ceil(56.4 / 5.442) = 11 包。
+    // 新公式：tail 41 + block 10 + packet ≈ 56.4 ms → ceil(56.4 / 5.442) = 11 槽。
     const auto expected = static_cast<std::uint32_t>(
         std::ceil((41.0 + 10.0 + packet_ms) / packet_ms));
-    EXPECT_EQ(controller.target_packets(), expected)
+    EXPECT_EQ(controller.target_slots(), expected)
         << "update_target 的换算与 packet_ms() 不同源（硬编码 48k）";
 }
 
@@ -229,7 +229,7 @@ TEST(PlayoutTargetTest, SevenPacketThresholdMatchesTheOldSlotGate)
 }
 
 // clamp 只有一份：奇数容量（13 槽）下，controller 不得再用整数除法重算上限。
-// 容量 13 × 10 ms = 130 ms，hi = 65 ms → 允许 7 包；旧实现 ceil 后再被 13/2=6 压回 6。
+// 容量 13 × 10 ms = 130 ms，hi = 65 ms → 允许 7 槽；旧实现 ceil 后再被 13/2=6 压回 6。
 TEST(PlayoutTargetTest, OddCapacityDoesNotResliceThePolicyClamp)
 {
     PlayoutPolicyConfig policy;
@@ -244,11 +244,11 @@ TEST(PlayoutTargetTest, OddCapacityDoesNotResliceThePolicyClamp)
         now += 5'000'000'000ull;
         controller.update_target({ 500.0, 0.0 }, now); // 一定顶到上限
     }
-    std::printf("ODDCAP target_packets=%u capacity_ms=%.1f\n",
-        controller.target_packets(), static_cast<double>(13) * 10.0);
-    // 上限 = capacity_ms - 2*packet = 130 - 20 = 110 ms → 11 包（留两包给迟到包）。
-    EXPECT_EQ(controller.target_packets(), 11u);
-    EXPECT_LE(controller.target_packets(), 13u - 2u) << "留两包余量";
+    std::printf("ODDCAP target_slots=%u capacity_ms=%.1f\n",
+        controller.target_slots(), static_cast<double>(13) * 10.0);
+    // 上限 = capacity_ms - 2*packet = 130 - 20 = 110 ms → 11 槽（留两槽给迟到包）。
+    EXPECT_EQ(controller.target_slots(), 11u);
+    EXPECT_LE(controller.target_slots(), 13u - 2u) << "留两槽余量";
 }
 // 极小窗口：capacity 4 槽 @10 ms = 40 ms。
 //   lo = block + packet = 10 + 10 = 20 ms；hi = 40 - 2*10 = 20 ms → 两者相等，不得出现负区间。
@@ -265,9 +265,9 @@ TEST(PlayoutTargetTest, TinyWindowClampsWithoutInvertingTheBounds)
         now += 5 * kSecond;
         controller.update_target({ 500.0, 0.0 }, now);
     }
-    std::printf("TINY target_packets=%u\n", controller.target_packets());
-    EXPECT_EQ(controller.target_packets(), 2u) << "lo = hi = 20 ms / 10 ms = 2 包";
-    EXPECT_LE(controller.target_packets(), 4u - 2u) << "留两包余量";
+    std::printf("TINY target_slots=%u\n", controller.target_slots());
+    EXPECT_EQ(controller.target_slots(), 2u) << "lo = hi = 20 ms / 10 ms = 2 槽";
+    EXPECT_LE(controller.target_slots(), 4u - 2u) << "留两槽余量";
 }
 // stall 项上限（--stall-peak-cap-ms）：0 = 关闭该项，只留尾部项。
 // 公式 target = max(tail, min(stall_peak, cap)) + block + packet。

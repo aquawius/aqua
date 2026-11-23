@@ -1144,7 +1144,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // ClientRuntime 只有一条媒体路径：u64 exact-media（push_received_frame 恒调用
     // u64 push 重载）。u16 legacy 只存在于直接构造 PlayoutController 的旧调用方，
     // 因此这里的 floor 播种只作用于 u64 生产会话；u16 冻结由 controller 内部的
-    // has_u64_media() 门控保证（startup_target_packets / update_target）。
+    // has_u64_media() 门控保证（startup_target_slots / update_target）。
     constexpr bool kSessionUsesU64ExactMedia = true;
     // 手工硬下限也约束**起步**：开播/prefill/reset 重播种都走 policy.initial_target_ms
     // 与 controller 的 startup 口径；不抬这一项就会出现"开播低于请求下限、等第一次
@@ -1183,7 +1183,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 固定毫秒 target：把**已解析的槽数**交给策略，起步/prefill/reset 都直接用它，
     // 避免 ms→槽 ceil 在浮点往返里漂成别的槽数。legacy 4 槽/自适应不写（走
     // initial_target_ms 的既有路径，行为逐位不变）。
-    policy.initial_target_slots = (target_mode.fixed && !target_mode.legacy_four_slots)
+    policy.fixed_initial_target_slots = (target_mode.fixed && !target_mode.legacy_four_slots)
         ? initial_target_slots
         : 0u;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
@@ -1353,7 +1353,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     "event=playout.pot seq={} timestamp={} arrival_ns={} jitter_ms={:.3f} tail_p99_ms={:.2f} tail_samples={} stall_peak_ms={:.1f} target_slots={} lead_slots={} transit_ms={:.2f} transit_level_ms={:.2f} transit_steps={}",
                     sequence, timestamp, arrival_ns, estimates.jitter_ms,
                     estimates.tail_p99_ms, estimates.tail_samples, estimates.stall_peak_ms,
-                    store != nullptr ? store->target_packets() : 0u,
+                    store != nullptr ? store->target_slots() : 0u,
                     store != nullptr ? store->lead_slots() : 0u, estimates.transit_ms,
                     estimates.transit_level_ms, estimates.transit_step_events);
             }
@@ -1873,7 +1873,7 @@ ClientRuntime::set_playback_device(std::optional<audio::AudioDeviceId> target) n
         audio::route_intent_owner_label(playback_->intent_owner()),
         aqua::log_quote(playback_->active_device() ? playback_->active_device()->value() : std::string("unknown")),
         playout_store_ != nullptr ? playout_store_->lead_slots() : 0u,
-        playout_store_ != nullptr ? playout_store_->target_packets() : 0u);
+        playout_store_ != nullptr ? playout_store_->target_slots() : 0u);
     const auto result = playback_->set_playback_device(std::move(target));
     if (!result.has_value()) {
         log_warn_fmt("event=client.set_playback_device_failed err={}",
@@ -2055,7 +2055,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
         log_warn_fmt("event=client.reanchor reason={} epoch={} play_slot={} lead_slots={} target_slots={}",
             audio::playout_reanchor_reason_name(playout_store_->last_reanchor_reason()),
             playout_store_->epoch(), playout_store_->play_sequence(),
-            playout_store_->lead_slots(), playout_store_->target_packets());
+            playout_store_->lead_slots(), playout_store_->target_slots());
 #endif
     }
     accumulate_playout_age(result.play_age_ns);
@@ -2065,7 +2065,7 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_trace_fmt("event=client.playback_pull req_frames={} filled_frames={} silence_frames={} lead_slots={} target_slots={}",
         output.size() / frame_bytes_, result.frames_filled, result.silence_frames,
-        playout_store_->lead_slots(), playout_store_->target_packets());
+        playout_store_->lead_slots(), playout_store_->target_slots());
 #endif
     return result.frames_filled;
 }
@@ -2168,10 +2168,10 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.lead_p50_ms = lead.p50_ms;
         po.lead_p99_ms = lead.p99_ms;
         po.lead_over_double_target = lead.over_double_target;
-        po.target_slots = playout_store_->target_packets();
+        po.target_slots = playout_store_->target_slots();
         po.target_ms = static_cast<double>(po.target_slots) * packet_ms;
         po.init_target_ms = static_cast<double>(
-            playout_store_->policy().config().target_packets(packet_ms)) * packet_ms;
+            playout_store_->policy().config().initial_target_slots(packet_ms)) * packet_ms;
         po.target_changes = playout_store_->target_changes();
         po.start_lead_ms = static_cast<double>(playout_store_->start_lead_frames()) * packet_ms
             / static_cast<double>(frame_count_);
@@ -2304,8 +2304,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             log_info_fmt("event=client.playout_start play_slot={} skipped_slots={} skipped_ms={:.1f} init_target_slots={} target_slots={} target_generation={}",
                 playout_store_->play_sequence(), playout_store_->start_skip_slots(),
                 static_cast<double>(playout_store_->start_skip_slots()) * packet_ms,
-                playout_store_->policy().config().target_packets(packet_ms),
-                playout_store_->target_packets(), playout_store_->target_generation());
+                playout_store_->policy().config().initial_target_slots(packet_ms),
+                playout_store_->target_slots(), playout_store_->target_generation());
         }
         // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
         if (playout_store_->seeded()) {

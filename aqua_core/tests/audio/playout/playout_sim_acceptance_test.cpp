@@ -111,7 +111,7 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsTargets)
     // ---- Criterion 1 (climb): 0->50ms climb, cur enters desired±1 slot
     // within ceil(gap_ms/25ms)*5s = 10s (frames-exact, ptime independent).
     // Step at t60 -> converged by t70. ±1 slot absorbs derived display
-    // quantization only (target_packets = ceil(frames/F)), not eval count.
+    // quantization only (target_slots = ceil(frames/F)), not eval count.
     EXPECT_EQ(run.at_sec(60).cur_slots, 5u); // warmup settled at the clean floor
     std::size_t converged_sec = 0;
     for (std::size_t s = 61; s <= 70; ++s) {

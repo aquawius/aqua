@@ -688,7 +688,7 @@ private:
             || (eval_now_ns > last_eval_clock_ns_
                 && eval_now_ns - last_eval_clock_ns_
                     >= config::PLAYOUT_TARGET_EVAL_PERIOD_NS);
-        const auto target_before = controller_->target_packets();
+        const auto target_before = controller_->target_slots();
         controller_->update_target(input, eval_now_ns);
         note_target_motion(target_before);
         if (evaluated) {
@@ -742,7 +742,7 @@ private:
             // controller takes its normal eval path; subsequent arrivals are then
             // gated 5s from this shifted boundary.
             eval_clock_offset_ns_ += target_ns - (arrival_ns + eval_clock_offset_ns_);
-            const auto target_before = controller_->target_packets();
+            const auto target_before = controller_->target_slots();
             controller_->update_target(input, target_ns);
             note_target_motion(target_before);
             last_eval_clock_ns_ = target_ns;
@@ -755,7 +755,7 @@ private:
     // (the update_target call just returned; the published slot view is exact).
     void note_target_motion(std::uint32_t before) noexcept
     {
-        const auto after = controller_->target_packets();
+        const auto after = controller_->target_slots();
         if (after > before) {
             ++rise_total_;
         }
@@ -810,7 +810,7 @@ private:
     {
         SimSnapshot s;
         s.t_ns = rel_ns;
-        s.cur_slots = controller_->target_packets();
+        s.cur_slots = controller_->target_slots();
         s.cur_ms = static_cast<double>(s.cur_slots) * packet_ms_;
         const auto [desired, desired_ms] = desired_diag();
         s.desired_slots = desired;

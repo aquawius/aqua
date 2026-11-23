@@ -11,17 +11,17 @@ using aqua::audio::geometric_floor_slots;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutReanchorReason;
 
-TEST(PlayoutPolicyTest, TargetPacketsDeriveFromMillisecondsWithACeiling)
+TEST(PlayoutPolicyTest, InitialTargetSlotsDeriveFromMillisecondsWithACeiling)
 {
     PlayoutPolicyConfig cfg;
     cfg.initial_target_ms = 0.0;
-    EXPECT_EQ(cfg.target_packets(5.0), 0u); // 0 = 不预填充（立即开播）
+    EXPECT_EQ(cfg.initial_target_slots(5.0), 0u); // 0 = 不预填充（立即开播）
 
     cfg.initial_target_ms = 30.0;
-    EXPECT_EQ(cfg.target_packets(2.0), 15u);
-    EXPECT_EQ(cfg.target_packets(10.0), 3u);
-    EXPECT_EQ(cfg.target_packets(100.0), 1u); // ceil(0.3) 至少一包
-    EXPECT_EQ(cfg.target_packets(0.0), 1u); // 非法包时长不产生 0 除
+    EXPECT_EQ(cfg.initial_target_slots(2.0), 15u);
+    EXPECT_EQ(cfg.initial_target_slots(10.0), 3u);
+    EXPECT_EQ(cfg.initial_target_slots(100.0), 1u); // ceil(0.3) 至少一槽
+    EXPECT_EQ(cfg.initial_target_slots(0.0), 1u); // 非法包时长不产生 0 除
 }
 
 TEST(PlayoutPolicyTest, TargetFormulaClampsBetweenFloorAndWindowEdge)
@@ -71,15 +71,15 @@ TEST(PlayoutPolicyTest, ReanchorThresholdsAreSeparateForWindowAndLate)
     EXPECT_EQ(policy.reanchor_reason(2), PlayoutReanchorReason::None);
     EXPECT_EQ(policy.reanchor_reason(3), PlayoutReanchorReason::OutOfWindowBurst);
 
-    // Late 的门限按毫秒折算成包数：5 ms 包 → 20 包；20 ms 包 → 5 包。
-    EXPECT_EQ(policy.late_reanchor_packets(5.0), 20u);
-    EXPECT_EQ(policy.late_reanchor_packets(20.0), 5u);
+    // Late 的门限按毫秒折算成槽数：5 ms 包长 → 20 槽；20 ms 包长 → 5 槽。
+    EXPECT_EQ(policy.late_reanchor_slots(5.0), 20u);
+    EXPECT_EQ(policy.late_reanchor_slots(20.0), 5u);
     EXPECT_EQ(policy.late_reanchor_reason(19, 5.0), PlayoutReanchorReason::None);
     EXPECT_EQ(policy.late_reanchor_reason(20, 5.0), PlayoutReanchorReason::LateBurst);
 
     cfg.late_reanchor_ms = 0.0; // 关闭
     aqua::audio::PlayoutPolicy no_late { cfg };
-    EXPECT_EQ(no_late.late_reanchor_packets(5.0), 0u);
+    EXPECT_EQ(no_late.late_reanchor_slots(5.0), 0u);
     EXPECT_EQ(no_late.late_reanchor_reason(1000, 5.0), PlayoutReanchorReason::None);
 
     // 0 的语义是"每次越窗都算一次 burst"（不是关闭）：该字段没有 disable 语义。
@@ -103,11 +103,11 @@ TEST(PlayoutPolicyTest, ConcealmentCapIsTimeBasedNotPacketBased)
 {
     PlayoutPolicyConfig cfg;
     cfg.max_plc_ms = 50.0;
-    EXPECT_EQ(cfg.max_plc_packets(5.0), 10u);
-    EXPECT_EQ(cfg.max_plc_packets(10.0), 5u);
-    EXPECT_EQ(cfg.max_plc_packets(20.0), 2u);
+    EXPECT_EQ(cfg.max_plc_slots(5.0), 10u);
+    EXPECT_EQ(cfg.max_plc_slots(10.0), 5u);
+    EXPECT_EQ(cfg.max_plc_slots(20.0), 2u);
     cfg.max_plc_ms = 0.0;
-    EXPECT_EQ(cfg.max_plc_packets(5.0), 0u) << "0 = 关闭掩盖（不是允许 1 包）";
+    EXPECT_EQ(cfg.max_plc_slots(5.0), 0u) << "0 = 关闭掩盖（不是允许 1 槽）";
 }
 
 TEST(PlayoutPolicyTest, GeometricFloorCoversOneCallbackPlusOneCaptureBlock)

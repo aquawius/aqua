@@ -511,7 +511,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
     };
     const auto capture = [&] {
         return Timeline { store->frontier(), store->playhead_media(), store->play_sequence(),
-            store->epoch(), store->lead_frames(), store->target_packets(),
+            store->epoch(), store->lead_frames(), store->target_slots(),
             store->resync_events(), store->reanchor_count(), store->drop_events(),
             store->forward_reanchors(), store->stream_restart_reanchor_count() };
     };
@@ -619,7 +619,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     // 初始 T = max(startup_target 槽, 几何地板+1)；地板由会话几何决定（3 槽）。
     const std::uint32_t expected_initial
         = std::max(1u, audio::geometric_floor_slots(kF, kF, kRate) + 1u);
-    EXPECT_EQ(store->target_packets(), expected_initial);
+    EXPECT_EQ(store->target_slots(), expected_initial);
     const std::uint64_t playhead_before = store->playhead_media();
 
     // 合成新流身份（test-only）：generation 0→1。
@@ -659,7 +659,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_EQ(store->frontier(), 0u);
     EXPECT_EQ(store->play_sequence(), 0u);
     EXPECT_EQ(store->epoch(), 0u);
-    EXPECT_EQ(store->target_packets(), expected_initial) << "target must reseed, not carry stale";
+    EXPECT_EQ(store->target_slots(), expected_initial) << "target must reseed, not carry stale";
     EXPECT_TRUE(gate->allows_push()) << "gate must restore to Running after Execute";
     EXPECT_TRUE(rt.playback_running());
     EXPECT_EQ(mock->stop_calls(), 1u);
@@ -671,7 +671,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_EQ(snap_reset.playout.resync_events, 1u);
 
     // 新流（test-only 直接 drive）：干净 Prebuffer→Content，无假前向重锚。
-    push_new_stream(*store, *tracker, store->target_packets() + 1);
+    push_new_stream(*store, *tracker, store->target_slots() + 1);
     ASSERT_TRUE(drive_to_content(*mock, *store));
     const auto snap_new = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap_new.playout.resync_events, 1u) << "no second resync on the new stream";
@@ -747,7 +747,7 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
 
     // 新流 burst：无假前向重锚、无二次 resync（threaded 消费可能合法 Starved/drop，
     // 不在此断言水位终态）。
-    push_new_stream(*store, *tracker, store->target_packets() + 2);
+    push_new_stream(*store, *tracker, store->target_slots() + 2);
     std::this_thread::sleep_for(60ms);
     const auto snap = rt.take_diagnostics_snapshot();
     EXPECT_EQ(snap.playout.resync_events, 1u);
@@ -785,7 +785,7 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     const auto play_sequence = store->play_sequence();
     const auto epoch = store->epoch();
     const auto lead = store->lead_frames();
-    const auto target = store->target_packets();
+    const auto target = store->target_slots();
     const auto generation = rt.take_diagnostics_snapshot().source_clock.generation;
     ASSERT_EQ(store->resync_events(), 0u);
     ASSERT_TRUE(gate->allows_push());
@@ -801,7 +801,7 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     EXPECT_EQ(store->play_sequence(), play_sequence);
     EXPECT_EQ(store->epoch(), epoch);
     EXPECT_EQ(store->lead_frames(), lead);
-    EXPECT_EQ(store->target_packets(), target);
+    EXPECT_EQ(store->target_slots(), target);
     EXPECT_FALSE(store->resync_pending());
     EXPECT_EQ(store->resync_events(), 0u);
     EXPECT_EQ(rt.take_diagnostics_snapshot().source_clock.generation, generation)

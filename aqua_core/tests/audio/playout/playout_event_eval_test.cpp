@@ -99,29 +99,29 @@ TEST(PlayoutEventEvalTest, StallBelowThresholdNeverTriggersAndMatchesDisabled)
 
     eval(*c, kSettleNs, 0.0, 0.0);
     eval(*ref, kSettleNs, 0.0, 0.0);
-    ASSERT_EQ(c->target_packets(), kInitialSlots) << "干净评估必须保持 18ms 地板";
-    ASSERT_EQ(ref->target_packets(), kInitialSlots);
+    ASSERT_EQ(c->target_slots(), kInitialSlots) << "干净评估必须保持 18ms 地板";
+    ASSERT_EQ(ref->target_slots(), kInitialSlots);
 
     // 25.9ms：低于 30ms 阈值，且在 5s 网格内。
     for (const auto now : { kEventNs, kEventNs + 500'000'000ull }) {
         eval(*c, now, 0.0, 25.9);
         eval(*ref, now, 0.0, 25.9);
-        EXPECT_EQ(c->target_packets(), kInitialSlots) << "now=" << now;
-        EXPECT_EQ(c->target_packets(), ref->target_packets()) << "now=" << now;
+        EXPECT_EQ(c->target_slots(), kInitialSlots) << "now=" << now;
+        EXPECT_EQ(c->target_slots(), ref->target_slots()) << "now=" << now;
         EXPECT_EQ(c->event_eval_count(), 0u) << "阈值以下不得触发事件评估";
         EXPECT_EQ(c->target_changes(), ref->target_changes()) << "now=" << now;
     }
     // 恰好等于阈值：判定是严格大于（> threshold），等于仍不触发。
     eval(*c, kEventNs + 100'000'000ull, 0.0, 30.0);
     eval(*ref, kEventNs + 100'000'000ull, 0.0, 30.0);
-    EXPECT_EQ(c->target_packets(), kInitialSlots) << "stall == threshold：严格大于才触发";
+    EXPECT_EQ(c->target_slots(), kInitialSlots) << "stall == threshold：严格大于才触发";
     EXPECT_EQ(c->event_eval_count(), 0u);
 
     // 周期网格到达时，同一个低于阈值的 stall 仍走正常周期评估（两臂一致）。
     eval(*c, kPeriodicNs, 0.0, 25.9);
     eval(*ref, kPeriodicNs, 0.0, 25.9);
-    EXPECT_EQ(c->target_packets(), 19u) << "37.9ms → 19 槽，25ms 涨帽内";
-    EXPECT_EQ(c->target_packets(), ref->target_packets());
+    EXPECT_EQ(c->target_slots(), 19u) << "37.9ms → 19 槽，25ms 涨帽内";
+    EXPECT_EQ(c->target_slots(), ref->target_slots());
     EXPECT_EQ(c->target_changes(), ref->target_changes());
     EXPECT_EQ(c->event_eval_count(), 0u);
     EXPECT_EQ(ref->event_eval_count(), 0u);
@@ -143,12 +143,12 @@ TEST(PlayoutEventEvalTest, StallAboveThresholdEvaluatesBeforeThePeriodicGrid)
     eval(*c, kEventNs, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "45ms > 30ms 必须在 5s 网格前触发一次";
     EXPECT_EQ(c->target_frames(), 2064u) << "9 槽 + 25ms 涨帽 = 2064 帧（1200 帧）";
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots) << "只允许正常 25ms/eval 涨帽";
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots) << "只允许正常 25ms/eval 涨帽";
     EXPECT_GT(c->target_generation(), 0u) << "事件评估走真实 target_chg 路径";
 
     // 关闭事件时同一时刻没有评估：target 不动。
     eval(*ref, kEventNs, 0.0, 45.0);
-    EXPECT_EQ(ref->target_packets(), kInitialSlots);
+    EXPECT_EQ(ref->target_slots(), kInitialSlots);
     EXPECT_EQ(ref->event_eval_count(), 0u);
 }
 
@@ -162,26 +162,26 @@ TEST(PlayoutEventEvalTest, MinIntervalCoalescesRepeatedTriggers)
 
     eval(*c, kEventNs, 0.0, 45.0);
     ASSERT_EQ(c->event_eval_count(), 1u);
-    ASSERT_EQ(c->target_packets(), kRiseCappedSlots);
+    ASSERT_EQ(c->target_slots(), kRiseCappedSlots);
 
     // 200ms / 900ms 后的再次触发都在 1s 窗口内：不评估、不涨。
     eval(*c, kEventNs + 200'000'000ull, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "+200ms 必须被 min_interval 合并";
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots);
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots);
     eval(*c, kEventNs + 900'000'000ull, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "+900ms 必须被 min_interval 合并";
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots);
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots);
 
     // 恰好 1s：允许第二次评估，且仍按 25ms 涨帽（gap 624 帧 < 1200）。
     eval(*c, kEventAgainNs, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 2u) << "1s 间隔到期后允许下一次事件评估";
     EXPECT_EQ(c->target_frames(), 2688u) << "第二次评估补齐剩余 13.5ms gap";
-    EXPECT_EQ(c->target_packets(), kDesired45Slots);
+    EXPECT_EQ(c->target_slots(), kDesired45Slots);
 
     // 到 desired 后继续触发只做评估，不再改变 target。
     eval(*c, kEventAgainNs + 500'000'000ull, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 2u) << "1.5s 处仍在限速窗口内";
-    EXPECT_EQ(c->target_packets(), kDesired45Slots);
+    EXPECT_EQ(c->target_slots(), kDesired45Slots);
 }
 
 // 同一 now_ns 的重复 push 共享一次事件评估：相等时间戳不得到期，否则同一到达
@@ -195,7 +195,7 @@ TEST(PlayoutEventEvalTest, SameTimestampEventTriggerEvaluatesOnce)
 
     eval(*c, kEventNs, 0.0, 45.0);
     ASSERT_EQ(c->event_eval_count(), 1u);
-    ASSERT_EQ(c->target_packets(), kRiseCappedSlots) << "首个事件评估只允许 25ms 涨帽";
+    ASSERT_EQ(c->target_slots(), kRiseCappedSlots) << "首个事件评估只允许 25ms 涨帽";
     const auto generation = c->target_generation();
     const auto changes = c->target_changes();
 
@@ -203,14 +203,14 @@ TEST(PlayoutEventEvalTest, SameTimestampEventTriggerEvaluatesOnce)
     eval(*c, kEventNs, 0.0, 45.0);
     eval(*c, kEventNs, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "相等时间戳不得重复事件评估";
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots) << "同一拍只有一次 rise 机会";
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots) << "同一拍只有一次 rise 机会";
     EXPECT_EQ(c->target_generation(), generation);
     EXPECT_EQ(c->target_changes(), changes);
 
     // 严格更新的时间戳仍按限速推进：1s 后允许下一次事件评估。
     eval(*c, kEventAgainNs, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 2u) << "相等时间戳只被合并，不冻结限速";
-    EXPECT_EQ(c->target_packets(), kDesired45Slots);
+    EXPECT_EQ(c->target_slots(), kDesired45Slots);
 }
 
 // 同一 now_ns 的周期门只评估一次：相等时间戳不重新评估，防止一次到达批里的
@@ -223,20 +223,20 @@ TEST(PlayoutEventEvalTest, SameTimestampPeriodicEvalDoesNotReevaluate)
     eval(*c, kSettleNs, 0.0, 0.0);
 
     eval(*c, kPeriodicNs, 40.0, 0.0);
-    ASSERT_EQ(c->target_packets(), kRiseCappedSlots) << "6s 周期评估按 25ms 涨帽抬 T";
+    ASSERT_EQ(c->target_slots(), kRiseCappedSlots) << "6s 周期评估按 25ms 涨帽抬 T";
     const auto generation = c->target_generation();
     const auto changes = c->target_changes();
 
     // 同一时刻换更大的 tail：若相等时间戳被判到期，会再吃一次评估/涨帽。
     eval(*c, kPeriodicNs, 100.0, 0.0);
     eval(*c, kPeriodicNs, 100.0, 0.0);
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots) << "相等时间戳不得重复周期评估";
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots) << "相等时间戳不得重复周期评估";
     EXPECT_EQ(c->target_generation(), generation);
     EXPECT_EQ(c->target_changes(), changes);
 
     // 下一个 5s 网格点（11s）仍正常评估：只拒绝相等，不冻结时钟。
     eval(*c, kPeriodicNs + 5 * kSecond, 40.0, 0.0);
-    EXPECT_EQ(c->target_packets(), 26u) << "11s 周期评估照常发生";
+    EXPECT_EQ(c->target_slots(), 26u) << "11s 周期评估照常发生";
 }
 
 // 时钟回退按 reset 语义处理：更早的时间戳仍可评估，且相位跟随下移。
@@ -249,7 +249,7 @@ TEST(PlayoutEventEvalTest, ClockBackwardsStillEvaluates)
     eval(*periodic, kPeriodicNs, 0.0, 0.0);
     const auto periodic_changes = periodic->target_changes();
     eval(*periodic, kPeriodicNs - 500'000'000ull, 40.0, 0.0);
-    EXPECT_EQ(periodic->target_packets(), kRiseCappedSlots)
+    EXPECT_EQ(periodic->target_slots(), kRiseCappedSlots)
         << "now < last_target_eval_ns_ 必须按 reset 语义到期";
     EXPECT_GT(periodic->target_changes(), periodic_changes);
 
@@ -260,11 +260,11 @@ TEST(PlayoutEventEvalTest, ClockBackwardsStillEvaluates)
     eval(*event, kSettleNs, 0.0, 0.0);
     eval(*event, kEventNs, 0.0, 45.0);
     ASSERT_EQ(event->event_eval_count(), 1u);
-    ASSERT_EQ(event->target_packets(), kRiseCappedSlots);
+    ASSERT_EQ(event->target_slots(), kRiseCappedSlots);
     eval(*event, kEventNs - 500'000'000ull, 0.0, 45.0);
     EXPECT_EQ(event->event_eval_count(), 2u)
         << "now < last_event_eval_ns_ 必须按 reset 语义到期";
-    EXPECT_EQ(event->target_packets(), kDesired45Slots)
+    EXPECT_EQ(event->target_slots(), kDesired45Slots)
         << "回退后的事件评估照常受 25ms 涨帽约束";
 }
 
@@ -277,13 +277,13 @@ TEST(PlayoutEventEvalTest, EventEvalDoesNotRephaseThePeriodicGrid)
     eval(*c, kSettleNs, 0.0, 0.0);
     eval(*c, kEventNs, 0.0, 45.0); // 事件评估在 2s
     ASSERT_EQ(c->event_eval_count(), 1u);
-    ASSERT_EQ(c->target_packets(), kRiseCappedSlots);
+    ASSERT_EQ(c->target_slots(), kRiseCappedSlots);
 
     // 6s = 上一次周期评估(1s) + 5s。若事件把网格重排到 7s，这里不会评估，
     // tail 40ms 的 desired 就不会兑现。
     eval(*c, kPeriodicNs, 40.0, 0.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "周期评估不是事件，不得计事件次数";
-    EXPECT_EQ(c->target_packets(), 26u) << "40+10+2=52ms → 26 槽，证明 6s 周期评估已发生";
+    EXPECT_EQ(c->target_slots(), 26u) << "40+10+2=52ms → 26 槽，证明 6s 周期评估已发生";
     EXPECT_GT(c->target_generation(), 1u) << "周期评估必须真实改变 target";
 }
 
@@ -301,17 +301,17 @@ TEST(PlayoutEventEvalTest, ZeroThresholdDisablesEventEval)
     eval(*interval_zero, kSettleNs, 0.0, 0.0);
     eval(*c, kEventNs, 0.0, 45.0);
     eval(*interval_zero, kEventNs, 0.0, 45.0);
-    EXPECT_EQ(c->target_packets(), kInitialSlots) << "阈值 0：stall 不得触发事件评估";
+    EXPECT_EQ(c->target_slots(), kInitialSlots) << "阈值 0：stall 不得触发事件评估";
     EXPECT_EQ(c->event_eval_count(), 0u);
-    EXPECT_EQ(interval_zero->target_packets(), kInitialSlots) << "间隔 0 也关闭事件评估";
+    EXPECT_EQ(interval_zero->target_slots(), kInitialSlots) << "间隔 0 也关闭事件评估";
     EXPECT_EQ(interval_zero->event_eval_count(), 0u);
 
     // 周期评估仍正常工作（两臂都在 6s 评估）。
     eval(*c, kPeriodicNs, 0.0, 45.0);
     eval(*interval_zero, kPeriodicNs, 0.0, 45.0);
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots) << "6s 周期评估照常按涨帽抬 T";
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots) << "6s 周期评估照常按涨帽抬 T";
     EXPECT_EQ(c->event_eval_count(), 0u) << "周期评估不得被计成事件";
-    EXPECT_EQ(interval_zero->target_packets(), kRiseCappedSlots);
+    EXPECT_EQ(interval_zero->target_slots(), kRiseCappedSlots);
     EXPECT_EQ(interval_zero->event_eval_count(), 0u);
 }
 
@@ -335,7 +335,7 @@ TEST(PlayoutEventEvalTest, U16FrozenPathNeverGetsEventEval)
     for (const auto& [now, tail, stall] : timeline) {
         eval(*c, now, tail, stall);
         eval(*ref, now, tail, stall);
-        EXPECT_EQ(c->target_packets(), ref->target_packets()) << "now=" << now;
+        EXPECT_EQ(c->target_slots(), ref->target_slots()) << "now=" << now;
         EXPECT_EQ(c->target_changes(), ref->target_changes()) << "now=" << now;
         EXPECT_EQ(c->event_eval_count(), 0u) << "u16 不得进入事件评估 now=" << now;
         EXPECT_EQ(ref->event_eval_count(), 0u);
@@ -353,12 +353,12 @@ TEST(PlayoutEventEvalTest, PeriodicEvalDoesNotConsumeEventInterval)
     // 6s 的评估是纯周期（stall 0）：不得写事件相位。
     eval(*c, kPeriodicNs, 0.0, 0.0);
     ASSERT_EQ(c->event_eval_count(), 0u);
-    ASSERT_EQ(c->target_packets(), kInitialSlots);
+    ASSERT_EQ(c->target_slots(), kInitialSlots);
     // 6.5s 的 stall：距上次周期评估仅 0.5s，但距离上次**事件**评估仍是 0（从未发生）。
     // 若周期评估误写了事件时间戳，这里会被压住。
     eval(*c, kPeriodicNs + 500'000'000ull, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 1u) << "周期评估不得开启事件限速窗口";
-    EXPECT_EQ(c->target_packets(), kRiseCappedSlots) << "事件评估照常按涨帽抬 T";
+    EXPECT_EQ(c->target_slots(), kRiseCappedSlots) << "事件评估照常按涨帽抬 T";
 }
 
 // reset 必须清零事件限速相位：新会话的首个超阈值 stall 不能被上一会话的
@@ -378,5 +378,5 @@ TEST(PlayoutEventEvalTest, ResetClearsEventEvalPhase)
     // 事件计数会停在 1；清零后事件门同时到期，计数必须到 2。
     eval(*c, 10'500'000'000ull, 0.0, 45.0);
     EXPECT_EQ(c->event_eval_count(), 2u) << "reset 必须清零 last_event_eval_ns_";
-    EXPECT_GT(c->target_packets(), kInitialSlots) << "评估体照常生效";
+    EXPECT_GT(c->target_slots(), kInitialSlots) << "评估体照常生效";
 }
