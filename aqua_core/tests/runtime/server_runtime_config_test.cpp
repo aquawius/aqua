@@ -18,7 +18,7 @@ aqua::runtime::ServerRuntimeConfig make_valid_config()
 {
     aqua::runtime::ServerRuntimeConfig cfg;
     cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
-    cfg.frame_count = 144;
+    cfg.packet_frames = 144;
     cfg.ipv4 = "127.0.0.1";
     cfg.ipv6.clear(); // 测试默认只开 v4，避免 IPv6 环境差异
     cfg.udp_port = 50052;
@@ -64,7 +64,7 @@ TEST(ServerRuntimeConfigTest, DefaultConfigurationMatchesZeroArgumentServerBasel
     EXPECT_EQ(cfg.capture.source, aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK);
     EXPECT_FALSE(cfg.capture.route.endpoint_request().has_value());
     EXPECT_FALSE(cfg.format.has_value());
-    EXPECT_EQ(cfg.frame_count, 0u);
+    EXPECT_EQ(cfg.packet_frames, 0u);
     EXPECT_EQ(cfg.default_codec, aqua::audio::MediaCodecKind::Pcm);
     EXPECT_DOUBLE_EQ(cfg.default_pcm_packet_duration_ms, 2.0);
     EXPECT_DOUBLE_EQ(cfg.default_opus_packet_duration_ms, 5.0);
@@ -124,19 +124,19 @@ TEST(ServerRuntimeConfigTest, SessionDurationAndFormatComeFromTheDefaultCodec)
     // PCM 会话：会话 F 由 default_pcm 派生；显式 F 存在时默认时长不再参与。
     {
         auto cfg = make_valid_config();
-        cfg.frame_count = 0;
+        cfg.packet_frames = 0;
         cfg.default_pcm_packet_duration_ms = 2.5;
         asio::io_context io;
         auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
-        EXPECT_EQ(runtime->frame_count(), 120u) << "2.5 ms @48 kHz";
+        EXPECT_EQ(runtime->packet_frames(), 120u) << "2.5 ms @48 kHz";
     }
     {
         auto cfg = make_valid_config();
-        cfg.frame_count = 96;
+        cfg.packet_frames = 96;
         cfg.default_pcm_packet_duration_ms = 10.0;
         asio::io_context io;
         auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
-        EXPECT_EQ(runtime->frame_count(), 96u) << "显式 F 赢过默认时长";
+        EXPECT_EQ(runtime->packet_frames(), 96u) << "显式 F 赢过默认时长";
     }
     // Opus 会话：F 由 default_opus 派生，且会话格式固定 48 kHz（采集 44.1k 时 SRC）。
     {
@@ -144,13 +144,13 @@ TEST(ServerRuntimeConfigTest, SessionDurationAndFormatComeFromTheDefaultCodec)
         cfg.format = aqua::audio::AudioFormat {
             aqua::audio::AudioEncoding::PCM_F32LE, 2, 44100
         };
-        cfg.frame_count = 0;
+        cfg.packet_frames = 0;
         cfg.default_codec = aqua::audio::MediaCodecKind::Opus;
         cfg.default_opus_packet_duration_ms = 10.0;
         asio::io_context io;
         auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
         EXPECT_EQ(runtime->audio_format().sample_rate, 48000u);
-        EXPECT_EQ(runtime->frame_count(), 480u) << "10 ms @48 kHz";
+        EXPECT_EQ(runtime->packet_frames(), 480u) << "10 ms @48 kHz";
     }
 }
 
@@ -223,7 +223,7 @@ TEST(ServerRuntimeConfigTest, RejectsUnexpressiblePerCodecDefaultStreams)
     // codec、不表态时长）在会话几何下表达不出来，就不能把它广告出去。
     // PCM 40ms @48k stereo f32 = 15360B > 8192B 帧上限。
     {
-        auto cfg = make_valid_config(); // frame_count=144：会话本身合法
+        auto cfg = make_valid_config(); // packet_frames=144：会话本身合法
         cfg.default_pcm_packet_duration_ms = 40.0;
         const auto plan = aqua::runtime::validate_default_stream_capabilities(cfg, *cfg.format);
         EXPECT_NE(plan.reject, aqua::net::StreamReject::None);
@@ -279,7 +279,7 @@ TEST(ServerRuntimeConfigTest, FortyFourOneSessionWithOpusDefaultsReachesBindInst
     // 已经越过默认流校验走到 bind（而不是在配置期被拒）。
     auto cfg = make_valid_config();
     cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 44100 };
-    cfg.frame_count = 144;
+    cfg.packet_frames = 144;
     cfg.allow_pcm_connection = true;
     cfg.allow_opus_connection = true;
     cfg.udp_port = find_free_udp_port();
@@ -355,7 +355,7 @@ TEST(ServerRuntimeConfigTest, RejectsCodecConnectionCombinationsThatLeaveNoStrea
 TEST(ServerRuntimeConfigTest, RejectsInvalidGeometry)
 {
     auto cfg = make_valid_config();
-    cfg.frame_count = 1; // < MIN_FRAMES_PER_SLOT
+    cfg.packet_frames = 1; // < MIN_FRAMES_PER_SLOT
     expect_start_rejected(cfg);
 }
 

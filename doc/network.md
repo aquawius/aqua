@@ -252,7 +252,7 @@ profile 猜。
   旧/测试路径不协商，`ConnectAck.stream_id = 0`，数据面走全广播。
 - `SessionManager` 持有会话到 `stream_id` 的绑定；绑定变化会重建“已连接会话”的不可变快照，
   下一次发包生效。
-- dispatcher 按 `generation()` 做增量重建：`stream_id` + `frame_count` + `codec` 都匹配的幸存流
+- dispatcher 按 `generation()` 做增量重建：`stream_id` + `packet_frames` + `codec` 都匹配的幸存流
   原样复用（保留队列、编码器、wire seq、pacing 相位）；只有新流才构造新编码器/SSRC 上下文。
   这样流表增删不会重置幸存流的时间线。
 - 流表不感知采集设备切换：设备切换不改变流、SSRC、会话或块环；只影响采集端点本身。

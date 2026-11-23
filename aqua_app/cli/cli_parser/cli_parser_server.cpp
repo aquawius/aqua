@@ -238,7 +238,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
                          "120/240/480/960 frames (2.5/5/10/20 ms at 48 kHz) only\n";
             return ParseOutcome::Error;
         }
-        config.frame_count = requested_packet_frames;
+        config.packet_frames = requested_packet_frames;
 
         const auto capture_mode = result["capture-source"].as<std::string>();
         if (capture_mode != "loopback" && capture_mode != "input") {

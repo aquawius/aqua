@@ -265,7 +265,7 @@ namespace {
         key.sample_rate = profile.format.sample_rate;
         key.channels = profile.format.channels;
         key.packet_us = profile.format.sample_rate > 0
-            ? audio::duration_us_for_frames(profile.frame_count, profile.format.sample_rate)
+            ? audio::duration_us_for_frames(profile.packet_frames, profile.format.sample_rate)
             : 0;
         return key;
     }
@@ -392,11 +392,11 @@ namespace {
         if (!per_stream_duration) {
             // 按**帧数**比较，不按微秒：44.1 kHz 上请求 5 ms 与 4989 µs 折算后都是
             // 220 帧，是同一件事；按 µs 比会把它们判成两种几何。
-            if (frames_for(key) != profile.frame_count) {
+            if (frames_for(key) != profile.packet_frames) {
                 return SessionServeRejection { StreamReject::PacketDurationUnsupported,
                     std::format(
                         "per-stream packet duration is off; a second stream must keep the session geometry of {} frames",
-                        profile.frame_count) };
+                        profile.packet_frames) };
             }
         }
         return std::nullopt;
@@ -526,7 +526,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                 ack.session_id = *session_id;
                 ack.udp_port = config_.udp_port;
                 ack.format = config_.profile.format;
-                ack.frame_count = config_.profile.frame_count;
+                ack.frame_count = config_.profile.packet_frames;
                 ack.codec = static_cast<std::uint8_t>(std::to_underlying(config_.profile.codec));
                 ack.timeline_filler = config_.profile.timeline_filler;
                 connection->session_id = *session_id;
@@ -557,7 +557,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                         std::to_underlying(outcome.entry.key.codec));
                     // 帧数也必须报**这条流**的：2 ms 流是 96 帧，不是会话的 240。
                     // 报错会让客户端的播放在错误的帧长上跑（欠载/丢帧全错位）。
-                    ack.frame_count = outcome.entry.frame_count;
+                    ack.frame_count = outcome.entry.packet_frames;
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
                     connection->stream_id = outcome.entry.stream_id;

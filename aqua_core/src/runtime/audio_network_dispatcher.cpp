@@ -227,7 +227,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             const auto it = std::find_if(contexts_->begin(), contexts_->end(),
                 [&entry](const std::shared_ptr<StreamContext>& old) {
                     return old->stream_id == entry.stream_id
-                        && old->frame_count == entry.frame_count
+                        && old->packet_frames == entry.packet_frames
                         && old->codec == entry.key.codec;
                 });
             if (it != contexts_->end()) {
@@ -236,23 +236,23 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
             }
         }
         // 新流才构造（每流独立编码器，Opus 有状态，绝不跨流共享）。
-        auto ctx = std::make_shared<StreamContext>(entry.stream_id, entry.ssrc, entry.frame_count,
+        auto ctx = std::make_shared<StreamContext>(entry.stream_id, entry.ssrc, entry.packet_frames,
             entry.key.codec, config::ENCODED_FRAME_QUEUE_CAPACITY_SLOTS,
             config::UDP_AUDIO_MAX_FRAME_BYTES);
-        ctx->packetizer = std::make_unique<audio::StreamPacketizer>(entry.frame_count, bytes_per_frame);
-        ctx->frame_buffer.assign(static_cast<std::size_t>(entry.frame_count) * bytes_per_frame,
+        ctx->packetizer = std::make_unique<audio::StreamPacketizer>(entry.packet_frames, bytes_per_frame);
+        ctx->frame_buffer.assign(static_cast<std::size_t>(entry.packet_frames) * bytes_per_frame,
             std::byte { });
         // 新流从写入位置起，不回头播历史。
         ctx->packetizer->reset(block_ring_->written_frames());
         // 建流前的跳变是历史，不补发 marker;只注解建流之后源发生的跳变。
         ctx->last_skip_total = block_ring_->total_skipped_frames();
         ctx->owned_encoder = audio::make_media_encoder(entry.key.codec, stream_format_,
-            entry.frame_count, entry.key.opus_bitrate_kbps);
+            entry.packet_frames, entry.key.opus_bitrate_kbps);
         ctx->encoder = ctx->owned_encoder.get();
         ctx->next_send = std::chrono::steady_clock::now();
         log_info_fmt("event=server.stream_ready id={} codec={} frames={} ssrc=0x{:08X}",
             entry.stream_id, audio::media_codec_kind_name(entry.key.codec),
-            entry.frame_count, entry.ssrc);
+            entry.packet_frames, entry.ssrc);
         next->push_back(std::move(ctx));
     }
     // 被移除的流不入新列表：旧 shared_ptr 随旧列表释放自然析构。
@@ -266,7 +266,7 @@ void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media
     // 的 seq 按媒体帧量化（媒体帧 / 帧长），只作 RTP 头合法填充/时钟注解，与内容
     // 游标是两套口径。客户端按 PT 在 ext 展开前分流 marker，不污染内容序号基准。
     // ts = 媒体帧（截断 u32）。
-    const auto sequence = media / ctx.frame_count;
+    const auto sequence = media / ctx.packet_frames;
     const auto timestamp = static_cast<std::uint32_t>(media);
     if (ctx.queue.push(sequence, timestamp, std::span<const std::byte> { }, true)) {
         markers_sent_.fetch_add(1, std::memory_order_relaxed);
@@ -315,7 +315,7 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
     }
     const auto media = block_ring_->media_frame_at(slice->first_frame);
     audio::AudioFrame frame;
-    frame.sequence = media / ctx.frame_count;
+    frame.sequence = media / ctx.packet_frames;
     frame.frame_count = slice->frame_count;
     frame.data = std::span<const std::byte>(ctx.frame_buffer.data(),
         static_cast<std::size_t>(slice->frame_count) * block_ring_->bytes_per_frame());
@@ -457,7 +457,7 @@ void AudioNetworkDispatcher::encode_run(std::stop_token st) noexcept
             for (const auto& ctx_ptr : *contexts) {
                 const auto& ctx = *ctx_ptr;
                 if (ctx.packetizer
-                    && block_ring_->available(ctx.packetizer->cursor()) >= ctx.frame_count) {
+                    && block_ring_->available(ctx.packetizer->cursor()) >= ctx.packet_frames) {
                     has_data = true;
                     break;
                 }
@@ -485,7 +485,7 @@ void AudioNetworkDispatcher::send_run(std::stop_token st) noexcept
     // 里校验过（is_valid ⇒ sample_rate != 0），这里无需兜底。
     const auto period_of = [this](const StreamContext& ctx) noexcept {
         return std::chrono::nanoseconds(
-            static_cast<std::int64_t>(ctx.frame_count) * 1'000'000'000 / stream_format_.sample_rate);
+            static_cast<std::int64_t>(ctx.packet_frames) * 1'000'000'000 / stream_format_.sample_rate);
     };
     while (!st.stop_requested()) {
         auto contexts = acquire_contexts();

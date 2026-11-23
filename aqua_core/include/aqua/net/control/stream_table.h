@@ -121,8 +121,8 @@ enum class StreamReject : std::uint8_t {
 
 struct KeyValidation {
     StreamReject reject = StreamReject::None;
-    std::uint32_t frame_count = 0; // 派生的帧数（reject 非 None 时无意义）
-    // 由 frame_count 反推的实际打包时长（微秒）。采样率不能整除时它与请求值不同
+    std::uint32_t packet_frames = 0; // 派生的帧数（reject 非 None 时无意义）
+    // 由 packet_frames 反推的实际打包时长（微秒）。采样率不能整除时它与请求值不同
     // （例如 44.1 kHz 请求 2 ms → 88 帧 → 1995 µs），**这个才是对外的真值**。
     std::uint32_t actual_packet_us = 0;
     std::string detail; // 人类可读，给 GUI/日志
@@ -138,7 +138,7 @@ struct StreamEntry {
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
     StreamKey key { };
-    std::uint32_t frame_count = 0;
+    std::uint32_t packet_frames = 0;
     std::uint32_t subscribers = 0;
 };
 

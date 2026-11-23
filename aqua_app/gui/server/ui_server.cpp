@@ -232,15 +232,15 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     out.ipv4 = s.ipv4_enabled ? s.ipv4 : std::string();
     out.ipv6 = s.ipv6_enabled ? s.ipv6 : std::string();
     out.udp_port = udp_port;
-    out.frame_count = static_cast<std::uint32_t>(std::max(0, s.packet_frames));
+    out.packet_frames = static_cast<std::uint32_t>(std::max(0, s.packet_frames));
     out.default_codec = (s.codec_index == 1) ? aqua::audio::MediaCodecKind::Opus
                                              : aqua::audio::MediaCodecKind::Pcm;
     // Opus 的两条硬约束（core 里只在启动后报一句完全没提 Opus 的错，用户查不到）：
     //   F 只接受产品档位 120/240/480/960（0 = 自动，5 ms = 240）；
     //   格式只接受 48 kHz + s16/f32。
     if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
-        if (out.frame_count != 0
-            && !aqua::audio::is_product_opus_frame_count(out.frame_count)) {
+        if (out.packet_frames != 0
+            && !aqua::audio::is_product_opus_frame_count(out.packet_frames)) {
             return fail("Opus 每包帧数只接受 120/240/480/960（2.5/5/10/20 ms）；"
                         "填 0 = 自动");
         }
@@ -1744,7 +1744,7 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
         s.channels = static_cast<int>(config.format->channels);
         s.encoding_index = encoding_index_of(config.format->encoding);
     }
-    s.packet_frames = static_cast<int>(config.frame_count);
+    s.packet_frames = static_cast<int>(config.packet_frames);
     s.codec_index = (config.default_codec == aqua::audio::MediaCodecKind::Opus) ? 1 : 0;
     s.capture_source = (config.capture.source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? 1 : 0;
 

@@ -107,8 +107,8 @@ TEST(StreamTableTest, PacketDurationIsPartOfTheIdentity)
     const auto five = table.join(pcm_key(5000));
     EXPECT_NE(two.entry.stream_id, five.entry.stream_id);
     // 2 ms @48k = 96 帧，5 ms = 240 帧。
-    EXPECT_EQ(two.entry.frame_count, 96u);
-    EXPECT_EQ(five.entry.frame_count, 240u);
+    EXPECT_EQ(two.entry.packet_frames, 96u);
+    EXPECT_EQ(five.entry.packet_frames, 240u);
 }
 
 TEST(StreamTableTest, LastSubscriberLeavingReleasesTheStream)
@@ -280,7 +280,7 @@ TEST(StreamKeyValidationTest, NonDivisibleRatesReportTheActualPacketDuration)
     key.sample_rate = 44100;
     const auto out = validate_stream_key(make_caps(), key);
     ASSERT_TRUE(out.ok()) << out.detail;
-    EXPECT_EQ(out.frame_count, 220u);
+    EXPECT_EQ(out.packet_frames, 220u);
     EXPECT_EQ(out.actual_packet_us, 4989u);
 }
 
@@ -296,7 +296,7 @@ TEST(StreamTableTest, RequestsThatDeriveTheSameGeometryShareTheStream)
     five_ms.sample_rate = 44100;
     const auto first = table.join(five_ms);
     ASSERT_EQ(first.reject, StreamReject::None);
-    EXPECT_EQ(first.entry.frame_count, 220u);
+    EXPECT_EQ(first.entry.packet_frames, 220u);
     EXPECT_EQ(first.entry.key.packet_us, 4989u) << "条目里存归一化后的实际时长";
 
     StreamKey actual_us = pcm_key(4989, 1);
@@ -331,7 +331,7 @@ TEST(StreamNegotiationTest, DesiredIsAcceptedWhenValid)
     ASSERT_TRUE(out.ok());
     EXPECT_EQ(out.chosen, 0u);
     EXPECT_FALSE(out.reused);
-    EXPECT_EQ(out.entry.frame_count, 96u);
+    EXPECT_EQ(out.entry.packet_frames, 96u);
 }
 
 TEST(StreamNegotiationTest, FallsBackToAnAcceptableAlternative)
@@ -345,7 +345,7 @@ TEST(StreamNegotiationTest, FallsBackToAnAcceptableAlternative)
     // 命中的是第一个次选（chosen = 1），而且是 Opus 5 ms（240 帧）。
     EXPECT_EQ(out.chosen, 1u);
     EXPECT_EQ(out.entry.key.packet_us, 5000u);
-    EXPECT_EQ(out.entry.frame_count, 240u);
+    EXPECT_EQ(out.entry.packet_frames, 240u);
 }
 
 TEST(StreamNegotiationTest, RejectionReportsTheRequestedReasonAndWhatTheServerCanDo)

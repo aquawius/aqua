@@ -133,7 +133,7 @@ struct ServerFixture {
 
     // negotiate = true 时启用按客户端编码的流表；否则保持"服务端定格式"。
     bool start(std::string ipv4, std::string ipv6, std::uint16_t udp_port = kUdpPort,
-        bool negotiate = false, std::uint32_t frame_count = kFrameCount,
+        bool negotiate = false, std::uint32_t packet_frames = kFrameCount,
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
         std::uint32_t sample_rate = 48000, bool per_stream_duration = false,
         std::uint32_t max_streams = 8)
@@ -146,7 +146,7 @@ struct ServerFixture {
         config.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, sample_rate },
             codec,
-            frame_count,
+            packet_frames,
             false,
         };
         if (negotiate) {
@@ -277,7 +277,7 @@ TEST(ControlServerTest, ASecondClientCanTakeAnotherCodecOnTheSameFrameGeometry)
     ServerFixture fixture;
     // 5 ms @48k = 240 帧：这个时长对 PCM 和 Opus 都合法。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240));
+        /*packet_frames=*/240));
 
     Probe pcm_probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(pcm_probe.connected());
@@ -318,7 +318,7 @@ TEST(ControlServerTest, AnOpusServerCanAlsoServeAPcmClient)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Opus));
+        /*packet_frames=*/240, audio::MediaCodecKind::Opus));
 
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
@@ -449,7 +449,7 @@ TEST(ControlServerTest, ADurationRequestMatchesTheSameGeometryAtANonDivisibleRat
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/220, audio::MediaCodecKind::Pcm, /*sample_rate=*/44100));
+        /*packet_frames=*/220, audio::MediaCodecKind::Pcm, /*sample_rate=*/44100));
 
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
@@ -611,7 +611,7 @@ TEST(ControlServerTest, PerStreamPacketDurationIsReportedBackPerStream)
     ServerFixture fixture;
     // 会话 5 ms = 240 帧；允许每流不同帧长（ring 模式）。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
 
     Probe probe(fixture.server->bound_port(), false);
@@ -634,7 +634,7 @@ TEST(ControlServerTest, PerStreamPacketDurationIsReportedBackPerStream)
     EXPECT_EQ(ack.packet_us, 2000u);
     EXPECT_EQ(ack.codec, 0u) << "PCM 的线上值 = 枚举 0";
     ASSERT_EQ(fixture.streams->size(), 1u);
-    EXPECT_EQ(fixture.streams->snapshot().front().frame_count, 96u);
+    EXPECT_EQ(fixture.streams->snapshot().front().packet_frames, 96u);
 }
 
 // 请求一个"编码上合法、但不在产品菜单"的时长：拒绝原因必须具体到 Opus 档位，
@@ -643,7 +643,7 @@ TEST(ControlServerTest, NonProductOpusDurationKeepsTheSpecificRejection)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
 
     Probe probe(fixture.server->bound_port(), false);
@@ -681,7 +681,7 @@ TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration
     ServerFixture fixture;
     // PCM 会话 2 ms = 96 帧；Opus 的 per-codec 默认是 5 ms = 240 帧。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/96, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/96, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
 
     Probe probe(fixture.server->bound_port(), false);
@@ -712,7 +712,7 @@ TEST(ControlServerTest, SameCodecWithoutDurationKeepsTheSessionDuration)
     ServerFixture fixture;
     // 会话 PCM 5 ms = 240 帧；per-codec PCM 默认仍是 2 ms（96 帧）。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
 
     Probe probe(fixture.server->bound_port(), false);
@@ -741,7 +741,7 @@ TEST(ControlServerTest, PerCodecDefaultDurationOnlyAppliesWhenPerStreamDurationI
     ServerFixture fixture;
     // 会话 PCM 10 ms = 480 帧；若错误地套用 Opus 默认 5 ms，帧数 240 ≠ 480 会被拒。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/480, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/480, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/false));
 
     Probe probe(fixture.server->bound_port(), false);
@@ -770,7 +770,7 @@ TEST(ControlServerTest, AcceptableFallbackContinuesAfterAJoinFailure)
     ServerFixture fixture;
     // 会话 5 ms = 240 帧；只有 1 个流槽位，第一个客户端先占满。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true, /*max_streams=*/1));
     Probe first(fixture.server->bound_port(), false);
     ASSERT_TRUE(first.connected());
@@ -806,7 +806,7 @@ TEST(ControlServerTest, PcmFromAnOpusSessionKeepsItsOwnPacketDuration)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
@@ -831,7 +831,7 @@ TEST(ControlServerTest, PcmFromAnOpusSessionReportsTheRealMismatch)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Opus, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
@@ -856,7 +856,7 @@ TEST(ControlServerTest, PerStreamDurationCanChangeAcrossCodecs)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
-        /*frame_count=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*packet_frames=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());

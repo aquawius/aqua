@@ -9,7 +9,7 @@
 //
 // 不变量：
 //   - 一个会话 = 一个 profile，运行期不变（设备可换，profile 不可换）；
-//   - `frame_count` 是**媒体量子**（一个媒体单元的 PCM 帧数），不是 MTU 上限；
+//   - `packet_frames` 是**媒体量子**（一个媒体单元的 PCM 帧数），不是 MTU 上限；
 //   - PCM 的 payload 受 UDP 预算约束，Opus 不受（编码器自己决定字节数）。
 
 #include "aqua/audio/audio_format.h"
@@ -25,20 +25,20 @@ struct StreamProfile {
     audio::AudioFormat format;
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     // 每个媒体单元的 PCM 帧数（= F）。PCM 由 MTU/时长推导，Opus 由帧长决定。
-    std::uint32_t frame_count = 0;
+    std::uint32_t packet_frames = 0;
     // 源静默是否用零负载时间线标记表达。未实现前恒 false。
     bool timeline_filler = false;
 
     [[nodiscard]] bool is_valid() const noexcept
     {
-        if (!format.is_valid() || frame_count == 0) {
+        if (!format.is_valid() || packet_frames == 0) {
             return false;
         }
         switch (codec) {
         case audio::MediaCodecKind::Pcm: {
             // PCM：一个媒体单元的字节数必须落在**帧上限**内（可以跨多个 datagram，
             // 单 datagram 预算由分片器按 UDP_AUDIO_PAYLOAD_BYTES 负责）。
-            const auto bytes = format.bytes_for_frames(frame_count);
+            const auto bytes = format.bytes_for_frames(packet_frames);
             // 一帧可以跨多个 datagram（分片），所以这里判的是**帧上限**而不是 MTU 预算；
             // 单包不超预算是分片器的职责（它按 UDP_AUDIO_PAYLOAD_BYTES 切片）。
             if (bytes == 0 || bytes > config::UDP_AUDIO_MAX_FRAME_BYTES) {
@@ -57,7 +57,7 @@ struct StreamProfile {
                 && format.encoding != audio::AudioEncoding::PCM_F32LE) {
                 return false;
             }
-            return is_valid_opus_frame_count(frame_count);
+            return is_valid_opus_frame_count(packet_frames);
         }
         return false;
     }
@@ -71,7 +71,7 @@ struct StreamProfile {
     // 一个媒体单元的时长（ms）。延迟预算与 JB 阈值都按 ms 表达。
     [[nodiscard]] double unit_ms() const noexcept
     {
-        return format.duration_ms(frame_count);
+        return format.duration_ms(packet_frames);
     }
 
     [[nodiscard]] bool operator==(const StreamProfile&) const noexcept = default;

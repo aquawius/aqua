@@ -54,7 +54,7 @@ int main(int argc, char** argv)
             cfg.tcp_port, cfg.udp_port,
             cfg.format ? cfg.format->channels : 0, cfg.format ? cfg.format->sample_rate : 0,
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
-            cfg.frame_count,
+            cfg.packet_frames,
             aqua::audio::media_codec_kind_name(cfg.default_codec),
             cfg.default_pcm_packet_duration_ms, cfg.default_opus_packet_duration_ms,
             cfg.allow_pcm_connection, cfg.allow_opus_connection,
@@ -77,9 +77,9 @@ int main(int argc, char** argv)
             server->udp_port(), served_families.to_string(),
             aqua::audio::media_codec_kind_name(cfg.default_codec), server->audio_format().channels,
             server->audio_format().sample_rate,
-            static_cast<int>(server->audio_format().encoding), server->frame_count(),
+            static_cast<int>(server->audio_format().encoding), server->packet_frames(),
             server->audio_format().sample_rate > 0
-                ? 1000.0 * static_cast<double>(server->frame_count())
+                ? 1000.0 * static_cast<double>(server->packet_frames())
                     / static_cast<double>(server->audio_format().sample_rate)
                 : 0.0);
         // 诊断源统一读聚合快照（aqua::diagnostics::ServerDiagnosticsSnapshot）：diag tick

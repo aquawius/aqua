@@ -230,7 +230,7 @@ TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_DOUBLE_EQ(defaults.config.default_pcm_packet_duration_ms, 2.0);
     EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 5.0);
-    EXPECT_EQ(defaults.config.frame_count, 0u);
+    EXPECT_EQ(defaults.config.packet_frames, 0u);
 
     const auto configured = run_server_cli({ "--default-pcm-packet-duration-ms", "2.5",
         "--default-opus-packet-duration-ms", "10" });
@@ -255,7 +255,7 @@ TEST(ServerCliContractTest, ExplicitFramesOverrideOnlyTheSessionDuration)
     const auto result = run_server_cli({ "--default-pcm-packet-duration-ms", "10",
         "--default-opus-packet-duration-ms", "20", "--audio-packet-frames", "240" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
-    EXPECT_EQ(result.config.frame_count, 240u);
+    EXPECT_EQ(result.config.packet_frames, 240u);
     EXPECT_DOUBLE_EQ(result.config.default_pcm_packet_duration_ms, 10.0);
     EXPECT_DOUBLE_EQ(result.config.default_opus_packet_duration_ms, 20.0);
 }
@@ -317,7 +317,7 @@ TEST(ServerCliContractTest, AudioDefaultsComeFromTheSelectedDefaultCodec)
     const auto result = run_server_cli({});
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
     EXPECT_EQ(result.config.default_codec, aqua::audio::MediaCodecKind::Pcm);
-    EXPECT_EQ(result.config.frame_count, 0u);
+    EXPECT_EQ(result.config.packet_frames, 0u);
     EXPECT_EQ(result.config.capture.source, aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK);
     EXPECT_EQ(result.config.session_timeout.count(),
         aqua::config::SESSION_TIMEOUT.count());
@@ -337,7 +337,7 @@ TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
         "--request-audio-encoding", "f32", "--request-audio-channels", "2",
         "--request-audio-sample-rate", "48000" });
     ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
-    EXPECT_EQ(ok.config.frame_count, 200u);
+    EXPECT_EQ(ok.config.packet_frames, 200u);
 }
 
 TEST(ServerCliContractTest, CaptureSourceAndDeviceAreValidated)

@@ -169,7 +169,7 @@ private:
     std::atomic<audio::StreamGeneration> generation_ { audio::kNoStreamGeneration };
 };
 
-// 真实服务端 fixture（同 ah_diag / resync_resilience）。frame_count 可参数化：
+// 真实服务端 fixture（同 ah_diag / resync_resilience）。packet_frames 可参数化：
 // 3.6458ms 槽（F=175）用来构造"解析期按毫秒容量通过、连接期按实际槽几何越界"的场景。
 struct FixedTargetServerFixture {
     std::shared_ptr<aqua::session::SessionManager> sessions
@@ -180,11 +180,11 @@ struct FixedTargetServerFixture {
     std::jthread control_thread;
     std::optional<IoThread> io_thread;
     std::uint16_t tcp_port = 0;
-    std::uint32_t frame_count = kF;
+    std::uint32_t packet_frames = kF;
 
     bool start(std::uint32_t frames = kF)
     {
-        frame_count = frames;
+        packet_frames = frames;
         if (!udp.bind("127.0.0.1", 0).has_value()) {
             return false;
         }
@@ -198,7 +198,7 @@ struct FixedTargetServerFixture {
         cfg.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_S16LE, 1, kRate },
             audio::MediaCodecKind::Pcm,
-            frame_count,
+            packet_frames,
             false,
         };
         control = std::make_unique<net::ControlServer>(*sessions, std::move(cfg));

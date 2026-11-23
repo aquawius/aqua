@@ -179,7 +179,7 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     // 先写 32 帧：新流从"写入位置"开始，不会回头播这段历史。
@@ -321,7 +321,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     // 先写一段历史，让新流从"写入位置"起跑，不回头播。
@@ -415,7 +415,7 @@ TEST(AudioNetworkDispatcherRingTest, QuiescentSkipEmitsClockMarker)
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     write_frames(ring, 32, std::byte { 0x11 });
@@ -483,7 +483,7 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     write_frames(ring, 32, std::byte { 0x11 });
@@ -554,7 +554,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonoton
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     // 历史 384 帧（= 2 个 192 帧的包）：新流从写入位置起跑，首帧锚点 = 384/192 = 2。
@@ -565,7 +565,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonoton
 
     const auto join = table.join(pcm_key(4000, /*channels=*/2)); // F=192，1536B → 2 分片
     ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
-    ASSERT_EQ(join.entry.frame_count, 192u);
+    ASSERT_EQ(join.entry.packet_frames, 192u);
     ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
     dispatcher.publish_from_realtime(true);
     ioc.run_for(std::chrono::milliseconds(150));
@@ -634,7 +634,7 @@ TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonot
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     // 历史 192 帧（= 2 个 96 帧的包）：首帧锚点 = 192/96 = 2。
@@ -645,7 +645,7 @@ TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonot
 
     const auto join = table.join(pcm_key(2000, /*channels=*/8)); // F=96，3072B → 3 分片
     ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
-    ASSERT_EQ(join.entry.frame_count, 96u);
+    ASSERT_EQ(join.entry.packet_frames, 96u);
     ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
     dispatcher.publish_from_realtime(true);
     ioc.run_for(std::chrono::milliseconds(150));
@@ -717,7 +717,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     write_frames(ring, 32, std::byte { 0x11 });
@@ -820,7 +820,7 @@ TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     write_frames(ring, 384, std::byte { 0x11 });
@@ -916,7 +916,7 @@ TEST(AudioNetworkDispatcherRingTest, SurvivingStreamKeepsEncodedBacklogAcrossTop
 
     AudioNetworkDispatcher dispatcher(udp);
     dispatcher.set_block_ring(&ring);
-    dispatcher.set_stream_context(&table, format, /*frame_count=*/8);
+    dispatcher.set_stream_context(&table, format, /*packet_frames=*/8);
     ASSERT_TRUE(dispatcher.start());
 
     // 历史 384 帧：流 A 从写入位置 384 起跑，首帧锚点 = 384/192 = 2。
@@ -927,7 +927,7 @@ TEST(AudioNetworkDispatcherRingTest, SurvivingStreamKeepsEncodedBacklogAcrossTop
 
     const auto join_a = table.join(pcm_key(4000, /*channels=*/2)); // F=192，pacing 4ms，2 分片
     ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
-    ASSERT_EQ(join_a.entry.frame_count, 192u);
+    ASSERT_EQ(join_a.entry.packet_frames, 192u);
     ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
     dispatcher.publish_from_realtime(true);
     ioc.run_for(std::chrono::milliseconds(150));

@@ -9,7 +9,7 @@ aqua::runtime::ServerRuntimeConfig make_valid_config()
 {
     aqua::runtime::ServerRuntimeConfig cfg;
     cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
-    cfg.frame_count = 144;
+    cfg.packet_frames = 144;
     cfg.ipv4 = "127.0.0.1";
     cfg.udp_port = 50052;
     cfg.tcp_port = 50052;

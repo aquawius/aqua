@@ -56,11 +56,11 @@ public:
 
     void set_block_ring(const audio::AudioBlockRing* ring) noexcept { block_ring_ = ring; }
     void set_stream_context(net::StreamTable* table, audio::AudioFormat format,
-        std::uint32_t frame_count) noexcept
+        std::uint32_t packet_frames) noexcept
     {
         stream_table_ = table;
         stream_format_ = format;
-        stream_context_valid_ = table != nullptr && format.is_valid() && frame_count != 0;
+        stream_context_valid_ = table != nullptr && format.is_valid() && packet_frames != 0;
     }
 
     // ---- 诊断（ServerRuntime 快照直读）----
@@ -107,7 +107,7 @@ private:
     struct StreamContext {
         std::uint32_t stream_id = 0;
         std::uint32_t ssrc = 0;
-        std::uint32_t frame_count = 0;
+        std::uint32_t packet_frames = 0;
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm;
         // 编码侧
         std::unique_ptr<audio::StreamPacketizer> packetizer;
@@ -133,9 +133,9 @@ private:
         std::atomic<std::uint16_t> next_sequence { 0 };
         std::atomic<bool> sequence_initialized { false };
 
-        StreamContext(std::uint32_t id, std::uint32_t ssrc_value, std::uint32_t fc,
+        StreamContext(std::uint32_t id, std::uint32_t ssrc_value, std::uint32_t frames_per_packet,
             audio::MediaCodecKind c, std::uint32_t queue_capacity, std::uint32_t max_payload)
-            : stream_id(id), ssrc(ssrc_value), frame_count(fc), codec(c)
+            : stream_id(id), ssrc(ssrc_value), packet_frames(frames_per_packet), codec(c)
             , queue(queue_capacity, max_payload)
         {
         }

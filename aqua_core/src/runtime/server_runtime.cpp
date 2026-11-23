@@ -89,7 +89,7 @@ namespace {
 
     // 会话的帧几何。规则本身在 runtime/packet_geometry.h（纯函数、可单测）；
     // 这里只把失败原因转成启动期日志。
-    [[nodiscard]] std::uint32_t resolve_effective_frame_count(
+    [[nodiscard]] std::uint32_t resolve_effective_packet_frames(
         std::uint32_t requested, double requested_ms, const audio::AudioFormat& format,
         audio::MediaCodecKind codec) noexcept
     {
@@ -279,8 +279,8 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     , effective_capture_device_(resolve_effective_capture_device(config_, device_mgr_.get()))
     , capture_format_(resolve_effective_format(config_, device_mgr_.get(), effective_capture_device_))
     , effective_format_(session_format_for(capture_format_, config_.default_codec))
-    , effective_frame_count_(resolve_effective_frame_count(
-          config_.frame_count, config_.session_packet_duration_ms(), effective_format_,
+    , effective_packet_frames_(resolve_effective_packet_frames(
+          config_.packet_frames, config_.session_packet_duration_ms(), effective_format_,
           config_.default_codec))
     , sessions_(std::make_shared<session::SessionManager>())
     , udp_(ioc, sessions_)
@@ -300,7 +300,7 @@ ServerRuntime::ServerRuntime(asio::io_context& ioc, const ServerRuntimeConfig& c
     rtp_timestamp_offset_ = static_cast<std::uint32_t>(rng());
     dispatcher_.set_rtp_timestamp_offset(rtp_timestamp_offset_);
     log_debug_fmt("event=server.created packet_frames={} frame_bytes={} rtp_ssrc=0x{:08X}",
-        effective_frame_count_, effective_format_.frame_bytes(), rtp_ssrc_);
+        effective_packet_frames_, effective_format_.frame_bytes(), rtp_ssrc_);
 }
 
 ServerRuntime::~ServerRuntime()
@@ -407,10 +407,10 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (effective_frame_count_ < config::MIN_FRAMES_PER_SLOT) {
-        if (config_.frame_count != 0) {
+    if (effective_packet_frames_ < config::MIN_FRAMES_PER_SLOT) {
+        if (config_.packet_frames != 0) {
             log_error_fmt("event=server.config_rejected reason=packet_frames_not_expressible frame_count={} codec={} channels={} sample_rate_hz={} min_frames={}",
-                config_.frame_count, static_cast<int>(config_.default_codec),
+                config_.packet_frames, static_cast<int>(config_.default_codec),
                 effective_format_.channels, effective_format_.sample_rate,
                 config::MIN_FRAMES_PER_SLOT);
         } else {
@@ -454,21 +454,21 @@ bool ServerRuntime::start()
     const session::StreamProfile profile {
         .format = effective_format_,
         .codec = config_.default_codec,
-        .frame_count = effective_frame_count_,
+        .packet_frames = effective_packet_frames_,
         .timeline_filler = false,
     };
     // 打包时长的**实际值**由 F 反算（44.1k 上 2 ms 会落在 1.995 ms）。
     // 这是"请求是意图、回复是事实"的唯一权威点。
     {
         const double actual_ms = effective_format_.sample_rate > 0
-            ? static_cast<double>(effective_frame_count_) * 1000.0
+            ? static_cast<double>(effective_packet_frames_) * 1000.0
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0;
         log_info_fmt("event=server.packet_duration requested={} actual_ms={:.3f} frame_count={} sample_rate_hz={} channels={} frame_bytes={}",
-            config_.frame_count != 0
+            config_.packet_frames != 0
                 ? std::string("frame_override")
                 : std::format("{:.3f}", config_.default_packet_duration_ms(config_.default_codec)),
-            actual_ms, effective_frame_count_,
+            actual_ms, effective_packet_frames_,
             effective_format_.sample_rate, effective_format_.channels,
             effective_format_.frame_bytes());
     }
@@ -476,7 +476,7 @@ bool ServerRuntime::start()
         // PCM 的 payload 预算在这里判；Opus 分支的约束（48k / 合法帧长）在
         // StreamProfile::is_valid 里，不会散落到 runtime。
         log_error_fmt("event=server.start_failed reason=invalid_stream_profile codec={} frame_count={} channels={} sample_rate_hz={}",
-            audio::media_codec_kind_name(config_.default_codec), effective_frame_count_,
+            audio::media_codec_kind_name(config_.default_codec), effective_packet_frames_,
             effective_format_.channels, effective_format_.sample_rate);
         stop_locked();
         return false;
@@ -501,7 +501,7 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    if (static_cast<std::size_t>(effective_frame_count_)
+    if (static_cast<std::size_t>(effective_packet_frames_)
         > std::numeric_limits<std::size_t>::max() / frame_bytes) {
         log_error("event=server.start_failed reason=frame_geometry_overflow");
         stop_locked();
@@ -546,9 +546,9 @@ bool ServerRuntime::start()
         config_.tcp_port, config_.udp_port,
         audio::media_codec_kind_name(config_.default_codec),
         effective_format_.channels, effective_format_.sample_rate,
-        static_cast<int>(effective_format_.encoding), effective_frame_count_,
+        static_cast<int>(effective_format_.encoding), effective_packet_frames_,
         effective_format_.sample_rate > 0
-            ? 1000.0 * static_cast<double>(effective_frame_count_)
+            ? 1000.0 * static_cast<double>(effective_packet_frames_)
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0,
         config_.default_pcm_packet_duration_ms, config_.default_opus_packet_duration_ms,
@@ -632,7 +632,7 @@ bool ServerRuntime::start()
         // （客户端钉住首包 SSRC，两个数不一致会让它把音频全丢掉）。
         stream_table_.emplace(caps, rtp_ssrc_);
         // 发送侧按流表驱动：每条流一个编码器、一个 SSRC、一套序号、自己的打包帧长。
-        dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_frame_count_);
+        dispatcher_.set_stream_context(&*stream_table_, effective_format_, effective_packet_frames_);
     }
     if (!dispatcher_.start()) {
         log_error("event=server.dispatch_start_failed");
@@ -710,7 +710,7 @@ bool ServerRuntime::start()
     }
     log_debug_fmt("event=server.capture_started channels={} sample_rate_hz={} frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
-        effective_frame_count_, static_cast<int>(capture_cfg.source));
+        effective_packet_frames_, static_cast<int>(capture_cfg.source));
 
     // 新流的初始时间线状态：backend 在启动时不发 Active 事件（没有"恢复"语义），
     // 这里显式清零，避免上一轮流下的 quiescent 标记污染本次会话。
@@ -793,9 +793,9 @@ bool ServerRuntime::start()
             control_->bound_port(), udp_.local_endpoint().port(),
             udp_.served_families().to_string(),
             audio::media_codec_kind_name(config_.default_codec), effective_format_.channels,
-            effective_format_.sample_rate, effective_frame_count_,
+            effective_format_.sample_rate, effective_packet_frames_,
             effective_format_.sample_rate > 0
-                ? 1000.0 * static_cast<double>(effective_frame_count_)
+                ? 1000.0 * static_cast<double>(effective_packet_frames_)
                     / static_cast<double>(effective_format_.sample_rate)
                 : 0.0);
         return true;
@@ -831,7 +831,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.last_audio_error = last_audio_error_.load(std::memory_order_acquire);
     snapshot.capture_running = capture_running();
     snapshot.audio_format = effective_format_;
-    snapshot.frame_count = effective_frame_count_;
+    snapshot.frame_count = effective_packet_frames_;
 
     const auto cap = capture_stats();
     snapshot.capture.audio_events = cap.audio_events;

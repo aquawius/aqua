@@ -112,10 +112,10 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
                 caps.opus_min_kbps, caps.opus_max_kbps, key.opus_bitrate_kbps);
             return out;
         }
-        out.frame_count = frames_for_duration_us(key.sample_rate, key.packet_us);
-        if (!session::StreamProfile::is_valid_opus_frame_count(out.frame_count)) {
+        out.packet_frames = frames_for_duration_us(key.sample_rate, key.packet_us);
+        if (!session::StreamProfile::is_valid_opus_frame_count(out.packet_frames)) {
             out.reject = StreamReject::PacketDurationUnsupported;
-            out.detail = std::format("{} frames is not a valid Opus frame count", out.frame_count);
+            out.detail = std::format("{} frames is not a valid Opus frame count", out.packet_frames);
             return out;
         }
         out.actual_packet_us = key.packet_us; // 48 kHz 上六档时长都能整除
@@ -137,23 +137,23 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
         return out;
     }
 
-    out.frame_count = frames_for_duration_us(key.sample_rate, key.packet_us);
-    if (out.frame_count == 0 || out.frame_count < caps.min_frame_count) {
+    out.packet_frames = frames_for_duration_us(key.sample_rate, key.packet_us);
+    if (out.packet_frames == 0 || out.packet_frames < caps.min_frame_count) {
         out.reject = StreamReject::PacketDurationUnsupported;
         out.detail = std::format("{} frames at {} Hz is below the {} frame minimum",
-            out.frame_count, key.sample_rate, caps.min_frame_count);
+            out.packet_frames, key.sample_rate, caps.min_frame_count);
         return out;
     }
     // 一帧可以跨多个 datagram，所以判的是**帧上限**，不是单包预算。
     const audio::AudioFormat format { key.encoding, key.channels, key.sample_rate };
-    const auto bytes = format.bytes_for_frames(out.frame_count);
+    const auto bytes = format.bytes_for_frames(out.packet_frames);
     if (bytes == 0 || bytes > caps.max_frame_bytes) {
         out.reject = StreamReject::FrameTooLarge;
         out.detail = std::format("a frame of {} bytes exceeds the {} byte ceiling", bytes,
             caps.max_frame_bytes);
         return out;
     }
-    out.actual_packet_us = audio::duration_us_for_frames(out.frame_count, key.sample_rate);
+    out.actual_packet_us = audio::duration_us_for_frames(out.packet_frames, key.sample_rate);
     return out;
 }
 
@@ -271,7 +271,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
         entry.ssrc = next_ssrc_++;
     }
     entry.key = normalized;
-    entry.frame_count = validation.frame_count;
+    entry.packet_frames = validation.packet_frames;
     entry.subscribers = 1;
     entries_.push_back(entry);
     // 新建流**必须**也推进 generation：发送 worker 只在 generation 变化时重取快照，

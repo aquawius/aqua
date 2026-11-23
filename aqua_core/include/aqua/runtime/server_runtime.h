@@ -48,7 +48,7 @@ struct ServerRuntimeConfig {
     std::optional<audio::AudioFormat> format;
     // 显式会话 F（`--audio-packet-frames`，开发/AB 用）：非 0 时**覆盖**会话默认
     // 打包时长，是会话几何的唯一来源。0 = 由 default_codec 对应默认时长派生。
-    std::uint32_t frame_count = 0;
+    std::uint32_t packet_frames = 0;
     // 各 codec 的默认打包时长（毫秒）。会话本身的默认时长取
     // default_codec 那一项；客户端只指定 codec 而不指定时长时，按它请求的
     // codec 取对应项（per-stream 协商）。合法区间 (0, 100] ms，Opus 还必须在
@@ -93,7 +93,7 @@ struct ServerRuntimeConfig {
     // 这样构造期不会把 NaN/inf 喂进帧几何算式。
     [[nodiscard]] double session_packet_duration_ms() const noexcept
     {
-        if (frame_count != 0 || !config::is_valid_packet_duration_ms(
+        if (packet_frames != 0 || !config::is_valid_packet_duration_ms(
                 default_packet_duration_ms(default_codec))) {
             return 0.0;
         }
@@ -180,7 +180,7 @@ public:
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
     [[nodiscard]] const audio::AudioFormat& audio_format() const noexcept { return effective_format_; }
-    [[nodiscard]] std::uint32_t frame_count() const noexcept { return effective_frame_count_; }
+    [[nodiscard]] std::uint32_t packet_frames() const noexcept { return effective_packet_frames_; }
 
     [[nodiscard]] bool capture_running() const noexcept
     {
@@ -260,7 +260,7 @@ private:
     // 避免每块都刷日志）。正常应为 0；不为 0 就说明输出 scratch 跟不上块大小。
     std::atomic<std::uint64_t> resample_short_consumed_ { 0 };
     mutable std::atomic<std::uint64_t> resample_warn_count_ { 0 };
-    std::uint32_t effective_frame_count_ = 0;
+    std::uint32_t effective_packet_frames_ = 0;
     // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份
     // （流表种子也用它）；timestamp_offset 为首帧时间戳随机偏移（RFC 3550），
     // dispatcher 在 start() 前经 set_rtp_timestamp_offset 一次性接走。

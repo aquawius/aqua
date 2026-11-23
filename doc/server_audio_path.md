@@ -201,7 +201,7 @@ wire seq 无关：wire seq 只是发送排序游标。
 
 `AudioNetworkDispatcher` 为每条流维护一个 `StreamContext`：
 
-- `stream_id`、`ssrc`、`frame_count`（该流自己的 F）、`codec`；
+- `stream_id`、`ssrc`、`packet_frames`（该流自己的 F）、`codec`；
 - 切分器 `StreamPacketizer`、该流自己的帧缓冲、编码器（Opus 有状态，绝不跨流共享）；
 - 交接队列 `EncodedFrameQueue`（32 槽）；
 - 发送侧 pacing 状态与 wire seq 游标。
