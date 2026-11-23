@@ -427,10 +427,13 @@ public:
         }
         controller_ = std::move(*created);
         controller_->set_sample_rate(geo.sample_rate);
-        estimator_ = std::make_unique<audio::JitterEstimator>(geo.sample_rate, geo.frame_count,
-            config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-            config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        // stall 门：Core 在连接期解析成最终毫秒值（auto = max(5×ptime, 15ms)）；
+        // 组件只收毫秒门（不再传包周期倍数 + 地板）。
+        const double stall_threshold_ms = std::max(
+            config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS * packet_ms_,
             config::ESTIMATOR_STALL_FLOOR_MS);
+        estimator_ = std::make_unique<audio::JitterEstimator>(geo.sample_rate, geo.frame_count,
+            stall_threshold_ms, config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
         tracker_ = std::make_unique<audio::SourceClockTracker>(geo.sample_rate, geo.frame_count);
         controller_->set_source_clock(tracker_.get());
         audio::StorePlaybackConfig stage_config;

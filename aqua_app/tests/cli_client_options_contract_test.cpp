@@ -110,7 +110,8 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_FALSE(cfg.playout_option_provenance.floor_target);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
-    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "-1 = auto（max(5×ptime, 15ms)）";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0) << "CLI 不写旧包周期字段";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 30.0) << "事件触发评估默认开";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
@@ -174,7 +175,7 @@ TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
         "--playback-floor-target-ms",
         "--playback-stall-peak-cap-ms",
         "--playback-stall-decay",
-        "--playback-stall-threshold",
+        "--playback-stall-threshold-ms",
         "--playback-event-eval-threshold-ms",
         "--playback-event-eval-interval-ms",
         "--drop-audio-percent",
@@ -195,7 +196,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
 {
     const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
         "--playback-floor-target-ms", "20",
-        "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold", "0",
+        "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold-ms", "0",
         "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "250",
         "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
@@ -206,7 +207,9 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 20.0);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
-    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 0.0) << "0 = 关检测";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, 0.0) << "0 = 关检测";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0)
+        << "CLI 的 0 只写毫秒字段，旧包周期字段保持默认";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 0.0) << "0 = 关闭事件评估";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
     EXPECT_FALSE(cfg.playout_adaptive_target);
@@ -220,7 +223,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_TRUE(prov.floor_target) << "显式传 --playback-floor-target-ms 必须置位";
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
-    EXPECT_TRUE(prov.stall_threshold);
+    EXPECT_TRUE(prov.stall_threshold_ms);
     EXPECT_TRUE(prov.event_eval_threshold);
     EXPECT_TRUE(prov.event_eval_interval);
     EXPECT_TRUE(prov.splice);
@@ -296,11 +299,57 @@ TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsS
     EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 44.0);
 }
 
+// stall 门硬切到毫秒权威口径：默认 -1 = auto；0 = 关检测；>0 = 精确物理门
+// （不套 15ms 下限，10 就是 10ms）；旧包周期选项彻底消失，而不是被静默忽略。
+TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGate)
+{
+    const auto defaults = run_with_defaults();
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
+    EXPECT_DOUBLE_EQ(defaults.config.estimator_stall_threshold_ms, -1.0) << "-1 = auto 哨兵";
+    EXPECT_DOUBLE_EQ(defaults.config.estimator_stall_threshold_packets, 5.0)
+        << "CLI 绝不写旧包周期字段（C ABI/GUI 兼容字段保持默认）";
+    EXPECT_FALSE(defaults.config.playout_option_provenance.stall_threshold_ms);
+
+    for (const double ms : { 0.0, 10.0, 15.0, 50.0 }) {
+        SCOPED_TRACE(ms);
+        const auto result = run_with_defaults(
+            { "--playback-stall-threshold-ms", std::format("{:g}", ms) });
+        ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+        EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_ms, ms);
+        EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_packets, 5.0)
+            << "毫秒字段是唯一写入点";
+        EXPECT_TRUE(result.config.playout_option_provenance.stall_threshold_ms);
+        // Core 的解析结果原样保留：0 = 关检测，其余（含 <15ms 的 10）是精确门。
+        EXPECT_DOUBLE_EQ(
+            aqua::runtime::resolve_estimator_stall_threshold_ms(result.config, 2.0), ms);
+    }
+
+    // 任意负值都是 auto 哨兵（不只是 -1）。
+    const auto negative = run_with_defaults({ "--playback-stall-threshold-ms", "-5" });
+    ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
+    EXPECT_DOUBLE_EQ(
+        aqua::runtime::resolve_estimator_stall_threshold_ms(negative.config, 2.0), 15.0)
+        << "-5 = auto，2ms ptime 下 auto = 15ms";
+
+    // NaN/±Inf 没有哨兵语义：解析期显式报错，绝不落成 auto/默认值。
+    // cxxopts 的数值词法转换会在进入 parse_client_cli 之前就拒绝它们（错误文本是
+    // "Argument 'nan' failed to parse"），所以这里只钉"必须 Error + 有错误输出"。
+    for (const char* value : { "nan", "inf", "-inf" }) {
+        const auto out = run_with_defaults({ "--playback-stall-threshold-ms", value });
+        EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << value;
+        EXPECT_FALSE(out.stderr_text.empty()) << value;
+    }
+
+    // 旧包周期拼写硬切：未知选项失败，而不是被忽略或映射到新字段。
+    expect_error(run_with_defaults({ "--playback-stall-threshold", "5" }),
+        "playback-stall-threshold");
+}
+
 TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions)
 {
-    // 旧 --jb-* 词族与这次硬切的槽口径 --playback-stall-peak-cap 必须彻底消失，
-    // 而不是被静默忽略——否则用户会以为它在生效。未知选项在解析期就抛，
-    // 布尔 flag 不必补值。
+    // 旧 --jb-* 词族与这次硬切的槽口径 --playback-stall-peak-cap / 包周期口径
+    // --playback-stall-threshold 必须彻底消失，而不是被静默忽略——否则用户会
+    // 以为它在生效。未知选项在解析期就抛，布尔 flag 不必补值。
     const std::vector<std::string> retired {
         "--jb-capacity-ms",
         "--jb-min-target-ms",
@@ -316,6 +365,7 @@ TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions
         "--jb-test-force-target-slots",
         "--jb-underrun-penalty",
         "--playback-stall-peak-cap",
+        "--playback-stall-threshold",
     };
     for (const auto& flag : retired) {
         SCOPED_TRACE(flag);

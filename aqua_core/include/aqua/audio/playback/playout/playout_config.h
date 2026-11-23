@@ -43,23 +43,60 @@ inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 512;
 // 64 = u64 位图一位一包，零成本；再大要换结构。
 inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 
-// stall 判定阈值（**包周期**的倍数）：到达间隔超过它即判为 stall（时间断流），
-// 该间隔**不计入** RFC 3550 的 J，只记 stall_events。
+// stall 判定阈值（**包周期**的倍数）。只保留两个用途：auto 公式的乘数，以及
+// C ABI / GUI 旧字段 `estimator_stall_threshold_packets` 的默认值；CLI 自
+// ms-unit 清理 P3 起改用毫秒口径 `--playback-stall-threshold-ms`，不再暴露本项。
+// 到达间隔超过阈值即判为 stall（时间断流），该间隔**不计入** RFC 3550 的 J，
+// 只记 stall_events。
 // 为什么必须剔除：一次 100ms 的瞬断会把均值型 J 顶高好几毫秒，之后十几秒
 // 的 target 都被这次历史事故绑架。
 // 5.0：burst 发包的正常串间间隔约 2.7 个包周期，留近一倍余量；35ms 级及以上
 // 的真 stall（双机实测 35~170ms）稳稳落在线外。0 = 关检测（每个间隔都进 J，
 // 回到裸 RFC 3550）。
-// 阈值保持 5 包周期（18ms）：文档里的真实网络停顿是 35–170ms，抬到 10 包周期
-// （36.5ms）就会漏掉下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
+// 阈值保持 5 包周期：文档里的真实网络停顿是 35–170ms，抬到 10 包周期就会漏掉
+// 下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
+// auto 解析 = max(本值 × packet_ms, ESTIMATOR_STALL_FLOOR_MS)，见
+// runtime::resolve_estimator_stall_threshold_ms；旧字段默认 5.0 与 auto 公式
+// 完全一致，所以零初始化/未配置的 C ABI/GUI 行为不变。
 inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 
-// stall 门的**物理下限**（ms）。阈值按"包周期倍数"配置，但包周期本身是派生的：
-// 2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~10ms）内多个包是成串到达的
-// ——正常发包的块间空档会被误判成断流，stall 峰值把 target 白白抬高 10ms。
-// 这个下限 = 一个 10ms 采集块 + 2.5 个 2ms 包：只在细槽（PCM 默认）上生效，
-// 粗槽（Opus 5ms 时 5 周期 = 25ms）本来就高于它。0 = 不设下限（组件单独使用）。
+// stall 门的**物理下限**（ms）。auto 阈值按"包周期倍数"推导，但包周期本身是
+// 派生的：2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~11ms）内多个包是
+// 成串到达的——正常发包的块间空档会被误判成断流，stall 峰值把 target 白白抬高
+// 10ms。auto 与旧包周期口径都取 max(倍数 × packet_ms, 本值)；**显式毫秒门 >0
+// 时不再套这个下限**（显式就是显式，10ms 就是 10ms），只在启动期打一次
+// event=client.stall_gate_below_floor 警告（本值以下会与采集块成串间隔重叠）。
 inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;
+
+// `ClientRuntimeConfig::estimator_stall_threshold_ms` 的 auto 哨兵，也是 CLI
+// `--playback-stall-threshold-ms` 的默认值。任意负值都表示 auto。
+inline constexpr double ESTIMATOR_STALL_THRESHOLD_AUTO_MS = -1.0;
+
+// JitterEstimator 组件单独使用（测试/嵌入）且调用方不传毫秒门时的默认值：
+// 50ms = 历史参考几何（48kHz、F=480、10ms/包）下的 5 个包周期。**生产路径不用
+// 这个值**：Core 按会话 packet_ms 解析出最终毫秒门后再传给组件（auto 解析不
+// 下沉到组件内，组件的输入始终是一个可直接比较的毫秒阈值）。
+inline constexpr double ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS = 50.0;
+
+// stall 门的来源（纯诊断：event=playout.stall 的 threshold_source 列）。
+enum class EstimatorStallGateSource : std::uint8_t {
+    Auto = 0, // auto = max(5 × packet_ms, 15ms)
+    Exact = 1, // 显式毫秒 >0（不套 15ms 下限）
+    Disabled = 2, // 显式 0 或旧包周期 0
+    LegacyPackets = 3, // C ABI/GUI 旧包周期字段（>0 且非默认 5.0）
+};
+
+inline constexpr const char* estimator_stall_gate_source_name(
+    EstimatorStallGateSource source) noexcept
+{
+    switch (source) {
+    case EstimatorStallGateSource::Auto: return "auto";
+    case EstimatorStallGateSource::Exact: return "exact";
+    case EstimatorStallGateSource::Disabled: return "disabled";
+    case EstimatorStallGateSource::LegacyPackets: return "legacy_packets";
+    }
+    return "auto";
+}
 
 // 源暂停（timeline gap）与网络 stall 的区分容差（**包周期**的倍数）。
 // 采集静默时服务端不发包，恢复后 timestamp 按 QPC 缺口前跳（seq 连续），

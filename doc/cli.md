@@ -275,7 +275,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-floor-target-ms <ms>` | **高级 opt-in 手工硬下限**：`0` = 关闭（默认，无行为变化）；`>0` = **仅 u64 exact-media 生产路径**每次 target 评估的硬下限 `effective_floor = max(几何地板, 漂移地板, 本值)`，并把该路径的起步/prefill/reset target 抬到本值（开播不低于它）。**u16 legacy 是冻结路径，完全忽略本项**（配置 >0 时在确认 u16 会话后打一次稳定诊断 `event=playout.floor_target_ignored reason=u16_legacy`，不拒绝该选项）。这是**手动延迟地板，不是自动 profile**：会持续抬高稳态延迟、不随链路自适应。与 `--playback-startup-target-ms` 不同（后者只影响起步，不是运行期硬下限；本项是运行期硬下限）。不改 drift 估计/FF、速率执行器、5s 评估节拍、掩盖/重锚。必须**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。 |
 | `--playback-stall-peak-cap-ms <ms>` | stall 峰值项上限（**毫秒口径**）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认 44ms。与 ptime 解耦（12 在 2ms/5ms 包时长下都是 12ms）。仅自适应 target 开时生效。 |
 | `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
-| `--playback-stall-threshold <packets>` | stall 门阈值（包周期倍数）：`≤0` = 关检测（裸 RFC 3550），没有“退回默认”档。 |
+| `--playback-stall-threshold-ms <ms>` | stall 门阈值，**毫秒权威口径**（默认 `-1` = auto：`max(5 × packet_ms, 15ms)`）。`0` = 关检测（每个到达间隔都进 J，即裸 RFC 3550，这是“stall 剔除到底有没有用”的 A/B 开关）；`>0` = **精确物理门**，不套 15ms 下限（10 就是 10ms）；任意负值 = auto；非有限值拒绝。显式值 `<15ms` 与正常采集块成串间隔（约 7–11ms）重叠，稳态发送可能被判成 stall：值仍被接受，但启动期打一次 `event=client.stall_gate_below_floor`。只影响自适应 target 路径。 |
 | `--playback-event-eval-threshold-ms <ms>` | stall 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。调参建议见 [playback_tuning.md](playback_tuning.md)。 |
 | `--playback-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
 | `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
@@ -298,6 +298,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 | 旧参数 | 现状 |
 |---|---|
 | `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
+| `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--playback-stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C ABI/GUI 的旧包周期字段仍保留兼容，见 [configuration.md](configuration.md) §8。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--bind-ipv4` / `--bind-ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |

@@ -34,6 +34,8 @@ const PlayoutNumericField kPlayoutNumericFields[] {
     { "playout_stall_peak_cap_slots", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_slots },
     { "estimator_stall_peak_decay_ms_per_sec",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_peak_decay_ms_per_sec },
+    { "estimator_stall_threshold_ms",
+        &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_ms },
     { "estimator_stall_threshold_packets",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_packets },
     { "playout_event_eval_stall_threshold_ms",
@@ -287,7 +289,8 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentin
     cfg.playout_stall_peak_cap_ms = 0.0; // 0 = 关闭 stall 峰值项
     cfg.playout_stall_peak_cap_slots = -1.0; // 旧槽口径：回落策略默认
     cfg.estimator_stall_peak_decay_ms_per_sec = 0.0; // 0 = 峰值永久保持
-    cfg.estimator_stall_threshold_packets = 0.0; // <=0 = 关检测
+    cfg.estimator_stall_threshold_ms = 0.0; // 0 = 关检测
+    cfg.estimator_stall_threshold_packets = 0.0; // 旧包周期字段 0 也保持原义（合法）
     cfg.playout_event_eval_stall_threshold_ms = 0.0; // 0 = 关闭事件触发
     cfg.playout_event_eval_min_interval_ms = 0.0; // 阈值 0 时间隔可任意（含 0）
     cfg.drop_audio_percent = 100.0;
@@ -295,9 +298,101 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentin
 
     cfg.playout_stall_peak_cap_ms = -5.0; // <0 = 策略默认
     cfg.estimator_stall_peak_decay_ms_per_sec = -1.0; // <0 = 策略默认
-    cfg.estimator_stall_threshold_packets = -1.0; // <=0 = 关检测
+    cfg.estimator_stall_threshold_ms = -5.0; // <0 = auto 哨兵
+    cfg.estimator_stall_threshold_packets = -1.0; // 旧口径 <0 = auto（合法）
     cfg.drop_audio_percent = 0.0;
     EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+}
+
+// stall 门的 Core 解析（单一实现）：auto = max(5 × packet_ms, 15ms)，由会话几何
+// 的 packet_ms 决定；2ms/5ms/10ms 与 44.1k 几何都必须落到同一物理公式。
+TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverAutoScalesWithPacketDuration)
+{
+    auto cfg = make_valid_config();
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "默认 auto 哨兵";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0) << "旧字段默认值";
+
+    struct Case {
+        double packet_ms;
+        double expected_ms;
+    };
+    const Case cases[] {
+        { 2.0, 15.0 }, // PCM 2ms：5 周期只有 10ms，落到 15ms 物理地板
+        { 2.5, 15.0 },
+        { 5.0, 25.0 }, // Opus 5ms
+        { 10.0, 50.0 }, // PCM 10ms
+        { 1000.0 * 441.0 / 44100.0, 50.0 }, // 44.1kHz、441 帧 = 10ms
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "packet_ms=" << c.packet_ms);
+        const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, c.packet_ms);
+        EXPECT_DOUBLE_EQ(gate.threshold_ms, c.expected_ms);
+        EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
+        EXPECT_FALSE(gate.below_floor) << "auto 自带 15ms 地板，永远不低于地板";
+        EXPECT_DOUBLE_EQ(
+            aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, c.packet_ms),
+            c.expected_ms);
+        EXPECT_EQ(aqua::runtime::resolve_estimator_stall_gate_source(cfg),
+            aqua::config::EstimatorStallGateSource::Auto);
+    }
+}
+
+// 显式毫秒字段权威：0 = 关检测；>0 = 精确物理门，**不套 15ms 地板**。
+// 10ms 是合法配置，只在 below_floor 上标记"启动期要警告"（正常采集块成串
+// 间隔约 7~11ms，低于地板可能把稳态发送误判成 stall）。
+TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverExplicitMillisecondsWin)
+{
+    auto cfg = make_valid_config();
+    for (const double ms : { 0.0, 10.0, 15.0, 50.0 }) {
+        SCOPED_TRACE(ms);
+        cfg.estimator_stall_threshold_ms = ms;
+        cfg.estimator_stall_threshold_packets = 12.0; // 显式毫秒必须压过旧字段
+        const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
+        EXPECT_DOUBLE_EQ(gate.threshold_ms, ms);
+        EXPECT_EQ(gate.source, ms > 0.0 ? aqua::config::EstimatorStallGateSource::Exact
+                                        : aqua::config::EstimatorStallGateSource::Disabled);
+        EXPECT_EQ(gate.below_floor, ms == 10.0)
+            << "只有 0 < ms < 15 的显式门需要启动期警告";
+        EXPECT_DOUBLE_EQ(
+            aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 2.0), ms);
+    }
+}
+
+// auto 哨兵（<0）下回退 C ABI/GUI 的旧包周期字段，保持其原语义：
+// >0 且非默认 = max(packets × packet_ms, 15ms)；0 = 关；其余 = auto。
+// 旧字段默认 5.0 与 auto 公式等价，所以未配置前端行为不变。
+TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverFallsBackToLegacyPackets)
+{
+    auto cfg = make_valid_config();
+    cfg.estimator_stall_threshold_packets = 12.0;
+    auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
+    EXPECT_DOUBLE_EQ(gate.threshold_ms, 24.0);
+    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::LegacyPackets);
+    EXPECT_FALSE(gate.below_floor);
+    EXPECT_DOUBLE_EQ(
+        aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 60.0);
+
+    // 旧口径同样套 15ms 地板：3 包 @2ms = 6ms → 15ms。
+    cfg.estimator_stall_threshold_packets = 3.0;
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 2.0), 15.0);
+
+    // 0 = 关检测（旧 GUI 显式关的语义；预设通常先把 0 归一到 5）。
+    cfg.estimator_stall_threshold_packets = 0.0;
+    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
+    EXPECT_DOUBLE_EQ(gate.threshold_ms, 0.0);
+    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Disabled);
+
+    // <0 = auto。
+    cfg.estimator_stall_threshold_packets = -1.0;
+    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
+    EXPECT_DOUBLE_EQ(gate.threshold_ms, 15.0);
+    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
+
+    // 默认 5.0 走 auto（公式等价），而不是 legacy 分支。
+    cfg.estimator_stall_threshold_packets = 5.0;
+    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 5.0);
+    EXPECT_DOUBLE_EQ(gate.threshold_ms, 25.0);
+    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
 }
 
 // 每个暴露字段的非有限值都必须在 Core 被拒（C API / JNI / GUI 不经过 CLI）。

@@ -25,8 +25,8 @@ namespace {
 } // namespace
 
 JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t frames_per_packet,
-    double stall_threshold_packet_periods, double stall_peak_decay_ms_per_sec,
-    double stall_floor_ms) noexcept
+    double stall_threshold_ms, double stall_peak_decay_ms_per_sec,
+    config::EstimatorStallGateSource stall_threshold_source) noexcept
     : timestamp_rate_hz_(
           timestamp_rate_hz > 0 && frames_per_packet > 0 ? static_cast<double>(timestamp_rate_hz) : 1.0)
     , frames_per_packet_(frames_per_packet)
@@ -37,13 +37,12 @@ JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t 
     // ptime-decoupled floor). packet_ms_==0 (invalid params) -> 50ms.
     , reorder_backfill_ns_(static_cast<std::int64_t>(
           std::max(config::ESTIMATOR_REORDER_BACKFILL_MS, 3.0 * packet_ms_) * kNsPerMs))
-    , stall_threshold_ms_(
-          // 阈值必须显著大于 burst 串间间隔（≈2.7 包周期），否则会把正常发包
-          // 误当 stall；<= 0 视为关闭（不做 stall 剔除）。
-          stall_threshold_packet_periods > 0.0 && packet_ms_ > 0.0
-              ? std::max(stall_threshold_packet_periods * packet_ms_,
-                    stall_floor_ms > 0.0 ? stall_floor_ms : 0.0)
+    // 最终毫秒门由 Core 解析（auto / 旧包周期 / 显式毫秒），组件不再乘法或套
+    // 15ms 地板：0 = 关检测；非有限值按关检测处理（上游校验本应已拒绝）。
+    , stall_threshold_ms_(std::isfinite(stall_threshold_ms) && stall_threshold_ms > 0.0
+              ? stall_threshold_ms
               : 0.0)
+    , stall_threshold_source_(stall_threshold_source)
     , transit_step_threshold_ms_(packet_ms_ > 0.0
               ? std::max(config::ESTIMATOR_TRANSIT_STEP_PACKETS * packet_ms_,
                     config::ESTIMATOR_TRANSIT_STEP_MIN_MS)
@@ -453,7 +452,9 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
     }
     if (is_stall) {
         // 控制面日志：峰值刷新前→后必须可见，否则"峰值为什么挂这么久"
-        // 只能靠倒推。阈值同时给出包周期倍数，便于对照 --playback-stall-threshold。
+        // 只能靠倒推。threshold_ms 是权威口径；threshold_packets 纯展示
+        // （按本流 packet_ms 现算，便于对照旧文档里的包周期经验值）；
+        // threshold_source = auto|exact|legacy_packets|disabled。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         const double peak_before_ms = stall_peak_ms_;
 #endif
@@ -465,9 +466,10 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         stall_peak_ms_ = std::max(stall_peak_ms_, excess_ms);
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(
-            "event=playout.stall t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} threshold_ms={:.2f} threshold_packets={:.2f} peak_from_ms={:.2f} peak_to_ms={:.2f} decay_ms_per_s={:.1f} events={} jitter_ms={:.2f}",
+            "event=playout.stall t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} threshold_ms={:.2f} threshold_packets={:.2f} threshold_source={} peak_from_ms={:.2f} peak_to_ms={:.2f} decay_ms_per_s={:.1f} events={} jitter_ms={:.2f}",
             arrival_ns, seq, arrival_interval_ms, excess_ms, stall_threshold_ms_,
             packet_ms_ > 0.0 ? stall_threshold_ms_ / packet_ms_ : 0.0,
+            config::estimator_stall_gate_source_name(stall_threshold_source_),
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
             stall_events_.load(std::memory_order_relaxed), jitter_ms_);
 #endif
@@ -668,6 +670,8 @@ JitterEstimates JitterEstimator::estimates() const noexcept
     out.stall_events = stall_events_.load(std::memory_order_relaxed);
     out.last_stall_gap_ms = last_stall_gap_ms_.load(std::memory_order_relaxed);
     out.last_stall_excess_ms = last_stall_excess_ms_.load(std::memory_order_relaxed);
+    out.stall_threshold_ms = stall_threshold_ms_;
+    out.stall_threshold_source = stall_threshold_source_;
     out.stall_peak_ms = stall_peak_ms_out_.load(std::memory_order_relaxed);
     out.tail_p99_ms = tail_p99_ms_out_.load(std::memory_order_relaxed);
     out.tail_samples = tail_samples_out_.load(std::memory_order_relaxed);

@@ -911,7 +911,7 @@ TEST(JitterEstimatorTest, TransitStepCountsStallDrivenJumps)
     // 这个用例验证的是"一次到达断流同时记 stall 与 transit step"这个机制，
     // 门限显式钉成 5 包周期（50ms@F=480）：产品默认 2026-11 改成 10 包周期，
     // 60ms 的间隙在默认门限下已经不算 stall 了。
-    JitterEstimator estimator(kRate, kFrames, 5.0,
+    JitterEstimator estimator(kRate, kFrames, 50.0,
         aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
     Feeder feeder { estimator };
     for (int i = 0; i < 50; ++i) {
@@ -952,10 +952,7 @@ TEST(JitterEstimatorTest, TailGatedUntilMinSamples)
 TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
 {
     constexpr std::uint32_t kFrames2ms = 96;
-    JitterEstimator estimator(kRate, kFrames2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator estimator(kRate, kFrames2ms, 15.0);
 
     std::uint64_t seq = 0;
     std::uint32_t ts = 0;
@@ -982,8 +979,8 @@ TEST(JitterEstimatorTest, StallFloorKeepsBlockBurstsOutOfTheGate)
 // timeline_gap（源跳变/源暂停）/ stall（超出发送时间轴的净延迟）/ loss_gap（纯丢包）。
 // 判别核心：纯丢包 burst 的到达间隔大是因为丢掉的包不占到达时间（diff≈0），
 // 不是网络延迟——不得以 RAW 间隔喂 stall_peak 抬 T。
-// 组件层：F=96@48k → 2ms 包，periods=3、floor=0 → 阈值 6ms。
-// 生产层：floor=15 → 阈值 15ms（两层语义不同，必须分层钉死）。
+// 组件层（本组用例）：F=96@48k → 2ms 包，显式 6ms 门（旧口径 3 包周期 × 2ms）。
+// 生产层：auto = max(5×2ms, 15ms) = 15ms（两层语义不同，必须分层钉死）。
 
 namespace {
 
@@ -1037,7 +1034,7 @@ struct Feeder2ms {
 // tail/arrival/J 全部不动。
 TEST(JitterEstimatorThreeWayTest, MarkerSourceSkipStaysTimelineGap)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1063,7 +1060,7 @@ TEST(JitterEstimatorThreeWayTest, MarkerSourceSkipStaysTimelineGap)
 // 旧分类下这包 is_stall=true、stall_peak=22（RAW）——本测试旧代码下必失败。
 TEST(JitterEstimatorThreeWayTest, PureLossTenPacketsIsNotStall)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1093,7 +1090,7 @@ TEST(JitterEstimatorThreeWayTest, PureLossTenPacketsIsNotStall)
 // C-丢5包：arrival 12ms > 6ms RAW 门（arrival_gap=true）但 excess≈0 → 仍 loss_gap。
 TEST(JitterEstimatorThreeWayTest, PureLossFivePacketsAboveRawGateIsStillLossGap)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1114,7 +1111,7 @@ TEST(JitterEstimatorThreeWayTest, PureLossFivePacketsAboveRawGateIsStillLossGap)
 // arrival 22ms、sender 2ms、diff 20ms → stall，峰值取 excess（20）不是 RAW（22）。
 TEST(JitterEstimatorThreeWayTest, HeldBurstFrontPacketIsStallWithExcessPeak)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1136,7 +1133,7 @@ TEST(JitterEstimatorThreeWayTest, HeldBurstFrontPacketIsStallWithExcessPeak)
 // stall 同时触发，峰值取 excess 50（不是 RAW 60）。
 TEST(JitterEstimatorThreeWayTest, LossPlusDelayCountsBothGapAndStall)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1160,7 +1157,7 @@ TEST(JitterEstimatorThreeWayTest, LossPlusDelayCountsBothGapAndStall)
 // seq 连续的源暂停不增该计数——分类经"不进 stall/tail/J"验证。
 TEST(JitterEstimatorThreeWayTest, SourcePauseStaysTimelineGapViaRawCriterion)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 30; ++i) {
         f.packet();
@@ -1178,7 +1175,7 @@ TEST(JitterEstimatorThreeWayTest, SourcePauseStaysTimelineGapViaRawCriterion)
 // C-边界(严格>)：diff 恰=6ms（=阈值）不触发；diff=6.01ms 触发。
 TEST(JitterEstimatorThreeWayTest, ExcessGateIsStrictlyGreaterThanThreshold)
 {
-    JitterEstimator est(kRate, kF2ms, 3.0);
+    JitterEstimator est(kRate, kF2ms, 6.0);
     Feeder2ms f { est };
     for (int i = 0; i < 10; ++i) {
         f.packet();
@@ -1197,10 +1194,7 @@ TEST(JitterEstimatorThreeWayTest, ExcessGateIsStrictlyGreaterThanThreshold)
 // gap_events 照计（loss_gap 不依赖 arrival_gap 阈值）。
 TEST(JitterEstimatorProductionGateTest, LossFiveBelowFloorIsLossGapNotStall)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 20; ++i) {
         f.packet();
@@ -1222,10 +1216,7 @@ TEST(JitterEstimatorProductionGateTest, LossFiveBelowFloorIsLossGapNotStall)
 // 延迟（seq 连续、diff 20ms）→ stall、stall_peak=20。旧分类下两者都 stall。
 TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentClass)
 {
-    JitterEstimator loss(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator loss(kRate, kF2ms, 15.0);
     Feeder2ms fl { loss };
     for (int i = 0; i < 20; ++i) {
         fl.packet();
@@ -1240,10 +1231,7 @@ TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentCl
     EXPECT_EQ(el.loss_gap_events, 1u);
     EXPECT_EQ(el.loss_gap_packets, 10u);
 
-    JitterEstimator delay(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator delay(kRate, kF2ms, 15.0);
     Feeder2ms fd { delay };
     for (int i = 0; i < 20; ++i) {
         fd.packet();
@@ -1263,10 +1251,7 @@ TEST(JitterEstimatorProductionGateTest, LossTenVsHeldBurstSameArrivalDifferentCl
 // P-边界15ms：diff 恰=15ms 不刷新峰值；diff=15.01ms 刷新（严格 >，生产口径钉死）。
 TEST(JitterEstimatorProductionGateTest, ExcessGateStrictAtFloor15ms)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 10; ++i) {
         f.packet();
@@ -1292,10 +1277,7 @@ TEST(JitterEstimatorProductionGateTest, ExcessGateStrictAtFloor15ms)
 // tail/arrival/J 三消费者全不动——纯丢包不抬 T、不稀释尾部（六分类后仍成立）。
 TEST(JitterEstimatorClassificationCharacterizationTest, PureLossFiveKeepsAllConsumersUnchanged)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 200; ++i) {
         f.packet();
@@ -1327,10 +1309,7 @@ TEST(JitterEstimatorClassificationCharacterizationTest, PureLossFiveKeepsAllCons
 // tail），arrival 仍不见其 RAW 跨度。5 次事件使 10ms 样本占比 >1% → p99 可见。
 TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSubthresholdDelayEntersTailAndJNotArrival)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 200; ++i) {
         f.packet();
@@ -1367,10 +1346,7 @@ TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSubthreshold
 // 与"丢包5+亚阈延迟"对照：同样 10ms 延迟，seq 连续与伴随丢包（loss_delay）都可见。
 TEST(JitterEstimatorClassificationCharacterizationTest, ContinuousSubthresholdDelayTailEatsExcessArrivalEatsRaw)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 200; ++i) {
         f.packet();
@@ -1400,10 +1376,7 @@ TEST(JitterEstimatorClassificationCharacterizationTest, ContinuousSubthresholdDe
 // 结构红线：J 在 else of is_stall 里）；峰值取 excess=20 不是 RAW=32。
 TEST(JitterEstimatorClassificationCharacterizationTest, LossFivePlusSuprathresholdDelayIsStallEntersTailNotArrival)
 {
-    JitterEstimator est(kRate, kF2ms,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    JitterEstimator est(kRate, kF2ms, 15.0);
     Feeder2ms f { est };
     for (int i = 0; i < 200; ++i) {
         f.packet();
@@ -1474,18 +1447,106 @@ struct PtimeFeeder {
     }
 };
 
-// 生产构造（floor=15ms）便捷工厂。
+// 生产构造（auto = max(5 × ptime, 15ms)）便捷工厂。Core 在连接期把 auto 解析成
+// 最终毫秒门；组件只收毫秒值，所以这里按 frames 现算同一个公式。
 JitterEstimator make_production_estimator(std::uint32_t frames)
 {
-    return JitterEstimator(kRate, frames,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+    const double packet_ms = 1000.0 * static_cast<double>(frames) / static_cast<double>(kRate);
+    const double stall_threshold_ms = std::max(
+        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS * packet_ms,
         aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    return JitterEstimator(kRate, frames, stall_threshold_ms,
+        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
 }
 
 } // namespace
 
-// timeline 第一子句（marker source skip）：即使 diff=30 超 stall 阈值，marker
+// ---- 毫秒权威门（P3）----
+// Core 把 auto 解析成最终毫秒值后传给组件；组件不再做乘法/套地板。下面三条钉住：
+//   1. auto 15/25/50 的历史边界行为原样保留（严格 > 才触发）；
+//   2. 显式 10ms 就是 10ms，**没有 15ms 地板**；
+//   3. 0 = 关检测：stall_events/stall_peak 永不变化，大间隙回到裸 RFC 3550 J。
+
+// auto 值 = max(5 × ptime, 15ms)：2ms→15、5ms→25、10ms→50。组件收到的就是最终
+// 毫秒门，estimates() 原样回显（诊断可见），边界仍按严格 > 判定。
+TEST(JitterEstimatorProductionGateTest, AutoMillisecondGateIsExposedAndClassifiesAtBoundary)
+{
+    struct Case {
+        double ptime_ms;
+        std::uint32_t frames;
+        double gate_ms;
+    };
+    const Case cases[] {
+        { 2.0, 96, 15.0 },
+        { 5.0, 240, 25.0 },
+        { 10.0, 480, 50.0 },
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "ptime=" << c.ptime_ms << "ms");
+        auto est = make_production_estimator(c.frames);
+        EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, c.gate_ms);
+        EXPECT_EQ(est.estimates().stall_threshold_source,
+            aqua::config::EstimatorStallGateSource::Auto);
+        PtimeFeeder f { est, c.frames,
+            static_cast<std::int64_t>(c.ptime_ms * 1'000'000.0) };
+        for (int i = 0; i < 20; ++i) {
+            f.packet();
+        }
+        f.packet(c.gate_ms); // diff 恰等门：严格 >，不触发
+        EXPECT_EQ(est.estimates().stall_events, 0u);
+        EXPECT_DOUBLE_EQ(est.estimates().stall_peak_ms, 0.0);
+        f.packet(c.gate_ms + 0.01);
+        EXPECT_EQ(est.estimates().stall_events, 1u);
+        EXPECT_NEAR(est.estimates().stall_peak_ms, c.gate_ms + 0.01, 0.01);
+    }
+}
+
+// 显式 10ms：低于 auto 的 15ms 物理地板也必须原样生效（显式就是显式）。
+TEST(JitterEstimatorTest, ExactTenMillisecondGateHasNoFifteenMillisecondFloor)
+{
+    // source 是 Core 解析后传入的诊断标签（组件不自行推导），这里显式给 Exact。
+    JitterEstimator est(kRate, kF2ms, 10.0,
+        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::EstimatorStallGateSource::Exact);
+    EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, 10.0);
+    EXPECT_EQ(est.estimates().stall_threshold_source,
+        aqua::config::EstimatorStallGateSource::Exact);
+    Feeder2ms f { est };
+    for (int i = 0; i < 20; ++i) {
+        f.packet();
+    }
+    f.packet(9.99); // diff=9.99 < 10：不是 stall
+    EXPECT_EQ(est.estimates().stall_events, 0u);
+    EXPECT_DOUBLE_EQ(est.estimates().stall_peak_ms, 0.0);
+    f.packet(10.01); // diff=10.01 > 10：stall（若被 15ms 地板托住就不会触发）
+    EXPECT_EQ(est.estimates().stall_events, 1u);
+    EXPECT_NEAR(est.estimates().stall_peak_ms, 10.01, 0.01);
+}
+
+// 0 = 关检测：没有任何 stall 分类/峰值；大间隙按裸 RFC 3550 进入 J。
+TEST(JitterEstimatorTest, ZeroGateDisablesStallEventsAndPeak)
+{
+    JitterEstimator est(kRate, kF2ms, 0.0,
+        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
+        aqua::config::EstimatorStallGateSource::Disabled);
+    EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, 0.0);
+    EXPECT_EQ(est.estimates().stall_threshold_source,
+        aqua::config::EstimatorStallGateSource::Disabled);
+    Feeder2ms f { est };
+    for (int i = 0; i < 20; ++i) {
+        f.packet();
+    }
+    for (int i = 0; i < 3; ++i) {
+        f.packet(40.0); // 任意正门下的巨大 stall
+    }
+    const auto e = est.estimates();
+    EXPECT_EQ(e.stall_events, 0u);
+    EXPECT_DOUBLE_EQ(e.stall_peak_ms, 0.0);
+    EXPECT_DOUBLE_EQ(e.last_stall_gap_ms, 0.0);
+    EXPECT_GT(e.jitter_ms, 0.0) << "关检测时大间隙进裸 RFC 3550 J";
+}
+
+
 // 佐证的源跳变仍是 timeline——tail/J/arrival/stall_peak 全不动，只计 timeline_gap。
 TEST(JitterEstimatorSixWayTest, TimelineMarkerSkipExcludedFromAllConsumers)
 {

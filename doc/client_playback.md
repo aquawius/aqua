@@ -126,9 +126,15 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
   并入溢出桶）。样本数 < 128 时发布 −1，controller 按“无尾部观测”落地板。
 - `arrival_gap_p99_ms`：非 timeline、非 stall、非 loss_gap（纯丢包/早到/亚阈延迟）的按序到达
   间隔 P99，作为发送/采集节奏的实测上界（target 的 block 项）。
-- `stall_threshold_ms = max(5 × ptime, 15ms)`（默认；5 包周期，物理下限 15ms）；到达间隔超过
-  它即判 stall。stall 的 `excess = 到达间隔 − 发送时间轴间隔` 刷新 `stall_peak_ms`，无新 stall
+- `stall_threshold_ms`：**毫秒权威口径**（`--playback-stall-threshold-ms`，默认 `-1` = auto）。
+  auto = `max(5 × ptime, 15ms)`；`0` = 关检测（每个间隔都进 J，裸 RFC 3550）；
+  `>0` = 精确物理门，不套 15ms 下限。到达间隔的 `excess = 到达间隔 − 发送时间轴间隔`
+  严格超出门即判 stall；该 `excess` 刷新 `stall_peak_ms`，无新 stall
   时按 `20ms/s` 线性衰减。stall 不进 RFC 3550 J；峰值由 target 的 stall 项补回。
+  C ABI/GUI 的旧包周期字段只在 auto 哨兵下回退（见
+  [configuration.md](configuration.md) §8）；组件 `JitterEstimator` 只收最终毫秒门，
+  不再自己乘包周期或套地板。门 = `0` 时没有 stall 分类，`stall_peak_ms` 恒 0，
+  因此 §5.3 的 30ms stall 事件触发评估永远不会发生（回到纯 5s 网格）。
 - RFC 3550 J 是均值型观测量，默认 stall 门开启时只收 `normal + loss_delay`；`pure_loss`
   （|diff|≈0 会稀释均值）与 `loss_early`（负 diff 不是真实抖动）不进；`stall` 也不进。尾部分布
   收 `normal + stall + loss_delay`；到达间隔分布只收 `normal`。

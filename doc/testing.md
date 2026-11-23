@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1038/1038**（Debug/Release 各 1038 个注册用例） |
+| 用例数 | **1045/1045**（Debug/Release 各 1045 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4，2026-11-23 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038。均仅作历史记录，**不是当前契约** |
+| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7，2026-11-23 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045。均仅作历史记录，**不是当前契约** |
 
-1038 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1045 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。

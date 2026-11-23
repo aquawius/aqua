@@ -72,9 +72,20 @@ struct ClientRuntimeConfig {
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
     // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
     double estimator_stall_peak_decay_ms_per_sec = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
-    // stall 门阈值（包周期倍数）= `--playback-stall-threshold`。**≤ 0 = 关检测**
-    // （每个到达间隔都进 J，回到裸 RFC 3550）——这是验证"stall 剔除到底有没有用"
-    // 的唯一 A/B 手段。取值理由见 config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
+    // stall 门阈值（**毫秒口径，权威**）= `--playback-stall-threshold-ms`。
+    // `>= 0` 直接生效：**0 = 关检测**（每个到达间隔都进 J，回到裸 RFC 3550——
+    // 验证"stall 剔除到底有没有用"的唯一 A/B 手段），`>0` = 精确物理门
+    // （**不套 15ms 下限**，10ms 就是 10ms）。`< 0` = auto 哨兵：先回退下面的
+    // 旧包周期字段（C ABI/GUI 显式配置时），否则 auto = max(5 × packet_ms, 15ms)。
+    // 默认 -1；auto 与旧的"5 包周期 + 15ms 地板"逐位等价，默认行为不变。
+    // 非有限值由 validate_client_playout_config 拒绝。
+    double estimator_stall_threshold_ms = config::ESTIMATOR_STALL_THRESHOLD_AUTO_MS;
+    // 旧包周期口径（C ABI `jb_stall_threshold_packets` / GUI 预设）——**CLI 不再
+    // 写入**，只为本兼容路径保留。仅在 `estimator_stall_threshold_ms < 0` 时参与
+    // 解析：>0 且非默认 5.0 = 包周期门（× packet_ms，仍套 15ms 地板），0 = 关检测，
+    // 其余（含默认 5.0 与负值）= auto。默认 5.0 与 auto 公式完全一致，所以
+    // 零初始化/未配置的 C ABI/GUI 行为不变。取值理由见
+    // config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
     // `--playback-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
@@ -91,7 +102,7 @@ struct ClientRuntimeConfig {
         bool floor_target = false;
         bool stall_peak_cap = false;
         bool stall_decay = false;
-        bool stall_threshold = false;
+        bool stall_threshold_ms = false;
         bool event_eval_threshold = false;
         bool event_eval_interval = false;
         bool splice = false;
@@ -176,7 +187,7 @@ struct ClientRuntimeConfig {
 // 只收紧非有限值与**已经由 CLI 拒绝**的非法区间（capacity > 0、startup >= 0、
 // floor 的有限/>=0/<T_max、drop 0..100、event threshold >= 0、event interval
 // 与 threshold 的配对关系）；不新增字段、不改合法哨兵语义：capacity/startup/
-// floor 的 0、stall cap 的 <0、decay 的 0 与负值、threshold 的 <=0、
+// floor 的 0、stall cap 的 <0、decay 的 0 与负值、stall 门的 0/负值/auto 哨兵、
 // event threshold 0 都保持原义。
 [[nodiscard]] std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config);
 
@@ -184,6 +195,37 @@ struct ClientRuntimeConfig {
 // >= 0（含 0 = 关闭）时直接采用；< 0 时回退旧槽口径 `playout_stall_peak_cap_slots`
 // （只由 C ABI / GUI 写入），按会话 packet_ms 换算，保持旧前端行为不变。
 [[nodiscard]] double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept;
+
+// stall 门的最终解析结果（Core 唯一实现；CLI / C API / GUI / embedder 共用）。
+struct EstimatorStallGate {
+    double threshold_ms = 0.0; // 最终物理门（ms）；0 = 关检测
+    config::EstimatorStallGateSource source = config::EstimatorStallGateSource::Auto;
+    // `0 < threshold_ms < ESTIMATOR_STALL_FLOOR_MS`：只有"显式毫秒门"会出现这种
+    // 组合（auto 与旧包周期口径自身带 15ms 地板）。正常采集块（约 7~11ms）内
+    // 多包成串到达，低于地板会把稳态发送误判成 stall；启动期打一次 warn，
+    // 但**不拒绝**（显式就是显式，A/B 需要 10ms 这类精确门）。
+    bool below_floor = false;
+};
+
+// 解析 stall 门（毫秒），单一来源。优先级：
+//   1. `estimator_stall_threshold_ms >= 0` 权威胜出：0 = 关，>0 = 精确毫秒
+//      （**不套 15ms 下限**）；
+//   2. 否则（auto 哨兵 `< 0`）回退旧包周期字段：>0 且非默认 = max(packets ×
+//      packet_ms, 15ms)，== 0 = 关，其余 = auto；
+//   3. 最后 auto = max(5 × packet_ms, 15ms)。
+// 旧字段默认 5.0 与 auto 公式完全一致，所以未配置的 C ABI/GUI 行为不变。
+// packet_ms 由会话几何（F / sample_rate）给出；非正时乘出 0，最终仍落到 15ms 地板。
+[[nodiscard]] EstimatorStallGate resolve_estimator_stall_gate(
+    const ClientRuntimeConfig& config, double packet_ms) noexcept;
+
+// 只要最终毫秒门的便捷入口（同一实现）。0 = 关检测。
+[[nodiscard]] double resolve_estimator_stall_threshold_ms(
+    const ClientRuntimeConfig& config, double packet_ms) noexcept;
+
+// 门来源（不依赖 packet_ms 的纯诊断投影）。用于启动期日志；最终阈值仍以
+// resolve_estimator_stall_gate 为准。
+[[nodiscard]] config::EstimatorStallGateSource resolve_estimator_stall_gate_source(
+    const ClientRuntimeConfig& config) noexcept;
 
 // 校验手工 target 硬下限（`playout_floor_target_ms` / --playback-floor-target-ms）：
 // 有限、>= 0，且**严格小于** T_max。`capacity_slots` / `packet_ms` 为 0 时按配置的

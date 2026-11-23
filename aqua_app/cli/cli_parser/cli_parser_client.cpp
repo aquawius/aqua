@@ -74,8 +74,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value("-1"))
         ("playback-stall-decay", "Decay speed in ms/s for the tracked worst-case stall gap (default 20.0; only used when the adaptive target is on). This is 'how long a peak is remembered': the peak is refreshed to max(peak, this gap) on every stall and decays linearly otherwise. At 20ms/s a 40ms peak clears in 2s and a 170ms incident in 8.5s, so one big stall does not pin the target for tens of seconds; the previous 5ms/s kept a 40ms peak for 8s, which measured as a latency ratchet under host scheduling jitter (20-55ms gaps). Smaller keeps sparse stalls remembered for longer; larger forgets faster (latency recovers sooner) but may dip too low between sparse stalls and underrun again. 0 keeps the peak forever ('historical worst gap'), an extreme that reproduces target pinning. Negative values fall back to the default.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC)))
-        ("playback-stall-threshold", "Stall gate in packet periods (default 5.0; only used when the adaptive target is on). An arrival gap longer than this many packet periods counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). The physical threshold is floored at 15 ms (ESTIMATOR_STALL_FLOOR_MS): at a 2 ms ptime five periods are only 10 ms, i.e. shorter than a normal capture block's burst gap, which would misclassify steady-state sending as a stall. <= 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'.",
-            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)))
+        ("playback-stall-threshold-ms", "Stall gate in MILLISECONDS (default -1 = auto: max(5 x packet_ms, 15ms); only used when the adaptive target is on). An arrival gap whose excess over the sender timeline is longer than this counts as a time discontinuity: it stays out of the RFC 3550 jitter estimate J and is only counted (and fed to the stall-peak tracker). >0 = EXACT physical gate in ms - an explicit value is honored as-is, with NO 15ms floor (10 really means 10ms). 0 DISABLES the gate so every gap goes into J, i.e. raw RFC 3550 behaviour - this is the only A/B switch for 'does excluding stalls from J actually help'. Any negative value means auto (the default sentinel is -1); NaN/Inf are rejected. NOTE: a gate below 15ms overlaps the normal 7-11ms capture-block burst gaps, so steady-state sending may be classified as a stall; such a value is accepted but logs one startup warning event=client.stall_gate_below_floor. The old packet-period option --playback-stall-threshold is removed.",
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::ESTIMATOR_STALL_THRESHOLD_AUTO_MS)))
         ("playback-event-eval-threshold-ms", "Stall-triggered target evaluation threshold in MILLISECONDS (default 30; only used when adaptive target is on and only on the u64 exact-media playback path). When one push sees an estimator stall peak above this value, the target is evaluated immediately instead of waiting for the next 5 s grid; the evaluation body, the 25 ms-per-eval rise cap, the clean-window fall gate and the reserve are all unchanged, and the periodic 5 s grid phase is NOT shifted. The 30 ms default sits above the measured clean-5G worst stall (~19 ms) and below the measured ~45 ms congestion-transient stalls; the 2.4G PCM10 profile has a 50 ms stall gate, so it is not expected to trigger. 0 DISABLES event evaluation (pure 5 s grid). Negative values are rejected.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS)))
         ("playback-event-eval-interval-ms", "Minimum real time in MILLISECONDS between two event-triggered target evaluations (default 1000). One trigger performs one normal evaluation; repeated pushes above the threshold are coalesced to at most one evaluation per interval. Must be > 0 whenever --playback-event-eval-threshold-ms is > 0; values <= 0 are reported as invalid in that case. <= 0 together with a 0 threshold is inert and means event evaluation is off.",
@@ -195,12 +195,13 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             return ParseOutcome::Error;
         }
         // stall-peak-cap-ms / stall-decay 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
-        // 区间检查会把极值实验的唯一入口砍掉。stall-threshold 是例外：它的 ≤ 0（含负值）
-        // 一律 = 关检测，没有"退回默认"这一档（见 jitter_estimator.cpp）。
+        // 区间检查会把极值实验的唯一入口砍掉。stall 门是毫秒权威口径：<0 = auto、
+        // 0 = 关检测、>0 = 精确物理门（不套 15ms 下限，低于 15ms 只警告不拒绝）。
+        // 旧包周期字段 estimator_stall_threshold_packets 只服务 C ABI/GUI，CLI 不写。
         config.playout_stall_peak_cap_ms = result["playback-stall-peak-cap-ms"].as<double>();
         config.estimator_stall_peak_decay_ms_per_sec = result["playback-stall-decay"].as<double>();
-        config.estimator_stall_threshold_packets = result["playback-stall-threshold"].as<double>();
-        // 这三个旋钮的负值是合法哨兵（= 策略默认 / 关检测），不做区间检查；但
+        config.estimator_stall_threshold_ms = result["playback-stall-threshold-ms"].as<double>();
+        // 这三个旋钮的负值是合法哨兵（= 策略默认 / 关检测 / auto），不做区间检查；但
         // NaN/±Inf 没有哨兵含义，必须显式拒绝而不是静默落成默认值。
         if (!std::isfinite(config.playout_stall_peak_cap_ms)) {
             std::cerr << "invalid --playback-stall-peak-cap-ms: must be a finite number\n";
@@ -210,8 +211,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --playback-stall-decay: must be a finite number\n";
             return ParseOutcome::Error;
         }
-        if (!std::isfinite(config.estimator_stall_threshold_packets)) {
-            std::cerr << "invalid --playback-stall-threshold: must be a finite number\n";
+        if (!std::isfinite(config.estimator_stall_threshold_ms)) {
+            std::cerr << "invalid --playback-stall-threshold-ms: must be a finite number\n";
             return ParseOutcome::Error;
         }
         // stall 事件触发评估：阈值 0 = 关闭；负值/非有限值无效。间隔只在启用时必须 >0
@@ -243,7 +244,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             prov.floor_target = result.count("playback-floor-target-ms") != 0;
             prov.stall_peak_cap = result.count("playback-stall-peak-cap-ms") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
-            prov.stall_threshold = result.count("playback-stall-threshold") != 0;
+            prov.stall_threshold_ms = result.count("playback-stall-threshold-ms") != 0;
             prov.event_eval_threshold = result.count("playback-event-eval-threshold-ms") != 0;
             prov.event_eval_interval = result.count("playback-event-eval-interval-ms") != 0;
             prov.splice = result.count("playback-no-splice") != 0;

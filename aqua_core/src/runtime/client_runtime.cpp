@@ -237,6 +237,10 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return error;
     }
     if (const auto error = require_finite(
+            "estimator_stall_threshold_ms", config.estimator_stall_threshold_ms)) {
+        return error;
+    }
+    if (const auto error = require_finite(
             "estimator_stall_threshold_packets", config.estimator_stall_threshold_packets)) {
         return error;
     }
@@ -276,6 +280,74 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
             config::UDP_AUDIO_MAX_PACKET_MS);
     }
     return std::nullopt;
+}
+
+// 见 client_runtime_config.h：stall 门毫秒口径是权威，旧包周期字段只为
+// C ABI/GUI 兼容保留。auto/旧口径的 15ms 地板只在这里合成一次；JitterEstimator
+// 只收最终毫秒门，不在组件内部重新推导。
+namespace {
+
+double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
+{
+    return std::max(config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS * packet_ms,
+        config::ESTIMATOR_STALL_FLOOR_MS);
+}
+
+} // namespace
+
+config::EstimatorStallGateSource resolve_estimator_stall_gate_source(
+    const ClientRuntimeConfig& config) noexcept
+{
+    // 显式毫秒字段（CLI 唯一写入的口径）优先：0 = 关，>0 = 精确门。
+    if (config.estimator_stall_threshold_ms >= 0.0) {
+        return config.estimator_stall_threshold_ms > 0.0
+            ? config::EstimatorStallGateSource::Exact
+            : config::EstimatorStallGateSource::Disabled;
+    }
+    // auto 哨兵：旧包周期字段显式配置时保留其原语义（>0 = 周期门，0 = 关）。
+    // 旧字段默认 5.0 与 auto 公式等价，因此未配置前端仍走 auto。
+    const double legacy_packets = config.estimator_stall_threshold_packets;
+    if (legacy_packets == config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS) {
+        return config::EstimatorStallGateSource::Auto;
+    }
+    if (legacy_packets > 0.0) {
+        return config::EstimatorStallGateSource::LegacyPackets;
+    }
+    if (legacy_packets == 0.0) {
+        return config::EstimatorStallGateSource::Disabled;
+    }
+    return config::EstimatorStallGateSource::Auto;
+}
+
+EstimatorStallGate resolve_estimator_stall_gate(
+    const ClientRuntimeConfig& config, double packet_ms) noexcept
+{
+    EstimatorStallGate gate;
+    gate.source = resolve_estimator_stall_gate_source(config);
+    switch (gate.source) {
+    case config::EstimatorStallGateSource::Exact:
+        gate.threshold_ms = config.estimator_stall_threshold_ms;
+        gate.below_floor = gate.threshold_ms < config::ESTIMATOR_STALL_FLOOR_MS;
+        break;
+    case config::EstimatorStallGateSource::LegacyPackets:
+        gate.threshold_ms = std::max(
+            config.estimator_stall_threshold_packets * packet_ms,
+            config::ESTIMATOR_STALL_FLOOR_MS);
+        break;
+    case config::EstimatorStallGateSource::Disabled:
+        gate.threshold_ms = 0.0;
+        break;
+    case config::EstimatorStallGateSource::Auto:
+        gate.threshold_ms = auto_estimator_stall_threshold_ms(packet_ms);
+        break;
+    }
+    return gate;
+}
+
+double resolve_estimator_stall_threshold_ms(
+    const ClientRuntimeConfig& config, double packet_ms) noexcept
+{
+    return resolve_estimator_stall_gate(config, packet_ms).threshold_ms;
 }
 
 // 见 client_runtime_config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
@@ -998,12 +1070,21 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
     // controller 与 estimator 同寿（自适应开时）。
-    // stall 门阈值与峰值衰减速率都可配（--playback-stall-threshold / --playback-stall-decay）：
-    // 前者是"stall 剔除到底有没有用"的唯一 A/B 手段（≤0 = 回到裸 RFC 3550），
-    // 后者决定"峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
+    // stall 门在 Core 解析成最终毫秒值（--playback-stall-threshold-ms；旧包周期
+    // 字段只服务 C ABI/GUI）：0 = 关检测（"stall 剔除到底有没有用"的唯一 A/B
+    // 手段），>0 = 精确门（不再套 15ms 下限），<0 = auto。峰值衰减速度决定
+    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
+    const auto stall_gate = resolve_estimator_stall_gate(config_, packet_ms);
+    if (stall_gate.below_floor) {
+        // 显式门低于采集块成串间隔（实测 7~11ms）时只警告一次：正常发包的块间
+        // 空档可能被误判成 stall 并把 target 抬高，但显式值不静默改写。
+        log_warn_fmt("event=client.stall_gate_below_floor threshold_ms={:.3f} floor_ms={:g} threshold_source={} note=\"capture burst gaps are 7-11ms; an explicit gate below the floor can classify steady-state sending as a stall\"",
+            stall_gate.threshold_ms, config::ESTIMATOR_STALL_FLOOR_MS,
+            config::estimator_stall_gate_source_name(stall_gate.source));
+    }
     estimator_ = std::make_shared<audio::JitterEstimator>(
-        format.sample_rate, frame_count, config_.estimator_stall_threshold_packets,
-        config_.estimator_stall_peak_decay_ms_per_sec, config::ESTIMATOR_STALL_FLOOR_MS);
+        format.sample_rate, frame_count, stall_gate.threshold_ms,
+        config_.estimator_stall_peak_decay_ms_per_sec, stall_gate.source);
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
     source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。

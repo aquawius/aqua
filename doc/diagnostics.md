@@ -546,7 +546,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
-| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置、`--playback-*` 最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`） |
+| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置、`--playback-*` 最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`）；stall 门行为 `stall_threshold_ms`（毫秒权威值/auto 哨兵）+ `stall_threshold_source`（`cli`\|`default`）+ `stall_gate_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
 | `event=client.config` | Debug | client 运行期配置（容量、startup-target、心跳、播放设备） |
 | `event=client.playback_ready` | Debug | 会话几何、槽数、解码器建立 |
 | `event=client.playout_store` | Info | 播放窗口 prefill / capacity |
@@ -562,12 +562,13 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
 | `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
 | `event=client.playout_floor_target` | Info，无宏 | 仅 `--playback-floor-target-ms > 0` 时连接期打一行（u64 生产路径）：`floor_target_ms`、按会话几何算出的 `t_max_ms`/`max_target_slots`、抬升后的 `initial_target_slots` |
+| `event=client.stall_gate_below_floor` | Warn，无宏，每会话最多一次 | 显式 `--playback-stall-threshold-ms` 在 `(0, 15ms)` 时打一行：`threshold_ms`/`floor_ms`/`threshold_source=exact`。值**不拒绝、不钳制**；提示正常采集块成串间隔约 7–11ms，稳态发送可能被判成 stall |
 | `event=playout.floor_target_ignored` | Info，无宏，每会话最多一次 | `--playback-floor-target-ms > 0` 但会话被确认是 u16 legacy 冻结路径时打一次：`reason=u16_legacy`、`floor_target_ms`。不会拒绝该选项，也不改变 u16 轨迹 |
 | `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
 | `event=playout.pot ...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
 | `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
 | `event=playout.estimator_*`（anchor/anchor_rebuilt/milestone/transit/reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
-| `event=playout.stall` / `event=playout.source_skip` / `event=playout.timeline_gap` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `event=playout.target_eval`/`event=playout.target_chg` 同一单调钟）、`seq`、`gap_ms`/`excess_ms`/`threshold_ms`、`arrival_ms`/`sender_ms`/`diff_ms`、marker 佐证 |
+| `event=playout.stall` / `event=playout.source_skip` / `event=playout.timeline_gap` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `event=playout.target_eval`/`event=playout.target_chg` 同一单调钟）、`seq`、`gap_ms`/`excess_ms`/`threshold_ms`、`arrival_ms`/`sender_ms`/`diff_ms`、marker 佐证。stall 行另有 `threshold_packets`（**纯展示**，按本流 packet_ms 现算，不再是配置口径）与 `threshold_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
 | `event=playout.target_eval` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实评估一行：`t_ns eval trigger event_eval_count target_generation tail_p99_ms stall_peak_ms loss_events arrival_gap_p99_ms block_ms floor_ms drift_floor_ms max_target_ms target_ms desired_slots current_slots reserve_ms rise_votes fall_votes floor_driven decision`；`trigger=periodic/event` |
 | `event=playout.target_chg` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 每次**实际** T 变更一行：`t_ns target_generation from_slots to_slots from_frames to_frames reason desired_slots reserve_ms`；`reason=rise/fall_floor/fall_jitter/forced` |
 | `event=playout.reanchor` | Debug，`AQUA_CLIENT_RT_DEBUG_LOG` | 重锚原因、play 前后、epoch |
@@ -658,7 +659,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | domain | 主要 action | 主要键 / 说明 |
 |---|---|---|
-| `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, degraded, resync, disconnect, set_playback_device(_done/_failed) | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`；runtime 与 CLI 的边界事实 |
+| `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, stall_gate_below_floor, degraded, resync, disconnect, set_playback_device(_done/_failed) | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`/`threshold_ms`；runtime 与 CLI 的边界事实 |
 | `cli.` | logging, config, playback_options, trace_filtered, session_ready, diag_tick, control_poll_*(_slow/_terminal), shutdown*, start_failed, fatal, network_degraded, playback_fatal, stopped | CLI 入口自己的事实；`file`/`flag`/`signal`/`reason`/`err` |
 | `server.` | created, state, config, started, udp_ready, capture_*, dispatch_*, stream_ready, udp_health, degraded, stop* | `bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`served`/`family`/`silent_ticks` |
 | `udp.` | created, bind(_failed), bind_outcome, send_*, recv_*, heartbeat*, session_established, association_established, datagram, malformed_dropped, audio_ignored, broadcast* | `local`/`peer`/`sender`/`bytes`/`queue_depth`/`consecutive`/`threshold` |
@@ -667,7 +668,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `playback.` | backend_created, manager_started, backend_started, config, stream_*, switch_*, restart*, follow_*, device_poll, error*, mmscss | `backend=wasapi|aaudio`/`device`/`route`/`on_loss`/`outcome`/`err` |
 | `capture.` | backend_created, manager_started, backend_started, config, switch_*, restart*, block*, discontinuity, quiescent, resumed, default_changed | `backend=wasapi`/`device`/`route`/`channels`/`sample_rate_hz`/`gap_frames` |
 | `device.` | enumerated, enumerate_completed, default_resolved, resolved, default_format, *_failed, poll_failed, backend_selected | `backend=`（poller 用 `component=poller`）/`direction`/`id`/`name`/`default` |
-| `playout.` | target_eval, target_chg, pot, pof, reanchor(_posted), stall, source_skip, timeline_gap, drop, conceal_*, estimator_* | `t_ns`/`seq`/`target_generation`/`*_slots`/`*_ms`/`reason` |
+| `playout.` | target_eval, target_chg, pot, pof, reanchor(_posted), stall, source_skip, timeline_gap, drop, conceal_*, estimator_* | `t_ns`/`seq`/`target_generation`/`*_slots`/`*_ms`/`threshold_source`/`reason` |
 | `diag.` | line_created, source_registered, assembled, source_failed | `component`/`source`/`sources`；快照正文行（`Client diag:`/`Server diag:`）不在自由文本 schema 内 |
 | `capi.` | handle_created, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed | `device`/`reason`；C ABI 不变，仅文本 |
 | `codec.` | encoder_created, decoder_created, encoder_rejected, decoder_rejected, create_failed | `kind=pcm|opus`/`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`bitrate_kbps`/`err` |

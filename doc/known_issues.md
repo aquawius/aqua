@@ -77,7 +77,7 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 15 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
 | 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
-| 18 | GUI 播放参数始终以槽覆盖、默认档是旧 core 口径 | 未启动（等 GUI 对齐） | `gui/client/client_session.cpp` 把 `playout.capacity/min_target/stall_peak_cap` 以槽覆盖传给 core（毫秒口径在 GUI 失效）；`playout_presets.h` 的默认 30/3/12 槽是旧 core 默认（现为 110ms/11ms/44ms），tooltip 仍写“core 默认”；默认 WiFi 档实际 60ms(PCM)/150ms(Opus)，CLI 零参数 110ms | GUI 与 core 对齐时改毫秒档位（预设表 + 映射 + tooltip） |
+| 18 | GUI 播放参数始终以槽覆盖、默认档是旧 core 口径 | 未启动（等 GUI 对齐） | `gui/client/client_session.cpp` 把 `playout.capacity/min_target/stall_peak_cap` 以槽覆盖传给 core（毫秒口径在 GUI 失效），stall 门仍以包周期写入 `estimator_stall_threshold_packets`（毫秒口径在 GUI 不生效）；`playout_presets.h` 的默认 30/3/12 槽是旧 core 默认（现为 110ms/11ms/44ms），tooltip 仍写“core 默认”；默认 WiFi 档实际 60ms(PCM)/150ms(Opus)，CLI 零参数 110ms | GUI 与 core 对齐时改毫秒档位（预设表 + 映射 + tooltip） |
 | 19 | stall 事件触发评估未做真机 5G 收益复测 | 接受（owner 优先稳定性，默认开） | 真机 5G 已跑通事件路径：clean/burst/设备切换会话中都实际触发过（最高评估时 `stall_peak` 约 113ms），这些会话里未观察到 estimator 显式乱序计数；但未做“关闭 vs 开启”的收益 A/B。仿真只证明阈值/限速/网格相位/关闭/u16 边界的确定性语义；真实恢复包乱序仍可能把部分 flush 归为纯 loss，使 stall 分类不触发，收益可能明显小于 in-order 模型 | 代表性 5G 对照实测出现事件触发漏评估/误评估，或开启后恢复仍明显劣化 |
 | 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
 

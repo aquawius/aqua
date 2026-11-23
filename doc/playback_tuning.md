@@ -56,13 +56,17 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 
 ## 4. ptime 对 stall 判定的影响
 
-stall 判定：
+stall 门的**权威单位是毫秒**（`--playback-stall-threshold-ms`）：
 
 ```text
-threshold = max(5 × packet_ms, 15ms)
+-1（默认）  => auto = max(5 × packet_ms, 15ms)
+ 0          => 关检测（裸 RFC 3550）
+>0          => 精确物理门；显式就是显式，**不套 15ms 地板**
 ```
 
-| ptime | 500pps? | stall 检测阈值 |
+auto 取值：
+
+| ptime | 500pps? | stall 检测阈值（auto） |
 |---:|---:|---:|
 | 2ms | 500 | 15ms |
 | 5ms | 200 | 25ms |
@@ -70,9 +74,15 @@ threshold = max(5 × packet_ms, 15ms)
 
 这意味着：
 
-- 2.4G PCM10 的 35–50ms 延迟可能**不算 stall**，只进 tail/arrival；
+- auto 的 15ms 地板不是随便定的：2ms 槽上 5 个包周期只有 10ms，而一次正常采集块
+  的串间空档约 7–11ms；没有地板会把稳态发送误判成断流。显式值 `>0` **不套**这个
+  地板（`10` 就是 10ms），但会与采集块成串间隔重叠，启动期打一次
+  `event=client.stall_gate_below_floor`；除非做 A/B，不建议低于 15ms。
+- 2.4G PCM10 的 auto 门是 50ms，35–50ms 延迟可能**不算 stall**，只进 tail/arrival；
 - stall 事件触发的 30ms 阈值与 stall 检测阈值独立；
 - 2.4G 需要 capacity 260ms / stall cap 120ms 时，stall 仍可能漏检一部分。
+- C ABI/GUI 的旧包周期字段只在毫秒字段为 auto 哨兵时回退（见
+  [configuration.md](configuration.md) §8）；默认 5.0 与 auto 公式等价。
 
 ## 5. 每个参数怎么调
 
@@ -107,6 +117,15 @@ threshold = max(5 × packet_ms, 15ms)
   正常调参优先用 capacity/stall cap，不要默认打开它。
 - 例：`--playback-floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会
   稳定保持在 20ms（不再回落到 drift floor 的 18ms），burst 时仍可被抖动项抬高。
+
+### stall 门（`--playback-stall-threshold-ms`）
+
+- 默认 `-1` = auto（`max(5 × ptime, 15ms)`），与旧默认逐位一致，不要随手改；
+- `0` 只用于 A/B“stall 剔除到底有没有用”（所有间隙进 J，回到裸 RFC 3550）；
+- 精确 `>0` 只在明确知道该链路的物理到达间隙时使用；`10` 这类低于 15ms 的值
+  会按原值生效，但会与正常采集块成串间隔重叠，启动期有
+  `event=client.stall_gate_below_floor` 警告，稳态发送可能被误判成 stall；
+- C ABI/GUI 仍可按包周期表达（旧字段），CLI 不再有包周期入口。
 
 ### stall cap
 

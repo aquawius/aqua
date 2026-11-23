@@ -173,8 +173,10 @@ typedef struct {
     // 显式值经几何地板托底；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
     // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --playback-stall-peak-cap-ms /
-    // --playback-stall-decay / --playback-stall-threshold 对齐；stall 上限本字段仍是
-    // 槽口径，CLI 的毫秒字段只在自身 <0 时回退到这里；
+    // --playback-stall-decay 对齐；stall 门在 CLI 已是毫秒口径
+    // --playback-stall-threshold-ms，本结构体的 jb_stall_threshold_packets 仍是
+    // C ABI 冻结的包周期口径，core 只在毫秒字段为 auto 哨兵时回退到这里；
+    // stall 上限本字段仍是槽口径，CLI 的毫秒字段只在自身 <0 时回退到这里；
     // 仅 jb_fixed_target == 0 自适应开时生效）----
     //
     // zero-init 惯例（与本结构体其它数值旋钮一致）：**0 / 负值 / 非有限 =

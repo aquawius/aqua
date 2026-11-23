@@ -289,6 +289,8 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
   视为到期。一次触发一次评估；与周期评估同拍时合并为一次（只做一次评估）。事件评估只
   推进事件时间戳，**不推进也不重排** 5s 网格相位。25ms/eval 涨帽、clean 门控、reserve、
   `high_water` 与 clean 语义全部不变；也没有稳态 +4/+6ms 地板余量。
+  **stall 门 = 0（关检测）时 `stall_peak_ms` 恒为 0，事件触发永远不会发生**，
+  评估回到纯 5s 网格。
 - 阈值 30ms 的依据：干净 5G 实测最大 stall 18.9ms（留约 11ms 余量），实测拥塞瞬态
   stall ~45ms。2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 `stall_peak`，
   预期不触发。真机 5G 已跑通事件触发路径，但没有做关闭/开启的收益 A/B；默认开是 owner
@@ -334,9 +336,11 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
 | `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
-| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h` |
-| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h` |
-| 动态 stall 阈值 | `max(5×packet_ms, 15ms)` | `jitter_estimator.cpp` |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + C ABI/GUI 旧字段默认值（CLI 已不暴露包周期） |
+| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
+| `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout_config.h`；配置/CLI 的 auto 哨兵 |
+| `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout_config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
+| stall 门解析 | `max(5×packet_ms, 15ms)`（auto） | `runtime::resolve_estimator_stall_threshold_ms` |
 | `ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `playout_config.h` |
 | `ESTIMATOR_LOSS_TOL_MS` | 2 ms | `playout_config.h` |
 | `ESTIMATOR_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `playout_config.h` |
@@ -442,7 +446,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--playback-floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |
 | `--playback-stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
 | `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
-| `--playback-stall-threshold` | 5.0 | 包周期倍数；≤0 = 关检测（裸 RFC 3550） |
+| `--playback-stall-threshold-ms` | -1（auto） | **毫秒权威口径**；`>0` = 精确物理门（不套 15ms 下限）；`0` = 关检测；`<0` = auto = `max(5 × packet_ms, 15ms)`；非有限值拒绝；显式 `<15ms` 接受但启动期 warn |
 | `--playback-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
 | `--playback-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
 | `--playback-no-splice` | off | 关闭接缝 crossfade |
@@ -470,7 +474,17 @@ error/settle 两套窗口，不动跟随额度。
   `--playback-no-rate-control` 为真时**覆盖** `--playback-rate-control=true`；
   `--playback-no-rate-control=false` 不构成关闭。
 - `--playback-stall-peak-cap-ms` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
-- `--playback-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
+- `--playback-stall-threshold-ms`：**毫秒是权威口径**。默认 `-1` = auto
+  (`max(5 × packet_ms, 15ms)`)；`0` = 关检测（裸 RFC 3550，唯一 A/B 开关）；
+  `>0` = 精确物理门，**不套 15ms 下限**（显式就是显式，10 就是 10ms）；任意负值都是
+  auto 哨兵；`NaN`/`±Inf` 解析期拒绝。显式值 `<15ms` 与正常采集块成串间隔
+  （约 7–11ms）重叠，会按原值生效但启动期打一次
+  `event=client.stall_gate_below_floor`。旧拼写 `--playback-stall-threshold`（包周期）
+  **已硬切移除**，按未知选项失败。
+- C ABI/GUI 的旧包周期字段 `jb_stall_threshold_packets` /
+  `estimator_stall_threshold_packets` 仍保留兼容：毫秒字段 `>= 0` 时它被忽略；
+  毫秒字段为 auto 哨兵时才回退，`>0` = `max(packets × packet_ms, 15ms)`、`0` = 关、
+  其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §8）。
 - 所有浮点数值项（`--request-packet-ms`、`--playback-*` 的毫秒/百分比项、
   `--drop-audio-percent`、`--playback-endpoint-padding-periods`）必须有限：
   `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义
@@ -516,13 +530,20 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
 | `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
 | `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |
-| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；**不能经 C API 关检测** |
+| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**不能经 C API 关检测** |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
 
 `jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI/GUI 冻结口径）：core 仅在
 `playout_stall_peak_cap_ms < 0` 时回退到它——`>0` = `slots × packet_ms`、`0` = 关闭、
 `<0` = 策略默认 44ms。CLI 只写毫秒字段，因此同一 `12` 在 2ms/5ms ptime 下都是 12ms，
 不会再被换算成 24ms/60ms。
+
+`jb_stall_threshold_packets` 同样是为 C ABI/GUI 冻结的**包周期**口径：core 只在
+`estimator_stall_threshold_ms < 0`（auto 哨兵）时回退到它——`>0` =
+`max(packets × packet_ms, 15ms)`、`0` = 关检测、`<0` = auto；未配置时字段保持默认
+5.0，与 auto 公式完全等价。CLI 不写该字段，毫秒字段 `>= 0` 时它不参与解析。
+C API 的 zero-init 映射只把 `>0` 写入该字段，所以 C API 仍无法经它关检测（与旧行为
+一致）；需要 0/精确毫秒的实验走 CLI 或直接装配 `ClientRuntimeConfig`。
 
 C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也不暴露
 `--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子；同样**不暴露**

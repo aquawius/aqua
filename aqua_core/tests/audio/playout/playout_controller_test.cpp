@@ -2359,13 +2359,10 @@ TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
 
 namespace {
 
-// 生产构造 estimator（2ms 包、floor=15ms，与 client_runtime 同口径）。
+// 生产构造 estimator（2ms 包，Core 解析出的最终毫秒门 = max(5×2, 15) = 15ms）。
 aqua::audio::JitterEstimator make_clean_window_estimator()
 {
-    return aqua::audio::JitterEstimator(48000, kDriftF,
-        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-        aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::ESTIMATOR_STALL_FLOOR_MS);
+    return aqua::audio::JitterEstimator(48000, kDriftF, 15.0);
 }
 
 // 30 个干净 2ms 包热身（首包建锚点）。游标由调用方持有。
@@ -2953,10 +2950,7 @@ struct EstFeeder {
     std::int64_t arrival = 1'000'000'000;
 
     EstFeeder()
-        : est(48000, kDriftF,
-              aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS,
-              aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-              aqua::config::ESTIMATOR_STALL_FLOOR_MS)
+        : est(48000, kDriftF, 15.0)
     {
     }
 
