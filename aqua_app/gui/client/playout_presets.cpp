@@ -27,7 +27,11 @@ struct PlayoutPresetRow {
 };
 
 constexpr PlayoutPresetRow kPlayoutPresets[] = {
-    { "极低延迟", "容量 58 ms", 58.0 },
+    // 「极低延迟」的断流上限跟 Android 同名档对齐为 15 ms。若只把容量压到 58 ms
+    // 而断流上限留默认 44 ms，在 2 ms ptime 下 44 ms 已超过 T_max（58 ms 容量 →
+    // 38 ms），上限永远不起作用，还会让设置页出现"上限高于运行期结构上限"的
+    // 自相矛盾。15 ms 在常见 ptime 下都低于 T_max；衰减仍取 core 默认 20 ms/s。
+    { "极低延迟", "容量 58 ms", 58.0, 0.0, 15.0 },
     { "LAN", "起步 18 ms", 0.0, 18.0, 29.0, 10.0 },
     { "Wi-Fi", "起步 26 ms", 0.0, 26.0, 36.0, 10.0 },
     { "Wi-Fi 稳定", "起步 33 ms", 0.0, 33.0, 44.0, 10.0 },
@@ -56,7 +60,11 @@ const PlayoutPresetRow& preset_row(int index)
 constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
     { "缓冲容量", "ms",
       "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
-      "target 最多用到它的 2/3。毫秒口径与打包时长（ptime）解耦。\n"
+      "自动 target 的运行期上限是 T_max = capacity − ceil(20ms / ptime)\n"
+      "（默认 110ms / 2ms 包 ⇒ 90ms），2/3 只约束起步 target。\n"
+      "容量按会话 ptime 换算成槽后必须落在 4..512 槽：\n"
+      "太小会被拒（如 58ms 在 20ms 包下只有 3 槽），太大也会被拒\n"
+      "（2ms 包下 1024ms 已是 512 槽上限）。毫秒口径与 ptime 解耦。\n"
       "0 = 默认 110 ms。",
       kPlayoutDefaultCapacityMs, 0.0, 2000.0, true, 0.0 },
     { "起步目标", "ms",
@@ -252,6 +260,10 @@ std::string playout_preset_tooltip(int index)
         out += line;
     }
     out += "\n改动于下次连接生效。";
+    if (index == 0) {
+        out += "\n注意：58 ms 在 20 ms 打包时长下只换算成 3 槽，低于 core 的 4 槽下限，"
+               "连接会被拒绝；本档要求更短的 ptime（2/5/10 ms）。";
+    }
     return out;
 }
 

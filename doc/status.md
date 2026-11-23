@@ -3,8 +3,8 @@
 本文件是产品与工程的**当前状态**，不是路线图愿望清单。阶段只有三种状态：
 `CLOSED`（声明的验收项都有证据）、`OPEN`（仍有未达成项，写明性质）、`未启动`（设计/实现/验收均未开始）。
 
-基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），tag `0.5.0-alpha4`，
-自适应分支。控制面协议为 v3。
+基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag
+`0.5.0-alpha4`；`0.5.0-alpha5 待打`（当前 HEAD `7afa6d2`），自适应分支。控制面协议为 v3。
 
 文档迁移已完成：正式文档集中在仓库根 `doc/`（17 份），旧文档树、根构建指南与设计草稿已删除。
 
@@ -24,7 +24,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0-alpha4：Android P6c 毫秒迁移，2026-11-23）**：Debug 与 Release
+- **当前基线（0.5.0-alpha5 待打 / HEAD 7afa6d2：Android P6c 毫秒迁移，2026-11-23）**：Debug 与 Release
   各 1073 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
   毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
   毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
@@ -58,14 +58,15 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
   `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
-  **C ABI/JNI/wire 未变**：`jb_fixed_target` 仍表达历史 4 槽，不映射毫秒。
+  **本项未改 C ABI/JNI/wire**：`jb_fixed_target` 仍表达历史 4 槽，不映射毫秒。
 - C API v2（增量毫秒入口）：`aqua_client_ms_config_t` + `aqua_client_create_ex`，
   ABI 版本 2；旧 `aqua_client_config_t` / `aqua_client_create` 零改动
   （create 就是 create_ex(config, NULL)）。覆盖 v1/v2 结构体尺寸与偏移冻结、
   `create_ex(NULL)` 与 legacy 同源、struct_size/abi_version/reserved/未知 present
   位拒绝、present 位语义（未置位忽略、ms 胜出、显式 0 压制 legacy）、七字段映射、
-  Core finite/range 与 fixed+floor 互斥。JNI/wire/诊断字段未改；GUI 已改用 core 的
-  毫秒字段（P6b），Android JNI 已在 P6c 切到 v2。
+  Core finite/range 与 fixed+floor 互斥。**v2 C API 本身未改 wire/诊断字段**；GUI 已改用
+  core 的毫秒字段（P6b）；Android JNI 的 v2 `DoubleArray` 负载是独立的 P6c 变更，
+  同样不改 wire/诊断字段。
 - GUI 毫秒口径迁移（P6b，2026-11-23）：GUI 直链 core 的 `playout_*_ms` /
   `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
   持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，

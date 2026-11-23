@@ -97,7 +97,6 @@ namespace {
 
 ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& config)
     : config_(config)
-    , ioc_(ioc)
     , control_()
     , udp_(ioc)
     , callback_gate_(std::make_shared<CallbackGate>(this))
@@ -259,12 +258,12 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return error;
     }
     if (const auto error = require_finite(
-            "playout_event_eval_stall_threshold_ms", config.event_eval_stall_peak_ms)) {
+            "event_eval_stall_peak_ms", config.event_eval_stall_peak_ms)) {
         return error;
     }
     if (config.event_eval_stall_peak_ms < 0.0) {
         return std::string {
-            "playout_event_eval_stall_threshold_ms must be >= 0 (0 disables event evaluation)"
+            "event_eval_stall_peak_ms must be >= 0 (0 disables event evaluation)"
         };
     }
     if (const auto error = require_finite(

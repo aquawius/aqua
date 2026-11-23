@@ -213,10 +213,16 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 
 // ==================== 目标水位 ====================
 
-// target 的结构上限 = capacity × 本比例（默认 2/3）。
+// 起步 target 的结构上限 = capacity × 本比例（默认 2/3）。
+//
+// **只约束起步/prefill/reset**，不是运行期上限：自适应 target 的运行期结构上限是
+// T_max = capacity − ceil(20ms / packet_ms)（见 PlayoutController::max_target_slots()），
+// 与本比例无关。2/3 只是开播时多留一段抖动吸收余量；把 T_max 误写成 2/3 会在
+// 2 ms 之外的 ptime 上给出错误结论（例如 5 ms 包、219 ms 容量：T_max 约 200 ms，
+// 而不是 2/3 的 146 ms）。
 //
 // **硬性的结构约束，不是调优值**：target 顶到 capacity 时 lead 贴着窗口边缘，
-// 迟到包会直接变成 OutOfWindow 重锚；上 1/3 必须留给抖动吸收。历史实测顶穿
+// 迟到包会直接变成 OutOfWindow 重锚；起步阶段上 1/3 必须留给抖动吸收。历史实测顶穿
 // 的代价是 busy≈25% rx、underrun≈30%，而 UDP 零丢包。
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 

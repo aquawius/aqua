@@ -39,7 +39,7 @@ const PlayoutNumericField kPlayoutNumericFields[] {
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_ms },
     { "estimator_stall_threshold_packets",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_packets },
-    { "playout_event_eval_stall_threshold_ms",
+    { "event_eval_stall_peak_ms",
         &aqua::runtime::ClientRuntimeConfig::event_eval_stall_peak_ms },
     { "playout_event_eval_min_interval_ms",
         &aqua::runtime::ClientRuntimeConfig::playout_event_eval_min_interval_ms },
@@ -687,7 +687,7 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorRejectsOutOfRangeFields)
 
     cfg = make_valid_config();
     cfg.event_eval_stall_peak_ms = -1.0;
-    expect_rejected(cfg, "playout_event_eval_stall_threshold_ms");
+    expect_rejected(cfg, "event_eval_stall_peak_ms");
 
     cfg = make_valid_config();
     cfg.playout_event_eval_min_interval_ms = 0.0; // 默认阈值 30 > 0

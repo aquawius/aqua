@@ -86,8 +86,12 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                     tip = "环形缓冲的「容量」（吸收抖动与断流的上限），不等于实际延迟。\n" +
                             "稳态延迟由「起步目标」与自适应评估决定，所以 110 ms 的容量不代表 110 ms 的延迟。\n" +
                             "容量决定的是「水位能涨到多高」以及断流时还剩多少余量；\n" +
-                            "水位最高为容量的 2/3（结构约束：顶满会让 DROP 失去权限、制造空洞）。\n" +
-                            "毫秒口径与打包时长（ptime）解耦：同一个 110 ms 在 2 ms / 5 ms / 10 ms 包下都是 110 ms。\n" +
+                            "自动 target 的运行期上限是 T_max = capacity − ceil(20 ms/ptime)，\n" +
+                            "不再是容量的 2/3（2/3 只约束起步 target）。\n" +
+                            "core 按会话 ptime 把容量换算成槽并要求 4..512 槽：\n" +
+                            "太小会被拒（如 58 ms 在 20 ms 包下只有 3 槽），太大也会被拒\n" +
+                            "（2 ms 包下 1024 ms 已是 512 槽上限）。\n" +
+                            "毫秒口径与 ptime 解耦：同一个 110 ms 在 2 ms / 5 ms / 10 ms 包下都是 110 ms。\n" +
                             "调大：抖动与断流的吸收能力更强（上限更高，不是延迟更高）。\n" +
                             "调小：上限更低、抗断流能力下降。\n" +
                             "反向联动：调小容量时，「起步目标」会被压到容量的一半以内，" +
@@ -110,7 +114,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                             "（再与会话几何地板取大）。\n" +
                             "只影响开播，不是运行期硬下限（运行期下限仍由几何 / 漂移地板合成）。\n" +
                             "与「缓冲容量」按 1:2 联动：调整本项时容量自动跟随至不小于其 2 倍，" +
-                            "否则会被容量的 2/3 上限截断而无法生效。\n" +
+                            "否则起步 target 会被容量的 2/3 起步上限截断而无法生效。\n" +
                             "「固定目标」>0 时本项不参与。\n" +
                             "0 = 默认 11 ms。",
                     value = controller.startupTargetMs.toFloat(),

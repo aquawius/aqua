@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             initialStallThresholdMs = storedPlayout.stallThresholdMs,
             initialFixedTargetMs = storedPlayout.fixedTargetMs,
             // 预设按名字持久化（枚举改名即回落默认 Wi-Fi 档，不需要数据迁移；
-            // 老用户存的 LAN_WIFI 也会落到这里，正好等于换默认档）。
+            // 旧版本里已不存在的档位名也会走同一条回退）。
             initialPlayoutPreset = storedPlayout.preset,
             initialPlayoutCustom = storedPlayout.custom,
             initialAutoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),

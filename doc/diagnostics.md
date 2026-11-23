@@ -484,7 +484,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 
 | 契约 | 结构 | 运行期形状 |
 |---|---|---|
-| 扁平数组 | `aqua_client_diagnostics_t` | 字段按声明顺序；无 `field_count` 头；当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 116 + 35 = 151` |
+| 扁平数组 | `aqua_client_diagnostics_t` | 字段按声明顺序；无 `struct_size`/`field_count` 头；当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 116 + 35 = 151` |
 | 模块化分组 | `aqua_client_store_diag_t` / `_jc_` / `_playback_` / `_jb_` / `_net_` / `_stream_` / `_state_` / `aqua_client_ledger_t` | 每组的 `[0]` 是 `field_count`，其后按声明顺序；JNI 返回 `LongArray(field_count)` |
 
 模块化分组的当前字段数（含 `[0]`）：
@@ -503,6 +503,11 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 当前 Android App 的 `AquaDiagnostics` 只读模块化分组；扁平 `nativeGetDiagnostics`
 仍注册/导出，但当前 Kotlin 组合视图不再消费它。加字段时若仍要维持扁平契约，
 必须同时改 C 头计数、capi 搬运与 JNI 写入；模块化分组只改本组四处。
+
+**扁平结构的 ABI 边界**：`aqua_client_get_diagnostics` 按本库 `sizeof` 写满调用方
+`out`，且没有 `struct_size`/`field_count` 入参——所以“末尾追加”只对**随库一起发布
+的 JNI/Kotlin**方向安全；新库 + 旧调用方缓冲区仍会越界。它不是通用二进制 ABI
+承诺。未来若要跨版本安全，应给读出入口增加 `struct_size`/`field_count`（当前没有）。
 
 ### 7.3 单位与哨兵
 
@@ -748,15 +753,16 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 ## 11. 已知的显示层偏差（按行为记录，不改代码）
 
-1. **扁平 JNI 注释的字段数过期**：`aqua_jni.cpp` 顶部仍写 `LongArray(157)`、
-   `fromArray` 校验 `166`，而当前实际是 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
-   （116 基础 + 35 尾部）。当前 Android 只消费模块化分组，扁平数组仅保留导出；
-   不要按注释里的 157/166 做长度判断。
+1. **（已修正）扁平 JNI 注释的字段数**：`aqua_jni.cpp` 顶部与 Kotlin `AquaNative`
+   注释现与 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`（116 基础 + 35 尾部）一致。
+   当前 Android 只消费模块化分组，扁平数组仅保留导出；字段数以宏为准。
 2. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
    `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--capacity-ms` /
    `--startup-target-ms` 时后缀为 `cli`。
-3. **`jitter_control.desired_slots` 无来源**：TargetController 已删除，该字段恒 0；
-   真正的 desired 只在 `event=playout.target_eval` 行。
+3. **旧 `jitter_control` 组多数字段无来源**：TargetController 已删除，
+   `desired_slots` / 上下限 / 水位带 / 欠载补偿 / 收敛路径等恒 0；真正的 desired
+   只在 `event=playout.target_eval` 行。Android 主页已移除依赖这些字段的显示项，
+   只保留有来源的 adaptive / tail / stall / 实际 target 与真实 T_max。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再
    有零负载 marker；当前代码仍发送 PT=98 时钟 marker（零负载、不占内容 seq）。
    行为以 `network_frame.h` 和 dispatcher 为准。

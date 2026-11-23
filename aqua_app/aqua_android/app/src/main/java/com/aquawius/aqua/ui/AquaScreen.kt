@@ -667,8 +667,8 @@ private fun transportMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntr
 
 /** 网络抖动（JitterEstimator，观测层）：路径特征 ＋ 尾部分位 ＋ 断流尾部。
  *  判缺口性质：P99 大 = 尾部抖动（看窗口样本是否成熟；调 min-target 预垫）；
- *  断流峰值大而 P99 小 = 尾部被 stall 门剔除（调峰值上限）；
- *  抖动余量>0 而 target 不动 = 被地板/上限夹住（看自适应卡）。 */
+ *  断流峰值大而 P99 小 = 尾部被 stall 门剔除（调峰值上限）。
+ *  注意：旧 jitter_control 组的"抖动余量"（tail margin）无数据源恒 0，已从本卡移除。 */
 private fun jitterMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> = listOf(
     MetricEntry("抖动均值 J", String.format(Locale.US, "%.2f ms", d.estimatorJitterMs)),
     MetricEntry("路径底噪", String.format(Locale.US, "%.1f ms", d.estimatorBaseDelayMs)),
@@ -677,7 +677,6 @@ private fun jitterMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
         "尾部分位",
         if (d.jcTailP99Ms < 0) "窗口未满" else String.format(Locale.US, "%.1f ms", d.jcTailP99Ms)
     ),
-    MetricEntry("抖动余量", String.format(Locale.US, "%.1f 槽", d.jcTailMarginSlots)),
     MetricEntry("包间隔", String.format(Locale.US, "%.2f ms", d.jcArrivalIntervalMs)),
     MetricEntry("断流峰值", String.format(Locale.US, "%.1f ms", d.jcStallPeakMs)),
     MetricEntry("最近断流", String.format(Locale.US, "%.1f ms", d.jcLastStallGapMs)),
@@ -696,9 +695,7 @@ private fun jitterMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
 private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> = listOf(
     MetricEntry("占用槽位", "${d.jbUsedSlots}/${d.jbCapacitySlots}"),
     MetricEntry("缓存水位", String.format(Locale.US, "%.0f%%", d.jbWaterLevel * 100)),
-    // 带随 target 等比缩放：lead 落在正常带内不动手，所以看动作之前先看带。
-    MetricEntry("正常带", "${d.jcBandNormalLow} ~ ${d.jcBandNormalHigh} 槽"),
-    MetricEntry("告警带", "${d.jcBandWarningLow} / ${d.jcBandWarningHigh} 槽"),
+    // 旧 jc 组的水位带（正常带/告警带）无数据源恒 0，已移除；fill/drop 详情见计数行。
     MetricEntry("当前动作", d.episodeStateLabel),
     MetricEntry("Fill 次数", d.jbFillEpisodes.f0(), rate = r.count(AquaCounter.FillEpisodes)),
     MetricEntry("Drop 次数", d.jbDropEpisodes.f0(), rate = r.count(AquaCounter.DropEpisodes)),
@@ -715,9 +712,9 @@ private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
     MetricEntry("拼接次数", d.jbSpliceEvents.f0(), rate = r.count(AquaCounter.SpliceEvents)),
 )
 
-/** 自适应缓冲（TargetController）：现值 → 期望值 → 为什么。
- *  固定模式（--jb-fixed-target）下 controller 根本不创建，只显示现状；
- *  "期望 target ≠ target"就是被限速 / 涨后锁跌 / 风暴冻结按住，具体看"状态"。 */
+/** 自适应缓冲（TargetController 已删除，仅保留可解释的现值）。
+ *  旧 jc 组的期望值/上下限/限速路径/欠载补偿均无数据源（恒 0），不再展示；
+ *  "target 上限"取自仍有效的 store 诊断 T_max。 */
 private fun adaptiveMetrics(d: AquaDiagnostics): List<MetricEntry> {
     if (!d.jcAdaptive) {
         return listOf(
@@ -727,19 +724,12 @@ private fun adaptiveMetrics(d: AquaDiagnostics): List<MetricEntry> {
             MetricEntry("实际 lead", "${d.jbLeadSlots} 槽"),
         )
     }
-    val entries = mutableListOf(
+    return listOf(
         MetricEntry("实际 target", "${d.targetSlots} 槽"),
         MetricEntry("目标延迟", String.format(Locale.US, "%.0f ms", d.targetMs)),
         MetricEntry("实际 lead", "${d.jbLeadSlots} 槽"),
-        MetricEntry("期望 target", "${d.jcDesiredSlots} 槽"),
-        MetricEntry("可用区间", "${d.jcMinSlots} ~ ${d.jcMaxSlots} 槽"),
-        MetricEntry("余量来源", d.marginSourceLabel),
-        MetricEntry("状态", d.targetStateLabel),
-        // 常驻一行（干净链路上恒为 +0.0）：之前只在 >0 时才占位，卡片行数会
-        // 在 7/8 之间来回变，界面跳动，而且"闭环到底有没有在工作"看不到。
-        MetricEntry("欠载补偿", String.format(Locale.US, "+%.1f 槽", d.jcUnderrunPenalty)),
+        MetricEntry("target 上限", "${d.store.maxTargetSlots} 槽"),
     )
-    return entries
 }
 
 /** 播放输出（本地播放链路）：设备流参数 ＋ 拉出来的音频。
@@ -801,13 +791,9 @@ private fun storeMetrics(d: AquaDiagnostics): List<MetricEntry> = listOf(
 )
 
 private fun audioQualityMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> {
-    val current = when {
-        d.concealing -> "掩盖中（${d.jcConcealRunSlots} 槽）"
-        d.underrunning -> "缺帧中（${d.jcUnderrunRunSlots} 槽）"
-        else -> "正常"
-    }
+    // 旧 jc 组的 conceal_run/underrun_run 无数据源（C API 留 0），"当前状态"
+    // 会永远显示"正常"；改为只展示有来源的欠载/掩盖累计计数。
     return listOf(
-        MetricEntry("当前状态", current),
         MetricEntry("欠载率", String.format(Locale.US, "%.3f%%", d.jbUnderrunRatio * 100)),
         MetricEntry(
             "欠载次数",

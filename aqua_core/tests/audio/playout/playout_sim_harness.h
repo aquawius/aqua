@@ -54,7 +54,7 @@
 //     snapshot grid (a 1Hz floor would sample the
 //     floor-driven fall dynamics at half the real-machine rate). Initial floor /
 //     initial target mirror the runtime construction path (nominal 10ms engine,
-//     startup-target 11ms, cap ratio 2/3).
+//     startup-target 11ms, initial-target cap ratio 2/3).
 //   * Event ordering: arrivals and pulls are merged by virtual time; on an
 //     exact tie the arrival is processed first (deterministic convention).
 //

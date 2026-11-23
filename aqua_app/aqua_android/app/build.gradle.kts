@@ -5,9 +5,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// App 版本号单一来源：仓库根 CMakeLists.txt 的 AQUA_VERSION 字面量
-//（AQUA_ANDROID_VERSION/AQUA_ANDROID_VERSION_CODE 均由其派生；Android 版本不生成
-// C++ 头，Gradle 直接读版本字面量并按同一算法派生 versionCode）。
+// App 版本号单一来源：仓库根 CMakeLists.txt 的 AQUA_VERSION 字面量。
+// CMake 侧不再生成 AQUA_ANDROID_VERSION / AQUA_ANDROID_VERSION_CODE 变量；
+// Gradle 在这里直接读版本字面量并按同一算法派生 versionName / versionCode。
 // rootProject = aqua_android；其上两级（aqua_android/../..）是仓库根。
 val rootCmakeText = rootProject.projectDir.parentFile.parentFile
     .resolve("CMakeLists.txt").readText()

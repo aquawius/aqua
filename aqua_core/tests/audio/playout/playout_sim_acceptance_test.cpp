@@ -104,9 +104,9 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsTargets)
     dump_checkpoints(run, { 1, 30, 60, 65, 70, 75, 80, 90, 120, 150, 180,
         185, 190, 195, 200, 205, 210, 215, 220, 240, 270, 300 });
 
-    // T_max = cap(55) * 2/3 = 36 slots (guardrail).
-    const auto max_target_slots = static_cast<std::uint32_t>(
-        static_cast<double>(55) * config::PLAYOUT_TARGET_CAPACITY_RATIO);
+    // T_max = cap(55) − ceil(20ms / 2ms ptime) = 55 − 10 = 45 slots.
+    // （历史上这里写的是 cap×2/3 = 36，那是**起步** target 的上限，不是运行期上限。）
+    constexpr std::uint32_t max_target_slots = 55u - 10u;
 
     // ---- Criterion 1 (climb): 0->50ms climb, cur enters desired±1 slot
     // within ceil(gap_ms/25ms)*5s = 10s (frames-exact, ptime independent).

@@ -245,8 +245,10 @@ struct ClientDiagnosticsSnapshot {
     std::uint32_t switch_seq = 0;
 
     // =====================================================================
-    // 以下扩充字段**全部末尾追加，排在 switch_seq 之后**——
-    // C API 只能末尾追加才保 ABI，见 aqua_capi.h 的约定。
+    // 以下扩充字段排在 switch_seq 之后（组内加字段会挪动后续偏移，不要那样做）。
+    // 注意：C API 的"末尾追加"只在**随库一起发布的 JNI/Kotlin**方向安全——
+    // `aqua_client_get_diagnostics` 按本库 sizeof 写满调用方缓冲区，新库 + 旧
+    // 调用方结构体仍会越界；它不是通用二进制 ABI 承诺。见 aqua_capi.h 的约定。
     //
     // 统一单位规则：**内部计量一律 frames / slots / ns**，任何 *_ms 只在
     // 快照边界按 F/sample_rate 派生（音频格式会变，ms↔帧的换算随之变化，

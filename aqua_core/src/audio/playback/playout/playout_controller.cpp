@@ -544,7 +544,9 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
 
     // 只动消费者自己的 floor，不 reset、不碰生产者状态 → 无需双方静止。
+#if AQUA_CLIENT_RT_DEBUG_LOG
     const auto play_before = clock_.sequence();
+#endif
     if (backward) {
         store_->reanchor_play_floor_to(k_target);
         clock_.reanchor_to_media(p_target, k_target); // 保留 P_t 槽内偏移（不槽量化）

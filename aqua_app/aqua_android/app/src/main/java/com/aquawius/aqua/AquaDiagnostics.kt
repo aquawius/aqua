@@ -11,24 +11,26 @@ import com.aquawius.aqua.native.AquaStoreDiag
 import com.aquawius.aqua.native.AquaStreamDiag
 
 /**
- * 客户端诊断快照——**七个模块分组的组合视图**。
+ * 客户端诊断快照——**八个模块分组的组合视图**。
  *
- * 历史：这里曾经是一个 166 项 LongArray 的按位解码器，加字段会移动其后所有下标，
+ * 历史：这里曾经是一个按绝对下标解码的长数组，加字段会移动其后所有下标，
  * C 结构体 / JNI 写入序 / 本文件三处必须手动同步（2026-10-19 出过整块读成 0 的事故）。
  * 现在每个模块有自己的结构体、自己的 JNI 数组（首元素是本组字段数）和自己的解码器；
  * 本类只做**委托**，不再持有任何数组，也不再需要与 C 侧同步下标。
  *
- * 分组与语义：
+ * 分组与语义（共 8 组）：
  *   stateDiag    运行状态 / 路由 / 切换事务
  *   streamDiag   输出流几何、谁在重采样、端点自报延迟与时钟
  *   netDiag      收发包、datagram 分类、heartbeat、jitter estimator
  *   jbDiag       抖动缓冲：水位 / target / 掩盖 / 欠载 / reanchor
- *   jcDiag       决策层：target 为什么是现在这样
+ *   jcDiag       旧决策层：只有 adaptive / geometric floor / tail / stall / arrival 有来源，
+ *                其余历史字段恒 0（UI 不展示，见 AquaJcDiag 文档）
  *   playbackDiag 播放执行：拉取 / 迟到 / 回调开销
  *   ledgerDiag   延迟账本：各段之和 + 未归因
+ *   storeDiag    存店播放：重锚 / 填充 / 缺槽 / 前向跳变
  *
  * 指标语义见 aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h。
- * `@Immutable`：七个分组对象在构造时固定，对外只读；Compose 才能跳过重组。
+ * `@Immutable`：八个分组对象在构造时固定，对外只读；Compose 才能跳过重组。
  */
 @Immutable
 class AquaDiagnostics(
@@ -42,7 +44,9 @@ class AquaDiagnostics(
     /** 存店播放计数：爆音归因的唯一判据（重锚 / 填充 / 缺槽 / 前向跳变）。 */
     val store: AquaStoreDiag,
 ) {
-    /** 七个分组都通过长度校验才算可用（新 core + 旧 UI 时可能不全）。 */
+    /** 七个历史分组都通过长度校验才算可用（新 core + 旧 UI 时可能不全）。
+     *  store 组较新：构造时已要求非空，但其长度由 [AquaStoreDiag.isUsable] 单独守卫，
+     *  不并入本判定以保持旧 core 的可用性语义。 */
     val isUsable: Boolean
         get() = stateDiag.isUsable && streamDiag.isUsable && netDiag.isUsable &&
             jbDiag.isUsable && jcDiag.isUsable && playbackDiag.isUsable && ledgerDiag.isUsable
@@ -141,6 +145,9 @@ class AquaDiagnostics(
     val jbDropDuty: Double get() = jbDiag.dropDuty
     val jbLeadMs: Double get() = jbDiag.leadMs
     val jcAdaptive: Boolean get() = jcDiag.adaptive != 0
+    // ---- 旧 jc 组：只有 adaptive / tail / stall / arrival 有来源；以下字段
+    // （desired/min/max、margin/bands、underrunPenalty、dwell/fall、conceal/underrun run
+    // 等）无来源恒 0。主页不再展示这些值，保留属性只为旧调用方/实验编译兼容。
     val jcDesiredSlots: Int get() = jcDiag.desiredSlots
     val jcMinSlots: Int get() = jcDiag.minSlots
     val jcMaxSlots: Int get() = jcDiag.maxSlots
@@ -264,7 +271,7 @@ class AquaDiagnostics(
 
     companion object {
         /**
-         * 由七个分组构造。任一为 null（native 失败）时返回 null——
+         * 由八个分组构造。任一为 null（native 失败）时返回 null——
          * 与旧实现的"长度不符则整块丢弃"语义一致：宁可显示"正在收集数据"，
          * 也不显示半真半假的数字。
          */

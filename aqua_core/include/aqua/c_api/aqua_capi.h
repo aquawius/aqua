@@ -200,7 +200,7 @@ typedef struct {
     // 仅 jb_fixed_target == 0 自适应开时生效）----
     //
     // zero-init 惯例（与本结构体其它数值旋钮一致）：**0 / 负值 / 非有限 =
-    // 采用 core 默认值**（stall 上限 44ms / 衰减 5.0 ms/s / 门限 5.0 包周期）。
+    // 采用 core 默认值**（stall 上限 44ms / 衰减 20.0 ms/s / 门限 5.0 包周期）。
     // Kotlin 侧不填这些字段即可保持既有行为，无需特判。
     //
     // 注意 0 本身的**极值语义**（关闭 stall 峰值项 / 峰值永久保持 / 关闭 stall
@@ -211,7 +211,8 @@ typedef struct {
     double jb_stall_peak_decay_ms_per_sec;
     double jb_stall_threshold_packets;
     // 已无实现：播放策略没有"欠载反馈项"（doc/client_playback.md §7 不引入第三套控制律）。
-    // 字段保留仅为 ABI 兼容，C API 不再读取；Android 收敛时随结构体版本一起删除。
+    // v1 布局已冻结；字段保留仅为 ABI 兼容，core 永不读取。不要删除或改语义——
+    // 新旋钮只能走 v2（aqua_client_ms_config_t），v1 结构体不追加字段。
     double jb_underrun_penalty_slots;
 } aqua_client_config_t;
 
@@ -383,6 +384,12 @@ typedef struct {
 // 上面的 jitter_buffer 组给"结果与累计计数"，本组给"决策与阈值"：回答**为什么**
 // target / 水位 / 掩盖是现在这样。组内字段顺序是 Kotlin 侧解码的固定契约。
 //
+// **来源边界**：TargetController 已删除，本组只有 adaptive / stall_events /
+// stall_peak_ms / last_stall_gap_ms / arrival_interval_ms / tail_p99_ms /
+// tail_samples 有真实来源；desired/min/max、margin_source/path/bounds、
+// underrun_penalty、dwell/fall、水位带、conceal/underrun run 均无来源恒 0。
+// 不要把这些 0 当真实观测（Android 主页已移除对应显示项）。
+//
 // 注：大版本重构允许重排（tail 三字段插在 arrival_interval_ms 之后，按语义成组；
 // margin_source 取值同步变（0=tail_p99 1=stall_peak）。Kotlin 侧按新顺序解码。）
 // ⚠️ 本结构体**已不再是** aqua_client_diagnostics_t 的最后一个成员——其后又追加了
@@ -394,7 +401,8 @@ typedef struct {
     int32_t adaptive; // 0 = 固定模式（--fixed-target-ms > 0 或 jb_fixed_target != 0），target 不由 controller 输出
     uint32_t desired_slots; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
     uint32_t min_slots; // 生效下限 = max(jb_min_target_slots, 几何地板 + 1)
-    uint32_t max_slots; // 结构上限 = 2/3 × jb_capacity_slots
+    uint32_t max_slots; // 旧决策组字段（当前无来源，恒 0）；语义上的运行期上限 = T_max
+                        // = capacity − ceil(20ms / packet_ms)，不再是 capacity×2/3
     int32_t margin_source; // margin 胜出方：0=tail_p99 1=stall_peak
     int32_t path; // 本拍收敛路径：0=steady 1=rise 2=fall 3=dwell_lock 4=deadband
                            // 5=no_time_base 6=storm_hold
@@ -445,10 +453,11 @@ typedef struct {
 //   里的成员表达式——capi 搬运时用它取值。
 //
 // 加字段的完整步骤（漏任何一步都会在编译期或运行期响亮失败）：
-//   1. 在 client_diagnostics_snapshot.h 里加成员（末尾追加组内）；
+//   1. 在 client_diagnostics_snapshot.h 里加成员（排在 switch_seq 之后）；
 //   2. 在下面这张清单里加一行；
-//   3. Kotlin 侧同步解码序（AquaDiagnostics.fromArray）—— 字段数不匹配时
-//      fromArray 的 size 守卫会**整份丢弃**（响亮失败，不会静默错位解码）。
+//   3. 模块化分组各自的 C 头 / capi 搬运 / JNI 写入 / Kotlin 解码四处同步。
+//      扁平数组只由本清单派生（C 结构体 + capi 搬运 + JNI 写入同源），当前
+//      App 不再按扁平绝对下标解码；字段总数以 AQUA_DIAGNOSTICS_FIELD_COUNT 为准。
 //
 // 单位规则：内部计量一律 frames / slots / ns；ms 只在快照边界按 F/sample_rate
 // 派生（音频格式会变，ms↔帧换算随之变化，拿 ms 做内部量会在换格式时静默失真）。
@@ -549,8 +558,12 @@ typedef struct {
     // Switched + None），UI 需要序号才能判定"又切了一次"——否则提示会被吞掉。
     uint32_t switch_seq;
     // =====================================================================
-    // 末尾追加区（保 ABI）：字段**不手工声明**，由下面的
-    // AQUA_DIAGNOSTICS_TAIL_FIELDS 清单生成。理由见清单的注释。
+    // 末尾追加区（**只保证 bundled-lib 方向**，不是通用二进制 ABI 承诺）：
+    // `aqua_client_get_diagnostics` 按本库 `sizeof` 写满调用方提供的 `out`，
+    // 所以"新库 + 旧调用方结构体"仍会越界写；这里的追加只保证与本库一起打包的
+    // JNI/Kotlin（同一次构建）按同一布局解码。字段**不手工声明**，由下面的
+    // AQUA_DIAGNOSTICS_TAIL_FIELDS 清单生成。未来若要跨版本安全，需要给诊断
+    // 读出入口增加 `struct_size` / `field_count` 参数（当前没有）。
     // =====================================================================
 #define AQUA_TAIL_U32(name, src) uint32_t name;
 #define AQUA_TAIL_I32(name, src) int32_t name;
@@ -671,6 +684,9 @@ int aqua_client_get_last_audio_error(const aqua_client_t* client);
 uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client);
 
 // 填充诊断快照。out 为 NULL 或 handle 非法返回 AQUA_ERR_INVALID_ARGUMENT。
+// 调用方必须按**当前头文件**的 sizeof 分配 out：本入口没有 struct_size/field_count
+// 参数，库按自身 sizeof 写满，新库 + 旧调用方缓冲区会越界（不是通用二进制 ABI 承诺；
+// 见 aqua_client_diagnostics_t 末尾追加区与 doc/diagnostics.md §7.2）。
 int aqua_client_get_diagnostics(const aqua_client_t* client,
     aqua_client_diagnostics_t* out);
 
@@ -730,8 +746,12 @@ typedef struct {
 int aqua_client_get_store_diag(const aqua_client_t* client, aqua_client_store_diag_t* out);
 
 // ---- 模块化诊断：抖动缓冲决策层（jc）----
-// 回答"target / 水位 / 掩盖**为什么**是现在这样"（legacy 字段名，值来自 playout_decision）：期望值与上下限、
-// 限速与锁跌、几何地板、尾部 P99 的成熟度、stall 侧观测、水位带与当前 run。
+// **旧决策层**：TargetController 已删除，只有 adaptive / geometric_floor_slots /
+// tail_p99_ms / tail_samples / stall_events / stall_peak_ms / last_stall_gap_ms /
+// arrival_interval_ms 有来源；desired/min/max、margin/path/bounds、underrun_penalty、
+// dwell/fall、水位带、conceal/underrun run、effective_min/in_storm/stall_peak_cap/
+// fall_rate 均无来源恒 0。字段顺序与 `aqua_client_get_jc_diag` 的搬运是 Kotlin 侧
+// 解码的固定契约。
 // 契约同前五组：首字段 field_count，JNI 返回 LongArray(field_count)。
 // 槽数用 ×1000（slot 可以是 0.5 这种分数）；毫秒量同样 ×1000；负的 P99 表示窗未满。
 #define AQUA_JC_DIAG_FIELD_COUNT 31

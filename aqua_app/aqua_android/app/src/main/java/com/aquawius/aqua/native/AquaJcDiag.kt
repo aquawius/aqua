@@ -1,10 +1,17 @@
 package com.aquawius.aqua.native
 
 /**
- * 抖动缓冲决策层（模块化诊断，契约同 [AquaLedger]）。
+ * 旧抖动缓冲决策层（模块化诊断，契约同 [AquaLedger]）。
  *
  * `raw[0]` = 本组字段数。槽数/毫秒量都放大 1000 上线，这里除回 1000。
  * 注意 `tailP99Ms` 为负 = 尾部窗口未满（不是"零抖动"）。
+ *
+ * **只有部分字段有数据源**：C API 当前只填 adaptive / geometricFloorSlots /
+ * tailP99Ms / tailSamples / stallEvents / stallPeakMs / lastStallGapMs /
+ * arrivalIntervalMs（对应 `aqua_client_get_jc_diag` 的搬运）。desired/min/max、
+ * marginSource、path、floor/cap bound、underrunPenalty、dwell/fall、水位带、
+ * concealRun/underrunRun、effectiveMin/inStorm/stallPeakCap/fallRate 均无来源，
+ * 恒 0——不要当真实值展示（主页已移除这些行）；恢复它们需要新的控制状态来源。
  */
 class AquaJcDiag private constructor(private val raw: LongArray) {
 

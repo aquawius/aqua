@@ -78,7 +78,7 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
 | 19 | stall 事件触发评估未做真机 5G 收益复测 | 接受（owner 优先稳定性，默认开） | 真机 5G 已跑通事件路径：clean/burst/设备切换会话中都实际触发过（最高评估时 `stall_peak` 约 113ms），这些会话里未观察到 estimator 显式乱序计数；但未做“关闭 vs 开启”的收益 A/B。仿真只证明阈值/限速/网格相位/关闭/u16 边界的确定性语义；真实恢复包乱序仍可能把部分 flush 归为纯 loss，使 stall 分类不触发，收益可能明显小于 in-order 模型 | 代表性 5G 对照实测出现事件触发漏评估/误评估，或开启后恢复仍明显劣化 |
-| 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
+| 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 7 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
 
 原 #18（GUI 播放参数以槽/包周期覆盖）已在 P6b 关闭，Android 的同类问题已在 P6c
 关闭（见 §8）；编号保留不复用。

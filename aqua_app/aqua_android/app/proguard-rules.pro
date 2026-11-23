@@ -9,6 +9,6 @@
 # （JNI 只动态注册 AquaNative，按类全名查找）。
 -keep class com.aquawius.aqua.AquaClient { *; }
 
-# AquaDiagnostics **不 keep**：它已改成 LongArray 存储 + 单参数构造（见类注释），
-# 不再有 166 参数的构造函数与 copy$default，R8 怎么合并都造不出宽签名方法。
-# keep 它只会让 166 个 getter 无法裁剪/混淆。
+# AquaDiagnostics **不 keep**：它现在是 8 个模块解码器的委托容器，不再持有
+# 宽签名的 LongArray 构造/copy；R8 怎么合并都造不出宽签名方法。
+# keep 它只会让这些只读 getter 无法裁剪/混淆。

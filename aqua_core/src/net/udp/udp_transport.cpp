@@ -215,7 +215,10 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
         asio::error_code rcvbuf_read_ec;
         state->socket.get_option(rcvbuf_query, rcvbuf_read_ec);
         const auto granted = rcvbuf_query.value();
-        if (!rcvbuf_read_ec && granted > 0 && granted < config::UDP_RECV_BUFFER_BYTES) {
+        // 显式比较：granted 是 asio 的 int，常量是 std::size_t；混比会触发
+        // signed/unsigned 警告（GCC -Wsign-compare / MSVC C4018）。
+        if (!rcvbuf_read_ec && granted > 0
+            && std::cmp_less(granted, config::UDP_RECV_BUFFER_BYTES)) {
             log_warn_fmt(
                 "event=udp.rcvbuf_capped local={} requested={} granted={}",
                 format_host_port(bind_ip, port), config::UDP_RECV_BUFFER_BYTES, granted);

@@ -445,6 +445,17 @@ void draw_advanced_tab(UiState& s)
                 ImGui::PopStyleColor();
             }
         }
+        // 容量本身也受会话几何约束：core 按 ptime 换算成槽后要求 4..512 槽。
+        // 2 ms 是常见的最小 ptime，因此 1024 ms 已到 512 槽上限；更大的容量只有
+        // 在更长 ptime 下才合法。这里给可见警告，不静默改值（改值会悄悄改变用户意图）。
+        ImGui::TextDisabled("容量按会话 ptime 换算槽，必须落在 4..512 槽（2 ms 包下 1024 ms = 512 槽）。");
+        if (cap_ms > 1024.0) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("容量 %g ms 在 2 ms 打包时长下会超过 512 槽上限；"
+                               "若服务端协商的 ptime 较短，连接会被 core 拒绝。",
+                cap_ms);
+            ImGui::PopStyleColor();
+        }
     }
 
     // ---- 播放与容错 ----
@@ -476,7 +487,7 @@ void draw_advanced_tab(UiState& s)
 
     ImGui::Checkbox("逐包 trace 日志（开发者）", &s.playout_packet_trace);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("每收到一个音频包打一行 JBT（到达 / 观测 / 决策），默认关。\n"
+        ImGui::SetTooltip("每收到一个音频包打一行逐包 trace（到达 / 观测 / 决策），默认关。\n"
                           "约 274 行/秒（48k/175 帧）≈ 1.5MB/分钟。\n"
                           "这些行是 trace 级；GUI 不提供 Trace，只有 CLI（--log-level trace）能看到。");
     }

@@ -6,9 +6,11 @@ package com.aquawius.aqua.native
  * M1 轮询模型（无 native -> Kotlin 回调）：Compose/Controller 周期拉取
  * state / lastError / diagnostics / connectResult。
  *
- * 契约（与 C API 头文件一致，字段顺序是 Kotlin 解码的固定契约）：
- * - nativeGetDiagnostics 返回 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT)，顺序见
- *   AquaDiagnostics.fromArray（Kotlin 侧常量：AquaDiagnostics.EXPECTED_FIELD_COUNT）；
+ * 契约（与 C API 头文件一致，字段顺序是 C 侧固定契约）：
+ * - nativeGetDiagnostics 返回扁平 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 151)，
+ *   顺序 = aqua_client_diagnostics_t 声明顺序。当前 App 只消费模块化分组
+ *   （nativeGetStateDiag / nativeGetStreamDiag / … / nativeGetStoreDiag），
+ *   不再按扁平绝对下标解码；字段数以 C 头宏为准。
  *   音频错误不在快照内：错误通道 = nativeGetLastAudioError +
  *   nativeGetAudioErrorEpoch（epoch 变化检测 + 恢复清零语义）。
  * - nativeGetConnectResult 返回 IntArray(7)：{sessionId, advertisedUdpPort, encoding,
@@ -121,7 +123,7 @@ object AquaNative {
      *  因此按可空类型声明（调用方必须处理 null）。 */
     external fun nativeGetLastErrorName(handle: Long): String?
 
-    /** 诊断快照 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 166)；handle 无效时返回 null。 */
+    /** 诊断快照 LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 151)；handle 无效时返回 null。 */
     /**
      * 延迟账本（模块化诊断的独立分组）。
      *

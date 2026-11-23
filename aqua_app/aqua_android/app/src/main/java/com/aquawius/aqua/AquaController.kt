@@ -154,10 +154,11 @@ class AquaController(
     /**
      * 设「起步目标」并同步「缓冲容量」：两者绑定，比例 1:2（不是 1:1）。
      *
-     * 为什么必须绑：自动 target 的上限只有容量的 2/3，容量不跟着涨，起步目标会被
-     * 悄悄夹到 2/3 容量上——滑块拖上去了、实际没生效，这是最迷惑人的一种失败。
-     * 取 2 倍是留出余量：起步目标 = 容量的 1/2，上限 = 容量的 2/3，中间还有一段
-     * 自适应空间；同时起步目标不会顶到上限上去。
+     * 为什么必须绑：起步 target 在连接期会被 `capacity × 2/3` 的**起步上限**钳制
+     * （运行期上限是 T_max = capacity − ceil(20ms/ptime)，与 2/3 无关）；容量不跟着涨，
+     * 起步目标会被悄悄夹到 2/3 容量上——滑块拖上去了、实际没生效，这是最迷惑人的一种
+     * 失败。取 2 倍是留出余量：起步目标 = 容量的 1/2，起步上限 = 容量的 2/3，中间还有
+     * 一段自适应空间；同时起步目标不会顶到起步上限上去。
      */
     fun updateStartupTargetMs(value: Int) {
         markPlayoutCustom()
@@ -910,7 +911,8 @@ class AquaController(
         stallThresholdMs = PlayoutDefaults.STALL_THRESHOLD_AUTO_MS
         fixedTargetMs = 0
         // 默认档 = 「Wi-Fi」预设（起步 26 ms / 断流上限 36 ms / 衰减 10 ms/s；
-        // 容量留空跟随 core 的 110 ms ⇒ target 结构上限约 73 ms）。
+        // 容量留空跟随 core 的 110 ms ⇒ 运行期 target 上限 T_max 约 90 ms，
+        // 与 ptime 相关：2/5/10 ms 包下都约 90 ms）。
         // 数值与选中态一起回该预设，避免"标签是一个档、数值是 core 全默认"的不一致。
         // applyPlayoutPreset 已顺手关掉 playoutCustom。
         //

@@ -268,7 +268,6 @@ private:
     void clear_audio_error() noexcept;
 
     ClientRuntimeConfig config_;
-    asio::io_context& ioc_;
     std::unique_ptr<audio::AudioDeviceManager> device_mgr_;
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （doc/devices_and_switching.md §5.4；PlaybackState 由 manager 维护）。

@@ -8,8 +8,9 @@ import kotlin.math.roundToInt
  * 播放参数的 SharedPreferences 持久化（`config_version=2`，毫秒口径）。
  *
  * 键与语义：
- * - `config_version` = 2：文件代际。读取仍逐键"新键优先、旧键回退"，版本号只用于
- *   确认代际并记一条迁移日志。
+ * - `config_version` = 2：文件代际。读取时会把版本读出来并记日志（缺失或与当前代际
+ *   不符时提示），但**不参与取值决策**：迁移仍逐键判断"新键优先、旧键回退"，避免
+ *   只凭版本号跳过迁移而误丢用户参数。版本号因此是真实读取的代际标记，不是写死的装饰。
  * - 新键：`playout_capacity_ms` / `playout_startup_target_ms` /
  *   `playout_stall_peak_cap_ms` / `playout_stall_peak_decay_ms_per_sec` /
  *   `playout_stall_threshold_ms` / `playout_fixed_target_ms`。
@@ -64,11 +65,21 @@ object PlayoutPreferences {
         val fixedTargetMs: Int,
         val preset: PlayoutPreset,
         val custom: Boolean,
-        /** true = 本次读取至少有一个旧 `jb_*` 键被迁移（仅用于日志）。 */
-        val migratedFromLegacy: Boolean,
     )
 
     fun load(prefs: SharedPreferences): Stored {
+        // 代际只用于日志：若文件由旧/新版本写过，先留一条可检索记录；取值仍按
+        // 新键优先、旧键回退，不因版本号跳过迁移（避免误丢用户参数）。
+        val storedVersion = (prefs.all[KEY_CONFIG_VERSION] as? Number)?.toInt()
+        if (storedVersion == null) {
+            Log.i(TAG, "playout prefs have no $KEY_CONFIG_VERSION; reading keys with legacy fallback")
+        } else if (storedVersion != CONFIG_VERSION) {
+            Log.i(
+                TAG,
+                "playout prefs config_version=$storedVersion (expected $CONFIG_VERSION); " +
+                    "reading keys with legacy fallback",
+            )
+        }
         val preset = prefs.getString(KEY_PRESET, null)
             ?.let { name -> PlayoutPreset.entries.firstOrNull { it.name == name } }
             ?: PlayoutPreset.WIFI
@@ -122,7 +133,6 @@ object PlayoutPreferences {
             fixedTargetMs = fixedTargetMs,
             preset = preset,
             custom = custom,
-            migratedFromLegacy = migrated,
         )
     }
 

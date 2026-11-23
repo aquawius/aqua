@@ -51,7 +51,7 @@ class AquaStoreDiag private constructor(private val raw: LongArray) {
     val playFloorSlot: Long get() = longAt(33)       // 落地 play floor 槽（未落地=0）
     val arrivalAheadSlots: Long get() = longAt(34)   // A−H_slot 槽（槽单位、向下取整；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿）
     val consecutiveOow: Int get() = intAt(35)
-    val maxTargetSlots: Int get() = intAt(36)        // T_max（u64 45 / u16 53）
+    val maxTargetSlots: Int get() = intAt(36)        // T_max = capacity − ceil(20ms/ptime)（默认 55 槽/2ms = 45；u16 恒 capacity−2 = 53）
     val targetHeadroomSlots: Int get() = intAt(37)   // headroom（u64 10 / u16 2）
     val forwardReanchors: Long get() = longAt(38)    // 前向重锚计数
     val lastDropReason: Int get() = intAt(39)        // DropReason 0–5

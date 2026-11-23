@@ -1,8 +1,8 @@
 // Aqua Android JNI 桥：动态注册，映射 com.aquawius.aqua.native.AquaNative。
 //
 // 契约与 AquaNative.kt 文档一致：
-// - diagnostics: LongArray(157)，字段顺序 = aqua_client_diagnostics_t 扁平化
-//   （state, playback_running, playback_state, route_mode,
+// - diagnostics: LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 151)，字段顺序 =
+//   aqua_client_diagnostics_t 扁平化（state, playback_running, playback_state, route_mode,
 //   switch_outcome, switch_error 先，net/jb/playback/stream 分组随后，
 //   每组内按结构体声明顺序）；uint64 -> Long（值直传，非位重解释）。
 //   音频错误不在快照内：错误通道 = nativeGetLastAudioError +
@@ -75,8 +75,7 @@ using aqua::capi::detail::parse_ms_payload;
 // 锁是**编译期**的：DiagnosticsArray 是定长 std::array，多写即为constexpr
 // 求值期的编译错误，少写则被下方 build_diagnostics 的 static_assert 挡住。
 // 运行期不再有 mismatch 日志兜底（早期实现有，改为单次 SetLongArrayRegion
-// 时随UB 面一起删除）；Kotlin 侧仍保留一次 size != AQUA_DIAGNOSTICS_FIELD_COUNT
-// （AquaDiagnostics.EXPECTED_FIELD_COUNT，当前 166）的整块丢弃检查。
+// 时随UB 面一起删除）；App 只消费模块化分组，不再对扁平数组做 size 校验。
 constexpr std::size_t kDiagnosticsCount = AQUA_DIAGNOSTICS_FIELD_COUNT;
 
 // GetStringUTFChars / ReleaseStringUTFChars 的 RAII：任何退出路径都 Release。
@@ -336,9 +335,9 @@ jstring nativeGetLastErrorName(JNIEnv* env, jobject, jlong handle)
     return env->NewStringUTF(aqua_audio_error_name(error));
 }
 
-    // ---- diagnostics: LongArray(157) ----
-    // 顺序契约（与 aqua_client_diagnostics_t 声明顺序一一对应，Kotlin 侧
-    // AquaDiagnostics.fromArray 按同一顺序解码并校验 size == 116）：
+    // ---- diagnostics: LongArray(AQUA_DIAGNOSTICS_FIELD_COUNT，当前 151) ----
+    // 顺序契约（与 aqua_client_diagnostics_t 声明顺序一一对应；App 已改为模块化
+    // 分组，不再按这里的前缀下标解码，保留下标仅作文档）：
     // [0..6]     头部 7 项：state, playback_running, playback_state,
     //            route_mode, switch_outcome, switch_error, switch_duration_ms
     // [7..30]    net 分组 24 项（transport 10（含 rx_unreachable）+ heartbeat 5
@@ -366,12 +365,13 @@ jstring nativeGetLastErrorName(JNIEnv* env, jobject, jlong handle)
     //              执行层 6：band_warning_low, band_normal_low, band_normal_high,
     //                band_warning_high, conceal_run_slots, underrun_run_slots
     // [115]      switch_seq（播放设备切换事务序号，每笔事务递增）
+    // [116..150] 末尾追加区 35 项（由 AQUA_DIAGNOSTICS_TAIL_FIELDS 清单生成）
     //
     // 上面的区间是**文档**（后续追加字段易漏改），权威是下方 static_assert 对总条数的锁定。
-    // 增删 C++ 诊断字段时必须同步三处：本文件（下方 build_diagnostics 的写入序列）、
-    // C 头常量 AQUA_DIAGNOSTICS_FIELD_COUNT、Kotlin 的 AquaDiagnostics.fromArray。
-    // 前两者由下方 static_assert 在 **编译期** 锁定（不一致 = 编译失败）；Kotlin 侧
-    // size 校验不一致会让 fromArray 返回 null（UI 停在"正在收集数据…"），仍需真机确认。
+    // 增删 C++ 诊断字段时必须同步：本文件（下方 build_diagnostics 的写入序列）、
+    // C 头常量 AQUA_DIAGNOSTICS_FIELD_COUNT，以及（若要维持扁平契约）JNI 扁平写入序。
+    // 前两者由下方 static_assert 在 **编译期** 锁定（不一致 = 编译失败）；App 的解码
+    // 已改为模块化分组，每组自带 field_count，不再依赖扁平绝对下标。
     // （大版本重构注：margin_source 取值已变 0=tail_p99 1=stall_peak；
     // nativeCreate 的 jitter_gain 参数已删除，签名同步缩短。）
 //

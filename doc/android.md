@@ -161,10 +161,17 @@ destroy
 - 运行期终态（网络 `Degraded` / 播放 `Fatal`）由内部监督线程 stop runtime，App 观察到
   `STOPPED` 后在 Kotlin 层新建句柄重连；core 不重连。
 
-### 4.3 配置语义（与 CLI 相反）
+### 4.3 配置语义（v1 zero-init / v2 显式 present）
 
-C API 的 zero-init 惯例：**0 / 负值 / 非有限 = 采用 core 默认值**；“关闭某机制”的极值
-只在 CLI 暴露。关键项：
+**v1**（`aqua_client_config_t`）的 zero-init 惯例：**0 / 负值 / 非有限 = 采用 core
+默认值**；“关闭某机制”的极值在 v1 上不暴露，需要时用 v2。**v2**
+（`aqua_client_ms_config_t`）**不做 zero-init**：只有 `present` 置位的字段会被读取，
+置位后 **0 有各自的显式语义**——capacity=0 非法；startup=0 只用几何地板；
+fixed=0 自适应；floor=0 off；stall cap=0 关闭峰值项；decay=0 峰值永久保持；
+threshold=0 关检测。App 在发 JNI 前先用 `PlayoutDefaults` 把“未设置”解析成 core
+默认值，所以正常路径传给 v2 的都是显式有效值。
+
+v1 关键项：
 
 | 字段 | 0 / 空值语义 | 说明 |
 |---|---|---|
@@ -202,12 +209,14 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
   `aqua_core/src/c_api/aqua_capi_jni_config.h`，host `aqua_capi_test` 直接覆盖
   同一份实现（JNI 文件本身只在 Android 编译）。
 - 旧 `nativeCreate` / `aqua_client_config_t` **保持冻结**：只有设备上是旧
-  `libaqua.so`（没有 `nativeCreateV2`，Kotlin 侧 `UnsatisfiedLinkError`）时
+  `libaqua.so`（没有 `nativeCreateV2`，Kotlin 侧捕获 `UnsatisfiedLinkError`）时
   AquaClient 才回退到它；V2 存在但返回 0（配置被拒）**不回退**，避免毫秒参数被
   静默换成槽/包周期参数。旧 `aqua_client_config_t` 的尾部**不得再追加字段**
-  （不是二进制安全）。
-- App 的预设/默认值/持久化/UI 已全部毫秒化：0 = core 默认（容量 110 / 起步 11 /
-  断流上限 44 / 衰减 20 ms/s），断流门槛 -1 = auto；旧槽/包周期偏好只在新键缺失时
+  （不是二进制安全）。同样的 `UnsatisfiedLinkError` 捕获也只覆盖
+  `nativeCreateV2` 缺失与 `diagnostics()` 取分组失败两处；其它 native 调用不捕获。
+- App 的预设/默认值/持久化/UI 已全部毫秒化：**App 内的原始偏好** 0 = core 默认
+  （容量 110 / 起步 11 / 断流上限 44 / 衰减 20 ms/s），断流门槛 -1 = auto；发 JNI 前
+  统一解析成显式有效值（v2 的 0 不是默认哨兵，见上）。旧槽/包周期偏好只在新键缺失时
   按 `1000×175/48000` 一次性迁移（见 §5.1）。
 
 完整字段与 C API 默认值见 [configuration.md](configuration.md) §8；不要在本文件再维护
@@ -242,9 +251,11 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 - release 开启 R8；`proguard-rules.pro` 保留 `AquaNative` 全名查找。JNI 方法签名或类名
   改动必须同时改 C++ 注册表、Kotlin 声明与 keep 规则。
 - 改过 C++/JNI 后必须重跑 `build_android.ps1` 再打包；Gradle 不会自动重建 native 库。
-  只重建一个 flavor 会让另一个 APK 带旧 `.so`，首次调用新 native 方法即
-  `UnsatisfiedLinkError`（进程崩溃，不是可捕获错误）——唯一例外是 Kotlin 对
-  `nativeCreateV2` 缺失的回退路径（见 §4.3）。
+  只重建一个 flavor 会让另一个 APK 带旧 `.so`；首次调用缺失的新 native 方法会抛
+  `UnsatisfiedLinkError`。它是可捕获的 Java 异常，但 Kotlin 只在两处捕获且范围刻意
+  收窄：`nativeCreateV2` 缺失时回退 v1、`diagnostics()` 取模块化分组失败时降级为
+  null。其余 native 调用（start/stop/state/connect result 等）不捕获，异常会向上
+  终止 App。因此改过 JNI 后两个 flavor 都要重建。
 
 ## 5. App 行为
 
@@ -299,6 +310,10 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 
 - 主页按“音频契约 → 连接质量 → 抖动 → 缓冲 → 目标 → 输出 → 听感”展示指标卡；速率是
   App 层对相邻两次快照差分得到的 `/s`（`RateSampler`），core 只给累计计数。
+- 旧 `jitter_control` 组中没有数据源的显示项（欠载补偿、正常/告警水位带、抖动余量、
+  收敛路径/限速状态、当前掩盖 run）已从主页移除或换成有来源的字段：避免长期显示 0
+  被误读为“闭环在工作/水位在带内”。自适应卡改为展示实际 target/lead 与真实 T_max
+  （来自 store 组），不再展示恒 0 的期望值/上下限。
 - 高级页有应用日志、网络环境预设与「播放窗口」毫秒参数（缓冲容量 / 起步目标 /
   断流应对上限 / 断流记忆衰减 / 断流判定门槛 / 固定目标）；设置页有日志级别、低延迟、
   自动重连、屏幕常亮、同时播放、电池优化、主题；关于页显示版本与设备信息。预设表
@@ -389,8 +404,9 @@ cd aqua_app/aqua_android
 5. **（已修正）App 的槽/包周期文案**：P6c 起高级页/预设/持久化全部毫秒口径，
    旧的“默认 30 槽 / 默认 3 槽 / 1 槽约 3.6 ms”与“卡顿后加固步长”滑块已删除；
    主页诊断仍显示槽（core 诊断契约未变）。
-6. **扁平诊断字段数注释滞后**：C 头/JNI 注释里的历史条数（157/166）不等于当前字段数；
-   App 使用模块化分组，不以扁平数组下标签约。字段语义见 [diagnostics.md](diagnostics.md)。
+6. **（已修正）扁平诊断字段数注释**：C 头/JNI/Kotlin 注释与 `AQUA_DIAGNOSTICS_FIELD_COUNT`
+   现已一致（当前 151 = 116 基础 + 35 尾部）；App 仍使用模块化分组，不以扁平数组
+   下标签约。字段语义见 [diagnostics.md](diagnostics.md)。
 7. **release 签名可能是 debug 签名**：没有 `keystore.properties` 时仍能产出可安装 APK，
    但不是正式签名；正式分发前必须用正式签名重新打包。
 8. **后台前台服务启动可能被拒**：Android 12+ 的限制由系统决定；代码捕获异常并继续 native

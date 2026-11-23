@@ -226,7 +226,10 @@ enum class PlayoutPreset(
     ULTRA_LOW(
         label = "极低延迟",
         hint = "容量 58 ms｜断流应对上限 15 ms",
-        summary = "容量 58 ms → target 上限约 38 ms（容量的 2/3），断流应对上限 15 ms。\n" +
+        summary = "容量 58 ms；断流应对上限 15 ms。运行期 target 上限是 T_max = capacity − ceil(20 ms/ptime)，\n" +
+                "按常见包长约 38–40 ms（不再是容量的 2/3；2/3 只约束起步 target）。\n" +
+                "注意 core 按会话 ptime 把容量换算成槽并要求 4..512 槽：58 ms 在 20 ms 包下只有 3 槽，\n" +
+                "会被拒绝连接；本档适合 2/5/10 ms 的短包会话。\n" +
                 "起步目标不写死（0 = core 默认 11 ms），运行期下限跟随几何地板：这是当前回放几何下压不下去的线。\n" +
                 "适用于局域网内的实时对讲与游戏语音。网络条件劣化时欠载概率上升，" +
                 "此时应选择右侧相邻档位。",
@@ -283,7 +286,7 @@ enum class PlayoutPreset(
     WAN(
         label = "公网",
         hint = "容量 219 ms｜起步 44 ms",
-        summary = "跨地域 / VPN / 4G-5G：容量 219 ms → target 上限约 146 ms 容纳持续抖动，\n" +
+        summary = "跨地域 / VPN / 4G-5G：容量 219 ms → target 上限约 200 ms，容纳持续抖动，\n" +
                 "起步目标同为 44 ms，断流应对上限 58 ms 覆盖常态化长间隙，\n" +
                 "记忆衰减放慢到 5 ms/s（同样一次 300 ms 断流要约 60 s 才回落，比 Wi-Fi 档久一倍）。\n" +
                 "与「Wi-Fi 拥挤」的差别正在这三处：上限翻倍、余量多 7 ms、记忆久一倍。",
@@ -295,7 +298,7 @@ enum class PlayoutPreset(
     MS_50(
         label = "50 ms",
         hint = "起步 51 ms｜容量 219 ms",
-        summary = "起步目标 51 ms（约 50 ms；容量 219 ms → target 上限约 146 ms），\n" +
+        summary = "起步目标 51 ms（约 50 ms；容量 219 ms → target 上限约 200 ms），\n" +
                 "断流应对上限 58 ms。适用于抖动中等且不希望开播水位进一步下探的场景。\n" +
                 "注意「起步目标」只影响开播，不是运行期硬下限——运行期下限仍由几何 / 漂移地板合成。",
         capacityMs = 219,
@@ -306,7 +309,7 @@ enum class PlayoutPreset(
     MS_100(
         label = "100 ms",
         hint = "起步 98 ms｜容量 219 ms",
-        summary = "在公网档之上把起步目标抬到 98 ms（容量 219 ms → target 上限约 146 ms），\n" +
+        summary = "在公网档之上把起步目标抬到 98 ms（容量 219 ms → target 上限约 200 ms），\n" +
                 "断流应对上限 58 ms。开播即有较高水位，适合链路恢复慢、不愿反复欠载的场合。\n" +
                 "「起步目标」只影响开播，不是运行期硬下限。",
         capacityMs = 219,
@@ -317,7 +320,7 @@ enum class PlayoutPreset(
     WEAK(
         label = "弱网",
         hint = "容量 292 ms｜起步 117 ms",
-        summary = "移动网络边缘 / 拥塞 AP：容量 292 ms（target 上限约 195 ms），起步目标 117 ms，\n" +
+        summary = "移动网络边缘 / 拥塞 AP：容量 292 ms（target 上限约 270 ms），起步目标 117 ms，\n" +
                 "断流应对上限 58 ms。散点丢包只把到达间隔拉到约 2 个包周期，远低于断流判定\n" +
                 "门槛（auto），断流应对项基本看不见它们；这一档用更大的容量与更高的起步水位\n" +
                 "换连续播放，代价是延迟显著增加。",
@@ -329,7 +332,7 @@ enum class PlayoutPreset(
     MS_200(
         label = "200 ms",
         hint = "起步 201 ms｜容量 438 ms",
-        summary = "容量 438 ms（target 上限约 292 ms），起步目标 201 ms，断流应对上限 73 ms。\n" +
+        summary = "容量 438 ms（target 上限约 418 ms），起步目标 201 ms，断流应对上限 73 ms。\n" +
                 "持续劣化的链路用它换连续播放，代价为固定延迟显著增加；\n" +
                 "档位越靠右，越不该指望现场手动追参数。",
         capacityMs = 438,
@@ -340,7 +343,7 @@ enum class PlayoutPreset(
     HOSTILE(
         label = "恶劣",
         hint = "容量 583 ms｜起步 292 ms",
-        summary = "最后一档：容量 583 ms（target 上限约 388 ms），起步目标 292 ms，断流应对上限 88 ms、\n" +
+        summary = "最后一档：容量 583 ms（target 上限约 563 ms），起步目标 292 ms，断流应对上限 88 ms、\n" +
                 "记忆衰减 3 ms/s。\n" +
                 "适用于链路质量极差、以播放连续性优先于实时性的场景（如弱信号下的单向收听）。" +
                 "若该档位仍无法满足，则已超出参数可调节范围。",
@@ -547,7 +550,7 @@ class AquaClient(
     /**
      * 诊断快照；handle 无效时返回 null。
      *
-     * 七个模块各自一次 JNI 调用：每个数组自带长度，加字段不会移动别的模块的下标。
+     * 八个模块各自一次 JNI 调用：每个数组自带长度，加字段不会移动别的模块的下标。
      * 任一模块取不到（native 失败）就整体返回 null——宁可显示"正在收集数据"，
      * 也不显示半真半假的数字。
      */

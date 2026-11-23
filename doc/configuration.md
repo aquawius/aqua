@@ -581,10 +581,15 @@ v1 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core �
 | `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**v1 不能经它关检测**（v2 用 `AQUA_MS_STALL_THRESHOLD=0`） |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
 
-`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI 冻结口径）：core 仅在
-`playout_stall_peak_cap_ms < 0` 时回退到它——`>0` = `slots × packet_ms`、`0` = 关闭、
-`<0` = 策略默认 44ms。CLI 只写毫秒字段，因此同一 `12` 在 2ms/5ms ptime 下都是 12ms，
-不会再被换算成 24ms/60ms。
+`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI v1 冻结口径）。注意区分两种入口：
+
+- **v1 C API**（上表）：zero-init 映射只把 `>0` 写入该槽字段；`0 / 负值 / 非有限`
+  在装配层就被映射成 core 默认 **44 ms**，**不存在** "0 = 关闭" 或 "<0 = 默认" 的
+  槽语义。需要关闭峰值项时只能用 v2 的 `AQUA_MS_STALL_PEAK_CAP=0` 或 CLI。
+- **直接装配 `ClientRuntimeConfig`**（core/测试入口）：槽字段才按 `>0` =
+  `slots × packet_ms`、`0` = 关闭、`<0` = 策略默认 44 ms 解释，且仅在
+  `playout_stall_peak_cap_ms < 0` 时回退到它。CLI 只写毫秒字段，因此同一 `12` 在
+  2ms/5ms ptime 下都是 12ms，不会再被换算成 24ms/60ms。
 
 `jb_stall_threshold_packets` 同样是为 C ABI 冻结的**包周期**口径：core 只在
 `estimator_stall_threshold_ms < 0`（auto 哨兵）时回退到它——`>0` =
@@ -669,9 +674,9 @@ v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 
 4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为
    静音样本、线上不再有零负载标记”，但当前代码仍发送 PT=98 marker（零负载、不占
    内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
-5. **扁平 JNI 字段数注释过期**：`aqua_jni.cpp` 顶部仍写 `LongArray(157)` /
-   `fromArray` 校验 166，而当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`
-   （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
+5. **（已修正）扁平 JNI 字段数注释**：`aqua_jni.cpp` 顶部、Kotlin `AquaNative`
+   注释与 `AQUA_DIAGNOSTICS_FIELD_COUNT` 现已一致（当前 151 = 116 基础 + 35 尾部）。
+   当前 Android 消费模块化分组，扁平数组仅保留导出；字段数以宏为准，不是注释。
 6. **（已修正）C API `jb_min_target_slots` 注释**：原写“0 = 默认 3”；已改为
    “0 = 由 `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` 推导”，ABI 不变。
 7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
@@ -689,8 +694,10 @@ v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 
 13. **旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
     `aqua_client_jitter_control_stats_t` 的多数字段（`desired_slots`、水位带、
     episode、`push_*` 等）没有数据源，恒 0；它们只为 ABI/Kotlin 旧解码保留。
-14. **`jb_underrun_penalty_slots`**：注释明确“已无实现”，C API 不读取；不要把它
-    当成可调旋钮。
+    Android 主页已移除这些恒 0 的显示项（欠载补偿、水位带、抖动余量、收敛状态），
+    避免把"没有数据"读成"闭环在工作"。
+14. **`jb_underrun_penalty_slots`**：已无实现；v1 布局冻结，字段仅保留 ABI 兼容，
+    core 永不读取。不要把它当成可调旋钮，也不要删除该字段（新旋钮走 v2）。
 
 ## 11. 验证入口
 
