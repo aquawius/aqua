@@ -15,6 +15,9 @@ namespace aqua::audio {
 // 默认时长）里。两份一旦漂移，同一个配置值在握手两侧会得到不同的微秒数
 // （2.5ms 必须恒为 2500us）。本函数是唯一实现，调用方不得再手抄这个算式。
 //
+// 客户端侧：CLI/ClientRuntime 只保存 `request_packet_ms`，本函数只在
+// ControlClient 发 Connect 的 wire 边界被调用（见 wire_packet_us_from_ms）。
+//
 // 合法性：只接受有限、> 0、<= max_ms 且换算结果可放进 uint32 的值。非有限
 // （NaN/±Inf）、0、负值和越界一律返回 nullopt——调用方必须把它变成**显式拒绝**
 // （CLI 报错 / 服务端启动期拒绝），不得静默钳成 0 或默认值。

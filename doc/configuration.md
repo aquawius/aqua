@@ -528,7 +528,10 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
 `--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子；同样**不暴露**
 `--playback-floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）。
 `--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
-服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。
+服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。Core 的
+`ClientRuntimeConfig::request_packet_ms` 与 `ControlClient::StreamPreference::packet_ms`
+都只保存毫秒（0 = 不表态）；微秒只存在于 wire，由控制客户端在发 Connect 前用
+`audio::duration_us_from_ms` 投影成 `WireStreamKey.packet_us`。
 
 C API 装配层（`aqua_capi.cpp`）已经按 zero-init 惯例把 0 / 负值 / 非有限值映射为上表默认，
 所以非有限值不会到达 Core；`validate_client_playout_config` 是直接装配

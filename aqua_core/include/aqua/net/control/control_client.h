@@ -17,8 +17,10 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/audio/duration.h"
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/address/ip_family.h"
+#include "aqua/net/udp/udp_config.h"
 
 #include <asio.hpp>
 
@@ -41,6 +43,7 @@ enum class ControlClientError {
     IoFailed, // 写/读失败或超时
     MalformedReply, // 对端回了不合法的帧
     Rejected, // 服务端返回非 Ok 状态
+    InvalidPreference, // 流偏好非法（packet_ms 既不是 0 也不在 (0, 100] 内）
 };
 
 [[nodiscard]] constexpr const char* control_client_error_name(ControlClientError error) noexcept
@@ -56,8 +59,23 @@ enum class ControlClientError {
         return "malformed_reply";
     case ControlClientError::Rejected:
         return "rejected";
+    case ControlClientError::InvalidPreference:
+        return "invalid_preference";
     }
     return "unknown";
+}
+
+// 握手偏好的唯一 wire 投影点：配置/CLI 只说毫秒，wire 只认微秒。
+// 0 = 不表态（wire 0，保持"由服务端补齐"）；正毫秒走共享
+// audio::duration_us_from_ms 取整。非法值返回 nullopt，由 ControlClient::connect
+// 显式拒绝——调用方不得把非法值静默钳成 0。
+[[nodiscard]] constexpr std::optional<std::uint32_t> wire_packet_us_from_ms(
+    double packet_ms) noexcept
+{
+    if (packet_ms == 0.0) {
+        return std::uint32_t { 0 };
+    }
+    return audio::duration_us_from_ms(packet_ms, config::UDP_AUDIO_MAX_PACKET_MS);
 }
 
 // 握手结果：后续建立 UDP 数据面所需的全部信息（地址由控制连接推导）。
@@ -113,7 +131,10 @@ public:
         // 想表达"我要哪种 codec"时必须填：PCM 的枚举值是 0，和"不表态"无法区分，
         // 所以这里用 optional。
         std::optional<audio::MediaCodecKind> codec;
-        std::uint32_t packet_us = 0;
+        // 打包时长偏好（毫秒，配置口径）。0 = 不指定，由服务端补齐。
+        // 只有 ControlClient 在发 Connect 前把它投影成 wire 的 packet_us；
+        // ClientRuntimeConfig / CLI / GUI 都只说毫秒。
+        double packet_ms = 0.0;
         std::uint32_t opus_bitrate_kbps = 0;
     };
 

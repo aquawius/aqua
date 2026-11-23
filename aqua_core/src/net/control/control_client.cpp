@@ -117,12 +117,19 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     ConnectRequest request_msg;
     request_msg.client_name = client_name;
     request_msg.capabilities = capabilities;
+    // 偏好是毫秒，wire 是微秒：唯一换算点在控制面边界。0 = 不表态（wire 0）。
+    const auto desired_packet_us = wire_packet_us_from_ms(preference.packet_ms);
+    if (!desired_packet_us) {
+        log_error_fmt("event=control.connect_rejected reason=invalid_packet_ms packet_ms={:g}",
+            preference.packet_ms);
+        return std::unexpected(ControlClientError::InvalidPreference);
+    }
     // 只填客户端知道的字段；其余留 0 = "不指定"，由服务端补齐。
     // 线上编码 = 枚举 +1，0 留给"不指定"。
     request_msg.desired.codec = preference.codec.has_value()
         ? static_cast<std::uint8_t>(std::to_underlying(*preference.codec) + 1)
         : 0;
-    request_msg.desired.packet_us = preference.packet_us;
+    request_msg.desired.packet_us = *desired_packet_us;
     request_msg.desired.opus_bitrate_kbps = preference.opus_bitrate_kbps;
 
     const auto reply = request(encode_message(request_msg));

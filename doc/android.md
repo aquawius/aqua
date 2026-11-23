@@ -24,7 +24,7 @@ Kotlin/Compose App（不是桌面 GUI）。行为以 `aqua_app/aqua_android/`、
 | 自动重连 | 支持（App 层） | core 终态即停；Kotlin Controller 在停止后延迟重建会话。 |
 | 诊断 | 支持 | 主页指标卡 + 高级/设置页日志；native 日志走 logcat（tag `aqua`）。 |
 | 参数调整 | 支持（部分） | JB 预设/自定义、握手间隔、UDP 端口覆盖、client 名、日志级别、低延迟开关。 |
-| 请求 codec / ptime / 码率 | **不支持** | Android App 不发送 `request_codec` / `request_packet_us` / `request_opus_kbps`；跟随 Server 选择。 |
+| 请求 codec / ptime / 码率 | **不支持** | Android App 不发送 `request_codec` / `request_packet_ms` / `request_opus_kbps`；跟随 Server 选择。 |
 | 格式转换 | 不主动做 | 编码/声道必须与 Server 契约一致；采样率允许系统 SRC。 |
 | Exclusive 模式 | **不支持** | 恒 `SHARED`；低延迟只切 `PERFORMANCE_MODE`。 |
 | GUI | 支持 | Compose App（主页 / 高级 / 设置 / 关于）；桌面 GUI 不在这个 APK 里。 |

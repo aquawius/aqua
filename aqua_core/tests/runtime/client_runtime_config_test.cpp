@@ -357,6 +357,29 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorRejectsOutOfRangeFields)
     expect_rejected(cfg, "drop_audio_percent");
 }
 
+// 握手 ptime 偏好也走 Core 聚合校验：0 = 不表态，正毫秒限 (0, 100]；
+// 非有限/负值/越界必须在 start() 碰网络之前拒绝（C API / JNI 不经过 CLI）。
+TEST(ClientRuntimeConfigTest, RequestPacketMsValidatorAcceptsSentinelAndBoundaries)
+{
+    auto cfg = make_valid_config();
+    cfg.request_packet_ms = 0.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+    cfg.request_packet_ms = 2.5;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+    cfg.request_packet_ms = 100.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (const double bad : { -1.0, 100.1, nan, inf, -inf }) {
+        cfg.request_packet_ms = bad;
+        SCOPED_TRACE(bad);
+        const auto error = aqua::runtime::validate_client_playout_config(cfg);
+        ASSERT_TRUE(error.has_value());
+        EXPECT_NE(error->find("request_packet_ms"), std::string::npos) << *error;
+    }
+}
+
 // start() 侧端到端：每个字段的 NaN/Inf 都在碰设备/网络前拒绝，状态回 Stopped。
 TEST(ClientRuntimeConfigTest, StartRejectsNonFinitePlayoutFields)
 {

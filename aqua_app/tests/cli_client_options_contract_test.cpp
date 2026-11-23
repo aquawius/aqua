@@ -22,7 +22,6 @@
 #include <iostream>
 #include <sstream>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -122,7 +121,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_TRUE(cfg.playout_rate_control);
     EXPECT_FALSE(cfg.playout_packet_trace);
     EXPECT_EQ(cfg.request_codec, std::nullopt);
-    EXPECT_EQ(cfg.request_packet_us, 0u);
+    EXPECT_DOUBLE_EQ(cfg.request_packet_ms, 0.0);
     EXPECT_EQ(cfg.request_opus_bitrate_kbps, 0u);
     EXPECT_DOUBLE_EQ(cfg.drop_audio_percent, 0.0);
 }
@@ -134,7 +133,7 @@ TEST(CliClientOptionsContractTest, NegotiationFieldsReachTheConfig)
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
     ASSERT_TRUE(result.config.request_codec.has_value());
     EXPECT_EQ(*result.config.request_codec, aqua::audio::MediaCodecKind::Opus);
-    EXPECT_EQ(result.config.request_packet_us, 2500u);
+    EXPECT_DOUBLE_EQ(result.config.request_packet_ms, 2.5);
     EXPECT_EQ(result.config.request_opus_bitrate_kbps, 96u);
 
     const auto pcm = run_with_defaults({ "--request-codec", "pcm" });
@@ -150,22 +149,17 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
     expect_error(run_with_defaults({ "--request-packet-ms", "101" }), "request-packet-ms");
 }
 
-// --request-packet-ms 的毫秒→微秒必须走 Core 的共享换算（ms*1000+0.5 只有一份）：
-// 2.5/5/10ms 的档位、0 的“不表态”哨兵与 100ms 上界都要逐位保持原值。
-TEST(CliClientOptionsContractTest, RequestPacketMsUsesTheSharedRounding)
+// --request-packet-ms 的毫秒值必须**原样**进入 ClientRuntimeConfig：CLI 不再做
+// 毫秒→微秒换算，唯一换算点移到控制客户端的 wire 边界。2.5/5/10 的档位、0 的
+// “不表态”哨兵与 100ms 上界都要逐值保持，不能出现 2500us 之类的中间整数。
+TEST(CliClientOptionsContractTest, RequestPacketMsReachesConfigUnconverted)
 {
-    const std::pair<double, std::uint32_t> cases[] {
-        { 0.0, 0 },
-        { 2.5, 2500 },
-        { 5.0, 5000 },
-        { 10.0, 10000 },
-        { 100.0, 100000 },
-    };
-    for (const auto& [ms, expected_us] : cases) {
+    const double cases[] { 0.0, 2.5, 5.0, 10.0, 100.0, 2.499 };
+    for (const double ms : cases) {
         SCOPED_TRACE(ms);
         const auto result = run_with_defaults({ "--request-packet-ms", std::format("{:g}", ms) });
         ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
-        EXPECT_EQ(result.config.request_packet_us, expected_us);
+        EXPECT_DOUBLE_EQ(result.config.request_packet_ms, ms);
     }
 }
 

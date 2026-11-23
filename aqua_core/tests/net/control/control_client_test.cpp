@@ -1,10 +1,13 @@
 #include "aqua/net/control/control_client.h"
 #include "aqua/net/control/control_server.h"
+#include "aqua/net/control/stream_table.h"
 
 #include <gtest/gtest.h>
 
 #include <future>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -15,6 +18,8 @@ namespace audio = aqua::audio;
 
 struct Fixture {
     aqua::session::SessionManager sessions;
+    // 声明在 server 之前：server 的 config 只保存裸指针，流表必须比它活得久。
+    std::optional<net::StreamTable> streams;
     std::unique_ptr<net::ControlServer> server;
     std::jthread thread;
 
@@ -26,7 +31,9 @@ struct Fixture {
         thread = std::jthread { };
     }
 
-    bool start()
+    // negotiate = true 时启用按客户端编码的流表，Connect 才能按请求的毫秒
+    // 打包时长真实协商并回传 wire packet_us。
+    bool start(bool negotiate = false)
     {
         net::ControlServerConfig config;
         config.ipv4 = "127.0.0.1";
@@ -38,6 +45,12 @@ struct Fixture {
             175,
             false,
         };
+        if (negotiate) {
+            net::ServerCapabilities capabilities;
+            capabilities.per_stream_packet_duration = true;
+            streams.emplace(capabilities);
+            config.streams = &*streams;
+        }
         server = std::make_unique<net::ControlServer>(sessions, std::move(config));
         if (!server->start().has_value()) {
             server.reset();
@@ -70,6 +83,63 @@ TEST(ControlClientTest, ConnectDerivesDataPlaneAddressFromControlConnection)
 
     EXPECT_TRUE(client.disconnect(result->session_id));
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
+}
+
+TEST(ControlClientTest, PacketMsPreferenceIsProjectedAtTheWireBoundaryOnly)
+{
+    // 配置/CLI 口径是毫秒；wire 是微秒。0 = 不表态必须保持 wire 0，
+    // 正毫秒只经共享取整公式投影一次。
+    EXPECT_EQ(net::wire_packet_us_from_ms(0.0), 0u);
+    EXPECT_EQ(net::wire_packet_us_from_ms(2.0), 2000u);
+    EXPECT_EQ(net::wire_packet_us_from_ms(2.5), 2500u);
+    EXPECT_EQ(net::wire_packet_us_from_ms(5.0), 5000u);
+    EXPECT_EQ(net::wire_packet_us_from_ms(10.0), 10000u);
+    EXPECT_EQ(net::wire_packet_us_from_ms(100.0), 100000u);
+    // 与历史 CLI 逐位一致的四舍五入：2.4999ms -> 2500us。
+    EXPECT_EQ(net::wire_packet_us_from_ms(2.4999), 2500u);
+
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (const double bad : { -1.0, 101.0, nan, inf, -inf }) {
+        SCOPED_TRACE(bad);
+        EXPECT_EQ(net::wire_packet_us_from_ms(bad), std::nullopt)
+            << "0 以外的非法毫秒值必须返回 nullopt，由 connect 显式拒绝";
+    }
+}
+
+TEST(ControlClientTest, ConnectSendsPacketPreferenceInWireMicroseconds)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start(/*negotiate=*/true));
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+
+    net::ControlClient::StreamPreference preference;
+    preference.codec = audio::MediaCodecKind::Pcm;
+    preference.packet_ms = 2.5;
+    const auto result = client.connect("client-probe", net::capability::kOpus, preference);
+    ASSERT_TRUE(result.has_value()) << net::control_client_error_name(result.error());
+    EXPECT_EQ(result->packet_us, 2500u) << "2.5ms 必须在 wire 上成为 2500us";
+    EXPECT_EQ(result->frame_count, 120u) << "48kHz 上 2.5ms = 120 帧";
+    EXPECT_TRUE(client.disconnect(result->session_id));
+}
+
+TEST(ControlClientTest, ConnectRejectsInvalidPacketPreferenceBeforeIo)
+{
+    // 非法偏好必须在发 Connect 之前被拒绝；这里刻意不连服务端，也能拿到
+    // InvalidPreference 而不是 IoFailed，证明校验发生在 wire 转换点。
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (const double bad : { -1.0, 101.0, nan, inf }) {
+        SCOPED_TRACE(bad);
+        net::ControlClient client;
+        net::ControlClient::StreamPreference preference;
+        preference.packet_ms = bad;
+        const auto result = client.connect("client-probe", 0, preference);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), net::ControlClientError::InvalidPreference);
+    }
 }
 
 TEST(ControlClientTest, ConnectToClosedPortFails)

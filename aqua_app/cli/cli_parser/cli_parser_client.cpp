@@ -3,7 +3,6 @@
 #include <aqua_app/cli/cli_version.h>
 
 #include "aqua/audio/devices/audio_device_manager.h"
-#include "aqua/audio/duration.h"
 #include "aqua/net/control/control_config.h"
 #include "aqua/net/udp/udp_config.h"
 #include "aqua/runtime/client_runtime_config.h"
@@ -158,19 +157,14 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
                 std::cerr << "invalid --request-codec: expected pcm|opus or empty\n";
                 return ParseOutcome::Error;
             }
-            const auto requested_ms = result["request-packet-ms"].as<double>();
-            // 0 = 不表态（独立的合法哨兵，不进换算）；其余值共用 Core 的
-            // duration_us_from_ms：非有限/负值/超上界一律显式拒绝，不做默认化。
-            if (requested_ms == 0.0) {
-                config.request_packet_us = 0;
-            } else {
-                const auto requested_us = audio::duration_us_from_ms(
-                    requested_ms, aqua::config::UDP_AUDIO_MAX_PACKET_MS);
-                if (!requested_us) {
-                    std::cerr << "invalid --request-packet-ms: expected 0 or a finite value in (0, 100]\n";
-                    return ParseOutcome::Error;
-                }
-                config.request_packet_us = *requested_us;
+            // 配置只收毫秒：原样落 request_packet_ms，解析器绝不换算成 µs。
+            // 0 = 不表态（独立哨兵）；其余值仍在这里拒绝非有限/负值/超上界，
+            // 与 Core 的 validate_client_playout_config 用同一条区间规则。
+            config.request_packet_ms = result["request-packet-ms"].as<double>();
+            if (config.request_packet_ms != 0.0
+                && !aqua::config::is_valid_packet_duration_ms(config.request_packet_ms)) {
+                std::cerr << "invalid --request-packet-ms: expected 0 or a finite value in (0, 100]\n";
+                return ParseOutcome::Error;
             }
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }

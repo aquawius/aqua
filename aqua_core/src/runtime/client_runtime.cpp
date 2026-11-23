@@ -265,6 +265,16 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
         return std::string { "drop_audio_percent must be within 0..100" };
     }
+    // 握手 ptime 偏好：0 = 不表态；其余必须是 Core/CLI 共用的合法毫秒区间。
+    // 微秒只到 ControlClient 的 wire 边界才出现，这里不换算。
+    if (const auto error = require_finite("request_packet_ms", config.request_packet_ms)) {
+        return error;
+    }
+    if (config.request_packet_ms != 0.0
+        && !config::is_valid_packet_duration_ms(config.request_packet_ms)) {
+        return std::format("request_packet_ms must be 0 (no preference) or within (0, {:g}]",
+            config::UDP_AUDIO_MAX_PACKET_MS);
+    }
     return std::nullopt;
 }
 
@@ -422,7 +432,7 @@ bool ClientRuntime::start()
     }
     net::ControlClient::StreamPreference preference;
     preference.codec = config_.request_codec; // optional<MediaCodecKind> 原样传递
-    preference.packet_us = config_.request_packet_us;
+    preference.packet_ms = config_.request_packet_ms;
     preference.opus_bitrate_kbps = config_.request_opus_bitrate_kbps;
     const auto handshake = control_.connect(
         config_.client_name, /*capabilities*/ 0, preference);
@@ -486,14 +496,14 @@ bool ClientRuntime::start()
             ? connect_result_.packet_us
             : audio::duration_us_for_frames(
                 connect_result_.frame_count, connect_result_.audio_format.sample_rate);
-        log_info_fmt("event=client.stream_negotiated requested_codec={} requested_packet_ms={:.3f} requested_opus_bitrate_kbps={} codec={} frame_count={} packet_ms={:.3f} opus_bitrate_kbps={} stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity_slots={}",
+        log_info_fmt("event=client.stream_negotiated requested_codec={} requested_packet_ms={:.3f} requested_opus_bitrate_kbps={} codec={} frame_count={} packet_ms={:.3f} packet_us={} opus_bitrate_kbps={} stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity_slots={}",
             config_.request_codec.has_value()
                 ? audio::media_codec_kind_name(*config_.request_codec)
                 : "any",
-            static_cast<double>(config_.request_packet_us) / 1000.0,
+            config_.request_packet_ms,
             config_.request_opus_bitrate_kbps,
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
-            static_cast<double>(packet_us) / 1000.0, connect_result_.opus_bitrate_kbps,
+            static_cast<double>(packet_us) / 1000.0, packet_us, connect_result_.opus_bitrate_kbps,
             connect_result_.stream_id, connect_result_.ssrc, expected_payload_bytes,
             resolved_capacity_slots_);
     }

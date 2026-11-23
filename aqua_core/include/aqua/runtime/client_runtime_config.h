@@ -118,7 +118,10 @@ struct ClientRuntimeConfig {
     // 只想换 codec 时只填 request_codec，几何由服务端补齐。
     // optional：PCM 的枚举值是 0，用 0 表示"不指定"会和"我要 PCM"混为一谈。
     std::optional<audio::MediaCodecKind> request_codec;
-    std::uint32_t request_packet_us = 0;
+    // 打包时长偏好，**毫秒口径**（--request-packet-ms 原样落入；0 = 不表态）。
+    // 微秒只存在于 control wire：ControlClient 在发 Connect 前用
+    // audio::duration_us_from_ms 投影成 WireStreamKey.packet_us，Core 不存 µs。
+    double request_packet_ms = 0.0;
     std::uint32_t request_opus_bitrate_kbps = 0;
     // TEST ONLY：按序号确定性哈希丢弃收到的音频包（0 = 关闭，零开销）。
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
@@ -162,8 +165,8 @@ struct ClientRuntimeConfig {
 // （校验归 Core，CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
 
-// 校验当前暴露的 playout 数值字段（毫秒 / 百分比 / 包周期口径）是否可安全使用：
-// 返回 nullopt = 合法，否则返回可直接写日志的原因。
+// 校验当前暴露的 playout 数值字段与握手 ptime 偏好（request_packet_ms）是否可安全
+// 使用：返回 nullopt = 合法，否则返回可直接写日志的原因。
 //
 // 为什么必须由 Core 承担：CLI parser 只覆盖命令行入口；C API / JNI / GUI / 未来
 // embedder 都直接装配 ClientRuntimeConfig。NaN/±Inf 此前在部分字段上会静默落成
