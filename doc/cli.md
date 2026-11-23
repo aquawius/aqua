@@ -244,9 +244,9 @@ CLI 侧由谁、以什么节奏驱动。
 | `--tcp-port <port>` | 控制面 TCP 端口；两族共用；0 被拒绝。 |
 | `--udp-port <port>` | 数据面 UDP 端口；两族共用；0 被拒绝。可以与 `--tcp-port` 同号（不同协议空间）。 |
 | `--default-codec <pcm 或 opus>` | 会话/主 codec：服务端自己的流、未表态客户端的默认，并决定会话格式（Opus 固定 48kHz）与会话默认打包时长。客户端仍可按允许集合协商另一种 codec。 |
-| `--force-audio-encoding <s16/s24/s32/f32/u8>` | **强制**会话 PCM 编码；必须与 `--force-audio-channels` / `--force-audio-sample-rate` **三者同时给或同时省略**（三项合起来 = 精确的会话格式）。省略 = 采集设备默认格式。 |
-| `--force-audio-channels <n>` | **强制**会话声道数；同上三者联动。 |
-| `--force-audio-sample-rate <hz>` | **强制**会话采样率；同上三者联动。 |
+| `--request-audio-encoding <s16/s24/s32/f32/u8>` | **请求**精确的会话 PCM 编码；必须与 `--request-audio-channels` / `--request-audio-sample-rate` **三者同时给或同时省略**（三项合起来 = 精确的会话格式）。后端不支持该格式时启动失败，不静默转换；省略 = 采集设备默认格式。 |
+| `--request-audio-channels <n>` | **请求**精确的会话声道数；同上三者联动。 |
+| `--request-audio-sample-rate <hz>` | **请求**精确的会话采样率；同上三者联动。 |
 | `--default-pcm-packet-duration-ms <ms>` | PCM 默认打包时长，默认 2ms；用于默认 codec 为 PCM 的会话，以及只请求 PCM、不指定时长的客户端。合法区间 `(0,100]`，非有限值/0/负值拒绝。 |
 | `--default-opus-packet-duration-ms <ms>` | Opus 默认打包时长，默认 5ms；用于默认 codec 为 Opus 的会话，以及只请求 Opus、不指定时长的客户端。只接受 2.5/5/10/20ms 产品档位。 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | 是否允许客户端协商对应 codec，默认 true；至少一个为 true，且 `--default-codec` 本身必须被允许。布尔值用 `--flag=false` 形式。 |
@@ -299,7 +299,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 |---|---|
 | `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
-| alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--force-audio-encoding/--force-audio-channels/--force-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
+| alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--bind-ipv4` / `--bind-ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
 
 ## 6. 帮助、错误与退出码契约

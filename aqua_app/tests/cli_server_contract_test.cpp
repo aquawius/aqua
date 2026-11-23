@@ -8,7 +8,7 @@
 //      必须是解析期错误，而不是被静默忽略；
 //   4. --default-codec 是会话/主 codec，per-codec 默认时长与 allow 旗标在解析期
 //      各自独立校验（没有互斥关系）；
-//   5. alpha5 的 server 硬切重命名（--bind-* / --force-audio-* / --capture-source /
+//   5. alpha5 的 server 硬切重命名（--bind-* / --request-audio-* / --capture-source /
 //      --capture-device）没有别名：旧名字必须以未知选项失败，新名字必须出现在帮助里。
 //
 // 用例只走参数解析：不碰音频设备、不绑 socket。
@@ -113,7 +113,7 @@ TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewNamingContract)
     for (const char* option : { "--default-codec", "--default-pcm-packet-duration-ms",
              "--default-opus-packet-duration-ms", "--allow-pcm-connection",
              "--allow-opus-connection", "--audio-packet-frames", "--bind-ipv4", "--bind-ipv6",
-             "--force-audio-encoding", "--force-audio-channels", "--force-audio-sample-rate",
+             "--request-audio-encoding", "--request-audio-channels", "--request-audio-sample-rate",
              "--capture-source", "--capture-device" }) {
         EXPECT_NE(result.stdout_text.find(option), std::string::npos)
             << option << " missing from help";
@@ -125,7 +125,8 @@ TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewNamingContract)
         << "old --packet-duration-ms still advertised";
     // alpha5 硬切重命名：旧名字一个都不能出现在帮助里。
     for (const char* option : { "--ipv4", "--ipv6", "--audio-encoding", "--audio-channels",
-             "--audio-sample-rate", "--capture-device-id" }) {
+             "--audio-sample-rate", "--capture-device-id", "--force-audio-encoding",
+             "--force-audio-channels", "--force-audio-sample-rate" }) {
         EXPECT_EQ(result.stdout_text.find(option), std::string::npos)
             << "old " << option << " still advertised";
     }
@@ -327,14 +328,14 @@ TEST(ServerCliContractTest, AudioDefaultsComeFromTheSelectedDefaultCodec)
 TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
 {
     // 2000 帧 stereo f32 = 16000B > 8 KiB 帧上限（分片前的硬约束）。
-    expect_rejected({ "--audio-packet-frames", "2000", "--force-audio-encoding", "f32",
-                        "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" },
+    expect_rejected({ "--audio-packet-frames", "2000", "--request-audio-encoding", "f32",
+                        "--request-audio-channels", "2", "--request-audio-sample-rate", "48000" },
         "frame ceiling");
     expect_rejected({ "--audio-packet-frames", "8" }, "audio-packet-frames");
 
     const auto ok = run_server_cli({ "--audio-packet-frames", "200",
-        "--force-audio-encoding", "f32", "--force-audio-channels", "2",
-        "--force-audio-sample-rate", "48000" });
+        "--request-audio-encoding", "f32", "--request-audio-channels", "2",
+        "--request-audio-sample-rate", "48000" });
     ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
     EXPECT_EQ(ok.config.frame_count, 200u);
 }
@@ -358,23 +359,26 @@ TEST(ServerCliContractTest, SessionTimersAreBounded)
 TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)
 {
     expect_rejected({ "--default-codec", "flac" }, "invalid --default-codec");
-    // 强制格式三项必须成组出现：任何"只给一部分"的组合都拒绝，错误信息列出三项。
-    expect_rejected({ "--force-audio-encoding", "f32" }, "must be specified together");
-    expect_rejected({ "--force-audio-channels", "2" }, "must be specified together");
-    expect_rejected({ "--force-audio-sample-rate", "48000" }, "must be specified together");
-    expect_rejected({ "--force-audio-encoding", "f32", "--force-audio-channels", "2" },
+    expect_rejected({ "--force-audio-encoding", "f32", "--force-audio-channels", "2",
+                        "--force-audio-sample-rate", "48000" },
+        "force-audio-encoding");
+    // 请求格式三项必须成组出现：任何"只给一部分"的组合都拒绝，错误信息列出三项。
+    expect_rejected({ "--request-audio-encoding", "f32" }, "must be specified together");
+    expect_rejected({ "--request-audio-channels", "2" }, "must be specified together");
+    expect_rejected({ "--request-audio-sample-rate", "48000" }, "must be specified together");
+    expect_rejected({ "--request-audio-encoding", "f32", "--request-audio-channels", "2" },
         "must be specified together");
-    expect_rejected({ "--force-audio-encoding", "f32", "--force-audio-sample-rate", "48000" },
+    expect_rejected({ "--request-audio-encoding", "f32", "--request-audio-sample-rate", "48000" },
         "must be specified together");
-    expect_rejected({ "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" },
+    expect_rejected({ "--request-audio-channels", "2", "--request-audio-sample-rate", "48000" },
         "must be specified together");
     // 三项里的编码值本身也要校验。
-    expect_rejected({ "--force-audio-encoding", "s8", "--force-audio-channels", "2",
-                        "--force-audio-sample-rate", "48000" },
-        "invalid --force-audio-encoding");
+    expect_rejected({ "--request-audio-encoding", "s8", "--request-audio-channels", "2",
+                        "--request-audio-sample-rate", "48000" },
+        "invalid --request-audio-encoding");
     // 三项齐全 = 合法格式（这是"精确会话格式"的合法形态）。
-    const auto ok = run_server_cli({ "--force-audio-encoding", "f32",
-        "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" });
+    const auto ok = run_server_cli({ "--request-audio-encoding", "f32",
+        "--request-audio-channels", "2", "--request-audio-sample-rate", "48000" });
     ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
     ASSERT_TRUE(ok.config.format.has_value());
     EXPECT_EQ(ok.config.format->channels, 2u);

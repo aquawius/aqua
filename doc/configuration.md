@@ -407,9 +407,9 @@ error/settle 两套窗口，不动跟随额度。
 | `--tcp-port` | 50051 | 控制面 TCP 端口，1..65535 |
 | `--udp-port` | 50051 | 数据面 UDP 端口，两族共用，1..65535 |
 | `--default-codec` | `pcm` | `pcm` / `opus`；服务端自己的流、未表态客户端默认，并决定会话格式与会话默认时长 |
-| `--force-audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给（三项 = 精确会话格式） |
-| `--force-audio-channels` | 后端默认格式 | 1..64 |
-| `--force-audio-sample-rate` | 后端默认格式 | 1..768000 |
+| `--request-audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给（三项 = 精确会话格式） |
+| `--request-audio-channels` | 后端默认格式 | 1..64 |
+| `--request-audio-sample-rate` | 后端默认格式 | 1..768000 |
 | `--default-pcm-packet-duration-ms` | 2 | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用 |
 | `--default-opus-packet-duration-ms` | 5 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | true | 允许协商对应 codec；至少一个 true，且默认 codec 必须被允许 |

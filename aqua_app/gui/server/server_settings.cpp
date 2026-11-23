@@ -81,8 +81,8 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             out.capture_source = true;
         } else if (name == "capture-device") {
             out.capture_device = true;
-        } else if (name == "force-audio-encoding" || name == "force-audio-channels"
-            || name == "force-audio-sample-rate") {
+        } else if (name == "request-audio-encoding" || name == "request-audio-channels"
+            || name == "request-audio-sample-rate") {
             out.audio_format = true;
         } else if (name == "audio-packet-frames") {
             out.packet_frames = true;

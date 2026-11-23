@@ -67,11 +67,11 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
         ("default-codec", "Session/primary codec: pcm|opus. This is the server's own stream, the default for clients that state no codec preference, and it fixes the session format (Opus requires 48 kHz) and the session default packet duration (taken from the matching --default-*-packet-duration-ms). Clients may still negotiate the other codec as a per-stream codec when that codec is allowed. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
-        ("force-audio-encoding", "Force the exact session format: PCM sample encoding, one of s16|s24|s32|f32|u8. Must be set together with --force-audio-channels and --force-audio-sample-rate; omit all three to use the capture device's default format.",
+        ("request-audio-encoding", "Request the exact session format: PCM sample encoding, one of s16|s24|s32|f32|u8. Must be set together with --request-audio-channels and --request-audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
-        ("force-audio-channels", "Force the exact session format: number of audio channels. Must be set together with --force-audio-encoding and --force-audio-sample-rate; omit all three to use the capture device's default format.",
+        ("request-audio-channels", "Request the exact session format: number of audio channels. Must be set together with --request-audio-encoding and --request-audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
-        ("force-audio-sample-rate", "Force the exact session format: sample rate in Hz. Must be set together with --force-audio-encoding and --force-audio-channels; omit all three to use the capture device's default format.",
+        ("request-audio-sample-rate", "Request the exact session format: sample rate in Hz. Must be set together with --request-audio-encoding and --request-audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
         ("default-pcm-packet-duration-ms", "Default packet duration in milliseconds for PCM streams: used by the session itself when --default-codec=pcm, and by any client that requests PCM without an explicit packet duration. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Must be finite and within (0, 100] ms. Default 2. Explicit --audio-packet-frames overrides the session F only.",
             cxxopts::value<std::string>()->default_value("2"))
@@ -134,23 +134,23 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::ListDevices;
         }
 
-        const bool has_encoding = result.count("force-audio-encoding") != 0;
-        const bool has_channels = result.count("force-audio-channels") != 0;
-        const bool has_sample_rate = result.count("force-audio-sample-rate") != 0;
+        const bool has_encoding = result.count("request-audio-encoding") != 0;
+        const bool has_channels = result.count("request-audio-channels") != 0;
+        const bool has_sample_rate = result.count("request-audio-sample-rate") != 0;
         const bool any_format_option = has_encoding || has_channels || has_sample_rate;
         if (any_format_option && !(has_encoding && has_channels && has_sample_rate)) {
-            std::cerr << "--force-audio-encoding, --force-audio-channels and --force-audio-sample-rate must be specified together (the exact session format); omit all three for backend default\n";
+            std::cerr << "--request-audio-encoding, --request-audio-channels and --request-audio-sample-rate must be specified together (the exact session format); omit all three for backend default\n";
             return ParseOutcome::Error;
         }
         if (any_format_option) {
-            const auto enc = parse_encoding(result["force-audio-encoding"].as<std::string>());
+            const auto enc = parse_encoding(result["request-audio-encoding"].as<std::string>());
             if (!enc) {
-                std::cerr << "invalid --force-audio-encoding: expected s16|s24|s32|f32|u8\n";
+                std::cerr << "invalid --request-audio-encoding: expected s16|s24|s32|f32|u8\n";
                 return ParseOutcome::Error;
             }
             const auto format = make_format(*enc,
-                result["force-audio-channels"].as<std::uint32_t>(),
-                result["force-audio-sample-rate"].as<std::uint32_t>());
+                result["request-audio-channels"].as<std::uint32_t>(),
+                result["request-audio-sample-rate"].as<std::uint32_t>());
             if (!format.is_valid()) {
                 std::cerr << "invalid audio format (channels/rate/encoding out of range)\n";
                 return ParseOutcome::Error;
