@@ -18,6 +18,7 @@
 // 直接改动观察效果；真正"改了会坏"的只有少数几个（已逐个标注）——不要把
 // 实验结论误当硬约束，想试极值就试，听感不对再调回来。
 
+#include <cmath>
 #include <cstdint>
 
 namespace aqua::config {
@@ -231,10 +232,14 @@ inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 //
 // 取整方向：四舍五入让 110ms 在常见 ptime 上回到整数槽（110/2=55、110/5=22），
 // 向上取整会平白多一槽。用于**容量**这类"值本身是目标"的换算。
+//
+// 非有限值（NaN/±Inf）一律返回 0：NaN 在 `ms <= 0` 比较下为假，若不显式拦截会
+// 落到 `static_cast<uint32_t>(NaN + 0.5)`（未定义、实测为 0 → 再被钳成 1 槽）；
+// +Inf 则会被钳成 0xFFFFFFFF 槽。两者都是"静默的槽值"，必须在换算入口拒绝。
 [[nodiscard]] constexpr std::uint32_t slots_for_ms(
     double ms, std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
 {
-    if (ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
+    if (!std::isfinite(ms) || ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
         return 0;
     }
     const double slot_ms = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(sample_rate);
@@ -252,11 +257,12 @@ inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 
 // 毫秒 → 槽（向上取整，至少 1）。用于**下界**语义（如起步 target "不低于 N ms"）：
 // 四舍五入可能落到请求值以下（11ms @5ms 槽 → 2 槽 = 10ms），向上取整才守得住
-// "至少 N ms"。采样率未知时与 slots_for_ms 一样返回 0。
+// "至少 N ms"。采样率未知时与 slots_for_ms 一样返回 0；非有限值的处理同
+// slots_for_ms（NaN/±Inf → 0，绝不落成静默槽值）。
 [[nodiscard]] constexpr std::uint32_t slots_for_ms_ceil(
     double ms, std::uint32_t frame_count, std::uint32_t sample_rate) noexcept
 {
-    if (ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
+    if (!std::isfinite(ms) || ms <= 0.0 || frame_count == 0 || sample_rate == 0) {
         return 0;
     }
     const double slot_ms = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(sample_rate);

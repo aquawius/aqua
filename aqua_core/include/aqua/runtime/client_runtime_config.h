@@ -162,6 +162,21 @@ struct ClientRuntimeConfig {
 // （校验归 Core，CLI 只做消息转译）。
 [[nodiscard]] std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& config);
 
+// 校验当前暴露的 playout 数值字段（毫秒 / 百分比 / 包周期口径）是否可安全使用：
+// 返回 nullopt = 合法，否则返回可直接写日志的原因。
+//
+// 为什么必须由 Core 承担：CLI parser 只覆盖命令行入口；C API / JNI / GUI / 未来
+// embedder 都直接装配 ClientRuntimeConfig。NaN/±Inf 此前在部分字段上会静默落成
+// "未生效"（slots_for_ms(NaN) 变成 1 槽、stall 旋钮变成默认值、drop 百分比
+// 落进未定义转换），让用户以为配置生效。start() 必须在碰设备/网络之前显式拒绝。
+//
+// 只收紧非有限值与**已经由 CLI 拒绝**的非法区间（capacity > 0、startup >= 0、
+// floor 的有限/>=0/<T_max、drop 0..100、event threshold >= 0、event interval
+// 与 threshold 的配对关系）；不新增字段、不改合法哨兵语义：capacity/startup/
+// floor 的 0、stall cap 的 <0、decay 的 0 与负值、threshold 的 <=0、
+// event threshold 0 都保持原义。
+[[nodiscard]] std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config);
+
 // 解析播放策略的 stall 峰值项上限（毫秒），单一来源：`playout_stall_peak_cap_ms`
 // >= 0（含 0 = 关闭）时直接采用；< 0 时回退旧槽口径 `playout_stall_peak_cap_slots`
 // （只由 C ABI / GUI 写入），按会话 packet_ms 换算，保持旧前端行为不变。

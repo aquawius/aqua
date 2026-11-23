@@ -19,6 +19,30 @@ aqua::runtime::ClientRuntimeConfig make_valid_config()
     return cfg;
 }
 
+// 当前暴露到 CLI / C API / GUI 的 playout 数值字段（double 口径）。
+// start()/connect 前的 Core 校验必须逐个覆盖；用成员指针避免"漏测某个字段"。
+struct PlayoutNumericField {
+    const char* name;
+    double aqua::runtime::ClientRuntimeConfig::* member;
+};
+
+const PlayoutNumericField kPlayoutNumericFields[] {
+    { "playout_capacity_ms", &aqua::runtime::ClientRuntimeConfig::playout_capacity_ms },
+    { "playout_startup_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_startup_target_ms },
+    { "playout_floor_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_floor_target_ms },
+    { "playout_stall_peak_cap_ms", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_ms },
+    { "playout_stall_peak_cap_slots", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_slots },
+    { "estimator_stall_peak_decay_ms_per_sec",
+        &aqua::runtime::ClientRuntimeConfig::estimator_stall_peak_decay_ms_per_sec },
+    { "estimator_stall_threshold_packets",
+        &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_packets },
+    { "playout_event_eval_stall_threshold_ms",
+        &aqua::runtime::ClientRuntimeConfig::playout_event_eval_stall_threshold_ms },
+    { "playout_event_eval_min_interval_ms",
+        &aqua::runtime::ClientRuntimeConfig::playout_event_eval_min_interval_ms },
+    { "drop_audio_percent", &aqua::runtime::ClientRuntimeConfig::drop_audio_percent },
+};
+
 TEST(ClientRuntimeConfigTest, RejectsOversizedJitterBuffer)
 {
     asio::io_context io;
@@ -247,6 +271,107 @@ TEST(ClientRuntimeConfigTest, StartRejectsInvalidFloorTarget)
         aqua::runtime::ClientRuntime runtime(io, cfg);
         EXPECT_FALSE(runtime.start());
         EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+    }
+}
+
+// 聚合校验的正面契约：默认配置与文档列出的极值哨兵全部合法。
+TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentinels)
+{
+    auto cfg = make_valid_config();
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    // 显式调过的合法值 + "关闭/默认"哨兵：0、负值都必须保持原义。
+    cfg.playout_capacity_ms = 88.0;
+    cfg.playout_startup_target_ms = 22.0;
+    cfg.playout_floor_target_ms = 20.0;
+    cfg.playout_stall_peak_cap_ms = 0.0; // 0 = 关闭 stall 峰值项
+    cfg.playout_stall_peak_cap_slots = -1.0; // 旧槽口径：回落策略默认
+    cfg.estimator_stall_peak_decay_ms_per_sec = 0.0; // 0 = 峰值永久保持
+    cfg.estimator_stall_threshold_packets = 0.0; // <=0 = 关检测
+    cfg.playout_event_eval_stall_threshold_ms = 0.0; // 0 = 关闭事件触发
+    cfg.playout_event_eval_min_interval_ms = 0.0; // 阈值 0 时间隔可任意（含 0）
+    cfg.drop_audio_percent = 100.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    cfg.playout_stall_peak_cap_ms = -5.0; // <0 = 策略默认
+    cfg.estimator_stall_peak_decay_ms_per_sec = -1.0; // <0 = 策略默认
+    cfg.estimator_stall_threshold_packets = -1.0; // <=0 = 关检测
+    cfg.drop_audio_percent = 0.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+}
+
+// 每个暴露字段的非有限值都必须在 Core 被拒（C API / JNI / GUI 不经过 CLI）。
+TEST(ClientRuntimeConfigTest, PlayoutValidatorRejectsNonFiniteFields)
+{
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (const auto& field : kPlayoutNumericFields) {
+        for (const double bad : { nan, inf, -inf }) {
+            auto cfg = make_valid_config();
+            cfg.*(field.member) = bad;
+            SCOPED_TRACE(testing::Message() << field.name << " = " << bad);
+            const auto error = aqua::runtime::validate_client_playout_config(cfg);
+            ASSERT_TRUE(error.has_value()) << field.name;
+            EXPECT_NE(error->find(field.name), std::string::npos) << *error;
+        }
+    }
+}
+
+// 有限但越界的值：与 CLI 相同的区间规则在 Core 也必须生效。
+TEST(ClientRuntimeConfigTest, PlayoutValidatorRejectsOutOfRangeFields)
+{
+    auto expect_rejected = [](aqua::runtime::ClientRuntimeConfig cfg, const char* needle) {
+        const auto error = aqua::runtime::validate_client_playout_config(cfg);
+        ASSERT_TRUE(error.has_value());
+        EXPECT_NE(error->find(needle), std::string::npos) << *error;
+    };
+
+    auto cfg = make_valid_config();
+    cfg.playout_capacity_ms = 0.0;
+    expect_rejected(cfg, "playout_capacity_ms");
+    cfg.playout_capacity_ms = -1.0;
+    expect_rejected(cfg, "playout_capacity_ms");
+
+    cfg = make_valid_config();
+    cfg.playout_startup_target_ms = -1.0;
+    expect_rejected(cfg, "playout_startup_target_ms");
+
+    cfg = make_valid_config();
+    cfg.playout_floor_target_ms = -1.0;
+    expect_rejected(cfg, "playout_floor_target_ms");
+    cfg.playout_floor_target_ms = 90.0; // 默认 capacity 110 → T_max 90
+    expect_rejected(cfg, "T_max");
+
+    cfg = make_valid_config();
+    cfg.playout_event_eval_stall_threshold_ms = -1.0;
+    expect_rejected(cfg, "playout_event_eval_stall_threshold_ms");
+
+    cfg = make_valid_config();
+    cfg.playout_event_eval_min_interval_ms = 0.0; // 默认阈值 30 > 0
+    expect_rejected(cfg, "playout_event_eval_min_interval_ms");
+
+    cfg = make_valid_config();
+    cfg.drop_audio_percent = -1.0;
+    expect_rejected(cfg, "drop_audio_percent");
+    cfg.drop_audio_percent = 101.0;
+    expect_rejected(cfg, "drop_audio_percent");
+}
+
+// start() 侧端到端：每个字段的 NaN/Inf 都在碰设备/网络前拒绝，状态回 Stopped。
+TEST(ClientRuntimeConfigTest, StartRejectsNonFinitePlayoutFields)
+{
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (const auto& field : kPlayoutNumericFields) {
+        for (const double bad : { nan, inf }) {
+            asio::io_context io;
+            auto cfg = make_valid_config();
+            cfg.*(field.member) = bad;
+            SCOPED_TRACE(testing::Message() << field.name << " = " << bad);
+            aqua::runtime::ClientRuntime runtime(io, cfg);
+            EXPECT_FALSE(runtime.start());
+            EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+        }
     }
 }
 

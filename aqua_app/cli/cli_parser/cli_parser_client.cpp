@@ -3,7 +3,9 @@
 #include <aqua_app/cli/cli_version.h>
 
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/duration.h"
 #include "aqua/net/control/control_config.h"
+#include "aqua/net/udp/udp_config.h"
 #include "aqua/runtime/client_runtime_config.h"
 
 #include <cxxopts.hpp>
@@ -139,10 +141,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.playout_rate_control = !result["playback-no-rate-control"].as<bool>()
             && result["playback-rate-control"].as<bool>();
         config.playout_capacity_ms = result["playback-capacity-ms"].as<double>();
-        // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值；
+        // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值与非有限值；
         // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
-        if (!(config.playout_capacity_ms > 0.0)) {
-            std::cerr << "invalid --playback-capacity-ms: must be > 0\n";
+        if (!std::isfinite(config.playout_capacity_ms) || !(config.playout_capacity_ms > 0.0)) {
+            std::cerr << "invalid --playback-capacity-ms: must be a finite value > 0\n";
             return ParseOutcome::Error;
         }
         // 握手偏好：空/0 = 不表态。
@@ -157,11 +159,19 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
                 return ParseOutcome::Error;
             }
             const auto requested_ms = result["request-packet-ms"].as<double>();
-            if (requested_ms < 0.0 || requested_ms > 100.0) {
-                std::cerr << "invalid --request-packet-ms: expected 0 or (0, 100]\n";
-                return ParseOutcome::Error;
+            // 0 = 不表态（独立的合法哨兵，不进换算）；其余值共用 Core 的
+            // duration_us_from_ms：非有限/负值/超上界一律显式拒绝，不做默认化。
+            if (requested_ms == 0.0) {
+                config.request_packet_us = 0;
+            } else {
+                const auto requested_us = audio::duration_us_from_ms(
+                    requested_ms, aqua::config::UDP_AUDIO_MAX_PACKET_MS);
+                if (!requested_us) {
+                    std::cerr << "invalid --request-packet-ms: expected 0 or a finite value in (0, 100]\n";
+                    return ParseOutcome::Error;
+                }
+                config.request_packet_us = *requested_us;
             }
-            config.request_packet_us = static_cast<std::uint32_t>(requested_ms * 1000.0 + 0.5);
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }
         config.playout_adaptive_target = !result["playback-fixed-target"].as<bool>();
@@ -169,15 +179,17 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.playout_splice_enabled = !result["playback-no-splice"].as<bool>();
         config.playout_packet_trace = result["playback-trace"].as<bool>();
         config.drop_audio_percent = result["drop-audio-percent"].as<double>();
-        if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
-            throw std::invalid_argument("invalid --drop-audio-percent: must be within 0..100");
+        if (!std::isfinite(config.drop_audio_percent) || config.drop_audio_percent < 0.0
+            || config.drop_audio_percent > 100.0) {
+            throw std::invalid_argument("invalid --drop-audio-percent: must be a finite value within 0..100");
         }
         // 测试钩子（test-only）：钳位由 controller 做（cap−2），这里只透传。
         config.playout_test_force_target_slots = result["playback-test-force-target-slots"].as<std::uint32_t>();
 
         config.playout_startup_target_ms = result["playback-startup-target-ms"].as<double>();
-        if (config.playout_startup_target_ms < 0.0) {
-            std::cerr << "invalid --playback-startup-target-ms: must be >= 0 (0 = geometry floor only)\n";
+        if (!std::isfinite(config.playout_startup_target_ms) || config.playout_startup_target_ms < 0.0) {
+            std::cerr << "invalid --playback-startup-target-ms: must be a finite value >= 0 "
+                         "(0 = geometry floor only)\n";
             return ParseOutcome::Error;
         }
         // 手工 target 硬下限（opt-in）：0 = 关闭；>0 必须 < T_max。CLI 期只能按毫秒
@@ -194,6 +206,20 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.playout_stall_peak_cap_ms = result["playback-stall-peak-cap-ms"].as<double>();
         config.estimator_stall_peak_decay_ms_per_sec = result["playback-stall-decay"].as<double>();
         config.estimator_stall_threshold_packets = result["playback-stall-threshold"].as<double>();
+        // 这三个旋钮的负值是合法哨兵（= 策略默认 / 关检测），不做区间检查；但
+        // NaN/±Inf 没有哨兵含义，必须显式拒绝而不是静默落成默认值。
+        if (!std::isfinite(config.playout_stall_peak_cap_ms)) {
+            std::cerr << "invalid --playback-stall-peak-cap-ms: must be a finite number\n";
+            return ParseOutcome::Error;
+        }
+        if (!std::isfinite(config.estimator_stall_peak_decay_ms_per_sec)) {
+            std::cerr << "invalid --playback-stall-decay: must be a finite number\n";
+            return ParseOutcome::Error;
+        }
+        if (!std::isfinite(config.estimator_stall_threshold_packets)) {
+            std::cerr << "invalid --playback-stall-threshold: must be a finite number\n";
+            return ParseOutcome::Error;
+        }
         // stall 事件触发评估：阈值 0 = 关闭；负值/非有限值无效。间隔只在启用时必须 >0
         // （阈值 0 + 间隔 <=0 是"彻底关闭"，语义上自洽）。合法性由 parser 转译成
         // 固定英文消息，避免 policy 层静默接受一个用户以为在生效的值。
@@ -253,6 +279,12 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         // 非 CLI 入口无法复用的地方）；CLI 只做消息转译，把 Core 的原因写清楚。
         if (const auto identity_error = aqua::runtime::validate_client_identity(config)) {
             std::cerr << "invalid --client-name: " << *identity_error << "\n";
+            return ParseOutcome::Error;
+        }
+        // 单源守卫：上面每个选项的报错负责给出 CLI 选项名；这里再走一次 Core 的
+        // 聚合校验，保证"parser 接受 ⟺ Core start 接受"不会因两处手抄而漂移。
+        if (const auto playout_error = aqua::runtime::validate_client_playout_config(config)) {
+            std::cerr << "invalid client playout configuration: " << *playout_error << "\n";
             return ParseOutcome::Error;
         }
         if (!apply_log_level_option(result["log-level"].as<std::string>(), log_level)) {

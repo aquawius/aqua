@@ -4,6 +4,7 @@
 
 add_executable(aqua_audio_tests
         audio_format_test.cpp
+        duration_test.cpp
         audio_frame_test.cpp
         buffer/encoded_frame_queue_test.cpp
         audio_packet_sizing_test.cpp
@@ -15,6 +16,7 @@ add_executable(aqua_audio_tests
         playback/playback_format_stage_test.cpp
         playback/fill_silence_test.cpp
         devices/route_policy_test.cpp
+        playout/playout_config_test.cpp
 )
 
 target_link_libraries(aqua_audio_tests PRIVATE

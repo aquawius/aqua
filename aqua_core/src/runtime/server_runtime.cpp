@@ -1,6 +1,7 @@
 #include "aqua/runtime/server_runtime.h"
 
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/audio/duration.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/net_error.h"
@@ -104,13 +105,14 @@ namespace {
     }
 
     // 毫秒 → 微秒（ServerCapabilities 的 per-codec 默认时长用整数微秒表达）。
+    // 取整公式在 audio::duration_us_from_ms（与客户端握手偏好的换算共用一份）；
     // 非法值（<=0 / >100 / NaN / inf）返回 0：start() 会先于能力使用拒绝配置。
     [[nodiscard]] std::uint32_t packet_us_for_ms(double ms) noexcept
     {
         if (!config::is_valid_packet_duration_ms(ms)) {
             return 0;
         }
-        return static_cast<std::uint32_t>(ms * 1000.0 + 0.5);
+        return audio::duration_us_from_ms(ms, config::UDP_AUDIO_MAX_PACKET_MS).value_or(0);
     }
 
     // 单族数据面的配置解析结果。

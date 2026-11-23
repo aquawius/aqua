@@ -1,4 +1,5 @@
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/duration.h"
 #include "aqua/runtime/server_runtime.h"
 
 #include <asio.hpp>
@@ -8,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -88,6 +90,33 @@ TEST(ServerRuntimeConfigTest, CapabilitiesCarryAllowFlagsAndPerCodecDefaults)
     EXPECT_EQ(caps.default_packet_us(aqua::audio::MediaCodecKind::Opus), 10000u);
     EXPECT_EQ(caps.max_frame_bytes, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES);
     EXPECT_EQ(caps.max_datagram_bytes, aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
+}
+
+TEST(ServerRuntimeConfigTest, CapabilitiesUseTheSharedMillisecondConversion)
+{
+    // 客户端 --request-packet-ms 与服务端 per-codec 默认时长共用
+    // audio::duration_us_from_ms（ms*1000+0.5 只有一份）。同一毫秒值在能力表里
+    // 必须与共享换算逐位一致，不能各抄一份取整公式。
+    const std::pair<double, std::uint32_t> cases[] {
+        { 0.5, 500 },
+        { 2.0, 2000 },
+        { 2.5, 2500 },
+        { 5.0, 5000 },
+        { 10.0, 10000 },
+        { 100.0, 100000 },
+    };
+    for (const auto& [ms, expected_us] : cases) {
+        SCOPED_TRACE(ms);
+        auto cfg = make_valid_config();
+        cfg.default_pcm_packet_duration_ms = ms;
+        const auto caps = aqua::runtime::make_server_capabilities(cfg);
+        EXPECT_EQ(caps.default_pcm_packet_us, expected_us);
+
+        const auto shared = aqua::audio::duration_us_from_ms(
+            ms, aqua::config::UDP_AUDIO_MAX_PACKET_MS);
+        ASSERT_TRUE(shared.has_value());
+        EXPECT_EQ(caps.default_pcm_packet_us, *shared);
+    }
 }
 
 TEST(ServerRuntimeConfigTest, SessionDurationAndFormatComeFromTheDefaultCodec)

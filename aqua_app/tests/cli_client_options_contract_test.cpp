@@ -18,9 +18,11 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -146,6 +148,53 @@ TEST(CliClientOptionsContractTest, UnknownCodecAndOutOfRangePacketDurationAreRej
     expect_error(run_with_defaults({ "--request-codec", "flac" }), "expected pcm|opus");
     expect_error(run_with_defaults({ "--request-packet-ms", "-1" }), "request-packet-ms");
     expect_error(run_with_defaults({ "--request-packet-ms", "101" }), "request-packet-ms");
+}
+
+// --request-packet-ms 的毫秒→微秒必须走 Core 的共享换算（ms*1000+0.5 只有一份）：
+// 2.5/5/10ms 的档位、0 的“不表态”哨兵与 100ms 上界都要逐位保持原值。
+TEST(CliClientOptionsContractTest, RequestPacketMsUsesTheSharedRounding)
+{
+    const std::pair<double, std::uint32_t> cases[] {
+        { 0.0, 0 },
+        { 2.5, 2500 },
+        { 5.0, 5000 },
+        { 10.0, 10000 },
+        { 100.0, 100000 },
+    };
+    for (const auto& [ms, expected_us] : cases) {
+        SCOPED_TRACE(ms);
+        const auto result = run_with_defaults({ "--request-packet-ms", std::format("{:g}", ms) });
+        ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+        EXPECT_EQ(result.config.request_packet_us, expected_us);
+    }
+}
+
+// NaN/±Inf 没有“默认值/关闭”语义：任何浮点选项都必须当场报错，不能落成默认值
+// 或未定义转换（此前只有 floor/event-eval 显式检查有限性，其余会静默接受）。
+TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
+{
+    const std::vector<std::string> numeric_options {
+        "--request-packet-ms",
+        "--playback-capacity-ms",
+        "--playback-startup-target-ms",
+        "--playback-floor-target-ms",
+        "--playback-stall-peak-cap-ms",
+        "--playback-stall-decay",
+        "--playback-stall-threshold",
+        "--playback-event-eval-threshold-ms",
+        "--playback-event-eval-interval-ms",
+        "--drop-audio-percent",
+        "--playback-endpoint-padding-periods",
+    };
+    for (const auto& option : numeric_options) {
+        for (const char* value : { "nan", "inf", "-inf" }) {
+            SCOPED_TRACE(option + " " + value);
+            const auto out = run_with_defaults({ option, value });
+            EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << out.stderr_text;
+            EXPECT_FALSE(out.stderr_text.empty())
+                << "非有限值必须报错，不能静默接受或落成默认值";
+        }
+    }
 }
 
 TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
@@ -329,8 +378,8 @@ TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
 
     expect_error(run_with_defaults({ "--playback-floor-target-ms", "-1" }),
         "playback-floor-target-ms");
-    // 非有限值由 cxxopts 的 double 解析直接拒绝（"failed to parse"），Core 的
-    // validate_playout_floor_target 另有一道 finite 检查覆盖程序化配置入口。
+    // 非有限值必须显式报错：CLI 的 finite 检查与 Core 的
+    // validate_playout_floor_target 都会拒绝，绝不静默接受。
     for (const auto* non_finite : { "inf", "nan" }) {
         const auto out = run_with_defaults({ "--playback-floor-target-ms", non_finite });
         EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << out.stderr_text;

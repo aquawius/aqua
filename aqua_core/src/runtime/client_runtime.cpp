@@ -195,6 +195,79 @@ std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& c
     return std::nullopt;
 }
 
+// 见 client_runtime_config.h：start()/connect 之前把当前暴露的 playout 数值旋钮
+// 一次验完。CLI parser 只覆盖命令行入口，C API / JNI / GUI 不经过它——所以这些
+// 不变量必须归 Core。非有限值在这里显式拒绝；合法哨兵（0 / 负值）原样通过。
+std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config)
+{
+    const auto require_finite = [](const char* field, double value) -> std::optional<std::string> {
+        if (!std::isfinite(value)) {
+            return std::format("{} must be a finite number", field);
+        }
+        return std::nullopt;
+    };
+
+    if (const auto error = require_finite("playout_capacity_ms", config.playout_capacity_ms)) {
+        return error;
+    }
+    if (!(config.playout_capacity_ms > 0.0)) {
+        return std::string { "playout_capacity_ms must be > 0" };
+    }
+    if (const auto error = require_finite(
+            "playout_startup_target_ms", config.playout_startup_target_ms)) {
+        return error;
+    }
+    if (config.playout_startup_target_ms < 0.0) {
+        return std::string { "playout_startup_target_ms must be >= 0 (0 = geometry floor only)" };
+    }
+    // floor target 已有单一实现（有限 / >=0 / 严格 < T_max）：复用，不复制规则。
+    if (const auto floor_error = validate_playout_floor_target(config)) {
+        return floor_error;
+    }
+    if (const auto error = require_finite(
+            "playout_stall_peak_cap_ms", config.playout_stall_peak_cap_ms)) {
+        return error;
+    }
+    if (const auto error = require_finite(
+            "playout_stall_peak_cap_slots", config.playout_stall_peak_cap_slots)) {
+        return error;
+    }
+    if (const auto error = require_finite(
+            "estimator_stall_peak_decay_ms_per_sec", config.estimator_stall_peak_decay_ms_per_sec)) {
+        return error;
+    }
+    if (const auto error = require_finite(
+            "estimator_stall_threshold_packets", config.estimator_stall_threshold_packets)) {
+        return error;
+    }
+    if (const auto error = require_finite(
+            "playout_event_eval_stall_threshold_ms", config.playout_event_eval_stall_threshold_ms)) {
+        return error;
+    }
+    if (config.playout_event_eval_stall_threshold_ms < 0.0) {
+        return std::string {
+            "playout_event_eval_stall_threshold_ms must be >= 0 (0 disables event evaluation)"
+        };
+    }
+    if (const auto error = require_finite(
+            "playout_event_eval_min_interval_ms", config.playout_event_eval_min_interval_ms)) {
+        return error;
+    }
+    if (config.playout_event_eval_stall_threshold_ms > 0.0
+        && !(config.playout_event_eval_min_interval_ms > 0.0)) {
+        return std::string {
+            "playout_event_eval_min_interval_ms must be > 0 when event evaluation is enabled"
+        };
+    }
+    if (const auto error = require_finite("drop_audio_percent", config.drop_audio_percent)) {
+        return error;
+    }
+    if (config.drop_audio_percent < 0.0 || config.drop_audio_percent > 100.0) {
+        return std::string { "drop_audio_percent must be within 0..100" };
+    }
+    return std::nullopt;
+}
+
 // 见 client_runtime_config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
 // C ABI/GUI 的兼容路径保留。策略默认值从 PlayoutPolicyConfig 自身取（44ms），
 // 不在 runtime 再写一份字面量。
@@ -277,6 +350,15 @@ bool ClientRuntime::start()
     if (const auto floor_error = validate_playout_floor_target(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_floor_target err=\"{}\"",
             aqua::log_quote(*floor_error));
+        stop_locked();
+        return false;
+    }
+    // 其余 playout 数值旋钮（capacity / startup / stall cap / decay / threshold /
+    // 事件评估 / drop 百分比）：非有限值必须在碰设备和网络之前拒绝，否则会以
+    // "默认值 / 1 槽 / 未定义转换"的形态静默生效。合法哨兵由校验函数区分。
+    if (const auto playout_error = validate_client_playout_config(config_)) {
+        log_error_fmt("event=client.config_rejected reason=invalid_playout_config err=\"{}\"",
+            aqua::log_quote(*playout_error));
         stop_locked();
         return false;
     }

@@ -471,6 +471,12 @@ error/settle 两套窗口，不动跟随额度。
   `--playback-no-rate-control=false` 不构成关闭。
 - `--playback-stall-peak-cap-ms` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
 - `--playback-stall-threshold`：**≤ 0（含负值）= 关检测**，没有“退回默认”这一档。
+- 所有浮点数值项（`--request-packet-ms`、`--playback-*` 的毫秒/百分比项、
+  `--drop-audio-percent`、`--playback-endpoint-padding-periods`）必须有限：
+  `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义
+  按上面的逐项说明处理。Core 的 `validate_client_playout_config` 对直接装配
+  `ClientRuntimeConfig` 的入口（C API / GUI / embedder）做同一道拒绝，位置在
+  `start()`/connect 碰设备与网络之前。
 - `--playback-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
 - `--playback-startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
 - `--playback-floor-target-ms`：默认 0 = off。>0 时必须有限且**严格小于**
@@ -523,6 +529,11 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
 `--playback-floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）。
 `--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
 服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。
+
+C API 装配层（`aqua_capi.cpp`）已经按 zero-init 惯例把 0 / 负值 / 非有限值映射为上表默认，
+所以非有限值不会到达 Core；`validate_client_playout_config` 是直接装配
+`ClientRuntimeConfig` 的入口（GUI / embedder / 测试）的兜底，`start()`/connect 前拒绝
+`NaN` / `±Inf`。
 
 ## 9. 不能通过 CLI/C API 修改的协议固定项
 
