@@ -21,12 +21,12 @@
 - 服务端按**地址族**分别绑定：每个启用的族一条 TCP acceptor、一条 UDP socket，同一族的两条面共用
   同一个绑定地址；TCP 与 UDP 的端口分别配置（默认同号，因为两者属于不同的协议空间）。
 - 数据面地址**不由服务端下发**：客户端把控制连接对端的地址作为 UDP 目标，只使用 `ConnectAck`
-  里的 `udp_port` 覆盖端口。`--udp-force-port` 也只覆盖端口，不覆盖地址；地址族因此在客户端
+  里的 `udp_port` 覆盖端口。`--udp-port-override` 也只覆盖端口，不覆盖地址；地址族因此在客户端
   配置期就唯一确定。
-- 客户端只接受 IP 字面量，不解析 DNS。`--rpc-ip` 同时是控制面目标和（取控制连接远端地址的）
+- 客户端只接受 IP 字面量，不解析 DNS。`--server-ip` 同时是控制面目标和（取控制连接远端地址的）
   数据面目标来源，所以必须是具体、可路由、与自身族一致的字面量。
 - IPv6 link-local 的 zone（`%<ifIndex>`）是逐主机本地的接口索引，**不上 wire**：服务端绑定
-  link-local 时必须自带 zone；客户端的 `--rpc-ip` 必须自带自己的 zone，数据面目标沿用同一个
+  link-local 时必须自带 zone；客户端的 `--server-ip` 必须自带自己的 zone，数据面目标沿用同一个
   scope。两端都缺 zone 时在配置期明确失败，不把包发向内核无法路由的目标。
 - 通配绑定（`0.0.0.0` / `::`）会把该族的控制面与数据面一起开到本机所有接口（包括 VPN/TUN）。
   只允许某网段访问时必须显式 pin 具体地址。
@@ -476,13 +476,13 @@ strand 上的调用方（如 heartbeat ACK）
 
 ### 7.2 客户端
 
-- `--rpc-ip` 必须是具体 IP 字面量：非 DNS、非通配、非 v4-mapped；客户端的族因此在配置期唯一
+- `--server-ip` 必须是具体 IP 字面量：非 DNS、非通配、非 v4-mapped；客户端的族因此在配置期唯一
   确定。
 - 数据面目标地址来自控制连接的 `remote_endpoint().address()`，端口来自 `ConnectAck.udp_port`；
   因此数据面族与控制面族一致。socket 打开后不能切族；目标与 socket 族不一致时 `set_remote`
   返回错误。
-- `--udp-force-port` 只改端口，不改地址；用于损伤代理/调试。
-- link-local 的 zone 从 `--rpc-ip` 借用，数据面目标沿用同一 scope；zone 不上 wire。
+- `--udp-port-override` 只改端口，不改地址；用于损伤代理/调试。
+- link-local 的 zone 从 `--server-ip` 借用，数据面目标沿用同一 scope；zone 不上 wire。
 
 ### 7.3 族粘性与扇出
 

@@ -279,7 +279,7 @@ void init_logger(std::string_view log_file)
         // 挂了文件 sink 就逐条 flush：文件 sink 走 libc 缓冲（4KB），进程被
         // SIGTERM/kill 时不会走 shutdown_logger()，低音量运行（server 启动只有
         // 十几行）会整段留在缓冲里丢掉（实测：tee 文件 0 字节）。逐条 flush 在
-        // 274 行/s 的 --playback-trace 下也只是 274 次 fflush/s，可忽略。
+        // 274 行/s 的 --packet-trace 下也只是 274 次 fflush/s，可忽略。
         logger->flush_on(spdlog::level::trace);
     }
     spdlog::set_default_logger(std::move(logger));

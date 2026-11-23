@@ -6,7 +6,7 @@
 `<server-ip>`、`<log-file>`、`<device-id>` 这类占位符，不写私有实验环境。
 
 一条总原则：**先分责，再调参。** 延迟/断续可能来自采集、网络、播放或设备端点；在证明属于
-哪一侧之前改 `--playback-*` 或加大缓冲，通常只是把问题搬到另一处。
+哪一侧之前改播放参数或加大缓冲，通常只是把问题搬到另一处。
 
 ## 1. 快速分诊
 
@@ -39,14 +39,14 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 
 ```powershell
 .\aqua_server_cli.exe
-.\aqua_client_cli.exe --rpc-ip <server-ip>
+.\aqua_client_cli.exe --server-ip <server-ip>
 ```
 
 常用排障启动：
 
 ```powershell
 .\aqua_server_cli.exe --log-level debug --log-file <server-log>
-.\aqua_client_cli.exe --rpc-ip <server-ip> --log-level debug --log-file <client-log>
+.\aqua_client_cli.exe --server-ip <server-ip> --log-level debug --log-file <client-log>
 ```
 
 退出码（当前 CLI 实现）：
@@ -71,7 +71,7 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 ```text
 server 启动行：event=cli.started bind_v4=... bind_v6=... tcp_port=... udp_port=... served=...
 client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_reason/server_can
-客户端 --rpc-ip 是否为具体字面量（不解析 DNS，不接受通配/ v4-mapped）
+客户端 --server-ip 是否为具体字面量（不解析 DNS，不接受通配/ v4-mapped）
 客户端与服务端的地址族是否一致；被 --bind-ipv4/--bind-ipv6 none 关掉的族连控制面都没有
 端口是否被其他进程占用/被防火墙拦截
 ```
@@ -79,7 +79,7 @@ client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_r
 动作：
 
 - 服务端只绑定了某一族、客户端却用另一族地址：换地址或调整 `--bind-ipv4`/`--bind-ipv6`；
-- `--rpc-ip` 写主机名/通配地址：改成具体的 IP 字面量；link-local IPv6 必须带
+- `--server-ip` 写主机名/通配地址：改成具体的 IP 字面量；link-local IPv6 必须带
   `%<ifIndex>`；
 - 服务端在 NAT/端口映射后：检查 `--tcp-port`/`--udp-port` 的实际映射，见 §8；
 - 握手被拒绝：错误消息会带服务端能力/原因（codec、几何、流数上限等），按消息修正请求，
@@ -102,7 +102,7 @@ client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_r
 
 常见解释：
 
-- `rx=0`：先查 UDP 路径（族、端口、防火墙、`--udp-force-port`），不是播放问题。
+- `rx=0`：先查 UDP 路径（族、端口、防火墙、`--udp-port-override`），不是播放问题。
 - `rx>0` 但 `plm>0`：payload 几何与握手不一致；检查 codec/F/profile 是否在连接后改过。
 - `anchored=false` 长期不变：prefill 不够（`lead` 上不去）或包全被 store 拒绝（`oow/late`
   在涨）；先看服务端是否在发、客户端是否用错流。
@@ -240,7 +240,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
   不匹配；先查地址族与绑定。
 - `rx` 有流量但 `ack` 不涨：服务端没回 ACK（未知会话/族冲突/发送队列长期满）或回包路径不通；
   对照 server `net` 与 `event=udp.heartbeat*` 日志。
-- `learned` 为空：客户端从未收到服务端 UDP 回包；数据面目标可能错（NAT/`--udp-force-port`）。
+- `learned` 为空：客户端从未收到服务端 UDP 回包；数据面目标可能错（NAT/`--udp-port-override`）。
 - `q`/`tx_dropped` 持续增长：发送队列满，先区分慢客户端隔离（只有该 lane）还是全网拥塞。
 - `sess.rem/exp` 增长：客户端消失/超时；reaper 清会话是正常，不代表服务端主动踢人。
 - `plm` 增长：几何/codec 不匹配；先对齐 codec/F/profile，不要归因网络。
@@ -249,9 +249,9 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 
 1. 看客户端是否已经 `ConnectAck` 成功、`udp_fam` 是否与 server 的 `served` 一致；
 2. 看客户端 `learned` 是否非空；为空则 UDP 回程不通或端口指错；
-3. 若 `--udp-force-port` 指到错误端口：无音频、heartbeat 无 ACK → `Degraded`，客户端退出码 1；
+3. 若 `--udp-port-override` 指到错误端口：无音频、heartbeat 无 ACK → `Degraded`，客户端退出码 1；
 4. 若在 NAT/端口映射后：确认 `--tcp-port`/`--udp-port` 的实际映射；客户端数据面目标是
-   控制连接的远端地址 + `ConnectAck` 端口，`--udp-force-port` 只覆盖端口、不覆盖地址；
+   控制连接的远端地址 + `ConnectAck` 端口，`--udp-port-override` 只覆盖端口、不覆盖地址；
 5. 服务端被 `--bind-ipv4 none` / `--bind-ipv6 none` 关掉的族连控制面都没有，不存在“控制面通但数据面
    没服务”的组合；启动行 `served=` 就是答案。
 
@@ -328,7 +328,7 @@ T 的约束（数值以 [configuration.md](configuration.md) / [client_playback.
 - 运行期地板 = `min(max(几何地板, 漂移地板), T_max)`；几何地板至少覆盖“一个回放 callback +
   一个采集块”折成的槽，粗槽 codec 还会多留一槽；
 - 上界 `T_max = capacity − headroom`，headroom 是时间量（不随 ptime 变成固定槽数）；
-- `--playback-startup-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
+- `--startup-target-ms` 只影响**起步** target，不是运行期硬下限；把它当“运行期地板”会误判；
 - 目标公式只应由实测抖动/到达块/包周期驱动；loss 不应直接抬 T。
 
 在无线链路上要覆盖 p99 空隙，只能把 T 抬到能盖住它，或增加容量（当前不自动扩容）。经验换算：
@@ -344,7 +344,7 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 
 ### 4.5 测量装置本身
 
-- 长期开 `trace`/RT 日志会改变 timing，不能作为性能/稳定性基线；`--playback-trace` 是逐包语料，
+- 长期开 `trace`/RT 日志会改变 timing，不能作为性能/稳定性基线；`--packet-trace` 是逐包语料，
   不是长期运行模式。
 - 1Hz 诊断行在专用线程，但仍会写控制台/文件；重定向到慢速终端或网络盘可能反过来影响观测。
 - 测稳态至少连跑 60s；设备切换、起流、target 爬坡的头部数据要单独排除。
@@ -432,7 +432,7 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 - 默认 Info；1Hz 诊断行就是 Info，不需要 `debug`。
 - `--log-level debug`：启动配置（client 侧 `event=cli.config` / `event=cli.playback_options`，
   server 侧 `event=cli.config` / `event=server.config`）、判定明细、设备切换细节。
-- `--log-level trace`：逐包 `event=playout.pot`/`event=playout.pof`（需 `--playback-trace`）、底层收发。
+- `--log-level trace`：逐包 `event=playout.pot`/`event=playout.pof`（需 `--packet-trace`）、底层收发。
 - `--log-file <path>`：同一日志流 tee 到文件；启动截断、逐条 flush。排障优先用它，
   控制台只作为实时观察。
 - 编译期宏 `AQUA_SERVER_RT_DEBUG_LOG` / `AQUA_CLIENT_RT_DEBUG_LOG` /
@@ -447,7 +447,7 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 .\aqua_server_cli.exe --log-level debug --log-file <server-log>
 
 # client
-.\aqua_client_cli.exe --rpc-ip <server-ip> --log-level debug --log-file <client-log>
+.\aqua_client_cli.exe --server-ip <server-ip> --log-level debug --log-file <client-log>
 
 # 复盘：汇总启动/流/故障/1Hz 指标/告警
 python scripts/analyze_cli_log.py <client-log> <server-log>
@@ -456,10 +456,10 @@ python scripts/analyze_cli_log.py <client-log> <server-log>
 需要逐包到达语料时再短时开：
 
 ```powershell
-.\aqua_client_cli.exe --rpc-ip <server-ip> --playback-trace --log-level trace --log-file <trace-log>
+.\aqua_client_cli.exe --server-ip <server-ip> --packet-trace --log-level trace --log-file <trace-log>
 ```
 
-`--playback-trace` 行数随包率增长（Opus 5ms 约 200 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
+`--packet-trace` 行数随包率增长（Opus 5ms 约 200 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
 不要把它当性能基线长期开着。用 Git Bash 的 `kill` 停 Windows 原生进程不可靠（可能留下
 残留进程锁住 exe）；优先 Ctrl+C 一次优雅停止，日志尾部完整性依赖 `--log-file` 的 flush。
 
@@ -484,7 +484,7 @@ heartbeat 改写 endpoint；音频包没有逐包 MAC。**不要把控制端口/
   数据面。`served=v4+v6 / v4 / v6` 是启动期的事实。
 - IPv6 socket 是 v6_only；link-local 必须带 zone（`fe80::...%<ifIndex>`）；`::ffff:` 在传输层被拒。
 - NAT/端口映射：服务端用 `--tcp-port` / `--udp-port` 指定实际映射端口；客户端的数据面目标是
-  控制连接的远端地址 + `ConnectAck` 端口，`--udp-force-port` 只覆盖**端口**，不覆盖地址。
+  控制连接的远端地址 + `ConnectAck` 端口，`--udp-port-override` 只覆盖**端口**，不覆盖地址。
   服务端不下发数据面地址，没有逐族地址通告参数。
 - 多网卡/容器/端口映射场景要同时验证控制面 TCP 与数据面 UDP 的实际映射；只测 TCP 通不够。
 

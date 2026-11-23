@@ -258,17 +258,17 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         cfg.playback.route = aqua::audio::AudioRoute::follow_system();
     }
     // 0 = 自适应开（默认）；非 0 = 历史固定 4 槽 target（C ABI 语义冻结，**不映射**
-    // 到毫秒口径 playout_fixed_target_ms；CLI 的 --playback-fixed-target-ms 不经 C ABI）。
+    // 到毫秒口径 playout_fixed_target_ms；CLI 的 --fixed-target-ms 不经 C ABI）。
     cfg.playout_adaptive_target = config->jb_fixed_target == 0;
     // 0 = PCM concealment 开（默认）；非 0 = 关闭（缺帧静音 v1 行为）。
     cfg.playout_pcm_concealment = config->jb_disable_concealment == 0;
-    // 播放窗口自适应微调（与 CLI --playback-startup-target-ms 对齐）：
+    // 播放窗口自适应微调（与 CLI --startup-target-ms 对齐）：
     // startup-target 0 = 由毫秒默认 PLAYOUT_DEFAULT_STARTUP_TARGET_MS 推导；显式值经
     // controller 的几何地板托底与容量钳制兜住，无需在此校验区间。
     if (config->jb_min_target_slots != 0) {
         cfg.playout_startup_target_slots = config->jb_min_target_slots;
     }
-    // 现场调优旋钮（--playback-stall-peak-cap-ms / --playback-stall-decay 的 C API
+    // 现场调优旋钮（--stall-peak-cap-ms / --stall-decay-ms-per-s 的 C API
     // 镜像；stall 上限按槽传入；`jb_stall_threshold_packets` 是 C ABI 冻结的旧
     // **包周期**口径，只在 ClientRuntimeConfig::estimator_stall_threshold_ms 为
     // auto 哨兵时才参与解析）：zero-init 惯例同上——0 / 负值 / 非有限 = core

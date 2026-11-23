@@ -48,7 +48,7 @@ struct ClientDiagnosticsSnapshot {
     struct Net {
         // heartbeat 建连握手 / 稳态路径探活（字段名为历史契约，含义见 udp_client.h）
         std::uint64_t heartbeat_ack_count = 0; // 收到的 ACK 总数（建连确认 + 稳态回执）
-        // 测试注入丢弃的音频包累计数（--drop-audio-percent；0 = 未注入）。
+        // 测试注入丢弃的音频包累计数（--test-drop-audio-percent；0 = 未注入）。
         std::uint64_t injected_audio_drops = 0;
         std::uint32_t heartbeat_ack_misses = 0; // 当前连续未收到 ACK 的 heartbeat 数
         std::int64_t heartbeat_ack_age_ms = 0; // 距最近一次 ACK 的毫秒数
@@ -212,7 +212,7 @@ struct ClientDiagnosticsSnapshot {
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
     struct PlayoutDecision {
-        // false = 固定 target 模式：--playback-fixed-target-ms > 0（毫秒权威），或
+        // false = 固定 target 模式：--fixed-target-ms > 0（毫秒权威），或
         // C ABI `jb_fixed_target != 0` / GUI 的旧布尔（历史固定 4 槽）。固定模式下
         // 自适应评估整体不运行（tail/stall 仍观测，但不进 T）。
         bool adaptive = false;

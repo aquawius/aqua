@@ -10,7 +10,7 @@ Prints:
   - 1 Hz diagnostics: playout lead_ms/target_ms/rate_ratio/counters, rx rate,
     heartbeat misses (new snapshot keys; legacy keys are still parsed as fallback)
   - server encode/broadcast totals and session count
-  - with --playback-trace: UDP inter-arrival gap statistics (burst detection)
+  - with --packet-trace: UDP inter-arrival gap statistics (burst detection)
 
 Sections are classified **by format**: a line whose message starts with `event=`
 is matched only against the event-schema `event=<domain>.<action>` patterns;

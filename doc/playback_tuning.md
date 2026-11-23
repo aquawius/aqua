@@ -59,7 +59,7 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 
 ## 4. ptime 对 stall 判定的影响
 
-stall 门的**权威单位是毫秒**（`--playback-stall-threshold-ms`）：
+stall 门的**权威单位是毫秒**（`--stall-threshold-ms`）：
 
 ```text
 -1（默认）  => auto = max(5 × packet_ms, 15ms)
@@ -103,14 +103,14 @@ auto 取值：
 
 ### floor target（高级 opt-in）
 
-`--playback-floor-target-ms <ms>` 是**手工硬下限**，默认 `0` = 关闭（生产默认无行为变化）。
+`--floor-target-ms <ms>` 是**手工硬下限**，默认 `0` = 关闭（生产默认无行为变化）。
 
 - **仅 u64 exact-media 生产路径**；u16 legacy 是冻结路径，完全忽略本项（配置 >0 时在
   确认 u16 会话后只打一次 `event=playout.floor_target_ignored`，不拒绝该选项）。
 - `>0` 时 u64 每次 target 评估取 `effective_floor = max(几何地板, 漂移地板, 本值)`，并且
   u64 起步/prefill/reset 的 target 也抬到本值——不会先低深度开播再等第一次评估补抬。
 - 它是“手动延迟地板”，**不是自动 profile**：会持续抬高稳态延迟，不随链路自适应。
-  不是 `--playback-startup-target-ms` 的替代（后者只影响起步，不是运行期硬下限）。
+  不是 `--startup-target-ms` 的替代（后者只影响起步，不是运行期硬下限）。
 - **不**影响 drift 估计/drift 地板诊断/FF、**不**改速率执行器、**不**新增评估节拍
   （仍是 5s 网格 + stall 事件触发）、**不**改 clean/fall/reserve/C2/stall cap/high_water。
 - 必须严格小于 `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）。
@@ -118,40 +118,40 @@ auto 取值：
   该约束只作用于 u64 路径。
 - 适用场景：已经知道某条 u64 链路需要固定最低延迟余量、又不希望把它做成自动策略；
   正常调参优先用 capacity/stall cap，不要默认打开它。
-- 例：`--playback-floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会
+- 例：`--floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会
   稳定保持在 20ms（不再回落到 drift floor 的 18ms），burst 时仍可被抖动项抬高。
 
 ### fixed target（高级 opt-in，A/B 基线）
 
-`--playback-fixed-target-ms <ms>` 把 T 钉成一个**毫秒常量**，默认 `0` = 自适应（不改变
+`--fixed-target-ms <ms>` 把 T 钉成一个**毫秒常量**，默认 `0` = 自适应（不改变
 任何基线行为）。`>0` 时：
 
 - 关闭整个自适应评估：5s 网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行；
 - 起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)` 槽，只受结构容量
   `capacity−1` 约束（**不套** `capacity×2/3` 起步比例）；
 - 必须严格小于 `T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；
-- 与 `--playback-floor-target-ms` **互斥**；`--playback-startup-target-ms` 会被忽略并
+- 与 `--floor-target-ms` **互斥**；`--startup-target-ms` 会被忽略并
   warn 一次（test-only 强制槽钩子同理 inert）；
 - 低于几何地板只 warn（`event=client.fixed_target_below_floor`），不拒绝、不抬升——
   这种配置下每拍欠载是预期代价，适合 A/B 对照而不是产品档位。
 
 旧布尔 `--playback-fixed-target` 已硬切移除，它固定是 **4 槽**（与 ptime 无关）。按 ptime
-换算成毫秒的等效值（旧 4 槽 → `--playback-fixed-target-ms`）：
+换算成毫秒的等效值（旧 4 槽 → `--fixed-target-ms`）：
 
 | ptime（槽宽） | 旧 4 槽等效 | 说明 |
 |---:|---:|---|
-| 2ms（PCM 默认） | 8ms | `--playback-fixed-target-ms 8` |
-| 2.5ms | 10ms | `--playback-fixed-target-ms 10` |
+| 2ms（PCM 默认） | 8ms | `--fixed-target-ms 8` |
+| 2.5ms | 10ms | `--fixed-target-ms 10` |
 | 3.65ms（旧 master） | 14.6ms | 旧 4 槽 ≈ 14.58ms，取 15ms 更保守 |
-| 5ms（Opus 默认） | 20ms | `--playback-fixed-target-ms 20` |
-| 10ms | 40ms | `--playback-fixed-target-ms 40` |
-| 20ms | 80ms | `--playback-fixed-target-ms 80` |
+| 5ms（Opus 默认） | 20ms | `--fixed-target-ms 20` |
+| 10ms | 40ms | `--fixed-target-ms 40` |
+| 20ms | 80ms | `--fixed-target-ms 80` |
 
 注意旧 4 槽模式在 GUI / C ABI 里仍保留（`jb_fixed_target != 0`），它**不是**毫秒映射；
 CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建议选与当前 clean T 接近的
 固定值，否则差异会混入延迟档位变化。
 
-### stall 门（`--playback-stall-threshold-ms`）
+### stall 门（`--stall-threshold-ms`）
 
 - 默认 `-1` = auto（`max(5 × ptime, 15ms)`），与旧默认逐位一致，不要随手改；
 - `0` 只用于 A/B“stall 剔除到底有没有用”（所有间隙进 J，回到裸 RFC 3550）；
@@ -169,8 +169,8 @@ CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建
 
 ### stall 事件触发评估
 
-- 默认 30ms / 1000ms（`--playback-event-eval-threshold-ms` /
-  `--playback-event-eval-interval-ms`）；
+- 默认 30ms / 1000ms（`--stall-event-eval-threshold-ms` /
+  `--stall-event-eval-interval-ms`）；
 - 阈值要高于 clean 段最大 stall（当前 clean 5G max 18.9ms，留裕量）；
 - 不要给事件触发加一次性锁；电平 + 1s 限速 + 无效评估不改变 target，就是正确语义；
 - 事件触发只提前评估，不绕过 25ms/eval 涨帽，也不推进或重排 5s 网格相位；
@@ -179,7 +179,7 @@ CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建
 ### endpoint padding
 
 - 只影响输出 headline，不影响 target；
-- 默认 1.5（`--playback-endpoint-padding-periods`）；降到 1.0 只有约 3.5ms 收益，
+- 默认 1.5（`--endpoint-padding-periods`）；降到 1.0 只有约 3.5ms 收益，
   且零 endpoint 余量；
 - 不为稳定性调 padding。
 
@@ -210,31 +210,31 @@ CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建
 ### L1 默认（LAN/5G）
 
 ```powershell
---playback-capacity-ms 110
---playback-startup-target-ms 11
---playback-stall-peak-cap-ms 44
---playback-event-eval-threshold-ms 30
---playback-event-eval-interval-ms 1000
+--capacity-ms 110
+--startup-target-ms 11
+--stall-peak-cap-ms 44
+--stall-event-eval-threshold-ms 30
+--stall-event-eval-interval-ms 1000
 ```
 
 ### L2 5G 稳健
 
 ```powershell
---playback-capacity-ms 160
---playback-startup-target-ms 15
---playback-stall-peak-cap-ms 80
---playback-event-eval-threshold-ms 30
---playback-event-eval-interval-ms 1000
+--capacity-ms 160
+--startup-target-ms 15
+--stall-peak-cap-ms 80
+--stall-event-eval-threshold-ms 30
+--stall-event-eval-interval-ms 1000
 ```
 
 ### L4 2.4G best-effort（PCM10）
 
 ```powershell
---playback-capacity-ms 260
---playback-startup-target-ms 20
---playback-stall-peak-cap-ms 120
---playback-event-eval-threshold-ms 30
---playback-event-eval-interval-ms 1000
+--capacity-ms 260
+--startup-target-ms 20
+--stall-peak-cap-ms 120
+--stall-event-eval-threshold-ms 30
+--stall-event-eval-interval-ms 1000
 ```
 
 ## 8. 不要做的事
@@ -244,9 +244,9 @@ CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建
 - 不要做弹性容量（当前收益不足）；
 - 不要给事件触发加一次性锁；
 - 不要改 clean/fall/high_water/floor；
-- 不要把 `--playback-floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定
+- 不要把 `--floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定
   最低延迟”的高级场景，会永久抬高延迟；u16 冻结路径配置它不会生效（只有一次性诊断）；
-- 不要把 `--playback-fixed-target-ms` 当产品档位：它关闭全部自适应评估，只用于 A/B 基线；
+- 不要把 `--fixed-target-ms` 当产品档位：它关闭全部自适应评估，只用于 A/B 基线；
   与 floor target 同时给会被拒绝；
 - 不要用 per-packet 高分位替换 tail；
 - 不要把 2.4G 的 drop 追到 0；

@@ -161,22 +161,22 @@ typedef struct {
     // 自适应 target（末尾追加）：0 = 自适应开（默认，快启小水位 +
     // 按到达抖动动态调 target）；非 0 = 关闭自适应，采用历史固定 4 槽起步。
     // **语义冻结为历史"固定 4 槽"**（不是毫秒值映射）：C ABI 不暴露毫秒固定
-    // target（`--playback-fixed-target-ms` 是 CLI 口径），本字段保持不变。
+    // target（`--fixed-target-ms` 是 CLI 口径），本字段保持不变。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_fixed_target;
     // PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
     // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
-    // 播放窗口自适应微调（末尾追加，与 CLI --playback-startup-target-ms 对齐；
+    // 播放窗口自适应微调（末尾追加，与 CLI --startup-target-ms 对齐；
     // 仅 jb_fixed_target=0 自适应开时生效）：
     // target 起步抬升项（slot 数）。0 = 由毫秒默认 PLAYOUT_DEFAULT_STARTUP_TARGET_MS 推导；
     // 只抬高**起步** target，运行期地板由几何/漂移地板合成，不是持续硬下限。
     // 显式值经几何地板托底；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
-    // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --playback-stall-peak-cap-ms /
-    // --playback-stall-decay 对齐；stall 门在 CLI 已是毫秒口径
-    // --playback-stall-threshold-ms，本结构体的 jb_stall_threshold_packets 仍是
+    // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --stall-peak-cap-ms /
+    // --stall-decay-ms-per-s 对齐；stall 门在 CLI 已是毫秒口径
+    // --stall-threshold-ms，本结构体的 jb_stall_threshold_packets 仍是
     // C ABI 冻结的包周期口径，core 只在毫秒字段为 auto 哨兵时回退到这里；
     // stall 上限本字段仍是槽口径，CLI 的毫秒字段只在自身 <0 时回退到这里；
     // 仅 jb_fixed_target == 0 自适应开时生效）----
@@ -309,7 +309,7 @@ typedef struct {
 // 与 Kotlin 的解码序。
 typedef struct {
     // ---- 决策层（legacy 字段名，值来自 playout_decision；adaptive=0 时全 0）----
-    int32_t adaptive; // 0 = 固定模式（--playback-fixed-target-ms > 0 或 jb_fixed_target != 0），target 不由 controller 输出
+    int32_t adaptive; // 0 = 固定模式（--fixed-target-ms > 0 或 jb_fixed_target != 0），target 不由 controller 输出
     uint32_t desired_slots; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
     uint32_t min_slots; // 生效下限 = max(jb_min_target_slots, 几何地板 + 1)
     uint32_t max_slots; // 结构上限 = 2/3 × jb_capacity_slots
@@ -667,7 +667,7 @@ typedef struct {
     uint32_t band_warning_high;
     uint32_t conceal_run_slots;
     uint32_t underrun_run_slots;
-    uint32_t effective_min_slots; // 真正生效的起步下限（含几何地板与 --playback-startup-target-ms）
+    uint32_t effective_min_slots; // 真正生效的起步下限（含几何地板与 --startup-target-ms）
     uint32_t in_storm; // 0/1：当前处于风暴保持态
     double last_stall_margin_slots; // 峰值项本轮给了几槽
     double stall_peak_cap_slots; // 峰值项上限（槽）

@@ -4,7 +4,7 @@
 // validate_ip_literal、客户端 parser 手抄了一份、Core 有 validate_client_endpoint。
 // 客户端那份漏了 v4-mapped，于是
 //
-//     aqua_client_cli --rpc-ip ::ffff:127.0.0.1
+//     aqua_client_cli --server-ip ::ffff:127.0.0.1
 //
 // 能通过 CLI 层的全部检查，直到 ClientRuntime::start() 才被拒。现在 CLI 直接调用
 // Core 的校验函数（cli_parser_client.cpp），本文件把这条契约钉住：
@@ -77,34 +77,34 @@ void expect_rejected(const std::vector<std::string>& args, const char* expected_
 // "is a v4-mapped IPv6 literal"。现在必须在解析期就拒。
 TEST(CliEndpointContractTest, RejectsV4MappedRpcIp)
 {
-    expect_rejected({ "--rpc-ip", "::ffff:127.0.0.1" }, "v4-mapped");
+    expect_rejected({ "--server-ip", "::ffff:127.0.0.1" }, "v4-mapped");
 }
 
 // 通配地址同一参数喂两个用途（控制面目标 + sentinel 回落时的数据面拨号目标），
 // 因此必须拒绝 —— 这是 INV-8。
 TEST(CliEndpointContractTest, RejectsWildcardRpcIp)
 {
-    expect_rejected({ "--rpc-ip", "0.0.0.0" }, "concrete reachable IP");
-    expect_rejected({ "--rpc-ip", "::" }, "concrete reachable IP");
+    expect_rejected({ "--server-ip", "0.0.0.0" }, "concrete reachable IP");
+    expect_rejected({ "--server-ip", "::" }, "concrete reachable IP");
 }
 
 TEST(CliEndpointContractTest, RejectsZeroRpcPort)
 {
-    expect_rejected({ "--rpc-ip", "127.0.0.1", "--rpc-port", "0" }, "rpc_port must be > 0");
+    expect_rejected({ "--server-ip", "127.0.0.1", "--server-port", "0" }, "rpc_port must be > 0");
 }
 
 // DNS 名与空值都不是 IP 字面量：CLI 不做名字解析。
 TEST(CliEndpointContractTest, RejectsNonLiteralRpcIp)
 {
-    expect_rejected({ "--rpc-ip", "example.com" }, "not a valid IP literal");
-    expect_rejected({ "--rpc-ip", "" }, "not a valid IP literal");
+    expect_rejected({ "--server-ip", "example.com" }, "not a valid IP literal");
+    expect_rejected({ "--server-ip", "" }, "not a valid IP literal");
 }
 
 // link-local 缺 zone 连控制面都拨不出去（内核对无 scope 的 link-local 一律 EINVAL），
 // 消息必须给出可操作的写法。
 TEST(CliEndpointContractTest, RejectsZoneLessLinkLocalRpcIp)
 {
-    expect_rejected({ "--rpc-ip", "fe80::1" }, "zone");
+    expect_rejected({ "--server-ip", "fe80::1" }, "zone");
 }
 
 // 合法端点必须通过，并且真的落进 config（否则后面的运行期校验会再拒一次）。
@@ -119,19 +119,19 @@ TEST(CliEndpointContractTest, AcceptsConcreteLiteralsAndFillsConfig)
     concrete.push_back("fe80::1%24");
 #endif
     for (const char* ip : concrete) {
-        const auto result = run_client_cli({ "--rpc-ip", ip });
+        const auto result = run_client_cli({ "--server-ip", ip });
         EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << ip << " stderr: " << result.stderr_text;
         EXPECT_EQ(result.config.rpc_ip, ip);
         EXPECT_FALSE(aqua::runtime::validate_client_endpoint(result.config).has_value()) << ip;
     }
 }
 
-// --rpc-ip 是必填项；缺失时不该落到"空串"那条规则上（消息不同，指向也不同）。
+// --server-ip 是必填项；缺失时不该落到"空串"那条规则上（消息不同，指向也不同）。
 TEST(CliEndpointContractTest, MissingRpcIpIsReportedAsMissing)
 {
     const auto result = run_client_cli({});
     EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Error);
-    EXPECT_NE(result.stderr_text.find("missing required option --rpc-ip"), std::string::npos)
+    EXPECT_NE(result.stderr_text.find("missing required option --server-ip"), std::string::npos)
         << "stderr: " << result.stderr_text;
 }
 
@@ -141,10 +141,10 @@ TEST(CliEndpointContractTest, MissingRpcIpIsReportedAsMissing)
 // 决定 JB 能压到多低。
 TEST(CliPlaybackBufferContractTest, DefaultsToDeviceMinimumPeriod)
 {
-    const auto result = run_client_cli({ "--rpc-ip", "127.0.0.1" });
+    const auto result = run_client_cli({ "--server-ip", "127.0.0.1" });
     EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << result.stderr_text;
     EXPECT_EQ(result.config.playback.frames_per_buffer, 0u)
-        << "未指定 --playback-buffer-frames 时必须为 0（= WASAPI 后端取设备最小周期）";
+        << "未指定 --device-buffer-frames 时必须为 0（= WASAPI 后端取设备最小周期）";
 }
 
 // 显式值必须原样落进 config：CLI 不做折算，折算属于后端契约
@@ -154,7 +154,7 @@ TEST(CliPlaybackBufferContractTest, ExplicitValueReachesConfigUnchanged)
 {
     for (const auto frames : { 0u, 1u, 128u, 480u, 4096u }) {
         const auto result = run_client_cli(
-            { "--rpc-ip", "127.0.0.1", "--playback-buffer-frames", std::to_string(frames) });
+            { "--server-ip", "127.0.0.1", "--device-buffer-frames", std::to_string(frames) });
         EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Run)
             << frames << " stderr: " << result.stderr_text;
         EXPECT_EQ(result.config.playback.frames_per_buffer, frames);

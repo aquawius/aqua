@@ -3240,7 +3240,7 @@ TEST(PlayoutControllerTest, DropToTargetRecordsTargetAndPreDropLead)
         << "lead 是动作前水位（(3936−768)/96=33），不是落点后的 depth";
 }
 
-// ---- 手工 target 硬下限（--playback-floor-target-ms / policy.target_floor_min_ms）----
+// ---- 手工 target 硬下限（--floor-target-ms / policy.target_floor_min_ms）----
 //
 // opt-in 高级旋钮，0 = off（生产默认）。>0 时
 //   effective_floor = max(geometric_floor, drift_floor, floor_target)
@@ -3444,7 +3444,7 @@ TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
     EXPECT_EQ(floored->target_packets(), 6u);
 }
 
-// ---- 固定毫秒 target（--playback-fixed-target-ms）的起步/prefill/reset 播种 ----
+// ---- 固定毫秒 target（--fixed-target-ms）的起步/prefill/reset 播种 ----
 //
 // runtime 在会话几何边界把 fixed_ms 解析成槽数（slots_for_ms_ceil），经
 // policy.initial_target_slots 交给 controller；controller 只做结构性上限

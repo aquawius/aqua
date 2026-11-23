@@ -192,7 +192,7 @@ TEST(ClientRuntimeConfigTest, StartRejectsWildcardServerAddress)
     EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
 }
 
-// 手工 target 硬下限（--playback-floor-target-ms）的 Core 校验：
+// 手工 target 硬下限（--floor-target-ms）的 Core 校验：
 //   0 = off 永远合法；负值 / 非有限值拒绝；>0 必须严格小于 T_max。
 // 尚无会话几何时 T_max 按毫秒容量 − 20ms headroom 估算；连接期还会用换算后的
 // 实际 capacity_slots/packet_ms 再验一次（见下面的 geometry 用例）。
@@ -227,7 +227,7 @@ TEST(ClientRuntimeConfigTest, FloorTargetValidatorRejectsInvalidAndAtOrAboveTMax
     cfg.playout_floor_target_ms = 120.0;
     EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
 
-    // CLI 的 --playback-capacity-ms 也移动 T_max：160ms => T_max 140ms。
+    // CLI 的 --capacity-ms 也移动 T_max：160ms => T_max 140ms。
     cfg.playout_capacity_ms = 160.0;
     cfg.playout_floor_target_ms = 139.9;
     EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
@@ -277,7 +277,7 @@ TEST(ClientRuntimeConfigTest, StartRejectsInvalidFloorTarget)
     }
 }
 
-// 固定 target（--playback-fixed-target-ms）的 Core 校验与 floor 同一套口径：
+// 固定 target（--fixed-target-ms）的 Core 校验与 floor 同一套口径：
 //   0 = 自适应（永远合法）；负值/非有限值拒绝；>0 必须严格小于 T_max。
 // 尚无会话几何时 T_max 按毫秒容量 − 20ms headroom 估算；连接期还会用换算后的
 // 实际 capacity_slots/packet_ms 再验一次（见下面的 geometry 用例）。

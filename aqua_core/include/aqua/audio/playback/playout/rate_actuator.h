@@ -47,7 +47,7 @@ enum class RateLoopState : std::uint8_t { Normal, Freeze, Reset };
 }
 
 struct RateActuatorConfig {
-    // 总开关（--playback-rate-control off 时退回纯离散水位控制）。
+    // 总开关（--disable-rate-control 时退回纯离散水位控制）。
     bool enabled = true;
     // 死区：|lead - target| 小于它就不修正。1.5ms 大于一次 pull 的量化误差，
     // 小于任何可闻的水位偏差。

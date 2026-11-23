@@ -355,7 +355,7 @@ void draw_connection_card(UiState& s)
         ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("留空 = 采用 Server 通告的 UDP 端口（CLI 的 --udp-force-port）。\n填写 = 强制使用该本地端口。");
+            ImGui::SetTooltip("留空 = 采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写 = 强制使用该本地端口。");
         }
 
         ImGui::EndTable();

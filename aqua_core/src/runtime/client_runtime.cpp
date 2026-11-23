@@ -57,7 +57,7 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
     audio::PlayoutController* playout_store, std::uint8_t payload_type,
     std::uint32_t drop_ppm, std::atomic<std::uint64_t>* injected_drops) noexcept
 {
-    // --drop-audio-percent（测试专用）：先判零，关闭时零开销。
+    // --test-drop-audio-percent（测试专用）：先判零，关闭时零开销。
     // **注入点故意放在这里**（arrival_observer_ 之后）：estimator 已经看见这个包，
     // 自适应 target 不会因为注入而抬高。目的只是隔离"播放侧对缺口的反应"，
     // 不等价于真实丢包（真实丢包对 estimator 是可见的）。
@@ -234,7 +234,7 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     if (resolve_playout_target_mode(config).fixed && config.playout_floor_target_ms > 0.0) {
         return std::string {
             "playout_floor_target_ms must be 0 when the fixed target is active "
-            "(--playback-fixed-target-ms > 0 or a frontend fixed target): the fixed target "
+            "(--fixed-target-ms > 0 or a frontend fixed target): the fixed target "
             "skips every adaptive evaluation, so the floor would never be evaluated"
         };
     }
@@ -436,7 +436,7 @@ std::optional<std::string> validate_playout_floor_target(
         return std::format(
             "playout_floor_target_ms ({:g} ms) must be strictly less than T_max "
             "({:.3f} ms = capacity {:.3f} ms - {:g} ms headroom); raise "
-            "--playback-capacity-ms or lower --playback-floor-target-ms",
+            "--capacity-ms or lower --floor-target-ms",
             floor_ms, ceiling.t_max_ms, ceiling.capacity_ms, headroom_ms);
     }
     return std::nullopt;
@@ -461,7 +461,7 @@ std::optional<std::string> validate_playout_fixed_target(
         return std::format(
             "playout_fixed_target_ms ({:g} ms) must be strictly less than T_max "
             "({:.3f} ms = capacity {:.3f} ms - {:g} ms headroom); raise "
-            "--playback-capacity-ms or lower --playback-fixed-target-ms",
+            "--capacity-ms or lower --fixed-target-ms",
             fixed_ms, ceiling.t_max_ms, ceiling.capacity_ms, headroom_ms);
     }
     return std::nullopt;
@@ -591,7 +591,7 @@ bool ClientRuntime::start()
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
-    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} playback_device=\"{}\" playback_buffer_frames={} playback_low_latency={} prefer_current={}",
+    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} output_device=\"{}\" device_buffer_frames={} playback_low_latency={} prefer_current={}",
         aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), aqua::log_quote(config_.client_name),
         config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_startup_target_ms,
         config_.heartbeat_handshake_interval.count(),
@@ -761,7 +761,7 @@ bool ClientRuntime::start()
                     if (!push_gate->allows_push()) {
                         return;
                     }
-                    // --playback-trace 伴生行：POT（arrival 观测）不带 media_frame，
+                    // --packet-trace 伴生行：POT（arrival 观测）不带 media_frame，
                     // 这里补帧身份四元组供离线对账（media_frame/F == seq）。
                     if (packet_trace) {
                         log_trace_fmt("event=playout.pof seq={} media_frame={} timestamp={} ssrc=0x{:08X}",
@@ -1070,7 +1070,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         static_cast<int>(format.encoding), packet_ms_);
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
         / static_cast<double>(format.sample_rate);
-    // 手工 target 硬下限（--playback-floor-target-ms）：连接期用**会话实际几何**
+    // 手工 target 硬下限（--floor-target-ms）：连接期用**会话实际几何**
     // 精确校验。CLI/start 期只能按毫秒容量估算 T_max；这里 capacity 已换算成槽，
     // 必须再验一次，越界直接拒绝启动（不静默钳制），否则 target_ms_for 的
     // [floor, T_max] 区间会反转，安全帽被下界击穿。
@@ -1192,9 +1192,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 固定 target 与 floor 互斥（连接期已由 start 的聚合校验拒绝），这里 0 即可。
     policy.target_floor_min_ms = config_.playout_floor_target_ms;
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
-    //   --playback-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
-    //   --playback-no-splice ：关掉接缝淡化（身份路径 A/B）
-    //   --playback-stall-peak-cap-ms：毫秒口径，>=0（含 0 = 关闭）直接生效；
+    //   --disable-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
+    //   --disable-splice ：关掉接缝淡化（身份路径 A/B）
+    //   --stall-peak-cap-ms：毫秒口径，>=0（含 0 = 关闭）直接生效；
     //   <0 时回退旧的槽口径（C ABI/GUI），保持旧前端行为不变
     if (!config_.playout_pcm_concealment) {
         policy.pcm_fill_ms = 0.0;
@@ -1244,7 +1244,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
     // controller 与 estimator 同寿（自适应开时）。
-    // stall 门在 Core 解析成最终毫秒值（--playback-stall-threshold-ms；旧包周期
+    // stall 门在 Core 解析成最终毫秒值（--stall-threshold-ms；旧包周期
     // 字段只服务 C ABI/GUI）：0 = 关检测（"stall 剔除到底有没有用"的唯一 A/B
     // 手段），>0 = 精确门（不再套 15ms 下限），<0 = auto。峰值衰减速度决定
     // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
@@ -1346,7 +1346,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     estimates.stall_peak_ms);
                 last_stalls = estimates.stall_events;
             }
-            // 逐包 trace（--playback-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
+            // 逐包 trace（--packet-trace，默认关）：字段取够离线重放（seq/ts/arr_ns），
             // 尾巴是当时的观测与决策。级别 trace：274 行/s 不该进默认 debug 视图。
             if (packet_trace) {
                 log_trace_fmt(

@@ -85,7 +85,7 @@ Server 契约（ConnectAck：encoding + channels + sample_rate）
 | 低延迟降级 | 请求低延迟时若 `openStream` 返回 `AAUDIO_ERROR_UNAVAILABLE`，用**全新 builder** 以 `NONE` 重开一次；只重试一次、只对这个错误码。 |
 | 回读 | `AAudioStream_getPerformanceMode` 的实际值进入启动日志与诊断；降级不会被隐藏。 |
 | framesPerCallback | 不设置固定值（0 = 设备原生 burst），播放窗口的几何地板用实际 callback 帧数校正。 |
-| buffer 容量 | C API `playback_frames_per_buffer` 非 0 时只设 `setBufferCapacityInFrames`（上限；CLI 侧同名语义是 `--playback-buffer-frames`）；实际 buffer size 由 AAudio 决定，本后端不调用 `setBufferSizeInFrames`。App 目前固定传 0。 |
+| buffer 容量 | C API `playback_frames_per_buffer` 非 0 时只设 `setBufferCapacityInFrames`（上限；CLI 侧同名语义是 `--device-buffer-frames`）；实际 buffer size 由 AAudio 决定，本后端不调用 `setBufferSizeInFrames`。App 目前固定传 0。 |
 | Usage | `AAUDIO_USAGE_MEDIA`。 |
 | xrun/回调开销 | 回调计数、xrun 采样、callback cost/overrun 进诊断。 |
 

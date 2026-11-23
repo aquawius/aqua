@@ -85,7 +85,7 @@ aqua::cli::ParseOutcome run_server_help(const char* program, std::string& stdout
 
 CliOutcome run_with_defaults(std::vector<std::string> extra = {})
 {
-    std::vector<std::string> args { "--rpc-ip", "127.0.0.1" };
+    std::vector<std::string> args { "--server-ip", "127.0.0.1" };
     args.insert(args.end(), extra.begin(), extra.end());
     return run_client_cli(args);
 }
@@ -172,16 +172,16 @@ TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
 {
     const std::vector<std::string> numeric_options {
         "--request-packet-ms",
-        "--playback-capacity-ms",
-        "--playback-startup-target-ms",
-        "--playback-floor-target-ms",
-        "--playback-stall-peak-cap-ms",
-        "--playback-stall-decay",
-        "--playback-stall-threshold-ms",
-        "--playback-event-eval-threshold-ms", "--playback-event-eval-interval-ms",
-        "--playback-fixed-target-ms",
-        "--drop-audio-percent",
-        "--playback-endpoint-padding-periods",
+        "--capacity-ms",
+        "--startup-target-ms",
+        "--floor-target-ms",
+        "--stall-peak-cap-ms",
+        "--stall-decay-ms-per-s",
+        "--stall-threshold-ms",
+        "--stall-event-eval-threshold-ms", "--stall-event-eval-interval-ms",
+        "--fixed-target-ms",
+        "--test-drop-audio-percent",
+        "--endpoint-padding-periods",
     };
     for (const auto& option : numeric_options) {
         for (const char* value : { "nan", "inf", "-inf" }) {
@@ -196,11 +196,11 @@ TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
 
 TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeValues)
 {
-    const auto result = run_with_defaults({ "--playback-capacity-ms", "88", "--playback-startup-target-ms", "22",
-        "--playback-floor-target-ms", "20",
-        "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold-ms", "0",
-        "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "250",
-        "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
+    const auto result = run_with_defaults({ "--capacity-ms", "88", "--startup-target-ms", "22",
+        "--floor-target-ms", "20",
+        "--stall-peak-cap-ms", "0", "--stall-decay-ms-per-s", "0", "--stall-threshold-ms", "0",
+        "--stall-event-eval-threshold-ms", "0", "--stall-event-eval-interval-ms", "250",
+        "--disable-conceal", "--disable-splice", "--disable-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
@@ -221,9 +221,9 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_FALSE(cfg.playout_rate_control);
 
     const auto& prov = cfg.playout_option_provenance;
-    EXPECT_TRUE(prov.capacity) << "显式传 --playback-capacity-ms 必须置位";
-    EXPECT_TRUE(prov.startup_target) << "显式传 --playback-startup-target-ms 必须置位";
-    EXPECT_TRUE(prov.floor_target) << "显式传 --playback-floor-target-ms 必须置位";
+    EXPECT_TRUE(prov.capacity) << "显式传 --capacity-ms 必须置位";
+    EXPECT_TRUE(prov.startup_target) << "显式传 --startup-target-ms 必须置位";
+    EXPECT_TRUE(prov.floor_target) << "显式传 --floor-target-ms 必须置位";
     EXPECT_TRUE(prov.stall_peak_cap);
     EXPECT_TRUE(prov.stall_decay);
     EXPECT_TRUE(prov.stall_threshold_ms);
@@ -237,26 +237,26 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
 TEST(CliClientOptionsContractTest, EventEvalThresholdAndIntervalAreValidated)
 {
     const auto threshold_zero = run_with_defaults(
-        { "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "0" });
+        { "--stall-event-eval-threshold-ms", "0", "--stall-event-eval-interval-ms", "0" });
     ASSERT_EQ(threshold_zero.outcome, aqua::cli::ParseOutcome::Run)
         << threshold_zero.stderr_text;
     EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_stall_threshold_ms, 0.0);
     EXPECT_DOUBLE_EQ(threshold_zero.config.playout_event_eval_min_interval_ms, 0.0);
 
     const auto tuned = run_with_defaults(
-        { "--playback-event-eval-threshold-ms", "35", "--playback-event-eval-interval-ms", "500" });
+        { "--stall-event-eval-threshold-ms", "35", "--stall-event-eval-interval-ms", "500" });
     ASSERT_EQ(tuned.outcome, aqua::cli::ParseOutcome::Run) << tuned.stderr_text;
     EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_stall_threshold_ms, 35.0);
     EXPECT_DOUBLE_EQ(tuned.config.playout_event_eval_min_interval_ms, 500.0);
 
-    expect_error(run_with_defaults({ "--playback-event-eval-threshold-ms", "-1" }),
-        "playback-event-eval-threshold-ms");
+    expect_error(run_with_defaults({ "--stall-event-eval-threshold-ms", "-1" }),
+        "stall-event-eval-threshold-ms");
     expect_error(
-        run_with_defaults({ "--playback-event-eval-interval-ms", "0" }),
-        "playback-event-eval-interval-ms");
+        run_with_defaults({ "--stall-event-eval-interval-ms", "0" }),
+        "stall-event-eval-interval-ms");
     expect_error(
-        run_with_defaults({ "--playback-event-eval-interval-ms", "-5" }),
-        "playback-event-eval-interval-ms");
+        run_with_defaults({ "--stall-event-eval-interval-ms", "-5" }),
+        "stall-event-eval-interval-ms");
 }
 
 TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsStillResolved)
@@ -267,16 +267,16 @@ TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsS
     EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_slots, -1.0) << "CLI 不再写槽口径";
 
-    const auto zero = run_with_defaults({ "--playback-stall-peak-cap-ms", "0" });
+    const auto zero = run_with_defaults({ "--stall-peak-cap-ms", "0" });
     ASSERT_EQ(zero.outcome, aqua::cli::ParseOutcome::Run) << zero.stderr_text;
     EXPECT_DOUBLE_EQ(zero.config.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_TRUE(zero.config.playout_option_provenance.stall_peak_cap);
 
-    const auto negative = run_with_defaults({ "--playback-stall-peak-cap-ms", "-5" });
+    const auto negative = run_with_defaults({ "--stall-peak-cap-ms", "-5" });
     ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
     EXPECT_DOUBLE_EQ(negative.config.playout_stall_peak_cap_ms, -5.0);
 
-    const auto twelve = run_with_defaults({ "--playback-stall-peak-cap-ms", "12" });
+    const auto twelve = run_with_defaults({ "--stall-peak-cap-ms", "12" });
     ASSERT_EQ(twelve.outcome, aqua::cli::ParseOutcome::Run) << twelve.stderr_text;
     EXPECT_DOUBLE_EQ(twelve.config.playout_stall_peak_cap_ms, 12.0);
 
@@ -316,7 +316,7 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
     for (const double ms : { 0.0, 10.0, 15.0, 50.0 }) {
         SCOPED_TRACE(ms);
         const auto result = run_with_defaults(
-            { "--playback-stall-threshold-ms", std::format("{:g}", ms) });
+            { "--stall-threshold-ms", std::format("{:g}", ms) });
         ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
         EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_ms, ms);
         EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_packets, 5.0)
@@ -328,7 +328,7 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
     }
 
     // 任意负值都是 auto 哨兵（不只是 -1）。
-    const auto negative = run_with_defaults({ "--playback-stall-threshold-ms", "-5" });
+    const auto negative = run_with_defaults({ "--stall-threshold-ms", "-5" });
     ASSERT_EQ(negative.outcome, aqua::cli::ParseOutcome::Run) << negative.stderr_text;
     EXPECT_DOUBLE_EQ(
         aqua::runtime::resolve_estimator_stall_threshold_ms(negative.config, 2.0), 15.0)
@@ -338,7 +338,7 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
     // cxxopts 的数值词法转换会在进入 parse_client_cli 之前就拒绝它们（错误文本是
     // "Argument 'nan' failed to parse"），所以这里只钉"必须 Error + 有错误输出"。
     for (const char* value : { "nan", "inf", "-inf" }) {
-        const auto out = run_with_defaults({ "--playback-stall-threshold-ms", value });
+        const auto out = run_with_defaults({ "--stall-threshold-ms", value });
         EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << value;
         EXPECT_FALSE(out.stderr_text.empty()) << value;
     }
@@ -350,8 +350,8 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
 
 TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions)
 {
-    // 旧 --jb-* 词族与这次硬切的槽口径 --playback-stall-peak-cap / 包周期口径
-    // --playback-stall-threshold 必须彻底消失，而不是被静默忽略——否则用户会
+    // 旧 --jb-* 词族、早前硬切的槽口径/包周期/布尔拼写，以及本次 P5 客户端
+    // 命名整理硬切掉的旧名，都必须彻底消失，而不是被静默忽略——否则用户会
     // 以为它在生效。未知选项在解析期就抛，布尔 flag 不必补值。
     const std::vector<std::string> retired {
         "--jb-capacity-ms",
@@ -370,6 +370,29 @@ TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions
         "--playback-stall-peak-cap",
         "--playback-stall-threshold",
         "--playback-fixed-target",
+        // P5：连接 / 播放 / 输出 / 测试钩子的旧拼写（没有别名）。
+        "--rpc-ip",
+        "--rpc-port",
+        "--udp-force-port",
+        "--playback-capacity-ms",
+        "--playback-startup-target-ms",
+        "--playback-floor-target-ms",
+        "--playback-stall-peak-cap-ms",
+        "--playback-stall-decay",
+        "--playback-stall-threshold-ms",
+        "--playback-event-eval-threshold-ms",
+        "--playback-event-eval-interval-ms",
+        "--playback-fixed-target-ms",
+        "--playback-no-rate-control",
+        "--playback-rate-control",
+        "--playback-no-conceal",
+        "--playback-no-splice",
+        "--playback-trace",
+        "--playback-buffer-frames",
+        "--playback-endpoint-padding-periods",
+        "--playback-device-id",
+        "--drop-audio-percent",
+        "--playback-test-force-target-slots",
     };
     for (const auto& flag : retired) {
         SCOPED_TRACE(flag);
@@ -379,19 +402,19 @@ TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions
 
 TEST(CliClientOptionsContractTest, DropAudioPercentIsBounded)
 {
-    ASSERT_EQ(run_with_defaults({ "--drop-audio-percent", "0" }).outcome,
+    ASSERT_EQ(run_with_defaults({ "--test-drop-audio-percent", "0" }).outcome,
         aqua::cli::ParseOutcome::Run);
-    ASSERT_EQ(run_with_defaults({ "--drop-audio-percent", "100" }).outcome,
+    ASSERT_EQ(run_with_defaults({ "--test-drop-audio-percent", "100" }).outcome,
         aqua::cli::ParseOutcome::Run);
-    expect_error(run_with_defaults({ "--drop-audio-percent", "101" }), "drop-audio-percent");
-    expect_error(run_with_defaults({ "--drop-audio-percent", "-1" }), "drop-audio-percent");
+    expect_error(run_with_defaults({ "--test-drop-audio-percent", "101" }), "test-drop-audio-percent");
+    expect_error(run_with_defaults({ "--test-drop-audio-percent", "-1" }), "test-drop-audio-percent");
 }
 
 TEST(CliClientOptionsContractTest, CapacityAndMinTargetRejectValuesThatCannotBeExpressed)
 {
-    expect_error(run_with_defaults({ "--playback-capacity-ms", "0" }), "playback-capacity-ms");
-    expect_error(run_with_defaults({ "--playback-capacity-ms", "-110" }), "playback-capacity-ms");
-    expect_error(run_with_defaults({ "--playback-startup-target-ms", "-1" }), "playback-startup-target-ms");
+    expect_error(run_with_defaults({ "--capacity-ms", "0" }), "capacity-ms");
+    expect_error(run_with_defaults({ "--capacity-ms", "-110" }), "capacity-ms");
+    expect_error(run_with_defaults({ "--startup-target-ms", "-1" }), "startup-target-ms");
 }
 
 // 高级手工下限：默认 0（off）；正值原样进入 config 并标记来源；负值/非有限值
@@ -403,41 +426,41 @@ TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
     EXPECT_DOUBLE_EQ(defaults.config.playout_floor_target_ms, 0.0);
     EXPECT_FALSE(defaults.config.playout_option_provenance.floor_target);
 
-    const auto positive = run_with_defaults({ "--playback-floor-target-ms", "20" });
+    const auto positive = run_with_defaults({ "--floor-target-ms", "20" });
     ASSERT_EQ(positive.outcome, aqua::cli::ParseOutcome::Run) << positive.stderr_text;
     EXPECT_DOUBLE_EQ(positive.config.playout_floor_target_ms, 20.0);
     EXPECT_TRUE(positive.config.playout_option_provenance.floor_target);
 
     // 默认 110ms capacity => T_max = 90ms。89.9 合法、90 及以上拒绝。
-    const auto below = run_with_defaults({ "--playback-floor-target-ms", "89.9" });
+    const auto below = run_with_defaults({ "--floor-target-ms", "89.9" });
     ASSERT_EQ(below.outcome, aqua::cli::ParseOutcome::Run) << below.stderr_text;
     EXPECT_DOUBLE_EQ(below.config.playout_floor_target_ms, 89.9);
-    expect_error(run_with_defaults({ "--playback-floor-target-ms", "90" }), "T_max");
-    expect_error(run_with_defaults({ "--playback-floor-target-ms", "120" }), "T_max");
+    expect_error(run_with_defaults({ "--floor-target-ms", "90" }), "T_max");
+    expect_error(run_with_defaults({ "--floor-target-ms", "120" }), "T_max");
 
     // 显式 capacity 同样影响 T_max：160ms capacity => 140ms 起拒绝。
-    expect_error(run_with_defaults({ "--playback-capacity-ms", "160",
-                                      "--playback-floor-target-ms", "140" }),
+    expect_error(run_with_defaults({ "--capacity-ms", "160",
+                                      "--floor-target-ms", "140" }),
         "T_max");
     const auto big = run_with_defaults(
-        { "--playback-capacity-ms", "160", "--playback-floor-target-ms", "139.9" });
+        { "--capacity-ms", "160", "--floor-target-ms", "139.9" });
     ASSERT_EQ(big.outcome, aqua::cli::ParseOutcome::Run) << big.stderr_text;
     EXPECT_DOUBLE_EQ(big.config.playout_floor_target_ms, 139.9);
 
-    expect_error(run_with_defaults({ "--playback-floor-target-ms", "-1" }),
-        "playback-floor-target-ms");
+    expect_error(run_with_defaults({ "--floor-target-ms", "-1" }),
+        "floor-target-ms");
     // 非有限值必须显式报错：CLI 的 finite 检查与 Core 的
     // validate_playout_floor_target 都会拒绝，绝不静默接受。
     for (const auto* non_finite : { "inf", "nan" }) {
-        const auto out = run_with_defaults({ "--playback-floor-target-ms", non_finite });
+        const auto out = run_with_defaults({ "--floor-target-ms", non_finite });
         EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << out.stderr_text;
         EXPECT_FALSE(out.stderr_text.empty()) << "非有限值必须报错而不是静默接受";
     }
 }
 
-// --playback-fixed-target-ms：毫秒是权威口径（旧的布尔 --playback-fixed-target 已硬切）。
+// --fixed-target-ms：毫秒是权威口径（旧的布尔 --playback-fixed-target 已硬切）。
 // 0 = 自适应（默认）；2.5/5/10/20/40/80 原样保留为 ms（不换算成槽、不乘/除 ptime）；
-// 负值/非有限值/>= T_max 解析期拒绝；与 --playback-floor-target-ms 互斥；
+// 负值/非有限值/>= T_max 解析期拒绝；与 --floor-target-ms 互斥；
 // CLI 不写旧布尔 playout_adaptive_target（C ABI/GUI 的 4 槽兼容路径）。
 TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOption)
 {
@@ -451,7 +474,7 @@ TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOpt
     for (const double ms : cases) {
         SCOPED_TRACE(ms);
         const auto result = run_with_defaults(
-            { "--playback-fixed-target-ms", std::format("{:g}", ms) });
+            { "--fixed-target-ms", std::format("{:g}", ms) });
         ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
         EXPECT_DOUBLE_EQ(result.config.playout_fixed_target_ms, ms)
             << "毫秒必须原样进入 config";
@@ -465,64 +488,130 @@ TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOpt
     }
 
     // 显式 0 与默认等价（来源标记为 cli，但不改变行为）。
-    const auto explicit_zero = run_with_defaults({ "--playback-fixed-target-ms", "0" });
+    const auto explicit_zero = run_with_defaults({ "--fixed-target-ms", "0" });
     ASSERT_EQ(explicit_zero.outcome, aqua::cli::ParseOutcome::Run) << explicit_zero.stderr_text;
     EXPECT_TRUE(explicit_zero.config.playout_option_provenance.fixed_target);
     EXPECT_DOUBLE_EQ(explicit_zero.config.playout_fixed_target_ms, 0.0);
     EXPECT_TRUE(aqua::runtime::playout_target_is_adaptive(explicit_zero.config));
 
     // 默认 capacity 110ms => T_max = 90ms：89.9 合法，90 起拒绝（不静默钳制）。
-    const auto below = run_with_defaults({ "--playback-fixed-target-ms", "89.9" });
+    const auto below = run_with_defaults({ "--fixed-target-ms", "89.9" });
     ASSERT_EQ(below.outcome, aqua::cli::ParseOutcome::Run) << below.stderr_text;
     EXPECT_DOUBLE_EQ(below.config.playout_fixed_target_ms, 89.9);
-    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "90" }), "T_max");
-    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "120" }), "T_max");
-    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "-1" }),
-        "playback-fixed-target-ms");
+    expect_error(run_with_defaults({ "--fixed-target-ms", "90" }), "T_max");
+    expect_error(run_with_defaults({ "--fixed-target-ms", "120" }), "T_max");
+    expect_error(run_with_defaults({ "--fixed-target-ms", "-1" }),
+        "fixed-target-ms");
 
     // 固定 target 与 floor 互斥：floor 只在自适应评估里生效，固定模式会静默忽略它。
     expect_error(run_with_defaults(
-                     { "--playback-fixed-target-ms", "20", "--playback-floor-target-ms", "20" }),
+                     { "--fixed-target-ms", "20", "--floor-target-ms", "20" }),
         "playout_floor_target_ms");
 
     // 旧布尔拼写硬切：未知选项失败（不映射成 4 槽、也不映射到毫秒）。
     expect_error(run_with_defaults({ "--playback-fixed-target" }), "playback-fixed-target");
 }
 
-// --playback-rate-control 的完整真值表：默认开、显式 true、显式 false、
-// --playback-no-rate-control 简写，以及两种写法同时出现时简写获胜。
-TEST(CliClientOptionsContractTest, RateControlTruthTableAndShorthandOverride)
+// 速率控制只有一个否定开关：默认开，--disable-rate-control 关；旧的
+// 正向 / 否定拼写都已硬切，没有“两者同时出现谁赢”的真值表了。
+TEST(CliClientOptionsContractTest, RateControlIsEnabledByDefaultAndTheDisableFlagTurnsItOff)
 {
     const auto defaulted = run_with_defaults();
     ASSERT_EQ(defaulted.outcome, aqua::cli::ParseOutcome::Run) << defaulted.stderr_text;
-    EXPECT_TRUE(defaulted.config.playout_rate_control) << "两者都不传：速率控制默认开";
+    EXPECT_TRUE(defaulted.config.playout_rate_control) << "不传：速率控制默认开";
 
-    const auto explicit_true = run_with_defaults({ "--playback-rate-control=true" });
-    ASSERT_EQ(explicit_true.outcome, aqua::cli::ParseOutcome::Run) << explicit_true.stderr_text;
-    EXPECT_TRUE(explicit_true.config.playout_rate_control) << "显式 true 必须生效";
+    const auto disabled = run_with_defaults({ "--disable-rate-control" });
+    ASSERT_EQ(disabled.outcome, aqua::cli::ParseOutcome::Run) << disabled.stderr_text;
+    EXPECT_FALSE(disabled.config.playout_rate_control)
+        << "--disable-rate-control 必须落到与旧 --playback-no-rate-control 相同的配置";
 
-    const auto explicit_false = run_with_defaults({ "--playback-rate-control=false" });
+    // 布尔选项显式 =false 仍表示“不关闭”；这不是正向形式，也不改变默认。
+    const auto explicit_false = run_with_defaults({ "--disable-rate-control=false" });
     ASSERT_EQ(explicit_false.outcome, aqua::cli::ParseOutcome::Run) << explicit_false.stderr_text;
-    EXPECT_FALSE(explicit_false.config.playout_rate_control) << "显式 false 必须关掉执行器";
+    EXPECT_TRUE(explicit_false.config.playout_rate_control);
 
-    const auto shorthand = run_with_defaults({ "--playback-no-rate-control" });
-    ASSERT_EQ(shorthand.outcome, aqua::cli::ParseOutcome::Run) << shorthand.stderr_text;
-    EXPECT_FALSE(shorthand.config.playout_rate_control) << "--playback-no-rate-control 仍是否定简写";
-
-    const auto both = run_with_defaults({ "--playback-rate-control=true", "--playback-no-rate-control" });
-    ASSERT_EQ(both.outcome, aqua::cli::ParseOutcome::Run) << both.stderr_text;
-    EXPECT_FALSE(both.config.playout_rate_control) << "两种形式同时出现时 --playback-no-rate-control 获胜";
+    // 旧正向 / 否定拼写都按未知选项失败：新名字没有正向形式。
+    expect_error(run_with_defaults({ "--playback-rate-control=true" }), "playback-rate-control");
+    expect_error(run_with_defaults({ "--playback-no-rate-control" }), "playback-no-rate-control");
 }
 
 // 两个前端的 usage 都取 argv[0] 的 basename：CLI 与 GUI 复用同一个 parser 时，
 // 帮助行显示各自真实的入口名；--version 的短产品名与 usage 行互不影响。
-TEST(CliUsageContractTest, UsageLineUsesTheExecutableBasename)
+// P5 还钉住 client 帮助只广告新名字，并按 cxxopts 的 HelpGroup 分节。
+TEST(CliUsageContractTest, HelpUsesExecutableBasenameAndAdvertisesOnlyTheNewNamingContract)
 {
     const auto client_help = run_client_cli({ "--help" }, "C:/tools/aqua_client_cli.exe");
     ASSERT_EQ(client_help.outcome, aqua::cli::ParseOutcome::Help) << client_help.stderr_text;
     EXPECT_NE(client_help.stdout_text.find("Usage:\n  aqua_client_cli.exe [OPTION...]"),
         std::string::npos)
         << "client usage 未采用 argv[0]: " << client_help.stdout_text;
+
+    // 新名字必须全部出现在帮助里（帮助是用户的唯一发现入口）。
+    const std::vector<std::string> advertised {
+        "--server-ip",
+        "--server-port",
+        "--udp-port-override",
+        "--capacity-ms",
+        "--startup-target-ms",
+        "--floor-target-ms",
+        "--stall-peak-cap-ms",
+        "--stall-decay-ms-per-s",
+        "--stall-threshold-ms",
+        "--stall-event-eval-threshold-ms",
+        "--stall-event-eval-interval-ms",
+        "--fixed-target-ms",
+        "--disable-rate-control",
+        "--disable-conceal",
+        "--disable-splice",
+        "--packet-trace",
+        "--device-buffer-frames",
+        "--endpoint-padding-periods",
+        "--output-device",
+        "--test-drop-audio-percent",
+        "--test-force-target-slots",
+    };
+    for (const auto& option : advertised) {
+        EXPECT_NE(client_help.stdout_text.find(option), std::string::npos)
+            << option << " missing from client help";
+    }
+
+    // 旧名字必须从帮助里消失（不是“还列着但解析拒绝”）。
+    const std::vector<std::string> removed {
+        "--rpc-ip",
+        "--rpc-port",
+        "--udp-force-port",
+        "--playback-capacity-ms",
+        "--playback-startup-target-ms",
+        "--playback-floor-target-ms",
+        "--playback-stall-peak-cap-ms",
+        "--playback-stall-decay",
+        "--playback-stall-threshold-ms",
+        "--playback-event-eval-threshold-ms",
+        "--playback-event-eval-interval-ms",
+        "--playback-fixed-target-ms",
+        "--playback-no-rate-control",
+        "--playback-rate-control",
+        "--playback-no-conceal",
+        "--playback-no-splice",
+        "--playback-trace",
+        "--playback-buffer-frames",
+        "--playback-endpoint-padding-periods",
+        "--playback-device-id",
+        "--drop-audio-percent",
+        "--playback-test-force-target-slots",
+    };
+    for (const auto& option : removed) {
+        EXPECT_EQ(client_help.stdout_text.find(option), std::string::npos)
+            << "old " << option << " still advertised in client help";
+    }
+
+    // cxxopts 原生 HelpGroup：分组标题必须是稳定、可读的，不引入自定义帮助打印器。
+    for (const char* heading : { "General options:", "Connection options:",
+             "Stream request options:", "Playout options:", "Feature options:",
+             "Output options:", "Test only options:" }) {
+        EXPECT_NE(client_help.stdout_text.find(heading), std::string::npos)
+            << "help group heading missing: " << heading;
+    }
 
     std::string server_stdout;
     const auto server_help = run_server_help("C:\\Aqua\\aqua_server_gui.exe", server_stdout);

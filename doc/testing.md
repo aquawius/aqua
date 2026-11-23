@@ -125,7 +125,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   ClientRuntime 用例锁定连接期解析（`init_target_ms`/`target_ms` = 固定值）、
   `target_generation`/`target_changes`/`event_eval_count` 恒 0（自适应评估从未运行）、
   旧布尔仍是 4 槽、低于几何地板不拒绝/不抬升、强制槽钩子 inert。
-- **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
+- **forced-T 测试钩子**：`--test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
 - **stall 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s
   时提前走一次常规评估；相等时间戳的重复 push 合并为同一拍，时钟回退按 reset 语义到期。
@@ -153,7 +153,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 `aqua_cli_contract_tests` 只测参数解析层，不碰设备/socket。核心不是“能解析”，而是
 **CLI 拒绝 ⟺ `runtime::validate_client_endpoint` 拒绝**：客户端 parser 直接调用 Core 的
 同一份校验函数，两个方向都会红（parser 更严/更松都不行）。覆盖 v4-mapped、通配地址、
-端口 0、非字面量、无 zone 的 link-local、合法字面量落配置、缺 `--rpc-ip` 的独立消息。
+端口 0、非字面量、无 zone 的 link-local、合法字面量落配置、缺 `--server-ip` 的独立消息。
 
 ### 4.4 C API / JNI 位置契约
 
@@ -249,14 +249,14 @@ client --UDP--> proxy:listen-port --UDP--> server:upstream-port   (up)
 client <--UDP-- proxy:listen-port <--UDP-- server:upstream-port   (down)
 ```
 
-代理跑在 **server 主机**上；客户端用 `--udp-force-port <listen-port>` 把服务端通告的 UDP
+代理跑在 **server 主机**上；客户端用 `--udp-port-override <listen-port>` 把服务端通告的 UDP
 端口覆盖成代理端口。代理从第一个 up 包学习真实客户端 endpoint（单客户端）；`--upstream-host`
 必须是 server UDP socket 的 **源/绑定地址**，down 包按 `sender == upstream endpoint` 分类。
 启动示例（占位值按现场替换）：
 
 ```powershell
 .\aqua_udp_impair.exe --listen-port 52000 --upstream-port 50051 --upstream-host <server-bind-ip> --seed 42
-.\aqua_client_cli.exe --rpc-ip <server-ip> --udp-force-port 52000
+.\aqua_client_cli.exe --server-ip <server-ip> --udp-port-override 52000
 ```
 
 ### 6.2 损伤模型与控制
@@ -323,14 +323,14 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
    二进制，再用 `scripts/analyze_cli_log.py <client.log> [server.log]` 汇总。
 6. **真实链路复跑**：server/client 都用 Debug 构建，客户端加
    `--log-level debug --log-file <path>`；需要逐包语料再加
-   `--playback-trace --log-level trace --log-file <path>`（trace 会改变 timing，不能作为性能基线）。
+   `--packet-trace --log-level trace --log-file <path>`（trace 会改变 timing，不能作为性能基线）。
    损伤复现用 `aqua_udp_impair` 固定 seed，并在每轮前 `reset`。
 7. **设备相关失败**：先看是 `GTEST_SKIP` 还是断言失败；WASAPI 用例在没有端点时跳过是预期，
    断言失败要看具体 endpoint/格式/错误码，不要用“换一台有声音的机器”掩盖配置错误。
 8. **Android/GUI**：没有 ctest 入口；按 §7 的平台边界在真机上复跑（连接/断开、设备切换、
    前后台、音频焦点、logcat `aqua`），保留构建日志，不要用 host C API 测试替代。
 
-调试日志/宏的门控与 `--playback-trace` 的开关语义见 [diagnostics.md](diagnostics.md)；不要长期
+调试日志/宏的门控与 `--packet-trace` 的开关语义见 [diagnostics.md](diagnostics.md)；不要长期
 开着 RT 日志或逐包 trace 做性能/稳定性结论。
 
 ## 9. 未覆盖与明确不做

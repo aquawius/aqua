@@ -44,12 +44,12 @@ int main(int argc, char** argv)
         if (!log_file.empty()) {
             aqua::log_info_fmt("event=cli.logging file=\"{}\"", aqua::log_quote(log_file));
         }
-        // --playback-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
+        // --packet-trace 的行是 trace 级（274 行/s 的 firehose）：级别不够时明确
         // 告知，避免"开了却没有输出"。控制台只会刷屏，务必配 --log-file 落盘。
         if (cfg.playout_packet_trace && !aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-            aqua::log_warn("event=cli.trace_filtered flag=\"--playback-trace\" required_level=trace log_file_flag=\"--log-file\"");
+            aqua::log_warn("event=cli.trace_filtered flag=\"--packet-trace\" required_level=trace log_file_flag=\"--log-file\"");
         }
-        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} floor_target_ms={:g} fixed_target_ms={:g} heartbeat_handshake_interval_ms={} udp_force_port={} playback_device=\"{}\" playback_buffer_frames={} adaptive={} pcm_concealment={} splice={}",
+        aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} floor_target_ms={:g} fixed_target_ms={:g} heartbeat_handshake_interval_ms={} udp_port_override={} output_device=\"{}\" device_buffer_frames={} adaptive={} pcm_concealment={} splice={}",
             aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), aqua::log_quote(cfg.client_name),
             cfg.playout_capacity_ms, cfg.playout_startup_target_ms, cfg.playout_floor_target_ms,
             cfg.playout_fixed_target_ms,
@@ -58,7 +58,7 @@ int main(int argc, char** argv)
             aqua::log_quote(cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system")),
             cfg.playback.frames_per_buffer, aqua::runtime::playout_target_is_adaptive(cfg),
             cfg.playout_pcm_concealment, cfg.playout_splice_enabled);
-        // --playback-* 的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
+        // 播放参数的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
         // 有意**不**挂在 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 下——它是启动期一次性
         // 诊断，而 Release 现场（两个调试宏都关）恰恰最需要它。后缀 cli =
         // 命令行显式指定，default = 取 playout_config.h 的默认值。

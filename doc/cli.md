@@ -91,7 +91,7 @@ return 退出码（见 §6.1）
 5. 其余语义校验（必填、互斥、范围、端点、设备解析）在这之后执行。
 
 因此 `--help` / `--version` / `--list-devices` **绕过业务校验**：例如
-`aqua_client_cli --list-devices` 不需要 `--rpc-ip`，`aqua_server_cli --version --default-codec bogus`
+`aqua_client_cli --list-devices` 不需要 `--server-ip`，`aqua_server_cli --version --default-codec bogus`
 也会先打印版本。但**语法错误仍然优先失败**：`--version --no-such-option` 退出 1。
 
 ### 3.3 argv[0]、help 与 version
@@ -202,7 +202,7 @@ main ioc（单线程）
 - 控制线程等待用 `wait_control_wake(分片 ≤50ms)`：周期 tick、事件唤醒、stop 请求
   三者都能在 ≤50ms 内被观察到；设备错误恢复不必等满 500ms。
 - 控制线程里会打印耗时 ≥5ms 的 poll（debug），但设备枚举/切换本身已经不在网络 ioc 上。
-- CLI 的 `--playback-trace` 打开而日志级别不到 trace 时，启动期发一条 warn（行被过滤掉）。
+- CLI 的 `--packet-trace` 打开而日志级别不到 trace 时，启动期发一条 warn（行被过滤掉）。
 - CLI **不做自动重连**：`Degraded`/`Fatal` 是终态，重连属于 App/GUI 层的会话编排
   （Android App 的做法见 [android.md](android.md)）。
 
@@ -217,7 +217,7 @@ main ioc（单线程）
 | TCP 控制面 Keepalive | 1s | 1s | `CONTROL_KEEPALIVE_INTERVAL` |
 | UDP 握手期 heartbeat | 1s | 1s | `HEARTBEAT_HANDSHAKE_INTERVAL` |
 | UDP 稳态 heartbeat | 1s | 1s | `HEARTBEAT_INTERVAL` |
-| `--playback-trace` 逐包行 | — | 跟随收包速率（trace 级） | `client_main` + push strand |
+| `--packet-trace` 逐包行 | — | 跟随收包速率（trace 级） | `client_main` + push strand |
 | 第二次信号强制退出 | 立即 | 立即 | `_Exit(128+signo)` |
 
 数字的完整清单与判死阈值见 [configuration.md](configuration.md) §2.2 / §5；本表只说明
@@ -261,47 +261,47 @@ CLI 侧由谁、以什么节奏驱动。
 
 | 参数 | 语义与约束 |
 |---|---|
-| `--rpc-ip <literal>` | **必填**。服务端控制面地址；具体 IPv4/IPv6 字面量，不解析 DNS，不接受通配或 v4-mapped。经 Core `validate_client_endpoint` 校验。 |
-| `--rpc-port <port>` | 控制面 TCP 端口；0 被拒绝。 |
-| `--udp-force-port <port>` | 覆盖服务端通告的 UDP **端口**，不覆盖地址（地址恒为控制连接对端）。0 被拒绝。 |
+| `--server-ip <literal>` | **必填**。服务端控制面地址；具体 IPv4/IPv6 字面量，不解析 DNS，不接受通配或 v4-mapped。经 Core `validate_client_endpoint` 校验。 |
+| `--server-port <port>` | 控制面 TCP 端口；0 被拒绝。 |
+| `--udp-port-override <port>` | 覆盖服务端通告的 UDP **端口**，不覆盖地址（地址恒为控制连接对端）。0 被拒绝。 |
 | `--client-name <name>` | 协议身份；长度不变量由 Core `validate_client_identity` 守。解析器只转译失败原因。 |
-| `--playback-rate-control[=true/false]` | 连续速率执行器（默认开）。显式 `=true` / `=false` 都生效；用 `=` 形式。 |
-| `--playback-no-rate-control` | `--playback-rate-control=false` 的简写覆盖项。**两者同时出现时它赢**；`--playback-no-rate-control=false` 不构成关闭。 |
+| `--disable-rate-control` | 关闭连续速率执行器（默认开启）。这是唯一开关，没有正向形式；省略即保持开启。见 [configuration.md](configuration.md) §7.3。 |
 | `--request-codec <pcm 或 opus>` | 握手偏好；空 = 不表态，跟随服务端。服务端可拒绝并给结构化原因；`per_stream_packet_duration=true` 时也可按能力服务与请求不同的打包时长。实际生效的 codec / frame_count / 打包时长 / Opus 码率一律以 `event=client.stream_negotiated` 为准，不要假设请求值被接受。 |
 | `--request-packet-ms <ms>` | 握手偏好；0 = 不表态。毫秒原样进入 `ClientRuntimeConfig::request_packet_ms`，由控制客户端在发 Connect 时投影成 wire 微秒。服务端按 `per_stream_packet_duration` 能力裁决：能力允许时**可以服务与请求不同的打包时长**，实际生效值见 `event=client.stream_negotiated`；实际时长决定 F 与播放槽宽。 |
 | `--request-opus-kbps <kbps>` | 握手偏好；0 = 不表态；仅 Opus 有意义，服务端按能力钳制。 |
-| `--playback-capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
-| `--playback-startup-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，毫秒→槽向上取整（不低于指定值）；运行期地板由几何/漂移地板合成，本项不是持续硬下限。需要持续手工硬下限时用 `--playback-floor-target-ms`（仅 u64）。 |
-| `--playback-floor-target-ms <ms>` | **高级 opt-in 手工硬下限**：`0` = 关闭（默认，无行为变化）；`>0` = **仅 u64 exact-media 生产路径**每次 target 评估的硬下限 `effective_floor = max(几何地板, 漂移地板, 本值)`，并把该路径的起步/prefill/reset target 抬到本值（开播不低于它）。**u16 legacy 是冻结路径，完全忽略本项**（配置 >0 时在确认 u16 会话后打一次稳定诊断 `event=playout.floor_target_ignored reason=u16_legacy`，不拒绝该选项）。这是**手动延迟地板，不是自动 profile**：会持续抬高稳态延迟、不随链路自适应。与 `--playback-startup-target-ms` 不同（后者只影响起步，不是运行期硬下限；本项是运行期硬下限）。不改 drift 估计/FF、速率执行器、5s 评估节拍、掩盖/重锚。必须**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。 |
-| `--playback-stall-peak-cap-ms <ms>` | stall 峰值项上限（**毫秒口径**）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认 44ms。与 ptime 解耦（12 在 2ms/5ms 包时长下都是 12ms）。仅自适应 target 开时生效。 |
-| `--playback-stall-decay <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
-| `--playback-stall-threshold-ms <ms>` | stall 门阈值，**毫秒权威口径**（默认 `-1` = auto：`max(5 × packet_ms, 15ms)`）。`0` = 关检测（每个到达间隔都进 J，即裸 RFC 3550，这是“stall 剔除到底有没有用”的 A/B 开关）；`>0` = **精确物理门**，不套 15ms 下限（10 就是 10ms）；任意负值 = auto；非有限值拒绝。显式值 `<15ms` 与正常采集块成串间隔（约 7–11ms）重叠，稳态发送可能被判成 stall：值仍被接受，但启动期打一次 `event=client.stall_gate_below_floor`。只影响自适应 target 路径。 |
-| `--playback-event-eval-threshold-ms <ms>` | stall 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。调参建议见 [playback_tuning.md](playback_tuning.md)。 |
-| `--playback-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
-| `--playback-fixed-target-ms <ms>` | **固定 target，毫秒是权威口径**：`0` = 自适应（默认，行为与基线逐位一致）；`>0` = **关闭整个自适应评估**（5s 周期网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行），起步/prefill/reset target 固定为 `slots_for_ms_ceil(fixed_ms)` 槽，连接期不再跟随实测抖动。固定槽数**只受结构容量**（`capacity−1`）约束，不套自适应起步的 `capacity×2/3` 比例；低于几何地板只 warn 一次、不拒绝也不抬升（`event=client.fixed_target_below_floor`）。必须有限且**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。与 `--playback-floor-target-ms` **互斥**（固定模式不评估 floor，静默忽略显式下限不可接受）；`--playback-startup-target-ms` 在固定模式下被忽略，显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。与 startup/floor 三者的区别见 [client_playback.md](client_playback.md) §5.5。 |
-| `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
-| `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
-| `--playback-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 `event=cli.trace_filtered` warn。建议配 `--log-file`。 |
-| `--drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |
-| `--playback-test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
-| `--playback-buffer-frames <frames>` | 播放设备 I/O 粒度（音频层缓冲），不是网络 F。0 = 后端最小周期（WASAPI）/后端自选（AAudio）；WASAPI 取最接近的引擎周期并钳到端点范围。 |
-| `--playback-endpoint-padding-periods <n>` | WASAPI 端点缓冲水位（引擎周期倍数）：必须有限；`≤0` = 灌满端点；正值钳到 `[1 周期, 端点 buffer]`。非 WASAPI 忽略。 |
-| `--playback-device-id <id>` | 钉住 OUTPUT 播放设备；启动期解析失败拒绝启动；运行期设备消失则回退系统默认。 |
+| `--capacity-ms <ms>` | 播放窗口容量，**毫秒是权威**；>0，连接时按会话 F 换算成槽，换算结果越界则连接失败。同一容量在 PCM/Opus 下是同一物理缓冲。 |
+| `--startup-target-ms <ms>` | 起步 target 的抬升项；≥0，0 = 只用几何地板。**只影响起步**，毫秒→槽向上取整（不低于指定值）；运行期地板由几何/漂移地板合成，本项不是持续硬下限。需要持续手工硬下限时用 `--floor-target-ms`（仅 u64）。 |
+| `--floor-target-ms <ms>` | **高级 opt-in 手工硬下限**：`0` = 关闭（默认，无行为变化）；`>0` = **仅 u64 exact-media 生产路径**每次 target 评估的硬下限 `effective_floor = max(几何地板, 漂移地板, 本值)`，并把该路径的起步/prefill/reset target 抬到本值（开播不低于它）。**u16 legacy 是冻结路径，完全忽略本项**（配置 >0 时在确认 u16 会话后打一次稳定诊断 `event=playout.floor_target_ignored reason=u16_legacy`，不拒绝该选项）。这是**手动延迟地板，不是自动 profile**：会持续抬高稳态延迟、不随链路自适应。与 `--startup-target-ms` 不同（后者只影响起步，不是运行期硬下限；本项是运行期硬下限）。不改 drift 估计/FF、速率执行器、5s 评估节拍、掩盖/重锚。必须**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。 |
+| `--stall-peak-cap-ms <ms>` | stall 峰值项上限（**毫秒口径**）：`>0` 覆盖；`0` 关闭该机制；`<0` 用策略默认 44ms。与 ptime 解耦（12 在 2ms/5ms 包时长下都是 12ms）。仅自适应 target 开时生效。 |
+| `--stall-decay-ms-per-s <ms/s>` | stall 峰值记忆衰减：`0` = 永久保持；负值 = 用内置默认。只影响自适应路径。 |
+| `--stall-threshold-ms <ms>` | stall 门阈值，**毫秒权威口径**（默认 `-1` = auto：`max(5 × packet_ms, 15ms)`）。`0` = 关检测（每个到达间隔都进 J，即裸 RFC 3550，这是“stall 剔除到底有没有用”的 A/B 开关）；`>0` = **精确物理门**，不套 15ms 下限（10 就是 10ms）；任意负值 = auto；非有限值拒绝。显式值 `<15ms` 与正常采集块成串间隔（约 7–11ms）重叠，稳态发送可能被判成 stall：值仍被接受，但启动期打一次 `event=client.stall_gate_below_floor`。只影响自适应 target 路径。 |
+| `--stall-event-eval-threshold-ms <ms>` | stall 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。调参建议见 [playback_tuning.md](playback_tuning.md)。 |
+| `--stall-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
+| `--fixed-target-ms <ms>` | **固定 target，毫秒是权威口径**：`0` = 自适应（默认，行为与基线逐位一致）；`>0` = **关闭整个自适应评估**（5s 周期网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行），起步/prefill/reset target 固定为 `slots_for_ms_ceil(fixed_ms)` 槽，连接期不再跟随实测抖动。固定槽数**只受结构容量**（`capacity−1`）约束，不套自适应起步的 `capacity×2/3` 比例；低于几何地板只 warn 一次、不拒绝也不抬升（`event=client.fixed_target_below_floor`）。必须有限且**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。与 `--floor-target-ms` **互斥**（固定模式不评估 floor，静默忽略显式下限不可接受）；`--startup-target-ms` 在固定模式下被忽略，显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。与 startup/floor 三者的区别见 [client_playback.md](client_playback.md) §5.5。 |
+| `--disable-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
+| `--disable-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
+| `--packet-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 `event=cli.trace_filtered` warn。建议配 `--log-file`。 |
+| `--test-drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |
+| `--test-force-target-slots <slots>` | **仅测试**：强制 target 设定值（0=off），controller 钳到 `capacity−2`；绕过 5s 评估/投票，只改 target，不动播放头/窗口/掩盖。 |
+| `--device-buffer-frames <frames>` | 播放设备 I/O 粒度（音频层缓冲），不是网络 F。0 = 后端最小周期（WASAPI）/后端自选（AAudio）；WASAPI 取最接近的引擎周期并钳到端点范围。 |
+| `--endpoint-padding-periods <n>` | WASAPI 端点缓冲水位（引擎周期倍数）：必须有限；`≤0` = 灌满端点；正值钳到 `[1 周期, 端点 buffer]`。非 WASAPI 忽略。 |
+| `--output-device <id>` | 钉住 OUTPUT 播放设备；启动期解析失败拒绝启动；运行期设备消失则回退系统默认。 |
 | `--log-level` / `--log-file` / `--list-devices` / `--version` / `--help` | 见 §5.1。 |
 
-`--playback-*` 是**连接属性**：播放窗口/设备在 connect/start 时构造，运行期
-不可切换；改完要重新连接。`--drop-audio-percent` 与 `--playback-test-force-target-slots` 是
+播放/设备参数（`--capacity-ms`、`--packet-trace` 等）是**连接属性**：播放窗口/设备在 connect/start 时构造，运行期
+不可切换；改完要重新连接。`--test-drop-audio-percent` 与 `--test-force-target-slots` 是
 test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) §18）。
 
 ### 5.4 已移除 / 不要使用
 
 | 旧参数 | 现状 |
 |---|---|
-| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
-| `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--playback-stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C ABI/GUI 的旧包周期字段仍保留兼容，见 [configuration.md](configuration.md) §8。 |
-| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--playback-fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C ABI `jb_fixed_target` / GUI 仍保留"非 0 = 历史固定 4 槽"的兼容语义，见 [configuration.md](configuration.md) §8。 |
+| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--capacity-ms` / `--startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
+| `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C ABI/GUI 的旧包周期字段仍保留兼容，见 [configuration.md](configuration.md) §8。 |
+| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C ABI `jb_fixed_target` / GUI 仍保留"非 0 = 历史固定 4 槽"的兼容语义，见 [configuration.md](configuration.md) §8。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
+| 客户端 CLI 命名整理（无别名） | 连接参数 `--rpc-ip`/`--rpc-port`/`--udp-force-port` → `--server-ip`/`--server-port`/`--udp-port-override`；播放/设备/测试参数去掉 `playback-` 前缀并写清单位：`--playback-capacity-ms`→`--capacity-ms`、`--playback-startup-target-ms`→`--startup-target-ms`、`--playback-floor-target-ms`→`--floor-target-ms`、`--playback-stall-*-ms`/`--playback-event-eval-*-ms`→`--stall-*-ms`/`--stall-event-eval-*-ms`、`--playback-stall-decay`→`--stall-decay-ms-per-s`、`--playback-fixed-target-ms`→`--fixed-target-ms`、`--playback-no-*`→`--disable-*`、`--playback-trace`→`--packet-trace`、`--playback-buffer-frames`/`--playback-endpoint-padding-periods`/`--playback-device-id`→`--device-buffer-frames`/`--endpoint-padding-periods`/`--output-device`、`--drop-audio-percent`/`--playback-test-force-target-slots`→`--test-drop-audio-percent`/`--test-force-target-slots`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--bind-ipv4` / `--bind-ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
 
 ## 6. 帮助、错误与退出码契约
@@ -331,7 +331,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
   `--help`。
 - 语义错误由 parser 用固定英文消息写 stderr（例如
   `invalid --default-codec: expected pcm|opus`）；Core 校验错误统一以
-  `invalid --rpc-ip/--rpc-port: ...`、`invalid --client-name: ...` 转译。
+  `invalid --server-ip/--server-port: ...`、`invalid --client-name: ...` 转译。
 - 运行时错误用 spdlog（默认 stdout，可 tee 到文件）；**不要假设它会出现在 stderr**。
 - Windows 控制台在解析前调用 `configure_console_utf8()`，把控制台输出代码页设为 UTF-8；
   重定向到文件/管道时不影响字节流。
@@ -347,18 +347,18 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
 - 来源后缀（`capacity_source=`/`startup_target_source=`/`floor_target_source=`/
   `fixed_target_source=`/`stall_*_source=` = `cli`|`default`）由 parser 显式赋值；
-  显式传对应 `--playback-*` 时打印 `cli`。`--playback-floor-target-ms` 显式传 `0`
-  （关闭）也算 `cli`；`--playback-fixed-target-ms 0`（自适应）同理。
+  显式传对应播放参数时打印 `cli`。`--floor-target-ms` 显式传 `0`
+  （关闭）也算 `cli`；`--fixed-target-ms 0`（自适应）同理。
 - 固定 target 生效时连接期另打一行 `event=client.playout_fixed_target`
   （`source=ms|legacy_four_slots`、`fixed_target_ms`、解析后的槽数、T_max/初始 target）。
-- `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
+- `--packet-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
   不会静默“开了没输出”。
 
 ## 8. 已知偏差与文档口径
 
 1. **（已修正）server 终态退出码**：Degraded / capture Fatal 现在与 client 一样返回 1；
    脚本可继续使用退出码判断（§6.1）。
-2. **（已修正）`--playback-startup-target-ms` help 文案**：已改为“只抬高起步 target、
+2. **（已修正）`--startup-target-ms` help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致（[configuration.md](configuration.md) §10.7）。
 3. **（已修正）`event=cli.playback_options` 来源后缀**：parser 现在显式置位
    capacity / startup_target，显式传参不再打印 `default`。

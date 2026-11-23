@@ -141,7 +141,7 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
 std::uint32_t PlayoutController::startup_target_packets(bool u64_session) const noexcept
 {
     const auto configured = policy_.config().target_packets(packet_ms());
-    // 固定毫秒 target（--playback-fixed-target-ms）：槽数由 runtime 在几何边界解析，
+    // 固定毫秒 target（--fixed-target-ms）：槽数由 runtime 在几何边界解析，
     // 这里只做**结构性**上限（target 必须留在窗口内：capacity−1）。不套 capacity×2/3
     // 的产品比例，也不借用 floor/几何地板——固定就是固定，低于几何地板由 runtime
     // warn。u16 legacy 会话同样按固定值起步（固定模式没有 u64/u16 分叉）。
@@ -700,7 +700,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     // 手工下限)，只改设定值、永不移动 P。drift_used 只有两档、**不是点估计残差**——
     // 地板拿到的 drift 与 stage 喂的 drift_ff 同源（source_drift()），同值相减恒 0 会让
     // 地板项在 PI/FF 真正消误差前归零、T 过早压低、冷启动/切歌后抽空。
-    // 第三项 floor_min_ms = `--playback-floor-target-ms`（opt-in，0 = 关闭）：手工硬
+    // 第三项 floor_min_ms = `--floor-target-ms`（opt-in，0 = 关闭）：手工硬
     // 下限，只参与 u64 合成地板，不参与 drift 估计/FF、不新增评估节拍。连接期保证
     // floor_min_ms < T_max，因此 u64 分支把它并入后仍安全地钳到 T_max。
     // u16 legacy 是冻结路径：effective_floor 只取几何地板，不读本项（见下方 else 的

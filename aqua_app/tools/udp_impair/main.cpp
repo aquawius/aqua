@@ -38,7 +38,7 @@ void print_help()
         "\n"
         "Topology: client --UDP--> proxy:listen-port --UDP--> server:upstream-port (up)\n"
         "          client <--UDP-- proxy:listen-port <--UDP-- server:upstream-port (down)\n"
-        "Run on the server host; client uses --udp-force-port <listen-port>.\n"
+        "Run on the server host; client uses --udp-port-override <listen-port>.\n"
         "The real client endpoint is learned from the first up packet (single client).\n"
         "NOTE: --upstream-host must equal the server UDP socket's SOURCE address (its\n"
         "bind address); down packets are classified by sender == upstream endpoint.\n"

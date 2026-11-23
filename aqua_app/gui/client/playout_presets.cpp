@@ -64,7 +64,7 @@ constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
     { "断流应对上限", "槽",
       "断流（到达间隔突增）期间允许追加的水位上限。\n"
       "0 = 默认 12.0 槽。\n"
-      "⚠ 想**关掉**这一项请用 CLI：--playback-stall-peak-cap 0（本界面 0 当作「默认」）。",
+      "⚠ 想**关掉**这一项请用 CLI：--stall-peak-cap-ms 0（本界面 0 当作「默认」）。",
       12.0, 0.0, 40.0, false },
     { "断流记忆衰减", "ms/s",
       "断流峰值「被遗忘」的速度：每过 1 秒没有新断流，\n记住的峰值就减掉这么多。\n"
@@ -73,7 +73,7 @@ constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
     { "断流判定门槛", "包周期",
       "判定为断流的到达间隔阈值（单位 = 包的时长）；\n断流与普通抖动走不同的处理路径。\n"
       "0 = 默认 5.0 个包。\n"
-      "⚠ 想让所有间隙都计入 J（关掉断流门）请用 CLI：--playback-stall-threshold-ms 0。",
+      "⚠ 想让所有间隙都计入 J（关掉断流门）请用 CLI：--stall-threshold-ms 0。",
       5.0, 0.0, 12.0, false },
     { "欠载加固步长", "槽/次",
       "每次欠载后抬升水位下限的步长（闭环补偿项，累计上限 6 槽，\n无欠载时逐步回落；链路正常时恒为 0，不引入额外延迟）。\n"

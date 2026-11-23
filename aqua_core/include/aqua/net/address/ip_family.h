@@ -81,7 +81,7 @@ enum class IpFamily : std::uint8_t {
 //
 // 本函数落实"client 自己补 zone"这条契约：
 //   - 目标不是 v6 link-local，或本来就带 zone  ⇒ 原样返回（无 error）；
-//   - 目标是无 zone 的 v6 link-local          ⇒ 借用 reference（客户端的 `--rpc-ip`）的 zone。
+//   - 目标是无 zone 的 v6 link-local          ⇒ 借用 reference（客户端的 `--server-ip`）的 zone。
 //     控制面能连上就说明那块网卡面向这台 server，数据面复用同一个 scope 是对的；
 //   - 两边都没有 zone                          ⇒ error，调用方必须**响亮失败**
 //     （这就是"两端都缺 zone 就报明确错误"，而不是把包发向一个内核无法路由的目标）。
@@ -96,7 +96,7 @@ struct LinkLocalTarget {
     std::optional<std::string> error;
 };
 
-// target 必须是调用方已校验过的**原生**字面量；reference 是客户端的 `--rpc-ip`。
+// target 必须是调用方已校验过的**原生**字面量；reference 是客户端的 `--server-ip`。
 [[nodiscard]] LinkLocalTarget apply_link_local_scope(std::string_view target, std::string_view reference);
 
 // 一个实例"服务了哪些族"。用于表达数据面绑定结果 / 能力集，供拒绝判定与启动日志使用。

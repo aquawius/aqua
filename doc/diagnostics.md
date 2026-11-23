@@ -77,7 +77,7 @@ Client diag: state{...} net{...} po{...} pb{...} stream{...} led{...}
 | heartbeat | `heartbeat_ack_count`、`heartbeat_ack_misses`、`heartbeat_ack_age_ms`、`heartbeat_failed`、`heartbeat_handshake_send_attempts`、`heartbeat_ack_miss_events` |
 | datagram 分类 | `audio_frames_accepted`、`rx_audio_sequence_gap_events`、`rx_audio_sequence_missing_frames`、`malformed_datagrams`、`unexpected_sender_datagrams`、`wrong_session_acks`、`audio_payload_mismatches`、`non_audio_datagrams` |
 | estimator 观测 | `estimator_jitter_ms`、`estimator_base_delay_ms`、`estimator_transit_ms`、`estimator_transit_level_ms`、`estimator_transit_step_events`、`estimator_last_transit_step_ms`、`estimator_reordered_packets`、`estimator_duplicate_packets`、`estimator_late_packets` |
-| 测试注入 | `injected_audio_drops`（仅 `--drop-audio-percent`，生产为 0） |
+| 测试注入 | `injected_audio_drops`（仅 `--test-drop-audio-percent`，生产为 0） |
 
 `net_ex` 追加：
 
@@ -134,7 +134,7 @@ C API/JNI 字段里**（见 §7）。
   守卫派生，不要写死某个会话的值；2ms/Opus 5ms 等不同 ptime 下它们不同。
 - `play_floor_slot` 是 store 落地的 play floor，不是几何地板；
   `target_floor_ms` 是控制器持有的**几何**地板（control 线程几何校正写；不含
-  `drift_floor_ms`，也不含 `--playback-floor-target-ms` 的手工下限；手工下限仅 u64
+  `drift_floor_ms`，也不含 `--floor-target-ms` 的手工下限；手工下限仅 u64
   参与合成 `floor_ms`）。
 - `conceal_source_slots` 与 `conceal_loss_slots` 是两类掩盖的归属计数；`missing_slots`
   是总缺槽。不要把 `conceal_*` 当成"恢复的样本"。
@@ -142,7 +142,7 @@ C API/JNI 字段里**（见 §7）。
 target trace（末尾追加，只观察）：
 
 - `target_generation`：每次**实际** T 变更 +1（u64 帧级 / u16 槽级的 rise、fall，
-  `--playback-test-force-target-slots` 钉住值变化，以及 reset 把 T 重播种到不同值）。
+  `--test-force-target-slots` 钉住值变化，以及 reset 把 T 重播种到不同值）。
   语义约定 **"target_generation 不变 ⇒ T 不变"**：诊断/日志用同一个
   `target_generation` 把快照、`event=playout.target_eval` 与 `event=playout.target_chg`
   串起来。构造后初始 T 不算变更（从 0 起），reset 不清零。
@@ -166,7 +166,7 @@ target trace（末尾追加，只观察）：
 `playout_decision`（回答"target 为什么是这个值"）：
 `adaptive`、`fixed_target_ms`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、
 `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
-`adaptive=false` 表示固定 target 模式（`--playback-fixed-target-ms > 0`，或 C ABI
+`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，或 C ABI
 `jb_fixed_target != 0` / GUI 的旧固定布尔）；此时 `fixed_target_ms` 是请求的毫秒值
 （旧 4 槽模式为 0），自适应评估不运行。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
@@ -465,8 +465,8 @@ led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 
 | 项 | 生产默认 | 说明 |
 |---|---|---|
-| `injected_audio_drops` / `--drop-audio-percent` | 0 | 测试注入：到达 estimator 之后按序号哈希丢包，只影响播放观察，不改变 target |
-| `--playback-test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
+| `injected_audio_drops` / `--test-drop-audio-percent` | 0 | 测试注入：到达 estimator 之后按序号哈希丢包，只影响播放观察，不改变 target |
+| `--test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
 | `jitter_control` 旧组（`desired_slots`、水位带、episode 等） | 0 | TargetController 已删除，仅保留 ABI；多数字段无来源 |
 | `jitter_buffer` 旧组 | 部分映射 | 只搬有来源的计数（water/used/capacity/reanchor/pull 等）；`push_*`、`fill_episodes`、`drop_episodes`、`episode_state` 等为 0；`push_rejected_late` 实际映射 `po.late_slots`，`fill_corrected_slots` 映射 `po.fill_slots` |
 | u16 路径相关字段 | 0 哨兵 | `reanchor_src` / `reanchor_suppressed` 只在 u16 对账；`arrival_ahead_slots` 仅 u64 有效 |
@@ -524,7 +524,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 - `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、
   `source_clock{}`、`arrival_ahead_slots` 的完整来源链：只有 CLI/内部快照；
   C API 只暴露其中一部分（store/jc/net 组）。
-- `--playback-trace` 的 `event=playout.pot` / `event=playout.pof` 行只进日志，不进快照。
+- `--packet-trace` 的 `event=playout.pot` / `event=playout.pof` 行只进日志，不进快照。
 
 ## 8. 日志点位与调试开关
 
@@ -549,7 +549,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
-| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置（含 `fixed_target_ms`/`adaptive`）、`--playback-*` 最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`；固定 target 的来源后缀是 `fixed_target_source`）；stall 门行为 `stall_threshold_ms`（毫秒权威值/auto 哨兵）+ `stall_threshold_source`（`cli`\|`default`）+ `stall_gate_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
+| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置（含 `fixed_target_ms`/`adaptive`）、播放参数最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`；固定 target 的来源后缀是 `fixed_target_source`）；stall 门行为 `stall_threshold_ms`（毫秒权威值/auto 哨兵）+ `stall_threshold_source`（`cli`\|`default`）+ `stall_gate_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
 | `event=client.config` | Debug | client 运行期配置（容量、startup-target、心跳、播放设备） |
 | `event=client.playback_ready` | Debug | 会话几何、槽数、解码器建立 |
 | `event=client.playout_store` | Info | 播放窗口 prefill / capacity |
@@ -564,15 +564,15 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.set_playback_device` / `_done` / `_failed` | Info / Warn | 显式设备切换的请求现场（`device_target`/`lead_slots`/`target_slots`）与结果（`outcome=`/`duration_ms=`/`err=`；非一次成功的结果降为 Warn） |
 | `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
 | `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
-| `event=client.playout_floor_target` | Info，无宏 | 仅 `--playback-floor-target-ms > 0` 时连接期打一行（u64 生产路径）：`floor_target_ms`、按会话几何算出的 `t_max_ms`/`max_target_slots`、抬升后的 `initial_target_slots` |
+| `event=client.playout_floor_target` | Info，无宏 | 仅 `--floor-target-ms > 0` 时连接期打一行（u64 生产路径）：`floor_target_ms`、按会话几何算出的 `t_max_ms`/`max_target_slots`、抬升后的 `initial_target_slots` |
 | `event=client.playout_fixed_target` | Info，无宏 | 固定 target 模式连接期打一行：`source=ms|legacy_four_slots`、`fixed_target_ms`、解析后的 `fixed_target_slots`、`t_max_ms`/`max_target_slots`/`initial_target_slots` |
 | `event=client.fixed_target_below_floor` | Warn，无宏，每会话最多一次 | 固定槽数低于会话几何地板时打一行：`fixed_target_ms`/`fixed_target_slots`/`geometric_floor_slots`。**不拒绝、不抬升**（固定就是固定，欠载是预期代价） |
-| `event=client.fixed_target_startup_ignored` / `event=client.fixed_target_force_hook_ignored` | Warn，无宏，启动期各至多一次 | 固定 target 模式下显式配置了 `--playback-startup-target-ms` / test-only `--playback-test-force-target-slots`：它们不会生效（startup 只服务自适应起步；强制槽钩子位于 `update_target()` 内），只 warn 不拒绝 |
-| `event=client.stall_gate_below_floor` | Warn，无宏，每会话最多一次 | 显式 `--playback-stall-threshold-ms` 在 `(0, 15ms)` 时打一行：`threshold_ms`/`floor_ms`/`threshold_source=exact`。值**不拒绝、不钳制**；提示正常采集块成串间隔约 7–11ms，稳态发送可能被判成 stall |
-| `event=playout.floor_target_ignored` | Info，无宏，每会话最多一次 | `--playback-floor-target-ms > 0` 但会话被确认是 u16 legacy 冻结路径时打一次：`reason=u16_legacy`、`floor_target_ms`。不会拒绝该选项，也不改变 u16 轨迹 |
+| `event=client.fixed_target_startup_ignored` / `event=client.fixed_target_force_hook_ignored` | Warn，无宏，启动期各至多一次 | 固定 target 模式下显式配置了 `--startup-target-ms` / test-only `--test-force-target-slots`：它们不会生效（startup 只服务自适应起步；强制槽钩子位于 `update_target()` 内），只 warn 不拒绝 |
+| `event=client.stall_gate_below_floor` | Warn，无宏，每会话最多一次 | 显式 `--stall-threshold-ms` 在 `(0, 15ms)` 时打一行：`threshold_ms`/`floor_ms`/`threshold_source=exact`。值**不拒绝、不钳制**；提示正常采集块成串间隔约 7–11ms，稳态发送可能被判成 stall |
+| `event=playout.floor_target_ignored` | Info，无宏，每会话最多一次 | `--floor-target-ms > 0` 但会话被确认是 u16 legacy 冻结路径时打一次：`reason=u16_legacy`、`floor_target_ms`。不会拒绝该选项，也不改变 u16 轨迹 |
 | `event=client.audio_drops_injected` / `event=client.reanchor_requests` | Info / Debug | **仅测试**丢包注入比例 / 重锚被压制与丢弃计数变化 |
-| `event=playout.pot ...` | Trace，`--playback-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
-| `event=playout.pof ...` | Trace，`--playback-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
+| `event=playout.pot ...` | Trace，`--packet-trace` | 每包一行离线语料；需 `--log-level trace` + `--log-file` |
+| `event=playout.pof ...` | Trace，`--packet-trace` | 同包号/帧号/时间戳/SSRC 伴生行（POT 不带 `media_frame`） |
 | `event=playout.estimator_*`（anchor/anchor_rebuilt/milestone/transit/reset） | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 观测/判定层里程碑 |
 | `event=playout.stall` / `event=playout.source_skip` / `event=playout.timeline_gap` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | 稳定 `k=v`：`t_ns`（与 `event=playout.target_eval`/`event=playout.target_chg` 同一单调钟）、`seq`、`gap_ms`/`excess_ms`/`threshold_ms`、`arrival_ms`/`sender_ms`/`diff_ms`、marker 佐证。stall 行另有 `threshold_packets`（**纯展示**，按本流 packet_ms 现算，不再是配置口径）与 `threshold_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
 | `event=playout.target_eval` | Debug，`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（**不需要** RT 宏） | 每次真实评估一行：`t_ns eval trigger event_eval_count target_generation tail_p99_ms stall_peak_ms loss_events arrival_gap_p99_ms block_ms floor_ms drift_floor_ms max_target_ms target_ms desired_slots current_slots reserve_ms rise_votes fall_votes floor_driven decision`；`trigger=periodic/event` |
@@ -652,7 +652,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
   文本来源；两者在
   `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG`（Debug preset + Debug 级别）下出现，
   **不需要打开任何 RT 日志宏**。Release 快照里没有 `desired`，不要去找。
-- `--playback-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
+- `--packet-trace` 打开但日志级别不到 trace 时会打一条 warn，避免"开了没输出"。
 
 ### 8.4 事件词汇表
 
@@ -684,7 +684,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 ### 8.5 节流
 
 热路径错误日志首条即时，之后按 `LOG_THROTTLE_INTERVAL_NS`（1s）汇总；
-`--playback-trace` 不受节流（它本身就是语料）。push 拒绝汇总用
+`--packet-trace` 不受节流（它本身就是语料）。push 拒绝汇总用
 `LOG_REJECT_INTERVAL_MS`。节流只影响日志密度，不影响计数。
 
 ## 9. 判读顺序与常见误读
@@ -753,8 +753,8 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
    （116 基础 + 35 尾部）。当前 Android 只消费模块化分组，扁平数组仅保留导出；
    不要按注释里的 157/166 做长度判断。
 2. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
-   `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--playback-capacity-ms` /
-   `--playback-startup-target-ms` 时后缀为 `cli`。
+   `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--capacity-ms` /
+   `--startup-target-ms` 时后缀为 `cli`。
 3. **`jitter_control.desired_slots` 无来源**：TargetController 已删除，该字段恒 0；
    真正的 desired 只在 `event=playout.target_eval` 行。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再

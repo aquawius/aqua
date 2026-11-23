@@ -12,7 +12,7 @@
 //   - 本文件 = playout 模块自己的默认取值，模块单独使用时也成立；
 //   - runtime_config.h = runtime / CLI 层默认值与边界，引用本文件；
 //   - playout 模块的三个组件头文件只保留类型与结构，默认数值一律从这里取；
-//   - CLI 的 --playback-* 默认值一律从这里取，避免同一旋钮两处定义。
+//   - CLI 的播放旋钮默认值一律从这里取，避免同一旋钮两处定义。
 //
 // 调参提示：本文件的默认值是实测与仿真的结论，不是安全边界。多数常量可以
 // 直接改动观察效果；真正"改了会坏"的只有少数几个（已逐个标注）——不要把
@@ -45,7 +45,7 @@ inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 
 // stall 判定阈值（**包周期**的倍数）。只保留两个用途：auto 公式的乘数，以及
 // C ABI / GUI 旧字段 `estimator_stall_threshold_packets` 的默认值；CLI 自
-// ms-unit 清理 P3 起改用毫秒口径 `--playback-stall-threshold-ms`，不再暴露本项。
+// ms-unit 清理 P3 起改用毫秒口径 `--stall-threshold-ms`，不再暴露本项。
 // 到达间隔超过阈值即判为 stall（时间断流），该间隔**不计入** RFC 3550 的 J，
 // 只记 stall_events。
 // 为什么必须剔除：一次 100ms 的瞬断会把均值型 J 顶高好几毫秒，之后十几秒
@@ -69,7 +69,7 @@ inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;
 
 // `ClientRuntimeConfig::estimator_stall_threshold_ms` 的 auto 哨兵，也是 CLI
-// `--playback-stall-threshold-ms` 的默认值。任意负值都表示 auto。
+// `--stall-threshold-ms` 的默认值。任意负值都表示 auto。
 inline constexpr double ESTIMATOR_STALL_THRESHOLD_AUTO_MS = -1.0;
 
 // JitterEstimator 组件单独使用（测试/嵌入）且调用方不传毫秒门时的默认值：
@@ -221,7 +221,7 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
 // 历史固定 target 模式下的起步槽数：C ABI `jb_fixed_target != 0` 与 GUI 的旧布尔
-// 仍表达这一语义（--playback-fixed-target-ms > 0 走毫秒解析，不用本值）。
+// 仍表达这一语义（--fixed-target-ms > 0 走毫秒解析，不用本值）。
 // 自适应模式由 ClientRuntime 按几何地板 + 1 与 startup-target 注入 initial_target_ms。
 inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 

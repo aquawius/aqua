@@ -396,9 +396,9 @@ void draw_advanced_tab(UiState& s)
 
     // ---- 播放与容错 ----
     // 与上面 6 个滑条并列的一组**连接属性开关**（CLI 早就有对应开关，GUI 之前只
-    // 暴露了数值旋钮）：--playback-fixed-target-ms（反向，GUI 仍是历史固定 4 槽）/
-    // --playback-no-conceal（反向）/
-    // --playback-no-splice（反向）/ --playback-trace / --playback-buffer-frames。
+    // 暴露了数值旋钮）：--fixed-target-ms（反向，GUI 仍是历史固定 4 槽）/
+    // --disable-conceal（反向）/
+    // --disable-splice（反向）/ --packet-trace / --device-buffer-frames。
     // 同一套锁定规则：建连时固定，连接中置灰。
     // 刻意**不**放 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略。
     ImGui::SeparatorText("播放与容错");
@@ -412,21 +412,21 @@ void draw_advanced_tab(UiState& s)
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 播放策略按到达抖动动态调 target（默认）。\n"
                           "关 = GUI 沿用历史固定 4 槽起步且不跟随抖动（CLI 的等效能力是\n"
-                          "--playback-fixed-target-ms，按毫秒而非固定 4 槽），\n"
+                          "--fixed-target-ms，按毫秒而非固定 4 槽），\n"
                           "用来做\"自适应到底有没有用\"的 A/B 对照。");
     }
 
     ImGui::Checkbox("PCM 掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 缺帧时重复上一个有效包 + 短淡出，超过连续上限转静音（默认）。\n"
-                          "关 = 缺帧直接静音（CLI 的 --playback-no-conceal，v1 行为）。");
+                          "关 = 缺帧直接静音（CLI 的 --disable-conceal，v1 行为）。");
     }
 
     ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = DROP 着陆 / FILL 重播 / 掩盖进出都做 1.33ms 交叉淡入淡出，\n"
                           "只改输出样本、不动时间轴与控制（默认）。\n"
-                          "关 = 整包硬拼接（CLI 的 --playback-no-splice），可 A/B 听感差别。");
+                          "关 = 整包硬拼接（CLI 的 --disable-splice），可 A/B 听感差别。");
     }
 
     ImGui::Checkbox("逐包 trace 日志（开发者）", &s.playout_packet_trace);

@@ -60,7 +60,7 @@ cmake --build --preset windows-x64-release --parallel
 
 ```powershell
 .\aqua_server_cli.exe
-.\aqua_client_cli.exe --rpc-ip <server-lan-ip>
+.\aqua_client_cli.exe --server-ip <server-lan-ip>
 ```
 
 常见变体：
@@ -68,7 +68,7 @@ cmake --build --preset windows-x64-release --parallel
 ```powershell
 .\aqua_server_cli.exe --capture-source input          # 采集麦克风而不是系统混音
 .\aqua_server_cli.exe --capture-device "{...}"
-.\aqua_client_cli.exe --rpc-ip <server-lan-ip> --playback-device-id "{...}"
+.\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
 ```
 
 钉住的采集设备是严格语义：设备消失时 Server 停止，不会悄悄换源；钉住的播放设备消失时

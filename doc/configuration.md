@@ -103,7 +103,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 两族各一条 socket，共用同一端口；v6 socket 保持 `v6_only`，永不出现 `::ffff:`。
 `--bind-ipv4 none` / `--bind-ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。
 数据面没有地址通告：客户端用控制连接的对端地址作为 UDP 目标，端口由 `ConnectAck`
-下发；`--udp-force-port` 只覆盖端口。
+下发；`--udp-port-override` 只覆盖端口。
 
 ### 2.2 会话存活
 
@@ -185,8 +185,8 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
 | 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
-| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--playback-floor-target-ms`；仅 u64 路径、仅自适应模式 |
-| 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--playback-fixed-target-ms` |
+| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
+| 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
 | 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（C ABI `jb_fixed_target` / GUI 兼容，不是毫秒映射） |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
@@ -198,15 +198,15 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
   否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
 - 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
   `[1, floor(capacity × 2/3)]`；旧固定模式（C ABI/GUI）取 4 槽并走同一条 2/3 钳制。
-- `--playback-fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
+- `--fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
   `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`，
   **只**受结构容量 `capacity−1` 约束（不套 2/3 比例），低于几何地板只 warn 不抬升；
-  必须 `< T_max`，负值/非有限值拒绝，且与 `--playback-floor-target-ms` 互斥。
+  必须 `< T_max`，负值/非有限值拒绝，且与 `--floor-target-ms` 互斥。
   它替换的是旧的布尔 `--playback-fixed-target`（固定 4 槽）——旧拼写已硬切为未知选项。
-- `--playback-startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
+- `--startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
   合成；毫秒→槽用 `slots_for_ms_ceil`（向上取整，保证不低于指定值）。
   不是持续生效的硬下限。固定 target 模式下本项不参与（显式传入时启动期 warn 一次）。
-- `--playback-floor-target-ms`（高级 opt-in，默认 0 = 关闭）是**仅 u64 exact-media
+- `--floor-target-ms`（高级 opt-in，默认 0 = 关闭）是**仅 u64 exact-media
   生产路径**的持续硬下限：>0 时 u64 起步 target 也抬到 `ceil(floor_ms / packet_ms)`；
   若该值超过起步结构比例 `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证
   floor < T_max）。u64 每次 target 评估取 `floor_ms = max(几何, 漂移, 手工)`。
@@ -237,7 +237,7 @@ T_max_slots_u16 = capacity - 2                                // u16 冻结
 
 T_max 是**安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都
 必须先被 T_max 夹住；地板若超过 T_max 也要先钳到 T_max，不能让 clamp 反转。
-`--playback-floor-target-ms` 是唯一例外：它不允许被钳制——`>= T_max` 在启动/连接期
+`--floor-target-ms` 是唯一例外：它不允许被钳制——`>= T_max` 在启动/连接期
 直接拒绝（见 §4.3）。该例外只作用于 **u64 exact-media 路径**；u16 legacy 是冻结路径，
 根本不读手工下限，轨迹与 floor=0 逐位相同。
 
@@ -257,13 +257,13 @@ drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bou
                  : drift_cold_bound
 ```
 
-`floor_target_min_ms` = `--playback-floor-target-ms`（默认 0 = 不加这一项）。它只作为
+`floor_target_min_ms` = `--floor-target-ms`（默认 0 = 不加这一项）。它只作为
 **u64** 合成地板的第三项，**不进入** `drift_floor_ms` 诊断、不参与 drift 估计/FF、不新增
 评估节拍。u16 legacy 冻结路径不读它：`effective_floor` 只取几何地板，因此同一输入下
 floor=20ms 与 floor=0 的 u16 轨迹逐位相同。连接期校验必须严格小于 T_max；越界拒绝启动，
 不静默钳制。
 
-**固定 target（`--playback-fixed-target-ms > 0`）不走上面的公式**：`update_target()` 完全
+**固定 target（`--fixed-target-ms > 0`）不走上面的公式**：`update_target()` 完全
 不运行（5s 网格、事件触发、涨/跌票、reserve、漂移地板都停），因此也没有 `floor_ms` /
 `desired` / 评估日志。它只有一条解析：
 
@@ -275,7 +275,7 @@ initial_target = prefill_target = reset_target = fixed_slots
 固定值必须 `< T_max`（启动/连接期各验一次；越界拒绝而不是钳制），但**不再**受
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
-`--playback-floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
+`--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
 C ABI `jb_fixed_target != 0` / GUI 的旧布尔是**历史 4 槽**模式，不是毫秒映射（见 §8）。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
@@ -292,7 +292,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `stall_cap_ms` | 44 ms | `playout_policy.h` |
 | `capture_block_ms` | 10 ms | `playout_policy.h` |
 | `target_floor_ms` 初始种子 | 0（= 公式下限 block+packet） | `playout_policy.h` |
-| `target_floor_min_ms` 手工硬下限 | 0 ms（off）；CLI `--playback-floor-target-ms`；仅 u64 | `playout_policy.h` |
+| `target_floor_min_ms` 手工硬下限 | 0 ms（off）；CLI `--floor-target-ms`；仅 u64 | `playout_policy.h` |
 | `drift_floor_tc_ms` | 10000 ms | `playout_policy.h` |
 | `drift_ff_error_bound` | 0.0004（400ppm） | `playout_policy.h` |
 | `drift_cold_bound` | 0.0004（400ppm） | `playout_policy.h` |
@@ -300,8 +300,8 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `max_rise_rate_ms_per_s` | 5 ms/s | `playout_policy.h` |
 | `max_fall_step_ms` | 20 ms/评估 | `playout_policy.h` |
 | `target_reserve_decay_ms` | 30000 ms | `playout_policy.h` |
-| `event_eval_stall_threshold_ms` | 30 ms（0 = 关） | `playout_policy.h`；CLI `--playback-event-eval-threshold-ms` |
-| `event_eval_min_interval_ms` | 1000 ms | `playout_policy.h`；CLI `--playback-event-eval-interval-ms` |
+| `event_eval_stall_threshold_ms` | 30 ms（0 = 关） | `playout_policy.h`；CLI `--stall-event-eval-threshold-ms` |
+| `event_eval_min_interval_ms` | 1000 ms | `playout_policy.h`；CLI `--stall-event-eval-interval-ms` |
 
 - **stall 事件触发评估（默认开）**：5s 周期网格保持不变；单次 push 的
   `stall_peak_ms > event_eval_stall_threshold_ms` 时，不等下一拍网格，立即走**同一条**
@@ -456,30 +456,29 @@ error/settle 两套窗口，不动跟随额度。
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--rpc-ip` | 必填 | 具体 IPv4/IPv6 字面量；不解析 DNS，不接受通配地址/ v4-mapped |
-| `--rpc-port` | 50051 | 控制面 TCP 端口，1..65535 |
-| `--udp-force-port` | 服务端通告 | 只覆盖端口，不覆盖地址；0 拒绝 |
+| `--server-ip` | 必填 | 具体 IPv4/IPv6 字面量；不解析 DNS，不接受通配地址/ v4-mapped |
+| `--server-port` | 50051 | 控制面 TCP 端口，1..65535 |
+| `--udp-port-override` | 服务端通告 | 只覆盖端口，不覆盖地址；0 拒绝 |
 | `--client-name` | `aqua-client` | 1..128 字节 |
 | `--request-codec` | 空（不表态） | `pcm` / `opus`；握手偏好，服务端可拒绝或协商不同打包时长，实际值见 `event=client.stream_negotiated` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
 | `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
-| `--playback-capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
-| `--playback-startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
-| `--playback-floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |
-| `--playback-stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
-| `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
-| `--playback-stall-threshold-ms` | -1（auto） | **毫秒权威口径**；`>0` = 精确物理门（不套 15ms 下限）；`0` = 关检测；`<0` = auto = `max(5 × packet_ms, 15ms)`；非有限值拒绝；显式 `<15ms` 接受但启动期 warn |
-| `--playback-fixed-target-ms` | 0（自适应） | **毫秒权威的固定 target**；`>0` = 关闭全部自适应评估、起步/prefill/reset = `slots_for_ms_ceil(fixed_ms)` 槽；只受 `capacity−1` 约束（不套 2/3）；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；与 `--playback-floor-target-ms` 互斥；`--playback-startup-target-ms` 被忽略并 warn 一次；低于几何地板只 warn。旧布尔 `--playback-fixed-target` 已硬切移除 |
-| `--playback-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
-| `--playback-no-splice` | off | 关闭接缝 crossfade |
-| `--playback-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
-| `--playback-no-rate-control` | off | `--playback-rate-control=false` 的简写；见 §7.3 |
-| `--playback-trace` | off | 每包一行 `event=playout.pot`（trace 级；需 `--log-level trace`） |
-| `--drop-audio-percent` | 0 | **仅测试**：0..100，按序号哈希丢弃已收包 |
-| `--playback-test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
-| `--playback-buffer-frames` | 0 | 设备 I/O 粒度；0 = 后端最小周期；不是网络 F |
-| `--playback-endpoint-padding-periods` | 1.5 | WASAPI 端点水位；≤0 = 灌满；>0 钳到 [1 周期, buffer] |
-| `--playback-device-id` | 跟随系统 | OUTPUT endpoint id；启动期解析失败拒绝启动 |
+| `--capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
+| `--startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
+| `--floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |
+| `--stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
+| `--stall-decay-ms-per-s` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
+| `--stall-threshold-ms` | -1（auto） | **毫秒权威口径**；`>0` = 精确物理门（不套 15ms 下限）；`0` = 关检测；`<0` = auto = `max(5 × packet_ms, 15ms)`；非有限值拒绝；显式 `<15ms` 接受但启动期 warn |
+| `--fixed-target-ms` | 0（自适应） | **毫秒权威的固定 target**；`>0` = 关闭全部自适应评估、起步/prefill/reset = `slots_for_ms_ceil(fixed_ms)` 槽；只受 `capacity−1` 约束（不套 2/3）；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；与 `--floor-target-ms` 互斥；`--startup-target-ms` 被忽略并 warn 一次；低于几何地板只 warn。旧布尔 `--playback-fixed-target` 已硬切移除 |
+| `--disable-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
+| `--disable-splice` | off | 关闭接缝 crossfade |
+| `--disable-rate-control` | off | 关闭连续速率执行器；唯一开关，没有正向形式；省略 = 开启 |
+| `--packet-trace` | off | 每包一行 `event=playout.pot`（trace 级；需 `--log-level trace`） |
+| `--test-drop-audio-percent` | 0 | **仅测试**：0..100，按序号哈希丢弃已收包 |
+| `--test-force-target-slots` | 0 | **仅测试**：强制 T 槽数，0=off；controller 钳到 `capacity−2` |
+| `--device-buffer-frames` | 0 | 设备 I/O 粒度；0 = 后端最小周期；不是网络 F |
+| `--endpoint-padding-periods` | 1.5 | WASAPI 端点水位；≤0 = 灌满；>0 钳到 [1 周期, buffer] |
+| `--output-device` | 跟随系统 | OUTPUT endpoint id；启动期解析失败拒绝启动 |
 | `--log-level` | Info | 同上 |
 | `--log-file` | 无 | 同上 |
 | `--list-devices` | — | 列出 OUTPUT 后退出 |
@@ -491,12 +490,11 @@ error/settle 两套窗口，不动跟随额度。
 
 ### 7.3 数值语义与优先级
 
-- `--playback-rate-control`：cxxopts 布尔值，显式 `true` / `false` 都生效。实际赋值：
-  `config.playout_rate_control = !no_rate_control && rate_control`。因此
-  `--playback-no-rate-control` 为真时**覆盖** `--playback-rate-control=true`；
-  `--playback-no-rate-control=false` 不构成关闭。
-- `--playback-stall-peak-cap-ms` / `--playback-stall-decay`：**0 = 关闭对应机制**，负值 = 用内置默认。
-- `--playback-stall-threshold-ms`：**毫秒是权威口径**。默认 `-1` = auto
+- `--disable-rate-control`：cxxopts 布尔，默认 false；传 `--disable-rate-control` 即
+  `config.playout_rate_control = false`。它是唯一开关，没有正向形式；省略即保持速率
+  控制开启，显式 `--disable-rate-control=false` 等价于省略。
+- `--stall-peak-cap-ms` / `--stall-decay-ms-per-s`：**0 = 关闭对应机制**，负值 = 用内置默认。
+- `--stall-threshold-ms`：**毫秒是权威口径**。默认 `-1` = auto
   (`max(5 × packet_ms, 15ms)`)；`0` = 关检测（裸 RFC 3550，唯一 A/B 开关）；
   `>0` = 精确物理门，**不套 15ms 下限**（显式就是显式，10 就是 10ms）；任意负值都是
   auto 哨兵；`NaN`/`±Inf` 解析期拒绝。显式值 `<15ms` 与正常采集块成串间隔
@@ -507,37 +505,37 @@ error/settle 两套窗口，不动跟随额度。
   `estimator_stall_threshold_packets` 仍保留兼容：毫秒字段 `>= 0` 时它被忽略；
   毫秒字段为 auto 哨兵时才回退，`>0` = `max(packets × packet_ms, 15ms)`、`0` = 关、
   其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §8）。
-- 所有浮点数值项（`--request-packet-ms`、`--playback-*` 的毫秒/百分比项、
-  `--drop-audio-percent`、`--playback-endpoint-padding-periods`）必须有限：
+- 所有浮点数值项（`--request-packet-ms`、播放参数的毫秒/百分比项、
+  `--test-drop-audio-percent`、`--endpoint-padding-periods`）必须有限：
   `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义
   按上面的逐项说明处理。Core 的 `validate_client_playout_config` 对直接装配
   `ClientRuntimeConfig` 的入口（C API / GUI / embedder）做同一道拒绝，位置在
   `start()`/connect 碰设备与网络之前。
-- `--playback-capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
-- `--playback-startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
-- `--playback-floor-target-ms`：默认 0 = off。>0 时必须有限且**严格小于**
+- `--capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
+- `--startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
+- `--floor-target-ms`：默认 0 = off。>0 时必须有限且**严格小于**
   `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）；解析期先按毫秒容量
   检查，连接期再按实际换算槽数/包时长精确检查，任一失败都拒绝启动。负值/非有限值
   解析期拒绝。不静默钳制；显式 `0` 在 `event=cli.playback_options` 里来源仍为 `cli`。
   仅作用于 u64 exact-media 生产路径；u16 legacy 冻结路径忽略它（>0 时在确认 u16
   会话后打一次 `event=playout.floor_target_ignored reason=u16_legacy`），**不因 u16
   拒绝该选项**。
-- `--playback-fixed-target-ms`：默认 0 = 自适应。>0 时同一套有限/`< T_max` 校验
+- `--fixed-target-ms`：默认 0 = 自适应。>0 时同一套有限/`< T_max` 校验
   （解析期按毫秒容量、连接期按实际槽几何各一次），另加两条交互规则：
-  - 与 `--playback-floor-target-ms > 0` **互斥**——固定模式不跑评估，floor 永远不会被
+  - 与 `--floor-target-ms > 0` **互斥**——固定模式不跑评估，floor 永远不会被
     评估；两者同时给会被拒绝（`validate_client_playout_config`），不静默忽略。
-  - `--playback-startup-target-ms` 在固定模式下不参与：显式传入时启动期 warn 一次
+  - `--startup-target-ms` 在固定模式下不参与：显式传入时启动期 warn 一次
     （`event=client.fixed_target_startup_ignored`）；test-only 强制槽钩子同理
     （`event=client.fixed_target_force_hook_ignored`，它只在评估里生效）。
   - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
   - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
     C ABI `jb_fixed_target` / GUI 的旧布尔仍保留 4 槽语义（不是毫秒映射，见 §8）。
-- `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
+- `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
-- `--playback-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
+- `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
   `--log-file`，否则控制台会被逐包行淹没。
-- 这些 `--playback-*` 都是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
+- 这些播放/设备参数都是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
 
 ## 8. C API 默认值（Android）
 
@@ -558,7 +556,7 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `playback_low_latency` | 0 = NONE+SHARED | 0 | 非 0 = LOW_LATENCY+SHARED（仅 Android） |
 | `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
 | `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
-| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；C ABI 不暴露 `--playback-fixed-target-ms`） |
+| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；C ABI 不暴露 `--fixed-target-ms`） |
 | `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
 | `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
@@ -578,10 +576,10 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 C API 的 zero-init 映射只把 `>0` 写入该字段，所以 C API 仍无法经它关检测（与旧行为
 一致）；需要 0/精确毫秒的实验走 CLI 或直接装配 `ClientRuntimeConfig`。
 
-C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也不暴露
-`--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子；同样**不暴露**
-`--playback-floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）与
-`--playback-fixed-target-ms`（`playout_fixed_target_ms` 无 C ABI 字段，恒为 0）：C ABI 的
+C API 不暴露 `--disable-splice`（内部 bool 固定生产默认），也不暴露
+`--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子；同样**不暴露**
+`--floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）与
+`--fixed-target-ms`（`playout_fixed_target_ms` 无 C ABI 字段，恒为 0）：C ABI 的
 `jb_fixed_target` 只表达历史"固定 4 槽"，**不映射**到毫秒口径。
 `--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
 服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。Core 的
@@ -630,7 +628,7 @@ C API 装配层（`aqua_capi.cpp`）已经按 zero-init 惯例把 0 / 负值 / �
    （116 基础 + 35 尾部）。当前 Android 消费模块化分组，扁平数组仅保留导出。
 6. **（已修正）C API `jb_min_target_slots` 注释**：原写“0 = 默认 3”；已改为
    “0 = 由 `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` 推导”，ABI 不变。
-7. **（已修正）`--playback-startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
+7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致。
 8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
    `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--bind-ipv4/--bind-ipv6`。

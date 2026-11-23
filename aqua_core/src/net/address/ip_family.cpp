@@ -43,7 +43,7 @@ LinkLocalTarget apply_link_local_scope(const std::string_view target, const std:
     if (reference_scope == 0) {
         result.error = std::format(
             "link-local address '{}' carries no zone id and '{}' has none to borrow; "
-            "put one in --rpc-ip (e.g. '{}%<ifIndex>') or have the peer advertise a routable address",
+            "put one in --server-ip (e.g. '{}%<ifIndex>') or have the peer advertise a routable address",
             target, reference, target);
         return result;
     }

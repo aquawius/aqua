@@ -43,13 +43,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
   周期网格不重排、阈值/间隔关闭与 u16 冻结边界；真机 5G 已跑通事件路径，但收益未做
   A/B 量化（见 §7）。
-- `--playback-floor-target-ms`（高级 opt-in 手工下限，默认 0 = off）已覆盖：CLI 契约
+- `--floor-target-ms`（高级 opt-in 手工下限，默认 0 = off）已覆盖：CLI 契约
   （默认/正值/负值/非有限/>=T_max）、Core 精确几何校验、controller 的 clean 保持、
   漂移地板/FF 隔离、起步 prefill/reset、floor=0 基线轨迹，以及 **u16 legacy 冻结回归**
   （floor=20ms 与 floor=0 的起步/评估/开播/reset 轨迹逐位相同）。它只作用于 u64
   exact-media 生产路径；u16 忽略本项并打一次稳定诊断。它是手动延迟地板，不做
   自动自适应，也没有真机收益 A/B；文档明确“不是自动 profile、会持续抬高延迟”。
-- 固定 target（ms-unit 清理 P4）：`--playback-fixed-target-ms`（默认 0 = 自适应）把
+- 固定 target（ms-unit 清理 P4）：`--fixed-target-ms`（默认 0 = 自适应）把
   T 钉成毫秒常量并关闭全部自适应评估。CLI 契约覆盖默认 0、2.5/5/10/20/40/80 原样保留、
   负值/非有限值/`>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验
   覆盖解析期与连接期两套 `T_max`；controller 覆盖 `initial_target_slots` 的
@@ -230,7 +230,8 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
 - **删除**：24 个 runtime 转发壳、6 个孤儿符号、`PacketStoreAudit` 整簇 427 行、
   `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
 - **命名**：内部 `jb_*` → `playout_*` / `estimator_*`；CLI 12 个 `--jb-*` 硬切为
-  `--playback-*`（无别名）；测试文件按被测类归位。核心/CLI 的 `jb` 已归零，仅
+  无别名的播放旋钮（P5 再整理为 `--capacity-ms` / `--stall-threshold-ms` 等短名）；
+  测试文件按被测类归位。核心/CLI 的 `jb` 已归零，仅
   C ABI、JNI、GUI 持久化键（冻结）保留。
 - **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
   `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`

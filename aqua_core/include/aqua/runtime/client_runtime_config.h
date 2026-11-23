@@ -5,7 +5,7 @@
 // 从 client_runtime.h 抽出——"产出一份 config"是前端（尤其是 CLI）的职责终点，
 // 不必为此解析整个 ClientRuntime 类声明。两条 validate_client_* 随本结构同迁：
 // 它们只读配置字段、不触碰 runtime（定义仍在 src/runtime/client_runtime.cpp）。
-// 容量单位（毫秒 vs 槽）与 --playback-* 默认值来源约定见下方字段注释。
+// 容量单位（毫秒 vs 槽）与播放旋钮默认值来源约定见下方字段注释。
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/audio_playback_config.h"
@@ -31,7 +31,7 @@ struct ClientRuntimeConfig {
     std::uint32_t playout_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
-    // 固定 target（**毫秒是权威口径**）= `--playback-fixed-target-ms`。
+    // 固定 target（**毫秒是权威口径**）= `--fixed-target-ms`。
     // **0 = 自适应（生产默认，行为与基线逐位一致）**；>0 = 固定目标，单位毫秒：
     // 关闭自适应评估（周期 5s 网格、stall 事件触发、涨/跌票、reserve、漂移地板
     // 全部不参与），起步/prefill/reset target 固定为 slots_for_ms_ceil(fixed_ms) 槽。
@@ -55,7 +55,7 @@ struct ClientRuntimeConfig {
     // 毫秒→槽用向上取整（slots_for_ms_ceil）守住"不低于本值"；运行期下限由几何/
     // 漂移地板合成，本旋钮不参与，不是持续硬下限。
     double playout_startup_target_ms = config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS;
-    // 手工 target 硬下限（毫秒，**opt-in 高级旋钮**）= `--playback-floor-target-ms`。
+    // 手工 target 硬下限（毫秒，**opt-in 高级旋钮**）= `--floor-target-ms`。
     // **0 = 关闭（生产默认，行为与基线逐位一致）**；>0 时**仅 u64 exact-media 生产
     // 路径**每次 target 评估取 effective_floor = max(几何地板, 漂移地板, 本值)，且该
     // 路径的起步/prefill/reset target 也抬到本值（开播不低于它）。u16 legacy 是冻结
@@ -66,13 +66,13 @@ struct ClientRuntimeConfig {
     // **只服务自适应模式**：与 playout_fixed_target_ms > 0 互斥（固定模式根本不评估
     // floor，配置了也不会生效，所以直接拒绝而不是静默忽略）。
     double playout_floor_target_ms = 0.0;
-    // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
+    // ±1% 连续速率执行器（默认开；--disable-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
     bool playout_rate_control = true;
     // 速率环参数当前没有前端写入（CLI/GUI/C API 均未暴露），保留为后续对齐入口。
     audio::RateActuatorConfig playout_rate_actuator { };
     std::uint32_t playout_startup_target_slots = 0;
-    // stall 峰值项的上限（毫秒）= `--playback-stall-peak-cap-ms`。stall 是"已经发生的
+    // stall 峰值项的上限（毫秒）= `--stall-peak-cap-ms`。stall 是"已经发生的
     // 恢复风险信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target
     // 推多高。毫秒口径与 ptime 解耦：12 在 2ms/5ms 包时长下都是 12ms。
     // >= 0 = 直接采用（**0 = 关闭 stall 峰值项**）；<0 = 用策略默认 44ms。
@@ -82,11 +82,11 @@ struct ClientRuntimeConfig {
     // 换算成 ms），0 = 关闭 stall 峰值项，<0 = 策略默认 44ms
     // （= 旧 12 槽 @3.65ms 的物理值）。C ABI/GUI 行为因此不变。
     double playout_stall_peak_cap_slots = -1.0;
-    // stall 峰值的衰减速度（ms/s）= `--playback-stall-decay`。"峰值记多久"：
+    // stall 峰值的衰减速度（ms/s）= `--stall-decay-ms-per-s`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
     // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
     double estimator_stall_peak_decay_ms_per_sec = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC;
-    // stall 门阈值（**毫秒口径，权威**）= `--playback-stall-threshold-ms`。
+    // stall 门阈值（**毫秒口径，权威**）= `--stall-threshold-ms`。
     // `>= 0` 直接生效：**0 = 关检测**（每个到达间隔都进 J，回到裸 RFC 3550——
     // 验证"stall 剔除到底有没有用"的唯一 A/B 手段），`>0` = 精确物理门
     // （**不套 15ms 下限**，10ms 就是 10ms）。`< 0` = auto 哨兵：先回退下面的
@@ -102,13 +102,13 @@ struct ClientRuntimeConfig {
     // config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
-    // `--playback-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
+    // `--stall-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
     // 评估 target（不等 5s 网格）。默认 30ms；**0 = 关闭事件触发**；负值无效。
-    // `--playback-event-eval-interval-ms`：两次事件评估的最小真实间隔，默认 1000ms；
+    // `--stall-event-eval-interval-ms`：两次事件评估的最小真实间隔，默认 1000ms；
     // 阈值 >0 时必须 >0。评估体/25ms 涨帽/clean 门控/reserve 都不变，周期网格不重排。
     double playout_event_eval_stall_threshold_ms = config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS;
     double playout_event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
-    // 每个 --playback-* 数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
+    // 每个播放数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
     // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
     struct PlayoutOptionProvenance {
         bool capacity = false;
@@ -124,14 +124,14 @@ struct ClientRuntimeConfig {
     };
     PlayoutOptionProvenance playout_option_provenance;
     // PCM 掩盖（产品默认开）：开 = 缺帧时重复上一槽 + 淡出，超过连续上限转静音；
-    // 关 = 缺帧直接静音（`--playback-no-conceal`）。Opus 走解码器 PLC，不受本开关影响。
+    // 关 = 缺帧直接静音（`--disable-conceal`）。Opus 走解码器 PLC，不受本开关影响。
     // 连接属性，运行期不可切换。
     bool playout_pcm_concealment = true;
     // 接缝 crossfade（产品默认开）：开 = 填补重播 / 掩盖进出 / 静音进出全部
     // 1.33ms 淡入淡出，只改输出样本、不动时间轴与控制；关 = 整包硬拼接
-    // （`--playback-no-splice`）。连接属性，运行期不可切换。
+    // （`--disable-splice`）。连接属性，运行期不可切换。
     bool playout_splice_enabled = true;
-    // 逐包 trace（`--playback-trace`，默认关）：push strand 上每收一个包打一行
+    // 逐包 trace（`--packet-trace`，默认关）：push strand 上每收一个包打一行
     // `event=playout.pot seq= timestamp= arrival_ns= jitter_ms= tail_p99_ms= tail_samples=
     // stall_peak_ms= target_slots= lead_slots=`，
     // 用于离线复现现场（配合 --log-file 采集语料）。
@@ -153,7 +153,7 @@ struct ClientRuntimeConfig {
     // 注入点在 push_received_frame 开头——**在 arrival_observer_ 之后**，
     // 所以 estimator 仍然看见这些包，自适应 target 不会因此抬高。
     double drop_audio_percent = 0.0;
-    // TEST ONLY（`--playback-test-force-target-slots`，默认 0=off）：强制 T 设定值
+    // TEST ONLY（`--test-force-target-slots`，默认 0=off）：强制 T 设定值
     // （钳到旧几何 cap−2=53），绕过 5s 评估与涨跌投票。删快攻后控制律自身顶不到 cap，
     // e2e 复现锁死几何需要它。只改 T 设定值；播放头/窗/掩盖不变。
     std::uint32_t playout_test_force_target_slots = 0;
@@ -242,7 +242,7 @@ struct EstimatorStallGate {
 [[nodiscard]] config::EstimatorStallGateSource resolve_estimator_stall_gate_source(
     const ClientRuntimeConfig& config) noexcept;
 
-// 校验手工 target 硬下限（`playout_floor_target_ms` / --playback-floor-target-ms）：
+// 校验手工 target 硬下限（`playout_floor_target_ms` / --floor-target-ms）：
 // 有限、>= 0，且**严格小于** T_max。`capacity_slots` / `packet_ms` 为 0 时按配置的
 // 毫秒容量与策略 headroom 检查（CLI/start 期，尚无会话几何）；连接期传入换算后的
 // 实际槽数与包时长做精确检查（槽取整会让容量略偏离毫秒值）。
@@ -254,7 +254,7 @@ struct EstimatorStallGate {
     const ClientRuntimeConfig& config, std::uint32_t capacity_slots = 0,
     double packet_ms = 0.0);
 
-// 校验固定 target（`playout_fixed_target_ms` / --playback-fixed-target-ms）：
+// 校验固定 target（`playout_fixed_target_ms` / --fixed-target-ms）：
 // 有限、>= 0（0 = 自适应/关闭），且 >0 时**严格小于** T_max。几何口径与
 // validate_playout_floor_target 完全相同（CLI/start 期按毫秒容量估算，连接期按
 // 会话实际槽数/包时长精确校验；越界拒绝，绝不静默钳制）。

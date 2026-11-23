@@ -63,7 +63,7 @@ at the Server's LAN address:
 
 ```powershell
 .\aqua_server_cli.exe
-.\aqua_client_cli.exe --rpc-ip <server-lan-ip>
+.\aqua_client_cli.exe --server-ip <server-lan-ip>
 ```
 
 Common variations:
@@ -71,7 +71,7 @@ Common variations:
 ```powershell
 .\aqua_server_cli.exe --capture-source input          # capture a microphone instead of the system mix
 .\aqua_server_cli.exe --capture-device "{...}"
-.\aqua_client_cli.exe --rpc-ip <server-lan-ip> --playback-device-id "{...}"
+.\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
 ```
 
 A pinned capture device is strict: if it disappears, the Server stops instead of silently switching

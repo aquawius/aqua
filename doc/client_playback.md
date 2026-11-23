@@ -81,7 +81,7 @@ UDP datagram（transport strand）
 不掩盖、不调度。
 
 - 容量默认按 `PLAYOUT_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
-  CLI 的 `--playback-capacity-ms` 或 C API 的 `jb_capacity_slots` 显式覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
+  CLI 的 `--capacity-ms` 或 C API 的 `jb_capacity_slots` 显式覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
 - 落槽身份：生产路径使用 u64 媒体序号（`frame_index`）直通；u16 旧路径才用 wire seq 扩展。
 - 窗口 = `[play_floor, play_floor + capacity)`。到达分类：
 
@@ -113,7 +113,7 @@ UDP datagram（transport strand）
 2. `SourceClockTracker::observe(...)`，并发布快照（playhead/loss/deficit 从现有原子访问器读，
    不反写 controller/store/estimator）；
 3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`；固定 target
-   模式（`--playback-fixed-target-ms > 0`，或 C ABI/GUI 的旧固定布尔）**不调用**它，
+   模式（`--fixed-target-ms > 0`，或 C ABI/GUI 的旧固定布尔）**不调用**它，
    estimator/tracker 仍照常观测（诊断可用），但观测结果不进 T。
 
 到达时间戳在 transport strand 的 handler 内取 `steady_clock::now()`，包含 strand 派发排队
@@ -128,7 +128,7 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
   并入溢出桶）。样本数 < 128 时发布 −1，controller 按“无尾部观测”落地板。
 - `arrival_gap_p99_ms`：非 timeline、非 stall、非 loss_gap（纯丢包/早到/亚阈延迟）的按序到达
   间隔 P99，作为发送/采集节奏的实测上界（target 的 block 项）。
-- `stall_threshold_ms`：**毫秒权威口径**（`--playback-stall-threshold-ms`，默认 `-1` = auto）。
+- `stall_threshold_ms`：**毫秒权威口径**（`--stall-threshold-ms`，默认 `-1` = auto）。
   auto = `max(5 × ptime, 15ms)`；`0` = 关检测（每个间隔都进 J，裸 RFC 3550）；
   `>0` = 精确物理门，不套 15ms 下限。到达间隔的 `excess = 到达间隔 − 发送时间轴间隔`
   严格超出门即判 stall；该 `excess` 刷新 `stall_peak_ms`，无新 stall
@@ -268,7 +268,7 @@ drift_used     = 收敛档（drift_valid 且连续 6 次干净评估） ? 0.0004
   没有上界，因此防御性钳制仍然必需。
 - u16 冻结路径没有漂移地板通道，`drift_floor_ms ≡ 0`。
 
-**手工下限（`--playback-floor-target-ms`，高级 opt-in，默认 0 = off，仅 u64 exact-media 路径）**：
+**手工下限（`--floor-target-ms`，高级 opt-in，默认 0 = off，仅 u64 exact-media 路径）**：
 
 ```text
 floor_target_min_ms = 0                      // 默认：不改变任何基线行为
@@ -291,7 +291,7 @@ floor_ms = geometric_floor_ms                                                   
   容量检查，连接期再按换算后的实际 capacity 槽/包时长精确检查；`>= T_max` 明确拒绝启动，
   **不静默钳制**（下界顶穿上界会让 clamp 反转、安全帽失效）。负值/非有限值同样拒绝。
   该拒绝只在 u64 exact-media 生产路径生效；u16 冻结路径忽略本项。
-- 与 `--playback-startup-target-ms` 的区别：后者只影响开播那一刻、不是运行期硬下限；本参数
+- 与 `--startup-target-ms` 的区别：后者只影响开播那一刻、不是运行期硬下限；本参数
   是持续硬下限且同时抬起步 target。两者可以同时给，起步取二者的较高者并受同一 T_max 约束。
 - 与固定 target（§5.5）互斥：固定模式不运行任何评估，本参数永远不会被评估；同时配置
   会被 Core 的聚合校验拒绝，而不是静默忽略。
@@ -368,7 +368,7 @@ floor_ms = geometric_floor_ms                                                   
 `target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
 固定 target 模式下 prefill 深度与动态 T **恒相等**（reset 也重播种回固定槽数），
 这是与自适应模式最直观的区别。
-手工下限 `--playback-floor-target-ms`（仅 u64）同时作用于两者：u64 起步/prefill/reset 都取
+手工下限 `--floor-target-ms`（仅 u64）同时作用于两者：u64 起步/prefill/reset 都取
 `max(策略初始目标, ceil(floor_ms / packet_ms))`，因此不会出现“开播低于请求下限”的窗口；
 u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”这条区分，且与固定 target 互斥。
 
@@ -377,9 +377,9 @@ u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”�
 （无论开播时是否发生过跳槽都会出一次）同时给出两者与代次，`target_generation=0` 表示本次会话
 尚未发生过实际 T 变更。
 
-### 5.5 固定 target（`--playback-fixed-target-ms`）：关闭自适应评估
+### 5.5 固定 target（`--fixed-target-ms`）：关闭自适应评估
 
-`--playback-fixed-target-ms <ms>` 是**毫秒权威**的固定目标（默认 `0` = 自适应，行为与基线
+`--fixed-target-ms <ms>` 是**毫秒权威**的固定目标（默认 `0` = 自适应，行为与基线
 逐位一致）。`>0` 时整个控制律被替换成一个常量：
 
 ```text
@@ -396,12 +396,12 @@ initial_target = prefill_target = reset_target = fixed_slots
 - 校验：必须有限、`>= 0`、`>0` 时**严格小于** `T_max = capacity − 20ms headroom`
   （解析期按毫秒容量、连接期按会话实际槽几何各验一次；越界拒绝，不静默钳制）。
 - 与另外两个 target 旋钮的关系：
-  - **startup target**（`--playback-startup-target-ms`）：只影响自适应开播那一刻；固定模式
+  - **startup target**（`--startup-target-ms`）：只影响自适应开播那一刻；固定模式
     不使用它。显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。
-  - **floor target**（`--playback-floor-target-ms`）：只在自适应评估里作为运行期硬下限；
+  - **floor target**（`--floor-target-ms`）：只在自适应评估里作为运行期硬下限；
     固定模式没有评估，因此**互斥**——同时配置会被 `validate_client_playout_config` 拒绝，
     而不是静默忽略一个显式下限。
-  - test-only 强制槽钩子（`--playback-test-force-target-slots`）在固定模式下同样 inert
+  - test-only 强制槽钩子（`--test-force-target-slots`）在固定模式下同样 inert
     （它位于 `update_target()` 内），启动期 warn 一次
     （`event=client.fixed_target_force_hook_ignored`）。
 - 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；

@@ -1,4 +1,4 @@
-// 固定毫秒 target（--playback-fixed-target-ms）在真实 ClientRuntime 里的边界行为。
+// 固定毫秒 target（--fixed-target-ms）在真实 ClientRuntime 里的边界行为。
 //
 // 本文件驱动**真实 ClientRuntime**：真实 SessionManager + ControlServer + UdpServer、
 // 真实 UDP 推流（recv strand / SSRC pinning / 组装全在生产路径）、mock manual

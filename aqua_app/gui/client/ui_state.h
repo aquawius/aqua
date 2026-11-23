@@ -174,7 +174,7 @@ struct UiState {
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----
     char rpc_ip[64] = "127.0.0.1"; // 控制面（TCP）服务器地址
     char rpc_port[8] = "50051";    // 控制面（TCP）端口
-    char udp_port[8] = "";         // 空 = 采用 Server 通告（CLI 的 --udp-force-port）
+    char udp_port[8] = "";         // 空 = 采用 Server 通告（CLI 的 --udp-port-override）
     // 客户端名称（CLI 的 --client-name）：服务端 Connect 会硬拒空名与 >128 字节的
     // 名字，所以缓冲区长 129（输入框天然截到 128），空值在 build_session_config 里
     // 被拦下并给出原因。
@@ -188,10 +188,10 @@ struct UiState {
     // 全部在建连那一刻固化，运行期不可切——与上面 6 个播放参数同一套锁定规则。
     // 注：不暴露 playback.low_latency——它只有 AAudio（Android）后端读取，桌面
     // 后端忽略，放个开关在桌面上等于假开关。桌面端真正管延迟的是「回放缓冲」。
-    bool playout_adaptive_target = true;  // 自适应 target（关 = 历史固定 4 槽；毫秒固定见 CLI --playback-fixed-target-ms）
-    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--playback-no-conceal）
-    bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--playback-no-splice）
-    bool playout_packet_trace = false;    // 逐包 trace 日志（--playback-trace；需日志级别 Trace）
+    bool playout_adaptive_target = true;  // 自适应 target（关 = 历史固定 4 槽；毫秒固定见 CLI --fixed-target-ms）
+    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--disable-conceal）
+    bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--disable-splice）
+    bool playout_packet_trace = false;    // 逐包 trace 日志（--packet-trace；需日志级别 Trace）
     int playback_buffer_frames = 0;  // 回放设备 I/O 粒度（帧；0 = 设备允许的最小周期）
     bool auto_reconnect = true;    // 断线自动重连（设置 → 连接；会话层读取）
     int reconnect_delay_s = 3;     // 自动重连间隔秒数（1–10；会话层读取）
