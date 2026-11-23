@@ -119,7 +119,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_interval);
     EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不再写旧自适应布尔（C ABI/GUI 兼容字段）";
-    EXPECT_TRUE(cfg.playout_pcm_concealment);
+    EXPECT_TRUE(cfg.playout_concealment);
     EXPECT_TRUE(cfg.playout_splice_enabled);
     EXPECT_TRUE(cfg.playout_rate_control);
     EXPECT_FALSE(cfg.playout_packet_trace);
@@ -200,7 +200,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
         "--floor-target-ms", "20",
         "--stall-peak-cap-ms", "0", "--stall-decay-ms-per-s", "0", "--stall-threshold-ms", "0",
         "--stall-event-eval-threshold-ms", "0", "--stall-event-eval-interval-ms", "250",
-        "--disable-conceal", "--disable-splice", "--disable-rate-control" });
+        "--disable-concealment", "--disable-splice", "--disable-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
@@ -216,7 +216,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
     EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不写旧自适应布尔";
     EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "本用例没有固定 target";
-    EXPECT_FALSE(cfg.playout_pcm_concealment);
+    EXPECT_FALSE(cfg.playout_concealment);
     EXPECT_FALSE(cfg.playout_splice_enabled);
     EXPECT_FALSE(cfg.playout_rate_control);
 
@@ -386,6 +386,7 @@ TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions
         "--playback-no-rate-control",
         "--playback-rate-control",
         "--playback-no-conceal",
+        "--disable-conceal",
         "--playback-no-splice",
         "--playback-trace",
         "--playback-buffer-frames",
@@ -561,7 +562,7 @@ TEST(CliUsageContractTest, HelpUsesExecutableBasenameAndAdvertisesOnlyTheNewNami
         "--stall-event-eval-interval-ms",
         "--fixed-target-ms",
         "--disable-rate-control",
-        "--disable-conceal",
+        "--disable-concealment",
         "--disable-splice",
         "--packet-trace",
         "--device-buffer-frames",

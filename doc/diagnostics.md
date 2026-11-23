@@ -137,7 +137,12 @@ C API/JNI 字段里**（见 §7）。
   `drift_floor_ms`，也不含 `--floor-target-ms` 的手工下限；手工下限仅 u64
   参与合成 `floor_ms`）。
 - `conceal_source_slots` 与 `conceal_loss_slots` 是两类掩盖的归属计数；`missing_slots`
-  是总缺槽。不要把 `conceal_*` 当成"恢复的样本"。
+  是总缺槽。不要把 `conceal_*` 当成"恢复的样本"。PCM 的合成时长由 `pcm_fill_ms`
+  （真实帧上限）决定，Opus 由 `max_plc_ms` 折槽决定；全局 `--disable-concealment`
+  关闭时两路都不执行，缺槽只进 `missing_slots`/静音，不再进 `conceal_loss`
+  （亚槽洞的静音兜底仍按旧口径计入 `conceal_loss`）。
+- 掩盖 episode 的帧数/毫秒（`concealed_frames`/`conceal_elapsed_ms`）是 controller
+  内部测试/诊断 accessor，**不是快照字段**；对外仍只有上面这些计数。
 
 target trace（末尾追加，只观察）：
 
@@ -385,7 +390,7 @@ led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 | `pull_calls` / `pull_frames` / `pull_silence_frames` | pull 次数 / 帧 / 静音帧（`T/D/R`） |
 | `missing_slots` | 缺失槽（`T/D/R`） |
 | `late_slots` / `out_of_window_slots` | 迟到 / 窗外（`T/D/R`） |
-| `plc_slots` / `fill_slots` | Opus PLC 槽 / PCM 填补槽 |
+| `plc_slots` / `fill_slots` | Opus PLC 槽 / PCM 时间域掩盖触及的槽（cap 在槽中间截止时该槽仍计 1 次，剩余帧进 `pull_silence_frames`） |
 | `plc_fail_slots` / `decode_fail_slots` | PLC 失败 / 解码失败槽 |
 | `underrun_ratio` | `missing_frames / pull_frames` |
 | `fill_duty` | `fill_slots × F / pull_frames` |

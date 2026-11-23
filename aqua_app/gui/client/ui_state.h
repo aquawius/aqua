@@ -193,7 +193,7 @@ struct UiState {
     // 全部在建连那一刻固化，运行期不可切——与上面 6 个播放参数同一套锁定规则。
     // 注：不暴露 playback.low_latency——它只有 AAudio（Android）后端读取，桌面
     // 后端忽略，放个开关在桌面上等于假开关。桌面端真正管延迟的是「回放缓冲」。
-    bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--disable-conceal）
+    bool playout_concealment = true;      // 掩盖总开关（PCM/Opus；关 = 缺帧直接静音，--disable-concealment）
     bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--disable-splice）
     bool playout_packet_trace = false;    // 逐包 trace 日志（--packet-trace；需日志级别 Trace）
     int playback_buffer_frames = 0;  // 回放设备 I/O 粒度（帧；0 = 设备允许的最小周期）

@@ -353,7 +353,7 @@ void ClientSession::worker_main(SessionConfig config)
     if (config.playout.fixed_target_ms <= 0.0 && config.playout_legacy_fixed_four_slots) {
         runtime_config.playout_adaptive_target = false;
     }
-    runtime_config.playout_pcm_concealment = config.playout_concealment;
+    runtime_config.playout_concealment = config.playout_concealment;
     runtime_config.playout_splice_enabled = config.playout_splice;
     runtime_config.playout_packet_trace = config.playout_packet_trace;
     runtime_config.playback.frames_per_buffer =

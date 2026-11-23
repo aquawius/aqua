@@ -145,16 +145,17 @@ TEST(PlayoutControllerTest, AStructuralLateBurstReanchorsBackward)
     EXPECT_GT(result.frames_filled, 0u);
 }
 
-// 多声道：样本级运算（填补衰减/接缝淡化）必须按声道逐个处理。
-// 旧实现用 frame_bytes 猜样本宽度：s16 立体声（4 B/帧）被当成 f32，整块改写；
-// f32 立体声（8 B/帧）则完全不淡化。
-TEST(PlayoutControllerTest, StereoFillDecaysEveryChannel)
+// 多声道：P1 时间域掩盖的样本级运算（历史/包络/接缝）必须按声道逐个处理，
+// 且一路共享增益、不 downmix。旧实现用 frame_bytes 猜样本宽度：s16 立体声
+// （4 B/帧）被当成 f32，整块改写；f32 立体声（8 B/帧）则完全不淡化。
+TEST(PlayoutControllerTest, StereoFillUsesTimeEnvelopeOnEveryChannel)
 {
     constexpr std::uint32_t kStereoFrameBytes = 8; // 2ch × f32
+    constexpr std::uint32_t kSlots = 64;           // 512 帧 ≈ 10.7ms
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0.0;
     policy.pcm_fill_ms = 50.0;
-    policy.pcm_fade_ms = 0.0; // 只看填补衰减，不要接缝淡化干扰
+    policy.pcm_fade_ms = 0.0; // 只看时间包络，不要接缝淡化干扰
     auto created = PlayoutController::create(32, kFrameCount, kStereoFrameBytes,
         std::byte { 0 }, policy, AudioEncoding::PCM_F32LE);
     ASSERT_TRUE(created.has_value());
@@ -168,17 +169,22 @@ TEST(PlayoutControllerTest, StereoFillDecaysEveryChannel)
     ASSERT_EQ(c.push(0, aqua::net::kRtpPayloadTypePcm, payload, 0),
         aqua::net::PacketStorePushResult::Accepted);
 
-    std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kStereoFrameBytes * 2);
-    (void)c.pull(out, 1'000'000'000ull); // 播真实槽
-    const auto result = c.pull(out, 1'000'010'000'000ull); // 后续两槽缺失 → 填补
-    EXPECT_GE(result.fill_slots, 1u);
+    std::vector<std::byte> out(
+        static_cast<std::size_t>(kFrameCount) * kStereoFrameBytes * kSlots);
+    const auto result = c.pull(out, 1'000'000'000ull); // 1 真实槽 + 63 掩盖槽
+    EXPECT_EQ(result.fill_slots, kSlots - 1);
 
     const auto* filled = reinterpret_cast<const float*>(out.data());
-    // 首帧两声道都接近原值（填补首帧是满幅）；末帧两声道都必须衰减到接近 0。
-    EXPECT_NEAR(filled[0], 0.5f, 1e-3);
-    EXPECT_NEAR(filled[1], 0.5f, 1e-3);
-    EXPECT_NEAR(filled[(kFrameCount - 1) * 2], 0.0f, 1e-3);
-    EXPECT_NEAR(filled[(kFrameCount - 1) * 2 + 1], 0.0f, 1e-3);
+    // 真实槽之后的第一帧是掩盖 t=0：历史满幅、gain0=1、无 splice ⇒ 0.5。
+    const auto start = kFrameCount * 2; // 掩盖起点（帧 kFrameCount）
+    EXPECT_NEAR(filled[start], 0.5f, 1e-3);
+    EXPECT_NEAR(filled[start + 1], 0.5f, 1e-3);
+    // 10ms 处按 2^(-0.5·t/10ms) 应约 0.354；两声道共享一个增益。
+    const std::uint32_t ten_ms_frame = 480;
+    EXPECT_NEAR(filled[ten_ms_frame * 2], filled[ten_ms_frame * 2 + 1], 1e-6)
+        << "两声道共享一个增益";
+    EXPECT_NEAR(filled[ten_ms_frame * 2], 0.5f * 0.7071f, 0.01f)
+        << "应按时间包络衰减（不是逐槽 1→0）";
 }
 
 TEST(PlayoutControllerTest, RejectsInvalidConfiguration)
@@ -1161,7 +1167,7 @@ TEST(PlayoutControllerTest, SourceSubSlotHoleCountsConcealSource)
     EXPECT_EQ(c->conceal_loss_slots(), 0u);
 }
 
-// 网络亚槽洞（无 marker）→ conceal_loss + fill（帧粒度重复上一槽淡出），不计 src。
+// 网络亚槽洞（无 marker）→ conceal_loss + fill（与槽级 Missing 共用时间域渲染器），不计 src。
 TEST(PlayoutControllerTest, NetworkSubSlotHoleCountsConcealLossAndFills)
 {
     PlayoutPolicyConfig policy;
@@ -1175,7 +1181,7 @@ TEST(PlayoutControllerTest, NetworkSubSlotHoleCountsConcealLossAndFills)
     ASSERT_EQ(c->push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, p0, 1),
         aqua::net::PacketStorePushResult::Accepted);
     std::vector<std::byte> out8(8 * 4);
-    (void)c->pull(out8, 0); // P=8，previous_slot_valid
+    (void)c->pull(out8, 0); // P=8，历史里已有真实 PCM
     const auto p1 = payload_for(1);
     ASSERT_EQ(c->push(1ull, 11ull, 11u, 0x1u, aqua::net::kRtpPayloadTypePcm, p1, 2),
         aqua::net::PacketStorePushResult::Accepted); // 无 marker → 网络
@@ -1789,7 +1795,7 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         // 建线并抽干，期间缺槽 fill 抬 conceal_loss（fill_growing 窗内增量）。
         for (std::uint64_t s = 0; s <= 11; ++s) {
             if (s == 8) {
-                continue; // seq8 缺 → 先播 seq6/7 真实槽再 fill（previous_slot_valid）
+                continue; // seq8 缺 → 先播 seq6/7 真实槽再 fill（历史已有真实 PCM）
             }
             push_u64_aligned(*c, s, s + 1);
         }

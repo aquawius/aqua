@@ -103,15 +103,21 @@ struct PlayoutPolicyConfig {
     // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
     // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
     double max_plc_ms = 50.0;
-    // PCM 缺槽填补（无解码器时的"掩盖"）。毫秒，<= 0 = 关闭（回到静音）。
-    // 与 Opus 的 max_plc_ms 是**同一语义**（最多连续掩盖多久），只是实现不同：
-    // Opus 用解码器外推，PCM 用"重复上一槽 + 衰减 + 衔接淡化"。默认与 max_plc_ms 同值。
+    // 全局掩盖开关（CLI `--disable-concealment`，C API `jb_disable_concealment` 反向）。
+    // true（默认）= 缺槽按下面的 PCM 渲染器 / Opus 解码器 PLC 顶替；false = **两种**
+    // 掩盖都不执行，缺口直接静音（v1 行为）。这是唯一开关，PCM 与 Opus 不叠加。
+    // 连接属性，运行期不可切换。
+    bool concealment = true;
+    // PCM 缺槽掩盖的**真实时间上限**（毫秒，<= 0 = 关闭 PCM 渲染器；与全局开关独立）。
+    // 不是布尔：换算成帧后精确截止（cap 处包络为 0），不再借用 max_plc_slots。
+    // 合成方式见 playout_controller.cpp 的 PcmConcealer：真实历史重复 + 时间包络。
     double pcm_fill_ms = 50.0;
     // 弥合长度（毫秒）：槽缝与恢复点的淡化长度。1.33 ms ≈ 48 kHz 下 64 帧，
     // 与旧 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
     double pcm_fade_ms = 1.33;
     // 接缝淡化开关（--disable-splice）：false = 整包硬拼接，只改输出样本、不动时间轴
-    // 与控制；用于 A/B "crossfade 是否涂抹瞬态"。PCM 填补的整槽淡出不受它影响。
+    // 与控制；用于 A/B "crossfade 是否涂抹瞬态"。PCM 掩盖的时间包络仍生效，但掩盖
+    // 起点/历史环回/恢复点的 crossfade 随它关闭。
     bool splice = true;
     // 一批到达的粒度（毫秒）：一个采集块在 PCM 上切出 2-3 个包、Opus 上 1 个包。
     // 目标水位必须能扛过"一个块没有新包"，否则结构性欠载。

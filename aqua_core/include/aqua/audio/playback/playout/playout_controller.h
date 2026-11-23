@@ -59,6 +59,7 @@
 namespace aqua::audio {
 
 class SourceClockTracker; // pull 读其快照取 marker_media（set_source_clock 注入）
+class PcmConcealer;      // 时间域 PCM 掩盖渲染器（controller.cpp 内部实现）
 
 class PlayoutController final {
 public:
@@ -230,8 +231,27 @@ public:
     }
     // 最近一次 pull 的 lead（槽，已含"当前槽"，与播放窗口同口径）。速率执行器要用。
     // 流重启后"跳回目标深度"的次数（与网络缺口重锚分开）。
-    // 连续 PLC 计数（测试/诊断用；消费者独占状态，只在音频线程读）。
-    [[nodiscard]] std::uint32_t consecutive_plc() const noexcept { return consecutive_plc_; }
+    // 连续掩盖计数（测试/诊断用；消费者独占状态，只在音频线程读）。
+    // 内部状态是**帧**（concealed_frames_，PCM/Opus 共用一个 episode 计数）；
+    // 槽数只是派生显示，绝不参与增益/上限计算。0 帧 = 没有连续掩盖。
+    [[nodiscard]] std::uint32_t consecutive_plc() const noexcept
+    {
+        if (concealed_frames_ == 0) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>((concealed_frames_ + frame_count_ - 1) / frame_count_);
+    }
+    // 当前掩盖 episode 的生成方式与已掩盖帧数/毫秒（消费者写，测试/诊断同线程读）。
+    [[nodiscard]] ConcealMode conceal_mode() const noexcept { return conceal_mode_; }
+    [[nodiscard]] std::uint64_t concealed_frames() const noexcept { return concealed_frames_; }
+    [[nodiscard]] double conceal_elapsed_ms() const noexcept
+    {
+        return sample_rate_ != 0
+            ? static_cast<double>(concealed_frames_) * 1000.0 / static_cast<double>(sample_rate_)
+            : 0.0;
+    }
+    // 测试/诊断：本会话 PCM 渲染器的真实帧上限（pcm_fill_ms 换算；0 = 关闭）。
+    [[nodiscard]] std::uint32_t pcm_conceal_cap_frames() const noexcept;
     [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
     {
         return stream_restart_reanchor_.load(std::memory_order_relaxed);
@@ -250,12 +270,7 @@ public:
     }
     [[nodiscard]] std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     // rate = 0 忽略：packet_ms() 要拿它做除数，0 会让整个毫秒口径失效。
-    void set_sample_rate(std::uint32_t rate) noexcept
-    {
-        if (rate != 0) {
-            sample_rate_ = rate;
-        }
-    }
+    void set_sample_rate(std::uint32_t rate) noexcept;
     // 单一真相：包时长永远由 frame_count 与**当前** sample_rate 算出，不缓存。
     // 缓存会在 set_sample_rate 之后过期——这正是 44.1k 会话上 target 偏 9% 的原因。
     // 存储窗口的毫秒长度（capacity_slots 是存储容量，唯一允许的槽量）。
@@ -565,6 +580,31 @@ private:
     SlotKind load_next_slot() noexcept;
     void apply_slot_continuity(SlotKind kind) noexcept;
     [[nodiscard]] std::uint32_t fade_frames() const noexcept;
+    // 把一个真实（未掩盖）槽的 PCM 推进 40ms 历史环。只在 SlotKind::Valid 调用，
+    // 且必须在接缝淡化改写 current_slot_ 之前调用（历史必须是原始解码样本）。
+    void push_real_slot_to_history() noexcept;
+    // 结束当前掩盖 episode（concealed_frames_/mode 归零）；clear_history=true 时
+    // 同时丢弃历史（时间线跳变/源断档/会话重置后不得重播旧时间线的音频）。
+    void reset_conceal_state(bool clear_history) noexcept;
+    // 用 PcmConcealer 渲染 frames 帧到 conceal_scratch_；返回实际渲染帧数。
+    // 负责 concealed_frames_/mode 记账；不写 current_slot_/输出（调用方落盘）。
+    std::uint32_t render_pcm_conceal(std::uint32_t frames) noexcept;
+    // 把 conceal_scratch_ 的前 rendered 帧按会话编码写进 dst（frames−rendered 补静音）；
+    // 返回 actual rendered（<= frames）。
+    std::uint32_t write_pcm_conceal(std::span<std::byte> dst, std::uint32_t frames,
+        std::uint32_t rendered) noexcept;
+    // 接缝淡化：把 buf 的前 fade 帧从每个声道的 start[ch] 过渡到 buf 原值。按声道，
+    // 不共用单声道末样本；splice 关闭时 no-op。
+    void splice_head(std::span<std::byte> buf, const float* start,
+        std::uint32_t max_frames) noexcept;
+    // 亚槽洞恢复：把 current_slot_ 真实包的开头从掩盖末样本淡入（每声道）。
+    void apply_hole_recovery_splice() noexcept;
+    [[nodiscard]] bool pcm_conceal_configured() const noexcept
+    {
+        return policy_.config().concealment && policy_.config().pcm_fill_ms > 0.0;
+    }
+    // Opus PLC 的帧上限 = max_plc_slots × F（槽语义换算成帧；0 = 关闭）。
+    [[nodiscard]] std::uint64_t opus_plc_cap_frames() const noexcept;
     // Starved hold 上限（帧）= min(capacity_ms−T_ms−F_ms, 200ms)。
     [[nodiscard]] std::uint64_t hold_cap_frames() const noexcept;
     // 样本访问层（i = **交错样本下标**，不是帧下标）：s16/s24/s32/f32/u8 全部
@@ -680,9 +720,10 @@ private:
     // 消费者独占：距上次重锚过了多少个 pull（冷却窗口的依据）。
     // 上一次重锚的墙钟时刻（0 = 从未）。冷却按 now_ns 差计算，不按拍。
     std::uint64_t last_reanchor_ns_ = 0;
-    // 连续 PLC 计数（遇到真实包就归零）。
-    std::uint32_t consecutive_plc_ = 0;
-    // 连续 PLC 计数（遇到真实包就归零）。
+    // 当前掩盖 episode：已掩盖帧数（唯一真值；consecutive_plc() 是派生槽数）与
+    // 生成方式。遇到真实包、重锚、重启、drop、reset 都归零。
+    std::uint64_t concealed_frames_ = 0;
+    ConcealMode conceal_mode_ = ConcealMode::None;
     // 开播深度（消费者写，任意线程读）。
     std::atomic<std::uint64_t> start_lead_frames_ { 0 };
     std::atomic<std::uint64_t> start_skip_frames_ { 0 };
@@ -697,9 +738,15 @@ private:
     std::atomic<bool> resync_pending_ { false };
     std::atomic<std::uint64_t> resync_events_ { 0 };
     std::atomic<std::uint32_t> fill_slots_ { 0 };
-    std::vector<std::byte> previous_slot_;
-    bool previous_slot_valid_ = false;
-    // 下一个"真实音频槽"需要从静音/填补淡入（中间发生过 Missing/PLC/Fill）。
+    // 时间域 PCM 掩盖：只吃 SlotKind::Valid 的真实 PCM（40ms 历史环），绝不把
+    // 掩盖输出写回历史。create() 预分配，pull 路径零分配。
+    std::unique_ptr<PcmConcealer> concealer_;
+    std::vector<float> real_frame_scratch_; // 每帧 channels 个样本（推历史用）
+    std::vector<float> conceal_scratch_;    // F × channels（渲染落地用）
+    std::uint32_t current_slot_conceal_frames_ = 0; // Fill 槽里真正被掩盖的帧数
+    std::vector<float> hole_recovery_last_; // 亚槽洞最后一个输出样本/声道
+    bool hole_recovery_pending_ = false;
+    // 下一个"真实音频槽"需要从静音/掩盖/PLC 淡入（中间发生过 Missing/PLC/Fill）。
     bool continuity_pending_ = false;
     // 每个声道的末样本（沿用上一槽结尾），跨槽淡入的起点。
     std::vector<float> last_samples_;

@@ -1,4 +1,6 @@
-// PCM 缺槽掩盖（fill）：无解码器时用"重复上一槽 + 衰减 + 衔接淡化"顶替缺口。
+// PCM 缺槽掩盖（P1 时间域渲染器）：无解码器时用"最近 40ms 真实历史重复 +
+// 时间包络 + 短接缝 crossfade"顶替缺口。这里测行为契约（填/不填、分账、声道、
+// splice 开关、全局开关）；音质指标见 playout_pcm_conceal_quality_test.cpp。
 //
 // 缺口配方照抄 playout_plc_limit_test.cpp（仓库里已验证过的驱动方式）：
 //   initial_target_ms = 2 × 包长 → target_slots = 2
@@ -17,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <tuple>
 #include <vector>
 
 using aqua::audio::AudioEncoding;
@@ -147,7 +150,10 @@ TEST(PlayoutPcmFillTest, GapIsFilledInsteadOfSilent)
     EXPECT_GT(rms(rig.out), 0.01f) << "缺口应被上一槽顶替，而不是静音";
 }
 
-// 3) 连续三槽缺口：RMS 严格下降（1.0 / 0.5 / 0.25）。
+// 3) 连续三槽缺口：总包络随时间下降（不是逐槽 1→0 的 g^N）。
+// 注意：330Hz 正弦在 5ms 窗内的 RMS 本身随相位起伏，所以不能要求**相邻槽**严格
+// 单调；时间包络的精确形状由 playout_pcm_conceal_quality_test.cpp 用整数 kHz
+// 分音（1ms RMS 恒定）锁定，这里只守住"整段在衰减"。
 TEST(PlayoutPcmFillTest, ConsecutiveGapsDecay)
 {
     Rig rig;
@@ -158,8 +164,8 @@ TEST(PlayoutPcmFillTest, ConsecutiveGapsDecay)
         r[i] = rms(rig.out);
         std::printf("FILL decay[%d] rms=%.4f fill=%u\n", i, r[i], hole.fill_slots);
     }
-    EXPECT_GT(r[0], r[1]);
-    EXPECT_GT(r[1], r[2]);
+    EXPECT_LT(r[2], r[0]) << "连续掩盖必须随时间衰减";
+    EXPECT_LT(r[2], r[1]) << "连续掩盖必须随时间衰减";
 }
 
 // 4) 恢复淡入：缺口后的第一个真实槽，前 fade 帧幅度单调上升。
@@ -195,17 +201,29 @@ TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
     EXPECT_LE(worst, limit) << "槽缝阶跃超过满幅 1/8 ⇒ 会听到咔哒";
 }
 
-// 5b) 关掉 splice：缺口槽整段照抄上一槽，首样本与上一槽首样本逐位相同
-// （没有向"上一槽末样本"的淡入）。这是 --disable-splice 的可观测契约。
-TEST(PlayoutPcmFillTest, SpliceDisabledKeepsTheHardSlotSeam)
+// 5b) 关掉 splice：掩盖起点不做 crossfade（硬拼到历史语料），与开 splice 的
+// 软接缝可区分。旧实现的"原样重复上一槽首样本"语义已随 P1 时间域掩盖删除。
+TEST(PlayoutPcmFillTest, SpliceDisabledLeavesTheHardConcealSeam)
 {
-    Rig rig;
-    ASSERT_TRUE(make_pcm_rig(rig, 50.0, /*splice=*/false));
-    std::vector<std::byte> prev = rig.out;
-    (void)rig.pull();
-    const auto* a = reinterpret_cast<const float*>(prev.data());
-    const auto* b = reinterpret_cast<const float*>(rig.out.data());
-    EXPECT_FLOAT_EQ(b[0], a[0]) << "关掉 splice 后缺口槽必须原样重复上一槽的首样本";
+    Rig hard;
+    ASSERT_TRUE(make_pcm_rig(hard, 50.0, /*splice=*/false));
+    const auto hard_prev = hard.out;
+    (void)hard.pull();
+    const auto* hard_prev_s = reinterpret_cast<const float*>(hard_prev.data());
+    const auto* hard_s = reinterpret_cast<const float*>(hard.out.data());
+    const auto hard_step = std::fabs(hard_s[0] - hard_prev_s[kF - 1]);
+
+    Rig soft;
+    ASSERT_TRUE(make_pcm_rig(soft, 50.0, /*splice=*/true));
+    const auto soft_prev = soft.out;
+    (void)soft.pull();
+    const auto* soft_prev_s = reinterpret_cast<const float*>(soft_prev.data());
+    const auto* soft_s = reinterpret_cast<const float*>(soft.out.data());
+    const auto soft_step = std::fabs(soft_s[0] - soft_prev_s[kF - 1]);
+
+    std::printf("FILL splice hard_step=%.5f soft_step=%.5f\n", hard_step, soft_step);
+    EXPECT_GT(hard_step, soft_step * 4.0f)
+        << "关闭 splice 后掩盖起点必须保留硬接缝，而不是偷偷 crossfade";
 }
 
 // 6) 护栏：关闭 fill → 整槽静音（写完就该绿）。
@@ -333,7 +351,7 @@ TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
     EXPECT_LE(worst, 0.3f * 2.0f * 0.125f) << "s16 槽缝也要淡化";
     EXPECT_EQ(first_fill.fill_slots, 1u);
     EXPECT_EQ(first_fill.silence_frames, 0u);
-    // 再拉两次验衰减（原逻辑保留）。
+    // 再拉两次验衰减（时间包络；330Hz 的 5ms RMS 可能相位起伏，只看整段）。
     for (int i = 1; i < 3; ++i) {
         now += 1'000'000ull;
         const auto hole = c.pull(out, now);
@@ -344,6 +362,110 @@ TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
         EXPECT_EQ(hole.silence_frames, 0u);
     }
     std::printf("FILL s16 decay[0] rms=%.4f\n", r[0]);
-    EXPECT_GT(r[0], r[1]) << "s16 必须衰减（旧实现不衰减）";
-    EXPECT_GT(r[1], r[2]);
+    EXPECT_LT(r[2], r[0]) << "s16 必须随时间衰减";
+    EXPECT_LT(r[2], r[1]);
+}
+// 9) 全局开关：--disable-concealment / jb_disable_concealment 同时关掉 PCM 渲染器
+//    与 Opus decode_plc；两条路径不叠加，关闭时缺口是纯静音。
+namespace {
+struct CountingPlcDecoder final : aqua::audio::MediaDecoder {
+    std::vector<std::byte> plc_buf;
+    std::uint32_t plc_calls = 0;
+    explicit CountingPlcDecoder(std::size_t slot_bytes) : plc_buf(slot_bytes, std::byte { 0x7F }) { }
+    aqua::audio::MediaCodecKind codec() const noexcept override
+    {
+        return aqua::audio::MediaCodecKind::Opus;
+    }
+    std::span<const std::byte> decode(std::span<const std::byte> payload,
+        std::uint32_t) noexcept override
+    {
+        return payload;
+    }
+    std::span<const std::byte> decode_plc(std::uint32_t) noexcept override
+    {
+        ++plc_calls;
+        return { plc_buf.data(), plc_buf.size() };
+    }
+};
+} // namespace
+
+TEST(PlayoutPcmFillTest, GlobalSwitchGatesPcmRendererAndOpusPlc)
+{
+    // PCM：开关关闭时即使 pcm_fill_ms=50 也不得合成任何样本。
+    {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 2 * 5.0;
+        policy.reanchor_after_rejects = 1000;
+        policy.pcm_fill_ms = 50.0;
+        policy.concealment = false;
+        auto created = PlayoutController::create(32, kF, kBytes, std::byte { 0 }, policy);
+        ASSERT_TRUE(created.has_value());
+        auto& c = **created;
+        c.set_sample_rate(kRate);
+        for (std::uint64_t s = 0; s < 3; ++s) {
+            ASSERT_EQ(c.push(static_cast<std::uint16_t>(s), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, sine_slot(s), s),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+        std::vector<std::byte> out(static_cast<std::size_t>(kF) * kBytes);
+        std::uint64_t now = 1'000'000'000ull;
+        for (int i = 0; i < 3; ++i) {
+            now += 1'000'000ull;
+            (void)c.pull(out, now);
+        }
+        now += 1'000'000ull;
+        const auto gap = c.pull(out, now);
+        std::printf("FILL global_off pcm fill=%u silence=%u\n", gap.fill_slots,
+            gap.silence_frames);
+        EXPECT_EQ(gap.fill_slots, 0u);
+        EXPECT_EQ(gap.plc_slots, 0u);
+        EXPECT_EQ(gap.silence_frames, kF);
+        EXPECT_EQ(c.conceal_loss_slots(), 0u);
+        EXPECT_TRUE(std::all_of(out.begin(), out.end(),
+            [](std::byte v) { return v == std::byte { 0 }; }));
+    }
+
+    // Opus：开关关闭时不得调用 decode_plc；同一场景打开时必须用 libopus PLC。
+    const auto run_opus = [](bool enabled) {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 2 * 5.0;
+        policy.reanchor_after_rejects = 1000;
+        policy.pcm_fill_ms = 0.0;
+        policy.concealment = enabled;
+        auto created = PlayoutController::create(32, kF, kBytes, std::byte { 0 }, policy);
+        EXPECT_TRUE(created.has_value());
+        auto c = std::move(*created);
+        c->set_sample_rate(kRate);
+        CountingPlcDecoder decoder(static_cast<std::size_t>(kF) * kBytes);
+        c->set_decoder(&decoder);
+        for (std::uint64_t s = 0; s < 3; ++s) {
+            const auto payload = sine_slot(s);
+            EXPECT_EQ(c->push(static_cast<std::uint16_t>(s), 0, 0,
+                          aqua::net::kRtpPayloadTypeOpus, payload, s),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+        std::vector<std::byte> out(static_cast<std::size_t>(kF) * kBytes);
+        std::uint64_t now = 1'000'000'000ull;
+        for (int i = 0; i < 3; ++i) {
+            now += 1'000'000ull;
+            (void)c->pull(out, now);
+        }
+        now += 1'000'000ull;
+        const auto gap = c->pull(out, now);
+        return std::tuple { gap.plc_slots, gap.silence_frames, decoder.plc_calls,
+            gap.fill_slots };
+    };
+    const auto off = run_opus(false);
+    const auto on = run_opus(true);
+    std::printf("FILL global_off opus plc=%u silence=%u decode_plc=%u fill=%u\n",
+        std::get<0>(off), std::get<1>(off), std::get<2>(off), std::get<3>(off));
+    std::printf("FILL global_on opus plc=%u silence=%u decode_plc=%u fill=%u\n",
+        std::get<0>(on), std::get<1>(on), std::get<2>(on), std::get<3>(on));
+    EXPECT_EQ(std::get<0>(off), 0u);
+    EXPECT_EQ(std::get<2>(off), 0u) << "关闭后不得调用 decode_plc";
+    EXPECT_EQ(std::get<1>(off), kF) << "关闭后缺口必须静音";
+    EXPECT_EQ(std::get<3>(off), 0u) << "Opus 路径不得叠加 PCM fill";
+    EXPECT_EQ(std::get<0>(on), 1u);
+    EXPECT_GT(std::get<2>(on), 0u) << "打开后必须走 libopus PLC";
+    EXPECT_EQ(std::get<3>(on), 0u) << "PLC 与 PCM fill 互斥";
 }

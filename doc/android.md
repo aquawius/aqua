@@ -188,7 +188,7 @@ v1 关键项：
 | `playback_prefer_current` | 0 = FollowSystem | App 当前恒 false（保留参数对齐 ABI）。 |
 | `playback_device_id` | null/空 = 跟随系统 | 有值 = 指定设备（Android `"android:N"`）。 |
 | `jb_fixed_target` | 0 = 自适应开 | 非 0 = 历史固定 4 槽（不是毫秒映射）。 |
-| `jb_disable_concealment` | 0 = 掩盖开 | 非 0 = 关闭 PCM 掩盖。 |
+| `jb_disable_concealment` | 0 = 掩盖开 | 非 0 = **全局**关闭掩盖（PCM 渲染器与 Opus PLC 都跳过，缺帧静音）。 |
 
 v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
 

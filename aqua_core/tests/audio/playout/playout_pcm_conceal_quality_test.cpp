@@ -85,6 +85,7 @@ struct Rig {
     std::vector<std::byte> out; // 一次 pull 的字节
     std::vector<float> captured; // 全时间线交织 PCM，按媒体帧下标
     std::uint64_t now_ns = 1'000'000'000ull;
+    std::uint64_t total_frames = 0;
     // 夹具自检用：整条时间线的掩盖分账。
     std::uint32_t fill_slots = 0;
     std::uint32_t missing_slots = 0;
@@ -92,14 +93,16 @@ struct Rig {
 };
 
 // 一次 push 全部真实槽（缺口槽不 push），然后 1ms 一拍 pull 整条时间线。
-// 缺口 [120ms, 140ms) 对 2/5/10ms 都是槽边界。
-bool build_rig(Rig& rig, std::uint32_t frames)
+// 缺口 [gap_start_ms, gap_start_ms+gap_ms) 对 2/5/10ms 都是槽边界。
+bool build_rig(Rig& rig, std::uint32_t frames, double fill_ms = 50.0,
+    std::uint64_t gap_start_ms = kGapStartMs, std::uint64_t gap_ms = kGapMs,
+    std::uint64_t total_ms = kTotalMs)
 {
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 0.0; // 立即开播，不做 startup jump
     policy.reanchor_after_rejects = 1000;
     policy.max_plc_ms = 50.0;
-    policy.pcm_fill_ms = 50.0;
+    policy.pcm_fill_ms = fill_ms;
     policy.splice = true;
 
     auto created = PlayoutController::create(512, frames, kFrameBytes, std::byte { 0 },
@@ -111,10 +114,11 @@ bool build_rig(Rig& rig, std::uint32_t frames)
     rig.controller->set_sample_rate(kRate);
     rig.frames = frames;
 
-    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
-    const std::uint64_t gap_end = (kGapStartMs + kGapMs) * kRate / 1000;
-    const std::uint64_t total_frames = kTotalMs * kRate / 1000;
+    const std::uint64_t gap_start = gap_start_ms * kRate / 1000;
+    const std::uint64_t gap_end = (gap_start_ms + gap_ms) * kRate / 1000;
+    const std::uint64_t total_frames = total_ms * kRate / 1000;
     const std::uint64_t total_slots = total_frames / frames;
+    rig.total_frames = total_frames;
 
     for (std::uint64_t slot = 0; slot < total_slots; ++slot) {
         const auto m0 = slot * frames;
@@ -134,11 +138,11 @@ bool build_rig(Rig& rig, std::uint32_t frames)
     return true;
 }
 
-// 按 1ms 节拍跑完整条时间线；输出按媒体位置写入 captured。
+// 按 1ms 节拍跑完整条时间线（或跑到 stop_frame）；输出按媒体位置写入 captured。
 // 返回 false 表示出现了夹具不该有的 holding/重锚/跳变。
-bool run_rig(Rig& rig)
+bool run_rig(Rig& rig, std::uint64_t stop_frame = 0)
 {
-    const std::uint64_t total_frames = kTotalMs * kRate / 1000;
+    const std::uint64_t total_frames = stop_frame != 0 ? stop_frame : rig.total_frames;
     std::uint64_t produced = 0;
     while (produced < total_frames) {
         const auto before = rig.controller->playhead_media();
@@ -407,6 +411,117 @@ TEST(PlayoutPcmConcealQualityTest, RecoverySeamHasNoStep)
         static_cast<double>(rig.captured[gap_end * kChannels + 0]));
     EXPECT_LE(step, limit) << "恢复点阶跃 " << step << " > " << limit
                            << "（当前 fixture 没有被相位碰巧掩盖）";
+}
+
+// 6) 状态量纲：同一媒体时间缺口在 2/5/10ms 下掩盖帧数/毫秒一致，consecutive_plc()
+//    只是派生槽数。P1 用 concealed_frames 取代了按槽计数。
+TEST(PlayoutPcmConcealQualityTest, ConcealStateIsFrameBasedAndPtimeInvariant)
+{
+    const std::uint64_t gap_end = (kGapStartMs + kGapMs) * kRate / 1000;
+    for (const std::uint32_t frames : { 96u, 240u, 480u }) {
+        Rig rig;
+        ASSERT_TRUE(build_rig(rig, frames));
+        ASSERT_TRUE(run_rig(rig, gap_end));
+        std::printf("CONCEAL_QUALITY state ptime_ms=%.1f concealed_frames=%llu "
+                    "elapsed_ms=%.3f consecutive_plc=%u mode=%s\n",
+            1000.0 * frames / kRate,
+            static_cast<unsigned long long>(rig.controller->concealed_frames()),
+            rig.controller->conceal_elapsed_ms(), rig.controller->consecutive_plc(),
+            aqua::audio::conceal_mode_name(rig.controller->conceal_mode()));
+        EXPECT_EQ(rig.controller->concealed_frames(), kGapMs * kRate / 1000)
+            << "20ms 缺口必须恰好掩盖 960 帧，与 ptime 无关";
+        EXPECT_NEAR(rig.controller->conceal_elapsed_ms(), 20.0, 0.001);
+        EXPECT_EQ(rig.controller->conceal_mode(), aqua::audio::ConcealMode::Pcm);
+        EXPECT_EQ(rig.controller->consecutive_plc(),
+            static_cast<std::uint32_t>((kGapMs * kRate / 1000 + frames - 1) / frames));
+    }
+}
+
+// 7) pcm_fill_ms 是真实帧上限，不是布尔：15ms @2ms 包 → 720 帧；第 8 个槽在
+//    48 帧掩盖后精确转静音，槽尾静音也按 silence 记账。
+TEST(PlayoutPcmConcealQualityTest, PcmCapIsExactFramesNotABoolean)
+{
+    Rig rig;
+    ASSERT_TRUE(build_rig(rig, 96, /*fill_ms=*/15.0, kGapStartMs, /*gap_ms=*/40,
+        /*total_ms=*/170));
+    const std::uint64_t gap_end = (kGapStartMs + 40) * kRate / 1000;
+    ASSERT_TRUE(run_rig(rig, gap_end));
+
+    const std::uint64_t gap_start = kGapStartMs * kRate / 1000;
+    const std::uint64_t cap = 15 * kRate / 1000; // 720
+    std::printf("CONCEAL_QUALITY cap cap_frames=%u concealed=%llu fill_slots=%u "
+                "silence=%u\n",
+        rig.controller->pcm_conceal_cap_frames(),
+        static_cast<unsigned long long>(rig.controller->concealed_frames()),
+        rig.fill_slots, rig.silence_frames);
+    EXPECT_EQ(rig.controller->pcm_conceal_cap_frames(), cap);
+    EXPECT_EQ(rig.controller->concealed_frames(), cap) << "cap 必须按帧精确截止";
+    EXPECT_EQ(rig.silence_frames, gap_end - gap_start - cap) << "cap 之后全是静音";
+
+    bool post_cap_silent = true;
+    for (std::uint64_t m = gap_start + cap; m < gap_end; ++m) {
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            if (rig.captured[m * kChannels + ch] != 0.0f) {
+                post_cap_silent = false;
+            }
+        }
+    }
+    EXPECT_TRUE(post_cap_silent) << "cap 之后不得再输出掩盖样本";
+    EXPECT_GT(rms_span(rig, gap_start, static_cast<std::uint32_t>(cap), 0), 0.01);
+}
+
+// 8) 亚槽洞 [P,m) 与槽级 Missing 用同一个 PcmConcealer：洞帧被真实历史顶替，
+//    concealed_frames 连续计帧，而不是另起一套"重复上一槽"。
+TEST(PlayoutPcmConcealQualityTest, SubSlotHoleUsesTheSamePcmConcealer)
+{
+    constexpr std::uint32_t frames = 96; // 2ms
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    auto created = PlayoutController::create(64, frames, kFrameBytes, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+    c.set_sample_rate(kRate);
+
+    auto payload_from = [](std::uint64_t start) {
+        std::vector<std::byte> data(static_cast<std::size_t>(frames) * kFrameBytes);
+        auto* samples = reinterpret_cast<float*>(data.data());
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+                samples[static_cast<std::size_t>(i) * kChannels + ch]
+                    = source_sample(start + i, ch);
+            }
+        }
+        return data;
+    };
+    ASSERT_EQ(c.push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  payload_from(0), 1),
+        aqua::net::PacketStorePushResult::Accepted);
+    // 第二个包精确起点 120：槽 1 的网格起点是 96，洞 [96,120) = 24 帧。
+    ASSERT_EQ(c.push(1ull, 120ull, 120u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  payload_from(120), 2),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    std::vector<std::byte> out(216 * kFrameBytes);
+    const auto r = c.pull(out, 1'000'000'000ull);
+    const auto* samples = reinterpret_cast<const float*>(out.data());
+    double hole_msq = 0.0;
+    for (std::uint32_t m = 96; m < 120; ++m) {
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            const auto v = static_cast<double>(samples[m * kChannels + ch]);
+            hole_msq += v * v;
+        }
+    }
+    std::printf("CONCEAL_QUALITY subslot fill=%u missing=%u concealed=%llu elapsed=%.3f\n",
+        r.fill_slots, r.missing_slots,
+        static_cast<unsigned long long>(c.concealed_frames()), c.conceal_elapsed_ms());
+    EXPECT_GE(r.fill_slots, 1u);
+    EXPECT_GE(r.missing_slots, 1u);
+    EXPECT_EQ(c.concealed_frames(), 24u) << "亚槽洞必须走同一个按帧计数的渲染器";
+    EXPECT_NEAR(c.conceal_elapsed_ms(), 0.5, 0.001);
+    EXPECT_GT(hole_msq, 0.01) << "亚槽洞必须被真实历史顶替，不是静音";
 }
 
 // 5) ptime 不变性：同一媒体时间缺口在 2/5/10ms 下产生等价掩盖输出（含恢复 10ms）。

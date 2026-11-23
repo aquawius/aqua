@@ -181,8 +181,8 @@ typedef struct {
     // target；v2 用 aqua_client_ms_config_t 的 AQUA_MS_FIXED_TARGET（覆盖本字段）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_fixed_target;
-    // PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
-    // 有效包 + 短淡出，超 5 包转静音）；非 0 = 关闭，缺帧直接静音（v1 行为）。
+    // 掩盖总开关（末尾追加）：0 = 开启（默认；PCM 时间域渲染器与 Opus PLC 都工作）；
+    // 非 0 = 全局关闭，缺帧直接静音（v1 行为），两条掩盖路径都不执行。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_disable_concealment;
     // 播放窗口自适应微调（末尾追加，与 CLI --startup-target-ms 对齐；

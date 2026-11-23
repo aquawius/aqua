@@ -110,8 +110,8 @@ inline aqua::runtime::ClientRuntimeConfig legacy_runtime_config(
     // 0 = 自适应开（默认）；非 0 = 历史固定 4 槽 target（C ABI 语义冻结，
     // **不映射**到毫秒口径 playout_fixed_target_ms）。
     cfg.playout_adaptive_target = config.jb_fixed_target == 0;
-    // 0 = PCM concealment 开（默认）；非 0 = 关闭（缺帧静音 v1 行为）。
-    cfg.playout_pcm_concealment = config.jb_disable_concealment == 0;
+    // 0 = 掩盖总开关开（默认）；非 0 = 关闭（PCM 与 Opus PLC 都跳过，缺帧静音 v1 行为）。
+    cfg.playout_concealment = config.jb_disable_concealment == 0;
     if (config.jb_min_target_slots != 0) {
         cfg.playout_startup_target_slots = config.jb_min_target_slots;
     }

@@ -57,7 +57,7 @@ int main(int argc, char** argv)
             cfg.udp_force_port ? std::to_string(*cfg.udp_force_port) : std::string("server-advertised"),
             aqua::log_quote(cfg.playback.route.is_pinned() ? cfg.playback.route.device->value() : std::string("system")),
             cfg.playback.frames_per_buffer, aqua::runtime::playout_target_is_adaptive(cfg),
-            cfg.playout_pcm_concealment, cfg.playout_splice_enabled);
+            cfg.playout_concealment, cfg.playout_splice_enabled);
         // 播放参数的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
         // 有意**不**挂在 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 下——它是启动期一次性
         // 诊断，而 Release 现场（两个调试宏都关）恰恰最需要它。后缀 cli =
@@ -78,7 +78,7 @@ int main(int argc, char** argv)
                 prov.event_eval_threshold ? "cli" : "default",
                 cfg.playout_event_eval_min_interval_ms,
                 prov.event_eval_interval ? "cli" : "default",
-                aqua::runtime::playout_target_is_adaptive(cfg), cfg.playout_pcm_concealment,
+                aqua::runtime::playout_target_is_adaptive(cfg), cfg.playout_concealment,
                 cfg.playout_splice_enabled, prov.splice ? "cli" : "default");
         }
 

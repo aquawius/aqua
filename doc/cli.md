@@ -278,7 +278,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--stall-event-eval-threshold-ms <ms>` | stall 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。调参建议见 [playback_tuning.md](playback_tuning.md)。 |
 | `--stall-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
 | `--fixed-target-ms <ms>` | **固定 target，毫秒是权威口径**：`0` = 自适应（默认，行为与基线逐位一致）；`>0` = **关闭整个自适应评估**（5s 周期网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行），起步/prefill/reset target 固定为 `slots_for_ms_ceil(fixed_ms)` 槽，连接期不再跟随实测抖动。固定槽数**只受结构容量**（`capacity−1`）约束，不套自适应起步的 `capacity×2/3` 比例；低于几何地板只 warn 一次、不拒绝也不抬升（`event=client.fixed_target_below_floor`）。必须有限且**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。与 `--floor-target-ms` **互斥**（固定模式不评估 floor，静默忽略显式下限不可接受）；`--startup-target-ms` 在固定模式下被忽略，显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。与 startup/floor 三者的区别见 [client_playback.md](client_playback.md) §5.5。 |
-| `--disable-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
+| `--disable-concealment` | **全局**关闭掩盖：PCM 时间域渲染器（真实历史 + 时间包络，最多 `pcm_fill_ms=50ms`）与 Opus `decode_plc`（最多 `max_plc_ms=50ms`）都不执行，缺口直接静音；默认开，两路不叠加。旧 `--disable-conceal` 已硬切移除（未知选项）。 |
 | `--disable-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
 | `--packet-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 `event=cli.trace_filtered` warn。建议配 `--log-file`。 |
 | `--test-drop-audio-percent <0..100>` | **仅测试**：按序号确定性哈希丢弃已收音频包；注入点在 arrival 观测之后，控制面不受影响。 |

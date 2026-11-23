@@ -334,9 +334,9 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 
 | 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| Opus PLC 上限 | 50 ms | `playout_policy.h` `max_plc_ms`；超过转静音 |
-| PCM 填补上限 | 50 ms | `playout_policy.h` `pcm_fill_ms`；0 = 关闭 |
-| PCM 接缝淡化 | 1.33 ms | `playout_policy.h` `pcm_fade_ms` |
+| Opus PLC 上限 | 50 ms | `playout_policy.h` `max_plc_ms`；超过转静音；长洞跳转/时间线几何也用它折槽 |
+| PCM 掩盖上限 | 50 ms | `playout_policy.h` `pcm_fill_ms`；**真实帧上限**（`round(ms×rate/1000)`，cap 处包络严格 0）；0 = 关闭 PCM 渲染器 |
+| PCM 接缝/恢复淡化 | 1.33 ms | `playout_policy.h` `pcm_fade_ms`；掩盖起点、历史环回与恢复点共用 |
 | 连续越窗判重锚 | 3 次 | `playout_policy.h` `reanchor_after_rejects` |
 | 重锚冷却 | 56 ms，且 `max(56, 2×pull 间隔 EWMA)` | `playout_policy.h` `reanchor_cooldown_ms` / `effective_cooldown_ms` |
 | 连续 Late 判后退 | 100 ms | `playout_policy.h` `late_reanchor_ms` |
@@ -470,7 +470,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--stall-decay-ms-per-s` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
 | `--stall-threshold-ms` | -1（auto） | **毫秒权威口径**；`>0` = 精确物理门（不套 15ms 下限）；`0` = 关检测；`<0` = auto = `max(5 × packet_ms, 15ms)`；非有限值拒绝；显式 `<15ms` 接受但启动期 warn |
 | `--fixed-target-ms` | 0（自适应） | **毫秒权威的固定 target**；`>0` = 关闭全部自适应评估、起步/prefill/reset = `slots_for_ms_ceil(fixed_ms)` 槽；只受 `capacity−1` 约束（不套 2/3）；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；与 `--floor-target-ms` 互斥；`--startup-target-ms` 被忽略并 warn 一次；低于几何地板只 warn。旧布尔 `--playback-fixed-target` 已硬切移除 |
-| `--disable-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
+| `--disable-concealment` | off | **全局掩盖开关**：关闭后 PCM 渲染器与 Opus `decode_plc` 都不执行（缺口直接静音）；默认开，PCM/Opus 两路不叠加 |
 | `--disable-splice` | off | 关闭接缝 crossfade |
 | `--disable-rate-control` | off | 关闭连续速率执行器；唯一开关，没有正向形式；省略 = 开启 |
 | `--packet-trace` | off | 每包一行 `event=playout.pot`（trace 级；需 `--log-level trace`） |
@@ -574,7 +574,7 @@ v1 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core �
 | `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
 | `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
 | `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；v1 不暴露 `--fixed-target-ms`，v2 用 `AQUA_MS_FIXED_TARGET`） |
-| `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
+| `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = **全局**关闭掩盖（PCM 渲染器与 Opus PLC 都跳过） |
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
 | `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
 | `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |

@@ -60,7 +60,7 @@ struct SessionConfig {
     // playout_adaptive_target=false（历史固定 4 槽）。**仅迁移用**，新界面没有入口
     // 可以重新打开它；fixed_target_ms > 0 时毫秒固定目标优先，本标志被忽略。
     bool playout_legacy_fixed_four_slots = false;
-    bool playout_concealment = true;       // 关 = 缺帧直接静音（--disable-conceal）
+    bool playout_concealment = true;       // 掩盖总开关（关 = 缺帧直接静音，--disable-concealment）
     bool playout_splice = true;            // 关 = 整包硬拼接（--disable-splice）
     bool playout_packet_trace = false;     // 逐包 trace 日志（--packet-trace）
     int playback_buffer_frames = 0;   // 回放设备 I/O 粒度（0 = 设备最小周期）

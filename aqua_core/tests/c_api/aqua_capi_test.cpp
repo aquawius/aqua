@@ -90,7 +90,7 @@ void expect_same_config(const aqua::runtime::ClientRuntimeConfig& a,
     EXPECT_EQ(a.udp_force_port, b.udp_force_port);
     EXPECT_EQ(a.playback_prefer_current, b.playback_prefer_current);
     EXPECT_EQ(a.playout_adaptive_target, b.playout_adaptive_target);
-    EXPECT_EQ(a.playout_pcm_concealment, b.playout_pcm_concealment);
+    EXPECT_EQ(a.playout_concealment, b.playout_concealment);
     EXPECT_EQ(a.playout_startup_target_ms, b.playout_startup_target_ms);
     EXPECT_EQ(a.playout_startup_target_slots, b.playout_startup_target_slots);
     EXPECT_EQ(a.playout_fixed_target_ms, b.playout_fixed_target_ms);
@@ -402,7 +402,7 @@ TEST(AquaCapiTest, CreateExNullMsIsLegacyIdentical)
     EXPECT_DOUBLE_EQ(base.playout_startup_target_ms,
         aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS);
     EXPECT_FALSE(base.playout_adaptive_target);
-    EXPECT_FALSE(base.playout_pcm_concealment);
+    EXPECT_FALSE(base.playout_concealment);
     EXPECT_DOUBLE_EQ(base.playout_stall_peak_cap_slots, 12.0);
     EXPECT_DOUBLE_EQ(base.playout_stall_peak_cap_ms, -1.0);
     EXPECT_DOUBLE_EQ(base.estimator_stall_peak_decay_ms_per_sec, 5.0);

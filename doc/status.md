@@ -24,8 +24,10 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0-alpha5：毫秒口径收口，2026-11-23）**：Debug 与 Release
-  各 1073 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
+- **当前基线（0.5.0-alpha5 + PCM 掩盖 P0/P1，2026-11-24）**：Debug 与 Release
+  各 1083 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。相对 1073：
+  PCM 掩盖质量基线（P0）新增 6 个用例，时间域 PCM 掩盖（P1）新增 4 个
+  （帧状态/精确 cap/亚槽洞共用渲染器/全局开关）。此前 0.5.0-alpha5 的构成：P0
   毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
   毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
   毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present 位图 / 毫秒映射）
@@ -39,9 +41,19 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   毫秒→微秒共享换算 / finite 校验 +13 = 1034；ms-unit 清理 P2 +4 = 1038；
   ms-unit 清理 P3（stall 门毫秒权威口径）+7 = 1045；ms-unit 清理 P4（固定 target
   毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；
-  Android JNI v2 毫秒负载装配 +4 = 1073
-  （注册数以 2026-11-23 全量 ctest 为准）。历史数字仅作记录，
+  Android JNI v2 毫秒负载装配 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；
+  时间域 PCM 掩盖（P1）+4 = 1083
+  （注册数以 2026-11-24 全量 ctest 为准）。历史数字仅作记录，
   不代表回归。
+- PCM 掩盖时间域收口（P0/P1，2026-11-24）：P1 只做时间域合成（最近 40ms 真实历史
+  重复 + 时间包络），没有 WSOLA/FFT/phase vocoder，也没有瞬态检测。P0 质量基线覆盖
+  立体声持续和弦/整数 kHz 分音：1ms RMS 包络在 1/ptime 及谐波上的调制、首填电平、
+  连续掩盖的时间包络、恢复接缝、2/5/10ms ptime 不变性。`pcm_fill_ms` 变成真实的帧
+  上限（不再借用 `max_plc_slots`，也不是布尔）；`concealed_frames` 取代按槽的连续
+  掩盖计数，`consecutive_plc()` 仅作派生显示。全局开关硬切为
+  `--disable-concealment`，同时关闭 PCM 渲染器与 Opus `decode_plc`；C API
+  `jb_disable_concealment` 映射同一开关，无新增字段。鼓点/瞬态残余见
+  [known_issues.md](known_issues.md)。
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
   周期网格不重排、阈值/间隔关闭与 u16 冻结边界；真机 5G 已跑通事件路径，但收益未做
   A/B 量化（见 §7）。
@@ -71,7 +83,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
   持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
   旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
-  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069，现为 1073）。
+  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069，现为 1083，见上）。
 - Android/JNI 毫秒迁移（P6c，2026-11-23）：新增 `nativeCreateV2`（固定 9 元
   `DoubleArray` → `aqua_client_ms_config_t` → `aqua_client_create_ex`）；旧
   `nativeCreate` / `aqua_client_config_t` 保持冻结，只在 stale `.so` 缺 V2 方法时
@@ -79,7 +91,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   门槛 auto、固定 0）、`config_version=2` 持久化与旧 `jb_*` 迁移、高级页标签/滑块
   全部毫秒化，并删除已无实现的欠载惩罚项；非自定义模式由预设播种，修掉首启
   “界面说 Wi-Fi、数值是 core 默认”的错位。host 新增 4 个 JNI 负载装配用例
-  （Debug/Release 各 1073/1073）；两个 Android native flavor 由
+  （Debug/Release 各 1073/1073，当时）；两个 Android native flavor 由
   `build_android.ps1` 重建，`assembleDebug`/`assembleRelease` 通过。**无真机**：
   首启预设、PCM/Opus 播放、重连、旧偏好升级仍待 USER-VERIFIED。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
@@ -95,6 +107,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 | P0 | 恶劣网络试验台、损伤注入代理、可重复端到端链路 | CLOSED | 损伤代理与端到端流程可用；仅测试工具，不进产品 |
 | P1 | 正确性收口：删 loss 快攻、T_max 前向余量、前向重锚、高水位用 EWMA、观测补齐、发送/采集 RT 契约 | CLOSED | 结构判据（媒体前进、epoch 有界、恢复出声）+ 硬回归 |
 | P1 | 地板去保守与降档收敛 | CLOSED | 地板/降档测试与端到端轨迹 |
+| P1 | PCM 掩盖时间域（P0 指标 → P1 实现） | **CLOSED** | 1/ptime 调制 ≤ -10dB（实测 -18.8…-26.5dB）、首填 ±3dB、时间包络 ±4dB、恢复阶跃 ≤0.15（实测 0.0022）、2/5/10ms 掩盖输出逐样本一致；全局开关与 PCM/Opus 互斥有测试 |
 | 到达时间戳测量 | 到达时间戳口径是否值得改代码 | 收口 | 生产插桩已移除、早戳改路径已取消、仿真噪声模型保留；见 §5 |
 | P2 | 估计地基：stall/丢包/时间线六分类、乱序回填、clean 窗接线 | CLOSED | 分类边界、分账闭合、回填窗口契约测试 |
 | P2 | 控制动力学：有界快攻、干净门控快降、独立 reserve、帧精确控制态、单位契约 | CLOSED | 轨迹验收 + 硬回归 + u16 逐位冻结 |

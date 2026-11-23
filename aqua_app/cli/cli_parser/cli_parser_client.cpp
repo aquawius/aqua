@@ -92,7 +92,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
     options.add_options("Feature")
         ("disable-rate-control", "Disable the continuous rate actuator and take the identity path instead: the playout window then hands slots to the device untouched, so the played bytes are exactly the stored bytes, and the resampler one-frame group delay disappears. Useful for bit-exact A/B. Normal playback should leave rate control on: this is the only rate-control option, and omitting it keeps the actuator enabled.",
             cxxopts::value<bool>()->default_value("false"))
-        ("disable-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (concealment runs for at most max_plc_ms = 50 ms, i.e. a ptime-dependent packet count, then falls to silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
+        ("disable-concealment", "Disable concealment globally: play silence for missing packets instead of synthesizing PCM from real history (time-based envelope, at most pcm_fill_ms = 50 ms) or using the Opus decoder PLC (at most max_plc_ms = 50 ms). Default is concealment on. This is the single global switch: neither the PCM renderer nor Opus decode_plc runs when set, and the two never stack. Turn it off if you would rather hear dropouts than smeared audio.",
             cxxopts::value<bool>()->default_value("false"))
         ("disable-splice", "Disable splice crossfade: use hard whole-packet splices at DROP landings, FILL replays, concealment edges, silence transitions and post-reanchor holds. Default is crossfade on (1.33ms fade from the last played sample; output samples only, timeline and control untouched). Turn it off for a bit-exact A/B of whether crossfade smears transients.",
             cxxopts::value<bool>()->default_value("false"))
@@ -181,7 +181,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             std::cerr << "invalid --fixed-target-ms: " << *fixed_error << "\n";
             return ParseOutcome::Error;
         }
-        config.playout_pcm_concealment = !result["disable-conceal"].as<bool>();
+        config.playout_concealment = !result["disable-concealment"].as<bool>();
         config.playout_splice_enabled = !result["disable-splice"].as<bool>();
         config.playout_packet_trace = result["packet-trace"].as<bool>();
         config.drop_audio_percent = result["test-drop-audio-percent"].as<double>();

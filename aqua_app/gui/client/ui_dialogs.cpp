@@ -460,7 +460,7 @@ void draw_advanced_tab(UiState& s)
 
     // ---- 播放与容错 ----
     // 与上面 6 个滑条并列的一组**连接属性开关**（CLI 早就有对应开关，GUI 之前只
-    // 暴露了数值旋钮）：--disable-conceal（反向）/ --disable-splice（反向）/
+    // 暴露了数值旋钮）：--disable-concealment（反向）/ --disable-splice（反向）/
     // --packet-trace / --device-buffer-frames。固定 target 已在上面的毫秒滑条里，
     // 不再有单独的"自适应缓冲目标"布尔开关。
     // 同一套锁定规则：建连时固定，连接中置灰。
@@ -472,10 +472,10 @@ void draw_advanced_tab(UiState& s)
 
     // 开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
     // （播放窗口 / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
-    ImGui::Checkbox("PCM 掩盖", &s.playout_concealment);
+    ImGui::Checkbox("掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = 缺帧时重复上一个有效包 + 短淡出，超过连续上限转静音（默认）。\n"
-                          "关 = 缺帧直接静音（CLI 的 --disable-conceal，v1 行为）。");
+        ImGui::SetTooltip("开 = 缺帧时用真实历史 + 时间包络合成 PCM（≤50ms），Opus 走解码器 PLC（默认）。\n"
+                          "关 = PCM 与 Opus 掩盖都不执行，缺帧直接静音（CLI 的 --disable-concealment，v1 行为）。");
     }
 
     ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);

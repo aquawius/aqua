@@ -27,8 +27,8 @@ UDP datagram（transport strand）
               → PlayoutController::pull
                   ├─ PacketStore::pull(expected, out_payload)（payload 直达 current_slot）
                   ├─ Opus 解码 / PCM 几何校验
-                  ├─ 缺槽分类：源断档 → 静音；网络侧缺失 → PLC/填充（≤50ms，之后静音）
-                  ├─ 接缝淡化（约 1.33ms）
+                  ├─ 缺槽分类：源断档 → 静音；网络侧缺失 → 时间域 PCM 掩盖/Opus PLC（各 ≤50ms，全局开关）
+                  ├─ 接缝/恢复淡化（约 1.33ms）
                   ├─ Recover 状态机：Content/Conceal/Starved/SourceSilence/DropToTarget/Resync
                   └─ 高水位 / 越窗 / 卡死 / hold 超时 → DropToTarget（只改播放头与 floor）
               → 速率执行器（±1%，PI + 漂移前馈，slew 限幅，分数重采样）
@@ -449,24 +449,36 @@ initial_target = prefill_target = reset_target = fixed_slots
 - `Missing` 且**源断档**（源静默标志，或播放头尚未越过恢复包的 `source_gap_until_seq_`；亚槽
   洞则用精确媒体 `source_gap_until_media_`）：输出数字静音，`conceal_source_slots++`；不碰
   解码器 PLC。
-- `Missing` 且**网络侧缺失**：
-  - Opus：解码器 PLC 外推一个 F 帧槽，直到连续 PLC 达到
-    `max_plc_slots = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0` 表示
-    关闭 PLC，缺口直接静音）；超过后直接静音并继续计数。
-  - PCM：重复上一槽 + 整槽淡出到静音，同样受 50ms 上限约束；没有上一槽时直接静音。
-  - 以上计入 `conceal_loss_slots++`；PLC 失败/几何错误另计。
-- 已知的亚槽洞 `P < m`：先按源/网络分类填洞（PCM 填充/Opus PLC/静音），再进入包内容；
-  洞触及的网格槽数计入对应 conceal 分账。
+- `Missing` 且**网络侧缺失**（`concealment` 全局开关默认开；关 = 下面两路都不执行、缺口直接静音）：
+  - Opus（有解码器）：`decode_plc` 外推一个 F 帧槽，直到连续掩盖达到
+    `max_plc_slots = max(1, floor(max_plc_ms / ptime))`（默认 `max_plc_ms=50ms`；`≤0`
+    表示关闭 Opus PLC）；超过后静音并继续计数。
+  - PCM（无解码器）：`PcmConcealer` 用**最近 40ms 真实解码 PCM** 合成，绝不把掩盖输出
+    写回历史（无 g^N 语料污染）。合成是"历史重复 + 接缝 crossfade"，第一版不做
+    WSOLA/FFT/phase vocoder，也不做瞬态检测。增益是**时间**的函数（按帧推进、不按槽）：
+    `g(t)=gain0·2^(-0.5·t/10ms)`（0–40ms），随后 raised-cosine 从 0.25 降到 0
+    （40–50ms，`pcm_fill_ms` 更短时按 80% 处切分）；`t=cap` 严格为 0。`gain0` 来自
+    真实音频通道平均均方的 EMA 与最近 10ms 均方之比，钳在 `[0.5,1]`：只衰减、不放大，
+    静音门内保持 1。立体声共用一个增益，但每个声道独立记录末样本做 splice（不 downmix）。
+    `pcm_fill_ms` 是**真实帧上限**：换算成帧后精确截止，不再借用 `max_plc_slots`，也不是布尔。
+  - 以上计入 `conceal_loss_slots++`；PLC 失败/几何错误另计。PCM 与 Opus 两条路径互斥。
+- 已知的亚槽洞 `P < m`：先按源/网络分类填洞；PCM 与槽级 Missing 用**同一个**
+  `PcmConcealer`、同一套按帧状态，洞结束后再对真实包开头做恢复 crossfade；Opus 走
+  `decode_plc`。洞触及的网格槽数计入对应 conceal 分账。
 - 长洞跳转：若下一个可用包的精确起点 `m_next` 与 P 的差超过 PLC 上限（`max_plc_slots × F`），
   不逐槽掩盖，直接静音跳到 `m_next − T`（深度 T），继续播放；这是输出侧跳跃，不是 drop/epoch。
-- 接缝淡化：槽缝与恢复点用约 1.33ms 线性 crossfade（`pcm_fade_ms`，按声道逐个处理），
-  只改输出样本、不动时间轴；PCM 填补的整槽淡出不受 splice 开关影响。
+  `max_plc_ms` 只保留给这条跳转几何/时间线；PCM 合成时长由 `pcm_fill_ms` 单独决定。
+- 恢复：每个 PCM 掩盖槽结束后置 `continuity_pending_`，下一段真实音频用约 1.33ms 的
+  按声道 crossfade 从掩盖末样本接回；如果掩盖已经 cap 到 0，则自然从 0 淡入。槽缝、
+  掩盖起点/历史环回与恢复点都只改输出样本、不动时间轴；`--disable-splice` 关闭这些
+  crossfade（掩盖的时间包络仍生效）。
 - **miss 与 conceal 的分账**：`missing_slots` 是播放窗口缺失槽总数（按槽计）；
   `conceal_source_slots` / `conceal_loss_slots` 分别是其中被判为源断档 / 网络侧且实际执行了
-  掩盖（PLC/填充）的槽数。默认掩盖上限内两者覆盖全部缺失；连续整槽缺失超过 50ms 上限后
-  退化为静音，仍计入 `missing_slots`，但不再计入 `conceal_*`（亚槽洞的静音兜底仍按触及槽
-  计入 `conceal_loss`）。代表性实网的 271 = 147 + 124 是该次运行的实际闭合（没有超过上限的
-  长缺口），不是跨运行的恒等式。掩盖不是恢复的样本。
+  掩盖（PLC/渲染）的槽数。一个槽可能只有一部分帧被掩盖（`pcm_fill_ms` 在槽中间截止），
+  该槽仍按"触及 1 槽"计入 fill/conceal，剩余帧按 `pull_silence_frames`/`silence_frames` 记账。
+  连续整槽缺失超过上限后退化为静音，仍计入 `missing_slots`，但不再计入 `conceal_*`
+  （亚槽洞的静音兜底仍按触及槽计入 `conceal_loss`）。代表性实网的 271 = 147 + 124 是该次
+  运行的实际闭合，不是跨运行的恒等式。掩盖不是恢复的样本。
 
 ### 6.4 解码、速率、格式的顺序
 
@@ -475,7 +487,7 @@ initial_target = prefill_target = reset_target = fixed_slots
 ```text
 PacketStore::pull（payload 直达 current_slot）
   → decode（Opus）或 PCM 几何校验
-  → 缺槽掩盖/填充
+  → 缺槽掩盖
   → 接缝淡化
   → 速率重采样（±1%）
   → PlaybackFormatStage（identity 或 mono→stereo）
@@ -696,8 +708,12 @@ Stopping
 
 1. **容量是连接时定死的**：默认 110ms 的固定槽环，不自动扩容。修正后的 desired 在 100ms 级
    抖动下可能超过窗口容量，需要弹性容量；未实现，不能声称可用。
-2. **掩盖有硬上限**：连续 PLC/填充最多 50ms，之后直接静音。掩盖不是数据恢复；miss 仍按槽
-   累计，`conceal_source` 与 `conceal_loss` 分开归属。
+2. **掩盖有硬上限**：PCM 时间域渲染最多 `pcm_fill_ms=50ms`（真实帧精确截止），
+   Opus PLC 最多 `max_plc_ms=50ms`，之后直接静音。掩盖不是数据恢复；miss 仍按槽累计，
+   `conceal_source` 与 `conceal_loss` 分开归属。
+3. **PCM 掩盖第一版是时间域合成**：重复最近 40ms 真实历史 + 时间包络，没有 WSOLA/FFT/
+   phase vocoder，也没有瞬态检测。持续和弦/稳定音色的调制与电平已按 P0 指标验收；鼓点/
+   瞬态的重复与涂抹仍是 P2 的残余，不能声称"掩盖后听不出丢包"。
 3. **网络侧估计上尾**：代表性实网中网络侧占产品 miss 约 46%（late=90，span_max 51.1ms），
    是 target 的估计上尾/跨度覆盖不足，不是靠播放端再掩盖能消掉的。该残余未关闭。
 4. **采集侧断档**：约占 54%，服务端没有发出样本，客户端只能静音/PLC；播放端无法修复。
@@ -713,8 +729,8 @@ Stopping
    本路径看不到；输出侧 headline 的瓶颈在端点与 callback，不在 T。
 10. **Android 只有播放**：AAudio 采集未实现；设备跟随由推送驱动，轮询在 Android 上是 no-op
     （详见 [devices_and_switching.md](devices_and_switching.md)）。
-11. **生产 codec 不做丢包恢复**：Opus PLC 只是掩盖；没有 FEC/NACK/RTX。PCM 缺槽是“重复上一
-    槽 + 淡出”，不是恢复原始样本。
+11. **生产 codec 不做丢包恢复**：Opus PLC 只是掩盖；没有 FEC/NACK/RTX。PCM 缺槽是
+    “真实历史重复 + 时间包络”，不是恢复原始样本。
 
 ## 13. 源码入口
 

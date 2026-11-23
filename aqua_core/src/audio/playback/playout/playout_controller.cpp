@@ -112,6 +112,290 @@ bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encodi
 
 } // namespace
 
+// ============================ 时间域 PCM 掩盖 ============================
+//
+// 只吃**真实解码 PCM**（SlotKind::Valid）。历史环 40ms（48k 下 1920 帧；分配
+// 2048 帧，更高采样率下按 2048 帧 = 可用时长截断），从不写回掩盖输出，因此不会
+// 出现"重复已衰减语料 → g^N"的污染。合成第一版是历史重复 + 1.33ms 循环接缝
+// crossfade；没有 WSOLA/FFT/phase vocoder，也不做瞬态检测（P2）。
+//
+// 增益是**时间**的函数，按秒/帧推进，不按槽：
+//   g(t) = gain0 · 2^(-0.5·t/10ms)                    0 ≤ t ≤ min(40ms, 0.8·cap)
+//   g(t) = gain_end · ½(1+cos(π·u))                   remainder → 0 at cap
+// 默认 cap=50ms 时就是 0–40ms 指数、40–50ms 余弦 0.25→0，cap 处严格 0。
+// gain0 由真实音频的通道平均均方 EMA（τ=200ms）与最近 10ms 均方比值得出，
+// 只衰减不放大（clamp 到 [0.5, 1.0]；静音门内保持 1.0）。
+namespace {
+
+constexpr double kPcmHistoryMs = 40.0;
+constexpr double kPcmExponentialMs = 10.0; // 2^(-0.5·t/10ms)
+constexpr double kPcmEnergyTauMs = 200.0;
+constexpr double kPcmSilenceMsq = 1e-8; // 约 -80dBFS
+
+} // namespace
+
+class PcmConcealer final {
+public:
+    // 40ms @48k = 1920 帧；分配 2048 帧留余量并覆盖常见 44.1k/48k。
+    static constexpr std::uint32_t kHistoryCapFrames = 2048;
+
+    PcmConcealer(std::uint32_t channels, std::uint32_t sample_rate, double cap_ms,
+        std::uint32_t fade_frames)
+        : channels_(std::max(1u, channels))
+        , cap_ms_(cap_ms)
+        , fade_frames_cap_(fade_frames)
+        , history_(static_cast<std::size_t>(kHistoryCapFrames)
+              * std::max(1u, channels), 0.0f)
+        , last_output_(std::max(1u, channels), 0.0f)
+        , splice_from_(std::max(1u, channels), 0.0f)
+    {
+        set_rate(sample_rate);
+    }
+
+    // 只在控制线程/构造期调用（set_sample_rate）；不分配。
+    void set_rate(std::uint32_t rate) noexcept
+    {
+        if (rate == 0) {
+            return;
+        }
+        rate_ = rate;
+        history_window_frames_ = std::min(kHistoryCapFrames,
+            std::max(1u, static_cast<std::uint32_t>(
+                             std::llround(kPcmHistoryMs * static_cast<double>(rate) / 1000.0))));
+        ten_ms_frames_ = std::max(1u,
+            static_cast<std::uint32_t>(
+                std::llround(10.0 * static_cast<double>(rate) / 1000.0)));
+        ema_alpha_ = 1.0 - std::exp(-1.0 / (kPcmEnergyTauMs * 1e-3 * static_cast<double>(rate)));
+        recompute_cap();
+        end_episode();
+    }
+
+    void set_fade_frames(std::uint32_t frames) noexcept { fade_frames_cap_ = frames; }
+    void set_splice(bool enabled) noexcept { splice_enabled_ = enabled; }
+    [[nodiscard]] std::uint32_t cap_frames() const noexcept { return cap_frames_; }
+    [[nodiscard]] std::uint64_t elapsed_frames() const noexcept { return elapsed_frames_; }
+    [[nodiscard]] bool has_history() const noexcept { return history_frames() != 0; }
+
+    [[nodiscard]] bool can_render() const noexcept
+    {
+        return has_history() && cap_frames_ != 0 && elapsed_frames_ < cap_frames_;
+    }
+
+    void push_real_frame(const float* values) noexcept
+    {
+        if (values == nullptr || history_.empty()) {
+            return;
+        }
+        const auto base = history_write_ * channels_;
+        double msq = 0.0;
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            const auto v = values[ch];
+            history_[base + ch] = v;
+            msq += static_cast<double>(v) * static_cast<double>(v);
+        }
+        msq /= static_cast<double>(channels_);
+        history_write_ = (history_write_ + 1) % kHistoryCapFrames;
+        if (history_count_ < kHistoryCapFrames) {
+            ++history_count_;
+        }
+        if (!ema_seeded_) {
+            ema_msq_ = msq;
+            ema_seeded_ = true;
+        } else {
+            ema_msq_ += ema_alpha_ * (msq - ema_msq_);
+        }
+    }
+
+    // 结束一集（保留历史）；下一集从 t=0 重新开始。
+    void end_episode() noexcept
+    {
+        active_ = false;
+        elapsed_frames_ = 0;
+        read_remaining_ = 0;
+        splice_total_ = 0;
+        splice_remaining_ = 0;
+    }
+
+    // 时间线跳变/源断档/会话重置：旧时间线的 PCM 不得作为新时间线的语料。
+    void reset_history() noexcept
+    {
+        history_write_ = 0;
+        history_count_ = 0;
+        ema_msq_ = 0.0;
+        ema_seeded_ = false;
+        end_episode();
+    }
+
+    // 渲染到交织 float；返回实际渲染帧数（可能因 cap 提前结束）。
+    std::uint32_t render(float* out, std::uint32_t frames) noexcept
+    {
+        if (out == nullptr || frames == 0 || cap_frames_ == 0 || !has_history()) {
+            return 0;
+        }
+        if (!active_) {
+            begin();
+        }
+        if (!active_ || elapsed_frames_ >= cap_frames_) {
+            return 0;
+        }
+        std::uint32_t rendered = 0;
+        while (rendered < frames && elapsed_frames_ < cap_frames_) {
+            const float gain
+                = gain0_ * static_cast<float>(envelope(elapsed_frames_));
+            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                const float src = history_[read_index_ * channels_ + ch];
+                float v = src * gain;
+                if (splice_remaining_ != 0 && splice_total_ != 0) {
+                    // t 在最后一个淡化帧到 1：整段是完整斜坡，末样本不被额外压低。
+                    const float t = static_cast<float>(
+                                        splice_total_ - splice_remaining_ + 1)
+                        / static_cast<float>(splice_total_);
+                    v = splice_from_[ch] * (1.0f - t) + v * t;
+                }
+                out[rendered * channels_ + ch] = v;
+                last_output_[ch] = v;
+            }
+            if (splice_remaining_ != 0) {
+                --splice_remaining_;
+            }
+            ++elapsed_frames_;
+            ++rendered;
+            read_index_ = (read_index_ + 1) % kHistoryCapFrames;
+            if (read_remaining_ != 0) {
+                --read_remaining_;
+            }
+            if (read_remaining_ == 0 && elapsed_frames_ < cap_frames_) {
+                // 历史环回：从最老样本继续，接缝用一段 crossfade，避免整段重复的
+                // 周期在环回点产生咔哒。历史长度 <= 40ms，一次 cap 内最多几次。
+                const auto window = history_frames();
+                if (window == 0) {
+                    break;
+                }
+                read_index_ = (history_write_ + kHistoryCapFrames - window)
+                    % kHistoryCapFrames;
+                read_remaining_ = window;
+                splice_total_ = splice_enabled_ ? std::min(fade_frames_cap_, window) : 0u;
+                splice_remaining_ = splice_total_;
+                for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                    splice_from_[ch] = last_output_[ch];
+                }
+            }
+        }
+        return rendered;
+    }
+
+    [[nodiscard]] float last_output(std::uint32_t ch) const noexcept
+    {
+        return ch < last_output_.size() ? last_output_[ch] : 0.0f;
+    }
+
+private:
+    [[nodiscard]] std::uint32_t history_frames() const noexcept
+    {
+        return std::min(history_count_, history_window_frames_);
+    }
+
+    void recompute_cap() noexcept
+    {
+        if (!std::isfinite(cap_ms_) || cap_ms_ <= 0.0) {
+            cap_frames_ = 0;
+            return;
+        }
+        // 10s 结构性上限，避免异常配置把 uint32 撑爆；正常 50ms 远小于它。
+        const double frames = cap_ms_ * static_cast<double>(rate_) / 1000.0;
+        cap_frames_ = static_cast<std::uint32_t>(
+            std::min(frames, static_cast<double>(rate_) * 10.0));
+    }
+
+    void begin() noexcept
+    {
+        const auto window = history_frames();
+        if (window == 0 || cap_frames_ == 0) {
+            return;
+        }
+        active_ = true;
+        elapsed_frames_ = 0;
+        read_index_ = (history_write_ + kHistoryCapFrames - window) % kHistoryCapFrames;
+        read_remaining_ = window;
+        splice_total_ = splice_enabled_ ? std::min(fade_frames_cap_, window) : 0u;
+        splice_remaining_ = splice_total_;
+        const auto newest = (history_write_ + kHistoryCapFrames - 1) % kHistoryCapFrames;
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            splice_from_[ch] = history_[newest * channels_ + ch];
+            last_output_[ch] = splice_from_[ch];
+        }
+        gain0_ = static_cast<float>(compute_gain0(window));
+    }
+
+    // 真实音频的短期/中期能量比：只允许衰减（放大留到后续版本）。
+    [[nodiscard]] double compute_gain0(std::uint32_t window) const noexcept
+    {
+        const auto n = std::min(window, ten_ms_frames_);
+        double last_msq = 0.0;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const auto index
+                = (history_write_ + kHistoryCapFrames - n + i) % kHistoryCapFrames;
+            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                const auto v = static_cast<double>(history_[index * channels_ + ch]);
+                last_msq += v * v;
+            }
+        }
+        if (n == 0 || channels_ == 0) {
+            return 1.0;
+        }
+        last_msq /= static_cast<double>(n * channels_);
+        if (last_msq < kPcmSilenceMsq || ema_msq_ < kPcmSilenceMsq) {
+            return 1.0; // 静音门：没有可信能量就不做能量匹配
+        }
+        return std::clamp(std::sqrt(ema_msq_ / last_msq), 0.5, 1.0);
+    }
+
+    // 以帧为单位的时间包络；cap 处严格 0。
+    [[nodiscard]] double envelope(std::uint64_t elapsed) const noexcept
+    {
+        if (cap_ms_ <= 0.0 || rate_ == 0) {
+            return 0.0;
+        }
+        const double t_ms = static_cast<double>(elapsed) * 1000.0
+            / static_cast<double>(rate_);
+        if (t_ms >= cap_ms_) {
+            return 0.0;
+        }
+        const double decay_end = std::min(40.0, 0.8 * cap_ms_);
+        if (t_ms <= decay_end) {
+            return std::exp2(-0.5 * t_ms / kPcmExponentialMs);
+        }
+        const double g_end = std::exp2(-0.5 * decay_end / kPcmExponentialMs);
+        const double span = std::max(1e-9, cap_ms_ - decay_end);
+        const double u = std::clamp((t_ms - decay_end) / span, 0.0, 1.0);
+        return g_end * 0.5 * (1.0 + std::cos(3.14159265358979323846 * u));
+    }
+
+    std::uint32_t channels_;
+    double cap_ms_ = 50.0;
+    std::uint32_t rate_ = 48000;
+    std::uint32_t cap_frames_ = 0;
+    std::uint32_t history_window_frames_ = 0;
+    std::uint32_t ten_ms_frames_ = 1;
+    std::uint32_t fade_frames_cap_ = 0;
+    bool splice_enabled_ = true;
+    std::vector<float> history_;
+    std::size_t history_write_ = 0;
+    std::uint32_t history_count_ = 0;
+    double ema_alpha_ = 0.0;
+    double ema_msq_ = 0.0;
+    bool ema_seeded_ = false;
+    bool active_ = false;
+    std::uint64_t elapsed_frames_ = 0;
+    std::uint32_t read_index_ = 0;
+    std::uint32_t read_remaining_ = 0;
+    std::uint32_t splice_total_ = 0;
+    std::uint32_t splice_remaining_ = 0;
+    float gain0_ = 1.0f;
+    std::vector<float> last_output_;
+    std::vector<float> splice_from_;
+};
+
 PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
     std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,
     PlayoutPolicyConfig policy, AudioEncoding encoding) noexcept
@@ -193,8 +477,17 @@ PlayoutController::create(std::uint32_t capacity_slots, std::uint32_t frame_coun
         auto controller = std::unique_ptr<PlayoutController>(
             new PlayoutController(std::move(*store), frame_count, frame_bytes, silence_byte,
                 policy, encoding));
+        const auto channels = std::max(1u, controller->channels_);
         controller->current_slot_.assign(controller->slot_bytes_, silence_byte);
-        controller->previous_slot_.assign(controller->slot_bytes_, silence_byte);
+        controller->real_frame_scratch_.assign(channels, 0.0f);
+        controller->conceal_scratch_.assign(
+            static_cast<std::size_t>(frame_count) * channels, 0.0f);
+        controller->hole_recovery_last_.assign(channels, 0.0f);
+        controller->last_samples_.assign(channels, 0.0f);
+        controller->concealer_ = std::make_unique<PcmConcealer>(
+            channels, controller->sample_rate_, policy.pcm_fill_ms,
+            controller->fade_frames());
+        controller->concealer_->set_splice(policy.splice);
         return controller;
     } catch (const std::bad_alloc&) {
         return std::unexpected(AudioError::BackendFailed);
@@ -558,7 +851,8 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     current_slot_arrival_ns_ = 0;
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
-    consecutive_plc_ = 0;
+    // 时间线跳变/重锚：旧时间线的 PCM 不得作为新落点的掩盖语料。
+    reset_conceal_state(true);
     late_deficit_ = 0; // 任何重锚后清零，避免新 detector 与原 late_burst 重复触发
 #if AQUA_CLIENT_RT_DEBUG_LOG
     log_debug_fmt("event=playout.reanchor reason={} play_from={} play_to={} epoch={}",
@@ -1158,59 +1452,202 @@ std::uint64_t PlayoutController::hold_cap_frames() const noexcept
     return static_cast<std::uint64_t>(cap_ms * static_cast<double>(sample_rate_) / 1000.0);
 }
 
-// 槽缝与恢复点的线性接入：新槽前 fade 帧从每个声道上一拍的末样本过渡到本槽
-// 原值，于是 b[0] == a[kF-1]，阶跃为 0。按**声道**逐个处理——所有声道共用一个
-// 末样本会让右声道淡入到左声道的值（立体声第一次接缝就能听出来）。
-void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
+void PlayoutController::set_sample_rate(std::uint32_t rate) noexcept
 {
-    if (previous_slot_.size() != slot_bytes_ || current_slot_.size() != slot_bytes_
-        || last_samples_.size() != channels_) {
+    if (rate == 0) {
         return;
     }
-    const auto fade = policy_.config().splice ? fade_frames() : 0;
-    const auto channels = channels_;
-    const auto splice_head = [&] {
-        if (fade == 0) {
-            return;
+    sample_rate_ = rate;
+    if (concealer_) {
+        // 纯参数更新（重算 40ms/10ms 窗口与 cap 帧数）；历史保留，当前 episode 结束。
+        // 帧状态必须和 concealer 的 elapsed 一起归零，避免换采样率后计数器错位。
+        reset_conceal_state(false);
+        concealer_->set_rate(rate);
+        concealer_->set_fade_frames(fade_frames());
+    }
+}
+
+std::uint32_t PlayoutController::pcm_conceal_cap_frames() const noexcept
+{
+    return concealer_ ? concealer_->cap_frames() : 0;
+}
+
+std::uint64_t PlayoutController::opus_plc_cap_frames() const noexcept
+{
+    return static_cast<std::uint64_t>(policy_.config().max_plc_slots(packet_ms()))
+        * static_cast<std::uint64_t>(frame_count_);
+}
+
+void PlayoutController::reset_conceal_state(bool clear_history) noexcept
+{
+    concealed_frames_ = 0;
+    conceal_mode_ = ConcealMode::None;
+    current_slot_conceal_frames_ = 0;
+    hole_recovery_pending_ = false;
+    if (concealer_) {
+        if (clear_history) {
+            concealer_->reset_history();
+        } else {
+            concealer_->end_episode();
         }
-        for (std::uint32_t f = 0; f < fade; ++f) {
-            // t 在最后一个淡化帧到达 1：整个淡化窗是一段完整斜坡，末样本不被
-            // 额外衰减（否则短包上整槽都会被按 (f/fade) 压低）。
-            const float t = static_cast<float>(f + 1) / static_cast<float>(fade);
-            for (std::uint32_t ch = 0; ch < channels; ++ch) {
-                const auto index = f * channels + ch;
-                const float cur = sample_at(current_slot_, index);
-                set_sample(current_slot_, index, last_samples_[ch] * (1.0f - t) + cur * t);
-            }
+    }
+}
+
+void PlayoutController::push_real_slot_to_history() noexcept
+{
+    if (!pcm_conceal_configured() || !concealer_ || channels_ == 0
+        || current_slot_.size() != slot_bytes_
+        || real_frame_scratch_.size() != channels_) {
+        return;
+    }
+    for (std::uint32_t f = 0; f < frame_count_; ++f) {
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            real_frame_scratch_[ch] = sample_at(current_slot_, f * channels_ + ch);
         }
-    };
+        concealer_->push_real_frame(real_frame_scratch_.data());
+    }
+}
+
+std::uint32_t PlayoutController::render_pcm_conceal(std::uint32_t frames) noexcept
+{
+    if (!concealer_ || channels_ == 0
+        || conceal_scratch_.size() < static_cast<std::size_t>(frames) * channels_) {
+        return 0;
+    }
+    const auto rendered = concealer_->render(conceal_scratch_.data(), frames);
+    if (rendered == 0) {
+        return 0;
+    }
+    conceal_mode_ = ConcealMode::Pcm;
+    concealed_frames_ += rendered;
+    return rendered;
+}
+
+std::uint32_t PlayoutController::write_pcm_conceal(std::span<std::byte> dst,
+    std::uint32_t frames, std::uint32_t rendered) noexcept
+{
+    if (channels_ == 0 || bytes_per_sample_ == 0 || frame_bytes_ == 0) {
+        return 0;
+    }
+    const auto max_frames = static_cast<std::uint32_t>(dst.size() / frame_bytes_);
+    frames = std::min(frames, max_frames);
+    rendered = std::min(rendered, frames);
+    for (std::uint32_t f = 0; f < rendered; ++f) {
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            set_sample(dst, f * channels_ + ch,
+                conceal_scratch_[static_cast<std::size_t>(f) * channels_ + ch]);
+        }
+    }
+    if (frames > rendered) {
+        std::memset(dst.data() + static_cast<std::size_t>(rendered) * frame_bytes_,
+            silence_byte_value(silence_byte_),
+            static_cast<std::size_t>(frames - rendered) * frame_bytes_);
+    }
+    return rendered;
+}
+
+// 接缝与恢复点的线性接入：前 fade 帧从每个声道给定的 start[ch] 过渡到 buf 原值。
+// 按**声道**逐个处理——所有声道共用一个末样本会让右声道淡入到左声道的值
+// （立体声第一次接缝就能听出来）。splice=false 时完全不做（硬拼接 A/B）。
+void PlayoutController::splice_head(std::span<std::byte> buf, const float* start,
+    std::uint32_t max_frames) noexcept
+{
+    if (!policy_.config().splice || start == nullptr || channels_ == 0
+        || bytes_per_sample_ == 0 || frame_bytes_ == 0 || buf.empty()) {
+        return;
+    }
+    auto fade = std::min({ max_frames, fade_frames(), frame_count_ });
+    fade = std::min(fade, static_cast<std::uint32_t>(buf.size() / frame_bytes_));
+    if (fade == 0) {
+        return;
+    }
+    for (std::uint32_t f = 0; f < fade; ++f) {
+        // t 在最后一个淡化帧到达 1：整个淡化窗是一段完整斜坡，末样本不被
+        // 额外衰减（否则短包上整槽都会被按 (f/fade) 压低）。
+        const float t = static_cast<float>(f + 1) / static_cast<float>(fade);
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            const auto index = f * channels_ + ch;
+            const float cur = sample_at(buf, index);
+            set_sample(buf, index, start[ch] * (1.0f - t) + cur * t);
+        }
+    }
+}
+
+void PlayoutController::apply_hole_recovery_splice() noexcept
+{
+    if (!hole_recovery_pending_) {
+        return;
+    }
+    hole_recovery_pending_ = false;
+    if (!policy_.config().splice || hole_recovery_last_.size() != channels_
+        || current_slot_.size() != slot_bytes_) {
+        return;
+    }
+    splice_head(current_slot_, hole_recovery_last_.data(), fade_frames());
+}
+
+// 槽缝与恢复点：
+//  - Valid：先把**原始真实 PCM**推进历史，再做接缝淡化（历史绝不收掩盖输出）。
+//  - Fill（PCM 掩盖）：Concealer 在 t=0 已做自己的 splice；这里不做整槽 1→0 斜坡，
+//    只置 continuity_pending_，让下一段真实音频从掩盖末样本淡入。
+//  - Plc（Opus）：沿用旧语义（槽内音频，接缝淡化，但不进历史）。
+//  - Missing/WrongSize：输出静音，下一段真实音频从 0 淡入。
+void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
+{
+    if (current_slot_.size() != slot_bytes_ || last_samples_.size() != channels_
+        || channels_ == 0) {
+        return;
+    }
+    if (kind == SlotKind::Valid) {
+        push_real_slot_to_history();
+    }
     const bool audio = (kind == SlotKind::Valid || kind == SlotKind::Plc
         || kind == SlotKind::Fill);
     if (!audio) {
         // 输出的是静音（Missing/Marker/WrongSize）：下一段真实音频必须从 0 淡入。
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
         continuity_pending_ = true;
+        hole_recovery_pending_ = false;
         return;
     }
     if (kind == SlotKind::Fill) {
-        splice_head(); // 填补槽永远从上一段音频淡入
+        // 掩盖槽的起点淡化由 PcmConcealer 完成（从真实末样本到历史）；这里不再
+        // 施加整槽斜坡，也不把掩盖输出当作下一槽的语料。
+        continuity_pending_ = true;
     } else if (continuity_pending_) {
-        splice_head(); // 静音/PLC 之后回到真实音频：从 0 淡入
+        splice_head(current_slot_, last_samples_.data(), fade_frames());
+        continuity_pending_ = false;
+    } else {
+        continuity_pending_ = false;
     }
-    // 记录本槽每个声道的末样本，作为下一槽淡入的起点。
-    for (std::uint32_t ch = 0; ch < channels; ++ch) {
-        last_samples_[ch] = sample_at(current_slot_, (frame_count_ - 1) * channels + ch);
+    // 记录本槽每个声道的末样本，作为下一槽淡入的起点。Fill 槽的末样本可能是
+    // cap 后的 0（自然淡入）。
+    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+        last_samples_[ch] = sample_at(current_slot_, (frame_count_ - 1) * channels_ + ch);
     }
-    std::memcpy(previous_slot_.data(), current_slot_.data(), slot_bytes_);
-    previous_slot_valid_ = true;
-    continuity_pending_ = false;
 }
 
 PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
 {
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
+    current_slot_conceal_frames_ = 0;
+    hole_recovery_pending_ = false;
     const auto expected = clock_.sequence();
+    // 真实音频到达：结束掩盖 episode。历史不在这里推进（apply_slot_continuity 先
+    // 推原始 PCM 再改接缝），也不清历史（时间线没断）。
+    const auto note_real_audio = [&](const char* mode) {
+#if AQUA_CLIENT_RT_DEBUG_LOG
+        if (concealed_frames_ != 0) {
+            log_debug_fmt(
+                "event=playout.conceal_end expected_slots={} concealed_frames={} run_slots={} mode={}",
+                expected, concealed_frames_, consecutive_plc(), mode);
+        }
+#else
+        (void)mode;
+#endif
+        reset_conceal_state(false);
+    };
     // payload 一次 memcpy 直达 current_slot_（消除旧 8KB
     // StoredPacket 中间结构的每调用清零 + 双拷贝）。Opus 路径解码后就地覆盖；
     // payload 装不下 current_slot_ 时 store 整包不拷（copied_size=0），按几何
@@ -1233,6 +1670,7 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             if (pulled.copied_size != pulled.payload_size) {
                 // payload 超出槽缓冲（几何错误）：store 未拷贝，无法解码。
                 decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+                reset_conceal_state(true);
                 current_slot_kind_ = SlotKind::WrongSize;
                 return current_slot_kind_;
             }
@@ -1245,17 +1683,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 }
                 current_slot_valid_ = true;
                 current_slot_arrival_ns_ = pulled.arrival_ns;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-                if (consecutive_plc_ != 0) {
-                    log_debug_fmt("event=playout.conceal_end expected_slots={} run_slots={} mode=decoded",
-                        expected, consecutive_plc_);
-                }
-#endif
-                consecutive_plc_ = 0;
+                note_real_audio("decoded");
                 current_slot_kind_ = SlotKind::Valid;
                 return current_slot_kind_;
             }
             decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+            reset_conceal_state(true);
             current_slot_kind_ = SlotKind::WrongSize;
             return current_slot_kind_;
         }
@@ -1264,17 +1697,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             // 不再二次 memcpy。
             current_slot_valid_ = true;
             current_slot_arrival_ns_ = pulled.arrival_ns;
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            if (consecutive_plc_ != 0) {
-                log_debug_fmt("event=playout.conceal_end expected_slots={} run_slots={} mode=pcm",
-                    expected, consecutive_plc_);
-            }
-#endif
-            consecutive_plc_ = 0;
+            note_real_audio("pcm");
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
         decode_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+        reset_conceal_state(true);
         current_slot_kind_ = SlotKind::WrongSize;
         return current_slot_kind_;
     }
@@ -1294,63 +1722,67 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             || (gap_until != 0 && clock_.sequence() < gap_until);
         if (is_source) {
             conceal_source_slots_.fetch_add(1, std::memory_order_relaxed);
+            // 源断档前后的音乐不是同一段连续语料：不让恢复后的网络洞重播旧内容。
+            reset_conceal_state(true);
             current_slot_kind_ = SlotKind::Missing;
             return current_slot_kind_;
         }
-        // 网络丢包 PLC：解码器在（且未超过连续上限）时，用外推帧顶替这一个槽。
-        if (decoder_ != nullptr
-            && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
-            const auto plc = decoder_->decode_plc(frame_count_);
-            if (plc.size() == slot_bytes_) {
+        // 网络丢包 PLC：解码器在（且全局开关开、未超过帧上限）时用外推帧顶替。
+        // 帧上限 = max_plc_slots × F，只把旧槽语义换算成帧；max_plc_ms 仍是长洞
+        // 跳转/timeline 几何的上限。
+        if (decoder_ != nullptr) {
+            const auto cap_frames = opus_plc_cap_frames();
+            if (policy_.config().concealment && cap_frames != 0
+                && concealed_frames_ + frame_count_ <= cap_frames) {
+                const auto plc = decoder_->decode_plc(frame_count_);
+                if (plc.size() == slot_bytes_) {
 #if AQUA_CLIENT_RT_DEBUG_LOG
-                if (consecutive_plc_ == 0) {
+                    if (concealed_frames_ == 0) {
+                        log_debug_fmt(
+                            "event=playout.conceal_start expected_slots={} mode=opus_plc "
+                            "max_plc_slots={} cap_frames={}",
+                            expected, policy_.config().max_plc_slots(packet_ms()),
+                            cap_frames);
+                    }
+#endif
+                    std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
+                    current_slot_valid_ = true;
+                    concealed_frames_ += frame_count_;
+                    conceal_mode_ = ConcealMode::Opus;
+                    conceal_loss_slots_.fetch_add(1, std::memory_order_relaxed);
+                    current_slot_kind_ = SlotKind::Plc;
+                    return current_slot_kind_;
+                }
+                plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+                reset_conceal_state(true);
+            }
+            break; // 关闭/超 cap/失败：静音，不碰 decode_plc 之外的任何计数
+        }
+        // PCM 掩盖（无解码器）：PcmConcealer 从 40ms 真实历史合成，时间包络由
+        // pcm_fill_ms 换算的帧数封顶。没有历史（刚 reset/刚开播）时保持旧语义：
+        // 这一槽算 Missing（静音），不伪造语料。
+        if (pcm_conceal_configured() && concealer_ && concealer_->can_render()) {
+            [[maybe_unused]] const bool first = conceal_mode_ == ConcealMode::None;
+            const auto rendered = render_pcm_conceal(frame_count_);
+            if (rendered != 0) {
+                write_pcm_conceal(std::span<std::byte>(current_slot_.data(),
+                                      current_slot_.size()),
+                    frame_count_, rendered);
+                current_slot_conceal_frames_ = rendered;
+                current_slot_valid_ = true;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                if (first) {
                     log_debug_fmt(
-                        "event=playout.conceal_start expected_slots={} mode=opus_plc max_plc_slots={}",
-                        expected, policy_.config().max_plc_slots(packet_ms()));
+                        "event=playout.conceal_start expected_slots={} mode=pcm_conceal "
+                        "cap_ms={:.3f} cap_frames={}",
+                        expected, policy_.config().pcm_fill_ms,
+                        pcm_conceal_cap_frames());
                 }
 #endif
-                std::memcpy(current_slot_.data(), plc.data(), slot_bytes_);
-                current_slot_valid_ = true;
-                ++consecutive_plc_;
                 conceal_loss_slots_.fetch_add(1, std::memory_order_relaxed);
-                current_slot_kind_ = SlotKind::Plc;
+                current_slot_kind_ = SlotKind::Fill;
                 return current_slot_kind_;
             }
-            plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
-        }
-        else if (decoder_ != nullptr) {
-            ++consecutive_plc_; // 超上限：继续计数，直到遇到真实包
-        }
-        // PCM 填补（无解码器）：整槽重复上一槽 + 连填 ×0.5；上限复用 max_plc_slots()。
-        else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
-            && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
-#if AQUA_CLIENT_RT_DEBUG_LOG
-            if (consecutive_plc_ == 0) {
-                log_debug_fmt(
-                    "event=playout.conceal_start expected_slots={} mode=pcm_fill max_plc_slots={}",
-                    expected, policy_.config().max_plc_slots(packet_ms()));
-            }
-#endif
-            std::memcpy(current_slot_.data(), previous_slot_.data(), slot_bytes_);
-            // 整槽淡出到静音：首块就衰减，而不是"原样重复上一槽"。
-            // 原样重复一个 5 ms 片段的听感是一声"嘟"（片段自身的周期性被重复放大），
-            // 而淡出到 0 只是一次极短的过渡，人耳听到的是"少了一点"而不是"响了一声"。
-            // 连续填充不需要额外的逐次减半：每块都从满幅淡到 0，天然不累积。
-            if (frame_count_ > 1 && channels_ > 0) {
-                const auto denom = static_cast<float>(frame_count_ - 1);
-                for (std::uint32_t f = 0; f < frame_count_; ++f) {
-                    const float gain = 1.0f - static_cast<float>(f) / denom;
-                    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
-                        const auto index = f * channels_ + ch;
-                        set_sample(current_slot_, index, sample_at(current_slot_, index) * gain);
-                    }
-                }
-            }
-            current_slot_valid_ = true;
-            ++consecutive_plc_;
-            conceal_loss_slots_.fetch_add(1, std::memory_order_relaxed);
-            current_slot_kind_ = SlotKind::Fill;
-            return current_slot_kind_;
         }
         break;
     }
@@ -1453,7 +1885,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 // 否则依赖 epoch 判断"时间线断过"的消费者在设备切换这条路上看不见跳变。
                 clock_.reanchor_to(desired);
                 current_slot_valid_ = false;
-                consecutive_plc_ = 0;
+                reset_conceal_state(true);
                 consecutive_out_of_window_.store(0, std::memory_order_relaxed);
                 stream_restart_reanchor_.fetch_add(1, std::memory_order_relaxed);
                 render_gap_events_.fetch_add(1, std::memory_order_relaxed);
@@ -1686,7 +2118,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.drop_frames = jumped;
         result.fast_start = fast_start_;
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
-        consecutive_plc_ = 0;
+        reset_conceal_state(true);
         last_drop_reason_.store(static_cast<std::uint8_t>(drop_reason),
             std::memory_order_relaxed);
         if (forward) {
@@ -1791,40 +2223,84 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
                 result.silence_frames += hole;
                 conceal_source_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
-            } else if (policy_.config().pcm_fill_ms > 0.0 && previous_slot_valid_
-                       && channels_ > 0 && decoder_ == nullptr) {
-                // 网络丢包 PCM：帧粒度 fill（重复上一槽 + 淡出）写 dst，不破坏 current_slot_ 真实包。
-                const auto denom = static_cast<float>(hole > 1 ? hole - 1 : 1);
-                for (std::uint32_t f = 0; f < hole; ++f) {
-                    const float gain = 1.0f - static_cast<float>(f) / denom;
-                    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
-                        const auto src_i = (f % frame_count_) * channels_ + ch;
-                        set_sample(dst_span, f * channels_ + ch,
-                            sample_at(previous_slot_, src_i) * gain);
+                reset_conceal_state(true);
+            } else if (decoder_ == nullptr && pcm_conceal_configured() && concealer_
+                && concealer_->can_render()) {
+                // 网络丢包 PCM：与槽级 Missing 同一个 PcmConcealer，按帧写 dst；
+                // 洞结束后再对真实包开头做恢复 crossfade（不破坏 current_slot_ 原值）。
+                std::uint32_t concealed = 0;
+                while (concealed < hole) {
+                    const auto chunk = std::min(hole - concealed, frame_count_);
+                    [[maybe_unused]] const bool first = conceal_mode_ == ConcealMode::None;
+                    const auto rendered = render_pcm_conceal(chunk);
+                    if (rendered == 0) {
+                        break;
+                    }
+                    auto* chunk_dst = dst + static_cast<std::size_t>(concealed) * frame_bytes_;
+                    std::span<std::byte> chunk_span(
+                        chunk_dst, static_cast<std::size_t>(chunk) * frame_bytes_);
+                    write_pcm_conceal(chunk_span, chunk, rendered);
+                    concealed += rendered;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+                    if (first) {
+                        log_debug_fmt(
+                            "event=playout.conceal_start expected_slots={} mode=pcm_conceal "
+                            "hole_frames={} cap_ms={:.3f} cap_frames={}",
+                            clock_.sequence(), hole, policy_.config().pcm_fill_ms,
+                            pcm_conceal_cap_frames());
+                    }
+#endif
+                    if (rendered < chunk) {
+                        break; // cap 用尽：本洞剩余部分静音
                     }
                 }
-                conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
-                fill_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
-                result.fill_slots += slots_touched;
-            } else if (decoder_ != nullptr
-                       && consecutive_plc_ < policy_.config().max_plc_slots(packet_ms())) {
-                // Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
-                const auto plc = decoder_->decode_plc(frame_count_);
-                if (plc.size() == slot_bytes_) {
-                    const auto n = std::min(hole, frame_count_);
-                    std::memcpy(dst, plc.data(), static_cast<std::size_t>(n) * frame_bytes_);
-                    const auto touched = static_cast<std::uint32_t>(
-                        (P + n - 1) / frame_count_ - P / frame_count_ + 1);
-                    ++consecutive_plc_;
-                    conceal_loss_slots_.fetch_add(touched, std::memory_order_relaxed);
-                    plc_slots_.fetch_add(touched, std::memory_order_relaxed);
-                    result.plc_slots += touched;
-                    result.missing_slots += touched;
-                    produced += n;
-                    clock_.advance(n);
-                    continue;
+                if (concealed != 0) {
+                    if (concealed < hole) {
+                        std::memset(dst + static_cast<std::size_t>(concealed) * frame_bytes_,
+                            silence_byte_value(silence_byte_),
+                            static_cast<std::size_t>(hole - concealed) * frame_bytes_);
+                        result.silence_frames += hole - concealed;
+                    }
+                    conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+                    fill_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
+                    result.fill_slots += slots_touched;
+                    hole_recovery_pending_ = true;
+                    const bool trailing_silence = concealed < hole;
+                    for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                        hole_recovery_last_[ch] = trailing_silence
+                            ? 0.0f
+                            : concealer_->last_output(ch);
+                    }
+                } else {
+                    std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
+                    result.silence_frames += hole;
+                    conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
                 }
-                plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+            } else if (decoder_ != nullptr) {
+                // Opus 亚槽洞 PLC：外推 F 帧取洞帧（hole>F 分多次 PLC，每次 continue）。
+                const auto n = std::min(hole, frame_count_);
+                const auto cap_frames = opus_plc_cap_frames();
+                if (policy_.config().concealment && cap_frames != 0
+                    && concealed_frames_ + n <= cap_frames) {
+                    const auto plc = decoder_->decode_plc(frame_count_);
+                    if (plc.size() == slot_bytes_) {
+                        std::memcpy(dst, plc.data(),
+                            static_cast<std::size_t>(n) * frame_bytes_);
+                        const auto touched = static_cast<std::uint32_t>(
+                            (P + n - 1) / frame_count_ - P / frame_count_ + 1);
+                        concealed_frames_ += n;
+                        conceal_mode_ = ConcealMode::Opus;
+                        conceal_loss_slots_.fetch_add(touched, std::memory_order_relaxed);
+                        plc_slots_.fetch_add(touched, std::memory_order_relaxed);
+                        result.plc_slots += touched;
+                        result.missing_slots += touched;
+                        produced += n;
+                        clock_.advance(n);
+                        continue;
+                    }
+                    plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
+                    reset_conceal_state(true);
+                }
                 std::memset(dst, silence_byte_value(silence_byte_), dst_span.size());
                 result.silence_frames += hole;
                 conceal_loss_slots_.fetch_add(slots_touched, std::memory_order_relaxed);
@@ -1837,6 +2313,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             result.missing_slots += slots_touched;
             produced += hole;
             clock_.advance(hole); // P→m，不跨包尾
+            if (clock_.media_frames() == m && hole_recovery_pending_) {
+                apply_hole_recovery_splice();
+            }
             continue;
         }
 
@@ -1848,8 +2327,26 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         }
         if (current_slot_valid_) {
             const auto src_offset = static_cast<std::size_t>(P - m) * frame_bytes_;
-            std::memcpy(dst, current_slot_.data() + src_offset,
-                static_cast<std::size_t>(want) * frame_bytes_);
+            auto copied = want;
+            if (current_slot_kind_ == SlotKind::Fill
+                && current_slot_conceal_frames_ < frame_count_) {
+                // cap 可能落在槽中间：槽尾是数字静音，按 silence 记账（不是内容）。
+                const auto offset = static_cast<std::uint32_t>(P - m);
+                const auto concealed_left = offset < current_slot_conceal_frames_
+                    ? current_slot_conceal_frames_ - offset
+                    : 0u;
+                copied = std::min(want, concealed_left);
+            }
+            if (copied != 0) {
+                std::memcpy(dst, current_slot_.data() + src_offset,
+                    static_cast<std::size_t>(copied) * frame_bytes_);
+            }
+            if (copied != want) {
+                std::memset(dst + static_cast<std::size_t>(copied) * frame_bytes_,
+                    silence_byte_value(silence_byte_),
+                    static_cast<std::size_t>(want - copied) * frame_bytes_);
+                result.silence_frames += want - copied;
+            }
             if (result.play_age_ns == 0 && now_ns != 0 && current_slot_arrival_ns_ != 0
                 && now_ns > current_slot_arrival_ns_) {
                 result.play_age_ns = now_ns - current_slot_arrival_ns_;
@@ -2070,7 +2567,7 @@ void PlayoutController::reset() noexcept
     bl_ewma_ms_.store(0.0, std::memory_order_relaxed);
     last_drop_reason_.store(0, std::memory_order_relaxed);
     forward_reanchor_count_.store(0, std::memory_order_relaxed);
-    previous_slot_valid_ = false;
+    reset_conceal_state(true);
     continuity_pending_ = false;
     std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     start_lead_frames_.store(0, std::memory_order_relaxed);
@@ -2086,7 +2583,6 @@ void PlayoutController::reset() noexcept
     lead_over_double_target_.store(0, std::memory_order_relaxed);
     plc_slots_.store(0, std::memory_order_relaxed);
     plc_fail_slots_.store(0, std::memory_order_relaxed);
-    consecutive_plc_ = 0;
     for (auto& bucket : lead_hist_) {
         bucket.store(0, std::memory_order_relaxed);
     }

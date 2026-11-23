@@ -29,6 +29,27 @@ enum class DropReason : std::uint8_t {
     ForwardReanchor = 5,  // H 冻结且 A 不可达 → 落点 A−T，re-prefill
 };
 
+// 当前掩盖 episode 的生成方式。一集只可能是一种：PCM 无解码器、Opus 有解码器，
+// 两条路径互斥（不叠加）。测试/诊断用，不进快照。
+enum class ConcealMode : std::uint8_t {
+    None = 0,
+    Pcm = 1,  // PcmConcealer：真实历史重复 + 时间包络
+    Opus = 2, // libopus decode_plc
+};
+
+[[nodiscard]] constexpr const char* conceal_mode_name(ConcealMode mode) noexcept
+{
+    switch (mode) {
+    case ConcealMode::None:
+        return "none";
+    case ConcealMode::Pcm:
+        return "pcm";
+    case ConcealMode::Opus:
+        return "opus";
+    }
+    return "unknown";
+}
+
 [[nodiscard]] constexpr const char* playout_drop_reason_name(DropReason reason) noexcept
 {
     switch (reason) {

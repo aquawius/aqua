@@ -125,10 +125,11 @@ struct ClientRuntimeConfig {
         bool splice = false;
     };
     PlayoutOptionProvenance playout_option_provenance;
-    // PCM 掩盖（产品默认开）：开 = 缺帧时重复上一槽 + 淡出，超过连续上限转静音；
-    // 关 = 缺帧直接静音（`--disable-conceal`）。Opus 走解码器 PLC，不受本开关影响。
+    // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API
+    // `jb_disable_concealment` 反向）。开 = 缺槽由 PCM 时间域渲染器或 Opus
+    // 解码器 PLC 顶替；关 = **两种**掩盖都不执行，缺帧直接静音（v1 行为）。
     // 连接属性，运行期不可切换。
-    bool playout_pcm_concealment = true;
+    bool playout_concealment = true;
     // 接缝 crossfade（产品默认开）：开 = 填补重播 / 掩盖进出 / 静音进出全部
     // 1.33ms 淡入淡出，只改输出样本、不动时间轴与控制；关 = 整包硬拼接
     // （`--disable-splice`）。连接属性，运行期不可切换。

@@ -1190,13 +1190,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 固定 target 与 floor 互斥（连接期已由 start 的聚合校验拒绝），这里 0 即可。
     policy.target_floor_min_ms = config_.playout_floor_target_ms;
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
-    //   --disable-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
+    //   --disable-concealment：全局关闭 PCM 渲染器与 Opus decode_plc
     //   --disable-splice ：关掉接缝淡化（身份路径 A/B）
     //   --stall-peak-cap-ms：毫秒口径，>=0（含 0 = 关闭）直接生效；
     //   <0 时回退旧的槽口径（C ABI/GUI），保持旧前端行为不变
-    if (!config_.playout_pcm_concealment) {
-        policy.pcm_fill_ms = 0.0;
-    }
+    policy.concealment = config_.playout_concealment;
     policy.splice = config_.playout_splice_enabled;
     policy.stall_cap_ms = resolve_playout_stall_cap_ms(config_, packet_ms);
     // stall 事件触发评估：阈值 0 = 关闭；间隔 <=0 同样在 controller 门里关闭。
