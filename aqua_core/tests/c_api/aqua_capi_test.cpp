@@ -1,10 +1,23 @@
 // C API host 冒烟测试：不依赖真 server / 真音频设备。
 // 覆盖：版本/枚举名查询、参数校验、生命周期状态机（Created → START_FAILED →
-// Stopped）、诊断快照与连接结果的契约。
+// Stopped）、诊断快照与连接结果的契约，以及 v2 毫秒配置入口
+// （ABI/结构体冻结、present 位语义、七字段映射与 Core 校验委托）。
 
 #include "aqua/c_api/aqua_capi.h"
 
+// 私有测试缝：与 aqua_capi.cpp 共用同一份配置装配实现（不是测试副本）。
+#include "aqua_capi_config.h"
+
+#include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/runtime/client_runtime_config.h"
+
 #include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <string>
 
 namespace {
 
@@ -21,6 +34,70 @@ aqua_client_config_t make_config(const char* rpc_ip, uint16_t rpc_port)
     cfg.log_level = -1; // 保持当前级别
     cfg.playback_low_latency = 0; // Android/AAudio: NONE + SHARED 默认
     return cfg;
+}
+
+aqua_client_ms_config_t make_ms_config()
+{
+    aqua_client_ms_config_t ms { };
+    ms.struct_size = static_cast<uint32_t>(sizeof(aqua_client_ms_config_t));
+    ms.abi_version = AQUA_CAPI_ABI_VERSION;
+    return ms;
+}
+
+// 所有 v1 可映射字段都填上非默认值：用于证明"ms 置位胜出 / 显式 0 压掉 legacy"。
+aqua_client_config_t make_populated_legacy_config()
+{
+    auto cfg = make_config("127.0.0.1", 59999);
+    cfg.jb_capacity_slots = 17;
+    cfg.heartbeat_handshake_interval_ms = 250;
+    cfg.playback_frames_per_buffer = 480;
+    cfg.udp_force_port = 50000;
+    cfg.playback_low_latency = 1;
+    cfg.playback_prefer_current = 1;
+    cfg.playback_device_id = "android:2";
+    cfg.jb_fixed_target = 1;
+    cfg.jb_disable_concealment = 1;
+    cfg.jb_min_target_slots = 3;
+    cfg.jb_stall_peak_cap_slots = 12.0;
+    cfg.jb_stall_peak_decay_ms_per_sec = 5.0;
+    cfg.jb_stall_threshold_packets = 7.0;
+    cfg.jb_underrun_penalty_slots = 4.0;
+    return cfg;
+}
+
+aqua::runtime::ClientRuntimeConfig build_config(const aqua_client_config_t& cfg,
+    const aqua_client_ms_config_t* ms)
+{
+    return aqua::capi::detail::build_runtime_config(cfg, ms);
+}
+
+void expect_same_config(const aqua::runtime::ClientRuntimeConfig& a,
+    const aqua::runtime::ClientRuntimeConfig& b)
+{
+    EXPECT_EQ(a.rpc_ip, b.rpc_ip);
+    EXPECT_EQ(a.rpc_port, b.rpc_port);
+    EXPECT_EQ(a.client_name, b.client_name);
+    EXPECT_EQ(a.playout_capacity_ms, b.playout_capacity_ms);
+    EXPECT_EQ(a.playout_capacity_slots, b.playout_capacity_slots);
+    EXPECT_EQ(a.heartbeat_handshake_interval, b.heartbeat_handshake_interval);
+    EXPECT_EQ(a.playback.frames_per_buffer, b.playback.frames_per_buffer);
+    EXPECT_EQ(a.playback.low_latency, b.playback.low_latency);
+    EXPECT_EQ(a.playback.route.authority, b.playback.route.authority);
+    EXPECT_EQ(a.playback.route.device, b.playback.route.device);
+    EXPECT_EQ(a.udp_force_port, b.udp_force_port);
+    EXPECT_EQ(a.playback_prefer_current, b.playback_prefer_current);
+    EXPECT_EQ(a.playout_adaptive_target, b.playout_adaptive_target);
+    EXPECT_EQ(a.playout_pcm_concealment, b.playout_pcm_concealment);
+    EXPECT_EQ(a.playout_startup_target_ms, b.playout_startup_target_ms);
+    EXPECT_EQ(a.playout_startup_target_slots, b.playout_startup_target_slots);
+    EXPECT_EQ(a.playout_fixed_target_ms, b.playout_fixed_target_ms);
+    EXPECT_EQ(a.playout_floor_target_ms, b.playout_floor_target_ms);
+    EXPECT_EQ(a.playout_stall_peak_cap_ms, b.playout_stall_peak_cap_ms);
+    EXPECT_EQ(a.playout_stall_peak_cap_slots, b.playout_stall_peak_cap_slots);
+    EXPECT_EQ(a.estimator_stall_peak_decay_ms_per_sec,
+        b.estimator_stall_peak_decay_ms_per_sec);
+    EXPECT_EQ(a.estimator_stall_threshold_ms, b.estimator_stall_threshold_ms);
+    EXPECT_EQ(a.estimator_stall_threshold_packets, b.estimator_stall_threshold_packets);
 }
 
 } // namespace
@@ -262,4 +339,337 @@ TEST(AquaCapiTest, CreateAcceptsInitialPlaybackDevice)
     ASSERT_NE(c3, nullptr);
     EXPECT_EQ(aqua_client_get_state(c3), AQUA_STATE_CREATED);
     aqua_client_destroy(c3);
+}
+
+// ---- v2：aqua_client_ms_config_t / aqua_client_create_ex ----
+
+// v1 结构体是已发布 ABI：最后字段之后不得再追加字段（"尾部追加"只在源码
+// 层面兼容，二进制层面会越界）。LP64（Windows x64 / Android arm64）下同时
+// 锁定总大小与关键偏移，防止无意重排。
+static_assert(offsetof(aqua_client_config_t, jb_underrun_penalty_slots)
+        + sizeof(double) == sizeof(aqua_client_config_t),
+    "aqua_client_config_t must not grow: tail-append is not binary-safe");
+static_assert(sizeof(void*) != 8 || sizeof(aqua_client_config_t) == 112,
+    "aqua_client_config_t v1 size changed");
+static_assert(sizeof(void*) != 8
+        || offsetof(aqua_client_config_t, jb_capacity_slots) == 24ULL,
+    "aqua_client_config_t v1 field offset changed");
+static_assert(sizeof(void*) != 8
+        || offsetof(aqua_client_config_t, jb_stall_peak_cap_slots) == 80ULL,
+    "aqua_client_config_t v1 field offset changed");
+
+// v2 结构体布局是调用方按字节填充的契约（四个 u32 头 + 七个 double）。
+static_assert(offsetof(aqua_client_ms_config_t, struct_size) == 0ULL);
+static_assert(offsetof(aqua_client_ms_config_t, abi_version) == 4ULL);
+static_assert(offsetof(aqua_client_ms_config_t, present) == 8ULL);
+static_assert(offsetof(aqua_client_ms_config_t, reserved) == 12ULL);
+static_assert(offsetof(aqua_client_ms_config_t, playout_capacity_ms) == 16ULL);
+static_assert(offsetof(aqua_client_ms_config_t, playout_startup_target_ms) == 24ULL);
+static_assert(offsetof(aqua_client_ms_config_t, playout_fixed_target_ms) == 32ULL);
+static_assert(offsetof(aqua_client_ms_config_t, playout_floor_target_ms) == 40ULL);
+static_assert(offsetof(aqua_client_ms_config_t, playout_stall_peak_cap_ms) == 48ULL);
+static_assert(offsetof(aqua_client_ms_config_t, estimator_stall_peak_decay_ms_per_sec) == 56ULL);
+static_assert(offsetof(aqua_client_ms_config_t, estimator_stall_threshold_ms) == 64ULL);
+static_assert(sizeof(aqua_client_ms_config_t) == 72ULL,
+    "aqua_client_ms_config_t layout changed");
+
+TEST(AquaCapiTest, AbiVersionAndFrozenCStructLayouts)
+{
+    EXPECT_EQ(aqua_client_abi_version(), AQUA_CAPI_ABI_VERSION);
+    EXPECT_EQ(AQUA_CAPI_ABI_VERSION, 2u);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_CAPACITY), 1u << 0);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_STARTUP_TARGET), 1u << 1);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_FIXED_TARGET), 1u << 2);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_FLOOR_TARGET), 1u << 3);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_STALL_PEAK_CAP), 1u << 4);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_STALL_DECAY), 1u << 5);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_STALL_THRESHOLD), 1u << 6);
+    EXPECT_EQ(static_cast<uint32_t>(AQUA_MS_ALL), (1u << 7) - 1);
+}
+
+TEST(AquaCapiTest, CreateExNullMsIsLegacyIdentical)
+{
+    const auto legacy = make_populated_legacy_config();
+    const auto base = build_config(legacy, nullptr);
+
+    // v1 映射的关键值抽查（完整行为仍由既有 runtime/CLI 回归覆盖）。
+    EXPECT_EQ(base.playout_capacity_slots, 17u);
+    EXPECT_DOUBLE_EQ(base.playout_capacity_ms, aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS);
+    EXPECT_EQ(base.playout_startup_target_slots, 3u);
+    EXPECT_DOUBLE_EQ(base.playout_startup_target_ms,
+        aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS);
+    EXPECT_FALSE(base.playout_adaptive_target);
+    EXPECT_FALSE(base.playout_pcm_concealment);
+    EXPECT_DOUBLE_EQ(base.playout_stall_peak_cap_slots, 12.0);
+    EXPECT_DOUBLE_EQ(base.playout_stall_peak_cap_ms, -1.0);
+    EXPECT_DOUBLE_EQ(base.estimator_stall_peak_decay_ms_per_sec, 5.0);
+    EXPECT_DOUBLE_EQ(base.estimator_stall_threshold_packets, 7.0);
+    EXPECT_DOUBLE_EQ(base.estimator_stall_threshold_ms, -1.0);
+    EXPECT_EQ(base.playback.route.device,
+        std::optional<aqua::audio::AudioDeviceId>(aqua::audio::AudioDeviceId("android:2")));
+
+    // present=0 的 v2 结构（值字段全是 NaN 垃圾）必须与 NULL 走同一条 legacy
+    // 装配路径；未置位字段一个都不能被读。
+    auto empty = make_ms_config();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    empty.playout_capacity_ms = nan;
+    empty.playout_startup_target_ms = nan;
+    empty.playout_fixed_target_ms = nan;
+    empty.playout_floor_target_ms = nan;
+    empty.playout_stall_peak_cap_ms = nan;
+    empty.estimator_stall_peak_decay_ms_per_sec = nan;
+    empty.estimator_stall_threshold_ms = nan;
+    expect_same_config(base, build_config(legacy, &empty));
+
+    // 两个 create 入口在 Created 态可观察行为一致（共用同一装配函数）。
+    aqua_client_t* v1 = aqua_client_create(&legacy);
+    aqua_client_t* v2 = aqua_client_create_ex(&legacy, nullptr);
+    ASSERT_NE(v1, nullptr);
+    ASSERT_NE(v2, nullptr);
+    EXPECT_EQ(aqua_client_get_state(v1), AQUA_STATE_CREATED);
+    EXPECT_EQ(aqua_client_get_state(v2), AQUA_STATE_CREATED);
+    aqua_client_destroy(v1);
+    aqua_client_destroy(v2);
+}
+
+TEST(AquaCapiTest, CreateExRejectsMalformedMsStruct)
+{
+    auto cfg = make_config("127.0.0.1", 59999);
+    auto ms = make_ms_config();
+
+    // 合法：NULL（legacy）与 present=0（空位图）都必须被接受。
+    aqua_client_t* legacy = aqua_client_create_ex(&cfg, nullptr);
+    ASSERT_NE(legacy, nullptr);
+    aqua_client_destroy(legacy);
+    aqua_client_t* empty = aqua_client_create_ex(&cfg, &ms);
+    ASSERT_NE(empty, nullptr);
+    aqua_client_destroy(empty);
+
+    EXPECT_EQ(aqua_client_create_ex(nullptr, nullptr), nullptr);
+    EXPECT_EQ(aqua_client_create_ex(nullptr, &ms), nullptr);
+
+    ms = make_ms_config();
+    ms.struct_size = static_cast<uint32_t>(sizeof(aqua_client_ms_config_t) - 1);
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "struct_size 过小必须拒绝";
+
+    ms = make_ms_config();
+    ms.abi_version = AQUA_CAPI_ABI_VERSION - 1;
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "旧 abi_version 必须拒绝";
+
+    ms = make_ms_config();
+    ms.abi_version = AQUA_CAPI_ABI_VERSION + 1;
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "未来 abi_version 必须拒绝";
+
+    ms = make_ms_config();
+    ms.reserved = 1;
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "reserved 必须为 0";
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_ALL + 1u;
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "未知 present 位必须拒绝";
+
+    ms = make_ms_config();
+    ms.present = 0x80000000u;
+    EXPECT_EQ(aqua_client_create_ex(&cfg, &ms), nullptr) << "高位 present 必须拒绝";
+
+    // struct_size 更大 = 调用方来自更新的头：允许，本库只读已知字段。
+    ms = make_ms_config();
+    ms.struct_size = static_cast<uint32_t>(sizeof(aqua_client_ms_config_t) + 8);
+    aqua_client_t* larger = aqua_client_create_ex(&cfg, &ms);
+    ASSERT_NE(larger, nullptr);
+    aqua_client_destroy(larger);
+}
+
+TEST(AquaCapiTest, MsConfigWinsOverLegacy)
+{
+    const auto legacy = make_populated_legacy_config();
+    auto ms = make_ms_config();
+    ms.present = AQUA_MS_ALL;
+    ms.playout_capacity_ms = 250.0;
+    ms.playout_startup_target_ms = 33.0;
+    ms.playout_fixed_target_ms = 20.0;
+    ms.playout_floor_target_ms = 0.0;
+    ms.playout_stall_peak_cap_ms = 60.0;
+    ms.estimator_stall_peak_decay_ms_per_sec = 9.5;
+    ms.estimator_stall_threshold_ms = 23.5;
+
+    const auto cfg = build_config(legacy, &ms);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 250.0);
+    EXPECT_EQ(cfg.playout_capacity_slots, 0u) << "legacy 17 槽必须被毫秒值压掉";
+    EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 33.0);
+    EXPECT_EQ(cfg.playout_startup_target_slots, 0u) << "legacy 3 槽必须被压掉";
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 20.0);
+    EXPECT_FALSE(cfg.playout_adaptive_target) << "fixed>0 必须关闭自适应";
+    EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 60.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0) << "legacy 槽口径必须被压掉";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 9.5);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, 23.5);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets,
+        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS)
+        << "ms 置位后旧包周期字段必须回到默认，不能再参与回退";
+
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, 5.0), 60.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 23.5);
+    const auto mode = aqua::runtime::resolve_playout_target_mode(cfg);
+    EXPECT_TRUE(mode.fixed);
+    EXPECT_DOUBLE_EQ(mode.fixed_ms, 20.0);
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    // fixed 位仍置位但值为 0：回到自适应，并压掉 legacy 的 jb_fixed_target。
+    ms.playout_fixed_target_ms = 0.0;
+    ms.playout_floor_target_ms = 25.0;
+    const auto adaptive = build_config(legacy, &ms);
+    EXPECT_TRUE(adaptive.playout_adaptive_target);
+    EXPECT_DOUBLE_EQ(adaptive.playout_fixed_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(adaptive.playout_floor_target_ms, 25.0);
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(adaptive).has_value());
+}
+
+TEST(AquaCapiTest, MsConfigExplicitZeroSuppressesLegacy)
+{
+    const auto legacy = make_populated_legacy_config();
+    auto ms = make_ms_config();
+    ms.present = AQUA_MS_ALL;
+    ms.playout_capacity_ms = 0.0;
+    ms.playout_startup_target_ms = 0.0;
+    ms.playout_fixed_target_ms = 0.0;
+    ms.playout_floor_target_ms = 0.0;
+    ms.playout_stall_peak_cap_ms = 0.0;
+    ms.estimator_stall_peak_decay_ms_per_sec = 0.0;
+    ms.estimator_stall_threshold_ms = 0.0;
+
+    const auto cfg = build_config(legacy, &ms);
+    EXPECT_DOUBLE_EQ(cfg.playout_capacity_ms, 0.0);
+    EXPECT_EQ(cfg.playout_capacity_slots, 0u) << "explicit 0 必须压掉 legacy 17 槽";
+    EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 0.0);
+    EXPECT_EQ(cfg.playout_startup_target_slots, 0u) << "explicit 0 必须压掉 legacy 3 槽";
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0);
+    EXPECT_TRUE(cfg.playout_adaptive_target) << "explicit 0 必须压掉 legacy fixed 布尔";
+    EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_slots, -1.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, 5.0), 0.0)
+        << "0 = 关闭 stall 峰值项，不能回退 legacy 12 槽";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0)
+        << "0 = 峰值永久保持";
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets,
+        aqua::config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 0.0)
+        << "0 = 关检测，不能回退 legacy 包周期";
+
+    // capacity=0 是非法值（不是"默认"哨兵）：create 只做封装校验，Core 在
+    // start() 前拒绝。其余显式 0 是合法语义（off/permanent/disabled）。
+    EXPECT_TRUE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+}
+
+TEST(AquaCapiTest, MsConfigFiniteAndRangeValidationIsDelegatedToCore)
+{
+    const auto legacy = make_config("127.0.0.1", 59999);
+    const auto validate = [&legacy](const aqua_client_ms_config_t& ms) {
+        return aqua::runtime::validate_client_playout_config(build_config(legacy, &ms));
+    };
+    const auto expect_rejected = [&validate](const aqua_client_ms_config_t& ms,
+                                     const char* needle) {
+        const auto error = validate(ms);
+        ASSERT_TRUE(error.has_value());
+        if (error.has_value()) {
+            EXPECT_NE(error->find(needle), std::string::npos) << *error;
+        }
+    };
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    auto ms = make_ms_config();
+    ms.present = AQUA_MS_CAPACITY;
+    ms.playout_capacity_ms = 0.0;
+    expect_rejected(ms, "playout_capacity_ms must be > 0");
+    ms.playout_capacity_ms = nan;
+    expect_rejected(ms, "playout_capacity_ms must be a finite number");
+    ms.playout_capacity_ms = inf;
+    expect_rejected(ms, "playout_capacity_ms must be a finite number");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_STARTUP_TARGET;
+    ms.playout_startup_target_ms = -1.0;
+    expect_rejected(ms, "playout_startup_target_ms must be >= 0");
+    ms.playout_startup_target_ms = nan;
+    expect_rejected(ms, "playout_startup_target_ms must be a finite number");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_FIXED_TARGET;
+    ms.playout_fixed_target_ms = -1.0;
+    expect_rejected(ms, "playout_fixed_target_ms must be >= 0");
+    ms.playout_fixed_target_ms = nan;
+    expect_rejected(ms, "playout_fixed_target_ms must be a finite number");
+    ms.playout_fixed_target_ms = 95.0; // 默认 T_max = 110 - 20 = 90ms
+    expect_rejected(ms, "strictly less than T_max");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_FLOOR_TARGET;
+    ms.playout_floor_target_ms = -1.0;
+    expect_rejected(ms, "playout_floor_target_ms must be >= 0 (0 = off)");
+    ms.playout_floor_target_ms = inf;
+    expect_rejected(ms, "playout_floor_target_ms must be a finite number");
+    ms.playout_floor_target_ms = 95.0;
+    expect_rejected(ms, "strictly less than T_max");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_STALL_PEAK_CAP;
+    ms.playout_stall_peak_cap_ms = nan;
+    expect_rejected(ms, "playout_stall_peak_cap_ms must be a finite number");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_STALL_DECAY;
+    ms.estimator_stall_peak_decay_ms_per_sec = inf;
+    expect_rejected(ms, "estimator_stall_peak_decay_ms_per_sec must be a finite number");
+
+    ms = make_ms_config();
+    ms.present = AQUA_MS_STALL_THRESHOLD;
+    ms.estimator_stall_threshold_ms = nan;
+    expect_rejected(ms, "estimator_stall_threshold_ms must be a finite number");
+
+    // fixed 与 floor 同时 >0：固定模式根本不评估 floor，必须拒绝而不是静默忽略。
+    ms = make_ms_config();
+    ms.present = AQUA_MS_FIXED_TARGET | AQUA_MS_FLOOR_TARGET;
+    ms.playout_fixed_target_ms = 50.0;
+    ms.playout_floor_target_ms = 25.0;
+    expect_rejected(ms, "playout_floor_target_ms must be 0 when the fixed target is active");
+
+    // 合法组合与合法哨兵不能被误拒：fixed=20+floor=0；以及 fixed=0+floor=25、
+    // stall cap 默认、decay 默认、threshold=0（关检测）。
+    ms = make_ms_config();
+    ms.present = AQUA_MS_ALL;
+    ms.playout_capacity_ms = 110.0;
+    ms.playout_startup_target_ms = 11.0;
+    ms.playout_fixed_target_ms = 20.0;
+    ms.playout_floor_target_ms = 0.0;
+    ms.playout_stall_peak_cap_ms = 44.0;
+    ms.estimator_stall_peak_decay_ms_per_sec = 20.0;
+    ms.estimator_stall_threshold_ms = -1.0;
+    EXPECT_FALSE(validate(ms).has_value());
+
+    ms.playout_fixed_target_ms = 0.0;
+    ms.playout_floor_target_ms = 25.0;
+    ms.playout_stall_peak_cap_ms = -1.0;
+    ms.estimator_stall_peak_decay_ms_per_sec = -1.0;
+    ms.estimator_stall_threshold_ms = 0.0;
+    EXPECT_FALSE(validate(ms).has_value());
+}
+
+TEST(AquaCapiTest, CreateExDefersNumericValidationToCoreStart)
+{
+    // 封装合法但数值非法（capacity=0）：create_ex 接受并建立 Created 句柄；
+    // start() 在碰设备/网络之前由 Core 拒绝 → START_FAILED + Stopped。
+    auto cfg = make_config("127.0.0.1", 59999);
+    auto ms = make_ms_config();
+    ms.present = AQUA_MS_CAPACITY;
+    ms.playout_capacity_ms = 0.0;
+
+    aqua_client_t* client = aqua_client_create_ex(&cfg, &ms);
+    ASSERT_NE(client, nullptr) << "数值校验归 Core，create_ex 只校验 v2 封装";
+    EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
+    EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
+    aqua_client_destroy(client);
 }

@@ -10,10 +10,15 @@ add_executable(aqua_capi_test
 )
 target_link_libraries(aqua_capi_test PRIVATE
         aqua_capi
+        # 契约测试直接调用 Core 的 validate_client_playout_config（数值/区间归 Core），
+        # 不复制一套校验规则。aqua_capi 已私有链接同一静态库，不新增运行期对象。
+        aqua_client_core
         GTest::gtest_main
 )
 target_include_directories(aqua_capi_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        # 私有测试缝：C API 配置装配（纯函数）与生产路径同源；src 不进安装头。
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/c_api
 )
 set_target_properties(aqua_capi_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

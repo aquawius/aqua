@@ -25,10 +25,11 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 ## 2. 测试基线
 
 - **当前基线（0.5.0-alpha4：CLI/Core 收口，2026-11-23）**：Debug 与 Release
-  各 1062 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
+  各 1069 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
   毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
   毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
-  毫秒权威口径）新增 17 个用例。
+  毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present 位图 / 毫秒映射）
+  新增 7 个用例。
 - **历史基线（Core+CLI 代码整理收尾，2026-11-22）**：964 个。0.5.0 漂移地板修复后
   971；整理期间先 +1（临时 trace 哨兵）= 972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵
   = 964；随后加入仅测试用的稳定性实验 8 个仿真用例 = 972；stall 事件触发评估生产测试 +9
@@ -37,7 +38,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0
   毫秒→微秒共享换算 / finite 校验 +13 = 1034；ms-unit 清理 P2 +4 = 1038；
   ms-unit 清理 P3（stall 门毫秒权威口径）+7 = 1045；ms-unit 清理 P4（固定 target
-  毫秒权威口径）+17 = 1062
+  毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069
   （注册数以 2026-11-23 全量 ctest 为准）。历史数字仅作记录，
   不代表回归。
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
@@ -57,6 +58,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
   `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
   **C ABI/JNI/wire 未变**：`jb_fixed_target` 仍表达历史 4 槽，不映射毫秒。
+- C API v2（增量毫秒入口）：`aqua_client_ms_config_t` + `aqua_client_create_ex`，
+  ABI 版本 2；旧 `aqua_client_config_t` / `aqua_client_create` 零改动
+  （create 就是 create_ex(config, NULL)）。覆盖 v1/v2 结构体尺寸与偏移冻结、
+  `create_ex(NULL)` 与 legacy 同源、struct_size/abi_version/reserved/未知 present
+  位拒绝、present 位语义（未置位忽略、ms 胜出、显式 0 压制 legacy）、七字段映射、
+  Core finite/range 与 fixed+floor 互斥。JNI/wire/诊断字段未改；GUI 仍走 v1
+  （[known_issues.md](known_issues.md) §3 #18）。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后

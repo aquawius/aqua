@@ -183,6 +183,22 @@ C API 的 zero-init 惯例：**0 / 负值 / 非有限 = 采用 core 默认值**�
 | `jb_fixed_target` | 0 = 自适应开 | 非 0 = 历史固定 4 槽（不是毫秒映射）。 |
 | `jb_disable_concealment` | 0 = 掩盖开 | 非 0 = 关闭 PCM 掩盖。 |
 
+v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
+
+- `aqua_client_create_ex(config, ms)`：`ms == NULL` 与 `aqua_client_create(config)`
+  逐字段相同；`aqua_client_abi_version()` 返回 2，调用方用它判断能否构造 v2 结构体。
+- `aqua_client_ms_config_t` 是**带尺寸/版本/位图**的输入结构体：`struct_size`
+  （必须 >= 本库 sizeof）、`abi_version`（必须等于 2）、`reserved`（必须 0）、
+  `present`（不得含未知位）。通过后只读取 `present` 置位的毫秒字段；未置位字段可以
+  是未初始化垃圾。封装非法时 create 返回 NULL，数值非法由 Core 在 `start()` 前拒绝。
+- 七个旋钮：capacity / startup target / fixed target / floor target / stall peak cap /
+  stall decay / stall threshold，全部毫秒口径；置位即胜出对应旧 `jb_*` 字段，显式 0
+  也会压掉 legacy（capacity 的 0 是非法值，不是默认哨兵）。`fixed` 与 `floor` 同时
+  >0 由 Core 拒绝。
+- 旧 `aqua_client_config_t` 的尾部**不得再追加字段**（不是二进制安全）；新增旋钮只能
+  走 v2 结构体。JNI 尚未切到 v2；GUI 直接链 core，仍用 legacy 槽/包周期/布尔口径
+  （见 [known_issues.md](known_issues.md) §3 #18）。
+
 完整字段与 C API 默认值见 [configuration.md](configuration.md) §8；不要在本文件再维护
 第二张 C API 数值表。
 

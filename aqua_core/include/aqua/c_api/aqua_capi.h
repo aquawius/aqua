@@ -42,6 +42,13 @@ extern "C" {
 // 返回 core 版本字符串（AQUA_CORE_VERSION，静态存储，勿释放）。
 const char* aqua_version(void);
 
+// C API 的 ABI/结构体契约版本（编译期常量 AQUA_CAPI_ABI_VERSION）。
+//   2 = 新增 aqua_client_ms_config_t + aqua_client_create_ex()（本版本）。
+// 调用方在构造 v2 结构体前应比较本值：不相等时只使用 v1 的
+// aqua_client_config_t / aqua_client_create()，不要把新结构体按旧布局解释。
+// 旧结构体/旧 create 的布局与语义不受本版本影响。
+uint32_t aqua_client_abi_version(void);
+
 // ---- 错误码（C API 自身的调用结果）----
 
 enum {
@@ -127,6 +134,16 @@ const char* aqua_audio_error_name(int error);
 
 // ---- 配置 ----
 
+// v2 结构体/入口的契约版本。与 aqua_client_abi_version() 返回值一致。
+#define AQUA_CAPI_ABI_VERSION 2u
+
+// 连接配置（v1，字段布局/大小已冻结）。
+//
+// ⚠️ **禁止再向本结构体追加字段**：C 结构体按值传入时，调用方按自己编译期的
+// sizeof 分配/初始化；新库读取旧调用方结构体末尾之外的新字段就是越界读。
+// 反过来，旧库也读不到新调用方的尾部。也就是说"末尾追加"只保证**源码兼容**，
+// 从来不是二进制安全。新增毫秒口径旋钮必须走 aqua_client_ms_config_t +
+// aqua_client_create_ex()（见下），老 create 的字段与语义保持不变。
 typedef struct {
     // 目标 server（IP 字面量，IPv4/IPv6；不支持 DNS 主机名）。必填。
     const char* rpc_ip;
@@ -160,8 +177,8 @@ typedef struct {
     const char* playback_device_id;
     // 自适应 target（末尾追加）：0 = 自适应开（默认，快启小水位 +
     // 按到达抖动动态调 target）；非 0 = 关闭自适应，采用历史固定 4 槽起步。
-    // **语义冻结为历史"固定 4 槽"**（不是毫秒值映射）：C ABI 不暴露毫秒固定
-    // target（`--fixed-target-ms` 是 CLI 口径），本字段保持不变。
+    // **语义冻结为历史"固定 4 槽"**（不是毫秒值映射）：v1 不暴露毫秒固定
+    // target；v2 用 aqua_client_ms_config_t 的 AQUA_MS_FIXED_TARGET（覆盖本字段）。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_fixed_target;
     // PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
@@ -174,7 +191,8 @@ typedef struct {
     // 只抬高**起步** target，运行期地板由几何/漂移地板合成，不是持续硬下限。
     // 显式值经几何地板托底；高于 capacity 时被钳到容量。
     uint32_t jb_min_target_slots;
-    // ---- JB 现场调优旋钮（末尾追加，ABI 安全；与 CLI --stall-peak-cap-ms /
+    // ---- JB 现场调优旋钮（历史尾部字段，布局随 v1 冻结；**不是**新增字段的
+    // 模板——见结构体开头的越界警告）。与 CLI --stall-peak-cap-ms /
     // --stall-decay-ms-per-s 对齐；stall 门在 CLI 已是毫秒口径
     // --stall-threshold-ms，本结构体的 jb_stall_threshold_packets 仍是
     // C ABI 冻结的包周期口径，core 只在毫秒字段为 auto 哨兵时回退到这里；
@@ -186,8 +204,9 @@ typedef struct {
     // Kotlin 侧不填这些字段即可保持既有行为，无需特判。
     //
     // 注意 0 本身的**极值语义**（关闭 stall 峰值项 / 峰值永久保持 / 关闭 stall
-    // 检测）只在 CLI 上提供：那是实验入口，产品路径不该因为"字段没填"而静默关掉
-    // 一层保护机制。语义详见 doc/configuration.md §8。
+    // 检测）在 v1 上不提供：那是实验入口，产品路径不该因为"字段没填"而静默关掉
+    // 一层保护机制。需要这些极值时用 CLI 或 v2 的毫秒字段（AQUA_MS_*），语义详见
+    // doc/configuration.md §8。
     double jb_stall_peak_cap_slots;
     double jb_stall_peak_decay_ms_per_sec;
     double jb_stall_threshold_packets;
@@ -195,6 +214,69 @@ typedef struct {
     // 字段保留仅为 ABI 兼容，C API 不再读取；Android 收敛时随结构体版本一起删除。
     double jb_underrun_penalty_slots;
 } aqua_client_config_t;
+
+// ---- 毫秒口径播放旋钮（v2 增量配置，配 aqua_client_create_ex 使用）----
+//
+// 只用**一个**带版本/尺寸/位图的输入结构体扩展 C ABI，不碰上面的 v1 结构体：
+//   struct_size  = sizeof(aqua_client_ms_config_t)（调用方编译期值，必填）
+//   abi_version  = AQUA_CAPI_ABI_VERSION
+//   reserved     = 0
+//   present      = AQUA_MS_* 位图，**只有置位的字段会被读取**
+//
+// 未置位的值字段可以是任意内容（零/未初始化/NaN 都不会被读）。present 里出现
+// 未知位、struct_size 小于本库结构体、abi_version 不匹配或 reserved 非 0 时，
+// aqua_client_create_ex 直接返回 NULL（不会构造 runtime）。struct_size 更大表示
+// 调用方来自更新的头：允许，本库只读自己认识的字段。
+//
+// 语义：
+//   - 置位的毫秒字段**胜出**对应的旧 jb_* 字段；显式 0 会压掉该轴的 legacy 值
+//     （例如 fixed=0 让旧 jb_fixed_target 的"历史固定 4 槽"失效并回到自适应；
+//     stall cap=0 关闭峰值项而不是回退 jb_stall_peak_cap_slots）。
+//   - capacity 置位时必须 >0（0 不是"默认"哨兵，是非法值）。
+//   - 数值的 finite/range 校验由 Core 在 start()/connect 前统一完成（与 CLI/GUI
+//     同一条 validate_client_playout_config）：capacity >0、startup >=0、
+//     fixed/floor >=0 且 < T_max、fixed 与 floor 不能同时 >0、stall 相关字段有限。
+//     本结构体只做 v2 封装合法性，不复制第二套数值规则。
+//   - 这些是**连接属性**：播放窗口构造时确定，运行期不可切换；改完要重连。
+//
+// 结构只作为调用方 → 库的输入，库不会写回；不要把它当作可读出的 effective config。
+enum {
+    AQUA_MS_CAPACITY = 1u << 0, // playout_capacity_ms
+    AQUA_MS_STARTUP_TARGET = 1u << 1, // playout_startup_target_ms
+    AQUA_MS_FIXED_TARGET = 1u << 2, // playout_fixed_target_ms
+    AQUA_MS_FLOOR_TARGET = 1u << 3, // playout_floor_target_ms
+    AQUA_MS_STALL_PEAK_CAP = 1u << 4, // playout_stall_peak_cap_ms
+    AQUA_MS_STALL_DECAY = 1u << 5, // estimator_stall_peak_decay_ms_per_sec
+    AQUA_MS_STALL_THRESHOLD = 1u << 6, // estimator_stall_threshold_ms
+    AQUA_MS_ALL = (1u << 7) - 1,
+};
+
+typedef struct {
+    // 必填：sizeof(aqua_client_ms_config_t)。小于本库结构体 = 拒绝。
+    uint32_t struct_size;
+    // 必填：AQUA_CAPI_ABI_VERSION（不匹配 = 拒绝）。
+    uint32_t abi_version;
+    // AQUA_MS_* 位图：只有置位字段被读取。未知位 = 拒绝。
+    uint32_t present;
+    // 必须为 0，留给未来无位图变化的标志；非 0 = 拒绝。
+    uint32_t reserved;
+    // 播放窗口容量（毫秒）。置位时必须 > 0；Core 在 start() 前拒绝 0/非有限值。
+    double playout_capacity_ms;
+    // 起步 target 抬升项（毫秒，>= 0；0 = 只用几何地板）。
+    double playout_startup_target_ms;
+    // 固定 target（毫秒）：>0 = 关闭自适应评估（adaptive=false）；0 = 自适应
+    // （adaptive=true，并压掉旧 jb_fixed_target）。必须 < T_max；与 floor 互斥。
+    double playout_fixed_target_ms;
+    // 手工 target 硬下限（毫秒，>= 0；0 = off）。必须 < T_max；与 fixed 互斥。
+    double playout_floor_target_ms;
+    // stall 峰值项上限（毫秒，>= 0；0 = 关闭峰值项；<0 = 策略默认 44ms）。
+    double playout_stall_peak_cap_ms;
+    // stall 峰值衰减（ms/s；0 = 峰值永久保持；负值 = 默认 20ms/s）。
+    double estimator_stall_peak_decay_ms_per_sec;
+    // stall 门（毫秒，>= 0 权威：0 = 关检测，>0 = 精确门；负值 = auto）。
+    // 置位时同时压掉旧包周期字段 jb_stall_threshold_packets 的回退。
+    double estimator_stall_threshold_ms;
+} aqua_client_ms_config_t;
 
 // ---- 诊断快照（字段与 aqua::diagnostics::ClientDiagnosticsSnapshot 一一对应）----
 // 仅供监控/显示：各字段为原子近似读值，多线程并发下不保证一致。
@@ -544,7 +626,21 @@ typedef struct aqua_client aqua_client_t;
 
 // 创建 client（不连接）。config 为 NULL 时返回 NULL。
 // 首次调用会初始化 core 日志（Android = logcat sink；其他平台 = stdout）。
+// v1 入口，行为与字段语义冻结；等价于 aqua_client_create_ex(config, NULL)。
+// 新增毫秒旋钮不要往 aqua_client_config_t 尾部加字段（不是二进制安全），
+// 用下面的 aqua_client_create_ex。
 aqua_client_t* aqua_client_create(const aqua_client_config_t* config);
+
+// 创建 client（不连接），可叠加 v2 毫秒口径播放旋钮。
+//   - ms == NULL：与 aqua_client_create(config) 逐位相同的 legacy 行为；
+//   - ms != NULL：校验 struct_size / abi_version / reserved / present 位图，
+//     通过后只读取 present 置位的字段，覆盖对应的旧 jb_* 映射（显式 0 也覆盖）；
+//   - 结构非法（见 aqua_client_ms_config_t）返回 NULL，不构造 runtime；
+//   - 数值非法（非有限/区间/fixed+floor 互斥）不在这里拒绝，由 Core 在
+//     start()/connect 前统一拒绝（返回 AQUA_ERR_START_FAILED）。
+// 成功/失败与 legacy 路径一样，异常不越过 C 边界。config 为 NULL 时返回 NULL。
+aqua_client_t* aqua_client_create_ex(const aqua_client_config_t* config,
+    const aqua_client_ms_config_t* ms);
 
 // 启动（阻塞至控制面 Connect 完成，超时由 core 决定）。
 // 成功返回 AQUA_OK 并拉起内部 IO/监督线程；

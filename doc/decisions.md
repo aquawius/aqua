@@ -257,10 +257,24 @@ FEC/ARQ；把“更大的缓冲”当采集断档的修复。
 还会把猜测冻进 ABI。非 C++ 接入者真实出现时，再按当时的实际 surface 扩展。
 
 **当前落点**：`aqua_core/include/aqua/c_api/aqua_capi.h`、
-`src/c_api/aqua_capi.cpp`、`src/c_api/android/jni/aqua_jni.cpp`。
+`src/c_api/aqua_capi.cpp`、`src/c_api/aqua_capi_config.h`、
+`src/c_api/android/jni/aqua_jni.cpp`。
+
+**ABI 扩展策略（v2）**：不向已发布的 `aqua_client_config_t` 追加字段。C 结构体按
+调用方编译期的 sizeof 分配/传递，新库读取旧调用方结构体末尾之外的新字段就是越界；
+“尾部追加”只保证源码兼容，不是二进制安全。新增旋钮走**新结构体与配套入口**：
+`aqua_client_ms_config_t`（`struct_size` / `abi_version` / `present` 位图 / `reserved`）
+与 `aqua_client_create_ex()`；旧 `aqua_client_create()` 定义为
+`create_ex(config, NULL)`，旧字段/旧行为零改动；`aqua_client_abi_version()` 返回
+`AQUA_CAPI_ABI_VERSION` 供调用方判断结构体代际。库只读 `present` 置位的字段；
+尺寸过小、版本不符、保留位非 0 或未知 `present` 位一律拒绝。数值的 finite/range
+仍由 Core 的 `validate_client_playout_config` 在 `start()` 前统一拒绝，不在 C 边界
+复制第二套规则。
 
 **不要重新引入**：把 C API 当通用 SDK；为 GUI 预造 C 镜像；在 C API 里新增
-server 侧能力而不走独立设计。
+server 侧能力而不走独立设计；向 `aqua_client_config_t` 尾部追加字段；让旧 create
+读取新结构体尾部；复用 `present` 位表达不同语义；只改 `AQUA_CAPI_ABI_VERSION`
+而不提供配套结构体/入口。
 
 ## 15. 控制线程拥有设备事务；RT 线程无锁/无分配/无日志
 

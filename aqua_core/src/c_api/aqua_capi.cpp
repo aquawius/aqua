@@ -4,6 +4,7 @@
 
 #include "aqua/c_api/aqua_capi.h"
 // 与 aqua_capi.cpp 同目录的私有头（quoted include 先搜本文件目录）。
+#include "aqua_capi_config.h"
 #include "aqua_capi_internal.h"
 
 #include "aqua/logger/logger.h"
@@ -14,7 +15,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -198,6 +198,11 @@ const char* aqua_version(void)
     return AQUA_CORE_VERSION;
 }
 
+uint32_t aqua_client_abi_version(void)
+{
+    return AQUA_CAPI_ABI_VERSION;
+}
+
 const char* aqua_runtime_state_name(int state)
 {
     // 文案唯一真相源是 aqua::runtime::runtime_state_name；此处只做 int 翻译，
@@ -214,83 +219,18 @@ const char* aqua_audio_error_name(int error)
 
 // ---- 生命周期 ----
 
-aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
+aqua_client_t* aqua_client_create_ex(const aqua_client_config_t* config,
+    const aqua_client_ms_config_t* ms)
 {
     if (config == nullptr || config->rpc_ip == nullptr || config->rpc_ip[0] == '\0') {
         return nullptr;
     }
 
-    // 日志初始化放在下面那个 try 之内（见其注释）：init_logger() 会构造 spdlog
-    // sink（分配内存），可能抛 std::bad_alloc / spdlog_ex；放在 try 外面会让异常
+    // 配置装配（v1 字段的冻结映射 + v2 present 位叠加）与日志初始化都放在下面
+    // 那个 try 之内：init_logger() 会构造 spdlog sink（分配内存），build 会分配
+    // 字符串，二者都可能抛 std::bad_alloc / spdlog_ex；放在 try 外面会让异常
     // 越过 extern "C" 边界——JNI 侧没有 try，异常会一路展开到 JNI 帧 →
     // std::terminate（进程崩），而不是干净地返回 nullptr。
-
-    aqua::runtime::ClientRuntimeConfig cfg;
-    cfg.rpc_ip = config->rpc_ip;
-    cfg.rpc_port = config->rpc_port != 0 ? config->rpc_port : aqua::config::DEFAULT_TCP_PORT;
-    if (config->client_name != nullptr && config->client_name[0] != '\0') {
-        cfg.client_name = config->client_name;
-    }
-    if (config->jb_capacity_slots != 0) {
-        cfg.playout_capacity_slots = config->jb_capacity_slots;
-    }
-    if (config->heartbeat_handshake_interval_ms != 0) {
-        cfg.heartbeat_handshake_interval = std::chrono::milliseconds(config->heartbeat_handshake_interval_ms);
-    }
-    if (config->playback_frames_per_buffer != 0) {
-        cfg.playback.frames_per_buffer = config->playback_frames_per_buffer;
-    } else {
-        // 0 = backend 自行决定（aqua_capi.h 契约）：显式透传 0，而不是保留 480 默认，
-        // 否则 AAudio 永远收到显式 480 容量（"不显式设置"设计被架空）。
-        cfg.playback.frames_per_buffer = 0;
-    }
-    if (config->udp_force_port != 0) {
-        cfg.udp_force_port = config->udp_force_port;
-    }
-    cfg.playback.low_latency = config->playback_low_latency != 0;
-    cfg.playback_prefer_current = config->playback_prefer_current != 0;
-    // 起步目标播放设备（初始化首流前选定）：非空字符串 = Application 权威
-    // （把流绑定到该端点，此后系统输出切换不再影响这条流）；空 = 跟随系统。
-    if (config->playback_device_id != nullptr && config->playback_device_id[0] != '\0') {
-        cfg.playback.route = aqua::audio::AudioRoute::pin(
-            aqua::audio::AudioDeviceId(config->playback_device_id));
-    } else {
-        cfg.playback.route = aqua::audio::AudioRoute::follow_system();
-    }
-    // 0 = 自适应开（默认）；非 0 = 历史固定 4 槽 target（C ABI 语义冻结，**不映射**
-    // 到毫秒口径 playout_fixed_target_ms；CLI 的 --fixed-target-ms 不经 C ABI）。
-    cfg.playout_adaptive_target = config->jb_fixed_target == 0;
-    // 0 = PCM concealment 开（默认）；非 0 = 关闭（缺帧静音 v1 行为）。
-    cfg.playout_pcm_concealment = config->jb_disable_concealment == 0;
-    // 播放窗口自适应微调（与 CLI --startup-target-ms 对齐）：
-    // startup-target 0 = 由毫秒默认 PLAYOUT_DEFAULT_STARTUP_TARGET_MS 推导；显式值经
-    // controller 的几何地板托底与容量钳制兜住，无需在此校验区间。
-    if (config->jb_min_target_slots != 0) {
-        cfg.playout_startup_target_slots = config->jb_min_target_slots;
-    }
-    // 现场调优旋钮（--stall-peak-cap-ms / --stall-decay-ms-per-s 的 C API
-    // 镜像；stall 上限按槽传入；`jb_stall_threshold_packets` 是 C ABI 冻结的旧
-    // **包周期**口径，只在 ClientRuntimeConfig::estimator_stall_threshold_ms 为
-    // auto 哨兵时才参与解析）：zero-init 惯例同上——0 / 负值 / 非有限 = core
-    // 默认值，Kotlin 侧不填即保持既有行为。0 的极值语义（关闭对应机制）只在
-    // CLI / 直接装配 ClientRuntimeConfig 的入口暴露。
-    if (config->jb_stall_peak_cap_slots > 0.0 && std::isfinite(config->jb_stall_peak_cap_slots)) {
-        cfg.playout_stall_peak_cap_slots = config->jb_stall_peak_cap_slots;
-    }
-    if (config->jb_stall_peak_decay_ms_per_sec > 0.0
-        && std::isfinite(config->jb_stall_peak_decay_ms_per_sec)) {
-        cfg.estimator_stall_peak_decay_ms_per_sec = config->jb_stall_peak_decay_ms_per_sec;
-    }
-    if (config->jb_stall_threshold_packets > 0.0
-        && std::isfinite(config->jb_stall_threshold_packets)) {
-        cfg.estimator_stall_threshold_packets = config->jb_stall_threshold_packets;
-    }
-
-    // unique_ptr 中转 + catch：ClientRuntime 构造可能抛出（UdpClient 等成员
-    // 分配失败）；handle 由 RAII 自动释放，异常不得越过 C 边界。
-    // 日志初始化也在这 try 之内：init_logger() 构造 spdlog sink 时可能抛
-    // std::bad_alloc / spdlog_ex，异常同样不得越过 extern "C" 边界（JNI 侧没有
-    // try，放出去会一路展开到 JNI 帧 → std::terminate，进程直接崩）。
     try {
         std::call_once(g_logger_once, [] {
             aqua::init_logger();
@@ -299,6 +239,23 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         if (config->log_level >= 0) {
             aqua::set_log_level(capi_log_level(config->log_level));
         }
+        // v2 只拒绝**结构体不可解释**的情况（尺寸/版本/保留位/未知 present 位）。
+        // 数值的 finite/range 由 Core 的 validate_client_playout_config 在 start()
+        // 前统一拒绝，C API 不复制第二套规则（见 aqua_capi.h 的 create_ex 契约）。
+        if (ms != nullptr) {
+            const auto check = aqua::capi::detail::check_ms_config(*ms);
+            if (check != aqua::capi::detail::MsConfigCheck::Ok) {
+                aqua::log_error_fmt(
+                    "event=capi.ms_config_rejected reason={} struct_size={} abi_version={} reserved={} present=0x{:x}",
+                    aqua::capi::detail::ms_config_check_name(check), ms->struct_size,
+                    ms->abi_version, ms->reserved, ms->present);
+                return nullptr;
+            }
+        }
+        auto cfg = aqua::capi::detail::build_runtime_config(*config, ms);
+        if (ms != nullptr) {
+            aqua::log_debug_fmt("event=capi.ms_config present=0x{:x}", ms->present);
+        }
         std::unique_ptr<aqua_client_t> client = std::make_unique<aqua_client_t>(std::move(cfg));
         client->runtime = std::make_unique<aqua::runtime::ClientRuntime>(client->ioc, client->config);
         aqua::log_debug("event=capi.handle_created");
@@ -306,6 +263,12 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
     } catch (...) {
         return nullptr;
     }
+}
+
+aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
+{
+    // v1 入口行为冻结：与显式传 ms = NULL 的 v2 入口完全同一条路径。
+    return aqua_client_create_ex(config, nullptr);
 }
 
 int aqua_client_start(aqua_client_t* client)

@@ -485,8 +485,9 @@ error/settle 两套窗口，不动跟随额度。
 | `--version` / `--help` | — | 打印后退出 |
 
 已移除的历史 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
-现在 CLI 只提供毫秒口径；C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots`
-作为显式槽覆盖（0 = 由毫秒默认换算）。
+现在 CLI 只提供毫秒口径；v1 C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots`
+作为显式槽覆盖（0 = 由毫秒默认换算）。v2 `create_ex` 的毫秒字段置位时优先于这些槽
+覆盖（见 §8.1）。
 
 ### 7.3 数值语义与优先级
 
@@ -539,9 +540,25 @@ error/settle 两套窗口，不动跟随额度。
 
 ## 8. C API 默认值（Android）
 
-C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core 默认值**。
-“关闭机制”的极值只在 CLI 暴露。以下默认值在 `aqua_core/src/c_api/aqua_capi.cpp`
-中映射到 `ClientRuntimeConfig`。
+C API 有两个入口代际：
+
+- **v1（冻结）**：`aqua_client_config_t` + `aqua_client_create`。字段、默认值与
+  zero-init 语义都保持不变。**禁止再向该结构体尾部追加字段**：C 结构体按调用方
+  编译期的 sizeof 传递，新库读取旧调用方结构体末尾之外的新字段就是越界读；
+  “尾部追加”只保证源码兼容，从来不是二进制安全。
+- **v2（增量）**：`aqua_client_ms_config_t` + `aqua_client_create_ex`，
+  `AQUA_CAPI_ABI_VERSION = 2`，`aqua_client_abi_version()` 返回同一个值。
+  `aqua_client_create(config)` 等价于 `aqua_client_create_ex(config, NULL)`，
+  旧行为逐字段不变。v2 结构体用 `struct_size` / `abi_version` / `present` /
+  `reserved` 做显式扩展：`struct_size` 小于本库 sizeof、`abi_version` 不匹配、
+  `reserved != 0` 或 `present` 含未知位时 create 直接返回 NULL；通过后**只读取
+  `present` 置位的字段**，未置位字段可以是未初始化垃圾。结构合法但数值非法时由
+  Core 在 `start()`/connect 前拒绝（与 CLI/GUI 同一条
+  `validate_client_playout_config`）。
+
+v1 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core 默认值**。
+“关闭机制”的极值在 v1 上不暴露（需要时用 v2 的毫秒字段）。以下 v1 默认值在
+`aqua_core/src/c_api/aqua_capi_config.h` 中装配到 `ClientRuntimeConfig`。
 
 | C API 字段 | 0 / 空值语义 | 实际默认 | 备注 |
 |---|---|---|---|
@@ -556,12 +573,12 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `playback_low_latency` | 0 = NONE+SHARED | 0 | 非 0 = LOW_LATENCY+SHARED（仅 Android） |
 | `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
 | `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
-| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；C ABI 不暴露 `--fixed-target-ms`） |
+| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；v1 不暴露 `--fixed-target-ms`，v2 用 `AQUA_MS_FIXED_TARGET`） |
 | `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
 | `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
 | `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |
-| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**不能经 C API 关检测** |
+| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**v1 不能经它关检测**（v2 用 `AQUA_MS_STALL_THRESHOLD=0`） |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
 
 `jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI/GUI 冻结口径）：core 仅在
@@ -573,24 +590,52 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 `estimator_stall_threshold_ms < 0`（auto 哨兵）时回退到它——`>0` =
 `max(packets × packet_ms, 15ms)`、`0` = 关检测、`<0` = auto；未配置时字段保持默认
 5.0，与 auto 公式完全等价。CLI 不写该字段，毫秒字段 `>= 0` 时它不参与解析。
-C API 的 zero-init 映射只把 `>0` 写入该字段，所以 C API 仍无法经它关检测（与旧行为
-一致）；需要 0/精确毫秒的实验走 CLI 或直接装配 `ClientRuntimeConfig`。
+v1 的 zero-init 映射只把 `>0` 写入该字段，所以 v1 C API 仍无法经它关检测（与旧行为
+一致）；需要 0/精确毫秒的实验走 CLI、v2 毫秒字段或直接装配 `ClientRuntimeConfig`。
+
+### 8.1 v2 毫秒旋钮（present 位图）
+
+v2 的七个字段都是**毫秒口径**，只有 `present` 对应位为 1 时才被读取：
+
+| present 位 | v2 字段 → `ClientRuntimeConfig` | 合法值 / 语义 | 置位时压掉的 legacy |
+|---|---|---|---|
+| `AQUA_MS_CAPACITY` | `playout_capacity_ms` | 有限且 **> 0**；换算后 4..512 槽。0 不是“默认”哨兵，是非法值 | `jb_capacity_slots`（槽覆盖清零） |
+| `AQUA_MS_STARTUP_TARGET` | `playout_startup_target_ms` | 有限且 >= 0；0 = 只用几何地板 | `jb_min_target_slots`（槽覆盖清零） |
+| `AQUA_MS_FIXED_TARGET` | `playout_fixed_target_ms` | 有限且 >= 0；>0 时 < T_max、与 floor 互斥、关闭自适应；0 = 自适应 | `jb_fixed_target`（旧 4 槽布尔） |
+| `AQUA_MS_FLOOR_TARGET` | `playout_floor_target_ms` | 有限且 >= 0；>0 时 < T_max、与 fixed>0 互斥；0 = off | 无（v1 无此轴） |
+| `AQUA_MS_STALL_PEAK_CAP` | `playout_stall_peak_cap_ms` | 有限；>= 0 直接采用（0 = 关闭峰值项），< 0 = 策略默认 44ms | `jb_stall_peak_cap_slots`（槽回退清成 -1） |
+| `AQUA_MS_STALL_DECAY` | `estimator_stall_peak_decay_ms_per_sec` | 有限；>= 0 直接采用（0 = 峰值永久保持），< 0 = 默认 20ms/s | 无（v1 同字段） |
+| `AQUA_MS_STALL_THRESHOLD` | `estimator_stall_threshold_ms` | 有限；>= 0 权威（0 = 关检测，>0 = 精确门），< 0 = auto。置位时旧包周期字段复位为默认 5.0，避免 auto 再回退 legacy | `jb_stall_threshold_packets`（回退路径复位） |
+
+优先级：**ms 置位即胜出**；显式 0 也会压掉该轴的 legacy 值（例如 `fixed=0` 让旧
+`jb_fixed_target != 0` 的“历史固定 4 槽”失效并回到自适应；`stall cap=0` 关闭峰值项
+而不是回退 `jb_stall_peak_cap_slots`）。`fixed` 与 `floor` 同时 > 0 由 Core 拒绝，
+不静默忽略。v2 的数值校验不复制到 C API：非有限值、容量 0、固定/下限 >= T_max 等
+都由 Core 在 `start()` 前拒绝，返回 `AQUA_ERR_START_FAILED`。
+
+create_ex 在 v2 结构合法时打一次 Debug 日志 `event=capi.ms_config present=0x...`；
+封装非法时打
+`event=capi.ms_config_rejected reason=struct_size|abi_version|reserved|unknown_present_bits`。
+JNI 尚未切到 v2；GUI 直接链 core，仍走 legacy 槽/包周期/布尔口径（见
+[known_issues.md](known_issues.md) §3 #18）。
 
 C API 不暴露 `--disable-splice`（内部 bool 固定生产默认），也不暴露
-`--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子；同样**不暴露**
-`--floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）与
-`--fixed-target-ms`（`playout_fixed_target_ms` 无 C ABI 字段，恒为 0）：C ABI 的
-`jb_fixed_target` 只表达历史"固定 4 槽"，**不映射**到毫秒口径。
+`--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子。v1 同样**不暴露**
+`--floor-target-ms` 与 `--fixed-target-ms`（v1 的 `jb_fixed_target` 只表达历史
+“固定 4 槽”，**不映射**到毫秒口径）；需要这两个旋钮时用 v2 的
+`AQUA_MS_FLOOR_TARGET` / `AQUA_MS_FIXED_TARGET`。
+
 `--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
 服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。Core 的
 `ClientRuntimeConfig::request_packet_ms` 与 `ControlClient::StreamPreference::packet_ms`
 都只保存毫秒（0 = 不表态）；微秒只存在于 wire，由控制客户端在发 Connect 前用
 `audio::duration_us_from_ms` 投影成 `WireStreamKey.packet_us`。
 
-C API 装配层（`aqua_capi.cpp`）已经按 zero-init 惯例把 0 / 负值 / 非有限值映射为上表默认，
-所以非有限值不会到达 Core；`validate_client_playout_config` 是直接装配
-`ClientRuntimeConfig` 的入口（GUI / embedder / 测试）的兜底，`start()`/connect 前拒绝
-`NaN` / `±Inf`。
+v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 惯例把
+0 / 负值 / 非有限值映射为上表默认，所以 v1 的非有限值不会到达 Core。v2 不做 zero-init
+吞掉：`present` 置位的原值直接进入 Core，由 `validate_client_playout_config` 在
+`start()`/connect 前统一拒绝 `NaN` / `±Inf` / 越界区间；GUI / embedder / 测试等直接
+装配 `ClientRuntimeConfig` 的入口走同一条校验。
 
 ## 9. 不能通过 CLI/C API 修改的协议固定项
 
@@ -662,4 +707,4 @@ C API 装配层（`aqua_capi.cpp`）已经按 zero-init 惯例把 0 / 负值 / �
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
 | 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |
 | CLI 解析 | `aqua_app/cli/cli_parser/cli_parser_client.cpp`、`cli_parser_server.cpp` |
-| C API 默认/搬运 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp` |
+| C API 默认/搬运 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp`、`src/c_api/aqua_capi_config.h` |
