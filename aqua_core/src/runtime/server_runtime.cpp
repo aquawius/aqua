@@ -115,11 +115,11 @@ namespace {
 
     // 单族数据面的配置解析结果。
     struct FamilyPlane {
-        // nullopt = 该族数据面被关闭（CLI 的 `none`）。
+        // nullopt = 该族被关闭（CLI 的 `none`）。
         std::optional<net::UdpBindTarget> bind;
     };
 
-    // 解析并校验一个族的数据面绑定配置；失败时打印可操作错误并返回 nullopt。
+    // 解析并校验一个族的绑定配置（控制面与数据面共用）；失败时打印可操作错误并返回 nullopt。
     //   - bind 为空 = 关闭该族；
     //   - bind 必须是**本族**字面量（v4 槽不收 v6/v4-mapped，反之亦然）；
     //   - v6 link-local 绑定必须带 zone id（否则内核 EINVAL，这里先给可读消息）。
@@ -514,12 +514,12 @@ bool ServerRuntime::start()
         return false;
     }
     // 逐族绑定地址（控制面与数据面共用）：解析 + 族一致性校验 + link-local zone。
-    const auto v4_plane = resolve_family_plane("--ipv4", config_.ipv4, net::IpFamily::V4);
+    const auto v4_plane = resolve_family_plane("--bind-ipv4", config_.ipv4, net::IpFamily::V4);
     if (!v4_plane) {
         stop_locked();
         return false;
     }
-    const auto v6_plane = resolve_family_plane("--ipv6", config_.ipv6, net::IpFamily::V6);
+    const auto v6_plane = resolve_family_plane("--bind-ipv6", config_.ipv6, net::IpFamily::V6);
     if (!v6_plane) {
         stop_locked();
         return false;
@@ -1337,7 +1337,7 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
         auto& ticks = reap.silent_ticks[i];
 
         // 该族没被服务（客户端在 Connect 期就被拒）或没人在等：静默是预期行为，
-        // 复位即可，否则 --udp-ipv6 none 会每 10 拍刷一次屏。
+        // 复位即可，否则 --bind-ipv6 none 会每 10 拍刷一次屏。
         if (!probe.served || probe.waiting == 0) {
             ticks = 0;
             last = probe.heartbeats;

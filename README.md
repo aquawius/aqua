@@ -69,8 +69,8 @@ at the Server's LAN address:
 Common variations:
 
 ```powershell
-.\aqua_server_cli.exe --capture input          # capture a microphone instead of the system mix
-.\aqua_server_cli.exe --capture-device-id "{...}"
+.\aqua_server_cli.exe --capture-source input          # capture a microphone instead of the system mix
+.\aqua_server_cli.exe --capture-device "{...}"
 .\aqua_client_cli.exe --rpc-ip <server-lan-ip> --playback-device-id "{...}"
 ```
 

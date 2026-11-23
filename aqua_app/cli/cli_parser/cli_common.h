@@ -181,7 +181,7 @@ inline const char* family_option_hint(::aqua::net::IpFamily family) noexcept
     return family == ::aqua::net::IpFamily::V4 ? "IPv4" : "IPv6";
 }
 
-// 解析逐族数据面**绑定**参数（--udp-ipv4 / --udp-ipv6）：
+// 解析逐族**绑定**参数（--bind-ipv4 / --bind-ipv6）：
 //   - `none`          → 返回空字符串（= 关闭该族数据面）；
 //   - 该族原生字面量  → 原样返回（通配允许：表示监听本族所有接口）。
 // 返回 nullopt = 参数非法（错误已打印）。注意 v4-mapped（::ffff:a.b.c.d）**不**

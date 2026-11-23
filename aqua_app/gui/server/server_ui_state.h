@@ -56,7 +56,7 @@ struct ServerUiState {
 
 
     char tcp_port[8] = "50051";
-    // 数据面逐族开关：勾选框 = 是否服务该族（等价 CLI 的 --udp-ipv4/-ipv6 none）。
+    // 数据面逐族开关：勾选框 = 是否服务该族（等价 CLI 的 --bind-ipv4/--bind-ipv6 none）。
     // 地址框始终保留一个可编辑的默认值，取消勾选再勾回来不用重新输入。
     bool ipv4_enabled = true;
     bool ipv6_enabled = true;

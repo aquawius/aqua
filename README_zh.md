@@ -66,8 +66,8 @@ cmake --build --preset windows-x64-release --parallel
 常见变体：
 
 ```powershell
-.\aqua_server_cli.exe --capture input          # 采集麦克风而不是系统混音
-.\aqua_server_cli.exe --capture-device-id "{...}"
+.\aqua_server_cli.exe --capture-source input          # 采集麦克风而不是系统混音
+.\aqua_server_cli.exe --capture-device "{...}"
 .\aqua_client_cli.exe --rpc-ip <server-lan-ip> --playback-device-id "{...}"
 ```
 

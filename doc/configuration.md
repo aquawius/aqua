@@ -101,7 +101,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 收包退避起步 / 上限 | 5ms / 250ms | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS` |
 
 两族各一条 socket，共用同一端口；v6 socket 保持 `v6_only`，永不出现 `::ffff:`。
-`--ipv4 none` / `--ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。
+`--bind-ipv4 none` / `--bind-ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。
 数据面没有地址通告：客户端用控制连接的对端地址作为 UDP 目标，端口由 `ConnectAck`
 下发；`--udp-force-port` 只覆盖端口。
 
@@ -402,20 +402,20 @@ error/settle 两套窗口，不动跟随额度。
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--ipv4` | `0.0.0.0` | 控制面 + 数据面共用的 IPv4 绑定；`none` 关闭该族 |
-| `--ipv6` | `::` | 同上，IPv6；v6_only |
+| `--bind-ipv4` | `0.0.0.0` | 控制面 + 数据面共用的 IPv4 绑定；`none` 关闭该族 |
+| `--bind-ipv6` | `::` | 同上，IPv6；v6_only |
 | `--tcp-port` | 50051 | 控制面 TCP 端口，1..65535 |
 | `--udp-port` | 50051 | 数据面 UDP 端口，两族共用，1..65535 |
 | `--default-codec` | `pcm` | `pcm` / `opus`；服务端自己的流、未表态客户端默认，并决定会话格式与会话默认时长 |
-| `--audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给 |
-| `--audio-channels` | 后端默认格式 | 1..64 |
-| `--audio-sample-rate` | 后端默认格式 | 1..768000 |
+| `--force-audio-encoding` | 后端默认格式 | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给（三项 = 精确会话格式） |
+| `--force-audio-channels` | 后端默认格式 | 1..64 |
+| `--force-audio-sample-rate` | 后端默认格式 | 1..768000 |
 | `--default-pcm-packet-duration-ms` | 2 | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用 |
 | `--default-opus-packet-duration-ms` | 5 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | true | 允许协商对应 codec；至少一个 true，且默认 codec 必须被允许 |
 | `--audio-packet-frames` | 0（由默认时长派生） | 仅覆盖会话 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
-| `--capture` | `loopback` | `loopback` / `input` |
-| `--capture-device-id` | 跟随系统 | 必须匹配 capture 方向；解析失败拒绝启动 |
+| `--capture-source` | `loopback` | `loopback` / `input` |
+| `--capture-device` | 跟随系统 | 必须匹配 capture-source 方向；解析失败拒绝启动 |
 | `--session-timeout-ms` | 5000 | >0 |
 | `--session-reap-interval-ms` | 200 | >0 |
 | `--log-level` | Info | trace/debug/info/warn/error/fatal |
@@ -563,7 +563,7 @@ C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也
 7. **（已修正）`--playback-startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致。
 8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
-   `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--ipv4/--ipv6`。
+   `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--bind-ipv4/--bind-ipv6`。
 9. **（已修正）`StreamProfile::is_valid` 的注释**：已改为“帧上限（允许分片），
    单 datagram 预算由分片器负责”。
 10. **（已修正）速率执行器头注释**：已改为 u64 路径使用 5 参 PI（`ki_per_ms2`）+

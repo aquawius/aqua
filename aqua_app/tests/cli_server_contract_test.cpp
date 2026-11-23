@@ -1,13 +1,15 @@
-// Server CLI 与 Core 的配置契约（v2 地址模型 + alpha 期 codec/时长命名）。
+// Server CLI 与 Core 的配置契约（v2 地址模型 + alpha5 硬切命名）。
 //
-// 钉住四件事：
+// 钉住五件事：
 //   1. 默认值就是"两族都开、两条面各一个端口、pcm 2 ms / opus 5 ms、两种 codec 都允许"；
-//   2. `--ipv4/--ipv6` 是**两条面共用的绑定地址**，`none` 关掉整族；
+//   2. `--bind-ipv4/--bind-ipv6` 是**两条面共用的绑定地址**，`none` 关掉整族；
 //   3. gRPC 时代的选项（--rpc-ip / --rpc-port / --udp-ipv4 / --udp-advertise-*）
 //      以及被本次收编的含糊选项（--codec / --packet-duration-ms）已经不存在——传进来
 //      必须是解析期错误，而不是被静默忽略；
 //   4. --default-codec 是会话/主 codec，per-codec 默认时长与 allow 旗标在解析期
-//      各自独立校验（没有互斥关系）。
+//      各自独立校验（没有互斥关系）；
+//   5. alpha5 的 server 硬切重命名（--bind-* / --force-audio-* / --capture-source /
+//      --capture-device）没有别名：旧名字必须以未知选项失败，新名字必须出现在帮助里。
 //
 // 用例只走参数解析：不碰音频设备、不绑 socket。
 
@@ -83,7 +85,7 @@ TEST(ServerCliContractTest, DefaultsAreTwoFamiliesAndTwoPorts)
 TEST(ServerCliContractTest, AddressesAreSharedByBothPlanes)
 {
     const auto result = run_server_cli(
-        { "--ipv4", "127.0.0.1", "--ipv6", "none", "--tcp-port", "50151", "--udp-port", "50100" });
+        { "--bind-ipv4", "127.0.0.1", "--bind-ipv6", "none", "--tcp-port", "50151", "--udp-port", "50100" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << result.stderr_text;
     // 一个地址同时喂给控制面与数据面：配置里只有一个 ipv4 字段。
     EXPECT_EQ(result.config.ipv4, "127.0.0.1");
@@ -94,23 +96,25 @@ TEST(ServerCliContractTest, AddressesAreSharedByBothPlanes)
 
 TEST(ServerCliContractTest, RejectsBothFamiliesDisabled)
 {
-    expect_rejected({ "--ipv4", "none", "--ipv6", "none" }, "at least one family");
+    expect_rejected({ "--bind-ipv4", "none", "--bind-ipv6", "none" }, "at least one family");
 }
 
 TEST(ServerCliContractTest, RejectsFamilyMismatch)
 {
-    expect_rejected({ "--ipv4", "::1" }, "--ipv4");
-    expect_rejected({ "--ipv6", "192.168.1.5" }, "--ipv6");
-    expect_rejected({ "--ipv4", "::ffff:127.0.0.1" }, "--ipv4");
+    expect_rejected({ "--bind-ipv4", "::1" }, "--bind-ipv4");
+    expect_rejected({ "--bind-ipv6", "192.168.1.5" }, "--bind-ipv6");
+    expect_rejected({ "--bind-ipv4", "::ffff:127.0.0.1" }, "--bind-ipv4");
 }
 
-TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewCodecContract)
+TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewNamingContract)
 {
     const auto result = run_server_cli({ "--help" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Help);
     for (const char* option : { "--default-codec", "--default-pcm-packet-duration-ms",
              "--default-opus-packet-duration-ms", "--allow-pcm-connection",
-             "--allow-opus-connection", "--audio-packet-frames" }) {
+             "--allow-opus-connection", "--audio-packet-frames", "--bind-ipv4", "--bind-ipv6",
+             "--force-audio-encoding", "--force-audio-channels", "--force-audio-sample-rate",
+             "--capture-source", "--capture-device" }) {
         EXPECT_NE(result.stdout_text.find(option), std::string::npos)
             << option << " missing from help";
     }
@@ -119,6 +123,16 @@ TEST(ServerCliContractTest, HelpAdvertisesOnlyTheNewCodecContract)
         << "old --codec still advertised";
     EXPECT_EQ(result.stdout_text.find("--packet-duration-ms"), std::string::npos)
         << "old --packet-duration-ms still advertised";
+    // alpha5 硬切重命名：旧名字一个都不能出现在帮助里。
+    for (const char* option : { "--ipv4", "--ipv6", "--audio-encoding", "--audio-channels",
+             "--audio-sample-rate", "--capture-device-id" }) {
+        EXPECT_EQ(result.stdout_text.find(option), std::string::npos)
+            << "old " << option << " still advertised";
+    }
+    // `--capture` 是新名字 `--capture-source` / `--capture-device` 的前缀，必须连空格
+    // 一起查，避免把新名字误判成旧名字。
+    EXPECT_EQ(result.stdout_text.find("--capture "), std::string::npos)
+        << "old --capture still advertised";
     // 默认值也是帮助契约的一部分。
     EXPECT_NE(result.stdout_text.find("default: pcm"), std::string::npos);
     EXPECT_NE(result.stdout_text.find("default: 2"), std::string::npos);
@@ -138,6 +152,29 @@ TEST(ServerCliContractTest, RemovedAmbiguousServerFlagsAreRejected)
         aqua::cli::ParseOutcome::Error);
     EXPECT_EQ(run_server_cli({ "--packet-duration-ms", "0" }).outcome,
         aqua::cli::ParseOutcome::Error);
+
+    // alpha5 硬切重命名：旧名字必须是未知选项，不能被当成位置参数或新名字的别名。
+    const std::vector<std::vector<std::string>> renamed_old_args {
+        { "--ipv4", "0.0.0.0" },
+        { "--ipv6", "::" },
+        { "--audio-encoding", "f32" },
+        { "--audio-channels", "2" },
+        { "--audio-sample-rate", "48000" },
+        { "--capture", "input" },
+        { "--capture-device-id", "device" },
+    };
+    for (const auto& args : renamed_old_args) {
+        const auto result = run_server_cli(args);
+        EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Error) << args.front();
+        // cxxopts 的未知选项消息写作 "Option 'capture' does not exist"（不带 -- 前缀），
+        // 这里同时确认失败原因就是这个旧名字，而不是别的解析错误。
+        EXPECT_NE(result.stderr_text.find(args.front().substr(2)), std::string::npos)
+            << args.front() << " was not reported as the offending option; stderr: "
+            << result.stderr_text;
+        EXPECT_NE(result.stderr_text.find("does not exist"), std::string::npos)
+            << args.front() << " did not fail as an unknown option; stderr: "
+            << result.stderr_text;
+    }
 }
 
 TEST(ServerCliContractTest, DefaultCodecOptionIsParsedAndValidated)
@@ -290,23 +327,26 @@ TEST(ServerCliContractTest, AudioDefaultsComeFromTheSelectedDefaultCodec)
 TEST(ServerCliContractTest, ExplicitFramesMustFitTheFrameCeiling)
 {
     // 2000 帧 stereo f32 = 16000B > 8 KiB 帧上限（分片前的硬约束）。
-    expect_rejected({ "--audio-packet-frames", "2000", "--audio-encoding", "f32",
-                        "--audio-channels", "2", "--audio-sample-rate", "48000" },
+    expect_rejected({ "--audio-packet-frames", "2000", "--force-audio-encoding", "f32",
+                        "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" },
         "frame ceiling");
     expect_rejected({ "--audio-packet-frames", "8" }, "audio-packet-frames");
 
-    const auto ok = run_server_cli({ "--audio-packet-frames", "200", "--audio-encoding", "f32",
-        "--audio-channels", "2", "--audio-sample-rate", "48000" });
+    const auto ok = run_server_cli({ "--audio-packet-frames", "200",
+        "--force-audio-encoding", "f32", "--force-audio-channels", "2",
+        "--force-audio-sample-rate", "48000" });
     ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
     EXPECT_EQ(ok.config.frame_count, 200u);
 }
 
-TEST(ServerCliContractTest, CaptureModeIsValidated)
+TEST(ServerCliContractTest, CaptureSourceAndDeviceAreValidated)
 {
-    const auto input = run_server_cli({ "--capture", "input" });
+    const auto input = run_server_cli({ "--capture-source", "input" });
     ASSERT_EQ(input.outcome, aqua::cli::ParseOutcome::Run) << input.stderr_text;
     EXPECT_EQ(input.config.capture.source, aqua::audio::AudioCaptureSource::INPUT_DEVICE);
-    expect_rejected({ "--capture", "mix" }, "capture");
+    expect_rejected({ "--capture-source", "mix" }, "invalid --capture-source");
+    // 空 device id 在解析期就拒绝（这一条不枚举设备，符合本文件"不碰音频设备"的约束）。
+    expect_rejected({ "--capture-device", "" }, "invalid --capture-device");
 }
 
 TEST(ServerCliContractTest, SessionTimersAreBounded)
@@ -318,8 +358,25 @@ TEST(ServerCliContractTest, SessionTimersAreBounded)
 TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)
 {
     expect_rejected({ "--default-codec", "flac" }, "invalid --default-codec");
-    // 编码/声道/采样率必须成组出现。
-    expect_rejected({ "--audio-encoding", "f32" }, "audio-encoding");
-    expect_rejected({ "--audio-encoding", "f32", "--audio-channels", "2" },
-        "audio-encoding");
+    // 强制格式三项必须成组出现：任何"只给一部分"的组合都拒绝，错误信息列出三项。
+    expect_rejected({ "--force-audio-encoding", "f32" }, "must be specified together");
+    expect_rejected({ "--force-audio-channels", "2" }, "must be specified together");
+    expect_rejected({ "--force-audio-sample-rate", "48000" }, "must be specified together");
+    expect_rejected({ "--force-audio-encoding", "f32", "--force-audio-channels", "2" },
+        "must be specified together");
+    expect_rejected({ "--force-audio-encoding", "f32", "--force-audio-sample-rate", "48000" },
+        "must be specified together");
+    expect_rejected({ "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" },
+        "must be specified together");
+    // 三项里的编码值本身也要校验。
+    expect_rejected({ "--force-audio-encoding", "s8", "--force-audio-channels", "2",
+                        "--force-audio-sample-rate", "48000" },
+        "invalid --force-audio-encoding");
+    // 三项齐全 = 合法格式（这是"精确会话格式"的合法形态）。
+    const auto ok = run_server_cli({ "--force-audio-encoding", "f32",
+        "--force-audio-channels", "2", "--force-audio-sample-rate", "48000" });
+    ASSERT_EQ(ok.outcome, aqua::cli::ParseOutcome::Run) << ok.stderr_text;
+    ASSERT_TRUE(ok.config.format.has_value());
+    EXPECT_EQ(ok.config.format->channels, 2u);
+    EXPECT_EQ(ok.config.format->sample_rate, 48000u);
 }

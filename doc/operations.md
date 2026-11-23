@@ -72,13 +72,13 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 server 启动行：event=cli.started bind_v4=... bind_v6=... tcp_port=... udp_port=... served=...
 client 启动：TCP connect 是否成功；错误消息是否带 detail/reject_reason/server_can
 客户端 --rpc-ip 是否为具体字面量（不解析 DNS，不接受通配/ v4-mapped）
-客户端与服务端的地址族是否一致；被 --ipv4/--ipv6 none 关掉的族连控制面都没有
+客户端与服务端的地址族是否一致；被 --bind-ipv4/--bind-ipv6 none 关掉的族连控制面都没有
 端口是否被其他进程占用/被防火墙拦截
 ```
 
 动作：
 
-- 服务端只绑定了某一族、客户端却用另一族地址：换地址或调整 `--ipv4`/`--ipv6`；
+- 服务端只绑定了某一族、客户端却用另一族地址：换地址或调整 `--bind-ipv4`/`--bind-ipv6`；
 - `--rpc-ip` 写主机名/通配地址：改成具体的 IP 字面量；link-local IPv6 必须带
   `%<ifIndex>`；
 - 服务端在 NAT/端口映射后：检查 `--tcp-port`/`--udp-port` 的实际映射，见 §8；
@@ -252,7 +252,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 3. 若 `--udp-force-port` 指到错误端口：无音频、heartbeat 无 ACK → `Degraded`，客户端退出码 1；
 4. 若在 NAT/端口映射后：确认 `--tcp-port`/`--udp-port` 的实际映射；客户端数据面目标是
    控制连接的远端地址 + `ConnectAck` 端口，`--udp-force-port` 只覆盖端口、不覆盖地址；
-5. 服务端被 `--ipv4 none` / `--ipv6 none` 关掉的族连控制面都没有，不存在“控制面通但数据面
+5. 服务端被 `--bind-ipv4 none` / `--bind-ipv6 none` 关掉的族连控制面都没有，不存在“控制面通但数据面
    没服务”的组合；启动行 `served=` 就是答案。
 
 客户端判死后 **不会自动重连**；core 不做重连/会话恢复。恢复方式是由上层（App/GUI/脚本）
@@ -480,7 +480,7 @@ heartbeat 改写 endpoint；音频包没有逐包 MAC。**不要把控制端口/
 
 ### 8.2 地址、NAT 与端口映射
 
-- 控制面与数据面共用同一族绑定地址；`--ipv4`/`--ipv6` 的 `none` 会同时关掉该族控制面与
+- 控制面与数据面共用同一族绑定地址；`--bind-ipv4`/`--bind-ipv6` 的 `none` 会同时关掉该族控制面与
   数据面。`served=v4+v6 / v4 / v6` 是启动期的事实。
 - IPv6 socket 是 v6_only；link-local 必须带 zone（`fe80::...%<ifIndex>`）；`::ffff:` 在传输层被拒。
 - NAT/端口映射：服务端用 `--tcp-port` / `--udp-port` 指定实际映射端口；客户端的数据面目标是

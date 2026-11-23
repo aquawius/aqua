@@ -57,9 +57,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         "Aqua audio server (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
     options.add_options()
-        ("ipv4", "IPv4 address the server binds to. The same address serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
+        ("bind-ipv4", "IPv4 address the server binds to. The same address serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV4))
-        ("ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
+        ("bind-ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV6))
         ("tcp-port", "TCP port (1..65535) of the control plane, where clients connect to start and stop sessions. Both families share it. Default 50051.",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
@@ -67,11 +67,11 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
         ("default-codec", "Session/primary codec: pcm|opus. This is the server's own stream, the default for clients that state no codec preference, and it fixes the session format (Opus requires 48 kHz) and the session default packet duration (taken from the matching --default-*-packet-duration-ms). Clients may still negotiate the other codec as a per-stream codec when that codec is allowed. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
-        ("audio-encoding", "PCM sample encoding for the stream; allowed values: s16|s24|s32|f32|u8. Must be set together with --audio-channels and --audio-sample-rate; omit all three to use the capture device's default format.",
+        ("force-audio-encoding", "Force the exact session format: PCM sample encoding, one of s16|s24|s32|f32|u8. Must be set together with --force-audio-channels and --force-audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::string>())
-        ("audio-channels", "Number of audio channels in the stream. Must be set together with --audio-encoding and --audio-sample-rate; omit all three to use the capture device's default format.",
+        ("force-audio-channels", "Force the exact session format: number of audio channels. Must be set together with --force-audio-encoding and --force-audio-sample-rate; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
-        ("audio-sample-rate", "Sample rate in Hz for the stream. Must be set together with --audio-encoding and --audio-channels; omit all three to use the capture device's default format.",
+        ("force-audio-sample-rate", "Force the exact session format: sample rate in Hz. Must be set together with --force-audio-encoding and --force-audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
         ("default-pcm-packet-duration-ms", "Default packet duration in milliseconds for PCM streams: used by the session itself when --default-codec=pcm, and by any client that requests PCM without an explicit packet duration. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Must be finite and within (0, 100] ms. Default 2. Explicit --audio-packet-frames overrides the session F only.",
             cxxopts::value<std::string>()->default_value("2"))
@@ -83,9 +83,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<bool>()->default_value("true"))
         ("audio-packet-frames", "Explicit session sample-frame count F, for dev/AB runs; 0 = derive F from the session default packet duration (the --default-*-packet-duration-ms of --default-codec). Overrides only the session F; per-stream clients still resolve their own codec's default duration unless they request one. Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). With --default-codec=opus only the product counts 120/240/480/960 are accepted. F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
-        ("capture", "What the server captures; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device-id resolves in.",
+        ("capture-source", "Capture direction; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device resolves in.",
             cxxopts::value<std::string>()->default_value("loopback"))
-        ("capture-device-id", "Pin capture to this device instead of following the system default. Must match the --capture direction (an OUTPUT device for loopback, an INPUT device for input); list available IDs with --list-devices. Unlike the client, a pinned capture source is strict: if it becomes unavailable the server stops rather than silently substituting another source.",
+        ("capture-device", "Pin capture to this device ID instead of following the system default. Must match the --capture-source direction (an OUTPUT device for loopback, an INPUT device for input); list available IDs with --list-devices. Unlike the client, a pinned capture source is strict: if it becomes unavailable the server stops rather than silently substituting another source.",
             cxxopts::value<std::string>())
         ("session-timeout-ms", "How long a client may stay silent (no proto Keepalive) before the server considers its session gone and removes it. Value in milliseconds, must be greater than 0. Default 5000ms. Should be several times the client keepalive interval (1000ms) so a single lost ping does not drop the session.",
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_TIMEOUT.count())))
@@ -134,23 +134,23 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::ListDevices;
         }
 
-        const bool has_encoding = result.count("audio-encoding") != 0;
-        const bool has_channels = result.count("audio-channels") != 0;
-        const bool has_sample_rate = result.count("audio-sample-rate") != 0;
+        const bool has_encoding = result.count("force-audio-encoding") != 0;
+        const bool has_channels = result.count("force-audio-channels") != 0;
+        const bool has_sample_rate = result.count("force-audio-sample-rate") != 0;
         const bool any_format_option = has_encoding || has_channels || has_sample_rate;
         if (any_format_option && !(has_encoding && has_channels && has_sample_rate)) {
-            std::cerr << "--audio-encoding, --audio-channels and --audio-sample-rate must be specified together; omit all three for backend default\n";
+            std::cerr << "--force-audio-encoding, --force-audio-channels and --force-audio-sample-rate must be specified together (the exact session format); omit all three for backend default\n";
             return ParseOutcome::Error;
         }
         if (any_format_option) {
-            const auto enc = parse_encoding(result["audio-encoding"].as<std::string>());
+            const auto enc = parse_encoding(result["force-audio-encoding"].as<std::string>());
             if (!enc) {
-                std::cerr << "invalid --audio-encoding: expected s16|s24|s32|f32|u8\n";
+                std::cerr << "invalid --force-audio-encoding: expected s16|s24|s32|f32|u8\n";
                 return ParseOutcome::Error;
             }
             const auto format = make_format(*enc,
-                result["audio-channels"].as<std::uint32_t>(),
-                result["audio-sample-rate"].as<std::uint32_t>());
+                result["force-audio-channels"].as<std::uint32_t>(),
+                result["force-audio-sample-rate"].as<std::uint32_t>());
             if (!format.is_valid()) {
                 std::cerr << "invalid audio format (channels/rate/encoding out of range)\n";
                 return ParseOutcome::Error;
@@ -240,9 +240,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         }
         config.frame_count = requested_packet_frames;
 
-        const auto capture_mode = result["capture"].as<std::string>();
+        const auto capture_mode = result["capture-source"].as<std::string>();
         if (capture_mode != "loopback" && capture_mode != "input") {
-            std::cerr << "invalid --capture: expected loopback|input\n";
+            std::cerr << "invalid --capture-source: expected loopback|input\n";
             return ParseOutcome::Error;
         }
 
@@ -269,10 +269,10 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         config.capture.source = (capture_mode == "input")
             ? audio::AudioCaptureSource::INPUT_DEVICE
             : audio::AudioCaptureSource::OUTPUT_LOOPBACK;
-        if (result.count("capture-device-id") != 0) {
-            const auto id = result["capture-device-id"].as<std::string>();
+        if (result.count("capture-device") != 0) {
+            const auto id = result["capture-device"].as<std::string>();
             if (id.empty()) {
-                std::cerr << "invalid --capture-device-id: value must not be empty\n";
+                std::cerr << "invalid --capture-device: value must not be empty\n";
                 return ParseOutcome::Error;
             }
             config.capture.route = audio::AudioRoute::pin(audio::AudioDeviceId(id));
@@ -283,7 +283,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
                 const auto resolved = manager->resolve(direction, config.capture.route.endpoint_request());
                 if (!resolved) {
                     const char* expected = direction == audio::AudioDeviceDirection::INPUT ? "INPUT" : "OUTPUT (loopback)";
-                    std::cerr << "invalid --capture-device-id: cannot resolve the specified " << expected
+                    std::cerr << "invalid --capture-device: cannot resolve the specified " << expected
                               << " capture endpoint (device may not exist or has the wrong direction)\n";
                     return ParseOutcome::Error;
                 }
@@ -295,17 +295,17 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         // 逐族绑定：`none` = 关闭该族（控制面与数据面一起关）；否则必须是
         // **本族原生**字面量（v4 槽不收 v6/v4-mapped，反之亦然）。
         const auto ipv4 = parse_family_bind_address(
-            result["ipv4"].as<std::string>(), "--ipv4", ::aqua::net::IpFamily::V4);
+            result["bind-ipv4"].as<std::string>(), "--bind-ipv4", ::aqua::net::IpFamily::V4);
         if (!ipv4) {
             return ParseOutcome::Error;
         }
         const auto ipv6 = parse_family_bind_address(
-            result["ipv6"].as<std::string>(), "--ipv6", ::aqua::net::IpFamily::V6);
+            result["bind-ipv6"].as<std::string>(), "--bind-ipv6", ::aqua::net::IpFamily::V6);
         if (!ipv6) {
             return ParseOutcome::Error;
         }
         if (ipv4->empty() && ipv6->empty()) {
-            std::cerr << "invalid --ipv4/--ipv6: at least one family must be enabled (both are 'none')\n";
+            std::cerr << "invalid --bind-ipv4/--bind-ipv6: at least one family must be enabled (both are 'none')\n";
             return ParseOutcome::Error;
         }
         config.ipv4 = *ipv4;

@@ -71,18 +71,18 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
 
         if (name == "tcp-port") {
             out.tcp_port = true;
-        } else if (name == "udp-ipv4") {
+        } else if (name == "bind-ipv4") {
             out.ipv4 = true;
-        } else if (name == "udp-ipv6") {
+        } else if (name == "bind-ipv6") {
             out.ipv6 = true;
         } else if (name == "udp-port") {
             out.udp_port = true;
-        } else if (name == "capture") {
+        } else if (name == "capture-source") {
             out.capture_source = true;
-        } else if (name == "capture-device-id") {
+        } else if (name == "capture-device") {
             out.capture_device = true;
-        } else if (name == "audio-encoding" || name == "audio-channels"
-            || name == "audio-sample-rate") {
+        } else if (name == "force-audio-encoding" || name == "force-audio-channels"
+            || name == "force-audio-sample-rate") {
             out.audio_format = true;
         } else if (name == "audio-packet-frames") {
             out.packet_frames = true;

@@ -1,7 +1,7 @@
 // aqua_server_gui：桌面图形服务端入口（Dear ImGui + SDL3）。
 //
 // 与 aqua_server_cli 的关系：**参数解析完全复用 CLI 的那一份**（parse_server_cli），
-// 所以 --rpc-ip / --udp-port / --format / --capture-device … 的行为一字不差，
+// 所以 --bind-ipv4 / --udp-port / --force-audio-encoding / --capture-device … 的行为一字不差，
 // 不存在"GUI 有一套自己的默认值"这种漂移。命令行不传就是 CLI 的默认值。
 //
 // 职责边界：本文件只做"启动 + 主循环 + 收尾"；服务端生命周期在 server_session

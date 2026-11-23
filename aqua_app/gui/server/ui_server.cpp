@@ -164,7 +164,7 @@ bool parse_port(const char* text, std::uint16_t& out)
     return true;
 }
 
-// 只接受 IP 字面量（与 CLI 的 --rpc-ip 同一约定：不做 DNS）。
+// 只接受 IP 字面量（与 CLI 的 --bind-ipv4/--bind-ipv6 同一约定：不做 DNS）。
 bool parse_ip_literal(const char* text, asio::ip::address& out)
 {
     if (text == nullptr || *text == '\0') {
@@ -200,7 +200,7 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return fail("控制面端口必须是 1–65535");
     }
 
-    // 勾选框 = 是否服务该族。未勾选等价于 CLI 的 --udp-ipv4/-ipv6 none。
+    // 勾选框 = 是否服务该族。未勾选等价于 CLI 的 --bind-ipv4/--bind-ipv6 none。
     if (!s.ipv4_enabled && !s.ipv6_enabled) {
         return fail("至少启用一个数据面族：勾选 IPv4 或 IPv6");
     }
@@ -223,8 +223,8 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return fail("数据面端口必须是 1–65535");
     }
 
-    // 从 CLI 配置出发，只覆盖表单控制的字段：--audio-queue-capacity /
-    // --session-timeout / advertise 等参数仍然生效。
+    // 从 CLI 配置出发，只覆盖表单控制的字段：--session-timeout-ms /
+    // --session-reap-interval-ms / --allow-pcm-connection 等参数仍然生效。
     out = s.config;
 
 
@@ -447,7 +447,7 @@ void draw_config_card(ServerUiState& s)
     }
 
     // ---- 数据面：逐族勾选 + 绑定地址 ----
-    // 勾选框 = 是否服务该族（等价 CLI 的 --udp-ipv4/-ipv6 none）。留空不再表示
+    // 勾选框 = 是否服务该族（等价 CLI 的 --bind-ipv4/--bind-ipv6 none）。留空不再表示
     // "关闭"：两种表达方式并存时，界面上的空字符串到底算不算关，没人说得清。
     if (ImGui::BeginTable("##udp_bind", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("fam", ImGuiTableColumnFlags_WidthFixed, 78.0f);
@@ -457,7 +457,7 @@ void draw_config_card(ServerUiState& s)
         ImGui::TableNextColumn();
         ImGui::Checkbox("IPv4", &s.ipv4_enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("服务 IPv4 客户端。取消勾选 = 只开 IPv6（CLI 的 --udp-ipv4 none）。");
+            ImGui::SetTooltip("服务 IPv4 客户端。取消勾选 = 只开 IPv6（CLI 的 --bind-ipv4 none）。");
         }
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(!s.ipv4_enabled);
