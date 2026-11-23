@@ -185,8 +185,9 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
 | 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
-| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--playback-floor-target-ms`；仅 u64 路径 |
-| 固定模式起步 target | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS` |
+| 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--playback-floor-target-ms`；仅 u64 路径、仅自适应模式 |
+| 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--playback-fixed-target-ms` |
+| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（C ABI `jb_fixed_target` / GUI 兼容，不是毫秒映射） |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS` |
@@ -196,17 +197,23 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
   否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
 - 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
-  `[1, floor(capacity × 2/3)]`；固定模式取 4 槽。
+  `[1, floor(capacity × 2/3)]`；旧固定模式（C ABI/GUI）取 4 槽并走同一条 2/3 钳制。
+- `--playback-fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
+  `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`，
+  **只**受结构容量 `capacity−1` 约束（不套 2/3 比例），低于几何地板只 warn 不抬升；
+  必须 `< T_max`，负值/非有限值拒绝，且与 `--playback-floor-target-ms` 互斥。
+  它替换的是旧的布尔 `--playback-fixed-target`（固定 4 槽）——旧拼写已硬切为未知选项。
 - `--playback-startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
   合成；毫秒→槽用 `slots_for_ms_ceil`（向上取整，保证不低于指定值）。
-  不是持续生效的硬下限。
+  不是持续生效的硬下限。固定 target 模式下本项不参与（显式传入时启动期 warn 一次）。
 - `--playback-floor-target-ms`（高级 opt-in，默认 0 = 关闭）是**仅 u64 exact-media
   生产路径**的持续硬下限：>0 时 u64 起步 target 也抬到 `ceil(floor_ms / packet_ms)`；
   若该值超过起步结构比例 `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证
   floor < T_max）。u64 每次 target 评估取 `floor_ms = max(几何, 漂移, 手工)`。
   **u16 legacy 是冻结路径：完全忽略本项**，轨迹与 floor=0 逐位相同（确认 u16 会话后
   打一次 `event=playout.floor_target_ignored`）。它不是自动 profile，也不替代
-  startup target；详见 §4.3。
+  startup target；固定 target 模式下没有评估，所以**与 fixed >0 互斥**（配置两者会被拒绝，
+  不会静默忽略）。详见 §4.3。
 
 ### 4.2 几何地板、T_max、headroom
 
@@ -255,6 +262,21 @@ drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bou
 评估节拍。u16 legacy 冻结路径不读它：`effective_floor` 只取几何地板，因此同一输入下
 floor=20ms 与 floor=0 的 u16 轨迹逐位相同。连接期校验必须严格小于 T_max；越界拒绝启动，
 不静默钳制。
+
+**固定 target（`--playback-fixed-target-ms > 0`）不走上面的公式**：`update_target()` 完全
+不运行（5s 网格、事件触发、涨/跌票、reserve、漂移地板都停），因此也没有 `floor_ms` /
+`desired` / 评估日志。它只有一条解析：
+
+```text
+fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity - 1)
+initial_target = prefill_target = reset_target = fixed_slots
+```
+
+固定值必须 `< T_max`（启动/连接期各验一次；越界拒绝而不是钳制），但**不再**受
+`capacity × 2/3` 起步比例约束；低于几何地板时只打一次
+`event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
+`--playback-floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
+C ABI `jb_fixed_target != 0` / GUI 的旧布尔是**历史 4 槽**模式，不是毫秒映射（见 §8）。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -447,7 +469,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--playback-stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
 | `--playback-stall-decay` | 20 | ms/s；0 = 峰值永久保持；<0 = 默认 |
 | `--playback-stall-threshold-ms` | -1（auto） | **毫秒权威口径**；`>0` = 精确物理门（不套 15ms 下限）；`0` = 关检测；`<0` = auto = `max(5 × packet_ms, 15ms)`；非有限值拒绝；显式 `<15ms` 接受但启动期 warn |
-| `--playback-fixed-target` | off | 关闭自适应 target；固定 4 槽起步 |
+| `--playback-fixed-target-ms` | 0（自适应） | **毫秒权威的固定 target**；`>0` = 关闭全部自适应评估、起步/prefill/reset = `slots_for_ms_ceil(fixed_ms)` 槽；只受 `capacity−1` 约束（不套 2/3）；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；与 `--playback-floor-target-ms` 互斥；`--playback-startup-target-ms` 被忽略并 warn 一次；低于几何地板只 warn。旧布尔 `--playback-fixed-target` 已硬切移除 |
 | `--playback-no-conceal` | off | 关闭 PCM 缺槽填补（Opus PLC 不受影响） |
 | `--playback-no-splice` | off | 关闭接缝 crossfade |
 | `--playback-rate-control` | on | 连续速率执行器；接受显式 `=true/false` |
@@ -500,6 +522,17 @@ error/settle 两套窗口，不动跟随额度。
   仅作用于 u64 exact-media 生产路径；u16 legacy 冻结路径忽略它（>0 时在确认 u16
   会话后打一次 `event=playout.floor_target_ignored reason=u16_legacy`），**不因 u16
   拒绝该选项**。
+- `--playback-fixed-target-ms`：默认 0 = 自适应。>0 时同一套有限/`< T_max` 校验
+  （解析期按毫秒容量、连接期按实际槽几何各一次），另加两条交互规则：
+  - 与 `--playback-floor-target-ms > 0` **互斥**——固定模式不跑评估，floor 永远不会被
+    评估；两者同时给会被拒绝（`validate_client_playout_config`），不静默忽略。
+  - `--playback-startup-target-ms` 在固定模式下不参与：显式传入时启动期 warn 一次
+    （`event=client.fixed_target_startup_ignored`）；test-only 强制槽钩子同理
+    （`event=client.fixed_target_force_hook_ignored`，它只在评估里生效）。
+  - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
+    低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
+  - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
+    C ABI `jb_fixed_target` / GUI 的旧布尔仍保留 4 槽语义（不是毫秒映射，见 §8）。
 - `--playback-endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--playback-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -525,7 +558,7 @@ C API 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 cor
 | `playback_low_latency` | 0 = NONE+SHARED | 0 | 非 0 = LOW_LATENCY+SHARED（仅 Android） |
 | `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
 | `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
-| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = 固定 target |
+| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；C ABI 不暴露 `--playback-fixed-target-ms`） |
 | `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = 关闭 PCM 掩盖 |
 | `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
 | `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
@@ -547,7 +580,9 @@ C API 的 zero-init 映射只把 `>0` 写入该字段，所以 C API 仍无法�
 
 C API 不暴露 `--playback-no-splice`（内部 bool 固定生产默认），也不暴露
 `--playback-test-force-target-slots` / `--drop-audio-percent` 等测试钩子；同样**不暴露**
-`--playback-floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）。
+`--playback-floor-target-ms`（`playout_floor_target_ms` 无 C ABI 字段，恒为 0 = off）与
+`--playback-fixed-target-ms`（`playout_fixed_target_ms` 无 C ABI 字段，恒为 0）：C ABI 的
+`jb_fixed_target` 只表达历史"固定 4 槽"，**不映射**到毫秒口径。
 `--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
 服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。Core 的
 `ClientRuntimeConfig::request_packet_ms` 与 `ControlClient::StreamPreference::packet_ms`

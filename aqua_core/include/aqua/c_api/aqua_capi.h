@@ -159,7 +159,9 @@ typedef struct {
     // （连接不因此失败），降级结果经诊断 route_mode 观察。
     const char* playback_device_id;
     // 自适应 target（末尾追加）：0 = 自适应开（默认，快启小水位 +
-    // 按到达抖动动态调 target）；非 0 = 关闭，用既有固定 target/startup。
+    // 按到达抖动动态调 target）；非 0 = 关闭自适应，采用历史固定 4 槽起步。
+    // **语义冻结为历史"固定 4 槽"**（不是毫秒值映射）：C ABI 不暴露毫秒固定
+    // target（`--playback-fixed-target-ms` 是 CLI 口径），本字段保持不变。
     // 连接属性（JB 构造时确定），运行期不可切换。
     int32_t jb_fixed_target;
     // PCM concealment（末尾追加）：0 = 开启（默认，缺帧时重复上一个
@@ -307,7 +309,7 @@ typedef struct {
 // 与 Kotlin 的解码序。
 typedef struct {
     // ---- 决策层（legacy 字段名，值来自 playout_decision；adaptive=0 时全 0）----
-    int32_t adaptive; // 0 = 固定模式（--playback-fixed-target），target 不由 controller 输出
+    int32_t adaptive; // 0 = 固定模式（--playback-fixed-target-ms > 0 或 jb_fixed_target != 0），target 不由 controller 输出
     uint32_t desired_slots; // 未限速期望值；与 target_slots 不等 = 被限速/dwell/风暴冻结按住
     uint32_t min_slots; // 生效下限 = max(jb_min_target_slots, 几何地板 + 1)
     uint32_t max_slots; // 结构上限 = 2/3 × jb_capacity_slots

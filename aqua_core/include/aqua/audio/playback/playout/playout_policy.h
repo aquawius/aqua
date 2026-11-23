@@ -78,9 +78,15 @@ enum class PlayoutReanchorReason : std::uint8_t {
 
 struct PlayoutPolicyConfig {
     // 起步门槛（毫秒）：攒够这么多音频才开始推进播放头。由 runtime 注入
-    // （自适应 = max(startup_target, 几何地板 + 1) 槽 × packet_ms；固定模式 = 4 槽）。
+    // （自适应 = max(startup_target, 几何地板 + 1) 槽 × packet_ms；旧固定模式 = 4 槽；
+    // 固定毫秒模式由下面的 initial_target_slots 直接给出槽数）。
     // 默认 30 ms 只服务产品装配，测试必须显式给值。
     double initial_target_ms = 30.0;
+    // 固定毫秒 target（--playback-fixed-target-ms）解析出的**槽数**（0 = 由
+    // initial_target_ms 折槽）。>0 时 target_packets() 直接返回它：起步/prefill/reset
+    // 与请求毫秒严格同槽，不受 ms→槽 ceil 的浮点往返影响。仅固定毫秒模式写入
+    // （旧 4 槽/自适应保持 0，既有轨迹逐位不变）。
+    std::uint32_t initial_target_slots = 0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
     std::uint32_t reanchor_after_rejects = 3;
@@ -222,6 +228,10 @@ struct PlayoutPolicyConfig {
     {
         if (packet_ms <= 0.0) {
             return 1u;
+        }
+        // 固定毫秒 target：runtime 已在几何边界解析成槽数，直接用（不再折扣）。
+        if (initial_target_slots != 0) {
+            return initial_target_slots;
         }
         // 0 表示"不预填充"（测试与"立即开播"的配置需要它）；正数才钳到至少 1 包。
         if (initial_target_ms <= 0.0) {

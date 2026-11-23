@@ -228,6 +228,19 @@ TEST(AquaCapiTest, CreateDestroyCycleIsRepeatable)
     }
 }
 
+// jb_fixed_target 的 C ABI 语义冻结：非 0 = 历史固定 4 槽（**不是**毫秒映射）。
+// create 必须接受它；真实槽数/评估行为由 core 的 legacy 路径保证（回归在
+// aqua_runtime_tests 的 ClientRuntimeFixedTargetTest.LegacyFixedBoolStillStartsAtFourSlots）。
+TEST(AquaCapiTest, CreateAcceptsLegacyFixedTargetWithoutMillisecondMapping)
+{
+    auto cfg = make_config("127.0.0.1", 59999);
+    cfg.jb_fixed_target = 1; // 非 0 = 固定 target（历史 4 槽语义）
+    aqua_client_t* client = aqua_client_create(&cfg);
+    ASSERT_NE(client, nullptr) << "jb_fixed_target 非 0 不是非法配置";
+    EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_CREATED);
+    aqua_client_destroy(client);
+}
+
 // 起步目标播放设备（playback_device_id）：NULL/空串/有值三种形态 create
 // 均接受（设备有效性校验推迟到 start，由 core 回退系统默认兜底）。
 TEST(AquaCapiTest, CreateAcceptsInitialPlaybackDevice)

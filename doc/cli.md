@@ -278,7 +278,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--playback-stall-threshold-ms <ms>` | stall 门阈值，**毫秒权威口径**（默认 `-1` = auto：`max(5 × packet_ms, 15ms)`）。`0` = 关检测（每个到达间隔都进 J，即裸 RFC 3550，这是“stall 剔除到底有没有用”的 A/B 开关）；`>0` = **精确物理门**，不套 15ms 下限（10 就是 10ms）；任意负值 = auto；非有限值拒绝。显式值 `<15ms` 与正常采集块成串间隔（约 7–11ms）重叠，稳态发送可能被判成 stall：值仍被接受，但启动期打一次 `event=client.stall_gate_below_floor`。只影响自适应 target 路径。 |
 | `--playback-event-eval-threshold-ms <ms>` | stall 事件触发 target 评估的 `stall_peak_ms` 阈值（**毫秒口径**）：`>0` 超过即立即评估（不等 5s 网格）；`0` 关闭事件触发；负值/非有限值报错。默认 30ms，只作用于 u64 生产路径且仅在自适应 target 开时生效；u16 冻结路径永不触发。调参建议见 [playback_tuning.md](playback_tuning.md)。 |
 | `--playback-event-eval-interval-ms <ms>` | 两次事件评估的最小真实间隔；默认 1000ms。阈值 >0 时必须 >0（否则报错）；阈值 = 0 时 `≤0` 表示事件触发彻底关闭。一次触发只做一次常规评估；重复触发按本间隔合并，相等时间戳的重复 push 合并为同一拍，时钟回退按重置处理；不重排 5s 周期网格。 |
-| `--playback-fixed-target` | 关闭自适应 target：固定起步目标、不跟随实测抖动（A/B 基线）。 |
+| `--playback-fixed-target-ms <ms>` | **固定 target，毫秒是权威口径**：`0` = 自适应（默认，行为与基线逐位一致）；`>0` = **关闭整个自适应评估**（5s 周期网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行），起步/prefill/reset target 固定为 `slots_for_ms_ceil(fixed_ms)` 槽，连接期不再跟随实测抖动。固定槽数**只受结构容量**（`capacity−1`）约束，不套自适应起步的 `capacity×2/3` 比例；低于几何地板只 warn 一次、不拒绝也不抬升（`event=client.fixed_target_below_floor`）。必须有限且**严格小于** `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）；`>= T_max` 在启动/连接时明确报错拒绝，**绝不静默钳制**；负值/非有限值拒绝。与 `--playback-floor-target-ms` **互斥**（固定模式不评估 floor，静默忽略显式下限不可接受）；`--playback-startup-target-ms` 在固定模式下被忽略，显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。与 startup/floor 三者的区别见 [client_playback.md](client_playback.md) §5.5。 |
 | `--playback-no-conceal` | 关闭 PCM 缺槽填补；Opus 的 PLC 不受影响。 |
 | `--playback-no-splice` | 关闭接缝 crossfade，使用整包硬拼接（bit-exact A/B 用）。 |
 | `--playback-trace` | 逐包一行 `event=playout.pot`（trace 级）；打开但级别不到 trace 时启动期 `event=cli.trace_filtered` warn。建议配 `--log-file`。 |
@@ -299,6 +299,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 |---|---|
 | `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--playback-capacity-ms` / `--playback-startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
 | `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--playback-stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C ABI/GUI 的旧包周期字段仍保留兼容，见 [configuration.md](configuration.md) §8。 |
+| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--playback-fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C ABI `jb_fixed_target` / GUI 仍保留"非 0 = 历史固定 4 槽"的兼容语义，见 [configuration.md](configuration.md) §8。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | server 的 `--rpc-ip` / `--rpc-port` / `--udp-ipv4` / `--udp-ipv6` / `--udp-advertise-*` | **已移除**。控制面与数据面共用逐族地址：`--bind-ipv4` / `--bind-ipv6` / `--tcp-port` / `--udp-port`；数据面地址不再通告，客户端用控制连接对端地址。 |
@@ -339,13 +340,17 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 
 - client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
   `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/
-  floor target/heartbeat/UDP override/device/buffer，并另打印
+  floor target/fixed target/heartbeat/UDP override/device/buffer，并另打印
   `event=cli.playback_options ...`（来源后缀 `capacity_source=`/
-  `startup_target_source=`/`floor_target_source=`/`stall_*_source=` = `cli`|`default`）。
+  `startup_target_source=`/`floor_target_source=`/`fixed_target_source=`/
+  `stall_*_source=` = `cli`|`default`）。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
 - 来源后缀（`capacity_source=`/`startup_target_source=`/`floor_target_source=`/
-  `stall_*_source=` = `cli`|`default`）由 parser 显式赋值；显式传对应 `--playback-*`
-  时打印 `cli`。`--playback-floor-target-ms` 显式传 `0`（关闭）也算 `cli`。
+  `fixed_target_source=`/`stall_*_source=` = `cli`|`default`）由 parser 显式赋值；
+  显式传对应 `--playback-*` 时打印 `cli`。`--playback-floor-target-ms` 显式传 `0`
+  （关闭）也算 `cli`；`--playback-fixed-target-ms 0`（自适应）同理。
+- 固定 target 生效时连接期另打一行 `event=client.playout_fixed_target`
+  （`source=ms|legacy_four_slots`、`fixed_target_ms`、解析后的槽数、T_max/初始 target）。
 - `--playback-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），
   不会静默“开了没输出”。
 

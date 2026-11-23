@@ -10,7 +10,7 @@
 # （server_runtime.cpp / audio_network_dispatcher.cpp 在 aqua_server_core，
 # 客户端侧 client_runtime.cpp 在 aqua_client_core）；此外 server/client runtime
 # 用例是真在 loopback 上拉起对端（udp_server / control_server 收包）来驱动客户端
-# 状态机的（client_runtime_ah_diag / _resync_resilience / _push_gate），
+# 状态机的（client_runtime_ah_diag / _resync_resilience / _push_gate / _fixed_target），
 # 单链一侧会缺符号。
 
 find_package(Threads REQUIRED) # std::jthread / std::thread（Linux 需 -pthread）
@@ -30,6 +30,7 @@ set(AQUA_RUNTIME_TEST_SOURCES
         client_runtime_push_gate_test.cpp
         client_runtime_resync_resilience_test.cpp
         client_runtime_ah_diag_test.cpp
+        client_runtime_fixed_target_test.cpp
         packet_geometry_test.cpp
         runtime_state_test.cpp
 )

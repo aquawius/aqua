@@ -220,8 +220,9 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 // 的代价是 busy≈25% rx、underrun≈30%，而 UDP 零丢包。
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
-// 固定 target 模式（--playback-fixed-target）下的起步槽数；自适应模式由
-// ClientRuntime 按几何地板 + 1 与 startup-target 注入 initial_target_ms。
+// 历史固定 target 模式下的起步槽数：C ABI `jb_fixed_target != 0` 与 GUI 的旧布尔
+// 仍表达这一语义（--playback-fixed-target-ms > 0 走毫秒解析，不用本值）。
+// 自适应模式由 ClientRuntime 按几何地板 + 1 与 startup-target 注入 initial_target_ms。
 inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
 
 // target 评估周期（ns）：target 是秒级慢变设定值，每 5s 才评估一次；上涨/下降

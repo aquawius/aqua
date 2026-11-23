@@ -140,9 +140,17 @@ PlayoutController::PlayoutController(std::unique_ptr<net::PacketStore> store,
 
 std::uint32_t PlayoutController::startup_target_packets(bool u64_session) const noexcept
 {
+    const auto configured = policy_.config().target_packets(packet_ms());
+    // 固定毫秒 target（--playback-fixed-target-ms）：槽数由 runtime 在几何边界解析，
+    // 这里只做**结构性**上限（target 必须留在窗口内：capacity−1）。不套 capacity×2/3
+    // 的产品比例，也不借用 floor/几何地板——固定就是固定，低于几何地板由 runtime
+    // warn。u16 legacy 会话同样按固定值起步（固定模式没有 u64/u16 分叉）。
+    if (policy_.config().initial_target_slots != 0) {
+        const auto ceiling = capacity_slots_ > 0 ? capacity_slots_ - 1 : 1u;
+        return std::min(configured, std::max(1u, ceiling));
+    }
     // u16 legacy 冻结路径：手工下限完全不参与播种，返回旧的 configured/startup 值。
     // 会话类型只能由 has_u64_media() 动态判定；构造/首包前调用方传 false。
-    const auto configured = policy_.config().target_packets(packet_ms());
     const auto floor_min_ms = policy_.config().target_floor_min_ms;
     const auto ptime = packet_ms();
     if (!u64_session || floor_min_ms <= 0.0 || ptime <= 0.0) {

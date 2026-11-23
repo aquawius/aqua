@@ -224,6 +224,20 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     if (const auto floor_error = validate_playout_floor_target(config)) {
         return floor_error;
     }
+    // 固定 target 同一套 T_max 口径（有限 / >=0 / 严格 < T_max）。
+    if (const auto fixed_error = validate_playout_fixed_target(config)) {
+        return fixed_error;
+    }
+    // 固定 target 与手工下限互斥：固定模式完全跳过自适应评估（周期/事件/涨跌/
+    // reserve/漂移地板都不跑），floor 永远不会被评估。静默忽略一个显式配置比拒绝
+    // 更糟——用户会以为它在生效。
+    if (resolve_playout_target_mode(config).fixed && config.playout_floor_target_ms > 0.0) {
+        return std::string {
+            "playout_floor_target_ms must be 0 when the fixed target is active "
+            "(--playback-fixed-target-ms > 0 or a frontend fixed target): the fixed target "
+            "skips every adaptive evaluation, so the floor would never be evaluated"
+        };
+    }
     if (const auto error = require_finite(
             "playout_stall_peak_cap_ms", config.playout_stall_peak_cap_ms)) {
         return error;
@@ -367,10 +381,42 @@ double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double pa
     return audio::PlayoutPolicyConfig { }.stall_cap_ms;
 }
 
-// 见 client_runtime_config.h：手工 target 硬下限的合法性由 Core 守，CLI 只转译。
-// T_max 与 PlayoutController::max_target_slots() 同口径（u64 生产路径）：
-// capacity 槽减去 headroom 时间量折成的槽数，再乘回 packet_ms。下限 >= T_max 时
-// target_ms_for 的 [floor, T_max] 区间会反转，等于把安全帽击穿，所以必须拒绝。
+// 见 client_runtime_config.h：手工 target 硬下限与固定 target 的合法性由 Core 守，
+// CLI 只转译。T_max 与 PlayoutController::max_target_slots() 同口径（u64 生产路径）：
+// capacity 槽减去 headroom 时间量折成的槽数，再乘回 packet_ms。下限/固定值 >= T_max
+// 时 target_ms_for 的 [floor, T_max] 区间会反转（或固定值顶到结构上限），等于把安全帽
+// 击穿，所以必须拒绝。两种字段共用这一个口径，避免两份 T_max 各自漂移。
+namespace {
+
+struct PlayoutTargetCeiling {
+    double t_max_ms = 0.0;
+    double capacity_ms = 0.0;
+};
+
+PlayoutTargetCeiling playout_target_ceiling(const ClientRuntimeConfig& config,
+    std::uint32_t capacity_slots, double packet_ms) noexcept
+{
+    const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
+    PlayoutTargetCeiling ceiling;
+    ceiling.capacity_ms = config.playout_capacity_ms;
+    if (capacity_slots != 0 && packet_ms > 0.0) {
+        const auto headroom_slots = static_cast<std::uint32_t>(
+            std::ceil(headroom_ms / packet_ms));
+        const auto max_slots = capacity_slots > headroom_slots
+            ? capacity_slots - headroom_slots
+            : 1u;
+        ceiling.t_max_ms = static_cast<double>(max_slots) * packet_ms;
+        ceiling.capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
+    } else {
+        // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
+        // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
+        ceiling.t_max_ms = config.playout_capacity_ms - headroom_ms;
+    }
+    return ceiling;
+}
+
+} // namespace
+
 std::optional<std::string> validate_playout_floor_target(
     const ClientRuntimeConfig& config, std::uint32_t capacity_slots, double packet_ms)
 {
@@ -385,29 +431,92 @@ std::optional<std::string> validate_playout_floor_target(
         return std::nullopt;
     }
     const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
-    double t_max_ms = 0.0;
-    double capacity_ms = config.playout_capacity_ms;
-    if (capacity_slots != 0 && packet_ms > 0.0) {
-        const auto headroom_slots = static_cast<std::uint32_t>(
-            std::ceil(headroom_ms / packet_ms));
-        const auto max_slots = capacity_slots > headroom_slots
-            ? capacity_slots - headroom_slots
-            : 1u;
-        t_max_ms = static_cast<double>(max_slots) * packet_ms;
-        capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
-    } else {
-        // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
-        // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
-        t_max_ms = config.playout_capacity_ms - headroom_ms;
-    }
-    if (floor_ms >= t_max_ms) {
+    const auto ceiling = playout_target_ceiling(config, capacity_slots, packet_ms);
+    if (floor_ms >= ceiling.t_max_ms) {
         return std::format(
             "playout_floor_target_ms ({:g} ms) must be strictly less than T_max "
             "({:.3f} ms = capacity {:.3f} ms - {:g} ms headroom); raise "
             "--playback-capacity-ms or lower --playback-floor-target-ms",
-            floor_ms, t_max_ms, capacity_ms, headroom_ms);
+            floor_ms, ceiling.t_max_ms, ceiling.capacity_ms, headroom_ms);
     }
     return std::nullopt;
+}
+
+std::optional<std::string> validate_playout_fixed_target(
+    const ClientRuntimeConfig& config, std::uint32_t capacity_slots, double packet_ms)
+{
+    const auto fixed_ms = config.playout_fixed_target_ms;
+    if (!std::isfinite(fixed_ms)) {
+        return std::string { "playout_fixed_target_ms must be a finite number" };
+    }
+    if (fixed_ms < 0.0) {
+        return std::string { "playout_fixed_target_ms must be >= 0 (0 = adaptive)" };
+    }
+    if (fixed_ms == 0.0) {
+        return std::nullopt;
+    }
+    const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
+    const auto ceiling = playout_target_ceiling(config, capacity_slots, packet_ms);
+    if (fixed_ms >= ceiling.t_max_ms) {
+        return std::format(
+            "playout_fixed_target_ms ({:g} ms) must be strictly less than T_max "
+            "({:.3f} ms = capacity {:.3f} ms - {:g} ms headroom); raise "
+            "--playback-capacity-ms or lower --playback-fixed-target-ms",
+            fixed_ms, ceiling.t_max_ms, ceiling.capacity_ms, headroom_ms);
+    }
+    return std::nullopt;
+}
+
+PlayoutTargetMode resolve_playout_target_mode(const ClientRuntimeConfig& config) noexcept
+{
+    PlayoutTargetMode mode;
+    // 毫秒字段是权威口径；旧布尔只在毫秒字段关闭时表达"历史固定 4 槽"。
+    if (config.playout_fixed_target_ms > 0.0 && std::isfinite(config.playout_fixed_target_ms)) {
+        mode.fixed = true;
+        mode.fixed_ms = config.playout_fixed_target_ms;
+    } else if (!config.playout_adaptive_target) {
+        mode.fixed = true;
+        mode.legacy_four_slots = true;
+    }
+    if (mode.fixed_ms > 0.0) {
+        // 这两个旋钮只服务自适应评估/起步抬升；固定毫秒模式下没有评估、也不抬起步，
+        // 显式配置了却在暗中失效是最糟的体验，启动期各警告一次。旧布尔（C ABI/GUI
+        // 的 4 槽兼容路径）保持既有静默语义，不新增日志噪声。
+        const auto& provenance = config.playout_option_provenance;
+        mode.startup_target_ignored = provenance.startup_target
+            || config.playout_startup_target_slots != 0;
+        mode.test_force_hook_inert = config.playout_test_force_target_slots != 0;
+    }
+    return mode;
+}
+
+bool playout_target_is_adaptive(const ClientRuntimeConfig& config) noexcept
+{
+    return !resolve_playout_target_mode(config).fixed;
+}
+
+PlayoutFixedTargetGeometry resolve_playout_fixed_target_geometry(
+    const ClientRuntimeConfig& config, std::uint32_t frame_count, std::uint32_t sample_rate,
+    std::uint32_t geometric_floor_slots, std::uint32_t capacity_slots) noexcept
+{
+    PlayoutFixedTargetGeometry geometry;
+    if (!(config.playout_fixed_target_ms > 0.0)
+        || !std::isfinite(config.playout_fixed_target_ms)) {
+        return geometry; // legacy 4 槽 / 自适应：槽数由旧的起步逻辑处理
+    }
+    // 唯一 fixed_ms → 槽换算点：向上取整守住"不低于请求值"。
+    auto slots = config::slots_for_ms_ceil(
+        config.playout_fixed_target_ms, frame_count, sample_rate);
+    if (slots == 0) {
+        return geometry; // 几何不可用（调用方已保证 F/采样率 > 0；防御性返回 0）
+    }
+    // 固定 target 只受**结构性容量**约束：target 必须留在窗口内（capacity−1）。
+    // 不套自适应起步的 capacity×2/3 产品比例——那会把用户明确要求的固定值悄悄改小。
+    const auto ceiling = capacity_slots > 0 ? capacity_slots - 1 : 1u;
+    slots = std::clamp(slots, 1u, std::max(1u, ceiling));
+    geometry.slots = slots;
+    geometry.below_geometric_floor = slots < geometric_floor_slots;
+    return geometry;
 }
 
 bool ClientRuntime::start()
@@ -434,6 +543,27 @@ bool ClientRuntime::start()
             aqua::log_quote(*floor_error));
         stop_locked();
         return false;
+    }
+    // 固定 target：同一套与几何无关的合法性（有限、>=0、< capacity−headroom），
+    // 连接成功后再按真实槽几何精确校验。
+    if (const auto fixed_error = validate_playout_fixed_target(config_)) {
+        log_error_fmt("event=client.config_rejected reason=invalid_fixed_target err=\"{}\"",
+            aqua::log_quote(*fixed_error));
+        stop_locked();
+        return false;
+    }
+    // 固定模式下被忽略的旋钮：显式配置不能静默失效。只依赖配置，start 期打一次。
+    {
+        const auto target_mode = resolve_playout_target_mode(config_);
+        if (target_mode.startup_target_ignored) {
+            log_warn_fmt("event=client.fixed_target_startup_ignored fixed_target_ms={:g} startup_target_ms={:g} startup_target_slots={} note=\"fixed target mode does not use the startup target; it only applies to the adaptive starting target\"",
+                target_mode.fixed_ms, config_.playout_startup_target_ms,
+                config_.playout_startup_target_slots);
+        }
+        if (target_mode.test_force_hook_inert) {
+            log_warn_fmt("event=client.fixed_target_force_hook_ignored fixed_target_ms={:g} force_target_slots={} note=\"the forced-target test hook runs inside the adaptive evaluation, which fixed target mode skips\"",
+                target_mode.fixed_ms, config_.playout_test_force_target_slots);
+        }
     }
     // 其余 playout 数值旋钮（capacity / startup / stall cap / decay / threshold /
     // 事件评估 / drop 百分比）：非有限值必须在碰设备和网络之前拒绝，否则会以
@@ -951,6 +1081,15 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         stop_locked();
         return false;
     }
+    // 固定 target 也在连接期按**会话实际几何**再验一次（CLI/start 期只能按毫秒容量
+    // 估算 T_max；槽取整会让实际 T_max 略偏离）。越界拒绝启动，绝不静默钳制。
+    if (const auto fixed_error = validate_playout_fixed_target(
+            config_, resolved_capacity_slots, packet_ms)) {
+        log_error_fmt("event=client.playback_setup_failed reason=invalid_fixed_target capacity_slots={} packet_ms={:.3f} err=\"{}\"",
+            resolved_capacity_slots, packet_ms, aqua::log_quote(*fixed_error));
+        stop_locked();
+        return false;
+    }
     const auto headroom_slots = static_cast<std::uint32_t>(std::ceil(
         audio::PlayoutPolicyConfig { }.target_headroom_ms / packet_ms));
     const auto max_target_slots = resolved_capacity_slots > headroom_slots
@@ -966,16 +1105,42 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         resolved_capacity_slots > 0 ? resolved_capacity_slots - 1 : 0);
     applied_geometric_floor_slots_.store(geometric_floor, std::memory_order_relaxed);
 
-    // 起步 target（槽）：自适应模式取"几何地板 + 1"与配置下限的较大者；
-    // 固定模式取历史默认 4 槽。上限是容量 × 结构比例——留给抖动吸收。
-    std::uint32_t initial_target_slots = config_.playout_adaptive_target
-        ? std::max(resolved_startup_target_slots,
-              geometric_floor + static_cast<std::uint32_t>(1))
-        : config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS;
+    // 起步 target（槽）由 Core 的 target 模式决定：
+    //   - 固定毫秒：ceil(fixed_ms / 槽) 槽（slots_for_ms_ceil 守住"不低于请求值"），
+    //     只受结构容量（capacity−1）约束；固定目标**不套** capacity×2/3 的产品比例，
+    //     也不被几何地板抬高（低于地板只 warn，见下）。
+    //   - 旧固定 4 槽（C ABI/GUI 兼容）：历史值 + 同一条 2/3 钳制，行为逐位不变。
+    //   - 自适应（默认）：max(startup, 几何地板 + 1)，钳到 2/3 上限（留抖动吸收）。
+    const auto target_mode = resolve_playout_target_mode(config_);
+    const auto fixed_geometry = resolve_playout_fixed_target_geometry(config_,
+        frame_count, format.sample_rate, geometric_floor, resolved_capacity_slots);
     const auto target_cap = std::max<std::uint32_t>(1,
         static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
             * config::PLAYOUT_TARGET_CAPACITY_RATIO));
-    initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
+    std::uint32_t initial_target_slots = 0;
+    if (target_mode.legacy_four_slots) {
+        initial_target_slots = std::clamp(
+            config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS, 1u, target_cap);
+    } else if (target_mode.fixed) {
+        initial_target_slots = fixed_geometry.slots;
+    } else {
+        initial_target_slots = std::max(resolved_startup_target_slots,
+            geometric_floor + static_cast<std::uint32_t>(1));
+        initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
+    }
+    if (target_mode.fixed) {
+        log_info_fmt("event=client.playout_fixed_target source={} fixed_target_ms={:g} fixed_target_slots={} t_max_ms={:.3f} max_target_slots={} initial_target_slots={}",
+            target_mode.legacy_four_slots ? "legacy_four_slots" : "ms",
+            target_mode.fixed_ms, initial_target_slots,
+            static_cast<double>(max_target_slots) * packet_ms, max_target_slots,
+            initial_target_slots);
+        // 低于几何地板只警告（固定就是固定）：target 比一次 callback 能抽走的还浅，
+        // 每拍都可能欠载。不拒绝、也不偷偷抬高。
+        if (fixed_geometry.below_geometric_floor) {
+            log_warn_fmt("event=client.fixed_target_below_floor fixed_target_ms={:g} fixed_target_slots={} geometric_floor_slots={} note=\"fixed target is not raised to the geometric floor; a playback callback can drain more than the target\"",
+                target_mode.fixed_ms, initial_target_slots, geometric_floor);
+        }
+    }
     // ClientRuntime 只有一条媒体路径：u64 exact-media（push_received_frame 恒调用
     // u64 push 重载）。u16 legacy 只存在于直接构造 PlayoutController 的旧调用方，
     // 因此这里的 floor 播种只作用于 u64 生产会话；u16 冻结由 controller 内部的
@@ -984,6 +1149,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 手工硬下限也约束**起步**：开播/prefill/reset 重播种都走 policy.initial_target_ms
     // 与 controller 的 startup 口径；不抬这一项就会出现"开播低于请求下限、等第一次
     // 5s 评估才抬"的窗口。floor 只允许把上限从 2/3 比例放宽到 T_max，绝不越过 T_max。
+    // 固定 target 与 floor 互斥（validate_client_playout_config 已拒绝），所以固定
+    // 模式下这一段不会执行。
     if (kSessionUsesU64ExactMedia && config_.playout_floor_target_ms > 0.0) {
         const auto floor_target_slots = config::slots_for_ms_ceil(
             config_.playout_floor_target_ms, frame_count, format.sample_rate);
@@ -1013,9 +1180,16 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     audio::PlayoutPolicyConfig policy;
     policy.initial_target_ms = playout_initial_target_ms_;
+    // 固定毫秒 target：把**已解析的槽数**交给策略，起步/prefill/reset 都直接用它，
+    // 避免 ms→槽 ceil 在浮点往返里漂成别的槽数。legacy 4 槽/自适应不写（走
+    // initial_target_ms 的既有路径，行为逐位不变）。
+    policy.initial_target_slots = (target_mode.fixed && !target_mode.legacy_four_slots)
+        ? initial_target_slots
+        : 0u;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
     // 手工 target 硬下限（0 = 关闭，默认 → 策略行为逐位不变）。controller 在每次
     // 评估里把它并进 effective_floor，并在构造/reset/prefill 时抬起步 target。
+    // 固定 target 与 floor 互斥（连接期已由 start 的聚合校验拒绝），这里 0 即可。
     policy.target_floor_min_ms = config_.playout_floor_target_ms;
     // 现场旋钮必须真的接进策略，否则"解析了、记录了、没生效"：
     //   --playback-no-conceal：PCM 缺槽填 0ms（Opus PLC 不受影响）
@@ -1096,7 +1270,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     auto arrival_observer =
         [estimator = estimator_, store = playout_store_.get(), packet_ms,
             tracker = source_clock_.get(),
-            adaptive = config_.playout_adaptive_target,
+            adaptive = playout_target_is_adaptive(config_),
             push_gate = push_gate_,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
@@ -2162,7 +2336,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
 
     // ---- 目标水位的决策输入 ----
     auto& pd = snapshot.playout_decision;
-    pd.adaptive = config_.playout_adaptive_target;
+    {
+        const auto target_mode = resolve_playout_target_mode(config_);
+        pd.adaptive = !target_mode.fixed;
+        pd.fixed_target_ms = target_mode.fixed_ms;
+    }
     pd.geometric_floor_slots = applied_geometric_floor_slots_.load(std::memory_order_relaxed);
     if (estimator_ != nullptr) {
         const auto estimates = estimator_->estimates();

@@ -6,7 +6,8 @@
 本文与上述文档冲突时，以代码和 `configuration.md` 为准。
 
 当前默认：`capacity=110ms`，`startup target=11ms`，`floor target=0ms（off）`，
-`stall cap=44ms`，stall 事件触发评估 `30ms/1000ms`，WASAPI endpoint padding `1.5`。
+`fixed target=0ms（自适应）`，`stall cap=44ms`，stall 事件触发评估 `30ms/1000ms`，
+WASAPI endpoint padding `1.5`。
 
 本文的公式与 `T_max` 口径针对 **u64 生产路径**；u16 冻结路径保持旧的 `capacity−2`
 几何，不适用本指南，也不得作为产品行为宣传。
@@ -33,7 +34,9 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 4. 选 stall 事件触发阈值：要高于 clean 段最大 stall。
 5. startup target：只影响起步，不影响稳态。
 6. （可选）floor target：仅在需要固定最低延迟时使用（默认 off），必须 `< T_max`。
-7. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
+7. （可选，A/B）fixed target：把 T 钉死成常量、关闭自适应评估，必须 `< T_max`，
+   且不能与 floor target 同时给。
+8. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
 
 **一次只改一个参数，每次 2–4 分钟，不切歌。**
 
@@ -117,6 +120,36 @@ auto 取值：
   正常调参优先用 capacity/stall cap，不要默认打开它。
 - 例：`--playback-floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会
   稳定保持在 20ms（不再回落到 drift floor 的 18ms），burst 时仍可被抖动项抬高。
+
+### fixed target（高级 opt-in，A/B 基线）
+
+`--playback-fixed-target-ms <ms>` 把 T 钉成一个**毫秒常量**，默认 `0` = 自适应（不改变
+任何基线行为）。`>0` 时：
+
+- 关闭整个自适应评估：5s 网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行；
+- 起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)` 槽，只受结构容量
+  `capacity−1` 约束（**不套** `capacity×2/3` 起步比例）；
+- 必须严格小于 `T_max`（默认 90ms），否则启动/连接拒绝；负值/非有限值拒绝；
+- 与 `--playback-floor-target-ms` **互斥**；`--playback-startup-target-ms` 会被忽略并
+  warn 一次（test-only 强制槽钩子同理 inert）；
+- 低于几何地板只 warn（`event=client.fixed_target_below_floor`），不拒绝、不抬升——
+  这种配置下每拍欠载是预期代价，适合 A/B 对照而不是产品档位。
+
+旧布尔 `--playback-fixed-target` 已硬切移除，它固定是 **4 槽**（与 ptime 无关）。按 ptime
+换算成毫秒的等效值（旧 4 槽 → `--playback-fixed-target-ms`）：
+
+| ptime（槽宽） | 旧 4 槽等效 | 说明 |
+|---:|---:|---|
+| 2ms（PCM 默认） | 8ms | `--playback-fixed-target-ms 8` |
+| 2.5ms | 10ms | `--playback-fixed-target-ms 10` |
+| 3.65ms（旧 master） | 14.6ms | 旧 4 槽 ≈ 14.58ms，取 15ms 更保守 |
+| 5ms（Opus 默认） | 20ms | `--playback-fixed-target-ms 20` |
+| 10ms | 40ms | `--playback-fixed-target-ms 40` |
+| 20ms | 80ms | `--playback-fixed-target-ms 80` |
+
+注意旧 4 槽模式在 GUI / C ABI 里仍保留（`jb_fixed_target != 0`），它**不是**毫秒映射；
+CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建议选与当前 clean T 接近的
+固定值，否则差异会混入延迟档位变化。
 
 ### stall 门（`--playback-stall-threshold-ms`）
 
@@ -213,6 +246,8 @@ auto 取值：
 - 不要改 clean/fall/high_water/floor；
 - 不要把 `--playback-floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定
   最低延迟”的高级场景，会永久抬高延迟；u16 冻结路径配置它不会生效（只有一次性诊断）；
+- 不要把 `--playback-fixed-target-ms` 当产品档位：它关闭全部自适应评估，只用于 A/B 基线；
+  与 floor target 同时给会被拒绝；
 - 不要用 per-packet 高分位替换 tail；
 - 不要把 2.4G 的 drop 追到 0；
 - 不要用加大缓冲去修采集侧源断档。

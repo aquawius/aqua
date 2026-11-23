@@ -180,7 +180,7 @@ C API 的 zero-init 惯例：**0 / 负值 / 非有限 = 采用 core 默认值**�
 | `playback_low_latency` | 0 = NONE + SHARED | 非 0 = LOW_LATENCY + SHARED。 |
 | `playback_prefer_current` | 0 = FollowSystem | App 当前恒 false（保留参数对齐 ABI）。 |
 | `playback_device_id` | null/空 = 跟随系统 | 有值 = 指定设备（Android `"android:N"`）。 |
-| `jb_fixed_target` | 0 = 自适应开 | 非 0 = 关闭自适应。 |
+| `jb_fixed_target` | 0 = 自适应开 | 非 0 = 历史固定 4 槽（不是毫秒映射）。 |
 | `jb_disable_concealment` | 0 = 掩盖开 | 非 0 = 关闭 PCM 掩盖。 |
 
 完整字段与 C API 默认值见 [configuration.md](configuration.md) §8；不要在本文件再维护

@@ -30,6 +30,7 @@ const PlayoutNumericField kPlayoutNumericFields[] {
     { "playout_capacity_ms", &aqua::runtime::ClientRuntimeConfig::playout_capacity_ms },
     { "playout_startup_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_startup_target_ms },
     { "playout_floor_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_floor_target_ms },
+    { "playout_fixed_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_fixed_target_ms },
     { "playout_stall_peak_cap_ms", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_ms },
     { "playout_stall_peak_cap_slots", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_slots },
     { "estimator_stall_peak_decay_ms_per_sec",
@@ -274,6 +275,253 @@ TEST(ClientRuntimeConfigTest, StartRejectsInvalidFloorTarget)
         EXPECT_FALSE(runtime.start());
         EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
     }
+}
+
+// 固定 target（--playback-fixed-target-ms）的 Core 校验与 floor 同一套口径：
+//   0 = 自适应（永远合法）；负值/非有限值拒绝；>0 必须严格小于 T_max。
+// 尚无会话几何时 T_max 按毫秒容量 − 20ms headroom 估算；连接期还会用换算后的
+// 实际 capacity_slots/packet_ms 再验一次（见下面的 geometry 用例）。
+TEST(ClientRuntimeConfigTest, FixedTargetValidatorRejectsInvalidAndAtOrAboveTMax)
+{
+    auto cfg = make_valid_config();
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "默认自适应";
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+
+    cfg.playout_fixed_target_ms = 20.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+
+    cfg.playout_fixed_target_ms = -1.0;
+    const auto negative = aqua::runtime::validate_playout_fixed_target(cfg);
+    ASSERT_TRUE(negative.has_value());
+    EXPECT_NE(negative->find(">= 0"), std::string::npos) << *negative;
+
+    cfg.playout_fixed_target_ms = std::numeric_limits<double>::infinity();
+    const auto infinite = aqua::runtime::validate_playout_fixed_target(cfg);
+    ASSERT_TRUE(infinite.has_value());
+    EXPECT_NE(infinite->find("finite"), std::string::npos) << *infinite;
+
+    cfg.playout_fixed_target_ms = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+
+    // 默认 capacity=110ms => T_max=90ms：89.9 合法、90 及以上拒绝（绝不静默钳制）。
+    cfg.playout_fixed_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+    cfg.playout_fixed_target_ms = 90.0;
+    const auto at_tmax = aqua::runtime::validate_playout_fixed_target(cfg);
+    ASSERT_TRUE(at_tmax.has_value());
+    EXPECT_NE(at_tmax->find("T_max"), std::string::npos) << *at_tmax;
+    cfg.playout_fixed_target_ms = 120.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+
+    // capacity 移动 T_max：160ms => 140ms。
+    cfg.playout_capacity_ms = 160.0;
+    cfg.playout_fixed_target_ms = 139.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+    cfg.playout_fixed_target_ms = 140.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+}
+
+// 连接期精确几何：与 floor 用例同一组边界。capacity 55 槽 × 2ms，headroom 20ms
+// 折 10 槽 => T_max = 45×2 = 90ms；5ms 槽 22 槽 => T_max = 18×5 = 90ms；
+// 7ms 帧 16 槽（110ms 容量四舍五入）=> T_max = 13×7 = 91ms。
+TEST(ClientRuntimeConfigTest, FixedTargetValidatorUsesExactSessionGeometry)
+{
+    auto cfg = make_valid_config();
+    cfg.playout_fixed_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg, 55, 2.0).has_value());
+    cfg.playout_fixed_target_ms = 90.0;
+    const auto at_tmax = aqua::runtime::validate_playout_fixed_target(cfg, 55, 2.0);
+    ASSERT_TRUE(at_tmax.has_value());
+    EXPECT_NE(at_tmax->find("T_max"), std::string::npos) << *at_tmax;
+
+    cfg.playout_fixed_target_ms = 89.9;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg, 22, 5.0).has_value());
+    cfg.playout_fixed_target_ms = 90.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_fixed_target(cfg, 22, 5.0).has_value());
+
+    cfg.playout_fixed_target_ms = 90.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg, 16, 7.0).has_value());
+    cfg.playout_fixed_target_ms = 91.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_fixed_target(cfg, 16, 7.0).has_value());
+}
+
+// 固定 target 与手工 floor 互斥：固定模式跳过全部自适应评估，floor 永远不会被
+// 评估；静默忽略显式配置不可接受，聚合校验必须拒绝。
+TEST(ClientRuntimeConfigTest, FixedAndFloorTargetsAreMutuallyExclusive)
+{
+    auto cfg = make_valid_config();
+    cfg.playout_fixed_target_ms = 20.0;
+    cfg.playout_floor_target_ms = 20.0;
+    const auto error = aqua::runtime::validate_client_playout_config(cfg);
+    ASSERT_TRUE(error.has_value());
+    EXPECT_NE(error->find("playout_floor_target_ms"), std::string::npos) << *error;
+    EXPECT_NE(error->find("fixed target"), std::string::npos) << *error;
+
+    // 旧布尔固定模式（C ABI/GUI 的 4 槽路径）同样不评估 floor：一并拒绝。
+    auto legacy = make_valid_config();
+    legacy.playout_adaptive_target = false;
+    legacy.playout_floor_target_ms = 20.0;
+    EXPECT_TRUE(aqua::runtime::validate_client_playout_config(legacy).has_value());
+
+    // 只有其中一个时合法。
+    cfg.playout_floor_target_ms = 0.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+    legacy.playout_adaptive_target = true;
+    legacy.playout_floor_target_ms = 0.0;
+    legacy.playout_fixed_target_ms = 20.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(legacy).has_value());
+}
+
+// start() 侧端到端：非法固定 target 在碰设备/网络前拒绝，状态回 Stopped。
+TEST(ClientRuntimeConfigTest, StartRejectsInvalidFixedTarget)
+{
+    for (const auto fixed : { -1.0, 90.0,
+             std::numeric_limits<double>::infinity() }) {
+        asio::io_context io;
+        auto cfg = make_valid_config();
+        cfg.playout_fixed_target_ms = fixed;
+        SCOPED_TRACE(fixed);
+        aqua::runtime::ClientRuntime runtime(io, cfg);
+        EXPECT_FALSE(runtime.start());
+        EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+    }
+    // floor + fixed 同样在 start 被聚合校验拒绝。
+    asio::io_context io;
+    auto cfg = make_valid_config();
+    cfg.playout_fixed_target_ms = 20.0;
+    cfg.playout_floor_target_ms = 20.0;
+    aqua::runtime::ClientRuntime runtime(io, cfg);
+    EXPECT_FALSE(runtime.start());
+    EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+// target 模式解析（Core 单一实现）：毫秒字段是权威；旧布尔只表达历史 4 槽；
+// 固定模式下 startup target 与 test-only 强制槽钩子的"将被忽略"标记置位。
+TEST(ClientRuntimeConfigTest, TargetModeResolutionIsMillisecondsAuthoritative)
+{
+    auto cfg = make_valid_config();
+    auto mode = aqua::runtime::resolve_playout_target_mode(cfg);
+    EXPECT_FALSE(mode.fixed) << "默认自适应";
+    EXPECT_FALSE(mode.legacy_four_slots);
+    EXPECT_DOUBLE_EQ(mode.fixed_ms, 0.0);
+    EXPECT_FALSE(mode.startup_target_ignored);
+    EXPECT_FALSE(mode.test_force_hook_inert);
+    EXPECT_TRUE(aqua::runtime::playout_target_is_adaptive(cfg));
+
+    // 毫秒固定：fixed/legacy 互斥，CLI 的默认布尔保持 true。
+    cfg.playout_fixed_target_ms = 20.0;
+    mode = aqua::runtime::resolve_playout_target_mode(cfg);
+    EXPECT_TRUE(mode.fixed);
+    EXPECT_FALSE(mode.legacy_four_slots);
+    EXPECT_DOUBLE_EQ(mode.fixed_ms, 20.0);
+    EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(cfg));
+
+    // 旧布尔 false + 毫秒 0：历史固定 4 槽（C ABI `jb_fixed_target != 0`）。
+    auto legacy = make_valid_config();
+    legacy.playout_adaptive_target = false;
+    mode = aqua::runtime::resolve_playout_target_mode(legacy);
+    EXPECT_TRUE(mode.fixed);
+    EXPECT_TRUE(mode.legacy_four_slots);
+    EXPECT_DOUBLE_EQ(mode.fixed_ms, 0.0);
+    EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(legacy));
+
+    // 毫秒字段压过旧布尔（CLI 写毫秒，C ABI/GUI 写布尔）。
+    legacy.playout_fixed_target_ms = 15.0;
+    mode = aqua::runtime::resolve_playout_target_mode(legacy);
+    EXPECT_TRUE(mode.fixed);
+    EXPECT_FALSE(mode.legacy_four_slots);
+    EXPECT_DOUBLE_EQ(mode.fixed_ms, 15.0);
+
+    // 固定模式下 startup target 显式配置 / 强制槽钩子 = 启动期 warn 的依据。
+    cfg.playout_option_provenance.startup_target = true;
+    cfg.playout_test_force_target_slots = 7;
+    mode = aqua::runtime::resolve_playout_target_mode(cfg);
+    EXPECT_TRUE(mode.startup_target_ignored);
+    EXPECT_TRUE(mode.test_force_hook_inert);
+    // 自适应模式下这两个旋钮都有效，不产生"被忽略"标记。
+    cfg.playout_fixed_target_ms = 0.0;
+    mode = aqua::runtime::resolve_playout_target_mode(cfg);
+    EXPECT_FALSE(mode.fixed);
+    EXPECT_FALSE(mode.startup_target_ignored);
+    EXPECT_FALSE(mode.test_force_hook_inert);
+}
+
+// 固定 target 的几何解析：slots_for_ms_ceil 守住"不低于请求值"；只受结构容量
+// （capacity−1）约束，不套 capacity×2/3；低于几何地板只标记（warn 依据）。
+TEST(ClientRuntimeConfigTest, FixedTargetGeometryUsesCeilAndStructuralCapacityOnly)
+{
+    auto cfg = make_valid_config();
+    constexpr std::uint32_t kFrames = 96; // 2ms @48k
+    constexpr std::uint32_t kRate = 48000;
+
+    // 2ms 槽：2.5ms → 2 槽（ceil，低于几何地板 3 → 只标记不抬升），20ms → 10 槽。
+    cfg.playout_fixed_target_ms = 2.5;
+    auto geometry = aqua::runtime::resolve_playout_fixed_target_geometry(
+        cfg, kFrames, kRate, 3, 55);
+    EXPECT_EQ(geometry.slots, 2u);
+    EXPECT_TRUE(geometry.below_geometric_floor);
+    cfg.playout_fixed_target_ms = 5.0;
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 55)
+                  .slots,
+        3u)
+        << "5ms / 2ms = 2.5 → ceil 3 槽";
+    cfg.playout_fixed_target_ms = 20.0;
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 55)
+                  .slots,
+        10u);
+
+    // 高于几何地板：不标记（warn 只服务"固定值比地板还浅"这一种情况）。
+    cfg.playout_fixed_target_ms = 40.0;
+    geometry = aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 55);
+    EXPECT_EQ(geometry.slots, 20u);
+    EXPECT_FALSE(geometry.below_geometric_floor);
+
+    // 结构容量只到 capacity−1：capacity 8 时 20ms（10 槽）被钳到 7，不套 2/3（=5）。
+    cfg.playout_fixed_target_ms = 20.0;
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 8)
+                  .slots,
+        7u);
+
+    // 0 = 自适应 / 旧 4 槽模式：不产生 fixed 槽数（走旧路径）。
+    cfg.playout_fixed_target_ms = 0.0;
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 55)
+                  .slots,
+        0u);
+    auto legacy = make_valid_config();
+    legacy.playout_adaptive_target = false;
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(legacy, kFrames, kRate, 3, 55)
+                  .slots,
+        0u);
+}
+
+// 默认 0（自适应）与显式 0 必须逐位等价：模式、几何解析与全部 playout 字段一致，
+// 保证"不传新参数 = 旧行为"。
+TEST(ClientRuntimeConfigTest, ZeroFixedTargetIsBitIdenticalToAdaptiveBaseline)
+{
+    auto baseline = make_valid_config();
+
+    auto explicit_zero = make_valid_config();
+    explicit_zero.playout_fixed_target_ms = 0.0;
+    explicit_zero.playout_option_provenance.fixed_target = true;
+
+    const auto baseline_mode = aqua::runtime::resolve_playout_target_mode(baseline);
+    const auto zero_mode = aqua::runtime::resolve_playout_target_mode(explicit_zero);
+    EXPECT_EQ(baseline_mode.fixed, zero_mode.fixed);
+    EXPECT_EQ(baseline_mode.legacy_four_slots, zero_mode.legacy_four_slots);
+    EXPECT_DOUBLE_EQ(baseline_mode.fixed_ms, zero_mode.fixed_ms);
+    EXPECT_EQ(aqua::runtime::playout_target_is_adaptive(baseline),
+        aqua::runtime::playout_target_is_adaptive(explicit_zero));
+
+    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(
+                  baseline, 96, 48000, 3, 55)
+                  .slots,
+        aqua::runtime::resolve_playout_fixed_target_geometry(
+            explicit_zero, 96, 48000, 3, 55)
+            .slots);
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(baseline).has_value());
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(explicit_zero).has_value());
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(baseline).has_value());
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(explicit_zero).has_value());
 }
 
 // 聚合校验的正面契约：默认配置与文档列出的极值哨兵全部合法。

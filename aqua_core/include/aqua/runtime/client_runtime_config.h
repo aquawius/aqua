@@ -31,11 +31,23 @@ struct ClientRuntimeConfig {
     std::uint32_t playout_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
-    // 自适应 target（默认开）：开 = 起步取 max(startup_target, 几何地板 + 1)，
-    // 之后按尾部/stall 观测慢调（5s 一次评估）；关 = 固定 4 槽起步且不跟随抖动。
+    // 固定 target（**毫秒是权威口径**）= `--playback-fixed-target-ms`。
+    // **0 = 自适应（生产默认，行为与基线逐位一致）**；>0 = 固定目标，单位毫秒：
+    // 关闭自适应评估（周期 5s 网格、stall 事件触发、涨/跌票、reserve、漂移地板
+    // 全部不参与），起步/prefill/reset target 固定为 slots_for_ms_ceil(fixed_ms) 槽。
+    // 固定槽数只受**结构性容量**约束（capacity−1），不套自适应起步的 capacity×2/3
+    // 比例。必须有限且**严格小于** T_max = capacity − 20ms headroom（解析/启动期按
+    // 毫秒容量估算，连接期按会话实际几何再验一次；越界拒绝，不静默钳制）。
+    // 与 playout_floor_target_ms 互斥：固定模式不评估 floor，静默忽略不可接受。
     // 连接属性（播放窗口构造时确定），运行期不可切换。
+    double playout_fixed_target_ms = 0.0;
+    // 旧自适应布尔（历史字段，**CLI 不再写**）：C ABI `jb_fixed_target` 与 GUI 仍写它。
+    // 语义已收窄为"历史固定 4 槽模式"：false 且 playout_fixed_target_ms <= 0 时，
+    // 起步取 PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS（4 槽，不是毫秒映射，也不套 T_max
+    // 的毫秒校验）。有效自适应 = playout_fixed_target_ms <= 0 && playout_adaptive_target；
+    // 生产/CLI 的权威开关是上面的毫秒字段。
     bool playout_adaptive_target = true;
-    // ---- 现场调优旋钮（仅 playout_adaptive_target 开时生效）----
+    // ---- 现场调优旋钮（仅自适应 target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
@@ -51,6 +63,8 @@ struct ClientRuntimeConfig {
     // 它不是自动 profile、不是 startup target 的替代：持续抬高稳态延迟，但不改 drift
     // 估计/FF、速率执行器、评估节拍或掩盖/重锚。必须严格小于 T_max = capacity − 20ms
     // headroom；连接期按会话几何校验，越界直接拒绝启动（不静默钳制）。
+    // **只服务自适应模式**：与 playout_fixed_target_ms > 0 互斥（固定模式根本不评估
+    // floor，配置了也不会生效，所以直接拒绝而不是静默忽略）。
     double playout_floor_target_ms = 0.0;
     // ±1% 连续速率执行器（默认开；--playback-no-rate-control 关闭）。只修播放时钟
     // 与媒体时钟的缓慢漂移，不修缺口/丢包。
@@ -100,6 +114,7 @@ struct ClientRuntimeConfig {
         bool capacity = false;
         bool startup_target = false;
         bool floor_target = false;
+        bool fixed_target = false;
         bool stall_peak_cap = false;
         bool stall_decay = false;
         bool stall_threshold_ms = false;
@@ -185,10 +200,10 @@ struct ClientRuntimeConfig {
 // 落进未定义转换），让用户以为配置生效。start() 必须在碰设备/网络之前显式拒绝。
 //
 // 只收紧非有限值与**已经由 CLI 拒绝**的非法区间（capacity > 0、startup >= 0、
-// floor 的有限/>=0/<T_max、drop 0..100、event threshold >= 0、event interval
-// 与 threshold 的配对关系）；不新增字段、不改合法哨兵语义：capacity/startup/
-// floor 的 0、stall cap 的 <0、decay 的 0 与负值、stall 门的 0/负值/auto 哨兵、
-// event threshold 0 都保持原义。
+// floor/fixed 的有限/>=0/<T_max、fixed 与 floor 互斥、drop 0..100、event threshold
+// >= 0、event interval 与 threshold 的配对关系）；不新增字段、不改合法哨兵语义：
+// capacity/startup/floor/fixed 的 0、stall cap 的 <0、decay 的 0 与负值、stall 门的
+// 0/负值/auto 哨兵、event threshold 0 都保持原义。
 [[nodiscard]] std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config);
 
 // 解析播放策略的 stall 峰值项上限（毫秒），单一来源：`playout_stall_peak_cap_ms`
@@ -238,6 +253,52 @@ struct EstimatorStallGate {
 [[nodiscard]] std::optional<std::string> validate_playout_floor_target(
     const ClientRuntimeConfig& config, std::uint32_t capacity_slots = 0,
     double packet_ms = 0.0);
+
+// 校验固定 target（`playout_fixed_target_ms` / --playback-fixed-target-ms）：
+// 有限、>= 0（0 = 自适应/关闭），且 >0 时**严格小于** T_max。几何口径与
+// validate_playout_floor_target 完全相同（CLI/start 期按毫秒容量估算，连接期按
+// 会话实际槽数/包时长精确校验；越界拒绝，绝不静默钳制）。
+[[nodiscard]] std::optional<std::string> validate_playout_fixed_target(
+    const ClientRuntimeConfig& config, std::uint32_t capacity_slots = 0,
+    double packet_ms = 0.0);
+
+// 播放 target 模式（Core 单一实现：runtime / 诊断 / 前端共用）。
+//   - playout_fixed_target_ms > 0        → 固定毫秒 target（fixed=true, fixed_ms>0）
+//   - 否则 playout_adaptive_target=false → 历史固定 4 槽（legacy_four_slots=true，
+//     C ABI `jb_fixed_target` / GUI 的兼容路径，**不是**毫秒映射）
+//   - 其余                               → 自适应（默认）
+// 固定**毫秒**模式下 startup_target_ms 与 test-only 强制槽钩子都不会被使用；两个
+// 布尔只用于启动期各打一次 warn（显式配置不能静默失效），不参与任何播放决策。旧布尔
+// 4 槽兼容路径保持既有静默语义（不新增 C ABI/GUI 日志噪声）。
+struct PlayoutTargetMode {
+    bool fixed = false;
+    bool legacy_four_slots = false;
+    double fixed_ms = 0.0;
+    bool startup_target_ignored = false;
+    bool test_force_hook_inert = false;
+};
+
+[[nodiscard]] PlayoutTargetMode resolve_playout_target_mode(
+    const ClientRuntimeConfig& config) noexcept;
+
+// 有效自适应 = !resolve_playout_target_mode(config).fixed。
+[[nodiscard]] bool playout_target_is_adaptive(const ClientRuntimeConfig& config) noexcept;
+
+// 固定 target 在**会话几何边界**的解析（唯一的 fixed_ms → 槽换算点）。
+// 仅 fixed_ms > 0 时有结果：slots = slots_for_ms_ceil(fixed_ms, F, sample_rate)，
+// 再按**结构性容量**（capacity−1，target 必须留在窗口内）夹一次；不套自适应起步的
+// capacity×2/3 比例，也不借用 2/3 的 floor 目标。legacy 4 槽模式返回 slots=0
+// （由旧的起步逻辑处理，保持 C ABI/GUI 逐位行为）。
+// below_geometric_floor = 固定槽数低于会话几何地板：只是连接期 warn 一次的依据，
+// **不拒绝、也不抬升**（固定就是固定）。
+struct PlayoutFixedTargetGeometry {
+    std::uint32_t slots = 0;
+    bool below_geometric_floor = false;
+};
+
+[[nodiscard]] PlayoutFixedTargetGeometry resolve_playout_fixed_target_geometry(
+    const ClientRuntimeConfig& config, std::uint32_t frame_count, std::uint32_t sample_rate,
+    std::uint32_t geometric_floor_slots, std::uint32_t capacity_slots) noexcept;
 
 } // namespace aqua::runtime
 

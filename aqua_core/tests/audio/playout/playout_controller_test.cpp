@@ -3443,3 +3443,107 @@ TEST(PlayoutControllerTest, U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor)
         << "reset 重播种同样不得应用 floor";
     EXPECT_EQ(floored->target_packets(), 6u);
 }
+
+// ---- 固定毫秒 target（--playback-fixed-target-ms）的起步/prefill/reset 播种 ----
+//
+// runtime 在会话几何边界把 fixed_ms 解析成槽数（slots_for_ms_ceil），经
+// policy.initial_target_slots 交给 controller；controller 只做结构性上限
+// （capacity−1），不套 capacity×2/3、也不借用 floor/几何地板。下面钉住
+// "起步 = prefill = reset = 该槽数"这条路径（自适应评估在 runtime 侧根本不调用）。
+
+namespace {
+
+std::unique_ptr<PlayoutController> make_fixed_slots_controller(std::uint32_t fixed_slots,
+    std::uint32_t capacity = 64)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0; // 固定槽数优先，不靠 ms 折槽
+    policy.initial_target_slots = fixed_slots;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(capacity, kDriftF, kDriftFB, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+void push_u64_fixed(PlayoutController& c, std::uint64_t s)
+{
+    const std::vector<std::byte> payload(
+        static_cast<std::size_t>(kDriftF) * kDriftFB, static_cast<std::byte>(1));
+    EXPECT_EQ(c.push(s, s * kDriftF, static_cast<std::uint32_t>(s * kDriftF), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, payload, s * 2'000'000ull),
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
+}
+
+} // namespace
+
+// 固定 7 槽（14ms @2ms 槽）：构造即 7 槽；6 包不够 prefill、7 包才开播且落点 7 槽。
+TEST(PlayoutControllerTest, FixedTargetSlotsSeedStartupAndPrefill)
+{
+    auto c = make_fixed_slots_controller(7);
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->target_packets(), 7u) << "起步 target = 解析后的固定槽数";
+    EXPECT_EQ(c->target_generation(), 0u) << "构造初始 T 不是变更";
+
+    for (std::uint64_t s = 0; s < 6; ++s) {
+        push_u64_fixed(*c, s);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kDriftF) * kDriftFB);
+    const auto holding = c->pull(out, 1'000'000'000ull);
+    EXPECT_TRUE(holding.holding) << "6 槽 < 固定 7 槽：prefill 必须继续等";
+    EXPECT_EQ(c->playhead_media(), 0u);
+
+    push_u64_fixed(*c, 6);
+    const auto started = c->pull(out, 1'002'000'000ull);
+    ASSERT_GT(started.frames_filled, 0u);
+    EXPECT_EQ(c->start_lead_slots(), 7u) << "开播落点 = 固定槽数";
+    EXPECT_DOUBLE_EQ(static_cast<double>(c->start_lead_slots()) * c->packet_ms(), 14.0);
+    EXPECT_EQ(c->target_packets(), 7u);
+    EXPECT_EQ(c->target_generation(), 0u) << "固定模式不评估：T 不产生变更";
+}
+
+// reset（resync/新会话）必须重播种回同一个固定槽数，而不是策略 initial_target_ms(0)。
+TEST(PlayoutControllerTest, FixedTargetSlotsReseedOnReset)
+{
+    auto c = make_fixed_slots_controller(7);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->target_packets(), 7u);
+
+    // 用 test-only 强制槽钩子把 T 钉离固定值（模拟"reset 前 T 已经变了"），
+    // 放开钩子后 reset 必须回到固定槽数。
+    c->set_test_forced_target_slots(20);
+    c->update_target({ 0.0, 0.0, 0, -1.0 }, 1'000'000'000ull);
+    ASSERT_EQ(c->target_packets(), 20u);
+    c->set_test_forced_target_slots(0);
+    c->reset();
+    EXPECT_EQ(c->target_packets(), 7u) << "reset 重播种 = 固定槽数";
+}
+
+// 固定槽数只受结构容量（capacity−1）约束：capacity 8 时 20 槽被钳到 7；
+// 不套 capacity×2/3（=5），也不被几何地板/floor 抬高或压低。
+TEST(PlayoutControllerTest, FixedTargetSlotsClampOnlyByStructuralCapacity)
+{
+    auto wide = make_fixed_slots_controller(50, 64);
+    ASSERT_NE(wide, nullptr);
+    EXPECT_EQ(wide->target_packets(), 50u)
+        << "64 槽窗口：不套 2/3 比例（42），固定值原样保留";
+
+    auto narrow = make_fixed_slots_controller(20, 8);
+    ASSERT_NE(narrow, nullptr);
+    EXPECT_EQ(narrow->target_packets(), 7u) << "结构上限 = capacity−1";
+}
+
+// 0 = 不写固定槽数：target_packets 仍按 initial_target_ms 折槽（默认路径逐位不变）。
+TEST(PlayoutControllerTest, ZeroFixedTargetSlotsKeepsMillisecondInitialTarget)
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 24.0; // 12 槽 @2ms
+    policy.initial_target_slots = 0;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    EXPECT_EQ((*created)->target_packets(), 12u);
+}

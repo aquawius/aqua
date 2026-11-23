@@ -112,7 +112,9 @@ UDP datagram（transport strand）
 1. `JitterEstimator::observe(sequence, timestamp, ssrc, arrival_ns)`；
 2. `SourceClockTracker::observe(...)`，并发布快照（playhead/loss/deficit 从现有原子访问器读，
    不反写 controller/store/estimator）；
-3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`。
+3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`；固定 target
+   模式（`--playback-fixed-target-ms > 0`，或 C ABI/GUI 的旧固定布尔）**不调用**它，
+   estimator/tracker 仍照常观测（诊断可用），但观测结果不进 T。
 
 到达时间戳在 transport strand 的 handler 内取 `steady_clock::now()`，包含 strand 派发排队
 延迟与 IOCP 完成 dequeue 的用户态底噪（实测 p99 约 16–22µs，远低于 0.5ms 门限）；生产代码
@@ -190,6 +192,9 @@ Tracker 只观测源媒体时钟，不拥有播放头/策略：
 
 ### 5.1 公式
 
+**本节（5.1–5.4）描述自适应模式，是默认行为。** 固定 target 模式（§5.5）完全跳过
+评估：T 恒等于连接期解析出的固定槽数，下面这些公式/涨跌/评估节拍都不运行。
+
 每 **5s** 评估一次（`PLAYOUT_TARGET_EVAL_PERIOD_NS`）；另有 stall 事件触发评估：单次 push 的
 `stall_peak_ms` 超过 30ms 时立即评估一次（见 §5.3）。输入是实测抖动，不是播放头误差；公式
 输出的是期望设定值 `desired`，当前 T 再按 §5.3 的涨跌规则向它收敛，不移动播放头。
@@ -211,7 +216,8 @@ desired_slots = max(1, ceil(target_ms / packet_ms))
   ceil(20ms / packet_ms)`（不足 1 槽按 1）。20ms 是时间量，因此各 ptime 的前向余量恒约 20ms；
   2ms 槽即 55−10=45 槽（90ms）。这是安全帽，不是产品常数。
 - `floor_ms` 是合成地板（几何/漂移/可选手工下限取 max，见 §5.2）；手工下限默认关闭，
-  且只作用于 u64 exact-media 路径，u16 冻结路径不读它。
+  且只作用于 u64 exact-media 路径，u16 冻结路径不读它。固定 target 模式没有评估，
+  因此手工下限与固定 target **互斥**（配置两者会被拒绝）。
 - u64 路径的 `desired` 再按 `max_target_slots` 夹一次（防 ceil 舍入击穿上界）。
 
 ### 5.2 地板：几何地板、漂移地板与手工下限（手工下限仅 u64）
@@ -287,6 +293,8 @@ floor_ms = geometric_floor_ms                                                   
   该拒绝只在 u64 exact-media 生产路径生效；u16 冻结路径忽略本项。
 - 与 `--playback-startup-target-ms` 的区别：后者只影响开播那一刻、不是运行期硬下限；本参数
   是持续硬下限且同时抬起步 target。两者可以同时给，起步取二者的较高者并受同一 T_max 约束。
+- 与固定 target（§5.5）互斥：固定模式不运行任何评估，本参数永远不会被评估；同时配置
+  会被 Core 的聚合校验拒绝，而不是静默忽略。
 - 「目标保持 floor」是预期行为：干净链路上 `desired = floor`，不会周期性改 target；
   floor 只阻止下降，不阻止抖动/漂移地板把 target 抬到更高。
 
@@ -353,18 +361,55 @@ floor_ms = geometric_floor_ms                                                   
 
 ### 5.4 开播预填充与动态 T 的区别
 
-开播/重锚后的 prefill 门槛用**策略初始目标** `initial_target_ms`（构造时由
-`max(startup_target, 几何地板+1)` 决定，固定槽数），不是运行中动态变化的 T。动态 T 用于稳态
+开播/重锚后的 prefill 门槛用**策略初始目标**（构造时由
+`max(startup_target, 几何地板+1)` 决定，固定槽数；固定 target 模式直接用
+`slots_for_ms_ceil(fixed_ms)`），不是运行中动态变化的 T。动态 T 用于稳态
 目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，快照里
 `target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
+固定 target 模式下 prefill 深度与动态 T **恒相等**（reset 也重播种回固定槽数），
+这是与自适应模式最直观的区别。
 手工下限 `--playback-floor-target-ms`（仅 u64）同时作用于两者：u64 起步/prefill/reset 都取
 `max(策略初始目标, ceil(floor_ms / packet_ms))`，因此不会出现“开播低于请求下限”的窗口；
-u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”这条区分。
+u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”这条区分，且与固定 target 互斥。
 
 开播后的第一条 Info 行
 `event=client.playout_start play_slot=… skipped_slots=… skipped_ms=… init_target_slots=<策略初始目标> target_slots=<实际动态 T> target_generation=<T 代次>`
 （无论开播时是否发生过跳槽都会出一次）同时给出两者与代次，`target_generation=0` 表示本次会话
 尚未发生过实际 T 变更。
+
+### 5.5 固定 target（`--playback-fixed-target-ms`）：关闭自适应评估
+
+`--playback-fixed-target-ms <ms>` 是**毫秒权威**的固定目标（默认 `0` = 自适应，行为与基线
+逐位一致）。`>0` 时整个控制律被替换成一个常量：
+
+```text
+fixed_slots = clamp(slots_for_ms_ceil(fixed_ms, F, sample_rate), 1, capacity - 1)
+initial_target = prefill_target = reset_target = fixed_slots
+```
+
+- **不运行**：5s 周期评估、stall 事件触发评估、涨/跌票、reserve、漂移地板、
+  `update_target()` 本身。estimator/source clock 仍观测（诊断字段照常更新），但结果不进 T。
+- **只受结构容量约束**：上限是 `capacity − 1`（target 必须留在窗口内），**不套**自适应起步的
+  `capacity × 2/3` 比例——那是给 jitter 吸收留余量的产品规则，会悄悄改小用户明确要求的固定值。
+- **低于几何地板只 warn**：`event=client.fixed_target_below_floor`（once/session），
+  不拒绝、也不抬升。固定就是固定；目标比一次 callback 抽走的还浅时欠载是预期代价。
+- 校验：必须有限、`>= 0`、`>0` 时**严格小于** `T_max = capacity − 20ms headroom`
+  （解析期按毫秒容量、连接期按会话实际槽几何各验一次；越界拒绝，不静默钳制）。
+- 与另外两个 target 旋钮的关系：
+  - **startup target**（`--playback-startup-target-ms`）：只影响自适应开播那一刻；固定模式
+    不使用它。显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`）。
+  - **floor target**（`--playback-floor-target-ms`）：只在自适应评估里作为运行期硬下限；
+    固定模式没有评估，因此**互斥**——同时配置会被 `validate_client_playout_config` 拒绝，
+    而不是静默忽略一个显式下限。
+  - test-only 强制槽钩子（`--playback-test-force-target-slots`）在固定模式下同样 inert
+    （它位于 `update_target()` 内），启动期 warn 一次
+    （`event=client.fixed_target_force_hook_ignored`）。
+- 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；
+  `init_target_ms` 与 `target_ms` 都显示解析后的固定值；连接期 `event=client.playout_fixed_target`
+  记录 `source=ms|legacy_four_slots` 与槽数。
+- **C ABI / GUI 的旧布尔不是这条路径**：`jb_fixed_target != 0` / GUI「自适应缓冲目标」关闭
+  仍是历史**固定 4 槽**（`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），
+  不映射到毫秒值。旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
 
 ## 6. 播放 RT：pull 的硬动作
 

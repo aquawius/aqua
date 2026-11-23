@@ -108,6 +108,8 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.playout_startup_target_ms, 11.0);
     EXPECT_DOUBLE_EQ(cfg.playout_floor_target_ms, 0.0) << "高级手工下限默认关闭";
     EXPECT_FALSE(cfg.playout_option_provenance.floor_target);
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "0 = 自适应（默认）";
+    EXPECT_FALSE(cfg.playout_option_provenance.fixed_target);
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "-1 = auto（max(5×ptime, 15ms)）";
@@ -116,7 +118,7 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_threshold);
     EXPECT_FALSE(cfg.playout_option_provenance.event_eval_interval);
-    EXPECT_TRUE(cfg.playout_adaptive_target);
+    EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不再写旧自适应布尔（C ABI/GUI 兼容字段）";
     EXPECT_TRUE(cfg.playout_pcm_concealment);
     EXPECT_TRUE(cfg.playout_splice_enabled);
     EXPECT_TRUE(cfg.playout_rate_control);
@@ -176,8 +178,8 @@ TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
         "--playback-stall-peak-cap-ms",
         "--playback-stall-decay",
         "--playback-stall-threshold-ms",
-        "--playback-event-eval-threshold-ms",
-        "--playback-event-eval-interval-ms",
+        "--playback-event-eval-threshold-ms", "--playback-event-eval-interval-ms",
+        "--playback-fixed-target-ms",
         "--drop-audio-percent",
         "--playback-endpoint-padding-periods",
     };
@@ -198,7 +200,7 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
         "--playback-floor-target-ms", "20",
         "--playback-stall-peak-cap-ms", "0", "--playback-stall-decay", "0", "--playback-stall-threshold-ms", "0",
         "--playback-event-eval-threshold-ms", "0", "--playback-event-eval-interval-ms", "250",
-        "--playback-fixed-target", "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
+        "--playback-no-conceal", "--playback-no-splice", "--playback-no-rate-control" });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
 
     const auto& cfg = result.config;
@@ -212,7 +214,8 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
         << "CLI 的 0 只写毫秒字段，旧包周期字段保持默认";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_stall_threshold_ms, 0.0) << "0 = 关闭事件评估";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
-    EXPECT_FALSE(cfg.playout_adaptive_target);
+    EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不写旧自适应布尔";
+    EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "本用例没有固定 target";
     EXPECT_FALSE(cfg.playout_pcm_concealment);
     EXPECT_FALSE(cfg.playout_splice_enabled);
     EXPECT_FALSE(cfg.playout_rate_control);
@@ -366,6 +369,7 @@ TEST(CliClientOptionsContractTest, RetiredOptionNamesAreRejectedAsUnknownOptions
         "--jb-underrun-penalty",
         "--playback-stall-peak-cap",
         "--playback-stall-threshold",
+        "--playback-fixed-target",
     };
     for (const auto& flag : retired) {
         SCOPED_TRACE(flag);
@@ -429,6 +433,60 @@ TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
         EXPECT_EQ(out.outcome, aqua::cli::ParseOutcome::Error) << out.stderr_text;
         EXPECT_FALSE(out.stderr_text.empty()) << "非有限值必须报错而不是静默接受";
     }
+}
+
+// --playback-fixed-target-ms：毫秒是权威口径（旧的布尔 --playback-fixed-target 已硬切）。
+// 0 = 自适应（默认）；2.5/5/10/20/40/80 原样保留为 ms（不换算成槽、不乘/除 ptime）；
+// 负值/非有限值/>= T_max 解析期拒绝；与 --playback-floor-target-ms 互斥；
+// CLI 不写旧布尔 playout_adaptive_target（C ABI/GUI 的 4 槽兼容路径）。
+TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOption)
+{
+    const auto defaults = run_with_defaults();
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
+    EXPECT_DOUBLE_EQ(defaults.config.playout_fixed_target_ms, 0.0);
+    EXPECT_FALSE(defaults.config.playout_option_provenance.fixed_target);
+    EXPECT_TRUE(aqua::runtime::playout_target_is_adaptive(defaults.config));
+
+    const double cases[] { 2.5, 5.0, 10.0, 20.0, 40.0, 80.0 };
+    for (const double ms : cases) {
+        SCOPED_TRACE(ms);
+        const auto result = run_with_defaults(
+            { "--playback-fixed-target-ms", std::format("{:g}", ms) });
+        ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
+        EXPECT_DOUBLE_EQ(result.config.playout_fixed_target_ms, ms)
+            << "毫秒必须原样进入 config";
+        EXPECT_TRUE(result.config.playout_option_provenance.fixed_target);
+        EXPECT_TRUE(result.config.playout_adaptive_target) << "CLI 不写旧布尔";
+        const auto mode = aqua::runtime::resolve_playout_target_mode(result.config);
+        EXPECT_TRUE(mode.fixed);
+        EXPECT_FALSE(mode.legacy_four_slots);
+        EXPECT_DOUBLE_EQ(mode.fixed_ms, ms);
+        EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(result.config));
+    }
+
+    // 显式 0 与默认等价（来源标记为 cli，但不改变行为）。
+    const auto explicit_zero = run_with_defaults({ "--playback-fixed-target-ms", "0" });
+    ASSERT_EQ(explicit_zero.outcome, aqua::cli::ParseOutcome::Run) << explicit_zero.stderr_text;
+    EXPECT_TRUE(explicit_zero.config.playout_option_provenance.fixed_target);
+    EXPECT_DOUBLE_EQ(explicit_zero.config.playout_fixed_target_ms, 0.0);
+    EXPECT_TRUE(aqua::runtime::playout_target_is_adaptive(explicit_zero.config));
+
+    // 默认 capacity 110ms => T_max = 90ms：89.9 合法，90 起拒绝（不静默钳制）。
+    const auto below = run_with_defaults({ "--playback-fixed-target-ms", "89.9" });
+    ASSERT_EQ(below.outcome, aqua::cli::ParseOutcome::Run) << below.stderr_text;
+    EXPECT_DOUBLE_EQ(below.config.playout_fixed_target_ms, 89.9);
+    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "90" }), "T_max");
+    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "120" }), "T_max");
+    expect_error(run_with_defaults({ "--playback-fixed-target-ms", "-1" }),
+        "playback-fixed-target-ms");
+
+    // 固定 target 与 floor 互斥：floor 只在自适应评估里生效，固定模式会静默忽略它。
+    expect_error(run_with_defaults(
+                     { "--playback-fixed-target-ms", "20", "--playback-floor-target-ms", "20" }),
+        "playout_floor_target_ms");
+
+    // 旧布尔拼写硬切：未知选项失败（不映射成 4 槽、也不映射到毫秒）。
+    expect_error(run_with_defaults({ "--playback-fixed-target" }), "playback-fixed-target");
 }
 
 // --playback-rate-control 的完整真值表：默认开、显式 true、显式 false、

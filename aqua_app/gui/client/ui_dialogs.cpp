@@ -396,7 +396,8 @@ void draw_advanced_tab(UiState& s)
 
     // ---- 播放与容错 ----
     // 与上面 6 个滑条并列的一组**连接属性开关**（CLI 早就有对应开关，GUI 之前只
-    // 暴露了数值旋钮）：--playback-fixed-target（反向）/ --playback-no-conceal（反向）/
+    // 暴露了数值旋钮）：--playback-fixed-target-ms（反向，GUI 仍是历史固定 4 槽）/
+    // --playback-no-conceal（反向）/
     // --playback-no-splice（反向）/ --playback-trace / --playback-buffer-frames。
     // 同一套锁定规则：建连时固定，连接中置灰。
     // 刻意**不**放 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略。
@@ -410,7 +411,8 @@ void draw_advanced_tab(UiState& s)
     ImGui::Checkbox("自适应缓冲目标", &s.playout_adaptive_target);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 播放策略按到达抖动动态调 target（默认）。\n"
-                          "关 = 固定 4 槽起步且不跟随抖动（CLI 的 --playback-fixed-target），\n"
+                          "关 = GUI 沿用历史固定 4 槽起步且不跟随抖动（CLI 的等效能力是\n"
+                          "--playback-fixed-target-ms，按毫秒而非固定 4 槽），\n"
                           "用来做\"自适应到底有没有用\"的 A/B 对照。");
     }
 

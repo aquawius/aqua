@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1045/1045**（Debug/Release 各 1045 个注册用例） |
+| 用例数 | **1062/1062**（Debug/Release 各 1062 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7，2026-11-23 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045。均仅作历史记录，**不是当前契约** |
+| 记录时点 | 手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17，2026-11-23 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062。均仅作历史记录，**不是当前契约** |
 
-1045 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1062 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -84,7 +84,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_tests` | logger | 全平台 |
 | `aqua_diagnostics_tests` | SnapshotLine / FieldBlock / SnapshotView / LeadTrend / LatencyLedger | 全平台 |
 | `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、网络帧与重组、控制协议与 loopback server/client、stream table | 全平台 |
-| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴 | 全平台；链接 server + client 两个 core |
+| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴、固定毫秒 target 的连接期解析/无评估回归 | 全平台；链接 server + client 两个 core |
 | `aqua_session_tests` | SessionManager 状态机/收割/endpoint 漫游、StreamProfile 合法性 | 全平台；链接 `aqua_core_base` |
 | `aqua_audio_tests` | AudioFormat、EncodedFrameQueue、packet sizing、MediaCodec、SRC、AudioBlockRing、路由策略、设备集合轮询、播放格式映射 | 全平台 |
 | `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |
@@ -118,6 +118,13 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 - **手工 floor target 仅 u64**：u64 用例锁定 clean 保持、起步/prefill/reset 抬升、
   drift/FF 隔离与 floor=0 基线；`U16FloorTargetIsIgnoredAndBitIdenticalToZeroFloor`
   锁定 floor=20ms 与 floor=0 的 u16 起步/评估/开播/reset 轨迹逐位相同。
+- **固定毫秒 target**：CLI 契约锁定默认 0、2.5/5/10/20/40/80 原样保留、负值/非有限值/
+  `>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验覆盖解析期与
+  会话精确几何两套 `T_max`；controller 用例锁定 `policy.initial_target_slots` 的
+  起步/prefill/reset 播种与 `capacity−1` 结构钳制；`aqua_runtime_tests` 的真实
+  ClientRuntime 用例锁定连接期解析（`init_target_ms`/`target_ms` = 固定值）、
+  `target_generation`/`target_changes`/`event_eval_count` 恒 0（自适应评估从未运行）、
+  旧布尔仍是 4 槽、低于几何地板不拒绝/不抬升、强制槽钩子 inert。
 - **forced-T 测试钩子**：`--playback-test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
 - **stall 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s

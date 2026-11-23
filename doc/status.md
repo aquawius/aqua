@@ -25,9 +25,10 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 ## 2. 测试基线
 
 - **当前基线（0.5.0-alpha4：CLI/Core 收口，2026-11-23）**：Debug 与 Release
-  各 1045 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
+  各 1062 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。其中 P0
   毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
-  毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个用例。
+  毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
+  毫秒权威口径）新增 17 个用例。
 - **历史基线（Core+CLI 代码整理收尾，2026-11-22）**：964 个。0.5.0 漂移地板修复后
   971；整理期间先 +1（临时 trace 哨兵）= 972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵
   = 964；随后加入仅测试用的稳定性实验 8 个仿真用例 = 972；stall 事件触发评估生产测试 +9
@@ -35,7 +36,8 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；同期 server
   CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0
   毫秒→微秒共享换算 / finite 校验 +13 = 1034；ms-unit 清理 P2 +4 = 1038；
-  ms-unit 清理 P3（stall 门毫秒权威口径）+7 = 1045
+  ms-unit 清理 P3（stall 门毫秒权威口径）+7 = 1045；ms-unit 清理 P4（固定 target
+  毫秒权威口径）+17 = 1062
   （注册数以 2026-11-23 全量 ctest 为准）。历史数字仅作记录，
   不代表回归。
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
@@ -47,6 +49,14 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   （floor=20ms 与 floor=0 的起步/评估/开播/reset 轨迹逐位相同）。它只作用于 u64
   exact-media 生产路径；u16 忽略本项并打一次稳定诊断。它是手动延迟地板，不做
   自动自适应，也没有真机收益 A/B；文档明确“不是自动 profile、会持续抬高延迟”。
+- 固定 target（ms-unit 清理 P4）：`--playback-fixed-target-ms`（默认 0 = 自适应）把
+  T 钉成毫秒常量并关闭全部自适应评估。CLI 契约覆盖默认 0、2.5/5/10/20/40/80 原样保留、
+  负值/非有限值/`>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验
+  覆盖解析期与连接期两套 `T_max`；controller 覆盖 `initial_target_slots` 的
+  起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
+  `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
+  `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
+  **C ABI/JNI/wire 未变**：`jb_fixed_target` 仍表达历史 4 槽，不映射毫秒。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后

@@ -212,7 +212,11 @@ struct ClientDiagnosticsSnapshot {
 
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
     struct PlayoutDecision {
-        bool adaptive = false; // --playback-fixed-target 时为 false
+        // false = 固定 target 模式：--playback-fixed-target-ms > 0（毫秒权威），或
+        // C ABI `jb_fixed_target != 0` / GUI 的旧布尔（历史固定 4 槽）。固定模式下
+        // 自适应评估整体不运行（tail/stall 仍观测，但不进 T）。
+        bool adaptive = false;
+        double fixed_target_ms = 0.0; // >0 = 请求的固定毫秒值；旧 4 槽模式为 0
         std::uint32_t geometric_floor_slots = 0; // 一次 callback + 一个采集块
         double tail_p99_ms = -1.0; // 尾部达分位；<0 = 窗口未满
         std::uint64_t tail_samples = 0;

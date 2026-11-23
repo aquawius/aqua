@@ -80,8 +80,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_STALL_THRESHOLD_MS)))
         ("playback-event-eval-interval-ms", "Minimum real time in MILLISECONDS between two event-triggered target evaluations (default 1000). One trigger performs one normal evaluation; repeated pushes above the threshold are coalesced to at most one evaluation per interval. Must be > 0 whenever --playback-event-eval-threshold-ms is > 0; values <= 0 are reported as invalid in that case. <= 0 together with a 0 threshold is inert and means event evaluation is off.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS)))
-        ("playback-fixed-target", "Disable the adaptive target: start at the fixed 4-slot target and do not follow measured arrival jitter. Default is adaptive. Useful as an A/B baseline when tuning.",
-            cxxopts::value<bool>()->default_value("false"))
+        ("playback-fixed-target-ms", "Fixed playout target in MILLISECONDS (default 0 = adaptive). 0 keeps the adaptive target (start = max(startup target, geometric floor + 1), then slow 5s re-evaluation from measured tail/stall jitter). >0 DISABLES the adaptive target entirely: no periodic or stall-triggered evaluation, no rise/fall voting, no reserve, no drift floor. The starting/prefill/reset target becomes slots_for_ms_ceil(this value) and stays put for the session; it is clamped only by structural capacity (capacity-1), not by the adaptive 2/3 starting cap. Must be finite and strictly less than T_max = capacity - 20ms headroom (default capacity 110ms -> T_max 90ms); values >= T_max are rejected at startup/connect and are never silently clamped. It cannot be combined with --playback-floor-target-ms (the floor is only evaluated by the adaptive control law, so a fixed target would silently ignore it); --playback-startup-target-ms is likewise ignored and logs a one-time warning. Distinct from both: startup target affects only the first start, floor target is a runtime hard floor inside adaptive evaluation, fixed target replaces the whole control law with a constant. Replaces the removed boolean --playback-fixed-target (which meant 4 slots).",
+            cxxopts::value<double>()->default_value("0"))
         ("playback-no-conceal", "Disable PCM concealment: play silence for missing packets instead of repeating the last valid packet with a short fade-out (concealment runs for at most max_plc_ms = 50 ms, i.e. a ptime-dependent packet count, then falls to silence). Default is concealment on. Turn it off if you would rather hear dropouts than smeared audio.",
             cxxopts::value<bool>()->default_value("false"))
         ("playback-no-splice", "Disable splice crossfade: use hard whole-packet splices at DROP landings, FILL replays, concealment edges, silence transitions and post-reanchor holds. Default is crossfade on (1.33ms fade from the last played sample; output samples only, timeline and control untouched). Turn it off for a bit-exact A/B of whether crossfade smears transients.",
@@ -168,7 +168,16 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             }
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }
-        config.playout_adaptive_target = !result["playback-fixed-target"].as<bool>();
+        // 固定 target（毫秒权威口径）：0 = 自适应（默认）；>0 = 关闭自适应评估并把
+        // 起步/prefill/reset 固定到 ceil(ms/槽)。CLI **不再写**旧布尔
+        // playout_adaptive_target（那是 C ABI/GUI 的 4 槽兼容路径）。
+        // 合法性由 Core 的 validate_playout_fixed_target 统一给出（有限 / >=0 /
+        // 严格 < T_max）；连接期 Core 还会按会话实际几何再验一次。
+        config.playout_fixed_target_ms = result["playback-fixed-target-ms"].as<double>();
+        if (const auto fixed_error = runtime::validate_playout_fixed_target(config)) {
+            std::cerr << "invalid --playback-fixed-target-ms: " << *fixed_error << "\n";
+            return ParseOutcome::Error;
+        }
         config.playout_pcm_concealment = !result["playback-no-conceal"].as<bool>();
         config.playout_splice_enabled = !result["playback-no-splice"].as<bool>();
         config.playout_packet_trace = result["playback-trace"].as<bool>();
@@ -242,6 +251,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             prov.capacity = result.count("playback-capacity-ms") != 0;
             prov.startup_target = result.count("playback-startup-target-ms") != 0;
             prov.floor_target = result.count("playback-floor-target-ms") != 0;
+            prov.fixed_target = result.count("playback-fixed-target-ms") != 0;
             prov.stall_peak_cap = result.count("playback-stall-peak-cap-ms") != 0;
             prov.stall_decay = result.count("playback-stall-decay") != 0;
             prov.stall_threshold_ms = result.count("playback-stall-threshold-ms") != 0;
