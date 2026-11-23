@@ -341,12 +341,18 @@ void ClientSession::worker_main(SessionConfig config)
     runtime_config.playback.route = (config.pin_device && !config.device_id.empty())
         ? aqua::audio::AudioRoute::pin(config.device_id)
         : aqua::audio::AudioRoute::follow_system();
-    runtime_config.playout_capacity_slots = config.playout.capacity;
-    runtime_config.playout_startup_target_slots = config.playout.min_target;
-    runtime_config.playout_stall_peak_cap_slots = config.playout.stall_peak_cap;
-    runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_decay;
-    runtime_config.estimator_stall_threshold_packets = config.playout.stall_threshold;
-    runtime_config.playout_adaptive_target = config.playout_adaptive_target;
+    // 播放窗口参数：GUI 只写**毫秒权威字段**（与 CLI 同一口径）。槽/包周期字段
+    // 是 C ABI 的兼容路径，GUI 不碰——写它们会让毫秒配置在 core 里被槽覆盖。
+    runtime_config.playout_capacity_ms = config.playout.capacity_ms;
+    runtime_config.playout_startup_target_ms = config.playout.startup_target_ms;
+    runtime_config.playout_stall_peak_cap_ms = config.playout.stall_peak_cap_ms;
+    runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_peak_decay_ms_per_sec;
+    runtime_config.estimator_stall_threshold_ms = config.playout.stall_threshold_ms;
+    runtime_config.playout_fixed_target_ms = config.playout.fixed_target_ms;
+    // 旧 jb_adaptive=0 兼容：只在没有毫秒固定目标时保留历史 4 槽行为。
+    if (config.playout.fixed_target_ms <= 0.0 && config.playout_legacy_fixed_four_slots) {
+        runtime_config.playout_adaptive_target = false;
+    }
     runtime_config.playout_pcm_concealment = config.playout_concealment;
     runtime_config.playout_splice_enabled = config.playout_splice;
     runtime_config.playout_packet_trace = config.playout_packet_trace;

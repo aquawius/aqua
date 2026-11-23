@@ -150,10 +150,37 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     out.auto_reconnect = s.auto_reconnect;
     out.reconnect_delay_s = std::clamp(s.reconnect_delay_s, 1, 10);
     // 播放窗口参数：自定义预设参数（原始值 0 = core 默认）或预设档位解析，两者殊途同归
-    // —— playout_effective 保证 0 字段一律回落 core 默认，会话层拿到的永远是完整值。
+    // —— playout_effective 保证未设置字段一律回落 core 默认，会话层拿到的永远是完整
+    // 毫秒值。GUI 只写毫秒字段，不再写槽/包周期覆盖。
     out.playout = s.custom_config ? playout_effective(s.playout_custom) : playout_resolve(s.preset_index);
+    out.playout_legacy_fixed_four_slots = s.playout_legacy_fixed_four_slots;
+    if (out.playout.fixed_target_ms > 0.0) {
+        out.playout_legacy_fixed_four_slots = false; // 毫秒固定目标优先于旧 4 槽兼容
+    }
+    // 播放参数在本地先验一遍：与 core 的 validate_client_playout_config 同一条规则，
+    // 但把用户最常踩的坑（容量 <= 0 / 固定目标 >= 容量−20ms）当场显示成中文错误，
+    // 不必等握手失败才看到英文 core 日志。
+    probe.playout_capacity_ms = out.playout.capacity_ms;
+    probe.playout_startup_target_ms = out.playout.startup_target_ms;
+    probe.playout_stall_peak_cap_ms = out.playout.stall_peak_cap_ms;
+    probe.estimator_stall_peak_decay_ms_per_sec = out.playout.stall_peak_decay_ms_per_sec;
+    probe.estimator_stall_threshold_ms = out.playout.stall_threshold_ms;
+    probe.playout_fixed_target_ms = out.playout.fixed_target_ms;
+    if (!(probe.playout_capacity_ms > 0.0)) {
+        error = "缓冲容量必须大于 0 ms";
+        return false;
+    }
+    if (out.playout.fixed_target_ms > 0.0) {
+        if (auto why = aqua::runtime::validate_playout_fixed_target(probe); why.has_value()) {
+            error = "固定目标非法：" + *why;
+            return false;
+        }
+    }
+    if (auto why = aqua::runtime::validate_client_playout_config(probe); why.has_value()) {
+        error = "播放参数非法：" + *why;
+        return false;
+    }
     // 其余连接属性（设置 → 高级；CLI 同名开关）。
-    out.playout_adaptive_target = s.playout_adaptive_target;
     out.playout_concealment = s.playout_concealment;
     out.playout_splice = s.playout_splice;
     out.playout_packet_trace = s.playout_packet_trace;

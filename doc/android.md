@@ -196,8 +196,8 @@ v2 增量入口（`AQUA_CAPI_ABI_VERSION = 2`）：
   也会压掉 legacy（capacity 的 0 是非法值，不是默认哨兵）。`fixed` 与 `floor` 同时
   >0 由 Core 拒绝。
 - 旧 `aqua_client_config_t` 的尾部**不得再追加字段**（不是二进制安全）；新增旋钮只能
-  走 v2 结构体。JNI 尚未切到 v2；GUI 直接链 core，仍用 legacy 槽/包周期/布尔口径
-  （见 [known_issues.md](known_issues.md) §3 #18）。
+  走 v2 结构体。JNI 尚未切到 v2；桌面 GUI 直接链 core，已改用毫秒字段（P6b），
+  不再写 legacy 槽/包周期/布尔口径。
 
 完整字段与 C API 默认值见 [configuration.md](configuration.md) §8；不要在本文件再维护
 第二张 C API 数值表。

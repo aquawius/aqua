@@ -63,8 +63,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   （create 就是 create_ex(config, NULL)）。覆盖 v1/v2 结构体尺寸与偏移冻结、
   `create_ex(NULL)` 与 legacy 同源、struct_size/abi_version/reserved/未知 present
   位拒绝、present 位语义（未置位忽略、ms 胜出、显式 0 压制 legacy）、七字段映射、
-  Core finite/range 与 fixed+floor 互斥。JNI/wire/诊断字段未改；GUI 仍走 v1
-  （[known_issues.md](known_issues.md) §3 #18）。
+  Core finite/range 与 fixed+floor 互斥。JNI/wire/诊断字段未改；GUI 已改用 core 的
+  毫秒字段（P6b），JNI 尚未切到 v2。
+- GUI 毫秒口径迁移（P6b，2026-11-23）：GUI 直链 core 的 `playout_*_ms` /
+  `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
+  持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
+  旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
+  构建通过；GUI 没有 ctest 目标，因此无新增用例，Debug/Release 仍各 1069/1069。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
@@ -253,7 +258,7 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   Debug/Release 各 964/964。
 - **审计**：独立审计 16 条结论；已修复 dispatcher 重建 TOCTOU、起步 target 下界取整、
   日志值转义、重组器计数可观测、provenance、server 终态退出码，以及一批零行为问题。
-  剩余：GUI 槽口径（等 GUI 与 core 对齐时处理）、速率执行器配置（保留为后续入口）；
+  GUI 槽口径已在 P6b 迁到毫秒；剩余：速率执行器配置（保留为后续入口）；
   明细见 [known_issues.md](known_issues.md) §3/§8。
 
 门禁命令见 [testing.md](testing.md)；日志 schema 与事件词汇表见

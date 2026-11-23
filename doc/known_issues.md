@@ -77,9 +77,10 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 15 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
 | 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
-| 18 | GUI 播放参数始终以槽覆盖、默认档是旧 core 口径 | 未启动（下一 subphase） | `gui/client/client_session.cpp` 把 `playout.capacity/min_target/stall_peak_cap` 以槽覆盖传给 core（毫秒口径在 GUI 失效），stall 门仍以包周期写入 `estimator_stall_threshold_packets`（毫秒口径在 GUI 不生效）；固定 target 在 GUI 仍是旧的布尔（关 = 固定 4 槽），没有 `--fixed-target-ms` 的毫秒入口；`playout_presets.h` 的默认 30/3/12 槽是旧 core 默认（现为 110ms/11ms/44ms），tooltip 仍写“core 默认”；默认 WiFi 档实际 60ms(PCM)/150ms(Opus)，CLI 零参数 110ms。**C API 已提供 v2 毫秒入口**（`aqua_client_create_ex` + `aqua_client_ms_config_t`，见 [configuration.md](configuration.md) §8.1），但 GUI 尚未接入，仍走 v1 legacy 槽/包周期/布尔口径 | 下一 subphase 把 GUI 预设/映射/tooltip 迁到毫秒口径，并给固定 target 加毫秒入口 |
 | 19 | stall 事件触发评估未做真机 5G 收益复测 | 接受（owner 优先稳定性，默认开） | 真机 5G 已跑通事件路径：clean/burst/设备切换会话中都实际触发过（最高评估时 `stall_peak` 约 113ms），这些会话里未观察到 estimator 显式乱序计数；但未做“关闭 vs 开启”的收益 A/B。仿真只证明阈值/限速/网格相位/关闭/u16 边界的确定性语义；真实恢复包乱序仍可能把部分 flush 归为纯 loss，使 stall 分类不触发，收益可能明显小于 in-order 模型 | 代表性 5G 对照实测出现事件触发漏评估/误评估，或开启后恢复仍明显劣化 |
 | 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 8 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
+
+原 #18（GUI 播放参数以槽/包周期覆盖）已在 P6b 关闭，见 §8；编号保留不复用。
 
 CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 
@@ -162,3 +163,4 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
+| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | P6b：GUI 直链 core 的毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets`；预设/默认/标签/校验/`settings_version=2` 持久化全部毫秒 | 旧 `jb_*` 只在新键缺失时迁移读取，并在文件里保留一版；旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留，设置固定毫秒目标后消失；C ABI/JNI/wire 未变 |

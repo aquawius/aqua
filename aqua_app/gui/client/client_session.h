@@ -53,10 +53,13 @@ struct SessionConfig {
     aqua::audio::AudioDeviceId device_id; // 空 = 跟随系统默认
     bool auto_reconnect = false;
     int reconnect_delay_s = 3; // 断线后等待多少秒再重建（设置 → 连接，1–10 秒）
-    PlayoutParams playout; // 已按预设解析好的 6 个参数
+    PlayoutParams playout; // 已按预设解析好的 6 个毫秒口径参数
     // ---- 其余连接属性（设置 → 高级；与 CLI 同名开关一一对应）----
     // 不含 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略（见 ui_state.h）。
-    bool playout_adaptive_target = true;   // 关 = 历史固定 4 槽（C ABI/GUI 兼容布尔，不是毫秒映射）
+    // 旧 settings 的 jb_adaptive=0 兼容路径：true 且 fixed_target_ms=0 时，core 收到
+    // playout_adaptive_target=false（历史固定 4 槽）。**仅迁移用**，新界面没有入口
+    // 可以重新打开它；fixed_target_ms > 0 时毫秒固定目标优先，本标志被忽略。
+    bool playout_legacy_fixed_four_slots = false;
     bool playout_concealment = true;       // 关 = 缺帧直接静音（--disable-conceal）
     bool playout_splice = true;            // 关 = 整包硬拼接（--disable-splice）
     bool playout_packet_trace = false;     // 逐包 trace 日志（--packet-trace）

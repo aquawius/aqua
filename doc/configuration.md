@@ -187,7 +187,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（C ABI `jb_fixed_target` / GUI 兼容，不是毫秒映射） |
+| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（C ABI `jb_fixed_target` 兼容，不是毫秒映射；GUI 已改用固定毫秒目标） |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
@@ -197,7 +197,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
   否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
 - 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
-  `[1, floor(capacity × 2/3)]`；旧固定模式（C ABI/GUI）取 4 槽并走同一条 2/3 钳制。
+  `[1, floor(capacity × 2/3)]`；旧固定模式（C ABI）取 4 槽并走同一条 2/3 钳制。
 - `--fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
   `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`，
   **只**受结构容量 `capacity−1` 约束（不套 2/3 比例），低于几何地板只 warn 不抬升；
@@ -276,7 +276,7 @@ initial_target = prefill_target = reset_target = fixed_slots
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
 `--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
-C ABI `jb_fixed_target != 0` / GUI 的旧布尔是**历史 4 槽**模式，不是毫秒映射（见 §8）。
+C ABI `jb_fixed_target != 0` 是**历史 4 槽**模式，不是毫秒映射（见 §8）。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -358,7 +358,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
 | `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
-| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + C ABI/GUI 旧字段默认值（CLI 已不暴露包周期） |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + C ABI 旧字段默认值（CLI 已不暴露包周期） |
 | `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
 | `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout_config.h`；配置/CLI 的 auto 哨兵 |
 | `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout_config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
@@ -502,7 +502,7 @@ error/settle 两套窗口，不动跟随额度。
   （约 7–11ms）重叠，会按原值生效但启动期打一次
   `event=client.stall_gate_below_floor`。旧拼写 `--playback-stall-threshold`（包周期）
   **已硬切移除**，按未知选项失败。
-- C ABI/GUI 的旧包周期字段 `jb_stall_threshold_packets` /
+- C ABI 的旧包周期字段 `jb_stall_threshold_packets` /
   `estimator_stall_threshold_packets` 仍保留兼容：毫秒字段 `>= 0` 时它被忽略；
   毫秒字段为 auto 哨兵时才回退，`>0` = `max(packets × packet_ms, 15ms)`、`0` = 关、
   其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §8）。
@@ -531,7 +531,7 @@ error/settle 两套窗口，不动跟随额度。
   - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
   - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
-    C ABI `jb_fixed_target` / GUI 的旧布尔仍保留 4 槽语义（不是毫秒映射，见 §8）。
+    C ABI `jb_fixed_target` 仍保留 4 槽语义（不是毫秒映射，见 §8）。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -581,12 +581,12 @@ v1 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core �
 | `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**v1 不能经它关检测**（v2 用 `AQUA_MS_STALL_THRESHOLD=0`） |
 | `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
 
-`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI/GUI 冻结口径）：core 仅在
+`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI 冻结口径）：core 仅在
 `playout_stall_peak_cap_ms < 0` 时回退到它——`>0` = `slots × packet_ms`、`0` = 关闭、
 `<0` = 策略默认 44ms。CLI 只写毫秒字段，因此同一 `12` 在 2ms/5ms ptime 下都是 12ms，
 不会再被换算成 24ms/60ms。
 
-`jb_stall_threshold_packets` 同样是为 C ABI/GUI 冻结的**包周期**口径：core 只在
+`jb_stall_threshold_packets` 同样是为 C ABI 冻结的**包周期**口径：core 只在
 `estimator_stall_threshold_ms < 0`（auto 哨兵）时回退到它——`>0` =
 `max(packets × packet_ms, 15ms)`、`0` = 关检测、`<0` = auto；未配置时字段保持默认
 5.0，与 auto 公式完全等价。CLI 不写该字段，毫秒字段 `>= 0` 时它不参与解析。
@@ -616,8 +616,8 @@ v2 的七个字段都是**毫秒口径**，只有 `present` 对应位为 1 时�
 create_ex 在 v2 结构合法时打一次 Debug 日志 `event=capi.ms_config present=0x...`；
 封装非法时打
 `event=capi.ms_config_rejected reason=struct_size|abi_version|reserved|unknown_present_bits`。
-JNI 尚未切到 v2；GUI 直接链 core，仍走 legacy 槽/包周期/布尔口径（见
-[known_issues.md](known_issues.md) §3 #18）。
+JNI 尚未切到 v2；GUI 直接链 core，并已改用 core 的毫秒字段（P6b），不再写
+legacy 槽/包周期/布尔口径。
 
 C API 不暴露 `--disable-splice`（内部 bool 固定生产默认），也不暴露
 `--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子。v1 同样**不暴露**

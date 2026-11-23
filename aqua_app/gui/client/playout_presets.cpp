@@ -7,33 +7,37 @@
 namespace aqua::gui {
 namespace {
 
-// 与 Android 的预设表逐档对齐（容量 / 下限 / stall 峰值 / 衰减 / 欠载惩罚）。
-// 字段为 0 = 不显式设置、取 core 默认。
-// 与 Android 的一处有意分歧：Android 的 stallThresholdPackets 缺省传 0（= 关检测），
-// 桌面 GUI 与 CLI 一致——不传即 core 默认 5.0（检测开启）。
+// 预设表（毫秒口径）。旧表是槽口径，换算因子见 kLegacyPlayoutSlotMs：
+//   capacity / startup / stall cap 的旧非 0 槽数 × 3.645833 ms/槽，取整到 ms；
+//   旧 0 = 取 core 默认（容量 110 / 起步 11 / stall 上限 44 / 衰减 20），不是 0 ms；
+//   旧 stall 门槛 0 = 旧版的"取 core 默认"（5 个包周期），这里改为 core 默认的
+//   auto（-1），与 CLI 零参数一致；旧包周期数值本身不换算。
+//   旧欠载惩罚已无实现，整项删除。
+// 例：旧「极低延迟」16 槽 = 58.33 → 58 ms；旧「50 ms」14 槽 = 51.04 → 51 ms。
+// 字段为 0 = 不显式设置、取 core 默认；stall 门槛的 unset 哨兵是 -1（auto）。
 struct PlayoutPresetRow {
     const char* label;
     const char* short_hint;
-    std::uint32_t capacity = 0;
-    std::uint32_t min_target = 0;
-    double stall_peak_cap = 0.0;
-    double stall_decay = 0.0;
-    double stall_threshold = 0.0;
-    double underrun_penalty = 0.0;
+    double capacity_ms = 0.0;
+    double startup_target_ms = 0.0;
+    double stall_peak_cap_ms = 0.0;
+    double stall_peak_decay_ms_per_sec = 0.0;
+    double stall_threshold_ms = kPlayoutDefaultStallThresholdMs;
+    double fixed_target_ms = 0.0;
 };
 
 constexpr PlayoutPresetRow kPlayoutPresets[] = {
-    { "极低延迟", "容量 16 槽", 16 },
-    { "LAN", "下限 5 槽", 0, 5, 8.0, 10.0 },
-    { "Wi-Fi", "下限 7 槽", 0, 7, 10.0, 10.0 },
-    { "Wi-Fi 稳定", "下限 9 槽", 0, 9, 12.0, 10.0 },
-    { "Wi-Fi 拥挤", "下限 12 槽", 0, 12, 14.0, 10.0 },
-    { "公网", "容量 60 槽", 60, 12, 16.0, 5.0 },
-    { "50 ms", "下限 14 槽", 60, 14, 16.0, 5.0 },
-    { "100 ms", "下限 27 槽", 60, 27, 16.0, 5.0 },
-    { "弱网", "容量 80 槽", 80, 32, 16.0, 5.0, 0.0, 2.0 },
-    { "200 ms", "下限 55 槽", 120, 55, 20.0, 5.0, 0.0, 2.0 },
-    { "恶劣", "容量 160 槽", 160, 80, 24.0, 3.0, 0.0, 3.0 },
+    { "极低延迟", "容量 58 ms", 58.0 },
+    { "LAN", "起步 18 ms", 0.0, 18.0, 29.0, 10.0 },
+    { "Wi-Fi", "起步 26 ms", 0.0, 26.0, 36.0, 10.0 },
+    { "Wi-Fi 稳定", "起步 33 ms", 0.0, 33.0, 44.0, 10.0 },
+    { "Wi-Fi 拥挤", "起步 44 ms", 0.0, 44.0, 51.0, 10.0 },
+    { "公网", "容量 219 ms", 219.0, 44.0, 58.0, 5.0 },
+    { "50 ms", "起步 51 ms", 219.0, 51.0, 58.0, 5.0 },
+    { "100 ms", "起步 98 ms", 219.0, 98.0, 58.0, 5.0 },
+    { "弱网", "容量 292 ms", 292.0, 117.0, 58.0, 5.0 },
+    { "200 ms", "起步 201 ms", 438.0, 201.0, 73.0, 5.0 },
+    { "恶劣", "容量 583 ms", 583.0, 292.0, 88.0, 3.0 },
 };
 
 static_assert(static_cast<int>(sizeof(kPlayoutPresets) / sizeof(kPlayoutPresets[0])) == kPlayoutPresetCount,
@@ -48,38 +52,38 @@ const PlayoutPresetRow& preset_row(int index)
 }
 
 // 参数规格表（定义见 playout_presets.h 的 PlayoutParamSpec）。
-// 标签 / 范围 / 默认值文案与 Android 的 AdvancedScreen 逐项一致；说明文字
-// 对齐 core 注释与 Android 的 tip，改语义时两边一起改。
+// 文案对齐 core 注释与 CLI help；改语义时三处一起改。
 constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
-    { "缓冲容量", "槽",
+    { "缓冲容量", "ms",
       "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
-      "target 最多用到它的 2/3。\n"
-      "0 = 默认 30 槽。",
-      30.0, 0.0, 400.0, true },
-    { "最低水位", "槽",
-      "自动水位的最小值，决定延迟下限。\n"
-      "非低延迟模式建议不小于 40 槽。\n"
-      "0 = 默认 3 槽。",
-      3.0, 0.0, 100.0, true },
-    { "断流应对上限", "槽",
-      "断流（到达间隔突增）期间允许追加的水位上限。\n"
-      "0 = 默认 12.0 槽。\n"
-      "⚠ 想**关掉**这一项请用 CLI：--stall-peak-cap-ms 0（本界面 0 当作「默认」）。",
-      12.0, 0.0, 40.0, false },
+      "target 最多用到它的 2/3。毫秒口径与打包时长（ptime）解耦。\n"
+      "0 = 默认 110 ms。",
+      kPlayoutDefaultCapacityMs, 0.0, 2000.0, true, 0.0 },
+    { "起步目标", "ms",
+      "自动 target 的起步抬升量：开播时 target 至少抬到这里\n"
+      "（再与会话几何地板取大）。只影响开播，不是运行期硬下限。\n"
+      "0 = 默认 11 ms。",
+      kPlayoutDefaultStartupTargetMs, 0.0, 1000.0, true, 0.0 },
+    { "断流应对上限", "ms",
+      "一次断流（到达间隔突增）最多把 target 推多高。\n"
+      "毫秒口径与 ptime 解耦：58 ms 在 2 ms / 5 ms 包下都是 58 ms。\n"
+      "0 = 默认 44 ms（本界面 0 = 默认，不是关闭）。",
+      kPlayoutDefaultStallPeakCapMs, 0.0, 500.0, true, 0.0 },
     { "断流记忆衰减", "ms/s",
-      "断流峰值「被遗忘」的速度：每过 1 秒没有新断流，\n记住的峰值就减掉这么多。\n"
-      "0 = 默认 5.0 ms/s。",
-      5.0, 0.0, 30.0, false },
-    { "断流判定门槛", "包周期",
-      "判定为断流的到达间隔阈值（单位 = 包的时长）；\n断流与普通抖动走不同的处理路径。\n"
-      "0 = 默认 5.0 个包。\n"
-      "⚠ 想让所有间隙都计入 J（关掉断流门）请用 CLI：--stall-threshold-ms 0。",
-      5.0, 0.0, 12.0, false },
-    { "欠载加固步长", "槽/次",
-      "每次欠载后抬升水位下限的步长（闭环补偿项，累计上限 6 槽，\n无欠载时逐步回落；链路正常时恒为 0，不引入额外延迟）。\n"
-      "0 = 默认 1.0 槽。\n"
-      "⚠ 欠载反馈已无实现（C API 字段仅为 ABI 保留，core 不读取）。",
-      1.0, 0.0, 6.0, false },
+      "断流峰值「被遗忘」的速度：每过 1 秒没有新断流，\n"
+      "记住的峰值就减掉这么多。\n"
+      "0 = 默认 20 ms/s（本界面 0 = 默认，不是永久保持）。",
+      kPlayoutDefaultStallPeakDecayMsPerSec, 0.0, 100.0, false, 0.0 },
+    { "断流判定门槛", "ms",
+      "到达间隔超过该值判为断流，该间隙不计入 J。\n"
+      "-1 = 自动（默认，max(5 × 包时长, 15 ms)）；\n"
+      "0 = 关检测（所有间隙计入 J）；>0 = 精确毫秒门。",
+      kPlayoutDefaultStallThresholdMs, -1.0, 300.0, true, -1.0 },
+    { "固定目标", "ms",
+      "0 = 自适应（默认）。>0 = 固定 target：关闭全部自适应评估，\n"
+      "按该毫秒值起步并保持。必须小于「容量 − 20 ms」；\n"
+      "固定模式下「起步目标」不参与。",
+      kPlayoutDefaultFixedTargetMs, 0.0, 1000.0, true, 0.0 },
 };
 
 } // namespace
@@ -91,23 +95,32 @@ const PlayoutParamSpec (&playout_param_specs())[kPlayoutParamCount]
 
 PlayoutParams playout_effective(PlayoutParams raw)
 {
-    if (raw.capacity == 0) {
-        raw.capacity = kPlayoutDefaultCapacity;
+    // 默认值只有 kParamSpecs 一份：preset / UI / 持久化迁移都从这里取。
+    // 非有限值一律收敛到默认：GUI 自己写出来的值不会非有限，但手改的
+    // settings.ini / 旧版本文件可能带 NaN，不能让它一路进 core。
+    if (!std::isfinite(raw.capacity_ms) || raw.capacity_ms <= 0.0) {
+        raw.capacity_ms = kParamSpecs[0].default_value;
     }
-    if (raw.min_target == 0) {
-        raw.min_target = kPlayoutDefaultMinTarget;
+    if (!std::isfinite(raw.startup_target_ms) || raw.startup_target_ms < 0.0) {
+        raw.startup_target_ms = kParamSpecs[1].default_value;
+    } else if (raw.startup_target_ms == 0.0) {
+        // GUI 的 0 = 取 core 默认（不是 core 的"只用几何地板"）。
+        raw.startup_target_ms = kParamSpecs[1].default_value;
     }
-    if (raw.stall_peak_cap == 0.0) {
-        raw.stall_peak_cap = kPlayoutDefaultStallPeakCap;
+    if (!std::isfinite(raw.stall_peak_cap_ms) || raw.stall_peak_cap_ms <= 0.0) {
+        raw.stall_peak_cap_ms = kParamSpecs[2].default_value;
     }
-    if (raw.stall_decay == 0.0) {
-        raw.stall_decay = kPlayoutDefaultStallDecay;
+    if (!std::isfinite(raw.stall_peak_decay_ms_per_sec)
+        || raw.stall_peak_decay_ms_per_sec <= 0.0) {
+        raw.stall_peak_decay_ms_per_sec = kParamSpecs[3].default_value;
     }
-    if (raw.stall_threshold == 0.0) {
-        raw.stall_threshold = kPlayoutDefaultStallThreshold;
+    // stall 门：< 0 = auto（保留 -1 哨兵），0 = 关，>0 = 精确毫秒。
+    if (!std::isfinite(raw.stall_threshold_ms) || raw.stall_threshold_ms < 0.0) {
+        raw.stall_threshold_ms = kParamSpecs[4].default_value;
     }
-    if (raw.underrun_penalty == 0.0) {
-        raw.underrun_penalty = kPlayoutDefaultUnderrunPenalty;
+    // 固定 target：0 = 自适应，负值/非有限 = 回到自适应。
+    if (!std::isfinite(raw.fixed_target_ms) || raw.fixed_target_ms < 0.0) {
+        raw.fixed_target_ms = kParamSpecs[5].default_value;
     }
     return raw;
 }
@@ -117,12 +130,12 @@ PlayoutParams playout_effective(PlayoutParams raw)
 double playout_param_get(const PlayoutParams& p, int index)
 {
     switch (index) {
-    case 0: return static_cast<double>(p.capacity);
-    case 1: return static_cast<double>(p.min_target);
-    case 2: return p.stall_peak_cap;
-    case 3: return p.stall_decay;
-    case 4: return p.stall_threshold;
-    case 5: return p.underrun_penalty;
+    case 0: return p.capacity_ms;
+    case 1: return p.startup_target_ms;
+    case 2: return p.stall_peak_cap_ms;
+    case 3: return p.stall_peak_decay_ms_per_sec;
+    case 4: return p.stall_threshold_ms;
+    case 5: return p.fixed_target_ms;
     default: return 0.0;
     }
 }
@@ -130,14 +143,49 @@ double playout_param_get(const PlayoutParams& p, int index)
 void playout_param_set(PlayoutParams& p, int index, double value)
 {
     switch (index) {
-    case 0: p.capacity = static_cast<std::uint32_t>(std::llround(value)); break;
-    case 1: p.min_target = static_cast<std::uint32_t>(std::llround(value)); break;
-    case 2: p.stall_peak_cap = value; break;
-    case 3: p.stall_decay = value; break;
-    case 4: p.stall_threshold = value; break;
-    case 5: p.underrun_penalty = value; break;
+    case 0: p.capacity_ms = static_cast<double>(std::llround(value)); break;
+    case 1: p.startup_target_ms = static_cast<double>(std::llround(value)); break;
+    case 2: p.stall_peak_cap_ms = static_cast<double>(std::llround(value)); break;
+    case 3: p.stall_peak_decay_ms_per_sec = value; break;
+    case 4: p.stall_threshold_ms = static_cast<double>(std::llround(value)); break;
+    case 5: p.fixed_target_ms = static_cast<double>(std::llround(value)); break;
     default: break;
     }
+}
+
+const char* playout_param_mode_label(int index, double value)
+{
+    if (index == 4) {
+        if (value < 0.0) {
+            return "自动";
+        }
+        if (value == 0.0) {
+            return "关闭";
+        }
+        return nullptr;
+    }
+    if (index == 5 && value == 0.0) {
+        return "自适应";
+    }
+    return nullptr;
+}
+
+std::string playout_param_value_text(int index, double value)
+{
+    if (index < 0 || index >= kPlayoutParamCount) {
+        return {};
+    }
+    const PlayoutParamSpec& spec = kParamSpecs[index];
+    if (const char* mode = playout_param_mode_label(index, value); mode != nullptr) {
+        return mode;
+    }
+    char buf[64];
+    if (spec.integer) {
+        std::snprintf(buf, sizeof(buf), "%d %s", static_cast<int>(std::llround(value)), spec.unit);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%g %s", value, spec.unit);
+    }
+    return buf;
 }
 
 const char* playout_preset_label(int index)
@@ -149,12 +197,12 @@ PlayoutParams playout_resolve(int index)
 {
     const PlayoutPresetRow& row = preset_row(index);
     PlayoutParams raw;
-    raw.capacity = row.capacity;
-    raw.min_target = row.min_target;
-    raw.stall_peak_cap = row.stall_peak_cap;
-    raw.stall_decay = row.stall_decay;
-    raw.stall_threshold = row.stall_threshold;
-    raw.underrun_penalty = row.underrun_penalty;
+    raw.capacity_ms = row.capacity_ms;
+    raw.startup_target_ms = row.startup_target_ms;
+    raw.stall_peak_cap_ms = row.stall_peak_cap_ms;
+    raw.stall_peak_decay_ms_per_sec = row.stall_peak_decay_ms_per_sec;
+    raw.stall_threshold_ms = row.stall_threshold_ms;
+    raw.fixed_target_ms = row.fixed_target_ms;
     return playout_effective(raw);
 }
 
@@ -164,22 +212,22 @@ void playout_param_rows(int index, PlayoutParamRow (&out)[kPlayoutParamCount])
     const PlayoutParams p = playout_resolve(index);
 
     struct Source {
-        double value; // 表内原值（0 = 未显式设置）
+        double value; // 表内原值（等于 spec.unset_value = 未显式设置）
         double resolved;
     };
     const Source sources[kPlayoutParamCount] = {
-        { static_cast<double>(row.capacity), static_cast<double>(p.capacity) },
-        { static_cast<double>(row.min_target), static_cast<double>(p.min_target) },
-        { row.stall_peak_cap, p.stall_peak_cap },
-        { row.stall_decay, p.stall_decay },
-        { row.stall_threshold, p.stall_threshold },
-        { row.underrun_penalty, p.underrun_penalty },
+        { row.capacity_ms, p.capacity_ms },
+        { row.startup_target_ms, p.startup_target_ms },
+        { row.stall_peak_cap_ms, p.stall_peak_cap_ms },
+        { row.stall_peak_decay_ms_per_sec, p.stall_peak_decay_ms_per_sec },
+        { row.stall_threshold_ms, p.stall_threshold_ms },
+        { row.fixed_target_ms, p.fixed_target_ms },
     };
 
     for (int i = 0; i < kPlayoutParamCount; ++i) {
         const PlayoutParamSpec& spec = kParamSpecs[i];
         out[i] = PlayoutParamRow { spec.name, spec.unit, spec.desc,
-            sources[i].resolved, sources[i].value != 0.0 };
+            sources[i].resolved, sources[i].value != spec.unset_value };
     }
 }
 
@@ -190,15 +238,17 @@ std::string playout_preset_tooltip(int index)
     playout_param_rows(index, rows);
 
     std::string out;
-    out.reserve(400);
+    out.reserve(500);
     out += row.label;
     out += "（";
     out += row.short_hint;
     out += "）\n";
-    for (const PlayoutParamRow& r : rows) {
+    for (int i = 0; i < kPlayoutParamCount; ++i) {
+        const PlayoutParamRow& r = rows[i];
         char line[128];
-        std::snprintf(line, sizeof(line), "%s：%g %s%s\n",
-            r.name, r.value, r.unit, r.explicit_set ? "" : "（core 默认）");
+        std::snprintf(line, sizeof(line), "%s：%s%s\n",
+            r.name, playout_param_value_text(i, r.value).c_str(),
+            r.explicit_set ? "" : "（core 默认）");
         out += line;
     }
     out += "\n改动于下次连接生效。";

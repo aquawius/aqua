@@ -252,22 +252,48 @@ void draw_connection_tab(UiState& s)
 }
 
 // ---- 设置 → 高级 ----
-// 抖动缓冲的 6 个参数：勾「自定义预设参数」后逐项可调（与 Android 的 AdvancedScreen
-// 同一语义：滑条拖到 0 = 取 core 默认）；不勾时跟随主界面的网络预设档位，这里
-// 只读展示档位解析出的值。范围 / 单位 / 默认值一律取自 playout_param_specs()——
-// 与主界面预设滑条的 tooltip 同一数据源，不会两处讲两套口径。
+// 播放参数的 6 条毫秒滑条：勾「自定义预设参数」后逐项可调（与 Android 的
+// AdvancedScreen 同一交互：普通数值滑条拖到 0 = 取 core 默认；断流门槛 -1 = auto、
+// 固定目标 0 = 自适应）；不勾时跟随主界面的网络预设档位，这里只读展示档位解析出的值。
+// 范围 / 单位 / 默认值一律取自 playout_param_specs()——与主界面预设 tooltip 同一
+// 数据源，不会两处讲两套口径。
+// 断流门槛的 unset 哨兵是 -1（auto），固定目标的 0 = 自适应，两者都按模式名显示。
 void draw_advanced_tab(UiState& s)
 {
     const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
     const ImGuiStyle& st = ImGui::GetStyle();
 
-    ImGui::SeparatorText("抖动缓冲高级参数");
+    ImGui::SeparatorText("播放高级参数（毫秒）");
 
     // 播放窗口是连接属性：建连那一刻固定，连接中改了不生效——与主界面连接卡片
     // 同一口径（连接中 / 已连接锁住；演示模式不锁，那里没有真实会话）。
     const bool locked = !s.demo
         && (s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting
             || s.phase == UiPhase::Connected);
+
+    // 旧 settings.ini 的 jb_adaptive=0 迁移提示：GUI 不把「固定 4 槽」猜成毫秒。
+    // 用户设置固定目标（>0）或点下面的按钮后，旧兼容模式消失。
+    if (s.playout_legacy_fixed_four_slots) {
+        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+        ImGui::TextWrapped("旧设置迁移：当前仍沿用历史「固定 4 槽」兼容模式"
+                           "（GUI 不猜 4 槽等于几毫秒）。");
+        ImGui::PopStyleColor();
+        if (locked) {
+            ImGui::BeginDisabled();
+        }
+        if (ImGui::Button("清除旧版固定 4 槽兼容（回到自适应）")) {
+            s.playout_legacy_fixed_four_slots = false;
+        }
+        if (locked) {
+            ImGui::EndDisabled();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("旧版把「自适应缓冲目标」关掉时采用固定 4 槽；\n"
+                              "旧文件没有毫秒值可换算，所以保留原行为直到你明确选择。");
+        }
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    }
+
     if (locked) {
         ImGui::BeginDisabled();
     }
@@ -278,7 +304,7 @@ void draw_advanced_tab(UiState& s)
     if (locked) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("连接中：抖动缓冲参数已在建连时固定，断开后才能改。");
+            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能改。");
         }
     }
 
@@ -295,19 +321,24 @@ void draw_advanced_tab(UiState& s)
         ImGui::EndDisabled();
     }
 
-    // 滑条要显示的当前值：自定义 = playout_custom 的原始值（0 = core 默认）；
-    // 跟随预设 = 档位解析值（非 0），explicit_set 标出哪些是档位没设的。
+    // 滑条要显示的当前值：自定义 = playout_custom 的原始值（未设置的项显示解析后的
+    // core 默认，方便理解"0 会得到什么"）；跟随预设 = 档位解析值。
+    const PlayoutParams effective = s.custom_config
+        ? playout_effective(s.playout_custom)
+        : playout_resolve(s.preset_index);
     PlayoutParamRow rows[kPlayoutParamCount];
     if (s.custom_config) {
         for (int i = 0; i < kPlayoutParamCount; ++i) {
             const double raw = playout_param_get(s.playout_custom, i);
+            const bool explicit_set = raw != specs[i].unset_value;
             rows[i] = PlayoutParamRow { specs[i].name, specs[i].unit, specs[i].desc,
-                raw, raw != 0.0 };
+                explicit_set ? raw : playout_param_get(effective, i), explicit_set };
         }
-        ImGui::TextDisabled("逐项微调中：滑条拖到 0 = 取 core 默认 · 改动于下次连接生效。");
+        ImGui::TextDisabled("逐项微调中：0 = 取 core 默认 · 改动于下次连接生效。");
+        ImGui::TextDisabled("断流门槛 -1 = 自动；固定目标 0 = 自适应。");
     } else {
         playout_param_rows(s.preset_index, rows);
-        ImGui::TextDisabled("跟随主界面网络预设「%s」：以下为只读展示，勾选「自定义配置」后可逐项微调。",
+        ImGui::TextDisabled("跟随主界面网络预设「%s」：以下为只读展示，勾选「自定义预设参数」后可逐项微调。",
             playout_preset_label(s.preset_index));
     }
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
@@ -342,18 +373,20 @@ void draw_advanced_tab(UiState& s)
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(spec.name);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("%s\n\n0 = core 默认（%g %s）",
-                    spec.desc, spec.default_value, spec.unit);
+                ImGui::SetTooltip("%s\n\n范围 %g – %g %s", spec.desc, spec.min, spec.max, spec.unit);
             }
 
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
             // 值画在滑条框内（1.92 的滑条把标签画在框右侧，所以标签用独立
             // Text 放左列、滑条本体用空标签，见连接卡片的同一套规避手法）。
-            // "档位没设"的项在值前加「默认」二字：读表的人不用去翻 tooltip
-            // 就知道这个数是 core 给的，不是档位定的。
+            // 模式值（自动 / 关闭 / 自适应）直接当 format 字面量；普通数值在
+            // "档位没设"时加「默认」二字，读表的人不用翻 tooltip 就知道这个数
+            // 是 core 给的，不是档位定的。
             char fmt[40];
-            if (!row.explicit_set) {
+            if (const char* mode = playout_param_mode_label(i, row.value); mode != nullptr) {
+                std::snprintf(fmt, sizeof(fmt), "%s", mode);
+            } else if (!row.explicit_set) {
                 std::snprintf(fmt, sizeof(fmt), spec.integer ? "默认 %%d %s" : "默认 %%g %s",
                     spec.unit);
             } else {
@@ -366,6 +399,9 @@ void draw_advanced_tab(UiState& s)
                         static_cast<int>(spec.max), fmt)) {
                     if (editable) {
                         playout_param_set(s.playout_custom, i, static_cast<double>(v));
+                        if (i == 5 && v > 0) {
+                            s.playout_legacy_fixed_four_slots = false; // 毫秒固定目标优先
+                        }
                     }
                 }
             } else {
@@ -381,7 +417,7 @@ void draw_advanced_tab(UiState& s)
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 ImGui::SetTooltip("%s\n\n范围 %g – %g %s%s",
                     spec.desc, spec.min, spec.max, spec.unit,
-                    editable ? "" : "\n\n先勾选上面的「自定义配置」才能拖动");
+                    editable ? "" : "\n\n先勾选上面的「自定义预设参数」才能拖动");
             }
         }
         ImGui::EndTable();
@@ -394,11 +430,28 @@ void draw_advanced_tab(UiState& s)
         ImGui::TextDisabled("会话进行中：以上参数已在建连时固定，断开后可改。");
     }
 
+    // 固定目标与容量的本地校验：core 会在 start() 前拒绝，但用户在这里就能看到
+    // 具体上限（固定 target 必须严格小于 capacity − 20ms headroom）。
+    {
+        const double cap_ms = effective.capacity_ms;
+        const double fixed_ms = effective.fixed_target_ms;
+        const double fixed_limit_ms = cap_ms - 20.0;
+        if (fixed_ms > 0.0) {
+            ImGui::TextDisabled("固定目标上限：容量 %g ms − 20 ms = %g ms。", cap_ms, fixed_limit_ms);
+            if (!(fixed_ms < fixed_limit_ms)) {
+                ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+                ImGui::TextWrapped("固定目标 %g ms 必须严格小于 %g ms：请提高容量或降低固定目标。",
+                    fixed_ms, fixed_limit_ms);
+                ImGui::PopStyleColor();
+            }
+        }
+    }
+
     // ---- 播放与容错 ----
     // 与上面 6 个滑条并列的一组**连接属性开关**（CLI 早就有对应开关，GUI 之前只
-    // 暴露了数值旋钮）：--fixed-target-ms（反向，GUI 仍是历史固定 4 槽）/
-    // --disable-conceal（反向）/
-    // --disable-splice（反向）/ --packet-trace / --device-buffer-frames。
+    // 暴露了数值旋钮）：--disable-conceal（反向）/ --disable-splice（反向）/
+    // --packet-trace / --device-buffer-frames。固定 target 已在上面的毫秒滑条里，
+    // 不再有单独的"自适应缓冲目标"布尔开关。
     // 同一套锁定规则：建连时固定，连接中置灰。
     // 刻意**不**放 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略。
     ImGui::SeparatorText("播放与容错");
@@ -406,16 +459,8 @@ void draw_advanced_tab(UiState& s)
         ImGui::BeginDisabled();
     }
 
-    // 4 个开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
+    // 开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
     // （播放窗口 / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
-    ImGui::Checkbox("自适应缓冲目标", &s.playout_adaptive_target);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = 播放策略按到达抖动动态调 target（默认）。\n"
-                          "关 = GUI 沿用历史固定 4 槽起步且不跟随抖动（CLI 的等效能力是\n"
-                          "--fixed-target-ms，按毫秒而非固定 4 槽），\n"
-                          "用来做\"自适应到底有没有用\"的 A/B 对照。");
-    }
-
     ImGui::Checkbox("PCM 掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("开 = 缺帧时重复上一个有效包 + 短淡出，超过连续上限转静音（默认）。\n"

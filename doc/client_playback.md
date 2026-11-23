@@ -113,7 +113,7 @@ UDP datagram（transport strand）
 2. `SourceClockTracker::observe(...)`，并发布快照（playhead/loss/deficit 从现有原子访问器读，
    不反写 controller/store/estimator）；
 3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`；固定 target
-   模式（`--fixed-target-ms > 0`，或 C ABI/GUI 的旧固定布尔）**不调用**它，
+   模式（`--fixed-target-ms > 0`，或 C ABI 的旧固定布尔）**不调用**它，
    estimator/tracker 仍照常观测（诊断可用），但观测结果不进 T。
 
 到达时间戳在 transport strand 的 handler 内取 `steady_clock::now()`，包含 strand 派发排队
@@ -133,7 +133,7 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
   `>0` = 精确物理门，不套 15ms 下限。到达间隔的 `excess = 到达间隔 − 发送时间轴间隔`
   严格超出门即判 stall；该 `excess` 刷新 `stall_peak_ms`，无新 stall
   时按 `20ms/s` 线性衰减。stall 不进 RFC 3550 J；峰值由 target 的 stall 项补回。
-  C ABI/GUI 的旧包周期字段只在 auto 哨兵下回退（见
+  C ABI 的旧包周期字段只在 auto 哨兵下回退（见
   [configuration.md](configuration.md) §8）；组件 `JitterEstimator` 只收最终毫秒门，
   不再自己乘包周期或套地板。门 = `0` 时没有 stall 分类，`stall_peak_ms` 恒 0，
   因此 §5.3 的 30ms stall 事件触发评估永远不会发生（回到纯 5s 网格）。
@@ -407,9 +407,10 @@ initial_target = prefill_target = reset_target = fixed_slots
 - 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；
   `init_target_ms` 与 `target_ms` 都显示解析后的固定值；连接期 `event=client.playout_fixed_target`
   记录 `source=ms|legacy_four_slots` 与槽数。
-- **C ABI / GUI 的旧布尔不是这条路径**：`jb_fixed_target != 0` / GUI「自适应缓冲目标」关闭
-  仍是历史**固定 4 槽**（`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），
-  不映射到毫秒值。旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
+- **C ABI 的旧布尔不是这条路径**：`jb_fixed_target != 0` 仍是历史**固定 4 槽**
+  （`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），不映射到毫秒值。
+  GUI 已改用毫秒固定目标（P6b），旧 `jb_adaptive=0` 只在迁移后保留为兼容标志。
+  旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
 
 ## 6. 播放 RT：pull 的硬动作
 

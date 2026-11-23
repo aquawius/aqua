@@ -16,7 +16,7 @@ void seed_demo_logs()
     log.append(kLogInfo, "aqua_client_gui: demo mode, no real connection (metrics are synthetic)");
     log.append(kLogInfo, "audio device enumeration complete, following system default");
     log.append(kLogInfo, "demo session 0x0000A3F1: 48000 Hz / 2ch / F32LE, 175 frames per packet");
-    log.append(kLogDebug, "jitter buffer: capacity=30 slots, adaptive target on, min_target=7");
+    log.append(kLogDebug, "playout: capacity=110ms, adaptive target on, startup_target=26ms");
     log.append(kLogWarn, "arrival jitter 3.2 ms exceeds soft band, target raised to 30.0 ms");
     log.append(kLogInfo, "playback started (shared mode), buffer primed");
 }
@@ -41,12 +41,13 @@ void fill_demo_link(double (&v)[kDemoLinkCount])
     // 与真实会话的量级对齐（175 帧/包 @48kHz ≈ 3.6 ms 一包 ≈ 278 包/秒）：
     // 演示模式整屏都是拟真数据，数字之间也必须自洽，否则一眼假。
     const double t = ImGui::GetTime();
-    // 占用槽与水位同源（tiles[0] × 容量）：面板上「缓冲水位 42%」和「占用 9/30 槽」
+    // 占用槽与水位同源（tiles[0] × 容量）：面板上「缓冲水位 42%」和「占用 5/11 槽」
     // 是同一件事的两种写法，两边各写一套公式迟早对不上（此前就是 42% vs 9/30）。
+    // 容量 11 槽 × 10 ms 包 = 110 ms，与演示日志里的 capacity=110ms 一致。
     double tiles[6];
     fill_demo_tiles_at(t, tiles);
-    v[0] = std::round(tiles[0] * 30.0);               // 占用槽
-    v[1] = 30.0;                                      // 容量槽
+    v[0] = std::round(tiles[0] * 11.0);               // 占用槽
+    v[1] = 11.0;                                      // 容量槽
     v[2] = 278.0 + 6.0 * std::sin(t * 0.9);           // 到达包速
     v[3] = 12.0 + 3.0 * std::sin(t * 1.7);            // ACK 延迟 ms
     v[4] = 0.0;                                       // 乱序

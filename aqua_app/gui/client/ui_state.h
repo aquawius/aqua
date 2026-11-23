@@ -150,7 +150,8 @@ enum SettingsTab {
     kSettingsAdvanced,       // 高级（抖动缓冲参数）
 };
 
-// 主窗口全部可变状态。v1 不持久化——每次启动取默认值。
+// 主窗口全部可变状态（其中可持久化的用户偏好由 app_settings.* 读写；
+// 会话 / 指标 / 日志等运行期状态不落盘，每次启动从零开始）。
 //
 // 接线约定（会话层接入时看这里，分三类）：
 //   ·「连接设置」段：用户输入，会话层**读取**（映射到 ClientRuntimeConfig）；
@@ -183,12 +184,15 @@ struct UiState {
     bool pin_device = false;       // true = 钉住所选设备；false = 跟随系统默认
     int preset_index = 2;          // 网络预设下标（见 playout_presets.cpp 预设表；2 = Wi-Fi）
     bool custom_config = false;    // 自定义配置：playout_custom 优先生效，预设滑条置灰
-    PlayoutParams playout_custom;  // 自定义播放参数原始值（0 = core 默认，与 Android 滑条同语义）
+    PlayoutParams playout_custom;  // 自定义播放参数原始值（0 = core 默认，-1 = auto；与 Android 滑条同语义）
+    // 旧 settings.ini 的 jb_adaptive=0 兼容标志：true = 历史「固定 4 槽」模式。
+    // 这不是毫秒映射——迁移时**不猜** 4 槽等于几毫秒，原样保留旧行为；用户在高级
+    // 里设置 fixed_target_ms > 0（或点掉兼容开关）后该标志即消失。
+    bool playout_legacy_fixed_four_slots = false;
     // ---- 其余连接属性（设置 → 高级；CLI 早有对应开关，GUI 之前没暴露）----
     // 全部在建连那一刻固化，运行期不可切——与上面 6 个播放参数同一套锁定规则。
     // 注：不暴露 playback.low_latency——它只有 AAudio（Android）后端读取，桌面
     // 后端忽略，放个开关在桌面上等于假开关。桌面端真正管延迟的是「回放缓冲」。
-    bool playout_adaptive_target = true;  // 自适应 target（关 = 历史固定 4 槽；毫秒固定见 CLI --fixed-target-ms）
     bool playout_concealment = true;      // PCM 掩盖（关 = 缺帧直接静音，--disable-conceal）
     bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接，--disable-splice）
     bool playout_packet_trace = false;    // 逐包 trace 日志（--packet-trace；需日志级别 Trace）

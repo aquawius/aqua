@@ -302,7 +302,9 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
 - **GUI**：`aqua_client_gui` / `aqua_server_gui` 没有测试目标；它们复用 CLI parser，所以
   parser 契约由 `aqua_cli_contract_tests` 覆盖，但 GUI 的会话线程、控制 tick、设置 IO、
   渲染与设备交互**没有自动化覆盖**。GUI 的控制 tick 仍在自己的 io_context 上（CLI/C API
-  已移到专用线程），见 [architecture.md](architecture.md) 的已知偏差。
+  已移到专用线程），见 [architecture.md](architecture.md) 的已知偏差。P6b 的 GUI 毫秒
+  迁移同样没有新增 ctest：验证方式是 Debug/Release 构建 `aqua_client_gui`，并用
+  `AQUA_GUI_DATA_DIR` + `AQUA_GUI_SCREENSHOT` 跑一遍旧 `settings.ini` 的迁移截图。
 - **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，
   不证明这两个平台能出声。
 - **C API/JNI**：host C API 测试覆盖版本/枚举、生命周期与 null 防护；JNI 字段条数只有

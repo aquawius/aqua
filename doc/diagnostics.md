@@ -166,9 +166,9 @@ target trace（末尾追加，只观察）：
 `playout_decision`（回答"target 为什么是这个值"）：
 `adaptive`、`fixed_target_ms`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、
 `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
-`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，或 C ABI
-`jb_fixed_target != 0` / GUI 的旧固定布尔）；此时 `fixed_target_ms` 是请求的毫秒值
-（旧 4 槽模式为 0），自适应评估不运行。
+`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，C ABI
+`jb_fixed_target != 0`，或 GUI 的毫秒固定目标）；此时 `fixed_target_ms` 是请求的
+毫秒值（旧 4 槽模式为 0），自适应评估不运行。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
 `event=playout.target_eval` / `event=playout.target_chg` 行（见 §8；
 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。C API 旧
