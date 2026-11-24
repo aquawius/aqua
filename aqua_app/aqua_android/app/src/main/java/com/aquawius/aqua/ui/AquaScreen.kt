@@ -771,7 +771,7 @@ private fun qualityMetrics(
     val packetMs = d.packetMs
     val sampleRate = format.sampleRate.takeIf { it > 0 } ?: 48000
     return listOf(
-        MetricEntry("缺槽", "${(d.missingSlots * packetMs).f1()} ms", rate = r.ms(AquaCounter.MissingSlots, packetMs)),
+        MetricEntry("缺帧", "${(d.missingSlots * packetMs).f1()} ms", rate = r.ms(AquaCounter.MissingSlots, packetMs)),
         MetricEntry(
             "掩盖",
             "${(d.concealedSlots * packetMs).f1()} ms",
@@ -796,7 +796,7 @@ private fun qualityMetrics(
         ),
         MetricEntry("最近重锚原因", d.reanchorReasonLabel),
         MetricEntry("迟到 / 越窗", "${d.late.f0()} / ${d.outOfWindow.f0()}"),
-        MetricEntry("解码失败槽", "${(d.decodeFailSlots * packetMs).f1()} ms"),
+        MetricEntry("解码失败", "${(d.decodeFailSlots * packetMs).f1()} ms"),
         MetricEntry("epoch", d.playout.epoch.f0()),
         MetricEntry("playout 状态", d.playoutState.f0()),
         MetricEntry("到达领先", "${d.arrivalAheadMs.f1()} ms"),
