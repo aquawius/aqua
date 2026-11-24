@@ -12,8 +12,6 @@ data class PlaybackSettings(
     val capacityMs: Int = 110,
     /** 起步 target 抬升项（>= 0；只影响开播）。默认 26 ms（Wi-Fi 档）。 */
     val startupTargetMs: Int = 26,
-    /** 固定 target（0 = 自适应；> 0 时关闭自适应评估，必须 < capacity − 20 ms）。 */
-    val fixedTargetMs: Int = 0,
     /** 手工 target 硬下限（0 = off；仅 u64 精确媒体路径生效）。 */
     val floorTargetMs: Int = 0,
     /** stall 峰值项上限（ms；0 = 关闭峰值项，-1 = 策略默认 44）。 */
@@ -128,7 +126,6 @@ enum class PlaybackPreset(
     fun applyTo(base: PlaybackSettings): PlaybackSettings = PlaybackSettings(
         capacityMs = capacityMs,
         startupTargetMs = startupTargetMs,
-        fixedTargetMs = 0,
         floorTargetMs = 0,
         stallPeakCapMs = stallPeakCapMs,
         stallPeakDecayMsPerSec = stallPeakDecayMsPerSec,

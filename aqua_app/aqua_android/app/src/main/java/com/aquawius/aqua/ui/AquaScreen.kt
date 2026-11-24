@@ -48,7 +48,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -154,8 +154,8 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
 }
 
 /**
- * 连接表单：地址、端口与三个流协商选项放进同一个框，尺寸与对齐一致。
- * 连接后锁定；实际生效的 codec / 打包时长 / 码率以「音频格式」卡为准。
+ * 连接表单：地址/端口是输入框；编码、打包时长、Opus 码率是与设置页一致的
+ * 无边框选择行（标题 + 说明 + 右侧当前值，无下三角）。连接后整体锁定。
  */
 @Composable
 private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
@@ -181,8 +181,10 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            DropdownField(
-                label = "编码",
+            HorizontalDivider()
+            ChoiceRow(
+                title = "音频编码",
+                subtitle = "自动 = 跟随服务端",
                 value = controller.stream.codec.label,
                 options = CodecPreference.entries.map { it.label to it },
                 enabled = enabled,
@@ -202,16 +204,20 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
                     }
                 },
             )
-            DropdownField(
-                label = "打包时长",
+            HorizontalDivider()
+            ChoiceRow(
+                title = "打包时长",
+                subtitle = "自动 = 跟随服务端",
                 value = controller.stream.packet.label,
                 options = PacketPreference.optionsFor(controller.stream.codec)
                     .map { it.label to it },
                 enabled = enabled,
                 onSelect = { packet -> controller.updateStream { it.copy(packet = packet) } },
             )
-            DropdownField(
-                label = "Opus 码率",
+            HorizontalDivider()
+            ChoiceRow(
+                title = "Opus 码率",
+                subtitle = "仅 Opus 生效",
                 value = if (controller.stream.codec == CodecPreference.PCM) {
                     "—"
                 } else {
@@ -228,13 +234,14 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
 }
 
 /**
- * 与输入框同尺寸的下拉字段：ExposedDropdownMenuBox 把菜单锚在字段正下方，
- * 避免之前 DropdownMenu 相对 Row 定位造成的错位。
+ * 设置页样式的选择行：标题 + 说明在左，当前值在右，没有下三角。
+ * ExposedDropdownMenuBox 仍把菜单锚在整行正下方，避免菜单漂移。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> DropdownField(
-    label: String,
+private fun <T> ChoiceRow(
+    title: String,
+    subtitle: String,
     value: String,
     options: List<Pair<String, T>>,
     enabled: Boolean,
@@ -245,19 +252,27 @@ private fun <T> DropdownField(
         expanded = expanded,
         onExpandedChange = { if (enabled) expanded = it },
     ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            label = { Text(label) },
-            trailingIcon = {
-                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
-            },
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-        )
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .alpha(if (enabled) 1f else 0.45f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         ExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },

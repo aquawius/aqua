@@ -23,7 +23,6 @@ object SettingsStore {
 
     const val KEY_CAPACITY_MS = "playout_capacity_ms"
     const val KEY_STARTUP_TARGET_MS = "playout_startup_target_ms"
-    const val KEY_FIXED_TARGET_MS = "playout_fixed_target_ms"
     const val KEY_FLOOR_TARGET_MS = "playout_floor_target_ms"
     const val KEY_STALL_CAP_MS = "playout_stall_cap_ms"
     const val KEY_STALL_DECAY_MS_PER_SEC = "playout_stall_decay_ms_per_sec"
@@ -89,7 +88,6 @@ object SettingsStore {
                     KEY_STARTUP_TARGET_MS,
                     PlaybackPreset.DEFAULT.startupTargetMs,
                 ),
-                fixedTargetMs = prefs.getInt(KEY_FIXED_TARGET_MS, 0),
                 floorTargetMs = prefs.getInt(KEY_FLOOR_TARGET_MS, 0),
                 stallPeakCapMs = prefs.getInt(
                     KEY_STALL_CAP_MS,
@@ -155,7 +153,6 @@ object SettingsStore {
             .putInt(KEY_OPUS_KBPS, stream.opusKbps)
             .putInt(KEY_CAPACITY_MS, playback.capacityMs)
             .putInt(KEY_STARTUP_TARGET_MS, playback.startupTargetMs)
-            .putInt(KEY_FIXED_TARGET_MS, playback.fixedTargetMs)
             .putInt(KEY_FLOOR_TARGET_MS, playback.floorTargetMs)
             .putInt(KEY_STALL_CAP_MS, playback.stallPeakCapMs)
             .putFloat(KEY_STALL_DECAY_MS_PER_SEC, playback.stallPeakDecayMsPerSec.toFloat())

@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.DropdownMenu
@@ -353,8 +352,8 @@ private fun logLevelOptions(): List<DropdownOption> = listOf(
 private fun logLevelLabel(code: Int): String =
     logLevelOptions().firstOrNull { it.value == code }?.label ?: "默认"
 
-/** "关于"样式行 + 右侧当前值：M3 官方 ExposedDropdownMenuBox，锚点为
- *  右侧"当前值 + 箭头"区域（菜单宽度与位置随锚点，窄且贴其正下方）。 */
+/** 设置行 + 右侧当前值：M3 官方 ExposedDropdownMenuBox，锚点为右侧“当前值”
+ *  区域（菜单宽度与位置随锚点，贴其正下方）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DropdownRow(
@@ -385,22 +384,12 @@ private fun DropdownRow(
             expanded = expanded,
             onExpandedChange = { expanded = it },
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Text(
+                currentLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-            ) {
-                Text(
-                    currentLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Icon(
-                    Icons.Filled.ArrowDropDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
+            )
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },

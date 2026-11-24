@@ -34,7 +34,7 @@ data class AquaNativeConfig(
         values[Index.REQUEST_OPUS_KBPS] = stream.opusKbps.toDouble()
         values[Index.CAPACITY_MS] = playback.capacityMs.toDouble()
         values[Index.STARTUP_TARGET_MS] = playback.startupTargetMs.toDouble()
-        values[Index.FIXED_TARGET_MS] = playback.fixedTargetMs.toDouble()
+        values[Index.FIXED_TARGET_MS] = 0.0 // App 不暴露固定 target（0 = 自适应）
         values[Index.FLOOR_TARGET_MS] = playback.floorTargetMs.toDouble()
         values[Index.STALL_PEAK_CAP_MS] = playback.stallPeakCapMs.toDouble()
         values[Index.STALL_PEAK_DECAY_MS_PER_SEC] = playback.stallPeakDecayMsPerSec

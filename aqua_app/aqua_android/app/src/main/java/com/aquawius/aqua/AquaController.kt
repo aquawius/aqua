@@ -263,8 +263,8 @@ class AquaController(
         )
         appendLog(
             "播放参数：容量 ${playback.capacityMs} ms / 起步 ${playback.startupTargetMs} ms / " +
-                (if (playback.fixedTargetMs > 0) "固定 ${playback.fixedTargetMs} ms" else "自适应") +
-                " / 断流上限 ${playback.stallPeakCapMs} ms / 衰减 ${playback.stallPeakDecayMsPerSec} ms/s",
+                "target下限 ${playback.floorTargetMs} ms / 断流上限 ${playback.stallPeakCapMs} ms / " +
+                "衰减 ${playback.stallPeakDecayMsPerSec} ms/s",
         )
 
         hasEverPlayed = false

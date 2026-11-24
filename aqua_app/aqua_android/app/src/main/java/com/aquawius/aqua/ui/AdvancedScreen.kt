@@ -82,6 +82,22 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
+                    label = "target下限",
+                    valueText = if (controller.playback.floorTargetMs == 0) {
+                        "关闭"
+                    } else {
+                        "${controller.playback.floorTargetMs} ms"
+                    },
+                    tip = "持续抬高稳态 target；仅精确媒体路径生效，0 = 关闭。",
+                    value = controller.playback.floorTargetMs.toFloat(),
+                    range = 0f..1000f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(floorTargetMs = v.roundToInt()) }
+                    },
+                )
+                HorizontalDivider()
+                ParamSlider(
                     label = "起步目标",
                     valueText = "${controller.playback.startupTargetMs} ms",
                     tip = "开播时至少攒到该水位；只影响开播，不是运行期硬下限。",
@@ -132,38 +148,6 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                     enabled = controller.playbackSlidersEnabled,
                     onValueChange = { v ->
                         controller.updatePlayback { it.copy(stallThresholdMs = v.roundToInt()) }
-                    },
-                )
-                HorizontalDivider()
-                ParamSlider(
-                    label = "固定 target",
-                    valueText = if (controller.playback.fixedTargetMs == 0) {
-                        "自适应"
-                    } else {
-                        "${controller.playback.fixedTargetMs} ms"
-                    },
-                    tip = "0 = 自适应；>0 关闭全部自适应评估，必须 < 容量 − 20 ms。",
-                    value = controller.playback.fixedTargetMs.toFloat(),
-                    range = 0f..1000f,
-                    enabled = controller.playbackSlidersEnabled,
-                    onValueChange = { v ->
-                        controller.updatePlayback { it.copy(fixedTargetMs = v.roundToInt()) }
-                    },
-                )
-                HorizontalDivider()
-                ParamSlider(
-                    label = "手工 target 下限",
-                    valueText = if (controller.playback.floorTargetMs == 0) {
-                        "关闭"
-                    } else {
-                        "${controller.playback.floorTargetMs} ms"
-                    },
-                    tip = "持续抬高稳态 target；仅精确媒体路径生效，与固定 target 互斥。",
-                    value = controller.playback.floorTargetMs.toFloat(),
-                    range = 0f..1000f,
-                    enabled = controller.playbackSlidersEnabled,
-                    onValueChange = { v ->
-                        controller.updatePlayback { it.copy(floorTargetMs = v.roundToInt()) }
                     },
                 )
                 HorizontalDivider()
