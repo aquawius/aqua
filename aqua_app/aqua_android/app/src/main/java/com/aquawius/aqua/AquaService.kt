@@ -53,6 +53,9 @@ class AquaService : Service() {
         const val ACTION_DISCONNECT = "com.aquawius.aqua.DISCONNECT"
         private const val TAG = "AquaService"
 
+        /** 音频焦点请求失败后的重试间隔（ms）。 */
+        private const val FOCUS_RETRY_MS = 2000L
+
         /** MainActivity 注入的应用级 controller（主线程访问）。 */
         @Volatile
         var controller: AquaController? = null
@@ -70,6 +73,7 @@ class AquaService : Service() {
     // 音频焦点：持有标志（请求/释放只做一次，避免重复 requestAudioFocus 叠加）。
     // minSdk 26 = O，AudioFocusRequest（API 26+）恒可用，无需版本分支。
     private var holdingAudioFocus = false
+    private var lastFocusRequestAtMs = 0L
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val focusRequest: AudioFocusRequest by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -126,6 +130,9 @@ class AquaService : Service() {
         mediaSession.isActive = true
     }
 
+    // ForegroundServiceType 常量是 API 29 的；ServiceCompat 在 API 28 会忽略 type，
+    // 这里只是把同一个声明传给兼容层，Lint 的 InlinedApi 是误报。
+    @SuppressLint("InlinedApi")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForegroundService 后必须尽快进入前台。
         // 显式声明 mediaPlayback 类型（targetSdk 34+ 强制校验 FGS 类型）。
@@ -152,9 +159,23 @@ class AquaService : Service() {
         loopStarted = true
         scope.launch {
             while (isActive) {
-                val running = controller?.isRunning == true
+                val ctrl = controller
+                if (ctrl == null) {
+                    stopSelf()
+                    return@launch
+                }
+                val running = ctrl.isRunning
                 updateAudioFocus(running)
                 refreshMediaSessionAndNotification()
+                // 手动断开/连接失败且没有待重连：不再需要前台服务与常驻通知。
+                if (!running && !ctrl.connecting && !ctrl.stopping &&
+                    (ctrl.state == AquaRuntimeState.STOPPED || ctrl.connectionFailed) &&
+                    !ctrl.willAutoReconnect
+                ) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
                 delay(500.milliseconds)
             }
         }
@@ -168,13 +189,18 @@ class AquaService : Service() {
             // 同时播放模式或已停止：释放可能仍持有的焦点。
             if (holdingAudioFocus) {
                 holdingAudioFocus = false
+                lastFocusRequestAtMs = 0L
                 audioManager.abandonAudioFocusRequest(focusRequest)
             }
             return
         }
         // 独占模式且正在播放：持有焦点。请求可能失败（如来电中），失败时
-        // 不持有焦点但播放继续——记录日志便于排障，不因此打断会话。
+        // 不持有焦点但播放继续——记录日志便于排障，不因此打断会话。失败后
+        // 每 2s 才重试一次，避免 500ms 刷屏式 requestAudioFocus。
         if (!holdingAudioFocus) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastFocusRequestAtMs < FOCUS_RETRY_MS) return
+            lastFocusRequestAtMs = now
             val result = audioManager.requestAudioFocus(focusRequest)
             holdingAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             if (!holdingAudioFocus) {
@@ -190,6 +216,7 @@ class AquaService : Service() {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 // 长期丢失：他方 App 开始播放，独占模式下让位并断开。
                 holdingAudioFocus = false
+                lastFocusRequestAtMs = 0L
                 controller?.disconnect()
             }
 

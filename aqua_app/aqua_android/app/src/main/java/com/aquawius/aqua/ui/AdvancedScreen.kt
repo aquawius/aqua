@@ -217,7 +217,10 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 OutlinedTextField(
                     value = controller.clientName,
                     onValueChange = {
-                        controller.clientName = it.take(AquaController.CORE_MAX_CLIENT_NAME_BYTES)
+                        controller.clientName = AquaController.truncateUtf8(
+                            it,
+                            AquaController.CORE_MAX_CLIENT_NAME_BYTES,
+                        )
                     },
                     label = { Text("客户端名称") },
                     singleLine = true,
@@ -369,7 +372,7 @@ private fun LogBox(controller: AquaController) {
             .height(200.dp),
     ) {
         val listState = rememberLazyListState()
-        LaunchedEffect(controller.log.size) {
+        LaunchedEffect(controller.log.size, controller.log.lastOrNull()) {
             if (controller.log.isNotEmpty()) {
                 listState.scrollToItem(controller.log.size - 1)
             }

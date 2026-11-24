@@ -16,7 +16,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | 播放（AAudio） | 支持 | `AAUDIO_DIRECTION_OUTPUT` + `SHARED`；PCM 与 Opus 由服务端决定。 |
 | 采集（麦克风/内录） | **不支持** | 没有 AAudio capture backend；manifest 没有 `RECORD_AUDIO`。 |
 | Server | **不支持** | 不能作为发送端。 |
-| 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2.5/5/10/20 ms）、Opus 码率；实际生效值以服务端协商结果为准。 |
+| 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2/2.5/5/10/20 ms；PCM 可用 2 ms，Opus 从 2.5 ms 起）、Opus 码率（64–320 kbps，含自动共 10 档）；实际生效值以服务端协商结果为准。 |
 | 播放窗口 | 支持 | 容量 / target下限 / 起步 target / stall 峰值上限与衰减 / stall 门 / 事件评估阈值与间隔，全部毫秒。固定 target 不在 App 暴露（C API 仍支持）。 |
 | 播放开关 | 支持 | 掩盖、接缝 crossfade、±1% 速率执行器；均为正向布尔，默认开。 |
 | 播放设备选择 | 支持 | 跟随系统或指定设备；列表由 Kotlin `AudioManager` 提供，路由决策在 core。 |
@@ -220,6 +220,8 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 - `AquaService` 另有 500ms 循环刷新音频焦点、MediaSession 与通知内容（不变则跳过）。
 - core 的终态是 `STOPPED`。若用户没主动断开且“自动重连”开启，Controller 在停止检出后
   **3s** 重建会话；快速失败与慢失败共用同一退避。重连 = destroy 后重新 create。
+  只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续轮询；
+  配置校验失败不重试。
 - 偏好是**单一 schema**（`SettingsStore`，SharedPreferences 名 `aqua`）：连接参数、
   流协商、播放窗口、开关、日志级别、主题。连接身份与应用设置（`rpc_ip` /
   `client_name` / `udp_force_port` / `log_level` / 自动重连 / 屏幕常亮 / 同时播放 /
@@ -238,6 +240,8 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 
 - `AquaService` 是 `mediaPlayback` 类型前台服务；MediaStyle 通知提供“播放/停止”单一动作，
   系统媒体面板/锁屏/蓝牙按键经 MediaSession 回调走同一 Controller。
+- 停止且不会再自动重连（`willAutoReconnect == false`）时，服务自行 `stopSelf` 并移除
+  通知，避免断开后常驻前台；下次连接再由 Controller 拉起服务。
 - 播放时持有 `AUDIOFOCUS_GAIN`；`AUDIOFOCUS_LOSS` 断开本端，`LOSS_TRANSIENT` /
   `LOSS_TRANSIENT_CAN_DUCK` 不打断播放。开启“允许同时播放”时不申请焦点。
 - Android 13+ 需要 `POST_NOTIFICATIONS` 才能显示通知；没有通知权限时 MediaSession 仍工作。
@@ -262,12 +266,12 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 | 卡片 | 数据来源 | 内容 |
 |---|---|---|
 | 音频格式 | `aqua_connect_result_t` | 协商后的编码 / PCM 格式 / 采样率 / 声道 / 码率 / 打包时长 / 流与 SSRC |
-| 会话 | `state` + connect result | 运行与播放状态、路由与最近切换、会话 ID/时长、请求/输出设备、生效开关、数据源 |
+| 会话 | `state` + connect result | 运行与播放状态、路由与最近切换、会话 ID/时长、请求/输出设备、生效开关、服务端通告/实际对端 |
 | 音频输出 | `stream` | 后端与性能模式、输出格式、回调粒度/次数/耗时/超时、设备缓冲、输出积压、端点延迟、XRun、格式溢出；按后端追加 SRC 或端点/补帧字段 |
-| 网络 | `net` + `playout` | 心跳与 ACK、收发包/流量/错误、缺口与异常包、Jitter 估计、尾部 P99、到达间隔、断流峰值与剔除 |
+| 网络 | `net` + `playout` | 心跳与 ACK、收发包/流量/错误、缺口与异常包、Jitter 估计、尾部 P99、到达间隔、断流峰值与次数 |
 | 缓冲 | `playout` | 缓冲占用 / 容量 / target / lead / T_max 与余量 / 几何与漂移地板 / 模式与代次 / 起始深度 / 速率比 / 漂移 / 播放头与前沿 |
 | 音质与恢复 | `playout` | 输出与静音帧、缺帧/掩盖（ms）、源断档与网络丢包归因、Fill/Drop、重锚、迟到/越窗、解码耗时/失败、epoch、播放状态机 |
-| 延迟 | `ledger` | 总延迟 / 分段之和 / 未归因 / 解码 / 存店 / 端点 / 播放年龄 / e2e |
+| 延迟 | `ledger` | 总延迟 / 分段之和 / 未归因 / 解码 / 存储 / 端点 / 播放年龄 / e2e |
 
 - **缓冲占用表示 lead / capacity**（限制在 0–100%）；`lead / target` 是控制倍数，可以大于 1，两者不再混用同一个“占用”百分比。
 - 未拿到连接结果时不渲染任何指标卡，只显示原来的占位卡（图标 + “连接后此处显示实时指标”）。

@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -87,7 +87,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
                 headlineContent = { Text("源码与反馈") },
                 supportingContent = { Text("github.com/aquawius/aqua/issues") },
                 trailingContent = {
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
                 },
                 modifier = Modifier.clickable {
                     runCatching { uriHandler.openUri("https://github.com/aquawius/aqua/issues") }

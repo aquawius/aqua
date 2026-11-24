@@ -62,6 +62,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,6 +149,7 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
             ConnectButton(controller, Modifier.weight(1f))
             FilledTonalIconButton(
                 onClick = { showDevicePicker = true },
+                enabled = !controller.connecting && !controller.stopping,
                 modifier = Modifier.size(52.dp),
             ) {
                 Icon(Icons.Filled.Headphones, contentDescription = "播放设备")
@@ -245,7 +247,6 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
 }
 
 /**
- * 设置页样式的选择行：标题 + 说明在左，当前值在右，没有下三角。
  * 设置页样式：标题 + 说明在左，当前值在右；只有当前值是可点击锚点，
  * 因此不会出现整行水波纹。菜单用 DropdownMenu，宽度随选项内容。
  */
@@ -260,6 +261,10 @@ private fun <T> ChoiceRow(
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    // 连接开始时整组选项会禁用；若菜单正好开着，立即收回，避免继续改配置。
+    LaunchedEffect(enabled) {
+        if (!enabled) expanded = false
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -331,7 +336,7 @@ private fun StatusBanner(controller: AquaController) {
             scheme.tertiaryContainer, scheme.onTertiaryContainer, Icons.Filled.Autorenew,
         )
 
-        state == AquaRuntimeState.STOPPED && controller.autoReconnectActive -> StatusStyle(
+        state == AquaRuntimeState.STOPPED && controller.willAutoReconnect -> StatusStyle(
             scheme.secondaryContainer, scheme.onSecondaryContainer, Icons.Filled.Autorenew,
         )
 
@@ -348,7 +353,7 @@ private fun StatusBanner(controller: AquaController) {
         controller.connecting && controller.reconnecting -> "自动重连中"
         controller.connecting -> "连接中"
         state == AquaRuntimeState.RUNNING || state == AquaRuntimeState.DEGRADED -> state.label
-        state == AquaRuntimeState.STOPPED && controller.autoReconnectActive -> "已停止 · 将自动重连"
+        state == AquaRuntimeState.STOPPED && controller.willAutoReconnect -> "已停止 · 将自动重连"
         controller.connectionFailed -> "连接失败"
         else -> state.label
     }
@@ -491,7 +496,7 @@ private fun PlaybackDevicePicker(controller: AquaController, onDismiss: () -> Un
                     val selected = if (pickingInitial) {
                         pendingId == AquaController.FOLLOW_SYSTEM_DEVICE_ID
                     } else {
-                        routeMode == null || routeMode == AquaRouteMode.FOLLOW_SYSTEM
+                        requestedId.isEmpty()
                     }
                     if (selected) {
                         Icon(
@@ -514,17 +519,17 @@ private fun PlaybackDevicePicker(controller: AquaController, onDismiss: () -> Un
                 val selected = if (pickingInitial) {
                     pendingId == device.id
                 } else {
-                    routeMode == AquaRouteMode.PREFERRED_DEVICE &&
-                        requestedId == "android:${device.id}"
+                    requestedId == "android:${device.id}"
                 }
+                val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
+                val type = AudioDeviceMonitor.typeLabel(device.type)
                 ListItem(
-                    headlineContent = {
-                        Text(
-                            device.productName?.toString()?.takeIf { it.isNotBlank() }
-                                ?: AudioDeviceMonitor.typeLabel(device.type),
-                        )
+                    headlineContent = { Text(name ?: type) },
+                    supportingContent = if (name != null && name != type) {
+                        { Text(type) }
+                    } else {
+                        null
                     },
-                    supportingContent = { Text(AudioDeviceMonitor.typeLabel(device.type)) },
                     leadingContent = {
                         Icon(deviceTypeIcon(device.type), contentDescription = null)
                     },
@@ -570,6 +575,12 @@ private fun deviceTypeIcon(type: Int): ImageVector = when (type) {
     android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
     android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
     android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY -> Icons.Filled.Usb
+
+    android.media.AudioDeviceInfo.TYPE_HDMI,
+    android.media.AudioDeviceInfo.TYPE_DOCK,
+    android.media.AudioDeviceInfo.TYPE_LINE_ANALOG,
+    android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL,
+    android.media.AudioDeviceInfo.TYPE_AUX_LINE -> Icons.Filled.Speaker
 
     else -> Icons.Filled.GraphicEq
 }
@@ -692,7 +703,7 @@ private fun sessionMetrics(
         MetricEntry("会话 ID", String.format(Locale.US, "%08x", f.sessionId)),
         MetricEntry("时长", durationMs?.let { formatDuration(it) } ?: "—"),
         MetricEntry("播放路由", d.routeMode.label),
-        MetricEntry("最近切换", switch),
+        MetricEntry("最近切换", switch, fullRow = true),
         MetricEntry(
             "切换耗时",
             if (d.switchOutcome == AquaSwitchOutcome.NONE) "—" else "${d.switchDurationMs} ms",
@@ -701,7 +712,16 @@ private fun sessionMetrics(
         MetricEntry("请求设备", requestedDevice, fullRow = true),
         MetricEntry("输出设备", streamDevice, fullRow = true),
         MetricEntry("播放开关", d.playbackSwitchesLabel, fullRow = true),
-        MetricEntry("数据源", formatHostPort(f.activeUdpAddress, f.activeUdpPort), fullRow = true),
+        MetricEntry(
+            "服务端通告",
+            formatHostPort(f.advertisedUdpAddress, f.advertisedUdpPort),
+            fullRow = true,
+        ),
+        MetricEntry(
+            "实际对端",
+            formatHostPort(f.activeUdpAddress, f.activeUdpPort),
+            fullRow = true,
+        ),
     )
 }
 
@@ -726,7 +746,7 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
             },
         ),
         MetricEntry(
-            "设备缓冲",
+            "设备缓冲（容量/实际）",
             when {
                 d.deviceBufferCapacityFrames > 0 ->
                     "${d.deviceBufferCapacityFrames} / ${d.deviceBufferSizeFrames} 帧"
@@ -734,12 +754,13 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
                 d.deviceBufferSizeFrames > 0 -> "${d.deviceBufferSizeFrames} 帧"
                 else -> "—"
             },
+            fullRow = true,
         ),
         MetricEntry("输出积压", "${d.deviceOutputBufferingMs.f2()} ms"),
         MetricEntry("端点延迟", "${d.deviceEndpointLatencyMs.f2()} ms"),
         MetricEntry("设备欠载", d.deviceXrunCount.f0(), rate = r.count(AquaCounter.DeviceXrun)),
         MetricEntry("回调次数", d.deviceCallbackCount.f0()),
-        MetricEntry("回调耗时/峰值", "${d.callbackCostNs.nsToMs()} / ${d.callbackCostMaxNs.nsToMs()}"),
+        MetricEntry("回调耗时/峰值", "${d.callbackCostNs.nsToMs()} / ${d.callbackCostMaxNs.nsToMs()}", fullRow = true),
         MetricEntry("回调超时", d.callbackOverruns.f0()),
         MetricEntry("格式转换溢出", d.formatStageOverflows.f0()),
         MetricEntry("过期事件", d.staleEventsDropped.f0()),
@@ -761,7 +782,12 @@ private fun networkMetrics(
 ): List<MetricEntry> = listOf(
     MetricEntry(
         "心跳",
-        if (d.heartbeatFailed) "中断" else if (d.heartbeatAckMisses > 0) "波动" else "正常",
+        when {
+            d.heartbeatFailed -> "中断"
+            d.heartbeatAckAgeMs < 0 -> "等待"
+            d.heartbeatAckMisses > 0 -> "波动"
+            else -> "正常"
+        },
     ),
     MetricEntry("ACK 总数", d.heartbeatAckCount.f0(), rate = r.count(AquaCounter.HeartbeatAcks)),
     MetricEntry("连续未 ACK", d.heartbeatAckMisses.f0()),
@@ -774,7 +800,7 @@ private fun networkMetrics(
         },
     ),
     MetricEntry("握手发送", d.heartbeatHandshakeAttempts.f0()),
-    MetricEntry("音频包", d.audioPackets.f0(), rate = r.count(AquaCounter.AudioPackets)),
+    MetricEntry("音频帧", d.audioPackets.f0(), rate = r.count(AquaCounter.AudioFrames)),
     MetricEntry("收包", d.rxPackets.f0(), rate = r.count(AquaCounter.RxPackets)),
     MetricEntry("发包", d.txPackets.f0(), rate = r.count(AquaCounter.TxPackets)),
     MetricEntry("下行流量", d.rxBytes.fBytes(), rate = r.bytes(AquaCounter.RxBytes)),
@@ -802,6 +828,7 @@ private fun networkMetrics(
     MetricEntry(
         "乱序 / 重复 / 迟到",
         "${d.reorderedPackets.f0()} / ${d.duplicatePackets.f0()} / ${d.latePackets.f0()}",
+        fullRow = true,
         rate = r.counts(AquaCounter.Reordered, AquaCounter.Duplicate, AquaCounter.Late),
     ),
     MetricEntry(
@@ -812,7 +839,7 @@ private fun networkMetrics(
     MetricEntry("到达间隔", "${d.arrivalIntervalMs.f2()} ms"),
     MetricEntry("断流峰值", "${d.stallPeakMs.f1()} ms"),
     MetricEntry("最近断流", "${d.lastStallGapMs.f1()} ms"),
-    MetricEntry("断流剔除", d.stallEvents.f0(), rate = r.count(AquaCounter.StallEvents)),
+    MetricEntry("断流次数", d.stallEvents.f0(), rate = r.count(AquaCounter.StallEvents)),
     MetricEntry("接收连续错误", d.rxConsecutiveErrors.f0()),
     MetricEntry(
         "UDP 地址族",
@@ -885,14 +912,14 @@ private fun qualityMetrics(
         MetricEntry("网络丢包", "${(d.concealLossSlots * packetMs).f1()} ms"),
         MetricEntry("缺帧率", "${(d.missingRatio * 100).f3()}%"),
         MetricEntry("Fill 占空比", "${(d.fillDuty * 100).f2()}%"),
-        MetricEntry("Fill 帧", "${(d.fillSlots * packetMs).f1()} ms"),
+        MetricEntry("Fill 时长", "${(d.fillSlots * packetMs).f1()} ms"),
         MetricEntry("lead 超 2×target", d.leadOverDoubleTarget.f0()),
         MetricEntry("降水位次数", d.dropEvents.f0(), rate = r.count(AquaCounter.DropEvents)),
         MetricEntry("降水位跳过", "${(d.dropFrames * 1000.0 / sampleRate).f1()} ms"),
         MetricEntry("重锚次数", d.reanchorCount.f0(), rate = r.count(AquaCounter.Reanchor)),
         MetricEntry("前向重锚", d.forwardReanchors.f0(), rate = r.count(AquaCounter.ForwardReanchor)),
         MetricEntry("重启重锚", d.streamRestartReanchors.f0()),
-        MetricEntry("最近重锚原因", d.reanchorReasonLabel),
+        MetricEntry("最近重锚原因", d.reanchorReasonLabel, fullRow = true),
         MetricEntry("迟到", d.late.f0()),
         MetricEntry("越窗", d.outOfWindow.f0()),
         MetricEntry("解码失败", "${(d.decodeFailSlots * packetMs).f1()} ms"),
@@ -903,12 +930,13 @@ private fun qualityMetrics(
             } else {
                 "—"
             },
+            fullRow = true,
         ),
         MetricEntry("重同步", d.resyncEvents.f0()),
         MetricEntry("播放状态机", d.playoutStateLabel),
         MetricEntry("到达领先", "${d.arrivalAheadMs.f1()} ms"),
         MetricEntry("连续越窗", d.consecutiveOow.f0()),
-        MetricEntry("最近降水位原因", d.dropReasonLabel),
+        MetricEntry("最近降水位原因", d.dropReasonLabel, fullRow = true),
     )
 }
 
@@ -917,9 +945,9 @@ private fun latencyMetrics(d: AquaDiagnostics): List<MetricEntry> = listOf(
     MetricEntry("分段之和", "${d.ledgerSumMs.f2()} ms"),
     MetricEntry("未归因", "${d.ledgerUnaccountedMs.f2()} ms"),
     MetricEntry("解码", "${d.ledgerDecodeMs.f2()} ms"),
-    MetricEntry("存店等待", "${d.ledgerStoreMs.f2()} ms"),
+    MetricEntry("存储等待", "${d.ledgerStoreMs.f2()} ms"),
     MetricEntry("端点", "${d.ledgerEndpointMs.f2()} ms"),
-    MetricEntry("播放年龄 p50 / p99", "${d.playoutAgeMs.f1()} / ${d.playoutAgeP99Ms.f1()} ms"),
+    MetricEntry("播放年龄 p50 / p99", "${d.playoutAgeMs.f1()} / ${d.playoutAgeP99Ms.f1()} ms", fullRow = true),
     MetricEntry("端到端", "${d.e2eMs.f1()} ms"),
 )
 

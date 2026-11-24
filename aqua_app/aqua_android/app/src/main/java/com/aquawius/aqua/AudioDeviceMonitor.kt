@@ -66,6 +66,11 @@ class AudioDeviceMonitor(private val audioManager: AudioManager) {
                 AudioDeviceInfo.TYPE_USB_HEADSET,
                 AudioDeviceInfo.TYPE_USB_DEVICE,
                 AudioDeviceInfo.TYPE_USB_ACCESSORY,
+                AudioDeviceInfo.TYPE_HDMI,
+                AudioDeviceInfo.TYPE_DOCK,
+                AudioDeviceInfo.TYPE_LINE_ANALOG,
+                AudioDeviceInfo.TYPE_LINE_DIGITAL,
+                AudioDeviceInfo.TYPE_AUX_LINE,
                     -> true
 
                 else -> false
@@ -82,6 +87,11 @@ class AudioDeviceMonitor(private val audioManager: AudioManager) {
             AudioDeviceInfo.TYPE_USB_HEADSET -> "USB 耳机"
             AudioDeviceInfo.TYPE_USB_DEVICE -> "USB 音频"
             AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB 配件"
+            AudioDeviceInfo.TYPE_HDMI -> "HDMI"
+            AudioDeviceInfo.TYPE_DOCK -> "底座"
+            AudioDeviceInfo.TYPE_LINE_ANALOG -> "线路输出"
+            AudioDeviceInfo.TYPE_LINE_DIGITAL -> "数字输出"
+            AudioDeviceInfo.TYPE_AUX_LINE -> "AUX"
             else -> "音频设备"
         }
     }

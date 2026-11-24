@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+        Aqua 只在 GitHub 侧载分发，不走 Play 商店；设置页提供“忽略电池优化”
+        是长时后台播放的显式用户操作，因此接受 Play 政策检查器的提示。
+    -->
+    <issue id="BatteryLife" severity="ignore" />
+</lint>

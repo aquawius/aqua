@@ -216,7 +216,7 @@ class AquaDiagnostics(
     val performanceLabel: String get() = when (streamPerformanceMode) {
         12 -> "低延迟"
         11 -> "省电"
-        10 -> if (streamBackend == 2) "标准" else "无"
+        10 -> if (streamBackend == 2) "标准" else "普通"
         else -> "—"
     }
 
@@ -231,9 +231,9 @@ class AquaDiagnostics(
     }
 
     val reanchorReasonLabel: String get() = when (reanchorReason) {
-        1 -> "越窗突发"
-        2 -> "时间戳跳变"
-        3 -> "迟到突发"
+        1 -> "缺口断裂"
+        2 -> "启动前远超前"
+        3 -> "Hold 卡死"
         else -> "—"
     }
 

@@ -9,7 +9,7 @@ package com.aquawius.aqua.native
  * 分组边界就是 C 结构体的声明顺序；加字段只影响本组与这里的解码。
  */
 abstract class DiagGroup(private val raw: LongArray, private val expected: Int) {
-    val isUsable: Boolean = raw.isNotEmpty() && raw[0].toInt() == expected
+    val isUsable: Boolean = raw.size >= expected && raw[0].toInt() == expected
 
     protected fun intAt(index: Int): Int =
         if (index < raw.size) raw[index].toInt() else 0

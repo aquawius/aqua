@@ -10,7 +10,7 @@ import com.aquawius.aqua.RateSampler.Companion.MIN_INTERVAL_MS
  * 快照差分并除以真实 elapsed，得到 /s。采样节奏由调用方控制（App 侧 1s）。
  */
 enum class AquaCounter(private val pick: (AquaDiagnostics) -> Long) {
-    AudioPackets({ it.audioPackets }),
+    AudioFrames({ it.audioPackets }),
     RxPackets({ it.rxPackets }),
     TxPackets({ it.txPackets }),
     TxBytes({ it.txBytes }),

@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -136,17 +137,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val savedStyle = remember {
-                prefs.getString(SettingsStore.KEY_THEME_STYLE, null)
+                (prefs.all[SettingsStore.KEY_THEME_STYLE] as? String)
                     ?.let { name -> AquaThemeStyle.entries.firstOrNull { it.name == name } }
             } ?: AquaThemeStyle.AQUA
             val savedMode = remember {
-                prefs.getString(SettingsStore.KEY_THEME_MODE, null)
+                (prefs.all[SettingsStore.KEY_THEME_MODE] as? String)
                     ?.let { name -> AquaThemeMode.entries.firstOrNull { it.name == name } }
             } ?: AquaThemeMode.MATERIAL
             var themeStyle by remember { mutableStateOf(savedStyle) }
             var themeMode by remember { mutableStateOf(savedMode) }
-            var selectedTab by remember { mutableStateOf(AquaTab.Home) }
-            var showAbout by remember { mutableStateOf(false) }
+            var selectedTabName by rememberSaveable { mutableStateOf(AquaTab.Home.name) }
+            val selectedTab = AquaTab.entries.firstOrNull { it.name == selectedTabName }
+                ?: AquaTab.Home
+            var showAbout by rememberSaveable { mutableStateOf(false) }
 
             // 页面状态持有者放在 Scaffold 之外：切换"关于"页会改变 Scaffold 的
             // topBar/bottomBar（进而 innerPadding），放这里避免其被重建而丢失滚动位置。
@@ -185,7 +188,7 @@ class MainActivity : ComponentActivity() {
                                 AquaTab.entries.forEach { tab ->
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
-                                        onClick = { selectedTab = tab },
+                                        onClick = { selectedTabName = tab.name },
                                         icon = { Icon(tab.icon, contentDescription = tab.label) },
                                         label = { Text(tab.label) },
                                     )

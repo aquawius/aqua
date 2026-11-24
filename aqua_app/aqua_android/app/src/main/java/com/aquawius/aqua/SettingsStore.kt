@@ -1,12 +1,14 @@
 package com.aquawius.aqua
 
 import android.content.SharedPreferences
+import kotlin.math.roundToInt
 
 /**
- * 应用偏好的读写（单一 schema，不做旧版本迁移）。
+ * 应用偏好的读写（单一 schema）。
  *
- * 旧版的槽位键（`jb_*`）与 `config_version` 已随 C API 代际切换删除：本客户端的
- * 配置现在全部是毫秒口径，旧文件里的孤立键不会被读取，也不影响首次启动。
+ * 旧版播放窗口的槽位键（`jb_*`）与 `config_version` 已随 C API 代际切换删除；
+ * 连接身份与应用设置的旧键只做一次性回退读取。读取全部走容错类型转换，
+ * 手改坏类型不会让 App 启动崩溃。
  */
 object SettingsStore {
     const val PREFS_NAME = "aqua"
@@ -63,43 +65,73 @@ object SettingsStore {
     )
 
     fun load(prefs: SharedPreferences, defaultClientName: String): Stored {
-        // 只回退连接身份/应用设置这类“语义没变、键名改了”的旧键；
-        // 旧版播放窗口的槽/包周期键（jb_*）属于被删除的口径，不迁移。
-        fun string(legacy: String, key: String, fallback: String): String =
-            prefs.getString(key, null) ?: prefs.getString(legacy, null) ?: fallback
+        // 容错读取：类型不符 / 手改坏值返回 fallback，而不是抛 ClassCastException。
+        val all = prefs.all
+        fun raw(key: String): Any? = all[key]
 
-        fun int(legacy: String, key: String, fallback: Int): Int =
-            if (prefs.contains(key)) prefs.getInt(key, fallback) else prefs.getInt(legacy, fallback)
+        fun text(key: String, fallback: String, legacy: String? = null): String {
+            (raw(key) as? String)?.let { return it }
+            if (legacy != null) (raw(legacy) as? String)?.let { return it }
+            return fallback
+        }
 
-        fun bool(legacy: String, key: String, fallback: Boolean): Boolean =
-            if (prefs.contains(key)) prefs.getBoolean(key, fallback) else prefs.getBoolean(legacy, fallback)
+        fun number(key: String, fallback: Int, legacy: String? = null): Int {
+            val value = raw(key) ?: legacy?.let(::raw) ?: return fallback
+            return when (value) {
+                is Int -> value
+                is Long -> value.toInt()
+                is Float -> value.roundToInt()
+                is Double -> value.roundToInt()
+                is String -> value.toIntOrNull() ?: fallback
+                else -> fallback
+            }
+        }
 
-        val preset = PlaybackPreset.fromId(prefs.getString(KEY_PRESET, null))
-        val custom = prefs.getBoolean(KEY_CUSTOM, false)
-        val concealment = prefs.getBoolean(KEY_CONCEALMENT, true)
-        val splice = prefs.getBoolean(KEY_SPLICE, true)
-        val rateControl = prefs.getBoolean(KEY_RATE_CONTROL, true)
-        // 非自定义模式：预设是权威（旧文件里残留的自定义数值不会污染界面）；
-        // 三个开关独立于预设，始终按持久化值恢复。
+        fun flag(key: String, fallback: Boolean, legacy: String? = null): Boolean {
+            val value = raw(key) ?: legacy?.let(::raw) ?: return fallback
+            return when (value) {
+                is Boolean -> value
+                is String -> value.toBooleanStrictOrNull() ?: fallback
+                else -> fallback
+            }
+        }
+
+        fun real(key: String, fallback: Double): Double {
+            val value = raw(key) ?: return fallback
+            return when (value) {
+                is Float -> value.toDouble()
+                is Double -> value
+                is Int -> value.toDouble()
+                is Long -> value.toDouble()
+                is String -> value.toDoubleOrNull() ?: fallback
+                else -> fallback
+            }
+        }
+
+        val preset = PlaybackPreset.fromId(
+            text(KEY_PRESET, "").takeIf { it.isNotEmpty() },
+        )
+        val custom = flag(KEY_CUSTOM, false)
+        val concealment = flag(KEY_CONCEALMENT, true)
+        val splice = flag(KEY_SPLICE, true)
+        val rateControl = flag(KEY_RATE_CONTROL, true)
+        // 非自定义模式：预设是权威；三个开关独立于预设，始终按持久化值恢复。
         val playback = if (custom) {
             PlaybackSettings(
-                capacityMs = prefs.getInt(KEY_CAPACITY_MS, PlaybackPreset.DEFAULT.capacityMs),
-                startupTargetMs = prefs.getInt(
+                capacityMs = number(KEY_CAPACITY_MS, PlaybackPreset.DEFAULT.capacityMs),
+                startupTargetMs = number(
                     KEY_STARTUP_TARGET_MS,
                     PlaybackPreset.DEFAULT.startupTargetMs,
                 ),
-                floorTargetMs = prefs.getInt(KEY_FLOOR_TARGET_MS, 0),
-                stallPeakCapMs = prefs.getInt(
-                    KEY_STALL_CAP_MS,
-                    PlaybackPreset.DEFAULT.stallPeakCapMs,
-                ),
-                stallPeakDecayMsPerSec = prefs.getFloat(
+                floorTargetMs = number(KEY_FLOOR_TARGET_MS, 0),
+                stallPeakCapMs = number(KEY_STALL_CAP_MS, PlaybackPreset.DEFAULT.stallPeakCapMs),
+                stallPeakDecayMsPerSec = real(
                     KEY_STALL_DECAY_MS_PER_SEC,
-                    PlaybackPreset.DEFAULT.stallPeakDecayMsPerSec.toFloat(),
-                ).toDouble(),
-                stallThresholdMs = prefs.getInt(KEY_STALL_THRESHOLD_MS, -1),
-                stallEventEvalThresholdMs = prefs.getInt(KEY_EVENT_EVAL_THRESHOLD_MS, 30),
-                stallEventEvalIntervalMs = prefs.getInt(KEY_EVENT_EVAL_INTERVAL_MS, 1000),
+                    PlaybackPreset.DEFAULT.stallPeakDecayMsPerSec,
+                ),
+                stallThresholdMs = number(KEY_STALL_THRESHOLD_MS, -1),
+                stallEventEvalThresholdMs = number(KEY_EVENT_EVAL_THRESHOLD_MS, 30),
+                stallEventEvalIntervalMs = number(KEY_EVENT_EVAL_INTERVAL_MS, 1000),
                 concealment = concealment,
                 splice = splice,
                 rateControl = rateControl,
@@ -113,28 +145,40 @@ object SettingsStore {
                 ),
             )
         }
+
+        val codec = CodecPreference.fromId(text(KEY_CODEC, "").takeIf { it.isNotEmpty() })
+        var packet = PacketPreference.fromId(text(KEY_PACKET, "").takeIf { it.isNotEmpty() })
+        if (codec == CodecPreference.OPUS && packet == PacketPreference.MS_2) {
+            // 2 ms 不在 Opus 产品档位里；旧偏好/手改值退回自动。
+            packet = PacketPreference.AUTO
+        }
+        val storedOpus = number(KEY_OPUS_KBPS, 0)
+        val opusKbps = if (storedOpus in StreamSettings.OPUS_BITRATES) storedOpus else 0
+        val storedLogLevel = number(KEY_LOG_LEVEL, -1, legacy = "log_level")
+
         return Stored(
-            serverIp = string("rpc_ip", KEY_SERVER_IP, DEFAULT_SERVER_IP),
-            serverPort = prefs.getString(KEY_SERVER_PORT, null) ?: DEFAULT_SERVER_PORT,
-            clientName = string("client_name", KEY_CLIENT_NAME, defaultClientName),
-            udpPortOverride = string("udp_force_port", KEY_UDP_PORT_OVERRIDE, ""),
-            logLevel = int("log_level", KEY_LOG_LEVEL, -1),
-            stream = StreamSettings(
-                codec = CodecPreference.fromId(prefs.getString(KEY_CODEC, null)),
-                packet = PacketPreference.fromId(prefs.getString(KEY_PACKET, null)),
-                opusKbps = prefs.getInt(KEY_OPUS_KBPS, 0),
+            serverIp = text(KEY_SERVER_IP, DEFAULT_SERVER_IP, legacy = "rpc_ip")
+                .ifBlank { DEFAULT_SERVER_IP },
+            serverPort = text(KEY_SERVER_PORT, DEFAULT_SERVER_PORT).ifBlank { DEFAULT_SERVER_PORT },
+            clientName = AquaController.truncateUtf8(
+                text(KEY_CLIENT_NAME, defaultClientName, legacy = "client_name")
+                    .ifBlank { defaultClientName },
+                AquaController.CORE_MAX_CLIENT_NAME_BYTES,
             ),
+            udpPortOverride = text(KEY_UDP_PORT_OVERRIDE, "", legacy = "udp_force_port"),
+            logLevel = storedLogLevel.takeIf { it in -1..5 } ?: -1,
+            stream = StreamSettings(codec = codec, packet = packet, opusKbps = opusKbps),
             playback = playback,
             preset = preset,
             custom = custom,
-            autoReconnect = bool("auto_reconnect", KEY_AUTO_RECONNECT, false),
-            keepScreenOn = bool("keep_screen_on", KEY_KEEP_SCREEN_ON, false),
-            allowSimultaneousPlayback = bool(
-                "allow_simultaneous_playback",
+            autoReconnect = flag(KEY_AUTO_RECONNECT, false, legacy = "auto_reconnect"),
+            keepScreenOn = flag(KEY_KEEP_SCREEN_ON, false, legacy = "keep_screen_on"),
+            allowSimultaneousPlayback = flag(
                 KEY_ALLOW_SIMULTANEOUS,
                 false,
+                legacy = "allow_simultaneous_playback",
             ),
-            lowLatency = bool("playback_low_latency", KEY_LOW_LATENCY, true),
+            lowLatency = flag(KEY_LOW_LATENCY, true, legacy = "playback_low_latency"),
         )
     }
 

@@ -4,8 +4,10 @@
 
     <!-- gRPC(控制面) + UDP(数据面) 均需联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 设置页"忽略电池优化"跳系统授权页 -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 设置页"忽略电池优化"跳系统授权页（项目侧载分发，需长时后台播放） -->
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:ignore="BatteryLife" />
     <!-- 通知栏播放控制 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 前台服务（mediaPlayback 类型）：后台保活播放与自动重连 -->

@@ -103,14 +103,12 @@ fun SettingsScreen(
                 InsetDivider()
                 SettingSwitch(
                     title = "低延迟模式",
-                    subtitle = "默认开启；关闭后 AAudio 走普通性能模式，延迟更高，" +
-                        "必要时在高级页调大缓冲。下次连接生效。",
+                    subtitle = "AAudio 低延迟输出；关闭后延迟更高。下次连接生效。",
                     checked = controller.playbackLowLatency,
                     onCheckedChange = { controller.playbackLowLatency = it },
                 )
             }
         }
-
 
         SectionHeader("通知")
         NotificationCard()

@@ -44,10 +44,16 @@ class AquaController(
 ) {
     private var client: AquaClient? = null
 
+    /** 句柄已进入终态且没有待重连：停止后续轮询，避免 STOPPED 后每秒拉五组快照。 */
+    @Volatile
+    private var clientTerminal = false
+
     // ---- 连接参数 ----
     var serverIp by mutableStateOf(initialServerIp)
     var serverPort by mutableStateOf(initialServerPort)
-    var clientName by mutableStateOf(initialClientName)
+    var clientName by mutableStateOf(
+        truncateUtf8(initialClientName, CORE_MAX_CLIENT_NAME_BYTES),
+    )
     var udpPortOverride by mutableStateOf(initialUdpPortOverride)
     var logLevel by mutableIntStateOf(initialLogLevel)
 
@@ -66,7 +72,21 @@ class AquaController(
     val playbackSlidersEnabled: Boolean get() = playbackCustom
 
     // ---- 应用设置 ----
-    var autoReconnect by mutableStateOf(initialAutoReconnect)
+    private var autoReconnectState by mutableStateOf(initialAutoReconnect)
+    var autoReconnect: Boolean
+        get() = autoReconnectState
+        set(value) {
+            autoReconnectState = value
+            // STOPPED 后轮询可能已经收停；重新打开自动重连时恢复轮询，
+            // 让 3s 退避重新有机会触发。若当时没有停止时间戳（例如服务
+            // 已收停后用户才打开开关），补一个从现在起算的退避起点。
+            if (value && client != null) {
+                clientTerminal = false
+                if (state == AquaRuntimeState.STOPPED && stopDetectedAtMs == 0L) {
+                    stopDetectedAtMs = android.os.SystemClock.elapsedRealtime()
+                }
+            }
+        }
     var keepScreenOn by mutableStateOf(initialKeepScreenOn)
     var allowSimultaneousPlayback by mutableStateOf(initialAllowSimultaneousPlayback)
     var playbackLowLatency by mutableStateOf(initialPlaybackLowLatency)
@@ -109,6 +129,7 @@ class AquaController(
     private var hasEverPlayed = false
     private var connectAttempted = false
     /** 本次失败是否值得自动重试（配置类失败 = false）。 */
+    @Volatile
     private var reconnectAllowed = true
     private var stopDetectedAtMs = 0L
     private var sessionStartMs = 0L
@@ -146,13 +167,13 @@ class AquaController(
     /** 连接前置动作（MainActivity 注入）：请求通知授权、启动前台服务。 */
     var onConnectRequested: (() -> Unit)? = null
 
-    /** 自动重连激活：开关开 + 非用户主动断开。 */
-    val autoReconnectActive: Boolean
-        get() = autoReconnect && !userDisconnected
+    /** 真正会安排下一次重连：自动重连开、非用户主动断开、且本次失败允许重试。 */
+    val willAutoReconnect: Boolean
+        get() = autoReconnect && !userDisconnected && reconnectAllowed
 
     /** 首次连接未成功即停止：用于“连接失败”横幅。 */
     val connectionFailed: Boolean
-        get() = connectAttempted && !hasEverPlayed && !connecting && !stopping &&
+        get() = !userDisconnected && connectAttempted && !hasEverPlayed && !connecting && !stopping &&
             (state == AquaRuntimeState.STOPPED || state == AquaRuntimeState.CREATED)
 
     // ---- 配置编辑（只在自定义模式下由 UI 调用）----
@@ -211,6 +232,7 @@ class AquaController(
         playbackPreset = PlaybackPreset.DEFAULT
         playbackCustom = false
         playback = playbackPreset.applyTo(PlaybackSettings())
+        pendingPlaybackDeviceId = FOLLOW_SYSTEM_DEVICE_ID
         appendLog("已恢复默认值")
     }
 
@@ -244,13 +266,19 @@ class AquaController(
         reconnecting = reconnect
         connectAttempted = true
         reconnectAllowed = true
+        clientTerminal = false
         lastError = ""
         userDisconnected = false
         stopDetectedAtMs = 0L
         sessionStartMs = 0L
         sessionDurationMs = null
+        diagnostics = null
+        connectResult = null
         rates = null
         rateSampler.reset()
+        requestedPlaybackDeviceId = ""
+        streamPlaybackDeviceId = ""
+        switchNotice = null
         state = AquaRuntimeState.STARTING
         appendLog(if (reconnect) "自动重连 ${snapshot.serverIp}" else "连接 ${formatHostPort(snapshot.serverIp, snapshot.serverPort)}")
         appendLog(
@@ -269,6 +297,7 @@ class AquaController(
             try {
                 if (userDisconnected) {
                     appendLog("连接已取消")
+                    onMain { state = AquaRuntimeState.STOPPED }
                     return@submit
                 }
                 releaseClient()
@@ -278,8 +307,10 @@ class AquaController(
                 if (rc != AquaClient.STATUS_OK) {
                     val nativeReason = newClient.lastError()
                     // 配置类失败（native 给出了可读原因）重试也没用；网络/设备类
-                    // 失败没有原因串，允许自动重连继续退避。
-                    reconnectAllowed = nativeReason.isBlank()
+                    // 失败没有原因串，允许自动重连继续退避。句柄根本没建起来
+                    // （state 仍为 CREATED）也不重试，否则会永久空转。
+                    reconnectAllowed = nativeReason.isBlank() &&
+                        newClient.state() != AquaRuntimeState.CREATED
                     val reason = nativeReason.ifBlank {
                         val err = newClient.lastAudioError()
                         if (err != AquaAudioError.NONE) {
@@ -295,6 +326,7 @@ class AquaController(
                 } else if (userDisconnected) {
                     newClient.stop()
                     appendLog("连接已被取消")
+                    onMain { state = AquaRuntimeState.STOPPED }
                 } else {
                     val resync = lastFullDeviceIds.copyOf()
                     if (resync.isNotEmpty()) {
@@ -319,13 +351,17 @@ class AquaController(
         if (!isRunning && !connecting && !stopping) return
         userDisconnected = true
         stopping = true
+        lastError = ""
         appendLog("断开连接")
         isRunning = false
         submit {
             try {
                 client?.stop()
             } finally {
-                onMain { stopping = false }
+                onMain {
+                    stopping = false
+                    if (!isRunning) state = AquaRuntimeState.STOPPED
+                }
             }
         }
     }
@@ -345,6 +381,7 @@ class AquaController(
 
     private fun pollLocked() {
         val current = client ?: return
+        if (clientTerminal) return
         val runtimeState = current.state()
         val stopReason = if (runtimeState == AquaRuntimeState.STOPPED && !userDisconnected) {
             stopReasonOf(current)
@@ -390,16 +427,18 @@ class AquaController(
         if (runtimeState != state) {
             state = runtimeState
             appendLog("状态: ${runtimeState.label}")
-            if (runtimeState == AquaRuntimeState.RUNNING) {
+            if (runtimeState == AquaRuntimeState.RUNNING ||
+                runtimeState == AquaRuntimeState.DEGRADED
+            ) {
                 hasEverPlayed = true
                 if (sessionStartMs == 0L) sessionStartMs = now
                 onConnected(this)
             }
             if (runtimeState == AquaRuntimeState.STOPPED && !userDisconnected) {
                 stopDetectedAtMs = now
-                if (!stopReason.isNullOrEmpty() && hasEverPlayed) {
-                    lastError = stopReason
-                    appendLog("错误: $stopReason")
+                if (!stopReason.isNullOrEmpty()) {
+                    if (lastError.isEmpty()) lastError = stopReason
+                    if (hasEverPlayed) appendLog("错误: $stopReason")
                 }
             }
         }
@@ -409,8 +448,8 @@ class AquaController(
         if (running != isRunning && !stopping) isRunning = running
         if (running && sessionStartMs != 0L) sessionDurationMs = now - sessionStartMs
 
-        if (runtimeState == AquaRuntimeState.STOPPED && autoReconnectActive && !connecting &&
-            reconnectAllowed && stopDetectedAtMs != 0L &&
+        if (runtimeState == AquaRuntimeState.STOPPED && willAutoReconnect && !connecting &&
+            stopDetectedAtMs != 0L &&
             now - stopDetectedAtMs >= RECONNECT_DELAY_MS
         ) {
             stopDetectedAtMs = 0L
@@ -429,6 +468,11 @@ class AquaController(
             absorbNextDeviceChange = false
             lastAudioErrorEpoch = -1L
             playbackErrorActive = false
+            // 没有安排自动重连时，这个句柄不会再产生需要轮询的变化；有重连
+            // 计划时必须继续 poll，否则 3s 退避永远不会被触发。
+            if (!connecting && !willAutoReconnect) {
+                clientTerminal = true
+            }
             return
         }
 
@@ -484,11 +528,10 @@ class AquaController(
         submit { client?.notifyDevicesChanged(ids) }
     }
 
-    fun setPlaybackDevice(deviceId: Int, userInitiated: Boolean = true) {
-        if (!isRunning) {
-            pendingPlaybackDeviceId = deviceId
-            return
-        }
+    fun setPlaybackDevice(deviceId: Int) {
+        // 无论当前是否在播放，都记住选择：下一次连接仍以它为起步目标。
+        pendingPlaybackDeviceId = deviceId
+        if (!isRunning) return
         submit {
             val current = client ?: return@submit
             val rc = current.setPlaybackDevice(deviceId)
@@ -500,19 +543,18 @@ class AquaController(
             val outcome = diag?.switchOutcome
             onMain {
                 diag?.switchSeq?.let { lastSwitchSeq = it }
-                absorbNextDeviceChange = true
-                appendLog(
-                    if (userInitiated) "播放设备切换：${outcome?.label ?: "未知"}"
-                    else "自动跟随系统输出：${outcome?.label ?: "未知"}",
-                )
+                // 只有真正换了输出才压掉一次设备变化通知；失败/回滚没有
+                // 设备变化，不能把下一次真实的插拔事件误吞掉。
+                absorbNextDeviceChange = outcome == AquaSwitchOutcome.SWITCHED ||
+                    outcome == AquaSwitchOutcome.FELL_BACK_TO_SYSTEM
+                appendLog("播放设备切换：${outcome?.label ?: "未知"}")
                 when (outcome) {
-                    AquaSwitchOutcome.SWITCHED ->
-                        if (userInitiated) showSwitchNotice("已切换播放设备")
-
+                    AquaSwitchOutcome.SWITCHED -> showSwitchNotice("已切换播放设备")
                     AquaSwitchOutcome.ROLLED_BACK -> showSwitchNotice("切换失败，已恢复原设备")
                     AquaSwitchOutcome.FELL_BACK_TO_SYSTEM ->
                         showSwitchNotice("目标设备不可用，已回退系统输出")
 
+                    AquaSwitchOutcome.FATAL -> showSwitchNotice("切换播放设备失败")
                     else -> {}
                 }
             }
@@ -603,6 +645,25 @@ class AquaController(
 
         /** 服务端 Connect 对 client_name 的硬上限（core 同值）。 */
         const val CORE_MAX_CLIENT_NAME_BYTES = 128
+
+        /** 按 UTF-8 字节截断，避免多字节字符被按 Kotlin char 数误判。 */
+        fun truncateUtf8(value: String, maxBytes: Int): String {
+            if (maxBytes <= 0) return ""
+            if (value.toByteArray(Charsets.UTF_8).size <= maxBytes) return value
+            val builder = StringBuilder()
+            var used = 0
+            var index = 0
+            while (index < value.length) {
+                val codePoint = value.codePointAt(index)
+                val piece = String(Character.toChars(codePoint))
+                val bytes = piece.toByteArray(Charsets.UTF_8).size
+                if (used + bytes > maxBytes) break
+                builder.append(piece)
+                used += bytes
+                index += Character.charCount(codePoint)
+            }
+            return builder.toString()
+        }
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */
         const val FOLLOW_SYSTEM_DEVICE_ID = -1
