@@ -363,7 +363,16 @@ class AquaController(
         val connection = if (refreshDiag) current.connectResult() else null
         val deviceIds = if (refreshDiag) current.deviceIds() else null
         onMain {
-            applyPoll(runtimeState, stopReason, epoch, audioError, snapshot, connection, deviceIds)
+            applyPoll(
+                runtimeState,
+                stopReason,
+                epoch,
+                audioError,
+                snapshot,
+                connection,
+                deviceIds,
+                diagnosticsRefreshed = refreshDiag,
+            )
         }
     }
 
@@ -375,6 +384,7 @@ class AquaController(
         snapshot: AquaDiagnostics?,
         connection: AquaConnectResult?,
         deviceIds: Pair<String, String>?,
+        diagnosticsRefreshed: Boolean,
     ) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (switchNotice != null && now - switchNoticeShownAtMs > SWITCH_NOTICE_MS) {
@@ -454,6 +464,11 @@ class AquaController(
                 streamPlaybackDeviceId = streamDevice
             }
             absorbNextDeviceChange = false
+        } else if (diagnosticsRefreshed) {
+            // 刷新拍拿不到完整快照（JNI/字段数异常）：清空而不是继续展示旧值。
+            diagnostics = null
+            rates = null
+            rateSampler.reset()
         }
     }
 

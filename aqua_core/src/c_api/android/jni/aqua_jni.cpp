@@ -289,7 +289,8 @@ constexpr PlayoutBuild build_playout(const aqua_playout_snapshot_t& s) noexcept
     put(out.values, i, static_cast<jlong>(s.decode_p99_us));
     put(out.values, i, ratio_scale(s.rate_ratio));
     put(out.values, i, ms_to_us(s.bl_ewma_ms));
-    put(out.values, i, static_cast<jlong>(s.drift_ppm));
+    // ppm 是小数（典型 ±10.5）；×1000 保到 0.001 ppm，Kotlin 除回 1000。
+    put(out.values, i, static_cast<jlong>(s.drift_ppm * 1000.0));
     put(out.values, i, s.drift_valid);
     put(out.values, i, static_cast<jlong>(s.playout_state));
     put(out.values, i, ms_to_us(s.arrival_ahead_ms));

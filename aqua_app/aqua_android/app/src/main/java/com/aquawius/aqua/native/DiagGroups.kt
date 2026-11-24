@@ -192,7 +192,8 @@ class AquaPlayoutDiag private constructor(raw: LongArray) : DiagGroup(raw, COUNT
     val decodeP99Us: Double get() = longAt(56).toDouble()
     val rateRatio: Double get() = ratioAt(57)
     val blEwmaMs: Double get() = msAt(58)
-    val driftPpm: Double get() = longAt(59).toDouble()
+    /** 源时钟漂移（ppm）；线上是毫 ppm（×1000）。 */
+    val driftPpm: Double get() = longAt(59) / 1000.0
     val driftValid: Boolean get() = intAt(60) != 0
     val playoutState: Int get() = intAt(61)
     val arrivalAheadMs: Double get() = msAt(62)

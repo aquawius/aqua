@@ -2,6 +2,7 @@ package com.aquawius.aqua.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -63,11 +64,6 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionHeader("网络环境预设")
-        Text(
-            "预设整组覆盖容量 / 起步 / 断流参数，从左到右更抗网络。改动于下次连接生效。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         PresetCard(controller)
 
         SectionHeader("播放窗口（毫秒）")
@@ -76,7 +72,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "缓冲容量",
                     valueText = "${controller.playback.capacityMs} ms",
-                    tip = "水位能涨到多高；不是实际延迟。",
+                    tip = "水位上限，不是实际延迟；过小会被 core 按会话包长拒绝。",
                     value = controller.playback.capacityMs.toFloat(),
                     range = 15f..2000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -88,7 +84,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "起步目标",
                     valueText = "${controller.playback.startupTargetMs} ms",
-                    tip = "只影响开播；运行期下限由几何/漂移地板合成。",
+                    tip = "开播时至少攒到该水位；只影响开播，不是运行期硬下限。",
                     value = controller.playback.startupTargetMs.toFloat(),
                     range = 0f..600f,
                     enabled = controller.playbackSlidersEnabled,
@@ -98,13 +94,13 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "断流应对上限",
+                    label = "断流峰值上限",
                     valueText = when (controller.playback.stallPeakCapMs) {
                         -1 -> "默认 44 ms"
                         0 -> "关闭"
                         else -> "${controller.playback.stallPeakCapMs} ms"
                     },
-                    tip = "一次孤立断流最多把 target 推多高；-1 = 策略默认 44，0 = 关闭。",
+                    tip = "一次孤立断流最多把 target 抬多高；-1 = 策略默认 44，0 = 关闭。",
                     value = controller.playback.stallPeakCapMs.toFloat(),
                     range = -1f..500f,
                     enabled = controller.playbackSlidersEnabled,
@@ -114,9 +110,9 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "断流记忆衰减",
+                    label = "断流峰值衰减",
                     valueText = "${controller.playback.stallPeakDecayMsPerSec.f1()} ms/s",
-                    tip = "越小记得越久；0 = 峰值永久保持。",
+                    tip = "峰值遗忘速度；越小记得越久，0 = 永久保持。",
                     value = controller.playback.stallPeakDecayMsPerSec.toFloat(),
                     range = 0f..100f,
                     enabled = controller.playbackSlidersEnabled,
@@ -130,7 +126,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "断流判定门槛",
                     valueText = thresholdText(controller.playback.stallThresholdMs),
-                    tip = "-1 = auto（max(5×包长, 15ms)）；0 = 关检测；>0 = 精确毫秒门。",
+                    tip = "-1 = auto（约 5 个包长，最低 15 ms）；0 = 关闭检测；>0 = 精确毫秒门。",
                     value = controller.playback.stallThresholdMs.toFloat(),
                     range = -1f..300f,
                     enabled = controller.playbackSlidersEnabled,
@@ -140,7 +136,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "固定目标",
+                    label = "固定 target",
                     valueText = if (controller.playback.fixedTargetMs == 0) {
                         "自适应"
                     } else {
@@ -156,13 +152,13 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "手工下限",
+                    label = "手工 target 下限",
                     valueText = if (controller.playback.floorTargetMs == 0) {
                         "关闭"
                     } else {
                         "${controller.playback.floorTargetMs} ms"
                     },
-                    tip = "持续抬高稳态 target；仅精确媒体路径生效，与固定目标互斥。",
+                    tip = "持续抬高稳态 target；仅精确媒体路径生效，与固定 target 互斥。",
                     value = controller.playback.floorTargetMs.toFloat(),
                     range = 0f..1000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -172,13 +168,13 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "事件评估阈值",
+                    label = "stall 事件阈值",
                     valueText = if (controller.playback.stallEventEvalThresholdMs == 0) {
                         "关闭"
                     } else {
                         "${controller.playback.stallEventEvalThresholdMs} ms"
                     },
-                    tip = "断流峰值超过它时立即评估 target（不等 5s 网格）。",
+                    tip = "断流峰值超过它时立即评估 target，不再等 5s 周期；0 = 关闭事件触发。",
                     value = controller.playback.stallEventEvalThresholdMs.toFloat(),
                     range = 0f..200f,
                     enabled = controller.playbackSlidersEnabled,
@@ -190,9 +186,9 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
                 HorizontalDivider()
                 ParamSlider(
-                    label = "事件评估最小间隔",
+                    label = "stall 事件间隔",
                     valueText = "${controller.playback.stallEventEvalIntervalMs} ms",
-                    tip = "两次事件评估的最小真实间隔。",
+                    tip = "两次事件评估的最小真实间隔，避免连续触发把评估变成逐包。",
                     value = controller.playback.stallEventEvalIntervalMs.toFloat(),
                     range = 100f..5000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -330,17 +326,30 @@ private fun PresetCard(controller: AquaController) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                selected.hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (controller.playbackCustom) {
+                        "自定义配置：下方滑块逐项覆盖预设；关闭「自定义配置」会回到" +
+                            "「${controller.playbackPreset.label}」的整组值。"
+                    } else {
+                        selected.description
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
             HorizontalDivider()
             ToggleRow(
                 title = "自定义配置",
                 subtitle = "不使用预设，逐项微调",
                 checked = controller.playbackCustom,
                 onCheckedChange = { controller.setPlaybackCustomEnabled(it) },
+                contentPadding = PaddingValues(vertical = 4.dp),
             )
         }
     }
@@ -352,11 +361,12 @@ private fun ToggleRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 16.dp)) {

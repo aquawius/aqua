@@ -21,13 +21,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
@@ -43,13 +41,14 @@ import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -110,27 +109,8 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val inputsLocked = controller.isRunning || controller.connecting || controller.stopping
-            OutlinedTextField(
-                value = controller.serverIp,
-                onValueChange = { controller.serverIp = it },
-                label = { Text("服务器地址") },
-                singleLine = true,
-                enabled = !inputsLocked,
-                leadingIcon = { Icon(Icons.Filled.Dns, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = controller.serverPort,
-                onValueChange = { controller.serverPort = it.filter(Char::isDigit).take(5) },
-                label = { Text("控制端口") },
-                singleLine = true,
-                enabled = !inputsLocked,
-                leadingIcon = { Icon(Icons.Filled.Tag, contentDescription = null) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            StreamOptionsCard(controller, enabled = !inputsLocked)
+            ConnectionForm(controller, enabled = !inputsLocked)
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
 
             MetricsSection(
                 controller.state,
@@ -174,107 +154,122 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
 }
 
 /**
- * 流协商：握手期偏好，连接后锁定（实际生效值以服务端协商为准）。
- * Opus 码率仅在选择 Opus 时可调；打包时长 2.5/5/10/20 ms 是 Opus 产品档位，
- * PCM 由服务端按能力裁决。
+ * 连接表单：地址、端口与三个流协商选项放进同一个框，尺寸与对齐一致。
+ * 连接后锁定；实际生效的 codec / 打包时长 / 码率以「音频格式」卡为准。
  */
 @Composable
-private fun StreamOptionsCard(controller: AquaController, enabled: Boolean) {
+private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Filled.GraphicEq,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("流协商", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "服务端可裁决",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            OptionRow(
-                title = "编码",
-                current = controller.stream.codec.label,
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = controller.serverIp,
+                onValueChange = { controller.serverIp = it },
+                label = { Text("服务器地址") },
+                singleLine = true,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = controller.serverPort,
+                onValueChange = { controller.serverPort = it.filter(Char::isDigit).take(5) },
+                label = { Text("控制端口") },
+                singleLine = true,
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DropdownField(
+                label = "编码",
+                value = controller.stream.codec.label,
                 options = CodecPreference.entries.map { it.label to it },
                 enabled = enabled,
-                onSelect = { codec -> controller.updateStream { it.copy(codec = codec) } },
+                onSelect = { codec ->
+                    controller.updateStream {
+                        it.copy(
+                            codec = codec,
+                            // Opus 产品档位没有 2 ms；切到 Opus 时把非法档位退回自动。
+                            packet = if (codec == CodecPreference.OPUS &&
+                                it.packet == PacketPreference.MS_2
+                            ) {
+                                PacketPreference.AUTO
+                            } else {
+                                it.packet
+                            },
+                        )
+                    }
+                },
             )
-            HorizontalDivider(Modifier.padding(start = 32.dp))
-            OptionRow(
-                title = "打包时长",
-                current = controller.stream.packet.label,
-                options = PacketPreference.entries.map { it.label to it },
+            DropdownField(
+                label = "打包时长",
+                value = controller.stream.packet.label,
+                options = PacketPreference.optionsFor(controller.stream.codec)
+                    .map { it.label to it },
                 enabled = enabled,
                 onSelect = { packet -> controller.updateStream { it.copy(packet = packet) } },
             )
-            if (controller.stream.codec != CodecPreference.PCM) {
-                HorizontalDivider(Modifier.padding(start = 32.dp))
-                OptionRow(
-                    title = "Opus 码率（仅 Opus 生效）",
-                    current = StreamSettings.opusBitrateLabel(controller.stream.opusKbps),
-                    options = StreamSettings.OPUS_BITRATES.map {
-                        StreamSettings.opusBitrateLabel(it) to it
-                    },
-                    enabled = enabled,
-                    onSelect = { kbps -> controller.updateStream { it.copy(opusKbps = kbps) } },
-                )
-            }
+            DropdownField(
+                label = "Opus 码率",
+                value = if (controller.stream.codec == CodecPreference.PCM) {
+                    "—"
+                } else {
+                    StreamSettings.opusBitrateLabel(controller.stream.opusKbps)
+                },
+                options = StreamSettings.OPUS_BITRATES.map {
+                    StreamSettings.opusBitrateLabel(it) to it
+                },
+                enabled = enabled && controller.stream.codec != CodecPreference.PCM,
+                onSelect = { kbps -> controller.updateStream { it.copy(opusKbps = kbps) } },
+            )
         }
     }
 }
 
-/** 紧凑下拉行：左侧标题，右侧当前值 + 箭头。 */
+/**
+ * 与输入框同尺寸的下拉字段：ExposedDropdownMenuBox 把菜单锚在字段正下方，
+ * 避免之前 DropdownMenu 相对 Row 定位造成的错位。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> OptionRow(
-    title: String,
-    current: String,
+private fun <T> DropdownField(
+    label: String,
+    value: String,
     options: List<Pair<String, T>>,
     enabled: Boolean,
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { expanded = true }
-            .padding(start = 32.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { if (enabled) expanded = it },
     ) {
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.weight(1f))
-        Text(
-            current,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            label = { Text(label) },
+            trailingIcon = {
+                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
             },
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
         )
-        androidx.compose.material3.Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { (label, value) ->
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEach { (optionLabel, option) ->
                 DropdownMenuItem(
-                    text = { Text(label) },
+                    text = { Text(optionLabel) },
                     onClick = {
                         expanded = false
-                        onSelect(value)
+                        onSelect(option)
                     },
-                    trailingIcon = if (label == current) {
+                    trailingIcon = if (optionLabel == value) {
                         { Icon(Icons.Filled.Check, contentDescription = null) }
                     } else {
                         null
@@ -567,7 +562,7 @@ private fun MetricsSection(
     steadyHeartbeatIntervalMs: Int,
 ) {
     MetricGroupCard(
-        title = "音频格式（协商结果）",
+        title = "音频格式",
         icon = Icons.Filled.GraphicEq,
         metrics = audioMetrics(format),
     )
@@ -586,7 +581,7 @@ private fun MetricsSection(
             bufferMetrics(d, rates),
             d.waterLevel.toFloat(),
         )
-        MetricGroupCard("恢复与缺帧", Icons.Filled.Memory, qualityMetrics(d, rates, format))
+        MetricGroupCard("缺帧与恢复", Icons.Filled.Memory, qualityMetrics(d, rates, format))
         MetricGroupCard("播放输出", Icons.Filled.SpeakerGroup, outputMetrics(d, rates))
         MetricGroupCard("延迟账本", Icons.Filled.Timer, ledgerMetrics(d))
         return
@@ -683,6 +678,7 @@ private fun sessionMetrics(
         "链路",
         if (d.heartbeatFailed) "中断" else if (d.heartbeatAckMisses > 0) "波动" else "正常",
     ),
+    MetricEntry("播放状态", d.playbackState.label),
     MetricEntry("会话 ID", String.format(Locale.US, "%08x", f.sessionId)),
     MetricEntry("时长", durationMs?.let { formatDuration(it) } ?: "—"),
     MetricEntry("ACK 总数", d.heartbeatAckCount.f0(), rate = r.count(AquaCounter.HeartbeatAcks)),
@@ -690,75 +686,67 @@ private fun sessionMetrics(
         "距上次 ACK",
         if (d.heartbeatAckAgeMs < 0) "—" else "${d.heartbeatAckAgeMs} / $steadyHeartbeatIntervalMs ms",
     ),
-    MetricEntry(
-        "数据源",
-        formatHostPort(f.activeUdpAddress, f.activeUdpPort),
-        fullRow = true,
-    ),
+    MetricEntry("播放开关", d.playbackSwitchesLabel, fullRow = true),
+    MetricEntry("数据源", formatHostPort(f.activeUdpAddress, f.activeUdpPort), fullRow = true),
 )
 
 private fun transportMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> = listOf(
-    MetricEntry("音频包数", d.audioPackets.f0(), rate = r.count(AquaCounter.AudioPackets)),
+    MetricEntry("音频包", d.audioPackets.f0(), rate = r.count(AquaCounter.AudioPackets)),
     MetricEntry("收包总数", d.rxPackets.f0(), rate = r.count(AquaCounter.RxPackets)),
     MetricEntry("发包总数", d.txPackets.f0(), rate = r.count(AquaCounter.TxPackets)),
     MetricEntry("上行流量", d.txBytes.fBytes(), rate = r.bytes(AquaCounter.TxBytes)),
     MetricEntry("下行流量", d.rxBytes.fBytes(), rate = r.bytes(AquaCounter.RxBytes)),
-    MetricEntry("流缺口", d.audioGapEvents.f0(), rate = r.count(AquaCounter.AudioGaps)),
-    MetricEntry(
-        "缺失帧",
-        d.audioMissingFrames.f0(),
-        rate = r.count(AquaCounter.AudioMissingFrames),
-    ),
-    MetricEntry(
-        "不可达噪声",
-        d.rxUnreachable.f0(),
-        rate = r.count(AquaCounter.RxUnreachable),
-    ),
+    MetricEntry("接收缺口", d.audioGapEvents.f0(), rate = r.count(AquaCounter.AudioGaps)),
+    MetricEntry("缺口缺失帧", d.audioMissingFrames.f0(), rate = r.count(AquaCounter.AudioMissingFrames)),
+    MetricEntry("不可达", d.rxUnreachable.f0(), rate = r.count(AquaCounter.RxUnreachable)),
     MetricEntry("发送丢弃", d.txDropped.f0(), rate = r.count(AquaCounter.TxDropped)),
-    MetricEntry(
-        "发送入队失败",
-        d.txEnqueueFailures.f0(),
-        rate = r.count(AquaCounter.TxEnqueueFailures),
-    ),
+    MetricEntry("入队失败", d.txEnqueueFailures.f0(), rate = r.count(AquaCounter.TxEnqueueFailures)),
 )
 
 private fun jitterMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> = listOf(
-    MetricEntry("抖动均值 J", "${d.jitterMs.f2()} ms"),
+    MetricEntry("抖动均值", "${d.jitterMs.f2()} ms"),
     MetricEntry("路径底噪", "${d.baseDelayMs.f1()} ms"),
     MetricEntry("相对时延", "${d.transitMs.f1()} ms"),
     MetricEntry(
-        "尾部分位",
+        "尾部 P99",
         if (d.tailP99Ms < 0) "窗口未满" else "${d.tailP99Ms.f1()} ms",
     ),
+    MetricEntry("尾部样本", d.tailSamples.f0()),
     MetricEntry("到达间隔", "${d.arrivalIntervalMs.f2()} ms"),
     MetricEntry("断流峰值", "${d.stallPeakMs.f1()} ms"),
     MetricEntry("最近断流", "${d.lastStallGapMs.f1()} ms"),
-    MetricEntry("断流剔除", d.stallEvents.f0(), rate = r.count(AquaCounter.StallEvents)),
+    MetricEntry("断流剔除次数", d.stallEvents.f0(), rate = r.count(AquaCounter.StallEvents)),
+    MetricEntry("观测包数", d.estimatorPackets.f0()),
+    MetricEntry("估计缺口", d.estimatorGapEvents.f0()),
+    MetricEntry("估计缺失", d.estimatorMissingPackets.f0()),
     MetricEntry(
-        "乱序·重复·迟到",
-        "${d.reorderedPackets.f0()} · ${d.duplicatePackets.f0()} · ${d.latePackets.f0()}",
+        "乱序 / 重复 / 迟到",
+        "${d.reorderedPackets.f0()} / ${d.duplicatePackets.f0()} / ${d.latePackets.f0()}",
         rate = r.counts(AquaCounter.Reordered, AquaCounter.Duplicate, AquaCounter.Late),
     ),
 )
 
 private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> = listOf(
     MetricEntry("target", "${d.targetMs.f1()} ms"),
-    MetricEntry("实际 lead", "${d.leadMs.f1()} ms"),
+    MetricEntry("lead", "${d.leadMs.f1()} ms"),
     MetricEntry("容量", "${d.capacityMs.f0()} ms"),
     MetricEntry("target 上限", "${d.maxTargetMs.f1()} ms"),
-    MetricEntry("前向余量", "${d.headroomMs.f1()} ms"),
+    MetricEntry("初始 target", "${d.initTargetMs.f1()} ms"),
+    MetricEntry("T_max 余量", "${d.headroomMs.f1()} ms"),
     MetricEntry("几何地板", "${d.geometricFloorMs.f1()} ms"),
     MetricEntry("漂移地板", "${d.driftFloorMs.f1()} ms"),
     MetricEntry("水位", "${(d.waterLevel * 100).f0()}%"),
-    MetricEntry("模式", d.targetModeLabel),
+    MetricEntry("target 模式", d.targetModeLabel),
     MetricEntry("target 变化", d.targetChanges.f0()),
+    MetricEntry("target 代次", d.targetGeneration.f0()),
+    MetricEntry("已锚定", if (d.anchored) "是" else "否"),
     MetricEntry("起始深度", "${d.startLeadMs.f1()} ms"),
     MetricEntry("开播跳过", "${d.startSkipMs.f1()} ms"),
     MetricEntry("lead p50 / p99", "${d.leadP50Ms.f1()} / ${d.leadP99Ms.f1()} ms"),
-    MetricEntry("速率比", String.format(Locale.US, "%.5f", d.rateRatio)),
-    MetricEntry("滤波水位", "${d.blEwmaMs.f1()} ms"),
+    MetricEntry("播放速率比", String.format(Locale.US, "%.5f", d.rateRatio)),
+    MetricEntry("水位 EWMA", "${d.blEwmaMs.f1()} ms"),
     MetricEntry(
-        "漂移",
+        "源时钟漂移",
         if (d.driftValid) String.format(Locale.US, "%.1f ppm", d.driftPpm) else "未收敛",
     ),
 )
@@ -772,11 +760,7 @@ private fun qualityMetrics(
     val sampleRate = format.sampleRate.takeIf { it > 0 } ?: 48000
     return listOf(
         MetricEntry("缺帧", "${(d.missingSlots * packetMs).f1()} ms", rate = r.ms(AquaCounter.MissingSlots, packetMs)),
-        MetricEntry(
-            "掩盖",
-            "${(d.concealedSlots * packetMs).f1()} ms",
-            rate = r.ms(AquaCounter.Concealed, packetMs),
-        ),
+        MetricEntry("掩盖", "${(d.concealedSlots * packetMs).f1()} ms", rate = r.ms(AquaCounter.Concealed, packetMs)),
         MetricEntry(
             "掩盖转静音",
             "${(d.saturatedSlots * packetMs).f1()} ms",
@@ -787,27 +771,28 @@ private fun qualityMetrics(
             "${(d.concealSourceSlots * packetMs).f1()} / ${(d.concealLossSlots * packetMs).f1()} ms",
         ),
         MetricEntry("缺帧率", "${(d.missingRatio * 100).f3()}%"),
-        MetricEntry("Fill 占空", "${(d.fillDuty * 100).f2()}%"),
-        MetricEntry("Drop 事件", d.dropEvents.f0(), rate = r.count(AquaCounter.DropEvents)),
-        MetricEntry("Drop 跳过", "${(d.dropFrames * 1000.0 / sampleRate).f1()} ms"),
-        MetricEntry(
-            "重锚",
-            "${d.reanchorCount} / 前向 ${d.forwardReanchors} / 重启 ${d.streamRestartReanchors}",
-        ),
+        MetricEntry("Fill 占空比", "${(d.fillDuty * 100).f2()}%"),
+        MetricEntry("降水位次数", d.dropEvents.f0(), rate = r.count(AquaCounter.DropEvents)),
+        MetricEntry("降水位跳过", "${(d.dropFrames * 1000.0 / sampleRate).f1()} ms"),
+        MetricEntry("重锚次数", d.reanchorCount.f0(), rate = r.count(AquaCounter.Reanchor)),
+        MetricEntry("前向重锚", d.forwardReanchors.f0(), rate = r.count(AquaCounter.ForwardReanchor)),
+        MetricEntry("重启重锚", d.streamRestartReanchors.f0()),
         MetricEntry("最近重锚原因", d.reanchorReasonLabel),
         MetricEntry("迟到 / 越窗", "${d.late.f0()} / ${d.outOfWindow.f0()}"),
         MetricEntry("解码失败", "${(d.decodeFailSlots * packetMs).f1()} ms"),
-        MetricEntry("epoch", d.playout.epoch.f0()),
-        MetricEntry("playout 状态", d.playoutState.f0()),
+        MetricEntry("解码耗时 均值 / P99", "${d.decodeMeanUs.f0()} / ${d.decodeP99Us.f0()} µs"),
+        MetricEntry("重同步", d.resyncEvents.f0()),
+        MetricEntry("重锚纪元", d.playout.epoch.f0()),
+        MetricEntry("播放状态机", d.playoutStateLabel),
         MetricEntry("到达领先", "${d.arrivalAheadMs.f1()} ms"),
         MetricEntry("连续越窗", d.consecutiveOow.f0()),
-        MetricEntry("最近 Drop 原因", d.dropReasonLabel),
+        MetricEntry("最近降水位原因", d.dropReasonLabel),
     )
 }
 
 private fun outputMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> {
-    val base = listOf(
-        MetricEntry("拉取帧", d.pullFrames.f0(), rate = r.count(AquaCounter.PullFrames)),
+    val metrics = mutableListOf(
+        MetricEntry("输出帧", d.pullFrames.f0(), rate = r.count(AquaCounter.PullFrames)),
         MetricEntry(
             "静音帧（含预滚）",
             d.pullSilenceFrames.f0(),
@@ -816,24 +801,42 @@ private fun outputMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
         MetricEntry("静音占比", "${(d.silenceRatio * 100).f3()}%"),
         MetricEntry("后端", d.backendLabel),
         MetricEntry("性能模式", d.performanceLabel),
-        MetricEntry("Burst", if (d.streamFramesPerBurst > 0) "${d.streamFramesPerBurst} 帧" else "—"),
+        MetricEntry(
+            "回调粒度",
+            when {
+                d.deviceCallbackFrames > 0 -> "${d.deviceCallbackFrames} 帧"
+                d.streamFramesPerBurst > 0 -> "${d.streamFramesPerBurst} 帧"
+                else -> "—"
+            },
+        ),
         MetricEntry(
             "设备缓冲",
-            if (d.deviceBufferSizeFrames > 0) "${d.deviceBufferSizeFrames} 帧" else "—",
+            when {
+                d.deviceBufferCapacityFrames > 0 ->
+                    "${d.deviceBufferCapacityFrames} / ${d.deviceBufferSizeFrames} 帧"
+
+                d.deviceBufferSizeFrames > 0 -> "${d.deviceBufferSizeFrames} 帧"
+                else -> "—"
+            },
         ),
         MetricEntry("输出积压", "${d.deviceOutputBufferingMs.f2()} ms"),
         MetricEntry("端点延迟", "${d.deviceEndpointLatencyMs.f2()} ms"),
-        MetricEntry("设备 XRun", d.deviceXrunCount.f0(), rate = r.count(AquaCounter.DeviceXrun)),
-        MetricEntry("回调数", d.deviceCallbackCount.f0()),
-        MetricEntry("回调开销", "${d.callbackCostNs.nsToMs()} / 峰值 ${d.callbackCostMaxNs.nsToMs()}"),
-        MetricEntry("回调超限", d.callbackOverruns.f0()),
-        MetricEntry("系统 SRC", if (d.sampleRateAdjusted) "是" else "否"),
-        MetricEntry("格式溢出", d.formatStageOverflows.f0()),
-        MetricEntry("空事件跳过", d.emptyEventSkips.f0()),
-        MetricEntry("过期事件丢弃", d.staleEventsDropped.f0()),
-        MetricEntry("catchup", "${d.catchupFrames} / 峰值 ${d.catchupFramesMax} 帧"),
+        MetricEntry("设备欠载 (XRun)", d.deviceXrunCount.f0(), rate = r.count(AquaCounter.DeviceXrun)),
+        MetricEntry("回调次数", d.deviceCallbackCount.f0()),
+        MetricEntry("回调耗时", "${d.callbackCostNs.nsToMs()} / 峰值 ${d.callbackCostMaxNs.nsToMs()}"),
+        MetricEntry("回调超时", d.callbackOverruns.f0()),
+        MetricEntry("格式转换溢出", d.formatStageOverflows.f0()),
+        MetricEntry("过期事件", d.staleEventsDropped.f0()),
     )
-    return base
+    if (d.streamBackend == 1) {
+        metrics += MetricEntry("系统重采样", if (d.sampleRateAdjusted) "是" else "否")
+    }
+    if (d.streamBackend == 2) {
+        metrics += MetricEntry("端点填充", "${d.devicePaddingFrames} 帧")
+        metrics += MetricEntry("空事件跳过", d.emptyEventSkips.f0())
+        metrics += MetricEntry("补帧量", "${d.catchupFrames} / 峰值 ${d.catchupFramesMax} 帧")
+    }
+    return metrics
 }
 
 private fun ledgerMetrics(d: AquaDiagnostics): List<MetricEntry> = listOf(

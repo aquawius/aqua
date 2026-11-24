@@ -43,20 +43,85 @@ data class PlaybackSettings(
  */
 enum class PlaybackPreset(
     val label: String,
-    val hint: String,
+    /** 档位说明：一段可读的描述，展示在预设滑块的灰色说明框里。 */
+    val description: String,
     val capacityMs: Int,
     val startupTargetMs: Int,
     val stallPeakCapMs: Int,
     val stallPeakDecayMsPerSec: Double,
 ) {
-    ULTRA_LOW("极低延迟", "容量 58｜起步 11｜断流上限 15 ms", 58, 11, 15, 10.0),
-    LAN("LAN", "起步 18｜断流上限 29 ms", 110, 18, 29, 10.0),
-    WIFI("Wi-Fi", "默认：起步 26｜断流上限 36 ms", 110, 26, 36, 10.0),
-    WIFI_SMOOTH("Wi-Fi 稳定", "起步 33｜断流上限 44 ms", 110, 33, 44, 10.0),
-    WIFI_CROWDED("Wi-Fi 拥挤", "起步 44｜断流上限 51 ms", 110, 44, 51, 10.0),
-    WAN("公网", "容量 219｜起步 44｜断流上限 58 ms", 219, 44, 58, 5.0),
-    WEAK("弱网", "容量 292｜起步 117｜断流上限 58 ms", 292, 117, 58, 5.0),
-    HOSTILE("恶劣", "容量 583｜起步 292｜断流上限 88 ms", 583, 292, 88, 3.0),
+    ULTRA_LOW(
+        label = "极低延迟",
+        description = "容量 58 ms、起步 11 ms、断流上限 15 ms。面向同一局域网内的实时对讲与游戏语音；" +
+            "注意 10/20 ms 包长下容量不足 4 槽，连接会被 core 拒绝。",
+        capacityMs = 58,
+        startupTargetMs = 11,
+        stallPeakCapMs = 15,
+        stallPeakDecayMsPerSec = 10.0,
+    ),
+    LAN(
+        label = "LAN",
+        description = "容量 110 ms、起步 18 ms、断流上限 29 ms。适合同网段有线或机房直连：" +
+            "起步只比 core 默认多一层保险，网络干净时水位会自己压到几何地板。",
+        capacityMs = 110,
+        startupTargetMs = 18,
+        stallPeakCapMs = 29,
+        stallPeakDecayMsPerSec = 10.0,
+    ),
+    WIFI(
+        label = "Wi-Fi",
+        description = "容量 110 ms、起步 26 ms、断流上限 36 ms。手机 + 家用路由器的默认档：" +
+            "起步覆盖日常 Wi-Fi 到达空隙的 p90，断流上限兜住偶发 40 ms 级空隙。",
+        capacityMs = 110,
+        startupTargetMs = 26,
+        stallPeakCapMs = 36,
+        stallPeakDecayMsPerSec = 10.0,
+    ),
+    WIFI_SMOOTH(
+        label = "Wi-Fi 稳定",
+        description = "容量 110 ms、起步 33 ms、断流上限 44 ms。实测驱动的稳定档：" +
+            "起步覆盖 99 分位到达空隙，欠载更少；代价是网络好转时水位也不会低于 33 ms。",
+        capacityMs = 110,
+        startupTargetMs = 33,
+        stallPeakCapMs = 44,
+        stallPeakDecayMsPerSec = 10.0,
+    ),
+    WIFI_CROWDED(
+        label = "Wi-Fi 拥挤",
+        description = "容量 110 ms、起步 44 ms、断流上限 51 ms。空口拥塞时使用：" +
+            "更高的起步与上限覆盖更差分位；衰减保持 10 ms/s，避免一次事故长期抬高水位。",
+        capacityMs = 110,
+        startupTargetMs = 44,
+        stallPeakCapMs = 51,
+        stallPeakDecayMsPerSec = 10.0,
+    ),
+    WAN(
+        label = "公网",
+        description = "容量 219 ms、起步 44 ms、断流上限 58 ms。跨地域、VPN、4G-5G：" +
+            "容量容纳持续抖动，记忆衰减放慢到 5 ms/s，让水位在两次风暴之间留得住。",
+        capacityMs = 219,
+        startupTargetMs = 44,
+        stallPeakCapMs = 58,
+        stallPeakDecayMsPerSec = 5.0,
+    ),
+    WEAK(
+        label = "弱网",
+        description = "容量 292 ms、起步 117 ms、断流上限 58 ms。移动网络边缘或拥塞 AP：" +
+            "用更高水位换连续播放，代价是固定延迟明显增加。",
+        capacityMs = 292,
+        startupTargetMs = 117,
+        stallPeakCapMs = 58,
+        stallPeakDecayMsPerSec = 5.0,
+    ),
+    HOSTILE(
+        label = "恶劣",
+        description = "容量 583 ms、起步 292 ms、断流上限 88 ms、衰减 3 ms/s。" +
+            "链路极差、以连续性优先于实时性的场景；若仍无法连续播放，已超出参数可调范围。",
+        capacityMs = 583,
+        startupTargetMs = 292,
+        stallPeakCapMs = 88,
+        stallPeakDecayMsPerSec = 3.0,
+    ),
     ;
 
     /** 套用本预设：整组覆盖窗口/断流参数，保留三个播放开关。 */
@@ -97,9 +162,10 @@ enum class CodecPreference(val code: Int, val label: String) {
     }
 }
 
-/** 打包时长偏好（毫秒；0 = 不表态）。Opus 只接受 2.5/5/10/20，PCM 服务端可协商。 */
+/** 打包时长偏好（毫秒；0 = 不表态）。Opus 只接受 2.5/5/10/20；PCM 可更小。 */
 enum class PacketPreference(val ms: Double, val label: String) {
     AUTO(0.0, "自动"),
+    MS_2(2.0, "2 ms"),
     MS_2_5(2.5, "2.5 ms"),
     MS_5(5.0, "5 ms"),
     MS_10(10.0, "10 ms"),
@@ -112,6 +178,10 @@ enum class PacketPreference(val ms: Double, val label: String) {
 
         fun fromId(id: String?): PacketPreference =
             entries.firstOrNull { it.name == id } ?: AUTO
+
+        /** Opus 的产品档位不包含 2 ms；其余 codec（含自动）显示完整菜单。 */
+        fun optionsFor(codec: CodecPreference): List<PacketPreference> =
+            if (codec == CodecPreference.OPUS) entries.filter { it != MS_2 } else entries
     }
 }
 

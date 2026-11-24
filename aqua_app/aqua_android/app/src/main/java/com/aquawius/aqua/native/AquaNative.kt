@@ -7,8 +7,8 @@ package com.aquawius.aqua.native
  * connectResult。所有方法都由 [com.aquawius.aqua.AquaClient] 串行调用。
  *
  * 快照约定：每个分组返回 LongArray(field_count)，`raw[0]` = 本组字段数；
- * 时间量（ms）用微秒上线（×1000），比值 ×1e6。分组定义与单位见
- * `native/DiagGroups.kt` 与 C 头。
+ * 时间量（ms）用微秒上线（×1000），比值 ×1e6，`drift_ppm` 用毫 ppm（×1000）。
+ * 分组定义与单位见 `native/DiagGroups.kt` 与 C 头。
  */
 object AquaNative {
     init {

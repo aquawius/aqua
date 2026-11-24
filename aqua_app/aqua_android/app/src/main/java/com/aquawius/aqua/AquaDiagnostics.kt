@@ -62,6 +62,9 @@ class AquaDiagnostics(
     val reorderedPackets: Long get() = net.estimatorReorderedPackets
     val duplicatePackets: Long get() = net.estimatorDuplicatePackets
     val latePackets: Long get() = net.estimatorLatePackets
+    val estimatorPackets: Long get() = net.estimatorPackets
+    val estimatorGapEvents: Long get() = net.estimatorGapEvents
+    val estimatorMissingPackets: Long get() = net.estimatorMissingPackets
     val tailP99Ms: Double get() = playout.tailP99Ms
     val tailSamples: Long get() = playout.tailSamples
     val arrivalIntervalMs: Double get() = playout.arrivalIntervalMs
@@ -72,6 +75,7 @@ class AquaDiagnostics(
     // ---- 缓冲 / 目标 ----
     val adaptive: Boolean get() = playout.adaptive
     val targetMs: Double get() = playout.targetMs
+    val initTargetMs: Double get() = playout.initTargetMs
     val leadMs: Double get() = playout.leadMs
     val capacityMs: Double get() = playout.capacityMs
     val packetMs: Double get() = playout.packetMs
@@ -81,6 +85,8 @@ class AquaDiagnostics(
     val driftFloorMs: Double get() = playout.driftFloorMs
     val waterLevel: Double get() = playout.waterLevel
     val targetChanges: Long get() = playout.targetChanges
+    val targetGeneration: Long get() = playout.targetGeneration
+    val anchored: Boolean get() = playout.anchored
     val fixedTargetMs: Double get() = playout.fixedTargetMs
     val startLeadMs: Double get() = playout.startLeadMs
     val startSkipMs: Double get() = playout.startSkipMs
@@ -114,6 +120,9 @@ class AquaDiagnostics(
     val late: Long get() = playout.late
     val outOfWindow: Long get() = playout.outOfWindow
     val decodeFailSlots: Long get() = playout.decodeFailSlots
+    val resyncEvents: Long get() = playout.resyncEvents
+    val decodeMeanUs: Double get() = playout.decodeMeanUs
+    val decodeP99Us: Double get() = playout.decodeP99Us
     val playoutState: Int get() = playout.playoutState
     val arrivalAheadMs: Double get() = playout.arrivalAheadMs
     val consecutiveOow: Int get() = playout.consecutiveOow
@@ -125,6 +134,8 @@ class AquaDiagnostics(
     val streamFramesPerBurst: Int get() = stream.framesPerBurst
     val deviceBufferCapacityFrames: Int get() = stream.bufferCapacityFrames
     val deviceBufferSizeFrames: Int get() = stream.bufferSizeFrames
+    val devicePaddingFrames: Int get() = stream.currentPaddingFrames
+    val deviceCallbackFrames: Int get() = stream.callbackFrames
     val deviceOutputBufferingMs: Double get() = stream.outputBufferingMs
     val deviceEndpointLatencyMs: Double get() = stream.endpointLatencyMs
     val deviceCallbackCount: Long get() = stream.callbackCount
@@ -159,7 +170,14 @@ class AquaDiagnostics(
         get() = if (pullFrames > 0) pullSilenceFrames.toDouble() / pullFrames else 0.0
 
     /** 本节流是否固定 target。 */
-    val targetModeLabel: String get() = if (adaptive) "自适应" else "固定"
+    val targetModeLabel: String
+        get() = if (adaptive) {
+            "自适应"
+        } else if (fixedTargetMs > 0) {
+            "固定 ${String.format(java.util.Locale.US, "%.0f", fixedTargetMs)} ms"
+        } else {
+            "固定"
+        }
 
     /** 播放后端文案。 */
     val backendLabel: String get() = when (streamBackend) {
@@ -179,18 +197,39 @@ class AquaDiagnostics(
     /** 恢复动作 / 掉帧原因枚举文案。 */
     val dropReasonLabel: String get() = when (lastDropReason) {
         1 -> "高水位"
-        2 -> "越窗"
-        3 -> "卡死"
+        2 -> "饥饿 + 越窗"
+        3 -> "饥饿 + 卡死"
         4 -> "Hold 超时"
+        5 -> "前向重锚"
         else -> "—"
     }
 
     val reanchorReasonLabel: String get() = when (reanchorReason) {
-        1 -> "缺口断裂"
-        2 -> "启动前远超前"
-        3 -> "Hold 卡死"
+        1 -> "越窗突发"
+        2 -> "时间戳跳变"
+        3 -> "迟到突发"
         else -> "—"
     }
+
+    /** audio::PlayoutState 的展示名（0–6）。 */
+    val playoutStateLabel: String get() = when (playoutState) {
+        0 -> "预缓冲"
+        1 -> "播放中"
+        2 -> "掩盖中"
+        3 -> "饥饿"
+        4 -> "源静默"
+        5 -> "降水位"
+        6 -> "重同步"
+        else -> "—"
+    }
+
+    /** 本会话生效的三个播放开关（C API state 分组回读）。 */
+    val playbackSwitchesLabel: String
+        get() = listOf(
+            "掩盖 ${if (concealment) "开" else "关"}",
+            "拼接 ${if (splice) "开" else "关"}",
+            "速率 ${if (rateControl) "开" else "关"}",
+        ).joinToString(" · ")
 
     companion object {
         /** 五组任一为 null（native 失败）时返回 null——不显示半真半假的数字。 */
