@@ -200,15 +200,6 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 )
             }
         }
-        Text(
-            if (controller.playbackSlidersEnabled) {
-                "自定义模式：改动于下次连接生效。"
-            } else {
-                "当前套用预设「${controller.playbackPreset.label}」；开启自定义后可逐项微调。"
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
 
         SectionHeader("播放开关")
         OutlinedCard(Modifier.fillMaxWidth()) {
@@ -333,7 +324,7 @@ private fun PresetCard(controller: AquaController) {
             ) {
                 Text(
                     if (controller.playbackCustom) {
-                        "自定义配置：下方滑块逐项覆盖预设；关闭「自定义配置」会回到" +
+                        "自定义配置：下方滑块逐项覆盖预设，改动于下次连接生效；关闭「自定义配置」会回到" +
                             "「${controller.playbackPreset.label}」的整组值。"
                     } else {
                         selected.description

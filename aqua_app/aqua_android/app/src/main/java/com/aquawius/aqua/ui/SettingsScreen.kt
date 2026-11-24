@@ -104,9 +104,8 @@ fun SettingsScreen(
                 InsetDivider()
                 SettingSwitch(
                     title = "低延迟模式",
-                    subtitle = "低延迟模式可能会和手机音效冲突，默认开启，下次连接生效。\n" +
-                            "注意，关闭本模式后，音频核心需要的数据量将大幅增加，默认数值可能不能满足设备需求，" +
-                            "会持续变卡、音质变差，请在高级页把「起步目标」调到 150 ms 以上，「缓冲容量」调到 300 ms 以上.",
+                    subtitle = "默认开启；关闭后 AAudio 走普通性能模式，延迟更高，" +
+                        "必要时在高级页调大缓冲。下次连接生效。",
                     checked = controller.playbackLowLatency,
                     onCheckedChange = { controller.playbackLowLatency = it },
                 )
