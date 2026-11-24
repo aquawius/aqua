@@ -26,32 +26,32 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.aquawius.aqua.AquaController
-import com.aquawius.aqua.PlayoutPreset
+import com.aquawius.aqua.PlaybackPreset
+import com.aquawius.aqua.PlaybackSettings
 import com.aquawius.aqua.ui.theme.AquaTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 高级：对齐 CLI 的可调参数（实时指标在主页；应用日志在设置页；native 日志走 logcat，tag: aqua）。
+ * 高级：延迟预设 + 播放窗口微调 + 播放开关 + 连接身份。
  *
- * 分三块，顺序即推荐的使用顺序：
- *  1. 网络环境预设 —— 按链路类型一键套一组参数（值来自实测到达间隙的推荐起点）；
- *  2. 播放窗口 —— 毫秒口径的容量 / 起步目标 / 断流应对 / 固定目标，每项都带说明；
- *  3. 连接 —— 与播放窗口无关的连接参数。
+ * 所有时间量都是毫秒（与 CLI 的 `--*-ms` 同义）；播放参数是连接属性，
+ * 改动在下次连接生效。参数非法时由 core 在 start 前拒绝并给出原因。
  */
 @Composable
 fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
@@ -63,221 +63,211 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionHeader("网络环境预设")
-        // 本页参数一律毫秒口径，与 ptime 解耦；槽只存在于主页诊断（显示用）。
         Text(
-            "本页播放参数一律以毫秒计，与打包时长（ptime）解耦：同一个 26 ms 在 2 ms / 5 ms / 10 ms 包下都是 26 ms。\n" +
-                    "0 = 采用 core 默认值（容量 110 / 起步 11 / 断流上限 44 / 衰减 20 ms/s）；" +
-                    "断流门槛 -1 = 自动、0 = 关闭。改动于下次连接生效。",
+            "预设整组覆盖容量 / 起步 / 断流参数，从左到右更抗网络。改动于下次连接生效。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         PresetCard(controller)
 
-        SectionHeader("播放窗口")
+        SectionHeader("播放窗口（毫秒）")
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 ParamSlider(
                     label = "缓冲容量",
-                    valueText = if (controller.capacityMs == 0) {
-                        "默认 110 ms"
-                    } else {
-                        "${controller.capacityMs} ms"
+                    valueText = "${controller.playback.capacityMs} ms",
+                    tip = "水位能涨到多高；不是实际延迟。",
+                    value = controller.playback.capacityMs.toFloat(),
+                    range = 15f..2000f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(capacityMs = v.roundToInt()) }
                     },
-                    tip = "环形缓冲的「容量」（吸收抖动与断流的上限），不等于实际延迟。\n" +
-                            "稳态延迟由「起步目标」与自适应评估决定，所以 110 ms 的容量不代表 110 ms 的延迟。\n" +
-                            "容量决定的是「水位能涨到多高」以及断流时还剩多少余量；\n" +
-                            "自动 target 的运行期上限是 T_max = capacity − ceil(20 ms/ptime)，\n" +
-                            "不再是容量的 2/3（2/3 只约束起步 target）。\n" +
-                            "core 按会话 ptime 把容量换算成槽并要求 4..512 槽：\n" +
-                            "太小会被拒（如 58 ms 在 20 ms 包下只有 3 槽），太大也会被拒\n" +
-                            "（2 ms 包下 1024 ms 已是 512 槽上限）。\n" +
-                            "毫秒口径与 ptime 解耦：同一个 110 ms 在 2 ms / 5 ms / 10 ms 包下都是 110 ms。\n" +
-                            "调大：抖动与断流的吸收能力更强（上限更高，不是延迟更高）。\n" +
-                            "调小：上限更低、抗断流能力下降。\n" +
-                            "反向联动：调小容量时，「起步目标」会被压到容量的一半以内，" +
-                            "「固定目标」压到容量 − 20 ms 以下。\n" +
-                            "0 = 默认 110 ms。",
-                    value = controller.capacityMs.toFloat(),
-                    range = 0f..2000f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = { controller.updateCapacityMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "起步目标",
-                    valueText = if (controller.startupTargetMs == 0) {
-                        "默认 11 ms"
-                    } else {
-                        "${controller.startupTargetMs} ms"
-                    },
-                    tip = "自动 target 的起步抬升量：开播时 target 至少抬到这里" +
-                            "（再与会话几何地板取大）。\n" +
-                            "只影响开播，不是运行期硬下限（运行期下限仍由几何 / 漂移地板合成）。\n" +
-                            "与「缓冲容量」按 1:2 联动：调整本项时容量自动跟随至不小于其 2 倍，" +
-                            "否则起步 target 会被容量的 2/3 起步上限截断而无法生效。\n" +
-                            "「固定目标」>0 时本项不参与。\n" +
-                            "0 = 默认 11 ms。",
-                    value = controller.startupTargetMs.toFloat(),
+                    valueText = "${controller.playback.startupTargetMs} ms",
+                    tip = "只影响开播；运行期下限由几何/漂移地板合成。",
+                    value = controller.playback.startupTargetMs.toFloat(),
                     range = 0f..600f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = { controller.updateStartupTargetMs(it.roundToInt()) },
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(startupTargetMs = v.roundToInt()) }
+                    },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "断流应对上限",
-                    valueText = if (controller.stallPeakCapMs == 0) {
-                        "默认 44 ms"
-                    } else {
-                        "${controller.stallPeakCapMs} ms"
+                    valueText = when (controller.playback.stallPeakCapMs) {
+                        -1 -> "默认 44 ms"
+                        0 -> "关闭"
+                        else -> "${controller.playback.stallPeakCapMs} ms"
                     },
-                    tip = "断流（到达间隔突增）期间允许追加的水位上限，默认 44 ms。\n" +
-                            "毫秒口径与 ptime 解耦：58 ms 在 2 ms / 5 ms 包下都是 58 ms。\n" +
-                            "调大：可覆盖更长的断流间隙，断流结束后延迟回落所需时间更长。\n" +
-                            "调小：延迟回落更快，中等长度的断流可能转为欠载。\n" +
-                            "0 = 默认 44 ms（本页 0 = 默认，不是关闭）。",
-                    value = controller.stallPeakCapMs.toFloat(),
-                    range = 0f..500f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = {
-                        controller.markPlayoutCustom()
-                        controller.stallPeakCapMs = it.roundToInt()
+                    tip = "一次孤立断流最多把 target 推多高；-1 = 策略默认 44，0 = 关闭。",
+                    value = controller.playback.stallPeakCapMs.toFloat(),
+                    range = -1f..500f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(stallPeakCapMs = v.roundToInt()) }
                     },
                 )
                 HorizontalDivider()
-                // 本项的方向最容易读反：标签像"时长"，数值却是速率，而且**越小记得越久**。
-                // 所以说明里直接用当前值算出"多久忘光"，方向一眼可见；两个被除数（40 / 170 ms）
-                // 是断流间隙本身（绝对毫秒），与音频格式无关。
-                val decayForTip = if (controller.stallPeakDecayMsPerSec == 0.0) {
-                    20.0
-                } else {
-                    controller.stallPeakDecayMsPerSec
-                }
                 ParamSlider(
                     label = "断流记忆衰减",
-                    valueText = if (controller.stallPeakDecayMsPerSec == 0.0) {
-                        "默认 20.0 ms/s"
-                    } else {
-                        "${halfText(controller.stallPeakDecayMsPerSec)} ms/s"
-                    },
-                    tip = "断流峰值「被遗忘」的速度：每过 1 秒没有新断流，记住的峰值就减掉这么多。\n" +
-                            "因此数值越小、记得越久。按当前 " +
-                            "${halfText(decayForTip)} ms/s：40 ms 的断流要约 " +
-                            "${halfText(40.0 / decayForTip)} 秒才忘光，170 ms 的事故约 " +
-                            "${halfText(170.0 / decayForTip)} 秒。\n" +
-                            "调小：断流稀疏的网络能跨两次断流记住上次的教训，代价是大断流后水位回落更慢。\n" +
-                            "调大：水位回落更快，但两次断流之间水位可能掉得过低而再次欠载。\n" +
-                            "0 = 默认 20.0 ms/s。",
-                    value = controller.stallPeakDecayMsPerSec.toFloat(),
+                    valueText = "${controller.playback.stallPeakDecayMsPerSec.f1()} ms/s",
+                    tip = "越小记得越久；0 = 峰值永久保持。",
+                    value = controller.playback.stallPeakDecayMsPerSec.toFloat(),
                     range = 0f..100f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = {
-                        controller.markPlayoutCustom()
-                        controller.stallPeakDecayMsPerSec = snapHalf(it)
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback {
+                            it.copy(stallPeakDecayMsPerSec = snapHalf(v))
+                        }
                     },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "断流判定门槛",
-                    valueText = when {
-                        controller.stallThresholdMs < 0 -> "自动"
-                        controller.stallThresholdMs == 0 -> "关闭"
-                        else -> "${controller.stallThresholdMs} ms"
-                    },
-                    tip = "到达间隔超过该值判为断流，该间隙不计入 J（抖动估计）。\n" +
-                            "-1 = 自动（默认）：max(5 × 包时长, 15 ms)，随会话 ptime 自适应；\n" +
-                            "0 = 关检测（所有间隙计入 J，回到裸 RFC 3550）；" +
-                            ">0 = 精确毫秒门（不套 15 ms 地板）。\n" +
-                            "通常无需调整：调低会把正常发包误判为断流，调高会使真实断流被按抖动处理。",
-                    value = controller.stallThresholdMs.toFloat(),
+                    valueText = thresholdText(controller.playback.stallThresholdMs),
+                    tip = "-1 = auto（max(5×包长, 15ms)）；0 = 关检测；>0 = 精确毫秒门。",
+                    value = controller.playback.stallThresholdMs.toFloat(),
                     range = -1f..300f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = {
-                        controller.markPlayoutCustom()
-                        controller.stallThresholdMs = it.roundToInt()
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(stallThresholdMs = v.roundToInt()) }
                     },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "固定目标",
-                    valueText = if (controller.fixedTargetMs == 0) {
+                    valueText = if (controller.playback.fixedTargetMs == 0) {
                         "自适应"
                     } else {
-                        "${controller.fixedTargetMs} ms"
+                        "${controller.playback.fixedTargetMs} ms"
                     },
-                    tip = "0 = 自适应（默认，推荐）。\n" +
-                            ">0 = 固定 target：关闭全部自适应评估（周期网格 / stall 事件触发 / " +
-                            "涨跌票 / reserve / 漂移地板），按该毫秒值起步并保持。\n" +
-                            "必须严格小于「容量 − 20 ms」（默认容量 110 ms ⇒ 上限 89 ms）；" +
-                            "固定模式下「起步目标」不参与。\n" +
-                            "只用于 A/B 对照或明确知道链路需要固定延迟的场景；" +
-                            "低于几何地板时每拍欠载是预期代价。\n" +
-                            "0 = 自适应。",
-                    value = controller.fixedTargetMs.toFloat(),
+                    tip = "0 = 自适应；>0 关闭全部自适应评估，必须 < 容量 − 20 ms。",
+                    value = controller.playback.fixedTargetMs.toFloat(),
                     range = 0f..1000f,
-                    enabled = controller.playoutSlidersEnabled,
-                    onValueChange = { controller.updateFixedTargetMs(it.roundToInt()) },
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(fixedTargetMs = v.roundToInt()) }
+                    },
+                )
+                HorizontalDivider()
+                ParamSlider(
+                    label = "手工下限",
+                    valueText = if (controller.playback.floorTargetMs == 0) {
+                        "关闭"
+                    } else {
+                        "${controller.playback.floorTargetMs} ms"
+                    },
+                    tip = "持续抬高稳态 target；仅精确媒体路径生效，与固定目标互斥。",
+                    value = controller.playback.floorTargetMs.toFloat(),
+                    range = 0f..1000f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback { it.copy(floorTargetMs = v.roundToInt()) }
+                    },
+                )
+                HorizontalDivider()
+                ParamSlider(
+                    label = "事件评估阈值",
+                    valueText = if (controller.playback.stallEventEvalThresholdMs == 0) {
+                        "关闭"
+                    } else {
+                        "${controller.playback.stallEventEvalThresholdMs} ms"
+                    },
+                    tip = "断流峰值超过它时立即评估 target（不等 5s 网格）。",
+                    value = controller.playback.stallEventEvalThresholdMs.toFloat(),
+                    range = 0f..200f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback {
+                            it.copy(stallEventEvalThresholdMs = v.roundToInt())
+                        }
+                    },
+                )
+                HorizontalDivider()
+                ParamSlider(
+                    label = "事件评估最小间隔",
+                    valueText = "${controller.playback.stallEventEvalIntervalMs} ms",
+                    tip = "两次事件评估的最小真实间隔。",
+                    value = controller.playback.stallEventEvalIntervalMs.toFloat(),
+                    range = 100f..5000f,
+                    enabled = controller.playbackSlidersEnabled,
+                    onValueChange = { v ->
+                        controller.updatePlayback {
+                            it.copy(stallEventEvalIntervalMs = v.roundToInt())
+                        }
+                    },
                 )
             }
         }
         Text(
-            if (controller.playoutSlidersEnabled) {
-                "自定义模式：改动于下次连接生效，不影响当前播放。"
+            if (controller.playbackSlidersEnabled) {
+                "自定义模式：改动于下次连接生效。"
             } else {
-                "当前套用预设「${controller.playoutPreset.label}」，下方参数由预设统一赋值。" +
-                        "如需逐项微调，请开启「自定义配置」。改动于下次连接生效。"
+                "当前套用预设「${controller.playbackPreset.label}」；开启自定义后可逐项微调。"
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        SectionHeader("连接")
+        SectionHeader("播放开关")
         OutlinedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                ParamSlider(
-                    label = "握手间隔",
-                    valueText = if (controller.heartbeatHandshakeIntervalMs == 0) "默认 1000 ms" else "${controller.heartbeatHandshakeIntervalMs} ms",
-                    tip = "仅建连前生效的心跳重试间隔；建连后固定 1000 ms。连续 3 个间隔收不到 ACK 即判建连失败且不重试，设得越小握手越脆弱，一般保持默认。",
-                    value = controller.heartbeatHandshakeIntervalMs.toFloat(),
-                    range = 0f..2000f,
-                    onValueChange = { controller.heartbeatHandshakeIntervalMs = it.toInt() },
+            Column {
+                ToggleRow(
+                    title = "掩盖",
+                    subtitle = "PCM 渲染器 + Opus PLC；关 = 缺帧直接静音",
+                    checked = controller.playback.concealment,
+                    onCheckedChange = { controller.setConcealment(it) },
                 )
-                HorizontalDivider(Modifier.padding(top = 4.dp))
-                OutlinedTextField(
-                    value = controller.clientName,
-                    // 限长到 core 的硬上限（服务端 Connect 会拒更长的名字）。
-                    // 用 take 而非 isError 反馈：超长名字本来就无合法用途，直接截断。
-                    onValueChange = {
-                        controller.clientName = it.take(AquaController.CORE_MAX_CLIENT_NAME_BYTES)
-                    },
-                    label = { Text("名称") },
-                    supportingText = { Text("服务端显示的客户端标识") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 4.dp),
+                InsetDivider()
+                ToggleRow(
+                    title = "拼接 crossfade",
+                    subtitle = "关 = 整包硬拼接（bit-exact A/B 用）",
+                    checked = controller.playback.splice,
+                    onCheckedChange = { controller.setSplice(it) },
                 )
-                OutlinedTextField(
-                    value = controller.udpForcePort,
-                    onValueChange = {
-                        controller.udpForcePort = it.filter { c -> c.isDigit() }.take(5)
-                    },
-                    label = { Text("UDP 端口覆盖") },
-                    supportingText = { Text("覆盖服务器通告的UDP端口，用于NAT/端口映射场景") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 12.dp),
+                InsetDivider()
+                ToggleRow(
+                    title = "速率控制",
+                    subtitle = "±1% 连续执行器，只修缓慢时钟漂移",
+                    checked = controller.playback.rateControl,
+                    onCheckedChange = { controller.setRateControl(it) },
                 )
             }
         }
 
-        Text(
-            "连接成功后自动保存",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SectionHeader("连接")
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                OutlinedTextField(
+                    value = controller.clientName,
+                    onValueChange = {
+                        controller.clientName = it.take(AquaController.CORE_MAX_CLIENT_NAME_BYTES)
+                    },
+                    label = { Text("客户端名称") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = controller.udpPortOverride,
+                    onValueChange = {
+                        controller.udpPortOverride = it.filter(Char::isDigit).take(5)
+                    },
+                    label = { Text("UDP 端口覆盖") },
+                    supportingText = { Text("留空 = 用服务器通告的端口") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                )
+            }
+        }
 
         OutlinedButton(
             onClick = { controller.restoreDefaults() },
@@ -288,24 +278,15 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
             Text("恢复默认值")
         }
 
-        // ---- 应用事件日志（用户视角；系统级日志级别在设置页）----
         HorizontalDivider()
         LogBox(controller)
     }
 }
 
-/**
- * 网络环境预设：滑块从左到右 = 延迟从小到大 / 网络从优良到恶劣。
- *
- * 选中态是**显式事实**（[AquaController.playoutPreset]），不是"反推当前参数等于哪个
- * 预设"：反推会让说明文字随下面的滑块拖动来回变长变短，整页跟着跳。
- * 自定义开关打开时本滑块锁定（改下面的高级滑块）；关闭时下面的高级滑块锁定
- * （由本滑块整体赋值）。
- */
 @Composable
 private fun PresetCard(controller: AquaController) {
-    val presets = PlayoutPreset.entries
-    val index = presets.indexOf(controller.playoutPreset).coerceAtLeast(0)
+    val presets = PlaybackPreset.entries
+    val index = presets.indexOf(controller.playbackPreset).coerceAtLeast(0)
     val selected = presets[index]
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(
@@ -316,14 +297,13 @@ private fun PresetCard(controller: AquaController) {
                 value = index.toFloat(),
                 onValueChange = { v ->
                     val picked = presets[v.roundToInt().coerceIn(0, presets.lastIndex)]
-                    if (picked != controller.playoutPreset) {
-                        controller.applyPlayoutPreset(picked)
+                    if (picked != controller.playbackPreset) {
+                        controller.applyPlaybackPreset(picked)
                     }
                 },
-                valueRange = 0f..(presets.lastIndex).toFloat(),
-                steps = presets.lastIndex - 1, // 档位数 - 2（首尾各算一档）
-                enabled = !controller.playoutCustom,
-                // TalkBack 读滑块默认只报百分比；报出档位名才有用。
+                valueRange = 0f..presets.lastIndex.toFloat(),
+                steps = presets.lastIndex - 1,
+                enabled = !controller.playbackCustom,
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { stateDescription = selected.label },
@@ -350,52 +330,36 @@ private fun PresetCard(controller: AquaController) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // 与下面高级滑块同一款 tips 小块：一句话要点 + 完整说明。
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    Text(
-                        selected.hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        selected.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
+            Text(
+                selected.hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             HorizontalDivider()
-            SettingSwitchInline(
+            ToggleRow(
                 title = "自定义配置",
-                subtitle = "使用自定义的微调选项，不使用预设",
-                checked = controller.playoutCustom,
-                onCheckedChange = { controller.setPlayoutCustomEnabled(it) },
+                subtitle = "不使用预设，逐项微调",
+                checked = controller.playbackCustom,
+                onCheckedChange = { controller.setPlaybackCustomEnabled(it) },
             )
         }
     }
 }
 
-/** 紧凑开关行（与设置页同一语义，只是排版更紧）。 */
 @Composable
-private fun SettingSwitchInline(
+private fun ToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(
                 subtitle,
@@ -403,22 +367,15 @@ private fun SettingSwitchInline(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        androidx.compose.material3.Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
-/** 滑块值吸附到 0.5 步进；0 保持可达（= "用 core 默认值"）。 */
-private fun snapHalf(v: Float): Double = (v * 2f).roundToInt() / 2.0
+@Composable
+private fun InsetDivider() {
+    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+}
 
-/** 0.5 步进值的显示（整数不带小数点）。 */
-private fun halfText(v: Double): String =
-    if (v == v.roundToInt().toDouble()) String.format(Locale.US, "%d", v.toInt())
-    else String.format(Locale.US, "%.1f", v)
-
-/** 日志框：等宽字体日志列表，自动滚动到底部。 */
 @Composable
 private fun LogBox(controller: AquaController) {
     OutlinedCard(
@@ -474,9 +431,7 @@ private fun SectionHeader(text: String) {
     )
 }
 
-/** 滑块行：参数名 + 当前值 + 滑块 + 说明块（tip = 调什么 + 调大调小的代价）。
- *  [enabled] = false（套用预设中）时整行禁用：预设是一组配套值，逐项改会让它
- *  失去意义；要微调先切到「自定义」。 */
+/** 滑块行：参数名 + 当前值 + 滑块 + 一句说明。 */
 @Composable
 private fun ParamSlider(
     label: String,
@@ -514,33 +469,41 @@ private fun ParamSlider(
             onValueChange = onValueChange,
             valueRange = range,
             enabled = enabled,
-            // TalkBack 读滑块默认只报百分比；把真实值（"26 ms"）报出去才有用。
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { stateDescription = valueText },
         )
-        // tip 用独立底色块呈现：与数值行区分开，扫描时更容易跳过或停留。
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
             shape = MaterialTheme.shapes.small,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
+                .padding(top = 4.dp),
         ) {
             Text(
                 tip,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }
     }
 }
 
+private fun thresholdText(value: Int): String = when {
+    value < 0 -> "自动"
+    value == 0 -> "关闭"
+    else -> "$value ms"
+}
+
+private fun snapHalf(v: Float): Double = (v * 2f).roundToInt() / 2.0
+
+private fun Double.f1(): String = String.format(Locale.US, "%.1f", this)
+
 @Preview(showBackground = true)
 @Composable
 private fun AdvancedScreenPreview() {
     AquaTheme {
-        AdvancedScreen(remember { AquaController() })
+        AdvancedScreen(remember { AquaController(initialPlayback = PlaybackSettings()) })
     }
 }

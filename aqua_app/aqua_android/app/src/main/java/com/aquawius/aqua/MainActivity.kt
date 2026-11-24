@@ -76,50 +76,29 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val prefs: SharedPreferences = getSharedPreferences("aqua", MODE_PRIVATE)
+        val prefs: SharedPreferences = getSharedPreferences(SettingsStore.PREFS_NAME, MODE_PRIVATE)
 
         // 进程级持有 controller：未声明的配置变更（如 locale）重建 Activity 时，
         // 播放会话不丢（新 Activity 复用同一 controller，服务/轮询无缝衔接）。
-        // 播放参数在构造时读取（config_version=2 毫秒键；旧 jb_* 键只做一次性迁移），
-        // 非自定义模式下 AquaController 会用所选预设重新播种——修掉"界面写着
-        // Wi-Fi、数值全是 0/core 默认"的首次启动错位。
-        val storedPlayout = PlayoutPreferences.load(prefs)
+        // 偏好是单一 schema：没有旧版槽位键迁移。
+        val stored = SettingsStore.load(prefs, deviceDisplayName())
         controller = retainedController ?: AquaController(
-            initialServerIp = prefs.getString(KEY_RPC_IP, null) ?: "192.168.1.100",
-            initialCapacityMs = storedPlayout.capacityMs,
-            initialHeartbeatHandshakeIntervalMs = prefs.getInt(
-                KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS,
-                0
-            ),
-            initialClientName = prefs.getString(KEY_CLIENT_NAME, null) ?: deviceDisplayName(),
-            initialUdpForcePort = prefs.getString(KEY_UDP_FORCE_PORT, "") ?: "",
-            initialLogLevel = prefs.getInt(KEY_LOG_LEVEL, -1),
-            // 播放窗口调优（毫秒口径）：Double 用 Float 存取（滑块步进值如 10.0/3.0
-            // 在 Float 上可精确往返；SharedPreferences 没有 putDouble）。
-            initialStartupTargetMs = storedPlayout.startupTargetMs,
-            initialStallPeakCapMs = storedPlayout.stallPeakCapMs,
-            initialStallPeakDecayMsPerSec = storedPlayout.stallPeakDecayMsPerSec,
-            initialStallThresholdMs = storedPlayout.stallThresholdMs,
-            initialFixedTargetMs = storedPlayout.fixedTargetMs,
-            // 预设按名字持久化（枚举改名即回落默认 Wi-Fi 档，不需要数据迁移；
-            // 旧版本里已不存在的档位名也会走同一条回退）。
-            initialPlayoutPreset = storedPlayout.preset,
-            initialPlayoutCustom = storedPlayout.custom,
-            initialAutoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),
-            initialKeepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false),
-            initialAllowSimultaneousPlayback =
-                prefs.getBoolean(KEY_ALLOW_SIMULTANEOUS, false),
-            initialPlaybackLowLatency = prefs.getBoolean(KEY_PLAYBACK_LOW_LATENCY, true),
+            initialServerIp = stored.serverIp,
+            initialServerPort = stored.serverPort,
+            initialClientName = stored.clientName,
+            initialUdpPortOverride = stored.udpPortOverride,
+            initialLogLevel = stored.logLevel,
+            initialStream = stored.stream,
+            initialPlayback = stored.playback,
+            initialPreset = stored.preset,
+            initialCustom = stored.custom,
+            initialAutoReconnect = stored.autoReconnect,
+            initialKeepScreenOn = stored.keepScreenOn,
+            initialAllowSimultaneousPlayback = stored.allowSimultaneousPlayback,
+            initialPlaybackLowLatency = stored.lowLatency,
             onConnected = { c ->
-                // 成功进入播放态：持久化连接与高级参数（播放参数键见 PlayoutPreferences）。
-                prefs.edit {
-                    putString(KEY_RPC_IP, c.rpcIp.trim())
-                        .putInt(KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS, c.heartbeatHandshakeIntervalMs)
-                        .putString(KEY_CLIENT_NAME, c.clientName.trim())
-                        .putString(KEY_UDP_FORCE_PORT, c.udpForcePort.trim())
-                        .putInt(KEY_LOG_LEVEL, c.logLevel)
-                    PlayoutPreferences.write(this, c)
-                }
+                // 成功进入播放态：持久化全部偏好。
+                prefs.edit { SettingsStore.write(this, c) }
             },
         ).also { retainedController = it }
 
@@ -157,11 +136,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val savedStyle = remember {
-                prefs.getString(KEY_THEME_STYLE, null)
+                prefs.getString(SettingsStore.KEY_THEME_STYLE, null)
                     ?.let { name -> AquaThemeStyle.entries.firstOrNull { it.name == name } }
             } ?: AquaThemeStyle.AQUA
             val savedMode = remember {
-                prefs.getString(KEY_THEME_MODE, null)
+                prefs.getString(SettingsStore.KEY_THEME_MODE, null)
                     ?.let { name -> AquaThemeMode.entries.firstOrNull { it.name == name } }
             } ?: AquaThemeMode.MATERIAL
             var themeStyle by remember { mutableStateOf(savedStyle) }
@@ -239,12 +218,12 @@ class MainActivity : ComponentActivity() {
                                         themeStyle = themeStyle,
                                         onThemeStyleChange = { style ->
                                             themeStyle = style
-                                            prefs.edit { putString(KEY_THEME_STYLE, style.name) }
+                                            prefs.edit { putString(SettingsStore.KEY_THEME_STYLE, style.name) }
                                         },
                                         themeMode = themeMode,
                                         onThemeModeChange = { mode ->
                                             themeMode = mode
-                                            prefs.edit { putString(KEY_THEME_MODE, mode.name) }
+                                            prefs.edit { putString(SettingsStore.KEY_THEME_MODE, mode.name) }
                                         },
                                         onAboutClick = { showAbout = true },
                                         modifier = contentModifier,
@@ -304,13 +283,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // 设置开关持久化（连接参数在成功播放时另行保存）。
+        // 全部偏好（连接参数 + 流协商 + 播放窗口 + 设置）在离开界面时落盘。
         if (::controller.isInitialized) {
-            getSharedPreferences("aqua", MODE_PRIVATE).edit {
-                putBoolean(KEY_AUTO_RECONNECT, controller.autoReconnect)
-                    .putBoolean(KEY_KEEP_SCREEN_ON, controller.keepScreenOn)
-                    .putBoolean(KEY_ALLOW_SIMULTANEOUS, controller.allowSimultaneousPlayback)
-                    .putBoolean(KEY_PLAYBACK_LOW_LATENCY, controller.playbackLowLatency)
+            getSharedPreferences(SettingsStore.PREFS_NAME, MODE_PRIVATE).edit {
+                SettingsStore.write(this, controller)
             }
         }
     }
@@ -342,17 +318,5 @@ class MainActivity : ComponentActivity() {
 
         /** startForegroundService 被系统拒绝时的日志标签。 */
         private const val TAG = "AquaMain"
-
-        private const val KEY_RPC_IP = "rpc_ip"
-        private const val KEY_HEARTBEAT_HANDSHAKE_INTERVAL_MS = "heartbeat_handshake_interval_ms"
-        private const val KEY_CLIENT_NAME = "client_name"
-        private const val KEY_UDP_FORCE_PORT = "udp_force_port"
-        private const val KEY_LOG_LEVEL = "log_level"
-        private const val KEY_AUTO_RECONNECT = "auto_reconnect"
-        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
-        private const val KEY_ALLOW_SIMULTANEOUS = "allow_simultaneous_playback"
-        private const val KEY_PLAYBACK_LOW_LATENCY = "playback_low_latency"
-        private const val KEY_THEME_STYLE = "theme_style"
-        private const val KEY_THEME_MODE = "theme_mode"
     }
 }
