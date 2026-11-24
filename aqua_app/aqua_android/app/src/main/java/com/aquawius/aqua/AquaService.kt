@@ -292,6 +292,9 @@ class AquaService : Service() {
     private fun notificationText(ctrl: AquaController?, running: Boolean): String {
         val stateText = when {
             ctrl == null -> "未连接"
+            ctrl.state == AquaRuntimeState.STOPPED && ctrl.willAutoReconnect ->
+                "已停止 · 将自动重连"
+
             ctrl.connectionFailed -> "连接失败"
             else -> ctrl.state.label
         }
