@@ -191,7 +191,7 @@ data class StreamSettings(
 ) {
     companion object {
         /** 游戏音频常用档位（含自动共 10 项），最高 320 kbps。 */
-        val OPUS_BITRATES = listOf(0, 64, 80, 96, 128, 160, 192, 224, 256, 320)
+        val OPUS_BITRATES = listOf(0, 32, 64, 80, 96, 128, 160, 192, 256, 320)
 
         fun opusBitrateLabel(kbps: Int): String = if (kbps == 0) "自动" else "$kbps kbps"
     }

@@ -16,7 +16,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | 播放（AAudio） | 支持 | `AAUDIO_DIRECTION_OUTPUT` + `SHARED`；PCM 与 Opus 由服务端决定。 |
 | 采集（麦克风/内录） | **不支持** | 没有 AAudio capture backend；manifest 没有 `RECORD_AUDIO`。 |
 | Server | **不支持** | 不能作为发送端。 |
-| 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2/2.5/5/10/20 ms；仅显式 PCM 可选 2 ms，自动/Opus 从 2.5 ms 起）、Opus 码率（64–320 kbps，含自动共 10 档）；实际生效值以服务端协商结果为准。 |
+| 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2/2.5/5/10/20 ms；仅显式 PCM 可选 2 ms，自动/Opus 从 2.5 ms 起）、Opus 码率（32–320 kbps，含自动共 10 档）；实际生效值以服务端协商结果为准。 |
 | 播放窗口 | 支持 | 容量 / target下限 / 起步 target / stall 峰值上限与衰减 / stall 门 / 事件评估阈值与间隔，全部毫秒。固定 target 不在 App 暴露（C API 仍支持）。 |
 | 播放开关 | 支持 | 掩盖、接缝 crossfade、±1% 速率执行器；均为正向布尔，默认开。 |
 | 播放设备选择 | 支持 | 跟随系统或指定设备；列表由 Kotlin `AudioManager` 提供，路由决策在 core。 |
