@@ -72,7 +72,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "缓冲容量",
                     valueText = "${controller.playback.capacityMs} ms",
-                    tip = "水位上限，不是实际延迟；过小会被 core 按会话包长拒绝。",
+                    tip = "缓冲窗口的大小，决定水位上限，不代表实际延迟。",
                     value = controller.playback.capacityMs.toFloat(),
                     range = 15f..2000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -88,7 +88,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                     } else {
                         "${controller.playback.floorTargetMs} ms"
                     },
-                    tip = "持续抬高稳态 target；仅精确媒体路径生效，0 = 关闭。",
+                    tip = "给自适应 target 设置持续下限，抬高稳态延迟；0 表示关闭。",
                     value = controller.playback.floorTargetMs.toFloat(),
                     range = 0f..1000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -100,7 +100,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "起步目标",
                     valueText = "${controller.playback.startupTargetMs} ms",
-                    tip = "开播时至少攒到该水位；只影响开播，不是运行期硬下限。",
+                    tip = "开播时至少攒到的水位，只影响起播，不限制运行期。",
                     value = controller.playback.startupTargetMs.toFloat(),
                     range = 0f..600f,
                     enabled = controller.playbackSlidersEnabled,
@@ -116,7 +116,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                         0 -> "关闭"
                         else -> "${controller.playback.stallPeakCapMs} ms"
                     },
-                    tip = "一次孤立断流最多把 target 抬多高；-1 = 策略默认 44，0 = 关闭。",
+                    tip = "断流时最多额外抬高多少 target；-1 表示使用默认值，0 表示关闭。",
                     value = controller.playback.stallPeakCapMs.toFloat(),
                     range = -1f..500f,
                     enabled = controller.playbackSlidersEnabled,
@@ -128,7 +128,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "断流峰值衰减",
                     valueText = "${controller.playback.stallPeakDecayMsPerSec.f1()} ms/s",
-                    tip = "峰值遗忘速度；越小记得越久，0 = 永久保持。",
+                    tip = "断流峰值每秒衰减多少；0 表示永久保持，数值越小记得越久。",
                     value = controller.playback.stallPeakDecayMsPerSec.toFloat(),
                     range = 0f..100f,
                     enabled = controller.playbackSlidersEnabled,
@@ -142,7 +142,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "断流判定门槛",
                     valueText = thresholdText(controller.playback.stallThresholdMs),
-                    tip = "-1 = auto（约 5 个包长，最低 15 ms）；0 = 关闭检测；>0 = 精确毫秒门。",
+                    tip = "到达间隔超过多少毫秒算断流；-1 表示自动，0 表示关闭检测。",
                     value = controller.playback.stallThresholdMs.toFloat(),
                     range = -1f..300f,
                     enabled = controller.playbackSlidersEnabled,
@@ -158,7 +158,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                     } else {
                         "${controller.playback.stallEventEvalThresholdMs} ms"
                     },
-                    tip = "断流峰值超过它时立即评估 target，不再等 5s 周期；0 = 关闭事件触发。",
+                    tip = "断流峰值超过多少毫秒时立即重新评估 target；0 表示关闭事件触发。",
                     value = controller.playback.stallEventEvalThresholdMs.toFloat(),
                     range = 0f..200f,
                     enabled = controller.playbackSlidersEnabled,
@@ -172,7 +172,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 ParamSlider(
                     label = "stall 事件间隔",
                     valueText = "${controller.playback.stallEventEvalIntervalMs} ms",
-                    tip = "两次事件评估的最小真实间隔，避免连续触发把评估变成逐包。",
+                    tip = "两次事件评估之间至少间隔多少毫秒。",
                     value = controller.playback.stallEventEvalIntervalMs.toFloat(),
                     range = 100f..5000f,
                     enabled = controller.playbackSlidersEnabled,
@@ -190,21 +190,21 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
             Column {
                 ToggleRow(
                     title = "掩盖",
-                    subtitle = "PCM 渲染器 + Opus PLC；关 = 缺帧直接静音",
+                    subtitle = "缺帧时用 PCM 渲染或 Opus PLC 顶替；关闭表示缺帧直接静音",
                     checked = controller.playback.concealment,
                     onCheckedChange = { controller.setConcealment(it) },
                 )
                 InsetDivider()
                 ToggleRow(
                     title = "拼接 crossfade",
-                    subtitle = "关 = 整包硬拼接（bit-exact A/B 用）",
+                    subtitle = "填补或掩盖进出时做短淡入淡出；关闭表示整包硬拼接",
                     checked = controller.playback.splice,
                     onCheckedChange = { controller.setSplice(it) },
                 )
                 InsetDivider()
                 ToggleRow(
                     title = "速率控制",
-                    subtitle = "±1% 连续执行器，只修缓慢时钟漂移",
+                    subtitle = "用 ±1% 播放速率吸收缓慢时钟漂移；关闭表示不做连续速率修正",
                     checked = controller.playback.rateControl,
                     onCheckedChange = { controller.setRateControl(it) },
                 )
@@ -230,7 +230,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                         controller.udpPortOverride = it.filter(Char::isDigit).take(5)
                     },
                     label = { Text("UDP 端口覆盖") },
-                    supportingText = { Text("留空 = 用服务器通告的端口") },
+                    supportingText = { Text("留空表示使用服务器通告的端口") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier
@@ -345,10 +345,10 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -435,7 +435,7 @@ private fun ParamSlider(
         ) {
             Text(
                 label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) {
                     MaterialTheme.colorScheme.onSurface
                 } else {

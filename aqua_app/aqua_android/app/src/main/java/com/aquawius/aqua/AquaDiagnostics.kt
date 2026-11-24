@@ -44,16 +44,27 @@ class AquaDiagnostics(
     val heartbeatAckCount: Long get() = net.heartbeatAckCount
     val heartbeatAckMisses: Int get() = net.heartbeatAckMisses
     val heartbeatAckAgeMs: Long get() = net.heartbeatAckAgeMs
+    val heartbeatHandshakeAttempts: Long get() = net.heartbeatHandshakeAttempts
     val rxPackets: Long get() = net.rxPackets
     val txPackets: Long get() = net.txPackets
     val rxBytes: Long get() = net.rxBytes
     val txBytes: Long get() = net.txBytes
+    val rxErrors: Long get() = net.rxErrors
+    val txErrors: Long get() = net.txErrors
     val rxUnreachable: Long get() = net.rxUnreachable
     val txDropped: Long get() = net.txDropped
     val txEnqueueFailures: Long get() = net.txEnqueueFailures
+    val txQueueDepth: Long get() = net.txQueueDepth
     val audioPackets: Long get() = net.audioFramesAccepted
     val audioGapEvents: Long get() = net.rxAudioGapEvents
     val audioMissingFrames: Long get() = net.rxAudioMissingFrames
+    val malformedDatagrams: Long get() = net.malformedDatagrams
+    val unexpectedSenderDatagrams: Long get() = net.unexpectedSenderDatagrams
+    val wrongSessionAcks: Long get() = net.wrongSessionAcks
+    val audioPayloadMismatches: Long get() = net.audioPayloadMismatches
+    val nonAudioDatagrams: Long get() = net.nonAudioDatagrams
+    val rxConsecutiveErrors: Int get() = net.rxConsecutiveErrors
+    val udpFamily: Int get() = net.udpFamily
 
     // ---- 网络抖动（观测层）----
     val jitterMs: Double get() = net.estimatorJitterMs
@@ -65,6 +76,7 @@ class AquaDiagnostics(
     val estimatorPackets: Long get() = net.estimatorPackets
     val estimatorGapEvents: Long get() = net.estimatorGapEvents
     val estimatorMissingPackets: Long get() = net.estimatorMissingPackets
+    val estimatorBaseSet: Boolean get() = net.estimatorBaseSet
     val tailP99Ms: Double get() = playout.tailP99Ms
     val tailSamples: Long get() = playout.tailSamples
     val arrivalIntervalMs: Double get() = playout.arrivalIntervalMs
@@ -88,6 +100,11 @@ class AquaDiagnostics(
     val targetGeneration: Long get() = playout.targetGeneration
     val anchored: Boolean get() = playout.anchored
     val fixedTargetMs: Double get() = playout.fixedTargetMs
+    val playSequence: Long get() = playout.playSequence
+    val frontier: Long get() = playout.frontier
+    val mediaFrontier: Long get() = playout.mediaFrontier
+    val epoch: Long get() = playout.epoch
+    val pullCalls: Long get() = playout.pullCalls
     val startLeadMs: Double get() = playout.startLeadMs
     val startSkipMs: Double get() = playout.startSkipMs
     val leadP50Ms: Double get() = playout.leadP50Ms
@@ -111,6 +128,7 @@ class AquaDiagnostics(
     val missingRatio: Double get() = playout.missingRatio
     val fillDuty: Double get() = playout.fillDuty
     val fillSlots: Long get() = playout.fillSlots
+    val leadOverDoubleTarget: Long get() = playout.leadOverDoubleTarget
     val dropEvents: Long get() = playout.dropEvents
     val dropFrames: Long get() = playout.dropFrames
     val reanchorCount: Long get() = playout.reanchorCount
@@ -164,6 +182,14 @@ class AquaDiagnostics(
 
     /** 槽计数 → 毫秒（会话包长；未知时 0）。 */
     fun msOfSlots(slots: Long): Double = slots * playout.packetMs
+
+    /** 缓冲真实占用 = lead / capacity（0..1）。这是窗口用量，不是 lead/target 比值。 */
+    val bufferOccupancy: Double
+        get() = if (capacityMs > 0.0) (leadMs / capacityMs).coerceIn(0.0, 1.0) else 0.0
+
+    /** lead / target：反映水位相对控制目标的倍数，可以大于 1。 */
+    val leadOverTarget: Double
+        get() = if (targetMs > 0.0) leadMs / targetMs else 0.0
 
     /** 输出静音帧占比（含预滚，与“缺帧”不是同一口径）。 */
     val silenceRatio: Double

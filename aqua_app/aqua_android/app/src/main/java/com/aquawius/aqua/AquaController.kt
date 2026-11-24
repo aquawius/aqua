@@ -306,7 +306,7 @@ class AquaController(
                     }
                     onMain {
                         lastError = ""
-                        appendLog("start → rc=$rc")
+                        appendLog("start 返回码 $rc")
                     }
                 }
             } finally {
@@ -497,7 +497,7 @@ class AquaController(
             val current = client ?: return@submit
             val rc = current.setPlaybackDevice(deviceId)
             if (rc != AquaClient.STATUS_OK) {
-                appendLog("切换播放设备失败（rc=$rc）")
+                appendLog("切换播放设备失败（返回码 $rc）")
                 return@submit
             }
             val diag = current.diagnostics()

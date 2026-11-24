@@ -190,7 +190,8 @@ data class StreamSettings(
     val opusKbps: Int = 0,
 ) {
     companion object {
-        val OPUS_BITRATES = listOf(0, 32, 48, 64, 96, 128, 192)
+        /** Opus 实际编码码率档位；0 表示让服务端选默认值。 */
+        val OPUS_BITRATES = listOf(0, 16, 24, 32, 48, 64, 80, 96, 112, 128, 160, 192, 256)
 
         fun opusBitrateLabel(kbps: Int): String = if (kbps == 0) "自动" else "$kbps kbps"
     }
