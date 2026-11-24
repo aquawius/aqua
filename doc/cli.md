@@ -296,9 +296,9 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 
 | 旧参数 | 现状 |
 |---|---|
-| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--capacity-ms` / `--startup-target-ms`。C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots` 作为显式槽覆盖。 |
-| `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C ABI 的旧包周期字段仍保留兼容，见 [configuration.md](configuration.md) §8。 |
-| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C ABI `jb_fixed_target` 仍保留"非 0 = 历史固定 4 槽"的兼容语义，见 [configuration.md](configuration.md) §8。 |
+| `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--capacity-ms` / `--startup-target-ms`。C API v3 也只有毫秒字段，没有槽覆盖入口。 |
+| `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C API v3 只有 `stall_threshold_ms`（<0 = auto），见 [configuration.md](configuration.md) §8。 |
+| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C API v3 只有 `fixed_target_ms`（0 = 自适应）。core 内部的旧布尔仅剩 GUI 兼容路径。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | 客户端 CLI 命名整理（无别名） | 连接参数 `--rpc-ip`/`--rpc-port`/`--udp-force-port` → `--server-ip`/`--server-port`/`--udp-port-override`；播放/设备/测试参数去掉 `playback-` 前缀并写清单位：`--playback-capacity-ms`→`--capacity-ms`、`--playback-startup-target-ms`→`--startup-target-ms`、`--playback-floor-target-ms`→`--floor-target-ms`、`--playback-stall-*-ms`/`--playback-event-eval-*-ms`→`--stall-*-ms`/`--stall-event-eval-*-ms`、`--playback-stall-decay`→`--stall-decay-ms-per-s`、`--playback-fixed-target-ms`→`--fixed-target-ms`、`--playback-no-*`→`--disable-*`、`--playback-trace`→`--packet-trace`、`--playback-buffer-frames`/`--playback-endpoint-padding-periods`/`--playback-device-id`→`--device-buffer-frames`/`--endpoint-padding-periods`/`--output-device`、`--drop-audio-percent`/`--playback-test-force-target-slots`→`--test-drop-audio-percent`/`--test-force-target-slots`。**旧名字已硬切移除**，传进来按未知选项失败。 |

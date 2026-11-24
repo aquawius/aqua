@@ -81,7 +81,7 @@ UDP datagram（transport strand）
 不掩盖、不调度。
 
 - 容量默认按 `PLAYOUT_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
-  CLI 的 `--capacity-ms` 或 C API 的 `jb_capacity_slots` 显式覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
+  CLI 的 `--capacity-ms` / C API 的 `capacity_ms` 覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
 - 落槽身份：生产路径使用 u64 媒体序号（`frame_index`）直通；u16 旧路径才用 wire seq 扩展。
 - 窗口 = `[play_floor, play_floor + capacity)`。到达分类：
 
@@ -407,10 +407,9 @@ initial_target = prefill_target = reset_target = fixed_slots
 - 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；
   `init_target_ms` 与 `target_ms` 都显示解析后的固定值；连接期 `event=client.playout_fixed_target`
   记录 `source=ms|legacy_four_slots` 与槽数。
-- **C ABI 的旧布尔不是这条路径**：`jb_fixed_target != 0` 仍是历史**固定 4 槽**
-  （`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），不映射到毫秒值。
-  GUI 已改用毫秒固定目标（P6b），旧 `jb_adaptive=0` 只在迁移后保留为兼容标志。
-  旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
+- **core 的旧布尔不是这条路径**：`playout_adaptive_target=false`（GUI 兼容）仍是历史**固定 4 槽**
+  （`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），不映射到毫秒值；CLI 与 C API
+  都不写这个布尔。旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
 
 ## 6. 播放 RT：pull 的硬动作
 

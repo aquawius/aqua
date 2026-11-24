@@ -187,7 +187,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（C ABI `jb_fixed_target` 兼容，不是毫秒映射；GUI 已改用固定毫秒目标） |
+| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 的旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API 已改用固定毫秒目标） |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
@@ -195,9 +195,9 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
-  否则连接失败。C API 仍可用 `jb_capacity_slots` 显式覆盖（非 0 优先）。
+  否则连接失败。C API 只有毫秒容量，没有槽覆盖入口。
 - 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
-  `[1, floor(capacity × 2/3)]`；旧固定模式（C ABI）取 4 槽并走同一条 2/3 钳制。
+  `[1, floor(capacity × 2/3)]`；core 的旧固定布尔取 4 槽并走同一条 2/3 钳制。
 - `--fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
   `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`，
   **只**受结构容量 `capacity−1` 约束（不套 2/3 比例），低于几何地板只 warn 不抬升；
@@ -276,7 +276,8 @@ initial_target = prefill_target = reset_target = fixed_slots
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
 `--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
-C ABI `jb_fixed_target != 0` 是**历史 4 槽**模式，不是毫秒映射（见 §8）。
+core 的旧布尔 `playout_adaptive_target=false`（GUI 兼容路径）是**历史 4 槽**模式，
+不是毫秒映射；CLI 与 C API 都不写这个布尔。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -487,9 +488,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--version` / `--help` | — | 打印后退出 |
 
 已移除的历史 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
-现在 CLI 只提供毫秒口径；v1 C API 仍保留 `jb_capacity_slots` / `jb_min_target_slots`
-作为显式槽覆盖（0 = 由毫秒默认换算）。v2 `create_ex` 的毫秒字段置位时优先于这些槽
-覆盖（见 §8.1）。
+现在 CLI 与 C API 都只提供毫秒口径（C API v3 没有槽覆盖字段）。
 
 ### 7.3 数值语义与优先级
 
@@ -533,7 +532,7 @@ error/settle 两套窗口，不动跟随额度。
   - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
   - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
-    C ABI `jb_fixed_target` 仍保留 4 槽语义（不是毫秒映射，见 §8）。
+    core 的旧布尔 `playout_adaptive_target=false` 仍保留 4 槽语义（不是毫秒映射，GUI 兼容）。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -542,108 +541,70 @@ error/settle 两套窗口，不动跟随额度。
 
 ## 8. C API 默认值（Android）
 
-C API 有两个入口代际：
+`aqua_capi` 是 Android/JNI 专用的 client 播放侧 C 边界（[decisions.md](decisions.md) §14），
+当前是**单一代际 v3**：只有一个 `aqua_client_config_t` + `aqua_client_create()`，没有
+v1/v2 结构体、`present` 位图或兼容入口。`libaqua.so` 与 APK 始终一起重建，
+`struct_size` 必须等于本库 sizeof；不匹配直接拒绝（构建产物错配，不是可兼容场景）。
 
-- **v1（冻结）**：`aqua_client_config_t` + `aqua_client_create`。字段、默认值与
-  zero-init 语义都保持不变。**禁止再向该结构体尾部追加字段**：C 结构体按调用方
-  编译期的 sizeof 传递，新库读取旧调用方结构体末尾之外的新字段就是越界读；
-  “尾部追加”只保证源码兼容，从来不是二进制安全。
-- **v2（增量）**：`aqua_client_ms_config_t` + `aqua_client_create_ex`，
-  `AQUA_CAPI_ABI_VERSION = 2`，`aqua_client_abi_version()` 返回同一个值。
-  `aqua_client_create(config)` 等价于 `aqua_client_create_ex(config, NULL)`，
-  旧行为逐字段不变。v2 结构体用 `struct_size` / `abi_version` / `present` /
-  `reserved` 做显式扩展：`struct_size` 小于本库 sizeof、`abi_version` 不匹配、
-  `reserved != 0` 或 `present` 含未知位时 create 直接返回 NULL；通过后**只读取
-  `present` 置位的字段**，未置位字段可以是未初始化垃圾。结构合法但数值非法时由
-  Core 在 `start()`/connect 前拒绝（与 CLI/GUI 同一条
-  `validate_client_playout_config`）。
+配置字段全部显式给定，与 `ClientRuntimeConfig` / CLI 同义；只有少数可选旋钮用负值
+表达“策略默认”（见下表的 stall 三项）。数值的 finite/range 校验仍由
+Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第二套规则；失败
+原因经 `aqua_client_get_last_error()` 读回。
 
-v1 的 zero-init 惯例与 CLI 相反：**0 / 负值 / 非有限 = 采用 core 默认值**。
-“关闭机制”的极值在 v1 上不暴露（需要时用 v2 的毫秒字段）。以下 v1 默认值在
-`aqua_core/src/c_api/aqua_capi_config.h` 中装配到 `ClientRuntimeConfig`。
+| 字段 | 语义 | 默认 / 备注 |
+|---|---|---|
+| `struct_size` | `sizeof(aqua_client_config_t)` | 不匹配 = NULL |
+| `server_ip` | 控制面目标（IP 字面量，不解析 DNS） | 必填 |
+| `server_port` | TCP 控制面端口 | 0 = 50051 |
+| `udp_port_override` | 覆盖通告的 UDP 端口 | 0 = 用通告值 |
+| `client_name` | 协议身份 | NULL/空 = `aqua-client` |
+| `log_level` | 日志级别 | -1 = 保持当前 |
+| `request_codec` | 握手 codec 偏好 | -1=auto / 0=PCM / 1=Opus |
+| `request_packet_ms` | 打包时长偏好 | 0 = 不表态 |
+| `request_opus_kbps` | Opus 码率偏好 | 0 = 不表态 |
+| `capacity_ms` | 播放窗口容量 | 必须 > 0（App 预设 110） |
+| `startup_target_ms` | 起步 target 抬升 | >= 0（App 预设按档位；0 = 只用几何地板） |
+| `fixed_target_ms` | 固定 target | 0 = 自适应；>0 关闭自适应评估 |
+| `floor_target_ms` | 手工 target 硬下限 | 0 = off；仅 u64 精确媒体路径 |
+| `stall_peak_cap_ms` | stall 峰值项上限 | >=0 权威（0 = 关）；<0 = 策略默认 44 |
+| `stall_peak_decay_ms_per_sec` | 峰值衰减 | >=0 权威（0 = 永久）；<0 = 默认 20 |
+| `stall_threshold_ms` | stall 门 | >=0 权威（0 = 关）；<0 = auto |
+| `stall_event_eval_threshold_ms` | 事件评估阈值 | >=0；0 = 关闭事件触发 |
+| `stall_event_eval_interval_ms` | 事件评估最小间隔 | 阈值 >0 时必须 >0（默认 1000） |
+| `device_buffer_frames` | 设备 I/O 粒度 | 0 = 后端自选（AAudio 容量上限） |
+| `device_id` | 起步目标播放设备 | NULL = 跟随系统 |
+| `prefer_current` | 起步路由 | 0 = FollowSystem，非 0 = PreferCurrent |
+| `low_latency` | AAudio 性能模式 | 0 = NONE，非 0 = LOW_LATENCY（都 SHARED） |
+| `concealment` | 掩盖总开关 | 1 = 开（默认） |
+| `splice` | 接缝 crossfade | 1 = 开（默认） |
+| `rate_control` | ±1% 速率执行器 | 1 = 开（默认） |
 
-| C API 字段 | 0 / 空值语义 | 实际默认 | 备注 |
-|---|---|---|---|
-| `rpc_ip` | 必填 | — | 非空字符串；经 `validate_client_endpoint` |
-| `rpc_port` | 0 = 默认 | 50051 | 1..65535 |
-| `client_name` | null/空 = 默认 | `aqua-client` | 1..128 字节 |
-| `jb_capacity_slots` | 0 = 由毫秒换算 | 110ms | 非 0 时 4..512 槽 |
-| `heartbeat_handshake_interval_ms` | 0 = 默认 | 1000ms | 仅建连前 |
-| `playback_frames_per_buffer` | 0 = 后端自选 | 0 | WASAPI 最小周期；AAudio 容量上限 |
-| `udp_force_port` | 0 = 通告值 | — | 非 0 覆盖 |
-| `log_level` | -1 = 保持当前 | Info | 0..5 |
-| `playback_low_latency` | 0 = NONE+SHARED | 0 | 非 0 = LOW_LATENCY+SHARED（仅 Android） |
-| `playback_prefer_current` | 0 = FollowSystem | 0 | 非 0 = PreferCurrent |
-| `playback_device_id` | null/空 = 跟随系统 | — | 有值 = PreferredDevice |
-| `jb_fixed_target` | 0 = 自适应开 | 自适应 | 非 0 = **历史固定 4 槽**（不是毫秒映射；v1 不暴露 `--fixed-target-ms`，v2 用 `AQUA_MS_FIXED_TARGET`） |
-| `jb_disable_concealment` | 0 = 掩盖开 | 开 | 非 0 = **全局**关闭掩盖（PCM 渲染器与 Opus PLC 都跳过） |
-| `jb_min_target_slots` | 0 = 由毫秒换算 | 11ms | 非 0 时是槽覆盖 |
-| `jb_stall_peak_cap_slots` | 0/负/非有限 = 默认 | 44ms | 只有 >0 才覆盖；槽口径（见下） |
-| `jb_stall_peak_decay_ms_per_sec` | 0/负/非有限 = 默认 | 20ms/s | 只有 >0 才覆盖 |
-| `jb_stall_threshold_packets` | 0/负/非有限 = 默认 | 5.0 | 只有 >0 才覆盖；包周期口径（仅当 `estimator_stall_threshold_ms < 0` 时生效）；**v1 不能经它关检测**（v2 用 `AQUA_MS_STALL_THRESHOLD=0`） |
-| `jb_underrun_penalty_slots` | — | — | ABI 保留；core 不读取 |
+App 的预设是产品值（见 [android.md](android.md) §5.1），不随 core 默认自动漂移；
+core 的播放窗口默认值见 §4。
 
-`jb_stall_peak_cap_slots` 仍按**槽**表达（C ABI v1 冻结口径）。注意区分两种入口：
+不暴露的 CLI 能力：`--test-*` 测试钩子、`--packet-trace`、`--log-file`、WASAPI 专属的
+`--endpoint-padding-periods`。三个播放开关（掩盖 / 拼接 / 速率控制）已作为正向布尔
+字段暴露。
 
-- **v1 C API**（上表）：zero-init 映射只把 `>0` 写入该槽字段；`0 / 负值 / 非有限`
-  在装配层就被映射成 core 默认 **44 ms**，**不存在** "0 = 关闭" 或 "<0 = 默认" 的
-  槽语义。需要关闭峰值项时只能用 v2 的 `AQUA_MS_STALL_PEAK_CAP=0` 或 CLI。
-- **直接装配 `ClientRuntimeConfig`**（core/测试入口）：槽字段才按 `>0` =
-  `slots × packet_ms`、`0` = 关闭、`<0` = 策略默认 44 ms 解释，且仅在
-  `playout_stall_peak_cap_ms < 0` 时回退到它。CLI 只写毫秒字段，因此同一 `12` 在
-  2ms/5ms ptime 下都是 12ms，不会再被换算成 24ms/60ms。
+请求值不是生效值：`request_codec` / `request_packet_ms` / `request_opus_kbps` 都只是
+握手偏好；实际 codec / 打包时长 / 码率以 `aqua_connect_result_t` 的 `codec` /
+`packet_ms` / `opus_bitrate_kbps` 为准。
 
-`jb_stall_threshold_packets` 同样是为 C ABI 冻结的**包周期**口径：core 只在
-`estimator_stall_threshold_ms < 0`（auto 哨兵）时回退到它——`>0` =
-`max(packets × packet_ms, 15ms)`、`0` = 关检测、`<0` = auto；未配置时字段保持默认
-5.0，与 auto 公式完全等价。CLI 不写该字段，毫秒字段 `>= 0` 时它不参与解析。
-v1 的 zero-init 映射只把 `>0` 写入该字段，所以 v1 C API 仍无法经它关检测（与旧行为
-一致）；需要 0/精确毫秒的实验走 CLI、v2 毫秒字段或直接装配 `ClientRuntimeConfig`。
+### 8.1 模块化快照
 
-### 8.1 v2 毫秒旋钮（present 位图）
+C API 只暴露 5 组有真实来源的字段：
 
-v2 的七个字段都是**毫秒口径**，只有 `present` 对应位为 1 时才被读取：
+| 分组 | 内容 |
+|---|---|
+| `aqua_state_snapshot_t` | 生命周期、路由、切换事务、设备 id、三个播放开关 |
+| `aqua_stream_snapshot_t` | 本地输出流几何 / 缓冲 / 回调开销 / 端点延迟 |
+| `aqua_net_snapshot_t` | transport、datagram 分类、heartbeat、JitterEstimator |
+| `aqua_playout_snapshot_t` | 窗口几何、target/lead、缺帧/掩盖、恢复动作、速率/漂移、延迟账本之外的端到端量 |
+| `aqua_ledger_snapshot_t` | 延迟账本各段（total / sum / unaccounted / decode / store / endpoint） |
 
-| present 位 | v2 字段 → `ClientRuntimeConfig` | 合法值 / 语义 | 置位时压掉的 legacy |
-|---|---|---|---|
-| `AQUA_MS_CAPACITY` | `playout_capacity_ms` | 有限且 **> 0**；换算后 4..512 槽。0 不是“默认”哨兵，是非法值 | `jb_capacity_slots`（槽覆盖清零） |
-| `AQUA_MS_STARTUP_TARGET` | `playout_startup_target_ms` | 有限且 >= 0；0 = 只用几何地板 | `jb_min_target_slots`（槽覆盖清零） |
-| `AQUA_MS_FIXED_TARGET` | `playout_fixed_target_ms` | 有限且 >= 0；>0 时 < T_max、与 floor 互斥、关闭自适应；0 = 自适应 | `jb_fixed_target`（旧 4 槽布尔） |
-| `AQUA_MS_FLOOR_TARGET` | `playout_floor_target_ms` | 有限且 >= 0；>0 时 < T_max、与 fixed>0 互斥；0 = off | 无（v1 无此轴） |
-| `AQUA_MS_STALL_PEAK_CAP` | `playout_stall_peak_cap_ms` | 有限；>= 0 直接采用（0 = 关闭峰值项），< 0 = 策略默认 44ms | `jb_stall_peak_cap_slots`（槽回退清成 -1） |
-| `AQUA_MS_STALL_DECAY` | `estimator_stall_peak_decay_ms_per_sec` | 有限；>= 0 直接采用（0 = 峰值永久保持），< 0 = 默认 20ms/s | 无（v1 同字段） |
-| `AQUA_MS_STALL_THRESHOLD` | `estimator_stall_threshold_ms` | 有限；>= 0 权威（0 = 关检测，>0 = 精确门），< 0 = auto。置位时旧包周期字段复位为默认 5.0，避免 auto 再回退 legacy | `jb_stall_threshold_packets`（回退路径复位） |
-
-优先级：**ms 置位即胜出**；显式 0 也会压掉该轴的 legacy 值（例如 `fixed=0` 让旧
-`jb_fixed_target != 0` 的“历史固定 4 槽”失效并回到自适应；`stall cap=0` 关闭峰值项
-而不是回退 `jb_stall_peak_cap_slots`）。`fixed` 与 `floor` 同时 > 0 由 Core 拒绝，
-不静默忽略。v2 的数值校验不复制到 C API：非有限值、容量 0、固定/下限 >= T_max 等
-都由 Core 在 `start()` 前拒绝，返回 `AQUA_ERR_START_FAILED`。
-
-create_ex 在 v2 结构合法时打一次 Debug 日志 `event=capi.ms_config present=0x...`；
-封装非法时打
-`event=capi.ms_config_rejected reason=struct_size|abi_version|reserved|unknown_present_bits`。
-JNI 已在 P6c 切到 v2（`nativeCreateV2`，固定 9 元 `DoubleArray` 负载）；旧
-`nativeCreate` 保持冻结，仅在 stale `.so` 缺少 V2 方法时由 Kotlin 回退。GUI 直接链
-core，并已改用 core 的毫秒字段（P6b），不再写 legacy 槽/包周期/布尔口径。
-
-C API 不暴露 `--disable-splice`（内部 bool 固定生产默认），也不暴露
-`--test-force-target-slots` / `--test-drop-audio-percent` 等测试钩子。v1 同样**不暴露**
-`--floor-target-ms` 与 `--fixed-target-ms`（v1 的 `jb_fixed_target` 只表达历史
-“固定 4 槽”，**不映射**到毫秒口径）；需要这两个旋钮时用 v2 的
-`AQUA_MS_FLOOR_TARGET` / `AQUA_MS_FIXED_TARGET`。
-
-`--request-packet-ms` 是握手偏好：服务端 `per_stream_packet_duration = true` 时可按能力
-服务不同打包时长，实际值以 `event=client.stream_negotiated` 为准。Core 的
-`ClientRuntimeConfig::request_packet_ms` 与 `ControlClient::StreamPreference::packet_ms`
-都只保存毫秒（0 = 不表态）；微秒只存在于 wire，由控制客户端在发 Connect 前用
-`audio::duration_us_from_ms` 投影成 `WireStreamKey.packet_us`。
-
-v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 惯例把
-0 / 负值 / 非有限值映射为上表默认，所以 v1 的非有限值不会到达 Core。v2 不做 zero-init
-吞掉：`present` 置位的原值直接进入 Core，由 `validate_client_playout_config` 在
-`start()`/connect 前统一拒绝 `NaN` / `±Inf` / 越界区间；GUI / embedder / 测试等直接
-装配 `ClientRuntimeConfig` 的入口走同一条校验。
+每组首字段是 `field_count`；JNI 返回 `LongArray(field_count)`，`[0] = field_count`。
+时间量（`*_ms`）跨 JNI 用微秒（×1000），比值 ×1e6；槽计数（`*Slots` /
+`dropFrames`）是计数，不表示时间，App 显示时按会话包长换算成 ms。
 
 ## 9. 不能通过 CLI/C API 修改的协议固定项
 
@@ -676,11 +637,10 @@ v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 
 4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为
    静音样本、线上不再有零负载标记”，但当前代码仍发送 PT=98 marker（零负载、不占
    内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
-5. **（已修正）扁平 JNI 字段数注释**：`aqua_jni.cpp` 顶部、Kotlin `AquaNative`
-   注释与 `AQUA_DIAGNOSTICS_FIELD_COUNT` 现已一致（当前 151 = 116 基础 + 35 尾部）。
-   当前 Android 消费模块化分组，扁平数组仅保留导出；字段数以宏为准，不是注释。
-6. **（已修正）C API `jb_min_target_slots` 注释**：原写“0 = 默认 3”；已改为
-   “0 = 由 `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` 推导”，ABI 不变。
+5. **（已删除）扁平 JNI 诊断数组**：C API v3 只有 5 组模块化快照，不再有
+   `aqua_client_diagnostics_t` / `AQUA_DIAGNOSTICS_FIELD_COUNT` 或扁平数组下标契约。
+6. **（已删除）C API 槽/包周期字段**：`jb_*` 字段、v1/v2 结构体与 `present` 位图全部
+   移除；配置与快照的时间量都是毫秒（见 §8）。
 7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致。
 8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
@@ -693,13 +653,12 @@ v1 装配层（`aqua_capi_config.h` 的 `legacy_runtime_config`）按 zero-init 
     `prov.capacity` / `prov.startup_target` 显式赋值，显式传毫秒参数打印 `cli`。
 12. **（已修正）reserve 衰减除数**：现在引用 `PLAYOUT_TARGET_EVAL_PERIOD_MS`
     （由 NS 常量派生），不再有 5000.0 字面量。
-13. **旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
-    `aqua_client_jitter_control_stats_t` 的多数字段（`desired_slots`、水位带、
-    episode、`push_*` 等）没有数据源，恒 0；它们只为 ABI/Kotlin 旧解码保留。
-    Android 主页已移除这些恒 0 的显示项（欠载补偿、水位带、抖动余量、收敛状态），
-    避免把"没有数据"读成"闭环在工作"。
-14. **`jb_underrun_penalty_slots`**：已无实现；v1 布局冻结，字段仅保留 ABI 兼容，
-    core 永不读取。不要把它当成可调旋钮，也不要删除该字段（新旋钮走 v2）。
+13. **（已删除）旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
+    `aqua_client_jitter_control_stats_t` 的无来源字段（`desired_slots`、水位带、
+    episode、`push_*` 等）已随 v3 删除；诊断只输出有真实来源的 5 组，避免把
+    “没有数据”读成“闭环在工作”。
+14. **（已删除）`jb_underrun_penalty_slots`**：该字段没有实现，已随 v1 一起删除；
+    不要恢复成“可调旋钮”。
 
 ## 11. 验证入口
 

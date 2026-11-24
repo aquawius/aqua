@@ -172,7 +172,7 @@ target trace（末尾追加，只观察）：
 `adaptive`、`fixed_target_ms`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、
 `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
 `adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，C ABI
-`jb_fixed_target != 0`，或 GUI 的毫秒固定目标）；此时 `fixed_target_ms` 是请求的
+`playout_adaptive_target=false`（GUI 旧布尔），或 GUI 的毫秒固定目标）；此时 `fixed_target_ms` 是请求的
 毫秒值（旧 4 槽模式为 0），自适应评估不运行。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
 `event=playout.target_eval` / `event=playout.target_chg` 行（见 §8；
@@ -486,39 +486,33 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 "把 ClientRuntime 的快照搬过 C 边界"，不是第二套诊断模型。
 
 ### 7.2 两套契约并存
+### 7.2 单一契约：五组模块化快照
 
-| 契约 | 结构 | 运行期形状 |
-|---|---|---|
-| 扁平数组 | `aqua_client_diagnostics_t` | 字段按声明顺序；无 `struct_size`/`field_count` 头；当前 `AQUA_DIAGNOSTICS_FIELD_COUNT = 116 + 35 = 151` |
-| 模块化分组 | `aqua_client_store_diag_t` / `_jc_` / `_playback_` / `_jb_` / `_net_` / `_stream_` / `_state_` / `aqua_client_ledger_t` | 每组的 `[0]` 是 `field_count`，其后按声明顺序；JNI 返回 `LongArray(field_count)` |
+C API v3 已删除扁平 `aqua_client_diagnostics_t`、旧的 `jc` / `playback` / `store`
+冗余组，以及所有无来源字段；只保留有真实来源的 5 组：
 
-模块化分组的当前字段数（含 `[0]`）：
-
-| 分组 | 字段数 | C getter | JNI | Kotlin |
+| 分组 | 字段数（含 `[0]`） | C getter | JNI | Kotlin |
 |---|---:|---|---|---|
-| state | 9 | `aqua_client_get_state_diag` | `nativeGetStateDiag` | `AquaStateDiag` |
-| stream | 28 | `aqua_client_get_stream_diag` | `nativeGetStreamDiag` | `AquaStreamDiag` |
-| net | 43 | `aqua_client_get_net_diag` | `nativeGetNetDiag` | `AquaNetDiag` |
-| jb | 62 | `aqua_client_get_jb_diag` | `nativeGetJbDiag` | `AquaJbDiag` |
-| jc | 31 | `aqua_client_get_jc_diag` | `nativeGetJcDiag` | `AquaJcDiag` |
-| playback | 14 | `aqua_client_get_playback_diag` | `nativeGetPlaybackDiag` | `AquaPlaybackDiag` |
-| ledger | 7 | `aqua_client_get_ledger` | `nativeGetLedger` | `AquaLedger` |
-| store | 40 | `aqua_client_get_store_diag` | `nativeGetStoreDiag` | `AquaStoreDiag` |
+| state | 11 | `aqua_client_get_state_snapshot` | `nativeGetStateDiag` | `AquaStateDiag` |
+| stream | 24 | `aqua_client_get_stream_snapshot` | `nativeGetStreamDiag` | `AquaStreamDiag` |
+| net | 36 | `aqua_client_get_net_snapshot` | `nativeGetNetDiag` | `AquaNetDiag` |
+| playout | 65 | `aqua_client_get_playout_snapshot` | `nativeGetPlayoutDiag` | `AquaPlayoutDiag` |
+| ledger | 7 | `aqua_client_get_ledger_snapshot` | `nativeGetLedgerDiag` | `AquaLedgerDiag` |
 
-当前 Android App 的 `AquaDiagnostics` 只读模块化分组；扁平 `nativeGetDiagnostics`
-仍注册/导出，但当前 Kotlin 组合视图不再消费它。加字段时若仍要维持扁平契约，
-必须同时改 C 头计数、capi 搬运与 JNI 写入；模块化分组只改本组四处。
-
-**扁平结构的 ABI 边界**：`aqua_client_get_diagnostics` 按本库 `sizeof` 写满调用方
-`out`，且没有 `struct_size`/`field_count` 入参——所以“末尾追加”只对**随库一起发布
-的 JNI/Kotlin**方向安全；新库 + 旧调用方缓冲区仍会越界。它不是通用二进制 ABI
-承诺。未来若要跨版本安全，应给读出入口增加 `struct_size`/`field_count`（当前没有）。
+每组首字段 `field_count`，JNI 返回 `LongArray(field_count)`、`[0] = field_count`；
+加字段只改本组四处（C 头 / capi 搬运 / JNI 写入 / Kotlin 解码），不会移动其它组。
+没有扁平数组，也没有“新库 + 旧调用方缓冲区越界”的问题：快照按值输出固定结构，
+库与 APK 一起重建（[decisions.md](decisions.md) §14）。
 
 ### 7.3 单位与哨兵
 
 跨 JNI 一律 `jlong`；毫秒量转**微秒**（整毫秒会截掉 0.87ms 这类关键零头），
 比值放大 1e6，`ns` 与计数原样传输。负数原样保留（例如 `tail_p99_ms < 0`
-表示窗口未满）。`u16` 冻结路径的部分字段用 0 当"不适用"哨兵，
+表示窗口未满）。
+
+C 结构里的时间量已经是**毫秒**；槽计数（`*Slots`、`dropFrames`）是**计数**，
+不是时间——App 显示时按会话包长换算成 ms。`u16` 冻结路径的 0 哨兵没有跨过
+C 边界，不要把 0 当“不适用”解释。
 不要把 0 当真实测量值。
 
 ### 7.4 没有跨过 C 边界的量
@@ -526,14 +520,14 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 - `desired`、`reserve`：只在 `event=playout.target_eval` / `event=playout.target_chg` 日志里；快照、C API、JNI 都没有。
 - target trace（`target_generation`、`rate_state`、`rate_saturated`、
   `last_drop_target_slots`、`last_drop_target_gen`、`last_drop_lead_slots`）：
-  只在内部快照与 CLI 的 `po{}`（`apply{}`/`hdrop{}`）；模块化 C API 分组尚未追加，
-  需要时按“本组四处”一起改（§7.2）。
+  内部快照与 CLI 的 `po{}` 有全量；C API 只暴露 `target_generation`，其余需要时
+  按“本组四处”一起改（§7.2）。
 - `loss_pure` / `loss_early` / `loss_delay`：只在 CLI 的
   `estimator_loss_pure_events` / `estimator_loss_early_events` /
   `estimator_loss_delay_events`。
-- `lead_trend`、`source_clock`、`playout_decision` 的大部分字段、
-  `source_clock{}`、`arrival_ahead_slots` 的完整来源链：只有 CLI/内部快照；
-  C API 只暴露其中一部分（store/jc/net 组）。
+- `lead_trend`、`source_clock`、`playout_decision` 的其余字段：只有 CLI/内部快照；
+  C API 只暴露 playout 组声明的那些（target 的 tail/stall/adaptive 与
+  `arrival_ahead_ms`）。
 - `--packet-trace` 的 `event=playout.pot` / `event=playout.pof` 行只进日志，不进快照。
 
 ## 8. 日志点位与调试开关
@@ -620,7 +614,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=playback.manager_started` / `event=playback.manager_unavailable` / `event=playback.format_check_failed` / `event=playback.route_candidate_rejected` / `event=playback.switch_begin` / `event=playback.switch_completed` / `event=playback.switch_candidate_failed` / `event=playback.switch_exhausted` / `event=playback.switch_retry_*` / `event=playback.restart_rejected` / `event=playback.restart_failed` / `event=playback.restarted` / `event=playback.restart_budget_exhausted` / `event=playback.restart_on_error_rejected` / `event=playback.set_device_rejected` / `event=playback.user_device_selection` / `event=playback.settle_restart` / `event=playback.settle_budget_exhausted` / `event=playback.error_restart` / `event=playback.auto_follow` / `event=playback.follow_rejected` / `event=playback.follow_suppressed` / `event=playback.follow_default` / `event=playback.default_changed` / `event=playback.pinned_device_returned` / `event=playback.device_poll` / `event=playback.device_baseline` / `event=playback.active_device_gone` / `event=playback.stop_requested` | Debug / Info / Warn / Error | `PlaybackManager` 的路由编排：启动决策（`route`/`on_loss`/`device`/`channels`/`sample_rate_hz`/`encoding`）、切换事务（`target`/`previous`/`outcome`/`candidates`/`duration_ms`）、候选失败/链耗尽/回滚重试、同设备 rebuild、默认设备跟随与抑制、设备基线/轮询/回归切回 |
 | `event=capture.manager_started` / `event=capture.manager_unavailable` / `event=capture.candidate_resolve_failed` / `event=capture.backend_format_mismatch` / `event=capture.switch_begin` / `event=capture.switch_completed` / `event=capture.switch_candidate_failed` / `event=capture.switch_exhausted` / `event=capture.restart_rejected` / `event=capture.restart_budget_exhausted` / `event=capture.error_restart` / `event=capture.default_changed` / `event=capture.follow_rate_limited` / `event=capture.active_device_gone` / `event=capture.device_poll` / `event=capture.producer_gap_hook_failed` / `event=capture.stop_requested` | Debug / Info / Warn / Error | `CaptureManager` 的候选解析/切换/重试预算/默认设备跟随；`backend_format_mismatch` 区分实际与会话 `channels`/`sample_rate_hz`/`encoding`；`producer_gap_hook_failed` 记录切换空档钩子异常 |
 | `event=session.manager_created` / `event=session.manager_destroyed` / `event=session.created` / `event=session.created_internal` / `event=session.removed` / `event=session.removed_internal` / `event=session.remove_ignored` / `event=session.established` / `event=session.endpoint_changed` / `event=session.refreshed` / `event=session.expired` / `event=session.cleared` / `event=session.heartbeat_rejected` / `event=session.create_failed` / `event=session.republish_failed` | Info / Debug / Trace / Warn / Error | 会话生命周期与 UDP 握手：`session=0x...`/`endpoint`/`from`/`to`/`total`/`remaining`；`heartbeat_rejected` 用 `reason=family_undetermined|invalid_endpoint|not_found|family_pinned` |
-| `event=capi.handle_created` / `event=capi.handle_destroyed` / `event=capi.start_rejected` / `event=capi.start_failed` / `event=capi.stop_failed` / `event=capi.destroy_rejected` / `event=capi.supervision_terminal` / `event=capi.set_playback_device` / `event=capi.set_playback_device_failed` / `event=capi.diagnostics_failed` / `event=capi.get_connect_result_failed` / `event=capi.ms_config` / `event=capi.ms_config_rejected` | Debug / Info / Error | C API 边界：句柄生命周期、start/stop 结果、监督线程终态（`state`/`heartbeat_failed`/`playback_state`）、`set_playback_device` 请求（`device`）、异常兜底（`reason=exception`）；`ms_config` 记录 v2 present 位图（`present=0x...`），`ms_config_rejected` 记录 v2 封装拒绝原因（`reason=struct_size|abi_version|reserved|unknown_present_bits`） |
+| `event=capi.handle_created` / `event=capi.config_rejected` / `event=capi.handle_destroyed` / `event=capi.start_rejected` / `event=capi.start_failed` / `event=capi.stop_failed` / `event=capi.destroy_rejected` / `event=capi.supervision_terminal` / `event=capi.set_playback_device` / `event=capi.set_playback_device_failed` / `event=capi.diagnostics_failed` / `event=capi.get_connect_result_failed` | Debug / Error / Info | C API 边界：句柄生命周期、create 拒绝（`reason=null_config|struct_size|server_ip|request_codec`）、start/stop 结果、配置校验失败（`reason=validation` + `err`）、监督线程终态（`state`/`heartbeat_failed`/`playback_state`）、`set_playback_device` 请求（`device`）、异常兜底（`reason=exception`） |
 | `event=codec.encoder_created` / `event=codec.decoder_created` / `event=codec.encoder_rejected` / `event=codec.decoder_rejected` / `event=codec.create_failed` | Debug / Error | 编解码器工厂：`kind=pcm|opus`、`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`frame_bytes`/`bitrate_kbps`；拒绝原因 `reason=channels_unsupported|format_unsupported`，创建失败 `err="..."` |
 | `event=log.file_open_failed` | Warn | `--log-file` 打不开时退回纯控制台（`file="..."`/`err="..."`），日志系统不阻断启动 |
 | `event=diag.line_created` / `event=diag.source_registered` / `event=diag.assembled` / `event=diag.source_failed` | Debug / Trace | 快照行装配器自身的元日志（`component`/`source`/`sources`）；每秒快照正文仍是 `Client diag:`/`Server diag:` 行，不属于自由文本 schema |
@@ -687,7 +681,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `device.` | enumerated, enumerate_completed, default_resolved, resolved, default_format, *_failed, poll_failed, backend_selected | `backend=`（poller 用 `component=poller`）/`direction`/`id`/`name`/`default` |
 | `playout.` | target_eval, target_chg, pot, pof, reanchor(_posted), stall, source_skip, timeline_gap, drop, conceal_*, estimator_* | `t_ns`/`seq`/`target_generation`/`*_slots`/`*_ms`/`threshold_source`/`reason` |
 | `diag.` | line_created, source_registered, assembled, source_failed | `component`/`source`/`sources`；快照正文行（`Client diag:`/`Server diag:`）不在自由文本 schema 内 |
-| `capi.` | handle_created, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed, ms_config, ms_config_rejected | `device`/`reason`/`present`；v2 配置入口仅新增日志，不改旧 ABI |
+| `capi.` | handle_created, config_rejected, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed, get_connect_result_failed | `device`/`reason`/`err`/`struct_size`；单一代际 v3，无 v1/v2/present 日志 |
 | `codec.` | encoder_created, decoder_created, encoder_rejected, decoder_rejected, create_failed | `kind=pcm|opus`/`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`bitrate_kbps`/`err` |
 | `log.` | init, file_open_failed, level_set | `file`/`err`；日志系统自身，初始化前的引导行不套 schema |
 | `gui.` | started, form_rejected, start_requested, stop_requested, data_plane, connect_failed, session_*_failed, diagnostics_thread_failed, worker_failed, reconnect_exhausted | `mode=demo|waiting|server`/`plane`/`peer`/`attempts`/`err` |
@@ -759,16 +753,15 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 ## 11. 已知的显示层偏差（按行为记录，不改代码）
 
-1. **（已修正）扁平 JNI 注释的字段数**：`aqua_jni.cpp` 顶部与 Kotlin `AquaNative`
-   注释现与 `AQUA_DIAGNOSTICS_FIELD_COUNT = 151`（116 基础 + 35 尾部）一致。
-   当前 Android 只消费模块化分组，扁平数组仅保留导出；字段数以宏为准。
+1. **（已删除）扁平 JNI 数组**：C API v3 只有 5 组模块化快照，不再有
+   `aqua_client_diagnostics_t` / `AQUA_DIAGNOSTICS_FIELD_COUNT` 或扁平数组下标契约。
 2. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
    `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--capacity-ms` /
    `--startup-target-ms` 时后缀为 `cli`。
-3. **旧 `jitter_control` 组多数字段无来源**：TargetController 已删除，
-   `desired_slots` / 上下限 / 水位带 / 欠载补偿 / 收敛路径等恒 0；真正的 desired
-   只在 `event=playout.target_eval` 行。Android 主页已移除依赖这些字段的显示项，
-   只保留有来源的 adaptive / tail / stall / 实际 target 与真实 T_max。
+3. **（已删除）旧 `jitter_control` 组**：TargetController 已删除，该组多数字段无来源；
+   v3 已整体删除，不再输出 `desired_slots` / 上下限 / 水位带 / 欠载补偿 / 收敛路径。
+   真正的 desired 只在 `event=playout.target_eval` 行；快照只保留有来源的
+   adaptive / tail / stall / 实际 target 与真实 T_max。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再
    有零负载 marker；当前代码仍发送 PT=98 时钟 marker（零负载、不占内容 seq）。
    行为以 `network_frame.h` 和 dispatcher 为准。
