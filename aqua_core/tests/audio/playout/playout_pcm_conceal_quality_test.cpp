@@ -286,6 +286,49 @@ double rms_diff(const std::vector<float>& a, const std::vector<float>& b,
 
 } // namespace
 
+// 确定性噪声探针（多个用例共用）：以媒体帧为种子，候选段之间互不相关。
+namespace {
+constexpr std::uint32_t kProbeBytes = 4; // mono f32
+constexpr std::uint64_t kProbeGapStartMs = 120;
+constexpr std::uint64_t kProbeGapEndMs = 140;
+constexpr std::uint32_t kProbeOldHistoryFrames = 2048; // 旧固定容量
+
+float probe_sample(std::uint64_t n)
+{
+    std::uint64_t x = n + 0x9E3779B97F4A7C15ull;
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    x ^= x >> 31;
+    const double unit = static_cast<double>(x >> 40) / 16777216.0; // [0,1)
+    return static_cast<float>((unit - 0.5) * 0.6);
+}
+
+double probe_correlation(const float* out, std::uint64_t source_start, std::uint32_t n)
+{
+    double mean_out = 0.0;
+    double mean_src = 0.0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        mean_out += static_cast<double>(out[i]);
+        mean_src += static_cast<double>(probe_sample(source_start + i));
+    }
+    mean_out /= static_cast<double>(n);
+    mean_src /= static_cast<double>(n);
+    double cov = 0.0;
+    double var_out = 0.0;
+    double var_src = 0.0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const double a = static_cast<double>(out[i]) - mean_out;
+        const double b = static_cast<double>(probe_sample(source_start + i)) - mean_src;
+        cov += a * b;
+        var_out += a * a;
+        var_src += b * b;
+    }
+    return (var_out > 0.0 && var_src > 0.0) ? cov / std::sqrt(var_out * var_src) : 0.0;
+}
+} // namespace
+
 // 夹具体检：缺口确实被掩盖顶替（不是静音），否则后面的质量指标都不可信。
 TEST(PlayoutPcmConcealQualityTest, FixtureConcealsTheGap)
 {
@@ -471,8 +514,93 @@ TEST(PlayoutPcmConcealQualityTest, PcmCapIsExactFramesNotABoolean)
     EXPECT_GT(rms_span(rig, gap_start, static_cast<std::uint32_t>(cap), 0), 0.01);
 }
 
-// 8) 亚槽洞 [P,m) 与槽级 Missing 用同一个 PcmConcealer：洞帧被真实历史顶替，
-//    concealed_frames 连续计帧，而不是另起一套"重复上一槽"。
+// 7b) 夹具边界（cheap metrics）：开播历史 <10ms 时模板只用**已有真实历史**，不补零；
+//     超过 pcm_fill_ms cap 后的每一帧都必须静音（over-cap 计数 = 0）。
+TEST(PlayoutPcmConcealQualityTest, StartOfStreamHistoryAndOverCapAccounting)
+{
+    constexpr std::uint32_t frames = 480; // 10ms
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 50.0;
+    policy.max_plc_ms = 1000.0; // 不让长洞跳转吞掉这个 60ms 夹具
+    policy.splice = false;
+    auto created = PlayoutController::create(64, frames, kProbeBytes, std::byte { 0 },
+        policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+    c.set_sample_rate(kRate);
+
+    std::vector<std::byte> payload(static_cast<std::size_t>(frames) * kProbeBytes);
+    auto* payload_samples = reinterpret_cast<float*>(payload.data());
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        payload_samples[i] = probe_sample(i);
+    }
+    ASSERT_EQ(c.push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm, payload, 1),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    std::vector<std::byte> out(static_cast<std::size_t>(frames) * kProbeBytes);
+    std::uint64_t now_ns = 1'000'000'000ull;
+    ASSERT_EQ(c.pull(out, now_ns).frames_filled, frames);
+    now_ns += 1'000'000ull;
+
+    // 10ms 历史（正好一个模板）后进入缺口。seq8 的对齐包保证内容前沿不为空，
+    // 否则抽干后会走 Starved hold 而不是 Missing/Fill。
+    std::vector<std::byte> future_payload(static_cast<std::size_t>(frames) * kProbeBytes);
+    auto* future_samples = reinterpret_cast<float*>(future_payload.data());
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        future_samples[i] = probe_sample(8 * frames + i);
+    }
+    ASSERT_EQ(c.push(8ull, 8ull * frames, static_cast<std::uint32_t>(8 * frames), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, future_payload, 9),
+        aqua::net::PacketStorePushResult::Accepted);
+    constexpr std::uint32_t kGapSlots = 6;
+    std::vector<float> captured(static_cast<std::size_t>(kGapSlots) * frames, 0.0f);
+    std::uint32_t silence = 0;
+    for (std::uint32_t slot = 0; slot < kGapSlots; ++slot) {
+        const auto r = c.pull(out, now_ns);
+        now_ns += 1'000'000ull;
+        ASSERT_EQ(r.frames_filled, frames);
+        silence += r.silence_frames;
+        std::memcpy(captured.data() + static_cast<std::size_t>(slot) * frames,
+            out.data(), static_cast<std::size_t>(frames) * kProbeBytes);
+    }
+
+    const auto cap = c.pcm_conceal_cap_frames();
+    const double corr_start = probe_correlation(captured.data(), 0, frames);
+    double first_msq = 0.0;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        first_msq += static_cast<double>(captured[i]) * static_cast<double>(captured[i]);
+    }
+    first_msq /= static_cast<double>(frames);
+
+    std::uint64_t over_cap_nonzero = 0;
+    for (std::size_t i = static_cast<std::size_t>(cap);
+         i < captured.size(); ++i) {
+        if (captured[i] != 0.0f) {
+            ++over_cap_nonzero;
+        }
+    }
+    std::printf("CONCEAL_QUALITY start_overcap history=%u cap=%u concealed=%llu "
+                "silence=%u corr_start=%.4f first_msq=%.5f over_cap_nonzero=%llu\n",
+        c.pcm_conceal_history_frames(), cap,
+        static_cast<unsigned long long>(c.concealed_frames()), silence, corr_start,
+        first_msq, static_cast<unsigned long long>(over_cap_nonzero));
+
+    EXPECT_EQ(cap, 50u * kRate / 1000);
+    EXPECT_GT(corr_start, 0.99)
+        << "开播 <10ms 历史时，模板必须用已有真实历史而不是补零/未来样本";
+    EXPECT_GT(first_msq, 0.01) << "首填不得静音";
+    EXPECT_EQ(c.concealed_frames(), cap) << "cap 必须是真实帧上限";
+    EXPECT_EQ(silence, kGapSlots * frames - cap) << "cap 之后全部按静音记账";
+    EXPECT_EQ(over_cap_nonzero, 0ull) << "cap 之后不得再输出任何掩盖样本";
+}
+
+// 8) 亚槽洞 [P,m) 与槽级 Missing 用同一个 PcmConcealer，且洞的重播模板只能来自
+//    **洞前**真实历史：Valid 包的 push/note 必须推迟到 P==m。
+//    夹具：先播 12ms 真实噪声，再让下一个包在 m=P+24 到达（2ms 洞）。洞前最近
+//    10ms 起点 = 96（P−480）；若提前把未来包推进历史，模板起点会平移到 192。
+//    用确定性噪声使两个候选互不相关，相关峰直接指出洞里实际读的是哪一段。
 TEST(PlayoutPcmConcealQualityTest, SubSlotHoleUsesTheSamePcmConcealer)
 {
     constexpr std::uint32_t frames = 96; // 2ms
@@ -480,49 +608,207 @@ TEST(PlayoutPcmConcealQualityTest, SubSlotHoleUsesTheSamePcmConcealer)
     policy.initial_target_ms = 0.0;
     policy.reanchor_after_rejects = 1000;
     policy.pcm_fill_ms = 50.0;
-    auto created = PlayoutController::create(64, frames, kFrameBytes, std::byte { 0 },
+    policy.splice = false; // 去掉洞首 crossfade，直接对模板样本做相关
+    auto created = PlayoutController::create(64, frames, kProbeBytes, std::byte { 0 },
         policy, AudioEncoding::PCM_F32LE);
     ASSERT_TRUE(created.has_value());
     auto& c = **created;
     c.set_sample_rate(kRate);
 
     auto payload_from = [](std::uint64_t start) {
-        std::vector<std::byte> data(static_cast<std::size_t>(frames) * kFrameBytes);
+        std::vector<std::byte> data(static_cast<std::size_t>(frames) * kProbeBytes);
         auto* samples = reinterpret_cast<float*>(data.data());
         for (std::uint32_t i = 0; i < frames; ++i) {
-            for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
-                samples[static_cast<std::size_t>(i) * kChannels + ch]
-                    = source_sample(start + i, ch);
-            }
+            samples[i] = probe_sample(start + i);
         }
         return data;
     };
-    ASSERT_EQ(c.push(0ull, 0ull, 0u, 0x1u, aqua::net::kRtpPayloadTypePcm,
-                  payload_from(0), 1),
-        aqua::net::PacketStorePushResult::Accepted);
-    // 第二个包精确起点 120：槽 1 的网格起点是 96，洞 [96,120) = 24 帧。
-    ASSERT_EQ(c.push(1ull, 120ull, 120u, 0x1u, aqua::net::kRtpPayloadTypePcm,
-                  payload_from(120), 2),
-        aqua::net::PacketStorePushResult::Accepted);
-
-    std::vector<std::byte> out(216 * kFrameBytes);
-    const auto r = c.pull(out, 1'000'000'000ull);
-    const auto* samples = reinterpret_cast<const float*>(out.data());
-    double hole_msq = 0.0;
-    for (std::uint32_t m = 96; m < 120; ++m) {
-        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
-            const auto v = static_cast<double>(samples[m * kChannels + ch]);
-            hole_msq += v * v;
-        }
+    // 12ms 真实历史（包 0..5，m=s×96），全部播完 → P=576。
+    for (std::uint64_t s = 0; s < 6; ++s) {
+        ASSERT_EQ(c.push(s, s * frames, static_cast<std::uint32_t>(s * frames), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload_from(s * frames), s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
     }
-    std::printf("CONCEAL_QUALITY subslot fill=%u missing=%u concealed=%llu elapsed=%.3f\n",
-        r.fill_slots, r.missing_slots,
-        static_cast<unsigned long long>(c.concealed_frames()), c.conceal_elapsed_ms());
-    EXPECT_GE(r.fill_slots, 1u);
-    EXPECT_GE(r.missing_slots, 1u);
-    EXPECT_EQ(c.concealed_frames(), 24u) << "亚槽洞必须走同一个按帧计数的渲染器";
-    EXPECT_NEAR(c.conceal_elapsed_ms(), 0.5, 0.001);
-    EXPECT_GT(hole_msq, 0.01) << "亚槽洞必须被真实历史顶替，不是静音";
+    std::vector<std::byte> out(static_cast<std::size_t>(frames) * kProbeBytes);
+    std::uint64_t now_ns = 1'000'000'000ull;
+    for (std::uint64_t s = 0; s < 6; ++s) {
+        const auto r = c.pull(out, now_ns);
+        now_ns += 1'000'000ull;
+        ASSERT_EQ(r.frames_filled, frames);
+    }
+    ASSERT_EQ(c.playhead_media(), 6 * frames);
+
+    // seq6 精确起点 600：P=576，洞 [576,600) = 24 帧。
+    ASSERT_EQ(c.push(6ull, 600ull, 600u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  payload_from(600), 7),
+        aqua::net::PacketStorePushResult::Accepted);
+    std::vector<std::byte> hole_out(24 * kProbeBytes);
+    const auto hole = c.pull(hole_out, now_ns);
+    const auto* hole_samples = reinterpret_cast<const float*>(hole_out.data());
+    const auto fill_slots = hole.fill_slots;
+    const auto missing_slots = hole.missing_slots;
+    const auto hole_concealed = c.concealed_frames();
+    const auto hole_elapsed = c.conceal_elapsed_ms();
+    const auto mode = c.conceal_mode();
+    const double corr_pre = probe_correlation(hole_samples, 96, 24);
+    const double corr_contaminated = probe_correlation(hole_samples, 192, 24);
+    const double corr_future = probe_correlation(hole_samples, 600, 24);
+    std::printf("CONCEAL_QUALITY subslot fill=%u missing=%u concealed=%llu elapsed=%.3f "
+                "corr_pre=%.4f corr_contaminated=%.4f corr_future=%.4f\n",
+        fill_slots, missing_slots,
+        static_cast<unsigned long long>(hole_concealed), hole_elapsed, corr_pre,
+        corr_contaminated, corr_future);
+
+    // 洞的 episode 在 P==m 前尚未被真实包结束。
+    EXPECT_EQ(hole_concealed, 24u) << "亚槽洞必须走同一个按帧计数的渲染器";
+    EXPECT_NEAR(hole_elapsed, 0.5, 0.001);
+    EXPECT_EQ(mode, aqua::audio::ConcealMode::Pcm);
+    EXPECT_GE(fill_slots, 1u);
+    EXPECT_GE(missing_slots, 1u);
+
+    // 核心：模板起点必须是洞前 10ms（96），不是把未来包推进历史后的 192 或未来样本。
+    EXPECT_GT(corr_pre, 0.99) << "亚槽洞必须用洞前最近 10ms 作为模板";
+    EXPECT_LT(std::fabs(corr_contaminated), 0.3)
+        << "未来包不得进入洞的重播模板（模板起点 192 = 提前 push 的污染位置）";
+    EXPECT_LT(std::fabs(corr_future), 0.3) << "洞不得读取未来包样本";
+
+    // P==m 后真实包结算：episode 归零、洞的样本不参与历史、真实样本逐位输出。
+    std::vector<std::byte> real_out(static_cast<std::size_t>(frames) * kProbeBytes);
+    const auto real = c.pull(real_out, now_ns);
+    ASSERT_EQ(real.frames_filled, frames);
+    EXPECT_EQ(c.concealed_frames(), 0u) << "真实音频到达必须结束洞的 episode";
+    EXPECT_EQ(c.conceal_mode(), aqua::audio::ConcealMode::None);
+    const auto* real_samples = reinterpret_cast<const float*>(real_out.data());
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        EXPECT_EQ(real_samples[i], probe_sample(600 + i)) << "frame " << i;
+    }
+}
+
+// 8b) HIGH 回归（48k/10ms 与 20ms）：亚槽洞 [P,m) 的填充必须只来自洞前最近
+//     10ms 模板，不能是未来包。夹具复现实测几何：真实音频播到 4800，下一个包
+//     精确起点 5040（5ms 洞）；模板恒为最近 10ms，起点 4320，未来包起点 5040。
+//     若提前 push/note，模板起点会变成 5040，相关峰 1.0 指向未来。
+//     洞后真实包结算 episode；再遇到的槽级 Missing 必须从 t=0/cap 新 episode
+//     开始（只计新 Fill 的 F 帧，而不是 5ms 洞 + 它）。
+TEST(PlayoutPcmConcealQualityTest, SubSlotHoleAt10And20msUsesPreHoleTemplateAndFreshEpisodes)
+{
+    constexpr std::uint64_t kRate48 = 48000;
+    constexpr std::uint64_t kRealEnd = 4800; // 100ms
+    constexpr std::uint64_t kFutureStart = 5040; // 105ms
+    constexpr std::uint32_t kHoleFrames = 240; // 5ms
+
+    for (const std::uint32_t frames : { 480u, 960u }) { // 10ms / 20ms
+        const double ptime_ms = 1000.0 * frames / static_cast<double>(kRate48);
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 0.0;
+        policy.reanchor_after_rejects = 1000;
+        policy.pcm_fill_ms = 50.0;
+        policy.splice = false; // 相关峰直接对模板样本
+        auto created = PlayoutController::create(512, frames, kProbeBytes, std::byte { 0 },
+            policy, AudioEncoding::PCM_F32LE);
+        ASSERT_TRUE(created.has_value()) << "ptime=" << ptime_ms;
+        auto& c = **created;
+        c.set_sample_rate(static_cast<std::uint32_t>(kRate48));
+
+        auto payload_from = [frames](std::uint64_t start) {
+            std::vector<std::byte> data(static_cast<std::size_t>(frames) * kProbeBytes);
+            auto* samples = reinterpret_cast<float*>(data.data());
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                samples[i] = probe_sample(start + i);
+            }
+            return data;
+        };
+
+        // 真实槽 0..N−1 精确铺满 [0, 4800)。
+        const std::uint64_t real_slots = kRealEnd / frames;
+        for (std::uint64_t s = 0; s < real_slots; ++s) {
+            ASSERT_EQ(c.push(s, s * frames, static_cast<std::uint32_t>(s * frames), 0x1u,
+                          aqua::net::kRtpPayloadTypePcm, payload_from(s * frames), s + 1),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+        std::vector<std::byte> out(static_cast<std::size_t>(frames) * kProbeBytes);
+        std::uint64_t now_ns = 1'000'000'000ull;
+        for (std::uint64_t s = 0; s < real_slots; ++s) {
+            const auto r = c.pull(out, now_ns);
+            now_ns += 1'000'000ull;
+            ASSERT_EQ(r.frames_filled, frames) << "ptime=" << ptime_ms << " slot=" << s;
+        }
+        ASSERT_EQ(c.playhead_media(), kRealEnd);
+
+        // 下一个包 m=5040（洞 240 帧），序列 N。
+        ASSERT_EQ(c.push(real_slots, kFutureStart,
+                      static_cast<std::uint32_t>(kFutureStart), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload_from(kFutureStart),
+                      real_slots + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+
+        std::vector<std::byte> hole_out(static_cast<std::size_t>(kHoleFrames) * kProbeBytes);
+        const auto hole = c.pull(hole_out, now_ns);
+        now_ns += 1'000'000ull;
+        const auto* hole_samples = reinterpret_cast<const float*>(hole_out.data());
+        // 模板恒为最近 10ms（480 帧），与 ptime 无关：起点 = 4800−480。
+        constexpr std::uint64_t kTemplateFrames = 10 * kRate48 / 1000;
+        const auto template_start = kRealEnd - kTemplateFrames;
+        const double corr_pre = probe_correlation(
+            hole_samples, template_start, kHoleFrames);
+        const double corr_future = probe_correlation(
+            hole_samples, kFutureStart, kHoleFrames);
+        const auto hole_concealed = c.concealed_frames();
+        std::printf("CONCEAL_QUALITY subslot_high ptime_ms=%.1f template_start=%llu "
+                    "future_start=%llu corr_pre=%.4f corr_future=%.4f concealed=%llu "
+                    "fill=%u missing=%u\n",
+            ptime_ms, static_cast<unsigned long long>(template_start),
+            static_cast<unsigned long long>(kFutureStart), corr_pre, corr_future,
+            static_cast<unsigned long long>(hole_concealed), hole.fill_slots,
+            hole.missing_slots);
+        EXPECT_EQ(hole_concealed, kHoleFrames) << "ptime=" << ptime_ms;
+        EXPECT_GE(hole.fill_slots, 1u);
+        EXPECT_GE(hole.missing_slots, 1u);
+        EXPECT_GT(corr_pre, 0.99)
+            << "ptime=" << ptime_ms << "ms 洞填充必须来自洞前最近 10ms";
+        EXPECT_LT(std::fabs(corr_future), 0.2)
+            << "ptime=" << ptime_ms << "ms 洞填充不得来自未来包（实测旧实现相关 1.0）";
+
+        // 真实包在 P==m 结算：episode 归零，输出逐位等于真实 payload。
+        std::vector<std::byte> real_out(static_cast<std::size_t>(frames) * kProbeBytes);
+        const auto real = c.pull(real_out, now_ns);
+        now_ns += 1'000'000ull;
+        ASSERT_EQ(real.frames_filled, frames) << "ptime=" << ptime_ms;
+        EXPECT_EQ(c.concealed_frames(), 0u)
+            << "ptime=" << ptime_ms << "ms 洞 episode 必须在真实包处结束";
+        EXPECT_EQ(c.conceal_mode(), aqua::audio::ConcealMode::None);
+        const auto* real_samples = reinterpret_cast<const float*>(real_out.data());
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            ASSERT_EQ(real_samples[i], probe_sample(kFutureStart + i))
+                << "ptime=" << ptime_ms << " frame " << i;
+        }
+
+        // 紧随其后的槽级 Missing：为了不落到 Starved hold，先在 seq N+2 放一个
+        // 对齐的真实包（seq N+1 故意缺失），让内容前沿不为空。只拉 240 帧
+        // （= 洞长），停在 Fill 槽内、不加载后面的真实包，这样 episode 计数还能观测。
+        // 新 episode 只能计这个 Fill（F 帧）；若洞的 5ms 延续过来会是 F+240。
+        const std::uint64_t follow_seq = real_slots + 2;
+        ASSERT_EQ(c.push(follow_seq, follow_seq * frames,
+                      static_cast<std::uint32_t>(follow_seq * frames), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, payload_from(follow_seq * frames),
+                      follow_seq + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+        std::vector<std::byte> gap_out(static_cast<std::size_t>(kHoleFrames) * kProbeBytes);
+        const auto gap = c.pull(gap_out, now_ns);
+        now_ns += 1'000'000ull;
+        std::printf("CONCEAL_QUALITY subslot_high_follow ptime_ms=%.1f concealed=%llu "
+                    "elapsed=%.3f fill=%u silence=%u missing=%u holding=%d state=%s\n",
+            ptime_ms, static_cast<unsigned long long>(c.concealed_frames()),
+            c.conceal_elapsed_ms(), gap.fill_slots, gap.silence_frames, gap.missing_slots,
+            gap.holding ? 1 : 0, aqua::audio::playout_state_name(gap.state));
+        EXPECT_EQ(c.concealed_frames(), static_cast<std::uint64_t>(frames))
+            << "ptime=" << ptime_ms << "ms 后续槽级缺口必须从新 episode 计数";
+        EXPECT_NEAR(c.conceal_elapsed_ms(), ptime_ms, 0.001)
+            << "ptime=" << ptime_ms << "ms 洞的 5ms elapsed 不得延续到后续缺口";
+        EXPECT_EQ(c.conceal_mode(), aqua::audio::ConcealMode::Pcm);
+        EXPECT_GE(gap.fill_slots, 1u);
+        EXPECT_EQ(gap.silence_frames, 0u);
+    }
 }
 
 // 5) ptime 不变性：同一媒体时间缺口在 2/5/10ms 下产生等价掩盖输出（含恢复 10ms）。
@@ -628,48 +914,6 @@ TEST(PlayoutPcmConcealQualityTest, HistoryWindowIs40msAtEverySampleRate)
 //    关闭，使各候选段互不相关；相关峰唯一指向真实读取位置。
 //    历史窗口仍必须是 40ms（上下文/能量），模板窗口单独是 10ms：两个量分开断言，
 //    不再用"历史窗口 = 40ms"顺带证明"读的是 40ms 前"。
-namespace {
-constexpr std::uint32_t kProbeBytes = 4; // mono f32
-constexpr std::uint64_t kProbeGapStartMs = 120;
-constexpr std::uint64_t kProbeGapEndMs = 140;
-constexpr std::uint32_t kProbeOldHistoryFrames = 2048; // 旧固定容量
-
-float probe_sample(std::uint64_t n)
-{
-    std::uint64_t x = n + 0x9E3779B97F4A7C15ull;
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ull;
-    x ^= x >> 27;
-    x *= 0x94D049BB133111EBull;
-    x ^= x >> 31;
-    const double unit = static_cast<double>(x >> 40) / 16777216.0; // [0,1)
-    return static_cast<float>((unit - 0.5) * 0.6);
-}
-
-double probe_correlation(const float* out, std::uint64_t source_start, std::uint32_t n)
-{
-    double mean_out = 0.0;
-    double mean_src = 0.0;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        mean_out += static_cast<double>(out[i]);
-        mean_src += static_cast<double>(probe_sample(source_start + i));
-    }
-    mean_out /= static_cast<double>(n);
-    mean_src /= static_cast<double>(n);
-    double cov = 0.0;
-    double var_out = 0.0;
-    double var_src = 0.0;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const double a = static_cast<double>(out[i]) - mean_out;
-        const double b = static_cast<double>(probe_sample(source_start + i)) - mean_src;
-        cov += a * b;
-        var_out += a * a;
-        var_src += b * b;
-    }
-    return (var_out > 0.0 && var_src > 0.0) ? cov / std::sqrt(var_out * var_src) : 0.0;
-}
-} // namespace
-
 TEST(PlayoutPcmConcealQualityTest, HistoryAt96kIs40msOfRealSamples)
 {
     // 48k（主采样率）与 96k（旧 2048 截断最明显）都锁；10ms 模板 = ceil(10ms×rate)。

@@ -469,15 +469,21 @@ initial_target = prefill_target = reset_target = fixed_slots
     661.5 → 662，不静默截断），cap 处包络严格 0，0/非有限 = 关闭。
   - 以上计入 `conceal_loss_slots++`；PLC 失败/几何错误另计。PCM 与 Opus 两条路径互斥。
 - 已知的亚槽洞 `P < m`：先按源/网络分类填洞；PCM 与槽级 Missing 用**同一个**
-  `PcmConcealer`、同一套按帧状态，洞结束后再对真实包开头做恢复 crossfade；Opus 走
-  `decode_plc`。洞触及的网格槽数计入对应 conceal 分账。
+  `PcmConcealer`、同一套按帧状态。带亚槽洞的真实包**不能**在洞补完前推进历史或结束
+  episode（否则最近 10ms 模板会读到未来包）；该包的 `push_real_slot_to_history` /
+  episode 结束都推迟到 `P == m`。结算顺序是：结束洞的 episode → 把原始真实 PCM 推进
+  历史 → 对真实包开头用**洞的实际末样本**做一次恢复 crossfade。因此洞后的槽级缺口
+  从 `t=0` / 新 cap 重新开始，不继承洞的 elapsed/gain；槽级 Fill 之后紧跟亚槽洞时也
+  只有这一次恢复 crossfade（不会叠加 Fill 槽尾淡入）。Opus 走 `decode_plc`，defer
+  顺序相同。洞触及的网格槽数计入对应 conceal 分账。
 - 长洞跳转：若下一个可用包的精确起点 `m_next` 与 P 的差超过 PLC 上限（`max_plc_slots × F`），
   不逐槽掩盖，直接静音跳到 `m_next − T`（深度 T），继续播放；这是输出侧跳跃，不是 drop/epoch。
   `max_plc_ms` 只保留给这条跳转几何/时间线；PCM 合成时长由 `pcm_fill_ms` 单独决定。
 - 恢复：每个 PCM 掩盖槽结束后置 `continuity_pending_`，下一段真实音频用约 1.33ms 的
-  按声道 crossfade 从掩盖末样本接回；如果掩盖已经 cap 到 0，则自然从 0 淡入。槽缝、
-  掩盖起点/历史环回与恢复点都只改输出样本、不动时间轴；`--disable-splice` 关闭这些
-  crossfade（掩盖的时间包络仍生效）。
+  按声道 crossfade 从掩盖末样本接回；亚槽洞的起点是该洞**实际输出的末样本**（PCM fill /
+  静音 0 / PLC 末样本），不是槽级 Fill 的尾样本；如果掩盖已经 cap 到 0，则自然从 0
+  淡入。槽缝、掩盖起点/历史环回与恢复点都只改输出样本、不动时间轴；
+  `--disable-splice` 关闭这些 crossfade（掩盖的时间包络仍生效）。
 - **miss 与 conceal 的分账**：`missing_slots` 是播放窗口缺失槽总数（按槽计）；
   `conceal_source_slots` / `conceal_loss_slots` 分别是其中被判为源断档 / 网络侧且实际执行了
   掩盖（PLC/渲染）的槽数。一个槽可能只有一部分帧被掩盖（`pcm_fill_ms` 在槽中间截止），

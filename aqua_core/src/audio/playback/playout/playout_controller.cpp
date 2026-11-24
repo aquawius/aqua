@@ -938,6 +938,7 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     }
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
+    real_slot_history_pending_ = false; // 重锚丢弃当前时间线的未结算真实槽
     consecutive_out_of_window_.store(0, std::memory_order_relaxed);
     consecutive_late_.store(0, std::memory_order_relaxed);
     // 时间线跳变/重锚：旧时间线的 PCM 不得作为新落点的掩盖语料。
@@ -1693,6 +1694,12 @@ void PlayoutController::apply_hole_recovery_splice() noexcept
 //  - Missing/WrongSize：输出静音，下一段真实音频从 0 淡入。
 void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
 {
+    // 亚槽洞的 Valid 包：历史推进/episode 结束都推迟到 P==m（洞已补完），恢复
+    // crossfade 也由 finalize_deferred_real_slot 用洞的真实末样本做——这里若再按
+    // last_samples_ 做一次就会和洞恢复 seam 叠成 double crossfade。
+    if (kind == SlotKind::Valid && real_slot_history_pending_) {
+        return;
+    }
     if (current_slot_.size() != slot_bytes_ || last_samples_.size() != channels_
         || channels_ == 0) {
         return;
@@ -1726,8 +1733,49 @@ void PlayoutController::apply_slot_continuity(SlotKind kind) noexcept
     }
 }
 
+// 亚槽洞结算：调用时 P 已到真实包精确起点 m。洞的模板只可能来自 m 之前的真实
+// 历史（defer 期间没有 push/note），所以这里是"先结束 episode、再收真实语料、
+// 最后恢复 splice"的唯一顺序点。
+void PlayoutController::finalize_deferred_real_slot() noexcept
+{
+    if (!real_slot_history_pending_) {
+        return;
+    }
+    real_slot_history_pending_ = false;
+    // reset_conceal_state 会清 hole_recovery_pending_，恢复决定必须在它之前取。
+    const bool recovery = hole_recovery_pending_ || continuity_pending_;
+#if AQUA_CLIENT_RT_DEBUG_LOG
+    if (concealed_frames_ != 0) {
+        log_debug_fmt(
+            "event=playout.conceal_end expected_slots={} concealed_frames={} "
+            "run_slots={} mode={} deferred=1",
+            clock_.sequence(), concealed_frames_, consecutive_plc(), deferred_real_mode_);
+    }
+#endif
+    reset_conceal_state(false); // 洞 episode 到此结束：下一槽级缺口从 t=0/cap 重开
+    push_real_slot_to_history(); // 原始真实 PCM，必须在恢复 splice 改写 current_slot_ 前
+    if (recovery) {
+        // 用洞的实际末样本（PCM fill 末样本 / 静音 0 / PLC 末样本）做唯一一次
+        // 恢复 crossfade；不叠加 apply_slot_continuity 的槽尾淡入。
+        splice_head(current_slot_, hole_recovery_last_.data(), fade_frames());
+    }
+    continuity_pending_ = false;
+    if (channels_ != 0 && frame_count_ != 0 && last_samples_.size() == channels_
+        && current_slot_.size() == slot_bytes_) {
+        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+            last_samples_[ch]
+                = sample_at(current_slot_, (frame_count_ - 1) * channels_ + ch);
+        }
+    }
+}
+
 PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
 {
+    // 理论上 pending 在 P==m 的下一拍开头就结算；这里兜底，绝不让旧槽的 flag
+    // 污染新拉到的包。
+    if (real_slot_history_pending_) {
+        finalize_deferred_real_slot();
+    }
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
     current_slot_conceal_frames_ = 0;
@@ -1782,7 +1830,14 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
                 }
                 current_slot_valid_ = true;
                 current_slot_arrival_ns_ = pulled.arrival_ns;
-                note_real_audio("decoded");
+                // 亚槽洞：真实包起点 m 在播放头之后。它的 PCM 不能先进历史/结束
+                // episode，否则洞 [P,m) 的模板会读到未来样本；推迟到 P==m 结算。
+                if (clock_.media_frames() < clock_.packet_start()) {
+                    real_slot_history_pending_ = true;
+                    deferred_real_mode_ = "decoded";
+                } else {
+                    note_real_audio("decoded");
+                }
                 current_slot_kind_ = SlotKind::Valid;
                 return current_slot_kind_;
             }
@@ -1796,7 +1851,12 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
             // 不再二次 memcpy。
             current_slot_valid_ = true;
             current_slot_arrival_ns_ = pulled.arrival_ns;
-            note_real_audio("pcm");
+            if (clock_.media_frames() < clock_.packet_start()) {
+                real_slot_history_pending_ = true;
+                deferred_real_mode_ = "pcm";
+            } else {
+                note_real_audio("pcm");
+            }
             current_slot_kind_ = SlotKind::Valid;
             return current_slot_kind_;
         }
@@ -1984,6 +2044,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 // 否则依赖 epoch 判断"时间线断过"的消费者在设备切换这条路上看不见跳变。
                 clock_.reanchor_to(desired);
                 current_slot_valid_ = false;
+                real_slot_history_pending_ = false; // 设备停顿：未结算槽随旧时间线丢弃
                 reset_conceal_state(true);
                 consecutive_out_of_window_.store(0, std::memory_order_relaxed);
                 stream_restart_reanchor_.fetch_add(1, std::memory_order_relaxed);
@@ -2135,6 +2196,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 store_->reanchor_play_floor_to(k); // floor 同步
                 clock_.jump_to_media(target, k);   // ratchet 非时间线断裂：不 bump epoch
                 current_slot_valid_ = false;       // m 由恢复后 load_next_slot 喂真实值
+                real_slot_history_pending_ = false;
             }
         }
     } else if (frontier_empty && !src_silence) {
@@ -2205,6 +2267,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         clock_.reanchor_to_media(p_target, k); // 真跳变（丢音频）：epoch++
         current_slot_valid_ = false;
         current_slot_arrival_ns_ = 0;
+        real_slot_history_pending_ = false;
         continuity_pending_ = true;
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
         const auto depth = content_head > p_target ? content_head - p_target : 0ull;
@@ -2241,6 +2304,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         result.silence_frames = fill_silence(output, complete_frames);
         produced = complete_frames;
         current_slot_valid_ = false;
+        real_slot_history_pending_ = false;
         continuity_pending_ = true;
         std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     }
@@ -2269,6 +2333,14 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             case SlotKind::WrongSize:
                 break;
             }
+        }
+
+        // 亚槽洞已补到真实包精确起点 m：此时才结束洞的 conceal episode、把真实槽
+        // 推进历史，并做恢复 crossfade。放在取包之后、写真实样本之前，保证洞的
+        // 模板只含洞前历史，恢复 splice 用的也是洞的实际末样本。
+        if (real_slot_history_pending_
+            && clock_.media_frames() >= clock_.packet_start()) {
+            finalize_deferred_real_slot();
         }
 
         const std::uint64_t P = clock_.media_frames();
@@ -2393,6 +2465,15 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                         plc_slots_.fetch_add(touched, std::memory_order_relaxed);
                         result.plc_slots += touched;
                         result.missing_slots += touched;
+                        if (real_slot_history_pending_) {
+                            // 洞的真实末样本（PLC 帧尾），供 P==m 的恢复 crossfade。
+                            const auto* last_frame
+                                = dst + static_cast<std::size_t>(n - 1) * frame_bytes_;
+                            const std::span<const std::byte> frame(last_frame, frame_bytes_);
+                            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                                hole_recovery_last_[ch] = sample_at(frame, ch);
+                            }
+                        }
                         produced += n;
                         clock_.advance(n);
                         continue;
@@ -2411,8 +2492,19 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
             }
             result.missing_slots += slots_touched;
             produced += hole;
+            // 洞的实际末样本（PCM fill / 静音 0 / 失败静音）——deferred Valid 包在
+            // P==m 的恢复 crossfade 只能从这里出发，不能再用槽级 last_samples_。
+            if (real_slot_history_pending_) {
+                const auto* last_frame
+                    = dst + static_cast<std::size_t>(hole - 1) * frame_bytes_;
+                const std::span<const std::byte> frame(last_frame, frame_bytes_);
+                for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                    hole_recovery_last_[ch] = sample_at(frame, ch);
+                }
+            }
             clock_.advance(hole); // P→m，不跨包尾
-            if (clock_.media_frames() == m && hole_recovery_pending_) {
+            if (!real_slot_history_pending_ && clock_.media_frames() == m
+                && hole_recovery_pending_) {
                 apply_hole_recovery_splice();
             }
             continue;
@@ -2611,6 +2703,7 @@ void PlayoutController::reset() noexcept
     last_generation_ = 0;
     current_slot_valid_ = false;
     current_slot_arrival_ns_ = 0;
+    real_slot_history_pending_ = false;
     pending_reanchor_ = false;
     // 冷却按墙钟：0 = 从未重锚，第一枪总是允许。
     last_reanchor_ns_ = 0;

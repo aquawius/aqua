@@ -604,6 +604,10 @@ private:
         std::uint32_t max_frames) noexcept;
     // 亚槽洞恢复：把 current_slot_ 真实包的开头从掩盖末样本淡入（每声道）。
     void apply_hole_recovery_splice() noexcept;
+    // 亚槽洞补到真实包精确起点 m 后结算：结束洞的掩盖 episode、把**洞前**取到的
+    // 真实槽推进历史，再用洞的实际末样本（不是掩盖槽尾）做一次恢复 crossfade。
+    // 顺序是契约：历史必须在恢复 splice 改写 current_slot_ 之前推进。
+    void finalize_deferred_real_slot() noexcept;
     [[nodiscard]] bool pcm_conceal_configured() const noexcept
     {
         return policy_.config().concealment && policy_.config().pcm_fill_ms > 0.0;
@@ -751,6 +755,10 @@ private:
     std::uint32_t current_slot_conceal_frames_ = 0; // Fill 槽里真正被掩盖的帧数
     std::vector<float> hole_recovery_last_; // 亚槽洞最后一个输出样本/声道
     bool hole_recovery_pending_ = false;
+    // Valid 包带亚槽洞 [P,m)：不能把该包推进历史/结束 episode，否则洞的重播模板
+    // 会读到未来 PCM。推迟到 P 到达 m（finalize_deferred_real_slot）再结算。
+    bool real_slot_history_pending_ = false;
+    const char* deferred_real_mode_ = "pcm"; // 仅调试日志用
     // 下一个"真实音频槽"需要从静音/掩盖/PLC 淡入（中间发生过 Missing/PLC/Fill）。
     bool continuity_pending_ = false;
     // 每个声道的末样本（沿用上一槽结尾），跨槽淡入的起点。

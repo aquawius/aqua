@@ -164,8 +164,9 @@ TEST(PlayoutPcmFillTest, ConsecutiveGapsDecay)
         r[i] = rms(rig.out);
         std::printf("FILL decay[%d] rms=%.4f fill=%u\n", i, r[i], hole.fill_slots);
     }
-    EXPECT_LT(r[2], r[0]) << "连续掩盖必须随时间衰减";
-    EXPECT_LT(r[2], r[1]) << "连续掩盖必须随时间衰减";
+    EXPECT_GT(r[0], r[1]) << "连续掩盖必须随槽严格衰减";
+    EXPECT_GT(r[1], r[2]) << "连续掩盖必须随槽严格衰减";
+    EXPECT_GT(r[0], r[2]);
 }
 
 // 4) 恢复淡入：缺口后的第一个真实槽前 fade 帧必须是"掩盖末样本 → 真实样本"的
@@ -203,6 +204,87 @@ TEST(PlayoutPcmFillTest, RecoveryRampsIn)
     EXPECT_GT(std::fabs(out[96]), 0.1f);
 }
 
+// 4b) 亚槽洞恢复 seam（MED 回归）：槽级 Fill 之后紧跟一个亚槽洞 [P,m) 时，
+//     apply_slot_continuity（用 Fill 槽尾）和 apply_hole_recovery_splice（用洞尾）
+//     不能同时生效。恢复 crossfade 必须以**洞的实际末样本**为起点，且只做一次。
+//     夹具：3 个真实槽 → 1 个 Missing Fill 槽 → 下一包 m=1000（P=960，洞 40 帧）。
+//     洞尾 = 洞最后一个样本；真实包首帧按 tail→real[0] 的线性 ramp 接入。
+TEST(PlayoutPcmFillTest, SubSlotHoleRecoverySplicesFromTheHoleTailOnly)
+{
+    constexpr std::uint32_t hole = 40;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0; // 不做起播跳，P 从 0 连续走到 720
+    policy.reanchor_after_rejects = 1000;
+    policy.max_plc_ms = 50.0;
+    policy.pcm_fill_ms = 50.0;
+    policy.splice = true;
+    auto created = PlayoutController::create(
+        32, kF, kBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+    c.set_sample_rate(kRate);
+    // 全 u64 push：u16 会话的 pull 不带 media_frame，构造不出亚槽洞。
+    for (std::uint64_t s = 0; s < 3; ++s) {
+        ASSERT_EQ(c.push(s, s * kF, static_cast<std::uint32_t>(s * kF), 0x1u,
+                      aqua::net::kRtpPayloadTypePcm, sine_slot(s), s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 3; ++i) { // 3 个真实槽播完，P=720
+        now += 1'000'000ull;
+        const auto r = c.pull(out, now);
+        ASSERT_EQ(r.frames_filled, kF);
+    }
+    ASSERT_EQ(c.playhead_media(), 720u);
+
+    // 先 push seq4（m=1000），让内容前沿非空：否则 u64 会话抽干后会进 Starved
+    // hold 而不是 Missing/Fill。
+    ASSERT_EQ(c.push(4ull, 1000ull, 1000u, 0x1u, aqua::net::kRtpPayloadTypePcm,
+                  sine_slot(4), 4),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    now += 1'000'000ull;
+    const auto fill_pull = c.pull(out, now); // 槽级 Missing → Fill [720,960)，P→960
+    ASSERT_EQ(fill_pull.fill_slots, 1u);
+    ASSERT_EQ(c.playhead_media(), 960u);
+    const std::vector<std::byte> fill_slot = out;
+    const auto* fill_s = reinterpret_cast<const float*>(fill_slot.data());
+    const float fill_tail = fill_s[kF - 1];
+
+    std::vector<std::byte> hole_out(static_cast<std::size_t>(hole) * kBytes);
+    now += 1'000'000ull;
+    const auto hole_pull = c.pull(hole_out, now);
+    ASSERT_EQ(hole_pull.frames_filled, hole);
+    ASSERT_EQ(c.playhead_media(), 1000u);
+    const auto* hole_s = reinterpret_cast<const float*>(hole_out.data());
+    const float hole_tail = hole_s[hole - 1];
+
+    // P==m 的下一拍：结算真实槽并输出恢复段。
+    now += 1'000'000ull;
+    const auto real_pull = c.pull(out, now);
+    ASSERT_EQ(real_pull.frames_filled, kF);
+    const auto* out_s = reinterpret_cast<const float*>(out.data());
+    const auto payload = sine_slot(4);
+    const auto* real = reinterpret_cast<const float*>(payload.data());
+
+    constexpr std::uint32_t fade = 64; // 1.33ms @48k
+    ASSERT_GT(std::fabs(hole_tail - real[0]), 0.01f)
+        << "夹具必须让洞尾与真实首帧有可测差，否则无法区分洞尾/Fill 尾";
+    std::printf("FILL hole_splice hole_tail=%.5f fill_tail=%.5f real0=%.5f out0=%.5f\n",
+        hole_tail, fill_tail, real[0], out_s[0]);
+    for (std::uint32_t f = 0; f < fade; ++f) {
+        const float t = static_cast<float>(f + 1) / static_cast<float>(fade);
+        const float expected = hole_tail * (1.0f - t) + real[f] * t;
+        // 唯一一次 crossfade：从洞的真实末样本到真实首帧；不等式中若叠加了
+        // apply_slot_continuity 的 Fill 槽尾淡入，首帧会偏离该公式。
+        EXPECT_NEAR(out_s[f], expected, 1e-6f)
+            << "fade 帧 " << f << " 不是从洞末样本起的一次性恢复";
+    }
+    EXPECT_NEAR(out_s[fade], real[fade], 1e-6f);
+    EXPECT_EQ(c.concealed_frames(), 0u) << "真实槽结算后洞 episode 必须归零";
+}
+
 // 5) 无缝：最后一个真实槽 → 缺口槽，相邻帧差不超满幅 1/8。
 TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
 {
@@ -218,7 +300,11 @@ TEST(PlayoutPcmFillTest, NoStepAtTheSeam)
 }
 
 // 5b) 关掉 splice：掩盖起点不做 crossfade（硬拼到历史语料），与开 splice 的
-// 软接缝可区分。旧实现的"原样重复上一槽首样本"语义已随 P1 时间域掩盖删除。
+//    软接缝逐样本可区分。P1 之后不可能再"原样重复上一槽"（时间包络 + 模板），
+//    所以这里用更强的精确关系锁死两种情况：
+//      hard[0] = 未淡化的模板首样本；
+//      soft[0] = tail·(1−1/fade) + hard[0]·(1/fade)（按声道线性接入）；
+//      fade 之后两者逐位相同（splice 只该影响开头 fade 帧）。
 TEST(PlayoutPcmFillTest, SpliceDisabledLeavesTheHardConcealSeam)
 {
     Rig hard;
@@ -227,7 +313,8 @@ TEST(PlayoutPcmFillTest, SpliceDisabledLeavesTheHardConcealSeam)
     (void)hard.pull();
     const auto* hard_prev_s = reinterpret_cast<const float*>(hard_prev.data());
     const auto* hard_s = reinterpret_cast<const float*>(hard.out.data());
-    const auto hard_step = std::fabs(hard_s[0] - hard_prev_s[kF - 1]);
+    const float tail = hard_prev_s[kF - 1];
+    const float hard_step = std::fabs(hard_s[0] - tail);
 
     Rig soft;
     ASSERT_TRUE(make_pcm_rig(soft, 50.0, /*splice=*/true));
@@ -235,11 +322,27 @@ TEST(PlayoutPcmFillTest, SpliceDisabledLeavesTheHardConcealSeam)
     (void)soft.pull();
     const auto* soft_prev_s = reinterpret_cast<const float*>(soft_prev.data());
     const auto* soft_s = reinterpret_cast<const float*>(soft.out.data());
-    const auto soft_step = std::fabs(soft_s[0] - soft_prev_s[kF - 1]);
+    const float soft_step = std::fabs(soft_s[0] - soft_prev_s[kF - 1]);
 
-    std::printf("FILL splice hard_step=%.5f soft_step=%.5f\n", hard_step, soft_step);
-    EXPECT_GT(hard_step, soft_step * 4.0f)
-        << "关闭 splice 后掩盖起点必须保留硬接缝，而不是偷偷 crossfade";
+    constexpr std::uint32_t fade = 64; // 1.33ms @48k（pcm_fade_ms 默认值）
+    const float t0 = 1.0f / static_cast<float>(fade);
+    const float expected_soft0 = tail * (1.0f - t0) + hard_s[0] * t0;
+    std::printf("FILL splice hard_step=%.5f soft_step=%.5f hard0=%.5f soft0=%.5f "
+                "tail=%.5f expected_soft0=%.5f\n",
+        hard_step, soft_step, hard_s[0], soft_s[0], tail, expected_soft0);
+
+    ASSERT_GT(std::fabs(hard_s[0] - tail), 0.01f)
+        << "夹具必须让硬接缝可测（模板首样本 ≠ 上一槽末样本）";
+    EXPECT_GT(hard_step, soft_step) << "关闭 splice 后首样本必须是硬接缝，不是淡化值";
+    // 精确（1e-6）线性接入：软路径的首样本只能由"实际末样本 tail"和未淡化的
+    // hard[0] 决定；如果实现错误地用别人（例如掩盖槽尾）当 splice 起点会立刻失败。
+    EXPECT_NEAR(soft_s[0], expected_soft0, 1e-6f)
+        << "soft 首样本不是 tail→template 的线性 crossfade";
+    EXPECT_NEAR(soft_prev_s[kF - 1], tail, 0.0f) << "两条夹具的前史必须逐位一致";
+    // splice 只影响开头 fade 帧：其后 hard/soft 输出必须逐位相同。
+    for (std::uint32_t f = fade; f < kF; ++f) {
+        ASSERT_EQ(hard_s[f], soft_s[f]) << "splice 影响了 fade 之后的样本 " << f;
+    }
 }
 
 // 6) 护栏：关闭 fill → 整槽静音（写完就该绿）。
@@ -378,9 +481,104 @@ TEST(PlayoutPcmFillTest, S16SlotsAreShapedNotJustRepeated)
         EXPECT_EQ(hole.silence_frames, 0u);
     }
     std::printf("FILL s16 decay[0] rms=%.4f\n", r[0]);
-    EXPECT_LT(r[2], r[0]) << "s16 必须随时间衰减";
-    EXPECT_LT(r[2], r[1]);
+    EXPECT_GT(r[0], r[1]) << "s16 必须随槽严格衰减";
+    EXPECT_GT(r[1], r[2]) << "s16 必须随槽严格衰减";
+    EXPECT_GT(r[0], r[2]);
 }
+// 8b) 立体声输出：两个声道内容不同（L≠R），但共用同一个标量增益。
+//     锁三件事：① 输出 L≠R（没有 downmix，也没有左右交换）；② 每帧
+//     outL/srcL == outR/srcR（同一个增益）；③ outL/outR 与 srcL/srcR 一致
+//     （比例保持，不是把某一路上混到另一路）。splice 关闭以去掉首段 crossfade。
+namespace {
+constexpr std::uint32_t kStereoBytes = 8;
+
+float stereo_left(std::uint64_t n)
+{
+    return 0.30f * static_cast<float>(
+        std::sin(2.0 * 3.14159265358979323846 * 330.0 * static_cast<double>(n) / 48000.0));
+}
+
+float stereo_right(std::uint64_t n)
+{
+    return 0.18f * static_cast<float>(
+        std::sin(2.0 * 3.14159265358979323846 * 470.0 * static_cast<double>(n) / 48000.0
+            + 0.4));
+}
+
+std::vector<std::byte> stereo_slot(std::uint64_t slot)
+{
+    std::vector<std::byte> data(static_cast<std::size_t>(kF) * kStereoBytes);
+    auto* s = reinterpret_cast<float*>(data.data());
+    for (std::uint32_t i = 0; i < kF; ++i) {
+        const auto n = slot * kF + i;
+        s[static_cast<std::size_t>(i) * 2] = stereo_left(n);
+        s[static_cast<std::size_t>(i) * 2 + 1] = stereo_right(n);
+    }
+    return data;
+}
+} // namespace
+
+TEST(PlayoutPcmFillTest, StereoConcealKeepsPerChannelContentAndSharedGain)
+{
+    auto created = PlayoutController::create(
+        32, kF, kStereoBytes, std::byte { 0 }, policy_with(50.0, /*splice=*/false),
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& c = **created;
+    c.set_sample_rate(kRate);
+    for (std::uint64_t s = 0; s < 3; ++s) {
+        ASSERT_EQ(c.push(static_cast<std::uint16_t>(s), 0, 0,
+                      aqua::net::kRtpPayloadTypePcm, stereo_slot(s), s),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kStereoBytes);
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 3; ++i) {
+        now += 1'000'000ull;
+        (void)c.pull(out, now);
+    }
+    now += 1'000'000ull;
+    const auto gap = c.pull(out, now);
+    ASSERT_EQ(gap.fill_slots, 1u);
+    ASSERT_EQ(gap.silence_frames, 0u);
+    const auto* fill = reinterpret_cast<const float*>(out.data());
+    constexpr std::uint64_t template_start = kF; // 3 槽历史 → 最近 10ms = 槽 1..2
+
+    double worst_ratio_mismatch = 0.0;
+    double worst_lr_ratio_mismatch = 0.0;
+    double max_lr_diff = 0.0;
+    std::uint32_t compared = 0;
+    for (std::uint32_t i = 0; i < kF; ++i) {
+        const auto l = static_cast<double>(fill[static_cast<std::size_t>(i) * 2]);
+        const auto r = static_cast<double>(fill[static_cast<std::size_t>(i) * 2 + 1]);
+        const auto src_l = static_cast<double>(stereo_left(template_start + i));
+        const auto src_r = static_cast<double>(stereo_right(template_start + i));
+        max_lr_diff = std::max(max_lr_diff, std::fabs(l - r));
+        if (std::fabs(src_l) < 0.02 || std::fabs(src_r) < 0.02) {
+            continue;
+        }
+        ++compared;
+        const double ratio_l = l / src_l;
+        const double ratio_r = r / src_r;
+        worst_ratio_mismatch = std::max(
+            worst_ratio_mismatch, std::fabs(ratio_l - ratio_r));
+        const double out_ratio = l / r;
+        const double src_ratio = src_l / src_r;
+        worst_lr_ratio_mismatch = std::max(worst_lr_ratio_mismatch,
+            std::fabs(out_ratio - src_ratio) / std::max(1.0, std::fabs(src_ratio)));
+    }
+    std::printf("FILL stereo fill=%u compared=%u max_lr_diff=%.5f "
+                "ratio_mismatch=%.3e lr_ratio_mismatch=%.3e\n",
+        gap.fill_slots, compared, max_lr_diff, worst_ratio_mismatch,
+        worst_lr_ratio_mismatch);
+    ASSERT_GT(compared, 100u) << "夹具必须留下足够的两声道非静音帧";
+    EXPECT_GT(max_lr_diff, 0.01) << "L/R 输出不能相同（不得 downmix 或交换声道）";
+    EXPECT_LT(worst_ratio_mismatch, 1e-4)
+        << "两声道不是同一个标量增益（outL/srcL != outR/srcR）";
+    EXPECT_LT(worst_lr_ratio_mismatch, 1e-4)
+        << "outL/outR 与 srcL/srcR 不一致（比例被破坏，疑似 downmix/串音）";
+}
+
 // 9) 全局开关：--disable-concealment / jb_disable_concealment 同时关掉 PCM 渲染器
 //    与 Opus decode_plc；两条路径不叠加，关闭时缺口是纯静音。
 namespace {

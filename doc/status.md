@@ -25,16 +25,17 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 ## 2. 测试基线
 
 - **当前基线（0.5.0-alpha5 + PCM 掩盖 P0/P1，2026-11-24）**：Debug 与 Release
-  各 1087 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。相对 1073：
+  各 1091 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。相对 1073：
   PCM 掩盖质量基线（P0）新增 6 个用例，时间域 PCM 掩盖（P1）新增 4 个
   （帧状态/精确 cap/亚槽洞共用渲染器/全局开关），PCM 历史环按采样率换算新增 3 个
   （48k 逐位 golden、48k/96k/192k 窗口、96k 输出级历史内容），PCM 模板收口
-  （最近 10ms 回归改写既有用例、cap 取整策略新增 1 个）；另有既有断言强化
-  （ptime 不变性 1e-6、恢复 crossfade 公式）不改变用例数。此前 0.5.0-alpha5 的构成：P0
-  毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit 清理 P2（客户端 ptime
-  毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、P4（固定 target
-  毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present 位图 / 毫秒映射）
-  新增 7 个，Android JNI v2 `DoubleArray` 毫秒负载装配新增 4 个。
+  （最近 10ms 回归改写既有用例、cap 取整策略新增 1 个），PCM 亚槽洞模板顺序修复
+  +4（洞前模板/恢复 seam/立体声共享增益/开播短历史与 over-cap）；另有既有断言强化
+  （ptime 不变性 1e-6、恢复 crossfade 公式、连续衰减与硬接缝）不改变用例数。此前
+  0.5.0-alpha5 的构成：P0 毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit
+  清理 P2（客户端 ptime 毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、
+  P4（固定 target 毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present
+  位图 / 毫秒映射）新增 7 个，Android JNI v2 `DoubleArray` 毫秒负载装配新增 4 个。
 - **历史基线（Core+CLI 代码整理收尾，2026-11-22）**：964 个。0.5.0 漂移地板修复后
   971；整理期间先 +1（临时 trace 哨兵）= 972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵
   = 964；随后加入仅测试用的稳定性实验 8 个仿真用例 = 972；stall 事件触发评估生产测试 +9
@@ -46,8 +47,8 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；
   Android JNI v2 毫秒负载装配 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；
   时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；
-  PCM 模板收口（最近 10ms）+1 = 1087（注册数以 2026-11-24 全量 ctest 为准）。
-  历史数字仅作记录，不代表回归。
+  PCM 模板收口（最近 10ms）+1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091
+  （注册数以 2026-11-24 全量 ctest 为准）。历史数字仅作记录，不代表回归。
 - PCM 掩盖时间域收口（P0/P1，2026-11-24）：P1 只做时间域合成（40ms 历史 +
   **最近 10ms 模板**重复 + 时间包络），没有 WSOLA/FFT/phase vocoder，也没有瞬态检测。
   P0 质量基线覆盖立体声持续和弦/整数 kHz 分音：1ms RMS 包络在 1/ptime 及谐波上的
@@ -60,6 +61,11 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   旧 2048 帧）。`pcm_fill_ms` 是真实的帧上限（不再借用 `max_plc_slots`，也不是布尔），
   毫秒→帧统一 `std::llround`（44.1k/15ms = 661.5 → 662，不静默截断，0 仍是关闭）；
   `concealed_frames` 取代按槽的连续掩盖计数，`consecutive_plc()` 仅作派生显示。
+  亚槽洞 `P < m` 的模板顺序已收口：带洞的 Valid 包必须等洞补到 `P == m` 才推进历史/
+  结束 episode，洞只读洞前真实历史；结算时先结束 episode、再 push 原始真实 PCM、
+  最后用洞的实际末样本做唯一一次恢复 crossfade，洞后的槽级缺口从新 episode 开始。
+  48k/10ms 与 20ms 的确定性噪声回归锁定洞填充与洞前模板起点相关 >0.99、与未来包起点
+  相关 <0.2；立体声用例锁定 L≠R 内容、同一标量增益与比例保持。
   全局开关硬切为 `--disable-concealment`，同时关闭 PCM 渲染器与 Opus `decode_plc`；
   C API `jb_disable_concealment` 映射同一开关，无新增字段。鼓点/瞬态残余见
   [known_issues.md](known_issues.md)。
