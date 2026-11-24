@@ -148,8 +148,8 @@ object SettingsStore {
 
         val codec = CodecPreference.fromId(text(KEY_CODEC, "").takeIf { it.isNotEmpty() })
         var packet = PacketPreference.fromId(text(KEY_PACKET, "").takeIf { it.isNotEmpty() })
-        if (codec == CodecPreference.OPUS && packet == PacketPreference.MS_2) {
-            // 2 ms 不在 Opus 产品档位里；旧偏好/手改值退回自动。
+        if (codec != CodecPreference.PCM && packet == PacketPreference.MS_2) {
+            // 2 ms 只在显式 PCM 下安全；AUTO 也可能协商到 Opus。
             packet = PacketPreference.AUTO
         }
         val storedOpus = number(KEY_OPUS_KBPS, 0)

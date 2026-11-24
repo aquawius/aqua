@@ -205,8 +205,8 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
                     controller.updateStream {
                         it.copy(
                             codec = codec,
-                            // Opus 产品档位没有 2 ms；切到 Opus 时把非法档位退回自动。
-                            packet = if (codec == CodecPreference.OPUS &&
+                            // 2 ms 只在显式 PCM 下安全；切到其它 codec 时退回自动。
+                            packet = if (codec != CodecPreference.PCM &&
                                 it.packet == PacketPreference.MS_2
                             ) {
                                 PacketPreference.AUTO

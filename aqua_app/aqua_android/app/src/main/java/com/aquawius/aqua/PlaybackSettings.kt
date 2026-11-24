@@ -176,9 +176,9 @@ enum class PacketPreference(val ms: Double, val label: String) {
         fun fromId(id: String?): PacketPreference =
             entries.firstOrNull { it.name == id } ?: AUTO
 
-        /** Opus 的产品档位不包含 2 ms；其余 codec（含自动）显示完整菜单。 */
+        /** 2 ms 只有显式选择 PCM 时才安全；Opus 与“自动”都可能落到 Opus。 */
         fun optionsFor(codec: CodecPreference): List<PacketPreference> =
-            if (codec == CodecPreference.OPUS) entries.filter { it != MS_2 } else entries
+            if (codec == CodecPreference.PCM) entries else entries.filter { it != MS_2 }
     }
 }
 
