@@ -572,7 +572,7 @@ private fun MetricsSection(
         metrics = audioMetrics(format),
     )
 
-    if (d != null && format != null) {
+    if (d?.isUsable == true && format != null) {
         MetricGroupCard(
             "会话",
             Icons.Filled.Code,
