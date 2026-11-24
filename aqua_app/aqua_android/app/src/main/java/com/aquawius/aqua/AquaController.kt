@@ -244,12 +244,26 @@ class AquaController(
      */
     fun connect(reconnect: Boolean = false) {
         if (destroyed || isRunning || connecting || stopping) return
+        val port = serverPort.trim().toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            // 不静默改成 50051：否则界面显示 99999、实际连到默认端口，很难排查。
+            connectAttempted = true
+            hasEverPlayed = false
+            userDisconnected = false
+            reconnectAllowed = false
+            connecting = false
+            reconnecting = false
+            stopping = false
+            state = AquaRuntimeState.STOPPED
+            lastError = "控制端口无效（需要 1–65535）"
+            appendLog("连接失败: $lastError")
+            return
+        }
         onConnectRequested?.invoke()
 
         val snapshot = AquaNativeConfig(
             serverIp = serverIp.trim().ifBlank { SettingsStore.DEFAULT_SERVER_IP },
-            serverPort = serverPort.trim().toIntOrNull()?.takeIf { it in 1..65535 }
-                ?: SettingsStore.DEFAULT_SERVER_PORT.toInt(),
+            serverPort = port,
             clientName = clientName.trim().ifBlank { "aqua_android" },
             udpPortOverride = udpPortOverride.trim().toIntOrNull()
                 ?.takeIf { it in 1..65535 } ?: 0,

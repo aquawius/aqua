@@ -171,6 +171,7 @@ destroy
 
 1. **数值合法性不在 C 边界重复**：finite/range、`fixed` 与 `floor` 互斥、容量
    4..512 槽换算等由 core 在 `start()` 前拒绝；App 不再预校验，只显示返回的原因。
+   控制端口是唯一例外：UI 在连接前检查 1–65535，避免静默回落到默认端口。
 2. **请求值不是生效值**：`request_codec` / `request_packet_ms` /
    `request_opus_kbps` 是握手偏好；实际 codec / 打包时长 / 码率从
    `aqua_connect_result_t` 读。
