@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -554,18 +555,24 @@ TEST(PlayoutPcmConcealQualityTest, ConcealOutputIsPtimeInvariantForTheSameMediaG
             gap_frames);
         const double rec_max = max_abs_diff(pair.a->captured, pair.b->captured,
             gap_start + gap_frames, recovery_frames);
-        std::printf("CONCEAL_QUALITY ptime_invariance %s gap_max=%.6f gap_rms=%.6f "
-                    "recovery_max=%.6f\n",
+        std::printf("CONCEAL_QUALITY ptime_invariance %s gap_max=%.9f gap_rms=%.9f "
+                    "recovery_max=%.9f\n",
             pair.name, gap_max, gap_rms, rec_max);
-        EXPECT_LE(gap_max, 0.01) << pair.name << " 掩盖输出在相同媒体时间上不一致";
-        EXPECT_LE(gap_rms, 0.005) << pair.name << " 掩盖输出 RMS 差过大";
-        EXPECT_LE(rec_max, 0.01) << pair.name << " 恢复段输出在相同媒体时间上不一致";
+        // P1 的渲染状态全按帧推进、与 pull/slot 分块无关：同一媒体时间必须逐位相同。
+        // 留 1e-6 只吸收打印/累加误差，不允许再回落到"指标近似"的 0.01 量级。
+        EXPECT_LE(gap_max, 1e-6) << pair.name << " 掩盖输出在相同媒体时间上不一致";
+        EXPECT_LE(gap_rms, 1e-6) << pair.name << " 掩盖输出 RMS 差过大";
+        EXPECT_LE(rec_max, 1e-6) << pair.name << " 恢复段输出在相同媒体时间上不一致";
     }
 }
 
-// 9) 48k 逐位 golden：P1 的 40ms 历史窗口在 48k 本来就等于 1920 帧；历史环容量从
-//    2048 改成按采样率换算的 1920 后，输出必须逐位不变（不是"指标仍达标"）。
-//    冲突时先查环回位置/窗口取整，不要放宽成容差断言。
+// 9) 48k 逐位 golden。历史环容量从固定 2048 改成按采样率换算的 1920（40ms）时
+//    48k 输出逐位不变；但"模板 = 最近 10ms"是**有意的语义变更**：缺口不再从
+//    40ms 前开始播，而是从最近 10ms 起点循环，环回点从 40ms 变成 10ms，因此
+//    这个 golden 必须随之更新（新值记录于本次修改，不是放宽断言）。
+//    注意：夹具内容是 1ms 整数 kHz 分音，对 10/40ms 平移同相，所以这个 hash
+//    主要锁环回接缝位置 + 时间包络；"读的是最近 10ms"由下面的噪声相关峰用例
+//    从输出级证明，两者不互相替代。
 TEST(PlayoutPcmConcealQualityTest, P1OutputAt48kIsBitIdenticalGolden)
 {
     Rig rig;
@@ -584,8 +591,8 @@ TEST(PlayoutPcmConcealQualityTest, P1OutputAt48kIsBitIdenticalGolden)
     std::printf("CONCEAL_QUALITY p1_golden_48k=0x%016llx frames=%llu\n",
         static_cast<unsigned long long>(hash),
         static_cast<unsigned long long>(rig.captured.size()));
-    EXPECT_EQ(hash, 0x782cb094ffe68fa7ull)
-        << "P1 48k 输出逐位 golden（记录于 26c0156；改历史环容量不得改样本）";
+    EXPECT_EQ(hash, 0xebf71f1679eaae30ull)
+        << "P1 48k 输出逐位 golden（模板 40ms→最近 10ms 后重录；改回旧模板会立刻变红）";
 }
 
 // 10) 历史窗口按采样率换算，不是固定 2048 帧：96k 必须 3840（40ms），192k 7680。
@@ -616,17 +623,16 @@ TEST(PlayoutPcmConcealQualityTest, HistoryWindowIs40msAtEverySampleRate)
     }
 }
 
-// 11) 输出级证明：96k 缺口的第一段掩盖必须来自 40ms 前（3840 帧）的真实 PCM，
-//    而不是旧实现截断后的 21.3ms（2048 帧）。用确定性噪声源 + splice 关闭，
-//    使两段候选历史互不相关；相关峰直接指向真实读取位置。
+// 11) 输出级证明（Fix 1 回归）：缺口的第一段掩盖必须来自**最近 10ms**真实 PCM，
+//    不是 40ms 历史的最老一段，也不是旧的 2048 帧截断。用确定性噪声源 + splice
+//    关闭，使各候选段互不相关；相关峰唯一指向真实读取位置。
+//    历史窗口仍必须是 40ms（上下文/能量），模板窗口单独是 10ms：两个量分开断言，
+//    不再用"历史窗口 = 40ms"顺带证明"读的是 40ms 前"。
 namespace {
-constexpr std::uint32_t kProbeRate = 96000;
-constexpr std::uint32_t kProbeFrames = 192; // 2ms
-constexpr std::uint32_t kProbeBytes = 4;    // mono f32
-constexpr std::uint64_t kProbeGapStart = 120ull * kProbeRate / 1000;
-constexpr std::uint64_t kProbeGapEnd = 140ull * kProbeRate / 1000;
-constexpr std::uint32_t kProbeHistory40 = 40u * kProbeRate / 1000; // 3840
-constexpr std::uint32_t kProbeHistoryOld = 2048; // 旧固定容量
+constexpr std::uint32_t kProbeBytes = 4; // mono f32
+constexpr std::uint64_t kProbeGapStartMs = 120;
+constexpr std::uint64_t kProbeGapEndMs = 140;
+constexpr std::uint32_t kProbeOldHistoryFrames = 2048; // 旧固定容量
 
 float probe_sample(std::uint64_t n)
 {
@@ -666,55 +672,110 @@ double probe_correlation(const float* out, std::uint64_t source_start, std::uint
 
 TEST(PlayoutPcmConcealQualityTest, HistoryAt96kIs40msOfRealSamples)
 {
-    PlayoutPolicyConfig policy;
-    policy.initial_target_ms = 0.0;
-    policy.reanchor_after_rejects = 1000;
-    policy.max_plc_ms = 50.0;
-    policy.pcm_fill_ms = 50.0;
-    policy.splice = false; // 缺口起点不做 crossfade，可直接对源样本
+    // 48k（主采样率）与 96k（旧 2048 截断最明显）都锁；10ms 模板 = ceil(10ms×rate)。
+    for (const std::uint32_t rate : { 48000u, 96000u }) {
+        const std::uint32_t packet_frames = rate / 500; // 2ms
+        const std::uint64_t gap_start = kProbeGapStartMs * rate / 1000;
+        const std::uint64_t gap_end = kProbeGapEndMs * rate / 1000;
+        const auto history_40ms
+            = static_cast<std::uint32_t>((40ull * rate + 999) / 1000);
+        const auto template_10ms
+            = static_cast<std::uint32_t>((10ull * rate + 999) / 1000);
 
-    auto created = PlayoutController::create(512, kProbeFrames, kProbeBytes, std::byte { 0 },
-        policy, AudioEncoding::PCM_F32LE);
-    ASSERT_TRUE(created.has_value());
-    auto& c = **created;
-    c.set_sample_rate(kProbeRate);
-    ASSERT_EQ(c.pcm_conceal_history_frames(), kProbeHistory40);
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 0.0;
+        policy.reanchor_after_rejects = 1000;
+        policy.max_plc_ms = 50.0;
+        policy.pcm_fill_ms = 50.0;
+        policy.splice = false; // 缺口起点不做 crossfade，可直接对源样本
 
-    for (std::uint64_t slot = 0; slot * kProbeFrames < kProbeGapStart; ++slot) {
-        std::vector<std::byte> payload(
-            static_cast<std::size_t>(kProbeFrames) * kProbeBytes);
-        auto* samples = reinterpret_cast<float*>(payload.data());
-        for (std::uint32_t i = 0; i < kProbeFrames; ++i) {
-            samples[i] = probe_sample(slot * kProbeFrames + i);
+        auto created = PlayoutController::create(
+            512, packet_frames, kProbeBytes, std::byte { 0 }, policy,
+            AudioEncoding::PCM_F32LE);
+        ASSERT_TRUE(created.has_value());
+        auto& c = **created;
+        c.set_sample_rate(rate);
+        ASSERT_EQ(c.pcm_conceal_history_frames(), history_40ms)
+            << rate << "Hz 历史窗口仍是 40ms（上下文/能量）";
+        ASSERT_EQ(c.pcm_conceal_template_frames(), template_10ms)
+            << rate << "Hz 重播模板必须是最近 10ms";
+
+        for (std::uint64_t slot = 0; slot * packet_frames < gap_start; ++slot) {
+            std::vector<std::byte> payload(
+                static_cast<std::size_t>(packet_frames) * kProbeBytes);
+            auto* samples = reinterpret_cast<float*>(payload.data());
+            for (std::uint32_t i = 0; i < packet_frames; ++i) {
+                samples[i] = probe_sample(slot * packet_frames + i);
+            }
+            ASSERT_EQ(c.push(static_cast<std::uint16_t>(slot), 0, 0,
+                          aqua::net::kRtpPayloadTypePcm, payload, slot + 1),
+                aqua::net::PacketStorePushResult::Accepted);
         }
-        ASSERT_EQ(c.push(static_cast<std::uint16_t>(slot), 0, 0,
-                      aqua::net::kRtpPayloadTypePcm, payload, slot + 1),
-            aqua::net::PacketStorePushResult::Accepted);
-    }
 
-    constexpr std::uint32_t pull_frames = kProbeRate / 1000; // 1ms
-    std::vector<std::byte> out(static_cast<std::size_t>(pull_frames) * kProbeBytes);
-    std::vector<float> captured(kProbeGapEnd, 0.0f);
-    std::uint64_t now_ns = 1'000'000'000ull;
-    for (std::uint64_t produced = 0; produced < kProbeGapEnd; produced += pull_frames) {
-        const auto r = c.pull(out, now_ns);
-        now_ns += 1'000'000ull;
-        ASSERT_EQ(r.frames_filled, pull_frames);
-        ASSERT_FALSE(r.holding);
-        std::memcpy(captured.data() + produced, out.data(),
-            static_cast<std::size_t>(pull_frames) * kProbeBytes);
-    }
+        const std::uint32_t pull_frames = rate / 1000; // 1ms
+        std::vector<std::byte> out(static_cast<std::size_t>(pull_frames) * kProbeBytes);
+        std::vector<float> captured(gap_end, 0.0f);
+        std::uint64_t now_ns = 1'000'000'000ull;
+        for (std::uint64_t produced = 0; produced < gap_end; produced += pull_frames) {
+            const auto r = c.pull(out, now_ns);
+            now_ns += 1'000'000ull;
+            ASSERT_EQ(r.frames_filled, pull_frames);
+            ASSERT_FALSE(r.holding);
+            std::memcpy(captured.data() + produced, out.data(),
+                static_cast<std::size_t>(pull_frames) * kProbeBytes);
+        }
 
-    // 缺口前 5ms 是历史第一段的开头；窗口 40ms 时应与 gap_start−3840 对齐，
-    // 旧 2048 帧截断则对齐 gap_start−2048。两段噪声互不相关，相关峰唯一。
-    constexpr std::uint32_t probe_frames = 5 * kProbeRate / 1000; // 480
-    const auto* gap_out = captured.data() + kProbeGapStart;
-    const double corr_40ms
-        = probe_correlation(gap_out, kProbeGapStart - kProbeHistory40, probe_frames);
-    const double corr_21ms
-        = probe_correlation(gap_out, kProbeGapStart - kProbeHistoryOld, probe_frames);
-    std::printf("CONCEAL_QUALITY history96 corr_40ms=%.4f corr_2048=%.4f window=%u\n",
-        corr_40ms, corr_21ms, c.pcm_conceal_history_frames());
-    EXPECT_GT(corr_40ms, 0.99) << "96k 掩盖必须从 40ms 历史（3840 帧）读取";
-    EXPECT_LT(std::fabs(corr_21ms), 0.3) << "不得再回落到旧 2048 帧（21.3ms）窗口";
+        // 缺口后 5ms 的输出只可能对齐一个源位置：模板起点（最近 10ms 的最老样本）。
+        // 40ms 历史最老段与 2048 帧截断段都是互不相关的候选，相关峰必须唯一。
+        const std::uint32_t probe_frames = 5 * rate / 1000;
+        const auto* gap_out = captured.data() + gap_start;
+        const double corr_template = probe_correlation(
+            gap_out, gap_start - template_10ms, probe_frames);
+        const double corr_oldest = probe_correlation(
+            gap_out, gap_start - history_40ms, probe_frames);
+        const double corr_2048 = probe_correlation(
+            gap_out, gap_start - kProbeOldHistoryFrames, probe_frames);
+        std::printf("CONCEAL_QUALITY template rate=%u corr_template=%.4f "
+                    "corr_40ms_oldest=%.4f corr_2048=%.4f history=%u template=%u\n",
+            rate, corr_template, corr_oldest, corr_2048,
+            c.pcm_conceal_history_frames(), c.pcm_conceal_template_frames());
+        EXPECT_GT(corr_template, 0.99)
+            << rate << "Hz 首填必须从最近 10ms（" << template_10ms << " 帧）读取";
+        EXPECT_LT(std::fabs(corr_oldest), 0.3)
+            << rate << "Hz 不得再读 40ms 历史的最老段（" << history_40ms << " 帧前）";
+        EXPECT_LT(std::fabs(corr_2048), 0.3)
+            << rate << "Hz 不得回落到旧 2048 帧截断窗口";
+    }
+}
+
+// 12) cap 的毫秒→帧换算只有一条策略：std::llround（最近帧，不静默截断）。
+//     44.1k/15ms = 661.5 → 662；96k/15ms = 1440。cap==0 语义保留：0/负/非有限/
+//     不足半帧仍是 0（关闭）。
+TEST(PlayoutPcmConcealQualityTest, PcmCapFramePolicyRoundsToNearestFrame)
+{
+    const auto cap_at = [](std::uint32_t rate, double fill_ms) {
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 0.0;
+        policy.reanchor_after_rejects = 1000;
+        policy.pcm_fill_ms = fill_ms;
+        const auto frames = std::max(1u, rate / 500); // ~2ms
+        auto created = PlayoutController::create(
+            64, frames, 4, std::byte { 0 }, policy, AudioEncoding::PCM_F32LE);
+        EXPECT_TRUE(created.has_value());
+        auto& c = **created;
+        c.set_sample_rate(rate);
+        return c.pcm_conceal_cap_frames();
+    };
+
+    // 661.5 帧：截断会得到 661（比声明值短），四舍五入才是 662。
+    EXPECT_EQ(cap_at(44100, 15.0), 662u) << "44.1k/15ms 必须 llround 到 662，不是截断 661";
+    EXPECT_EQ(cap_at(96000, 15.0), 1440u) << "96k/15ms = 1440 帧";
+    EXPECT_EQ(cap_at(44100, 50.0), 2205u) << "44.1k/50ms = 2205 帧";
+    EXPECT_EQ(cap_at(48000, 15.0), 720u) << "48k/15ms = 720 帧（既有质量用例口径）";
+
+    // cap==0 语义保留：关闭不是"一帧"。
+    EXPECT_EQ(cap_at(48000, 0.0), 0u);
+    EXPECT_EQ(cap_at(48000, -5.0), 0u);
+    EXPECT_EQ(cap_at(48000, std::numeric_limits<double>::quiet_NaN()), 0u);
+    EXPECT_EQ(cap_at(48000, 0.001), 0u) << "0.048 帧 llround 到 0 = 关闭";
 }

@@ -254,6 +254,9 @@ public:
     [[nodiscard]] std::uint32_t pcm_conceal_cap_frames() const noexcept;
     // 测试/诊断：本会话 PCM 历史窗口帧数（40ms @ 当前采样率；0 = 关闭）。
     [[nodiscard]] std::uint32_t pcm_conceal_history_frames() const noexcept;
+    // 测试/诊断：本会话 PCM 重播模板帧数（最近 10ms @ 当前采样率；0 = 关闭）。
+    // 真实可用模板还受真实历史帧数限制（历史不足 10ms 时更短）。
+    [[nodiscard]] std::uint32_t pcm_conceal_template_frames() const noexcept;
     [[nodiscard]] std::uint64_t stream_restart_reanchor_count() const noexcept
     {
         return stream_restart_reanchor_.load(std::memory_order_relaxed);

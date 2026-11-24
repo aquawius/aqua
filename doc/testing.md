@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1086/1086**（Debug/Release 各 1086 个注册用例） |
+| 用例数 | **1087/1087**（Debug/Release 各 1087 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3，2026-11-24；此前：手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086。均仅作历史记录，**不是当前契约** |
+| 记录时点 | PCM 掩盖模板收口（最近 10ms）+1、cap 毫秒→帧统一 llround，2026-11-24；此前：PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3；手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087。均仅作历史记录，**不是当前契约** |
 
-1086 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1087 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -121,17 +121,25 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 - **PCM 时间域掩盖（P0/P1）**：`PlayoutPcmConcealQualityTest` 用立体声、持续和弦/整数
   kHz 分音（1ms RMS 恒定）锁定五项指标：1/ptime 及其谐波的 1ms RMS 包络调制
   （≤ -10dB）、首填电平（±3dB）、连续掩盖按时间包络而非 g^N、恢复点阶跃、以及
-  2/5/10ms 同一媒体时间缺口的掩盖输出逐样本一致。`PcmCapIsExactFramesNotABoolean`
-  锁定 `pcm_fill_ms` 的真实帧 cap（15ms→720 帧）与槽尾静音记账；
+  2/5/10ms 同一媒体时间缺口的掩盖输出逐样本一致（P1 后收紧到 1e-6，实际为 0）。
+  `PcmCapIsExactFramesNotABoolean` 锁定 `pcm_fill_ms` 的真实帧 cap（15ms→720 帧）与
+  槽尾静音记账；`PcmCapFramePolicyRoundsToNearestFrame` 锁定毫秒→帧只有
+  `std::llround` 一条策略（44.1k/15ms = 661.5 → 662、96k/15ms = 1440），以及
+  0/负/非有限/不足半帧仍是 0（关闭）。
   `ConcealStateIsFrameBasedAndPtimeInvariant` 锁定 `concealed_frames` 取代按槽计数；
   `SubSlotHoleUsesTheSamePcmConcealer` 锁定亚槽洞与槽级 Missing 共用渲染器。
   `HistoryWindowIs40msAtEverySampleRate` 锁定历史窗口 = 40ms@采样率（48k/96k/192k
-  分别为 1920/3840/7680 帧，不是固定 2048）；`HistoryAt96kIs40msOfRealSamples` 用
-  确定性噪声源从输出相关峰证明 96k 缺口读的是 40ms 前（不是 21.3ms）的真实 PCM；
-  `P1OutputAt48kIsBitIdenticalGolden` 锁定 48k 输出逐位不变。
+  分别为 1920/3840/7680 帧，不是固定 2048）；`HistoryAt96kIs40msOfRealSamples` 把
+  **历史窗口（40ms）与重播模板（最近 10ms，48k=480、96k=960）分开断言**：用确定性
+  噪声源从输出相关峰证明 48k/96k 缺口首填读的是最近 10ms（相关 >0.99），而不是
+  40ms 历史最老段或旧 2048 帧截断（相关 <0.3）。`P1OutputAt48kIsBitIdenticalGolden`
+  在历史环容量改造时锁定 48k 逐位不变；模板改成最近 10ms 是有意语义变更，48k
+  golden 随之重录（1ms 整数分音夹具对 10/40ms 平移同相，窗口选择由上面的噪声相关
+  用例证明，两者互补）。
   `GlobalSwitchGatesPcmRendererAndOpusPlc` 锁定 `--disable-concealment` 同时跳过 PCM
   渲染器与 Opus `decode_plc`，且两路不叠加。`--disable-splice` 的硬接缝由
-  `SpliceDisabledLeavesTheHardConcealSeam` 锁定。
+  `SpliceDisabledLeavesTheHardConcealSeam` 锁定；恢复 crossfade 由
+  `RecoveryRampsIn` 按公式逐帧锁定（不再依赖 330Hz 载波的瞬时相位）。
 - **固定毫秒 target**：CLI 契约锁定默认 0、2.5/5/10/20/40/80 原样保留、负值/非有限值/
   `>= T_max` 拒绝、旧布尔拼写按未知选项失败、与 floor 互斥；Core 校验覆盖解析期与
   会话精确几何两套 `T_max`；controller 用例锁定 `policy.fixed_initial_target_slots` 的

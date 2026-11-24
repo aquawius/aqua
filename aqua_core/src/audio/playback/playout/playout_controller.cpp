@@ -120,8 +120,14 @@ bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encodi
 // 采样率预分配；create() 早于真实会话采样率时，set_sample_rate 在开播前一次性
 // 补足。采样率上限 AUDIO_FORMAT_MAX_SAMPLE_RATE（768k → 30720 帧/声道），所以
 // 40ms 在任何合法采样率下都不会被截断。历史从不写回掩盖输出，因此不会
-// 出现"重复已衰减语料 → g^N"的污染。合成第一版是历史重复 + 1.33ms 循环接缝
-// crossfade；没有 WSOLA/FFT/phase vocoder，也不做瞬态检测（P2）。
+// 出现"重复已衰减语料 → g^N"的污染。
+//
+// 40ms 历史只提供上下文/能量（gain0 的 EMA 对比）；**重播模板是最近 10ms**
+// （ceil(10ms×rate/1000) 帧，受真实历史帧数限制，48k=480、96k=960）。一次掩盖
+// 从"最近 10ms 的起点"开始、只循环这 10ms：20ms 缺口 = 最近 10ms 播两遍，
+// 而不是从 40ms 前开始播一段 20ms 的旧语料（那实际是 40–20ms 前的音频）。
+// 合成是模板循环 + 1.33ms 循环接缝 crossfade；没有 WSOLA/FFT/phase vocoder，
+// 也不做瞬态检测（P2）。
 //
 // 增益是**时间**的函数，按秒/帧推进，不按槽：
 //   g(t) = gain0 · 2^(-0.5·t/10ms)                    0 ≤ t ≤ min(40ms, 0.8·cap)
@@ -132,6 +138,7 @@ bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encodi
 namespace {
 
 constexpr double kPcmHistoryMs = 40.0;
+constexpr double kPcmTemplateMs = 10.0; // 重播模板 = 最近 10ms
 constexpr double kPcmExponentialMs = 10.0; // 2^(-0.5·t/10ms)
 constexpr double kPcmEnergyTauMs = 200.0;
 constexpr double kPcmSilenceMsq = 1e-8; // 约 -80dBFS
@@ -146,6 +153,18 @@ std::uint32_t pcm_history_capacity_for_rate(std::uint32_t rate) noexcept
     }
     const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
     const double frames = std::ceil(kPcmHistoryMs * static_cast<double>(bounded_rate) / 1000.0);
+    return static_cast<std::uint32_t>(std::max(1.0, frames));
+}
+
+// 模板容量 = ceil(10ms × rate / 1000) 帧，至少 1 帧；与历史容量同一个 rate 上限，
+// 且 ceil 保证 10ms 不会被取整偷短（48k=480、96k=960、192k=1920）。
+std::uint32_t pcm_template_frames_for_rate(std::uint32_t rate) noexcept
+{
+    if (rate == 0) {
+        return 1;
+    }
+    const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
+    const double frames = std::ceil(kPcmTemplateMs * static_cast<double>(bounded_rate) / 1000.0);
     return static_cast<std::uint32_t>(std::max(1.0, frames));
 }
 
@@ -203,6 +222,7 @@ public:
         ten_ms_frames_ = std::max(1u,
             static_cast<std::uint32_t>(
                 std::llround(10.0 * static_cast<double>(rate) / 1000.0)));
+        template_cap_frames_ = pcm_template_frames_for_rate(rate);
         ema_alpha_ = 1.0 - std::exp(-1.0 / (kPcmEnergyTauMs * 1e-3 * static_cast<double>(rate)));
         recompute_cap();
         end_episode();
@@ -214,6 +234,11 @@ public:
     [[nodiscard]] std::uint32_t history_window_frames() const noexcept
     {
         return history_window_frames_;
+    }
+    // 重播模板容量（最近 10ms）；真实可用模板还受 history_frames() 限制。
+    [[nodiscard]] std::uint32_t template_cap_frames() const noexcept
+    {
+        return template_cap_frames_;
     }
     [[nodiscard]] std::uint64_t elapsed_frames() const noexcept { return elapsed_frames_; }
     [[nodiscard]] bool has_history() const noexcept { return history_frames() != 0; }
@@ -304,9 +329,9 @@ public:
                 --read_remaining_;
             }
             if (read_remaining_ == 0 && elapsed_frames_ < cap_frames_) {
-                // 历史环回：从最老样本继续，接缝用一段 crossfade，避免整段重复的
-                // 周期在环回点产生咔哒。历史长度 <= 40ms，一次 cap 内最多几次。
-                const auto window = history_frames();
+                // 模板环回：回到"最近 10ms"的起点重复，接缝用一段 crossfade，避免
+                // 模板周期在环回点产生咔哒。历史 40ms 只用于能量，不参与重播。
+                const auto window = template_frames();
                 if (window == 0) {
                     break;
                 }
@@ -334,6 +359,13 @@ private:
         return std::min(history_count_, history_window_frames_);
     }
 
+    // 重播模板 = min(真实历史帧数, 最近 10ms 容量)。缺口刚开始、历史不足 10ms 时
+    // 用全部真实历史，不补零也不回退到 40ms。
+    [[nodiscard]] std::uint32_t template_frames() const noexcept
+    {
+        return std::min(history_frames(), template_cap_frames_);
+    }
+
     // 清空环形历史/能量 EMA；容量变化（采样率变化）与显式 reset 共用。
     void clear_history_state() noexcept
     {
@@ -349,15 +381,19 @@ private:
             cap_frames_ = 0;
             return;
         }
+        // 毫秒→帧只允许一条换算策略：std::llround 四舍五入到最近帧（44.1k/15ms =
+        // 661.5 → 662）。cap 是"最多掩盖多久"的上限，取最近帧而不是 static_cast
+        // 静默截断（截断会把 661.5 变成 661，比声明值短一帧且不同采样率下不对称）。
         // 10s 结构性上限，避免异常配置把 uint32 撑爆；正常 50ms 远小于它。
-        const double frames = cap_ms_ * static_cast<double>(rate_) / 1000.0;
-        cap_frames_ = static_cast<std::uint32_t>(
-            std::min(frames, static_cast<double>(rate_) * 10.0));
+        // 0 帧仍表示关闭（cap_ms<=0 / 非有限 / 小到不足半帧）。
+        const double frames = std::min(cap_ms_ * static_cast<double>(rate_) / 1000.0,
+            static_cast<double>(rate_) * 10.0);
+        cap_frames_ = static_cast<std::uint32_t>(std::llround(frames));
     }
 
     void begin() noexcept
     {
-        const auto window = history_frames();
+        const auto window = template_frames();
         if (window == 0 || cap_frames_ == 0) {
             return;
         }
@@ -374,7 +410,8 @@ private:
             splice_from_[ch] = history_[newest * channels_ + ch];
             last_output_[ch] = splice_from_[ch];
         }
-        gain0_ = static_cast<float>(compute_gain0(window));
+        // gain0 仍用 40ms 历史的最后 10ms 均方与 EMA 比值（历史长度不改变口径）。
+        gain0_ = static_cast<float>(compute_gain0(history_frames()));
     }
 
     // 真实音频的短期/中期能量比：只允许衰减（放大留到后续版本）。
@@ -427,6 +464,7 @@ private:
     std::uint32_t cap_frames_ = 0;
     std::uint32_t history_window_frames_ = 0;
     std::uint32_t ten_ms_frames_ = 1;
+    std::uint32_t template_cap_frames_ = 1; // 最近 10ms（ceil）；重播只用这一段
     std::uint32_t fade_frames_cap_ = 0;
     bool splice_enabled_ = true;
     std::uint32_t history_capacity_frames_ = 0;
@@ -1510,8 +1548,8 @@ void PlayoutController::set_sample_rate(std::uint32_t rate) noexcept
     }
     sample_rate_ = rate;
     if (concealer_) {
-        // 纯参数更新（重算 40ms/10ms 窗口与 cap 帧数）；历史保留，当前 episode 结束。
-        // 帧状态必须和 concealer 的 elapsed 一起归零，避免换采样率后计数器错位。
+        // 纯参数更新（重算 40ms 历史/10ms 模板窗口与 cap 帧数）；历史保留，当前 episode
+        // 结束。帧状态必须和 concealer 的 elapsed 一起归零，避免换采样率后计数器错位。
         reset_conceal_state(false);
         concealer_->set_rate(rate);
         concealer_->set_fade_frames(fade_frames());
@@ -1526,6 +1564,11 @@ std::uint32_t PlayoutController::pcm_conceal_cap_frames() const noexcept
 std::uint32_t PlayoutController::pcm_conceal_history_frames() const noexcept
 {
     return concealer_ ? concealer_->history_window_frames() : 0;
+}
+
+std::uint32_t PlayoutController::pcm_conceal_template_frames() const noexcept
+{
+    return concealer_ ? concealer_->template_cap_frames() : 0;
 }
 
 std::uint64_t PlayoutController::opus_plc_cap_frames() const noexcept

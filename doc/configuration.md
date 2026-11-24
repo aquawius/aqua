@@ -335,8 +335,9 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
 | Opus PLC 上限 | 50 ms | `playout_policy.h` `max_plc_ms`；超过转静音；长洞跳转/时间线几何也用它折槽 |
-| PCM 掩盖上限 | 50 ms | `playout_policy.h` `pcm_fill_ms`；**真实帧上限**（`round(ms×rate/1000)`，cap 处包络严格 0）；0 = 关闭 PCM 渲染器 |
-| PCM 历史环 | 40 ms | `PcmConcealer` 按 `ceil(40ms×rate/1000)` 帧预分配（48k=1920、96k=3840、192k=7680）；采样率上限 `AUDIO_FORMAT_MAX_SAMPLE_RATE`=768k（40ms=30720 帧/声道，8ch f32 ≈1MiB）；构造/会话采样率确定时分配、pull 零分配 |
+| PCM 掩盖上限 | 50 ms | `playout_policy.h` `pcm_fill_ms`；**真实帧上限**（统一 `std::llround(ms×rate/1000)`，如 44.1k/15ms = 661.5 → 662；cap 处包络严格 0）；0/负/非有限/不足半帧 = 关闭 PCM 渲染器 |
+| PCM 历史环 | 40 ms | `PcmConcealer` 按 `ceil(40ms×rate/1000)` 帧预分配（48k=1920、96k=3840、192k=7680）；采样率上限 `AUDIO_FORMAT_MAX_SAMPLE_RATE`=768k（40ms=30720 帧/声道，8ch f32 ≈1MiB）；构造/会话采样率确定时分配、pull 零分配；只提供上下文/能量，不直接重播 |
+| PCM 重播模板 | 10 ms | `ceil(10ms×rate/1000)` 帧（48k=480、96k=960），且不超过真实历史帧数；缺口只从模板起点循环这 10ms，20ms 缺口 = 最近 10ms 播两遍 |
 | PCM 接缝/恢复淡化 | 1.33 ms | `playout_policy.h` `pcm_fade_ms`；掩盖起点、历史环回与恢复点共用 |
 | 连续越窗判重锚 | 3 次 | `playout_policy.h` `reanchor_after_rejects` |
 | 重锚冷却 | 56 ms，且 `max(56, 2×pull 间隔 EWMA)` | `playout_policy.h` `reanchor_cooldown_ms` / `effective_cooldown_ms` |

@@ -168,23 +168,39 @@ TEST(PlayoutPcmFillTest, ConsecutiveGapsDecay)
     EXPECT_LT(r[2], r[1]) << "连续掩盖必须随时间衰减";
 }
 
-// 4) 恢复淡入：缺口后的第一个真实槽，前 fade 帧幅度单调上升。
+// 4) 恢复淡入：缺口后的第一个真实槽前 fade 帧必须是"掩盖末样本 → 真实样本"的
+//    线性 crossfade，fade 之后逐样本等于真实 PCM。旧断言用 330Hz 载波的瞬时
+//    |样本| 做单调性（first<mid<full）；模板窗口从 40ms 改成最近 10ms 后，接缝
+//    相位平移 30ms（330Hz 的 0.9 个周期）就会让瞬时幅度非单调——那是夹具相位
+//    依赖，不是 ramp 语义。这里直接锁 crossfade 公式（更强、与载波相位无关）。
 TEST(PlayoutPcmFillTest, RecoveryRampsIn)
 {
     Rig rig;
     ASSERT_TRUE(make_pcm_rig(rig, 50.0));
     (void)rig.pull(); // 缺口
-    // 缺口（seq 3）之后的下一个期望序号是 4；推 3 属于已经过去的时间点，永远不会被播到。
+    const std::vector<std::byte> fill_slot = rig.out; // 最后一个掩盖槽
+    const auto* fill = reinterpret_cast<const float*>(fill_slot.data());
+    const float start = fill[kF - 1]; // 掩盖末样本 = 恢复 crossfade 起点
+
     (void)rig.c->push(4, 0, 0, aqua::net::kRtpPayloadTypePcm, sine_slot(4), 4);
     (void)rig.pull(); // 恢复的真实槽
-    const auto* s = reinterpret_cast<const float*>(rig.out.data());
-    const auto first = std::fabs(s[0]);
-    const auto mid = std::fabs(s[32]);
-    const auto full = std::fabs(s[96]);
-    std::printf("FILL ramp first=%.4f mid=%.4f full=%.4f\n", first, mid, full);
-    EXPECT_LT(first, mid);
-    EXPECT_LT(mid, full);
-    EXPECT_GT(full, 0.1f);
+    const auto* out = reinterpret_cast<const float*>(rig.out.data());
+    const auto payload = sine_slot(4);
+    const auto* real = reinterpret_cast<const float*>(payload.data());
+
+    constexpr std::uint32_t fade = 64; // 1.33ms @48k（pcm_fade_ms 默认值）
+    ASSERT_LT(fade, kF);
+    ASSERT_GT(std::fabs(start - real[0]), 0.01f)
+        << "夹具必须让接缝处有可测的起点差，否则 crossfade 无从验证";
+    for (std::uint32_t f = 0; f < fade; ++f) {
+        const float t = static_cast<float>(f + 1) / static_cast<float>(fade);
+        const float expected = start * (1.0f - t) + real[f] * t;
+        EXPECT_NEAR(out[f], expected, 1e-6f) << "fade 帧 " << f << " 不是线性接入";
+    }
+    // fade 之后原样播放真实 PCM（含刻意的高幅帧）。
+    EXPECT_NEAR(out[fade], real[fade], 1e-6f);
+    EXPECT_NEAR(out[96], real[96], 1e-6f);
+    EXPECT_GT(std::fabs(out[96]), 0.1f);
 }
 
 // 5) 无缝：最后一个真实槽 → 缺口槽，相邻帧差不超满幅 1/8。

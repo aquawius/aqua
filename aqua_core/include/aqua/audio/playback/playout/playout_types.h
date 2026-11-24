@@ -33,7 +33,7 @@ enum class DropReason : std::uint8_t {
 // 两条路径互斥（不叠加）。测试/诊断用，不进快照。
 enum class ConcealMode : std::uint8_t {
     None = 0,
-    Pcm = 1,  // PcmConcealer：真实历史重复 + 时间包络
+    Pcm = 1,  // PcmConcealer：最近 10ms 真实模板循环 + 时间包络
     Opus = 2, // libopus decode_plc
 };
 
