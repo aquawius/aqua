@@ -51,7 +51,7 @@ enum class PlaybackPreset(
     ULTRA_LOW(
         label = "极低延迟",
         description = "容量 58 ms、起步 11 ms、断流上限 15 ms。面向同一局域网内的实时对讲与游戏语音；" +
-            "注意 10/20 ms 包长下容量不足 4 槽，连接会被 core 拒绝。",
+            "注意 20 ms 包长下容量不足 4 槽，连接会被 core 拒绝。",
         capacityMs = 58,
         startupTargetMs = 11,
         stallPeakCapMs = 15,
@@ -190,8 +190,8 @@ data class StreamSettings(
     val opusKbps: Int = 0,
 ) {
     companion object {
-        /** Opus 实际编码码率档位；0 表示让服务端选默认值。 */
-        val OPUS_BITRATES = listOf(0, 16, 24, 32, 48, 64, 80, 96, 112, 128, 160, 192, 256)
+        /** 游戏音频常用档位（含自动共 10 项），最高 320 kbps。 */
+        val OPUS_BITRATES = listOf(0, 64, 80, 96, 128, 160, 192, 224, 256, 320)
 
         fun opusBitrateLabel(kbps: Int): String = if (kbps == 0) "自动" else "$kbps kbps"
     }
