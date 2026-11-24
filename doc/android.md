@@ -24,7 +24,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | 后台播放 | 支持 | 前台服务（`mediaPlayback`）+ MediaStyle 通知 + MediaSession。 |
 | 音频焦点 | 支持 | 播放时请求 `AUDIOFOCUS_GAIN`；永久丢失断开，瞬时丢失不打断；可关闭（允许同时播放）。 |
 | 自动重连 | 支持（App 层） | core 终态即停；Kotlin Controller 在停止后延迟重建会话。 |
-| 诊断 | 支持 | 主页按 8 类展示全部有来源的诊断（毫秒口径）；native 日志走 logcat（tag `aqua`）。 |
+| 诊断 | 支持 | 主页按 7 类展示全部有来源的诊断（毫秒口径）；native 日志走 logcat（tag `aqua`）。 |
 | 格式转换 | 不主动做 | 编码/声道必须与 Server 契约一致；采样率允许系统 SRC。 |
 | Exclusive 模式 | **不支持** | 恒 `SHARED`；低延迟只切 `PERFORMANCE_MODE`。 |
 | 自动化测试 | **没有** | 没有 `app/src/test` / `app/src/androidTest`；C API 只有 host 测试。 |
