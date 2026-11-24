@@ -24,18 +24,18 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0-alpha5 + PCM 掩盖 P0/P1，2026-11-24）**：Debug 与 Release
-  各 1091 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。相对 1073：
-  PCM 掩盖质量基线（P0）新增 6 个用例，时间域 PCM 掩盖（P1）新增 4 个
-  （帧状态/精确 cap/亚槽洞共用渲染器/全局开关），PCM 历史环按采样率换算新增 3 个
-  （48k 逐位 golden、48k/96k/192k 窗口、96k 输出级历史内容），PCM 模板收口
-  （最近 10ms 回归改写既有用例、cap 取整策略新增 1 个），PCM 亚槽洞模板顺序修复
-  +4（洞前模板/恢复 seam/立体声共享增益/开播短历史与 over-cap）；另有既有断言强化
-  （ptime 不变性 1e-6、恢复 crossfade 公式、连续衰减与硬接缝）不改变用例数。此前
-  0.5.0-alpha5 的构成：P0 毫秒→微秒共享换算 / finite 校验新增 13 个用例，ms-unit
-  清理 P2（客户端 ptime 毫秒口径）新增 4 个、P3（stall 门毫秒权威口径）新增 7 个、
-  P4（固定 target 毫秒权威口径）新增 17 个用例，C API v2（`create_ex` / present
-  位图 / 毫秒映射）新增 7 个，Android JNI v2 `DoubleArray` 毫秒负载装配新增 4 个。
+- **当前基线（0.5.0-alpha5 + PCM 掩盖 + Android/C API v3，2026-11-24）**：Debug 与 Release
+  各 1083 个用例全绿、0 disabled；串行运行与 `-j6` 并行运行均通过。相对 1091：旧
+  C API 用例 19 → 新 11（−8），其余不变。此前 1091 的构成见下一条历史记录。
+- Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
+  位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
+  `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +
+  `last_error` 原因串；新增 codec/ptime/Opus 码率协商、掩盖/拼接/速率控制开关、
+  floor target 与 stall 事件评估旋钮。Android 删除 8 个旧解码器、旧槽偏好迁移、
+  stale `.so` 回退与重复数值校验；主页按 8 类展示全部有来源诊断（毫秒口径），
+  高级页精简并补齐新旋钮。`aqua_capi_test` 重写为 11 个用例（配置装配 / JNI
+  负载 / 生命周期 / 快照 `field_count`）；两个 native flavor 与 Debug/Release
+  APK 构建通过。**无真机 smoke**：流协商、PCM/Opus、设备切换待 USER-VERIFIED。
 - **历史基线（Core+CLI 代码整理收尾，2026-11-22）**：964 个。0.5.0 漂移地板修复后
   971；整理期间先 +1（临时 trace 哨兵）= 972，删 `PacketStoreAudit` 簇 −7 = 965，删哨兵
   = 964；随后加入仅测试用的稳定性实验 8 个仿真用例 = 972；stall 事件触发评估生产测试 +9
@@ -85,30 +85,16 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
   `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
-  **本项未改 C ABI/JNI/wire**：`jb_fixed_target` 仍表达历史 4 槽，不映射毫秒。
-- C API v2（增量毫秒入口）：`aqua_client_ms_config_t` + `aqua_client_create_ex`，
-  ABI 版本 2；旧 `aqua_client_config_t` / `aqua_client_create` 零改动
-  （create 就是 create_ex(config, NULL)）。覆盖 v1/v2 结构体尺寸与偏移冻结、
-  `create_ex(NULL)` 与 legacy 同源、struct_size/abi_version/reserved/未知 present
-  位拒绝、present 位语义（未置位忽略、ms 胜出、显式 0 压制 legacy）、七字段映射、
-  Core finite/range 与 fixed+floor 互斥。**v2 C API 本身未改 wire/诊断字段**；GUI 已改用
-  core 的毫秒字段（P6b）；Android JNI 的 v2 `DoubleArray` 负载是独立的 P6c 变更，
-  同样不改 wire/诊断字段。
+  **本项未改 C ABI/JNI/wire**：core 的旧布尔仍表达历史 4 槽，不映射毫秒。
+- （历史）C API v2（`aqua_client_ms_config_t` + `create_ex`，ABI 2）已被 v3 硬切替换：
+  单一 config + 5 组快照；旧结构体/present 位图/扁平数组不再存在。
 - GUI 毫秒口径迁移（P6b，2026-11-23）：GUI 直链 core 的 `playout_*_ms` /
   `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
   持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
   旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
-  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069，现为 1086，见上）。
-- Android/JNI 毫秒迁移（P6c，2026-11-23）：新增 `nativeCreateV2`（固定 9 元
-  `DoubleArray` → `aqua_client_ms_config_t` → `aqua_client_create_ex`）；旧
-  `nativeCreate` / `aqua_client_config_t` 保持冻结，只在 stale `.so` 缺 V2 方法时
-  由 Kotlin 回退。App 的预设（按 3.645833 ms/槽换算）、默认值（110/11/44/20 ms/s、
-  门槛 auto、固定 0）、`config_version=2` 持久化与旧 `jb_*` 迁移、高级页标签/滑块
-  全部毫秒化，并删除已无实现的欠载惩罚项；非自定义模式由预设播种，修掉首启
-  “界面说 Wi-Fi、数值是 core 默认”的错位。host 新增 4 个 JNI 负载装配用例
-  （Debug/Release 各 1073/1073，当时）；两个 Android native flavor 由
-  `build_android.ps1` 重建，`assembleDebug`/`assembleRelease` 通过。**无真机**：
-  首启预设、PCM/Opus 播放、重连、旧偏好升级仍待 USER-VERIFIED。
+  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069）。
+- （历史）Android/JNI v2 毫秒迁移已被 v3 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
+  偏好迁移已删除，两个 native flavor 与两个 APK 重新构建。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
@@ -256,6 +242,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 | P4 采集侧稳定化 | 未启动（接受残余） | 需先定位根因，换路径/硬件前不投入 |
 | P5 输出侧 headline | 未启动 | 与 miss 无关；clean 段 arr2spk ≤25ms |
 | P6 会话韧性 | 可选，未启动 | App/GUI 层新建会话 + 重连编排 |
+| Android v3 真机验收 | 未启动 | 流协商接受度、PCM/Opus、重连、设备切换只能真机确认；见 [known_issues.md](known_issues.md) §7 |
 | 文档迁移 | 已完成 | 本目录 17 份文档；旧文档树、根构建指南与设计草稿已删除 |
 | 根文档收薄 | 已完成 | 根 README/README_zh 收薄为入口页，AGENT.md 指向本目录 |
 

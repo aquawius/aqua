@@ -81,8 +81,8 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 20 | `playback_rate_actuator` 无前端写入 | 接受 | `RateActuatorConfig` 7 字段只由 core 默认构造，CLI/GUI/C API 均不写入；当前不是可调项 | 需要现场调速率环参数时（GUI/C API 对齐） |
 | 21 | PCM 掩盖第一版没有瞬态处理 | 接受（P2 再评估） | 合成只是"最近 10ms 真实模板循环 + 时间包络"（40ms 历史只做上下文/能量）：持续和弦/稳定音色的调制、电平与 ptime 不变性已按 P0 指标验收；鼓点/瞬态会被重复与涂抹。没有 WSOLA/FFT/phase vocoder，也没有 transient detector | P2 瞬态检测/更优合成立项，或现场把鼓点涂抹当缺陷 |
 
-原 #18（GUI 播放参数以槽/包周期覆盖）已在 P6b 关闭，Android 的同类问题已在 P6c
-关闭（见 §8）；编号保留不复用。
+原 #18（GUI 播放参数以槽/包周期覆盖）已在 GUI 毫秒迁移中关闭；Android 的同类问题与
+C API 双代际已在 v3 重构中关闭（见 §8）；编号保留不复用。
 
 CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 
@@ -131,8 +131,8 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 |---|---|---|
 | 采集 | AAudio 采集未实现；C API 只有 client 播放侧 | Android 不能当 server；需要时单独立项 |
 | 设备发现 | 由 Kotlin 推送设备全集，core 不做注册表；`DeviceSetPoller` 在 Android 上因合成空 id 返回“无信息”，轮询是 no-op | 跟随/回退完全依赖推送；重开条件是 JNI 透传更多设备类型/路由信息 |
-| 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与“起步目标 / 容量”联动没有机器守护 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
-| 播放参数迁移（P6c） | JNI v2 毫秒创建、预设/默认/持久化/UI 已迁移，host 覆盖装配；**无真机 smoke**：首启预设、PCM/Opus、重连、旧 `jb_*` 偏好升级、固定目标 / 门槛 auto 的生效情况未验证 | 重开条件是实机出现参数不生效、首启错位或升级后行为异常；验证清单见 [android.md](android.md) §7 |
+| 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与滑块合法区间没有机器守护，非法值由 core 在 start 前拒绝并经 `last_error` 回传 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
+| Android v3 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
 | 前台服务 | 自动重连会再次请求启动 FGS；会话停止时不降级/不 stopSelf；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |
 | 析构 | `AAudioAudioPlayback` 析构不等待“迟到 error callback 窗口” | NDK 文档说明 stop/close 不触发 error callback；重开条件是实机崩溃/ASan 报告 |
@@ -143,14 +143,14 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 旧问题 | 关闭方式 | 当前行为 |
 |---|---|---|
 | dispatcher 重建的 generation TOCTOU（新流可能永不出声） | `generation()` 改在 `snapshot()` 之前读并保存（`4cbcb86`） | 拓扑变更不会丢；最坏一次多余重建（幸存 ctx 复用） |
-| 12 个 `--jb-*` CLI flag 与内部 `jb_*` 命名 | 内部按职责改名 + CLI 播放旋钮改名；C ABI/持久化键冻结 | 旧 flag 报未知选项；C ABI 与旧 `settings.ini` 不变 |
+| 12 个 `--jb-*` CLI flag 与内部 `jb_*` 命名 | 内部按职责改名 + CLI 播放旋钮改名；GUI 持久化键保留迁移 | 旧 flag 报未知选项；C API 在 v3 硬切为毫秒字段（无槽字段） |
 | 快照行短键双义（`cap`/`miss`/`cb`/`late`/`lead` 与单位混在值里） | 全名 + 单位后缀 + 固定键序（`15f2fd6`） | 键唯一、单位在键上；块名、前缀、T/D/R 形状不变 |
 | 自由文本日志 9 种风格、散文漂移 | 统一 `event=<domain>.<action> key=value`（`7219cdf`…`389d431`） | 678 个带字面量调用点全部 `event=`；旧日志仍可分析 |
 | 临时 trace 哨兵 | 删除哨兵，基线回到 964 | bit-level 门禁已完成使命；golden 语料留在 `temp/` |
 | server 运行期终态失败退出码为 0 | 控制线程观察 Degraded / capture Fatal 时置失败，main 返回 1 | 与 client 对齐：脚本 `aqua_server_cli && ...` 能判出服务端失败 |
 | `slots_for_ms` 对下界也四舍五入 | 新增 `slots_for_ms_ceil`，起步 target 用它（容量仍四舍五入） | 11ms 在 5ms 槽上不再落到 10ms；Opus 默认起步 target 10→15ms |
 | 自由文本日志值不转义 | 新增 `log_quote()`，所有 `key="..."` 的自由文本值统一转义 | 值内 `"`/`\` 不再破坏 k=v 解析 |
-| 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改 C ABI / 151 字段计数 |
+| 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改诊断字段语义（v3 已删除扁平数组） |
 | `event=cli.playback_options` 来源恒 default | parser 显式置位 `prov.capacity` / `prov.startup_target` | 显式传参打印 `cli` |
 | 切换链末同步重试阻塞 ioc 最长 2s | 改为 500ms tick 驱动 `drive_pending_rollback()` | 事务期间 state=Switching；UDP/心跳不被阻塞；代价只剩恢复延迟 |
 | 跟随与错误恢复共享 10s/3 预算 | 拆成独立 `kFollowWindow/kMaxFollows` 与 `kRetryWindow/kMaxErrorRestarts` | 跟随耗尽只暂停跟随、不 Fatal；显式选择只重置 error/settle |
@@ -166,5 +166,5 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
-| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | P6b：GUI 直链 core 的毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets`；预设/默认/标签/校验/`settings_version=2` 持久化全部毫秒 | 旧 `jb_*` 只在新键缺失时迁移读取，并在文件里保留一版；旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留，设置固定毫秒目标后消失；C ABI/JNI/wire 未变 |
-| Android 以槽/包周期传播放参数、UI 写“默认 30 槽 / 3 槽 / 1 槽≈3.6ms”、欠载滑块无实现（原 android.md §7 #3/#5） | P6c：JNI 新增 `nativeCreateV2`（`DoubleArray` → `aqua_client_ms_config_t` → `aqua_client_create_ex`）；预设按 3.645833 ms/槽换算，默认 110/11/44/20 ms/s + 门槛 auto + 固定 0；持久化 `config_version=2` 并迁移旧 `jb_*`；高级页毫秒化并删除欠载项 | 旧 `nativeCreate`/C ABI 冻结，只在 stale `.so` 缺 V2 方法时回退；旧槽 0 → core 默认、旧包周期 → auto，不把槽当毫秒；非自定义模式由预设播种，首启不再“说 Wi-Fi、值是零” |
+| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | P6b：GUI 直链 core 的毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets`；预设/默认/标签/校验/`settings_version=2` 持久化全部毫秒 | 旧 `jb_*` 只在新键缺失时迁移读取，并在文件里保留一版；旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留，设置固定毫秒目标后消失；该次 GUI 变更不涉及 C ABI/JNI/wire |
+| Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v3：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |
