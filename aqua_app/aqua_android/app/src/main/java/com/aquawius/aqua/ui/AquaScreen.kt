@@ -8,6 +8,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -72,7 +74,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -119,7 +120,6 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 rates = controller.rates,
                 format = controller.connectResult,
                 sessionDurationMs = controller.sessionDurationMs,
-                steadyHeartbeatIntervalMs = controller.steadyHeartbeatIntervalMs,
                 requestedDevice = controller.requestedPlaybackDeviceId
                     .takeIf { it.isNotEmpty() }
                     ?.let { deviceDisplayName(controller, it) }
@@ -127,7 +127,7 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 streamDevice = controller.streamPlaybackDeviceId
                     .takeIf { it.isNotEmpty() }
                     ?.let { deviceDisplayName(controller, it) }
-                    ?: "—",
+                    ?: "--",
             )
         }
 
@@ -231,7 +231,7 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
                 title = "Opus 码率",
                 subtitle = "仅在 Opus 编码下生效",
                 value = if (controller.stream.codec == CodecPreference.PCM) {
-                    "—"
+                    "--"
                 } else {
                     StreamSettings.opusBitrateLabel(controller.stream.opusKbps)
                 },
@@ -279,13 +279,19 @@ private fun <T> ChoiceRow(
             expanded = expanded,
             onExpandedChange = { if (enabled) expanded = it },
         ) {
-            // 菜单锚在右侧当前值上：宽度随值，不会占满整行。
-            Text(
-                value,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-            )
+            // 锚定宽度给一个下限，否则“自动”这种短值会把菜单压成一个字宽。
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 132.dp)
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text(
+                    value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             ExposedDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
@@ -486,7 +492,7 @@ private fun PlaybackDevicePicker(controller: AquaController, onDismiss: () -> Un
             ListItem(
                 headlineContent = { Text("跟随系统") },
                 supportingContent = {
-                    Text(if (pickingInitial) "连接时按系统默认输出起步" else "系统默认输出变化时自动跟随")
+                    Text("由系统决定输出设备，不锁定具体设备")
                 },
                 leadingContent = { Icon(Icons.Filled.Autorenew, contentDescription = null) },
                 trailingContent = {
@@ -586,13 +592,12 @@ private fun MetricsSection(
     rates: AquaRates?,
     format: AquaConnectResult?,
     sessionDurationMs: Long?,
-    steadyHeartbeatIntervalMs: Int,
     requestedDevice: String,
     streamDevice: String,
 ) {
-    // 未拿到连接结果时不显示任何诊断卡，只留一句无卡片的占位文字。
+    // 未拿到连接结果时不显示任何诊断卡，只保留原来的占位卡（图标 + 文字）。
     if (format == null) {
-        PlaceholderText("连接后此处显示实时指标")
+        PlaceholderCard("连接后此处显示实时指标")
         return
     }
 
@@ -604,7 +609,7 @@ private fun MetricsSection(
 
     MetricGroupCard("会话", Icons.Filled.Code, sessionMetrics(d, format, sessionDurationMs, requestedDevice, streamDevice))
     MetricGroupCard("音频输出", Icons.Filled.SpeakerGroup, outputStreamMetrics(d, rates))
-    MetricGroupCard("网络", Icons.Filled.SettingsEthernet, networkMetrics(d, rates, steadyHeartbeatIntervalMs))
+    MetricGroupCard("网络", Icons.Filled.SettingsEthernet, networkMetrics(d, rates))
     MetricGroupCard(
         title = "缓冲",
         icon = Icons.Filled.Storage,
@@ -614,19 +619,6 @@ private fun MetricsSection(
     )
     MetricGroupCard("音质与恢复", Icons.Filled.Memory, qualityMetrics(d, rates, format))
     MetricGroupCard("延迟", Icons.Filled.Timer, latencyMetrics(d))
-}
-
-@Composable
-private fun PlaceholderText(text: String) {
-    Text(
-        text,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 32.dp),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-    )
 }
 
 @Composable
@@ -680,10 +672,10 @@ private fun audioFormatMetrics(f: AquaConnectResult): List<MetricEntry> = listOf
             else -> "${f.channels} 声道"
         },
     ),
-    MetricEntry("码率", if (f.bitrateKbps > 0) "${f.bitrateKbps} kbps" else "—"),
+    MetricEntry("码率", if (f.bitrateKbps > 0) "${f.bitrateKbps} kbps" else "--"),
     MetricEntry(
         "打包时长",
-        if (f.packetMs > 0) "${f.frameCount} 帧 / ${f.packetMs.f1()} ms" else "—",
+        if (f.packetMs > 0) "${f.frameCount} 帧 / ${f.packetMs.f1()} ms" else "--",
     ),
     MetricEntry("流 / SSRC", "${f.streamId} / ${f.ssrc}", fullRow = true),
 )
@@ -696,7 +688,7 @@ private fun sessionMetrics(
     streamDevice: String,
 ): List<MetricEntry> {
     val switch = when (d.switchOutcome) {
-        AquaSwitchOutcome.NONE -> "—"
+        AquaSwitchOutcome.NONE -> "--"
         else -> buildString {
             append(d.switchOutcome.label)
             if (d.switchError != AquaAudioError.NONE) append(" / ").append(d.switchError.label)
@@ -706,12 +698,12 @@ private fun sessionMetrics(
         MetricEntry("运行状态", d.state.label),
         MetricEntry("播放状态", d.playbackState.label),
         MetricEntry("会话 ID", String.format(Locale.US, "%08x", f.sessionId)),
-        MetricEntry("时长", durationMs?.let { formatDuration(it) } ?: "—"),
+        MetricEntry("时长", durationMs?.let { formatDuration(it) } ?: "--"),
         MetricEntry("播放路由", d.routeMode.label),
         MetricEntry("最近切换", switch),
         MetricEntry(
             "切换耗时",
-            if (d.switchOutcome == AquaSwitchOutcome.NONE) "—" else "${d.switchDurationMs} ms",
+            if (d.switchOutcome == AquaSwitchOutcome.NONE) "--" else "${d.switchDurationMs} ms",
         ),
         MetricEntry("切换序号", d.switchSeq.f0()),
         MetricEntry("请求设备", requestedDevice, fullRow = true),
@@ -730,7 +722,7 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
             if (d.deviceSampleRate > 0) {
                 "${d.deviceSampleRate} Hz / ${d.deviceChannels} 声道"
             } else {
-                "—"
+                "--"
             },
         ),
         MetricEntry(
@@ -738,7 +730,7 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
             when {
                 d.deviceCallbackFrames > 0 -> "${d.deviceCallbackFrames} 帧"
                 d.streamFramesPerBurst > 0 -> "${d.streamFramesPerBurst} 帧"
-                else -> "—"
+                else -> "--"
             },
         ),
         MetricEntry(
@@ -748,14 +740,14 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
                     "${d.deviceBufferCapacityFrames} / ${d.deviceBufferSizeFrames} 帧"
 
                 d.deviceBufferSizeFrames > 0 -> "${d.deviceBufferSizeFrames} 帧"
-                else -> "—"
+                else -> "--"
             },
         ),
         MetricEntry("输出积压", "${d.deviceOutputBufferingMs.f2()} ms"),
         MetricEntry("端点延迟", "${d.deviceEndpointLatencyMs.f2()} ms"),
         MetricEntry("设备欠载", d.deviceXrunCount.f0(), rate = r.count(AquaCounter.DeviceXrun)),
         MetricEntry("回调次数", d.deviceCallbackCount.f0()),
-        MetricEntry("回调耗时", "${d.callbackCostNs.nsToMs()} / 峰值 ${d.callbackCostMaxNs.nsToMs()}"),
+        MetricEntry("回调耗时/峰值", "${d.callbackCostNs.nsToMs()} / ${d.callbackCostMaxNs.nsToMs()}"),
         MetricEntry("回调超时", d.callbackOverruns.f0()),
         MetricEntry("格式转换溢出", d.formatStageOverflows.f0()),
         MetricEntry("过期事件", d.staleEventsDropped.f0()),
@@ -774,7 +766,6 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
 private fun networkMetrics(
     d: AquaDiagnostics,
     r: AquaRates?,
-    steadyHeartbeatIntervalMs: Int,
 ): List<MetricEntry> = listOf(
     MetricEntry(
         "心跳",
@@ -785,9 +776,9 @@ private fun networkMetrics(
     MetricEntry(
         "距上次 ACK",
         if (d.heartbeatAckAgeMs < 0) {
-            "—"
+            "--"
         } else {
-            "${d.heartbeatAckAgeMs} ms（周期 $steadyHeartbeatIntervalMs ms）"
+            "${d.heartbeatAckAgeMs} ms"
         },
     ),
     MetricEntry("握手发送", d.heartbeatHandshakeAttempts.f0()),
@@ -913,7 +904,14 @@ private fun qualityMetrics(
         MetricEntry("迟到", d.late.f0()),
         MetricEntry("越窗", d.outOfWindow.f0()),
         MetricEntry("解码失败", "${(d.decodeFailSlots * packetMs).f1()} ms"),
-        MetricEntry("解码耗时 均值 / P99", "${d.decodeMeanUs.f0()} / ${d.decodeP99Us.f0()} µs"),
+        MetricEntry(
+            "解码耗时 均值 / P99",
+            if (d.decodeMeanUs > 0.0 || d.decodeP99Us > 0.0) {
+                "${d.decodeMeanUs.f0()} / ${d.decodeP99Us.f0()} µs"
+            } else {
+                "--"
+            },
+        ),
         MetricEntry("重同步", d.resyncEvents.f0()),
         MetricEntry("播放状态机", d.playoutStateLabel),
         MetricEntry("到达领先", "${d.arrivalAheadMs.f1()} ms"),
@@ -1080,7 +1078,7 @@ private fun AquaRates?.counts(vararg counters: AquaCounter): String? {
     if (this == null) return null
     val parts = counters.map { c -> this[c]?.fRate() }
     if (parts.all { it == null }) return null
-    return parts.joinToString(" · ") { it ?: "—" }
+    return parts.joinToString(" · ") { it ?: "--" }
 }
 
 private fun AquaRates?.bytes(counter: AquaCounter): String? = this?.get(counter)?.fBytesRate()

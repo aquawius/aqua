@@ -217,7 +217,7 @@ class AquaDiagnostics(
         12 -> "低延迟"
         11 -> "省电"
         10 -> if (streamBackend == 2) "标准" else "无"
-        else -> "—"
+        else -> "--"
     }
 
     /** 恢复动作 / 掉帧原因枚举文案。 */
@@ -227,14 +227,14 @@ class AquaDiagnostics(
         3 -> "饥饿 + 卡死"
         4 -> "Hold 超时"
         5 -> "前向重锚"
-        else -> "—"
+        else -> "--"
     }
 
     val reanchorReasonLabel: String get() = when (reanchorReason) {
         1 -> "越窗突发"
         2 -> "时间戳跳变"
         3 -> "迟到突发"
-        else -> "—"
+        else -> "--"
     }
 
     /** audio::PlayoutState 的展示名（0–6）。 */
@@ -246,7 +246,7 @@ class AquaDiagnostics(
         4 -> "源静默"
         5 -> "降水位"
         6 -> "重同步"
-        else -> "—"
+        else -> "--"
     }
 
     /** 本会话生效的三个播放开关（C API state 分组回读）。 */

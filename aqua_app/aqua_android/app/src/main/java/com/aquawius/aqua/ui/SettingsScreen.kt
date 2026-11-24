@@ -247,45 +247,50 @@ private fun BatteryCard() {
         // 撤销则没有任何 API（只能跳系统设置列表让用户手动移除）。做成开关就是
         // "拨了一半不响应"的假开关——与通知卡统一为导航行：状态文本 + 点击走
         // 当前状态对应的系统入口。
-        ListItem(
-            headlineContent = { Text("忽略电池优化") },
-            supportingContent = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    runCatching {
+                        if (ignoring) {
+                            context.startActivity(
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            )
+                        } else {
+                            // 直接弹系统授权对话框（一步授予）；个别 OEM 不响应该 intent 时
+                            // 回退到电池优化列表，让用户手动勾选。
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        "package:${context.packageName}".toUri(),
+                                    )
+                                )
+                            }.onFailure {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                Text("忽略电池优化", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     if (ignoring) {
                         "已授权：后台长时间播放不会被系统限制。如需撤销，请前往系统设置手动移除。"
                     } else {
                         "未授权：后台长时间播放可能被系统限制。点击授权。"
-                    }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            },
-            trailingContent = {
-                Icon(Icons.Filled.ChevronRight, contentDescription = null)
-            },
-            modifier = Modifier.clickable {
-                runCatching {
-                    if (ignoring) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        )
-                    } else {
-                        // 直接弹系统授权对话框（一步授予）；个别 OEM 不响应该 intent 时
-                        // 回退到电池优化列表，让用户手动勾选。
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    "package:${context.packageName}".toUri(),
-                                )
-                            )
-                        }.onFailure {
-                            context.startActivity(
-                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            )
-                        }
-                    }
-                }
-            },
-        )
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null)
+        }
     }
 }
 

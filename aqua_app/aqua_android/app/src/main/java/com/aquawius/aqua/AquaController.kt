@@ -146,10 +146,6 @@ class AquaController(
     /** 连接前置动作（MainActivity 注入）：请求通知授权、启动前台服务。 */
     var onConnectRequested: (() -> Unit)? = null
 
-    /** 稳态心跳周期（ms）：association 建立后固定 1000ms，仅用于“距上次 ACK”的分母。 */
-    val steadyHeartbeatIntervalMs: Int
-        get() = CORE_HEARTBEAT_INTERVAL_MS
-
     /** 自动重连激活：开关开 + 非用户主动断开。 */
     val autoReconnectActive: Boolean
         get() = autoReconnect && !userDisconnected
@@ -607,9 +603,6 @@ class AquaController(
 
         /** 服务端 Connect 对 client_name 的硬上限（core 同值）。 */
         const val CORE_MAX_CLIENT_NAME_BYTES = 128
-
-        /** 稳态心跳周期（ms）：core HEARTBEAT_INTERVAL；仅用于“距上次 ACK”的分母。 */
-        const val CORE_HEARTBEAT_INTERVAL_MS = 1000
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */
         const val FOLLOW_SYSTEM_DEVICE_ID = -1
