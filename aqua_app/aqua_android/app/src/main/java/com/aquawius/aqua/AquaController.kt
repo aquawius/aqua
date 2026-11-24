@@ -108,6 +108,8 @@ class AquaController(
 
     private var hasEverPlayed = false
     private var connectAttempted = false
+    /** 本次失败是否值得自动重试（配置类失败 = false）。 */
+    private var reconnectAllowed = true
     private var stopDetectedAtMs = 0L
     private var sessionStartMs = 0L
 
@@ -245,6 +247,8 @@ class AquaController(
         connecting = true
         reconnecting = reconnect
         connectAttempted = true
+        reconnectAllowed = true
+        lastError = ""
         userDisconnected = false
         stopDetectedAtMs = 0L
         sessionStartMs = 0L
@@ -276,7 +280,11 @@ class AquaController(
                 client = newClient
                 val rc = newClient.connect()
                 if (rc != AquaClient.STATUS_OK) {
-                    val reason = newClient.lastError().ifBlank {
+                    val nativeReason = newClient.lastError()
+                    // 配置类失败（native 给出了可读原因）重试也没用；网络/设备类
+                    // 失败没有原因串，允许自动重连继续退避。
+                    reconnectAllowed = nativeReason.isBlank()
+                    val reason = nativeReason.ifBlank {
                         val err = newClient.lastAudioError()
                         if (err != AquaAudioError.NONE) {
                             err.label
@@ -396,7 +404,8 @@ class AquaController(
         if (running && sessionStartMs != 0L) sessionDurationMs = now - sessionStartMs
 
         if (runtimeState == AquaRuntimeState.STOPPED && autoReconnectActive && !connecting &&
-            stopDetectedAtMs != 0L && now - stopDetectedAtMs >= RECONNECT_DELAY_MS
+            reconnectAllowed && stopDetectedAtMs != 0L &&
+            now - stopDetectedAtMs >= RECONNECT_DELAY_MS
         ) {
             stopDetectedAtMs = 0L
             connect(reconnect = true)
