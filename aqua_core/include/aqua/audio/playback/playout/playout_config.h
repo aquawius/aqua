@@ -1,22 +1,17 @@
 #ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
 #define AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
 
-// playout 模块（播放窗口几何 / 目标水位、JitterEstimator 网络观测、
-// SourceClockTracker 源时钟观测）的常量集中地；控制面日志节奏归
-// diagnostics/diagnostics_config.h（LOG_REJECT_INTERVAL_MS）。
+// playout 模块的结构/范围/调优常量；产品默认值已收口到
+// config/playout_default.h。
 //
-// 所有常量位于 aqua::config 命名空间，与 udp_config.h / control_config.h /
-// runtime_config.h 共用同一命名空间，避免多个 config 命名空间互相遮蔽。
-//
-// 分层约定（与 udp_config.h 一致）：
-//   - 本文件 = playout 模块自己的默认取值，模块单独使用时也成立；
-//   - runtime_config.h = runtime / CLI 层默认值与边界，引用本文件；
-//   - playout 模块的三个组件头文件只保留类型与结构，默认数值一律从这里取；
-//   - CLI 的播放旋钮默认值一律从这里取，避免同一旋钮两处定义。
+// 保留在这里的是结构性边界（容量槽上下限、2/3 起步比例）、estimator 调优常量
+// 和算法常量，不属于“默认配置入口”。
 //
 // 调参提示：本文件的默认值是实测与仿真的结论，不是安全边界。多数常量可以
 // 直接改动观察效果；真正"改了会坏"的只有少数几个（已逐个标注）——不要把
 // 实验结论误当硬约束，想试极值就试，听感不对再调回来。
+
+#include "aqua/config/playout_default.h"
 
 #include <cmath>
 #include <cstdint>
@@ -53,12 +48,8 @@ inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // 5.0：burst 发包的正常串间间隔约 2.7 个包周期，留近一倍余量；35ms 级及以上
 // 的真 stall（双机实测 35~170ms）稳稳落在线外。0 = 关检测（每个间隔都进 J，
 // 回到裸 RFC 3550）。
-// 阈值保持 5 包周期：文档里的真实网络停顿是 35–170ms，抬到 10 包周期就会漏掉
-// 下半段——那是真实的回归。延迟棘轮改用**更快的衰减**来治。
 // auto 解析 = max(本值 × packet_ms, ESTIMATOR_STALL_FLOOR_MS)，见
-// runtime::resolve_estimator_stall_threshold_ms；旧字段默认 5.0 与 auto 公式
-// 完全一致，所以零初始化/未配置的 C ABI/GUI 行为不变。
-inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
+// runtime::resolve_estimator_stall_threshold_ms；默认值在 config/playout_default.h。
 
 // stall 门的**物理下限**（ms）。auto 阈值按"包周期倍数"推导，但包周期本身是
 // 派生的：2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~11ms）内多个包是
@@ -68,15 +59,11 @@ inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
 // event=client.stall_gate_below_floor 警告（本值以下会与采集块成串间隔重叠）。
 inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;
 
-// `ClientRuntimeConfig::estimator_stall_threshold_ms` 的 auto 哨兵，也是 CLI
-// `--stall-threshold-ms` 的默认值。任意负值都表示 auto。
-inline constexpr double ESTIMATOR_STALL_THRESHOLD_AUTO_MS = -1.0;
+// `ClientRuntimeConfig::estimator_stall_threshold_ms` 的 auto 哨兵在
+// config/playout_default.h；任意负值都表示 auto。
 
-// JitterEstimator 组件单独使用（测试/嵌入）且调用方不传毫秒门时的默认值：
-// 50ms = 历史参考几何（48kHz、F=480、10ms/包）下的 5 个包周期。**生产路径不用
-// 这个值**：Core 按会话 packet_ms 解析出最终毫秒门后再传给组件（auto 解析不
-// 下沉到组件内，组件的输入始终是一个可直接比较的毫秒阈值）。
-inline constexpr double ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS = 50.0;
+// JitterEstimator 组件单独使用时的默认值在 config/playout_default.h。
+// 生产路径不用它：Core 先按会话 packet_ms 解析出最终毫秒门。
 
 // stall 门的来源（纯诊断：event=playout.stall 的 threshold_source 列）。
 enum class EstimatorStallGateSource : std::uint8_t {
@@ -226,17 +213,8 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 // 的代价是 busy≈25% rx、underrun≈30%，而 UDP 零丢包。
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
-// 历史固定 target 模式下的起步槽数：C ABI `jb_fixed_target != 0` 与 GUI 的旧布尔
-// 仍表达这一语义（--fixed-target-ms > 0 走毫秒解析，不用本值）。
-// 自适应模式由 ClientRuntime 按几何地板 + 1 与 startup-target 注入 initial_target_ms。
-inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
-
-// target 评估周期（ns）：target 是秒级慢变设定值，每 5s 才评估一次；上涨/下降
-// 投票与 reserve 衰减都以这个周期为拍。
-inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
-
 // 同一周期的毫秒口径（double，供 reserve 票数这类"ms / 评估周期"的除法使用）。
-// 单一来源：由 NS 常量派生，避免两处字面量各自漂移。
+// 单一来源：由 config/playout_default.h 的 NS 常量派生，避免两处字面量各自漂移。
 inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
     = static_cast<double>(PLAYOUT_TARGET_EVAL_PERIOD_NS) / 1'000'000.0;
 
@@ -247,16 +225,7 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 // `stall_peak_ms` 超过本阈值时立刻走**同一条**评估体（同一公式、同一 25ms/eval
 // 涨帽、同一 clean 门控、同一 reserve），不新增控制律分支。
 //
-// 阈值取 30ms：必须高于干净链路的实测最大 stall（5G 干净段 18.9ms），又低于
-// 实测拥塞瞬态（~45ms）；否则要么对干净 5G 误触发，要么在瞬态里不触发。
-// 2.4G PCM10 路径的 stall 门是 50ms，正常不会产生 >30ms 的 stall_peak，预期不触发。
-// 0 = 关闭事件触发（回到纯 5s 网格）。内部名是"触发评估的 stall 峰值门"；
-// CLI/诊断键仍叫 `--stall-event-eval-threshold-ms`，不随本常量改名。
-inline constexpr double PLAYOUT_EVENT_EVAL_STALL_PEAK_MS = 30.0;
-
-// 事件触发之间的最小真实时间间隔（ms）：一次触发只做一次常规评估，重复触发
-// 不得把评估节奏变成每包一次。默认 1000ms；<=0 = 关闭事件触发。
-inline constexpr double PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS = 1000.0;
+// 阈值和最小间隔的默认值在 config/playout_default.h：30ms / 1000ms。
 
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
@@ -267,11 +236,8 @@ inline constexpr double PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS = 1000.0;
 // codec 下差 2.5 倍，所以**容量/下限的权威单位是毫秒**，槽只在构造期由采样率
 // 和 F 换算出来（存储仍按槽，因为那是环的物理单位）。
 //
-// 110ms / 11ms 分别来自 master 的 30 槽 / 3 槽 @3.65ms；按毫秒表达后与 ptime
+// 110ms / 11ms 的默认值在 config/playout_default.h；按毫秒表达后与 ptime
 // 解耦：2ms 槽得到 55/6 槽，5ms 槽得到 22/3 槽。
-inline constexpr double PLAYOUT_DEFAULT_CAPACITY_MS = 110.0;
-// 起步 target 的抬升项默认值（只影响开播那一刻，不是运行期硬下限）。
-inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
 //

@@ -3,6 +3,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/devices/audio_route.h"
+#include "aqua/config/audio_default.h"
 
 #include <cstdint>
 #include <optional>
@@ -43,7 +44,7 @@ struct AudioCaptureConfig {
     //     只接受 AUDCLNT_STREAMFLAGS_EVENTCALLBACK，带 LOOPBACK 返回
     //     AUDCLNT_E_INVALID_STREAM_FLAG（实机实测），而 loopback 必须要它。
     // 实测数值与 API 行为见 `doc/server_audio_path.md` §2.2 的引擎周期与端点缓冲。
-    std::uint32_t frames_per_buffer = 0;
+    std::uint32_t frames_per_buffer = config::DEFAULT_AUDIO_FRAMES_PER_BUFFER;
 };
 
 } // namespace aqua::audio

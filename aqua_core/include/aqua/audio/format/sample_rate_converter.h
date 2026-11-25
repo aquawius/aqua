@@ -16,7 +16,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
-#include "aqua/config/audio_defaults.h"
+#include "aqua/config/audio_default.h"
 
 #include <cstddef>
 #include <cstdint>

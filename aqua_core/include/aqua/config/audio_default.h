@@ -1,5 +1,5 @@
-#ifndef AQUA_CONFIG_AUDIO_DEFAULTS_H
-#define AQUA_CONFIG_AUDIO_DEFAULTS_H
+#ifndef AQUA_CONFIG_AUDIO_DEFAULT_H
+#define AQUA_CONFIG_AUDIO_DEFAULT_H
 
 // 音频/Opus 的产品默认值集中入口。
 //
@@ -42,10 +42,15 @@ inline constexpr bool DEFAULT_OPUS_INBAND_FEC = false;
 // speexdsp 采样率转换质量（0..10）。5 是音乐可接受、CPU 很低的默认。
 inline constexpr int DEFAULT_RESAMPLER_QUALITY = 5;
 
+// 音频后端默认：0 = 由后端决定帧数；默认不高延迟；端点 padding 1.5 周期。
+inline constexpr std::uint32_t DEFAULT_AUDIO_FRAMES_PER_BUFFER = 0;
+inline constexpr bool DEFAULT_PLAYBACK_LOW_LATENCY = false;
+inline constexpr double DEFAULT_ENDPOINT_PADDING_PERIODS = 1.5;
+
 static_assert(DEFAULT_OPUS_BITRATE_KBPS >= OPUS_MIN_BITRATE_KBPS);
 static_assert(DEFAULT_OPUS_BITRATE_KBPS <= OPUS_MAX_BITRATE_KBPS);
 static_assert(DEFAULT_OPUS_COMPLEXITY >= 0 && DEFAULT_OPUS_COMPLEXITY <= 10);
 
 } // namespace aqua::config
 
-#endif // AQUA_CONFIG_AUDIO_DEFAULTS_H
+#endif // AQUA_CONFIG_AUDIO_DEFAULT_H

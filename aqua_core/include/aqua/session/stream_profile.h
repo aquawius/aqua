@@ -14,7 +14,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/config/audio_defaults.h"
+#include "aqua/config/audio_default.h"
 #include "aqua/net/udp/udp_config.h"
 
 #include <cstdint>

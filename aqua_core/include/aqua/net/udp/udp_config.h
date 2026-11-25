@@ -1,20 +1,17 @@
 #ifndef AQUA_NET_UDP_UDP_CONFIG_H
 #define AQUA_NET_UDP_UDP_CONFIG_H
 
-// UDP 传输层（UdpTransport）的可调参数集中地。
-// 所有常量位于 aqua::config 命名空间，与 control_config.h / audio_config.h 风格一致；
-// 调整后重新编译即可生效，无需改动业务代码。
+// UDP 传输层的协议/调优常量。
+// 产品默认值（端口、PCM/Opus 包长）已收口到 config/network_default.h；
+// 本文件保留 wire 常量、缓冲/退避等传输调优值。
+
+#include "aqua/config/network_default.h"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 
 namespace aqua::config {
-
-// UDP 数据面默认监听端口（server 绑定；实际值由控制面下发给 client）。
-// 与控制面同号：TCP 与 UDP 属于不同的协议空间，同一个数字不冲突，
-// 防火墙只需记住一个号（分别放行 TCP / UDP 两条规则）。
-inline constexpr std::uint16_t DEFAULT_UDP_PORT = 50051;
 
 // UDP 内核接收缓冲区大小（SO_RCVBUF，单位字节）。
 // 同时作为用户态预分配接收缓冲大小。Aqua 音频 datagram 本身远小于该值；
@@ -57,15 +54,6 @@ inline constexpr std::size_t RTP_HEADER_BYTES = 12;
 inline constexpr std::size_t AUDIO_FRAGMENT_HEADER_BYTES = 2;
 inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
     = RTP_HEADER_BYTES + AUDIO_FRAGMENT_HEADER_BYTES + UDP_AUDIO_PAYLOAD_BYTES;
-
-// 打包时长的产品默认值（doc/configuration.md §1.2）：服务端未显式配置 per-codec
-// 默认时长时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
-// （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（产品档位的平衡点）。
-inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
-// 服务端 Opus 默认下发：10 ms。5 ms 更偏低延迟，但同样码率下 10 ms 的编码效率、
-// 包头开销和连续丢包韧性更好；服务端另有显式 --default-opus-packet-duration-ms
-// 可覆盖。PCM 默认仍是 2 ms。
-inline constexpr double DEFAULT_OPUS_PACKET_MS = 10.0;
 
 // 打包时长配置的合法区间（毫秒，两端开/闭：0 < ms <= 100）。
 // 上界是产品承诺（CLI 的 per-codec 默认时长同样只开放到 100 ms）；非有限值

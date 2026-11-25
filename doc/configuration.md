@@ -70,11 +70,19 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | signal | music |
 | 编码 payload 缓冲上限 | 4096 字节（内部，`kMaxOpusPayloadBytes`） |
 
-音频/Opus 的跨模块产品默认值统一在
-`aqua_core/include/aqua/config/audio_defaults.h`（`aqua::config`）：
-默认声道/采样率、默认 Opus 码率、码率上下界、complexity、SRC quality。
-协议常量（RTP 头长度、payload type、协议版本）不放进该头，避免把 wire 契约
-当成可调默认值。
+跨模块产品默认值统一在 `aqua_core/include/aqua/config/`（`aqua::config`）：
+
+| 文件 | 内容 |
+|---|---|
+| `audio_default.h` | 声道/采样率/编码、Opus 码率与上下界、complexity、DTX/FEC、SRC quality、后端 padding |
+| `network_default.h` | UDP 端口、PCM/Opus 包长 |
+| `control_default.h` | TCP 端口、client 名、keepalive、流表/allow 默认 |
+| `playout_default.h` | 容量/起步、评估节奏、PLC/断流/重锚/速率控制默认 |
+| `runtime_default.h` | 绑定地址、dispatcher 环/队列/节拍 |
+| `diagnostics_default.h` | 诊断快照、日志节流 |
+
+协议常量（RTP 头长度、payload type、协议版本）和范围限制不放进默认头，
+避免把 wire 契约当成可调默认值。
 
 ### 1.3 会话内多流
 

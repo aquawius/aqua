@@ -9,6 +9,7 @@
 // 迟到的交重锚。
 
 #include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/config/playout_default.h"
 
 #include <algorithm>
 #include <cmath>
@@ -81,7 +82,7 @@ struct PlayoutPolicyConfig {
     // （自适应 = max(startup_target, 几何地板 + 1) 槽 × packet_ms；旧固定模式 = 4 槽；
     // 固定毫秒模式由下面的 fixed_initial_target_slots 直接给出槽数）。
     // 默认 30 ms 只服务产品装配，测试必须显式给值。
-    double initial_target_ms = 30.0;
+    double initial_target_ms = config::PLAYOUT_DEFAULT_INITIAL_TARGET_MS;
     // 固定毫秒 target（--fixed-target-ms）解析出的**槽数**（0 = 由
     // initial_target_ms 折槽）。>0 时 initial_target_slots() 直接返回它：起步/prefill/reset
     // 与请求毫秒严格同槽，不受 ms→槽 ceil 的浮点往返影响。仅固定毫秒模式写入
@@ -89,20 +90,20 @@ struct PlayoutPolicyConfig {
     std::uint32_t fixed_initial_target_slots = 0;
     // 连续多少个到达被判为越窗才判定"时间线跳了"。太小会被网络抖动误触发，
     // 太大会让播放器在错误的时间线上多播一段静音。
-    std::uint32_t reanchor_after_rejects = 3;
+    std::uint32_t reanchor_after_rejects = config::PLAYOUT_DEFAULT_REANCHOR_AFTER_REJECTS;
     // 重锚冷却（按 pull 计）。跳变之后 arrival 流要过一段时间才在新时间线上稳定；
     // 这段时间里消费者可能又一次越过 floor，若不去抖就会连跳（实测出现过 epoch=3）。
     // 每次跳变都是一次可闻的时间线断裂，所以宁可压制、计数，也不要连跳。
     // 56 ms ≈ 8 个 336 帧 callback。**按墙钟差**计算：按"拍"计数在 100 ms
     // callback 的设备上 8 拍 = 800 ms，同一份配置语义会随设备变。
-    double reanchor_cooldown_ms = 56.0;
+    double reanchor_cooldown_ms = config::PLAYOUT_DEFAULT_REANCHOR_COOLDOWN_MS;
     // 连续掩盖的**时长**上限（毫秒）。<= 0 = 关闭 PLC（缺口直接静音）。
     // 数据依据（60 s Opus，F=480，与无缺口参考比 SNR）：缺口 1 包 23.9 dB、
     // 2 包 15.4 dB、4 包 6.7 dB、8 包 2.4 dB（静音 = 0 dB）；拐点在 4 与 8 包
     // 之间，50ms 在 10ms ptime 下是 5 包、5ms 下是 10 包，与 ptime 解耦。
     // 50 ms 依据：Opus 缺口 SNR（1/2/4/8 个 10 ms 包 = 23.9/15.4/6.7/2.4 dB，静音 0 dB），
     // 拐点在 4 与 8 包之间；50 ms 在 10 ms ptime 下是 5 包、5 ms 下是 10 包，与 ptime 解耦。
-    double max_plc_ms = 50.0;
+    double max_plc_ms = config::PLAYOUT_DEFAULT_MAX_PLC_MS;
     // 全局掩盖开关（CLI `--disable-concealment`，C API `jb_disable_concealment` 反向）。
     // true（默认）= 缺槽按下面的 PCM 渲染器 / Opus 解码器 PLC 顶替；false = **两种**
     // 掩盖都不执行，缺口直接静音（v1 行为）。这是唯一开关，PCM 与 Opus 不叠加。
@@ -111,10 +112,10 @@ struct PlayoutPolicyConfig {
     // PCM 缺槽掩盖的**真实时间上限**（毫秒，<= 0 = 关闭 PCM 渲染器；与全局开关独立）。
     // 不是布尔：换算成帧后精确截止（cap 处包络为 0），不再借用 max_plc_slots。
     // 合成方式见 playout_controller.cpp 的 PcmConcealer：真实历史重复 + 时间包络。
-    double pcm_fill_ms = 50.0;
+    double pcm_fill_ms = config::PLAYOUT_DEFAULT_PCM_FILL_MS;
     // 弥合长度（毫秒）：槽缝与恢复点的淡化长度。1.33 ms ≈ 48 kHz 下 64 帧，
     // 与旧 JB 的 splice_xf=64 同量级（听感已被验证过的量级）。
-    double pcm_fade_ms = 1.33;
+    double pcm_fade_ms = config::PLAYOUT_DEFAULT_PCM_FADE_MS;
     // 接缝淡化开关（--disable-splice）：false = 整包硬拼接，只改输出样本、不动时间轴
     // 与控制；用于 A/B "crossfade 是否涂抹瞬态"。PCM 掩盖的时间包络仍生效，但掩盖
     // 起点/历史环回/恢复点的 crossfade 随它关闭。
@@ -133,23 +134,23 @@ struct PlayoutPolicyConfig {
     // 也不是噪声：设备切换/恢复时同样会出现，而那正是最需要余量的时刻。
     // 另外这个常数编译进 Windows 与 Android 的全局默认，336 是本机的低延迟周期；
     // 若要按设备取值，应由服务端把采集周期通告到控制面，而不是调低这个全局常数。
-    double capture_block_ms = 10.0;
+    double capture_block_ms = config::PLAYOUT_DEFAULT_CAPTURE_BLOCK_MS;
     // stall 项的上限（毫秒）。理由：stall_peak 是"恢复风险已经发生"的信号，
     // 不是稳态延迟要求——孤立的一次大停顿不该买下十几槽的长期延迟。
     // 44 ms = 旧 JB 的 12 槽 @3.65 ms 的物理值；按毫秒表达后与 ptime 解耦，
     // 也是 --stall-peak-cap-ms 未显式指定时的默认（<0 = 用本值）。
-    double stall_cap_ms = 44.0;
+    double stall_cap_ms = config::PLAYOUT_DEFAULT_STALL_CAP_MS;
     // 流中断判定：相邻两次 pull 间隔超过这个值就认为流停过（设备切换/重启）。
     // 100 ms 远大于正常 callback 周期（5-20 ms），又短于用户可感知的断音。
-    std::uint32_t restart_gap_ms = 100;
+    std::uint32_t restart_gap_ms = config::PLAYOUT_DEFAULT_RESTART_GAP_MS;
     // 恢复时 lead 超过 target 这么多**毫秒**才动手——小超出交给速率执行器。
     // 15 ms ≈ 旧实现 4 个 3.65 ms 槽；按毫秒表达后与 codec 的 ptime 解耦。
-    double restart_lead_ms = 15.0;
+    double restart_lead_ms = config::PLAYOUT_DEFAULT_RESTART_LEAD_MS;
     // 连续 Late 持续多久才判"播放头结构性地领先于发送端"并后退重锚。
     // 必须按毫秒：它是"多久没有一包能追上播放头"的时间尺度，不能随 ptime 变。
     // 100 ms 远大于任何网络抖动批次（抖动批次里的 Late 是瞬时的），又短于用户
     // 能忍受的"恢复后还在静音"的时间。<= 0 = 关闭（测试/诊断用）。
-    double late_reanchor_ms = 100.0;
+    double late_reanchor_ms = config::PLAYOUT_DEFAULT_LATE_REANCHOR_MS;
     // 动态 target 下界的**初始种子**（毫秒）。**0 = 公式下限 block_ms + packet_ms**：
     // target 的意义是"覆盖实测抖动 + 一个到达块 + 一个包的相位余量"，不是
     // "永远不低于开播时那个值"。非 0 时按给定值兜底（几何地板 × packet_ms）。
@@ -170,17 +171,17 @@ struct PlayoutPolicyConfig {
     // （同 stall_cap_ms/max_plc_ms 风格）。槽数由 controller 按 ceil(ms/packet_ms) 派生：
     // 2ms→10 槽、10ms→2 槽、20ms→1 槽，各 ptime 的余量恒 ≈20ms。T_max=cap−headroom
     // 是安全帽，不是产品常数（乱序回填窗修正后 100ms jitter 需 ~56 槽 > cap → 容量扩展）。
-    double target_headroom_ms = 20.0;
+    double target_headroom_ms = config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS;
     // ---- T 地板漂移项（controller 侧合成 floor_ms，target_ms_for 纯函数不变）----
     // 闭环瞬态窗 TC_floor = max(time_constant_ms, 2/Kp)。Kp=1/time_constant_ms=2e-4 →
     // 2/Kp=10s ≥ 5s，故取 10s。临界阻尼对阶跃 drift 的响应 x(t)=drift·t·e^(−Kp·t/2)，
     // 峰值 x_peak≈0.368×drift×TC_floor；drift_used×TC_floor 是保守上界（~2.7× 余量）。
-    double drift_floor_tc_ms = 10000.0;
+    double drift_floor_tc_ms = config::PLAYOUT_DEFAULT_DRIFT_FLOOR_TC_MS;
     // FF 收敛档（drift_valid 且过 30s 干净窗）的漂移残差界：0.04%（400ppm）。
     // **不是点估计残差**——T 地板拿到的 drift 与 stage 喂的 drift_ff 是同一个 source_drift()
     // 估计，|drift−drift_ff| 恒 0 会让地板项归零、T 在 PI/FF 真正消误差前过早压低。
     // 用误差界（设计假设的 FF 精度目标）而非同值相减。×TC_floor=4ms。
-    double drift_ff_error_bound = 0.0004;
+    double drift_ff_error_bound = config::PLAYOUT_DEFAULT_DRIFT_FF_ERROR_BOUND;
     // 冷启/未收敛档（!drift_floor_converged_，含 !drift_valid 与 valid 未收敛）的保守漂移界：
     // 0.04%（400ppm）。400ppm 已覆盖真实晶振 worst-case（典型 ±100ppm、极端 ±200ppm）留 2–4×
     // 余量；2000ppm 是 20× 过保守、给从不出现的 worst-case 白留 20ms 地板。**raw drift_ppm
@@ -190,9 +191,9 @@ struct PlayoutPolicyConfig {
     // ×TC_floor=4ms。与 drift_ff_error_bound 当前同值但语义不同（本界="无收敛兜底"，
     // 彼="FF 收敛残差界"），保留独立字段；两档切换由 controller 的 drift_floor_converged()
     // 诊断/测试观测。
-    double drift_cold_bound = 0.0004;
+    double drift_cold_bound = config::PLAYOUT_DEFAULT_DRIFT_COLD_BOUND;
     // 地板余量（ms）：drift_floor = drift_used×TC_floor + packet + capture_block + margin。
-    double drift_floor_margin_ms = 2.0;
+    double drift_floor_margin_ms = config::PLAYOUT_DEFAULT_DRIFT_FLOOR_MARGIN_MS;
     // ---- 控制律（时间层策略常量）----
     // Time-layer policy constants (ms / ms-per-s), ptime-decoupled. The u64 control
     // state accumulates in FRAMES exactly; these ms values are converted to a
@@ -200,18 +201,18 @@ struct PlayoutPolicyConfig {
     // control state. u16 frozen path ignores all three (pure P, +1 slot / votes).
     // Fast attack rate: 5 ms/s -> per 5s eval step cap = 25ms. A 50ms gap
     // closes in ceil(50/25)=2 evals = 10s, ptime-independent (frames-exact).
-    double max_rise_rate_ms_per_s = 5.0;
+    double max_rise_rate_ms_per_s = config::PLAYOUT_DEFAULT_MAX_RISE_RATE_MS_PER_S;
     // Fast fall per-eval step cap (time not slots): 20ms. Theoretical rate
     // 10ms/s (50ms/5s) but the 20ms cap binds -> effective 4ms/s headline. Anti-
     // sawtooth: 2ms ptime would otherwise drop 25 slots in one beat (audible).
-    double max_fall_step_ms = 20.0;
+    double max_fall_step_ms = config::PLAYOUT_DEFAULT_MAX_FALL_STEP_MS;
     // Independent reserve decay window: the cushion bought
     // by fast attack decays to 0 over 30s of CLEAN window (6 consecutive 5s evals),
     // linearly. Independent decay votes (NOT drift_floor_clean_votes_); shares the
     // clean predicate only. No permanent ratchet: sustained 30s clean -> reserve 0.
     // Milliseconds (30s = 30000ms); the controller derives the decay vote count as
     // round(target_reserve_decay_ms / 5000ms eval period) = 6.
-    double target_reserve_decay_ms = 30000.0;
+    double target_reserve_decay_ms = config::PLAYOUT_DEFAULT_TARGET_RESERVE_DECAY_MS;
     // ---- stall 事件触发评估（仅 u64 生产路径；见 playout_config.h 的推导）----
     // 一次 push 的 stall_peak_ms 超过本阈值时立即评估，而不等 5s 网格；评估体、
     // 25ms/eval 涨帽、clean 门控与 reserve 全部复用，不新增控制律。0 = 关闭。

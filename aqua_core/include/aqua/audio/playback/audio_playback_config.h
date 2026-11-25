@@ -5,6 +5,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/devices/audio_route.h"
+#include "aqua/config/audio_default.h"
 
 #include <cstdint>
 #include <limits>
@@ -49,11 +50,11 @@ struct AudioPlaybackConfig {
     // 同时是自适应 target 的硬下限——这就是低延迟场景要让本值变小的
     // 原因。调小它换到的是更紧的实时调度裕度：CPU 跟不上时的丢帧发生在设备层，
     // jitter buffer 观察不到。
-    std::uint32_t frames_per_buffer = 0;
+    std::uint32_t frames_per_buffer = config::DEFAULT_AUDIO_FRAMES_PER_BUFFER;
 
     // 是否请求低延迟播放路径。Android/AAudio 使用此选项选择
     // LOW_LATENCY + SHARED 或 NONE + SHARED；其它后端应忽略。默认关闭。
-    bool low_latency = false;
+    bool low_latency = config::DEFAULT_PLAYBACK_LOW_LATENCY;
 
     // 端点缓冲水位（引擎周期的倍数；仅 WASAPI 共享模式生效，其它后端忽略）。
     //
@@ -68,7 +69,7 @@ struct AudioPlaybackConfig {
     // ⚠️ 这是**设备端点**的排队深度，与 jitter buffer 的 target 是两层独立的延迟；
     // 调小它不改变 target，但会减少设备层欠载裕度——CPU/调度跟不上时的丢帧发生在
     // 设备层（xrun），jitter buffer 观察不到。
-    double endpoint_padding_periods = 1.5;
+    double endpoint_padding_periods = config::DEFAULT_ENDPOINT_PADDING_PERIODS;
 };
 
 // 把 `frames_per_buffer` 折算成"只收 int32 的 API"能接受的容量参数
