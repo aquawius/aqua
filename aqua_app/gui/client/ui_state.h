@@ -9,9 +9,12 @@
 #include "playout_presets.h"
 #include "ui_prefs.h"
 
+#include <aqua/config/control.config.h>
 #include <aqua/diagnostics/client_diagnostics_snapshot.h>
 
 #include <imgui.h>
+
+#include <cstdio>
 
 #include <cstdint>
 #include <string>
@@ -159,6 +162,13 @@ enum SettingsTab {
 //   · 其余段（环境 / 外观 / 窗口开关 / 生命周期 / 日志视图）：UI 自有，
 //     会话层不碰。
 struct UiState {
+    UiState()
+    {
+        std::snprintf(server_ip, sizeof(server_ip), "%s", aqua::config::DEFAULT_SERVER_IP);
+        std::snprintf(server_port, sizeof(server_port), "%u",
+            static_cast<unsigned>(aqua::config::DEFAULT_TCP_PORT));
+    }
+
     // ---- 环境开关 ----
     bool demo = false;           // AQUA_GUI_DEMO=1：拟真演示数据（不发起连接）
     ImFont* font_mono = nullptr; // 等宽字体（日志 / 指标区）；空 = 回退默认字体
@@ -173,8 +183,8 @@ struct UiState {
     float render_fps = 0.0f;       // 实测帧率（设置→外观的读数；运行期值，不持久化）
 
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----
-    char server_ip[64] = "127.0.0.1"; // 控制面（TCP）服务器地址；与 config::DEFAULT_SERVER_IP 一致
-    char server_port[8] = "50051";    // 控制面（TCP）端口
+    char server_ip[64] = {}; // 控制面（TCP）服务器地址，构造时取 config::DEFAULT_SERVER_IP
+    char server_port[8] = {}; // 控制面（TCP）端口，构造时取 config::DEFAULT_TCP_PORT
     char udp_port[8] = "";         // 空 = 采用 Server 通告（CLI 的 --udp-port-override）
     // 客户端名称（CLI 的 --client-name）：服务端 Connect 会硬拒空名与 >128 字节的
     // 名字，所以缓冲区长 129（输入框天然截到 128），空值在 build_session_config 里

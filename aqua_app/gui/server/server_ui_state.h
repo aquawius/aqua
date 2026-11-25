@@ -12,9 +12,15 @@
 #include "ui_log_panel.h"
 #include "ui_prefs.h"
 
+#include <aqua/config/control.config.h>
+#include <aqua/config/network.config.h>
+#include <aqua/config/audio.config.h>
+#include <aqua/config/runtime.config.h>
 #include <aqua/runtime/server_runtime.h>
 
 #include <imgui.h>
+
+#include <cstdio>
 
 #include <string>
 #include <vector>
@@ -35,6 +41,16 @@ enum ServerSettingsTab : int {
 };
 
 struct ServerUiState {
+    ServerUiState()
+    {
+        std::snprintf(tcp_port, sizeof(tcp_port), "%u",
+            static_cast<unsigned>(aqua::config::DEFAULT_TCP_PORT));
+        std::snprintf(udp_port, sizeof(udp_port), "%u",
+            static_cast<unsigned>(aqua::config::DEFAULT_UDP_PORT));
+        std::snprintf(ipv4, sizeof(ipv4), "%s", aqua::config::DEFAULT_UDP_IPV4);
+        std::snprintf(ipv6, sizeof(ipv6), "%s", aqua::config::DEFAULT_UDP_IPV6);
+    }
+
     // ---- 环境 ----
     ImFont* font_mono = nullptr; // 等宽字体（日志 / 数值）
 
@@ -55,18 +71,18 @@ struct ServerUiState {
     // 配置，不存在两套默认值。运行中整块禁用。
 
 
-    char tcp_port[8] = "50051";
+    char tcp_port[8] = {};
     // 数据面逐族开关：勾选框 = 是否服务该族（等价 CLI 的 --bind-ipv4/--bind-ipv6 none）。
     // 地址框始终保留一个可编辑的默认值，取消勾选再勾回来不用重新输入。
     bool ipv4_enabled = true;
     bool ipv6_enabled = true;
-    char ipv4[64] = "0.0.0.0";
-    char ipv6[64] = "::";
-    char udp_port[8] = "50051";
+    char ipv4[64] = {};
+    char ipv6[64] = {};
+    char udp_port[8] = {};
     // ---- 高级设置（音频格式 / 分帧）：平时不改，只在「高级设置」弹窗里编辑 ----
     bool follow_format = true;  // true = 用采集设备默认格式（config.format = nullopt）
-    int sample_rate = 48000;
-    int channels = 2;
+    int sample_rate = static_cast<int>(aqua::config::DEFAULT_AUDIO_SAMPLE_RATE);
+    int channels = static_cast<int>(aqua::config::DEFAULT_AUDIO_CHANNELS);
     int encoding_index = 2;     // kEncodings 下标（2 = PCM F32LE）
     int packet_frames = 0;      // 每包帧数；0 = 自动
     int codec_index = 0;        // 0 = PCM（默认）/ 1 = Opus（--default-codec）
