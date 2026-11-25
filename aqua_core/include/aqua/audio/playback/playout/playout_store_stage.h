@@ -18,6 +18,7 @@
 #include "aqua/audio/playback/playout/stream_resampler.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playback_format_stage.h"
+#include "aqua/config/audio.config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -32,7 +33,7 @@ struct StorePlaybackConfig {
     std::uint32_t channels = 1;
     AudioEncoding encoding = AudioEncoding::PCM_F32LE;
     double packet_ms = 0.0; // 一槽多少毫秒（F / 采样率）
-    std::uint32_t sample_rate = 48000; // lead_frames → ms 的换算
+    std::uint32_t sample_rate = config::DEFAULT_AUDIO_SAMPLE_RATE; // lead_frames → ms 的换算
     bool rate_control = false;
     // 执行器配置整包透传（唯一真相来源 = ClientRuntime 的 config_.playout_rate_actuator）。
     // 只传 max_ratio 会让 store 路径静默忽略将来新增的调节项。

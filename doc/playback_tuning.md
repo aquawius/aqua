@@ -143,7 +143,7 @@ auto 取值：
 | 2ms（PCM 默认） | 8ms | `--fixed-target-ms 8` |
 | 2.5ms | 10ms | `--fixed-target-ms 10` |
 | 3.65ms（旧 master） | 14.6ms | 旧 4 槽 ≈ 14.58ms，取 15ms 更保守 |
-| 5ms（Opus 默认） | 20ms | `--fixed-target-ms 20` |
+| 10ms（Opus 默认） | 20ms | `--fixed-target-ms 20` |
 | 10ms | 40ms | `--fixed-target-ms 40` |
 | 20ms | 80ms | `--fixed-target-ms 80` |
 

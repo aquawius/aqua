@@ -43,7 +43,7 @@ F 由 `sample_rate × duration` 向下取整，
 | codec | 默认时长 | 允许的打包时长 | 采样率/声道 | 编码 | 其他约束 |
 |---|---:|---|---|---|---|
 | PCM | 2.0 ms | 任意 >0 且满足 F≥16、帧≤8192B、包时长≥0.5ms | 与会话一致；1..64 声道、1..768000Hz | s16/s24/s32/f32/u8 | 一帧可跨多个 datagram |
-| Opus | 5.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧） | **固定 48kHz**、1–2 声道 | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
+| Opus | 10.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧） | **固定 48kHz**、1–2 声道 | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
 
 启动期会先构造每个**被允许** codec 的默认流（codec + 会话采样率/声道/编码 +
 该 codec 的默认打包时长），并用 `validate_stream_key` + 0.5ms 包时长下限校验其可表达性。
@@ -94,7 +94,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 - 会话的**采样率/声道/位深**是所有流的上限；第二条流不能改这三项。
 - 第二条流**可以**改 codec 与打包时长：块环按流自己的 `StreamPacketizer` 切帧，
-  所以 PCM 2ms 会话可以同时开 Opus 5ms 流（反之亦然，前提是 Opus 菜单合法）。
+  所以 PCM 2ms 会话可以同时开 Opus 5ms 流（显式档位；Opus 默认是 10ms），反之亦然；前提是 Opus 菜单合法。
 - 不做“已切好帧的二次重打包”；这是“一个采集帧不能按客户端重新分帧”的结构边界。
 - 流表上限默认 8 条（`ServerCapabilities::max_streams`）；达到上限返回
   `stream_limit_reached`。
@@ -107,7 +107,8 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 |---|---|---|
 | 控制面 TCP 端口 | 50051 | `aqua_core/include/aqua/config/control.config.h` `DEFAULT_TCP_PORT` |
 | 数据面 UDP 端口 | 50051 | `network.config.h` `DEFAULT_UDP_PORT` |
-| 默认 IPv4 绑定 | `0.0.0.0` | `runtime/runtime.config.h` `DEFAULT_UDP_IPV4` |
+| 默认 client 控制面地址 | `127.0.0.1` | `control.config.h` `DEFAULT_SERVER_IP`（CLI 仍要求显式 `--server-ip`） |
+| 默认 IPv4 绑定 | `0.0.0.0` | `runtime.config.h` `DEFAULT_UDP_IPV4` |
 | 默认 IPv6 绑定 | `::` | `runtime.config.h` `DEFAULT_UDP_IPV6` |
 | 默认 client 名 | `aqua-client` | `control.config.h` `DEFAULT_CLIENT_NAME` |
 | 最大 client 名 | 128 字节 | `control.config.h` `CONTROL_MAX_CLIENT_NAME_BYTES` |

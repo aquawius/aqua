@@ -42,6 +42,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/playback/playout/playout_clock.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
+#include "aqua/config/audio.config.h"
 #include "aqua/audio/playback/playout/playout_types.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/playout/packet_store.h"
@@ -803,7 +804,7 @@ private:
     std::atomic<std::uint64_t> last_seen_extended_ { 0 };
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
-    std::uint32_t sample_rate_ = 48000;
+    std::uint32_t sample_rate_ = config::DEFAULT_AUDIO_SAMPLE_RATE;
     // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
     // stall 事件触发评估的上一拍（push strand 独占 plain；reset 清零）。只用于最小间隔，

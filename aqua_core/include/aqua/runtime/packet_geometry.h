@@ -4,7 +4,7 @@
 // 会话帧几何的**唯一决策规则**：显式 F > 打包时长 > codec 产品默认。
 // 服务端把 per-codec 默认时长（--default-pcm/opus-packet-duration-ms）作为
 // requested_ms 传进来；requested_ms == 0 时这里才回落到产品常量
-// （doc/configuration.md §1.2：PCM 2 ms / Opus 5 ms）。
+// （doc/configuration.md §1.2：PCM 2 ms / Opus 10 ms）。
 //
 // 从 ServerRuntime 的匿名函数提取出来，是为了让"默认值、产品档位、帧上限、
 // 包时长下限"这几条对外承诺可以被单测直接钉住——它们不依赖设备，也不该只在

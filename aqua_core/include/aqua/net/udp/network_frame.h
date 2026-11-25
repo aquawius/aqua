@@ -65,20 +65,20 @@ inline constexpr std::uint8_t kRtpPayloadTypeOpus = 97;
 inline constexpr std::uint8_t kRtpPayloadTypeClockMarker = 98;
 
 inline constexpr std::size_t kPacketTypeBytes = 1;
-inline constexpr std::size_t kRtpHeaderBytes = 12;
+inline constexpr std::size_t kRtpHeaderBytes = aqua::config::RTP_HEADER_BYTES;
 inline constexpr std::size_t kRtpSequenceOffset = 2;
 inline constexpr std::size_t kRtpTimestampOffset = 4;
 inline constexpr std::size_t kRtpSsrcOffset = 8;
 // 分片头（V4）：2 字节，恒存在（单分片为 (0,1)），保证解析路径唯一。
-inline constexpr std::size_t kFragmentHeaderBytes = 2;
+inline constexpr std::size_t kFragmentHeaderBytes = aqua::config::AUDIO_FRAGMENT_HEADER_BYTES;
 inline constexpr std::size_t kAudioHeaderBytes = kRtpHeaderBytes + kFragmentHeaderBytes;
 inline constexpr std::size_t kFragmentIndexOffset = kRtpHeaderBytes;
 inline constexpr std::size_t kFragmentCountOffset = kRtpHeaderBytes + 1;
 inline constexpr std::size_t kRtpPayloadOffset = kAudioHeaderBytes;
 inline constexpr std::size_t kHeartbeatPacketBytes = 1 + sizeof(std::uint32_t); // 5
 inline constexpr std::size_t kHeartbeatSessionIdOffset = 1;
-static_assert(kRtpHeaderBytes == aqua::config::RTP_HEADER_BYTES,
-    "RTP header size drifted from the value UDP_MAX_DATAGRAM_BYTES is derived from");
+// RTP/分片头尺寸的唯一来源是 config/network.config.h；与 UDP_MAX_DATAGRAM_BYTES
+// 的推导共用同一组常量，不再维护第二份数字。
 
 // 「单个 datagram 不触发 IP 分片」不变量，锁死 UDP_AUDIO_PAYLOAD_BYTES 的推导
 // （network.config.h 里的 1500 − 40(IPv6) − 8(UDP) − 12(RTP) = 1440，再让 40B

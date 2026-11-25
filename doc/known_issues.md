@@ -148,7 +148,7 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 自由文本日志 9 种风格、散文漂移 | 统一 `event=<domain>.<action> key=value`（`7219cdf`…`389d431`） | 678 个带字面量调用点全部 `event=`；旧日志仍可分析 |
 | 临时 trace 哨兵 | 删除哨兵，基线回到 964 | bit-level 门禁已完成使命；golden 语料留在 `temp/` |
 | server 运行期终态失败退出码为 0 | 控制线程观察 Degraded / capture Fatal 时置失败，main 返回 1 | 与 client 对齐：脚本 `aqua_server_cli && ...` 能判出服务端失败 |
-| `slots_for_ms` 对下界也四舍五入 | 新增 `slots_for_ms_ceil`，起步 target 用它（容量仍四舍五入） | 11ms 在 5ms 槽上不再落到 10ms；Opus 默认起步 target 10→15ms |
+| `slots_for_ms` 对下界也四舍五入 | 新增 `slots_for_ms_ceil`，起步 target 用它（容量仍四舍五入） | 11ms 在 5ms 槽上不再落到 10ms；Opus 5ms 槽的起步 target 10→15ms（历史） |
 | 自由文本日志值不转义 | 新增 `log_quote()`，所有 `key="..."` 的自由文本值统一转义 | 值内 `"`/`\` 不再破坏 k=v 解析 |
 | 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改诊断字段语义（v3 已删除扁平数组） |
 | `event=cli.playback_options` 来源恒 default | parser 显式置位 `prov.capacity` / `prov.startup_target` | 显式传参打印 `cli` |

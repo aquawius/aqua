@@ -1393,7 +1393,7 @@ void draw_advanced_tab(ServerUiState& s)
     } else {
         // F = 自动时包时长 / 包速都还没定（要等 core 按格式推导），只报确定的码率。
         ImGui::TextDisabled(s.codec_index == 1
-                ? "每包 自动（Opus 5 ms = 240 帧 @48k）· %u kbps"
+                ? "每包 自动（Opus 10 ms = 480 帧 @48k）· %u kbps"
                 : "每包 自动（启动后按格式推导）· %u kbps",
             kbps);
     }
@@ -1703,7 +1703,7 @@ void normalize_form_for_codec(ServerUiState& s, bool frames_explicit, bool forma
     }
     if (!frames_explicit) {
         const int f = std::max(0, s.packet_frames);
-        // 0 是合法值（自动，Opus 自动档 240 = 5 ms），别把它当非法。
+        // 0 是合法值（自动，Opus 自动档 480 = 10 ms），别把它当非法。
         if (f != 0 && !aqua::audio::is_product_opus_frame_count(static_cast<std::uint32_t>(f))) {
             s.packet_frames = 0;
         }

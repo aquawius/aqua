@@ -50,6 +50,13 @@ inline constexpr double PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS = 1000.0;
 inline constexpr double PLAYOUT_DEFAULT_CAPACITY_MS = 110.0;
 inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 
+// PCM 掩盖合成参数（历史环/重播模板/指数包络/能量 tau/静音阈值）。
+inline constexpr double PLAYOUT_PCM_HISTORY_MS = 40.0;
+inline constexpr double PLAYOUT_PCM_TEMPLATE_MS = 10.0;
+inline constexpr double PLAYOUT_PCM_EXPONENTIAL_MS = 10.0;
+inline constexpr double PLAYOUT_PCM_ENERGY_TAU_MS = 200.0;
+inline constexpr double PLAYOUT_PCM_SILENCE_MSQ = 1e-8;
+
 // ==================== 播放窗口：容量 ====================
 
 // 环形槽数下限。低于 4 时 target 与窗口上下界无法保持严格序（几何地板 + 1
@@ -58,7 +65,7 @@ inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 inline constexpr std::uint32_t PLAYOUT_MIN_CAPACITY_SLOTS = 4;
 
 // 环形槽数上限。纯护栏，防误配置：一槽最多 8 KiB 帧（分片前），512 槽 ≈ 4 MiB
-// 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@5ms（Opus 默认）= 2.56s，
+// 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@10ms（Opus 默认）= 2.56s，
 // 已远超任何真实抖动需求。同时是 RT 护栏：重锚/窗口扫描是 O(capacity) 的
 // 低频异常路径，512 把单次扫描压在亚毫秒级。
 inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 512;
@@ -264,12 +271,12 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 
 // ---- 毫秒口径 ----
 //
-// 槽不是无量纲的：PCM 默认一槽 2ms，Opus 默认一槽 5ms。同一个"3 槽"在两种
-// codec 下差 2.5 倍，所以**容量/下限的权威单位是毫秒**，槽只在构造期由采样率
+// 槽不是无量纲的：PCM 默认一槽 2ms，Opus 默认一槽 10ms。同一个"3 槽"在两种
+// codec 下差 5 倍，所以**容量/下限的权威单位是毫秒**，槽只在构造期由采样率
 // 和 F 换算出来（存储仍按槽，因为那是环的物理单位）。
 //
-// 110ms / 11ms 的默认值在 本文件；按毫秒表达后与 ptime
-// 解耦：2ms 槽得到 55/6 槽，5ms 槽得到 22/3 槽。
+// 110ms / 11ms 的默认值在本文件；按毫秒表达后与 ptime
+// 解耦：2ms 槽得到 55/6 槽，10ms 槽得到 11/2 槽。
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。
 //

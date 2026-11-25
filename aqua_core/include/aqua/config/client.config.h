@@ -168,7 +168,7 @@ struct ClientRuntimeConfig {
     // remote_endpoint 推导，因此 udp_force_port 只保留给调试用。
     // 字段名为 server_ip/server_port，与 CLI/C API 的 --server-ip/--server-port 对齐；
     // 不再使用旧命名。
-    std::string server_ip = "127.0.0.1";
+    std::string server_ip = config::DEFAULT_SERVER_IP;
     std::uint16_t server_port = config::DEFAULT_TCP_PORT;
     std::optional<std::uint16_t> udp_force_port;
     std::string client_name = config::DEFAULT_CLIENT_NAME;

@@ -173,7 +173,7 @@ struct UiState {
     float render_fps = 0.0f;       // 实测帧率（设置→外观的读数；运行期值，不持久化）
 
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----
-    char server_ip[64] = "127.0.0.1"; // 控制面（TCP）服务器地址
+    char server_ip[64] = "127.0.0.1"; // 控制面（TCP）服务器地址；与 config::DEFAULT_SERVER_IP 一致
     char server_port[8] = "50051";    // 控制面（TCP）端口
     char udp_port[8] = "";         // 空 = 采用 Server 通告（CLI 的 --udp-port-override）
     // 客户端名称（CLI 的 --client-name）：服务端 Connect 会硬拒空名与 >128 字节的

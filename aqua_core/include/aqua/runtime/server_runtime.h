@@ -78,7 +78,7 @@ struct ServerRuntimeConfig {
         .source = audio::AudioCaptureSource::OUTPUT_LOOPBACK,
         .route = audio::AudioRoute::follow_system(),
         .format = std::nullopt,
-        .frames_per_buffer = 0,
+        .frames_per_buffer = config::DEFAULT_AUDIO_FRAMES_PER_BUFFER,
     };
 
     // 该 codec 的默认打包时长（毫秒）。只读配置，不做 codec 合法性判断。

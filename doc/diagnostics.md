@@ -131,7 +131,7 @@ C API/JNI 字段里**（见 §7）。
   槽单位向下取整。稳态约 −1；`>0` 表示到达流领先内容前沿，是锁死最早期指标。
   仅 u64 有效；u16 冻结路径为 0 哨兵。
 - `max_target_slots` 与 `target_headroom_slots` 由同一条 u64/u16
-  守卫派生，不要写死某个会话的值；2ms/Opus 5ms 等不同 ptime 下它们不同。
+  守卫派生，不要写死某个会话的值；2ms/Opus 10ms 等不同 ptime 下它们不同。
 - `play_floor_slot` 是 store 落地的 play floor，不是几何地板；
   `target_floor_ms` 是控制器持有的**几何**地板（control 线程几何校正写；不含
   `drift_floor_ms`，也不含 `--floor-target-ms` 的手工下限；手工下限仅 u64

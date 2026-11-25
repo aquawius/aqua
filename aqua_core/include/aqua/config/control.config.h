@@ -13,6 +13,9 @@ namespace aqua::config {
 // 控制面默认端口（server 监听 / client 连接）。两族共用同一端口。
 inline constexpr std::uint16_t DEFAULT_TCP_PORT = 50051;
 
+// client 未显式配置时的控制面目标（GUI/runtime 默认；CLI 仍要求显式 --server-ip）。
+inline constexpr char DEFAULT_SERVER_IP[] = "127.0.0.1";
+
 // 默认 client 显示名（仅用于 server 侧识别与日志；长度上限见下）。
 inline constexpr char DEFAULT_CLIENT_NAME[] = "aqua-client";
 

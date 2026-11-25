@@ -1039,7 +1039,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     const auto resolved_startup_target_slots = config_.playout_startup_target_slots != 0
         ? config_.playout_startup_target_slots
         : config::slots_for_ms_ceil(config_.playout_startup_target_ms, frame_count, format.sample_rate);
-    // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 5ms
+    // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 10ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
         || resolved_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS) {

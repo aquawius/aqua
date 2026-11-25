@@ -78,10 +78,10 @@ private:
     void measure_latency() noexcept;
     double latency_ms_ = 0.0;
     std::unique_ptr<State> state_;
-    std::uint32_t input_rate_ = 48000;
-    std::uint32_t output_rate_ = 48000;
-    std::uint32_t channels_ = 2;
-    AudioEncoding encoding_ = AudioEncoding::PCM_F32LE;
+    std::uint32_t input_rate_ = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t output_rate_ = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t channels_ = config::DEFAULT_AUDIO_CHANNELS;
+    AudioEncoding encoding_ = config::DEFAULT_AUDIO_ENCODING;
 };
 
 } // namespace aqua::audio

@@ -137,11 +137,11 @@ bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encodi
 // 只衰减不放大（clamp 到 [0.5, 1.0]；静音门内保持 1.0）。
 namespace {
 
-constexpr double kPcmHistoryMs = 40.0;
-constexpr double kPcmTemplateMs = 10.0; // 重播模板 = 最近 10ms
-constexpr double kPcmExponentialMs = 10.0; // 2^(-0.5·t/10ms)
-constexpr double kPcmEnergyTauMs = 200.0;
-constexpr double kPcmSilenceMsq = 1e-8; // 约 -80dBFS
+constexpr double kPcmHistoryMs = config::PLAYOUT_PCM_HISTORY_MS;
+constexpr double kPcmTemplateMs = config::PLAYOUT_PCM_TEMPLATE_MS; // 重播模板 = 最近 10ms
+constexpr double kPcmExponentialMs = config::PLAYOUT_PCM_EXPONENTIAL_MS; // 2^(-0.5·t/10ms)
+constexpr double kPcmEnergyTauMs = config::PLAYOUT_PCM_ENERGY_TAU_MS;
+constexpr double kPcmSilenceMsq = config::PLAYOUT_PCM_SILENCE_MSQ; // 约 -80dBFS
 
 // 历史环容量只由毫秒决定：ceil(40ms × rate / 1000) 帧，至少 1 帧。上限沿用
 // 会话格式的 AUDIO_FORMAT_MAX_SAMPLE_RATE（768k），避免异常 rate 直接放大
@@ -459,8 +459,8 @@ private:
     }
 
     std::uint32_t channels_;
-    double cap_ms_ = 50.0;
-    std::uint32_t rate_ = 48000;
+    double cap_ms_ = config::PLAYOUT_DEFAULT_PCM_FILL_MS;
+    std::uint32_t rate_ = config::DEFAULT_AUDIO_SAMPLE_RATE;
     std::uint32_t cap_frames_ = 0;
     std::uint32_t history_window_frames_ = 0;
     std::uint32_t ten_ms_frames_ = 1;

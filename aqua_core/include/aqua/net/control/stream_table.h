@@ -196,7 +196,7 @@ private:
 struct StreamRequest {
     StreamKey desired { };
     std::vector<StreamKey> acceptable;
-    std::uint32_t max_datagram_bytes = 1400;
+    std::uint32_t max_datagram_bytes = config::UDP_AUDIO_PAYLOAD_BYTES;
 };
 
 struct NegotiationOutcome {

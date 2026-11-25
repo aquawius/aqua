@@ -23,6 +23,7 @@
 // control_server.h / control_client.h。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/config/control.config.h"
 #include "aqua/net/address/ip_family.h"
 
 #include <cstddef>
@@ -38,7 +39,7 @@ inline constexpr std::uint16_t kProtocolMagic = 0x4151; // 'A''Q'
 inline constexpr std::uint8_t kProtocolVersion = 3;
 inline constexpr std::size_t kFrameHeaderBytes = 8;
 inline constexpr std::size_t kMaxBodyBytes = 4096;
-inline constexpr std::size_t kMaxClientNameBytes = 128;
+inline constexpr std::size_t kMaxClientNameBytes = aqua::config::CONTROL_MAX_CLIENT_NAME_BYTES;
 inline constexpr std::size_t kMaxAddressBytes = 64;
 inline constexpr std::size_t kMaxDetailBytes = 256;
 // 握手协商的上限：候选格式最多 4 个（desired + 3 个次选），能力清单最多 4 条。
