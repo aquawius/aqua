@@ -10,6 +10,7 @@
         "CMAKE_CXX_STANDARD": "23",
         "CMAKE_CXX_STANDARD_REQUIRED": "ON",
         "CMAKE_CXX_EXTENSIONS": "OFF",
+        "CMAKE_CXX_SCAN_FOR_MODULES": "OFF",
         "AQUA_BUILD_TEST": "ON",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "VCPKG_FEATURE_FLAGS": "manifests",
