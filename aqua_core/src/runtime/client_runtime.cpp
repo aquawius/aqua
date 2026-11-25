@@ -101,6 +101,7 @@ ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& c
     , control_()
     , udp_(ioc)
     , callback_gate_(std::make_shared<CallbackGate>(this))
+    , rate_control_active_(config.playout_rate_control)
 {
     log_debug("event=client.created");
 }
@@ -865,6 +866,7 @@ void ClientRuntime::stop() noexcept
 
 void ClientRuntime::stop_locked() noexcept
 {
+    rate_control_active_.store(false, std::memory_order_relaxed);
     log_debug("event=client.stop_requested");
     if (!enter_stopping()) {
         return;
@@ -1057,6 +1059,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     const auto rate_control_enabled = config_.playout_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
+    rate_control_active_.store(rate_control_enabled, std::memory_order_relaxed);
     if (config_.playout_rate_control && !rate_control_enabled) {
         log_warn_fmt("event=client.rate_control_disabled reason=unsupported_encoding encoding={}",
             static_cast<int>(format.encoding));

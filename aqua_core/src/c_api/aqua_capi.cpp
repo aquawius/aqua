@@ -435,7 +435,7 @@ int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snaps
             out->switch_seq = s.switch_seq;
             out->concealment = client->config.playout_concealment ? 1 : 0;
             out->splice = client->config.playout_splice_enabled ? 1 : 0;
-            out->rate_control = client->config.playout_rate_control ? 1 : 0;
+            out->rate_control = client->runtime->rate_control_active() ? 1 : 0;
             std::snprintf(out->requested_device_id, sizeof(out->requested_device_id), "%s",
                 s.requested_device_id.value().c_str());
             std::snprintf(out->stream_device_id, sizeof(out->stream_device_id), "%s",

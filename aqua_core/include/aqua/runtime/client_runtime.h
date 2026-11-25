@@ -91,6 +91,11 @@ public:
             return net::ConnectResult { };
         }
     }
+    // 实际生效的连续速率控制（格式不支持 s24/s32/u8 时可能为 false）。
+    [[nodiscard]] bool rate_control_active() const noexcept
+    {
+        return rate_control_active_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::uint64_t heartbeat_ack_count() const noexcept { return udp_.heartbeat_ack_count(); }
     [[nodiscard]] std::uint32_t heartbeat_ack_misses() const noexcept { return udp_.consecutive_heartbeat_ack_misses(); }
     [[nodiscard]] std::int64_t heartbeat_ack_age_ms() const noexcept { return udp_.heartbeat_ack_age_ms(); }
@@ -343,6 +348,7 @@ private:
     // 被另一次 latch/clear 插队），漏掉一次事件播报；打包后一次 CAS 同时发布
     // 两者，任何时刻读到的都是自洽快照。
     std::atomic<std::uint64_t> audio_error_state_ { 0 };
+    std::atomic<bool> rate_control_active_ { false };
     static constexpr int kAudioErrorEpochShift = 8;
     static constexpr std::uint64_t kAudioErrorMask = 0xFFu;
     // epoch 打包前提：AudioError 必须塞得进低 8 位。加枚举值超出即编译失败，
