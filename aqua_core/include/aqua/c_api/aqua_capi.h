@@ -56,6 +56,7 @@ enum {
     AQUA_ERR_NOT_CONNECTED = 3, // 尚未成功连接（音频格式等不可用）
     AQUA_ERR_SWITCH_FAILED = 4, // 播放切换事务被拒绝（链耗尽 Fatal 等终态）
     AQUA_ERR_INTERNAL = 5, // 内部异常（快照分配失败等）；不泄漏 C++ 异常
+    AQUA_ERR_SWITCH_PENDING = 6, // 回滚重试已挂起，事务尚未落定
 };
 
 // ---- 枚举镜像（数值与 core C++ 枚举声明顺序一一对应，禁止改动）----
@@ -93,6 +94,7 @@ enum aqua_switch_outcome {
     AQUA_SWITCH_ROLLED_BACK = 2,
     AQUA_SWITCH_FELL_BACK_TO_SYSTEM = 3,
     AQUA_SWITCH_FATAL = 4,
+    AQUA_SWITCH_RETRY_PENDING = 5,
 };
 
 // aqua::audio::AudioError
@@ -492,7 +494,8 @@ int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_sna
 // 格式 id（Android = "android:N"，由 JNI 编码）。同步执行完整候选链
 // （target -> previous -> system_default），结果经 state 快照的 switch_* 观察。
 // 返回：AQUA_OK = 事务完成（含降级成功）；AQUA_ERR_NOT_CONNECTED = 未连接；
-// AQUA_ERR_INVALID_ARGUMENT = 参数非法；AQUA_ERR_SWITCH_FAILED = 链耗尽等拒绝。
+// AQUA_ERR_INVALID_ARGUMENT = 参数非法；AQUA_ERR_SWITCH_FAILED = 链耗尽等拒绝；
+// AQUA_ERR_SWITCH_PENDING = 回滚重试挂起（事务未落定，终态由 tick 收敛）。
 int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id);
 
 // 播放设备集合变化推送：present_ids = 当前可选输出设备 id 全集（后端词汇；

@@ -24,19 +24,25 @@
 // skip 历史 = 定长环 + seqlock：静默期 tick 是 50Hz 常态路径，RT 写侧
 // 无 mutex、无堆分配、无 O(n) 搬移;读侧（encode，非 WASAPI RT）无锁无分配，
 // 直接在环上二分并复查序列号，冲突则重试。
+//
+// PCM payload 以 32-bit 原子字存储。读写并发时使用 relaxed 原子 load/store：
+// 这消除了"memcpy 与 memcpy 撞同一块非原子内存"的 C++ 数据竞争；seqlock/floor
+// 复查仍负责拒绝逻辑上的混合块。不要退回裸 memcpy。
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
-#include <vector>
 
 namespace aqua::audio {
 
 class AudioBlockRing final {
 public:
     AudioBlockRing(std::uint32_t bytes_per_frame, std::size_t capacity_frames);
+    AudioBlockRing(const AudioBlockRing&) = delete;
+    AudioBlockRing& operator=(const AudioBlockRing&) = delete;
 
     // 写入连续 PCM（必须整帧倍数）。写满覆盖最旧。返回写入帧数;非整帧返回 0。
     // 只推进样本下标，不触碰媒体时钟跳变。无锁。
@@ -63,7 +69,10 @@ public:
 
     // 样本下标 → 媒体帧（= 样本下标 + 该点之前累计跳变）。各流据此推 seq/ts；
     // RTP 随机偏移不含在内，由 dispatcher 统一加一次。
-    [[nodiscard]] std::uint64_t media_frame_at(std::uint64_t sample_index) const noexcept;
+    //
+    // 返回 nullopt 表示该样本已落到 media 历史的 base_at 之前（通常也已被 PCM 环
+    // 覆盖）：调用方必须按"重对齐"处理，不能拿猜出来的时间戳继续发包。
+    [[nodiscard]] std::optional<std::uint64_t> media_frame_at(std::uint64_t sample_index) const noexcept;
 
     // 诊断：累计跳变帧数。
     [[nodiscard]] std::uint64_t total_skipped_frames() const noexcept;
@@ -71,24 +80,27 @@ public:
 private:
     // 跳变历史：定长环 + seqlock，构造期一次性预分配（无 RT 堆分配）。
     // 事件 = (跳变发生时的样本下标 at, 截至该点的累计跳变帧 cum)，按样本下标升序。
-    // 保留最近 kMaxSkipHistory 条;base_offset_ 记住被裁掉部分的累计值，供早于
-    // 首条保留历史的下标兜底（正常读者游标始终落在环窗口内，远新于被裁历史）。
-    static constexpr std::size_t kMaxSkipHistory = 1024; // 2 的幂：取模用掩码
-    static constexpr std::uint64_t kSkipIndexMask = kMaxSkipHistory - 1;
-    // 槽位字段用 relaxed 原子：seqlock 的序列号复查保证快照一致性，原子载荷
-    // 消除形式上的数据竞争（x64 上 relaxed u64 load/store 即普通 mov，零开销）。
+    //
+    // 容量 >= PCM 帧容量 + 1：每个可读样本最多一条事件（同 at 的 tick 会合并），
+    // 因此被 PCM 环覆盖的样本永远有精确映射，不靠 base offset 猜。base_at_/base_cum_
+    // 只折叠已经低于 readable floor 的历史，供仍可读的样本使用。
     struct SkipEvent {
         std::atomic<std::uint64_t> at { 0 };
         std::atomic<std::uint64_t> cum { 0 };
     };
     // seqlock 序列号：奇 = 写入中，偶 = 稳定。写侧临界区只有几条 O(1) store。
     mutable std::atomic<std::uint64_t> skip_seq_ { 0 };
-    std::array<SkipEvent, kMaxSkipHistory> skip_ring_ { };
+    std::unique_ptr<SkipEvent[]> skip_ring_;
+    std::size_t history_capacity_ = 0;
+    std::size_t history_mask_ = 0;
     // 绝对事件序号（单调不回绕）：head = 下一条写入位置，tail = 最旧保留位置。
     // 仅 RT 写者推进（seqlock 奇窗口内）;读者在 seq 校验窗口内 relaxed 读。
     std::atomic<std::uint64_t> skip_head_ { 0 };
     std::atomic<std::uint64_t> skip_tail_ { 0 };
-    std::atomic<std::uint64_t> base_offset_ { 0 };
+    // base_at_ 是最早可精确映射的样本下标；base_cum_ 是它之前（含 at == base_at_）
+    // 已折叠的累计跳变。只有 readable floor 之前的旧事件会折叠。
+    std::atomic<std::uint64_t> base_at_ { 0 };
+    std::atomic<std::uint64_t> base_cum_ { 0 };
     // 独立累计计数：每次 skip 都 fetch_add（relaxed），绝不合并/丢 tick——
     // poll_skip_markers 靠"每 tick 都涨"探测静默期同下标的连续 tick。
     // 多读者（encode + send + 诊断）relaxed load 天然安全，单调。
@@ -96,8 +108,13 @@ private:
 
     std::uint32_t bytes_per_frame_;
     std::size_t capacity_frames_;
-    std::vector<std::byte> buffer_;
+    // PCM 按 32-bit 原子字保存；size 向上取整，尾部 padding 不参与可见字节。
+    std::unique_ptr<std::atomic<std::uint32_t>[]> buffer_;
+    std::size_t buffer_bytes_ = 0;
     std::atomic<std::uint64_t> written_ { 0 };
+
+    void copy_in(std::size_t byte_pos, const std::byte* src, std::size_t bytes) noexcept;
+    void copy_out(std::size_t byte_pos, std::byte* dst, std::size_t bytes) const noexcept;
 };
 
 } // namespace aqua::audio

@@ -287,7 +287,11 @@ void AudioNetworkDispatcher::poll_skip_markers(StreamContext& ctx) noexcept
     if (total > ctx.last_skip_total) {
         ctx.last_skip_total = total;
         ctx.marker_pending = true;
-        ctx.pending_media = block_ring_->media_frame_at(block_ring_->written_frames());
+        if (const auto media = block_ring_->media_frame_at(block_ring_->written_frames())) {
+            ctx.pending_media = *media;
+        } else {
+            ctx.marker_pending = false;
+        }
     }
     if (!ctx.marker_pending) {
         return;
@@ -313,7 +317,11 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
     if (!slice.has_value()) {
         return false;
     }
-    const auto media = block_ring_->media_frame_at(slice->first_frame);
+    const auto media_opt = block_ring_->media_frame_at(slice->first_frame);
+    if (!media_opt) {
+        return false;
+    }
+    const auto media = *media_opt;
     audio::AudioFrame frame;
     frame.sequence = media / ctx.packet_frames;
     frame.frame_count = slice->frame_count;

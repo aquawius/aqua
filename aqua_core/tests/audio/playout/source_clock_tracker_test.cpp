@@ -303,6 +303,32 @@ TEST(SourceClockTrackerTest, SourceGapReseedsAnchorWithoutPollutingDrift)
     EXPECT_NEAR(s.drift_ppm, 2000.0, 400.0) << "源 gap 不污染漂移估计";
 }
 
+// 网络延迟阶跃：到达整体 +100ms，媒体时钟不变。必须重播种并失效 FF，
+// 不能把 100ms 阶跃摊进源率估计后送进速率环。
+TEST(SourceClockTrackerTest, NetworkDelayStepReseedsDriftInsteadOfFakingPpm)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.0); // 60s 干净流
+    t.publish(0, 0, 0, 0);
+    ASSERT_TRUE(t.snapshot().drift_valid);
+    EXPECT_NEAR(t.snapshot().drift_ppm, 0.0, 100.0);
+
+    constexpr std::int64_t kStepNs = 100'000'000; // 100ms
+    t.observe(30001, 1000 + 30001 * kF, kSsrcA, 30001 * kPktNs + kStepNs);
+    t.publish(0, 0, 0, 0);
+    auto s = t.snapshot();
+    EXPECT_FALSE(s.drift_valid) << "阶跃后必须失效 FF";
+    EXPECT_EQ(s.drift_ppm, 0.0) << "阶跃不得变成假 ppm";
+    EXPECT_EQ(s.rate_anchor.arrival_ns, 30001 * kPktNs + kStepNs);
+
+    // 阶跃后的连续流：开始新的锚点窗口，不再把 +100ms 当作漂移。
+    feed_drift(t, 30002, 1000 + 30002 * kF, 30002 * kPktNs + kStepNs, 1000, 0.0);
+    t.publish(0, 0, 0, 0);
+    s = t.snapshot();
+    EXPECT_FALSE(s.drift_valid) << "新窗口 <60s";
+    EXPECT_NEAR(s.drift_ppm, 0.0, 100.0);
+}
+
 // marker 静默：暂停累积，FF 立即失效（静默 span 不计入连续窗）。
 TEST(SourceClockTrackerTest, MarkerSilencePausesDriftFeedforward)
 {

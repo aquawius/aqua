@@ -16,6 +16,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/net/address/ip_family.h"
+#include "aqua/config/control_config.h"
 #include "aqua/net/control/control_protocol.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/session/session_manager.h"
@@ -24,6 +25,7 @@
 #include <asio.hpp>
 
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +76,9 @@ struct ControlServerConfig {
     // stream_id / ssrc / 实际打包时长；客户端请求不合适时返回结构化拒绝。
     // 生命周期由 ServerRuntime 持有，必须比 ControlServer 长。
     net::StreamTable* streams = nullptr;
+    // 首个完整帧之前的最长等待与同时连接上限；测试可覆写。
+    std::chrono::milliseconds handshake_timeout = config::CONTROL_HANDSHAKE_TIMEOUT;
+    std::uint32_t max_connections = config::CONTROL_MAX_CONNECTIONS;
 };
 
 class ControlServer final {
@@ -104,6 +109,7 @@ private:
     void handle_frame(const std::shared_ptr<Connection>& connection, MessageType type,
         std::span<const std::byte> body);
     void close_all() noexcept;
+    void on_connection_closed() noexcept;
 
     session::SessionManager& sessions_;
     ControlServerConfig config_;
@@ -114,6 +120,7 @@ private:
     std::atomic<std::uint16_t> bound_port_ { 0 };
     std::atomic<bool> started_ { false };
     std::atomic<bool> stopping_ { false };
+    std::atomic<std::uint32_t> active_connections_ { 0 };
 };
 
 } // namespace aqua::net

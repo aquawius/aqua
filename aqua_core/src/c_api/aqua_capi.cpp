@@ -51,6 +51,7 @@ AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::SwitchOutcome::Switched, AQUA_SWITCH_S
 AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::SwitchOutcome::RolledBack, AQUA_SWITCH_ROLLED_BACK);
 AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::SwitchOutcome::FellBackToSystem, AQUA_SWITCH_FELL_BACK_TO_SYSTEM);
 AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::SwitchOutcome::Fatal, AQUA_SWITCH_FATAL);
+AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::SwitchOutcome::RetryPending, AQUA_SWITCH_RETRY_PENDING);
 
 AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::AudioError::None, AQUA_AUDIO_NONE);
 AQUA_CAPI_ASSERT_ENUM_MIRROR(aqua::audio::AudioError::DeviceNotFound, AQUA_AUDIO_DEVICE_NOT_FOUND);
@@ -708,6 +709,10 @@ int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id
                 return AQUA_ERR_INVALID_ARGUMENT;
             }
             return AQUA_ERR_SWITCH_FAILED;
+        }
+        if (result->outcome == aqua::audio::SwitchOutcome::RetryPending) {
+            // 回滚重试已挂起，事务仍是 Switching；不能投影成 AQUA_OK。
+            return AQUA_ERR_SWITCH_PENDING;
         }
         return AQUA_OK;
     } catch (...) {

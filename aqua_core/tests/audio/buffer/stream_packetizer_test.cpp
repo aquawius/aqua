@@ -87,11 +87,11 @@ TEST(StreamPacketizerTest, MediaClockIsSampleIndexWithoutSkips)
     ring.write(make_frames(0, 192));
     const auto first = packetizer.next(ring, out);
     ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(ring.media_frame_at(first->first_frame), 0u);
+    EXPECT_EQ(ring.media_frame_at(first->first_frame).value(), 0u);
 
     const auto second = packetizer.next(ring, out);
     ASSERT_TRUE(second.has_value());
-    EXPECT_EQ(ring.media_frame_at(second->first_frame), 96u)
+    EXPECT_EQ(ring.media_frame_at(second->first_frame).value(), 96u)
         << "无跳变时媒体时钟 = 样本下标，按帧数递增";
 }
 

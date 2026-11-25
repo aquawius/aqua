@@ -131,6 +131,8 @@ private:
     std::uint64_t drift_sample_count_ = 0; // 连续窗内累积样本数
     std::int64_t drift_last_ns_ = 0; // 上一累积样本到达（EWMA alpha 用相邻间隔）
     bool drift_reseed_pending_ = false; // marker 静默置位：下一内容包重播种锚点
+    bool have_residual_ = false; // 上一拍的 arrival − predicted 残差
+    double last_residual_ns_ = 0.0;
 
     // ---- double buffer 发布（push 写 inactive，原子翻 index；任意线程读 active）----
     std::array<SourceClockSnapshot, 2> buffers_ { };

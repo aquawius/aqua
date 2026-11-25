@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <system_error>
 #include <utility>
@@ -350,58 +351,43 @@ asio::ip::udp::endpoint UdpTransport::remote_endpoint() const noexcept
 std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler)
 {
     const auto& state = state_;
+    std::lock_guard lock(state->start_mutex);
     if (!state->open.load(std::memory_order_acquire)
-        || state->stopped.load(std::memory_order_acquire)) {
+        || state->stopped.load(std::memory_order_acquire)
+        || !state->socket.is_open()) {
         log_debug("event=udp.receive_start_ignored reason=socket_not_open");
         return std::unexpected(NetError::NotOpen);
     }
+    if (state->receiving) {
+        log_warn("event=udp.receive_start_ignored reason=already_started");
+        return { };
+    }
 
-    // start_receive() 通常在 io_context::run() 之前调用。把状态切换串行化到
-    // transport strand 上，即使多个调用线程竞相启动接收也安全。dispatch/接收
-    // 启动仍可能同步抛异常（如自定义 executor/socket 失败），因此要兜住该路径并回滚状态。
+    // start_receive() 的契约是 run() 之前调用；配置阶段在调用线程同步完成，
+    // 这样 async_receive_from 的真正启动失败可以返回给 UdpServer/ClientRuntime，
+    // 而不是只打日志、外层仍报成功。
+    state->handler = std::move(handler);
+    state->receiving = true;
     try {
-        asio::dispatch(state->strand, [state, handler = std::move(handler)]() mutable {
-            // 到达 strand 时可能已被 stop()/close（dispatch 排在关闭任务之后），再查一次。
-            if (state->stopped.load(std::memory_order_acquire)
-                || !state->socket.is_open()) {
-                return;
-            }
-            // 防重复启动：receiving 为 true 说明已有接收循环在跑，忽略第二次调用。
-            if (state->receiving) {
-                log_warn("event=udp.receive_start_ignored reason=already_started");
-                return;
-            }
-            state->handler = std::move(handler);
-            state->receiving = true;
-            try {
-                do_receive(state); // 投递第一个 async_receive_from
-            } catch (const std::system_error& e) {
-                state->handler = { };
-                state->receiving = false;
-                log_error_fmt("event=udp.receive_start_failed code={} err=\"{}\"",
-                    e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
-            } catch (const std::exception& e) {
-                state->handler = { };
-                state->receiving = false;
-                log_error_fmt("event=udp.receive_start_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
-            } catch (...) {
-                state->handler = { };
-                state->receiving = false;
-                log_error("event=udp.receive_start_failed reason=unknown_exception");
-            }
-        });
+        do_receive(state); // 投递第一个 async_receive_from
     } catch (const std::system_error& e) {
-        log_error_fmt("event=udp.receive_schedule_failed code={} err=\"{}\"",
+        state->handler = { };
+        state->receiving = false;
+        log_error_fmt("event=udp.receive_start_failed code={} err=\"{}\"",
             e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
         return std::unexpected(NetError::ReceiveStartFailed);
     } catch (const std::exception& e) {
-        log_error_fmt("event=udp.receive_schedule_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
+        state->handler = { };
+        state->receiving = false;
+        log_error_fmt("event=udp.receive_start_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
         return std::unexpected(NetError::ReceiveStartFailed);
     } catch (...) {
-        log_error("event=udp.receive_schedule_failed reason=unknown_exception");
+        state->handler = { };
+        state->receiving = false;
+        log_error("event=udp.receive_start_failed reason=unknown_exception");
         return std::unexpected(NetError::ReceiveStartFailed);
     }
-    log_debug_fmt("event=udp.receive_scheduled local={}", format_host_port(state->local_endpoint.address().to_string(), state->local_endpoint.port()));
+    log_debug_fmt("event=udp.receive_started local={}", format_host_port(state->local_endpoint.address().to_string(), state->local_endpoint.port()));
     return { };
 }
 
@@ -475,6 +461,12 @@ void UdpTransport::send_to_shared(
     std::shared_ptr<TxLane> lane;
     try {
         lane = find_or_create_lane(state, target);
+        if (!lane) {
+            state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        lane->last_used_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+            std::memory_order_relaxed);
         if (state->strand.running_in_this_thread()) {
             // strand 本地队列：生产与消费同在 strand 单线程串行，无锁。
             // ACK 类低频小包保持旧 drop-oldest 策略。
@@ -586,13 +578,53 @@ std::shared_ptr<UdpTransport::TxLane> UdpTransport::find_or_create_lane(
     const std::shared_ptr<State>& state, const asio::ip::udp::endpoint& target)
 {
     std::lock_guard lock(state->lanes_mutex);
+    const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
     for (const auto& [ep, lane] : state->lanes) {
         if (ep == target) {
+            lane->last_used_ns.store(now_ns, std::memory_order_relaxed);
             return lane;
         }
     }
+
+    // endpoint 漫游会不断产生新 lane。先回收闲置超时的 lane，再在硬上限上
+    // 淘汰最老的“无队列、无在途发送”lane；仍有在途/待发的 lane 由 shared_ptr
+    // 保活，map 删除不会截断发送。
+    const auto idle = [](const std::shared_ptr<TxLane>& lane) {
+        return lane->queued.load(std::memory_order_relaxed) == 0
+            && lane->inflight.load(std::memory_order_acquire) == 0;
+    };
+    const auto idle_timeout_ns
+        = std::chrono::duration_cast<std::chrono::nanoseconds>(config::UDP_TX_LANE_IDLE_TIMEOUT)
+              .count();
+    std::erase_if(state->lanes, [&](const auto& entry) {
+        const auto& lane = entry.second;
+        const auto last = lane->last_used_ns.load(std::memory_order_relaxed);
+        return idle(lane) && last != 0 && now_ns - last >= idle_timeout_ns;
+    });
+    if (state->lanes.size() >= config::UDP_MAX_TX_LANES) {
+        // 硬上限：找最老的空闲 lane 淘汰，避免 endpoint 历史无限增长。
+        auto victim = state->lanes.end();
+        std::int64_t oldest = std::numeric_limits<std::int64_t>::max();
+        for (auto it = state->lanes.begin(); it != state->lanes.end(); ++it) {
+            if (!idle(it->second)) {
+                continue;
+            }
+            const auto last = it->second->last_used_ns.load(std::memory_order_relaxed);
+            if (last < oldest) {
+                oldest = last;
+                victim = it;
+            }
+        }
+        if (victim == state->lanes.end()) {
+            log_debug("event=udp.lane_limit_reached");
+            return nullptr;
+        }
+        state->lanes.erase(victim);
+    }
+
     auto lane = std::make_shared<TxLane>();
     lane->target = target;
+    lane->last_used_ns.store(now_ns, std::memory_order_relaxed);
     state->lanes.emplace_back(target, lane);
     return lane;
 }
@@ -655,6 +687,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                         - lane->head.load(std::memory_order_relaxed) + lane->local.size(),
                     std::memory_order_relaxed);
                 lane->sending = true;
+                lane->inflight.fetch_add(1, std::memory_order_acq_rel);
                 if (log_level_enabled(LogLevel::Trace)) {
                     log_trace_fmt("event=udp.send_started bytes={} peer={}", payload->size(),
                         format_host_port(lane->target.address().to_string(), lane->target.port()));
@@ -667,6 +700,7 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                         asio::bind_executor(state->strand,
                             [state, lane, payload](const asio::error_code& ec, std::size_t sent) {
                                 lane->sending = false;
+                                lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
                                 if (ec) {
                                     const bool expected_shutdown = ec == asio::error::operation_aborted
                                         && state->stopped.load(std::memory_order_acquire);
@@ -698,12 +732,14 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                     return; // 完成回调驱动下一项
                 } catch (const std::exception& e) {
                     lane->sending = false;
+                    lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
                     state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                     state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
                     log_error_fmt("event=udp.send_initiate_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
                     initiate_failed = true; // 落到下方清空退出（与旧实现"发起失败即清空"同语义）。
                 } catch (...) {
                     lane->sending = false;
+                    lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
                     state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                     state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
                     log_error("event=udp.send_initiate_failed reason=unknown_exception");

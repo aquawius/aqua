@@ -84,6 +84,10 @@ inline constexpr std::uint32_t MIN_FRAMES_PER_SLOT = 16;
 // 容量必须是 2 的幂（环掩码定槽，udp_transport.h 有 static_assert）。
 inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS = 64;
 
+// 发送 lane 注册表边界：endpoint 漫游不得让 lane 无限增长。
+inline constexpr std::size_t UDP_MAX_TX_LANES = 64;
+inline constexpr std::chrono::seconds UDP_TX_LANE_IDLE_TIMEOUT { 30 };
+
 // 收包错误退避：连续错误达到阈值后延迟重新武装接收。
 // 阈值取得较高（8）——偶发的单包错误（正常的 ICMP port unreachable）不受
 // 影响，仍立即重新武装；只有"每次收包都失败"的病态循环才退避。

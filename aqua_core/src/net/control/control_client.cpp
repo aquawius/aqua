@@ -14,6 +14,56 @@ namespace aqua::net {
 
 namespace {
 
+    [[nodiscard]] std::expected<void, ControlClientError> read_exact_deadline(
+        asio::ip::tcp::socket& socket, std::span<std::byte> out,
+        std::chrono::steady_clock::time_point deadline, const std::atomic<bool>& abort) noexcept
+    {
+        std::size_t done = 0;
+        while (done < out.size()) {
+            if (abort.load(std::memory_order_relaxed)
+                || std::chrono::steady_clock::now() >= deadline) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            std::error_code ec;
+            const auto n = socket.read_some(asio::buffer(out.data() + done, out.size() - done), ec);
+            if (ec) {
+                if (abort.load(std::memory_order_relaxed)
+                    || std::chrono::steady_clock::now() >= deadline) {
+                    return std::unexpected(ControlClientError::IoFailed);
+                }
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            if (n == 0) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            done += n;
+        }
+        return { };
+    }
+
+    [[nodiscard]] std::expected<void, ControlClientError> write_all_deadline(
+        asio::ip::tcp::socket& socket, std::span<const std::byte> data,
+        std::chrono::steady_clock::time_point deadline, const std::atomic<bool>& abort) noexcept
+    {
+        std::size_t done = 0;
+        while (done < data.size()) {
+            if (abort.load(std::memory_order_relaxed)
+                || std::chrono::steady_clock::now() >= deadline) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            std::error_code ec;
+            const auto n = socket.write_some(asio::buffer(data.data() + done, data.size() - done), ec);
+            if (ec) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            if (n == 0) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
+            done += n;
+        }
+        return { };
+    }
+
     void set_io_timeouts(asio::ip::tcp::socket& socket, std::uint32_t ms) noexcept
     {
 #ifdef _WIN32
@@ -57,14 +107,46 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     }
 
     std::lock_guard lock(io_mutex_);
+    abort_request_.store(false, std::memory_order_relaxed);
     socket_.reset();
     socket_.emplace(ioc_);
-    socket_->connect(asio::ip::tcp::endpoint(address, port), ec);
-    if (ec) {
-        log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip), port, aqua::log_quote(ec.message()));
+
+    // 同步 connect 没有 deadline；用 asio 自己的异步连接 + steady_timer 包一层。
+    // 该 ioc_ 只服务这一条控制连接，connect_to_server 在 runtime start 前调用。
+    bool finished = false;
+    std::error_code connect_ec;
+    asio::steady_timer deadline_timer(ioc_);
+    deadline_timer.expires_after(config::CONTROL_IO_TIMEOUT);
+    deadline_timer.async_wait([&](const std::error_code& timer_ec) {
+        if (!timer_ec && !finished) {
+            finished = true;
+            connect_ec = asio::error::timed_out;
+            std::error_code ignored;
+            socket_->close(ignored);
+        }
+    });
+    const std::array<asio::ip::tcp::endpoint, 1> endpoints {
+        asio::ip::tcp::endpoint(address, port)
+    };
+    asio::async_connect(*socket_, endpoints,
+        [&](const std::error_code& async_ec, const asio::ip::tcp::endpoint&) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            connect_ec = async_ec;
+            std::error_code ignored;
+            deadline_timer.cancel(ignored);
+        });
+    ioc_.restart();
+    ioc_.run();
+    if (!finished || connect_ec) {
+        log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip),
+            port, aqua::log_quote(connect_ec.message()));
         socket_.reset();
         return std::unexpected(ControlClientError::ConnectFailed);
     }
+    socket_->non_blocking(false, ec);
     // 同步 IO 的超时依赖 socket 选项（asio 的同步调用没有 deadline 参数）。
     set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
     log_debug_fmt("event=control.connected peer=\"{}:{}\"", aqua::log_quote(ip), port);
@@ -81,14 +163,12 @@ std::expected<std::vector<std::byte>, ControlClientError> ControlClient::request
     if (!socket_ || !socket_->is_open()) {
         return std::unexpected(ControlClientError::IoFailed);
     }
-    std::error_code ec;
-    asio::write(*socket_, asio::buffer(wire.data(), wire.size()), ec);
-    if (ec) {
+    const auto deadline = std::chrono::steady_clock::now() + config::CONTROL_IO_TIMEOUT;
+    if (auto written = write_all_deadline(*socket_, wire, deadline, abort_request_); !written) {
         return std::unexpected(ControlClientError::IoFailed);
     }
     std::array<std::byte, kFrameHeaderBytes> header { };
-    asio::read(*socket_, asio::buffer(header.data(), header.size()), ec);
-    if (ec) {
+    if (auto read = read_exact_deadline(*socket_, header, deadline, abort_request_); !read) {
         return std::unexpected(ControlClientError::IoFailed);
     }
     const auto parsed = parse_header(
@@ -99,9 +179,10 @@ std::expected<std::vector<std::byte>, ControlClientError> ControlClient::request
     std::vector<std::byte> frame(kFrameHeaderBytes + parsed->body_len);
     std::memcpy(frame.data(), header.data(), header.size());
     if (parsed->body_len != 0) {
-        asio::read(*socket_,
-            asio::buffer(frame.data() + kFrameHeaderBytes, parsed->body_len), ec);
-        if (ec) {
+        if (auto read = read_exact_deadline(*socket_,
+                std::span<std::byte>(frame.data() + kFrameHeaderBytes, parsed->body_len),
+                deadline, abort_request_);
+            !read) {
             return std::unexpected(ControlClientError::IoFailed);
         }
     }
@@ -250,27 +331,42 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                 KeepaliveRequest request_msg;
                 request_msg.session_id = session_id;
                 const auto reply = request(encode_message(request_msg));
-                if (!reply) {
+                const auto fail_transport = [&]() {
                     if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
-                        log_warn_fmt("event=control.keepalive_dead misses={}",
-                            misses);
+                        log_warn_fmt("event=control.keepalive_dead misses={}", misses);
                         on_failure(KeepaliveStatus::TransportDead);
+                        return true;
+                    }
+                    return false;
+                };
+                if (!reply) {
+                    if (fail_transport()) {
                         return;
                     }
                     continue;
                 }
-                misses = 0;
                 const auto frame = split_frame(*reply);
                 KeepaliveAck ack;
                 if (!frame || frame->type != MessageType::KeepaliveAck
                     || !decode_message(frame->body, ack)) {
-                    continue; // 畸形回复不判死：下个周期重试
+                    // 畸形/错误类型的成功 IO 仍是控制面失败证据，不能清零 misses。
+                    if (fail_transport()) {
+                        return;
+                    }
+                    continue;
                 }
-                if (ack.status == StatusCode::Ok && !ack.session_valid) {
+                if (ack.status != StatusCode::Ok) {
+                    if (fail_transport()) {
+                        return;
+                    }
+                    continue;
+                }
+                if (!ack.session_valid) {
                     log_warn("event=control.keepalive_session_gone");
                     on_failure(KeepaliveStatus::SessionGone);
                     return;
                 }
+                misses = 0;
                 log_trace_fmt("event=control.keepalive_ok session=0x{:08X}", session_id);
             }
         });
@@ -282,6 +378,7 @@ void ControlClient::stop_keepalive() noexcept
     if (!keepalive_thread_.joinable()) {
         return;
     }
+    abort_request_.store(true, std::memory_order_relaxed);
     keepalive_thread_.request_stop();
     if (keepalive_thread_.get_id() == std::this_thread::get_id()) {
         return; // 自 join 守卫：由外部 stop/析构回收

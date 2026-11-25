@@ -72,20 +72,20 @@ TEST(AudioBlockRingTest, SkipAdvancesMediaClockNotSampleIndex)
     AudioBlockRing ring(kBytesPerFrame, 4096);
     ring.write(make_frames(0, 192));
     EXPECT_EQ(ring.written_frames(), 192u);
-    EXPECT_EQ(ring.media_frame_at(0), 0u);
+    EXPECT_EQ(ring.media_frame_at(0).value(), 0u);
 
     ring.skip(480);
     EXPECT_EQ(ring.written_frames(), 192u) << "skip 不写 PCM";
-    EXPECT_EQ(ring.media_frame_at(0), 0u) << "跳变点之前不受影响";
-    EXPECT_EQ(ring.media_frame_at(192), 192u + 480u) << "跳变点及之后 +480";
+    EXPECT_EQ(ring.media_frame_at(0).value(), 0u) << "跳变点之前不受影响";
+    EXPECT_EQ(ring.media_frame_at(192).value(), 192u + 480u) << "跳变点及之后 +480";
 
     ring.write(make_frames(192, 96));
     EXPECT_EQ(ring.written_frames(), 288u);
-    EXPECT_EQ(ring.media_frame_at(288), 288u + 480u);
+    EXPECT_EQ(ring.media_frame_at(288).value(), 288u + 480u);
     EXPECT_EQ(ring.total_skipped_frames(), 480u);
 
     ring.skip(240);
-    EXPECT_EQ(ring.media_frame_at(288), 288u + 480u + 240u) << "多次跳变累计";
+    EXPECT_EQ(ring.media_frame_at(288).value(), 288u + 480u + 240u) << "多次跳变累计";
     EXPECT_EQ(ring.total_skipped_frames(), 720u);
 }
 
@@ -101,7 +101,35 @@ TEST(AudioBlockRingTest, PrunedHistoryStillServesMediaClock)
         ring.skip(1);
     }
     EXPECT_EQ(ring.total_skipped_frames(), 1100u);
-    EXPECT_EQ(ring.media_frame_at(1100), 2200u) << "裁剪后媒体时钟仍 = 样本 + 全部累计";
+    EXPECT_EQ(ring.media_frame_at(1100).value(), 2200u) << "裁剪后媒体时钟仍 = 样本 + 全部累计";
+}
+
+// 回归：长时间静默发生在当前样本下标之后，早于所有 skip 的残帧不能被
+// 套用这些 skip 的累计偏移。旧实现把 190 映射成 266。
+TEST(AudioBlockRingTest, SkipAfterResidualFramesDoesNotShiftEarlierSamples)
+{
+    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/4096);
+    ring.write(make_frames(0, 192));
+    for (int i = 0; i < 1100; ++i) {
+        ring.skip(1);
+    }
+    EXPECT_EQ(ring.total_skipped_frames(), 1100u);
+    EXPECT_EQ(ring.media_frame_at(190).value(), 190u)
+        << "190 帧在静默开始前已写入，不能被 192 处的 skip 推走";
+    EXPECT_EQ(ring.media_frame_at(192).value(), 192u + 1100u);
+}
+
+// 样本已经低于 media 历史 base 时，不能再返回一个猜出来的时间戳。
+TEST(AudioBlockRingTest, SampleBelowMediaFloorHasNoMapping)
+{
+    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/4);
+    ring.write(make_frames(0, 8));
+    // 写入推进后 readable floor = 4；base 同步推进到 4。
+    for (int i = 0; i < 8; ++i) {
+        ring.skip(1);
+    }
+    EXPECT_FALSE(ring.media_frame_at(0).has_value());
+    EXPECT_TRUE(ring.media_frame_at(ring.readable_from_frame()).has_value());
 }
 
 

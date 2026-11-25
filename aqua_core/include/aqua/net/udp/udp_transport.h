@@ -225,6 +225,9 @@ private:
         std::atomic<bool> scheduled { false };
         // 近似待发深度（环 + local，不含 in-flight），relaxed 写/读，仅供 stats。
         std::atomic<std::size_t> queued { 0 };
+        // 注册表清理用：在途 async_send_to 数 + 最近使用时刻。
+        std::atomic<std::uint32_t> inflight { 0 };
+        std::atomic<std::int64_t> last_used_ns { 0 };
     };
     static_assert(config::UDP_MAX_QUEUED_DATAGRAMS > 0
             && (config::UDP_MAX_QUEUED_DATAGRAMS & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)) == 0,
@@ -287,6 +290,8 @@ private:
         // 才会新增），close_state / State 析构时统一释放。
         std::mutex lanes_mutex;
         std::vector<std::pair<asio::ip::udp::endpoint, std::shared_ptr<TxLane>>> lanes;
+        // start_receive 的配置阶段串行化（契约：run() 之前调用）。
+        std::mutex start_mutex;
 
         // 接收循环是否在运行（仅 strand 上访问；普通 bool 即可，无需 atomic）
         bool receiving { false };

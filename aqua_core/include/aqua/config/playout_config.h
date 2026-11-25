@@ -210,6 +210,9 @@ inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS = 60'000'000'00
 
 // valid 所需的最少样本数。
 inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
+// 到达残差相对上一拍跳变超过该值，判为网络延迟阶跃：重播种漂移锚点并
+// invalidate 当前窗，避免把阶跃积成假 ppm 后送进速率环 FF。
+inline constexpr double SOURCE_CLOCK_DRIFT_STEP_THRESHOLD_MS = 50.0;
 
 // ==================== 目标水位 ====================
 

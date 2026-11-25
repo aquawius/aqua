@@ -31,6 +31,11 @@ inline constexpr std::chrono::milliseconds CONTROL_KEEPALIVE_INTERVAL { 1000 };
 // transport 级失败容忍：连续 N 次 IO 失败才判 TransportDead。
 inline constexpr std::uint32_t CONTROL_KEEPALIVE_MISS_THRESHOLD = 3;
 
+// 连接建立后、首个完整控制帧之前的最长等待；半开连接不得无限占 FD。
+inline constexpr std::chrono::milliseconds CONTROL_HANDSHAKE_TIMEOUT { 2000 };
+// 同时存在的控制连接上限（含握手中的连接）。
+inline constexpr std::uint32_t CONTROL_MAX_CONNECTIONS = 64;
+
 // 服务端默认的流表/连接能力。
 inline constexpr std::uint32_t DEFAULT_MAX_STREAMS = 8;
 inline constexpr bool DEFAULT_ALLOW_PCM_CONNECTION = true;

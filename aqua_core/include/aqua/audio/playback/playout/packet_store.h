@@ -210,14 +210,17 @@ private:
 
     struct Slot {
         std::atomic<SlotState> state { SlotState::Empty };
-        std::uint16_t raw_sequence = 0;
-        std::uint64_t extended_sequence = 0;
-        std::uint64_t media_frame = 0; // relative exact media
-        std::uint32_t timestamp = 0;
-        std::uint32_t ssrc = 0;
-        std::uint8_t payload_type = 0;
-        std::uint64_t arrival_ns = 0;
-        std::uint16_t payload_size = 0;
+        // 扫描访问器读元数据时不持有槽；generation 在每次开始改写前递增，
+        // 读侧用 before/after 复查拒绝跨发布的混合快照。
+        std::atomic<std::uint64_t> generation { 0 };
+        std::atomic<std::uint16_t> raw_sequence { 0 };
+        std::atomic<std::uint64_t> extended_sequence { 0 };
+        std::atomic<std::uint64_t> media_frame { 0 }; // relative exact media
+        std::atomic<std::uint32_t> timestamp { 0 };
+        std::atomic<std::uint32_t> ssrc { 0 };
+        std::atomic<std::uint8_t> payload_type { 0 };
+        std::atomic<std::uint64_t> arrival_ns { 0 };
+        std::atomic<std::uint16_t> payload_size { 0 };
         // 一槽存一整帧（可能来自多个 datagram 的重组）。定长数组让 pull() 不分配。
         std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload {};
     };

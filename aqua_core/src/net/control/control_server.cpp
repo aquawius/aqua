@@ -24,9 +24,11 @@ class ControlServer::Connection final : public std::enable_shared_from_this<Conn
 public:
     Connection(asio::ip::tcp::socket socket, net::IpFamily family, ControlServer& owner)
         : socket_(std::move(socket))
+        , handshake_timer_(socket_.get_executor())
         , family_(family)
         , owner_(owner)
     {
+        owner_.active_connections_.fetch_add(1, std::memory_order_acq_rel);
     }
 
     void start()
@@ -38,6 +40,14 @@ public:
                 aqua::log_quote(format_host_port(peer.address().to_string(), peer.port())),
                 family_ == net::IpFamily::V6 ? "v6" : "v4");
         }
+        auto self = shared_from_this();
+        handshake_timer_.expires_after(owner_.config_.handshake_timeout);
+        handshake_timer_.async_wait([self](const std::error_code& ec) {
+            if (!ec) {
+                log_warn("event=control.handshake_timeout");
+                self->close();
+            }
+        });
         read_header();
     }
 
@@ -69,6 +79,9 @@ public:
     {
         if (!closed_) {
             closed_ = true;
+            std::error_code ignored_timer;
+            handshake_timer_.cancel(ignored_timer);
+            owner_.on_connection_closed();
             log_debug_fmt("event=control.connection_closed family={} session=0x{:08X}",
                 family_ == net::IpFamily::V6 ? "v6" : "v4", session_id);
         }
@@ -78,6 +91,15 @@ public:
     }
 
 private:
+    void complete_handshake() noexcept
+    {
+        if (!handshake_complete_) {
+            handshake_complete_ = true;
+            std::error_code ignored;
+            handshake_timer_.cancel(ignored);
+        }
+    }
+
     void read_header()
     {
         auto self = shared_from_this();
@@ -96,6 +118,7 @@ private:
                     return;
                 }
                 if (header->body_len == 0) {
+                    self->complete_handshake();
                     self->owner_.handle_frame(self, header->type, { });
                     return;
                 }
@@ -112,14 +135,17 @@ private:
                     self->close();
                     return;
                 }
+                self->complete_handshake();
                 self->owner_.handle_frame(self, type,
                     std::span<const std::byte>(self->body_.data(), transferred));
             });
     }
 
     asio::ip::tcp::socket socket_;
+    asio::steady_timer handshake_timer_;
     net::IpFamily family_;
     bool closed_ = false;
+    bool handshake_complete_ = false;
     ControlServer& owner_;
     std::array<std::byte, kFrameHeaderBytes> header_ { };
     std::array<std::byte, kMaxBodyBytes> body_ { };
@@ -241,6 +267,14 @@ void ControlServer::accept_on(std::size_t slot)
                 return;
             }
             // 族由监听器决定：不接受任何地址解析。
+            if (active_connections_.load(std::memory_order_acquire) >= config_.max_connections) {
+                log_warn_fmt("event=control.connection_limit limit={}", config_.max_connections);
+                std::error_code ignored;
+                socket.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+                socket.close(ignored);
+                accept_on(slot);
+                return;
+            }
             const auto family = (slot == 0) ? net::IpFamily::V4 : net::IpFamily::V6;
             std::make_shared<Connection>(std::move(socket), family, *this)->start();
             accept_on(slot);
@@ -558,7 +592,20 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
                     // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
-                    (void)sessions_.set_session_stream(*session_id, outcome.entry.stream_id);
+                    if (!sessions_.set_session_stream(*session_id, outcome.entry.stream_id)) {
+                        // reaper/另一路径抢先移除了刚创建的 session：不能返回
+                        // ConnectAck Ok，否则会留下一条无人拥有的流和空编码。
+                        ack.status = StatusCode::Internal;
+                        ack.detail = "session expired while binding stream";
+                        if (const auto removed = sessions_.remove_session(*session_id)) {
+                            if (config_.streams != nullptr && removed->stream_id != 0) {
+                                (void)config_.streams->leave(removed->stream_id);
+                            }
+                        }
+                        connection->session_id = 0;
+                        connection->send(encode_message(ack));
+                        return;
+                    }
                 }
                 log_debug_fmt("event=control.session_created session=0x{:08X} family={} name=\"{}\" caps=0x{:08X} stream=0x{:08X} codec={} frame_count={} packet_us={} bitrate_kbps={}",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
@@ -644,6 +691,11 @@ void ControlServer::shutdown() noexcept
     stopping_.store(true, std::memory_order_release);
     // stop() 让 run() 立刻返回；socket 在 close_all()/析构里关闭。
     ioc_.stop();
+}
+
+void ControlServer::on_connection_closed() noexcept
+{
+    active_connections_.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 void ControlServer::close_all() noexcept

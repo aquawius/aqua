@@ -106,7 +106,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
                 std::memory_order_acquire, std::memory_order_relaxed)) {
             return PacketStorePushResult::SlotConflict;
         }
-        if (slot.extended_sequence == extended_sequence) {
+        if (slot.extended_sequence.load(std::memory_order_acquire) == extended_sequence) {
             slot.state.store(SlotState::Ready, std::memory_order_release);
             return PacketStorePushResult::Duplicate;
         }
@@ -115,7 +115,7 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         // advanced past it. Never overwrite a packet still inside the window.
         const bool floor_now_valid = have_play_floor_.load(std::memory_order_acquire);
         const std::uint64_t floor_now = play_floor_.load(std::memory_order_acquire);
-        if (!floor_now_valid || slot.extended_sequence >= floor_now) {
+        if (!floor_now_valid || slot.extended_sequence.load(std::memory_order_acquire) >= floor_now) {
             slot.state.store(SlotState::Ready, std::memory_order_release);
             return PacketStorePushResult::SlotConflict;
         }
@@ -128,14 +128,16 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         return PacketStorePushResult::SlotConflict;
     }
 
-    slot.raw_sequence = packet.raw_sequence;
-    slot.extended_sequence = extended_sequence;
-    slot.media_frame = packet.media_frame;
-    slot.timestamp = packet.timestamp;
-    slot.ssrc = packet.ssrc;
-    slot.payload_type = packet.payload_type;
-    slot.arrival_ns = packet.arrival_ns;
-    slot.payload_size = static_cast<std::uint16_t>(packet.payload.size());
+    slot.generation.fetch_add(1, std::memory_order_acq_rel);
+    slot.raw_sequence.store(packet.raw_sequence, std::memory_order_relaxed);
+    slot.extended_sequence.store(extended_sequence, std::memory_order_relaxed);
+    slot.media_frame.store(packet.media_frame, std::memory_order_relaxed);
+    slot.timestamp.store(packet.timestamp, std::memory_order_relaxed);
+    slot.ssrc.store(packet.ssrc, std::memory_order_relaxed);
+    slot.payload_type.store(packet.payload_type, std::memory_order_relaxed);
+    slot.arrival_ns.store(packet.arrival_ns, std::memory_order_relaxed);
+    slot.payload_size.store(static_cast<std::uint16_t>(packet.payload.size()),
+        std::memory_order_relaxed);
     std::ranges::copy(packet.payload, slot.payload.begin());
 
     // Recheck the consumer floor after copying. A pull may have advanced while
@@ -222,19 +224,19 @@ PacketStorePullResult PacketStore::copy_packet(const Slot& slot,
     // （旧实现每次 pull 值初始化清零 8KB，命中再双拷贝）。
     PacketStorePullResult result;
     result.kind = PacketStorePullKind::Packet;
-    result.raw_sequence = slot.raw_sequence;
-    result.extended_sequence = slot.extended_sequence;
-    result.media_frame = slot.media_frame;
-    result.timestamp = slot.timestamp;
-    result.ssrc = slot.ssrc;
-    result.payload_type = slot.payload_type;
-    result.arrival_ns = slot.arrival_ns;
-    result.payload_size = slot.payload_size;
+    result.raw_sequence = slot.raw_sequence.load(std::memory_order_relaxed);
+    result.extended_sequence = slot.extended_sequence.load(std::memory_order_relaxed);
+    result.media_frame = slot.media_frame.load(std::memory_order_relaxed);
+    result.timestamp = slot.timestamp.load(std::memory_order_relaxed);
+    result.ssrc = slot.ssrc.load(std::memory_order_relaxed);
+    result.payload_type = slot.payload_type.load(std::memory_order_relaxed);
+    result.arrival_ns = slot.arrival_ns.load(std::memory_order_relaxed);
+    result.payload_size = slot.payload_size.load(std::memory_order_relaxed);
     // 调用方缓冲装不下整个 payload：整包不拷（copied_size=0），由调用方按几何
     // 错误分类。槽协议（floor 前进 + 释放）在 pull 里照常走完，不受影响。
-    if (static_cast<std::size_t>(slot.payload_size) <= out_payload.size()) {
-        std::memcpy(out_payload.data(), slot.payload.data(), slot.payload_size);
-        result.copied_size = slot.payload_size;
+    if (static_cast<std::size_t>(result.payload_size) <= out_payload.size()) {
+        std::memcpy(out_payload.data(), slot.payload.data(), result.payload_size);
+        result.copied_size = result.payload_size;
     }
     return result;
 }
@@ -272,7 +274,7 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
     auto state = SlotState::Ready;
     if (slot.state.compare_exchange_strong(state, SlotState::Reading,
             std::memory_order_acquire, std::memory_order_relaxed)) {
-        if (slot.extended_sequence == expected_sequence) {
+        if (slot.extended_sequence.load(std::memory_order_relaxed) == expected_sequence) {
             // 槽协议：CAS 占 Reading → 直拷调用方缓冲 → advance_play_floor →
             // Empty。拷贝完成前 floor 不前进、槽不释放；生产者期间见 Reading
             // 返回 SlotConflict（丢重复包）。零拷贝改造只缩短 Reading 窗口。
@@ -281,7 +283,7 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
             // cannot reclaim/rewrite this slot between packet copy and floor.
             advance_play_floor(expected_sequence);
             slot.state.store(SlotState::Empty, std::memory_order_release);
-        } else if (slot.extended_sequence < expected_sequence) {
+        } else if (slot.extended_sequence.load(std::memory_order_relaxed) < expected_sequence) {
             // This packet is now behind the explicitly requested playout point.
             advance_play_floor(expected_sequence);
             slot.state.store(SlotState::Empty, std::memory_order_release);
@@ -292,7 +294,7 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
             // a packet that was stored before any floor existed.
             advance_play_floor(expected_sequence);
             const std::uint64_t new_floor = play_floor_.load(std::memory_order_acquire);
-            if (slot.extended_sequence - new_floor >= capacity_slots_) {
+            if (slot.extended_sequence.load(std::memory_order_relaxed) - new_floor >= capacity_slots_) {
                 slot.state.store(SlotState::Empty, std::memory_order_release);
             } else {
                 slot.state.store(SlotState::Ready, std::memory_order_release);
@@ -333,7 +335,8 @@ std::optional<std::uint64_t> PacketStore::first_available() const noexcept
         if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
             continue;
         }
-        const auto seq = slot.extended_sequence;
+        const auto generation = slot.generation.load(std::memory_order_acquire);
+        const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
         // recheck：producer 可能并发回收该槽（extended_sequence 非原子）。state 变了
         // 就跳过——本访问器只作 clamp/诊断的陈旧读参考，非强一致真值。
         if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
@@ -355,8 +358,9 @@ std::optional<std::uint64_t> PacketStore::first_available_media() const noexcept
         if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
             continue;
         }
-        const auto seq = slot.extended_sequence;
-        const auto mf = slot.media_frame;
+        const auto generation = slot.generation.load(std::memory_order_acquire);
+        const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
+        const auto mf = slot.media_frame.load(std::memory_order_relaxed);
         if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
             continue;
         }

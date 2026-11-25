@@ -136,13 +136,21 @@ struct ServerFixture {
         bool negotiate = false, std::uint32_t packet_frames = kFrameCount,
         audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm,
         std::uint32_t sample_rate = 48000, bool per_stream_duration = false,
-        std::uint32_t max_streams = 8)
+        std::uint32_t max_streams = 8,
+        std::chrono::milliseconds handshake_timeout = std::chrono::milliseconds { 0 },
+        std::uint32_t max_connections = 0)
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
         config.ipv6 = std::move(ipv6);
         config.tcp_port = 0; // 内核分配，避免端口冲突
         config.udp_port = udp_port;
+        if (handshake_timeout.count() > 0) {
+            config.handshake_timeout = handshake_timeout;
+        }
+        if (max_connections != 0) {
+            config.max_connections = max_connections;
+        }
         config.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, sample_rate },
             codec,
@@ -935,4 +943,38 @@ TEST(ControlServerTest, UnknownWireCodecIsRejected)
     EXPECT_NE(ack.detail.find("unknown codec"), std::string::npos) << ack.detail;
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
     EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
+// 半开连接：只发 1 字节、不完成帧头，握手计时器必须主动断链，不能无限占 FD。
+TEST(ControlServerTest, PartialHandshakeIsClosedByTimeout)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/false,
+        kFrameCount, audio::MediaCodecKind::Pcm, 48000, false, 8,
+        std::chrono::milliseconds { 50 }));
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const std::array<std::byte, 1> partial { std::byte { 0x41 } };
+    ASSERT_TRUE(probe.send_raw(partial));
+    EXPECT_TRUE(probe.receive().empty()) << "握手超时应关闭连接（EOF/读失败）";
+}
+
+// 连接上限：达到上限后新 accept 立刻关闭，不能继续消耗 FD/内存。
+TEST(ControlServerTest, ConnectionLimitRejectsExtraConnections)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/false,
+        kFrameCount, audio::MediaCodecKind::Pcm, 48000, false, 8,
+        std::chrono::milliseconds { 0 }, /*max_connections=*/1));
+    Probe first(fixture.server->bound_port(), false);
+    ASSERT_TRUE(first.connected());
+    const auto first_ack = connect_and_wait(first, "first");
+    ASSERT_EQ(first_ack.status, net::StatusCode::Ok);
+
+    Probe second(fixture.server->bound_port(), false);
+    ASSERT_TRUE(second.connected());
+    net::ConnectRequest request;
+    request.client_name = "second";
+    (void)second.send(request);
+    EXPECT_TRUE(second.receive().empty()) << "超限连接不应收到 ConnectAck";
 }

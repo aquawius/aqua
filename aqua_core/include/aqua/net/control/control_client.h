@@ -24,6 +24,7 @@
 
 #include <asio.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -169,6 +170,9 @@ private:
         std::span<const std::byte> wire);
 
     mutable std::mutex io_mutex_;
+    // stop_keepalive / 析构用来打断正在阻塞的请求读循环；真正关闭 socket 仍由
+    // 持有 io_mutex_ 的请求方完成。
+    std::atomic<bool> abort_request_ { false };
     // 声明顺序：ioc_ 必须先于 socket_ 构造、后于它析构（socket 持有它的引用）。
     asio::io_context ioc_;
     std::optional<asio::ip::tcp::socket> socket_;

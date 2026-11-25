@@ -115,7 +115,9 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 最大 client 名 | 128 字节 | `control_config.h` `CONTROL_MAX_CLIENT_NAME_BYTES` |
 | UDP 接收缓冲 | 64 KiB（SO_RCVBUF） | `network_config.h` `UDP_RECV_BUFFER_BYTES` |
 | UDP 发送缓冲 | 64 KiB（SO_SNDBUF） | `network_config.h` `UDP_SEND_BUFFER_BYTES` |
-| 每目标发送 lane 上限 | 64 datagram（2 的幂） | `network_config.h` `UDP_MAX_QUEUED_DATAGRAMS` |
+| 每目标发送 lane 队列上限 | 64 datagram（2 的幂） | `network_config.h` `UDP_MAX_QUEUED_DATAGRAMS` |
+| 发送 lane 注册表上限 / 闲置 TTL | 64 / 30s | `network_config.h` `UDP_MAX_TX_LANES` / `UDP_TX_LANE_IDLE_TIMEOUT` |
+| 控制握手超时 / 连接上限 | 2s / 64 | `control_config.h` `CONTROL_HANDSHAKE_TIMEOUT` / `CONTROL_MAX_CONNECTIONS` |
 | 收包错误退避阈值 | 连续 8 次 | `network_config.h` `UDP_RX_BACKOFF_THRESHOLD` |
 | 收包退避起步 / 上限 | 5ms / 250ms | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS` |
 
@@ -438,6 +440,7 @@ u64 生产路径不同：
 | 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `config/playback_config.h` `PLAYBACK_SWITCH_RETRY_*`；`playback_manager.cpp` `drive_pending_rollback()` |
 | capture 自动 restart | 10s 窗口 3 次，耗尽 Fatal | `config/capture_config.h` `CAPTURE_RETRY_WINDOW` / `CAPTURE_MAX_AUTO_RESTARTS` |
 | 设备事件合并 | 1s | `config/runtime_config.h` `DEVICE_EVENT_MERGE_WINDOW` |
+| 源时钟网络阶跃阈值 | 50ms | `playout_config.h` `SOURCE_CLOCK_DRIFT_STEP_THRESHOLD_MS` |
 | resync 静止超时 | 2s | `config/runtime_config.h` `RESYNC_QUIESCE_TIMEOUT` |
 | UDP 静默告警 / 重复 | 3s / 5s | `config/runtime_config.h` `SERVER_SILENT_WARN_DURATION` / `SERVER_SILENT_WARN_REPEAT_INTERVAL` |
 

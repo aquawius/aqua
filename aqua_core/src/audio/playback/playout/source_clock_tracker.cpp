@@ -76,6 +76,8 @@ void SourceClockTracker::reseed_drift_anchor(std::uint64_t media, std::int64_t a
     drift_sample_count_ = 0;
     drift_last_ns_ = arrival_ns;
     drift_reseed_pending_ = false;
+    have_residual_ = false;
+    last_residual_ns_ = 0.0;
 }
 
 void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_ns) noexcept
@@ -84,6 +86,22 @@ void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_
     if (dt_ns <= 0 || media < rate_anchor_.media) {
         return; // 无时间推进 / 媒体回退（不估）
     }
+    // 网络延迟阶跃检测：用当前锚点/漂移预测到达；残差相对上一拍突然跳变时，
+    // 这是拓扑/排队层变化，不是源晶振漂移。重播种并让 FF 失效，避免把阶跃
+    // 积成假 ppm 后送入速率环。
+    const double drift_used = have_drift_ ? drift_ewma_ : 0.0;
+    const double predicted_arrival = static_cast<double>(rate_anchor_.arrival_ns)
+        + static_cast<double>(media - rate_anchor_.media) * 1e9
+            / static_cast<double>(nominal_rate_hz_) * (1.0 + drift_used);
+    const double residual = static_cast<double>(arrival_ns) - predicted_arrival;
+    if (have_residual_
+        && std::abs(residual - last_residual_ns_)
+            > config::SOURCE_CLOCK_DRIFT_STEP_THRESHOLD_MS * 1e6) {
+        reseed_drift_anchor(media, arrival_ns);
+        return;
+    }
+    have_residual_ = true;
+    last_residual_ns_ = residual;
     ++drift_sample_count_;
     // 连续窗平均源率：Δexact_media/Δarrival（帧/秒）。固定锚点 → 长基线平均，量化误差随窗衰减。
     const double source_rate = static_cast<double>(media - rate_anchor_.media)
@@ -95,6 +113,9 @@ void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_
         if (dt_ns >= config::SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS) {
             drift_ewma_ = window_drift;
             have_drift_ = true;
+            // 播种前的残差基线用的是 0 漂移；从下一拍开始预测已带 drift，
+            // 必须重置基线，否则第一次阶跃检测会把"播种补偿"误判成阶跃。
+            have_residual_ = false;
         }
     } else {
         const double sample_dt_ms = static_cast<double>(arrival_ns - drift_last_ns_) / 1e6;

@@ -62,6 +62,7 @@ enum class AquaSwitchOutcome(val code: Int, val label: String) {
     ROLLED_BACK(2, "已恢复原设备"),
     FELL_BACK_TO_SYSTEM(3, "已回退系统输出"),
     FATAL(4, "切换失败"),
+    RETRY_PENDING(5, "切换重试中"),
     ;
 
     companion object {
@@ -273,6 +274,7 @@ class AquaClient(private val config: AquaNativeConfig) {
     companion object {
         const val STATUS_OK = 0
         const val STATUS_CREATE_FAILED = -1
+        const val STATUS_SWITCH_PENDING = 6
 
         // C API 错误码（AQUA_ERR_*）
         const val ERR_NOT_CONNECTED = 3
