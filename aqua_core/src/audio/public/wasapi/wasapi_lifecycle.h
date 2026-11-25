@@ -13,6 +13,7 @@
 // clang-format on
 
 #include "aqua/audio/audio_error.h"
+#include "aqua/config/audio_config.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -212,7 +213,8 @@ inline void signal_start_state(
 //
 //	想更快发现坏设备，应该收紧的是 `resolve()` 的设备探测，而不是这个握手等待：
 //	探测失败会立刻返回，而探测成功之后卡住才说明是端点打开阶段的问题。
-inline constexpr std::chrono::milliseconds kStartHandshakeTimeout { 5000 };
+inline constexpr std::chrono::milliseconds kStartHandshakeTimeout
+    = aqua::config::WASAPI_START_HANDSHAKE_TIMEOUT;
 
 // 有界等待握手结果。返回 true = 音频线程已 signal；false = 超时。
 //

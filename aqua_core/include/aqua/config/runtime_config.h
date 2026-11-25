@@ -29,6 +29,15 @@ inline constexpr std::chrono::milliseconds DISPATCH_IDLE_SLEEP { 1 };
 // 运行态控制轮询周期。
 inline constexpr std::chrono::milliseconds RUNTIME_CONTROL_POLL_INTERVAL { 500 };
 
+// UDP 收包静默告警：持续 3s 首次告警，之后每 5s 重复。
+inline constexpr std::chrono::milliseconds SERVER_SILENT_WARN_DURATION { 3000 };
+inline constexpr std::chrono::milliseconds SERVER_SILENT_WARN_REPEAT_INTERVAL { 5000 };
+
+// 设备事件合并窗口、resync 静止超时、设备枚举去抖确认次数。
+inline constexpr std::chrono::seconds DEVICE_EVENT_MERGE_WINDOW { 1 };
+inline constexpr std::chrono::milliseconds RESYNC_QUIESCE_TIMEOUT { 2000 };
+inline constexpr unsigned DEVICE_POLL_CONFIRMATIONS = 2;
+
 // 源静默期间时钟 marker 的墙钟节流。
 inline constexpr std::chrono::milliseconds CLOCK_MARKER_THROTTLE { 100 };
 

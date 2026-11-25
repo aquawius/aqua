@@ -396,8 +396,8 @@ private:
     // 设备丢失重试窗口（仅控制线程访问，与生命周期方法同线程串行）：
     // 错误驱动 restart 与内部自动跟随（tick/快照/自动切回）在窗口内合计
     // 最多 kMaxErrorRestarts 次；用户显式 set_playback_device 重置窗口。
-    static constexpr auto kRetryWindow = std::chrono::seconds(10);
-    static constexpr unsigned kMaxErrorRestarts = 3;
+    static constexpr auto kRetryWindow = config::PLAYBACK_RETRY_WINDOW;
+    static constexpr unsigned kMaxErrorRestarts = config::PLAYBACK_MAX_ERROR_RESTARTS;
     std::chrono::steady_clock::time_point window_start_
         = std::chrono::steady_clock::now();
     unsigned error_restarts_in_window_ = 0;
@@ -407,10 +407,10 @@ private:
     // 旧实现借 error_restarts_in_window_（10s/3），用户连拨三次就把客户端打死
     // （temp/e2e/client-1111-184952-devswitch-both.log:80）。本额度耗尽只"本窗口内
     // 不再跟随"，保持 Running；窗口滚过后自动恢复。
-    static constexpr auto kFollowWindow = std::chrono::seconds(10);
-    static constexpr unsigned kMaxFollows = 3;
+    static constexpr auto kFollowWindow = config::PLAYBACK_FOLLOW_WINDOW;
+    static constexpr unsigned kMaxFollows = config::PLAYBACK_MAX_FOLLOWS;
     // 一次用户拨动会解析出两次默认变化（实测 18:50:32.934 / .984，相隔 50ms）。
-    static constexpr auto kFollowCoalesce = std::chrono::milliseconds(200);
+    static constexpr auto kFollowCoalesce = config::PLAYBACK_FOLLOW_COALESCE;
     std::chrono::steady_clock::time_point follow_window_start_
         = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_follow_at_ { };
@@ -429,12 +429,12 @@ private:
     // kRouteSettleWindow 取值：一次 A2DP <-> 扬声器 的 AudioPolicy 转换在数百
     // 毫秒量级（同日志中一次成功的切换耗时 278ms），400ms 足以覆盖「刚起来就
     // 死」而不会把真实的设备丢失误判为抖动。
-    static constexpr auto kRouteSettleWindow = std::chrono::milliseconds(400);
+    static constexpr auto kRouteSettleWindow = config::PLAYBACK_ROUTE_SETTLE_WINDOW;
     // 节流间隔：让重试跨越路由转换窗口。不在 ioc 线程上 sleep——节流命中即
     // 返回，由 500ms 的 supervision tick 驱动下一次尝试。
-    static constexpr auto kSettleRetryInterval = std::chrono::milliseconds(200);
-    static constexpr auto kSettleWindow = std::chrono::seconds(5);
-    static constexpr unsigned kMaxSettleRestarts = 8;
+    static constexpr auto kSettleRetryInterval = config::PLAYBACK_SETTLE_RETRY_INTERVAL;
+    static constexpr auto kSettleWindow = config::PLAYBACK_SETTLE_WINDOW;
+    static constexpr unsigned kMaxSettleRestarts = config::PLAYBACK_MAX_SETTLE_RESTARTS;
     std::chrono::steady_clock::time_point settle_window_start_
         = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_settle_attempt_ { };

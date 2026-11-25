@@ -24,6 +24,7 @@
 // 逐字段近似读（server_diagnostics_snapshot.h 契约），RT 写不受诊断读阻塞。
 
 #include "aqua/audio/audio_block.h"
+#include "aqua/config/capture_config.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/logger/logger.h"
 
@@ -178,9 +179,9 @@ public:
 
 private:
     // 1ms：吸收 QPC 整数 ns 舍入;更大的空洞才是真丢内容。
-    static constexpr std::uint64_t kGapThresholdNs = 1'000'000;
+    static constexpr std::uint64_t kGapThresholdNs = config::CAPTURE_GAP_THRESHOLD_NS;
     // 单次跳变上限（1s）：防病态 QPC（启动锚点伪影）巨跳;更长停采由 tick 逐拍表达。
-    static constexpr std::uint64_t kMaxSkipNs = 1'000'000'000;
+    static constexpr std::uint64_t kMaxSkipNs = config::CAPTURE_MAX_SKIP_NS;
 
     // 源静默 tick：按墙钟缺口推进媒体时钟，不写 PCM。锚点只推进"已表达"的整帧媒体
     // 时间，亚帧余数留作欠账（下一 tick 补足）。

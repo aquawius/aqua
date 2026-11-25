@@ -308,8 +308,8 @@ private:
 
     // 重试窗口（仅控制线程访问，与生命周期方法同线程串行）：
     // 所有自动 restart 在窗口内最多 kMaxAutoRestarts 次（§5）。
-    static constexpr auto kRetryWindow = std::chrono::seconds(10);
-    static constexpr unsigned kMaxAutoRestarts = 3;
+    static constexpr auto kRetryWindow = config::CAPTURE_RETRY_WINDOW;
+    static constexpr unsigned kMaxAutoRestarts = config::CAPTURE_MAX_AUTO_RESTARTS;
     std::chrono::steady_clock::time_point window_start_
         = std::chrono::steady_clock::now();
     unsigned auto_restarts_in_window_ = 0;

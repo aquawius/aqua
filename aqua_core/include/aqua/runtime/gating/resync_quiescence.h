@@ -4,6 +4,7 @@
 // doc/architecture.md §8.4「门与静止」之一：resync 静止协议的控制线程状态机。
 // 从 client_runtime.h 抽出，配 PushGate 使用；范式同 DeviceEventMergeWindow。
 
+#include "aqua/config/runtime_config.h"
 #include "aqua/runtime/gating/push_gate.h"
 
 #include <atomic>
@@ -32,7 +33,7 @@ public:
     // 数量级余量，且与既有事务尺度（回滚 2s pacing）一致。
     // 必须 > GUI 的 500ms control tick（GUI control==ioc：drain 任务排在
     // 两次 tick 之间执行，超时窗口内必然有机会运行）。
-    static constexpr auto kQuiesceTimeout = std::chrono::milliseconds(2000);
+    static constexpr auto kQuiesceTimeout = config::RESYNC_QUIESCE_TIMEOUT;
 
     // advance() 的返回：调用方（service_playback_resync）据此分派。
     enum class Step : std::uint8_t {

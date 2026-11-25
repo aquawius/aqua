@@ -428,13 +428,17 @@ u64 生产路径不同：
 | 项 | 值 | 定义位置 |
 |---|---|---|
 | 候选链 | `[目标设备, 先前的实际设备, 系统默认]`，去重 | `PlaybackManager` / `CaptureManager` |
-| 候选链内瞬时错误重试 | 4 次，退避 200ms × n | `playback_manager.cpp` `kSwitchRetryAttempts` / `kSwitchRetryBackoffMs` |
-| 设备丢失 restart 预算 | 10s 窗口 3 次，耗尽 Fatal | `playback_manager.h` `kRetryWindow` / `kMaxErrorRestarts` |
-| 默认跟随预算 | 10s 窗口 3 次，耗尽只暂停跟随、不 Fatal | `playback_manager.h` `kFollowWindow` / `kMaxFollows` |
-| 跟随合并 | 200 ms | `playback_manager.h` `kFollowCoalesce` |
-| 路由未稳定窗口 | 400 ms | `playback_manager.h` `kRouteSettleWindow` |
-| settle 重试间隔 / 窗口 / 次数 | 200ms / 5s / 8 | `playback_manager.h` `kSettleRetryInterval` / `kSettleWindow` / `kMaxSettleRestarts` |
-| 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `playback_manager.cpp` `drive_pending_rollback()` |
+| 候选链内瞬时错误重试 | 4 次，退避 200ms × n | `config/playback_config.h` `PLAYBACK_SWITCH_RETRY_ATTEMPTS` / `PLAYBACK_SWITCH_RETRY_BACKOFF` |
+| 设备丢失 restart 预算 | 10s 窗口 3 次，耗尽 Fatal | `config/playback_config.h` `PLAYBACK_RETRY_WINDOW` / `PLAYBACK_MAX_ERROR_RESTARTS` |
+| 默认跟随预算 | 10s 窗口 3 次，耗尽只暂停跟随、不 Fatal | `config/playback_config.h` `PLAYBACK_FOLLOW_WINDOW` / `PLAYBACK_MAX_FOLLOWS` |
+| 跟随合并 | 200 ms | `config/playback_config.h` `PLAYBACK_FOLLOW_COALESCE` |
+| 路由未稳定窗口 | 400 ms | `config/playback_config.h` `PLAYBACK_ROUTE_SETTLE_WINDOW` |
+| settle 重试间隔 / 窗口 / 次数 | 200ms / 5s / 8 | `config/playback_config.h` `PLAYBACK_SETTLE_RETRY_INTERVAL` / `PLAYBACK_SETTLE_WINDOW` / `PLAYBACK_MAX_SETTLE_RESTARTS` |
+| 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `config/playback_config.h` `PLAYBACK_SWITCH_RETRY_*`；`playback_manager.cpp` `drive_pending_rollback()` |
+| capture 自动 restart | 10s 窗口 3 次，耗尽 Fatal | `config/capture_config.h` `CAPTURE_RETRY_WINDOW` / `CAPTURE_MAX_AUTO_RESTARTS` |
+| 设备事件合并 | 1s | `config/runtime_config.h` `DEVICE_EVENT_MERGE_WINDOW` |
+| resync 静止超时 | 2s | `config/runtime_config.h` `RESYNC_QUIESCE_TIMEOUT` |
+| UDP 静默告警 / 重复 | 3s / 5s | `config/runtime_config.h` `SERVER_SILENT_WARN_DURATION` / `SERVER_SILENT_WARN_REPEAT_INTERVAL` |
 
 capture 侧没有 settle 预算；capture 的 pinned 源丢失是严格 Fatal，不做静默换源。
 client 侧设备丢失/跟随/显式选择是三条独立预算；显式 `set_playback_device` 只重置

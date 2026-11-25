@@ -2,6 +2,7 @@
 #define AQUA_AUDIO_CAPTURE_WASAPI_WASAPI_AUDIO_CAPTURE_H
 
 #include "aqua/audio/capture/audio_capture.h"
+#include "aqua/config/audio_config.h"
 #include "audio/public/wasapi/wasapi_lifecycle.h"
 
 #ifdef _WIN32
@@ -26,9 +27,10 @@ namespace aqua::audio::wasapi {
 // 绝不合成样本。时间轴推进归 CaptureTimeline，接收端欠载归播放窗口的掩盖。
 // 20ms ≈ 2 个 loopback 周期（shared engine 默认 10ms），是唤醒/探测粒度；
 // INPUT 采集走设备最小周期（本机 7ms）时约 3 个 period —— 只会更保守。
-constexpr DWORD kCaptureEventTimeoutMs = 20;
+constexpr DWORD kCaptureEventTimeoutMs = aqua::config::WASAPI_CAPTURE_EVENT_TIMEOUT_MS;
 // 连续两个探测周期没有真实 packet 才判定 quiescent：单次超时可能只是调度抖动。
-constexpr std::uint32_t kQuiescentAfterMs = 2 * kCaptureEventTimeoutMs;
+constexpr std::uint32_t kQuiescentAfterMs
+    = 2 * aqua::config::WASAPI_CAPTURE_EVENT_TIMEOUT_MS;
 
 class WasapiAudioCapture final : public AudioCapture {
 public:

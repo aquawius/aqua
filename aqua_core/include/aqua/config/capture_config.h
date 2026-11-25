@@ -5,6 +5,7 @@
 #include "aqua/audio/devices/audio_route.h"
 #include "aqua/config/audio_config.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 
@@ -48,5 +49,17 @@ struct AudioCaptureConfig {
 };
 
 } // namespace aqua::audio
+
+namespace aqua::config {
+
+// 采集自动 restart 预算：10s 窗口内最多 3 次。
+inline constexpr std::chrono::seconds CAPTURE_RETRY_WINDOW { 10 };
+inline constexpr unsigned CAPTURE_MAX_AUTO_RESTARTS = 3;
+
+// CaptureTimeline 的 QPC 缺口判定与单次跳变上限。
+inline constexpr std::uint64_t CAPTURE_GAP_THRESHOLD_NS = 1'000'000;
+inline constexpr std::uint64_t CAPTURE_MAX_SKIP_NS = 1'000'000'000;
+
+} // namespace aqua::config
 
 #endif //  AQUA_CONFIG_CAPTURE_CONFIG_H

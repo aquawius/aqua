@@ -14,6 +14,7 @@
 
 #include "aqua/audio/audio_format.h"
 
+#include <chrono>
 #include <cstdint>
 
 namespace aqua::config {
@@ -46,6 +47,10 @@ inline constexpr int DEFAULT_RESAMPLER_QUALITY = 5;
 inline constexpr std::uint32_t DEFAULT_AUDIO_FRAMES_PER_BUFFER = 0;
 inline constexpr bool DEFAULT_PLAYBACK_LOW_LATENCY = false;
 inline constexpr double DEFAULT_ENDPOINT_PADDING_PERIODS = 1.5;
+
+// WASAPI 采集事件探测超时（ms）与播放/采集启动握手等待。
+inline constexpr std::uint32_t WASAPI_CAPTURE_EVENT_TIMEOUT_MS = 20;
+inline constexpr std::chrono::milliseconds WASAPI_START_HANDSHAKE_TIMEOUT { 5000 };
 
 static_assert(DEFAULT_OPUS_BITRATE_KBPS >= OPUS_MIN_BITRATE_KBPS);
 static_assert(DEFAULT_OPUS_BITRATE_KBPS <= OPUS_MAX_BITRATE_KBPS);

@@ -45,8 +45,8 @@ namespace {
 // Throttled 的 pacing 范式）。有效间隔 = max(tick 周期, backoff*attempt)，
 // 总恢复窗口仍 ~2s，但分摊在非阻塞的 tick 上，调用线程永不 sleep（RT 契约，
 // 见 doc/architecture.md 的实时边界一节）。
-constexpr unsigned kSwitchRetryAttempts = 4;
-constexpr unsigned kSwitchRetryBackoffMs = 200;
+constexpr unsigned kSwitchRetryAttempts = config::PLAYBACK_SWITCH_RETRY_ATTEMPTS;
+constexpr unsigned kSwitchRetryBackoffMs = static_cast<unsigned>(config::PLAYBACK_SWITCH_RETRY_BACKOFF.count());
 
 PlaybackManager::PlaybackManager(AudioDeviceManager& device_manager)
     : playback_(create_playback(device_manager))

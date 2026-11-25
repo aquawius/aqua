@@ -23,6 +23,7 @@
 // backend 的流错误事件仍会驱动恢复。轮询是**提前**发现，不是唯一发现途径。
 
 #include "aqua/audio/devices/audio_device.h"
+#include "aqua/config/runtime_config.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 
 #include <cstddef>
@@ -63,7 +64,7 @@ public:
 
 private:
     // 连续一致采样门槛：2 次 = 一个 tick 周期的确认延迟。
-    static constexpr unsigned kConfirmations = 2;
+    static constexpr unsigned kConfirmations = config::DEVICE_POLL_CONFIRMATIONS;
 
     // 枚举并规范化成有序 id 集合；剔除空 id（合成的"跟随系统"条目）。
     // nullopt = 无信息（抛异常 / 原始列表含空 id 项而过滤后为空，即 Android

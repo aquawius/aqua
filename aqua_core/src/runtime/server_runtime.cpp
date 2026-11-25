@@ -1284,16 +1284,16 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
     // 而 reap 周期由 1000ms 改成 200ms 后，3 拍 = 600ms < HEARTBEAT_INTERVAL(1000ms)，
     // 于是健康链路在每个心跳间隙都误报一次"收包路径已死"、下一拍又"恢复"，每秒抖一次。
     // 3s ≈ 3×心跳周期：容得起身旁两次丢心跳的抖动，又早于 SESSION_TIMEOUT(5s) 预警。
-    constexpr auto kSilentWarnDuration = std::chrono::milliseconds { 3000 };
-    constexpr auto kSilentRepeatDuration = std::chrono::milliseconds { 5000 };
+    constexpr auto silent_warn_duration = config::SERVER_SILENT_WARN_DURATION;
+    constexpr auto silent_repeat_duration = config::SERVER_SILENT_WARN_REPEAT_INTERVAL;
     const std::int64_t tick_ms =
         interval.count() > 0 ? static_cast<std::int64_t>(interval.count()) : 1;
     const auto ceil_div = [](std::int64_t num, std::int64_t den) { return (num + den - 1) / den; };
-    std::int64_t warn_ticks = ceil_div(kSilentWarnDuration.count(), tick_ms);
+    std::int64_t warn_ticks = ceil_div(silent_warn_duration.count(), tick_ms);
     if (warn_ticks < 1) {
         warn_ticks = 1;
     }
-    std::int64_t repeat_ticks = ceil_div(kSilentRepeatDuration.count(), tick_ms);
+    std::int64_t repeat_ticks = ceil_div(silent_repeat_duration.count(), tick_ms);
     if (repeat_ticks <= warn_ticks) {
         repeat_ticks = warn_ticks + 1;
     }

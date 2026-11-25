@@ -5,6 +5,7 @@
 // 从 client_runtime.h 抽出，与 PushGate / ResyncQuiescence 同族。
 
 #include "aqua/audio/devices/audio_device.h"
+#include "aqua/config/runtime_config.h"
 
 #include <chrono>
 #include <mutex>
@@ -23,7 +24,7 @@ namespace aqua::runtime {
 class DeviceEventMergeWindow {
 public:
     // 合并窗口时长（doc/devices_and_switching.md §6.1：1s，最新快照胜出）。
-    static constexpr auto kDeviceEventMergeWindow = std::chrono::seconds(1);
+    static constexpr auto kDeviceEventMergeWindow = config::DEVICE_EVENT_MERGE_WINDOW;
 
     void record(std::vector<audio::AudioDeviceId> present_ids,
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
