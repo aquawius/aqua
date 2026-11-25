@@ -67,7 +67,7 @@ TEST(ServerRuntimeConfigTest, DefaultConfigurationMatchesZeroArgumentServerBasel
     EXPECT_EQ(cfg.packet_frames, 0u);
     EXPECT_EQ(cfg.default_codec, aqua::audio::MediaCodecKind::Pcm);
     EXPECT_DOUBLE_EQ(cfg.default_pcm_packet_duration_ms, 2.0);
-    EXPECT_DOUBLE_EQ(cfg.default_opus_packet_duration_ms, 10.0);
+    EXPECT_DOUBLE_EQ(cfg.default_opus_packet_duration_ms, 5.0);
     EXPECT_TRUE(cfg.allow_pcm_connection);
     EXPECT_TRUE(cfg.allow_opus_connection);
 }

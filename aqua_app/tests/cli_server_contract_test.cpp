@@ -229,7 +229,7 @@ TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
     const auto defaults = run_server_cli({});
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_DOUBLE_EQ(defaults.config.default_pcm_packet_duration_ms, 2.0);
-    EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 10.0);
+    EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 5.0);
     EXPECT_EQ(defaults.config.packet_frames, 0u);
 
     const auto configured = run_server_cli({ "--default-pcm-packet-duration-ms", "2.5",

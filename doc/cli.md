@@ -248,7 +248,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--request-audio-channels <n>` | **请求**精确的会话声道数；同上三者联动。 |
 | `--request-audio-sample-rate <hz>` | **请求**精确的会话采样率；同上三者联动。 |
 | `--default-pcm-packet-duration-ms <ms>` | PCM 默认打包时长，默认 2ms；用于默认 codec 为 PCM 的会话，以及只请求 PCM、不指定时长的客户端。合法区间 `(0,100]`，非有限值/0/负值拒绝。 |
-| `--default-opus-packet-duration-ms <ms>` | Opus 默认打包时长，默认 10ms；用于默认 codec 为 Opus 的会话，以及只请求 Opus、不指定时长的客户端。只接受 2.5/5/10/20ms 产品档位。 |
+| `--default-opus-packet-duration-ms <ms>` | Opus 默认打包时长，默认 5ms；用于默认 codec 为 Opus 的会话，以及只请求 Opus、不指定时长的客户端。只接受 2.5/5/10/20ms 产品档位。 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | 是否允许客户端协商对应 codec，默认 true；至少一个为 true，且 `--default-codec` 本身必须被允许。布尔值用 `--flag=false` 形式。 |
 | `--audio-packet-frames <F>` | 显式会话 F，供开发/AB；0 = 由默认 codec 的默认时长派生。它只覆盖**会话** F；其他流的 codec/duration 仍按协商。有最小 F 与帧字节上限；格式显式时解析期快错，格式走后端默认时启动期校验。F 在 server 生命周期内固定。 |
 | `--capture-source <loopback 或 input>` | 采集方向：`loopback` 采集 OUTPUT 系统混音，`input` 采集 INPUT 端点；也决定 `--capture-device` 的解析方向。 |

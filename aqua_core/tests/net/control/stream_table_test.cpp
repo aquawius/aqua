@@ -241,7 +241,7 @@ TEST(ServerCapabilitiesTest, PerCodecDefaultPacketDurationsFollowTheProductDefau
 {
     const ServerCapabilities caps;
     EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Pcm), 2000u);
-    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Opus), 10000u);
+    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Opus), 5000u);
 
     ServerCapabilities custom = caps;
     custom.default_pcm_packet_us = 2500;

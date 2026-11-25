@@ -242,7 +242,7 @@ geometric_slots = ceil((callback_frames + capture_block) / F)
 - 会话 start 时的初值只能用名义引擎周期（`frames_per_buffer` 或 `sample_rate/100`）估；start
   返回后与之后每次 500ms 控制 tick 由 `sync_geometric_floor()` 用实际 callback 帧数和实测到达
   P99 校正，值不变则不重复写。
-- 粗槽（包时长 ≥9ms，典型 Opus 10/20ms）额外 +1 槽：一槽本身已经很粗，需要再多一槽吸收
+- 粗槽（包时长 ≥9ms，典型为显式 Opus 10/20ms；默认 5ms 不触发）额外 +1 槽：一槽本身已经很粗，需要再多一槽吸收
   到达抖动。
 - 构造期几何地板会夹到 `capacity−1`，保证 target 不顶到窗口边缘。
 

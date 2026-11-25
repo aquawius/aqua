@@ -1,6 +1,6 @@
 // 包时长 → 帧数（F）的纯函数口径：帧长不是配置项，是打包时长的派生事实。
 // 服务端默认值由 network_config.h 的产品常量给出
-// （PCM 2 ms / Opus 10 ms），这里锁定推导本身与默认档位的结果。
+// （PCM 2 ms / Opus 5 ms），这里锁定推导本身与默认档位的结果。
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/config/network_config.h"
@@ -28,13 +28,13 @@ double packet_ms_of(std::uint32_t frames, std::uint32_t sr)
     return static_cast<double>(frames) * 1000.0 / static_cast<double>(sr);
 }
 
-// ---- 产品默认档位：PCM 2 ms / Opus 10 ms @48k ----
+// ---- 产品默认档位：PCM 2 ms / Opus 5 ms @48k ----
 
 TEST(AudioPacketSizingTest, ProductDefaultsAt48k)
 {
     const auto f = fmt(AudioEncoding::PCM_F32LE, 2, 48000);
     EXPECT_EQ(frame_count_for_duration(f, DEFAULT_PCM_PACKET_MS), 96u); // 2 ms
-    EXPECT_EQ(frame_count_for_duration(f, DEFAULT_OPUS_PACKET_MS), 480u); // 10 ms
+    EXPECT_EQ(frame_count_for_duration(f, DEFAULT_OPUS_PACKET_MS), 240u); // 5 ms
     EXPECT_NEAR(packet_ms_of(96, 48000), 2.0, 1e-9);
     EXPECT_NEAR(packet_ms_of(240, 48000), 5.0, 1e-9);
 }

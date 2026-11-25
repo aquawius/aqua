@@ -66,7 +66,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
         SectionHeader("网络环境预设")
         PresetCard(controller)
 
-        SectionHeader("播放窗口（毫秒）")
+        SectionHeader("高级参数")
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 val capacity = controller.playback.capacityMs

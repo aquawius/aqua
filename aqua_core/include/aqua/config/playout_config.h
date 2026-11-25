@@ -64,7 +64,7 @@ inline constexpr double PLAYOUT_PCM_SILENCE_MSQ = 1e-8;
 inline constexpr std::uint32_t PLAYOUT_MIN_CAPACITY_SLOTS = 4;
 
 // 环形槽数上限。纯护栏，防误配置：一槽最多 8 KiB 帧（分片前），512 槽 ≈ 4 MiB
-// 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@10ms（Opus 默认）= 2.56s，
+// 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@5ms（Opus 默认）= 2.56s，
 // 已远超任何真实抖动需求。同时是 RT 护栏：重锚/窗口扫描是 O(capacity) 的
 // 低频异常路径，512 把单次扫描压在亚毫秒级。
 inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 512;
@@ -202,8 +202,9 @@ inline constexpr std::uint32_t ESTIMATOR_TAIL_MIN_SAMPLES = 128;
 // EWMA 时间常数（ms）：60s 平滑源率，滤掉采样级量化与到达抖动。
 inline constexpr double SOURCE_CLOCK_DRIFT_TAU_MS = 60000.0;
 
-// 播种窗（ns）：连续窗 ≥1s 才播种，整数量化（≤0.5 帧）的相对误差已可忽略。
-inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS = 1'000'000'000;
+// 播种窗（ns）：连续窗 ≥30s 才播种。短窗会把启动排队/首包抖动放大成数万 ppm；
+// 先把这段平均掉，再给 EWMA 一个可信初值。
+inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS = 30'000'000'000;
 
 // valid 窗（ns）：连续无 source gap ≥60s 才发布 drift_valid。
 inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS = 60'000'000'000;
@@ -248,7 +249,7 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 
 // ---- 毫秒口径 ----
 //
-// 槽不是无量纲的：PCM 默认一槽 2ms，Opus 默认一槽 10ms。同一个"3 槽"在两种
+// 槽不是无量纲的：PCM 默认一槽 2ms，Opus 默认一槽 5ms。同一个"3 槽"在两种
 // codec 下差 5 倍，所以**容量/下限的权威单位是毫秒**，槽只在构造期由采样率
 // 和 F 换算出来（存储仍按槽，因为那是环的物理单位）。
 //

@@ -260,17 +260,17 @@ TEST(SourceClockTrackerTest, DriftIsNegativeWhenSourceSlowerThanDevice)
     EXPECT_LT(s.drift_ppm, 0.0);
 }
 
-// 冷启动：<1s 未播种 → ppm=0/invalid；已播种但连续窗 <60s → 仍 invalid。
+// 冷启动：<30s 未播种 → ppm=0/invalid；已播种但连续窗 <60s → 仍 invalid。
 TEST(SourceClockTrackerTest, ColdStartDriftInvalidUntilContinuousWindowMatures)
 {
     SourceClockTracker early(kRate, kF);
-    feed_drift(early, 0, 1000, 0, 100, 0.002); // 200ms < 1s 播种窗
+    feed_drift(early, 0, 1000, 0, 100, 0.002); // 200ms < 30s 播种窗
     early.publish(0, 0, 0, 0);
     EXPECT_FALSE(early.snapshot().drift_valid);
     EXPECT_EQ(early.snapshot().drift_ppm, 0.0) << "未播种 → 0";
 
     SourceClockTracker warm(kRate, kF);
-    feed_drift(warm, 0, 1000, 0, 1000, 0.002); // 2s：已播种但窗 < 60s
+    feed_drift(warm, 0, 1000, 0, 1000, 0.002); // 2s：仍未播种，窗 < 60s
     warm.publish(0, 0, 0, 0);
     EXPECT_FALSE(warm.snapshot().drift_valid) << "连续窗不足 60s 不得 valid";
 }

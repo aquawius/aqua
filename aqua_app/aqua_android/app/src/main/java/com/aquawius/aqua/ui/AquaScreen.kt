@@ -196,9 +196,9 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
             ChoiceRow(
                 title = "音频编码",
                 subtitle = when (controller.stream.codec) {
-                    CodecPreference.AUTO -> "自动表示跟随客户端"
-                    CodecPreference.PCM -> "原始音频流，需要更高带宽，延迟更低"
-                    CodecPreference.OPUS -> "压缩音频流，更省带宽，弱网优先"
+                    CodecPreference.AUTO -> "自动表示使用服务端下发的默认值"
+                    CodecPreference.PCM -> "原始音频流，需要更高带宽，延迟更低，内网环境推荐"
+                    CodecPreference.OPUS -> "压缩音频流，更省带宽，延迟比 PCM 稍高，非内网环境推荐"
                 },
                 value = controller.stream.codec.label,
                 options = CodecPreference.entries.map { it.label to it },
@@ -222,7 +222,7 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
             HorizontalDivider()
             ChoiceRow(
                 title = "打包时长",
-                subtitle = "自动表示跟随服务端",
+                subtitle = "自动表示使用服务端下发的默认值",
                 value = controller.stream.packet.label,
                 options = PacketPreference.optionsFor(controller.stream.codec)
                     .map { it.label to it },
@@ -909,7 +909,7 @@ private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
         "源时钟漂移",
         when {
             !d.driftValid -> "未收敛"
-            !d.driftPlausible -> String.format(Locale.US, "污染 %.0f ppm", d.driftPpm)
+            !d.driftPlausible -> "受网络抖动污染"
             else -> String.format(Locale.US, "%.1f ppm", d.driftPpm)
         },
     ),

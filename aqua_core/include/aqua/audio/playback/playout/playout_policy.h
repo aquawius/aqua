@@ -20,7 +20,7 @@ namespace aqua::audio {
 // 一次 playback callback 的几何地板（槽）：callback 帧数 + 一个采集块，折成槽后
 // 向上取整。target 低于它必然每拍抽空，所以它是策略层无条件的下限。采集块默认
 // 10ms（sample_rate/100）；当前可由 capture_block_frames 传入实测到达节奏上界
-// （0 = 沿用默认 10ms）。粗槽 codec（包时长 ≥ 9ms，典型 Opus）再多留一槽。
+// （0 = 沿用默认 10ms）。粗槽 codec（包时长 ≥ 9ms，典型为显式 Opus 10/20ms；默认 5ms 不触发）再多留一槽。
 [[nodiscard]] constexpr std::uint32_t geometric_floor_slots(std::uint32_t pull_frames,
     std::uint32_t frame_count, std::uint32_t sample_rate,
     std::uint32_t capture_block_frames = 0) noexcept

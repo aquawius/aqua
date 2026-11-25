@@ -2212,6 +2212,7 @@ TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
 }
 
 // 冷启/无效档回归：!drift_valid（窗 <60s）→ drift_used = cold_bound，全量估计不进地板。
+// 播种窗已延长到 30s，故喂 40s 才既有原始估计、又保持 invalid。
 // 注入 2%（≈20000ppm）覆盖真实污染量级：若按旧行为取全量，地板 = 2%×10s+14ms = 214ms
 // → 被 T_max 钳到 108ms（target 顶到安全帽）；正确行为 = 400ppm×10s+14ms = 18ms。
 TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
@@ -2221,7 +2222,7 @@ TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 5000, 0.02); // +2% 仅 10s：EWMA 已播种但窗 <60s → invalid
+    feed_drift(tracker, 0, 20000, 0.02); // +2% 40s：已过 30s 播种，但窗 <60s → invalid
     ASSERT_FALSE(tracker.snapshot().drift_valid);
     ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 15000.0) << "有估计（≈20000ppm）";
     for (int k = 0; k < 7; ++k) {

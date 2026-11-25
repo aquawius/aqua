@@ -108,8 +108,8 @@ void SourceClockTracker::update_drift(std::uint64_t media, std::int64_t arrival_
         / static_cast<double>(dt_ns) * 1e9;
     const double window_drift = source_rate / static_cast<double>(nominal_rate_hz_) - 1.0;
     if (!have_drift_) {
-        // 窗 ≥1s 才播种：此时整数量化（≤0.5 帧）相对误差可忽略，EWMA 从可信值起步，
-        // 避免从 0 起步需 ~1.6τ 才收敛到 ±0.04%（60s 内达不到）。
+        // 窗 ≥30s 才播种：网络启动排队/首包抖动在短窗里会放大成数万 ppm；
+        // 长窗先平均掉这部分，再给 EWMA 一个可信的初值。
         if (dt_ns >= config::SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS) {
             drift_ewma_ = window_drift;
             have_drift_ = true;

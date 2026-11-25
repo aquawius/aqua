@@ -14,9 +14,9 @@ namespace aqua::config {
 inline constexpr std::uint16_t DEFAULT_UDP_PORT = 50051;
 
 // 打包时长的产品默认值：服务端未显式配置 per-codec 默认时长时按 codec 取默认。
-// PCM 2 ms（低延迟优先），Opus 10 ms（编码效率/连续丢包韧性与包率的平衡）。
+// PCM 2 ms（低延迟优先），Opus 5 ms（低延迟与包率/丢包韧性的折中）。
 inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
-inline constexpr double DEFAULT_OPUS_PACKET_MS = 10.0;
+inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
 
 // UDP 内核接收缓冲区大小（SO_RCVBUF，单位字节）。
 // 同时作为用户态预分配接收缓冲大小。Aqua 音频 datagram 本身远小于该值；

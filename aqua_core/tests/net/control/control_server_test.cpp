@@ -722,7 +722,7 @@ TEST(ControlServerTest, NonProductOpusDurationKeepsTheSpecificRejection)
 TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration)
 {
     ServerFixture fixture;
-    // PCM 会话 2 ms = 96 帧；Opus 的 per-codec 默认是 10 ms = 480 帧。
+    // PCM 会话 2 ms = 96 帧；Opus 的 per-codec 默认是 5 ms = 240 帧。
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
         /*packet_frames=*/96, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
         /*per_stream_duration=*/true));
@@ -743,8 +743,8 @@ TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration
 
     ASSERT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
     EXPECT_EQ(ack.codec, 1u) << "Opus 的线上值 = 枚举 1";
-    EXPECT_EQ(ack.frame_count, 480u) << "Opus 默认 10 ms @48k";
-    EXPECT_EQ(ack.packet_us, 10000u);
+    EXPECT_EQ(ack.frame_count, 240u) << "Opus 默认 5 ms @48k";
+    EXPECT_EQ(ack.packet_us, 5000u);
     ASSERT_EQ(fixture.streams->size(), 1u);
     EXPECT_EQ(fixture.streams->snapshot().front().key.opus_bitrate_kbps,
         aqua::config::DEFAULT_OPUS_BITRATE_KBPS) << "Opus 默认码率来自 aqua::config";

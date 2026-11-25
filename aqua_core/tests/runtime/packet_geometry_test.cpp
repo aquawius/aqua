@@ -75,11 +75,11 @@ TEST(PacketGeometryTest, PcmExplicitFramesWinOverDuration)
     EXPECT_EQ(geometry.frames, 120u);
 }
 
-TEST(PacketGeometryTest, OpusDefaultsToTenMilliseconds)
+TEST(PacketGeometryTest, OpusDefaultsToFiveMilliseconds)
 {
     const auto geometry = resolve_packet_geometry(pcm_f32(), MediaCodecKind::Opus, 0, 0.0);
     ASSERT_TRUE(geometry.ok());
-    EXPECT_EQ(geometry.frames, 480u);
+    EXPECT_EQ(geometry.frames, 240u);
 
     // 产品档位 2.5 / 5 / 10 / 20 ms。
     for (const auto& [ms, frames] :

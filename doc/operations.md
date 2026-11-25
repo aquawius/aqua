@@ -459,7 +459,7 @@ python scripts/analyze_cli_log.py <client-log> <server-log>
 .\aqua_client_cli.exe --server-ip <server-ip> --packet-trace --log-level trace --log-file <trace-log>
 ```
 
-`--packet-trace` 行数随包率增长（Opus 10ms 约 100 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
+`--packet-trace` 行数随包率增长（Opus 5ms 约 200 行/s，PCM 2ms 约 500 行/s），只用于离线对齐；
 不要把它当性能基线长期开着。用 Git Bash 的 `kill` 停 Windows 原生进程不可靠（可能留下
 残留进程锁住 exe）；优先 Ctrl+C 一次优雅停止，日志尾部完整性依赖 `--log-file` 的 flush。
 
