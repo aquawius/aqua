@@ -545,7 +545,7 @@ TEST(WasapiAudioPlaybackTest, StartWithHugeFramesPerBufferSucceeds)
 // 后端要么拒开流、要么行为未定义。这与 WASAPI 侧的契约相反（见上面
 // StartWithHugeFramesPerBufferSucceeds：超大请求必须被钳制、会话照常起来）。
 //
-// 折算抽成平台中立的 audio_playback_config.h 自由函数，正是为了让这条防线在本机也能被钉住 ——
+// 折算抽成平台中立的 playback.config.h 自由函数，正是为了让这条防线在本机也能被钉住 ——
 // AAudio 后端只在 Android 编译，本仓没有设备可跑它；本用例就是那条契约的姊妹用例。
 TEST(WasapiAudioPlaybackTest, FramesPerBufferIsClampedBeforeNarrowingToInt32)
 {

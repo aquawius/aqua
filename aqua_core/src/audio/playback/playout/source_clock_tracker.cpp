@@ -1,6 +1,6 @@
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 
-#include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/config/playout.config.h"
 
 #include <cmath>
 

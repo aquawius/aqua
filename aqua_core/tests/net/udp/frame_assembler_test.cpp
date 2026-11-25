@@ -6,7 +6,7 @@
 //   3. 帧序号由 timestamp 派生，丢帧不会让后续下标漂移。
 
 #include "aqua/net/udp/frame_assembler.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 
 #include <gtest/gtest.h>
 

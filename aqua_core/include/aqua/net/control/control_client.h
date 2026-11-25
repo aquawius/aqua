@@ -20,7 +20,7 @@
 #include "aqua/audio/duration.h"
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/address/ip_family.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 
 #include <asio.hpp>
 

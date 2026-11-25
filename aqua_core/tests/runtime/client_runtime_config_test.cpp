@@ -1,6 +1,6 @@
 #include "aqua/runtime/client_runtime.h"
 
-#include "aqua/net/control/control_config.h"
+#include "aqua/config/control.config.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>

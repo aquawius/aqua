@@ -38,7 +38,7 @@
 // - `F`（每 AudioFrame 的 sample frame 数）由控制面下发、不进包。
 // - M 恒 0：不断流语义，不用 M 位做任何带外信令。
 
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -81,7 +81,7 @@ static_assert(kRtpHeaderBytes == aqua::config::RTP_HEADER_BYTES,
     "RTP header size drifted from the value UDP_MAX_DATAGRAM_BYTES is derived from");
 
 // 「单个 datagram 不触发 IP 分片」不变量，锁死 UDP_AUDIO_PAYLOAD_BYTES 的推导
-// （udp_config.h 里的 1500 − 40(IPv6) − 8(UDP) − 12(RTP) = 1440，再让 40B
+// （network.config.h 里的 1500 − 40(IPv6) − 8(UDP) − 12(RTP) = 1440，再让 40B
 // 隧道/封装余量 = 1400）。音频帧本身可以跨多个 datagram（分片头见上），但每个
 // datagram 必须装得进路径 MTU——IP 层分片在实时路径上要付一个额外的重组往返，
 // 且丢任一片就丢整个 datagram。写成 static_assert 后，加 CSRC/扩展头或改 payload

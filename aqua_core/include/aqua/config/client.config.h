@@ -1,5 +1,5 @@
-#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H
-#define AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H
+#ifndef AQUA_CONFIG_CLIENT_CONFIG_H
+#define AQUA_CONFIG_CLIENT_CONFIG_H
 
 // ClientRuntime 的配置聚合：CLI / GUI / C API 解析装配的产物，runtime 的输入。
 // 从 client_runtime.h 抽出——"产出一份 config"是前端（尤其是 CLI）的职责终点，
@@ -8,11 +8,11 @@
 // 容量单位（毫秒 vs 槽）与播放旋钮默认值来源约定见下方字段注释。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/audio/playback/audio_playback_config.h"
-#include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/config/playback.config.h"
+#include "aqua/config/playout.config.h"
 #include "aqua/audio/playback/playout/rate_actuator.h"
-#include "aqua/net/control/control_config.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/control.config.h"
+#include "aqua/config/network.config.h"
 
 #include <chrono>
 #include <cstdint>
@@ -49,7 +49,7 @@ struct ClientRuntimeConfig {
     bool playout_adaptive_target = true;
     // ---- 现场调优旋钮（仅自适应 target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
-    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
+    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout.config.h
     // （候选清单见 doc/configuration.md §4）。
     // 起步 target 的抬升项（毫秒），只影响开播那一刻：起步 = max(本值, 几何地板 + 1)。
     // 毫秒→槽用向上取整（slots_for_ms_ceil）守住"不低于本值"；运行期下限由几何/
@@ -305,4 +305,4 @@ struct PlayoutFixedTargetGeometry {
 
 } // namespace aqua::runtime
 
-#endif // AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H
+#endif // AQUA_CONFIG_CLIENT_CONFIG_H

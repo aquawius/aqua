@@ -19,7 +19,7 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/codec_timing.h"
 #include "aqua/audio/audio_frame.h"
-#include "aqua/config/audio_default.h"
+#include "aqua/config/audio.config.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,7 +33,7 @@ enum class MediaCodecKind : std::uint8_t {
     Opus = 1, // Opus 编码包（变长，媒体时长恒为 F）
 };
 
-// 没有指定码率时的默认值在 aqua/config/audio_default.h 的
+// 没有指定码率时的默认值在 aqua/config/audio.config.h 的
 // config::DEFAULT_OPUS_BITRATE_KBPS；编码器工厂与握手协商必须引用同一个值，
 // 否则会出现“回传一个码率、实际编码另一个码率”。
 

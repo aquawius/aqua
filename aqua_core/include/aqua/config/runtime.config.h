@@ -1,5 +1,5 @@
-#ifndef AQUA_CONFIG_RUNTIME_DEFAULT_H
-#define AQUA_CONFIG_RUNTIME_DEFAULT_H
+#ifndef AQUA_CONFIG_RUNTIME_CONFIG_H
+#define AQUA_CONFIG_RUNTIME_CONFIG_H
 
 // runtime / dispatcher 的产品默认值。
 // 端口归 network/control 默认头；playout/诊断节奏归各自默认头。
@@ -34,4 +34,4 @@ inline constexpr std::chrono::milliseconds CLOCK_MARKER_THROTTLE { 100 };
 
 } // namespace aqua::config
 
-#endif // AQUA_CONFIG_RUNTIME_DEFAULT_H
+#endif // AQUA_CONFIG_RUNTIME_CONFIG_H

@@ -1,6 +1,6 @@
 #include "aqua/net/udp/udp_client.h"
 
-#include "aqua/diagnostics/diagnostics_config.h"
+#include "aqua/config/diagnostics.config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"

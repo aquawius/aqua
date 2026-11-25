@@ -1,17 +1,17 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
 #include "aqua/audio/audio_format.h"
-#include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/config/playout.config.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
 
-#include "aqua/diagnostics/diagnostics_config.h"
+#include "aqua/config/diagnostics.config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/session/stream_profile.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
-#include "aqua/net/control/control_config.h"
+#include "aqua/config/control.config.h"
 #include "aqua/net/net_error.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>
@@ -194,7 +194,7 @@ std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& c
     return std::nullopt;
 }
 
-// 见 client_runtime_config.h：start()/connect 之前把当前暴露的 playout 数值旋钮
+// 见 client.config.h：start()/connect 之前把当前暴露的 playout 数值旋钮
 // 一次验完。CLI parser 只覆盖命令行入口，C API / JNI / GUI 不经过它——所以这些
 // 不变量必须归 Core。非有限值在这里显式拒绝；合法哨兵（0 / 负值）原样通过。
 std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config)
@@ -295,7 +295,7 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     return std::nullopt;
 }
 
-// 见 client_runtime_config.h：stall 门毫秒口径是权威，旧包周期字段只为
+// 见 client.config.h：stall 门毫秒口径是权威，旧包周期字段只为
 // C ABI/GUI 兼容保留。auto/旧口径的 15ms 地板只在这里合成一次；JitterEstimator
 // 只收最终毫秒门，不在组件内部重新推导。
 namespace {
@@ -363,7 +363,7 @@ double resolve_estimator_stall_threshold_ms(
     return resolve_estimator_stall_gate(config, packet_ms).threshold_ms;
 }
 
-// 见 client_runtime_config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
+// 见 client.config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
 // C ABI/GUI 的兼容路径保留。策略默认值从 PlayoutPolicyConfig 自身取（44ms），
 // 不在 runtime 再写一份字面量。
 double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept
@@ -380,7 +380,7 @@ double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double pa
     return audio::PlayoutPolicyConfig { }.stall_cap_ms;
 }
 
-// 见 client_runtime_config.h：手工 target 硬下限与固定 target 的合法性由 Core 守，
+// 见 client.config.h：手工 target 硬下限与固定 target 的合法性由 Core 守，
 // CLI 只转译。T_max 与 PlayoutController::max_target_slots() 同口径（u64 生产路径）：
 // capacity 槽减去 headroom 时间量折成的槽数，再乘回 packet_ms。下限/固定值 >= T_max
 // 时 target_ms_for 的 [floor, T_max] 区间会反转（或固定值顶到结构上限），等于把安全帽
@@ -1243,7 +1243,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // stall 门在 Core 解析成最终毫秒值（--stall-threshold-ms；旧包周期
     // 字段只服务 C ABI/GUI）：0 = 关检测（"stall 剔除到底有没有用"的唯一 A/B
     // 手段），>0 = 精确门（不再套 15ms 下限），<0 = auto。峰值衰减速度决定
-    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
+    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout.config.h。
     const auto stall_gate = resolve_estimator_stall_gate(config_, packet_ms);
     if (stall_gate.below_floor) {
         // 显式门低于采集块成串间隔（实测 7~11ms）时只警告一次：正常发包的块间

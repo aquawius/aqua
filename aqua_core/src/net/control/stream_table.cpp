@@ -1,7 +1,7 @@
 #include "aqua/net/control/stream_table.h"
 
 #include "aqua/audio/audio_format.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 #include "aqua/session/stream_profile.h"
 
 #include <algorithm>

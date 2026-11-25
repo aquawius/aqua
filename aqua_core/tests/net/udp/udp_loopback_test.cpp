@@ -1,4 +1,4 @@
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 #include "aqua/net/udp/udp_transport.h"
 
 #include "support/io_thread.h"

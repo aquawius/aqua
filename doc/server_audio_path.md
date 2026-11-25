@@ -390,5 +390,5 @@ Stopping
 | 采集管理器与切换事务 | `aqua_core/src/audio/capture/capture_manager.cpp` |
 | 流表与流键校验 | `aqua_core/include/aqua/net/control/stream_table.h`、`aqua_core/src/net/control/stream_table.cpp` |
 | 控制面握手/会话 | `aqua_core/src/net/control/control_server.cpp` |
-| 队列容量、marker 节流、追赶上限 | `aqua_core/include/aqua/runtime/runtime_config.h` |
-| UDP payload/帧上限、端口、心跳 | `aqua_core/include/aqua/net/udp/udp_config.h`、`aqua_core/include/aqua/net/udp/network_frame.h` |
+| 队列容量、marker 节流、追赶上限 | `aqua_core/include/aqua/config/runtime.config.h` |
+| UDP payload/帧上限、端口、心跳 | `aqua_core/include/aqua/config/network.config.h`、`aqua_core/include/aqua/net/udp/network_frame.h` |

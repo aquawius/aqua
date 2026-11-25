@@ -186,7 +186,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         // （`AAudioStream_setBufferSizeInFrames`），本项目不设置。低延迟靠 `low_latency`
         // —— AAUDIO_PERFORMANCE_MODE_LOW_LATENCY 使用更小的缓冲区。
         // 折算走 frames_per_buffer_as_int32()：容量参数是 int32_t，u32 直转会让超大请求变负数
-        // （契约见 audio_playback_config.h）。
+        // （契约见 playback.config.h）。
         if (config.frames_per_buffer != 0) {
             AAudioStreamBuilder_setBufferCapacityInFrames(
                 raw_builder, frames_per_buffer_as_int32(config.frames_per_buffer));

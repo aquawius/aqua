@@ -3,9 +3,9 @@
 #include <aqua_app/cli/cli_version.h>
 
 #include "aqua/audio/devices/audio_device_manager.h"
-#include "aqua/net/control/control_config.h"
-#include "aqua/net/udp/udp_config.h"
-#include "aqua/runtime/client_runtime_config.h"
+#include "aqua/config/control.config.h"
+#include "aqua/config/network.config.h"
+#include "aqua/config/client.config.h"
 
 #include <cxxopts.hpp>
 
@@ -267,7 +267,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.client_name = result["client-name"].as<std::string>();
 
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，
-        // 见 client_runtime_config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
+        // 见 client.config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
         // 等价规则却抄漏了 v4-mapped，于是 --server-ip ::ffff:127.0.0.1 能过 CLI、到 Core 才被拒。
         if (const auto endpoint_error = runtime::validate_client_endpoint(config)) {
             std::cerr << "invalid --server-ip/--server-port: " << *endpoint_error << "\n";
@@ -303,7 +303,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         }
         // 回放设备 I/O 粒度（采样帧）。0 = 取设备允许的最小周期（最低延迟）。
         // 这是**音频层**缓冲，与链路层每包帧数 F（由 MTU 预算决定、由 Server 下发）
-        // 无关；两者只在几何地板 ceil(本值 / F) + 1 处交汇（见 audio_playback_config.h）。
+        // 无关；两者只在几何地板 ceil(本值 / F) + 1 处交汇（见 playback.config.h）。
         // 折算交给后端：WASAPI 取最接近的 fundamental 倍数并钳到 [min, max]。
         config.playback.frames_per_buffer = result["device-buffer-frames"].as<std::uint32_t>();
 

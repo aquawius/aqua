@@ -590,7 +590,7 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 | PT=98 时钟 marker | UDP 侧确实存在：服务端在源跳变时发零负载 marker，客户端按 PT 分流并观测 | `control_protocol.h` 的能力位注释称“源静默改为静音样本、线上不再有零负载标记”，且旧协议说明只列 96/97；这些文字与当前 UDP 实现不一致。能力位 `1<<2` 仍是退休位，marker 是独立的 UDP 注解，不依赖该位 |
 | 源内容缺口的时间语义 | 采集侧 `skip()` 让媒体时钟前跳；dispatcher 用 PT=98 marker 注解“源时钟到这里、此处无内容” | 旧协议说明称“正常路径不产生时间戳跳变、短停顿补静音样本”；当前实现不补假样本，缺口就是 timestamp 跳变（§5.4 / §5.7） |
 | `capabilities` 的用途 | 服务端只记录 `ConnectRequest.capabilities`，不读取 `kKnownMask` 做裁剪/拒绝；客户端 runtime 恒传 0 | 头注释称服务端用能力位裁剪 `StreamProfile`；实际 codec 选择由 `WireStreamKey` 协商与双方 profile 校验决定 |
-| 控制面 Keepalive 判死阈值 | 客户端连续 **3** 次 Keepalive 请求失败即 `TransportDead`；阈值来自 `control_config.h` 的 `CONTROL_KEEPALIVE_MISS_THRESHOLD = 3`，`control_client.cpp` 直接使用 | 旧口径是“常量 5 + 局部 3”两份数字；现已收编为单一定义（值 3），不再有差异 |
+| 控制面 Keepalive 判死阈值 | 客户端连续 **3** 次 Keepalive 请求失败即 `TransportDead`；阈值来自 `control.config.h` 的 `CONTROL_KEEPALIVE_MISS_THRESHOLD = 3`，`control_client.cpp` 直接使用 | 旧口径是“常量 5 + 局部 3”两份数字；现已收编为单一定义（值 3），不再有差异 |
 | `max_datagram_bytes` | 线上字段存在、严格编解码；服务端协商不使用它 | 客户端 `ControlClient` 当前恒留 0；服务端按 1400/8192 自己的上限处理 |
 | 保留状态码 | 服务端只发 `Ok` / `InvalidArgument` / `Internal` | `PreconditionFailed` / `SessionNotFound` / `UnsupportedVersion` 是保留值；版本不匹配直接断连，没有错误帧 |
 | `timeline_filler` | 恒 `false`，仅保留字段布局 | 历史字段，不表示当前存在 filler 机制 |
@@ -612,7 +612,7 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 | UDP server（heartbeat、按流/族扇出） | `aqua_core/include/aqua/net/udp/udp_server.h`、`aqua_core/src/net/udp/udp_server.cpp` |
 | UDP client（收包校验、ACK 跟踪、重组接线） | `aqua_core/include/aqua/net/udp/udp_client.h`、`aqua_core/src/net/udp/udp_client.cpp` |
 | 传输层（bind/open、strand、TxLane、退避） | `aqua_core/include/aqua/net/udp/udp_transport.h`、`aqua_core/src/net/udp/udp_transport.cpp` |
-| 端口/心跳/队列/MTU 常量 | `aqua_core/include/aqua/net/udp/udp_config.h`、`aqua_core/include/aqua/net/control/control_config.h`、`aqua_core/include/aqua/runtime/runtime_config.h` |
+| 端口/心跳/队列/MTU 常量 | `aqua_core/include/aqua/config/network.config.h`、`aqua_core/include/aqua/config/control.config.h`、`aqua_core/include/aqua/config/runtime.config.h` |
 | 地址解析、族判定、link-local zone | `aqua_core/include/aqua/net/address/address_utils.h`、`aqua_core/include/aqua/net/address/ip_family.h`、`aqua_core/src/net/address/ip_family.cpp` |
 | 服务端总装与 reaper/健康观测 | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/include/aqua/runtime/server_runtime.h` |
 | 客户端总装与 UDP/控制面接线 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |

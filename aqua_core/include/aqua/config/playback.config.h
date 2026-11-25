@@ -1,11 +1,11 @@
-#ifndef AQUA_AUDIO_PLAYBACK_AUDIO_PLAYBACK_CONFIG_H
-#define AQUA_AUDIO_PLAYBACK_AUDIO_PLAYBACK_CONFIG_H
+#ifndef AQUA_CONFIG_PLAYBACK_CONFIG_H
+#define AQUA_CONFIG_PLAYBACK_CONFIG_H
 
 // 回放配置（值语义）。
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/devices/audio_route.h"
-#include "aqua/config/audio_default.h"
+#include "aqua/config/audio.config.h"
 
 #include <cstdint>
 #include <limits>
@@ -89,4 +89,4 @@ struct AudioPlaybackConfig {
 
 } // namespace aqua::audio
 
-#endif // AQUA_AUDIO_PLAYBACK_AUDIO_PLAYBACK_CONFIG_H
+#endif // AQUA_CONFIG_PLAYBACK_CONFIG_H

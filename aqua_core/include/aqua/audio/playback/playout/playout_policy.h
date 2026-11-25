@@ -8,8 +8,7 @@
 // 掩盖上限（按毫秒）与越窗重锚（兜底）。三者互不替代：慢的交速率、缺的交掩盖、
 // 迟到的交重锚。
 
-#include "aqua/audio/playback/playout/playout_config.h"
-#include "aqua/config/playout_default.h"
+#include "aqua/config/playout.config.h"
 
 #include <algorithm>
 #include <cmath>
@@ -213,7 +212,7 @@ struct PlayoutPolicyConfig {
     // Milliseconds (30s = 30000ms); the controller derives the decay vote count as
     // round(target_reserve_decay_ms / 5000ms eval period) = 6.
     double target_reserve_decay_ms = config::PLAYOUT_DEFAULT_TARGET_RESERVE_DECAY_MS;
-    // ---- stall 事件触发评估（仅 u64 生产路径；见 playout_config.h 的推导）----
+    // ---- stall 事件触发评估（仅 u64 生产路径；见 config/playout.config.h 的推导）----
     // 一次 push 的 stall_peak_ms 超过本阈值时立即评估，而不等 5s 网格；评估体、
     // 25ms/eval 涨帽、clean 门控与 reserve 全部复用，不新增控制律。0 = 关闭。
     // 与周期评估同拍时合并为一次评估，且**不**重排 5s 网格相位。

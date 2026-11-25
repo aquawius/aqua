@@ -1,22 +1,54 @@
-#ifndef AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
-#define AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
+#ifndef AQUA_CONFIG_PLAYOUT_CONFIG_H
+#define AQUA_CONFIG_PLAYOUT_CONFIG_H
 
-// playout 模块的结构/范围/调优常量；产品默认值已收口到
-// config/playout_default.h。
-//
-// 保留在这里的是结构性边界（容量槽上下限、2/3 起步比例）、estimator 调优常量
-// 和算法常量，不属于“默认配置入口”。
-//
-// 调参提示：本文件的默认值是实测与仿真的结论，不是安全边界。多数常量可以
-// 直接改动观察效果；真正"改了会坏"的只有少数几个（已逐个标注）——不要把
-// 实验结论误当硬约束，想试极值就试，听感不对再调回来。
-
-#include "aqua/config/playout_default.h"
+// playout 模块的统一配置：产品默认值、结构边界、estimator 调优常量
+// 与毫秒↔槽 helper 都在这里。运行期使用方直接 include 本文件；旧的
+// audio/playback/playout/playout_config.h 已移除。
 
 #include <cmath>
 #include <cstdint>
 
 namespace aqua::config {
+
+// ==================== 产品默认值 ====================
+
+// 历史固定 target 模式下的起步槽数；自适应模式由几何地板 + startup-target 注入。
+inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
+
+// PlayoutPolicyConfig 的默认值（controller 单独使用/测试未显式给值时）。
+inline constexpr double PLAYOUT_DEFAULT_INITIAL_TARGET_MS = 30.0;
+inline constexpr std::uint32_t PLAYOUT_DEFAULT_REANCHOR_AFTER_REJECTS = 3;
+inline constexpr double PLAYOUT_DEFAULT_REANCHOR_COOLDOWN_MS = 56.0;
+inline constexpr double PLAYOUT_DEFAULT_MAX_PLC_MS = 50.0;
+inline constexpr double PLAYOUT_DEFAULT_PCM_FILL_MS = 50.0;
+inline constexpr double PLAYOUT_DEFAULT_PCM_FADE_MS = 1.33;
+inline constexpr double PLAYOUT_DEFAULT_CAPTURE_BLOCK_MS = 10.0;
+inline constexpr double PLAYOUT_DEFAULT_STALL_CAP_MS = 44.0;
+inline constexpr std::uint32_t PLAYOUT_DEFAULT_RESTART_GAP_MS = 100;
+inline constexpr double PLAYOUT_DEFAULT_RESTART_LEAD_MS = 15.0;
+inline constexpr double PLAYOUT_DEFAULT_LATE_REANCHOR_MS = 100.0;
+inline constexpr double PLAYOUT_DEFAULT_TARGET_HEADROOM_MS = 20.0;
+inline constexpr double PLAYOUT_DEFAULT_DRIFT_FLOOR_TC_MS = 10000.0;
+inline constexpr double PLAYOUT_DEFAULT_DRIFT_FF_ERROR_BOUND = 0.0004;
+inline constexpr double PLAYOUT_DEFAULT_DRIFT_COLD_BOUND = 0.0004;
+inline constexpr double PLAYOUT_DEFAULT_DRIFT_FLOOR_MARGIN_MS = 2.0;
+inline constexpr double PLAYOUT_DEFAULT_MAX_RISE_RATE_MS_PER_S = 5.0;
+inline constexpr double PLAYOUT_DEFAULT_MAX_FALL_STEP_MS = 20.0;
+inline constexpr double PLAYOUT_DEFAULT_TARGET_RESERVE_DECAY_MS = 30000.0;
+
+// JitterEstimator 的默认 stall 阈值与组件默认毫秒值。
+inline constexpr double ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS = 5.0;
+inline constexpr double ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS = 50.0;
+inline constexpr double ESTIMATOR_STALL_THRESHOLD_AUTO_MS = -1.0;
+
+// target 评估周期与事件评估默认值。
+inline constexpr std::uint64_t PLAYOUT_TARGET_EVAL_PERIOD_NS = 5'000'000'000;
+inline constexpr double PLAYOUT_EVENT_EVAL_STALL_PEAK_MS = 30.0;
+inline constexpr double PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS = 1000.0;
+
+// 容量/起步 target 的默认毫秒值。
+inline constexpr double PLAYOUT_DEFAULT_CAPACITY_MS = 110.0;
+inline constexpr double PLAYOUT_DEFAULT_STARTUP_TARGET_MS = 11.0;
 
 // ==================== 播放窗口：容量 ====================
 
@@ -292,4 +324,4 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 }
 } // namespace aqua::config
 
-#endif // AQUA_AUDIO_PLAYBACK_PLAYOUT_CONFIG_H
+#endif // AQUA_CONFIG_PLAYOUT_CONFIG_H

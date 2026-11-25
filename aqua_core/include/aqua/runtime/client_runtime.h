@@ -22,7 +22,7 @@
 #include "aqua/net/control/control_client.h"
 #include "aqua/net/udp/udp_client.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
-#include "aqua/runtime/client_runtime_config.h"
+#include "aqua/config/client.config.h"
 #include "aqua/runtime/gating/device_event_window.h"
 #include "aqua/runtime/gating/push_gate.h"
 #include "aqua/runtime/gating/resync_quiescence.h"

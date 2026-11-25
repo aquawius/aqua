@@ -27,7 +27,7 @@
 #include "aqua/audio/audio_block.h"
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_stream_event.h"
-#include "aqua/audio/capture/audio_capture_config.h"
+#include "aqua/config/capture.config.h"
 #include "aqua/compat/move_only_function.h"
 
 #include <cstdint>

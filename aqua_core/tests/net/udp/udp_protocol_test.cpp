@@ -6,7 +6,7 @@
 
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_client.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/session/session_manager.h"
 

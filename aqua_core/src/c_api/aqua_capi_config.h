@@ -13,8 +13,8 @@
 #include "aqua/c_api/aqua_capi.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_route.h"
-#include "aqua/audio/playback/playout/playout_config.h"
-#include "aqua/runtime/client_runtime_config.h"
+#include "aqua/config/playout.config.h"
+#include "aqua/config/client.config.h"
 
 #include <cstdint>
 

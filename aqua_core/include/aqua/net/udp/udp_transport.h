@@ -45,7 +45,7 @@
 //   重连/重启请新建实例。
 
 #include "aqua/net/net_error.h"
-#include "aqua/net/udp/udp_config.h"
+#include "aqua/config/network.config.h"
 
 #include <asio.hpp>
 

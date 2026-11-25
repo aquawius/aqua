@@ -1,17 +1,22 @@
-#ifndef AQUA_NET_UDP_UDP_CONFIG_H
-#define AQUA_NET_UDP_UDP_CONFIG_H
+#ifndef AQUA_CONFIG_NETWORK_CONFIG_H
+#define AQUA_CONFIG_NETWORK_CONFIG_H
 
-// UDP 传输层的协议/调优常量。
-// 产品默认值（端口、PCM/Opus 包长）已收口到 config/network_default.h；
-// 本文件保留 wire 常量、缓冲/退避等传输调优值。
-
-#include "aqua/config/network_default.h"
+// UDP 数据面的默认值、wire 常量与传输调优值。
+// 运行期使用方直接 include 本文件；旧的 net/udp/udp_config.h 已移除。
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 
 namespace aqua::config {
+
+// 数据面默认监听端口（server 绑定；实际值由控制面下发给 client）。
+inline constexpr std::uint16_t DEFAULT_UDP_PORT = 50051;
+
+// 打包时长的产品默认值：服务端未显式配置 per-codec 默认时长时按 codec 取默认。
+// PCM 2 ms（低延迟优先），Opus 10 ms（编码效率/连续丢包韧性与包率的平衡）。
+inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
+inline constexpr double DEFAULT_OPUS_PACKET_MS = 10.0;
 
 // UDP 内核接收缓冲区大小（SO_RCVBUF，单位字节）。
 // 同时作为用户态预分配接收缓冲大小。Aqua 音频 datagram 本身远小于该值；
@@ -133,4 +138,4 @@ inline constexpr std::uint32_t HEARTBEAT_ACK_MISS_THRESHOLD = 5;
 
 } // namespace aqua::config
 
-#endif // AQUA_NET_UDP_UDP_CONFIG_H
+#endif // AQUA_CONFIG_NETWORK_CONFIG_H

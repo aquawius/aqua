@@ -1,5 +1,5 @@
-#ifndef AQUA_CONFIG_AUDIO_DEFAULT_H
-#define AQUA_CONFIG_AUDIO_DEFAULT_H
+#ifndef AQUA_CONFIG_AUDIO_CONFIG_H
+#define AQUA_CONFIG_AUDIO_CONFIG_H
 
 // 音频/Opus 的产品默认值集中入口。
 //
@@ -8,9 +8,9 @@
 // 和“协议契约”混成一张表。
 //
 // 已经存在的相邻默认值仍在各自 feature 配置头：
-//   - 打包时长 / UDP 端口 / 会话超时：aqua/net/udp/udp_config.h
-//   - 控制面端口 / keepalive：aqua/net/control/control_config.h
-//   - playout 容量 / target / 事件评估：aqua/audio/playback/playout/playout_config.h
+//   - 打包时长 / UDP 端口 / 会话超时：aqua/config/network.config.h
+//   - 控制面端口 / keepalive：aqua/config/control.config.h
+//   - playout 容量 / target / 事件评估：aqua/config/playout.config.h
 
 #include "aqua/audio/audio_format.h"
 
@@ -53,4 +53,4 @@ static_assert(DEFAULT_OPUS_COMPLEXITY >= 0 && DEFAULT_OPUS_COMPLEXITY <= 10);
 
 } // namespace aqua::config
 
-#endif // AQUA_CONFIG_AUDIO_DEFAULT_H
+#endif // AQUA_CONFIG_AUDIO_CONFIG_H

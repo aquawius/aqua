@@ -25,10 +25,10 @@
 | PCM 编码 | `s16` / `s24` / `s32` / `f32` / `u8` | `aqua_core/include/aqua/audio/audio_format.h` |
 | 最大声道 | 64 | `audio_format.h` `AUDIO_FORMAT_MAX_CHANNELS` |
 | 最大采样率 | 768000 Hz | `audio_format.h` `AUDIO_FORMAT_MAX_SAMPLE_RATE` |
-| 最小显式 F | 16 帧 | `aqua_core/include/aqua/net/udp/udp_config.h` `MIN_FRAMES_PER_SLOT` |
-| 单帧 payload 上限 | 8192 字节（分片前） | `udp_config.h` `UDP_AUDIO_MAX_FRAME_BYTES` |
-| 单 datagram payload 上限 | 1400 字节 | `udp_config.h` `UDP_AUDIO_PAYLOAD_BYTES` |
-| 包时长下限 | 0.5 ms | `udp_config.h` `UDP_AUDIO_MIN_PACKET_MS` |
+| 最小显式 F | 16 帧 | `aqua_core/include/aqua/config/network.config.h` `MIN_FRAMES_PER_SLOT` |
+| 单帧 payload 上限 | 8192 字节（分片前） | `network.config.h` `UDP_AUDIO_MAX_FRAME_BYTES` |
+| 单 datagram payload 上限 | 1400 字节 | `network.config.h` `UDP_AUDIO_PAYLOAD_BYTES` |
+| 包时长下限 | 0.5 ms | `network.config.h` `UDP_AUDIO_MIN_PACKET_MS` |
 | CLI 包时长上限 | 100 ms（server 默认时长必须 >0；client 请求 0 = 不表态） | `cli_parser_server.cpp` / `cli_parser_client.cpp` |
 
 ### 1.2 codec 与打包时长
@@ -74,15 +74,18 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 文件 | 内容 |
 |---|---|
-| `audio_default.h` | 声道/采样率/编码、Opus 码率与上下界、complexity、DTX/FEC、SRC quality、后端 padding |
-| `network_default.h` | UDP 端口、PCM/Opus 包长 |
-| `control_default.h` | TCP 端口、client 名、keepalive、流表/allow 默认 |
-| `playout_default.h` | 容量/起步、评估节奏、PLC/断流/重锚/速率控制默认 |
-| `runtime_default.h` | 绑定地址、dispatcher 环/队列/节拍 |
-| `diagnostics_default.h` | 诊断快照、日志节流 |
+| `audio.config.h` | 声道/采样率/编码、Opus 码率与上下界、complexity、DTX/FEC、SRC quality、后端 padding |
+| `capture.config.h` | 采集配置结构（source/route/format/buffer） |
+| `playback.config.h` | 回放配置结构（route/format/buffer/padding） |
+| `client.config.h` | ClientRuntime 配置聚合 |
+| `network.config.h` | UDP 端口/包长/传输调优/wire 常量 |
+| `control.config.h` | TCP 端口、client 名、keepalive、流表/allow |
+| `playout.config.h` | 容量/起步、评估节奏、PLC/断流/重锚/速率控制、estimator 调优 |
+| `runtime.config.h` | 绑定地址、dispatcher 环/队列/节拍、control poll |
+| `diagnostics.config.h` | 诊断快照、日志节流 |
 
-协议常量（RTP 头长度、payload type、协议版本）和范围限制不放进默认头，
-避免把 wire 契约当成可调默认值。
+协议常量（RTP 头长度、payload type、协议版本）仍留在 `network_frame.h` /
+`control_protocol.h`；`aqua/config` 存放配置结构、默认值和范围常量。
 
 ### 1.3 会话内多流
 
@@ -102,16 +105,16 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 / 项 | 值 | 定义位置 |
 |---|---|---|
-| 控制面 TCP 端口 | 50051 | `aqua_core/include/aqua/net/control/control_config.h` `DEFAULT_TCP_PORT` |
-| 数据面 UDP 端口 | 50051 | `udp_config.h` `DEFAULT_UDP_PORT` |
-| 默认 IPv4 绑定 | `0.0.0.0` | `runtime/runtime_config.h` `DEFAULT_UDP_IPV4` |
-| 默认 IPv6 绑定 | `::` | `runtime_config.h` `DEFAULT_UDP_IPV6` |
-| 默认 client 名 | `aqua-client` | `control_config.h` `DEFAULT_CLIENT_NAME` |
-| 最大 client 名 | 128 字节 | `control_config.h` `CONTROL_MAX_CLIENT_NAME_BYTES` |
-| UDP 接收缓冲 | 64 KiB（SO_RCVBUF） | `udp_config.h` `UDP_RECV_BUFFER_BYTES` |
-| UDP 发送缓冲 | 64 KiB（SO_SNDBUF） | `udp_config.h` `UDP_SEND_BUFFER_BYTES` |
-| 每目标发送 lane 上限 | 64 datagram（2 的幂） | `udp_config.h` `UDP_MAX_QUEUED_DATAGRAMS` |
-| 收包错误退避阈值 | 连续 8 次 | `udp_config.h` `UDP_RX_BACKOFF_THRESHOLD` |
+| 控制面 TCP 端口 | 50051 | `aqua_core/include/aqua/config/control.config.h` `DEFAULT_TCP_PORT` |
+| 数据面 UDP 端口 | 50051 | `network.config.h` `DEFAULT_UDP_PORT` |
+| 默认 IPv4 绑定 | `0.0.0.0` | `runtime/runtime.config.h` `DEFAULT_UDP_IPV4` |
+| 默认 IPv6 绑定 | `::` | `runtime.config.h` `DEFAULT_UDP_IPV6` |
+| 默认 client 名 | `aqua-client` | `control.config.h` `DEFAULT_CLIENT_NAME` |
+| 最大 client 名 | 128 字节 | `control.config.h` `CONTROL_MAX_CLIENT_NAME_BYTES` |
+| UDP 接收缓冲 | 64 KiB（SO_RCVBUF） | `network.config.h` `UDP_RECV_BUFFER_BYTES` |
+| UDP 发送缓冲 | 64 KiB（SO_SNDBUF） | `network.config.h` `UDP_SEND_BUFFER_BYTES` |
+| 每目标发送 lane 上限 | 64 datagram（2 的幂） | `network.config.h` `UDP_MAX_QUEUED_DATAGRAMS` |
+| 收包错误退避阈值 | 连续 8 次 | `network.config.h` `UDP_RX_BACKOFF_THRESHOLD` |
 | 收包退避起步 / 上限 | 5ms / 250ms | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS` |
 
 两族各一条 socket，共用同一端口；v6 socket 保持 `v6_only`，永不出现 `::ffff:`。
@@ -123,15 +126,15 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| `SESSION_TIMEOUT` | 5000 ms | `udp_config.h`；reaper 判定门限，只看控制面 Keepalive 刷新的 `last_seen` |
-| `SESSION_REAP_INTERVAL` | 200 ms | `udp_config.h`；扫描周期 |
-| `HEARTBEAT_HANDSHAKE_INTERVAL` | 1000 ms | `udp_config.h`；association 建立前 |
-| `HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD` | 3 | `udp_config.h`；握手期连续 3 周期无 ACK 判失败 |
-| `HEARTBEAT_INTERVAL` | 1000 ms | `udp_config.h`；association 建立后 |
-| `HEARTBEAT_ACK_MISS_THRESHOLD` | 5 | `udp_config.h`；稳态连续 5 周期无 ACK 判路径死亡 |
-| `CONTROL_IO_TIMEOUT` | 2000 ms | `control_config.h`；connect/disconnect/keepalive 同步 IO 超时，`control_client.cpp` 使用 |
-| `CONTROL_KEEPALIVE_INTERVAL` | 1000 ms | `control_config.h`；控制面探活节奏 |
-| `CONTROL_KEEPALIVE_MISS_THRESHOLD` | 3 | `control_config.h`；transport 级连续 IO 失败判 TransportDead，`control_client.cpp` 使用 |
+| `SESSION_TIMEOUT` | 5000 ms | `network.config.h`；reaper 判定门限，只看控制面 Keepalive 刷新的 `last_seen` |
+| `SESSION_REAP_INTERVAL` | 200 ms | `network.config.h`；扫描周期 |
+| `HEARTBEAT_HANDSHAKE_INTERVAL` | 1000 ms | `network.config.h`；association 建立前 |
+| `HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD` | 3 | `network.config.h`；握手期连续 3 周期无 ACK 判失败 |
+| `HEARTBEAT_INTERVAL` | 1000 ms | `network.config.h`；association 建立后 |
+| `HEARTBEAT_ACK_MISS_THRESHOLD` | 5 | `network.config.h`；稳态连续 5 周期无 ACK 判路径死亡 |
+| `CONTROL_IO_TIMEOUT` | 2000 ms | `control.config.h`；connect/disconnect/keepalive 同步 IO 超时，`control_client.cpp` 使用 |
+| `CONTROL_KEEPALIVE_INTERVAL` | 1000 ms | `control.config.h`；控制面探活节奏 |
+| `CONTROL_KEEPALIVE_MISS_THRESHOLD` | 3 | `control.config.h`；transport 级连续 IO 失败判 TransportDead，`control_client.cpp` 使用 |
 
 存活分层：TCP Keepalive 管 session/控制面存活；UDP heartbeat 管 association 建立
 与 NAT/endpoint 续命。两者独立，互不替代。
@@ -167,18 +170,18 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | SSRC | u32，每 run/每流随机，非零 | 同上 |
 | M 位 | 恒 0；置位即非法 | 同上 |
 | Heartbeat / HeartbeatAck | 5 字节，小端（type u8 + session_id u32） | 同上 |
-| 单 datagram 协议上界 | 12 + 2 + 1400 = 1414 字节 | `udp_config.h` `UDP_MAX_DATAGRAM_BYTES` |
+| 单 datagram 协议上界 | 12 + 2 + 1400 = 1414 字节 | `network.config.h` `UDP_MAX_DATAGRAM_BYTES` |
 | 路径 MTU 不变量 | audio header + 1400 + UDP 8 + IPv6 40 ≤ 1500 | `network_frame.h` static_assert |
 
 ## 3. 发送路径、队列与节奏
 
 | 常量 / 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| 共享 PCM 块环容量 | 9600 帧（≈200ms@48k） | `runtime_config.h` `BLOCK_RING_CAPACITY_FRAMES` |
-| 每流编码帧队列 | 32 槽 | `runtime_config.h` `ENCODED_FRAME_QUEUE_CAPACITY_SLOTS` |
-| 发送追赶上限 | 一次唤醒最多 5 帧 | `runtime_config.h` `DISPATCH_MAX_CATCHUP_BURST` |
-| 发送空转睡眠 | 1 ms | `runtime_config.h` `DISPATCH_IDLE_SLEEP` |
-| 时钟 marker 节流 | 100 ms | `runtime_config.h` `CLOCK_MARKER_THROTTLE` |
+| 共享 PCM 块环容量 | 9600 帧（≈200ms@48k） | `runtime.config.h` `BLOCK_RING_CAPACITY_FRAMES` |
+| 每流编码帧队列 | 32 槽 | `runtime.config.h` `ENCODED_FRAME_QUEUE_CAPACITY_SLOTS` |
+| 发送追赶上限 | 一次唤醒最多 5 帧 | `runtime.config.h` `DISPATCH_MAX_CATCHUP_BURST` |
+| 发送空转睡眠 | 1 ms | `runtime.config.h` `DISPATCH_IDLE_SLEEP` |
+| 时钟 marker 节流 | 100 ms | `runtime.config.h` `CLOCK_MARKER_THROTTLE` |
 | 块环跳变历史 | 1024 条（seqlock 定长环） | `audio/buffer/audio_block_ring.h` `kMaxSkipHistory` |
 
 溢出策略（不是“调大就更稳”）：
@@ -196,16 +199,16 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 / 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
-| 容量默认 | 110 ms | `audio/playback/playout/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
-| 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
-| target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
+| 容量默认 | 110 ms | `aqua/config/playout.config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
+| 容量槽下限 / 上限 | 4 / 512 | `playout.config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
+| target 起步下限默认 | 11 ms | `playout.config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
-| 固定 target 默认 | 0 ms（自适应） | `runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 的旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API 已改用固定毫秒目标） |
-| 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
-| target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
-| 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
-| 事件评估最小间隔 | 1000 ms | `playout_config.h` `PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS` |
+| 固定 target 默认 | 0 ms（自适应） | `runtime/client.config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
+| 旧固定 target 起步槽数 | 4 槽 | `playout.config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 的旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API 已改用固定毫秒目标） |
+| 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout.config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
+| target 评估周期 | 5 s | `playout.config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
+| 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout.config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
+| 事件评估最小间隔 | 1000 ms | `playout.config.h` `PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS` |
 | 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
@@ -374,23 +377,23 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
-| `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
-| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + C ABI 旧字段默认值（CLI 已不暴露包周期） |
-| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
-| `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout_config.h`；配置/CLI 的 auto 哨兵 |
-| `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout_config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
+| `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout.config.h` |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout.config.h`；auto 公式乘数 + C ABI 旧字段默认值（CLI 已不暴露包周期） |
+| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout.config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
+| `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout.config.h`；配置/CLI 的 auto 哨兵 |
+| `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout.config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
 | stall 门解析 | `max(5×packet_ms, 15ms)`（auto） | `runtime::resolve_estimator_stall_threshold_ms` |
-| `ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `playout_config.h` |
-| `ESTIMATOR_LOSS_TOL_MS` | 2 ms | `playout_config.h` |
-| `ESTIMATOR_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `playout_config.h` |
-| `ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC` | 20 ms/s | `playout_config.h` |
-| `ESTIMATOR_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `playout_config.h` |
-| `ESTIMATOR_TAIL_WINDOW_PACKETS` | 2048 | `playout_config.h` |
-| `ESTIMATOR_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 1 s | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `playout_config.h` |
+| `ESTIMATOR_TIMELINE_GAP_TOLERANCE_PACKETS` | 2.0 包周期 | `playout.config.h` |
+| `ESTIMATOR_LOSS_TOL_MS` | 2 ms | `playout.config.h` |
+| `ESTIMATOR_REORDER_BACKFILL_MS` | 50 ms；有效窗 `max(50ms, 3×packet_ms)` | `playout.config.h` |
+| `ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC` | 20 ms/s | `playout.config.h` |
+| `ESTIMATOR_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `playout.config.h` |
+| `ESTIMATOR_TAIL_WINDOW_PACKETS` | 2048 | `playout.config.h` |
+| `ESTIMATOR_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `playout.config.h` |
+| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `playout.config.h` |
+| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 1 s | `playout.config.h` |
+| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `playout.config.h` |
+| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `playout.config.h` |
 
 ### 4.6 u16 冻结路径
 
@@ -413,11 +416,11 @@ u64 生产路径不同：
 
 | 常量 / 项 | 值 | 定义位置 |
 |---|---:|---|
-| 诊断快照间隔 | 1000 ms | `aqua_core/include/aqua/diagnostics/diagnostics_config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
+| 诊断快照间隔 | 1000 ms | `aqua_core/include/aqua/config/diagnostics.config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
 | 热路径日志节流 | 1 s | 同上 `LOG_THROTTLE_INTERVAL_NS` |
 | control poll | 500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL` |
 | 设备事件合并窗口 | 1000 ms | `runtime/gating/device_event_window.h` `DeviceEventMergeWindow` |
-| push 拒绝汇总节流 | 1000 ms | `aqua_core/include/aqua/diagnostics/diagnostics_config.h` `LOG_REJECT_INTERVAL_MS` |
+| push 拒绝汇总节流 | 1000 ms | `aqua_core/include/aqua/config/diagnostics.config.h` `LOG_REJECT_INTERVAL_MS` |
 
 ## 6. 设备切换预算
 
@@ -638,7 +641,7 @@ C API 只暴露 5 组有真实来源的字段：
 迎合旧常量去改代码。
 
 1. **控制面 keepalive 判死阈值（已收编，不再冲突）**：`CONTROL_KEEPALIVE_MISS_THRESHOLD`
-   与 `CONTROL_IO_TIMEOUT` 现在由 `control_config.h` 唯一定义、`control_client.cpp`
+   与 `CONTROL_IO_TIMEOUT` 现在由 `control.config.h` 唯一定义、`control_client.cpp`
    直接使用（阈值 3）。此前“常量 5、局部 `constexpr int kKeepaliveMissThreshold = 3`”
    的两份口径已消除；判死周期为 `interval + RPC`，最坏受 `CONTROL_IO_TIMEOUT` 影响。
 2. **`max_datagram_bytes` 被忽略**：`ConnectRequest.max_datagram_bytes` 能编码/
@@ -682,11 +685,11 @@ C API 只暴露 5 组有真实来源的字段：
 | 几何决策（F、codec 默认、帧上限） | `aqua_core/include/aqua/runtime/packet_geometry.h` |
 | 流合法性/协商 | `aqua_core/include/aqua/net/control/stream_table.h`、`src/net/control/stream_table.cpp` |
 | 控制协议固定值 | `aqua_core/include/aqua/net/control/control_protocol.h` |
-| UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`udp_config.h` |
-| 控制/UDP 默认值 | `control_config.h`、`udp_config.h` |
-| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime_config.h` |
+| UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`network.config.h` |
+| 控制/UDP 默认值 | `control.config.h`、`network.config.h` |
+| server/client runtime 默认 | `runtime/runtime.config.h`、`runtime/server_runtime.h`、`runtime/client.config.h` |
 | 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
-| 估计器/源时钟常量 | `audio/playback/playout/playout_config.h` |
+| 估计器/源时钟常量 | `aqua/config/playout.config.h` |
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
 | 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |
 | CLI 解析 | `aqua_app/cli/cli_parser/cli_parser_client.cpp`、`cli_parser_server.cpp` |
