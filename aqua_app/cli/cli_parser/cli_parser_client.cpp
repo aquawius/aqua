@@ -60,7 +60,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         ("server-ip", "IP address of the server to connect to (its TCP control-plane address). Required. Must be a concrete IP literal (IPv4 or IPv6) - DNS host names are not resolved and wildcard addresses are rejected.",
             cxxopts::value<std::string>())
         ("server-port", "TCP port (1..65535) of the server's TCP control plane, which carries Connect / Disconnect / Keepalive. Default 50051. The UDP audio port is learned from the server over this control connection, not from this option.",
-            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
+            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultTcpPort)))
         ("udp-port-override", "UDP port (1..65535) to use instead of the one the server advertised; useful when a NAT or port-forward requires a different port. Defaults to the server-advertised port.",
             cxxopts::value<std::uint16_t>());
     options.add_options("Stream request")
@@ -262,8 +262,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             prov.event_eval_interval = result.count("stall-event-eval-interval-ms") != 0;
             prov.splice = result.count("disable-splice") != 0;
         }
-        config.rpc_ip = result["server-ip"].as<std::string>();
-        config.rpc_port = result["server-port"].as<std::uint16_t>();
+        config.server_ip = result["server-ip"].as<std::string>();
+        config.server_port = result["server-port"].as<std::uint16_t>();
         config.client_name = result["client-name"].as<std::string>();
 
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，

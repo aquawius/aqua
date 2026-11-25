@@ -13,8 +13,8 @@ namespace {
 aqua::runtime::ClientRuntimeConfig make_valid_config()
 {
     aqua::runtime::ClientRuntimeConfig cfg;
-    cfg.rpc_ip = "127.0.0.1";
-    cfg.rpc_port = 50052;
+    cfg.server_ip = "127.0.0.1";
+    cfg.server_port = 50052;
     cfg.client_name = "test-client";
     return cfg;
 }
@@ -61,7 +61,7 @@ TEST(ClientRuntimeConfigTest, RejectsInvalidServerAddress)
 {
     asio::io_context io;
     auto cfg = make_valid_config();
-    cfg.rpc_ip = "not-an-ip";
+    cfg.server_ip = "not-an-ip";
 
     aqua::runtime::ClientRuntime runtime(io, cfg);
     EXPECT_FALSE(runtime.start());
@@ -126,7 +126,7 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorAcceptsConcreteLiterals)
     EXPECT_FALSE(aqua::runtime::validate_client_endpoint(v4).has_value());
 
     auto v6 = make_valid_config();
-    v6.rpc_ip = "::1";
+    v6.server_ip = "::1";
     EXPECT_FALSE(aqua::runtime::validate_client_endpoint(v6).has_value());
 }
 
@@ -136,7 +136,7 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsWildcardRpcIp)
 {
     for (const auto* wildcard : { "0.0.0.0", "::" }) {
         auto cfg = make_valid_config();
-        cfg.rpc_ip = wildcard;
+        cfg.server_ip = wildcard;
         const auto error = aqua::runtime::validate_client_endpoint(cfg);
         ASSERT_TRUE(error.has_value()) << wildcard;
         EXPECT_NE(error->find("concrete"), std::string::npos) << *error;
@@ -146,7 +146,7 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsWildcardRpcIp)
 TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsV4MappedRpcIp)
 {
     auto cfg = make_valid_config();
-    cfg.rpc_ip = "::ffff:127.0.0.1";
+    cfg.server_ip = "::ffff:127.0.0.1";
     const auto error = aqua::runtime::validate_client_endpoint(cfg);
     ASSERT_TRUE(error.has_value());
     EXPECT_NE(error->find("v4-mapped"), std::string::npos) << *error;
@@ -155,11 +155,11 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsV4MappedRpcIp)
 TEST(ClientRuntimeConfigTest, EndpointValidatorRejectsNonLiteralAndZeroPort)
 {
     auto literal = make_valid_config();
-    literal.rpc_ip = "not-an-ip";
+    literal.server_ip = "not-an-ip";
     EXPECT_TRUE(aqua::runtime::validate_client_endpoint(literal).has_value());
 
     auto port = make_valid_config();
-    port.rpc_port = 0;
+    port.server_port = 0;
     EXPECT_TRUE(aqua::runtime::validate_client_endpoint(port).has_value());
 }
 
@@ -169,23 +169,23 @@ TEST(ClientRuntimeConfigTest, EndpointValidatorRequiresZoneForLinkLocalRpcIp)
     // 更没有 zone 可以借给数据面。这条兑现 doc/network.md §1 的"两端都缺 zone 就报明确错误"，
     // 且与 ServerRuntime 数据面 bind 侧的校验对称。
     auto missing = make_valid_config();
-    missing.rpc_ip = "fe80::1";
+    missing.server_ip = "fe80::1";
     const auto error = aqua::runtime::validate_client_endpoint(missing);
     ASSERT_TRUE(error.has_value());
     EXPECT_NE(error->find("zone"), std::string::npos) << *error;
 
     // 带上 zone（Windows 上是数字 ifIndex）就合法。
     auto zoned = make_valid_config();
-    zoned.rpc_ip = "fe80::1%24";
+    zoned.server_ip = "fe80::1%24";
     EXPECT_FALSE(aqua::runtime::validate_client_endpoint(zoned).has_value());
 }
 
 TEST(ClientRuntimeConfigTest, StartRejectsWildcardServerAddress)
 {
-    // CLI parser 会拦通配 rpc_ip，但 C API / JNI 不经过它 —— 这条守卫必须由 Core 自己提供。
+    // CLI parser 会拦通配 server_ip，但 C API / JNI 不经过它 —— 这条守卫必须由 Core 自己提供。
     asio::io_context io;
     auto cfg = make_valid_config();
-    cfg.rpc_ip = "0.0.0.0";
+    cfg.server_ip = "0.0.0.0";
 
     aqua::runtime::ClientRuntime runtime(io, cfg);
     EXPECT_FALSE(runtime.start());

@@ -368,8 +368,8 @@ struct ResyncServerFixture {
 runtime::ClientRuntimeConfig make_runtime_config(std::uint16_t port)
 {
     runtime::ClientRuntimeConfig cfg;
-    cfg.rpc_ip = "127.0.0.1";
-    cfg.rpc_port = port;
+    cfg.server_ip = "127.0.0.1";
+    cfg.server_port = port;
     cfg.client_name = "f2b-resync-test";
     // 握手期心跳 50ms：关联快速建立（稳态仍是 HEARTBEAT_INTERVAL=1s）。
     cfg.heartbeat_handshake_interval = 50ms;

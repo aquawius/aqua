@@ -102,11 +102,11 @@ void load_settings(UiState& s)
     // ---- 连接参数 ----
     // 设备选择刻意不持久化：WASAPI / AAudio 的 endpoint id 跨进程不稳定，
     // 存下标下次指向另一台设备，比"不记住"更糟。
-    if (const std::string* v = find("rpc_ip")) {
-        copy_cstr_utf8(s.rpc_ip, sizeof(s.rpc_ip), *v);
+    if (const std::string* v = find("server_ip")) {
+        copy_cstr_utf8(s.server_ip, sizeof(s.server_ip), *v);
     }
-    if (const std::string* v = find("rpc_port")) {
-        copy_cstr_utf8(s.rpc_port, sizeof(s.rpc_port), *v);
+    if (const std::string* v = find("server_port")) {
+        copy_cstr_utf8(s.server_port, sizeof(s.server_port), *v);
     }
     if (const std::string* v = find("udp_port")) {
         copy_cstr_utf8(s.udp_port, sizeof(s.udp_port), *v);
@@ -225,8 +225,8 @@ bool save_settings(const UiState& s)
     appendf(text, "font_size=%d\n", s.font_size);
     appendf(text, "frame_rate=%d\n", s.frame_rate_mode);
 
-    appendf(text, "rpc_ip=%s\n", s.rpc_ip);
-    appendf(text, "rpc_port=%s\n", s.rpc_port);
+    appendf(text, "server_ip=%s\n", s.server_ip);
+    appendf(text, "server_port=%s\n", s.server_port);
     appendf(text, "udp_port=%s\n", s.udp_port);
     appendf(text, "client_name=%s\n", s.client_name);
     appendf(text, "preset=%d\n", s.preset_index);

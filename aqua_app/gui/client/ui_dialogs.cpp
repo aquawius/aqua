@@ -237,7 +237,7 @@ void draw_connection_tab(UiState& s)
                                  ImGui::CalcTextSize("客户端名称").x)
         + st.ItemInnerSpacing.x * 2.0f;
     char endpoint[96];
-    std::snprintf(endpoint, sizeof(endpoint), "%s:%s", s.rpc_ip, s.rpc_port);
+    std::snprintf(endpoint, sizeof(endpoint), "%s:%s", s.server_ip, s.server_port);
     const char* const keys[3] = { "服务器", "客户端名称", "网络预设" };
     const char* const values[3] = {
         endpoint,

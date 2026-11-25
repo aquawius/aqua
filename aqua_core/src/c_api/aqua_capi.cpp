@@ -243,7 +243,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
         std::unique_ptr<aqua_client_t> client = std::make_unique<aqua_client_t>(std::move(cfg));
         client->runtime = std::make_unique<aqua::runtime::ClientRuntime>(client->ioc, client->config);
         aqua::log_debug_fmt("event=capi.handle_created server={} codec={} capacity_ms={:g}",
-            client->config.rpc_ip, static_cast<int>(config->request_codec),
+            client->config.server_ip, static_cast<int>(config->request_codec),
             client->config.playout_capacity_ms);
         return client.release();
     } catch (...) {

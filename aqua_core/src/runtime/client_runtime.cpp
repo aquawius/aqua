@@ -144,34 +144,34 @@ void ClientRuntime::enter_stopped() noexcept
     log_debug("event=client.state to=stopped");
 }
 
-// 见 client_runtime.h 的说明：rpc_ip 既是控制面目标，也是 sentinel 回落时数据面的
+// 见 client_runtime.h 的说明：server_ip 既是控制面目标，也是 sentinel 回落时数据面的
 // 拨号目标，因此必须是**具体**的 IP 字面量（INV-8）。C API / JNI 也走这里。
 std::optional<std::string> validate_client_endpoint(const ClientRuntimeConfig& config)
 {
-    if (config.rpc_port == 0) {
-        return std::string { "rpc_port must be > 0" };
+    if (config.server_port == 0) {
+        return std::string { "server_port must be > 0" };
     }
     asio::ip::address address { };
     try {
-        address = ::aqua::net::parse_ip_address(config.rpc_ip);
+        address = ::aqua::net::parse_ip_address(config.server_ip);
     } catch (const std::exception& e) {
-        return std::format("rpc_ip '{}' is not a valid IP literal - {}", config.rpc_ip,
+        return std::format("server_ip '{}' is not a valid IP literal - {}", config.server_ip,
             format_exception_message(e));
     }
     if (address.is_unspecified()) {
-        return std::format("rpc_ip '{}' must be a concrete reachable IP, not a wildcard: it is both "
+        return std::format("server_ip '{}' must be a concrete reachable IP, not a wildcard: it is both "
                            "the control-plane target and the data-plane dial target when the server "
                            "sends a wildcard sentinel",
-            config.rpc_ip);
+            config.server_ip);
     }
     if (!::aqua::net::is_native_family(address, ::aqua::net::effective_family(address))) {
-        return std::format("rpc_ip '{}' is a v4-mapped IPv6 literal; write it as a plain IPv4 address",
-            config.rpc_ip);
+        return std::format("server_ip '{}' is a v4-mapped IPv6 literal; write it as a plain IPv4 address",
+            config.server_ip);
     }
     // link-local 必须带 zone：缺了它连控制面都拨不通（内核对无 scope 的 link-local 一律 EINVAL），
     // 更没有 zone 可以借给数据面。这条与 ServerRuntime 的数据面 bind 校验对称，
     // 也兑现 doc/network.md §1 的"两端都缺 zone 就报明确错误"。
-    if (const auto scoped = ::aqua::net::apply_link_local_scope(config.rpc_ip, config.rpc_ip);
+    if (const auto scoped = ::aqua::net::apply_link_local_scope(config.server_ip, config.server_ip);
         scoped.error.has_value()) {
         return scoped.error;
     }
@@ -591,7 +591,7 @@ bool ClientRuntime::start()
 
     const auto pb_requested = config_.playback.route.endpoint_request();
     log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} output_device=\"{}\" device_buffer_frames={} playback_low_latency={} prefer_current={}",
-        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port), aqua::log_quote(config_.client_name),
+        aqua::net::format_host_port(config_.server_ip, config_.server_port), aqua::log_quote(config_.client_name),
         config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_startup_target_ms,
         config_.heartbeat_handshake_interval.count(),
         audio::audio_route_authority_name(config_.playback.route.authority),
@@ -624,10 +624,10 @@ bool ClientRuntime::start()
 
     connect_result_ = { };
     log_info_fmt("event=client.control_connect peer={}",
-        aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
-    if (!control_.connect_to_server(config_.rpc_ip, config_.rpc_port)) {
+        aqua::net::format_host_port(config_.server_ip, config_.server_port));
+    if (!control_.connect_to_server(config_.server_ip, config_.server_port)) {
         log_error_fmt("event=client.control_connect_failed peer={}",
-            aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
+            aqua::net::format_host_port(config_.server_ip, config_.server_port));
         stop_locked();
         return false;
     }
@@ -646,7 +646,7 @@ bool ClientRuntime::start()
     connect_result_ = *handshake;
     if (!connect_result_.is_valid()) {
         log_error_fmt("event=client.control_connect_failed peer={}",
-            aqua::net::format_host_port(config_.rpc_ip, config_.rpc_port));
+            aqua::net::format_host_port(config_.server_ip, config_.server_port));
         stop_locked();
         return false;
     }

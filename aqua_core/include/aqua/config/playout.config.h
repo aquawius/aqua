@@ -81,7 +81,7 @@ inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // 的真 stall（双机实测 35~170ms）稳稳落在线外。0 = 关检测（每个间隔都进 J，
 // 回到裸 RFC 3550）。
 // auto 解析 = max(本值 × packet_ms, ESTIMATOR_STALL_FLOOR_MS)，见
-// runtime::resolve_estimator_stall_threshold_ms；默认值在 config/playout_default.h。
+// runtime::resolve_estimator_stall_threshold_ms；默认值在 本文件。
 
 // stall 门的**物理下限**（ms）。auto 阈值按"包周期倍数"推导，但包周期本身是
 // 派生的：2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~11ms）内多个包是
@@ -92,9 +92,9 @@ inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;
 
 // `ClientRuntimeConfig::estimator_stall_threshold_ms` 的 auto 哨兵在
-// config/playout_default.h；任意负值都表示 auto。
+// 本文件；任意负值都表示 auto。
 
-// JitterEstimator 组件单独使用时的默认值在 config/playout_default.h。
+// JitterEstimator 组件单独使用时的默认值在 本文件。
 // 生产路径不用它：Core 先按会话 packet_ms 解析出最终毫秒门。
 
 // stall 门的来源（纯诊断：event=playout.stall 的 threshold_source 列）。
@@ -246,7 +246,7 @@ inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
 inline constexpr double PLAYOUT_TARGET_CAPACITY_RATIO = 2.0 / 3.0;
 
 // 同一周期的毫秒口径（double，供 reserve 票数这类"ms / 评估周期"的除法使用）。
-// 单一来源：由 config/playout_default.h 的 NS 常量派生，避免两处字面量各自漂移。
+// 单一来源：由 本文件 的 NS 常量派生，避免两处字面量各自漂移。
 inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
     = static_cast<double>(PLAYOUT_TARGET_EVAL_PERIOD_NS) / 1'000'000.0;
 
@@ -257,7 +257,7 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 // `stall_peak_ms` 超过本阈值时立刻走**同一条**评估体（同一公式、同一 25ms/eval
 // 涨帽、同一 clean 门控、同一 reserve），不新增控制律分支。
 //
-// 阈值和最小间隔的默认值在 config/playout_default.h：30ms / 1000ms。
+// 阈值和最小间隔的默认值在 本文件：30ms / 1000ms。
 
 // （历史注记：v1 的 k×J 抖动项已删除，抖动项只剩尾部分位数；k=5 的推导与
 // 删除理由见 git 历史。）
@@ -268,7 +268,7 @@ inline constexpr double PLAYOUT_TARGET_EVAL_PERIOD_MS
 // codec 下差 2.5 倍，所以**容量/下限的权威单位是毫秒**，槽只在构造期由采样率
 // 和 F 换算出来（存储仍按槽，因为那是环的物理单位）。
 //
-// 110ms / 11ms 的默认值在 config/playout_default.h；按毫秒表达后与 ptime
+// 110ms / 11ms 的默认值在 本文件；按毫秒表达后与 ptime
 // 解耦：2ms 槽得到 55/6 槽，5ms 槽得到 22/3 槽。
 
 // 毫秒 → 槽（四舍五入，至少 1）。采样率未知时返回 0，调用方退回到槽口径。

@@ -77,7 +77,7 @@ void draw_status_bar(const UiState& s)
     // 说明在做什么，再拼一遍 phase_text 就成了"连接失败 · 连接失败: …"。
     std::string left;
     if (s.phase == UiPhase::Connected) {
-        const std::string control = "已连接 · 控制 " + std::string(s.rpc_ip) + ":" + s.rpc_port;
+        const std::string control = "已连接 · 控制 " + std::string(s.server_ip) + ":" + s.server_port;
         std::string full = control;
         if (!s.session.data_plane.empty()) {
             full += " · 数据 " + s.session.data_plane;

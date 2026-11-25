@@ -108,13 +108,13 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     SessionConfig& out, std::string& error)
 {
     char* end = nullptr;
-    const long rpc_port = std::strtol(s.rpc_port, &end, 10);
-    if (end == s.rpc_port || *end != '\0' || rpc_port <= 0 || rpc_port > 65535) {
+    const long server_port = std::strtol(s.server_port, &end, 10);
+    if (end == s.server_port || *end != '\0' || server_port <= 0 || server_port > 65535) {
         error = "控制端口非法（应为 1–65535）";
         return false;
     }
-    out.rpc_ip = s.rpc_ip;
-    out.rpc_port = static_cast<std::uint16_t>(rpc_port);
+    out.server_ip = s.server_ip;
+    out.server_port = static_cast<std::uint16_t>(server_port);
     out.client_name = s.client_name;
 
     out.udp_force_port.reset();
@@ -128,8 +128,8 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     }
 
     aqua::runtime::ClientRuntimeConfig probe; // 只为跑 core 的两条校验，不用于连接
-    probe.rpc_ip = out.rpc_ip;
-    probe.rpc_port = out.rpc_port;
+    probe.server_ip = out.server_ip;
+    probe.server_port = out.server_port;
     if (auto why = aqua::runtime::validate_client_endpoint(probe); why.has_value()) {
         error = *why;
         return false;
@@ -347,7 +347,7 @@ void draw_connection_card(UiState& s)
         // 被裁成 "留空 = 跟随 Se…"（2026-10-18 截图实测）。IP 列 224 对
         // "192.168.1.10"（≈96px）本就富余，匀 20px 给 UDP 列即恢复完整提示。
         ImGui::TableSetupColumn("ip", ImGuiTableColumnFlags_WidthStretch, 2.4f);
-        ImGui::TableSetupColumn("rpc", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("控制", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("udp", ImGuiTableColumnFlags_WidthStretch, 1.4f);
 
         ImGui::TableNextRow();
@@ -361,14 +361,14 @@ void draw_connection_card(UiState& s)
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##rpc_ip", "192.168.1.10", s.rpc_ip, sizeof(s.rpc_ip));
+        ImGui::InputTextWithHint("##server_ip", "192.168.1.10", s.server_ip, sizeof(s.server_ip));
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("服务端所在机器的地址（局域网内填它的内网 IP）。\n"
                               "同时用于控制面连接和数据面的目标地址。");
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##rpc_port", "50051", s.rpc_port, sizeof(s.rpc_port),
+        ImGui::InputTextWithHint("##server_port", "50051", s.server_port, sizeof(s.server_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("控制面（TCP）端口，要和服务端启动时一致，默认 50051。\n"

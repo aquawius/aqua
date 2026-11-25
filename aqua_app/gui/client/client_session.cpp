@@ -60,7 +60,7 @@ void sleep_interruptible(const std::atomic<bool>& stop, std::chrono::millisecond
 
 std::string endpoint_text(const SessionConfig& config)
 {
-    return config.rpc_ip + ":" + std::to_string(config.rpc_port);
+    return config.server_ip + ":" + std::to_string(config.server_port);
 }
 
 // 清空"本次会话的固定信息"（音频格式 / 会话号 / 数据面）。离开 Connected 时调，
@@ -334,8 +334,8 @@ void ClientSession::worker_main(SessionConfig config)
     // 播放窗口参数与播放路由都是"连接属性"：ClientRuntime 构造时固化，运行期不可改
     // ——这正是连接期间锁住这些控件的原因。
     aqua::runtime::ClientRuntimeConfig runtime_config;
-    runtime_config.rpc_ip = config.rpc_ip;
-    runtime_config.rpc_port = config.rpc_port;
+    runtime_config.server_ip = config.server_ip;
+    runtime_config.server_port = config.server_port;
     runtime_config.udp_force_port = config.udp_force_port;
     runtime_config.client_name = config.client_name;
     runtime_config.playback.route = (config.pin_device && !config.device_id.empty())

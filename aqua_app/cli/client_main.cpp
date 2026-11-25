@@ -50,7 +50,7 @@ int main(int argc, char** argv)
             aqua::log_warn("event=cli.trace_filtered flag=\"--packet-trace\" required_level=trace log_file_flag=\"--log-file\"");
         }
         aqua::log_debug_fmt("event=cli.config log_level={} server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} floor_target_ms={:g} fixed_target_ms={:g} heartbeat_handshake_interval_ms={} udp_port_override={} output_device=\"{}\" device_buffer_frames={} adaptive={} pcm_concealment={} splice={}",
-            aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.rpc_ip, cfg.rpc_port), aqua::log_quote(cfg.client_name),
+            aqua::log_level_name(log_level), aqua::net::format_host_port(cfg.server_ip, cfg.server_port), aqua::log_quote(cfg.client_name),
             cfg.playout_capacity_ms, cfg.playout_startup_target_ms, cfg.playout_floor_target_ms,
             cfg.playout_fixed_target_ms,
             cfg.heartbeat_handshake_interval.count(),

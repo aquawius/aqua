@@ -157,7 +157,7 @@ object SettingsStore {
         val storedLogLevel = number(KEY_LOG_LEVEL, -1, legacy = "log_level")
 
         return Stored(
-            serverIp = text(KEY_SERVER_IP, DEFAULT_SERVER_IP, legacy = "rpc_ip")
+            serverIp = text(KEY_SERVER_IP, DEFAULT_SERVER_IP)
                 .ifBlank { DEFAULT_SERVER_IP },
             serverPort = text(KEY_SERVER_PORT, DEFAULT_SERVER_PORT).ifBlank { DEFAULT_SERVER_PORT },
             clientName = AquaController.truncateUtf8(

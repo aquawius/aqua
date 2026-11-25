@@ -587,7 +587,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
             if (const auto info = sessions_.get_session(request.session_id)) {
                 released_stream = info->stream_id;
             }
-            // 幂等：session 不存在也返回 Ok（与旧 RPC 语义一致），只留一条 warning。
+            // 幂等：session 不存在也返回 Ok（与旧控制面语义一致），只留一条 warning。
             if (!sessions_.remove_session(request.session_id)) {
                 log_warn_fmt("event=control.disconnect_unknown session=0x{:08X}",
                     request.session_id);

@@ -62,7 +62,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         ("bind-ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV6))
         ("tcp-port", "TCP port (1..65535) of the control plane, where clients connect to start and stop sessions. Both families share it. Default 50051.",
-            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultRpcPort)))
+            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultTcpPort)))
         ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50051, the same number as --tcp-port (TCP and UDP are different protocol spaces, so one number can serve both).",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
         ("default-codec", "Session/primary codec: pcm|opus. This is the server's own stream, the default for clients that state no codec preference, and it fixes the session format (Opus requires 48 kHz) and the session default packet duration (taken from the matching --default-*-packet-duration-ms). Clients may still negotiate the other codec as a per-stream codec when that codec is allowed. Default pcm.",

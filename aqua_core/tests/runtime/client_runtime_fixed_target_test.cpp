@@ -227,8 +227,8 @@ struct FixedTargetServerFixture {
 runtime::ClientRuntimeConfig make_runtime_config(std::uint16_t port)
 {
     runtime::ClientRuntimeConfig cfg;
-    cfg.rpc_ip = "127.0.0.1";
-    cfg.rpc_port = port;
+    cfg.server_ip = "127.0.0.1";
+    cfg.server_port = port;
     cfg.client_name = "fixed-target-test";
     cfg.heartbeat_handshake_interval = 50ms;
     cfg.playout_capacity_slots = kCapacitySlots;

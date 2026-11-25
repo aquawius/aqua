@@ -44,8 +44,8 @@ namespace aqua::gui {
 
 // 一次连接的配置（UI 线程从 UiState 组装，值语义，交给 worker）。
 struct SessionConfig {
-    std::string rpc_ip;
-    std::uint16_t rpc_port = 0;
+    std::string server_ip;
+    std::uint16_t server_port = 0;
     std::optional<std::uint16_t> udp_force_port; // 空 = 采用 Server 通告
     // 客户端显示名（CLI --client-name；服务端 Connect 的协议约束：非空、≤128 字节）。
     std::string client_name = "aqua-client";

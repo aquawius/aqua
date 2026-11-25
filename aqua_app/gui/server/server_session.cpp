@@ -176,7 +176,7 @@ void ServerSession::publish_running(const aqua::runtime::ServerRuntimeConfig& co
     snapshot_.phase = ServerPhase::Running;
     snapshot_.live = true;
     snapshot_.status_detail = "运行中";
-    snapshot_.rpc_endpoint = config.ipv4 + ":" + std::to_string(config.tcp_port);
+    snapshot_.control_endpoint = config.ipv4 + ":" + std::to_string(config.tcp_port);
     snapshot_.udp_bind = build_udp_bind(config, port != 0 ? port : config.udp_port);
     snapshot_.udp_port = port;
     snapshot_.served_families = served.to_string();
@@ -430,7 +430,7 @@ void ServerSession::worker_main_impl()
             snapshot_.phase = ServerPhase::Idle;
             snapshot_.status_detail = "已停止";
         }
-        snapshot_.rpc_endpoint.clear();
+        snapshot_.control_endpoint.clear();
         snapshot_.udp_bind.clear();
         snapshot_.served_families.clear();
         snapshot_.udp_port = 0;
@@ -480,7 +480,7 @@ void ServerSession::fail_worker(std::string reason)
         // 与正常 teardown（worker_main_impl 末尾）一样清掉"这一场运行"的端点：
         // 状态栏的「· 控制 x.x.x.x:port」只按 phase 拼接、没有 live 门控，
         // 不清就会在异常终止后一直挂着上一场的控制端点。
-        snapshot_.rpc_endpoint.clear();
+        snapshot_.control_endpoint.clear();
         snapshot_.udp_bind.clear();
         snapshot_.served_families.clear();
         snapshot_.udp_port = 0;

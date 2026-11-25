@@ -1528,8 +1528,8 @@ void draw_status_bar(const ServerUiState& s)
     // 窄窗口时先丢数据面绑定，再丢控制端点——"服务在不在跑"永远看得见，
     // 完整绑定信息仍然悬停可得（tooltip 一直带 status_detail + 服务族）。
     std::string full = server_phase_label(snap.phase);
-    if (!snap.rpc_endpoint.empty()) {
-        full += " · 控制 " + snap.rpc_endpoint;
+    if (!snap.control_endpoint.empty()) {
+        full += " · 控制 " + snap.control_endpoint;
     }
     std::string full_data = full;
     if (live && !snap.udp_bind.empty()) {

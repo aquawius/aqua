@@ -158,8 +158,8 @@ TEST(AquaCapiTest, ConfigMappingCarriesEveryField)
     const auto config = make_populated_config();
     const auto core = aqua::capi::detail::build_runtime_config(config);
 
-    EXPECT_EQ(core.rpc_ip, "127.0.0.1");
-    EXPECT_EQ(core.rpc_port, 59999);
+    EXPECT_EQ(core.server_ip, "127.0.0.1");
+    EXPECT_EQ(core.server_port, 59999);
     EXPECT_EQ(core.udp_force_port, 50000);
     EXPECT_EQ(core.client_name, "smoke-client");
     ASSERT_TRUE(core.request_codec.has_value());

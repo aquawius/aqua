@@ -71,9 +71,9 @@ inline aqua::runtime::ClientRuntimeConfig build_runtime_config(
     const aqua_client_config_t& config)
 {
     aqua::runtime::ClientRuntimeConfig cfg;
-    cfg.rpc_ip = config.server_ip;
+    cfg.server_ip = config.server_ip;
     if (config.server_port != 0) {
-        cfg.rpc_port = config.server_port;
+        cfg.server_port = config.server_port;
     }
     if (config.udp_port_override != 0) {
         cfg.udp_force_port = config.udp_port_override;

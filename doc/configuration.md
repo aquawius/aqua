@@ -643,7 +643,7 @@ C API 只暴露 5 组有真实来源的字段：
 1. **控制面 keepalive 判死阈值（已收编，不再冲突）**：`CONTROL_KEEPALIVE_MISS_THRESHOLD`
    与 `CONTROL_IO_TIMEOUT` 现在由 `control.config.h` 唯一定义、`control_client.cpp`
    直接使用（阈值 3）。此前“常量 5、局部 `constexpr int kKeepaliveMissThreshold = 3`”
-   的两份口径已消除；判死周期为 `interval + RPC`，最坏受 `CONTROL_IO_TIMEOUT` 影响。
+   的两份口径已消除；判死周期为 `interval + 控制请求`，最坏受 `CONTROL_IO_TIMEOUT` 影响。
 2. **`max_datagram_bytes` 被忽略**：`ConnectRequest.max_datagram_bytes` 能编码/
    解码，但服务端裁决不使用它；`ServerCapabilities::max_datagram_bytes` 虽然被赋成
    1400，`validate_stream_key()` 也不读它。实际单 datagram 预算恒为

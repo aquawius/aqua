@@ -90,7 +90,7 @@ TEST(CliEndpointContractTest, RejectsWildcardRpcIp)
 
 TEST(CliEndpointContractTest, RejectsZeroRpcPort)
 {
-    expect_rejected({ "--server-ip", "127.0.0.1", "--server-port", "0" }, "rpc_port must be > 0");
+    expect_rejected({ "--server-ip", "127.0.0.1", "--server-port", "0" }, "server_port must be > 0");
 }
 
 // DNS 名与空值都不是 IP 字面量：CLI 不做名字解析。
@@ -121,7 +121,7 @@ TEST(CliEndpointContractTest, AcceptsConcreteLiteralsAndFillsConfig)
     for (const char* ip : concrete) {
         const auto result = run_client_cli({ "--server-ip", ip });
         EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << ip << " stderr: " << result.stderr_text;
-        EXPECT_EQ(result.config.rpc_ip, ip);
+        EXPECT_EQ(result.config.server_ip, ip);
         EXPECT_FALSE(aqua::runtime::validate_client_endpoint(result.config).has_value()) << ip;
     }
 }

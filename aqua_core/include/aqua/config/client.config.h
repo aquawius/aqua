@@ -166,19 +166,19 @@ struct ClientRuntimeConfig {
     bool playback_prefer_current = false;
     // 控制面目标：具体 IP 字面量（不解析 DNS）。数据面地址由控制连接的
     // remote_endpoint 推导，因此 udp_force_port 只保留给调试用。
-    // （字段名 rpc_ip/rpc_port 是历史名，语义已经是"控制面 TCP 端点"；改名会
-    //  连带 C API / JNI / GUI 设置文件，单独一步做。）
-    std::string rpc_ip = "127.0.0.1";
-    std::uint16_t rpc_port = config::DEFAULT_TCP_PORT;
+    // 字段名为 server_ip/server_port，与 CLI/C API 的 --server-ip/--server-port 对齐；
+    // 不再使用旧命名。
+    std::string server_ip = "127.0.0.1";
+    std::uint16_t server_port = config::DEFAULT_TCP_PORT;
     std::optional<std::uint16_t> udp_force_port;
     std::string client_name = config::DEFAULT_CLIENT_NAME;
 };
 
-// 校验客户端端点配置（rpc_ip / rpc_port）是否自洽：返回 nullopt = 合法，
+// 校验客户端端点配置（server_ip / server_port）是否自洽：返回 nullopt = 合法，
 // 否则返回可直接写日志的原因。
 //
 // 为什么这条校验必须由 Core 承担，而不能只放在 CLI parser / 调用方：
-//   `rpc_ip` 同时是两个东西 —— 控制面连接目标，**以及服务端下发通配 sentinel 时
+//   `server_ip` 同时是两个东西 —— 控制面连接目标，**以及服务端下发通配 sentinel 时
 //   数据面的拨号目标**。通配值（0.0.0.0 / ::）在客户端没有自洽含义：它会让 UDP 包
 //   发向一个未指定地址（成败取决于栈的实现，属静默错误）；v4-mapped 字面量则会开出
 //   AF_INET6 socket（文本 v6、语义 v4）。C API / JNI 是公共入口，不能依赖"CLI 是否
