@@ -38,6 +38,15 @@ data class PlaybackSettings(
  * 每个预设都给全一组显式毫秒值（不再有“0 = core 默认”的哨兵）：core 默认值
  * 只在自定义模式的“恢复预设”里出现。容量/起步/断流上限从左到右单调不减，
  * 衰减单调不增。
+ *
+ * 取值依据（2026-11 实测，48 kHz；目标不是精确复刻单次轨迹，而是覆盖实测档位）：
+ * - 干净 5GHz PCM2：target 12–53 ms，5 min 约 23 次 drop；5GHz 稳定档取
+ *   capacity 219 / startup 50 / stall 58，给 C2 留抬升余量。
+ * - 2.4GHz 默认 PCM2：target 72–76 ms、e2e ≈91 ms、5 min drop ≈7.6 s；
+ *   Opus5：target ≈85 ms、e2e ≈100 ms。2.4GHz 稳定档取 320/90/60。
+ * - 公网 5G：target 62–74 ms；弱网/200/300 ms 档逐级用更高水位换连续性，
+ *   200 ms 起属于“延迟不再是约束”的实验档。
+ * - 旧档位名在 [fromId] 中保留迁移，升级不会因为改名丢档。
  */
 enum class PlaybackPreset(
     val label: String,
@@ -50,8 +59,7 @@ enum class PlaybackPreset(
 ) {
     ULTRA_LOW(
         label = "极低延迟",
-        description = "容量 58 ms、起步 11 ms、断流上限 15 ms。面向同一局域网内的实时对讲与游戏语音；" +
-            "注意 20 ms 包长下容量不足 4 槽，连接会被 core 拒绝。",
+        description = "容量 58 / 起步 11 / 断流上限 15 ms。仅适合干净局域网；20 ms 包长可能被拒。",
         capacityMs = 58,
         startupTargetMs = 11,
         stallPeakCapMs = 15,
@@ -59,65 +67,74 @@ enum class PlaybackPreset(
     ),
     LAN(
         label = "LAN",
-        description = "容量 110 ms、起步 18 ms、断流上限 29 ms。适合同网段有线或机房直连：" +
-            "起步只比 core 默认多一层保险，网络干净时水位会自己压到几何地板。",
+        description = "容量 110 / 起步 18 / 断流上限 29 ms。有线或同网段直连。",
         capacityMs = 110,
         startupTargetMs = 18,
         stallPeakCapMs = 29,
         stallPeakDecayMsPerSec = 10.0,
     ),
-    WIFI(
-        label = "Wi-Fi",
-        description = "容量 110 ms、起步 26 ms、断流上限 36 ms。手机 + 家用路由器的默认档：" +
-            "起步覆盖日常 Wi-Fi 到达空隙的 p90，断流上限兜住偶发 40 ms 级空隙。",
+    WIFI_5G_LATENCY(
+        label = "WiFi 5GHz 延迟优先",
+        description = "容量 110 / 起步 26 / 断流上限 36 ms。干净 5GHz 的首选，优先低延迟。",
         capacityMs = 110,
         startupTargetMs = 26,
         stallPeakCapMs = 36,
         stallPeakDecayMsPerSec = 10.0,
     ),
-    WIFI_SMOOTH(
-        label = "Wi-Fi 稳定",
-        description = "容量 110 ms、起步 33 ms、断流上限 44 ms。实测驱动的稳定档：" +
-            "起步覆盖 99 分位到达空隙，欠载更少；代价是网络好转时水位也不会低于 33 ms。",
-        capacityMs = 110,
-        startupTargetMs = 33,
-        stallPeakCapMs = 44,
-        stallPeakDecayMsPerSec = 10.0,
+    WIFI_5G_STABLE(
+        label = "WiFi 5GHz 稳定优先",
+        description = "容量 219 / 起步 50 / 断流上限 58 ms。5GHz 仍偶发突发时，用更高水位换连续。",
+        capacityMs = 219,
+        startupTargetMs = 50,
+        stallPeakCapMs = 58,
+        stallPeakDecayMsPerSec = 5.0,
     ),
-    WIFI_CROWDED(
-        label = "Wi-Fi 拥挤",
-        description = "容量 110 ms、起步 44 ms、断流上限 51 ms。空口拥塞时使用：" +
-            "更高的起步与上限覆盖更差分位；衰减保持 10 ms/s，避免一次事故长期抬高水位。",
-        capacityMs = 110,
-        startupTargetMs = 44,
-        stallPeakCapMs = 51,
-        stallPeakDecayMsPerSec = 10.0,
+    WIFI_24G_STABLE(
+        label = "2.4GHz 稳定优先",
+        description = "容量 320 / 起步 90 / 断流上限 60 ms。2.4GHz 实测需要明显更高水位。",
+        capacityMs = 320,
+        startupTargetMs = 90,
+        stallPeakCapMs = 60,
+        stallPeakDecayMsPerSec = 5.0,
     ),
     WAN(
         label = "公网",
-        description = "容量 219 ms、起步 44 ms、断流上限 58 ms。跨地域、VPN、4G-5G：" +
-            "容量容纳持续抖动，记忆衰减放慢到 5 ms/s，让水位在两次风暴之间留得住。",
-        capacityMs = 219,
-        startupTargetMs = 44,
-        stallPeakCapMs = 58,
+        description = "容量 320 / 起步 110 / 断流上限 65 ms。跨地域、VPN、蜂窝网络。",
+        capacityMs = 320,
+        startupTargetMs = 110,
+        stallPeakCapMs = 65,
         stallPeakDecayMsPerSec = 5.0,
     ),
     WEAK(
         label = "弱网",
-        description = "容量 292 ms、起步 117 ms、断流上限 58 ms。移动网络边缘或拥塞 AP：" +
-            "用更高水位换连续播放，代价是固定延迟明显增加。",
-        capacityMs = 292,
-        startupTargetMs = 117,
-        stallPeakCapMs = 58,
+        description = "容量 400 / 起步 150 / 断流上限 73 ms。移动网络边缘或拥塞 AP。",
+        capacityMs = 400,
+        startupTargetMs = 150,
+        stallPeakCapMs = 73,
+        stallPeakDecayMsPerSec = 5.0,
+    ),
+    MS_200(
+        label = "200 ms",
+        description = "容量 438 / 起步 200 / 断流上限 73 ms。能接受高延迟时使用。",
+        capacityMs = 438,
+        startupTargetMs = 200,
+        stallPeakCapMs = 73,
         stallPeakDecayMsPerSec = 5.0,
     ),
     HOSTILE(
         label = "恶劣",
-        description = "容量 583 ms、起步 292 ms、断流上限 88 ms、衰减 3 ms/s。" +
-            "链路极差、以连续性优先于实时性的场景；若仍无法连续播放，已超出参数可调范围。",
+        description = "容量 583 / 起步 292 / 断流上限 88 ms。极差链路，延迟换连续，最后手段。",
         capacityMs = 583,
         startupTargetMs = 292,
         stallPeakCapMs = 88,
+        stallPeakDecayMsPerSec = 3.0,
+    ),
+    MS_300(
+        label = "300 ms",
+        description = "容量 700 / 起步 350 / 断流上限 100 ms。极限弱网；延迟不再作为约束。",
+        capacityMs = 700,
+        startupTargetMs = 350,
+        stallPeakCapMs = 100,
         stallPeakDecayMsPerSec = 3.0,
     ),
     ;
@@ -138,11 +155,21 @@ enum class PlaybackPreset(
     )
 
     companion object {
-        /** 产品默认档：手机 + 家用路由器实测到达空隙 p90 ≈ 24.5 ms。 */
-        val DEFAULT = WIFI
+        /** 产品默认档：干净 5GHz 优先低延迟；更差的链路向右移。 */
+        val DEFAULT = WIFI_5G_LATENCY
 
-        fun fromId(id: String?): PlaybackPreset =
-            entries.firstOrNull { it.name == id } ?: DEFAULT
+        fun fromId(id: String?): PlaybackPreset {
+            entries.firstOrNull { it.name == id }?.let { return it }
+            // 旧版本持久化的是这些名字；不要因为档位改名把老用户打回默认，
+            // 否则升级后表现为“参数突然变了”。
+            return when (id) {
+                "WIFI" -> WIFI_5G_LATENCY
+                "WIFI_SMOOTH" -> WIFI_5G_STABLE
+                "WIFI_CROWDED" -> WIFI_24G_STABLE
+                "MS_50", "MS_100" -> WAN
+                else -> DEFAULT
+            }
+        }
     }
 }
 
