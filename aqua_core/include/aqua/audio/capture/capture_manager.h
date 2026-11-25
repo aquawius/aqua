@@ -53,7 +53,7 @@
 #include "aqua/audio/audio_stream_event.h"
 #include "aqua/audio/audio_switch_result.h"
 #include "aqua/audio/capture/audio_capture.h"
-#include "aqua/config/capture_config.h"
+#include "aqua/audio/capture/audio_capture_config.h"
 #include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/devices/audio_device.h"
 #include "aqua/audio/devices/device_set_poller.h"

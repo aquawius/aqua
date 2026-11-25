@@ -4,7 +4,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/capture/audio_capture.h"
-#include "aqua/config/capture_config.h"
+#include "aqua/audio/capture/audio_capture_config.h"
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
@@ -15,6 +15,7 @@
 #include "aqua/net/control/control_server.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/config/network_config.h"
+#include "aqua/net/udp/packet_duration.h"
 #include "aqua/net/udp/udp_server.h"
 #include "aqua/runtime/audio_network_dispatcher.h"
 #include "aqua/config/runtime_config.h"
@@ -93,7 +94,7 @@ struct ServerRuntimeConfig {
     // 这样构造期不会把 NaN/inf 喂进帧几何算式。
     [[nodiscard]] double session_packet_duration_ms() const noexcept
     {
-        if (packet_frames != 0 || !config::is_valid_packet_duration_ms(
+        if (packet_frames != 0 || !net::is_valid_packet_duration_ms(
                 default_packet_duration_ms(default_codec))) {
             return 0.0;
         }

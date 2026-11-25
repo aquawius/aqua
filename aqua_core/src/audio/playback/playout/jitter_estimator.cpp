@@ -1,5 +1,5 @@
 #include "aqua/audio/playback/playout/jitter_estimator.h"
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include "aqua/logger/logger.h"
 
@@ -26,7 +26,7 @@ namespace {
 
 JitterEstimator::JitterEstimator(std::uint32_t timestamp_rate_hz, std::uint32_t frames_per_packet,
     double stall_threshold_ms, double stall_peak_decay_ms_per_sec,
-    config::EstimatorStallGateSource stall_threshold_source) noexcept
+    aqua::audio::EstimatorStallGateSource stall_threshold_source) noexcept
     : timestamp_rate_hz_(
           timestamp_rate_hz > 0 && frames_per_packet > 0 ? static_cast<double>(timestamp_rate_hz) : 1.0)
     , frames_per_packet_(frames_per_packet)
@@ -469,7 +469,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
             "event=playout.stall t_ns={} seq={} gap_ms={:.2f} excess_ms={:.2f} threshold_ms={:.2f} threshold_packets={:.2f} threshold_source={} peak_from_ms={:.2f} peak_to_ms={:.2f} decay_ms_per_s={:.1f} events={} jitter_ms={:.2f}",
             arrival_ns, seq, arrival_interval_ms, excess_ms, stall_threshold_ms_,
             packet_ms_ > 0.0 ? stall_threshold_ms_ / packet_ms_ : 0.0,
-            config::estimator_stall_gate_source_name(stall_threshold_source_),
+            aqua::audio::estimator_stall_gate_source_name(stall_threshold_source_),
             peak_before_ms, stall_peak_ms_, stall_peak_decay_ms_per_sec_,
             stall_events_.load(std::memory_order_relaxed), jitter_ms_);
 #endif

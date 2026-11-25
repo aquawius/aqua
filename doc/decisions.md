@@ -56,7 +56,7 @@ u16 旧路径逐位冻结，是为了防止重构意外改变旧行为，不是�
 
 **当前落点**：`audio/playback/playout/playout_controller.h`（`current_target_frames_`、
 `target_slots()` 派生）、`audio/playback/playout/playout_policy.h`、
-`aqua/config/playout.config.h`。
+`aqua/config/playout_config.h`。
 
 **不要重新引入**：把毫秒存成控制状态；把槽当成跨 ptime 的策略输入；在 u64 路径上
 恢复 u16 的纯 P/2 票/6 票逻辑。
@@ -153,7 +153,7 @@ EWMA 后干净段不再误 drop。
 **为什么**：队列深度不是稳定性；把缓冲当“等更多数据”的手段就是往端到端延迟上
 加时间。固定容量 + 明确丢包策略让“满了会怎样”可预测、可诊断。
 
-**当前落点**：`runtime.config.h`、`audio/buffer/audio_block_ring.h`、
+**当前落点**：`runtime_config.h`、`audio/buffer/audio_block_ring.h`、
 `audio/buffer/encoded_frame_queue.h`、`net/udp/udp_transport.h`、
 `net/control/control_protocol.h`。
 
@@ -193,8 +193,8 @@ PT=98。
 目标冲突；用静音推断设备故障会在 loopback 合法静默时误杀会话。四条不变量保证
 切换不会变成“会话重建”。
 
-**当前落点**：`audio/playback/playback.config.h`、
-`audio/capture/capture.config.h`、`audio/devices/route_policy.h`、
+**当前落点**：`audio/playback/playback_config.h`、
+`audio/capture/capture_config.h`、`audio/devices/route_policy.h`、
 `audio/playback/playback_manager.{h,cpp}`、`audio/capture/capture_manager.cpp`。
 
 **不要重新引入**：会话格式热切换；用静音/能量推断设备故障；切换时重置 seq/
@@ -299,7 +299,7 @@ association 建立与 NAT/endpoint 续命；两者独立计数、独立判死。
 
 **当前落点**：`net/control/control_protocol.h`、`control_client.{h,cpp}`、
 `control_server.cpp`、`net/udp/udp_client.cpp`（握手/稳态两段 heartbeat）、
-`network.config.h` 的 session/heartbeat 常量。
+`network_config.h` 的 session/heartbeat 常量。
 
 **不要重新引入**：服务端主动推送；把 heartbeat 当控制面 Keepalive；用一条
 “总超时”同时判两层存活。

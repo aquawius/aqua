@@ -172,7 +172,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
 
         const auto default_pcm_ms = parse_milliseconds(
             result["default-pcm-packet-duration-ms"].as<std::string>());
-        if (!default_pcm_ms || !aqua::config::is_valid_packet_duration_ms(*default_pcm_ms)) {
+        if (!default_pcm_ms || !aqua::net::is_valid_packet_duration_ms(*default_pcm_ms)) {
             std::cerr << "invalid --default-pcm-packet-duration-ms: must be finite and within (0, "
                       << aqua::config::UDP_AUDIO_MAX_PACKET_MS << "] ms\n";
             return ParseOutcome::Error;
@@ -180,7 +180,7 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         config.default_pcm_packet_duration_ms = *default_pcm_ms;
         const auto default_opus_ms = parse_milliseconds(
             result["default-opus-packet-duration-ms"].as<std::string>());
-        if (!default_opus_ms || !aqua::config::is_valid_packet_duration_ms(*default_opus_ms)) {
+        if (!default_opus_ms || !aqua::net::is_valid_packet_duration_ms(*default_opus_ms)) {
             std::cerr << "invalid --default-opus-packet-duration-ms: must be finite and within (0, "
                       << aqua::config::UDP_AUDIO_MAX_PACKET_MS << "] ms\n";
             return ParseOutcome::Error;

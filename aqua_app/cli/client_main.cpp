@@ -72,7 +72,7 @@ int main(int argc, char** argv)
                 cfg.playout_stall_peak_cap_ms, prov.stall_peak_cap ? "cli" : "default",
                 cfg.estimator_stall_peak_decay_ms_per_sec, prov.stall_decay ? "cli" : "default",
                 cfg.estimator_stall_threshold_ms, prov.stall_threshold_ms ? "cli" : "default",
-                aqua::config::estimator_stall_gate_source_name(
+                aqua::audio::estimator_stall_gate_source_name(
                     aqua::runtime::resolve_estimator_stall_gate_source(cfg)),
                 cfg.event_eval_stall_peak_ms,
                 prov.event_eval_threshold ? "cli" : "default",

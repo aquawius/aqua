@@ -65,11 +65,6 @@ inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
 // （NaN/±inf）由比较自然判为非法——不要用 std::isfinite 另写一份口径。
 inline constexpr double UDP_AUDIO_MAX_PACKET_MS = 100.0;
 
-[[nodiscard]] constexpr bool is_valid_packet_duration_ms(double ms) noexcept
-{
-    return ms > 0.0 && ms <= UDP_AUDIO_MAX_PACKET_MS;
-}
-
 // 包时长下限（ms）：包时长 = F / sample_rate。显式 F 可以小到让包率超出
 // pacing 的实现精度（等效退化成突发），交接队列也会按槽迅速溢出——例如
 // 7.1ch F32 @192kHz 取 F=43 → 0.224ms/包 ≈ 4464 包/s，而"交接队列 16 槽"

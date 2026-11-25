@@ -1,7 +1,7 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
 #include "aqua/audio/audio_format.h"
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
 
 #include "aqua/config/diagnostics_config.h"
@@ -12,6 +12,7 @@
 #include "aqua/config/control_config.h"
 #include "aqua/net/net_error.h"
 #include "aqua/config/network_config.h"
+#include "aqua/net/udp/packet_duration.h"
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>
@@ -288,7 +289,7 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return error;
     }
     if (config.request_packet_ms != 0.0
-        && !config::is_valid_packet_duration_ms(config.request_packet_ms)) {
+        && !net::is_valid_packet_duration_ms(config.request_packet_ms)) {
         return std::format("request_packet_ms must be 0 (no preference) or within (0, {:g}]",
             config::UDP_AUDIO_MAX_PACKET_MS);
     }
@@ -308,28 +309,28 @@ double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
 
 } // namespace
 
-config::EstimatorStallGateSource resolve_estimator_stall_gate_source(
+aqua::audio::EstimatorStallGateSource resolve_estimator_stall_gate_source(
     const ClientRuntimeConfig& config) noexcept
 {
     // 显式毫秒字段（CLI 唯一写入的口径）优先：0 = 关，>0 = 精确门。
     if (config.estimator_stall_threshold_ms >= 0.0) {
         return config.estimator_stall_threshold_ms > 0.0
-            ? config::EstimatorStallGateSource::Exact
-            : config::EstimatorStallGateSource::Disabled;
+            ? aqua::audio::EstimatorStallGateSource::Exact
+            : aqua::audio::EstimatorStallGateSource::Disabled;
     }
     // auto 哨兵：旧包周期字段显式配置时保留其原语义（>0 = 周期门，0 = 关）。
     // 旧字段默认 5.0 与 auto 公式等价，因此未配置前端仍走 auto。
     const double legacy_packets = config.estimator_stall_threshold_packets;
     if (legacy_packets == config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS) {
-        return config::EstimatorStallGateSource::Auto;
+        return aqua::audio::EstimatorStallGateSource::Auto;
     }
     if (legacy_packets > 0.0) {
-        return config::EstimatorStallGateSource::LegacyPackets;
+        return aqua::audio::EstimatorStallGateSource::LegacyPackets;
     }
     if (legacy_packets == 0.0) {
-        return config::EstimatorStallGateSource::Disabled;
+        return aqua::audio::EstimatorStallGateSource::Disabled;
     }
-    return config::EstimatorStallGateSource::Auto;
+    return aqua::audio::EstimatorStallGateSource::Auto;
 }
 
 EstimatorStallGate resolve_estimator_stall_gate(
@@ -338,19 +339,19 @@ EstimatorStallGate resolve_estimator_stall_gate(
     EstimatorStallGate gate;
     gate.source = resolve_estimator_stall_gate_source(config);
     switch (gate.source) {
-    case config::EstimatorStallGateSource::Exact:
+    case aqua::audio::EstimatorStallGateSource::Exact:
         gate.threshold_ms = config.estimator_stall_threshold_ms;
         gate.below_floor = gate.threshold_ms < config::ESTIMATOR_STALL_FLOOR_MS;
         break;
-    case config::EstimatorStallGateSource::LegacyPackets:
+    case aqua::audio::EstimatorStallGateSource::LegacyPackets:
         gate.threshold_ms = std::max(
             config.estimator_stall_threshold_packets * packet_ms,
             config::ESTIMATOR_STALL_FLOOR_MS);
         break;
-    case config::EstimatorStallGateSource::Disabled:
+    case aqua::audio::EstimatorStallGateSource::Disabled:
         gate.threshold_ms = 0.0;
         break;
-    case config::EstimatorStallGateSource::Auto:
+    case aqua::audio::EstimatorStallGateSource::Auto:
         gate.threshold_ms = auto_estimator_stall_threshold_ms(packet_ms);
         break;
     }
@@ -504,7 +505,7 @@ PlayoutFixedTargetGeometry resolve_playout_fixed_target_geometry(
         return geometry; // legacy 4 槽 / 自适应：槽数由旧的起步逻辑处理
     }
     // 唯一 fixed_ms → 槽换算点：向上取整守住"不低于请求值"。
-    auto slots = config::slots_for_ms_ceil(
+    auto slots = aqua::audio::slots_for_ms_ceil(
         config.playout_fixed_target_ms, frame_count, sample_rate);
     if (slots == 0) {
         return geometry; // 几何不可用（调用方已保证 F/采样率 > 0；防御性返回 0）
@@ -1035,10 +1036,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 所以下面必须按换算后的槽值做边界检查。
     const auto resolved_capacity_slots = config_.playout_capacity_slots != 0
         ? config_.playout_capacity_slots
-        : config::slots_for_ms(config_.playout_capacity_ms, frame_count, format.sample_rate);
+        : aqua::audio::slots_for_ms(config_.playout_capacity_ms, frame_count, format.sample_rate);
     const auto resolved_startup_target_slots = config_.playout_startup_target_slots != 0
         ? config_.playout_startup_target_slots
-        : config::slots_for_ms_ceil(config_.playout_startup_target_ms, frame_count, format.sample_rate);
+        : aqua::audio::slots_for_ms_ceil(config_.playout_startup_target_ms, frame_count, format.sample_rate);
     // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 10ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
@@ -1150,7 +1151,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 固定 target 与 floor 互斥（validate_client_playout_config 已拒绝），所以固定
     // 模式下这一段不会执行。
     if (kSessionUsesU64ExactMedia && config_.playout_floor_target_ms > 0.0) {
-        const auto floor_target_slots = config::slots_for_ms_ceil(
+        const auto floor_target_slots = aqua::audio::slots_for_ms_ceil(
             config_.playout_floor_target_ms, frame_count, format.sample_rate);
         initial_target_slots = std::max(initial_target_slots, floor_target_slots);
         // 上限只从 2/3 比例放宽到 floor 本身；不因为开了 floor 就顺便抬其他项。
@@ -1250,7 +1251,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         // 空档可能被误判成 stall 并把 target 抬高，但显式值不静默改写。
         log_warn_fmt("event=client.stall_gate_below_floor threshold_ms={:.3f} floor_ms={:g} threshold_source={} note=\"capture burst gaps are 7-11ms; an explicit gate below the floor can classify steady-state sending as a stall\"",
             stall_gate.threshold_ms, config::ESTIMATOR_STALL_FLOOR_MS,
-            config::estimator_stall_gate_source_name(stall_gate.source));
+            aqua::audio::estimator_stall_gate_source_name(stall_gate.source));
     }
     estimator_ = std::make_shared<audio::JitterEstimator>(
         format.sample_rate, frame_count, stall_gate.threshold_ms,

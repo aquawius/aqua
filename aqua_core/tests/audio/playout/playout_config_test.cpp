@@ -1,7 +1,7 @@
 // playout_config.h 的毫秒 → 槽换算：有效值取整方向不变，非有限值绝不落成
 // 静默槽值（NaN 以前会经未定义转换变成 1 槽，+Inf 会被钳到 0xFFFFFFFF 槽）。
 
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include <gtest/gtest.h>
 
@@ -11,8 +11,8 @@
 
 namespace {
 
-using aqua::config::slots_for_ms;
-using aqua::config::slots_for_ms_ceil;
+using aqua::audio::slots_for_ms;
+using aqua::audio::slots_for_ms_ceil;
 
 TEST(PlayoutConfigSlotsTest, RoundsValidMillisecondsAsBefore)
 {

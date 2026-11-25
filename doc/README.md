@@ -76,7 +76,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 
 | 领域 | 文档 | 权威源码入口 |
 |---|---|---|
-| 运行时总装（server/client） | architecture.md、status.md | `aqua_core/include/aqua/runtime/`（`server_runtime.h`、`client_runtime.h`、`audio_network_dispatcher.h`、`runtime_state.h`、`packet_geometry.h`）、`aqua_core/src/runtime/`；runtime 配置在 `aqua/config/runtime.config.h` |
+| 运行时总装（server/client） | architecture.md、status.md | `aqua_core/include/aqua/runtime/`（`server_runtime.h`、`client_runtime.h`、`audio_network_dispatcher.h`、`runtime_state.h`、`packet_geometry.h`）、`aqua_core/src/runtime/`；runtime 配置在 `aqua/config/runtime_config.h` |
 | 服务端采集与发送 | server_audio_path.md | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/src/runtime/audio_network_dispatcher.cpp`、`aqua_core/include/aqua/audio/capture/`、`aqua_core/include/aqua/audio/buffer/`、`aqua_core/src/audio/codec/media_codec.cpp` |
 | 客户端播放与自适应 | client_playback.md、playback_tuning.md | `aqua_core/include/aqua/audio/playback/`、`aqua_core/src/audio/playback/`、`aqua_core/include/aqua/audio/format/`、`aqua_core/include/aqua/audio/playback/playout/packet_store.h`、`aqua_core/src/audio/playback/playout/packet_store.cpp` |
 | 控制面与 UDP 数据面 | network.md | `aqua_core/include/aqua/net/control/`、`aqua_core/src/net/control/`、`aqua_core/include/aqua/net/udp/`、`aqua_core/src/net/udp/`、`aqua_core/include/aqua/session/` |

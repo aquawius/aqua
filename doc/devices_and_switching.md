@@ -410,7 +410,7 @@ Switching
 | 播放管理器/切换 | `aqua_core/include/aqua/audio/playback/playback_manager.h`、`aqua_core/src/audio/playback/playback_manager.cpp` |
 | 切换结果共享类型 | `aqua_core/include/aqua/audio/audio_switch_result.h` |
 | 采集/播放状态维度 | `aqua_core/include/aqua/audio/capture/capture_state.h`、`aqua_core/include/aqua/audio/playback/playback_state.h` |
-| 采集/播放配置（route/format/buffer） | `aqua_core/include/aqua/audio/capture/capture.config.h`、`aqua_core/include/aqua/audio/playback/playback.config.h` |
+| 采集/播放配置（route/format/buffer） | `aqua_core/include/aqua/audio/capture/capture_config.h`、`aqua_core/include/aqua/audio/playback/playback_config.h` |
 | WASAPI 设备枚举/格式 | `aqua_core/src/audio/devices/wasapi/wasapi_device_manager.cpp` |
 | AAudio 设备模型 | `aqua_core/src/audio/devices/aaudio/aaudio_device_manager.cpp` |
 | WASAPI 采集后端 | `aqua_core/src/audio/capture/wasapi/wasapi_audio_capture.cpp` |

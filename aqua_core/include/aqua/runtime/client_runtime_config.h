@@ -1,5 +1,5 @@
-#ifndef AQUA_CONFIG_CLIENT_CONFIG_H
-#define AQUA_CONFIG_CLIENT_CONFIG_H
+#ifndef AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H
+#define AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H
 
 // ClientRuntime 的配置聚合：CLI / GUI / C API 解析装配的产物，runtime 的输入。
 // 从 client_runtime.h 抽出——"产出一份 config"是前端（尤其是 CLI）的职责终点，
@@ -8,8 +8,8 @@
 // 容量单位（毫秒 vs 槽）与播放旋钮默认值来源约定见下方字段注释。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/config/playback_config.h"
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/audio_playback_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/audio/playback/playout/rate_actuator.h"
 #include "aqua/config/control_config.h"
 #include "aqua/config/network_config.h"
@@ -217,7 +217,7 @@ struct ClientRuntimeConfig {
 // stall 门的最终解析结果（Core 唯一实现；CLI / C API / GUI / embedder 共用）。
 struct EstimatorStallGate {
     double threshold_ms = 0.0; // 最终物理门（ms）；0 = 关检测
-    config::EstimatorStallGateSource source = config::EstimatorStallGateSource::Auto;
+    aqua::audio::EstimatorStallGateSource source = aqua::audio::EstimatorStallGateSource::Auto;
     // `0 < threshold_ms < ESTIMATOR_STALL_FLOOR_MS`：只有"显式毫秒门"会出现这种
     // 组合（auto 与旧包周期口径自身带 15ms 地板）。正常采集块（约 7~11ms）内
     // 多包成串到达，低于地板会把稳态发送误判成 stall；启动期打一次 warn，
@@ -242,7 +242,7 @@ struct EstimatorStallGate {
 
 // 门来源（不依赖 packet_ms 的纯诊断投影）。用于启动期日志；最终阈值仍以
 // resolve_estimator_stall_gate 为准。
-[[nodiscard]] config::EstimatorStallGateSource resolve_estimator_stall_gate_source(
+[[nodiscard]] aqua::audio::EstimatorStallGateSource resolve_estimator_stall_gate_source(
     const ClientRuntimeConfig& config) noexcept;
 
 // 校验手工 target 硬下限（`playout_floor_target_ms` / --floor-target-ms）：
@@ -305,4 +305,4 @@ struct PlayoutFixedTargetGeometry {
 
 } // namespace aqua::runtime
 
-#endif // AQUA_CONFIG_CLIENT_CONFIG_H
+#endif // AQUA_RUNTIME_CLIENT_RUNTIME_CONFIG_H

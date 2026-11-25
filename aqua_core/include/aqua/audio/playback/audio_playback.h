@@ -25,7 +25,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_stream_event.h"
 #include "aqua/audio/devices/audio_device.h"
-#include "aqua/config/playback_config.h"
+#include "aqua/audio/playback/audio_playback_config.h"
 #include "aqua/compat/move_only_function.h"
 
 #include <cstddef>

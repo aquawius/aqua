@@ -78,7 +78,7 @@
 //   (measured global max). Toggleable (enabled=false reproduces a noiseless
 //   ideal link). See ArrivalNoiseConfig below.
 
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/audio/playback/playout/jitter_estimator.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
@@ -394,7 +394,7 @@ public:
         geometric_floor_ms_ = static_cast<double>(geom0) * packet_ms_;
         const double initial_floor_ms
             = geometric_floor_ms_ + config_.target_floor_margin_ms;
-        const auto startup_target_slots = config::slots_for_ms_ceil(
+        const auto startup_target_slots = aqua::audio::slots_for_ms_ceil(
             config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS, geo.frame_count, geo.sample_rate);
         const auto target_cap = std::max<std::uint32_t>(1,
             static_cast<std::uint32_t>(static_cast<double>(geo.capacity_slots)

@@ -8,7 +8,7 @@
 // 掩盖上限（按毫秒）与越窗重锚（兜底）。三者互不替代：慢的交速率、缺的交掩盖、
 // 迟到的交重锚。
 
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include <algorithm>
 #include <cmath>

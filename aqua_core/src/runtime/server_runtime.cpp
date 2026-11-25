@@ -109,7 +109,7 @@ namespace {
     // 非法值（<=0 / >100 / NaN / inf）返回 0：start() 会先于能力使用拒绝配置。
     [[nodiscard]] std::uint32_t packet_us_for_ms(double ms) noexcept
     {
-        if (!config::is_valid_packet_duration_ms(ms)) {
+        if (!net::is_valid_packet_duration_ms(ms)) {
             return 0;
         }
         return audio::duration_us_from_ms(ms, config::UDP_AUDIO_MAX_PACKET_MS).value_or(0);
@@ -361,13 +361,13 @@ bool ServerRuntime::start()
     // ---- 配置期拒绝（在碰任何后端之前）----
     // per-codec 默认打包时长是**会话与逐流协商共同**的输入，非法值不能等到
     // 第一次握手才暴露；Opus 档位是产品菜单，不是编码器能力。
-    if (!config::is_valid_packet_duration_ms(config_.default_pcm_packet_duration_ms)) {
+    if (!net::is_valid_packet_duration_ms(config_.default_pcm_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=pcm option=--default-pcm-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
             config_.default_pcm_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
         stop_locked();
         return false;
     }
-    if (!config::is_valid_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
+    if (!net::is_valid_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=opus option=--default-opus-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
             config_.default_opus_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
         stop_locked();

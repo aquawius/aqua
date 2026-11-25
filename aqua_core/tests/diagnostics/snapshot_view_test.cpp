@@ -5,7 +5,7 @@
 //
 // 读法见 doc/diagnostics.md §1。
 
-#include "aqua/config/capture_config.h"
+#include "aqua/audio/capture/audio_capture_config.h"
 #include "aqua/diagnostics/snapshot_view.h"
 
 #include <gtest/gtest.h>

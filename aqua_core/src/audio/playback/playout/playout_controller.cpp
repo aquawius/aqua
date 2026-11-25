@@ -2,7 +2,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/config/runtime_config.h"
 

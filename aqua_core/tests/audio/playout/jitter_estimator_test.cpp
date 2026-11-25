@@ -1486,7 +1486,7 @@ TEST(JitterEstimatorProductionGateTest, AutoMillisecondGateIsExposedAndClassifie
         auto est = make_production_estimator(c.frames);
         EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, c.gate_ms);
         EXPECT_EQ(est.estimates().stall_threshold_source,
-            aqua::config::EstimatorStallGateSource::Auto);
+            aqua::audio::EstimatorStallGateSource::Auto);
         PtimeFeeder f { est, c.frames,
             static_cast<std::int64_t>(c.ptime_ms * 1'000'000.0) };
         for (int i = 0; i < 20; ++i) {
@@ -1507,10 +1507,10 @@ TEST(JitterEstimatorTest, ExactTenMillisecondGateHasNoFifteenMillisecondFloor)
     // source 是 Core 解析后传入的诊断标签（组件不自行推导），这里显式给 Exact。
     JitterEstimator est(kRate, kF2ms, 10.0,
         aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::EstimatorStallGateSource::Exact);
+        aqua::audio::EstimatorStallGateSource::Exact);
     EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, 10.0);
     EXPECT_EQ(est.estimates().stall_threshold_source,
-        aqua::config::EstimatorStallGateSource::Exact);
+        aqua::audio::EstimatorStallGateSource::Exact);
     Feeder2ms f { est };
     for (int i = 0; i < 20; ++i) {
         f.packet();
@@ -1528,10 +1528,10 @@ TEST(JitterEstimatorTest, ZeroGateDisablesStallEventsAndPeak)
 {
     JitterEstimator est(kRate, kF2ms, 0.0,
         aqua::config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        aqua::config::EstimatorStallGateSource::Disabled);
+        aqua::audio::EstimatorStallGateSource::Disabled);
     EXPECT_DOUBLE_EQ(est.estimates().stall_threshold_ms, 0.0);
     EXPECT_EQ(est.estimates().stall_threshold_source,
-        aqua::config::EstimatorStallGateSource::Disabled);
+        aqua::audio::EstimatorStallGateSource::Disabled);
     Feeder2ms f { est };
     for (int i = 0; i < 20; ++i) {
         f.packet();

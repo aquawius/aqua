@@ -18,7 +18,7 @@
 // 序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
 // 重扩展——wrap/大 gap 下不再选错方向。
 
-#include "aqua/config/playout_config.h"
+#include "aqua/audio/playback/playout/playout_config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -89,8 +89,8 @@ struct JitterEstimates {
     // auto 解析在 Core 完成（resolve_estimator_stall_threshold_ms），组件不重算。
     // 需要包周期对照时按 packet_ms 现算（纯显示，不是配置口径）。
     double stall_threshold_ms = 0.0;
-    config::EstimatorStallGateSource stall_threshold_source
-        = config::EstimatorStallGateSource::Auto;
+    aqua::audio::EstimatorStallGateSource stall_threshold_source
+        = aqua::audio::EstimatorStallGateSource::Auto;
     // 近期最坏网络断流的衰减最大值（NetEq 式 peak detection）：每次 stall
     // 刷新为 max(峰值, 本次 excess)——buffer 须独自挺过的是超出发送时间轴的
     // 净延迟（三分类，不再取 RAW 间隔；纯丢包的大间隔不进这里）。无 stall
@@ -166,8 +166,8 @@ public:
         double stall_threshold_ms = config::ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS,
         double stall_peak_decay_ms_per_sec
         = config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC,
-        config::EstimatorStallGateSource stall_threshold_source
-        = config::EstimatorStallGateSource::Auto) noexcept;
+        aqua::audio::EstimatorStallGateSource stall_threshold_source
+        = aqua::audio::EstimatorStallGateSource::Auto) noexcept;
 
     JitterEstimator(const JitterEstimator&) = delete;
     JitterEstimator& operator=(const JitterEstimator&) = delete;
@@ -198,8 +198,8 @@ private:
     // Time quantity, ptime-decoupled floor; see playout_config.h. Accounting only.
     const std::int64_t reorder_backfill_ns_ = 0;
     const double stall_threshold_ms_ = 0.0; // 最终毫秒门（0 = 关检测；Core 已解析）
-    const config::EstimatorStallGateSource stall_threshold_source_
-        = config::EstimatorStallGateSource::Auto; // 纯诊断
+    const aqua::audio::EstimatorStallGateSource stall_threshold_source_
+        = aqua::audio::EstimatorStallGateSource::Auto; // 纯诊断
     const double transit_step_threshold_ms_ = 0.0; // = packet_ms_ × ESTIMATOR_TRANSIT_STEP_PACKETS
     const double stall_peak_decay_ms_per_sec_ = 0.0; // stall 峰值衰减速率（0 = 不衰减）
 

@@ -5,7 +5,8 @@
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/config/control_config.h"
 #include "aqua/config/network_config.h"
-#include "aqua/config/client_config.h"
+#include "aqua/net/udp/packet_duration.h"
+#include "aqua/runtime/client_runtime_config.h"
 
 #include <cxxopts.hpp>
 
@@ -165,7 +166,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             // 与 Core 的 validate_client_playout_config 用同一条区间规则。
             config.request_packet_ms = result["request-packet-ms"].as<double>();
             if (config.request_packet_ms != 0.0
-                && !aqua::config::is_valid_packet_duration_ms(config.request_packet_ms)) {
+                && !aqua::net::is_valid_packet_duration_ms(config.request_packet_ms)) {
                 std::cerr << "invalid --request-packet-ms: expected 0 or a finite value in (0, 100]\n";
                 return ParseOutcome::Error;
             }
@@ -267,7 +268,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.client_name = result["client-name"].as<std::string>();
 
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，
-        // 见 client_config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
+        // 见 client_runtime_config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
         // 等价规则却抄漏了 v4-mapped，于是 --server-ip ::ffff:127.0.0.1 能过 CLI、到 Core 才被拒。
         if (const auto endpoint_error = runtime::validate_client_endpoint(config)) {
             std::cerr << "invalid --server-ip/--server-port: " << *endpoint_error << "\n";

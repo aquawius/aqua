@@ -575,13 +575,13 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverAutoScalesWithPacketDura
         SCOPED_TRACE(::testing::Message() << "packet_ms=" << c.packet_ms);
         const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, c.packet_ms);
         EXPECT_DOUBLE_EQ(gate.threshold_ms, c.expected_ms);
-        EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
+        EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Auto);
         EXPECT_FALSE(gate.below_floor) << "auto 自带 15ms 地板，永远不低于地板";
         EXPECT_DOUBLE_EQ(
             aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, c.packet_ms),
             c.expected_ms);
         EXPECT_EQ(aqua::runtime::resolve_estimator_stall_gate_source(cfg),
-            aqua::config::EstimatorStallGateSource::Auto);
+            aqua::audio::EstimatorStallGateSource::Auto);
     }
 }
 
@@ -597,8 +597,8 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverExplicitMillisecondsWin)
         cfg.estimator_stall_threshold_packets = 12.0; // 显式毫秒必须压过旧字段
         const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
         EXPECT_DOUBLE_EQ(gate.threshold_ms, ms);
-        EXPECT_EQ(gate.source, ms > 0.0 ? aqua::config::EstimatorStallGateSource::Exact
-                                        : aqua::config::EstimatorStallGateSource::Disabled);
+        EXPECT_EQ(gate.source, ms > 0.0 ? aqua::audio::EstimatorStallGateSource::Exact
+                                        : aqua::audio::EstimatorStallGateSource::Disabled);
         EXPECT_EQ(gate.below_floor, ms == 10.0)
             << "只有 0 < ms < 15 的显式门需要启动期警告";
         EXPECT_DOUBLE_EQ(
@@ -615,7 +615,7 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverFallsBackToLegacyPackets
     cfg.estimator_stall_threshold_packets = 12.0;
     auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
     EXPECT_DOUBLE_EQ(gate.threshold_ms, 24.0);
-    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::LegacyPackets);
+    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::LegacyPackets);
     EXPECT_FALSE(gate.below_floor);
     EXPECT_DOUBLE_EQ(
         aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 60.0);
@@ -628,19 +628,19 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverFallsBackToLegacyPackets
     cfg.estimator_stall_threshold_packets = 0.0;
     gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
     EXPECT_DOUBLE_EQ(gate.threshold_ms, 0.0);
-    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Disabled);
+    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Disabled);
 
     // <0 = auto。
     cfg.estimator_stall_threshold_packets = -1.0;
     gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
     EXPECT_DOUBLE_EQ(gate.threshold_ms, 15.0);
-    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
+    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Auto);
 
     // 默认 5.0 走 auto（公式等价），而不是 legacy 分支。
     cfg.estimator_stall_threshold_packets = 5.0;
     gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 5.0);
     EXPECT_DOUBLE_EQ(gate.threshold_ms, 25.0);
-    EXPECT_EQ(gate.source, aqua::config::EstimatorStallGateSource::Auto);
+    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Auto);
 }
 
 // 每个暴露字段的非有限值都必须在 Core 被拒（C API / JNI / GUI 不经过 CLI）。

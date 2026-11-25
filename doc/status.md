@@ -265,7 +265,7 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
 
 - **提交**：31 个（`8e98394`…`16a06d1`）+ 3 个收口（两个审计修复与本节记录）。
 - **目录**：新建 `audio/playback/playout/`、`runtime/gating/`、`audio/buffer/`；测试树
-  与源码模块同构；`playout_types.h` / `client.config.h` / `playout.config.h`
+  与源码模块同构；`playout_types.h` / `client_runtime_config.h` / `playout_config.h`
   从大文件抽出。`client_runtime.h` 695 → 约 400 行。
 - **删除**：24 个 runtime 转发壳、6 个孤儿符号、`PacketStoreAudit` 整簇 427 行、
   `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
@@ -274,7 +274,7 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   测试文件按被测类归位。核心/CLI 的 `jb` 已归零，仅
   C ABI、JNI、GUI 持久化键（冻结）保留。
 - **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
-  `diagnostics.config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
+  `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
   与 CLI log-level 解析收编。
 - **日志**：自由文本统一 `event=<domain>.<action> key=value`（678 个带字面量调用点，
   0 例外）；1Hz 快照 15 个块的键名规范化并固定键序；`analyze_cli_log.py` 兼容新旧
