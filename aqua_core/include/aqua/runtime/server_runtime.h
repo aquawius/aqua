@@ -67,8 +67,8 @@ struct ServerRuntimeConfig {
     // 是否允许客户端按流协商 PCM / Opus（`--allow-pcm-connection` /
     // `--allow-opus-connection`）。直接灌进 ServerCapabilities.allow_pcm/opus；
     // 至少开一个，且 default_codec 必须在允许集合内。
-    bool allow_pcm_connection = true;
-    bool allow_opus_connection = true;
+    bool allow_pcm_connection = config::DEFAULT_ALLOW_PCM_CONNECTION;
+    bool allow_opus_connection = config::DEFAULT_ALLOW_OPUS_CONNECTION;
     // 两族共用的数据面端口。必须 > 0：临时端口一旦被握手通告出去就是错的
     // （本层校验，不依赖 CLI 是否拦过）。
     std::uint16_t udp_port = config::DEFAULT_UDP_PORT;

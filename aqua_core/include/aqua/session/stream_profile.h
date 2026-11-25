@@ -14,6 +14,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/config/audio_defaults.h"
 #include "aqua/net/udp/udp_config.h"
 
 #include <cstdint>
@@ -48,7 +49,7 @@ struct StreamProfile {
         }
         case audio::MediaCodecKind::Opus:
             // Opus 的 payload 是变长的，MTU 不构成约束；约束来自 codec 本身。
-            if (format.sample_rate != 48000) {
+            if (format.sample_rate != config::DEFAULT_AUDIO_SAMPLE_RATE) {
                 return false; // 不做隐式重采样：Opus 会话必须原生 48k
             }
             // Opus 原生输入/输出只有 s16 与 f32；其它 PCM 编码会在编解码器内部

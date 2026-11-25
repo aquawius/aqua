@@ -37,6 +37,12 @@ inline constexpr std::chrono::milliseconds CONTROL_KEEPALIVE_INTERVAL { 1000 };
 // SessionGone（server 明确说会话不在）仍立即上报——那是确定性结论，不是抖动。
 inline constexpr std::uint32_t CONTROL_KEEPALIVE_MISS_THRESHOLD = 3;
 
+// 服务端默认的流表/连接能力。允许 PCM/Opus 两种连接是产品默认；实际会话的
+// default_codec 与 CLI 覆盖仍由 ServerRuntimeConfig 决定。
+inline constexpr std::uint32_t DEFAULT_MAX_STREAMS = 8;
+inline constexpr bool DEFAULT_ALLOW_PCM_CONNECTION = true;
+inline constexpr bool DEFAULT_ALLOW_OPUS_CONNECTION = true;
+
 } // namespace aqua::config
 
 #endif // AQUA_NET_CONTROL_CONTROL_CONFIG_H

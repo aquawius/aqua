@@ -15,6 +15,8 @@
 // 线程契约：只在控制线程（会话建立/断开）上调用，不加锁。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/config/audio_defaults.h"
+#include "aqua/net/control/control_config.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/net/udp/udp_config.h"
 
@@ -33,10 +35,11 @@ namespace aqua::net {
 // 用整数微秒避免浮点相等比较带来的"看起来一样却不共享"。
 struct StreamKey {
     audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm;
-    std::uint32_t sample_rate = 48000;
-    std::uint32_t channels = 2;
-    audio::AudioEncoding encoding = audio::AudioEncoding::PCM_F32LE;
-    std::uint32_t packet_us = 2000; // 打包时长（微秒）
+    std::uint32_t sample_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t channels = config::DEFAULT_AUDIO_CHANNELS;
+    audio::AudioEncoding encoding = config::DEFAULT_AUDIO_ENCODING;
+    std::uint32_t packet_us
+        = static_cast<std::uint32_t>(config::DEFAULT_PCM_PACKET_MS * 1000.0); // 打包时长（微秒）
     std::uint32_t opus_bitrate_kbps = 0; // 仅 Opus 有意义
 
     [[nodiscard]] bool operator==(const StreamKey&) const = default;
@@ -45,12 +48,12 @@ struct StreamKey {
 // 握手可用的服务端能力。全部来自 ServerRuntimeConfig / StreamProfile 的既有约束，
 // 不在这里另造一套数字。
 struct ServerCapabilities {
-    std::uint32_t max_streams = 8; // 不同配置的流上限（客户端上限之外的硬约束）
-    std::uint32_t max_frame_bytes = 8192;
-    std::uint32_t min_frame_count = 16;
-    std::uint32_t max_datagram_bytes = 1400;
-    bool allow_pcm = true;
-    bool allow_opus = true;
+    std::uint32_t max_streams = config::DEFAULT_MAX_STREAMS; // 不同配置的流上限（客户端上限之外的硬约束）
+    std::uint32_t max_frame_bytes = config::UDP_AUDIO_MAX_FRAME_BYTES;
+    std::uint32_t min_frame_count = config::MIN_FRAMES_PER_SLOT;
+    std::uint32_t max_datagram_bytes = config::UDP_AUDIO_PAYLOAD_BYTES;
+    bool allow_pcm = config::DEFAULT_ALLOW_PCM_CONNECTION;
+    bool allow_opus = config::DEFAULT_ALLOW_OPUS_CONNECTION;
     // 每条流自己的默认打包时长（微秒）。客户端只指定 codec、不指定 packet_us 时，
     // 协商用这里的值补齐（与会话 codec 相同时仍沿用会话的实际时长——会话才是
     // 服务端自己的流，也可能被显式 F 覆盖）。二者来自 ServerRuntimeConfig 的
@@ -63,10 +66,10 @@ struct ServerCapabilities {
     // （帧队列只能供一种帧长）；为 true 时由块环按流切帧。
     bool per_stream_packet_duration = false;
     // Opus 的硬约束：48 kHz、1–2 声道、合法帧长、码率范围。
-    std::uint32_t opus_rate = 48000;
-    std::uint32_t opus_max_channels = 2;
-    std::uint32_t opus_min_kbps = 6;
-    std::uint32_t opus_max_kbps = 512;
+    std::uint32_t opus_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t opus_max_channels = config::DEFAULT_AUDIO_CHANNELS;
+    std::uint32_t opus_min_kbps = config::OPUS_MIN_BITRATE_KBPS;
+    std::uint32_t opus_max_kbps = config::OPUS_MAX_BITRATE_KBPS;
 
     // 该 codec 的默认打包时长（微秒）。**未知 codec 返回 0**，不能回落到 PCM：
     // 协商层先拒绝未知 codec；这里若把未知值当 PCM，会让"codec 填错"看起来像

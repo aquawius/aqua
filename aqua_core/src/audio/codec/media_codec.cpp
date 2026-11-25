@@ -95,7 +95,8 @@ namespace {
             , payload_(kMaxOpusPayloadBytes)
         {
             int error = OPUS_OK;
-            encoder_ = opus_encoder_create(48000, static_cast<int>(format.channels),
+            encoder_ = opus_encoder_create(config::DEFAULT_AUDIO_SAMPLE_RATE,
+                static_cast<int>(format.channels),
                 OPUS_APPLICATION_AUDIO, &error);
             if (encoder_ == nullptr || error != OPUS_OK) {
                 // 构造函数失败没法回传错误：把状态标成不可用，encode() 会返回空载荷，
@@ -106,14 +107,16 @@ namespace {
                 return;
             }
             const opus_int32 bitrate = static_cast<opus_int32>(
-                (bitrate_kbps != 0 ? bitrate_kbps : kDefaultOpusBitrateKbps) * 1000u);
+                (bitrate_kbps != 0 ? bitrate_kbps : config::DEFAULT_OPUS_BITRATE_KBPS)
+                    * 1000u);
             (void)opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(bitrate));
-            (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(5));
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(config::DEFAULT_OPUS_COMPLEXITY));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
             // DTX 会在静音期产出 0 字节包，与"一个包承载 F 帧媒体单元"的契约冲突；
             // 源静默由时间线标记表达，不靠 codec 少发包。
-            (void)opus_encoder_ctl(encoder_, OPUS_SET_DTX(0));
-            (void)opus_encoder_ctl(encoder_, OPUS_SET_INBAND_FEC(0));
+            (void)opus_encoder_ctl(encoder_, OPUS_SET_DTX(config::DEFAULT_OPUS_DTX ? 1 : 0));
+            (void)opus_encoder_ctl(encoder_,
+                OPUS_SET_INBAND_FEC(config::DEFAULT_OPUS_INBAND_FEC ? 1 : 0));
         }
 
         ~OpusMediaEncoder() override
@@ -177,7 +180,8 @@ namespace {
             , pcm_(frame_bytes_)
         {
             int error = OPUS_OK;
-            decoder_ = opus_decoder_create(48000, static_cast<int>(format.channels), &error);
+            decoder_ = opus_decoder_create(config::DEFAULT_AUDIO_SAMPLE_RATE,
+                static_cast<int>(format.channels), &error);
             if (decoder_ == nullptr || error != OPUS_OK) {
                 log_error_fmt("event=codec.create_failed kind=opus_decoder err=\"{}\"",
                     aqua::log_quote(error == OPUS_OK ? "null decoder" : opus_strerror(error)));
@@ -287,7 +291,8 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
                 pcm_format.channels);
             return nullptr;
         }
-        if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
+        if (pcm_format.sample_rate != config::DEFAULT_AUDIO_SAMPLE_RATE
+            || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
             log_error_fmt("event=codec.encoder_rejected kind=opus reason=format_unsupported sample_rate_hz={} encoding={}",
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
@@ -322,7 +327,8 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
                 pcm_format.channels);
             return nullptr;
         }
-        if (pcm_format.sample_rate != 48000 || !opus_supported_encoding(pcm_format.encoding)
+        if (pcm_format.sample_rate != config::DEFAULT_AUDIO_SAMPLE_RATE
+            || !opus_supported_encoding(pcm_format.encoding)
             || !is_valid_opus_frame_count(frame_count)) {
             log_error_fmt("event=codec.decoder_rejected kind=opus reason=format_unsupported sample_rate_hz={} encoding={}",
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));

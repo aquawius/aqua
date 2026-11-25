@@ -19,6 +19,7 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/codec_timing.h"
 #include "aqua/audio/audio_frame.h"
+#include "aqua/config/audio_defaults.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,11 +33,9 @@ enum class MediaCodecKind : std::uint8_t {
     Opus = 1, // Opus 编码包（变长，媒体时长恒为 F）
 };
 
-// 没有指定码率时的默认值。客户端在握手前无从知道该报多少，服务端用这个补齐；
-// 编码器工厂与握手协商必须引用同一个常量，否则"回传 64 kbps、实际编码 128"。
-// 服务端未收到客户端码率偏好时的默认下发值。游戏音乐 48 kHz 立体声在
-// 160 kbps 下瞬态/复音余量明显好于 64 kbps；客户端仍可显式请求 96/128/192 等。
-inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 160;
+// 没有指定码率时的默认值在 aqua/config/audio_defaults.h 的
+// config::DEFAULT_OPUS_BITRATE_KBPS；编码器工厂与握手协商必须引用同一个值，
+// 否则会出现“回传一个码率、实际编码另一个码率”。
 
 [[nodiscard]] constexpr const char* media_codec_kind_name(MediaCodecKind kind) noexcept
 {
@@ -103,7 +102,7 @@ public:
 
 // pcm_format 描述编解码器两侧的 PCM 格式（Opus 侧恒为 48k 输入/输出）；
 // frame_count = F，单个 payload 对应的媒体时长。
-// opus_bitrate_kbps 只对 Opus 有意义：0 = kDefaultOpusBitrateKbps（按协商结果传值，
+// opus_bitrate_kbps 只对 Opus 有意义：0 = config::DEFAULT_OPUS_BITRATE_KBPS（按协商结果传值，
 // 否则客户端请求的码率不会生效，而握手又如实回传了一个没被使用的数字）。
 [[nodiscard]] std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
     const AudioFormat& pcm_format, std::uint32_t frame_count,

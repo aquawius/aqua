@@ -219,6 +219,23 @@ TEST(StreamKeyValidationTest, DisabledCodecIsRejected)
     EXPECT_EQ(validate_stream_key(caps, pcm_key()).reject, StreamReject::CodecUnsupported);
 }
 
+// 能力默认值只能来自 aqua::config；这里防止“stream_table 又写回一份 48000/2/6/512”。
+TEST(ServerCapabilitiesTest, DefaultsComeFromAquaConfig)
+{
+    const ServerCapabilities caps;
+    const StreamKey key;
+    EXPECT_EQ(key.sample_rate, aqua::config::DEFAULT_AUDIO_SAMPLE_RATE);
+    EXPECT_EQ(key.channels, aqua::config::DEFAULT_AUDIO_CHANNELS);
+    EXPECT_EQ(caps.opus_rate, aqua::config::DEFAULT_AUDIO_SAMPLE_RATE);
+    EXPECT_EQ(caps.opus_max_channels, aqua::config::DEFAULT_AUDIO_CHANNELS);
+    EXPECT_EQ(caps.opus_min_kbps, aqua::config::OPUS_MIN_BITRATE_KBPS);
+    EXPECT_EQ(caps.opus_max_kbps, aqua::config::OPUS_MAX_BITRATE_KBPS);
+    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Pcm),
+        static_cast<std::uint32_t>(aqua::config::DEFAULT_PCM_PACKET_MS * 1000.0));
+    EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Opus),
+        static_cast<std::uint32_t>(aqua::config::DEFAULT_OPUS_PACKET_MS * 1000.0));
+}
+
 // 能力里的 per-codec 默认打包时长是协商补齐的唯一来源；默认值必须与产品口径一致。
 TEST(ServerCapabilitiesTest, PerCodecDefaultPacketDurationsFollowTheProductDefaults)
 {

@@ -1,0 +1,51 @@
+#ifndef AQUA_CONFIG_AUDIO_DEFAULTS_H
+#define AQUA_CONFIG_AUDIO_DEFAULTS_H
+
+// 音频/Opus 的产品默认值集中入口。
+//
+// 这里只放**用户可见的产品默认值**和跨模块共享的编码边界；RTP 头长度、
+// payload type、协议版本等 wire 常量仍留在各自协议头里，避免把“默认配置”
+// 和“协议契约”混成一张表。
+//
+// 已经存在的相邻默认值仍在各自 feature 配置头：
+//   - 打包时长 / UDP 端口 / 会话超时：aqua/net/udp/udp_config.h
+//   - 控制面端口 / keepalive：aqua/net/control/control_config.h
+//   - playout 容量 / target / 事件评估：aqua/audio/playback/playout/playout_config.h
+
+#include "aqua/audio/audio_format.h"
+
+#include <cstdint>
+
+namespace aqua::config {
+
+// 服务端未从采集设备拿到显式格式时的会话默认。
+inline constexpr std::uint32_t DEFAULT_AUDIO_CHANNELS = 2;
+inline constexpr std::uint32_t DEFAULT_AUDIO_SAMPLE_RATE = 48000;
+inline constexpr audio::AudioEncoding DEFAULT_AUDIO_ENCODING
+    = audio::AudioEncoding::PCM_F32LE;
+
+// Opus 协商/编码默认码率。0 请求 = 用本值；服务端编码器工厂也用它兜底，
+// 保证“握手回传的码率”和“真正编码的码率”是同一个数。
+inline constexpr std::uint32_t DEFAULT_OPUS_BITRATE_KBPS = 160;
+
+// Opus 码率的合法边界。stream capability 与协商拒绝原因共用这一组，
+// 不要在 stream_table 里再写一份 6/512。
+inline constexpr std::uint32_t OPUS_MIN_BITRATE_KBPS = 6;
+inline constexpr std::uint32_t OPUS_MAX_BITRATE_KBPS = 512;
+
+// libopus 编码复杂度（0..10）。5 是质量/CPU 的默认平衡点。
+inline constexpr int DEFAULT_OPUS_COMPLEXITY = 5;
+// 固定包契约下不能开 DTX；FEC 暂不启用（见 doc/configuration.md §1.2）。
+inline constexpr bool DEFAULT_OPUS_DTX = false;
+inline constexpr bool DEFAULT_OPUS_INBAND_FEC = false;
+
+// speexdsp 采样率转换质量（0..10）。5 是音乐可接受、CPU 很低的默认。
+inline constexpr int DEFAULT_RESAMPLER_QUALITY = 5;
+
+static_assert(DEFAULT_OPUS_BITRATE_KBPS >= OPUS_MIN_BITRATE_KBPS);
+static_assert(DEFAULT_OPUS_BITRATE_KBPS <= OPUS_MAX_BITRATE_KBPS);
+static_assert(DEFAULT_OPUS_COMPLEXITY >= 0 && DEFAULT_OPUS_COMPLEXITY <= 10);
+
+} // namespace aqua::config
+
+#endif // AQUA_CONFIG_AUDIO_DEFAULTS_H

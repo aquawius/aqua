@@ -83,7 +83,7 @@ namespace {
             return capture;
         }
         auto session = capture;
-        session.sample_rate = 48000;
+        session.sample_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
         return session;
     }
 
@@ -190,7 +190,7 @@ namespace {
         key.encoding = session_format.encoding;
         key.packet_us = caps.default_packet_us(codec);
         if (codec == audio::MediaCodecKind::Opus) {
-            key.opus_bitrate_kbps = audio::kDefaultOpusBitrateKbps;
+            key.opus_bitrate_kbps = config::DEFAULT_OPUS_BITRATE_KBPS;
         }
 
         const auto validation = net::validate_stream_key(caps, key);

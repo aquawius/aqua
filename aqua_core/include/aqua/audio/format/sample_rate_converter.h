@@ -16,6 +16,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
+#include "aqua/config/audio_defaults.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -26,13 +27,13 @@
 namespace aqua::audio {
 
 struct SampleRateConverterConfig {
-    std::uint32_t input_rate = 48000;
-    std::uint32_t output_rate = 48000;
-    std::uint32_t channels = 2;
+    std::uint32_t input_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t output_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    std::uint32_t channels = config::DEFAULT_AUDIO_CHANNELS;
     // 只接受 PCM_S16LE / PCM_F32LE：这是 Opus 编码器能吃的两种布局。
-    AudioEncoding encoding = AudioEncoding::PCM_F32LE;
+    AudioEncoding encoding = config::DEFAULT_AUDIO_ENCODING;
     // speexdsp 质量 0..10。5 是"音乐可接受、CPU 很低"的折中；10 只在离线场景考虑。
-    int quality = 5;
+    int quality = config::DEFAULT_RESAMPLER_QUALITY;
 };
 
 class SampleRateConverter final {

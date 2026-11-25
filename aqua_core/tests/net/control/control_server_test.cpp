@@ -702,7 +702,9 @@ TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration
     EXPECT_EQ(ack.codec, 1u) << "Opus 的线上值 = 枚举 1";
     EXPECT_EQ(ack.frame_count, 480u) << "Opus 默认 10 ms @48k";
     EXPECT_EQ(ack.packet_us, 10000u);
-    EXPECT_EQ(fixture.streams->size(), 1u);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    EXPECT_EQ(fixture.streams->snapshot().front().key.opus_bitrate_kbps,
+        aqua::config::DEFAULT_OPUS_BITRATE_KBPS) << "Opus 默认码率来自 aqua::config";
 }
 
 // 与会话同 codec、未表态时长：必须沿用**会话实际时长**（会话可能被显式 F 覆盖），

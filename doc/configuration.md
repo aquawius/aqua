@@ -63,12 +63,18 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 项 | 值 |
 |---|---|
-| 默认码率 | 160 kbps（`kDefaultOpusBitrateKbps`） |
-| 服务端接受码率 | 6..512 kbps（`ServerCapabilities::opus_min_kbps` / `opus_max_kbps`） |
-| complexity | 5 |
+| 默认码率 | 160 kbps（`config::DEFAULT_OPUS_BITRATE_KBPS`） |
+| 服务端接受码率 | 6..512 kbps（`config::OPUS_MIN_BITRATE_KBPS` / `OPUS_MAX_BITRATE_KBPS`） |
+| complexity | 5（`config::DEFAULT_OPUS_COMPLEXITY`） |
 | DTX / INBAND_FEC | 0 / 0 |
 | signal | music |
 | 编码 payload 缓冲上限 | 4096 字节（内部，`kMaxOpusPayloadBytes`） |
+
+音频/Opus 的跨模块产品默认值统一在
+`aqua_core/include/aqua/config/audio_defaults.h`（`aqua::config`）：
+默认声道/采样率、默认 Opus 码率、码率上下界、complexity、SRC quality。
+协议常量（RTP 头长度、payload type、协议版本）不放进该头，避免把 wire 契约
+当成可调默认值。
 
 ### 1.3 会话内多流
 
