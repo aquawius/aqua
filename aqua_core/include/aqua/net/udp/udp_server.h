@@ -100,8 +100,8 @@ public:
     // → 抬高 target（RT 契约同样适用于它，见 doc/architecture.md 的实时边界一节）。
     [[nodiscard]] std::optional<std::size_t> broadcast(std::shared_ptr<const std::vector<std::byte>> datagram) noexcept;
 
-    // 只发给绑定到该流的会话。stream_id 为 0 = 未绑定的会话（旧路径），
-    // 同样参与发送——否则升级过程中已连接但未协商的老会话会突然静音。
+    // 只发给 stream_id 精确匹配的已连接会话；0 只匹配未绑定会话，不回退全广播。
+    // 未协商的旧路径应使用 broadcast()。
     [[nodiscard]] std::optional<std::size_t> broadcast_to(std::uint32_t stream_id,
         std::shared_ptr<const std::vector<std::byte>> datagram) noexcept;
 

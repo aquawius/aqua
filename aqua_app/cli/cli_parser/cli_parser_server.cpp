@@ -2,10 +2,14 @@
 
 #include <aqua_app/cli/cli_version.h>
 
+#include "aqua/config/control_config.h"
+#include "aqua/config/network_config.h"
+
 #include <cxxopts.hpp>
 
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <iostream>
 #include <string>
 
@@ -74,13 +78,13 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         ("request-audio-sample-rate", "Request the exact session format: sample rate in Hz. Must be set together with --request-audio-encoding and --request-audio-channels; omit all three to use the capture device's default format.",
             cxxopts::value<std::uint32_t>())
         ("default-pcm-packet-duration-ms", "Default packet duration in milliseconds for PCM streams: used by the session itself when --default-codec=pcm, and by any client that requests PCM without an explicit packet duration. The server derives F = floor(ms x sample_rate / 1000) and reports the actual duration in the handshake (44.1 kHz cannot represent 2 ms exactly: 88 frames = 1.995 ms). Must be finite and within (0, 100] ms. Default 2. Explicit --audio-packet-frames overrides the session F only.",
-            cxxopts::value<std::string>()->default_value("2"))
+            cxxopts::value<std::string>()->default_value(std::format("{:g}", aqua::config::DEFAULT_PCM_PACKET_MS)))
         ("default-opus-packet-duration-ms", "Default packet duration in milliseconds for Opus streams: used by the session itself when --default-codec=opus, and by any client that requests Opus without an explicit packet duration. The product menu is 2.5/5/10/20 ms only (48 kHz: 120/240/480/960 frames). Default 10. Explicit --audio-packet-frames overrides the session F only.",
-            cxxopts::value<std::string>()->default_value("10"))
+            cxxopts::value<std::string>()->default_value(std::format("{:g}", aqua::config::DEFAULT_OPUS_PACKET_MS)))
         ("allow-pcm-connection", "Allow clients to negotiate a PCM stream (true|false, default true). Use --allow-pcm-connection=false to refuse PCM; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. The value is a cxxopts boolean: true|false|1|0, always written with '=' (a bare --allow-pcm-connection means true).",
-            cxxopts::value<bool>()->default_value("true"))
+            cxxopts::value<bool>()->default_value(aqua::config::DEFAULT_ALLOW_PCM_CONNECTION ? "true" : "false"))
         ("allow-opus-connection", "Allow clients to negotiate an Opus stream (true|false, default true). Use --allow-opus-connection=false to refuse Opus; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. The value is a cxxopts boolean: true|false|1|0, always written with '=' (a bare --allow-opus-connection means true).",
-            cxxopts::value<bool>()->default_value("true"))
+            cxxopts::value<bool>()->default_value(aqua::config::DEFAULT_ALLOW_OPUS_CONNECTION ? "true" : "false"))
         ("audio-packet-frames", "Explicit session sample-frame count F, for dev/AB runs; 0 = derive F from the session default packet duration (the --default-*-packet-duration-ms of --default-codec). Overrides only the session F; per-stream clients still resolve their own codec's default duration unless they request one. Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). With --default-codec=opus only the product counts 120/240/480/960 are accepted. F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
         ("capture-source", "Capture direction; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device resolves in.",

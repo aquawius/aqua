@@ -160,7 +160,8 @@ public:
     };
     [[nodiscard]] JoinResult join(const StreamKey& key);
 
-    // 离开：subscribers -1；归零即释放 id（下次可复用）。
+    // 离开：subscribers -1；归零即从表中移除，id 不复用。
+    // id 从 1 起单调分配；同配置复用仅发生在条目仍存在时。
     // 返回 false 表示该 id 不存在（重复离开/未知 id）。
     bool leave(std::uint32_t stream_id);
 

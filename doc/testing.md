@@ -331,7 +331,6 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   一台无声卡 CI 机器上“全绿”不等于采集/回放路径真的执行过。有设备时应串行跑一次，
   确认 skip 数为 0（或在预期内）。
 - **Android**：没有 ctest、没有 `app/src/test` 或 `app/src/androidTest`；C API/JNI 只有 host
-- **Android**：没有 ctest、没有 `app/src/test` 或 `app/src/androidTest`；C API/JNI 只有 host
   冒烟 + 编译期 `static_assert`。配置负载的**装配逻辑**已抽到 host 可编译的
   `aqua_capi_jni_config.h`，由 `aqua_capi_test` 覆盖；但 `nativeCreate` 的 JNI 调用本身
   仍只在 Android 编译，真机 smoke（流协商、PCM/Opus、重连、设备切换）仍是手动项。

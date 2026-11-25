@@ -76,6 +76,20 @@ option(AQUA_BUILD_GUI "Build the desktop GUI client (aqua_client_gui: Dear ImGui
 # Windows host 亦可开启以构建 DLL 并运行冒烟测试。
 option(AQUA_BUILD_C_API "Build the client C API shared library (aqua_capi)" OFF)
 
+# 在进入子目录前校验目标组合，避免缺失 core 时到生成或链接阶段才失败。
+if (AQUA_BUILD_C_API AND NOT AQUA_BUILD_CLIENT_CORE)
+    message(FATAL_ERROR
+            "AQUA_BUILD_C_API=ON 需要 AQUA_BUILD_CLIENT_CORE=ON："
+            "aqua_capi 链接 aqua_client_core。请开启 client core，或关闭 C API。")
+endif ()
+
+if (AQUA_BUILD_APPS AND NOT (AQUA_BUILD_SERVER_CORE AND AQUA_BUILD_CLIENT_CORE))
+    message(FATAL_ERROR
+            "AQUA_BUILD_APPS=ON 需要同时开启 AQUA_BUILD_SERVER_CORE 与 "
+            "AQUA_BUILD_CLIENT_CORE：aqua_app 无条件创建两个 CLI 目标，"
+            "开启测试时测试也链接两端 core。请开启两端 core，或关闭 AQUA_BUILD_APPS。")
+endif ()
+
 ###################################### 测试基础设施 ########################################
 # GTest 与 CTest 由顶层统一准备，各 tests 子目录直接使用 GTest:: 目标。
 if (AQUA_BUILD_TEST)

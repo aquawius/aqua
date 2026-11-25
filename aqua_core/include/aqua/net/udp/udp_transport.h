@@ -250,7 +250,7 @@ private:
         // 预分配接收缓冲，避免收包路径堆分配。
         //
         // 尺寸必须按"对端**可能发来**多少"定，不能按"我们**接受**多少"定——这两个是不同
-        // 的关注点：UDP_MAX_DATAGRAM_BYTES(1412) 是 decode 侧的上限，超过就判 malformed；
+        // 的关注点：UDP_MAX_DATAGRAM_BYTES(1414) 是 decode 侧的上限，超过就判 malformed；
         // 而这个缓冲只要小于某个对端真发过来的 datagram，Windows 的 WSARecvFrom 就会
         // **返回 WSAEMSGSIZE**（UDP 不可靠、不支持 MSG_PARTIAL，多余数据直接丢弃）。
         // 那个错误不是"对端不可达"伪错误，会计入 rx_errors 并驱动 rx_consecutive_errors，
@@ -267,7 +267,7 @@ private:
         static_assert(RECV_BUF_SIZE >= aqua::config::UDP_MAX_DATAGRAM_BYTES,
             "receive buffer must cover the largest datagram decode can accept");
         // ……而且必须覆盖 **UDP 载荷的理论最大值**。这一条才是真正防回归的那条：
-        // 上一条挡不住"把缓冲缩到刚好装下协议上限"这种改法（1412 ≥ 1412 通过），
+        // 上一条挡不住"把缓冲缩到刚好装下协议上限"这种改法（1414 ≥ 1414 通过），
         // 而那恰恰是有害的那种 —— 见上面关于 WSAEMSGSIZE 的说明。UDP 最大载荷
         // 65507 是 IPv4 下 65535 减去 20B 头再减去 8B UDP 头的协议上界。
         static_assert(RECV_BUF_SIZE >= 65507,

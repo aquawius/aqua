@@ -11,6 +11,7 @@
 #include "aqua/audio/playback/playout/playout_types.h" // PlayoutState/DropReason 名字渲染
 #include "aqua/runtime/runtime_state.h"
 
+#include <cstdio>
 #include <format>
 #include <string>
 
@@ -489,7 +490,7 @@ std::string ClientSnapshotView::render_playback(const ClientDiagnosticsSnapshot&
         .rate("device_pull_silence_frames", pb_silence_, s.playback.pull_silence_frames)
         .field("format_stage_overflows", s.playback.format_stage_overflows)
         // · stale_events：事件归属契约的"唯一可观测量"（文档钦定，此前两个快照里都没有）
-        // · empty_event_skips：WASAPI 侧唯一的 underrun 信号（AAudio 有 xRun，Windows 没有）
+        // · empty_event_skips：WASAPI 事件到达时端点缓冲已满、无事可写而跳过渲染（不是 underrun）
         // · catchup_frames：上次事件时可写帧数，远大于引擎周期即"迟到了多少帧"
         // · callback_frames：几何地板的权威输入（stream 的回退值只是启动期近似）
         .rate("stale_events", pb_stale_, s.playback_ex.stale_events_dropped)

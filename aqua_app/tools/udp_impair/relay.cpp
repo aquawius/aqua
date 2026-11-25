@@ -41,16 +41,6 @@ std::uint16_t Relay::listen_port() const
     return socket_.local_endpoint().port();
 }
 
-bool Relay::client_learned() const
-{
-    return client_learned_;
-}
-
-asio::ip::udp::endpoint Relay::client_endpoint() const
-{
-    return client_;
-}
-
 void Relay::start_receive()
 {
     socket_.async_receive_from(asio::buffer(rx_buf_), sender_,

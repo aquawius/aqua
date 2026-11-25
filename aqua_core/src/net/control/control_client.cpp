@@ -67,8 +67,6 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     }
     // 同步 IO 的超时依赖 socket 选项（asio 的同步调用没有 deadline 参数）。
     set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
-    server_ip_ = ip;
-    server_port_ = port;
     log_debug_fmt("event=control.connected peer=\"{}:{}\"", aqua::log_quote(ip), port);
     return { };
 }

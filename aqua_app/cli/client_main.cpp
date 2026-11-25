@@ -61,7 +61,7 @@ int main(int argc, char** argv)
         // 播放参数的有效取值与来源：一行顶一次"参数到底生效没有"的问答。
         // 有意**不**挂在 AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG 下——它是启动期一次性
         // 诊断，而 Release 现场（两个调试宏都关）恰恰最需要它。后缀 cli =
-        // 命令行显式指定，default = 取 playout.config.h 的默认值。
+        // 命令行显式指定，default = 取 playout_config.h 的默认值。
         {
             const auto& prov = cfg.playout_option_provenance;
             aqua::log_debug_fmt("event=cli.playback_options capacity_ms={} capacity_source={} startup_target_ms={} startup_target_source={} floor_target_ms={} floor_target_source={} fixed_target_ms={} fixed_target_source={} stall_peak_cap_ms={:g} stall_peak_cap_source={} stall_decay_ms_per_sec={:g} stall_decay_source={} stall_threshold_ms={:g} stall_threshold_source={} stall_gate_source={} event_eval_threshold_ms={:g} event_eval_threshold_source={} event_eval_interval_ms={:g} event_eval_interval_source={} adaptive={} concealment={} splice={} splice_source={}",

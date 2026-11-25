@@ -138,14 +138,13 @@ enum class StatusCode : std::uint8_t {
     return "unknown";
 }
 
-// 客户端能力位（ConnectRequest.capabilities）。服务端用它们裁剪下发的 StreamProfile。
-// 未知位必须原样传输：能力位是前向兼容的，服务端只读 kKnownMask。
+// 客户端在 ConnectRequest.capabilities 中通告的能力位；当前不参与服务端 StreamProfile 裁剪。
+// 未知位必须原样传输：能力位是前向兼容的，不得据未知位拒绝请求。
 namespace capability {
 inline constexpr std::uint32_t kOpus = 1U << 0; // 能解 Opus 包
 // 1U << 1 已退休：TCP 媒体通道已删除（音频恒走 UDP，TCP 只承载信令）。
 // 位号保留不复用——旧客户端仍可能置这一位，复用会让它被误读成别的新能力。
-// 1U << 2 已退休：源静默改为静音样本，线上不再有零负载标记。位号保留不复用。
-inline constexpr std::uint32_t kTimelineMarkers = 1U << 2;
+inline constexpr std::uint32_t kTimelineMarkers = 1U << 2; // 能接收 PT=98 零负载时钟 marker
 inline constexpr std::uint32_t kKnownMask = kOpus;
 } // namespace capability
 

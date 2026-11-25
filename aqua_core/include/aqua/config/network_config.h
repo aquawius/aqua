@@ -67,8 +67,8 @@ inline constexpr double UDP_AUDIO_MAX_PACKET_MS = 100.0;
 
 // 包时长下限（ms）：包时长 = F / sample_rate。显式 F 可以小到让包率超出
 // pacing 的实现精度（等效退化成突发），交接队列也会按槽迅速溢出——例如
-// 7.1ch F32 @192kHz 取 F=43 → 0.224ms/包 ≈ 4464 包/s，而"交接队列 16 槽"
-// 只等于 3.6ms 音频。这类配置启动期直接拒绝，而不是静默跑起来疯狂丢帧。
+// 7.1ch F32 @192kHz 取 F=43 → 0.224ms/包 ≈ 4464 包/s，而"交接队列 32 槽"
+// 只等于约 7.2ms 音频。这类配置启动期直接拒绝，而不是静默跑起来疯狂丢帧。
 // 0.5ms（≤2000 包/s）允许到 8ch F32 @48kHz（0.896ms）与 stereo F32
 // @192kHz（0.91ms）。
 inline constexpr double UDP_AUDIO_MIN_PACKET_MS = 0.5;
@@ -105,7 +105,7 @@ inline constexpr std::uint32_t UDP_RX_BACKOFF_MAX_MS = 250;
 // start_keepalive 循环），所以真实周期 = interval + 控制请求耗时，控制请求最坏挂满 socket
 // 超时；连续 miss 满 config::CONTROL_KEEPALIVE_MISS_THRESHOLD = 3 次才判 TransportDead：
 //     最坏 (1000 + 2000) × 3 = 9000 ms 最快 1000 × 3 = 3000 ms
-// interval = config::CONTROL_KEEPALIVE_INTERVAL = 1000 ms（config/control.config.h），
+// interval = config::CONTROL_KEEPALIVE_INTERVAL = 1000 ms（config/control_config.h），
 // 控制请求上界 = config::CONTROL_IO_TIMEOUT = 2000 ms（同一头文件，control_client.cpp 使用）。
 // 也就是说本值 5000 小于客户端判死所需的最坏窗口。这**不会**误杀健康客户端：
 // 服务端摘 session 的前提是"5s 内没成功处理任何 Keepalive"，此时客户端的控制请求同样

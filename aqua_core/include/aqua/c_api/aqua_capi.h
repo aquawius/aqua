@@ -163,7 +163,8 @@ typedef struct {
     uint32_t request_opus_kbps;
 
     // ---- 播放窗口（全部毫秒；与 CLI --*-ms 同义）----
-    // 环形缓冲容量。必须 > 0（默认 110，见 aqua_client_get_playout_defaults）。
+    // 环形缓冲容量。必须 > 0（Core 默认 110，见 config::PLAYOUT_DEFAULT_CAPACITY_MS；
+    // C API 调用方须显式填写，运行期容量经 aqua_client_get_playout_snapshot 读取）。
     double capacity_ms;
     // 起步 target 抬升项（>= 0；0 = 只用几何地板）。只影响开播。
     double startup_target_ms;
@@ -248,7 +249,7 @@ typedef struct {
     char advertised_udp_address[64];
     uint16_t advertised_udp_port;
     // 会话格式（PCM 编码 / 声道 / 采样率 / 每包帧数 F）。
-    int32_t audio_encoding; // aqua::audio::PcmEncoding 数值
+    int32_t audio_encoding; // aqua::audio::AudioEncoding 数值
     uint32_t channels;
     uint32_t sample_rate;
     uint32_t frame_count;

@@ -65,8 +65,8 @@ jobs:
         with:
           cache-key-suffix: windows-x64
 
-      # --clean-after-build：每装完一个 port 就删掉 buildtrees，避免 grpc 依赖链
-      # 的中间产物把系统盘吃满（CI 里已实测 C1085 "No space left on device"）。
+      # --clean-after-build：安装每个 port 后清理 vcpkg buildtrees 中间产物，
+      # 避免构建临时文件占满磁盘；.vcpkg-cache 中的二进制包仍会保存。
       - name: Configure
         id: configure
         shell: pwsh
@@ -162,8 +162,8 @@ jobs:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
 
-      # host 侧的 x64-windows 依赖与 Windows job 相同；复用它的二进制缓存，
-      # 避免在发版时再冷编译一遍 ~19 GB 的 host grpc。
+      # Android 发版同样需要 arm64-android 的 vcpkg 依赖；先复用 Windows job 的
+      # x64-windows 二进制缓存，避免重复安装/编译可复用的 host 工具与依赖。
       - name: Restore host (windows-x64) vcpkg cache
         uses: actions/cache/restore@v6.1.0
         with:

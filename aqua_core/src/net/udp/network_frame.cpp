@@ -160,7 +160,7 @@ std::optional<NetworkFrame> NetworkFrame::decode(std::span<const std::byte> wire
 
     // RTP 音频包：首字节 0x80（V=2, P/X/CC=0）。
     if (std::to_integer<std::uint8_t>(wire[0]) == 0x80) {
-        // 12 字节是硬下限：时间线标记包正好 12 字节（零负载）。
+        // 14 字节是硬下限：时间线标记包正好 14 字节（12B RTP 头 + 2B 分片头，零负载）。
         if (wire.size() < kAudioHeaderBytes
             || wire.size() - kAudioHeaderBytes > config::UDP_AUDIO_PAYLOAD_BYTES) {
             return std::nullopt;

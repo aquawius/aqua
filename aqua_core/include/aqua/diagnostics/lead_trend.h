@@ -58,7 +58,7 @@ public:
     {
         Stats out;
         if (count_ < 2) {
-            out.samples = count_;
+            out.samples = static_cast<std::uint32_t>(count_);
             return out;
         }
         const auto horizon = last_ - kWindow;

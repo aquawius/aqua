@@ -283,8 +283,8 @@ std::expected<void, NetError> UdpTransport::set_remote(const asio::ip::udp::endp
     }
     // 与 bind 同一条规则：v4-mapped 目标必须在这里被拒绝。它归一化后是 v4，
     // 文本却是 v6，下面"按远端族选 socket"的分支会因此开出一条 AF_INET6 socket，
-    // 之后所有基于 `is_v4()` 的一致性判断都会错位。客户端侧的族自证（GrpcClient）
-    // 已经拒绝过这类地址，本层再拦一次，保证最底层不依赖上层。
+    // 之后所有基于 `is_v4()` 的一致性判断都会错位。transport 是底层公共 API，
+    // 所有 set_remote 调用（包括客户端）都在这里统一校验，不依赖上层先做地址族自证。
     if (!::aqua::net::is_native_family(remote.address(),
             ::aqua::net::effective_family(remote.address()))) {
         log_error_fmt("event=udp.remote_rejected peer=\"{}\" reason=v4_mapped_ipv6_literal",

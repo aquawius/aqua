@@ -91,7 +91,7 @@ enum class AquaAudioError(val code: Int, val label: String) {
     }
 }
 
-/** PCM 编码（与 core PcmEncoding 同数值）。 */
+/** PCM 编码（与 core AudioEncoding 同数值）。 */
 enum class AquaEncoding(val code: Int, val label: String, val bitsPerSample: Int) {
     INVALID(0, "未知", 0),
     PCM_S16LE(1, "PCM S16LE", 16),
@@ -276,6 +276,5 @@ class AquaClient(private val config: AquaNativeConfig) {
 
         // C API 错误码（AQUA_ERR_*）
         const val ERR_NOT_CONNECTED = 3
-        const val ERR_SWITCH_FAILED = 4
     }
 }

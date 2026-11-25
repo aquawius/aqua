@@ -143,10 +143,9 @@ jobs:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
 
-      # 交叉编译 arm64 时 vcpkg 还会构建 host 侧的 x64-windows 依赖（grpc 的
-      # protoc/cpp 插件等），这部分与 Windows job 完全相同。先恢复 Windows 的
-      # 二进制缓存，host 依赖直接解包，省掉约 19 GB buildtrees / 50 分钟冷编译，
-      # 磁盘峰值也随之降到只剩 arm64 目标依赖的量级。
+      # Android job 需要 arm64-android 的 vcpkg 依赖；先复用 Windows job 的
+      # x64-windows 二进制缓存，若 port 需要 host 工具或依赖，可直接解包复用。
+      # arm64-android 包仍由下面的独立缓存提供。
       - name: Restore host (windows-x64) vcpkg cache
         uses: actions/cache/restore@v6.1.0
         with:

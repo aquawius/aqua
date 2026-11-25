@@ -11,8 +11,7 @@
 namespace aqua::net {
 
 UdpClient::State::State(asio::io_context& ioc)
-    : ioc(ioc)
-    , strand(asio::make_strand(ioc))
+    : strand(asio::make_strand(ioc))
     , transport(std::make_shared<UdpTransport>(ioc))
 {
 }
@@ -406,7 +405,6 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                 st->heartbeat_ack_misses.store(0, std::memory_order_release);
                 st->liveness_failed = false;
                 st->on_liveness_failure = std::move(on_liveness_failure);
-                st->heartbeat_ack_misses.store(0, std::memory_order_release);
                 st->last_heartbeat_ack_ms.store(0, std::memory_order_release);
                 st->heartbeat_timer = std::make_unique<asio::steady_timer>(st->strand);
                 const auto local_endpoint = st->transport->local_endpoint();

@@ -460,10 +460,7 @@ bool ServerRuntime::start()
     // 打包时长的**实际值**由 F 反算（44.1k 上 2 ms 会落在 1.995 ms）。
     // 这是"请求是意图、回复是事实"的唯一权威点。
     {
-        const double actual_ms = effective_format_.sample_rate > 0
-            ? static_cast<double>(effective_packet_frames_) * 1000.0
-                / static_cast<double>(effective_format_.sample_rate)
-            : 0.0;
+        const double actual_ms = effective_format_.duration_ms(effective_packet_frames_);
         log_info_fmt("event=server.packet_duration requested={} actual_ms={:.3f} frame_count={} sample_rate_hz={} channels={} frame_bytes={}",
             config_.packet_frames != 0
                 ? std::string("frame_override")
@@ -574,7 +571,7 @@ bool ServerRuntime::start()
         stop_locked();
         return false;
     }
-    // 切换事务的生产者空档：丢弃旧流半帧残尾（不合成静音），解除墙钟锚点——
+    // 切换事务的生产者空档：close_stream() 丢弃 CaptureTimeline 的旧流墙钟锚点，
     // 新设备首块重新锚定。
     capture_manager_->set_producer_gap_hook([this]() noexcept {
         timeline_.close_stream();
@@ -794,10 +791,7 @@ bool ServerRuntime::start()
             udp_.served_families().to_string(),
             audio::media_codec_kind_name(config_.default_codec), effective_format_.channels,
             effective_format_.sample_rate, effective_packet_frames_,
-            effective_format_.sample_rate > 0
-                ? 1000.0 * static_cast<double>(effective_packet_frames_)
-                    / static_cast<double>(effective_format_.sample_rate)
-                : 0.0);
+            effective_format_.duration_ms(effective_packet_frames_));
         return true;
     }
     return false;
@@ -1066,7 +1060,8 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     }
 #endif
     // CaptureTimeline：块级 QPC 识别真实断流 → 媒体时间戳按墙钟推进；变长 block
-    // 重切成定长帧。它不合成样本，接收端欠载由客户端 JB concealment 承担。
+    // 重切成定长帧。它不合成样本；TimelineTick 只把无内容墙钟段折算为媒体时钟
+    // 跳变，接收端欠载由客户端 JB concealment 承担。
     // 块龄：块首样本的采集时刻。包从"被采集"到"入队"的延迟由它给出上界
     // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
     const auto block_qpc_ns = block.qpc_ns;

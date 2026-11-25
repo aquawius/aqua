@@ -71,7 +71,7 @@ class AquaService : Service() {
     private lateinit var mediaSession: MediaSessionCompat
 
     // 音频焦点：持有标志（请求/释放只做一次，避免重复 requestAudioFocus 叠加）。
-    // minSdk 26 = O，AudioFocusRequest（API 26+）恒可用，无需版本分支。
+    // minSdk 28 = P，AudioFocusRequest（API 26+）恒可用，无需版本分支。
     private var holdingAudioFocus = false
     private var lastFocusRequestAtMs = 0L
     private var focusFailureNotified = false

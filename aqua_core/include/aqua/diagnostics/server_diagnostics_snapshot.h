@@ -3,7 +3,7 @@
 
 // Server 诊断聚合快照：一次调用采集 ServerRuntime / capture / timeline /
 // AudioBlockRing / dispatcher / UdpServer / SessionManager 的全部诊断量。
-// CLI 调试日志与 C API（Android/GUI 前端）共用这一份字段契约。
+// CLI 诊断日志渲染使用这一份字段契约。
 //
 // 值语义 POD；各字段为原子近似读值（relaxed），多线程并发下字段之间不保证
 // 一致，仅供监控/显示使用，不用于控制决策。由
@@ -178,7 +178,7 @@ struct ServerDiagnosticsSnapshot {
                 return net::FamilySet { served_v4, served_v6 };
             }
 
-            // 两族合计（既有诊断口径：C API 的 net.rx/tx 与渲染的紧凑行都用它）。
+            // 两族合计（既有诊断口径：渲染的紧凑行使用它）。
             // 由两个分项相加得到，不额外维护第二份总量 —— 不存在漂移的可能。
             // tx_queue_depth 是瞬时量，取较大者（相加无意义）。
             [[nodiscard]] net::UdpTransportStats total() const noexcept

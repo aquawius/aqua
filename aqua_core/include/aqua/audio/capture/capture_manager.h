@@ -140,10 +140,9 @@ public:
     // 生产者空档通知（可选）。switch 事务中「旧流已 stop、新流未 start」的
     // 时刻调用一次，由控制线程执行。
     //
-    // 存在的理由：CaptureManager 按设计不触碰 packetizer，但采集端点切换后
-    // packetizer 里可能残留属于旧设备的半个 AudioFrame——若不清理，新设备的
-    // PCM 会把它补齐，导致一个 AudioFrame 混合两条时间线。清理动作归 runtime
-    // 所有（它持有 packetizer），本类只负责在正确的时刻通知。
+    // 存在的理由：设备切换空档不是源内容缺口。runtime 持有 CaptureTimeline，
+    // 在 hook 中调用 close_stream() 丢弃旧流墙钟锚点，由新设备首块重新锚定；
+    // 环内残帧由各流切分器自行处理。本类只负责在生产者空档时通知。
     //
     // hook 必须快速返回、不得抛异常、不得调用本类的任何方法。
     void set_producer_gap_hook(std::function<void()> hook) noexcept;
@@ -278,7 +277,7 @@ private:
     // 设备集合轮询（tick 第 1 步）。方向取决于 config.source，故在 start()
     // 建；device_manager_ 为空或方向为 NONE 时保持 nullopt，tick 跳过轮询。
     std::optional<DeviceSetPoller> device_poller_;
-    // 生产者空档通知（ServerRuntime 用它清理 packetizer 的半帧残留）。
+    // 生产者空档通知（ServerRuntime 用它丢弃 CaptureTimeline 的旧流墙钟锚点）。
     // 仅在控制线程调用（switch 事务内），不需要与查询同步。
     std::function<void()> producer_gap_hook_;
     std::shared_ptr<CallbackBundle> callbacks_;

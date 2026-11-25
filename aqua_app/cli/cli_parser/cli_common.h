@@ -157,25 +157,6 @@ inline std::string_view audio_encoding_name(audio::AudioEncoding encoding) noexc
 }
 inline constexpr std::uint32_t kMinPacketFrames = aqua::config::MIN_FRAMES_PER_SLOT;
 
-inline bool validate_ip_literal(const std::string& value, const char* option_name, bool allow_wildcard = true)
-{
-    if (value.empty()) {
-        std::cerr << "invalid " << option_name << ": value must not be empty\n";
-        return false;
-    }
-    try {
-        const auto address = ::aqua::net::parse_ip_address(value);
-        if (!allow_wildcard && address.is_unspecified()) {
-            std::cerr << "invalid " << option_name << ": address must be a concrete reachable IP\n";
-            return false;
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "invalid " << option_name << ": " << format_exception_message(e) << "\n";
-        return false;
-    }
-    return true;
-}
-
 inline const char* family_option_hint(::aqua::net::IpFamily family) noexcept
 {
     return family == ::aqua::net::IpFamily::V4 ? "IPv4" : "IPv6";

@@ -8,8 +8,9 @@
 // 亚槽余数（m ≠ k×F）由 m 携带，不再被槽量化丢掉。
 //
 // 兼容层：未喂 set_packet_start 时 m 默认 k×F（对齐流），此时 sequence()=k、
-// offset()=P−k×F、advance() 按 F 网格跨槽——与旧的槽量化行为完全一致，
-// 现有 pull/测试不变。当前 pull 未喂真实 m；后续切换到帧粒度。
+// offset()=P−k×F、advance() 按 F 网格跨槽——与旧的槽量化行为一致。
+// 当前 controller 的 pull 会喂入 PacketStorePullResult.media_frame 的精确 m；
+// 未喂路径保留给 legacy 与直接使用 clock 的调用方。
 //
 // 只做换算与状态，不含策略。epoch：每次重锚 +1（诊断/对账区分时间线跳变）。
 

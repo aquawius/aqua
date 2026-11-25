@@ -195,12 +195,17 @@ aqua/
 | `AQUA_BUILD_SERVER_CORE` | ON | server 侧核心 |
 | `AQUA_BUILD_CLIENT_CORE` | ON | client 侧核心 |
 | `AQUA_BUILD_TEST` | ON | GTest 目标；server/client 任一关闭时测试跳过并给 warning |
-| `AQUA_BUILD_APPS` | ON | 是否把 `aqua_app` 加入构建（CLI、GUI 与 host 工具都在这个子目录里） |
+| `AQUA_BUILD_APPS` | ON | 是否把 `aqua_app` 加入构建（CLI、GUI 与 host 工具都在这个子目录里）；当前需同时开启 server/client 两端 core |
 | `AQUA_BUILD_GUI` | ON | 桌面 GUI target；需 manifest feature `gui` |
-| `AQUA_BUILD_C_API` | OFF | C API / JNI 共享库；Windows preset 与 Android preset 打开 |
+| `AQUA_BUILD_C_API` | OFF | C API / JNI 共享库；依赖 client core；Windows preset 与 Android preset 打开 |
 | `AQUA_SERVER_RT_DEBUG_LOG` | OFF | server 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
 | `AQUA_CLIENT_RT_DEBUG_LOG` | OFF | client 音频 RT 链同步日志；**破坏 RT 契约，仅开发** |
 | `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | OFF | 决策层日志；不在音频 RT 线程，但每包路径带锁格式化 |
+
+组合约束在 configure 期强制：`AQUA_BUILD_C_API=ON` 需要 `AQUA_BUILD_CLIENT_CORE=ON`；
+`AQUA_BUILD_APPS=ON` 当前需要两端 core 同时开启，因为 `aqua_app` 无条件创建两个 CLI 目标，
+开启测试时测试也链接两端 core。根 `CMakeLists.txt` 对不满足的组合直接报 `FATAL_ERROR`；
+默认选项与 Android preset 均满足上述约束。
 
 平台后端按条件编入：WASAPI 仅 Windows，AAudio 仅 Android。Linux/macOS 可以 configure/build，
 但 `create_capture()` / `create_playback()` 返回 `nullptr`：设备列表为空，无法建立可播放会话。
@@ -272,10 +277,12 @@ Android **不消费 CMake 变量**：`app/build.gradle.kts` 直接读取根 `CMa
 
 - 代码版本是 **0.5.0**，没有任何代码路径把预发布后缀写进版本头、二进制、
   Android `versionName` 或 C API 返回值。
-- 仓库里的预发布 tag 是 `0.5.0-alpha1` … `0.5.0-alpha4`：alpha1/alpha3/alpha4 是附注
+- 仓库里的预发布 tag 是 `0.5.0-alpha1` … `0.5.0-alpha6`：alpha1/alpha3/alpha4 是附注
   tag，alpha2 是轻量 tag，分别指向 0.5.0 迭代的里程碑提交（alpha4 指向 P6a 之前的
-  1021 用例提交）。`0.5.0-alpha5` 指向毫秒口径收口与审计修复后的提交（1073/1073），
-  由 owner 复核本次审计修复后再打。它们都**不参与构建**，也不改变任何产物版本；
+  1021 用例提交）。`0.5.0-alpha5` 指向毫秒口径收口与审计修复后的提交（1073/1073）。
+  `0.5.0-alpha6` 是轻量 tag `d42baca`（2026-11-24），提交说明为
+  `fix(playout): conceal sub-slot holes from pre-hole PCM`；Debug 与 Release 各
+  1091/1091（serial 与 `-j6` 并行）。它们都**不参与构建**，也不改变任何产物版本；
   不要从 tag 名推断代码里存在 alpha 版本字段——不存在。
 - 正式发布只走 `v<x.y.z>`（§8）；预发布 tag 不带 `v` 前缀，不会命中 release
   workflow。版本字段和 tag 的发布约束见 §8。
@@ -426,11 +433,13 @@ git push origin v0.5.0
 `AQUA_VERSION` 完全一致的 tag。push 后 workflow 构建 Windows Release 包与 Android release
 APK，然后创建 GitHub Release。
 
-**关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha5`）：**
+**关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha6`）：**
 
 - 它们是**纯 tag / 内部里程碑，不是发布版本号**。alpha1/alpha3/alpha4 是附注 tag，
   alpha2 是轻量 tag；alpha4 指向 P6a 之前的 1021/1021 提交，alpha5 指向
-  毫秒口径收口与审计修复提交（1073/1073）。
+  毫秒口径收口与审计修复提交（1073/1073）。alpha6 是轻量 tag `d42baca`
+  （2026-11-24），提交说明为 `fix(playout): conceal sub-slot holes from pre-hole PCM`；
+  Debug 与 Release 各 1091/1091（serial 与 `-j6` 并行）。
 - 它们都不带 `v` 前缀，`release.yml` 的 `tags: ["v*"]` 不会命中；即使手动 dispatch
   这些 tag，版本校验要求 `RELEASE_TAG == v0.5.0`，也会拒绝。
 - 代码版本仍是 0.5.0；CMake 版本头、CLI `--version`、C API `aqua_version()`、Android

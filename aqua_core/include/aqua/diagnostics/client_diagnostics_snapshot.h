@@ -146,7 +146,8 @@ struct ClientDiagnosticsSnapshot {
         // 时间戳跳变）分开计;两者都推进 epoch。epoch > reanchor_count 即由此而来。
         std::uint64_t stream_restart_reanchors = 0;
         // 掩盖分类：源断档静音槽（marker 佐证，不碰解码器状态）/ 网络丢包
-        // PLC/fill 槽。源断档永不抬 target，网络丢包才快攻抬 T。
+        // PLC/fill 槽。源断档与网络丢包都不直接抬 target；网络 loss 仅参与
+        // 干净窗口门控，不触发快攻。
         std::uint64_t conceal_source_slots = 0;
         std::uint64_t conceal_loss_slots = 0;
         // 渲染断流（设备回调空档 > 端点几何阈值）触发的恢复次数。
@@ -166,7 +167,7 @@ struct ClientDiagnosticsSnapshot {
         double bl_ewma_ms = 0.0;     // 速率环滤波后水位（ms，PI 实际输入）
         double rate_integral = 0.0;  // PI 积分项（相对量；稳态 → drift_true − drift_ff）
         double drift_floor_ms = 0.0; // T 地板漂移项（ms；与几何地板取 max 后驱动 T）
-        // 锁死归因观测（C API 33–40 / 索引 32–39，末尾追加）。
+        // 锁死归因观测（仅诊断，不参与控制）。
         std::uint32_t playout_state = 0;        // audio::PlayoutState 0–6
         std::uint64_t play_floor_slot = 0;      // store 落地 play floor（have=false → 0）
         std::int64_t arrival_ahead_slots = 0;   // ah=A−H_slot=frontier−floor(media_frontier/F)−1（槽单位、向下取整，<1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，锁死最早期指标）
@@ -213,7 +214,7 @@ struct ClientDiagnosticsSnapshot {
     // ---- 目标水位的决策输入（回答"target 为什么是这个值"）----
     struct PlayoutDecision {
         // false = 固定 target 模式：--fixed-target-ms > 0（毫秒权威），或
-        // C ABI `jb_fixed_target != 0` / GUI 的旧布尔（历史固定 4 槽）。固定模式下
+        // 兼容的旧布尔（历史固定 4 槽）。固定模式下
         // 自适应评估整体不运行（tail/stall 仍观测，但不进 T）。
         bool adaptive = false;
         double fixed_target_ms = 0.0; // >0 = 请求的固定毫秒值；旧 4 槽模式为 0
@@ -246,9 +247,6 @@ struct ClientDiagnosticsSnapshot {
 
     // =====================================================================
     // 以下扩充字段排在 switch_seq 之后（组内加字段会挪动后续偏移，不要那样做）。
-    // 注意：C API 的"末尾追加"只在**随库一起发布的 JNI/Kotlin**方向安全——
-    // `aqua_client_get_diagnostics` 按本库 sizeof 写满调用方缓冲区，新库 + 旧
-    // 调用方结构体仍会越界；它不是通用二进制 ABI 承诺。见 aqua_capi.h 的约定。
     //
     // 统一单位规则：**内部计量一律 frames / slots / ns**，任何 *_ms 只在
     // 快照边界按 F/sample_rate 派生（音频格式会变，ms↔帧的换算随之变化，
@@ -347,7 +345,7 @@ struct ClientDiagnosticsSnapshot {
     struct RemoteFormat {
         std::uint32_t sample_rate = 0;
         std::uint32_t channels = 0;
-        std::int32_t encoding = 0; // audio::PcmEncoding
+        std::int32_t encoding = 0; // audio::AudioEncoding
         std::uint32_t bitrate_kbps = 0;
         std::uint32_t frame_count = 0; // 每包采样帧数 F（槽→ms 换算的另一个输入）
     } remote;

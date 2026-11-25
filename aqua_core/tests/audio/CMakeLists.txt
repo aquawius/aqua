@@ -2,6 +2,8 @@
 # audio 模块测试：领域模型（audio_format / audio_frame）+ WASAPI 设备后端。
 # 与 net / logger 测试一致，统一使用 Google Test（GTest::gtest_main + gtest_discover_tests）。
 
+find_package(Threads REQUIRED) # std::thread（Linux 需 -pthread）
+
 add_executable(aqua_audio_tests
         audio_format_test.cpp
         duration_test.cpp
@@ -22,6 +24,7 @@ add_executable(aqua_audio_tests
 target_link_libraries(aqua_audio_tests PRIVATE
         aqua_core_base
         GTest::gtest_main
+        Threads::Threads
 )
 
 include(GoogleTest)
@@ -72,6 +75,7 @@ add_executable(aqua_playout_tests
 target_link_libraries(aqua_playout_tests PRIVATE
         aqua_client_core
         GTest::gtest_main
+        Threads::Threads
 )
 
 include(GoogleTest)
@@ -86,6 +90,7 @@ add_executable(aqua_playback_manager_tests
 target_link_libraries(aqua_playback_manager_tests PRIVATE
         aqua_client_core
         GTest::gtest_main
+        Threads::Threads
 )
 
 include(GoogleTest)
@@ -113,6 +118,7 @@ add_executable(aqua_capture_manager_tests
 target_link_libraries(aqua_capture_manager_tests PRIVATE
         aqua_server_core
         GTest::gtest_main
+        Threads::Threads
 )
 
 include(GoogleTest)

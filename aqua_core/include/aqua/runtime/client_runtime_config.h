@@ -41,11 +41,12 @@ struct ClientRuntimeConfig {
     // 与 playout_floor_target_ms 互斥：固定模式不评估 floor，静默忽略不可接受。
     // 连接属性（播放窗口构造时确定），运行期不可切换。
     double playout_fixed_target_ms = 0.0;
-    // 旧自适应布尔（历史字段，**CLI 不再写**）：C ABI `jb_fixed_target` 与 GUI 仍写它。
+    // 旧自适应布尔（历史字段，**CLI 不再写**）：C API v3 无对应字段，装配时由
+    // playout_fixed_target_ms 推导；GUI 仅在旧设置迁移兼容路径写入。
     // 语义已收窄为"历史固定 4 槽模式"：false 且 playout_fixed_target_ms <= 0 时，
     // 起步取 PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS（4 槽，不是毫秒映射，也不套 T_max
     // 的毫秒校验）。有效自适应 = playout_fixed_target_ms <= 0 && playout_adaptive_target；
-    // 生产/CLI 的权威开关是上面的毫秒字段。
+    // 生产/CLI/C API v3 的权威开关是上面的毫秒字段。
     bool playout_adaptive_target = true;
     // ---- 现场调优旋钮（仅自适应 target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
@@ -77,10 +78,12 @@ struct ClientRuntimeConfig {
     // 推多高。毫秒口径与 ptime 解耦：12 在 2ms/5ms 包时长下都是 12ms。
     // >= 0 = 直接采用（**0 = 关闭 stall 峰值项**）；<0 = 用策略默认 44ms。
     double playout_stall_peak_cap_ms = -1.0;
-    // 旧槽口径（C ABI `jb_stall_peak_cap_slots` / GUI 预设）——CLI 不再写入。
+    // 旧槽口径（Core 内部兼容字段）——CLI、GUI 与 C API v3 均不再暴露；
+    // C API v3 装配时固定为 -1，只读上面的毫秒字段。
     // 仅当 `playout_stall_peak_cap_ms < 0` 时回退到这里：>0 = 槽覆盖（× packet_ms
     // 换算成 ms），0 = 关闭 stall 峰值项，<0 = 策略默认 44ms
-    // （= 旧 12 槽 @3.65ms 的物理值）。C ABI/GUI 行为因此不变。
+    // （= 旧 12 槽 @3.65ms 的物理值）。该回退只服务直接装配 ClientRuntimeConfig 的
+    // 内部/C++ 调用方，不构成 C API v3 字段。
     double playout_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--stall-decay-ms-per-s`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
@@ -94,11 +97,12 @@ struct ClientRuntimeConfig {
     // 默认 -1；auto 与旧的"5 包周期 + 15ms 地板"逐位等价，默认行为不变。
     // 非有限值由 validate_client_playout_config 拒绝。
     double estimator_stall_threshold_ms = config::ESTIMATOR_STALL_THRESHOLD_AUTO_MS;
-    // 旧包周期口径（C ABI `jb_stall_threshold_packets` / GUI 预设）——**CLI 不再
-    // 写入**，只为本兼容路径保留。仅在 `estimator_stall_threshold_ms < 0` 时参与
-    // 解析：>0 且非默认 5.0 = 包周期门（× packet_ms，仍套 15ms 地板），0 = 关检测，
+    // 旧包周期口径（Core 内部兼容字段）——CLI、GUI 与 C API v3 均不再暴露；
+    // C API v3 装配时固定为默认 5.0，只读上面的毫秒字段。该字段仅服务直接装配
+    // ClientRuntimeConfig 的内部/C++ 调用方。仅在 `estimator_stall_threshold_ms < 0`
+    // 时参与解析：>0 且非默认 5.0 = 包周期门（× packet_ms，仍套 15ms 地板），0 = 关检测，
     // 其余（含默认 5.0 与负值）= auto。默认 5.0 与 auto 公式完全一致，所以
-    // 零初始化/未配置的 C ABI/GUI 行为不变。取值理由见
+    // 未配置的内部/C++ 调用方行为不变。取值理由见
     // config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
     double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
@@ -111,7 +115,8 @@ struct ClientRuntimeConfig {
     double event_eval_stall_peak_ms = config::PLAYOUT_EVENT_EVAL_STALL_PEAK_MS;
     double playout_event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
     // 每个播放数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
-    // 只用于启动时那一行 effective config 诊断，不参与任何运行时决策。
+    // 用于启动诊断；startup_target 还参与 fixed-target 下“启动 target 被忽略”的警告判定，
+    // 其余来源标志不参与运行时决策。
     struct PlayoutOptionProvenance {
         bool capacity = false;
         bool startup_target = false;
@@ -125,8 +130,8 @@ struct ClientRuntimeConfig {
         bool splice = false;
     };
     PlayoutOptionProvenance playout_option_provenance;
-    // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API
-    // `jb_disable_concealment` 反向）。开 = 缺槽由 PCM 时间域渲染器或 Opus
+    // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API v3 正向字段
+    // `concealment`）。开 = 缺槽由 PCM 时间域渲染器或 Opus
     // 解码器 PLC 顶替；关 = **两种**掩盖都不执行，缺帧直接静音（v1 行为）。
     // 连接属性，运行期不可切换。
     bool playout_concealment = true;

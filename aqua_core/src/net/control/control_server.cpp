@@ -45,8 +45,6 @@ public:
 
     // 最近一次 Connect 建立的会话（Disconnect 后清空；仅诊断用）。
     std::uint32_t session_id = 0;
-    // 协商得到的流（0 = 未走协商）。
-    std::uint32_t stream_id = 0;
 
     void send(std::vector<std::byte> wire)
     {
@@ -516,7 +514,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         } else {
             // 上一轮的会话已被 reaper 回收（流也一并释放了）：把它忘掉，允许重新握手。
             connection->session_id = 0;
-            connection->stream_id = 0;
             const auto session_id = sessions_.create_session(connection->family(), request.client_name);
             if (!session_id) {
                 ack.status = StatusCode::Internal;
@@ -560,7 +557,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     ack.frame_count = outcome.entry.packet_frames;
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
-                    connection->stream_id = outcome.entry.stream_id;
                     // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
                     (void)sessions_.set_session_stream(*session_id, outcome.entry.stream_id);
                 }
@@ -581,8 +577,8 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         if (!decode_message(body, request)) {
             ack.status = StatusCode::InvalidArgument;
         } else {
-            // 流引用归**被删除的那个 session** 所有，不是"这条连接记得的 id"：
-            // 用 connection->stream_id 会在 Disconnect 指向别的 session 时释放错的流。
+            // 流引用归**被删除的那个 session** 所有：按请求的 session_id 查询其绑定，
+            // 不能假设 Disconnect 的目标就是这条连接当前记住的会话。
             std::uint32_t released_stream = 0;
             if (const auto info = sessions_.get_session(request.session_id)) {
                 released_stream = info->stream_id;
@@ -597,7 +593,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
             }
             if (connection->session_id == request.session_id) {
                 connection->session_id = 0;
-                connection->stream_id = 0;
             }
             ack.status = StatusCode::Ok;
         }

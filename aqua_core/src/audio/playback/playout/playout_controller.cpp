@@ -816,7 +816,7 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
             && starving && fill_growing;
         // 发布窗内 late 分数 / fill 增长给 pull 线程卡死判据（口径复用）。
         late_fraction_pct_.store(late_win_count_ >= kLateWinMinSamples
-                ? late_win_lates_ * 100 / late_win_count_ : 0u,
+                ? static_cast<std::uint32_t>(late_win_lates_ * 100 / late_win_count_) : 0u,
             std::memory_order_relaxed);
         fill_growing_.store(fill_growing, std::memory_order_relaxed);
     }
@@ -2077,13 +2077,13 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         ? store_->media_frontier() + frame_count_
         : (highest + 1) * frame_count_;
     const auto target_slots = startup_target_slots();
-    const auto target_frames = static_cast<std::uint64_t>(target_slots) * frame_count_;
+    const auto startup_target_frames = static_cast<std::uint64_t>(target_slots) * frame_count_;
 
     bool ready;
     if (u64_media) {
-        // u64：exact BL（帧）>= target_frames 才开播（修此前发现的槽 gate 5<6 holding 失配）。
+        // u64：exact BL（帧）>= startup_target_frames 才开播（修此前发现的槽 gate 5<6 holding 失配）。
         const auto bl = content_head > media_before ? content_head - media_before : 0ull;
-        ready = clock_.seeded() && (started_ || bl >= target_frames);
+        ready = clock_.seeded() && (started_ || bl >= startup_target_frames);
     } else {
         ready = clock_.seeded()
             && policy_.ready_to_play(clock_.seeded(), started_,
@@ -2107,8 +2107,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         started_now = true;
         if (u64_media) {
             // u64：精确落点 P=H−T（帧），jump_to_media 保留槽内偏移。
-            if (target_frames != 0 && content_head > target_frames) {
-                const auto desired_media = content_head - target_frames;
+            if (startup_target_frames != 0 && content_head > startup_target_frames) {
+                const auto desired_media = content_head - startup_target_frames;
                 if (desired_media > clock_.media_frames()) {
                     const auto k = desired_media / frame_count_;
                     store_->advance_play_floor_to(k);
@@ -2355,9 +2355,9 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 const auto cap_frames = static_cast<std::uint64_t>(
                     policy_.config().max_plc_slots(packet_ms())) * frame_count_;
                 if (*m_next - P > cap_frames) {
-                    const auto t_frames = static_cast<std::uint64_t>(
+                    const auto target_frames = static_cast<std::uint64_t>(
                         current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
-                    const auto jump_to = *m_next >= t_frames ? *m_next - t_frames : P;
+                    const auto jump_to = *m_next >= target_frames ? *m_next - target_frames : P;
                     if (jump_to > P) {
                         const auto n = static_cast<std::uint32_t>(
                             std::min<std::uint64_t>(jump_to - P, complete_frames - produced));
@@ -2475,7 +2475,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                             }
                         }
                         produced += n;
-                        clock_.advance(n);
+                        (void)clock_.advance(n);
                         continue;
                     }
                     plc_fail_slots_.fetch_add(1, std::memory_order_relaxed);
@@ -2502,7 +2502,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                     hole_recovery_last_[ch] = sample_at(frame, ch);
                 }
             }
-            clock_.advance(hole); // P→m，不跨包尾
+            (void)clock_.advance(hole); // P→m，不跨包尾
             if (!real_slot_history_pending_ && clock_.media_frames() == m
                 && hole_recovery_pending_) {
                 apply_hole_recovery_splice();
@@ -2638,8 +2638,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         lead_hist_[bucket].fetch_add(1, std::memory_order_relaxed);
         lead_samples_.fetch_add(1, std::memory_order_relaxed);
         const auto initial_slots = policy_.config().initial_target_slots(packet_ms());
-        const double target_ms = static_cast<double>(initial_slots) * packet_ms();
-        if (initial_slots != 0 && lead_ms > 2.0 * target_ms) {
+        const double initial_target_ms = static_cast<double>(initial_slots) * packet_ms();
+        if (initial_slots != 0 && lead_ms > 2.0 * initial_target_ms) {
             lead_over_double_target_.fetch_add(1, std::memory_order_relaxed);
         }
     }

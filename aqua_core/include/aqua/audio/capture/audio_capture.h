@@ -60,8 +60,8 @@ struct AudioCaptureInfo {
 //   Active    —— 最近一次真实 packet 非 SILENT；
 //   Silent    —— 最近一次真实 packet 带 SILENT flag，engine 时间轴仍在推进；
 //   Quiescent —— 超过阈值没有真实 packet（loopback quiescence 等）。
-// Quiescent 不是故障：backend 只上报事实，不合成样本；静音样本与时间轴由
-// CaptureTimeline 负责，接收端欠载由播放侧 concealment 负责。
+// Quiescent 不是故障：backend 与 CaptureTimeline 都不合成样本；TimelineTick 只把
+// 无内容墙钟段折算为媒体时钟跳变，接收端欠载由播放侧 concealment 负责。
 enum class AudioCaptureState : std::uint8_t {
     Active,
     Silent,

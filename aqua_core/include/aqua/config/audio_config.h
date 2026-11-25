@@ -8,9 +8,9 @@
 // 和“协议契约”混成一张表。
 //
 // 已经存在的相邻默认值仍在各自 feature 配置头：
-//   - 打包时长 / UDP 端口 / 会话超时：aqua/config/network.config.h
-//   - 控制面端口 / keepalive：aqua/config/control.config.h
-//   - playout 容量 / target / 事件评估：aqua/config/playout.config.h
+//   - 打包时长 / UDP 端口 / 会话超时：aqua/config/network_config.h
+//   - 控制面端口 / keepalive：aqua/config/control_config.h
+//   - playout 容量 / target / 事件评估：aqua/config/playout_config.h
 
 #include "aqua/audio/audio_format.h"
 

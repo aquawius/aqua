@@ -22,8 +22,6 @@ public:
         asio::ip::udp::endpoint upstream, std::uint16_t listen_port);
 
     std::uint16_t listen_port() const;
-    bool client_learned() const;
-    asio::ip::udp::endpoint client_endpoint() const;
 
     void discard(const std::vector<std::uint64_t>& ids);
     void clear_pending();

@@ -514,7 +514,7 @@ void AudioNetworkDispatcher::send_run(std::stop_token st) noexcept
                     catchup_frames_.fetch_add(static_cast<std::uint64_t>(sent - 1),
                         std::memory_order_relaxed);
                     auto prev_max = max_burst_.load(std::memory_order_relaxed);
-                    while (sent > prev_max
+                    while (static_cast<std::uint32_t>(sent) > prev_max
                         && !max_burst_.compare_exchange_weak(prev_max, static_cast<std::uint32_t>(sent),
                             std::memory_order_relaxed)) {
                     }

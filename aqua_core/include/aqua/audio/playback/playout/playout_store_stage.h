@@ -16,8 +16,6 @@
 
 #include "aqua/audio/playback/playout/rate_actuator.h"
 #include "aqua/audio/playback/playout/stream_resampler.h"
-#include "aqua/audio/playback/playout/playout_controller.h"
-#include "aqua/audio/playback/playback_format_stage.h"
 #include "aqua/config/audio_config.h"
 
 #include <atomic>
@@ -27,6 +25,8 @@
 #include <vector>
 
 namespace aqua::audio {
+
+class PlayoutController;
 
 struct StorePlaybackConfig {
     std::uint32_t frame_bytes = 0;

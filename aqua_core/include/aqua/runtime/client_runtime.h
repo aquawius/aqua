@@ -286,7 +286,6 @@ private:
     // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。
     audio::StorePlaybackStage store_stage_;
-    bool rate_control_enabled_ = false;
     double packet_ms_ = 0.0;
     // 源帧积分器：每拍累加 k/ratio，取整后作为这一拍从 JB 拉的帧数。
     // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
@@ -300,15 +299,9 @@ private:
     mutable std::array<std::atomic<std::uint32_t>, kAgeBuckets> age_hist_ { };
     void accumulate_playout_age(std::uint64_t age_ns) noexcept;
     [[nodiscard]] double playout_age_p99_ms() const noexcept;
-    // 两条传输共用的到达观测链（estimator → controller → target）。
-    // UDP 路径由 UdpClient 的 observer 驱动，TCP 路径在收帧回调里直接调它。
-    // 序号是 u64 媒体帧序号（frame_index），与 ArrivalObserver 同型。
-    std::function<void(std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t)> arrival_observer_;
     mutable diagnostics::LeadTrend lead_trend_;
     // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
     mutable std::chrono::steady_clock::time_point anchor_at_ { };
-    // 源静默标记用的零填充槽（F × frame_bytes，setup_playback 时按格式填充）。
-    std::vector<std::byte> silence_slot_;
     net::UdpClient udp_;
     // 解码边界：UDP receive strand 上把 payload 解成 F 帧 PCM。
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
@@ -321,10 +314,8 @@ private:
     // 窗口几何（start 时按会话格式解析一次；容量槽数的唯一成员，诊断与日志都读它）。
     std::uint32_t playout_capacity_slots_ = 0;
     double playout_initial_target_ms_ = 0.0;
-    mutable std::atomic<std::uint64_t> psv_silence_ { 0 };
     mutable std::atomic<std::uint64_t> psv_missing_ { 0 };
     mutable std::atomic<std::uint64_t> psv_marker_ { 0 };
-    mutable std::atomic<std::uint64_t> psv_reanchor_ { 0 };
     mutable std::atomic<std::uint64_t> psv_late_ { 0 };
     mutable std::atomic<std::uint64_t> psv_oow_ { 0 };
     mutable std::atomic<std::uint64_t> psv_plc_ { 0 };

@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- gRPC(控制面) + UDP(数据面) 均需联网 -->
+    <!-- 自有 TCP 控制面（v3 二进制协议）+ UDP 音频数据面均需联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 设置页"忽略电池优化"跳系统授权页（项目侧载分发，需长时后台播放） -->
     <uses-permission

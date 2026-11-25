@@ -314,7 +314,7 @@ TEST(PlayoutDecoderTest, DecodeBudgetOverManyPackets)
     // 一槽预算 5 ms（F=240 @48k），门槛取 50%。
     // 只断言 p99：墙钟 max 会被调度抢占污染（实测 8.4 ms 离群），不适合作 CI 断言。
     // 手动基准（不进 ctest）：Release 空闲时跑本用例，人工确认 max < 5 ms：
-    //   cmake --build --preset windows-x64-release && .\cmake_build\windows-x64-release\aqua_core\tests\audio\Release\aqua_jitter_buffer_tests.exe --gtest_filter=PlayoutDecoderTest.DecodeBudgetOverManyPackets
+    //   cmake --build --preset windows-x64-release && .\cmake_build\windows-x64-release\aqua_core\tests\audio\Release\aqua_playout_tests.exe --gtest_filter=PlayoutDecoderTest.DecodeBudgetOverManyPackets
     EXPECT_LT(timing.p99_us, 1000.0) << "解码 p99 超过一槽预算的 20%";
 }
 

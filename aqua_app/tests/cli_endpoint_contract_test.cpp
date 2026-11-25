@@ -1,7 +1,7 @@
 // CLI 前端与 Core 的端点契约。
 //
-// 由来：客户端的端点规则一度有**三份**实现 —— 服务端的 parser 用 cli_common.h 的
-// validate_ip_literal、客户端 parser 手抄了一份、Core 有 validate_client_endpoint。
+// 由来：客户端的端点规则一度有**三份**实现 —— 服务端 parser 的本地辅助函数、
+// 客户端 parser 手抄了一份、Core 有 validate_client_endpoint。
 // 客户端那份漏了 v4-mapped，于是
 //
 //     aqua_client_cli --server-ip ::ffff:127.0.0.1

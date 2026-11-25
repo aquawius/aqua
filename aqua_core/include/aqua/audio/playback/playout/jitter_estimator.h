@@ -65,17 +65,18 @@ struct JitterEstimates {
     std::uint64_t loss_gap_packets = 0; // 丢包累计缺失包总数
     // 源虚拟跳变（CaptureTimeline 在断档处 seq+ts 同步跳过）：seq 跳了 N 槽、ts 恰好
     // 跳 N×F、到达间隔与发送间隔一致（diff≈0）。这不是网络丢包/断流，单独计数，
-    // 不进 gap_events、不抬 stall 峰值。与丢包不可完全区分（见 observe 注释），
-    // 低丢包链路上把这类成比例跳变归源跳变是正确取舍。
+    // 不进 gap_events、不抬 stall 峰值。恢复音频前的 marker 提供权威证据；缺 marker
+    // 时不再用成比例启发式判源跳变，相应缺口按 stall/loss 规则分类。
     std::uint64_t timeline_gap_events = 0; // 源跳变事件数
     std::uint64_t timeline_gap_packets = 0; // 源跳变累计跳过槽数
-    // ---- 时钟 marker 佐证（仅观测，不改分类;后续才据此切换判别）----
-    // marker 在源跳变恢复前 flush 上线，故"跳变前是否刚收到 marker"是跳变的显式证据。
-    // 下面三个计数把成比例启发式与 marker 证据并列，供两机实测对比一致率：
+    // ---- 时钟 marker 佐证（权威参与分类）----
+    // marker 在源跳变恢复前 flush 上线，是 source_skip 的权威证据：有 marker 的
+    // seq 缺口归源跳变；无 marker 的缺口按 stall/loss 规则处理，不再靠成比例启发式猜。
+    // marker 对任意 seq_gap 生效（含 seq_gap==1 的亚包跳变）。下列计数把权威分类
+    // 与影子成比例启发式并列，供 A/B 对照；marker 丢失导致的误判由 mk_heur 监测。
     std::uint64_t markers_noted = 0; // estimator 收到的 marker 总数
-    // marker 权威：source_skip = 有 marker 佐证。下列为与影子成比例启发式的 A/B 对照。
     std::uint64_t marker_confirmed_skips = 0; // marker 判源跳变 且 影子启发式同意（成比例）
-    std::uint64_t marker_heuristic_only_skips = 0; // 无 marker（判丢包）但影子启发式会判跳变（marker 丢失回归信号）
+    std::uint64_t marker_heuristic_only_skips = 0; // 无 marker（不判源跳变）但影子启发式会判跳变（marker 丢失回归信号）
     std::uint64_t marker_only_skips = 0; // marker 判源跳变 但 影子启发式漏判（非成比例/亚包跳变）
     // stall（网络延迟断流，三分类之一）：超出发送时间轴的量
     // excess = 到达间隔 − 发送间隔 **严格**超过 stall 阈值。纯丢包 burst（diff≈0）

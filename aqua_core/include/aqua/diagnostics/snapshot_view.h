@@ -100,14 +100,14 @@ private:
     mutable RateCounter net_wrong_ack_, net_pl_mismatch_, net_non_audio_;
     // estimator 的观测分母与缺口计数。
     mutable RateCounter net_est_pk_, net_est_gap_, net_est_miss_, net_est_tgap_, net_est_tslot_;
-    // 到达丢包六分类分账（pure/early/delay，和 = estimator loss_gap 总账）。
+    // 到达丢包三分类分账（pure/early/delay，和 = estimator loss_gap 总账）。
     mutable RateCounter net_est_lpure_, net_est_learly_, net_est_ldelay_;
     // playout 模块（与 net_* 同约定：T/D/R = 总计 / 增量 / 每秒速率）
     mutable RateCounter po_reanchor_, po_pull_, po_frames_, po_silence_, po_missing_,
         po_late_, po_oow_, po_plc_, po_fill_, po_plc_fail_, po_dec_fail_;
     // playback 模块
     mutable RateCounter pb_pull_, pb_frames_, pb_silence_, stream_xrun_;
-    // 播放事件归属契约 + WASAPI underrun 信号。
+    // 播放事件归属契约 + WASAPI 端点缓冲已满而跳过渲染的信号。
     mutable RateCounter pb_stale_, pb_empty_skip_;
 };
 

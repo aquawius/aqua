@@ -8,7 +8,9 @@ import com.aquawius.aqua.StreamSettings
  *
  * 数值字段通过 [toPayload] 打成 DoubleArray；布局与
  * `aqua_core/src/c_api/aqua_capi_jni_config.h` 的 `ConfigPayloadIndex` 一致。
- * 两端由同一份 host 测试覆盖：改字段必须同时改这里、C 头、JNI 与测试。
+ * Kotlin `Index` / `toPayload` 是手工镜像，不在 host `aqua_capi_test` 执行范围内；
+ * 该测试只覆盖 C 侧 `parse_config_payload` / `build_runtime_config`。改字段必须同步
+ * Kotlin、C 头与 JNI；Kotlin 侧目前无自动测试，运行期装配由真机 smoke 验证。
  */
 data class AquaNativeConfig(
     val serverIp: String,

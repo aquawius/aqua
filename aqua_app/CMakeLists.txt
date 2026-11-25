@@ -184,7 +184,7 @@ if (AQUA_BUILD_GUI)
     #     的正确入口，CRT 初始化（argv、全局构造、atexit）一切照旧。
     # 代价：没有控制台，stdout/stderr 上的东西看不见了。GUI 的日志本来就同时落在
     # 日志文件与「运行日志」页，这里不补 "AttachConsole" 之类的花活。
-    # CLI 三个目标（aqua_client_cli / aqua_server_cli）是控制台程序，不动。
+    # CLI 两个目标（aqua_client_cli / aqua_server_cli）是控制台程序，不动。
     if (WIN32)
         set_target_properties(aqua_client_gui aqua_server_gui PROPERTIES WIN32_EXECUTABLE ON)
         if (MSVC)

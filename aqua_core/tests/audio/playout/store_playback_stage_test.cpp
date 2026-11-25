@@ -8,6 +8,7 @@
 
 #include "aqua/audio/playback/playout/playout_store_stage.h"
 
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 
@@ -60,7 +61,7 @@ StorePlaybackConfig config_for(bool rate_control, std::uint32_t max_frames)
     config.frame_bytes = kFrameBytes;
     config.channels = 1;
     config.encoding = aqua::audio::AudioEncoding::PCM_F32LE;
-    config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0; 
+    config.packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
     config.rate_control = rate_control;
     config.actuator = aqua::audio::RateActuatorConfig { };
     config.max_frames = max_frames;

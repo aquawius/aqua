@@ -172,8 +172,6 @@ private:
     // 声明顺序：ioc_ 必须先于 socket_ 构造、后于它析构（socket 持有它的引用）。
     asio::io_context ioc_;
     std::optional<asio::ip::tcp::socket> socket_;
-    std::string server_ip_;
-    std::uint16_t server_port_ = 0;
     std::jthread keepalive_thread_;
     // 串行化 start/stop_keepalive：ClientRuntime::stop() 为了避开三方锁环，
     // 在拿 lifecycle_mutex_ **之前**调用 stop_keepalive()，于是监督线程与 UI 线程

@@ -5,6 +5,7 @@
 // B 部分随后在 controller 里补"重启后收敛"的动作，并用同一套测量断言 3 s 内回到目标。
 
 #include "aqua/audio/codec/media_codec.h"
+#include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playout/playout_store_stage.h"
 
 #include <gtest/gtest.h>
@@ -99,7 +100,7 @@ Outcome run_restart(double pause_ms, bool rate_control, bool opus)
     stage_config.frame_bytes = kFrameBytes;
     stage_config.channels = 1;
     stage_config.encoding = AudioEncoding::PCM_F32LE;
-    stage_config.packet_ms = kSlotMs; 
+    stage_config.packet_ms = kSlotMs;
     stage_config.rate_control = rate_control;
     stage_config.max_frames = 8192;
     StorePlaybackStage stage;

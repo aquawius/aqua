@@ -165,7 +165,6 @@ private:
     struct State {
         explicit State(asio::io_context& ioc);
 
-        asio::io_context& ioc;
         using Strand = asio::strand<asio::io_context::executor_type>;
         Strand strand;
         std::shared_ptr<UdpTransport> transport;

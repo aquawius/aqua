@@ -32,7 +32,7 @@ struct PacketStoreInput {
     // **0 是合法首帧，不用 0 当哨兵**，故用 optional。
     std::optional<std::uint64_t> media_sequence;
     // relative exact media（assembler ext_ts − base），frame_index=media_frame/F，
-    // 余数是采样级播放头要的 sub-slot。本阶段只存不用。
+    // 余数由 controller 的采样级播放头消费。
     std::uint64_t media_frame = 0;
 };
 
@@ -128,7 +128,7 @@ public:
         std::uint64_t& extended_sequence) noexcept;
 
     // u64 媒体序号直通（不走 extend_rtp_sequence，修 wrap）。media_sequence 直接
-    // 作 extended；media_frame 是 relative exact media（只存不用）。raw_sequence 仅诊断。
+    // 作 extended；media_frame 是 relative exact media，由 controller 消费。raw_sequence 仅诊断。
     [[nodiscard]] PacketStorePushResult push_u64(std::uint64_t media_sequence,
         std::uint64_t media_frame, std::span<const std::byte> payload,
         std::uint8_t payload_type, std::uint64_t arrival_ns,
@@ -172,7 +172,7 @@ public:
 
     // 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
     // 0 = 从未观测（u16 旧路径不推进它）。生产者写、诊断线程读，relaxed 原子。
-    // 只供观测：media_frame/F 与扩展序号前沿对账，播放策略不消费（当前未用）。
+    // 供 media_frame/F 与扩展序号前沿对账；controller 也用它 + F 计算 exact-media 内容前沿。
     [[nodiscard]] std::uint64_t media_frontier() const noexcept
     {
         return media_frontier_.load(std::memory_order_relaxed);

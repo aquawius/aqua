@@ -3,6 +3,7 @@
 #include <aqua_app/cli/cli_version.h>
 
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/config/audio_config.h"
 #include "aqua/config/control_config.h"
 #include "aqua/config/network_config.h"
 #include "aqua/net/udp/packet_duration.h"
@@ -103,9 +104,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         ("list-devices", "List available OUTPUT playback devices with their IDs and default formats, then exit.",
             cxxopts::value<bool>()->default_value("false"))
         ("device-buffer-frames", "Requested playback device I/O granularity in sample frames; default 0 asks the backend for the SMALLEST period the device allows, i.e. the lowest latency this option can reach. This is the AUDIO-LAYER buffer, NOT the network packet size: the per-packet sample frame count F is derived from the packet duration (PCM 2 ms / Opus 10 ms by default) and is chosen by the server. The two only meet in the playout window's geometric floor, ceil(device callback frames / F) + 1 -- 'how many network packets one callback drains' -- which is also a hard lower bound on the adaptive target (ADR-3); shrinking it lowers the device term and the floor together but does not change what one slot is worth in milliseconds (that is F). On WASAPI the request is rounded to the nearest multiple of the engine fundamental period and clamped to [minimum, maximum] (IAudioClient3); the engine default period -- usually the 10ms shared-engine tick, about 480 frames at 48kHz -- is deliberately NOT what 0 means, pass that frame count explicitly to get it back. The trade is real-time scheduling headroom: a period the CPU cannot keep up with shows up as device-level glitches, which the playout window can neither observe nor conceal.",
-            cxxopts::value<std::uint32_t>()->default_value("0"))
+            cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::DEFAULT_AUDIO_FRAMES_PER_BUFFER)))
         ("endpoint-padding-periods", "WASAPI shared-mode endpoint buffer water level, in multiples of the engine period (default 1.5). The endpoint is no longer kept full: each callback writes only enough to hold padding near this level, so the queued-audio latency drops from buffer/rate to about level/rate. 1.5 leaves half a period of underrun headroom for the lowest latency; raise it (e.g. 2.0) for more scheduling margin at the cost of latency, or set 0 (or any negative value) to restore the old keep-full behaviour. Values between 0 and 1 are clamped to one period (zero headroom). This is the DEVICE endpoint queue, independent of the jitter-buffer target; shrinking it reduces device-level underrun margin (watch xrun), which the playout window cannot observe. Ignored on non-WASAPI backends.",
-            cxxopts::value<double>()->default_value("1.5"))
+            cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::DEFAULT_ENDPOINT_PADDING_PERIODS)))
         ("output-device", "Pin playback to this OUTPUT device instead of following the system default; list available IDs with --list-devices. While pinned the OS output switcher no longer re-routes Aqua (the stream is bound to that endpoint); omit this flag to hand routing back to the OS. The ID is checked at startup: if it is not a resolvable OUTPUT endpoint the client refuses to start rather than silently playing somewhere else. If a pinned endpoint disappears mid-run, playback falls back to the system default.",
             cxxopts::value<std::string>());
     options.add_options("Test only")

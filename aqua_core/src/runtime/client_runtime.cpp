@@ -59,7 +59,7 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
     std::uint32_t drop_basis_points, std::atomic<std::uint64_t>* injected_drops) noexcept
 {
     // --test-drop-audio-percent（测试专用）：先判零，关闭时零开销。
-    // **注入点故意放在这里**（arrival_observer_ 之后）：estimator 已经看见这个包，
+    // **注入点故意放在这里**（arrival observer 之后）：estimator 已经看见这个包，
     // 自适应 target 不会因为注入而抬高。目的只是隔离"播放侧对缺口的反应"，
     // 不等价于真实丢包（真实丢包对 estimator 是可见的）。
     if (drop_basis_points != 0) {
@@ -956,8 +956,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     }
     frame_count_ = frame_count;
     sample_rate_ = format.sample_rate;
-    // 源静默标记的零填充槽：按会话格式的静音字节填充（PCM_U8 是 0x80）。
-    silence_slot_.assign(static_cast<std::size_t>(frame_count_) * frame_bytes_, format.silence_byte());
     frame_bytes_ = frame_bytes;
 
     // Query the selected WASAPI endpoint's real shared-mode mix geometry before
@@ -1056,16 +1054,16 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
     // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
     // （doc/client_playback.md §6.4 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
-    rate_control_enabled_ = config_.playout_rate_control
+    const auto rate_control_enabled = config_.playout_rate_control
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
-    if (config_.playout_rate_control && !rate_control_enabled_) {
+    if (config_.playout_rate_control && !rate_control_enabled) {
         log_warn_fmt("event=client.rate_control_disabled reason=unsupported_encoding encoding={}",
             static_cast<int>(format.encoding));
     }
     packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
     log_debug_fmt("event=client.rate_control state={} requested={} encoding={} packet_ms={:.3f}",
-        rate_control_enabled_ ? "enabled" : "disabled", config_.playout_rate_control,
+        rate_control_enabled ? "enabled" : "disabled", config_.playout_rate_control,
         static_cast<int>(format.encoding), packet_ms_);
     const double packet_ms = static_cast<double>(frame_count) * 1000.0
         / static_cast<double>(format.sample_rate);
@@ -1227,7 +1225,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         stage_config.encoding = format.encoding;
         stage_config.packet_ms = packet_ms_;
         stage_config.sample_rate = connect_result_.audio_format.sample_rate;
-        stage_config.rate_control = rate_control_enabled_;
+        stage_config.rate_control = rate_control_enabled;
         stage_config.actuator = config_.playout_rate_actuator;
         stage_config.max_frames = static_cast<std::uint32_t>(
             std::max(config_.playback.frames_per_buffer,
@@ -1356,7 +1354,6 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             }
         };
     // UDP 与 TCP 各持一份（两条传输互斥，不共享可变状态；语义同一份实现）。
-    arrival_observer_ = arrival_observer;
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
@@ -2036,7 +2033,6 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
     }
     // 取帧 / 解码 / 掩盖 / 速率修正全部在 StorePlaybackStage 内（可单测）。
     const auto result = store_stage_.pull(output, util::steady_now_ns());
-    psv_silence_.fetch_add(result.silence_frames, std::memory_order_relaxed);
     psv_missing_.fetch_add(result.missing_slots, std::memory_order_relaxed);
     psv_marker_.fetch_add(result.marker_slots, std::memory_order_relaxed);
     psv_late_.fetch_add(result.late, std::memory_order_relaxed);
@@ -2046,7 +2042,6 @@ std::uint32_t ClientRuntime::pull_session_playback(std::span<std::byte> output) 
     psv_plc_fail_.fetch_add(result.plc_fail_slots, std::memory_order_relaxed);
     psv_decode_fail_.fetch_add(result.decode_fail_slots, std::memory_order_relaxed);
     if (result.reanchor) {
-        psv_reanchor_.fetch_add(1, std::memory_order_relaxed);
         // 重锚 = 可闻的时间线断点。RT 线程日志，必须与其它 RT 行同门控。
 #if AQUA_CLIENT_RT_DEBUG_LOG
         log_warn_fmt("event=client.reanchor reason={} epoch={} play_slot={} lead_slots={} target_slots={}",

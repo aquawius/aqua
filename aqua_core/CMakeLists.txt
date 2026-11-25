@@ -164,9 +164,9 @@ endforeach ()
 # WASAPI Device backend 已按平台加入 aqua_core_base；Capture backend 进入 server core。
 # src/audio/public/wasapi/wasapi_com.h 是 Windows Audio backends 共用的 private COM-apartment RAII helper。
 
-# ---- C API 共享库（client 侧稳定 C 边界，供 JNI / GUI 前端）----
+# ---- C API 共享库（client 侧稳定 C 边界，只服务 Android/JNI）----
 # 产物名统一为 aqua（libaqua.so / aqua.dll）；Android 交叉编译后拷贝进
-# app 工程 jniLibs，Windows host 可构建 DLL 并运行冒烟测试。
+# app 工程 jniLibs；Windows host 仅构建 DLL 并运行冒烟测试。
 if (AQUA_BUILD_C_API)
     add_library(aqua_capi SHARED
             src/c_api/aqua_capi.cpp

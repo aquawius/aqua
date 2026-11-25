@@ -5,7 +5,7 @@
 // （doc/diagnostics.md §3.2，对称 playback 侧 playback_state.h）。
 //
 // 两个正交状态维度，独立观测：
-//   - 流级 AudioCaptureState（Active/Silent/Starved，audio_capture.h）：
+//   - 流级 AudioCaptureState（Active/Silent/Quiescent，audio_capture.h）：
 //     backend 内部时间轴状态，描述采集时间轴是否在推进；
 //   - 管理级 CaptureSwitchState（本文件）：描述 ServerRuntime 内 capture
 //     流的管理状态，由 CaptureManager 维护。

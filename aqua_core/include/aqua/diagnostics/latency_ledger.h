@@ -72,7 +72,7 @@ public:
         return sum;
     }
 
-    // 总和 - 各段之和。没有独立总和时返回 0（此时 total 就是 sum，不该报"未归因"）。
+    // 独立总量－各段之和。没有独立总和时返回 0（此时 total 就是 sum，不该报"未归因"）。
     [[nodiscard]] double unaccounted_ms() const noexcept
     {
         return total_measured_ ? total_ms_ - sum_ms() : 0.0;
