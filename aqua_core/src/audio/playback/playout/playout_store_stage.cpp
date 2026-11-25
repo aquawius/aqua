@@ -53,7 +53,9 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     last_pull_ns_ = 0;
     last_dt_ms_ = 0.0;
     accum_ = 0.0;
-    last_ratio_ = 1.0;
+    last_ratio_.store(1.0, std::memory_order_relaxed);
+    diag_bl_ewma_.store(0.0, std::memory_order_relaxed);
+    diag_integral_.store(0.0, std::memory_order_relaxed);
     rate_state_.store(static_cast<std::uint8_t>(RateLoopState::Normal),
         std::memory_order_relaxed);
     rate_saturated_.store(false, std::memory_order_relaxed);
@@ -159,7 +161,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     // 把速率环滤波后水位喂给 pull 高水位判据（relaxed 原子；
     // u16 分支 high_water 不生效，调用无害）。必须在 actuator_.update 之后取本拍值。
     controller_->note_bl_ewma_ms(actuator_.bl_ewma());
-    last_ratio_ = ratio;
+    last_ratio_.store(ratio, std::memory_order_relaxed);
+    diag_bl_ewma_.store(actuator_.bl_ewma(), std::memory_order_relaxed);
+    diag_integral_.store(actuator_.integral(), std::memory_order_relaxed);
     // 诊断：本拍控制动作与该拍是否顶到限幅（只读快照用，不反馈控制）。
     rate_state_.store(static_cast<std::uint8_t>(loop_state), std::memory_order_relaxed);
     const bool saturated_beat

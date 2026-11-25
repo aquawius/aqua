@@ -59,16 +59,16 @@ cmake --build --preset windows-x64-release --parallel
 启动 Server（默认采集系统默认输出设备的混音），再把 Client 指向 Server 的局域网地址：
 
 ```powershell
-.\aqua_server_cli.exe
-.\aqua_client_cli.exe --server-ip <server-lan-ip>
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_client_cli.exe --server-ip <server-lan-ip>
 ```
 
 常见变体：
 
 ```powershell
-.\aqua_server_cli.exe --capture-source input          # 采集麦克风而不是系统混音
-.\aqua_server_cli.exe --capture-device "{...}"
-.\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe --capture-source input          # 采集麦克风而不是系统混音
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe --capture-device "{...}"
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
 ```
 
 钉住的采集设备是严格语义：设备消失时 Server 停止，不会悄悄换源；钉住的播放设备消失时

@@ -68,10 +68,19 @@ public:
     [[nodiscard]] bool configured() const noexcept { return controller_ != nullptr; }
     [[nodiscard]] std::uint64_t scratch_overflows() const noexcept { return overflows_; }
     [[nodiscard]] std::uint64_t saturated_pulls() const noexcept { return saturated_; }
-    [[nodiscard]] double last_ratio() const noexcept { return last_ratio_; }
-    // 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读，同 last_ratio_）。
-    [[nodiscard]] double bl_ewma() const noexcept { return actuator_.bl_ewma(); }
-    [[nodiscard]] double integral() const noexcept { return actuator_.integral(); }
+    [[nodiscard]] double last_ratio() const noexcept
+    {
+        return last_ratio_.load(std::memory_order_relaxed);
+    }
+    // 诊断观测：速率环滤波水位与积分项（pull 线程写、诊断线程近似读）。
+    [[nodiscard]] double bl_ewma() const noexcept
+    {
+        return diag_bl_ewma_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] double integral() const noexcept
+    {
+        return diag_integral_.load(std::memory_order_relaxed);
+    }
     // 最近一拍速率环的控制动作（RateLoopState；passthrough 拍不更新）与
     // 该拍是否顶到限幅。RT 写、诊断线程 relaxed 近似读（同 last_ratio_ 口径），
     // 只用于 1s 快照的 TGT_APPLY 组，不反馈进控制。
@@ -104,7 +113,11 @@ private:
     double last_dt_ms_ = 0.0;
     std::uint64_t overflows_ = 0;
     std::uint64_t saturated_ = 0;
-    double last_ratio_ = 1.0;
+    static_assert(std::atomic<double>::is_always_lock_free,
+        "playback diagnostic doubles must stay lock-free on the audio thread");
+    std::atomic<double> last_ratio_ { 1.0 };
+    std::atomic<double> diag_bl_ewma_ { 0.0 };
+    std::atomic<double> diag_integral_ { 0.0 };
     // 最近一拍速率环动作与该拍饱和标志（RT 写、诊断读 → relaxed 原子）。
     std::atomic<std::uint8_t> rate_state_ { 0 }; // RateLoopState
     std::atomic<bool> rate_saturated_ { false };

@@ -48,6 +48,9 @@ function Strip-Native([string]$Lib)
         if (Test-Path $llvmStrip)
         {
             & $llvmStrip --strip-debug $Lib
+            if ($LASTEXITCODE -ne 0) {
+                throw "llvm-strip failed for '$Lib' (exit $LASTEXITCODE)"
+            }
         }
         else
         {
@@ -111,7 +114,7 @@ if (Test-Path $cxxShared)
 }
 else
 {
-    Write-Warning "libc++_shared.so not found at: $cxxShared"
+    throw "libc++_shared.so not found at: $cxxShared"
 }
 
 Write-Host "Done. Native libs:"

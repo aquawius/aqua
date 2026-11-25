@@ -127,8 +127,9 @@ public:
     std::optional<session_id_t> create_session(net::IpFamily expected_family = net::IpFamily::Unknown,
         std::string name = {});
 
-    // 删除 session；不存在返回 false。
-    bool remove_session(session_id_t id);
+    // 原子删除 session 并返回其完整信息；不存在返回 nullopt。
+    // 调用方必须只在返回有值时释放该会话绑定的流，避免与 reaper 双重 leave。
+    std::optional<SessionInfo> remove_session(session_id_t id);
 
     // 查询 session 快照。
     std::optional<SessionInfo> get_session(session_id_t id) const;

@@ -52,7 +52,7 @@ class AquaController(
     var serverIp by mutableStateOf(initialServerIp)
     var serverPort by mutableStateOf(initialServerPort)
     var clientName by mutableStateOf(
-        truncateUtf8(initialClientName, CORE_MAX_CLIENT_NAME_BYTES),
+        truncateJniUtf8(initialClientName, CORE_MAX_CLIENT_NAME_BYTES),
     )
     var udpPortOverride by mutableStateOf(initialUdpPortOverride)
     var logLevel by mutableIntStateOf(initialLogLevel)
@@ -751,23 +751,41 @@ class AquaController(
         /** 服务端 Connect 对 client_name 的硬上限（core 同值）。 */
         const val CORE_MAX_CLIENT_NAME_BYTES = 128
 
-        /** 按 UTF-8 字节截断，避免多字节字符被按 Kotlin char 数误判。 */
-        fun truncateUtf8(value: String, maxBytes: Int): String {
+        /** 按 JNI GetStringUTFChars 的 Modified UTF-8 字节数截断，补充平面字符占 6 字节。 */
+        fun truncateJniUtf8(value: String, maxBytes: Int): String {
             if (maxBytes <= 0) return ""
-            if (value.toByteArray(Charsets.UTF_8).size <= maxBytes) return value
+            if (modifiedUtf8Bytes(value) <= maxBytes) return value
             val builder = StringBuilder()
             var used = 0
             var index = 0
             while (index < value.length) {
                 val codePoint = value.codePointAt(index)
-                val piece = String(Character.toChars(codePoint))
-                val bytes = piece.toByteArray(Charsets.UTF_8).size
+                val bytes = modifiedUtf8CodePointBytes(codePoint)
                 if (used + bytes > maxBytes) break
-                builder.append(piece)
+                builder.appendCodePoint(codePoint)
                 used += bytes
                 index += Character.charCount(codePoint)
             }
             return builder.toString()
+        }
+
+        private fun modifiedUtf8Bytes(value: String): Int {
+            var bytes = 0
+            var index = 0
+            while (index < value.length) {
+                val codePoint = value.codePointAt(index)
+                bytes += modifiedUtf8CodePointBytes(codePoint)
+                index += Character.charCount(codePoint)
+            }
+            return bytes
+        }
+
+        private fun modifiedUtf8CodePointBytes(codePoint: Int): Int = when (codePoint) {
+            0 -> 2
+            in 1..0x7F -> 1
+            in 0x80..0x7FF -> 2
+            in 0x800..0xFFFF -> 3
+            else -> 6
         }
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */

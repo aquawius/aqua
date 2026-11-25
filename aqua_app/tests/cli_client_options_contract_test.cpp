@@ -513,6 +513,16 @@ TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOpt
     expect_error(run_with_defaults({ "--playback-fixed-target" }), "playback-fixed-target");
 }
 
+TEST(CliClientOptionsContractTest, BooleanValuesMustUseEquals)
+{
+    expect_error(run_with_defaults({ "--disable-rate-control", "false" }),
+        "unexpected argument 'false'");
+    expect_error(run_with_defaults({ "--disable-concealment", "false" }),
+        "unexpected argument 'false'");
+    expect_error(run_with_defaults({ "--list-devices", "false" }),
+        "unexpected argument 'false'");
+}
+
 // 速率控制只有一个否定开关：默认开，--disable-rate-control 关；旧的
 // 正向 / 否定拼写都已硬切，没有“两者同时出现谁赢”的真值表了。
 TEST(CliClientOptionsContractTest, RateControlIsEnabledByDefaultAndTheDisableFlagTurnsItOff)

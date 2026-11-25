@@ -212,7 +212,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 OutlinedTextField(
                     value = controller.clientName,
                     onValueChange = {
-                        controller.clientName = AquaController.truncateUtf8(
+                        controller.clientName = AquaController.truncateJniUtf8(
                             it,
                             AquaController.CORE_MAX_CLIENT_NAME_BYTES,
                         )

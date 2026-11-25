@@ -62,16 +62,16 @@ Start the Server (it captures the default output device's mix by default), then 
 at the Server's LAN address:
 
 ```powershell
-.\aqua_server_cli.exe
-.\aqua_client_cli.exe --server-ip <server-lan-ip>
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_client_cli.exe --server-ip <server-lan-ip>
 ```
 
 Common variations:
 
 ```powershell
-.\aqua_server_cli.exe --capture-source input          # capture a microphone instead of the system mix
-.\aqua_server_cli.exe --capture-device "{...}"
-.\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe --capture-source input          # capture a microphone instead of the system mix
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe --capture-device "{...}"
+.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_client_cli.exe --server-ip <server-lan-ip> --output-device "{...}"
 ```
 
 A pinned capture device is strict: if it disappears, the Server stops instead of silently switching

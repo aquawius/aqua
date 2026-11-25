@@ -1084,10 +1084,12 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         if (progress.consumed_frames < block.frames) {
             const auto dropped = block.frames - progress.consumed_frames;
             resample_short_consumed_.fetch_add(dropped, std::memory_order_relaxed);
+#if AQUA_SERVER_RT_DEBUG_LOG
             if (resample_warn_count_.fetch_add(1, std::memory_order_relaxed) == 0) {
                 log_warn_fmt("event=server.resampler_underrun consumed_frames={} expected_frames={} dropped_frames={}",
                     progress.consumed_frames, block.frames, dropped);
             }
+#endif
         }
         if (progress.produced_frames > capacity_frames) {
             // 不可能：process 不会写出超过 span。防御性。

@@ -86,23 +86,24 @@ bool SessionManager::set_session_stream(session_id_t id, std::uint32_t stream_id
     return true;
 }
 
-bool SessionManager::remove_session(session_id_t id)
+std::optional<SessionManager::SessionInfo> SessionManager::remove_session(session_id_t id)
 {
     std::unique_lock lock(mutex_);
-    const bool erased = sessions_.erase(id) > 0;
-    if (erased) {
-        removed_.fetch_add(1, std::memory_order_relaxed);
-        republish_connected_locked();
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end()) {
+        lock.unlock();
+        log_trace_fmt("event=session.remove_ignored session=0x{:08X} reason=not_found", id);
+        return std::nullopt;
     }
+    SessionInfo removed = std::move(it->second);
+    sessions_.erase(it);
+    removed_.fetch_add(1, std::memory_order_relaxed);
+    republish_connected_locked();
     const auto remaining = sessions_.size();
     lock.unlock();
-    if (erased) {
-        log_trace_fmt("event=session.removed_internal session=0x{:08X} remaining={}", id, remaining);
-        log_info_fmt("event=session.removed session=0x{:08X} remaining={}", id, remaining);
-    } else {
-        log_trace_fmt("event=session.remove_ignored session=0x{:08X} reason=not_found", id);
-    }
-    return erased;
+    log_trace_fmt("event=session.removed_internal session=0x{:08X} remaining={}", id, remaining);
+    log_info_fmt("event=session.removed session=0x{:08X} remaining={}", id, remaining);
+    return removed;
 }
 
 std::optional<SessionManager::SessionInfo> SessionManager::get_session(session_id_t id) const

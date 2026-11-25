@@ -160,7 +160,7 @@ object SettingsStore {
             serverIp = text(KEY_SERVER_IP, DEFAULT_SERVER_IP)
                 .ifBlank { DEFAULT_SERVER_IP },
             serverPort = text(KEY_SERVER_PORT, DEFAULT_SERVER_PORT).ifBlank { DEFAULT_SERVER_PORT },
-            clientName = AquaController.truncateUtf8(
+            clientName = AquaController.truncateJniUtf8(
                 text(KEY_CLIENT_NAME, defaultClientName, legacy = "client_name")
                     .ifBlank { defaultClientName },
                 AquaController.CORE_MAX_CLIENT_NAME_BYTES,

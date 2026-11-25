@@ -518,6 +518,41 @@ TEST(ControlServerTest, DisconnectingAnotherSessionDoesNotReleaseThisConnections
     EXPECT_EQ(fixture.streams->size(), 0u);
 }
 
+TEST(ControlServerTest, DisconnectOfAlreadyReapedSessionDoesNotReleaseSharedStream)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe a(fixture.server->bound_port(), false);
+    Probe b(fixture.server->bound_port(), false);
+    ASSERT_TRUE(a.connected());
+    ASSERT_TRUE(b.connected());
+    const auto ack_a = connect_and_wait(a, "a");
+    const auto ack_b = connect_and_wait(b, "b");
+    ASSERT_EQ(ack_a.status, net::StatusCode::Ok);
+    ASSERT_EQ(ack_b.status, net::StatusCode::Ok);
+    ASSERT_EQ(ack_a.stream_id, ack_b.stream_id);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+
+    // 模拟 reaper 已抢先删除 B 并释放其流引用；随后迟到的 Disconnect 必须幂等，
+    // 不能再次 leave 同一条共享流，把仍存活的 A 一起摘掉。
+    const auto reaped = fixture.sessions.remove_session(ack_b.session_id);
+    ASSERT_TRUE(reaped.has_value());
+    EXPECT_EQ(reaped->stream_id, ack_b.stream_id);
+    ASSERT_TRUE(fixture.streams->leave(reaped->stream_id));
+    ASSERT_TRUE(b.send(net::DisconnectRequest { ack_b.session_id }));
+    ASSERT_FALSE(b.receive().empty());
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    const auto surviving = fixture.streams->find(ack_a.stream_id);
+    ASSERT_TRUE(surviving.has_value());
+    EXPECT_EQ(surviving->subscribers, 1u);
+
+    ASSERT_TRUE(a.send(net::DisconnectRequest { ack_a.session_id }));
+    ASSERT_FALSE(a.receive().empty());
+    EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
 TEST(ControlServerTest, ASecondConnectOnTheSameConnectionIsRefused)
 {
     ServerFixture fixture;

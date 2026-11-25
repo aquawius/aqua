@@ -128,6 +128,14 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             return ParseOutcome::Version;
         }
 
+        // 布尔选项用 --name=false 表达；cxxopts 不会把 `--name false` 里的 false
+        // 当成值（会设置 true 并把 false 留成位置参数）。响亮拒绝，避免反向生效。
+        if (!result.unmatched().empty()) {
+            std::cerr << "unexpected argument '" << result.unmatched().front()
+                      << "'; boolean options take their value with '=' (e.g. --disable-rate-control=false)\n";
+            return ParseOutcome::Error;
+        }
+
         if (result["list-devices"].as<bool>()) {
             auto manager = audio::create_device_manager();
             if (!manager) {

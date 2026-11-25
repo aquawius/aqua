@@ -577,19 +577,14 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         if (!decode_message(body, request)) {
             ack.status = StatusCode::InvalidArgument;
         } else {
-            // 流引用归**被删除的那个 session** 所有：按请求的 session_id 查询其绑定，
-            // 不能假设 Disconnect 的目标就是这条连接当前记住的会话。
-            std::uint32_t released_stream = 0;
-            if (const auto info = sessions_.get_session(request.session_id)) {
-                released_stream = info->stream_id;
-            }
-            // 幂等：session 不存在也返回 Ok（与旧控制面语义一致），只留一条 warning。
-            if (!sessions_.remove_session(request.session_id)) {
+            // 流引用归**被删除的那个 session** 所有。删除与读取绑定必须在
+            // SessionManager 内原子完成；若 reaper 抢先删除，这里不会再次 leave。
+            const auto removed = sessions_.remove_session(request.session_id);
+            if (!removed) {
                 log_warn_fmt("event=control.disconnect_unknown session=0x{:08X}",
                     request.session_id);
-            }
-            if (released_stream != 0 && config_.streams != nullptr) {
-                (void)config_.streams->leave(released_stream);
+            } else if (removed->stream_id != 0 && config_.streams != nullptr) {
+                (void)config_.streams->leave(removed->stream_id);
             }
             if (connection->session_id == request.session_id) {
                 connection->session_id = 0;
