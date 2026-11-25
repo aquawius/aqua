@@ -1,5 +1,5 @@
 // 会话帧几何规则（runtime/packet_geometry.h）：显式 F > 显式时长 > codec 默认。
-// 这是服务端对外承诺（默认 2/5 ms、产品档位、帧上限、包时长下限）的唯一实现，
+// 这是服务端对外承诺（默认 2/10 ms、产品档位、帧上限、包时长下限）的唯一实现，
 // 不依赖设备，必须在单测里钉死；启动日志只负责把失败原因说出来。
 
 #include "aqua/runtime/packet_geometry.h"
@@ -75,11 +75,11 @@ TEST(PacketGeometryTest, PcmExplicitFramesWinOverDuration)
     EXPECT_EQ(geometry.frames, 120u);
 }
 
-TEST(PacketGeometryTest, OpusDefaultsToFiveMilliseconds)
+TEST(PacketGeometryTest, OpusDefaultsToTenMilliseconds)
 {
     const auto geometry = resolve_packet_geometry(pcm_f32(), MediaCodecKind::Opus, 0, 0.0);
     ASSERT_TRUE(geometry.ok());
-    EXPECT_EQ(geometry.frames, 240u);
+    EXPECT_EQ(geometry.frames, 480u);
 
     // 产品档位 2.5 / 5 / 10 / 20 ms。
     for (const auto& [ms, frames] :

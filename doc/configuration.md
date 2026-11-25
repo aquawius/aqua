@@ -63,7 +63,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 项 | 值 |
 |---|---|
-| 默认码率 | 64 kbps（`kDefaultOpusBitrateKbps`） |
+| 默认码率 | 160 kbps（`kDefaultOpusBitrateKbps`） |
 | 服务端接受码率 | 6..512 kbps（`ServerCapabilities::opus_min_kbps` / `opus_max_kbps`） |
 | complexity | 5 |
 | DTX / INBAND_FEC | 0 / 0 |
@@ -440,7 +440,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-audio-channels` | 后端默认格式 | 1..64 |
 | `--request-audio-sample-rate` | 后端默认格式 | 1..768000 |
 | `--default-pcm-packet-duration-ms` | 2 | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用 |
-| `--default-opus-packet-duration-ms` | 5 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
+| `--default-opus-packet-duration-ms` | 10 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | true | 允许协商对应 codec；至少一个 true，且默认 codec 必须被允许 |
 | `--audio-packet-frames` | 0（由默认时长派生） | 仅覆盖会话 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
 | `--capture-source` | `loopback` | `loopback` / `input` |
@@ -465,7 +465,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--client-name` | `aqua-client` | 1..128 字节 |
 | `--request-codec` | 空（不表态） | `pcm` / `opus`；握手偏好，服务端可拒绝或协商不同打包时长，实际值见 `event=client.stream_negotiated` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
-| `--request-opus-kbps` | 0（服务端默认 64） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
+| `--request-opus-kbps` | 0（服务端默认 160） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
 | `--capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
 | `--startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
 | `--floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |

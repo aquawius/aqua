@@ -106,7 +106,7 @@ enum class PlaybackPreset(
         stallPeakDecayMsPerSec = 5.0,
     ),
     WIFI_24G_STABLE(
-        label = "WiFi 2.4G 稳定优先",
+        label = "WiFi 2.4GHz 稳定优先",
         description = "容量 320 / 起步 90 / 断流上限 60 ms。2.4GHz 实测需要明显更高水位。",
         capacityMs = 320,
         startupTargetMs = 90,
@@ -219,7 +219,7 @@ enum class PacketPreference(val ms: Double, val label: String) {
 data class StreamSettings(
     val codec: CodecPreference = CodecPreference.AUTO,
     val packet: PacketPreference = PacketPreference.AUTO,
-    /** 0 = 不表态（服务端用默认 64 kbps）；仅 Opus 有意义。 */
+    /** 0 = 不表态（服务端用默认 160 kbps）；仅 Opus 有意义。 */
     val opusKbps: Int = 0,
 ) {
     companion object {

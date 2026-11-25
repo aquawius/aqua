@@ -1,7 +1,7 @@
 // Server CLI 与 Core 的配置契约（v2 地址模型 + alpha5 硬切命名）。
 //
 // 钉住五件事：
-//   1. 默认值就是"两族都开、两条面各一个端口、pcm 2 ms / opus 5 ms、两种 codec 都允许"；
+//   1. 默认值就是"两族都开、两条面各一个端口、pcm 2 ms / opus 10 ms、两种 codec 都允许"；
 //   2. `--bind-ipv4/--bind-ipv6` 是**两条面共用的绑定地址**，`none` 关掉整族；
 //   3. gRPC 时代的选项（--rpc-ip / --rpc-port / --udp-ipv4 / --udp-advertise-*）
 //      以及被本次收编的含糊选项（--codec / --packet-duration-ms）已经不存在——传进来
@@ -229,7 +229,7 @@ TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
     const auto defaults = run_server_cli({});
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_DOUBLE_EQ(defaults.config.default_pcm_packet_duration_ms, 2.0);
-    EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 5.0);
+    EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 10.0);
     EXPECT_EQ(defaults.config.packet_frames, 0u);
 
     const auto configured = run_server_cli({ "--default-pcm-packet-duration-ms", "2.5",

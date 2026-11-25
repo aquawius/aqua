@@ -62,7 +62,10 @@ inline constexpr std::size_t UDP_MAX_DATAGRAM_BYTES
 // 默认时长时按 codec 取默认，而不是按 MTU 尽量装满——默认值是对外承诺，不随设备格式
 // （声道数/位深）漂移。PCM 2 ms（低延迟优先），Opus 5 ms（产品档位的平衡点）。
 inline constexpr double DEFAULT_PCM_PACKET_MS = 2.0;
-inline constexpr double DEFAULT_OPUS_PACKET_MS = 5.0;
+// 服务端 Opus 默认下发：10 ms。5 ms 更偏低延迟，但同样码率下 10 ms 的编码效率、
+// 包头开销和连续丢包韧性更好；服务端另有显式 --default-opus-packet-duration-ms
+// 可覆盖。PCM 默认仍是 2 ms。
+inline constexpr double DEFAULT_OPUS_PACKET_MS = 10.0;
 
 // 打包时长配置的合法区间（毫秒，两端开/闭：0 < ms <= 100）。
 // 上界是产品承诺（CLI 的 per-codec 默认时长同样只开放到 100 ms）；非有限值

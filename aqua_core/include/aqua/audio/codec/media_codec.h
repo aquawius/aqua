@@ -34,7 +34,9 @@ enum class MediaCodecKind : std::uint8_t {
 
 // 没有指定码率时的默认值。客户端在握手前无从知道该报多少，服务端用这个补齐；
 // 编码器工厂与握手协商必须引用同一个常量，否则"回传 64 kbps、实际编码 128"。
-inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 64;
+// 服务端未收到客户端码率偏好时的默认下发值。游戏音乐 48 kHz 立体声在
+// 160 kbps 下瞬态/复音余量明显好于 64 kbps；客户端仍可显式请求 96/128/192 等。
+inline constexpr std::uint32_t kDefaultOpusBitrateKbps = 160;
 
 [[nodiscard]] constexpr const char* media_codec_kind_name(MediaCodecKind kind) noexcept
 {
