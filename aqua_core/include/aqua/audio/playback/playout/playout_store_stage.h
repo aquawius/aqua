@@ -18,7 +18,7 @@
 #include "aqua/audio/playback/playout/stream_resampler.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playback_format_stage.h"
-#include "aqua/config/audio.config.h"
+#include "aqua/config/audio_config.h"
 
 #include <atomic>
 #include <cstddef>

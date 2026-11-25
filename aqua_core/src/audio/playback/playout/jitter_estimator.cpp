@@ -1,5 +1,5 @@
 #include "aqua/audio/playback/playout/jitter_estimator.h"
-#include "aqua/config/playout.config.h"
+#include "aqua/config/playout_config.h"
 
 #include "aqua/logger/logger.h"
 

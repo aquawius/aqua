@@ -12,10 +12,10 @@
 #include "ui_log_panel.h"
 #include "ui_prefs.h"
 
-#include <aqua/config/control.config.h>
-#include <aqua/config/network.config.h>
-#include <aqua/config/audio.config.h>
-#include <aqua/config/runtime.config.h>
+#include <aqua/config/control_config.h>
+#include <aqua/config/network_config.h>
+#include <aqua/config/audio_config.h>
+#include <aqua/config/runtime_config.h>
 #include <aqua/runtime/server_runtime.h>
 
 #include <imgui.h>

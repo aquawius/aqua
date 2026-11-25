@@ -612,7 +612,7 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 | UDP server（heartbeat、按流/族扇出） | `aqua_core/include/aqua/net/udp/udp_server.h`、`aqua_core/src/net/udp/udp_server.cpp` |
 | UDP client（收包校验、ACK 跟踪、重组接线） | `aqua_core/include/aqua/net/udp/udp_client.h`、`aqua_core/src/net/udp/udp_client.cpp` |
 | 传输层（bind/open、strand、TxLane、退避） | `aqua_core/include/aqua/net/udp/udp_transport.h`、`aqua_core/src/net/udp/udp_transport.cpp` |
-| 端口/心跳/队列/MTU 常量 | `aqua_core/include/aqua/config/network.config.h`、`aqua_core/include/aqua/config/control.config.h`、`aqua_core/include/aqua/config/runtime.config.h` |
+| 端口/心跳/队列/MTU 常量 | `../aqua_core/include/aqua/config/network_config.h`、`../aqua_core/include/aqua/config/control_config.h`、`../aqua_core/include/aqua/config/runtime_config.h` |
 | 地址解析、族判定、link-local zone | `aqua_core/include/aqua/net/address/address_utils.h`、`aqua_core/include/aqua/net/address/ip_family.h`、`aqua_core/src/net/address/ip_family.cpp` |
 | 服务端总装与 reaper/健康观测 | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/include/aqua/runtime/server_runtime.h` |
 | 客户端总装与 UDP/控制面接线 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |

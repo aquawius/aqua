@@ -7,9 +7,9 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
-#include "aqua/config/control.config.h"
-#include "aqua/config/network.config.h"
-#include "aqua/config/runtime.config.h"
+#include "aqua/config/control_config.h"
+#include "aqua/config/network_config.h"
+#include "aqua/config/runtime_config.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -132,7 +132,7 @@ inline audio::AudioFormat make_format(audio::AudioEncoding enc, std::uint32_t ch
 }
 
 // MTU 净荷预算：IPv6-safe 1500 − 40 − 8 − 12 = 1440，再让 40B 隧道/封装余量 = 1400
-// （取值理由见 network.config.h UDP_AUDIO_PAYLOAD_BYTES）。
+// （取值理由见 network_config.h UDP_AUDIO_PAYLOAD_BYTES）。
 inline constexpr std::size_t kMtuPayloadBudget = config::UDP_AUDIO_PAYLOAD_BYTES;
 inline constexpr std::uint16_t kDefaultTcpPort = aqua::config::DEFAULT_TCP_PORT;
 inline constexpr std::uint16_t kDefaultUdpPort = aqua::config::DEFAULT_UDP_PORT;

@@ -1,6 +1,6 @@
 #include "aqua/net/udp/network_frame.h"
 
-#include "aqua/config/network.config.h"
+#include "aqua/config/network_config.h"
 
 #include <algorithm>
 #include <bit>

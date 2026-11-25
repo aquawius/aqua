@@ -14,8 +14,8 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/config/audio.config.h"
-#include "aqua/config/network.config.h"
+#include "aqua/config/audio_config.h"
+#include "aqua/config/network_config.h"
 
 #include <cstdint>
 

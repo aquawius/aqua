@@ -1,17 +1,17 @@
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/timeline_jump.h"
 #include "aqua/audio/audio_format.h"
-#include "aqua/config/playout.config.h"
+#include "aqua/config/playout_config.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
 
-#include "aqua/config/diagnostics.config.h"
+#include "aqua/config/diagnostics_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/session/stream_profile.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
-#include "aqua/config/control.config.h"
+#include "aqua/config/control_config.h"
 #include "aqua/net/net_error.h"
-#include "aqua/config/network.config.h"
+#include "aqua/config/network_config.h"
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>
@@ -1243,7 +1243,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // stall 门在 Core 解析成最终毫秒值（--stall-threshold-ms；旧包周期
     // 字段只服务 C ABI/GUI）：0 = 关检测（"stall 剔除到底有没有用"的唯一 A/B
     // 手段），>0 = 精确门（不再套 15ms 下限），<0 = auto。峰值衰减速度决定
-    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout.config.h。
+    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
     const auto stall_gate = resolve_estimator_stall_gate(config_, packet_ms);
     if (stall_gate.below_floor) {
         // 显式门低于采集块成串间隔（实测 7~11ms）时只警告一次：正常发包的块间

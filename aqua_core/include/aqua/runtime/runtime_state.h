@@ -1,7 +1,7 @@
 #ifndef AQUA_RUNTIME_RUNTIME_STATE_H
 #define AQUA_RUNTIME_RUNTIME_STATE_H
 
-#include "aqua/config/runtime.config.h"
+#include "aqua/config/runtime_config.h"
 
 #include <cstdint>
 

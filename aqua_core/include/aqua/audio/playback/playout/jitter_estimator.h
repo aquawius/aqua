@@ -18,7 +18,7 @@
 // 序号是 FrameAssembler 的 u64 frame_index（媒体帧身份），不再截 u16
 // 重扩展——wrap/大 gap 下不再选错方向。
 
-#include "aqua/config/playout.config.h"
+#include "aqua/config/playout_config.h"
 
 #include <atomic>
 #include <cstddef>
@@ -29,7 +29,7 @@ namespace aqua::audio {
 // 滑动观测窗：[max_ext - (W-1), max_ext] 内见过的 seq 标记位。
 // duplicate = 窗内已见；reordered = 窗内未见但落后 max（乱但可能有用）；
 // late = 落后窗口之外（当前只计数，是否利用由实测数据决定）。
-// 窗宽 W 见 config::ESTIMATOR_REORDER_WINDOW_PACKETS（playout.config.h）。
+// 窗宽 W 见 config::ESTIMATOR_REORDER_WINDOW_PACKETS（playout_config.h）。
 
 struct JitterEstimates {
     double transit_ms = 0.0; // 相对 transit（随机 offset 已消去，见 transit() 注释）
@@ -195,7 +195,7 @@ private:
     const std::uint32_t frames_per_packet_ = 0; // 每包媒体帧数 F（源跳变成比例判定用）
     const double packet_ms_ = 0.0; // 一个包的媒体时长（ms），stall/台阶阈值的时间基
     // Reorder-backfill window (ns) = max(ESTIMATOR_REORDER_BACKFILL_MS, 3*packet_ms).
-    // Time quantity, ptime-decoupled floor; see playout.config.h. Accounting only.
+    // Time quantity, ptime-decoupled floor; see playout_config.h. Accounting only.
     const std::int64_t reorder_backfill_ns_ = 0;
     const double stall_threshold_ms_ = 0.0; // 最终毫秒门（0 = 关检测；Core 已解析）
     const config::EstimatorStallGateSource stall_threshold_source_

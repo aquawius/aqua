@@ -19,7 +19,7 @@
 #include "aqua/audio/buffer/stream_packetizer.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/net/udp/udp_server.h"
-#include "aqua/config/runtime.config.h"
+#include "aqua/config/runtime_config.h"
 
 #include <atomic>
 #include <chrono>

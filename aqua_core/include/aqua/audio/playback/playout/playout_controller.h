@@ -42,7 +42,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/playback/playout/playout_clock.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
-#include "aqua/config/audio.config.h"
+#include "aqua/config/audio_config.h"
 #include "aqua/audio/playback/playout/playout_types.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/playout/packet_store.h"

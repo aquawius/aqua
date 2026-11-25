@@ -6,7 +6,7 @@
 #include <aqua/audio/audio_format.h>
 #include <aqua/audio/playback/audio_playback.h>
 #include <aqua/audio/playback/playout/playout_policy.h>
-#include <aqua/config/network.config.h>
+#include <aqua/config/network_config.h>
 
 #include <imgui.h>
 

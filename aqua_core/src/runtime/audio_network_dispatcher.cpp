@@ -1,9 +1,9 @@
 #include "aqua/runtime/audio_network_dispatcher.h"
 
-#include "aqua/config/diagnostics.config.h"
+#include "aqua/config/diagnostics_config.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/udp/network_frame.h"
-#include "aqua/config/runtime.config.h"
+#include "aqua/config/runtime_config.h"
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>

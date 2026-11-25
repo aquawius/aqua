@@ -3,7 +3,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/devices/audio_route.h"
-#include "aqua/config/audio.config.h"
+#include "aqua/config/audio_config.h"
 
 #include <cstdint>
 #include <optional>

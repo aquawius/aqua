@@ -745,7 +745,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | 一行组装与块过滤 | `aqua_core/src/diagnostics/snapshot_line.cpp` |
 | 账本语义 | `aqua_core/include/aqua/diagnostics/latency_ledger.h` |
 | 趋势观测 | `aqua_core/include/aqua/diagnostics/lead_trend.h` |
-| 节奏常量 | `aqua_core/include/aqua/config/diagnostics.config.h`、`runtime/runtime_state.h` |
+| 节奏常量 | `../aqua_core/include/aqua/config/diagnostics_config.h`、`runtime/runtime_state.h` |
 | C API 字段清单 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp` |
 | JNI 写入序 | `aqua_core/src/c_api/android/jni/aqua_jni.cpp` |
 | Android 解码 | `aqua_app/aqua_android/app/src/main/java/com/aquawius/aqua/native/` |

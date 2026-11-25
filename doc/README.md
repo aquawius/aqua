@@ -82,7 +82,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | 控制面与 UDP 数据面 | network.md | `aqua_core/include/aqua/net/control/`、`aqua_core/src/net/control/`、`aqua_core/include/aqua/net/udp/`、`aqua_core/src/net/udp/`、`aqua_core/include/aqua/session/` |
 | 设备与切换 | devices_and_switching.md | `aqua_core/include/aqua/audio/devices/`、`aqua_core/src/audio/devices/`、`aqua_core/src/audio/capture/capture_manager.cpp`、`aqua_core/src/audio/playback/playback_manager.cpp`、各平台后端目录 |
 | 诊断 | diagnostics.md | `aqua_core/include/aqua/diagnostics/`、`aqua_core/src/diagnostics/`、`aqua_core/include/aqua/logger/` |
-| 配置 | configuration.md | `aqua_core/include/aqua/config/runtime.config.h`、`aqua_core/include/aqua/config/network.config.h`、`aqua_core/include/aqua/config/control.config.h`、`aqua_core/include/aqua/config/playout.config.h`、`aqua_core/include/aqua/audio/playback/playout/playout_policy.h`、`aqua_app/cli/cli_parser/` |
+| 配置 | configuration.md | `../aqua_core/include/aqua/config/runtime_config.h`、`../aqua_core/include/aqua/config/network_config.h`、`../aqua_core/include/aqua/config/control_config.h`、`../aqua_core/include/aqua/config/playout_config.h`、`aqua_core/include/aqua/audio/playback/playout/playout_policy.h`、`aqua_app/cli/cli_parser/` |
 | CLI | cli.md | `aqua_app/cli/`（`client_main.cpp`、`server_main.cpp`、`cli_parser/`） |
 | 构建与发布 | build_and_release.md | `CMakeLists.txt`、`CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/aqua_android/build_android.ps1`、`scripts/`、`.github/workflows/` |
 | 测试 | testing.md | `aqua_core/tests/`、`aqua_app/tests/`、`aqua_app/tools/udp_impair/`、`aqua_core/tests/audio/playout/playout_sim_harness.h` |

@@ -1,6 +1,6 @@
 // aqua_client_cli：完整 client。参数解析在 cli_parser_client，装配与生命周期在 ClientRuntime。
 
-#include "aqua/config/diagnostics.config.h"
+#include "aqua/config/diagnostics_config.h"
 #include "aqua/diagnostics/snapshot_line.h"
 #include "aqua/diagnostics/snapshot_view.h"
 #include "aqua/logger/logger.h"

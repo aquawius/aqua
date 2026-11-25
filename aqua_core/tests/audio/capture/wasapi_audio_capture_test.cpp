@@ -1,5 +1,5 @@
 #include "aqua/audio/capture/audio_capture.h"
-#include "aqua/config/capture.config.h"
+#include "aqua/config/capture_config.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 
 #include <gtest/gtest.h>

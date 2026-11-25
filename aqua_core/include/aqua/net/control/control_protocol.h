@@ -23,7 +23,7 @@
 // control_server.h / control_client.h。
 
 #include "aqua/audio/audio_format.h"
-#include "aqua/config/control.config.h"
+#include "aqua/config/control_config.h"
 #include "aqua/net/address/ip_family.h"
 
 #include <cstddef>

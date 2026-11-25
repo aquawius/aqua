@@ -78,7 +78,7 @@
 //   (measured global max). Toggleable (enabled=false reproduces a noiseless
 //   ideal link). See ArrivalNoiseConfig below.
 
-#include "aqua/config/playout.config.h"
+#include "aqua/config/playout_config.h"
 #include "aqua/audio/playback/playout/jitter_estimator.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
 #include "aqua/audio/playback/playout/playout_policy.h"

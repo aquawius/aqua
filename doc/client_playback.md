@@ -763,4 +763,4 @@ Stopping
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
 | Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
 | 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
-| 缓冲/评估/漂移常量 | `aqua_core/include/aqua/config/playout.config.h` |
+| 缓冲/评估/漂移常量 | `../aqua_core/include/aqua/config/playout_config.h` |

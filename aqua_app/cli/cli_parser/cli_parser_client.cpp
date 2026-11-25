@@ -3,9 +3,9 @@
 #include <aqua_app/cli/cli_version.h>
 
 #include "aqua/audio/devices/audio_device_manager.h"
-#include "aqua/config/control.config.h"
-#include "aqua/config/network.config.h"
-#include "aqua/config/client.config.h"
+#include "aqua/config/control_config.h"
+#include "aqua/config/network_config.h"
+#include "aqua/config/client_config.h"
 
 #include <cxxopts.hpp>
 
@@ -267,7 +267,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.client_name = result["client-name"].as<std::string>();
 
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，
-        // 见 client.config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
+        // 见 client_config.h）。这里只把"原因"转成 CLI 的失败退出 —— 此前这段手抄了一份
         // 等价规则却抄漏了 v4-mapped，于是 --server-ip ::ffff:127.0.0.1 能过 CLI、到 Core 才被拒。
         if (const auto endpoint_error = runtime::validate_client_endpoint(config)) {
             std::cerr << "invalid --server-ip/--server-port: " << *endpoint_error << "\n";

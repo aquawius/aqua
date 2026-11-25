@@ -15,9 +15,9 @@
 // 线程契约：只在控制线程（会话建立/断开）上调用，不加锁。
 
 #include "aqua/audio/audio_format.h"
-#include "aqua/config/audio.config.h"
-#include "aqua/config/network.config.h"
-#include "aqua/config/control.config.h"
+#include "aqua/config/audio_config.h"
+#include "aqua/config/network_config.h"
+#include "aqua/config/control_config.h"
 #include "aqua/audio/codec/media_codec.h"
 
 #include <atomic>

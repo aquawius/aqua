@@ -25,7 +25,7 @@
 | PCM 编码 | `s16` / `s24` / `s32` / `f32` / `u8` | `aqua_core/include/aqua/audio/audio_format.h` |
 | 最大声道 | 64 | `audio_format.h` `AUDIO_FORMAT_MAX_CHANNELS` |
 | 最大采样率 | 768000 Hz | `audio_format.h` `AUDIO_FORMAT_MAX_SAMPLE_RATE` |
-| 最小显式 F | 16 帧 | `aqua_core/include/aqua/config/network.config.h` `MIN_FRAMES_PER_SLOT` |
+| 最小显式 F | 16 帧 | `../aqua_core/include/aqua/config/network_config.h` `MIN_FRAMES_PER_SLOT` |
 | 单帧 payload 上限 | 8192 字节（分片前） | `network.config.h` `UDP_AUDIO_MAX_FRAME_BYTES` |
 | 单 datagram payload 上限 | 1400 字节 | `network.config.h` `UDP_AUDIO_PAYLOAD_BYTES` |
 | 包时长下限 | 0.5 ms | `network.config.h` `UDP_AUDIO_MIN_PACKET_MS` |
@@ -105,7 +105,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 常量 / 项 | 值 | 定义位置 |
 |---|---|---|
-| 控制面 TCP 端口 | 50051 | `aqua_core/include/aqua/config/control.config.h` `DEFAULT_TCP_PORT` |
+| 控制面 TCP 端口 | 50051 | `../aqua_core/include/aqua/config/control_config.h` `DEFAULT_TCP_PORT` |
 | 数据面 UDP 端口 | 50051 | `network.config.h` `DEFAULT_UDP_PORT` |
 | 默认 client 控制面地址 | `127.0.0.1` | `control.config.h` `DEFAULT_SERVER_IP`（CLI 仍要求显式 `--server-ip`） |
 | 默认 IPv4 绑定 | `0.0.0.0` | `runtime.config.h` `DEFAULT_UDP_IPV4` |
@@ -417,11 +417,11 @@ u64 生产路径不同：
 
 | 常量 / 项 | 值 | 定义位置 |
 |---|---:|---|
-| 诊断快照间隔 | 1000 ms | `aqua_core/include/aqua/config/diagnostics.config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
+| 诊断快照间隔 | 1000 ms | `../aqua_core/include/aqua/config/diagnostics_config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
 | 热路径日志节流 | 1 s | 同上 `LOG_THROTTLE_INTERVAL_NS` |
 | control poll | 500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL` |
 | 设备事件合并窗口 | 1000 ms | `runtime/gating/device_event_window.h` `DeviceEventMergeWindow` |
-| push 拒绝汇总节流 | 1000 ms | `aqua_core/include/aqua/config/diagnostics.config.h` `LOG_REJECT_INTERVAL_MS` |
+| push 拒绝汇总节流 | 1000 ms | `../aqua_core/include/aqua/config/diagnostics_config.h` `LOG_REJECT_INTERVAL_MS` |
 
 ## 6. 设备切换预算
 

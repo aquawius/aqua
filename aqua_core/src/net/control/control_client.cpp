@@ -1,7 +1,7 @@
 #include "aqua/net/control/control_client.h"
 
 #include "aqua/logger/logger.h"
-#include "aqua/config/control.config.h"
+#include "aqua/config/control_config.h"
 #include "aqua/net/control/control_protocol.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/session/stream_profile.h"

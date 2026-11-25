@@ -1,6 +1,6 @@
 #include "aqua/net/udp/udp_transport.h"
 
-#include "aqua/config/diagnostics.config.h"
+#include "aqua/config/diagnostics_config.h"
 
 #if defined(_WIN32)
 // WSAIoctl / SIO_UDP_CONNRESET：关掉 Windows 把 ICMP port unreachable 回送给

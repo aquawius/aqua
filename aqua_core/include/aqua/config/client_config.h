@@ -8,11 +8,11 @@
 // 容量单位（毫秒 vs 槽）与播放旋钮默认值来源约定见下方字段注释。
 
 #include "aqua/audio/codec/media_codec.h"
-#include "aqua/config/playback.config.h"
-#include "aqua/config/playout.config.h"
+#include "aqua/config/playback_config.h"
+#include "aqua/config/playout_config.h"
 #include "aqua/audio/playback/playout/rate_actuator.h"
-#include "aqua/config/control.config.h"
-#include "aqua/config/network.config.h"
+#include "aqua/config/control_config.h"
+#include "aqua/config/network_config.h"
 
 #include <chrono>
 #include <cstdint>
@@ -49,7 +49,7 @@ struct ClientRuntimeConfig {
     bool playout_adaptive_target = true;
     // ---- 现场调优旋钮（仅自适应 target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
-    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout.config.h
+    // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
     // （候选清单见 doc/configuration.md §4）。
     // 起步 target 的抬升项（毫秒），只影响开播那一刻：起步 = max(本值, 几何地板 + 1)。
     // 毫秒→槽用向上取整（slots_for_ms_ceil）守住"不低于本值"；运行期下限由几何/

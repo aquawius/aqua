@@ -11,7 +11,7 @@
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_route.h"
-#include "aqua/config/client.config.h"
+#include "aqua/config/client_config.h"
 
 #include <gtest/gtest.h>
 
