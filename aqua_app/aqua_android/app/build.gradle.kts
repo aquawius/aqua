@@ -50,6 +50,12 @@ android {
         targetSdk = 37
         versionCode = aquaAndroidVersionCode
         versionName = aquaAndroidVersion
+        // libaqua 当前只有 arm64-v8a 产物；Compose 的 graphics-path 会为四个 ABI
+        // 各带一个约 10 KB 的 .so。这里统一裁到 arm64，避免 APK 里出现永远
+        // 不会被加载的 armeabi-v7a/x86/x86_64 副本。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
