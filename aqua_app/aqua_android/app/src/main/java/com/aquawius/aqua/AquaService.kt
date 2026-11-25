@@ -39,6 +39,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * - MediaSession 承载播放控制（onPlay -> connect，onPause/onStop -> disconnect），
  *   通知与系统媒体面板（锁屏 / 蓝牙耳机按键）共用同一状态源。
  * - 单音频流无曲目队列，不暴露上一曲/下一曲，也不提供播放进度（seekbar）。
+ * - 电源锁：播放期间持有 PARTIAL_WAKE_LOCK；默认网络为 Wi-Fi 时再持有低延迟 WifiLock，
+ *   停止/断开/服务销毁时释放，避免熄屏后 CPU/Wi-Fi 进入深省电。
  * - 音频焦点：播放期间持有 AUDIOFOCUS_GAIN（其他音乐 App 会自动暂停）；
  *   永久丢失（AUDIOFOCUS_LOSS，他方长期播放）时断开本端，瞬时丢失不打断。
  * - 通知按钮经 PendingIntent → onStartCommand 走主线程调用 controller；系统媒体面板
@@ -63,6 +65,8 @@ class AquaService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loopStarted = false
+    // 播放期间的 CPU/Wi-Fi 电源锁；主线程更新循环唯一持有者。
+    private val powerLocks by lazy { PlaybackPowerLocks(this) }
 
     // 上次已发出的通知内容；内容未变化时跳过重发，避免空转。
     private var lastNotifiedText: String? = null
@@ -176,6 +180,7 @@ class AquaService : Service() {
                 }
                 val running = ctrl.isRunning
                 updateAudioFocus(running)
+                powerLocks.update(running)
                 refreshMediaSessionAndNotification()
                 // 手动断开/连接失败且没有待重连：不再需要前台服务与常驻通知。
                 if (!running && !ctrl.connecting && !ctrl.stopping &&
@@ -384,6 +389,7 @@ class AquaService : Service() {
         )
 
     override fun onDestroy() {
+        powerLocks.releaseAll()
         updateAudioFocus(running = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         mediaSession.release()

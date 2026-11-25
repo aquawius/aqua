@@ -218,7 +218,7 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 
 - 主界面 `LaunchedEffect` 每 **500ms** 调一次 `controller.poll()`；诊断/连接结果每
   **2 个 tick（约 1s）** 刷新，音频错误 epoch 每 tick 都读。
-- `AquaService` 另有 500ms 循环刷新音频焦点、MediaSession 与通知内容（不变则跳过）。
+- `AquaService` 另有 500ms 循环刷新音频焦点、MediaSession、通知内容与电源锁（不变则跳过）。
 - core 的终态是 `STOPPED`。若用户没主动断开且“自动重连”开启，Controller 在停止检出后
   **3s** 重建会话；快速失败与慢失败共用同一退避。重连 = destroy 后重新 create。
   只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续轮询；
@@ -245,6 +245,9 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   通知，避免断开后常驻前台；下次连接再由 Controller 拉起服务。
 - 播放时持有 `AUDIOFOCUS_GAIN`；`AUDIOFOCUS_LOSS` 断开本端，`LOSS_TRANSIENT` /
   `LOSS_TRANSIENT_CAN_DUCK` 不打断播放。开启“允许同时播放”时不申请焦点。
+- 播放时持有 `PARTIAL_WAKE_LOCK`（10 分钟租约，500ms 循环续租），默认网络为 Wi-Fi 时
+  再持有 `WIFI_MODE_FULL_LOW_LATENCY`（API 29+；旧版 high-perf）。移动网络下释放 WifiLock。
+  停止/断开/`onDestroy` 统一释放，重连不叠加。
 - Android 13+ 需要 `POST_NOTIFICATIONS` 才能显示通知；没有通知权限时 MediaSession 仍工作。
 - Android 12+ 后台启动前台服务可能被系统拒绝（`ForegroundServiceStartNotAllowedException`）。
   代码捕获后只记日志：native 会话不依赖服务，播放可继续，但通知栏可能缺失。
@@ -254,6 +257,9 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 | 权限 | 用途 |
 |---|---|
 | `INTERNET` | TCP 控制面 + UDP 数据面。 |
+| `WAKE_LOCK` | 播放期间持有 `PARTIAL_WAKE_LOCK`，熄屏后 CPU 继续收包/回调。 |
+| `ACCESS_WIFI_STATE` | 查询 Wi-Fi 状态并创建低延迟 `WifiLock`。 |
+| `ACCESS_NETWORK_STATE` | 判断当前网络是否 Wi-Fi；移动网络下不持有 WifiLock。 |
 | `POST_NOTIFICATIONS` | 通知栏播放控制（Android 13+ 运行时权限）。 |
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK` | 后台播放保活。 |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 设置页跳系统授权，避免长时后台被限制。 |

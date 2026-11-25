@@ -4,6 +4,12 @@
 
     <!-- 自有 TCP 控制面（v3 二进制协议）+ UDP 音频数据面均需联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 播放期间 CPU 保持唤醒（熄屏不断流） -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 查询 Wi-Fi 状态并申请低延迟 WifiLock -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 判断当前默认网络是否 Wi-Fi；移动网络下不持有 WifiLock -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 设置页"忽略电池优化"跳系统授权页（项目侧载分发，需长时后台播放） -->
     <uses-permission
         android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
