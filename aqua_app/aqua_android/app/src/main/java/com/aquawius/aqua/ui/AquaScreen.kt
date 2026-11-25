@@ -759,7 +759,7 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
         MetricEntry(
             "设备缓冲（容量/实际）",
             when {
-                d.deviceBufferCapacityFrames > 0 ->
+                d.deviceBufferCapacityFrames > 0 && d.deviceBufferSizeFrames > 0 ->
                     "${d.deviceBufferCapacityFrames} / ${d.deviceBufferSizeFrames} 帧"
 
                 d.deviceBufferSizeFrames > 0 -> "${d.deviceBufferSizeFrames} 帧"
@@ -767,11 +767,33 @@ private fun outputStreamMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricE
             },
             fullRow = true,
         ),
-        MetricEntry("输出积压", "${d.deviceOutputBufferingMs.f2()} ms"),
-        MetricEntry("端点延迟", "${d.deviceEndpointLatencyMs.f2()} ms"),
-        MetricEntry("设备欠载", d.deviceXrunCount.f0(), rate = r.count(AquaCounter.DeviceXrun)),
+        MetricEntry(
+            "输出积压",
+            if (d.deviceOutputBufferingMs > 0.0) "${d.deviceOutputBufferingMs.f2()} ms" else "—",
+        ),
+        MetricEntry(
+            "端点延迟",
+            if (d.streamBackend == 2 && d.deviceEndpointLatencyMs > 0.0) {
+                "${d.deviceEndpointLatencyMs.f2()} ms"
+            } else {
+                "—"
+            },
+        ),
+        MetricEntry(
+            "设备欠载",
+            if (d.streamBackend == 1) d.deviceXrunCount.f0() else "—",
+            rate = if (d.streamBackend == 1) r.count(AquaCounter.DeviceXrun) else null,
+        ),
         MetricEntry("回调次数", d.deviceCallbackCount.f0()),
-        MetricEntry("回调耗时/峰值", "${d.callbackCostNs.nsToMs()} / ${d.callbackCostMaxNs.nsToMs()}", fullRow = true),
+        MetricEntry(
+            "回调耗时/峰值",
+            if (d.deviceCallbackCount > 0) {
+                "${d.callbackCostNs.nsToMs()} / ${d.callbackCostMaxNs.nsToMs()}"
+            } else {
+                "—"
+            },
+            fullRow = true,
+        ),
         MetricEntry("回调超时", d.callbackOverruns.f0()),
         MetricEntry("格式转换溢出", d.formatStageOverflows.f0()),
         MetricEntry("过期事件", d.staleEventsDropped.f0()),
@@ -885,7 +907,11 @@ private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
     MetricEntry("水位 EWMA", "${d.blEwmaMs.f1()} ms"),
     MetricEntry(
         "源时钟漂移",
-        if (d.driftValid) String.format(Locale.US, "%.1f ppm", d.driftPpm) else "未收敛",
+        when {
+            !d.driftValid -> "未收敛"
+            !d.driftPlausible -> String.format(Locale.US, "污染 %.0f ppm", d.driftPpm)
+            else -> String.format(Locale.US, "%.1f ppm", d.driftPpm)
+        },
     ),
     MetricEntry(
         "播放头 / 前沿",

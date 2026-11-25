@@ -1,6 +1,7 @@
 package com.aquawius.aqua
 
 import androidx.compose.runtime.Immutable
+import kotlin.math.abs
 import com.aquawius.aqua.native.AquaLedgerDiag
 import com.aquawius.aqua.native.AquaNetDiag
 import com.aquawius.aqua.native.AquaPlayoutDiag
@@ -116,6 +117,8 @@ class AquaDiagnostics(
     val blEwmaMs: Double get() = playout.blEwmaMs
     val driftPpm: Double get() = playout.driftPpm
     val driftValid: Boolean get() = playout.driftValid
+    /** 晶振漂移不可能超过 0.5%；超出即网络队列/阶跃污染，不能当真实漂移展示。 */
+    val driftPlausible: Boolean get() = abs(driftPpm) <= 5000.0
 
     // ---- 播放 / 质量（计数）----
     val pullFrames: Long get() = playout.pullFrames
@@ -255,7 +258,7 @@ class AquaDiagnostics(
             "掩盖 ${if (concealment) "开" else "关"}",
             "拼接 ${if (splice) "开" else "关"}",
             "速率 ${if (rateControl) "开" else "关"}",
-        ).joinToString(" · ")
+        ).joinToString(" / ")
 
     companion object {
         /** 五组任一为 null（native 失败）时返回 null——不显示半真半假的数字。 */

@@ -130,6 +130,11 @@ struct aqua_client {
     std::unique_ptr<aqua::runtime::ClientRuntime> runtime;
     // create/start 失败原因：只在控制线程写，start() 返回后可读。
     std::string start_error;
+    // 五个 JNI 分组是五次独立调用；缓存同一拍快照，避免 age 窗口被第一组
+    // 消费后其余组读到 0（ledger 的 store/decode 会因此永远为 0）。
+    mutable std::mutex diagnostics_cache_mutex;
+    mutable std::optional<aqua::diagnostics::ClientDiagnosticsSnapshot> diagnostics_cache;
+    mutable std::chrono::steady_clock::time_point diagnostics_cache_at { };
     // 线程声明顺序 = 析构逆序 join：control_thread / io_thread 都先于 runtime
     // 析构（控制线程的 poll_control / 唤醒等待不会触碰已销毁对象）。
     std::jthread io_thread;
@@ -265,6 +270,10 @@ int aqua_client_start(aqua_client_t* client)
 
         // 失败原因在 start 返回后要给 App 一个可读串。这里只调用 Core 已有的
         // 校验函数（不复制规则）；音频/后端类失败没有结构化原因，留给日志。
+        {
+            std::lock_guard lock(client->diagnostics_cache_mutex);
+            client->diagnostics_cache.reset();
+        }
         client->start_error.clear();
         std::optional<std::string> validation_error
             = aqua::runtime::validate_client_endpoint(client->config);
@@ -330,6 +339,10 @@ int aqua_client_stop(aqua_client_t* client)
     }
     try {
         client->runtime->stop();
+        {
+            std::lock_guard lock(client->diagnostics_cache_mutex);
+            client->diagnostics_cache.reset();
+        }
         client->ioc.stop();
         // 先收控制线程再收网络线程：控制线程可能正阻塞在一次设备事务里
         // （runtime->stop 已与其 lifecycle_mutex_ 串行），分片等待保证
@@ -410,7 +423,24 @@ int with_snapshot(const aqua_client_t* client, Fn&& fill)
     if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
         return AQUA_ERR_INVALID_ARGUMENT;
     }
-    const auto snapshot = client->runtime->take_diagnostics_snapshot();
+    // JNI 的五个分组是五次独立调用。若每次都重新 take，第一组会消费 age 窗口，
+    // 后面的 ledger 只能读到 0。这里缓存同一拍（UI 一次刷新内）快照。
+    constexpr auto kCacheTtl = std::chrono::milliseconds { 250 };
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard lock(client->diagnostics_cache_mutex);
+        if (client->diagnostics_cache.has_value()
+            && now - client->diagnostics_cache_at < kCacheTtl) {
+            fill(*client->diagnostics_cache);
+            return AQUA_OK;
+        }
+    }
+    auto snapshot = client->runtime->take_diagnostics_snapshot();
+    {
+        std::lock_guard lock(client->diagnostics_cache_mutex);
+        client->diagnostics_cache = snapshot;
+        client->diagnostics_cache_at = std::chrono::steady_clock::now();
+    }
     fill(snapshot);
     return AQUA_OK;
 }

@@ -199,6 +199,8 @@ CLI 的 1s 行渲染；同一秒内的 `tail`/`stall` 输入以 `event=playout.t
 `catchup_frames_max`、`callback_frames`、`sample_rate_adjusted`、
 `callback_cost_ns`、`callback_cost_max_ns`、`callback_overruns`。
 `empty_event_skips` 不是 underrun（缓冲满 = 我们跑在设备前面）；
+AAudio 不提供 `current_padding_frames`/`endpoint_latency_ns`，WASAPI 不统计 `xrun_count`；
+App 对这些字段显示 `—`，不要显示成 0 测量值。
 `catchup_frames` 远大于引擎周期才是"我们迟到了"；AAudio 的 `xrun_count` 才是
 真正的欠载计数，两边语义不可互换。
 
@@ -400,8 +402,8 @@ led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 | `reanchor_suppressed` | 压制原因 `cooldown/gate` |
 | `drop_events` / `drop_frames` | DropToTarget 次数 / 累计跳过帧 |
 | `resync_events` | Resync 次数 |
-| `drift_ppm` | 源时钟漂移前馈估计（ppm） |
-| `drift_valid` | 漂移估计是否 valid |
+| `drift_ppm` | 源时钟漂移前馈估计（ppm）；arrival 估计可能被网络阶跃污染，UI 对 >5000ppm 标记“污染” |
+| `drift_valid` | 漂移估计是否 valid；target 地板从不使用 raw drift，只用固定保守界 |
 | `bl_ewma_ms` | 速率环滤波后水位（ms，PI 实际输入） |
 | `rate_integral` | PI 积分项（相对量） |
 | `drift_floor_ms` | 漂移地板项（ms） |
@@ -505,6 +507,10 @@ C API v3 已删除扁平 `aqua_client_diagnostics_t`、旧的 `jc` / `playback` 
 库与 APK 一起重建（[decisions.md](decisions.md) §14）。
 
 ### 7.3 单位与哨兵
+
+C API/JNI 的五个分组在一次 UI 刷新内复用同一拍快照（250ms 缓存）：
+`take_diagnostics_snapshot` 会消费播放年龄窗口，如果每组各取一次，后面的 ledger
+会永远读到 0。
 
 跨 JNI 一律 `jlong`；毫秒量转**微秒**（整毫秒会截掉 0.87ms 这类关键零头），
 比值放大 1e6，`drift_ppm` 用**毫 ppm**（×1000），`ns` 与计数原样传输。负数原样
