@@ -271,6 +271,13 @@ class AquaDiagnostics(
             ) {
                 return null
             }
+            // 字段数不匹配时不要构造“半真半假”的快照：UI 会把缺失字段当 0，
+            // 比直接显示“诊断不可用”更危险。
+            if (!state.isUsable || !stream.isUsable || !net.isUsable ||
+                !playout.isUsable || !ledger.isUsable
+            ) {
+                return null
+            }
             return AquaDiagnostics(state, stream, net, playout, ledger)
         }
     }

@@ -74,6 +74,7 @@ class AquaService : Service() {
     // minSdk 26 = O，AudioFocusRequest（API 26+）恒可用，无需版本分支。
     private var holdingAudioFocus = false
     private var lastFocusRequestAtMs = 0L
+    private var focusFailureNotified = false
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val focusRequest: AudioFocusRequest by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -136,12 +137,21 @@ class AquaService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForegroundService 后必须尽快进入前台。
         // 显式声明 mediaPlayback 类型（targetSdk 34+ 强制校验 FGS 类型）。
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+        val foregroundStarted = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        }.onFailure { e ->
+            Log.e(TAG, "startForeground failed: ${e.message}")
+            controller?.reportExternalNotice("前台服务启动失败，后台播放可能被系统限制")
+        }.isSuccess
+        if (!foregroundStarted) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         // 通知动作按钮入口（Android 12- 及部分 OEM 通知渲染路径）。
         when (intent?.action) {
@@ -190,6 +200,7 @@ class AquaService : Service() {
             if (holdingAudioFocus) {
                 holdingAudioFocus = false
                 lastFocusRequestAtMs = 0L
+                focusFailureNotified = false
                 audioManager.abandonAudioFocusRequest(focusRequest)
             }
             return
@@ -205,6 +216,12 @@ class AquaService : Service() {
             holdingAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             if (!holdingAudioFocus) {
                 Log.w(TAG, "音频焦点请求未获授予（result=$result），继续播放")
+                if (!focusFailureNotified) {
+                    focusFailureNotified = true
+                    controller?.reportExternalNotice("音频焦点请求失败，可能和来电/其他播放冲突")
+                }
+            } else {
+                focusFailureNotified = false
             }
         }
     }
@@ -218,6 +235,7 @@ class AquaService : Service() {
                 holdingAudioFocus = false
                 lastFocusRequestAtMs = 0L
                 controller?.disconnect()
+                controller?.reportExternalNotice("音频焦点被其他应用占用，已停止播放")
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,

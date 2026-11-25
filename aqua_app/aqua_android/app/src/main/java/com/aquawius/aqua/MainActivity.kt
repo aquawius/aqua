@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, AquaService::class.java))
             }.onFailure { e ->
                 Log.w(TAG, "startForegroundService rejected: ${e.message}")
+                controller.reportExternalNotice("前台服务启动失败，后台播放可能被系统限制")
             }
         }
 

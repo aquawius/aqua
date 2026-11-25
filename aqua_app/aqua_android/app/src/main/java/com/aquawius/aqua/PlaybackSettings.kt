@@ -30,7 +30,23 @@ data class PlaybackSettings(
     val splice: Boolean = true,
     /** ±1% 连续速率执行器（关 = 不修时钟漂移）。 */
     val rateControl: Boolean = true,
-)
+) {
+    /**
+     * 把持久化/旧版本可能留下的越界组合收回到启动期不会拒绝的范围：
+     * capacity 15..2000、startup <= 2/3 capacity、floor < capacity-20。
+     * 只用于加载和连接快照；UI 的每次拖动仍有独立的联动逻辑。
+     */
+    fun sanitized(): PlaybackSettings {
+        val capacity = capacityMs.coerceIn(15, 2000)
+        val maxStartup = capacity * 2 / 3
+        val maxFloor = (capacity - 21).coerceAtLeast(0)
+        return copy(
+            capacityMs = capacity,
+            startupTargetMs = startupTargetMs.coerceIn(0, maxStartup),
+            floorTargetMs = floorTargetMs.coerceIn(0, maxFloor),
+        )
+    }
+}
 
 /**
  * 延迟梯度预设：从左到右 = 延迟从小到大 / 网络从优良到恶劣。

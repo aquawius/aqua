@@ -63,7 +63,8 @@ class AquaController(
     var stream by mutableStateOf(initialStream)
 
     // ---- 播放窗口（毫秒；连接属性）----
-    var playback by mutableStateOf(initialPlayback)
+    // 旧偏好/手改值可能违反启动期约束；在进入 UI 前先收回合法范围。
+    var playback by mutableStateOf(initialPlayback.sanitized())
 
     /** 当前预设。选中即自定义关闭；改滑块前要显式打开自定义。 */
     var playbackPreset by mutableStateOf(initialPreset)
@@ -105,6 +106,9 @@ class AquaController(
     var lastError by mutableStateOf("")
         private set
     var diagnostics by mutableStateOf<AquaDiagnostics?>(null)
+        private set
+    /** 已连接但诊断快照不可用时的可读原因；空串 = 正常/尚未刷新。 */
+    var diagnosticsError by mutableStateOf("")
         private set
     var rates by mutableStateOf<AquaRates?>(null)
         private set
@@ -156,6 +160,7 @@ class AquaController(
     private var lastSwitchSeq = -1
     private var lastAudioErrorEpoch = -1L
     private var playbackErrorActive = false
+    private var audioErrorText = ""
     private var absorbNextDeviceChange = false
     private var switchNoticeShownAtMs = 0L
     private var pollTickCount = 0
@@ -316,6 +321,9 @@ class AquaController(
             appendLog("连接失败: $lastError")
             return
         }
+        // 先清掉上一次的瞬时提示，再触发 onConnectRequested；这样前台服务启动
+        // 失败时 reportExternalNotice() 写入的提示不会被后面的初始化覆盖。
+        switchNotice = null
         onConnectRequested?.invoke()
 
         val snapshot = AquaNativeConfig(
@@ -339,17 +347,18 @@ class AquaController(
         reconnectAllowed = true
         clientTerminal = false
         lastError = ""
+        audioErrorText = ""
         userDisconnected = false
         stopDetectedAtMs = 0L
         sessionStartMs = 0L
         sessionDurationMs = null
         diagnostics = null
+        diagnosticsError = ""
         connectResult = null
         rates = null
         rateSampler.reset()
         requestedPlaybackDeviceId = ""
         streamPlaybackDeviceId = ""
-        switchNotice = null
         state = AquaRuntimeState.STARTING
         appendLog(if (reconnect) "自动重连 ${snapshot.serverIp}" else "连接 ${formatHostPort(snapshot.serverIp, snapshot.serverPort)}")
         appendLog(
@@ -530,6 +539,7 @@ class AquaController(
         if (runtimeState == AquaRuntimeState.STOPPED) {
             connectResult = null
             diagnostics = null
+            diagnosticsError = ""
             rates = null
             rateSampler.reset()
             requestedPlaybackDeviceId = ""
@@ -551,16 +561,22 @@ class AquaController(
             lastAudioErrorEpoch = epoch
             if (audioError != AquaAudioError.NONE) {
                 playbackErrorActive = true
+                audioErrorText = audioError.label
+                // 不只弹 5 秒横幅：状态横幅保留错误，直到错误 epoch 显示已恢复。
+                lastError = audioError.label
                 showSwitchNotice(audioError.label)
                 appendLog("错误: ${audioError.label}")
             } else if (playbackErrorActive) {
                 playbackErrorActive = false
+                if (lastError == audioErrorText) lastError = ""
+                audioErrorText = ""
                 appendLog("音频错误已恢复")
             }
         }
 
         if (snapshot != null) {
             diagnostics = snapshot
+            diagnosticsError = ""
             rates = rateSampler.sample(snapshot, now)
             connectResult = connection
             val notified = detectSwitchDegradation(snapshot)
@@ -576,10 +592,15 @@ class AquaController(
             }
             absorbNextDeviceChange = false
         } else if (diagnosticsRefreshed) {
-            // 刷新拍拿不到完整快照（JNI/字段数异常）：清空而不是继续展示旧值。
+            // 刷新拍拿不到完整快照（JNI/字段数异常）：清空而不是继续展示旧值，
+            // 并把原因留给首页占位卡，避免永远显示“正在收集数据”。
             diagnostics = null
+            val message = "诊断数据不可用（core/App 字段不匹配，详见日志）"
+            val isNewFailure = diagnosticsError != message
+            diagnosticsError = message
             rates = null
             rateSampler.reset()
+            if (isNewFailure) appendLog(message)
         }
     }
 
@@ -597,6 +618,13 @@ class AquaController(
         val ids = IntArray(devices.size) { devices[it].id }
         lastFullDeviceIds = ids.copyOf()
         submit { client?.notifyDevicesChanged(ids) }
+    }
+
+    /** 非 native 错误（音频焦点、前台服务）也走同一条 UI 通知 + 日志通道。 */
+    fun reportExternalNotice(message: String) {
+        if (message.isBlank()) return
+        showSwitchNotice(message)
+        appendLog(message)
     }
 
     fun setPlaybackDevice(deviceId: Int) {

@@ -119,6 +119,8 @@ fun AquaScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 d = controller.diagnostics,
                 rates = controller.rates,
                 format = controller.connectResult,
+                diagnosticsError = controller.diagnosticsError,
+                isRunning = controller.isRunning,
                 sessionDurationMs = controller.sessionDurationMs,
                 requestedDevice = controller.requestedPlaybackDeviceId
                     .takeIf { it.isNotEmpty() }
@@ -594,19 +596,28 @@ private fun MetricsSection(
     d: AquaDiagnostics?,
     rates: AquaRates?,
     format: AquaConnectResult?,
+    diagnosticsError: String,
+    isRunning: Boolean,
     sessionDurationMs: Long?,
     requestedDevice: String,
     streamDevice: String,
 ) {
-    // 未拿到连接结果时不显示任何诊断卡，只保留原来的占位卡（图标 + 文字）。
+    // 连接结果查询失败和“还没连上”是两件事：前者要明确报错，不能让用户
+    // 一直以为还在等首拍。
     if (format == null) {
-        PlaceholderCard("连接后此处显示实时指标")
+        PlaceholderCard(
+            if (isRunning) "连接结果不可用（详见日志）" else "连接后此处显示实时指标",
+        )
         return
     }
 
     MetricGroupCard("音频格式", Icons.Filled.GraphicEq, audioFormatMetrics(format))
     if (d?.isUsable != true) {
-        PlaceholderCard("正在收集数据…")
+        PlaceholderCard(
+            diagnosticsError.ifEmpty {
+                if (isRunning) "诊断数据暂不可用（详见日志）" else "正在收集数据…"
+            },
+        )
         return
     }
 
