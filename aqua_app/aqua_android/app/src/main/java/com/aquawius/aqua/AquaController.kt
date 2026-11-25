@@ -204,6 +204,63 @@ class AquaController(
         playback = transform(playback)
     }
 
+    /**
+     * 容量是窗口的物理上限；改小它时必须同时收窄依赖它的两项：
+     * - 起步目标不能超过容量的 2/3（core 的起步上限）；
+     * - target 下限必须严格小于容量 − 20 ms。
+     * 这里主动收窄，而不是等连接时被 core 拒绝。
+     */
+    fun updateCapacityMs(value: Int) {
+        if (!playbackCustom) return
+        val capacity = value.coerceIn(MIN_CAPACITY_MS, MAX_CAPACITY_MS)
+        val maxStartup = capacity * 2 / 3
+        val maxTarget = maxTargetFor(capacity)
+        playback = playback.copy(
+            capacityMs = capacity,
+            startupTargetMs = playback.startupTargetMs.coerceAtMost(maxStartup),
+            floorTargetMs = playback.floorTargetMs.coerceIn(0, maxTarget),
+        )
+    }
+
+    /**
+     * 起步目标只能落在容量的 2/3 以内。把它调大时容量自动跟上（至少 1.5×），
+     * 这就是界面上“起步变大、容量跟着动”的那条联动。
+     */
+    fun updateStartupTargetMs(value: Int) {
+        if (!playbackCustom) return
+        val startup = value.coerceIn(0, MAX_STARTUP_TARGET_MS)
+        val neededCapacity = ((startup * 3 + 1) / 2).coerceAtMost(MAX_CAPACITY_MS)
+        val capacity = maxOf(playback.capacityMs, neededCapacity)
+        val maxStartup = capacity * 2 / 3
+        playback = playback.copy(
+            startupTargetMs = startup.coerceAtMost(maxStartup),
+            capacityMs = capacity,
+        )
+    }
+
+    /**
+     * 手工 target 下限必须严格小于 T_max；调大时容量自动跟上，
+     * 避免用户先填一个必然被拒绝的值。
+     */
+    fun updateFloorTargetMs(value: Int) {
+        if (!playbackCustom) return
+        val floor = value.coerceAtLeast(0)
+        if (floor == 0) {
+            playback = playback.copy(floorTargetMs = 0)
+            return
+        }
+        val capacity = maxOf(playback.capacityMs, (floor + TARGET_HEADROOM_MS + 1)
+            .coerceAtMost(MAX_CAPACITY_MS))
+        val maxTarget = maxTargetFor(capacity)
+        playback = playback.copy(
+            capacityMs = capacity,
+            floorTargetMs = floor.coerceAtMost(maxTarget),
+        )
+    }
+
+    private fun maxTargetFor(capacityMs: Int): Int =
+        (capacityMs - TARGET_HEADROOM_MS - 1).coerceAtLeast(0)
+
     fun updateStream(transform: (StreamSettings) -> StreamSettings) {
         stream = transform(stream)
     }
@@ -648,6 +705,12 @@ class AquaController(
     }
 
     companion object {
+        /** 播放窗口滑块的结构边界（毫秒）。 */
+        private const val MIN_CAPACITY_MS = 15
+        private const val MAX_CAPACITY_MS = 2000
+        private const val MAX_STARTUP_TARGET_MS = 600
+        private const val TARGET_HEADROOM_MS = 20
+
         /** 自动重连延迟（停止检出起算）：停止期可见 + 失败重试退避。 */
         private const val RECONNECT_DELAY_MS = 3000L
 

@@ -46,7 +46,7 @@ data class PlaybackSettings(
  *   Opus5：target ≈85 ms、e2e ≈100 ms。2.4GHz 稳定档取 320/90/60。
  * - 公网 5G：target 62–74 ms；弱网/200/300 ms 档逐级用更高水位换连续性，
  *   200 ms 起属于“延迟不再是约束”的实验档。
- * - 旧档位名在 [fromId] 中保留迁移，升级不会因为改名丢档。
+ * - 档位名只使用本版本的新名字，不为旧持久化值保留别名。
  */
 enum class PlaybackPreset(
     val label: String,
@@ -90,7 +90,7 @@ enum class PlaybackPreset(
         stallPeakDecayMsPerSec = 5.0,
     ),
     WIFI_24G_STABLE(
-        label = "2.4GHz 稳定优先",
+        label = "WiFi 2.4G 稳定优先",
         description = "容量 320 / 起步 90 / 断流上限 60 ms。2.4GHz 实测需要明显更高水位。",
         capacityMs = 320,
         startupTargetMs = 90,
@@ -158,18 +158,8 @@ enum class PlaybackPreset(
         /** 产品默认档：干净 5GHz 优先低延迟；更差的链路向右移。 */
         val DEFAULT = WIFI_5G_LATENCY
 
-        fun fromId(id: String?): PlaybackPreset {
-            entries.firstOrNull { it.name == id }?.let { return it }
-            // 旧版本持久化的是这些名字；不要因为档位改名把老用户打回默认，
-            // 否则升级后表现为“参数突然变了”。
-            return when (id) {
-                "WIFI" -> WIFI_5G_LATENCY
-                "WIFI_SMOOTH" -> WIFI_5G_STABLE
-                "WIFI_CROWDED" -> WIFI_24G_STABLE
-                "MS_50", "MS_100" -> WAN
-                else -> DEFAULT
-            }
-        }
+        fun fromId(id: String?): PlaybackPreset =
+            entries.firstOrNull { it.name == id } ?: DEFAULT
     }
 }
 

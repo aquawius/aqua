@@ -69,16 +69,15 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
         SectionHeader("播放窗口（毫秒）")
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                val capacity = controller.playback.capacityMs
                 ParamSlider(
                     label = "缓冲容量",
-                    valueText = "${controller.playback.capacityMs} ms",
+                    valueText = "$capacity ms",
                     tip = "缓冲窗口的大小，决定水位上限，不代表实际延迟。",
-                    value = controller.playback.capacityMs.toFloat(),
+                    value = capacity.toFloat(),
                     range = 15f..2000f,
                     enabled = controller.playbackSlidersEnabled,
-                    onValueChange = { v ->
-                        controller.updatePlayback { it.copy(capacityMs = v.roundToInt()) }
-                    },
+                    onValueChange = { controller.updateCapacityMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
@@ -88,25 +87,21 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                     } else {
                         "${controller.playback.floorTargetMs} ms"
                     },
-                    tip = "给自适应 target 设置持续下限，抬高稳态延迟；0 表示关闭。",
+                    tip = "给自适应 target 设置持续下限，抬高稳态延迟；0 表示关闭。调大会自动抬高容量。",
                     value = controller.playback.floorTargetMs.toFloat(),
-                    range = 0f..1000f,
+                    range = 0f..2000f,
                     enabled = controller.playbackSlidersEnabled,
-                    onValueChange = { v ->
-                        controller.updatePlayback { it.copy(floorTargetMs = v.roundToInt()) }
-                    },
+                    onValueChange = { controller.updateFloorTargetMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
                     label = "起步目标",
                     valueText = "${controller.playback.startupTargetMs} ms",
-                    tip = "开播时至少攒到的水位，只影响起播，不限制运行期。",
+                    tip = "开播时至少攒到的水位，只影响起播；不能超过容量的 2/3，调大时容量自动跟上。",
                     value = controller.playback.startupTargetMs.toFloat(),
                     range = 0f..600f,
                     enabled = controller.playbackSlidersEnabled,
-                    onValueChange = { v ->
-                        controller.updatePlayback { it.copy(startupTargetMs = v.roundToInt()) }
-                    },
+                    onValueChange = { controller.updateStartupTargetMs(it.roundToInt()) },
                 )
                 HorizontalDivider()
                 ParamSlider(
