@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <string>
@@ -117,16 +118,14 @@ void ServerSession::shutdown_on_io()
         return;
     }
     std::shared_ptr<aqua::runtime::ServerRuntime> rt;
-    std::shared_ptr<asio::steady_timer> timer;
     {
         std::lock_guard lock(mutex_);
         rt = runtime_;
-        timer = control_timer_;
     }
-    // 先取消控制面 tick：它每 500ms 会重新武装自己，不取消 run() 永远不空。
-    if (timer != nullptr) {
-        timer->cancel();
-    }
+    // 先请求停止控制面 tick 线程，再停 runtime：control_thread_ 里的
+    // service_capture_switching() 可能正在跑设备事务，必须先让它退出，
+    // 否则 rt->stop() 会与设备 stop/start 竞争。
+    control_thread_.request_stop();
     bool failed = false;
     {
         std::lock_guard lock(mutex_);
@@ -259,40 +258,50 @@ void ServerSession::worker_main_impl()
     // ---- 控制面 tick（与 CLI 的 control_tick 同一张决策表）----
     // capture 设备错误 / 默认设备变化 -> service_capture_switching；Fatal 或
     // Degraded 是仅有的两个终止条件（无采集的会话没有意义）。
-    auto timer = std::make_shared<asio::steady_timer>(*ioc);
-    std::function<void(const asio::error_code&)> tick;
     std::weak_ptr<ServerRuntime> weak_runtime = runtime;
-    tick = [this, timer, &tick, weak_runtime, ioc](const asio::error_code& ec) {
-        if (ec) {
-            return;
+    control_thread_ = std::jthread([this, weak_runtime, ioc](std::stop_token st) {
+        const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+        auto next = std::chrono::steady_clock::now() + period;
+        while (!st.stop_requested()) {
+            while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
+                std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        next - std::chrono::steady_clock::now()),
+                    std::chrono::milliseconds { 50 }));
+            }
+            if (st.stop_requested()) {
+                return;
+            }
+            next += period;
+            const auto rt = weak_runtime.lock();
+            if (!rt) {
+                return;
+            }
+            if (rt->state() == RuntimeState::Degraded) {
+                terminal_failure_.store(true, std::memory_order_relaxed);
+                aqua::log_debug_fmt("event=gui.control_poll_terminal state={}",
+                    aqua::runtime::runtime_state_name(rt->state()));
+                rt->stop();
+                if (ioc) {
+                    ioc->stop();
+                }
+                return;
+            }
+            const auto action = rt->service_capture_switching();
+            if (action == CaptureAction::Fatal) {
+                terminal_failure_.store(true, std::memory_order_relaxed);
+                aqua::log_error("event=gui.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
+                rt->stop();
+                if (ioc) {
+                    ioc->stop();
+                }
+                return;
+            }
         }
-        const auto rt = weak_runtime.lock();
-        if (!rt) {
-            return;
-        }
-        if (rt->state() == RuntimeState::Degraded) {
-            publish(ServerPhase::Failed, "运行时降级（采集或网络不可用），已停止（详见运行日志）");
-            shutdown_on_io();
-            return;
-        }
-        const auto action = rt->service_capture_switching();
-        if (action == CaptureAction::Fatal) {
-            publish(ServerPhase::Failed, "采集链耗尽（设备切换失败），已停止（详见运行日志）");
-            shutdown_on_io();
-            return;
-        }
-        timer->expires_after(aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL);
-        timer->async_wait(tick);
-    };
-    {
-        std::lock_guard lock(mutex_);
-        control_timer_ = timer;
-    }
+    });
     if (abort) {
         // start() 期间就点了停止：仍然要让 run() 跑起来执行 teardown/关闭任务。
         asio::post(*ioc, [this] { shutdown_on_io(); });
-    } else {
-        tick(asio::error_code { });
     }
 
     // ---- 诊断采集（500ms，与 client 的节奏一致）----
@@ -397,7 +406,44 @@ void ServerSession::worker_main_impl()
             }
         });
 
+        // 信号处理（两段式关闭）：第一次优雅停，第二次 _Exit 强退。
+        // 与 CLI server 对称：独立 signal_ioc + signal_thread，不阻塞主 ioc。
+        asio::io_context signal_ioc;
+        std::atomic<int> signal_count { 0 };
+        // 先声明 signals，再定义 on_signal（lambda 内部会引用 signals）。
+        asio::signal_set signals(signal_ioc, SIGINT, SIGTERM
+#ifdef _WIN32
+            , SIGBREAK
+#endif
+        );
+        std::function<void(const asio::error_code&, int)> on_signal;
+        on_signal = [&](const asio::error_code& ec, int signal_number) {
+            if (ec) {
+                return;
+            }
+            // 单次触发语义：先重挂，保证优雅停止卡住时第二个信号仍能送达。
+            signals.async_wait(on_signal);
+            const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+            if (n == 1) {
+                aqua::log_info_fmt("event=gui.shutdown signal={}", signal_number);
+                ServerSession::instance().stop();
+                ioc->stop();
+                return;
+            }
+            aqua::log_error_fmt("event=gui.shutdown_forced signal={} cleanup=skipped", signal_number);
+            // 强退前同步排空日志：否则正写到一半被杀，关机尾部断行。
+            aqua::shutdown_logger();
+            ::_Exit(128 + signal_number);
+        };
+        signals.async_wait(on_signal);
+        std::jthread signal_thread([&](std::stop_token st) {
+            std::stop_callback cb(st, [&] { signal_ioc.stop(); });
+            signal_ioc.run();
+        });
+
         ioc->run(); // stop() -> ioc->stop() / 控制面终止条件都会让它返回
+
+        signal_ioc.stop();
 
         // 显式收掉诊断线程再 teardown：runtime->stop() 期间不应再有人读它的统计。
         diag_thread.request_stop();
@@ -421,7 +467,7 @@ void ServerSession::worker_main_impl()
         std::lock_guard lock(mutex_);
         io_context_.reset();
         runtime_.reset();
-        control_timer_.reset();
+        control_thread_.request_stop();
         snapshot_.live = false;
         snapshot_.sessions.clear();
         snapshot_.rates = ServerRates { };
@@ -462,15 +508,13 @@ void ServerSession::fail_worker(std::string reason)
     }
     std::shared_ptr<asio::io_context> ioc;
     std::shared_ptr<aqua::runtime::ServerRuntime> rt;
-    std::shared_ptr<asio::steady_timer> timer;
     {
         std::lock_guard lock(mutex_);
         ioc = io_context_;
         rt = runtime_;
-        timer = control_timer_;
         io_context_.reset();
         runtime_.reset();
-        control_timer_.reset();
+        control_thread_.request_stop();
         snapshot_.phase = ServerPhase::Failed;
         snapshot_.status_detail = std::move(reason);
         snapshot_.live = false;
@@ -484,13 +528,6 @@ void ServerSession::fail_worker(std::string reason)
         snapshot_.udp_bind.clear();
         snapshot_.served_families.clear();
         snapshot_.udp_port = 0;
-    }
-    // 控制面 tick 每拍都会重新武装自己：先 cancel，否则下面的排空 run() 不会返回。
-    if (timer != nullptr) {
-        try {
-            timer->cancel();
-        } catch (...) {
-        }
     }
     if (rt != nullptr) {
         try {
