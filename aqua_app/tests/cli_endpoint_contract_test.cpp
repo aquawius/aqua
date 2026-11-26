@@ -90,7 +90,7 @@ TEST(CliEndpointContractTest, RejectsWildcardRpcIp)
 
 TEST(CliEndpointContractTest, RejectsZeroRpcPort)
 {
-    expect_rejected({ "--server-ip", "127.0.0.1", "--server-port", "0" }, "server_port must be > 0");
+    expect_rejected({ "--server-ip", "127.0.0.1", "--server-port", "0" }, "invalid --server-port: must be > 0");
 }
 
 // DNS 名与空值都不是 IP 字面量：CLI 不做名字解析。

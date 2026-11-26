@@ -199,30 +199,30 @@ struct aqua_client {
 
 // ---- 版本 / 枚举名 ----
 
-const char* aqua_version(void)
+const char* aqua_version(void) noexcept
 {
     return AQUA_CORE_VERSION;
 }
 
-uint32_t aqua_client_abi_version(void)
+uint32_t aqua_client_abi_version(void) noexcept
 {
     return AQUA_CAPI_ABI_VERSION;
 }
 
-const char* aqua_runtime_state_name(int state)
+const char* aqua_runtime_state_name(int state) noexcept
 {
     return aqua::runtime::runtime_state_name(
         static_cast<aqua::runtime::RuntimeState>(state));
 }
 
-const char* aqua_audio_error_name(int error)
+const char* aqua_audio_error_name(int error) noexcept
 {
     return aqua::audio::audio_error_name(static_cast<aqua::audio::AudioError>(error));
 }
 
 // ---- 生命周期 ----
 
-aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
+aqua_client_t* aqua_client_create(const aqua_client_config_t* config) noexcept
 {
     // 配置装配与日志初始化都放在 try 之内：init_logger() 会构造 spdlog sink，
     // build 会分配字符串，二者都可能抛；异常越过 extern "C" 边界会 terminate。
@@ -258,7 +258,7 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config)
     }
 }
 
-int aqua_client_start(aqua_client_t* client)
+int aqua_client_start(aqua_client_t* client) noexcept
 {
     try {
         if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
@@ -333,7 +333,7 @@ int aqua_client_start(aqua_client_t* client)
     }
 }
 
-int aqua_client_stop(aqua_client_t* client)
+int aqua_client_stop(aqua_client_t* client) noexcept
 {
     if (!aqua_client_handle_valid(client)) {
         return AQUA_ERR_INVALID_ARGUMENT;
@@ -368,7 +368,7 @@ bool aqua_client_handle_valid(const aqua_client_t* client) noexcept
     return client != nullptr && client->magic == kClientMagic;
 }
 
-void aqua_client_destroy(aqua_client_t* client)
+void aqua_client_destroy(aqua_client_t* client) noexcept
 {
     if (!aqua_client_handle_valid(client)) {
         aqua::log_error("event=capi.destroy_rejected reason=invalid_handle");
@@ -382,7 +382,7 @@ void aqua_client_destroy(aqua_client_t* client)
 
 // ---- 查询 ----
 
-int aqua_client_get_state(const aqua_client_t* client)
+int aqua_client_get_state(const aqua_client_t* client) noexcept
 {
     if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
         return -1;
@@ -390,7 +390,7 @@ int aqua_client_get_state(const aqua_client_t* client)
     return static_cast<int>(client->runtime->state());
 }
 
-int aqua_client_get_last_audio_error(const aqua_client_t* client)
+int aqua_client_get_last_audio_error(const aqua_client_t* client) noexcept
 {
     if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
         return -1;
@@ -398,7 +398,7 @@ int aqua_client_get_last_audio_error(const aqua_client_t* client)
     return static_cast<int>(client->runtime->last_audio_error());
 }
 
-uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
+uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) noexcept
 {
     if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
         return 0;
@@ -406,7 +406,7 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
-int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size)
+int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size) noexcept
 {
     if (!aqua_client_handle_valid(client) || out == nullptr || out_size <= 0) {
         return -1;
@@ -461,7 +461,7 @@ int with_snapshot(const aqua_client_t* client, Fn&& fill)
 
 } // namespace
 
-int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snapshot_t* out)
+int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snapshot_t* out) noexcept
 {
     try {
         if (out == nullptr) {
@@ -490,7 +490,7 @@ int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snaps
     }
 }
 
-int aqua_client_get_stream_snapshot(const aqua_client_t* client, aqua_stream_snapshot_t* out)
+int aqua_client_get_stream_snapshot(const aqua_client_t* client, aqua_stream_snapshot_t* out) noexcept
 {
     try {
         if (out == nullptr) {
@@ -529,7 +529,7 @@ int aqua_client_get_stream_snapshot(const aqua_client_t* client, aqua_stream_sna
     }
 }
 
-int aqua_client_get_net_snapshot(const aqua_client_t* client, aqua_net_snapshot_t* out)
+int aqua_client_get_net_snapshot(const aqua_client_t* client, aqua_net_snapshot_t* out) noexcept
 {
     try {
         if (out == nullptr) {
@@ -580,7 +580,7 @@ int aqua_client_get_net_snapshot(const aqua_client_t* client, aqua_net_snapshot_
 }
 
 int aqua_client_get_playout_snapshot(const aqua_client_t* client,
-    aqua_playout_snapshot_t* out)
+    aqua_playout_snapshot_t* out) noexcept
 {
     try {
         if (out == nullptr) {
@@ -662,7 +662,7 @@ int aqua_client_get_playout_snapshot(const aqua_client_t* client,
     }
 }
 
-int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_snapshot_t* out)
+int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_snapshot_t* out) noexcept
 {
     try {
         if (out == nullptr) {
@@ -690,7 +690,7 @@ int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_sna
 // ---- 连接结果 ----
 
 int aqua_client_get_connect_result(const aqua_client_t* client,
-    aqua_connect_result_t* out)
+    aqua_connect_result_t* out) noexcept
 {
     try {
         if (!aqua_client_handle_valid(client) || client->runtime == nullptr || out == nullptr) {
@@ -732,7 +732,7 @@ int aqua_client_get_connect_result(const aqua_client_t* client,
 
 // ---- 播放设备 ----
 
-int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id)
+int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id) noexcept
 {
     try {
         if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
@@ -790,3 +790,4 @@ void aqua_client_notify_devices_changed(aqua_client_t* client,
         // 异常不得越过 C 边界（Android 整进程崩）：丢弃本批快照即可。
     }
 }
+

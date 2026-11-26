@@ -274,6 +274,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         }
         config.server_ip = result["server-ip"].as<std::string>();
         config.server_port = result["server-port"].as<std::uint16_t>();
+        if (config.server_port == 0) {
+            std::cerr << "invalid --server-port: must be > 0\n";
+            return ParseOutcome::Error;
+        }
         config.client_name = result["client-name"].as<std::string>();
 
         // 端点规则只有一份：Core 的 runtime::validate_client_endpoint（C API / JNI 也走它，
