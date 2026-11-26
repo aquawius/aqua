@@ -306,7 +306,9 @@ TEST(AquaCapiTest, NullHandleQueriesAreSafe)
     EXPECT_EQ(aqua_client_get_state(nullptr), -1);
     EXPECT_EQ(aqua_client_get_last_audio_error(nullptr), -1);
     EXPECT_EQ(aqua_client_get_audio_error_epoch(nullptr), 0U);
-    EXPECT_STREQ(aqua_client_get_last_error(nullptr), "");
+    char err_buf[64] { };
+    EXPECT_EQ(aqua_client_get_last_error(nullptr, err_buf, sizeof(err_buf)), -1);
+    EXPECT_STREQ(err_buf, "");
     EXPECT_EQ(aqua_client_start(nullptr), AQUA_ERR_INVALID_ARGUMENT);
     EXPECT_EQ(aqua_client_stop(nullptr), AQUA_ERR_INVALID_ARGUMENT);
     aqua_client_destroy(nullptr);
@@ -366,7 +368,9 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_CREATED);
     EXPECT_EQ(aqua_client_get_last_audio_error(client), AQUA_AUDIO_NONE);
     EXPECT_EQ(aqua_client_get_audio_error_epoch(client), 0U);
-    EXPECT_STREQ(aqua_client_get_last_error(client), "");
+    char err_buf[64] { };
+    EXPECT_EQ(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
+    EXPECT_STREQ(err_buf, "");
 
     // 设备事件推送：未连接为 no-op（快照作基线），不崩溃。
     const char* ids[] = { "android:2", "android:3" };
@@ -377,7 +381,8 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     // 网络类失败没有结构化原因（last_error 为空），App 用自己的兜底文案。
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
-    EXPECT_STREQ(aqua_client_get_last_error(client), "");
+    EXPECT_EQ(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
+    EXPECT_STREQ(err_buf, "");
 
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_stop(client), AQUA_OK);
@@ -390,10 +395,12 @@ TEST(AquaCapiTest, InvalidConfigReportsReason)
     config.capacity_ms = 0.0; // Core 的 validate_client_playout_config 拒绝
     aqua_client_t* client = aqua_client_create(&config);
     ASSERT_NE(client, nullptr);
+    char err_buf[64] { };
 
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
-    EXPECT_STRNE(aqua_client_get_last_error(client), "");
+    EXPECT_GT(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
+    EXPECT_STRNE(err_buf, "");
     aqua_client_destroy(client);
 }
 

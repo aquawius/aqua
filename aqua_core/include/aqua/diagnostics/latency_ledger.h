@@ -19,14 +19,17 @@
 //     total = 各段之和，且 `total_measured = false`，账本仍然可读，但不能当作校验。
 
 #include <cstddef>
-#include <string_view>
+#include <cstring>
 
 namespace aqua::diagnostics {
 
 inline constexpr std::size_t kMaxLedgerStages = 12;
 
 struct LedgerStage {
-    std::string_view name; // 短名（渲染用），必须是静态字符串
+    // 短名（渲染用）。必须指向静态存储（字符串字面量或全局常量），
+    // LatencyLedger 不持有所有权，也不拷贝；调用方须保证 name 的生命周期
+    // 不晚于本 LatencyLedger 实例，否则访问 name 即悬空引用。
+    const char* name; // NOLINT(runtime/string)：诊断路径零拷贝，依赖静态字面量契约
     double ms = 0.0;
     bool known = false; // false = 未埋点/不适用，渲染为 "—"，不计入 sum
     // false = "参考值"：显示但不求和。用于**包在另一段内部**的量（例如解码时间
@@ -36,21 +39,21 @@ struct LedgerStage {
 
 class LatencyLedger final {
 public:
-    // 追加一段（参与求和）。名字从字面量取，生命周期由调用方保证是静态的。
-    void add(std::string_view name, double ms) noexcept
+    // 追加一段（参与求和）。名字从字面量取，必须指向静态存储。
+    void add(const char* name, double ms) noexcept
     {
         push(name, ms, true, true);
     }
 
     // 追加一段**参考值**：显示但不算进 sum。用于嵌套在别的段内部的量。
-    void add_info(std::string_view name, double ms) noexcept
+    void add_info(const char* name, double ms) noexcept
     {
         push(name, ms, true, false);
     }
 
     // 追加一段"未埋点/不适用"。它出现在渲染里但**不参与求和**，
     // 因为把未知当 0 会让 unaccounted 变成负数或假性变小。
-    void add_unknown(std::string_view name) noexcept
+    void add_unknown(const char* name) noexcept
     {
         push(name, 0.0, false, false);
     }
@@ -78,11 +81,14 @@ public:
         return total_measured_ ? total_ms_ - sum_ms() : 0.0;
     }
 
-    // 按名字取一段（capi 搬运用）。名字是静态字面量，比较的是指针内容值。
-    [[nodiscard]] const LedgerStage* find(std::string_view name) const noexcept
+    // 按名字取一段（capi 搬运用）。名字是静态字面量，比较的是字符串内容值。
+    [[nodiscard]] const LedgerStage* find(const char* name) const noexcept
     {
+        if (name == nullptr) {
+            return nullptr;
+        }
         for (std::size_t i = 0; i < count_; ++i) {
-            if (stages_[i].name == name) {
+            if (std::strcmp(stages_[i].name, name) == 0) {
                 return &stages_[i];
             }
         }
@@ -106,9 +112,9 @@ public:
     }
 
 private:
-    void push(std::string_view name, double ms, bool known, bool counted) noexcept
+    void push(const char* name, double ms, bool known, bool counted) noexcept
     {
-        if (count_ >= kMaxLedgerStages) {
+        if (count_ >= kMaxLedgerStages || name == nullptr) {
             return;
         }
         stages_[count_++] = LedgerStage { name, ms, known, counted };

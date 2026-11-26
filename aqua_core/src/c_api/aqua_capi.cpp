@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -405,12 +406,25 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client)
     return client->runtime->audio_error_epoch();
 }
 
-const char* aqua_client_get_last_error(const aqua_client_t* client)
+int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size)
 {
-    if (!aqua_client_handle_valid(client)) {
-        return "";
+    if (!aqua_client_handle_valid(client) || out == nullptr || out_size <= 0) {
+        return -1;
     }
-    return client->start_error.c_str();
+    if (client->start_error.empty()) {
+        out[0] = '\0';
+        return 0;
+    }
+    const auto n = static_cast<int>(client->start_error.size());
+    if (n >= out_size) {
+        // 缓冲区不足：截断，返回所需大小（不含 '\0'），调用方可据此重新分配。
+        std::memcpy(out, client->start_error.data(), static_cast<std::size_t>(out_size - 1));
+        out[out_size - 1] = '\0';
+        return n;
+    }
+    std::memcpy(out, client->start_error.data(), static_cast<std::size_t>(n));
+    out[n] = '\0';
+    return n;
 }
 
 // ---- 模块化诊断 ----
@@ -655,7 +669,7 @@ int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_sna
             return AQUA_ERR_INVALID_ARGUMENT;
         }
         return with_snapshot(client, [&](const auto& s) {
-            const auto stage_ms = [&s](std::string_view name) {
+            const auto stage_ms = [&s](const char* name) {
                 const auto* stage = s.ledger.find(name);
                 return (stage != nullptr && stage->known) ? stage->ms : 0.0;
             };

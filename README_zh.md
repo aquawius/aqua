@@ -107,6 +107,16 @@ APK 产物在 `aqua_app/aqua_android/app/build/outputs/apk/`。Release 签名从
 | [doc/status.md](doc/status.md) | 当前产品状态与已接受的残余 |
 | [doc/android.md](doc/android.md) | Android 状态、AAudio 后端与 C API/JNI 边界 |
 | [doc/build_and_release.md](doc/build_and_release.md) | preset、依赖、Android 打包与发布 |
+| [doc/testing.md](doc/testing.md) | 测试分层、契约测试、确定性仿真 harness、端到端与损伤代理用法 |
+| [doc/server_audio_path.md](doc/server_audio_path.md) | 采集后端 → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出，含 SRC 与 codec 约束 |
+| [doc/client_playback.md](doc/client_playback.md) | 收包/重组 → PacketStore → 目标水位/估计/时钟跟踪 → 解码/掩盖/速率 → 设备；含 u16 冻结路径 |
+| [doc/playback_tuning.md](doc/playback_tuning.md) | 调参顺序、profile 梯度（容量/起步 target/stall cap/事件触发）、参数取舍与日志判读 |
+| [doc/network.md](doc/network.md) | 控制面 v3、UDP wire/分片/marker、会话、存活、地址族、安全边界 |
+| [doc/devices_and_switching.md](doc/devices_and_switching.md) | 设备模型、路由轴、切换事务、重试/结算预算、轮询、WASAPI/AAudio 契约 |
+| [doc/diagnostics.md](doc/diagnostics.md) | 快照分组/字段、渲染键、决策输入、日志点位与调试宏 |
+| [doc/operations.md](doc/operations.md) | 症状→检查→动作手册、延迟/抖动归因、设备与终态区分、部署限制 |
+| [doc/known_issues.md](doc/known_issues.md) | 当前接受的取舍/残余，含状态、证据与重开条件；已关闭项集中附录 |
+| [doc/decisions.md](doc/decisions.md) | 已冻结的决策与“不要再引入”的说明（含被否决的方案） |
 
 文档与源码冲突时，以源码和测试为准。
 

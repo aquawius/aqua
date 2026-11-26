@@ -183,6 +183,8 @@ class AquaClient(private val config: AquaNativeConfig) {
         val rc = AquaNative.nativeStart(handle)
         if (rc != STATUS_OK) {
             createError = AquaNative.nativeGetLastError(handle).orEmpty()
+            // start 失败后立即释放原生句柄，避免资源滞留至下次 connect 或 App 销毁。
+            destroy()
         }
         return rc
     }

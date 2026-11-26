@@ -159,6 +159,15 @@ foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
     if (AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG)
         target_compile_definitions(${core_target} PRIVATE AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG=1)
     endif ()
+
+    # 编译警告级别：MSVC /W4，其它平台 -Wall -Wextra -Wpedantic。
+    # 第三方库头（asio/spdlog/opus/speexdsp）按 SYSTEM 包含，抑制外部警告，
+    # 只对本项目源码开高警告。
+    if (MSVC)
+        target_compile_options(${core_target} PRIVATE /W4)
+    else ()
+        target_compile_options(${core_target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
 endforeach ()
 
 # WASAPI Device backend 已按平台加入 aqua_core_base；Capture backend 进入 server core。

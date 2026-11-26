@@ -398,7 +398,17 @@ jlong nativeGetAudioErrorEpoch(JNIEnv*, jobject, jlong handle)
 
 jstring nativeGetLastError(JNIEnv* env, jobject, jlong handle)
 {
-    return env->NewStringUTF(aqua_client_get_last_error(as_client(handle)));
+    auto* client = as_client(handle);
+    if (client == nullptr) {
+        return env->NewStringUTF("");
+    }
+    char buf[512];
+    const int n = aqua_client_get_last_error(client, buf, static_cast<int>(sizeof(buf)));
+    if (n < 0) {
+        return env->NewStringUTF("");
+    }
+    buf[n] = '\0';
+    return env->NewStringUTF(buf);
 }
 
 jstring nativeGetVersion(JNIEnv* env, jobject)

@@ -36,6 +36,7 @@ inline void configure_console_utf8() noexcept
         DWORD mode = 0;
         if (::GetConsoleMode(console, &mode)) {
             (void)::SetConsoleOutputCP(CP_UTF8);
+            (void)::SetConsoleCP(CP_UTF8); // 输入码页也按 UTF-8，为未来交互式控制台输入做准备
         }
     }
 #endif
