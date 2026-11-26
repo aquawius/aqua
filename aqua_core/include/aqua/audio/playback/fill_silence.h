@@ -3,7 +3,7 @@
 
 // 播放后端共用的静音填充（RT 安全：无分配、无锁、无系统调用）。
 
-#include <algorithm>
+#include <cstring>
 #include <cstddef>
 #include <span>
 
@@ -16,7 +16,8 @@ inline void fill_silence_tail(std::span<std::byte> output, std::size_t written_b
     std::byte silence) noexcept
 {
     if (written_bytes < output.size()) {
-        std::ranges::fill(output.subspan(written_bytes), silence);
+        std::memset(output.data() + written_bytes, static_cast<int>(silence),
+            output.size() - written_bytes);
     }
 }
 
