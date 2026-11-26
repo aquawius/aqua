@@ -38,6 +38,11 @@ namespace {
     static_assert(AAUDIO_PERFORMANCE_MODE_POWER_SAVING == AudioStreamInfo::kPerformancePowerSaving,
         "AAudio performance mode values must match AudioStreamInfo vocabulary");
 
+    // 低延迟模式只改变 AAudio 的 stream 类型，不保证 buffer size 一定小；
+    // 部分设备仍会给 50ms+ 的默认缓冲。打开后主动把 buffer size 收到
+    // 4 个 burst（48k/192 帧 burst = 16ms），再用实测 buffer_size 诊断。
+    constexpr std::uint32_t kLowLatencyBufferBursts = 4;
+
 } // namespace
 
 AAudioAudioPlayback::AAudioAudioPlayback(AudioDeviceManager& device_manager)
@@ -342,6 +347,30 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         return std::unexpected(error == AudioError::None
                 ? AudioError::DeviceDisconnected
                 : error);
+    }
+
+    // ---- 低延迟缓冲收紧：PERFORMANCE_MODE_LOW_LATENCY 只选 stream 类型，
+    // 不保证系统给的 buffer size 足够小。部分设备默认仍会到 50ms+；这里把
+    // 实际 buffer size 收到 4 个 burst（48k/192 帧 burst = 16ms）。
+    // 失败只记录并继续，绝不因为调优失败打断已成功启动的流。
+    if (config.low_latency) {
+        const auto burst = AAudioStream_getFramesPerBurst(raw_stream);
+        const auto capacity = AAudioStream_getBufferCapacityInFrames(raw_stream);
+        if (burst > 0) {
+            auto requested = static_cast<std::uint32_t>(burst) * kLowLatencyBufferBursts;
+            if (capacity > 0) {
+                requested = std::min(requested, static_cast<std::uint32_t>(capacity));
+            }
+            const auto adjusted
+                = AAudioStream_setBufferSizeInFrames(raw_stream, static_cast<std::int32_t>(requested));
+            if (adjusted < 0) {
+                log_warn_fmt("event=playback.low_latency_buffer backend=aaudio result={} requested_frames={} burst_frames={} capacity_frames={}",
+                    aaudio_result_name(adjusted), requested, burst, capacity);
+            } else {
+                log_info_fmt("event=playback.low_latency_buffer backend=aaudio requested_frames={} actual_frames={} burst_frames={} capacity_frames={}",
+                    requested, adjusted, burst, capacity);
+            }
+        }
     }
 
     // requestStart 成功才把所有权移交成员（此后 stop() 负责 requestStop+close）。

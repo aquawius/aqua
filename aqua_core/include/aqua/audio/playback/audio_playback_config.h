@@ -42,8 +42,9 @@ struct AudioPlaybackConfig {
     //   - AAudio：0（默认）= **不设置容量**，由 AAudio 按 performance mode 自行选择
     //     缓冲（Android 侧的低延迟主要来自 `low_latency` = PERFORMANCE_MODE_LOW_LATENCY，
     //     默认开）；非 0 = 只设**容量上限**（`setBufferCapacityInFrames`），实际 buffer
-    //     size 由 AAudio 决定且可小于容量 —— 真正决定 AAudio 延迟的是 buffer *size*
-    //     （`AAudioStream_setBufferSizeInFrames`），本后端不设置它。
+    //     size 由 AAudio 决定且可小于容量。低延迟模式下后端另把实际 buffer size
+    //     收到 4 个 burst（`AAudioStream_setBufferSizeInFrames`），避免系统给 50ms+
+    //     的默认缓冲；请求失败只记日志，不打断流。
     //
     // ⚠️ 这是**音频设备 I/O 粒度**，与链路层每包帧数 F 不是一回事：F 由 MTU
     // 预算（1400B payload）与 5ms 时长上限决定，属于**网络分包**粒度。两者唯一

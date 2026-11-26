@@ -86,11 +86,13 @@ Server 契约（ConnectAck：encoding + channels + sample_rate）
 | 回读 | `AAudioStream_getPerformanceMode` 的实际值进入启动日志与诊断；降级不会被隐藏。 |
 | framesPerCallback | 不设置固定值（0 = 设备原生 burst），播放窗口的几何地板用实际 callback 帧数校正。 |
 | buffer 容量 | `device_buffer_frames` 非 0 时只设 `setBufferCapacityInFrames`（上限）；实际 buffer size 由 AAudio 决定。App 固定传 0。 |
+| 低延迟 buffer | `low_latency` 为真时，start 后把实际 buffer size 收到 **4 × framesPerBurst**（再由 capacity 钳制）；失败只记日志。 |
 | Usage | `AAUDIO_USAGE_MEDIA`。 |
 | xrun/回调开销 | 回调计数、xrun 采样、callback cost/overrun 进诊断。 |
 
-延迟的主要部分不在 AAudio：播放窗口容量（默认 110 ms）是网络抖动吸收垫；低延迟
-开关只改变流性能模式，不改变窗口容量。
+延迟由两层组成：播放窗口是网络抖动吸收垫（默认容量 110 ms，实际 target 自适应）；
+AAudio 端点是设备 buffer。低延迟开关现在同时收紧流性能模式和实际 buffer size，
+但不会改变播放窗口容量。
 
 ### 3.3 回调与错误契约
 
