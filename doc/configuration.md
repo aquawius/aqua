@@ -204,7 +204,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 常量 / 项 | 值 | 定义位置 / 说明 |
 |---|---:|---|
 | 容量默认 | 110 ms | `aqua/config/playout_config.h` `PLAYOUT_DEFAULT_CAPACITY_MS` |
-| 容量槽下限 / 上限 | 4 / 512 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
+| 容量槽下限 / 上限 | 4 / 1024 | `playout_config.h` `PLAYOUT_MIN_CAPACITY_SLOTS` / `PLAYOUT_MAX_CAPACITY_SLOTS` |
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `aqua_core/include/aqua/runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
@@ -215,7 +215,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 事件评估最小间隔 | 1000 ms | `playout_config.h` `PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS` |
 | 策略初始 target（默认装配） | 30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms` |
 
-- 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..512 槽，
+- 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..1024 槽，
   否则连接失败。C API 只有毫秒容量，没有槽覆盖入口。
 - 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
   `[1, floor(capacity × 2/3)]`；core 的旧固定布尔取 4 槽并走同一条 2/3 钳制。
@@ -492,7 +492,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-codec` | 空（不表态） | `pcm` / `opus`；握手偏好，服务端可拒绝或协商不同打包时长，实际值见 `event=client.stream_negotiated` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
 | `--request-opus-kbps` | 0（服务端默认 160） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
-| `--capacity-ms` | 110 | >0；连接时换算为 4..512 槽，否则连接失败 |
+| `--capacity-ms` | 110 | >0；连接时换算为 4..1024 槽，否则连接失败 |
 | `--startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
 | `--floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |
 | `--stall-peak-cap-ms` | -1 | **毫秒口径**；>0 = 覆盖；0 = 关闭 stall 项；<0 = 策略默认 44ms；与 ptime 解耦 |
@@ -539,7 +539,7 @@ error/settle 两套窗口，不动跟随额度。
   按上面的逐项说明处理。Core 的 `validate_client_playout_config` 对直接装配
   `ClientRuntimeConfig` 的入口（C API / GUI / embedder）做同一道拒绝，位置在
   `start()`/connect 碰设备与网络之前。
-- `--capacity-ms`：必须 >0；换算后 4..512 槽。0/负值解析期拒绝。
+- `--capacity-ms`：必须 >0；换算后 4..1024 槽。0/负值解析期拒绝。
 - `--startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
 - `--floor-target-ms`：默认 0 = off。>0 时必须有限且**严格小于**
   `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）；解析期先按毫秒容量

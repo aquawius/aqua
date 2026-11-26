@@ -73,7 +73,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         ("request-opus-kbps", "Ask for this Opus bitrate (0 = no preference; Opus only).",
             cxxopts::value<std::uint32_t>()->default_value("0"));
     options.add_options("Playout")
-        ("capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..512 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whatever the negotiated packet duration (e.g. PCM at 2ms -> F=96, Opus at 5ms -> F=240, but the server may negotiate another duration), so switching codec/duration does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
+        ("capacity-ms", "Playback window capacity in MILLISECONDS (default 110; must convert to 4..1024 slots for the session packet duration). This is the authoritative latency/stability dial: one capacity covers the same physical buffer whatever the negotiated packet duration (e.g. PCM at 2ms -> F=96, Opus at 5ms -> F=240, but the server may negotiate another duration), so switching codec/duration does not silently change how much buffer you have. Converted to slots at connect time with the session frame size.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_CAPACITY_MS)))
         ("startup-target-ms", "Starting target for the adaptive playout window, in MILLISECONDS (default 11ms). The starting target is max(this, geometric floor + 1); the geometric floor (one playback pull + one 10ms capture block) always wins. Raise it to start with more buffer on a link that keeps underrunning. This knob only affects the STARTING target; the runtime floor is composed from the geometric and drift floors, so it is not a continuous hard lower bound. For a continuous manual hard floor on the u64 exact-media path, use --floor-target-ms instead.",
             cxxopts::value<double>()->default_value(std::format("{:g}", aqua::config::PLAYOUT_DEFAULT_STARTUP_TARGET_MS)))
@@ -154,7 +154,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         config.playout_rate_control = !result["disable-rate-control"].as<bool>();
         config.playout_capacity_ms = result["capacity-ms"].as<double>();
         // 毫秒→槽依赖会话 F（connect 时才知道），这里只拒绝非正值与非有限值；
-        // 换算后的 4..512 槽边界由 ClientRuntime 在握手后校验。
+        // 换算后的 4..1024 槽边界由 ClientRuntime 在握手后校验。
         if (!std::isfinite(config.playout_capacity_ms) || !(config.playout_capacity_ms > 0.0)) {
             std::cerr << "invalid --capacity-ms: must be a finite value > 0\n";
             return ParseOutcome::Error;

@@ -39,9 +39,10 @@ namespace {
         "AAudio performance mode values must match AudioStreamInfo vocabulary");
 
     // 低延迟模式只改变 AAudio 的 stream 类型，不保证 buffer size 一定小；
-    // 部分设备仍会给 50ms+ 的默认缓冲。打开后主动把 buffer size 收到
-    // 4 个 burst（48k/192 帧 burst = 16ms），再用实测 buffer_size 诊断。
-    constexpr std::uint32_t kLowLatencyBufferBursts = 4;
+    // 部分设备仍会给 50ms+ 的默认缓冲。低延迟路径尝试收到 2 个 burst
+    // （48k/192 帧 burst = 8ms）；申请失败或没有变低就回退到系统默认。
+    // 1 个 burst 没有调度余量，不作为产品默认。
+    constexpr std::uint32_t kLowLatencyBufferBursts = 2;
 
 } // namespace
 
@@ -350,26 +351,47 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     }
 
     // ---- 低延迟缓冲收紧：PERFORMANCE_MODE_LOW_LATENCY 只选 stream 类型，
-    // 不保证系统给的 buffer size 足够小。部分设备默认仍会到 50ms+；这里把
-    // 实际 buffer size 收到 4 个 burst（48k/192 帧 burst = 16ms）。
-    // 失败只记录并继续，绝不因为调优失败打断已成功启动的流。
+    // 不保证系统给的 buffer size 足够小。部分设备默认仍会到 50ms+。
+    // 先记住系统默认 size，再尝试收到 2 个 burst；申请失败、实际没有变低、
+    // 或返回值异常时恢复默认，绝不留下一个比默认更差的 buffer。
     if (config.low_latency) {
         const auto burst = AAudioStream_getFramesPerBurst(raw_stream);
         const auto capacity = AAudioStream_getBufferCapacityInFrames(raw_stream);
-        if (burst > 0) {
-            auto requested = static_cast<std::uint32_t>(burst) * kLowLatencyBufferBursts;
+        const auto default_frames = AAudioStream_getBufferSizeInFrames(raw_stream);
+        if (burst > 0 && default_frames > 0) {
+            auto requested = std::min(
+                static_cast<std::uint32_t>(default_frames),
+                static_cast<std::uint32_t>(burst) * kLowLatencyBufferBursts);
             if (capacity > 0) {
                 requested = std::min(requested, static_cast<std::uint32_t>(capacity));
             }
-            const auto adjusted
-                = AAudioStream_setBufferSizeInFrames(raw_stream, static_cast<std::int32_t>(requested));
-            if (adjusted < 0) {
-                log_warn_fmt("event=playback.low_latency_buffer backend=aaudio result={} requested_frames={} burst_frames={} capacity_frames={}",
-                    aaudio_result_name(adjusted), requested, burst, capacity);
-            } else {
-                log_info_fmt("event=playback.low_latency_buffer backend=aaudio requested_frames={} actual_frames={} burst_frames={} capacity_frames={}",
-                    requested, adjusted, burst, capacity);
+            if (requested < static_cast<std::uint32_t>(default_frames)) {
+                const auto adjusted = AAudioStream_setBufferSizeInFrames(
+                    raw_stream, static_cast<std::int32_t>(requested));
+                if (adjusted > 0 && adjusted < default_frames) {
+                    log_info_fmt(
+                        "event=playback.low_latency_buffer backend=aaudio requested_frames={} actual_frames={} default_frames={} burst_frames={} capacity_frames={}",
+                        requested, adjusted, default_frames, burst, capacity);
+                }
+                else {
+                    // 系统拒绝、返回 0/负值，或实际没有变低：显式恢复默认。
+                    const auto restored
+                        = AAudioStream_setBufferSizeInFrames(raw_stream, default_frames);
+                    log_warn_fmt(
+                        "event=playback.low_latency_buffer backend=aaudio fallback=default requested_frames={} adjusted={} default_frames={} restored={} burst_frames={} capacity_frames={}",
+                        requested, adjusted, default_frames, restored, burst, capacity);
+                }
             }
+            else {
+                log_info_fmt(
+                    "event=playback.low_latency_buffer backend=aaudio fallback=already_min requested_frames={} default_frames={} burst_frames={} capacity_frames={}",
+                    requested, default_frames, burst, capacity);
+            }
+        }
+        else {
+            log_warn_fmt(
+                "event=playback.low_latency_buffer backend=aaudio fallback=unavailable default_frames={} burst_frames={} capacity_frames={}",
+                default_frames, burst, capacity);
         }
     }
 

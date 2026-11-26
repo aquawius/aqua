@@ -395,7 +395,7 @@ RT 线程”的设计。
 | 发送追赶 | 一次唤醒最多 5 帧 | 超过则钉回相位（`phase_resets`） | 晚醒小突发由接收端抖动缓冲吸收；正常应为 0 |
 | `AudioBlockRing` | 9600 帧（≈200ms@48k） | 覆盖最旧；落后读者 `read()` 返回 0 并由切分器 resync | 环是“已写入未被各流取走”的积压窗口，稳态近空 |
 | `EncodedFrameQueue` | 每流 32 槽 | drop-newest | 只装预编码帧；深度不引入稳态延迟 |
-| `PacketStore` | 默认 110ms 折槽，4..512 槽 | `Late`/`OutOfWindow`/`SlotConflict` 拒收；显式重锚 | 唯一持时窗口；不自动扩容 |
+| `PacketStore` | 默认 110ms 折槽，4..1024 槽 | `Late`/`OutOfWindow`/`SlotConflict` 拒收；显式重锚 | 唯一持时窗口；不自动扩容 |
 | 乱序回填 pending 环 | 固定 32 | 满时强制提交最旧一条 | 存储护栏，不是语义窗；语义窗 = max(50ms, 3×ptime) |
 | 估计器乱序位图 | 64 包 | 超窗未回填判丢包 | 存储上限；不延迟播放 |
 | 采集 SRC scratch | 100ms 输出 | 输出不足时只消费部分输入并计数告警 | 正常应吃得下；不吃满是几何/配置问题 |

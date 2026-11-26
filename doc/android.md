@@ -86,7 +86,7 @@ Server 契约（ConnectAck：encoding + channels + sample_rate）
 | 回读 | `AAudioStream_getPerformanceMode` 的实际值进入启动日志与诊断；降级不会被隐藏。 |
 | framesPerCallback | 不设置固定值（0 = 设备原生 burst），播放窗口的几何地板用实际 callback 帧数校正。 |
 | buffer 容量 | `device_buffer_frames` 非 0 时只设 `setBufferCapacityInFrames`（上限）；实际 buffer size 由 AAudio 决定。App 固定传 0。 |
-| 低延迟 buffer | `low_latency` 为真时，start 后把实际 buffer size 收到 **4 × framesPerBurst**（再由 capacity 钳制）；失败只记日志。 |
+| 低延迟 buffer | `low_latency` 为真时，start 后尝试把实际 buffer size 收到 **2 × framesPerBurst**（再由 capacity 钳制）；失败、没有变低或返回值异常时显式恢复系统默认 size。 |
 | Usage | `AAUDIO_USAGE_MEDIA`。 |
 | xrun/回调开销 | 回调计数、xrun 采样、callback cost/overrun 进诊断。 |
 
@@ -172,7 +172,7 @@ destroy
 三条与 App 有关的约定：
 
 1. **数值合法性不在 C 边界重复**：finite/range、`fixed` 与 `floor` 互斥、容量
-   4..512 槽换算等由 core 在 `start()` 前拒绝；App 不再预校验，只显示返回的原因。
+   4..1024 槽换算等由 core 在 `start()` 前拒绝；App 不再预校验，只显示返回的原因。
    控制端口是唯一例外：UI 在连接前检查 1–65535，避免静默回落到默认端口。
 2. **请求值不是生效值**：`request_codec` / `request_packet_ms` /
    `request_opus_kbps` 是握手偏好；实际 codec / 打包时长 / 码率从
@@ -235,9 +235,10 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   无下三角）；控制端口与音频编码之间有分割线。连接后整体锁定。Opus 码率在选择 PCM
   时禁用；打包时长菜单在非 PCM 下隐藏 2 ms 档（自动可能协商到 Opus）。
 - 播放参数是连接属性：界面上改动只影响下一次连接；连接中/播放中输入被锁定。
-- 预设（极低延迟 / LAN / Wi-Fi / Wi-Fi 稳定 / Wi-Fi 拥挤 / 公网 / 弱网 / 恶劣）整组
-  覆盖容量、起步、断流上限与衰减；“自定义配置”打开后才逐项微调，关闭时回到预设值。
-  三个播放开关独立于预设，始终保留用户选择。
+- 预设（极低延迟 / LAN / WiFi 5GHz 延迟优先 / WiFi 5GHz 稳定优先 / WiFi 2.4GHz 稳定优先 /
+  公网 / 弱网 / 200ms / 恶劣 / 300ms）整组覆盖容量、起步、断流上限与衰减；从“弱网”起
+  同时写入 target 下限（150/200/292/300ms），避免好网络下自适应 target 掉回低延迟。
+  “自定义配置”打开后才逐项微调，关闭时回到预设值。三个播放开关独立于预设，始终保留用户选择。
 
 ### 5.2 前台服务、通知与音频焦点
 
@@ -369,7 +370,7 @@ cd aqua_app/aqua_android
    `PlaybackManager::tick` 在 Android 上是 no-op；Kotlin `AudioManager` 回调/SDK 行为
    变化会直接影响跟随与回退。
 7. **毫秒容量的下限依赖会话 ptime**：`capacity_ms` 在连接时按会话 F 换算成槽并要求
-   4..512 槽；很小的容量（例如 15 ms）在 10/20 ms 包长的会话上仍可能被拒绝。失败原因
+   4..1024 槽；很小的容量（例如 15 ms）在 10/20 ms 包长的会话上仍可能被拒绝。失败原因
    经 `last_error` 返回，App 不做第二套硬校验。
 8. **只支持 arm64-v8a**：没有 32 位或 x86_64 APK；模拟器需要 arm64 镜像或自行改 ABI。
 9. **旧播放窗口偏好不迁移**：这是有意的硬切。旧版本留下的 `jb_*` / `config_version`

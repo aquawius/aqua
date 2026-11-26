@@ -81,7 +81,7 @@ UDP datagram（transport strand）
 不掩盖、不调度。
 
 - 容量默认按 `PLAYOUT_DEFAULT_CAPACITY_MS = 110ms` 折算成槽（`slots_for_ms`，四舍五入），也可由
-  CLI 的 `--capacity-ms` / C API 的 `capacity_ms` 覆盖；结构边界 4..512 槽。一槽 = 一个包的 F 帧。
+  CLI 的 `--capacity-ms` / C API 的 `capacity_ms` 覆盖；结构边界 4..1024 槽。一槽 = 一个包的 F 帧。
 - 落槽身份：生产路径使用 u64 媒体序号（`frame_index`）直通；u16 旧路径才用 wire seq 扩展。
 - 窗口 = `[play_floor, play_floor + capacity)`。到达分类：
 

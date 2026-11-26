@@ -445,13 +445,13 @@ void draw_advanced_tab(UiState& s)
                 ImGui::PopStyleColor();
             }
         }
-        // 容量本身也受会话几何约束：core 按 ptime 换算成槽后要求 4..512 槽。
-        // 2 ms 是常见的最小 ptime，因此 1024 ms 已到 512 槽上限；更大的容量只有
+        // 容量本身也受会话几何约束：core 按 ptime 换算成槽后要求 4..1024 槽。
+        // 2 ms 是常见的最小 ptime，因此 2048 ms 已到 1024 槽上限；更大的容量只有
         // 在更长 ptime 下才合法。这里给可见警告，不静默改值（改值会悄悄改变用户意图）。
-        ImGui::TextDisabled("容量按会话 ptime 换算槽，必须落在 4..512 槽（2 ms 包下 1024 ms = 512 槽）。");
-        if (cap_ms > 1024.0) {
+        ImGui::TextDisabled("容量按会话 ptime 换算槽，必须落在 4..1024 槽（2 ms 包下 2048 ms = 1024 槽）。");
+        if (cap_ms > 2048.0) {
             ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-            ImGui::TextWrapped("容量 %g ms 在 2 ms 打包时长下会超过 512 槽上限；"
+            ImGui::TextWrapped("容量 %g ms 在 2 ms 打包时长下会超过 1024 槽上限；"
                                "若服务端协商的 ptime 较短，连接会被 core 拒绝。",
                 cap_ms);
             ImGui::PopStyleColor();

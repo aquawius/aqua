@@ -62,9 +62,9 @@ constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
       "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
       "自动 target 的运行期上限是 T_max = capacity − ceil(20ms / ptime)\n"
       "（默认 110ms / 2ms 包 ⇒ 90ms），2/3 只约束起步 target。\n"
-      "容量按会话 ptime 换算成槽后必须落在 4..512 槽：\n"
+      "容量按会话 ptime 换算成槽后必须落在 4..1024 槽：\n"
       "太小会被拒（如 58ms 在 20ms 包下只有 3 槽），太大也会被拒\n"
-      "（2ms 包下 1024ms 已是 512 槽上限）。毫秒口径与 ptime 解耦。\n"
+      "（2ms 包下 2048ms 已是 1024 槽上限）。毫秒口径与 ptime 解耦。\n"
       "0 = 默认 110 ms。",
       kPlayoutDefaultCapacityMs, 0.0, 2000.0, true, 0.0 },
     { "起步目标", "ms",

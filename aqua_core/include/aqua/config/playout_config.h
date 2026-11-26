@@ -63,11 +63,11 @@ inline constexpr double PLAYOUT_PCM_SILENCE_MSQ = 1e-8;
 // 这是**结构性**下限，不是经验值。
 inline constexpr std::uint32_t PLAYOUT_MIN_CAPACITY_SLOTS = 4;
 
-// 环形槽数上限。纯护栏，防误配置：一槽最多 8 KiB 帧（分片前），512 槽 ≈ 4 MiB
-// 上限；时间上 512 槽 @2ms（PCM 默认）= 1.02s、@5ms（Opus 默认）= 2.56s，
+// 环形槽数上限。纯护栏，防误配置：一槽最多 8 KiB 帧（分片前），1024 槽 ≈ 8 MiB
+// 上限；时间上 1024 槽 @2ms（PCM 默认）= 2.05s、@5ms（Opus 默认）= 5.12s，
 // 已远超任何真实抖动需求。同时是 RT 护栏：重锚/窗口扫描是 O(capacity) 的
-// 低频异常路径，512 把单次扫描压在亚毫秒级。
-inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 512;
+// 低频异常路径，1024 把单次扫描仍压在毫秒级以内。
+inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 1024;
 
 // ==================== JitterEstimator（纯网络观测）====================
 

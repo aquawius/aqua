@@ -72,6 +72,8 @@ enum class PlaybackPreset(
     val startupTargetMs: Int,
     val stallPeakCapMs: Int,
     val stallPeakDecayMsPerSec: Double,
+    /** 该预设的 target 持续下限；0 = 不强制。弱网档必须显式钉住，避免好网络下掉回低延迟。 */
+    val floorTargetMs: Int = 0,
 ) {
     ULTRA_LOW(
         label = "极低延迟",
@@ -123,35 +125,39 @@ enum class PlaybackPreset(
     ),
     WEAK(
         label = "弱网",
-        description = "容量 400 / 起步 150 / 断流上限 73 ms。移动网络边缘或拥塞 AP。",
+        description = "容量 400 / 起步 150 / target下限 150 / 断流上限 73 ms。移动网络边缘或拥塞 AP。",
         capacityMs = 400,
         startupTargetMs = 150,
         stallPeakCapMs = 73,
         stallPeakDecayMsPerSec = 5.0,
+        floorTargetMs = 150,
     ),
     MS_200(
         label = "200 ms",
-        description = "容量 438 / 起步 200 / 断流上限 73 ms。能接受高延迟时使用。",
+        description = "容量 438 / 起步 200 / target下限 200 / 断流上限 73 ms。能接受高延迟时使用。",
         capacityMs = 438,
         startupTargetMs = 200,
         stallPeakCapMs = 73,
         stallPeakDecayMsPerSec = 5.0,
+        floorTargetMs = 200,
     ),
     HOSTILE(
         label = "恶劣",
-        description = "容量 583 / 起步 292 / 断流上限 88 ms。极差链路，延迟换连续，最后手段。",
+        description = "容量 583 / 起步 292 / target下限 292 / 断流上限 88 ms。极差链路，延迟换连续，最后手段。",
         capacityMs = 583,
         startupTargetMs = 292,
         stallPeakCapMs = 88,
         stallPeakDecayMsPerSec = 3.0,
+        floorTargetMs = 292,
     ),
     MS_300(
         label = "300 ms",
-        description = "容量 700 / 起步 350 / 断流上限 100 ms。极限弱网；延迟不再作为约束。",
+        description = "容量 700 / target下限 300 / 断流上限 100 ms。极限弱网；延迟不再作为约束。",
         capacityMs = 700,
-        startupTargetMs = 350,
+        startupTargetMs = 300,
         stallPeakCapMs = 100,
         stallPeakDecayMsPerSec = 3.0,
+        floorTargetMs = 300,
     ),
     ;
 
@@ -159,7 +165,7 @@ enum class PlaybackPreset(
     fun applyTo(base: PlaybackSettings): PlaybackSettings = PlaybackSettings(
         capacityMs = capacityMs,
         startupTargetMs = startupTargetMs,
-        floorTargetMs = 0,
+        floorTargetMs = floorTargetMs,
         stallPeakCapMs = stallPeakCapMs,
         stallPeakDecayMsPerSec = stallPeakDecayMsPerSec,
         stallThresholdMs = -1,

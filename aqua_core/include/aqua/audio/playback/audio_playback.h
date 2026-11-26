@@ -46,7 +46,7 @@ class AudioDeviceManager;
 //     词汇常量，后端实现以 static_assert 锁定数值一致）；frames_per_burst =
 //     设备原生 burst；buffer_capacity_frames = 缓冲最大容量（帧）。
 //     buffer_size 回读 AAudioStream_getBufferSizeInFrames；低延迟模式会主动收到
-//     4 个 burst。callback_frames 仍未设 setFramesPerCallback（回读恒为 unspecified）。
+//     2 个 burst。callback_frames 仍未设 setFramesPerCallback（回读恒为 unspecified）。
 //     device_id = open 后 getDeviceId() 回读（"android:N"；UNSPECIFIED 留空）。
 //   - WASAPI：performance_mode 复用统一词汇（low_latency = IAudioClient3，
 //     none = legacy IAudioClient）；frames_per_burst = **选定的引擎周期**
