@@ -186,7 +186,7 @@ Tracker 只观测源媒体时钟，不拥有播放头/策略：
   offset，对有效桶的最小点回归，斜率取反得 drift。网络抖动/台阶/启动突发/丢包只抬高候选
   offset，不重播种；源 gap/静默恢复/SSRC 变化才清桶重播种。至少 24 个有效桶且首尾跨度
   ≥50s 才发布 `drift_valid`；|raw| >500ppm 判为伪影拒收，发布值按 20ppm/s 斜率限幅。
-- `snapshot()` 是双缓冲 + 原子索引的 POD，任意线程无锁读，允许落后一拍；字段包括 exact media、
+- `snapshot()` 是固定槽 + 读者 pin 的 POD，任意线程无锁读，允许落后一拍；字段包括 exact media、
   drift_ppm、drift_valid、marker_media/marker_arrival、源静默、最近 gap 分类。
 - `note_marker()` 置源静默、记 marker 媒体位置/到达；内容恢复时清源静默。
 - seq 连续但 RTP timestamp 跳变属于源时间线变化，`note_timeline_jump()` 清桶并重播种，

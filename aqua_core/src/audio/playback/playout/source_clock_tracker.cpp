@@ -12,6 +12,8 @@ SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz,
     : nominal_rate_hz_(nominal_rate_hz)
 {
     rate_anchor_.nominal_rate_hz = nominal_rate_hz;
+    snapshot_slots_[0].state.store(SnapshotSlot::State::Published,
+        std::memory_order_release);
 }
 
 std::uint64_t SourceClockTracker::unwrap_ts(std::uint32_t raw) noexcept
@@ -270,7 +272,6 @@ void SourceClockTracker::note_timeline_jump() noexcept
 void SourceClockTracker::publish(std::uint64_t playhead_media, std::uint32_t playhead_offset,
     std::uint64_t loss_events, std::int64_t late_deficit) noexcept
 {
-    const std::uint32_t inactive = 1u - published_index_.load(std::memory_order_relaxed);
     SourceClockSnapshot s;
     s.generation = generation_;
     s.ssrc = current_ssrc_;
@@ -290,14 +291,59 @@ void SourceClockTracker::publish(std::uint64_t playhead_media, std::uint32_t pla
     s.loss_events = loss_events;
     s.late_deficit = late_deficit;
     s.latest_gap = latest_gap_;
-    buffers_[inactive] = s;
-    published_index_.store(inactive, std::memory_order_release);
+    auto& current_slot = snapshot_slots_[published_slot_.load(std::memory_order_acquire)];
+    auto current_state = SnapshotSlot::State::Published;
+    if (!current_slot.state.compare_exchange_strong(current_state, SnapshotSlot::State::Writing,
+            std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return; // 读者正在拷贝当前快照；本次发布跳过，观测允许落后一拍。
+    }
+
+    SnapshotSlot* selected = nullptr;
+    std::uint32_t selected_index = 0;
+    for (std::size_t scanned = 0; scanned < kSnapshotSlotCount; ++scanned) {
+        const auto index = static_cast<std::uint32_t>(
+            (next_slot_ + scanned) % kSnapshotSlotCount);
+        if (&snapshot_slots_[index] == &current_slot) {
+            continue;
+        }
+        auto& slot = snapshot_slots_[index];
+        auto state = SnapshotSlot::State::Free;
+        if (slot.state.compare_exchange_strong(state, SnapshotSlot::State::Writing,
+                std::memory_order_acq_rel, std::memory_order_acquire)) {
+            selected = &slot;
+            selected_index = index;
+            next_slot_ = (index + 1) % kSnapshotSlotCount;
+            break;
+        }
+    }
+    if (selected == nullptr) {
+        current_slot.state.store(SnapshotSlot::State::Published, std::memory_order_release);
+        return;
+    }
+
+    selected->data = s;
+    selected->state.store(SnapshotSlot::State::Published, std::memory_order_release);
+    published_slot_.store(selected_index, std::memory_order_release);
+    current_slot.state.store(SnapshotSlot::State::Free, std::memory_order_release);
 }
 
 SourceClockSnapshot SourceClockTracker::snapshot() const noexcept
 {
-    const std::uint32_t idx = published_index_.load(std::memory_order_acquire);
-    return buffers_[idx];
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto index = published_slot_.load(std::memory_order_acquire);
+        auto& slot = snapshot_slots_[index];
+        auto state = SnapshotSlot::State::Published;
+        if (!slot.state.compare_exchange_strong(state, SnapshotSlot::State::Reading,
+                std::memory_order_acquire, std::memory_order_relaxed)) {
+            continue;
+        }
+        // 写者只有把 Published CAS 成 Writing 后才能换页；Reading 期间绝不会换页。
+        const auto result = slot.data;
+        slot.state.store(SnapshotSlot::State::Published, std::memory_order_release);
+        return result;
+    }
+    // 极端并发下返回 invalid，绝不复制未认领的槽。
+    return { };
 }
 
 void SourceClockTracker::reset() noexcept

@@ -5,7 +5,7 @@
 //
 // 职责边界：
 //   只观测源媒体时钟（内容/marker 的 (arrival, ts)）、判定源静默、分类 gap（源/网络），
-//   把结果写进 double-buffer 的 SourceClockSnapshot，用原子索引发布。
+//   把结果发布到固定快照槽；读者钉住槽，写者跳过仍有读者的槽。
 //   **不拥有播放头/策略**：controller 只读快照；estimator/store 不反向写 tracker。
 // 纯观测——controller/store/estimator 的播放决策一行不改；快照供 diag 与
 // 后续由采样级播放头 / Recover / PI 消费。
@@ -19,6 +19,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace aqua::audio {
@@ -146,9 +147,18 @@ private:
     std::int64_t drift_last_ns_ = 0; // 上一拍到达（EWMA alpha / 发布斜率限幅用）
     bool drift_reseed_pending_ = false; // marker 静默置位：下一内容包重播种
 
-    // ---- double buffer 发布（push 写 inactive，原子翻 index；任意线程读 active）----
-    std::array<SourceClockSnapshot, 2> buffers_ { };
-    std::atomic<std::uint32_t> published_index_ { 0 };
+    // ---- 固定槽发布（push 写空闲槽，原子翻 index；读者 pin 槽直到拷贝完成）----
+    static constexpr std::size_t kSnapshotSlotCount = 4;
+    struct SnapshotSlot {
+        enum class State : std::uint8_t { Free, Writing, Published, Reading };
+        SourceClockSnapshot data { };
+        std::atomic<State> state { State::Free };
+    };
+    mutable std::array<SnapshotSlot, kSnapshotSlotCount> snapshot_slots_ { };
+    std::atomic<std::uint32_t> published_slot_ { 0 };
+    std::uint32_t next_slot_ = 0;
+    static_assert(std::atomic<SnapshotSlot::State>::is_always_lock_free);
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 };
 
 } // namespace aqua::audio

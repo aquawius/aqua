@@ -1,13 +1,15 @@
 // SourceClockTracker 单测：纯观测语义。
-// 漂移 / 阶跃（源跳变）/ marker 丢失 / 长 gap 跨 wrap / generation 切换 / 双缓冲发布。
+// 漂移 / 阶跃（源跳变）/ marker 丢失 / 长 gap 跨 wrap / generation 切换 / 固定槽发布。
 // 确定性 (media_sequence, ts, ssrc, arrival) 序列，无 socket、无 controller/store。
 
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <thread>
 
 namespace {
 
@@ -146,8 +148,8 @@ TEST(SourceClockTrackerTest, SsrcChangeBumpsGenerationAndResets)
     EXPECT_TRUE(s.valid);
 }
 
-// 双缓冲发布：playhead/loss/deficit 透传；多次 publish 翻转 index，读到最新。
-TEST(SourceClockTrackerTest, PublishCarriesExternalFieldsAndFlipsBuffer)
+// 固定槽发布：playhead/loss/deficit 透传；多次 publish 读到最新。
+TEST(SourceClockTrackerTest, PublishCarriesExternalFieldsAndUpdatesSnapshot)
 {
     SourceClockTracker t(kRate, kF);
     feed_contiguous(t, 1000, 5);
@@ -158,7 +160,7 @@ TEST(SourceClockTrackerTest, PublishCarriesExternalFieldsAndFlipsBuffer)
     EXPECT_EQ(s.late_deficit, 7);
     EXPECT_EQ(s.frontier_media, 4u);
     EXPECT_TRUE(s.valid);
-    // 再发布一帧（翻 buffer），外部量更新
+    // 再发布一帧，外部量更新
     t.observe(5, 1000 + 5 * kF, kSsrcA, 5 * kPktNs);
     t.publish(600, 0, 4, 0);
     s = t.snapshot();
@@ -166,6 +168,50 @@ TEST(SourceClockTrackerTest, PublishCarriesExternalFieldsAndFlipsBuffer)
     EXPECT_EQ(s.loss_events, 4u);
     EXPECT_EQ(s.late_deficit, 0);
     EXPECT_EQ(s.frontier_media, 5u);
+}
+
+TEST(SourceClockTrackerTest, ConcurrentPublishNeverExposesTornIdentity)
+{
+    SourceClockTracker t(kRate, kF);
+    std::atomic<bool> start { false };
+    std::atomic<bool> inconsistent { false };
+    constexpr int kIterations = 20'000;
+
+    std::thread writer([&] {
+        while (!start.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        for (int i = 0; i < kIterations; ++i) {
+            const auto ssrc = (i & 1) == 0 ? kSsrcA : kSsrcB;
+            t.observe(0, static_cast<std::uint32_t>(1000 + i * kF), ssrc,
+                static_cast<std::int64_t>(i) * kPktNs);
+            t.publish(static_cast<std::uint64_t>(i), 0,
+                static_cast<std::uint64_t>(i), -static_cast<std::int64_t>(i));
+        }
+    });
+    std::thread reader([&] {
+        while (!start.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        for (int i = 0; i < kIterations; ++i) {
+            const auto s = t.snapshot();
+            if (!s.valid) {
+                continue;
+            }
+            const auto expected_ssrc = (s.generation & 1u) == 0 ? kSsrcA : kSsrcB;
+            if (s.ssrc != expected_ssrc || s.playhead_media != s.generation
+                || s.loss_events != s.generation
+                || s.late_deficit != -static_cast<std::int64_t>(s.generation)) {
+                inconsistent.store(true, std::memory_order_release);
+                return;
+            }
+        }
+    });
+
+    start.store(true, std::memory_order_release);
+    writer.join();
+    reader.join();
+    EXPECT_FALSE(inconsistent.load(std::memory_order_acquire));
 }
 
 // marker 媒体位置/到达记录；源静默置位（内容到达前）。
