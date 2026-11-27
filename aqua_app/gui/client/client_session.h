@@ -56,7 +56,7 @@ struct SessionConfig {
     int reconnect_delay_s = 3; // 断线后等待多少秒再重建（设置 → 连接，1–10 秒）
     PlayoutParams playout; // 9 个显式毫秒参数（容量/起步/stall/fixed/floor/事件评估）
     // 流请求（CLI --request-codec / --request-packet-ms / --request-opus-kbps）。
-    // 0 = 跟随服务端/不指定；1 = PCM；2 = Opus。请求是偏好，实际值以握手结果为准。
+    // 0 表示 跟随服务端/不指定；1 = PCM；2 = Opus。请求是偏好，实际值以握手结果为准。
     int request_codec_index = 0;
     double request_packet_ms = 0.0;
     std::uint32_t request_opus_kbps = 0;
@@ -64,9 +64,8 @@ struct SessionConfig {
     bool playout_rate_control = true;      // 连续速率执行器（--disable-rate-control 的反向）
     bool playout_concealment = true;       // 掩盖总开关（关 = 缺帧直接静音）
     bool playout_splice = true;            // 关 = 整包硬拼接
-    int playback_buffer_frames = 0;        // 回放设备 I/O 粒度（0 = 设备最小周期）
-    double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 = 灌满）
-    double drop_audio_percent = 0.0;       // 仅测试：丢包注入 0..100
+    int playback_buffer_frames = 0;        // 回放设备 I/O 粒度（0 表示设备最小周期）
+    double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 表示灌满）
 };
 
 // UI 线程读到的会话快照（每次 poll 拿一份值拷贝）。
@@ -81,7 +80,7 @@ struct SessionSnapshot {
     // 一句话，不该被 UI 反解析。清空是硬要求：断开后没有"本次会话"，UI 必须显示
     // 占位而不是上一场会话的格式串（用户 2026-10-18 反馈）。
     std::uint64_t session_id = 0;
-    // 协商得到的流。0 = 服务端未协商。同一台服务端上两个同配置客户端
+    // 协商得到的流。0 表示 服务端未协商。同一台服务端上两个同配置客户端
     // 会拿到同一个 stream_id/ssrc——"共享一条流"在 UI 上可直接看到。
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
@@ -90,7 +89,7 @@ struct SessionSnapshot {
     // （毫秒；F 只在 core 内部，不进入 GUI）。
     std::string audio_format;
     std::string codec;       // "PCM" / "Opus"
-    int sample_rate = 0;     // 0 = 未通告
+    int sample_rate = 0;     // 0 表示 未通告
     int channels = 0;
     std::string encoding;    // "PCM F32LE"
     int bitrate_kbps = 0;    // PCM 字节码率 / Opus 协商码率

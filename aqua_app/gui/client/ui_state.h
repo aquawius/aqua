@@ -52,7 +52,7 @@ struct SessionData {
     std::string status_detail;   // 最近一次状态变化 / 错误（人话）
 
     // ---- 会话固定信息（连接成功时由会话层写入，**断开时由会话层清空**）----
-    // 空 / 0 = 当前没有会话：UI 一律显示占位（"—" / "-"），不显示上一场会话的残留。
+    // 空 / 0 表示 当前没有会话：UI 一律显示占位（"—" / "-"），不显示上一场会话的残留。
     std::uint64_t session_id = 0;
     std::string data_plane;     // "ip:port"；空 = 未通告
     std::uint32_t stream_id = 0;
@@ -108,7 +108,7 @@ struct UiState {
     // ---- 外观（设置窗口实时切换；main.cpp 每帧应用，ImGui 1.92 惰性烘焙即时生效）----
     Theme theme = Theme::Dark;     // 主题（深色 / 浅色 / 经典）
     Density density = Density::Normal; // 界面密度（紧凑 / 标准 / 宽松）
-    float rounding = 5.0f;          // 圆角像素（默认 5 = ImGui 原生观感；0 = 方角，0–10）
+    float rounding = 5.0f;          // 圆角像素（默认 5 = ImGui 原生观感；0 表示 方角，0–10）
     int font_size = 16;            // UI 基准字号（px，12–24；指标条等宽 = ×0.875）
     float dpi_scale = 1.0f;        // 显示内容缩放，main.cpp 启动时写入
     int frame_rate_mode = 0;       // 刷新率模式（见 kFrameRateModeNames；持久化）
@@ -123,7 +123,7 @@ struct UiState {
     // 被拦下并给出原因。
     char client_name[129] = "aqua-client";
     bool client_name_explicit = false; // 用户改过名字（含主动保留 "aqua-client"）
-    int device_index = 0;          // 播放设备下拉下标；0 = 系统默认（跟随）
+    int device_index = 0;          // 播放设备下拉下标；0 表示 系统默认（跟随）
     // 当前选中的设备 ID（权威值；device_index 只是本帧下拉缓存）。设备枚举顺序
     // 不稳定，按 ID 记住选择，刷新后重新解析下标，避免"同一个下标换成另一台设备"。
     // 不持久化：WASAPI/AAudio endpoint id 跨进程不稳定。
@@ -133,18 +133,17 @@ struct UiState {
     bool custom_config = false;    // 自定义配置：playout_custom 优先生效，预设滑条置灰
     PlayoutParams playout_custom;  // 自定义播放参数（显式毫秒值；0/-1 哨兵与 CLI 相同）
     // ---- 流请求（CLI --request-codec / --request-packet-ms / --request-opus-kbps）----
-    // 0 = 跟随服务端/不指定；1 = PCM；2 = Opus。请求是偏好，不保证被接受。
+    // 0 表示 跟随服务端/不指定；1 = PCM；2 = Opus。请求是偏好，不保证被接受。
     int request_codec_index = 0;
     double request_packet_ms = 0.0;
     int request_opus_kbps = 0;
     // ---- 其余连接属性（设置 → 高级；CLI 同名开关）----
     // 全部在建连那一刻固化，运行期不可切。
     bool playout_rate_control = true;     // 连续速率执行器（--disable-rate-control 的反向）
-    double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 = 灌满）
+    double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 表示 灌满）
     bool playout_concealment = true;      // 掩盖总开关（PCM/Opus；关 = 缺帧直接静音）
     bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接）
-    int playback_buffer_frames = 0;       // 回放设备 I/O 粒度（帧；0 = 设备最小周期）
-    double test_drop_audio_percent = 0.0; // 仅测试：丢弃收到的音频包百分比（0..100）
+    int playback_buffer_frames = 0;       // 回放设备 I/O 粒度（帧；0 表示设备最小周期）
     bool auto_reconnect = true;    // 断线自动重连（设置 → 连接；会话层读取）
     int reconnect_delay_s = 3;     // 自动重连间隔秒数（1–10；会话层读取）
 
@@ -165,7 +164,7 @@ struct UiState {
     // 菜单栏 文件→退出 置位，main 循环读取后结束。
     bool quit_requested = false;
 
-    // 页面切换请求位（0 = 连接 / 1 = 运行日志；-1 = 无请求）。
+    // 页面切换请求位（0 表示 连接 / 1 = 运行日志；-1 表示 无请求）。
     // 顶层 tab 是即时模式的"点出来的"状态，没有可以被外部写入的字段；需要定向
     // 打开某一页时（AQUA_GUI_PAGE 截图钩子，将来做"打开日志页"的深链接）置位，
     // 由 draw_page_tabs 消费一次后清回 -1——同 settings_tab 的请求位语义。

@@ -37,12 +37,12 @@ struct MetricSpec {
 };
 
 constexpr MetricSpec kMetricSpecs[kMetricIdCount] = {
-    { "缓冲水位", "lead p50 / 当前 target（1.0 = 正好压在目标上；用 p50 不跟瞬时抖动）" },
+    { "缓冲水位", "lead p50 / 当前 target（1.0 表示 正好压在目标上；用 p50 不跟瞬时抖动）" },
     { "占用", "lead p50 / target（槽）；「缓冲水位」百分比就是同一比值的百分比形式" },
     { "领先", "音频领先播放头的毫秒数（lead_ms；槽数在统计页）" },
     { "目标", "当前 target（自适应驱动，或固定模式的钉住值），毫秒" },
     { "欠载", "播放头拿不到真实音频的比例（missing frames / pull frames）" },
-    { "重锚/掩盖", "恢复事件（重锚/DropToTarget/Resync）/ 被 PLC 或 fill 顶替的槽数；非零 = 能听见的中断" },
+    { "重锚/掩盖", "恢复事件（重锚/DropToTarget/Resync）/ 被 PLC 或 fill 顶替的槽数；非零表示能听见的中断" },
     { "网络抖动", "到达抖动的平滑估计（RFC 3550 interarrival，只观测不驱动水位）" },
     { "缺口率", "接收序列缺口率（乱序与丢包都计入，不叫丢包率）" },
     { "到达速率", "UDP 音频包到达速率（两次快照的收包差值 / 实际间隔，平滑后）" },
@@ -631,8 +631,14 @@ void draw_stats_tab(const UiState& s)
         stat_row_text(s, "数据面", text(s.session.data_plane));
         const char* request_codec = s.request_codec_index == 1 ? "PCM"
             : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
-        stat_row_text(s, "请求", text(text_of("%s / 打包 %.2f ms / Opus %d kbps",
-            request_codec, s.request_packet_ms, s.request_opus_kbps)));
+        const std::string request_packet = s.request_packet_ms > 0.0
+            ? format_ms(s.request_packet_ms)
+            : std::string("自动");
+        const std::string request_opus = s.request_opus_kbps > 0
+            ? std::to_string(s.request_opus_kbps) + " kbps"
+            : std::string("自动");
+        stat_row_text(s, "请求", text(text_of("%s / 打包 %s / Opus %s",
+            request_codec, request_packet.c_str(), request_opus.c_str())));
         stat_row_text(s, "远端格式", text(d.remote.sample_rate > 0
                 ? text_of("%s / %s / %s / %u kbps / 每包 %.2f ms",
                       remote_encoding_name(d.remote.encoding).c_str(),
@@ -670,7 +676,6 @@ void draw_stats_tab(const UiState& s)
         stat_row_text(s, "datagram 2", text(text_of("未知发送者 %llu / 错会话 ACK %llu / 载荷不符 %llu / 非音频 %llu",
             u64(d.net.unexpected_sender_datagrams), u64(d.net.wrong_session_acks),
             u64(d.net.audio_payload_mismatches), u64(d.net.non_audio_datagrams))));
-        stat_row_text(s, "注入丢包", text(text_of("%llu 包", u64(d.net.injected_audio_drops))));
         stat_row_text(s, "estimator", text(text_of("包 %llu / 缺口 %llu / 缺包 %llu / 时间线跳变 %llu / 跳帧 %llu",
             u64(d.net_ex.estimator_packets), u64(d.net_ex.estimator_gap_events),
             u64(d.net_ex.estimator_missing_packets),
@@ -862,7 +867,7 @@ void draw_stats_tab(const UiState& s)
                 const auto& stage = d.ledger.stages()[i];
                 std::string label = stage.name != nullptr ? stage.name : "?";
                 if (label == "dec") {
-                    label = "解码（参考）";
+                    label = "解码";
                 } else if (label == "store") {
                     label = "存店等待";
                 } else if (label == "ep") {

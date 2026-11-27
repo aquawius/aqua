@@ -91,8 +91,10 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 - GUI client 参数口径（2026-11-27，`settings_version=3`）：播放参数改为 9 个
   **显式毫秒值**（容量 / 起步 / stall 上限与衰减 / stall 门 / 固定目标 / 手工硬下限 /
   事件评估阈值与间隔），补齐流请求（编码 / 打包时长 / Opus 码率）、速率控制、
-  WASAPI 端点水位、测试丢包注入；统计页覆盖 `ClientDiagnosticsSnapshot` 全部组，
-  F 不再出现在 GUI（只由 core 派生并显示为每包毫秒）。旧 `jb_*` 迁移与
+  WASAPI 端点水位；统计页覆盖 `ClientDiagnosticsSnapshot` 全部组，
+  F 不再出现在 GUI（只由 core 派生并显示为每包毫秒）；连接失败时状态栏直接显示
+  `ClientRuntime::last_start_error()`（TCP 不可达 / 服务器拒绝格式等），不再只写
+  "详见运行日志"。旧 `jb_*` 迁移与
   `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core/C API 的旧字段语义
   不由 GUI 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒

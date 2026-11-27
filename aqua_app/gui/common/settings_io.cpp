@@ -54,6 +54,13 @@ std::string settings_data_dir(const char* app_id)
     if (char* pref = SDL_GetPrefPath("aquawius", id.c_str()); pref != nullptr) {
         cached = pref; // 带尾部分隔符
         SDL_free(pref);
+    } else if (const char* local = std::getenv("LOCALAPPDATA");
+        local != nullptr && *local != '\0') {
+        // SDL 的 PrefPath 在精简环境 / 某些沙箱里会失败；%LOCALAPPDATA% 仍可写。
+        const std::string root = std::string(local) + "\\aquawius";
+        SDL_CreateDirectory(root.c_str());
+        cached = root + "\\" + id + "\\";
+        SDL_CreateDirectory(cached.c_str());
     } else {
         // 取不到用户目录（极度精简的环境 / 沙箱）：退到 exe 同目录，至少别丢设置。
         const char* base = SDL_GetBasePath();
@@ -234,8 +241,24 @@ bool write_settings_atomic(const std::string& path, const std::string& content)
     // UTF-8 路径、Windows/POSIX 同一套语义。
     // 以前是 "remove(旧文件) → std::rename"：Windows 的 CRT rename 不覆盖已存在
     // 文件，所以必须先删，但这两步之间没有原子性——进程崩在中间就是设置全丢。
-    if (!SDL_RenamePath(tmp.c_str(), path.c_str())) {
-        std::remove(tmp.c_str());
+    if (SDL_RenamePath(tmp.c_str(), path.c_str())) {
+        return true;
+    }
+    // Windows 上目标文件被杀毒 / 另一个实例短暂打开时，替换式 rename 会失败；
+    // 先删旧文件再 rename，最后退到直接截断写。原子性在 fallback 里让步，
+    // 但总比"每次保存都报 cannot write"要好。
+    std::remove(path.c_str());
+    if (SDL_RenamePath(tmp.c_str(), path.c_str())) {
+        return true;
+    }
+    std::remove(tmp.c_str());
+    std::FILE* direct = std::fopen(path.c_str(), "wb");
+    if (direct == nullptr) {
+        return false;
+    }
+    const bool direct_written = std::fwrite(content.data(), 1, content.size(), direct)
+        == content.size();
+    if (std::fclose(direct) != 0 || !direct_written) {
         return false;
     }
     return true;

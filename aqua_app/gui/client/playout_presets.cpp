@@ -58,36 +58,36 @@ const PlayoutPresetRow& preset_row(int index)
 constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
     { "缓冲容量", "ms",
       "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
-      "自动 target 的运行期上限是 T_max = capacity − ceil(20ms / ptime)。\n"
+      "自动 target 的运行期上限是 T_max，取 capacity − ceil(20ms / ptime)。\n"
       "容量按会话 ptime 换算成槽后必须落在 4..1024 槽；毫秒口径与 ptime 解耦。",
       kPlayoutDefaultCapacityMs, 1.0, 2000.0, true },
     { "起步目标", "ms",
       "开播时 target 至少抬到这里（再与会话几何地板取大）。\n"
-      "只影响开播，不是运行期硬下限；0 = 只用几何地板。",
+      "只影响开播，不是运行期硬下限；0 表示 只用几何地板。",
       kPlayoutDefaultStartupTargetMs, 0.0, 1000.0, true },
     { "断流应对上限", "ms",
-      "一次断流（到达间隔突增）最多把 target 推多高；0 = 关闭该机制。\n"
+      "一次断流（到达间隔突增）最多把 target 推多高；0 表示 关闭该机制。\n"
       "毫秒口径与 ptime 解耦：58 ms 在 2 ms / 5 ms 包下都是 58 ms。",
       kPlayoutDefaultStallPeakCapMs, 0.0, 500.0, true },
     { "断流记忆衰减", "ms/s",
       "断流峰值「被遗忘」的速度：每过 1 秒没有新断流，\n"
-      "记住的峰值就减掉这么多；0 = 永久保持（极值实验）。",
+      "记住的峰值就减掉这么多；0 表示 永久保持（极值实验）。",
       kPlayoutDefaultStallPeakDecayMsPerSec, 0.0, 100.0, false },
     { "断流判定门槛", "ms",
       "到达间隔超过该值判为断流，该间隙不计入 J。\n"
-      "-1 = 自动（max(5 × 包时长, 15 ms)）；0 = 关检测；>0 = 精确毫秒门。",
+      "-1 表示 自动（max(5 × 包时长, 15 ms)）；0 表示 关检测；>0 表示 精确毫秒门。",
       kPlayoutDefaultStallThresholdMs, -1.0, 300.0, true },
     { "固定目标", "ms",
-      "0 = 自适应。>0 = 固定 target：关闭全部自适应评估，按该毫秒值起步并保持。\n"
+      "0 表示 自适应。>0 表示 固定 target：关闭全部自适应评估，按该毫秒值起步并保持。\n"
       "必须小于「容量 − 20 ms」；固定模式下「起步目标」不参与。",
       kPlayoutDefaultFixedTargetMs, 0.0, 1000.0, true },
     { "手工硬下限", "ms",
-      "仅 u64 生产路径的持续 target 硬下限；0 = 关闭。\n"
+      "仅 u64 生产路径的持续 target 硬下限；0 表示 关闭。\n"
       "会持续抬高稳态延迟；必须严格小于 T_max，与固定目标互斥。",
       kPlayoutDefaultFloorTargetMs, 0.0, 1000.0, true },
     { "事件评估阈值", "ms",
       "一次 stall_peak 超过该值时立即评估 target（不等 5s 网格）；\n"
-      "0 = 关闭事件触发。仅自适应模式生效。",
+      "0 表示 关闭事件触发。仅自适应模式生效。",
       kPlayoutDefaultEventEvalThresholdMs, 0.0, 1000.0, true },
     { "事件评估间隔", "ms",
       "两次事件触发评估之间的最小真实间隔；阈值 >0 时必须 >0。\n"

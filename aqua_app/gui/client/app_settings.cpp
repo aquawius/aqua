@@ -147,7 +147,10 @@ void load_settings(UiState& s)
         s.request_codec_index = static_cast<int>(std::clamp<long>(v, 0, 2));
     }
     if (double v = 0.0; as_double("request_packet_ms", v)) {
-        s.request_packet_ms = std::isfinite(v) && v >= 0.0 && v <= 100.0 ? v : 0.0;
+        // GUI 与 Android 同一组档位：2.5/5/10/20 ms；2 ms 只在显式 PCM 下安全。
+        const bool allowed = v == 0.0 || v == 2.5 || v == 5.0 || v == 10.0 || v == 20.0
+            || (v == 2.0 && s.request_codec_index == 1);
+        s.request_packet_ms = allowed ? v : 0.0;
     }
     if (long v = 0; as_int("request_opus_kbps", v)) {
         s.request_opus_kbps = static_cast<int>(std::clamp<long>(v, 0, 512));
@@ -182,9 +185,6 @@ void load_settings(UiState& s)
     }
     if (long v = 0; as_int("playback_buffer_frames", v)) {
         s.playback_buffer_frames = static_cast<int>(std::clamp<long>(v, 0, 8192));
-    }
-    if (double v = 0.0; as_double("test_drop_audio_percent", v)) {
-        s.test_drop_audio_percent = std::isfinite(v) ? std::clamp(v, 0.0, 100.0) : 0.0;
     }
 
     // ---- 日志视图 ----
@@ -236,7 +236,6 @@ bool save_settings(const UiState& s)
     appendf(text, "playout_splice=%d\n", s.playout_splice ? 1 : 0);
     appendf(text, "endpoint_padding_periods=%g\n", s.endpoint_padding_periods);
     appendf(text, "playback_buffer_frames=%d\n", s.playback_buffer_frames);
-    appendf(text, "test_drop_audio_percent=%g\n", s.test_drop_audio_percent);
 
     appendf(text, "log_level=%d\n", s.log_min_level);
     appendf(text, "log_autoscroll=%d\n", s.log_autoscroll ? 1 : 0);

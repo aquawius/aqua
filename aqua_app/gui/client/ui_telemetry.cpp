@@ -597,7 +597,7 @@ void draw_telemetry_panel(UiState& s)
     case UiPhase::Connecting:    empty_hint = "正在连接…"; break;
     case UiPhase::Reconnecting:  empty_hint = "正在重连…"; break;
     case UiPhase::Disconnecting: empty_hint = "正在断开…"; break;
-    case UiPhase::Failed:        empty_hint = "连接失败，详见运行日志"; break;
+    case UiPhase::Failed:        empty_hint = "连接失败，原因见底部状态栏"; break;
     case UiPhase::Connected:
     default:                     break;
     }

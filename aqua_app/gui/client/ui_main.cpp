@@ -1,5 +1,6 @@
 #include "ui_main.h"
 
+#include "app_style.h"
 #include "ui_demo.h"
 #include "ui_layout.h"
 #include "ui_panels.h"
@@ -54,8 +55,10 @@ void draw_status_bar(const UiState& s)
     ImVec4 dot_col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
     if (s.phase == UiPhase::Connected) {
         dot_col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
+    } else if (s.phase == UiPhase::Failed) {
+        dot_col = semantic_error();
     } else if (s.phase == UiPhase::Connecting || s.phase == UiPhase::Disconnecting
-        || s.phase == UiPhase::Reconnecting || s.phase == UiPhase::Failed) {
+        || s.phase == UiPhase::Reconnecting) {
         dot_col = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     }
 
@@ -120,7 +123,13 @@ void draw_status_bar(const UiState& s)
     } else {
         left = phase_text(s.phase);
     }
-    ImGui::TextColored(dot_col, "● %s", left.c_str());
+    if (s.phase == UiPhase::Failed) {
+        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+        ImGui::Text("● %s", left.c_str());
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::TextColored(dot_col, "● %s", left.c_str());
+    }
     // 悬停看完整说明（连接失败原因 / 重连第几次 / 本次会话的固定信息）。
     if (!s.session.status_detail.empty() && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", s.session.status_detail.c_str());

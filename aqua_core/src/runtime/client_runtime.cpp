@@ -523,35 +523,37 @@ PlayoutFixedTargetGeometry resolve_playout_fixed_target_geometry(
 bool ClientRuntime::start()
 {
     std::lock_guard lock(lifecycle_mutex_);
+    start_error_.clear();
+    const auto fail = [this](std::string why) {
+        start_error_ = std::move(why);
+        stop_locked();
+        return false;
+    };
     if (!enter_starting()) {
         return false;
     }
     // 端点配置是最先生效的前提：没有合法端点，后面的设备/资源副作用都不该发生。
     if (const auto endpoint_error = validate_client_endpoint(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_endpoint err=\"{}\"", aqua::log_quote(*endpoint_error));
-        stop_locked();
-        return false;
+        return fail("连接参数无效：" + *endpoint_error);
     }
     if (const auto identity_error = validate_client_identity(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_identity err=\"{}\"", aqua::log_quote(*identity_error));
-        stop_locked();
-        return false;
+        return fail("客户端名称无效：" + *identity_error);
     }
     // 手工 target 硬下限：先做与几何无关的合法性（有限、>=0、< capacity−headroom）。
     // 连接成功后再按会话 F 换算出的真实 T_max 精确校验一次（槽取整）。
     if (const auto floor_error = validate_playout_floor_target(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_floor_target err=\"{}\"",
             aqua::log_quote(*floor_error));
-        stop_locked();
-        return false;
+        return fail("手工硬下限无效：" + *floor_error);
     }
     // 固定 target：同一套与几何无关的合法性（有限、>=0、< capacity−headroom），
     // 连接成功后再按真实槽几何精确校验。
     if (const auto fixed_error = validate_playout_fixed_target(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_fixed_target err=\"{}\"",
             aqua::log_quote(*fixed_error));
-        stop_locked();
-        return false;
+        return fail("固定目标无效：" + *fixed_error);
     }
     // 固定模式下被忽略的旋钮：显式配置不能静默失效。只依赖配置，start 期打一次。
     {
@@ -572,23 +574,20 @@ bool ClientRuntime::start()
     if (const auto playout_error = validate_client_playout_config(config_)) {
         log_error_fmt("event=client.config_rejected reason=invalid_playout_config err=\"{}\"",
             aqua::log_quote(*playout_error));
-        stop_locked();
-        return false;
+        return fail("播放参数无效：" + *playout_error);
     }
     if (config_.playout_capacity_slots != 0
         && (config_.playout_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
             || config_.playout_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
         log_error_fmt("event=client.config_rejected reason=capacity_slots_out_of_range min_slots={} max_slots={}",
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
-        stop_locked();
-        return false;
+        return fail("缓冲容量超出允许范围");
     }
 
     if (config_.heartbeat_handshake_interval <= std::chrono::milliseconds(0)) {
         log_error_fmt("event=client.config_rejected reason=invalid_heartbeat_interval heartbeat_handshake_interval_ms={}",
             config_.heartbeat_handshake_interval.count());
-        stop_locked();
-        return false;
+        return fail("心跳间隔无效");
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
@@ -613,15 +612,13 @@ bool ClientRuntime::start()
         device_mgr_ = audio::create_device_manager();
         if (!device_mgr_) {
             log_error("event=client.start_failed reason=audio_device_manager_unavailable");
-            stop_locked();
-            return false;
+            return fail("无法初始化音频设备");
         }
         playback_ = std::make_unique<audio::PlaybackManager>(*device_mgr_);
     }
     if (!playback_->available()) {
         log_error("event=client.start_failed reason=audio_playback_backend_unavailable");
-        stop_locked();
-        return false;
+        return fail("当前平台没有可用的播放后端");
     }
 
     connect_result_ = { };
@@ -630,8 +627,7 @@ bool ClientRuntime::start()
     if (!control_.connect_to_server(config_.server_ip, config_.server_port)) {
         log_error_fmt("event=client.control_connect_failed peer={}",
             aqua::net::format_host_port(config_.server_ip, config_.server_port));
-        stop_locked();
-        return false;
+        return fail("无法连接到服务器（TCP 控制面不可达）");
     }
     net::ControlClient::StreamPreference preference;
     preference.codec = config_.request_codec; // optional<MediaCodecKind> 原样传递
@@ -642,15 +638,27 @@ bool ClientRuntime::start()
     if (!handshake) {
         log_error_fmt("event=client.control_connect_failed stage=handshake error={}",
             net::control_client_error_name(handshake.error()));
-        stop_locked();
-        return false;
+        switch (handshake.error()) {
+        case net::ControlClientError::Rejected:
+            return fail("服务器拒绝格式：编码 / 打包时长 / 码率组合不可用");
+        case net::ControlClientError::InvalidPreference:
+            return fail("服务器拒绝连接：请求的打包时长非法");
+        case net::ControlClientError::IoFailed:
+            return fail("握手超时或连接中断");
+        case net::ControlClientError::MalformedReply:
+            return fail("服务器握手回复格式错误");
+        case net::ControlClientError::InvalidAddress:
+            return fail("服务器地址无效");
+        case net::ControlClientError::ConnectFailed:
+            return fail("无法连接到服务器");
+        }
+        return fail("握手失败");
     }
     connect_result_ = *handshake;
     if (!connect_result_.is_valid()) {
         log_error_fmt("event=client.control_connect_failed peer={}",
             aqua::net::format_host_port(config_.server_ip, config_.server_port));
-        stop_locked();
-        return false;
+        return fail("服务器返回的连接结果不完整");
     }
 
     // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级）。
@@ -663,8 +671,7 @@ bool ClientRuntime::start()
         log_error_fmt("event=client.stream_rejected reason=invalid_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,
             connect_result_.audio_format.channels, connect_result_.audio_format.sample_rate);
-        stop_locked();
-        return false;
+        return fail("服务器下发了不支持的音频格式");
     }
     // PCM 定长（精确校验）；Opus 变长（只校验上限）。
     const bool exact_payload = connect_result_.codec == audio::MediaCodecKind::Pcm;
@@ -673,8 +680,7 @@ bool ClientRuntime::start()
         : aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
     if (expected_payload_bytes == 0) {
         log_error("event=client.stream_rejected reason=frame_geometry_overflow");
-        stop_locked();
-        return false;
+        return fail("服务器下发的音频帧几何无效");
     }
 
     // 控制面 Keepalive 探活（Connect 成功后立即启动）：控制面死亡或会话失效
@@ -687,8 +693,7 @@ bool ClientRuntime::start()
         });
     if (!setup_playback(connect_result_.audio_format, connect_result_.frame_count)) {
         log_error("event=client.start_failed reason=playback_pipeline_create");
-        stop_locked();
-        return false;
+        return fail("无法创建播放管线");
     }
     log_debug_fmt("event=client.playback_ready frame_count={} frame_bytes={} slots={}",
         frame_count_, frame_bytes_, playout_capacity_slots_);
@@ -726,8 +731,7 @@ bool ClientRuntime::start()
             log_error_fmt("event=client.udp_remote_failed peer={} error={}",
                 aqua::net::format_host_port(connect_result_.udp_address, effective_udp_port),
                 aqua::net::net_error_name(remote.error()));
-            stop_locked();
-            return false;
+            return fail("服务器通告的数据面地址不可用");
         }
 
         log_debug_fmt("event=client.udp_start expected_payload_bytes={}", expected_payload_bytes);
@@ -775,8 +779,7 @@ bool ClientRuntime::start()
             !started) {
             log_error_fmt("event=client.udp_start_failed error={}",
                 aqua::net::net_error_name(started.error()));
-            stop_locked();
-            return false;
+            return fail("UDP 数据面启动失败");
         }
         log_debug("event=client.udp_started");
         log_debug_fmt("event=client.heartbeat_start handshake_interval_ms={}",
@@ -788,8 +791,7 @@ bool ClientRuntime::start()
                     });
                 })) {
             log_error("event=client.heartbeat_start_failed");
-            stop_locked();
-            return false;
+            return fail("UDP 心跳启动失败");
         }
         log_debug("event=client.heartbeat_started");
     }
@@ -815,8 +817,7 @@ bool ClientRuntime::start()
     if (!playback_start) {
         log_error_fmt("event=client.playback_start_failed error={}",
             audio::audio_error_name(playback_start.error()));
-        stop_locked();
-        return false;
+        return fail("无法启动播放设备（" + std::string(audio::audio_error_name(playback_start.error())) + "）");
     }
     log_debug("event=client.playback_start");
 
@@ -839,7 +840,7 @@ bool ClientRuntime::start()
         sync_geometric_floor();
         return true;
     }
-    return false;
+    return fail("启动未完成");
 }
 
 void ClientRuntime::stop() noexcept

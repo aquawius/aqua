@@ -43,6 +43,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,18 @@ public:
 
     bool start();
     void stop() noexcept;
+
+    // 最近一次 start() 失败的人类可读原因（成功启动时清空）。GUI/C API 用它把
+    // "连接失败（详见运行日志）"换成可行动的一句话；具体英文诊断仍在日志里。
+    [[nodiscard]] std::string last_start_error() const noexcept
+    {
+        try {
+            std::lock_guard lock(lifecycle_mutex_);
+            return start_error_;
+        } catch (...) {
+            return { };
+        }
+    }
 
     [[nodiscard]] RuntimeState state() const noexcept
     {
@@ -341,6 +354,8 @@ private:
     // 会话采样率（构造期一次）：结构下限要按"10ms 采集块"折算槽数。
     std::uint32_t sample_rate_ = 0;
     net::ConnectResult connect_result_;
+    // start() 失败原因（lifecycle_mutex_ 守护；成功启动时清空）。
+    std::string start_error_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
     // 错误通道与事件纪元打包进同一个 64 位原子：低 8 位 = AudioError，

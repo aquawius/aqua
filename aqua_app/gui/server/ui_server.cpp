@@ -662,7 +662,7 @@ void draw_config_card(ServerUiState& s)
         ImGui::TableNextColumn();
         ImGui::Checkbox("IPv4", &s.ipv4_enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("服务 IPv4 客户端。取消勾选 = 只开 IPv6（CLI 的 --bind-ipv4 none）。");
+            ImGui::SetTooltip("服务 IPv4 客户端。取消勾选表示只开 IPv6（CLI 的 --bind-ipv4 none）。");
         }
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(!s.ipv4_enabled);
@@ -670,14 +670,14 @@ void draw_config_card(ServerUiState& s)
         ImGui::InputTextWithHint("##udp_v4", "0.0.0.0", s.ipv4, sizeof(s.ipv4));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("IPv4 socket 的绑定地址。0.0.0.0 = 所有 IPv4 网卡。");
+            ImGui::SetTooltip("IPv4 socket 的绑定地址。0.0.0.0 表示所有 IPv4 网卡。");
         }
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::Checkbox("IPv6", &s.ipv6_enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("服务 IPv6 客户端（v6-only socket）。取消勾选 = 只开 IPv4。");
+            ImGui::SetTooltip("服务 IPv6 客户端（v6-only socket）。取消勾选表示只开 IPv4。");
         }
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(!s.ipv6_enabled);
@@ -685,7 +685,7 @@ void draw_config_card(ServerUiState& s)
         ImGui::InputTextWithHint("##udp_v6", "::", s.ipv6, sizeof(s.ipv6));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("IPv6 socket 的绑定地址。:: = 所有 IPv6 网卡。");
+            ImGui::SetTooltip("IPv6 socket 的绑定地址。:: 表示所有 IPv6 网卡。");
         }
         ImGui::EndTable();
     }
@@ -815,8 +815,8 @@ void draw_config_card(ServerUiState& s)
         if (!pin_possible) {
             ImGui::SetTooltip("先在上面选一个具体设备，才能钉住它。");
         } else {
-            ImGui::SetTooltip("勾选 = 钉住下拉所选设备（设备消失则停止服务）；\n"
-                              "不勾 = 跟随系统默认输出设备。");
+            ImGui::SetTooltip("勾选表示钉住下拉所选设备（设备消失则停止服务）；\n"
+                              "不勾表示跟随系统默认输出设备。");
         }
     }
 
@@ -928,8 +928,8 @@ void draw_runtime_card(ServerUiState& s)
         || (d.capture.current_quiescent_ms > 0);
     stat_line(s, "状态", text(state), tone(quiescent, tone_error()),
         "采集端现在有没有在干活。\n"
-        "采集中 = 正常在录；静音 = 有数据但全是静音（系统没在放声音）；\n"
-        "无数据 = 拿不到音频（设备被占用、被拔掉或驱动异常）。\n"
+        "采集中：正常在录；静音：有数据但全是静音（系统没在放声音）；\n"
+        "无数据：拿不到音频（设备被占用、被拔掉或驱动异常）。\n"
         "后面括号是期望值：实测帧率应当和采样率差不多，差太多说明采集不稳。");
 
     // 块/端点缓冲内部都是帧，这里换算成毫秒给用户看（用采集设备采样率，
@@ -1025,9 +1025,9 @@ void draw_runtime_card(ServerUiState& s)
     timeline += fmt_text(" / 不连续 %llu",
         static_cast<unsigned long long>(d.capture.data_discontinuity_events));
     stat_line(s, "时间线", text(timeline), nullptr,
-        "恢复欠账 = 采集后端报的「源停顿后时间线前进了多少」（已换算成毫秒）；\n"
-        "时间线缺口 = 时间线自己按系统时钟补进时间戳的空洞；\n"
-        "跳过 = 累计跳过的源内容时长；不连续 = 系统告知音频流被重建的次数。\n"
+        "恢复欠账：采集后端报的「源停顿后时间线前进了多少」（已换算成毫秒）；\n"
+        "时间线缺口：时间线自己按系统时钟补进时间戳的空洞；\n"
+        "跳过：累计跳过的源内容时长；不连续：系统告知音频流被重建的次数。\n"
         "几个数不同源，不能相加；偶尔出现正常，持续增长说明采集跟不上。");
 
     ImGui::EndChild();
@@ -1565,7 +1565,7 @@ void draw_appearance_tab(ServerUiState& s)
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("默认 5 px；拖到 0 = 方角。调大后输入框 / tab / 弹窗一起变圆。");
+        ImGui::SetTooltip("默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。");
     }
 
     // 刷新率：main.cpp 的帧率节流直接读这个值（即时生效）。
@@ -1587,7 +1587,7 @@ void draw_appearance_tab(ServerUiState& s)
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("界面重绘频率（CPU 占用的主要来源）。\n"
-                          "自适应 = 有鼠标/键盘操作时 60 fps，静止 1.5 s 后降到 15 fps（默认）。\n"
+                          "自适应：有鼠标/键盘操作时 60 fps，静止 1.5 s 后降到 15 fps（默认）。\n"
                           "诊断数据是 500 ms 一拍，调高帧率只会让画面更顺滑，不会更快。");
     }
     // 实测帧率摆在右端：设置到底生效没有，一眼可见（不然只能凭"感觉顺不顺"）。

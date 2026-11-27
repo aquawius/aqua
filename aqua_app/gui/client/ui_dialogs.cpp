@@ -15,6 +15,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace aqua::gui {
 namespace {
@@ -70,7 +71,7 @@ void draw_appearance_tab(UiState& s)
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("默认 5 px；拖到 0 = 方角。调大后输入框 / tab / 弹窗一起变圆。");
+        ImGui::SetTooltip("默认 5 px；拖到 0 表示 方角。调大后输入框 / tab / 弹窗一起变圆。");
     }
 
     // 刷新率：main.cpp 的帧率节流直接读这个值（即时生效）。
@@ -93,7 +94,7 @@ void draw_appearance_tab(UiState& s)
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("界面重绘频率（CPU 占用的主要来源）。\n"
-                          "自适应 = 有鼠标/键盘操作时 60 fps，静止 1.5 s 后降到 15 fps（默认）。\n"
+                          "自适应表示有鼠标/键盘操作时 60 fps，静止 1.5 s 后降到 15 fps（默认）。\n"
                           "指标数据是 500 ms 一拍，调高帧率只会让画面更顺滑，不会更快。");
     }
     {
@@ -269,6 +270,18 @@ void draw_advanced_tab(UiState& s)
 
     // ---- 流请求（CLI --request-codec / --request-packet-ms / --request-opus-kbps）----
     ImGui::SeparatorText("流请求");
+    // 打包时长档位与 Android 的 PacketPreference 对齐：PCM 可用 2 ms；Opus（以及
+    // "跟随服务端"这种可能协商到 Opus 的选择）只提供 2.5/5/10/20 ms。
+    constexpr double kPacketMsOptions[] = { 0.0, 2.0, 2.5, 5.0, 10.0, 20.0 };
+    constexpr const char* kPacketMsLabels[] = {
+        "自动（跟随服务端）", "2 ms", "2.5 ms", "5 ms", "10 ms", "20 ms"
+    };
+    const auto packet_allowed = [&](std::size_t i) {
+        return i == 0 || kPacketMsOptions[i] != 2.0 || s.request_codec_index == 1;
+    };
+    if (s.request_packet_ms == 2.0 && s.request_codec_index != 1) {
+        s.request_packet_ms = 0.0; // 切到 Opus / 跟随服务端时回到自动
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("请求编码");
     ImGui::SameLine();
@@ -281,6 +294,9 @@ void draw_advanced_tab(UiState& s)
         for (int i = 0; i < 3; ++i) {
             if (ImGui::Selectable(kRequestCodecs[i], s.request_codec_index == i)) {
                 s.request_codec_index = i;
+                if (s.request_packet_ms == 2.0 && i != 1) {
+                    s.request_packet_ms = 0.0;
+                }
             }
             if (s.request_codec_index == i) {
                 ImGui::SetItemDefaultFocus();
@@ -297,33 +313,56 @@ void draw_advanced_tab(UiState& s)
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("请求打包时长");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140.0f);
-    ImGui::InputDouble("##request_packet_ms", &s.request_packet_ms, 0.5, 1.0, "%.2f");
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("0 = 不指定，由服务端决定；>0 = 请求该毫秒时长。\n"
-                          "服务端按 per-stream 能力裁决，可能服务不同时长。");
+    ImGui::SetNextItemWidth(180.0f);
+    const auto label_for_packet = [&]() -> const char* {
+        for (std::size_t i = 0; i < std::size(kPacketMsOptions); ++i) {
+            if (kPacketMsOptions[i] == s.request_packet_ms) {
+                return kPacketMsLabels[i];
+            }
+        }
+        return "自动（跟随服务端）"; // 旧设置里的自由值按自动处理
+    };
+    if (ImGui::BeginCombo("##request_packet_ms", label_for_packet())) {
+        for (std::size_t i = 0; i < std::size(kPacketMsOptions); ++i) {
+            if (!packet_allowed(i)) {
+                continue;
+            }
+            if (ImGui::Selectable(kPacketMsLabels[i], kPacketMsOptions[i] == s.request_packet_ms)) {
+                s.request_packet_ms = kPacketMsOptions[i];
+            }
+        }
+        ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("ms（0 = 不指定）");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("自动：服务端按会话默认值下发。\n"
+                          "PCM 可用 2 ms；Opus 只接受 2.5 / 5 / 10 / 20 ms。\n"
+                          "服务端仍按 per-stream 能力裁决，实际值以会话信息为准。");
+    }
+    ImGui::TextDisabled("自动表示不指定，由服务器默认值决定；PCM 可选 2 ms，Opus 仅 2.5/5/10/20 ms。");
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("请求 Opus 码率");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
+    const bool opus_rate_meaningful = s.request_codec_index != 1;
+    ImGui::BeginDisabled(!opus_rate_meaningful);
     ImGui::InputInt("##request_opus_kbps", &s.request_opus_kbps, 8, 32);
+    ImGui::EndDisabled();
     s.request_opus_kbps = std::clamp(s.request_opus_kbps, 0, 512);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("0 = 不指定；仅请求 Opus 时有意义，服务端会钳到 6..512 kbps。");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(opus_rate_meaningful
+                ? "自动表示不指定；仅请求 Opus 时有意义，服务端会钳到 6..512 kbps。"
+                : "请求编码为 PCM 时 Opus 码率不生效。");
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("kbps（0 = 不指定）");
+    ImGui::TextDisabled(opus_rate_meaningful ? "kbps（自动表示不指定，由服务器默认值决定）"
+                                             : "PCM 请求下不生效");
 
     if (locked) {
         ImGui::EndDisabled();
     }
 
     // ---- 播放高级参数（9 个显式毫秒值）----
-    ImGui::SeparatorText("播放高级参数（毫秒）");
+    ImGui::SeparatorText("高级参数");
 
     if (locked) {
         ImGui::BeginDisabled();
@@ -335,7 +374,7 @@ void draw_advanced_tab(UiState& s)
     if (locked) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能改。");
+            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能修改。");
         }
     }
 
@@ -446,7 +485,7 @@ void draw_advanced_tab(UiState& s)
             ImGui::PopStyleColor();
         }
         if (fixed_ms > 0.0) {
-            ImGui::TextDisabled("固定目标上限：容量 %g ms − 20 ms = %g ms。", cap_ms, limit_ms);
+            ImGui::TextDisabled("固定目标上限：容量 %g ms 减去 20 ms，得到 %g ms。", cap_ms, limit_ms);
             if (!(fixed_ms < limit_ms)) {
                 ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
                 ImGui::TextWrapped("固定目标 %g ms 必须严格小于 %g ms。", fixed_ms, limit_ms);
@@ -454,7 +493,7 @@ void draw_advanced_tab(UiState& s)
             }
         }
         if (floor_ms > 0.0) {
-            ImGui::TextDisabled("手工硬下限上限：容量 %g ms − 20 ms = %g ms。", cap_ms, limit_ms);
+            ImGui::TextDisabled("手工硬下限上限：容量 %g ms 减去 20 ms，得到 %g ms。", cap_ms, limit_ms);
             if (!(floor_ms < limit_ms)) {
                 ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
                 ImGui::TextWrapped("手工硬下限 %g ms 必须严格小于 %g ms。", floor_ms, limit_ms);
@@ -478,20 +517,20 @@ void draw_advanced_tab(UiState& s)
 
     ImGui::Checkbox("速率控制", &s.playout_rate_control);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = 连续速率执行器修正播放时钟与媒体时钟的缓慢漂移（默认）。\n"
-                          "关 = 恒等路径，播放字节与存入字节完全一致（CLI 的 --disable-rate-control）。");
+        ImGui::SetTooltip("开表示连续速率执行器修正播放时钟与媒体时钟的缓慢漂移（默认）。\n"
+                          "关表示恒等路径，播放字节与存入字节完全一致（CLI 的 --disable-rate-control）。");
     }
 
     ImGui::Checkbox("掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = 缺帧时用真实历史 + 时间包络合成 PCM，Opus 走解码器 PLC（默认）。\n"
-                          "关 = PCM 与 Opus 掩盖都不执行，缺帧直接静音（--disable-concealment）。");
+        ImGui::SetTooltip("开表示缺帧时用真实历史 + 时间包络合成 PCM，Opus 走解码器 PLC（默认）。\n"
+                          "关表示 PCM 与 Opus 掩盖都不执行，缺帧直接静音（--disable-concealment）。");
     }
 
     ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = DROP / FILL / 掩盖进出做 1.33ms 交叉淡入淡出（默认）。\n"
-                          "关 = 整包硬拼接（--disable-splice）。");
+        ImGui::SetTooltip("开表示 DROP / FILL / 掩盖进出做 1.33ms 交叉淡入淡出（默认）。\n"
+                          "关表示整包硬拼接（--disable-splice）。");
     }
 
     ImGui::AlignTextToFramePadding();
@@ -501,11 +540,11 @@ void draw_advanced_tab(UiState& s)
     ImGui::InputInt("##pb_frames", &s.playback_buffer_frames, 0, 0);
     s.playback_buffer_frames = std::clamp(s.playback_buffer_frames, 0, 8192);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 = 设备允许的最小周期，默认）。\n"
+        ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 表示 设备允许的最小周期，默认）。\n"
                           "这是音频层缓冲，不是链路层的网络分包粒度。");
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("帧（0 = 设备最小周期）");
+    ImGui::TextDisabled("帧（0 表示 设备最小周期）");
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("端点水位");
@@ -517,25 +556,10 @@ void draw_advanced_tab(UiState& s)
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("WASAPI 端点缓冲水位（引擎周期倍数，默认 1.5）。\n"
-                          "<=0 = 灌满端点（旧行为）；正值钳到 [1 周期, 端点缓冲]。");
+                          "<=0 表示 灌满端点（旧行为）；正值钳到 [1 周期, 端点缓冲]。");
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("× 引擎周期（<=0 = 灌满）");
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("丢包注入");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120.0f);
-    ImGui::InputDouble("##test_drop", &s.test_drop_audio_percent, 1.0, 5.0, "%.1f");
-    s.test_drop_audio_percent = std::isfinite(s.test_drop_audio_percent)
-        ? std::clamp(s.test_drop_audio_percent, 0.0, 100.0)
-        : 0.0;
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("仅测试：按序号确定性丢弃收到的音频包（0..100%，0 = 关闭）。\n"
-                          "生产不要开。");
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("%（仅测试，0 = 关）");
+    ImGui::TextDisabled("× 引擎周期（<=0 表示灌满）");
 
     if (locked) {
         ImGui::EndDisabled();
@@ -610,7 +634,7 @@ void draw_settings_window(UiState& s)
                         s.settings_tab = -1; // 请求已兑现
                     }
                     // 内容区填满 tab 以下的剩余高度：内容超高时自己出滚动条，
-                    // 不会把窗口顶大（BeginChild 0×0 = 吃掉当前可用区域）。
+                    // 不会把窗口顶大（BeginChild 0×0 表示 吃掉当前可用区域）。
                     if (ImGui::BeginChild(tab.child_id, ImVec2(0.0f, 0.0f))) {
                         tab.draw(s);
                     }

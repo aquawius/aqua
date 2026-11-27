@@ -9,7 +9,6 @@
 #include "ui_state.h"
 
 #include <aqua/audio/devices/audio_device_manager.h>
-#include <aqua/net/udp/packet_duration.h>
 #include <aqua/runtime/client_runtime.h>
 
 #include <imgui.h>
@@ -122,7 +121,7 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     if (s.udp_port[0] != '\0') {
         const long udp_port = std::strtol(s.udp_port, &end, 10);
         if (end == s.udp_port || *end != '\0' || udp_port <= 0 || udp_port > 65535) {
-            error = "UDP 端口非法（留空 = 跟随 Server，或 1–65535）";
+            error = "UDP 端口非法（留空表示跟随 Server，或 1–65535）";
             return false;
         }
         out.udp_force_port = static_cast<std::uint16_t>(udp_port);
@@ -170,7 +169,6 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     out.playout_splice = s.playout_splice;
     out.playback_buffer_frames = s.playback_buffer_frames;
     out.endpoint_padding_periods = s.endpoint_padding_periods;
-    out.drop_audio_percent = s.test_drop_audio_percent;
 
     // 播放参数在本地先验一遍：与 core 的 validate_client_playout_config 同一条规则，
     // 把最常见的坑当场显示成中文错误，不必等握手失败才看到英文 core 日志。
@@ -185,16 +183,21 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     probe.playout_event_eval_min_interval_ms = out.playout.event_eval_interval_ms;
     probe.request_packet_ms = out.request_packet_ms;
     probe.request_opus_bitrate_kbps = out.request_opus_kbps;
-    probe.drop_audio_percent = out.drop_audio_percent;
     probe.playback.endpoint_padding_periods = out.endpoint_padding_periods;
     if (!(probe.playout_capacity_ms > 0.0)) {
         error = "缓冲容量必须大于 0 ms";
         return false;
     }
-    if (out.request_packet_ms != 0.0
-        && !aqua::net::is_valid_packet_duration_ms(out.request_packet_ms)) {
-        error = "请求打包时长必须是 0（不指定）或 (0, 100] ms";
-        return false;
+    if (out.request_packet_ms != 0.0) {
+        const bool allowed = out.request_packet_ms == 2.5 || out.request_packet_ms == 5.0
+            || out.request_packet_ms == 10.0 || out.request_packet_ms == 20.0
+            || (out.request_packet_ms == 2.0 && out.request_codec_index == 1);
+        if (!allowed) {
+            error = out.request_packet_ms == 2.0
+                ? "2 ms 只允许显式请求 PCM 编码"
+                : "请求打包时长可选 2.5 / 5 / 10 / 20 ms（PCM 额外支持 2 ms）";
+            return false;
+        }
     }
     if (out.playout.fixed_target_ms > 0.0 && out.playout.floor_target_ms > 0.0) {
         error = "固定目标与手工硬下限互斥：二者只能开一个";
@@ -435,7 +438,7 @@ void draw_connection_card(UiState& s)
         ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("留空 = 采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写 = 覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
+            ImGui::SetTooltip("留空表示采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
         }
 
         ImGui::EndTable();
@@ -461,7 +464,7 @@ void draw_connection_card(UiState& s)
                           "不能为空、最长 128 字节，改动于下次连接生效。");
     }
 
-    // ---- 播放设备（index 0 = 系统默认）----
+    // ---- 播放设备（index 0 表示 系统默认）----
     // 连接中 / 断开中：设备只在建连那一刻定，锁住。
     // **已连接：故意不锁**——播放中点下拉就是立即切换输出设备（core 的
     // set_playback_device 走完整候选链 + 回滚，与 Android 的播放设备弹层同一语义）。
@@ -568,7 +571,7 @@ void draw_connection_card(UiState& s)
             if (!pin_meaningful) {
                 ImGui::SetTooltip("先在上面选一个具体设备，才能钉住它。");
             } else {
-                ImGui::SetTooltip("勾选 = 钉住下拉所选设备（设备消失时按回退链处理）；\n不勾 = 跟随系统默认输出设备。");
+                ImGui::SetTooltip("勾选表示钉住下拉所选设备（设备消失时按回退链处理）；\n不勾表示跟随系统默认输出设备。");
             }
         }
     };
@@ -656,7 +659,7 @@ void draw_connection_card(UiState& s)
         set_custom_config(s, custom);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("勾选 = 在「高级」里逐项微调抖动缓冲参数，\n上面的网络预设档位置灰（不再生效）。\n改动于下次连接生效。");
+        ImGui::SetTooltip("勾选表示在「高级」里逐项微调抖动缓冲参数，\n上面的网络预设档位随后置灰（不再生效）。\n改动于下次连接生效。");
     }
     ImGui::SameLine(0.0f, st.ItemInnerSpacing.x);
     if (ImGui::Button("高级参数…")) {

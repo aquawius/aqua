@@ -389,9 +389,9 @@ void ClientSession::worker_main(SessionConfig config)
     }
     runtime_config.request_packet_ms = config.request_packet_ms;
     runtime_config.request_opus_bitrate_kbps = config.request_opus_kbps;
-    runtime_config.drop_audio_percent = config.drop_audio_percent;
 
     int reconnect_attempt = 0;
+    std::string last_failure;
 
     for (;;) {
         if (stop_requested_.load(std::memory_order_acquire)) {
@@ -406,8 +406,9 @@ void ClientSession::worker_main(SessionConfig config)
             // 退避（3/6/12/15…）≈ 4 分钟，之后停在 Failed 让用户自己决定。
             if (reconnect_attempt > kMaxReconnectAttempts) {
                 publish(UiPhase::Failed,
-                    "自动重连已停止（" + std::to_string(kMaxReconnectAttempts) + " 次均失败）："
-                    "请检查服务器地址 / 网络后手动重试");
+                    "自动重连已停止（" + std::to_string(kMaxReconnectAttempts) + " 次均失败）"
+                        + (last_failure.empty() ? "：" : "：" + last_failure + "；")
+                        + "请检查服务器地址 / 网络后手动重试");
                 aqua::log_error_fmt("event=gui.reconnect_exhausted attempts={}",
                     kMaxReconnectAttempts);
                 break;
@@ -480,24 +481,29 @@ void ClientSession::worker_main(SessionConfig config)
             }
             if (reconnect_attempt == 0) {
                 // 首次连接失败（拒绝 / 超时 / 配置被拒）不重试：这是服务器不可达
-                // 或参数问题，自动重试只会让用户莫名等待；日志里已有具体原因。
+                // 或参数问题，自动重试只会让用户莫名等待。
+                const std::string why = runtime->last_start_error();
+                last_failure = why;
                 publish(UiPhase::Failed,
-                    "连接失败：" + endpoint_text(config) + "（详见运行日志）");
-                aqua::log_error_fmt("event=gui.connect_failed peer=\"{}\"",
-                    aqua::log_quote(endpoint_text(config)));
+                    why.empty()
+                        ? "连接失败：" + endpoint_text(config) + "（详见运行日志）"
+                        : "连接失败：" + endpoint_text(config) + "：" + why);
+                aqua::log_error_fmt("event=gui.connect_failed peer=\"{}\" reason=\"{}\"",
+                    aqua::log_quote(endpoint_text(config)), aqua::log_quote(why));
                 clear_runtime_handles();
                 break;
             }
             // 自动重连中的一次失败：服务器多半还没回来（重启 / 网络恢复中）。
             // 继续按间隔重试——用户随时可以点"断开"终止；放弃才是最差的选择。
+            last_failure = runtime->last_start_error();
             clear_runtime_handles();
             ++reconnect_attempt;
             continue;
         }
 
+        last_failure.clear();
         // 连接成功但用户在握手期间已请求断开 → 直接收尾。
-        if (stop_requested_.load(std::memory_order_acquire)) {
-            runtime->stop();
+        if (stop_requested_.load(std::memory_order_acquire)) {            runtime->stop();
             clear_runtime_handles();
             publish(UiPhase::Idle, "已断开");
             break;
