@@ -404,6 +404,37 @@ TEST(AquaCapiTest, InvalidConfigReportsReason)
     aqua_client_destroy(client);
 }
 
+TEST(AquaCapiTest, LastErrorTruncationReturnsRequiredLengthAndTerminatesBuffer)
+{
+    const std::string invalid_ip = "not-an-ip-" + std::string(590, 'x') + "无效";
+    auto config = make_config(invalid_ip.c_str(), 59999);
+    aqua_client_t* client = aqua_client_create(&config);
+    ASSERT_NE(client, nullptr);
+
+    EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
+    EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
+
+    constexpr std::size_t kBufferSize = 512;
+    std::array<char, kBufferSize + 1> storage { };
+    storage.fill('#');
+    const int required = aqua_client_get_last_error(client, storage.data(),
+        static_cast<int>(kBufferSize));
+    ASSERT_GT(required, static_cast<int>(kBufferSize));
+    EXPECT_EQ(storage[kBufferSize], '#');
+    ASSERT_EQ(storage[kBufferSize - 1], '\0');
+    const std::string truncated(storage.data(), kBufferSize - 1);
+
+    std::string full(static_cast<std::size_t>(required) + 1, '\0');
+    ASSERT_EQ(aqua_client_get_last_error(client, full.data(), required + 1), required);
+    ASSERT_EQ(full[static_cast<std::size_t>(required)], '\0');
+    const std::string expected(full.c_str());
+    EXPECT_EQ(expected.size(), static_cast<std::size_t>(required));
+    EXPECT_NE(expected.find(invalid_ip), std::string::npos);
+    EXPECT_EQ(truncated, expected.substr(0, kBufferSize - 1));
+
+    aqua_client_destroy(client);
+}
+
 TEST(AquaCapiTest, CreateDestroyCycleIsRepeatable)
 {
     for (int i = 0; i < 3; ++i) {

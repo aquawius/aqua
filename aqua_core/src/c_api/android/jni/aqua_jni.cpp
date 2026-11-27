@@ -402,13 +402,18 @@ jstring nativeGetLastError(JNIEnv* env, jobject, jlong handle)
     if (client == nullptr) {
         return env->NewStringUTF("");
     }
-    char buf[512];
-    const int n = aqua_client_get_last_error(client, buf, static_cast<int>(sizeof(buf)));
-    if (n < 0) {
+    char size_probe = '\0';
+    const int required = aqua_client_get_last_error(client, &size_probe, 1);
+    if (required <= 0) {
         return env->NewStringUTF("");
     }
-    buf[n] = '\0';
-    return env->NewStringUTF(buf);
+    std::string text(static_cast<std::size_t>(required) + 1, '\0');
+    const int written = aqua_client_get_last_error(client, text.data(), required + 1);
+    if (written < 0) {
+        return env->NewStringUTF("");
+    }
+    text.resize(static_cast<std::size_t>(written));
+    return env->NewStringUTF(text.c_str());
 }
 
 jstring nativeGetVersion(JNIEnv* env, jobject)
