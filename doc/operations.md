@@ -139,7 +139,7 @@ conceal_loss ← 网络侧晚到/丢失（包在窗口外或没到）
 po.tgt（设定值）是否明显高于 po.floor（运行期地板）
 po.tgt 是否贴 po.tmax（T_max = capacity − headroom）
 po.lead 是否长期贴 tgt（正常）还是贴 cap（积压/消费慢）
-po.ratio 是否贴 ±1%（速率执行器饱和）
+po.ratio 是否贴 u64 ±300ppm / u16 ±1%（速率执行器饱和）
 drop/drop_fr/resync 是否增长（硬着陆/重锚）
 stream.xrun / pb.cb_over / pb.catchup 是否增长（播放端欠载/回调慢）
 stream.ep / out_buf / clk_lat_ns（端点周期与延迟）
@@ -149,10 +149,10 @@ po.arr2spk（到达→出声；不含网络段，也不含系统 SRC）
 - `tgt` 高但 `lead` 不涨：prefill/上游供给问题，不是 T 太高。
 - `tgt` 贴 `tmax`：先查 `tail_p99`/`stall_peak` 为什么高；`tmax` 是安全帽，不是可长期顶住
   的目标。
-- `ratio` 长期饱和：两端时钟漂移或持续供需偏差超出 ±1% 执行器范围，查 `drift`/`bl_ewma`。
+- `ratio` 长期饱和：u64 超过 ±300ppm 权限（或 u16 超过 ±1%）；查 `drift`/`bl_ewma`。
 - `arr2spk` 高但 `lead` 正常：瓶颈在回放端点/回调周期，降低 T 不会改善 headline。
-- 设备切换后 `lead` 冲高：切换空档的音频堆在 store，只能由速率环慢慢吐出；属已知残余，
-  不要用“清空窗口”解决。
+- 设备切换后 `lead` 冲高：切换空档的音频堆在 store；u64 速率权限只有 ±300ppm，
+  不能快速吐 lead，高水位主要由 DropToTarget 离散处理，可能听见一次 drop/静默。
 
 ### 2.5 设备切换异常
 

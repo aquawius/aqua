@@ -31,7 +31,7 @@ UDP datagram（transport strand）
                   ├─ 接缝/恢复淡化（约 1.33ms）
                   ├─ Recover 状态机：Content/Conceal/Starved/SourceSilence/DropToTarget/Resync
                   └─ 高水位 / 越窗 / 卡死 / hold 超时 → DropToTarget（只改播放头与 floor）
-              → 速率执行器（±1%，PI + 漂移前馈，slew 限幅，分数重采样）
+              → 速率执行器（u64 ±300ppm；u16 ±1%，PI + 漂移前馈，slew 限幅，分数重采样）
               → PlaybackFormatStage（会话 → 端点几何；identity 或 mono→stereo）
       → WASAPI / AAudio 设备缓冲
 ```
@@ -181,12 +181,16 @@ Tracker 只观测源媒体时钟，不拥有播放头/策略：
   前向包推进，late/reorder 包不拉回。
 - SSRC 变化 = 新流：`generation++`、内部状态重置。Pull 侧只跟 `generation`，变化即
   `resync_pending`。
-- 漂移：固定锚点长基线 `Δexact_media / Δarrival` 得到源率，窗口 ≥1s 才播种，之后按相邻到达
-  间隔做 τ=60s 的 EWMA；连续无源 gap ≥60s 且样本 ≥256 才发布 `drift_valid`。源 gap/静默恢复
-  立即重播种，`drift_valid=false`（消费方 FF=0）。
+- 漂移：最小延迟下包络估计。每包
+  `offset = arrival − exact_media×1e9/nominal`，按 2s 分桶、32 桶滑窗（64s）；每桶取最小
+  offset，对有效桶的最小点回归，斜率取反得 drift。网络抖动/台阶/启动突发/丢包只抬高候选
+  offset，不重播种；源 gap/静默恢复/SSRC 变化才清桶重播种。至少 24 个有效桶且首尾跨度
+  ≥50s 才发布 `drift_valid`；|raw| >500ppm 判为伪影拒收，发布值按 20ppm/s 斜率限幅。
 - `snapshot()` 是双缓冲 + 原子索引的 POD，任意线程无锁读，允许落后一拍；字段包括 exact media、
   drift_ppm、drift_valid、marker_media/marker_arrival、源静默、最近 gap 分类。
 - `note_marker()` 置源静默、记 marker 媒体位置/到达；内容恢复时清源静默。
+- seq 连续但 RTP timestamp 跳变属于源时间线变化，`note_timeline_jump()` 清桶并重播种，
+  不能交给下包络回归。
 
 ## 5. 目标水位 T
 
@@ -500,7 +504,7 @@ PacketStore::pull（payload 直达 current_slot）
   → decode（Opus）或 PCM 几何校验
   → 缺槽掩盖
   → 接缝淡化
-  → 速率重采样（±1%）
+  → 速率重采样（u64 ±300ppm；u16 ±1%）
   → PlaybackFormatStage（identity 或 mono→stereo）
   → 设备输出
 ```
@@ -513,23 +517,25 @@ PacketStore::pull（payload 直达 current_slot）
 ## 7. 软速率环（PI + 前馈 + 重采样）
 
 `StorePlaybackStage` 每拍从 controller 拉取源帧，用 `RateActuator` 把水位误差变成播放速度倍率，
-交给 `StreamResampler` 执行。它只修“播放时钟与媒体时钟的缓慢漂移”，不修缺口/丢包，也不移动
-播放头。
+交给 `StreamResampler` 执行。u64 生产路径的连续权限压到 **±300ppm**（≈0.5 音分），target 的
+网络运动交给离散 drop/conceal；u16 冻结路径仍是 ±1% 纯 P。它不修缺口/丢包，也不移动播放头。
 
 ### 7.1 控制律
 
 - 输入：`lead_ms = lead_frames × 1000 / sample_rate`；目标 `target_ms = current_T_slots ×
   packet_ms`；`dt_ms` 由传入的 `now_ns` 实测（首拍/重置拍用标称 ptime，夹在 0.1..100ms）。
 - `bl_ewma`：lead 的一阶低通，τ=75ms；首拍播种，避免启动瞬态。
-- u64 路径（PI + FF）：
+- u64 路径（PI + FF，权限 ±300ppm）：
   ```text
+  lim   = max_ratio_u64                   // 0.0003 = ±300ppm / ≈0.5 音分
   e     = bl_ewma_ms − target_ms
   Kp    = 1 / 5000ms
-  I    += Ki × e × dt_ms          // Ki = 1e-8，条件积分 anti-windup，|I| ≤ 1%
-  ratio = 1 + clamp(FF + Kp×e + I, ±1%)
+  I    += Ki × e × dt_ms                  // Ki = 1e-8，条件积分 anti-windup，|I| ≤ lim
+  ratio = 1 + clamp(FF + Kp×e + I, ±lim)
   ```
-  `FF` = `SourceClockTracker` 的 `drift_ppm × 1e-6`，喂入前再夹 ±1%；`drift_valid=false` 或
-  tracker 无效时 FF=0，由 PI 独自收敛。输出再做 ±1% 限幅与 1%/s 斜率限幅。
+  `FF` = `SourceClockTracker` 的 `drift_ppm × 1e-6`（已过 500ppm 合理性门和 20ppm/s
+  斜率限幅），外层再夹 ±1% 后交给 actuator；`drift_valid=false` 或 tracker 无效时 FF=0。
+  输出再做 ±300ppm 限幅与 1%/s 斜率限幅；target 阶跃经 PI 的瞬态也被钳在听阈下。
 - 状态门控：
   - `Normal`（Content/Conceal）：正常 PI；
   - `Freeze`（Starved/Prebuffer/SourceSilence，或 `no_content`）：冻结 EWMA/I，ratio 保持上一
@@ -543,11 +549,11 @@ PacketStore::pull（payload 直达 current_slot）
 - `want = k × ratio` 的平滑积分（`accum_ += k × ratio`，取整后消费）；这避免用
   `frames_needed()` 的缓冲余量做输入（后者会带来约 0.9% 的消费抖动，比要修的时钟差还大）。
 - `StreamResampler` 是 Catmull-Rom 三次插值的**流式**分数重采样器，跨 pull 保持相位与历史；
-  ±1% 内带内失真约 −60dB。只支持 f32/s16；其他编码退回直通（`rate_control=false`）。
+  ±300ppm 内带内失真远低于可闻阈值（±1% 旧实测约 −60dB）。只支持 f32/s16；其他编码退回直通（`rate_control=false`）。
 - scratch 在 configure 期按 `ceil(max_frames × (1 + max_ratio)) + 2` 帧预分配；RT 路径不扩容。
   需求超出 scratch 属契约违例：退回直通并计 `scratch_overflows`，绝不扩容。
 - 速率路径每拍交付恰好 k 帧（重采样器补齐）；直通路径 `frames_filled` 就是 controller 报告值。
-- 饱和计数：`|ratio−1|` 顶到 max_ratio 时累加，仅供诊断（“是否靠饱和硬撑”），不进 T。
+- 饱和计数：`|ratio−1|` 顶到当前路径限幅（u64 ±300ppm / u16 ±1%）时累加，仅供诊断（“是否靠饱和硬撑”），不进 T。
 
 ## 8. 硬着陆
 
@@ -666,7 +672,7 @@ SSRC 的触发器（重发起 = 新会话 = 新 runtime），该路径基本只�
 - **生产恒为 u64 精确媒体**：帧身份 = 以首帧为基准的 `(timestamp − base) / F`（media_frame 保留
   亚槽余数），不依赖 wire seq 做帧身份。architecture.md 里“timestamp / F”中的 timestamp 指
   这个**相对首帧的媒体时间**，不是 wire 上的随机初值。控制状态在 u64 路径以帧为真相，速率环
-  走 PI + 漂移前馈，T_max 用 20ms headroom，
+  走 PI + 漂移前馈（±300ppm 连续权限），T_max 用 20ms headroom，
   前向重锚/卡死判定/源静默 ratchet 都按精确媒体量工作。
 - **u16 是冻结的旧数据通路**：槽状态、纯 P 速率、`cap−2` 上界、2 票涨/6 票跌、无帧控制态、无
   漂移地板通道、无 reserve。它被逐位冻结，只由冻结回归测试覆盖；存在的唯一理由是防止重构
@@ -757,7 +763,7 @@ Stopping
 | 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout/playout_policy.h` |
 | 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
 | 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
-| 速率执行器（PI/P/EWMA） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
+| 速率执行器（u64 ±300ppm / u16 ±1% PI/P/EWMA） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
 | 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
 | store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |

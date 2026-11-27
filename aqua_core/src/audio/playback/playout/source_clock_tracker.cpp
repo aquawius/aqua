@@ -252,6 +252,21 @@ void SourceClockTracker::note_marker(std::uint32_t timestamp, std::uint32_t ssrc
     marker_arrival_ns_ = static_cast<std::uint64_t>(arrival_ns);
 }
 
+void SourceClockTracker::note_timeline_jump() noexcept
+{
+    // 源时间线跳变不是时钟漂移。下包络的 min 点也可能被跳变后的 offset 拉低，
+    // 因此不能只靠“网络事件不重播种”的免疫性；这里清空桶环并让下一包重播种。
+    have_drift_ = false;
+    drift_ewma_ = 0.0;
+    drift_ppm_ = 0.0;
+    drift_valid_ = false;
+    drift_last_ns_ = 0;
+    drift_reseed_pending_ = true;
+    for (auto& b : drift_buckets_) {
+        b = DriftBucket { };
+    }
+}
+
 void SourceClockTracker::publish(std::uint64_t playhead_media, std::uint32_t playhead_offset,
     std::uint64_t loss_events, std::int64_t late_deficit) noexcept
 {

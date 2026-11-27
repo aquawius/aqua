@@ -7,14 +7,14 @@
 // 一整个槽。它们让时间轴出现台阶，台阶就是可闻的咔哒；而实测（同机环回）显示水位控制
 // 会以 5 次/秒的频率跳槽，等于每秒扔掉/重复 5% 的音频。
 //
-// 连续速率修正则是听不见的：±0.5% 的短时音高变化远低于感知阈。两者不是替代关系：
+// 连续速率修正则是缓慢的：生产 u64 权限 ±300ppm（约 0.5 音分），远低于整槽跳变。两者不是替代关系：
 //
 //   水位（target, ms）  = 策略：要多少缓冲
 //   速率（ratio）       = 执行器：把 lead 平滑地拉回 target
 //   跳槽（skip/repeat）  = 兜底：重锚 / 切设备 / 大空洞
 //
 // 控制律：3 参（u16 冻结路径）死区内不动、死区外纯比例；5 参（u64 生产路径）
-// 用 PI + 源时钟漂移前馈。两者都输出限幅 ±max_ratio、斜率限幅，防止抖动下"抽搐"。
+// 用 PI + 源时钟漂移前馈；u64 输出限幅 ±max_ratio_u64（300ppm），u16 用 ±max_ratio。
 // 旧"PI 在 30s 周期振荡"的实测是 Ki≈Kp²（ζ≈0.5）+ 饱和 windup 造成的；当前
 // Ki=Kp²/4（临界阻尼）且条件积分 anti-windup，不再有该问题。
 //
@@ -98,7 +98,7 @@ public:
     // drift_ff = 源时钟漂移前馈（慢变 60s；playout_store_stage 从 controller 的
     // source_drift() 喂入），PI 只修残差。
     // PI 用全误差 e=bl_ewma−T（无 deadband），Kp=1/tc，I+=Ki·e·dt（条件积分 anti-windup，
-    // |I|≤max_ratio）；ratio=1+clamp(drift_ff+Kp·e+I,±max_ratio)，slew 沿用。
+    // |I|≤max_ratio_u64）；ratio=1+clamp(drift_ff+Kp·e+I,±max_ratio_u64)，slew 沿用。
     double update(double lead_ms, double target_ms, double dt_ms, double drift_ff,
         RateLoopState state) noexcept;
 

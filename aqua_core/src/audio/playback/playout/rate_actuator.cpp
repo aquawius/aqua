@@ -105,7 +105,7 @@ double RateActuator::update(double lead_ms, double target_ms, double dt_ms,
     const double desired = 1.0 + clamp_abs(drift_ff + kp * error + integral_, lim);
     const double max_step = config_.slew_per_second * (dt_ms / 1000.0);
     ratio_ += std::clamp(desired - ratio_, -max_step, max_step);
-    ratio_ = clamp_abs(ratio_ - 1.0, config_.max_ratio) + 1.0;
+    ratio_ = clamp_abs(ratio_ - 1.0, lim) + 1.0;
     return ratio_;
 }
 

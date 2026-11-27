@@ -159,7 +159,7 @@ UDP datagram（transport strand）
                   ├─ 接缝淡化（1.33ms）
                   ├─ Recover 状态机：Content/Conceal/Starved/SourceSilence/DropToTarget/Resync
                   └─ 高水位 / 越窗 / 卡死（迟到占比 + 填充增长） / hold 超时 → DropToTarget（只改播放头与 floor）
-              → 速率执行器（±1%，PI + 漂移前馈，slew 限幅）
+              → 速率执行器（u64 ±300ppm；u16 ±1%，PI + 漂移前馈，slew 限幅）
               → PlaybackFormatStage（会话 → 端点几何；PCM 直通或 mono→stereo）
       → WASAPI / AAudio 设备缓冲
 ```

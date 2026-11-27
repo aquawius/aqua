@@ -18,7 +18,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | Server | **不支持** | 不能作为发送端。 |
 | 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2/2.5/5/10/20 ms；仅显式 PCM 可选 2 ms，自动/Opus 从 2.5 ms 起）、Opus 码率（32–320 kbps，含自动共 10 档）；实际生效值以服务端协商结果为准。 |
 | 播放窗口 | 支持 | 容量 / target下限 / 起步 target / stall 峰值上限与衰减 / stall 门 / 事件评估阈值与间隔，全部毫秒。固定 target 不在 App 暴露（C API 仍支持）。 |
-| 播放开关 | 支持 | 掩盖、接缝 crossfade、±1% 速率执行器；均为正向布尔，默认开。 |
+| 播放开关 | 支持 | 掩盖、接缝 crossfade、u64 ±300ppm（u16 ±1%）速率执行器；均为正向布尔，默认开。 |
 | 播放设备选择 | 支持 | 跟随系统或指定设备；列表由 Kotlin `AudioManager` 提供，路由决策在 core。 |
 | 设备变化/回退 | 支持 | 系统路由变化、设备消失、钉住设备回归自动切回；由 core 的 `PlaybackManager` 执行。 |
 | 后台播放 | 支持 | 前台服务（`mediaPlayback`）+ MediaStyle 通知 + MediaSession。 |
@@ -74,7 +74,7 @@ Server 契约（ConnectAck：encoding + channels + sample_rate）
 - `AudioEncoding` 到 AAudio format 的映射是类型化的；没有对应项（如 U8）直接
   `FormatUnsupported`，不做静默转换。
 - 采样率不一致只记录并继续：播放窗口按契约采样率供数，系统 SRC 不改变窗口时钟基准；
-  缓慢漂移由 ±1% 速率执行器吸收。
+  缓慢漂移由 u64 ±300ppm 速率执行器吸收；u16 冻结路径仍为 ±1%。
 - PCM 会话不做重采样；Opus 会话由 Server 侧归一化到 48 kHz（Android 只负责播放）。
 
 ### 3.2 性能模式与缓冲
@@ -237,7 +237,7 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 - 播放参数是连接属性：界面上改动只影响下一次连接；连接中/播放中输入被锁定。
 - 预设（极低延迟 / LAN / WiFi 5GHz 延迟优先 / WiFi 5GHz 稳定优先 / WiFi 2.4GHz 稳定优先 /
   公网 / 弱网 / 200ms / 恶劣 / 300ms）整组覆盖容量、起步、断流上限与衰减；从“弱网”起
-  同时写入 target 下限（150/200/292/300ms），避免好网络下自适应 target 掉回低延迟。
+  同时写入 target 下限（150/200/250/300ms），避免好网络下自适应 target 掉回低延迟。
   “自定义配置”打开后才逐项微调，关闭时回到预设值。三个播放开关独立于预设，始终保留用户选择。
 
 ### 5.2 前台服务、通知与音频焦点

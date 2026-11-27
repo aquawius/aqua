@@ -163,7 +163,7 @@ struct ClientDiagnosticsSnapshot {
         double target_floor_ms = 0.0;
         // 速率环 PI/FF + 漂移地板观测（u64；u16 纯 P，rate_integral/drift_floor 恒 0）。
         double drift_ppm = 0.0;      // 源时钟漂移前馈估计（ppm；源快于设备为正，源慢为负）
-        bool drift_valid = false;    // 连续无源 gap ≥60s EWMA 且样本足够（false → FF=0）
+        bool drift_valid = false;    // 下包络有效桶足够/跨度≥50s/过护栏（false → FF=0）
         double bl_ewma_ms = 0.0;     // 速率环滤波后水位（ms，PI 实际输入）
         double rate_integral = 0.0;  // PI 积分项（相对量；稳态 → drift_true − drift_ff）
         double drift_floor_ms = 0.0; // T 地板漂移项（ms；与几何地板取 max 后驱动 T）

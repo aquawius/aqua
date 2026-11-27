@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1091/1091**（Debug/Release 各 1091 个注册用例） |
+| 用例数 | **1097/1097**（Debug 当前构建 1097 个注册用例；Release 待同构建复跑） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | audit hardening（块环时间戳/并发、漂移阶跃、控制握手超时/连接上限，+5 = 1091），2026-11-25；此前：音频默认值收口（默认值来源测试 +1 = 1084），2026-11-25；此前：Android/C API v3 重构（C API 用例 19 → 11，−8；其余不变），2026-11-24；此前：PCM 亚槽洞模板顺序修复 +4（48k/10/20ms 洞前模板相关、开播 <10ms 历史与 over-cap、亚槽洞恢复 seam、立体声共享增益），2026-11-24；此前：PCM 掩盖模板收口（最近 10ms）+1、cap 毫秒→帧统一 llround；PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3；手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API v3 用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091。均仅作历史记录，**不是当前契约** |
+| 记录时点 | min-envelope 漂移/±300ppm 速率权限（用户提交 1bea1e5b）与源时间线跳变回归（+1 = 1097），2026-11-27；此前 audit hardening（块环时间戳/并发、漂移阶跃、控制握手超时/连接上限，+5 = 1091），2026-11-25；此前：音频默认值收口（默认值来源测试 +1 = 1084），2026-11-25；此前：Android/C API v3 重构（C API 用例 19 → 11，−8；其余不变），2026-11-24；此前：PCM 亚槽洞模板顺序修复 +4（48k/10/20ms 洞前模板相关、开播 <10ms 历史与 over-cap、亚槽洞恢复 seam、立体声共享增益），2026-11-24；此前：PCM 掩盖模板收口（最近 10ms）+1、cap 毫秒→帧统一 llround；PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3；手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API v3 用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1091 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1097 是 Windows/当前选项下的 Debug 构建基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -168,7 +168,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   与 5s 周期评估同拍合并、不重排网格；阈值 0 或间隔 0 关闭；u16 冻结路径事件计数恒 0、
   轨迹与关闭时逐拍一致。25ms/eval 涨帽、clean 门控、reserve、high_water 由既有用例继续锁定。
 - **掩盖上限**：PCM 填充与 Opus PLC 都按毫秒封顶，超限静音；缺失/迟到/重锚是不同路径。
-- **速率执行**：±1% 重采样、身份路径、欠载恢复与 u16 纯 P 冻结路径分别有回归。
+- **速率执行**：u64 ±300ppm 权限、u16 ±1% 纯 P、身份路径、欠载恢复与漂移下包络分别有回归。
 
 ### 4.2 resync 与 PushGate
 

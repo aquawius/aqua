@@ -143,12 +143,12 @@ enum class PlaybackPreset(
     ),
     HOSTILE(
         label = "恶劣",
-        description = "容量 583 / 起步 292 / target下限 292 / 断流上限 88 ms。极差链路，延迟换连续，最后手段。",
+        description = "容量 583 / 起步 250 / target下限 250 / 断流上限 88 ms。极差链路，延迟换连续，最后手段。",
         capacityMs = 583,
-        startupTargetMs = 292,
+        startupTargetMs = 250,
         stallPeakCapMs = 88,
         stallPeakDecayMsPerSec = 3.0,
-        floorTargetMs = 292,
+        floorTargetMs = 250,
     ),
     MS_300(
         label = "300 ms",

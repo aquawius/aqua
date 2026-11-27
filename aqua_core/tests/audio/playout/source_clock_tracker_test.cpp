@@ -413,4 +413,22 @@ TEST(SourceClockTrackerTest, SanityGuardRejectsImplausibleDrift)
     EXPECT_LT(std::abs(s.drift_ppm), 500.0) << "发布值不得等于伪影 2000ppm";
 }
 
+// 源时间线跳变（seq 连续但 timestamp 不连续）必须清桶重播种；下包络本身不能
+// 识别这种源身份/时间线变化，否则 min 点会被跳变后的 offset 污染。
+TEST(SourceClockTrackerTest, TimelineJumpResetsEnvelopeDrift)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.0001);
+    t.publish(0, 0, 0, 0);
+    ASSERT_TRUE(t.snapshot().drift_valid);
+
+    const auto ts0 = static_cast<std::uint32_t>(1000 + std::llround(30000.0 * kF * 1.0001));
+    t.note_timeline_jump();
+    t.observe(30001, ts0 + 6 * kF, kSsrcA, 30001 * kPktNs);
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_FALSE(s.drift_valid);
+    EXPECT_EQ(s.drift_ppm, 0.0);
+}
+
 } // namespace

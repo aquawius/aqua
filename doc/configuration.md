@@ -367,14 +367,16 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 渲染断流判据 | 相邻 pull 间隔 > 100ms；运行期按端点几何覆盖 | `playout_policy.h` `restart_gap_ms` |
 | 恢复时 lead 超 target 才动手 | 15 ms | `playout_policy.h` `restart_lead_ms` |
 | 速率执行器死区 | 3 ms（仅纯 P/u16 路径） | `audio/playback/playout/rate_actuator.h` `deadband_ms` |
-| 速率上限 | ±1% | `rate_actuator.h` `max_ratio` |
+| 速率上限（u16 legacy PI/P） | ±1% | `rate_actuator.h` `max_ratio` |
+| 速率上限（u64 生产） | ±300ppm（≈0.5 音分） | `rate_actuator.h` `max_ratio_u64` |
 | 速率时间常数 | 5000 ms | `rate_actuator.h` `time_constant_ms` |
-| 速率变化斜率 | 1%/s | `rate_actuator.h` `slew_per_second` |
+| 速率变化斜率 | 1%/s（u64 输出仍受 ±300ppm 限幅） | `rate_actuator.h` `slew_per_second` |
 | BL EWMA 时间常数 | 75 ms | `rate_actuator.h` `bl_ewma_tau_ms` |
 | PI 积分增益 | 1e-8 ms⁻² | `rate_actuator.h` `ki_per_ms2` |
 
 速率执行器只修播放时钟与媒体时钟的缓慢漂移，不修缺口/丢包；缺口交给掩盖，
-迟到/越窗交给重锚/DropToTarget。速率控制要求会话编码为 `f32` 或 `s16`
+迟到/越窗交给重锚/DropToTarget。u64 生产路径的连续权限独立压到 ±300ppm，
+target 阶跃瞬态也在听阈下；u16 冻结路径仍为 ±1%。速率控制要求会话编码为 `f32` 或 `s16`
 （其它位深会禁用并打 warn）。
 
 ### 4.5 估计器与源时钟观测常量
@@ -394,10 +396,12 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | `ESTIMATOR_TRANSIT_STEP_PACKETS` / `MIN_MS` / `LEVEL_GAIN` | 2.5 / 10ms / 1/64 | `playout_config.h` |
 | `ESTIMATOR_TAIL_WINDOW_PACKETS` | 2048 | `playout_config.h` |
 | `ESTIMATOR_TAIL_HISTOGRAM_BUCKETS` / `QUANTILE` / `MIN_SAMPLES` | 64 / 0.99 / 128 | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS` | 30 s | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS` | 60 s | `playout_config.h` |
-| `SOURCE_CLOCK_DRIFT_MIN_SAMPLES` | 256 | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_TAU_MS` | 60000 ms | `playout_config.h`；包络斜率 EWMA |
+| `SOURCE_CLOCK_DRIFT_BUCKET_NS` / `_BUCKETS` | 2 s / 32（64s 滑窗） | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_MIN_BUCKET_SAMPLES` | 8 | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_MIN_VALID_BUCKETS` / `_VALID_SPAN_NS` | 24 / 50 s | `playout_config.h` |
+| `SOURCE_CLOCK_DRIFT_SANITY_PPM` | 500 ppm | `playout_config.h`；超出拒收 |
+| `SOURCE_CLOCK_DRIFT_SLEW_PPM_PER_S` | 20 ppm/s | `playout_config.h`；发布值斜率 |
 
 ### 4.6 u16 冻结路径
 
@@ -440,7 +444,7 @@ u64 生产路径不同：
 | 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `config/playback_config.h` `PLAYBACK_SWITCH_RETRY_*`；`playback_manager.cpp` `drive_pending_rollback()` |
 | capture 自动 restart | 10s 窗口 3 次，耗尽 Fatal | `config/capture_config.h` `CAPTURE_RETRY_WINDOW` / `CAPTURE_MAX_AUTO_RESTARTS` |
 | 设备事件合并 | 1s | `config/runtime_config.h` `DEVICE_EVENT_MERGE_WINDOW` |
-| 源时钟网络阶跃阈值 | 50ms | `playout_config.h` `SOURCE_CLOCK_DRIFT_STEP_THRESHOLD_MS` |
+| 源时钟漂移合理性门 | 500ppm | `playout_config.h` `SOURCE_CLOCK_DRIFT_SANITY_PPM` |
 | resync 静止超时 | 2s | `config/runtime_config.h` `RESYNC_QUIESCE_TIMEOUT` |
 | UDP 静默告警 / 重复 | 3s / 5s | `config/runtime_config.h` `SERVER_SILENT_WARN_DURATION` / `SERVER_SILENT_WARN_REPEAT_INTERVAL` |
 
@@ -603,7 +607,7 @@ Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第�
 | `low_latency` | AAudio 性能模式 | 0 = NONE，非 0 = LOW_LATENCY（都 SHARED） |
 | `concealment` | 掩盖总开关 | 1 = 开（默认） |
 | `splice` | 接缝 crossfade | 1 = 开（默认） |
-| `rate_control` | ±1% 速率执行器 | 1 = 开（默认） |
+| `rate_control` | u64 ±300ppm / u16 ±1% 速率执行器 | 1 = 开（默认） |
 
 App 的预设是产品值（见 [android.md](android.md) §5.1），不随 core 默认自动漂移；
 core 的播放窗口默认值见 §4。

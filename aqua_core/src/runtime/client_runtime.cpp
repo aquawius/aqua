@@ -1306,6 +1306,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                     ts_jump_log.logged = true;
                     ts_jump_log.last_log_ns = arrival_ns;
                 }
+                if (tracker != nullptr) {
+                    tracker->note_timeline_jump();
+                }
             }
             prev_seq = sequence;
             prev_ts = timestamp;

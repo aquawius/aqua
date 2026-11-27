@@ -53,7 +53,7 @@ struct SourceClockSnapshot {
     std::uint64_t exact_source_media = 0; // ext_ts − base（采样帧精确，余数=sub-slot）
     RateAnchor rate_anchor; // 连续漂移窗起点（首包/源 gap/静默恢复重播种）
     double drift_ppm = 0.0; // 源时钟漂移前馈（ppm；源快于设备为正，源慢为负）
-    bool drift_valid = false; // 连续无 source gap ≥60s EWMA 且样本足够；false → 消费方 FF=0
+    bool drift_valid = false; // 有效桶足够 + 跨度≥50s + 过护栏；false → 消费方 FF=0
     std::uint64_t playhead_media = 0; // 接线层填：controller play_sequence × F（槽量化）
     std::uint32_t playhead_offset = 0; // 发布精确亚槽偏移；当前恒 0
     std::uint64_t marker_media = 0; // 最近 marker 的源媒体位置
@@ -81,6 +81,10 @@ public:
 
     // push strand：观测一个时钟 marker（PT=98）。置源静默 + 记 marker 媒体位置/到达。
     void note_marker(std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) noexcept;
+
+    // push strand：seq 连续但 RTP timestamp 跳变（源时间线不连续）。下包络也不能把
+    // 源时间线跳变当漂移；清空桶环，下一内容包重播种。
+    void note_timeline_jump() noexcept;
 
     // push strand：把内部观测 + 外部读到的 playhead/loss/deficit 合成快照，原子发布。
     // 外部量由接线层从 controller/estimator 的原子访问器读（观测，不反写）。

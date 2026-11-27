@@ -149,9 +149,10 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         // 首拍 ewma 是"假 T"导致 PI 反向修正）；否则按 Recover 状态映射控制动作。
         loop_state = no_content ? RateLoopState::Freeze
                                 : rate_loop_state_for(controller_->state());
-        // 漂移前馈：source_drift() invalid→0；喂之前 clamp ±max_ratio，防一次异常估计顶死 ratio。
+        // 漂移前馈：source_drift() invalid→0；u64 权限是 ±300ppm，避免异常估计顶死。
+        const double ff_limit = config_.actuator.max_ratio_u64;
         const double drift_ff = std::clamp(controller_->source_drift(),
-            -config_.actuator.max_ratio, config_.actuator.max_ratio);
+            -ff_limit, ff_limit);
         ratio = actuator_.update(lead_ms, target_ms, dt_ms, drift_ff, loop_state);
     }
     else {
@@ -164,10 +165,12 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     last_ratio_.store(ratio, std::memory_order_relaxed);
     diag_bl_ewma_.store(actuator_.bl_ewma(), std::memory_order_relaxed);
     diag_integral_.store(actuator_.integral(), std::memory_order_relaxed);
-    // 诊断：本拍控制动作与该拍是否顶到限幅（只读快照用，不反馈控制）。
+    // 诊断：本拍控制动作与该拍是否顶到当前路径的限幅（只读快照用，不反馈控制）。
     rate_state_.store(static_cast<std::uint8_t>(loop_state), std::memory_order_relaxed);
-    const bool saturated_beat
-        = std::abs(ratio - 1.0) >= config_.actuator.max_ratio - 1e-9;
+    const double ratio_limit = controller_->has_u64_media()
+        ? config_.actuator.max_ratio_u64
+        : config_.actuator.max_ratio;
+    const bool saturated_beat = std::abs(ratio - 1.0) >= ratio_limit - 1e-9;
     rate_saturated_.store(saturated_beat, std::memory_order_relaxed);
     if (saturated_beat) {
         ++saturated_; // 顶到限幅：用于"是否靠饱和硬撑"的判据

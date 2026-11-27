@@ -154,8 +154,8 @@ target trace（末尾追加，只观察）：
 - `rate_state`：音频侧最近一拍速率环的控制动作（`0` normal / `1` freeze /
   `2` reset，即 `audio::RateLoopState`），由 `StorePlaybackStage` 按控制器
   Recover 状态映射；直通（rate_control=off）拍不更新，保持 `0`。
-- `rate_saturated`：最近一拍速率倍率是否顶到 ±`max_ratio`；是**瞬时**判据，
-  与累计量 `obs_rate_saturated` 不是一个东西。
+- `rate_saturated`：最近一拍速率倍率是否顶到当前路径限幅（u64 `max_ratio_u64`=±300ppm，
+  u16 `max_ratio`=±1%）；是**瞬时**判据，与累计量 `obs_rate_saturated` 不是一个东西。
 - `last_drop_target_slots` / `last_drop_target_gen` / `last_drop_lead_slots`：
   最近一次 DropToTarget 的动作现场——当时生效的 T 槽数、T 代次、动作**前**的
   lead（槽，与 `po.lead_slots` 同口径向上取整）；触发源仍看 `last_drop_reason`。
@@ -402,10 +402,10 @@ led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
 | `reanchor_suppressed` | 压制原因 `cooldown/gate` |
 | `drop_events` / `drop_frames` | DropToTarget 次数 / 累计跳过帧 |
 | `resync_events` | Resync 次数 |
-| `drift_ppm` | 源时钟漂移前馈估计（ppm）；arrival 估计可能被网络阶跃污染，UI 对 >5000ppm 标记“受网络抖动污染” |
-| `drift_valid` | 漂移估计是否 valid；target 地板从不使用 raw drift，只用固定保守界 |
+| `drift_ppm` | 最小延迟下包络漂移（ppm，斜率限幅后）；|raw|>500ppm 直接拒收；target 地板从不使用 raw drift |
+| `drift_valid` | 有效桶 ≥24 且跨度 ≥50s；false → FF=0 |
 | `bl_ewma_ms` | 速率环滤波后水位（ms，PI 实际输入） |
-| `rate_integral` | PI 积分项（相对量） |
+| `rate_integral` | PI 积分项（相对量；u64 权限 ±300ppm） |
 | `drift_floor_ms` | 漂移地板项（ms） |
 | `source_clock{...}` | 源时钟观测组：`valid`（true/false）、`generation`、`frontier`、`exact`、`playhead`、`gap`（0 Unknown / 1 Source / 2 Network）、`silence`（true/false）、`marker` |
 | `playout_state` | `PlayoutState` 短名（`prebuffer` / `content` / `conceal` / `starved` / `source_silence` / `drop_to_target` / `resync`） |
