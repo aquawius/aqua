@@ -28,7 +28,7 @@ data class PlaybackSettings(
     val concealment: Boolean = true,
     /** 接缝 crossfade（关 = 整包硬拼接）。 */
     val splice: Boolean = true,
-    /** ±1% 连续速率执行器（关 = 不修时钟漂移）。 */
+    /** u64 ±300ppm / u16 ±1% 连续速率执行器（关 = 不修时钟漂移）。 */
     val rateControl: Boolean = true,
 ) {
     /**

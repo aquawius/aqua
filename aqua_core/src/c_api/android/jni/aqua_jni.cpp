@@ -23,6 +23,7 @@
 #include <android/log.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -75,7 +76,14 @@ aqua_client_t* as_client(jlong handle) noexcept
 
 constexpr jlong ms_to_us(double ms) noexcept
 {
-    return static_cast<jlong>(ms * 1000.0);
+    const double us = ms * 1000.0;
+    // jlong 是有符号 64 位；上界必须用排他比较，避免 double(INT64_MAX)
+    // 舍入到 2^63 后仍通过 <= 检查，导致浮点转整数未定义。
+    constexpr double kLimit = 0x1p63; // 2^63
+    if (!std::isfinite(ms) || !std::isfinite(us) || us < -kLimit || us >= kLimit) {
+        return 0;
+    }
+    return static_cast<jlong>(us);
 }
 
 constexpr jlong ratio_scale(double value) noexcept
@@ -117,7 +125,7 @@ constexpr StateBuild build_state(const aqua_state_snapshot_t& s) noexcept
     put(out.values, i, s.route_mode);
     put(out.values, i, s.switch_outcome);
     put(out.values, i, s.switch_error);
-    put(out.values, i, static_cast<jlong>(s.switch_duration_ms));
+    put(out.values, i, ms_to_us(static_cast<double>(s.switch_duration_ms)));
     put(out.values, i, static_cast<jlong>(s.switch_seq));
     put(out.values, i, s.concealment);
     put(out.values, i, s.splice);
@@ -199,7 +207,7 @@ constexpr NetBuild build_net(const aqua_net_snapshot_t& s) noexcept
     put(out.values, i, static_cast<jlong>(s.non_audio_datagrams));
     put(out.values, i, static_cast<jlong>(s.heartbeat_ack_count));
     put(out.values, i, static_cast<jlong>(s.heartbeat_ack_misses));
-    put(out.values, i, s.heartbeat_ack_age_ms);
+    put(out.values, i, ms_to_us(static_cast<double>(s.heartbeat_ack_age_ms)));
     put(out.values, i, s.heartbeat_failed);
     put(out.values, i, static_cast<jlong>(s.heartbeat_handshake_send_attempts));
     put(out.values, i, ms_to_us(s.estimator_jitter_ms));

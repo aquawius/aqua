@@ -18,7 +18,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | Server | **不支持** | 不能作为发送端。 |
 | 流协商 | 支持 | 连接前可选 codec（自动/PCM/Opus）、打包时长（自动/2/2.5/5/10/20 ms；仅显式 PCM 可选 2 ms，自动/Opus 从 2.5 ms 起）、Opus 码率（32–320 kbps，含自动共 10 档）；实际生效值以服务端协商结果为准。 |
 | 播放窗口 | 支持 | 容量 / target下限 / 起步 target / stall 峰值上限与衰减 / stall 门 / 事件评估阈值与间隔，全部毫秒。固定 target 不在 App 暴露（C API 仍支持）。 |
-| 播放开关 | 支持 | 掩盖、接缝 crossfade、u64 ±300ppm（u16 ±1%）速率执行器；均为正向布尔，默认开。 |
+| 播放开关 | 支持 | 掩盖、接缝 crossfade、u64 ±300ppm 速率执行器；均为正向布尔，默认开。u16 ±1% 仅为 core 内部冻结兼容路径。 |
 | 播放设备选择 | 支持 | 跟随系统或指定设备；列表由 Kotlin `AudioManager` 提供，路由决策在 core。 |
 | 设备变化/回退 | 支持 | 系统路由变化、设备消失、钉住设备回归自动切回；由 core 的 `PlaybackManager` 执行。 |
 | 后台播放 | 支持 | 前台服务（`mediaPlayback`）+ MediaStyle 通知 + MediaSession。 |
@@ -336,8 +336,9 @@ cd aqua_app/aqua_android
 - `minSdk = 28`，`compileSdk` / `targetSdk = 37`。
 - `versionName` / `versionCode` 从根 `CMakeLists.txt` 的 `AQUA_VERSION` 派生；
   `versionCode = major×1_000_000 + minor×1_000 + patch`。Gradle 没有第二个版本源。
-- release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（文件与 keystore
-  均不入 git）；文件缺失时回退 **debug 签名**，产物仍可安装，但不是正式签名。
+- 本地 release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（文件与
+  keystore 均不入 git）；文件缺失时明确回退 **debug 签名**，只适合内测，不是正式签名。
+  正式 Release workflow 要求完整签名 secrets，缺失即失败，不发布 debug 签名回退资产。
 - release 开启 R8 + 资源裁剪；`proguard-rules.pro` 保留 JNI 类。
 - AGP 按 buildType 合并 jniLibs：debug/release 各取自己的 `libaqua.so`，
   `libc++_shared.so` 在 `main` 共享。
@@ -362,8 +363,8 @@ cd aqua_app/aqua_android
 3. **真机验收未做**：本环境没有 Android 设备。两个 native flavor 与两个 APK 都能构建，
    但流协商是否被服务端接受、PCM/Opus 实际播放、重连、设备切换、旧偏好文件的影响
    只能在真机确认。
-4. **release 签名可能是 debug 签名**：没有 `keystore.properties` 时仍能产出可安装 APK，
-   但不是正式签名；正式分发前必须用正式签名重新打包。
+4. **本地 release 签名可能是 debug 签名**：没有 `keystore.properties` 时仍能产出可安装
+   APK，但不是正式签名；正式 Release workflow 要求完整签名 secrets，缺失即失败。
 5. **后台前台服务启动可能被拒**：Android 12+ 的限制由系统决定；代码捕获异常并继续
    native 播放，通知栏可能缺失。重开条件是实机出现 FC 或系统回收导致播放中断。
 6. **设备跟随依赖 Kotlin 推送**：native 不做 Android 设备枚举，

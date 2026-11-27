@@ -279,7 +279,7 @@ private fun BatteryCard() {
                 Text("忽略电池优化", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     if (ignoring) {
-                        "已授权：后台长时间播放不会被系统限制。如需撤销，请前往系统设置手动移除。"
+                        "已授权：可减少系统对后台播放的限制，但不保证系统永不限制。如需撤销，请前往系统设置手动移除。"
                     } else {
                         "未授权：后台长时间播放可能被系统限制。点击授权。"
                     },

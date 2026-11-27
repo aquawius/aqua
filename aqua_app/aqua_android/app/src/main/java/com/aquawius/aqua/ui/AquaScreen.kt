@@ -197,8 +197,8 @@ private fun ConnectionForm(controller: AquaController, enabled: Boolean) {
                 title = "音频编码",
                 subtitle = when (controller.stream.codec) {
                     CodecPreference.AUTO -> "自动表示使用服务端下发的默认值"
-                    CodecPreference.PCM -> "原始音频流，需要更高带宽，延迟更低，内网环境推荐"
-                    CodecPreference.OPUS -> "压缩音频流，更省带宽，延迟比 PCM 稍高，非内网环境推荐"
+                    CodecPreference.PCM -> "原始音频流，需要更高带宽；内网环境推荐"
+                    CodecPreference.OPUS -> "压缩音频流，更省带宽；非内网环境推荐"
                 },
                 value = controller.stream.codec.label,
                 options = CodecPreference.entries.map { it.label to it },

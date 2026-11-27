@@ -234,9 +234,9 @@ class AquaDiagnostics(
     }
 
     val reanchorReasonLabel: String get() = when (reanchorReason) {
-        1 -> "缺口断裂"
-        2 -> "启动前远超前"
-        3 -> "Hold 卡死"
+        1 -> "越窗突发"
+        2 -> "时间戳跳变"
+        3 -> "迟到突发"
         else -> "—"
     }
 

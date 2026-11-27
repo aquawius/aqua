@@ -199,7 +199,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 InsetDivider()
                 ToggleRow(
                     title = "速率控制",
-                    subtitle = "用 ±1% 播放速率吸收缓慢时钟漂移；关闭表示不做连续速率修正",
+                    subtitle = "用 u64 ±300ppm / u16 ±1% 播放速率吸收缓慢时钟漂移；关闭表示不做连续速率修正",
                     checked = controller.playback.rateControl,
                     onCheckedChange = { controller.setRateControl(it) },
                 )

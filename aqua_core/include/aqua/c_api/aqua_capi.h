@@ -202,7 +202,7 @@ typedef struct {
     int32_t concealment;
     // 接缝 crossfade：关 = 整包硬拼接。
     int32_t splice;
-    // ±1% 连续速率执行器：关 = 不修播放时钟与媒体时钟的缓慢漂移。
+    // u64 ±300ppm / u16 ±1% 连续速率执行器：关 = 不修播放时钟与媒体时钟的缓慢漂移。
     int32_t rate_control;
 } aqua_client_config_t;
 
@@ -443,7 +443,7 @@ typedef struct {
     uint64_t reanchor_count;
     uint64_t forward_reanchors;
     uint64_t stream_restart_reanchors;
-    int32_t reanchor_reason; // 0=未知 1=缺口断裂 2=启动前远超前 3=Hold 卡死
+    int32_t reanchor_reason; // 0=无 1=越窗突发 2=时间戳跳变 3=迟到突发
     uint64_t drop_events;
     uint64_t drop_frames;
     uint64_t resync_events;

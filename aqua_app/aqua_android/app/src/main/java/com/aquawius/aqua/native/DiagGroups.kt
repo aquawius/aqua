@@ -37,7 +37,7 @@ class AquaStateDiag private constructor(raw: LongArray) : DiagGroup(raw, COUNT) 
     val routeMode: Int get() = intAt(3)
     val switchOutcome: Int get() = intAt(4)
     val switchError: Int get() = intAt(5)
-    val switchDurationMs: Int get() = intAt(6)
+    val switchDurationMs: Int get() = msAt(6).toInt()
     val switchSeq: Int get() = intAt(7)
     val concealment: Boolean get() = intAt(8) != 0
     val splice: Boolean get() = intAt(9) != 0
@@ -108,7 +108,7 @@ class AquaNetDiag private constructor(raw: LongArray) : DiagGroup(raw, COUNT) {
     val nonAudioDatagrams: Long get() = longAt(18)
     val heartbeatAckCount: Long get() = longAt(19)
     val heartbeatAckMisses: Int get() = intAt(20)
-    val heartbeatAckAgeMs: Long get() = longAt(21)
+    val heartbeatAckAgeMs: Long get() = msAt(21).toLong()
     val heartbeatFailed: Boolean get() = intAt(22) != 0
     val heartbeatHandshakeAttempts: Long get() = longAt(23)
     val estimatorJitterMs: Double get() = msAt(24)

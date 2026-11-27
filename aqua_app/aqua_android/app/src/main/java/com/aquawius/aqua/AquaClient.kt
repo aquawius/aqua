@@ -171,19 +171,27 @@ data class AquaConnectResult(
 class AquaClient(private val config: AquaNativeConfig) {
     private var handle: Long = 0
     private var createError: String = ""
+    /** start 失败并销毁句柄后保留的终态，供 Controller 判断是否可以自动重连。 */
+    private var retainedTerminalState: AquaRuntimeState? = null
 
     /** 创建并启动。返回 0 = AQUA_OK；失败时句柄已释放，只能重建。 */
     fun connect(): Int {
         destroy()
+        // 新一次 create 开始后不再继承上一轮的失败终态；只有本次 start 失败
+        // 才会重新保留 STOPPED。create 本身失败仍应报告合成 CREATED。
+        retainedTerminalState = null
+        createError = ""
         handle = AquaNative.nativeCreate(config.serverIp, config.clientName, config.toPayload())
         if (handle == 0L) {
-            createError = "播放参数被 native 拒绝（详见 logcat tag aqua）"
+            createError = "原生客户端创建失败（连接参数、播放参数或系统资源问题，详见 logcat tag aqua）"
             return STATUS_CREATE_FAILED
         }
         val rc = AquaNative.nativeStart(handle)
         if (rc != STATUS_OK) {
             createError = AquaNative.nativeGetLastError(handle).orEmpty()
-            // start 失败后立即释放原生句柄，避免资源滞留至下次 connect 或 App 销毁。
+            // 先保留 native 的真实终态，再销毁句柄；否则 state() 会退化成
+            // 合成 CREATED，Controller 将错误地禁止网络/设备失败后的自动重连。
+            retainedTerminalState = state().takeIf { it == AquaRuntimeState.STOPPED }
             destroy()
         }
         return rc
@@ -207,7 +215,7 @@ class AquaClient(private val config: AquaNativeConfig) {
     }
 
     fun state(): AquaRuntimeState =
-        if (handle == 0L) AquaRuntimeState.CREATED
+        if (handle == 0L) retainedTerminalState ?: AquaRuntimeState.CREATED
         else AquaRuntimeState.fromCode(AquaNative.nativeGetState(handle))
 
     fun lastAudioError(): AquaAudioError =
