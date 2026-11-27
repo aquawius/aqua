@@ -396,8 +396,22 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     }
 
     // requestStart 成功才把所有权移交成员（此后 stop() 负责 requestStop+close）。
-    stream_ = opened_stream.release();
     running_.store(true, std::memory_order_release);
+    if (fatal_reported_.load(std::memory_order_acquire)
+        || pending_error_.load(std::memory_order_acquire) != AudioError::None) {
+        const AudioError error
+            = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
+        running_.store(false, std::memory_order_release);
+        log_warn_fmt(
+            "event=playback.start_failed backend=aaudio stage=startup_finalize_died err={}",
+            audio_error_name(error));
+        abandon();
+        return std::unexpected(error == AudioError::None
+                ? AudioError::DeviceDisconnected
+                : error);
+    }
+    // start 已确认没有迟到致命错误，才把流所有权移交给 stop()。
+    stream_ = opened_stream.release();
 
     // ---- 回读实际 stream 运行参数：日志 + 诊断缓存（一次性快照）----
     // 不读取 sharing mode（项目明确仅 SHARED）、不读取 callback_frames（未设

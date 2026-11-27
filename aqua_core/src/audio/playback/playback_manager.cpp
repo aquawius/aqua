@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 namespace aqua::audio {
@@ -119,19 +121,52 @@ std::expected<void, AudioError> PlaybackManager::start_stream(
     };
     AudioPlaybackEventCallback wrapped_event;
     if (bundle->event) {
+        struct StartupEvents {
+            std::mutex mutex;
+            bool collecting = true;
+            std::optional<AudioStreamEvent> first;
+        };
+        auto startup = std::make_shared<StartupEvents>();
         // provenance 契约的 manager 侧落点：只放行当前 generation 的事件。
-        // 事务开始时 active_generation_ 已被置为 kNoStreamGeneration，因此
-        // teardown 期间 backend 投递的旧流临终错误在此即被丢弃，不再依赖
-        // ClientRuntime 用 PlaybackState::Switching 猜时间窗。
-        // 本 lambda 可能运行在后端的实时线程上（AAudio data callback 的异常
-        // 路径经 report_fatal_once 调用），因此只计数不打日志。
-        wrapped_event = [bundle, this](const AudioStreamEvent& event) noexcept {
+        // backend start 期间到达的事件先缓存，待 start 返回并认领 generation 后
+        // 再转发；teardown 期间未认领的旧流事件仍直接丢弃。
+        wrapped_event = [bundle, this, startup](const AudioStreamEvent& event) noexcept {
+            {
+                std::lock_guard lock(startup->mutex);
+                if (startup->collecting) {
+                    if (!startup->first) {
+                        startup->first = event;
+                    }
+                    return;
+                }
+            }
             if (event.generation != active_generation_.load(std::memory_order_acquire)) {
                 stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             bundle->event(event);
         };
+        const auto result = playback_->start(config, std::move(wrapped_pull), std::move(wrapped_event));
+        if (!result) {
+            std::lock_guard lock(startup->mutex);
+            startup->collecting = false;
+            startup->first.reset();
+            return result;
+        }
+        std::lock_guard lock(startup->mutex);
+        active_generation_.store(playback_->generation(), std::memory_order_release);
+        startup->collecting = false;
+        if (startup->first) {
+            const auto event = *startup->first;
+            startup->first.reset();
+            if (event.generation == active_generation_.load(std::memory_order_acquire)) {
+                bundle->event(event);
+            } else {
+                stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        stream_started_at_ = std::chrono::steady_clock::now();
+        return result;
     }
     const auto result = playback_->start(config, std::move(wrapped_pull), std::move(wrapped_event));
     if (!result) {

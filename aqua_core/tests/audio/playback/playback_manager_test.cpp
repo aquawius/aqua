@@ -153,6 +153,8 @@ namespace {
             std::chrono::milliseconds start_delay { 0 }; // start() 内耗时（模拟设备打开）
             std::chrono::milliseconds pull_interval { 1 }; // 回调节奏
             std::uint32_t frames_per_callback = kFrameCount;
+            std::optional<AudioError> start_event_error;
+            bool start_event_stale = false;
         };
 
         explicit MockAudioPlayback(Behavior behavior)
@@ -230,6 +232,13 @@ namespace {
                 generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1,
                 std::memory_order_release);
             running_.store(true, std::memory_order_release);
+            if (behavior_.start_event_error && event_callback_) {
+                auto generation = generation_.load(std::memory_order_acquire);
+                if (behavior_.start_event_stale && generation != kNoStreamGeneration) {
+                    --generation;
+                }
+                event_callback_(AudioStreamEvent { *behavior_.start_event_error, generation });
+            }
             if (behavior_.threaded) {
                 thread_ = std::jthread(&MockAudioPlayback::thread_main, this);
             }
@@ -1766,6 +1775,58 @@ namespace {
     // ---- 事件归属（provenance）契约 ----
     // backend 事件必须带 stream generation，manager 只放行当前世代。没有这层
     // 契约，「我刚起的流死了」与「上一条流的迟到讣告」在上层不可判别。
+
+    TEST(PlaybackManagerProvenanceTest, EventDuringStartIsDeferredUntilGenerationClaimed)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false,
+                .start_event_error = AudioError::DeviceDisconnected });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        std::vector<AudioError> events;
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; },
+                    [&events](const AudioStreamEvent& event) noexcept {
+                        events.push_back(event.error);
+                    })
+                .has_value());
+
+        ASSERT_EQ(events.size(), 1U);
+        EXPECT_EQ(events.front(), AudioError::DeviceDisconnected);
+        EXPECT_EQ(manager.stale_events_dropped(), 0U);
+        EXPECT_EQ(manager.state(), PlaybackState::Running);
+        EXPECT_TRUE(manager.is_running());
+        EXPECT_NE(mock_ptr->generation(), kNoStreamGeneration);
+
+        manager.stop();
+    }
+
+    TEST(PlaybackManagerProvenanceTest, StaleEventDuringStartIsStillDropped)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false,
+                .start_event_error = AudioError::DeviceDisconnected,
+                .start_event_stale = true });
+        PlaybackManager manager(std::move(mock));
+
+        std::vector<AudioError> events;
+        ASSERT_TRUE(manager
+                .start(make_playback_config(),
+                    [](std::span<std::byte>) noexcept { return 0U; },
+                    [&events](const AudioStreamEvent& event) noexcept {
+                        events.push_back(event.error);
+                    })
+                .has_value());
+
+        EXPECT_TRUE(events.empty());
+        EXPECT_EQ(manager.stale_events_dropped(), 1U);
+        EXPECT_EQ(manager.state(), PlaybackState::Running);
+        EXPECT_TRUE(manager.is_running());
+
+        manager.stop();
+    }
 
     TEST(PlaybackManagerProvenanceTest, StaleGenerationEventIsDropped)
     {

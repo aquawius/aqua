@@ -800,7 +800,11 @@ bool ClientRuntime::start()
     pb_cfg.format = playback_endpoint_format_;
     // 路由起步（连接属性）：prefer_current（C API `playback_prefer_current`；安卓侧恒 false）。
     playback_->set_prefer_current_on_start(config_.playback_prefer_current);
-    auto playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [this](const audio::AudioStreamEvent& event) noexcept { on_playback_event(event); });
+    auto playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept {
+        gate->invoke([event](ClientRuntime& owner) noexcept {
+            owner.on_playback_event(event);
+        });
+    });
     if (!playback_start && pb_cfg.route.is_pinned()) {
         // 起步指定设备失效（连接间隙被拔 / 格式不兼容）：回退系统默认重试
         // 一次（"永不主动静音"），连接不因此失败；回退成功后补装 sticky 意图，
@@ -809,7 +813,11 @@ bool ClientRuntime::start()
         log_warn_fmt("event=client.playback_device_fallback device=\"{}\" error={} fallback=system",
             aqua::log_quote(pinned_id.value()), audio::audio_error_name(playback_start.error()));
         pb_cfg.route = audio::AudioRoute::follow_system();
-        playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [this](const audio::AudioStreamEvent& event) noexcept { on_playback_event(event); });
+        playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept {
+            gate->invoke([event](ClientRuntime& owner) noexcept {
+                owner.on_playback_event(event);
+            });
+        });
         if (playback_start) {
             playback_->adopt_user_intent(pinned_id);
         }
@@ -1465,19 +1473,13 @@ void ClientRuntime::on_playback_event(const audio::AudioStreamEvent& event) noex
     // 不得在此执行；condvar 即时唤醒保住恢复延迟（不等待控制线程的下一个
     // 500ms tick——检测延迟是设备切换静音期的大头），service_playback_recovery
     // 由控制线程在 poll_control 内就地执行（stop+start，播放窗口不清空 = 结转）。
-    // 唤醒经 callback_gate_（析构时 detach），runtime 销毁后的残留通知是
-    // no-op，不会触碰已销毁对象。
+    // 外层 callback_gate_ 已保活 runtime；此处直接唤醒，避免递归进入同一 gate。
     if (event.is_device_loss()) {
         playback_device_error_pending_.store(true, std::memory_order_release);
         log_warn_fmt("event=client.device_error error={} recovery=dispatching",
             audio::audio_error_name(error));
-        // gate->invoke 与 wake_control 均 noexcept；try/catch 是纵深防御
-        // （本回调签名是 noexcept，任何逃逸都会 terminate）。派发失败时保留
-        // 待处理标志，由 supervision tick（500ms）兜底恢复。
         try {
-            callback_gate_->invoke([](ClientRuntime& owner) noexcept {
-                owner.wake_control();
-            });
+            wake_control();
         } catch (const std::exception& e) {
             log_warn_fmt("event=client.recovery_wake_failed err=\"{}\"",
                 aqua::log_quote(format_exception_message(e)));
@@ -1589,7 +1591,7 @@ void ClientRuntime::service_playback_resync() noexcept
     // drive_pending_rollback）：不 sleep、不阻塞 ioc、不 post ioc 任务。
     // push 静止由 PushGate + recv strand drain 确认保证，
     // 替代旧"单 ioc.run() 线程与 push handler 串行"假设——control≠ioc 后
-    // 该假设不再成立。GUI control==ioc 同样成立（drain 排在两次 tick 之间）。
+    // 该假设不再成立；drain 确认仍由 recv strand FIFO 保证。
     const auto step = resync_quiescence_.advance();
     if (step == ResyncQuiescence::Step::Timeout) {
         // 超时终态（不半活）：advance 已把 gate 还原 Running——WaitDrain 期间
@@ -2183,7 +2185,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.reanchor_fraction_posts = playout_controller_->reanchor_fraction_posts();
         po.reanchor_suppressed_cooldown = playout_controller_->reanchor_suppressed_cooldown();
         po.reanchor_suppressed_gate = playout_controller_->reanchor_suppressed_gate();
-        // 源时钟观测快照（纯观测，读 tracker 发布的 double-buffer）。
+        // 源时钟观测快照（纯观测，读 tracker 发布的固定槽快照）。
         if (source_clock_ != nullptr) {
             const auto sc = source_clock_->snapshot();
             auto& dsc = snapshot.source_clock;
