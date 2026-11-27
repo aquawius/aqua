@@ -11,6 +11,8 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -111,6 +113,8 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             out.pcm_packet_ms = true;
         } else if (name == "default-opus-packet-duration-ms") {
             out.opus_packet_ms = true;
+        } else if (name == "default-opus-bitrate-kbps") {
+            out.opus_bitrate = true;
         } else if (name == "allow-pcm-connection") {
             out.allow_pcm = true;
         } else if (name == "allow-opus-connection") {
@@ -121,6 +125,8 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             out.session_reap_interval = true;
         } else if (name == "log-level") {
             out.log_level = true;
+        } else if (name == "log-file") {
+            out.log_file = true;
         }
     }
     return out;
@@ -129,6 +135,15 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
 std::string server_data_dir()
 {
     return settings_data_dir(kAppId);
+}
+
+std::string server_log_file_setting()
+{
+    const auto entries = read_settings(settings_file_path(kAppId));
+    if (const std::string* v = find_setting(entries, "log_file"); v != nullptr) {
+        return *v;
+    }
+    return {};
 }
 
 void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& cli,
@@ -187,6 +202,11 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     as_bool("log_autoscroll", s.log.autoscroll);
     if (long v = 0; as_int("log_font_size", v)) {
         s.log.font_size = static_cast<int>(std::clamp<long>(v, 10, 20));
+    }
+    if (!overrides.log_file) {
+        if (const std::string* v = find("log_file")) {
+            copy_cstr_utf8(s.log_file, sizeof(s.log_file), *v);
+        }
     }
 
     // ---- 服务参数表单：记住上次用的那套 ----
@@ -269,6 +289,22 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
             s.default_opus_packet_ms = snap_opus_packet_ms(v);
         }
     }
+    if (!overrides.opus_bitrate) {
+        if (long v = 0; as_int("default_opus_kbps", v)) {
+            // GUI 与 Android 客户端同一组 Opus 码率档位；非法旧值落到最近档位。
+            constexpr std::uint32_t kMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+            std::uint32_t best = 160;
+            long best_gap = std::numeric_limits<long>::max();
+            for (std::uint32_t candidate : kMenu) {
+                const long gap = std::abs(v - static_cast<long>(candidate));
+                if (gap < best_gap) {
+                    best_gap = gap;
+                    best = candidate;
+                }
+            }
+            s.default_opus_kbps = best;
+        }
+    }
     if (!overrides.session_timeout) {
         if (long v = 0; as_int("session_timeout_ms", v)) {
             s.session_timeout_ms = static_cast<int>(std::clamp<long>(v, 1, 3'600'000));
@@ -312,6 +348,7 @@ bool save_server_settings(const ServerUiState& s)
     }
     appendf(text, "log_autoscroll=%d\n", s.log.autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log.font_size);
+    appendf(text, "log_file=%s\n", s.log_file);
 
     // ---- 服务参数表单（"上次的表单"；优先级见文件头）----
 
@@ -337,6 +374,7 @@ bool save_server_settings(const ServerUiState& s)
     appendf(text, "allow_opus=%d\n", s.allow_opus ? 1 : 0);
     appendf(text, "default_pcm_packet_ms=%.3f\n", s.default_pcm_packet_ms);
     appendf(text, "default_opus_packet_ms=%.3f\n", s.default_opus_packet_ms);
+    appendf(text, "default_opus_kbps=%u\n", s.default_opus_kbps);
     appendf(text, "session_timeout_ms=%d\n", s.session_timeout_ms);
     appendf(text, "session_reap_interval_ms=%d\n", s.session_reap_interval_ms);
 

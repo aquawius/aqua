@@ -56,6 +56,9 @@ struct ServerRuntimeConfig {
     // 产品菜单 2.5/5/10/20 ms 内。校验在 CLI 与 start() 各有一道（Core 是公共入口）。
     double default_pcm_packet_duration_ms = config::DEFAULT_PCM_PACKET_MS;
     double default_opus_packet_duration_ms = config::DEFAULT_OPUS_PACKET_MS;
+    // 未指定 Opus 码率的客户端（以及服务端自己的 Opus 流）使用的默认码率。
+    // 客户端显式请求时以请求值为准；这里只决定"没表态"时的下发值。
+    std::uint32_t default_opus_bitrate_kbps = config::DEFAULT_OPUS_BITRATE_KBPS;
     // 逐族绑定地址：**控制面 TCP 与数据面 UDP 共用**。空字符串 = 关闭该族
     // （两条面一起关，CLI 的 `none`）。IPv6 可带 zone id。
     std::string ipv4 = config::DEFAULT_UDP_IPV4;

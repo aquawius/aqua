@@ -62,6 +62,9 @@ struct ServerCapabilities {
         = static_cast<std::uint32_t>(config::DEFAULT_PCM_PACKET_MS * 1000.0);
     std::uint32_t default_opus_packet_us
         = static_cast<std::uint32_t>(config::DEFAULT_OPUS_PACKET_MS * 1000.0);
+    // 客户端请求 Opus 但不指定码率时，协商层补的服务端默认值。它是能力的一部分：
+    // 客户端据此知道"0 会变成什么"，而不是只能从握手结果反推。
+    std::uint32_t default_opus_bitrate_kbps = config::DEFAULT_OPUS_BITRATE_KBPS;
     // 是否支持**每条流自己的打包时长**。为 false 时第二条流必须与会话同帧几何
     // （帧队列只能供一种帧长）；为 true 时由块环按流切帧。
     bool per_stream_packet_duration = false;

@@ -83,6 +83,11 @@ constexpr int kEncodingCount = static_cast<int>(sizeof(kEncodings) / sizeof(kEnc
 constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
 constexpr int kOpusPacketMsCount
     = static_cast<int>(sizeof(kOpusPacketMsMenu) / sizeof(kOpusPacketMsMenu[0]));
+// 与 Android 客户端同一组 Opus 码率档位；服务端默认值不能是"自动"，必须给客户端
+// 一个确定的码率。
+constexpr std::uint32_t kOpusBitrateMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+constexpr int kOpusBitrateCount
+    = static_cast<int>(sizeof(kOpusBitrateMenu) / sizeof(kOpusBitrateMenu[0]));
 
 constexpr const char* kCaptureSources[] = { "系统输出（loopback）", "输入设备（麦克风）" };
 constexpr int kCaptureSourceCount = 2;
@@ -408,6 +413,13 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     }
     out.default_pcm_packet_duration_ms = s.default_pcm_packet_ms;
     out.default_opus_packet_duration_ms = s.default_opus_packet_ms;
+    const bool opus_kbps_ok = std::any_of(std::begin(kOpusBitrateMenu),
+        std::end(kOpusBitrateMenu),
+        [&s](std::uint32_t candidate) { return s.default_opus_kbps == candidate; });
+    if (!opus_kbps_ok) {
+        return fail("默认 Opus 码率只接受 32 / 64 / 80 / 96 / 128 / 160 / 192 / 256 / 320 kbps");
+    }
+    out.default_opus_bitrate_kbps = s.default_opus_kbps;
 
     // ---- 会话存活 ----
     if (s.session_timeout_ms <= 0) {
@@ -1647,8 +1659,15 @@ void draw_appearance_tab(ServerUiState& s)
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
     }
-    ImGui::TextDisabled("持续落盘：用命令行 --log-file <路径> 启动；"
-                        "或在「运行日志」页导出当前缓冲。");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("日志文件");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##log_file", "留空表示不写文件", s.log_file, sizeof(s.log_file));
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("与 CLI 的 --log-file 同义：启动时截断并持续写入这个文件。\n"
+                          "路径改动于下次启动生效；留空表示只写控制台和运行日志面板。");
+    }
 
     ImGui::SeparatorText("其他");
     if (ImGui::Button("恢复默认", ImVec2(120.0f, 0.0f))) {
@@ -1660,6 +1679,7 @@ void draw_appearance_tab(ServerUiState& s)
         s.log_level_from_cli = false;
         s.log.autoscroll = true;
         s.log.font_size = 14;
+        s.log_file[0] = '\0';
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
         save_server_settings(s); // 重置也要落盘，否则下次启动又回到旧值
@@ -1782,6 +1802,33 @@ void draw_advanced_tab(ServerUiState& s)
     ImGui::SameLine();
     ImGui::TextDisabled("ms（仅 2.5 / 5 / 10 / 20）");
     ImGui::TextDisabled("实际包时长由 core 按会话采样率取整，启动后在「运行信息」里显示。");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("默认 Opus 码率");
+    ImGui::SameLine();
+    char kbps_label[32];
+    std::snprintf(kbps_label, sizeof(kbps_label), "%u kbps", s.default_opus_kbps);
+    ImGui::SetNextItemWidth(140.0f);
+    if (ImGui::BeginCombo("##adv_opus_kbps", kbps_label)) {
+        for (int i = 0; i < kOpusBitrateCount; ++i) {
+            char item[32];
+            std::snprintf(item, sizeof(item), "%u kbps", kOpusBitrateMenu[i]);
+            const bool selected = s.default_opus_kbps == kOpusBitrateMenu[i];
+            if (ImGui::Selectable(item, selected)) {
+                s.default_opus_kbps = kOpusBitrateMenu[i];
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("客户端请求 Opus 但没有指定码率时，服务端下发这个值；\n"
+                          "客户端显式请求时以请求值为准。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("kbps（客户端未指定时使用）");
 
     // ---- 音频格式 ----
     ImGui::SeparatorText("音频格式");
@@ -2128,7 +2175,7 @@ void draw_about_window(ServerUiState& s)
             ImGui::CloseCurrentPopup();
         }
         ImGui::Text("Aqua Server");
-        ImGui::TextDisabled("v%s", AQUA_SERVER_CLI_VERSION);
+        ImGui::TextDisabled("v%s（%s）", AQUA_SERVER_CLI_VERSION, AQUA_GIT_HASH);
         ImGui::TextDisabled("局域网音频共享服务端");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
@@ -2243,6 +2290,7 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
     s.allow_opus = config.allow_opus_connection;
     s.default_pcm_packet_ms = config.default_pcm_packet_duration_ms;
     s.default_opus_packet_ms = config.default_opus_packet_duration_ms;
+    s.default_opus_kbps = config.default_opus_bitrate_kbps;
     s.session_timeout_ms = static_cast<int>(std::clamp<std::int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(config.session_timeout).count(),
         1, 3'600'000));

@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <iterator>
 #include <string>
 
 // 客户端偏好持久化：只保存**用户偏好**（主题 / 字体 / 刷新率 / 连接参数 / 播放窗口
@@ -153,7 +154,11 @@ void load_settings(UiState& s)
         s.request_packet_ms = allowed ? v : 0.0;
     }
     if (long v = 0; as_int("request_opus_kbps", v)) {
-        s.request_opus_kbps = static_cast<int>(std::clamp<long>(v, 0, 512));
+        // 与 Android 客户端同一组档位；菜单外的旧值/手改值回到自动。
+        constexpr long kMenu[] = { 0, 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+        const bool allowed = std::any_of(std::begin(kMenu), std::end(kMenu),
+            [v](long candidate) { return v == candidate; });
+        s.request_opus_kbps = allowed ? static_cast<int>(v) : 0;
     }
 
     // ---- 播放参数（显式毫秒值；v2 的 0 = 取默认按旧语义迁移）----
@@ -199,6 +204,9 @@ void load_settings(UiState& s)
     if (long v = 0; as_int("log_capacity", v)) {
         s.log_capacity = static_cast<int>(std::clamp<long>(v, 200, 10000));
     }
+    if (const std::string* v = find("log_file")) {
+        copy_cstr_utf8(s.log_file, sizeof(s.log_file), *v);
+    }
 }
 
 bool save_settings(const UiState& s)
@@ -241,6 +249,7 @@ bool save_settings(const UiState& s)
     appendf(text, "log_autoscroll=%d\n", s.log_autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log_font_size);
     appendf(text, "log_capacity=%d\n", s.log_capacity);
+    appendf(text, "log_file=%s\n", s.log_file);
 
     const std::string path = settings_path();
     if (!write_settings_atomic(path, text)) {

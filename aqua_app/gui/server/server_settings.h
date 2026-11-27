@@ -43,10 +43,12 @@ struct ServerCliOverrides {
     bool codec = false;
     bool pcm_packet_ms = false;
     bool opus_packet_ms = false;
+    bool opus_bitrate = false;
     bool allow_pcm = false;
     bool allow_opus = false;
     bool session_timeout = false;
     bool session_reap_interval = false;
+    bool log_file = false;
     // `--audio-packet-frames` 是 CLI 的开发/AB 入口。GUI 没有 F 输入，检测它
     // 只为了在启动日志里明确告知"该参数不会进入 GUI 表单"。
     bool audio_packet_frames = false;
@@ -56,6 +58,9 @@ struct ServerCliOverrides {
 [[nodiscard]] ServerCliOverrides detect_server_cli_overrides(int argc, char** argv);
 
 [[nodiscard]] std::string server_data_dir();
+// 启动时只读取持久化的日志文件路径（不构造整份表单）：日志 sink 必须在
+// init_logger 之前决定，而表单要到 SDL/ImGui 初始化之后才存在。
+[[nodiscard]] std::string server_log_file_setting();
 
 // cli = 命令行解析出的配置；overrides = 哪些字段是命令行显式给的（优先于存档）。
 void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& cli,

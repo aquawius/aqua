@@ -190,7 +190,7 @@ namespace {
         key.encoding = session_format.encoding;
         key.packet_us = caps.default_packet_us(codec);
         if (codec == audio::MediaCodecKind::Opus) {
-            key.opus_bitrate_kbps = config::DEFAULT_OPUS_BITRATE_KBPS;
+            key.opus_bitrate_kbps = caps.default_opus_bitrate_kbps;
         }
 
         const auto validation = net::validate_stream_key(caps, key);
@@ -232,6 +232,7 @@ net::ServerCapabilities make_server_capabilities(const ServerRuntimeConfig& conf
     caps.max_datagram_bytes = static_cast<std::uint32_t>(aqua::config::UDP_AUDIO_PAYLOAD_BYTES);
     caps.default_pcm_packet_us = packet_us_for_ms(config.default_pcm_packet_duration_ms);
     caps.default_opus_packet_us = packet_us_for_ms(config.default_opus_packet_duration_ms);
+    caps.default_opus_bitrate_kbps = config.default_opus_bitrate_kbps;
     return caps;
 }
 
@@ -376,6 +377,14 @@ bool ServerRuntime::start()
     if (!audio::is_product_opus_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_opus_packet_duration_not_product duration_ms={} product_ms=2.5/5/10/20",
             config_.default_opus_packet_duration_ms);
+        stop_locked();
+        return false;
+    }
+    if (config_.default_opus_bitrate_kbps < config::OPUS_MIN_BITRATE_KBPS
+        || config_.default_opus_bitrate_kbps > config::OPUS_MAX_BITRATE_KBPS) {
+        log_error_fmt("event=server.config_rejected reason=default_opus_bitrate_invalid option=--default-opus-bitrate-kbps bitrate_kbps={} valid_range_kbps={}..{}",
+            config_.default_opus_bitrate_kbps, config::OPUS_MIN_BITRATE_KBPS,
+            config::OPUS_MAX_BITRATE_KBPS);
         stop_locked();
         return false;
     }
@@ -537,7 +546,7 @@ bool ServerRuntime::start()
         return false;
     }
 
-    log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} default_codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} default_pcm_ms={:.3f} default_opus_ms={:.3f} allow_pcm={} allow_opus={} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
+    log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} default_codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} default_pcm_ms={:.3f} default_opus_ms={:.3f} default_opus_kbps={} allow_pcm={} allow_opus={} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
         v4_plane->bind ? v4_plane->bind->address : std::string { "<none>" },
         v6_plane->bind ? v6_plane->bind->address : std::string { "<none>" },
         config_.tcp_port, config_.udp_port,
@@ -549,6 +558,7 @@ bool ServerRuntime::start()
                 / static_cast<double>(effective_format_.sample_rate)
             : 0.0,
         config_.default_pcm_packet_duration_ms, config_.default_opus_packet_duration_ms,
+        config_.default_opus_bitrate_kbps,
         config_.allow_pcm_connection, config_.allow_opus_connection,
         config_.session_timeout.count(), config_.session_reap_interval.count(),
         static_cast<int>(config_.capture.source),

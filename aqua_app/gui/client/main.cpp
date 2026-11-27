@@ -185,10 +185,15 @@ int main(int, char**)
     // 启动时把 stdout/stderr 接回父控制台，日志与报错在终端里照常可见。
     aqua::gui::attach_parent_console();
 
+    // 设置要先于日志初始化：log_file 是启动参数（spdlog 的文件 sink 只建一次，
+    // 运行中切换路径不生效，界面里会注明"下次启动生效"）。
+    aqua::gui::UiState ui;
+    aqua::gui::load_settings(ui);
+
     // 日志：core 的 spdlog 输出先初始化，再把 GUI 的 sink 挂上去——此后 core
     // 的每一条日志都同时进控制台和运行日志面板（顺序不能反：init_logger 会
     // 整只替换默认 logger，先挂 sink 会被丢掉）。
-    aqua::init_logger();
+    aqua::init_logger(ui.log_file);
     aqua::gui::install_gui_log_sink();
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -223,11 +228,7 @@ int main(int, char**)
     ImGuiIO& io = ImGui::GetIO();
 
     // 外观：主题（颜色 + 间距度量，含 DPI 缩放）+ 字体随 DPI 缩放。
-    // UiState 先建：主题 / 字号 / DPI 都从它取，设置窗口的改动也写回它。
-    aqua::gui::UiState ui;
-    // 先读持久化设置：主题 / 字号这些必须赶在字体加载与 apply_theme 之前定下来，
-    // 否则第一帧会先用默认外观渲染、再跳成存档里的外观。
-    aqua::gui::load_settings(ui);
+    // 设置已在日志初始化之前读入（见 main 开头）；这里只补运行环境覆盖。
     // 客户端名称的默认值取系统主机名（GUI 侧；CLI 仍用 aqua-client）。
     // 规则：设置文件里存过自定义名字就沿用；空值或旧默认 "aqua-client" 视为
     // "没选过"，换成主机名——老用户升级后也能拿到有意义的名字。

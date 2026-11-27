@@ -230,6 +230,7 @@ TEST(ServerCapabilitiesTest, DefaultsComeFromAquaConfig)
     EXPECT_EQ(caps.opus_max_channels, aqua::config::DEFAULT_AUDIO_CHANNELS);
     EXPECT_EQ(caps.opus_min_kbps, aqua::config::OPUS_MIN_BITRATE_KBPS);
     EXPECT_EQ(caps.opus_max_kbps, aqua::config::OPUS_MAX_BITRATE_KBPS);
+    EXPECT_EQ(caps.default_opus_bitrate_kbps, aqua::config::DEFAULT_OPUS_BITRATE_KBPS);
     EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Pcm),
         static_cast<std::uint32_t>(aqua::config::DEFAULT_PCM_PACKET_MS * 1000.0));
     EXPECT_EQ(caps.default_packet_us(MediaCodecKind::Opus),

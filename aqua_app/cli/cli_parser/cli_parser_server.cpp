@@ -7,10 +7,12 @@
 
 #include <cxxopts.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <format>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 namespace aqua::cli {
@@ -81,6 +83,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<std::string>()->default_value(std::format("{:g}", aqua::config::DEFAULT_PCM_PACKET_MS)))
         ("default-opus-packet-duration-ms", "Default packet duration in milliseconds for Opus streams: used by the session itself when --default-codec=opus, and by any client that requests Opus without an explicit packet duration. The product menu is 2.5/5/10/20 ms only (48 kHz: 120/240/480/960 frames). Default 5. Explicit --audio-packet-frames overrides the session F only.",
             cxxopts::value<std::string>()->default_value(std::format("{:g}", aqua::config::DEFAULT_OPUS_PACKET_MS)))
+        ("default-opus-bitrate-kbps", "Default Opus bitrate for streams whose client does not request one. The client request still wins when present. Product menu: 32/64/80/96/128/160/192/256/320 kbps. Default 160.",
+            cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::DEFAULT_OPUS_BITRATE_KBPS)))
         ("allow-pcm-connection", "Allow clients to negotiate a PCM stream (true|false, default true). Use --allow-pcm-connection=false to refuse PCM; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. The value is a cxxopts boolean: true|false|1|0, always written with '=' (a bare --allow-pcm-connection means true).",
             cxxopts::value<bool>()->default_value(aqua::config::DEFAULT_ALLOW_PCM_CONNECTION ? "true" : "false"))
         ("allow-opus-connection", "Allow clients to negotiate an Opus stream (true|false, default true). Use --allow-opus-connection=false to refuse Opus; at least one of PCM/Opus must stay allowed and --default-codec must itself be allowed. The value is a cxxopts boolean: true|false|1|0, always written with '=' (a bare --allow-opus-connection means true).",
@@ -195,6 +199,18 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             return ParseOutcome::Error;
         }
         config.default_opus_packet_duration_ms = *default_opus_ms;
+
+        const auto default_opus_kbps = result["default-opus-bitrate-kbps"].as<std::uint32_t>();
+        constexpr std::uint32_t kOpusKbpsMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+        const bool opus_kbps_ok = std::any_of(std::begin(kOpusKbpsMenu),
+            std::end(kOpusKbpsMenu),
+            [&](std::uint32_t candidate) { return default_opus_kbps == candidate; });
+        if (!opus_kbps_ok) {
+            std::cerr << "invalid --default-opus-bitrate-kbps: the product offers "
+                         "32/64/80/96/128/160/192/256/320 kbps only\n";
+            return ParseOutcome::Error;
+        }
+        config.default_opus_bitrate_kbps = default_opus_kbps;
 
         config.allow_pcm_connection = result["allow-pcm-connection"].as<bool>();
         config.allow_opus_connection = result["allow-opus-connection"].as<bool>();

@@ -176,6 +176,16 @@ void draw_appearance_tab(UiState& s)
         ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
     }
 
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("日志文件");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##log_file", "留空表示不写文件", s.log_file, sizeof(s.log_file));
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("与 CLI 的 --log-file 同义：启动时截断并持续写入这个文件。\n"
+                          "路径改动于下次启动生效；留空表示只写控制台和运行日志面板。");
+    }
+
     ImGui::SeparatorText("其他");
     if (ImGui::Button("恢复默认", ImVec2(120.0f, 0.0f))) {
         s.theme = Theme::Dark;
@@ -186,6 +196,7 @@ void draw_appearance_tab(UiState& s)
         s.log_autoscroll = true;
         s.log_font_size = 14;
         s.log_capacity = 2000;
+        s.log_file[0] = '\0';
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
         save_settings(s); // 重置也要落盘，否则下次启动又回到旧值
@@ -345,13 +356,36 @@ void draw_advanced_tab(UiState& s)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
     const bool opus_rate_meaningful = s.request_codec_index != 1;
+    constexpr int kOpusKbpsMenu[] = { 0, 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+    char kbps_label[32];
+    if (s.request_opus_kbps <= 0) {
+        std::snprintf(kbps_label, sizeof(kbps_label), "%s", "自动");
+    } else {
+        std::snprintf(kbps_label, sizeof(kbps_label), "%d kbps", s.request_opus_kbps);
+    }
     ImGui::BeginDisabled(!opus_rate_meaningful);
-    ImGui::InputInt("##request_opus_kbps", &s.request_opus_kbps, 8, 32);
+    if (ImGui::BeginCombo("##request_opus_kbps", kbps_label)) {
+        for (int candidate : kOpusKbpsMenu) {
+            const bool selected = s.request_opus_kbps == candidate;
+            const char* item = candidate == 0 ? "自动" : nullptr;
+            char item_buf[32];
+            if (item == nullptr) {
+                std::snprintf(item_buf, sizeof(item_buf), "%d kbps", candidate);
+                item = item_buf;
+            }
+            if (ImGui::Selectable(item, selected)) {
+                s.request_opus_kbps = candidate;
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
     ImGui::EndDisabled();
-    s.request_opus_kbps = std::clamp(s.request_opus_kbps, 0, 512);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(opus_rate_meaningful
-                ? "自动表示不指定；仅请求 Opus 时有意义，服务端会钳到 6..512 kbps。"
+                ? "自动表示不指定，由服务端默认值决定；仅请求 Opus 时有意义。"
                 : "请求编码为 PCM 时 Opus 码率不生效。");
     }
     ImGui::TextDisabled(opus_rate_meaningful ? "kbps（自动表示不指定，由服务器默认值决定）"

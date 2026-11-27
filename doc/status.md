@@ -99,6 +99,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   不由 GUI 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
   （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
+  默认 Opus 码率（32..320 kbps 下拉，客户端未指定时下发）、
   允许协商编码、音频格式与会话设置；F 只在 core 内由「编码 + 默认时长 + 采样率」
   派生。统计页改为覆盖 `ServerDiagnosticsSnapshot` 的全部字段组（含逐族网络与
   延迟账本）。GUI 仍无 ctest 目标，验证方式是 Debug/Release 构建 `aqua_server_gui`

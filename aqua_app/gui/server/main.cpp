@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <string>
 
 namespace {
@@ -120,6 +121,11 @@ int main(int argc, char** argv)
     const aqua::gui::ServerCliOverrides cli_overrides
         = aqua::gui::detect_server_cli_overrides(argc, argv);
 
+    // 日志 sink 必须在 init_logger 之前决定：命令行 --log-file 优先，否则读
+    // 上次在设置里保存的路径。UI 里的路径改动于下次启动生效。
+    if (log_file.empty()) {
+        log_file = aqua::gui::server_log_file_setting();
+    }
     aqua::init_logger(log_file);
     // GUI 不提供 Trace（命令行参数也夹到 Debug）：Trace 下每秒数千行，几秒就能
     // 顶满日志缓冲；逐包 trace 只留给 CLI 程序（--log-level trace）。
@@ -177,6 +183,9 @@ int main(int argc, char** argv)
     ui.dpi_scale = main_scale;
     // log_level 已在上面夹过 Trace→Debug；显式传过时它会赢过存档的 log_level。
     aqua::gui::load_server_settings(ui, config, cli_overrides, log_level);
+    if (cli_overrides.log_file) {
+        std::snprintf(ui.log_file, sizeof(ui.log_file), "%s", log_file.c_str());
+    }
     // 归一化必须在存档载入**之后**：存档里的 Opus + 非 48k 显式格式在这之前还不在
     // 表单里，早调等于没调。
     aqua::gui::normalize_form_for_codec(ui, cli_overrides.audio_format);

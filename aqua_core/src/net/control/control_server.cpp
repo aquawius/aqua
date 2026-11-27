@@ -345,7 +345,7 @@ namespace {
         // Opus 必须有一个具体码率：0（客户端不表态）由服务端补默认值，
         // 而不是当成非法值拒绝——客户端根本无从知道该报多少。
         if (key.codec == audio::MediaCodecKind::Opus && key.opus_bitrate_kbps == 0) {
-            key.opus_bitrate_kbps = config::DEFAULT_OPUS_BITRATE_KBPS;
+            key.opus_bitrate_kbps = caps.default_opus_bitrate_kbps;
         }
         return key;
     }

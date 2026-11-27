@@ -471,6 +471,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--request-audio-sample-rate` | 后端默认格式 | 1..768000 |
 | `--default-pcm-packet-duration-ms` | 2 | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用 |
 | `--default-opus-packet-duration-ms` | 5 | 仅 2.5/5/10/20；Opus 会话与只请求 Opus 的客户端使用 |
+| `--default-opus-bitrate-kbps` | 160 | 32/64/80/96/128/160/192/256/320；客户端请求 Opus 但未指定码率时下发 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | true | 允许协商对应 codec；至少一个 true，且默认 codec 必须被允许 |
 | `--audio-packet-frames` | 0（由默认时长派生） | 仅覆盖会话 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
 | `--capture-source` | `loopback` | `loopback` / `input` |

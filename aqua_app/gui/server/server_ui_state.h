@@ -102,12 +102,16 @@ struct ServerUiState {
     // 都用对应项；实际时长由 core 按采样率派生并在运行信息里回读。
     double default_pcm_packet_ms = aqua::config::DEFAULT_PCM_PACKET_MS;
     double default_opus_packet_ms = aqua::config::DEFAULT_OPUS_PACKET_MS;
+    // 未指定 Opus 码率的客户端（以及服务端自己的 Opus 流）使用的默认码率。
+    std::uint32_t default_opus_kbps = aqua::config::DEFAULT_OPUS_BITRATE_KBPS;
     int session_timeout_ms = static_cast<int>(aqua::config::SESSION_TIMEOUT.count());
     int session_reap_interval_ms = static_cast<int>(aqua::config::SESSION_REAP_INTERVAL.count());
     int capture_source = 0;     // 0 = 系统输出（loopback）/ 1 = 输入设备
     bool pin_device = false;    // false = 跟随系统默认
     std::string pinned_device_id;
     std::string form_error;     // 启动前的本地校验失败原因（红字）
+    // 持续日志文件（空 = 不写文件）；启动时由 init_logger 建立 sink，改动下次生效。
+    char log_file[512] = {};
 
     // 采集设备下拉的数据源（停止时每 3s 刷新一次；运行中不枚举）。
     struct DeviceItem {

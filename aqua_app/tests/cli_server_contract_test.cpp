@@ -249,6 +249,22 @@ TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
     EXPECT_EQ(pcm_long.outcome, aqua::cli::ParseOutcome::Run) << pcm_long.stderr_text;
 }
 
+TEST(ServerCliContractTest, DefaultOpusBitrateIsParsedAndValidated)
+{
+    const auto defaults = run_server_cli({});
+    ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
+    EXPECT_EQ(defaults.config.default_opus_bitrate_kbps, 160u);
+
+    const auto configured = run_server_cli({ "--default-opus-bitrate-kbps", "64" });
+    ASSERT_EQ(configured.outcome, aqua::cli::ParseOutcome::Run) << configured.stderr_text;
+    EXPECT_EQ(configured.config.default_opus_bitrate_kbps, 64u);
+
+    for (const char* bad : { "0", "31", "40", "321", "512" }) {
+        expect_rejected({ "--default-opus-bitrate-kbps", bad },
+            "--default-opus-bitrate-kbps");
+    }
+}
+
 TEST(ServerCliContractTest, ExplicitFramesOverrideOnlyTheSessionDuration)
 {
     // 默认时长与显式 F 不再互斥：前者服务客户端默认，后者是会话几何的 dev override。

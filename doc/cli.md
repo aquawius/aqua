@@ -23,13 +23,15 @@ Windows 控制台 UTF-8 设置、音频 encoding 解析、逐族绑定地址校�
 
 桌面 GUI server（`aqua_server_gui`）复用同一个 `parse_server_cli`，所以命令行参数语义
 与上表完全一致；它在表单里只暴露**毫秒**口径（默认编码、`--default-pcm/opus-packet-duration-ms`、
-会话超时/清理、音频格式），帧数 F 由 core 在启动时派生，GUI 不显示也不接受
-`--audio-packet-frames`（传入时启动日志会明确提示该参数不进入表单）。
+默认 Opus 码率、会话超时/清理、音频格式、日志文件），帧数 F 由 core 在启动时派生，
+GUI 不显示也不接受 `--audio-packet-frames`（传入时启动日志会明确提示该参数不进入表单）。
 
 桌面 GUI client（`aqua_client_gui`）不解析 CLI 参数；它把同一组连接/播放参数暴露在
 设置 GUI 里（服务器地址/端口、请求编码/打包时长/Opus 码率、9 个毫秒播放参数、
-固定目标/手工硬下限、事件评估、掩盖与拼接、速率控制、端点水位、回放缓冲）。
+固定目标/手工硬下限、事件评估、掩盖与拼接、速率控制、端点水位、回放缓冲、
+持续日志文件）。
 打包时长沿用 Android 的档位：2.5/5/10/20 ms，2 ms 仅在显式请求 PCM 时可选；
+Opus 码率也使用 Android 同款档位（自动 / 32 / 64 / 80 / 96 / 128 / 160 / 192 / 256 / 320 kbps）。
 F 只在 core 内部可见，GUI 只显示打包时长（ms）。
 
 解析器与 runtime 的职责边界：
@@ -260,6 +262,7 @@ CLI 侧由谁、以什么节奏驱动。
 | `--request-audio-sample-rate <hz>` | **请求**精确的会话采样率；同上三者联动。 |
 | `--default-pcm-packet-duration-ms <ms>` | PCM 默认打包时长，默认 2ms；用于默认 codec 为 PCM 的会话，以及只请求 PCM、不指定时长的客户端。合法区间 `(0,100]`，非有限值/0/负值拒绝。 |
 | `--default-opus-packet-duration-ms <ms>` | Opus 默认打包时长，默认 5ms；用于默认 codec 为 Opus 的会话，以及只请求 Opus、不指定时长的客户端。只接受 2.5/5/10/20ms 产品档位。 |
+| `--default-opus-bitrate-kbps <kbps>` | 服务端默认 Opus 码率，默认 160 kbps；用于请求 Opus 但未指定码率的客户端。产品档位 32/64/80/96/128/160/192/256/320 kbps；客户端显式请求仍优先。 |
 | `--allow-pcm-connection` / `--allow-opus-connection` | 是否允许客户端协商对应 codec，默认 true；至少一个为 true，且 `--default-codec` 本身必须被允许。布尔值用 `--flag=false` 形式。 |
 | `--audio-packet-frames <F>` | 显式会话 F，供开发/AB；0 = 由默认 codec 的默认时长派生。它只覆盖**会话** F；其他流的 codec/duration 仍按协商。有最小 F 与帧字节上限；格式显式时解析期快错，格式走后端默认时启动期校验。F 在 server 生命周期内固定。 |
 | `--capture-source <loopback 或 input>` | 采集方向：`loopback` 采集 OUTPUT 系统混音，`input` 采集 INPUT 端点；也决定 `--capture-device` 的解析方向。 |
