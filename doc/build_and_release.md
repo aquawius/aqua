@@ -18,8 +18,7 @@ Linux/macOS 的 preset 是工程骨架，能配置/编译，但没有音频后�
 | Ninja | 仅 Ninja preset 需要 | Linux/macOS/Android preset 使用；CI 钉 1.13.2 |
 | vcpkg | manifest 模式 | 必须能经 `VCPKG_ROOT` 找到 `scripts/buildsystems/vcpkg.cmake` |
 | Git | 可选 | configure 时探测短哈希；找不到或非 git 检出时回退 `unknown` |
-| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；SDK 需满足 app 的 `compileSdk 37`；CI 用 JDK 21；NDK 版本不在脚本/预设里硬编码 |
-| Python | 可选 | 只有 `scripts/analyze_cli_log.py` 需要，标准库即可 |
+| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；SDK 需满足 app 的 `compileSdk 37`；CI 用 JDK 25；NDK 版本不在脚本/预设里硬编码 |
 
 本地环境变量示例（值按本机填写）：
 
@@ -166,7 +165,6 @@ aqua/
 │   ├── tests/                  # CLI 与 Core 的契约测试
 │   ├── tools/udp_impair/       # host-only UDP 损伤代理（不是产品数据路径）
 │   └── aqua_android/           # Gradle 工程 + build_android.ps1
-├── scripts/                    # 日志分析等辅助脚本
 ├── .github/workflows/          # CI / Release
 └── cmake_build/                # 生成物（不提交）
 ```
@@ -229,8 +227,7 @@ aqua/
   Android 的 debug APK 与 release APK（CI checkout 没有签名材料，release 产物是
   debug-signed）。
 - **Release 附件**：Windows 包 `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、
-  LICENSE、README.md、README_zh.md）；Android 包
-  `aqua-<version>-android-arm64[-debug-signed].apk`。
+  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`。
 
 `cmake_build/`、`release/`、`temp/`、Android 的 `keystore.properties` / `*.keystore` / `*.jks`
 都在 `.gitignore` 中，不得提交。`compile_commands.json` 由 preset 生成，用于工具链分析，
@@ -340,8 +337,8 @@ cd aqua_app/aqua_android
 
 - `jniLibs` 由 AGP 按 buildType 合并 sourceSet：debug/release 各取自己的 `libaqua.so`，
   `libc++_shared.so` 放 `main` 共享。
-- release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（该文件与 keystore
-  均不入 git）；文件缺失时回退 **debug 签名**，产物仍可安装，但不是正式签名。
+- 本地 release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（该文件与
+  keystore 均不入 git）；文件缺失时明确回退 **debug 签名**，只适合内测，不是正式发布资产。
 - release 开启 R8（`isMinifyEnabled` + `isShrinkResources`），`proguard-rules.pro` 保留
   `AquaNative` 全名查找；JNI 动态注册依赖该 keep 规则。
 - `versionName` / `versionCode` 由根 `CMakeLists.txt` 的版本字面量派生（见 §5）。
@@ -387,18 +384,21 @@ C API 的版本/枚举/生命周期/配置装配/5 组快照契约由 host 上�
 ### 7.2 Release（`.github/workflows/release.yml`）
 
 - 触发：push 形如 `v*` 的 tag，或手动 dispatch 一个**已存在**的 tag。
-- 版本校验：从 `CMakeLists.txt` 正则读 `AQUA_VERSION`，要求
-  `RELEASE_TAG == v$AQUA_VERSION`；不一致直接失败，避免发布目录名与二进制版本对不上。
-- Windows job：Release configure/build/test，打包
+- 版本校验：从 `CMakeLists.txt` 正则读 `AQUA_VERSION`，同时读取并校验 `vcpkg.json`
+  的 `version`；要求三者都是纯 `x.y.z`，且 `RELEASE_TAG == v$AQUA_VERSION ==
+  v$vcpkg.version`。不一致直接失败，避免发布目录名与二进制版本对不上。
+- Windows job：Release configure/build/test；在打包目录内对两个 CLI 冒烟执行
+  `--version` / `--help` / `--list-devices`，再生成
   `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、LICENSE 与两份 README）。
-- Android job：如有签名 secrets，先还原 `release.keystore` 与 `keystore.properties`；
-  没有 `ANDROID_KEYSTORE_BASE64` 时回退 debug 签名并在产物名加 `-debug-signed`。
-  然后只构建 release native 库并 `assembleRelease`，打包
-  `aqua-<version>-android-arm64[-debug-signed].apk`。
+- Android job：正式发版要求 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、
+  `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 全部存在；先还原 `release.keystore` 与
+  `keystore.properties`，再构建 release native 库并 `assembleRelease`。缺失任一 secret
+  直接失败，不回退 debug 签名，也不发布 `-debug-signed` 资产；产物为
+  `aqua-<version>-android-arm64.apk`。
 - `publish` job 下载两个平台的 artifact，创建 GitHub Release 并自动生成 release notes。
 - **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit；
-  手动 dispatch 时它是所选分支的 HEAD。版本校验只比较 tag 字符串与 `AQUA_VERSION`，
-  不会验证 HEAD 是否等于 tag 指向的 commit；手动重跑发版时要自己选对分支/提交。
+  手动 dispatch 时它是所选分支/提交的 HEAD。两个构建 job 都会先解析 tag 指向的 commit，
+  并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag 的提交作为 workflow ref。
 
 CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的说明），那是历史注释；
 `vcpkg.json` 与 CMake 的依赖闭包里没有 gRPC/protobuf，构建行为以清单和 target 为准。
@@ -412,14 +412,14 @@ CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的
 2. 干净的提交上做全量构建：Windows Debug 与 Release 都 configure/build 成功，无新增
    warning（以团队基线为准）。
 3. 两个 Windows 配置的全量 ctest 全绿；测试口径与当前基线见 [testing.md](testing.md)。
-4. CLI `--help` / `--version` 与 [configuration.md](configuration.md)、[cli.md](cli.md) 的
-   公开语义一致。
+4. CLI `--help` / `--version` / `--list-devices` 与 [configuration.md](configuration.md)、
+   [cli.md](cli.md) 的公开语义一致；Release workflow 会在打包目录内执行这三项冒烟检查。
 5. 启动日志确认实际音频格式、F、codec 与预期一致；Release 不开 RT 调试日志，也不把
    Debug 的 RT 日志结果当性能基线。
 6. 在真实部署地址（含 NAT/端口映射）验证 UDP advertised endpoint；必要配置见
    [network.md](network.md) 与 [operations.md](operations.md)。
-7. Android 验证 native ABI、`libc++_shared.so`、release 打包，并在真机上点一次“连接”；
-   R8 相关问题只在真机加载路径暴露。
+7. Android 验证 native ABI、`libc++_shared.so`、正式签名与 release 打包，并在真机上点一次
+   “连接”；R8 相关问题只在真机加载路径暴露。正式 Release 的四个签名 secrets 必须齐全。
 8. 发布产物目录不提交；`cmake_build/`、`release/` 已被 gitignore。
 
 打 tag 与发版：
@@ -429,9 +429,9 @@ git tag -a v0.5.0 -m "Aqua 0.5.0"
 git push origin v0.5.0
 ```
 
-`v0.5.0` 是示例形式：release workflow 的校验只通过 `v` + 纯 `x.y.z` 且与
-`AQUA_VERSION` 完全一致的 tag。push 后 workflow 构建 Windows Release 包与 Android release
-APK，然后创建 GitHub Release。
+`v0.5.0` 是示例形式：release workflow 要求 tag 为 `v` + 纯 `x.y.z`，且与
+`AQUA_VERSION`、`vcpkg.json.version` 完全一致。push 后 workflow 验证 HEAD/tag commit，
+构建 Windows Release 包与正式签名的 Android release APK，然后创建 GitHub Release。
 
 **关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha6`）：**
 
@@ -474,9 +474,9 @@ APK，然后创建 GitHub Release。
 6. **Android 构建脚本是 Windows 宿主脚本。** NDK strip 路径按 `windows-x86_64` 定位；
    `ANDROID_NDK_HOME` 未传播到子进程时会直接失败。`-Skip*` 不会清理旧 jniLibs，JNI 变更后
    必须两个 flavor 都重建。
-7. **release APK 的签名可能是 debug 签名。** 没有 `keystore.properties`/keystore 时构建
-   仍成功，但产物只适合内测；CI artifact 名带 `-debug-signed`，正式分发前必须用正式签名
-   重新打包。
+7. **本地 release APK 可能明确使用 debug 签名。** 没有 `keystore.properties`/keystore 时
+   本地构建仍成功，但产物只适合内测；CI artifact 同样可能是 debug-signed。正式 Release
+   workflow 要求完整签名 secrets，缺失即失败，不发布 debug 签名回退资产。
 8. **Android 没有自动化测试入口。** preset 关闭 tests，也没有 test preset；host 的 C API
    测试不执行 Android 运行时/JNI。不要把“APK 构建成功”当成“Android 行为已测试”。
 9. **CI 覆盖不是全平台。** 只有 Windows 与 Android job；Linux/macOS 配置、Android 测试、

@@ -1,6 +1,8 @@
 name: Release
 
 # 推送 v* tag（例如 v0.4.0）自动发版；也可以手动指定一个已存在的 tag 重跑。
+# 构建前验证 checked-out HEAD 与 tag commit 一致，并校验 CMake/vcpkg/tag 三方版本。
+# 正式 Android 资产必须使用 release 签名；缺失签名 secrets 时失败，不发布 debug-signed 回退。
 on:
   push:
     tags: ["v*"]
@@ -57,7 +59,7 @@ jobs:
             throw "Checked-out HEAD '$headCommit' does not match release tag '$env:RELEASE_TAG' ('$tagCommit'). For workflow_dispatch, select the tagged commit as the workflow ref."
           }
 
-      # 保证 tag 与 CMakeLists.txt 的 AQUA_VERSION 一致，避免发布目录名和二进制版本号对不上。
+      # 保证 tag、CMakeLists.txt 的 AQUA_VERSION 与 vcpkg.json.version 一致，避免版本号对不上。
       - name: Read and verify version
         id: version
         shell: pwsh
@@ -67,8 +69,13 @@ jobs:
             throw 'AQUA_VERSION not found in CMakeLists.txt.'
           }
           $version = $Matches[1]
-          if ($env:RELEASE_TAG -ne "v$version") {
-            throw "Tag '$env:RELEASE_TAG' does not match AQUA_VERSION 'v$version'."
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $vcpkgVersion = [string]$manifest.version
+          if ($vcpkgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "vcpkg.json version '$vcpkgVersion' is not pure x.y.z."
+          }
+          if ($env:RELEASE_TAG -ne "v$version" -or $vcpkgVersion -ne $version) {
+            throw "Tag '$env:RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkgVersion' must all match."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
@@ -139,6 +146,18 @@ jobs:
             Copy-Item -Destination $dist
 
           Copy-Item LICENSE, README.md, README_zh.md $dist
+
+          # 从打包目录执行，同时验证 app-local DLL 部署与三个公开 CLI 入口。
+          foreach ($name in @('aqua_server_cli.exe', 'aqua_client_cli.exe')) {
+            $exe = Join-Path $dist $name
+            foreach ($option in @('--version', '--help', '--list-devices')) {
+              & $exe $option
+              if ($LASTEXITCODE -ne 0) {
+                throw "Package smoke check failed: $name $option (exit $LASTEXITCODE)."
+              }
+            }
+          }
+
           Compress-Archive -Path "$dist/*" -DestinationPath "release-assets/aqua-$version-windows-x64.zip" -Force
 
       - name: Upload package
@@ -189,8 +208,13 @@ jobs:
             throw 'AQUA_VERSION not found in CMakeLists.txt.'
           }
           $version = $Matches[1]
-          if ($env:RELEASE_TAG -ne "v$version") {
-            throw "Tag '$env:RELEASE_TAG' does not match AQUA_VERSION 'v$version'."
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $vcpkgVersion = [string]$manifest.version
+          if ($vcpkgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "vcpkg.json version '$vcpkgVersion' is not pure x.y.z."
+          }
+          if ($env:RELEASE_TAG -ne "v$version" -or $vcpkgVersion -ne $version) {
+            throw "Tag '$env:RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkgVersion' must all match."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
@@ -220,7 +244,7 @@ jobs:
         uses: actions/setup-java@v6.2.0
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
@@ -236,7 +260,7 @@ jobs:
       #   ANDROID_KEYSTORE_PASSWORD -> storePassword
       #   ANDROID_KEY_ALIAS         -> keyAlias
       #   ANDROID_KEY_PASSWORD      -> keyPassword
-      # 未配置 ANDROID_KEYSTORE_BASE64 时 build.gradle.kts 回退到 debug 签名。
+      # 正式 Release 不允许 debug 回退；本地 assembleRelease 才允许缺失签名材料时 debug 签名。
       - name: Configure Android signing
         id: signing
         shell: pwsh
@@ -246,15 +270,9 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_BASE64)) {
-            Write-Warning 'Android signing secrets are not set; the APK will be debug-signed.'
-            'signed=false' >> $env:GITHUB_OUTPUT
-            exit 0
-          }
-
-          foreach ($name in @('ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD')) {
+          foreach ($name in @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD')) {
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
-              throw "Secret $name must be set together with ANDROID_KEYSTORE_BASE64."
+              throw "Formal Android releases require secret $name; debug-signed fallback is not published."
             }
           }
 
@@ -300,12 +318,12 @@ jobs:
         run: |
           $version = '${{ steps.version.outputs.version }}'
           $signed = '${{ steps.signing.outputs.signed }}' -eq 'true'
-          $suffix = if ($signed) { '' } else { '-debug-signed' }
+          if (-not $signed) { throw 'Formal Android release requires release signing.' }
           $src = 'aqua_app/aqua_android/app/build/outputs/apk/release/app-release.apk'
           if (-not (Test-Path $src)) { throw "APK not found: $src" }
 
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Copy-Item $src "release-assets/aqua-$version-android-arm64$suffix.apk"
+          Copy-Item $src "release-assets/aqua-$version-android-arm64.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v7.0.2
