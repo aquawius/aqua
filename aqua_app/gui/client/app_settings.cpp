@@ -6,6 +6,7 @@
 #include "ui_state.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -41,6 +42,22 @@ void appendf(std::string& out, const char* fmt, ...)
 
 } // namespace
 
+namespace {
+// 播放参数的持久化键（顺序与 playout_param_specs() 一一对应）。键名是格式，
+// 不随 C++ 标识符改名。
+constexpr const char* kPlayoutKeys[kPlayoutParamCount] = {
+    "playout_capacity_ms",
+    "playout_startup_target_ms",
+    "playout_stall_peak_cap_ms",
+    "playout_stall_peak_decay_ms_per_sec",
+    "playout_stall_threshold_ms",
+    "playout_fixed_target_ms",
+    "playout_floor_target_ms",
+    "playout_event_eval_threshold_ms",
+    "playout_event_eval_interval_ms",
+};
+} // namespace
+
 std::string data_dir()
 {
     return settings_data_dir("aqua-client");
@@ -73,13 +90,14 @@ void load_settings(UiState& s)
         return v != nullptr && parse_setting_bool(*v, out);
     };
 
-    // settings_version：v2 起播放参数使用毫秒键。读取路径仍逐键"新键优先、旧键
-    // 回退"；版本号只用于确认文件代际，旧文件首次启动时提示一次迁移。
+    // settings_version：v3 起播放参数全部是显式毫秒值（不再用 0 表示"取默认"），
+    // 流请求/速率控制/端点水位也已持久化。旧 v2 文件里的 0 在读取时按旧语义
+    // 回落到 core 默认，随后按 v3 重新写回。
     long settings_version = 1;
     (void)as_int("settings_version", settings_version);
-    if (settings_version < 2) {
+    if (settings_version < 3) {
         log_buffer().append(kLogInfo,
-            "settings: migrating legacy jb_* playout keys to milliseconds (settings_version=2)");
+            "settings: migrating to explicit millisecond playout values (settings_version=3)");
     }
 
     // ---- 外观 ----
@@ -114,6 +132,7 @@ void load_settings(UiState& s)
     if (const std::string* v = find("client_name")) {
         copy_cstr_utf8(s.client_name, sizeof(s.client_name), *v);
     }
+    as_bool("client_name_explicit", s.client_name_explicit);
     if (long v = 0; as_int("preset", v)) {
         s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
     }
@@ -123,65 +142,49 @@ void load_settings(UiState& s)
         s.reconnect_delay_s = static_cast<int>(std::clamp<long>(v, 1, 10));
     }
 
-    // ---- 播放参数（毫秒口径；settings_version=2 起使用新键）----
-    // 新键优先；新键缺失时回退旧 jb_* 并做一次性换算：
-    //   · 旧容量 / 起步 / stall 上限是槽，非 0 才按 kLegacyPlayoutSlotMs 换算；
-    //     旧 0 = 旧版的"取 core 默认"，落到新的毫秒默认，不是 0 ms。
-    //   · 旧 stall 衰减本来就是 ms/s，直接保留；旧 0 = 默认 20 ms/s。
-    //   · 旧 stall 门槛是包周期，没有包时长无法换算，一律落成 auto（-1），不猜毫秒。
-    //   · 旧 underrun penalty 已无实现，忽略。
-    // 范围取与滑条同一张规格表；坏值 / 非有限值在解析层已被拒绝。
+    // ---- 流请求 ----
+    if (long v = 0; as_int("request_codec_index", v)) {
+        s.request_codec_index = static_cast<int>(std::clamp<long>(v, 0, 2));
+    }
+    if (double v = 0.0; as_double("request_packet_ms", v)) {
+        s.request_packet_ms = std::isfinite(v) && v >= 0.0 && v <= 100.0 ? v : 0.0;
+    }
+    if (long v = 0; as_int("request_opus_kbps", v)) {
+        s.request_opus_kbps = static_cast<int>(std::clamp<long>(v, 0, 512));
+    }
+
+    // ---- 播放参数（显式毫秒值；v2 的 0 = 取默认按旧语义迁移）----
     {
         const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
-        const auto set_param = [&s, &specs](int index, double value) {
-            playout_param_set(s.playout_custom, index,
-                std::clamp(value, specs[index].min, specs[index].max));
-        };
         double v = 0.0;
-        if (as_double("playout_capacity_ms", v)) {
-            set_param(0, v);
-        } else if (as_double("jb_capacity", v)) {
-            set_param(0, v > 0.0 ? v * kLegacyPlayoutSlotMs : kPlayoutDefaultCapacityMs);
-        }
-        if (as_double("playout_startup_target_ms", v)) {
-            set_param(1, v);
-        } else if (as_double("jb_min_target", v)) {
-            set_param(1, v > 0.0 ? v * kLegacyPlayoutSlotMs : kPlayoutDefaultStartupTargetMs);
-        }
-        if (as_double("playout_stall_peak_cap_ms", v)) {
-            set_param(2, v);
-        } else if (as_double("jb_stall_peak_cap", v)) {
-            set_param(2, v > 0.0 ? v * kLegacyPlayoutSlotMs : kPlayoutDefaultStallPeakCapMs);
-        }
-        if (as_double("playout_stall_peak_decay_ms_per_sec", v)) {
-            set_param(3, v);
-        } else if (as_double("jb_stall_decay", v)) {
-            set_param(3, v > 0.0 ? v : kPlayoutDefaultStallPeakDecayMsPerSec);
-        }
-        if (as_double("playout_stall_threshold_ms", v)) {
-            set_param(4, v);
-        } else if (as_double("jb_stall_threshold", v)) {
-            set_param(4, kPlayoutDefaultStallThresholdMs); // 旧包周期值 → auto
-        }
-        if (as_double("playout_fixed_target_ms", v)) {
-            set_param(5, v);
+        for (int i = 0; i < kPlayoutParamCount; ++i) {
+            if (as_double(kPlayoutKeys[i], v)) {
+                // v2 的 0 在 capacity / startup / stall cap / decay 上表示"取默认"，
+                // 不是显式的 0 哨兵；v3 起 0 有明确语义。
+                if (settings_version < 3
+                    && (i == 0 || i == 1 || i == 2 || i == 3) && v == 0.0) {
+                    v = specs[i].default_value;
+                }
+                playout_param_set(s.playout_custom, i,
+                    std::clamp(v, specs[i].min, specs[i].max));
+            }
         }
     }
-    // 旧 jb_adaptive=0 = 历史固定 4 槽。GUI 不猜它等于几毫秒，原样保留为兼容标志；
-    // 用户设置 fixed_target_ms > 0 后毫秒目标优先，标志失效。
-    if (bool legacy_fixed = false; as_bool("playout_legacy_fixed_four_slots", legacy_fixed)) {
-        s.playout_legacy_fixed_four_slots = legacy_fixed;
-    } else if (bool adaptive = true; as_bool("jb_adaptive", adaptive)) {
-        s.playout_legacy_fixed_four_slots = !adaptive;
+    as_bool("playout_rate_control", s.playout_rate_control);
+    if (!as_bool("playout_concealment", s.playout_concealment) && settings_version < 3) {
+        as_bool("jb_conceal", s.playout_concealment);
     }
-    if (s.playout_custom.fixed_target_ms > 0.0) {
-        s.playout_legacy_fixed_four_slots = false;
+    if (!as_bool("playout_splice", s.playout_splice) && settings_version < 3) {
+        as_bool("jb_splice", s.playout_splice);
     }
-    as_bool("jb_conceal", s.playout_concealment);
-    as_bool("jb_splice", s.playout_splice);
-    as_bool("jb_trace", s.playout_packet_trace);
+    if (double v = 0.0; as_double("endpoint_padding_periods", v)) {
+        s.endpoint_padding_periods = std::isfinite(v) ? v : 1.5;
+    }
     if (long v = 0; as_int("playback_buffer_frames", v)) {
         s.playback_buffer_frames = static_cast<int>(std::clamp<long>(v, 0, 8192));
+    }
+    if (double v = 0.0; as_double("test_drop_audio_percent", v)) {
+        s.test_drop_audio_percent = std::isfinite(v) ? std::clamp(v, 0.0, 100.0) : 0.0;
     }
 
     // ---- 日志视图 ----
@@ -200,25 +203,10 @@ void load_settings(UiState& s)
 
 bool save_settings(const UiState& s)
 {
-    // 旧 jb_* 播放键保留一版原文（不更新）：降级不保证，但至少不主动删掉旧值。
-    // jb_conceal / jb_splice / jb_trace 仍在用，由本函数重写，不在此列。
-    std::string legacy_playout;
-    const auto is_legacy_playout_key = [](const std::string& key) {
-        return key == "jb_capacity" || key == "jb_min_target"
-            || key == "jb_stall_peak_cap" || key == "jb_stall_decay"
-            || key == "jb_stall_threshold" || key == "jb_underrun_penalty"
-            || key == "jb_adaptive";
-    };
-    for (const SettingEntry& entry : read_settings(settings_path())) {
-        if (is_legacy_playout_key(entry.key)) {
-            appendf(legacy_playout, "%s=%s\n", entry.key.c_str(), entry.value.c_str());
-        }
-    }
-
     std::string text;
-    text.reserve(1024);
+    text.reserve(1400);
     appendf(text, "# aqua_client_gui settings (auto-generated; safe to edit by hand)\n");
-    appendf(text, "settings_version=2\n");
+    appendf(text, "settings_version=3\n");
     appendf(text, "theme=%d\n", static_cast<int>(s.theme));
     appendf(text, "density=%d\n", static_cast<int>(s.density));
     appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));
@@ -229,43 +217,31 @@ bool save_settings(const UiState& s)
     appendf(text, "server_port=%s\n", s.server_port);
     appendf(text, "udp_port=%s\n", s.udp_port);
     appendf(text, "client_name=%s\n", s.client_name);
+    appendf(text, "client_name_explicit=%d\n", s.client_name_explicit ? 1 : 0);
     appendf(text, "preset=%d\n", s.preset_index);
     appendf(text, "custom_config=%d\n", s.custom_config ? 1 : 0);
     appendf(text, "auto_reconnect=%d\n", s.auto_reconnect ? 1 : 0);
     appendf(text, "reconnect_delay=%d\n", s.reconnect_delay_s);
 
-    // 播放参数（毫秒口径）。键名是持久化格式，不要随 C++ 标识符改名；
-    // 旧 jb_capacity / jb_min_target / ... 仅在读取时作一次性回退。
-    constexpr const char* kKeys[kPlayoutParamCount] = {
-        "playout_capacity_ms",
-        "playout_startup_target_ms",
-        "playout_stall_peak_cap_ms",
-        "playout_stall_peak_decay_ms_per_sec",
-        "playout_stall_threshold_ms",
-        "playout_fixed_target_ms",
-    };
+    appendf(text, "request_codec_index=%d\n", s.request_codec_index);
+    appendf(text, "request_packet_ms=%g\n", s.request_packet_ms);
+    appendf(text, "request_opus_kbps=%d\n", s.request_opus_kbps);
+
+    // 9 个显式毫秒播放参数（0/-1 是 core 的真实哨兵，不再表示"取默认"）。
     for (int i = 0; i < kPlayoutParamCount; ++i) {
-        appendf(text, "%s=%g\n", kKeys[i], playout_param_get(s.playout_custom, i));
+        appendf(text, "%s=%g\n", kPlayoutKeys[i], playout_param_get(s.playout_custom, i));
     }
-    // 旧 jb_adaptive=0 的兼容标志：新界面没有入口重新打开它，只在迁移后保留一次。
-    appendf(text, "playout_legacy_fixed_four_slots=%d\n",
-        s.playout_legacy_fixed_four_slots ? 1 : 0);
-    appendf(text, "jb_conceal=%d\n", s.playout_concealment ? 1 : 0);
-    appendf(text, "jb_splice=%d\n", s.playout_splice ? 1 : 0);
-    appendf(text, "jb_trace=%d\n", s.playout_packet_trace ? 1 : 0);
+    appendf(text, "playout_rate_control=%d\n", s.playout_rate_control ? 1 : 0);
+    appendf(text, "playout_concealment=%d\n", s.playout_concealment ? 1 : 0);
+    appendf(text, "playout_splice=%d\n", s.playout_splice ? 1 : 0);
+    appendf(text, "endpoint_padding_periods=%g\n", s.endpoint_padding_periods);
     appendf(text, "playback_buffer_frames=%d\n", s.playback_buffer_frames);
+    appendf(text, "test_drop_audio_percent=%g\n", s.test_drop_audio_percent);
 
     appendf(text, "log_level=%d\n", s.log_min_level);
     appendf(text, "log_autoscroll=%d\n", s.log_autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log_font_size);
     appendf(text, "log_capacity=%d\n", s.log_capacity);
-
-    // 旧键原样附在末尾（不更新）：只保证一版内不被抹掉，降级不保证。
-    if (!legacy_playout.empty()) {
-        appendf(text, "\n# legacy jb_* playout keys kept for one release (not updated; "
-                      "downgrade not guaranteed)\n");
-        text += legacy_playout;
-    }
 
     const std::string path = settings_path();
     if (!write_settings_atomic(path, text)) {

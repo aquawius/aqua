@@ -17,7 +17,7 @@
 // 连上后原地换成数字，几何一点不动；信息按"同一主题放同一张卡"分组。
 //
 //   内容左缘 x0                                                  内容右缘 x1
-//   │ 音频格式 48 kHz · 立体声 · PCM F32LE · 1536 kbps · …  [统计…] │
+//   │ 音频格式 48 kHz / 立体声 / PCM F32LE / 1536 kbps / …  [统计…] │
 //   │ ───────────────────────────────────────────────────────── │
 //   │ ┌ 缓冲 ┄┄ 警戒 12 % ──────────┐ ┌ 链路 ─────────────────┐ │
 //   │ │ 缓冲水位 9.0 %   占用 8/30 槽 │ │ 网络抖动        0.9 ms │ │
@@ -384,22 +384,23 @@ float link_card_width(const UiState& s, float k)
     return 2.0f + 2.0f * 9.0f * k + label_w + st.ItemInnerSpacing.x * 2.0f + digit_w * 14.0f;
 }
 
-// 窄窗口 / 大字号时的紧凑写法：只留"是什么格式"，帧长与码率让给宽度。
-// 数据来自会话层拆好的字段（不反解析那句摘要）；演示模式用自己那套。
+// 窄窗口 / 大字号时的紧凑写法：只留"是什么格式"，码率让给宽度。
 std::string compact_format(const UiState& s)
 {
     int sr = s.session.sample_rate;
     int ch = s.session.channels;
     int kbps = s.session.bitrate_kbps;
+    std::string codec = s.session.codec;
     std::string encoding = s.session.encoding;
     if (s.demo) {
         const DemoFormat demo = demo_format();
         sr = demo.sample_rate;
         ch = demo.channels;
         kbps = demo.bitrate_kbps;
+        codec = demo.codec;
         encoding = demo.encoding;
     }
-    char buf[96];
+    char buf[128];
     char rate[32];
     if (sr > 0 && sr % 1000 == 0) {
         std::snprintf(rate, sizeof(rate), "%d kHz", sr / 1000);
@@ -408,18 +409,18 @@ std::string compact_format(const UiState& s)
     } else {
         std::snprintf(rate, sizeof(rate), "-");
     }
-    std::snprintf(buf, sizeof(buf), "%s · %dch%s%s", rate, ch, encoding.empty() ? "" : " · ",
-        encoding.empty() ? "" : encoding.c_str());
+    std::snprintf(buf, sizeof(buf), "%s / %s / %dch%s%s", codec.c_str(), rate, ch,
+        encoding.empty() ? "" : " / ", encoding.empty() ? "" : encoding.c_str());
     std::string text = buf;
     if (kbps > 0) {
-        std::snprintf(buf, sizeof(buf), " · %d kbps", kbps);
+        std::snprintf(buf, sizeof(buf), " / %d kbps", kbps);
         text += buf;
     }
     return text;
 }
 
 // ---- 音频格式行（面板第一行；会话建立时谈定的格式）----
-// 内容是本次会话的固定事实（采样率 · 声道 · 编码 · 码率 · 帧长），连上就不变。
+// 内容是本次会话的固定事实（编码 / 采样率 / 声道 / 码率 / 每包毫秒），连上就不变。
 // 照 Android 的排法放在最前面：它是"这场会话在传什么"，比实时数字更早被需要。
 // **位置和高度不随阶段变化**：没连上时值是 "—"，连上后原地换成真正的格式串。
 // 演示模式没有真实格式，给一套自洽的拟真值。
@@ -427,7 +428,7 @@ std::string compact_format(const UiState& s)
 // 按钮样式与 server 运行信息卡的「统计…」一致（用户 2026-11-06：client 这边
 // 不要超链接，改成和 server 一样的按钮）。按钮比文字高约 8px，整行会高一点：
 // 卡片高度是从光标位置算出来的（见 draw_telemetry_panel 的 row_at），不用额外补偿。
-// 宽度不够时先退成紧凑写法，再不够才裁切——宁可少写帧长，也不要把入口挤没。
+// 宽度不够时先退成紧凑写法，再不够才裁切——宁可少写码率，也不要把入口挤没。
 void draw_format_row(UiState& s)
 {
     const std::string full = s.demo ? std::string(demo_format().summary) : s.session.audio_format;
@@ -485,7 +486,7 @@ void draw_format_row(UiState& s)
             ImGui::PopClipRect();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("音频格式：采样率 · 声道 · 编码 · 码率 · 帧长\n%s\n"
+            ImGui::SetTooltip("音频格式：编码 / 采样率 / 声道 / 编码输入 / 码率 / 每包时长\n%s\n"
                               "由服务器在连接应答里通告，本次会话内不变。",
                 full.c_str());
         }

@@ -70,18 +70,18 @@ void clear_session_facts(SessionSnapshot& snapshot)
     snapshot.session_id = 0;
     snapshot.data_plane.clear();
     snapshot.audio_format.clear();
+    snapshot.codec.clear();
     snapshot.sample_rate = 0;
     snapshot.channels = 0;
     snapshot.encoding.clear();
-    snapshot.bits_per_sample = 0;
     snapshot.bitrate_kbps = 0;
-    snapshot.frame_count = 0;
     snapshot.packet_ms = 0.0;
     snapshot.stream_id = 0;
     snapshot.ssrc = 0;
+    snapshot.rx_rate = 0.0;
 }
 
-// 编码标签 / 位深，与 Android 的 AquaEncoding 保持一致（PCM_F32LE → "PCM F32LE", 32）。
+// 编码标签，与 Android 的 AquaEncoding 保持一致（PCM_F32LE → "PCM F32LE"）。
 const char* encoding_label(aqua::audio::AudioEncoding enc)
 {
     switch (enc) {
@@ -94,6 +94,11 @@ const char* encoding_label(aqua::audio::AudioEncoding enc)
     }
 }
 
+const char* codec_label(aqua::audio::MediaCodecKind codec)
+{
+    return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
+}
+
 const char* channels_label(std::uint32_t channels)
 {
     switch (channels) {
@@ -103,34 +108,39 @@ const char* channels_label(std::uint32_t channels)
     }
 }
 
-// 音频格式摘要（遥测面板第二行）。字段与 Android 的「音频格式」卡一致：
-//   采样率 · 声道 · 编码 · 位深 · 码率 · 帧长
+// 音频格式摘要（遥测面板第一行）。字段顺序：编码 / 采样率 / 声道 / 编码输入 /
+// 实际码率 / 打包时长（毫秒）。F 只在 core 内部，不进入摘要。
 std::string audio_format_text(const aqua::net::ConnectResult& result)
 {
     const aqua::audio::AudioFormat& f = result.audio_format;
     if (!f.is_valid()) {
         return {};
     }
-    const std::uint32_t bytes = f.bytes_per_sample();
     const std::uint32_t rate = f.sample_rate;
     const std::uint32_t ch = f.channels;
 
-    std::string text = (rate % 1000 == 0)
+    std::string text = codec_label(result.codec);
+    text += " / ";
+    text += (rate % 1000 == 0)
         ? std::to_string(rate / 1000) + " kHz"
         : std::to_string(rate) + " Hz";
-    text += std::string(" · ") + channels_label(ch);
-    text += std::string(" · ") + encoding_label(f.encoding);
-    // 位深不单列：编码名里已经带了（F32LE = 32 bit），遥测面板只有 ~67 个等宽
-    // 字符的宽度，每一列都要算钱。
-    if (bytes > 0) {
-        // PCM 码率 = 采样率 × 声道 × 字节数 × 8
-        const auto kbps = static_cast<unsigned long long>(rate) * ch * bytes * 8 / 1000;
-        text += " · " + std::to_string(kbps) + " kbps";
+    text += std::string(" / ") + channels_label(ch);
+    text += std::string(" / ") + encoding_label(f.encoding);
+    // 码率：Opus 用服务端回传的编码码率；PCM 由字节率算出。
+    const std::uint32_t kbps = (result.codec == aqua::audio::MediaCodecKind::Opus)
+        ? result.opus_bitrate_kbps
+        : (f.bytes_per_sample() > 0
+                  ? f.bytes_per_sample() * ch * rate * 8 / 1000
+                  : 0);
+    if (kbps > 0) {
+        text += " / " + std::to_string(kbps) + " kbps";
     }
-    if (result.frame_count > 0) {
-        char tail[48];
-        std::snprintf(tail, sizeof(tail), " · %u 帧 ≈ %.1f ms", result.frame_count,
-            static_cast<double>(result.frame_count) * 1000.0 / static_cast<double>(rate));
+    const double packet_ms = result.packet_us > 0
+        ? static_cast<double>(result.packet_us) / 1000.0
+        : (rate > 0 ? static_cast<double>(result.frame_count) * 1000.0 / rate : 0.0);
+    if (packet_ms > 0.0) {
+        char tail[32];
+        std::snprintf(tail, sizeof(tail), " / 每包 %.2f ms", packet_ms);
         text += tail;
     }
     return text;
@@ -300,6 +310,18 @@ bool ClientSession::set_playback_device(std::optional<aqua::audio::AudioDeviceId
         // 这里只把"没切成"的事实返回。
         return false;
     }
+    // 事务"完成"不等于"目标达成"：RolledBack / FellBackToSystem 也是完成。
+    // 把真实 outcome 写进日志，界面只把 Switched 当成功，其余按降级提示；
+    // 实际输出设备始终由下一帧诊断快照带回来。
+    aqua::log_info_fmt("event=gui.playback_switch outcome={} err={} duration_ms={}",
+        aqua::audio::switch_outcome_name(result->outcome),
+        aqua::audio::audio_error_name(result->last_error), result->duration_ms);
+    if (result->outcome != aqua::audio::SwitchOutcome::Switched) {
+        aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
+            aqua::audio::switch_outcome_name(result->outcome),
+            aqua::audio::audio_error_name(result->last_error));
+        return false;
+    }
     return true;
 }
 
@@ -341,25 +363,33 @@ void ClientSession::worker_main(SessionConfig config)
     runtime_config.playback.route = (config.pin_device && !config.device_id.empty())
         ? aqua::audio::AudioRoute::pin(config.device_id)
         : aqua::audio::AudioRoute::follow_system();
-    // 播放窗口参数：GUI 只写**毫秒权威字段**（与 CLI 同一口径）。槽/包周期字段
-    // 是 C ABI 的兼容路径，GUI 不碰——写它们会让毫秒配置在 core 里被槽覆盖。
+    // 播放窗口参数：GUI 只写**毫秒权威字段**（与 CLI 同一口径）。
     runtime_config.playout_capacity_ms = config.playout.capacity_ms;
     runtime_config.playout_startup_target_ms = config.playout.startup_target_ms;
     runtime_config.playout_stall_peak_cap_ms = config.playout.stall_peak_cap_ms;
     runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_peak_decay_ms_per_sec;
     runtime_config.estimator_stall_threshold_ms = config.playout.stall_threshold_ms;
     runtime_config.playout_fixed_target_ms = config.playout.fixed_target_ms;
-    // 旧 jb_adaptive=0 兼容：只在没有毫秒固定目标时保留历史 4 槽行为。
-    if (config.playout.fixed_target_ms <= 0.0 && config.playout_legacy_fixed_four_slots) {
-        runtime_config.playout_adaptive_target = false;
-    }
+    runtime_config.playout_floor_target_ms = config.playout.floor_target_ms;
+    runtime_config.event_eval_stall_peak_ms = config.playout.event_eval_threshold_ms;
+    runtime_config.playout_event_eval_min_interval_ms = config.playout.event_eval_interval_ms;
+    runtime_config.playout_rate_control = config.playout_rate_control;
     runtime_config.playout_concealment = config.playout_concealment;
     runtime_config.playout_splice_enabled = config.playout_splice;
-    runtime_config.playout_packet_trace = config.playout_packet_trace;
     runtime_config.playback.frames_per_buffer =
         config.playback_buffer_frames > 0
         ? static_cast<std::uint32_t>(config.playback_buffer_frames)
         : 0u;
+    runtime_config.playback.endpoint_padding_periods = config.endpoint_padding_periods;
+    // 流请求：0 = 跟随服务端/不指定。
+    if (config.request_codec_index == 1) {
+        runtime_config.request_codec = aqua::audio::MediaCodecKind::Pcm;
+    } else if (config.request_codec_index == 2) {
+        runtime_config.request_codec = aqua::audio::MediaCodecKind::Opus;
+    }
+    runtime_config.request_packet_ms = config.request_packet_ms;
+    runtime_config.request_opus_bitrate_kbps = config.request_opus_kbps;
+    runtime_config.drop_audio_percent = config.drop_audio_percent;
 
     int reconnect_attempt = 0;
 
@@ -481,27 +511,27 @@ void ClientSession::worker_main(SessionConfig config)
             : result.udp_address + ":" + std::to_string(result.udp_port);
         {
             const aqua::audio::AudioFormat& f = result.audio_format;
-            const std::uint32_t bytes_per_sample = f.bytes_per_sample();
             std::lock_guard lock(mutex_);
             snapshot_.session_id = result.session_id;
             snapshot_.data_plane = plane;
             snapshot_.audio_format = audio_format_text(result);
+            snapshot_.codec = codec_label(result.codec);
             snapshot_.sample_rate = static_cast<int>(f.sample_rate);
             snapshot_.channels = static_cast<int>(f.channels);
             snapshot_.encoding = encoding_label(f.encoding);
-            snapshot_.bits_per_sample = static_cast<int>(bytes_per_sample) * 8;
-            // PCM 码率 = 采样率 × 声道 × 字节数 × 8（与 audio_format_text 同一口径）
-            snapshot_.bitrate_kbps = f.sample_rate > 0
-                ? static_cast<int>(static_cast<unsigned long long>(f.sample_rate)
-                      * f.channels * bytes_per_sample * 8
-                      / 1000ULL)
-                : 0;
+            snapshot_.bitrate_kbps = result.codec == aqua::audio::MediaCodecKind::Opus
+                ? static_cast<int>(result.opus_bitrate_kbps)
+                : (f.bytes_per_sample() > 0
+                          ? static_cast<int>(f.bytes_per_sample() * f.channels * f.sample_rate * 8
+                                / 1000)
+                          : 0);
             snapshot_.stream_id = result.stream_id;
             snapshot_.ssrc = result.ssrc;
-            snapshot_.frame_count = static_cast<int>(result.frame_count);
-            snapshot_.packet_ms = f.sample_rate > 0
-                ? static_cast<double>(result.frame_count) * 1000.0 / static_cast<double>(f.sample_rate)
-                : 0.0;
+            snapshot_.packet_ms = result.packet_us > 0
+                ? static_cast<double>(result.packet_us) / 1000.0
+                : (f.sample_rate > 0
+                          ? static_cast<double>(result.frame_count) * 1000.0 / f.sample_rate
+                          : 0.0);
         }
         publish(UiPhase::Connected, connected_text(config, result));
         // 只补一条 core 不会打的信息（数据面地址）；会话号 / 采样率 core 的
@@ -514,12 +544,12 @@ void ClientSession::worker_main(SessionConfig config)
         auto terminal = aqua::runtime::ClientRuntime::ControlPoll::Continue;
         auto timer = std::make_shared<asio::steady_timer>(*ioc);
         std::function<void(const asio::error_code&)> tick;
-        tick = [this, &terminal, &tick, timer, runtime, ioc, reconnect_attempt](
+        tick = [this, &terminal, &tick, timer, runtime, ioc](
                    const asio::error_code& ec) {
             if (ec || stop_requested_.load(std::memory_order_acquire)) {
                 return; // ioc 停止 / 用户断开：不再续拍，run() 随后返回
             }
-            publish_diagnostics(runtime->take_diagnostics_snapshot(), reconnect_attempt);
+            publish_diagnostics(runtime->take_diagnostics_snapshot());
             const auto verdict = runtime->poll_control();
             if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
                 terminal = verdict;
@@ -591,6 +621,7 @@ void ClientSession::publish(UiPhase phase, std::string detail)
         // "音频格式连接后再断开不会清空"）。
         if (phase != UiPhase::Connected) {
             snapshot_.has_diagnostics = false;
+            snapshot_.diagnostics = {};
             clear_session_facts(snapshot_);
         }
     }
@@ -600,7 +631,7 @@ void ClientSession::publish(UiPhase phase, std::string detail)
 }
 
 void ClientSession::publish_diagnostics(
-    const aqua::diagnostics::ClientDiagnosticsSnapshot& snapshot, int reconnect_attempt)
+    const aqua::diagnostics::ClientDiagnosticsSnapshot& snapshot)
 {
     // 到达速率：core 只给累计收包数，速率是本拍与上一拍的差值 / 实际间隔。
     // 在这里（worker 线程、500ms 一拍）算，UI 侧就不用跨帧推算。
@@ -621,9 +652,13 @@ void ClientSession::publish_diagnostics(
     rx_rate_has_base_ = true;
 
     std::lock_guard lock(mutex_);
+    // 诊断线程可能慢半拍：UI 已经点断开并发布了 Disconnecting，这一拍诊断不得
+    // 把 has_diagnostics 再置回 true（否则 live 会在断开中瞬时复活）。
+    if (snapshot_.phase != UiPhase::Connected) {
+        return;
+    }
     snapshot_.has_diagnostics = true;
     snapshot_.diagnostics = snapshot;
-    snapshot_.reconnect_attempt = reconnect_attempt;
     snapshot_.rx_rate = rx_rate_ema_;
     ++snapshot_.snapshot_seq;
 }
@@ -651,20 +686,18 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     }
     state.phase = snapshot.phase;
     state.session.status_detail = snapshot.status_detail;
-    state.session.reconnect_attempt = snapshot.reconnect_attempt;
     state.session.live = snapshot.has_diagnostics;
     state.session.session_id = snapshot.session_id;
     state.session.data_plane = snapshot.data_plane;
     state.session.stream_id = snapshot.stream_id;
     state.session.packet_ms = snapshot.packet_ms;
     state.session.audio_format = snapshot.audio_format;
+    state.session.codec = snapshot.codec;
     state.session.sample_rate = snapshot.sample_rate;
     state.session.channels = snapshot.channels;
     state.session.encoding = snapshot.encoding;
-    state.session.bits_per_sample = snapshot.bits_per_sample;
     state.session.bitrate_kbps = snapshot.bitrate_kbps;
-    state.session.frame_count = snapshot.frame_count;
-    state.session.packet_ms = snapshot.packet_ms;
+    state.session.ssrc = snapshot.ssrc;
     state.session.snapshot_seq = snapshot.snapshot_seq;
     state.session.rx_rate = snapshot.rx_rate;
     // 完整诊断整份透传（设置→统计的详表）：live=false 时它是残留值，
@@ -682,80 +715,13 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     state.session.lead_ms = diag.playout.lead_ms;
     state.session.target_ms = diag.playout.target_ms;
     state.session.jitter_ms = diag.net.estimator_jitter_ms;
-    // 缺口率 = missing / (accepted + missing)。口径是"接收序列缺口"（乱序与丢包
-    // 都会计入），core 刻意不把它叫丢包率——UI 的标签同口径。
+    // 缺口率 = missing / (accepted + missing)。
     const std::uint64_t accepted = diag.net.audio_frames_accepted;
     const std::uint64_t missing = diag.net.rx_audio_sequence_missing_frames;
     state.session.gap_ratio = (accepted + missing) > 0
         ? static_cast<double>(missing) / static_cast<double>(accepted + missing)
         : 0.0;
     state.session.underrun_ratio = diag.playout.underrun_ratio;
-
-    // ---- 第二轮诊断扩充（core 2026-10-19）：整组透传，UI 只显示不推演 ----
-    {
-        const auto& src = diag;
-        auto& dst = state.session.diag_ex;
-        dst.engine_period_frames = src.stream_ex.engine_period_frames;
-        dst.engine_period_min_frames = src.stream_ex.engine_period_min_frames;
-        dst.engine_period_max_frames = src.stream_ex.engine_period_max_frames;
-        dst.engine_period_default_frames = src.stream_ex.engine_period_default_frames;
-        dst.engine_period_fundamental_frames = src.stream_ex.engine_period_fundamental_frames;
-        dst.engine_resampling = src.stream_ex.engine_resampling;
-        dst.mix_sample_rate = src.stream_ex.mix_sample_rate;
-        dst.mix_channels = src.stream_ex.mix_channels;
-        dst.buffer_size_frames = src.stream_ex.buffer_size_frames;
-        dst.output_buffering_frames = src.stream_ex.output_buffering_frames;
-
-        dst.stale_events_dropped = src.playback_ex.stale_events_dropped;
-        dst.empty_event_skips = src.playback_ex.empty_event_skips;
-        dst.catchup_frames = src.playback_ex.catchup_frames;
-        dst.catchup_frames_max = src.playback_ex.catchup_frames_max;
-        dst.callback_frames = src.playback_ex.callback_frames;
-        dst.sample_rate_adjusted = src.playback_ex.sample_rate_adjusted;
-
-        dst.rx_consecutive_errors = src.net_ex.rx_consecutive_errors;
-        dst.rx_last_error_code = src.net_ex.rx_last_error_code;
-        dst.estimator_packets = src.net_ex.estimator_packets;
-        dst.estimator_gap_events = src.net_ex.estimator_gap_events;
-        dst.estimator_missing_packets = src.net_ex.estimator_missing_packets;
-        dst.estimator_base_set = src.net_ex.estimator_base_set;
-        dst.udp_address_from_sentinel = src.net_ex.udp_address_from_sentinel;
-        dst.udp_family = src.net_ex.udp_family;
-        dst.learned_peer_endpoint = src.net_ex.learned_peer_endpoint;
-
-        // JitterBuffer / TargetController 已删除：GUI 的这组透传字段没有来源，
-        // 保持 0（统计页对应行显示为 0/未知，后续随 Android 诊断一起收敛）。
-        dst.oldest_received_sequence = 0;
-        dst.conceal_enabled = false;
-        dst.conceal_max_slots = 0;
-        dst.splice_enabled = true;
-        dst.splice_xfade_frames = 0;
-        dst.startup_slots = 0;
-        dst.initial_target_slots = static_cast<std::uint32_t>(
-            src.playout.packet_ms > 0.0 ? src.playout.init_target_ms / src.playout.packet_ms : 0.0);
-
-        dst.effective_min_slots = src.playout_decision.geometric_floor_slots;
-        dst.in_storm = false;
-        dst.last_stall_margin_slots = 0.0;
-        dst.stall_peak_cap_slots = 0.0;
-        dst.fall_rate_slots_per_sec = 0.0;
-
-        dst.remote_sample_rate = src.remote.sample_rate;
-        dst.remote_channels = src.remote.channels;
-        dst.remote_encoding = src.remote.encoding;
-        dst.remote_bitrate_kbps = src.remote.bitrate_kbps;
-        dst.remote_frame_count = src.remote.frame_count;
-
-        dst.callback_cost_ns = src.playback_ex.callback_cost_ns;
-        dst.callback_cost_max_ns = src.playback_ex.callback_cost_max_ns;
-        dst.callback_overruns = src.playback_ex.callback_overruns;
-        dst.endpoint_latency_ns = src.stream_ex.endpoint_latency_ns;
-        dst.clock_position_ticks = src.stream_ex.clock_position_ticks;
-        dst.clock_frequency_hz = src.stream_ex.clock_frequency_hz;
-        dst.reanchor_dropped_slots = 0;
-        dst.reanchor_dropped_last = 0;
-        dst.reanchor_reason = src.playout.last_reanchor_reason;
-    }
 }
 
 } // namespace aqua::gui

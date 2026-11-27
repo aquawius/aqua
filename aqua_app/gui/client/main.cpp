@@ -139,6 +139,9 @@ aqua::gui::Theme theme_from_name(const std::string& name)
 // 取不到主机名就保留原值——空名会让 core 拒绝连接。
 void apply_default_client_name(aqua::gui::UiState& s)
 {
+    if (s.client_name_explicit) {
+        return;
+    }
     const bool never_chosen = (s.client_name[0] == '\0'
         || std::strcmp(s.client_name, "aqua-client") == 0);
     if (!never_chosen) {

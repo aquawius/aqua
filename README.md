@@ -80,10 +80,11 @@ sources. A pinned playback device falls back to the system default if it disappe
 ### Desktop GUI
 
 `aqua_client_gui` / `aqua_server_gui` (Dear ImGui + SDL3) are built by the same desktop presets.
-The client provides connection, playback-device selection, diagnostics and a live log. The server
-provides service parameters (ports / binds / capture device / default codec / millisecond packet
-durations / session), the session list and full diagnostics. They build on Linux/macOS, but without
-an audio backend they cannot start a session.
+The client provides connection, playback-device selection, stream requests (codec / packet
+duration / Opus bitrate), nine millisecond playout parameters, device/endpoint tuning,
+diagnostics and a live log. The server provides service parameters (ports / binds / capture
+device / default codec / millisecond packet durations / session), the session list and full
+diagnostics. They build on Linux/macOS, but without an audio backend they cannot start a session.
 
 ### Android app
 

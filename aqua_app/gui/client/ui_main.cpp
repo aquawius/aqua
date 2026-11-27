@@ -40,7 +40,7 @@ MainWindowState& main_window_state()
 // ---- 底部状态栏 ----
 // 只放"现在正在做什么 / 连在哪里 / 是哪一场会话"这类常驻信息（主题与版本不重要，
 // 撤掉；版本在「关于」里）：
-//   左：● 已连接 · 控制 127.0.0.1:50051 · 数据 127.0.0.1:50051 · 会话 0xAC3EA304
+//   左：● 已连接 / 控制 127.0.0.1:50051 / 数据 127.0.0.1:50051 / 会话 0xAC3EA304
 //   右：运行时长（仅连接后）；演示模式给个标记
 // 控制面 / 数据面分开写：两者本来就分别绑定（见 AGENT.md §6），连上之后"发到哪
 // 个 UDP 端点"是排障第一问；会话号用来和日志（core 每行都带 session=0x…）对上。
@@ -74,18 +74,18 @@ void draw_status_bar(const UiState& s)
 
     // 左段：阶段 + 正在做的事。非 Connected 阶段直接采用会话层的最新说明——"正在
     // 连接 …" / "连接失败：…" / "会话中断，3 秒后自动重连（第 1 次）"本身已经
-    // 说明在做什么，再拼一遍 phase_text 就成了"连接失败 · 连接失败: …"。
+    // 说明在做什么，再拼一遍 phase_text 就成了"连接失败 / 连接失败: …"。
     std::string left;
     if (s.phase == UiPhase::Connected) {
-        const std::string control = "已连接 · 控制 " + std::string(s.server_ip) + ":" + s.server_port;
+        const std::string control = "已连接 / 控制 " + std::string(s.server_ip) + ":" + s.server_port;
         std::string full = control;
         if (!s.session.data_plane.empty()) {
-            full += " · 数据 " + s.session.data_plane;
+            full += " / 数据 " + s.session.data_plane;
         }
         std::string with_session = full;
         if (s.session.session_id != 0) {
             char sid[24];
-            std::snprintf(sid, sizeof(sid), " · 会话 0x%08X",
+            std::snprintf(sid, sizeof(sid), " / 会话 0x%08X",
                 static_cast<unsigned>(s.session.session_id));
             with_session += sid;
         }
@@ -101,7 +101,7 @@ void draw_status_bar(const UiState& s)
                 dur += "0";
             }
             dur += std::to_string(frac);
-            with_session += " · 流 #" + std::to_string(s.session.stream_id) + " " + dur + " ms";
+            with_session += " / 流 #" + std::to_string(s.session.stream_id) + " " + dur + " ms";
         }
         // 可用宽度：内容右缘 - 当前行起点 - 右段 - 间隔。
         const float avail = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX()
@@ -192,7 +192,7 @@ void draw_page_tabs(UiState& s)
 //     │   │          + 遥测面板（音频格式 + 缓冲卡 + 链路卡，吃满剩余高度）
 //     │   └ 日志页：工具栏（级别 / 自动滚动 / 导出 / 清空）+ 基础日志列表
 //     ├ Separator
-//     └ 状态栏（阶段 · 数据源 ……………… 运行时长）
+//     └ 状态栏（阶段 / 数据源 ……………… 运行时长）
 void draw_main_window(UiState& s)
 {
     MainWindowState& view = main_window_state();
@@ -238,7 +238,7 @@ void draw_main_window(UiState& s)
 
     ImGui::End();
 
-    // 附加窗口（模态）：统一设置框（外观 / 统计 / 高级 三个 tab）+ 关于。
+    // 附加窗口（模态）：统一设置框（外观 / 连接 / 统计 / 高级 四个 tab）+ 关于。
     draw_settings_window(s);
     draw_about_window(s);
 }

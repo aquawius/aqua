@@ -149,7 +149,7 @@ void draw_appearance_tab(UiState& s)
 
     // 日志字号按用户 2026-10-18 要求从日志工具栏移到这里：日志是长期盯的东西，
     // 调好了不该在主界面常年占一个控件的位置。
-    // 日志行数上限（用户 2026-10-19）：开逐包 trace 时 2000 行几百毫秒就冲掉。
+    // 日志行数上限（用户 2026-10-19）：逐包 trace 或高频诊断时 2000 行几百毫秒就冲掉。
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("日志行数");
     ImGui::SameLine();
@@ -252,54 +252,85 @@ void draw_connection_tab(UiState& s)
 }
 
 // ---- 设置 → 高级 ----
-// 播放参数的 6 条毫秒滑条：勾「自定义预设参数」后逐项可调（与 Android 的
-// AdvancedScreen 同一交互：普通数值滑条拖到 0 = 取 core 默认；断流门槛 -1 = auto、
-// 固定目标 0 = 自适应）；不勾时跟随主界面的网络预设档位，这里只读展示档位解析出的值。
-// 范围 / 单位 / 默认值一律取自 playout_param_specs()——与主界面预设 tooltip 同一
-// 数据源，不会两处讲两套口径。
-// 断流门槛的 unset 哨兵是 -1（auto），固定目标的 0 = 自适应，两者都按模式名显示。
+// 流请求 + 9 个显式毫秒播放参数 + 播放/容错开关。全部是连接属性：建连时固化，
+// 连接中置灰，改动于下次连接生效。
 void draw_advanced_tab(UiState& s)
 {
     const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
     const ImGuiStyle& st = ImGui::GetStyle();
 
-    ImGui::SeparatorText("播放高级参数（毫秒）");
-
-    // 播放窗口是连接属性：建连那一刻固定，连接中改了不生效——与主界面连接卡片
-    // 同一口径（连接中 / 已连接锁住；演示模式不锁，那里没有真实会话）。
     const bool locked = !s.demo
         && (s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting
             || s.phase == UiPhase::Connected);
 
-    // 旧 settings.ini 的 jb_adaptive=0 迁移提示：GUI 不把「固定 4 槽」猜成毫秒。
-    // 用户设置固定目标（>0）或点下面的按钮后，旧兼容模式消失。
-    if (s.playout_legacy_fixed_four_slots) {
-        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-        ImGui::TextWrapped("旧设置迁移：当前仍沿用历史「固定 4 槽」兼容模式"
-                           "（GUI 不猜 4 槽等于几毫秒）。");
-        ImGui::PopStyleColor();
-        if (locked) {
-            ImGui::BeginDisabled();
-        }
-        if (ImGui::Button("清除旧版固定 4 槽兼容（回到自适应）")) {
-            s.playout_legacy_fixed_four_slots = false;
-        }
-        if (locked) {
-            ImGui::EndDisabled();
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("旧版把「自适应缓冲目标」关掉时采用固定 4 槽；\n"
-                              "旧文件没有毫秒值可换算，所以保留原行为直到你明确选择。");
-        }
-        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    if (locked) {
+        ImGui::BeginDisabled();
     }
+
+    // ---- 流请求（CLI --request-codec / --request-packet-ms / --request-opus-kbps）----
+    ImGui::SeparatorText("流请求");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("请求编码");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    constexpr const char* kRequestCodecs[] = {
+        "跟随服务端（默认）", "PCM", "Opus"
+    };
+    if (ImGui::BeginCombo("##request_codec",
+            kRequestCodecs[std::clamp(s.request_codec_index, 0, 2)])) {
+        for (int i = 0; i < 3; ++i) {
+            if (ImGui::Selectable(kRequestCodecs[i], s.request_codec_index == i)) {
+                s.request_codec_index = i;
+            }
+            if (s.request_codec_index == i) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("只是握手偏好：不指定时跟随服务端的默认编码；\n"
+                          "服务端可能拒绝或协商另一种打包时长。实际值以会话信息为准。");
+    }
+    ImGui::TextDisabled("不指定时跟随服务端的默认编码；实际生效值见「统计 → 会话」。");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("请求打包时长");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputDouble("##request_packet_ms", &s.request_packet_ms, 0.5, 1.0, "%.2f");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("0 = 不指定，由服务端决定；>0 = 请求该毫秒时长。\n"
+                          "服务端按 per-stream 能力裁决，可能服务不同时长。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("ms（0 = 不指定）");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("请求 Opus 码率");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputInt("##request_opus_kbps", &s.request_opus_kbps, 8, 32);
+    s.request_opus_kbps = std::clamp(s.request_opus_kbps, 0, 512);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("0 = 不指定；仅请求 Opus 时有意义，服务端会钳到 6..512 kbps。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("kbps（0 = 不指定）");
+
+    if (locked) {
+        ImGui::EndDisabled();
+    }
+
+    // ---- 播放高级参数（9 个显式毫秒值）----
+    ImGui::SeparatorText("播放高级参数（毫秒）");
 
     if (locked) {
         ImGui::BeginDisabled();
     }
     bool custom = s.custom_config;
     if (ImGui::Checkbox("自定义预设参数", &custom)) {
-        set_custom_config(s, custom); // 开启那刻把当前档位的值抄进 playout_custom 当起点
+        set_custom_config(s, custom); // 开启那刻把当前档位的显式值抄进 playout_custom
     }
     if (locked) {
         ImGui::EndDisabled();
@@ -308,55 +339,42 @@ void draw_advanced_tab(UiState& s)
         }
     }
 
-    // 重置：6 项抄回当前档位的值（试坏几项后一键回到档位，不必重开对话框）。
     const float reset_w = ImGui::CalcTextSize("重置为档位值").x + st.FramePadding.x * 2.0f;
     same_line_right(reset_w);
-    if (!s.custom_config) {
+    if (!s.custom_config || locked) {
         ImGui::BeginDisabled();
     }
     if (ImGui::Button("重置为档位值")) {
         s.playout_custom = playout_resolve(s.preset_index);
     }
-    if (!s.custom_config) {
+    if (!s.custom_config || locked) {
         ImGui::EndDisabled();
     }
 
-    // 滑条要显示的当前值：自定义 = playout_custom 的原始值（未设置的项显示解析后的
-    // core 默认，方便理解"0 会得到什么"）；跟随预设 = 档位解析值。
     const PlayoutParams effective = s.custom_config
         ? playout_effective(s.playout_custom)
         : playout_resolve(s.preset_index);
     PlayoutParamRow rows[kPlayoutParamCount];
     if (s.custom_config) {
         for (int i = 0; i < kPlayoutParamCount; ++i) {
-            const double raw = playout_param_get(s.playout_custom, i);
-            const bool explicit_set = raw != specs[i].unset_value;
             rows[i] = PlayoutParamRow { specs[i].name, specs[i].unit, specs[i].desc,
-                explicit_set ? raw : playout_param_get(effective, i), explicit_set };
+                playout_param_get(effective, i) };
         }
-        ImGui::TextDisabled("逐项微调中：0 = 取 core 默认 · 改动于下次连接生效。");
-        ImGui::TextDisabled("断流门槛 -1 = 自动；固定目标 0 = 自适应。");
+        ImGui::TextDisabled("逐项微调中：所有值都会显式下发给 core，改动于下次连接生效。");
     } else {
         playout_param_rows(s.preset_index, rows);
-        ImGui::TextDisabled("跟随主界面网络预设「%s」：以下为只读展示，勾选「自定义预设参数」后可逐项微调。",
+        ImGui::TextDisabled("跟随主界面网络预设「%s」：勾选「自定义预设参数」后可逐项微调。",
             playout_preset_label(s.preset_index));
     }
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
     const bool editable = s.custom_config && !locked;
-
-    // 名称列定宽 = 最长参数名实测（字号调大时跟着变，不会溢出压到滑条上）。
-    // 不用 TableSetupColumn(..., WidthFixed, 0.0f) 的"首帧按内容自适应"：那条路
-    // 依赖 imgui 在后续帧量内容宽度，头几帧会被压成一两个字宽（截图实测整列只剩
-    // 「缓」「最」「断」几个字 + 滑条塌成一条缝）。直接给定值，第一帧就是对的。
     float name_w = 0.0f;
     for (const PlayoutParamSpec& spec : specs) {
         name_w = std::max(name_w, ImGui::CalcTextSize(spec.name).x);
     }
     name_w += st.CellPadding.x;
 
-    // **能不能拖**完全由 editable 决定：没勾「自定义配置」时整张表禁用（只读展示
-    // 档位解析值）。之前只把改动丢掉、滑条照样能拖，拖了没反应，等于骗用户。
     if (!editable) {
         ImGui::BeginDisabled();
     }
@@ -373,22 +391,15 @@ void draw_advanced_tab(UiState& s)
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(spec.name);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("%s\n\n范围 %g – %g %s", spec.desc, spec.min, spec.max, spec.unit);
+                ImGui::SetTooltip("%s\n\n范围 %g – %g %s", spec.desc, spec.min, spec.max,
+                    spec.unit);
             }
 
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            // 值画在滑条框内（1.92 的滑条把标签画在框右侧，所以标签用独立
-            // Text 放左列、滑条本体用空标签，见连接卡片的同一套规避手法）。
-            // 模式值（自动 / 关闭 / 自适应）直接当 format 字面量；普通数值在
-            // "档位没设"时加「默认」二字，读表的人不用翻 tooltip 就知道这个数
-            // 是 core 给的，不是档位定的。
             char fmt[40];
             if (const char* mode = playout_param_mode_label(i, row.value); mode != nullptr) {
                 std::snprintf(fmt, sizeof(fmt), "%s", mode);
-            } else if (!row.explicit_set) {
-                std::snprintf(fmt, sizeof(fmt), spec.integer ? "默认 %%d %s" : "默认 %%g %s",
-                    spec.unit);
             } else {
                 std::snprintf(fmt, sizeof(fmt), spec.integer ? "%%d %s" : "%%g %s", spec.unit);
             }
@@ -399,9 +410,6 @@ void draw_advanced_tab(UiState& s)
                         static_cast<int>(spec.max), fmt)) {
                     if (editable) {
                         playout_param_set(s.playout_custom, i, static_cast<double>(v));
-                        if (i == 5 && v > 0) {
-                            s.playout_legacy_fixed_four_slots = false; // 毫秒固定目标优先
-                        }
                     }
                 }
             } else {
@@ -426,70 +434,64 @@ void draw_advanced_tab(UiState& s)
         ImGui::EndDisabled();
     }
 
-    if (!editable && s.custom_config) {
-        ImGui::TextDisabled("会话进行中：以上参数已在建连时固定，断开后可改。");
-    }
-
-    // 固定目标与容量的本地校验：core 会在 start() 前拒绝，但用户在这里就能看到
-    // 具体上限（固定 target 必须严格小于 capacity − 20ms headroom）。
+    // ---- 本地校验：与 core 同一条口径，尽量在连接前说清楚 ----
     {
         const double cap_ms = effective.capacity_ms;
         const double fixed_ms = effective.fixed_target_ms;
-        const double fixed_limit_ms = cap_ms - 20.0;
+        const double floor_ms = effective.floor_target_ms;
+        const double limit_ms = cap_ms - 20.0;
+        if (fixed_ms > 0.0 && floor_ms > 0.0) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("「固定目标」与「手工硬下限」互斥：固定模式不评估 floor，二者只能开一个。");
+            ImGui::PopStyleColor();
+        }
         if (fixed_ms > 0.0) {
-            ImGui::TextDisabled("固定目标上限：容量 %g ms − 20 ms = %g ms。", cap_ms, fixed_limit_ms);
-            if (!(fixed_ms < fixed_limit_ms)) {
+            ImGui::TextDisabled("固定目标上限：容量 %g ms − 20 ms = %g ms。", cap_ms, limit_ms);
+            if (!(fixed_ms < limit_ms)) {
                 ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-                ImGui::TextWrapped("固定目标 %g ms 必须严格小于 %g ms：请提高容量或降低固定目标。",
-                    fixed_ms, fixed_limit_ms);
+                ImGui::TextWrapped("固定目标 %g ms 必须严格小于 %g ms。", fixed_ms, limit_ms);
                 ImGui::PopStyleColor();
             }
         }
-        // 容量本身也受会话几何约束：core 按 ptime 换算成槽后要求 4..1024 槽。
-        // 2 ms 是常见的最小 ptime，因此 2048 ms 已到 1024 槽上限；更大的容量只有
-        // 在更长 ptime 下才合法。这里给可见警告，不静默改值（改值会悄悄改变用户意图）。
-        ImGui::TextDisabled("容量按会话 ptime 换算槽，必须落在 4..1024 槽（2 ms 包下 2048 ms = 1024 槽）。");
-        if (cap_ms > 2048.0) {
+        if (floor_ms > 0.0) {
+            ImGui::TextDisabled("手工硬下限上限：容量 %g ms − 20 ms = %g ms。", cap_ms, limit_ms);
+            if (!(floor_ms < limit_ms)) {
+                ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+                ImGui::TextWrapped("手工硬下限 %g ms 必须严格小于 %g ms。", floor_ms, limit_ms);
+                ImGui::PopStyleColor();
+            }
+        }
+        if (effective.event_eval_threshold_ms > 0.0
+            && !(effective.event_eval_interval_ms > 0.0)) {
             ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-            ImGui::TextWrapped("容量 %g ms 在 2 ms 打包时长下会超过 1024 槽上限；"
-                               "若服务端协商的 ptime 较短，连接会被 core 拒绝。",
-                cap_ms);
+            ImGui::TextWrapped("事件评估阈值 > 0 时，事件评估间隔必须 > 0。");
             ImGui::PopStyleColor();
         }
+        ImGui::TextDisabled("容量按会话 ptime 换算槽，必须落在 4..1024 槽。");
     }
 
     // ---- 播放与容错 ----
-    // 与上面 6 个滑条并列的一组**连接属性开关**（CLI 早就有对应开关，GUI 之前只
-    // 暴露了数值旋钮）：--disable-concealment（反向）/ --disable-splice（反向）/
-    // --packet-trace / --device-buffer-frames。固定 target 已在上面的毫秒滑条里，
-    // 不再有单独的"自适应缓冲目标"布尔开关。
-    // 同一套锁定规则：建连时固定，连接中置灰。
-    // 刻意**不**放 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略。
     ImGui::SeparatorText("播放与容错");
     if (locked) {
         ImGui::BeginDisabled();
     }
 
-    // 开关 + 1 个数值：勾选状态本身即时写入 UiState，但只有下次建连才生效
-    // （播放窗口 / 播放流都是连接属性），所以这里只画控件，不做任何即时动作。
+    ImGui::Checkbox("速率控制", &s.playout_rate_control);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("开 = 连续速率执行器修正播放时钟与媒体时钟的缓慢漂移（默认）。\n"
+                          "关 = 恒等路径，播放字节与存入字节完全一致（CLI 的 --disable-rate-control）。");
+    }
+
     ImGui::Checkbox("掩盖", &s.playout_concealment);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = 缺帧时用真实历史 + 时间包络合成 PCM（≤50ms），Opus 走解码器 PLC（默认）。\n"
-                          "关 = PCM 与 Opus 掩盖都不执行，缺帧直接静音（CLI 的 --disable-concealment，v1 行为）。");
+        ImGui::SetTooltip("开 = 缺帧时用真实历史 + 时间包络合成 PCM，Opus 走解码器 PLC（默认）。\n"
+                          "关 = PCM 与 Opus 掩盖都不执行，缺帧直接静音（--disable-concealment）。");
     }
 
     ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("开 = DROP 着陆 / FILL 重播 / 掩盖进出都做 1.33ms 交叉淡入淡出，\n"
-                          "只改输出样本、不动时间轴与控制（默认）。\n"
-                          "关 = 整包硬拼接（CLI 的 --disable-splice），可 A/B 听感差别。");
-    }
-
-    ImGui::Checkbox("逐包 trace 日志（开发者）", &s.playout_packet_trace);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("每收到一个音频包打一行逐包 trace（到达 / 观测 / 决策），默认关。\n"
-                          "约 274 行/秒（48k/175 帧）≈ 1.5MB/分钟。\n"
-                          "这些行是 trace 级；GUI 不提供 Trace，只有 CLI（--log-level trace）能看到。");
+        ImGui::SetTooltip("开 = DROP / FILL / 掩盖进出做 1.33ms 交叉淡入淡出（默认）。\n"
+                          "关 = 整包硬拼接（--disable-splice）。");
     }
 
     ImGui::AlignTextToFramePadding();
@@ -497,13 +499,43 @@ void draw_advanced_tab(UiState& s)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120.0f);
     ImGui::InputInt("##pb_frames", &s.playback_buffer_frames, 0, 0);
+    s.playback_buffer_frames = std::clamp(s.playback_buffer_frames, 0, 8192);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 = 设备允许的最小周期，默认）。\n"
-                          "注意这是**音频层**缓冲，不是链路层每包帧数 F；调小它会同时\n"
-                          "降低自适应 target 的几何地板，换来的是更紧的调度裕度。");
+                          "这是音频层缓冲，不是链路层的网络分包粒度。");
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("0 = 设备允许的最小周期");
+    ImGui::TextDisabled("帧（0 = 设备最小周期）");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("端点水位");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f);
+    ImGui::InputDouble("##endpoint_padding", &s.endpoint_padding_periods, 0.1, 0.5, "%.2f");
+    if (!std::isfinite(s.endpoint_padding_periods)) {
+        s.endpoint_padding_periods = 1.5;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("WASAPI 端点缓冲水位（引擎周期倍数，默认 1.5）。\n"
+                          "<=0 = 灌满端点（旧行为）；正值钳到 [1 周期, 端点缓冲]。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("× 引擎周期（<=0 = 灌满）");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("丢包注入");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f);
+    ImGui::InputDouble("##test_drop", &s.test_drop_audio_percent, 1.0, 5.0, "%.1f");
+    s.test_drop_audio_percent = std::isfinite(s.test_drop_audio_percent)
+        ? std::clamp(s.test_drop_audio_percent, 0.0, 100.0)
+        : 0.0;
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("仅测试：按序号确定性丢弃收到的音频包（0..100%，0 = 关闭）。\n"
+                          "生产不要开。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%（仅测试，0 = 关）");
 
     if (locked) {
         ImGui::EndDisabled();
@@ -537,13 +569,11 @@ void draw_settings_window(UiState& s)
     // 按窄宽换行把高度炸开、底边溢出视口（曾致"东西显示在外面"）。
     const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
     const float max_h = std::max(320.0f, work.y - 40.0f);
-    // 默认 700：高级 tab 现在是"6 个播放滑条 + 播放与容错 6 项"两节，统计 tab 是
-    // 九节全量明细，640 高装不下（最后一两项被折在滚动区外，截图实测）。700 仍留
-    // 出菜单栏与状态栏的余量；屏幕更小时由 max_h 夹住，用户也能拖动改大小。
-    // 宽度 620 → 560、高度 700 → 660（用户 2026-10-19："框可以稍小一点，在正中间
-    // 显示"）：主窗口宽 620，设置框原来和它一样宽、完全盖住背后；收窄 60px 后四周
-    // 能露出主窗口，模态也不显得逼仄。定位仍是视口居中（Appearing + pivot 0.5）。
-    ImGui::SetNextWindowSize(ImVec2(560.0f, std::min(660.0f, max_h)), ImGuiCond_Appearing);
+    // 600×700：高级 tab 现在是"流请求 + 9 个播放滑条 + 播放与容错"三节，
+    // 统计 tab 是九节全量明细；560 高只能看到最上面几节，首屏给足高度，内容
+    // 仍可滚动，窗口也可拖大。主窗口宽 620，设置框 600 能在四周露出一点背景，
+    // 不会完全盖住主窗口。
+    ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(700.0f, max_h)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(920.0f, max_h));
     if (ImGui::BeginPopupModal(kSettingsTitle, &s.show_settings, ImGuiWindowFlags_NoCollapse)) {
         // Esc 关窗：这是所有桌面应用的肌肉记忆，且不需要键盘导航子系统的支持
@@ -620,7 +650,7 @@ void draw_about_window(UiState& s)
         // 正经开源项目的"关于"：名字 / 版本 / 一句话定位 / 用到的开源组件（可点）/
         // 仓库与 issue 入口。不写阶段说明，不塞括注。
         ImGui::Text("Aqua Client");
-        ImGui::TextDisabled("v%s", AQUA_CLIENT_CLI_VERSION);
+        ImGui::TextDisabled("v%s（%s）", AQUA_CLIENT_CLI_VERSION, AQUA_GIT_HASH);
         ImGui::TextDisabled("局域网音频共享客户端");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
 

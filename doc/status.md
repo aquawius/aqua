@@ -88,11 +88,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   **本项未改 C ABI/JNI/wire**：core 的旧布尔仍表达历史 4 槽，不映射毫秒。
 - （历史）C API v2（`aqua_client_ms_config_t` + `create_ex`，ABI 2）已被 v3 硬切替换：
   单一 config + 5 组快照；旧结构体/present 位图/扁平数组不再存在。
-- GUI 毫秒口径迁移（P6b，2026-11-23）：GUI 直链 core 的 `playout_*_ms` /
-  `estimator_stall_*` 字段，预设、默认、标签、校验与 `settings_version=2`
-  持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
-  旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
-  构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069）。
+- GUI client 参数口径（2026-11-27，`settings_version=3`）：播放参数改为 9 个
+  **显式毫秒值**（容量 / 起步 / stall 上限与衰减 / stall 门 / 固定目标 / 手工硬下限 /
+  事件评估阈值与间隔），补齐流请求（编码 / 打包时长 / Opus 码率）、速率控制、
+  WASAPI 端点水位、测试丢包注入；统计页覆盖 `ClientDiagnosticsSnapshot` 全部组，
+  F 不再出现在 GUI（只由 core 派生并显示为每包毫秒）。旧 `jb_*` 迁移与
+  `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core/C API 的旧字段语义
+  不由 GUI 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
   （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
   允许协商编码、音频格式与会话设置；F 只在 core 内由「编码 + 默认时长 + 采样率」
@@ -277,8 +279,8 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
 - **命名**：内部 `jb_*` → `playout_*` / `estimator_*`；CLI 12 个 `--jb-*` 硬切为
   无别名的播放旋钮（P5 再整理为 `--capacity-ms` / `--stall-threshold-ms` 等短名）；
-  测试文件按被测类归位。核心/CLI 的 `jb` 已归零，仅
-  C ABI、JNI、GUI 持久化键（冻结）保留。
+  测试文件按被测类归位。核心/CLI 的 `jb` 已归零；C ABI/JNI 的旧字段保留，
+  GUI 的 `jb_*` 持久化键已在 2026-11-27 的 `settings_version=3` 中删除。
 - **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
   `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
   与 CLI log-level 解析收编。

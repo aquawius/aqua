@@ -297,8 +297,8 @@ initial_target = prefill_target = reset_target = fixed_slots
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
 `--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
-core 的旧布尔 `playout_adaptive_target=false`（GUI 兼容路径）是**历史 4 槽**模式，
-不是毫秒映射；CLI 与 C API 都不写这个布尔。
+core 的旧布尔 `playout_adaptive_target=false`（C ABI/历史兼容路径）是**历史 4 槽**模式，
+不是毫秒映射；CLI、C API v3 与 GUI（`settings_version=3`）都不写这个布尔。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -562,7 +562,8 @@ error/settle 两套窗口，不动跟随额度。
   - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
   - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
-    core 的旧布尔 `playout_adaptive_target=false` 仍保留 4 槽语义（不是毫秒映射，GUI 兼容）。
+    core 的旧布尔 `playout_adaptive_target=false` 仍保留 4 槽语义（不是毫秒映射，
+    只作 C ABI/历史兼容；GUI v3 不再写它）。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用

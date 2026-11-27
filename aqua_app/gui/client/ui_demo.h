@@ -25,18 +25,16 @@ void fill_demo_tiles_at(double t, double (&v)[6]);
 constexpr int kDemoLinkCount = 10;
 void fill_demo_link(double (&v)[kDemoLinkCount]);
 
-// 演示模式的音频格式：遥测面板第一行与设置→统计的「音频格式」分项共用同一份，
-// 免得两处各写一个常量、改一处忘一处。取值与真实会话同量级（48 kHz / 立体声 /
-// PCM F32LE / 3072 kbps / 480 帧 ≈ 10 ms）。
+// 演示模式的音频格式：遥测面板第一行与设置→统计的「音频格式」分项共用同一份。
+// 取值与真实会话同量级（48 kHz / 立体声 / PCM F32LE / 3072 kbps / 每包 10 ms）。
 struct DemoFormat {
     const char* summary; // 一行摘要（遥测面板直接显示）
+    const char* codec;    // "PCM" / "Opus"
     const char* encoding; // "PCM F32LE"
     int sample_rate;      // Hz
     int channels;
-    int bits_per_sample;
     int bitrate_kbps;
-    int frame_count;  // 每包帧数 F
-    double packet_ms; // 包时长
+    double packet_ms; // 打包时长（毫秒；F 不进入 GUI）
 };
 DemoFormat demo_format();
 

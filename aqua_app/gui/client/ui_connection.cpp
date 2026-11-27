@@ -9,6 +9,7 @@
 #include "ui_state.h"
 
 #include <aqua/audio/devices/audio_device_manager.h>
+#include <aqua/net/udp/packet_duration.h>
 #include <aqua/runtime/client_runtime.h>
 
 #include <imgui.h>
@@ -30,7 +31,7 @@ namespace {
 
 // ---- 播放设备下拉的数据源 ----
 // 设备 ID 跨会话不稳定（WASAPI endpoint id 每次运行可能变），列表只作当期选择、
-// 不持久化；index 0 固定"系统默认（跟随）"。每 2s 刷新一次（设备枚举自带 COM
+// 不持久化；index 0 固定"系统默认（跟随）"。每 5s 刷新一次（设备枚举自带 COM
 // 初始化、任意线程可调；这里就在 UI 线程做，频次很低）。
 // ids 与 names 一一对应：names 给下拉显示，ids 给连接配置（AudioRoute::pin）。
 struct DeviceCache {
@@ -141,33 +142,62 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
         return false;
     }
 
-    // 设备钉住：只有选了具体设备才有 id；index 0（系统默认）本身就是跟随。
-    out.pin_device = s.pin_device && s.device_index > 0
-        && s.device_index < static_cast<int>(devices.ids.size());
-    out.device_id = out.pin_device ? devices.ids[static_cast<std::size_t>(s.device_index)]
+    // 设备钉住：按 ID 校验存在性；空 ID = 跟随系统默认。设备枚举顺序不稳定，
+    // 不能用下拉下标当身份。
+    out.pin_device = s.pin_device && !s.device_id.empty();
+    if (out.pin_device) {
+        const bool known = std::any_of(devices.ids.begin(), devices.ids.end(),
+            [&s](const aqua::audio::AudioDeviceId& id) { return id.value() == s.device_id; });
+        if (!known) {
+            error = "所选播放设备已不可用；请重新选择（或取消「固定使用此设备」）";
+            return false;
+        }
+    }
+    out.device_id = out.pin_device ? aqua::audio::AudioDeviceId(s.device_id)
                                    : aqua::audio::AudioDeviceId {};
 
     out.auto_reconnect = s.auto_reconnect;
     out.reconnect_delay_s = std::clamp(s.reconnect_delay_s, 1, 10);
-    // 播放窗口参数：自定义预设参数（原始值 0 = core 默认）或预设档位解析，两者殊途同归
-    // —— playout_effective 保证未设置字段一律回落 core 默认，会话层拿到的永远是完整
-    // 毫秒值。GUI 只写毫秒字段，不再写槽/包周期覆盖。
+    // 播放窗口参数：自定义预设参数（显式毫秒值）或预设档位解析，两者殊途同归
+    // —— playout_effective 只做范围收敛；会话层拿到的永远是完整的 9 个毫秒值。
+    // GUI 只写毫秒字段，不再写槽/包周期覆盖。
     out.playout = s.custom_config ? playout_effective(s.playout_custom) : playout_resolve(s.preset_index);
-    out.playout_legacy_fixed_four_slots = s.playout_legacy_fixed_four_slots;
-    if (out.playout.fixed_target_ms > 0.0) {
-        out.playout_legacy_fixed_four_slots = false; // 毫秒固定目标优先于旧 4 槽兼容
-    }
+    out.request_codec_index = std::clamp(s.request_codec_index, 0, 2);
+    out.request_packet_ms = s.request_packet_ms;
+    out.request_opus_kbps = static_cast<std::uint32_t>(std::max(0, s.request_opus_kbps));
+    out.playout_rate_control = s.playout_rate_control;
+    out.playout_concealment = s.playout_concealment;
+    out.playout_splice = s.playout_splice;
+    out.playback_buffer_frames = s.playback_buffer_frames;
+    out.endpoint_padding_periods = s.endpoint_padding_periods;
+    out.drop_audio_percent = s.test_drop_audio_percent;
+
     // 播放参数在本地先验一遍：与 core 的 validate_client_playout_config 同一条规则，
-    // 但把用户最常踩的坑（容量 <= 0 / 固定目标 >= 容量−20ms）当场显示成中文错误，
-    // 不必等握手失败才看到英文 core 日志。
+    // 把最常见的坑当场显示成中文错误，不必等握手失败才看到英文 core 日志。
     probe.playout_capacity_ms = out.playout.capacity_ms;
     probe.playout_startup_target_ms = out.playout.startup_target_ms;
     probe.playout_stall_peak_cap_ms = out.playout.stall_peak_cap_ms;
     probe.estimator_stall_peak_decay_ms_per_sec = out.playout.stall_peak_decay_ms_per_sec;
     probe.estimator_stall_threshold_ms = out.playout.stall_threshold_ms;
     probe.playout_fixed_target_ms = out.playout.fixed_target_ms;
+    probe.playout_floor_target_ms = out.playout.floor_target_ms;
+    probe.event_eval_stall_peak_ms = out.playout.event_eval_threshold_ms;
+    probe.playout_event_eval_min_interval_ms = out.playout.event_eval_interval_ms;
+    probe.request_packet_ms = out.request_packet_ms;
+    probe.request_opus_bitrate_kbps = out.request_opus_kbps;
+    probe.drop_audio_percent = out.drop_audio_percent;
+    probe.playback.endpoint_padding_periods = out.endpoint_padding_periods;
     if (!(probe.playout_capacity_ms > 0.0)) {
         error = "缓冲容量必须大于 0 ms";
+        return false;
+    }
+    if (out.request_packet_ms != 0.0
+        && !aqua::net::is_valid_packet_duration_ms(out.request_packet_ms)) {
+        error = "请求打包时长必须是 0（不指定）或 (0, 100] ms";
+        return false;
+    }
+    if (out.playout.fixed_target_ms > 0.0 && out.playout.floor_target_ms > 0.0) {
+        error = "固定目标与手工硬下限互斥：二者只能开一个";
         return false;
     }
     if (out.playout.fixed_target_ms > 0.0) {
@@ -176,15 +206,16 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
             return false;
         }
     }
+    if (out.playout.floor_target_ms > 0.0) {
+        if (auto why = aqua::runtime::validate_playout_floor_target(probe); why.has_value()) {
+            error = "手工硬下限非法：" + *why;
+            return false;
+        }
+    }
     if (auto why = aqua::runtime::validate_client_playout_config(probe); why.has_value()) {
         error = "播放参数非法：" + *why;
         return false;
     }
-    // 其余连接属性（设置 → 高级；CLI 同名开关）。
-    out.playout_concealment = s.playout_concealment;
-    out.playout_splice = s.playout_splice;
-    out.playout_packet_trace = s.playout_packet_trace;
-    out.playback_buffer_frames = s.playback_buffer_frames;
     return true;
 }
 
@@ -213,6 +244,28 @@ void poll_audio_devices(UiState& s)
             ids.push_back(cache.ids[i].value());
         }
     }
+
+    // 枚举顺序不稳定：用 ID 重新解析下拉下标。选中的设备消失时回到系统默认，
+    // 避免"同一个下标悄悄指向另一台设备"。
+    if (!s.device_id.empty()) {
+        std::size_t found = 0;
+        for (std::size_t i = 1; i < cache.ids.size(); ++i) {
+            if (cache.ids[i].value() == s.device_id) {
+                found = i;
+                break;
+            }
+        }
+        if (found != 0) {
+            s.device_index = static_cast<int>(found);
+        } else {
+            s.device_index = 0;
+            s.device_id.clear();
+            s.pin_device = false;
+            log_buffer().append(kLogWarn,
+                "selected playback device disappeared; following the system default");
+        }
+    }
+
     // 排序后再比较：WASAPI 的枚举顺序不保证稳定，单纯换顺序不该算"设备变化"
     // （否则每 5 s 就白推一次）。core 侧也是按集合处理的，顺序无意义。
     std::sort(ids.begin(), ids.end());
@@ -258,9 +311,9 @@ void toggle_connection(UiState& s)
     }
 
     // 连接中 / 重连中 / 已连接 都能"停"：
-    //   · 已连接 → 正常断开；
-    //   · 重连等待中 → 打断退避睡眠，直接回 Idle；
-    //   · 首次握手还在跑 → 只置取消标志（runtime->stop() 会等 lifecycle_mutex_，
+    //   / 已连接 → 正常断开；
+    //   / 重连等待中 → 打断退避睡眠，直接回 Idle；
+    //   / 首次握手还在跑 → 只置取消标志（runtime->stop() 会等 lifecycle_mutex_，
     //     那会把 UI 冻住；worker 在 start() 返回后自己收尾）。
     // 这条分支曾经是 `if (Connecting) return;` —— 配合"连接中按钮禁用"，
     // 重连期间的界面就是彻底锁死的（改不了地址、关不掉重连）。
@@ -382,7 +435,7 @@ void draw_connection_card(UiState& s)
         ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
             ImGuiInputTextFlags_CharsDecimal);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("留空 = 采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写 = 强制使用该本地端口。");
+            ImGui::SetTooltip("留空 = 采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写 = 覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
         }
 
         ImGui::EndTable();
@@ -398,7 +451,10 @@ void draw_connection_card(UiState& s)
     ImGui::TextUnformatted("客户端名称");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##client_name", "aqua-client", s.client_name, sizeof(s.client_name));
+    if (ImGui::InputTextWithHint("##client_name", "aqua-client", s.client_name,
+            sizeof(s.client_name))) {
+        s.client_name_explicit = true;
+    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("服务器日志里显示本机的名字（CLI 的 --client-name）。\n"
                           "默认取系统主机名，可改成任何便于分辨的名字；\n"
@@ -422,6 +478,9 @@ void draw_connection_card(UiState& s)
             const bool selected = (i == s.device_index);
             if (ImGui::Selectable(devices.names[static_cast<std::size_t>(i)].c_str(), selected)) {
                 s.device_index = i;
+                s.device_id = (i > 0 && i < static_cast<int>(devices.ids.size()))
+                    ? devices.ids[static_cast<std::size_t>(i)].value()
+                    : std::string();
                 // 切回「系统默认（跟随）」时把"钉住"一并取消：留着勾选状态会让
                 // 下面那个勾选框显示为"已钉住但禁用"，自相矛盾。
                 if (i == 0) {
@@ -485,14 +544,25 @@ void draw_connection_card(UiState& s)
     const float pin_cb_w = ImGui::GetFrameHeight() + st.ItemInnerSpacing.x
         + ImGui::CalcTextSize("固定使用此设备").x;
     // 选了"系统默认"时钉住无意义（本来就是跟随），禁用而不是让它看起来可点。
-    const bool pin_meaningful = (s.device_index > 0);
+    const bool pin_meaningful = !s.device_id.empty();
     const auto draw_pin_checkbox = [&]() {
         if (!pin_meaningful) {
             ImGui::BeginDisabled();
         }
-        ImGui::Checkbox("固定使用此设备", &s.pin_device);
+        const bool changed = ImGui::Checkbox("固定使用此设备", &s.pin_device);
         if (!pin_meaningful) {
             ImGui::EndDisabled();
+        }
+        if (changed && switching) {
+            // 播放中勾/取消勾也要立即生效：取消 = 交回系统默认，勾上 = 钉住当前
+            // 下拉选中的设备。与下拉选择走同一条 core 事务。
+            const bool ok = s.pin_device && !s.device_id.empty()
+                ? client_session().set_playback_device(
+                      aqua::audio::AudioDeviceId(s.device_id))
+                : client_session().set_playback_device(std::nullopt);
+            log_buffer().append(ok ? kLogInfo : kLogWarn,
+                ok ? "playback device: pin state applied"
+                   : "playback device: pin state change failed (see run log)");
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (!pin_meaningful) {
@@ -550,7 +620,7 @@ void draw_connection_card(UiState& s)
     // 挤出内容区右缘遭裁切，因此标签用独立 Text、滑条用空标签填充剩余宽度；
     // 档位名由 format 参数画在框内。
     // 悬浮提示（用户 2026-10-17："希望变得更详细"）：由 playout_presets 生成完整
-    // 参数表（6 项 + 哪些是 core 默认），与设置→高级 tab 同一数据源。
+    // 参数表（9 项），与设置→高级 tab 同一数据源。
     // 勾了「自定义预设参数」时整条置灰：档位不再生效，继续能拖只会误导。
     ImGui::Text("网络预设");
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -592,6 +662,25 @@ void draw_connection_card(UiState& s)
     if (ImGui::Button("高级参数…")) {
         s.settings_tab = kSettingsAdvanced; // 请求位：设置框这次直接落高级 tab
         s.show_settings = true;
+    }
+
+    // 流请求摘要：组合框在「设置 → 高级」，这里只显示当前意图，用户不用打开
+    // 设置就知道下一次连接会请求什么。
+    {
+        const char* requested_codec = s.request_codec_index == 1 ? "PCM"
+            : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
+        const std::string packet = s.request_packet_ms > 0.0
+            ? format_ms(s.request_packet_ms)
+            : std::string("跟随服务端");
+        const std::string kbps = s.request_opus_kbps > 0
+            ? std::to_string(s.request_opus_kbps) + " kbps"
+            : std::string("默认");
+        ImGui::TextDisabled("流请求：%s / 打包 %s / Opus %s",
+            requested_codec, packet.c_str(), kbps.c_str());
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("这是握手偏好，不是硬要求：服务端可拒绝或改用别的时长；\n"
+                              "实际值以「音频格式」行和 设置→统计 为准。");
+        }
     }
 
     // 连接参数区到此为止：解除整段禁用（下面的按钮自己管可用性）。

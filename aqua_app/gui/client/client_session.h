@@ -9,7 +9,8 @@
 //                  握手上）、周期 poll_control、发布诊断快照；
 //   两侧只通过本类里互斥保护的 SessionSnapshot 交换数据（值拷贝，无共享）。
 //
-// 自动重连（UiState::auto_reconnect）也在这里：会话非用户主动终止后等 3 秒
+// 自动重连（UiState::auto_reconnect）也在这里：会话非用户主动终止后按
+// SessionConfig::reconnect_delay_s 的**基础间隔**重试（默认 3 秒，指数退避）；
 // 重建 ClientRuntime（与 Android 策略一致）；连接根本没建立起来（start 失败）
 // 不重试——那是配置/服务器不可达，重试只会让用户莫名等待。
 //
@@ -53,17 +54,19 @@ struct SessionConfig {
     aqua::audio::AudioDeviceId device_id; // 空 = 跟随系统默认
     bool auto_reconnect = false;
     int reconnect_delay_s = 3; // 断线后等待多少秒再重建（设置 → 连接，1–10 秒）
-    PlayoutParams playout; // 已按预设解析好的 6 个毫秒口径参数
+    PlayoutParams playout; // 9 个显式毫秒参数（容量/起步/stall/fixed/floor/事件评估）
+    // 流请求（CLI --request-codec / --request-packet-ms / --request-opus-kbps）。
+    // 0 = 跟随服务端/不指定；1 = PCM；2 = Opus。请求是偏好，实际值以握手结果为准。
+    int request_codec_index = 0;
+    double request_packet_ms = 0.0;
+    std::uint32_t request_opus_kbps = 0;
     // ---- 其余连接属性（设置 → 高级；与 CLI 同名开关一一对应）----
-    // 不含 playback.low_latency：只有 AAudio 后端读它，桌面后端忽略（见 ui_state.h）。
-    // 旧 settings 的 jb_adaptive=0 兼容路径：true 且 fixed_target_ms=0 时，core 收到
-    // playout_adaptive_target=false（历史固定 4 槽）。**仅迁移用**，新界面没有入口
-    // 可以重新打开它；fixed_target_ms > 0 时毫秒固定目标优先，本标志被忽略。
-    bool playout_legacy_fixed_four_slots = false;
-    bool playout_concealment = true;       // 掩盖总开关（关 = 缺帧直接静音，--disable-concealment）
-    bool playout_splice = true;            // 关 = 整包硬拼接（--disable-splice）
-    bool playout_packet_trace = false;     // 逐包 trace 日志（--packet-trace）
-    int playback_buffer_frames = 0;   // 回放设备 I/O 粒度（0 = 设备最小周期）
+    bool playout_rate_control = true;      // 连续速率执行器（--disable-rate-control 的反向）
+    bool playout_concealment = true;       // 掩盖总开关（关 = 缺帧直接静音）
+    bool playout_splice = true;            // 关 = 整包硬拼接
+    int playback_buffer_frames = 0;        // 回放设备 I/O 粒度（0 = 设备最小周期）
+    double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 = 灌满）
+    double drop_audio_percent = 0.0;       // 仅测试：丢包注入 0..100
 };
 
 // UI 线程读到的会话快照（每次 poll 拿一份值拷贝）。
@@ -72,7 +75,6 @@ struct SessionSnapshot {
     std::string status_detail; // 最近一次状态变化 / 错误（人话，展示 + 入日志）
     bool has_diagnostics = false;
     aqua::diagnostics::ClientDiagnosticsSnapshot diagnostics {};
-    int reconnect_attempt = 0; // >0 = 正在第 N 次自动重连（UI 可显示倒计时语义）
 
     // ---- 会话建立时确定的固定信息（连接成功那一次写，**离开 Connected 时清空**）----
     // 遥测面板直接渲染这几个字段；status_detail 里也有一份，但那是给人和日志看的
@@ -84,17 +86,15 @@ struct SessionSnapshot {
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
     std::string data_plane;  // "ip:port"；空 = 服务端未通告 / 未知
-    // 一行摘要，对齐 Android 的「音频格式」卡：采样率 / 声道 / 编码 / 码率 / 帧长。
+    // 一行摘要，对齐 Android 的「音频格式」卡：编码 / 采样率 / 声道 / 码率 / 打包时长
+    // （毫秒；F 只在 core 内部，不进入 GUI）。
     std::string audio_format;
+    std::string codec;       // "PCM" / "Opus"
     int sample_rate = 0;     // 0 = 未通告
     int channels = 0;
-    // 分项：设置→统计要逐项列（采样率 / 声道 / 编码 / 位深 / 码率 / 帧长），
-    // 在这里拆好，UI 不再反解析上面那行摘要。
     std::string encoding;    // "PCM F32LE"
-    int bits_per_sample = 0; // 32
-    int bitrate_kbps = 0;    // 3072
-    int frame_count = 0;     // 每包帧数 F
-    double packet_ms = 0.0;  // 包时长
+    int bitrate_kbps = 0;    // PCM 字节码率 / Opus 协商码率
+    double packet_ms = 0.0;  // 打包时长（毫秒）
     // 每发布一次自增。UI 侧的趋势缓冲靠它去重——每帧 poll 拿到的是同一份快照，
     // 不能按帧采样（否则 60fps 下 60 秒历史两秒就填满）。
     std::uint64_t snapshot_seq = 0;
@@ -133,8 +133,7 @@ public:
 private:
     void worker_main(SessionConfig config);
     void publish(UiPhase phase, std::string detail);
-    void publish_diagnostics(const aqua::diagnostics::ClientDiagnosticsSnapshot& snapshot,
-        int reconnect_attempt);
+    void publish_diagnostics(const aqua::diagnostics::ClientDiagnosticsSnapshot& snapshot);
     void clear_runtime_handles();
 
     mutable std::mutex mutex_;

@@ -15,7 +15,7 @@ void seed_demo_logs()
     LogBuffer& log = log_buffer();
     log.append(kLogInfo, "aqua_client_gui: demo mode, no real connection (metrics are synthetic)");
     log.append(kLogInfo, "audio device enumeration complete, following system default");
-    log.append(kLogInfo, "demo session 0x0000A3F1: 48000 Hz / 2ch / F32LE, 175 frames per packet");
+    log.append(kLogInfo, "demo session 0x0000A3F1: 48000 Hz / 2ch / F32LE, 10 ms per packet");
     log.append(kLogDebug, "playout: capacity=110ms, adaptive target on, startup_target=26ms");
     log.append(kLogWarn, "arrival jitter 3.2 ms exceeds soft band, target raised to 30.0 ms");
     log.append(kLogInfo, "playback started (shared mode), buffer primed");
@@ -60,17 +60,14 @@ void fill_demo_link(double (&v)[kDemoLinkCount])
 
 DemoFormat demo_format()
 {
-    // 数字之间必须自洽：48 kHz × 2ch × F32(4B) = 3072 kbps；480 帧 @48k = 10.0 ms。
-    // （此前写的 1536 kbps 是 16-bit 的量级，和同一行的 "PCM F32LE / 32 bit"
-    // 对不上——演示模式整屏都是拟真数据，这种矛盾一眼就露馅。）
+    // 数字之间必须自洽：48 kHz × 2ch × F32(4B) = 3072 kbps；每包 10.0 ms。
     return DemoFormat {
-        "48 kHz · 立体声 · PCM F32LE · 3072 kbps · 480 帧 ≈ 10.0 ms",
+        "PCM / 48 kHz / 立体声 / PCM F32LE / 3072 kbps / 每包 10.00 ms",
+        "PCM",
         "PCM F32LE",
         48000,
         2,
-        32,
         3072,
-        480,
         10.0,
     };
 }

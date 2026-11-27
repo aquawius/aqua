@@ -147,10 +147,10 @@ auto 取值：
 | 10ms | 40ms | `--fixed-target-ms 40` |
 | 20ms | 80ms | `--fixed-target-ms 80` |
 
-注意旧 4 槽模式在 core 里仍有一个兼容布尔（`playout_adaptive_target=false`，仅 GUI 使用），它**不是**毫秒映射；
-GUI 已改用毫秒固定目标（P6b），旧 `jb_adaptive=0` 只在迁移后保留为兼容标志；
-CLI 现在只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建议选与当前 clean T 接近的
-固定值，否则差异会混入延迟档位变化。
+注意旧 4 槽模式在 core 里仍有一个兼容布尔（`playout_adaptive_target=false`），它**不是**毫秒映射；
+GUI 的 `settings_version=3` 已不再写这个字段（也不再保留 `jb_adaptive=0` 迁移），只写毫秒固定目标；
+它现在只作为 C ABI/历史兼容路径存在。CLI 也只有毫秒口径。做"自适应到底有没有用"的 A/B 时，
+建议选与当前 clean T 接近的固定值，否则差异会混入延迟档位变化。
 
 ### stall 门（`--stall-threshold-ms`）
 
