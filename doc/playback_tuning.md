@@ -84,8 +84,8 @@ auto 取值：
 - 2.4G PCM10 的 auto 门是 50ms，35–50ms 延迟可能**不算 stall**，只进 tail/arrival；
 - stall 事件触发的 30ms 阈值与 stall 检测阈值独立；
 - 2.4G 需要 capacity 260ms / stall cap 120ms 时，stall 仍可能漏检一部分。
-- C ABI 的旧包周期字段只在毫秒字段为 auto 哨兵时回退（见
-  [configuration.md](configuration.md) §8）；默认 5.0 与 auto 公式等价。
+- core 内部 C++ 兼容包周期字段只在毫秒字段为 auto 哨兵时回退（见
+  [configuration.md](configuration.md) §7.3）；默认 5.0 与 auto 公式等价，C API 不暴露该字段。
 
 ## 5. 每个参数怎么调
 
@@ -149,7 +149,7 @@ auto 取值：
 
 注意旧 4 槽模式在 core 里仍有一个兼容布尔（`playout_adaptive_target=false`），它**不是**毫秒映射；
 GUI 的 `settings_version=3` 已不再写这个字段（也不再保留 `jb_adaptive=0` 迁移），只写毫秒固定目标；
-它现在只作为 C ABI/历史兼容路径存在。CLI 也只有毫秒口径。做"自适应到底有没有用"的 A/B 时，
+它现在只作为 core 内部 C++ 兼容路径存在。CLI 也只有毫秒口径。做"自适应到底有没有用"的 A/B 时，
 建议选与当前 clean T 接近的固定值，否则差异会混入延迟档位变化。
 
 ### stall 门（`--stall-threshold-ms`）
@@ -159,7 +159,8 @@ GUI 的 `settings_version=3` 已不再写这个字段（也不再保留 `jb_adap
 - 精确 `>0` 只在明确知道该链路的物理到达间隙时使用；`10` 这类低于 15ms 的值
   会按原值生效，但会与正常采集块成串间隔重叠，启动期有
   `event=client.stall_gate_below_floor` 警告，稳态发送可能被误判成 stall；
-- C ABI 仍可按包周期表达（旧字段）；GUI 已改用毫秒门，CLI 不再有包周期入口。
+- C API 只暴露毫秒门；GUI 已改用毫秒门，CLI 没有包周期入口。core 内部 C++ 兼容字段
+  只在毫秒字段为 auto 哨兵时回退。
 
 ### stall cap
 

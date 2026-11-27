@@ -16,7 +16,7 @@
 ## 1. 结论口径
 
 1. **P2 控制/播放 CLOSED**：控制/播放链路的验收项有证据通过。
-2. **P2 产品 miss OPEN，且是用户接受的残余**：代表性 WiFi 实测约 26/min，
+2. **P2 产品 miss OPEN，且是用户接受的残余**：代表性 Wi-Fi 实测约 26/min，
    远高于 1/min；不写成“技术达标”。
 3. **miss 两路分开**：采集侧 `conceal_src` 147（54%）归 P4/采集链路；
    网络侧 `conceal_loss` 124（46%，late=90）归 P3/估计上尾。
@@ -38,13 +38,13 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 
 ## 2. P2 产品 miss（OPEN，用户接受的残余）
 
-代表性实网测量：WiFi 自然抖动、无代理无注入、约 10.5 分钟。
+代表性实网测量：Wi-Fi 自然抖动、无代理无注入、约 10.5 分钟。
 
 | 指标 | 数值 | 说明 |
 |---|---:|---|
 | miss | 271（按槽计），约 26/min | 整体约 25.8/min；远高于 1/min |
 | 其中 `conceal_src` | 147（54%） | 4 次服务端采集停滞簇，各 7–9 次 discontinuity / ~190ms；服务端 net drop = 0 |
-| 其中 `conceal_loss` | 124（46%，late=90） | WiFi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度 `span_max` 51.1ms |
+| 其中 `conceal_loss` | 124（46%，late=90） | Wi-Fi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度 `span_max` 51.1ms |
 | 闭合关系 | 271 = 147 + 124 | `miss = conceal_src + conceal_loss`，精确闭合 |
 | 网络真实丢包 | 0 | 不是丢包，是晚到/越窗 |
 | 其他 | `gap_ev=24`、oow=0、reanc=0、freanc=0、epoch=8、drop=8（高水位） | 越窗自激未复现，控制正常 |
@@ -60,8 +60,8 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 
 | # | 项 | 状态 | 证据 / 现象 | 重开条件 |
 |---:|---|---|---|---|
-| 1 | 网络侧估计上尾/跨度覆盖不足（P3） | 未启动 | 网络侧 `conceal_loss` 124/271（46%），late=90，`span_max` 51.1ms；U[0,50] 最坏档仍失败 | P3 开始时；或产品要求 WiFi 强鲁棒/低延迟 |
-| 2 | 采集侧源断档（P4） | 接受 | `conceal_src` 147/271（54%）；4 次采集停滞簇，服务端 net drop=0；根因（WiFi 负载/DPC、播放器 glitch、loopback 伪影）未定位 | 更换采集路径/硬件，或 P4 正式启动 |
+| 1 | 网络侧估计上尾/跨度覆盖不足（P3） | 未启动 | 网络侧 `conceal_loss` 124/271（46%），late=90，`span_max` 51.1ms；U[0,50] 最坏档仍失败 | P3 开始时；或产品要求 Wi-Fi 强鲁棒/低延迟 |
+| 2 | 采集侧源断档（P4） | 接受 | `conceal_src` 147/271（54%）；4 次采集停滞簇，服务端 net drop=0；根因（Wi-Fi 负载/DPC、播放器 glitch、loopback 伪影）未定位 | 更换采集路径/硬件，或 P4 正式启动 |
 | 3 | 100ms 级抖动需要弹性容量 | 未启动 | 修正后的 desired 在 100ms 级抖动下可超过窗口容量；当前容量连接时定死、不自动扩容 | 产品要求 100ms 级抖动可用；单独立项 |
 | 4 | marker 可靠性假设 | 接受 | marker 周期 100ms；marker 丢失超过 200ms 转 Starved hold，源跳变可能被误判成网络丢失；无冗余 marker 通道 | 现场出现 marker 丢失导致的误判/锁死 |
 | 5 | 重 burst 下心跳判死、core 不重连 | 接受（P6 可选） | UDP 稳态 5 个周期无 ACK 判路径死亡；TCP 控制面连续 3 次失败判传输死；客户端优雅退出，恢复靠 App 层新建会话 | 用户把“断开后仍播数秒”当故障；或要求会话韧性 |
@@ -133,7 +133,7 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 设备发现 | 由 Kotlin 推送设备全集，core 不做注册表；`DeviceSetPoller` 在 Android 上因合成空 id 返回“无信息”，轮询是 no-op | 跟随/回退完全依赖推送；重开条件是 JNI 透传更多设备类型/路由信息 |
 | 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与滑块合法区间没有机器守护，非法值由 core 在 start 前拒绝并经 `last_error` 回传 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
 | Android v3 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
-| 前台服务 | 自动重连会再次请求启动 FGS；会话停止时不降级/不 stopSelf；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
+| 前台服务 | 自动重连会再次请求启动 FGS；不再自动重连时服务 `stopSelf` 并移除通知；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |
 | 析构 | `AAudioAudioPlayback` 析构不等待“迟到 error callback 窗口” | NDK 文档说明 stop/close 不触发 error callback；重开条件是实机崩溃/ASan 报告 |
 | 分发 | 明确不上架 Google Play；电池优化白名单用直接授权框 | 重开条件是决定上架/改用 App Bundle |
@@ -166,5 +166,5 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
-| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | P6b：GUI 直链 core 的毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets`；预设/默认/标签/校验/`settings_version=2` 持久化全部毫秒 | 旧 `jb_*` 只在新键缺失时迁移读取，并在文件里保留一版；旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留，设置固定毫秒目标后消失；该次 GUI 变更不涉及 C ABI/JNI/wire |
+| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | GUI v3（`settings_version=3`）持久化显式毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets` | v3 硬切旧槽/包周期与 `jb_adaptive=0` 语义，不迁移为固定 4 槽；旧文件的显式 0 按旧默认语义处理后重写为 v3，`jb_conceal` / `jb_splice` 仅在新键缺失时回退读取；该次 GUI 变更不涉及 C ABI/JNI/wire |
 | Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v3：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |

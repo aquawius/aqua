@@ -6,7 +6,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 上限 1400 字节，一帧可跨多个 datagram）。Windows 用 WASAPI 采集/播放，Android 用 AAudio 播放；
 两个平台共用同一套 core 代码。
 
-> **状态速览（0.5.0）**：控制/播放链路已收口（P2 控制/播放 CLOSED）；代表性 WiFi 实测的
+> **状态速览（0.5.0）**：控制/播放链路已收口（P2 控制/播放 CLOSED）；代表性 Wi-Fi 实测的
 > 产品 miss 预算仍 OPEN，作为用户接受的残余保留（271 miss、约 26/min，其中采集侧 54%、
 > 网络侧 46%）；P3/P4/P5 均未启动。完整口径、证据与剩余工作见 [status.md](status.md)。
 
@@ -84,7 +84,7 @@ Aqua 是局域网实时音频共享系统。Server 采集本机的声音（系�
 | 诊断 | diagnostics.md | `aqua_core/include/aqua/diagnostics/`、`aqua_core/src/diagnostics/`、`aqua_core/include/aqua/logger/` |
 | 配置 | configuration.md | `../aqua_core/include/aqua/config/runtime_config.h`、`../aqua_core/include/aqua/config/network_config.h`、`../aqua_core/include/aqua/config/control_config.h`、`../aqua_core/include/aqua/config/playout_config.h`、`aqua_core/include/aqua/audio/playback/playout/playout_policy.h`、`aqua_app/cli/cli_parser/` |
 | CLI | cli.md | `aqua_app/cli/`（`client_main.cpp`、`server_main.cpp`、`cli_parser/`） |
-| 构建与发布 | build_and_release.md | `CMakeLists.txt`、`CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/aqua_android/build_android.ps1`、`scripts/`、`.github/workflows/` |
+| 构建与发布 | build_and_release.md | `CMakeLists.txt`、`CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/aqua_android/build_android.ps1`、`.github/workflows/` |
 | 测试 | testing.md | `aqua_core/tests/`、`aqua_app/tests/`、`aqua_app/tools/udp_impair/`、`aqua_core/tests/audio/playout/playout_sim_harness.h` |
 | 运维/排障 | operations.md | 上述运行时代码 + 诊断代码；不引入第二套实现 |
 | 已知问题/决策 | known_issues.md、decisions.md | 每条结论必须能回指到现有代码/配置或测试 |

@@ -312,7 +312,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 |---|---|
 | `--jb-capacity`、`--jb-min-target` | **已移除的历史名**。它们是槽值覆盖；CLI 现在只提供毫秒口径 `--capacity-ms` / `--startup-target-ms`。C API v3 也只有毫秒字段，没有槽覆盖入口。 |
 | `--playback-stall-threshold` | **已移除**：包周期口径硬切为 `--stall-threshold-ms`（毫秒）。旧名按未知选项失败，没有别名；C API v3 只有 `stall_threshold_ms`（<0 = auto），见 [configuration.md](configuration.md) §8。 |
-| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C API v3 只有 `fixed_target_ms`（0 = 自适应）。core 内部的旧布尔仅剩 GUI 兼容路径。 |
+| `--playback-fixed-target` | **已移除**：布尔口径（固定 4 槽）硬切为 `--fixed-target-ms`（毫秒权威）。旧名按未知选项失败，没有别名；C API v3 只有 `fixed_target_ms`（0 = 自适应）。core 内部 C++ 兼容布尔仅用于历史 4 槽路径，GUI v3 不再写它。 |
 | `--dispatch-source`、`--audio-queue-capacity` | **已移除**。块环是唯一媒体分发路径；没有第二套队列源。 |
 | alpha5 server 重命名（无别名） | `--ipv4`→`--bind-ipv4`、`--ipv6`→`--bind-ipv6`、`--audio-encoding/--audio-channels/--audio-sample-rate`→`--request-audio-encoding/--request-audio-channels/--request-audio-sample-rate`、`--capture`→`--capture-source`、`--capture-device-id`→`--capture-device`。**旧名字已硬切移除**，传进来按未知选项失败。 |
 | 客户端 CLI 命名整理（无别名） | 连接参数 `--rpc-ip`/`--rpc-port`/`--udp-force-port` → `--server-ip`/`--server-port`/`--udp-port-override`；播放/设备/测试参数去掉 `playback-` 前缀并写清单位：`--playback-capacity-ms`→`--capacity-ms`、`--playback-startup-target-ms`→`--startup-target-ms`、`--playback-floor-target-ms`→`--floor-target-ms`、`--playback-stall-*-ms`/`--playback-event-eval-*-ms`→`--stall-*-ms`/`--stall-event-eval-*-ms`、`--playback-stall-decay`→`--stall-decay-ms-per-s`、`--playback-fixed-target-ms`→`--fixed-target-ms`、`--playback-no-*`→`--disable-*`、`--playback-trace`→`--packet-trace`、`--playback-buffer-frames`/`--playback-endpoint-padding-periods`/`--playback-device-id`→`--device-buffer-frames`/`--endpoint-padding-periods`/`--output-device`、`--drop-audio-percent`/`--playback-test-force-target-slots`→`--test-drop-audio-percent`/`--test-force-target-slots`。**旧名字已硬切移除**，传进来按未知选项失败。 |
@@ -355,14 +355,11 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 - client 在 `--log-level debug` 下打印一行 `event=cli.config ...`（server 侧对应
   `event=cli.config ...`）；client 的该行包含 server/client name/capacity/min target/
   floor target/fixed target/heartbeat/UDP override/device/buffer，并另打印
-  `event=cli.playback_options ...`（来源后缀 `capacity_source=`/
-  `startup_target_source=`/`floor_target_source=`/`fixed_target_source=`/
-  `stall_*_source=` = `cli`|`default`）。
+  `event=cli.playback_options ...`，列出播放参数最终值、`startup_target_explicit`、
+  `stall_gate_source` 与 `adaptive`。
 - 后者是“参数到底生效没有”的启动期答案，**有意不受 JB 调试宏门控**；Release 现场也能用。
-- 来源后缀（`capacity_source=`/`startup_target_source=`/`floor_target_source=`/
-  `fixed_target_source=`/`stall_*_source=` = `cli`|`default`）由 parser 显式赋值；
-  显式传对应播放参数时打印 `cli`。`--floor-target-ms` 显式传 `0`
-  （关闭）也算 `cli`；`--fixed-target-ms 0`（自适应）同理。
+- 只有 `startup_target_explicit` 保留来源语义：显式传 `--startup-target-ms` 时为 true，
+  用于 fixed-target 模式下警告 startup target 会被忽略；其余旋钮不再记录 CLI/default 来源后缀。
 - 固定 target 生效时连接期另打一行 `event=client.playout_fixed_target`
   （`source=ms|legacy_four_slots`、`fixed_target_ms`、解析后的槽数、T_max/初始 target）。
 - `--packet-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），

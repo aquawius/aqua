@@ -265,7 +265,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 | 归属 | 证据 | 进一步动作 |
 |---|---|---|
 | **采集侧** | client `conceal_src` 增长；server `audio{cstate,qst}`、`capture{qe,q_ms,resume_gap_fr}` 显示采集事件；server `dsp.bc` 仍可能发 marker | 查采集设备/源断档/loopback quiescence；这是服务端没产生内容，客户端不能恢复；见 §5 |
-| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 `event=playout.target_eval`，需 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` + Debug 级别）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/WiFi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
+| **网络侧** | client `conceal_loss`、`late`、`oow` 增长；`po.gap_p99` 高（tail/stall 见 `event=playout.target_eval`，需 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` + Debug 级别）；server `dsp.paced` 正常、`dsp.drop/df/ef` 不涨；`net.rx` 有缺口 | 对比 LAN/Wi-Fi；查 AP/链路/省电/发送 pacing；T 只能覆盖到窗口上限 |
 | **播放侧** | `stream.xrun`/`pb.cb_over`/`pb.catchup` 增长；`arr2spk` 高；`stream.ep`/`out_buf` 异常；`lead` 正常但输出仍断 | 查端点周期、回调耗时、设备独占/共享、系统 SRC；降 T 不能修端点问题 |
 
 `arr2spk` 是“到达 → 出声”，**不含网络段**，也不是采集→出声；系统端点 SRC 的延迟不在账本里。
@@ -278,7 +278,7 @@ dsp{enc,bc,pub,drop,df,ef,paced,catchup,cu_reset,...}  编码/广播/发布/丢�
 
 | 结果 | 结论 | 去向 |
 |---|---|---|
-| 有线也断续 | 发送端/接收端代码、设备、系统调度 | 查 server `capture/dsp` 与 client `pb/stream`，不要先怪 WiFi |
+| 有线也断续 | 发送端/接收端代码、设备、系统调度 | 查 server `capture/dsp` 与 client `pb/stream`，不要先怪 Wi-Fi |
 | 有线干净、无线断续 | 链路层属性（AP/网卡/驱动/共存/省电） | 只能在“缓冲深度/延迟”之间取舍，见 §4.4 |
 | 两边都干净但听感差 | 不是网络丢包 | 看 `stream.xrun`、采集 quiescence、格式协商/系统 SRC |
 
@@ -354,13 +354,13 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 这一节记录的是**产品 miss 预算**，与控制/播放链路验收是两件事。控制/播放链路已 CLOSED；
 产品 miss 仍 OPEN，且是用户接受的残余，不写成“技术达标”、也不写成“播放已经修好”。
 
-代表性实网测量：WiFi 自然抖动、无代理、无注入，约 10.5 分钟：
+代表性实网测量：Wi-Fi 自然抖动、无代理、无注入，约 10.5 分钟：
 
 | 指标 | 数值 | 说明 |
 |---|---:|---|
 | miss | 271（按槽计），约 26/min | 整体约 25.8/min，远高于 1/min 预算 |
 | 采集侧 `conceal_src` | 147（54%） | 4 次服务端采集停滞簇，各 7–9 次 discontinuity、约 190ms；服务端 net drop = 0 |
-| 网络侧 `conceal_loss` | 124（46%，late=90） | WiFi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度最大值 51.1ms |
+| 网络侧 `conceal_loss` | 124（46%，late=90） | Wi-Fi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度最大值 51.1ms |
 | 闭合关系 | 271 = 147 + 124 | `miss = conceal_src + conceal_loss`，精确闭合 |
 | 网络真实丢包 | 0 | 不是丢包，是晚到/越窗 |
 | 其他 | `gap_ev=24`、`oow=0`、`reanc=0`、`freanc=0`、`epoch=8`、`drop=8` | 8 次 drop 全部是高水位修剪，不是越窗自激 |
@@ -408,13 +408,13 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 
 | 终态 | 触发 | 客户端表现 | 服务端表现 |
 |---|---|---|---|
-| `Degraded` | 控制面传输/会话死亡、UDP 判死、非设备后端错误 | `state=degraded`，控制线程 `StopDegraded`，`client.stop()`，退出码 1 | `state=degraded`，control tick 停 runtime，退出码 0（当前实现） |
-| `Fatal` | 播放/采集候选链耗尽或重试预算超限 | `pb.pstate=fatal`，`StopFatal`，退出码 1 | 采集切换 `Fatal`，停 session，退出码 0（当前实现） |
+| `Degraded` | 控制面传输/会话死亡、UDP 判死、非设备后端错误 | `state=degraded`，控制线程 `StopDegraded`，`client.stop()`，退出码 1 | `state=degraded`，control tick 停 runtime，退出码 1 |
+| `Fatal` | 播放/采集候选链耗尽或重试预算超限 | `pb.pstate=fatal`，`StopFatal`，退出码 1 | 采集切换 `Fatal`，停 session，退出码 1 |
 | 正常停止 | 用户 Ctrl+C 一次 | 正常 stop，退出码 0 | 正常 stop，退出码 0 |
 | 强制停止 | 第二次 Ctrl+C | `_Exit(128+signal)`，跳过清理，日志排空一次 | 同左 |
 
-判读时不要只看退出码：服务端的运行期终态是 0；客户端的 1 才表示运行期失败。两端都应看
-日志最后一屏的 `state`、`pb.pstate`、`pb.err`、`heartbeat_failed` 与 `state{ls,seq}`。
+两端运行期终态失败都返回 1，正常停止返回 0；仍应结合日志最后一屏的 `state`、
+`pb.pstate`、`pb.err`、`heartbeat_failed` 与 `state{ls,seq}` 判断原因。
 若进程被强杀/崩溃，日志可能被截断；`--log-file` 的逐条 flush 能保住已写部分，但不会补写
 未落盘内容。
 
@@ -449,8 +449,7 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 # client
 .\aqua_client_cli.exe --server-ip <server-ip> --log-level debug --log-file <client-log>
 
-# 复盘：汇总启动/流/故障/1Hz 指标/告警
-python scripts/analyze_cli_log.py <client-log> <server-log>
+# 复盘：筛选 event=<domain>.<action>、Client diag: 与 Server diag: 行
 ```
 
 需要逐包到达语料时再短时开：
@@ -522,7 +521,7 @@ heartbeat 改写 endpoint；音频包没有逐包 MAC。**不要把控制端口/
 6. `stale_events_dropped` 非零说明 provenance 过滤拦下过旧流事件，不是“采集丢了这么多”。
 7. `arr2spk` 不含网络段，也不是采集→出声；系统端点 SRC 的延迟不在账本里。
 8. 1Hz 诊断行不是事务；同一行内的字段不保证同一瞬间，也不是控制决策的输入。
-9. 服务端运行期终态退出码是 0（当前实现）；不要用退出码单独判断服务端故障，见 §6.2。
+9. 服务端与客户端运行期终态失败都返回 1，正常停止返回 0；原因仍需结合日志判断，见 §6.2。
 10. 静音/低能量不等于设备故障；loopback 无 render client 时静默是合法稳态。
 
 ## 10. 关联文档

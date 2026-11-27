@@ -143,8 +143,9 @@ struct RoutePolicy { RouteIntentOwner owner; RouteLossAction on_loss; optional<A
   引擎会重采样；只有 FAILED 才是 `FormatUnsupported`。当端点混音采样率/声道数与会话不同时，
   启动日志明确写出 `event=client.device_mix device_sample_rate_hz=… session_sample_rate_hz=…`
   （引擎在重采样，那段转换延迟不在账本里），`AudioStreamInfo.engine_resampling` 记录该事实。
-- AAudio：打开后回读实际 format/channels/sample_rate，必须与请求完全一致，否则
-  `FormatUnsupported`；AAudio 不查询端点格式，也不做应用侧转换。
+- AAudio：打开后回读实际 format/channels/sample_rate；encoding 与 channels 必须与请求
+  完全一致，否则 `FormatUnsupported`。sample_rate 可不同，由 AAudio/系统做 SRC；AAudio
+  不查询端点格式，也不做应用侧转换。
 - `PlaybackFormatStage` 只支持 identity 与 mono→stereo（同采样率、同编码、1→2 声道）；其它
   几何映射在启动期 `FormatUnsupported`，不会在 RT 路径上临时转换。当前生产装配按会话格式
   打开播放流，stage 实际是 identity；mono→stereo 是已实现但非默认装配的分支。
@@ -362,8 +363,8 @@ Switching
   `AAUDIO_ERROR_UNAVAILABLE`，自动以 `PERFORMANCE_MODE_NONE` 重试一次（有日志），避免因性能
   模式请求失败直接判死。
 - 路由权威为 `System` 时不调用 `setDeviceId`；为 `Application` 且 id 是 `"android:N"` 时调用。
-- 打开后回读 format/channels/sample_rate，必须与请求完全一致；`device_id` 回读为空表示
-  `UNSPECIFIED`（跟随系统），不能作为钉住 id。
+- 打开后回读 format/channels/sample_rate：encoding/channels 必须精确匹配，sample_rate
+  允许系统 SRC；`device_id` 回读为空表示 `UNSPECIFIED`（跟随系统），不能作为钉住 id。
 - AAudio 的 `frames_per_buffer` 只作为容量上限；实际 buffer size 由 AAudio 决定，本后端不设置。
 - error callback 与 `close()` 不同步：回调对象用 `shared_ptr` 保活，`stop()` 只移出成员，不
   join error callback；致命错误经事件回调投递到控制线程。

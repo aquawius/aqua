@@ -24,9 +24,9 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾，2026-11-28）**：Debug 与 Release 各 1102 个用例
-  全绿、0 disabled；串行运行通过。新增 JNI 错误截断、SourceClockTracker 并发发布、
-  播放启动事件归属与旧世代过滤四项回归；此前 min-envelope/±300ppm 与源时间线跳变基线见下一条。
+- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫，2026-11-28）**：Debug 与 Release 各 1109 个用例
+  全绿、0 disabled；串行运行通过。新增 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、
+  resync 失败终态、PCM 流归一化等回归；此前 P1 安全收尾见下一条。
 - Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +
@@ -84,7 +84,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   覆盖解析期与连接期两套 `T_max`；controller 覆盖 `fixed_initial_target_slots` 的
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
-  `event_eval_count` 恒 0、旧 C ABI 布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
+  `event_eval_count` 恒 0、core 内部 C++ 旧布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
   **本项未改 C ABI/JNI/wire**：core 的旧布尔仍表达历史 4 槽，不映射毫秒。
 - （历史）C API v2（`aqua_client_ms_config_t` + `create_ex`，ABI 2）已被 v3 硬切替换：
   单一 config + 5 组快照；旧结构体/present 位图/扁平数组不再存在。
@@ -95,8 +95,8 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   F 不再出现在 GUI（只由 core 派生并显示为每包毫秒）；连接失败时状态栏直接显示
   `ClientRuntime::last_start_error()`（TCP 不可达 / 服务器拒绝格式等），不再只写
   "详见运行日志"。旧 `jb_*` 迁移与
-  `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core/C API 的旧字段语义
-  不由 GUI 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
+  `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core 内部 C++ 旧布尔语义
+  不由 GUI/CLI/C API 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
   （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
   默认 Opus 码率（32..320 kbps 下拉，客户端未指定时下发）、
@@ -156,13 +156,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ### 4.2 产品 miss OPEN（用户接受的残余）
 
-代表性实网测量：WiFi 自然抖动、无代理无注入、约 10.5 分钟。结果：
+代表性实网测量：Wi-Fi 自然抖动、无代理无注入、约 10.5 分钟。结果：
 
 | 指标 | 数值 | 说明 |
 |---|---|---|
 | miss | 271（按槽计），约 26/min | 整体约 25.8/min；远高于 1/min 预算 |
 | 其中采集侧 `conceal_src` | 147（54%） | 4 次服务端采集停滞簇，各 7–9 次 discontinuity / ~190ms；服务端 net drop = 0 |
-| 其中网络侧 `conceal_loss` | 124（46%，late=90） | WiFi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度 `span_max` 51.1ms |
+| 其中网络侧 `conceal_loss` | 124（46%，late=90） | Wi-Fi 抖动上尾 vs 约 12ms 的薄 T（地板主导）；到达跨度 `span_max` 51.1ms |
 | 闭合关系 | 271 = 147 + 124 | `miss = conceal_src + conceal_loss`，精确闭合 |
 | 网络真实丢包 | 0 | 不是丢包，是晚到/越窗 |
 | 其他 | gap_ev=24、oow=0、reanc=0、freanc=0、epoch=8、drop=8（高水位） | 越窗自激未复现，控制正常 |
@@ -220,7 +220,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 完整清单与重开条件在 [known_issues.md](known_issues.md)；这里只列影响状态判断的项：
 
 1. **P2 产品 miss（OPEN）**：约 26/min，用户接受；不是 ≤1/min 达标。
-2. **采集侧源断档（54%）**：P4 接受残余；根因（WiFi 负载/DPC、播放器 glitch、loopback
+2. **采集侧源断档（54%）**：P4 接受残余；根因（Wi-Fi 负载/DPC、播放器 glitch、loopback
    伪影）未定位，需在开启 P4 时再查。
 3. **网络侧估计上尾（46%）**：P3 未启动；最坏合成刺激的失败证据保留。
 4. **100ms 级抖动**：修正后的 desired 会超过窗口容量，需要弹性容量；未实现，不声称可用。
@@ -282,14 +282,13 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
 - **命名**：内部 `jb_*` → `playout_*` / `estimator_*`；CLI 12 个 `--jb-*` 硬切为
   无别名的播放旋钮（P5 再整理为 `--capacity-ms` / `--stall-threshold-ms` 等短名）；
-  测试文件按被测类归位。核心/CLI 的 `jb` 已归零；C ABI/JNI 的旧字段保留，
-  GUI 的 `jb_*` 持久化键已在 2026-11-27 的 `settings_version=3` 中删除。
+  测试文件按被测类归位。核心/CLI 的 `jb` 已归零；C ABI/JNI 已切 v3 单一代际，
+  旧槽/包周期字段删除；GUI 播放参数的旧槽/包周期键已在 `settings_version=3` 硬切。
 - **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
   `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
   与 CLI log-level 解析收编。
 - **日志**：自由文本统一 `event=<domain>.<action> key=value`（678 个带字面量调用点，
-  0 例外）；1Hz 快照 15 个块的键名规范化并固定键序；`analyze_cli_log.py` 兼容新旧
-  两代日志（旧语料输出逐字节不变）。
+  0 例外）；1Hz 快照 15 个块的键名规范化并固定键序。
 - **风格**：`.clang-format` 改为如实描述既有风格（残余 628→364 处，明确不做全库
   重排）；补 20 个缺失的 IWYU include；`#pragma once` 归零。
 - **测试**：971 → 964（删 PacketStoreAudit −7、删临时哨兵 −1）；0 disabled；

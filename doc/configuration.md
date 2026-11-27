@@ -56,8 +56,9 @@ false；48kHz s24 等编码同理（Opus 只吃 s16/f32 输入）。
 
 Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做
 一次流式 SRC。PCM 会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读
-不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI 允许端点混音由系统转换，
-AAudio 要求完全一致，否则 `FormatUnsupported`）。
+不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI 允许端点混音由系统转换；
+AAudio 要求 encoding/channels 完全一致，sample_rate 允许系统 SRC；硬约束不符返回
+`FormatUnsupported`）。
 
 Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
@@ -208,7 +209,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `aqua_core/include/aqua/runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 的旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API 已改用固定毫秒目标） |
+| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 内部 C++ 旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API/GUI 均改用固定毫秒目标） |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
@@ -297,7 +298,7 @@ initial_target = prefill_target = reset_target = fixed_slots
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
 `--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
-core 的旧布尔 `playout_adaptive_target=false`（C ABI/历史兼容路径）是**历史 4 槽**模式，
+core 内部 C++ 兼容布尔 `playout_adaptive_target=false` 是**历史 4 槽**模式，
 不是毫秒映射；CLI、C API v3 与 GUI（`settings_version=3`）都不写这个布尔。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
@@ -367,7 +368,7 @@ reorder 不能经地板抬高 target。地板仍钳到 `T_max`：raw drift 不�
 | 渲染断流判据 | 相邻 pull 间隔 > 100ms；运行期按端点几何覆盖 | `playout_policy.h` `restart_gap_ms` |
 | 恢复时 lead 超 target 才动手 | 15 ms | `playout_policy.h` `restart_lead_ms` |
 | 速率执行器死区 | 3 ms（仅纯 P/u16 路径） | `audio/playback/playout/rate_actuator.h` `deadband_ms` |
-| 速率上限（u16 legacy PI/P） | ±1% | `rate_actuator.h` `max_ratio` |
+| 速率上限（u16 legacy 纯 P） | ±1% | `rate_actuator.h` `max_ratio` |
 | 速率上限（u64 生产） | ±300ppm（≈0.5 音分） | `rate_actuator.h` `max_ratio_u64` |
 | 速率时间常数 | 5000 ms | `rate_actuator.h` `time_constant_ms` |
 | 速率变化斜率 | 1%/s（u64 输出仍受 ±300ppm 限幅） | `rate_actuator.h` `slew_per_second` |
@@ -384,7 +385,7 @@ target 阶跃瞬态也在听阈下；u16 冻结路径仍为 ±1%。速率控制�
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
 | `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
-| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + C ABI 旧字段默认值（CLI 已不暴露包周期） |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + core 内部 C++ 兼容字段默认值（CLI/C API 均不暴露包周期） |
 | `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
 | `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout_config.h`；配置/CLI 的 auto 哨兵 |
 | `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout_config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
@@ -412,7 +413,7 @@ u64 生产路径不同：
 |---|---|
 | 控制状态 | 槽（`current_target_slots_`） |
 | 速率环 | 纯 P，无积分/前馈 |
-| 上界 | `capacity − 2×packet_ms` |
+| 上界 | `capacity − 2` 槽（T_max） |
 | 涨 / 跌 | 2 票上涨 / 6 票下降，每次 1 槽 |
 | 控制态帧 | 无 |
 | 漂移地板 / reserve | 无（`drift_floor_ms ≡ 0`、reserve ≡ 0） |
@@ -526,7 +527,8 @@ error/settle 两套窗口，不动跟随额度。
 - `--disable-rate-control`：cxxopts 布尔，默认 false；传 `--disable-rate-control` 即
   `config.playout_rate_control = false`。它是唯一开关，没有正向形式；省略即保持速率
   控制开启，显式 `--disable-rate-control=false` 等价于省略。
-- `--stall-peak-cap-ms` / `--stall-decay-ms-per-s`：**0 = 关闭对应机制**，负值 = 用内置默认。
+- `--stall-peak-cap-ms`：`0` = 关闭 stall 峰值项；负值 = 用内置默认。
+- `--stall-decay-ms-per-s`：`0` = 峰值永久保持（不是关闭衰减机制）；负值 = 用内置默认。
 - `--stall-threshold-ms`：**毫秒是权威口径**。默认 `-1` = auto
   (`max(5 × packet_ms, 15ms)`)；`0` = 关检测（裸 RFC 3550，唯一 A/B 开关）；
   `>0` = 精确物理门，**不套 15ms 下限**（显式就是显式，10 就是 10ms）；任意负值都是
@@ -534,10 +536,9 @@ error/settle 两套窗口，不动跟随额度。
   （约 7–11ms）重叠，会按原值生效但启动期打一次
   `event=client.stall_gate_below_floor`。旧拼写 `--playback-stall-threshold`（包周期）
   **已硬切移除**，按未知选项失败。
-- C ABI 的旧包周期字段 `jb_stall_threshold_packets` /
-  `estimator_stall_threshold_packets` 仍保留兼容：毫秒字段 `>= 0` 时它被忽略；
+- core 内部 C++ 兼容字段 `estimator_stall_threshold_packets` 仍保留：毫秒字段 `>= 0` 时它被忽略；
   毫秒字段为 auto 哨兵时才回退，`>0` = `max(packets × packet_ms, 15ms)`、`0` = 关、
-  其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §8）。
+  其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §7.3）。
 - 所有浮点数值项（`--request-packet-ms`、播放参数的毫秒/百分比项、
   `--test-drop-audio-percent`、`--endpoint-padding-periods`）必须有限：
   `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义
@@ -564,7 +565,7 @@ error/settle 两套窗口，不动跟随额度。
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
   - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
     core 的旧布尔 `playout_adaptive_target=false` 仍保留 4 槽语义（不是毫秒映射，
-    只作 C ABI/历史兼容；GUI v3 不再写它）。
+    只作 core 内部 C++ 兼容；CLI、C API v3 与 GUI v3 都不写它）。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -609,7 +610,7 @@ Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第�
 | `low_latency` | AAudio 性能模式 | 0 = NONE，非 0 = LOW_LATENCY（都 SHARED） |
 | `concealment` | 掩盖总开关 | 1 = 开（默认） |
 | `splice` | 接缝 crossfade | 1 = 开（默认） |
-| `rate_control` | u64 ±300ppm / u16 ±1% 速率执行器 | 1 = 开（默认） |
+| `rate_control` | u64 ±300ppm 速率执行器（u16 ±1% 仅为 core 内部冻结兼容路径） | 1 = 开（默认） |
 
 App 的预设是产品值（见 [android.md](android.md) §5.1），不随 core 默认自动漂移；
 core 的播放窗口默认值见 §4。

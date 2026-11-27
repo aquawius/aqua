@@ -171,13 +171,12 @@ target trace（末尾追加，只观察）：
 `playout_decision`（回答"target 为什么是这个值"）：
 `adaptive`、`fixed_target_ms`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、
 `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
-`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，C ABI
-`playout_adaptive_target=false`（GUI 旧布尔），或 GUI 的毫秒固定目标）；此时 `fixed_target_ms` 是请求的
+`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，GUI 的毫秒固定目标，
+或 core 内部 C++ 兼容布尔 `playout_adaptive_target=false`）；此时 `fixed_target_ms` 是请求的
 毫秒值（旧 4 槽模式为 0），自适应评估不运行。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
 `event=playout.target_eval` / `event=playout.target_chg` 行（见 §8；
-`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。C API 旧
-`jitter_control.desired_slots` 没有数据来源，恒为 0。`playout_decision` 组本身仍不由
+`AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。`playout_decision` 组本身仍不由
 CLI 的 1s 行渲染；同一秒内的 `tail`/`stall` 输入以 `event=playout.target_eval` 行
 （5s 网格 + stall 事件触发节奏）为准。
 
@@ -485,8 +484,6 @@ led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 |---|---|---|
 | `injected_audio_drops` / `--test-drop-audio-percent` | 0 | 测试注入：到达 estimator 之后按序号哈希丢包，只影响播放观察，不改变 target |
 | `--test-force-target-slots` | 0 | 测试钩子：强制 T 设定值，绕过 5s 评估与投票；不在快照里 |
-| `jitter_control` 旧组（`desired_slots`、水位带、episode 等） | 0 | TargetController 已删除，仅保留 ABI；多数字段无来源 |
-| `jitter_buffer` 旧组 | 部分映射 | 只搬有来源的计数（water/used/capacity/reanchor/pull 等）；`push_*`、`fill_episodes`、`drop_episodes`、`episode_state` 等为 0；`push_rejected_late` 实际映射 `po.late_slots`，`fill_corrected_slots` 映射 `po.fill_slots` |
 | u16 路径相关字段 | 0 哨兵 | `reanchor_src` / `reanchor_suppressed` 只在 u16 对账；`arrival_ahead_slots` 仅 u64 有效 |
 | 三个 RT/决策日志宏 | OFF | Debug preset 打开；Release preset 关闭；不能作为生产基线 |
 
@@ -498,7 +495,6 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 桌面 CLI/GUI 直接链接 core。server 诊断快照没有 C API。C API 的职责是
 "把 ClientRuntime 的快照搬过 C 边界"，不是第二套诊断模型。
 
-### 7.2 两套契约并存
 ### 7.2 单一契约：五组模块化快照
 
 C API v3 已删除扁平 `aqua_client_diagnostics_t`、旧的 `jc` / `playback` / `store`
@@ -570,7 +566,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 前缀 / 位置 | 级别与门控 | 何时出现 / 用途 |
 |---|---|---|
-| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置（含 `fixed_target_ms`/`adaptive`）、播放参数最终值与来源后缀（`cli`\|`default`，显式传参即 `cli`；固定 target 的来源后缀是 `fixed_target_source`）；stall 门行为 `stall_threshold_ms`（毫秒权威值/auto 哨兵）+ `stall_threshold_source`（`cli`\|`default`）+ `stall_gate_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
+| `event=cli.logging` / `event=cli.config` / `event=cli.playback_options` | Info / Debug，无宏 | client 启动期落盘路径、完整生效配置（含 `fixed_target_ms`/`adaptive`）、播放参数最终值与 `startup_target_explicit`；stall 门行为 `stall_threshold_ms`（毫秒权威值/auto 哨兵）+ `stall_gate_source`（`auto`\|`exact`\|`legacy_packets`\|`disabled`） |
 | `event=client.config` | Debug | client 运行期配置（容量、startup-target、心跳、播放设备） |
 | `event=client.playback_ready` | Debug | 会话几何、槽数、解码器建立 |
 | `event=client.playout_store` | Info | 播放窗口 prefill / capacity |
@@ -679,8 +675,8 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 ### 8.4 事件词汇表
 
 原始日志是**机器/grep 口径**：一行一条事实、`event=` 必须是第一个 token；
-人读汇总用 `python scripts/analyze_cli_log.py <logs>`（脚本按格式分流：
-`event=` 行只匹配事件正则，事件化日志格式之前的旧行仍匹配旧散文正则，两代日志都能读）。
+人读汇总直接筛选 `event=<domain>.<action>` 行与 `Client diag:` / `Server diag:` 快照行；
+仓库不提供日志分析脚本。
 由引号包起来的自由文本值（`err=`/`message=`/`detail=`/`file=`/`name=`/`device=` 等）
 一律先过 `aqua::log_quote()`：它把 `\` 与 `"` 转义成 `\\` / `\"`，值内出现引号也不会
 提前终止 k=v 解析。每域的主要 action 与键：

@@ -31,7 +31,7 @@ UDP datagram（transport strand）
                   ├─ 接缝/恢复淡化（约 1.33ms）
                   ├─ Recover 状态机：Content/Conceal/Starved/SourceSilence/DropToTarget/Resync
                   └─ 高水位 / 越窗 / 卡死 / hold 超时 → DropToTarget（只改播放头与 floor）
-              → 速率执行器（u64 ±300ppm；u16 ±1%，PI + 漂移前馈，slew 限幅，分数重采样）
+              → 速率执行器（u64 ±300ppm，PI + 漂移前馈；u16 ±1% 纯 P；均 slew 限幅）
               → PlaybackFormatStage（会话 → 端点几何；identity 或 mono→stereo）
       → WASAPI / AAudio 设备缓冲
 ```
@@ -113,7 +113,7 @@ UDP datagram（transport strand）
 2. `SourceClockTracker::observe(...)`，并发布快照（playhead/loss/deficit 从现有原子访问器读，
    不反写 controller/store/estimator）；
 3. 自适应开启时 `PlayoutController::update_target(TargetInput, arrival_ns)`；固定 target
-   模式（`--fixed-target-ms > 0`，或 C ABI 的旧固定布尔）**不调用**它，
+   模式（`--fixed-target-ms > 0`，或 core 内部 C++ 旧固定布尔）**不调用**它，
    estimator/tracker 仍照常观测（诊断可用），但观测结果不进 T。
 
 到达时间戳在 transport strand 的 handler 内取 `steady_clock::now()`，包含 strand 派发排队
@@ -133,8 +133,8 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
   `>0` = 精确物理门，不套 15ms 下限。到达间隔的 `excess = 到达间隔 − 发送时间轴间隔`
   严格超出门即判 stall；该 `excess` 刷新 `stall_peak_ms`，无新 stall
   时按 `20ms/s` 线性衰减。stall 不进 RFC 3550 J；峰值由 target 的 stall 项补回。
-  C ABI 的旧包周期字段只在 auto 哨兵下回退（见
-  [configuration.md](configuration.md) §8）；组件 `JitterEstimator` 只收最终毫秒门，
+  core 内部 C++ 兼容包周期字段只在 auto 哨兵下回退（见
+  [configuration.md](configuration.md) §7.3）；组件 `JitterEstimator` 只收最终毫秒门，
   不再自己乘包周期或套地板。门 = `0` 时没有 stall 分类，`stall_peak_ms` 恒 0，
   因此 §5.3 的 30ms stall 事件触发评估永远不会发生（回到纯 5s 网格）。
 - RFC 3550 J 是均值型观测量，默认 stall 门开启时只收 `normal + loss_delay`；`pure_loss`
@@ -411,9 +411,10 @@ initial_target = prefill_target = reset_target = fixed_slots
 - 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；
   `init_target_ms` 与 `target_ms` 都显示解析后的固定值；连接期 `event=client.playout_fixed_target`
   记录 `source=ms|legacy_four_slots` 与槽数。
-- **core 的旧布尔不是这条路径**：`playout_adaptive_target=false`（GUI 兼容）仍是历史**固定 4 槽**
-  （`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），不映射到毫秒值；CLI 与 C API
-  都不写这个布尔。旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项。
+- **core 的旧布尔不是这条路径**：`playout_adaptive_target=false` 仅是 core 内部 C++ 兼容路径，
+  仍是历史**固定 4 槽**（`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），
+  不映射到毫秒值；CLI、C API v3 与 GUI v3 都不写这个布尔。旧 CLI 拼写
+  `--playback-fixed-target` 已硬切为未知选项。
 
 ## 6. 播放 RT：pull 的硬动作
 
@@ -689,8 +690,9 @@ SSRC 的触发器（重发起 = 新会话 = 新 runtime），该路径基本只�
   不同（`IsFormatSupported` 返回 S_FALSE 时由引擎重采样），日志会明确写出
   `event=client.device_mix device_sample_rate_hz=… session_sample_rate_hz=…`（引擎在重采样，
   那段转换延迟不在账本里）。
-  AAudio 则要求实际 format/channels/sample_rate 与请求完全一致，否则 `FormatUnsupported`；
-  AAudio 不查询端点格式，也不设置 buffer size（`frames_per_buffer` 只是容量上限）。
+  AAudio 则要求实际 encoding/channels 与请求完全一致，sample_rate 允许系统 SRC；不匹配
+  返回 `FormatUnsupported`。AAudio 不查询端点格式，也不设置 buffer size
+  （`frames_per_buffer` 只是容量上限）。
 - `PlaybackFormatStage` 只处理 identity 与 mono→stereo；其它几何映射在 configure 期失败。
   当前生产装配按会话格式打开流，stage 实际是 identity；mono→stereo 是已实现的映射能力，
   不是当前默认播放路径会走到的分支。
@@ -763,7 +765,7 @@ Stopping
 | 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout/playout_policy.h` |
 | 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
 | 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
-| 速率执行器（u64 ±300ppm / u16 ±1% PI/P/EWMA） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
+| 速率执行器（u64 ±300ppm，PI + 漂移前馈；u16 ±1% 纯 P） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
 | 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
 | store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
