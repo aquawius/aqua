@@ -496,21 +496,23 @@ void draw_connection_card(UiState& s)
                     s.pin_device = true;
                 }
                 // 播放中选择设备 = 立即切换，而不是只改下次连接的起步目标。
-                // 候选链与回滚都在 core 里；切换失败时 UI 状态不动，实际输出设备
-                // 由下一帧快照带回来（可能已是降级后的系统默认）。
+                // 候选链与回滚都在 core 里；请求进入独立控制线程，实际结果由
+                // 诊断快照与运行日志呈现，UI 不等待设备事务。
                 if (switching) {
                     if (i == 0) {
                         if (client_session().set_playback_device(std::nullopt)) {
-                            log_buffer().append(kLogInfo, "playback device: following system default");
+                            log_buffer().append(kLogInfo,
+                                "playback device: switch requested (follow system default)");
                         }
                     } else {
                         const std::string name = devices.names[static_cast<std::size_t>(i)];
                         if (client_session().set_playback_device(
                                 devices.ids[static_cast<std::size_t>(i)])) {
-                            log_buffer().append(kLogInfo, "playback device switched: " + name);
+                            log_buffer().append(kLogInfo,
+                                "playback device: switch requested: " + name);
                         } else {
                             log_buffer().append(kLogWarn,
-                                "playback device switch failed: " + name + " (see run log)");
+                                "playback device switch request rejected: " + name);
                         }
                     }
                 }
@@ -564,8 +566,8 @@ void draw_connection_card(UiState& s)
                       aqua::audio::AudioDeviceId(s.device_id))
                 : client_session().set_playback_device(std::nullopt);
             log_buffer().append(ok ? kLogInfo : kLogWarn,
-                ok ? "playback device: pin state applied"
-                   : "playback device: pin state change failed (see run log)");
+                ok ? "playback device: pin state change requested"
+                   : "playback device: pin state change request rejected");
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (!pin_meaningful) {

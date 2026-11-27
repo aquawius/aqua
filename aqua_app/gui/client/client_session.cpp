@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
-#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -267,13 +266,10 @@ void ClientSession::disconnect()
         runtime = runtime_;
         ioc = io_context_;
     }
-    // 已连接时 stop() 很快（取消 I/O），可以从 UI 线程调。
-    // 握手期（start 阻塞在 TCP 握手上）不能调：stop() 会等 start() 让出
-    // lifecycle_mutex_，UI 就冻住了——那种情况只置 stop_requested_，由 worker
-    // 在 start() 返回后自己收尾。这里只压 io_context，让已排队的 handler 立刻
-    // 退出（不会打断正在跑的 start()）。
-    if (runtime != nullptr && !handshaking_.load(std::memory_order_acquire)) {
-        runtime->stop();
+    // UI 只发停止意图；runtime->stop() 可能等待控制线程的设备事务，必须由
+    // worker 在 join control 线程后执行，不能阻塞 UI。
+    if (runtime != nullptr) {
+        runtime->wake_control();
     }
     if (ioc != nullptr) {
         ioc->stop();
@@ -289,39 +285,24 @@ SessionSnapshot ClientSession::poll() const
 
 bool ClientSession::set_playback_device(std::optional<aqua::audio::AudioDeviceId> target)
 {
-    // 运行期切换输出设备（连接卡片的下拉框，播放中点哪台就切到哪台）。
-    // 与 C API / Android 的做法同构：UI 线程直接调 core 的
-    // ClientRuntime::set_playback_device——它内部走 lifecycle_mutex_ 串行化，
-    // 且只在 Running 状态接受；完整候选链（目标 → 上一个 → 系统默认）与回滚都在
-    // PlaybackManager 里，UI 不需要（也不该）自己实现降级逻辑。
-    // runtime_ 用 shared_ptr 拷出来再调：worker 收尾与本次调用并发时对象不会被
-    // 就地析构（同 disconnect() 的理由）。
     std::shared_ptr<aqua::runtime::ClientRuntime> runtime;
     {
         std::lock_guard lock(mutex_);
         runtime = runtime_;
     }
-    if (runtime == nullptr) {
+    if (runtime == nullptr || stop_requested_.load(std::memory_order_acquire)
+        || runtime->state() != aqua::runtime::RuntimeState::Running) {
         return false;
     }
-    const auto result = runtime->set_playback_device(std::move(target));
-    if (!result.has_value()) {
-        // NotRunning = 连接已断 / 还没起来：调用方（卡片）自己按阶段决定要不要提示，
-        // 这里只把"没切成"的事实返回。
-        return false;
+    {
+        std::lock_guard lock(switch_mutex_);
+        if (switch_pending_) {
+            return false;
+        }
+        pending_switch_ = std::move(target);
+        switch_pending_ = true;
     }
-    // 事务"完成"不等于"目标达成"：RolledBack / FellBackToSystem 也是完成。
-    // 把真实 outcome 写进日志，界面只把 Switched 当成功，其余按降级提示；
-    // 实际输出设备始终由下一帧诊断快照带回来。
-    aqua::log_info_fmt("event=gui.playback_switch outcome={} err={} duration_ms={}",
-        aqua::audio::switch_outcome_name(result->outcome),
-        aqua::audio::audio_error_name(result->last_error), result->duration_ms);
-    if (result->outcome != aqua::audio::SwitchOutcome::Switched) {
-        aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
-            aqua::audio::switch_outcome_name(result->outcome),
-            aqua::audio::audio_error_name(result->last_error));
-        return false;
-    }
+    runtime->wake_control();
     return true;
 }
 
@@ -434,6 +415,11 @@ void ClientSession::worker_main(SessionConfig config)
             runtime_ = runtime;
             io_context_ = ioc;
         }
+        {
+            std::lock_guard lock(switch_mutex_);
+            pending_switch_.reset();
+            switch_pending_ = false;
+        }
 
         // 首次连接的"正在连接 …"由 connect() 立即发布（UI 要立刻有反馈）；
         // 重连场景在这里补一条，带上第几次。
@@ -444,32 +430,7 @@ void ClientSession::worker_main(SessionConfig config)
                     + std::to_string(kMaxReconnectAttempts) + " 次）");
         }
 
-        // RAII 复位：start() 若抛异常（bad_alloc 等），裸 store(false) 会被跳过，
-        // handshaking_ 永久为 true ⇒ disconnect() 永远不敢调 stop()，UI 卡在
-        // "断开中"。用守卫保证任何退出路径都复位。
-        //
-        // ⚠️ 守卫的**作用域必须只覆盖 start()**：早先把它声明在 for(;;) 体里，
-        // 于是它一直活到本轮迭代结束（ioc->run() 返回之后）——handshaking_ 在
-        // 整个**已连接**期间都是 true。而 disconnect() 靠这个标志决定能不能调
-        // runtime->stop()（握手期不能调，会等 start() 让出 lifecycle_mutex_），
-        // 于是"已连接时从 UI 线程停 core"这条路径被彻底关掉了：断开后只能等
-        // worker 自己收尾，UI 侧的"已连接时 stop() 很快"承诺失效。
-        // 现在用独立作用域把守卫限制在握手窗口内。
-        bool started = false;
-        {
-            struct HandshakeGuard {
-                std::atomic<bool>& flag;
-                explicit HandshakeGuard(std::atomic<bool>& f) noexcept : flag(f)
-                {
-                    flag.store(true, std::memory_order_release);
-                }
-                ~HandshakeGuard() { flag.store(false, std::memory_order_release); }
-                HandshakeGuard(const HandshakeGuard&) = delete;
-                HandshakeGuard& operator=(const HandshakeGuard&) = delete;
-            };
-            const HandshakeGuard handshake_guard(handshaking_);
-            started = runtime->start();
-        }
+        const bool started = runtime->start();
 
         if (!started) {
             // 用户在这轮握手期间点了取消：按"已断开"收尾，不要报"连接失败"
@@ -503,7 +464,8 @@ void ClientSession::worker_main(SessionConfig config)
 
         last_failure.clear();
         // 连接成功但用户在握手期间已请求断开 → 直接收尾。
-        if (stop_requested_.load(std::memory_order_acquire)) {            runtime->stop();
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            runtime->stop();
             clear_runtime_handles();
             publish(UiPhase::Idle, "已断开");
             break;
@@ -546,29 +508,90 @@ void ClientSession::worker_main(SessionConfig config)
             aqua::log_info_fmt("event=gui.data_plane plane={}", plane);
         }
 
-        // ---- 控制循环：500ms 一拍，先发诊断快照再裁决终态 ----
+        // ---- 控制循环：独立线程，设备事务不得阻塞网络 io_context ----
         auto terminal = aqua::runtime::ClientRuntime::ControlPoll::Continue;
-        auto timer = std::make_shared<asio::steady_timer>(*ioc);
-        std::function<void(const asio::error_code&)> tick;
-        tick = [this, &terminal, &tick, timer, runtime, ioc](
-                   const asio::error_code& ec) {
-            if (ec || stop_requested_.load(std::memory_order_acquire)) {
-                return; // ioc 停止 / 用户断开：不再续拍，run() 随后返回
-            }
-            publish_diagnostics(runtime->take_diagnostics_snapshot());
-            const auto verdict = runtime->poll_control();
-            if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
-                terminal = verdict;
-                runtime->stop();
-                ioc->stop();
-                return;
-            }
-            timer->expires_after(kControlTick);
-            timer->async_wait(tick);
-        };
         const auto session_started = std::chrono::steady_clock::now();
-        tick(asio::error_code { });
+        std::jthread control_thread([this, runtime, ioc, &terminal](std::stop_token st) {
+            const auto poll_once = [&]() -> bool {
+                std::optional<aqua::audio::AudioDeviceId> switch_target;
+                {
+                    std::lock_guard lock(switch_mutex_);
+                    if (switch_pending_) {
+                        switch_target = std::move(pending_switch_);
+                        pending_switch_.reset();
+                        switch_pending_ = false;
+                    }
+                }
+                if (switch_target) {
+                    const auto result = runtime->set_playback_device(*switch_target);
+                    if (!result.has_value()) {
+                        aqua::log_warn_fmt("event=gui.playback_switch_failed err={}",
+                            aqua::audio::audio_error_name(result.error()));
+                    } else {
+                        aqua::log_info_fmt("event=gui.playback_switch outcome={} err={} duration_ms={}",
+                            aqua::audio::switch_outcome_name(result->outcome),
+                            aqua::audio::audio_error_name(result->last_error),
+                            result->duration_ms);
+                        if (result->outcome != aqua::audio::SwitchOutcome::Switched) {
+                            aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
+                                aqua::audio::switch_outcome_name(result->outcome),
+                                aqua::audio::audio_error_name(result->last_error));
+                        }
+                    }
+                }
+                publish_diagnostics(runtime->take_diagnostics_snapshot());
+                const auto verdict = runtime->poll_control();
+                if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
+                    terminal = verdict;
+                    runtime->stop();
+                    ioc->stop();
+                    return false;
+                }
+                return true;
+            };
+
+            auto next = std::chrono::steady_clock::now() + kControlTick;
+            while (!st.stop_requested()
+                && !stop_requested_.load(std::memory_order_acquire)) {
+                bool switch_pending = false;
+                {
+                    std::lock_guard lock(switch_mutex_);
+                    switch_pending = switch_pending_;
+                }
+                if (switch_pending) {
+                    if (!poll_once()) {
+                        return;
+                    }
+                    continue;
+                }
+                const auto remaining = next - std::chrono::steady_clock::now();
+                auto shard = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
+                shard = std::clamp(shard, std::chrono::milliseconds { 0 },
+                    std::chrono::milliseconds { 50 });
+                const bool event = runtime->wait_control_wake(shard);
+                if (st.stop_requested()
+                    || stop_requested_.load(std::memory_order_acquire)) {
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= next) {
+                    next = now + kControlTick;
+                    if (!poll_once()) {
+                        return;
+                    }
+                } else if (event) {
+                    if (!poll_once()) {
+                        return;
+                    }
+                }
+            }
+        });
         ioc->run();
+        control_thread.request_stop();
+        runtime->wake_control();
+        if (control_thread.joinable()) {
+            control_thread.join();
+        }
         runtime->stop(); // 幂等：终态裁决已经停过也不会重复做事
         clear_runtime_handles();
 

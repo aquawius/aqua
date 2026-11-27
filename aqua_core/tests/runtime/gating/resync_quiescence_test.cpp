@@ -132,7 +132,7 @@ TEST(ResyncQuiescenceTest, FinishCancelsPendingQuiescence)
 }
 
 // 超时契约：2s（> 单 push handler 最坏执行时间 + strand 积压排空两个数量级；
-// > GUI 500ms control tick，control==ioc 时 drain 必然有机会在窗口内运行）。
+// > 500ms control tick，drain 在窗口内必然有机会运行）。
 TEST(ResyncQuiescenceTest, TimeoutContract)
 {
     EXPECT_EQ(ResyncQuiescence::kQuiesceTimeout, 2000ms);

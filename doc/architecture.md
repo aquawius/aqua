@@ -236,7 +236,7 @@ UDP datagram（transport strand）
   - CLI server：专用 control jthread，500ms 驱动 `service_capture_switching`；
   - C API：内部 control 线程，500ms 监督 tick；
   - GUI server：专用 control jthread，500ms 驱动 `service_capture_switching`（与 CLI 一致）；
-  - GUI client：会话循环里的 500ms 定时器（仍在 runtime io_context 上，见 §12）。
+  - GUI client：专用 control jthread，500ms tick + 事件唤醒；设备切换请求排队到该线程。
 - 控制线程只做短事务；网络 ioc 只留收包/发包/心跳/发送泵。设备枚举/切换的数百毫秒
   阻塞不得落在网络 ioc 上，否则收包停摆、心跳 ACK 停发，被对端读成网络抖动。
 
@@ -271,7 +271,7 @@ UDP datagram（transport strand）
 C API：库内 `io_thread`（跑 io_context 与 UDP/timer）+ `control_thread`（500ms 监督 tick），
 调用方线程可随时取快照；线程在 runtime 之前声明、逆序 join。GUI server：runtime io_context
 跑在会话线程上，控制 tick 在独立 jthread（与 CLI 同构）；GUI client：runtime io_context
-跑在自己的会话线程/主循环上，控制 tick 也在同一 ioc 的定时器上（§12）。
+跑在会话线程上，控制 tick 与设备切换在另一个独立 jthread 上。
 
 ### 7.3 strand 与串行域
 
@@ -503,19 +503,16 @@ RT 线程”的设计。
    - WASAPI 采集循环在 `DATA_DISCONTINUITY` 分支的日志只在 `AQUA_SERVER_RT_DEBUG_LOG`
      打开时存在（生产默认关闭）；打开后是同步写日志（sink 带锁），不能作为性能基线。
    `notify_one` 在故障/切歌时成簇触发，是 xrun 的潜在来源，未移除。
-2. **GUI client 的控制 tick 仍在自己的 io_context 上**：设备枚举/切换的同步阻塞会短暂
-   占用该 ioc，可能延迟同 ioc 上的收发。GUI server 已把控制 tick 移到专用 jthread
-   （与 CLI 一致），GUI client 的深度改造未做。
-3. **到达时间戳包含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，
+2. **到达时间戳包含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，
    包含 strand 排队与 IOCP 完成 dequeue 的延迟；实测 p99≈16–22µs，远低于 0.5ms 门限，
    因此不修代码，只在仿真 harness 里参数化建模。
-4. **resync 编排在生产没有触发器**：会话内既不变格式也无变 SSRC；真实重发起 = 新会话 =
+3. **resync 编排在生产没有触发器**：会话内既不变格式也无变 SSRC；真实重发起 = 新会话 =
    新 runtime。`PushGate`/resync 路径由合成回归测试覆盖，生产代码保留但基本不执行。
-5. **u16 旧路径冻结**：只用于冻结回归，不是产品行为；生产恒走 u64 精确媒体路径。
-6. **协议 v4 采集块字段未上线**：几何地板用观测到的到达间隔 P99 估计采集块，未建立时
+4. **u16 旧路径冻结**：只用于冻结回归，不是产品行为；生产恒走 u64 精确媒体路径。
+5. **协议 v4 采集块字段未上线**：几何地板用观测到的到达间隔 P99 估计采集块，未建立时
    退回 10ms 名义值；不在当前路线图。
-7. **控制面协议没有推送**：服务端不能主动通知格式/流变化；重协商只有断开后重新 Connect。
-8. **Android 只有播放**：AAudio 采集未实现，设备跟随由推送驱动，轮询在 Android 上是 no-op。
+6. **控制面协议没有推送**：服务端不能主动通知格式/流变化；重协商只有断开后重新 Connect。
+7. **Android 只有播放**：AAudio 采集未实现，设备跟随由推送驱动，轮询在 Android 上是 no-op。
 
 ## 13. 关联文档
 

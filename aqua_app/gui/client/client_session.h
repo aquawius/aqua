@@ -4,10 +4,11 @@
 // 会话层：GUI 与 aqua_client_core 的唯一接缝。
 //
 // 线程模型（GUI 线程永不阻塞）：
-//   UI 线程     —— connect() / disconnect() / poll()，全部立即返回；
+//   UI 线程     —— connect() / disconnect() / poll() / 设备切换请求，全部立即返回；
 //   worker 线程 —— 持有 io_context + ClientRuntime，跑 start()（会阻塞在 TCP 握手
-//                  握手上）、周期 poll_control、发布诊断快照；
-//   两侧只通过本类里互斥保护的 SessionSnapshot 交换数据（值拷贝，无共享）。
+//                  握手上）与网络事件循环；
+//   control 线程 —— poll_control、诊断快照和播放设备切换事务；
+//   各线程只通过本类里互斥保护的 SessionSnapshot 交换数据（值拷贝，无共享）。
 //
 // 自动重连（UiState::auto_reconnect）也在这里：会话非用户主动终止后按
 // SessionConfig::reconnect_delay_s 的**基础间隔**重试（默认 3 秒，指数退避）；
@@ -116,9 +117,8 @@ public:
     void disconnect();
     // UI 每帧调用：最新快照（互斥拷贝，不阻塞）。
     [[nodiscard]] SessionSnapshot poll() const;
-    // 运行期切换输出设备（target 空 = 跟随系统默认）。仅 Running 状态接受；
-    // 返回 false = 没切成（未连接 / 状态非法 / 候选链耗尽——细节在诊断快照的
-    // switch_result 与日志里）。与 C API 同构：UI 线程直接调 core。
+    // 异步提交运行期输出设备切换；true 表示请求已进入 control 线程队列。
+    // 最终结果由诊断快照的 switch_result 与运行日志呈现。
     bool set_playback_device(std::optional<aqua::audio::AudioDeviceId> target);
 
     // 设备集合变化推送（热插拔）：present = 当前可选输出设备的 id 全集。
@@ -145,10 +145,10 @@ private:
     std::thread worker_;
     std::atomic<bool> active_ { false };
     std::atomic<bool> stop_requested_ { false };
-    // worker 是否正在 start()（阻塞在 TCP 握手）：此时 disconnect() 不能调
-    // runtime->stop()（会等 start() 让出 lifecycle_mutex_，UI 就冻了）。
-    std::atomic<bool> handshaking_ { false };
-    // 到达速率的基线（只在 publish_diagnostics 里用，worker 线程独占）。
+    std::mutex switch_mutex_;
+    std::optional<aqua::audio::AudioDeviceId> pending_switch_;
+    bool switch_pending_ = false;
+    // 到达速率的基线（只在 publish_diagnostics 里用，control 线程独占）。
     std::uint64_t rx_rate_last_packets_ = 0;
     std::chrono::steady_clock::time_point rx_rate_last_at_ {};
     bool rx_rate_has_base_ = false;

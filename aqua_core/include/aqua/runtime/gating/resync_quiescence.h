@@ -31,8 +31,8 @@ public:
     // Opus 解码 + store push，正常几十 µs，病态抢占下也 ≪100ms）+ strand
     // 积压排空（274 包/s 下 socket 缓冲积压也在百 ms 量级）；2s 覆盖两个
     // 数量级余量，且与既有事务尺度（回滚 2s pacing）一致。
-    // 必须 > GUI 的 500ms control tick（GUI control==ioc：drain 任务排在
-    // 两次 tick 之间执行，超时窗口内必然有机会运行）。
+    // 必须 > 500ms control tick；drain 确认投递到独立 recv strand，超时窗口内
+    // 必然有机会运行。
     static constexpr auto kQuiesceTimeout = config::RESYNC_QUIESCE_TIMEOUT;
 
     // advance() 的返回：调用方（service_playback_resync）据此分派。

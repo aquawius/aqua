@@ -155,7 +155,7 @@ public:
     // reset → restart() → gate=Running。push 静止由 PushGate 保证（三个 tap
     // 见非 Running 即跳过），替代旧"单 ioc.run() 串行"假设。超时（2s 未
     // Quiesced）→ gate 还原 Running + 保留 pending 下 tick 重试（不半活）。
-    // GUI control==ioc 同样成立：drain 任务排在两次 tick 之间执行。
+    // 控制线程与网络 ioc 分离；drain 确认仍投递到 recv strand，由 wake_control 即时推进。
     void service_playback_resync() noexcept;
 
     // 系统默认设备变化跟随（FollowSystem 模式）：由 supervision tick 每
