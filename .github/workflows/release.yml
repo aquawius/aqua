@@ -32,11 +32,30 @@ jobs:
       # tag push 时 github.sha 就是 tag 指向的 commit；workflow_dispatch 时它是
       # "Use workflow from" 所选分支的 HEAD。构建必须用 github.sha 而不是 tag：
       # 已有 tag 可能早于本 workflow 落地（例如 v0.4.0），checkout 该 tag 会拿不到
-      # ./.github/actions/setup-vcpkg。版本一致性由下一步对照 RELEASE_TAG 校验。
+      # ./.github/actions/setup-vcpkg。版本与 tag commit 一致性由接下来两步校验。
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
+
+      - name: Verify release tag commit
+        shell: pwsh
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/tags/${env:RELEASE_TAG}:refs/tags/${env:RELEASE_TAG}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to fetch release tag '$env:RELEASE_TAG'."
+          }
+          $tagCommit = git rev-parse "refs/tags/${env:RELEASE_TAG}^{commit}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to resolve release tag '$env:RELEASE_TAG' to a commit."
+          }
+          $headCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to resolve checked-out HEAD.'
+          }
+          if ($tagCommit -ne $headCommit) {
+            throw "Checked-out HEAD '$headCommit' does not match release tag '$env:RELEASE_TAG' ('$tagCommit'). For workflow_dispatch, select the tagged commit as the workflow ref."
+          }
 
       # 保证 tag 与 CMakeLists.txt 的 AQUA_VERSION 一致，避免发布目录名和二进制版本号对不上。
       - name: Read and verify version
@@ -141,6 +160,25 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
+
+      - name: Verify release tag commit
+        shell: pwsh
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/tags/${env:RELEASE_TAG}:refs/tags/${env:RELEASE_TAG}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to fetch release tag '$env:RELEASE_TAG'."
+          }
+          $tagCommit = git rev-parse "refs/tags/${env:RELEASE_TAG}^{commit}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to resolve release tag '$env:RELEASE_TAG' to a commit."
+          }
+          $headCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to resolve checked-out HEAD.'
+          }
+          if ($tagCommit -ne $headCommit) {
+            throw "Checked-out HEAD '$headCommit' does not match release tag '$env:RELEASE_TAG' ('$tagCommit'). For workflow_dispatch, select the tagged commit as the workflow ref."
+          }
 
       - name: Read and verify version
         id: version
