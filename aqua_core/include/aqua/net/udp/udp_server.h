@@ -137,11 +137,13 @@ public:
 
 private:
     struct State {
-        State(asio::io_context& ioc, std::shared_ptr<session::SessionManager> sess);
+        explicit State(std::shared_ptr<session::SessionManager> sess);
+        // State 只弱引用 transport：强所有权归 UdpServer，避免
+        // State → transport → State → receive-handler → transport 的引用环。
         // 两条 transport 恒存在（构造很轻：只建 strand 与未打开的 socket），
         // 是否可用由 bound 标志表达。
-        std::shared_ptr<UdpTransport> v4_transport;
-        std::shared_ptr<UdpTransport> v6_transport;
+        std::weak_ptr<UdpTransport> v4_transport;
+        std::weak_ptr<UdpTransport> v6_transport;
         std::shared_ptr<session::SessionManager> sessions;
 
         std::atomic<bool> v4_bound { false };
@@ -184,7 +186,8 @@ private:
             if (!is_bound(family)) {
                 return nullptr;
             }
-            return family == IpFamily::V4 ? v4_transport : v6_transport;
+            const auto& transport = family == IpFamily::V4 ? v4_transport : v6_transport;
+            return transport.lock();
         }
         [[nodiscard]] FamilySet served() const noexcept
         {
@@ -193,6 +196,10 @@ private:
         }
     };
 
+    // UdpServer 是两条 transport 的唯一强所有者；异步 handler 只弱引用本对象与
+    // transport，io_context 未 drain 就析构时也不会留下端口/State 引用环。
+    std::shared_ptr<UdpTransport> v4_transport_;
+    std::shared_ptr<UdpTransport> v6_transport_;
     std::shared_ptr<State> state_;
     // broadcast() 有意绑定到 AudioNetworkDispatcher 的单一 worker 线程。
     // 接收端集合改由 SessionManager 的不可变快照提供（connected_snapshot），

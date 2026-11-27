@@ -207,10 +207,11 @@ private:
     // 无 mutex、无 CAS（shared_ptr 引用计数原子是唯一的共享写，契约允许）。
     // 环满 ⇒ drop-newest：无锁 SPSC 下生产者不得触碰消费者持有的头槽（否则与
     // 消费者的 move-out 竞争同一 shared_ptr），因此无法替消费者淘汰最旧项。
-    // 溢出只发生在 ioc 病态停摆（≥64 包积压）时，正常 pacing 下环近乎恒空。
+    // 溢出只发生在 ioc 病态停摆（audio 环积压满）时，正常 pacing 下环近乎恒空。
     //
     // local：strand 私有 deque。strand 上的调用方（heartbeat ACK）入队走这里，
-    // 与泵同线程串行，drop-oldest 可直接做。音频环优先于 local 出队。
+    // 与泵同线程串行，drop-oldest 可直接做。两条队列共用 lane 总上界，local 容量
+    // 被预留且优先于 audio 出队，持续音频流量不能饿死 ACK/control。
     struct TxLane {
         asio::ip::udp::endpoint target { };
         std::array<std::shared_ptr<const std::vector<std::byte>>,
@@ -229,9 +230,12 @@ private:
         std::atomic<std::uint32_t> inflight { 0 };
         std::atomic<std::int64_t> last_used_ns { 0 };
     };
-    static_assert(config::UDP_MAX_QUEUED_DATAGRAMS > 0
-            && (config::UDP_MAX_QUEUED_DATAGRAMS & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)) == 0,
-        "tx ring capacity must be a power of two");
+    static_assert(config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS > 0
+            && config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS <= config::UDP_MAX_QUEUED_DATAGRAMS
+            && (config::UDP_MAX_QUEUED_DATAGRAMS
+                   & (config::UDP_MAX_QUEUED_DATAGRAMS - 1))
+                == 0,
+        "tx ring slots must be a power of two and cover the logical audio capacity");
 
     // transport 的全部可变状态。独立于 UdpTransport 持有（shared_ptr），
     // 供异步 handler 捕获保活；strand 串行化内部访问，普通成员无需 atomic。

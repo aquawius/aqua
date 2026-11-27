@@ -334,7 +334,7 @@ TEST(UdpLoopbackTest, SharedSendQueueDropsNewestWhenIoIsDelayed)
     IoThread thread(io);
 
     const auto payload = std::make_shared<const std::vector<std::byte>>(bytes({ 0x5a }));
-    for (std::size_t i = 0; i < aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 8; ++i) {
+    for (std::size_t i = 0; i < aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS + 8; ++i) {
         client.send_shared(payload);
     }
 

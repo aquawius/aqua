@@ -493,10 +493,24 @@ bool UdpClient::post_on_receive_strand(std::function<void()> task)
 void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint32_t threshold)
 {
     // miss 计数只有一份原子状态（strand 直接读写 relaxed，串行执行域保证
-    // 顺序；外部诊断读同一原子，无需镜像同步）。
-    if (state->heartbeat_ack_generation.load(std::memory_order_acquire)
-        == state->heartbeat_ack_generation_seen) {
+    // 顺序；外部诊断读同一原子，无需镜像同步）。ACK handler 在 transport strand、
+    // 本函数在 heartbeat strand，两个 strand 可能并发，因此首次 generation 检查
+    // 与 miss+1 之间不是原子事务。
+    const auto generation_before = state->heartbeat_ack_generation.load(std::memory_order_acquire);
+    if (generation_before == state->heartbeat_ack_generation_seen) {
         const auto misses = state->heartbeat_ack_misses.fetch_add(1, std::memory_order_relaxed) + 1;
+
+        // ACK 可能在首次检查后、miss 提交前到达。提交前再查一次：若 generation
+        // 已变，这次“无 ACK”判断就是陈旧的，必须回滚 miss 且不能触发失败回调。
+        // 不回滚已经锁存的终态失败；只有本次尚未提交的 threshold 判断被抑制。
+        const auto generation_after = state->heartbeat_ack_generation.load(std::memory_order_acquire);
+        if (generation_after != generation_before) {
+            state->heartbeat_ack_generation_seen = generation_after;
+            state->heartbeat_ack_misses.store(0, std::memory_order_relaxed);
+            log_trace("event=udp.heartbeat_ack_observed misses_reset=true reason=ack_during_miss_commit");
+            return;
+        }
+
         state->heartbeat_ack_miss_events.fetch_add(1, std::memory_order_relaxed);
         log_trace_fmt("event=udp.heartbeat_miss consecutive={} threshold={}", misses, threshold);
         if (!state->liveness_failed && misses >= threshold) {
@@ -515,7 +529,7 @@ void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint3
             }
         }
     } else {
-        state->heartbeat_ack_generation_seen = state->heartbeat_ack_generation.load(std::memory_order_acquire);
+        state->heartbeat_ack_generation_seen = generation_before;
         state->heartbeat_ack_misses.store(0, std::memory_order_relaxed);
         log_trace("event=udp.heartbeat_ack_observed misses_reset=true");
     }

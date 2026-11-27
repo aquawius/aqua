@@ -77,12 +77,21 @@ inline constexpr double UDP_AUDIO_MIN_PACKET_MS = 0.5;
 inline constexpr std::uint32_t MIN_FRAMES_PER_SLOT = 16;
 
 // 用户态 transport pending 发送队列上限（按 datagram 个数，**每目标 endpoint
-// 独立**）。每个目标一条 lane：外部发送线程→strand 泵的 SPSC 环
-// 满时 drop-newest（无锁槽位所有权约束：生产者不能动消费者持有的头槽）；
-// strand 本地队列（ACK 等 strand 内入队）满时 drop-oldest。溢出只影响该目标，
-// 不波及其它客户端。in-flight datagram 由完成回调独立持有，永不被溢出策略移除。
-// 容量必须是 2 的幂（环掩码定槽，udp_transport.h 有 static_assert）。
-inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS = 64;
+// 独立**）。每条 lane 只有这一个合计上界：外部发送线程→strand 泵的 audio SPSC 环
+// 与 strand 本地 control deque（ACK 等）相加不得超过它。control 容量被预留，audio
+// 不能占满；pump 优先取 control，避免持续音频流量饿死 ACK。
+// audio 环满时 drop-newest（无锁槽位所有权约束：生产者不能动消费者持有的头槽）；
+// control 满时 drop-oldest。溢出只影响该目标，不波及其它客户端。in-flight datagram
+// 由完成回调独立持有，永不被溢出策略移除。
+// audio 环的物理槽位数等于合计上界，必须是 2 的幂（环掩码定槽，
+// udp_transport.h 有 static_assert）；逻辑 audio 容量小于槽位数，为 control 留位。
+inline constexpr std::size_t UDP_MAX_QUEUED_CONTROL_DATAGRAMS = 8;
+inline constexpr std::size_t UDP_MAX_QUEUED_AUDIO_DATAGRAMS = 56;
+inline constexpr std::size_t UDP_MAX_QUEUED_DATAGRAMS
+    = UDP_MAX_QUEUED_CONTROL_DATAGRAMS + UDP_MAX_QUEUED_AUDIO_DATAGRAMS;
+static_assert(UDP_MAX_QUEUED_CONTROL_DATAGRAMS > 0
+        && UDP_MAX_QUEUED_AUDIO_DATAGRAMS > 0,
+    "lane control/audio capacities must be non-zero");
 
 // 发送 lane 注册表边界：endpoint 漫游不得让 lane 无限增长。
 inline constexpr std::size_t UDP_MAX_TX_LANES = 64;

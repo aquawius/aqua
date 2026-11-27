@@ -239,34 +239,129 @@ TEST(UdpEdgeTest, QueueOverflowIsBoundedAndDropsNewest)
     }));
 
     // 入队前先阻塞 transport strand：溢出行为确定化（泵一个包都发不出去），
-    // 环里恰好保留最旧 64 个，其余（含最新）全部 drop-newest 并计数。
+    // audio 环恰好保留最旧 UDP_MAX_QUEUED_AUDIO_DATAGRAMS 个，其余（含最新）
+    // 全部 drop-newest 并计数；control 预留容量不被 audio 占用。
     std::promise<void> release;
     auto release_future = release.get_future().share();
     asio::post(io, [release_future] { release_future.wait(); });
     IoThread thread(io);
 
-    const auto total = aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 16;
+    const auto total = aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS + 16;
     for (std::size_t i = 0; i < total; ++i) {
         client.send(make_payload(static_cast<std::uint8_t>((i + 1) & 0xffu)));
     }
     client.send(make_payload(newest_value));
 
     // 队列本身有界；队列满后，executor 的积压不得继续增长。
-    EXPECT_EQ(client.stats().tx_queue_depth, aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(client.stats().tx_queue_depth, aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
     EXPECT_EQ(client.stats().tx_dropped,
-        total + 1 - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+        total + 1 - aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
 
     release.set_value();
 
-    // 保留的最旧 64 个全部送达；最新值在溢出时被丢弃，永远不会到达。
+    // 保留的最旧 audio 项全部送达；最新值在溢出时被丢弃，永远不会到达。
     const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (received_count.load() < aqua::config::UDP_MAX_QUEUED_DATAGRAMS
+    while (received_count.load() < aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS
         && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
-    EXPECT_EQ(received_count.load(), aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(received_count.load(), aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
     EXPECT_EQ(first_value.load(), 0x01);
     EXPECT_FALSE(saw_newest.load());
+}
+
+TEST(UdpEdgeTest, CombinedLaneBoundReservesControlCapacityAndPrioritizesAcks)
+{
+    // 同一 lane 的 audio ring 与 strand-local control deque 共享一个总上界。
+    // control 预留 8 个位置；audio 灌满后仍可接收 ACK，且 pump 必须先发 control。
+    constexpr std::size_t kControlCapacity = aqua::config::UDP_MAX_QUEUED_CONTROL_DATAGRAMS;
+    constexpr std::size_t kAudioCapacity = aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS;
+    constexpr std::byte kDroppedControl { std::byte { 0xff } };
+
+    asio::io_context io;
+    UdpTransport server(io);
+    ASSERT_TRUE(server.bind("127.0.0.1", 0).has_value());
+    UdpTransport client(io);
+    ASSERT_TRUE(client.set_remote(server.local_endpoint()));
+
+    std::vector<std::uint8_t> received;
+    std::mutex received_mutex;
+    std::atomic<unsigned> received_count { 0 };
+    ASSERT_TRUE(client.start_receive([&](const auto&, const auto data) {
+        if (data.size() == 1) {
+            std::lock_guard lock(received_mutex);
+            received.push_back(static_cast<std::uint8_t>(data[0]));
+            received_count.store(static_cast<unsigned>(received.size()), std::memory_order_release);
+        }
+    }));
+
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+
+    // 先阻塞 transport strand，再排入 local-control 任务；它会排在 pump 前面。
+    // 主线程在 strand 外灌 audio，保证 ring 与 local 的并发形状确定化。
+    std::promise<void> blocker_started;
+    auto blocker_started_future = blocker_started.get_future().share();
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    ASSERT_TRUE(server.post_on_strand([&blocker_started, blocker_started_future, release_future] {
+        blocker_started.set_value();
+        release_future.wait();
+    }));
+
+    std::promise<void> controls_queued;
+    auto controls_queued_future = controls_queued.get_future();
+    std::atomic<std::size_t> observed_depth { 0 };
+    std::atomic<std::uint64_t> observed_dropped { 0 };
+    ASSERT_TRUE(server.post_on_strand([&] {
+        for (std::size_t i = 0; i < kControlCapacity; ++i) {
+            const std::byte value { static_cast<std::byte>(0xc0u + i) };
+            server.send_to(client_ep, std::span<const std::byte>(&value, 1));
+        }
+        server.send_to(client_ep, std::span<const std::byte>(&kDroppedControl, 1));
+        observed_depth.store(server.stats().tx_queue_depth, std::memory_order_release);
+        observed_dropped.store(server.stats().tx_dropped, std::memory_order_release);
+        controls_queued.set_value();
+    }));
+
+    IoThread thread(io);
+    ASSERT_EQ(blocker_started_future.wait_for(2s), std::future_status::ready);
+    for (std::size_t i = 0; i <= kAudioCapacity; ++i) {
+        const auto value = static_cast<std::uint8_t>(0xa0u + i);
+        server.send_to_shared(client_ep,
+            std::make_shared<const std::vector<std::byte>>(1, static_cast<std::byte>(value)));
+    }
+    release.set_value();
+
+    ASSERT_EQ(controls_queued_future.wait_for(2s), std::future_status::ready);
+    EXPECT_EQ(observed_depth.load(std::memory_order_acquire), aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    // 多出的 audio 与最旧 control 各丢弃一个；预留没有被 audio 吃掉。
+    EXPECT_EQ(observed_dropped.load(std::memory_order_acquire), 2u);
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while ((received_count.load(std::memory_order_acquire) < kControlCapacity
+               || server.stats().tx_queue_depth != 0)
+        && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    std::vector<std::uint8_t> received_snapshot;
+    {
+        std::lock_guard lock(received_mutex);
+        received_snapshot = received;
+    }
+    ASSERT_GE(received_snapshot.size(), kControlCapacity);
+    for (std::size_t i = 0; i + 1 < kControlCapacity; ++i) {
+        EXPECT_EQ(received_snapshot[i], static_cast<std::uint8_t>(0xc1u + i))
+            << "ACK/control must precede queued audio";
+    }
+    EXPECT_EQ(received_snapshot[kControlCapacity - 1], static_cast<std::uint8_t>(kDroppedControl))
+        << "control overflow drops the oldest entry, not the newest ACK";
+    // UDP 本身允许丢包，因此不把 loopback 的 audio 送达数当队列语义断言；这里只
+    // 确认 control 前缀优先、被丢弃的最新 audio 没有混入，且 lane 已排空。
+    EXPECT_EQ(std::ranges::find(received_snapshot, static_cast<std::uint8_t>(0xa0u + kAudioCapacity)),
+        received_snapshot.end());
+    EXPECT_EQ(server.stats().tx_queue_depth, 0u);
+    EXPECT_EQ(server.stats().tx_dropped, 2u);
 }
 
 TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
@@ -302,7 +397,7 @@ TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
     IoThread thread(io);
 
     const auto payload = std::make_shared<const std::vector<std::byte>>(make_payload(0xa1));
-    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 16;
+    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS + 16;
     constexpr unsigned kFastBurst = 10;
     for (std::size_t i = 0; i < kSlowBurst; ++i) {
         server.send_to_shared(slow_ep, payload);
@@ -311,10 +406,10 @@ TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
         server.send_to_shared(fast_ep, payload);
     }
 
-    // 丢弃全部归属 A；B 的 10 个与 A 保留的 64 个都在队里。
-    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    // 丢弃全部归属 A；B 的 10 个与 A 保留的 audio 容量项都在队里。
+    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
     EXPECT_EQ(server.stats().tx_queue_depth,
-        aqua::config::UDP_MAX_QUEUED_DATAGRAMS + kFastBurst);
+        aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS + kFastBurst);
 
     release.set_value();
 
@@ -324,12 +419,12 @@ TEST(UdpEdgeTest, PerTargetOverflowDoesNotEvictOtherTarget)
     }
     EXPECT_EQ(fast_count.load(), kFastBurst);
 
-    while (slow_count.load() < aqua::config::UDP_MAX_QUEUED_DATAGRAMS
+    while (slow_count.load() < aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS
         && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
-    EXPECT_EQ(slow_count.load(), aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
-    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+    EXPECT_EQ(slow_count.load(), aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
+    EXPECT_EQ(server.stats().tx_dropped, kSlowBurst - aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
 }
 
 TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
@@ -380,12 +475,12 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
         std::jthread producer([&] {
             for (unsigned i = 0; i < kPacketsPerRound; ++i) {
                 // 并行 ctest 下本进程的 ioc 线程可能被 OS 抢占一个调度量子
-                // （~16ms）；此时固定间隙不再保证泵已排空，继续入队会让 64 槽
-                // 环按设计 drop-newest（tx_dropped）——那是"有界队列溢出丢包"，
+                // （~16ms）；此时固定间隙不再保证泵已排空，继续入队会让 audio 环
+                // 按设计 drop-newest（tx_dropped）——那是"有界队列溢出丢包"，
                 // 不是本测试要抓的"滞留/丢唤醒"。入队前等环有空位；若真丢唤醒，
                 // 生产侧会等到本轮截止仍无进展而停发，由下方"全数到达"断言暴露。
                 while (client.stats().tx_queue_depth
-                    >= aqua::config::UDP_MAX_QUEUED_DATAGRAMS) {
+                    >= aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS) {
                     if (std::chrono::steady_clock::now() >= deadline) {
                         return;
                     }

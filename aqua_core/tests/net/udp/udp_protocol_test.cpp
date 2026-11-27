@@ -73,6 +73,59 @@ std::vector<std::byte> make_audio(std::uint16_t seq, const std::vector<std::byte
         .encode();
 }
 
+TEST(UdpProtocolTest, DestroyingServerAndIoWithoutDrainingReleasesPort)
+{
+    std::uint16_t port = 0;
+    {
+        asio::io_context abandoned_io;
+        auto abandoned_sessions = std::make_shared<SessionManager>();
+        const auto id = abandoned_sessions->create_session();
+        ASSERT_TRUE(id.has_value());
+        auto server = std::make_unique<UdpServer>(abandoned_io, abandoned_sessions);
+        ASSERT_TRUE(server->bind("127.0.0.1", 0));
+        ASSERT_TRUE(server->start());
+        port = server->local_endpoint().port();
+        ASSERT_NE(port, 0u);
+
+        // 故意不 run()：stop 的关闭任务、接收完成与 ACK 发送都留在 executor 队列中。
+        // server/io 析构必须打破 State↔transport↔handler 环并释放底层 socket。
+        server.reset();
+    }
+
+    asio::io_context io;
+    auto sessions = std::make_shared<SessionManager>();
+    const auto id = sessions->create_session();
+    ASSERT_TRUE(id.has_value());
+    UdpServer server(io, sessions);
+    ASSERT_TRUE(server.bind("127.0.0.1", port));
+    ASSERT_TRUE(server.start());
+
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.set_remote(server.local_endpoint()));
+    std::atomic<unsigned> valid_acks { 0 };
+    ASSERT_TRUE(sender.start_receive([&](const auto&, const auto data) {
+        const auto frame = aqua::net::NetworkFrame::decode(data);
+        if (frame && frame->type() == aqua::net::PacketType::HeartbeatAck
+            && frame->session_id() == *id) {
+            valid_acks.fetch_add(1, std::memory_order_release);
+        }
+    }));
+
+    IoThread thread(io);
+    const auto heartbeat = aqua::net::NetworkFrame::heartbeat(*id).encode();
+    sender.send(heartbeat);
+    EXPECT_TRUE(wait_for([&] { return valid_acks.load(std::memory_order_acquire) == 1; }));
+    EXPECT_TRUE(wait_for([&] { return server.stats().tx_packets == 1; }));
+    EXPECT_TRUE(sessions->is_connected(*id));
+
+    server.stop();
+    EXPECT_TRUE(server.served_families().v4);
+    EXPECT_EQ(server.local_endpoint().port(), port);
+    EXPECT_EQ(server.heartbeat_ack_attempts(), 1u);
+    EXPECT_EQ(server.stats().rx_packets, 1u);
+    EXPECT_EQ(server.stats().tx_packets, 1u);
+}
+
 TEST(UdpProtocolTest, HeartbeatHandshakeEstablishesSession)
 {
     asio::io_context io;
@@ -660,7 +713,7 @@ TEST(UdpProtocolTest, SlowSessionOverflowDoesNotStarveOtherSession)
     auto release_future = release.get_future().share();
     asio::post(io, [release_future] { release_future.wait(); });
 
-    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_DATAGRAMS + 16;
+    constexpr auto kSlowBurst = aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS + 16;
     constexpr unsigned kFastBurst = 10;
     for (std::size_t i = 0; i < kSlowBurst; ++i) {
         ASSERT_EQ(server.broadcast_to(1, slow_audio), 1u);
@@ -670,13 +723,13 @@ TEST(UdpProtocolTest, SlowSessionOverflowDoesNotStarveOtherSession)
     }
     // 丢弃全部归属慢会话；快会话的 10 个全部保留。
     EXPECT_EQ(server.stats().tx_dropped,
-        kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+        kSlowBurst - aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
 
     release.set_value();
     ASSERT_TRUE(wait_for([&] { return fast_count.load() >= kFastBurst; }));
     EXPECT_EQ(fast_count.load(), kFastBurst);
     EXPECT_EQ(server.stats().tx_dropped,
-        kSlowBurst - aqua::config::UDP_MAX_QUEUED_DATAGRAMS);
+        kSlowBurst - aqua::config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS);
 
     server.stop();
 }

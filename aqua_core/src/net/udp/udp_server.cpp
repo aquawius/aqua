@@ -17,16 +17,18 @@
 
 namespace aqua::net {
 
-UdpServer::State::State(asio::io_context& ioc, std::shared_ptr<session::SessionManager> sess)
-    : v4_transport(std::make_shared<UdpTransport>(ioc))
-    , v6_transport(std::make_shared<UdpTransport>(ioc))
-    , sessions(std::move(sess))
+UdpServer::State::State(std::shared_ptr<session::SessionManager> sess)
+    : sessions(std::move(sess))
 {
 }
 
 UdpServer::UdpServer(asio::io_context& ioc, std::shared_ptr<session::SessionManager> sessions)
-    : state_(std::make_shared<State>(ioc, std::move(sessions)))
+    : v4_transport_(std::make_shared<UdpTransport>(ioc))
+    , v6_transport_(std::make_shared<UdpTransport>(ioc))
+    , state_(std::make_shared<State>(std::move(sessions)))
 {
+    state_->v4_transport = v4_transport_;
+    state_->v6_transport = v6_transport_;
     log_debug("event=udp.server_created");
 }
 
@@ -37,7 +39,6 @@ UdpServer::~UdpServer()
 
 UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
 {
-    const auto st = state_;
     UdpBindOutcome outcome;
     log_debug_fmt("event=udp.bind_requested v4={} v6={} port={}",
         plan.v4 ? plan.v4->address : std::string("<disabled>"),
@@ -48,35 +49,35 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
     std::uint16_t v6_port = plan.port;
 
     if (plan.v4) {
-        if (const auto bound = st->v4_transport->bind(plan.v4->address, plan.port); !bound) {
+        if (const auto bound = v4_transport_->bind(plan.v4->address, plan.port); !bound) {
             outcome.v4_error = bound.error();
             log_error_fmt("event=udp.bind_failed family=v4 local={} err={}",
                 format_host_port(plan.v4->address, plan.port), net_error_name(bound.error()));
         } else {
-            st->v4_bound.store(true, std::memory_order_release);
+            state_->v4_bound.store(true, std::memory_order_release);
             outcome.served.v4 = true;
             if (plan.port == 0) {
-                v6_port = st->v4_transport->local_endpoint().port();
+                v6_port = v4_transport_->local_endpoint().port();
             }
             // 打印**实际**端口而不是请求值：port==0 时 v4 拿到的是 OS 分配值，
             // 而日志里写 0 会让排查者以为绑定到了端口 0（也会掩盖"两族是否真的同端口"）。
             log_info_fmt("event=udp.bind family=v4 local={}",
-                format_host_port(plan.v4->address, st->v4_transport->local_endpoint().port()));
+                format_host_port(plan.v4->address, v4_transport_->local_endpoint().port()));
         }
     }
     if (plan.v6) {
-        if (const auto bound = st->v6_transport->bind(plan.v6->address, v6_port); !bound) {
+        if (const auto bound = v6_transport_->bind(plan.v6->address, v6_port); !bound) {
             outcome.v6_error = bound.error();
             log_error_fmt("event=udp.bind_failed family=v6 local={} err={}",
                 format_host_port(plan.v6->address, v6_port), net_error_name(bound.error()));
         } else {
-            st->v6_bound.store(true, std::memory_order_release);
+            state_->v6_bound.store(true, std::memory_order_release);
             outcome.served.v6 = true;
             // v6_only=true 由 UdpTransport 保证：这是"两族同端口共存"的前提，
             // 也是"原生 v6 与 ::ffff: 两种表示不混入系统"的前提。
             // 端口同理用实际值（v6 跟随 v4 时 v6_port 就是那个值）。
             log_info_fmt("event=udp.bind family=v6 local={} v6_only=true",
-                format_host_port(plan.v6->address, st->v6_transport->local_endpoint().port()));
+                format_host_port(plan.v6->address, v6_transport_->local_endpoint().port()));
         }
     }
 
@@ -148,10 +149,15 @@ std::expected<void, NetError> UdpServer::start()
         // socket 回去。NAT 映射绑定在 (本地端口, 远端, 协议族) 上，换一条 socket
         // 回包会直接丢；族则显式下传（不从地址反推），供 SessionManager 做族粘性判断。
         const std::weak_ptr<State> weak_st = st;
+        const std::weak_ptr<UdpTransport> weak_transport = transport;
         const auto started = transport->start_receive(
-            [weak_st, transport, family](const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) {
+            [weak_st, weak_transport, family](const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) {
+                // handler 处于 transport→State→handler 的所有权链内，绝不能强捕获
+                // transport；server 析构后晚到回调直接失效。ACK 仍从锁定到的同一条
+                // transport/socket 回包，保持 NAT endpoint 的 socket 归属。
+                const auto transport = weak_transport.lock();
                 const auto st = weak_st.lock();
-                if (!st) {
+                if (!transport || !st) {
                     return;
                 }
                 const auto frame = NetworkFrame::decode(data);
@@ -224,9 +230,8 @@ std::expected<void, NetError> UdpServer::start()
 void UdpServer::stop() noexcept
 {
     log_debug("event=udp.stop_requested component=server");
-    const auto st = state_;
-    st->v4_transport->stop();
-    st->v6_transport->stop();
+    v4_transport_->stop();
+    v6_transport_->stop();
 }
 
 std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
@@ -393,10 +398,10 @@ asio::ip::udp::endpoint UdpServer::local_endpoint() const noexcept
 {
     const auto st = state_;
     if (st->v4_bound.load(std::memory_order_acquire)) {
-        return st->v4_transport->local_endpoint();
+        return v4_transport_->local_endpoint();
     }
     if (st->v6_bound.load(std::memory_order_acquire)) {
-        return st->v6_transport->local_endpoint();
+        return v6_transport_->local_endpoint();
     }
     return { };
 }

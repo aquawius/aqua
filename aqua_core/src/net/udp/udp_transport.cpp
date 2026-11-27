@@ -470,7 +470,7 @@ void UdpTransport::send_to_shared(
         if (state->strand.running_in_this_thread()) {
             // strand 本地队列：生产与消费同在 strand 单线程串行，无锁。
             // ACK 类低频小包保持旧 drop-oldest 策略。
-            if (lane->local.size() >= config::UDP_MAX_QUEUED_DATAGRAMS) {
+            if (lane->local.size() >= config::UDP_MAX_QUEUED_CONTROL_DATAGRAMS) {
                 lane->local.pop_front();
                 state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                 dropped = true;
@@ -485,7 +485,7 @@ void UdpTransport::send_to_shared(
             // 触碰消费者持有的头槽（无锁槽位所有权约束，见头文件 TxLane 注释）。
             const auto tail = lane->tail.load(std::memory_order_relaxed);
             if (tail - lane->head.load(std::memory_order_acquire)
-                >= config::UDP_MAX_QUEUED_DATAGRAMS) {
+                >= config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS) {
                 state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                 dropped = true;
                 newest_dropped = true;
@@ -505,9 +505,11 @@ void UdpTransport::send_to_shared(
             if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
                 state->tx_drop_log_ns.store(now_ns, std::memory_order_relaxed);
                 log_warn_fmt(
-                    "event=udp.queue_overflow policy={} limit={} dropped_total={} peer={}",
+                    "event=udp.queue_overflow policy={} limit={} audio_limit={} control_limit={} dropped_total={} peer={}",
                     newest_dropped ? "newest" : "oldest",
                     config::UDP_MAX_QUEUED_DATAGRAMS,
+                    config::UDP_MAX_QUEUED_AUDIO_DATAGRAMS,
+                    config::UDP_MAX_QUEUED_CONTROL_DATAGRAMS,
                     state->tx_dropped.load(std::memory_order_relaxed),
                     format_host_port(target.address().to_string(), target.port()));
             }
@@ -673,13 +675,17 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
         bool initiate_failed = false;
         if (!dead) {
             std::shared_ptr<const std::vector<std::byte>> payload;
-            const auto head = lane->head.load(std::memory_order_relaxed);
-            if (head != lane->tail.load(std::memory_order_acquire)) {
-                payload = std::move(lane->ring[head & kMask]);
-                lane->head.store(head + 1, std::memory_order_release);
-            } else if (!lane->local.empty()) {
+            // ACK/control 必须先于积压 audio 出队；否则 pacing 突发时 ACK 会被
+            // 音频队列持续阻塞，直接放大 heartbeat miss 与误判路径死亡的风险。
+            if (!lane->local.empty()) {
                 payload = std::move(lane->local.front());
                 lane->local.pop_front();
+            } else {
+                const auto head = lane->head.load(std::memory_order_relaxed);
+                if (head != lane->tail.load(std::memory_order_acquire)) {
+                    payload = std::move(lane->ring[head & kMask]);
+                    lane->head.store(head + 1, std::memory_order_release);
+                }
             }
             if (payload) {
                 lane->queued.store(
