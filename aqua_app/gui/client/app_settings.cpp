@@ -17,7 +17,7 @@
 // 参数 / 日志视图），不保存运行期状态（会话、指标、日志缓冲、窗口开关）。
 //
 // 通用的 key=value 读写与目录规则在 common/settings_io.*（server 端共用同一份）；
-// 本文件只负责"UiState ↔ 键值表"的映射与范围钳制。
+// 本文件只负责 "UiState ↔ 键值表" 的映射与非法值回退。
 
 namespace aqua::gui {
 namespace {
@@ -173,8 +173,10 @@ void load_settings(UiState& s)
                     && (i == 0 || i == 1 || i == 2 || i == 3) && v == 0.0) {
                     v = specs[i].default_value;
                 }
-                playout_param_set(s.playout_custom, i,
-                    std::clamp(v, specs[i].min, specs[i].max));
+                if (!std::isfinite(v) || v < specs[i].min || v > specs[i].max) {
+                    v = specs[i].default_value;
+                }
+                playout_param_set(s.playout_custom, i, v);
             }
         }
     }

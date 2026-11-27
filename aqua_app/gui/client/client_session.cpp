@@ -347,6 +347,7 @@ void ClientSession::worker_main(SessionConfig config)
     // 播放窗口参数：GUI 只写**毫秒权威字段**（与 CLI 同一口径）。
     runtime_config.playout_capacity_ms = config.playout.capacity_ms;
     runtime_config.playout_startup_target_ms = config.playout.startup_target_ms;
+    runtime_config.startup_target_explicit = true;
     runtime_config.playout_stall_peak_cap_ms = config.playout.stall_peak_cap_ms;
     runtime_config.estimator_stall_peak_decay_ms_per_sec = config.playout.stall_peak_decay_ms_per_sec;
     runtime_config.estimator_stall_threshold_ms = config.playout.stall_threshold_ms;

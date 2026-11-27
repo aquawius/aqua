@@ -516,8 +516,8 @@ void ServerSession::worker_main_impl()
             const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (n == 1) {
                 aqua::log_info_fmt("event=gui.shutdown signal={}", signal_number);
+                // stop() 只 post teardown；让 io_context 继续跑，排空 UDP close 任务。
                 ServerSession::instance().stop();
-                ioc->stop();
                 return;
             }
             aqua::log_error_fmt("event=gui.shutdown_forced signal={} cleanup=skipped", signal_number);
@@ -531,7 +531,7 @@ void ServerSession::worker_main_impl()
             signal_ioc.run();
         });
 
-        ioc->run(); // stop() -> ioc->stop() / 控制面终止条件都会让它返回
+        ioc->run(); // teardown 与 posted socket close 全部排空后自然返回
 
         signal_ioc.stop();
 
@@ -558,23 +558,28 @@ void ServerSession::worker_main_impl()
         io_context_.reset();
         runtime_.reset();
         control_thread_.request_stop();
-        snapshot_.live = false;
-        snapshot_.sessions.clear();
-        snapshot_.rates = ServerRates { };
-        // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份
-        // 诊断之间也不该出现上一场的音频格式/计数。
-        snapshot_.diag = aqua::diagnostics::ServerDiagnosticsSnapshot { };
-        snapshot_.uptime_s = 0.0;
+        reset_run_snapshot_locked();
         if (!failed) {
             snapshot_.phase = ServerPhase::Idle;
             snapshot_.status_detail = "已停止";
         }
-        snapshot_.control_endpoint.clear();
-        snapshot_.udp_bind.clear();
-        snapshot_.served_families.clear();
-        snapshot_.udp_port = 0;
     }
     active_.store(false, std::memory_order_release);
+}
+
+void ServerSession::reset_run_snapshot_locked()
+{
+    snapshot_.live = false;
+    snapshot_.sessions.clear();
+    snapshot_.rates = ServerRates { };
+    // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份
+    // 诊断之间也不该出现上一场的音频格式/计数。
+    snapshot_.diag = aqua::diagnostics::ServerDiagnosticsSnapshot { };
+    snapshot_.uptime_s = 0.0;
+    snapshot_.control_endpoint.clear();
+    snapshot_.udp_bind.clear();
+    snapshot_.served_families.clear();
+    snapshot_.udp_port = 0;
 }
 
 void ServerSession::worker_main()
@@ -610,20 +615,7 @@ void ServerSession::fail_worker(std::string reason)
         control_thread_.request_stop();
         snapshot_.phase = ServerPhase::Failed;
         snapshot_.status_detail = std::move(reason);
-        snapshot_.live = false;
-        snapshot_.sessions.clear();
-        snapshot_.rates = ServerRates { };
-        // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份
-        // 诊断之间也不该出现上一场的音频格式/计数。
-        snapshot_.diag = aqua::diagnostics::ServerDiagnosticsSnapshot { };
-        snapshot_.uptime_s = 0.0;
-        // 与正常 teardown（worker_main_impl 末尾）一样清掉"这一场运行"的端点：
-        // 状态栏的「/ 控制 x.x.x.x:port」只按 phase 拼接、没有 live 门控，
-        // 不清就会在异常终止后一直挂着上一场的控制端点。
-        snapshot_.control_endpoint.clear();
-        snapshot_.udp_bind.clear();
-        snapshot_.served_families.clear();
-        snapshot_.udp_port = 0;
+        reset_run_snapshot_locked();
     }
     // 控制线程可能正持有旧 runtime 做设备事务；先让它退出，再 stop。
     if (control_thread_.joinable()

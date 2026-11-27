@@ -294,9 +294,11 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
             // GUI 与 Android 客户端同一组 Opus 码率档位；非法旧值落到最近档位。
             constexpr std::uint32_t kMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
             std::uint32_t best = 160;
-            long best_gap = std::numeric_limits<long>::max();
+            long long best_gap = std::numeric_limits<long long>::max();
             for (std::uint32_t candidate : kMenu) {
-                const long gap = std::abs(v - static_cast<long>(candidate));
+                // 先 widened 再相减：LONG_MIN 等极端旧值不能触发有符号溢出。
+                const long long gap = std::abs(
+                    static_cast<long long>(v) - static_cast<long long>(candidate));
                 if (gap < best_gap) {
                     best_gap = gap;
                     best = candidate;

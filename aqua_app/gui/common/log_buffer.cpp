@@ -128,14 +128,25 @@ bool LogBuffer::line_at(std::uint64_t sequence, LogLine& out) const
 
 bool LogBuffer::save_to_file(const std::string& path) const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::deque<LogLine> lines;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lines = lines_;
+    }
     if (std::FILE* f = std::fopen(path.c_str(), "w"); f != nullptr) {
-        for (const LogLine& line : lines_) {
-            std::fprintf(f, "[%s] [%s] [%s] %s\n", line.stamp.c_str(),
-                line.logger.c_str(), line.level_text.c_str(), line.text.c_str());
+        bool ok = true;
+        for (const LogLine& line : lines) {
+            if (std::fprintf(f, "[%s] [%s] [%s] %s\n", line.stamp.c_str(),
+                    line.logger.c_str(), line.level_text.c_str(), line.text.c_str())
+                < 0) {
+                ok = false;
+                break;
+            }
         }
-        std::fclose(f);
-        return true;
+        if (std::fclose(f) != 0) {
+            ok = false;
+        }
+        return ok;
     }
     return false;
 }

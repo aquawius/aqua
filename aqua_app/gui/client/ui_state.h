@@ -62,7 +62,7 @@ struct SessionData {
     std::string audio_format;   // 一行摘要："Opus / 48 kHz / 立体声 / 160 kbps / 5.00 ms"
     int sample_rate = 0;
     int channels = 0;
-    double rx_rate = 0.0; // UDP 音频包到达速率（包/秒；会话层算好，UI 只显示）
+    double rx_rate = 0.0; // UDP 收包速率（含音频与 ACK 等；会话层算好，UI 只显示）
     std::string encoding;    // "PCM F32LE"
     int bitrate_kbps = 0;    // PCM 字节码率 / Opus 协商码率
     double packet_ms = 0.0;  // 打包时长（毫秒；F 只在 core 内部）

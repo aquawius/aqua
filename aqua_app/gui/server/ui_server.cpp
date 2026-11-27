@@ -92,7 +92,7 @@ constexpr int kOpusBitrateCount
 constexpr const char* kCaptureSources[] = { "系统输出（loopback）", "输入设备（麦克风）" };
 constexpr int kCaptureSourceCount = 2;
 
-constexpr const char* kCodecNames[] = { "PCM（无损，带宽高）", "Opus（有损，约 1/20 带宽）" };
+constexpr const char* kCodecNames[] = { "PCM（无损，码率由格式决定）", "Opus（有损，码率可调）" };
 constexpr int kCodecCount = 2;
 
 constexpr const char* kSettingsTitle = "设置";
@@ -345,9 +345,10 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return fail("控制面端口必须是 1–65535");
     }
 
-    // 勾选框 = 是否服务该族。未勾选等价于 CLI 的 --bind-ipv4/--bind-ipv6 none。
+    // 勾选框 = 控制面与 UDP 数据面是否服务该族。未勾选等价于 CLI 的
+    // --bind-ipv4/--bind-ipv6 none。
     if (!s.ipv4_enabled && !s.ipv6_enabled) {
-        return fail("至少启用一个数据面族：勾选 IPv4 或 IPv6");
+        return fail("至少启用一个地址族（控制面与 UDP 数据面共用）：勾选 IPv4 或 IPv6");
     }
     if (s.ipv4_enabled) {
         asio::ip::address address;
@@ -556,7 +557,7 @@ std::string device_label(const ServerUiState& s, const std::string& id)
 // 值本身由调用方给（未运行时是 "-" 占位），这里只负责排版，不判断阶段。
 void draw_format_line(const ServerUiState& s, const std::string& value)
 {
-    ImGui::TextDisabled("音频格式");
+    ImGui::TextDisabled("会话格式");
     const float avail = std::max(48.0f, ImGui::GetWindowContentRegionMax().x - kValueX);
 
     const float mono_px = mono_size_for(s.font_size);
@@ -663,7 +664,7 @@ void draw_config_card(ServerUiState& s)
         ImGui::EndTable();
     }
 
-    // ---- 数据面：逐族勾选 + 绑定地址 ----
+    // ---- 网络族：控制面 + UDP 数据面逐族勾选与绑定地址 ----
     // 勾选框 = 是否服务该族（等价 CLI 的 --bind-ipv4/--bind-ipv6 none）。留空不再表示
     // "关闭"：两种表达方式并存时，界面上的空字符串到底算不算关，没人说得清。
     if (ImGui::BeginTable("##udp_bind", 2, ImGuiTableFlags_SizingStretchProp)) {
@@ -674,7 +675,8 @@ void draw_config_card(ServerUiState& s)
         ImGui::TableNextColumn();
         ImGui::Checkbox("IPv4", &s.ipv4_enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("服务 IPv4 客户端。取消勾选表示只开 IPv6（CLI 的 --bind-ipv4 none）。");
+            ImGui::SetTooltip("控制面与 UDP 数据面都服务 IPv4 客户端。\n"
+                              "取消勾选表示只开 IPv6（CLI 的 --bind-ipv4 none）。");
         }
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(!s.ipv4_enabled);
@@ -682,14 +684,16 @@ void draw_config_card(ServerUiState& s)
         ImGui::InputTextWithHint("##udp_v4", "0.0.0.0", s.ipv4, sizeof(s.ipv4));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("IPv4 socket 的绑定地址。0.0.0.0 表示所有 IPv4 网卡。");
+            ImGui::SetTooltip("控制面与 UDP 数据面的 IPv4 socket 都使用此绑定地址。\n"
+                              "0.0.0.0 表示所有 IPv4 网卡。");
         }
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::Checkbox("IPv6", &s.ipv6_enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("服务 IPv6 客户端（v6-only socket）。取消勾选表示只开 IPv4。");
+            ImGui::SetTooltip("控制面与 UDP 数据面都服务 IPv6 客户端（v6-only socket）。\n"
+                              "取消勾选表示只开 IPv4。");
         }
         ImGui::TableNextColumn();
         ImGui::BeginDisabled(!s.ipv6_enabled);
@@ -697,7 +701,8 @@ void draw_config_card(ServerUiState& s)
         ImGui::InputTextWithHint("##udp_v6", "::", s.ipv6, sizeof(s.ipv6));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("IPv6 socket 的绑定地址。:: 表示所有 IPv6 网卡。");
+            ImGui::SetTooltip("控制面与 UDP 数据面的 IPv6 socket 都使用此绑定地址。\n"
+                              ":: 表示所有 IPv6 网卡。");
         }
         ImGui::EndTable();
     }
@@ -738,7 +743,9 @@ void draw_config_card(ServerUiState& s)
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("loopback 录系统输出（需要 OUTPUT 设备）；输入设备录麦克风。");
+            ImGui::SetTooltip("%s", s.capture_source == 1
+                    ? "输入设备录麦克风，需要 INPUT 设备。"
+                    : "loopback 录系统输出，需要 OUTPUT 设备。");
         }
 
         ImGui::TableNextColumn();
@@ -769,7 +776,9 @@ void draw_config_card(ServerUiState& s)
                 ImGui::SetTooltip("本次运行锁定的采集设备（启动前选的）；\n"
                                   "实际打开的是哪个见下面那行「当前捕获」。");
             } else if (s.devices.empty()) {
-                ImGui::SetTooltip("没有枚举到该方向的设备：loopback 需要至少一个 OUTPUT 设备。");
+                ImGui::SetTooltip("%s", s.capture_source == 1
+                        ? "没有枚举到输入设备：输入采集需要至少一个 INPUT 设备。"
+                        : "没有枚举到 loopback 输出设备：需要至少一个 OUTPUT 设备。");
             } else {
                 ImGui::SetTooltip("选具体设备即钉住它；钉住的设备消失时 server 会直接停止\n"
                                   "（不做静默换源）。");
@@ -828,7 +837,7 @@ void draw_config_card(ServerUiState& s)
             ImGui::SetTooltip("先在上面选一个具体设备，才能钉住它。");
         } else {
             ImGui::SetTooltip("勾选表示钉住下拉所选设备（设备消失则停止服务）；\n"
-                              "不勾表示跟随系统默认输出设备。");
+                              "不勾表示跟随系统默认的该方向设备。");
         }
     }
 
@@ -979,8 +988,8 @@ void draw_runtime_card(ServerUiState& s)
     // ---- 分发：采到了 ≠ 发出去了 ----
     // 上面几行都是采集侧，回答"有没有采到"；没有客户端时 dispatcher 会整帧跳过
     // （编码 / 广播都是 0），所以"采到"不等于"客户端听得到"。这一行是主页上唯一
-    // 回答"发出去没有、占多少带宽"的读数，顺带还能和音频格式里的标称码率对账：
-    // 实测发送比特率应当≈标称码率。
+    // 回答"发出去没有、占多少带宽"的读数。发送量还受客户端数量、Opus 码率和
+    // 协议开销影响，不能直接等同于会话音频的标称码率。
     std::string dispatch;
     const std::size_t connected_clients = static_cast<std::size_t>(std::count_if(
         snap.sessions.begin(), snap.sessions.end(),
@@ -1003,7 +1012,7 @@ void draw_runtime_card(ServerUiState& s)
     stat_line(s, "分发", text(dispatch), tone(not_sending, tone_error()),
         "服务端有没有真的把声音发出去：每秒广播多少帧、发出多少个包、占多少带宽。\n"
         "没有已建立连接的客户端时这里是 0（不发无用包，正常）；有客户端却是 0 才说明发不出去。\n"
-        "最后一列可以和上面「音频格式」里的码率对一下：实测值应当差不多。");
+        "发送量是所有客户端的总和；Opus 码率、客户端数量及协议开销都会影响它。");
 
     const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
     stat_line(s, "断流",
@@ -1840,8 +1849,8 @@ void draw_advanced_tab(ServerUiState& s)
         }
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("推荐。设备实际格式（采样率 / 声道 / 编码）在启动后于\n"
-                          "「服务」页的「音频格式」行显示。");
+        ImGui::SetTooltip("推荐。采集设备保持自身默认格式；启动后，会话格式显示在\n"
+                          "「服务」页的「会话格式」行，采集设备格式见 设置 → 统计。");
     }
     if (s.follow_format) {
         ImGui::TextDisabled("格式由采集设备决定；Opus 会话会自动重采样到 48 kHz。");
@@ -1898,8 +1907,8 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::EndTable();
         }
         if (s.codec_index == 1) {
-            ImGui::TextDisabled("Opus 固定 48 kHz、1–2 声道、PCM S16LE/F32LE；"
-                                "设备不是这个格式时启动会失败。");
+            ImGui::TextDisabled("Opus 会话固定 48 kHz、1–2 声道、PCM S16LE/F32LE；\n"
+                                "设备采样率不同时，采集侧会自动重采样（SRC）到 48 kHz。");
         } else {
             ImGui::TextDisabled("设备不支持该格式时启动会失败（不会静默改成别的格式）。");
         }

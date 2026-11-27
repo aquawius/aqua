@@ -141,6 +141,9 @@ private:
     // teardown 的唯一入口（**必须在 io_context 线程上执行**：cancel timer + 停 runtime，
     // 让 posted 的 socket 关闭任务排在它后面被 run() 执行）。
     void shutdown_on_io();
+    // 清理上一轮运行的诊断/端点/时长，保留 phase 与 status_detail。
+    // 调用方必须持有 mutex_；正常与异常收尾共用，避免两套清理清单漂移。
+    void reset_run_snapshot_locked();
     void publish(ServerPhase phase, std::string detail);
     void publish_running(const aqua::runtime::ServerRuntimeConfig& config, std::uint16_t port,
         aqua::net::FamilySet served);

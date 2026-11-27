@@ -234,7 +234,7 @@ void draw_connection_tab(UiState& s)
     ImGui::SetNextItemWidth(200.0f);
     ImGui::SliderInt("##reconnect_delay", &s.reconnect_delay_s, 1, 10, "%d 秒");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("断线后等这么久再重建连接（与 Android App 同一策略）。");
+        ImGui::SetTooltip("断线后等待的基础间隔；桌面端按次数指数退避，最长 15 秒。");
     }
     ImGui::EndDisabled();
 
