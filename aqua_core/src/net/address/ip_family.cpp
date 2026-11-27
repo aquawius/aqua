@@ -1,7 +1,6 @@
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/address/address_utils.h"
 
-#include <asio/ip/address_v4.hpp>
 #include <asio/ip/address_v6.hpp>
 
 #include <format>
@@ -61,17 +60,6 @@ IpFamily effective_family(const asio::ip::address& address) noexcept
     }
     // ::ffff:a.b.c.d 在套接字层是 IPv6，但它服务的是 IPv4 客户端。
     return address.to_v6().is_v4_mapped() ? IpFamily::V4 : IpFamily::V6;
-}
-
-std::string normalize_for_display(const asio::ip::address& address)
-{
-    if (address.is_v6()) {
-        const auto v6 = address.to_v6();
-        if (v6.is_v4_mapped()) {
-            return asio::ip::make_address_v4(asio::ip::v4_mapped, v6).to_string();
-        }
-    }
-    return address.to_string();
 }
 
 } // namespace aqua::net

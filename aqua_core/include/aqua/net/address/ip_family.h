@@ -1,7 +1,7 @@
 #ifndef AQUA_NET_ADDRESS_IP_FAMILY_H
 #define AQUA_NET_ADDRESS_IP_FAMILY_H
 
-// 地址族判定的唯一入口：族归一化、呈现，以及 zone（scope id）规则。
+// 地址族判定的唯一入口：族归一化，以及 zone（scope id）规则。
 //
 // 为什么不直接用 asio::ip::address::is_v6()：
 //   **IPv4-mapped IPv6（::ffff:a.b.c.d）在套接字层面是 IPv6，但它服务的是
@@ -9,9 +9,7 @@
 //   所以这类地址必须先归一化成 V4——否则会出现"用 v6 槽去服务 v4 客户端"，
 //   也会让 session 的族与它实际用的 socket 不一致。
 //
-// 分层约定：本模块只做"判定/呈现"，不做任何路由决策，也不碰 socket。
-// 需要发送到某地址时，必须使用**原始** endpoint，不得用 normalize_for_display()
-// 的结果去构造目标地址（见该函数的注释）。
+// 分层约定：本模块只做地址族判定与 zone 处理，不做任何路由决策，也不碰 socket。
 
 #include <asio/ip/address.hpp>
 
@@ -67,14 +65,6 @@ enum class IpFamily : std::uint8_t {
     // 避免把"族未知"当成"v6"（否则调用方漏判时会静默放行一个未校验的地址）。
     return false;
 }
-
-// 呈现用：IPv4-mapped IPv6 还原成 v4 文本（"::ffff:1.2.3.4" → "1.2.3.4"），
-// 其余原样 to_string()。
-//
-// ⚠️ **只用于日志 / 诊断 / UI**。绝不能用它的返回值替换"用于发送的存储 endpoint"：
-// 在 AF_INET6 socket 上用 AF_INET 目标做 send_to 会直接 EAFNOSUPPORT。
-// 需要同时满足"日志好看"和"发送正确"时，存储原始地址、只在打印时调用本函数。
-[[nodiscard]] std::string normalize_for_display(const asio::ip::address& address);
 
 // link-local 的 IPv6 目标需要一个 **zone id**（scope id）才拨得通：它是逐主机本地的
 // 接口索引，因此**不能**出现在 wire 上（INV-10），只能由对端自己补。

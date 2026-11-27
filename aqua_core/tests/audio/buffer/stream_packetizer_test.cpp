@@ -1,5 +1,5 @@
 // 共享 PCM 块环的每流切分器：两条不同帧长的流读同一个环，各自切出各自的
-// 边界，样本内容不重不漏；掉队后重新对齐并计数。
+// 边界，样本内容不重不漏；掉队后重新对齐并记录跳过的帧数。
 
 #include "aqua/audio/buffer/audio_block_ring.h"
 #include "aqua/audio/buffer/stream_packetizer.h"
@@ -63,7 +63,7 @@ TEST(StreamPacketizerTest, WaitsForAWholeFrameInsteadOfSplittingOne)
     EXPECT_EQ(packetizer.cursor(), 240u);
 }
 
-TEST(StreamPacketizerTest, AStreamThatFellBehindResyncsAndCountsTheSkip)
+TEST(StreamPacketizerTest, AStreamThatFellBehindResyncsAndCountsSkippedFrames)
 {
     AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/240);
     StreamPacketizer packetizer(240, kBytesPerFrame);
@@ -75,7 +75,6 @@ TEST(StreamPacketizerTest, AStreamThatFellBehindResyncsAndCountsTheSkip)
     ASSERT_TRUE(slice.has_value()) << "掉队后必须重新对齐，而不是永远返回空";
     EXPECT_EQ(slice->first_frame, 240u) << "对齐到最旧仍可读的帧";
     EXPECT_EQ(packetizer.skipped_frames(), 240u);
-    EXPECT_EQ(packetizer.resyncs(), 1u);
 }
 
 TEST(StreamPacketizerTest, MediaClockIsSampleIndexWithoutSkips)

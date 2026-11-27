@@ -32,8 +32,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
-#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -155,18 +153,6 @@ public:
     }
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept { return dispatcher_.frames_encoded(); }
     [[nodiscard]] std::uint64_t frames_broadcast() const noexcept { return dispatcher_.frames_broadcast(); }
-    [[nodiscard]] std::uint64_t frames_without_clients() const noexcept
-    {
-        return dispatcher_.frames_without_clients();
-    }
-    [[nodiscard]] std::uint64_t encode_failures() const noexcept
-    {
-        return dispatcher_.encode_failures();
-    }
-    [[nodiscard]] std::uint64_t dispatch_failures() const noexcept
-    {
-        return dispatcher_.dispatch_failures();
-    }
     // 数据面**绑定成功**的族（语义与 `UdpServer::served_families()` 一致：`bind()` 是唯一
     // 写入者、`stop()` 不清除）。运行期读它等价于"正在服务的族"；但**停机后不要**拿它当
     // "当前还在服务"用。未服务的族在这里为 false，对应的通告槽也会是空的（客户端据此硬失败，

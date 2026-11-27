@@ -516,8 +516,7 @@ TEST(PlayoutControllerTest, SwitchStallStuckLateBurstDefeated)
         now += 2'000'000ull;
         (void)c->pull(out, now);
     }
-    // _setup 验证：卡死态确实形成（Accepted 穿插、连续 Late 到不了阈值、fill 持续）。
-    EXPECT_GT(c->accepted_slots(), 0u) << "确有 Accepted 穿插";
+    // _setup 验证：卡死态确实形成（连续 Late 到不了阈值、fill 持续）。
     EXPECT_LT(c->consecutive_late(), 50u) << "连续 Late 被清零，到不了阈值";
     EXPECT_GT(c->conceal_loss_slots(), loss_before + 50u) << "playhead 卡在前端持续 fill";
     // 期望行为（当前代码红）：卡死态应被 late-rate 检测拉回（backward reanchor），
@@ -1530,7 +1529,7 @@ void feed_marker(PlayoutController& c, SourceClockTracker& tracker, std::uint64_
 // forward_jumps 豁免；恢复零重锚 + depth==T（floor 随 ratchet 同步 → 恢复包 Accepted 非 OOW）。
 TEST(PlayoutControllerTest, SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanchor)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -1575,7 +1574,7 @@ TEST(PlayoutControllerTest, SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanc
 // marker 丢失：>1 周期名义率外推（P 继续前进），>2×周期无 marker/内容 → Starved（P 完全不动）。
 TEST(PlayoutControllerTest, SourceSilenceMarkerLossExtrapolatesThenStarves)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -1607,7 +1606,7 @@ TEST(PlayoutControllerTest, SourceSilenceMarkerLossExtrapolatesThenStarves)
 // BL>0（前沿有内容）时收到 marker 仍走 Content，不 ratchet（避免有声时拨头跳变）。
 TEST(PlayoutControllerTest, SourceSilenceMarkerWithContentAheadStaysContent)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -1810,18 +1809,13 @@ TEST(PlayoutControllerTest, DropToTargetStuckVsTransientDip)
         const auto reanc_before = c->reanchor_count();
         // 大量 Late（落后 playhead）+ 少量 Accepted → late分数>0.5（喂 late 分数窗）。
         const auto ph = c->play_sequence();
-        bool fraction_high = false;
         for (int i = 0; i < 60; ++i) {
             now += 2'000'000ull;
             const auto seq = (i % 4 == 3) ? ph + 1 : ph - 1 - (i % 3);
             (void)c->push(seq, seq * kHoldF, static_cast<std::uint32_t>(seq * kHoldF), 0x1u,
                 aqua::net::kRtpPayloadTypePcm, hold_payload(seq), now);
             (void)c->pull(out, now);
-            if (c->late_fraction_pct() > 50) {
-                fraction_high = true;
-            }
         }
-        EXPECT_TRUE(fraction_high) << "构造：late 分数>0.5 已喂入状态机判据";
         EXPECT_GT(c->drop_events(), 0u) << "卡死（late分数>0.5+fill增）隔离走 DropToTarget";
         EXPECT_EQ(c->reanchor_count(), reanc_before) << "u64 不再走 backward reanchor";
         EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::StarvedStuck)
@@ -1854,7 +1848,7 @@ void push_ssrc(PlayoutController& c, SourceClockTracker& tracker, std::uint64_t 
 // 重新攒 T → Content；resync_events=1 且 drop/reanchor=0（区分）。
 TEST(PlayoutControllerTest, ResyncOnGenerationChangeRebuffersToTarget)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -1901,7 +1895,7 @@ TEST(PlayoutControllerTest, ResyncOnGenerationChangeRebuffersToTarget)
 // ts 回退（同 SSRC，late/reorder）不改变 generation → 不 Resync（避免亚槽/大 gap 误判）。
 TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -1928,7 +1922,7 @@ TEST(PlayoutControllerTest, TsRegressionWithoutGenerationChangeDoesNotResync)
 // 本测试在旧 reset()（不清 A 等）下必失败、新 reset() 下必通过。
 TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanchor)
 {
-    SourceClockTracker tracker(48000, kHoldF);
+    SourceClockTracker tracker(48000);
     auto c = make_silence_controller(); // cap=55，T=6 槽=576 帧，packet_ms=2
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -2105,7 +2099,7 @@ TEST(PlayoutControllerTest, RateTargetMsExposesSettingValue)
 // valid→漂移比例（ppm×1e-6）。u64 分支消费，u16 不读。
 TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
 {
-    SourceClockTracker tracker(48000, 96);
+    SourceClockTracker tracker(48000);
     PlayoutPolicyConfig policy;
     auto created = PlayoutController::create(32, 8, 4, std::byte { 0 }, policy);
     ASSERT_TRUE(created.has_value());
@@ -2195,7 +2189,7 @@ void eval_clean(PlayoutController& c, std::uint64_t now_ns)
 // 收敛档：drift_valid 且过 30s 干净窗 → drift_used = ff_error_bound ≠ 0（4ms 项，地板 18ms）。
 TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2216,7 +2210,7 @@ TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
 // SanityGuard 测试覆盖），故 raw 污染到不了地板；这里验证 invalid → 冷启界 18ms。
 TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2241,7 +2235,7 @@ TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
 // （收敛档 FF 误差界与冷启界同为 400ppm）。
 TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2275,7 +2269,7 @@ TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
 // 证明收敛票确已清零（不残留 true）；须再连续 6 次干净评估才重新收敛。
 TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2313,7 +2307,7 @@ TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
 // T 变化永不移动 P：update_target 改地板/设定值，播放头不动。
 TEST(PlayoutControllerTest, DriftFloorChangesTargetNotPlayhead)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     c->set_source_clock(&tracker);
@@ -2339,7 +2333,7 @@ TEST(PlayoutControllerTest, DriftFloorChangesTargetNotPlayhead)
 // u16 不受影响：纯 P 冻结，drift_floor 恒 0（即使 tracker drift_valid）。
 TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 12.0;
     policy.reanchor_after_rejects = 1000;
@@ -2402,7 +2396,7 @@ void converge_drift_floor(PlayoutController& c, SourceClockTracker& tracker)
 // 新控制律下两档界同值（18ms），档位由 drift_floor_converged() 直接观测。
 TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2448,7 +2442,7 @@ TEST(PlayoutControllerTest, CleanWindowReorderBackfillDoesNotResetVotes)
 // 后续干净评估须重新攒 6 票（30s）才降档。
 TEST(PlayoutControllerTest, CleanWindowTrueLossResetsVotes)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2483,7 +2477,7 @@ TEST(PlayoutControllerTest, CleanWindowTrueLossResetsVotes)
 // stall_peak>0 → stall_clean=false → 合取保护仍清票。丢包账干净不代表网络干净。
 TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2516,7 +2510,7 @@ TEST(PlayoutControllerTest, CleanWindowStallGapResetsViaStallConjunct)
 // 漂移地板 block 与几何地板同源：喂实测 gap_p99=3ms → 收敛地板 4+2+3+2=11ms（非写死 10ms 的 18ms）。
 TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2536,7 +2530,7 @@ TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
 // block fallback 10（gap 未建立）→ 地板 18ms；旧 2000ppm 界会给 34ms。
 TEST(PlayoutControllerTest, DriftFloorColdBoundLoweredToCrystalWorstCase)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2554,7 +2548,7 @@ TEST(PlayoutControllerTest, DriftFloorColdBoundLoweredToCrystalWorstCase)
 // 两处修正合效果：冷启档 + 小估计 + 实测 block3 → 地板 4+2+3+2=11ms（冷启 34→~11ms）。
 TEST(PlayoutControllerTest, DriftFloorColdTierMeasuredBlockSmallDrift)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2887,7 +2881,7 @@ TEST(PlayoutControllerTest, U16FrozenPathUnchangedByControlLaw)
 // （否则 target_ms_for 的 clamp 反转会让 T 击穿 cap）。
 TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -2918,7 +2912,7 @@ TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
 // desired 无诊断访问器，其 ≤T_max 由 current 上界间接覆盖（rise 每轮朝 desired 逼近）。
 TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -3027,7 +3021,7 @@ TEST(PlayoutControllerTest, LossBurstDoesNotRaiseTargetViaStallBlockTail)
 // 未收敛档 = 冷启界 18ms，loss 不再间接抬高地板（旧的 loss→地板抬升路径已关闭）。
 TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
 {
-    SourceClockTracker tracker(48000, kDriftF);
+    SourceClockTracker tracker(48000);
     auto c = make_drift_controller();
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
@@ -3077,8 +3071,8 @@ PlayoutController::TargetInput obs_input(int k)
 // 若任一 obs 字段泄漏进 target_ms_for/地板/投票/clean_window，本测试必分叉。
 TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
 {
-    SourceClockTracker tracker_a(48000, kDriftF);
-    SourceClockTracker tracker_b(48000, kDriftF);
+    SourceClockTracker tracker_a(48000);
+    SourceClockTracker tracker_b(48000);
     auto a = make_drift_controller();
     auto b = make_drift_controller();
     ASSERT_NE(a, nullptr);
@@ -3316,8 +3310,8 @@ TEST(PlayoutControllerTest, FloorTargetHoldsMinimumOnCleanEvaluations)
 // （source_drift 是 stage 喂给速率环的前馈）。对照两侧输入完全相同。
 TEST(PlayoutControllerTest, FloorTargetDoesNotPerturbDriftFloorOrFeedForward)
 {
-    SourceClockTracker tracker_floored(48000, kDriftF);
-    SourceClockTracker tracker_plain(48000, kDriftF);
+    SourceClockTracker tracker_floored(48000);
+    SourceClockTracker tracker_plain(48000);
     auto floored = make_floor_controller(20.0, 12.0);
     auto plain = make_floor_controller(0.0, 12.0);
     ASSERT_NE(floored, nullptr);

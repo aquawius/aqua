@@ -24,7 +24,6 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/config/control_config.h"
-#include "aqua/net/address/ip_family.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -99,7 +98,7 @@ enum class MessageType : std::uint8_t {
     return type >= MessageType::Connect && type <= MessageType::Media;
 }
 
-// 失败的语义（成功恒为 Ok）。与旧的 gRPC StatusCode 一一对应，方便移植既有测试：
+// 失败的语义（成功恒为 Ok）：
 //   InvalidArgument    client_name 非法 / 消息无法解码
 //   PreconditionFailed 客户端地址族未被数据面服务（族准入，INV-7）
 //   SessionNotFound    Disconnect/Keepalive 指向不存在的 session（Disconnect 幂等，

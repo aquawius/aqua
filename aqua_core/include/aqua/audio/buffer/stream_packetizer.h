@@ -12,7 +12,6 @@
 #include "aqua/audio/buffer/audio_block_ring.h"
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -31,7 +30,7 @@ public:
     // 切出下一帧写入 out（容量必须 >= frame_count × bytes_per_frame）。
     // 数据不足返回 nullopt（等下一拍）。
     //
-    // 掉队处理：如果游标已经落后到被环覆盖，**跳到最旧可读帧**并记一次 resync，
+    // 掉队处理：如果游标已经落后到被环覆盖，**跳到最旧可读帧**并记录跳过帧数，
     // 而不是永远卡在那里。这对应"这条流的消费者没能跟上采集"的实际情况。
     std::optional<FrameSlice> next(const AudioBlockRing& ring, std::span<std::byte> out) noexcept;
 
@@ -47,12 +46,6 @@ public:
     }
     [[nodiscard]] std::uint32_t frame_count() const noexcept { return frame_count_; }
     [[nodiscard]] std::uint32_t bytes_per_frame() const noexcept { return bytes_per_frame_; }
-    // 诊断计数是**原子**的：编码线程写，诊断线程读（take_diagnostics_snapshot）。
-    // 普通 uint64 在这里是数据竞争，哪怕 x64 上读不出撕裂值。
-    [[nodiscard]] std::uint64_t resyncs() const noexcept
-    {
-        return resyncs_.load(std::memory_order_relaxed);
-    }
     // 因掉队被跳过的帧数（诊断：持续增长说明这条流的发送跟不上）。
     [[nodiscard]] std::uint64_t skipped_frames() const noexcept
     {
@@ -68,7 +61,6 @@ private:
     bool valid_geometry_ = true;
     // 编码线程写、诊断/拓扑重建跨线程读，原子避免数据竞争。
     std::atomic<std::uint64_t> cursor_ { 0 };
-    std::atomic<std::uint64_t> resyncs_ { 0 };
     std::atomic<std::uint64_t> skipped_frames_ { 0 };
 };
 

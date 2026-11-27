@@ -39,14 +39,6 @@ std::string format_sample_rate(int hz);
 // 声道数 → "立体声" / "单声道" / "N 声道"。
 std::string format_channels(int channels);
 
-// 深度：ms 是主值，包（槽）只作括号副显示。例："30.0 ms（8 槽）"。
-// **格式串只在这里拼**，UI 各处一律调它——否则每个面板都会长出自己的一套写法。
-std::string format_depth_ms(double ms, std::uint32_t packets);
-
-// 深度区间："30.0 – 45.0 ms（6 – 9 槽）"。
-std::string format_depth_range_ms(double min_ms, std::uint32_t min_packets, double max_ms,
-    std::uint32_t max_packets);
-
 // 毫秒：< 10 ms 给两位小数，否则一位。诊断读数用——"0.0 ms" 这种没有信息量的
 // 显示比不显示更糟（回调耗时常态就是 0.02 ms）。
 std::string format_ms(double ms);

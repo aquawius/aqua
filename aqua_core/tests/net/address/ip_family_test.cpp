@@ -11,7 +11,6 @@ using aqua::net::is_native_family;
 using aqua::net::FamilySet;
 using aqua::net::ip_family_name;
 using aqua::net::IpFamily;
-using aqua::net::normalize_for_display;
 using aqua::net::apply_link_local_scope;
 
 // ---- effective_family ----
@@ -70,22 +69,6 @@ TEST(IpFamilyTest, NativeFamilyRejectsV4MappedForBothFamilies)
     EXPECT_FALSE(is_native_family(v4, IpFamily::Unknown));
     EXPECT_FALSE(is_native_family(v6, IpFamily::Unknown));
     EXPECT_FALSE(is_native_family(mapped, IpFamily::Unknown));
-}
-
-// ---- normalize_for_display ----
-
-TEST(IpFamilyTest, NormalizeForDisplayUnmapsIpv4Mapped)
-{
-    EXPECT_EQ(normalize_for_display(asio::ip::make_address("::ffff:192.168.1.10")), "192.168.1.10");
-    EXPECT_EQ(normalize_for_display(asio::ip::make_address("192.168.1.10")), "192.168.1.10");
-}
-
-TEST(IpFamilyTest, NormalizeForDisplayKeepsNativeV6Untouched)
-{
-    const auto v6 = asio::ip::make_address("2001:db8::1");
-    EXPECT_EQ(normalize_for_display(v6), v6.to_string());
-    const auto loopback = asio::ip::make_address("::1");
-    EXPECT_EQ(normalize_for_display(loopback), "::1");
 }
 
 // ---- FamilySet / ip_family_name ----

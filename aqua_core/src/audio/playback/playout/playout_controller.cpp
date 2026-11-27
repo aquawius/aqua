@@ -240,7 +240,6 @@ public:
     {
         return template_cap_frames_;
     }
-    [[nodiscard]] std::uint64_t elapsed_frames() const noexcept { return elapsed_frames_; }
     [[nodiscard]] bool has_history() const noexcept { return history_frames() != 0; }
 
     [[nodiscard]] bool can_render() const noexcept
@@ -632,7 +631,6 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
     }
 
     if (result == net::PacketStorePushResult::Accepted) {
-        accepted_slots_.fetch_add(1, std::memory_order_relaxed);
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
         consecutive_late_.store(0, std::memory_order_relaxed);
         std::uint64_t previous = producer_highest_.load(std::memory_order_relaxed);
@@ -2741,7 +2739,6 @@ void PlayoutController::reset() noexcept
     source_gap_until_seq_.store(0, std::memory_order_relaxed);
     source_gap_until_media_.store(0, std::memory_order_relaxed);
     source_silence_.store(false, std::memory_order_relaxed);
-    accepted_slots_.store(0, std::memory_order_relaxed);
     late_deficit_ = 0;
     late_rate_reanchor_ns_ = 0;
     late_win_head_ = 0;

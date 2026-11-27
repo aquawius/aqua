@@ -1,6 +1,6 @@
 #include "aqua/audio/buffer/stream_packetizer.h"
 
-#include <algorithm>
+#include <cstddef>
 
 namespace aqua::audio {
 
@@ -28,7 +28,6 @@ std::optional<StreamPacketizer::FrameSlice> StreamPacketizer::next(
         skipped_frames_.fetch_add(oldest - cursor, std::memory_order_relaxed);
         cursor = oldest;
         cursor_.store(cursor, std::memory_order_relaxed);
-        resyncs_.fetch_add(1, std::memory_order_relaxed);
     }
     if (ring.available(cursor) < frame_count_) {
         return std::nullopt;

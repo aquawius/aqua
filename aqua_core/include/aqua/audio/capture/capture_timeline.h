@@ -30,11 +30,9 @@
 
 #include <atomic>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <type_traits>
-#include <utility>
 
 namespace aqua::audio {
 
@@ -107,9 +105,6 @@ public:
         input_blocks_.fetch_add(1, std::memory_order_relaxed);
         input_frames_.fetch_add(frames, std::memory_order_relaxed);
 
-        if (has_block_flag(block.flags, AudioBlockFlag::DataDiscontinuity)) {
-            discontinuity_flags_.fetch_add(1, std::memory_order_relaxed);
-        }
         if (block.qpc_ns != 0) {
             last_end_qpc_ns_ = block.qpc_ns + frames_to_ns(frames);
             have_last_qpc_ = true;
@@ -129,7 +124,6 @@ public:
         last_end_qpc_ns_ = 0;
         have_last_qpc_ = false;
         discontinuities_.store(0, std::memory_order_relaxed);
-        discontinuity_flags_.store(0, std::memory_order_relaxed);
         last_gap_ns_.store(0, std::memory_order_relaxed);
         skip_ticks_.store(0, std::memory_order_relaxed);
         skipped_gaps_.store(0, std::memory_order_relaxed);
@@ -143,10 +137,6 @@ public:
     [[nodiscard]] std::uint64_t discontinuities() const noexcept
     {
         return discontinuities_.load(std::memory_order_relaxed);
-    }
-    [[nodiscard]] std::uint64_t discontinuity_flags() const noexcept
-    {
-        return discontinuity_flags_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint64_t last_gap_ns() const noexcept
     {
@@ -228,7 +218,6 @@ private:
     // （relaxed load）。lifecycle_mutex_ 只挡 start/stop/switch，RT push 不拿它，
     // 原子化后 RT 写与诊断读之间不再有数据竞争。
     std::atomic<std::uint64_t> discontinuities_ { 0 };
-    std::atomic<std::uint64_t> discontinuity_flags_ { 0 };
     std::atomic<std::uint64_t> last_gap_ns_ { 0 };
     std::atomic<std::uint64_t> skip_ticks_ { 0 };
     std::atomic<std::uint64_t> skipped_gaps_ { 0 };

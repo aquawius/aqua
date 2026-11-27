@@ -5,7 +5,6 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/net_error.h"
-#include "aqua/net/udp/network_frame.h"
 #include "aqua/runtime/packet_geometry.h"
 #include "aqua/session/stream_profile.h"
 #include "aqua/util/steady_time.h"
@@ -15,7 +14,10 @@
 #include <limits>
 #include <new>
 #include <random>
+#include <span>
+#include <stop_token>
 #include <system_error>
+#include <utility>
 
 // Server 音频实时链诊断开关：on_capture_block / packetizer sink / dispatcher
 // 都跑在音频实时线程上，同步日志破坏 RT 契约，仅 debug 构建开启。
@@ -340,12 +342,6 @@ void ServerRuntime::enter_stopped() noexcept
     state_.store(RuntimeState::Stopped, std::memory_order_release);
     log_debug("event=server.state to=stopped");
 }
-
-// ---- 控制面可达族 / 覆盖判定 ----
-//
-// v2 起控制面与数据面**共用同一族绑定地址**，所以"控制面可达族"恒等于
-// "数据面服务族"：某族没绑上，两条面就都不监听。这条曾经的运行期判定（以及它
-// 为 gRPC 双栈写的地址推断）因此整体删除。
 
 bool ServerRuntime::start()
 {

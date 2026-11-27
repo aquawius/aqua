@@ -40,6 +40,7 @@
 // =====================================================================
 
 #include "aqua/audio/audio_error.h"
+#include "aqua/audio/audio_format.h"
 #include "aqua/audio/playback/playout/playout_clock.h"
 #include "aqua/audio/playback/playout/playout_policy.h"
 #include "aqua/config/audio_config.h"
@@ -215,11 +216,6 @@ public:
     // 落地 play floor 转发（store 只读快照；have=false 时 diag 取 0）。
     [[nodiscard]] std::uint64_t play_floor() const noexcept { return store_->play_floor(); }
     [[nodiscard]] bool have_play_floor() const noexcept { return store_->have_play_floor(); }
-    // 窗内 late 分数（0–100，样本不足=0），供卡死判据/诊断。
-    [[nodiscard]] std::uint32_t late_fraction_pct() const noexcept
-    {
-        return late_fraction_pct_.load(std::memory_order_relaxed);
-    }
     // Resync（generation/SSRC 变化）待处理标志（pull 置位、控制线程编排
     // reset 后清）与累计 resync 事件数（与 drop/reanchor 分开计数）。
     [[nodiscard]] bool resync_pending() const noexcept
@@ -496,10 +492,6 @@ public:
     {
         return conceal_loss_slots_.load(std::memory_order_relaxed);
     }
-    [[nodiscard]] std::uint64_t accepted_slots() const noexcept
-    {
-        return accepted_slots_.load(std::memory_order_relaxed);
-    }
     [[nodiscard]] std::uint32_t consecutive_late() const noexcept
     {
         return consecutive_late_.load(std::memory_order_relaxed);
@@ -661,9 +653,6 @@ private:
     // 拒绝分类累计（生产者写、pull 读出后清零）：诊断与"是否该重锚"的依据。
     std::atomic<std::uint32_t> rejected_late_ { 0 };
     std::atomic<std::uint32_t> rejected_out_of_window_ { 0 };
-    // 被 store 接受的包累计（Task 1）：与 rejected_late_ 对照得 late_fraction，
-    // 确认切歌后 Accepted/Late 交替把 consecutive_late_ 清零的卡死机制。
-    std::atomic<std::uint64_t> accepted_slots_ { 0 };
     // 卡死检测（push strand 独占）：late 累积、Accepted 渐衰（非清零）。
     // 持续高 late 速率 + buffer 低于 target → backward reanchor，取代被穿插
     // Accepted 清零的"连续 Late"脆弱触发。

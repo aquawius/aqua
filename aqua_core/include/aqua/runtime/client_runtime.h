@@ -38,13 +38,11 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace aqua::runtime {
@@ -110,8 +108,6 @@ public:
         return rate_control_active_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint64_t heartbeat_ack_count() const noexcept { return udp_.heartbeat_ack_count(); }
-    [[nodiscard]] std::uint32_t heartbeat_ack_misses() const noexcept { return udp_.consecutive_heartbeat_ack_misses(); }
-    [[nodiscard]] std::int64_t heartbeat_ack_age_ms() const noexcept { return udp_.heartbeat_ack_age_ms(); }
     [[nodiscard]] bool udp_heartbeat_failed() const noexcept { return udp_.heartbeat_failed(); }
     [[nodiscard]] std::uint64_t udp_audio_frames_accepted() const noexcept { return udp_.audio_frames_accepted(); }
     // 当前学到的 UDP peer endpoint（HeartbeatAck 实际来源，建连时确定）；尚未学到返回 nullopt。
@@ -299,15 +295,9 @@ private:
     audio::AudioFormat playback_endpoint_format_ { };
     std::atomic<std::uint64_t> playback_format_overflow_ { 0 };
     net::ControlClient control_;
-    // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
-    // 连续速率执行器：把水位误差变成 ±0.5% 的播放速度修正，
-    // 替代"跳一整个槽 / 重复一整个槽"的离散动作。
     // store 播放路径的取帧/速率/回退全部封装在可单测的组件里。
     audio::StorePlaybackStage store_stage_;
     double packet_ms_ = 0.0;
-    // 源帧积分器：每拍累加 k/ratio，取整后作为这一拍从 JB 拉的帧数。
-    // 不能直接用 StreamResampler::frames_needed()——它随缓冲余量在 k±3 之间跳，
-    // 等于 0.9% 的消费抖动，比它要修正的时钟偏差还大。
     // 端到端延迟的客户端侧统计：到达 → 开播的等待时长。
     // RT 线程只做无锁累加（1ms 桶直方图 + 原子计数），诊断线程读取后清零。
     static constexpr std::size_t kAgeBuckets = 128; // 0..126ms 逐毫秒，127 = ≥127ms
@@ -317,6 +307,7 @@ private:
     mutable std::array<std::atomic<std::uint32_t>, kAgeBuckets> age_hist_ { };
     void accumulate_playout_age(std::uint64_t age_ns) noexcept;
     [[nodiscard]] double playout_age_p99_ms() const noexcept;
+    // lead 趋势观测器（诊断线程在 take_diagnostics_snapshot 里采样）。
     mutable diagnostics::LeadTrend lead_trend_;
     // 锚定时刻：lead 趋势的预热基准（锚定后 10s 才采样）。
     mutable std::chrono::steady_clock::time_point anchor_at_ { };

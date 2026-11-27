@@ -1,7 +1,7 @@
 // CaptureTimeline 验收用例（重构后：写环 + 报告跳变，不打包/不合成静音）：
 //   - 真实 PCM 原样 write 进媒体环;QPC 缺口以帧为单位 skip（丢失内容）;
 //   - 源静默 tick 只 skip 不 write（线上安静）;
-//   - DATA_DISCONTINUITY 计数;close_stream 解除墙钟锚点;
+//   - DATA_DISCONTINUITY 不抑制 QPC 缺口;close_stream 解除墙钟锚点;
 //   - 亚帧缺口/抖动不 skip。打包/seq/ts 由各流切分器负责，不在本层。
 
 #include "aqua/audio/capture/capture_timeline.h"
@@ -106,7 +106,7 @@ TEST(CaptureTimelineTest, RealBlockQpcGapIsSkipped)
     EXPECT_EQ(timeline.discontinuities(), 1u);
 }
 
-TEST(CaptureTimelineTest, DiscontinuityFlagCountedAndGapSkipped)
+TEST(CaptureTimelineTest, DiscontinuityFlagDoesNotSuppressQpcGap)
 {
     std::vector<std::byte> storage;
     CaptureTimeline timeline(mono_u8_48k());
@@ -118,7 +118,7 @@ TEST(CaptureTimelineTest, DiscontinuityFlagCountedAndGapSkipped)
     timeline.push(block_of(4, next_qpc, storage,
         static_cast<std::uint32_t>(AudioBlockFlag::DataDiscontinuity)), sink);
 
-    EXPECT_EQ(timeline.discontinuity_flags(), 1u);
+    EXPECT_EQ(timeline.discontinuities(), 1u);
     EXPECT_EQ(sink.skipped_frames, 480u);
     EXPECT_EQ(sink.written_frames, 8u);
 }
