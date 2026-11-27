@@ -34,6 +34,9 @@
 
 namespace aqua::runtime {
 
+// TEST ONLY：满队列 marker 保序回归需要直接驱动编码线程的私有状态。
+class AudioNetworkDispatcherMarkerTest;
+
 class AudioNetworkDispatcher final {
 public:
     explicit AudioNetworkDispatcher(net::UdpServer& udp) noexcept;
@@ -100,6 +103,8 @@ public:
     void note_block_age(std::uint64_t age_ns) noexcept;
 
 private:
+    friend class AudioNetworkDispatcherMarkerTest;
+
     // 每流上下文：编码侧与发送侧各用一部分字段，队列是 SPSC 交接。
     // 编码线程只碰 packetizer/frame_buffer/encoder/queue.push;
     // 发送线程只碰 queue.consume/next_send/next_sequence。两侧字段不重叠，无竞争。
@@ -156,8 +161,11 @@ private:
     bool encode_one(StreamContext& ctx) noexcept;
     // 编码线程：探测源跳变，按节流把时钟 marker 入队（与音频共用队列保序）。
     void poll_skip_markers(StreamContext& ctx) noexcept;
+    // pending marker 的媒体位置：有完整恢复帧时取切分游标，而不是较晚的写入前沿。
+    [[nodiscard]] std::uint64_t pending_marker_media(const StreamContext& ctx) const noexcept;
     // 编码线程：入队一个零负载时钟 marker（携带媒体时钟位置）。
-    void push_marker(StreamContext& ctx, std::uint64_t media) noexcept;
+    // 返回 false = 队列满；此时 pending/time/markers_sent 必须保持原状。
+    bool push_marker(StreamContext& ctx, std::uint64_t media) noexcept;
     // 发送线程：取一预编码帧 + 分片 + 发送。返回 false = 队列空。
     bool send_one(StreamContext& ctx) noexcept;
     void emit_encoded(StreamContext& ctx, const audio::EncodedFrame& frame) noexcept;

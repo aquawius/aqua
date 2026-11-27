@@ -3,6 +3,8 @@
 
 #include "aqua/audio/playback/playout/stream_resampler.h"
 
+#include "aqua/audio/audio_format.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -97,6 +99,34 @@ TEST(StreamResamplerTest, ChannelsDoNotBleed)
         EXPECT_NEAR(out[static_cast<std::size_t>(i) * kChannels], 0.5F, 1e-5F);
         EXPECT_NEAR(out[static_cast<std::size_t>(i) * kChannels + 1], -0.25F, 1e-5F);
     }
+}
+
+// Core 格式允许最多 64 声道；速率链不能沿用旧的 8 声道钳制，
+// 否则高声道 PCM 会话会永久输出空声道（表现为多声道播放缺音/静音）。
+TEST(StreamResamplerTest, SupportsCoreMaximumChannelsWithoutDroppingAudio)
+{
+    constexpr std::uint32_t kMaxChannels = aqua::audio::AUDIO_FORMAT_MAX_CHANNELS;
+    constexpr std::uint32_t kFrames = kPullFrames + kLookahead;
+    StreamResampler resampler;
+    resampler.configure(kMaxChannels, kPullFrames, 0.01);
+    ASSERT_EQ(resampler.channels(), kMaxChannels);
+
+    std::vector<float> input(static_cast<std::size_t>(kFrames) * kMaxChannels);
+    for (std::uint32_t frame = 0; frame < kFrames; ++frame) {
+        for (std::uint32_t channel = 0; channel < kMaxChannels; ++channel) {
+            input[static_cast<std::size_t>(frame) * kMaxChannels + channel]
+                = static_cast<float>(channel + 1) / 128.0F;
+        }
+    }
+    resampler.push_f32(input, kFrames);
+
+    std::vector<float> output(static_cast<std::size_t>(kPullFrames) * kMaxChannels, 0.0F);
+    resampler.pull_f32(output, kPullFrames, 1.001);
+    for (std::size_t i = 0; i < output.size(); ++i) {
+        const auto expected = static_cast<float>((i % kMaxChannels) + 1) / 128.0F;
+        EXPECT_NEAR(output[i], expected, 1e-6F) << "sample " << i;
+    }
+    EXPECT_EQ(resampler.capacity_overflows(), 0u);
 }
 
 TEST(StreamResamplerTest, S16PathIsSampleExactAtUnity)

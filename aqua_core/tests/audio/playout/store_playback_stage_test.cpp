@@ -218,6 +218,23 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
     EXPECT_EQ(stage.scratch_overflows(), 0u) << "8192 帧不该触发回退";
 }
 
+// max_frames 超过重采样器单拍上限时必须在校准/分配 scratch 前拒绝，
+// 不能先建一条必然触发静音兜底的管线。
+TEST(StorePlaybackStageTest, RejectsOversizedMaxFramesBeforeAllocation)
+{
+    PlayoutPolicyConfig policy;
+    auto created = PlayoutController::create(kCapacity, kFrameCount, kFrameBytes,
+        std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+
+    StorePlaybackStage stage;
+    const auto config = config_for(true,
+        aqua::audio::StreamResampler::kMaxFramesPerProcess + 1u);
+    EXPECT_FALSE(stage.configure(**created, config));
+    EXPECT_FALSE(stage.configured());
+    EXPECT_EQ(stage.scratch_capacity_frames(), 0u);
+}
+
 // 回归：无内容态（lead=0）喂 neutral lead，ratio 保持≈1，不被 lead=0 拖向
 // 0.99。修复前 lead_ms=0、error=−target 会把 ratio 持续拉低。
 TEST(StorePlaybackStageTest, NoContentModeKeepsRatioNeutral)
@@ -274,7 +291,7 @@ TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
 // 无 drift_ff 形参）ratio 仍≈1（no_content neutral lead）；若误接 FF 会被推离 1.0。
 TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
 {
-    SourceClockTracker tracker(48000, 96);
+    SourceClockTracker tracker(48000);
     for (int i = 0; i <= 30000; ++i) { // +100ppm 连续 60s → valid
         const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.0001));
         tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
@@ -306,7 +323,7 @@ TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
 // 每拍交付 k 帧、有限、不回退。
 TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
 {
-    SourceClockTracker tracker(48000, 96);
+    SourceClockTracker tracker(48000);
     for (int i = 0; i <= 45000; ++i) { // +400ppm 连续 90s → valid（发布值经斜率限幅爬满）
         const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.0004));
         tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,

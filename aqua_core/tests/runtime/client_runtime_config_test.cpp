@@ -433,7 +433,7 @@ TEST(ClientRuntimeConfigTest, TargetModeResolutionIsMillisecondsAuthoritative)
     EXPECT_DOUBLE_EQ(mode.fixed_ms, 15.0);
 
     // 固定模式下 startup target 显式配置 / 强制槽钩子 = 启动期 warn 的依据。
-    cfg.playout_option_provenance.startup_target = true;
+    cfg.startup_target_explicit = true;
     cfg.playout_test_force_target_slots = 7;
     mode = aqua::runtime::resolve_playout_target_mode(cfg);
     EXPECT_TRUE(mode.startup_target_ignored);
@@ -502,7 +502,6 @@ TEST(ClientRuntimeConfigTest, ZeroFixedTargetIsBitIdenticalToAdaptiveBaseline)
 
     auto explicit_zero = make_valid_config();
     explicit_zero.playout_fixed_target_ms = 0.0;
-    explicit_zero.playout_option_provenance.fixed_target = true;
 
     const auto baseline_mode = aqua::runtime::resolve_playout_target_mode(baseline);
     const auto zero_mode = aqua::runtime::resolve_playout_target_mode(explicit_zero);
@@ -721,6 +720,38 @@ TEST(ClientRuntimeConfigTest, RequestPacketMsValidatorAcceptsSentinelAndBoundari
         ASSERT_TRUE(error.has_value());
         EXPECT_NE(error->find("request_packet_ms"), std::string::npos) << *error;
     }
+}
+
+// playback callback 的帧数不能超过 StreamResampler 的单拍处理上限。
+// 0 = 后端自选仍合法；恰好等于上限合法；越界必须在碰设备/网络前给出明确配置错误。
+TEST(ClientRuntimeConfigTest, PlayoutValidatorEnforcesResamplerFrameLimit)
+{
+    auto cfg = make_valid_config();
+    cfg.playback.frames_per_buffer = 0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    cfg.playback.frames_per_buffer = aqua::audio::StreamResampler::kMaxFramesPerProcess;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
+
+    cfg.playback.frames_per_buffer = aqua::audio::StreamResampler::kMaxFramesPerProcess + 1u;
+    const auto error = aqua::runtime::validate_client_playout_config(cfg);
+    ASSERT_TRUE(error.has_value());
+    EXPECT_NE(error->find("playback.frames_per_buffer"), std::string::npos) << *error;
+    EXPECT_NE(error->find(std::to_string(aqua::audio::StreamResampler::kMaxFramesPerProcess)),
+        std::string::npos) << *error;
+}
+
+TEST(ClientRuntimeConfigTest, StartRejectsOversizedPlaybackFramesPerBuffer)
+{
+    asio::io_context io;
+    auto cfg = make_valid_config();
+    cfg.playback.frames_per_buffer = aqua::audio::StreamResampler::kMaxFramesPerProcess + 1u;
+
+    aqua::runtime::ClientRuntime runtime(io, cfg);
+    EXPECT_FALSE(runtime.start());
+    EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
+    const auto error = runtime.last_start_error();
+    EXPECT_NE(error.find("playback.frames_per_buffer"), std::string::npos) << error;
 }
 
 // start() 侧端到端：每个字段的 NaN/Inf 都在碰设备/网络前拒绝，状态回 Stopped。

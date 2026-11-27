@@ -7,8 +7,7 @@
 
 namespace aqua::audio {
 
-SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz,
-    std::uint32_t /*frame_count*/) noexcept
+SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz) noexcept
     : nominal_rate_hz_(nominal_rate_hz)
 {
     rate_anchor_.nominal_rate_hz = nominal_rate_hz;

@@ -34,7 +34,8 @@ namespace {
 bool StorePlaybackStage::configure(PlayoutController& controller,
     const StorePlaybackConfig& config) noexcept
 {
-    if (config.frame_bytes == 0 || config.channels == 0) {
+    if (config.frame_bytes == 0 || config.channels == 0
+        || config.max_frames > StreamResampler::kMaxFramesPerProcess) {
         return false;
     }
     controller_ = &controller;

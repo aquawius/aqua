@@ -434,7 +434,7 @@ public:
             config::ESTIMATOR_STALL_FLOOR_MS);
         estimator_ = std::make_unique<audio::JitterEstimator>(geo.sample_rate, geo.frame_count,
             stall_threshold_ms, config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC);
-        tracker_ = std::make_unique<audio::SourceClockTracker>(geo.sample_rate, geo.frame_count);
+        tracker_ = std::make_unique<audio::SourceClockTracker>(geo.sample_rate);
         controller_->set_source_clock(tracker_.get());
         audio::StorePlaybackConfig stage_config;
         stage_config.frame_bytes = frame_bytes_;

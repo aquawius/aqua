@@ -4,7 +4,6 @@
 
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/config/audio_config.h"
-#include "aqua/config/control_config.h"
 #include "aqua/config/network_config.h"
 #include "aqua/net/udp/packet_duration.h"
 #include "aqua/runtime/client_runtime_config.h"
@@ -257,21 +256,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
                          "when event evaluation is enabled\n";
             return ParseOutcome::Error;
         }
-        // 来源记录（显式指定 vs 取默认）：只喂启动期那行 effective config 诊断
-        // （client_main），不参与任何运行时决策。
-        {
-            auto& prov = config.playout_option_provenance;
-            prov.capacity = result.count("capacity-ms") != 0;
-            prov.startup_target = result.count("startup-target-ms") != 0;
-            prov.floor_target = result.count("floor-target-ms") != 0;
-            prov.fixed_target = result.count("fixed-target-ms") != 0;
-            prov.stall_peak_cap = result.count("stall-peak-cap-ms") != 0;
-            prov.stall_decay = result.count("stall-decay-ms-per-s") != 0;
-            prov.stall_threshold_ms = result.count("stall-threshold-ms") != 0;
-            prov.event_eval_threshold = result.count("stall-event-eval-threshold-ms") != 0;
-            prov.event_eval_interval = result.count("stall-event-eval-interval-ms") != 0;
-            prov.splice = result.count("disable-splice") != 0;
-        }
+        // 唯一参与运行时决策的来源标记：fixed-target 模式下显式 startup target
+        // 会被忽略，需要在启动期警告。其余旋钮不记录来源。
+        config.startup_target_explicit = result.count("startup-target-ms") != 0;
         config.server_ip = result["server-ip"].as<std::string>();
         config.server_port = result["server-port"].as<std::uint16_t>();
         if (config.server_port == 0) {

@@ -471,7 +471,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
         std::byte { 0 }, policy, audio::AudioEncoding::PCM_S16LE);
     ASSERT_TRUE(created.has_value());
     auto store = std::move(*created);
-    audio::SourceClockTracker tracker(kRate, kF);
+    audio::SourceClockTracker tracker(kRate);
     store->set_source_clock(&tracker);
 
     // 预推 23 槽（>T=22）：首拍即 Content；seq 编码进首 sample 供连续性断言。
@@ -691,6 +691,55 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     EXPECT_TRUE(gate->allows_push());
     EXPECT_EQ(rt.playback_state(), audio::PlaybackState::Inactive);
     EXPECT_EQ(mock->stop_calls(), 2u);
+}
+
+// 同设备 restart 失败不能把 runtime 留在 Running + PlaybackManager::Inactive：
+// resync 已清空播放窗口，silent-death 兜底只认 Running，二者都不会再驱动恢复。
+// 失败必须进入 supervision 可识别的终态，并在同一轮 poll 返回停止裁决。
+TEST(ClientRuntimeResyncTest, FailedSameDeviceRestartStopsSupervision)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    auto* mock = mock_owned.get();
+    runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    ASSERT_TRUE(rt.start());
+    auto gate = rt.test_push_gate();
+    auto* store = rt.test_playout_controller();
+    auto* tracker = rt.test_source_clock();
+    ASSERT_NE(store, nullptr);
+    ASSERT_NE(tracker, nullptr);
+    ASSERT_TRUE(wait_associated(rt));
+    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 2));
+    mock->invoke_callback(); // 锚定旧流 generation
+
+    bump_source_generation(*tracker);
+    mock->invoke_callback();
+    ASSERT_TRUE(store->resync_pending());
+
+    // restart() 复用 follow-system 配置；让它确定失败，且没有 fallback 链。
+    mock->fail_device(std::nullopt, audio::AudioError::FormatUnsupported);
+    bool executed = false;
+    auto poll = runtime::ClientRuntime::ControlPoll::Continue;
+    for (int i = 0; i < 600 && !executed; ++i) {
+        poll = rt.poll_control();
+        executed = store->resync_events() == 1;
+        if (!executed) {
+            std::this_thread::sleep_for(5ms);
+        }
+    }
+    ASSERT_TRUE(executed) << "resync restart transaction did not execute";
+    EXPECT_EQ(poll, runtime::ClientRuntime::ControlPoll::StopDegraded);
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Degraded);
+    EXPECT_EQ(rt.playback_state(), audio::PlaybackState::Inactive);
+    EXPECT_NE(rt.last_audio_error(), audio::AudioError::None);
+    EXPECT_TRUE(gate->allows_push()) << "失败落定后也不能留下静止门";
+
+    rt.stop();
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
+    EXPECT_TRUE(gate->allows_push());
+    EXPECT_EQ(rt.playback_state(), audio::PlaybackState::Inactive);
 }
 
 // threaded backend：Execute 必须 join 真实 RT 回调线程（stop 契约），全程

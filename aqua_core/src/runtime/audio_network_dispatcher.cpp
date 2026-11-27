@@ -260,7 +260,23 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
     contexts_generation_ = generation;
 }
 
-void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
+std::uint64_t AudioNetworkDispatcher::pending_marker_media(const StreamContext& ctx) const noexcept
+{
+    if (!block_ring_ || !ctx.packetizer) {
+        return ctx.pending_media;
+    }
+    // 与 StreamPacketizer::next 的掉队重对齐同口径；此处只 peek，不推进游标。
+    auto cursor = std::max(ctx.packetizer->cursor(), block_ring_->readable_from_frame());
+    if (block_ring_->available(cursor) < ctx.packet_frames) {
+        return ctx.pending_media; // 静默期没有完整恢复帧：注解当前时钟前沿
+    }
+    if (const auto media = block_ring_->media_frame_at(cursor)) {
+        return *media;
+    }
+    return ctx.pending_media;
+}
+
+bool AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media) noexcept
 {
     // marker 不占内容 seq 空间（wire seq 游标）：内容 seq 是纯游标（每 datagram +1），marker
     // 的 seq 按媒体帧量化（媒体帧 / 帧长），只作 RTP 头合法填充/时钟注解，与内容
@@ -268,11 +284,13 @@ void AudioNetworkDispatcher::push_marker(StreamContext& ctx, std::uint64_t media
     // ts = 媒体帧（截断 u32）。
     const auto sequence = media / ctx.packet_frames;
     const auto timestamp = static_cast<std::uint32_t>(media);
-    if (ctx.queue.push(sequence, timestamp, std::span<const std::byte> { }, true)) {
-        markers_sent_.fetch_add(1, std::memory_order_relaxed);
+    if (!ctx.queue.push(sequence, timestamp, std::span<const std::byte> { }, true)) {
+        return false; // 队列满：保留 pending/节流时间，后续继续重试
     }
+    markers_sent_.fetch_add(1, std::memory_order_relaxed);
     ctx.last_marker_time = std::chrono::steady_clock::now();
     ctx.marker_pending = false;
+    return true;
 }
 
 void AudioNetworkDispatcher::poll_skip_markers(StreamContext& ctx) noexcept
@@ -299,7 +317,7 @@ void AudioNetworkDispatcher::poll_skip_markers(StreamContext& ctx) noexcept
     // 静默期按墙钟节流;待决 marker 在内容恢复时由 encode_one 立即 flush，不受此限。
     const auto now = std::chrono::steady_clock::now();
     if (now - ctx.last_marker_time >= config::CLOCK_MARKER_THROTTLE) {
-        push_marker(ctx, ctx.pending_media);
+        push_marker(ctx, pending_marker_media(ctx));
     }
 }
 
@@ -307,6 +325,20 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
 {
     if (!ctx.packetizer || !ctx.encoder) {
         return false;
+    }
+    // pending marker 必须先于恢复点音频入队。队列满时整次返回 false，绝不先
+    // 消费/编码内容；否则发送侧腾出空位后，音频可能抢在 marker 前入队。
+    // 没有完整恢复帧时不动它：静默期仍由 poll_skip_markers 的墙钟节流控制。
+    if (ctx.marker_pending) {
+        if (!block_ring_) {
+            return false;
+        }
+        const auto cursor = std::max(
+            ctx.packetizer->cursor(), block_ring_->readable_from_frame());
+        if (block_ring_->available(cursor) < ctx.packet_frames) {
+            return false;
+        }
+        return push_marker(ctx, pending_marker_media(ctx));
     }
     const auto slice = ctx.packetizer->next(*block_ring_, ctx.frame_buffer);
     const auto skipped = ctx.packetizer->skipped_frames();
@@ -335,11 +367,6 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
         return true; // 帧已取走，编码失败也前进，避免死循环重试同一帧
     }
     frames_encoded_.fetch_add(1, std::memory_order_relaxed);
-    // 内容恢复：先把待决的跳变注解 flush 出去（携带本帧的媒体位置，即恢复点），
-    // 保证客户端先收到"时钟跳到这里"再收到音频，不必看着 seq 窟窿猜跳变还是丢包。
-    if (ctx.marker_pending) {
-        push_marker(ctx, media);
-    }
     ctx.queue.push(frame.sequence, frame.timestamp, payload);
     return true;
 }
@@ -447,16 +474,30 @@ void AudioNetworkDispatcher::encode_run(std::stop_token st) noexcept
     log_debug("event=server.dispatch_worker thread=encode state=entered");
     while (!st.stop_requested()) {
         auto contexts = acquire_contexts();
+        bool marker_blocked = false;
         if (contexts) {
             for (auto& ctx_ptr : *contexts) {
                 auto& ctx = *ctx_ptr;
                 poll_skip_markers(ctx);
+                const bool marker_had_content = ctx.marker_pending && ctx.packetizer && block_ring_
+                    && block_ring_->available(std::max(ctx.packetizer->cursor(),
+                           block_ring_->readable_from_frame()))
+                        >= ctx.packet_frames;
                 while (!st.stop_requested() && encode_one(ctx)) {
                 }
+                // 只有“有恢复帧但 marker 仍 pending”才说明入队被满队列挡住；
+                // 无内容且未到节流时间的 pending 应继续走条件变量等待。
+                marker_blocked = marker_blocked || (marker_had_content && ctx.marker_pending);
             }
         }
         if (st.stop_requested()) {
             break;
+        }
+        if (marker_blocked) {
+            // 满队列时不能越过 marker 消费内容，也不能空转等发送线程腾槽。
+            // 编码 worker 非 RT；用既有 1ms idle 粒度有界轮询即可。
+            std::this_thread::sleep_for(config::DISPATCH_IDLE_SLEEP);
+            continue;
         }
         // 先取世代再判"无数据"，避免丢唤醒;有数据则不睡（继续编码）。
         const auto observed = wake_generation_.load(std::memory_order_acquire);

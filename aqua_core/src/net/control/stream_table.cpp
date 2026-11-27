@@ -40,6 +40,16 @@ namespace {
         }
     }
 
+    // PCM 不使用 Opus 码率；查重与插入共用同一归一化口径，避免客户端带来的
+    // 残留字段把相同 PCM 几何拆成不同流。
+    [[nodiscard]] StreamKey normalize_stream_key(StreamKey key) noexcept
+    {
+        if (key.codec == audio::MediaCodecKind::Pcm) {
+            key.opus_bitrate_kbps = 0;
+        }
+        return key;
+    }
+
 } // namespace
 
 KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKey& key)
@@ -242,7 +252,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
         out.detail = validation.detail;
         return out;
     }
-    StreamKey normalized = key;
+    StreamKey normalized = normalize_stream_key(key);
     normalized.packet_us = validation.actual_packet_us;
 
     if (const auto existing = find_by_key(normalized)) {
@@ -312,8 +322,9 @@ std::optional<StreamEntry> StreamTable::find(std::uint32_t stream_id) const
 
 std::optional<StreamEntry> StreamTable::find_by_key(const StreamKey& key) const
 {
+    const auto normalized = normalize_stream_key(key);
     const auto it = std::ranges::find_if(
-        entries_, [&key](const StreamEntry& e) { return e.key == key; });
+        entries_, [&normalized](const StreamEntry& e) { return e.key == normalized; });
     if (it == entries_.end()) {
         return std::nullopt;
     }

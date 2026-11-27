@@ -363,7 +363,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     auto cfg = make_runtime_config(fixture.tcp_port);
     cfg.playout_fixed_target_ms = 20.0; // 2 槽 < 几何地板 3 槽
     // 固定模式下这两个显式旋钮都不会生效：start 只 warn，不得拒绝。
-    cfg.playout_option_provenance.startup_target = true;
+    cfg.startup_target_explicit = true;
     cfg.playout_startup_target_ms = 22.0;
     cfg.playout_test_force_target_slots = 20;
     runtime::ClientRuntime rt(fixture.io, cfg);

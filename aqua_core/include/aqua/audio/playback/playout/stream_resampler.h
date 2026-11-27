@@ -28,6 +28,8 @@
 // 属配置错误，push 丢弃 / pull_s16 兜底静音并计 capacity_overflows()，绝不扩容。
 // 未 configure 的实例（旧用法/单测直构）保留按需扩容的 legacy 行为。
 
+#include "aqua/audio/audio_format.h"
+
 #include <atomic>
 #include <cstdint>
 #include <span>

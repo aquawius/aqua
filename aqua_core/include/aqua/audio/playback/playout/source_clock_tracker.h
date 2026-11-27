@@ -68,9 +68,8 @@ struct SourceClockSnapshot {
 
 class SourceClockTracker final {
 public:
-    // frame_count 参数保留为调用方兼容（源时钟估计只用 nominal_rate_hz；槽/帧
-    // 换算在策略层完成），因此不存成员，避免未使用字段。
-    SourceClockTracker(std::uint32_t nominal_rate_hz, std::uint32_t /*frame_count*/) noexcept;
+    // 源时钟估计只用名义采样率；槽/帧换算在策略层完成。
+    explicit SourceClockTracker(std::uint32_t nominal_rate_hz) noexcept;
 
     SourceClockTracker(const SourceClockTracker&) = delete;
     SourceClockTracker& operator=(const SourceClockTracker&) = delete;

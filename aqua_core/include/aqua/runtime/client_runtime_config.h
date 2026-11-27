@@ -114,22 +114,9 @@ struct ClientRuntimeConfig {
     // 阈值 >0 时必须 >0。评估体/25ms 涨帽/clean 门控/reserve 都不变，周期网格不重排。
     double event_eval_stall_peak_ms = config::PLAYOUT_EVENT_EVAL_STALL_PEAK_MS;
     double playout_event_eval_min_interval_ms = config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
-    // 每个播放数值旋钮的来源（true = 命令行显式指定，false = 取默认值）。
-    // 用于启动诊断；startup_target 还参与 fixed-target 下“启动 target 被忽略”的警告判定，
-    // 其余来源标志不参与运行时决策。
-    struct PlayoutOptionProvenance {
-        bool capacity = false;
-        bool startup_target = false;
-        bool floor_target = false;
-        bool fixed_target = false;
-        bool stall_peak_cap = false;
-        bool stall_decay = false;
-        bool stall_threshold_ms = false;
-        bool event_eval_threshold = false;
-        bool event_eval_interval = false;
-        bool splice = false;
-    };
-    PlayoutOptionProvenance playout_option_provenance;
+    // CLI 是否显式指定 startup target；fixed-target 模式下用于警告该旋钮会被忽略。
+    // 其余播放旋钮不参与运行时决策，不记录来源。
+    bool startup_target_explicit = false;
     // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API v3 正向字段
     // `concealment`）。开 = 缺槽由 PCM 时间域渲染器或 Opus
     // 解码器 PLC 顶替；关 = **两种**掩盖都不执行，缺帧直接静音（v1 行为）。

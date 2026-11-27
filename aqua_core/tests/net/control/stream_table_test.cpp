@@ -88,6 +88,35 @@ TEST(StreamTableTest, SameConfigurationSharesOneStream)
     EXPECT_EQ(table.find(first.entry.stream_id)->subscribers, 2u);
 }
 
+// opus_bitrate_kbps 对 PCM 没有意义，不能参与流身份；否则客户端带来的
+// 残留码率会把同一路 PCM 拆成两条流，白白占用编码器/流表配额。
+TEST(StreamTableTest, PcmIgnoresOpusBitrateForLookupAndInsertion)
+{
+    ServerCapabilities caps = make_caps();
+    caps.max_streams = 1;
+    StreamTable table(caps);
+
+    auto first_key = pcm_key();
+    first_key.opus_bitrate_kbps = 192;
+    const auto first = table.join(first_key);
+    ASSERT_EQ(first.reject, StreamReject::None);
+    EXPECT_EQ(first.entry.key.opus_bitrate_kbps, 0u);
+
+    auto second_key = pcm_key();
+    second_key.opus_bitrate_kbps = 64;
+    const auto second = table.join(second_key);
+    ASSERT_EQ(second.reject, StreamReject::None)
+        << "相同 PCM 几何不能因被忽略的 Opus 码率而超过流表上限";
+    EXPECT_TRUE(second.reused);
+    EXPECT_EQ(second.entry.stream_id, first.entry.stream_id);
+    EXPECT_EQ(second.entry.ssrc, first.entry.ssrc);
+    EXPECT_EQ(table.size(), 1u);
+
+    const auto found = table.find_by_key(second_key);
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->stream_id, first.entry.stream_id);
+}
+
 TEST(StreamTableTest, DifferentConfigurationsGetDifferentStreams)
 {
     StreamTable table(make_caps());

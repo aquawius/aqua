@@ -37,7 +37,7 @@ void StreamResampler::configure(std::uint32_t channels, std::uint32_t max_frames
 
 void StreamResampler::reset(std::uint32_t channels) noexcept
 {
-    channels_ = std::clamp<std::uint32_t>(channels, 1, 8);
+    channels_ = std::clamp<std::uint32_t>(channels, 1, AUDIO_FORMAT_MAX_CHANNELS);
     buffer_.clear(); // clear 保留 capacity：configure 过的实例 reset 后仍不分配
     size_ = 0;
     head_ = 0.0;

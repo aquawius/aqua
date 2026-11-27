@@ -201,6 +201,12 @@ std::optional<std::string> validate_client_identity(const ClientRuntimeConfig& c
 // 不变量必须归 Core。非有限值在这里显式拒绝；合法哨兵（0 / 负值）原样通过。
 std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config)
 {
+    // StreamResampler 单拍最多处理 8192 帧。必须在设备/解码器/播放窗口/scratch
+    // 任何分配之前拒绝越界配置；运行时静默钳制会把 callback 尾部永久留成零。
+    if (config.playback.frames_per_buffer > audio::StreamResampler::kMaxFramesPerProcess) {
+        return std::format("playback.frames_per_buffer must be <= {} (got {})",
+            audio::StreamResampler::kMaxFramesPerProcess, config.playback.frames_per_buffer);
+    }
     const auto require_finite = [](const char* field, double value) -> std::optional<std::string> {
         if (!std::isfinite(value)) {
             return std::format("{} must be a finite number", field);
@@ -483,8 +489,7 @@ PlayoutTargetMode resolve_playout_target_mode(const ClientRuntimeConfig& config)
         // 这两个旋钮只服务自适应评估/起步抬升；固定毫秒模式下没有评估、也不抬起步，
         // 显式配置了却在暗中失效是最糟的体验，启动期各警告一次。旧布尔（C ABI/GUI
         // 的 4 槽兼容路径）保持既有静默语义，不新增日志噪声。
-        const auto& provenance = config.playout_option_provenance;
-        mode.startup_target_ignored = provenance.startup_target
+        mode.startup_target_ignored = config.startup_target_explicit
             || config.playout_startup_target_slots != 0;
         mode.test_force_hook_inert = config.playout_test_force_target_slots != 0;
     }
@@ -948,6 +953,13 @@ void ClientRuntime::stop_locked() noexcept
 bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     std::uint32_t frame_count)
 {
+    // start() 的聚合校验已先过这一道；setup 自身再守一次，确保未来新增调用方
+    // 也不能在格式映射/解码器/窗口分配之后才发现几何超限。
+    if (config_.playback.frames_per_buffer > audio::StreamResampler::kMaxFramesPerProcess) {
+        log_error_fmt("event=client.playback_setup_failed reason=invalid_frames_per_buffer frames_per_buffer={} max_frames={}",
+            config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess);
+        return false;
+    }
     if (state_.load(std::memory_order_acquire) != RuntimeState::Starting) {
         log_error("event=client.playback_setup_failed reason=not_starting");
         return false;
@@ -1267,7 +1279,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         format.sample_rate, frame_count, stall_gate.threshold_ms,
         config_.estimator_stall_peak_decay_ms_per_sec, stall_gate.source);
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
-    source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate, frame_count);
+    source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
     if (playout_controller_ != nullptr) {
         playout_controller_->set_source_clock(source_clock_.get());
@@ -1629,9 +1641,24 @@ void ClientRuntime::service_playback_resync() noexcept
         const auto result = playback_->restart();
         if (result.has_value()) {
             clear_audio_error();
+        } else {
+            // PlaybackManager::restart() 是无 fallback 的同设备事务，失败会落
+            // Inactive；resync 又已清空播放窗口，runtime 若仍 Running 就同时
+            // 躲过 silent-death（它只认 Running）和 Fatal 监督，形成永久 limbo。
+            // 这里把失败收敛为 Degraded 终态，poll_control 同一轮即返回停止裁决。
+            latch_audio_error(result.error());
+            auto state = state_.load(std::memory_order_acquire);
+            while (state == RuntimeState::Starting || state == RuntimeState::Running) {
+                if (state_.compare_exchange_weak(state, RuntimeState::Degraded,
+                        std::memory_order_acq_rel, std::memory_order_acquire)) {
+                    log_warn_fmt("event=client.degraded reason=resync_restart_failed error={}",
+                        audio::audio_error_name(result.error()));
+                    break;
+                }
+            }
         }
-        // 事务落定（含 restart 失败——Fatal/RetryPending 交给既有监督/回滚路径）：
-        // gate 一律还原 Running，绝不把 push 门留在静止态。
+        // 事务落定（成功 / Degraded 终态）：gate 一律还原 Running，绝不把 push 门
+        // 留在静止态；终态由 supervision 停止 runtime。
         resync_quiescence_.finish();
         return;
     }

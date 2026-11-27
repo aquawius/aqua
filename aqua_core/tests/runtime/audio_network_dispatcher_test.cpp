@@ -30,6 +30,15 @@
 #include <span>
 #include <vector>
 
+namespace aqua::runtime {
+
+class AudioNetworkDispatcherMarkerTest : public ::testing::Test {
+public:
+    void Exercise();
+};
+
+} // namespace aqua::runtime
+
 namespace {
 
 using aqua::audio::AudioBlockRing;
@@ -142,6 +151,124 @@ void write_frames(AudioBlockRing& ring, std::uint32_t frames, std::byte value)
 {
     std::vector<std::byte> bytes(static_cast<std::size_t>(frames) * ring.bytes_per_frame(), value);
     ASSERT_EQ(ring.write(bytes), frames);
+}
+
+} // namespace
+
+namespace aqua::runtime {
+
+// 确定性满队列回归，不启动 worker/UDP：
+//   1. marker 入队失败不得清 pending/time，也不得消费下一帧内容；
+//   2. 队列腾出空位后，marker 必须先入队；
+//   3. 同一恢复点的音频随后入队，queue 内严格 marker → audio。
+void AudioNetworkDispatcherMarkerTest::Exercise()
+{
+    using aqua::audio::EncodedFrame;
+    using aqua::audio::MediaCodecKind;
+
+    constexpr std::uint32_t kPacketFrames = 8;
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    const auto frame_bytes = format.bytes_for_frames(kPacketFrames);
+    ASSERT_GT(frame_bytes, 0u);
+
+    asio::io_context ioc;
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    AudioNetworkDispatcher dispatcher(udp);
+    AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/64);
+    dispatcher.set_block_ring(&ring);
+
+    AudioNetworkDispatcher::StreamContext ctx(/*id=*/1, /*ssrc=*/0x1234u,
+        kPacketFrames, MediaCodecKind::Pcm, /*queue_capacity=*/2,
+        static_cast<std::uint32_t>(frame_bytes));
+    ctx.packetizer = std::make_unique<aqua::audio::StreamPacketizer>(
+        kPacketFrames, format.frame_bytes());
+    ctx.frame_buffer.assign(frame_bytes, std::byte { 0 });
+    ctx.owned_encoder = aqua::audio::make_media_encoder(
+        MediaCodecKind::Pcm, format, kPacketFrames);
+    ASSERT_NE(ctx.owned_encoder, nullptr);
+    ctx.encoder = ctx.owned_encoder.get();
+
+    // 先放一段历史内容，再把切分游标放到源跳变后的恢复点。
+    const std::vector<std::byte> old_audio(
+        static_cast<std::size_t>(kPacketFrames) * format.frame_bytes(), std::byte { 0x11 });
+    ASSERT_EQ(ring.write(old_audio), kPacketFrames);
+    ctx.packetizer->reset(kPacketFrames);
+
+    // 队列已满：后续 marker 与音频都没有空位。
+    const std::vector<std::byte> queued_audio(frame_bytes, std::byte { 0x44 });
+    ASSERT_TRUE(ctx.queue.push(0, 0, queued_audio));
+    ASSERT_TRUE(ctx.queue.push(1, kPacketFrames, queued_audio));
+
+    constexpr std::uint64_t kSkipFrames = 8;
+    ring.skip(kSkipFrames);
+    const std::vector<std::byte> resumed_audio(
+        static_cast<std::size_t>(kPacketFrames) * format.frame_bytes(), std::byte { 0x22 });
+    ASSERT_EQ(ring.write(resumed_audio), kPacketFrames);
+    const auto marker_time_before = ctx.last_marker_time;
+
+    // poll 首次尝试失败：pending 必须保留，marker 计数/节流时间都不得推进。
+    dispatcher.poll_skip_markers(ctx);
+    EXPECT_TRUE(ctx.marker_pending);
+    EXPECT_EQ(ctx.pending_media, 3u * kPacketFrames); // 写入前沿（16 样本 + 8 跳变）
+    EXPECT_EQ(ctx.last_marker_time, marker_time_before);
+    EXPECT_EQ(dispatcher.markers_sent_, 0u);
+
+    // 下一帧内容也不得被消费/编码；否则队列腾出空位后音频可能抢在 marker 前。
+    EXPECT_FALSE(dispatcher.encode_one(ctx));
+    EXPECT_TRUE(ctx.marker_pending);
+    EXPECT_EQ(ctx.packetizer->cursor(), kPacketFrames);
+    EXPECT_EQ(dispatcher.markers_sent_, 0u);
+
+    // 腾出两个槽位：先成功入 marker，再处理恢复点音频，二者可同时在队列内保序。
+    EXPECT_TRUE(ctx.queue.consume_one([](const EncodedFrame&) noexcept { }));
+    EXPECT_TRUE(ctx.queue.consume_one([](const EncodedFrame&) noexcept { }));
+    EXPECT_TRUE(dispatcher.encode_one(ctx));
+    EXPECT_FALSE(ctx.marker_pending);
+    EXPECT_EQ(ctx.packetizer->cursor(), kPacketFrames);
+    EXPECT_EQ(dispatcher.markers_sent_, 1u);
+    EXPECT_NE(ctx.last_marker_time, marker_time_before);
+
+    EXPECT_TRUE(dispatcher.encode_one(ctx));
+    EXPECT_EQ(ctx.packetizer->cursor(), 2u * kPacketFrames);
+
+    EXPECT_TRUE(ctx.queue.consume_one([&](const EncodedFrame& frame) noexcept {
+        EXPECT_TRUE(frame.clock_marker);
+        EXPECT_TRUE(frame.payload.empty());
+        EXPECT_EQ(frame.timestamp, 2u * kPacketFrames);
+        EXPECT_EQ(frame.sequence, 2u);
+    }));
+    EXPECT_TRUE(ctx.queue.consume_one([&](const EncodedFrame& frame) noexcept {
+        EXPECT_FALSE(frame.clock_marker);
+        ASSERT_EQ(frame.payload.size(), frame_bytes);
+        EXPECT_EQ(frame.payload[0], std::byte { 0x22 });
+        EXPECT_EQ(frame.timestamp, 2u * kPacketFrames);
+        EXPECT_EQ(frame.sequence, 2u);
+    }));
+    EXPECT_TRUE(ctx.queue.empty());
+
+    // 静默期没有完整恢复帧：即使 marker_pending，encode_one 也不得绕过
+    // poll_skip_markers 的墙钟节流提前 flush。
+    ctx.last_marker_time = std::chrono::steady_clock::now();
+    ctx.last_skip_total = ring.total_skipped_frames();
+    ring.skip(kSkipFrames);
+    dispatcher.poll_skip_markers(ctx);
+    EXPECT_TRUE(ctx.marker_pending);
+    EXPECT_FALSE(dispatcher.encode_one(ctx));
+    EXPECT_TRUE(ctx.marker_pending);
+    EXPECT_EQ(ctx.packetizer->cursor(), 2u * kPacketFrames);
+    EXPECT_EQ(dispatcher.markers_sent_, 1u);
+}
+
+} // namespace aqua::runtime
+
+namespace {
+
+using aqua::runtime::AudioNetworkDispatcherMarkerTest;
+
+TEST_F(AudioNetworkDispatcherMarkerTest, PendingMarkerSurvivesFullQueueAndPrecedesAudio)
+{
+    Exercise();
 }
 
 // 块环 + 按流切帧 + 按流扇出：共享层只写连续 PCM；每条流按自己的帧长取帧、
