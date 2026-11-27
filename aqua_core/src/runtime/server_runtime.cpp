@@ -825,6 +825,8 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.last_audio_error = last_audio_error_.load(std::memory_order_acquire);
     snapshot.capture_running = capture_running();
     snapshot.audio_format = effective_format_;
+    snapshot.capture_format = capture_format_;
+    snapshot.codec = config_.default_codec;
     snapshot.frame_count = effective_packet_frames_;
 
     const auto cap = capture_stats();
@@ -922,6 +924,16 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         // 校验在客户端（e2e 是独立测量值）。
         auto& ledger = snapshot.ledger;
         ledger.clear();
+        // 采集端点缓冲：WASAPI 共享模式端点里等待被读走的音频，属于采集侧
+        // 延迟的硬地板（设备格式帧 → ms）。这是后端真实提供的量，不是拿块龄
+        // 猜出来的；端点不提供缓冲大小时如实标未埋点。
+        if (snapshot.capture.endpoint_buffer_frames > 0
+            && snapshot.capture_format.sample_rate > 0) {
+            ledger.add("ep", snapshot.capture.endpoint_buffer_frames * 1000.0
+                    / snapshot.capture_format.sample_rate);
+        } else {
+            ledger.add_unknown("ep");
+        }
         // 块龄没有样本时是"不知道"，不是"零延迟"：渲染成 —，且不计入求和。
         if (age.samples > 0) {
             ledger.add("blk", snapshot.dispatcher.block_age_ms);
@@ -1021,6 +1033,11 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 时间线 tick 合法地没有 data（源静默）；真实块仍然必须有数据。
     const bool timeline_tick
         = has_block_flag(block.flags, audio::AudioBlockFlag::TimelineTick);
+    // 块龄只统计**真实音频**：loopback 在没有应用播放时交付的是 SILENT 块，
+    // 其 QPC 可能因引擎成簇唤醒而很旧（实测会出现 190ms 的均值）；把它算进
+    // "采集块 → 写环"会让无播放时的账本凭空多出一段吓人的延迟。
+    const bool real_audio_block
+        = !timeline_tick && !has_block_flag(block.flags, audio::AudioBlockFlag::Silent);
     if ((state != RuntimeState::Starting && state != RuntimeState::Running
             && state != RuntimeState::Degraded)
         || (!timeline_tick && block.data.empty())) {
@@ -1109,8 +1126,29 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     timeline_.push(converted, *block_ring_);
     {
         const auto enqueue_ns = util::steady_now_ns();
-        if (block_qpc_ns != 0 && enqueue_ns > block_qpc_ns) {
-            dispatcher_.note_block_age(enqueue_ns - block_qpc_ns);
+        if (real_audio_block) {
+            // 静默/停采后 WASAPI 可能先交出一个停采前的旧 packet，其 QPC 与
+            // 当前时刻差可达数秒；把它计入块龄均值会污染很久。只在"连续
+            // 真实块"之间统计：与上一个真实块的间隔超过 100ms（或带
+            // DATA_DISCONTINUITY）时，本块只作为新的连续性基准，不计入。
+            constexpr std::uint64_t kBlockAgeResumeGapNs = 100'000'000ULL;
+            // 采集块龄的正常量级是引擎块大小（几 ms 到几十 ms）；秒级绝对不是
+            // "块龄"，而是停采/唤醒留下的陈旧时间戳。超过 1s 直接丢弃，避免
+            // 一个离群样本把长期均值拉成几千 ms。
+            constexpr std::uint64_t kMaxPlausibleBlockAgeNs = 1'000'000'000ULL;
+            const bool resumed_from_gap = last_real_block_enqueue_ns_ == 0
+                || (enqueue_ns > last_real_block_enqueue_ns_
+                    && enqueue_ns - last_real_block_enqueue_ns_ > kBlockAgeResumeGapNs);
+            const bool discontinuity
+                = has_block_flag(block.flags, audio::AudioBlockFlag::DataDiscontinuity);
+            if (!resumed_from_gap && !discontinuity && block_qpc_ns != 0
+                && enqueue_ns > block_qpc_ns) {
+                const auto age_ns = enqueue_ns - block_qpc_ns;
+                if (age_ns <= kMaxPlausibleBlockAgeNs) {
+                    dispatcher_.note_block_age(age_ns);
+                }
+            }
+            last_real_block_enqueue_ns_ = enqueue_ns;
         }
     }
     dispatcher_.publish_from_realtime(true);

@@ -6,6 +6,9 @@
 // 与 client 的 UiState 刻意分开：服务端没有"连接参数 / 播放设备 / JB 预设"，
 // 共享一个结构只会让两边都背上一堆用不到的字段。共享的是**表现层**（主题、
 // 字体、日志面板、格式化），不是状态。
+//
+// 单位契约：GUI 暴露的打包/会话参数一律是**毫秒**；帧数 F 是 core 用毫秒
+// 派生出来的内部几何，不进入本结构、不写入 settings.ini、不出现在界面上。
 
 #include "app_style.h"
 #include "server_session.h"
@@ -37,7 +40,7 @@ enum ServerPage : int {
 enum ServerSettingsTab : int {
     kSettingsAppearance = 0, // 外观：主题 / 密度 / 圆角 / 字号 / 刷新率 / 日志
     kSettingsStats = 1,      // 统计：core 全量诊断
-    kSettingsAdvanced = 2,   // 高级：音频格式 / 每包帧数 F
+    kSettingsAdvanced = 2,   // 高级：默认编码 / 打包时长 / 音频格式 / 会话
 };
 
 struct ServerUiState {
@@ -62,6 +65,10 @@ struct ServerUiState {
     float dpi_scale = 1.0f;
     int frame_rate_mode = 0;  // 见 ui_prefs.h
     float render_fps = 0.0f;  // 实测渲染帧率（设置 → 外观显示"当前 N fps"）
+    // true = 当前日志级别来自一次性的命令行 --log-level；退出时不写回存档，
+    // 避免"用 --log-level error 跑一次"永久改掉 GUI 的默认级别。用户在界面里
+    // 改过级别后置 false。
+    bool log_level_from_cli = false;
 
     // ---- 日志面板视图 ----
     LogView log;
@@ -79,13 +86,24 @@ struct ServerUiState {
     char ipv4[64] = {};
     char ipv6[64] = {};
     char udp_port[8] = {};
-    // ---- 高级设置（音频格式 / 分帧）：平时不改，只在「高级设置」弹窗里编辑 ----
+    // ---- 高级设置（默认编码 / 打包时长 / 音频格式 / 会话）----
+    // 所有输入都是毫秒或普通数值；F 只由 core 在启动时从「默认编码 + 默认打包
+    // 时长 + 会话采样率」派生，GUI 不显示、不接受帧数。
     bool follow_format = true;  // true = 用采集设备默认格式（config.format = nullopt）
     int sample_rate = static_cast<int>(aqua::config::DEFAULT_AUDIO_SAMPLE_RATE);
     int channels = static_cast<int>(aqua::config::DEFAULT_AUDIO_CHANNELS);
     int encoding_index = 2;     // kEncodings 下标（2 = PCM F32LE）
-    int packet_frames = 0;      // 每包帧数；0 = 自动
     int codec_index = 0;        // 0 = PCM（默认）/ 1 = Opus（--default-codec）
+    // 是否允许客户端按流协商该编码（--allow-pcm/opus-connection）。默认编码
+    // 必须始终被允许；界面会把默认编码那一项锁成勾选。
+    bool allow_pcm = true;
+    bool allow_opus = true;
+    // 各 codec 的默认打包时长（ms）。会话与「只表态 codec、不表态时长」的客户端
+    // 都用对应项；实际时长由 core 按采样率派生并在运行信息里回读。
+    double default_pcm_packet_ms = aqua::config::DEFAULT_PCM_PACKET_MS;
+    double default_opus_packet_ms = aqua::config::DEFAULT_OPUS_PACKET_MS;
+    int session_timeout_ms = static_cast<int>(aqua::config::SESSION_TIMEOUT.count());
+    int session_reap_interval_ms = static_cast<int>(aqua::config::SESSION_REAP_INTERVAL.count());
     int capture_source = 0;     // 0 = 系统输出（loopback）/ 1 = 输入设备
     bool pin_device = false;    // false = 跟随系统默认
     std::string pinned_device_id;

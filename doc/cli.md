@@ -21,6 +21,11 @@ Windows 控制台 UTF-8 设置、音频 encoding 解析、逐族绑定地址校�
 链上**：桌面 CLI 与 GUI 都用 C++ 头直接调用 core，`aqua_capi` 只服务 Android（见
 [decisions.md](decisions.md) §14）。
 
+桌面 GUI server（`aqua_server_gui`）复用同一个 `parse_server_cli`，所以命令行参数语义
+与上表完全一致；它在表单里只暴露**毫秒**口径（默认编码、`--default-pcm/opus-packet-duration-ms`、
+会话超时/清理、音频格式），帧数 F 由 core 在启动时派生，GUI 不显示也不接受
+`--audio-packet-frames`（传入时启动日志会明确提示该参数不进入表单）。
+
 解析器与 runtime 的职责边界：
 
 - 解析器负责**语法与可本地判断的约束**（必填、枚举、互斥、数值范围、地址族/通配规则）；

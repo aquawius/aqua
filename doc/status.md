@@ -93,6 +93,12 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   持久化全部改为毫秒；旧 `jb_*` 只在新键缺失时迁移读取并在文件里保留一版，
   旧 `jb_adaptive=0` 以「固定 4 槽」兼容标志保留。`aqua_client_gui` Debug/Release
   构建通过；GUI 没有 ctest 目标，因此无新增用例（当时基线 1069）。
+- GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
+  （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
+  允许协商编码、音频格式与会话设置；F 只在 core 内由「编码 + 默认时长 + 采样率」
+  派生。统计页改为覆盖 `ServerDiagnosticsSnapshot` 的全部字段组（含逐族网络与
+  延迟账本）。GUI 仍无 ctest 目标，验证方式是 Debug/Release 构建 `aqua_server_gui`
+  与 `AQUA_GUI_AUTOSTART=1` + `AQUA_GUI_SCREENSHOT` 截图。
 - （历史）Android/JNI v2 毫秒迁移已被 v3 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
   偏好迁移已删除，两个 native flavor 与两个 APK 重新构建。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑

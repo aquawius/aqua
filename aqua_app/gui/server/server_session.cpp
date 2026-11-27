@@ -27,14 +27,35 @@ double delta_per_second(std::uint64_t now, std::uint64_t prev, double seconds)
 
 // 状态栏上"数据面到底绑在哪"的一行文本：地址 + 实际端口（不是配置端口——端口
 // 传 0 时由系统分配，"0" 对排障没有意义）。多族用 / 分隔，与 client 的口径一致。
-std::string build_udp_bind(const aqua::runtime::ServerRuntimeConfig& config, std::uint16_t port)
+std::string build_udp_bind(const aqua::runtime::ServerRuntimeConfig& config, std::uint16_t port,
+    aqua::net::FamilySet served)
 {
     const std::string port_text = std::to_string(port);
     std::string text;
-    if (!config.ipv4.empty()) {
+    if (served.v4 && !config.ipv4.empty()) {
         text += config.ipv4 + ":" + port_text;
     }
-    if (!config.ipv6.empty()) {
+    if (served.v6 && !config.ipv6.empty()) {
+        if (!text.empty()) {
+            text += " / ";
+        }
+        text += "[" + config.ipv6 + "]:" + port_text;
+    }
+    return text.empty() ? std::string("关闭") : text;
+}
+
+// 控制面实际监听端点：与数据面共用逐族绑定地址，但端口是自己的。只列出
+// 真正服务起来的族——通配族可能在启动时降级（例如主机没开 IPv6），此时状态栏
+// 不能还显示一个并不存在的 [::]:port。
+std::string build_control_endpoint(const aqua::runtime::ServerRuntimeConfig& config,
+    aqua::net::FamilySet served)
+{
+    const std::string port_text = std::to_string(config.tcp_port);
+    std::string text;
+    if (served.v4 && !config.ipv4.empty()) {
+        text += config.ipv4 + ":" + port_text;
+    }
+    if (served.v6 && !config.ipv6.empty()) {
         if (!text.empty()) {
             text += " / ";
         }
@@ -58,6 +79,12 @@ ServerSession::~ServerSession()
     if (worker_.joinable()) {
         worker_.join();
     }
+    // 超时收尾时 worker 可能已经退出但 control tick 还活着；静态对象销毁前
+    // 必须 join，否则它会在 this 失效后继续读成员。
+    control_thread_.request_stop();
+    if (control_thread_.joinable()) {
+        control_thread_.join();
+    }
 }
 
 bool ServerSession::start(const aqua::runtime::ServerRuntimeConfig& config)
@@ -68,6 +95,11 @@ bool ServerSession::start(const aqua::runtime::ServerRuntimeConfig& config)
     // 上一轮已经结束（active_ = false）：把线程收掉再开新的。
     if (worker_.joinable()) {
         worker_.join();
+    }
+    // 异常收尾路径可能留下一个正在退出的控制 tick 线程；它持旧 runtime 的
+    // weak_ptr，必须先 join 再创建新一轮，避免它在新一轮启动时还在跑设备事务。
+    if (control_thread_.joinable()) {
+        control_thread_.join();
     }
     {
         std::lock_guard lock(mutex_);
@@ -122,10 +154,16 @@ void ServerSession::shutdown_on_io()
         std::lock_guard lock(mutex_);
         rt = runtime_;
     }
-    // 先请求停止控制面 tick 线程，再停 runtime：control_thread_ 里的
-    // service_capture_switching() 可能正在跑设备事务，必须先让它退出，
-    // 否则 rt->stop() 会与设备 stop/start 竞争。
+    // 先请求停止控制面 tick 线程，再**等它退出**，最后停 runtime：
+    // control_thread_ 里的 service_capture_switching() 可能正在跑设备事务；
+    // 只 request_stop 不 join 的话，rt->stop() 会与设备 stop/start 并发执行
+    // （旧代码就是这样，靠时序侥幸）。shutdown_on_io 不会在控制线程上运行，
+    // 但保留 self-join 保护，避免未来某条路径把调用挪进去。
     control_thread_.request_stop();
+    if (control_thread_.joinable()
+        && control_thread_.get_id() != std::this_thread::get_id()) {
+        control_thread_.join();
+    }
     bool failed = false;
     {
         std::lock_guard lock(mutex_);
@@ -175,8 +213,8 @@ void ServerSession::publish_running(const aqua::runtime::ServerRuntimeConfig& co
     snapshot_.phase = ServerPhase::Running;
     snapshot_.live = true;
     snapshot_.status_detail = "运行中";
-    snapshot_.control_endpoint = config.ipv4 + ":" + std::to_string(config.tcp_port);
-    snapshot_.udp_bind = build_udp_bind(config, port != 0 ? port : config.udp_port);
+    snapshot_.control_endpoint = build_control_endpoint(config, served);
+    snapshot_.udp_bind = build_udp_bind(config, port != 0 ? port : config.udp_port, served);
     snapshot_.udp_port = port;
     snapshot_.served_families = served.to_string();
     snapshot_.uptime_s = 0.0;
@@ -217,7 +255,16 @@ void ServerSession::worker_main_impl()
         runtime_ = runtime;
     }
 
-    publish(ServerPhase::Starting, "正在启动采集与网络…");
+    // start() 期间用户可能已经点了停止：不要用"正在启动"覆盖掉 stop() 写的
+    // "正在停止"，否则界面会在按下停止后又翻回启动中。
+    {
+        std::lock_guard lock(mutex_);
+        if (!stop_requested_) {
+            snapshot_.phase = ServerPhase::Starting;
+            snapshot_.status_detail = "正在启动采集与网络…";
+            snapshot_.live = false;
+        }
+    }
 
     bool started = false;
     try {
@@ -235,7 +282,8 @@ void ServerSession::worker_main_impl()
             runtime_.reset();
             if (snapshot_.phase != ServerPhase::Failed) {
                 snapshot_.phase = ServerPhase::Failed;
-                snapshot_.status_detail = "启动失败：端口被占用或采集设备不可用（详见运行日志）";
+                snapshot_.status_detail
+                    = "启动失败：启动参数、端口或采集设备不可用（详细原因见运行日志）";
                 snapshot_.live = false;
             }
         }
@@ -260,6 +308,9 @@ void ServerSession::worker_main_impl()
     // Degraded 是仅有的两个终止条件（无采集的会话没有意义）。
     std::weak_ptr<ServerRuntime> weak_runtime = runtime;
     control_thread_ = std::jthread([this, weak_runtime, ioc](std::stop_token st) {
+        // 控制线程也没有外层异常边界：jthread 里逃出的异常会 std::terminate。
+        // 设备事务/日志/字符串拼接都可能抛，必须收在这里并停机。
+        try {
         const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
         auto next = std::chrono::steady_clock::now() + period;
         while (!st.stop_requested()) {
@@ -278,24 +329,63 @@ void ServerSession::worker_main_impl()
                 return;
             }
             if (rt->state() == RuntimeState::Degraded) {
-                terminal_failure_.store(true, std::memory_order_relaxed);
                 aqua::log_debug_fmt("event=gui.control_poll_terminal state={}",
                     aqua::runtime::runtime_state_name(rt->state()));
-                rt->stop();
+                // 终态必须让界面看见原因：只在日志里写一行、界面却翻回"已停止"，
+                // 用户会以为是自己点错了。publish 后 worker 的收尾会保留 Failed。
+                publish(ServerPhase::Failed,
+                    "运行期进入降级状态（网络/控制面死亡），服务已停止；详见运行日志");
+                // 让 run() 继续跑：shutdown_on_io 会 join 本线程、停 runtime，并把
+                // UdpTransport::stop() posted 的 socket close 排空。直接 ioc->stop()
+                // 会让这些 close 任务永远不执行。
                 if (ioc) {
-                    ioc->stop();
+                    asio::post(*ioc, [this] { shutdown_on_io(); });
                 }
                 return;
             }
             const auto action = rt->service_capture_switching();
             if (action == CaptureAction::Fatal) {
-                terminal_failure_.store(true, std::memory_order_relaxed);
                 aqua::log_error("event=gui.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
-                rt->stop();
+                publish(ServerPhase::Failed,
+                    "采集设备不可恢复（候选链耗尽），服务已停止；详见运行日志");
                 if (ioc) {
-                    ioc->stop();
+                    asio::post(*ioc, [this] { shutdown_on_io(); });
                 }
                 return;
+            }
+        }
+        } catch (const std::exception& e) {
+            try {
+                aqua::log_error_fmt("event=gui.control_thread_failed err=\"{}\"",
+                    aqua::log_quote(e.what()));
+                publish(ServerPhase::Failed,
+                    "控制线程异常终止，服务已停止；详见运行日志");
+            } catch (...) {
+            }
+            if (ioc) {
+                try {
+                    asio::post(*ioc, [this] { shutdown_on_io(); });
+                } catch (...) {
+                    ioc->stop();
+                }
+            } else if (const auto rt = weak_runtime.lock()) {
+                rt->stop();
+            }
+        } catch (...) {
+            try {
+                aqua::log_error("event=gui.control_thread_failed err=unknown_exception");
+                publish(ServerPhase::Failed,
+                    "控制线程异常终止，服务已停止；详见运行日志");
+            } catch (...) {
+            }
+            if (ioc) {
+                try {
+                    asio::post(*ioc, [this] { shutdown_on_io(); });
+                } catch (...) {
+                    ioc->stop();
+                }
+            } else if (const auto rt = weak_runtime.lock()) {
+                rt->stop();
             }
         }
     });
@@ -471,6 +561,9 @@ void ServerSession::worker_main_impl()
         snapshot_.live = false;
         snapshot_.sessions.clear();
         snapshot_.rates = ServerRates { };
+        // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份
+        // 诊断之间也不该出现上一场的音频格式/计数。
+        snapshot_.diag = aqua::diagnostics::ServerDiagnosticsSnapshot { };
         snapshot_.uptime_s = 0.0;
         if (!failed) {
             snapshot_.phase = ServerPhase::Idle;
@@ -520,14 +613,22 @@ void ServerSession::fail_worker(std::string reason)
         snapshot_.live = false;
         snapshot_.sessions.clear();
         snapshot_.rates = ServerRates { };
+        // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份
+        // 诊断之间也不该出现上一场的音频格式/计数。
+        snapshot_.diag = aqua::diagnostics::ServerDiagnosticsSnapshot { };
         snapshot_.uptime_s = 0.0;
         // 与正常 teardown（worker_main_impl 末尾）一样清掉"这一场运行"的端点：
-        // 状态栏的「· 控制 x.x.x.x:port」只按 phase 拼接、没有 live 门控，
+        // 状态栏的「/ 控制 x.x.x.x:port」只按 phase 拼接、没有 live 门控，
         // 不清就会在异常终止后一直挂着上一场的控制端点。
         snapshot_.control_endpoint.clear();
         snapshot_.udp_bind.clear();
         snapshot_.served_families.clear();
         snapshot_.udp_port = 0;
+    }
+    // 控制线程可能正持有旧 runtime 做设备事务；先让它退出，再 stop。
+    if (control_thread_.joinable()
+        && control_thread_.get_id() != std::this_thread::get_id()) {
+        control_thread_.join();
     }
     if (rt != nullptr) {
         try {

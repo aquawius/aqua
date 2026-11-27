@@ -336,10 +336,13 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   仍只在 Android 编译，真机 smoke（流协商、PCM/Opus、重连、设备切换）仍是手动项。
 - **GUI**：`aqua_client_gui` / `aqua_server_gui` 没有测试目标；它们复用 CLI parser，所以
   parser 契约由 `aqua_cli_contract_tests` 覆盖，但 GUI 的会话线程、控制 tick、设置 IO、
-  渲染与设备交互**没有自动化覆盖**。GUI 的控制 tick 仍在自己的 io_context 上（CLI/C API
-  已移到专用线程），见 [architecture.md](architecture.md) 的已知偏差。P6b 的 GUI 毫秒
-  迁移同样没有新增 ctest：验证方式是 Debug/Release 构建 `aqua_client_gui`，并用
-  `AQUA_GUI_DATA_DIR` + `AQUA_GUI_SCREENSHOT` 跑一遍旧 `settings.ini` 的迁移截图。
+  渲染与设备交互**没有自动化覆盖**。`aqua_server_gui` 的控制 tick 已移到专用 jthread
+  （与 CLI 一致）；`aqua_client_gui` 的控制 tick 仍在自己的 io_context 定时器上，见
+  [architecture.md](architecture.md) 的已知偏差。GUI 服务端毫秒口径迁移（打包时长全部
+  以 ms 输入，F 只在 core 内部派生）同样没有新增 ctest：验证方式是 Debug/Release 构建
+  `aqua_server_gui`，并用 `AQUA_GUI_AUTOSTART=1` + `AQUA_GUI_SCREENSHOT` 跑一遍
+  「服务 / 统计 / 高级」截图；客户端 P6b 迁移用 `AQUA_GUI_DATA_DIR` + 截图验证旧
+  `settings.ini`。
 - **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，
   不证明这两个平台能出声。
 - **C API/JNI**：host C API 测试覆盖版本/枚举、配置校验与装配、JNI 数值负载、生命周期、

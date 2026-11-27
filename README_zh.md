@@ -76,8 +76,10 @@ Client 回退系统默认输出。
 
 ### 桌面 GUI
 
-`aqua_client_gui`（Dear ImGui + SDL3）与 CLI 用同一组桌面 preset 构建，提供连接、播放设备
-选择、诊断与实时日志。Linux/macOS 可以构建，但没有音频后端时无法建立会话。
+`aqua_client_gui` / `aqua_server_gui`（Dear ImGui + SDL3）与 CLI 用同一组桌面 preset 构建。
+客户端提供连接、播放设备选择、诊断与实时日志；服务端提供服务参数（端口 / 绑定 / 采集设备 /
+默认编码 / 毫秒打包时长 / 会话）、会话列表与全量诊断。Linux/macOS 可以构建，但没有音频
+后端时无法建立会话。
 
 ### Android App
 

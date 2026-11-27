@@ -13,6 +13,7 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/audio_switch_result.h"
 #include "aqua/audio/capture/audio_capture.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/diagnostics/latency_ledger.h"
@@ -35,7 +36,14 @@ struct ServerDiagnosticsSnapshot {
     bool capture_running = false;
 
     // ---- 音频契约（启动时解析的实际值）----
+    // audio_format 是**会话格式**（编码器输入：PCM 时就是线上格式；Opus 时是
+    // Opus 编码器的 PCM 输入）。capture_format 是采集后端实际打开的格式，两者
+    // 在 Opus 会话 / 采集侧重采样时可能不同（设备 44.1kHz → 会话 48kHz）。
+    // 采集统计里的块/端点/时间线帧数属于 capture_format，不是会话格式。
     audio::AudioFormat audio_format { };
+    audio::AudioFormat capture_format { };
+    // 会话默认/主 codec（服务端自己的流与未表态客户端的下发值）。
+    audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm;
     std::uint32_t frame_count = 0;
 
     // ---- capture（AudioCaptureStats，WASAPI 等后端统计）----
@@ -133,7 +141,9 @@ struct ServerDiagnosticsSnapshot {
 
     // ---- dispatcher（编码线程 + 发送线程）----
     struct DispatcherStats {
-        // 块龄：从块首样本被采集到写入环（引擎块大小对延迟的贡献）。
+        // 块龄：连续真实音频块的块首样本被采集 -> 写入环（引擎块大小对延迟的贡献）。
+        // 静默块 / 时间线 tick / 停采后首个块 / 秒级离群值不计入：它们的 QPC
+        // 可能被引擎成簇唤醒拖旧，会把“静默 → 播放”时的均值拉成几秒。
         double block_age_ms = 0.0;
         double block_age_p99_ms = 0.0; // 以最大值近似（无分位数埋点）
         // 编码耗时（µs）：基础判据——若 p99 接近 packet interval，编码就

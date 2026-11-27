@@ -8,9 +8,13 @@
 
 #include <aqua/audio/audio_error.h>
 #include <aqua/audio/audio_format.h>
+#include <aqua/audio/capture/capture_state.h>
 #include <aqua/audio/devices/audio_device_manager.h>
 #include <aqua/audio/devices/audio_route.h>
+#include <aqua/audio/devices/route_policy.h>
 #include <aqua/logger/logger.h>
+#include <aqua/net/address/address_utils.h>
+#include <aqua/net/address/ip_family.h>
 #include <aqua/runtime/runtime_state.h>
 
 #include <aqua_app/cli/cli_version.h>
@@ -20,13 +24,17 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // 服务端 GUI 的编排层。
@@ -39,7 +47,7 @@
 //     │   │        + 运行信息卡（音频格式一行 + 四行采集读数，一列对齐）
 //     │   │        + 会话卡（吃满剩余高度，表内滚动）
 //     │   └ 日志页：与 client 完全相同的日志面板
-//     └ 状态栏（● 阶段 · 控制端点 · 数据面实际绑定 ……………… 运行时长）
+//     └ 状态栏（● 阶段 / 控制端点 / 数据面实际绑定 ……………… 运行时长）
 //
 // 统计与高级设置都在「设置」模态里（外观 / 统计 / 高级），与 client 的三个 tab
 // 一一对应：主页面只留"一眼要看到的东西"，明细不占常驻版面。
@@ -70,8 +78,17 @@ constexpr EncodingChoice kEncodings[] = {
 };
 constexpr int kEncodingCount = static_cast<int>(sizeof(kEncodings) / sizeof(kEncodings[0]));
 
+// Opus 的产品档位（与 core 的 is_product_opus_packet_duration_ms 同一条菜单）。
+// GUI 用下拉框而不是自由输入：菜单外的值在核心里本来就会被拒绝。
+constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
+constexpr int kOpusPacketMsCount
+    = static_cast<int>(sizeof(kOpusPacketMsMenu) / sizeof(kOpusPacketMsMenu[0]));
+
 constexpr const char* kCaptureSources[] = { "系统输出（loopback）", "输入设备（麦克风）" };
 constexpr int kCaptureSourceCount = 2;
+
+constexpr const char* kCodecNames[] = { "PCM（无损，带宽高）", "Opus（有损，约 1/20 带宽）" };
+constexpr int kCodecCount = 2;
 
 constexpr const char* kSettingsTitle = "设置";
 
@@ -89,8 +106,8 @@ constexpr const char* kFollowSystemLabel = "系统默认（跟随）";
 
 std::string fmt_text(const char* fmt, ...)
 {
-    // 512：最长的调用是采集行 tooltip（7 行 × 若干数字/单位），320 会截尾。
-    char buf[512];
+    // 1024：统计页个别行会拼多段计数（采集事件 + 时间线 + 端点），512 可能截尾。
+    char buf[1024];
     va_list args;
     va_start(args, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, args);
@@ -106,6 +123,102 @@ int encoding_index_of(aqua::audio::AudioEncoding encoding)
         }
     }
     return 2; // 未知编码按默认显示
+}
+
+const char* encoding_name_of(aqua::audio::AudioEncoding encoding)
+{
+    return kEncodings[encoding_index_of(encoding)].name;
+}
+
+const char* codec_text(aqua::audio::MediaCodecKind codec)
+{
+    return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
+}
+
+// 采集统计里的帧数属于设备格式（capture_format），不是会话格式（audio_format）。
+// Opus 会话固定 48 kHz，但设备可能是 44.1 kHz；混用会让所有采集毫秒读数偏 8.8%。
+std::uint32_t capture_rate_of(const aqua::diagnostics::ServerDiagnosticsSnapshot& d)
+{
+    return d.capture_format.sample_rate != 0 ? d.capture_format.sample_rate
+                                             : d.audio_format.sample_rate;
+}
+
+const char* capture_source_text(aqua::audio::AudioCaptureSource source)
+{
+    return (source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? kCaptureSources[1]
+                                                                    : kCaptureSources[0];
+}
+
+const char* route_owner_text(aqua::audio::RouteIntentOwner owner)
+{
+    switch (owner) {
+    case aqua::audio::RouteIntentOwner::None:
+        return "跟随系统";
+    case aqua::audio::RouteIntentOwner::Application:
+        return "应用钉住";
+    case aqua::audio::RouteIntentOwner::User:
+        return "用户钉住";
+    }
+    return "未知";
+}
+
+const char* bool_text(bool value)
+{
+    return value ? "是" : "否";
+}
+
+// 帧数 → 毫秒。诊断快照里仍有帧单位（块 / 端点 / 时间线欠账），界面只在
+// 有采样率时换算成毫秒；采样率未知时返回空串，由调用方决定占位。
+std::string ms_from_frames(std::uint64_t frames, std::uint32_t sample_rate)
+{
+    if (sample_rate == 0) {
+        return { };
+    }
+    return format_ms(static_cast<double>(frames) * 1000.0
+        / static_cast<double>(sample_rate));
+}
+
+// 时间跨度：短时用 ms，过 1 秒改秒（"20478 ms" 读起来像故障，"20.5 s" 才是
+// 人真正想看的量级）。只用于断流/时间线这类可能很长的累计值。
+std::string format_span_ms(double ms)
+{
+    if (!std::isfinite(ms)) {
+        return "-";
+    }
+    if (std::fabs(ms) >= 1000.0) {
+        return fmt_text("%.1f s", ms / 1000.0);
+    }
+    return format_ms(ms);
+}
+
+// 会话包时长（ms）：由 core 已解析的帧几何 + 会话采样率回算，**不显示 F 本身**。
+double packet_ms_of(const aqua::diagnostics::ServerDiagnosticsSnapshot& d)
+{
+    if (d.frame_count == 0 || d.audio_format.sample_rate == 0) {
+        return 0.0;
+    }
+    return d.audio_format.duration_ms(d.frame_count);
+}
+
+// 延迟账本段名 → 中文。未知段名原样显示，新增段不会因为少一条映射而消失。
+const char* ledger_stage_text(const char* name)
+{
+    if (name == nullptr) {
+        return "未知";
+    }
+    if (std::string_view(name) == "ep") {
+        return "采集端点";
+    }
+    if (std::string_view(name) == "blk") {
+        return "采集块";
+    }
+    if (std::string_view(name) == "lag") {
+        return "环积压";
+    }
+    if (std::string_view(name) == "enc") {
+        return "编码";
+    }
+    return name;
 }
 
 ImVec4 phase_color(ServerPhase phase)
@@ -133,6 +246,27 @@ const char* capture_state_text(aqua::audio::AudioCaptureState state)
     case AudioCaptureState::Quiescent: return "无数据";
     }
     return "未知";
+}
+
+const char* runtime_state_text(aqua::runtime::RuntimeState state)
+{
+    using aqua::runtime::RuntimeState;
+    switch (state) {
+    case RuntimeState::Created:  return "已创建";
+    case RuntimeState::Starting: return "启动中";
+    case RuntimeState::Running:  return "运行中";
+    case RuntimeState::Degraded: return "已降级";
+    case RuntimeState::Stopping: return "停止中";
+    case RuntimeState::Stopped:  return "已停止";
+    }
+    return "未知";
+}
+
+// 统计页面向用户显示；None 在 core 里是"没有错误"，不是一种错误名。
+const char* audio_error_text(aqua::audio::AudioError error)
+{
+    return error == aqua::audio::AudioError::None ? "无"
+                                                  : aqua::audio::audio_error_name(error);
 }
 
 // ---- 采集设备缓存 ----
@@ -164,15 +298,21 @@ bool parse_port(const char* text, std::uint16_t& out)
     return true;
 }
 
-// 只接受 IP 字面量（与 CLI 的 --bind-ipv4/--bind-ipv6 同一约定：不做 DNS）。
-bool parse_ip_literal(const char* text, asio::ip::address& out)
+// 只接受该族**原生**的 IP 字面量（与 CLI 的 --bind-ipv4/--bind-ipv6 同一约定：
+// 不做 DNS；v4-mapped `::ffff:a.b.c.d` 不算原生 v6）。zone id 由
+// parse_ip_address 处理（Windows 只认十进制 ifIndex）。
+bool parse_ip_literal_for_family(const char* text, aqua::net::IpFamily family,
+    asio::ip::address& out)
 {
     if (text == nullptr || *text == '\0') {
         return false;
     }
-    asio::error_code ec;
-    out = asio::ip::make_address(text, ec);
-    return !ec;
+    try {
+        out = aqua::net::parse_ip_address(text);
+    } catch (const std::exception&) {
+        return false;
+    }
+    return aqua::net::is_native_family(out, family);
 }
 
 void setup_main_window_rect()
@@ -206,16 +346,21 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     }
     if (s.ipv4_enabled) {
         asio::ip::address address;
-        if (!parse_ip_literal(s.ipv4, address) || !address.is_v4()) {
+        if (!parse_ip_literal_for_family(s.ipv4, aqua::net::IpFamily::V4, address)) {
             return fail("IPv4 绑定地址不是合法的 IPv4 字面量（例如 0.0.0.0）；"
                         "不想服务 IPv4 请取消勾选");
         }
     }
     if (s.ipv6_enabled) {
         asio::ip::address address;
-        if (!parse_ip_literal(s.ipv6, address) || !address.is_v6()) {
+        if (!parse_ip_literal_for_family(s.ipv6, aqua::net::IpFamily::V6, address)) {
             return fail("IPv6 绑定地址不是合法的 IPv6 字面量（例如 ::）；"
                         "不想服务 IPv6 请取消勾选");
+        }
+        // link-local 目标必须带 zone id，否则内核无法判断走哪块网卡。
+        if (address.to_v6().is_link_local()
+            && std::string_view(s.ipv6).find('%') == std::string_view::npos) {
+            return fail("IPv6 link-local 地址需要 zone id（例如 fe80::1%24）");
         }
     }
     std::uint16_t udp_port = 0;
@@ -223,37 +368,58 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         return fail("数据面端口必须是 1–65535");
     }
 
-    // 从 CLI 配置出发，只覆盖表单控制的字段：--session-timeout-ms /
-    // --session-reap-interval-ms / --allow-pcm-connection 等参数仍然生效。
+    // 从 CLI 配置出发，只覆盖表单控制的字段：CLI 上没显式列进表单的项
+    // （例如 --log-file）继续原样生效；显式列进表单的项由下面逐项覆盖。
     out = s.config;
-
 
     out.tcp_port = tcp_port;
     out.ipv4 = s.ipv4_enabled ? s.ipv4 : std::string();
     out.ipv6 = s.ipv6_enabled ? s.ipv6 : std::string();
     out.udp_port = udp_port;
-    out.packet_frames = static_cast<std::uint32_t>(std::max(0, s.packet_frames));
+    // GUI 的输入全是毫秒：F 由 core 按「默认编码 + 默认打包时长 + 会话采样率」
+    // 派生。即使 CLI 传了开发用的 --audio-packet-frames，也不让它从 GUI 路径生效。
+    out.packet_frames = 0;
     out.default_codec = (s.codec_index == 1) ? aqua::audio::MediaCodecKind::Opus
                                              : aqua::audio::MediaCodecKind::Pcm;
-    // Opus 的两条硬约束（core 里只在启动后报一句完全没提 Opus 的错，用户查不到）：
-    //   F 只接受产品档位 120/240/480/960（0 = 自动，5 ms = 240）；
-    //   格式只接受 48 kHz + s16/f32。
-    if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
-        if (out.packet_frames != 0
-            && !aqua::audio::is_product_opus_frame_count(out.packet_frames)) {
-            return fail("Opus 每包帧数只接受 120/240/480/960（2.5/5/10/20 ms）；"
-                        "填 0 = 自动");
-        }
-        if (!s.follow_format
-            && (s.sample_rate != 48000
-                || (kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding
-                        != aqua::audio::AudioEncoding::PCM_S16LE
-                    && kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding
-                        != aqua::audio::AudioEncoding::PCM_F32LE))) {
-            return fail("Opus 需要 48 kHz + PCM S16LE/F32LE");
-        }
+
+    // ---- 默认编码 / 允许协商的编码 ----
+    out.allow_pcm_connection = s.allow_pcm;
+    out.allow_opus_connection = s.allow_opus;
+    if (!out.allow_pcm_connection && !out.allow_opus_connection) {
+        return fail("至少允许一种编码（PCM 或 Opus）");
+    }
+    if (out.default_codec == aqua::audio::MediaCodecKind::Pcm && !out.allow_pcm_connection) {
+        return fail("默认编码是 PCM，必须允许 PCM；想关掉它请先把默认编码切成 Opus");
+    }
+    if (out.default_codec == aqua::audio::MediaCodecKind::Opus && !out.allow_opus_connection) {
+        return fail("默认编码是 Opus，必须允许 Opus；想关掉它请先把默认编码切成 PCM");
     }
 
+    // ---- 默认打包时长（毫秒）----
+    if (!std::isfinite(s.default_pcm_packet_ms) || s.default_pcm_packet_ms <= 0.0
+        || s.default_pcm_packet_ms > aqua::config::UDP_AUDIO_MAX_PACKET_MS) {
+        return fail(fmt_text("PCM 默认打包时长必须在 0–%g ms 之间（不含 0）",
+            aqua::config::UDP_AUDIO_MAX_PACKET_MS));
+    }
+    const bool opus_ms_ok = std::any_of(std::begin(kOpusPacketMsMenu), std::end(kOpusPacketMsMenu),
+        [&s](double candidate) { return std::fabs(s.default_opus_packet_ms - candidate) < 1e-9; });
+    if (!opus_ms_ok) {
+        return fail("Opus 默认打包时长只接受 2.5 / 5 / 10 / 20 ms");
+    }
+    out.default_pcm_packet_duration_ms = s.default_pcm_packet_ms;
+    out.default_opus_packet_duration_ms = s.default_opus_packet_ms;
+
+    // ---- 会话存活 ----
+    if (s.session_timeout_ms <= 0) {
+        return fail("会话超时必须大于 0 ms");
+    }
+    if (s.session_reap_interval_ms <= 0) {
+        return fail("清理扫描周期必须大于 0 ms");
+    }
+    out.session_timeout = std::chrono::milliseconds(s.session_timeout_ms);
+    out.session_reap_interval = std::chrono::milliseconds(s.session_reap_interval_ms);
+
+    // ---- 音频格式 ----
     if (s.follow_format) {
         out.format.reset();
     } else {
@@ -264,12 +430,50 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         if (!format.is_valid()) {
             return fail("音频格式不合法：声道 1–64、采样率 1–768000");
         }
+        if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
+            // 这三条是 Opus 编码器的硬约束；core 的报错不会提 Opus，表单先讲清楚。
+            if (format.sample_rate != 48000) {
+                return fail("Opus 会话固定 48 kHz；请把采样率改成 48000，"
+                            "或勾选「使用采集设备的默认格式」让采集侧自动重采样");
+            }
+            if (format.channels > 2) {
+                return fail("Opus 只支持 1–2 声道");
+            }
+            if (format.encoding != aqua::audio::AudioEncoding::PCM_S16LE
+                && format.encoding != aqua::audio::AudioEncoding::PCM_F32LE) {
+                return fail("Opus 只接受 PCM S16LE 或 F32LE 输入");
+            }
+        }
         out.format = format;
+
+        // 显式格式下可以当场算出打包时长是否可表达（core 也会拒绝，但它的
+        // 报错只提 frame_count，对 GUI 用户不可读）。F 只在这里内部用一次。
+        const double duration_ms = (out.default_codec == aqua::audio::MediaCodecKind::Opus)
+            ? s.default_opus_packet_ms
+            : s.default_pcm_packet_ms;
+        const std::uint32_t frames = aqua::audio::frame_count_for_duration(format, duration_ms);
+        if (frames < aqua::config::MIN_FRAMES_PER_SLOT) {
+            return fail(fmt_text("默认打包时长 %g ms 在当前格式下不足 %u 个采样帧；"
+                                 "请加大时长或提高采样率",
+                duration_ms, aqua::config::MIN_FRAMES_PER_SLOT));
+        }
+        if (format.bytes_for_frames(frames) > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
+            return fail(fmt_text("默认打包时长 %g ms 在当前格式下单帧超过 %zu 字节上限；"
+                                 "请减小时长、采样率或声道数",
+                duration_ms, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES));
+        }
+        if (out.default_codec == aqua::audio::MediaCodecKind::Opus
+            && !aqua::audio::is_product_opus_frame_count(frames)) {
+            return fail("Opus 默认打包时长只接受 2.5 / 5 / 10 / 20 ms");
+        }
     }
 
     out.capture.source = (s.capture_source == 1)
         ? aqua::audio::AudioCaptureSource::INPUT_DEVICE
         : aqua::audio::AudioCaptureSource::OUTPUT_LOOPBACK;
+    if (s.pin_device && s.pinned_device_id.empty()) {
+        return fail("勾选了「固定使用此设备」，但没有选择具体设备");
+    }
     out.capture.route = (s.pin_device && !s.pinned_device_id.empty())
         ? aqua::audio::AudioRoute::pin(aqua::audio::AudioDeviceId(s.pinned_device_id))
         : aqua::audio::AudioRoute::follow_system();
@@ -364,8 +568,9 @@ void draw_format_line(const ServerUiState& s, const std::string& value)
         ImGui::PopClipRect();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("服务端正在往外送的音频格式：采样率 · 声道 · 编码 · 码率 · 每包时长。\n"
+        ImGui::SetTooltip("服务端会话格式：编码 / 采样率 / 声道 / 编码输入 / 每包时长。\n"
                           "%s\n"
+                          "PCM 会话的码率由格式直接决定；Opus 的实际码率由客户端协商。\n"
                           "客户端连上后自动跟随，不用手动配；想换格式去 设置 → 高级。",
             value.c_str());
     }
@@ -689,30 +894,35 @@ void draw_runtime_card(ServerUiState& s)
     ImGui::Separator();
 
     // ---- 音频格式（一行）----
-    // 字段顺序与 client 的音频格式行一致：采样率 · 声道 · 编码 · 码率 · 帧长。
+    // 字段顺序与 client 的音频格式行一致：编码 / 采样率 / 声道 / 码率 / 每包时长。
+    // PCM 时码率就是线上码率；Opus 的码率由协商决定，不拿 PCM 字节数硬算。
     std::string format_line;
     if (d.audio_format.sample_rate > 0) {
-        format_line = format_sample_rate(static_cast<int>(d.audio_format.sample_rate)) + " · "
-            + format_channels(static_cast<int>(d.audio_format.channels)) + " · "
-            + kEncodings[encoding_index_of(d.audio_format.encoding)].name;
-        const std::uint32_t bytes_per_frame = d.audio_format.frame_bytes();
-        if (bytes_per_frame > 0) {
-            format_line += fmt_text(" · %u kbps",
-                bytes_per_frame * d.audio_format.sample_rate * 8 / 1000);
+        const bool opus = (d.codec == aqua::audio::MediaCodecKind::Opus);
+        format_line = std::string(codec_text(d.codec)) + " / "
+            + format_sample_rate(static_cast<int>(d.audio_format.sample_rate)) + " / "
+            + format_channels(static_cast<int>(d.audio_format.channels)) + " / "
+            + encoding_name_of(d.audio_format.encoding);
+        if (!opus) {
+            const std::uint32_t bytes_per_frame = d.audio_format.frame_bytes();
+            if (bytes_per_frame > 0) {
+                format_line += fmt_text(" / %u kbps",
+                    bytes_per_frame * d.audio_format.sample_rate * 8 / 1000);
+            }
         }
-        if (d.frame_count > 0) {
-            format_line += fmt_text(" · %u 帧 ≈ ", d.frame_count)
-                + format_ms(static_cast<double>(d.frame_count) * 1000.0
-                    / static_cast<double>(d.audio_format.sample_rate));
+        if (const double packet_ms = packet_ms_of(d); packet_ms > 0.0) {
+            format_line += " / 每包 " + format_ms(packet_ms);
         }
     }
     draw_format_line(s, text(format_line));
 
     // ---- 采集读数（四行；不设小标题，行名自己说得清）----
+    // capture_rate 是**设备格式**采样率；采集块/端点/时间线都是设备帧，不是会话帧。
+    const std::uint32_t capture_rate = capture_rate_of(d);
     std::string state = capture_state_text(d.capture.state);
-    state += " · " + format_rate(r.capture_fps) + " 帧/秒";
-    if (d.audio_format.sample_rate > 0) {
-        state += "（期望 " + format_rate(d.audio_format.sample_rate) + "）";
+    state += " / " + format_rate(r.capture_fps) + " 帧/秒";
+    if (capture_rate > 0) {
+        state += "（期望 " + format_rate(capture_rate) + "）";
     }
     const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
         || (d.capture.current_quiescent_ms > 0);
@@ -722,29 +932,37 @@ void draw_runtime_card(ServerUiState& s)
         "无数据 = 拿不到音频（设备被占用、被拔掉或驱动异常）。\n"
         "后面括号是期望值：实测帧率应当和采样率差不多，差太多说明采集不稳。");
 
-    std::string frames;
+    // 块/端点缓冲内部都是帧，这里换算成毫秒给用户看（用采集设备采样率，
+    // 不是 Opus 会话固定的 48 kHz）。
+    const std::uint32_t sample_rate = capture_rate;
+    std::string blocks;
     if (d.capture.packet_frames_last > 0) {
-        frames = fmt_text("块 %u 帧", d.capture.packet_frames_last);
+        const std::string last_ms = ms_from_frames(d.capture.packet_frames_last, sample_rate);
+        blocks = last_ms.empty() ? fmt_text("块 %u 帧", d.capture.packet_frames_last)
+                                 : "块 " + last_ms;
         if (d.capture.packet_frames_min > 0) {
-            frames += fmt_text("（%u–%u）", d.capture.packet_frames_min,
-                d.capture.packet_frames_max);
+            const std::string min_ms = ms_from_frames(d.capture.packet_frames_min, sample_rate);
+            const std::string max_ms = ms_from_frames(d.capture.packet_frames_max, sample_rate);
+            if (!min_ms.empty() && !max_ms.empty()) {
+                blocks += "（" + min_ms + " – " + max_ms + "）";
+            } else {
+                blocks += fmt_text("（%u–%u 帧）", d.capture.packet_frames_min,
+                    d.capture.packet_frames_max);
+            }
         }
     }
     if (d.capture.endpoint_buffer_frames > 0) {
-        if (!frames.empty()) {
-            frames += " · ";
+        if (!blocks.empty()) {
+            blocks += " / ";
         }
-        frames += fmt_text("端点 %u 帧", d.capture.endpoint_buffer_frames);
-        if (d.audio_format.sample_rate > 0) {
-            frames += "（" + format_ms(static_cast<double>(d.capture.endpoint_buffer_frames)
-                                              * 1000.0
-                                  / static_cast<double>(d.audio_format.sample_rate))
-                + "）";
-        }
+        const std::string endpoint_ms
+            = ms_from_frames(d.capture.endpoint_buffer_frames, sample_rate);
+        blocks += endpoint_ms.empty() ? fmt_text("端点 %u 帧", d.capture.endpoint_buffer_frames)
+                                      : "端点 " + endpoint_ms;
     }
-    stat_line(s, "帧数", text(frames), nullptr,
-        "每次从系统拿到多少帧（括号里是最近的最小–最大），以及采集端点的缓冲区有多大。\n"
-        "块大小在 480 附近小幅波动是正常的；端点缓冲越大，延迟下限越高（括号里是毫秒）。");
+    stat_line(s, "块 / 端点", text(blocks), nullptr,
+        "每次从系统拿到多少音频（括号里是最近的最小–最大），以及采集端点的缓冲区有多大。\n"
+        "都换算成毫秒显示：端点缓冲越大，采集侧延迟下限越高。");
 
     // ---- 分发：采到了 ≠ 发出去了 ----
     // 上面几行都是采集侧，回答"有没有采到"；没有客户端时 dispatcher 会整帧跳过
@@ -752,47 +970,65 @@ void draw_runtime_card(ServerUiState& s)
     // 回答"发出去没有、占多少带宽"的读数，顺带还能和音频格式里的标称码率对账：
     // 实测发送比特率应当≈标称码率。
     std::string dispatch;
+    const std::size_t connected_clients = static_cast<std::size_t>(std::count_if(
+        snap.sessions.begin(), snap.sessions.end(),
+        [](const SessionRow& row) { return row.connected; }));
     if (live) {
-        dispatch = format_rate(r.broadcast_fps) + " 帧/秒 · "
+        dispatch = format_rate(r.broadcast_fps) + " 帧/秒 / "
             + format_rate(r.tx_pps_total()) + " 包/秒";
         const double kbps = r.tx_bytes_per_s * 8.0 / 1000.0;
         if (kbps > 0.0) {
-            dispatch += (kbps >= 1000.0) ? " · " + fmt_text("%.1f Mbps", kbps / 1000.0)
-                                         : " · " + fmt_text("%.0f kbps", kbps);
+            dispatch += (kbps >= 1000.0) ? " / " + fmt_text("%.1f Mbps", kbps / 1000.0)
+                                         : " / " + fmt_text("%.0f kbps", kbps);
         }
-        if (d.session.active == 0) {
+        if (connected_clients == 0) {
             dispatch += "（无客户端）";
         }
     }
-    // 有客户端却一个包都没发出去才是故障；无客户端时不发是正常状态，不标色。
-    const bool not_sending = live && d.session.active > 0 && r.tx_pps_total() < 1.0;
+    // 有已建立 UDP association 的客户端却一个包都没发出去才是故障；
+    // Created（TCP 已连、还没收到首个 heartbeat）不发是正常状态，不标色。
+    const bool not_sending = live && connected_clients > 0 && r.tx_pps_total() < 1.0;
     stat_line(s, "分发", text(dispatch), tone(not_sending, tone_error()),
         "服务端有没有真的把声音发出去：每秒广播多少帧、发出多少个包、占多少带宽。\n"
-        "没有客户端时这里是 0（不发无用包，正常）；有客户端却是 0 才说明发不出去。\n"
+        "没有已建立连接的客户端时这里是 0（不发无用包，正常）；有客户端却是 0 才说明发不出去。\n"
         "最后一列可以和上面「音频格式」里的码率对一下：实测值应当差不多。");
 
     const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
     stat_line(s, "断流",
-        text(fmt_text("%llu 次 · 当前 %llu ms / 最长 %llu ms",
+        text(fmt_text("%llu 次 / 当前 %s / 最长 %s",
             static_cast<unsigned long long>(d.capture.quiescent_events),
-            static_cast<unsigned long long>(d.capture.current_quiescent_ms),
-            static_cast<unsigned long long>(worst))),
+            format_span_ms(static_cast<double>(d.capture.current_quiescent_ms)).c_str(),
+            format_span_ms(static_cast<double>(worst)).c_str())),
         tone(quiescent, tone_warn()),
         "采集端没拿到数据的次数与时长。\n"
         "理想值是 0 次；出现次数说明采集被系统打断过（切设备、系统忙），\n"
         "这期间客户端会自行掩盖/静音。当前 > 0 表示此刻还在断流。");
 
-    stat_line(s, "时间线 / 事件",
-        text(fmt_text("恢复间隔 %llu 帧 · 丢弃 %llu / %llu · 不连续 %llu",
-            static_cast<unsigned long long>(d.capture.last_resume_gap_frames),
-            static_cast<unsigned long long>(d.capture.stale_events_dropped),
-            static_cast<unsigned long long>(d.capture.stale_state_events_dropped),
-            static_cast<unsigned long long>(d.capture.data_discontinuity_events))),
-        nullptr,
-        "恢复间隔 = 源停顿后时间线前进了多少采样帧（接收端据此对齐）；\n"
-        "丢弃 = 被 provenance 过滤掉的过期错误/状态事件；\n"
-        "不连续 = 系统告知音频流被重建的次数（切歌、切设备常见）。\n"
-        "偶尔出现正常；持续增长说明采集跟不上，客户端会听到断续。");
+    std::string timeline;
+    if (sample_rate > 0) {
+        timeline = "恢复欠账 "
+            + format_span_ms(static_cast<double>(d.capture.last_resume_gap_frames) * 1000.0
+                / static_cast<double>(sample_rate));
+    } else {
+        timeline = fmt_text("恢复欠账 %llu 帧", d.capture.last_resume_gap_frames);
+    }
+    timeline += " / 时间线缺口 " + format_span_ms(d.capture.last_timeline_gap_ms);
+    if (d.capture.timeline_skipped_frames > 0) {
+        if (sample_rate > 0) {
+            timeline += " / 跳过 "
+                + format_span_ms(static_cast<double>(d.capture.timeline_skipped_frames) * 1000.0
+                    / static_cast<double>(sample_rate));
+        } else {
+            timeline += fmt_text(" / 跳过 %llu 帧", d.capture.timeline_skipped_frames);
+        }
+    }
+    timeline += fmt_text(" / 不连续 %llu",
+        static_cast<unsigned long long>(d.capture.data_discontinuity_events));
+    stat_line(s, "时间线", text(timeline), nullptr,
+        "恢复欠账 = 采集后端报的「源停顿后时间线前进了多少」（已换算成毫秒）；\n"
+        "时间线缺口 = 时间线自己按系统时钟补进时间戳的空洞；\n"
+        "跳过 = 累计跳过的源内容时长；不连续 = 系统告知音频流被重建的次数。\n"
+        "几个数不同源，不能相加；偶尔出现正常，持续增长说明采集跟不上。");
 
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -932,13 +1168,17 @@ void draw_service_page(ServerUiState& s)
 }
 
 // ---- 设置 → 统计（core 全量诊断；滚动由设置框的 tab 容器提供）----
-// 结构恒定：没在跑的时候每个值都是 "-"，不是一句话、也不是一片空白。
+// 字段覆盖 server_diagnostics_snapshot.h 的全部组：运行时/音频契约、会话与心跳、
+// 采集、采集切换、分帧与环、分发、逐族网络、延迟账本。帧数只作为诊断原始量
+// 出现；能换算的采集时间量以毫秒为主显示，会话每包帧数 F 本身不展示。
 void draw_stats_tab(ServerUiState& s)
 {
     const ServerSnapshot& snap = s.snapshot;
     const bool live = snap.live;
     const auto& d = snap.diag;
     const auto& r = snap.rates;
+    // 采集侧帧 → ms 必须用设备格式；会话格式另算（Opus 会话固定 48 kHz）。
+    const std::uint32_t sample_rate = capture_rate_of(d);
 
     const auto text = [live](std::string value) {
         return (live && !value.empty()) ? std::move(value) : std::string(kDash);
@@ -946,152 +1186,307 @@ void draw_stats_tab(ServerUiState& s)
     const auto tone = [live](bool condition, const ImVec4* color) {
         return (live && condition) ? color : nullptr;
     };
+    const auto ull = [](auto value) { return static_cast<unsigned long long>(value); };
+
+    // 帧 → 毫秒；采样率未知时回退到帧原文。只用于诊断展示，不参与任何决策。
+    const auto frames_text = [sample_rate](std::uint64_t frames) {
+        const std::string ms = ms_from_frames(frames, sample_rate);
+        return ms.empty() ? fmt_text("%llu 帧", static_cast<unsigned long long>(frames))
+                          : ms;
+    };
+    // 时间线/断流可能累积到几十秒；超过 1 秒改秒显示，避免"20478 ms"这种
+    // 看着像故障的读数。
+    const auto frames_span_text = [sample_rate](std::uint64_t frames) {
+        if (sample_rate == 0) {
+            return fmt_text("%llu 帧", static_cast<unsigned long long>(frames));
+        }
+        return format_span_ms(static_cast<double>(frames) * 1000.0
+            / static_cast<double>(sample_rate));
+    };
 
     ImGui::TextDisabled("每 500 ms 采一次；累计值自本次启动起算，速率是最近两次快照的差。");
 
+    // ---- 运行时与音频契约 ----
+    ImGui::SeparatorText("运行时与音频契约");
+    if (begin_stat_table("##st_audio", 112.0f)) {
+        stat_row(s, "运行时", text(std::string(runtime_state_text(d.state))));
+        stat_row(s, "采集运行", text(bool_text(d.capture_running)));
+        stat_row(s, "音频错误",
+            text(std::string(audio_error_text(d.last_audio_error))),
+            tone(d.last_audio_error != aqua::audio::AudioError::None, tone_error()));
+
+        std::string format;
+        if (d.audio_format.sample_rate > 0) {
+            const bool opus = (d.codec == aqua::audio::MediaCodecKind::Opus);
+            format = std::string(codec_text(d.codec)) + " / "
+                + format_sample_rate(static_cast<int>(d.audio_format.sample_rate)) + " / "
+                + format_channels(static_cast<int>(d.audio_format.channels)) + " / "
+                + encoding_name_of(d.audio_format.encoding);
+            if (!opus) {
+                const std::uint32_t bytes_per_frame = d.audio_format.frame_bytes();
+                if (bytes_per_frame > 0) {
+                    format += fmt_text(" / %u kbps",
+                        bytes_per_frame * d.audio_format.sample_rate * 8 / 1000);
+                }
+            }
+        }
+        stat_row(s, "会话格式", text(format));
+        std::string capture_format;
+        if (d.capture_format.sample_rate > 0) {
+            capture_format = format_sample_rate(static_cast<int>(d.capture_format.sample_rate))
+                + " / " + format_channels(static_cast<int>(d.capture_format.channels)) + " / "
+                + encoding_name_of(d.capture_format.encoding);
+        }
+        stat_row(s, "采集格式", text(capture_format));
+        const double packet_ms = packet_ms_of(d);
+        stat_row(s, "每包时长", text(packet_ms > 0.0 ? format_ms(packet_ms) : std::string()));
+        ImGui::EndTable();
+    }
+
     // ---- 会话与心跳 ----
     ImGui::SeparatorText("会话与心跳");
-    if (begin_stat_table("##st_sess", 108.0f)) {
-        stat_row(s, "存活会话", text(fmt_text("%zu 个（累计建立 %llu）", d.session.active,
-                                   static_cast<unsigned long long>(d.session.created))));
-        stat_row(s, "过期 / 清除", text(fmt_text("%llu / %llu",
-                                       static_cast<unsigned long long>(d.session.expired),
-                                       static_cast<unsigned long long>(
-                                           d.session.removed_by_clear))));
+    if (begin_stat_table("##st_sess", 112.0f)) {
+        stat_row(s, "存活会话", text(fmt_text("%zu 个", d.session.active)));
+        stat_row(s, "累计建立", text(fmt_text("%llu 个（已连接 %llu）",
+                                  ull(d.session.created), ull(d.session.connected))));
+        stat_row(s, "续命 / 移除", text(fmt_text("%llu / %llu",
+                                    ull(d.session.refreshed), ull(d.session.removed))));
+        stat_row(s, "过期 / 清空", text(fmt_text("%llu / %llu",
+                                    ull(d.session.expired), ull(d.session.removed_by_clear))));
+        stat_row(s, "活跃年龄", text(d.session.activity_count > 0
+                ? fmt_text("%zu 个 / 最新 %llu ms", d.session.activity_count,
+                      ull(d.session.activity_newest_age_ms))
+                : std::string()));
+        const double timeout_ms = static_cast<double>(std::max(1, s.session_timeout_ms));
+        stat_row(s, "最久未动", text(d.session.activity_count > 0
+                ? fmt_text("%llu ms（超时 %.0f ms）",
+                      ull(d.session.activity_oldest_age_ms), timeout_ms)
+                : std::string(kDash)),
+            tone(d.session.activity_count > 0
+                    && static_cast<double>(d.session.activity_oldest_age_ms) >= timeout_ms * 0.8,
+                tone_warn()));
         stat_row(s, "最老会话", text(d.session.session_age_ms > 0
                 ? format_duration(static_cast<double>(d.session.session_age_ms) / 1000.0)
                 : std::string(kDash)));
-        const double timeout_s = std::max(0.001,
-            std::chrono::duration<double>(s.config.session_timeout).count());
-        stat_row(s, "最久未动", text(d.session.activity_count > 0
-                ? fmt_text("%llu ms（超时 %.0f ms）",
-                      static_cast<unsigned long long>(d.session.activity_oldest_age_ms),
-                      timeout_s * 1000.0)
-                : std::string(kDash)),
-            tone(d.session.activity_count > 0
-                    && static_cast<double>(d.session.activity_oldest_age_ms) >= timeout_s * 800.0,
-                tone_warn()));
         stat_row(s, "心跳", text(fmt_text("%llu 收 / %llu 拒 / %s 每秒",
-                              static_cast<unsigned long long>(d.net.heartbeat_received),
-                              static_cast<unsigned long long>(d.net.heartbeat_rejected),
+                              ull(d.net.heartbeat_received), ull(d.net.heartbeat_rejected),
                               format_rate(r.heartbeat_ps).c_str())));
+        stat_row(s, "心跳 v4 / v6", text(fmt_text("%llu / %llu 收 / %llu / %llu 拒",
+                                          ull(d.net.heartbeat_received_v4),
+                                          ull(d.net.heartbeat_received_v6),
+                                          ull(d.net.heartbeat_rejected_v4),
+                                          ull(d.net.heartbeat_rejected_v6))));
+        stat_row(s, "建立 / 续命 / ACK", text(fmt_text("%llu / %llu / %llu",
+                                            ull(d.net.sessions_established),
+                                            ull(d.net.sessions_refreshed),
+                                            ull(d.net.heartbeat_ack_attempts))));
+        stat_row(s, "报文分类", text(fmt_text("格式错误 %llu / 非心跳 %llu",
+                                  ull(d.net.malformed_datagrams),
+                                  ull(d.net.non_heartbeat_datagrams))));
         ImGui::EndTable();
     }
 
     // ---- 采集 ----
     ImGui::SeparatorText("采集");
-    if (begin_stat_table("##st_cap", 108.0f)) {
+    if (begin_stat_table("##st_cap", 112.0f)) {
         const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
             || (d.capture.current_quiescent_ms > 0);
         stat_row(s, "状态", text(fmt_text("%s / %s 帧/秒", capture_state_text(d.capture.state),
                               format_rate(r.capture_fps).c_str())),
             tone(quiescent, tone_error()));
         stat_row(s, "回调", text(fmt_text("%llu 次（静音 %llu）",
-                              static_cast<unsigned long long>(d.capture.callbacks),
-                              static_cast<unsigned long long>(d.capture.silent_callbacks))));
-        stat_row(s, "数据块", text(fmt_text("最近 %u / 最小 %u / 最大 %u",
-                              d.capture.packet_frames_last, d.capture.packet_frames_min,
-                              d.capture.packet_frames_max)));
-        stat_row(s, "已采", text(fmt_text("%llu 帧 / %s",
-                              static_cast<unsigned long long>(d.capture.captured_frames),
+                              ull(d.capture.callbacks), ull(d.capture.silent_callbacks))));
+        stat_row(s, "事件计数", text(fmt_text("事件 %llu / 查询 %llu / 空包 %llu / 就绪 %llu / 取缓冲 %llu",
+                                  ull(d.capture.audio_events), ull(d.capture.packet_queries),
+                                  ull(d.capture.packet_empty), ull(d.capture.packets_ready),
+                                  ull(d.capture.get_buffer_success))));
+        stat_row(s, "已采", text(fmt_text("%llu 帧 / %s", ull(d.capture.captured_frames),
                               format_bytes(d.capture.captured_bytes).c_str())));
-        const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
-        stat_row(s, "断流", text(fmt_text("%llu 次 / 累计 %llu ms（当前 %llu / 最长 %llu）",
-                              static_cast<unsigned long long>(d.capture.quiescent_events),
-                              static_cast<unsigned long long>(d.capture.quiescent_ms),
-                              static_cast<unsigned long long>(d.capture.current_quiescent_ms),
-                              static_cast<unsigned long long>(worst))),
+        stat_row(s, "数据块", text(fmt_text("最近 %s / 最小 %s / 最大 %s",
+                                frames_text(d.capture.packet_frames_last).c_str(),
+                                (d.capture.packet_frames_min > 0
+                                        ? frames_text(d.capture.packet_frames_min)
+                                        : std::string("—")).c_str(),
+                                (d.capture.packet_frames_max > 0
+                                        ? frames_text(d.capture.packet_frames_max)
+                                        : std::string("—")).c_str())));
+        const std::string endpoint = ms_from_frames(d.capture.endpoint_buffer_frames, sample_rate);
+        stat_row(s, "端点缓冲", text(endpoint.empty()
+                ? fmt_text("%u 帧", d.capture.endpoint_buffer_frames)
+                : fmt_text("%s（%u 帧）", endpoint.c_str(), d.capture.endpoint_buffer_frames)));
+        stat_row(s, "断流", text(fmt_text("%llu 次 / 累计 %s（当前 %s / 最长 %s）",
+                              ull(d.capture.quiescent_events),
+                              format_span_ms(static_cast<double>(d.capture.quiescent_ms)).c_str(),
+                              format_span_ms(static_cast<double>(d.capture.current_quiescent_ms))
+                                  .c_str(),
+                              format_span_ms(static_cast<double>(std::max(
+                                  d.capture.current_quiescent_ms,
+                                  d.capture.max_quiescent_ms))).c_str())),
             tone(quiescent, tone_warn()));
-        stat_row(s, "时间线", text(fmt_text("恢复间隔 %llu 帧 / 状态丢弃 %llu",
-                                static_cast<unsigned long long>(
-                                    d.capture.last_resume_gap_frames),
-                                static_cast<unsigned long long>(
-                                    d.capture.stale_state_events_dropped))));
-        stat_row(s, "端点 / 事件", text(fmt_text("缓冲 %u 帧 / 丢弃 %llu / 不连续 %llu",
-                                   d.capture.endpoint_buffer_frames,
-                                   static_cast<unsigned long long>(
-                                       d.capture.stale_events_dropped),
-                                   static_cast<unsigned long long>(
-                                       d.capture.data_discontinuity_events))));
+        stat_row(s, "时间线", text(fmt_text("恢复欠账 %s / 时间线缺口 %s / 跳过 %s",
+                                frames_span_text(d.capture.last_resume_gap_frames).c_str(),
+                                format_span_ms(d.capture.last_timeline_gap_ms).c_str(),
+                                frames_span_text(d.capture.timeline_skipped_frames).c_str())));
+        stat_row(s, "事件归属", text(fmt_text("丢弃 %llu / 状态丢弃 %llu / 不连续 %llu / 位置无效 %llu",
+                                  ull(d.capture.stale_events_dropped),
+                                  ull(d.capture.stale_state_events_dropped),
+                                  ull(d.capture.data_discontinuity_events),
+                                  ull(d.capture.position_invalid_events))));
+        stat_row(s, "时钟代次", text(fmt_text("%llu / %llu / 位置%s",
+                                  ull(d.capture.stream_generation), ull(d.capture.position_epoch),
+                                  d.capture.pos_valid ? "有效" : "未建立")));
+        stat_row(s, "设备位置", text(fmt_text("%llu : %llu",
+                                  ull(d.capture.first_device_position),
+                                  ull(d.capture.last_device_position))));
+        stat_row(s, "QPC", text(fmt_text("%llu : %llu ns", ull(d.capture.first_qpc_ns),
+                              ull(d.capture.last_qpc_ns))));
+        stat_row(s, "位置帧", text(fmt_text("%llu : %llu",
+                                ull(d.capture.first_position_captured_frames),
+                                ull(d.capture.last_position_captured_frames))));
+        stat_row(s, "稳定时钟", text(fmt_text("%llu : %llu ns",
+                                  ull(d.capture.first_position_steady_ns),
+                                  ull(d.capture.last_position_steady_ns))));
+        ImGui::EndTable();
+    }
+
+    // ---- 采集切换 ----
+    ImGui::SeparatorText("采集切换");
+    if (begin_stat_table("##st_switch", 112.0f)) {
+        stat_row(s, "状态 / 结果", text(fmt_text("%s / %s",
+                                      aqua::audio::capture_switch_state_name(
+                                          d.capture_switch.state),
+                                      aqua::audio::switch_outcome_name(
+                                          d.capture_switch.last_outcome))));
+        stat_row(s, "路由 / 来源", text(fmt_text("%s / %s",
+                                      route_owner_text(d.capture_switch.route),
+                                      capture_source_text(d.capture_switch.source))));
+        stat_row(s, "实际设备",
+            text(d.capture_switch.active_device_id.empty()
+                    ? std::string(kDash)
+                    : d.capture_switch.active_device_id));
+        stat_row(s, "请求设备",
+            text(d.capture_switch.requested_device_id.empty()
+                    ? std::string("跟随系统")
+                    : d.capture_switch.requested_device_id));
+        stat_row(s, "最近切换", text(fmt_text("%s / %llu ms",
+                                   audio_error_text(d.capture_switch.last_switch_error),
+                                   ull(d.capture_switch.last_switch_duration_ms))),
+            tone(d.capture_switch.last_switch_error != aqua::audio::AudioError::None,
+                tone_warn()));
         ImGui::EndTable();
     }
 
     // ---- 分帧与环 ----
     ImGui::SeparatorText("分帧与环");
-    if (begin_stat_table("##st_ring", 108.0f)) {
+    if (begin_stat_table("##st_ring", 112.0f)) {
         stat_row(s, "分帧", text(fmt_text("输入 %llu 块 / %s / 输出 %llu 帧",
-                              static_cast<unsigned long long>(d.packetizer.input_blocks),
+                              ull(d.packetizer.input_blocks),
                               format_bytes(d.packetizer.input_bytes).c_str(),
-                              static_cast<unsigned long long>(d.packetizer.frames_emitted))));
-        stat_row(s, "分帧丢弃", text(fmt_text("未对齐 %llu",
-                                static_cast<unsigned long long>(
-                                    d.packetizer.rejected_unaligned_blocks))));
-        stat_row(s, "环", text(fmt_text("积压 %s · 写入 %llu 帧 / 掉队跳过 %llu 帧",
-                                format_ms(d.ring.backlog_ms).c_str(),
-                                static_cast<unsigned long long>(d.ring.written_frames),
-                                static_cast<unsigned long long>(d.ring.skipped_frames))),
+                              ull(d.packetizer.frames_emitted))));
+        stat_row(s, "未对齐丢弃", text(fmt_text("%llu 块",
+                                    ull(d.packetizer.rejected_unaligned_blocks))),
+            tone(d.packetizer.rejected_unaligned_blocks > 0, tone_warn()));
+        stat_row(s, "环积压", text(format_ms(d.ring.backlog_ms)));
+        stat_row(s, "环写入 / 跳过", text(fmt_text("%llu / %llu 帧",
+                                        ull(d.ring.written_frames), ull(d.ring.skipped_frames))),
             tone(d.ring.skipped_frames > 0, tone_warn()));
         ImGui::EndTable();
     }
 
     // ---- 分发（编码 + 广播）----
     ImGui::SeparatorText("分发");
-    if (begin_stat_table("##st_disp", 108.0f)) {
-        stat_row(s, "编码 / 广播", text(fmt_text("%llu 帧（%s/秒）· 广播 %llu 帧（%s/秒）",
-                                   static_cast<unsigned long long>(d.dispatcher.frames_encoded),
+    if (begin_stat_table("##st_disp", 112.0f)) {
+        stat_row(s, "编码 / 广播", text(fmt_text("%llu 帧（%s/秒）/ 广播 %llu 帧（%s/秒）",
+                                   ull(d.dispatcher.frames_encoded),
                                    format_rate(r.encoded_fps).c_str(),
-                                   static_cast<unsigned long long>(d.dispatcher.frames_broadcast),
+                                   ull(d.dispatcher.frames_broadcast),
                                    format_rate(r.broadcast_fps).c_str())));
         stat_row(s, "无客户端", text(fmt_text("%llu 帧（%s/秒）",
-                                static_cast<unsigned long long>(
-                                    d.dispatcher.frames_without_clients),
+                                ull(d.dispatcher.frames_without_clients),
                                 format_rate(r.no_client_fps).c_str())));
         stat_row(s, "失败", text(fmt_text("编码 %llu / 分发 %llu / 交接丢弃 %llu",
-                              static_cast<unsigned long long>(d.dispatcher.encode_failures),
-                              static_cast<unsigned long long>(d.dispatcher.dispatch_failures),
-                              static_cast<unsigned long long>(d.dispatcher.dropped_frames))),
+                              ull(d.dispatcher.encode_failures),
+                              ull(d.dispatcher.dispatch_failures),
+                              ull(d.dispatcher.dropped_frames))),
             tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0
                     || d.dispatcher.dropped_frames > 0,
                 tone_warn()));
+        stat_row(s, "唤醒", text(fmt_text("发布 %llu / 唤醒 %llu",
+                              ull(d.dispatcher.published_frames),
+                              ull(d.dispatcher.worker_wakeups))));
         stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶补发 %llu 帧",
-                              static_cast<unsigned long long>(d.dispatcher.paced_sends),
-                              static_cast<unsigned long long>(d.dispatcher.catchup_drains))));
+                              ull(d.dispatcher.paced_sends),
+                              ull(d.dispatcher.catchup_drains))));
         stat_row(s, "追赶证据", text(fmt_text("晚醒 %llu 次 / 单次最多 %u 帧 / 丢拍 %llu",
-                                  static_cast<unsigned long long>(d.dispatcher.catchup_bursts),
-                                  d.dispatcher.max_burst,
-                                  static_cast<unsigned long long>(d.dispatcher.phase_resets))),
+                                  ull(d.dispatcher.catchup_bursts), d.dispatcher.max_burst,
+                                  ull(d.dispatcher.phase_resets))),
             tone(d.dispatcher.phase_resets > 0, tone_warn()));
+        stat_row(s, "块龄", text(fmt_text("均值 %s / P99 %s",
+                              format_ms(d.dispatcher.block_age_ms).c_str(),
+                              format_ms(d.dispatcher.block_age_p99_ms).c_str())));
+        stat_row(s, "编码耗时", text(fmt_text("均值 %.1f / P99 %.1f / 最大 %.1f µs",
+                                  d.dispatcher.encode_mean_us,
+                                  d.dispatcher.encode_p99_us,
+                                  d.dispatcher.encode_max_us)));
         ImGui::EndTable();
     }
 
-    // ---- 网络：逐族 ----
+    // ---- 网络：合计 + 逐族 ----
+    ImGui::SeparatorText("数据面（合计）");
+    if (begin_stat_table("##st_net_all", 96.0f)) {
+        const auto total = d.net.transport.total();
+        stat_row(s, "服务族", text(d.net.transport.served().to_string()));
+        stat_row(s, "实际端口", text(snap.udp_port != 0
+                ? fmt_text("%u", static_cast<unsigned>(snap.udp_port))
+                : std::string()));
+        stat_row(s, "收", text(fmt_text("%s 包/秒 / %s",
+                              format_rate(r.rx_pps_v4 + r.rx_pps_v6).c_str(),
+                              format_bytes(total.rx_bytes).c_str())));
+        stat_row(s, "发", text(fmt_text("%s 包/秒 / %s",
+                              format_rate(r.tx_pps_total()).c_str(),
+                              format_bytes(total.tx_bytes).c_str())));
+        stat_row(s, "错误", text(fmt_text("收 %llu / 发 %llu / 不可达 %llu",
+                              ull(total.rx_errors), ull(total.tx_errors),
+                              ull(total.rx_unreachable))),
+            tone(total.rx_errors > 0 || total.tx_errors > 0, tone_warn()));
+        stat_row(s, "丢弃", text(fmt_text("发送 %llu / 入队失败 %llu",
+                              ull(total.tx_dropped), ull(total.tx_enqueue_failures))),
+            tone(total.tx_dropped > 0, tone_warn()));
+        stat_row(s, "发送队列", text(fmt_text("%zu 深度", total.tx_queue_depth)));
+        stat_row(s, "接收退避", text(fmt_text("连续 %u 次 / 错误码 %d",
+                                  total.rx_consecutive_errors,
+                                  total.rx_last_error_code)),
+            tone(total.rx_consecutive_errors > 0 || total.rx_last_error_code != 0,
+                tone_warn()));
+        ImGui::EndTable();
+    }
+
     // 未服务的族照样出表（值全是 "-"），标题上标注"未服务"——不拿一句话顶替表体。
-    const auto draw_family = [&s, &text, &tone, live](const char* title, const char* table_id,
+    const auto draw_family = [&s, &text, &tone, &ull, live](const char* title,
+                                   const char* table_id,
                                    const aqua::net::UdpTransportStats& t, bool served,
                                    double rx_pps, double tx_pps) {
-        // 只有"服务在跑但这族没绑"才标注未服务；单纯没启动时不需要这个后缀。
         ImGui::SeparatorText((live && !served)
                 ? (std::string(title) + "（未服务）").c_str()
                 : title);
         if (!begin_stat_table(table_id, 96.0f)) {
             return;
         }
-        stat_row(s, "收", text(fmt_text("%s 包/秒 / %s", format_rate(rx_pps).c_str(),
+        stat_row(s, "收", text(fmt_text("%s 包/秒 / %llu 包 / %s",
+                              format_rate(rx_pps).c_str(), ull(t.rx_packets),
                               format_bytes(t.rx_bytes).c_str())));
-        stat_row(s, "发", text(fmt_text("%s 包/秒 / %s", format_rate(tx_pps).c_str(),
+        stat_row(s, "发", text(fmt_text("%s 包/秒 / %llu 包 / %s",
+                              format_rate(tx_pps).c_str(), ull(t.tx_packets),
                               format_bytes(t.tx_bytes).c_str())));
         stat_row(s, "错误", text(fmt_text("收 %llu / 发 %llu / 不可达 %llu",
-                              static_cast<unsigned long long>(t.rx_errors),
-                              static_cast<unsigned long long>(t.tx_errors),
-                              static_cast<unsigned long long>(t.rx_unreachable))),
+                              ull(t.rx_errors), ull(t.tx_errors), ull(t.rx_unreachable))),
             tone(t.rx_errors > 0 || t.tx_errors > 0, tone_warn()));
         stat_row(s, "丢弃", text(fmt_text("发送 %llu / 入队失败 %llu",
-                              static_cast<unsigned long long>(t.tx_dropped),
-                              static_cast<unsigned long long>(t.tx_enqueue_failures))),
+                              ull(t.tx_dropped), ull(t.tx_enqueue_failures))),
             tone(t.tx_dropped > 0, tone_warn()));
         stat_row(s, "发送队列", text(fmt_text("%zu 深度", t.tx_queue_depth)));
-        stat_row(s, "接收退避", text(fmt_text("连续 %u 次 / 错误码 %d", t.rx_consecutive_errors,
-                                  t.rx_last_error_code)),
+        stat_row(s, "接收退避", text(fmt_text("连续 %u 次 / 错误码 %d",
+                                  t.rx_consecutive_errors, t.rx_last_error_code)),
             tone(t.rx_consecutive_errors > 0 || t.rx_last_error_code != 0, tone_warn()));
         ImGui::EndTable();
     };
@@ -1100,19 +1495,27 @@ void draw_stats_tab(ServerUiState& s)
     draw_family("数据面 IPv6", "##st_net6", d.net.transport.v6, d.net.transport.served_v6,
         r.rx_pps_v6, r.tx_pps_v6);
 
-    // ---- 运行时 ----
-    ImGui::SeparatorText("运行时");
-    if (begin_stat_table("##st_runtime", 96.0f)) {
-        stat_row(s, "状态", text(std::string(aqua::runtime::runtime_state_name(d.state))));
-        stat_row(s, "采集运行", text(d.capture_running ? std::string("是") : std::string("否")));
-        stat_row(s, "音频错误",
-            text(std::string(aqua::audio::audio_error_name(d.last_audio_error))),
-            tone(d.last_audio_error != aqua::audio::AudioError::None, tone_error()));
-        stat_row(s, "采集切换", text(fmt_text("%s / %s",
-                                  aqua::audio::capture_switch_state_name(d.capture_switch.state),
-                                  aqua::audio::switch_outcome_name(
-                                      d.capture_switch.last_outcome))));
-        stat_row(s, "实际设备", text(d.capture_switch.active_device_id));
+    // ---- 延迟账本 ----
+    ImGui::SeparatorText("延迟账本");
+    if (begin_stat_table("##st_ledger", 112.0f)) {
+        if (d.ledger.empty()) {
+            stat_row(s, "账本", text(std::string()));
+        } else {
+            for (std::size_t i = 0; i < d.ledger.count(); ++i) {
+                const auto& stage = d.ledger.stages()[i];
+                std::string label = ledger_stage_text(stage.name);
+                if (!stage.counted) {
+                    label += "（参考）";
+                }
+                stat_row(s, label.c_str(),
+                    text(stage.known ? format_ms(stage.ms) : std::string("未埋点")));
+            }
+            stat_row(s, "各段之和", text(format_ms(d.ledger.sum_ms())));
+            stat_row(s, "总延迟", text(d.ledger.total_measured()
+                    ? format_ms(d.ledger.total_ms())
+                    : format_ms(d.ledger.sum_ms()) + "（无独立测量，等于各段之和）"));
+            stat_row(s, "未归因", text(format_ms(d.ledger.unaccounted_ms())));
+        }
         ImGui::EndTable();
     }
 }
@@ -1225,6 +1628,7 @@ void draw_appearance_tab(ServerUiState& s)
             const bool selected = (i == s.log.min_level);
             if (ImGui::Selectable(kLevelNames[i - kGuiMinLogLevel], selected)) {
                 s.log.min_level = i;
+                s.log_level_from_cli = false;
             }
             if (selected) {
                 ImGui::SetItemDefaultFocus();
@@ -1243,6 +1647,8 @@ void draw_appearance_tab(ServerUiState& s)
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
     }
+    ImGui::TextDisabled("持续落盘：用命令行 --log-file <路径> 启动；"
+                        "或在「运行日志」页导出当前缓冲。");
 
     ImGui::SeparatorText("其他");
     if (ImGui::Button("恢复默认", ImVec2(120.0f, 0.0f))) {
@@ -1251,6 +1657,7 @@ void draw_appearance_tab(ServerUiState& s)
         s.rounding = 5.0f;
         s.font_size = 16;
         s.log.min_level = kLogInfo;
+        s.log_level_from_cli = false;
         s.log.autoscroll = true;
         s.log.font_size = 14;
         s.frame_rate_mode = 0;
@@ -1262,7 +1669,7 @@ void draw_appearance_tab(ServerUiState& s)
     ImGui::TextDisabled("改动即时生效；退出程序时保存。");
 }
 
-// ---- 设置 → 高级（音频格式 + 分帧）----
+// ---- 设置 → 高级（默认编码 / 打包时长 / 音频格式 / 会话）----
 void draw_advanced_tab(ServerUiState& s)
 {
     const ServerPhase phase = s.snapshot.phase;
@@ -1274,37 +1681,123 @@ void draw_advanced_tab(ServerUiState& s)
 
     ImGui::BeginDisabled(!editable);
 
-    ImGui::SeparatorText("会话编解码器");
-    {
-        constexpr const char* kCodecs[] = { "PCM（无损，带宽高）", "Opus（有损，约 1/20 带宽）" };
-        constexpr int kCodecCount = 2;
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("编解码器");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##adv_codec",
-                kCodecs[std::clamp(s.codec_index, 0, kCodecCount - 1)])) {
-            for (int i = 0; i < kCodecCount; ++i) {
-                if (ImGui::Selectable(kCodecs[i], s.codec_index == i)) {
-                    s.codec_index = i;
-                    normalize_form_for_codec(s, false, false);
+    // ---- 默认编码 ----
+    ImGui::SeparatorText("默认编码");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("默认编码");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##adv_codec",
+            kCodecNames[std::clamp(s.codec_index, 0, kCodecCount - 1)])) {
+        for (int i = 0; i < kCodecCount; ++i) {
+            if (ImGui::Selectable(kCodecNames[i], s.codec_index == i)) {
+                s.codec_index = i;
+                // 默认编码必须被允许；切过去时顺手把它打开，而不是留一个
+                // "选中了一个被禁止的 codec" 的非法组合。
+                if (i == 1) {
+                    s.allow_opus = true;
+                } else {
+                    s.allow_pcm = true;
                 }
+                normalize_form_for_codec(s, false);
             }
-            ImGui::EndCombo();
         }
-        ImGui::TextDisabled(s.codec_index == 1
-                ? "Opus 需要 48 kHz + s16/f32；F 只接受 120/240/480/960（2.5/5/10/20 ms）。"
-                : "每个客户端都按同一 codec 接收；解不了的客户端在 Connect 阶段被拒，不会静默降级。");
+        ImGui::EndCombo();
     }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("服务端自己的流、以及客户端没有指定编码器时的默认下发配置。\n"
+                          "客户端仍可在允许范围内协商另一种编码。");
+    }
+    ImGui::TextDisabled("客户端没有指定编码器时的默认下发配置");
 
+    // 允许客户端协商的编码：默认编码那一项锁成勾选（core 也要求它必须被允许）。
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("允许客户端使用");
+    ImGui::SameLine();
+    for (int i = 0; i < kCodecCount; ++i) {
+        if (i > 0) {
+            ImGui::SameLine();
+        }
+        const bool is_default = (s.codec_index == i);
+        bool& allow = (i == 1) ? s.allow_opus : s.allow_pcm;
+        const char* label = (i == 1) ? "Opus" : "PCM";
+        ImGui::BeginDisabled(is_default);
+        if (ImGui::Checkbox(label, &allow) && !is_default) {
+            // 至少保留一个；另一项被关掉时不能把默认编码这一项也关掉。
+            if (!s.allow_pcm && !s.allow_opus) {
+                allow = true;
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (is_default) {
+                ImGui::SetTooltip("默认编码必须被允许；想关掉它请先把默认编码切成另一个。");
+            } else {
+                ImGui::SetTooltip("允许客户端在连接时协商这个编码。\n"
+                                  "关掉后只能使用默认编码。");
+            }
+        }
+    }
+    ImGui::TextDisabled("关掉某个编码后，客户端只能协商仍在列表里的编码；连接时会被明确拒绝。");
+
+    // ---- 默认打包时长 ----
+    ImGui::SeparatorText("默认打包时长");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("PCM 每包");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputDouble("##adv_pcm_packet_ms", &s.default_pcm_packet_ms, 0.5, 1.0, "%.2f");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("默认编码为 PCM 的会话使用这个时长；\n"
+                          "只请求 PCM、没有指定时长的客户端也用它。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("ms（0 < ms ≤ 100）");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Opus 每包");
+    ImGui::SameLine();
+    char opus_label[32];
+    std::snprintf(opus_label, sizeof(opus_label), "%.1f ms", s.default_opus_packet_ms);
+    ImGui::SetNextItemWidth(140.0f);
+    if (ImGui::BeginCombo("##adv_opus_packet_ms", opus_label)) {
+        for (int i = 0; i < kOpusPacketMsCount; ++i) {
+            char item[32];
+            std::snprintf(item, sizeof(item), "%.1f ms", kOpusPacketMsMenu[i]);
+            const bool selected
+                = std::fabs(s.default_opus_packet_ms - kOpusPacketMsMenu[i]) < 1e-9;
+            if (ImGui::Selectable(item, selected)) {
+                s.default_opus_packet_ms = kOpusPacketMsMenu[i];
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("默认编码为 Opus 的会话使用这个时长；\n"
+                          "只请求 Opus、没有指定时长的客户端也用它。");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("ms（仅 2.5 / 5 / 10 / 20）");
+    ImGui::TextDisabled("实际包时长由 core 按会话采样率取整，启动后在「运行信息」里显示。");
+
+    // ---- 音频格式 ----
     ImGui::SeparatorText("音频格式");
-    ImGui::Checkbox("使用采集设备的默认格式", &s.follow_format);
+    if (ImGui::Checkbox("使用采集设备的默认格式", &s.follow_format)) {
+        // 从"跟随设备"切到显式格式时，把上次留着的字段拉回当前默认编码的
+        // 合法组合（尤其是 Opus → 48k / 1–2 声道 / s16|f32）。
+        if (!s.follow_format) {
+            normalize_form_for_codec(s, false);
+        }
+    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("推荐。设备实际格式（采样率 / 声道 / 编码）在启动后于\n"
                           "「服务」页的「音频格式」行显示。");
     }
     if (s.follow_format) {
-        ImGui::TextDisabled("格式由采集设备决定；启动后显示设备实际格式。");
+        ImGui::TextDisabled("格式由采集设备决定；Opus 会话会自动重采样到 48 kHz。");
     } else {
         if (ImGui::BeginTable("##adv_fmt", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, 84.0f);
@@ -1319,7 +1812,7 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::BeginDisabled(s.codec_index == 1);
             ImGui::InputInt("##adv_rate", &s.sample_rate, 100, 1000);
             ImGui::EndDisabled();
-            s.sample_rate = std::clamp(s.sample_rate, 8000, 384000);
+            s.sample_rate = std::clamp(s.sample_rate, 1, 768000);
             if (s.codec_index == 1) {
                 s.sample_rate = 48000;
             }
@@ -1331,7 +1824,7 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputInt("##adv_ch", &s.channels, 0, 0);
-            s.channels = std::clamp(s.channels, 1, 8);
+            s.channels = std::clamp(s.channels, 1, s.codec_index == 1 ? 2 : 64);
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1357,46 +1850,42 @@ void draw_advanced_tab(ServerUiState& s)
             }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("设备不支持该格式时启动会失败（不会静默改成别的格式）。");
+        if (s.codec_index == 1) {
+            ImGui::TextDisabled("Opus 固定 48 kHz、1–2 声道、PCM S16LE/F32LE；"
+                                "设备不是这个格式时启动会失败。");
+        } else {
+            ImGui::TextDisabled("设备不支持该格式时启动会失败（不会静默改成别的格式）。");
+        }
     }
 
-    ImGui::SeparatorText("分帧");
-    // 标签在左、输入框填满剩余宽度（与「采样率 / 声道」同一套），
-    // 不要用 InputInt 的右侧标签——步进按钮会把它推得很远。
+    // ---- 会话 ----
+    ImGui::SeparatorText("会话");
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("每包帧数 F");
+    ImGui::TextUnformatted("会话超时");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputInt("##pkt_frames", &s.packet_frames, 1, 16);
-    s.packet_frames = std::clamp(s.packet_frames, 0, 65535);
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputInt("##session_timeout_ms", &s.session_timeout_ms, 500, 1000);
+    s.session_timeout_ms = std::clamp(s.session_timeout_ms, 1, 3'600'000);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("0 = 自动（按格式推导，通常 175 @ 2ch/48kHz/s32）。\n"
-                          "F 同时是包时长与客户端抖动缓冲的粒度：F 减半 = 延迟减半、包数翻倍。");
+        ImGui::SetTooltip("客户端多久没有控制面 Keepalive 就判为掉线。\n"
+                          "应明显大于客户端 1s 的 Keepalive 间隔。");
     }
+    ImGui::SameLine();
+    ImGui::TextDisabled("ms");
 
-    // 派生量预览：这些值在启动后由 core 决定，这里只按当前输入算一遍，
-    // 好让人在改 F 之前就看到延迟 / 包速率的兑换关系。
-    const int preview_rate = s.follow_format ? 48000 : s.sample_rate;
-    const int preview_ch = s.follow_format ? 2 : s.channels;
-    const aqua::audio::AudioEncoding preview_enc = s.follow_format
-        ? aqua::audio::AudioEncoding::PCM_F32LE
-        : kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding;
-    aqua::audio::AudioFormat preview;
-    preview.encoding = preview_enc;
-    preview.channels = static_cast<std::uint32_t>(std::max(1, preview_ch));
-    preview.sample_rate = static_cast<std::uint32_t>(std::max(1, preview_rate));
-    const std::uint32_t kbps = preview.frame_bytes() * preview.sample_rate * 8 / 1000;
-    if (s.packet_frames > 0) {
-        ImGui::TextDisabled("每包 %s · %s 包/秒 · %u kbps",
-            format_ms(static_cast<double>(s.packet_frames) * 1000.0 / preview_rate).c_str(),
-            format_rate(static_cast<double>(preview_rate) / s.packet_frames).c_str(), kbps);
-    } else {
-        // F = 自动时包时长 / 包速都还没定（要等 core 按格式推导），只报确定的码率。
-        ImGui::TextDisabled(s.codec_index == 1
-                ? "每包 自动（Opus 5 ms = 240 帧 @48k）· %u kbps"
-                : "每包 自动（启动后按格式推导）· %u kbps",
-            kbps);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("清理扫描");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputInt("##session_reap_interval_ms", &s.session_reap_interval_ms, 50, 100);
+    s.session_reap_interval_ms = std::clamp(s.session_reap_interval_ms, 1, 3'600'000);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("多久扫描一次超时会话。只影响清理的及时性，不影响音频路径。\n"
+                          "建议不大于「会话超时」，否则死会话会多留一段时间。");
     }
+    ImGui::SameLine();
+    ImGui::TextDisabled("ms");
+    ImGui::TextDisabled("超时默认 5000 ms、清理扫描默认 200 ms；只影响会话回收速度。");
 
     ImGui::EndDisabled();
 
@@ -1419,9 +1908,9 @@ void draw_settings_window(ServerUiState& s)
     // 首帧尺寸必须给：hidden 帧窗口是初始窄宽，靠 AutoResize 反推会把高度炸开。
     const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
     const float max_h = std::max(320.0f, work.y - 40.0f);
-    // 560×560：与 client 的设置框同宽（两侧并排时设置窗也齐），模态四周留出背景，
-    // 不至于把整个主窗口盖死。
-    ImGui::SetNextWindowSize(ImVec2(560.0f, std::min(560.0f, max_h)), ImGuiCond_Appearing);
+    // 600×680：统计页现在覆盖 core 的全部诊断组，560 高只能看到最上面两组；
+    // 首屏给足高度，内容仍可滚动，窗口也可拖大。
+    ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(680.0f, max_h)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(920.0f, max_h));
     if (ImGui::BeginPopupModal(kSettingsTitle, &s.show_settings, ImGuiWindowFlags_NoCollapse)) {
         // Esc 关窗：正在文本框里打字时不抢 Esc——那一下应该先退出编辑。
@@ -1529,11 +2018,11 @@ void draw_status_bar(const ServerUiState& s)
     // 完整绑定信息仍然悬停可得（tooltip 一直带 status_detail + 服务族）。
     std::string full = server_phase_label(snap.phase);
     if (!snap.control_endpoint.empty()) {
-        full += " · 控制 " + snap.control_endpoint;
+        full += " / 控制 " + snap.control_endpoint;
     }
     std::string full_data = full;
     if (live && !snap.udp_bind.empty()) {
-        full_data += " · 数据 " + snap.udp_bind;
+        full_data += " / 数据 " + snap.udp_bind;
     }
 
     const float dot_w = ImGui::CalcTextSize("● ").x;
@@ -1689,24 +2178,31 @@ void draw_about_window(ServerUiState& s)
 // 表单 → ServerRuntimeConfig。失败时写 s.form_error 并返回 false。
 // 只拦"一眼能看出错"的东西：端口越界、IP 不是字面量、一个族都没开；更深层的
 // 校验交给 ServerRuntime（启动失败的原因会显示在状态行 / 运行日志里）。
-// 载入表单后、以及切换 codec 时都走这一个归一化，避免两处规则漂移。
-// 存档里可能留着 PCM 时代的 F=175——它在 Opus 下非法，若不在载入时救回来，
-// 用户点开 GUI 就是"上次能用、这次不能"，而 core 的报错根本不提 Opus。
-void normalize_form_for_codec(ServerUiState& s, bool frames_explicit, bool format_explicit)
+//
+// 载入表单后、以及切换默认编码时都走同一个归一化，避免两处规则漂移。
+// GUI 不接受 F：这里只保证"Opus + 显式格式"是核心能表达的合法组合。显式
+// 命令行格式不静默改写（build_config_from_form 会给出可操作的错误），存档/界面
+// 里上次留下的旧值则修正到 Opus 的硬约束。
+void normalize_form_for_codec(ServerUiState& s, bool format_explicit)
 {
-    if (s.codec_index != 1) {
-        return;
-    }
-    if (!format_explicit) {
-        s.follow_format = false;
-        s.sample_rate = 48000;
-    }
-    if (!frames_explicit) {
-        const int f = std::max(0, s.packet_frames);
-        // 0 是合法值（自动，Opus 自动档 240 = 5 ms），别把它当非法。
-        if (f != 0 && !aqua::audio::is_product_opus_frame_count(static_cast<std::uint32_t>(f))) {
-            s.packet_frames = 0;
+    if (s.codec_index == 1) {
+        s.allow_opus = true;
+        if (!s.follow_format && !format_explicit) {
+            s.sample_rate = 48000;
+            s.channels = std::clamp(s.channels, 1, 2);
+            const auto encoding
+                = kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding;
+            if (encoding != aqua::audio::AudioEncoding::PCM_S16LE
+                && encoding != aqua::audio::AudioEncoding::PCM_F32LE) {
+                s.encoding_index = 2; // PCM F32LE
+            }
         }
+    } else {
+        s.allow_pcm = true;
+    }
+    if (!s.allow_pcm && !s.allow_opus) {
+        s.allow_pcm = true;
+        s.allow_opus = true;
     }
 }
 
@@ -1724,8 +2220,6 @@ const char* server_phase_label(ServerPhase phase)
 
 void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& config)
 {
-
-
     std::snprintf(s.tcp_port, sizeof(s.tcp_port), "%u", static_cast<unsigned>(config.tcp_port));
 
     // CLI 的 "none" 在配置里就是空串：空 = 该族关闭。界面用勾选框表达，
@@ -1744,8 +2238,18 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
         s.channels = static_cast<int>(config.format->channels);
         s.encoding_index = encoding_index_of(config.format->encoding);
     }
-    s.packet_frames = static_cast<int>(config.packet_frames);
     s.codec_index = (config.default_codec == aqua::audio::MediaCodecKind::Opus) ? 1 : 0;
+    s.allow_pcm = config.allow_pcm_connection;
+    s.allow_opus = config.allow_opus_connection;
+    s.default_pcm_packet_ms = config.default_pcm_packet_duration_ms;
+    s.default_opus_packet_ms = config.default_opus_packet_duration_ms;
+    s.session_timeout_ms = static_cast<int>(std::clamp<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(config.session_timeout).count(),
+        1, 3'600'000));
+    s.session_reap_interval_ms = static_cast<int>(std::clamp<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            config.session_reap_interval).count(),
+        1, 3'600'000));
     s.capture_source = (config.capture.source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? 1 : 0;
 
     const auto& route = config.capture.route;

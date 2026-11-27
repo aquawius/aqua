@@ -154,7 +154,6 @@ private:
     // 同步设备枚举与 stop/join/start 设备事务**不得**在 io_context 线程上跑，
     // 否则会卡住 recv/send 泵与心跳 ACK。tick 节奏与 ioc timer 保持一致（500ms）。
     std::jthread control_thread_;
-    std::atomic<bool> terminal_failure_ { false };
     bool stop_requested_ = false;
     // teardown 只做一次（stop() 的 posted 任务与控制面 tick 可能同时命中）。
     std::atomic<bool> shutdown_started_ { false };

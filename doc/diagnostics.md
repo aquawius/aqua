@@ -262,7 +262,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 | 字段组 | 字段 |
 |---|---|
 | 生命周期 | `state`、`last_audio_error`、`capture_running` |
-| 会话契约 | `audio_format`、`frame_count` |
+| 会话契约 | `audio_format`（会话格式/编码器输入）、`capture_format`（采集设备实际格式）、`codec`（会话主 codec）、`frame_count` |
 | capture 计数 | `audio_events`、`packet_queries`、`packet_empty`、`packets_ready`、`get_buffer_success`、`callbacks`、`silent_callbacks` |
 | 事件饥饿 | `quiescent_events`、`quiescent_ms`、`state`、`current_quiescent_ms`、`max_quiescent_ms` |
 | 时间线缺口 | `last_resume_gap_frames`、`last_timeline_gap_ms`、`timeline_skipped_frames` |
@@ -277,6 +277,12 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 三者不同源，不能相加解释成一次事件。
 WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内比较；
 `pos_valid=false` 时 0 不代表无数据。
+
+`audio_format` 是会话格式（PCM 时就是线上格式；Opus 时是编码器的 PCM 输入），
+`capture_format` 是采集设备实际打开的格式。Opus 会话固定 48kHz，但设备可能是
+44.1kHz，此时采集统计里的块/端点/时间线帧数应按 `capture_format` 换算毫秒；
+把两者混用会得到约 8.8% 的偏差。`codec` 是会话主 codec（服务端自己的流与未表态
+客户端的默认），不是每个客户端流的最终 codec。
 
 ### 3.2 `capture_switch`
 
@@ -300,6 +306,10 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 `frames_without_clients`、`encode_failures`、`dispatch_failures`、
 `dropped_frames`、`published_frames`、`worker_wakeups`、`paced_sends`、
 `catchup_drains`、`catchup_bursts`、`max_burst`、`phase_resets`。
+`block_age_*` 只统计连续真实音频块：静默块 / 时间线 tick 的 QPC 可能被引擎成簇
+唤醒拖旧；停采/静默后的首个真实块（与上一个真实块间隔 >100ms 或带
+`DATA_DISCONTINUITY`）只作为新的连续性基准，不计入；超过 1s 的秒级离群值直接
+丢弃。否则“没有应用播放”或“静默 → 播放”切换时会出现虚假的百毫秒/秒级块龄。
 
 `dropped_frames` 是编码→发送交接队列满丢，按流合计；`catchup_drains` 计补发
 总帧数，不是 episode 数；`phase_resets` 才是晚醒超追赶上限的真丢拍证据，正常为 0。
@@ -323,7 +333,7 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 
 ```text
 state:   state sessions udp_port
-audio:   capture_running err fmt frame_count src capture_state switch_state route
+audio:   capture_running err codec fmt capture_fmt frame_count src capture_state switch_state route
          [dev] switch_outcome switch_duration_ms captured_frames_total
          captured_bytes_total packet_frames quiescent_window_ms
 capture: audio_events packet_queries packet_empty packets_ready get_buffer_ok
@@ -346,7 +356,7 @@ net:     served rx_pkts rx_bytes rx_errors rx_unreachable tx_pkts tx_bytes tx_er
           v6_heartbeat_received]
 sess:    active created connected refreshed removed expired removed_by_clear
          activity_count activity_oldest_ms activity_newest_ms oldest_session_age_ms
-led:     blk_ms* lag_ms enc_ms sum_ms tot_ms un_ms
+led:     ep_ms blk_ms lag_ms enc_ms sum_ms tot_ms un_ms
 ```
 
 `audio.captured_frames_total` 是累计采集帧（仪表），`capture.captured_frames` 是
@@ -464,9 +474,10 @@ led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 
 - **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）= `tot_ms`；
   `tot_ms` 来自 `e2e_ms`，是独立测量。
-- **Server**：`blk_ms`（采集块首样本 → 写环）+ `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。
+- **Server**：`ep_ms`（采集端点缓冲，WASAPI 设备格式折算）+ `blk_ms`（采集块首样本 → 写环）+
+  `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。
   服务端没有独立总延迟测量，`tot_ms = sum_ms`，账本可读但不能当校验；端到端校验在客户端。
-  `blk_ms` 没有样本时渲染 `—`，不是 0。
+  `blk_ms` 没有样本时渲染 `—`，不是 0；采集端点缓冲不可用时 `ep_ms` 同样为 `—`。
 
 ## 6. 测试专用与生产路径
 

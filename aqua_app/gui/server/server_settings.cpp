@@ -7,6 +7,7 @@
 #include <aqua/runtime/server_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -54,6 +55,24 @@ int gui_log_level_of(aqua::LogLevel level)
     }
 }
 
+// Opus 的产品档位（与 core 的 is_product_opus_packet_duration_ms 同一条菜单）。
+// 存档/手改出现菜单外的值时落到最近档位，避免把非法值带进启动路径。
+constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
+
+double snap_opus_packet_ms(double value)
+{
+    double best = kOpusPacketMsMenu[0];
+    double best_distance = std::fabs(value - best);
+    for (const double candidate : kOpusPacketMsMenu) {
+        const double distance = std::fabs(value - candidate);
+        if (distance < best_distance) {
+            best = candidate;
+            best_distance = distance;
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
@@ -85,9 +104,21 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
             || name == "request-audio-sample-rate") {
             out.audio_format = true;
         } else if (name == "audio-packet-frames") {
-            out.packet_frames = true;
+            out.audio_packet_frames = true;
         } else if (name == "default-codec") {
             out.codec = true;
+        } else if (name == "default-pcm-packet-duration-ms") {
+            out.pcm_packet_ms = true;
+        } else if (name == "default-opus-packet-duration-ms") {
+            out.opus_packet_ms = true;
+        } else if (name == "allow-pcm-connection") {
+            out.allow_pcm = true;
+        } else if (name == "allow-opus-connection") {
+            out.allow_opus = true;
+        } else if (name == "session-timeout-ms") {
+            out.session_timeout = true;
+        } else if (name == "session-reap-interval-ms") {
+            out.session_reap_interval = true;
         } else if (name == "log-level") {
             out.log_level = true;
         }
@@ -108,6 +139,7 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     // Debug/Warn 覆盖掉。放在读档之前，ini 不存在时同样生效。
     if (overrides.log_level) {
         s.log.min_level = gui_log_level_of(cli_log_level);
+        s.log_level_from_cli = true;
     }
     const std::vector<SettingEntry> entries = read_settings(settings_file_path(kAppId));
     if (entries.empty()) {
@@ -193,48 +225,95 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     }
     if (!overrides.audio_format && !cli.format.has_value()) {
         as_bool("follow_format", s.follow_format);
-        if (!s.follow_format) {
-            if (long v = 0; as_int("sample_rate", v)) {
-                s.sample_rate = static_cast<int>(std::clamp<long>(v, 8000, 384000));
-            }
-            if (long v = 0; as_int("channels", v)) {
-                s.channels = static_cast<int>(std::clamp<long>(v, 1, 8));
-            }
-            // 0–4 = ui_server 里 kEncodings 的项数；越界值交给 encoding_index_of 兜底。
-            if (long v = 0; as_int("encoding_index", v)) {
-                s.encoding_index = static_cast<int>(std::clamp<long>(v, 0, 4));
+        // 显式格式值始终读回（即使当前是跟随设备）：切回自定义时恢复上次那套。
+        if (long v = 0; as_int("sample_rate", v)) {
+            s.sample_rate = static_cast<int>(std::clamp<long>(v, 1, 768000));
+        }
+        if (long v = 0; as_int("channels", v)) {
+            s.channels = static_cast<int>(std::clamp<long>(v, 1, 64));
+        }
+        // 0–4 = ui_server 里 kEncodings 的项数；越界值交给 encoding_index_of 兜底。
+        if (long v = 0; as_int("encoding_index", v)) {
+            s.encoding_index = static_cast<int>(std::clamp<long>(v, 0, 4));
+        }
+    }
+
+    // ---- 默认编码 / 允许协商的编码 / 默认打包时长 / 会话节奏 ----
+    // codec 不属于采集格式，不受 follow_format 影响；CLI 显式给过就不读档。
+    // 先读 allow：命令行可能显式关掉了某个编码，这时存档里的"默认编码=被关掉
+    // 的那一个"不能原样带进来（会造出一个 CLI 本来就拒绝的组合）。
+    if (!overrides.allow_pcm) {
+        as_bool("allow_pcm", s.allow_pcm);
+    }
+    if (!overrides.allow_opus) {
+        as_bool("allow_opus", s.allow_opus);
+    }
+    if (!overrides.codec) {
+        if (long v = 0; as_int("codec_index", v)) {
+            const bool saved_opus = (v == 1);
+            if ((saved_opus && s.allow_opus) || (!saved_opus && s.allow_pcm)) {
+                s.codec_index = saved_opus ? 1 : 0;
             }
         }
     }
-    if (!overrides.packet_frames) {
-        if (long v = 0; as_int("packet_frames", v)) {
-            s.packet_frames = static_cast<int>(std::clamp<long>(v, 0, 65535));
+    if (!overrides.pcm_packet_ms) {
+        if (double v = 0.0; as_double("default_pcm_packet_ms", v)
+            && std::isfinite(v) && v > 0.0 && v <= 100.0) {
+            s.default_pcm_packet_ms = v;
         }
-        // codec 不属于采集格式，不受 follow_format 影响；CLI 显式给过就不读档。
-        if (!overrides.codec) {
-            if (long v = 0; as_int("codec_index", v)) {
-                s.codec_index = static_cast<int>(std::clamp<long>(v, 0, 1));
-            }
+    }
+    if (!overrides.opus_packet_ms) {
+        if (double v = 0.0; as_double("default_opus_packet_ms", v)
+            && std::isfinite(v) && v > 0.0 && v <= 100.0) {
+            // 产品菜单之外的旧值/手改值不静默生效：落到最近的合法档位。
+            s.default_opus_packet_ms = snap_opus_packet_ms(v);
         }
+    }
+    if (!overrides.session_timeout) {
+        if (long v = 0; as_int("session_timeout_ms", v)) {
+            s.session_timeout_ms = static_cast<int>(std::clamp<long>(v, 1, 3'600'000));
+        }
+    }
+    if (!overrides.session_reap_interval) {
+        if (long v = 0; as_int("session_reap_interval_ms", v)) {
+            s.session_reap_interval_ms = static_cast<int>(std::clamp<long>(v, 1, 3'600'000));
+        }
+    }
+
+    // 默认编码必须始终被允许（CLI 的校验也是这条）。存档里如果是一个
+    // "默认编码被关掉"的旧组合，修正为允许，而不是把非法状态带进表单。
+    if (s.codec_index == 1) {
+        s.allow_opus = true;
+    } else {
+        s.allow_pcm = true;
+    }
+    if (!s.allow_pcm && !s.allow_opus) {
+        s.allow_pcm = true;
+        s.allow_opus = true;
     }
 }
 
 bool save_server_settings(const ServerUiState& s)
 {
     std::string text;
-    text.reserve(512);
+    text.reserve(768);
     appendf(text, "# aqua_server_gui settings (auto-generated; safe to edit by hand)\n");
+    // 3 = GUI 打包参数全面改为毫秒（F 不再持久化）。读取端当前不按版本分支——
+    // 旧 packet_frames 键直接忽略；保留这一行只为将来需要判代际时有据可依。
+    appendf(text, "settings_version=3\n");
     appendf(text, "theme=%d\n", static_cast<int>(s.theme));
     appendf(text, "density=%d\n", static_cast<int>(s.density));
     appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));
     appendf(text, "font_size=%d\n", s.font_size);
     appendf(text, "frame_rate=%d\n", s.frame_rate_mode);
-    appendf(text, "log_level=%d\n", s.log.min_level);
+    // 一次性的命令行 --log-level 不写回：否则下次不带参数启动会继承这次的级别。
+    if (!s.log_level_from_cli) {
+        appendf(text, "log_level=%d\n", s.log.min_level);
+    }
     appendf(text, "log_autoscroll=%d\n", s.log.autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log.font_size);
 
     // ---- 服务参数表单（"上次的表单"；优先级见文件头）----
-
 
     appendf(text, "tcp_port=%s\n", s.tcp_port);
     appendf(text, "ipv4=%s\n", s.ipv4);
@@ -248,13 +327,18 @@ bool save_server_settings(const ServerUiState& s)
     // 稳妥起见不假设字符集）——本格式是整行 key=value，只要值里不换行就安全。
     appendf(text, "pinned_device_id=%s\n", s.pinned_device_id.c_str());
     appendf(text, "follow_format=%d\n", s.follow_format ? 1 : 0);
-    if (!s.follow_format) {
-        appendf(text, "sample_rate=%d\n", s.sample_rate);
-        appendf(text, "channels=%d\n", s.channels);
-        appendf(text, "encoding_index=%d\n", s.encoding_index);
-    }
-    appendf(text, "packet_frames=%d\n", s.packet_frames);
+    // 即使当前跟随设备也保存显式格式：用户切回「自定义」时应当拿回上次那套，
+    // 而不是回到硬编码默认值。
+    appendf(text, "sample_rate=%d\n", s.sample_rate);
+    appendf(text, "channels=%d\n", s.channels);
+    appendf(text, "encoding_index=%d\n", s.encoding_index);
     appendf(text, "codec_index=%d\n", s.codec_index);
+    appendf(text, "allow_pcm=%d\n", s.allow_pcm ? 1 : 0);
+    appendf(text, "allow_opus=%d\n", s.allow_opus ? 1 : 0);
+    appendf(text, "default_pcm_packet_ms=%.3f\n", s.default_pcm_packet_ms);
+    appendf(text, "default_opus_packet_ms=%.3f\n", s.default_opus_packet_ms);
+    appendf(text, "session_timeout_ms=%d\n", s.session_timeout_ms);
+    appendf(text, "session_reap_interval_ms=%d\n", s.session_reap_interval_ms);
 
     return write_settings_atomic(settings_file_path(kAppId), text);
 }

@@ -87,7 +87,9 @@ public:
     [[nodiscard]] std::uint64_t markers_sent() const noexcept { return markers_sent_.load(std::memory_order_relaxed); }
     [[nodiscard]] double ring_backlog_ms() const noexcept;
 
-    // 块龄：块首样本被采集 -> 写入环（引擎块大小对延迟的直接贡献）。
+    // 块龄：连续真实音频块的块首样本被采集 -> 写入环（引擎块大小对延迟的直接贡献）。
+    // 静默块 / 时间线 tick / 停采后首个块 / 秒级离群值不计入，避免无播放或
+    // “静默 → 播放”切换时把引擎旧 QPC 当成采集延迟。
     struct BlockAgeStats {
         double mean_ms = 0.0;
         double p99_ms = 0.0; // 以最大值近似（无分位数埋点）

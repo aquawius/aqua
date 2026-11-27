@@ -115,6 +115,10 @@ int main(int argc, char** argv)
             aqua::cli::parse_server_cli(argc, argv, config, log_level, log_file))) {
         return *exit_code;
     }
+    // 哪些字段是命令行显式给的：下面既用于"提示 F 不会进入 GUI"，也用于
+    // load_server_settings（显式值赢过存档）。
+    const aqua::gui::ServerCliOverrides cli_overrides
+        = aqua::gui::detect_server_cli_overrides(argc, argv);
 
     aqua::init_logger(log_file);
     // GUI 不提供 Trace（命令行参数也夹到 Debug）：Trace 下每秒数千行，几秒就能
@@ -125,6 +129,12 @@ int main(int argc, char** argv)
     aqua::set_log_level(log_level);
     aqua::gui::install_gui_log_sink();
     aqua::log_info("event=gui.started mode=server");
+    if (cli_overrides.audio_packet_frames) {
+        // --audio-packet-frames 是 CLI 的开发/AB 入口，GUI 的输入全部是毫秒；
+        // 明确告知它不会进入表单，而不是让"命令行传了 F、界面却按 ms 启动"变成静默差异。
+        aqua::log_warn("event=gui.option_ignored option=--audio-packet-frames "
+                       "reason=gui_uses_milliseconds");
+    }
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         // 窗口程序没有控制台：这里必须弹框，否则用户看到的就是"双击没反应"。
@@ -159,20 +169,17 @@ int main(int argc, char** argv)
     using aqua::gui::env_or_empty;
 
     aqua::gui::ServerUiState ui;
-    ui.config = config; // CLI 的其它参数（超时/队列/advertise）作为表单的底座
+    ui.config = config; // CLI 的其它参数（会话超时 / 采集设备 / 日志）作为表单的底座
     // 命令行解析结果先填进表单（地址/端口/格式/采集设备在界面里就是它们），
     // 再读存档：外观照单全收；表单字段只在"命令行没显式传"时沿用上次的值
     // （见 server_settings.h 的优先级说明——--udp-port 50100 不能被存档改掉）。
     aqua::gui::load_form_from_config(ui, config);
     ui.dpi_scale = main_scale;
-    const aqua::gui::ServerCliOverrides cli_overrides
-        = aqua::gui::detect_server_cli_overrides(argc, argv);
     // log_level 已在上面夹过 Trace→Debug；显式传过时它会赢过存档的 log_level。
     aqua::gui::load_server_settings(ui, config, cli_overrides, log_level);
-    // 归一化必须在存档载入**之后**：存档里的 PCM 时代 F=175 在这之前还不在表单里，
-    // 早调等于没调（曾经就因此让"存档 175 + Opus"直接起不来）。
-    aqua::gui::normalize_form_for_codec(ui, cli_overrides.packet_frames,
-        cli_overrides.audio_format);
+    // 归一化必须在存档载入**之后**：存档里的 Opus + 非 48k 显式格式在这之前还不在
+    // 表单里，早调等于没调。
+    aqua::gui::normalize_form_for_codec(ui, cli_overrides.audio_format);
     if (const std::string theme_override = env_or_empty("AQUA_GUI_THEME");
         !theme_override.empty()) {
         ui.theme = theme_from_name(theme_override);

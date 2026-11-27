@@ -312,6 +312,10 @@ private:
     std::atomic<std::uint64_t> capture_last_gap_frames_ { 0 };
     // 控制线程的边沿日志状态（service_capture_switching 使用；RT 线程不碰）。
     bool capture_quiescent_logged_ = false;
+    // 块龄的连续性基准（只在采集 RT 线程读写）：静默/停采后的首个真实块
+    // 经常带着很旧的 QPC（WASAPI 唤醒时先吐出停采前的 packet），它不是
+    // "采集块 → 写环"的正常耗时，不能进入块龄均值。
+    std::uint64_t last_real_block_enqueue_ns_ = 0;
 };
 
 } // namespace aqua::runtime

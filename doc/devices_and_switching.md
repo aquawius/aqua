@@ -387,8 +387,9 @@ Switching
    吸收，播放侧由窗口/掩盖吸收。服务端/客户端都不补样本、不重置 seq。
 7. **播放端点可能被系统重采样**：WASAPI 共享模式接受 S_FALSE，端点混音格式与会话不同时由
    引擎转换；这段转换延迟本路径不记账，`engine_resampling` 只做诊断。
-8. **GUI 的控制 tick 仍在自己的 io_context 上**：CLI 与 C API 已把控制 tick 移到专用线程；
-   GUI 的设备枚举/切换同步阻塞可能短暂占用该 ioc，延迟同 ioc 上的收发。深度改造未做。
+8. **GUI client 的控制 tick 仍在自己的 io_context 上**：CLI、C API 与 GUI server 已把控制
+   tick 移到专用线程；GUI client 的设备枚举/切换同步阻塞仍可能短暂占用该 ioc，延迟同 ioc
+   上的收发。深度改造未做。
 9. **Resync 在生产没有触发器**：会话内不变格式也不变 SSRC；真实重发起 = 新会话 = 新
    runtime。设备切换不碰 PushGate/resync；该路径由合成回归测试覆盖。
 10. **设备选择不持久化**：路由是连接属性，每次连接按配置/用户选择起步；设备 id 跨会话不稳定。

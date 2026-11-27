@@ -2,6 +2,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_switch_result.h"
+#include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/playback/playout/rate_actuator.h" // RateLoopState 名字渲染（TGT_APPLY）
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/capture_state.h"
@@ -54,7 +55,9 @@ std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s)
     FieldBlock b;
     b.field("capture_running", s.capture_running)
         .field("err", std::string_view(audio::audio_error_name(s.last_audio_error)))
+        .field("codec", std::string_view(audio::media_codec_kind_name(s.codec)))
         .field("fmt", fmt_audio(s.audio_format))
+        .field("capture_fmt", fmt_audio(s.capture_format))
         .field("frame_count", s.frame_count)
         .field("src", static_cast<int>(capture_source_))
         .field("capture_state", std::string_view(audio::capture_state_name(s.capture.state)))

@@ -235,7 +235,8 @@ UDP datagram（transport strand）
   - CLI client：专用 control jthread，500ms tick + 事件唤醒（`wait_control_wake` 分片 ≤50ms）；
   - CLI server：专用 control jthread，500ms 驱动 `service_capture_switching`；
   - C API：内部 control 线程，500ms 监督 tick；
-  - GUI：在其会话循环的 500ms tick 上驱动（见 §12 的已知偏差）。
+  - GUI server：专用 control jthread，500ms 驱动 `service_capture_switching`（与 CLI 一致）；
+  - GUI client：会话循环里的 500ms 定时器（仍在 runtime io_context 上，见 §12）。
 - 控制线程只做短事务；网络 ioc 只留收包/发包/心跳/发送泵。设备枚举/切换的数百毫秒
   阻塞不得落在网络 ioc 上，否则收包停摆、心跳 ACK 停发，被对端读成网络抖动。
 
@@ -268,7 +269,8 @@ UDP datagram（transport strand）
 | Signal | 独立 `signal_ioc` + jthread | 两段式 Ctrl+C | `signal_ioc.stop()` |
 
 C API：库内 `io_thread`（跑 io_context 与 UDP/timer）+ `control_thread`（500ms 监督 tick），
-调用方线程可随时取快照；线程在 runtime 之前声明、逆序 join。GUI：runtime io_context
+调用方线程可随时取快照；线程在 runtime 之前声明、逆序 join。GUI server：runtime io_context
+跑在会话线程上，控制 tick 在独立 jthread（与 CLI 同构）；GUI client：runtime io_context
 跑在自己的会话线程/主循环上，控制 tick 也在同一 ioc 的定时器上（§12）。
 
 ### 7.3 strand 与串行域
@@ -501,9 +503,9 @@ RT 线程”的设计。
    - WASAPI 采集循环在 `DATA_DISCONTINUITY` 分支的日志只在 `AQUA_SERVER_RT_DEBUG_LOG`
      打开时存在（生产默认关闭）；打开后是同步写日志（sink 带锁），不能作为性能基线。
    `notify_one` 在故障/切歌时成簇触发，是 xrun 的潜在来源，未移除。
-2. **GUI 的控制 tick 仍在自己的 io_context 上**：设备枚举/切换的同步阻塞会短暂占用该
-   ioc（CLI 与 C API 已把控制 tick 移到专用线程）。深度改造未做，GUI 的采集/播放事务
-   可能延迟同 ioc 上的收发。
+2. **GUI client 的控制 tick 仍在自己的 io_context 上**：设备枚举/切换的同步阻塞会短暂
+   占用该 ioc，可能延迟同 ioc 上的收发。GUI server 已把控制 tick 移到专用 jthread
+   （与 CLI 一致），GUI client 的深度改造未做。
 3. **到达时间戳包含用户态底噪**：生产口在 transport strand 上取 `steady_clock::now()`，
    包含 strand 排队与 IOCP 完成 dequeue 的延迟；实测 p99≈16–22µs，远低于 0.5ms 门限，
    因此不修代码，只在仿真 harness 里参数化建模。
