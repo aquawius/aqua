@@ -196,24 +196,36 @@ inline constexpr std::uint32_t ESTIMATOR_TAIL_MIN_SAMPLES = 128;
 
 // ==================== 源时钟漂移观测（SourceClockTracker）====================
 //
-// 源率 = 连续窗 Δexact_media / Δarrival。播放侧用它做漂移前馈与 target 地板项；
-// 下面四个值只决定估计何时播种、何时可信、平滑多快，不移动播放时间线。
+// 漂移 = 源媒体时钟相对播放侧单调钟的速率差。估计口径是**最小延迟下包络**：
+// 每包 offset = arrival − exact_media×1e9/nominal = 时钟偏移 + 发送晚点 + 网络 transit，
+// 后两项单边 ≥ 各自最小值，故 offset 的下包络就是干净时钟线，斜率 = −drift。
+// 丢包只是少几个候选点（不产生偏置）；抖动/延迟台阶只抬高 offset（被 min 滤掉）；
+// 启动瞬态同样只抬高 offset（被 min 滤掉，且窗未满不发布）。因此网络事件**不重播种**，
+// 只有源身份变化 / 源 gap / 静默恢复才重置窗。下面常量决定桶几何、何时可信、平滑与护栏。
 
-// EWMA 时间常数（ms）：60s 平滑源率，滤掉采样级量化与到达抖动。
+// EWMA 时间常数（ms）：对包络斜率再做 60s 平滑，滤掉桶 min 的残余量化/抖动。
 inline constexpr double SOURCE_CLOCK_DRIFT_TAU_MS = 60000.0;
 
-// 播种窗（ns）：连续窗 ≥30s 才播种。短窗会把启动排队/首包抖动放大成数万 ppm；
-// 先把这段平均掉，再给 EWMA 一个可信初值。
-inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_SEED_WINDOW_NS = 30'000'000'000;
+// 下包络分桶几何：桶宽 2s × 32 桶 = 64s 滑窗。每包 O(1) 更新当前桶 min，
+// 每拍 O(32) 对桶 min 做最小二乘求斜率。定长环、无分配，RT-safe。
+inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_BUCKET_NS = 2'000'000'000;
+inline constexpr std::uint32_t SOURCE_CLOCK_DRIFT_BUCKETS = 32;
 
-// valid 窗（ns）：连续无 source gap ≥60s 才发布 drift_valid。
-inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_VALID_WINDOW_NS = 60'000'000'000;
+// 单桶最少样本数：低于它的桶视为稀疏（丢包/静默边缘），不进回归。
+inline constexpr std::uint32_t SOURCE_CLOCK_DRIFT_MIN_BUCKET_SAMPLES = 8;
 
-// valid 所需的最少样本数。
-inline constexpr std::uint64_t SOURCE_CLOCK_DRIFT_MIN_SAMPLES = 256;
-// 到达残差相对上一拍跳变超过该值，判为网络延迟阶跃：重播种漂移锚点并
-// invalidate 当前窗，避免把阶跃积成假 ppm 后送进速率环 FF。
-inline constexpr double SOURCE_CLOCK_DRIFT_STEP_THRESHOLD_MS = 50.0;
+// 发布所需的最少有效桶数与最小时间跨度。32 桶里至少 24 桶有效（≈48s）且首尾
+// 跨度 ≥50s 才发布 drift_valid；启动窗未满 → invalid（FF=0）。
+inline constexpr std::uint32_t SOURCE_CLOCK_DRIFT_MIN_VALID_BUCKETS = 24;
+inline constexpr std::int64_t SOURCE_CLOCK_DRIFT_VALID_SPAN_NS = 50'000'000'000;
+
+// 物理合理性护栏：真实晶振漂移 ±20–100ppm（DAC↔QPC 再叠 ±50ppm），|drift| 超过
+// 500ppm 必是测量伪影，拒收（保持上一拍发布值，不喂速率环）。
+inline constexpr double SOURCE_CLOCK_DRIFT_SANITY_PPM = 500.0;
+
+// 发布值斜率限幅（ppm/s）：真漂移随温度是 ppm/分钟级，快变即伪影。即使估计偶发
+// 跳变，发布值也只能以此速率缓动，速率环 FF 不会被一步顶死。
+inline constexpr double SOURCE_CLOCK_DRIFT_SLEW_PPM_PER_S = 20.0;
 
 // ==================== 目标水位 ====================
 

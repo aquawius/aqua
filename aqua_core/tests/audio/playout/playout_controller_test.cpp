@@ -1942,7 +1942,7 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     const auto push_old = [&](std::uint64_t s) {
         const auto mf = s * kHoldF;
         const auto ts = static_cast<std::uint32_t>(
-            1000 + std::llround(static_cast<double>(mf) * 1.002));
+            1000 + std::llround(static_cast<double>(mf) * 1.0001));
         const auto arr = s * 2'000'000ull;
         EXPECT_EQ(c->push(s, mf, ts, 0x1u, aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
             aqua::net::PacketStorePushResult::Accepted) << "old seq=" << s;
@@ -2113,15 +2113,15 @@ TEST(PlayoutControllerTest, SourceDriftReadsTrackerAndGatesOnValidity)
     EXPECT_EQ(c.source_drift(), 0.0) << "无 tracker → 0";
     c.set_source_clock(&tracker);
     EXPECT_EQ(c.source_drift(), 0.0) << "冷启动 invalid → 0";
-    // 注入 +0.2% 连续 60s → drift_valid。
+    // 注入 +100ppm 连续 60s → drift_valid（真实晶振量级）。
     for (int i = 0; i <= 30000; ++i) {
-        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.002));
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.0001));
         tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
             static_cast<std::int64_t>(i) * 2'000'000);
     }
     tracker.publish(0, 0, 0, 0);
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    EXPECT_NEAR(c.source_drift(), 0.002, 0.0004) << "valid → 漂移比例";
+    EXPECT_NEAR(c.source_drift(), 0.0001, 0.00002) << "valid → 漂移比例";
     // 源静默 → invalid → FF=0。
     tracker.note_marker(1000u + 30001u * 96u, 0x1u, 30001ll * 2'000'000);
     tracker.publish(0, 0, 0, 0);
@@ -2200,7 +2200,7 @@ TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    feed_drift(tracker, 0, 30001, 0.0001); // +0.2% 连续 60s → drift_valid
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
@@ -2211,10 +2211,9 @@ TEST(PlayoutControllerTest, DriftFloorConvergedTierIsErrorBoundNotZero)
     EXPECT_GT(c->drift_floor_ms(), 14.0) << "drift_used ≠ 0：地板漂移项必须存在";
 }
 
-// 冷启/无效档回归：!drift_valid（窗 <60s）→ drift_used = cold_bound，全量估计不进地板。
-// 播种窗已延长到 30s，故喂 40s 才既有原始估计、又保持 invalid。
-// 注入 2%（≈20000ppm）覆盖真实污染量级：若按旧行为取全量，地板 = 2%×10s+14ms = 214ms
-// → 被 T_max 钳到 108ms（target 顶到安全帽）；正确行为 = 400ppm×10s+14ms = 18ms。
+// 冷启/无效档回归：!drift_valid（下包络窗未成熟）→ drift_used = cold_bound，全量估计不进地板。
+// 喂 40s（跨度 <50s 成熟门）→ invalid。新估计器对超 ±500ppm 的伪影直接拒收（tracker
+// SanityGuard 测试覆盖），故 raw 污染到不了地板；这里验证 invalid → 冷启界 18ms。
 TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
 {
     SourceClockTracker tracker(48000, kDriftF);
@@ -2222,9 +2221,9 @@ TEST(PlayoutControllerTest, DriftFloorColdTierIgnoresInvalidRawDrift)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 20000, 0.02); // +2% 40s：已过 30s 播种，但窗 <60s → invalid
+    feed_drift(tracker, 0, 20000, 0.0001); // +100ppm 40s：窗未成熟（跨度<50s）→ invalid
     ASSERT_FALSE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 15000.0) << "有估计（≈20000ppm）";
+    EXPECT_LT(std::abs(tracker.snapshot().drift_ppm), 500.0) << "未成熟窗不发布大估计";
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
@@ -2247,9 +2246,9 @@ TEST(PlayoutControllerTest, DriftFloorDowngradesOnlyAfter30sCleanWindow)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.02); // +2% 连续 60s → valid（未收敛）
+    feed_drift(tracker, 0, 30001, 0.0001); // +100ppm 连续 60s → valid（未收敛）
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 15000.0) << "有真实污染估计（≈20000ppm）";
+    EXPECT_NEAR(std::abs(tracker.snapshot().drift_ppm), 100.0, 15.0) << "有真实估计（≈100ppm）";
     const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
     ASSERT_GT(t_max_ms, 30.0) << "构造：T_max 远高于冷启地板";
     ASSERT_FALSE(c->drift_floor_converged());
@@ -2281,7 +2280,7 @@ TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.002);
+    feed_drift(tracker, 0, 30001, 0.0001);
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
@@ -2290,13 +2289,14 @@ TEST(PlayoutControllerTest, DriftFloorSongSwitchIgnoresRawDriftWhenInvalid)
     tracker.note_marker(1000u + 30001u * 96u, 0x1u, 30001ll * kDriftPktNs); // 切歌/静默
     tracker.publish(0, 0, 0, 0);
     ASSERT_FALSE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 1000.0) << "静默期 raw 估计仍在（≈2000ppm）";
+    EXPECT_NEAR(std::abs(tracker.snapshot().drift_ppm), 100.0, 15.0)
+        << "静默期 raw 估计暂留（≈100ppm，下一内容包重播种清零）";
     eval_clean(*c, 40'000'000'000ull);
     EXPECT_FALSE(c->drift_floor_converged()) << "切歌 invalid → 收敛票清零";
     EXPECT_NEAR(c->drift_floor_ms(), 18.0, 0.5)
-        << "切歌 invalid → 冷启界；raw 2000ppm 不得把地板抬回 34ms";
+        << "切歌 invalid → 冷启界；raw 100ppm 不得进地板";
     // 续喂到 valid（新连续窗）：若收敛票未清，会被误判仍收敛；raw 也不得进地板。
-    feed_drift(tracker, 30001, 30001, 0.002);
+    feed_drift(tracker, 30001, 30001, 0.0001);
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     eval_clean(*c, 45'000'000'000ull);
     EXPECT_FALSE(c->drift_floor_converged()) << "valid 未收敛 → 收敛票已清（不残留 true）";
@@ -2328,7 +2328,7 @@ TEST(PlayoutControllerTest, DriftFloorChangesTargetNotPlayhead)
     std::vector<std::byte> out(static_cast<std::size_t>(kDriftF) * kDriftFB);
     (void)c->pull(out, 1'000'000'000ull); // 开播，建立播放头
     const auto p0 = c->playhead_media();
-    feed_drift(tracker, 0, 30001, 0.002);
+    feed_drift(tracker, 0, 30001, 0.0001);
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
@@ -2350,7 +2350,7 @@ TEST(PlayoutControllerTest, DriftFloorU16PathUnaffected)
     c.set_source_clock(&tracker);
     push_audio(c, 0); // u16 push → has_u64_media=false
     ASSERT_FALSE(c.has_u64_media());
-    feed_drift(tracker, 0, 30001, 0.002);
+    feed_drift(tracker, 0, 30001, 0.0001);
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     for (int k = 0; k < 7; ++k) {
         eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
@@ -2386,7 +2386,7 @@ void warmup_estimator(aqua::audio::JitterEstimator& est, std::uint64_t& seq,
 // 收敛到 18ms 档（drift_valid + 7 次干净评估），返回控制器。
 void converge_drift_floor(PlayoutController& c, SourceClockTracker& tracker)
 {
-    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    feed_drift(tracker, 0, 30001, 0.0001); // +0.2% 连续 60s → drift_valid
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     for (int k = 0; k < 7; ++k) {
         eval_clean(c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
@@ -2521,7 +2521,7 @@ TEST(PlayoutControllerTest, DriftFloorBlockSameSourceAsGeometricFloor)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
+    feed_drift(tracker, 0, 30001, 0.0001); // +0.2% 连续 60s → drift_valid
     ASSERT_TRUE(tracker.snapshot().drift_valid);
     for (int k = 0; k < 7; ++k) {
         c->update_target({ 0.0, 0.0, 0, 3.0 },
@@ -2892,9 +2892,9 @@ TEST(PlayoutControllerTest, DriftFloorCappedAtTMax)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.05); // 60s → valid；估计 ≈50000ppm
+    feed_drift(tracker, 0, 30001, 0.0001); // 60s → valid；估计 ≈100ppm（raw 不进地板）
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0) << "有真实污染估计";
+    EXPECT_NEAR(std::abs(tracker.snapshot().drift_ppm), 100.0, 15.0) << "有真实估计";
     const double t_max_ms = static_cast<double>(c->max_target_slots()) * c->packet_ms();
     // 先验证 raw 不进地板：正常 block → 冷启界 18ms（不是 5% 对应的 514ms/T_max）。
     eval_clean(*c, 5'000'000'000ull);
@@ -2923,9 +2923,9 @@ TEST(PlayoutControllerTest, TargetNeverExceedsTMaxUnderPollutedDrift)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.05); // 60s → valid；污染估计，但 raw 不进地板
+    feed_drift(tracker, 0, 30001, 0.0001); // 60s → valid；raw 100ppm 不进地板
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 40000.0);
+    EXPECT_NEAR(std::abs(tracker.snapshot().drift_ppm), 100.0, 15.0);
     const auto t_max = c->max_target_slots(); // 54
     const auto cap = c->capacity_slots();     // 64
     ASSERT_LT(t_max, cap);
@@ -3032,9 +3032,9 @@ TEST(PlayoutControllerTest, LossEventsStillResetDriftFloorCleanWindow)
     ASSERT_NE(c, nullptr);
     enable_u64(*c);
     c->set_source_clock(&tracker);
-    feed_drift(tracker, 0, 30001, 0.002); // +0.2%（2000ppm）连续 60s → valid
+    feed_drift(tracker, 0, 30001, 0.0001); // +100ppm 连续 60s → valid
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(std::abs(tracker.snapshot().drift_ppm), 400.0);
+    EXPECT_NEAR(std::abs(tracker.snapshot().drift_ppm), 100.0, 15.0);
     for (int k = 0; k < 7; ++k) {
         eval_clean(*c, 5'000'000'000ull + static_cast<std::uint64_t>(k) * 5'000'000'000ull);
     }
@@ -3088,8 +3088,8 @@ TEST(PlayoutControllerTest, ObserveOnlyFieldsDoNotChangeTarget)
     a->set_source_clock(&tracker_a);
     b->set_source_clock(&tracker_b);
     // drift 输入两侧相同（+0.2% 连续 60s → valid，走 u64 漂移地板/clean_window 分支）。
-    feed_drift(tracker_a, 0, 30001, 0.002);
-    feed_drift(tracker_b, 0, 30001, 0.002);
+    feed_drift(tracker_a, 0, 30001, 0.0001);
+    feed_drift(tracker_b, 0, 30001, 0.0001);
     ASSERT_TRUE(tracker_a.snapshot().drift_valid);
     ASSERT_TRUE(tracker_b.snapshot().drift_valid);
     const auto start = a->target_slots();
@@ -3326,8 +3326,8 @@ TEST(PlayoutControllerTest, FloorTargetDoesNotPerturbDriftFloorOrFeedForward)
     enable_u64(*plain);
     floored->set_source_clock(&tracker_floored);
     plain->set_source_clock(&tracker_plain);
-    feed_drift(tracker_floored, 0, 30001, 0.002); // +0.2% 连续 60s → drift_valid
-    feed_drift(tracker_plain, 0, 30001, 0.002);
+    feed_drift(tracker_floored, 0, 30001, 0.0001); // +0.2% 连续 60s → drift_valid
+    feed_drift(tracker_plain, 0, 30001, 0.0001);
     ASSERT_TRUE(tracker_floored.snapshot().drift_valid);
     ASSERT_TRUE(tracker_plain.snapshot().drift_valid);
 

@@ -270,13 +270,13 @@ TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
     EXPECT_EQ(stage.scratch_overflows(), 0u);
 }
 
-// u16 纯 P 不接 FF。即便 tracker 有 valid 漂移（+0.2%），u16 路径（3 参 update，
-// 无 drift_ff 形参）ratio 仍≈1（no_content neutral lead）；若误接 FF 会被推离 1.0 达 0.002。
+// u16 纯 P 不接 FF。即便 tracker 有 valid 漂移（+100ppm），u16 路径（3 参 update，
+// 无 drift_ff 形参）ratio 仍≈1（no_content neutral lead）；若误接 FF 会被推离 1.0。
 TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
 {
     SourceClockTracker tracker(48000, 96);
-    for (int i = 0; i <= 30000; ++i) { // +0.2% 连续 60s → valid
-        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.002));
+    for (int i = 0; i <= 30000; ++i) { // +100ppm 连续 60s → valid
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.0001));
         tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
             static_cast<std::int64_t>(i) * 2'000'000);
     }
@@ -301,19 +301,20 @@ TEST(StorePlaybackStageTest, U16PathIgnoresDriftFeedforward)
     EXPECT_NEAR(stage.last_ratio(), 1.0, 0.001) << "u16 纯 P：漂移前馈不得泄漏";
 }
 
-// u64 分支喂 drift_ff，喂之前 clamp ±max_ratio。注入 +5%（远超 1%）异常估计，
-// ratio 仍被限在 ±max_ratio，不被顶死；每拍交付 k 帧、有限、不回退。
+// u64 分支喂 drift_ff，actuator 输出 clamp ±max_ratio_u64。注入 +400ppm（超 u64 权限
+// 300ppm 但仍在合理性护栏内）的估计，ratio 仍被限在 ±max_ratio_u64，不被顶死；
+// 每拍交付 k 帧、有限、不回退。
 TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
 {
     SourceClockTracker tracker(48000, 96);
-    for (int i = 0; i <= 30000; ++i) { // +5% 连续 60s → valid（异常大估计）
-        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.05));
+    for (int i = 0; i <= 45000; ++i) { // +400ppm 连续 90s → valid（发布值经斜率限幅爬满）
+        const auto off = static_cast<std::uint32_t>(std::llround(i * 96.0 * 1.0004));
         tracker.observe(static_cast<std::uint64_t>(i), 1000u + off, 0x1u,
             static_cast<std::int64_t>(i) * 2'000'000);
     }
     tracker.publish(0, 0, 0, 0);
     ASSERT_TRUE(tracker.snapshot().drift_valid);
-    ASSERT_GT(tracker.snapshot().drift_ppm, 10000.0) << "估计须超 max_ratio(ppm) 才考验 clamp";
+    ASSERT_GT(tracker.snapshot().drift_ppm, 300.0) << "估计须超 u64 权限(ppm) 才考验 clamp";
 
     PlayoutPolicyConfig policy;
     policy.initial_target_ms = 6 * 3.6458333333333335;
@@ -330,7 +331,7 @@ TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
             aqua::net::PacketStorePushResult::Accepted);
     }
     ASSERT_TRUE(c.has_u64_media());
-    EXPECT_NEAR(c.source_drift(), 0.05, 0.005) << "原始估计 5%（clamp 前）";
+    EXPECT_NEAR(c.source_drift(), 0.0004, 0.00005) << "原始估计 400ppm（clamp 前）";
 
     StorePlaybackStage stage;
     ASSERT_TRUE(stage.configure(c, config_for(true, 512)));
@@ -339,8 +340,8 @@ TEST(StorePlaybackStageTest, U64PathFeedsClampedDriftFeedforward)
         const auto r = stage.pull(out, static_cast<std::uint64_t>(i) * 10'000'000ull);
         EXPECT_EQ(r.frames_filled, 512u);
         EXPECT_TRUE(std::isfinite(stage.last_ratio()));
-        EXPECT_LE(std::abs(stage.last_ratio() - 1.0), 0.01 + 1e-9)
-            << "clamp ±max_ratio：异常估计不得顶死 ratio";
+        EXPECT_LE(std::abs(stage.last_ratio() - 1.0), 0.0003 + 1e-9)
+            << "clamp ±max_ratio_u64：超权限估计不得顶死 ratio";
     }
     EXPECT_EQ(stage.scratch_overflows(), 0u);
 }
@@ -386,7 +387,9 @@ struct VirtualClockPi {
         }
         controller = std::move(*created);
         out.resize(static_cast<std::size_t>(kPiPullFrames) * kFrameBytes);
-        return stage.configure(*controller, config_for(true, 512));
+        auto cfg = config_for(true, 512);
+        cfg.actuator.max_ratio_u64 = 0.01; // PI 轨迹数学测试：权限显式设大，与产品听阈默认解耦
+        return stage.configure(*controller, cfg);
     }
 
     void push(std::uint64_t count)

@@ -211,9 +211,12 @@ TEST(PlayoutSimAcceptance, DelayStepTrajectoryMeetsTargets)
     for (std::size_t s = 56; s <= 120; ++s) {
         EXPECT_EQ(loss_run.at_sec(s).cur_slots, 5u) << "loss second " << s; // T does NOT rise on loss
     }
-    EXPECT_EQ(loss_run.final.missing_slots, 65u);
-    EXPECT_EQ(loss_run.final.fill_slots, 65u);
-    EXPECT_EQ(loss_run.final.conceal_loss_slots, 65u);
+    // Re-baselined 65→63: u64 continuous rate authority pinned to ±300ppm
+    // (inaudible) shifts frontier-touch conceal beats by 2 slots. Invariants
+    // unchanged — loss concealed, T no ratchet, zero drop/reanchor.
+    EXPECT_EQ(loss_run.final.missing_slots, 63u);
+    EXPECT_EQ(loss_run.final.fill_slots, 63u);
+    EXPECT_EQ(loss_run.final.conceal_loss_slots, 63u);
     EXPECT_EQ(loss_run.final.drop_events, 0u);
     EXPECT_EQ(loss_run.final.reanchors, 0u);
     EXPECT_DOUBLE_EQ(loss_run.final.reserve_ms, 0.0); // loss buys no reserve
@@ -348,7 +351,12 @@ TEST(PlayoutSimAcceptance, ClimbConcealMissPerMinuteCharacterization)
     EXPECT_GT(run.final.missing_slots, 0u);
     EXPECT_GT(run.final.late_rejects, 0u);
     EXPECT_LE(run.final.fill_slots, run.final.missing_slots);
-    EXPECT_EQ(run.final.drop_events, 2u); // step drop + recovery DropToTarget (fast fall)
+    // Re-baselined 2→8: with u64 continuous rate authority pinned to ±300ppm
+    // (inaudible), the rate loop can no longer drain the buffer fast on target
+    // falls, so the discrete DropToTarget path takes over (the intended
+    // "target goes discrete, rate only handles drift" separation). OOW stays 0
+    // and clean recovery adds zero miss — no self-excitation, no budget relaxation.
+    EXPECT_EQ(run.final.drop_events, 8u); // discrete falls dominate under inaudible rate authority
     EXPECT_EQ(run.final.oow_rejects, 0u); // no OOW self-excitation
 
     std::printf("[acceptance] VERDICT: climb-phase budget <=1 conceal-miss/min is EXCEEDED "

@@ -15,6 +15,8 @@
 //
 // 身份：SSRC 变化 = 新流 → generation++、内部状态重置（Resync 据 generation 丢旧快照）。
 
+#include "aqua/config/playout_config.h"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -95,9 +97,10 @@ private:
     // 32 位 ts 半窗展开（与 FrameAssembler 同算法）；基准只前进。
     [[nodiscard]] std::uint64_t unwrap_ts(std::uint32_t raw) noexcept;
     void reset_stream_state() noexcept;
-    // 漂移窗：重播种锚点（首包/源 gap/静默恢复），清空 EWMA 与 valid。
+    // 漂移窗：重播种（首包/源 gap/静默恢复/SSRC 变化）——清空桶环与 EWMA、失效发布。
+    // 网络丢包/抖动/延迟台阶**不**重播种（下包络天然免疫，窗保持连续）。
     void reseed_drift_anchor(std::uint64_t media, std::int64_t arrival_ns) noexcept;
-    // 漂移窗：连续累积一拍（Δexact_media/Δarrival → 60s EWMA），更新 valid。
+    // 漂移窗：累积一拍——更新当前桶 min，对有效桶 min 回归求斜率 → EWMA → 限幅发布。
     void update_drift(std::uint64_t media, std::int64_t arrival_ns) noexcept;
 
     const std::uint32_t nominal_rate_hz_;
@@ -123,16 +126,21 @@ private:
     LatestGap latest_gap_;
     GapCause gap_cause_ = GapCause::Unknown;
 
-    // ---- 漂移前馈估计（push strand 独占；锚点=rate_anchor_，连续窗起点）----
-    bool have_drift_ = false; // EWMA 已播种（连续窗 ≥1s 后，避开整数量化噪声）
-    double drift_ewma_ = 0.0; // 漂移比例 EWMA（τ=60s；drift = source_rate/nominal − 1）
-    double drift_ppm_ = 0.0; // drift_ewma_ × 1e6（未播种时 0）
-    bool drift_valid_ = false; // 连续无 source gap ≥60s 且样本足够
-    std::uint64_t drift_sample_count_ = 0; // 连续窗内累积样本数
-    std::int64_t drift_last_ns_ = 0; // 上一累积样本到达（EWMA alpha 用相邻间隔）
-    bool drift_reseed_pending_ = false; // marker 静默置位：下一内容包重播种锚点
-    bool have_residual_ = false; // 上一拍的 arrival − predicted 残差
-    double last_residual_ns_ = 0.0;
+    // ---- 漂移前馈估计：最小延迟下包络（push strand 独占）----
+    // 每桶记滑窗内最小 offset 及其到达时刻；桶 min 落在干净时钟线上，回归斜率 = −drift。
+    struct DriftBucket {
+        std::uint64_t epoch = 0; // arrival_ns / 桶宽；滑窗过期判定
+        double min_offset_ns = 0.0;
+        double min_arrival_ns = 0.0;
+        std::uint32_t count = 0;
+    };
+    std::array<DriftBucket, config::SOURCE_CLOCK_DRIFT_BUCKETS> drift_buckets_ { };
+    bool have_drift_ = false; // EWMA 已播种（有效桶足够后）
+    double drift_ewma_ = 0.0; // 包络斜率换算的漂移比例 EWMA（τ=60s；源快为正）
+    double drift_ppm_ = 0.0; // 发布值（合理性护栏 + 斜率限幅后）；未播种时 0
+    bool drift_valid_ = false; // 有效桶足够 + 跨度 ≥60s + 过护栏
+    std::int64_t drift_last_ns_ = 0; // 上一拍到达（EWMA alpha / 发布斜率限幅用）
+    bool drift_reseed_pending_ = false; // marker 静默置位：下一内容包重播种
 
     // ---- double buffer 发布（push 写 inactive，原子翻 index；任意线程读 active）----
     std::array<SourceClockSnapshot, 2> buffers_ { };

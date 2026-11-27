@@ -152,6 +152,7 @@ TEST(RateLoopSimTest, BlEwmaSeedsOnFirstCall)
 TEST(RateLoopSimTest, PIEliminatesStaticErrorAt02PercentDrift)
 {
     RateActuatorConfig cfg; // tc=5000 → Kp=2e-4，ki=1e-8=Kp²/4
+    cfg.max_ratio_u64 = 0.01; // 控制律数学测试：权限显式设大，与产品听阈默认解耦
     const auto pure = simulate(cfg, -0.002, 12.0, 60000.0, 12.0, false, /*pi=*/false);
     EXPECT_GE(12.0 - pure.final_bl, 8.0) << "纯 P 在 T=12ms 下被 0.2% 漂移抽空（红）";
 
@@ -166,6 +167,7 @@ TEST(RateLoopSimTest, PIEliminatesStaticErrorAt02PercentDrift)
 TEST(RateLoopSimTest, PIEliminatesStaticErrorAt05PercentDrift)
 {
     RateActuatorConfig cfg;
+    cfg.max_ratio_u64 = 0.01; // 控制律数学测试：权限显式设大，与产品听阈默认解耦
     const auto pi = simulate(cfg, -0.005, 30.0, 60000.0, 30.0, false, /*pi=*/true);
     EXPECT_NEAR(pi.final_bl, 30.0, 1.0) << "0.5% 漂移 PI 稳态 lead≈T";
     EXPECT_NEAR(pi.final_ratio, 1.0 - 0.005, 0.0005);
@@ -179,6 +181,7 @@ TEST(RateLoopSimTest, PIEliminatesStaticErrorAt05PercentDrift)
 TEST(RateLoopSimTest, PICriticallyDampedNoOvershoot)
 {
     RateActuatorConfig crit;
+    crit.max_ratio_u64 = 0.01; // 控制律数学测试：权限显式设大，与产品听阈默认解耦
     crit.ki_per_ms2 = 1e-8; // Kp²/4，ζ=1
     const auto z1 = simulate(crit, -0.002, 12.0, 120000.0, 12.0, false, true);
     EXPECT_LE(z1.max_bl, 12.0 + 0.2) << "ζ=1 单向 dip，全程不过冲高于 T";
@@ -186,6 +189,7 @@ TEST(RateLoopSimTest, PICriticallyDampedNoOvershoot)
     EXPECT_LT(z1.bl_late_range, 0.5) << "ζ=1 后半程(60–120s)瞬态衰减尽，无持续振荡";
 
     RateActuatorConfig under;
+    under.max_ratio_u64 = 0.01;
     under.ki_per_ms2 = 4e-8; // Kp²，ζ=0.5
     const auto z05 = simulate(under, -0.002, 12.0, 120000.0, 12.0, false, true);
     EXPECT_GT(z05.max_bl, 12.0 + 0.5) << "ζ=0.5 会过冲振荡（对照，证明判据有区分力）";
@@ -196,6 +200,7 @@ TEST(RateLoopSimTest, PICriticallyDampedNoOvershoot)
 TEST(RateLoopSimTest, AntiWindupClampsIntegralUnderSaturation)
 {
     RateActuatorConfig cfg; // max_ratio=0.01
+    cfg.max_ratio_u64 = 0.01; // 控制律数学测试：权限显式设大，与产品听阈默认解耦
     const auto r = simulate(cfg, /*drift=*/-0.02, /*target=*/30.0,
         /*duration=*/60000.0, /*initial_bl=*/30.0, /*sawtooth=*/false, /*pi=*/true);
     EXPECT_LE(r.max_abs_integral, cfg.max_ratio + 1e-6) << "|I| 必须 ≤ max_ratio（独立限幅）";
@@ -205,7 +210,9 @@ TEST(RateLoopSimTest, AntiWindupClampsIntegralUnderSaturation)
 // state 门控：Freeze 冻结 ewma/I/ratio（hold/ratchet 拍）；Reset 清 I/ratio、ewma 重播种。
 TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
 {
-    RateActuator act;
+    RateActuatorConfig cfg;
+    cfg.max_ratio_u64 = 0.01; // 状态门控数学测试：权限显式设大，与产品听阈默认解耦
+    RateActuator act(cfg);
     for (int i = 0; i < 200; ++i) {
         (void)act.update(20.0, 10.0, kDtMs, 0.0, RateLoopState::Normal);
     }
@@ -235,6 +242,7 @@ TEST(RateLoopStateTest, FreezeHoldsAndResetClears)
 TEST(RateLoopSimTest, ColdBound400ppmFloorCoversCrystalDriftTransient)
 {
     RateActuatorConfig cfg; // tc=5000 → Kp=2e-4，2/Kp=10s=TC_floor
+    cfg.max_ratio_u64 = 0.01; // 地板覆盖数学测试：权限显式设大，与产品听阈默认解耦
     const double drift = -0.0004; // 400ppm 源慢（新 cold bound worst-case）
     const double drift_term = 0.0004 * 10000.0; // 4ms
     const double floor_ms = drift_term + 2.0 + 3.0 + 2.0; // 11ms
@@ -243,6 +251,41 @@ TEST(RateLoopSimTest, ColdBound400ppmFloorCoversCrystalDriftTransient)
     EXPECT_GE(r.min_bl_all, floor_ms - drift_term) << "峰值 dip ≤ drift_used×TC（保守上界成立）";
     EXPECT_NEAR(r.min_bl_all, floor_ms - 1.47, 0.6) << "dip≈0.368×drift×TC_floor=1.47ms";
     EXPECT_NEAR(r.final_bl, floor_ms, 1.0) << "PI 稳态 lead≈T";
+}
+
+// ---- 产品默认（u64 听阈权限）：变调修复的核心保证 ----
+
+// target 阶跃（网络抖动把 T 从 12 抬到 32ms）经 PI 产生的速率瞬态，必须被产品权限
+// 钳在 ±300ppm（≈0.5 音分，听阈下）。这是"ppm 不准/target 介入 → 变调"的修复判据：
+// 无论水位误差多大，u64 连续速率永不超出可闻阈。
+TEST(RateLoopSimTest, U64ProductAuthorityClampsTargetStepBelowAudibility)
+{
+    RateActuatorConfig cfg; // 产品默认 max_ratio_u64=0.0003
+    RateActuator act(cfg);
+    double max_dev = 0.0;
+    // 前 30s 水位贴 T=12；之后 T 阶跃到 32ms（lead 仍 12 → 误差 −20ms），持续 30s。
+    for (int i = 0; i < 8571; ++i) { // ~60s @7ms
+        const double target = i < 4285 ? 12.0 : 32.0;
+        const double ratio = act.update(/*lead=*/12.0, target, kDtMs, 0.0, RateLoopState::Normal);
+        max_dev = std::max(max_dev, std::abs(ratio - 1.0));
+    }
+    EXPECT_LE(max_dev, cfg.max_ratio_u64 + 1e-9)
+        << "u64 速率瞬态必须 ≤ ±300ppm（≈0.5 音分），target 阶跃不得造成可闻变调";
+    EXPECT_GT(max_dev, 0.0) << "阶跃应激发非平凡修正（证明判据有区分力）";
+}
+
+// 真实晶振漂移（±100ppm）下，FF+PI 把水位稳态拉到 T，且速率全程在听阈权限内。
+TEST(RateLoopSimTest, U64TracksRealisticCrystalDriftInaudibly)
+{
+    RateActuatorConfig cfg; // 产品默认
+    const double drift = -0.0001; // −100ppm 源慢（真实晶振量级）
+    const auto r = simulate(cfg, drift, 12.0, 60000.0, 12.0, false, /*pi=*/true,
+        /*drift_ff=*/drift);
+    EXPECT_NEAR(r.final_bl, 12.0, 1.0) << "FF+PI 稳态 lead≈T（漂移被吸收）";
+    EXPECT_NEAR(r.final_ratio, 1.0 + drift, 0.00005) << "稳态 ratio−1=drift";
+    EXPECT_LE(std::abs(r.final_ratio - 1.0), cfg.max_ratio_u64 + 1e-9)
+        << "真实漂移修正落在听阈权限内";
+    EXPECT_GT(r.min_bl_all, 0.0) << "100ppm 漂移不抽空";
 }
 
 } // namespace

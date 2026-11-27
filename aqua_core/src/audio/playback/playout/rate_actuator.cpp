@@ -84,6 +84,8 @@ double RateActuator::update(double lead_ms, double target_ms, double dt_ms,
     }
 
     // Normal（Content/Conceal）：PI + 前馈。全误差进 P 与 I（无 deadband，ewma 已压噪）。
+    // u64 连续权限独立于 u16 冻结的 max_ratio：把输出钳在听阈下（见 max_ratio_u64）。
+    const double lim = config_.max_ratio_u64;
     filter_bl(lead_ms, dt_ms);
     const double tc = config_.time_constant_ms > 1.0 ? config_.time_constant_ms : 1.0;
     const double kp = 1.0 / tc;
@@ -91,16 +93,16 @@ double RateActuator::update(double lead_ms, double target_ms, double dt_ms,
 
     // 条件积分（anti-windup）：输出顶到限幅时冻结 I，除非误差把输出拉回限幅内。
     const double prospective = drift_ff + kp * error + integral_;
-    const bool sat_hi = prospective >= config_.max_ratio;
-    const bool sat_lo = prospective <= -config_.max_ratio;
+    const bool sat_hi = prospective >= lim;
+    const bool sat_lo = prospective <= -lim;
     const bool integrate = (!sat_hi && !sat_lo)
         || (sat_hi && error < 0.0) || (sat_lo && error > 0.0);
     if (integrate) {
         integral_ += config_.ki_per_ms2 * error * dt_ms;
     }
-    integral_ = clamp_abs(integral_, config_.max_ratio); // 独立限幅，防 FF+I 叠加越限
+    integral_ = clamp_abs(integral_, lim); // 独立限幅，防 FF+I 叠加越限
 
-    const double desired = 1.0 + clamp_abs(drift_ff + kp * error + integral_, config_.max_ratio);
+    const double desired = 1.0 + clamp_abs(drift_ff + kp * error + integral_, lim);
     const double max_step = config_.slew_per_second * (dt_ms / 1000.0);
     ratio_ += std::clamp(desired - ratio_, -max_step, max_step);
     ratio_ = clamp_abs(ratio_ - 1.0, config_.max_ratio) + 1.0;

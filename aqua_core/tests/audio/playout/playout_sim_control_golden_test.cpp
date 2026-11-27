@@ -294,10 +294,14 @@ TEST(PlayoutSimControlGolden, BurstLossConcealsWithoutTargetRatchet)
     // slot when the hole (20ms) outlives the live lead (~10ms): the playhead
     // reaches the frozen frontier mid-pull and the Starved boundary beat
     // conceals one more slot (+336 silence frames). Current production
-    // accounting, deterministic for this seed/geometry: 5 bursts x 11 + 1 x 10.
-    EXPECT_EQ(run.final.missing_slots, 65u);
-    EXPECT_EQ(run.final.fill_slots, 65u);
-    EXPECT_EQ(run.final.conceal_loss_slots, 65u);
+    // accounting, deterministic for this seed/geometry: 63 concealed slots.
+    // Re-baselined 65→63 when u64 continuous rate authority was pinned to
+    // ±300ppm (inaudible): the slower rate drain shifts the frontier-touch
+    // boundary beats by 2 slots. Protective invariants unchanged — pure loss
+    // is concealed, T never ratchets, zero drop/reanchor/late-reject.
+    EXPECT_EQ(run.final.missing_slots, 63u);
+    EXPECT_EQ(run.final.fill_slots, 63u);
+    EXPECT_EQ(run.final.conceal_loss_slots, 63u);
     EXPECT_GT(run.final.silence_frames, 0u); // Starved hold beats during bursts
     EXPECT_EQ(run.final.drop_events, 0u);
     EXPECT_EQ(run.final.reanchors, 0u);

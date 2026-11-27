@@ -236,15 +236,16 @@ void feed_drift(SourceClockTracker& t, std::uint64_t start_seq, std::uint32_t st
     }
 }
 
-// +0.2% 注入 60s 连续 → drift_valid，drift_ppm 收敛到 2000±400（±0.04%），符号为正。
-TEST(SourceClockTrackerTest, DriftConvergesToInjectedOffsetWithin004Percent)
+// +100ppm 注入 60s 连续 → drift_valid，drift_ppm 收敛到 100±10ppm，符号为正。
+// 刺激取真实晶振量级（±20–100ppm）；下包络回归精度远高于旧固定锚点的 ±400ppm。
+TEST(SourceClockTrackerTest, DriftConvergesToInjectedCrystalOffset)
 {
     SourceClockTracker t(kRate, kF);
-    feed_drift(t, 0, 1000, 0, 30001, 0.002); // 30000×2ms = 60s
+    feed_drift(t, 0, 1000, 0, 30001, 0.0001); // 30000×2ms = 60s，+100ppm
     t.publish(0, 0, 0, 0);
     const auto s = t.snapshot();
     EXPECT_TRUE(s.drift_valid);
-    EXPECT_NEAR(s.drift_ppm, 2000.0, 400.0);
+    EXPECT_NEAR(s.drift_ppm, 100.0, 10.0);
     EXPECT_GT(s.drift_ppm, 0.0) << "源快于设备 → 正漂移";
 }
 
@@ -252,11 +253,11 @@ TEST(SourceClockTrackerTest, DriftConvergesToInjectedOffsetWithin004Percent)
 TEST(SourceClockTrackerTest, DriftIsNegativeWhenSourceSlowerThanDevice)
 {
     SourceClockTracker t(kRate, kF);
-    feed_drift(t, 0, 1000, 0, 30001, -0.002);
+    feed_drift(t, 0, 1000, 0, 30001, -0.0001); // −100ppm
     t.publish(0, 0, 0, 0);
     const auto s = t.snapshot();
     EXPECT_TRUE(s.drift_valid);
-    EXPECT_NEAR(s.drift_ppm, -2000.0, 400.0);
+    EXPECT_NEAR(s.drift_ppm, -100.0, 10.0);
     EXPECT_LT(s.drift_ppm, 0.0);
 }
 
@@ -279,12 +280,12 @@ TEST(SourceClockTrackerTest, ColdStartDriftInvalidUntilContinuousWindowMatures)
 TEST(SourceClockTrackerTest, SourceGapReseedsAnchorWithoutPollutingDrift)
 {
     SourceClockTracker t(kRate, kF);
-    feed_drift(t, 0, 1000, 0, 30001, 0.002);
+    feed_drift(t, 0, 1000, 0, 30001, 0.0001);
     t.publish(0, 0, 0, 0);
     ASSERT_TRUE(t.snapshot().drift_valid);
-    ASSERT_NEAR(t.snapshot().drift_ppm, 2000.0, 400.0);
+    ASSERT_NEAR(t.snapshot().drift_ppm, 100.0, 10.0);
     // marker + seq 虚拟跳 5000 槽（ts 跳 5000×F），arrival 仅前进 2 拍 → 源 gap。
-    const auto ts0 = static_cast<std::uint32_t>(1000 + std::llround(30000.0 * kF * 1.002));
+    const auto ts0 = static_cast<std::uint32_t>(1000 + std::llround(30000.0 * kF * 1.0001));
     const std::int64_t arr0 = 30000 * kPktNs; // 60s
     const std::uint32_t ts_gap = ts0 + 5000 * kF;
     t.note_marker(ts_gap, kSsrcA, arr0 + kPktNs);
@@ -295,45 +296,45 @@ TEST(SourceClockTrackerTest, SourceGapReseedsAnchorWithoutPollutingDrift)
     EXPECT_FALSE(s.drift_valid) << "源 gap 立即失效 FF";
     EXPECT_EQ(s.drift_ppm, 0.0) << "重播种清空估计（虚拟跳变不入窗）";
     EXPECT_EQ(s.rate_anchor.media, s.exact_source_media) << "锚点重播种到 gap 后沿";
-    // gap 后续 60s 连续 +0.2%：重新收敛到 2000，证明跳变未污染。
-    feed_drift(t, 35000, ts_gap, arr0 + 2 * kPktNs, 30001, 0.002);
+    // gap 后续 60s 连续 +100ppm：重新收敛到 100，证明跳变未污染。
+    feed_drift(t, 35000, ts_gap, arr0 + 2 * kPktNs, 30001, 0.0001);
     t.publish(0, 0, 0, 0);
     s = t.snapshot();
     EXPECT_TRUE(s.drift_valid);
-    EXPECT_NEAR(s.drift_ppm, 2000.0, 400.0) << "源 gap 不污染漂移估计";
+    EXPECT_NEAR(s.drift_ppm, 100.0, 10.0) << "源 gap 不污染漂移估计";
 }
 
-// 网络延迟阶跃：到达整体 +100ms，媒体时钟不变。必须重播种并失效 FF，
-// 不能把 100ms 阶跃摊进源率估计后送进速率环。
-TEST(SourceClockTrackerTest, NetworkDelayStepReseedsDriftInsteadOfFakingPpm)
+// 网络延迟台阶：单包到达 +100ms，媒体时钟不变。下包络只取桶内最小 offset，
+// 被延迟的单包不是 min → 不污染漂移、**不重播种**、FF 保持有效。这是相对旧固定
+// 锚点（阶跃即重播种失效）的核心改进：网络抖动/台阶不再打断漂移估计窗。
+TEST(SourceClockTrackerTest, NetworkDelayStepDoesNotPolluteDrift)
 {
     SourceClockTracker t(kRate, kF);
     feed_drift(t, 0, 1000, 0, 30001, 0.0); // 60s 干净流
     t.publish(0, 0, 0, 0);
     ASSERT_TRUE(t.snapshot().drift_valid);
-    EXPECT_NEAR(t.snapshot().drift_ppm, 0.0, 100.0);
+    EXPECT_NEAR(t.snapshot().drift_ppm, 0.0, 10.0);
 
+    // 续 4s 干净流，其中 seq 31000 单包被延迟 100ms（重排/瞬态抖动）。同桶其余
+    // 干净包 offset 更低 → 下包络 min 不被污染，漂移窗保持连续有效。
     constexpr std::int64_t kStepNs = 100'000'000; // 100ms
-    t.observe(30001, 1000 + 30001 * kF, kSsrcA, 30001 * kPktNs + kStepNs);
+    for (int i = 30001; i <= 32000; ++i) {
+        const std::int64_t arr = static_cast<std::int64_t>(i) * kPktNs
+            + (i == 31000 ? kStepNs : 0);
+        t.observe(static_cast<std::uint64_t>(i), 1000 + static_cast<std::uint32_t>(i) * kF,
+            kSsrcA, arr);
+    }
     t.publish(0, 0, 0, 0);
-    auto s = t.snapshot();
-    EXPECT_FALSE(s.drift_valid) << "阶跃后必须失效 FF";
-    EXPECT_EQ(s.drift_ppm, 0.0) << "阶跃不得变成假 ppm";
-    EXPECT_EQ(s.rate_anchor.arrival_ns, 30001 * kPktNs + kStepNs);
-
-    // 阶跃后的连续流：开始新的锚点窗口，不再把 +100ms 当作漂移。
-    feed_drift(t, 30002, 1000 + 30002 * kF, 30002 * kPktNs + kStepNs, 1000, 0.0);
-    t.publish(0, 0, 0, 0);
-    s = t.snapshot();
-    EXPECT_FALSE(s.drift_valid) << "新窗口 <60s";
-    EXPECT_NEAR(s.drift_ppm, 0.0, 100.0);
+    const auto s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid) << "网络台阶不得打断漂移窗（下包络免疫，不重播种）";
+    EXPECT_NEAR(s.drift_ppm, 0.0, 10.0) << "单包延迟台阶不得变成假 ppm";
 }
 
 // marker 静默：暂停累积，FF 立即失效（静默 span 不计入连续窗）。
 TEST(SourceClockTrackerTest, MarkerSilencePausesDriftFeedforward)
 {
     SourceClockTracker t(kRate, kF);
-    feed_drift(t, 0, 1000, 0, 30001, 0.002);
+    feed_drift(t, 0, 1000, 0, 30001, 0.0001);
     t.publish(0, 0, 0, 0);
     ASSERT_TRUE(t.snapshot().drift_valid);
     t.note_marker(1000 + 30001 * kF, kSsrcA, 30001 * kPktNs);
@@ -346,7 +347,7 @@ TEST(SourceClockTrackerTest, MarkerSilencePausesDriftFeedforward)
 TEST(SourceClockTrackerTest, SsrcChangeResetsDriftEstimator)
 {
     SourceClockTracker t(kRate, kF);
-    feed_drift(t, 0, 1000, 0, 30001, 0.002, kSsrcA);
+    feed_drift(t, 0, 1000, 0, 30001, 0.0001, kSsrcA);
     t.publish(0, 0, 0, 0);
     ASSERT_TRUE(t.snapshot().drift_valid);
     t.observe(0, 5000, kSsrcB, 61'000'000'000ull);
@@ -355,6 +356,61 @@ TEST(SourceClockTrackerTest, SsrcChangeResetsDriftEstimator)
     EXPECT_EQ(s.generation, 1u);
     EXPECT_FALSE(s.drift_valid);
     EXPECT_EQ(s.drift_ppm, 0.0);
+}
+
+// ---- 下包络免疫性：启动突发 / 丢包 / 合理性护栏（变调修复的核心表征）----
+
+// 启动 prefill 突发：前 300 包覆盖 ~600ms 媒体却在 ~5ms 墙钟内成串到达（建链补发）。
+// 旧固定锚点把这段摊进源率 → 数千~数万 ppm 污染、随窗长慢慢衰减（用户实测 20000+）。
+// 下包络只测斜率：突发造成的是恒定 offset 平移，不改斜率 → 收敛到真实 100ppm。
+TEST(SourceClockTrackerTest, StartupPrefillBurstDoesNotPolluteDrift)
+{
+    SourceClockTracker t(kRate, kF);
+    constexpr double kDrift = 0.0001;
+    constexpr std::int64_t kBurstWallNs = 300 * kPktNs / 120; // 突发段墙钟 ≈5ms
+    for (int i = 0; i <= 30300; ++i) {
+        const auto media = static_cast<std::uint64_t>(std::llround(i * kF * (1.0 + kDrift)));
+        const std::int64_t arrival = i < 300
+            ? static_cast<std::int64_t>(i) * kPktNs / 120
+            : kBurstWallNs + static_cast<std::int64_t>(i - 300) * kPktNs;
+        t.observe(static_cast<std::uint64_t>(i), static_cast<std::uint32_t>(1000 + media),
+            kSsrcA, arrival);
+    }
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid);
+    EXPECT_NEAR(s.drift_ppm, 100.0, 15.0) << "启动突发不得污染漂移（旧锚点会报数千 ppm）";
+}
+
+// 丢包免疫：10% 成串丢包下，下包络只取收到包的 min，丢包只是少候选点、不产生偏置。
+// 这切断"丢包 → 假正 ppm → 播快 → 更丢"的正反馈测量根。
+TEST(SourceClockTrackerTest, PacketLossDoesNotBiasDrift)
+{
+    SourceClockTracker t(kRate, kF);
+    constexpr double kDrift = 0.0001;
+    for (int i = 0; i <= 30000; ++i) {
+        if (i % 500 >= 200 && i % 500 < 250) {
+            continue; // 每 500 包丢 50（10% 成串）
+        }
+        const auto media = static_cast<std::uint64_t>(std::llround(i * kF * (1.0 + kDrift)));
+        t.observe(static_cast<std::uint64_t>(i), static_cast<std::uint32_t>(1000 + media),
+            kSsrcA, static_cast<std::int64_t>(i) * kPktNs);
+    }
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_TRUE(s.drift_valid);
+    EXPECT_NEAR(s.drift_ppm, 100.0, 15.0) << "丢包不得偏置漂移（正反馈测量根被切断）";
+}
+
+// 合理性护栏：±500ppm 以外的"漂移"必是伪影（真晶振到不了），拒收、不发布。
+TEST(SourceClockTrackerTest, SanityGuardRejectsImplausibleDrift)
+{
+    SourceClockTracker t(kRate, kF);
+    feed_drift(t, 0, 1000, 0, 30001, 0.002); // +2000ppm，远超晶振规格
+    t.publish(0, 0, 0, 0);
+    const auto s = t.snapshot();
+    EXPECT_FALSE(s.drift_valid) << "超护栏的伪影不得发布为可信漂移";
+    EXPECT_LT(std::abs(s.drift_ppm), 500.0) << "发布值不得等于伪影 2000ppm";
 }
 
 } // namespace
