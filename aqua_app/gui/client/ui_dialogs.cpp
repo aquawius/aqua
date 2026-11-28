@@ -157,7 +157,8 @@ void draw_appearance_tab(UiState& s)
     // 宽度与上面的「字体大小」保持一致（都是整行填充）：两个滑条相邻，宽度不同
     // 会显得像两种控件（用户 2026-10-19 反馈）。
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::SliderInt("##log_capacity", &s.log_capacity, 200, 10000, "%d 行");
+    ImGui::SliderInt("##log_capacity", &s.log_capacity,
+        kLogCapacityMin, kLogCapacityMax, "%d 行");
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("运行日志最多保留多少行（环形缓冲，旧的自动挤出）。\n"
                           "日志量大时（例如 Debug 级别）建议 ≥ 5000，否则很快被冲掉。\n"
@@ -195,7 +196,7 @@ void draw_appearance_tab(UiState& s)
         s.log_min_level = kLogInfo;
         s.log_autoscroll = true;
         s.log_font_size = 14;
-        s.log_capacity = 2000;
+        s.log_capacity = kLogCapacityDefault;
         s.log_file[0] = '\0';
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);

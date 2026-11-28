@@ -149,6 +149,8 @@ std::string server_log_file_setting()
 void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& cli,
     const ServerCliOverrides& overrides, aqua::LogLevel cli_log_level)
 {
+    // 旧配置没有 log_capacity 时也必须回到服务端默认值，不能沿用调用方预置值。
+    s.log_capacity = kLogCapacityDefault;
     // 命令行显式给了 --log-level：它赢过存档，而且要在这里就写进表单——主循环
     // 每帧用 ui.log.min_level 下发级别，默认 Info 会在第一帧把启动时设置的
     // Debug/Warn 覆盖掉。放在读档之前，ini 不存在时同样生效。
@@ -206,6 +208,10 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     as_bool("log_autoscroll", s.log.autoscroll);
     if (long v = 0; as_int("log_font_size", v)) {
         s.log.font_size = static_cast<int>(std::clamp<long>(v, 10, 20));
+    }
+    if (long v = 0; as_int("log_capacity", v)) {
+        s.log_capacity = static_cast<int>(std::clamp<long>(
+            v, kLogCapacityMin, kLogCapacityMax));
     }
     if (!overrides.log_file) {
         if (const std::string* v = find("log_file")) {
@@ -357,6 +363,8 @@ bool save_server_settings(ServerUiState& s)
     }
     appendf(text, "log_autoscroll=%d\n", s.log.autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log.font_size);
+    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(
+        s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
     appendf(text, "log_file=%s\n", s.log_file);
 
     // ---- 服务参数表单（"上次的表单"；优先级见文件头）----

@@ -356,8 +356,8 @@ int main(int, char**)
         static int applied_log_capacity = -1;
         if (ui.log_capacity != applied_log_capacity) {
             applied_log_capacity = ui.log_capacity;
-            aqua::gui::log_buffer().set_capacity(
-                static_cast<std::size_t>(std::max(200, ui.log_capacity)));
+            aqua::gui::log_buffer().set_capacity(static_cast<std::size_t>(std::clamp(
+                ui.log_capacity, aqua::gui::kLogCapacityMin, aqua::gui::kLogCapacityMax)));
         }
 
         // 会话层 → UI：每帧取一次快照（互斥值拷贝，不阻塞）写进 UiState；

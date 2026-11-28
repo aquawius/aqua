@@ -44,6 +44,10 @@ enum LogLevel {
 // CLI 程序不受影响（仍可 --log-level trace）。
 constexpr int kGuiMinLogLevel = kLogDebug;
 
+inline constexpr int kLogCapacityDefault = 2000;
+inline constexpr int kLogCapacityMin = 200;
+inline constexpr int kLogCapacityMax = 10000;
+
 // 一行运行日志（字段与 spdlog 的 log_msg 对应）。
 struct LogLine {
     std::string stamp;      // 本地时间 "2026-10-18 10:42:57.123"
@@ -89,12 +93,9 @@ public:
     [[nodiscard]] static const char* level_name(int level);
 
 private:
-    static constexpr std::size_t kCapacity = 2000;    // 默认行数上限
-    static constexpr std::size_t kMinCapacity = 200;  // 再小就看不出上下文
-    static constexpr std::size_t kMaxCapacity = 10000; // 再大就是白占内存（每行 ~200B）
     mutable std::mutex mutex_;
     std::deque<LogLine> lines_;
-    std::size_t capacity_ = kCapacity;
+    std::size_t capacity_ = static_cast<std::size_t>(kLogCapacityDefault);
     // lines_[0] 的全局序号，以及下一行将拿到的序号。两者之差恒等于 lines_.size()。
     std::uint64_t first_sequence_ = 0;
     std::uint64_t next_sequence_ = 0;

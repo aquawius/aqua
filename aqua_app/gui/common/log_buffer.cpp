@@ -88,7 +88,9 @@ void LogBuffer::clear()
 void LogBuffer::set_capacity(std::size_t lines)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    capacity_ = std::clamp<std::size_t>(lines, kMinCapacity, kMaxCapacity);
+    capacity_ = std::clamp<std::size_t>(lines,
+        static_cast<std::size_t>(kLogCapacityMin),
+        static_cast<std::size_t>(kLogCapacityMax));
     while (lines_.size() > capacity_) {
         lines_.pop_front();
         ++first_sequence_;

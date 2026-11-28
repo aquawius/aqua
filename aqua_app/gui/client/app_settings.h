@@ -28,8 +28,8 @@ struct UiState;
 // settings.ini 的完整路径（首次调用时向 SDL 查询并缓存）。
 [[nodiscard]] std::string settings_path();
 
-// 读取 → 写进 UiState。缺项 / 非法值一律保留 UiState 里的默认值。
-// 文件不存在是正常情况（首次启动），不报错。
+// 读取 → 写进 UiState。缺项 / 非法值一律保留 UiState 里的当前值；日志容量缺项
+// 重置为两端共享默认值，非法值夹到共享边界。文件不存在是正常情况（首次启动），不报错。
 void load_settings(UiState& s);
 
 // 把可持久化的字段写盘。先写 .tmp 再原子替换，避免写到一半被强杀时留下半份文件。

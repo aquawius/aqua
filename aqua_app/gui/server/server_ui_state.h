@@ -80,6 +80,7 @@ struct ServerUiState {
 
     // ---- 日志面板视图 ----
     LogView log;
+    int log_capacity = kLogCapacityDefault; // 环形缓冲行数（200–10000；持久化）
 
     // ---- 服务参数表单（停止时编辑；启动时固化进 config）----
     // 初始值来自命令行（parse_server_cli），所以"用参数启动"和"在界面里改"是同一套

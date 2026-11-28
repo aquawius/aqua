@@ -71,6 +71,7 @@ std::string settings_path()
 
 void load_settings(UiState& s)
 {
+    s.log_capacity = kLogCapacityDefault;
     const std::vector<SettingEntry> entries = read_settings(settings_path());
     if (entries.empty()) {
         return; // 首次启动 / 空文件：全用默认值
@@ -215,7 +216,8 @@ void load_settings(UiState& s)
         s.log_font_size = static_cast<int>(std::clamp<long>(v, 10, 20));
     }
     if (long v = 0; as_int("log_capacity", v)) {
-        s.log_capacity = static_cast<int>(std::clamp<long>(v, 200, 10000));
+        s.log_capacity = static_cast<int>(std::clamp<long>(
+            v, kLogCapacityMin, kLogCapacityMax));
     }
     if (const std::string* v = find("log_file")) {
         copy_cstr_utf8(s.log_file, sizeof(s.log_file), *v);
@@ -261,7 +263,8 @@ bool save_settings(UiState& s)
     appendf(text, "log_level=%d\n", s.log_min_level);
     appendf(text, "log_autoscroll=%d\n", s.log_autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log_font_size);
-    appendf(text, "log_capacity=%d\n", s.log_capacity);
+    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(
+        s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
     appendf(text, "log_file=%s\n", s.log_file);
 
     const std::string path = settings_path();

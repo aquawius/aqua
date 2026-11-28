@@ -1758,6 +1758,17 @@ void draw_appearance_tab(ServerUiState& s)
         ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
     }
     ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("日志行数");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SliderInt("##log_capacity", &s.log_capacity,
+        kLogCapacityMin, kLogCapacityMax, "%d 行");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("运行日志最多保留多少行（环形缓冲，旧的自动挤出）。\n"
+                          "日志量大时（例如 Debug 级别）建议 ≥ 5000，否则很快被冲掉。\n"
+                          "Ctrl + 点击滑条可以直接输入数值。");
+    }
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("日志文件");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -1777,6 +1788,7 @@ void draw_appearance_tab(ServerUiState& s)
         s.log_level_from_cli = false;
         s.log.autoscroll = true;
         s.log.font_size = 14;
+        s.log_capacity = kLogCapacityDefault;
         s.log_file[0] = '\0';
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);

@@ -357,6 +357,14 @@ protected:
             aqua::gui::settings_file_path("aqua-server"), text, &error)) << error;
     }
 
+    void write_log_capacity(std::string_view value)
+    {
+        const std::string text = "log_capacity=" + std::string(value) + "\n";
+        std::string error;
+        ASSERT_TRUE(aqua::gui::write_settings_atomic(
+            aqua::gui::settings_file_path("aqua-server"), text, &error)) << error;
+    }
+
     static std::filesystem::path root_;
     static std::unique_ptr<ScopedEnvironment> environment_;
 };
@@ -457,6 +465,74 @@ TEST_F(ServerSettingsPersistenceTest, ExplicitDeviceDoesNotRestoreSavedSource)
     EXPECT_EQ(state.capture_source, 0);
     EXPECT_TRUE(state.pin_device);
     EXPECT_EQ(state.pinned_device_id, "cli-device");
+}
+
+TEST_F(ServerSettingsPersistenceTest, MissingLogCapacityUsesServerDefault)
+{
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_capture_settings(0); // 旧配置：没有 log_capacity
+    ServerUiState state;
+    state.log_capacity = 7777;
+    ServerRuntimeConfig cli;
+
+    aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+
+    EXPECT_EQ(state.log_capacity, 2000);
+    EXPECT_EQ(aqua::gui::kLogCapacityDefault, 2000);
+}
+
+TEST_F(ServerSettingsPersistenceTest, LogCapacityRoundTrip)
+{
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    ServerUiState state;
+    state.log_capacity = 5000;
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    const std::string text = read_file(aqua::gui::settings_file_path("aqua-server"));
+    EXPECT_NE(text.find("log_capacity=5000\n"), std::string::npos);
+
+    ServerUiState loaded;
+    ServerRuntimeConfig cli;
+    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    EXPECT_EQ(loaded.log_capacity, 5000);
+}
+
+TEST_F(ServerSettingsPersistenceTest, LogCapacityClampsLoadAndSaveBoundaries)
+{
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    for (const auto& [saved, expected] : std::vector<std::pair<std::string, int>> {
+             { "199", 200 }, { "10001", 10000 }, { "200", 200 }, { "10000", 10000 },
+             { "invalid", 2000 } }) {
+        write_log_capacity(saved);
+        aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+        EXPECT_EQ(state.log_capacity, expected) << saved;
+    }
+
+    state.log_capacity = 10001;
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    const std::string text = read_file(aqua::gui::settings_file_path("aqua-server"));
+    EXPECT_NE(text.find("log_capacity=10000\n"), std::string::npos);
+    EXPECT_EQ(text.find("log_capacity=10001\n"), std::string::npos);
+}
+
+TEST(GuiLogBufferCapacityTest, SharedDefaultsAndBoundaries)
+{
+    auto& buffer = aqua::gui::log_buffer();
+    buffer.set_capacity(aqua::gui::kLogCapacityDefault);
+    EXPECT_EQ(buffer.capacity(), static_cast<std::size_t>(aqua::gui::kLogCapacityDefault));
+
+    buffer.set_capacity(0);
+    EXPECT_EQ(buffer.capacity(), static_cast<std::size_t>(aqua::gui::kLogCapacityMin));
+    buffer.set_capacity(aqua::gui::kLogCapacityMax + 1);
+    EXPECT_EQ(buffer.capacity(), static_cast<std::size_t>(aqua::gui::kLogCapacityMax));
+    buffer.set_capacity(aqua::gui::kLogCapacityDefault);
 }
 
 TEST_F(ServerSettingsPersistenceTest, PacketDurationRoundTripPreservesResolvedFrames)

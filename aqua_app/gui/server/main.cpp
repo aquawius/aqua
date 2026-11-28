@@ -247,6 +247,7 @@ int main(int argc, char** argv)
     aqua::gui::Density applied_density = ui.density;
     float applied_rounding = ui.rounding;
     int applied_log_level = -1;
+    int applied_log_capacity = -1;
     bool settings_open_last = false;
     Uint64 last_settings_save_ns = 0;
 
@@ -293,6 +294,15 @@ int main(int argc, char** argv)
                 : (gui_level == aqua::gui::kLogError)                  ? LogLevel::Error
                                                                        : LogLevel::Info;
             aqua::set_log_level(level);
+        }
+
+        // 日志行数上限：设置 → 外观 → 运行日志。改了就当场生效（缩小会裁掉最旧的
+        // 行）；日志面板只在“运行日志”tab 可见时才画，不能放在面板里下发。
+        if (ui.log_capacity != applied_log_capacity) {
+            applied_log_capacity = ui.log_capacity;
+            aqua::gui::log_buffer().set_capacity(static_cast<std::size_t>(std::clamp(
+                ui.log_capacity, aqua::gui::kLogCapacityMin,
+                aqua::gui::kLogCapacityMax)));
         }
 
         ui.snapshot = aqua::gui::ServerSession::instance().poll();
