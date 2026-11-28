@@ -477,8 +477,8 @@ error/settle 两套窗口，不动跟随额度。
 | `--audio-packet-frames` | 0（由默认时长派生） | 仅覆盖会话 F；不得 <16；PCM 帧 ≤8192B；Opus 仅 120/240/480/960 |
 | `--capture-source` | `loopback` | `loopback` / `input` |
 | `--capture-device` | 跟随系统 | 必须匹配 capture-source 方向；解析失败拒绝启动 |
-| `--session-timeout-ms` | 5000 | >0 |
-| `--session-reap-interval-ms` | 200 | >0 |
+| `--session-timeout-ms` | 5000 | 1..4294967295（uint32） |
+| `--session-reap-interval-ms` | 200 | 1..4294967295（uint32） |
 | `--log-level` | Info | trace/debug/info/warn/error/fatal |
 | `--log-file` | 无 | 同时写文件；启动截断、逐条 flush |
 | `--list-devices` | — | 列出 INPUT/OUTPUT 后退出 |
@@ -497,7 +497,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--client-name` | `aqua-client` | 1..128 字节 |
 | `--request-codec` | 空（不表态） | `pcm` / `opus`；握手偏好，服务端可拒绝或协商不同打包时长，实际值见 `event=client.stream_negotiated` |
 | `--request-packet-ms` | 0（不表态） | 0 或 (0,100]；服务端按能力裁决 |
-| `--request-opus-kbps` | 0（服务端默认 160） | 仅 Opus 有意义；实际值由服务端钳到 6..512 |
+| `--request-opus-kbps` | 0（服务端默认 160） | 仅 Opus 有意义；0 或 6..512，越界由 Core 拒绝，不静默钳制 |
 | `--capacity-ms` | 110 | >0；连接时换算为 4..1024 槽，否则连接失败 |
 | `--startup-target-ms` | 11 | ≥0；0 = 只用几何地板；只影响**起步** target；毫秒→槽向上取整（不低于指定值） |
 | `--floor-target-ms` | 0（off） | **高级 opt-in 手工硬下限（仅 u64）**；>0 = u64 每次评估 `floor=max(几何,漂移,本值)` 且抬到起步 target；必须 `< T_max`（默认 90ms），否则启动/连接拒绝；u16 冻结路径忽略（一次性 `event=playout.floor_target_ignored`）；不改 drift/FF/速率/评估节拍 |

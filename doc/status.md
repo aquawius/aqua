@@ -24,8 +24,9 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫 + GUI 设置/错误反馈，2026-11-28）**：Debug 与 Release 各 1113 个用例
-  全绿、0 disabled；并行运行通过。新增设置目录自动创建、Unicode 路径、原子替换与失败保留现场四个回归；
+- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫 + GUI 设置/错误反馈 + 全仓库复审修复，2026-11-28）**：Debug 与 Release 各 1145 个用例
+  全绿、0 disabled；并行与串行运行通过。新增非 48k 初始 target、PacketStore/CaptureManager 竞态、
+  UDP SSRC/PT/分片/ACK、Keepalive、C API/JNI/Android/GUI、日志与损伤工具等回归；
   此前 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等回归见下一条。
 - Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
@@ -96,21 +97,22 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   `ClientRuntime::last_start_error()`（TCP 不可达 / 服务器拒绝格式等），不再只写
   "详见运行日志"。旧 `jb_*` 迁移与
   `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core 内部 C++ 旧布尔语义
-  不由 GUI/CLI/C API 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 无 ctest 目标。
+  不由 GUI/CLI/C API 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 设置 IO 已有
+  `aqua_gui_settings_tests` host 回归，会话、渲染与设备交互仍无自动化覆盖。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
   （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
   默认 Opus 码率（32..320 kbps 下拉，客户端未指定时下发）、
   允许协商编码、音频格式与会话设置；F 只在 core 内由「编码 + 默认时长 + 采样率」
   派生。统计页改为覆盖 `ServerDiagnosticsSnapshot` 的全部字段组（含逐族网络与
-  延迟账本）。GUI 仍无 ctest 目标，验证方式是 Debug/Release 构建 `aqua_server_gui`
-  与 `AQUA_GUI_AUTOSTART=1` + `AQUA_GUI_SCREENSHOT` 截图。
+  延迟账本）。GUI 设置 IO 已有 host 回归；会话、渲染与设备交互仍靠 Debug/Release 构建、
+  `AQUA_GUI_AUTOSTART=1` 与 `AQUA_GUI_SCREENSHOT` 截图验证。
 - （历史）Android/JNI v2 毫秒迁移已被 v3 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
   偏好迁移已删除，两个 native flavor 与两个 APK 重新构建。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
 - 重新验证命令（本机）：`cmake --preset windows-x64-debug`，然后
   `ctest --preset windows-x64-debug`；Release 把 `debug` 换成 `release`；并行可加
-  `-j6`。
+  `-j4`。
 
 ## 3. 阶段表
 

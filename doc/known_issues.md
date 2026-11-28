@@ -73,7 +73,6 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 11 | liveness 检测偏慢、无 transport 快路径 | 接受 | UDP 稳态 5s+reap；TCP 控制面为 3 次失败，最坏约 3×(1s 间隔 + 2s IO 超时)≈9s；拔网线/杀服务端只能等下一轮超时 | 现场把 3–9s 的终止延迟当故障 |
 | 12 | session_id 非 CSPRNG | 接受 | `thread_local mt19937_64` 播种一次，输出可逆；威胁模型只有局域网被动观察者 | 公网/主动攻击者进入威胁模型 |
 | 13 | OOM / 日志后端故障可打穿 `noexcept` | 接受 | 平台后端 `start()` 与 RT 回调声明 `noexcept`，内部仍可能分配；失败时 terminate 而非错误码 | 嵌入式/内存受限环境，或要求任何失败都收敛为错误码 |
-| 14 | server `UdpTransport` 与 `State` 的 shared_ptr 环 | 接受 | 回调捕获 transport，transport 持有 state；`stop()` 只 post 关闭任务，进程退出时由 OS 回收 | server 被嵌入长寿进程，或出现重启泄漏 |
 | 15 | 发送线程未提优先级 | 接受 | dispatcher worker 与 strand 全是默认优先级；繁忙宿主上是 pacing 抖动来源 | 确认 pacing 抖动主要来自调度后，评估提优先级收益 |
 | 16 | settle 常量来自单一样本 | 接受 | 400ms / 200ms / 8 次 / 5s 由一份蓝牙切换日志定标 | 多机型实测中 “stream died Nms” 常态超过 400ms |
 | 17 | Android 全集推送的跟随副作用 | 接受 | `present_ids` 是未过滤 sink 全集（`active_gone` 判断必需），新 sink 到达即可能跟随，含 SCO 等通话类型 | JNI 透传设备类型，或系统路由可查询 |
@@ -168,3 +167,4 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
 | GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | GUI v3（`settings_version=3`）持久化显式毫秒字段；v4（`settings_version=4`）网络预设与 Android 同名同值，旧 11 档按语义映射到 10 档 | v3 硬切旧槽/包周期与 `jb_adaptive=0` 语义；v4 将旧 50/100 ms 档归入公网，弱网/200/恶劣映射到 Android 对应档；三个播放开关继续保留；不涉及 C ABI/JNI/wire |
 | Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v3：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |
+| server `UdpTransport` 与 `State` 的 shared_ptr 环 | `State` 改为弱引用 transport，`UdpServer` 独占两条 transport 的强所有权 | 异步回调不再形成 `State → transport → State` 引用环；关闭/析构后由各自 shared_ptr 生命周期收口 |

@@ -47,6 +47,13 @@ Client diag: state{...} net{...} po{...} pb{...} stream{...} led{...}
 它们只用于监控/显示，**不参与任何控制决策**。需要判断因果时，用同一秒内的多个
 块交叉核对，或看日志点位的顺序，而不是把一行当成一次事务。
 
+### 1.4 GUI 诊断存活
+
+Server GUI 的运行时存活与诊断采集存活是两个标记。诊断线程异常时发布
+`diagnostics_live=false` 与 `diagnostics_error`；服务可以仍在运行，但统计页、运行信息和
+会话列表不得把最后一拍冻结值继续当实时读数展示。C API 的五组诊断共用 250 ms 缓存，
+缓存 take + store 与 stop 清空使用同一 mutex，避免停止后旧快照重新填回缓存。
+
 ## 2. Client 快照分组
 
 字段契约在 `aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h`，
@@ -456,7 +463,8 @@ Client diag: state{state=running route=follow_system switch_outcome=none switch_
 ## 5. 延迟账本（`led`）
 
 账本把一条路径拆成可命名、可相加的段，并回答：**这些段加起来，是否等于独立测到的
-总延迟？** 未归因应接近 0；持续偏大说明有环节没埋点。
+总延迟？** 只有存在独立总延迟测量时，`un_ms` 才有校验意义；没有独立测量时
+`tot_ms = sum_ms`、`un_ms = 0`，但 `total_measured=false`，不能据此证明没有漏埋点。
 
 ```text
 led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
@@ -469,10 +477,11 @@ led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 | `name_ms*=—` | 未埋点/本轮不适用；**不是 0**，不计入求和 |
 | `sum_ms` | 各段之和（只含参与求和的段） |
 | `tot_ms` | 独立测量的总延迟；没有独立测量时等于 `sum_ms` |
-| `un_ms` | `tot_ms − sum_ms`，应接近 0；偏大 = 有环节没记账 |
+| `un_ms` | `tot_ms − sum_ms`；仅在 `total_measured=true` 时有校验意义，偏大 = 有环节没记账 |
 
-- **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）= `tot_ms`；
-  `tot_ms` 来自 `e2e_ms`，是独立测量。
+- **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）。
+  当前 `e2e_ms` 与这些段来自同一组 age/endpoint 派生值，不是独立测量，因此
+  `tot_ms = sum_ms`、`total_measured=false`；`e2e_ms` 仍单独展示，但账本不能当交叉校验。
 - **Server**：`ep_ms`（采集端点缓冲，WASAPI 设备格式折算）+ `blk_ms`（采集块首样本 → 写环）+
   `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。
   服务端没有独立总延迟测量，`tot_ms = sum_ms`，账本可读但不能当校验；端到端校验在客户端。
