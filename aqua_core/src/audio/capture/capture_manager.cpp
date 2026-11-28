@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <vector>
 
 namespace aqua::audio {
@@ -99,12 +100,27 @@ std::expected<void, AudioError> CaptureManager::start_stream(
     auto wrapped_block = [bundle](const AudioBlock& block) noexcept {
         bundle->block(block);
     };
+    struct StartupEvents {
+        std::mutex mutex;
+        bool collecting = true;
+        std::optional<AudioStreamEvent> first;
+    };
+    std::shared_ptr<StartupEvents> startup;
     AudioCaptureEventCallback wrapped_event;
     if (bundle->event) {
-        // provenance 契约的 manager 侧落点：只放行当前 generation 的事件。
-        // 事务开始时 active_generation_ 已被置为 kNoStreamGeneration，因此
-        // teardown 期间 backend 投递的旧流临终错误在此即被丢弃。
-        wrapped_event = [bundle, this](const AudioStreamEvent& event) noexcept {
+        startup = std::make_shared<StartupEvents>();
+        // provenance 契约的 manager 侧落点：start() 返回前当前 generation 尚不能
+        // 被 manager 认领，真实启动错误先缓存；teardown 期间未认领的旧流事件仍丢弃。
+        wrapped_event = [bundle, this, startup](const AudioStreamEvent& event) noexcept {
+            {
+                std::lock_guard lock(startup->mutex);
+                if (startup->collecting) {
+                    if (!startup->first) {
+                        startup->first = event;
+                    }
+                    return;
+                }
+            }
             if (event.generation != active_generation_.load(std::memory_order_acquire)) {
                 stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -127,10 +143,32 @@ std::expected<void, AudioError> CaptureManager::start_stream(
     const auto result = capture_->start(start_config,
         std::move(wrapped_block), std::move(wrapped_event), std::move(wrapped_state));
     if (!result) {
+        if (startup) {
+            std::lock_guard lock(startup->mutex);
+            startup->collecting = false;
+            startup->first.reset();
+        }
         return result;
     }
-    // 认领这条流：此后只有它的事件能穿过上面的过滤。
-    active_generation_.store(capture_->generation(), std::memory_order_release);
+    if (startup) {
+        std::lock_guard lock(startup->mutex);
+        // 认领、关闭收集与首事件补发在同一临界区：后端新事件必须等首事件
+        // 分发完成后才能进入用户回调，保持回调串行与到达顺序。
+        active_generation_.store(capture_->generation(), std::memory_order_release);
+        startup->collecting = false;
+        if (startup->first) {
+            const auto event = *startup->first;
+            startup->first.reset();
+            if (event.generation == active_generation_.load(std::memory_order_acquire)) {
+                bundle->event(event);
+            } else {
+                stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    } else {
+        // 没有事件回调时无需启动缓存，但仍要认领流供状态回调/provenance 使用。
+        active_generation_.store(capture_->generation(), std::memory_order_release);
+    }
 
     // 格式不可变（共享原则）：会话格式在首流钉进 active_config，此处对
     // 每个成功候选复核实际流格式（belt-and-braces——显式请求的格式

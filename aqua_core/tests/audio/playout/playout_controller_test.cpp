@@ -3548,3 +3548,105 @@ TEST(PlayoutControllerTest, ZeroFixedTargetSlotsKeepsMillisecondInitialTarget)
     ASSERT_TRUE(created.has_value());
     EXPECT_EQ((*created)->target_slots(), 12u);
 }
+
+namespace {
+
+std::unique_ptr<PlayoutController> make_sample_rate_target_controller()
+{
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 30.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(64, kDriftF, kDriftFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    EXPECT_TRUE(created.has_value());
+    return created.has_value() ? std::move(*created) : nullptr;
+}
+
+void push_u64_sample_rate_target(PlayoutController& controller, std::uint64_t sequence)
+{
+    const std::vector<std::byte> payload(
+        static_cast<std::size_t>(kDriftF) * kDriftFB, std::byte { 1 });
+    ASSERT_EQ(controller.push(sequence, sequence * kDriftF,
+                  static_cast<std::uint32_t>(sequence * kDriftF), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, payload, sequence + 1),
+        aqua::net::PacketStorePushResult::Accepted);
+}
+
+} // namespace
+
+// 构造期只能按 48k 默认几何播种；runtime 接入真实会话率后，只要尚未开播且
+// target 未被控制律改动，就必须用真实 packet_ms 重算同一个 startup target。
+// 44.1/96/192k 分别得到 14/30/60 槽，48k 基线保持 15 槽且代次不变。
+TEST(PlayoutControllerTest, InitialTargetAndPrefillFollowFirstSessionSampleRate)
+{
+    struct Case {
+        std::uint32_t rate;
+        std::uint32_t target_slots;
+    };
+    constexpr Case cases[] = {
+        { 44100, 14 }, { 96000, 30 }, { 192000, 60 }, { 48000, 15 },
+    };
+
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.rate);
+        auto controller = make_sample_rate_target_controller();
+        ASSERT_NE(controller, nullptr);
+        controller->set_sample_rate(test.rate);
+        EXPECT_EQ(controller->target_slots(), test.target_slots);
+        EXPECT_EQ(controller->target_generation(), 0u);
+        EXPECT_EQ(controller->target_changes(), 0u);
+
+        for (std::uint64_t sequence = 0; sequence + 1 < test.target_slots; ++sequence) {
+            push_u64_sample_rate_target(*controller, sequence);
+        }
+        std::vector<std::byte> out(
+            static_cast<std::size_t>(kDriftF) * kDriftFB, std::byte { 0 });
+        const auto holding = controller->pull(out, 1'000'000'000ull);
+        EXPECT_TRUE(holding.holding) << "真实采样率下的 prefill 门槛必须与 startup target 一致";
+        EXPECT_EQ(controller->playhead_media(), 0u);
+
+        push_u64_sample_rate_target(*controller, test.target_slots - 1);
+        const auto started = controller->pull(out, 1'002'000'000ull);
+        ASSERT_GT(started.frames_filled, 0u);
+        EXPECT_EQ(controller->start_lead_slots(), test.target_slots);
+        EXPECT_EQ(controller->target_slots(), test.target_slots);
+        EXPECT_EQ(controller->target_generation(), 0u);
+    }
+}
+
+// 首次真实采样率设置不得覆盖已经发生的运行期 target 变更。
+TEST(PlayoutControllerTest, InitialTargetReseedPreservesChangedTarget)
+{
+    auto controller = make_sample_rate_target_controller();
+    ASSERT_NE(controller, nullptr);
+    std::uint64_t now = 1'000'000'000ull;
+    controller->update_target({ 200.0, 0.0 }, now += 5'000'000'000ull);
+    controller->update_target({ 200.0, 0.0 }, now += 5'000'000'000ull);
+    const auto changed = controller->target_slots();
+    const auto generation = controller->target_generation();
+    ASSERT_NE(changed, 15u);
+
+    controller->set_sample_rate(192000);
+    EXPECT_EQ(controller->target_slots(), changed);
+    EXPECT_EQ(controller->target_generation(), generation);
+}
+
+// 首次真实采样率设置不得覆盖已经开播的会话 target。
+TEST(PlayoutControllerTest, InitialTargetReseedPreservesStartedTarget)
+{
+    auto controller = make_sample_rate_target_controller();
+    ASSERT_NE(controller, nullptr);
+    for (std::uint64_t sequence = 0; sequence < 15; ++sequence) {
+        push_u64_sample_rate_target(*controller, sequence);
+    }
+    std::vector<std::byte> out(
+        static_cast<std::size_t>(kDriftF) * kDriftFB, std::byte { 0 });
+    ASSERT_GT(controller->pull(out, 1'000'000'000ull).frames_filled, 0u);
+    const auto started_target = controller->target_slots();
+    const auto generation = controller->target_generation();
+
+    controller->set_sample_rate(192000);
+    EXPECT_EQ(controller->target_slots(), started_target);
+    EXPECT_EQ(controller->target_generation(), generation);
+}

@@ -383,3 +383,27 @@ TEST(PacketStoreTest, FirstAvailableMediaReturnsEarliestReadyMediaFrame)
     (*store)->reset();
     EXPECT_FALSE((*store)->first_available_media().has_value());
 }
+
+// floor 前的 Ready 槽只是尚未回收的旧内容，不是“可播包”。扫描必须过滤它们，
+// 否则 Missing 长洞跳 / DropToTarget clamp 会被旧 media_frame 拉回过去。
+TEST(PacketStoreTest, FirstAvailableMediaSkipsSlotsBehindPlayFloor)
+{
+    auto store = PacketStore::create(4);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(32, std::byte { 0x67 });
+    std::uint64_t ext = 0;
+    ASSERT_EQ((*store)->push_u64(10, 1000, payload, aqua::net::kRtpPayloadTypePcm, 1, ext),
+        PacketStorePushResult::Accepted);
+    ASSERT_EQ((*store)->push_u64(11, 1100, payload, aqua::net::kRtpPayloadTypePcm, 2, ext),
+        PacketStorePushResult::Accepted);
+
+    (*store)->advance_play_floor_to(11);
+    ASSERT_TRUE((*store)->first_available().has_value());
+    EXPECT_EQ(*(*store)->first_available(), 11u);
+    ASSERT_TRUE((*store)->first_available_media().has_value());
+    EXPECT_EQ(*(*store)->first_available_media(), 1100u);
+
+    (*store)->advance_play_floor_to(12);
+    EXPECT_FALSE((*store)->first_available().has_value());
+    EXPECT_FALSE((*store)->first_available_media().has_value());
+}

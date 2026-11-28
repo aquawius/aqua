@@ -266,3 +266,78 @@ TEST(PacketStoreConcurrencyTest, FastConsumerSeesOnlyConsistentPackets)
     // 快 consumer 必然错过一部分，否则这个测试什么也没验证。
     EXPECT_GT(missed.load(), 0u);
 }
+
+// floor 固定推进，producer 在后台反复回收/复用同一组槽。诊断扫描必须把
+// state + generation + metadata 当作同一代快照；任何跨代混合都会返回低于
+// 当前 floor 的旧序号或旧 media_frame。
+TEST(PacketStoreConcurrencyTest, FirstAvailableNeverMixesReusedSlotGenerations)
+{
+    constexpr std::uint64_t kFramesPerSlot = 96;
+    auto created = PacketStore::create(kCapacity);
+    ASSERT_TRUE(created.has_value());
+    PacketStore& store = **created;
+    const auto payload = payload_for(0);
+
+    for (std::uint64_t sequence = 0; sequence < kCapacity; ++sequence) {
+        std::uint64_t extended = 0;
+        ASSERT_EQ(store.push_u64(sequence, sequence * kFramesPerSlot, payload,
+                      aqua::net::kRtpPayloadTypePcm, sequence, extended),
+            PacketStorePushResult::Accepted);
+    }
+
+    std::atomic<std::uint64_t> floor { kCapacity };
+    std::atomic<bool> start { false };
+    std::atomic<bool> done { false };
+    std::atomic<std::uint64_t> stale_sequences { 0 };
+    std::atomic<std::uint64_t> stale_media { 0 };
+    std::atomic<std::uint64_t> rejected { 0 };
+    store.advance_play_floor_to(floor.load(std::memory_order_relaxed));
+
+    std::thread reader([&] {
+        while (!start.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        while (!done.load(std::memory_order_acquire)) {
+            const auto current_floor = floor.load(std::memory_order_acquire);
+            if (const auto first = store.first_available();
+                first && *first < current_floor) {
+                stale_sequences.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (const auto media = store.first_available_media();
+                media && *media < current_floor * kFramesPerSlot) {
+                stale_media.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::this_thread::yield();
+        }
+    });
+
+    start.store(true, std::memory_order_release);
+    constexpr std::uint64_t kWaves = 8;
+    for (std::uint64_t wave = 0; wave < kWaves; ++wave) {
+        const auto wave_floor = (wave + 1) * kCapacity;
+        store.advance_play_floor_to(wave_floor);
+        floor.store(wave_floor, std::memory_order_release);
+        std::thread producer([&, wave_floor] {
+            for (std::uint64_t sequence = wave_floor;
+                 sequence < wave_floor + kCapacity; ++sequence) {
+                std::uint64_t extended = 0;
+                if (store.push_u64(sequence, sequence * kFramesPerSlot, payload,
+                        aqua::net::kRtpPayloadTypePcm, sequence, extended)
+                    != PacketStorePushResult::Accepted) {
+                    rejected.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+        producer.join();
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+
+    EXPECT_EQ(rejected.load(), 0u);
+    EXPECT_EQ(stale_sequences.load(), 0u);
+    EXPECT_EQ(stale_media.load(), 0u);
+    ASSERT_TRUE(store.first_available().has_value());
+    EXPECT_EQ(*store.first_available(), kWaves * kCapacity);
+    ASSERT_TRUE(store.first_available_media().has_value());
+    EXPECT_EQ(*store.first_available_media(), kWaves * kCapacity * kFramesPerSlot);
+}

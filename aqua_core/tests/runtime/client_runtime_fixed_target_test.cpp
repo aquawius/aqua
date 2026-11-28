@@ -260,6 +260,26 @@ bool drive_to_content(ManualMockPlayback& mock, audio::PlayoutController& store,
 }
 
 // ---- ① 固定 40ms：几何边界解析成 4 槽（ceil），全链路不跑自适应评估 ----
+TEST(ClientRuntimeFixedTargetTest, PollControlReturnsStopDegradedForHeartbeatFailure)
+{
+    FixedTargetServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<ManualMockPlayback>();
+    auto cfg = make_runtime_config(fixture.tcp_port);
+    cfg.heartbeat_handshake_interval = 10ms;
+    runtime::ClientRuntime rt(fixture.io, cfg);
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    // 不建立 UDP association：握手 miss 会锁存 heartbeat_failed，且没有可用的
+    // UDP 会话。poll_control 必须直接返回 StopDegraded（异步初始化失败与 miss
+    // 失败共用该锁存信号）。
+    fixture.udp.stop();
+    ASSERT_TRUE(rt.start());
+    ASSERT_TRUE(wait_for([&] { return rt.udp_heartbeat_failed(); }, 2000ms));
+    EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::StopDegraded);
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Degraded);
+    rt.stop();
+}
+
 TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdaptiveEvaluation)
 {
     FixedTargetServerFixture fixture;

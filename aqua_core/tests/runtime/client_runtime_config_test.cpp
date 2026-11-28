@@ -722,6 +722,23 @@ TEST(ClientRuntimeConfigTest, RequestPacketMsValidatorAcceptsSentinelAndBoundari
     }
 }
 
+TEST(ClientRuntimeConfigTest, RequestOpusBitrateValidatorUsesSharedBounds)
+{
+    auto cfg = make_valid_config();
+    for (const std::uint32_t valid : { 0U, 6U, 512U }) {
+        cfg.request_opus_bitrate_kbps = valid;
+        EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value())
+            << "valid bitrate=" << valid;
+    }
+    for (const std::uint32_t invalid : { 1U, 5U, 513U,
+             std::numeric_limits<std::uint32_t>::max() }) {
+        cfg.request_opus_bitrate_kbps = invalid;
+        const auto error = aqua::runtime::validate_client_playout_config(cfg);
+        ASSERT_TRUE(error.has_value()) << "invalid bitrate=" << invalid;
+        EXPECT_NE(error->find("request_opus_bitrate_kbps"), std::string::npos) << *error;
+    }
+}
+
 // playback callback 的帧数不能超过 StreamResampler 的单拍处理上限。
 // 0 = 后端自选仍合法；恰好等于上限合法；越界必须在碰设备/网络前给出明确配置错误。
 TEST(ClientRuntimeConfigTest, PlayoutValidatorEnforcesResamplerFrameLimit)

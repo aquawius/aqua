@@ -794,6 +794,9 @@ private:
     std::atomic<std::uint64_t> stream_restart_reanchor_ { 0 };
     std::uint64_t last_pull_ns_ = 0;
     std::uint32_t sample_rate_ = config::DEFAULT_AUDIO_SAMPLE_RATE;
+    // 构造期只能按默认 48k 播种；控制线程首次接入真实会话率时，允许在开播前
+    // 且 target 尚未产生实际变更的前提下重算 startup target。仅控制线程访问。
+    bool sample_rate_set_ = false;
     // 动态 target 状态（push strand 独占写；target_changes_ 另被诊断线程读，故原子）。
     std::uint64_t last_target_eval_ns_ = 0;
     // stall 事件触发评估的上一拍（push strand 独占 plain；reset 清零）。只用于最小间隔，

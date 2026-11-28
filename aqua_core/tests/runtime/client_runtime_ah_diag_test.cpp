@@ -133,6 +133,7 @@ public:
         info.performance_mode = audio::AudioStreamInfo::kPerformanceNone;
         info.frames_per_burst = kF;
         info.buffer_capacity_frames = kF;
+        info.output_buffering_frames = kF;
         info.device_id = audio::AudioDeviceId("mock-default");
         return info;
     }
@@ -295,6 +296,8 @@ TEST(ClientRuntimeAhDiagTest, U64SteadyStateAhIsMinusOne)
     EXPECT_EQ(snap.playout.media_frontier, 7u * kF);
     // ah = A − H_slot = 7 − 8 = −1（旧式 A − floor(m/F) = 0，早一槽）。
     EXPECT_EQ(snap.playout.arrival_ahead_slots, -1);
+    EXPECT_FALSE(snap.ledger.total_measured());
+    EXPECT_DOUBLE_EQ(snap.ledger.total_ms(), snap.ledger.sum_ms());
 
     rt.stop();
 }
@@ -354,7 +357,11 @@ TEST(ClientRuntimeAhDiagTest, U16PathAhIsZeroSentinel)
 
     // 未收任何 u64 包：has_u64_media=false（动态标志，不能静态判定）。
     ASSERT_FALSE(store->has_u64_media());
-    EXPECT_EQ(rt.take_diagnostics_snapshot().playout.arrival_ahead_slots, 0);
+    const auto unanchored = rt.take_diagnostics_snapshot();
+    EXPECT_FALSE(unanchored.playout.anchored);
+    EXPECT_DOUBLE_EQ(unanchored.playout.e2e_ms, 0.0);
+    EXPECT_FALSE(unanchored.ledger.total_measured());
+    EXPECT_EQ(unanchored.playout.arrival_ahead_slots, 0);
 
     // u16 legacy push（无 media_sequence/media_frame）：frontier 推进、
     // media_frontier 恒 0。不经 UDP（生产 recv 恒 u64），直驱 store。

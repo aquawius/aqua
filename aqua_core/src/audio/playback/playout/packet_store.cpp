@@ -329,6 +329,8 @@ void PacketStore::reanchor_play_floor_to(std::uint64_t sequence) noexcept
 
 std::optional<std::uint64_t> PacketStore::first_available() const noexcept
 {
+    const bool have_floor = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
     std::optional<std::uint64_t> first;
     for (std::size_t i = 0; i < capacity_slots_; ++i) {
         const auto& slot = slots_[i];
@@ -337,9 +339,15 @@ std::optional<std::uint64_t> PacketStore::first_available() const noexcept
         }
         const auto generation = slot.generation.load(std::memory_order_acquire);
         const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
-        // recheck：producer 可能并发回收该槽（extended_sequence 非原子）。state 变了
-        // 就跳过——本访问器只作 clamp/诊断的陈旧读参考，非强一致真值。
-        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+        // producer 复用时先 Writing → generation++ → 写 metadata → Ready。
+        // state 与 generation 同时复查，拒绝“旧 state + 新 metadata”或反向混合；
+        // 全程只做原子读，不把诊断扫描变成 RT 阻塞锁。
+        if (slot.generation.load(std::memory_order_acquire) != generation
+            || slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
+        // floor 前的 Ready 槽尚未被生产者回收，但已不是可播内容。
+        if (have_floor && seq < floor) {
             continue;
         }
         if (!first || seq < *first) {
@@ -351,6 +359,8 @@ std::optional<std::uint64_t> PacketStore::first_available() const noexcept
 
 std::optional<std::uint64_t> PacketStore::first_available_media() const noexcept
 {
+    const bool have_floor = have_play_floor_.load(std::memory_order_acquire);
+    const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
     std::optional<std::uint64_t> first_seq;
     std::uint64_t media = 0;
     for (std::size_t i = 0; i < capacity_slots_; ++i) {
@@ -361,7 +371,11 @@ std::optional<std::uint64_t> PacketStore::first_available_media() const noexcept
         const auto generation = slot.generation.load(std::memory_order_acquire);
         const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
         const auto mf = slot.media_frame.load(std::memory_order_relaxed);
-        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+        if (slot.generation.load(std::memory_order_acquire) != generation
+            || slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+            continue;
+        }
+        if (have_floor && seq < floor) {
             continue;
         }
         if (!first_seq || seq < *first_seq) {

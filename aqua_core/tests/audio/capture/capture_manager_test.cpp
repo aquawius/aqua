@@ -22,6 +22,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -71,6 +72,8 @@ namespace {
             // WASAPI stop 的 join 竞态：stop SetEvent(error_event) 前，event
             // 线程可能已消费真实错误并回调——错误恰在切换事务 stop 阶段投递）。
             bool fire_event_on_stop = false;
+            std::optional<AudioError> start_event_error;
+            bool start_event_stale = false;
         };
 
         explicit MockAudioCapture(Behavior behavior = { })
@@ -142,6 +145,13 @@ namespace {
                 generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1,
                 std::memory_order_release);
             running_.store(true, std::memory_order_release);
+            if (behavior_.start_event_error && event_callback_) {
+                auto generation = generation_.load(std::memory_order_acquire);
+                if (behavior_.start_event_stale && generation != kNoStreamGeneration) {
+                    --generation;
+                }
+                event_callback_(AudioStreamEvent { *behavior_.start_event_error, generation });
+            }
             if (behavior_.threaded) {
                 thread_ = std::jthread(&MockAudioCapture::thread_main, this);
             }
@@ -890,6 +900,113 @@ namespace {
         mock_ptr->fire_event(AudioError::BackendFailed);
         ASSERT_EQ(events.size(), 2U);
         EXPECT_EQ(events.back(), AudioError::BackendFailed);
+        manager.stop();
+    }
+
+    // ---- 启动窗口内的事件归属（provenance）----
+
+    TEST(CaptureManagerProvenanceTest, EventDuringStartIsDeferredUntilGenerationClaimed)
+    {
+        auto mock = std::make_unique<MockAudioCapture>(MockAudioCapture::Behavior {
+            .start_event_error = AudioError::DeviceDisconnected });
+        auto* mock_ptr = mock.get();
+        CaptureManager manager(std::move(mock));
+
+        std::vector<AudioError> events;
+        ASSERT_TRUE(manager.start(make_capture_config(),
+            [](const AudioBlock&) noexcept { },
+            [&events](const AudioStreamEvent& event) noexcept {
+                events.push_back(event.error);
+            }).has_value());
+
+        ASSERT_EQ(events.size(), 1U);
+        EXPECT_EQ(events.front(), AudioError::DeviceDisconnected);
+        EXPECT_EQ(manager.stale_events_dropped(), 0U);
+        EXPECT_EQ(manager.state(), CaptureSwitchState::Running);
+        EXPECT_TRUE(manager.is_running());
+        EXPECT_NE(mock_ptr->generation(), kNoStreamGeneration);
+        manager.stop();
+    }
+
+    TEST(CaptureManagerProvenanceTest, StartupEventDispatchSerializesFollowingEvent)
+    {
+        auto mock = std::make_unique<MockAudioCapture>(MockAudioCapture::Behavior {
+            .start_event_error = AudioError::DeviceDisconnected });
+        auto* mock_ptr = mock.get();
+        CaptureManager manager(std::move(mock));
+
+        std::promise<void> first_entered;
+        std::promise<void> release_first;
+        auto first_entered_future = first_entered.get_future();
+        auto release_first_future = release_first.get_future();
+        std::mutex events_mutex;
+        std::vector<AudioError> events;
+        int active_callbacks = 0;
+        int max_active_callbacks = 0;
+
+        auto start_future = std::async(std::launch::async, [&] {
+            return manager.start(make_capture_config(),
+                [](const AudioBlock&) noexcept { },
+                [&](const AudioStreamEvent& event) noexcept {
+                    {
+                        std::lock_guard lock(events_mutex);
+                        ++active_callbacks;
+                        max_active_callbacks = std::max(max_active_callbacks, active_callbacks);
+                    }
+                    if (event.error == AudioError::DeviceDisconnected) {
+                        first_entered.set_value();
+                        release_first_future.wait();
+                    }
+                    {
+                        std::lock_guard lock(events_mutex);
+                        events.push_back(event.error);
+                        --active_callbacks;
+                    }
+                });
+        });
+
+        if (first_entered_future.wait_for(std::chrono::seconds { 3 })
+            != std::future_status::ready) {
+            release_first.set_value();
+            ADD_FAILURE() << "启动事件未进入用户回调";
+            return;
+        }
+        auto second_future = std::async(std::launch::async, [&] {
+            mock_ptr->fire_event(AudioError::BackendFailed);
+        });
+        EXPECT_EQ(second_future.wait_for(std::chrono::milliseconds { 50 }),
+            std::future_status::timeout)
+            << "首启动事件补发期间，后续事件不得并发进入用户回调";
+        release_first.set_value();
+        EXPECT_TRUE(start_future.get().has_value());
+        second_future.get();
+
+        std::lock_guard lock(events_mutex);
+        ASSERT_EQ(events.size(), 2U);
+        EXPECT_EQ(events[0], AudioError::DeviceDisconnected);
+        EXPECT_EQ(events[1], AudioError::BackendFailed);
+        EXPECT_EQ(max_active_callbacks, 1);
+        manager.stop();
+    }
+
+    TEST(CaptureManagerProvenanceTest, StaleEventDuringStartIsStillDropped)
+    {
+        auto mock = std::make_unique<MockAudioCapture>(MockAudioCapture::Behavior {
+            .start_event_error = AudioError::DeviceDisconnected,
+            .start_event_stale = true });
+        CaptureManager manager(std::move(mock));
+
+        std::vector<AudioError> events;
+        ASSERT_TRUE(manager.start(make_capture_config(),
+            [](const AudioBlock&) noexcept { },
+            [&events](const AudioStreamEvent& event) noexcept {
+                events.push_back(event.error);
+            }).has_value());
+
+        EXPECT_TRUE(events.empty());
+        EXPECT_EQ(manager.stale_events_dropped(), 1U);
+        EXPECT_EQ(manager.state(), CaptureSwitchState::Running);
+        EXPECT_TRUE(manager.is_running());
         manager.stop();
     }
 

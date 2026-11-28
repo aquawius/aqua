@@ -300,6 +300,13 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return std::format("request_packet_ms must be 0 (no preference) or within (0, {:g}]",
             config::UDP_AUDIO_MAX_PACKET_MS);
     }
+    if (config.request_opus_bitrate_kbps != 0
+        && (config.request_opus_bitrate_kbps < config::OPUS_MIN_BITRATE_KBPS
+            || config.request_opus_bitrate_kbps > config::OPUS_MAX_BITRATE_KBPS)) {
+        return std::format(
+            "request_opus_bitrate_kbps must be 0 (server default) or within {}..{}",
+            config::OPUS_MIN_BITRATE_KBPS, config::OPUS_MAX_BITRATE_KBPS);
+    }
     return std::nullopt;
 }
 
@@ -780,7 +787,7 @@ bool ClientRuntime::start()
                     push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
                         playout_controller, payload_type, drop_basis_points, injected);
                 },
-                exact_payload);
+                exact_payload, connect_result_.ssrc, payload_type);
             !started) {
             log_error_fmt("event=client.udp_start_failed error={}",
                 aqua::net::net_error_name(started.error()));
@@ -1790,6 +1797,14 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     }
     // 设备切换事务可能改变 callback 几何：用实际值校正几何地板。
     sync_geometric_floor();
+    // 心跳异步初始化可能已经失败并锁存 heartbeat_failed，但没有 liveness
+    // 回调；控制轮询必须直接裁决，不能继续停留在 Running。
+    if (udp_.heartbeat_failed()) {
+        log_error("event=client.udp_heartbeat_failed");
+        RuntimeState running = RuntimeState::Running;
+        (void)state_.compare_exchange_strong(running, RuntimeState::Degraded,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+    }
     if (state_.load(std::memory_order_acquire) == RuntimeState::Degraded) {
         return ControlPoll::StopDegraded;
     }
@@ -2354,7 +2369,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         : static_cast<double>(age_sum_ns) / static_cast<double>(age_count) / 1.0e6;
     po.playout_age_max_ms = static_cast<double>(age_max_ns_.load(std::memory_order_relaxed)) / 1.0e6;
     po.playout_age_p99_ms = playout_age_p99_ms();
-    po.e2e_ms = po.playout_age_ms + endpoint_ms;
+    po.e2e_ms = po.anchored ? po.playout_age_ms + endpoint_ms : 0.0;
     age_sum_ns_.store(0, std::memory_order_relaxed);
     age_count_.store(0, std::memory_order_relaxed);
     age_max_ns_.store(0, std::memory_order_relaxed);
@@ -2409,7 +2424,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             const double age_ms = po.playout_age_ms;
             ledger.add("store", std::max(0.0, age_ms - decode_ms));
             ledger.add("ep", endpoint_ms);
-            ledger.set_total(po.e2e_ms);
+            // e2e 与这些段来自同一组派生值，不是独立总延迟测量；保留默认
+            // total_measured=false，让 tot=sum，避免恒成立的“校验”掩盖漏埋点。
         }
         se.clock_position_ticks = si.clock_position_ticks;
         se.clock_frequency_hz = si.clock_frequency_hz;

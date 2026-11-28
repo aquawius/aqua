@@ -1545,7 +1545,18 @@ void PlayoutController::set_sample_rate(std::uint32_t rate) noexcept
     if (rate == 0) {
         return;
     }
+    const bool first_sample_rate = !sample_rate_set_;
+    sample_rate_set_ = true;
     sample_rate_ = rate;
+    // create() 早于真实会话格式，只能按默认 48k 播种。首次真实率接入时，若
+    // 尚未开播且 target 没有实际变更，用同一 startup 规则重算槽数；这是初始
+    // 化而不是运行期 T 变更，因此不递增 target_generation_。48k 重算值相同，
+    // 既有轨迹逐位不变；forced-T 与已开播/已收敛会话不得被覆盖。
+    if (first_sample_rate && !started_
+        && target_generation_.load(std::memory_order_relaxed) == 0
+        && test_forced_target_slots_.load(std::memory_order_relaxed) == 0) {
+        current_target_slots_.store(startup_target_slots(), std::memory_order_relaxed);
+    }
     if (concealer_) {
         // 纯参数更新（重算 40ms 历史/10ms 模板窗口与 cap 帧数）；历史保留，当前 episode
         // 结束。帧状态必须和 concealer 的 elapsed 一起归零，避免换采样率后计数器错位。
