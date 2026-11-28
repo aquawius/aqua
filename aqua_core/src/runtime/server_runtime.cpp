@@ -203,16 +203,6 @@ namespace {
                     static_cast<double>(key.packet_us) / 1000.0, key.sample_rate,
                     key.channels, validation.detail) };
         }
-        const double requested_ms = static_cast<double>(key.packet_us) / 1000.0;
-        const double actual_ms = static_cast<double>(validation.actual_packet_us) / 1000.0;
-        if (requested_ms < config::UDP_AUDIO_MIN_PACKET_MS
-            || actual_ms < config::UDP_AUDIO_MIN_PACKET_MS) {
-            return DefaultStreamFailure { net::StreamReject::PacketDurationUnsupported,
-                std::format(
-                    "codec={} duration_ms={:.3f} actual_ms={:.3f} is below the {:.3f} ms minimum",
-                    audio::media_codec_kind_name(codec), requested_ms, actual_ms,
-                    config::UDP_AUDIO_MIN_PACKET_MS) };
-        }
         return std::nullopt;
     }
 
@@ -349,6 +339,11 @@ bool ServerRuntime::start()
     if (!enter_starting()) {
         return false;
     }
+    if (config_.capture.format.has_value()) {
+        log_error("event=server.config_rejected reason=duplicate_capture_format option=capture.format");
+        stop_locked();
+        return false;
+    }
     if (weak_from_this().expired()) {
         log_error("event=server.start_failed reason=not_shared_ptr");
         stop_locked();
@@ -445,6 +440,7 @@ bool ServerRuntime::start()
         return false;
     }
     if (!default_caps.disabled_codecs.empty()) {
+        disabled_codec_detail_ = default_caps.disabled_detail;
         for (const auto codec : default_caps.disabled_codecs) {
             log_warn_fmt("event=server.codec_connection_disabled reason=default_packet_duration_not_expressible codec={} duration_ms={} channels={} sample_rate_hz={} detail=\"{}\" action=allow_disabled",
                 audio::media_codec_kind_name(codec),
@@ -834,6 +830,12 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture_format = capture_format_;
     snapshot.codec = config_.default_codec;
     snapshot.frame_count = effective_packet_frames_;
+    if (stream_table_) {
+        const auto& caps = stream_table_->capabilities();
+        snapshot.allow_pcm_connection = caps.allow_pcm;
+        snapshot.allow_opus_connection = caps.allow_opus;
+        snapshot.disabled_codec_detail = disabled_codec_detail_;
+    }
 
     const auto cap = capture_stats();
     snapshot.capture.audio_events = cap.audio_events;

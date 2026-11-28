@@ -44,6 +44,7 @@ namespace aqua::runtime {
 // 会话格式、packetizer 与时间线不受影响。
 struct ServerRuntimeConfig {
     // nullopt = use capture backend shared-mode default format.
+    // ServerRuntime 的唯一格式入口；capture.format 必须保持 nullopt，重复配置明确拒绝。
     std::optional<audio::AudioFormat> format;
     // 显式会话 F（`--audio-packet-frames`，开发/AB 用）：非 0 时**覆盖**会话默认
     // 打包时长，是会话几何的唯一来源。0 = 由 default_codec 对应默认时长派生。
@@ -251,6 +252,7 @@ private:
     std::atomic<std::uint64_t> resample_short_consumed_ { 0 };
     mutable std::atomic<std::uint64_t> resample_warn_count_ { 0 };
     std::uint32_t effective_packet_frames_ = 0;
+    std::string disabled_codec_detail_;
     // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份
     // （流表种子也用它）；timestamp_offset 为首帧时间戳随机偏移（RFC 3550），
     // dispatcher 在 start() 前经 set_rtp_timestamp_offset 一次性接走。

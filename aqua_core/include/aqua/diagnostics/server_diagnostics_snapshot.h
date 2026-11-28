@@ -45,6 +45,10 @@ struct ServerDiagnosticsSnapshot {
     // 会话默认/主 codec（服务端自己的流与未表态客户端的下发值）。
     audio::MediaCodecKind codec = audio::MediaCodecKind::Pcm;
     std::uint32_t frame_count = 0;
+    // 实际广告的协商能力；次级 codec 因当前格式不可表达时会被 core 关闭。
+    bool allow_pcm_connection = false;
+    bool allow_opus_connection = false;
+    std::string disabled_codec_detail;
 
     // ---- capture（AudioCaptureStats，WASAPI 等后端统计）----
     struct CaptureStats {

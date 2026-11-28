@@ -38,15 +38,17 @@ F 的决策优先级：**显式 `--audio-packet-frames` > `--default-codec` 对�
 `--audio-packet-frames` 只覆盖**会话** F；只请求某 codec 而不指定时长的客户端按该 codec 的默认时长成流。
 F 由 `sample_rate × duration` 向下取整，
 实际时长以握手回传的 `packet_us` 为准（例如 44.1kHz 的 2ms 落在 88 帧 =
-1.995ms）。
+1.995ms）。`ServerRuntimeConfig.format` 是服务端唯一采集格式入口；
+`capture.format` 必须保持 `nullopt`，重复配置会被明确拒绝。
 
 | codec | 默认时长 | 允许的打包时长 | 采样率/声道 | 编码 | 其他约束 |
 |---|---:|---|---|---|---|
-| PCM | 2.0 ms | 任意 >0 且满足 F≥16、帧≤8192B、包时长≥0.5ms | 与会话一致；1..64 声道、1..768000Hz | s16/s24/s32/f32/u8 | 一帧可跨多个 datagram |
+| PCM | 2.0 ms | 请求 0.5..100ms，且取整后的实际包时长仍 ≥0.5ms、F≥16、帧≤8192B | 与会话一致；1..64 声道、1..768000Hz | s16/s24/s32/f32/u8 | 一帧可跨多个 datagram |
 | Opus | 5.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧） | **固定 48kHz**、1–2 声道 | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
 
 启动期会先构造每个**被允许** codec 的默认流（codec + 会话采样率/声道/编码 +
-该 codec 的默认打包时长），并用 `validate_stream_key` + 0.5ms 包时长下限校验其可表达性。
+该 codec 的默认打包时长），并用 `validate_stream_key` 统一校验其可表达性；默认流与逐流
+协商共用同一套包时长上下界，不再各自维护第二份规则。
 主 codec（`--default-codec`）的默认流不可表达时拒绝启动
 （`event=server.config_rejected reason=default_packet_duration_not_expressible`）；
 次级 codec 不可表达时只关闭该 codec 的连接能力并告警

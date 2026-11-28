@@ -50,6 +50,8 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     // 音频契约在构造阶段已解析（格式来自 cfg.format）。
     EXPECT_EQ(snapshot.audio_format, *make_valid_config().format);
     EXPECT_EQ(snapshot.frame_count, 144U);
+    EXPECT_FALSE(snapshot.allow_pcm_connection) << "未 start 前没有实际协商能力";
+    EXPECT_FALSE(snapshot.allow_opus_connection);
 }
 
 // 启动失败（绑定地址非法）后：快照状态与 state() 一致（Stopped），

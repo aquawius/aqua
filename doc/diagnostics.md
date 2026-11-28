@@ -268,7 +268,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 | 字段组 | 字段 |
 |---|---|
 | 生命周期 | `state`、`last_audio_error`、`capture_running` |
-| 会话契约 | `audio_format`（会话格式/编码器输入）、`capture_format`（采集设备实际格式）、`codec`（会话主 codec）、`frame_count` |
+| 会话契约 | `audio_format`（会话格式/编码器输入）、`capture_format`（采集设备实际格式）、`codec`（会话主 codec）、`frame_count`、`allow_pcm_connection`/`allow_opus_connection`（实际广告能力）、`disabled_codec_detail`（次级 codec 被关闭的原因） |
 | capture 计数 | `audio_events`、`packet_queries`、`packet_empty`、`packets_ready`、`get_buffer_success`、`callbacks`、`silent_callbacks` |
 | 事件饥饿 | `quiescent_events`、`quiescent_ms`、`state`、`current_quiescent_ms`、`max_quiescent_ms` |
 | 时间线缺口 | `last_resume_gap_frames`、`last_timeline_gap_ms`、`timeline_skipped_frames` |
@@ -339,7 +339,7 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 
 ```text
 state:   state sessions udp_port
-audio:   capture_running err codec fmt capture_fmt frame_count src capture_state switch_state route
+audio:   capture_running err codec fmt capture_fmt frame_count allow_pcm allow_opus src capture_state switch_state route
          [dev] switch_outcome switch_duration_ms captured_frames_total
          captured_bytes_total packet_frames quiescent_window_ms
 capture: audio_events packet_queries packet_empty packets_ready get_buffer_ok

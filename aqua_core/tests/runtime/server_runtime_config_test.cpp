@@ -155,6 +155,22 @@ TEST(ServerRuntimeConfigTest, SessionDurationAndFormatComeFromTheDefaultCodec)
     }
 }
 
+TEST(ServerRuntimeConfigTest, RejectsDuplicateCaptureFormatEntry)
+{
+    auto cfg = make_valid_config();
+    cfg.capture.format = aqua::audio::AudioFormat {
+        aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000
+    };
+    expect_start_rejected(cfg);
+
+    cfg = make_valid_config();
+    cfg.format.reset();
+    cfg.capture.format = aqua::audio::AudioFormat {
+        aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000
+    };
+    expect_start_rejected(cfg); // ServerRuntimeConfig 的唯一格式入口是顶层 format
+}
+
 TEST(ServerRuntimeConfigTest, RejectsInvalidListenAddresses)
 {
     auto cfg = make_valid_config();

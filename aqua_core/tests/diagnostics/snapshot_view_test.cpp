@@ -39,6 +39,8 @@ TEST(SnapshotViewServerTest, AllModuleBlocksRenderCompact)
     ExpectBlock(view.render_audio(s), "capture_running=");
     EXPECT_NE(view.render_audio(s).find("codec=pcm"), std::string::npos);
     EXPECT_NE(view.render_audio(s).find("capture_fmt="), std::string::npos);
+    EXPECT_NE(view.render_audio(s).find("allow_pcm=false"), std::string::npos);
+    EXPECT_NE(view.render_audio(s).find("allow_opus=false"), std::string::npos);
     ExpectBlock(view.render_capture(s), "audio_events=");
     ExpectBlock(view.render_packetizer(s), "input_blocks=");
     ExpectBlock(view.render_ring(s), "backlog_ms=");

@@ -59,6 +59,8 @@ std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s)
         .field("fmt", fmt_audio(s.audio_format))
         .field("capture_fmt", fmt_audio(s.capture_format))
         .field("frame_count", s.frame_count)
+        .field("allow_pcm", s.allow_pcm_connection)
+        .field("allow_opus", s.allow_opus_connection)
         .field("src", static_cast<int>(capture_source_))
         .field("capture_state", std::string_view(audio::capture_state_name(s.capture.state)))
         .field("switch_state", std::string_view(audio::capture_switch_state_name(cs.state)))
@@ -67,6 +69,9 @@ std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s)
     // 显示出来只会让人以为路由被钉住了。
     if (cs.route == audio::RouteIntentOwner::User && !cs.requested_device_id.empty()) {
         b.field("dev", cs.requested_device_id);
+    }
+    if (!s.disabled_codec_detail.empty()) {
+        b.field("codec_disabled", s.disabled_codec_detail);
     }
     b.field("switch_outcome", std::string_view(audio::switch_outcome_name(cs.last_outcome)))
         .field("switch_duration_ms", cs.last_switch_duration_ms)
