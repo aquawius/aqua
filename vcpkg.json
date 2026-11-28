@@ -4,7 +4,10 @@
   "builtin-baseline": "e456309491fd875487bf02b8a0dca76c1b1b00cc",
   "dependencies": [
     "spdlog",
-    "cxxopts",
+    {
+      "name": "cxxopts",
+      "platform": "(windows | linux | osx)"
+    },
     "opus",
     "asio",
     "speexdsp"

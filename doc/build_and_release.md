@@ -38,7 +38,7 @@ $env:ANDROID_NDK_HOME = "<ndk-root>"
 | 依赖 | 用途 | 备注 |
 |---|---|---|
 | `spdlog` | 日志后端 | 所有 target |
-| `cxxopts` | CLI 参数解析 | 仅 CLI/GUI |
+| `cxxopts` | CLI 参数解析 | 仅桌面 CLI/GUI；Android 不安装 |
 | `opus` | Opus 编解码 | 编码/解码 |
 | `asio` | TCP/UDP、定时器、strand | 控制面与数据面 |
 | `speexdsp` | 重采样 | 采集 SRC / 播放速率执行 |

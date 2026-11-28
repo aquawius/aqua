@@ -140,9 +140,10 @@ jobs:
             Copy-Item $src $dist
           }
 
-          # vcpkg 的 app-local 部署把运行时 DLL 放在 exe 旁边；gtest 运行时不需要分发。
+          # vcpkg 的 app-local 部署把运行时 DLL 放在 exe 旁边；gtest 与 host C API
+          # 测试产物不需要分发（四个 exe 均不链接 aqua.dll）。
           Get-ChildItem $bin -Filter *.dll |
-            Where-Object { $_.Name -notlike 'gtest*' } |
+            Where-Object { $_.Name -notlike 'gtest*' -and $_.Name -ne 'aqua.dll' } |
             Copy-Item -Destination $dist
 
           Copy-Item LICENSE, README.md, README_zh.md $dist

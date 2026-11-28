@@ -24,16 +24,16 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫 + GUI 设置/错误反馈 + 全仓库复审修复，2026-11-28）**：Debug 与 Release 各 1145 个用例
-  全绿、0 disabled；并行与串行运行通过。新增非 48k 初始 target、PacketStore/CaptureManager 竞态、
-  UDP SSRC/PT/分片/ACK、Keepalive、C API/JNI/Android/GUI、日志与损伤工具等回归；
+- **当前基线（0.5.0 + 全仓库审计整改，2026-11-28）**：Debug 与 Release 各 1183 个用例
+  全绿、0 disabled；并行与串行运行通过。新增包时长边界、流订阅回滚、UDP 停止生命周期、
+  配置单一真相、GUI/Android/C API 契约、热路径等价性与跨端预设门禁等回归；
   此前 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等回归见下一条。
 - Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +
   `last_error` 原因串；新增 codec/ptime/Opus 码率协商、掩盖/拼接/速率控制开关、
   floor target 与 stall 事件评估旋钮。Android 删除 8 个旧解码器、旧槽偏好迁移、
-  stale `.so` 回退与重复数值校验；主页按 8 类展示全部有来源诊断（毫秒口径），
+  stale `.so` 回退与重复数值校验；主页按 7 类展示全部有来源诊断（毫秒口径），
   高级页精简并补齐新旋钮。`aqua_capi_test` 重写为 11 个用例（配置装配 / JNI
   负载 / 生命周期 / 快照 `field_count`）；两个 native flavor 与 Debug/Release
   APK 构建通过。**无真机 smoke**：流协商、PCM/Opus、设备切换待 USER-VERIFIED。
@@ -68,7 +68,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   48k/10ms 与 20ms 的确定性噪声回归锁定洞填充与洞前模板起点相关 >0.99、与未来包起点
   相关 <0.2；立体声用例锁定 L≠R 内容、同一标量增益与比例保持。
   全局开关硬切为 `--disable-concealment`，同时关闭 PCM 渲染器与 Opus `decode_plc`；
-  C API `jb_disable_concealment` 映射同一开关，无新增字段。鼓点/瞬态残余见
+  C API `concealment` 开关映射同一总开关，无新增字段。鼓点/瞬态残余见
   [known_issues.md](known_issues.md)。
 - stall 事件触发评估的生产测试覆盖 30ms 阈值、1s 限速、相等时间戳合并、时钟回退重置、
   周期网格不重排、阈值/间隔关闭与 u16 冻结边界；真机 5G 已跑通事件路径，但收益未做
