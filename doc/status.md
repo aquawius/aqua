@@ -24,9 +24,10 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + 全仓库审计整改，2026-11-28）**：Debug 与 Release 各 1183 个用例
+- **当前基线（0.5.0 + 全仓库审计整改，2026-11-28）**：Debug 与 Release 各 1204 个用例
   全绿、0 disabled；并行与串行运行通过。新增包时长边界、流订阅回滚、UDP 停止生命周期、
-  配置单一真相、GUI/Android/C API 契约、热路径等价性与跨端预设门禁等回归；
+  配置单一真相、GUI/Android/C API 契约、跨层 UTF-8 错误文本、服务端实际协商流格式、
+  两端日志容量边界、热路径等价性与跨端预设门禁等回归；
   此前 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等回归见下一条。
 - Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
@@ -106,6 +107,13 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   派生。统计页改为覆盖 `ServerDiagnosticsSnapshot` 的全部字段组（含逐族网络与
   延迟账本）。GUI 设置 IO 已有 host 回归；会话、渲染与设备交互仍靠 Debug/Release 构建、
   `AQUA_GUI_AUTOSTART=1` 与 `AQUA_GUI_SCREENSHOT` 截图验证。
+- GUI/日志编码收口（2026-11-28）：Windows Asio/system_error 与 GUI 线程/设备异常先归一化为
+  UTF-8 再进入状态栏、CLI、GUI LogBuffer 和 JNI 返回边界；CLI 独立处理 stdout/stderr 控制台
+  代码页，日志导出按 UTF-8 路径与显式字节长度写入。Server 会话列表新增“流格式”列，直接显示
+  每条 session 当前绑定的实际 codec/采样率/声道/编码/每包时长/Opus 码率，tooltip 补 F、
+  stream_id、SSRC；Created 会话也显示已协商流，流释放或快照间消失时显示“-”，不猜默认格式。
+  Client/Server 的“日志行数”共用 2000 默认值与 200–10000 边界，服务端补齐持久化、即时应用与
+  恢复默认。新增 core/GUI host 回归；真机渲染与 Android logcat/Compose 仍按既有边界手动验收。
 - （历史）Android/JNI v2 毫秒迁移已被 v3 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
   偏好迁移已删除，两个 native flavor 与两个 APK 重新构建。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑

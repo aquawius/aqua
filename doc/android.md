@@ -371,6 +371,8 @@ cd aqua_app/aqua_android
 - `aqua_capi_test` 在 host 上覆盖：配置校验与装配、JNI 数值负载（长度/整数范围与
   转换前上限，含 `1e100` / `DBL_MAX` / `2^64` / 设备 id 编码）、标准 UTF-8 的
   1/2/3/4 字节边界、生命周期与错误字符串、5 组快照的 `field_count` 契约。
+  `aqua_gui_log_encoding_tests` 还在 host 上直接覆盖 JNI 返回边界使用的 UTF-16/标准 UTF-8
+  双向转换与非法字节替换；它不替代 Android 上的 `nativeGetLastError`/Compose 真机验证。
 - `app/src/test` 有不依赖第三方测试框架的可执行纯 Kotlin 边界检查，覆盖标准 UTF-8
   截断（NUL 1 字节、补充平面 4 字节、码点不拆分）、非法 floor 原样保留，以及
   active 蜂窝/VPN + 旁路 Wi-Fi 不持锁。它不实例化 Android framework 对象；入口为

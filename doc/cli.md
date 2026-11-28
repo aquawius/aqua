@@ -347,8 +347,10 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
   `invalid --default-codec: expected pcm|opus`）；Core 校验错误统一以
   `invalid --server-ip/--server-port: ...`、`invalid --client-name: ...` 转译。
 - 运行时错误用 spdlog（默认 stdout，可 tee 到文件）；**不要假设它会出现在 stderr**。
-- Windows 控制台在解析前调用 `configure_console_utf8()`，把控制台输出代码页设为 UTF-8；
-  重定向到文件/管道时不影响字节流。
+- Windows 控制台在解析前调用 `configure_console_utf8()`，独立检查 stdout/stderr；只要其中
+  一个接控制台就设置 UTF-8 输出代码页，stdin 输入代码页单独处理。重定向到文件/管道时不影响
+  UTF-8 字节流。系统错误与异常文本先经 `format_system_error_message()` /
+  `format_exception_message()` 归一化，不直接记录 ACP 的 `.message()` / `.what()`。
 
 ## 7. 启动期日志（参数是否生效）
 

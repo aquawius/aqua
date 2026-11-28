@@ -338,11 +338,15 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   `aqua_capi_jni_config.h`，由 `aqua_capi_test` 覆盖；但 `nativeCreate` 的 JNI 调用本身
   仍只在 Android 编译，真机 smoke（流协商、PCM/Opus、重连、设备切换）仍是手动项。
 - **GUI**：`aqua_gui_settings_tests` 覆盖两个 GUI 共用的设置 IO（目录创建、Unicode 路径、
-  原子替换与失败保护）；`aqua_server_gui` 复用 CLI parser（parser 契约由
-  `aqua_cli_contract_tests` 覆盖），`aqua_client_gui` 自维护表单与设置映射。GUI 的会话线程、
-  控制 tick、渲染与设备交互仍没有自动化覆盖。`aqua_server_gui` 与 `aqua_client_gui` 的控制
-  tick 都已移到专用 jthread；客户端 GUI 的设备切换请求也由该线程执行。客户端 GUI 的
-  服务端/播放参数在 `settings_version=4` 中全部为显式毫秒值，10 档网络预设与 Android
+  原子替换与失败保护）、服务端会话到实际协商流格式的纯转换，以及服务端日志容量的持久化/
+  边界；`aqua_gui_client_settings_tests` 覆盖 Client 日志容量的缺省、读档与保存边界；
+  `aqua_gui_log_encoding_tests` 覆盖 UTF-8 经 spdlog、GUI sink/buffer、导出文件与 JNI 字符串
+  边界的字节保真；`aqua_gui_server_encoding_tests` 锁定服务端设备枚举异常先归一化再进入 UI。
+  `aqua_server_gui` 复用 CLI parser（parser 契约由 `aqua_cli_contract_tests` 覆盖），
+  `aqua_client_gui` 自维护表单与设置映射。GUI 的会话线程、控制 tick、渲染与设备交互仍没有
+  自动化覆盖；服务端会话列表的“流格式”列与外观页“日志行数”需用截图/真机连接复核。
+  两端的控制 tick 都已移到专用 jthread；客户端 GUI 的设备切换请求也由该线程执行。
+  客户端 GUI 的服务端/播放参数在 `settings_version=4` 中全部为显式毫秒值，10 档网络预设与 Android
   同名同值（F 不进入 GUI）；验证方式是 Debug/Release 构建 `aqua_client_gui`，用
   `AQUA_GUI_DEMO=1` + `AQUA_GUI_SCREENSHOT` 预览「连接 / 统计 / 高级」，再用真实
   `aqua_server_cli` + `AQUA_GUI_AUTOCONNECT=1` 验证连接/协商/播放。服务端 GUI 的毫秒口径

@@ -54,6 +54,19 @@ Server GUI 的运行时存活与诊断采集存活是两个标记。诊断线程
 会话列表不得把最后一拍冻结值继续当实时读数展示。C API 的五组诊断共用 250 ms 缓存，
 缓存 take + store 与 stop 清空使用同一 mutex，避免停止后旧快照重新填回缓存。
 
+### 1.5 日志文本编码
+
+日志 API 的输入契约统一为 **UTF-8**。Windows 平台错误不能直接记录
+`std::error_code::message()` 或 `std::exception::what()`：Asio/系统错误的窄文本可能来自
+ACP。调用方必须先经 `format_system_error_message()` / `format_exception_message()`
+归一化，再用 `log_quote()` 写入结构化字段；前者用 `FormatMessageW` 转 UTF-8，后者对
+`std::system_error` 从错误码渲染，并识别 Windows ANSI 异常文本；两者都失败时把非法字节
+转义为 ASCII `\\xNN`，保证不会把乱码字节交给 UI/JNI。
+
+GUI 的 `GuiLogSink → LogBuffer → ImGui/导出文件` 按长度透传 UTF-8 字节，不再猜编码；
+JNI 返回边界用 UTF-16 显式转换后交给 `NewString`，不把 Modified UTF-8 当标准 UTF-8。
+CLI 只对实际控制台设置 UTF-8 代码页；重定向到文件/管道时仍写 UTF-8 字节流。
+
 ## 2. Client 快照分组
 
 字段契约在 `aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h`，
