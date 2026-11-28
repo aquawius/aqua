@@ -40,6 +40,10 @@ if (AQUA_BUILD_TEST)
             GTest::gtest_main
             Threads::Threads
     )
+    target_compile_definitions(aqua_udp_impair_test PRIVATE
+            AQUA_UDP_IMPAIR_EXE="$<TARGET_FILE:aqua_udp_impair>"
+    )
+    add_dependencies(aqua_udp_impair_test aqua_udp_impair)
     include(GoogleTest)
     gtest_discover_tests(aqua_udp_impair_test)
 endif ()

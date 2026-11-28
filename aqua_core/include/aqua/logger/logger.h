@@ -62,19 +62,43 @@ const char* log_level_name(LogLevel level) noexcept;
 // page when they are not.
 [[nodiscard]] std::string format_exception_message(const std::exception& e);
 
-// 把字符串转义成可安全放进 `key="..."` 的日志值：反斜杠与双引号前加反斜杠。
-// 只改日志文本，不改变被记录的值本身。所有"由引号包起来的自由文本值"都应先过它
+// 把字符串转义成可安全放进 `key="..."` 的单行日志值：反斜杠与双引号前加反斜杠，
+// CR/LF/TAB 转成可见的 \\n/\\r/\\t，其余 ASCII 控制字符及 U+0080..U+009F 转成 \\xNN。
+// 普通 UTF-8 字节保持不变；只改日志文本，不改变被记录的值本身。
+// 所有"由引号包起来的自由文本值"都应先过它
 // （err= / message= / detail= / file= / name= / device= / address= 等），否则值里
-// 的 `"` 会提前终止 k=v 解析。
+// 的 `"` 会提前终止 k=v 解析，控制字符则会伪造新日志行或终端转义序列。
 [[nodiscard]] inline std::string log_quote(std::string_view text)
 {
     std::string out;
     out.reserve(text.size() + 2);
-    for (const char ch : text) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    const auto append_hex = [&out, &kHex](unsigned char ch) {
+        out += "\\x";
+        out.push_back(kHex[ch >> 4]);
+        out.push_back(kHex[ch & 0x0Fu]);
+    };
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto ch = static_cast<unsigned char>(text[i]);
         if (ch == '\\' || ch == '"') {
             out.push_back('\\');
+            out.push_back(static_cast<char>(ch));
+        } else if (ch == '\n') {
+            out += "\\n";
+        } else if (ch == '\r') {
+            out += "\\r";
+        } else if (ch == '\t') {
+            out += "\\t";
+        } else if (ch < 0x20u || ch == 0x7Fu) {
+            append_hex(ch);
+        } else if (ch == 0xC2u && i + 1 < text.size()
+            && static_cast<unsigned char>(text[i + 1]) >= 0x80u
+            && static_cast<unsigned char>(text[i + 1]) <= 0x9Fu) {
+            // C1 控制字符的 UTF-8 编码是 C2 80..C2 9F；不要误伤其它字符的续字节。
+            append_hex(static_cast<unsigned char>(text[++i]));
+        } else {
+            out.push_back(static_cast<char>(ch));
         }
-        out.push_back(ch);
     }
     return out;
 }

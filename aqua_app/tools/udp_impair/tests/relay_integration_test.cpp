@@ -71,7 +71,8 @@ struct ProxyFixture : ::testing::Test {
     Relay relay { io, engine, clock, server.local_endpoint(), 0 };
     CommandHandler handler { engine,
         [this](const std::vector<std::uint64_t>& ids) { relay.discard(ids); },
-        [this] { relay.clear_pending(); } };
+        [this] { relay.clear_pending(); },
+        [this](Direction dir) { relay.clear_direction(dir); } };
     ControlServer ctl { io, handler, clock, 0 };
     IoThread thread { io };
 
@@ -295,6 +296,66 @@ TEST_F(ProxyFixture, ResetZeroesCountersAndRelearns)
     relay_src = learn_client();
     send_udp(server, relay_src, payload(3));
     EXPECT_TRUE(recv_udp(client, 2s).has_value());
+}
+
+TEST_F(ProxyFixture, NonFiniteControlParametersReturnErrAndKeepConnectionUsable)
+{
+    const auto relay_src = learn_client();
+    const std::vector<std::string> commands {
+        "set down loss nan", "set up dup -inf", "set down burst inf 10",
+        "set down burst 0.5 nan", "set down delay nan", "set down delay 10 -inf",
+        "set down reorder 2 inf", "set up rate nan", "ramp down delay nan 10 1",
+        "ramp down delay 0 inf 1", "ramp down delay 0 10 nan"
+    };
+    for (const auto& command : commands) {
+        SCOPED_TRACE(command);
+        const auto reply = ctl_cmd(command, 1);
+        ASSERT_EQ(reply.size(), 1u);
+        EXPECT_EQ(reply[0].rfind("ERR ", 0), 0u);
+    }
+    EXPECT_EQ(ctl_cmd("set down loss 0", 1), std::vector<std::string> { "OK" });
+    send_udp(server, relay_src, payload(1));
+    EXPECT_TRUE(recv_udp(client, 2s).has_value());
+}
+
+TEST_F(ProxyFixture, ClearCancelsDelayedSendAndKeepsOtherDirectionAlive)
+{
+    auto relay_src = learn_client();
+    ASSERT_EQ(ctl_cmd("set down delay 200", 1), std::vector<std::string> { "OK" });
+    send_udp(server, relay_src, payload(1));
+    EXPECT_EQ(json_u64(stats_line("down"), "delayed"), 1u);
+    ASSERT_EQ(ctl_cmd("clear down", 1), std::vector<std::string> { "OK" });
+
+    // 等过原 due time；clear 后旧下行包既不能到达，也不能增加 tx。
+    EXPECT_FALSE(recv_udp(client, 350ms).has_value());
+    const auto down = stats_line("down");
+    EXPECT_EQ(json_u64(down, "rx"), 1u);
+    EXPECT_EQ(json_u64(down, "tx"), 0u);
+
+    // clear down 不应取消上行延迟发送。
+    ASSERT_EQ(ctl_cmd("set up delay 30", 1), std::vector<std::string> { "OK" });
+    send_udp(client, proxy_addr(), payload(2));
+    EXPECT_TRUE(recv_udp(server, 2s).has_value());
+}
+
+TEST_F(ProxyFixture, ResetCancelsDelayedSendAcrossRelearn)
+{
+    auto relay_src = learn_client();
+    ASSERT_EQ(ctl_cmd("set down delay 200", 1), std::vector<std::string> { "OK" });
+    send_udp(server, relay_src, payload(1));
+    EXPECT_EQ(json_u64(stats_line("down"), "delayed"), 1u);
+    ASSERT_EQ(ctl_cmd("reset", 1), std::vector<std::string> { "OK" });
+
+    // 在旧 timer due 前重新学习 client，排除“未学习 client 天然丢弃”的假阳性。
+    relay_src = learn_client();
+    send_udp(server, relay_src, payload(2));
+    const auto got = recv_udp(client, 2s);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(*got, payload(2));
+    EXPECT_FALSE(recv_udp(client, 350ms).has_value());
+    const auto down = stats_line("down");
+    EXPECT_EQ(json_u64(down, "rx"), 1u);
+    EXPECT_EQ(json_u64(down, "tx"), 1u);
 }
 
 } // namespace

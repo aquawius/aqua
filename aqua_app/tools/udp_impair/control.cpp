@@ -3,6 +3,7 @@
 #include <spdlog/spdlog.h>
 
 #include <charconv>
+#include <cmath>
 #include <istream>
 #include <sstream>
 #include <system_error>
@@ -17,7 +18,7 @@ bool parse_double(const std::string& tok, double& out)
     const auto* first = tok.data();
     const auto* last = tok.data() + tok.size();
     const auto res = std::from_chars(first, last, out);
-    return res.ec == std::errc {} && res.ptr == last;
+    return res.ec == std::errc {} && res.ptr == last && std::isfinite(out);
 }
 
 bool parse_u64(const std::string& tok, std::uint64_t& out)
@@ -59,10 +60,12 @@ std::string err(const std::string& reason)
 
 } // namespace
 
-CommandHandler::CommandHandler(ImpairEngine& engine, DiscardHook discard, ResetHook on_reset)
+CommandHandler::CommandHandler(ImpairEngine& engine, DiscardHook discard, ResetHook on_reset,
+    ClearHook on_clear)
     : engine_(engine)
     , discard_(std::move(discard))
     , on_reset_(std::move(on_reset))
+    , on_clear_(std::move(on_clear))
 {
 }
 
@@ -137,6 +140,9 @@ std::vector<std::string> CommandHandler::handle_set(const std::vector<std::strin
 
 std::vector<std::string> CommandHandler::handle(const std::string& line, double now_ms)
 {
+    if (!std::isfinite(now_ms)) {
+        return { err("now_ms must be finite") };
+    }
     const auto tok = tokenize(line);
     if (tok.empty()) {
         return {};
@@ -164,6 +170,9 @@ std::vector<std::string> CommandHandler::handle(const std::string& line, double 
         const auto discarded = engine_.clear(dir);
         if (discard_ && !discarded.empty()) {
             discard_(discarded);
+        }
+        if (on_clear_) {
+            on_clear_(dir);
         }
         return { "OK" };
     }

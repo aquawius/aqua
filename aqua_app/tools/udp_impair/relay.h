@@ -25,14 +25,24 @@ public:
 
     void discard(const std::vector<std::uint64_t>& ids);
     void clear_pending();
+    void clear_direction(Direction dir);
 
 private:
+    struct DelayedSend {
+        std::uint64_t id;
+        std::shared_ptr<asio::steady_timer> timer;
+    };
+
+    void cancel_delayed(Direction dir);
+    void cancel_delayed(Direction dir, std::uint64_t id);
+    void invalidate(Direction dir);
     void start_receive();
     void on_receive(const asio::error_code& ec, std::size_t n);
     void handle_events(Direction dir, const std::vector<Event>& events, double now_ms);
     void send_packet(Direction dir, std::shared_ptr<const std::vector<std::uint8_t>> pkt,
-        asio::ip::udp::endpoint dest);
-    void schedule_send(Direction dir, std::shared_ptr<const std::vector<std::uint8_t>> pkt,
+        asio::ip::udp::endpoint dest, std::uint64_t generation);
+    void schedule_send(Direction dir, std::uint64_t id,
+        std::shared_ptr<const std::vector<std::uint8_t>> pkt,
         asio::ip::udp::endpoint dest, double delay_ms);
     void arm_drain(Direction dir, double now_ms);
 
@@ -49,6 +59,9 @@ private:
     std::map<std::uint64_t, std::shared_ptr<const std::vector<std::uint8_t>>> pending_;
     std::uint64_t next_id_ = 1;
     std::array<asio::steady_timer, 2> drain_timers_;
+    // 延迟发送 timer 必须可取消；generation 同时阻止取消前已排队的回调影响新代次。
+    std::array<std::vector<DelayedSend>, 2> delayed_sends_;
+    std::array<std::uint64_t, 2> generations_ { 0, 0 };
 };
 
 } // namespace aqua::impair

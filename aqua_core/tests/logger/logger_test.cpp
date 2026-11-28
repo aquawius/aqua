@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,6 +37,57 @@ TEST(LogTest, LogLevelNames)
     EXPECT_STREQ(aqua::log_level_name(aqua::LogLevel::Warn), "warn");
     EXPECT_STREQ(aqua::log_level_name(aqua::LogLevel::Error), "error");
     EXPECT_STREQ(aqua::log_level_name(aqua::LogLevel::Fatal), "fatal");
+}
+
+TEST(LogTest, LogQuoteEscapesControlCharactersAndPreservesUtf8)
+{
+    EXPECT_EQ(aqua::log_quote("plain UTF-8: \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x8E\xA7"),
+        "plain UTF-8: \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x8E\xA7");
+    EXPECT_EQ(aqua::log_quote("quote=\" slash=\\ line=\n return=\r tab=\t esc=\x1B"),
+        "quote=\\\" slash=\\\\ line=\\n return=\\r tab=\\t esc=\\x1B");
+    EXPECT_EQ(aqua::log_quote(std::string("\0\b\f\v\x1F\x7F", 6)), "\\x00\\x08\\x0C\\x0B\\x1F\\x7F");
+    // U+0080..U+009F 也是控制字符，但正常 UTF-8 的续字节不能被当成单字节控制字符。
+    EXPECT_EQ(aqua::log_quote("\xC2\x85\xC2\x9F"), "\\x85\\x9F");
+    EXPECT_EQ(aqua::log_quote("\xC4\xB8\xE4\xB8\xAD"), "\xC4\xB8\xE4\xB8\xAD");
+}
+
+TEST(LogTest, MaliciousClientNameCannotForgeLogLines)
+{
+    const auto path = (std::filesystem::current_path() / "aqua_log_quote_regression.log").string();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    // 模拟远端 client_name：引号、日志字段、换行、TAB、ANSI 转义及 NUL。
+    const char malicious[] = "evil\"\r\n level=error\t\x1B[31mforged\x00";
+    const std::string malicious_text(malicious, sizeof(malicious) - 1);
+    const std::string quoted = aqua::log_quote(malicious_text);
+    EXPECT_EQ(quoted, "evil\\\"\\r\\n level=error\\t\\x1B[31mforged\\x00");
+    aqua::init_logger(path);
+    aqua::set_log_level(aqua::LogLevel::Info);
+    aqua::log_info(std::string("client_name=\"") + quoted + "\"");
+
+    std::ifstream in(path, std::ios::binary);
+    ASSERT_TRUE(in.good()) << "file was not created: " << path;
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    EXPECT_EQ(std::count(content.begin(), content.end(), '\n'), 1);
+#ifdef _WIN32
+    ASSERT_FALSE(content.empty());
+    EXPECT_EQ(content.back(), '\n');
+    content.pop_back(); // Windows 文件 sink 的行尾是 CRLF，不属于被记录消息。
+    if (!content.empty() && content.back() == '\r') {
+        content.pop_back();
+    }
+#endif
+    EXPECT_EQ(content.find('\r'), std::string::npos);
+    EXPECT_EQ(content.find('\t'), std::string::npos);
+    EXPECT_EQ(content.find('\x1B'), std::string::npos);
+    EXPECT_NE(content.find("client_name=\"evil\\\"\\r\\n level=error\\t\\x1B[31mforged\\x00\""),
+        std::string::npos);
+
+    aqua::init_logger();
+    std::filesystem::remove(path, ec);
 }
 
 TEST(LogTest, SetLevelAndLog)

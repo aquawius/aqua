@@ -20,8 +20,10 @@ class CommandHandler {
 public:
     using DiscardHook = std::function<void(const std::vector<std::uint64_t>&)>;
     using ResetHook = std::function<void()>;
+    using ClearHook = std::function<void(Direction)>;
 
-    CommandHandler(ImpairEngine& engine, DiscardHook discard, ResetHook on_reset);
+    CommandHandler(ImpairEngine& engine, DiscardHook discard, ResetHook on_reset,
+        ClearHook on_clear = { });
 
     std::vector<std::string> handle(const std::string& line, double now_ms);
 
@@ -31,6 +33,7 @@ private:
     ImpairEngine& engine_;
     DiscardHook discard_;
     ResetHook on_reset_;
+    ClearHook on_clear_;
 };
 
 // localhost-only TCP 控制端口；每行一条命令，ERR 不断连接。
