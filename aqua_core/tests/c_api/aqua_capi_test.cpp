@@ -8,6 +8,8 @@
 #include "aqua_capi_config.h"
 // JNI DoubleArray 负载的装配实现：Android 的 nativeCreate 与 host 测试共用。
 #include "aqua_capi_jni_config.h"
+// JNI 字符串边界转换：与 Android nativeCreate 共用同一份实现。
+#include "aqua_capi_jni_string.h"
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_route.h"
@@ -301,6 +303,43 @@ TEST(AquaCapiTest, JniPayloadWithoutInitialDeviceFollowsSystem)
     EXPECT_STREQ(parsed.device_storage, "");
 }
 
+TEST(AquaCapiTest, JniUtf16ConversionUsesStandardUtf8)
+{
+    const std::u16string input = { u'A', u'\u4E2D',
+        static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) };
+    std::string output;
+    ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+        input.data(), input.size(), output));
+    EXPECT_EQ(output, std::string("A\xE4\xB8\xAD\xF0\x9F\x98\x80", 8));
+}
+
+TEST(AquaCapiTest, JniUtf16ConversionRejectsEmbeddedNul)
+{
+    const std::u16string input = { u'a', u'b', u'\0', u'c', u'd' };
+    std::string output = "old";
+    EXPECT_FALSE(aqua::capi::detail::utf16_to_utf8(
+        input.data(), input.size(), output));
+    EXPECT_TRUE(output.empty());
+}
+
+TEST(AquaCapiTest, JniUtf16ConversionReplacesUnpairedSurrogates)
+{
+    const std::u16string input = { u'A', static_cast<char16_t>(0xD800), u'B',
+        static_cast<char16_t>(0xDC00), u'C' };
+    std::string output;
+    ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+        input.data(), input.size(), output));
+    EXPECT_EQ(output, std::string("A\xEF\xBF\xBD" "B\xEF\xBF\xBD" "C", 9));
+}
+
+TEST(AquaCapiTest, JniUtf8ConversionRoundTripsSupplementaryCharacters)
+{
+    const std::string utf8 = "A\xE4\xB8\xAD\xF0\x9F\x98\x80";
+    const auto utf16 = aqua::capi::detail::utf8_to_utf16(utf8);
+    EXPECT_EQ(utf16, (std::u16string { u'A', u'\u4E2D',
+        static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) }));
+}
+
 TEST(AquaCapiTest, NullHandleQueriesAreSafe)
 {
     EXPECT_EQ(aqua_client_get_state(nullptr), -1);
@@ -378,11 +417,11 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     aqua_client_notify_devices_changed(client, nullptr, 0);
 
     // 控制面连接失败：runtime 一次性，handle 落到 Stopped，只能 destroy 重建。
-    // 网络类失败没有结构化原因（last_error 为空），App 用自己的兜底文案。
+    // runtime 的结构化失败原因必须原样穿过 C API，供 JNI/App 展示。
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
-    EXPECT_EQ(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
-    EXPECT_STREQ(err_buf, "");
+    EXPECT_GT(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
+    EXPECT_STRNE(err_buf, "");
 
     EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
     EXPECT_EQ(aqua_client_stop(client), AQUA_OK);

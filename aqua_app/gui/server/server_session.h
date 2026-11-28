@@ -86,6 +86,10 @@ struct ServerSnapshot {
     ServerPhase phase = ServerPhase::Idle;
     std::string status_detail; // 人话（"运行中" / "启动失败：…"）
     bool live = false;         // 有正在跑的运行时（phase == Running）
+    // 诊断线程独立存活标记：线程异常后 live 仍可为 true，但旧快照不得继续
+    // 冒充实时值。UI 只渲染 diagnostics_live 的读数与会话列表。
+    bool diagnostics_live = false;
+    std::string diagnostics_error;
 
     aqua::diagnostics::ServerDiagnosticsSnapshot diag {};
     ServerRates rates {};

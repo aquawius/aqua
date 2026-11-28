@@ -132,6 +132,7 @@ void ServerSession::stop()
             snapshot_.phase = ServerPhase::Stopping;
             snapshot_.status_detail = "正在停止…";
             snapshot_.live = false;
+            snapshot_.diagnostics_live = false;
         }
     }
     // 必须让 io_context **继续跑**：teardown 里 UdpTransport::stop() 是把
@@ -197,6 +198,9 @@ void ServerSession::publish(ServerPhase phase, std::string detail)
     snapshot_.phase = phase;
     snapshot_.status_detail = std::move(detail);
     snapshot_.live = (phase == ServerPhase::Running);
+    if (phase != ServerPhase::Running) {
+        snapshot_.diagnostics_live = false;
+    }
 }
 
 void ServerSession::publish_running(const aqua::runtime::ServerRuntimeConfig& config,
@@ -212,6 +216,8 @@ void ServerSession::publish_running(const aqua::runtime::ServerRuntimeConfig& co
     }
     snapshot_.phase = ServerPhase::Running;
     snapshot_.live = true;
+    snapshot_.diagnostics_live = false; // 等诊断线程发布第一份新快照
+    snapshot_.diagnostics_error.clear();
     snapshot_.status_detail = "运行中";
     snapshot_.control_endpoint = build_control_endpoint(config, served);
     snapshot_.udp_bind = build_udp_bind(config, port != 0 ? port : config.udp_port, served);
@@ -470,12 +476,13 @@ void ServerSession::worker_main_impl()
                 }
                 {
                     std::lock_guard lock(mutex_);
-                    if (snapshot_.phase == ServerPhase::Running
-                        || snapshot_.phase == ServerPhase::Stopping) {
+                    if (snapshot_.phase == ServerPhase::Running) {
                         snapshot_.diag = current;
                         snapshot_.rates = rates;
                         snapshot_.sessions = session_rows;
                         snapshot_.uptime_s = std::chrono::duration<double>(now - started_at).count();
+                        snapshot_.diagnostics_live = true;
+                        snapshot_.diagnostics_error.clear();
                     }
                 }
                 prev = current;
@@ -489,10 +496,33 @@ void ServerSession::worker_main_impl()
                 }
             }
             } catch (const std::exception& e) {
-                aqua::log_error_fmt("event=gui.diagnostics_thread_failed err=\"{}\"",
-                    aqua::log_quote(e.what()));
+                try {
+                    const std::string message = std::string("诊断线程异常：") + e.what();
+                    aqua::log_error_fmt("event=gui.diagnostics_thread_failed err=\"{}\"",
+                        aqua::log_quote(e.what()));
+                    std::lock_guard lock(mutex_);
+                    if (snapshot_.phase == ServerPhase::Running) {
+                        snapshot_.diagnostics_live = false;
+                        snapshot_.diagnostics_error = message;
+                    }
+                } catch (...) {
+                    // 连错误文本都分配不出来时也必须让 UI 停止展示旧快照。
+                    try {
+                        std::lock_guard lock(mutex_);
+                        snapshot_.diagnostics_live = false;
+                    } catch (...) {
+                    }
+                }
             } catch (...) {
-                aqua::log_error("event=gui.diagnostics_thread_failed err=unknown_exception");
+                try {
+                    aqua::log_error("event=gui.diagnostics_thread_failed err=unknown_exception");
+                    std::lock_guard lock(mutex_);
+                    if (snapshot_.phase == ServerPhase::Running) {
+                        snapshot_.diagnostics_live = false;
+                        snapshot_.diagnostics_error = "诊断线程异常（未知原因，详见运行日志）";
+                    }
+                } catch (...) {
+                }
             }
         });
 
@@ -570,6 +600,8 @@ void ServerSession::worker_main_impl()
 void ServerSession::reset_run_snapshot_locked()
 {
     snapshot_.live = false;
+    snapshot_.diagnostics_live = false;
+    snapshot_.diagnostics_error.clear();
     snapshot_.sessions.clear();
     snapshot_.rates = ServerRates { };
     // 快照字段不能跨 run 残留：即使 UI 用 live 门控，下一轮启动到第一份

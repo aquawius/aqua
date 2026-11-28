@@ -158,6 +158,7 @@ class AquaController(
 
     // 切换/错误事件检测基准（主线程独占）。
     private var lastSwitchSeq = -1
+    private var lastSwitchOutcome: AquaSwitchOutcome? = null
     private var lastAudioErrorEpoch = -1L
     private var playbackErrorActive = false
     private var audioErrorText = ""
@@ -384,13 +385,21 @@ class AquaController(
                 val newClient = AquaClient(snapshot)
                 client = newClient
                 val rc = newClient.connect()
+                if (userDisconnected) {
+                    newClient.stop()
+                    appendLog("连接已被取消")
+                    onMain { state = AquaRuntimeState.STOPPED }
+                    return@submit
+                }
                 if (rc != AquaClient.STATUS_OK) {
                     val nativeReason = newClient.lastError()
-                    // 配置类失败（native 给出了可读原因）重试也没用；网络/设备类
-                    // 失败没有原因串，允许自动重连继续退避。句柄根本没建起来
-                    // （state 仍为 CREATED）也不重试，否则会永久空转。
-                    reconnectAllowed = nativeReason.isBlank() &&
-                        newClient.state() != AquaRuntimeState.CREATED
+                    // 初次 start 失败一律保守 fail-fast：native 已给出可读原因时，
+                    // 确定性拒绝/配置错误不每 3 秒重试。已经建立过会话后的重连
+                    // 仍保留退避重试，避免服务器重启期间一次失败就永久放弃。
+                    reconnectAllowed = reconnect || (
+                        nativeReason.isBlank() &&
+                            newClient.state() != AquaRuntimeState.CREATED
+                        )
                     val reason = nativeReason.ifBlank {
                         val err = newClient.lastAudioError()
                         if (err != AquaAudioError.NONE) {
@@ -403,10 +412,6 @@ class AquaController(
                         lastError = reason
                         appendLog("连接失败: $reason")
                     }
-                } else if (userDisconnected) {
-                    newClient.stop()
-                    appendLog("连接已被取消")
-                    onMain { state = AquaRuntimeState.STOPPED }
                 } else {
                     val resync = lastFullDeviceIds.copyOf()
                     if (resync.isNotEmpty()) {
@@ -428,11 +433,14 @@ class AquaController(
 
     /** 断开（后台 stop，非阻塞返回）。stop 后句柄保留到下次 connect。 */
     fun disconnect() {
-        if (!isRunning && !connecting && !stopping) return
+        val pendingReconnect = state == AquaRuntimeState.STOPPED && willAutoReconnect
+        if (!isRunning && !connecting && !stopping && !pendingReconnect) return
         userDisconnected = true
+        reconnectAllowed = false
+        stopDetectedAtMs = 0L
         stopping = true
         lastError = ""
-        appendLog("断开连接")
+        appendLog(if (pendingReconnect) "取消自动重连" else "断开连接")
         isRunning = false
         submit {
             try {
@@ -440,6 +448,7 @@ class AquaController(
             } finally {
                 onMain {
                     stopping = false
+                    clientTerminal = true
                     if (!isRunning) state = AquaRuntimeState.STOPPED
                 }
             }
@@ -546,6 +555,7 @@ class AquaController(
             streamPlaybackDeviceId = ""
             switchNotice = null
             lastSwitchSeq = -1
+            lastSwitchOutcome = null
             absorbNextDeviceChange = false
             lastAudioErrorEpoch = -1L
             playbackErrorActive = false
@@ -634,6 +644,18 @@ class AquaController(
         submit {
             val current = client ?: return@submit
             val rc = current.setPlaybackDevice(deviceId)
+            if (rc == AquaClient.STATUS_SWITCH_PENDING) {
+                // 回滚重试由 core 的 500ms supervision tick 继续驱动；这里不是失败。
+                // 记录当前序号，后续 poll 用最终 switch_seq/outcome 通知用户。
+                val diag = current.diagnostics()
+                onMain {
+                    diag?.switchSeq?.let { lastSwitchSeq = it }
+                    lastSwitchOutcome = diag?.switchOutcome
+                    showSwitchNotice("设备切换重试中")
+                    appendLog("播放设备切换：重试中")
+                }
+                return@submit
+            }
             if (rc != AquaClient.STATUS_OK) {
                 appendLog("切换播放设备失败（返回码 $rc）")
                 return@submit
@@ -642,6 +664,7 @@ class AquaController(
             val outcome = diag?.switchOutcome
             onMain {
                 diag?.switchSeq?.let { lastSwitchSeq = it }
+                lastSwitchOutcome = outcome
                 // 只有真正换了输出才压掉一次设备变化通知；失败/回滚没有
                 // 设备变化，不能把下一次真实的插拔事件误吞掉。
                 absorbNextDeviceChange = outcome == AquaSwitchOutcome.SWITCHED ||
@@ -661,9 +684,11 @@ class AquaController(
     }
 
     private fun detectSwitchDegradation(snapshot: AquaDiagnostics): Boolean {
-        val seqChanged = lastSwitchSeq >= 0 && snapshot.switchSeq != lastSwitchSeq
+        val changed = lastSwitchSeq >= 0 &&
+            (snapshot.switchSeq != lastSwitchSeq || snapshot.switchOutcome != lastSwitchOutcome)
         lastSwitchSeq = snapshot.switchSeq
-        if (!isRunning || !seqChanged) return false
+        lastSwitchOutcome = snapshot.switchOutcome
+        if (!isRunning || !changed) return false
         return when (snapshot.switchOutcome) {
             AquaSwitchOutcome.SWITCHED -> {
                 showSwitchNotice("播放设备已切换")

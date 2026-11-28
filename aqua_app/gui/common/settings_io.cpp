@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -181,6 +182,22 @@ bool parse_setting_int(const std::string& text, long& out)
     // 溢出：strtol 返回 LONG_MAX/MIN 并置 errno=ERANGE。不检查的话
     // "99999999999999999999" 会被 clamp 悄悄改成一个看似合法的上限值。
     if (errno == ERANGE) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+bool parse_setting_uint32(const std::string& text, std::uint32_t& out)
+{
+    if (text.empty()) {
+        return false;
+    }
+    std::uint32_t value = 0;
+    const char* const begin = text.data();
+    const char* const end = begin + text.size();
+    const auto result = std::from_chars(begin, end, value, 10);
+    if (result.ec != std::errc {} || result.ptr != end) {
         return false;
     }
     out = value;

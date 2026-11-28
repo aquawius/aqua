@@ -45,6 +45,8 @@ WASAPI/AAudio 后端契约、采集与播放切换的差异、预算与重试、
 - `default_format` 返回端点的 shared-mode **混音格式**（`GetMixFormat`）对应的 `AudioFormat`。
   它不启动音频流，仅用于启动期格式探测与诊断。
 - 设备 id 是 WASAPI endpoint id；`enumerate` 成功路径日志为 trace，避免 500ms 轮询淹掉 debug。
+- 桌面 client GUI 每 5 s 枚举一次；枚举失败时保留上次成功快照和用户选择，不向 core
+  推送空集，并在界面显示节流后的错误。
 
 ### 2.3 Android（AAudio）
 

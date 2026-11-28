@@ -19,6 +19,7 @@
 
 #include "../../aqua_capi_internal.h"
 #include "../../aqua_capi_jni_config.h"
+#include "../../aqua_capi_jni_string.h"
 
 #include <android/log.h>
 
@@ -40,32 +41,50 @@ using aqua::capi::detail::kConfigPayloadSize;
 using aqua::capi::detail::ParsedConfig;
 using aqua::capi::detail::parse_config_payload;
 
-// GetStringUTFChars / ReleaseStringUTFChars 的 RAII：任何退出路径都 Release。
-class UtfChars {
+// GetStringChars / ReleaseStringChars 的 RAII：拿到 Java 的 UTF-16 码元，显式转
+// 标准 UTF-8 后再交给 C API。任何退出路径都 Release。
+class Utf16Chars {
 public:
-    UtfChars(JNIEnv* env, jstring str) noexcept
+    Utf16Chars(JNIEnv* env, jstring str) noexcept
         : env_(env)
         , str_(str)
-        , chars_(str != nullptr ? env->GetStringUTFChars(str, nullptr) : nullptr)
+        , length_(str != nullptr ? env->GetStringLength(str) : 0)
+        , chars_(str != nullptr ? env->GetStringChars(str, nullptr) : nullptr)
     {
     }
-    ~UtfChars()
+    ~Utf16Chars()
     {
         if (chars_ != nullptr) {
-            env_->ReleaseStringUTFChars(str_, chars_);
+            env_->ReleaseStringChars(str_, chars_);
         }
     }
-    UtfChars(const UtfChars&) = delete;
-    UtfChars& operator=(const UtfChars&) = delete;
+    Utf16Chars(const Utf16Chars&) = delete;
+    Utf16Chars& operator=(const Utf16Chars&) = delete;
 
-    [[nodiscard]] const char* get() const noexcept { return chars_; }
+    [[nodiscard]] const jchar* get() const noexcept { return chars_; }
+    [[nodiscard]] jsize length() const noexcept { return length_; }
     [[nodiscard]] explicit operator bool() const noexcept { return chars_ != nullptr; }
 
 private:
     JNIEnv* env_;
     jstring str_;
-    const char* chars_;
+    jsize length_;
+    const jchar* chars_;
 };
+
+jstring new_string_utf8(JNIEnv* env, std::string_view text)
+{
+    try {
+        const auto utf16 = aqua::capi::detail::utf8_to_utf16(text);
+        std::vector<jchar> chars(utf16.begin(), utf16.end());
+        if (chars.empty()) {
+            return env->NewStringUTF(""); // 空串不存在 Modified UTF-8 歧义
+        }
+        return env->NewString(chars.data(), static_cast<jsize>(chars.size()));
+    } catch (...) {
+        return nullptr; // OOM：保留 JNI 的 pending OutOfMemoryError
+    }
+}
 
 // jlong 来自 Java，可被伪造或引用已 destroy 的实例：统一经 magic 浅校验。
 aqua_client_t* as_client(jlong handle) noexcept
@@ -342,36 +361,62 @@ jlong nativeCreate(JNIEnv* env, jobject, jstring server_ip, jstring client_name,
     if (server_ip == nullptr || payload == nullptr) {
         return 0;
     }
-    const UtfChars server_ip_utf(env, server_ip);
-    if (!server_ip_utf) {
-        return 0; // OOM 已抛出
-    }
-    const UtfChars client_name_utf(env, client_name);
-    if (client_name != nullptr && !client_name_utf) {
-        return 0;
-    }
-    const jsize length = env->GetArrayLength(payload);
-    if (length != static_cast<jsize>(kConfigPayloadSize)) {
-        __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
-            "event=jni.config_rejected reason=length actual=%d expected=%zu",
-            static_cast<int>(length), kConfigPayloadSize);
-        return 0;
-    }
-    std::array<jdouble, kConfigPayloadSize> values { };
-    env->GetDoubleArrayRegion(payload, 0, length, values.data());
-    if (env->ExceptionCheck()) {
-        return 0;
-    }
+    try {
+        const Utf16Chars server_ip_utf(env, server_ip);
+        if (!server_ip_utf) {
+            return 0; // OOM 已抛出
+        }
+        std::string server_ip_utf8;
+        if (!aqua::capi::detail::utf16_to_utf8(server_ip_utf.get(),
+                static_cast<std::size_t>(server_ip_utf.length()), server_ip_utf8)) {
+            __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+                "event=jni.config_rejected reason=server_ip_nul");
+            return 0;
+        }
 
-    ParsedConfig parsed;
-    const auto check = parse_config_payload(values.data(), kConfigPayloadSize,
-        server_ip_utf.get(), client_name_utf.get(), parsed);
-    if (check != ConfigPayloadCheck::Ok) {
+        std::string client_name_utf8;
+        const char* client_name_utf8_ptr = nullptr;
+        if (client_name != nullptr) {
+            const Utf16Chars client_name_utf(env, client_name);
+            if (!client_name_utf) {
+                return 0;
+            }
+            if (!aqua::capi::detail::utf16_to_utf8(client_name_utf.get(),
+                    static_cast<std::size_t>(client_name_utf.length()), client_name_utf8)) {
+                __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+                    "event=jni.config_rejected reason=client_name_nul");
+                return 0;
+            }
+            client_name_utf8_ptr = client_name_utf8.c_str();
+        }
+
+        const jsize length = env->GetArrayLength(payload);
+        if (length != static_cast<jsize>(kConfigPayloadSize)) {
+            __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+                "event=jni.config_rejected reason=length actual=%d expected=%zu",
+                static_cast<int>(length), kConfigPayloadSize);
+            return 0;
+        }
+        std::array<jdouble, kConfigPayloadSize> values { };
+        env->GetDoubleArrayRegion(payload, 0, length, values.data());
+        if (env->ExceptionCheck()) {
+            return 0;
+        }
+
+        ParsedConfig parsed;
+        const auto check = parse_config_payload(values.data(), kConfigPayloadSize,
+            server_ip_utf8.c_str(), client_name_utf8_ptr, parsed);
+        if (check != ConfigPayloadCheck::Ok) {
+            __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
+                "event=jni.config_rejected reason=%s", config_payload_check_name(check));
+            return 0;
+        }
+        return reinterpret_cast<jlong>(aqua_client_create(&parsed.config));
+    } catch (...) {
         __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
-            "event=jni.config_rejected reason=%s", config_payload_check_name(check));
+            "event=jni.create_failed reason=exception");
         return 0;
     }
-    return reinterpret_cast<jlong>(aqua_client_create(&parsed.config));
 }
 
 jint nativeStart(JNIEnv*, jobject, jlong handle)
@@ -408,25 +453,25 @@ jstring nativeGetLastError(JNIEnv* env, jobject, jlong handle)
 {
     auto* client = as_client(handle);
     if (client == nullptr) {
-        return env->NewStringUTF("");
+        return new_string_utf8(env, "");
     }
     char size_probe = '\0';
     const int required = aqua_client_get_last_error(client, &size_probe, 1);
     if (required <= 0) {
-        return env->NewStringUTF("");
+        return new_string_utf8(env, "");
     }
     std::string text(static_cast<std::size_t>(required) + 1, '\0');
     const int written = aqua_client_get_last_error(client, text.data(), required + 1);
     if (written < 0) {
-        return env->NewStringUTF("");
+        return new_string_utf8(env, "");
     }
     text.resize(static_cast<std::size_t>(written));
-    return env->NewStringUTF(text.c_str());
+    return new_string_utf8(env, text.c_str());
 }
 
 jstring nativeGetVersion(JNIEnv* env, jobject)
 {
-    return env->NewStringUTF(aqua_version());
+    return new_string_utf8(env, aqua_version());
 }
 
 // 连接结果：[session_id, advertised_port, encoding, channels, sample_rate,
@@ -477,7 +522,7 @@ jobjectArray nativeGetUdpAddresses(JNIEnv* env, jobject, jlong handle)
     if (array == nullptr) {
         return nullptr;
     }
-    const jstring advertised = env->NewStringUTF(result.advertised_udp_address);
+    const jstring advertised = new_string_utf8(env, result.advertised_udp_address);
     if (env->ExceptionCheck()) {
         return array;
     }
@@ -485,7 +530,7 @@ jobjectArray nativeGetUdpAddresses(JNIEnv* env, jobject, jlong handle)
     if (env->ExceptionCheck()) {
         return array;
     }
-    const jstring learned = env->NewStringUTF(result.learned_udp_address);
+    const jstring learned = new_string_utf8(env, result.learned_udp_address);
     if (env->ExceptionCheck()) {
         return array;
     }
@@ -582,7 +627,7 @@ jobjectArray nativeGetDeviceIds(JNIEnv* env, jobject, jlong handle)
     if (array == nullptr) {
         return nullptr;
     }
-    const jstring requested = env->NewStringUTF(snapshot.requested_device_id);
+    const jstring requested = new_string_utf8(env, snapshot.requested_device_id);
     if (env->ExceptionCheck()) {
         return array;
     }
@@ -590,7 +635,7 @@ jobjectArray nativeGetDeviceIds(JNIEnv* env, jobject, jlong handle)
     if (env->ExceptionCheck()) {
         return array;
     }
-    const jstring stream = env->NewStringUTF(snapshot.stream_device_id);
+    const jstring stream = new_string_utf8(env, snapshot.stream_device_id);
     if (env->ExceptionCheck()) {
         return array;
     }

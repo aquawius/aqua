@@ -40,6 +40,9 @@ struct DeviceCache {
     std::vector<std::string> names { "系统默认（跟随）" };
     std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
     bool platform_supported = true;
+    // 枚举失败不能伪装成“设备全没了”：保留上次成功快照与用户选择，只报告错误。
+    std::string enumeration_error;
+    double last_error_log_at = -1000.0;
     double last_refresh = -1000.0;
     // 上一次推给 core 的 id 集合（热插拔检测；不含 index 0 的"系统默认"占位）。
     // has_notified = false 时只记基线、不推送——否则首次枚举就会被当成"变化"。
@@ -47,14 +50,14 @@ struct DeviceCache {
     bool has_notified = false;
 };
 
-void refresh_devices(DeviceCache& cache)
+bool refresh_devices(DeviceCache& cache)
 {
     const double now = ImGui::GetTime();
     // 5 s：设备枚举走 COM + WASAPI endpoint 遍历，本身不是零成本（每次都是几十个
     // 属性的跨进程查询），2 s 一次在空闲界面上就是可测的周期性尖峰。插拔设备的
     // 感知延迟从 2 s 变成 5 s 没有实际影响。
     if (now - cache.last_refresh < 5.0) {
-        return;
+        return false;
     }
     cache.last_refresh = now;
 
@@ -62,28 +65,32 @@ void refresh_devices(DeviceCache& cache)
         if (cache.manager == nullptr) {
             cache.manager = aqua::audio::create_device_manager();
         }
-        cache.names.clear();        cache.ids.clear();
-        cache.names.emplace_back("系统默认（跟随）");
-        cache.ids.emplace_back(); // 空 id = 平台默认设备（AudioRoute::follow_system）
         if (cache.manager == nullptr) {
             cache.platform_supported = false;
-            cache.names.emplace_back("（当前平台没有音频后端）");
-            cache.ids.emplace_back();
-            return;
+            cache.enumeration_error.clear();
+            return false;
         }
-        cache.platform_supported = true;
+        std::vector<std::string> names { "系统默认（跟随）" };
+        std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
         for (const aqua::audio::AudioDevice& dev : cache.manager->enumerate(aqua::audio::AudioDeviceDirection::OUTPUT)) {
-            cache.names.push_back(dev.name);
-            cache.ids.push_back(dev.id);
+            names.push_back(dev.name);
+            ids.push_back(dev.id);
         }
+        // 只有完整成功才替换快照；失败路径不得清空列表或用户选择。
+        cache.names = std::move(names);
+        cache.ids = std::move(ids);
+        cache.platform_supported = true;
+        cache.enumeration_error.clear();
+        return true;
     } catch (const std::exception& e) {
-        cache.platform_supported = false;
-        cache.names.clear();
-        cache.ids.clear();
-        cache.names.emplace_back("系统默认（跟随）");
-        cache.ids.emplace_back();
-        cache.names.emplace_back(std::string("（设备枚举失败：") + e.what() + "）");
-        cache.ids.emplace_back();
+        cache.enumeration_error = e.what();
+        if (now - cache.last_error_log_at >= 5.0) {
+            cache.last_error_log_at = now;
+            log_buffer().append(kLogWarn,
+                std::string("audio device enumeration failed; keeping last snapshot: ")
+                + e.what());
+        }
+        return false;
     }
 }
 
@@ -233,10 +240,8 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
 void poll_audio_devices(UiState& s)
 {
     DeviceCache& cache = conn_panel_state().devices;
-    const double refreshed_at = cache.last_refresh;
-    refresh_devices(cache);
-    if (cache.last_refresh == refreshed_at) {
-        return; // 本帧没到枚举时刻
+    if (!refresh_devices(cache)) {
+        return; // 本帧没到枚举时刻，或枚举失败：失败时不推 core、不清用户选择
     }
 
     // 当前集合（跳过 index 0 的"系统默认（跟随）"占位，那不是物理设备）。
@@ -542,6 +547,12 @@ void draw_connection_card(UiState& s)
         } else {
             ImGui::SetTooltip("本次连接使用的输出设备；「系统默认」= 跟随系统默认输出。");
         }
+    }
+    if (!devices.enumeration_error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, semantic_warn());
+        ImGui::TextWrapped("设备枚举失败：%s（%s）", devices.enumeration_error.c_str(),
+            devices.names.size() > 1 ? "保留上次成功列表" : "暂用系统默认");
+        ImGui::PopStyleColor();
     }
 
     if (switching) {

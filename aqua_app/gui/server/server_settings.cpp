@@ -167,6 +167,10 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
         const std::string* v = find(key);
         return v != nullptr && parse_setting_int(*v, out);
     };
+    const auto as_uint32 = [&find](const char* key, std::uint32_t& out) {
+        const std::string* v = find(key);
+        return v != nullptr && parse_setting_uint32(*v, out);
+    };
     const auto as_double = [&find](const char* key, double& out) {
         const std::string* v = find(key);
         return v != nullptr && parse_setting_double(*v, out);
@@ -308,13 +312,13 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
         }
     }
     if (!overrides.session_timeout) {
-        if (long v = 0; as_int("session_timeout_ms", v)) {
-            s.session_timeout_ms = static_cast<int>(std::clamp<long>(v, 1, 3'600'000));
+        if (std::uint32_t v = 0; as_uint32("session_timeout_ms", v)) {
+            s.session_timeout_ms = std::max<std::uint32_t>(1U, v);
         }
     }
     if (!overrides.session_reap_interval) {
-        if (long v = 0; as_int("session_reap_interval_ms", v)) {
-            s.session_reap_interval_ms = static_cast<int>(std::clamp<long>(v, 1, 3'600'000));
+        if (std::uint32_t v = 0; as_uint32("session_reap_interval_ms", v)) {
+            s.session_reap_interval_ms = std::max<std::uint32_t>(1U, v);
         }
     }
 
@@ -377,8 +381,8 @@ bool save_server_settings(ServerUiState& s)
     appendf(text, "default_pcm_packet_ms=%.3f\n", s.default_pcm_packet_ms);
     appendf(text, "default_opus_packet_ms=%.3f\n", s.default_opus_packet_ms);
     appendf(text, "default_opus_kbps=%u\n", s.default_opus_kbps);
-    appendf(text, "session_timeout_ms=%d\n", s.session_timeout_ms);
-    appendf(text, "session_reap_interval_ms=%d\n", s.session_reap_interval_ms);
+    appendf(text, "session_timeout_ms=%u\n", static_cast<unsigned>(s.session_timeout_ms));
+    appendf(text, "session_reap_interval_ms=%u\n", static_cast<unsigned>(s.session_reap_interval_ms));
 
     const std::string path = settings_file_path(kAppId);
     std::string error;

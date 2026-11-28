@@ -396,7 +396,9 @@ private fun StatusBanner(controller: AquaController) {
 
 @Composable
 private fun ConnectButton(controller: AquaController, modifier: Modifier = Modifier) {
-    if (controller.isRunning) {
+    val cancelReconnect = !controller.isRunning &&
+        controller.state == AquaRuntimeState.STOPPED && controller.willAutoReconnect
+    if (controller.isRunning || cancelReconnect) {
         FilledTonalButton(
             onClick = { controller.disconnect() },
             enabled = !controller.stopping,
@@ -404,7 +406,7 @@ private fun ConnectButton(controller: AquaController, modifier: Modifier = Modif
         ) {
             Icon(Icons.Filled.Stop, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("断开连接")
+            Text(if (cancelReconnect) "取消重连" else "断开连接")
         }
     } else {
         Button(

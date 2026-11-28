@@ -24,6 +24,7 @@
 #include <imgui.h>
 
 #include <cstdio>
+#include <cstdint>
 
 #include <string>
 #include <vector>
@@ -105,8 +106,8 @@ struct ServerUiState {
     double default_opus_packet_ms = aqua::config::DEFAULT_OPUS_PACKET_MS;
     // 未指定 Opus 码率的客户端（以及服务端自己的 Opus 流）使用的默认码率。
     std::uint32_t default_opus_kbps = aqua::config::DEFAULT_OPUS_BITRATE_KBPS;
-    int session_timeout_ms = static_cast<int>(aqua::config::SESSION_TIMEOUT.count());
-    int session_reap_interval_ms = static_cast<int>(aqua::config::SESSION_REAP_INTERVAL.count());
+    std::uint32_t session_timeout_ms = static_cast<std::uint32_t>(aqua::config::SESSION_TIMEOUT.count());
+    std::uint32_t session_reap_interval_ms = static_cast<std::uint32_t>(aqua::config::SESSION_REAP_INTERVAL.count());
     int capture_source = 0;     // 0 = 系统输出（loopback）/ 1 = 输入设备
     bool pin_device = false;    // false = 跟随系统默认
     std::string pinned_device_id;

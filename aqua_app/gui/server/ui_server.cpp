@@ -423,10 +423,10 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     out.default_opus_bitrate_kbps = s.default_opus_kbps;
 
     // ---- 会话存活 ----
-    if (s.session_timeout_ms <= 0) {
+    if (s.session_timeout_ms == 0) {
         return fail("会话超时必须大于 0 ms");
     }
-    if (s.session_reap_interval_ms <= 0) {
+    if (s.session_reap_interval_ms == 0) {
         return fail("清理扫描周期必须大于 0 ms");
     }
     out.session_timeout = std::chrono::milliseconds(s.session_timeout_ms);
@@ -794,12 +794,18 @@ void draw_config_card(ServerUiState& s)
 
     if (live) {
         // 与 client 的「当前输出：…」同一形状：实际设备在左、勾选框贴右缘。
-        std::string actual_id = snap.diag.capture_switch.active_device_id;
-        if (actual_id.empty()) {
-            actual_id = snap.diag.capture_switch.requested_device_id;
+        // 诊断线程死后不展示冻结的旧设备读数。
+        std::string actual_id;
+        if (snap.diagnostics_live) {
+            actual_id = snap.diag.capture_switch.active_device_id;
+            if (actual_id.empty()) {
+                actual_id = snap.diag.capture_switch.requested_device_id;
+            }
         }
-        const std::string text = "当前捕获："
-            + (actual_id.empty() ? std::string(kFollowSystemLabel) : device_label(s, actual_id));
+        const std::string text = snap.diagnostics_live
+            ? "当前捕获：" + (actual_id.empty() ? std::string(kFollowSystemLabel)
+                                                : device_label(s, actual_id))
+            : std::string("当前捕获：诊断不可用");
         const float avail = std::max(60.0f,
             ImGui::GetContentRegionAvail().x - pin_w - st.ItemSpacing.x * 2.0f);
         const bool clipped = ImGui::CalcTextSize(text.c_str()).x > avail;
@@ -881,7 +887,7 @@ void draw_config_card(ServerUiState& s)
 void draw_runtime_card(ServerUiState& s)
 {
     const ServerSnapshot& snap = s.snapshot;
-    const bool live = snap.live;
+    const bool live = snap.diagnostics_live;
     const auto& d = snap.diag;
     const auto& r = snap.rates;
 
@@ -913,6 +919,16 @@ void draw_runtime_card(ServerUiState& s)
         ImGui::SetTooltip("打开 设置 → 统计（会话 / 采集 / 队列 / 分发 / 网络的完整计数）");
     }
     ImGui::Separator();
+    if (snap.phase == ServerPhase::Running && !snap.diagnostics_live) {
+        if (!snap.diagnostics_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("诊断已停止：%s", snap.diagnostics_error.c_str());
+            ImGui::PopStyleColor();
+        } else {
+            ImGui::TextDisabled("正在收集诊断数据…");
+        }
+        ImGui::Separator();
+    }
 
     // ---- 音频格式（一行）----
     // 字段顺序与 client 的音频格式行一致：编码 / 采样率 / 声道 / 码率 / 每包时长。
@@ -1080,8 +1096,9 @@ void draw_sessions(const ServerUiState& s)
     ImGui::BeginChild("##sessions_card", ImVec2(0.0f, card_h), ImGuiChildFlags_Borders);
 
     // 标题行：左「会话」，右数量。数量是"此刻有多少条"，与表里的行一一对应。
-    const std::string count = snap.live ? fmt_text("%zu 个", rows.size())
-                                        : std::string(kDash);
+    // 会话列表也来自诊断线程；线程异常时不能把旧列表冒充实时会话。
+    const std::string count = snap.diagnostics_live ? fmt_text("%zu 个", rows.size())
+                                                    : std::string(kDash);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("会话");
     same_line_right(ImGui::CalcTextSize(count.c_str()).x);
@@ -1094,7 +1111,7 @@ void draw_sessions(const ServerUiState& s)
     // 空态只画"表头 + 一行占位"，表格按内容自适应高度，卡片剩余部分留白——
     // 满高表格的内部竖线会把整片空白切成格子，看起来像"坏掉的表"（用户实测）。
     // 有会话时才铺满并滚动。
-    const bool empty = rows.empty();
+    const bool empty = !snap.diagnostics_live || rows.empty();
     // 窗口被拖到极矮时 avail 可能为负：BeginTable 的 outer_size 不接受负值。
     const float avail_h = ImGui::GetContentRegionAvail().y;
     const float table_h = empty
@@ -1117,7 +1134,7 @@ void draw_sessions(const ServerUiState& s)
         ImGui::TableSetupColumn("存活", ImGuiTableColumnFlags_WidthFixed, 66.0f);
         ImGui::TableHeadersRow();
 
-        if (rows.empty()) {
+        if (empty) {
             ImGui::TableNextRow();
             for (int col = 0; col < 6; ++col) {
                 ImGui::TableNextColumn();
@@ -1195,7 +1212,7 @@ void draw_service_page(ServerUiState& s)
 void draw_stats_tab(ServerUiState& s)
 {
     const ServerSnapshot& snap = s.snapshot;
-    const bool live = snap.live;
+    const bool live = snap.diagnostics_live;
     const auto& d = snap.diag;
     const auto& r = snap.rates;
     // 采集侧帧 → ms 必须用设备格式；会话格式另算（Opus 会话固定 48 kHz）。
@@ -1225,6 +1242,16 @@ void draw_stats_tab(ServerUiState& s)
             / static_cast<double>(sample_rate));
     };
 
+    if (snap.phase == ServerPhase::Running && !snap.diagnostics_live) {
+        if (!snap.diagnostics_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("诊断已停止：%s", snap.diagnostics_error.c_str());
+            ImGui::PopStyleColor();
+        } else {
+            ImGui::TextDisabled("正在收集诊断数据…");
+        }
+        return; // 不把最后一拍冻结值继续当实时统计展示
+    }
     ImGui::TextDisabled("每 500 ms 采一次；累计值自本次启动起算，速率是最近两次快照的差。");
 
     // ---- 运行时与音频契约 ----
@@ -1278,7 +1305,8 @@ void draw_stats_tab(ServerUiState& s)
                 ? fmt_text("%zu 个 / 最新 %llu ms", d.session.activity_count,
                       ull(d.session.activity_newest_age_ms))
                 : std::string()));
-        const double timeout_ms = static_cast<double>(std::max(1, s.session_timeout_ms));
+        const double timeout_ms = static_cast<double>(
+            std::max<std::uint32_t>(1U, s.session_timeout_ms));
         stat_row(s, "最久未动", text(d.session.activity_count > 0
                 ? fmt_text("%llu ms（超时 %.0f ms）",
                       ull(d.session.activity_oldest_age_ms), timeout_ms)
@@ -1920,8 +1948,13 @@ void draw_advanced_tab(ServerUiState& s)
     ImGui::TextUnformatted("会话超时");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
-    ImGui::InputInt("##session_timeout_ms", &s.session_timeout_ms, 500, 1000);
-    s.session_timeout_ms = std::clamp(s.session_timeout_ms, 1, 3'600'000);
+    const std::uint32_t timeout_step = 500;
+    const std::uint32_t timeout_step_fast = 1000;
+    ImGui::InputScalar("##session_timeout_ms", ImGuiDataType_U32, &s.session_timeout_ms,
+        &timeout_step, &timeout_step_fast, "%u");
+    if (s.session_timeout_ms == 0) {
+        s.session_timeout_ms = 1;
+    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("客户端多久没有控制面 Keepalive 就判为掉线。\n"
                           "应明显大于客户端 1s 的 Keepalive 间隔。");
@@ -1933,8 +1966,13 @@ void draw_advanced_tab(ServerUiState& s)
     ImGui::TextUnformatted("清理扫描");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
-    ImGui::InputInt("##session_reap_interval_ms", &s.session_reap_interval_ms, 50, 100);
-    s.session_reap_interval_ms = std::clamp(s.session_reap_interval_ms, 1, 3'600'000);
+    const std::uint32_t reap_step = 50;
+    const std::uint32_t reap_step_fast = 100;
+    ImGui::InputScalar("##session_reap_interval_ms", ImGuiDataType_U32,
+        &s.session_reap_interval_ms, &reap_step, &reap_step_fast, "%u");
+    if (s.session_reap_interval_ms == 0) {
+        s.session_reap_interval_ms = 1;
+    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("多久扫描一次超时会话。只影响清理的及时性，不影响音频路径。\n"
                           "建议不大于「会话超时」，否则死会话会多留一段时间。");
@@ -2065,7 +2103,7 @@ void draw_status_bar(const ServerUiState& s)
     const float gap = st.ItemSpacing.x * 2.0f;
     std::string right;
     std::string clients;
-    if (live) {
+    if (live && snap.diagnostics_live) {
         right = format_duration(snap.uptime_s);
         clients = fmt_text("%zu 个客户端", snap.sessions.size());
     }
@@ -2107,6 +2145,12 @@ void draw_status_bar(const ServerUiState& s)
             tip += "\n";
         }
         tip += "数据面服务族：" + snap.served_families;
+    }
+    if (live && !snap.diagnostics_live && !snap.diagnostics_error.empty()) {
+        if (!tip.empty()) {
+            tip += "\n";
+        }
+        tip += snap.diagnostics_error;
     }
     if (!tip.empty() && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", tip.c_str());
@@ -2306,13 +2350,13 @@ void load_form_from_config(ServerUiState& s, const aqua::runtime::ServerRuntimeC
     s.default_pcm_packet_ms = config.default_pcm_packet_duration_ms;
     s.default_opus_packet_ms = config.default_opus_packet_duration_ms;
     s.default_opus_kbps = config.default_opus_bitrate_kbps;
-    s.session_timeout_ms = static_cast<int>(std::clamp<std::int64_t>(
+    s.session_timeout_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(config.session_timeout).count(),
-        1, 3'600'000));
-    s.session_reap_interval_ms = static_cast<int>(std::clamp<std::int64_t>(
+        1, static_cast<std::int64_t>(UINT32_MAX)));
+    s.session_reap_interval_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             config.session_reap_interval).count(),
-        1, 3'600'000));
+        1, static_cast<std::int64_t>(UINT32_MAX)));
     s.capture_source = (config.capture.source == aqua::audio::AudioCaptureSource::INPUT_DEVICE) ? 1 : 0;
 
     const auto& route = config.capture.route;

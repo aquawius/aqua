@@ -7,6 +7,7 @@
 #include <Windows.h>
 #endif
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -85,6 +86,17 @@ private:
     std::string old_value_;
     bool had_old_value_ = false;
 };
+
+TEST(GuiSettingsIoTest, ParseUint32CoversFullCliRangeWithoutSilentClamping)
+{
+    std::uint32_t value = 0;
+    ASSERT_TRUE(aqua::gui::parse_setting_uint32("4294967295", value));
+    EXPECT_EQ(value, UINT32_MAX);
+    EXPECT_FALSE(aqua::gui::parse_setting_uint32("4294967296", value));
+    EXPECT_FALSE(aqua::gui::parse_setting_uint32("-1", value));
+    EXPECT_FALSE(aqua::gui::parse_setting_uint32("12ms", value));
+    EXPECT_FALSE(aqua::gui::parse_setting_uint32("", value));
+}
 
 TEST(GuiSettingsIoTest, AtomicWriteCreatesParentsAndReplacesExistingFile)
 {

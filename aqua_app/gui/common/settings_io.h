@@ -39,6 +39,7 @@ const std::string* find_setting(const std::vector<SettingEntry>& entries, std::s
 // 严格解析：整数 / 浮点要求整串匹配；浮点**拒绝 nan / inf**（std::clamp(NaN)
 // 恒返回 NaN，会一路污染下游，见 2026-10-20 的教训）。
 bool parse_setting_int(const std::string& text, long& out);
+bool parse_setting_uint32(const std::string& text, std::uint32_t& out);
 bool parse_setting_double(const std::string& text, double& out);
 // 接受 1/0、true/false、on/off。
 bool parse_setting_bool(const std::string& text, bool& out);

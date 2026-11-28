@@ -370,6 +370,14 @@ TEST(ServerCliContractTest, SessionTimersAreBounded)
 {
     expect_rejected({ "--session-timeout-ms", "0" }, "session-timeout-ms");
     expect_rejected({ "--session-reap-interval-ms", "0" }, "session-reap-interval-ms");
+    expect_rejected({ "--session-timeout-ms", "4294967296" }, "failed to parse");
+    expect_rejected({ "--session-reap-interval-ms", "4294967296" }, "failed to parse");
+
+    const auto max = run_server_cli({ "--session-timeout-ms", "4294967295",
+        "--session-reap-interval-ms", "4294967295" });
+    ASSERT_EQ(max.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << max.stderr_text;
+    EXPECT_EQ(max.config.session_timeout.count(), 4'294'967'295LL);
+    EXPECT_EQ(max.config.session_reap_interval.count(), 4'294'967'295LL);
 }
 
 TEST(ServerCliContractTest, UnknownCodecAndInvalidAudioFormatAreRejected)

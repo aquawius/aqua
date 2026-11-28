@@ -294,8 +294,9 @@ int aqua_client_start(aqua_client_t* client) noexcept
         }
 
         if (!client->runtime->start()) {
-            // 网络/设备/后端类失败没有结构化原因：细节在日志里，App 用
-            // last_audio_error + 自己的“无法连接服务器”兜底文案。
+            // runtime 已把配置、控制面、握手或播放管线失败的原因写成可读文本；
+            // C API 原样带回，JNI/App 不再只能看到“start failed”。
+            client->start_error = client->runtime->last_start_error();
             aqua::log_debug("event=capi.start_failed reason=runtime_start");
             return AQUA_ERR_START_FAILED;
         }
@@ -441,20 +442,17 @@ int with_snapshot(const aqua_client_t* client, Fn&& fill)
     // 后面的 ledger 只能读到 0。这里缓存同一拍（UI 一次刷新内）快照。
     constexpr auto kCacheTtl = std::chrono::milliseconds { 250 };
     const auto now = std::chrono::steady_clock::now();
-    {
-        std::lock_guard lock(client->diagnostics_cache_mutex);
-        if (client->diagnostics_cache.has_value()
-            && now - client->diagnostics_cache_at < kCacheTtl) {
-            fill(*client->diagnostics_cache);
-            return AQUA_OK;
-        }
+    // take + store 必须与 stop() 的 cache reset 同锁：否则 stop 清空后，一个
+    // 早已开始的旧快照仍可能重新填回 cache，让已停止会话的诊断“复活”。
+    std::lock_guard lock(client->diagnostics_cache_mutex);
+    if (client->diagnostics_cache.has_value()
+        && now - client->diagnostics_cache_at < kCacheTtl) {
+        fill(*client->diagnostics_cache);
+        return AQUA_OK;
     }
     auto snapshot = client->runtime->take_diagnostics_snapshot();
-    {
-        std::lock_guard lock(client->diagnostics_cache_mutex);
-        client->diagnostics_cache = snapshot;
-        client->diagnostics_cache_at = std::chrono::steady_clock::now();
-    }
+    client->diagnostics_cache = snapshot;
+    client->diagnostics_cache_at = std::chrono::steady_clock::now();
     fill(snapshot);
     return AQUA_OK;
 }
