@@ -4,4 +4,7 @@
 // 核心库版本（aqua_core_base）：C API aqua_version() 返回值
 #define AQUA_CORE_VERSION "@AQUA_CORE_VERSION@"
 
+// 构建时的 Git commit hash（可能带 -dirty）；无 Git 元数据时为 "unknown"。
+#define AQUA_CORE_GIT_HASH "@AQUA_GIT_HASH@"
+
 #endif // AQUA_VERSION_H

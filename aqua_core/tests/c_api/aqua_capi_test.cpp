@@ -3,6 +3,7 @@
 // 模块化快照的 field_count 契约与空句柄防护。
 
 #include "aqua/c_api/aqua_capi.h"
+#include "aqua/version.h"
 
 // 私有测试缝：与 aqua_capi.cpp 共用同一份配置装配实现（不是测试副本）。
 #include "aqua_capi_config.h"
@@ -122,10 +123,14 @@ std::array<double, kConfigPayloadSize> make_payload()
 
 } // namespace
 
-TEST(AquaCapiTest, VersionAndEnumNames)
+TEST(AquaCapiTest, VersionGitHashAndEnumNames)
 {
     EXPECT_NE(aqua_version(), nullptr);
     EXPECT_STRNE(aqua_version(), "");
+    EXPECT_STREQ(aqua_version(), AQUA_CORE_VERSION);
+    EXPECT_NE(aqua_git_hash(), nullptr);
+    EXPECT_STRNE(aqua_git_hash(), "");
+    EXPECT_STREQ(aqua_git_hash(), AQUA_CORE_GIT_HASH);
     EXPECT_EQ(aqua_client_abi_version(), AQUA_CAPI_ABI_VERSION);
 
     EXPECT_STREQ(aqua_runtime_state_name(AQUA_STATE_CREATED), "created");

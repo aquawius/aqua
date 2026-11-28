@@ -51,7 +51,7 @@ import com.aquawius.aqua.ui.theme.AquaTheme
 import com.aquawius.aqua.ui.theme.AquaThemeMode
 import com.aquawius.aqua.ui.theme.AquaThemeStyle
 
-/** 设置：连接 / 电池（实时状态）/ 外观（配色 + 主题）/ GitHub + 关于入口。 */
+/** 设置：连接 / 电池（实时状态）/ 外观（配色 + 主题）/ GitHub / 问题反馈 / 关于入口。 */
 @Composable
 fun SettingsScreen(
     controller: AquaController,
@@ -164,6 +164,17 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.clickable {
                         runCatching { uriHandler.openUri("https://github.com/aquawius/aqua") }
+                    },
+                )
+                InsetDivider()
+                ListItem(
+                    headlineContent = { Text("问题反馈") },
+                    supportingContent = { Text("github.com/aquawius/aqua/issues") },
+                    trailingContent = {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable {
+                        runCatching { uriHandler.openUri("https://github.com/aquawius/aqua/issues") }
                     },
                 )
                 InsetDivider()

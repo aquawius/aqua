@@ -35,6 +35,9 @@ object AquaNative {
 
     external fun nativeGetVersion(): String?
 
+    /** 构建时的 Git commit hash（全局，无需句柄）；JNI OOM 时可能为 null。 */
+    external fun nativeGetGitHash(): String?
+
     /**
      * 连接结果 LongArray(12)：
      * `[sessionId, advertisedPort, encoding, channels, sampleRate, frameCount,

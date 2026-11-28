@@ -474,6 +474,11 @@ jstring nativeGetVersion(JNIEnv* env, jobject)
     return new_string_utf8(env, aqua_version());
 }
 
+jstring nativeGetGitHash(JNIEnv* env, jobject)
+{
+    return new_string_utf8(env, aqua_git_hash());
+}
+
 // 连接结果：[session_id, advertised_port, encoding, channels, sample_rate,
 // frame_count, codec, stream_id, ssrc, packet_us, opus_kbps, learned_port]。
 jlongArray nativeGetConnectResult(JNIEnv* env, jobject, jlong handle)
@@ -711,6 +716,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetLastError) },
     { "nativeGetVersion", "()Ljava/lang/String;",
         reinterpret_cast<void*>(&nativeGetVersion) },
+    { "nativeGetGitHash", "()Ljava/lang/String;",
+        reinterpret_cast<void*>(&nativeGetGitHash) },
     { "nativeGetConnectResult", "(J)[J",
         reinterpret_cast<void*>(&nativeGetConnectResult) },
     { "nativeGetUdpAddresses", "(J)[Ljava/lang/String;",

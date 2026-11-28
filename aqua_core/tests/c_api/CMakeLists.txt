@@ -17,6 +17,7 @@ target_link_libraries(aqua_capi_test PRIVATE
 )
 target_include_directories(aqua_capi_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_BINARY_DIR}/include
         # 私有测试缝：C API 配置装配（纯函数）与生产路径同源；src 不进安装头。
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/c_api
 )

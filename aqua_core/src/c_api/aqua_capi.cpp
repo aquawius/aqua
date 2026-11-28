@@ -249,6 +249,11 @@ const char* aqua_version(void) noexcept
     return AQUA_CORE_VERSION;
 }
 
+const char* aqua_git_hash(void) noexcept
+{
+    return AQUA_CORE_GIT_HASH;
+}
+
 uint32_t aqua_client_abi_version(void) noexcept
 {
     return AQUA_CAPI_ABI_VERSION;

@@ -47,6 +47,9 @@ extern "C" {
 // 返回 core 版本字符串（AQUA_CORE_VERSION，静态存储，勿释放）。
 const char* aqua_version(void) noexcept;
 
+// 返回构建时的 Git commit hash（静态存储，勿释放）；无 Git 元数据时为 "unknown"。
+const char* aqua_git_hash(void) noexcept;
+
 // C API 结构体契约版本（编译期常量 AQUA_CAPI_ABI_VERSION）。
 uint32_t aqua_client_abi_version(void) noexcept;
 
