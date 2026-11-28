@@ -4,6 +4,7 @@
 
 #include <asio.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -276,6 +277,115 @@ TEST(ControlServerTest, ConnectRejectsAConfigurationTheServerCannotProduce)
     EXPECT_FALSE(ack.server_can.empty()) << "拒绝必须告诉用户服务端能跑什么";
     // 拒绝的握手不能留下半个会话或一条空流。
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
+}
+
+TEST(ControlServerTest, ConnectRollsBackNewStreamWhenSessionDisappearsBeforeBind)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    std::atomic_uint32_t hook_calls { 0 };
+    std::atomic_uint32_t joined_subscribers { 0 };
+    std::atomic_bool removed_before_bind { false };
+    fixture.server->set_test_pre_bind_session(
+        [&](std::uint32_t session_id, std::uint32_t stream_id) {
+            hook_calls.fetch_add(1, std::memory_order_relaxed);
+            const auto joined = fixture.streams->find(stream_id);
+            if (joined) {
+                joined_subscribers.store(joined->subscribers, std::memory_order_relaxed);
+            }
+            const auto removed = fixture.sessions.remove_session(session_id);
+            removed_before_bind.store(removed.has_value() && removed->stream_id == 0,
+                std::memory_order_relaxed);
+        });
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto failed = connect_and_wait(probe, "reaped-before-bind");
+    EXPECT_EQ(failed.status, net::StatusCode::Internal);
+    EXPECT_EQ(failed.detail, "session expired while binding stream");
+    EXPECT_EQ(hook_calls.load(std::memory_order_relaxed), 1u);
+    EXPECT_EQ(joined_subscribers.load(std::memory_order_relaxed), 1u)
+        << "hook 必须在 join 成功后、bind 前运行";
+    EXPECT_TRUE(removed_before_bind.load(std::memory_order_relaxed));
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
+
+    // 失败必须清理 connection 上的 session_id，并恰好撤销本次 join；同一连接和
+    // 配置随后应能重新握手，而不是永久丢失流槽或订阅。
+    fixture.server->set_test_pre_bind_session({ });
+    const auto retry = connect_and_wait(probe, "reaped-before-bind");
+    ASSERT_EQ(retry.status, net::StatusCode::Ok) << retry.detail;
+    EXPECT_NE(retry.stream_id, 0u);
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    EXPECT_EQ(fixture.streams->find(retry.stream_id)->subscribers, 1u);
+}
+
+TEST(ControlServerTest, ConnectRollsBackOnlyOneSubscriptionWhenReusingStream)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    Probe surviving(fixture.server->bound_port(), false);
+    ASSERT_TRUE(surviving.connected());
+    const auto first = connect_and_wait(surviving, "surviving-client");
+    ASSERT_EQ(first.status, net::StatusCode::Ok);
+    const auto existing = fixture.streams->find(first.stream_id);
+    ASSERT_TRUE(existing.has_value());
+    ASSERT_EQ(existing->subscribers, 1u);
+
+    std::atomic_uint32_t hook_calls { 0 };
+    std::atomic_uint32_t joined_subscribers { 0 };
+    std::atomic_bool removed_before_bind { false };
+    fixture.server->set_test_pre_bind_session(
+        [&](std::uint32_t session_id, std::uint32_t stream_id) {
+            hook_calls.fetch_add(1, std::memory_order_relaxed);
+            EXPECT_EQ(stream_id, first.stream_id);
+            const auto joined = fixture.streams->find(stream_id);
+            if (joined) {
+                joined_subscribers.store(joined->subscribers, std::memory_order_relaxed);
+            }
+            const auto removed = fixture.sessions.remove_session(session_id);
+            removed_before_bind.store(removed.has_value() && removed->stream_id == 0,
+                std::memory_order_relaxed);
+        });
+
+    Probe reconnecting(fixture.server->bound_port(), false);
+    ASSERT_TRUE(reconnecting.connected());
+    const auto failed = connect_and_wait(reconnecting, "reaped-before-bind");
+    EXPECT_EQ(failed.status, net::StatusCode::Internal);
+    EXPECT_EQ(failed.detail, "session expired while binding stream");
+    EXPECT_EQ(hook_calls.load(std::memory_order_relaxed), 1u);
+    EXPECT_EQ(joined_subscribers.load(std::memory_order_relaxed), 2u)
+        << "复用流时 join 也必须先把订阅计数加到 2";
+    EXPECT_TRUE(removed_before_bind.load(std::memory_order_relaxed));
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    EXPECT_TRUE(fixture.sessions.get_session(first.session_id).has_value());
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    const auto rolled_back = fixture.streams->find(first.stream_id);
+    ASSERT_TRUE(rolled_back.has_value());
+    EXPECT_EQ(rolled_back->subscribers, 1u)
+        << "失败只能 leave 一次，不能摘掉仍存活的订阅者";
+
+    fixture.server->set_test_pre_bind_session({ });
+    const auto retry = connect_and_wait(reconnecting, "reaped-before-bind");
+    ASSERT_EQ(retry.status, net::StatusCode::Ok) << retry.detail;
+    EXPECT_EQ(retry.stream_id, first.stream_id);
+    EXPECT_EQ(fixture.sessions.session_count(), 2u);
+    const auto joined_again = fixture.streams->find(first.stream_id);
+    ASSERT_TRUE(joined_again.has_value());
+    EXPECT_EQ(joined_again->subscribers, 2u);
+
+    // 完整的订阅所有权仍归各自 session：断开重试者不能影响原订阅者。
+    ASSERT_TRUE(reconnecting.send(net::DisconnectRequest { retry.session_id }));
+    ASSERT_FALSE(reconnecting.receive().empty());
+    const auto after_retry_disconnect = fixture.streams->find(first.stream_id);
+    ASSERT_TRUE(after_retry_disconnect.has_value());
+    EXPECT_EQ(after_retry_disconnect->subscribers, 1u);
+    ASSERT_TRUE(surviving.send(net::DisconnectRequest { first.session_id }));
+    ASSERT_FALSE(surviving.receive().empty());
     EXPECT_EQ(fixture.streams->size(), 0u);
 }
 
@@ -678,6 +788,36 @@ TEST(ControlServerTest, PerStreamPacketDurationIsReportedBackPerStream)
     EXPECT_EQ(ack.codec, 0u) << "PCM 的线上值 = 枚举 0";
     ASSERT_EQ(fixture.streams->size(), 1u);
     EXPECT_EQ(fixture.streams->snapshot().front().packet_frames, 96u);
+}
+
+// 335 us @48k 恰好是 16 帧，能绕过旧的最小帧数检查，但实际 333 us 低于产品
+// 0.5 ms 下限。控制面必须把流表的 PacketDurationUnsupported 原样回给客户端。
+TEST(ControlServerTest, ConnectRejectsPcmPacketDurationBelowTheProductMinimum)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true,
+        /*packet_frames=*/240, audio::MediaCodecKind::Pcm, /*sample_rate=*/48000,
+        /*per_stream_duration=*/true));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    net::ConnectRequest request;
+    request.client_name = "wants-335us-pcm";
+    request.desired.codec = 1; // PCM（线上值 = 枚举 +1）
+    request.desired.encoding = 3; // f32，与会话一致
+    request.desired.sample_rate = 48000;
+    request.desired.channels = 2;
+    request.desired.packet_us = 335;
+    const auto ack = connect_with(probe, request);
+
+    EXPECT_EQ(ack.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(ack.reject_reason,
+        static_cast<std::uint8_t>(aqua::net::StreamReject::PacketDurationUnsupported));
+    EXPECT_NE(ack.detail.find("requested 335 us"), std::string::npos) << ack.detail;
+    EXPECT_NE(ack.detail.find("actual 333 us"), std::string::npos) << ack.detail;
+    EXPECT_NE(ack.detail.find("500..100000 us"), std::string::npos) << ack.detail;
+    EXPECT_EQ(fixture.sessions.session_count(), 0u);
+    EXPECT_EQ(fixture.streams->size(), 0u);
 }
 
 // 请求一个"编码上合法、但不在产品菜单"的时长：拒绝原因必须具体到 Opus 档位，

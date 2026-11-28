@@ -25,6 +25,7 @@
 #include "aqua/runtime/client_runtime_config.h"
 #include "aqua/runtime/gating/device_event_window.h"
 #include "aqua/runtime/gating/push_gate.h"
+#include "aqua/runtime/gating/receive_lifetime_gate.h"
 #include "aqua/runtime/gating/resync_quiescence.h"
 #include "aqua/runtime/runtime_state.h"
 
@@ -38,6 +39,7 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -151,6 +153,7 @@ public:
     // reset → restart() → gate=Running。push 静止由 PushGate 保证（三个 tap
     // 见非 Running 即跳过），替代旧"单 ioc.run() 串行"假设。超时（2s 未
     // Quiesced）→ gate 还原 Running + 保留 pending 下 tick 重试（不半活）。
+    // stop 另由 ReceiveLifetimeGate 永久拦截，不受 gate 还原 Running 影响。
     // 控制线程与网络 ioc 分离；drain 确认仍投递到 recv strand，由 wake_control 即时推进。
     void service_playback_resync() noexcept;
 
@@ -205,6 +208,10 @@ public:
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ClientDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 
+    // teardown 专用：stop 后等待 receive strand 上先于 barrier 入队的 close 任务。
+    // io_context 必须仍在运行；未启动/调度失败返回 false。
+    bool drain_receive_strand(std::chrono::milliseconds timeout);
+
     // ---- TEST ONLY ----
     // ClientRuntime 级合成 resync e2e 回归的注入缝：start() 前注入携带
     // mock backend 的 PlaybackManager，则跳过真实 create_device_manager()
@@ -213,12 +220,18 @@ public:
     // 不设置此成员，行为逐行不变。仅在 start() 前调用。
     void set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept;
     // 以下访问器仅供测试在**控制/测试线程**（驱动 start() 与 poll_control()
-    // 的同一线程）读取：playout_controller_/source_clock_ 在 start() 成功后创建、
-    // 随 runtime 对象析构销毁（stop 后仍可读，但不再被任何线程推动）；
-    // push_gate_ 恒存活。
+    // 的同一线程）读取：playout_controller_/source_clock_ 在 start() 成功后创建，
+    // runtime 释放所有权后仍可能被残留收包 handler 共享持有（stop 后对象可读，
+    // 但不再被控制线程推动）；push_gate_ 恒存活。weak 访问器用于验证残留
+    // handler 的共享依赖最终释放，调用方不得用 weak 解引用访问对象。
     [[nodiscard]] audio::PlayoutController* test_playout_controller() noexcept;
     [[nodiscard]] audio::SourceClockTracker* test_source_clock() noexcept;
     [[nodiscard]] std::shared_ptr<PushGate> test_push_gate() noexcept;
+    [[nodiscard]] std::weak_ptr<audio::PlayoutController> test_playout_controller_weak() noexcept;
+    [[nodiscard]] std::weak_ptr<audio::SourceClockTracker> test_source_clock_weak() noexcept;
+    // TEST ONLY：在真实 recv strand 上投递哨兵/阻塞任务，确定性覆盖停止与
+    // runtime 析构时已排队的成功收包 handler。任务禁止阻塞超过测试所需时间。
+    bool test_post_on_receive_strand(std::function<void()> task);
 
 private:
     struct CallbackGate {
@@ -255,7 +268,8 @@ private:
         ClientRuntime* owner = nullptr;
     };
 
-    bool setup_playback(const audio::AudioFormat& format, std::uint32_t frame_count);
+    std::expected<void, std::string> setup_playback(
+        const audio::AudioFormat& format, std::uint32_t frame_count);
     void stop_locked() noexcept;
     std::uint32_t pull_playback(std::span<std::byte> output) noexcept;
     std::uint32_t pull_session_playback(std::span<std::byte> output) noexcept;
@@ -316,10 +330,13 @@ private:
     // 只被该 strand 使用，生命周期由 start/stop 串行化。
     std::unique_ptr<audio::MediaDecoder> decoder_;
     // 源时钟观测（push strand 写快照；pull 读 marker_media 做 ratchet）。
-    // 声明在 playout_controller_ 之前 → 析构更晚，保证 tracker 比 controller 长寿（pull 持裸指针）。
-    std::unique_ptr<audio::SourceClockTracker> source_clock_;
+    // shared_ptr：三个 tap 按值捕获保活，已通过 lifetime gate 的 in-flight
+    // handler 不依赖 runtime 生存。声明在 playout_controller_ 之前 → 析构更晚，
+    // 保证 tracker 比 controller 长寿（pull 持裸指针）。
+    std::shared_ptr<audio::SourceClockTracker> source_clock_;
     // 唯一持时窗口与播放器（PacketStore + PlayoutController）。
-    std::unique_ptr<audio::PlayoutController> playout_controller_;
+    // shared_ptr：frame/arrival/marker tap 保活已放行的 in-flight handler。
+    std::shared_ptr<audio::PlayoutController> playout_controller_;
     // 窗口几何（start 时按会话格式解析一次；容量槽数的唯一成员，诊断与日志都读它）。
     std::uint32_t playout_capacity_slots_ = 0;
     double playout_initial_target_ms_ = 0.0;
@@ -365,6 +382,11 @@ private:
     // 设备事件合并窗口（替代旧 ioc steady_timer）：notify 线程 record，
     // 控制线程 poll_control take_due；跨线程快照/deadline 由其内部 mutex 守护。
     DeviceEventMergeWindow device_events_;
+    // ---- 收包生命门（与 resync PushGate 正交）----
+    // shared_ptr：frame/arrival/marker 三个回调入口按值捕获；stop_locked 单向关闭，
+    // runtime 析构后残留 strand handler 不野，且不会恢复放行。
+    std::shared_ptr<ReceiveLifetimeGate> receive_lifetime_gate_
+        = std::make_shared<ReceiveLifetimeGate>();
     // ---- Resync push 静止门 ----
     // shared_ptr：recv strand 的三个 tap 与 drain 确认任务按值捕获保活，
     // runtime 析构后残留 strand 任务不野。声明先于 resync_quiescence_（构造引用）。
@@ -400,7 +422,9 @@ private:
     std::atomic<std::uint32_t> applied_geometric_floor_slots_ { 0 };
     std::shared_ptr<CallbackGate> callback_gate_;
     // 测试注入：收到的音频包被丢弃的累计数（0 表示未开启）。
-    std::atomic<std::uint64_t> injected_drops_ { 0 };
+    // shared_ptr：frame handler 按值捕获，已放行的 in-flight handler 不碰 runtime 成员。
+    std::shared_ptr<std::atomic<std::uint64_t>> injected_drops_
+        = std::make_shared<std::atomic<std::uint64_t>>(0);
     // 万分比 / basis points（0..10000，1 = 0.01%），由 config_.drop_audio_percent 计算；0 = 关闭。
     // 命名沿用实际粒度（不是百万分率 ppm）；注入判据仍是 splitmix32 % 10000。
     std::uint32_t drop_basis_points_ = 0;

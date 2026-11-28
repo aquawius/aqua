@@ -30,7 +30,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -102,6 +104,11 @@ public:
     // 实际监听的端口（配置为 0 时为内核分配的端口）；未启动返回 0。
     [[nodiscard]] std::uint16_t bound_port() const noexcept { return bound_port_.load(std::memory_order_acquire); }
 
+    // TEST ONLY：注册/清除 pre-bind hook。协商 join 成功后、set_session_stream() 前
+    // 在 run() 线程同步调用，用来确定性模拟 reaper 抢先删除 session。传空函数清除。
+    using TestPreBindSession = std::function<void(std::uint32_t session_id, std::uint32_t stream_id)>;
+    void set_test_pre_bind_session(TestPreBindSession hook);
+
 private:
     class Connection;
 
@@ -121,6 +128,11 @@ private:
     std::atomic<bool> started_ { false };
     std::atomic<bool> stopping_ { false };
     std::atomic<std::uint32_t> active_connections_ { 0 };
+
+    // hook 可由测试线程注册/清除，在 run() 线程调用。取出副本后必须在锁外执行，
+    // 允许 hook 内清除自己；副本同时保证调用期间目标 lambda 不会被并发替换销毁。
+    std::mutex test_pre_bind_mutex_;
+    TestPreBindSession test_pre_bind_session_;
 };
 
 } // namespace aqua::net

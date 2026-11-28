@@ -135,11 +135,12 @@ bool pump_until(asio::io_context& ioc, Predicate predicate, std::chrono::millise
     return predicate();
 }
 
-StreamKey pcm_key(std::uint32_t packet_us, std::uint32_t channels = 1)
+StreamKey pcm_key(std::uint32_t packet_us, std::uint32_t channels = 1,
+    std::uint32_t sample_rate = 48000)
 {
     StreamKey key;
     key.codec = aqua::audio::MediaCodecKind::Pcm;
-    key.sample_rate = 48000;
+    key.sample_rate = sample_rate;
     key.channels = channels;
     key.encoding = AudioEncoding::PCM_F32LE;
     key.packet_us = packet_us;
@@ -301,7 +302,7 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     caps.max_frame_bytes = 8192;
     StreamTable table(caps, /*ssrc_seed=*/0x1234);
 
-    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 8000 };
     AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
 
     AudioNetworkDispatcher dispatcher(udp);
@@ -316,8 +317,8 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     (void)sink_a.take();
     (void)sink_b.take();
 
-    // 流 A：8 帧/包（167 µs 名义时长）。
-    const auto join_a = table.join(pcm_key(167));
+    // 流 A：8 帧/包（8 kHz 下 1 ms，满足产品包时长下限）。
+    const auto join_a = table.join(pcm_key(1000, /*channels=*/1, /*sample_rate=*/8000));
     ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
     dispatcher.publish_from_realtime(true);
@@ -347,8 +348,8 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     EXPECT_TRUE(sink_b.take().empty())
         << "尚未绑定任何流的会话不该收到音频（它不属于任何一条流）";
 
-    // 流 B：同一段 PCM，但按 32 帧/包切（667 µs 名义）。
-    const auto join_b = table.join(pcm_key(667));
+    // 流 B：同一段 PCM，但按 32 帧/包切（8 kHz 下 4 ms）。
+    const auto join_b = table.join(pcm_key(4000, /*channels=*/1, /*sample_rate=*/8000));
     ASSERT_EQ(join_b.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session_b, join_b.entry.stream_id));
     {
@@ -392,8 +393,8 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     EXPECT_EQ(a_more.size(), 16u) << "同一条共享 PCM 同时供两条不同帧长的流";
     EXPECT_NE(join_a.entry.ssrc, join_b.entry.ssrc) << "两条流必须是不同流身份";
     // 环侧不应有掉队丢帧。phase_resets 不在这里断言：本用例的流周期是
-    // 167µs/667µs，5 个周期的追赶预算（<1ms）比 Windows 调度抖动还短，
-    // 满载机器上晚醒超上限是机制的正常证据，不是缺陷（生产流 ≥1ms）。
+    // 1ms/4ms，5 个周期的追赶预算比 Windows 调度抖动还短，
+    // 满载机器上晚醒超上限是机制的正常证据，不是缺陷。
     EXPECT_EQ(dispatcher.ring_skipped_frames(), 0u);
 
     // 最后一个订阅者离开 = 流释放：之后的写入不再产生该流的包。
@@ -466,7 +467,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
     opus_key.packet_us = 2500; // 2.5ms 产品档位 = 120 帧
     opus_key.opus_bitrate_kbps = 64;
 
-    const auto pcm_join = table.join(pcm_key(167));
+    const auto pcm_join = table.join(pcm_key(500));
     const auto opus_join = table.join(opus_key);
     ASSERT_EQ(pcm_join.reject, aqua::net::StreamReject::None);
     ASSERT_EQ(opus_join.reject, aqua::net::StreamReject::None);
@@ -475,21 +476,21 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
     dispatcher.publish_from_realtime(true);
     ioc.run_for(std::chrono::milliseconds(150));
 
-    // 240 帧：PCM 流 30 包（8 帧/包），Opus 流 2 包（120 帧/包）。
+    // 240 帧：PCM 流 10 包（24 帧/包），Opus 流 2 包（120 帧/包）。
     write_frames(ring, 240, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
     ASSERT_TRUE(pump_until(ioc, [&] {
-        return pcm_sink.count() >= 30 && opus_sink.count() >= 2;
+        return pcm_sink.count() >= 10 && opus_sink.count() >= 2;
     }, std::chrono::milliseconds(5000)))
         << "两条流的帧没有全部发出: pcm=" << pcm_sink.count()
         << " opus=" << opus_sink.count();
 
     const auto pcm_packets = pcm_sink.take();
-    ASSERT_EQ(pcm_packets.size(), 30u);
+    ASSERT_EQ(pcm_packets.size(), 10u);
     for (const auto& packet : pcm_packets) {
         EXPECT_EQ(packet.ssrc, pcm_join.entry.ssrc);
         EXPECT_EQ(packet.payload_type, aqua::net::kRtpPayloadTypePcm);
-        EXPECT_EQ(packet.payload_bytes, 8u * format.frame_bytes());
+        EXPECT_EQ(packet.payload_bytes, 24u * format.frame_bytes());
         EXPECT_EQ(packet.first_byte, 0x33u);
     }
 
@@ -502,7 +503,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
         EXPECT_NE(packet.ssrc, pcm_join.entry.ssrc);
         EXPECT_EQ(packet.payload_type, aqua::net::kRtpPayloadTypeOpus);
         EXPECT_GT(packet.payload_bytes, 0u);
-        EXPECT_NE(packet.payload_bytes, 8u * format.frame_bytes())
+        EXPECT_NE(packet.payload_bytes, 24u * format.frame_bytes())
             << "Opus 流不应是 PCM 直通";
         const auto pcm = decoder->decode(packet.payload, 120);
         EXPECT_EQ(pcm.size(), 120u * format.frame_bytes()) << "Opus 包必须解回一整槽";
@@ -537,7 +538,7 @@ TEST(AudioNetworkDispatcherRingTest, QuiescentSkipEmitsClockMarker)
     caps.max_frame_bytes = 8192;
     StreamTable table(caps, /*ssrc_seed=*/0x3333);
 
-    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 8000 };
     AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
 
     AudioNetworkDispatcher dispatcher(udp);
@@ -550,7 +551,7 @@ TEST(AudioNetworkDispatcherRingTest, QuiescentSkipEmitsClockMarker)
     ioc.run_for(std::chrono::milliseconds(10));
     (void)sink.take();
 
-    const auto join = table.join(pcm_key(167));
+    const auto join = table.join(pcm_key(1000, /*channels=*/1, /*sample_rate=*/8000));
     ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
     dispatcher.publish_from_realtime(true);
@@ -605,7 +606,7 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
     caps.max_frame_bytes = 8192;
     StreamTable table(caps, /*ssrc_seed=*/0x4444);
 
-    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 8000 };
     AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
 
     AudioNetworkDispatcher dispatcher(udp);
@@ -618,7 +619,7 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
     ioc.run_for(std::chrono::milliseconds(10));
     (void)sink.take();
 
-    const auto join = table.join(pcm_key(167));
+    const auto join = table.join(pcm_key(1000, /*channels=*/1, /*sample_rate=*/8000));
     ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
     dispatcher.publish_from_realtime(true);
@@ -839,7 +840,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     caps.max_frame_bytes = 8192;
     StreamTable table(caps, /*ssrc_seed=*/0x7777);
 
-    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 48000 };
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 1, 8000 };
     AudioBlockRing ring(format.frame_bytes(), /*capacity_frames=*/4096);
 
     AudioNetworkDispatcher dispatcher(udp);
@@ -852,7 +853,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     ioc.run_for(std::chrono::milliseconds(10));
     (void)sink.take();
 
-    const auto join = table.join(pcm_key(167)); // F=8，32B → 单分片
+    const auto join = table.join(pcm_key(1000, /*channels=*/1, /*sample_rate=*/8000)); // F=8，32B → 单分片
     ASSERT_EQ(join.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session, join.entry.stream_id));
     dispatcher.publish_from_realtime(true);

@@ -536,6 +536,11 @@ bool UdpClient::post_on_receive_strand(std::function<void()> task)
     return state_->transport->post_on_strand(std::move(task));
 }
 
+bool UdpClient::post_on_receive_strand_after_stop(std::function<void()> task)
+{
+    return state_->transport->post_on_strand_after_stop(std::move(task));
+}
+
 void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint32_t threshold)
 {
     std::uint32_t misses = 0;

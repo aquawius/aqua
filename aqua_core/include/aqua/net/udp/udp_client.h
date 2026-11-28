@@ -135,6 +135,8 @@ public:
     // strand FIFO 保证任务执行时所有先于它入队的收包 handler 已执行完毕。
     // 任务禁止阻塞；已 stop / 调度失败返回 false。
     bool post_on_receive_strand(std::function<void()> task);
+    // teardown 专用：stop 后仍可排入 barrier，等待先于它入队的 close 任务。
+    bool post_on_receive_strand_after_stop(std::function<void()> task);
 
     // ---- 状态透传（诊断用）----
 

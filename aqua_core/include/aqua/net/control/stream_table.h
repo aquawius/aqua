@@ -136,7 +136,8 @@ struct KeyValidation {
     [[nodiscard]] bool ok() const noexcept { return reject == StreamReject::None; }
 };
 
-// 纯函数：能力 + 键 → 能否表达成一条流（帧数、格式约束、Opus 帧长白名单）。
+// 纯函数：能力 + 键 → 能否表达成一条流（帧数、格式约束、PCM 产品包时长上下界、
+// Opus 帧长白名单）。包时长边界统一在这里校验，调用方不再另判协商请求。
 [[nodiscard]] KeyValidation validate_stream_key(
     const ServerCapabilities& caps, const StreamKey& key);
 

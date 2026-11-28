@@ -21,6 +21,7 @@
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/address/ip_family.h"
 #include "aqua/config/network_config.h"
+#include "aqua/session/stream_profile.h"
 
 #include <asio.hpp>
 
@@ -97,10 +98,20 @@ struct ConnectResult {
     // Opus 流的实际编码码率（服务端钳位后的值，kbps）；PCM 流为 0。
     std::uint32_t opus_bitrate_kbps = 0;
 
+    [[nodiscard]] session::StreamProfile profile() const noexcept
+    {
+        return { audio_format, codec, frame_count, timeline_filler };
+    }
+
     [[nodiscard]] bool is_valid() const noexcept
     {
-        return session_id != 0 && !udp_address.empty() && udp_port != 0
-            && udp_family != net::IpFamily::Unknown && audio_format.is_valid() && frame_count != 0;
+        if (session_id == 0 || udp_address.empty() || udp_port == 0
+            || udp_family == net::IpFamily::Unknown || !profile().is_valid()) {
+            return false;
+        }
+        // packet_us=0 只允许旧的非协商路径；协商路径必须与 F/rate 同源。
+        return packet_us == 0
+            || packet_us == audio::duration_us_for_frames(frame_count, audio_format.sample_rate);
     }
 };
 
@@ -154,6 +165,9 @@ public:
 
     // best-effort：连接已断或超时都返回 false，不阻塞退出。
     [[nodiscard]] bool disconnect(std::uint32_t session_id);
+
+    // 显式关闭 TCP socket（幂等、noexcept）。调用前应已 stop_keepalive()。
+    void close() noexcept;
 
     // 启动探活（Connect 成功后调用一次）。重复启动会先停掉旧循环；start/stop 可并发调用。
     // failure handler 内不允许直接重启/停止，避免与外部 join 形成锁环。

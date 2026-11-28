@@ -20,6 +20,7 @@
 #include <cstring>
 #include <exception>
 #include <format>
+#include <future>
 #include <limits>
 #include <system_error>
 #include <utility>
@@ -56,7 +57,8 @@ bool should_inject_drop(std::uint64_t sequence, std::uint32_t basis_points) noex
 void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
     std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload,
     audio::PlayoutController* playout_controller, std::uint8_t payload_type,
-    std::uint32_t drop_basis_points, std::atomic<std::uint64_t>* injected_drops) noexcept
+    std::uint32_t drop_basis_points,
+    const std::shared_ptr<std::atomic<std::uint64_t>>& injected_drops) noexcept
 {
     // --test-drop-audio-percent（测试专用）：先判零，关闭时零开销。
     // **注入点故意放在这里**（arrival observer 之后）：estimator 已经看见这个包，
@@ -421,10 +423,16 @@ PlayoutTargetCeiling playout_target_ceiling(const ClientRuntimeConfig& config,
             : 1u;
         ceiling.t_max_ms = static_cast<double>(max_slots) * packet_ms;
         ceiling.capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
+    } else if (config.playout_capacity_slots != 0) {
+        // 显式槽覆盖优先于毫秒容量；会话几何未知时不能按毫秒容量误拒，
+        // 连接期会用实际 capacity_slots/packet_ms 再验一次。
+        ceiling.t_max_ms = std::numeric_limits<double>::infinity();
+        ceiling.capacity_ms = config.playout_capacity_ms;
     } else {
         // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
         // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
         ceiling.t_max_ms = config.playout_capacity_ms - headroom_ms;
+        ceiling.capacity_ms = config.playout_capacity_ms;
     }
     return ceiling;
 }
@@ -703,9 +711,10 @@ bool ClientRuntime::start()
                 owner.on_control_plane_dead(status);
             });
         });
-    if (!setup_playback(connect_result_.audio_format, connect_result_.frame_count)) {
+    if (const auto playback = setup_playback(connect_result_.audio_format, connect_result_.frame_count);
+        !playback) {
         log_error("event=client.start_failed reason=playback_pipeline_create");
-        return fail("无法创建播放管线");
+        return fail(playback.error());
     }
     log_debug_fmt("event=client.playback_ready frame_count={} frame_bytes={} slots={}",
         frame_count_, frame_bytes_, playout_capacity_slots_);
@@ -765,17 +774,16 @@ bool ClientRuntime::start()
             ? net::kRtpPayloadTypeOpus
             : net::kRtpPayloadTypePcm;
         if (const auto started = udp_.start_receive(expected_payload_bytes,
-                [playout_controller = playout_controller_.get(), payload_type,
-                    drop_basis_points = drop_basis_points_, injected = &injected_drops_,
-                    push_gate = push_gate_,
+                [playout_controller = playout_controller_, payload_type,
+                    drop_basis_points = drop_basis_points_, injected = injected_drops_,
+                    push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_,
                     packet_trace = config_.playout_packet_trace](
                     std::uint64_t sequence, std::uint64_t media_frame,
                     std::uint32_t timestamp, std::uint32_t ssrc,
                     std::span<const std::byte> payload) {
-                    // PushGate：resync 静止期（Quiescing/Quiesced）
-                    // 不 push 进 store——瞬态包丢弃，保证编排期间 store
-                    // 静止。Running 时只多一次原子 load，热路径无锁无分配。
-                    if (!push_gate->allows_push()) {
+                    // 生命门先于 resync 门：stop 后 PushGate 会被 finish 恢复
+                    // Running，但收包生命不可恢复。检查失败不访问任何捕获依赖。
+                    if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
                         return;
                     }
                     // --packet-trace 伴生行：POT（arrival 观测）不带 media_frame，
@@ -785,7 +793,7 @@ bool ClientRuntime::start()
                             sequence, media_frame, timestamp, ssrc);
                     }
                     push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
-                        playout_controller, payload_type, drop_basis_points, injected);
+                        playout_controller.get(), payload_type, drop_basis_points, injected);
                 },
                 exact_payload, connect_result_.ssrc, payload_type);
             !started) {
@@ -893,6 +901,11 @@ void ClientRuntime::stop_locked() noexcept
         return;
     }
 
+    // 进入 Stopping 后的第一步：永久关闭收包生命门。必须先于 resync.finish()
+    // （后者会把 PushGate 恢复 Running），也先于 playback/UDP teardown，确保
+    // 已排队的成功收包 handler 不再进入三个 tap 或 frame push。
+    receive_lifetime_gate_->stop();
+
     // 先取消控制面 Keepalive 探活（join ping 线程；之后不再有 on_control_plane_dead 投递）。
     // ping 线程只经 gate 派发，即使残留也因 detach 被丢弃，无 UAF。
     // 幂等：stop() 已在**取锁之前**停过一次（那里必须避开三方锁环，见其注释），
@@ -953,28 +966,30 @@ void ClientRuntime::stop_locked() noexcept
             log_debug("event=client.disconnect_failed");
         }
     }
+    control_.close();
     enter_stopped();
     log_info("event=client.stopped");
 }
 
-bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
-    std::uint32_t frame_count)
+std::expected<void, std::string> ClientRuntime::setup_playback(
+    const audio::AudioFormat& format, std::uint32_t frame_count)
 {
     // start() 的聚合校验已先过这一道；setup 自身再守一次，确保未来新增调用方
     // 也不能在格式映射/解码器/窗口分配之后才发现几何超限。
     if (config_.playback.frames_per_buffer > audio::StreamResampler::kMaxFramesPerProcess) {
         log_error_fmt("event=client.playback_setup_failed reason=invalid_frames_per_buffer frames_per_buffer={} max_frames={}",
             config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess);
-        return false;
+        return std::unexpected(std::format("播放设备回调帧数无效：{}（上限 {}）",
+            config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess));
     }
     if (state_.load(std::memory_order_acquire) != RuntimeState::Starting) {
         log_error("event=client.playback_setup_failed reason=not_starting");
-        return false;
+        return std::unexpected("播放管线启动状态无效");
     }
     if (!format.is_valid() || frame_count == 0) {
         log_error_fmt("event=client.playback_setup_failed reason=invalid_geometry format_valid={} frame_count={}",
             format.is_valid(), frame_count);
-        return false;
+        return std::unexpected("服务器下发的音频帧几何无效");
     }
     const auto frame_bytes = format.frame_bytes();
     if (frame_bytes == 0
@@ -982,7 +997,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             > std::numeric_limits<std::size_t>::max() / frame_bytes) {
         log_error_fmt("event=client.playback_setup_failed reason=frame_geometry_overflow frame_count={} frame_bytes={}",
             frame_count, frame_bytes);
-        return false;
+        return std::unexpected("服务器下发的音频帧大小无效");
     }
     frame_count_ = frame_count;
     sample_rate_ = format.sample_rate;
@@ -1009,13 +1024,15 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 && queried.error() != audio::AudioError::InvalidArgument) {
                 log_error_fmt("event=client.playback_setup_failed reason=endpoint_format_query requested_error={} fallback_error={}",
                     audio::audio_error_name(queried.error()), audio::audio_error_name(fallback.error()));
-                return false;
+                return std::unexpected(std::format("无法查询播放设备格式：{} / {}",
+                    audio::audio_error_name(queried.error()), audio::audio_error_name(fallback.error())));
             }
         } else if (queried.error() != audio::AudioError::NotSupported
             && queried.error() != audio::AudioError::InvalidArgument) {
             log_error_fmt("event=client.playback_setup_failed reason=endpoint_format_query error={}",
                 audio::audio_error_name(queried.error()));
-            return false;
+            return std::unexpected(std::format("无法查询播放设备格式：{}",
+                audio::audio_error_name(queried.error())));
         }
     }
     // 开设备的格式选**会话格式**，不是端点混音格式：共享模式下 WASAPI 允许请求与
@@ -1040,7 +1057,8 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             playback_endpoint_format_.channels, playback_endpoint_format_.sample_rate,
             static_cast<int>(playback_endpoint_format_.encoding),
             audio::audio_error_name(stage_result.error()));
-        return false;
+        return std::unexpected(std::format("播放格式映射失败：{}",
+            audio::audio_error_name(stage_result.error())));
     }
     config_.playback.format = playback_endpoint_format_;
     config_.playback.require_endpoint_format_match = require_endpoint_format_match;
@@ -1056,7 +1074,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     if (!decoder_) {
         log_error_fmt("event=client.playback_setup_failed reason=decoder_create codec={} frame_count={} frame_bytes={}",
             audio::media_codec_kind_name(connect_result_.codec), frame_count, frame_bytes);
-        return false;
+        return std::unexpected("无法创建音频解码器");
     }
     lead_trend_.reset();
     // 毫秒口径 → 槽：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
@@ -1076,8 +1094,11 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             resolved_capacity_slots, config_.playout_capacity_ms,
             1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate),
             config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
-        stop_locked();
-        return false;
+        return std::unexpected(std::format(
+            "播放窗口容量无效：{} 槽（允许 {}..{}），当前每包 {:.3f} ms",
+            resolved_capacity_slots, config::PLAYOUT_MIN_CAPACITY_SLOTS,
+            config::PLAYOUT_MAX_CAPACITY_SLOTS,
+            1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate)));
     }
     // ---- 连续速率执行器 ----
     // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
@@ -1085,6 +1106,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
     // （doc/client_playback.md §6.4 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
     const auto rate_control_enabled = config_.playout_rate_control
+        && config_.playout_rate_actuator.enabled
         && (format.encoding == audio::AudioEncoding::PCM_F32LE
             || format.encoding == audio::AudioEncoding::PCM_S16LE);
     rate_control_active_.store(rate_control_enabled, std::memory_order_relaxed);
@@ -1106,8 +1128,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             config_, resolved_capacity_slots, packet_ms)) {
         log_error_fmt("event=client.playback_setup_failed reason=invalid_floor_target capacity_slots={} packet_ms={:.3f} err=\"{}\"",
             resolved_capacity_slots, packet_ms, aqua::log_quote(*floor_error));
-        stop_locked();
-        return false;
+        return std::unexpected("手工硬下限无效：" + *floor_error);
     }
     // 固定 target 也在连接期按**会话实际几何**再验一次（CLI/start 期只能按毫秒容量
     // 估算 T_max；槽取整会让实际 T_max 略偏离）。越界拒绝启动，绝不静默钳制。
@@ -1115,8 +1136,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             config_, resolved_capacity_slots, packet_ms)) {
         log_error_fmt("event=client.playback_setup_failed reason=invalid_fixed_target capacity_slots={} packet_ms={:.3f} err=\"{}\"",
             resolved_capacity_slots, packet_ms, aqua::log_quote(*fixed_error));
-        stop_locked();
-        return false;
+        return std::unexpected("固定目标无效：" + *fixed_error);
     }
     const auto headroom_slots = static_cast<std::uint32_t>(std::ceil(
         audio::PlayoutPolicyConfig { }.target_headroom_ms / packet_ms));
@@ -1204,7 +1224,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // 门槛：非 PCM 会话必须有可用解码器，否则 store 会把压缩字节当 PCM 播。
     if (connect_result_.codec != audio::MediaCodecKind::Pcm && decoder_ == nullptr) {
         log_error_fmt("event=client.playback_setup_failed reason=decoder_required");
-        return false;
+        return std::unexpected("压缩音频流缺少可用解码器");
     }
     audio::PlayoutPolicyConfig policy;
     policy.initial_target_ms = playout_initial_target_ms_;
@@ -1238,9 +1258,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         if (!store_player) {
             log_error_fmt("event=client.playback_setup_failed reason=playout_store_create error={}",
                 audio::audio_error_name(store_player.error()));
-            return false;
+            return std::unexpected(std::format("无法创建播放窗口：{}",
+                audio::audio_error_name(store_player.error())));
         }
-        playout_controller_ = std::move(*store_player);
+        playout_controller_ = std::shared_ptr<audio::PlayoutController>(std::move(*store_player));
         // 毫秒口径的地基：packet_ms / lead_ms 都靠它换算，必须在任何 pull 之前接上。
         playout_controller_->set_sample_rate(connect_result_.audio_format.sample_rate);
         // 测试钩子（test-only，默认 0=off）：强制 T 设定值到旧几何 cap−2，
@@ -1263,7 +1284,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
                 audio::StreamResampler::kMaxFramesPerProcess));
         if (!store_stage_.configure(*playout_controller_, stage_config)) {
             log_error_fmt("event=client.playback_setup_failed reason=store_stage_configure");
-            return false;
+            return std::unexpected("播放管线配置失败");
         }
         log_info_fmt("event=client.playout_store prefill_slots={} capacity_slots={}",
             initial_target_slots, playout_capacity_slots_);
@@ -1286,7 +1307,7 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
         format.sample_rate, frame_count, stall_gate.threshold_ms,
         config_.estimator_stall_peak_decay_ms_per_sec, stall_gate.source);
     // 源时钟观测器，与 estimator 同几何/同 strand。纯观测，不改播放决策。
-    source_clock_ = std::make_unique<audio::SourceClockTracker>(format.sample_rate);
+    source_clock_ = std::make_shared<audio::SourceClockTracker>(format.sample_rate);
     // pull 线程读 tracker 快照的 marker_media 做 SourceSilence ratchet（只读）。
     if (playout_controller_ != nullptr) {
         playout_controller_->set_source_clock(source_clock_.get());
@@ -1294,10 +1315,10 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     // observer 在 start_receive 之前安装（UdpClient 要求启动前配置）：
     // estimator →（自适应时）store.update_target，全部在 push strand 上。
     auto arrival_observer =
-        [estimator = estimator_, store = playout_controller_.get(), packet_ms,
-            tracker = source_clock_.get(),
+        [estimator = estimator_, store = playout_controller_, packet_ms,
+            tracker = source_clock_,
             adaptive = playout_target_is_adaptive(config_),
-            push_gate = push_gate_,
+            push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_,
             // 时间戳连续性观测（只观测，不改播放行为）：同一时间线内，相邻 seq 的
             // RTP timestamp 差必须恰好是 frame_count。差得更多 = 服务端那条时间线
             // 在这里跳了；而 seq 仍是连续的，客户端若只看 seq 会把两段相差 N ms 的
@@ -1309,13 +1330,9 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             packet_trace = config_.playout_packet_trace](
             std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
-            // PushGate：resync 静止期整体跳过观测——estimator /
-            // tracker / update_target 都写 strand 封闭状态或读 store，编排期间
-            // 控制线程要 reset estimator（strand 封闭状态），必须保证 observe
-            // 不并发。Quiesced 由 strand drain 确认（先于它的 handler 全部排空，
-            // 后于它的都见非 Running 跳过）→ 控制线程 reset 无竞争。
-            // 瞬态包不观测（resync 期间丢弃）；Running 时只多一次原子 load。
-            if (!push_gate->allows_push()) {
+            // 收包生命门先于 resync 门：stop 后生命门永不恢复，排队的成功
+            // 收包 handler 不触碰 estimator/tracker/store。两个门都只读原子。
+            if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
                 return;
             }
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
@@ -1391,13 +1408,12 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
-    udp_.set_marker_observer([estimator = estimator_, store = playout_controller_.get(),
-        tracker = source_clock_.get(), frame_count = frame_count,
-        push_gate = push_gate_](
+    udp_.set_marker_observer([estimator = estimator_, store = playout_controller_,
+        tracker = source_clock_, frame_count = frame_count,
+        push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_](
         std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
-        // PushGate：marker tap 同样写 estimator（note_marker）并
-        // 读 store（play_sequence/late_deficit/note_source_gap），静止期跳过。
-        if (!push_gate->allows_push()) {
+        // 与 arrival/frame 同一顺序：终身门先于可恢复的 resync 门。
+        if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
             return;
         }
         estimator->note_marker(timestamp, ssrc, arrival_ns);
@@ -1415,7 +1431,20 @@ bool ClientRuntime::setup_playback(const audio::AudioFormat& format,
             store->note_source_gap(timestamp);
         }
     });
-    return true;
+    return {};
+}
+
+bool ClientRuntime::drain_receive_strand(std::chrono::milliseconds timeout)
+{
+    if (timeout <= std::chrono::milliseconds { 0 }) {
+        return false;
+    }
+    auto promise = std::make_shared<std::promise<void>>();
+    auto future = promise->get_future();
+    if (!udp_.post_on_receive_strand_after_stop([promise] { promise->set_value(); })) {
+        return false;
+    }
+    return future.wait_for(timeout) == std::future_status::ready;
 }
 
 std::uint64_t ClientRuntime::playback_pull_calls() const noexcept { return playback_pull_calls_.load(std::memory_order_relaxed); }
@@ -1431,6 +1460,12 @@ void ClientRuntime::set_test_playback(std::unique_ptr<audio::PlaybackManager> pl
 audio::PlayoutController* ClientRuntime::test_playout_controller() noexcept { return playout_controller_.get(); }
 audio::SourceClockTracker* ClientRuntime::test_source_clock() noexcept { return source_clock_.get(); }
 std::shared_ptr<PushGate> ClientRuntime::test_push_gate() noexcept { return push_gate_; }
+std::weak_ptr<audio::PlayoutController> ClientRuntime::test_playout_controller_weak() noexcept { return playout_controller_; }
+std::weak_ptr<audio::SourceClockTracker> ClientRuntime::test_source_clock_weak() noexcept { return source_clock_; }
+bool ClientRuntime::test_post_on_receive_strand(std::function<void()> task)
+{
+    return udp_.post_on_receive_strand(std::move(task));
+}
 
 void ClientRuntime::latch_audio_error(audio::AudioError error) noexcept
 {
@@ -2132,7 +2167,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         snapshot.switch_seq = playback_->switch_seq();
     }
 
-    snapshot.net.injected_audio_drops = injected_drops_.load(std::memory_order_relaxed);
+    snapshot.net.injected_audio_drops = injected_drops_->load(std::memory_order_relaxed);
     snapshot.net.heartbeat_ack_count = udp_.heartbeat_ack_count();
     snapshot.net.heartbeat_ack_misses = udp_.consecutive_heartbeat_ack_misses();
     snapshot.net.heartbeat_ack_age_ms = udp_.heartbeat_ack_age_ms();

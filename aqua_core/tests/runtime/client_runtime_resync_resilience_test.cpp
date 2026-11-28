@@ -53,6 +53,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -399,6 +400,58 @@ bool broadcast_audio(ResyncServerFixture& fixture, std::uint16_t seq,
     const auto sent = fixture.udp.broadcast(std::move(wire));
     return sent.has_value() && *sent > 0;
 }
+
+bool broadcast_marker(ResyncServerFixture& fixture, std::uint16_t seq,
+    std::uint32_t ts, std::uint32_t ssrc)
+{
+    const auto frame = net::NetworkFrame::clock_marker(seq, ts, ssrc);
+    auto wire = std::make_shared<const std::vector<std::byte>>(frame.encode());
+    const auto sent = fixture.udp.broadcast(std::move(wire));
+    return sent.has_value() && *sent > 0;
+}
+
+// 只阻塞 ClientRuntime 的真实 recv strand，不阻塞 server/control io。用于让
+// 成功收包 completion 在 stop/析构前排队；RAII 释放避免 ASSERT 早退后 join 挂死。
+class ReceiveStrandPause {
+public:
+    explicit ReceiveStrandPause(runtime::ClientRuntime& rt)
+    {
+        auto entered = std::make_shared<std::promise<void>>();
+        entered_future_ = entered->get_future();
+        release_ = std::make_shared<std::promise<void>>();
+        auto released = release_->get_future().share();
+        posted_ = rt.test_post_on_receive_strand(
+            [entered = std::move(entered), released = std::move(released)] {
+                entered->set_value();
+                released.wait();
+            });
+    }
+
+    ~ReceiveStrandPause() { release(); }
+
+    ReceiveStrandPause(const ReceiveStrandPause&) = delete;
+    ReceiveStrandPause& operator=(const ReceiveStrandPause&) = delete;
+
+    [[nodiscard]] bool posted() const noexcept { return posted_; }
+
+    [[nodiscard]] bool wait_entered(std::chrono::milliseconds timeout = 3000ms) const
+    {
+        return entered_future_.wait_for(timeout) == std::future_status::ready;
+    }
+
+    void release()
+    {
+        if (release_) {
+            release_->set_value();
+            release_.reset();
+        }
+    }
+
+private:
+    std::future<void> entered_future_;
+    std::shared_ptr<std::promise<void>> release_;
+    bool posted_ = false;
+};
 
 bool wait_associated(runtime::ClientRuntime& rt)
 {
@@ -893,6 +946,23 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
 // gate Running、Prebuffer。stop 后同一对象 start() 拒绝（一次性生命周期）；
 // 重发起 = 新对象，新 runtime 在同一 server 上同样全零——estimator /
 // tracker / gate / store 都不携带上一会话的任何状态。
+TEST(ClientRuntimeCleanStartTest, HandshakeGeometryFailureKeepsSpecificStartError)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto cfg = make_runtime_config(fixture.tcp_port);
+    cfg.playout_capacity_ms = 34.0; // 10ms 槽四舍五入为 3 槽，低于 PLAYOUT_MIN_CAPACITY_SLOTS
+    runtime::ClientRuntime rt(fixture.io, cfg);
+    auto mock = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock), nullptr));
+
+    EXPECT_FALSE(rt.start());
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
+    const auto error = rt.last_start_error();
+    EXPECT_NE(error.find("播放窗口容量无效"), std::string::npos) << error;
+    EXPECT_NE(error.find("3 槽"), std::string::npos) << error;
+}
+
 TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
 {
     ResyncServerFixture fixture;
@@ -1052,6 +1122,141 @@ TEST(ClientRuntimeCleanDeathTest, StopDuringQuiesceRestoresGateAndTearsDown)
     std::this_thread::sleep_for(30ms);
     EXPECT_TRUE(gate->allows_push());
     EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::Continue);
+}
+
+// stop 先把 receive lifetime gate 置 Stopped，随后 resync.finish 仍把 PushGate
+// 恢复 Running（既有契约）。暂停真实 recv strand 后投递真实音频/marker，再 stop
+// 并继续投递：success completion 与 close task 的先后由 io 调度决定，但无论
+// handler 是否得到调度，frame/arrival/marker 三个 tap 的诊断与 store 都必须冻结。
+TEST(ClientRuntimeCleanDeathTest, StopKeepsPostStopAudioAndMarkerTapsFrozen)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    ASSERT_TRUE(rt.start());
+    auto* store = rt.test_playout_controller();
+    auto gate = rt.test_push_gate();
+    ASSERT_NE(store, nullptr);
+    ASSERT_TRUE(wait_associated(rt));
+    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 4));
+    ASSERT_TRUE(broadcast_marker(fixture, 4, 4 * kF + 7, kSsrcOld));
+    ASSERT_TRUE(wait_for([&] {
+        const auto snap = rt.take_diagnostics_snapshot();
+        return snap.net_ex.estimator_markers_noted >= 1
+            && snap.source_clock.source_silence;
+    })) << "marker tap must be active before the stop case";
+
+    ReceiveStrandPause pause(rt);
+    ASSERT_TRUE(pause.posted());
+    ASSERT_TRUE(pause.wait_entered());
+    const auto before = rt.take_diagnostics_snapshot();
+
+    // 先投递真实 datagram；大 seq 缺口与新 marker 时间戳若漏进 tap，会显著
+    // 改变 estimator/source clock/store。暂停 strand 使 stop 与 completion 竞态
+    // 可重复，而不假设 IOCP/strand 对 close 与 success completion 的固定顺序。
+    for (std::uint16_t s = 100; s < 132; ++s) {
+        ASSERT_TRUE(broadcast_audio(fixture, s, s * kF, kSsrcOld));
+    }
+    for (std::uint16_t m = 0; m < 8; ++m) {
+        ASSERT_TRUE(broadcast_marker(fixture, static_cast<std::uint16_t>(200 + m),
+            (1000 + m) * kF, kSsrcOld));
+    }
+    std::this_thread::sleep_for(30ms); // 给 loopback/IOCP completion 入队时间
+
+    rt.stop();
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
+    EXPECT_TRUE(gate->allows_push()) << "existing post-stop PushGate contract must stay unchanged";
+
+    // stop 后继续投递；此时 socket 的 close 任务仍排在 pause 后，发送路径真实存在。
+    for (std::uint16_t s = 132; s < 148; ++s) {
+        EXPECT_TRUE(broadcast_audio(fixture, s, s * kF, kSsrcOld));
+    }
+    for (std::uint16_t m = 8; m < 12; ++m) {
+        EXPECT_TRUE(broadcast_marker(fixture, static_cast<std::uint16_t>(200 + m),
+            (1000 + m) * kF, kSsrcOld));
+    }
+    pause.release();
+    // stop 后排入的 teardown barrier 必须排在 close 任务后执行；io 仍在运行。
+    EXPECT_TRUE(rt.drain_receive_strand(1s));
+    // 给已入队的 receive/close handler 一个有界执行窗口；这里不要求 UDP
+    // accepted 计数增长，避免把 io 调度顺序误当成 lifetime gate 的契约。
+    std::this_thread::sleep_for(50ms);
+
+    const auto after = rt.take_diagnostics_snapshot();
+    EXPECT_EQ(after.net.injected_audio_drops, before.net.injected_audio_drops);
+    EXPECT_EQ(after.net.estimator_jitter_ms, before.net.estimator_jitter_ms);
+    EXPECT_EQ(after.net.estimator_base_delay_ms, before.net.estimator_base_delay_ms);
+    EXPECT_EQ(after.net.estimator_transit_ms, before.net.estimator_transit_ms);
+    EXPECT_EQ(after.net_ex.estimator_packets, before.net_ex.estimator_packets);
+    EXPECT_EQ(after.net_ex.estimator_gap_events, before.net_ex.estimator_gap_events);
+    EXPECT_EQ(after.net_ex.estimator_missing_packets, before.net_ex.estimator_missing_packets);
+    EXPECT_EQ(after.net_ex.estimator_timeline_gap_events, before.net_ex.estimator_timeline_gap_events);
+    EXPECT_EQ(after.net_ex.estimator_markers_noted, before.net_ex.estimator_markers_noted);
+    EXPECT_EQ(after.source_clock.valid, before.source_clock.valid);
+    EXPECT_EQ(after.source_clock.generation, before.source_clock.generation);
+    EXPECT_EQ(after.source_clock.frontier_media, before.source_clock.frontier_media);
+    EXPECT_EQ(after.source_clock.exact_source_media, before.source_clock.exact_source_media);
+    EXPECT_EQ(after.source_clock.source_silence, before.source_clock.source_silence);
+    EXPECT_EQ(after.source_clock.marker_media, before.source_clock.marker_media);
+    EXPECT_EQ(after.playout.frontier, before.playout.frontier);
+    EXPECT_EQ(after.playout.media_frontier, before.playout.media_frontier);
+    EXPECT_EQ(after.playout.play_sequence, before.playout.play_sequence);
+    EXPECT_EQ(after.playout.target_slots, before.playout.target_slots);
+    EXPECT_EQ(after.playout.target_changes, before.playout.target_changes);
+    EXPECT_EQ(after.playout.drop_events, before.playout.drop_events);
+    EXPECT_EQ(after.playout.reanchor_count, before.playout.reanchor_count);
+    EXPECT_EQ(after.playout.resync_events, before.playout.resync_events);
+    EXPECT_EQ(after.playout.consecutive_oow, before.playout.consecutive_oow);
+    EXPECT_EQ(store->frontier(), before.playout.frontier) << "frame push tap must stay gated";
+}
+
+// 外部 io_context 比 runtime 活得久：recv strand 暂停时 stop 并销毁 runtime，
+// 已排队的真实音频/marker completion 与 close 任务仍持有 UdpClient State。
+// 回调共享依赖在 runtime 析构后保持存活，strand 排空后必须全部释放。
+TEST(ClientRuntimeCleanDeathTest, RuntimeDestructionWithQueuedDatagramsReleasesSharedDependencies)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    auto rt = std::make_unique<runtime::ClientRuntime>(
+        fixture.io, make_runtime_config(fixture.tcp_port));
+    rt->set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    ASSERT_TRUE(rt->start());
+    auto* store = rt->test_playout_controller();
+    auto gate = rt->test_push_gate();
+    ASSERT_NE(store, nullptr);
+    ASSERT_TRUE(wait_associated(*rt));
+    ASSERT_TRUE(seed_old_stream(fixture, *rt, *store, 2));
+    const auto controller_weak = rt->test_playout_controller_weak();
+    const auto tracker_weak = rt->test_source_clock_weak();
+    ASSERT_FALSE(controller_weak.expired());
+    ASSERT_FALSE(tracker_weak.expired());
+
+    ReceiveStrandPause pause(*rt);
+    ASSERT_TRUE(pause.posted());
+    ASSERT_TRUE(pause.wait_entered());
+    for (std::uint16_t s = 20; s < 36; ++s) {
+        ASSERT_TRUE(broadcast_audio(fixture, s, s * kF, kSsrcOld));
+    }
+    for (std::uint16_t m = 0; m < 4; ++m) {
+        ASSERT_TRUE(broadcast_marker(fixture, static_cast<std::uint16_t>(40 + m),
+            (500 + m) * kF, kSsrcOld));
+    }
+    std::this_thread::sleep_for(30ms);
+
+    rt->stop();
+    EXPECT_TRUE(gate->allows_push());
+    rt.reset(); // io_context 与 recv strand 仍存活
+
+    // pause/close 任务持有的 State 仍持有三个 tap/frame handler 的共享依赖。
+    EXPECT_FALSE(controller_weak.expired());
+    EXPECT_FALSE(tracker_weak.expired());
+    pause.release();
+    ASSERT_TRUE(wait_for([&] {
+        return controller_weak.expired() && tracker_weak.expired();
+    }, 5000ms)) << "receive strand must drain and release captured dependencies";
 }
 
 } // namespace

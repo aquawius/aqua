@@ -131,6 +131,7 @@ namespace {
         OpusMediaEncoder& operator=(const OpusMediaEncoder&) = delete;
 
         [[nodiscard]] MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
+        [[nodiscard]] bool valid() const noexcept { return encoder_ != nullptr; }
 
         [[nodiscard]] std::span<const std::byte> encode(const AudioFrame& frame) noexcept override
         {
@@ -201,6 +202,7 @@ namespace {
         OpusMediaDecoder& operator=(const OpusMediaDecoder&) = delete;
 
         [[nodiscard]] MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
+        [[nodiscard]] bool valid() const noexcept { return decoder_ != nullptr; }
 
         [[nodiscard]] std::span<const std::byte> decode_plc(
             std::uint32_t frame_count) noexcept override
@@ -299,11 +301,15 @@ std::unique_ptr<MediaEncoder> make_media_encoder(MediaCodecKind codec,
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
+        auto encoder = std::make_unique<OpusMediaEncoder>(pcm_format, frame_count,
+            opus_bitrate_kbps);
+        if (!encoder->valid()) {
+            return nullptr;
+        }
         log_debug_fmt("event=codec.encoder_created kind=opus channels={} sample_rate_hz={} encoding={} frame_count={} bitrate_kbps={}",
             pcm_format.channels, pcm_format.sample_rate,
             static_cast<int>(pcm_format.encoding), frame_count, opus_bitrate_kbps);
-        return std::make_unique<OpusMediaEncoder>(pcm_format, frame_count,
-            opus_bitrate_kbps);
+        return encoder;
     }
     return nullptr;
 }
@@ -335,9 +341,13 @@ std::unique_ptr<MediaDecoder> make_media_decoder(MediaCodecKind codec,
                 pcm_format.sample_rate, static_cast<int>(pcm_format.encoding));
             return nullptr;
         }
+        auto decoder = std::make_unique<OpusMediaDecoder>(pcm_format, frame_count);
+        if (!decoder->valid()) {
+            return nullptr;
+        }
         log_debug_fmt("event=codec.decoder_created kind=opus channels={} sample_rate_hz={} encoding={} frame_count={}", pcm_format.channels,
             pcm_format.sample_rate, static_cast<int>(pcm_format.encoding), frame_count);
-        return std::make_unique<OpusMediaDecoder>(pcm_format, frame_count);
+        return decoder;
     }
     return nullptr;
 }

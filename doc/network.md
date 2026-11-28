@@ -223,8 +223,9 @@ opus_bitrate_kbps（仅 Opus 有意义）
 - **codec 可以不同**：PCM 会话可以同时提供 PCM 直通流与 Opus 重编码流，Opus 会话也可以提供
   PCM 直通流；PCM 流要求 encoding 与会话一致（不做位深转换）。
 - **打包时长可以逐流不同**：服务端能力 `per_stream_packet_duration = true`，块环按流切帧；
-  PCM 的每帧字节数 ≤ 8192、帧数 ≥ 16；Opus 必须落在 2.5/5/10/20 ms 产品档位且
-  `frame_count` 是合法 Opus 帧数（48 kHz、1–2 声道、s16/f32 输入）。
+  PCM 请求必须在 0.5..100ms，取整后的实际包时长也必须 ≥0.5ms、每帧字节数 ≤8192、
+  帧数 ≥16；Opus 必须落在 2.5/5/10/20ms 产品档位且 `frame_count` 是合法 Opus 帧数
+  （48kHz、1–2 声道、s16/f32 输入）。
 - Opus 码率必须在服务端能力范围内（默认 6–512 kbps）；码率为 0 时服务端补默认值，不当作非法。桌面/Android 客户端的产品档位是 32–320 kbps。
 - 键值会先**归一化**为实际打包时长再查重/建流：例如 44.1 kHz 请求 5 ms 与 4989 µs 折算后都是
   220 帧，视为同一条流；`ConnectAck.packet_us` 回传实际值，客户端以它为准。
@@ -242,7 +243,8 @@ ConnectAck.status = InvalidArgument
 
 `ConnectAck` 里的 `codec`、`frame_count`、`packet_us`、`opus_bitrate_kbps`、`stream_id`、`ssrc`
 都是**这条流**的实际值，不是会话值。客户端必须按应答构建解码器/播放窗口，不能按请求或会话
-profile 猜。
+profile 猜。非零 `packet_us` 必须与 `frame_count / sample_rate` 重新推导值一致，否则握手按
+`MalformedReply` 拒绝；旧的非协商路径允许 `packet_us=0`。
 
 ### 4.3 所有权与流表生命周期
 

@@ -167,7 +167,8 @@ UDP datagram（transport strand）
 关键点：
 
 1. **收包观测在 transport strand**：arrival 观测、marker 观测、push 进 store 三个 tap
-   都受同一个 `PushGate` 原子门控制；resync 编排期间整体跳过（瞬态包丢弃，不缓冲）。
+   都先经过单向 `ReceiveLifetimeGate`，再经过 `PushGate`；stop 后生命门永久关闭，
+   resync 编排期间则由 `PushGate` 整体跳过（瞬态包丢弃，不缓冲）。
 2. **PacketStore 是唯一的持时窗口**：固定容量、SPSC、按扩展序号落槽；窗口
    `[play_floor, play_floor+capacity)`，`Late` 在 floor 之前，`OutOfWindow` 在窗口之外，
    `SlotConflict` 只可能是消费者正在拷贝的重复包。store 只做排序与有界存储，不等待、
@@ -370,6 +371,7 @@ Stopping
 | 机制 | 保护对象 | 语义 |
 |---|---|---|
 | `CallbackGate` | 异步通知访问 runtime 生命周期 | mutex 保护 owner 指针；`detach()` 后晚到回调静默丢弃；回调异常不越过线程边界 |
+| `ReceiveLifetimeGate` | stop 后的 UDP 晚到事件 | recv strand 三个 tap 入口先做 acquire load；进入 Stopping 时单向关闭，三个 tap 共享持有 controller/tracker/estimator 等依赖，残留 handler 不访问已销毁 runtime |
 | `PushGate` | resync 期间的 store/estimator 静止 | recv strand 三个 tap 入口 acquire load，仅 `Running` 放行；控制线程置 `Quiescing` → strand drain 确认 CAS 到 `Quiesced` → 事务；超时 2s 还原并保留 pending |
 | `ResyncQuiescence` | resync 编排状态机 | Idle/WaitDrain/Execute/Timeout；tick 驱动、不 sleep、不阻塞 ioc |
 | `DeviceEventMergeWindow` | 设备快照决策 | 首份通知钉 1s deadline，窗口内后续只覆盖快照；到期决策一次，最新快照胜出 |

@@ -218,6 +218,27 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
     EXPECT_EQ(stage.scratch_overflows(), 0u) << "8192 帧不该触发回退";
 }
 
+TEST(StorePlaybackStageTest, RuntimeCallbackAboveResamplerLimitUsesFullPassthrough)
+{
+    constexpr std::uint32_t kFrames = aqua::audio::StreamResampler::kMaxFramesPerProcess + 1u;
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 6 * 3.6458333333333335;
+    auto created = PlayoutController::create(64, kFrameCount, kFrameBytes, std::byte { 0 }, policy);
+    ASSERT_TRUE(created.has_value());
+    feed(**created, 0, 64);
+
+    StorePlaybackStage stage;
+    ASSERT_TRUE(stage.configure(**created, config_for(true,
+        aqua::audio::StreamResampler::kMaxFramesPerProcess)));
+    std::vector<std::byte> out(static_cast<std::size_t>(kFrames) * kFrameBytes,
+        std::byte { 0x5A });
+    const auto result = stage.pull(out, 1'000'000'000ull);
+    EXPECT_EQ(result.frames_filled, kFrames);
+    EXPECT_FALSE(std::all_of(out.end() - kFrameBytes, out.end(),
+        [](std::byte value) { return value == std::byte { 0x5A }; }))
+        << "超出重采样上限时尾部必须由 controller 写入，而不能保留陈旧数据";
+}
+
 // max_frames 超过重采样器单拍上限时必须在校准/分配 scratch 前拒绝，
 // 不能先建一条必然触发静音兜底的管线。
 TEST(StorePlaybackStageTest, RejectsOversizedMaxFramesBeforeAllocation)

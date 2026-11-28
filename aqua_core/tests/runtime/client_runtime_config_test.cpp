@@ -238,6 +238,24 @@ TEST(ClientRuntimeConfigTest, FloorTargetValidatorRejectsInvalidAndAtOrAboveTMax
 // 连接期精确几何：capacity 55 槽 × 2ms = 110ms，headroom 20ms 折 10 槽，
 // T_max = 45 槽 × 2ms = 90ms。floor 必须严格小于它；这里是 Core 在
 // configure_playback 里做的那次校验的单一实现。
+TEST(ClientRuntimeConfigTest, ExplicitSlotsDeferTargetCeilingUntilSessionGeometryIsKnown)
+{
+    auto cfg = make_valid_config();
+    cfg.playout_capacity_slots = 200;
+    cfg.playout_capacity_ms = 110.0;
+    cfg.playout_fixed_target_ms = 100.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
+    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg, 200, 2.0).has_value());
+
+    cfg.playout_fixed_target_ms = 0.0;
+    cfg.playout_floor_target_ms = 100.0;
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
+    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg, 200, 2.0).has_value());
+
+    cfg.playout_floor_target_ms = 380.0;
+    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg, 200, 2.0).has_value());
+}
+
 TEST(ClientRuntimeConfigTest, FloorTargetValidatorUsesExactSessionGeometry)
 {
     auto cfg = make_valid_config();

@@ -283,18 +283,13 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.ssrc = ack.ssrc;
     result.packet_us = ack.packet_us;
     result.opus_bitrate_kbps = ack.opus_bitrate_kbps;
+    // profile 与 packet_us 的一致性由 ConnectResult 单一判定：PCM 看 payload
+    // 预算，Opus 看 48k 与帧长；协商回复的时长必须能从 F/rate 重新推导。
     if (!result.is_valid()) {
-        log_error_fmt("event=control.handshake_failed reason=unusable session=0x{:08X} udp_port={} frame_count={} format_valid={}",
-            result.session_id, result.udp_port, result.frame_count, result.audio_format.is_valid());
-        return std::unexpected(ControlClientError::MalformedReply);
-    }
-    // profile 的合法性由**一个**函数判定：PCM 看 payload 预算，Opus 看 48k 与帧长。
-    const session::StreamProfile profile {
-        result.audio_format, result.codec, result.frame_count, result.timeline_filler };
-    if (!profile.is_valid()) {
-        log_error_fmt("event=control.handshake_failed reason=invalid_profile codec={} frame_count={} channels={} sample_rate_hz={}",
-            audio::media_codec_kind_name(result.codec), result.frame_count,
-            result.audio_format.channels, result.audio_format.sample_rate);
+        log_error_fmt("event=control.handshake_failed reason=invalid_profile session=0x{:08X} udp_port={} codec={} frame_count={} channels={} sample_rate_hz={} packet_us={}",
+            result.session_id, result.udp_port, audio::media_codec_kind_name(result.codec),
+            result.frame_count, result.audio_format.channels, result.audio_format.sample_rate,
+            result.packet_us);
         return std::unexpected(ControlClientError::MalformedReply);
     }
     log_debug_fmt("event=control.session_ready session=0x{:08X} codec={} data_plane=\"{}:{}\" family={}",
@@ -321,6 +316,17 @@ bool ControlClient::disconnect(std::uint32_t session_id)
         return false;
     }
     return ack.status == StatusCode::Ok;
+}
+
+void ControlClient::close() noexcept
+{
+    std::lock_guard lock(io_mutex_);
+    abort_request_.store(true, std::memory_order_relaxed);
+    if (socket_.has_value()) {
+        std::error_code ec;
+        socket_->close(ec);
+        socket_.reset();
+    }
 }
 
 void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,

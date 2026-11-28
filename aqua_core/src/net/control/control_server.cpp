@@ -174,6 +174,12 @@ bool ControlServer::serves(net::IpFamily family) const noexcept
     return false;
 }
 
+void ControlServer::set_test_pre_bind_session(TestPreBindSession hook)
+{
+    const std::lock_guard lock(test_pre_bind_mutex_);
+    test_pre_bind_session_ = std::move(hook);
+}
+
 std::expected<void, ControlError> ControlServer::start()
 {
     if (started_.exchange(true, std::memory_order_acq_rel)) {
@@ -591,17 +597,24 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                     ack.frame_count = outcome.entry.packet_frames;
                     ack.packet_us = outcome.entry.key.packet_us;
                     ack.opus_bitrate_kbps = outcome.entry.key.opus_bitrate_kbps;
+                    TestPreBindSession pre_bind;
+                    {
+                        const std::lock_guard lock(test_pre_bind_mutex_);
+                        pre_bind = test_pre_bind_session_;
+                    }
+                    if (pre_bind) {
+                        pre_bind(*session_id, outcome.entry.stream_id);
+                    }
                     // 数据面按它筛选：不绑定的话，这条流的声音会发给所有客户端。
                     if (!sessions_.set_session_stream(*session_id, outcome.entry.stream_id)) {
                         // reaper/另一路径抢先移除了刚创建的 session：不能返回
                         // ConnectAck Ok，否则会留下一条无人拥有的流和空编码。
                         ack.status = StatusCode::Internal;
                         ack.detail = "session expired while binding stream";
-                        if (const auto removed = sessions_.remove_session(*session_id)) {
-                            if (config_.streams != nullptr && removed->stream_id != 0) {
-                                (void)config_.streams->leave(removed->stream_id);
-                            }
-                        }
+                        // 订阅所有权在 join 成功时已转移给本次 Connect。session 是
+                        // 在 bind 前被删的，remove_session() 不会再替我们 leave；这里
+                        // 必须按本次 outcome 精确回滚一次（复用流也一样）。
+                        (void)config_.streams->leave(outcome.entry.stream_id);
                         connection->session_id = 0;
                         connection->send(encode_message(ack));
                         return;

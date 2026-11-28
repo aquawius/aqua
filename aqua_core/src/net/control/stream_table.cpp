@@ -148,6 +148,22 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
     }
 
     out.packet_frames = frames_for_duration_us(key.sample_rate, key.packet_us);
+    out.actual_packet_us = audio::duration_us_for_frames(out.packet_frames, key.sample_rate);
+
+    // PCM 的产品包时长边界只在协商层执行：上界看请求值，防止 100001 us 先 floor
+    // 成 100 ms 后绕过；下界看实际帧时长，防止高采样率下 F>=16 却产生亚毫秒包。
+    // Opus 继续只认上面的产品白名单，不叠加这套 PCM 范围规则。
+    constexpr auto min_packet_us = static_cast<std::uint32_t>(
+        config::UDP_AUDIO_MIN_PACKET_MS * 1000.0);
+    constexpr auto max_packet_us = static_cast<std::uint32_t>(
+        config::UDP_AUDIO_MAX_PACKET_MS * 1000.0);
+    if (key.packet_us > max_packet_us || out.actual_packet_us < min_packet_us) {
+        out.reject = StreamReject::PacketDurationUnsupported;
+        out.detail = std::format(
+            "PCM packet duration requested {} us, actual {} us, allowed range {}..{} us",
+            key.packet_us, out.actual_packet_us, min_packet_us, max_packet_us);
+        return out;
+    }
     if (out.packet_frames == 0 || out.packet_frames < caps.min_frame_count) {
         out.reject = StreamReject::PacketDurationUnsupported;
         out.detail = std::format("{} frames at {} Hz is below the {} frame minimum",
@@ -163,7 +179,6 @@ KeyValidation validate_stream_key(const ServerCapabilities& caps, const StreamKe
             caps.max_frame_bytes);
         return out;
     }
-    out.actual_packet_us = audio::duration_us_for_frames(out.packet_frames, key.sample_rate);
     return out;
 }
 

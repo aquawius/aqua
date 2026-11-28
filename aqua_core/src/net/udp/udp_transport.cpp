@@ -404,6 +404,15 @@ bool UdpTransport::post_on_strand(std::function<void()> task)
     if (state->stopped.load(std::memory_order_acquire)) {
         return false;
     }
+    return post_on_strand_after_stop(std::move(task));
+}
+
+bool UdpTransport::post_on_strand_after_stop(std::function<void()> task)
+{
+    if (!task) {
+        return false;
+    }
+    const auto& state = state_;
     try {
         asio::post(state->strand, [state, task = std::move(task)]() mutable {
             task();

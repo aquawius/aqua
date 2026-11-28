@@ -157,6 +157,8 @@ public:
     // （strand 契约）；生命周期由调用方自保（内部只捕获 State 保活 strand）。
     // 已 stop / 任务为空 / 调度失败返回 false。
     bool post_on_strand(std::function<void()> task);
+    // teardown 专用：即使已 stop 也允许排入 strand，用于等待先于它入队的 close 任务。
+    bool post_on_strand_after_stop(std::function<void()> task);
 
     // 定向发送（拷贝语义）：先把 data 复制进新分配的共享缓冲再入队，
     // 调用方无需保活 data。适合 Heartbeat/ACK 等低频小包；音频广播等高频路径

@@ -820,6 +820,12 @@ void WasapiAudioCapture::audio_thread_main_impl(
 
         // 一个事件可能对应多个 packet；超时探测也走同一条路径，把 client 缓冲排空。
         for (;;) {
+            // 持续供包时内层排空可能一直拿不到空 packet；每轮检查 stop，避免
+            // teardown/设备切换卡在 join，同时保证单次唤醒工作量有界。
+            if (::WaitForSingleObject(stop_event_, 0) == WAIT_OBJECT_0) {
+                stopping = true;
+                break;
+            }
             UINT32 packet_frames = 0;
             packet_queries_.fetch_add(1, std::memory_order_relaxed);
             HRESULT hr = capture_client->GetNextPacketSize(&packet_frames);

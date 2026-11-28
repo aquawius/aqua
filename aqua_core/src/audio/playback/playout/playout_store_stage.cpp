@@ -104,7 +104,9 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     if (k == 0) {
         return { };
     }
-    if (!config_.rate_control) {
+    if (!config_.rate_control || k > StreamResampler::kMaxFramesPerProcess) {
+        // 重采样器单拍上限之外的 runtime callback 直接走 controller 直通；
+        // 否则 resampler 会静默截断尾部，而 stage 仍报告满帧。
         return passthrough(output, now_ns);
     }
 

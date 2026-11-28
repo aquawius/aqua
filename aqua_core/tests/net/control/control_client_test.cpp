@@ -128,6 +128,25 @@ TEST(ControlClientTest, ConnectSendsPacketPreferenceInWireMicroseconds)
     EXPECT_TRUE(client.disconnect(result->session_id));
 }
 
+TEST(ControlClientTest, ConnectResultRejectsPacketDurationThatConflictsWithProfile)
+{
+    net::ConnectResult result;
+    result.session_id = 1;
+    result.udp_address = "127.0.0.1";
+    result.udp_port = 50000;
+    result.udp_family = aqua::net::IpFamily::V4;
+    result.audio_format = audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 };
+    result.codec = audio::MediaCodecKind::Pcm;
+    result.frame_count = 96; // 2 ms @48 kHz
+
+    result.packet_us = 2000;
+    EXPECT_TRUE(result.is_valid());
+    result.packet_us = 0; // 旧的非协商路径允许未填写
+    EXPECT_TRUE(result.is_valid());
+    result.packet_us = 10000;
+    EXPECT_FALSE(result.is_valid()) << "ACK 的 packet_us 必须与 F/rate 同源";
+}
+
 TEST(ControlClientTest, ConnectRejectsInvalidPacketPreferenceBeforeIo)
 {
     // 非法偏好必须在发 Connect 之前被拒绝；这里刻意不连服务端，也能拿到
@@ -165,6 +184,20 @@ TEST(ControlClientTest, ConnectRejectsNonLiteralAddress)
     const auto connected = client.connect_to_server("localhost", 50051);
     EXPECT_FALSE(connected.has_value());
     EXPECT_EQ(connected.error(), net::ControlClientError::InvalidAddress);
+}
+
+TEST(ControlClientTest, CloseReleasesControlSocket)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    ASSERT_TRUE(client.is_connected());
+    client.close();
+    EXPECT_FALSE(client.is_connected());
+    client.close();
+    EXPECT_FALSE(client.is_connected());
 }
 
 TEST(ControlClientTest, KeepaliveReportsSessionGone)

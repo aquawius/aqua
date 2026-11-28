@@ -5,6 +5,7 @@
 
 #include "aqua/net/control/stream_table.h"
 
+#include <format>
 #include <gtest/gtest.h>
 
 namespace {
@@ -317,6 +318,73 @@ TEST(StreamKeyValidationTest, ZeroChannelsIsAChannelProblemNotARateProblem)
     StreamKey absurd_rate = pcm_key();
     absurd_rate.sample_rate = aqua::audio::AUDIO_FORMAT_MAX_SAMPLE_RATE + 1;
     EXPECT_EQ(validate_stream_key(caps, absurd_rate).reject, StreamReject::RateUnsupported);
+}
+
+// PCM 的 F>=16 不等于产品包时长下限：高采样率下 16 帧可能远小于 0.5 ms。
+// 必须按 floor 后的实际时长拒绝，且错误信息同时交代请求值、实际值和产品边界。
+TEST(StreamKeyValidationTest, PcmRejectsSubMinimumPacketDurationsAfterFrameRounding)
+{
+    struct Case {
+        std::uint32_t sample_rate;
+        std::uint32_t requested_us;
+        std::uint32_t frames;
+        std::uint32_t actual_us;
+    };
+    constexpr Case cases[] = {
+        { 48000, 335, 16, 333 },  // 0.335 ms
+        { 96000, 200, 19, 198 },  // 0.2 ms
+        { 768000, 21, 16, 21 },   // 约 0.021 ms
+    };
+    constexpr auto min_us = static_cast<std::uint32_t>(
+        aqua::config::UDP_AUDIO_MIN_PACKET_MS * 1000.0);
+    constexpr auto max_us = static_cast<std::uint32_t>(
+        aqua::config::UDP_AUDIO_MAX_PACKET_MS * 1000.0);
+
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.sample_rate);
+        StreamKey key = pcm_key(item.requested_us, 1);
+        key.sample_rate = item.sample_rate;
+        const auto out = validate_stream_key(make_caps(), key);
+        EXPECT_EQ(out.reject, StreamReject::PacketDurationUnsupported);
+        EXPECT_EQ(out.packet_frames, item.frames);
+        EXPECT_EQ(out.actual_packet_us, item.actual_us);
+        EXPECT_NE(out.detail.find(std::format("requested {} us", item.requested_us)),
+            std::string::npos) << out.detail;
+        EXPECT_NE(out.detail.find(std::format("actual {} us", item.actual_us)),
+            std::string::npos) << out.detail;
+        EXPECT_NE(out.detail.find(std::format("{}..{} us", min_us, max_us)),
+            std::string::npos) << out.detail;
+    }
+}
+
+// 上界约束的是请求值，不是取整后的实际值：100001 us @48k 会 floor 成恰好 100 ms，
+// 仍必须拒绝。100 ms 边界本身合法（用 mono u8 避免独立的帧字节上限干扰）。
+TEST(StreamKeyValidationTest, PcmEnforcesTheRequestedMaximumAndAcceptsBothBoundaries)
+{
+    StreamKey too_long = pcm_key(100001, 1);
+    too_long.encoding = AudioEncoding::PCM_U8;
+    const auto rejected = validate_stream_key(make_caps(), too_long);
+    EXPECT_EQ(rejected.reject, StreamReject::PacketDurationUnsupported);
+    EXPECT_EQ(rejected.packet_frames, 4800u);
+    EXPECT_EQ(rejected.actual_packet_us, 100000u);
+    EXPECT_NE(rejected.detail.find("requested 100001 us"), std::string::npos)
+        << rejected.detail;
+    EXPECT_NE(rejected.detail.find("actual 100000 us"), std::string::npos)
+        << rejected.detail;
+    EXPECT_NE(rejected.detail.find("500..100000 us"), std::string::npos)
+        << rejected.detail;
+
+    const auto minimum = validate_stream_key(make_caps(), pcm_key(500));
+    ASSERT_TRUE(minimum.ok()) << minimum.detail;
+    EXPECT_EQ(minimum.packet_frames, 24u);
+    EXPECT_EQ(minimum.actual_packet_us, 500u);
+
+    StreamKey maximum = pcm_key(100000, 1);
+    maximum.encoding = AudioEncoding::PCM_U8;
+    const auto accepted = validate_stream_key(make_caps(), maximum);
+    ASSERT_TRUE(accepted.ok()) << accepted.detail;
+    EXPECT_EQ(accepted.packet_frames, 4800u);
+    EXPECT_EQ(accepted.actual_packet_us, 100000u);
 }
 
 // 采样率不能整除时：帧数是派生的，对外的时长是**实际值**而不是请求值。
