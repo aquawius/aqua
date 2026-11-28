@@ -131,6 +131,7 @@ struct ServerUiState {
     // ---- 窗口开关 ----
     bool show_settings = false; // 「设置」模态（外观 / 统计 / 高级）
     int settings_tab = -1;      // ServerSettingsTab 请求位；-1 = 无请求
+    std::string settings_error; // 设置保存失败原因；成功后清空
     bool show_about = false;
     bool quit_requested = false;
     int page_request = -1; // ServerPage 之一；-1 = 无请求

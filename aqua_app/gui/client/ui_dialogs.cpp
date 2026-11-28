@@ -634,6 +634,12 @@ void draw_settings_window(UiState& s)
     ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(700.0f, max_h)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(920.0f, max_h));
     if (ImGui::BeginPopupModal(kSettingsTitle, &s.show_settings, ImGuiWindowFlags_NoCollapse)) {
+        if (!s.settings_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("%s", s.settings_error.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+        }
         // Esc 关窗：这是所有桌面应用的肌肉记忆，且不需要键盘导航子系统的支持
         // （之前删掉的是"承诺了却做不到"的 Ctrl 组合键，不包含 Esc）。
         // 正在文本框里打字时不抢 Esc —— 那一下应该先退出编辑。

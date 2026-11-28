@@ -8,7 +8,7 @@
 // 让"配置文件写坏"变成"程序起不来"。
 //
 // 落盘位置由各前端通过 app_id 决定：
-//   SDL_GetPrefPath("aquawius", app_id)（Windows: %APPDATA%\aquawius\<app_id>\）。
+//   SDL_GetPrefPath("aquawius", app_id)（具体目录由 SDL/平台决定；目录不存在时创建）。
 //   取不到用户目录时退回 exe 同目录。
 
 #include <cstddef>
@@ -46,8 +46,10 @@ bool parse_setting_bool(const std::string& text, bool& out);
 // 按 **UTF-8 码点边界**截断后拷贝到定长缓冲（协议字段 / 设备名可能带中文）。
 void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src);
 
-// 原子写：先写 <path>.tmp，再替换目标。失败返回 false（已清理临时文件）。
-bool write_settings_atomic(const std::string& path, const std::string& content);
+// 原子写：先写 <path>.tmp.<唯一后缀>，再替换目标。失败返回 false（已清理临时文件）；
+// error 非空时接收可直接展示给用户的原因。
+bool write_settings_atomic(const std::string& path, const std::string& content,
+    std::string* error = nullptr);
 
 } // namespace aqua::gui
 

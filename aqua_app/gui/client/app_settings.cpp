@@ -91,14 +91,16 @@ void load_settings(UiState& s)
         return v != nullptr && parse_setting_bool(*v, out);
     };
 
-    // settings_version：v3 起播放参数全部是显式毫秒值（不再用 0 表示"取默认"），
-    // 流请求/速率控制/端点水位也已持久化。旧 v2 文件里的 0 在读取时按旧语义
-    // 回落到 core 默认，随后按 v3 重新写回。
+    // settings_version：v3 起播放参数全部是显式毫秒值；v4 起网络预设与 Android
+    // 同名同值。旧 v3 桌面预设按下表映射到 Android 档位，避免索引沿用造成静默换档。
     long settings_version = 1;
     (void)as_int("settings_version", settings_version);
     if (settings_version < 3) {
         log_buffer().append(kLogInfo,
-            "settings: migrating to explicit millisecond playout values (settings_version=3)");
+            "settings: migrating to explicit millisecond playout values (settings_version=4)");
+    } else if (settings_version < 4) {
+        log_buffer().append(kLogInfo,
+            "settings: aligning network presets with Android (settings_version=4)");
     }
 
     // ---- 外观 ----
@@ -135,7 +137,16 @@ void load_settings(UiState& s)
     }
     as_bool("client_name_explicit", s.client_name_explicit);
     if (long v = 0; as_int("preset", v)) {
-        s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
+        if (settings_version < 4) {
+            // 旧桌面 11 档 → Android 10 档；50/100 ms 没有对应档，归入公网。
+            constexpr int kLegacyToAndroid[] = { 0, 1, 2, 3, 4, 5, 5, 5, 6, 7, 8 };
+            s.preset_index = (v >= 0
+                && v < static_cast<long>(std::size(kLegacyToAndroid)))
+                ? kLegacyToAndroid[v]
+                : 2;
+        } else {
+            s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
+        }
     }
     as_bool("custom_config", s.custom_config);
     as_bool("auto_reconnect", s.auto_reconnect);
@@ -211,12 +222,12 @@ void load_settings(UiState& s)
     }
 }
 
-bool save_settings(const UiState& s)
+bool save_settings(UiState& s)
 {
     std::string text;
     text.reserve(1400);
     appendf(text, "# aqua_client_gui settings (auto-generated; safe to edit by hand)\n");
-    appendf(text, "settings_version=3\n");
+    appendf(text, "settings_version=4\n");
     appendf(text, "theme=%d\n", static_cast<int>(s.theme));
     appendf(text, "density=%d\n", static_cast<int>(s.density));
     appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));
@@ -254,10 +265,13 @@ bool save_settings(const UiState& s)
     appendf(text, "log_file=%s\n", s.log_file);
 
     const std::string path = settings_path();
-    if (!write_settings_atomic(path, text)) {
-        log_buffer().append(kLogWarn, "failed to save settings: cannot write " + path);
+    std::string error;
+    if (!write_settings_atomic(path, text, &error)) {
+        s.settings_error = "设置保存失败：" + error + "\n路径：" + path;
+        log_buffer().append(kLogWarn, s.settings_error);
         return false;
     }
+    s.settings_error.clear();
     return true;
 }
 

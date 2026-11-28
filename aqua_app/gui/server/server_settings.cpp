@@ -331,7 +331,7 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     }
 }
 
-bool save_server_settings(const ServerUiState& s)
+bool save_server_settings(ServerUiState& s)
 {
     std::string text;
     text.reserve(768);
@@ -380,7 +380,15 @@ bool save_server_settings(const ServerUiState& s)
     appendf(text, "session_timeout_ms=%d\n", s.session_timeout_ms);
     appendf(text, "session_reap_interval_ms=%d\n", s.session_reap_interval_ms);
 
-    return write_settings_atomic(settings_file_path(kAppId), text);
+    const std::string path = settings_file_path(kAppId);
+    std::string error;
+    if (!write_settings_atomic(path, text, &error)) {
+        s.settings_error = "设置保存失败：" + error + "\n路径：" + path;
+        log_buffer().append(kLogWarn, s.settings_error);
+        return false;
+    }
+    s.settings_error.clear();
+    return true;
 }
 
 } // namespace aqua::gui

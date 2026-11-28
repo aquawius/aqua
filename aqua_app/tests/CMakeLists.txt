@@ -33,3 +33,18 @@ target_include_directories(aqua_cli_contract_tests PRIVATE
 
 include(GoogleTest)
 gtest_discover_tests(aqua_cli_contract_tests)
+
+if (AQUA_BUILD_GUI)
+    add_executable(aqua_gui_settings_tests
+            gui_settings_io_test.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/settings_io.cpp
+    )
+    target_link_libraries(aqua_gui_settings_tests PRIVATE
+            SDL3::SDL3
+            GTest::gtest_main
+    )
+    target_include_directories(aqua_gui_settings_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
+    )
+    gtest_discover_tests(aqua_gui_settings_tests)
+endif()

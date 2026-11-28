@@ -6,9 +6,11 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <sstream>
+#include <system_error>
+#include <utility>
 
 namespace aqua::gui {
 namespace {
@@ -27,22 +29,59 @@ std::string trim(std::string text)
     return text.substr(begin, end - begin);
 }
 
+std::filesystem::path utf8_path(const std::string& text)
+{
+    std::u8string converted;
+    converted.reserve(text.size());
+    for (const char c : text) {
+        converted.push_back(static_cast<char8_t>(c));
+    }
+    return std::filesystem::path(converted);
+}
+
+std::string environment_value(const char* name)
+{
+    SDL_Environment* environment = SDL_GetEnvironment();
+    if (environment == nullptr) {
+        return {};
+    }
+    const char* value = SDL_GetEnvironmentVariable(environment, name);
+    const std::string result = value != nullptr ? value : "";
+    SDL_DestroyEnvironment(environment);
+    return result;
+}
+
+bool ensure_directory(const std::filesystem::path& dir, std::string& error)
+{
+    if (dir.empty()) {
+        return true;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        error = "无法创建设置目录：" + ec.message();
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::string settings_data_dir(const char* app_id)
 {
     // 测试/回归用：把存档根目录整体挪走，避免跑测试改到用户真实设置。
     // 约定：环境变量给的是**根目录**，真正的 app 目录是 <根>/<app_id>/（带尾部分隔符）；
-    // 目录不存在就建——fopen 不会自己建目录。
-    if (const char* env_base = std::getenv("AQUA_GUI_DATA_DIR");
-        env_base != nullptr && *env_base != '\0') {
+    // 目录不存在就建——SDL 文件 API 不会自己建目录。
+    const std::string env_base = environment_value("AQUA_GUI_DATA_DIR");
+    if (!env_base.empty()) {
         std::string env_dir(env_base);
         if (env_dir.back() != '/' && env_dir.back() != '\\') {
             env_dir += '/';
         }
         env_dir += (app_id != nullptr && *app_id != '\0') ? app_id : "aqua";
         env_dir += '/';
-        (void)SDL_CreateDirectory(env_dir.c_str());
+        std::string ignored_error;
+        (void)ensure_directory(utf8_path(env_dir), ignored_error);
         return env_dir;
     }
     static std::string cached_id;
@@ -54,17 +93,20 @@ std::string settings_data_dir(const char* app_id)
     if (char* pref = SDL_GetPrefPath("aquawius", id.c_str()); pref != nullptr) {
         cached = pref; // 带尾部分隔符
         SDL_free(pref);
-    } else if (const char* local = std::getenv("LOCALAPPDATA");
-        local != nullptr && *local != '\0') {
+        std::string ignored_error;
+        (void)ensure_directory(utf8_path(cached), ignored_error);
+    } else if (const std::string local = environment_value("LOCALAPPDATA"); !local.empty()) {
         // SDL 的 PrefPath 在精简环境 / 某些沙箱里会失败；%LOCALAPPDATA% 仍可写。
         const std::string root = std::string(local) + "\\aquawius";
-        SDL_CreateDirectory(root.c_str());
+        std::string ignored_error;
+        (void)ensure_directory(utf8_path(root), ignored_error);
         cached = root + "\\" + id + "\\";
-        SDL_CreateDirectory(cached.c_str());
+        (void)ensure_directory(utf8_path(cached), ignored_error);
     } else {
         // 取不到用户目录（极度精简的环境 / 沙箱）：退到 exe 同目录，至少别丢设置。
         const char* base = SDL_GetBasePath();
         cached = std::string(base != nullptr ? base : "");
+        SDL_free(const_cast<char*>(base));
     }
     cached_id = id;
     return cached;
@@ -87,47 +129,31 @@ std::string settings_file_path(const char* app_id)
 std::vector<SettingEntry> read_settings(const std::string& path)
 {
     std::vector<SettingEntry> out;
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (f == nullptr) {
-        return out; // 首次启动：正常情况，不报错
+    std::size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (data == nullptr) {
+        return out;
     }
-    const auto parse_pending = [&out](std::string& pending) {
-        std::string text = trim(pending);
-        pending.clear();
-        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-            text.pop_back();
+    const std::string text(static_cast<const char*>(data), size);
+    SDL_free(data);
+
+    std::istringstream input(text);
+    std::string line;
+    while (std::getline(input, line)) {
+        std::string entry = trim(line);
+        if (!entry.empty() && entry.back() == '\r') {
+            entry.pop_back();
+            entry = trim(entry);
         }
-        text = trim(text);
-        if (text.empty() || text[0] == '#') {
-            return;
-        }
-        const std::size_t eq = text.find('=');
-        if (eq == std::string::npos) {
-            return;
-        }
-        out.push_back(SettingEntry { trim(text.substr(0, eq)), trim(text.substr(eq + 1)) });
-    };
-    char line[512];
-    std::string pending;
-    while (std::fgets(line, sizeof(line), f) != nullptr) {
-        const std::size_t chunk = std::strlen(line);
-        pending.append(line, chunk);
-        // 一行超过 511 字节时 fgets 会分多次返回：先把余下片段续上再解析，
-        // 否则后半截会被当成独立的一行，里面若带 '=' 就凭空多出一个假 key
-        // （手工编辑过的 ini / 粘贴进去的长 device id 都可能触发）。
-        // 判据必须是「这一片段把缓冲区填满了」：只看"末字节不是 \n"的话，
-        // 末行恰好 511×N 字节且无换行时 feof 尚未置位，会一路 continue 到
-        // fgets 返回 nullptr 而整行丢失；CR-only 行尾也会被整份拼成一行。
-        if (chunk == sizeof(line) - 1 && line[chunk - 1] != '\n' && !std::feof(f)) {
+        if (entry.empty() || entry[0] == '#') {
             continue;
         }
-        parse_pending(pending);
+        const std::size_t eq = entry.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        out.push_back(SettingEntry { trim(entry.substr(0, eq)), trim(entry.substr(eq + 1)) });
     }
-    // 兜住上面那种"填满缓冲区后文件就结束"的残余：没有第二次 fgets 来触发解析。
-    if (!pending.empty()) {
-        parse_pending(pending);
-    }
-    std::fclose(f);
     return out;
 }
 
@@ -220,48 +246,60 @@ void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src)
     dst[n] = '\0';
 }
 
-bool write_settings_atomic(const std::string& path, const std::string& content)
+bool write_settings_atomic(const std::string& path, const std::string& content,
+    std::string* error)
 {
-    // 临时文件名带进程内唯一后缀：两个实例 / 两次保存不会互相删掉对方的 .tmp
-    // （固定 "settings.ini.tmp" 时，A 刚写完就被 B 的 rename 抢走，A 保存失败）。
+    if (error != nullptr) {
+        error->clear();
+    }
+    const auto fail = [error](std::string message) {
+        if (error != nullptr) {
+            *error = std::move(message);
+        }
+        return false;
+    };
+
+    const auto parent = utf8_path(path).parent_path();
+    std::string directory_error;
+    if (!ensure_directory(parent, directory_error)) {
+        return fail(directory_error);
+    }
+
+    // 临时文件名带进程内唯一后缀：两个实例 / 两次保存不会互相删掉对方的 .tmp。
     static std::atomic<std::uint64_t> seq { 0 };
     const std::string tmp = path + ".tmp." + std::to_string(SDL_GetTicksNS())
         + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
-    std::FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (f == nullptr) {
-        return false;
+    SDL_IOStream* file = SDL_IOFromFile(tmp.c_str(), "wb");
+    if (file == nullptr) {
+        const char* reason = SDL_GetError();
+        return fail("无法创建临时文件 " + tmp + "："
+            + (reason != nullptr ? reason : "未知错误"));
     }
-    const bool written = std::fwrite(content.data(), 1, content.size(), f) == content.size();
-    if (std::fclose(f) != 0 || !written) {
-        std::remove(tmp.c_str());
-        return false;
+    const std::size_t written = SDL_WriteIO(file, content.data(), content.size());
+    std::string write_error;
+    if (written != content.size()) {
+        const char* reason = SDL_GetError();
+        write_error = reason != nullptr ? reason : "写入被中断";
     }
-    // 原子替换：SDL_RenamePath 在目标已存在时**直接替换**（SDL3 文档明确
-    // "If the file at newpath already exists, it will be replaced"），且接受
-    // UTF-8 路径、Windows/POSIX 同一套语义。
-    // 以前是 "remove(旧文件) → std::rename"：Windows 的 CRT rename 不覆盖已存在
-    // 文件，所以必须先删，但这两步之间没有原子性——进程崩在中间就是设置全丢。
+    if (!SDL_CloseIO(file)) {
+        const char* reason = SDL_GetError();
+        if (write_error.empty()) {
+            write_error = reason != nullptr ? reason : "未知错误";
+        }
+    }
+    if (!write_error.empty()) {
+        SDL_RemovePath(tmp.c_str());
+        return fail("写入临时文件失败：" + write_error);
+    }
+
+    // SDL_RenamePath 在目标已存在时直接替换。失败时保留旧设置，绝不先删旧文件；
+    // 被杀毒/另一个实例短暂占用时，明确报错比破坏性 fallback 更安全。
     if (SDL_RenamePath(tmp.c_str(), path.c_str())) {
         return true;
     }
-    // Windows 上目标文件被杀毒 / 另一个实例短暂打开时，替换式 rename 会失败；
-    // 先删旧文件再 rename，最后退到直接截断写。原子性在 fallback 里让步，
-    // 但总比"每次保存都报 cannot write"要好。
-    std::remove(path.c_str());
-    if (SDL_RenamePath(tmp.c_str(), path.c_str())) {
-        return true;
-    }
-    std::remove(tmp.c_str());
-    std::FILE* direct = std::fopen(path.c_str(), "wb");
-    if (direct == nullptr) {
-        return false;
-    }
-    const bool direct_written = std::fwrite(content.data(), 1, content.size(), direct)
-        == content.size();
-    if (std::fclose(direct) != 0 || !direct_written) {
-        return false;
-    }
-    return true;
+    const std::string rename_error = SDL_GetError() != nullptr ? SDL_GetError() : "未知错误";
+    SDL_RemovePath(tmp.c_str());
+    return fail("无法替换设置文件 " + path + "：" + rename_error);
 }
 
 } // namespace aqua::gui

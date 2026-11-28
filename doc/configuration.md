@@ -612,8 +612,8 @@ Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第�
 | `splice` | 接缝 crossfade | 1 = 开（默认） |
 | `rate_control` | u64 ±300ppm 速率执行器（u16 ±1% 仅为 core 内部冻结兼容路径） | 1 = 开（默认） |
 
-App 的预设是产品值（见 [android.md](android.md) §5.1），不随 core 默认自动漂移；
-core 的播放窗口默认值见 §4。
+App 的预设是产品值（见 [android.md](android.md) §5.1），桌面 client 与 Android 使用同名同值的
+10 档预设；不随 core 默认自动漂移。core 的播放窗口默认值见 §4。
 
 不暴露的 CLI 能力：`--test-*` 测试钩子、`--packet-trace`、`--log-file`、WASAPI 专属的
 `--endpoint-padding-periods`。三个播放开关（掩盖 / 拼接 / 速率控制）已作为正向布尔

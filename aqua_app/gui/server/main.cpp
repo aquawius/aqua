@@ -247,6 +247,8 @@ int main(int argc, char** argv)
     aqua::gui::Density applied_density = ui.density;
     float applied_rounding = ui.rounding;
     int applied_log_level = -1;
+    bool settings_open_last = false;
+    Uint64 last_settings_save_ns = 0;
 
     while (!done) {
         frame_start_ns = SDL_GetTicksNS();
@@ -303,6 +305,18 @@ int main(int argc, char** argv)
         ImGui::NewFrame();
 
         aqua::gui::draw_server_window(ui);
+
+        const Uint64 now_save_ns = SDL_GetTicksNS();
+        if (settings_open_last && !ui.show_settings) {
+            if (!aqua::gui::save_server_settings(ui)) {
+                ui.show_settings = true;
+            }
+            last_settings_save_ns = now_save_ns;
+        } else if (ui.show_settings && now_save_ns - last_settings_save_ns >= 2000000000ull) {
+            aqua::gui::save_server_settings(ui);
+            last_settings_save_ns = now_save_ns;
+        }
+        settings_open_last = ui.show_settings;
 
         ImGui::Render();
         SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);

@@ -103,6 +103,12 @@ struct SessionSnapshot {
     double rx_rate = 0.0;
 };
 
+enum class SessionStartResult {
+    Started,
+    AlreadyActive,
+    ThreadStartFailed,
+};
+
 class ClientSession {
 public:
     ClientSession();
@@ -111,8 +117,8 @@ public:
     ClientSession(const ClientSession&) = delete;
     ClientSession& operator=(const ClientSession&) = delete;
 
-    // 异步连接：立即返回。false = 已有会话在跑（调用方应忽略本次点击）。
-    bool connect(const SessionConfig& config);
+    // 异步连接：立即返回。启动失败时已发布可见的 Failed 状态。
+    [[nodiscard]] SessionStartResult connect(const SessionConfig& config);
     // 异步断开：立即返回；worker 收尾后阶段变 Idle（poll 可见）。
     void disconnect();
     // UI 每帧调用：最新快照（互斥拷贝，不阻塞）。
@@ -120,6 +126,8 @@ public:
     // 异步提交运行期输出设备切换；true 表示请求已进入 control 线程队列。
     // 最终结果由诊断快照的 switch_result 与运行日志呈现。
     bool set_playback_device(std::optional<aqua::audio::AudioDeviceId> target);
+    // UI 每帧取走一条异步切换失败；成功与中间态不产生界面错误。
+    [[nodiscard]] std::optional<std::string> take_playback_switch_error();
 
     // 设备集合变化推送（热插拔）：present = 当前可选输出设备的 id 全集。
     // 与 C API / Android 的 aqua_client_notify_devices_changed 同一入口——core 内部
@@ -148,6 +156,10 @@ private:
     std::mutex switch_mutex_;
     std::optional<aqua::audio::AudioDeviceId> pending_switch_;
     bool switch_pending_ = false;
+    std::optional<std::string> playback_switch_error_;
+    // control 线程独占：识别 core 稍后收敛的回滚重试终态。
+    std::uint32_t last_switch_seq_ = 0;
+    aqua::audio::SwitchOutcome last_switch_outcome_ = aqua::audio::SwitchOutcome::None;
     // 到达速率的基线（只在 publish_diagnostics 里用，control 线程独占）。
     std::uint64_t rx_rate_last_packets_ = 0;
     std::chrono::steady_clock::time_point rx_rate_last_at_ {};

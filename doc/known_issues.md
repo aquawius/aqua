@@ -166,5 +166,5 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
-| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | GUI v3（`settings_version=3`）持久化显式毫秒字段（`playout_capacity_ms` / `playout_startup_target_ms` / `playout_stall_peak_cap_ms` / `estimator_stall_peak_decay_ms_per_sec` / `estimator_stall_threshold_ms` / `playout_fixed_target_ms`），不再写 `*_slots` / `*_packets` | v3 硬切旧槽/包周期与 `jb_adaptive=0` 语义，不迁移为固定 4 槽；旧文件的显式 0 按旧默认语义处理后重写为 v3，`jb_conceal` / `jb_splice` 仅在新键缺失时回退读取；该次 GUI 变更不涉及 C ABI/JNI/wire |
+| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | GUI v3（`settings_version=3`）持久化显式毫秒字段；v4（`settings_version=4`）网络预设与 Android 同名同值，旧 11 档按语义映射到 10 档 | v3 硬切旧槽/包周期与 `jb_adaptive=0` 语义；v4 将旧 50/100 ms 档归入公网，弱网/200/恶劣映射到 Android 对应档；三个播放开关继续保留；不涉及 C ABI/JNI/wire |
 | Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v3：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |

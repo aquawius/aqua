@@ -1695,7 +1695,7 @@ void draw_appearance_tab(ServerUiState& s)
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("改动即时生效；退出程序时保存。");
+    ImGui::TextDisabled("设置自动保存；失败原因会显示在设置窗口顶部。");
 }
 
 // ---- 设置 → 高级（默认编码 / 打包时长 / 音频格式 / 会话）----
@@ -1969,6 +1969,12 @@ void draw_settings_window(ServerUiState& s)
     ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(680.0f, max_h)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(920.0f, max_h));
     if (ImGui::BeginPopupModal(kSettingsTitle, &s.show_settings, ImGuiWindowFlags_NoCollapse)) {
+        if (!s.settings_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::TextWrapped("%s", s.settings_error.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+        }
         // Esc 关窗：正在文本框里打字时不抢 Esc——那一下应该先退出编辑。
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput) {
             s.show_settings = false;

@@ -158,6 +158,7 @@ struct UiState {
     // ---- 附加窗口开关（菜单栏 / 卡片按钮置位）----
     bool show_settings = false;       // 统一设置框（外观 / 连接 / 统计 / 高级 四个 tab）
     int settings_tab = -1;            // 请求位：SettingsTab 之一，tab 生效后清回 -1
+    std::string settings_error;       // 设置保存失败原因；成功后清空
     bool show_about = false;
 
     // ---- 生命周期 ----

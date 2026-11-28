@@ -41,7 +41,7 @@ constexpr double kPlayoutDefaultEventEvalIntervalMs
     = aqua::config::PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS;
 
 // 档位总数（inline constexpr + cpp 内 static_assert 与表长对齐）。
-inline constexpr int kPlayoutPresetCount = 11;
+inline constexpr int kPlayoutPresetCount = 10;
 
 // 一次连接实际使用的 9 个播放参数（全部是显式毫秒值；0/-1 的哨兵语义与 CLI 相同）。
 struct PlayoutParams {

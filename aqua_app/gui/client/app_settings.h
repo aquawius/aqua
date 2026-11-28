@@ -33,8 +33,8 @@ struct UiState;
 void load_settings(UiState& s);
 
 // 把可持久化的字段写盘。先写 .tmp 再原子替换，避免写到一半被强杀时留下半份文件。
-// 失败只往运行日志记一行，不抛异常、不阻塞。
-bool save_settings(const UiState& s);
+// 失败原因写入 UiState::settings_error，同时记录到运行日志。
+bool save_settings(UiState& s);
 
 } // namespace aqua::gui
 

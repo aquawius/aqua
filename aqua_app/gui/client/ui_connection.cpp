@@ -333,12 +333,18 @@ void toggle_connection(UiState& s)
     SessionConfig config;
     std::string error;
     if (!build_session_config(s, conn_panel_state().devices, config, error)) {
-        s.action_error = error;
-        log_buffer().append(kLogError, "cannot start connection: " + error);
+        s.action_error = "无法连接：" + error;
+        log_buffer().append(kLogError, s.action_error);
         return;
     }
-    if (!client_session().connect(config)) {
-        log_buffer().append(kLogWarn, "a session is already in progress; ignoring connect request");
+    const auto start_result = client_session().connect(config);
+    if (start_result != SessionStartResult::Started) {
+        if (start_result == SessionStartResult::ThreadStartFailed) {
+            s.action_error = "无法连接：" + client_session().poll().status_detail;
+        } else {
+            s.action_error = "无法连接：已有会话正在进行，请先取消或等待结束";
+        }
+        log_buffer().append(kLogWarn, s.action_error);
     }
 }
 
@@ -378,12 +384,6 @@ void draw_connection_card(UiState& s)
     const bool locked = !s.demo
         && (s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting
             || s.phase == UiPhase::Connected);
-    if (!s.action_error.empty()) {
-        // 校验失败用语义错误色（浅色主题下也看得清），而不是普通正文色。
-        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-        ImGui::TextWrapped("无法连接：%s", s.action_error.c_str());
-        ImGui::PopStyleColor();
-    }
     ImGui::BeginDisabled(locked);
 
     // ---- 服务器地址 + 控制端口 + UDP 端口（标签一行、输入框一行）----
@@ -417,15 +417,19 @@ void draw_connection_card(UiState& s)
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##server_ip", "192.168.1.10", s.server_ip, sizeof(s.server_ip));
+        if (ImGui::InputTextWithHint("##server_ip", "192.168.1.10", s.server_ip, sizeof(s.server_ip))) {
+            s.action_error.clear();
+        }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("服务端所在机器的地址（局域网内填它的内网 IP）。\n"
                               "同时用于控制面连接和数据面的目标地址。");
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##server_port", "50051", s.server_port, sizeof(s.server_port),
-            ImGuiInputTextFlags_CharsDecimal);
+        if (ImGui::InputTextWithHint("##server_port", "50051", s.server_port, sizeof(s.server_port),
+                ImGuiInputTextFlags_CharsDecimal)) {
+            s.action_error.clear();
+        }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("控制面（TCP）端口，要和服务端启动时一致，默认 50051。\n"
                               "连不上时先看这里，再看运行日志里的具体错误。");
@@ -435,8 +439,10 @@ void draw_connection_card(UiState& s)
         // 占位提示从 "留空 = 跟随 Server" 缩成 "跟随 Server"：双栏后 UDP 列只有
         // ~103px 可用，原提示 ≈145px 被裁成 "留空 = 跟随 Se…"（截图实测）。
         // 完整规则挪进 tooltip，语义不丢。
-        ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
-            ImGuiInputTextFlags_CharsDecimal);
+        if (ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
+                ImGuiInputTextFlags_CharsDecimal)) {
+            s.action_error.clear();
+        }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("留空表示采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
         }
@@ -457,6 +463,7 @@ void draw_connection_card(UiState& s)
     if (ImGui::InputTextWithHint("##client_name", "aqua-client", s.client_name,
             sizeof(s.client_name))) {
         s.client_name_explicit = true;
+        s.action_error.clear();
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("服务器日志里显示本机的名字（CLI 的 --client-name）。\n"
@@ -499,10 +506,14 @@ void draw_connection_card(UiState& s)
                 // 候选链与回滚都在 core 里；请求进入独立控制线程，实际结果由
                 // 诊断快照与运行日志呈现，UI 不等待设备事务。
                 if (switching) {
+                    s.action_error.clear();
                     if (i == 0) {
                         if (client_session().set_playback_device(std::nullopt)) {
                             log_buffer().append(kLogInfo,
                                 "playback device: switch requested (follow system default)");
+                        } else {
+                            s.action_error = "设备切换请求被拒绝：当前无法切回系统默认";
+                            log_buffer().append(kLogWarn, s.action_error);
                         }
                     } else {
                         const std::string name = devices.names[static_cast<std::size_t>(i)];
@@ -511,8 +522,8 @@ void draw_connection_card(UiState& s)
                             log_buffer().append(kLogInfo,
                                 "playback device: switch requested: " + name);
                         } else {
-                            log_buffer().append(kLogWarn,
-                                "playback device switch request rejected: " + name);
+                            s.action_error = "设备切换请求被拒绝：" + name;
+                            log_buffer().append(kLogWarn, s.action_error);
                         }
                     }
                 }
@@ -559,6 +570,7 @@ void draw_connection_card(UiState& s)
             ImGui::EndDisabled();
         }
         if (changed && switching) {
+            s.action_error.clear();
             // 播放中勾/取消勾也要立即生效：取消 = 交回系统默认，勾上 = 钉住当前
             // 下拉选中的设备。与下拉选择走同一条 core 事务。
             const bool ok = s.pin_device && !s.device_id.empty()
@@ -568,6 +580,9 @@ void draw_connection_card(UiState& s)
             log_buffer().append(ok ? kLogInfo : kLogWarn,
                 ok ? "playback device: pin state change requested"
                    : "playback device: pin state change request rejected");
+            if (!ok) {
+                s.action_error = "设备切换请求被拒绝：无法应用固定设备状态";
+            }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (!pin_meaningful) {
@@ -619,7 +634,7 @@ void draw_connection_card(UiState& s)
         draw_pin_checkbox();
     }
 
-    // ---- 网络预设滑条（11 档）：标签独立一行，滑条下一行 ----
+    // ---- 网络预设滑条（10 档，与 Android 同名同值）：标签独立一行，滑条下一行 ----
     // 用户设计变更（2026-10-16）：标签不再与滑条挤在同一行。ImGui 1.92 的
     // 滑条把标签画在滑条框的右侧，若给滑条设填充宽度（-FLT_MIN）标签会被
     // 挤出内容区右缘遭裁切，因此标签用独立 Text、滑条用空标签填充剩余宽度；
@@ -631,6 +646,7 @@ void draw_connection_card(UiState& s)
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (!s.custom_config) {
         if (ImGui::SliderInt("##preset", &s.preset_index, 0, kPlayoutPresetCount - 1, playout_preset_label(s.preset_index))) {
+            s.action_error.clear();
             // 拖动即换档；改动于下次连接生效（播放窗口参数是连接属性）。
         }
         if (ImGui::IsItemHovered()) {
@@ -723,6 +739,20 @@ void draw_connection_card(UiState& s)
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("正在断开…");
         }
+    }
+
+    // 错误统一放在连接按钮下方：本地校验失败与 worker 的终态原因都能直接看到，
+    // 不再要求用户去运行日志页翻英文错误。
+    std::string connection_error;
+    if (!s.action_error.empty()) {
+        connection_error = s.action_error;
+    } else if (s.phase == UiPhase::Failed) {
+        connection_error = s.session.status_detail;
+    }
+    if (!connection_error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+        ImGui::TextWrapped("%s", connection_error.c_str());
+        ImGui::PopStyleColor();
     }
 
     // 卡片到此结束（用户 2026-10-18：下面的分隔线与指标条整段删除——指标表

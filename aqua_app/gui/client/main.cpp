@@ -366,6 +366,10 @@ int main(int, char**)
         const bool just_connected = (session_snapshot.phase == aqua::gui::UiPhase::Connected
             && ui.phase != aqua::gui::UiPhase::Connected);
         aqua::gui::apply_session_snapshot(session_snapshot, ui);
+        if (auto switch_error = aqua::gui::client_session().take_playback_switch_error()) {
+            ui.action_error = *switch_error;
+            aqua::gui::log_buffer().append(aqua::gui::kLogWarn, ui.action_error);
+        }
         if (just_connected) {
             ui.connected_at = ImGui::GetTime();
         }
@@ -397,7 +401,9 @@ int main(int, char**)
         // 写盘成本可以忽略，换来的是"随时崩都不会丢超过 2 秒的改动"。
         const Uint64 now_save_ns = SDL_GetTicksNS();
         if (settings_open_last && !ui.show_settings) {
-            aqua::gui::save_settings(ui);
+            if (!aqua::gui::save_settings(ui)) {
+                ui.show_settings = true;
+            }
             last_settings_save_ns = now_save_ns;
         } else if (ui.show_settings && now_save_ns - last_settings_save_ns >= 2000000000ull) {
             aqua::gui::save_settings(ui);

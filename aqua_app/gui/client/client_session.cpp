@@ -217,10 +217,10 @@ ClientSession::~ClientSession()
     }
 }
 
-bool ClientSession::connect(const SessionConfig& config)
+SessionStartResult ClientSession::connect(const SessionConfig& config)
 {
     if (active_.load(std::memory_order_acquire)) {
-        return false; // 已有会话在跑（含断开中）
+        return SessionStartResult::AlreadyActive;
     }
     if (worker_.joinable()) {
         worker_.join(); // 上一轮已结束，回收线程
@@ -240,14 +240,14 @@ bool ClientSession::connect(const SessionConfig& config)
         active_.store(false, std::memory_order_release);
         publish(UiPhase::Failed, std::string("无法创建会话线程：") + e.what());
         aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", aqua::log_quote(e.what()));
-        return false;
+        return SessionStartResult::ThreadStartFailed;
     } catch (...) {
         active_.store(false, std::memory_order_release);
         publish(UiPhase::Failed, "无法创建会话线程（未知原因，详见运行日志）");
         aqua::log_error("event=gui.session_start_failed err=unknown_exception");
-        return false;
+        return SessionStartResult::ThreadStartFailed;
     }
-    return true;
+    return SessionStartResult::Started;
 }
 
 void ClientSession::disconnect()
@@ -301,9 +301,18 @@ bool ClientSession::set_playback_device(std::optional<aqua::audio::AudioDeviceId
         }
         pending_switch_ = std::move(target);
         switch_pending_ = true;
+        playback_switch_error_.reset();
     }
     runtime->wake_control();
     return true;
+}
+
+std::optional<std::string> ClientSession::take_playback_switch_error()
+{
+    std::lock_guard lock(switch_mutex_);
+    auto error = std::move(playback_switch_error_);
+    playback_switch_error_.reset();
+    return error;
 }
 
 void ClientSession::notify_devices_changed(std::vector<aqua::audio::AudioDeviceId> present)
@@ -420,6 +429,9 @@ void ClientSession::worker_main(SessionConfig config)
             std::lock_guard lock(switch_mutex_);
             pending_switch_.reset();
             switch_pending_ = false;
+            playback_switch_error_.reset();
+            last_switch_seq_ = 0;
+            last_switch_outcome_ = aqua::audio::SwitchOutcome::None;
         }
 
         // 首次连接的"正在连接 …"由 connect() 立即发布（UI 要立刻有反馈）；
@@ -513,6 +525,28 @@ void ClientSession::worker_main(SessionConfig config)
         auto terminal = aqua::runtime::ClientRuntime::ControlPoll::Continue;
         const auto session_started = std::chrono::steady_clock::now();
         std::jthread control_thread([this, runtime, ioc, &terminal](std::stop_token st) {
+            const auto report_switch_failure = [this](std::string message) {
+                std::lock_guard lock(switch_mutex_);
+                playback_switch_error_ = std::move(message);
+            };
+            const auto publish_diagnostics_and_switch_result = [&]() {
+                auto diagnostics = runtime->take_diagnostics_snapshot();
+                if (diagnostics.switch_seq != last_switch_seq_
+                    || diagnostics.switch_result.outcome != last_switch_outcome_) {
+                    last_switch_seq_ = diagnostics.switch_seq;
+                    last_switch_outcome_ = diagnostics.switch_result.outcome;
+                    if (last_switch_outcome_ != aqua::audio::SwitchOutcome::None
+                        && last_switch_outcome_ != aqua::audio::SwitchOutcome::Switched
+                        && last_switch_outcome_ != aqua::audio::SwitchOutcome::RetryPending) {
+                        report_switch_failure(std::string("设备切换失败：")
+                            + aqua::audio::switch_outcome_name(last_switch_outcome_)
+                            + "（" + aqua::audio::audio_error_name(
+                                diagnostics.switch_result.last_error)
+                            + "）；请查看“当前输出”确认实际设备");
+                    }
+                }
+                publish_diagnostics(diagnostics);
+            };
             const auto poll_once = [&]() -> bool {
                 std::optional<aqua::audio::AudioDeviceId> switch_target;
                 {
@@ -526,6 +560,7 @@ void ClientSession::worker_main(SessionConfig config)
                 if (switch_target) {
                     const auto result = runtime->set_playback_device(*switch_target);
                     if (!result.has_value()) {
+                        report_switch_failure("设备切换失败：会话当前无法切换输出设备");
                         aqua::log_warn_fmt("event=gui.playback_switch_failed err={}",
                             aqua::audio::audio_error_name(result.error()));
                     } else {
@@ -533,15 +568,16 @@ void ClientSession::worker_main(SessionConfig config)
                             aqua::audio::switch_outcome_name(result->outcome),
                             aqua::audio::audio_error_name(result->last_error),
                             result->duration_ms);
-                        if (result->outcome != aqua::audio::SwitchOutcome::Switched) {
+                        if (result->outcome != aqua::audio::SwitchOutcome::Switched
+                            && result->outcome != aqua::audio::SwitchOutcome::RetryPending) {
                             aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
                                 aqua::audio::switch_outcome_name(result->outcome),
                                 aqua::audio::audio_error_name(result->last_error));
                         }
                     }
                 }
-                publish_diagnostics(runtime->take_diagnostics_snapshot());
                 const auto verdict = runtime->poll_control();
+                publish_diagnostics_and_switch_result();
                 if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
                     terminal = verdict;
                     runtime->stop();
