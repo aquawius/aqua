@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -79,7 +80,63 @@ struct SessionRow {
     int family = 0;            // 0=未知（还没收到 UDP 首包） 4 / 6
     bool connected = false;    // false = Created（等首包）
     double age_s = 0.0;        // 存活时长（距 Connect）
+
+    // 以下字段只来自 StreamTable 的实际协商条目；Created 与会话状态无关，同样可显示。
+    bool stream_known = false; // false = 未协商 / 流已释放 / 查询时恰好消失，UI 显示“-”
+    aqua::audio::MediaCodecKind codec = aqua::audio::MediaCodecKind::Pcm;
+    std::uint32_t sample_rate = 0;
+    std::uint32_t channels = 0;
+    aqua::audio::AudioEncoding encoding = aqua::audio::AudioEncoding::INVALID;
+    double packet_ms = 0.0;      // 由实际 F 与采样率回算，而非客户端请求的标称时长
+    std::uint32_t packet_frames = 0;
+    std::uint32_t opus_bitrate_kbps = 0;
+    std::uint32_t stream_id = 0;
+    std::uint32_t ssrc = 0;
 };
+
+// SessionInfo + StreamEntry → UI 值行的纯转换；定义在头文件供 host 测试直接调用，
+// 不启动设备 / 网络，也不复制控制面的协商规则。now 仅用于派生存活时长。
+[[nodiscard]] inline SessionRow make_session_row(
+    const aqua::session::SessionManager::SessionInfo& info,
+    const std::optional<aqua::net::StreamEntry>& stream,
+    std::chrono::steady_clock::time_point now)
+{
+    SessionRow row;
+    row.id = info.session_id;
+    row.name = info.name;
+    row.connected = (info.state == aqua::session::SessionManager::SessionState::Connected);
+    if (info.family == aqua::net::IpFamily::V4) {
+        row.family = 4;
+    } else if (info.family == aqua::net::IpFamily::V6) {
+        row.family = 6;
+    }
+    if (info.endpoint.port() != 0) {
+        const std::string address = info.endpoint.address().to_string();
+        row.endpoint = (row.family == 6)
+            ? "[" + address + "]:" + std::to_string(info.endpoint.port())
+            : address + ":" + std::to_string(info.endpoint.port());
+    }
+    row.age_s = std::chrono::duration<double>(now - info.created_at).count();
+
+    row.stream_id = info.stream_id;
+    // session 与流表是两次独立快照：流可能在两次读取之间释放，或仍绑定旧 id。
+    // 只接受与 session 完全匹配的条目，绝不拿默认 codec / 会话格式冒充未知流。
+    if (!stream || stream->stream_id == 0 || stream->stream_id != info.stream_id) {
+        return row;
+    }
+    row.stream_known = true;
+    row.codec = stream->key.codec;
+    row.sample_rate = stream->key.sample_rate;
+    row.channels = stream->key.channels;
+    row.encoding = stream->key.encoding;
+    row.packet_frames = stream->packet_frames;
+    row.packet_ms = (row.sample_rate != 0)
+        ? static_cast<double>(row.packet_frames) * 1000.0 / static_cast<double>(row.sample_rate)
+        : 0.0;
+    row.opus_bitrate_kbps = stream->key.opus_bitrate_kbps;
+    row.ssrc = stream->ssrc;
+    return row;
+}
 
 // UI 线程读到的服务端快照（每次 poll 拿一份值拷贝）。
 struct ServerSnapshot {

@@ -815,6 +815,20 @@ std::vector<session::SessionManager::SessionInfo> ServerRuntime::sessions_snapsh
     return sessions_->snapshot_sessions();
 }
 
+std::optional<net::StreamEntry> ServerRuntime::stream_snapshot(std::uint32_t stream_id) const
+{
+    if (stream_id == 0) {
+        return std::nullopt;
+    }
+    // stream_table_ 只在 start() 内 emplace 一次，但与 lifecycle 操作并行查询仍须
+    // 串行化，避免读取尚未完成构造的 optional。find() 自己拷贝条目并持表锁。
+    std::lock_guard lock(lifecycle_mutex_);
+    if (!stream_table_) {
+        return std::nullopt;
+    }
+    return stream_table_->find(stream_id);
+}
+
 aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_snapshot() const noexcept
 {
     // capture_manager_ 的读取必须在 lifecycle_mutex_ 内：它与 switch_to/tick/stop

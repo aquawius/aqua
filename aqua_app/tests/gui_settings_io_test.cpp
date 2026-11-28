@@ -131,6 +131,133 @@ TEST(ServerCaptureDeviceSnapshotTest, FailuresPreserveSnapshotAndUserSelection)
     EXPECT_EQ(state.pinned_device_id, "selected");
 }
 
+TEST(ServerSessionStreamSnapshotTest, CreatedPcmUsesActualFramesAt44Point1Khz)
+{
+    using aqua::audio::AudioEncoding;
+    using aqua::audio::MediaCodecKind;
+    using aqua::gui::make_session_row;
+    using aqua::net::StreamEntry;
+    using aqua::net::StreamKey;
+    using aqua::session::SessionManager;
+
+    const auto now = std::chrono::steady_clock::now();
+    SessionManager::SessionInfo info;
+    info.session_id = 7;
+    info.name = "pcm-client";
+    info.stream_id = 41;
+    info.created_at = now - std::chrono::seconds(3);
+    info.state = SessionManager::SessionState::Created;
+
+    StreamEntry stream;
+    stream.stream_id = info.stream_id;
+    stream.ssrc = UINT32_C(0x1234ABCD);
+    stream.key = StreamKey {
+        .codec = MediaCodecKind::Pcm,
+        .sample_rate = 44100,
+        .channels = 2,
+        .encoding = AudioEncoding::PCM_S16LE,
+        .packet_us = 2000, // 请求 2 ms，但实际 88 帧在 44.1 kHz 下不是 2 ms
+        .opus_bitrate_kbps = 0,
+    };
+    stream.packet_frames = 88;
+
+    const auto row = make_session_row(info, stream, now);
+    EXPECT_FALSE(row.connected); // Created 不应隐藏已经协商好的流
+    EXPECT_TRUE(row.stream_known);
+    EXPECT_EQ(row.codec, MediaCodecKind::Pcm);
+    EXPECT_EQ(row.sample_rate, 44100u);
+    EXPECT_EQ(row.channels, 2u);
+    EXPECT_EQ(row.encoding, AudioEncoding::PCM_S16LE);
+    EXPECT_EQ(row.packet_frames, 88u);
+    EXPECT_DOUBLE_EQ(row.packet_ms, 88.0 * 1000.0 / 44100.0);
+    EXPECT_NEAR(row.packet_ms, 1.99546485260771, 1e-12);
+    EXPECT_EQ(row.opus_bitrate_kbps, 0u);
+    EXPECT_EQ(row.stream_id, 41u);
+    EXPECT_EQ(row.ssrc, UINT32_C(0x1234ABCD));
+    EXPECT_DOUBLE_EQ(row.age_s, 3.0);
+}
+
+TEST(ServerSessionStreamSnapshotTest, ConnectedOpusUsesNegotiatedBitrateAndIdentity)
+{
+    using aqua::audio::AudioEncoding;
+    using aqua::audio::MediaCodecKind;
+    using aqua::gui::make_session_row;
+    using aqua::net::IpFamily;
+    using aqua::net::StreamEntry;
+    using aqua::net::StreamKey;
+    using aqua::session::SessionManager;
+
+    const auto now = std::chrono::steady_clock::now();
+    SessionManager::SessionInfo info;
+    info.session_id = 8;
+    info.name = "opus-client";
+    info.stream_id = 42;
+    info.state = SessionManager::SessionState::Connected;
+    info.family = IpFamily::V6;
+    info.endpoint = asio::ip::udp::endpoint(asio::ip::make_address("2001:db8::1"), 9000);
+
+    StreamEntry stream;
+    stream.stream_id = info.stream_id;
+    stream.ssrc = 0x76543210;
+    stream.key = StreamKey {
+        .codec = MediaCodecKind::Opus,
+        .sample_rate = 48000,
+        .channels = 1,
+        .encoding = AudioEncoding::PCM_F32LE,
+        .packet_us = 10000,
+        .opus_bitrate_kbps = 128,
+    };
+    stream.packet_frames = 480;
+
+    const auto row = make_session_row(info, stream, now);
+    EXPECT_TRUE(row.connected);
+    EXPECT_TRUE(row.stream_known);
+    EXPECT_EQ(row.family, 6);
+    EXPECT_EQ(row.endpoint, "[2001:db8::1]:9000");
+    EXPECT_EQ(row.codec, MediaCodecKind::Opus);
+    EXPECT_EQ(row.sample_rate, 48000u);
+    EXPECT_EQ(row.channels, 1u);
+    EXPECT_EQ(row.encoding, AudioEncoding::PCM_F32LE);
+    EXPECT_EQ(row.packet_frames, 480u);
+    EXPECT_DOUBLE_EQ(row.packet_ms, 10.0);
+    EXPECT_EQ(row.opus_bitrate_kbps, 128u);
+    EXPECT_EQ(row.stream_id, 42u);
+    EXPECT_EQ(row.ssrc, 0x76543210u);
+}
+
+TEST(ServerSessionStreamSnapshotTest, MissingReleasedOrMismatchedStreamStaysUnknown)
+{
+    using aqua::gui::make_session_row;
+    using aqua::net::StreamEntry;
+    using aqua::session::SessionManager;
+
+    const auto now = std::chrono::steady_clock::now();
+    SessionManager::SessionInfo info;
+    info.session_id = 9;
+    info.stream_id = 43;
+
+    for (const std::optional<StreamEntry> stream : {
+             std::optional<StreamEntry> {}, std::optional<StreamEntry> { StreamEntry {} } }) {
+        const auto row = make_session_row(info, stream, now);
+        EXPECT_EQ(row.stream_id, 43u); // 保留 session 的绑定 id 供排障
+        EXPECT_FALSE(row.stream_known); // 但格式字段不能被默认值冒充
+        EXPECT_EQ(row.sample_rate, 0u);
+        EXPECT_EQ(row.channels, 0u);
+        EXPECT_EQ(row.packet_frames, 0u);
+        EXPECT_DOUBLE_EQ(row.packet_ms, 0.0);
+        EXPECT_EQ(row.ssrc, 0u);
+    }
+
+    StreamEntry stale;
+    stale.stream_id = 99;
+    stale.ssrc = 0xDEADBEEF;
+    stale.packet_frames = 480;
+    const auto row = make_session_row(info, stale, now);
+    EXPECT_FALSE(row.stream_known);
+    EXPECT_EQ(row.ssrc, 0u);
+    EXPECT_EQ(row.packet_frames, 0u);
+}
+
 std::filesystem::path make_test_root(std::string_view test_name)
 {
     return std::filesystem::current_path()

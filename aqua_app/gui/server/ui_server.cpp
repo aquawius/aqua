@@ -141,6 +141,27 @@ const char* codec_text(aqua::audio::MediaCodecKind codec)
     return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
 }
 
+// 会话行的流格式完全取 StreamEntry 快照。packet_ms 已由实际 F / 采样率回算，
+// 44.1 kHz 等不能整除的会话因此显示真实时长，而不是请求时的标称 ms。
+std::string session_stream_summary(const SessionRow& row)
+{
+    if (!row.stream_known) {
+        return kDash;
+    }
+    std::string value = std::string(codec_text(row.codec)) + " / "
+        + format_sample_rate(static_cast<int>(row.sample_rate)) + " / "
+        + format_channels(static_cast<int>(row.channels)) + " / "
+        + encoding_name_of(row.encoding);
+    if (row.packet_ms > 0.0) {
+        value += " / " + format_ms(row.packet_ms);
+    }
+    if (row.codec == aqua::audio::MediaCodecKind::Opus
+        && row.opus_bitrate_kbps != 0) {
+        value += fmt_text(" / %u kbps", row.opus_bitrate_kbps);
+    }
+    return value;
+}
+
 // 采集统计里的帧数属于设备格式（capture_format），不是会话格式（audio_format）。
 // Opus 会话固定 48 kHz，但设备可能是 44.1 kHz；混用会让所有采集毫秒读数偏 8.8%。
 std::uint32_t capture_rate_of(const aqua::diagnostics::ServerDiagnosticsSnapshot& d)
@@ -1136,15 +1157,17 @@ void draw_sessions(const ServerUiState& s)
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
         | ImGuiTableFlags_BordersInnerH
         | (empty ? ImGuiTableFlags_None : ImGuiTableFlags_ScrollY)
+        | ImGuiTableFlags_ScrollX
         | ImGuiTableFlags_SizingStretchProp;
-    if (ImGui::BeginTable("##sessions", 6, flags, ImVec2(0.0f, table_h))) {
+    if (ImGui::BeginTable("##sessions", 7, flags, ImVec2(0.0f, table_h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        // 列序：会话号 → 客户端名 → 地址 → 族 → 状态 → 存活。
+        // 列序：会话号 → 客户端名 → 流格式 → 地址 → 族 → 状态 → 存活。
         // 名字紧跟在会话号后面（"这是谁"比"它连在哪"更常被问）；「最近活跃」已去掉
         // （用户 2026-11-06：没有必要显示），省下的宽度给名字列。
         ImGui::TableSetupColumn("会话", ImGuiTableColumnFlags_WidthFixed, 88.0f);
-        ImGui::TableSetupColumn("客户端名", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-        ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("客户端名", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("流格式", ImGuiTableColumnFlags_WidthStretch, 3.2f);
+        ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthStretch, 1.6f);
         ImGui::TableSetupColumn("族", ImGuiTableColumnFlags_WidthFixed, 42.0f);
         ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, 78.0f);
         ImGui::TableSetupColumn("存活", ImGuiTableColumnFlags_WidthFixed, 66.0f);
@@ -1152,7 +1175,7 @@ void draw_sessions(const ServerUiState& s)
 
         if (empty) {
             ImGui::TableNextRow();
-            for (int col = 0; col < 6; ++col) {
+            for (int col = 0; col < 7; ++col) {
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(kDash);
             }
@@ -1169,6 +1192,22 @@ void draw_sessions(const ServerUiState& s)
                     if (ImGui::IsItemHovered()) {
                         ImGui::SetTooltip("客户端在 Connect 里自报的名字（client_name，1–128 字节）\n%s",
                             row.name.c_str());
+                    }
+                }
+                ImGui::TableNextColumn();
+                const std::string stream = session_stream_summary(row);
+                if (!row.stream_known) {
+                    ImGui::TextDisabled(kDash);
+                } else {
+                    ImGui::TextUnformatted(stream.c_str());
+                }
+                if (ImGui::IsItemHovered()) {
+                    if (!row.stream_known) {
+                        ImGui::SetTooltip("该会话尚未协商流，或流已释放。");
+                    } else {
+                        ImGui::SetTooltip("客户端实际协商的流格式：\n%s\n"
+                                          "F=%u 帧 / stream_id=%u / ssrc=0x%08X",
+                            stream.c_str(), row.packet_frames, row.stream_id, row.ssrc);
                     }
                 }
                 ImGui::TableNextColumn();

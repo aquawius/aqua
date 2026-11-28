@@ -424,32 +424,16 @@ void ServerSession::worker_main_impl()
                 }
                 const auto current = rt->take_diagnostics_snapshot();
                 const auto now = Clock::now();
-                // 连接列表：SessionManager 的一致性快照 → 纯显示行（时间点在这里
-                // 换算成"距今秒数"，UI 不做时间运算）。session 数是个位数量级。
+                // 连接列表：SessionManager 的一致性快照 + 每条 session 当前绑定的
+                // StreamEntry → 纯显示行。Created 只是没收到首包，不代表没协商流；
+                // 流已释放 / 两次快照之间消失时保留会话行，但格式显示“-”。
                 std::vector<SessionRow> session_rows;
                 {
                     const auto sessions = rt->sessions_snapshot();
                     session_rows.reserve(sessions.size());
                     for (const auto& info : sessions) {
-                        SessionRow row;
-                        row.id = info.session_id;
-                        // 客户端自报的名字（Connect 里带上来）；空 = 未上报。
-                        row.name = info.name;
-                        row.connected = (info.state
-                            == aqua::session::SessionManager::SessionState::Connected);
-                        if (info.family == aqua::net::IpFamily::V4) {
-                            row.family = 4;
-                        } else if (info.family == aqua::net::IpFamily::V6) {
-                            row.family = 6;
-                        }
-                        if (info.endpoint.port() != 0) {
-                            const std::string address = info.endpoint.address().to_string();
-                            row.endpoint = (row.family == 6)
-                                ? "[" + address + "]:" + std::to_string(info.endpoint.port())
-                                : address + ":" + std::to_string(info.endpoint.port());
-                        }
-                        row.age_s = std::chrono::duration<double>(now - info.created_at).count();
-                        session_rows.push_back(std::move(row));
+                        const auto stream = rt->stream_snapshot(info.stream_id);
+                        session_rows.push_back(make_session_row(info, stream, now));
                     }
                 }
                 ServerRates rates { };

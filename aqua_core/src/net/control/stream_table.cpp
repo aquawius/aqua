@@ -327,6 +327,7 @@ bool StreamTable::leave(std::uint32_t stream_id)
 
 std::optional<StreamEntry> StreamTable::find(std::uint32_t stream_id) const
 {
+    const std::lock_guard lock(mutex_);
     const auto it = std::ranges::find_if(
         entries_, [stream_id](const StreamEntry& e) { return e.stream_id == stream_id; });
     if (it == entries_.end()) {

@@ -166,6 +166,9 @@ public:
     [[nodiscard]] session::SessionManager::Stats session_stats() const noexcept { return sessions_->stats(); }
     // 存活 session 的一致性快照（GUI 的连接列表 / 排障用；冷路径，别在 RT 线程调）。
     [[nodiscard]] std::vector<session::SessionManager::SessionInfo> sessions_snapshot() const;
+    // 按 stream_id 读取控制面实际协商出的流条目（GUI 冷路径）。0、尚未启动或
+    // 已释放的流返回 nullopt；调用方据此显示“-”，不得用会话默认格式补猜。
+    [[nodiscard]] std::optional<net::StreamEntry> stream_snapshot(std::uint32_t stream_id) const;
     [[nodiscard]] audio::AudioCaptureStats capture_stats() const noexcept
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
