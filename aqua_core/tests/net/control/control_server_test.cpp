@@ -8,9 +8,16 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
+
+#include "aqua/logger/logger.h"
 
 namespace {
 
@@ -19,6 +26,44 @@ namespace audio = aqua::audio;
 
 constexpr std::uint16_t kUdpPort = 50000;
 constexpr std::uint32_t kFrameCount = 175;
+
+bool is_valid_utf8(std::string_view text)
+{
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        std::size_t extra = 0;
+        if (c <= 0x7F) {
+            extra = 0;
+        } else if ((c & 0xE0u) == 0xC0u) {
+            extra = 1;
+            if (c < 0xC2u)
+                return false;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            extra = 2;
+            if (c == 0xE0u && i + 1 < text.size()
+                && static_cast<unsigned char>(text[i + 1]) < 0xA0u)
+                return false;
+            if (c == 0xEDu && i + 1 < text.size()
+                && static_cast<unsigned char>(text[i + 1]) >= 0xA0u)
+                return false;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            extra = 3;
+            if (c > 0xF4u)
+                return false;
+        } else {
+            return false;
+        }
+        if (i + extra >= text.size())
+            return false;
+        for (std::size_t j = 1; j <= extra; ++j) {
+            if ((static_cast<unsigned char>(text[i + j]) & 0xC0u) != 0x80u)
+                return false;
+        }
+        i += extra + 1;
+    }
+    return true;
+}
 
 // SO_RCVTIMEO：对端不回包时让测试失败而不是挂死。
 void set_receive_timeout(asio::ip::tcp::socket& socket, std::uint32_t ms)
@@ -735,6 +780,57 @@ TEST(ControlServerTest, StartRejectsInvalidConfig)
     const auto empty_started = empty.start();
     ASSERT_FALSE(empty_started.has_value());
     EXPECT_EQ(empty_started.error(), net::ControlError::InvalidConfig);
+}
+
+TEST(ControlServerTest, StartFailureLogsUtf8Error)
+{
+    const auto suffix = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto path = (std::filesystem::current_path()
+        / ("aqua_control_server_encoding_" + suffix + ".log")).string();
+    std::error_code cleanup_ec;
+    std::filesystem::remove(path, cleanup_ec);
+
+    asio::io_context ioc;
+    asio::ip::tcp::acceptor blocker(ioc);
+    blocker.open(asio::ip::tcp::v4(), cleanup_ec);
+    ASSERT_FALSE(cleanup_ec) << cleanup_ec.message();
+    blocker.bind(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0), cleanup_ec);
+    ASSERT_FALSE(cleanup_ec) << cleanup_ec.message();
+    blocker.listen(asio::socket_base::max_listen_connections, cleanup_ec);
+    ASSERT_FALSE(cleanup_ec) << cleanup_ec.message();
+
+    aqua::session::SessionManager sessions;
+    net::ControlServerConfig config;
+    config.ipv4 = "127.0.0.1";
+    config.tcp_port = blocker.local_endpoint().port();
+    config.udp_port = kUdpPort;
+    config.profile = aqua::session::StreamProfile {
+        audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
+        audio::MediaCodecKind::Pcm,
+        kFrameCount,
+        false,
+    };
+    net::ControlServer server(sessions, config);
+
+    aqua::init_logger(path);
+    aqua::set_log_level(aqua::LogLevel::Info);
+    const auto started = server.start();
+    aqua::init_logger();
+
+    std::ifstream in(path, std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)),
+        std::istreambuf_iterator<char>());
+    in.close();
+    std::filesystem::remove(path, cleanup_ec);
+
+    EXPECT_FALSE(started.has_value());
+    if (started) {
+        return;
+    }
+    EXPECT_EQ(started.error(), net::ControlError::BindFailed);
+    EXPECT_NE(content.find("event=control.listen_failed"), std::string::npos);
+    EXPECT_TRUE(is_valid_utf8(content)) << "system error text must be logged as UTF-8";
 }
 
 TEST(ControlServerTest, V6OnlyListenerDoesNotAcceptV4)

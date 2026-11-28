@@ -1,3 +1,4 @@
+#include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
 #include "aqua/net/control/control_server.h"
 #include "aqua/net/control/stream_table.h"
@@ -9,10 +10,15 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
+
+#include <spdlog/sinks/ostream_sink.h>
 
 namespace {
 
@@ -63,6 +69,68 @@ struct Fixture {
         return true;
     }
 };
+
+// 捕获 core 的结构化日志；析构恢复默认 logger，避免 ASSERT 提前返回时把
+// 指向已销毁 ostringstream 的 sink 留给后续用例。
+class CapturedLog {
+public:
+    CapturedLog()
+        : sink_(std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_)),
+          previous_(spdlog::default_logger())
+    {
+        auto logger = std::make_shared<spdlog::logger>("control-client-test", sink_);
+        logger->set_level(spdlog::level::trace);
+        spdlog::set_default_logger(std::move(logger));
+    }
+
+    ~CapturedLog() { spdlog::set_default_logger(previous_); }
+
+    [[nodiscard]] std::string str() const { return stream_.str(); }
+
+private:
+    std::ostringstream stream_;
+    std::shared_ptr<spdlog::sinks::ostream_sink_mt> sink_;
+    std::shared_ptr<spdlog::logger> previous_;
+};
+
+bool is_valid_utf8(std::string_view text)
+{
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto byte = static_cast<unsigned char>(text[i]);
+        std::size_t continuation_count = 0;
+        if (byte <= 0x7F) {
+            ++i;
+            continue;
+        }
+        if ((byte & 0xE0u) == 0xC0u) {
+            continuation_count = 1;
+            if (byte < 0xC2u)
+                return false;
+        } else if ((byte & 0xF0u) == 0xE0u) {
+            continuation_count = 2;
+        } else if ((byte & 0xF8u) == 0xF0u) {
+            continuation_count = 3;
+            if (byte > 0xF4u)
+                return false;
+        } else {
+            return false;
+        }
+        if (i + continuation_count >= text.size())
+            return false;
+        for (std::size_t j = 1; j <= continuation_count; ++j) {
+            if ((static_cast<unsigned char>(text[i + j]) & 0xC0u) != 0x80u)
+                return false;
+        }
+        const auto second = static_cast<unsigned char>(text[i + 1]);
+        if ((byte == 0xE0u && second < 0xA0u) || (byte == 0xEDu && second > 0x9Fu)
+            || (byte == 0xF0u && second < 0x90u) || (byte == 0xF4u && second > 0x8Fu)) {
+            return false;
+        }
+        i += continuation_count + 1;
+    }
+    return true;
+}
 
 } // namespace
 
@@ -178,6 +246,39 @@ TEST(ControlClientTest, ConnectToClosedPortFails)
     EXPECT_EQ(connected.error(), net::ControlClientError::ConnectFailed);
 }
 
+TEST(ControlClientTest, ConnectFailureLogUsesNormalizedAsioSystemError)
+{
+    // 先占一个端口再释放，得到一个"确定没人监听"的端口号。不同 Windows 网络栈
+    // 可能立即 refuse，也可能由客户端 deadline 先触发 asio::error::timed_out；
+    // 因此不断言具体错误码，直接验证最终日志字段的 UTF-8 契约。
+    asio::io_context ioc;
+    asio::ip::tcp::acceptor probe(ioc,
+        asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+    const auto port = probe.local_endpoint().port();
+    probe.close();
+
+    CapturedLog log;
+    net::ControlClient client;
+    const auto connected = client.connect_to_server("127.0.0.1", port);
+    EXPECT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error(), net::ControlClientError::ConnectFailed);
+
+    const auto output = log.str();
+    const auto field = output.find("err=\"");
+    ASSERT_NE(field, std::string::npos) << output;
+    const auto begin = field + std::string_view("err=\"").size();
+    const auto end = output.find('"', begin);
+    ASSERT_NE(end, std::string::npos) << output;
+    const auto message = std::string_view(output).substr(begin, end - begin);
+    EXPECT_TRUE(is_valid_utf8(message)) << output;
+#ifdef _WIN32
+    if (::GetACP() == 936) {
+        EXPECT_NE(message.find("连接"), std::string::npos)
+            << "Simplified-Chinese Windows must log a real Chinese system message";
+    }
+#endif
+}
+
 TEST(ControlClientTest, ConnectRejectsNonLiteralAddress)
 {
     net::ControlClient client;
@@ -288,28 +389,45 @@ TEST(ControlClientTest, KeepaliveHandlerReentrantStartStopCannotDeadlock)
     client.stop_keepalive();
 }
 
-TEST(ControlClientTest, ThrowingKeepaliveHandlerCannotEscapeWorkerThread)
+TEST(ControlClientTest, ThrowingSystemErrorHandlerIsNormalizedAndCannotEscapeWorkerThread)
 {
     Fixture fixture;
     ASSERT_TRUE(fixture.start());
 
-    net::ControlClient client;
-    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
-    const auto result = client.connect("client-probe", 0);
-    ASSERT_TRUE(result.has_value());
-    ASSERT_TRUE(client.disconnect(result->session_id));
+#ifdef _WIN32
+    const std::system_error error(WSAEADDRINUSE, std::system_category(), "ignored narrow message");
+#else
+    const std::system_error error(
+        std::make_error_code(std::errc::address_in_use), "ignored narrow message");
+#endif
+    const auto expected = aqua::format_exception_message(error);
+    CapturedLog log;
+    {
+        net::ControlClient client;
+        ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+        const auto result = client.connect("client-probe", 0);
+        ASSERT_TRUE(result.has_value());
+        ASSERT_TRUE(client.disconnect(result->session_id));
 
-    auto promise = std::make_shared<std::promise<void>>();
-    auto future = promise->get_future();
-    client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
-        [promise](net::ControlClient::KeepaliveStatus) {
-            promise->set_value();
-            throw std::runtime_error("keepalive handler failure");
-        });
+        auto promise = std::make_shared<std::promise<void>>();
+        auto future = promise->get_future();
+        client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+            [promise, error](net::ControlClient::KeepaliveStatus) mutable {
+                promise->set_value();
+                throw error;
+            });
 
-    ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
-    // 异常必须被工作线程吞掉并记录；这里 join 正常返回即验证没有跨线程逃逸。
-    client.stop_keepalive();
+        ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
+        // 离开作用域后 jthread 成员析构会 join；此时读取捕获流才没有数据竞争，
+        // 也覆盖 handler_active 尚未清零时 stop_keepalive() 故意 no-op 的窗口。
+    }
+
+    const auto output = log.str();
+    EXPECT_NE(output.find("event=control.keepalive_handler_failed"), std::string::npos) << output;
+    EXPECT_NE(output.find("err=\"" + aqua::log_quote(expected) + "\""), std::string::npos)
+        << output;
+    EXPECT_EQ(output.find("ignored narrow message"), std::string::npos)
+        << "std::system_error must be rendered from its code, not its raw what()";
 }
 
 TEST(ControlClientTest, ARefusedHandshakeMapsToRejected)

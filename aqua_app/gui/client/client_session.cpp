@@ -241,8 +241,11 @@ SessionStartResult ClientSession::connect(const SessionConfig& config)
         worker_ = std::thread([this, config] { worker_main(config); });
     } catch (const std::exception& e) {
         active_.store(false, std::memory_order_release);
-        publish(UiPhase::Failed, std::string("无法创建会话线程：") + e.what());
-        aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", aqua::log_quote(e.what()));
+        // Windows 的 std::system_error::what() 可能是 ACP 窄字符；先归一化，
+        // 再同时交给状态栏与 spdlog，避免 GUI buffer 收到乱码字节。
+        const std::string message = aqua::format_exception_message(e);
+        publish(UiPhase::Failed, std::string("无法创建会话线程：") + message);
+        aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", aqua::log_quote(message));
         return SessionStartResult::ThreadStartFailed;
     } catch (...) {
         active_.store(false, std::memory_order_release);
@@ -668,8 +671,9 @@ void ClientSession::worker_main(SessionConfig config)
         // 兜底：drain 到 UI 可见状态，并清掉 runtime / io_context 句柄——否则旧
         // runtime 会一直挂到下次 connect() 或进程退出（线程与 socket 都不释放）。
         try {
-            aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", aqua::log_quote(e.what()));
-            publish(UiPhase::Failed, std::string("会话线程异常终止：") + e.what());
+            const std::string message = aqua::format_exception_message(e);
+            aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", aqua::log_quote(message));
+            publish(UiPhase::Failed, std::string("会话线程异常终止：") + message);
         } catch (...) {
         }
         clear_runtime_handles();

@@ -2,6 +2,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <aqua/logger/logger.h>
+
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -60,7 +62,7 @@ bool ensure_directory(const std::filesystem::path& dir, std::string& error)
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) {
-        error = "无法创建设置目录：" + ec.message();
+        error = "无法创建设置目录：" + aqua::format_system_error_message(ec);
         return false;
     }
     return true;

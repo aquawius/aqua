@@ -2,8 +2,10 @@
 #include "server_ui_state.h"
 #include "settings_io.h"
 #include "ui_format.h"
+#include "log_buffer.h"
 
 #include <aqua/audio/audio_format.h>
+#include <aqua/logger/logger.h>
 #include <aqua/runtime/packet_geometry.h>
 
 #include <SDL3/SDL.h>
@@ -14,6 +16,7 @@
 #endif
 
 #include <cstdint>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -22,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {

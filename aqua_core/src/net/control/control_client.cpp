@@ -72,7 +72,7 @@ namespace {
         try {
             handler(status);
         } catch (const std::exception& error) {
-            log_error_fmt("event=control.keepalive_handler_failed err=\"{}\"", aqua::log_quote(error.what()));
+            log_error_fmt("event=control.keepalive_handler_failed err=\"{}\"", aqua::log_quote(aqua::format_exception_message(error)));
         } catch (...) {
             log_error_fmt("event=control.keepalive_handler_failed err=\"unknown\"");
         }
@@ -114,7 +114,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     std::error_code ec;
     const auto address = asio::ip::make_address(ip, ec);
     if (ec) {
-        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", aqua::log_quote(ip), aqua::log_quote(ec.message()));
+        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", aqua::log_quote(ip), aqua::log_quote(aqua::format_system_error_message(ec)));
         return std::unexpected(ControlClientError::InvalidAddress);
     }
     if (port == 0) {
@@ -157,7 +157,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
     ioc_.run();
     if (!finished || connect_ec) {
         log_error_fmt("event=control.connect_failed peer=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip),
-            port, aqua::log_quote(connect_ec.message()));
+            port, aqua::log_quote(aqua::format_system_error_message(connect_ec)));
         socket_.reset();
         return std::unexpected(ControlClientError::ConnectFailed);
     }
@@ -415,7 +415,7 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                     log_trace_fmt("event=control.keepalive_ok session=0x{:08X}", session_id);
                 }
             } catch (const std::exception& error) {
-                log_error_fmt("event=control.keepalive_failed err=\"{}\"", aqua::log_quote(error.what()));
+                log_error_fmt("event=control.keepalive_failed err=\"{}\"", aqua::log_quote(aqua::format_exception_message(error)));
             } catch (...) {
                 log_error_fmt("event=control.keepalive_failed err=\"unknown\"");
             }

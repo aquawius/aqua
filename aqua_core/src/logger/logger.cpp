@@ -24,52 +24,93 @@
 namespace aqua {
 
 namespace {
+    std::size_t utf8_sequence_length(std::string_view value, std::size_t i) noexcept
+    {
+        if (i >= value.size()) {
+            return 0;
+        }
+        const auto byte = static_cast<unsigned char>(value[i]);
+        if (byte <= 0x7F) {
+            return 1;
+        }
+        std::size_t needed = 0;
+        if ((byte & 0xE0u) == 0xC0u) {
+            needed = 1;
+            if (byte < 0xC2u) {
+                return 0;
+            }
+        } else if ((byte & 0xF0u) == 0xE0u) {
+            needed = 2;
+        } else if ((byte & 0xF8u) == 0xF0u) {
+            needed = 3;
+            if (byte > 0xF4u) {
+                return 0;
+            }
+        } else {
+            return 0;
+        }
+        if (i + needed >= value.size()) {
+            return 0;
+        }
+        for (std::size_t j = 1; j <= needed; ++j) {
+            const auto continuation = static_cast<unsigned char>(value[i + j]);
+            if ((continuation & 0xC0u) != 0x80u) {
+                return 0;
+            }
+        }
+        if (needed == 2) {
+            const auto b1 = static_cast<unsigned char>(value[i + 1]);
+            if (byte == 0xE0u && b1 < 0xA0u) {
+                return 0;
+            }
+            if (byte == 0xEDu && b1 > 0x9Fu) {
+                return 0;
+            }
+        } else if (needed == 3) {
+            const auto b1 = static_cast<unsigned char>(value[i + 1]);
+            if (byte == 0xF0u && b1 < 0x90u) {
+                return 0;
+            }
+            if (byte == 0xF4u && b1 > 0x8Fu) {
+                return 0;
+            }
+        }
+        return needed + 1;
+    }
+
     bool is_valid_utf8(std::string_view value) noexcept
     {
         std::size_t i = 0;
         while (i < value.size()) {
-            const auto byte = static_cast<unsigned char>(value[i]);
-            std::size_t needed = 0;
-            if (byte <= 0x7F) {
-                ++i;
-                continue;
-            }
-            if ((byte & 0xE0u) == 0xC0u) {
-                needed = 1;
-                if (byte < 0xC2u)
-                    return false;
-            } else if ((byte & 0xF0u) == 0xE0u) {
-                needed = 2;
-            } else if ((byte & 0xF8u) == 0xF0u) {
-                needed = 3;
-                if (byte > 0xF4u)
-                    return false;
-            } else {
+            const auto length = utf8_sequence_length(value, i);
+            if (length == 0) {
                 return false;
             }
-            if (i + needed >= value.size())
-                return false;
-            for (std::size_t j = 1; j <= needed; ++j) {
-                const auto continuation = static_cast<unsigned char>(value[i + j]);
-                if ((continuation & 0xC0u) != 0x80u)
-                    return false;
-            }
-            if (needed == 2) {
-                const auto b1 = static_cast<unsigned char>(value[i + 1]);
-                if (byte == 0xE0u && b1 < 0xA0u)
-                    return false;
-                if (byte == 0xEDu && b1 > 0x9Fu)
-                    return false;
-            } else if (needed == 3) {
-                const auto b1 = static_cast<unsigned char>(value[i + 1]);
-                if (byte == 0xF0u && b1 < 0x90u)
-                    return false;
-                if (byte == 0xF4u && b1 > 0x8Fu)
-                    return false;
-            }
-            i += needed + 1;
+            i += length;
         }
         return true;
+    }
+
+    std::string escape_invalid_utf8(std::string_view value)
+    {
+        constexpr char hex[] = "0123456789ABCDEF";
+        std::string out;
+        out.reserve(value.size());
+        std::size_t i = 0;
+        while (i < value.size()) {
+            const auto length = utf8_sequence_length(value, i);
+            if (length != 0) {
+                out.append(value.data() + i, length);
+                i += length;
+                continue;
+            }
+            const auto byte = static_cast<unsigned char>(value[i]);
+            out += "\\x";
+            out.push_back(hex[byte >> 4U]);
+            out.push_back(hex[byte & 0x0FU]);
+            ++i;
+        }
+        return out;
     }
 #ifdef _WIN32
     std::string format_windows_ansi_message(std::string_view value)
@@ -212,7 +253,7 @@ std::string format_exception_message(const std::exception& e)
         return converted;
     }
 #endif
-    return std::string(raw);
+    return escape_invalid_utf8(raw);
 }
 
 void init_logger(std::string_view log_file)
@@ -262,7 +303,7 @@ void init_logger(std::string_view log_file)
             file = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
                 std::string(log_file), /*truncate=*/true);
         } catch (const spdlog::spdlog_ex& ex) {
-            file_error = ex.what();
+            file_error = format_exception_message(ex);
         }
     }
     std::shared_ptr<spdlog::logger> logger;

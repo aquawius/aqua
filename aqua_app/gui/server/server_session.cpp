@@ -116,7 +116,8 @@ bool ServerSession::start(const aqua::runtime::ServerRuntimeConfig& config)
         worker_ = std::thread(&ServerSession::worker_main, this);
     } catch (const std::exception& e) {
         active_.store(false, std::memory_order_release);
-        publish(ServerPhase::Failed, std::string("无法创建服务线程：") + e.what());
+        const std::string message = aqua::format_exception_message(e);
+        publish(ServerPhase::Failed, std::string("无法创建服务线程：") + message);
         return false;
     }
     return true;
@@ -247,7 +248,8 @@ void ServerSession::worker_main_impl()
         ioc = std::make_shared<asio::io_context>();
         runtime = std::make_shared<ServerRuntime>(*ioc, config);
     } catch (const std::exception& e) {
-        publish(ServerPhase::Failed, std::string("创建服务端运行时失败：") + e.what());
+        const std::string message = aqua::format_exception_message(e);
+        publish(ServerPhase::Failed, std::string("创建服务端运行时失败：") + message);
         active_.store(false, std::memory_order_release);
         return;
     } catch (...) {
@@ -277,7 +279,8 @@ void ServerSession::worker_main_impl()
     try {
         started = runtime->start();
     } catch (const std::exception& e) {
-        publish(ServerPhase::Failed, std::string("启动失败：") + e.what());
+        const std::string message = aqua::format_exception_message(e);
+        publish(ServerPhase::Failed, std::string("启动失败：") + message);
     } catch (...) {
         publish(ServerPhase::Failed, "启动失败（未知异常，详见运行日志）");
     }
@@ -363,8 +366,9 @@ void ServerSession::worker_main_impl()
         }
         } catch (const std::exception& e) {
             try {
+                const std::string message = aqua::format_exception_message(e);
                 aqua::log_error_fmt("event=gui.control_thread_failed err=\"{}\"",
-                    aqua::log_quote(e.what()));
+                    aqua::log_quote(message));
                 publish(ServerPhase::Failed,
                     "控制线程异常终止，服务已停止；详见运行日志");
             } catch (...) {
@@ -498,9 +502,10 @@ void ServerSession::worker_main_impl()
             }
             } catch (const std::exception& e) {
                 try {
-                    const std::string message = std::string("诊断线程异常：") + e.what();
+                    const std::string detail = aqua::format_exception_message(e);
+                    const std::string message = std::string("诊断线程异常：") + detail;
                     aqua::log_error_fmt("event=gui.diagnostics_thread_failed err=\"{}\"",
-                        aqua::log_quote(e.what()));
+                        aqua::log_quote(detail));
                     std::lock_guard lock(mutex_);
                     if (snapshot_.phase == ServerPhase::Running) {
                         snapshot_.diagnostics_live = false;
@@ -624,7 +629,8 @@ void ServerSession::worker_main()
     try {
         worker_main_impl();
     } catch (const std::exception& e) {
-        fail_worker(std::string("服务线程异常终止：") + e.what());
+        const std::string message = aqua::format_exception_message(e);
+        fail_worker(std::string("服务线程异常终止：") + message);
     } catch (...) {
         fail_worker("服务线程异常终止（未知原因，详见运行日志）");
     }

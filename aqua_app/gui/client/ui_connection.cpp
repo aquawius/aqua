@@ -9,6 +9,7 @@
 #include "ui_state.h"
 
 #include <aqua/audio/devices/audio_device_manager.h>
+#include <aqua/logger/logger.h>
 #include <aqua/runtime/client_runtime.h>
 
 #include <imgui.h>
@@ -83,12 +84,15 @@ bool refresh_devices(DeviceCache& cache)
         cache.enumeration_error.clear();
         return true;
     } catch (const std::exception& e) {
-        cache.enumeration_error = e.what();
+        // 设备后端可能抛 Windows system_error（ACP what()）；UI 与运行日志
+        // 必须拿到同一份 UTF-8，不能在这里把原始窄字符直接塞进 ImGui/buffer。
+        const std::string message = aqua::format_exception_message(e);
+        cache.enumeration_error = message;
         if (now - cache.last_error_log_at >= 5.0) {
             cache.last_error_log_at = now;
             log_buffer().append(kLogWarn,
                 std::string("audio device enumeration failed; keeping last snapshot: ")
-                + e.what());
+                + message);
         }
         return false;
     }

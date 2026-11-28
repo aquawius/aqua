@@ -31,12 +31,28 @@ namespace aqua::cli {
 inline void configure_console_utf8() noexcept
 {
 #ifdef _WIN32
-    if (HANDLE console = ::GetStdHandle(STD_OUTPUT_HANDLE);
-        console != INVALID_HANDLE_VALUE && console != nullptr) {
+    // stdout 与 stderr 可以分别重定向：不能只看 stdout，否则
+    // `> file 2>&1` 之外的 “stdout 重定向、stderr 接控制台” 会让参数错误乱码。
+    // SetConsoleOutputCP 是进程级控制台设置；仅在至少一个输出句柄接控制台时调用，
+    // 不改变文件/管道的字节流，也不对 CRT 流调用 _setmode（重定向仍写 UTF-8）。
+    const auto is_console = [](DWORD handle_id) {
+        const HANDLE handle = ::GetStdHandle(handle_id);
+        if (handle == INVALID_HANDLE_VALUE || handle == nullptr) {
+            return false;
+        }
         DWORD mode = 0;
-        if (::GetConsoleMode(console, &mode)) {
-            (void)::SetConsoleOutputCP(CP_UTF8);
-            (void)::SetConsoleCP(CP_UTF8); // 输入码页也按 UTF-8，为未来交互式控制台输入做准备
+        return ::GetConsoleMode(handle, &mode) != 0;
+    };
+    if (is_console(STD_OUTPUT_HANDLE) || is_console(STD_ERROR_HANDLE)) {
+        (void)::SetConsoleOutputCP(CP_UTF8);
+    }
+
+    // 输入码页独立于输出：即使两个输出流都重定向，交互式 stdin 仍可正确接收 UTF-8。
+    if (HANDLE input = ::GetStdHandle(STD_INPUT_HANDLE);
+        input != INVALID_HANDLE_VALUE && input != nullptr) {
+        DWORD mode = 0;
+        if (::GetConsoleMode(input, &mode)) {
+            (void)::SetConsoleCP(CP_UTF8);
         }
     }
 #endif

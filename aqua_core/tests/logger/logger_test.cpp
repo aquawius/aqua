@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <asio/error.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -155,18 +156,26 @@ bool is_valid_utf8(std::string_view text)
 TEST(LogTest, SystemErrorMessageIsUtf8)
 {
 #ifdef _WIN32
-    const std::error_code ec(WSAEADDRINUSE, std::system_category());
+    // asio 的 system category 保存 Win32/WSA 码；message() 是 ACP 窄字符，
+    // 中文 Windows 上必须经 FormatMessageW 转成 UTF-8，log_quote 再原样保留中文。
+    const std::error_code ec(WSAEADDRINUSE, asio::error::get_system_category());
 #else
     const std::error_code ec = std::make_error_code(std::errc::address_in_use);
 #endif
     const auto message = aqua::format_system_error_message(ec);
     EXPECT_FALSE(message.empty());
     EXPECT_TRUE(is_valid_utf8(message));
+    EXPECT_EQ(aqua::log_quote(message), message)
+        << "log_quote must preserve UTF-8 Chinese system text byte-for-byte";
 #ifdef _WIN32
     // system_category 的值是 Win32/WSA 码，必须走 FormatMessageW 的可读文本，
-    // 不能退化成 code-only 兜底（asio 的 "asio.system" 类别同理——它的值也是
+    // 不能退化成 code-only 兜底（asio 的 "asio.system" 类别同理——其值也是
     // WSA 码，其 message() 是 ACP 窄字符，不能直接用）。
     EXPECT_EQ(message.rfind("system error ", 0), std::string::npos);
+    if (::GetACP() == 936) {
+        EXPECT_NE(message.find("地址"), std::string::npos)
+            << "Simplified-Chinese Windows must exercise a real Chinese system message";
+    }
 #endif
 }
 
@@ -200,12 +209,29 @@ TEST(LogTest, ExceptionMessageUsesUtf8SafeSystemErrorFormatting)
     const auto message = aqua::format_exception_message(error);
     EXPECT_FALSE(message.empty());
     EXPECT_TRUE(is_valid_utf8(message));
+    EXPECT_EQ(aqua::log_quote(message), message)
+        << "CLI fatal logs quote, and parser stderr writes, this normalized exception text";
 }
 
 TEST(LogTest, ExceptionMessagePreservesUtf8Text)
 {
     const std::runtime_error error("UTF-8: \xE4\xB8\xAD\xE6\x96\x87");
     EXPECT_EQ(aqua::format_exception_message(error), "UTF-8: \xE4\xB8\xAD\xE6\x96\x87");
+}
+
+TEST(LogTest, ExceptionMessageEscapesUndecodableBytes)
+{
+    constexpr char raw[] = "prefix\xFF suffix\xC0\xAF end";
+#ifdef _WIN32
+    if (::MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, raw,
+            static_cast<int>(sizeof(raw) - 1), nullptr, 0) > 0) {
+        GTEST_SKIP() << "current Windows ANSI code page can decode every test byte";
+    }
+#endif
+    const std::runtime_error error(std::string(raw, sizeof(raw) - 1));
+    const auto message = aqua::format_exception_message(error);
+    EXPECT_TRUE(is_valid_utf8(message));
+    EXPECT_EQ(message, "prefix\\xFF suffix\\xC0\\xAF end");
 }
 
 #ifdef _WIN32
@@ -225,6 +251,8 @@ TEST(LogTest, ExceptionMessageConvertsWindowsAcpWhenNeeded)
     const std::runtime_error error(narrow);
     const auto message = aqua::format_exception_message(error);
     EXPECT_TRUE(is_valid_utf8(message));
+    EXPECT_EQ(message, "提供了一个无效的参数")
+        << "ACP input must become UTF-8, not merely pass a validity check";
 }
 #endif
 

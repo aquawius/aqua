@@ -40,6 +40,45 @@ add_test(NAME aqua_playout_preset_contract
             -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_playout_contract.cmake)
 
 if (AQUA_BUILD_GUI)
+    add_executable(aqua_gui_log_encoding_tests
+            gui_log_encoding_test.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_sink.cpp
+    )
+    target_link_libraries(aqua_gui_log_encoding_tests PRIVATE
+            aqua_core_base
+            spdlog::spdlog
+            GTest::gtest_main
+            Threads::Threads
+    )
+    target_include_directories(aqua_gui_log_encoding_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../aqua_core/src/c_api
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_log_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    gtest_discover_tests(aqua_gui_log_encoding_tests)
+
+    add_executable(aqua_gui_server_encoding_tests
+            gui_server_encoding_test.cpp
+    )
+    target_link_libraries(aqua_gui_server_encoding_tests PRIVATE
+            aqua_core_base
+            imgui::imgui
+            SDL3::SDL3
+            GTest::gtest_main
+            Threads::Threads
+    )
+    target_include_directories(aqua_gui_server_encoding_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_server_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    gtest_discover_tests(aqua_gui_server_encoding_tests)
+
     add_executable(aqua_gui_settings_tests
             gui_settings_io_test.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp

@@ -4,10 +4,21 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace aqua::gui {
 
@@ -126,6 +137,34 @@ bool LogBuffer::line_at(std::uint64_t sequence, LogLine& out) const
     return true;
 }
 
+namespace {
+
+std::FILE* open_log_file(const std::string& path)
+{
+#ifdef _WIN32
+    // UI 目录与文件名来自 SDL，契约是 UTF-8；CRT 的窄字符 fopen 在 Windows
+    // 按 ACP 解释路径，中文/emoji 文件名会失败或写到错误位置。
+    if (path.empty() || path.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return nullptr;
+    }
+    const int required = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+        path.data(), static_cast<int>(path.size()), nullptr, 0);
+    if (required <= 0) {
+        return nullptr;
+    }
+    std::wstring wide(static_cast<std::size_t>(required), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+            static_cast<int>(path.size()), wide.data(), required) != required) {
+        return nullptr;
+    }
+    return _wfopen(wide.c_str(), L"w");
+#else
+    return std::fopen(path.c_str(), "w");
+#endif
+}
+
+} // namespace
+
 bool LogBuffer::save_to_file(const std::string& path) const
 {
     std::deque<LogLine> lines;
@@ -133,12 +172,15 @@ bool LogBuffer::save_to_file(const std::string& path) const
         std::lock_guard<std::mutex> lock(mutex_);
         lines = lines_;
     }
-    if (std::FILE* f = std::fopen(path.c_str(), "w"); f != nullptr) {
+    if (std::FILE* f = open_log_file(path); f != nullptr) {
         bool ok = true;
         for (const LogLine& line : lines) {
-            if (std::fprintf(f, "[%s] [%s] [%s] %s\n", line.stamp.c_str(),
-                    line.logger.c_str(), line.level_text.c_str(), line.text.c_str())
-                < 0) {
+            // 前缀保持原有流格式；正文按显式长度写，spdlog 的 payload 也是
+            // 长度感知的，内嵌 NUL 不能让它后面的 UTF-8 字节凭空消失。
+            if (std::fprintf(f, "[%s] [%s] [%s] ", line.stamp.c_str(),
+                    line.logger.c_str(), line.level_text.c_str()) < 0
+                || std::fwrite(line.text.data(), 1, line.text.size(), f) != line.text.size()
+                || std::fputc('\n', f) == EOF) {
                 ok = false;
                 break;
             }

@@ -26,9 +26,10 @@ enum class LogLevel {
 };
 
 // Logger contract: all std::string/std::string_view messages passed to this API
-// must already be UTF-8. Platform APIs and system-error categories must be
-// normalized before logging; logger does not guess the source encoding of arbitrary
-// std::exception::what() strings.
+// must already be UTF-8. Callers must normalize platform/system errors with
+// format_system_error_message() and exception text with format_exception_message()
+// before logging; the log_* functions do not guess the source encoding of arbitrary
+// message strings.
 
 // 初始化日志系统：把 spdlog 默认 logger 替换为当前平台的输出 sink
 // （Android 为 logcat sink，其余平台为 stdout 彩色 sink），pattern 用默认格式。
@@ -58,8 +59,8 @@ const char* log_level_name(LogLevel level) noexcept;
 
 // Normalize a std::exception message to Aqua's UTF-8 diagnostic contract.
 // std::system_error is rendered from its error_code; other narrow messages are
-// preserved when already valid UTF-8 and converted from the Windows ANSI code
-// page when they are not.
+// preserved when already valid UTF-8, converted from the Windows ANSI code page
+// when possible, and escaped as ASCII \\xNN bytes otherwise.
 [[nodiscard]] std::string format_exception_message(const std::exception& e);
 
 // 把字符串转义成可安全放进 `key="..."` 的单行日志值：反斜杠与双引号前加反斜杠，

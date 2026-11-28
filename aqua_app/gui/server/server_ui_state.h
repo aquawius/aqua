@@ -22,6 +22,7 @@
 #include <aqua/config/network_config.h>
 #include <aqua/config/audio_config.h>
 #include <aqua/config/runtime_config.h>
+#include <aqua/logger/logger.h>
 #include <aqua/runtime/server_runtime.h>
 
 #include <imgui.h>
@@ -168,7 +169,8 @@ bool refresh_capture_device_snapshot(ServerUiState& s, EnumerateSnapshot&& enume
         s.enumeration_error.clear();
         return true;
     } catch (const std::exception& e) {
-        s.enumeration_error = e.what()[0] != '\0' ? e.what() : "未知音频设备枚举异常";
+        const std::string message = aqua::format_exception_message(e);
+        s.enumeration_error = !message.empty() ? message : "未知音频设备枚举异常";
         return false;
     } catch (...) {
         s.enumeration_error = "未知音频设备枚举异常";

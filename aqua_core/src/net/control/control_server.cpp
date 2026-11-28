@@ -234,13 +234,13 @@ std::expected<void, ControlError> ControlServer::start()
             acceptor.listen(asio::socket_base::max_listen_connections, ec);
         }
         if (ec) {
-            log_error_fmt("event=control.listen_failed address=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip), port, aqua::log_quote(ec.message()));
+            log_error_fmt("event=control.listen_failed address=\"{}:{}\" err=\"{}\"", aqua::log_quote(ip), port, aqua::log_quote(aqua::format_system_error_message(ec)));
             return fail(ControlError::BindFailed);
         }
         if (port == 0) {
             port = acceptor.local_endpoint(ec).port();
             if (ec || port == 0) {
-                log_error_fmt("event=control.bind_failed stage=assigned_port err=\"{}\"", aqua::log_quote(ec.message()));
+                log_error_fmt("event=control.bind_failed stage=assigned_port err=\"{}\"", aqua::log_quote(aqua::format_system_error_message(ec)));
                 return fail(ControlError::BindFailed);
             }
         }
@@ -267,7 +267,7 @@ void ControlServer::accept_on(std::size_t slot)
             }
             if (ec) {
                 if (ec != asio::error::operation_aborted) {
-                    log_warn_fmt("event=control.accept_failed err=\"{}\"", aqua::log_quote(ec.message()));
+                    log_warn_fmt("event=control.accept_failed err=\"{}\"", aqua::log_quote(aqua::format_system_error_message(ec)));
                     accept_on(slot); // 单次失败不终止 listener
                 }
                 return;
