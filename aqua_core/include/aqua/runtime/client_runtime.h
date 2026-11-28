@@ -72,6 +72,23 @@ public:
         }
     }
 
+    // 运行期非用户断开的原因。只用于 UI 短文案；不改变生命周期。
+    enum class TerminalReason : std::uint8_t {
+        None = 0,
+        ControlSessionGone,
+        ControlTransportDead,
+        HeartbeatFailed,
+        PlaybackFatal,
+    };
+
+    [[nodiscard]] TerminalReason last_terminal_reason() const noexcept
+    {
+        return terminal_reason_.load(std::memory_order_acquire);
+    }
+
+    // UI 短文案（C API / ImGui 共用）；None 返回空串。
+    [[nodiscard]] const char* last_terminal_error() const noexcept;
+
     [[nodiscard]] RuntimeState state() const noexcept
     {
         return state_.load(std::memory_order_acquire);
@@ -366,6 +383,7 @@ private:
     std::string start_error_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
+    std::atomic<TerminalReason> terminal_reason_ { TerminalReason::None };
     // 错误通道与事件纪元打包进同一个 64 位原子：低 8 位 = AudioError，
     // [8..63] = epoch。分开存时轮询方可能读到「新错误 + 旧 epoch」（两步读之间
     // 被另一次 latch/clear 插队），漏掉一次事件播报；打包后一次 CAS 同时发布

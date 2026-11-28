@@ -655,7 +655,7 @@ void ClientSession::worker_main(SessionConfig config)
 
         const auto terminal_detail = client_terminal_status(
             terminal == aqua::runtime::ClientRuntime::ControlPoll::StopFatal,
-            runtime->last_audio_error());
+            runtime->last_audio_error(), runtime->last_terminal_error());
         if (!config.auto_reconnect) {
             publish(UiPhase::Failed, terminal_detail);
             break;

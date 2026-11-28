@@ -31,16 +31,21 @@ TEST(GuiTerminalStatusTest, ClientDistinguishesAudioBackendFromNetworkFailure)
     using aqua::audio::AudioError;
     using aqua::gui::client_terminal_status;
 
-    const auto backend = client_terminal_status(false, AudioError::BackendFailed);
+    const auto backend = client_terminal_status(false, AudioError::BackendFailed, "");
     EXPECT_NE(backend.find("播放后端错误"), std::string::npos);
     EXPECT_NE(backend.find("backend_failed"), std::string::npos);
     EXPECT_EQ(backend.find("网络"), std::string::npos);
 
-    const auto network = client_terminal_status(false, AudioError::None);
+    const auto network = client_terminal_status(false, AudioError::None, "");
     EXPECT_NE(network.find("网络/控制面中断"), std::string::npos);
     EXPECT_EQ(network.find("后端错误"), std::string::npos);
 
-    const auto fatal = client_terminal_status(true, AudioError::FormatUnsupported);
+    const auto server_stopped = client_terminal_status(
+        false, AudioError::None, "服务器已停止或会话失效");
+    EXPECT_NE(server_stopped.find("服务器已停止"), std::string::npos);
+    EXPECT_EQ(server_stopped.find("网络/控制面中断"), std::string::npos);
+
+    const auto fatal = client_terminal_status(true, AudioError::FormatUnsupported, "");
     EXPECT_NE(fatal.find("播放链不可恢复"), std::string::npos);
     EXPECT_EQ(fatal.find("网络"), std::string::npos);
 }

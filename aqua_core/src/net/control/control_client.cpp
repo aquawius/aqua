@@ -211,6 +211,7 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     ConnectRequest request_msg;
     request_msg.client_name = client_name;
     request_msg.capabilities = capabilities;
+    last_rejection_ = RejectionInfo { };
     // 偏好是毫秒，wire 是微秒：唯一换算点在控制面边界。0 = 不表态（wire 0）。
     const auto desired_packet_us = wire_packet_us_from_ms(preference.packet_ms);
     if (!desired_packet_us) {
@@ -257,6 +258,9 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
             log_error_fmt("event=control.connect_rejected status={} detail=\"{}\" server_can=\"{}\"",
                 status_code_name(ack.status), aqua::log_quote(context), aqua::log_quote(offered));
         }
+        last_rejection_.reason = static_cast<StreamReject>(ack.reject_reason);
+        last_rejection_.detail = ack.detail;
+        last_rejection_.server_can = ack.server_can;
         return std::unexpected(ControlClientError::Rejected);
     }
 

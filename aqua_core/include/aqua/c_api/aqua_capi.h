@@ -25,7 +25,8 @@
 //   - create/start/stop/destroy 必须由同一个控制线程按序调用；
 //   - 除 last_error 外的查询类 API（state / snapshot / connect result /
 //     last_audio_error / audio_error_epoch）线程安全，可任意线程轮询；
-//   - last_error 仅由该控制线程在 start() 返回后读取，不承诺其它线程并发读取安全；
+//   - last_error 仅由该控制线程轮询读取（start 失败原因或运行期终止原因），
+//     不承诺其它线程并发读取安全；
 //   - start() 内部拉起 IO 线程与监督控制线程；stop()/destroy() 停止并 join 它们。
 //
 // 单位与默认值：
@@ -246,14 +247,15 @@ int aqua_client_get_last_audio_error(const aqua_client_t* client) noexcept;
 // audio 错误事件纪元：错误每次变化（置位新值 / 恢复清零）递增。
 uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) noexcept;
 
-// 最近一次 start 失败的可读原因，拷贝到调用方提供的缓冲区。
+// 最近一次 start 失败，或运行期非用户终止（控制面断开/心跳失败/播放 Fatal）
+// 的可读原因，拷贝到调用方提供的缓冲区。
 // 返回写入 out 的字节数（不含 '\0'）；out_size 需 > 0。client 无效或 out 为 NULL
-// 返回 -1。未失败时返回 0，并置 out[0] = '\0'。缓冲区不足时截断，并返回所需
+// 返回 -1。无错误时返回 0，并置 out[0] = '\0'。缓冲区不足时截断，并返回所需
 // 大小（不含 '\0'），调用方可据此重新分配。
 //
 // 拷贝后调用方即拥有 out 内容，不受后续 aqua_client_start()/destroy() 影响，
 // 彻底避免旧版返回 c_str() 裸指针可能被调用方缓存后悬空的问题。
-// 仅供控制线程在 start 返回后读取。
+// 仅供控制线程轮询读取。
 int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size) noexcept;
 
 // ---- 连接结果（start 成功后有效）----

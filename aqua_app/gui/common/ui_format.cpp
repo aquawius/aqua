@@ -115,7 +115,8 @@ std::string format_rate(double per_second)
     return format_via("%.1f", per_second);
 }
 
-std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error)
+std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error,
+    std::string_view terminal_reason)
 {
     if (fatal) {
         return "播放链不可恢复，会话已停止";
@@ -124,6 +125,9 @@ std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_err
         return std::string("播放后端错误（")
             + aqua::audio::audio_error_name(audio_error)
             + "），会话已停止；详见运行日志";
+    }
+    if (!terminal_reason.empty()) {
+        return std::string(terminal_reason);
     }
     return "网络/控制面中断，会话已停止；详见运行日志";
 }

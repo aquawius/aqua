@@ -463,18 +463,22 @@ int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_s
     if (!aqua_client_handle_valid(client) || out == nullptr || out_size <= 0) {
         return -1;
     }
-    if (client->start_error.empty()) {
+    std::string_view text = client->start_error;
+    if (text.empty() && client->runtime != nullptr) {
+        text = client->runtime->last_terminal_error();
+    }
+    if (text.empty()) {
         out[0] = '\0';
         return 0;
     }
-    const auto n = static_cast<int>(client->start_error.size());
+    const auto n = static_cast<int>(text.size());
     if (n >= out_size) {
         // 缓冲区不足：截断，返回所需大小（不含 '\0'），调用方可据此重新分配。
-        std::memcpy(out, client->start_error.data(), static_cast<std::size_t>(out_size - 1));
+        std::memcpy(out, text.data(), static_cast<std::size_t>(out_size - 1));
         out[out_size - 1] = '\0';
         return n;
     }
-    std::memcpy(out, client->start_error.data(), static_cast<std::size_t>(n));
+    std::memcpy(out, text.data(), static_cast<std::size_t>(n));
     out[n] = '\0';
     return n;
 }

@@ -328,5 +328,8 @@ TEST(ControlClientTest, ARefusedHandshakeMapsToRejected)
     const auto second = client.connect("client-probe", 0);
     ASSERT_FALSE(second.has_value());
     EXPECT_EQ(second.error(), net::ControlClientError::Rejected);
+    const auto rejection = client.last_rejection();
+    EXPECT_EQ(rejection.reason, net::StreamReject::None);
+    EXPECT_FALSE(rejection.detail.empty()) << "拒绝的 detail 必须留给上层生成短错误文案";
     EXPECT_EQ(fixture.sessions.session_count(), 1u) << "拒绝不应留下第二个会话";
 }

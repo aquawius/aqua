@@ -83,7 +83,31 @@ void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
 
 namespace {
 
-    // reanchor 应用事件的节流状态：每次重锚定都意味着扔掉
+// 服务端结构化拒绝 → UI 一行短文案。detail/server_can 只进日志，不塞主页。
+std::string rejection_summary(const net::ControlClient::RejectionInfo& rejection)
+{
+    switch (rejection.reason) {
+    case net::StreamReject::CodecUnsupported:
+        return "服务器不支持所选编码";
+    case net::StreamReject::RateUnsupported:
+        return "服务器不支持该采样率";
+    case net::StreamReject::ChannelsUnsupported:
+        return "服务器不支持该声道数";
+    case net::StreamReject::PacketDurationUnsupported:
+        return "服务器不支持该打包时长";
+    case net::StreamReject::BitrateUnsupported:
+        return "服务器不支持该码率";
+    case net::StreamReject::FrameTooLarge:
+        return "服务器拒绝：音频帧过大";
+    case net::StreamReject::StreamLimitReached:
+        return "服务器连接数已满";
+    case net::StreamReject::None:
+        return "服务器拒绝连接参数";
+    }
+    return "服务器拒绝连接参数";
+}
+
+// reanchor 应用事件的节流状态：每次重锚定都意味着扔掉
     // 一批已缓存音频（可闻断裂），值得一行 warn；风暴期按秒汇总次数，
     // 不逐次刷屏。同样只在 arrival observer 内读写。
     struct ReanchorLogState {
@@ -114,6 +138,23 @@ ClientRuntime::~ClientRuntime()
     if (callback_gate_) {
         callback_gate_->detach();
     }
+}
+
+const char* ClientRuntime::last_terminal_error() const noexcept
+{
+    switch (terminal_reason_.load(std::memory_order_acquire)) {
+    case TerminalReason::ControlSessionGone:
+        return "服务器已停止或会话失效";
+    case TerminalReason::ControlTransportDead:
+        return "与服务器连接已断开";
+    case TerminalReason::HeartbeatFailed:
+        return "服务器无响应（Heartbeat 失败）";
+    case TerminalReason::PlaybackFatal:
+        return "播放设备异常";
+    case TerminalReason::None:
+        return "";
+    }
+    return "";
 }
 
 bool ClientRuntime::enter_starting() noexcept
@@ -544,6 +585,7 @@ bool ClientRuntime::start()
 {
     std::lock_guard lock(lifecycle_mutex_);
     start_error_.clear();
+    terminal_reason_.store(TerminalReason::None, std::memory_order_release);
     const auto fail = [this](std::string why) {
         start_error_ = std::move(why);
         stop_locked();
@@ -660,7 +702,7 @@ bool ClientRuntime::start()
             net::control_client_error_name(handshake.error()));
         switch (handshake.error()) {
         case net::ControlClientError::Rejected:
-            return fail("服务器拒绝格式：编码 / 打包时长 / 码率组合不可用");
+            return fail(rejection_summary(control_.last_rejection()));
         case net::ControlClientError::InvalidPreference:
             return fail("服务器拒绝连接：请求的打包时长非法");
         case net::ControlClientError::IoFailed:
@@ -1836,6 +1878,7 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
     // 回调；控制轮询必须直接裁决，不能继续停留在 Running。
     if (udp_.heartbeat_failed()) {
         log_error("event=client.udp_heartbeat_failed");
+        terminal_reason_.store(TerminalReason::HeartbeatFailed, std::memory_order_release);
         RuntimeState running = RuntimeState::Running;
         (void)state_.compare_exchange_strong(running, RuntimeState::Degraded,
             std::memory_order_acq_rel, std::memory_order_acquire);
@@ -1844,6 +1887,7 @@ ClientRuntime::ControlPoll ClientRuntime::poll_control() noexcept
         return ControlPoll::StopDegraded;
     }
     if (playback_state() == audio::PlaybackState::Fatal) {
+        terminal_reason_.store(TerminalReason::PlaybackFatal, std::memory_order_release);
         return ControlPoll::StopFatal;
     }
     return ControlPoll::Continue;
@@ -2018,6 +2062,11 @@ void ClientRuntime::on_control_plane_dead(net::ControlClient::KeepaliveStatus st
     // 控制面死亡即 Degraded（supervision 观察到后 stop + 退出），不重试：
     // TCP 断了 ping 救不回来，会话没了重 ping 也没用。幂等 latch。
     control_plane_dead_.store(true, std::memory_order_release);
+    terminal_reason_.store(
+        status == net::ControlClient::KeepaliveStatus::SessionGone
+            ? TerminalReason::ControlSessionGone
+            : TerminalReason::ControlTransportDead,
+        std::memory_order_release);
     auto state = state_.load(std::memory_order_acquire);
     for (;;) {
         if (state == RuntimeState::Starting || state == RuntimeState::Running) {

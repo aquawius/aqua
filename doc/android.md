@@ -158,10 +158,11 @@ destroy
   `start()` 失败的句柄只能 destroy 后重建。
 - 除 `last_error` 外的查询类 API（state / snapshot / connect result /
   `last_audio_error` / `audio_error_epoch`）线程安全，可任意线程轮询。
-  `aqua_client_get_last_error()` **仅由上述同一控制线程在 `start()` 返回后读取**，
+  `aqua_client_get_last_error()` **仅由上述同一控制线程轮询读取**，
   不承诺其它线程并发读取安全；Android App 用单线程 executor 把生命周期操作与轮询读串行化。
 - 运行期终态（网络 `Degraded` / 播放 `Fatal`）由内部监督线程 stop runtime；App 观察到
-  `STOPPED` 后在 Kotlin 层新建句柄重连；core 不重连。
+  `STOPPED` 后读取 `last_error` 获得短原因（服务器停止/连接断开/心跳失败/播放设备异常），
+  再在 Kotlin 层新建句柄重连；core 不重连。
 - `stop()` 会显式关闭 TCP 控制连接，并在停止 `io_context` 前排空 UDP close 任务；
   失败启动也会在控制线程上有界排空已 post 的关闭操作。
 - `start()` 的每个失败出口（含 C++ 异常、IO/监督线程创建失败）都尽力 stop runtime、

@@ -526,7 +526,8 @@ class AquaController(
             if (runtimeState == AquaRuntimeState.STOPPED && !userDisconnected) {
                 stopDetectedAtMs = now
                 if (!stopReason.isNullOrEmpty()) {
-                    if (lastError.isEmpty()) lastError = stopReason
+                    // 新的终止原因优先，避免旧音频错误长期占着主页小字。
+                    lastError = stopReason
                     if (hasEverPlayed) appendLog("错误: $stopReason")
                 }
             }
@@ -617,6 +618,9 @@ class AquaController(
     private fun stopReasonOf(current: AquaClient): String {
         val error = current.lastAudioError()
         if (error != AquaAudioError.NONE) return error.label
+        // core 已把控制面死亡原因折叠成一行短文案；优先于 App 自己的兜底。
+        val nativeReason = current.lastError()
+        if (nativeReason.isNotEmpty()) return nativeReason
         if (current.diagnostics()?.heartbeatFailed == true) return "服务器无响应（Heartbeat 失败）"
         return "连接已中断"
     }

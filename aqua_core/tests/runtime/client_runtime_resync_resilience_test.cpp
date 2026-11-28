@@ -1035,6 +1035,8 @@ TEST(ClientRuntimeCleanDeathTest, ControlPlaneDeathDegradesAndTearsDownCleanly)
     ASSERT_TRUE(wait_for([&] { return rt.state() == runtime::RuntimeState::Degraded; }, 8000ms))
         << "proto keepalive (1s) must latch Degraded after control-plane death";
     EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::StopDegraded);
+    EXPECT_NE(rt.last_terminal_reason(), runtime::ClientRuntime::TerminalReason::None);
+    EXPECT_STRNE(rt.last_terminal_error(), "");
 
     rt.stop();
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -1070,6 +1072,8 @@ TEST(ClientRuntimeCleanDeathTest, PlaybackChainExhaustionFatalStopsCleanly)
 
     EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::StopFatal);
     EXPECT_EQ(rt.playback_state(), audio::PlaybackState::Fatal);
+    EXPECT_EQ(rt.last_terminal_reason(), runtime::ClientRuntime::TerminalReason::PlaybackFatal);
+    EXPECT_STREQ(rt.last_terminal_error(), "播放设备异常");
 
     rt.stop();
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);

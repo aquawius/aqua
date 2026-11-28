@@ -20,6 +20,7 @@
 #include "aqua/audio/duration.h"
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/address/ip_family.h"
+#include "aqua/net/control/stream_table.h"
 #include "aqua/config/network_config.h"
 #include "aqua/session/stream_profile.h"
 
@@ -137,6 +138,7 @@ public:
         const std::string& ip, std::uint16_t port);
 
     // Connect 往返。成功时 out 携带 session 与数据面参数；服务端拒绝时返回 Rejected。
+    // 服务端拒绝的结构化信息由 last_rejection() 供调用方生成短错误文案。
     // 客户端的流偏好。0 = 不指定，由服务端用会话配置补齐。
     // 只表达"我想要什么"，不含服务端才能决定的几何（采样率/声道/帧数）。
     struct StreamPreference {
@@ -149,6 +151,17 @@ public:
         double packet_ms = 0.0;
         std::uint32_t opus_bitrate_kbps = 0;
     };
+
+    struct RejectionInfo {
+        StreamReject reason = StreamReject::None;
+        std::string detail;
+        std::vector<std::string> server_can;
+    };
+
+    [[nodiscard]] RejectionInfo last_rejection() const
+    {
+        return last_rejection_;
+    }
 
     // 注意：默认实参不能写成 `= { }`——StreamPreference 是嵌套类型且带默认成员
     // 初始化器，在**外层类定义内部**求值它是不完整的（clang 直接报错，MSVC 只是
@@ -197,6 +210,8 @@ private:
     // UI 线程可能同时进入；持锁可避免对 joinable 线程重复 join 或并发赋值。
     mutable std::mutex keepalive_mutex_;
     std::atomic<bool> keepalive_handler_active_ { false };
+    // 最近一次 Connect 被服务端拒绝的结构化现场；只在控制线程读写。
+    RejectionInfo last_rejection_;
 };
 
 } // namespace aqua::net
