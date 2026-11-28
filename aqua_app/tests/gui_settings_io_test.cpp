@@ -1,4 +1,10 @@
+#include "server_settings.h"
+#include "server_ui_state.h"
 #include "settings_io.h"
+#include "ui_format.h"
+
+#include <aqua/audio/audio_format.h>
+#include <aqua/runtime/packet_geometry.h>
 
 #include <SDL3/SDL.h>
 #include <gtest/gtest.h>
@@ -11,10 +17,110 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
+
+TEST(GuiTerminalStatusTest, ClientDistinguishesAudioBackendFromNetworkFailure)
+{
+    using aqua::audio::AudioError;
+    using aqua::gui::client_terminal_status;
+
+    const auto backend = client_terminal_status(false, AudioError::BackendFailed);
+    EXPECT_NE(backend.find("播放后端错误"), std::string::npos);
+    EXPECT_NE(backend.find("backend_failed"), std::string::npos);
+    EXPECT_EQ(backend.find("网络"), std::string::npos);
+
+    const auto network = client_terminal_status(false, AudioError::None);
+    EXPECT_NE(network.find("网络/控制面中断"), std::string::npos);
+    EXPECT_EQ(network.find("后端错误"), std::string::npos);
+
+    const auto fatal = client_terminal_status(true, AudioError::FormatUnsupported);
+    EXPECT_NE(fatal.find("播放链不可恢复"), std::string::npos);
+    EXPECT_EQ(fatal.find("网络"), std::string::npos);
+}
+
+TEST(GuiTerminalStatusTest, ServerDistinguishesCaptureBackendFromNetworkFailure)
+{
+    using aqua::audio::AudioError;
+    using aqua::gui::server_degraded_status;
+
+    const auto backend = server_degraded_status(AudioError::BackendFailed);
+    EXPECT_NE(backend.find("采集/音频后端错误"), std::string::npos);
+    EXPECT_NE(backend.find("backend_failed"), std::string::npos);
+    EXPECT_EQ(backend.find("网络"), std::string::npos);
+
+    const auto network = server_degraded_status(AudioError::None);
+    EXPECT_NE(network.find("网络/控制面死亡"), std::string::npos);
+    EXPECT_EQ(network.find("后端错误"), std::string::npos);
+}
+
+TEST(ServerCaptureDeviceSnapshotTest, SuccessReplacesSnapshotAndClearsError)
+{
+    using aqua::audio::AudioDevice;
+    using aqua::audio::AudioDeviceDirection;
+    using aqua::audio::AudioDeviceId;
+    using aqua::gui::refresh_capture_device_snapshot;
+    using aqua::gui::ServerUiState;
+
+    ServerUiState state;
+    state.devices.push_back({ "old", "old device", false });
+    state.enumeration_error = "previous failure";
+
+    const bool refreshed = refresh_capture_device_snapshot(state, []()
+        -> std::optional<std::vector<AudioDevice>> {
+        return std::vector<AudioDevice> {
+            { AudioDeviceId("new-input"), "new microphone", AudioDeviceDirection::INPUT, true },
+        };
+    });
+
+    EXPECT_TRUE(refreshed);
+    EXPECT_TRUE(state.enumeration_error.empty());
+    ASSERT_EQ(state.devices.size(), 1u);
+    EXPECT_EQ(state.devices[0].id, "new-input");
+    EXPECT_EQ(state.devices[0].name, "new microphone");
+    EXPECT_TRUE(state.devices[0].is_default);
+}
+
+TEST(ServerCaptureDeviceSnapshotTest, FailuresPreserveSnapshotAndUserSelection)
+{
+    using aqua::audio::AudioDevice;
+    using aqua::gui::refresh_capture_device_snapshot;
+    using aqua::gui::ServerUiState;
+
+    ServerUiState state;
+    state.devices.push_back({ "selected", "selected device", false });
+    state.pin_device = true;
+    state.pinned_device_id = "selected";
+
+    const auto fail_creation = [&]() -> std::optional<std::vector<AudioDevice>> {
+        throw std::runtime_error("create_device_manager failed");
+    };
+    EXPECT_FALSE(refresh_capture_device_snapshot(state, fail_creation));
+    EXPECT_EQ(state.enumeration_error, "create_device_manager failed");
+
+    const auto fail_enumeration = [&]() -> std::optional<std::vector<AudioDevice>> {
+        throw std::runtime_error("enumerate failed");
+    };
+    EXPECT_FALSE(refresh_capture_device_snapshot(state, fail_enumeration));
+    EXPECT_EQ(state.enumeration_error, "enumerate failed");
+
+    const auto no_backend = [&]() -> std::optional<std::vector<AudioDevice>> {
+        return std::nullopt;
+    };
+    EXPECT_FALSE(refresh_capture_device_snapshot(state, no_backend));
+    EXPECT_EQ(state.enumeration_error, "当前平台没有可用的音频设备后端");
+
+    ASSERT_EQ(state.devices.size(), 1u);
+    EXPECT_EQ(state.devices[0].id, "selected");
+    EXPECT_TRUE(state.pin_device);
+    EXPECT_EQ(state.pinned_device_id, "selected");
+}
 
 std::filesystem::path make_test_root(std::string_view test_name)
 {
@@ -86,6 +192,172 @@ private:
     std::string old_value_;
     bool had_old_value_ = false;
 };
+
+class ServerSettingsPersistenceTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite()
+    {
+        root_ = make_test_root("server-settings");
+        environment_ = std::make_unique<ScopedEnvironment>("AQUA_GUI_DATA_DIR", utf8_text(root_));
+    }
+
+    static void TearDownTestSuite()
+    {
+        environment_.reset();
+        remove_tree(root_);
+    }
+
+    void SetUp() override
+    {
+        remove_tree(root_);
+    }
+
+    void write_capture_settings(int saved_source)
+    {
+        const std::string text = "capture_source=" + std::to_string(saved_source)
+            + "\npin_device=1\npinned_device_id=saved-device\n";
+        std::string error;
+        ASSERT_TRUE(aqua::gui::write_settings_atomic(
+            aqua::gui::settings_file_path("aqua-server"), text, &error)) << error;
+    }
+
+    static std::filesystem::path root_;
+    static std::unique_ptr<ScopedEnvironment> environment_;
+};
+
+std::filesystem::path ServerSettingsPersistenceTest::root_;
+std::unique_ptr<ScopedEnvironment> ServerSettingsPersistenceTest::environment_;
+
+TEST_F(ServerSettingsPersistenceTest, UnspecifiedCaptureGroupRestoresSavedPair)
+{
+    using aqua::gui::ServerCliOverrides;
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_capture_settings(1);
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    ServerCliOverrides overrides;
+
+    aqua::gui::load_server_settings(state, cli, overrides, aqua::LogLevel::Info);
+
+    EXPECT_EQ(state.capture_source, 1);
+    EXPECT_TRUE(state.pin_device);
+    EXPECT_EQ(state.pinned_device_id, "saved-device");
+}
+
+TEST_F(ServerSettingsPersistenceTest, ExplicitCaptureGroupKeepsCliPair)
+{
+    using aqua::audio::AudioCaptureSource;
+    using aqua::audio::AudioDeviceId;
+    using aqua::audio::AudioRoute;
+    using aqua::gui::ServerCliOverrides;
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_capture_settings(0);
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    cli.capture.source = AudioCaptureSource::INPUT_DEVICE;
+    cli.capture.route = AudioRoute::pin(AudioDeviceId("cli-device"));
+    state.capture_source = 1;
+    state.pin_device = true;
+    state.pinned_device_id = "cli-device";
+    ServerCliOverrides overrides;
+    overrides.capture_source = true;
+    overrides.capture_device = true;
+
+    aqua::gui::load_server_settings(state, cli, overrides, aqua::LogLevel::Info);
+
+    EXPECT_EQ(state.capture_source, 1);
+    EXPECT_TRUE(state.pin_device);
+    EXPECT_EQ(state.pinned_device_id, "cli-device");
+}
+
+TEST_F(ServerSettingsPersistenceTest, ExplicitSourceDoesNotRestoreSavedDevice)
+{
+    using aqua::audio::AudioCaptureSource;
+    using aqua::gui::ServerCliOverrides;
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_capture_settings(0);
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    cli.capture.source = AudioCaptureSource::INPUT_DEVICE;
+    state.capture_source = 1;
+    ServerCliOverrides overrides;
+    overrides.capture_source = true;
+
+    aqua::gui::load_server_settings(state, cli, overrides, aqua::LogLevel::Info);
+
+    EXPECT_EQ(state.capture_source, 1);
+    EXPECT_FALSE(state.pin_device);
+    EXPECT_TRUE(state.pinned_device_id.empty());
+}
+
+TEST_F(ServerSettingsPersistenceTest, ExplicitDeviceDoesNotRestoreSavedSource)
+{
+    using aqua::audio::AudioCaptureSource;
+    using aqua::audio::AudioDeviceId;
+    using aqua::audio::AudioRoute;
+    using aqua::gui::ServerCliOverrides;
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_capture_settings(1);
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    cli.capture.source = AudioCaptureSource::OUTPUT_LOOPBACK;
+    cli.capture.route = AudioRoute::pin(AudioDeviceId("cli-device"));
+    state.capture_source = 0;
+    state.pin_device = true;
+    state.pinned_device_id = "cli-device";
+    ServerCliOverrides overrides;
+    overrides.capture_device = true;
+
+    aqua::gui::load_server_settings(state, cli, overrides, aqua::LogLevel::Info);
+
+    EXPECT_EQ(state.capture_source, 0);
+    EXPECT_TRUE(state.pin_device);
+    EXPECT_EQ(state.pinned_device_id, "cli-device");
+}
+
+TEST_F(ServerSettingsPersistenceTest, PacketDurationRoundTripPreservesResolvedFrames)
+{
+    using aqua::audio::AudioEncoding;
+    using aqua::audio::AudioFormat;
+    using aqua::audio::MediaCodecKind;
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::resolve_packet_geometry;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    ServerUiState state;
+    state.default_pcm_packet_ms = 2.4999;
+    state.default_opus_packet_ms = 5.0;
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+
+    const std::string text = read_file(aqua::gui::settings_file_path("aqua-server"));
+    EXPECT_EQ(text.find("default_pcm_packet_ms=2.500\n"), std::string::npos);
+    EXPECT_NE(text.find("default_opus_packet_ms=5\n"), std::string::npos);
+
+    ServerUiState loaded;
+    ServerRuntimeConfig cli;
+    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    EXPECT_DOUBLE_EQ(loaded.default_pcm_packet_ms, 2.4999);
+    EXPECT_DOUBLE_EQ(loaded.default_opus_packet_ms, 5.0);
+
+    const AudioFormat format { AudioEncoding::PCM_F32LE, 2, 48000 };
+    const auto before = resolve_packet_geometry(
+        format, MediaCodecKind::Pcm, 0, state.default_pcm_packet_ms);
+    const auto after = resolve_packet_geometry(
+        format, MediaCodecKind::Pcm, 0, loaded.default_pcm_packet_ms);
+    ASSERT_TRUE(before.ok());
+    ASSERT_TRUE(after.ok());
+    EXPECT_EQ(before.frames, 119u);
+    EXPECT_EQ(after.frames, before.frames);
+    EXPECT_EQ(resolve_packet_geometry(format, MediaCodecKind::Pcm, 0, 2.5).frames, 120u);
+}
 
 TEST(GuiSettingsIoTest, ParseUint32CoversFullCliRangeWithoutSilentClamping)
 {

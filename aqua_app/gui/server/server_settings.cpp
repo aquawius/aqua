@@ -236,15 +236,18 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
         as_text("ipv6", s.ipv6, sizeof(s.ipv6));
         as_bool("ipv6_enabled", s.ipv6_enabled);
     }
-    if (!overrides.capture_source) {
+    // 采集来源与设备是同一个选择的两半，必须成组恢复。任一半被 CLI 显式覆盖
+    // 时，存档里的另一半没有经过新方向复验，不能拼回来；两半都显式或都未显式
+    // 时则保持原有优先级（CLI 赢，否则沿用存档）。
+    if (!overrides.capture_source && !overrides.capture_device) {
         if (long v = 0; as_int("capture_source", v)) {
             s.capture_source = (v == 1) ? 1 : 0;
         }
-    }
-    if (!overrides.capture_device && !cli.capture.route.is_pinned()) {
-        as_bool("pin_device", s.pin_device);
-        if (const std::string* v = find("pinned_device_id"); v != nullptr && !v->empty()) {
-            s.pinned_device_id = *v;
+        if (!cli.capture.route.is_pinned()) {
+            as_bool("pin_device", s.pin_device);
+            if (const std::string* v = find("pinned_device_id"); v != nullptr && !v->empty()) {
+                s.pinned_device_id = *v;
+            }
         }
     }
     if (!overrides.audio_format && !cli.format.has_value()) {
@@ -378,8 +381,10 @@ bool save_server_settings(ServerUiState& s)
     appendf(text, "codec_index=%d\n", s.codec_index);
     appendf(text, "allow_pcm=%d\n", s.allow_pcm ? 1 : 0);
     appendf(text, "allow_opus=%d\n", s.allow_opus ? 1 : 0);
-    appendf(text, "default_pcm_packet_ms=%.3f\n", s.default_pcm_packet_ms);
-    appendf(text, "default_opus_packet_ms=%.3f\n", s.default_opus_packet_ms);
+    // double 的 round-trip 精度：%.3f 会把 2.4999 改成 2.500，保存前后 core
+    // 解析出的 F 可能不同（例如 48 kHz 下 119 → 120）。
+    appendf(text, "default_pcm_packet_ms=%.17g\n", s.default_pcm_packet_ms);
+    appendf(text, "default_opus_packet_ms=%.17g\n", s.default_opus_packet_ms);
     appendf(text, "default_opus_kbps=%u\n", s.default_opus_kbps);
     appendf(text, "session_timeout_ms=%u\n", static_cast<unsigned>(s.session_timeout_ms));
     appendf(text, "session_reap_interval_ms=%u\n", static_cast<unsigned>(s.session_reap_interval_ms));

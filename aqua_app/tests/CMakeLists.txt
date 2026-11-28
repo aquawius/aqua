@@ -34,17 +34,31 @@ target_include_directories(aqua_cli_contract_tests PRIVATE
 include(GoogleTest)
 gtest_discover_tests(aqua_cli_contract_tests)
 
+add_test(NAME aqua_playout_preset_contract
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_playout_contract.cmake)
+
 if (AQUA_BUILD_GUI)
     add_executable(aqua_gui_settings_tests
             gui_settings_io_test.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/settings_io.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/ui_format.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server/server_settings.cpp
     )
     target_link_libraries(aqua_gui_settings_tests PRIVATE
+            aqua_core_base
+            imgui::imgui
             SDL3::SDL3
             GTest::gtest_main
     )
     target_include_directories(aqua_gui_settings_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server
     )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
     gtest_discover_tests(aqua_gui_settings_tests)
 endif()

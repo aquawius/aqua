@@ -63,7 +63,7 @@ class AquaController(
     var stream by mutableStateOf(initialStream)
 
     // ---- 播放窗口（毫秒；连接属性）----
-    // 旧偏好/手改值可能违反启动期约束；在进入 UI 前先收回合法范围。
+    // 加载时只整理容量/起步项；非法 floor 原样交给 Core/last_error，不静默夹制。
     var playback by mutableStateOf(initialPlayback.sanitized())
 
     /** 当前预设。选中即自定义关闭；改滑块前要显式打开自定义。 */
@@ -776,16 +776,20 @@ class AquaController(
         /** 服务端 Connect 对 client_name 的硬上限（core 同值）。 */
         const val CORE_MAX_CLIENT_NAME_BYTES = 128
 
-        /** 按 JNI GetStringUTFChars 的 Modified UTF-8 字节数截断，补充平面字符占 6 字节。 */
+        /**
+         * 按标准 UTF-8 字节数截断，且不拆开码点：ASCII/NUL 1 字节、补充平面 4 字节。
+         * JNI 显式把 UTF-16 转标准 UTF-8，不再使用 GetStringUTFChars 的 Modified UTF-8。
+         * 孤立代理项由 JNI 替换为 U+FFFD（3 字节），这里按同样的 3 字节预算。
+         */
         fun truncateJniUtf8(value: String, maxBytes: Int): String {
             if (maxBytes <= 0) return ""
-            if (modifiedUtf8Bytes(value) <= maxBytes) return value
+            if (utf8Bytes(value) <= maxBytes) return value
             val builder = StringBuilder()
             var used = 0
             var index = 0
             while (index < value.length) {
                 val codePoint = value.codePointAt(index)
-                val bytes = modifiedUtf8CodePointBytes(codePoint)
+                val bytes = utf8CodePointBytes(codePoint)
                 if (used + bytes > maxBytes) break
                 builder.appendCodePoint(codePoint)
                 used += bytes
@@ -794,23 +798,23 @@ class AquaController(
             return builder.toString()
         }
 
-        private fun modifiedUtf8Bytes(value: String): Int {
+        private fun utf8Bytes(value: String): Int {
             var bytes = 0
             var index = 0
             while (index < value.length) {
                 val codePoint = value.codePointAt(index)
-                bytes += modifiedUtf8CodePointBytes(codePoint)
+                bytes += utf8CodePointBytes(codePoint)
                 index += Character.charCount(codePoint)
             }
             return bytes
         }
 
-        private fun modifiedUtf8CodePointBytes(codePoint: Int): Int = when (codePoint) {
-            0 -> 2
+        private fun utf8CodePointBytes(codePoint: Int): Int = when (codePoint) {
+            0 -> 1
             in 1..0x7F -> 1
             in 0x80..0x7FF -> 2
             in 0x800..0xFFFF -> 3
-            else -> 6
+            else -> 4
         }
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */

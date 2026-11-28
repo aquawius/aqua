@@ -95,6 +95,7 @@ struct SessionSnapshot {
     std::string encoding;    // "PCM F32LE"
     int bitrate_kbps = 0;    // PCM 字节码率 / Opus 协商码率
     double packet_ms = 0.0;  // 打包时长（毫秒）
+    bool rate_control_active = false; // core 实际生效值；unsupported encoding 可为 false
     // 每发布一次自增。UI 侧的趋势缓冲靠它去重——每帧 poll 拿到的是同一份快照，
     // 不能按帧采样（否则 60fps 下 60 秒历史两秒就填满）。
     std::uint64_t snapshot_seq = 0;

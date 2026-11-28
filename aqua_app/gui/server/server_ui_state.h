@@ -1,11 +1,13 @@
 #ifndef AQUA_APP_GUI_SERVER_UI_STATE_H
 #define AQUA_APP_GUI_SERVER_UI_STATE_H
 
-// 服务端 GUI 的全部可变状态（纯数据：无 ImGui 调用、无业务逻辑）。
+// 服务端 GUI 的全部可变状态。
 //
 // 与 client 的 UiState 刻意分开：服务端没有"连接参数 / 播放设备 / JB 预设"，
 // 共享一个结构只会让两边都背上一堆用不到的字段。共享的是**表现层**（主题、
 // 字体、日志面板、格式化），不是状态。
+//
+// 设备快照提交 helper 只处理状态，不调用 ImGui；host 测试无需创建 GUI 上下文。
 //
 // 单位契约：GUI 暴露的打包/会话参数一律是**毫秒**；帧数 F 是 core 用毫秒
 // 派生出来的内部几何，不进入本结构、不写入 settings.ini、不出现在界面上。
@@ -15,6 +17,7 @@
 #include "ui_log_panel.h"
 #include "ui_prefs.h"
 
+#include <aqua/audio/devices/audio_device.h>
 #include <aqua/config/control_config.h>
 #include <aqua/config/network_config.h>
 #include <aqua/config/audio_config.h>
@@ -25,6 +28,9 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <exception>
+#include <optional>
+#include <utility>
 
 #include <string>
 #include <vector>
@@ -122,6 +128,9 @@ struct ServerUiState {
         bool is_default = false;
     };
     std::vector<DeviceItem> devices;
+    // 枚举失败时保留 devices 与 pinned_device_id；成功（包括成功枚举到 0 个）
+    // 才整体替换快照并清错误。空串表示最近一次枚举成功。
+    std::string enumeration_error;
 
     // ---- 启动参数（CLI 解析结果；表单会覆盖其中由界面控制的字段）----
     aqua::runtime::ServerRuntimeConfig config;
@@ -137,6 +146,35 @@ struct ServerUiState {
     bool quit_requested = false;
     int page_request = -1; // ServerPage 之一；-1 = 无请求
 };
+
+// enumerate_snapshot 必须返回一次完整枚举产生的 AudioDevice 列表；nullopt 表示
+// 当前平台没有设备后端。把 manager 创建与 enumerate 都放进回调，调用方无需分别
+// 兜异常。只有完整成功后才替换 devices，因此异常不会清掉旧快照或用户选择。
+template <typename EnumerateSnapshot>
+bool refresh_capture_device_snapshot(ServerUiState& s, EnumerateSnapshot&& enumerate_snapshot)
+{
+    try {
+        auto snapshot = enumerate_snapshot();
+        if (!snapshot.has_value()) {
+            s.enumeration_error = "当前平台没有可用的音频设备后端";
+            return false;
+        }
+        std::vector<ServerUiState::DeviceItem> devices;
+        devices.reserve(snapshot->size());
+        for (const auto& device : *snapshot) {
+            devices.push_back(ServerUiState::DeviceItem { device.id.value(), device.name, device.is_default });
+        }
+        s.devices = std::move(devices);
+        s.enumeration_error.clear();
+        return true;
+    } catch (const std::exception& e) {
+        s.enumeration_error = e.what()[0] != '\0' ? e.what() : "未知音频设备枚举异常";
+        return false;
+    } catch (...) {
+        s.enumeration_error = "未知音频设备枚举异常";
+        return false;
+    }
+}
 
 // 状态文案（菜单 / 概况页 / 状态栏共用一套，避免三处各写一份 switch）。
 const char* server_phase_label(ServerPhase phase);

@@ -96,15 +96,20 @@ inline constexpr const char* config_payload_check_name(ConfigPayloadCheck check)
     return "unknown";
 }
 
-inline bool read_index(const double* values, ConfigPayloadIndex index,
-    std::size_t& out) noexcept
+inline ConfigPayloadCheck read_index(const double* values, ConfigPayloadIndex index,
+    std::size_t max, std::size_t& out) noexcept
 {
     const double value = values[static_cast<std::size_t>(index)];
     if (!std::isfinite(value) || value < 0.0 || value != std::floor(value)) {
-        return false;
+        return ConfigPayloadCheck::NotInteger;
+    }
+    // 必须在浮点转 size_t 之前按字段上限拒绝。字段上限均能由 double 精确表示；
+    // 对 1e100 / DBL_MAX / 2^64 等值，先转整数会产生未定义行为或平台相关回绕。
+    if (value > static_cast<double>(max)) {
+        return ConfigPayloadCheck::OutOfRange;
     }
     out = static_cast<std::size_t>(value);
-    return true;
+    return ConfigPayloadCheck::Ok;
 }
 
 // 解析成功时的产物：device_id 指向本结构体内部的定长缓冲，构造后即生效。
@@ -126,15 +131,25 @@ inline ConfigPayloadCheck parse_config_payload(const double* values, std::size_t
     std::size_t device_frames = 0;
     std::size_t flags[5] { };
 
-    if (!read_index(values, ConfigPayloadIndex::ServerPort, server_port)
-        || !read_index(values, ConfigPayloadIndex::UdpPortOverride, udp_port)
-        || !read_index(values, ConfigPayloadIndex::RequestOpusKbps, opus_kbps)
-        || !read_index(values, ConfigPayloadIndex::DeviceBufferFrames, device_frames)) {
-        return ConfigPayloadCheck::NotInteger;
+    if (const auto check = read_index(values, ConfigPayloadIndex::ServerPort, 65535,
+            server_port);
+        check != ConfigPayloadCheck::Ok) {
+        return check;
     }
-    if (server_port > 65535 || udp_port > 65535 || opus_kbps > 512
-        || device_frames > static_cast<std::size_t>(INT32_MAX)) {
-        return ConfigPayloadCheck::OutOfRange;
+    if (const auto check = read_index(values, ConfigPayloadIndex::UdpPortOverride, 65535,
+            udp_port);
+        check != ConfigPayloadCheck::Ok) {
+        return check;
+    }
+    if (const auto check = read_index(values, ConfigPayloadIndex::RequestOpusKbps, 512,
+            opus_kbps);
+        check != ConfigPayloadCheck::Ok) {
+        return check;
+    }
+    if (const auto check = read_index(values, ConfigPayloadIndex::DeviceBufferFrames,
+            static_cast<std::size_t>(INT32_MAX), device_frames);
+        check != ConfigPayloadCheck::Ok) {
+        return check;
     }
 
     const auto read_flag = [&values](ConfigPayloadIndex index, std::size_t& out_flag) {

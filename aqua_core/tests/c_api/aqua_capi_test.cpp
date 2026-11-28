@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace {
@@ -30,6 +31,7 @@ using aqua::capi::detail::ConfigPayloadIndex;
 using aqua::capi::detail::kConfigPayloadSize;
 using aqua::capi::detail::ParsedConfig;
 using aqua::capi::detail::parse_config_payload;
+using aqua::capi::detail::read_index;
 
 constexpr std::size_t index(ConfigPayloadIndex value) noexcept
 {
@@ -293,6 +295,62 @@ TEST(AquaCapiTest, JniPayloadRejectsMalformed)
     EXPECT_TRUE(std::isnan(parsed.config.capacity_ms));
 }
 
+TEST(AquaCapiTest, JniReadIndexRejectsValuesBeforeSizeTCast)
+{
+    constexpr auto max = static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
+    std::array<double, kConfigPayloadSize> values { };
+    constexpr auto field = ConfigPayloadIndex::DeviceBufferFrames;
+    std::size_t out = 7;
+
+    const std::array<double, 4> out_of_range {
+        1e100,
+        std::numeric_limits<double>::max(),
+        std::ldexp(1.0, 64), // 2^64：在常见 64 位 size_t 上也不可转换。
+        static_cast<double>(max) + 1.0,
+    };
+    for (const double value : out_of_range) {
+        values[index(field)] = value;
+        EXPECT_EQ(read_index(values.data(), field, max, out),
+            ConfigPayloadCheck::OutOfRange);
+        EXPECT_EQ(out, 7U); // 失败不得写入输出。
+    }
+
+    const std::array<double, 4> not_integer {
+        -1.0, 1.5, std::numeric_limits<double>::infinity(), std::nan(""),
+    };
+    for (const double value : not_integer) {
+        values[index(field)] = value;
+        EXPECT_EQ(read_index(values.data(), field, max, out),
+            ConfigPayloadCheck::NotInteger);
+        EXPECT_EQ(out, 7U);
+    }
+
+    values[index(field)] = static_cast<double>(max);
+    ASSERT_EQ(read_index(values.data(), field, max, out), ConfigPayloadCheck::Ok);
+    EXPECT_EQ(out, max);
+}
+
+TEST(AquaCapiTest, JniPayloadRejectsHugeIntegerFieldsAsOutOfRange)
+{
+    const struct {
+        ConfigPayloadIndex field;
+        double value;
+    } cases[] = {
+        { ConfigPayloadIndex::ServerPort, std::ldexp(1.0, 64) },
+        { ConfigPayloadIndex::UdpPortOverride, std::numeric_limits<double>::max() },
+        { ConfigPayloadIndex::RequestOpusKbps, 1e100 },
+        { ConfigPayloadIndex::DeviceBufferFrames, std::ldexp(1.0, 64) },
+    };
+    for (const auto& test_case : cases) {
+        SCOPED_TRACE(index(test_case.field));
+        auto values = make_payload();
+        values[index(test_case.field)] = test_case.value;
+        ParsedConfig parsed;
+        EXPECT_EQ(parse_config_payload(values.data(), values.size(), "127.0.0.1", "x", parsed),
+            ConfigPayloadCheck::OutOfRange);
+    }
+}
+
 TEST(AquaCapiTest, JniPayloadWithoutInitialDeviceFollowsSystem)
 {
     auto values = make_payload();
@@ -338,6 +396,32 @@ TEST(AquaCapiTest, JniUtf8ConversionRoundTripsSupplementaryCharacters)
     const auto utf16 = aqua::capi::detail::utf8_to_utf16(utf8);
     EXPECT_EQ(utf16, (std::u16string { u'A', u'\u4E2D',
         static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) }));
+}
+
+TEST(AquaCapiTest, JniUtf16ConversionMatchesStandardUtf8Boundaries)
+{
+    const struct {
+        std::u16string utf16;
+        std::string utf8;
+    } cases[] = {
+        { std::u16string { u'\u007F' }, std::string("\x7F", 1) },
+        { std::u16string { u'\u0080' }, std::string("\xC2\x80", 2) },
+        { std::u16string { u'\u07FF' }, std::string("\xDF\xBF", 2) },
+        { std::u16string { u'\u0800' }, std::string("\xE0\xA0\x80", 3) },
+        { std::u16string { u'\uD7FF' }, std::string("\xED\x9F\xBF", 3) },
+        { std::u16string { u'\uE000' }, std::string("\xEE\x80\x80", 3) },
+        { std::u16string { u'\uFFFF' }, std::string("\xEF\xBF\xBF", 3) },
+        { std::u16string { static_cast<char16_t>(0xD800), static_cast<char16_t>(0xDC00) },
+            std::string("\xF0\x90\x80\x80", 4) }, // U+10000
+        { std::u16string { static_cast<char16_t>(0xDBFF), static_cast<char16_t>(0xDFFF) },
+            std::string("\xF4\x8F\xBF\xBF", 4) }, // U+10FFFF
+    };
+    for (const auto& test_case : cases) {
+        std::string output;
+        ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+            test_case.utf16.data(), test_case.utf16.size(), output));
+        EXPECT_EQ(output, test_case.utf8);
+    }
 }
 
 TEST(AquaCapiTest, NullHandleQueriesAreSafe)
@@ -441,6 +525,31 @@ TEST(AquaCapiTest, InvalidConfigReportsReason)
     EXPECT_GT(aqua_client_get_last_error(client, err_buf, sizeof(err_buf)), 0);
     EXPECT_STRNE(err_buf, "");
     aqua_client_destroy(client);
+}
+
+TEST(AquaCapiTest, InvalidFloorIsRejectedByCoreWithLastError)
+{
+    const std::array<double, 4> invalid_floors {
+        -1.0, 90.0, std::numeric_limits<double>::infinity(), std::nan(""),
+    };
+    for (const double floor : invalid_floors) {
+        auto config = make_config("127.0.0.1", 59999);
+        config.capacity_ms = 110.0; // T_max = 90 ms，floor 必须严格小于它。
+        config.floor_target_ms = floor;
+        aqua_client_t* client = aqua_client_create(&config);
+        ASSERT_NE(client, nullptr);
+        std::array<char, 512> err_buf { };
+
+        EXPECT_EQ(aqua_client_start(client), AQUA_ERR_START_FAILED);
+        EXPECT_EQ(aqua_client_get_state(client), AQUA_STATE_STOPPED);
+        const int required = aqua_client_get_last_error(
+            client, err_buf.data(), static_cast<int>(err_buf.size()));
+        ASSERT_GT(required, 0);
+        EXPECT_NE(std::string(err_buf.data()).find("playout_floor_target_ms"),
+            std::string::npos);
+        EXPECT_EQ(aqua_client_stop(client), AQUA_OK);
+        aqua_client_destroy(client);
+    }
 }
 
 TEST(AquaCapiTest, LastErrorTruncationReturnsRequiredLengthAndTerminatesBuffer)

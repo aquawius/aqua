@@ -713,8 +713,11 @@ void draw_stats_tab(const UiState& s)
         stat_row_text(s, "状态", text(text_of("enabled %s / %s / anchored %s / play_seq %llu / epoch %llu",
             po.enabled ? "是" : "否", playout_state_text(po.playout_state),
             po.anchored ? "是" : "否", u64(po.play_sequence), u64(po.epoch))));
+        const char* rate_state = s.demo ? (s.playout_rate_control ? "开" : "关")
+            : (s.session.rate_control_active ? "开"
+                : (s.playout_rate_control ? "关（编码不支持）" : "关"));
         stat_row_text(s, "策略", text(text_of("速率控制 %s / 掩盖 %s / 拼接 %s / 端点水位 %.2f",
-            s.playout_rate_control ? "开" : "关", s.playout_concealment ? "开" : "关",
+            rate_state, s.playout_concealment ? "开" : "关",
             s.playout_splice ? "开" : "关", s.endpoint_padding_periods)));
         stat_row_text(s, "容量 / 槽", text(text_of("%u 槽 / %.1f ms / 每槽 %.2f ms",
             po.capacity_slots, po.capacity_slots * po.packet_ms, po.packet_ms)));
@@ -840,8 +843,14 @@ void draw_stats_tab(const UiState& s)
         stat_row_text(s, "端点时钟", text(text_of("延迟 %.1f µs / position %llu / freq %llu Hz",
             static_cast<double>(ex.endpoint_latency_ns) / 1000.0,
             u64(ex.clock_position_ticks), u64(ex.clock_frequency_hz))));
+#ifdef _WIN32
+        // WASAPI 不统计 xrun；0 是“未统计”哨兵，不能显示成真实测量值。
+        stat_row_text(s, "运行", text(text_of("回调 %llu / xrun — / padding %u 帧",
+            u64(st.callback_count), st.current_padding_frames)));
+#else
         stat_row_text(s, "运行", text(text_of("回调 %llu / xrun %llu / padding %u 帧",
             u64(st.callback_count), u64(st.xrun_count), st.current_padding_frames)));
+#endif
         stat_row_text(s, "设备", text(st.device_id.value()));
         ImGui::EndTable();
     }

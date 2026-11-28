@@ -23,7 +23,9 @@
 //
 // 线程约定：
 //   - create/start/stop/destroy 必须由同一个控制线程按序调用；
-//   - 查询类 API（state / snapshot / connect result / error）线程安全，可任意线程轮询；
+//   - 除 last_error 外的查询类 API（state / snapshot / connect result /
+//     last_audio_error / audio_error_epoch）线程安全，可任意线程轮询；
+//   - last_error 仅由该控制线程在 start() 返回后读取，不承诺其它线程并发读取安全；
 //   - start() 内部拉起 IO 线程与监督控制线程；stop()/destroy() 停止并 join 它们。
 //
 // 单位与默认值：
@@ -159,7 +161,8 @@ typedef struct {
     // ---- 握手流偏好（实际生效值以服务端协商结果为准）----
     // AQUA_CODEC_AUTO = 不表态；PCM/OPUS = 请求该 codec（服务端可拒绝）。
     int32_t request_codec;
-    // 请求的打包时长（ms）；0 = 不表态。产品档位 2.5/5/10/20。
+    // 请求的打包时长（ms）；0 = 不表态。PCM 接受 0.5..100ms（2ms 仅显式 PCM
+    // 支持）；自动与 Opus 从 2.5ms 起，Opus 只接受 2.5/5/10/20ms。
     double request_packet_ms;
     // 请求的 Opus 码率（kbps）；0 = 不表态（服务端用默认值）。
     uint32_t request_opus_kbps;
@@ -187,7 +190,10 @@ typedef struct {
     double stall_event_eval_interval_ms;
 
     // ---- 输出设备 ----
-    // playback 每回调请求帧数（0 = 后端自行决定；AAudio 上是 buffer 容量上限）。
+    // 逐后端语义，不是统一的“每回调请求帧数”：0 = 后端自行决定；
+    // AAudio 上非 0 是 setBufferCapacityInFrames 的容量上限，不固定回调帧数；
+    // WASAPI IAudioClient3 共享模式上是引擎周期偏好，会按 fundamental period
+    // 取整并受设备 min/max 约束；不可用时回退默认周期。
     uint32_t device_buffer_frames;
     // 起步目标播放设备（如 Android "android:N"）；NULL/空 = 跟随系统。
     // 设备失效时首流回退系统默认（连接不因此失败）。
@@ -216,7 +222,8 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config) noexcept;
 
 // 启动（阻塞至控制面 Connect 完成，超时由 core 决定）。
 // 成功返回 AQUA_OK 并拉起内部 IO/监督线程；失败返回 AQUA_ERR_START_FAILED，
-// 原因经 aqua_client_get_last_error() 读取。
+// 原因经 aqua_client_get_last_error() 读取。所有失败出口尽力 stop runtime、停止 io，
+// 并请求 stop / join 已创建的 IO/监督线程；C++ 异常若未留下具体原因，使用固定兜底文本。
 // 单飞：监督线程在跑时重复调用返回 AQUA_ERR_INVALID_ARGUMENT；
 // 已停止的 handle 重调返回 AQUA_ERR_START_FAILED（runtime 一次性，不可复用）。
 int aqua_client_start(aqua_client_t* client) noexcept;
@@ -227,7 +234,7 @@ int aqua_client_stop(aqua_client_t* client) noexcept;
 // 销毁并释放 handle（含隐式 stop）。传 NULL 安全。
 void aqua_client_destroy(aqua_client_t* client) noexcept;
 
-// ---- 查询（线程安全，供轮询）----
+// ---- 查询（除 last_error 外线程安全，供轮询）----
 
 // 返回 AQUA_STATE_*；handle 为 NULL 时返回 -1。
 int aqua_client_get_state(const aqua_client_t* client) noexcept;
@@ -239,7 +246,7 @@ int aqua_client_get_last_audio_error(const aqua_client_t* client) noexcept;
 // audio 错误事件纪元：错误每次变化（置位新值 / 恢复清零）递增。
 uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) noexcept;
 
-// 最近一次 create/start 失败的可读原因，拷贝到调用方提供的缓冲区。
+// 最近一次 start 失败的可读原因，拷贝到调用方提供的缓冲区。
 // 返回写入 out 的字节数（不含 '\0'）；out_size 需 > 0。client 无效或 out 为 NULL
 // 返回 -1。未失败时返回 0，并置 out[0] = '\0'。缓冲区不足时截断，并返回所需
 // 大小（不含 '\0'），调用方可据此重新分配。

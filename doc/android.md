@@ -27,7 +27,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | 诊断 | 支持 | 主页按 7 类展示全部有来源的诊断（毫秒口径）；native 日志走 logcat（tag `aqua`）。 |
 | 格式转换 | 不主动做 | 编码/声道必须与 Server 契约一致；采样率允许系统 SRC。 |
 | Exclusive 模式 | **不支持** | 恒 `SHARED`；低延迟只切 `PERFORMANCE_MODE`。 |
-| 自动化测试 | **没有** | 没有 `app/src/test` / `app/src/androidTest`；C API 只有 host 测试。 |
+| 测试 | 部分 | C API host 测试 + `app/src/test` 的可执行纯 Kotlin 边界检查；没有 Android 仪器测试。 |
 | 分发 | 侧载 APK | 不上架 Google Play；本地 release 可能是 debug 签名，正式 Release 强制证书校验（见 §6）。 |
 
 ## 2. 分层与运行形态
@@ -156,13 +156,18 @@ destroy
 
 - `create/start/stop/destroy` 必须由**同一个控制线程按序调用**；生命周期是一次性的，
   `start()` 失败的句柄只能 destroy 后重建。
-- 查询类 API（state / snapshot / connect result / error）线程安全，可任意线程轮询；
-  Android App 用单线程 executor 把生命周期操作与轮询读串行化。
+- 除 `last_error` 外的查询类 API（state / snapshot / connect result /
+  `last_audio_error` / `audio_error_epoch`）线程安全，可任意线程轮询。
+  `aqua_client_get_last_error()` **仅由上述同一控制线程在 `start()` 返回后读取**，
+  不承诺其它线程并发读取安全；Android App 用单线程 executor 把生命周期操作与轮询读串行化。
 - 运行期终态（网络 `Degraded` / 播放 `Fatal`）由内部监督线程 stop runtime；App 观察到
   `STOPPED` 后在 Kotlin 层新建句柄重连；core 不重连。
-- `start()` 失败原因经 `aqua_client_get_last_error()` 返回：C API 原样复制
-  `ClientRuntime::last_start_error()`，覆盖配置、控制面、握手与播放管线失败；
-  音频/后端类细节同时保留在 logcat。
+- `stop()` 会显式关闭 TCP 控制连接，并在停止 `io_context` 前排空 UDP close 任务；
+  失败启动也会在控制线程上有界排空已 post 的关闭操作。
+- `start()` 的每个失败出口（含 C++ 异常、IO/监督线程创建失败）都尽力 stop runtime、
+  停止 io，并请求 stop / join 已创建的线程。失败原因优先保留 Core 校验或
+  `ClientRuntime::last_start_error()`；没有具体原因时填写固定兜底文本，再经
+  `aqua_client_get_last_error()` 返回。音频/后端类细节同时保留在 logcat。
 
 ### 4.3 配置语义
 
@@ -174,7 +179,9 @@ destroy
 
 1. **数值合法性不在 C 边界重复**：finite/range、`fixed` 与 `floor` 互斥、容量
    4..1024 槽换算等由 core 在 `start()` 前拒绝；App 不再预校验，只显示返回的原因。
-   控制端口是唯一例外：UI 在连接前检查 1–65535，避免静默回落到默认端口。
+   `PlaybackSettings.sanitized()` 只整理容量/起步项，`floorTargetMs` 原样保留，非法值
+   不会被静默夹成另一个值。控制端口是唯一例外：UI 在连接前检查 1–65535，避免静默
+   回落到默认端口。
 2. **请求值不是生效值**：`request_codec` / `request_packet_ms` /
    `request_opus_kbps` 是握手偏好；实际 codec / 打包时长 / 码率从
    `aqua_connect_result_t` 读。
@@ -253,9 +260,11 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   通知，避免断开后常驻前台；下次连接再由 Controller 拉起服务。
 - 播放时持有 `AUDIOFOCUS_GAIN`；`AUDIOFOCUS_LOSS` 断开本端，`LOSS_TRANSIENT` /
   `LOSS_TRANSIENT_CAN_DUCK` 不打断播放。开启“允许同时播放”时不申请焦点。
-- 播放时持有 `PARTIAL_WAKE_LOCK`（10 分钟租约，500ms 循环续租），默认网络为 Wi-Fi 时
-  再持有 `WIFI_MODE_FULL_LOW_LATENCY`（API 29+；旧版 high-perf）。移动网络下释放 WifiLock。
-  停止/断开/`onDestroy` 统一释放，重连不叠加。
+- 播放时持有 `PARTIAL_WAKE_LOCK`（10 分钟租约，500ms 循环续租），`activeNetwork` 为
+  Wi-Fi 时再持有 `WIFI_MODE_FULL_LOW_LATENCY`（API 29+；旧版 high-perf）。非空
+  `activeNetwork` 是权威：蜂窝或 VPN active 时，即使旁路仍有已连接 Wi-Fi 也释放
+  WifiLock；只有 `activeNetwork == null` 才回退扫描已连接 Wi-Fi。停止/断开/`onDestroy`
+  统一释放，重连不叠加。
 - Android 13+ 需要 `POST_NOTIFICATIONS` 才能显示通知；没有通知权限时 MediaSession 仍工作。
 - Android 12+ 后台启动前台服务可能被系统拒绝（`ForegroundServiceStartNotAllowedException`）。
   代码捕获后只记日志：native 会话不依赖服务，播放可继续，但通知栏可能缺失。
@@ -357,18 +366,27 @@ cd aqua_app/aqua_android
 
 ### 6.3 测试边界
 
-- Android preset 关闭 tests/apps，也没有 Android test preset；仓库不在 Android 上跑 ctest。
-- `aqua_capi_test` 在 host 上覆盖：配置校验与装配、JNI 数值负载（长度/整数范围/
-  设备 id 编码）、生命周期与错误字符串、5 组快照的 `field_count` 契约。
-  JNI 函数体本身只在 Android 交叉编译时编译，host 不执行。
-- 没有 `app/src/test` 或 `app/src/androidTest`；设备/路由/前台服务/音频焦点只能真机手动
-  验证。不要把“APK 构建成功”当成“Android 行为已测试”。
+- Android preset 关闭 tests/apps，也没有 Android instrumented-test preset；仓库不在 Android 上跑 ctest。
+- `aqua_capi_test` 在 host 上覆盖：配置校验与装配、JNI 数值负载（长度/整数范围与
+  转换前上限，含 `1e100` / `DBL_MAX` / `2^64` / 设备 id 编码）、标准 UTF-8 的
+  1/2/3/4 字节边界、生命周期与错误字符串、5 组快照的 `field_count` 契约。
+- `app/src/test` 有不依赖第三方测试框架的可执行纯 Kotlin 边界检查，覆盖标准 UTF-8
+  截断（NUL 1 字节、补充平面 4 字节、码点不拆分）、非法 floor 原样保留，以及
+  active 蜂窝/VPN + 旁路 Wi-Fi 不持锁。它不实例化 Android framework 对象；入口为
+  `main()`，需用模块单元测试运行时 classpath 执行，不会被 Gradle 默认 test task 发现。
+- 现有公开 C ABI 没有异常/资源耗尽可能靠注入的测试钩子，因此 host 测试不能稳定覆盖
+  `aqua_client_start()` 的 C++ 异常与 IO/control 线程创建失败分支；这两条路径只能做
+  代码审计，不能声称已由故障注入验证。JNI 函数体本身只在 Android 交叉编译时编译，
+  host 不执行。
+- 设备/路由/前台服务/音频焦点只能真机手动验证。不要把“APK 构建成功”当成
+  “Android 行为已测试”。
 
 ## 7. 当前缺口与已知偏差
 
 1. **采集/服务端未实现**：没有 AAudio capture、没有 loopback、没有 Android server；
    manifest 也没有录音权限。Android 只能作为接收端。
-2. **没有自动化测试**：见 §6.3；JNI 运行期行为无 host 覆盖。
+2. **自动化覆盖不完整**：见 §6.3；纯 Kotlin 边界逻辑与 C API host 路径有测试，JNI
+   运行期行为、异常/线程创建故障注入与真机行为无自动覆盖。
 3. **真机验收未做**：本环境没有 Android 设备。两个 native flavor 与两个 APK 都能构建，
    但流协商是否被服务端接受、PCM/Opus 实际播放、重连、设备切换、旧偏好文件的影响
    只能在真机确认。

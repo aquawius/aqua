@@ -3,6 +3,7 @@
 #include <asio.hpp>
 
 #include <aqua/logger/logger.h>
+#include <ui_format.h>
 
 #include <algorithm>
 #include <chrono>
@@ -340,7 +341,7 @@ void ServerSession::worker_main_impl()
                 // 终态必须让界面看见原因：只在日志里写一行、界面却翻回"已停止"，
                 // 用户会以为是自己点错了。publish 后 worker 的收尾会保留 Failed。
                 publish(ServerPhase::Failed,
-                    "运行期进入降级状态（网络/控制面死亡），服务已停止；详见运行日志");
+                    server_degraded_status(rt->last_audio_error()));
                 // 让 run() 继续跑：shutdown_on_io 会 join 本线程、停 runtime，并把
                 // UdpTransport::stop() posted 的 socket close 排空。直接 ioc->stop()
                 // 会让这些 close 任务永远不执行。

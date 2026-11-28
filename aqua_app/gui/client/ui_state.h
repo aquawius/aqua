@@ -66,6 +66,7 @@ struct SessionData {
     std::string encoding;    // "PCM F32LE"
     int bitrate_kbps = 0;    // PCM 字节码率 / Opus 协商码率
     double packet_ms = 0.0;  // 打包时长（毫秒；F 只在 core 内部）
+    bool rate_control_active = false; // core 实际生效值，不是表单请求值
     // 快照发布序号：遥测面板的趋势缓冲只在它变化时采一个点。
     std::uint64_t snapshot_seq = 0;
 

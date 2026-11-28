@@ -32,18 +32,17 @@ data class PlaybackSettings(
     val rateControl: Boolean = true,
 ) {
     /**
-     * 把持久化/旧版本可能留下的越界组合收回到启动期不会拒绝的范围：
-     * capacity 15..2000、startup <= 2/3 capacity、floor < capacity-20。
-     * 只用于加载和连接快照；UI 的每次拖动仍有独立的联动逻辑。
+     * 仅整理持久化/旧版本的容量与起步项：capacity 15..2000、
+     * startup <= 2/3 capacity。floorTargetMs 原样保留，即使非法也交给 Core/last_error
+     * 明确拒绝，避免 UI 显示一个值、连接却静默使用另一个值。
+     * UI 拖动时的联动仍由 AquaController 负责。
      */
     fun sanitized(): PlaybackSettings {
         val capacity = capacityMs.coerceIn(15, 2000)
         val maxStartup = capacity * 2 / 3
-        val maxFloor = (capacity - 21).coerceAtLeast(0)
         return copy(
             capacityMs = capacity,
             startupTargetMs = startupTargetMs.coerceIn(0, maxStartup),
-            floorTargetMs = floorTargetMs.coerceIn(0, maxFloor),
         )
     }
 }

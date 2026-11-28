@@ -7,6 +7,7 @@
 // unit 规则也只在这里写一次——core 侧一律帧 / 槽 / ns，ms 与人类可读单位在边界
 // 派生，UI 不各自定义一套换算。
 
+#include <aqua/audio/audio_error.h>
 #include <imgui.h>
 
 #include <cstdint>
@@ -45,6 +46,10 @@ std::string format_ms(double ms);
 
 // 每秒速率：< 1000 给一位小数，否则 "12.4k" 这种紧凑写法。
 std::string format_rate(double per_second);
+
+// 终态原因：音频错误优先于网络归因，None 才显示网络/控制面死亡。
+std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error);
+std::string server_degraded_status(aqua::audio::AudioError audio_error);
 
 } // namespace aqua::gui
 

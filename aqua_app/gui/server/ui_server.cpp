@@ -33,6 +33,7 @@
 #include <exception>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -280,6 +281,7 @@ const char* audio_error_text(aqua::audio::AudioError error)
 struct DeviceCache {
     std::unique_ptr<aqua::audio::AudioDeviceManager> manager;
     double last_refresh = -100.0;
+    double last_error_log_at = -1000.0;
     int source = -1;
 };
 
@@ -444,11 +446,8 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
             return fail("音频格式不合法：声道 1–64、采样率 1–768000");
         }
         if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
-            // 这三条是 Opus 编码器的硬约束；core 的报错不会提 Opus，表单先讲清楚。
-            if (format.sample_rate != 48000) {
-                return fail("Opus 会话固定 48 kHz；请把采样率改成 48000，"
-                            "或勾选「使用采集设备的默认格式」让采集侧自动重采样");
-            }
+            // 采集格式可以是 44.1k 等设备原生率，core 会在会话边界 SRC 到 48k；
+            // GUI 只拒绝 Opus 编码器本身不支持的声道/位深。
             if (format.channels > 2) {
                 return fail("Opus 只支持 1–2 声道");
             }
@@ -464,7 +463,12 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         const double duration_ms = (out.default_codec == aqua::audio::MediaCodecKind::Opus)
             ? s.default_opus_packet_ms
             : s.default_pcm_packet_ms;
-        const std::uint32_t frames = aqua::audio::frame_count_for_duration(format, duration_ms);
+        auto geometry_format = format;
+        if (out.default_codec == aqua::audio::MediaCodecKind::Opus) {
+            geometry_format.sample_rate = aqua::config::DEFAULT_AUDIO_SAMPLE_RATE;
+        }
+        const std::uint32_t frames = aqua::audio::frame_count_for_duration(
+            geometry_format, duration_ms);
         if (frames < aqua::config::MIN_FRAMES_PER_SLOT) {
             return fail(fmt_text("默认打包时长 %g ms 在当前格式下不足 %u 个采样帧；"
                                  "请加大时长或提高采样率",
@@ -784,6 +788,12 @@ void draw_config_card(ServerUiState& s)
                                   "（不做静默换源）。");
             }
         }
+        if (!s.enumeration_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_warn());
+            ImGui::TextWrapped("设备枚举失败：%s（%s）", s.enumeration_error.c_str(),
+                s.devices.empty() ? "保留当前选择" : "保留上次成功列表与当前选择");
+            ImGui::PopStyleColor();
+        }
         ImGui::EndTable();
     }
 
@@ -952,6 +962,12 @@ void draw_runtime_card(ServerUiState& s)
         }
     }
     draw_format_line(s, text(format_line));
+    if (live && !d.disabled_codec_detail.empty()) {
+        stat_line(s, "协商能力", text(fmt_text("PCM %s / Opus %s",
+            d.allow_pcm_connection ? "开" : "关", d.allow_opus_connection ? "开" : "关")),
+            tone(!d.allow_opus_connection, tone_warn()),
+            d.disabled_codec_detail.c_str());
+    }
 
     // ---- 采集读数（四行；不设小标题，行名自己说得清）----
     // capture_rate 是**设备格式**采样率；采集块/端点/时间线都是设备帧，不是会话帧。
@@ -1288,6 +1304,12 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "采集格式", text(capture_format));
         const double packet_ms = packet_ms_of(d);
         stat_row(s, "每包时长", text(packet_ms > 0.0 ? format_ms(packet_ms) : std::string()));
+        stat_row(s, "协商能力", text(fmt_text("PCM %s / Opus %s",
+            d.allow_pcm_connection ? "开" : "关", d.allow_opus_connection ? "开" : "关")));
+        if (!d.disabled_codec_detail.empty()) {
+            stat_row(s, "能力限制", text(d.disabled_codec_detail),
+                tone(true, tone_warn()));
+        }
         ImGui::EndTable();
     }
 
@@ -1871,7 +1893,7 @@ void draw_advanced_tab(ServerUiState& s)
     ImGui::SeparatorText("音频格式");
     if (ImGui::Checkbox("使用采集设备的默认格式", &s.follow_format)) {
         // 从"跟随设备"切到显式格式时，把上次留着的字段拉回当前默认编码的
-        // 合法组合（尤其是 Opus → 48k / 1–2 声道 / s16|f32）。
+        // 合法组合（Opus → 1–2 声道 / s16|f32；采样率由 core 做会话 SRC）。
         if (!s.follow_format) {
             normalize_form_for_codec(s, false);
         }
@@ -1893,13 +1915,8 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::TextUnformatted("采样率");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::BeginDisabled(s.codec_index == 1);
             ImGui::InputInt("##adv_rate", &s.sample_rate, 100, 1000);
-            ImGui::EndDisabled();
             s.sample_rate = std::clamp(s.sample_rate, 1, 768000);
-            if (s.codec_index == 1) {
-                s.sample_rate = 48000;
-            }
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -2294,7 +2311,6 @@ void normalize_form_for_codec(ServerUiState& s, bool format_explicit)
     if (s.codec_index == 1) {
         s.allow_opus = true;
         if (!s.follow_format && !format_explicit) {
-            s.sample_rate = 48000;
             s.channels = std::clamp(s.channels, 1, 2);
             const auto encoding
                 = kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding;
@@ -2380,19 +2396,24 @@ void poll_capture_devices(ServerUiState& s)
     }
     cache.source = s.capture_source;
     cache.last_refresh = now;
-    if (cache.manager == nullptr) {
-        cache.manager = aqua::audio::create_device_manager();
-    }
-
-    s.devices.clear();
-    if (cache.manager == nullptr) {
-        return;
-    }
     const auto direction = (s.capture_source == 1)
         ? aqua::audio::AudioDeviceDirection::INPUT
         : aqua::audio::AudioDeviceDirection::OUTPUT;
-    for (const auto& device : cache.manager->enumerate(direction)) {
-        s.devices.push_back(ServerUiState::DeviceItem { device.id.value(), device.name, device.is_default });
+    const bool refreshed = refresh_capture_device_snapshot(s, [&]()
+        -> std::optional<std::vector<aqua::audio::AudioDevice>> {
+        if (cache.manager == nullptr) {
+            cache.manager = aqua::audio::create_device_manager();
+        }
+        if (cache.manager == nullptr) {
+            return std::nullopt;
+        }
+        return cache.manager->enumerate(direction);
+    });
+    if (!refreshed && now - cache.last_error_log_at >= 5.0) {
+        cache.last_error_log_at = now;
+        log_buffer().append(kLogWarn,
+            std::string("audio device enumeration failed; keeping last snapshot: ")
+            + s.enumeration_error);
     }
 }
 

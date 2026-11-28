@@ -129,7 +129,8 @@ struct aqua_client {
     asio::io_context ioc;
     aqua::runtime::ClientRuntimeConfig config;
     std::unique_ptr<aqua::runtime::ClientRuntime> runtime;
-    // create/start 失败原因：只在控制线程写，start() 返回后可读。
+    // start 失败原因：只由调用 start 的控制线程写；该线程在 start 返回后读取。
+    // 不纳入通用查询 API 的线程安全承诺，也不接受其它线程并发读取。
     std::string start_error;
     // 五个 JNI 分组是五次独立调用；缓存同一拍快照，避免 age 窗口被第一组
     // 消费后其余组读到 0（ledger 的 store/decode 会因此永远为 0）。
@@ -193,6 +194,50 @@ struct aqua_client {
                     return;
                 }
             }
+        }
+    }
+
+    // start 的所有失败出口（含 C++ 异常与线程创建失败）共用同一条收尾路径。
+    // noexcept：C 边界不能再次抛出；每一步都尽力执行，单个 join 失败不跳过另一个。
+    void unwind_failed_start(std::string_view fallback_error) noexcept
+    {
+        if (start_error.empty() && !fallback_error.empty()) {
+            try {
+                start_error.assign(fallback_error);
+            } catch (...) {
+                // OOM 时仍继续回收线程；last_error 可能为空，但不得因此泄漏线程。
+            }
+        }
+        try {
+            runtime->stop();
+        } catch (...) {
+            // Core stop 自身抛出时仍继续停止 io 并回收 wrapper 创建的线程。
+        }
+        if (io_thread.joinable()) {
+            (void)runtime->drain_receive_strand(std::chrono::milliseconds { 500 });
+        } else {
+            // start 在 IO 线程创建前失败时没有后台 run() 排空 posted close；
+            // 在控制线程上有界执行，避免失败句柄残留 UDP socket 到 destroy。
+            try {
+                ioc.restart();
+                ioc.run_for(std::chrono::milliseconds { 100 });
+            } catch (...) {
+            }
+        }
+        ioc.stop();
+        control_thread.request_stop();
+        io_thread.request_stop();
+        try {
+            if (control_thread.joinable()) {
+                control_thread.join();
+            }
+        } catch (...) {
+        }
+        try {
+            if (io_thread.joinable()) {
+                io_thread.join();
+            }
+        } catch (...) {
         }
     }
 };
@@ -289,7 +334,7 @@ int aqua_client_start(aqua_client_t* client) noexcept
             aqua::log_error_fmt("event=capi.config_rejected reason=validation err=\"{}\"",
                 aqua::log_quote(client->start_error));
             // 与 runtime 内部失败路径一致：失败的句柄落到 Stopped，只能 destroy 重建。
-            client->runtime->stop();
+            client->unwind_failed_start(std::string_view { });
             return AQUA_ERR_START_FAILED;
         }
 
@@ -298,6 +343,7 @@ int aqua_client_start(aqua_client_t* client) noexcept
             // C API 原样带回，JNI/App 不再只能看到“start failed”。
             client->start_error = client->runtime->last_start_error();
             aqua::log_debug("event=capi.start_failed reason=runtime_start");
+            client->unwind_failed_start("runtime start failed");
             return AQUA_ERR_START_FAILED;
         }
 
@@ -309,8 +355,7 @@ int aqua_client_start(aqua_client_t* client) noexcept
                 client->io_main();
             });
         } catch (...) {
-            client->runtime->stop();
-            client->start_error = "failed to create io thread";
+            client->unwind_failed_start("failed to create io thread");
             return AQUA_ERR_START_FAILED;
         }
         try {
@@ -318,17 +363,14 @@ int aqua_client_start(aqua_client_t* client) noexcept
                 client->control_main(st);
             });
         } catch (...) {
-            client->runtime->stop();
-            client->ioc.stop();
-            client->io_thread.request_stop();
-            if (client->io_thread.joinable()) {
-                client->io_thread.join();
-            }
-            client->start_error = "failed to create control thread";
+            client->unwind_failed_start("failed to create control thread");
             return AQUA_ERR_START_FAILED;
         }
         return AQUA_OK;
     } catch (...) {
+        // 配置字符串、校验、runtime start 或日志中的任何异常均不得越过 C 边界。
+        // 必须在返回前尽力恢复 Stopped，并回收已经创建的 io/control 线程。
+        client->unwind_failed_start("client start failed: C++ exception");
         aqua::log_error("event=capi.start_failed reason=exception");
         return AQUA_ERR_START_FAILED;
     }
@@ -344,6 +386,15 @@ int aqua_client_stop(aqua_client_t* client) noexcept
         {
             std::lock_guard lock(client->diagnostics_cache_mutex);
             client->diagnostics_cache.reset();
+        }
+        if (client->io_thread.joinable()) {
+            (void)client->runtime->drain_receive_strand(std::chrono::milliseconds { 500 });
+        } else {
+            try {
+                client->ioc.restart();
+                client->ioc.run_for(std::chrono::milliseconds { 100 });
+            } catch (...) {
+            }
         }
         client->ioc.stop();
         // 先收控制线程再收网络线程：控制线程可能正阻塞在一次设备事务里

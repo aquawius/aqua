@@ -136,19 +136,25 @@ internal class PlaybackPowerLocks(context: Context) {
     }
 
     /** 仅使用 ACCESS_NETWORK_STATE；不注册回调，跟随 Service 的 500ms 轮询。 */
-    @Suppress("DEPRECATION") // allNetworks: API 31 起弃用，但仍可覆盖 VPN 场景。
+    @Suppress("DEPRECATION") // allNetworks: API 31 起弃用，仅用于无 activeNetwork 的回退。
     private fun isWifiActive(): Boolean {
         return try {
             val active = connectivityManager.activeNetwork
-            val activeCaps = active?.let { connectivityManager.getNetworkCapabilities(it) }
-            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-                return true
-            }
-            // VPN 会占用 activeNetwork；只要仍有已连接 Wi-Fi，低延迟 WifiLock 仍然有意义。
-            connectivityManager.allNetworks.any { network ->
-                connectivityManager.getNetworkCapabilities(network)
+            val activeIsWifi = active != null &&
+                connectivityManager.getNetworkCapabilities(active)
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            // 非空 activeNetwork 是权威：VPN/蜂窝/未知都直接判 false，即使
+            // allNetworks 里仍有已连接 Wi-Fi，也不能为蜂窝流量持 WifiLock。
+            // 仅在系统没有 activeNetwork 时回退扫描已连接 Wi-Fi。
+            val connectedWifiAvailable = if (active == null) {
+                connectivityManager.allNetworks.any { network ->
+                    connectivityManager.getNetworkCapabilities(network)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                }
+            } else {
+                false
             }
+            shouldHoldWifiLock(active != null, activeIsWifi, connectedWifiAvailable)
         } catch (e: SecurityException) {
             Log.w(TAG, "network state unavailable", e)
             false
@@ -158,3 +164,10 @@ internal class PlaybackPowerLocks(context: Context) {
         }
     }
 }
+
+/** 纯策略：只有 active Wi-Fi，或“没有 activeNetwork 但存在已连接 Wi-Fi”才持锁。 */
+internal fun shouldHoldWifiLock(
+    activeNetworkPresent: Boolean,
+    activeNetworkIsWifi: Boolean,
+    connectedWifiAvailable: Boolean,
+): Boolean = activeNetworkIsWifi || (!activeNetworkPresent && connectedWifiAvailable)

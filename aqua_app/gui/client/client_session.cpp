@@ -1,8 +1,10 @@
 #include "client_session.h"
 
 #include "log_buffer.h"
+#include "ui_format.h"
 
 #include <aqua/logger/logger.h>
+#include <aqua/net/address/address_utils.h>
 #include <aqua/runtime/client_runtime.h>
 
 #include <asio.hpp>
@@ -59,7 +61,7 @@ void sleep_interruptible(const std::atomic<bool>& stop, std::chrono::millisecond
 
 std::string endpoint_text(const SessionConfig& config)
 {
-    return config.server_ip + ":" + std::to_string(config.server_port);
+    return aqua::net::format_host_port(config.server_ip, config.server_port);
 }
 
 // 清空"本次会话的固定信息"（音频格式 / 会话号 / 数据面）。离开 Connected 时调，
@@ -75,6 +77,7 @@ void clear_session_facts(SessionSnapshot& snapshot)
     snapshot.encoding.clear();
     snapshot.bitrate_kbps = 0;
     snapshot.packet_ms = 0.0;
+    snapshot.rate_control_active = false;
     snapshot.stream_id = 0;
     snapshot.ssrc = 0;
     snapshot.rx_rate = 0.0;
@@ -157,7 +160,7 @@ std::string connected_text(const SessionConfig& config,
         text += hex;
         if (!result.udp_address.empty()) {
             text += "，数据面 ";
-            text += result.udp_address + ":" + std::to_string(result.udp_port);
+            text += aqua::net::format_host_port(result.udp_address, result.udp_port);
         }
         // 协商结果：同一台服务端上两个同配置客户端会共享同一条流（同一个 ssrc），
         // 这里把它显示出来，排障时不用去翻日志。
@@ -418,6 +421,10 @@ void ClientSession::worker_main(SessionConfig config)
 
         // 每次尝试都重建 io_context + ClientRuntime：ClientRuntime 的生命周期是
         // 一次性的（Created → … → Stopped），重连就是重来一轮。
+        rx_rate_last_packets_ = 0;
+        rx_rate_last_at_ = {};
+        rx_rate_has_base_ = false;
+        rx_rate_ema_ = 0.0;
         auto ioc = std::make_shared<asio::io_context>();
         auto runtime = std::make_shared<aqua::runtime::ClientRuntime>(*ioc, runtime_config);
         {
@@ -489,7 +496,7 @@ void ClientSession::worker_main(SessionConfig config)
         const aqua::net::ConnectResult result = runtime->connect_result();
         const std::string plane = result.udp_address.empty()
             ? std::string()
-            : result.udp_address + ":" + std::to_string(result.udp_port);
+            : aqua::net::format_host_port(result.udp_address, result.udp_port);
         {
             const aqua::audio::AudioFormat& f = result.audio_format;
             std::lock_guard lock(mutex_);
@@ -513,6 +520,7 @@ void ClientSession::worker_main(SessionConfig config)
                 : (f.sample_rate > 0
                           ? static_cast<double>(result.frame_count) * 1000.0 / f.sample_rate
                           : 0.0);
+            snapshot_.rate_control_active = runtime->rate_control_active();
         }
         publish(UiPhase::Connected, connected_text(config, result));
         // 只补一条 core 不会打的信息（数据面地址）；会话号 / 采样率 core 的
@@ -645,11 +653,11 @@ void ClientSession::worker_main(SessionConfig config)
             break;
         }
 
-        const char* reason = (terminal == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded)
-            ? "网络中断"
-            : "播放故障";
+        const auto terminal_detail = client_terminal_status(
+            terminal == aqua::runtime::ClientRuntime::ControlPoll::StopFatal,
+            runtime->last_audio_error());
         if (!config.auto_reconnect) {
-            publish(UiPhase::Failed, std::string("会话已断开：") + reason);
+            publish(UiPhase::Failed, terminal_detail);
             break;
         }
         ++reconnect_attempt; // 回到循环顶部，走重连等待
@@ -757,6 +765,7 @@ void apply_session_snapshot(const SessionSnapshot& snapshot, UiState& state)
     state.session.data_plane = snapshot.data_plane;
     state.session.stream_id = snapshot.stream_id;
     state.session.packet_ms = snapshot.packet_ms;
+    state.session.rate_control_active = snapshot.rate_control_active;
     state.session.audio_format = snapshot.audio_format;
     state.session.codec = snapshot.codec;
     state.session.sample_rate = snapshot.sample_rate;

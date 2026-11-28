@@ -115,4 +115,27 @@ std::string format_rate(double per_second)
     return format_via("%.1f", per_second);
 }
 
+std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error)
+{
+    if (fatal) {
+        return "播放链不可恢复，会话已停止";
+    }
+    if (audio_error != aqua::audio::AudioError::None) {
+        return std::string("播放后端错误（")
+            + aqua::audio::audio_error_name(audio_error)
+            + "），会话已停止；详见运行日志";
+    }
+    return "网络/控制面中断，会话已停止；详见运行日志";
+}
+
+std::string server_degraded_status(aqua::audio::AudioError audio_error)
+{
+    if (audio_error != aqua::audio::AudioError::None) {
+        return std::string("采集/音频后端错误（")
+            + aqua::audio::audio_error_name(audio_error)
+            + "），服务已停止；详见运行日志";
+    }
+    return "网络/控制面死亡，服务已停止；详见运行日志";
+}
+
 } // namespace aqua::gui
