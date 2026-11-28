@@ -8,8 +8,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <iostream>
 #include <vector>
 
 namespace {
@@ -30,6 +34,179 @@ std::vector<float> make_ramp(std::uint32_t frames)
         out[static_cast<std::size_t>(i) * kChannels + 1] = -v;
     }
     return out;
+}
+
+// 优化前的 cubic 路径逐位参考。只复刻测试所需的 push/pull/compact 状态机，
+// 用来区分“整数头直拷 p1”与“非整数头仍走原插值”的输出和缓冲状态。
+struct LegacyCubicResampler {
+    std::vector<float> buffer;
+    std::uint32_t channels = 0;
+    std::uint32_t size = 0;
+    double head = 0.0;
+    bool primed = false;
+
+    static float cubic(float p0, float p1, float p2, float p3, float t) noexcept
+    {
+        const float a = -0.5F * p0 + 1.5F * p1 - 1.5F * p2 + 0.5F * p3;
+        const float b = p0 - 2.5F * p1 + 2.0F * p2 - 0.5F * p3;
+        const float c = -0.5F * p0 + 0.5F * p2;
+        return ((a * t + b) * t + c) * t + p1;
+    }
+
+    void reset(std::uint32_t channel_count)
+    {
+        channels = channel_count;
+        buffer.clear();
+        size = 0;
+        head = 0.0;
+        primed = false;
+    }
+
+    void push(std::span<const float> in, std::uint32_t frames)
+    {
+        const auto offset = static_cast<std::size_t>(size) * channels;
+        buffer.resize(offset + static_cast<std::size_t>(frames) * channels);
+        std::copy_n(in.begin(), static_cast<std::size_t>(frames) * channels,
+            buffer.begin() + static_cast<std::ptrdiff_t>(offset));
+        size += frames;
+    }
+
+    std::uint32_t frames_needed(std::uint32_t out_frames, double ratio) const
+    {
+        const double speed = ratio > 0.0 ? ratio : 1.0;
+        const auto consumed = static_cast<std::uint32_t>(head);
+        const auto have = consumed >= size ? 0 : size - consumed;
+        const auto wanted = static_cast<std::uint32_t>(
+                                std::ceil(static_cast<double>(out_frames) / speed))
+            + 3u;
+        return wanted > have ? wanted - have : 0;
+    }
+
+    void pull(std::span<float> out, std::uint32_t out_frames, double ratio)
+    {
+        const double speed = ratio > 0.0 ? ratio : 1.0;
+        if (!primed) {
+            if (size < 3) {
+                std::fill_n(out.begin(), out_frames * channels, 0.0F);
+                return;
+            }
+            head = 1.0;
+            primed = true;
+        }
+        std::uint32_t produced = 0;
+        while (produced < out_frames) {
+            const auto i = static_cast<std::uint32_t>(head);
+            if (i + 2 >= size) {
+                break;
+            }
+            const auto t = static_cast<float>(head - static_cast<double>(i));
+            const auto base = static_cast<std::size_t>(i) * channels;
+            for (std::uint32_t ch = 0; ch < channels; ++ch) {
+                const float p0 = buffer[base - channels + ch];
+                const float p1 = buffer[base + ch];
+                const float p2 = buffer[base + channels + ch];
+                const float p3 = buffer[base + 2 * channels + ch];
+                out[static_cast<std::size_t>(produced) * channels + ch]
+                    = cubic(p0, p1, p2, p3, t);
+            }
+            head += speed;
+            ++produced;
+        }
+        if (produced < out_frames && size != 0) {
+            const auto last = static_cast<std::size_t>(size - 1) * channels;
+            for (auto i = produced; i < out_frames; ++i) {
+                for (std::uint32_t ch = 0; ch < channels; ++ch) {
+                    out[static_cast<std::size_t>(i) * channels + ch] = buffer[last + ch];
+                }
+            }
+        }
+        compact();
+    }
+
+    void compact()
+    {
+        if (size == 0) {
+            return;
+        }
+        const auto consumed = static_cast<std::uint32_t>(head);
+        if (consumed <= 3) {
+            return;
+        }
+        const auto drop = consumed - 3;
+        if (drop >= size) {
+            size = 0;
+            head = 0.0;
+            return;
+        }
+        const auto drop_samples = static_cast<std::size_t>(drop) * channels;
+        const auto remain_samples = static_cast<std::size_t>(size - drop) * channels;
+        std::copy(buffer.begin() + static_cast<std::ptrdiff_t>(drop_samples),
+            buffer.begin() + static_cast<std::ptrdiff_t>(drop_samples + remain_samples),
+            buffer.begin());
+        size -= drop;
+        head -= static_cast<double>(drop);
+    }
+};
+
+void expect_unity_stream_matches_legacy(double ratio)
+{
+    StreamResampler resampler;
+    LegacyCubicResampler reference;
+    resampler.reset(kChannels);
+    reference.reset(kChannels);
+
+    constexpr std::uint32_t kInputFrames = 4 + 200 * 53;
+    std::vector<float> input(static_cast<std::size_t>(kInputFrames) * kChannels);
+    std::uint32_t random = 0x12345678u;
+    for (auto& sample : input) {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        sample = static_cast<float>(random & 0xFFFFu) / 32768.0F - 1.0F;
+    }
+
+    std::uint32_t cursor = 0;
+    const auto push = [&](std::uint32_t frames) {
+        resampler.push_f32(std::span<const float>(input).subspan(
+                               static_cast<std::size_t>(cursor) * kChannels,
+                               static_cast<std::size_t>(frames) * kChannels),
+            frames);
+        reference.push(std::span<const float>(input).subspan(
+                           static_cast<std::size_t>(cursor) * kChannels,
+                           static_cast<std::size_t>(frames) * kChannels),
+            frames);
+        cursor += frames;
+    };
+    const auto pull_and_compare = [&](std::uint32_t frames) {
+        std::vector<float> actual(static_cast<std::size_t>(frames) * kChannels, 0.5F);
+        std::vector<float> expected(actual.size(), 0.5F);
+        EXPECT_EQ(resampler.frames_needed(frames, ratio), reference.frames_needed(frames, ratio));
+        resampler.pull_f32(actual, frames, ratio);
+        reference.pull(expected, frames, ratio);
+        ASSERT_EQ(resampler.buffered_frames(), reference.size)
+            << "ratio=" << ratio << " input_cursor=" << cursor;
+        if (std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(float)) != 0) {
+            for (std::size_t i = 0; i < actual.size(); ++i) {
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[i]),
+                    std::bit_cast<std::uint32_t>(expected[i]))
+                    << "ratio=" << ratio << " input_cursor=" << cursor << " sample=" << i;
+            }
+        }
+    };
+
+    pull_and_compare(8); // 未 primed 且输入不足：整段静音
+    push(2);
+    pull_and_compare(8); // 仍不足 3 帧：不改变 primed/head
+    push(2);
+    pull_and_compare(8); // 只有一帧可插值，其余保持末样本直流
+    for (int round = 0; round < 200; ++round) {
+        push(53); // 跨多次 compact；1.0003 会逐步进入非整数头
+        pull_and_compare(48);
+    }
+    ASSERT_EQ(cursor, kInputFrames);
+    for (int round = 0; round < 10; ++round) {
+        pull_and_compare(48); // 不再补输入：锁定尾帧直流与耗尽后的状态
+    }
 }
 
 TEST(StreamResamplerTest, UnityRatioIsSampleExactWithOneFrameDelay)
@@ -252,6 +429,96 @@ TEST(StreamResamplerTest, PreallocatedOverflowFallsBackWithoutGrowing)
     EXPECT_EQ(resampler.capacity_overflows(), 2u);
     EXPECT_TRUE(std::all_of(out.begin(), out.end(),
         [](std::int16_t v) { return v == 0; })) << "容量不足必须输出静音";
+}
+
+// 逐位对照优化前的 cubic 实现，覆盖 primed、compact、输入不足、末样本直流和
+// 完全耗尽。ratio=1 锁定整数头；1.0003 必须继续走通用分数路径。
+TEST(StreamResamplerTest, UnityAndNearUnityMatchLegacyBitwiseAcrossStreamState)
+{
+    expect_unity_stream_matches_legacy(1.0);
+    expect_unity_stream_matches_legacy(1.0003);
+}
+
+TEST(StreamResamplerTest, SwitchingBackToUnityWithFractionalHeadKeepsCubicSemantics)
+{
+    StreamResampler actual;
+    LegacyCubicResampler reference;
+    actual.reset(kChannels);
+    reference.reset(kChannels);
+
+    std::vector<float> input(static_cast<std::size_t>(4096) * kChannels);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        input[i] = static_cast<float>(static_cast<int>(i % 251) - 125) / 128.0F;
+    }
+    actual.push_f32(input, 4096);
+    reference.push(input, 4096);
+
+    std::vector<float> got(static_cast<std::size_t>(kPullFrames) * kChannels);
+    std::vector<float> expected(got.size());
+    actual.pull_f32(got, kPullFrames, 1.0003);
+    reference.pull(expected, kPullFrames, 1.0003);
+    ASSERT_EQ(actual.buffered_frames(), reference.size);
+
+    actual.pull_f32(got, kPullFrames, 1.0);
+    reference.pull(expected, kPullFrames, 1.0);
+    EXPECT_EQ(std::memcmp(got.data(), expected.data(), got.size() * sizeof(float)), 0);
+    EXPECT_EQ(actual.buffered_frames(), reference.size);
+}
+
+// 微基准只记录，不设性能门。每拍先按 frames_needed 补入小批量输入，使 compact
+// 保持生产中的“3 帧历史+少量余量”；计时仅包含 pull+compact，补输入不计入。
+// 两种比例使用相同输入、输出几何、预热和样本数。
+TEST(StreamResamplerBenchmark, UnityAndNearUnityPull)
+{
+    constexpr std::uint32_t kSourceFrames = kPullFrames + kLookahead;
+    constexpr std::uint32_t kIterations = 5000;
+    constexpr int kSamples = 11;
+    std::vector<float> input(static_cast<std::size_t>(kSourceFrames) * kChannels);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        input[i] = static_cast<float>(static_cast<int>(i % 997) - 498) / 512.0F;
+    }
+    std::vector<float> output(static_cast<std::size_t>(kPullFrames) * kChannels);
+
+    for (const double ratio : { 1.0, 1.0003 }) {
+        StreamResampler resampler;
+        resampler.configure(kChannels, kSourceFrames, 0.001);
+        double checksum = 0.0;
+        for (int warmup = 0; warmup < 1000; ++warmup) {
+            const auto need = resampler.frames_needed(kPullFrames, ratio);
+            ASSERT_LE(need, kSourceFrames);
+            resampler.push_f32(input, need);
+            resampler.pull_f32(output, kPullFrames, ratio);
+        }
+        std::vector<double> samples;
+        samples.reserve(kSamples);
+        for (int sample = 0; sample < kSamples; ++sample) {
+            std::uint64_t elapsed_ns = 0;
+            for (std::uint32_t i = 0; i < kIterations; ++i) {
+                const auto need = resampler.frames_needed(kPullFrames, ratio);
+                ASSERT_LE(need, kSourceFrames);
+                resampler.push_f32(input, need);
+                const auto start = std::chrono::steady_clock::now();
+                resampler.pull_f32(output, kPullFrames, ratio);
+                elapsed_ns += static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count());
+                checksum += output[(static_cast<std::size_t>(i) * 2) % output.size()];
+            }
+            samples.push_back(static_cast<double>(elapsed_ns)
+                / static_cast<double>(kIterations));
+        }
+        ASSERT_LE(resampler.buffered_frames(), kSourceFrames + 3);
+        ASSERT_EQ(resampler.capacity_overflows(), 0u);
+        ASSERT_TRUE(std::isfinite(checksum));
+        std::ranges::sort(samples);
+        const auto median = samples[samples.size() / 2];
+        std::cout << "BENCH StreamResampler.pull_f32 ratio=" << ratio
+                  << " frames=" << kPullFrames << " channels=" << kChannels
+                  << " median_ns=" << median << " min_ns=" << samples.front()
+                  << " max_ns=" << samples.back() << " iterations=" << kIterations
+                  << " samples=" << kSamples << '\n';
+    }
 }
 
 } // namespace

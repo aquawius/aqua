@@ -2,9 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <optional>
 #include <vector>
 #include <span>
@@ -16,6 +19,33 @@ using aqua::net::kRtpPayloadTypePcm;
 using aqua::net::kRtpPayloadTypeClockMarker;
 using aqua::net::NetworkFrame;
 using aqua::net::PacketType;
+
+// 旧 encode 的逐字节参考：先 value-init 整个 vector，再写头、拷 payload。
+// 新实现若只改分配/插入策略，所有合法音频帧必须与此完全一致。
+std::vector<std::byte> legacy_audio_encode(const NetworkFrame& frame)
+{
+    std::vector<std::byte> packet(
+        aqua::net::kAudioHeaderBytes + frame.payload().size(), std::byte { 0 });
+    packet[0] = std::byte { 0x80 };
+    packet[1] = static_cast<std::byte>(frame.payload_type() & 0x7Fu);
+    const auto write_u16 = [&](std::size_t offset, std::uint16_t value) {
+        packet[offset] = static_cast<std::byte>(value >> 8);
+        packet[offset + 1] = static_cast<std::byte>(value & 0xFFu);
+    };
+    const auto write_u32 = [&](std::size_t offset, std::uint32_t value) {
+        packet[offset] = static_cast<std::byte>(value >> 24);
+        packet[offset + 1] = static_cast<std::byte>((value >> 16) & 0xFFu);
+        packet[offset + 2] = static_cast<std::byte>((value >> 8) & 0xFFu);
+        packet[offset + 3] = static_cast<std::byte>(value & 0xFFu);
+    };
+    write_u16(aqua::net::kRtpSequenceOffset, frame.rtp_sequence());
+    write_u32(aqua::net::kRtpTimestampOffset, frame.timestamp());
+    write_u32(aqua::net::kRtpSsrcOffset, frame.ssrc());
+    packet[aqua::net::kFragmentIndexOffset] = static_cast<std::byte>(frame.fragment_index());
+    packet[aqua::net::kFragmentCountOffset] = static_cast<std::byte>(frame.fragment_count());
+    std::ranges::copy(frame.payload(), packet.begin() + aqua::net::kRtpPayloadOffset);
+    return packet;
+}
 
 TEST(NetworkFrameTest, AudioRoundTrip)
 {
@@ -293,6 +323,75 @@ TEST(NetworkFrameTest, AudioStillRejectsEmptyPayloadAfterMarkerSupport)
     fake[1] = std::byte { kRtpPayloadTypePcm };
     fake[aqua::net::kFragmentCountOffset] = std::byte { 1 };
     EXPECT_FALSE(NetworkFrame::decode(fake).has_value());
+}
+
+TEST(NetworkFrameTest, AudioEncodeIsByteIdenticalToLegacyValueInitialization)
+{
+    for (const std::uint8_t payload_type : { kRtpPayloadTypePcm, kRtpPayloadTypeOpus }) {
+        for (const std::size_t size : { std::size_t { 1 }, std::size_t { 64 },
+                 aqua::config::UDP_AUDIO_PAYLOAD_BYTES }) {
+            std::vector<std::byte> payload(size);
+            for (std::size_t i = 0; i < size; ++i) {
+                payload[i] = static_cast<std::byte>((i * 37 + size) & 0xFFu);
+            }
+            const auto frame = NetworkFrame::audio(0xFEDCu, 0x89ABCDEFu, 0x01234567u,
+                payload, payload_type, 1, 3);
+            EXPECT_EQ(frame.encode(), legacy_audio_encode(frame))
+                << "payload_type=" << static_cast<int>(payload_type) << " size=" << size;
+        }
+    }
+    const auto marker = NetworkFrame::clock_marker(42, 987654, 0xABCDEF01);
+    EXPECT_EQ(marker.encode(), legacy_audio_encode(marker));
+}
+
+// 记录 encode 的分配+写头+拷 payload 总耗时；不设性能通过门。两种常见负载
+// 使用相同帧元数据、预热、迭代数和样本数，供优化前后同条件复跑。
+// 结论：reserve+insert 在 64B 负载回退、1400B 收益处于噪声内，故保留原实现，
+// 只保留逐字节参考与基准，避免将来重复引入无实测收益的改动。
+TEST(NetworkFrameBenchmark, AudioEncodePayload64And1400)
+{
+    constexpr std::uint32_t kIterations = 200'000;
+    constexpr int kSamples = 9;
+    for (const std::size_t size : { std::size_t { 64 },
+             aqua::config::UDP_AUDIO_PAYLOAD_BYTES }) {
+        std::vector<std::byte> payload(size);
+        for (std::size_t i = 0; i < size; ++i) {
+            payload[i] = static_cast<std::byte>((i * 13) & 0xFFu);
+        }
+        const auto frame = NetworkFrame::audio(1234, 5678, 0x12345678, payload);
+        const auto expected = frame.encode();
+        for (int warmup = 0; warmup < 1000; ++warmup) {
+            if (frame.encode() != expected) {
+                FAIL() << "benchmark fixture changed during warmup";
+            }
+        }
+        std::vector<double> samples;
+        samples.reserve(kSamples);
+        std::uint64_t checksum = 0;
+        for (int sample = 0; sample < kSamples; ++sample) {
+            const auto start = std::chrono::steady_clock::now();
+            for (std::uint32_t i = 0; i < kIterations; ++i) {
+                const auto packet = frame.encode();
+                checksum += packet.size()
+                    + std::to_integer<std::uint8_t>(packet[aqua::net::kRtpPayloadOffset]);
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            samples.push_back(static_cast<double>(
+                                  std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count())
+                / static_cast<double>(kIterations));
+        }
+        const auto per_call = expected.size()
+            + std::to_integer<std::uint8_t>(expected[aqua::net::kRtpPayloadOffset]);
+        if (checksum != per_call * kIterations * kSamples) {
+            FAIL() << "benchmark result checksum mismatch";
+        }
+        std::ranges::sort(samples);
+        const auto median = samples[samples.size() / 2];
+        std::cout << "BENCH NetworkFrame.audio_encode payload=" << size
+                  << " median_ns=" << median << " min_ns=" << samples.front()
+                  << " max_ns=" << samples.back() << " iterations=" << kIterations
+                  << " samples=" << kSamples << '\n';
+    }
 }
 
 } // namespace

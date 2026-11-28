@@ -2,8 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <iostream>
+#include <limits>
+#include <utility>
 #include <vector>
 
 using aqua::net::PacketStore;
@@ -406,4 +411,205 @@ TEST(PacketStoreTest, FirstAvailableMediaSkipsSlotsBehindPlayFloor)
     (*store)->advance_play_floor_to(12);
     EXPECT_FALSE((*store)->first_available().has_value());
     EXPECT_FALSE((*store)->first_available_media().has_value());
+}
+
+// 无 floor 时仍必须全扫描，并按逻辑序号选最小 media_frame；media_frame 本身
+// 不要求单调，不能拿它当排序键。
+TEST(PacketStoreTest, FirstAvailableMediaWithoutFloorUsesSequenceOrder)
+{
+    auto store = PacketStore::create(16);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(8, std::byte { 0x68 });
+    std::uint64_t ext = 0;
+    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { {
+        { 9, 900 }, { 5, 700 }, { 7, 100 } } };
+    for (const auto [seq, media] : entries) {
+        ASSERT_EQ((*store)->push_u64(seq, media, payload,
+                      aqua::net::kRtpPayloadTypePcm, seq, ext),
+            PacketStorePushResult::Accepted);
+    }
+    ASSERT_TRUE((*store)->first_available().has_value());
+    EXPECT_EQ(*(*store)->first_available(), 5u);
+    EXPECT_EQ(*(*store)->first_available_media(), 700u);
+}
+
+// 有 floor 时从 floor 对应模槽开始，但空洞不能跳过：floor 自己没包，下一逻辑
+// 序号才是答案。低于 floor 的陈旧 Ready 与更晚的包都不得影响结果。
+TEST(PacketStoreTest, FirstAvailableMediaWithFloorChecksLogicalSequenceFromFloor)
+{
+    auto store = PacketStore::create(8);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(8, std::byte { 0x69 });
+    std::uint64_t ext = 0;
+    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { {
+        { 9, 900 }, { 12, 1200 }, { 14, 1400 } } };
+    for (const auto [seq, media] : entries) {
+        ASSERT_EQ((*store)->push_u64(seq, media, payload,
+                      aqua::net::kRtpPayloadTypePcm, seq, ext),
+            PacketStorePushResult::Accepted);
+    }
+    (*store)->advance_play_floor_to(11);
+    ASSERT_TRUE((*store)->first_available().has_value());
+    EXPECT_EQ(*(*store)->first_available(), 12u);
+    EXPECT_EQ(*(*store)->first_available_media(), 1200u);
+}
+
+// 后向重锚后，候选模槽可能仍装着较晚一代的包；它既不是 stale 错误答案，
+// 也不能挡住后面逻辑序号上的最早 Ready。该用例同时覆盖被 floor 隐藏的旧槽。
+TEST(PacketStoreTest, FirstAvailableMediaAfterBackwardReanchorSkipsMismatchedModuloSlot)
+{
+    auto store = PacketStore::create(4);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(8, std::byte { 0x6A });
+    std::uint64_t ext = 0;
+    for (std::uint64_t seq = 0; seq < 4; ++seq) {
+        ASSERT_EQ((*store)->push_u64(seq, seq * 100, payload,
+                      aqua::net::kRtpPayloadTypePcm, seq, ext),
+            PacketStorePushResult::Accepted);
+    }
+    (*store)->advance_play_floor_to(4);
+    ASSERT_EQ((*store)->push_u64(4, 400, payload,
+                  aqua::net::kRtpPayloadTypePcm, 4, ext),
+        PacketStorePushResult::Accepted); // 回收 seq0 的模槽
+
+    (*store)->reanchor_play_floor_to(0);
+    ASSERT_TRUE((*store)->first_available().has_value());
+    EXPECT_EQ(*(*store)->first_available(), 1u);
+    EXPECT_EQ(*(*store)->first_available_media(), 100u);
+
+    (*store)->advance_play_floor_to(3);
+    (*store)->reanchor_play_floor_to(2);
+    EXPECT_EQ(*(*store)->first_available(), 2u);
+    EXPECT_EQ(*(*store)->first_available_media(), 200u);
+
+    // 更极端：后退后的新窗口完全够不到旧 Ready。旧全扫描仍返回它，模槽轮转
+    // 必须在一轮末尾保留该同代快照，不能误报无可播包。
+    auto distant = PacketStore::create(4);
+    ASSERT_TRUE(distant.has_value());
+    ASSERT_EQ((*distant)->push_u64(40, 4000, payload,
+                  aqua::net::kRtpPayloadTypePcm, 40, ext),
+        PacketStorePushResult::Accepted);
+    (*distant)->advance_play_floor_to(41);
+    (*distant)->reanchor_play_floor_to(0);
+    EXPECT_EQ(*(*distant)->first_available(), 40u);
+    EXPECT_EQ(*(*distant)->first_available_media(), 4000u);
+}
+
+// 随机乱序 push、前进/后退重锚与 reset 后，media 结果必须始终等于仍保持
+// 旧全扫描语义的 first_available() 所选序号。media 与序号一一映射，避免测试
+// 自己复制一套扫描逻辑。容量同时覆盖 55 与较大的 1024。
+TEST(PacketStoreTest, FirstAvailableMediaMatchesFullScanOracleUnderReanchor)
+{
+    const auto payload = make_payload(1, std::byte { 0x6D });
+    for (const std::size_t capacity : { std::size_t { 8 }, std::size_t { 55 },
+             std::size_t { 1024 } }) {
+        auto store = PacketStore::create(capacity);
+        ASSERT_TRUE(store.has_value());
+        std::uint32_t random = 0x9E3779B9u;
+        const auto next = [&] {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            return random;
+        };
+        for (int step = 0; step < 3000; ++step) {
+            const auto seq = static_cast<std::uint64_t>(next() % 400);
+            std::uint64_t ext = 0;
+            switch (next() % 5) {
+            case 0:
+            case 1:
+                (void)(*store)->push_u64(seq, seq * 96 + 7, payload,
+                    aqua::net::kRtpPayloadTypePcm, seq, ext);
+                break;
+            case 2:
+                (*store)->advance_play_floor_to(seq);
+                break;
+            case 3:
+                (*store)->reanchor_play_floor_to(seq);
+                break;
+            default:
+                (*store)->reset();
+                break;
+            }
+            const auto first = (*store)->first_available();
+            const auto media = (*store)->first_available_media();
+            ASSERT_EQ(media.has_value(), first.has_value())
+                << "capacity=" << capacity << " step=" << step;
+            if (first) {
+                EXPECT_EQ(*media, *first * 96 + 7)
+                    << "capacity=" << capacity << " step=" << step << " seq=" << *first;
+            }
+        }
+    }
+}
+
+// floor + offset 不能回绕；u64 末尾的合法包仍按逻辑顺序可见。
+TEST(PacketStoreTest, FirstAvailableMediaHandlesFloorAtSequenceLimit)
+{
+    auto store = PacketStore::create(4);
+    ASSERT_TRUE(store.has_value());
+    const auto payload = make_payload(8, std::byte { 0x6B });
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t ext = 0;
+    for (const auto seq : { max - 2, max - 1, max }) {
+        ASSERT_EQ((*store)->push_u64(seq, seq, payload,
+                      aqua::net::kRtpPayloadTypePcm, seq, ext),
+            PacketStorePushResult::Accepted);
+    }
+    (*store)->advance_play_floor_to(max - 2);
+    EXPECT_EQ(*(*store)->first_available(), max - 2);
+    EXPECT_EQ(*(*store)->first_available_media(), max - 2);
+}
+
+// 微基准只记录数据，不设性能通过门。floor 指向一个有包的模槽，旧全扫描仍会
+// 访问全部 capacity 个槽；用于优化前后同条件复跑。每个样本独立计时并预热。
+TEST(PacketStoreBenchmark, FirstAvailableMediaCapacity55And1024)
+{
+    constexpr std::size_t kIterations = 50'000;
+    constexpr int kSamples = 7;
+    constexpr std::uint64_t kBase = 1000;
+    const auto payload = make_payload(1, std::byte { 0x6C });
+
+    for (const std::size_t capacity : { std::size_t { 55 }, std::size_t { 1024 } }) {
+        auto store = PacketStore::create(capacity);
+        ASSERT_TRUE(store.has_value());
+        std::uint64_t ext = 0;
+        for (std::uint64_t i = 0; i < capacity; ++i) {
+            ASSERT_EQ((*store)->push_u64(kBase + i, (kBase + i) * 96, payload,
+                          aqua::net::kRtpPayloadTypePcm, i, ext),
+                PacketStorePushResult::Accepted);
+        }
+        (*store)->advance_play_floor_to(kBase + 1);
+        const auto expected = (*store)->first_available_media();
+        ASSERT_TRUE(expected.has_value());
+        EXPECT_EQ(*expected, (kBase + 1) * 96);
+
+        for (int warmup = 0; warmup < 1000; ++warmup) {
+            if ((*store)->first_available_media() != expected) {
+                FAIL() << "benchmark fixture changed during warmup";
+            }
+        }
+        std::vector<double> samples;
+        samples.reserve(kSamples);
+        std::uint64_t checksum = 0;
+        for (int sample = 0; sample < kSamples; ++sample) {
+            const auto start = std::chrono::steady_clock::now();
+            for (std::size_t i = 0; i < kIterations; ++i) {
+                checksum += *(*store)->first_available_media();
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            samples.push_back(static_cast<double>(
+                                  std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count())
+                / static_cast<double>(kIterations));
+        }
+        if (checksum != *expected * kIterations * kSamples) {
+            FAIL() << "benchmark result checksum mismatch";
+        }
+        std::ranges::sort(samples);
+        const auto median = samples[samples.size() / 2];
+        std::cout << "BENCH PacketStore.first_available_media capacity=" << capacity
+                  << " median_ns=" << median << " min_ns=" << samples.front()
+                  << " max_ns=" << samples.back() << " iterations=" << kIterations
+                  << " samples=" << kSamples << '\n';
+    }
 }

@@ -59,6 +59,8 @@ public:
     void push_s16(std::span<const std::int16_t> in, std::uint32_t frames) noexcept;
 
     // 产出 out_frames 帧（交错）。ratio = 播放速度倍率（>1 = 播快 = 每输出帧消耗更多源帧）。
+    // speed==1.0 且 head 为整数时直拷 p1；仍保留 1 帧群延迟、3 帧历史/前瞻检查
+    // 和原 compact/尾帧状态机。非单位比例（包括 1.0003）始终走 cubic 分数路径。
     void pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept;
     void pull_s16(std::span<std::int16_t> out, std::uint32_t out_frames, double ratio) noexcept;
 

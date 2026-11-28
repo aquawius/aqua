@@ -363,24 +363,60 @@ std::optional<std::uint64_t> PacketStore::first_available_media() const noexcept
     const std::uint64_t floor = play_floor_.load(std::memory_order_acquire);
     std::optional<std::uint64_t> first_seq;
     std::uint64_t media = 0;
-    for (std::size_t i = 0; i < capacity_slots_; ++i) {
-        const auto& slot = slots_[i];
-        if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
-            continue;
+    if (have_floor) {
+        // 每个模槽恰好访问一次，但顺序从 floor 的逻辑序号开始。正常窗口中
+        // 候选槽的 Ready 包就是最早可播包，可立即返回；空洞则继续下一逻辑序号。
+        // 后向重锚可能暴露出新 floor+capacity 之外的晚包：候选序号虽不匹配，
+        // 仍记录其同代快照，遍历完一轮后返回最小值，保持旧全扫描语义。
+        for (std::size_t offset = 0; offset < capacity_slots_; ++offset) {
+            if (static_cast<std::uint64_t>(offset)
+                > std::numeric_limits<std::uint64_t>::max() - floor) {
+                break; // 逻辑序号已到 u64 末尾，不能回绕成小序号
+            }
+            const auto candidate = floor + static_cast<std::uint64_t>(offset);
+            const auto& slot = slots_[static_cast<std::size_t>(candidate % capacity_slots_)];
+            if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+                continue;
+            }
+            const auto generation = slot.generation.load(std::memory_order_acquire);
+            const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
+            const auto mf = slot.media_frame.load(std::memory_order_relaxed);
+            // producer 复用时先 Writing → generation++ → 写 metadata → Ready。
+            // state 与 generation 同时复查，拒绝“旧 state + 新 metadata”或反向混合；
+            // 全程只做原子读，不把诊断扫描变成 RT 阻塞锁。
+            if (slot.generation.load(std::memory_order_acquire) != generation
+                || slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+                continue;
+            }
+            if (seq < floor) {
+                continue; // floor 前的 Ready 槽尚未回收，但已不是可播内容
+            }
+            if (seq == candidate) {
+                return mf;
+            }
+            if (!first_seq || seq < *first_seq) {
+                first_seq = seq;
+                media = mf;
+            }
         }
-        const auto generation = slot.generation.load(std::memory_order_acquire);
-        const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
-        const auto mf = slot.media_frame.load(std::memory_order_relaxed);
-        if (slot.generation.load(std::memory_order_acquire) != generation
-            || slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
-            continue;
-        }
-        if (have_floor && seq < floor) {
-            continue;
-        }
-        if (!first_seq || seq < *first_seq) {
-            first_seq = seq;
-            media = mf;
+    } else {
+        // 无 floor 时没有逻辑起点，保持旧的全槽扫描与最小序号选择。
+        for (std::size_t i = 0; i < capacity_slots_; ++i) {
+            const auto& slot = slots_[i];
+            if (slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+                continue;
+            }
+            const auto generation = slot.generation.load(std::memory_order_acquire);
+            const auto seq = slot.extended_sequence.load(std::memory_order_relaxed);
+            const auto mf = slot.media_frame.load(std::memory_order_relaxed);
+            if (slot.generation.load(std::memory_order_acquire) != generation
+                || slot.state.load(std::memory_order_acquire) != SlotState::Ready) {
+                continue;
+            }
+            if (!first_seq || seq < *first_seq) {
+                first_seq = seq;
+                media = mf;
+            }
         }
     }
     if (!first_seq) {

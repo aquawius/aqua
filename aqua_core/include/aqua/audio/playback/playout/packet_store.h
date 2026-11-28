@@ -169,6 +169,9 @@ public:
 
     // 最早实存可播包的**精确媒体起点** media_frame（与 first_available 同槽）。
     // 供 Missing 洞按下一已知 m 定洞长（store 权威，不用 m+=F 猜测）。nullopt = 无可播包。
+    // 有 floor 时从 floor 的逻辑序号开始、每个模槽只访问一次，命中对应 Ready 即返回；
+    // 无 floor 时仍全扫描。后向重锚露出新窗口外的晚包时，会在这轮模槽扫描中取最小值。
+    // state + generation 复查与并发快照语义同 first_available()。
     [[nodiscard]] std::optional<std::uint64_t> first_available_media() const noexcept;
 
     // 诊断：已接受 u64 包的最大 media_frame（relative exact media）。

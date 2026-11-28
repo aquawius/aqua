@@ -144,24 +144,48 @@ void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, d
         head_ = 1.0;
         primed_ = true;
     }
+    // 速率比可能在拍间变化：从分数比例切回 1.0 时 head_ 仍可能带小数。
+    // 只有整数头才满足 Catmull-Rom 的 p1 直拷等价条件。
+    const bool exact_unity = speed == 1.0 && head_ == std::floor(head_);
 
     std::uint32_t produced = 0;
-    while (produced < out_frames) {
-        const auto i = static_cast<std::uint32_t>(head_);
-        if (i + 2 >= size_) {
-            break; // 输入不足：调用方应多推几帧（frames_needed 会算进去）
+    if (exact_unity) {
+        // head 从 1.0 开始且每次 +1.0，在 kMaxFramesPerProcess 内恒为整数；
+        // 循环外分支避免给 1.0003 等通用路径增加逐帧判断。
+        while (produced < out_frames) {
+            const auto i = static_cast<std::uint32_t>(head_);
+            if (i + 2 >= size_) {
+                break; // 输入不足：调用方应多推几帧（frames_needed 会算进去）
+            }
+            const auto base = static_cast<std::size_t>(i) * channels_;
+            // Catmull-Rom 在整数位置就是 p1。直拷避免每帧四次乘加，同时保持
+            // 1 帧群延迟、同一 p1/p2 前瞻检查和 head_+=1 的 compact 状态机。
+            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                out[static_cast<std::size_t>(produced) * channels_ + ch]
+                    = buffer_[base + ch];
+            }
+            head_ += step;
+            ++produced;
         }
-        const auto t = static_cast<float>(head_ - static_cast<double>(i));
-        const auto base = static_cast<std::size_t>(i) * channels_;
-        for (std::uint32_t ch = 0; ch < channels_; ++ch) {
-            const float p0 = buffer_[base - channels_ + ch];
-            const float p1 = buffer_[base + ch];
-            const float p2 = buffer_[base + channels_ + ch];
-            const float p3 = buffer_[base + 2 * channels_ + ch];
-            out[static_cast<std::size_t>(produced) * channels_ + ch] = cubic(p0, p1, p2, p3, t);
+    } else {
+        while (produced < out_frames) {
+            const auto i = static_cast<std::uint32_t>(head_);
+            if (i + 2 >= size_) {
+                break; // 输入不足：调用方应多推几帧（frames_needed 会算进去）
+            }
+            const auto t = static_cast<float>(head_ - static_cast<double>(i));
+            const auto base = static_cast<std::size_t>(i) * channels_;
+            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                const float p0 = buffer_[base - channels_ + ch];
+                const float p1 = buffer_[base + ch];
+                const float p2 = buffer_[base + channels_ + ch];
+                const float p3 = buffer_[base + 2 * channels_ + ch];
+                out[static_cast<std::size_t>(produced) * channels_ + ch]
+                    = cubic(p0, p1, p2, p3, t);
+            }
+            head_ += step;
+            ++produced;
         }
-        head_ += step;
-        ++produced;
     }
     // 输入耗尽时用最后一个样本补齐（正常情况下不会发生：调用方按 frames_needed 推）。
     // 注意：这里保持的是"最后一个样本的直流"，不是淡出——改成淡出会改变
