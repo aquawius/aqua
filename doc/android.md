@@ -28,7 +28,7 @@ JNI）与 `aqua_core/src/audio/playback/aaudio/` 为准。
 | 格式转换 | 不主动做 | 编码/声道必须与 Server 契约一致；采样率允许系统 SRC。 |
 | Exclusive 模式 | **不支持** | 恒 `SHARED`；低延迟只切 `PERFORMANCE_MODE`。 |
 | 自动化测试 | **没有** | 没有 `app/src/test` / `app/src/androidTest`；C API 只有 host 测试。 |
-| 分发 | 侧载 APK | 不上架 Google Play；release 可能是 debug 签名（见 §6）。 |
+| 分发 | 侧载 APK | 不上架 Google Play；本地 release 可能是 debug 签名，正式 Release 强制证书校验（见 §6）。 |
 
 ## 2. 分层与运行形态
 
@@ -125,7 +125,8 @@ AAudio 在路由切换/设备转换期间可能向**当前、活着**的流投�
 
 - error callback 即时事件 → `PlaybackManager` 按 generation 过滤 → 控制线程分类：
   流“起来就死”（settle 窗口内）走 settle 预算（5s/8 次、200ms 节流）；其余设备丢失
-  走设备丢失预算（10s/3 次）；
+  走设备丢失预算（10s/3 次）；显式切换返回 `AQUA_ERR_SWITCH_PENDING` 时 App 不报失败，
+  继续轮询最终 `switch_seq` / `switch_outcome`；
 - 候选链耗尽才 `Fatal`，由监督 tick 停 runtime。预算语义见
   [devices_and_switching.md](devices_and_switching.md) §6/§7；App 层不复制。
 
@@ -159,9 +160,9 @@ destroy
   Android App 用单线程 executor 把生命周期操作与轮询读串行化。
 - 运行期终态（网络 `Degraded` / 播放 `Fatal`）由内部监督线程 stop runtime；App 观察到
   `STOPPED` 后在 Kotlin 层新建句柄重连；core 不重连。
-- `start()` 失败原因经 `aqua_client_get_last_error()` 返回（core 的
-  `validate_client_endpoint` / `validate_client_identity` /
-  `validate_client_playout_config` 原文；音频/后端类失败给通用提示 + logcat）。
+- `start()` 失败原因经 `aqua_client_get_last_error()` 返回：C API 原样复制
+  `ClientRuntime::last_start_error()`，覆盖配置、控制面、握手与播放管线失败；
+  音频/后端类细节同时保留在 logcat。
 
 ### 4.3 配置语义
 
@@ -197,7 +198,10 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 - 设备：`nativeSetPlaybackDevice(handle, int)`（-1 = 跟随系统，其他编码为
   `"android:N"`）、`nativeNotifyDevicesChanged(handle, IntArray)`、
   `nativeGetDeviceIds`（`[requested, stream]`）。
-- JNI 返回的字符串在 `NewStringUTF` OOM 时可能为 null，Kotlin 侧按可空处理。
+- JNI 输入字符串用 `GetStringChars` 取 UTF-16，再显式转标准 UTF-8；合法代理对编成
+  4 字节 UTF-8，孤立代理项替换为 U+FFFD，内嵌 NUL 拒绝（C API 字符串无法无损表达）。
+  输出也按标准 UTF-8 解码为 UTF-16 后交给 `NewString`，不把 Modified UTF-8 当标准 UTF-8。
+- JNI 返回的字符串在 OOM 时可能为 null，Kotlin 侧按可空处理。
 - 句柄来自 Java `jlong`，可能被伪造/已 destroy；JNI 入口用 magic 做浅校验。
 
 ### 4.5 JNI 注册与 R8
@@ -222,9 +226,10 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   **2 个 tick（约 1s）** 刷新，音频错误 epoch 每 tick 都读。
 - `AquaService` 另有 500ms 循环刷新音频焦点、MediaSession、通知内容与电源锁（不变则跳过）。
 - core 的终态是 `STOPPED`。若用户没主动断开且“自动重连”开启，Controller 在停止检出后
-  **3s** 重建会话；快速失败与慢失败共用同一退避。重连 = destroy 后重新 create。
-  只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续轮询；
-  配置校验失败不重试。
+  **3s** 重建会话；重连 = destroy 后重新 create。初次 `start()` 失败且 native 已给出
+  可读原因时保守 fail-fast，不对确定性拒绝每 3 秒重试；已经建立会话后的重连仍保留
+  退避重试。只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续
+  轮询；退避期间可取消重连，取消会清除 `willAutoReconnect`。
 - 偏好是**单一 schema**（`SettingsStore`，SharedPreferences 名 `aqua`）：连接参数、
   流协商、播放窗口、开关、日志级别、主题。连接身份与应用设置（`server_ip` /
   `client_name` / `udp_force_port` / `log_level` / 自动重连 / 屏幕常亮 / 同时播放 /
@@ -338,11 +343,15 @@ cd aqua_app/aqua_android
   `versionCode = major×1_000_000 + minor×1_000 + patch`。Gradle 没有第二个版本源。
 - 本地 release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（文件与
   keystore 均不入 git）；文件缺失时明确回退 **debug 签名**，只适合内测，不是正式签名。
-  正式 Release workflow 要求完整签名 secrets，缺失即失败，不发布 debug 签名回退资产。
+  正式 Release workflow 要求五个签名 secrets（含证书 SHA-256）齐全，并用
+  `apksigner verify --print-certs` 强制校验证书；缺失、格式错误或不匹配即失败，不发布 debug 签名回退资产。
 - release 开启 R8 + 资源裁剪；`proguard-rules.pro` 保留 JNI 类。
 - AGP 按 buildType 合并 jniLibs：debug/release 各取自己的 `libaqua.so`，
   `libc++_shared.so` 在 `main` 共享。
-- APK 产物：`aqua_app/aqua_android/app/build/outputs/apk/<debug|release>/app-*.apk`。
+- APK 产物：`aqua_app/aqua_android/app/build/outputs/apk/<debug|release>/app-*.apk`；
+  R8 mapping：`app/build/outputs/mapping/release/mapping.txt`。mapping 与未 strip 的
+  `cmake_build/android-arm64-release/bin/libaqua.so` 仅作为受限 Actions artifact 上传，
+  不进入公开 Release；完整发布规则见 [build_and_release.md](build_and_release.md) §7.2。
 - CI 有手动 dispatch 的 Android job（构建两种 native 配置 + 两个 APK）；checkout 没有
   keystore，release APK 是 debug-signed。
 
@@ -364,7 +373,8 @@ cd aqua_app/aqua_android
    但流协商是否被服务端接受、PCM/Opus 实际播放、重连、设备切换、旧偏好文件的影响
    只能在真机确认。
 4. **本地 release 签名可能是 debug 签名**：没有 `keystore.properties` 时仍能产出可安装
-   APK，但不是正式签名；正式 Release workflow 要求完整签名 secrets，缺失即失败。
+   APK，但不是正式签名；正式 Release workflow 要求五个签名 secrets，并校验证书 SHA-256，
+   缺失、格式错误或不匹配即失败。
 5. **后台前台服务启动可能被拒**：Android 12+ 的限制由系统决定；代码捕获异常并继续
    native 播放，通知栏可能缺失。重开条件是实机出现 FC 或系统回收导致播放中断。
 6. **设备跟随依赖 Kotlin 推送**：native 不做 Android 设备枚举，

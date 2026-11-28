@@ -3,7 +3,8 @@ build/
 out/
 cmake-build-*/
 cmake_build/
-release/
+/release/
+.workbuddy/
 CMakeFiles/
 CMakeCache.txt
 Makefile

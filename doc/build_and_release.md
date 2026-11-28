@@ -227,10 +227,16 @@ aqua/
   Android 的 debug APK 与 release APK（CI checkout 没有签名材料，release 产物是
   debug-signed）。
 - **Release 附件**：Windows 包 `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、
-  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`。
+  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`；
+  各平台独立校验文件 `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`。
+- **受限 Android 调试产物**：R8 mapping 位于
+  `aqua_app/aqua_android/app/build/outputs/mapping/release/mapping.txt`；未 strip 的 native 符号
+  位于 `cmake_build/android-arm64-release/bin/libaqua.so`。Release workflow 将两者作为独立
+  debug-symbols Actions artifact 上传（保留 7 天），任一缺失即失败；它们不进入公开 Release。
 
-`cmake_build/`、`release/`、`temp/`、Android 的 `keystore.properties` / `*.keystore` / `*.jks`
-都在 `.gitignore` 中，不得提交。`compile_commands.json` 由 preset 生成，用于工具链分析，
+`cmake_build/`、根目录 `/release/`、`.workbuddy/`、`temp/`、Android 的 `keystore.properties` /
+`*.keystore` / `*.jks` 都在 `.gitignore` 中，不得提交；`build/`、`out/`、`cmake-build-*/`
+等普通构建目录规则保持不变。`compile_commands.json` 由 preset 生成，用于工具链分析，
 不是构建输入。
 
 ## 5. 版本来源
@@ -391,11 +397,20 @@ C API 的版本/枚举/生命周期/配置装配/5 组快照契约由 host 上�
   `--version` / `--help` / `--list-devices`，再生成
   `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、LICENSE 与两份 README）。
 - Android job：正式发版要求 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、
-  `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 全部存在；先还原 `release.keystore` 与
-  `keystore.properties`，再构建 release native 库并 `assembleRelease`。缺失任一 secret
-  直接失败，不回退 debug 签名，也不发布 `-debug-signed` 资产；产物为
+  `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`ANDROID_CERT_SHA256` 全部存在；先还原
+  `release.keystore` 与 `keystore.properties`，再构建 release native 库并 `assembleRelease`。
+  缺失任一 secret 直接失败，不回退 debug 签名，也不发布 `-debug-signed` 资产。
+  `ANDROID_CERT_SHA256` 必须是签名证书 SHA-256 的 **64 位十六进制字符**（不带冒号或空白）；
+  格式错误直接失败。构建后由 Android SDK build-tools 的 `apksigner verify --print-certs`
+  校验证书，缺失证书摘要或与 secret 不匹配也直接失败；公开产物为
   `aqua-<version>-android-arm64.apk`。
-- `publish` job 下载两个平台的 artifact，创建 GitHub Release 并自动生成 release notes。
+- Windows 与 Android 在各自 artifact 中生成 SHA-256 校验文件，文件名分别为
+  `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`，内容使用 `sha256  文件名` 格式。
+- R8 `mapping.txt` 与未 strip `libaqua.so` 仅上传到受限 debug-symbols Actions artifact，
+  路径见 §4.4；找不到即失败，不进入公开 Release。
+- `publish` job 只显式下载两个平台的公开 artifact（不会下载 debug-symbols），使用当前
+  `actions/attest-build-provenance` 对 ZIP、APK 与两份校验文件生成 build provenance
+  attestation，再创建 GitHub Release 并自动生成 release notes。
 - **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit；
   手动 dispatch 时它是所选分支/提交的 HEAD。两个构建 job 都会先解析 tag 指向的 commit，
   并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag 的提交作为 workflow ref。
@@ -419,8 +434,9 @@ CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的
 6. 在真实部署地址（含 NAT/端口映射）验证 UDP advertised endpoint；必要配置见
    [network.md](network.md) 与 [operations.md](operations.md)。
 7. Android 验证 native ABI、`libc++_shared.so`、正式签名与 release 打包，并在真机上点一次
-   “连接”；R8 相关问题只在真机加载路径暴露。正式 Release 的四个签名 secrets 必须齐全。
-8. 发布产物目录不提交；`cmake_build/`、`release/` 已被 gitignore。
+   “连接”；R8 相关问题只在真机加载路径暴露。正式 Release 的五个签名 secrets 必须齐全，
+   且 `ANDROID_CERT_SHA256` 与当前签名证书一致；workflow 会用 `apksigner` 实际复核。
+8. 发布产物目录不提交；`cmake_build/`、根目录 `/release/` 已被 gitignore。
 
 打 tag 与发版：
 
@@ -475,8 +491,9 @@ git push origin v0.5.0
    `ANDROID_NDK_HOME` 未传播到子进程时会直接失败。`-Skip*` 不会清理旧 jniLibs，JNI 变更后
    必须两个 flavor 都重建。
 7. **本地 release APK 可能明确使用 debug 签名。** 没有 `keystore.properties`/keystore 时
-   本地构建仍成功，但产物只适合内测；CI artifact 同样可能是 debug-signed。正式 Release
-   workflow 要求完整签名 secrets，缺失即失败，不发布 debug 签名回退资产。
+   本地构建仍成功，但产物只适合内测；普通 CI artifact 同样可能是 debug-signed。正式
+   Release workflow 要求五个签名 secrets 齐全，并强制 `apksigner` 校验证书 SHA-256；
+   缺失、格式错误或证书不匹配即失败，不发布 debug 签名回退资产。
 8. **Android 没有自动化测试入口。** preset 关闭 tests，也没有 test preset；host 的 C API
    测试不执行 Android 运行时/JNI。不要把“APK 构建成功”当成“Android 行为已测试”。
 9. **CI 覆盖不是全平台。** 只有 Windows 与 Android job；Linux/macOS 配置、Android 测试、
