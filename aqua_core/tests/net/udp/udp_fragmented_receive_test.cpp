@@ -256,4 +256,147 @@ TEST(UdpFragmentedReceiveTest, ClockMarkerIsCountedButRoutedAwayFromContent)
         << "marker 零负载不该被音频尺寸门误丢";
 }
 
+TEST(UdpFragmentedReceiveTest, ExpectedSsrcRejectsWrongFirstPacketAndKeepsMarkerGate)
+{
+    asio::io_context io;
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    client.configure_assembly(kFrameCount, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES, 20'000'000);
+
+    std::atomic<unsigned> delivered { 0 };
+    std::atomic<unsigned> markers { 0 };
+    client.set_marker_observer([&](std::uint32_t, std::uint32_t, std::int64_t) { ++markers; });
+    ASSERT_TRUE(client.start_receive(128,
+        [&](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { ++delivered; },
+        true, kSsrc, aqua::net::kRtpPayloadTypePcm).has_value());
+    IoThread io_thread(io);
+    ASSERT_TRUE(client.start_heartbeat(kSession, 5s));
+    sender.send_to(client_ep, NetworkFrame::heartbeat_ack(kSession).encode());
+    ASSERT_TRUE(wait_until([&] { return client.learned_peer_endpoint().has_value(); }));
+
+    const auto wrong_ssrc = NetworkFrame::audio(100, 1000, kSsrc + 1,
+        make_payload(128, std::byte { 1 })).encode();
+    const auto right_ssrc = NetworkFrame::audio(101, 1000, kSsrc,
+        make_payload(128, std::byte { 2 })).encode();
+    const auto wrong_marker = NetworkFrame::clock_marker(102, 2000, kSsrc + 1).encode();
+    const auto right_marker = NetworkFrame::clock_marker(103, 2000, kSsrc).encode();
+    sender.send_to(client_ep, wrong_ssrc);
+    sender.send_to(client_ep, wrong_marker);
+    sender.send_to(client_ep, right_ssrc);
+    sender.send_to(client_ep, right_marker);
+    ASSERT_TRUE(wait_until([&] { return delivered.load() == 1 && markers.load() == 1; }));
+    EXPECT_EQ(client.unexpected_sender_datagrams(), 2u);
+    EXPECT_EQ(client.audio_frames_accepted(), 1u);
+    EXPECT_EQ(client.markers_received(), 1u);
+}
+
+TEST(UdpFragmentedReceiveTest, WrongPayloadTypeDoesNotPinSsrcOrEnterAssembly)
+{
+    asio::io_context io;
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    client.configure_assembly(kFrameCount, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES, 20'000'000);
+    std::atomic<unsigned> delivered { 0 };
+    ASSERT_TRUE(client.start_receive(128,
+        [&](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { ++delivered; },
+        true, 0, aqua::net::kRtpPayloadTypePcm).has_value());
+    IoThread io_thread(io);
+    ASSERT_TRUE(client.start_heartbeat(kSession, 5s));
+    sender.send_to(client_ep, NetworkFrame::heartbeat_ack(kSession).encode());
+    ASSERT_TRUE(wait_until([&] { return client.learned_peer_endpoint().has_value(); }));
+
+    const auto wrong_pt = NetworkFrame::audio(100, 1000, kSsrc,
+        make_payload(128, std::byte { 1 }), aqua::net::kRtpPayloadTypeOpus).encode();
+    const auto right_pt = NetworkFrame::audio(101, 1000, kSsrc,
+        make_payload(128, std::byte { 2 }), aqua::net::kRtpPayloadTypePcm).encode();
+    sender.send_to(client_ep, wrong_pt);
+    sender.send_to(client_ep, right_pt);
+    ASSERT_TRUE(wait_until([&] { return delivered.load() == 1; }));
+    EXPECT_EQ(client.unexpected_sender_datagrams(), 1u);
+}
+
+TEST(UdpFragmentedReceiveTest, ExactPayloadRejectsWrongAssembledTotalLength)
+{
+    asio::io_context io;
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    client.configure_assembly(kFrameCount, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES, 20'000'000);
+    std::atomic<unsigned> delivered { 0 };
+    std::atomic<unsigned> observed { 0 };
+    client.set_arrival_observer([&](std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t) { ++observed; });
+    ASSERT_TRUE(client.start_receive(1500,
+        [&](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { ++delivered; },
+        true, kSsrc, aqua::net::kRtpPayloadTypePcm).has_value());
+    IoThread io_thread(io);
+    ASSERT_TRUE(client.start_heartbeat(kSession, 5s));
+    sender.send_to(client_ep, NetworkFrame::heartbeat_ack(kSession).encode());
+    ASSERT_TRUE(wait_until([&] { return client.learned_peer_endpoint().has_value(); }));
+
+    const auto first = NetworkFrame::audio(100, 1000, kSsrc,
+        make_payload(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, std::byte { 1 }),
+        aqua::net::kRtpPayloadTypePcm, 0, 2).encode();
+    const auto last = NetworkFrame::audio(101, 1000, kSsrc,
+        make_payload(64, std::byte { 2 }), aqua::net::kRtpPayloadTypePcm, 1, 2).encode();
+    sender.send_to(client_ep, first);
+    sender.send_to(client_ep, last);
+    ASSERT_TRUE(wait_until([&] { return client.audio_payload_mismatches() == 1; }));
+    std::this_thread::sleep_for(30ms);
+    EXPECT_EQ(delivered.load(), 0u);
+    EXPECT_EQ(observed.load(), 0u);
+    EXPECT_EQ(client.audio_frames_accepted(), 0u);
+}
+
+TEST(UdpFragmentedReceiveTest, DelayedLastFragmentReportsFirstFragmentArrival)
+{
+    asio::io_context io;
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
+    const auto client_ep = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    client.configure_assembly(kFrameCount, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES, 20'000'000);
+    std::int64_t observed_ns = 0;
+    std::atomic<bool> got_observation { false };
+    client.set_arrival_observer([&](std::uint64_t, std::uint32_t, std::uint32_t, std::int64_t ns) {
+        observed_ns = ns;
+        got_observation.store(true, std::memory_order_release);
+    });
+    ASSERT_TRUE(client.start_receive(aqua::config::UDP_AUDIO_PAYLOAD_BYTES,
+        [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) {},
+        false, kSsrc, aqua::net::kRtpPayloadTypePcm).has_value());
+    IoThread io_thread(io);
+    ASSERT_TRUE(client.start_heartbeat(kSession, 5s));
+    sender.send_to(client_ep, NetworkFrame::heartbeat_ack(kSession).encode());
+    ASSERT_TRUE(wait_until([&] { return client.learned_peer_endpoint().has_value(); }));
+
+    const auto first = NetworkFrame::audio(100, 1000, kSsrc,
+        make_payload(aqua::config::UDP_AUDIO_PAYLOAD_BYTES, std::byte { 1 }),
+        aqua::net::kRtpPayloadTypePcm, 0, 2).encode();
+    const auto last = NetworkFrame::audio(101, 1000, kSsrc,
+        make_payload(64, std::byte { 2 }), aqua::net::kRtpPayloadTypePcm, 1, 2).encode();
+    const auto first_sent_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    sender.send_to(client_ep, first);
+    std::this_thread::sleep_for(40ms);
+    const auto last_sent_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    sender.send_to(client_ep, last);
+    ASSERT_TRUE(wait_until([&] { return got_observation.load(std::memory_order_acquire); }));
+    EXPECT_GE(observed_ns, first_sent_ns);
+    EXPECT_LT(observed_ns, last_sent_ns);
+}
+
 } // namespace

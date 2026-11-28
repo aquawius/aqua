@@ -269,4 +269,58 @@ TEST(UdpClientLivenessTest, SteadyStateMissesTriggerLiveness)
     EXPECT_GE(client.consecutive_heartbeat_ack_misses(), aqua::config::HEARTBEAT_ACK_MISS_THRESHOLD);
 }
 
+TEST(UdpClientLivenessTest, InterleavedAcksPreventFalseMissFailure)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    asio::ip::udp::socket sink(io, asio::ip::udp::v4());
+    sink.bind(asio::ip::udp::endpoint(asio::ip::udp::v4(), 0));
+    aqua::net::UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sink.local_endpoint().port()).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
+    std::atomic<unsigned> failures { 0 };
+    ASSERT_TRUE(client.start_heartbeat(4242, std::chrono::milliseconds(1),
+        [&](std::uint32_t) noexcept { ++failures; }));
+    const auto target = asio::ip::udp::endpoint(asio::ip::address_v4::loopback(),
+        client.local_endpoint().port());
+    const auto ack = aqua::net::NetworkFrame::heartbeat_ack(4242).encode();
+
+    // 高频 ACK 与 1ms heartbeat strand 交错：每次提交前若有新 ACK，必须清零，
+    // 不能把陈旧的“本周期无 ACK”判断提交成 miss。
+    for (unsigned i = 0; i < 3000; ++i) {
+        sink.send_to(asio::buffer(ack), target);
+        if (i % 20 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_EQ(failures.load(), 0u);
+    EXPECT_LT(client.heartbeat_ack_miss_events(),
+        aqua::config::HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD);
+    EXPECT_LT(client.consecutive_heartbeat_ack_misses(),
+        aqua::config::HEARTBEAT_HANDSHAKE_ACK_MISS_THRESHOLD);
+    EXPECT_FALSE(client.heartbeat_failed());
+    client.stop();
+}
+
+TEST(UdpClientLivenessTest, AsyncInitializationFailureLatchesWithoutCallback)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    asio::ip::udp::socket sink(io, asio::ip::udp::v4());
+    sink.bind(asio::ip::udp::endpoint(asio::ip::udp::v4(), 0));
+    aqua::net::UdpClient client(io);
+    ASSERT_TRUE(client.set_remote("127.0.0.1", sink.local_endpoint().port()).has_value());
+    ASSERT_TRUE(client.start_receive(4, [](std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::byte>) { }).has_value());
+    std::atomic<unsigned> callbacks { 0 };
+    client.set_test_heartbeat_initialization_failure(true);
+    ASSERT_TRUE(client.start_heartbeat(5151, std::chrono::milliseconds(1),
+        [&](std::uint32_t) noexcept { ++callbacks; }));
+    for (int i = 0; i < 200 && !client.heartbeat_failed(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(client.heartbeat_failed());
+    EXPECT_EQ(callbacks.load(), 0u);
+}
+
 } // namespace

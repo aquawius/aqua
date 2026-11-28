@@ -155,11 +155,12 @@ public:
     // best-effort：连接已断或超时都返回 false，不阻塞退出。
     [[nodiscard]] bool disconnect(std::uint32_t session_id);
 
-    // 启动探活（Connect 成功后调用一次）。重复启动会先停掉旧循环。
+    // 启动探活（Connect 成功后调用一次）。重复启动会先停掉旧循环；start/stop 可并发调用。
+    // failure handler 内不允许直接重启/停止，避免与外部 join 形成锁环。
     void start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,
         KeepaliveHandler on_failure);
 
-    // 停止探活并 join（幂等、noexcept）。析构自动调用。
+    // 停止探活并 join（幂等、noexcept）；handler 内调用是 no-op，当前循环随后自然退出。
     void stop_keepalive() noexcept;
 
     [[nodiscard]] bool is_connected() const noexcept;
@@ -177,12 +178,11 @@ private:
     asio::io_context ioc_;
     std::optional<asio::ip::tcp::socket> socket_;
     std::jthread keepalive_thread_;
-    // 串行化 start/stop_keepalive：ClientRuntime::stop() 为了避开三方锁环，
-    // 在拿 lifecycle_mutex_ **之前**调用 stop_keepalive()，于是监督线程与 UI 线程
-    // 可能同时进来。两边都看到 joinable() 为真、只有一个 join 成功，另一个抛
-    // `std::system_error: thread::join failed: Invalid argument` —— 在 noexcept
-    // 的 stop() 里无人捕获 ⇒ std::terminate（实测 SIGABRT，退出路径必现）。
+    // 串行化 start/stop_keepalive，并覆盖旧线程停止、新线程构造和成员交换的完整生命周期。
+    // ClientRuntime::stop() 在拿 lifecycle_mutex_ 之前调用 stop_keepalive()，监督线程与
+    // UI 线程可能同时进入；持锁可避免对 joinable 线程重复 join 或并发赋值。
     mutable std::mutex keepalive_mutex_;
+    std::atomic<bool> keepalive_handler_active_ { false };
 };
 
 } // namespace aqua::net

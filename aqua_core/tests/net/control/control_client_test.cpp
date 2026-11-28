@@ -4,12 +4,15 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <future>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -184,6 +187,95 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
 
     ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
     EXPECT_EQ(future.get(), net::ControlClient::KeepaliveStatus::SessionGone);
+    client.stop_keepalive();
+}
+
+TEST(ControlClientTest, KeepaliveStartAndStopAreSafeUnderConcurrency)
+{
+    net::ControlClient client;
+    constexpr int worker_count = 4;
+    constexpr int iterations = 64;
+    std::atomic<int> ready { 0 };
+    std::atomic<bool> go { false };
+    std::atomic<int> failures { 0 };
+    std::vector<std::jthread> workers;
+    workers.reserve(worker_count);
+
+    for (int i = 0; i < worker_count; ++i) {
+        workers.emplace_back([&] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            try {
+                for (int n = 0; n < iterations; ++n) {
+                    if ((i + n) % 2 == 0) {
+                        client.start_keepalive(1, std::chrono::hours { 1 },
+                            [](net::ControlClient::KeepaliveStatus) { });
+                    } else {
+                        client.stop_keepalive();
+                    }
+                }
+            } catch (...) {
+                failures.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    while (ready.load(std::memory_order_acquire) != worker_count) {
+        std::this_thread::yield();
+    }
+    go.store(true, std::memory_order_release);
+    workers.clear();
+    client.stop_keepalive();
+    EXPECT_EQ(failures.load(), 0);
+}
+
+TEST(ControlClientTest, KeepaliveHandlerReentrantStartStopCannotDeadlock)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    const auto result = client.connect("client-probe", 0);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(client.disconnect(result->session_id));
+
+    auto promise = std::make_shared<std::promise<void>>();
+    auto future = promise->get_future();
+    client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+        [&, promise](net::ControlClient::KeepaliveStatus) {
+            client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+                [](net::ControlClient::KeepaliveStatus) { });
+            client.stop_keepalive();
+            promise->set_value();
+        });
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
+    client.stop_keepalive();
+}
+
+TEST(ControlClientTest, ThrowingKeepaliveHandlerCannotEscapeWorkerThread)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    const auto result = client.connect("client-probe", 0);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(client.disconnect(result->session_id));
+
+    auto promise = std::make_shared<std::promise<void>>();
+    auto future = promise->get_future();
+    client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+        [promise](net::ControlClient::KeepaliveStatus) {
+            promise->set_value();
+            throw std::runtime_error("keepalive handler failure");
+        });
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
+    // 异常必须被工作线程吞掉并记录；这里 join 正常返回即验证没有跨线程逃逸。
     client.stop_keepalive();
 }
 

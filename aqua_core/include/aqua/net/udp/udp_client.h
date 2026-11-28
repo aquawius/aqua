@@ -105,8 +105,13 @@ public:
     void configure_assembly(std::uint32_t frame_count, std::uint32_t max_frame_bytes,
         std::uint64_t timeout_ns) noexcept;
 
+    // expected_ssrc：ConnectAck 协商的非零 SSRC；非零时首个包起即严格拒绝不匹配。
+    // 0：兼容旧服务端/测试，保留首个合法音频包钉住 SSRC 的回退。
+    // expected_payload_type：协商的 PCM(96)/Opus(97)；0 表示不检查（旧调用兼容）。
+    // PT=98 时钟 marker 不属于协商内容流，始终允许通过身份/尺寸门。
     [[nodiscard]] std::expected<void, NetError> start_receive(std::size_t expected_payload_bytes,
-        FrameHandler on_frame, bool exact_payload = true);
+        FrameHandler on_frame, bool exact_payload = true,
+        std::uint32_t expected_ssrc = 0, std::uint8_t expected_payload_type = 0);
 
     // 启动存活定时器并立即发送首个 heartbeat（须已 set_remote；one-shot，重复调用忽略）。
     // session_id 来自控制面 ConnectAck；handshake_interval 为握手期节奏
@@ -117,6 +122,10 @@ public:
     // 若同步调度 one-shot 安装任务失败则返回 false。
     bool start_heartbeat(std::uint32_t session_id, std::chrono::milliseconds handshake_interval,
         LivenessHandler on_liveness_failure = { });
+
+    // TEST ONLY：令下一次异步心跳初始化失败，用于验证无 liveness 回调时的
+    // heartbeat_failed 锁存与上层轮询裁决。仅可在 start_heartbeat() 前调用。
+    void set_test_heartbeat_initialization_failure(bool fail) noexcept;
 
     // 停止收发、取消 Heartbeat 定时器并关闭 socket（幂等）。停止后不可复用。
     void stop() noexcept;
@@ -207,11 +216,16 @@ private:
         std::atomic<std::uint32_t> heartbeat_session_id { 0 };
         std::chrono::milliseconds handshake_interval { 0 };
         std::atomic<std::uint64_t> heartbeat_ack_generation { 0 };
+        // ACK handler（transport strand）与 miss 记账（heartbeat strand）的提交互斥。
+        // generation_seen/misses/liveness_failed 的检查与更新必须在此锁内一次完成。
+        std::mutex ack_mutex;
         std::uint64_t heartbeat_ack_generation_seen = 0;
+        std::uint32_t heartbeat_ack_misses = 0;
         bool liveness_failed = false;
         LivenessHandler on_liveness_failure;
         std::atomic<bool> heartbeat_stopped { false };
         std::atomic<bool> heartbeat_failed { false };
+        bool test_heartbeat_initialization_failure = false; // TEST ONLY，启动前配置
         std::atomic<std::uint64_t> heartbeat_ack_count { 0 };
         std::atomic<std::uint64_t> heartbeat_handshake_send_attempts { 0 };
         std::atomic<std::uint64_t> audio_frames_accepted { 0 };
@@ -237,7 +251,6 @@ private:
         std::atomic<std::uint64_t> audio_payload_mismatches { 0 };
         std::atomic<std::uint64_t> non_audio_datagrams { 0 };
         std::atomic<std::uint64_t> markers_received { 0 };
-        std::atomic<std::uint32_t> heartbeat_ack_misses { 0 };
         std::atomic<std::uint64_t> heartbeat_ack_miss_events { 0 };
         std::atomic<std::int64_t> last_heartbeat_ack_ms { 0 };
     };

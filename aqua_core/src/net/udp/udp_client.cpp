@@ -56,9 +56,12 @@ void UdpClient::configure_assembly(std::uint32_t frame_count,
 }
 
 std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payload_bytes,
-    FrameHandler on_frame, bool exact_payload)
+    FrameHandler on_frame, bool exact_payload, std::uint32_t expected_ssrc,
+    std::uint8_t expected_payload_type)
 {
-    if (expected_payload_bytes == 0 || !on_frame) {
+    if (expected_payload_bytes == 0 || !on_frame
+        || (expected_payload_type != 0 && expected_payload_type != kRtpPayloadTypePcm
+            && expected_payload_type != kRtpPayloadTypeOpus)) {
         log_error("event=udp.receive_start_rejected reason=invalid_payload_or_handler");
         return std::unexpected(NetError::InvalidArgument);
     }
@@ -89,6 +92,11 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         log_warn("event=udp.receive_start_ignored reason=already_started");
         return std::unexpected(NetError::AlreadyStarted);
     }
+    // 协商 SSRC 在收包开始前钉住：错误首包不能抢先成为流身份。0 保留旧服务端回退。
+    if (expected_ssrc != 0) {
+        st->expected_rtp_ssrc.store(expected_ssrc, std::memory_order_relaxed);
+        st->rtp_ssrc_valid.store(true, std::memory_order_relaxed);
+    }
     auto handler = std::make_shared<FrameHandler>(std::move(on_frame));
     const std::weak_ptr<State> weak_st = st;
     const auto local_endpoint = st->transport->local_endpoint();
@@ -97,7 +105,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
         expected_payload_bytes,
         format_host_port(remote.address().to_string(), remote.port()));
     const auto started = st->transport->start_receive(
-        [weak_st, expected_payload_bytes, exact_payload, handler,
+        [weak_st, expected_payload_bytes, exact_payload, expected_payload_type, handler,
             drop_logged = false, last_drop_log_ns = std::int64_t { 0 },
             ssrc_logged = false, last_ssrc_log_ns = std::int64_t { 0 }](
             const asio::ip::udp::endpoint& sender, std::span<const std::byte> data) mutable {
@@ -121,7 +129,15 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                         std::lock_guard lock(st->learned_mutex);
                         st->learned_peer_endpoint = sender;
                     }
-                    st->heartbeat_ack_generation.fetch_add(1, std::memory_order_acq_rel);
+                    {
+                        // 与 account_ack_miss() 同一把锁：ACK 到达与清零/失败提交
+                        // 不能交错，否则陈旧的无 ACK 判断会制造假 miss。
+                        std::lock_guard lock(st->ack_mutex);
+                        st->heartbeat_ack_generation.fetch_add(1, std::memory_order_acq_rel);
+                        st->heartbeat_ack_generation_seen = st->heartbeat_ack_generation.load(
+                            std::memory_order_acquire);
+                        st->heartbeat_ack_misses = 0;
+                    }
                     st->heartbeat_ack_count.fetch_add(1, std::memory_order_relaxed);
                     if (aqua::log_level_enabled(aqua::LogLevel::Debug)) {
                         log_debug_fmt("event=udp.heartbeat_ack session=0x{:08X} peer={}",
@@ -159,8 +175,15 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             //   2. 来源 learned endpoint，或 SSRC 命中已钉住流（server 上游重定向：
             //      IPv6 临时地址轮换/网卡/VPN 抖动时源地址会变，重锁后继续接受）。
             // 分片包的 payload 必然小于整帧，尺寸校验交给组装器（它按总长判）。
-            // 时钟 marker 零负载、单分片（decode 已保证），不适用音频尺寸门，直接放行
-            // 到下方 SSRC 校验后再分流。
+            // 时钟 marker 零负载、单分片（decode 已保证），不适用内容 PT/音频尺寸门，
+            // 直接放行到下方 SSRC 校验后再分流。
+            if (!frame->is_clock_marker() && expected_payload_type != 0
+                && frame->payload_type() != expected_payload_type) {
+                st->unexpected_sender_datagrams.fetch_add(1, std::memory_order_relaxed);
+                log_trace_fmt("event=udp.audio_ignored reason=unexpected_payload_type pt={} expected_pt={}",
+                    frame->payload_type(), expected_payload_type);
+                return;
+            }
             const bool payload_ok = frame->is_clock_marker()
                 || frame->fragment_count() > 1
                 || (exact_payload
@@ -296,13 +319,22 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             std::uint64_t frame_media_frame = 0; // 无组装器 = 无 exact media（旧路径）
             std::uint32_t frame_timestamp = 0;
             std::span<const std::byte> frame_payload;
+            std::uint64_t frame_arrival_ns = arrival_ns;
             bool have_frame = false;
             if (st->assembler.has_value()) {
                 if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
+                    // PCM 定长校验必须针对重组后的总长，不能只看单个分片。
+                    if (exact_payload && assembled->payload.size() != expected_payload_bytes) {
+                        st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
+                        log_debug_fmt("event=udp.audio_dropped reason=assembled_payload_mismatch expected={} actual={}",
+                            expected_payload_bytes, assembled->payload.size());
+                        return;
+                    }
                     frame_sequence = assembled->frame_index;
                     frame_media_frame = assembled->media_frame;
                     frame_timestamp = assembled->timestamp;
                     frame_payload = assembled->payload;
+                    frame_arrival_ns = assembled->arrival_ns;
                     have_frame = true;
                 }
                 (void)st->assembler->expire(arrival_ns);
@@ -321,7 +353,7 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             if (st->arrival_observer) {
                 try {
                     st->arrival_observer(frame_sequence,
-                        frame_timestamp, pkt_ssrc, arrival_ns);
+                        frame_timestamp, pkt_ssrc, static_cast<std::int64_t>(frame_arrival_ns));
                 } catch (const std::exception& e) {
                     log_error_fmt("event=udp.arrival_observer_failed err=\"{}\"",
                         aqua::log_quote(format_exception_message(e)));
@@ -363,6 +395,14 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
     return started;
 }
 
+void UdpClient::set_test_heartbeat_initialization_failure(bool fail) noexcept
+{
+    if (state_->heartbeat_started.load(std::memory_order_acquire)) {
+        return;
+    }
+    state_->test_heartbeat_initialization_failure = fail;
+}
+
 bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseconds handshake_interval,
     LivenessHandler on_liveness_failure)
 {
@@ -399,11 +439,17 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
                     log_error("event=udp.heartbeat_start_rejected reason=remote_not_set");
                     return;
                 }
+                if (st->test_heartbeat_initialization_failure) {
+                    throw std::runtime_error("injected heartbeat initialization failure");
+                }
                 st->heartbeat_session_id.store(session_id, std::memory_order_release);
                 st->handshake_interval = handshake_interval;
-                st->heartbeat_ack_generation_seen = st->heartbeat_ack_generation.load(std::memory_order_acquire);
-                st->heartbeat_ack_misses.store(0, std::memory_order_release);
-                st->liveness_failed = false;
+                {
+                    std::lock_guard lock(st->ack_mutex);
+                    st->heartbeat_ack_generation_seen = st->heartbeat_ack_generation.load(std::memory_order_acquire);
+                    st->heartbeat_ack_misses = 0;
+                    st->liveness_failed = false;
+                }
                 st->on_liveness_failure = std::move(on_liveness_failure);
                 st->last_heartbeat_ack_ms.store(0, std::memory_order_release);
                 st->heartbeat_timer = std::make_unique<asio::steady_timer>(st->strand);
@@ -492,46 +538,37 @@ bool UdpClient::post_on_receive_strand(std::function<void()> task)
 
 void UdpClient::account_ack_miss(const std::shared_ptr<State>& state, std::uint32_t threshold)
 {
-    // miss 计数只有一份原子状态（strand 直接读写 relaxed，串行执行域保证
-    // 顺序；外部诊断读同一原子，无需镜像同步）。ACK handler 在 transport strand、
-    // 本函数在 heartbeat strand，两个 strand 可能并发，因此首次 generation 检查
-    // 与 miss+1 之间不是原子事务。
-    const auto generation_before = state->heartbeat_ack_generation.load(std::memory_order_acquire);
-    if (generation_before == state->heartbeat_ack_generation_seen) {
-        const auto misses = state->heartbeat_ack_misses.fetch_add(1, std::memory_order_relaxed) + 1;
-
-        // ACK 可能在首次检查后、miss 提交前到达。提交前再查一次：若 generation
-        // 已变，这次“无 ACK”判断就是陈旧的，必须回滚 miss 且不能触发失败回调。
-        // 不回滚已经锁存的终态失败；只有本次尚未提交的 threshold 判断被抑制。
-        const auto generation_after = state->heartbeat_ack_generation.load(std::memory_order_acquire);
-        if (generation_after != generation_before) {
-            state->heartbeat_ack_generation_seen = generation_after;
-            state->heartbeat_ack_misses.store(0, std::memory_order_relaxed);
-            log_trace("event=udp.heartbeat_ack_observed misses_reset=true reason=ack_during_miss_commit");
-            return;
-        }
-
-        state->heartbeat_ack_miss_events.fetch_add(1, std::memory_order_relaxed);
-        log_trace_fmt("event=udp.heartbeat_miss consecutive={} threshold={}", misses, threshold);
-        if (!state->liveness_failed && misses >= threshold) {
-            state->liveness_failed = true;
-            // 对外锁存同步镜像：heartbeat_failed() 是 strand 外可见的唯一失败信号
-            // （诊断快照与上层轮询都读它），miss 触发与调度异常在此汇合。
-            state->heartbeat_failed.store(true, std::memory_order_release);
-            if (state->on_liveness_failure) {
-                try {
-                    state->on_liveness_failure(misses);
-                } catch (const std::exception& e) {
-                    log_error_fmt("event=udp.liveness_handler_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
-                } catch (...) {
-                    log_error("event=udp.liveness_handler_failed reason=unknown_exception");
-                }
+    std::uint32_t misses = 0;
+    bool notify_failure = false;
+    {
+        // ACK handler 与 heartbeat tick 分属两个 strand。generation 检查、miss
+        // 提交、liveness 锁存必须是一个事务，不能靠二次检查后回滚。
+        std::lock_guard lock(state->ack_mutex);
+        const auto generation = state->heartbeat_ack_generation.load(std::memory_order_acquire);
+        if (generation == state->heartbeat_ack_generation_seen) {
+            misses = ++state->heartbeat_ack_misses;
+            state->heartbeat_ack_miss_events.fetch_add(1, std::memory_order_relaxed);
+            log_trace_fmt("event=udp.heartbeat_miss consecutive={} threshold={}", misses, threshold);
+            if (!state->liveness_failed && misses >= threshold) {
+                state->liveness_failed = true;
+                state->heartbeat_failed.store(true, std::memory_order_release);
+                notify_failure = true;
             }
+        } else {
+            state->heartbeat_ack_generation_seen = generation;
+            state->heartbeat_ack_misses = 0;
+            log_trace("event=udp.heartbeat_ack_observed misses_reset=true");
         }
-    } else {
-        state->heartbeat_ack_generation_seen = generation_before;
-        state->heartbeat_ack_misses.store(0, std::memory_order_relaxed);
-        log_trace("event=udp.heartbeat_ack_observed misses_reset=true");
+    }
+    // 上层回调可能重入/阻塞，且只能触发一次；释放 ACK 锁后调用。
+    if (notify_failure && state->on_liveness_failure) {
+        try {
+            state->on_liveness_failure(misses);
+        } catch (const std::exception& e) {
+            log_error_fmt("event=udp.liveness_handler_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
+        } catch (...) {
+            log_error("event=udp.liveness_handler_failed reason=unknown_exception");
+        }
     }
 }
 
@@ -676,7 +713,8 @@ std::uint64_t UdpClient::heartbeat_ack_count() const noexcept
 
 std::uint32_t UdpClient::consecutive_heartbeat_ack_misses() const noexcept
 {
-    return state_->heartbeat_ack_misses.load(std::memory_order_acquire);
+    std::lock_guard lock(state_->ack_mutex);
+    return state_->heartbeat_ack_misses;
 }
 
 std::int64_t UdpClient::heartbeat_ack_age_ms() const noexcept

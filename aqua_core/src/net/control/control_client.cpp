@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstring>
+#include <exception>
 #include <utility>
 
 namespace aqua::net {
@@ -62,6 +63,20 @@ namespace {
             done += n;
         }
         return { };
+    }
+
+    void invoke_keepalive_handler(ControlClient::KeepaliveHandler& handler,
+        ControlClient::KeepaliveStatus status, std::atomic<bool>& handler_active) noexcept
+    {
+        handler_active.store(true, std::memory_order_release);
+        try {
+            handler(status);
+        } catch (const std::exception& error) {
+            log_error_fmt("event=control.keepalive_handler_failed err=\"{}\"", aqua::log_quote(error.what()));
+        } catch (...) {
+            log_error_fmt("event=control.keepalive_handler_failed err=\"unknown\"");
+        }
+        handler_active.store(false, std::memory_order_release);
     }
 
     void set_io_timeouts(asio::ip::tcp::socket& socket, std::uint32_t ms) noexcept
@@ -311,69 +326,98 @@ bool ControlClient::disconnect(std::uint32_t session_id)
 void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,
     KeepaliveHandler on_failure)
 {
-    stop_keepalive();
+    if (keepalive_handler_active_.load(std::memory_order_acquire)) {
+        log_warn("event=control.keepalive_restart_rejected reason=handler_active");
+        return;
+    }
     if (interval.count() <= 0) {
         interval = std::chrono::milliseconds { 1000 };
     }
-    keepalive_thread_ = std::jthread(
+    // 旧线程的停止、新线程的构造与成员交换全程持锁。先构造临时 jthread，
+    // 避免把新线程直接赋给仍 joinable 的成员而触发 std::terminate。
+    const std::lock_guard lock(keepalive_mutex_);
+    if (keepalive_thread_.joinable()) {
+        abort_request_.store(true, std::memory_order_relaxed);
+        keepalive_thread_.request_stop();
+        if (keepalive_thread_.get_id() == std::this_thread::get_id()) {
+            // 回调内重启：不能 join 自身，交给当前线程返回后自然结束。
+            keepalive_thread_.detach();
+        } else {
+            keepalive_thread_.join();
+        }
+    }
+    abort_request_.store(false, std::memory_order_relaxed);
+    std::jthread replacement(
         [this, session_id, interval, on_failure = std::move(on_failure)](
             std::stop_token stop) mutable {
-            std::uint32_t misses = 0;
-            while (!stop.stop_requested()) {
-                // 可中断等待：stop 最多延迟一个 50ms 切片被观察到。
-                const auto deadline = std::chrono::steady_clock::now() + interval;
-                while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
-                }
-                if (stop.stop_requested()) {
-                    return;
-                }
-                KeepaliveRequest request_msg;
-                request_msg.session_id = session_id;
-                const auto reply = request(encode_message(request_msg));
-                const auto fail_transport = [&]() {
-                    if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
-                        log_warn_fmt("event=control.keepalive_dead misses={}", misses);
-                        on_failure(KeepaliveStatus::TransportDead);
-                        return true;
+            try {
+                std::uint32_t misses = 0;
+                while (!stop.stop_requested()) {
+                    // 可中断等待：stop 最多延迟一个 50ms 切片被观察到。
+                    const auto deadline = std::chrono::steady_clock::now() + interval;
+                    while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
                     }
-                    return false;
-                };
-                if (!reply) {
-                    if (fail_transport()) {
+                    if (stop.stop_requested()) {
                         return;
                     }
-                    continue;
-                }
-                const auto frame = split_frame(*reply);
-                KeepaliveAck ack;
-                if (!frame || frame->type != MessageType::KeepaliveAck
-                    || !decode_message(frame->body, ack)) {
-                    // 畸形/错误类型的成功 IO 仍是控制面失败证据，不能清零 misses。
-                    if (fail_transport()) {
+                    KeepaliveRequest request_msg;
+                    request_msg.session_id = session_id;
+                    const auto reply = request(encode_message(request_msg));
+                    const auto fail_transport = [&]() {
+                        if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
+                            log_warn_fmt("event=control.keepalive_dead misses={}", misses);
+                            invoke_keepalive_handler(on_failure, KeepaliveStatus::TransportDead,
+                                keepalive_handler_active_);
+                            return true;
+                        }
+                        return false;
+                    };
+                    if (!reply) {
+                        if (fail_transport()) {
+                            return;
+                        }
+                        continue;
+                    }
+                    const auto frame = split_frame(*reply);
+                    KeepaliveAck ack;
+                    if (!frame || frame->type != MessageType::KeepaliveAck
+                        || !decode_message(frame->body, ack)) {
+                        // 畸形/错误类型的成功 IO 仍是控制面失败证据，不能清零 misses。
+                        if (fail_transport()) {
+                            return;
+                        }
+                        continue;
+                    }
+                    if (ack.status != StatusCode::Ok) {
+                        if (fail_transport()) {
+                            return;
+                        }
+                        continue;
+                    }
+                    if (!ack.session_valid) {
+                        log_warn("event=control.keepalive_session_gone");
+                        invoke_keepalive_handler(on_failure, KeepaliveStatus::SessionGone,
+                            keepalive_handler_active_);
                         return;
                     }
-                    continue;
+                    misses = 0;
+                    log_trace_fmt("event=control.keepalive_ok session=0x{:08X}", session_id);
                 }
-                if (ack.status != StatusCode::Ok) {
-                    if (fail_transport()) {
-                        return;
-                    }
-                    continue;
-                }
-                if (!ack.session_valid) {
-                    log_warn("event=control.keepalive_session_gone");
-                    on_failure(KeepaliveStatus::SessionGone);
-                    return;
-                }
-                misses = 0;
-                log_trace_fmt("event=control.keepalive_ok session=0x{:08X}", session_id);
+            } catch (const std::exception& error) {
+                log_error_fmt("event=control.keepalive_failed err=\"{}\"", aqua::log_quote(error.what()));
+            } catch (...) {
+                log_error_fmt("event=control.keepalive_failed err=\"unknown\"");
             }
         });
+    keepalive_thread_.swap(replacement);
 }
 
 void ControlClient::stop_keepalive() noexcept
 {
+    if (keepalive_handler_active_.load(std::memory_order_acquire)) {
+        return;
+    }
     const std::lock_guard lock(keepalive_mutex_);
     if (!keepalive_thread_.joinable()) {
         return;
@@ -381,7 +425,9 @@ void ControlClient::stop_keepalive() noexcept
     abort_request_.store(true, std::memory_order_relaxed);
     keepalive_thread_.request_stop();
     if (keepalive_thread_.get_id() == std::this_thread::get_id()) {
-        return; // 自 join 守卫：由外部 stop/析构回收
+        // 自 join 会抛 system_error；detach 后由当前线程自然退出，成员不再 joinable。
+        keepalive_thread_.detach();
+        return;
     }
     keepalive_thread_.join();
 }
