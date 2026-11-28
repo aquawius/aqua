@@ -409,7 +409,8 @@ void ClientSession::worker_main(SessionConfig config)
             }
             const int delay_s = reconnect_backoff_seconds(config.reconnect_delay_s, reconnect_attempt);
             publish(UiPhase::Reconnecting,
-                "会话中断，" + std::to_string(delay_s) + " 秒后重连（第 "
+                "会话中断" + (last_failure.empty() ? std::string() : "（" + last_failure + "）")
+                    + "，" + std::to_string(delay_s) + " 秒后重连（第 "
                     + std::to_string(reconnect_attempt) + "/" + std::to_string(kMaxReconnectAttempts)
                     + " 次）");
             sleep_interruptible(stop_requested_, std::chrono::seconds(delay_s));
@@ -660,6 +661,7 @@ void ClientSession::worker_main(SessionConfig config)
             publish(UiPhase::Failed, terminal_detail);
             break;
         }
+        last_failure = terminal_detail;
         ++reconnect_attempt; // 回到循环顶部，走重连等待
     }
     } catch (const std::exception& e) {
