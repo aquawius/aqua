@@ -676,15 +676,17 @@ void draw_config_card(ServerUiState& s)
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##tcp_port", s.tcp_port, sizeof(s.tcp_port),
             ImGuiInputTextFlags_CharsDecimal);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("控制面端口，客户端「连接」页填的就是它。默认 50051。");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("控制面端口，客户端「连接」页填的就是它。默认 50051。\n"
+                              "服务运行中只读，停止服务后可修改。");
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##udp_port", s.udp_port, sizeof(s.udp_port),
             ImGuiInputTextFlags_CharsDecimal);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("数据面 UDP 端口，IPv4 与 IPv6 共用。默认 50051（与控制面同号）。");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("数据面 UDP 端口，IPv4 与 IPv6 共用。默认 50051（与控制面同号）。\n"
+                              "服务运行中只读，停止服务后可修改。");
         }
         ImGui::EndTable();
     }
@@ -890,6 +892,14 @@ void draw_config_card(ServerUiState& s)
     }
     ImGui::PopFont();
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (snap.phase == ServerPhase::Stopping) {
+            ImGui::SetTooltip("正在停止服务，请等待当前会话与音频设备释放。");
+        } else {
+            ImGui::SetTooltip(running ? "停止采集并断开所有客户端；当前会话参数会在停止后解锁。"
+                                      : "按当前参数启动采集与 UDP 服务；运行中的参数不可修改。");
+        }
+    }
 
     // ---- 错误行：在大按钮的下面开一行，不放在卡片顶部 ----
     // 表单校验失败（form_error）与运行时启动失败/降级终止（status_detail）共用
@@ -1718,6 +1728,9 @@ void draw_appearance_tab(ServerUiState& s)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::SliderInt("##font_size", &s.font_size, 12, 24, "%d px");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("只改变界面文字大小，不改变窗口布局比例或运行日志字号。");
+    }
     ImGui::TextDisabled("12 – 24 px，改动即时生效。");
 
     ImGui::SeparatorText("运行日志");
@@ -1746,8 +1759,16 @@ void draw_appearance_tab(ServerUiState& s)
         }
         ImGui::EndCombo();
     }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("设置 core 的最低记录级别，同时过滤运行日志面板。\n"
+                          "Debug 信息更多，但日志刷新和文件占用也更高。");
+    }
     ImGui::SameLine(0.0f, 24.0f);
     ImGui::Checkbox("自动滚动", &s.log.autoscroll);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("跟随尾部：有新日志且正停在底部时自动滚到底；\n"
+                          "手动上滚会暂停跟随，回到底部即恢复。");
+    }
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("日志字号");
@@ -1793,6 +1814,9 @@ void draw_appearance_tab(ServerUiState& s)
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
         save_server_settings(s); // 重置也要落盘，否则下次启动又回到旧值
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("恢复外观与运行日志的默认值；不会修改服务参数或当前会话。");
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -1968,6 +1992,10 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputInt("##adv_rate", &s.sample_rate, 100, 1000);
             s.sample_rate = std::clamp(s.sample_rate, 1, 768000);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("显式采集格式的采样率；设备不支持时启动会失败。\n"
+                                  "Opus 会话会由采集侧自动重采样到 48 kHz。");
+            }
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1977,6 +2005,10 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputInt("##adv_ch", &s.channels, 0, 0);
             s.channels = std::clamp(s.channels, 1, s.codec_index == 1 ? 2 : 64);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("显式采集格式的声道数；PCM 支持 1–64，Opus 支持 1–2。\n"
+                                  "设备不支持时启动会失败。");
+            }
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1999,6 +2031,10 @@ void draw_advanced_tab(ServerUiState& s)
                     ImGui::EndDisabled();
                 }
                 ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("显式采集格式的样本编码；Opus 只接受 PCM S16LE / F32LE。\n"
+                                  "设备不支持时启动会失败，不会静默换格式。");
             }
             ImGui::EndTable();
         }
@@ -2303,7 +2339,7 @@ void draw_about_window(ServerUiState& s)
         }
         ImGui::Text("Aqua Server");
         ImGui::TextDisabled("v%s（%s）", AQUA_SERVER_CLI_VERSION, AQUA_GIT_HASH);
-        ImGui::TextDisabled("局域网音频共享服务端");
+        ImGui::TextDisabled("音频流共享服务端");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
         // 与 client 的关于窗同一份清单、同一种排法（两列等宽、只列组件名）：
@@ -2338,6 +2374,11 @@ void draw_about_window(ServerUiState& s)
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
         ImGui::SeparatorText("项目");
         ImGui::TextLinkOpenURL("GitHub", "https://github.com/aquawius/aqua");
+        ImGui::SameLine();
+        ImGui::TextLinkOpenURL("问题反馈", "https://github.com/aquawius/aqua/issues");
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::TextWrapped("安全提示：Aqua 的 UDP 心跳没有认证，音频也未加密；"
+                           "请勿将服务端直接暴露到公网。");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
         if (ImGui::Button("关闭", ImVec2(-FLT_MIN, 0.0f))) {
             s.show_about = false;

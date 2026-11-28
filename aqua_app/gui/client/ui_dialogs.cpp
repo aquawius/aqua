@@ -118,6 +118,9 @@ void draw_appearance_tab(UiState& s)
     if (ImGui::SliderInt("##font_size", &s.font_size, 12, 24, "%d px")) {
         // 拖动即改；main 循环每帧写 style.FontSizeBase，惰性烘焙即时生效。
     }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("只改变界面文字大小，不改变窗口布局比例或运行日志字号。");
+    }
     ImGui::TextDisabled("12 – 24 px，改动即时生效。");
 
     ImGui::SeparatorText("运行日志");
@@ -145,8 +148,16 @@ void draw_appearance_tab(UiState& s)
         }
         ImGui::EndCombo();
     }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("设置 core 的最低记录级别，同时过滤运行日志面板。\n"
+                          "Debug 信息更多，但日志刷新和文件占用也更高。");
+    }
     ImGui::SameLine(0.0f, 24.0f);
     ImGui::Checkbox("自动滚动", &s.log_autoscroll);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("跟随尾部：有新日志且正停在底部时自动滚到底；\n"
+                          "手动上滚会暂停跟随，回到底部即恢复。");
+    }
 
     // 日志字号按用户 2026-10-18 要求从日志工具栏移到这里：日志是长期盯的东西，
     // 调好了不该在主界面常年占一个控件的位置。
@@ -201,6 +212,9 @@ void draw_appearance_tab(UiState& s)
         s.frame_rate_mode = 0;
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
         save_settings(s); // 重置也要落盘，否则下次启动又回到旧值
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("恢复外观与运行日志的默认值；不会修改连接、播放参数或当前会话。");
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -406,11 +420,16 @@ void draw_advanced_tab(UiState& s)
     if (ImGui::Checkbox("自定义预设参数", &custom)) {
         set_custom_config(s, custom); // 开启那刻把当前档位的显式值抄进 playout_custom
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (locked) {
+            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能修改。");
+        } else {
+            ImGui::SetTooltip("开启后使用下方逐项设置的值；关闭后恢复当前网络预设的整组参数。\n"
+                              "改动于下次连接生效。");
+        }
+    }
     if (locked) {
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能修改。");
-        }
     }
 
     const float reset_w = ImGui::CalcTextSize("重置为档位值").x + st.FramePadding.x * 2.0f;
@@ -423,6 +442,15 @@ void draw_advanced_tab(UiState& s)
     }
     if (!s.custom_config || locked) {
         ImGui::EndDisabled();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (locked) {
+            ImGui::SetTooltip("连接中：播放参数已在建连时固定，断开后才能修改。");
+        } else if (!s.custom_config) {
+            ImGui::SetTooltip("先勾选「自定义预设参数」，才能把逐项修改恢复为当前档位值。");
+        } else {
+            ImGui::SetTooltip("丢弃自定义修改，恢复当前网络预设的整组参数。");
+        }
     }
 
     const PlayoutParams effective = s.custom_config
@@ -551,19 +579,19 @@ void draw_advanced_tab(UiState& s)
     }
 
     ImGui::Checkbox("速率控制", &s.playout_rate_control);
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("开表示连续速率执行器修正播放时钟与媒体时钟的缓慢漂移（默认）。\n"
                           "关表示恒等路径，播放字节与存入字节完全一致（CLI 的 --disable-rate-control）。");
     }
 
     ImGui::Checkbox("掩盖", &s.playout_concealment);
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("开表示缺帧时用真实历史 + 时间包络合成 PCM，Opus 走解码器 PLC（默认）。\n"
                           "关表示 PCM 与 Opus 掩盖都不执行，缺帧直接静音（--disable-concealment）。");
     }
 
     ImGui::Checkbox("拼接淡入淡出", &s.playout_splice);
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("开表示 DROP / FILL / 掩盖进出做 1.33ms 交叉淡入淡出（默认）。\n"
                           "关表示整包硬拼接（--disable-splice）。");
     }
@@ -574,7 +602,7 @@ void draw_advanced_tab(UiState& s)
     ImGui::SetNextItemWidth(120.0f);
     ImGui::InputInt("##pb_frames", &s.playback_buffer_frames, 0, 0);
     s.playback_buffer_frames = std::clamp(s.playback_buffer_frames, 0, 8192);
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 表示 设备允许的最小周期，默认）。\n"
                           "这是音频层缓冲，不是链路层的网络分包粒度。");
     }
@@ -589,7 +617,7 @@ void draw_advanced_tab(UiState& s)
     if (!std::isfinite(s.endpoint_padding_periods)) {
         s.endpoint_padding_periods = 1.5;
     }
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("WASAPI 端点缓冲水位（引擎周期倍数，默认 1.5）。\n"
                           "<=0 表示 灌满端点（旧行为）；正值钳到 [1 周期, 端点缓冲]。");
     }
@@ -713,10 +741,10 @@ void draw_about_window(UiState& s)
             ImGui::CloseCurrentPopup();
         }
         // 正经开源项目的"关于"：名字 / 版本 / 一句话定位 / 用到的开源组件（可点）/
-        // 仓库与 issue 入口。不写阶段说明，不塞括注。
+        // 仓库与问题反馈入口。不写阶段说明，不塞括注。
         ImGui::Text("Aqua Client");
         ImGui::TextDisabled("v%s（%s）", AQUA_CLIENT_CLI_VERSION, AQUA_GIT_HASH);
-        ImGui::TextDisabled("局域网音频共享客户端");
+        ImGui::TextDisabled("音频流共享客户端");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
         ImGui::SeparatorText("开源组件");
@@ -750,11 +778,14 @@ void draw_about_window(UiState& s)
         }
 
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        // 项目区只留仓库入口（用户 2026-10-18）：点它跳到 GitHub 项目主页，
-        // issue / 文档从仓库里走，不在关于窗里再开一串链接。
         ImGui::SeparatorText("项目");
         ImGui::TextLinkOpenURL("GitHub", "https://github.com/aquawius/aqua");
+        ImGui::SameLine();
+        ImGui::TextLinkOpenURL("问题反馈", "https://github.com/aquawius/aqua/issues");
 
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::TextWrapped("安全提示：Aqua 的 UDP 心跳没有认证，音频也未加密；"
+                           "请勿将服务端直接暴露到公网。");
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
         if (ImGui::Button("关闭", ImVec2(-FLT_MIN, 0.0f))) {
             s.show_about = false;

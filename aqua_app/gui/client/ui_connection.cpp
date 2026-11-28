@@ -699,6 +699,13 @@ void draw_connection_card(UiState& s)
         s.settings_tab = kSettingsAdvanced; // 请求位：设置框这次直接落高级 tab
         s.show_settings = true;
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (locked) {
+            ImGui::SetTooltip("可以查看当前参数；连接中不能修改，断开后才能编辑。");
+        } else {
+            ImGui::SetTooltip("打开 设置 → 高级，调整流请求、播放缓冲和容错选项。");
+        }
+    }
 
     // 流请求摘要：组合框在「设置 → 高级」，这里只显示当前意图，用户不用打开
     // 设置就知道下一次连接会请求什么。
