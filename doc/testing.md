@@ -8,13 +8,13 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1109/1109**（Debug/Release 各 1109 个注册用例） |
+| 用例数 | **1113/1113**（Debug/Release 各 1113 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
-| 运行方式 | 串行运行与 `-j6` 并行运行均通过 |
-| 记录时点 | 发布前细扫与清理（UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等，+7 = 1109），2026-11-28；此前 P1 安全收尾（JNI 错误截断、SourceClockTracker 并发发布、播放启动事件归属与旧世代过滤，+4 = 1102），2026-11-28；此前 min-envelope 漂移/±300ppm 速率权限（用户提交 1bea1e5b）与源时间线跳变回归（+1 = 1097），2026-11-27；此前 audit hardening（块环时间戳/并发、漂移阶跃、控制握手超时/连接上限，+5 = 1091），2026-11-25；此前：音频默认值收口（默认值来源测试 +1 = 1084），2026-11-25；此前：Android/C API v3 重构（C API 用例 19 → 11，−8；其余不变），2026-11-24；此前：PCM 亚槽洞模板顺序修复 +4（48k/10/20ms 洞前模板相关、开播 <10ms 历史与 over-cap、亚槽洞恢复 seam、立体声共享增益），2026-11-24；此前：PCM 掩盖模板收口（最近 10ms）+1、cap 毫秒→帧统一 llround；PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3；手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
+| 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
+| 记录时点 | GUI 设置持久化与错误反馈回归（自动建父目录、Unicode 环境根/读写、原子替换、父路径阻塞、替换失败保留旧文件并清理临时文件，+4 = 1113），2026-11-28；此前发布前细扫与清理（UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等，+7 = 1109），2026-11-28；此前 P1 安全收尾（JNI 错误截断、SourceClockTracker 并发发布、播放启动事件归属与旧世代过滤，+4 = 1102），2026-11-28；此前 min-envelope 漂移/±300ppm 速率权限（用户提交 1bea1e5b）与源时间线跳变回归（+1 = 1097），2026-11-27；此前 audit hardening（块环时间戳/并发、漂移阶跃、控制握手超时/连接上限，+5 = 1091），2026-11-25；此前：音频默认值收口（默认值来源测试 +1 = 1084），2026-11-25；此前：Android/C API v3 重构（C API 用例 19 → 11，−8；其余不变），2026-11-24；此前：PCM 亚槽洞模板顺序修复 +4（48k/10/20ms 洞前模板相关、开播 <10ms 历史与 over-cap、亚槽洞恢复 seam、立体声共享增益），2026-11-24；此前：PCM 掩盖模板收口（最近 10ms）+1、cap 毫秒→帧统一 llround；PCM 掩盖质量基线（P0）+6、时间域 PCM 掩盖（P1）+4、PCM 历史环按采样率换算（40ms）+3；手工 floor target 收口为 u64-only（+1）；server CLI/codec 能力扩展 +11；默认流可表达性与协商回退修复 +11；P0 毫秒→微秒共享换算 / finite 校验 +13；ms-unit 清理 P2（客户端 ptime 毫秒口径）+4；P3（stall 门毫秒权威口径）+7；ms-unit 清理 P4（固定 target 毫秒权威口径）+17；C API v2（`create_ex` / present 位图 / 毫秒映射）+7；Android JNI v2 毫秒负载映射 +4 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API v3 用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1109 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1113 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -32,8 +32,8 @@ ctest --preset windows-x64-debug
 Release 把 `debug` 换成 `release`。常用变体：
 
 ```powershell
-# 全量并行（基线同时要求串行与 6 路并行通过）
-ctest --preset windows-x64-debug -j6
+# 全量并行（基线同时要求串行与 4 路并行通过）
+ctest --preset windows-x64-debug -j4
 
 # 按套件/用例名过滤（正则）
 ctest --preset windows-x64-debug -R PlayoutStopgapTest --output-on-failure
@@ -96,6 +96,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_wasapi_playback_tests` | WASAPI 回放、引擎周期、端点水位、MMCSS、stop/start | 仅 Windows；无设备时 SKIP |
 | `aqua_capi_test` | C API 版本/枚举名、单一 config 的校验与字段装配、JNI 数值负载（长度/整数/范围/设备 id）、生命周期与 last_error、5 组快照 field_count、null handle 防护 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
 | `aqua_cli_contract_tests` | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项 | `AQUA_BUILD_APPS=ON` |
+| `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
 | `aqua_udp_impair_test` | 损伤引擎确定性、控制命令解析、relay 集成 | host-only；需 `AQUA_BUILD_APPS=ON` |
 
 所有测试目标都经 `gtest_discover_tests` 注册。目标之间各自独立进程；除 logger tee 回归用的
@@ -334,16 +335,16 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   冒烟 + 编译期 `static_assert`。配置负载的**装配逻辑**已抽到 host 可编译的
   `aqua_capi_jni_config.h`，由 `aqua_capi_test` 覆盖；但 `nativeCreate` 的 JNI 调用本身
   仍只在 Android 编译，真机 smoke（流协商、PCM/Opus、重连、设备切换）仍是手动项。
-- **GUI**：`aqua_client_gui` / `aqua_server_gui` 没有测试目标；`aqua_server_gui` 复用
-  CLI parser（parser 契约由 `aqua_cli_contract_tests` 覆盖），`aqua_client_gui` 自维护
-  表单与设置映射。GUI 的会话线程、控制 tick、设置 IO、渲染与设备交互**没有自动化
-  覆盖**。`aqua_server_gui` 与 `aqua_client_gui` 的控制 tick 都已移到专用 jthread；客户端 GUI
-  的设备切换请求也由该线程执行。客户端 GUI 的服务端/播放参数在
-  `settings_version=3` 中全部为显式毫秒值（F 不进入 GUI）；验证方式是 Debug/Release
-  构建 `aqua_client_gui`，用 `AQUA_GUI_DEMO=1` + `AQUA_GUI_SCREENSHOT` 预览
-  「连接 / 统计 / 高级」，再用真实 `aqua_server_cli` + `AQUA_GUI_AUTOCONNECT=1`
-  验证连接/协商/播放。服务端 GUI 的毫秒口径迁移同样用 `AQUA_GUI_AUTOSTART=1` +
-  截图验证。
+- **GUI**：`aqua_gui_settings_tests` 覆盖两个 GUI 共用的设置 IO（目录创建、Unicode 路径、
+  原子替换与失败保护）；`aqua_server_gui` 复用 CLI parser（parser 契约由
+  `aqua_cli_contract_tests` 覆盖），`aqua_client_gui` 自维护表单与设置映射。GUI 的会话线程、
+  控制 tick、渲染与设备交互仍没有自动化覆盖。`aqua_server_gui` 与 `aqua_client_gui` 的控制
+  tick 都已移到专用 jthread；客户端 GUI 的设备切换请求也由该线程执行。客户端 GUI 的
+  服务端/播放参数在 `settings_version=4` 中全部为显式毫秒值，10 档网络预设与 Android
+  同名同值（F 不进入 GUI）；验证方式是 Debug/Release 构建 `aqua_client_gui`，用
+  `AQUA_GUI_DEMO=1` + `AQUA_GUI_SCREENSHOT` 预览「连接 / 统计 / 高级」，再用真实
+  `aqua_server_cli` + `AQUA_GUI_AUTOCONNECT=1` 验证连接/协商/播放。服务端 GUI 的毫秒口径
+  迁移同样用 `AQUA_GUI_AUTOSTART=1` + 截图验证。
 - **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，
   不证明这两个平台能出声。
 - **C API/JNI**：host C API 测试覆盖版本/枚举、配置校验与装配、JNI 数值负载、生命周期、
@@ -392,7 +393,7 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   把它们接进 ctest。
 - **无真实无线/损伤网络自动化**：`aqua_udp_impair` 是可复现工具，但没有 CI 的实网/损伤矩阵。
 - **无 Android 运行时测试**：没有 AAudio 自动化、JNI 真机测试、R8 回归或性能测试。
-- **无 GUI 自动化**：渲染、设置、会话生命周期、设备交互都没有测试目标。
+- **无 GUI 渲染/会话端到端自动化**：设置 IO 有 host 回归；渲染、表单交互、会话生命周期与设备交互仍靠构建和手动截图/探针。
 - **无音频感知质量/声学延迟测试**：PLC/填充只验证计数与上限，不验证“听感达标”；延迟账本
   不包含系统端点 SRC。
 - **无多客户端规模/长稳/内存浸泡**：环回用例覆盖正确性，不覆盖几十客户端或长时间运行。

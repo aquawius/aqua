@@ -24,9 +24,9 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫，2026-11-28）**：Debug 与 Release 各 1109 个用例
-  全绿、0 disabled；串行运行通过。新增 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、
-  resync 失败终态、PCM 流归一化等回归；此前 P1 安全收尾见下一条。
+- **当前基线（0.5.0 + min-envelope drift / ±300ppm u64 rate + P1 安全收尾 + 发布前细扫 + GUI 设置/错误反馈，2026-11-28）**：Debug 与 Release 各 1113 个用例
+  全绿、0 disabled；并行运行通过。新增设置目录自动创建、Unicode 路径、原子替换与失败保留现场四个回归；
+  此前 UDP 生命周期/队列优先级、marker 保序、多声道速率播放、resync 失败终态、PCM 流归一化等回归见下一条。
 - Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +
