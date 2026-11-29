@@ -113,6 +113,10 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             if (!st) {
                 return;
             }
+            auto lifetime = st->receive_gate.try_acquire();
+            if (!lifetime) {
+                return;
+            }
             const auto frame = NetworkFrame::decode(data);
             if (!frame) {
                 st->malformed_datagrams.fetch_add(1, std::memory_order_relaxed);
@@ -501,6 +505,9 @@ bool UdpClient::start_heartbeat(std::uint32_t session_id, std::chrono::milliseco
 void UdpClient::stop() noexcept
 {
     const auto st = state_;
+    // 先永久禁止新 handler，再排空已进入的 handler。若只 post 异步 close，
+    // stop 返回后 in-flight observer 仍可能更新 estimator/tracker/store。
+    st->receive_gate.stop_and_wait();
     log_debug("event=udp.stop_requested component=client");
     // 重组器的丢弃/淘汰/在途计数（relaxed 原子，任意线程可读）。低频一次，
     // 用来回答"帧有没有在重组阶段丢、缓冲够不够"。

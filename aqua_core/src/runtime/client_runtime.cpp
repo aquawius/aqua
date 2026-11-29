@@ -823,9 +823,10 @@ bool ClientRuntime::start()
                     std::uint64_t sequence, std::uint64_t media_frame,
                     std::uint32_t timestamp, std::uint32_t ssrc,
                     std::span<const std::byte> payload) {
+                    auto lifetime = receive_lifetime->try_acquire();
                     // 生命门先于 resync 门：stop 后 PushGate 会被 finish 恢复
                     // Running，但收包生命不可恢复。检查失败不访问任何捕获依赖。
-                    if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
+                    if (!lifetime || !push_gate->allows_push()) {
                         return;
                     }
                     // --packet-trace 伴生行：POT（arrival 观测）不带 media_frame，
@@ -943,9 +944,11 @@ void ClientRuntime::stop_locked() noexcept
         return;
     }
 
-    // 进入 Stopping 后的第一步：永久关闭收包生命门。必须先于 resync.finish()
-    // （后者会把 PushGate 恢复 Running），也先于 playback/UDP teardown，确保
-    // 已排队的成功收包 handler 不再进入三个 tap 或 frame push。
+    // 进入 Stopping 后的第一步：永久关闭收包生命门并排空已通过 gate 的
+    // frame/arrival/marker tap。必须先于 resync.finish()（后者会把 PushGate
+    // 恢复 Running），也先于 playback/UDP teardown。共享指针只避免 UAF，不能
+    // 保证 Stopped 快照静止；屏障返回后三个 tap 才不会再更新 estimator/
+    // tracker/store。等待发生在控制线程，接收回调只做无锁 CAS/原子释放。
     receive_lifetime_gate_->stop();
 
     // 先取消控制面 Keepalive 探活（join ping 线程；之后不再有 on_control_plane_dead 投递）。
@@ -1369,13 +1372,18 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
             ts_jumps = std::uint64_t { 0 }, ts_jump_log = ReanchorLogState { },
             frame_count = frame_count, sample_rate = format.sample_rate,
             last_stalls = std::uint64_t { 0 },
+            observer_hook = test_arrival_observer_hook_,
             packet_trace = config_.playout_packet_trace](
             std::uint64_t sequence, std::uint32_t timestamp,
             std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
+            auto lifetime = receive_lifetime->try_acquire();
             // 收包生命门先于 resync 门：stop 后生命门永不恢复，排队的成功
-            // 收包 handler 不触碰 estimator/tracker/store。两个门都只读原子。
-            if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
+            // 收包 handler 不触碰 estimator/tracker/store。两个门都不阻塞。
+            if (!lifetime || !push_gate->allows_push()) {
                 return;
+            }
+            if (observer_hook) {
+                observer_hook();
             }
             estimator->observe(sequence, timestamp, ssrc, arrival_ns);
             const auto jump_delta = observe_timeline_jump(have_prev_ts, prev_seq,
@@ -1450,29 +1458,31 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
     // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
-    udp_.set_marker_observer([estimator = estimator_, store = playout_controller_,
-        tracker = source_clock_, frame_count = frame_count,
-        push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_](
-        std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
+    udp_.set_marker_observer(
+        [estimator = estimator_, store = playout_controller_, tracker = source_clock_,
+            frame_count = frame_count, push_gate = push_gate_,
+            receive_lifetime = receive_lifetime_gate_](
+            std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
         // 与 arrival/frame 同一顺序：终身门先于可恢复的 resync 门。
-        if (!receive_lifetime->allows_receive() || !push_gate->allows_push()) {
-            return;
-        }
-        estimator->note_marker(timestamp, ssrc, arrival_ns);
+            auto lifetime = receive_lifetime->try_acquire();
+            if (!lifetime || !push_gate->allows_push()) {
+                return;
+            }
+            estimator->note_marker(timestamp, ssrc, arrival_ns);
         // marker 喂源时钟观测（源静默/marker 媒体位置）。
-        if (tracker != nullptr) {
-            tracker->note_marker(timestamp, ssrc, arrival_ns);
+            if (tracker != nullptr) {
+                tracker->note_marker(timestamp, ssrc, arrival_ns);
             // 静默期只有 marker 无音频，arrival observer 的 publish 不会触发；
             // 这里补 publish，pull 线程才能读到新鲜 marker_media 做 SourceSilence ratchet。
-            tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
-                0, estimator->estimates().gap_events,
-                store != nullptr ? store->late_deficit() : 0);
-        }
+                tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
+                    0, estimator->estimates().gap_events,
+                    store != nullptr ? store->late_deficit() : 0);
+            }
         // 把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
-        if (store != nullptr) {
-            store->note_source_gap(timestamp);
-        }
-    });
+            if (store != nullptr) {
+                store->note_source_gap(timestamp);
+            }
+        });
     return {};
 }
 

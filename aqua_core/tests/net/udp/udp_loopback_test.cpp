@@ -1,4 +1,6 @@
 #include "aqua/config/network_config.h"
+#include "aqua/net/udp/network_frame.h"
+#include "aqua/net/udp/udp_client.h"
 #include "aqua/net/udp/udp_transport.h"
 
 #include "support/io_thread.h"
@@ -32,6 +34,63 @@ std::vector<std::byte> bytes(std::initializer_list<unsigned char> values)
         out.push_back(static_cast<std::byte>(value));
     }
     return out;
+}
+
+// UdpClient::stop() 返回前必须排空已进入的 FrameHandler；共享 State 只避免
+// UAF，不能证明调用方的 observer/store 在 stop 后已经静止。
+TEST(UdpClientStopTest, StopWaitsForAdmittedFrameHandler)
+{
+    asio::io_context io;
+    aqua::net::UdpClient receiver(io);
+    UdpTransport sender(io);
+    ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
+    ASSERT_TRUE(receiver.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
+    ASSERT_TRUE(sender.set_remote(asio::ip::udp::endpoint(
+        asio::ip::address_v4::loopback(), receiver.local_endpoint().port())).has_value());
+
+    std::promise<void> entered;
+    auto entered_future = entered.get_future();
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    ASSERT_TRUE(receiver.start_heartbeat(0x12345678, 1h,
+        [](std::uint32_t) {}));
+    // Audio 只接受已通过 HeartbeatAck 学到的 endpoint；回一个 ACK 建立关联。
+    std::atomic<bool> acked { false };
+    ASSERT_TRUE(sender.start_receive([&acked, &sender](const auto&, std::span<const std::byte> data) {
+        const auto frame = aqua::net::NetworkFrame::decode(data);
+        if (frame && frame->type() == aqua::net::PacketType::Heartbeat && !acked.exchange(true)) {
+            sender.send(aqua::net::NetworkFrame::heartbeat_ack(frame->session_id()).encode());
+        }
+    }).has_value());
+    ASSERT_TRUE(receiver.start_receive(4,
+        [&entered, release_future](std::uint64_t, std::uint64_t, std::uint32_t,
+            std::uint32_t, std::span<const std::byte>) {
+            entered.set_value();
+            release_future.wait();
+        }).has_value());
+    IoThread thread(io);
+    const auto ack_deadline = std::chrono::steady_clock::now() + 3s;
+    while (receiver.heartbeat_ack_count() == 0 && std::chrono::steady_clock::now() < ack_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_GT(receiver.heartbeat_ack_count(), 0u);
+
+    const auto wire = aqua::net::NetworkFrame::audio(0, 0, 0x12345678,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>("abcd"), 4))
+                          .encode();
+    sender.send(std::span<const std::byte>(wire));
+    ASSERT_EQ(entered_future.wait_for(3s), std::future_status::ready);
+
+    auto stopping = std::async(std::launch::async, [&receiver] { receiver.stop(); });
+    EXPECT_EQ(stopping.wait_for(50ms), std::future_status::timeout);
+    release.set_value();
+    ASSERT_EQ(stopping.wait_for(3s), std::future_status::ready);
+    stopping.get();
+    EXPECT_EQ(receiver.audio_frames_accepted(), 1u);
+
+    sender.send(std::span<const std::byte>(wire));
+    std::this_thread::sleep_for(30ms);
+    EXPECT_EQ(receiver.audio_frames_accepted(), 1u);
 }
 
 TEST(UdpLoopbackTest, StartReceiveBeforeOpenFails)

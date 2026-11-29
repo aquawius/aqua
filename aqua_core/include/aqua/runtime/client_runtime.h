@@ -238,9 +238,9 @@ public:
     void set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept;
     // 以下访问器仅供测试在**控制/测试线程**（驱动 start() 与 poll_control()
     // 的同一线程）读取：playout_controller_/source_clock_ 在 start() 成功后创建，
-    // runtime 释放所有权后仍可能被残留收包 handler 共享持有（stop 后对象可读，
-    // 但不再被控制线程推动）；push_gate_ 恒存活。weak 访问器用于验证残留
-    // handler 的共享依赖最终释放，调用方不得用 weak 解引用访问对象。
+    // runtime 释放所有权后仍可能被残留收包 handler 共享持有；stop 的生命门
+    // 屏障排空已过门 tap，返回后不再被更新；push_gate_ 恒存活。weak 访问器
+    // 用于验证残留 handler 的共享依赖最终释放，调用方不得用 weak 解引用访问对象。
     [[nodiscard]] audio::PlayoutController* test_playout_controller() noexcept;
     [[nodiscard]] audio::SourceClockTracker* test_source_clock() noexcept;
     [[nodiscard]] std::shared_ptr<PushGate> test_push_gate() noexcept;
@@ -249,6 +249,12 @@ public:
     // TEST ONLY：在真实 recv strand 上投递哨兵/阻塞任务，确定性覆盖停止与
     // runtime 析构时已排队的成功收包 handler。任务禁止阻塞超过测试所需时间。
     bool test_post_on_receive_strand(std::function<void()> task);
+    // TEST ONLY：arrival observer 已取得 lifetime lease、更新 estimator 前调用。
+    // 仅 start() 前配置，用于确定性阻塞 observer 并验证 stop 的排空屏障。
+    void set_test_arrival_observer_hook(std::function<void()> hook) noexcept
+    {
+        test_arrival_observer_hook_ = std::move(hook);
+    }
     void test_accumulate_playout_age(std::uint64_t age_ns) noexcept
     {
         accumulate_playout_age(age_ns);
@@ -413,6 +419,8 @@ private:
     // runtime 析构后残留 strand handler 不野，且不会恢复放行。
     std::shared_ptr<ReceiveLifetimeGate> receive_lifetime_gate_
         = std::make_shared<ReceiveLifetimeGate>();
+    // TEST ONLY：只由 recv strand 调用；启动前配置，运行期不变。
+    std::function<void()> test_arrival_observer_hook_;
     // ---- Resync push 静止门 ----
     // shared_ptr：recv strand 的三个 tap 与 drain 确认任务按值捕获保活，
     // runtime 析构后残留 strand 任务不野。声明先于 resync_quiescence_（构造引用）。

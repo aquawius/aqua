@@ -1128,6 +1128,58 @@ TEST(ClientRuntimeCleanDeathTest, StopDuringQuiesceRestoresGateAndTearsDown)
     EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::Continue);
 }
 
+// stop 必须排空**已经通过生命门**的 arrival observer，而不是只检查门快照。
+// observer 在 estimator/store 更新前确定性阻塞；并发 stop 在 observer 释放前
+// 不得返回，释放后只允许这一帧完成更新，此后再投递的帧必须完全冻结。
+TEST(ClientRuntimeCleanDeathTest, StopDrainsArrivalObserverThatPassedLifetimeGate)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+
+    std::promise<void> entered;
+    auto entered_future = entered.get_future();
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    rt.set_test_arrival_observer_hook([&entered, release_future] {
+        entered.set_value();
+        release_future.wait();
+    });
+
+    ASSERT_TRUE(rt.start());
+    auto* store = rt.test_playout_controller();
+    ASSERT_NE(store, nullptr);
+    ASSERT_TRUE(wait_associated(rt));
+    ASSERT_TRUE(broadcast_audio(fixture, 0, 0, kSsrcOld));
+    ASSERT_EQ(entered_future.wait_for(3s), std::future_status::ready)
+        << "arrival observer must be parked after passing the lifetime gate";
+
+    const auto before = rt.take_diagnostics_snapshot();
+    auto stopping = std::async(std::launch::async, [&rt] { rt.stop(); });
+    EXPECT_EQ(stopping.wait_for(50ms), std::future_status::timeout)
+        << "stop must wait for the admitted observer";
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopping);
+    // stop 持 lifecycle mutex 等屏障；此时不得调用同样取该锁的诊断快照。
+    EXPECT_EQ(store->frontier(), 0u);
+
+    release.set_value();
+    ASSERT_EQ(stopping.wait_for(3s), std::future_status::ready);
+    stopping.get();
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
+    const auto after = rt.take_diagnostics_snapshot();
+    EXPECT_EQ(after.net_ex.estimator_packets, 1u)
+        << "the admitted observer completes exactly once before stop returns";
+    EXPECT_EQ(store->frontier(), 0u);
+
+    ASSERT_TRUE(broadcast_audio(fixture, 1, kF, kSsrcOld));
+    EXPECT_TRUE(rt.drain_receive_strand(1s));
+    const auto frozen = rt.take_diagnostics_snapshot();
+    EXPECT_EQ(frozen.net_ex.estimator_packets, after.net_ex.estimator_packets);
+    EXPECT_EQ(frozen.playout.frontier, after.playout.frontier);
+}
+
 // stop 先把 receive lifetime gate 置 Stopped，随后 resync.finish 仍把 PushGate
 // 恢复 Running（既有契约）。暂停真实 recv strand 后投递真实音频/marker，再 stop
 // 并继续投递：success completion 与 close task 的先后由 io 调度决定，但无论

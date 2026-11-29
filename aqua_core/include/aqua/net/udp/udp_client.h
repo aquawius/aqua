@@ -23,6 +23,7 @@
 #include "aqua/compat/move_only_function.h"
 #include "aqua/net/udp/frame_assembler.h"
 #include "aqua/net/udp/udp_transport.h"
+#include "aqua/util/receive_tap_gate.h"
 
 #include <asio.hpp>
 
@@ -128,6 +129,7 @@ public:
     void set_test_heartbeat_initialization_failure(bool fail) noexcept;
 
     // 停止收发、取消 Heartbeat 定时器并关闭 socket（幂等）。停止后不可复用。
+    // 返回前已排空所有通过生命门的 receive handler；禁止在 handler 内调用 stop。
     void stop() noexcept;
 
     // 向收包 strand（收包 handler 的串行执行域，即 transport strand）投递任务。
@@ -182,6 +184,9 @@ private:
 
         std::atomic<bool> receive_started { false };
         std::atomic<bool> heartbeat_started { false };
+        // 整个 transport receive handler 的活跃屏障。stop 先关门再等待，确保
+        // 返回后 FrameHandler / observer 不再访问调用方状态；共享 State 仅保活。
+        util::ReceiveTapGate receive_gate;
 
         // UDP endpoint discovery：首个携带正确 session_id 的 HeartbeatAck 学习实际对端
         // endpoint（IPv6 隐私扩展/多地址下，源地址可与握手通告地址不同），之后每次
