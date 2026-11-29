@@ -30,3 +30,12 @@ set_target_properties(aqua_capi_test PROPERTIES
 
 include(GoogleTest)
 gtest_discover_tests(aqua_capi_test)
+
+add_executable(aqua_capi_header_c_test aqua_capi_header_c_test.c)
+target_link_libraries(aqua_capi_header_c_test PRIVATE aqua_capi)
+set_target_properties(aqua_capi_header_c_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+)
+add_test(NAME aqua_capi_header_c COMMAND aqua_capi_header_c_test)

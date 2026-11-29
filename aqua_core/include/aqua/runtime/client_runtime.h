@@ -249,6 +249,14 @@ public:
     // TEST ONLY：在真实 recv strand 上投递哨兵/阻塞任务，确定性覆盖停止与
     // runtime 析构时已排队的成功收包 handler。任务禁止阻塞超过测试所需时间。
     bool test_post_on_receive_strand(std::function<void()> task);
+    void test_accumulate_playout_age(std::uint64_t age_ns) noexcept
+    {
+        accumulate_playout_age(age_ns);
+    }
+    [[nodiscard]] double test_playout_age_p99_ms() const noexcept
+    {
+        return playout_age_p99_ms();
+    }
 
 private:
     struct CallbackGate {

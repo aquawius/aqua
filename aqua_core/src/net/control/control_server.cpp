@@ -56,6 +56,15 @@ public:
     // 最近一次 Connect 建立的会话（Disconnect 后清空；仅诊断用）。
     std::uint32_t session_id = 0;
 
+    void complete_handshake() noexcept
+    {
+        if (!handshake_complete_) {
+            handshake_complete_ = true;
+            std::error_code ignored;
+            handshake_timer_.cancel(ignored);
+        }
+    }
+
     void send(std::vector<std::byte> wire)
     {
         if (wire.empty()) {
@@ -91,15 +100,6 @@ public:
     }
 
 private:
-    void complete_handshake() noexcept
-    {
-        if (!handshake_complete_) {
-            handshake_complete_ = true;
-            std::error_code ignored;
-            handshake_timer_.cancel(ignored);
-        }
-    }
-
     void read_header()
     {
         auto self = shared_from_this();
@@ -118,7 +118,6 @@ private:
                     return;
                 }
                 if (header->body_len == 0) {
-                    self->complete_handshake();
                     self->owner_.handle_frame(self, header->type, { });
                     return;
                 }
@@ -135,7 +134,6 @@ private:
                     self->close();
                     return;
                 }
-                self->complete_handshake();
                 self->owner_.handle_frame(self, type,
                     std::span<const std::byte>(self->body_.data(), transferred));
             });
@@ -620,6 +618,7 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                         return;
                     }
                 }
+                connection->complete_handshake();
                 log_debug_fmt("event=control.session_created session=0x{:08X} family={} name=\"{}\" caps=0x{:08X} stream=0x{:08X} codec={} frame_count={} packet_us={} bitrate_kbps={}",
                     *session_id, connection->family() == net::IpFamily::V6 ? "v6" : "v4",
                     aqua::log_quote(request.client_name), request.capabilities, ack.stream_id,

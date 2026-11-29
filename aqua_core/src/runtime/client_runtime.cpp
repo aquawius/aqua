@@ -2110,7 +2110,7 @@ double ClientRuntime::playout_age_p99_ms() const noexcept
     if (total == 0) {
         return 0.0;
     }
-    const auto target = static_cast<std::uint64_t>(static_cast<double>(total) * 0.99);
+    const auto target = std::max<std::uint64_t>(1, (total * 99 + 99) / 100);
     std::uint64_t cumulative = 0;
     for (std::size_t i = 0; i < kAgeBuckets; ++i) {
         cumulative += age_hist_[i].load(std::memory_order_relaxed);

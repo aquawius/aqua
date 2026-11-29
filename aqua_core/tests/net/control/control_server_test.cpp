@@ -1195,6 +1195,24 @@ TEST(ControlServerTest, PartialHandshakeIsClosedByTimeout)
     EXPECT_TRUE(probe.receive().empty()) << "握手超时应关闭连接（EOF/读失败）";
 }
 
+TEST(ControlServerTest, UnknownFrameDoesNotCancelHandshakeTimeout)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/false,
+        kFrameCount, audio::MediaCodecKind::Pcm, 48000, false, 8,
+        std::chrono::milliseconds { 50 }));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto unknown = net::make_frame(static_cast<net::MessageType>(0x7F), {});
+    ASSERT_TRUE(probe.send_raw(unknown));
+    ASSERT_FALSE(probe.receive().empty()) << "未知消息必须先收到明确错误";
+
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_TRUE(probe.receive().empty()) << "未完成 Connect 时握手超时仍必须关闭连接";
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds { 1000 });
+}
+
 // 连接上限：达到上限后新 accept 立刻关闭，不能继续消耗 FD/内存。
 TEST(ControlServerTest, ConnectionLimitRejectsExtraConnections)
 {

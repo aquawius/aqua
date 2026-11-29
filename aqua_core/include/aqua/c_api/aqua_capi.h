@@ -39,19 +39,25 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#define AQUA_C_API_NOEXCEPT noexcept
+#else
+#define AQUA_C_API_NOEXCEPT
+#endif
+
+#ifdef __cplusplus
 extern "C" {
 #endif
 
 // ---- 版本 ----
 
 // 返回 core 版本字符串（AQUA_CORE_VERSION，静态存储，勿释放）。
-const char* aqua_version(void) noexcept;
+const char* aqua_version(void) AQUA_C_API_NOEXCEPT;
 
 // 返回构建时的 Git commit hash（静态存储，勿释放）；无 Git 元数据时为 "unknown"。
-const char* aqua_git_hash(void) noexcept;
+const char* aqua_git_hash(void) AQUA_C_API_NOEXCEPT;
 
 // C API 结构体契约版本（编译期常量 AQUA_CAPI_ABI_VERSION）。
-uint32_t aqua_client_abi_version(void) noexcept;
+uint32_t aqua_client_abi_version(void) AQUA_C_API_NOEXCEPT;
 
 // ---- 错误码（C API 自身的调用结果）----
 
@@ -136,8 +142,8 @@ enum aqua_codec {
 };
 
 // 枚举名查询（静态存储，勿释放）；数值非法时返回 "unknown"。
-const char* aqua_runtime_state_name(int state) noexcept;
-const char* aqua_audio_error_name(int error) noexcept;
+const char* aqua_runtime_state_name(int state) AQUA_C_API_NOEXCEPT;
+const char* aqua_audio_error_name(int error) AQUA_C_API_NOEXCEPT;
 
 // ---- 配置 ----
 
@@ -222,7 +228,7 @@ typedef struct aqua_client aqua_client_t;
 
 // 创建 client（不连接）。config 为 NULL、struct_size 不匹配、server_ip 为空、
 // request_codec 越界时返回 NULL。数值合法性由 Core 在 start() 前拒绝。
-aqua_client_t* aqua_client_create(const aqua_client_config_t* config) noexcept;
+aqua_client_t* aqua_client_create(const aqua_client_config_t* config) AQUA_C_API_NOEXCEPT;
 
 // 启动（阻塞至控制面 Connect 完成，超时由 core 决定）。
 // 成功返回 AQUA_OK 并拉起内部 IO/监督线程；失败返回 AQUA_ERR_START_FAILED，
@@ -230,25 +236,25 @@ aqua_client_t* aqua_client_create(const aqua_client_config_t* config) noexcept;
 // 并请求 stop / join 已创建的 IO/监督线程；C++ 异常若未留下具体原因，使用固定兜底文本。
 // 单飞：监督线程在跑时重复调用返回 AQUA_ERR_INVALID_ARGUMENT；
 // 已停止的 handle 重调返回 AQUA_ERR_START_FAILED（runtime 一次性，不可复用）。
-int aqua_client_start(aqua_client_t* client) noexcept;
+int aqua_client_start(aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // 停止（幂等）：停止 runtime、关闭控制连接、join IO/监督控制线程。
-int aqua_client_stop(aqua_client_t* client) noexcept;
+int aqua_client_stop(aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // 销毁并释放 handle（含隐式 stop）。传 NULL 安全。
-void aqua_client_destroy(aqua_client_t* client) noexcept;
+void aqua_client_destroy(aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // ---- 查询（除 last_error 外线程安全，供轮询）----
 
 // 返回 AQUA_STATE_*；handle 为 NULL 时返回 -1。
-int aqua_client_get_state(const aqua_client_t* client) noexcept;
+int aqua_client_get_state(const aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // 当前 audio 错误（AQUA_AUDIO_*）；AQUA_AUDIO_NONE = 当前无未恢复错误。
 // handle 为 NULL 时返回 -1。
-int aqua_client_get_last_audio_error(const aqua_client_t* client) noexcept;
+int aqua_client_get_last_audio_error(const aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // audio 错误事件纪元：错误每次变化（置位新值 / 恢复清零）递增。
-uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) noexcept;
+uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) AQUA_C_API_NOEXCEPT;
 
 // 最近一次 start 失败，或运行期非用户终止（控制面断开/心跳失败/播放 Fatal）
 // 的可读原因，拷贝到调用方提供的缓冲区。
@@ -259,7 +265,7 @@ uint64_t aqua_client_get_audio_error_epoch(const aqua_client_t* client) noexcept
 // 拷贝后调用方即拥有 out 内容，不受后续 aqua_client_start()/destroy() 影响，
 // 彻底避免旧版返回 c_str() 裸指针可能被调用方缓存后悬空的问题。
 // 仅供控制线程轮询读取。
-int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size) noexcept;
+int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_size) AQUA_C_API_NOEXCEPT;
 
 // ---- 连接结果（start 成功后有效）----
 
@@ -286,7 +292,7 @@ typedef struct {
 
 // 填充连接结果。start 成功前返回 AQUA_ERR_NOT_CONNECTED。
 int aqua_client_get_connect_result(const aqua_client_t* client,
-    aqua_connect_result_t* out) noexcept;
+    aqua_connect_result_t* out) AQUA_C_API_NOEXCEPT;
 
 // ---- 模块化诊断快照 ----
 //
@@ -321,7 +327,7 @@ typedef struct {
     char stream_device_id[80];
 } aqua_state_snapshot_t;
 
-int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snapshot_t* out) noexcept;
+int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
 // 本地输出流（AAudio/WASAPI 回读；backend = 0 表示未运行）。
 // 时间：endpoint_latency_ms / output_buffering_ms 为毫秒；帧数为采样帧。
@@ -354,7 +360,7 @@ typedef struct {
     uint64_t format_stage_overflows;
 } aqua_stream_snapshot_t;
 
-int aqua_client_get_stream_snapshot(const aqua_client_t* client, aqua_stream_snapshot_t* out) noexcept;
+int aqua_client_get_stream_snapshot(const aqua_client_t* client, aqua_stream_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
 // UDP 数据面 + heartbeat + JitterEstimator（纯观测）。
 #define AQUA_NET_FIELD_COUNT 36
@@ -403,7 +409,7 @@ typedef struct {
     int32_t udp_family; // 0=未知 4=IPv4 6=IPv6
 } aqua_net_snapshot_t;
 
-int aqua_client_get_net_snapshot(const aqua_client_t* client, aqua_net_snapshot_t* out) noexcept;
+int aqua_client_get_net_snapshot(const aqua_client_t* client, aqua_net_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
 // 唯一持时窗口 + 播放质量（PacketStore + PlayoutController）。
 // 时间量一律毫秒；槽计数（*_slots / drop_frames）是计数，不是时间。
@@ -489,7 +495,7 @@ typedef struct {
 } aqua_playout_snapshot_t;
 
 int aqua_client_get_playout_snapshot(const aqua_client_t* client,
-    aqua_playout_snapshot_t* out) noexcept;
+    aqua_playout_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
 // 延迟账本：各段之和 + 未归因（ms）。
 #define AQUA_LEDGER_FIELD_COUNT 7
@@ -504,7 +510,7 @@ typedef struct {
     double endpoint_ms;
 } aqua_ledger_snapshot_t;
 
-int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_snapshot_t* out) noexcept;
+int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
 // ---- 播放设备切换 ----
 
@@ -514,16 +520,18 @@ int aqua_client_get_ledger_snapshot(const aqua_client_t* client, aqua_ledger_sna
 // 返回：AQUA_OK = 事务完成（含降级成功）；AQUA_ERR_NOT_CONNECTED = 未连接；
 // AQUA_ERR_INVALID_ARGUMENT = 参数非法；AQUA_ERR_SWITCH_FAILED = 链耗尽等拒绝；
 // AQUA_ERR_SWITCH_PENDING = 回滚重试挂起（事务未落定，终态由 tick 收敛）。
-int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id) noexcept;
+int aqua_client_set_playback_device(aqua_client_t* client, const char* device_id) AQUA_C_API_NOEXCEPT;
 
 // 播放设备集合变化推送：present_ids = 当前可选输出设备 id 全集（后端词汇；
 // count 为元素数，0/NULL = 空集）。core 内部合并去抖并按路由模式完成全部决策；
 // 调用方只转发事件。线程安全；未连接为 no-op；异常不越过 C 边界。
 void aqua_client_notify_devices_changed(aqua_client_t* client,
-    const char* const* present_ids, int32_t count) noexcept;
+    const char* const* present_ids, int32_t count) AQUA_C_API_NOEXCEPT;
 
 #ifdef __cplusplus
 } // extern "C"
 #endif
+
+#undef AQUA_C_API_NOEXCEPT
 
 #endif // AQUA_C_API_AQUA_CAPI_H

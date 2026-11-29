@@ -78,7 +78,7 @@ struct ControlServerConfig {
     // stream_id / ssrc / 实际打包时长；客户端请求不合适时返回结构化拒绝。
     // 生命周期由 ServerRuntime 持有，必须比 ControlServer 长。
     net::StreamTable* streams = nullptr;
-    // 首个完整帧之前的最长等待与同时连接上限；测试可覆写。
+    // 成功 Connect 前的最长等待与同时连接上限；测试可覆写。
     std::chrono::milliseconds handshake_timeout = config::CONTROL_HANDSHAKE_TIMEOUT;
     std::uint32_t max_connections = config::CONTROL_MAX_CONNECTIONS;
 };

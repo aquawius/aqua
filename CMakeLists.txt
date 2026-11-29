@@ -38,7 +38,7 @@ if (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
 endif ()
 
 ###################################### PROJECT ########################################
-project(aqua VERSION "${AQUA_VERSION}" LANGUAGES CXX)
+project(aqua VERSION "${AQUA_VERSION}" LANGUAGES C CXX)
 
 
 set(CMAKE_CXX_STANDARD 23)
