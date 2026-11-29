@@ -112,6 +112,8 @@ int main(int argc, char** argv)
         // std::jthread：析构时自动 request_stop + join，取代原先的
         // atomic<bool> 停止旗 + 手写 DiagThreadJoin RAII。
         // 声明顺序保证 diag_thread 先于其引用的 client / snapshot / diag 析构。
+        // 终态与诊断/控制线程异常都置失败；主线程 join 后再读退出码。
+        std::atomic<bool> exit_failure { false };
         std::jthread diag_thread([&](std::stop_token st) {
             // 与 GUI client 同构：诊断线程异常不得逃出 jthread（逃出 = std::terminate）。
             // catch 中的诊断日志也允许失败，但 graceful stop 必须始终执行。
@@ -127,6 +129,7 @@ int main(int argc, char** argv)
                     }
                 }
             } catch (const std::exception& e) {
+                exit_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error_fmt("event=cli.diag_thread_failed err=\"{}\"",
                         aqua::log_quote(aqua::format_exception_message(e)));
@@ -135,6 +138,7 @@ int main(int argc, char** argv)
                 client.stop();
                 ioc.stop();
             } catch (...) {
+                exit_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error("event=cli.diag_thread_failed err=unknown_exception");
                 } catch (...) {
@@ -145,10 +149,6 @@ int main(int argc, char** argv)
         });
         aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");
 
-        // 运行时终态失败（网络降级 / 播放致命）不是"用户停止"，退出码必须区分：
-        // 脚本里 `aqua_client && ...` 不能把一次断流当成成功。
-        // 跨线程写（control_thread）/ 读（主线程）必须是 atomic：普通 bool 是数据竞争。
-        std::atomic<bool> exit_failure { false };
         // 控制 tick 必须**离开 io_context 线程**：poll_control 内部的设备集合与
         // 默认设备查询是同步 WASAPI 枚举（实测 9~11ms，偶发 >15ms）。它和 UDP
         // 接收共用一个 ioc 时，每 500ms 就有一次收包空档；长跑中超过 stall 门
@@ -298,8 +298,12 @@ int main(int argc, char** argv)
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
-        // 返回值读取 exit_failure 前必须 join 控制线程，否则异常/终态可能在
-        // 线程析构阶段才写入，主线程已按 false 返回 0（对齐 server_main）。
+        // 返回值读取 exit_failure 前必须 join 所有写线程，否则诊断/控制异常
+        // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
+        diag_thread.request_stop();
+        if (diag_thread.joinable()) {
+            diag_thread.join();
+        }
         if (control_thread.joinable()) {
             control_thread.join();
         }

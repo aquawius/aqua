@@ -109,6 +109,8 @@ int main(int argc, char** argv)
         // std::jthread：析构时自动 request_stop + join，取代原先的
         // atomic<bool> 停止旗 + 手写 DiagThreadJoin RAII。
         // 声明顺序保证 diag_thread 先于其引用的 server / snapshot / diag 析构。
+        // 终态与诊断/控制线程异常都置失败；主线程 join 后再读退出码。
+        std::atomic<bool> terminal_failure { false };
         std::jthread diag_thread([&](std::stop_token st) {
             // 与 GUI 同构：诊断线程异常不得逃出 jthread（逃出 = std::terminate）。
             // catch 中的诊断日志也允许失败，但 graceful stop 必须始终执行。
@@ -126,6 +128,7 @@ int main(int argc, char** argv)
                     }
                 }
             } catch (const std::exception& e) {
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error_fmt("event=cli.diag_thread_failed err=\"{}\"",
                         aqua::log_quote(aqua::format_exception_message(e)));
@@ -134,6 +137,7 @@ int main(int argc, char** argv)
                 server->stop();
                 ioc.stop();
             } catch (...) {
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error("event=cli.diag_thread_failed err=unknown_exception");
                 } catch (...) {
@@ -159,7 +163,6 @@ int main(int argc, char** argv)
         // （jthread 析构自动 request_stop + join，分片睡眠 ≤50ms 保证及时退出）。
         // 运行期终态失败（Degraded / capture Fatal）由控制线程置位；主线程正常
         // teardown 后按它返回 1，脚本用 `&&` 才能判出服务端失败（与 client 对齐）。
-        std::atomic<bool> terminal_failure { false };
         std::jthread control_thread([&server, &ioc, &terminal_failure](std::stop_token st) {
             // 与 GUI server 同构：设备事务/日志异常不得逃出 jthread。catch 中的
             // 诊断日志也允许失败，但 graceful stop 必须始终执行。
@@ -276,8 +279,12 @@ int main(int argc, char** argv)
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
-        // 返回值读取 terminal_failure 前必须 join 控制线程，否则异常/终态
+        // 返回值读取 terminal_failure 前必须 join 所有写线程，否则诊断/控制异常
         // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
+        diag_thread.request_stop();
+        if (diag_thread.joinable()) {
+            diag_thread.join();
+        }
         control_thread.request_stop();
         if (control_thread.joinable()) {
             control_thread.join();

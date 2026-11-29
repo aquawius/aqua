@@ -374,6 +374,15 @@ protected:
 std::filesystem::path ServerSettingsPersistenceTest::root_;
 std::unique_ptr<ScopedEnvironment> ServerSettingsPersistenceTest::environment_;
 
+TEST(ServerCliOverridesTest, ExplicitEmptyLogFileIsStillAnOverride)
+{
+    std::string executable = "aqua_server_gui";
+    std::string option = "--log-file=";
+    char* argv[] = { executable.data(), option.data(), nullptr };
+    const auto overrides = aqua::gui::detect_server_cli_overrides(2, argv);
+    EXPECT_TRUE(overrides.log_file);
+}
+
 TEST_F(ServerSettingsPersistenceTest, UnspecifiedCaptureGroupRestoresSavedPair)
 {
     using aqua::gui::ServerCliOverrides;

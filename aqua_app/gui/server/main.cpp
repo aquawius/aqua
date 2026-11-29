@@ -123,7 +123,7 @@ int main(int argc, char** argv)
 
     // 日志 sink 必须在 init_logger 之前决定：命令行 --log-file 优先，否则读
     // 上次在设置里保存的路径。UI 里的路径改动于下次启动生效。
-    if (log_file.empty()) {
+    if (!cli_overrides.log_file) {
         log_file = aqua::gui::server_log_file_setting();
     }
     aqua::init_logger(log_file);
