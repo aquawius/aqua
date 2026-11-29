@@ -6,6 +6,7 @@
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/duration.h"
+#include "aqua/util/steady_time.h"
 
 #include <gtest/gtest.h>
 
@@ -95,6 +96,17 @@ TEST(DurationUsFromMsTest, RejectsNonFiniteNonPositiveAndOutOfRange)
     // 调用方上界自身非法时也不接受（防止把校验参数写坏后静默放行）。
     EXPECT_EQ(duration_us_from_ms(2.5, nan), std::nullopt);
     EXPECT_EQ(duration_us_from_ms(2.5, 0.0), std::nullopt);
+}
+
+TEST(SteadyTimeSaturationTest, AddAndMultiplyNeverWrap)
+{
+    const auto max = std::numeric_limits<std::uint64_t>::max();
+    EXPECT_EQ(aqua::util::saturating_add_u64(max - 5, 10), max);
+    EXPECT_EQ(aqua::util::saturating_add_u64(max - 5, 5), max);
+    EXPECT_EQ(aqua::util::saturating_add_u64(7, 9), 16u);
+    EXPECT_EQ(aqua::util::saturating_mul_u64(max, 100), max);
+    EXPECT_EQ(aqua::util::saturating_mul_u64(max / 100, 100), max - max % 100);
+    EXPECT_EQ(aqua::util::saturating_mul_u64(7, 0), 0u);
 }
 
 } // namespace

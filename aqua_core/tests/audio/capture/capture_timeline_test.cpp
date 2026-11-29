@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -121,6 +122,70 @@ TEST(CaptureTimelineTest, DiscontinuityFlagDoesNotSuppressQpcGap)
     EXPECT_EQ(timeline.discontinuities(), 1u);
     EXPECT_EQ(sink.skipped_frames, 480u);
     EXPECT_EQ(sink.written_frames, 8u);
+}
+
+TEST(CaptureTimelineTest, TimestampErrorWritesPcmWithoutInventingGap)
+{
+    std::vector<std::byte> storage;
+    CaptureTimeline timeline(mono_u8_48k());
+    MockSink sink;
+    const std::uint64_t qpc0 = 1'000'000;
+    timeline.push(block_of(4, qpc0, storage), sink);
+
+    const auto invalid = static_cast<std::uint32_t>(AudioBlockFlag::TimestampError);
+    timeline.push(block_of(480, qpc0 + 10'000'000'000ULL, storage, invalid), sink);
+    timeline.push(block_of(4, qpc0 + frames_to_ns(4 + 480), storage), sink);
+
+    EXPECT_EQ(sink.written_frames, 488u);
+    EXPECT_EQ(sink.skipped_frames, 0u);
+    EXPECT_EQ(timeline.discontinuities(), 0u);
+    EXPECT_EQ(timeline.skipped_gaps(), 0u);
+}
+
+TEST(CaptureTimelineTest, TimestampErrorDoesNotHideFollowingRealGap)
+{
+    std::vector<std::byte> storage;
+    CaptureTimeline timeline(mono_u8_48k());
+    MockSink sink;
+    const std::uint64_t qpc0 = 1'000'000;
+    timeline.push(block_of(4, qpc0, storage), sink);
+
+    const auto invalid = static_cast<std::uint32_t>(AudioBlockFlag::TimestampError);
+    timeline.push(block_of(480, qpc0 + 10'000'000'000ULL, storage, invalid), sink);
+    timeline.push(block_of(4, qpc0 + frames_to_ns(4 + 480 + 480), storage), sink);
+
+    EXPECT_EQ(sink.written_frames, 488u);
+    EXPECT_EQ(sink.skipped_frames, 480u);
+    EXPECT_EQ(timeline.skipped_gaps(), 1u);
+}
+
+TEST(CaptureTimelineTest, WallClockAnchorSaturatesInsteadOfWrapping)
+{
+    std::vector<std::byte> storage;
+    CaptureTimeline timeline(mono_u8_48k());
+    MockSink sink;
+    const auto max = std::numeric_limits<std::uint64_t>::max();
+    timeline.push(block_of(480, max - 1'000, storage), sink);
+    timeline.push(block_of(4, max - 100, storage), sink);
+
+    EXPECT_EQ(sink.written_frames, 484u);
+    EXPECT_EQ(sink.skipped_frames, 0u);
+    EXPECT_EQ(timeline.discontinuities(), 0u);
+}
+
+TEST(CaptureTimelineTest, TickAtSaturatedAnchorDoesNotWrap)
+{
+    std::vector<std::byte> storage;
+    CaptureTimeline timeline(mono_u8_48k());
+    MockSink sink;
+    const auto max = std::numeric_limits<std::uint64_t>::max();
+    timeline.push(block_of(4, max - 98'333, storage), sink); // 锚点距 max 约 15us
+    timeline.push(tick_of(max), sink);
+    timeline.push(block_of(4, max, storage), sink);
+
+    EXPECT_EQ(sink.written_frames, 8u);
+    EXPECT_EQ(sink.skipped_frames, 1u);
+    EXPECT_EQ(timeline.skip_ticks(), 1u);
 }
 
 TEST(CaptureTimelineTest, SubMillisecondQpcJitterDoesNotSkip)

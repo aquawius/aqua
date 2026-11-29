@@ -8,8 +8,25 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 
 namespace aqua::util {
+
+[[nodiscard]] inline std::uint64_t saturating_add_u64(std::uint64_t value,
+    std::uint64_t delta) noexcept
+{
+    return std::numeric_limits<std::uint64_t>::max() - value < delta
+        ? std::numeric_limits<std::uint64_t>::max()
+        : value + delta;
+}
+
+[[nodiscard]] inline std::uint64_t saturating_mul_u64(std::uint64_t value,
+    std::uint64_t factor) noexcept
+{
+    return factor != 0 && value > std::numeric_limits<std::uint64_t>::max() / factor
+        ? std::numeric_limits<std::uint64_t>::max()
+        : value * factor;
+}
 
 [[nodiscard]] inline std::uint64_t steady_now_ns() noexcept
 {

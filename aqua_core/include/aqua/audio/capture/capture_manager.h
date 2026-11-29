@@ -154,6 +154,11 @@ public:
         return capture_ != nullptr && capture_->is_running();
     }
 
+    [[nodiscard]] bool has_pending_error() const noexcept
+    {
+        return capture_ != nullptr && capture_->has_pending_error();
+    }
+
     [[nodiscard]] CaptureSwitchState state() const noexcept
     {
         return state_.load(std::memory_order_acquire);

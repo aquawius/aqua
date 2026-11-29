@@ -113,7 +113,7 @@ PCM 2ms 流与 Opus 5ms 流可以同时存在，而不需要复制采集数据�
 （`rtp_timestamp_offset_`，RFC 3550 风格，仅用于避免初值污染接收端估计）。媒体帧身份与
 wire seq 无关：wire seq 只是发送排序游标。
 
-### 3.2 CaptureTimeline 的三种输入
+### 3.2 CaptureTimeline 的输入与时间戳有效性
 
 `CaptureTimeline::push` 只做三件事：用块级 QPC 与墙钟对账、把真实 PCM 原样写入块环、把缺口
 以帧为单位报告给块环。具体规则：
@@ -125,6 +125,9 @@ wire seq 无关：wire seq 只是发送排序游标。
    上限 1s，更长的停采由 tick 逐拍表达，避免病态 QPC 造成巨跳。`DataDiscontinuity` 标志
    单独计数，不代替缺口判定。
 3. **真实 PCM**：`sink.write(block.data)`，不打包、不重采样、不合成。成功写完后更新墙钟锚点。
+   若块带 `TimestampError`，样本仍照常写入，但 QPC 不参与缺口判定；已有锚点按该块帧数的
+   nominal 时长推进，避免下一有效块把这段已交付样本误算成源缺口。真实断档若同时发生，
+   时间线选择不猜、不跳。
 4. **源静默 tick**：`TimelineTick` 且已有墙钟锚点时，按 `qpc_ns − last_end_qpc_ns` 折算帧并
    `sink.skip(frames)`；锚点只推进“已表达的整帧时间”，亚帧余数留到下一 tick。tick 不写 PCM。
 5. **设备切换**：`close_stream()` 清墙钟锚点；下一块重新锚定，不算源缺口。

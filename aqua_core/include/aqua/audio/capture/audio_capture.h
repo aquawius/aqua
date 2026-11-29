@@ -182,6 +182,10 @@ public:
 
     [[nodiscard]] virtual bool is_running() const noexcept = 0;
 
+    // True while a runtime error is latched or its event callback is still being
+    // delivered. Supervision must not replace the stream inside that window.
+    [[nodiscard]] virtual bool has_pending_error() const noexcept { return false; }
+
     // 当前流的代号（每次成功 start() 递增；无流时为 kNoStreamGeneration）。
     // 对称 AudioPlayback::generation()；纯虚，理由同彼处。
     // 线程安全：任意线程可调。

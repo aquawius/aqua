@@ -48,6 +48,12 @@ public:
 
     [[nodiscard]] AudioCaptureInfo info() const noexcept override;
     [[nodiscard]] bool is_running() const noexcept override;
+
+    [[nodiscard]] bool has_pending_error() const noexcept override
+    {
+        return pending_error_.load(std::memory_order_acquire) != AudioError::None
+            || error_dispatch_pending_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] AudioCaptureStats stats() const noexcept override;
 
     [[nodiscard]] StreamGeneration generation() const noexcept override
@@ -90,6 +96,7 @@ private:
 
     std::atomic<bool> running_ { false };
     std::atomic<AudioError> pending_error_ { AudioError::None };
+    std::atomic<bool> error_dispatch_pending_ { false };
     // 世代号必须单调：generation_counter_ 只增不减，generation_ 是「当前生效
     // 世代」（stop() 归零表示无流）。共用一个原子会让 stop/start 循环重新发出
     // 同一个号，旧流的迟到事件即可冒充新流（见 WasapiAudioPlayback 同名注释）。

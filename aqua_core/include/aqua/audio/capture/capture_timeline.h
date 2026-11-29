@@ -27,6 +27,7 @@
 #include "aqua/config/capture_config.h"
 #include "aqua/audio/audio_format.h"
 #include "aqua/logger/logger.h"
+#include "aqua/util/steady_time.h"
 
 #include <atomic>
 #include <cmath>
@@ -79,7 +80,9 @@ public:
         const auto frames = static_cast<std::uint32_t>(block.data.size() / frame_bytes);
 
         // QPC 缺口 = 源丢的内容量。跳变报告给环（帧精度），各流再按自己帧长量化。
-        if (block.qpc_ns != 0 && have_last_qpc_) {
+        // TIMESTAMP_ERROR 的样本仍有效，但 QPC 不可信：不能据此判缺口。
+        const bool timestamp_error = has_block_flag(block.flags, AudioBlockFlag::TimestampError);
+        if (!timestamp_error && block.qpc_ns != 0 && have_last_qpc_) {
             const std::uint64_t gap_ns = block.qpc_ns > last_end_qpc_ns_
                 ? block.qpc_ns - last_end_qpc_ns_
                 : 0;
@@ -105,8 +108,14 @@ public:
         input_blocks_.fetch_add(1, std::memory_order_relaxed);
         input_frames_.fetch_add(frames, std::memory_order_relaxed);
 
-        if (block.qpc_ns != 0) {
-            last_end_qpc_ns_ = block.qpc_ns + frames_to_ns(frames);
+        if (timestamp_error) {
+            // 无效时间戳期间按 nominal 帧时长延续锚点，下一有效块不会把这段
+            // 已交付样本误算成源缺口；若真实断档同时发生，本层选择不猜、不跳。
+            if (have_last_qpc_) {
+                last_end_qpc_ns_ = util::saturating_add_u64(last_end_qpc_ns_, frames_to_ns(frames));
+            }
+        } else if (block.qpc_ns != 0) {
+            last_end_qpc_ns_ = util::saturating_add_u64(block.qpc_ns, frames_to_ns(frames));
             have_last_qpc_ = true;
         }
     }
@@ -187,7 +196,7 @@ private:
             return;
         }
         sink.skip(frames);
-        last_end_qpc_ns_ += frames_to_ns(frames);
+        last_end_qpc_ns_ = util::saturating_add_u64(last_end_qpc_ns_, frames_to_ns(frames));
         last_gap_ns_.store(gap_ns, std::memory_order_relaxed);
         skip_ticks_.fetch_add(1, std::memory_order_relaxed);
         skipped_frames_.fetch_add(frames, std::memory_order_relaxed);

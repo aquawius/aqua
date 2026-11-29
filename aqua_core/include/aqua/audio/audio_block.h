@@ -24,6 +24,7 @@ enum class AudioBlockFlag : std::uint32_t {
     // 源静默 tick：data 为空，只有 qpc_ns 有意义。语义是"这段时间源没有产生样本"，
     // 由 CaptureTimeline 按墙钟节奏做虚拟跳变（seq+ts 跳过整槽，不合成静音）。backend 不合成样本。
     TimelineTick = 1U << 2,
+    TimestampError = 1U << 3, // 样本有效，但墙钟/QPC 时间戳不可信
 };
 
 [[nodiscard]] constexpr bool has_block_flag(std::uint32_t flags, AudioBlockFlag flag) noexcept

@@ -3,6 +3,7 @@
 
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/logger/logger.h"
+#include "aqua/util/steady_time.h"
 #include "audio/public/wasapi/wasapi_com.h"
 #include "audio/public/wasapi/wasapi_engine_period.h"
 #include "audio/public/wasapi/wasapi_error.h"
@@ -151,6 +152,7 @@ std::expected<void, AudioError> WasapiAudioCapture::start(
     event_callback_ = std::move(event_callback);
     state_callback_ = std::move(state_callback);
     pending_error_.store(AudioError::None, std::memory_order_release);
+    error_dispatch_pending_.store(false, std::memory_order_release);
     // 认领新流：事件线程按值捕获这个代号，manager 据此判别事件归属。
     // 代号取自单调计数器，stop() 的归零不会让它重号（见头文件注释）。
     const StreamGeneration this_generation
@@ -361,6 +363,7 @@ void WasapiAudioCapture::stop() noexcept
     // 停机后不再存在"当前 quiescent episode"：累计值保留，瞬时值归零。
     quiescent_since_ms_.store(0, std::memory_order_relaxed);
     pending_error_.store(AudioError::None, std::memory_order_release);
+    error_dispatch_pending_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     // 撤销认领：此后 manager 的 provenance 过滤会丢弃本世代的任何迟到事件。
     generation_.store(kNoStreamGeneration, std::memory_order_release);
@@ -886,7 +889,8 @@ void WasapiAudioCapture::audio_thread_main_impl(
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             const bool discontinuity = (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
             const bool timestamp_error = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0;
-            const bool position_invalid = timestamp_error || qpc_position == 0;
+            const bool timestamp_invalid = timestamp_error || qpc_position == 0;
+            const bool position_invalid = timestamp_invalid;
             if (discontinuity) {
                 data_discontinuity_events_.fetch_add(1, std::memory_order_relaxed);
                 // RT 线程日志（见本文件顶部 AQUA_SERVER_RT_DEBUG_LOG）。
@@ -925,7 +929,9 @@ void WasapiAudioCapture::audio_thread_main_impl(
 
             // QPC 是"该 packet 首样本"的墙钟（100ns 单位），是时间线层识别真实
             // 断流的权威依据；device_position 一并交给上层，供诊断/后续使用。
-            const std::uint64_t qpc_ns = qpc_position != 0 ? qpc_position * 100ULL : 0;
+            const std::uint64_t qpc_ns = !timestamp_invalid
+                ? util::saturating_mul_u64(qpc_position, 100ULL)
+                : 0;
             const auto packet_now = std::chrono::steady_clock::now();
 
             if (!position_invalid) {
@@ -982,14 +988,18 @@ void WasapiAudioCapture::audio_thread_main_impl(
                 = (silent ? static_cast<std::uint32_t>(AudioBlockFlag::Silent) : 0U)
                 | (discontinuity
                         ? static_cast<std::uint32_t>(AudioBlockFlag::DataDiscontinuity)
+                        : 0U)
+                | (timestamp_invalid
+                        ? static_cast<std::uint32_t>(AudioBlockFlag::TimestampError)
                         : 0U);
             AudioBlock block { payload, device_position, qpc_ns, frames_to_read, block_flags };
             frame_callback_(block);
 
             if (qpc_ns != 0) {
-                last_end_qpc_ns = qpc_ns + static_cast<std::uint64_t>(std::llround(
+                const auto frame_duration_ns = static_cast<std::uint64_t>(std::llround(
                     static_cast<double>(frames_to_read) * 1'000'000'000.0
                     / static_cast<double>(actual_format->sample_rate)));
+                last_end_qpc_ns = util::saturating_add_u64(qpc_ns, frame_duration_ns);
             }
             if (resumed) {
                 emit_state(block_state, resume_gap_frames);
@@ -1072,8 +1082,10 @@ void WasapiAudioCapture::event_thread_main(StreamGeneration generation) noexcept
             return;
         }
 
+        error_dispatch_pending_.store(true, std::memory_order_release);
         const AudioError error = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
         if (error == AudioError::None) {
+            error_dispatch_pending_.store(false, std::memory_order_release);
             continue;
         }
 
@@ -1084,6 +1096,7 @@ void WasapiAudioCapture::event_thread_main(StreamGeneration generation) noexcept
         } else {
             log_warn_fmt("event=capture.error backend=wasapi code={}", static_cast<int>(error));
         }
+        error_dispatch_pending_.store(false, std::memory_order_release);
         return;
     }
 }
