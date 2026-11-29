@@ -167,7 +167,7 @@ foreach(index RANGE ${last_index})
 endforeach()
 
 file(READ "${ROOT}/aqua_app/cli/cli_parser/cli_parser_server.cpp" cli_server)
-file(READ "${ROOT}/aqua_app/gui/server/ui_server.cpp" gui_server)
+file(READ "${ROOT}/aqua_app/gui/server/ui_server_internal.h" gui_server)
 extract_braced_list("${cli_server}" "kOpusKbpsMenu" cli_menu)
 extract_braced_list("${gui_server}" "kOpusBitrateMenu" gui_menu)
 extract_parenthesized_list("${kotlin}" "OPUS_BITRATES" kotlin_menu)
