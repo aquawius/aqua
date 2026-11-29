@@ -70,6 +70,8 @@
 | 5 | Keepalive | C→S | `session_id(u32)` | 当前 |
 | 6 | KeepaliveAck | S→C | `status(u8)` + `session_valid(u8)` | 当前 |
 | 7 | Error | S→C | `status(u8)` + `detail(str)` | 当前（通用拒绝） |
+
+`session_valid` 是规范布尔值，只接受 0/1；其它取值按畸形 KeepaliveAck 拒绝。
 - `format` 的线上布局 = `encoding(u8)` + `channels(u16)` + `sample_rate(u32)`，共 7 字节。
 - `WireStreamKey` 共 18 字节：`codec(u8，枚举值 +1，0 = 不指定)` + `encoding(u8)` +
   `sample_rate(u32)` + `channels(u32)` + `packet_us(u32)` + `opus_bitrate_kbps(u32)`。
@@ -383,6 +385,8 @@ marker 是源时钟的**零负载注解**，不是内容，也不是断流信令
 - 1400 的来历：不让单个 datagram 触发 IP 分片。IPv6 路径 MTU 1500 − 40(IPv6 头) − 8(UDP 头) −
   14(RTP+分片头) = 1438，再留 38 字节给 GRE/IPIP/PPPoE/VPN 等封装余量。发送端不做路径 MTU
   探测；解码上界 1414 使发送侧不会产生需要 IP 分片的 datagram，接收侧对超过 1414 的包判 malformed。
+- 分片重组后的 payload 仍受协商上限约束：PCM 必须精确等于期望字节数，Opus 必须非空且不超过
+  1400 字节；不能利用“多分片”绕过单帧尺寸门。
 - 接收缓冲是 64 KiB，必须覆盖 UDP 理论最大 payload（65507），否则 Windows 的 `WSARecvFrom`
   会返回 `WSAEMSGSIZE`，被当成收包错误并驱动整族退避；协议上界 1414 只用于解码校验，不能拿它
   缩缓冲。

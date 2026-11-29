@@ -431,7 +431,7 @@ bool decode_message(std::span<const std::byte> body, KeepaliveAck& out)
     Reader r(body);
     KeepaliveAck msg;
     std::uint8_t valid = 0;
-    if (!read_status(r, msg.status) || !r.u8(valid) || !r.empty()) {
+    if (!read_status(r, msg.status) || !r.u8(valid) || valid > 1 || !r.empty()) {
         return false;
     }
     msg.session_valid = valid != 0;

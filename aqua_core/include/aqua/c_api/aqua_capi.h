@@ -165,7 +165,7 @@ typedef struct {
     uint16_t udp_port_override;
     // client 显示名（NULL/空 = 默认 "aqua-client"）。
     const char* client_name;
-    // 日志级别（AQUA_LOG_*）；-1 = 保持进程当前级别。
+    // 日志级别（AQUA_LOG_*）；-1 = 保持进程当前级别，合法范围为 -1..AQUA_LOG_FATAL。
     int32_t log_level;
 
     // ---- 握手流偏好（实际生效值以服务端协商结果为准）----
@@ -227,7 +227,7 @@ typedef struct {
 typedef struct aqua_client aqua_client_t;
 
 // 创建 client（不连接）。config 为 NULL、struct_size 不匹配、server_ip 为空、
-// request_codec 越界时返回 NULL。数值合法性由 Core 在 start() 前拒绝。
+// request_codec 越界、log_level 越界时返回 NULL。数值合法性由 Core 在 start() 前拒绝。
 aqua_client_t* aqua_client_create(const aqua_client_config_t* config) AQUA_C_API_NOEXCEPT;
 
 // 启动（阻塞至控制面 Connect 完成，超时由 core 决定）。

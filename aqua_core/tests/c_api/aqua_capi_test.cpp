@@ -515,6 +515,15 @@ TEST(AquaCapiTest, LifecycleCreatedToFailedStartToStopped)
     aqua_client_destroy(client);
 }
 
+TEST(AquaCapiTest, InvalidLogLevelIsRejectedAtCreate)
+{
+    auto config = make_config("127.0.0.1", 59999);
+    for (const int32_t level : { -2, AQUA_LOG_FATAL + 1 }) {
+        config.log_level = level;
+        EXPECT_EQ(aqua_client_create(&config), nullptr) << "log_level=" << level;
+    }
+}
+
 TEST(AquaCapiTest, InvalidConfigReportsReason)
 {
     auto config = make_config("127.0.0.1", 59999);

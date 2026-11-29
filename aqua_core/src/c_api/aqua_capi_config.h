@@ -29,6 +29,7 @@ enum class ConfigCheck {
     StructSizeMismatch,
     InvalidServerIp,
     InvalidCodec,
+    InvalidLogLevel,
 };
 
 inline constexpr const char* config_check_name(ConfigCheck check) noexcept
@@ -44,6 +45,8 @@ inline constexpr const char* config_check_name(ConfigCheck check) noexcept
         return "server_ip";
     case ConfigCheck::InvalidCodec:
         return "request_codec";
+    case ConfigCheck::InvalidLogLevel:
+        return "log_level";
     }
     return "unknown";
 }
@@ -61,6 +64,9 @@ inline ConfigCheck check_config(const aqua_client_config_t* config) noexcept
     }
     if (config->request_codec < AQUA_CODEC_AUTO || config->request_codec > AQUA_CODEC_OPUS) {
         return ConfigCheck::InvalidCodec;
+    }
+    if (config->log_level < -1 || config->log_level > AQUA_LOG_FATAL) {
+        return ConfigCheck::InvalidLogLevel;
     }
     return ConfigCheck::Ok;
 }

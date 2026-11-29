@@ -327,8 +327,9 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             bool have_frame = false;
             if (st->assembler.has_value()) {
                 if (const auto assembled = st->assembler->push(*frame, arrival_ns)) {
-                    // PCM 定长校验必须针对重组后的总长，不能只看单个分片。
-                    if (exact_payload && assembled->payload.size() != expected_payload_bytes) {
+                    // 重组后的总长同时受 expected 上限约束；PCM 还必须精确相等。
+                    if (assembled->payload.size() > expected_payload_bytes
+                        || (exact_payload && assembled->payload.size() != expected_payload_bytes)) {
                         st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
                         log_debug_fmt("event=udp.audio_dropped reason=assembled_payload_mismatch expected={} actual={}",
                             expected_payload_bytes, assembled->payload.size());

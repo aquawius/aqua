@@ -429,6 +429,11 @@ TEST(ControlProtocolTest, DecodeRejectsUnknownStatusAndTruncatedBodies)
     EXPECT_FALSE(net::decode_message({ }, keepalive)); // 空 body
     const Bytes only_status = to_bytes({ 0x00 });
     EXPECT_FALSE(net::decode_message(view(only_status), keepalive)); // 缺 valid 位
+    for (const int raw : { 2, 0xFF }) {
+        const Bytes invalid_boolean = to_bytes({ 0x00, static_cast<std::uint8_t>(raw) });
+        EXPECT_FALSE(net::decode_message(view(invalid_boolean), keepalive))
+            << "session_valid must be a canonical boolean, got " << static_cast<unsigned>(raw);
+    }
 }
 
 // ---- 握手协商字段 ----
