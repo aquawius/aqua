@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <future>
+#include <memory>
 #include <span>
 #include <thread>
 #include <vector>
@@ -30,6 +31,30 @@ using aqua::runtime::ResyncQuiescence;
 using aqua::runtime::make_gate;
 using aqua::test::IoThread;
 using namespace std::chrono_literals;
+
+class PromiseReleaseGuard {
+public:
+    explicit PromiseReleaseGuard(std::promise<void>& promise) noexcept
+        : promise_(promise)
+    {
+    }
+
+    ~PromiseReleaseGuard() { release(); }
+    PromiseReleaseGuard(const PromiseReleaseGuard&) = delete;
+    PromiseReleaseGuard& operator=(const PromiseReleaseGuard&) = delete;
+
+    void release() noexcept
+    {
+        if (active_) {
+            promise_.set_value();
+            active_ = false;
+        }
+    }
+
+private:
+    std::promise<void>& promise_;
+    bool active_ = true;
+};
 
 std::vector<std::byte> payload_bytes()
 {
@@ -139,6 +164,7 @@ TEST(PushGateStrandTest, StalledStrandTimesOutWithoutHalfAlive)
             }
         }).has_value());
     IoThread thread(io);
+    PromiseReleaseGuard release_guard(release);
 
     sender.send(payload_bytes());
     ASSERT_TRUE(wait_for([&entered] { return entered.load(); }));
@@ -157,10 +183,10 @@ TEST(PushGateStrandTest, StalledStrandTimesOutWithoutHalfAlive)
 
     // 释放停摆 handler：它随后读 gate（Running）正常 push；迟到的 drain
     // CAS 失败 no-op。用 FIFO 哨兵任务确认 drain 已执行完。
-    release.set_value();
-    std::promise<void> sentinel;
-    auto sentinel_future = sentinel.get_future();
-    ASSERT_TRUE(receiver.post_on_strand([&sentinel] { sentinel.set_value(); }));
+    release_guard.release();
+    auto sentinel = std::make_shared<std::promise<void>>();
+    auto sentinel_future = sentinel->get_future();
+    ASSERT_TRUE(receiver.post_on_strand([sentinel] { sentinel->set_value(); }));
     ASSERT_EQ(sentinel_future.wait_for(3s), std::future_status::ready);
     EXPECT_EQ(gate->state.load(), PushGate::State::Running);
     EXPECT_TRUE(gate->allows_push());
@@ -196,9 +222,9 @@ TEST(UdpClientStrandPostTest, PostsToReceiveStrandAndRejectsAfterStop)
     ASSERT_TRUE(udp.set_remote("127.0.0.1", 9).has_value());
     IoThread thread(io);
 
-    std::promise<void> ran;
-    auto ran_future = ran.get_future();
-    EXPECT_TRUE(udp.post_on_receive_strand([&ran] { ran.set_value(); }));
+    auto ran = std::make_shared<std::promise<void>>();
+    auto ran_future = ran->get_future();
+    EXPECT_TRUE(udp.post_on_receive_strand([ran] { ran->set_value(); }));
     ASSERT_EQ(ran_future.wait_for(3s), std::future_status::ready);
 
     EXPECT_FALSE(udp.post_on_receive_strand({})); // 空任务

@@ -11,4 +11,4 @@ target_link_libraries(aqua_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_tests)
+aqua_discover_tests(aqua_tests)

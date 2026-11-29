@@ -8,11 +8,11 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1218/1218**（Debug/Release 各 1218 个注册用例） |
+| 用例数 | **1222/1222**（Debug/Release 各 1222 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过 |
-| 记录时点 | 内部版本统一与发布前收口（C11 头文件、握手超时、服务端设置版本、内部版本契约等，+4 = 1218），2026-11-29；此前生命周期与诊断基线为 1214 |
+| 记录时点 | 全仓评审加固（重复包竞态、网络边界、应用退出状态、测试可靠性与发布契约，+4 = 1222），2026-11-29 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
 1218 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
@@ -51,6 +51,8 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 - 用例在 **build 时**由 `gtest_discover_tests()` 注册到 CTest；新增/改名测试后必须重新
   configure + build，`ctest -N` 才会看到变化。
 - `ctest --preset` 已带 configuration；用 `--test-dir` 的写法要自己加 `-C`/`--build-config`。
+- 所有 GoogleTest 用例经 `aqua_discover_tests()` 设单用例 180s 超时；阻塞型测试自身仍必须用
+  RAII 释放等待条件，超时只是兜底。
 - 过滤是 CTest 正则；按 gtest 名字精确跑时用 `-R '^Suite\.Case$'` 更稳。
 - 想直接跑可执行文件时，测试 exe 默认在各测试子目录下（如
   `cmake_build/windows-x64-debug/aqua_core/tests/audio/Debug/aqua_playout_tests.exe`），

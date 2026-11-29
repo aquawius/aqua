@@ -99,6 +99,7 @@ namespace {
         [[nodiscard]] std::uint64_t pull_silence_frames() const { return silence_frames_.load(std::memory_order_relaxed); }
         [[nodiscard]] std::uint32_t used_slots() const { return controller_->lead_slots(); }
         [[nodiscard]] std::uint64_t reanchor_count() const { return controller_->reanchor_count(); }
+        void set_render_gap_threshold_ns(std::uint64_t threshold_ns) { controller_->set_render_gap_threshold_ns(threshold_ns); }
         [[nodiscard]] std::uint64_t fill_episodes() const { return fill_events_.load(std::memory_order_relaxed); }
         [[nodiscard]] std::uint64_t drop_episodes() const { return 0; }
 
@@ -540,6 +541,8 @@ namespace {
     {
         auto jb = TestBuffer::create();
         ASSERT_NE(jb, nullptr);
+        // 本用例只验证 restart 的线程交接；宿主负载造成的停顿不应触发独立的断流重锚。
+        jb->set_render_gap_threshold_ns(10'000'000'000ull);
         for (std::uint64_t seq = 1; seq <= kPrePushSlots; ++seq) {
             ASSERT_TRUE(push_frame(*jb, seq));
         }

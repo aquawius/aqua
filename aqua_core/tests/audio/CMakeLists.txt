@@ -28,7 +28,7 @@ target_link_libraries(aqua_audio_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_audio_tests)
+aqua_discover_tests(aqua_audio_tests)
 
 # 播放（store/controller/estimator/actuator）属于 client core。
 add_executable(aqua_playout_tests
@@ -79,7 +79,7 @@ target_link_libraries(aqua_playout_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_playout_tests)
+aqua_discover_tests(aqua_playout_tests)
 
 # PlaybackManager restart 事务测试：mock 后端 + 真实 PlayoutController，
 # 跨平台（不依赖 Windows 音频设备）。
@@ -94,7 +94,7 @@ target_link_libraries(aqua_playback_manager_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_playback_manager_tests)
+aqua_discover_tests(aqua_playback_manager_tests)
 
 # 时间线属于采集侧（server core），测试链接 aqua_server_core。
 add_executable(aqua_capture_timeline_tests
@@ -107,7 +107,7 @@ target_link_libraries(aqua_capture_timeline_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_capture_timeline_tests)
+aqua_discover_tests(aqua_capture_timeline_tests)
 
 # CaptureManager restart 事务测试：
 # mock 后端 + mock 设备管理器，跨平台（不依赖 Windows 音频设备）。
@@ -122,7 +122,7 @@ target_link_libraries(aqua_capture_manager_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_capture_manager_tests)
+aqua_discover_tests(aqua_capture_manager_tests)
 
 # 解包（wire decode → AudioFrame）已并入 UDP client 数据面协议层
 #（net/udp/udp_client），测试见 tests/net/udp/。
@@ -137,7 +137,7 @@ if (WIN32)
             GTest::gtest_main
     )
     include(GoogleTest)
-    gtest_discover_tests(aqua_wasapi_device_manager_tests)
+    aqua_discover_tests(aqua_wasapi_device_manager_tests)
 endif ()
 
 if (WIN32)
@@ -149,7 +149,7 @@ if (WIN32)
             GTest::gtest_main
     )
     include(GoogleTest)
-    gtest_discover_tests(aqua_wasapi_capture_tests)
+    aqua_discover_tests(aqua_wasapi_capture_tests)
 endif ()
 
 if (WIN32)
@@ -167,5 +167,5 @@ if (WIN32)
             GTest::gtest_main
     )
     include(GoogleTest)
-    gtest_discover_tests(aqua_wasapi_playback_tests)
+    aqua_discover_tests(aqua_wasapi_playback_tests)
 endif ()

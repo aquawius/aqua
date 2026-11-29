@@ -265,6 +265,10 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
     std::thread consumer([&] {
         std::vector<std::byte> out(static_cast<std::size_t>(kCallbackFrames) * kFrameBytes);
         std::uint64_t previous = 0;
+        while (pushed.load(std::memory_order_acquire) < 4
+            && !producer_done.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
         for (int iteration = 0; iteration < 4000; ++iteration) {
             const auto result = controller.pull(out, g_clock.tick());
             const auto now = controller.play_sequence();
@@ -277,10 +281,12 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
             if (result.silence_frames == 0
                 && static_cast<std::size_t>(result.frames_filled) * kFrameBytes >= slot_bytes) {
                 const auto first_seq = now; // 本拍结束后的播放头；整槽对齐时首槽 = now-2
-                if (first_seq >= 2 && !slot_is_intact(out.data(), first_seq - 2)) {
-                    torn.fetch_add(1, std::memory_order_relaxed);
+                if (first_seq >= 2) {
+                    if (!slot_is_intact(out.data(), first_seq - 2)) {
+                        torn.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    checked.fetch_add(1, std::memory_order_relaxed);
                 }
-                checked.fetch_add(1, std::memory_order_relaxed);
             }
             if (producer_done.load(std::memory_order_acquire) && now >= kPackets) {
                 break;
@@ -300,6 +306,7 @@ TEST(PlayoutThreadOwnershipTest, ProducerPublishesConsumerOwnsTimeline)
         static_cast<unsigned long long>(regressions.load()));
 
     EXPECT_EQ(pushed.load(), kPackets);
+    EXPECT_GT(checked.load(), 0u) << "至少必须完整校验一个槽，不能空跑";
     EXPECT_EQ(regressions.load(), 0u) << "播放头出现回退";
     EXPECT_EQ(torn.load(), 0u) << "交付的槽内容被撕裂：说明有跨线程写消费者状态";
     EXPECT_GT(controller.play_sequence(), 0u);

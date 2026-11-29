@@ -29,7 +29,7 @@ set_target_properties(aqua_capi_test PROPERTIES
 # applocal 就地拷贝，无需额外拷贝步骤。
 
 include(GoogleTest)
-gtest_discover_tests(aqua_capi_test)
+aqua_discover_tests(aqua_capi_test)
 
 add_executable(aqua_capi_header_c_test aqua_capi_header_c_test.c)
 target_link_libraries(aqua_capi_header_c_test PRIVATE aqua_capi)

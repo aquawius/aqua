@@ -32,7 +32,7 @@ target_include_directories(aqua_cli_contract_tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(aqua_cli_contract_tests)
+aqua_discover_tests(aqua_cli_contract_tests)
 
 add_test(NAME aqua_playout_preset_contract
         COMMAND ${CMAKE_COMMAND}
@@ -63,7 +63,7 @@ if (AQUA_BUILD_GUI)
     if (MSVC)
         target_compile_definitions(aqua_gui_log_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    gtest_discover_tests(aqua_gui_log_encoding_tests)
+    aqua_discover_tests(aqua_gui_log_encoding_tests)
 
     add_executable(aqua_gui_server_encoding_tests
             gui_server_encoding_test.cpp
@@ -82,7 +82,7 @@ if (AQUA_BUILD_GUI)
     if (MSVC)
         target_compile_definitions(aqua_gui_server_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    gtest_discover_tests(aqua_gui_server_encoding_tests)
+    aqua_discover_tests(aqua_gui_server_encoding_tests)
 
     add_executable(aqua_gui_client_settings_tests
             gui_client_settings_test.cpp
@@ -105,7 +105,7 @@ if (AQUA_BUILD_GUI)
     if (MSVC)
         target_compile_definitions(aqua_gui_client_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    gtest_discover_tests(aqua_gui_client_settings_tests)
+    aqua_discover_tests(aqua_gui_client_settings_tests)
 
     add_executable(aqua_gui_settings_tests
             gui_settings_io_test.cpp
@@ -127,5 +127,5 @@ if (AQUA_BUILD_GUI)
     if (MSVC)
         target_compile_definitions(aqua_gui_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    gtest_discover_tests(aqua_gui_settings_tests)
+    aqua_discover_tests(aqua_gui_settings_tests)
 endif()

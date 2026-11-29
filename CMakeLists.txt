@@ -95,6 +95,9 @@ endif ()
 if (AQUA_BUILD_TEST)
     find_package(GTest CONFIG REQUIRED)
     enable_testing()
+    function(aqua_discover_tests target)
+        gtest_discover_tests(${target} PROPERTIES TIMEOUT 180)
+    endfunction()
 endif ()
 
 ###################################### CORE ########################################
