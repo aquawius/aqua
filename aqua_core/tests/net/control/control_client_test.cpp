@@ -315,8 +315,10 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
     client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
         [promise](net::ControlClient::KeepaliveStatus status) { promise->set_value(status); });
 
-    // 服务端删掉会话：下一次探活应得到 session_valid=false。
-    ASSERT_TRUE(client.disconnect(result->session_id));
+    // 服务端 reaper 删掉会话（连接仍持有自己的 session_id）：下一次探活应得到
+    // session_valid=false。不能用客户端 Disconnect 模拟——那会同时清空连接归属，
+    // 让后续 Keepalive 走越权拒绝（InvalidArgument→TransportDead），测不到 SessionGone。
+    ASSERT_TRUE(fixture.sessions.remove_session(result->session_id).has_value());
 
     ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
     EXPECT_EQ(future.get(), net::ControlClient::KeepaliveStatus::SessionGone);

@@ -203,7 +203,6 @@ private:
     // 声明顺序：ioc_ 必须先于 socket_ 构造、后于它析构（socket 持有它的引用）。
     asio::io_context ioc_;
     std::optional<asio::ip::tcp::socket> socket_;
-    std::jthread keepalive_thread_;
     // 串行化 start/stop_keepalive，并覆盖旧线程停止、新线程构造和成员交换的完整生命周期。
     // ClientRuntime::stop() 在拿 lifecycle_mutex_ 之前调用 stop_keepalive()，监督线程与
     // UI 线程可能同时进入；持锁可避免对 joinable 线程重复 join 或并发赋值。
@@ -211,6 +210,10 @@ private:
     std::atomic<bool> keepalive_handler_active_ { false };
     // 最近一次 Connect 被服务端拒绝的结构化现场；只在控制线程读写。
     RejectionInfo last_rejection_;
+    // 声明顺序：jthread 殿后——成员按声明逆序析构，探活线程触碰上面的
+    // keepalive_mutex_ / keepalive_handler_active_ 等状态，最后声明才能保证
+    // 先 join 线程、再析构被触碰的成员。
+    std::jthread keepalive_thread_;
 };
 
 } // namespace aqua::net

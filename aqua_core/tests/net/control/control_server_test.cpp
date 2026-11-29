@@ -657,7 +657,7 @@ TEST(ControlServerTest, DisconnectReleasesTheStreamItOwned)
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
 }
 
-TEST(ControlServerTest, DisconnectingAnotherSessionDoesNotReleaseThisConnectionsStream)
+TEST(ControlServerTest, DisconnectOfAnotherSessionIsRejected)
 {
     ServerFixture fixture;
     ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
@@ -672,15 +672,44 @@ TEST(ControlServerTest, DisconnectingAnotherSessionDoesNotReleaseThisConnections
     ASSERT_EQ(ack_b.status, net::StatusCode::Ok);
     ASSERT_EQ(fixture.streams->size(), 1u) << "同配置应共享一条流";
 
-    // A 断开 B 的会话：被释放的必须是 B 的那条流，而 A 仍在会话中。
+    // 会话归属：A 的连接不得删除 B 的会话（连接只能销毁自己建立的 session）。
     ASSERT_TRUE(a.send(net::DisconnectRequest { ack_b.session_id }));
-    ASSERT_FALSE(a.receive().empty());
-    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    const auto reject_wire = a.receive();
+    ASSERT_FALSE(reject_wire.empty());
+    const auto reject_frame = net::split_frame(reject_wire);
+    ASSERT_TRUE(reject_frame.has_value());
+    net::DisconnectAck rejected;
+    ASSERT_TRUE(net::decode_message(reject_frame->body, rejected));
+    EXPECT_EQ(rejected.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(fixture.sessions.session_count(), 2u);
     EXPECT_TRUE(fixture.sessions.get_session(ack_a.session_id).has_value());
+    EXPECT_TRUE(fixture.sessions.get_session(ack_b.session_id).has_value());
+    EXPECT_EQ(fixture.streams->size(), 1u);
 
-    // A 自己的 Disconnect 仍然可用（会话在、流也在），并且这次才真正释放。
+    // Keepalive 同样不得跨连接探测/续命他人的会话（存活 oracle）。
+    ASSERT_TRUE(a.send(net::KeepaliveRequest { ack_b.session_id }));
+    const auto ka_wire = a.receive();
+    ASSERT_FALSE(ka_wire.empty());
+    const auto ka_frame = net::split_frame(ka_wire);
+    ASSERT_TRUE(ka_frame.has_value());
+    net::KeepaliveAck ka;
+    ASSERT_TRUE(net::decode_message(ka_frame->body, ka));
+    EXPECT_EQ(ka.status, net::StatusCode::InvalidArgument);
+    EXPECT_FALSE(ka.session_valid);
+
+    // A 断开自己的会话仍然可用：只释放 A 的流引用，B 的会话与流保留。
     ASSERT_TRUE(a.send(net::DisconnectRequest { ack_a.session_id }));
     ASSERT_FALSE(a.receive().empty());
+    EXPECT_EQ(fixture.sessions.session_count(), 1u);
+    EXPECT_TRUE(fixture.sessions.get_session(ack_b.session_id).has_value());
+    ASSERT_EQ(fixture.streams->size(), 1u);
+    const auto surviving = fixture.streams->find(ack_a.stream_id);
+    ASSERT_TRUE(surviving.has_value());
+    EXPECT_EQ(surviving->subscribers, 1u);
+
+    // B 断开自己的会话后才真正释放共享流。
+    ASSERT_TRUE(b.send(net::DisconnectRequest { ack_b.session_id }));
+    ASSERT_FALSE(b.receive().empty());
     EXPECT_EQ(fixture.sessions.session_count(), 0u);
     EXPECT_EQ(fixture.streams->size(), 0u);
 }

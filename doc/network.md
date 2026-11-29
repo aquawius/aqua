@@ -87,13 +87,13 @@
 | 值 | 名称 | 当前是否由服务端发出 | 语义 |
 |---:|---|---|---|
 | 0 | Ok | 是 | 成功 |
-| 1 | InvalidArgument | 是 | 字段/请求非法、协商拒绝、空 `client_name`、连接已有会话等 |
+| 1 | InvalidArgument | 是 | 字段/请求非法、协商拒绝、空 `client_name`、连接已有会话、Disconnect/Keepalive 会话归属不符等 |
 | 2 | Internal | 是 | 服务端内部错误（如 session id 空间耗尽） |
 
 ### 2.3 服务端解析与连接
 
-- 每条连接只保存自己的 `session_id` / `stream_id`（诊断与 Disconnect 归属用）；连接状态只在
-  `ControlServer::run()` 的线程访问。
+- 每条连接只保存自己的 `session_id` / `stream_id`（诊断与 Disconnect / Keepalive 归属校验用）；
+  连接状态只在 `ControlServer::run()` 的线程访问。
 - 读包路径：先读 8 字节头 → 校验/切分 → 按 `body_len` 读 body（固定 4 KiB 缓冲）→
   `handle_frame`；body_len 为 0 时直接处理空 body。
 - 每条连接只对应一个会话槽：只允许一个**存活**会话；重复 Connect 返回 `InvalidArgument`。
@@ -151,11 +151,15 @@ Client                                      Server
 - **Connect**：校验 `client_name` 非空；用控制连接的 acceptor 族创建会话；`session_id` 为非零
   u32 随机值（不是认证 token，见 §9）。若服务端配置了流表，随后按 §4 协商；协商失败会删除刚
   创建的会话，返回结构化拒绝，不留下半开会话。
-- **Disconnect**：幂等。未知 `session_id` 也回 `DisconnectAck(Ok)`（只记 warning）；流引用按
-  **被删除会话自身记录的 `stream_id`** 释放，而不是按连接上“最后记住的 id”。若该连接记住的正是
-  这个会话，删除后同时清空本地的 `session_id` / `stream_id`。
-- **Keepalive**：只刷新 `last_seen`；不碰 endpoint、族、状态。会话不存在时回
-  `KeepaliveAck(Ok, session_valid=false)`，客户端据此立即判死，不重试。
+- **Disconnect**：只接受**本连接自己建立的会话**（`session_id` 必须与连接记录的相同且非 0）；
+  请求别人的 `session_id` 回 `DisconnectAck(InvalidArgument)`，不删会话、不动流引用——否则一条
+  控制连接就能销毁任意会话并释放其流订阅。归属正确时幂等：会话已被 reaper 回收也回
+  `DisconnectAck(Ok)`（只记 warning）；流引用按**被删除会话自身记录的 `stream_id`** 释放，
+  而不是按连接上“最后记住的 id”。删除后同时清空本地的 `session_id` / `stream_id`。
+- **Keepalive**：只接受本连接自己的会话；请求别人的 `session_id` 回
+  `KeepaliveAck(InvalidArgument)`，不刷新任何会话的 `last_seen`——否则同一条连接可探测任意
+  `session_id` 是否存在（存活 oracle）。归属正确时只刷新 `last_seen`；不碰 endpoint、族、状态。
+  会话已被 reaper 回收时回 `KeepaliveAck(Ok, session_valid=false)`，客户端据此立即判死，不重试。
 - 一个连接一个存活会话；客户端 runtime 一次运行只 Connect 一次。协议层允许上一会话被回收后
   在同一连接上重新 Connect，但当前客户端不使用该路径（没有重连编排）。
 
@@ -549,7 +553,8 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 具体后果：
 
 - 任何能到达 TCP 控制端口的主机都可以尝试 `Connect`；服务端不验证“你是谁”，只按协议校验字段、
-  会话/流上限与协商能力决定是否服务。
+  会话/流上限与协商能力决定是否服务。会话级操作（Disconnect / Keepalive）按**连接归属**校验
+  `session_id`，一条连接只能操作自己建立的会话；这是完整性约束，不是身份鉴权。
 - 知道某个 `session_id` 的主机可以伪造 UDP heartbeat，改写该会话的 endpoint，把音频引向自己或
   第三方；`session_id` 不具备认证强度。
 - 客户端接受音频的两个门是“来自已学习 endpoint”或“SSRC 命中已钉住的流”，二者都不是密码学

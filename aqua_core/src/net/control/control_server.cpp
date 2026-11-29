@@ -634,6 +634,12 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         DisconnectAck ack;
         if (!decode_message(body, request)) {
             ack.status = StatusCode::InvalidArgument;
+        } else if (request.session_id != connection->session_id || request.session_id == 0) {
+            // 会话归属：连接只能断开自己建立的 session（0 = 无归属，同样拒绝）。
+            // 否则同一连接（含接管的 half-dead 连接）可销毁任意 session。
+            log_warn_fmt("event=control.disconnect_rejected reason=session_ownership_mismatch session=0x{:08X} connection_session=0x{:08X}",
+                request.session_id, connection->session_id);
+            ack.status = StatusCode::InvalidArgument;
         } else {
             // 流引用归**被删除的那个 session** 所有。删除与读取绑定必须在
             // SessionManager 内原子完成；若 reaper 抢先删除，这里不会再次 leave。
@@ -656,6 +662,12 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
         KeepaliveRequest request;
         KeepaliveAck ack;
         if (!decode_message(body, request)) {
+            ack.status = StatusCode::InvalidArgument;
+        } else if (request.session_id != connection->session_id || request.session_id == 0) {
+            // 会话归属：连接只能保活自己建立的 session（0 = 无归属，同样拒绝）。
+            // 否则任意连接可借此探测其他 session 的存活（oracle）。
+            log_warn_fmt("event=control.keepalive_rejected reason=session_ownership_mismatch session=0x{:08X} connection_session=0x{:08X}",
+                request.session_id, connection->session_id);
             ack.status = StatusCode::InvalidArgument;
         } else {
             ack.status = StatusCode::Ok;
