@@ -183,6 +183,8 @@ void JitterEstimator::enqueue_pending_gap(std::uint64_t first_missing_seq,
         // Storage guard (pathological batch arrival): force-commit the oldest so
         // accounting is never dropped — conservative (loss counted early). This
         // is a capacity bound, NOT the semantic time window.
+        // Ordering assumption: deadline = arrival_ns + const keeps deadlines
+        // monotonic with arrivals, so pending_gaps_[0] (head) is always the oldest.
         commit_pending_gap(pending_gaps_[0]);
         for (std::size_t i = 1; i < pending_count_; ++i) {
             pending_gaps_[i - 1] = pending_gaps_[i];

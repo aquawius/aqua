@@ -735,11 +735,15 @@ void WasapiAudioCapture::audio_thread_main_impl(
     std::uint64_t last_end_qpc_ns = 0;
 
     // QPC 转 ns：先除后乘，避免 counter × 1e9 在长时间开机后溢出。
+    // 频率恒定，首次调用缓存一次（magic static 线程安全），数值语义不变。
     const auto qpc_now_ns = []() noexcept -> std::uint64_t {
+        static const LARGE_INTEGER frequency = [] {
+            LARGE_INTEGER f { };
+            ::QueryPerformanceFrequency(&f);
+            return f;
+        }();
         LARGE_INTEGER counter { };
-        LARGE_INTEGER frequency { };
-        if (!::QueryPerformanceCounter(&counter) || !::QueryPerformanceFrequency(&frequency)
-            || frequency.QuadPart <= 0) {
+        if (!::QueryPerformanceCounter(&counter) || frequency.QuadPart <= 0) {
             return 0;
         }
         const auto ticks = static_cast<std::uint64_t>(counter.QuadPart);

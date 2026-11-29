@@ -781,6 +781,14 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     if (arrival_ns != 0) {
         while (late_win_count_ > 0) {
             const std::size_t tail = (late_win_head_ + kLateWinCap - late_win_count_) % kLateWinCap;
+            // 非单调到达（时钟回退/测试喂负序）：显式判序再做差，避免 arrival_ns
+            // 小于窗内时刻时 u64 下溢为巨大值、一次性淘汰整窗；回退按窗口重置
+            // 处理——清空该窗从当前到达重新收集。
+            if (arrival_ns < late_win_ns_[tail]) {
+                late_win_count_ = 0;
+                late_win_lates_ = 0;
+                break;
+            }
             if (arrival_ns - late_win_ns_[tail] <= kLateFractionWindowNs) {
                 break;
             }
@@ -874,8 +882,11 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
     // 先清请求再动状态：生产者看到 None 之后才可能写新的目标序号。
     reanchor_request_.store(0, std::memory_order_release);
 
-    // 去抖 1：冷却窗口内不受理。
+    // 去抖 1：冷却窗口内不受理。时钟回退（now_ns < last_reanchor_ns_）不做 u64
+    // 差值（会下溢绕过冷却）：与 eval_interval_due 的回退处理对齐——按 reset
+    // 语义视为到期（放行），显式判序后正常前进才参与冷却比较。
     if (last_reanchor_ns_ != 0 && now_ns != 0
+        && now_ns >= last_reanchor_ns_
         && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
                policy_.config().effective_cooldown_ms(
                    pull_interval_ewma_ms_.load(std::memory_order_relaxed)) * 1'000'000.0)) {
@@ -1458,7 +1469,10 @@ float PlayoutController::sample_at(std::span<const std::byte> buf, std::uint32_t
         const auto u = static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0]))
             | (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[1])) << 8)
             | (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[2])) << 16);
-        std::int32_t v = static_cast<std::int32_t>(u << 8) >> 8; // 符号扩展
+        // 显式 24 位符号扩展：不用 u<<8>>8，避免依赖 u32→i32 超范围转换语义；
+        // 数值与补码平台上的 u<<8>>8 完全一致。
+        std::int32_t v = (u & 0x800000u) ? static_cast<std::int32_t>(u & 0x7FFFFFu) - 0x800000
+                                         : static_cast<std::int32_t>(u & 0x7FFFFFu);
         return static_cast<float>(v) / 8388608.0f;
     }
     case SampleFormat::S32: {

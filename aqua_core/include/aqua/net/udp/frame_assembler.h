@@ -75,6 +75,8 @@ public:
     {
         return evicted_.load(std::memory_order_relaxed);
     }
+    // 在途帧数：含已收齐、待回收的槽——完成帧不清槽（返回的 payload 还指着槽缓冲），
+    // 同键复用或淘汰时才回收。
     [[nodiscard]] std::uint32_t in_flight() const noexcept
     {
         return in_flight_.load(std::memory_order_relaxed);

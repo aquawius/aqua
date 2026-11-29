@@ -38,7 +38,7 @@ namespace aqua::runtime {
 
 namespace {
 
-// 两路传输（UDP 接收 strand / TCP 接收线程）共用的"帧 → 播放窗口"路径。
+// 音频收包唯一入口（UDP 接收 strand）的"帧 → 播放窗口"路径。TCP 只承载控制面。
 // 只依赖传入的指针与 span，不碰 ClientRuntime 成员：调用方按值捕获这些依赖，
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 // 确定性丢弃判据：splitmix32 把序号打散，无锁、无状态，同一 F 与比例两次运行
@@ -723,10 +723,9 @@ bool ClientRuntime::start()
             playout_capacity_slots_);
     }
 
-    // ---- 数据面：两种传输，二选一 ----
-    // 控制面恒为 TCP；这里只选音频走哪条通道。两条路径共用同一个"帧 → 播放窗口"helper，
-    // 因此 marker / 解码 / 几何校验的语义不会分叉。
-    // TCP 只承载信令；音频恒走 UDP（分片 + 播放窗口掩盖丢包）。
+    // ---- 数据面：音频恒走 UDP ----
+    // 控制面恒为 TCP（只承载信令）；音频只有 UDP 一条通道（分片 + 播放窗口掩盖
+    // 丢包），"帧 → 播放窗口"helper 只有这一份，marker / 解码 / 几何校验不分叉。
     {
         const auto effective_udp_port = config_.udp_force_port.value_or(connect_result_.udp_port);
         if (config_.udp_force_port) {
@@ -1389,10 +1388,10 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
                     estimates.transit_level_ms, estimates.transit_step_events);
             }
         };
-    // UDP 与 TCP 各持一份（两条传输互斥，不共享可变状态；语义同一份实现）。
+    // 到达观测只挂 UDP（音频唯一入口；不共享可变状态）。
     udp_.set_arrival_observer(std::move(arrival_observer));
     // 时钟 marker 观测：与 arrival observer 同 strand，把源媒体时钟注解交给 estimator
-    // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解，TCP 路径无此 tap。
+    // 做跳变佐证（仅观测，不改播放）。marker 是 UDP PT=98 注解。
     udp_.set_marker_observer(
         [estimator = estimator_, store = playout_controller_, tracker = source_clock_,
             frame_count = frame_count, push_gate = push_gate_,
@@ -2029,7 +2028,6 @@ void ClientRuntime::on_control_plane_dead(net::ControlClient::KeepaliveStatus st
     }
 }
 
-// 端到端延迟（客户端侧）累加：只做加法和环形写入，RT 路径上无分配、无排序。
 // 端到端延迟（客户端侧）累加：1ms 桶直方图 + 原子计数，RT 路径上无分配、无锁、无排序。
 void ClientRuntime::accumulate_playout_age(std::uint64_t age_ns) noexcept
 {

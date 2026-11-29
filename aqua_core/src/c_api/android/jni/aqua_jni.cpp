@@ -107,7 +107,16 @@ constexpr jlong ms_to_us(double ms) noexcept
 
 constexpr jlong ratio_scale(double value) noexcept
 {
-    return static_cast<jlong>(value * 1'000'000.0);
+    const double scaled = value * 1'000'000.0;
+    // 与 ms_to_us 同款防边界：NaN/Inf 或越界乘积不投向 native（浮点转整数越界
+    // 是 UB）；非法回退中性默认 1.0（×1e6 = 1'000'000），并留一条 warn 供排查。
+    constexpr double kLimit = 0x1p63; // 2^63
+    if (!std::isfinite(value) || !std::isfinite(scaled) || scaled < -kLimit || scaled >= kLimit) {
+        __android_log_print(ANDROID_LOG_WARN, kTagAqua,
+            "event=jni.ratio_scale_fallback reason=non_finite");
+        return 1'000'000;
+    }
+    return static_cast<jlong>(scaled);
 }
 
 template <typename Array>

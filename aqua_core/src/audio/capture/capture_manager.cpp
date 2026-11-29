@@ -117,6 +117,10 @@ std::expected<void, AudioError> CaptureManager::start_stream(
                 if (startup->collecting) {
                     if (!startup->first) {
                         startup->first = event;
+                    } else {
+                        // 启动期多事件仅保留首事件，余者计入 dropped（与
+                        // generation 过滤同口径：未触达 app 回调的丢弃都计数）。
+                        stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
                     }
                     return;
                 }

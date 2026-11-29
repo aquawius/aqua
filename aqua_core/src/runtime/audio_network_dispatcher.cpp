@@ -366,6 +366,7 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
         encode_failures_.fetch_add(1, std::memory_order_relaxed);
         return true; // 帧已取走，编码失败也前进，避免死循环重试同一帧
     }
+    // 计数不对称是既有诊断语义：失败也照常消费前进（只记 encode_failures_），frames_encoded_ 只计成功。
     frames_encoded_.fetch_add(1, std::memory_order_relaxed);
     ctx.queue.push(frame.sequence, frame.timestamp, payload);
     return true;

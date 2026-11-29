@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <thread>
 
 namespace aqua::audio {
@@ -12,6 +13,11 @@ std::size_t next_power_of_two(std::size_t value) noexcept
 {
     std::size_t result = 1;
     while (result < value) {
+        // 溢出防护：value 超过最大可表示 2 的幂时再左移会溢出为 0 死循环；
+        // 截断返回上界（正常容量路径远低于此界，行为不变）。
+        if (result > (std::numeric_limits<std::size_t>::max)() / 2) {
+            break;
+        }
         result <<= 1;
     }
     return result;

@@ -292,8 +292,9 @@ private:
         // 不用 std::atomic<shared_ptr>：libc++/Android 无该特化）。发送泵与完成
         // 回调直接捕获 lane 的 shared_ptr，从不取这把锁——每包路径上发送线程与
         // ioc 泵之间不存在锁 rendezvous。
-        // lane 运行期不回收（数量 = 历史对端 endpoint 数，每个 ~1.5KB；漫游/重连
-        // 才会新增），close_state / State 析构时统一释放。
+        // lane 按 endpoint 复用：发送完成/失败都只转空闲，同端点续用同一条（漫游/
+        // 重连才会新增）；空闲超时/超上限的空闲 lane 在 find_or_create_lane 回收，
+        // close_state / State 析构兜底释放。
         std::mutex lanes_mutex;
         std::vector<std::pair<asio::ip::udp::endpoint, std::shared_ptr<TxLane>>> lanes;
         // start_receive 的配置阶段串行化（契约：run() 之前调用）。
