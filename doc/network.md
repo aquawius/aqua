@@ -109,8 +109,9 @@
 
 ### 2.4 客户端解析
 
-- `ControlClient` 用同步请求：写一整帧 → 读 8 字节头 → 读 body → `split_frame` 校验总长度。
-  socket 设置了 2 秒 `SO_RCVTIMEO` / `SO_SNDTIMEO`，防止对端不回复时无限阻塞。
+- `ControlClient` 用同步请求语义：写一整帧 → 读 8 字节头 → 读 body → `split_frame` 校验总长度。
+  socket 处于非阻塞模式，读写前用最多 50ms 的 poll 切片检查 2 秒 deadline 与 stop/abort；
+  对端不回复不会无限阻塞，`stop_keepalive()` 也不必等满 socket IO 超时。
 - `connect_to_server` / `connect` / `disconnect` 用同一把 `io_mutex_` 串行化；Keepalive 线程与
   主线程共用这把锁，因此同一条连接上不会有两个并发请求。
 - Connect 路径上，回复类型不符、body 解码失败、尾部多余字节都归为 `MalformedReply`；

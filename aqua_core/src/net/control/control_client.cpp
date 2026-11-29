@@ -7,13 +7,66 @@
 #include "aqua/session/stream_profile.h"
 
 #include <array>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <utility>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <poll.h>
+#endif
+
 namespace aqua::net {
 
 namespace {
+
+    [[nodiscard]] bool wait_socket_ready(asio::ip::tcp::socket& socket, bool read,
+        std::chrono::steady_clock::time_point deadline, const std::atomic<bool>& abort) noexcept
+    {
+        constexpr int kPollSliceMs = 50;
+        for (;;) {
+            if (abort.load(std::memory_order_relaxed)
+                || std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now())
+                                      .count();
+            const int timeout = static_cast<int>(std::clamp<std::int64_t>(remaining, 1, kPollSliceMs));
+#ifdef _WIN32
+            WSAPOLLFD descriptor { };
+            descriptor.fd = static_cast<SOCKET>(socket.native_handle());
+            descriptor.events = read ? POLLIN : POLLOUT;
+            const int result = ::WSAPoll(&descriptor, 1, timeout);
+            if (result > 0) {
+                if ((descriptor.revents & (descriptor.events | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                    return true;
+                }
+                continue;
+            }
+            if (result < 0 && ::WSAGetLastError() != WSAEINTR) {
+                return false;
+            }
+#else
+            pollfd descriptor { socket.native_handle(), static_cast<short>(read ? POLLIN : POLLOUT), 0 };
+            const int result = ::poll(&descriptor, 1, timeout);
+            if (result > 0) {
+                if ((descriptor.revents & (descriptor.events | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                    return true;
+                }
+                continue;
+            }
+            if (result < 0 && errno != EINTR) {
+                return false;
+            }
+#endif
+        }
+    }
 
     [[nodiscard]] std::expected<void, ControlClientError> read_exact_deadline(
         asio::ip::tcp::socket& socket, std::span<std::byte> out,
@@ -25,13 +78,15 @@ namespace {
                 || std::chrono::steady_clock::now() >= deadline) {
                 return std::unexpected(ControlClientError::IoFailed);
             }
+            if (!wait_socket_ready(socket, true, deadline, abort)) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
             std::error_code ec;
             const auto n = socket.read_some(asio::buffer(out.data() + done, out.size() - done), ec);
+            if (ec == asio::error::would_block || ec == asio::error::try_again) {
+                continue;
+            }
             if (ec) {
-                if (abort.load(std::memory_order_relaxed)
-                    || std::chrono::steady_clock::now() >= deadline) {
-                    return std::unexpected(ControlClientError::IoFailed);
-                }
                 return std::unexpected(ControlClientError::IoFailed);
             }
             if (n == 0) {
@@ -52,8 +107,14 @@ namespace {
                 || std::chrono::steady_clock::now() >= deadline) {
                 return std::unexpected(ControlClientError::IoFailed);
             }
+            if (!wait_socket_ready(socket, false, deadline, abort)) {
+                return std::unexpected(ControlClientError::IoFailed);
+            }
             std::error_code ec;
             const auto n = socket.write_some(asio::buffer(data.data() + done, data.size() - done), ec);
+            if (ec == asio::error::would_block || ec == asio::error::try_again) {
+                continue;
+            }
             if (ec) {
                 return std::unexpected(ControlClientError::IoFailed);
             }
@@ -77,22 +138,6 @@ namespace {
             log_error_fmt("event=control.keepalive_handler_failed err=\"unknown\"");
         }
         handler_active.store(false, std::memory_order_release);
-    }
-
-    void set_io_timeouts(asio::ip::tcp::socket& socket, std::uint32_t ms) noexcept
-    {
-#ifdef _WIN32
-        const DWORD value = ms;
-        ::setsockopt(static_cast<SOCKET>(socket.native_handle()), SOL_SOCKET, SO_RCVTIMEO,
-            reinterpret_cast<const char*>(&value), sizeof(value));
-        ::setsockopt(static_cast<SOCKET>(socket.native_handle()), SOL_SOCKET, SO_SNDTIMEO,
-            reinterpret_cast<const char*>(&value), sizeof(value));
-#else
-        const timeval value { static_cast<time_t>(ms / 1000),
-            static_cast<suseconds_t>((ms % 1000) * 1000) };
-        ::setsockopt(socket.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &value, sizeof(value));
-        ::setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &value, sizeof(value));
-#endif
     }
 
 } // namespace
@@ -161,9 +206,12 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
         socket_.reset();
         return std::unexpected(ControlClientError::ConnectFailed);
     }
-    socket_->non_blocking(false, ec);
-    // 同步 IO 的超时依赖 socket 选项（asio 的同步调用没有 deadline 参数）。
-    set_io_timeouts(*socket_, static_cast<std::uint32_t>(config::CONTROL_IO_TIMEOUT.count()));
+    // 同步请求改用非阻塞 IO + 可中断 poll；deadline/abort 最多延迟一个 50ms 切片。
+    socket_->non_blocking(true, ec);
+    if (ec) {
+        socket_.reset();
+        return std::unexpected(ControlClientError::ConnectFailed);
+    }
     log_debug_fmt("event=control.connected peer=\"{}:{}\"", aqua::log_quote(ip), port);
     return { };
 }
@@ -323,8 +371,8 @@ bool ControlClient::disconnect(std::uint32_t session_id)
 
 void ControlClient::close() noexcept
 {
-    std::lock_guard lock(io_mutex_);
     abort_request_.store(true, std::memory_order_relaxed);
+    std::lock_guard lock(io_mutex_);
     if (socket_.has_value()) {
         std::error_code ec;
         socket_->close(ec);
@@ -373,6 +421,9 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                     KeepaliveRequest request_msg;
                     request_msg.session_id = session_id;
                     const auto reply = request(encode_message(request_msg));
+                    if (stop.stop_requested()) {
+                        return;
+                    }
                     const auto fail_transport = [&]() {
                         if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
                             log_warn_fmt("event=control.keepalive_dead misses={}", misses);

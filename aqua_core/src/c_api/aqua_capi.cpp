@@ -314,6 +314,10 @@ int aqua_client_start(aqua_client_t* client) noexcept
         if (!aqua_client_handle_valid(client) || client->runtime == nullptr) {
             return AQUA_ERR_INVALID_ARGUMENT;
         }
+        if (client->runtime->state() == aqua::runtime::RuntimeState::Stopped) {
+            aqua::log_error("event=capi.start_rejected reason=runtime_stopped");
+            return AQUA_ERR_START_FAILED;
+        }
         if (client->io_thread.joinable() || client->control_thread.joinable()) {
             aqua::log_error("event=capi.start_rejected reason=supervision_thread_running");
             return AQUA_ERR_INVALID_ARGUMENT;

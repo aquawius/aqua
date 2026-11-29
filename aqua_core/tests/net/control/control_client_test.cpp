@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <array>
+#include <chrono>
 #include <future>
 #include <limits>
 #include <memory>
@@ -323,6 +325,80 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
     ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
     EXPECT_EQ(future.get(), net::ControlClient::KeepaliveStatus::SessionGone);
     client.stop_keepalive();
+}
+
+TEST(ControlClientTest, StopKeepaliveInterruptsPendingReplyRead)
+{
+    asio::io_context io;
+    asio::ip::tcp::acceptor acceptor(io,
+        asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+    ASSERT_TRUE(acceptor.is_open());
+    acceptor.listen();
+    acceptor.non_blocking(true);
+    asio::ip::tcp::socket peer(io);
+    std::atomic<bool> request_seen { false };
+    std::jthread server([&](std::stop_token stop) {
+        std::error_code ec;
+        while (!stop.stop_requested()) {
+            acceptor.accept(peer, ec);
+            if (ec == asio::error::would_block || ec == asio::error::try_again) {
+                std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+                continue;
+            }
+            if (ec) {
+                return;
+            }
+            break;
+        }
+        if (stop.stop_requested()) {
+            return;
+        }
+        peer.non_blocking(true, ec);
+        if (ec) {
+            return;
+        }
+        std::array<std::byte, 10> request { };
+        std::size_t done = 0;
+        while (done < request.size() && !stop.stop_requested()) {
+            const auto n = peer.read_some(asio::buffer(request.data() + done, request.size() - done), ec);
+            if (ec == asio::error::would_block || ec == asio::error::try_again) {
+                std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+                continue;
+            }
+            if (ec || n == 0) {
+                return;
+            }
+            done += n;
+        }
+        if (done == request.size()) {
+            request_seen.store(true, std::memory_order_release);
+        }
+        // 故意不回复，直到测试停止服务器。
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+        }
+    });
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", acceptor.local_endpoint().port()).has_value());
+    client.start_keepalive(1, std::chrono::milliseconds { 1 },
+        [](net::ControlClient::KeepaliveStatus) { });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds { 2 };
+    while (!request_seen.load(std::memory_order_acquire)
+        && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+    }
+    EXPECT_TRUE(request_seen.load(std::memory_order_acquire));
+
+    const auto before_stop = std::chrono::steady_clock::now();
+    client.stop_keepalive();
+    const auto elapsed = std::chrono::steady_clock::now() - before_stop;
+    EXPECT_LT(elapsed, std::chrono::milliseconds { 500 })
+        << "stop must interrupt a pending reply without waiting for the 2s IO timeout";
+    client.close();
+    server.request_stop();
+    server.join();
 }
 
 TEST(ControlClientTest, KeepaliveStartAndStopAreSafeUnderConcurrency)

@@ -197,8 +197,8 @@ private:
         std::span<const std::byte> wire);
 
     mutable std::mutex io_mutex_;
-    // stop_keepalive / 析构用来打断正在阻塞的请求读循环；真正关闭 socket 仍由
-    // 持有 io_mutex_ 的请求方完成。
+    // stop_keepalive / close 用来打断非阻塞请求的 poll 等待；socket 的并发关闭仍由
+    // close() 在 io_mutex_ 下执行，请求循环在 abort 后一个 50ms 切片内退出。
     std::atomic<bool> abort_request_ { false };
     // 声明顺序：ioc_ 必须先于 socket_ 构造、后于它析构（socket 持有它的引用）。
     asio::io_context ioc_;
