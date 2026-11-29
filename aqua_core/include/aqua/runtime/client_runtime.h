@@ -255,6 +255,11 @@ public:
     {
         test_arrival_observer_hook_ = std::move(hook);
     }
+    // TEST ONLY：观察 stop 是否已关闭 receive 生命门。
+    [[nodiscard]] bool test_receive_lifetime_allows_receive() const noexcept
+    {
+        return receive_lifetime_gate_->allows_receive();
+    }
     void test_accumulate_playout_age(std::uint64_t age_ns) noexcept
     {
         accumulate_playout_age(age_ns);

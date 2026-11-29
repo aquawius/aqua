@@ -128,6 +128,12 @@ public:
     // heartbeat_failed 锁存与上层轮询裁决。仅可在 start_heartbeat() 前调用。
     void set_test_heartbeat_initialization_failure(bool fail) noexcept;
 
+    // TEST ONLY：观察 stop 是否已关闭 receive 生命门。
+    [[nodiscard]] bool test_receive_gate_allows_receive() const noexcept
+    {
+        return state_->receive_gate.allows_receive();
+    }
+
     // 停止收发、取消 Heartbeat 定时器并关闭 socket（幂等）。停止后不可复用。
     // 返回前已排空所有通过生命门的 receive handler；禁止在 handler 内调用 stop。
     void stop() noexcept;

@@ -82,10 +82,33 @@ TEST(UdpClientStopTest, StopWaitsForAdmittedFrameHandler)
     ASSERT_EQ(entered_future.wait_for(3s), std::future_status::ready);
 
     auto stopping = std::async(std::launch::async, [&receiver] { receiver.stop(); });
-    EXPECT_EQ(stopping.wait_for(50ms), std::future_status::timeout);
+    struct ReleaseGuard {
+        std::promise<void>& promise;
+        ~ReleaseGuard()
+        {
+            try {
+                promise.set_value();
+            } catch (...) {
+            }
+        }
+    } release_guard { release };
+
+    const auto gate_deadline = std::chrono::steady_clock::now() + 1s;
+    while (receiver.test_receive_gate_allows_receive()
+        && std::chrono::steady_clock::now() < gate_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_FALSE(receiver.test_receive_gate_allows_receive())
+        << "stop must close the receive gate before waiting for the handler";
+    EXPECT_EQ(stopping.wait_for(0ms), std::future_status::timeout)
+        << "an admitted blocked handler must keep stop waiting";
+
     release.set_value();
-    ASSERT_EQ(stopping.wait_for(3s), std::future_status::ready);
-    stopping.get();
+    const auto stopped = stopping.wait_for(3s);
+    EXPECT_EQ(stopped, std::future_status::ready);
+    if (stopped == std::future_status::ready) {
+        stopping.get();
+    }
     EXPECT_EQ(receiver.audio_frames_accepted(), 1u);
 
     sender.send(std::span<const std::byte>(wire));

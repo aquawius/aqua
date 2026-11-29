@@ -1156,17 +1156,37 @@ TEST(ClientRuntimeCleanDeathTest, StopDrainsArrivalObserverThatPassedLifetimeGat
     ASSERT_EQ(entered_future.wait_for(3s), std::future_status::ready)
         << "arrival observer must be parked after passing the lifetime gate";
 
-    const auto before = rt.take_diagnostics_snapshot();
     auto stopping = std::async(std::launch::async, [&rt] { rt.stop(); });
-    EXPECT_EQ(stopping.wait_for(50ms), std::future_status::timeout)
+    struct ReleaseGuard {
+        std::promise<void>& promise;
+        ~ReleaseGuard()
+        {
+            try {
+                promise.set_value();
+            } catch (...) {
+            }
+        }
+    } release_guard { release };
+
+    const auto gate_deadline = std::chrono::steady_clock::now() + 1s;
+    while (rt.test_receive_lifetime_allows_receive()
+        && std::chrono::steady_clock::now() < gate_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_FALSE(rt.test_receive_lifetime_allows_receive())
+        << "stop must close the lifetime gate before waiting for the observer";
+    EXPECT_EQ(stopping.wait_for(0ms), std::future_status::timeout)
         << "stop must wait for the admitted observer";
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopping);
     // stop 持 lifecycle mutex 等屏障；此时不得调用同样取该锁的诊断快照。
     EXPECT_EQ(store->frontier(), 0u);
 
     release.set_value();
-    ASSERT_EQ(stopping.wait_for(3s), std::future_status::ready);
-    stopping.get();
+    const auto stopped = stopping.wait_for(3s);
+    EXPECT_EQ(stopped, std::future_status::ready);
+    if (stopped == std::future_status::ready) {
+        stopping.get();
+    }
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
     const auto after = rt.take_diagnostics_snapshot();
     EXPECT_EQ(after.net_ex.estimator_packets, 1u)

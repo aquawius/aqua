@@ -72,9 +72,10 @@ UDP datagram（transport strand）
 - 早于本流已交付首帧的帧（`ext < base`）按陈旧/乱序丢弃，不上交。
 - 一帧的 payload 上限取 `max(F × frame_bytes, 1400)`（PCM 等价），Opus 编码结果必然更小。
 
-重组完成后的回调先经过单向 `ReceiveLifetimeGate`，再经过 `PushGate`：stop 后生命门永久
-关闭；resync 编排期间三个 tap（arrival 观测、marker 观测、push）整体跳过，瞬态包直接丢弃，
-不缓冲。正常运行时只多两次原子 load。
+重组完成后的回调先经过单向 `ReceiveLifetimeGate` 登记 RAII lease，再经过 `PushGate`：
+stop 先关闭生命门并排空已过门 tap，返回后 estimator/tracker/store 不再更新；resync
+编排期间三个 tap（arrival 观测、marker 观测、push）整体跳过，瞬态包直接丢弃，不缓冲。
+正常运行时只多无锁 CAS 与一次原子释放。
 
 ## 3. PacketStore：唯一持时窗口
 
@@ -719,8 +720,8 @@ Stopping
 - 先停 playback 是为了让 teardown 不与音频回调交叠；`AudioPlayback::stop()` 返回后旧回调不再
   被调用。
 - 晚到通知（设备事件、ping 回调、resync drain）经 `CallbackGate`/`PushGate` 的 shared 状态
-  丢弃；UDP 三个 tap 先由 `ReceiveLifetimeGate` 永久拦截，并共享持有 controller/tracker/
-  estimator 等依赖，不访问已销毁 runtime。
+  丢弃；UDP 三个 tap 先由 `ReceiveLifetimeGate` 永久拦截，stop 在控制线程排空已过门 tap，
+  返回后不再更新 controller/tracker/estimator。
 - `stop()` 幂等；runtime 是一次性对象，`Stopped` 后不支持再次 `start()`。
 
 ## 12. 已知限制
