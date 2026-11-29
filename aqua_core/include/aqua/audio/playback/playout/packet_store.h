@@ -92,9 +92,9 @@ struct PacketStorePullResult {
 //     an unbounded receive span before the playout floor exists.
 //   - After the floor exists, in-window means [floor, floor + capacity), whose
 //     residues are all distinct, so two in-window packets can never map to the
-//     same slot. SlotConflict therefore only arises when the consumer currently
-//     holds that slot in Reading (a duplicate arriving while it is being copied),
-//     which is a dropped duplicate, not a lost packet.
+//     same slot. A same-sequence duplicate leaves a Ready slot untouched;
+//     SlotConflict can still arise for a different sequence in the window or
+//     while the consumer holds that slot in Reading.
 //   - Late is strictly below the floor; OutOfWindow is at or beyond floor+capacity.
 //
 // Payload size is bounded by the MTU limit and by the payload-type rule (a

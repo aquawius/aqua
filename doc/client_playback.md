@@ -90,7 +90,7 @@ stop 先关闭生命门并排空已过门 tap，返回后 estimator/tracker/stor
 | 结果 | 含义 |
 |---|---|
 | `Accepted` | 槽空闲/可回收，已发布 |
-| `Duplicate` | 同序号包已在槽内 |
+| `Duplicate` | 同序号包已在槽内；`Ready` 槽保持不动，不进入 `Writing` |
 | `Late` | 序号严格小于 floor：播放头已越过 |
 | `OutOfWindow` | 序号 ≥ floor + capacity：在窗口之外 |
 | `SlotConflict` | 消费者正在读该槽的重复包，或槽状态竞争；丢重复包，不是丢音频 |

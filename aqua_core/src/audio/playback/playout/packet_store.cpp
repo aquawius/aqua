@@ -102,13 +102,15 @@ PacketStorePushResult PacketStore::push(const PacketStoreInput& packet,
         claimed = slot.state.compare_exchange_strong(state, SlotState::Writing,
             std::memory_order_acquire, std::memory_order_relaxed);
     } else if (state == SlotState::Ready) {
+        // 重复包不能先把 Ready 改成 Writing：消费者若在此窄窗内 pull，会把
+        // 仍然完好的原包当成 Missing 并推进 floor。Ready 的 metadata 已发布，
+        // 同序号直接判重；不同序号才需要申请复用槽。
+        if (slot.extended_sequence.load(std::memory_order_acquire) == extended_sequence) {
+            return PacketStorePushResult::Duplicate;
+        }
         if (!slot.state.compare_exchange_strong(state, SlotState::Writing,
                 std::memory_order_acquire, std::memory_order_relaxed)) {
             return PacketStorePushResult::SlotConflict;
-        }
-        if (slot.extended_sequence.load(std::memory_order_acquire) == extended_sequence) {
-            slot.state.store(SlotState::Ready, std::memory_order_release);
-            return PacketStorePushResult::Duplicate;
         }
 
         // A different packet may be retired only after the consumer has
