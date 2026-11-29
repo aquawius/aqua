@@ -201,7 +201,6 @@ struct ServerFixture {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, sample_rate },
             codec,
             packet_frames,
-            false,
         };
         if (negotiate) {
             net::ServerCapabilities caps;
@@ -749,7 +748,6 @@ TEST(ControlServerTest, StartRejectsInvalidConfig)
         audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
         audio::MediaCodecKind::Pcm,
         kFrameCount,
-        false,
     };
     net::ControlServer server(sessions, config);
     const auto started = server.start();
@@ -792,7 +790,6 @@ TEST(ControlServerTest, StartFailureLogsUtf8Error)
         audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
         audio::MediaCodecKind::Pcm,
         kFrameCount,
-        false,
     };
     net::ControlServer server(sessions, config);
 

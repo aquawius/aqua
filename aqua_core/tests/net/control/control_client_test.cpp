@@ -52,7 +52,6 @@ struct Fixture {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, 48000 },
             audio::MediaCodecKind::Pcm,
             175,
-            false,
         };
         if (negotiate) {
             net::ServerCapabilities capabilities;

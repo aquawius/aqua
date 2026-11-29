@@ -199,7 +199,6 @@ struct FixedTargetServerFixture {
             audio::AudioFormat { audio::AudioEncoding::PCM_S16LE, 1, kRate },
             audio::MediaCodecKind::Pcm,
             packet_frames,
-            false,
         };
         control = std::make_unique<net::ControlServer>(*sessions, std::move(cfg));
         if (!control->start().has_value()) {

@@ -456,7 +456,6 @@ bool ServerRuntime::start()
         .format = effective_format_,
         .codec = config_.default_codec,
         .packet_frames = effective_packet_frames_,
-        .timeline_filler = false,
     };
     // 打包时长的**实际值**由 F 反算（44.1k 上 2 ms 会落在 1.995 ms）。
     // 这是"请求是意图、回复是事实"的唯一权威点。

@@ -27,8 +27,6 @@ struct StreamProfile {
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
     // 每个媒体单元的 PCM 帧数（= F）。PCM 由 MTU/时长推导，Opus 由帧长决定。
     std::uint32_t packet_frames = 0;
-    // 源静默是否用零负载时间线标记表达。未实现前恒 false。
-    bool timeline_filler = false;
 
     [[nodiscard]] bool is_valid() const noexcept
     {

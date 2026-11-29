@@ -258,8 +258,7 @@ namespace {
 std::vector<std::byte> encode_message(const ConnectRequest& msg)
 {
     Writer w;
-    // 未知能力位照原样上线：能力位是**前向兼容**的，服务端只取自己认识的位
-    // （capability::kKnownMask），不认识的位不得成为编码失败的理由。
+    // capabilities 当前只用于诊断，不参与编码失败判定。
     bool ok = w.str(msg.client_name, kMaxClientNameBytes);
     w.u32(msg.capabilities);
     // 协商字段：候选数量有上限，超出的部分不静默截断，而是编码失败。

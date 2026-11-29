@@ -108,13 +108,8 @@ enum class StatusCode : std::uint8_t {
 }
 
 // 客户端在 ConnectRequest.capabilities 中通告的能力位；当前不参与服务端 StreamProfile 裁剪。
-// 未知位必须原样传输：能力位是前向兼容的，不得据未知位拒绝请求。
 namespace capability {
 inline constexpr std::uint32_t kOpus = 1U << 0; // 能解 Opus 包
-// 1U << 1 已退休：TCP 媒体通道已删除（音频恒走 UDP，TCP 只承载信令）。
-// 位号保留不复用——旧客户端仍可能置这一位，复用会让它被误读成别的新能力。
-inline constexpr std::uint32_t kTimelineMarkers = 1U << 2; // 能接收 PT=98 零负载时钟 marker
-inline constexpr std::uint32_t kKnownMask = kOpus;
 } // namespace capability
 
 // 握手用的流配置（wire 表示）。与 aqua::net::StreamKey 同构，但不引用它：
@@ -137,7 +132,7 @@ struct ConnectRequest {
     std::string client_name;
     std::uint32_t capabilities = 0;
     // 按优先级排列：desired 必须成功，否则依次退让到 acceptable。
-    // 旧客户端的这两个字段全零（= 什么都不要求），服务端按自己的默认值下发。
+    // 未指定时（全零）服务端按自己的默认值下发。
     WireStreamKey desired { };
     std::vector<WireStreamKey> acceptable;
     std::uint32_t max_datagram_bytes = 0; // 0 = 客户端不关心
