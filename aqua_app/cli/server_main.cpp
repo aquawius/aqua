@@ -110,17 +110,36 @@ int main(int argc, char** argv)
         // atomic<bool> 停止旗 + 手写 DiagThreadJoin RAII。
         // 声明顺序保证 diag_thread 先于其引用的 server / snapshot / diag 析构。
         std::jthread diag_thread([&](std::stop_token st) {
-            while (!st.stop_requested()) {
-                *snapshot = server->take_diagnostics_snapshot();
-                // 每秒一行、8 个块：info 级是长跑唯一的观测面（服务端同样要有，
-                // 否则脚本里的 swait / p99 / 队列积压永远是 `--`）。
-                // debug 留给逐包 trace——那类输出会淹掉日志、拖慢收发。
-                line.log_info();
-                // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
-                for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
-                    std::this_thread::sleep_for(
-                        aqua::config::DIAGNOSTICS_SNAPSHOT_INTERVAL / 20);
+            // 与 GUI 同构：诊断线程异常不得逃出 jthread（逃出 = std::terminate）。
+            // catch 中的诊断日志也允许失败，但 graceful stop 必须始终执行。
+            try {
+                while (!st.stop_requested()) {
+                    *snapshot = server->take_diagnostics_snapshot();
+                    // 每秒一行、8 个块：info 级是长跑唯一的观测面（服务端同样要有，
+                    // 否则脚本里的 swait / p99 / 队列积压永远是 `--`）。
+                    // debug 留给逐包 trace——那类输出会淹掉日志、拖慢收发。
+                    line.log_info();
+                    // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
+                    for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
+                        std::this_thread::sleep_for(
+                            aqua::config::DIAGNOSTICS_SNAPSHOT_INTERVAL / 20);
+                    }
                 }
+            } catch (const std::exception& e) {
+                try {
+                    aqua::log_error_fmt("event=cli.diag_thread_failed err=\"{}\"",
+                        aqua::log_quote(aqua::format_exception_message(e)));
+                } catch (...) {
+                }
+                server->stop();
+                ioc.stop();
+            } catch (...) {
+                try {
+                    aqua::log_error("event=cli.diag_thread_failed err=unknown_exception");
+                } catch (...) {
+                }
+                server->stop();
+                ioc.stop();
             }
         });
         aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");

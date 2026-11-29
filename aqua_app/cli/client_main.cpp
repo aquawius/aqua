@@ -101,7 +101,7 @@ int main(int argc, char** argv)
         line.add_source("po", [&] { return snapshot_view.render_playout(*snapshot); });
         line.add_source("pb", [&] { return snapshot_view.render_playback(*snapshot, aqua::audio::audio_error_name(client.last_audio_error())); });
         line.add_source("stream", [&] { return snapshot_view.render_stream(*snapshot); });
-    line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });
+        line.add_source("led", [&] { return snapshot_view.render_ledger(*snapshot); });
 
         // 诊断 tick 用独立线程而非 ioc 定时器：即便诊断行已压缩成紧凑块，同步写
         // 控制台（Windows 控制台写可阻塞数 ms ~ 数十 ms）仍会卡住网络收发
@@ -113,22 +113,42 @@ int main(int argc, char** argv)
         // atomic<bool> 停止旗 + 手写 DiagThreadJoin RAII。
         // 声明顺序保证 diag_thread 先于其引用的 client / snapshot / diag 析构。
         std::jthread diag_thread([&](std::stop_token st) {
-            while (!st.stop_requested()) {
-                *snapshot = client.take_diagnostics_snapshot();
-                // 每秒一条的紧凑诊断块：info 级（debug 留给每包 trace，长跑会淹掉日志）。
-                line.log_info();
-                // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
-                for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
-                    std::this_thread::sleep_for(
-                        aqua::config::DIAGNOSTICS_SNAPSHOT_INTERVAL / 20);
+            // 与 GUI client 同构：诊断线程异常不得逃出 jthread（逃出 = std::terminate）。
+            // catch 中的诊断日志也允许失败，但 graceful stop 必须始终执行。
+            try {
+                while (!st.stop_requested()) {
+                    *snapshot = client.take_diagnostics_snapshot();
+                    // 每秒一条的紧凑诊断块：info 级（debug 留给每包 trace，长跑会淹掉日志）。
+                    line.log_info();
+                    // 分片睡眠：停止请求至多晚一个分片（50ms）被观察到。
+                    for (int i = 0; i < 20 && !st.stop_requested(); ++i) {
+                        std::this_thread::sleep_for(
+                            aqua::config::DIAGNOSTICS_SNAPSHOT_INTERVAL / 20);
+                    }
                 }
+            } catch (const std::exception& e) {
+                try {
+                    aqua::log_error_fmt("event=cli.diag_thread_failed err=\"{}\"",
+                        aqua::log_quote(aqua::format_exception_message(e)));
+                } catch (...) {
+                }
+                client.stop();
+                ioc.stop();
+            } catch (...) {
+                try {
+                    aqua::log_error("event=cli.diag_thread_failed err=unknown_exception");
+                } catch (...) {
+                }
+                client.stop();
+                ioc.stop();
             }
         });
         aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");
 
         // 运行时终态失败（网络降级 / 播放致命）不是"用户停止"，退出码必须区分：
         // 脚本里 `aqua_client && ...` 不能把一次断流当成成功。
-        bool exit_failure = false;
+        // 跨线程写（control_thread）/ 读（主线程）必须是 atomic：普通 bool 是数据竞争。
+        std::atomic<bool> exit_failure { false };
         // 控制 tick 必须**离开 io_context 线程**：poll_control 内部的设备集合与
         // 默认设备查询是同步 WASAPI 枚举（实测 9~11ms，偶发 >15ms）。它和 UDP
         // 接收共用一个 ioc 时，每 500ms 就有一次收包空档；长跑中超过 stall 门
@@ -139,67 +159,88 @@ int main(int argc, char** argv)
         // 不变；设备错误/快照通知经 condvar 立即唤醒（恢复延迟不等 tick）；
         // stop 请求至多晚一个分片被观察到。
         std::jthread control_thread([&client, &ioc, &exit_failure](std::stop_token st) {
-            const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
-            // poll + 终态裁决：周期 tick 与事件唤醒两分支共用。
-            // 返回 false = 观察到终态（已 stop，线程应退出）。
-            const auto poll_once = [&]() -> bool {
-                if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                    aqua::log_trace_fmt("event=cli.control_poll_tick state={} heartbeat_failed={} playback_state={}",
-                        aqua::runtime::runtime_state_name(client.state()),
-                        client.udp_heartbeat_failed(),
-                        aqua::audio::playback_state_name(client.playback_state()));
-                }
-                const auto poll_started = std::chrono::steady_clock::now();
-                const auto verdict = client.poll_control();
-                if (const auto poll_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now() - poll_started)
-                        .count();
-                    poll_us >= 5000) {
-                    // 设备枚举本身的耗时（已不在网络线程上，仅作观测）。
-                    aqua::log_debug_fmt("event=cli.control_poll_slow elapsed_us={}", poll_us);
-                }
-                if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
-                    aqua::log_debug_fmt("event=cli.control_poll_terminal state={} heartbeat_failed={} playback_state={}",
-                        aqua::runtime::runtime_state_name(client.state()),
-                        client.udp_heartbeat_failed(),
-                        aqua::audio::playback_state_name(client.playback_state()));
-                    exit_failure = true;
-                    if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
-                        aqua::log_info("event=cli.network_degraded");
-                    } else {
-                        aqua::log_info("event=cli.playback_fatal");
+            // 与 GUI client / server_main 同构：控制线程异常不得逃出 jthread（逃出 =
+            // std::terminate）。catch 中的诊断日志也允许失败，但 graceful stop 必须执行。
+            try {
+                const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+                // poll + 终态裁决：周期 tick 与事件唤醒两分支共用。
+                // 返回 false = 观察到终态（已 stop，线程应退出）。
+                const auto poll_once = [&]() -> bool {
+                    if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+                        aqua::log_trace_fmt("event=cli.control_poll_tick state={} heartbeat_failed={} playback_state={}",
+                            aqua::runtime::runtime_state_name(client.state()),
+                            client.udp_heartbeat_failed(),
+                            aqua::audio::playback_state_name(client.playback_state()));
                     }
-                    client.stop();
-                    ioc.stop();
-                    return false;
-                }
-                return true;
-            };
-            auto next = std::chrono::steady_clock::now() + period;
-            while (!st.stop_requested()) {
-                const auto remaining = next - std::chrono::steady_clock::now();
-                auto shard = std::min<std::chrono::milliseconds>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(remaining),
-                    std::chrono::milliseconds { 50 });
-                if (shard < std::chrono::milliseconds { 0 }) {
-                    shard = std::chrono::milliseconds { 0 };
-                }
-                const bool event = client.wait_control_wake(shard);
-                if (st.stop_requested()) {
-                    return;
-                }
-                if (std::chrono::steady_clock::now() >= next) {
-                    next = std::chrono::steady_clock::now() + period;
-                    if (!poll_once()) {
+                    const auto poll_started = std::chrono::steady_clock::now();
+                    const auto verdict = client.poll_control();
+                    if (const auto poll_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - poll_started)
+                            .count();
+                        poll_us >= 5000) {
+                        // 设备枚举本身的耗时（已不在网络线程上，仅作观测）。
+                        aqua::log_debug_fmt("event=cli.control_poll_slow elapsed_us={}", poll_us);
+                    }
+                    if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
+                        aqua::log_debug_fmt("event=cli.control_poll_terminal state={} heartbeat_failed={} playback_state={}",
+                            aqua::runtime::runtime_state_name(client.state()),
+                            client.udp_heartbeat_failed(),
+                            aqua::audio::playback_state_name(client.playback_state()));
+                        exit_failure.store(true, std::memory_order_relaxed);
+                        if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
+                            aqua::log_info("event=cli.network_degraded");
+                        } else {
+                            aqua::log_info("event=cli.playback_fatal");
+                        }
+                        client.stop();
+                        ioc.stop();
+                        return false;
+                    }
+                    return true;
+                };
+                auto next = std::chrono::steady_clock::now() + period;
+                while (!st.stop_requested()) {
+                    const auto remaining = next - std::chrono::steady_clock::now();
+                    auto shard = std::min<std::chrono::milliseconds>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(remaining),
+                        std::chrono::milliseconds { 50 });
+                    if (shard < std::chrono::milliseconds { 0 }) {
+                        shard = std::chrono::milliseconds { 0 };
+                    }
+                    const bool event = client.wait_control_wake(shard);
+                    if (st.stop_requested()) {
                         return;
                     }
-                } else if (event) {
-                    // 事件即时路径（设备错误恢复 / 设备快照唤醒）：立即 poll，
-                    // 但**不重置周期锚点**——500ms tick 节奏不受事件风暴影响。
-                    if (!poll_once()) {
-                        return;
+                    if (std::chrono::steady_clock::now() >= next) {
+                        next = std::chrono::steady_clock::now() + period;
+                        if (!poll_once()) {
+                            return;
+                        }
+                    } else if (event) {
+                        // 事件即时路径（设备错误恢复 / 设备快照唤醒）：立即 poll，
+                        // 但**不重置周期锚点**——500ms tick 节奏不受事件风暴影响。
+                        if (!poll_once()) {
+                            return;
+                        }
                     }
                 }
+            } catch (const std::exception& e) {
+                exit_failure.store(true, std::memory_order_relaxed);
+                try {
+                    aqua::log_error_fmt("event=cli.control_thread_failed err=\"{}\"",
+                        aqua::log_quote(aqua::format_exception_message(e)));
+                } catch (...) {
+                }
+                client.stop();
+                ioc.stop();
+            } catch (...) {
+                exit_failure.store(true, std::memory_order_relaxed);
+                try {
+                    aqua::log_error("event=cli.control_thread_failed err=unknown_exception");
+                } catch (...) {
+                }
+                client.stop();
+                ioc.stop();
             }
         });
 
@@ -251,16 +292,20 @@ int main(int argc, char** argv)
 
         ioc.run();
 
-        // 控制线程可能正阻塞在一次设备枚举/切换事务里：request_stop 只保证
-        // 循环退出，join 由析构完成（在 client 之前析构，生命周期安全）。
+        // 控制线程可能正阻塞在一次设备枚举/切换事务里：request_stop 只保证循环退出。
         control_thread.request_stop();
         client.stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
+        // 返回值读取 exit_failure 前必须 join 控制线程，否则异常/终态可能在
+        // 线程析构阶段才写入，主线程已按 false 返回 0（对齐 server_main）。
+        if (control_thread.joinable()) {
+            control_thread.join();
+        }
 
         aqua::log_info("event=cli.stopped");
-        return exit_failure ? 1 : 0;
+        return exit_failure.load(std::memory_order_acquire) ? 1 : 0;
     } catch (const std::exception& e) {
         aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::log_quote(aqua::format_exception_message(e)));
         return 1;
