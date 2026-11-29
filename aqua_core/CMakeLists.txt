@@ -1,18 +1,17 @@
 # aqua_core 构建脚本（自包含的核心库）。
 #
-# 产出静态库目标：
-#   aqua_core_base     —— 公共核心：logger / session / address / UDP 传输 / 设备枚举
-#   aqua_server_core   —— 服务端核心（音频源）：control server（自有 TCP 协议）/ UDP server（数据面协议）/ 采集 / server runtime
-#   aqua_client_core   —— 客户端核心（音频汇）：control client（自有 TCP 协议）/ UDP client（数据面协议）/ 回放 / client runtime
+# 产出窄静态库：foundation / media / session / net / devices / diagnostics。
+# aqua_core_base 保留为 INTERFACE 兼容门面；server/client 只编入各自音频路径。
+# aqua_core_contracts 统一传播公共头与生成版本头。
 #
-# 采集与回放分属两个程序：server 只编译采集，client 只编译回放；设备枚举两端共用放 base。
+# 采集与回放分属两个程序：server 只编译采集，client 只编译回放。
 # 不要在同一个 core 里同时编入 capture 与 playback。
 #
 # 目录约定：
 #   include/aqua/  公共头（按模块）；src/  实现（按模块；平台后端将来进 src/<模块>/backend/）
 #   tests/         测试
 # 版本头由 include/aqua/version.h.in 生成到 ${CMAKE_BINARY_DIR}/include/aqua/version.h，
-# 经各核心目标的 PUBLIC include 路径对外可见（#include <aqua/version.h>）。
+# 经 aqua_core_contracts 对外可见（#include <aqua/version.h>）。
 
 # 项目自带的 Find 模块放在 aqua_core/cmake/：它们只服务 core 的依赖解析，
 # 不应该出现在顶层目录里（speexdsp 的 vcpkg 端口不导出 CMake config，见该文件开头）。
@@ -112,21 +111,30 @@ if (ANDROID)
     )
 endif ()
 
-# ---- 公共核心：两端共享的领域与基础设施 ----
-add_library(aqua_core_base STATIC
+# ---- Diagnostics：快照、字段块与紧凑渲染 ----
+add_library(aqua_core_diagnostics STATIC
         src/diagnostics/snapshot_line.cpp
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
 )
-target_link_libraries(aqua_core_base PUBLIC
+target_link_libraries(aqua_core_diagnostics PUBLIC
+        aqua_core_contracts
+        aqua_core_foundation
+        aqua_core_media
+        aqua_core_session
+        aqua_core_net
+)
+
+# ---- 公共核心门面：兼容既有消费者，逐步迁移到窄目标 ----
+add_library(aqua_core_base INTERFACE)
+target_link_libraries(aqua_core_base INTERFACE
         aqua_core_contracts
         aqua_core_foundation
         aqua_core_media
         aqua_core_session
         aqua_core_net
         aqua_core_devices
-        asio::asio
-        spdlog::spdlog
+        aqua_core_diagnostics
 )
 
 # ---- 服务端核心（音频源：采集 -> UDP 广播；开关 AQUA_BUILD_SERVER_CORE）----
@@ -184,7 +192,7 @@ if (AQUA_BUILD_CLIENT_CORE)
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----
-foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_core_devices aqua_server_core aqua_client_core)
+foreach (core_target IN ITEMS aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_core_devices aqua_core_diagnostics aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()
