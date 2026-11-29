@@ -54,7 +54,18 @@ def main() -> int:
         print(f"missing {raw_path} or {meta_path}", file=sys.stderr)
         return 1
 
-    width, height = (int(v) for v in meta_path.read_text().split())
+    try:
+        dimensions = [int(v) for v in meta_path.read_text().split()]
+        if len(dimensions) != 2:
+            raise ValueError
+        width, height = dimensions
+    except ValueError:
+        print("invalid dimensions in metadata", file=sys.stderr)
+        return 1
+    if not (0 < width <= 0x7FFFFFFF and 0 < height <= 0x7FFFFFFF):
+        print(f"invalid dimensions: {width}x{height}", file=sys.stderr)
+        return 1
+
     rgba = raw_path.read_bytes()
     expected = width * height * 4
     if len(rgba) != expected:
