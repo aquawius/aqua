@@ -39,15 +39,24 @@ target_include_directories(aqua_core_contracts INTERFACE
         ${CMAKE_BINARY_DIR}/include
 )
 
+# ---- Foundation：日志与地址基础设施 ----
+add_library(aqua_core_foundation STATIC
+        src/logger/logger.cpp
+        src/net/address/address_utils.cpp
+        src/net/address/ip_family.cpp
+)
+target_link_libraries(aqua_core_foundation PUBLIC
+        aqua_core_contracts
+        asio::asio
+        spdlog::spdlog
+)
+
 # ---- 公共核心：两端共享的领域与基础设施 ----
 add_library(aqua_core_base STATIC
-        src/logger/logger.cpp
         src/diagnostics/snapshot_line.cpp
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
         src/session/session_manager.cpp
-        src/net/address/address_utils.cpp
-        src/net/address/ip_family.cpp
         src/audio/codec/media_codec.cpp
         src/audio/buffer/audio_block_ring.cpp
         src/audio/buffer/stream_packetizer.cpp
@@ -60,7 +69,22 @@ add_library(aqua_core_base STATIC
         src/net/control/control_protocol.cpp
         src/net/control/stream_table.cpp
 )
-target_link_libraries(aqua_core_base PUBLIC aqua_core_contracts)
+target_link_libraries(aqua_core_base PUBLIC
+        aqua_core_contracts
+        aqua_core_foundation
+        asio::asio
+        spdlog::spdlog
+        Opus::opus
+        SpeexDSP::speexdsp
+)
+if (WIN32)
+    target_link_libraries(aqua_core_base PUBLIC
+            ole32    # COM support
+            avrt     # MMCSS audio thread support
+            winmm    # Windows multimedia support
+            ws2_32   # Winsock support
+    )
+endif ()
 
 if (WIN32)
     target_sources(aqua_core_base PRIVATE
@@ -125,34 +149,18 @@ if (AQUA_BUILD_CLIENT_CORE)
     target_link_libraries(aqua_client_core PUBLIC aqua_core_base)
 endif ()
 
-# ---- 公共编译设置（三个核心目标共用）----
-foreach (core_target IN ITEMS aqua_core_base aqua_server_core aqua_client_core)
+# ---- 公共编译设置（核心实现目标共用）----
+foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()
 
-    target_include_directories(${core_target} PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/include
-            ${CMAKE_BINARY_DIR}/include   # 生成头（aqua/version.h）
-    )
     target_include_directories(${core_target} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src   # platform/backend internal headers
-    )
-    target_link_libraries(${core_target} PUBLIC
-            asio::asio
-            spdlog::spdlog
-            Opus::opus
-            SpeexDSP::speexdsp
     )
     if (WIN32)
         target_compile_definitions(${core_target} PUBLIC
                 _UNICODE UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
-        )
-        target_link_libraries(${core_target} PUBLIC
-                ole32    # COM support
-                avrt     # MMCSS audio thread support
-                winmm    # Windows multimedia support
-                ws2_32   # Winsock support
         )
     endif ()
     # 三个调试日志开关对所有 core 目标生效（各 TU 按需取用，未定义的经源文件
