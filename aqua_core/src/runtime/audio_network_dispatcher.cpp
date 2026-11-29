@@ -202,12 +202,21 @@ AudioNetworkDispatcher::acquire_contexts() noexcept
     }
     const auto gen = stream_table_->generation();
     if (gen != contexts_generation_ || !contexts_) {
-        rebuild_contexts();
+        try {
+            rebuild_contexts();
+        } catch (const std::exception& e) {
+            log_error_fmt("event=server.dispatch_context_rebuild_failed err=\"{}\"",
+                aqua::log_quote(format_exception_message(e)));
+            return nullptr;
+        } catch (...) {
+            log_error("event=server.dispatch_context_rebuild_failed");
+            return nullptr;
+        }
     }
     return contexts_;
 }
 
-void AudioNetworkDispatcher::rebuild_contexts() noexcept
+void AudioNetworkDispatcher::rebuild_contexts()
 {
     // 调用方已持 contexts_mutex_。delta 重建：幸存流原样复用旧 ctx（shared_ptr
     // 共享所有权，另一线程的旧列表快照可安全继续迭代）。全量重建会随旧 context
@@ -370,7 +379,7 @@ bool AudioNetworkDispatcher::encode_one(StreamContext& ctx) noexcept
     }
     // 计数不对称是既有诊断语义：失败也照常消费前进（只记 encode_failures_），frames_encoded_ 只计成功。
     frames_encoded_.fetch_add(1, std::memory_order_relaxed);
-    ctx.queue.push(frame.sequence, frame.timestamp, payload);
+    ctx.queue.push(frame.sequence, static_cast<std::uint32_t>(frame.timestamp), payload);
     return true;
 }
 

@@ -164,7 +164,7 @@ private:
     // 按流表 generation delta 重建上下文（mutex 保护;两线程谁先发现变化谁重建）：
     // 幸存流原样复用，只有新流才构造。
     std::shared_ptr<ContextList> acquire_contexts() noexcept;
-    void rebuild_contexts() noexcept;
+    void rebuild_contexts();
     // 编码线程：切一帧 + 编码 + 入队。返回 false = 暂无整帧。
     bool encode_one(StreamContext& ctx) noexcept;
     // 编码线程：探测源跳变，按节流把时钟 marker 入队（与音频共用队列保序）。

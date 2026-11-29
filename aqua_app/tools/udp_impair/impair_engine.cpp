@@ -27,7 +27,7 @@ double clamp_rate(double bps)
 
 double add_delay(double base, double extra)
 {
-    return clamp_delay(static_cast<long double>(base) + static_cast<long double>(extra));
+    return clamp_delay(base + extra);
 }
 
 } // namespace

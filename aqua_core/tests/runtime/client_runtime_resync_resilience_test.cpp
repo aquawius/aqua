@@ -518,7 +518,7 @@ bool wait_associated(runtime::ClientRuntime& rt)
 
 // 旧流注入：seq 0..count-1、ts=seq*F（assembler frame_index=ts/F=seq）、
 // 旧 SSRC。等待全部经 recv strand 落进 store（frontier=count-1）。
-bool seed_old_stream(ResyncServerFixture& fixture, runtime::ClientRuntime& rt,
+bool seed_old_stream(ResyncServerFixture& fixture,
     audio::PlayoutController& store, std::uint32_t count)
 {
     for (std::uint32_t s = 0; s < count; ++s) {
@@ -719,7 +719,7 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     ASSERT_TRUE(wait_associated(rt));
 
     // 旧流：8 帧经真实 recv strand（pin SSRC / 组装 / gated taps 全在生产路径）。
-    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 8));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 8));
     const auto snap_old = rt.take_diagnostics_snapshot();
     EXPECT_GE(snap_old.net_ex.estimator_packets, 8u);
     EXPECT_EQ(snap_old.source_clock.generation, 0u); // 首条流 generation=0（SSRC 变化才 ++）
@@ -822,7 +822,7 @@ TEST(ClientRuntimeResyncTest, FailedSameDeviceRestartStopsSupervision)
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
     ASSERT_TRUE(wait_associated(rt));
-    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 2));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 2));
     mock->invoke_callback(); // 锚定旧流 generation
 
     bump_source_generation(*tracker);
@@ -937,7 +937,7 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     auto* store = rt.test_playout_controller();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
-    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 8));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 8));
     ASSERT_TRUE(drive_to_content(*mock, *store));
 
     const auto frontier = store->frontier();
@@ -1140,7 +1140,7 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         ASSERT_TRUE(rt.start());
         expect_clean(rt);
         ASSERT_TRUE(wait_associated(rt));
-        ASSERT_TRUE(seed_old_stream(fixture, rt, *rt.test_playout_controller(), 3));
+        ASSERT_TRUE(seed_old_stream(fixture, *rt.test_playout_controller(), 3));
         mock->invoke_callback(); // 留下"用过"的痕迹（frontier/estimator/generation 非零）
         rt.stop();
         EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -1248,7 +1248,7 @@ TEST(ClientRuntimeCleanDeathTest, StopDuringQuiesceRestoresGateAndTearsDown)
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
     ASSERT_TRUE(wait_associated(rt));
-    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 2));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 2));
     mock->invoke_callback(); // pull 锚定 generation 0（Prebuffer 拍也锚定）
 
     bump_source_generation(*tracker);
@@ -1361,7 +1361,7 @@ TEST(ClientRuntimeCleanDeathTest, StopKeepsPostStopAudioAndMarkerTapsFrozen)
     auto gate = rt.test_push_gate();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
-    ASSERT_TRUE(seed_old_stream(fixture, rt, *store, 4));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 4));
     ASSERT_TRUE(broadcast_marker(fixture, 4, 4 * kF + 7, kSsrcOld));
     ASSERT_TRUE(wait_for([&] {
         const auto snap = rt.take_diagnostics_snapshot();
@@ -1449,7 +1449,7 @@ TEST(ClientRuntimeCleanDeathTest, RuntimeDestructionWithQueuedDatagramsReleasesS
     auto gate = rt->test_push_gate();
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(*rt));
-    ASSERT_TRUE(seed_old_stream(fixture, *rt, *store, 2));
+    ASSERT_TRUE(seed_old_stream(fixture, *store, 2));
     const auto controller_weak = rt->test_playout_controller_weak();
     const auto tracker_weak = rt->test_source_clock_weak();
     ASSERT_FALSE(controller_weak.expired());
