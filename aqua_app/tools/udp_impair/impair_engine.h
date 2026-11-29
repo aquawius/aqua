@@ -15,6 +15,16 @@ namespace aqua::impair {
 
 enum class Direction : std::size_t { Down = 0, Up = 1 };
 
+// 有界实验参数：1 分钟足以覆盖音频端到端延迟实验；1B/s..1GB/s 覆盖极宽速率范围，
+// 同时避免接近 double 极值导致计时/容量计算溢出。每方向队列最多 8192 包/8MiB：
+// 覆盖 60s@100pps（10ms 包）并留余量，同时防止高速率/长延迟把留存量推成无界。
+inline constexpr double kMaxDelayMs = 60000.0;
+inline constexpr double kMinRateBytesPerSec = 1.0;
+inline constexpr double kMaxRateBytesPerSec = 1.0e9;
+inline constexpr double kMaxRampDurationS = 86400.0;
+inline constexpr std::size_t kMaxPendingPacketsPerDirection = 8192;
+inline constexpr std::size_t kMaxPendingBytesPerDirection = 8 * 1024 * 1024;
+
 inline const char* direction_name(Direction dir)
 {
     return dir == Direction::Down ? "down" : "up";
@@ -97,6 +107,8 @@ public:
     std::vector<std::uint64_t> reset();
 
     void note_tx(Direction dir, std::uint64_t n = 1);
+    // relay 延迟 timer 队列溢出时复用 drop_rate 计数，保持 stats JSON 字段稳定。
+    void note_delay_overflow(Direction dir);
     Counters counters(Direction dir) const;
     const DirectionConfig& config(Direction dir) const;
     double current_delay_ms(Direction dir, double now_ms) const;

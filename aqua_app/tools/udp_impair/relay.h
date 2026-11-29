@@ -6,12 +6,18 @@
 #include <asio.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <vector>
 
 namespace aqua::impair {
+
+// engine 的配置上限是 60s；timer 转换再饱和到一年，远高于正常实验延迟/rate drain，
+// 同时给 time_point 相加留出余量，避免 double 极值在 duration_cast 或 expires_after 中溢出。
+inline constexpr std::chrono::steady_clock::duration kMaxTimerDuration = std::chrono::hours(24 * 365);
+std::chrono::steady_clock::duration ms_to_timer_duration(double ms);
 
 // 单 socket UDP 转发：up = client->upstream，down = upstream->client。
 // client endpoint 从第一个上行包学习（单 client 假设）；reset 后重新学习。
@@ -30,6 +36,8 @@ public:
 private:
     struct DelayedSend {
         std::uint64_t id;
+        std::shared_ptr<const std::vector<std::uint8_t>> pkt;
+        std::size_t size;
         std::shared_ptr<asio::steady_timer> timer;
     };
 
@@ -61,6 +69,9 @@ private:
     std::array<asio::steady_timer, 2> drain_timers_;
     // 延迟发送 timer 必须可取消；generation 同时阻止取消前已排队的回调影响新代次。
     std::array<std::vector<DelayedSend>, 2> delayed_sends_;
+    std::array<std::size_t, 2> delayed_bytes_ { 0, 0 };
+    std::array<std::size_t, 2> in_flight_packets_ { 0, 0 };
+    std::array<std::size_t, 2> in_flight_bytes_ { 0, 0 };
     std::array<std::uint64_t, 2> generations_ { 0, 0 };
 };
 

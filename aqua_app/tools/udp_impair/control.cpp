@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <istream>
@@ -97,8 +98,9 @@ std::vector<std::string> CommandHandler::handle_set(const std::vector<std::strin
     if (model == "burst") {
         double p = 0.0;
         double mean = 0.0;
-        if (argc != 2 || !parse_double(tok[3], p) || p < 0.0 || p > 1.0 || !parse_double(tok[4], mean) || mean <= 0.0) {
-            return { err("burst expects <p in [0,1]> <mean_ms > 0>") };
+        if (argc != 2 || !parse_double(tok[3], p) || p < 0.0 || p > 1.0 || !parse_double(tok[4], mean)
+            || mean <= 0.0 || mean > kMaxDelayMs) {
+            return { err("burst expects <p in [0,1]> <mean_ms within supported range>") };
         }
         engine_.set_burst(dir, p, mean, now_ms);
         return { "OK" };
@@ -106,11 +108,11 @@ std::vector<std::string> CommandHandler::handle_set(const std::vector<std::strin
     if (model == "delay") {
         double base = 0.0;
         double jitter = 0.0;
-        if ((argc != 1 && argc != 2) || !parse_double(tok[3], base) || base < 0.0) {
-            return { err("delay expects <base_ms >= 0> [jitter_ms >= 0]") };
+        if ((argc != 1 && argc != 2) || !parse_double(tok[3], base) || base < 0.0 || base > kMaxDelayMs) {
+            return { err("delay expects <base_ms within supported range> [jitter_ms >= 0]") };
         }
-        if (argc == 2 && (!parse_double(tok[4], jitter) || jitter < 0.0)) {
-            return { err("delay expects <base_ms >= 0> [jitter_ms >= 0]") };
+        if (argc == 2 && (!parse_double(tok[4], jitter) || jitter < 0.0 || jitter > kMaxDelayMs - base)) {
+            return { err("delay base + jitter exceeds supported range") };
         }
         engine_.set_delay(dir, base, jitter);
         return { "OK" };
@@ -118,16 +120,17 @@ std::vector<std::string> CommandHandler::handle_set(const std::vector<std::strin
     if (model == "reorder") {
         std::uint64_t nth = 0;
         double hold = 0.0;
-        if (argc != 2 || !parse_u64(tok[3], nth) || nth < 1 || !parse_double(tok[4], hold) || hold < 0.0) {
-            return { err("reorder expects <every_nth >= 1> <hold_ms >= 0>") };
+        if (argc != 2 || !parse_u64(tok[3], nth) || nth < 1 || !parse_double(tok[4], hold)
+            || hold < 0.0 || hold > kMaxDelayMs) {
+            return { err("reorder expects <every_nth >= 1> <hold_ms within supported range>") };
         }
         engine_.set_reorder(dir, nth, hold);
         return { "OK" };
     }
     if (model == "rate") {
         double bps = 0.0;
-        if (argc != 1 || !parse_double(tok[3], bps) || bps <= 0.0) {
-            return { err("rate expects <bytes_per_sec > 0>") };
+        if (argc != 1 || !parse_double(tok[3], bps) || bps < kMinRateBytesPerSec || bps > kMaxRateBytesPerSec) {
+            return { err("rate expects <bytes_per_sec within supported range>") };
         }
         const auto discarded = engine_.set_rate(dir, bps, now_ms);
         if (discard_ && !discarded.empty()) {
@@ -186,8 +189,9 @@ std::vector<std::string> CommandHandler::handle(const std::string& line, double 
         double to = 0.0;
         double dur = 0.0;
         if (tok.size() != 6 || !parse_dir(tok[1], dir) || tok[2] != "delay" || !parse_double(tok[3], from)
-            || !parse_double(tok[4], to) || !parse_double(tok[5], dur) || dur <= 0.0) {
-            return { err("ramp expects <down|up> delay <from_ms> <to_ms> <dur_s > 0>") };
+            || !parse_double(tok[4], to) || !parse_double(tok[5], dur) || from < 0.0 || from > kMaxDelayMs
+            || to < 0.0 || to > kMaxDelayMs || dur <= 0.0 || dur > kMaxRampDurationS) {
+            return { err("ramp expects <down|up> delay <from_ms> <to_ms> <dur_s within supported ranges>") };
         }
         engine_.set_ramp(dir, from, to, dur, now_ms);
         return { "OK" };
@@ -196,10 +200,15 @@ std::vector<std::string> CommandHandler::handle(const std::string& line, double 
 }
 
 ControlServer::ControlServer(asio::io_context& io, CommandHandler& handler, const Clock& clock, std::uint16_t port)
-    : acceptor_(io, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), port))
+    : acceptor_(io)
     , handler_(handler)
     , clock_(clock)
 {
+    acceptor_.open(asio::ip::tcp::v4());
+    acceptor_.set_option(asio::socket_base::reuse_address(true));
+    acceptor_.bind(asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), port));
+    // listen backlog 也采用会话上限，避免 accept 不及时的连接在内核里无限排队。
+    acceptor_.listen(static_cast<int>(kMaxControlSessions));
     accept_next();
 }
 
@@ -208,13 +217,31 @@ std::uint16_t ControlServer::port() const
     return acceptor_.local_endpoint().port();
 }
 
+ControlServer::~ControlServer()
+{
+    for (const auto& weak : sessions_) {
+        if (auto session = weak.lock()) {
+            session->close();
+        }
+    }
+}
+
 void ControlServer::accept_next()
 {
     acceptor_.async_accept([this](const asio::error_code& ec, asio::ip::tcp::socket socket) {
-        if (!ec) {
-            auto session = std::make_shared<Session>(std::move(socket));
-            session->start(handler_, clock_);
+        if (ec) {
+            return; // acceptor 析构/关闭时不再继续 accept
         }
+        std::erase_if(sessions_, [](const std::weak_ptr<Session>& session) { return session.expired(); });
+        if (sessions_.size() >= kMaxControlSessions) {
+            // 不把拒绝回复也放入异步队列；直接关闭本次 socket，避免反向造成资源堆积。
+            spdlog::debug("control session limit reached, rejecting connection");
+            accept_next();
+            return;
+        }
+        auto session = std::make_shared<Session>(std::move(socket));
+        sessions_.push_back(session);
+        session->start(handler_, clock_);
         accept_next();
     });
 }
@@ -223,37 +250,114 @@ void ControlServer::Session::start(CommandHandler& handler_ref, const Clock& clo
 {
     handler = &handler_ref;
     clock = &clock_ref;
-    read_next();
+    maybe_read();
 }
 
-void ControlServer::Session::read_next()
+void ControlServer::Session::close()
 {
+    if (closed) {
+        return;
+    }
+    closed = true;
+    asio::error_code ignored;
+    socket.close(ignored);
+    if (!writing) {
+        out.clear();
+        out_bytes = 0;
+    }
+    // writing 时 async_write 仍引用 out.front()；保留到完成/取消 handler 返回后再析构。
+    input_size = 0;
+    input_offset = 0;
+    line.clear();
+}
+
+void ControlServer::Session::maybe_read()
+{
+    if (closed || reading) {
+        return;
+    }
+    if (out_bytes >= kControlReplyHighWaterBytes) {
+        read_paused = true; // 慢读者暂停命令处理；write 完成排空到低水位后再恢复
+        return;
+    }
+    if (read_paused && out_bytes > kControlReplyLowWaterBytes) {
+        return;
+    }
+    read_paused = false;
+    if (input_offset < input_size) {
+        process_input();
+        return;
+    }
+    reading = true;
     auto self = shared_from_this();
-    asio::async_read_until(socket, buf, '\n',
-        [this, self](const asio::error_code& ec, std::size_t) {
-            if (ec) {
+    socket.async_read_some(asio::buffer(input),
+        [this, self](const asio::error_code& ec, std::size_t n) {
+            reading = false;
+            if (ec || closed) {
+                close();
                 return;
             }
-            std::istream is(&buf);
-            std::string line;
-            std::getline(is, line);
+            input_size = n;
+            input_offset = 0;
+            process_input();
+        });
+}
+
+void ControlServer::Session::process_input()
+{
+    while (input_offset < input_size && !closed) {
+        const char ch = input[input_offset++];
+        if (ch == '\n') {
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
-            auto replies = handler->handle(line, clock->now_ms());
-            for (auto& r : replies) {
-                out.push_back(r + "\n");
+            if (line.size() > kMaxControlLineBytes) {
+                close();
+                return;
+            }
+            auto command = std::move(line);
+            line.clear();
+            queue_replies(handler->handle(command, clock->now_ms()));
+            if (closed) {
+                return;
             }
             if (!writing && !out.empty()) {
                 write_next();
             }
-            read_next();
-        });
+            if (out_bytes >= kControlReplyHighWaterBytes) {
+                read_paused = true;
+                return;
+            }
+        } else {
+            // 正文最多 4096B；只额外容纳行尾的一个 CR，随后必须遇到 LF。
+            if (line.size() > kMaxControlLineBytes) {
+                close();
+                return;
+            }
+            line.push_back(ch);
+        }
+    }
+    input_size = 0;
+    input_offset = 0;
+    maybe_read();
+}
+
+void ControlServer::Session::queue_replies(const std::vector<std::string>& replies)
+{
+    for (const auto& reply : replies) {
+        const std::size_t bytes = reply.size() + 1;
+        if (bytes > kMaxControlReplyBytes - std::min(out_bytes, kMaxControlReplyBytes)) {
+            close(); // 单条异常回复或防御性硬上限：拒绝而不是继续积累
+            return;
+        }
+        out.push_back(reply + "\n");
+        out_bytes += bytes;
+    }
 }
 
 void ControlServer::Session::write_next()
 {
-    if (out.empty()) {
+    if (closed || out.empty()) {
         writing = false;
         return;
     }
@@ -261,11 +365,18 @@ void ControlServer::Session::write_next()
     auto self = shared_from_this();
     asio::async_write(socket, asio::buffer(out.front()),
         [this, self](const asio::error_code& ec, std::size_t) {
-            if (ec) {
+            if (ec || closed) {
+                close();
                 return;
             }
+            out_bytes -= out.front().size();
             out.pop_front();
-            write_next();
+            if (!out.empty()) {
+                write_next();
+            } else {
+                writing = false;
+            }
+            maybe_read(); // 每次写完成都检查低水位，不必等整批回复清空
         });
 }
 

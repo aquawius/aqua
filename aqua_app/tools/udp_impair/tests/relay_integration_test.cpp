@@ -11,6 +11,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
+#include <limits>
 #include <cstring>
 #include <optional>
 #include <stop_token>
@@ -62,6 +64,19 @@ void set_recv_timeout(Socket& s, unsigned ms)
 #endif
 }
 
+TEST(RelayTimingTest, ExtremeFiniteDurationsSaturateWithoutChronoOverflow)
+{
+    const double huge = std::numeric_limits<double>::max();
+    EXPECT_EQ(ms_to_timer_duration(huge), kMaxTimerDuration);
+    EXPECT_EQ(ms_to_timer_duration(std::numeric_limits<double>::infinity()), kMaxTimerDuration);
+    EXPECT_EQ(ms_to_timer_duration(std::numeric_limits<double>::quiet_NaN()),
+        std::chrono::steady_clock::duration::zero());
+    EXPECT_EQ(ms_to_timer_duration(-1.0), std::chrono::steady_clock::duration::zero());
+    EXPECT_EQ(ms_to_timer_duration(1.25),
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double, std::milli>(1.25)));
+}
+
 struct ProxyFixture : ::testing::Test {
     asio::io_context io;
     Clock clock;
@@ -74,6 +89,7 @@ struct ProxyFixture : ::testing::Test {
         [this] { relay.clear_pending(); },
         [this](Direction dir) { relay.clear_direction(dir); } };
     ControlServer ctl { io, handler, clock, 0 };
+    std::optional<tcp::socket> ctl_socket;
     IoThread thread { io };
 
     udp::endpoint proxy_addr() const
@@ -122,14 +138,21 @@ struct ProxyFixture : ::testing::Test {
 
     std::vector<std::string> ctl_cmd(const std::string& line, std::size_t expected_lines)
     {
-        tcp::socket s(io);
-        s.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), ctl.port()));
-        asio::write(s, asio::buffer(line + "\n"));
+        if (!ctl_socket) {
+            ctl_socket.emplace(io);
+            ctl_socket->connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), ctl.port()));
+        }
+        auto& s = *ctl_socket;
+        asio::error_code ec;
+        asio::write(s, asio::buffer(line + "\n"), ec);
+        if (ec) {
+            return {};
+        }
         set_recv_timeout(s, 3000);
         std::string acc;
         while (std::count(acc.begin(), acc.end(), '\n') < static_cast<long long>(expected_lines)) {
             std::array<char, 4096> buf {};
-            asio::error_code ec;
+            ec.clear();
             const std::size_t n = s.read_some(asio::buffer(buf), ec);
             if (ec) {
                 break;
@@ -159,6 +182,18 @@ struct ProxyFixture : ::testing::Test {
             }
         }
         return {};
+    }
+
+    bool wait_rx(const std::string& dir, std::uint64_t target, std::chrono::milliseconds timeout = 5s)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (json_u64(stats_line(dir), "rx") >= target) {
+                return true;
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        return false;
     }
 
     // 建立 client endpoint 学习：client 发一个上行包，server 收到并记住代理源地址。
@@ -336,6 +371,68 @@ TEST_F(ProxyFixture, ClearCancelsDelayedSendAndKeepsOtherDirectionAlive)
     ASSERT_EQ(ctl_cmd("set up delay 30", 1), std::vector<std::string> { "OK" });
     send_udp(client, proxy_addr(), payload(2));
     EXPECT_TRUE(recv_udp(server, 2s).has_value());
+}
+
+TEST_F(ProxyFixture, ExtremeFiniteControlDurationsAreRejected)
+{
+    const auto relay_src = learn_client();
+    for (const auto& command : { "set down delay 1e308", "set down delay 60000 1",
+             "set down reorder 2 1e308", "set down rate 1e308", "set down rate 5e-324",
+             "ramp down delay 0 1e308 1", "ramp down delay 0 60000 1e308" }) {
+        const auto reply = ctl_cmd(command, 1);
+        ASSERT_EQ(reply.size(), 1u) << command;
+        EXPECT_EQ(reply[0].rfind("ERR ", 0), 0u) << command;
+    }
+    ASSERT_EQ(ctl_cmd("set down delay 60000", 1), std::vector<std::string> { "OK" });
+    send_udp(server, relay_src, payload(1));
+    const auto down = stats_line("down");
+    EXPECT_EQ(json_u64(down, "delayed"), 1u);
+    EXPECT_NE(down.find(R"("delay_cur_ms":60000.000)"), std::string::npos);
+    EXPECT_FALSE(recv_udp(client, 50ms).has_value());
+    ASSERT_EQ(ctl_cmd("clear down", 1), std::vector<std::string> { "OK" });
+}
+
+TEST_F(ProxyFixture, DelayedPacketCountIsBoundedAndOverflowIsCounted)
+{
+    const auto relay_src = learn_client();
+    ASSERT_EQ(ctl_cmd("set down delay 60000", 1), std::vector<std::string> { "OK" });
+    constexpr std::uint64_t count = kMaxPendingPacketsPerDirection + 1;
+    constexpr std::uint64_t batch = 64;
+    for (std::uint64_t first = 1; first <= count; first += batch) {
+        const std::uint64_t last = std::min(count, first + batch - 1);
+        for (std::uint64_t i = first; i <= last; ++i) {
+            send_udp(server, relay_src, payload(i));
+        }
+        ASSERT_TRUE(wait_rx("down", last));
+    }
+    const auto down = stats_line("down");
+    EXPECT_EQ(json_u64(down, "rx"), count);
+    EXPECT_EQ(json_u64(down, "delayed"), count);
+    EXPECT_EQ(json_u64(down, "drop_rate"), 1u);
+    EXPECT_EQ(json_u64(down, "tx"), 0u);
+    ASSERT_EQ(ctl_cmd("clear down", 1), std::vector<std::string> { "OK" });
+    send_udp(server, relay_src, payload(count + 1));
+    ASSERT_TRUE(wait_rx("down", count + 1));
+    EXPECT_EQ(json_u64(stats_line("down"), "drop_rate"), 1u); // 容量记账已释放
+}
+
+TEST_F(ProxyFixture, DelayedPayloadBytesAreBounded)
+{
+    const auto relay_src = learn_client();
+    ASSERT_EQ(ctl_cmd("set down delay 60000", 1), std::vector<std::string> { "OK" });
+    constexpr std::size_t packet_size = 65507; // IPv4 UDP payload 上界
+    constexpr std::size_t accepted = kMaxPendingBytesPerDirection / packet_size;
+    const std::vector<std::uint8_t> large(packet_size, 0xA5);
+    for (std::size_t i = 1; i <= accepted + 1; ++i) {
+        send_udp(server, relay_src, large);
+        ASSERT_TRUE(wait_rx("down", i));
+    }
+    const auto down = stats_line("down");
+    EXPECT_EQ(json_u64(down, "rx"), accepted + 1);
+    EXPECT_EQ(json_u64(down, "delayed"), accepted + 1);
+    EXPECT_EQ(json_u64(down, "drop_rate"), 1u);
+    EXPECT_EQ(json_u64(down, "tx"), 0u);
+    ASSERT_EQ(ctl_cmd("clear down", 1), std::vector<std::string> { "OK" });
 }
 
 TEST_F(ProxyFixture, ResetCancelsDelayedSendAcrossRelearn)

@@ -9,15 +9,19 @@
 
 namespace aqua::impair {
 
-namespace {
-
-std::chrono::steady_clock::duration ms_to_duration(double ms)
+std::chrono::steady_clock::duration ms_to_timer_duration(double ms)
 {
-    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-        std::chrono::duration<double, std::milli>(ms));
+    using Duration = std::chrono::steady_clock::duration;
+    if (!(ms > 0.0)) {
+        return Duration::zero(); // 同时挡住 NaN/负值，避免 expires_after 立即循环
+    }
+    // duration_cast 对超出 rep 的 double 是未定义行为；先按同一比例比较再饱和。
+    const double max_ms = std::chrono::duration<double, std::milli>(kMaxTimerDuration).count();
+    if (!std::isfinite(ms) || ms >= max_ms) {
+        return kMaxTimerDuration;
+    }
+    return std::chrono::duration_cast<Duration>(std::chrono::duration<double, std::milli>(ms));
 }
-
-} // namespace
 
 Relay::Relay(asio::io_context& io, ImpairEngine& engine, const Clock& clock,
     asio::ip::udp::endpoint upstream, std::uint16_t listen_port)
@@ -114,9 +118,20 @@ void Relay::handle_events(Direction dir, const std::vector<Event>& events, doubl
 void Relay::send_packet(Direction dir, std::shared_ptr<const std::vector<std::uint8_t>> pkt,
     asio::ip::udp::endpoint dest, std::uint64_t generation)
 {
+    const auto d = static_cast<std::size_t>(dir);
+    if (pkt->size() > kMaxPendingBytesPerDirection
+        || in_flight_packets_[d] >= kMaxPendingPacketsPerDirection
+        || in_flight_bytes_[d] > kMaxPendingBytesPerDirection - pkt->size()) {
+        engine_.note_delay_overflow(dir);
+        return;
+    }
+    ++in_flight_packets_[d];
+    in_flight_bytes_[d] += pkt->size();
     socket_.async_send_to(asio::buffer(*pkt), dest,
-        [this, dir, pkt, generation](const asio::error_code& ec, std::size_t) {
-            if (!ec && generations_[static_cast<std::size_t>(dir)] == generation) {
+        [this, dir, d, pkt, generation](const asio::error_code& ec, std::size_t) {
+            --in_flight_packets_[d];
+            in_flight_bytes_[d] -= pkt->size();
+            if (!ec && generations_[d] == generation) {
                 engine_.note_tx(dir);
             }
         });
@@ -127,20 +142,34 @@ void Relay::schedule_send(Direction dir, std::uint64_t id,
     asio::ip::udp::endpoint dest, double delay_ms)
 {
     const auto d = static_cast<std::size_t>(dir);
+    if (pkt->size() > kMaxPendingBytesPerDirection
+        || delayed_sends_[d].size() >= kMaxPendingPacketsPerDirection
+        || delayed_bytes_[d] > kMaxPendingBytesPerDirection - pkt->size()) {
+        // 新包拒绝而非覆盖最旧包：极端延迟/dup 下仍保持内存与 timer 数量有界。
+        engine_.note_delay_overflow(dir);
+        return;
+    }
     const auto generation = generations_[d];
     auto timer = std::make_shared<asio::steady_timer>(io_);
-    timer->expires_after(ms_to_duration(delay_ms));
-    delayed_sends_[d].push_back({ id, timer });
-    timer->async_wait([this, dir, id, pkt, dest, timer, generation](const asio::error_code& ec) {
+    timer->expires_after(ms_to_timer_duration(delay_ms));
+    delayed_sends_[d].push_back({ id, pkt, pkt->size(), timer });
+    delayed_bytes_[d] += pkt->size();
+    std::weak_ptr<const std::vector<std::uint8_t>> weak_pkt = pkt;
+    timer->async_wait([this, dir, id, weak_pkt, dest, timer, generation](const asio::error_code& ec) {
+        auto packet = weak_pkt.lock();
         auto& delayed = delayed_sends_[static_cast<std::size_t>(dir)];
         const auto it = std::find_if(delayed.begin(), delayed.end(),
             [&timer](const DelayedSend& send) { return send.timer == timer; });
         if (it != delayed.end()) {
+            delayed_bytes_[static_cast<std::size_t>(dir)] -= it->size;
             delayed.erase(it);
+        }
+        if (!packet) {
+            return; // cancel/clear 已删除唯一强引用；排队的 handler 不再持有整包
         }
         // cancel() 与回调可能已同时排队；即使取消来迟，旧代次也绝不能发送或记 tx。
         if (!ec && generations_[static_cast<std::size_t>(dir)] == generation) {
-            send_packet(dir, pkt, dest, generation);
+            send_packet(dir, std::move(packet), dest, generation);
         }
     });
 }
@@ -150,10 +179,10 @@ void Relay::arm_drain(Direction dir, double now_ms)
     auto& timer = drain_timers_[static_cast<std::size_t>(dir)];
     timer.cancel();
     const auto hint = engine_.next_drain_ms(dir);
-    if (!hint) {
-        return;
+    if (!hint || !std::isfinite(*hint) || !std::isfinite(now_ms)) {
+        return; // 不把非有限时间交给 expires_after，避免立即重复 drain
     }
-    timer.expires_after(ms_to_duration(std::max(0.0, *hint - now_ms)));
+    timer.expires_after(ms_to_timer_duration(*hint <= now_ms ? 0.0 : *hint - now_ms));
     timer.async_wait([this, dir](const asio::error_code& ec) {
         if (ec) {
             return;
@@ -172,6 +201,7 @@ void Relay::cancel_delayed(Direction dir)
         send.timer->cancel();
     }
     delayed.clear();
+    delayed_bytes_[static_cast<std::size_t>(dir)] = 0;
 }
 
 void Relay::cancel_delayed(Direction dir, std::uint64_t id)
@@ -180,6 +210,7 @@ void Relay::cancel_delayed(Direction dir, std::uint64_t id)
     for (auto it = delayed.begin(); it != delayed.end();) {
         if (it->id == id) {
             it->timer->cancel();
+            delayed_bytes_[static_cast<std::size_t>(dir)] -= it->size;
             it = delayed.erase(it);
         } else {
             ++it;

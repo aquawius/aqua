@@ -3,8 +3,34 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace aqua::impair {
+
+namespace {
+
+double clamp_delay(double ms)
+{
+    if (!std::isfinite(ms)) {
+        return ms == std::numeric_limits<double>::infinity() ? kMaxDelayMs : 0.0;
+    }
+    return std::clamp(ms, 0.0, kMaxDelayMs);
+}
+
+double clamp_rate(double bps)
+{
+    if (!std::isfinite(bps)) {
+        return bps == std::numeric_limits<double>::infinity() ? kMaxRateBytesPerSec : kMinRateBytesPerSec;
+    }
+    return std::clamp(bps, kMinRateBytesPerSec, kMaxRateBytesPerSec);
+}
+
+double add_delay(double base, double extra)
+{
+    return clamp_delay(static_cast<long double>(base) + static_cast<long double>(extra));
+}
+
+} // namespace
 
 ImpairEngine::ImpairEngine(std::uint64_t seed)
     : seed_(seed)
@@ -63,11 +89,13 @@ double ImpairEngine::current_delay_ms(Direction dir, double now_ms) const
     if (!cfg.ramp) {
         return cfg.delay_base_ms;
     }
-    const double t_s = (now_ms - cfg.ramp_start_ms) / 1000.0;
+    const long double t_s = (static_cast<long double>(now_ms) - cfg.ramp_start_ms) / 1000.0L;
     if (t_s >= cfg.ramp_dur_s) {
         return cfg.ramp_to_ms;
     }
-    return cfg.ramp_from_ms + (cfg.ramp_to_ms - cfg.ramp_from_ms) * (t_s / cfg.ramp_dur_s);
+    const long double value = cfg.ramp_from_ms
+        + (static_cast<long double>(cfg.ramp_to_ms) - cfg.ramp_from_ms) * (t_s / cfg.ramp_dur_s);
+    return clamp_delay(static_cast<double>(value));
 }
 
 std::vector<Event> ImpairEngine::finish(Direction dir, std::uint64_t id, bool dup, double now_ms)
@@ -75,14 +103,16 @@ std::vector<Event> ImpairEngine::finish(Direction dir, std::uint64_t id, bool du
     auto& s = st(dir);
     double delay = current_delay_ms(dir, now_ms);
     if (s.cfg.delay_jitter_ms > 0.0) {
-        delay += uniform(s) * s.cfg.delay_jitter_ms;
+        delay = add_delay(delay, uniform(s) * s.cfg.delay_jitter_ms);
     }
     ++s.reorder_seq;
     if (s.cfg.reorder && s.cfg.reorder_every_nth > 0 && s.reorder_seq % s.cfg.reorder_every_nth == 0) {
-        delay += s.cfg.reorder_hold_ms;
+        delay = add_delay(delay, s.cfg.reorder_hold_ms);
         ++s.cnt.reordered;
     }
-    const double due = now_ms + delay;
+    // 即便是直接调用 engine 的极大有限时间戳，也不能产生 inf 交给 chrono 转换。
+    const double due = delay > std::numeric_limits<double>::max() - now_ms
+        ? std::numeric_limits<double>::max() : now_ms + delay;
     if (due > now_ms) {
         ++s.cnt.delayed;
     }
@@ -98,7 +128,9 @@ void ImpairEngine::refill(DirState& s, double now_ms)
 {
     const double cap = s.cfg.rate_bytes_per_sec; // 桶深 = 1s 量
     const double dt = std::max(0.0, now_ms - s.rate_last_ms);
-    s.tokens = std::min(cap, s.tokens + s.cfg.rate_bytes_per_sec * dt / 1000.0);
+    const long double refilled = static_cast<long double>(s.tokens)
+        + static_cast<long double>(s.cfg.rate_bytes_per_sec) * dt / 1000.0L;
+    s.tokens = static_cast<double>(std::min(static_cast<long double>(cap), refilled));
     s.rate_last_ms = now_ms;
 }
 
@@ -150,8 +182,9 @@ std::vector<Event> ImpairEngine::process(Direction dir, std::uint64_t id, std::s
         auto events = drain_ready(dir, now_ms);
         s.queue.push_back({ id, size_bytes, dup });
         s.queue_bytes += static_cast<double>(size_bytes);
-        const double cap = s.cfg.rate_bytes_per_sec;
-        while (s.queue_bytes > cap && !s.queue.empty()) {
+        const double cap = std::min(s.cfg.rate_bytes_per_sec,
+            static_cast<double>(kMaxPendingBytesPerDirection));
+        while ((s.queue_bytes > cap || s.queue.size() > kMaxPendingPacketsPerDirection) && !s.queue.empty()) {
             const Queued oldest = s.queue.front();
             s.queue.pop_front();
             s.queue_bytes -= static_cast<double>(oldest.size);
@@ -183,7 +216,12 @@ std::optional<double> ImpairEngine::next_drain_ms(Direction dir) const
         return std::nullopt;
     }
     const double needed = std::max(0.0, static_cast<double>(s.queue.front().size) - s.tokens);
-    return s.rate_last_ms + needed / s.cfg.rate_bytes_per_sec * 1000.0;
+    const long double hint = static_cast<long double>(s.rate_last_ms)
+        + static_cast<long double>(needed) / s.cfg.rate_bytes_per_sec * 1000.0L;
+    if (!std::isfinite(hint) || hint > std::numeric_limits<double>::max()) {
+        return std::numeric_limits<double>::max();
+    }
+    return static_cast<double>(hint);
 }
 
 void ImpairEngine::set_loss(Direction dir, double p)
@@ -196,7 +234,8 @@ void ImpairEngine::set_burst(Direction dir, double p, double mean_ms, double now
     auto& s = st(dir);
     s.cfg.burst = true;
     s.cfg.burst_p = p;
-    s.cfg.burst_mean_ms = mean_ms;
+    s.cfg.burst_mean_ms = std::isfinite(mean_ms)
+        ? std::max(std::numeric_limits<double>::min(), mean_ms) : kMaxDelayMs;
     s.ge_bad = false;
     s.ge_last_ms = now_ms;
 }
@@ -204,8 +243,8 @@ void ImpairEngine::set_burst(Direction dir, double p, double mean_ms, double now
 void ImpairEngine::set_delay(Direction dir, double base_ms, double jitter_ms)
 {
     auto& cfg = st(dir).cfg;
-    cfg.delay_base_ms = base_ms;
-    cfg.delay_jitter_ms = jitter_ms;
+    cfg.delay_base_ms = clamp_delay(base_ms);
+    cfg.delay_jitter_ms = clamp_delay(jitter_ms);
     cfg.ramp = false; // 显式新时延模型取代坡道
 }
 
@@ -213,9 +252,10 @@ void ImpairEngine::set_ramp(Direction dir, double from_ms, double to_ms, double 
 {
     auto& cfg = st(dir).cfg;
     cfg.ramp = true;
-    cfg.ramp_from_ms = from_ms;
-    cfg.ramp_to_ms = to_ms;
-    cfg.ramp_dur_s = dur_s;
+    cfg.ramp_from_ms = clamp_delay(from_ms);
+    cfg.ramp_to_ms = clamp_delay(to_ms);
+    cfg.ramp_dur_s = std::isfinite(dur_s)
+        ? std::clamp(dur_s, 0.001, kMaxRampDurationS) : kMaxRampDurationS;
     cfg.ramp_start_ms = now_ms;
 }
 
@@ -224,7 +264,7 @@ void ImpairEngine::set_reorder(Direction dir, std::uint64_t every_nth, double ho
     auto& cfg = st(dir).cfg;
     cfg.reorder = true;
     cfg.reorder_every_nth = every_nth;
-    cfg.reorder_hold_ms = hold_ms;
+    cfg.reorder_hold_ms = clamp_delay(hold_ms);
 }
 
 void ImpairEngine::set_dup(Direction dir, double p)
@@ -237,8 +277,8 @@ std::vector<std::uint64_t> ImpairEngine::set_rate(Direction dir, double bytes_pe
     auto& s = st(dir);
     auto discarded = flush_queue(s);
     s.cfg.rate = true;
-    s.cfg.rate_bytes_per_sec = bytes_per_sec;
-    s.tokens = bytes_per_sec;
+    s.cfg.rate_bytes_per_sec = clamp_rate(bytes_per_sec);
+    s.tokens = s.cfg.rate_bytes_per_sec;
     s.rate_last_ms = now_ms;
     return discarded;
 }
@@ -271,6 +311,11 @@ std::vector<std::uint64_t> ImpairEngine::reset()
 void ImpairEngine::note_tx(Direction dir, std::uint64_t n)
 {
     st(dir).cnt.tx += n;
+}
+
+void ImpairEngine::note_delay_overflow(Direction dir)
+{
+    ++st(dir).cnt.drop_rate;
 }
 
 Counters ImpairEngine::counters(Direction dir) const

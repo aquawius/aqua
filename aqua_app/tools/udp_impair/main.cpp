@@ -186,8 +186,8 @@ Options parse_args(int argc, char** argv)
             const auto d = a == "--down-burst" ? 0 : 1;
             opt.initial[d].burst_p = prob(value());
             opt.initial[d].burst_mean_ms = num(value());
-            if (opt.initial[d].burst_mean_ms <= 0.0) {
-                fail("burst mean_ms must be > 0");
+            if (opt.initial[d].burst_mean_ms <= 0.0 || opt.initial[d].burst_mean_ms > kMaxDelayMs) {
+                fail("burst mean_ms outside supported range");
             }
             opt.initial_burst[d] = true;
         } else if (a == "--down-delay" || a == "--up-delay") {
@@ -197,8 +197,10 @@ Options parse_args(int argc, char** argv)
             if (peek_num(jitter)) {
                 opt.initial[d].delay_jitter_ms = jitter;
             }
-            if (opt.initial[d].delay_base_ms < 0.0 || opt.initial[d].delay_jitter_ms < 0.0) {
-                fail("delay values must be >= 0");
+            if (opt.initial[d].delay_base_ms < 0.0 || opt.initial[d].delay_base_ms > kMaxDelayMs
+                || opt.initial[d].delay_jitter_ms < 0.0
+                || opt.initial[d].delay_jitter_ms > kMaxDelayMs - opt.initial[d].delay_base_ms) {
+                fail("delay base + jitter outside supported range");
             }
         } else if (a == "--down-reorder" || a == "--up-reorder") {
             const auto d = a == "--down-reorder" ? 0 : 1;
@@ -208,15 +210,16 @@ Options parse_args(int argc, char** argv)
             }
             opt.initial[d].reorder_every_nth = nth;
             opt.initial[d].reorder_hold_ms = num(value());
-            if (opt.initial[d].reorder_hold_ms < 0.0) {
-                fail("reorder hold_ms must be >= 0");
+            if (opt.initial[d].reorder_hold_ms < 0.0 || opt.initial[d].reorder_hold_ms > kMaxDelayMs) {
+                fail("reorder hold_ms outside supported range");
             }
             opt.initial_reorder[d] = true;
         } else if (a == "--down-rate" || a == "--up-rate") {
             const auto d = a == "--down-rate" ? 0 : 1;
             opt.initial[d].rate_bytes_per_sec = num(value());
-            if (opt.initial[d].rate_bytes_per_sec <= 0.0) {
-                fail("rate bytes_per_sec must be > 0");
+            if (opt.initial[d].rate_bytes_per_sec < kMinRateBytesPerSec
+                || opt.initial[d].rate_bytes_per_sec > kMaxRateBytesPerSec) {
+                fail("rate bytes_per_sec outside supported range");
             }
             opt.initial_rate[d] = true;
         } else {

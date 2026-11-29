@@ -5,6 +5,8 @@
 
 #include <asio.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -14,6 +16,15 @@
 #include <vector>
 
 namespace aqua::impair {
+
+// 控制面是 localhost 试验工具，不是并发服务：正常只保留少量连接，命令均远短于 4KiB。
+// 16 个会话限制 accept 并发与 FD；每会话 4KiB 输入、32KiB 背压高水位、64KiB 硬上限，
+// 即使全部客户端停止读取，协议缓冲与待发回复仍有界。低水位 8KiB 提供恢复滞回。
+inline constexpr std::size_t kMaxControlSessions = 16;
+inline constexpr std::size_t kMaxControlLineBytes = 4096;
+inline constexpr std::size_t kControlReplyHighWaterBytes = 32 * 1024;
+inline constexpr std::size_t kControlReplyLowWaterBytes = 8 * 1024;
+inline constexpr std::size_t kMaxControlReplyBytes = 64 * 1024;
 
 // 行协议命令处理（与 TCP 解耦，可单测）。每条命令回若干行（OK / ERR <reason> / stats JSON）。
 class CommandHandler {
@@ -40,6 +51,7 @@ private:
 class ControlServer {
 public:
     ControlServer(asio::io_context& io, CommandHandler& handler, const Clock& clock, std::uint16_t port);
+    ~ControlServer();
 
     std::uint16_t port() const;
 
@@ -53,13 +65,23 @@ private:
         void start(CommandHandler& handler_ref, const Clock& clock_ref);
 
         asio::ip::tcp::socket socket;
-        asio::streambuf buf;
+        std::array<char, kMaxControlLineBytes + 2> input { };
+        std::size_t input_size = 0;
+        std::size_t input_offset = 0;
+        std::string line;
         std::deque<std::string> out;
+        std::size_t out_bytes = 0;
         bool writing = false;
+        bool reading = false;
+        bool read_paused = false;
+        bool closed = false;
         CommandHandler* handler = nullptr;
         const Clock* clock = nullptr;
 
-        void read_next();
+        void close();
+        void maybe_read();
+        void process_input();
+        void queue_replies(const std::vector<std::string>& replies);
         void write_next();
     };
 
@@ -68,6 +90,8 @@ private:
     asio::ip::tcp::acceptor acceptor_;
     CommandHandler& handler_;
     const Clock& clock_;
+    // 只持弱引用：断线回调结束后自然回收，不延长会话生命周期。
+    std::vector<std::weak_ptr<Session>> sessions_;
 };
 
 } // namespace aqua::impair

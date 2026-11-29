@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -170,6 +171,40 @@ TEST(ImpairEngineDelay, ZeroDelaySendsInline)
     EXPECT_EQ(e.counters(Down).delayed, 0u);
 }
 
+TEST(ImpairEngineDelay, ExtremeFiniteValuesAreBoundedBeforeScheduling)
+{
+    ImpairEngine e(11);
+    const double huge = std::numeric_limits<double>::max();
+    e.set_delay(Down, huge, huge);
+    e.set_reorder(Down, 1, huge);
+    EXPECT_DOUBLE_EQ(e.config(Down).delay_base_ms, kMaxDelayMs);
+    EXPECT_DOUBLE_EQ(e.config(Down).delay_jitter_ms, kMaxDelayMs);
+    EXPECT_DOUBLE_EQ(e.config(Down).reorder_hold_ms, kMaxDelayMs);
+
+    const auto ev = process_one(e, Down, 1, 100.0);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_DOUBLE_EQ(ev[0].due_ms, 100.0 + kMaxDelayMs);
+    EXPECT_TRUE(std::isfinite(ev[0].due_ms));
+
+    // 连虚拟时间戳也饱和，不能把 inf 的 due_ms 传给 relay 的 chrono 转换。
+    const auto at_max_time = process_one(e, Down, 2, huge);
+    ASSERT_EQ(at_max_time.size(), 1u);
+    EXPECT_DOUBLE_EQ(at_max_time[0].due_ms, huge);
+}
+
+TEST(ImpairEngineRamp, ExtremeFiniteValuesAreBounded)
+{
+    ImpairEngine e(3);
+    const double huge = std::numeric_limits<double>::max();
+    e.set_ramp(Down, -huge, huge, huge, 0.0);
+    EXPECT_DOUBLE_EQ(e.config(Down).ramp_from_ms, 0.0);
+    EXPECT_DOUBLE_EQ(e.config(Down).ramp_to_ms, kMaxDelayMs);
+    EXPECT_DOUBLE_EQ(e.config(Down).ramp_dur_s, kMaxRampDurationS);
+    EXPECT_DOUBLE_EQ(e.current_delay_ms(Down, kMaxRampDurationS * 500.0), 30000.0);
+    EXPECT_DOUBLE_EQ(e.current_delay_ms(Down, kMaxRampDurationS * 1000.0), kMaxDelayMs);
+    EXPECT_TRUE(std::isfinite(e.current_delay_ms(Down, huge)));
+}
+
 TEST(ImpairEngineRamp, EndpointValues)
 {
     ImpairEngine e(3);
@@ -286,6 +321,68 @@ TEST(ImpairEngineRate, OverflowDropsOldest)
     for (std::size_t k = 0; k < released.size(); ++k) {
         EXPECT_EQ(released[k].id, 21 + k);
     }
+}
+
+TEST(ImpairEngineRate, ExtremeFiniteValuesAreBoundedAndDrainHintStaysFinite)
+{
+    ImpairEngine e(6);
+    const double huge = std::numeric_limits<double>::max();
+    e.set_rate(Down, huge, 0.0);
+    EXPECT_DOUBLE_EQ(e.config(Down).rate_bytes_per_sec, kMaxRateBytesPerSec);
+    e.set_rate(Down, std::numeric_limits<double>::denorm_min(), 0.0);
+    EXPECT_DOUBLE_EQ(e.config(Down).rate_bytes_per_sec, kMinRateBytesPerSec);
+
+    // 1B/s 的桶深装不下非空 UDP 包，必须明确丢弃而不是留下极大/无穷 drain 时间。
+    const auto ev = process_one(e, Down, 1, 0.0, 100);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].kind, EventKind::DropRate);
+    EXPECT_FALSE(e.next_drain_ms(Down).has_value());
+
+    e.set_rate(Up, 1000.0, 0.0);
+    for (std::uint64_t i = 1; i <= 11; ++i) {
+        process_one(e, Up, i, 0.0, 100);
+    }
+    const auto hint = e.next_drain_ms(Up);
+    ASSERT_TRUE(hint.has_value());
+    EXPECT_TRUE(std::isfinite(*hint));
+    EXPECT_NEAR(*hint, 100.0, 1e-9);
+}
+
+TEST(ImpairEngineRate, ByteBoundDropsOldestAtHighRate)
+{
+    ImpairEngine e(6);
+    constexpr std::size_t packet_size = 65507;
+    constexpr double rate = static_cast<double>(kMaxPendingBytesPerDirection);
+    e.set_rate(Down, rate, 0.0);
+    std::uint64_t immediate = 0;
+    std::uint64_t dropped = 0;
+    for (std::uint64_t i = 1; i <= 300; ++i) {
+        const auto ev = process_one(e, Down, i, 0.0, packet_size);
+        immediate += count_kind(ev, EventKind::Send);
+        dropped += count_kind(ev, EventKind::DropRate);
+    }
+    EXPECT_EQ(immediate, 128u); // 初始 1s 桶先放行 128 个最大 UDP payload
+    EXPECT_EQ(dropped, 44u); // 队列最多再保留 128 个，超出丢最旧
+    EXPECT_EQ(e.counters(Down).drop_rate, 44u);
+    EXPECT_EQ(count_kind(e.drain(Down, 1000.0), EventKind::Send), 128u);
+}
+
+TEST(ImpairEngineRate, PacketCountBoundDropsOldest)
+{
+    ImpairEngine e(6);
+    constexpr double rate = static_cast<double>(kMaxPendingPacketsPerDirection);
+    e.set_rate(Down, rate, 0.0); // 1B 包：先放行 8192，再容纳 8192，之后丢最旧
+    std::uint64_t immediate = 0;
+    std::uint64_t dropped = 0;
+    for (std::uint64_t i = 1; i <= 2 * kMaxPendingPacketsPerDirection + 1; ++i) {
+        const auto ev = process_one(e, Down, i, 0.0, 1);
+        immediate += count_kind(ev, EventKind::Send);
+        dropped += count_kind(ev, EventKind::DropRate);
+    }
+    EXPECT_EQ(immediate, kMaxPendingPacketsPerDirection);
+    EXPECT_EQ(dropped, 1u);
+    EXPECT_EQ(e.counters(Down).drop_rate, 1u);
+    EXPECT_TRUE(e.next_drain_ms(Down).has_value());
 }
 
 TEST(ImpairEngineRate, DelayAppliedAfterRate)
