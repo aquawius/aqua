@@ -1,5 +1,7 @@
 #include "app_style.h"
 
+#include "ui_strings.h"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -114,20 +116,20 @@ void apply_theme(Theme theme, float size_scale, Density density, float rounding)
 const char* theme_name(Theme theme)
 {
     switch (theme) {
-    case Theme::Light:   return "浅色";
-    case Theme::Classic: return "经典";
+    case Theme::Light:   return ui_text(UiStringId::ThemeLight).data();
+    case Theme::Classic: return ui_text(UiStringId::ThemeClassic).data();
     case Theme::Dark:
-    default:             return "深色";
+    default:             return ui_text(UiStringId::ThemeDark).data();
     }
 }
 
 const char* density_name(Density density)
 {
     switch (density) {
-    case Density::Compact: return "紧凑";
-    case Density::Roomy:   return "宽松";
+    case Density::Compact: return ui_text(UiStringId::DensityCompact).data();
+    case Density::Roomy:   return ui_text(UiStringId::DensityRoomy).data();
     case Density::Normal:
-    default:               return "标准";
+    default:               return ui_text(UiStringId::DensityNormal).data();
     }
 }
 

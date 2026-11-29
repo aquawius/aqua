@@ -5,6 +5,7 @@
 #include "server_settings.h"
 #include "ui_format.h"
 #include "ui_layout.h"
+#include "ui_strings.h"
 
 #include <aqua/audio/audio_error.h>
 #include <aqua/audio/audio_format.h>
@@ -1669,7 +1670,8 @@ void draw_stats_tab(ServerUiState& s)
 // ---- 设置 → 外观 ----
 void draw_appearance_tab(ServerUiState& s)
 {
-    ImGui::SeparatorText("主题");
+    const auto text = [](UiStringId id) { return ui_text(id).data(); };
+    ImGui::SeparatorText(text(UiStringId::ThemeSection));
     const Theme themes[] = { Theme::Dark, Theme::Light, Theme::Classic };
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
@@ -1681,10 +1683,10 @@ void draw_appearance_tab(ServerUiState& s)
         }
     }
 
-    ImGui::SeparatorText("界面");
+    ImGui::SeparatorText(text(UiStringId::InterfaceSection));
     const Density densities[] = { Density::Compact, Density::Normal, Density::Roomy };
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("密度");
+    ImGui::TextUnformatted(text(UiStringId::Density));
     ImGui::SameLine(0.0f, 20.0f);
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
@@ -1697,26 +1699,27 @@ void draw_appearance_tab(ServerUiState& s)
         // tooltip 挂在**每一项**上：放在循环外时 IsItemHovered 只指最后一个
         // RadioButton，前两项悬停没有任何说明。
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("密度只影响留白（内边距 / 行距），不改变字号。");
+            ImGui::SetTooltip("%s", text(UiStringId::DensityTooltip));
         }
     }
 
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("圆角");
+    ImGui::TextUnformatted(text(UiStringId::Rounding));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
     int rounding = static_cast<int>(std::lround(s.rounding));
-    if (ImGui::SliderInt("##rounding", &rounding, 0, 10, rounding == 0 ? "方角" : "%d px")) {
+    if (ImGui::SliderInt("##rounding", &rounding, 0, 10,
+            rounding == 0 ? text(UiStringId::SquareCorner) : "%d px")) {
         s.rounding = static_cast<float>(rounding);
         apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。");
+        ImGui::SetTooltip("%s", text(UiStringId::RoundingTooltipServer));
     }
 
     // 刷新率：main.cpp 的帧率节流直接读这个值（即时生效）。
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("刷新率");
+    ImGui::TextUnformatted(text(UiStringId::RefreshRate));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(220.0f);
     if (ImGui::BeginCombo("##frame_rate", kFrameRateModeNames[s.frame_rate_mode])) {
@@ -1732,9 +1735,7 @@ void draw_appearance_tab(ServerUiState& s)
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("界面重绘频率（CPU 占用的主要来源）。\n"
-                          "自适应：有鼠标/键盘操作时 60 fps，静止 1.5 s 后降到 15 fps（默认）。\n"
-                          "诊断数据是 500 ms 一拍，调高帧率只会让画面更顺滑，不会更快。");
+        ImGui::SetTooltip("%s", text(UiStringId::RefreshRateTooltipServer));
     }
     // 实测帧率摆在右端：设置到底生效没有，一眼可见（不然只能凭"感觉顺不顺"）。
     {
@@ -1748,16 +1749,16 @@ void draw_appearance_tab(ServerUiState& s)
         }
     }
 
-    ImGui::SeparatorText("字体");
+    ImGui::SeparatorText(text(UiStringId::FontSection));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("字体大小");
+    ImGui::TextUnformatted(text(UiStringId::FontSize));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::SliderInt("##font_size", &s.font_size, 12, 24, "%d px");
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("只改变界面文字大小，不改变窗口布局比例或运行日志字号。");
+        ImGui::SetTooltip("%s", text(UiStringId::FontSizeTooltip));
     }
-    ImGui::TextDisabled("12 – 24 px，改动即时生效。");
+    ImGui::TextDisabled("%s", text(UiStringId::FontSizeRange));
 
     ImGui::SeparatorText("运行日志");
     // GUI 不提供 Trace（kGuiMinLogLevel）；下标 = 级别 - 下限。

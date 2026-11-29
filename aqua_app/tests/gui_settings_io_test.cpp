@@ -2,6 +2,7 @@
 #include "server_ui_state.h"
 #include "settings_io.h"
 #include "ui_format.h"
+#include "ui_strings.h"
 #include "log_buffer.h"
 
 #include <aqua/audio/audio_format.h>
@@ -67,6 +68,31 @@ TEST(GuiTerminalStatusTest, ServerDistinguishesCaptureBackendFromNetworkFailure)
     const auto network = server_degraded_status(AudioError::None);
     EXPECT_NE(network.find("网络/控制面死亡"), std::string::npos);
     EXPECT_EQ(network.find("后端错误"), std::string::npos);
+}
+
+TEST(GuiStringsTest, AppearanceCatalogIsCompleteAndPreservesWording)
+{
+    using aqua::gui::UiStringId;
+    using aqua::gui::ui_text;
+    constexpr UiStringId ids[] = {
+        UiStringId::ThemeSection, UiStringId::ThemeDark, UiStringId::ThemeLight,
+        UiStringId::ThemeClassic, UiStringId::InterfaceSection, UiStringId::Density,
+        UiStringId::DensityCompact, UiStringId::DensityNormal, UiStringId::DensityRoomy,
+        UiStringId::DensityTooltip, UiStringId::Rounding, UiStringId::SquareCorner,
+        UiStringId::RoundingTooltipClient, UiStringId::RoundingTooltipServer,
+        UiStringId::RefreshRate, UiStringId::RefreshRateTooltipClient,
+        UiStringId::RefreshRateTooltipServer, UiStringId::FontSection,
+        UiStringId::FontSize, UiStringId::FontSizeTooltip, UiStringId::FontSizeRange,
+    };
+    for (const auto id : ids) {
+        EXPECT_FALSE(ui_text(id).empty()) << static_cast<int>(id);
+    }
+    EXPECT_EQ(ui_text(UiStringId::ThemeDark), "深色");
+    EXPECT_EQ(ui_text(UiStringId::DensityNormal), "标准");
+    EXPECT_EQ(ui_text(UiStringId::RoundingTooltipClient),
+        "默认 5 px；拖到 0 表示 方角。调大后输入框 / tab / 弹窗一起变圆。");
+    EXPECT_EQ(ui_text(UiStringId::RoundingTooltipServer),
+        "默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。");
 }
 
 TEST(ServerCaptureDeviceSnapshotTest, SuccessReplacesSnapshotAndClearsError)

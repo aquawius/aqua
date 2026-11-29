@@ -114,6 +114,7 @@ if (AQUA_BUILD_GUI)
             gui/common/settings_io.cpp
             gui/common/ui_format.cpp
             gui/common/ui_log_panel.cpp
+            gui/common/ui_strings.cpp
     )
     target_include_directories(aqua_gui_common PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/gui/common
