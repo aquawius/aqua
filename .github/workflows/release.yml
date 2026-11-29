@@ -290,17 +290,40 @@ jobs:
             throw 'ANDROID_CERT_SHA256 must be exactly 64 hexadecimal characters (no colons or whitespace).'
           }
 
+          # Properties.load(InputStream) 按 ISO-8859-1 读取，且会解释反斜杠和行首空白。
+          function ConvertTo-JavaPropertyValue([string]$Value) {
+            $builder = [Text.StringBuilder]::new()
+            foreach ($ch in $Value.ToCharArray()) {
+              $code = [int]$ch
+              if ($ch -eq '\') { [void]$builder.Append('\\') }
+              elseif ($ch -eq "`t") { [void]$builder.Append('\t') }
+              elseif ($ch -eq "`n") { [void]$builder.Append('\n') }
+              elseif ($ch -eq "`r") { [void]$builder.Append('\r') }
+              elseif ($ch -eq "`f") { [void]$builder.Append('\f') }
+              elseif ($ch -eq ' ') { [void]$builder.Append('\ ') }
+              elseif ($ch -eq '#' -or $ch -eq '!') { [void]$builder.Append('\'); [void]$builder.Append($ch) }
+              elseif ($code -lt 32 -or $code -gt 126) { [void]$builder.AppendFormat('\u{0:X4}', $code) }
+              else { [void]$builder.Append($ch) }
+            }
+            return $builder.ToString()
+          }
+
           $dir = 'aqua_app/aqua_android'
           [IO.File]::WriteAllBytes(
             (Join-Path $dir 'release.keystore'),
             [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64)
           )
-          @(
+          $properties = @(
             'storeFile=release.keystore'
-            "storePassword=$env:ANDROID_KEYSTORE_PASSWORD"
-            "keyAlias=$env:ANDROID_KEY_ALIAS"
-            "keyPassword=$env:ANDROID_KEY_PASSWORD"
-          ) | Set-Content (Join-Path $dir 'keystore.properties') -Encoding utf8
+            "storePassword=$(ConvertTo-JavaPropertyValue $env:ANDROID_KEYSTORE_PASSWORD)"
+            "keyAlias=$(ConvertTo-JavaPropertyValue $env:ANDROID_KEY_ALIAS)"
+            "keyPassword=$(ConvertTo-JavaPropertyValue $env:ANDROID_KEY_PASSWORD)"
+          )
+          [IO.File]::WriteAllLines(
+            (Join-Path $dir 'keystore.properties'),
+            $properties,
+            [Text.UTF8Encoding]::new($false)
+          )
           'signed=true' >> $env:GITHUB_OUTPUT
 
       - name: Build native arm64 release library
