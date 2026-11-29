@@ -14,21 +14,13 @@ add_executable(aqua_cli_contract_tests
         cli_endpoint_contract_test.cpp
         cli_client_options_contract_test.cpp
         cli_server_contract_test.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cli/cli_parser/cli_parser_client.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cli/cli_parser/cli_parser_server.cpp
 )
 
 target_link_libraries(aqua_cli_contract_tests PRIVATE
-        aqua_client_core
-        aqua_server_core
-        cxxopts::cxxopts
+        aqua_cli_parser_client
+        aqua_cli_parser_server
         GTest::gtest_main
         Threads::Threads
-)
-
-target_include_directories(aqua_cli_contract_tests PRIVATE
-        ${CMAKE_BINARY_DIR}                            # <aqua_app/cli/cli_version.h>（生成物）
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cli/cli_parser  # cli_parser_client.h / cli_common.h
 )
 
 include(GoogleTest)
@@ -47,17 +39,13 @@ add_test(NAME aqua_internal_version_contract
 if (AQUA_BUILD_GUI)
     add_executable(aqua_gui_log_encoding_tests
             gui_log_encoding_test.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_sink.cpp
     )
     target_link_libraries(aqua_gui_log_encoding_tests PRIVATE
-            aqua_core_base
-            spdlog::spdlog
+            aqua_gui_common
             GTest::gtest_main
             Threads::Threads
     )
     target_include_directories(aqua_gui_log_encoding_tests PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
             ${CMAKE_CURRENT_SOURCE_DIR}/../../aqua_core/src/c_api
     )
     if (MSVC)
@@ -88,18 +76,13 @@ if (AQUA_BUILD_GUI)
             gui_client_settings_test.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/client/app_settings.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/client/playout_presets.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/settings_io.cpp
     )
     target_link_libraries(aqua_gui_client_settings_tests PRIVATE
-            aqua_core_base
-            imgui::imgui
-            SDL3::SDL3
+            aqua_gui_common
             GTest::gtest_main
             Threads::Threads
     )
     target_include_directories(aqua_gui_client_settings_tests PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/client
     )
     if (MSVC)
@@ -109,19 +92,13 @@ if (AQUA_BUILD_GUI)
 
     add_executable(aqua_gui_settings_tests
             gui_settings_io_test.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/log_buffer.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/settings_io.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common/ui_format.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server/server_settings.cpp
     )
     target_link_libraries(aqua_gui_settings_tests PRIVATE
-            aqua_core_base
-            imgui::imgui
-            SDL3::SDL3
+            aqua_gui_common
             GTest::gtest_main
     )
     target_include_directories(aqua_gui_settings_tests PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/common
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server
     )
     if (MSVC)

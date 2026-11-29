@@ -15,30 +15,49 @@ configure_file(cli/cli_version.h.in
         @ONLY
 )
 
+# ---- CLI parser 库 ----
+# client/server 分开，避免任一端 CLI 被动链接另一端 core；生成版本头只供实现使用。
+
+add_library(aqua_cli_parser_client STATIC
+        cli/cli_parser/cli_parser_client.cpp
+)
+target_include_directories(aqua_cli_parser_client
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
+        PRIVATE ${CMAKE_BINARY_DIR}
+)
+target_link_libraries(aqua_cli_parser_client
+        PUBLIC  aqua_client_core
+        PRIVATE cxxopts::cxxopts
+)
+
+add_library(aqua_cli_parser_server STATIC
+        cli/cli_parser/cli_parser_server.cpp
+)
+target_include_directories(aqua_cli_parser_server
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
+        PRIVATE ${CMAKE_BINARY_DIR}
+)
+target_link_libraries(aqua_cli_parser_server
+        PUBLIC  aqua_server_core
+        PRIVATE cxxopts::cxxopts
+)
+
 # ---- CLI 前端 ----
 
 add_executable(aqua_server_cli
         cli/server_main.cpp
-        cli/cli_parser/cli_parser_server.cpp
 )
 target_link_libraries(aqua_server_cli PRIVATE
+        aqua_cli_parser_server
         aqua_server_core
-        cxxopts::cxxopts
-)
-target_include_directories(aqua_server_cli PRIVATE
-        ${CMAKE_BINARY_DIR}
 )
 
 add_executable(aqua_client_cli
         cli/client_main.cpp
-        cli/cli_parser/cli_parser_client.cpp
 )
 target_link_libraries(aqua_client_cli PRIVATE
+        aqua_cli_parser_client
         aqua_client_core
-        cxxopts::cxxopts
-)
-target_include_directories(aqua_client_cli PRIVATE
-        ${CMAKE_BINARY_DIR}
 )
 
 # ---- GUI 前端（Dear ImGui + SDL3）----
@@ -87,7 +106,7 @@ if (AQUA_BUILD_GUI)
     #   ui_log_panel.cpp 日志面板（认 LogView，不认 UiState）
     #   ui_format.cpp    字节 / 时长 / 采样率 / 声道 / 等宽基线
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
-    set(AQUA_GUI_COMMON_SOURCES
+    add_library(aqua_gui_common STATIC
             gui/common/app_style.cpp
             gui/common/app_window.cpp
             gui/common/log_buffer.cpp
@@ -96,6 +115,16 @@ if (AQUA_BUILD_GUI)
             gui/common/ui_format.cpp
             gui/common/ui_log_panel.cpp
     )
+    target_include_directories(aqua_gui_common PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/gui/common
+    )
+    target_link_libraries(aqua_gui_common
+            PUBLIC  aqua_core_base imgui::imgui SDL3::SDL3
+            PRIVATE spdlog::spdlog
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_common PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif ()
 
     # 客户端（依赖方向：数据 → 布局/契约 → 各面板 → 编排）：
     #   main.cpp         启动 + 主循环
@@ -110,7 +139,6 @@ if (AQUA_BUILD_GUI)
     #   ui_demo.cpp      演示数据（AQUA_GUI_DEMO）
     #   ui_main.cpp      编排：draw_main_window
     add_executable(aqua_client_gui
-            ${AQUA_GUI_COMMON_SOURCES}
             gui/client/main.cpp
             gui/client/app_settings.cpp
             gui/client/client_session.cpp
@@ -125,6 +153,7 @@ if (AQUA_BUILD_GUI)
             gui/client/ui_main.cpp
     )
     target_link_libraries(aqua_client_gui PRIVATE
+            aqua_gui_common
             aqua_client_core
             imgui::imgui
             SDL3::SDL3
@@ -133,7 +162,6 @@ if (AQUA_BUILD_GUI)
     # 复用 CLI 版本头（单一版本源 = 根 CMakeLists 的 AQUA_VERSION）。
     target_include_directories(aqua_client_gui PRIVATE
             ${CMAKE_BINARY_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/gui/common
             ${CMAKE_CURRENT_SOURCE_DIR}/gui/client
     )
     # MSVC 的 C4996（fopen 等"不安全"CRT 函数 deprecation）：
@@ -148,24 +176,22 @@ if (AQUA_BUILD_GUI)
     # 参数解析直接复用 CLI 的那一份（cli_parser_server.cpp）：不另造一套默认值，
     # 也不让 GUI 与服务端的校验规则分叉。
     add_executable(aqua_server_gui
-            ${AQUA_GUI_COMMON_SOURCES}
-            cli/cli_parser/cli_parser_server.cpp
             gui/server/main.cpp
             gui/server/server_session.cpp
             gui/server/server_settings.cpp
             gui/server/ui_server.cpp
     )
     target_link_libraries(aqua_server_gui PRIVATE
+            aqua_gui_common
+            aqua_cli_parser_server
             aqua_server_core
             imgui::imgui
             SDL3::SDL3
             spdlog::spdlog
-            cxxopts::cxxopts
     )
     target_include_directories(aqua_server_gui PRIVATE
             ${CMAKE_BINARY_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/cli
-            ${CMAKE_CURRENT_SOURCE_DIR}/gui/common
             ${CMAKE_CURRENT_SOURCE_DIR}/gui/server
     )
     if (MSVC)
