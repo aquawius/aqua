@@ -22,7 +22,7 @@
 //   [13]        frag_count      (u8)          该帧被拆成几个 datagram（>=1；单分片为 (0,1)）
 //   [14..]     payload                        该帧 payload 的一个分片（<= UDP_AUDIO_PAYLOAD_BYTES）
 //
-// 分片（V4）：一个音频帧允许超过一个 datagram。规则照 RTP 的做法——**seq 逐 datagram +1**，
+// 分片：一个音频帧允许超过一个 datagram。规则照 RTP 的做法——**seq 逐 datagram +1**，
 // 同帧的所有分片共享 timestamp，接收端按 (ssrc, timestamp) 重组。这样"一包多长"由音频域决定，
 // 而"一个 datagram 多大"由网络域决定，两者不再互相绑架。
 // Heartbeat/HeartbeatAck wire 布局（5-byte，小端；控制面包沿用既有 convention）：
@@ -69,7 +69,7 @@ inline constexpr std::size_t kRtpHeaderBytes = aqua::config::RTP_HEADER_BYTES;
 inline constexpr std::size_t kRtpSequenceOffset = 2;
 inline constexpr std::size_t kRtpTimestampOffset = 4;
 inline constexpr std::size_t kRtpSsrcOffset = 8;
-// 分片头（V4）：2 字节，恒存在（单分片为 (0,1)），保证解析路径唯一。
+// 分片头：2 字节，恒存在（单分片为 (0,1)），保证解析路径唯一。
 inline constexpr std::size_t kFragmentHeaderBytes = aqua::config::AUDIO_FRAGMENT_HEADER_BYTES;
 inline constexpr std::size_t kAudioHeaderBytes = kRtpHeaderBytes + kFragmentHeaderBytes;
 inline constexpr std::size_t kFragmentIndexOffset = kRtpHeaderBytes;

@@ -89,7 +89,6 @@ struct ConnectResult {
     net::IpFamily udp_family { net::IpFamily::Unknown };
     audio::AudioFormat audio_format;
     audio::MediaCodecKind codec { audio::MediaCodecKind::Pcm };
-    bool timeline_filler = false;
     std::uint32_t frame_count = 0;
     // 协商结果：客户端被放在哪条流上。0 = 服务端未协商（旧路径）。
     // 上面的 codec / frame_count 已经是**这条流**的值，不是会话的。
@@ -101,7 +100,7 @@ struct ConnectResult {
 
     [[nodiscard]] session::StreamProfile profile() const noexcept
     {
-        return { audio_format, codec, frame_count, timeline_filler };
+        return { audio_format, codec, frame_count };
     }
 
     [[nodiscard]] bool is_valid() const noexcept

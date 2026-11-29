@@ -39,12 +39,6 @@ namespace {
             return true;
         }
 
-        // 原样追加（Media 帧的 body 就是 RTP 字节，不再包一层长度前缀）。
-        void raw(std::span<const std::byte> bytes) noexcept
-        {
-            buf_.insert(buf_.end(), bytes.begin(), bytes.end());
-        }
-
         [[nodiscard]] const std::vector<std::byte>& bytes() const noexcept { return buf_; }
 
     private:
@@ -105,14 +99,6 @@ namespace {
             return true;
         }
 
-        // 取走剩余全部字节（Media 的 body 是裸帧）。
-        [[nodiscard]] std::span<const std::byte> rest() noexcept
-        {
-            const auto out = body_.subspan(pos_);
-            pos_ = body_.size();
-            return out;
-        }
-
         // 严格消费：尾部有多余字节说明两侧版本/字段不一致，拒绝。
         [[nodiscard]] bool empty() const noexcept { return pos_ == body_.size(); }
 
@@ -160,7 +146,7 @@ namespace {
         if (!r.u8(raw)) {
             return false;
         }
-        if (raw > static_cast<std::uint8_t>(StatusCode::UnsupportedVersion)) {
+        if (raw > static_cast<std::uint8_t>(StatusCode::Internal)) {
             return false;
         }
         status = static_cast<StatusCode>(raw);
@@ -276,7 +262,7 @@ std::vector<std::byte> encode_message(const ConnectRequest& msg)
     // （capability::kKnownMask），不认识的位不得成为编码失败的理由。
     bool ok = w.str(msg.client_name, kMaxClientNameBytes);
     w.u32(msg.capabilities);
-    // 协商字段（v3）：候选数量有上限，超出的部分不静默截断，而是编码失败。
+    // 协商字段：候选数量有上限，超出的部分不静默截断，而是编码失败。
     if (msg.acceptable.size() > kMaxStreamCandidates) {
         ok = false;
     }
@@ -329,9 +315,8 @@ std::vector<std::byte> encode_message(const ConnectAck& msg)
     ok = write_format(w, msg.format) && ok;
     w.u32(msg.frame_count);
     w.u8(msg.codec);
-    w.u8(msg.timeline_filler ? 1 : 0);
     ok = w.str(msg.detail, kMaxDetailBytes) && ok;
-    // 协商结果（v3）。
+    // 协商结果。
     w.u32(msg.stream_id);
     w.u32(msg.ssrc);
     w.u32(msg.packet_us);
@@ -351,13 +336,12 @@ bool decode_message(std::span<const std::byte> body, ConnectAck& out)
 {
     Reader r(body);
     ConnectAck msg;
-    std::uint8_t filler = 0;
     if (!read_status(r, msg.status) || !r.u32(msg.session_id) || !r.u16(msg.udp_port)
         || !read_format(r, msg.format) || !r.u32(msg.frame_count) || !r.u8(msg.codec)
-        || !r.u8(filler) || !r.str(msg.detail, kMaxDetailBytes)) {
+        || !r.str(msg.detail, kMaxDetailBytes)) {
         return false;
     }
-    // 协商结果（v3）。
+    // 协商结果。
     std::uint8_t server_can_count = 0;
     if (!r.u32(msg.stream_id) || !r.u32(msg.ssrc) || !r.u32(msg.packet_us)
         || !r.u32(msg.opus_bitrate_kbps) || !r.u8(msg.reject_reason)
@@ -373,7 +357,6 @@ bool decode_message(std::span<const std::byte> body, ConnectAck& out)
     if (!r.empty()) {
         return false;
     }
-    msg.timeline_filler = filler != 0;
     out = std::move(msg);
     return true;
 }
@@ -472,47 +455,6 @@ bool decode_message(std::span<const std::byte> body, ErrorMessage& out)
     Reader r(body);
     ErrorMessage msg;
     if (!read_status(r, msg.status) || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
-        return false;
-    }
-    out = std::move(msg);
-    return true;
-}
-
-// ---- 已退休的 TCP 媒体通道：只保留"能被拒绝"的编解码 ----
-
-std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg)
-{
-    Writer w;
-    w.u32(msg.session_id);
-    return finish(message_type_of(msg), w, true);
-}
-
-bool decode_message(std::span<const std::byte> body, MediaSubscribeRequest& out)
-{
-    Reader r(body);
-    MediaSubscribeRequest msg;
-    if (!r.u32(msg.session_id) || msg.session_id == 0 || !r.empty()) {
-        return false;
-    }
-    out = msg;
-    return true;
-}
-
-std::vector<std::byte> encode_message(const MediaReadyResponse& msg)
-{
-    Writer w;
-    write_status(w, msg.status);
-    w.u16(msg.max_frame_bytes);
-    const bool ok = w.str(msg.detail, kMaxDetailBytes);
-    return finish(message_type_of(msg), w, ok);
-}
-
-bool decode_message(std::span<const std::byte> body, MediaReadyResponse& out)
-{
-    Reader r(body);
-    MediaReadyResponse msg;
-    if (!read_status(r, msg.status) || !r.u16(msg.max_frame_bytes)
-        || !r.str(msg.detail, kMaxDetailBytes) || !r.empty()) {
         return false;
     }
     out = std::move(msg);

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -54,9 +55,10 @@ TEST(ControlProtocolTest, FrameHeaderHasPinnedLittleEndianLayout)
     const auto wire = net::make_frame(net::MessageType::Keepalive, view(body));
 
     ASSERT_EQ(wire.size(), net::kFrameHeaderBytes + 2);
-    EXPECT_EQ(wire[0], std::byte { 0x51 }); // magic 0x4151，小端
+    EXPECT_EQ(wire[0], std::byte { 0x52 }); // magic 0x4152（'A''R'），小端
     EXPECT_EQ(wire[1], std::byte { 0x41 });
-    EXPECT_EQ(wire[2], std::byte { net::kProtocolVersion });
+    EXPECT_EQ(wire[2], std::byte { 1 }); // clean v1
+    EXPECT_EQ(net::kProtocolVersion, 1);
     EXPECT_EQ(wire[3], std::byte { 0x05 }); // Keepalive
     EXPECT_EQ(wire[4], std::byte { 0x02 }); // body_len = 2
     EXPECT_EQ(wire[5], std::byte { 0x00 });
@@ -103,6 +105,29 @@ TEST(ControlProtocolTest, SplitFrameRejectsBadVersion)
     EXPECT_FALSE(net::split_frame(view(wire)).has_value());
 }
 
+TEST(ControlProtocolTest, SplitFrameRejectsLegacyMagic)
+{
+    auto wire = net::make_frame(net::MessageType::Connect, { });
+    // 旧 v1 帧体不能被 clean v1 接纳，即使版本字节恰好也是 1。
+    wire[0] = std::byte { 0x51 };
+    wire[1] = std::byte { 0x41 };
+    wire[2] = std::byte { 1 };
+    EXPECT_FALSE(net::split_frame(view(wire)).has_value());
+}
+
+TEST(ControlProtocolTest, ProtocolValuesArePinned)
+{
+    EXPECT_EQ(net::kProtocolMagic, 0x4152);
+    for (std::uint8_t raw = 0; raw <= 11; ++raw) {
+        const auto type = static_cast<net::MessageType>(raw);
+        EXPECT_EQ(net::is_known_message_type(type), raw >= 1 && raw <= 7) << raw;
+    }
+    EXPECT_FALSE(net::is_known_message_type(static_cast<net::MessageType>(0x7E)));
+    EXPECT_EQ(std::to_underlying(net::StatusCode::Ok), 0);
+    EXPECT_EQ(std::to_underlying(net::StatusCode::InvalidArgument), 1);
+    EXPECT_EQ(std::to_underlying(net::StatusCode::Internal), 2);
+}
+
 TEST(ControlProtocolTest, SplitFrameRejectsTruncatedAndPaddedDatagrams)
 {
     auto wire = net::make_frame(net::MessageType::Keepalive, to_bytes({ 1, 2 }));
@@ -118,9 +143,9 @@ TEST(ControlProtocolTest, SplitFrameRejectsOversizeBody)
 {
     // 头部声明 4097 字节（超过 kMaxBodyBytes）：不分配、直接拒绝。
     Bytes wire(net::kFrameHeaderBytes, std::byte { 0 });
-    wire[0] = std::byte { 0x51 };
+    wire[0] = std::byte { 0x52 };
     wire[1] = std::byte { 0x41 };
-    wire[2] = std::byte { net::kProtocolVersion };
+    wire[2] = std::byte { 1 };
     wire[3] = std::byte { 0x01 };
     wire[4] = std::byte { 0x01 };
     wire[5] = std::byte { 0x10 }; // 0x1001 = 4097
@@ -252,7 +277,6 @@ TEST(ControlProtocolTest, ConnectAckRoundTripsHandshakeFields)
     ack.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_F32LE, 2, 48000 };
     ack.frame_count = 175;
     ack.codec = 1; // Opus（仅验证字段透传，不代表已实现）
-    ack.timeline_filler = true;
 
     net::ConnectAck decoded;
     ASSERT_TRUE(round_trip(ack, decoded));
@@ -262,19 +286,56 @@ TEST(ControlProtocolTest, ConnectAckRoundTripsHandshakeFields)
     EXPECT_EQ(decoded.format, ack.format);
     EXPECT_EQ(decoded.frame_count, 175u);
     EXPECT_EQ(decoded.codec, 1);
-    EXPECT_TRUE(decoded.timeline_filler);
     EXPECT_TRUE(decoded.detail.empty());
+}
+
+TEST(ControlProtocolTest, ConnectAckHasPinnedBodyWithoutTimelineFiller)
+{
+    // 手写 clean v1 body：status(1) session(4) udp_port(2) format(7)
+    // frame_count(4) codec(1) detail(str) stream_id/ssrc/packet_us/bitrate(16)
+    // reject_reason(1) server_can_count(1)。codec 后直接是 detail，没有历史 filler 字节。
+    Bytes body = to_bytes({
+        0x02, // Internal
+        0x78, 0x56, 0x34, 0x12, // session_id = 0x12345678
+        0x50, 0xC3, // udp_port = 50000
+        0x03, 0x02, 0x00, 0x80, 0xBB, 0x00, 0x00, // PCM_F32LE, 2ch, 48000Hz
+        0xAF, 0x00, 0x00, 0x00, // frame_count = 175
+        0x01, // codec
+        0x01, 0x00, 'x', // detail = "x"
+        0x03, 0x00, 0x00, 0x00, // stream_id
+        0xDD, 0xCC, 0xBB, 0xAA, // ssrc
+        0xD0, 0x07, 0x00, 0x00, // packet_us = 2000
+        0x40, 0x00, 0x00, 0x00, // opus_bitrate_kbps = 64
+        0x00, 0x00, // accepted, no server_can entries
+    });
+    ASSERT_EQ(body.size(), 40u);
+
+    net::ConnectAck decoded;
+    ASSERT_TRUE(net::decode_message(view(body), decoded));
+    EXPECT_EQ(decoded.status, net::StatusCode::Internal);
+    EXPECT_EQ(decoded.session_id, 0x12345678u);
+    EXPECT_EQ(decoded.udp_port, 50000);
+    EXPECT_EQ(decoded.detail, "x");
+    EXPECT_EQ(decoded.stream_id, 3u);
+    EXPECT_EQ(decoded.ssrc, 0xAABBCCDDu);
+    EXPECT_EQ(decoded.packet_us, 2000u);
+    EXPECT_EQ(decoded.opus_bitrate_kbps, 64u);
+
+    // 编码必须逐字节等价于同一份手写 body，不能自行生成圆形证据。
+    const auto expected = net::make_frame(net::MessageType::ConnectAck, view(body));
+    EXPECT_EQ(net::encode_message(decoded), expected);
+    EXPECT_EQ(expected.size(), net::kFrameHeaderBytes + 40u);
 }
 
 TEST(ControlProtocolTest, ConnectAckCarriesFailureDetail)
 {
     net::ConnectAck ack;
-    ack.status = net::StatusCode::PreconditionFailed;
+    ack.status = net::StatusCode::InvalidArgument;
     ack.detail = "data plane unavailable";
 
     net::ConnectAck decoded;
     ASSERT_TRUE(round_trip(ack, decoded));
-    EXPECT_EQ(decoded.status, net::StatusCode::PreconditionFailed);
+    EXPECT_EQ(decoded.status, net::StatusCode::InvalidArgument);
     EXPECT_EQ(decoded.detail, "data plane unavailable");
     EXPECT_EQ(decoded.session_id, 0u);
 }
@@ -314,10 +375,10 @@ TEST(ControlProtocolTest, DisconnectRoundTrips)
     EXPECT_EQ(decoded.session_id, 0x12345678u);
 
     net::DisconnectAck ack;
-    ack.status = net::StatusCode::SessionNotFound;
+    ack.status = net::StatusCode::Internal;
     net::DisconnectAck decoded_ack;
     ASSERT_TRUE(round_trip(ack, decoded_ack));
-    EXPECT_EQ(decoded_ack.status, net::StatusCode::SessionNotFound);
+    EXPECT_EQ(decoded_ack.status, net::StatusCode::Internal);
 }
 
 TEST(ControlProtocolTest, KeepaliveRoundTripsValidityFlag)
@@ -343,69 +404,31 @@ TEST(ControlProtocolTest, KeepaliveRoundTripsValidityFlag)
 TEST(ControlProtocolTest, ErrorMessageRoundTrips)
 {
     net::ErrorMessage err;
-    err.status = net::StatusCode::PreconditionFailed;
-    err.detail = "family not served";
+    err.status = net::StatusCode::InvalidArgument;
+    err.detail = "unexpected message type";
     net::ErrorMessage decoded;
     ASSERT_TRUE(round_trip(err, decoded));
-    EXPECT_EQ(decoded.status, net::StatusCode::PreconditionFailed);
-    EXPECT_EQ(decoded.detail, "family not served");
+    EXPECT_EQ(decoded.status, net::StatusCode::InvalidArgument);
+    EXPECT_EQ(decoded.detail, "unexpected message type");
 }
 
 TEST(ControlProtocolTest, DecodeRejectsUnknownStatusAndTruncatedBodies)
 {
     net::DisconnectAck ack;
-    const Bytes bad_status = to_bytes({ 0x7F });
-    EXPECT_FALSE(net::decode_message(view(bad_status), ack));
+    for (unsigned raw = 3; raw <= 0xFF; ++raw) {
+        const Bytes bad_status = to_bytes({ static_cast<std::uint8_t>(raw) });
+        EXPECT_FALSE(net::decode_message(view(bad_status), ack)) << "retired status " << raw;
+    }
+    for (std::uint8_t raw = 0; raw <= 2; ++raw) {
+        const Bytes valid_status = to_bytes({ raw });
+        ASSERT_TRUE(net::decode_message(view(valid_status), ack)) << "current status " << raw;
+        EXPECT_EQ(std::to_underlying(ack.status), raw);
+    }
 
     net::KeepaliveAck keepalive;
     EXPECT_FALSE(net::decode_message({ }, keepalive)); // 空 body
     const Bytes only_status = to_bytes({ 0x00 });
     EXPECT_FALSE(net::decode_message(view(only_status), keepalive)); // 缺 valid 位
-}
-
-namespace {
-
-namespace net = aqua::net;
-using net::decode_message;
-using net::encode_message;
-using net::kFrameHeaderBytes;
-using net::MediaReadyResponse;
-using net::MediaSubscribeRequest;
-using net::MessageType;
-using net::parse_header;
-using net::StatusCode;
-
-// ---- TCP 媒体通道 ----
-
-TEST(ControlProtocolTest, MediaSubscribeRoundTrip)
-{
-    const auto wire = encode_message(MediaSubscribeRequest { 0xC0FFEE01 });
-    const auto header = parse_header(std::span<const std::byte, kFrameHeaderBytes>(wire.data(), kFrameHeaderBytes));
-    ASSERT_TRUE(header.has_value());
-    EXPECT_EQ(header->type, MessageType::MediaSubscribe);
-
-    MediaSubscribeRequest out;
-    ASSERT_TRUE(decode_message(std::span<const std::byte>(wire).subspan(kFrameHeaderBytes), out));
-    EXPECT_EQ(out.session_id, 0xC0FFEE01u);
-
-    // session_id == 0 没有意义（会话号从 1 开始），必须拒绝。
-    MediaSubscribeRequest zero;
-    const auto zero_wire = encode_message(MediaSubscribeRequest { 0 });
-    EXPECT_FALSE(decode_message(std::span<const std::byte>(zero_wire).subspan(kFrameHeaderBytes), zero));
-}
-
-TEST(ControlProtocolTest, MediaReadyRoundTrip)
-{
-    MediaReadyResponse ready;
-    ready.status = StatusCode::Ok;
-    ready.max_frame_bytes = 1412;
-    ready.detail = "ok";
-    const auto wire = encode_message(ready);
-    MediaReadyResponse out;
-    ASSERT_TRUE(decode_message(std::span<const std::byte>(wire).subspan(kFrameHeaderBytes), out));
-    EXPECT_EQ(out.status, StatusCode::Ok);
-    EXPECT_EQ(out.max_frame_bytes, 1412);
-    EXPECT_EQ(out.detail, "ok");
 }
 
 // ---- 握手协商字段 ----
@@ -508,5 +531,3 @@ TEST(ControlProtocolTest, CodecOnTheWireIsEnumPlusOneSoZeroMeansUnspecified)
     ASSERT_TRUE(net::decode_message(frame->body, decoded));
     EXPECT_EQ(decoded.desired.codec, 0u);
 }
-
-} // namespace

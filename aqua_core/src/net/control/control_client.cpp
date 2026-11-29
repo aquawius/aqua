@@ -276,7 +276,6 @@ std::expected<ConnectResult, ControlClientError> ControlClient::connect(
     result.udp_port = ack.udp_port;
     result.udp_family = remote.address().is_v6() ? net::IpFamily::V6 : net::IpFamily::V4;
     result.audio_format = ack.format;
-    result.timeline_filler = ack.timeline_filler;
     if (ack.codec > static_cast<std::uint8_t>(audio::MediaCodecKind::Opus)) {
         log_error_fmt("event=control.handshake_failed reason=unknown_codec codec={}", ack.codec);
         return std::unexpected(ControlClientError::MalformedReply);

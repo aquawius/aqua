@@ -588,22 +588,27 @@ TEST(ControlServerTest, ConnectRejectsEmptyClientName)
 
 TEST(ControlServerTest, UnknownMessageTypeIsAnsweredWithError)
 {
-    ServerFixture fixture;
-    ASSERT_TRUE(fixture.start("127.0.0.1", ""));
+    for (const auto raw : { 0x00, 0x08, 0x09, 0x0A, 0x0B, 0x7E, 0xFF }) {
+        SCOPED_TRACE(raw);
+        ServerFixture fixture;
+        ASSERT_TRUE(fixture.start("127.0.0.1", ""));
 
-    Probe probe(fixture.server->bound_port(), false);
-    ASSERT_TRUE(probe.connected());
-    // 帧头合法、类型未知：服务端应回 Error(InvalidArgument) 而不是断开。
-    const auto wire = net::make_frame(static_cast<net::MessageType>(0x7E), { });
-    ASSERT_TRUE(probe.send_raw(wire));
-    const auto reply_wire = probe.receive();
-    ASSERT_FALSE(reply_wire.empty());
-    const auto frame = net::split_frame(reply_wire);
-    ASSERT_TRUE(frame.has_value());
-    EXPECT_EQ(frame->type, net::MessageType::Error);
-    net::ErrorMessage error;
-    ASSERT_TRUE(net::decode_message(frame->body, error));
-    EXPECT_EQ(error.status, net::StatusCode::InvalidArgument);
+        Probe probe(fixture.server->bound_port(), false);
+        ASSERT_TRUE(probe.connected());
+        // 帧头合法、类型未知（含退休 TCP 媒体类型）：服务端应走默认 Error，
+        // 而不是专用媒体拒绝帧或断开。
+        const auto wire = net::make_frame(static_cast<net::MessageType>(raw), { });
+        ASSERT_TRUE(probe.send_raw(wire));
+        const auto reply_wire = probe.receive();
+        ASSERT_FALSE(reply_wire.empty());
+        const auto frame = net::split_frame(reply_wire);
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(frame->type, net::MessageType::Error);
+        net::ErrorMessage error;
+        ASSERT_TRUE(net::decode_message(frame->body, error));
+        EXPECT_EQ(error.status, net::StatusCode::InvalidArgument);
+        EXPECT_EQ(error.detail, "unexpected message type");
+    }
 }
 
 // 44.1 kHz 的会话不能把"5 ms"和"4989 µs"判成两种几何：两者折算后都是 220 帧，
@@ -732,28 +737,6 @@ TEST(ControlServerTest, ASecondConnectOnTheSameConnectionIsRefused)
     // 旧会话不能被静默顶掉（否则它的流引用再没有释放入口）。
     EXPECT_EQ(fixture.sessions.session_count(), 1u);
     EXPECT_EQ(fixture.streams->size(), 1u);
-}
-
-TEST(ControlServerTest, MediaSubscribeIsRefusedBecauseAudioIsUdpOnly)
-{
-    ServerFixture fixture;
-    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
-
-    Probe probe(fixture.server->bound_port(), false);
-    ASSERT_TRUE(probe.connected());
-    const auto ack = connect_and_wait(probe, "probe");
-    ASSERT_EQ(ack.status, net::StatusCode::Ok);
-
-    ASSERT_TRUE(probe.send(net::MediaSubscribeRequest { ack.session_id }));
-    const auto wire = probe.receive();
-    ASSERT_FALSE(wire.empty());
-    const auto frame = net::split_frame(wire);
-    ASSERT_TRUE(frame.has_value());
-    EXPECT_EQ(frame->type, net::MessageType::MediaReady);
-    net::MediaReadyResponse ready;
-    ASSERT_TRUE(net::decode_message(frame->body, ready));
-    EXPECT_EQ(ready.status, net::StatusCode::InvalidArgument);
-    EXPECT_FALSE(ready.detail.empty()) << "拒绝必须说明原因（功能退役，而不是网络失败）";
 }
 
 TEST(ControlServerTest, StartRejectsInvalidConfig)

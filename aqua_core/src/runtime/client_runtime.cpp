@@ -725,10 +725,7 @@ bool ClientRuntime::start()
 
     // 会话 codec 由服务端一次运行决定；客户端不支持就明确失败（不静默降级）。
     // Opus 支持前只有 PCM 实现。
-    const session::StreamProfile profile {
-        connect_result_.audio_format, connect_result_.codec, connect_result_.frame_count,
-        connect_result_.timeline_filler,
-    };
+    const auto profile = connect_result_.profile();
     if (!profile.is_valid()) {
         log_error_fmt("event=client.stream_rejected reason=invalid_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(connect_result_.codec), connect_result_.frame_count,

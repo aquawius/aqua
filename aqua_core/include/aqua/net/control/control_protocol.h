@@ -1,15 +1,15 @@
 #ifndef AQUA_NET_CONTROL_CONTROL_PROTOCOL_H
 #define AQUA_NET_CONTROL_CONTROL_PROTOCOL_H
 
-// 控制面 wire 协议（v3）：自有二进制协议，替代 gRPC / protobuf。
+// 控制面 wire 协议（v1）：自有二进制协议，替代 gRPC / protobuf。
 //
 // 为什么不用 gRPC：vcpkg 在 30GB 的 CI runner 上构建 grpc 会把磁盘打满，而且控制面
 // 只有三个请求/响应。协议自己写的好处是：无代码生成、可用小端定宽字段直接断言、
 // 版本号是我们自己的、Android 交叉编译不再需要 grpc/abseil。
 //
 // 帧格式（全部小端、定宽）：
-//   [0..1]  magic   = 0x4151 ('A''Q')
-//   [2]     version = 3（v2 加入 UDP 分片头，v3 加入 per-client 流协商）
+//   [0..1]  magic   = 0x4152 ('A''R')
+//   [2]     version = 1
 //   [3]     type    = MessageType
 //   [4..7]  body_len（不含 8 字节帧头，上限 kMaxBodyBytes）
 //   [8..]   body
@@ -34,8 +34,8 @@
 
 namespace aqua::net {
 
-inline constexpr std::uint16_t kProtocolMagic = 0x4151; // 'A''Q'
-inline constexpr std::uint8_t kProtocolVersion = 3;
+inline constexpr std::uint16_t kProtocolMagic = 0x4152; // 'A''R'
+inline constexpr std::uint8_t kProtocolVersion = 1;
 inline constexpr std::size_t kFrameHeaderBytes = 8;
 inline constexpr std::size_t kMaxBodyBytes = 4096;
 inline constexpr std::size_t kMaxClientNameBytes = aqua::config::CONTROL_MAX_CLIENT_NAME_BYTES;
@@ -55,13 +55,6 @@ enum class MessageType : std::uint8_t {
     Keepalive = 5,
     KeepaliveAck = 6,
     Error = 7,
-    // ---- 已退休的 TCP 媒体通道----
-    // 音频恒走 UDP（doc/network.md §1），这三个编号**永不重用**：旧对端仍可能
-    // 发 8。服务端对 MediaSubscribe 回一条明确的拒绝（MediaReady + InvalidArgument），
-    // 让对端能区分"功能退役"与"网络失败"；Media/MediaReady 不会再被发出。
-    MediaSubscribe = 8,
-    MediaReady = 9,
-    Media = 10,
 };
 
 [[nodiscard]] constexpr const char* message_type_name(MessageType type) noexcept
@@ -81,12 +74,6 @@ enum class MessageType : std::uint8_t {
         return "keepalive_ack";
     case MessageType::Error:
         return "error";
-    case MessageType::MediaSubscribe:
-        return "media_subscribe";
-    case MessageType::MediaReady:
-        return "media_ready";
-    case MessageType::Media:
-        return "media";
     case MessageType::Invalid:
         break;
     }
@@ -95,27 +82,16 @@ enum class MessageType : std::uint8_t {
 
 [[nodiscard]] constexpr bool is_known_message_type(MessageType type) noexcept
 {
-    return type >= MessageType::Connect && type <= MessageType::Media;
+    return type >= MessageType::Connect && type <= MessageType::Error;
 }
 
 // 失败的语义（成功恒为 Ok）：
 //   InvalidArgument    client_name 非法 / 消息无法解码
-//   PreconditionFailed 客户端地址族未被数据面服务（族准入，INV-7）
-//   SessionNotFound    Disconnect/Keepalive 指向不存在的 session（Disconnect 幂等，
-//                      该状态只出现在 Keepalive 的 session_valid=false 语义里）
-//   UnsupportedVersion 帧头版本不匹配
 //   Internal           服务端内部错误（session id 空间耗尽等）
 enum class StatusCode : std::uint8_t {
     Ok = 0,
     InvalidArgument = 1,
-    PreconditionFailed = 2,
-    SessionNotFound = 3,
-    Internal = 4,
-    // ⚠️ 目前**没有任何代码发出**这个状态：帧头版本不匹配时 parse_header 直接
-    // 返回 nullopt，连接被关掉，对端看到的是"网络断了"而不是"版本不对"。
-    // 要让它真的可发，需要让 parse_header 区分三种拒绝（magic / version / length），
-    // 上层才能在版本错时回一条 Error 再关。在那之前，这里是保留值而非能力。
-    UnsupportedVersion = 5,
+    Internal = 2,
 };
 
 [[nodiscard]] constexpr const char* status_code_name(StatusCode status) noexcept
@@ -125,14 +101,8 @@ enum class StatusCode : std::uint8_t {
         return "ok";
     case StatusCode::InvalidArgument:
         return "invalid_argument";
-    case StatusCode::PreconditionFailed:
-        return "precondition_failed";
-    case StatusCode::SessionNotFound:
-        return "session_not_found";
     case StatusCode::Internal:
         return "internal";
-    case StatusCode::UnsupportedVersion:
-        return "unsupported_version";
     }
     return "unknown";
 }
@@ -183,12 +153,11 @@ struct ConnectAck {
     std::uint16_t udp_port = 0;
     audio::AudioFormat format;
     std::uint32_t frame_count = 0;
-    // StreamProfile 的编码相关部分。timeline_filler 是历史字段（恒 false）。
+    // StreamProfile 的编码相关部分。
     // 客户端必须支持服务端选定的 codec，否则本次连接失败（不静默降级）。
     std::uint8_t codec = 0; // audio::MediaCodecKind 的线上取值
-    bool timeline_filler = false;
     std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
-    // ---- 协商结果（v3）----
+    // ---- 协商结果 ----
     // 服务端唯一权威：stream_id/ssrc 由它分配，frame_count 与 packet_us 是**实际**值。
     std::uint32_t stream_id = 0;
     std::uint32_t ssrc = 0;
@@ -200,18 +169,6 @@ struct ConnectAck {
     std::vector<std::string> server_can;
 };
 
-// ---- 已退休的 TCP 媒体通道----
-
-// 客户端在媒体连接上的第一帧。协议已退役，保留编解码只为能**明确拒绝**它。
-struct MediaSubscribeRequest {
-    std::uint32_t session_id = 0;
-};
-
-struct MediaReadyResponse {
-    StatusCode status { StatusCode::Ok };
-    std::uint16_t max_frame_bytes = 0; // 历史字段，恒 0
-    std::string detail; // 仅失败时用于诊断（≤ kMaxDetailBytes）
-};
 struct DisconnectRequest {
     std::uint32_t session_id = 0;
 };
@@ -272,11 +229,7 @@ struct FrameView {
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, ConnectRequest& out);
 
 [[nodiscard]] std::vector<std::byte> encode_message(const ConnectAck& msg);
-[[nodiscard]] std::vector<std::byte> encode_message(const MediaSubscribeRequest& msg);
-[[nodiscard]] std::vector<std::byte> encode_message(const MediaReadyResponse& msg);
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, ConnectAck& out);
-[[nodiscard]] bool decode_message(std::span<const std::byte> body, MediaSubscribeRequest& out);
-[[nodiscard]] bool decode_message(std::span<const std::byte> body, MediaReadyResponse& out);
 
 [[nodiscard]] std::vector<std::byte> encode_message(const DisconnectRequest& msg);
 [[nodiscard]] bool decode_message(std::span<const std::byte> body, DisconnectRequest& out);
@@ -318,16 +271,6 @@ struct FrameView {
 {
     return MessageType::KeepaliveAck;
 }
-[[nodiscard]] constexpr MessageType message_type_of(const MediaSubscribeRequest&) noexcept
-{
-    return MessageType::MediaSubscribe;
-}
-
-[[nodiscard]] constexpr MessageType message_type_of(const MediaReadyResponse&) noexcept
-{
-    return MessageType::MediaReady;
-}
-
 [[nodiscard]] constexpr MessageType message_type_of(const ErrorMessage&) noexcept
 {
     return MessageType::Error;

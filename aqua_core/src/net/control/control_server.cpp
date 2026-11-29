@@ -563,7 +563,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
                 ack.format = config_.profile.format;
                 ack.frame_count = config_.profile.packet_frames;
                 ack.codec = static_cast<std::uint8_t>(std::to_underlying(config_.profile.codec));
-                ack.timeline_filler = config_.profile.timeline_filler;
                 connection->session_id = *session_id;
                 // 协商（可选）：单流阶段只有"与会话配置完全相同"的请求可被接受。
                 // 请求不匹配时给出结构化原因，而不是连上之后播一段错的音频。
@@ -664,16 +663,6 @@ void ControlServer::handle_frame(const std::shared_ptr<Connection>& connection, 
             ack.session_valid = sessions_.touch_session_liveness(request.session_id);
         }
         connection->send(encode_message(ack));
-        return;
-    }
-    case MessageType::MediaSubscribe: {
-        // TCP 媒体通道已删除：音频恒走 UDP，这条连接只承载信令。
-        // 这里**明确拒绝**（而不是静默忽略），对端才能分清"功能退役"与"网络失败"。
-        // 消息号保留不复用，见 control_protocol.h。
-        MediaReadyResponse ready;
-        ready.status = StatusCode::InvalidArgument;
-        ready.detail = "tcp media transport has been removed; audio is UDP only";
-        connection->send(encode_message(ready));
         return;
     }
     default: {
