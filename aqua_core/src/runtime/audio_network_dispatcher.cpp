@@ -657,14 +657,23 @@ audio::CodecTimingStats AudioNetworkDispatcher::take_encode_timing() const noexc
     const std::lock_guard lock(contexts_mutex_);
     audio::CodecTimingStats aggregate;
     if (contexts_) {
+        double weighted_sum_us = 0.0;
+        std::uint64_t total_count = 0;
         for (const auto& ctx_ptr : *contexts_) {
             const auto& ctx = *ctx_ptr;
             if (ctx.encoder) {
                 const auto t = ctx.encoder->take_encode_timing();
-                aggregate.mean_us = std::max(aggregate.mean_us, t.mean_us);
+                // 各流编码帧数不同时，流均值不能等权；用 count 加权还原真实总体均值。
+                weighted_sum_us += t.mean_us * static_cast<double>(t.count);
+                total_count += t.count;
+                // 最小风险：p99/max 保留明确的跨流最大值语义。这里没有各流原始
+                // 样本/直方图，无法在不改埋点的前提下计算真实合并分位数。
                 aggregate.p99_us = std::max(aggregate.p99_us, t.p99_us);
                 aggregate.max_us = std::max(aggregate.max_us, t.max_us);
             }
+        }
+        if (total_count != 0) {
+            aggregate.mean_us = weighted_sum_us / static_cast<double>(total_count);
         }
     }
     return aggregate;

@@ -36,6 +36,8 @@ namespace aqua::runtime {
 
 // TEST ONLY：满队列 marker 保序回归需要直接驱动编码线程的私有状态。
 class AudioNetworkDispatcherMarkerTest;
+// TEST ONLY：编码耗时聚合回归需要注入确定性的每流编码器统计。
+class AudioNetworkDispatcherTimingTest;
 
 class AudioNetworkDispatcher final {
 public:
@@ -104,6 +106,7 @@ public:
 
 private:
     friend class AudioNetworkDispatcherMarkerTest;
+    friend class AudioNetworkDispatcherTimingTest;
 
     // 每流上下文：编码侧与发送侧各用一部分字段，队列是 SPSC 交接。
     // 编码线程只碰 packetizer/frame_buffer/encoder/queue.push;

@@ -37,6 +37,11 @@ public:
     void Exercise();
 };
 
+class AudioNetworkDispatcherTimingTest : public ::testing::Test {
+public:
+    void Exercise();
+};
+
 } // namespace aqua::runtime
 
 namespace {
@@ -48,6 +53,30 @@ using aqua::net::ServerCapabilities;
 using aqua::net::StreamKey;
 using aqua::net::StreamTable;
 using aqua::runtime::AudioNetworkDispatcher;
+
+class FixedTimingEncoder final : public aqua::audio::MediaEncoder {
+public:
+    explicit FixedTimingEncoder(aqua::audio::CodecTimingStats stats) : stats_(stats) { }
+
+    [[nodiscard]] aqua::audio::MediaCodecKind codec() const noexcept override
+    {
+        return aqua::audio::MediaCodecKind::Pcm;
+    }
+
+    [[nodiscard]] std::span<const std::byte> encode(
+        const aqua::audio::AudioFrame&) noexcept override
+    {
+        return { };
+    }
+
+    [[nodiscard]] aqua::audio::CodecTimingStats take_encode_timing() const noexcept override
+    {
+        return stats_;
+    }
+
+private:
+    aqua::audio::CodecTimingStats stats_;
+};
 
 struct ReceivedDatagram {
     std::uint32_t ssrc = 0;
@@ -261,13 +290,51 @@ void AudioNetworkDispatcherMarkerTest::Exercise()
     EXPECT_EQ(dispatcher.markers_sent_, 1u);
 }
 
+// 两条流编码帧数不同时，mean 必须按 count 加权；p99/max 仍保留跨流最大值语义。
+void AudioNetworkDispatcherTimingTest::Exercise()
+{
+    asio::io_context ioc;
+    auto sessions = std::make_shared<aqua::session::SessionManager>();
+    aqua::net::UdpServer udp(ioc, sessions);
+    AudioNetworkDispatcher dispatcher(udp);
+
+    auto contexts = std::make_shared<AudioNetworkDispatcher::ContextList>();
+    auto add_stream = [&](std::uint32_t id, aqua::audio::CodecTimingStats stats) {
+        auto ctx = std::make_shared<AudioNetworkDispatcher::StreamContext>(
+            id, id, /*packet_frames=*/8, aqua::audio::MediaCodecKind::Pcm,
+            /*queue_capacity=*/1, /*max_payload=*/64);
+        ctx->owned_encoder = std::make_unique<FixedTimingEncoder>(stats);
+        ctx->encoder = ctx->owned_encoder.get();
+        contexts->push_back(std::move(ctx));
+    };
+
+    add_stream(1, aqua::audio::CodecTimingStats {
+        .mean_us = 100.0, .p50_us = 100.0, .p99_us = 120.0, .max_us = 150.0,
+        .count = 1 });
+    add_stream(2, aqua::audio::CodecTimingStats {
+        .mean_us = 20.0, .p50_us = 20.0, .p99_us = 30.0, .max_us = 40.0,
+        .count = 3 });
+    dispatcher.contexts_ = std::move(contexts);
+
+    const auto aggregate = dispatcher.take_encode_timing();
+    EXPECT_DOUBLE_EQ(aggregate.mean_us, 40.0); // (100*1 + 20*3) / (1+3)
+    EXPECT_DOUBLE_EQ(aggregate.p99_us, 120.0);
+    EXPECT_DOUBLE_EQ(aggregate.max_us, 150.0);
+}
+
 } // namespace aqua::runtime
 
 namespace {
 
 using aqua::runtime::AudioNetworkDispatcherMarkerTest;
+using aqua::runtime::AudioNetworkDispatcherTimingTest;
 
 TEST_F(AudioNetworkDispatcherMarkerTest, PendingMarkerSurvivesFullQueueAndPrecedesAudio)
+{
+    Exercise();
+}
+
+TEST_F(AudioNetworkDispatcherTimingTest, MeanIsWeightedByEncodedFrameCount)
 {
     Exercise();
 }
