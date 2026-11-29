@@ -536,103 +536,130 @@ void ClientSession::worker_main(SessionConfig config)
         // ---- 控制循环：独立线程，设备事务不得阻塞网络 io_context ----
         auto terminal = aqua::runtime::ClientRuntime::ControlPoll::Continue;
         const auto session_started = std::chrono::steady_clock::now();
-        std::jthread control_thread([this, runtime, ioc, &terminal](std::stop_token st) {
-            const auto report_switch_failure = [this](std::string message) {
-                std::lock_guard lock(switch_mutex_);
-                playback_switch_error_ = std::move(message);
-            };
-            const auto publish_diagnostics_and_switch_result = [&]() {
-                auto diagnostics = runtime->take_diagnostics_snapshot();
-                if (diagnostics.switch_seq != last_switch_seq_
-                    || diagnostics.switch_result.outcome != last_switch_outcome_) {
-                    last_switch_seq_ = diagnostics.switch_seq;
-                    last_switch_outcome_ = diagnostics.switch_result.outcome;
-                    if (last_switch_outcome_ != aqua::audio::SwitchOutcome::None
-                        && last_switch_outcome_ != aqua::audio::SwitchOutcome::Switched
-                        && last_switch_outcome_ != aqua::audio::SwitchOutcome::RetryPending) {
-                        report_switch_failure(std::string("设备切换失败：")
-                            + aqua::audio::switch_outcome_name(last_switch_outcome_)
-                            + "（" + aqua::audio::audio_error_name(
-                                diagnostics.switch_result.last_error)
-                            + "）；请查看“当前输出”确认实际设备");
-                    }
-                }
-                publish_diagnostics(diagnostics);
-            };
-            const auto poll_once = [&]() -> bool {
-                std::optional<aqua::audio::AudioDeviceId> switch_target;
-                {
+        std::atomic<bool> control_failed { false };
+        std::jthread control_thread([this, runtime, ioc, &terminal, &control_failed](std::stop_token st) {
+            // jthread 不捕获线程函数异常；设备事务、诊断格式化或日志失败都必须
+            // 在这里收口。catch 内的日志/UI 也可能抛，不能让它逃出线程边界。
+            try {
+                const auto report_switch_failure = [this](std::string message) {
                     std::lock_guard lock(switch_mutex_);
-                    if (switch_pending_) {
-                        switch_target = std::move(pending_switch_);
-                        pending_switch_.reset();
-                        switch_pending_ = false;
+                    playback_switch_error_ = std::move(message);
+                };
+                const auto publish_diagnostics_and_switch_result = [&]() {
+                    auto diagnostics = runtime->take_diagnostics_snapshot();
+                    if (diagnostics.switch_seq != last_switch_seq_
+                        || diagnostics.switch_result.outcome != last_switch_outcome_) {
+                        last_switch_seq_ = diagnostics.switch_seq;
+                        last_switch_outcome_ = diagnostics.switch_result.outcome;
+                        if (last_switch_outcome_ != aqua::audio::SwitchOutcome::None
+                            && last_switch_outcome_ != aqua::audio::SwitchOutcome::Switched
+                            && last_switch_outcome_ != aqua::audio::SwitchOutcome::RetryPending) {
+                            report_switch_failure(std::string("设备切换失败：")
+                                + aqua::audio::switch_outcome_name(last_switch_outcome_)
+                                + "（" + aqua::audio::audio_error_name(diagnostics.switch_result.last_error)
+                                + "）；请查看“当前输出”确认实际设备");
+                        }
                     }
-                }
-                if (switch_target) {
-                    const auto result = runtime->set_playback_device(*switch_target);
-                    if (!result.has_value()) {
-                        report_switch_failure("设备切换失败：会话当前无法切换输出设备");
-                        aqua::log_warn_fmt("event=gui.playback_switch_failed err={}",
-                            aqua::audio::audio_error_name(result.error()));
-                    } else {
-                        aqua::log_info_fmt("event=gui.playback_switch outcome={} err={} duration_ms={}",
-                            aqua::audio::switch_outcome_name(result->outcome),
-                            aqua::audio::audio_error_name(result->last_error),
-                            result->duration_ms);
-                        if (result->outcome != aqua::audio::SwitchOutcome::Switched
-                            && result->outcome != aqua::audio::SwitchOutcome::RetryPending) {
-                            aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
+                    publish_diagnostics(diagnostics);
+                };
+                const auto poll_once = [&]() -> bool {
+                    std::optional<aqua::audio::AudioDeviceId> switch_target;
+                    {
+                        std::lock_guard lock(switch_mutex_);
+                        if (switch_pending_) {
+                            switch_target = std::move(pending_switch_);
+                            pending_switch_.reset();
+                            switch_pending_ = false;
+                        }
+                    }
+                    if (switch_target) {
+                        const auto result = runtime->set_playback_device(*switch_target);
+                        if (!result.has_value()) {
+                            report_switch_failure("设备切换失败：会话当前无法切换输出设备");
+                            aqua::log_warn_fmt("event=gui.playback_switch_failed err={}",
+                                aqua::audio::audio_error_name(result.error()));
+                        } else {
+                            aqua::log_info_fmt("event=gui.playback_switch outcome={} err={} duration_ms={}",
                                 aqua::audio::switch_outcome_name(result->outcome),
-                                aqua::audio::audio_error_name(result->last_error));
+                                aqua::audio::audio_error_name(result->last_error),
+                                result->duration_ms);
+                            if (result->outcome != aqua::audio::SwitchOutcome::Switched
+                                && result->outcome != aqua::audio::SwitchOutcome::RetryPending) {
+                                aqua::log_warn_fmt("event=gui.playback_switch_degraded outcome={} err={}",
+                                    aqua::audio::switch_outcome_name(result->outcome),
+                                    aqua::audio::audio_error_name(result->last_error));
+                            }
+                        }
+                    }
+                    const auto verdict = runtime->poll_control();
+                    publish_diagnostics_and_switch_result();
+                    if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
+                        terminal = verdict;
+                        runtime->stop();
+                        ioc->stop();
+                        return false;
+                    }
+                    return true;
+                };
+
+                auto next = std::chrono::steady_clock::now() + kControlTick;
+                while (!st.stop_requested()
+                    && !stop_requested_.load(std::memory_order_acquire)) {
+                    bool switch_pending = false;
+                    {
+                        std::lock_guard lock(switch_mutex_);
+                        switch_pending = switch_pending_;
+                    }
+                    if (switch_pending) {
+                        if (!poll_once()) {
+                            return;
+                        }
+                        continue;
+                    }
+                    const auto remaining = next - std::chrono::steady_clock::now();
+                    auto shard = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
+                    shard = std::clamp(shard, std::chrono::milliseconds { 0 },
+                        std::chrono::milliseconds { 50 });
+                    const bool event = runtime->wait_control_wake(shard);
+                    if (st.stop_requested()
+                        || stop_requested_.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= next) {
+                        next = now + kControlTick;
+                        if (!poll_once()) {
+                            return;
+                        }
+                    } else if (event) {
+                        if (!poll_once()) {
+                            return;
                         }
                     }
                 }
-                const auto verdict = runtime->poll_control();
-                publish_diagnostics_and_switch_result();
-                if (verdict != aqua::runtime::ClientRuntime::ControlPoll::Continue) {
-                    terminal = verdict;
-                    runtime->stop();
-                    ioc->stop();
-                    return false;
+            } catch (const std::exception& e) {
+                control_failed.store(true, std::memory_order_release);
+                try {
+                    const std::string message = aqua::format_exception_message(e);
+                    aqua::log_error_fmt("event=gui.client_control_thread_failed err=\"{}\"",
+                        aqua::log_quote(message));
+                    publish(UiPhase::Failed,
+                        "客户端控制线程异常终止，会话已停止；详见运行日志");
+                } catch (...) {
+                    // 日志/UI 自身失败不能再次逃出 jthread。
                 }
-                return true;
-            };
-
-            auto next = std::chrono::steady_clock::now() + kControlTick;
-            while (!st.stop_requested()
-                && !stop_requested_.load(std::memory_order_acquire)) {
-                bool switch_pending = false;
-                {
-                    std::lock_guard lock(switch_mutex_);
-                    switch_pending = switch_pending_;
+                runtime->stop();
+                ioc->stop();
+            } catch (...) {
+                control_failed.store(true, std::memory_order_release);
+                try {
+                    aqua::log_error("event=gui.client_control_thread_failed err=unknown_exception");
+                    publish(UiPhase::Failed,
+                        "客户端控制线程异常终止（未知原因），会话已停止；详见运行日志");
+                } catch (...) {
                 }
-                if (switch_pending) {
-                    if (!poll_once()) {
-                        return;
-                    }
-                    continue;
-                }
-                const auto remaining = next - std::chrono::steady_clock::now();
-                auto shard = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
-                shard = std::clamp(shard, std::chrono::milliseconds { 0 },
-                    std::chrono::milliseconds { 50 });
-                const bool event = runtime->wait_control_wake(shard);
-                if (st.stop_requested()
-                    || stop_requested_.load(std::memory_order_acquire)) {
-                    return;
-                }
-                const auto now = std::chrono::steady_clock::now();
-                if (now >= next) {
-                    next = now + kControlTick;
-                    if (!poll_once()) {
-                        return;
-                    }
-                } else if (event) {
-                    if (!poll_once()) {
-                        return;
-                    }
-                }
+                runtime->stop();
+                ioc->stop();
             }
         });
         ioc->run();
@@ -643,6 +670,11 @@ void ClientSession::worker_main(SessionConfig config)
         }
         runtime->stop(); // 幂等：终态裁决已经停过也不会重复做事
         clear_runtime_handles();
+
+        // 控制线程异常不是一次可重连的会话失败；保留 Failed UI，禁止自动重连。
+        if (control_failed.load(std::memory_order_acquire)) {
+            break;
+        }
 
         // 这一轮跑了够久 ⇒ 它是健康的，重连计数清零（见 kStableSessionDuration）。
         // 少了这一步：reconnect_attempt 只会单调递增——二十次**各自都成功**的会话

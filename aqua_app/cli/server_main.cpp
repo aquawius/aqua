@@ -142,43 +142,64 @@ int main(int argc, char** argv)
         // teardown 后按它返回 1，脚本用 `&&` 才能判出服务端失败（与 client 对齐）。
         std::atomic<bool> terminal_failure { false };
         std::jthread control_thread([&server, &ioc, &terminal_failure](std::stop_token st) {
-            const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
-            auto next = std::chrono::steady_clock::now() + period;
-            while (!st.stop_requested()) {
-                while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
-                    std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            next - std::chrono::steady_clock::now()),
-                        std::chrono::milliseconds { 50 }));
+            // 与 GUI server 同构：设备事务/日志异常不得逃出 jthread。catch 中的
+            // 诊断日志也允许失败，但 graceful stop 必须始终执行。
+            try {
+                const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+                auto next = std::chrono::steady_clock::now() + period;
+                while (!st.stop_requested()) {
+                    while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
+                        std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                next - std::chrono::steady_clock::now()),
+                            std::chrono::milliseconds { 50 }));
+                    }
+                    if (st.stop_requested()) {
+                        return;
+                    }
+                    next = std::chrono::steady_clock::now() + period;
+                    if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
+                        aqua::log_trace_fmt("event=cli.control_poll_tick state={}",
+                            aqua::runtime::runtime_state_name(server->state()));
+                    }
+                    if (server->state() == aqua::runtime::RuntimeState::Degraded) {
+                        terminal_failure.store(true, std::memory_order_relaxed);
+                        aqua::log_debug_fmt("event=cli.control_poll_terminal state={}",
+                            aqua::runtime::runtime_state_name(server->state()));
+                        server->stop();
+                        ioc.stop();
+                        return;
+                    }
+                    // capture 切换决策（doc/devices_and_switching.md §6：决策者 = CLI
+                    // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
+                    // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
+                    // 是唯一新增终止条件——无 capture 的会话无意义。
+                    const auto action = server->service_capture_switching();
+                    if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
+                        terminal_failure.store(true, std::memory_order_relaxed);
+                        aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
+                        server->stop();
+                        ioc.stop();
+                        return;
+                    }
                 }
-                if (st.stop_requested()) {
-                    return;
+            } catch (const std::exception& e) {
+                terminal_failure.store(true, std::memory_order_relaxed);
+                try {
+                    aqua::log_error_fmt("event=cli.control_thread_failed err=\"{}\"",
+                        aqua::log_quote(aqua::format_exception_message(e)));
+                } catch (...) {
                 }
-                next = std::chrono::steady_clock::now() + period;
-                if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
-                    aqua::log_trace_fmt("event=cli.control_poll_tick state={}",
-                        aqua::runtime::runtime_state_name(server->state()));
+                server->stop();
+                ioc.stop();
+            } catch (...) {
+                terminal_failure.store(true, std::memory_order_relaxed);
+                try {
+                    aqua::log_error("event=cli.control_thread_failed err=unknown_exception");
+                } catch (...) {
                 }
-                if (server->state() == aqua::runtime::RuntimeState::Degraded) {
-                    terminal_failure.store(true, std::memory_order_relaxed);
-                    aqua::log_debug_fmt("event=cli.control_poll_terminal state={}",
-                        aqua::runtime::runtime_state_name(server->state()));
-                    server->stop();
-                    ioc.stop();
-                    return;
-                }
-                // capture 切换决策（doc/devices_and_switching.md §6：决策者 = CLI
-                // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
-                // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
-                // 是唯一新增终止条件——无 capture 的会话无意义。
-                const auto action = server->service_capture_switching();
-                if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
-                    terminal_failure.store(true, std::memory_order_relaxed);
-                    aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
-                    server->stop();
-                    ioc.stop();
-                    return;
-                }
+                server->stop();
+                ioc.stop();
             }
         });
         aqua::log_debug("event=cli.control_poll_config interval_ms=500 dedicated_thread=true");
