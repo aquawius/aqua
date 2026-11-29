@@ -124,8 +124,8 @@ ClientRuntime::ClientRuntime(asio::io_context& ioc, const ClientRuntimeConfig& c
     : config_(config)
     , control_()
     , udp_(ioc)
-    , callback_gate_(std::make_shared<CallbackGate>(this))
     , rate_control_active_(config.playout_rate_control)
+    , callback_gate_(std::make_shared<CallbackGate>(this))
 {
     log_debug("event=client.created");
 }

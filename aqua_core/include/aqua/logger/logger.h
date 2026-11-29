@@ -73,8 +73,8 @@ const char* log_level_name(LogLevel level) noexcept;
 {
     std::string out;
     out.reserve(text.size() + 2);
-    constexpr char kHex[] = "0123456789ABCDEF";
-    const auto append_hex = [&out, &kHex](unsigned char ch) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const auto append_hex = [&out](unsigned char ch) {
         out += "\\x";
         out.push_back(kHex[ch >> 4]);
         out.push_back(kHex[ch & 0x0Fu]);

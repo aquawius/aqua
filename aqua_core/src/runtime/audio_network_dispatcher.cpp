@@ -145,16 +145,18 @@ bool AudioNetworkDispatcher::start()
         return false;
     }
     try {
-        encode_worker_ = std::jthread([this](std::stop_token st) {
+        std::jthread encode_worker([this](std::stop_token st) {
             std::stop_callback cb(st, [this] {
                 wake_generation_.fetch_add(1, std::memory_order_release);
                 wake_generation_.notify_all();
             });
             encode_run(st);
         });
-        send_worker_ = std::jthread([this](std::stop_token st) {
+        std::jthread send_worker([this](std::stop_token st) {
             send_run(st);
         });
+        encode_worker_.swap(encode_worker);
+        send_worker_.swap(send_worker);
         log_debug("event=server.dispatch_started");
         return true;
     } catch (const std::system_error& e) {
@@ -238,7 +240,7 @@ void AudioNetworkDispatcher::rebuild_contexts() noexcept
         // 新流才构造（每流独立编码器，Opus 有状态，绝不跨流共享）。
         auto ctx = std::make_shared<StreamContext>(entry.stream_id, entry.ssrc, entry.packet_frames,
             entry.key.codec, config::ENCODED_FRAME_QUEUE_CAPACITY_SLOTS,
-            config::UDP_AUDIO_MAX_FRAME_BYTES);
+            static_cast<std::uint32_t>(config::UDP_AUDIO_MAX_FRAME_BYTES));
         ctx->packetizer = std::make_unique<audio::StreamPacketizer>(entry.packet_frames, bytes_per_frame);
         ctx->frame_buffer.assign(static_cast<std::size_t>(entry.packet_frames) * bytes_per_frame,
             std::byte { });
