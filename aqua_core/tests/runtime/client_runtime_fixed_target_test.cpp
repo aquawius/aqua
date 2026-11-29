@@ -10,8 +10,7 @@
 //   2. 固定模式完全不跑自适应评估（target_generation/target_changes/event_eval 恒 0，
 //      playout_decision.adaptive=false）；被忽略的 startup target 与 test-only 强制槽
 //      钩子不会生效；
-//   3. 旧布尔（C ABI `jb_fixed_target != 0` 的映射）仍是历史固定 4 槽，不是毫秒映射；
-//      固定值低于几何地板只 warn、不拒绝、不抬升。
+//   3. 固定值低于几何地板只 warn、不拒绝、不抬升。
 //
 // 日志行本身不可断言（spdlog sink 是全局的），warn 的判定输入由 Core 纯函数
 // （resolve_playout_target_mode / resolve_playout_fixed_target_geometry）在
@@ -63,7 +62,6 @@ constexpr std::uint32_t kF = 480;
 constexpr std::uint32_t kRate = 48000;
 constexpr std::uint32_t kPayloadBytes = kF * 2;
 constexpr std::uint32_t kSsrc = 0x5A5A5A5Au;
-constexpr std::uint32_t kCapacitySlots = 30; // 显式窗口，不依赖 ms 推导
 
 std::uint64_t now_ns()
 {
@@ -230,7 +228,6 @@ runtime::ClientRuntimeConfig make_runtime_config(std::uint16_t port)
     cfg.server_port = port;
     cfg.client_name = "fixed-target-test";
     cfg.heartbeat_handshake_interval = 50ms;
-    cfg.playout_capacity_slots = kCapacitySlots;
     // 确定性回调几何：480 帧/拍 → 几何地板 3 槽（10ms 槽 + 粗槽追加 1）。
     cfg.playback.frames_per_buffer = kF;
     return cfg;
@@ -344,36 +341,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdapti
     rt.stop();
 }
 
-// ---- ② 旧布尔（C ABI jb_fixed_target != 0 的映射）仍是历史固定 4 槽 ----
-// C API 只把 jb_fixed_target 映射成 playout_adaptive_target，不写毫秒字段；
-// 这条路径必须与 P4 之前逐位一致（4 槽起步，不是 ceil(某个 ms)）。
-TEST(ClientRuntimeFixedTargetTest, LegacyFixedBoolStillStartsAtFourSlots)
-{
-    FixedTargetServerFixture fixture;
-    ASSERT_TRUE(fixture.start());
-    auto mock_owned = std::make_unique<ManualMockPlayback>();
-    auto cfg = make_runtime_config(fixture.tcp_port);
-    cfg.playout_adaptive_target = false; // == jb_fixed_target != 0
-    cfg.playout_fixed_target_ms = 0.0;
-    runtime::ClientRuntime rt(fixture.io, cfg);
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
-    ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
-    ASSERT_NE(store, nullptr);
-    ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
-
-    EXPECT_EQ(store->target_slots(), 4u) << "C ABI 固定模式仍是 4 槽";
-    EXPECT_EQ(store->policy().config().fixed_initial_target_slots, 0u)
-        << "旧路径不写固定槽数覆盖，保持历史 initial_target_ms 路径";
-    const auto snap = rt.take_diagnostics_snapshot();
-    EXPECT_FALSE(snap.playout_decision.adaptive);
-    EXPECT_DOUBLE_EQ(snap.playout_decision.fixed_target_ms, 0.0)
-        << "旧布尔固定模式没有毫秒值（不是映射）";
-
-    rt.stop();
-}
-
-// ---- ③ 固定值低于几何地板：只 warn，不拒绝、不抬升；被忽略的旋钮不生效 ----
+// ---- ② 固定值低于几何地板：只 warn，不拒绝、不抬升；被忽略的旋钮不生效 ----
 TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAreInert)
 {
     FixedTargetServerFixture fixture;
@@ -432,7 +400,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     rt.stop();
 }
 
-// ---- ④ 连接期按会话实际几何拒绝：解析期通过、连接期 T_max 变小时必须拒绝 ----
+// ---- ③ 连接期按会话实际几何拒绝：解析期通过、连接期 T_max 变小时必须拒绝 ----
 // F=175 @48k = 3.6458ms 槽；默认 110ms 容量 → 30 槽，headroom ceil(20/3.6458)=6 槽，
 // 连接期 T_max = 24 槽 = 87.5ms。CLI/start 期按毫秒容量估算 T_max = 90ms，所以
 // 88ms 能过解析期；连接期必须被 Core 拒绝（不静默钳制）。87ms 仍然合法，且
@@ -444,7 +412,6 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         ASSERT_TRUE(fixture.start(175));
         auto mock_owned = std::make_unique<ManualMockPlayback>();
         auto cfg = make_runtime_config(fixture.tcp_port);
-        cfg.playout_capacity_slots = 0; // 用默认 110ms → 会话换算成 30 槽
         cfg.playout_fixed_target_ms = 88.0;
         runtime::ClientRuntime rt(fixture.io, cfg);
         rt.set_test_playback(
@@ -457,7 +424,6 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         ASSERT_TRUE(fixture.start(175));
         auto mock_owned = std::make_unique<ManualMockPlayback>();
         auto cfg = make_runtime_config(fixture.tcp_port);
-        cfg.playout_capacity_slots = 0;
         cfg.playout_fixed_target_ms = 87.0;
         runtime::ClientRuntime rt(fixture.io, cfg);
         rt.set_test_playback(

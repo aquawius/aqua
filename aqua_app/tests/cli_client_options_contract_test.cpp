@@ -111,11 +111,9 @@ TEST(CliClientOptionsContractTest, DefaultsMatchTheDocumentedPlaybackWindow)
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 20.0);
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "-1 = auto（max(5×ptime, 15ms)）";
-    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0) << "CLI 不写旧包周期字段";
     EXPECT_DOUBLE_EQ(cfg.event_eval_stall_peak_ms, 30.0) << "事件触发评估默认开";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 1000.0);
     EXPECT_FALSE(cfg.startup_target_explicit);
-    EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不再写旧自适应布尔（C ABI/GUI 兼容字段）";
     EXPECT_TRUE(cfg.playout_concealment);
     EXPECT_TRUE(cfg.playout_splice_enabled);
     EXPECT_TRUE(cfg.playout_rate_control);
@@ -207,11 +205,8 @@ TEST(CliClientOptionsContractTest, PlaybackKnobsReachTheConfigWithTheirExtremeVa
     EXPECT_DOUBLE_EQ(cfg.playout_stall_peak_cap_ms, 0.0) << "0 = 关闭 stall 项";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_peak_decay_ms_per_sec, 0.0) << "0 = 峰值永久保持";
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, 0.0) << "0 = 关检测";
-    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0)
-        << "CLI 的 0 只写毫秒字段，旧包周期字段保持默认";
     EXPECT_DOUBLE_EQ(cfg.event_eval_stall_peak_ms, 0.0) << "0 = 关闭事件评估";
     EXPECT_DOUBLE_EQ(cfg.playout_event_eval_min_interval_ms, 250.0) << "显式间隔原样保留";
-    EXPECT_TRUE(cfg.playout_adaptive_target) << "CLI 不写旧自适应布尔";
     EXPECT_DOUBLE_EQ(cfg.playout_fixed_target_ms, 0.0) << "本用例没有固定 target";
     EXPECT_FALSE(cfg.playout_concealment);
     EXPECT_FALSE(cfg.playout_splice_enabled);
@@ -247,13 +242,12 @@ TEST(CliClientOptionsContractTest, EventEvalThresholdAndIntervalAreValidated)
         "stall-event-eval-interval-ms");
 }
 
-TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsStillResolved)
+TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndNegativeUsesPolicyDefault)
 {
     // CLI 只写毫秒字段：默认 -1（策略默认 44ms）、0 = 关闭、正值 = 原样毫秒。
     const auto defaults = run_with_defaults();
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
     EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_ms, -1.0) << "-1 = 策略默认 44ms";
-    EXPECT_DOUBLE_EQ(defaults.config.playout_stall_peak_cap_slots, -1.0) << "CLI 不再写槽口径";
 
     const auto zero = run_with_defaults({ "--stall-peak-cap-ms", "0" });
     ASSERT_EQ(zero.outcome, aqua::cli::ParseOutcome::Run) << zero.stderr_text;
@@ -267,26 +261,13 @@ TEST(CliClientOptionsContractTest, StallCapIsMillisecondsAndTheLegacySlotPathIsS
     ASSERT_EQ(twelve.outcome, aqua::cli::ParseOutcome::Run) << twelve.stderr_text;
     EXPECT_DOUBLE_EQ(twelve.config.playout_stall_peak_cap_ms, 12.0);
 
-    // 回归：毫秒口径不得再乘 packet_ms。12ms 在 2ms/5ms ptime 下都必须是 12ms
-    // （旧槽口径会得到 24ms / 60ms）。
-    auto resolved = twelve.config;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 2.0), 12.0);
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 5.0), 12.0);
+    // 回归：毫秒口径不得再乘 packet_ms。12ms 在 2ms/5ms ptime 下都必须是 12ms。
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(twelve.config, 2.0), 12.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(twelve.config, 5.0), 12.0);
 
-    // 毫秒字段优先于旧槽字段（C ABI/GUI 的槽口径只在新字段 <0 时生效）。
-    resolved.playout_stall_peak_cap_slots = 12.0;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 2.0), 12.0);
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(resolved, 5.0), 12.0);
-
-    // 新字段 <0 时保留旧槽口径：>0 => slots × packet_ms；0 => 关闭；<0 => 策略默认 44ms。
-    auto legacy = run_with_defaults().config;
-    legacy.playout_stall_peak_cap_slots = 12.0;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 24.0);
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 5.0), 60.0);
-    legacy.playout_stall_peak_cap_slots = 0.0;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 0.0);
-    legacy.playout_stall_peak_cap_slots = -5.0;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(legacy, 2.0), 44.0);
+    // 任意负值都直接使用策略默认，不再有槽口径回退。
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(defaults.config, 2.0), 44.0);
+    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(negative.config, 5.0), 44.0);
 }
 
 // stall 门硬切到毫秒权威口径：默认 -1 = auto；0 = 关检测；>0 = 精确物理门
@@ -296,8 +277,6 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
     const auto defaults = run_with_defaults();
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run) << defaults.stderr_text;
     EXPECT_DOUBLE_EQ(defaults.config.estimator_stall_threshold_ms, -1.0) << "-1 = auto 哨兵";
-    EXPECT_DOUBLE_EQ(defaults.config.estimator_stall_threshold_packets, 5.0)
-        << "CLI 绝不写旧包周期字段（C ABI/GUI 兼容字段保持默认）";
 
     for (const double ms : { 0.0, 10.0, 15.0, 50.0 }) {
         SCOPED_TRACE(ms);
@@ -305,8 +284,6 @@ TEST(CliClientOptionsContractTest, StallThresholdIsAnAuthoritativeMillisecondGat
             { "--stall-threshold-ms", std::format("{:g}", ms) });
         ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
         EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_ms, ms);
-        EXPECT_DOUBLE_EQ(result.config.estimator_stall_threshold_packets, 5.0)
-            << "毫秒字段是唯一写入点";
         // Core 的解析结果原样保留：0 = 关检测，其余（含 <15ms 的 10）是精确门。
         EXPECT_DOUBLE_EQ(
             aqua::runtime::resolve_estimator_stall_threshold_ms(result.config, 2.0), ms);
@@ -442,10 +419,9 @@ TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
     }
 }
 
-// --fixed-target-ms：毫秒是权威口径（旧的布尔 --playback-fixed-target 已硬切）。
+// --fixed-target-ms：毫秒是唯一口径（旧的布尔 --playback-fixed-target 已硬切）。
 // 0 = 自适应（默认）；2.5/5/10/20/40/80 原样保留为 ms（不换算成槽、不乘/除 ptime）；
-// 负值/非有限值/>= T_max 解析期拒绝；与 --floor-target-ms 互斥；
-// CLI 不写旧布尔 playout_adaptive_target（C ABI/GUI 的 4 槽兼容路径）。
+// 负值/非有限值/>= T_max 解析期拒绝；与 --floor-target-ms 互斥。
 TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOption)
 {
     const auto defaults = run_with_defaults();
@@ -461,10 +437,8 @@ TEST(CliClientOptionsContractTest, FixedTargetMsIsTheAuthoritativeMillisecondOpt
         ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
         EXPECT_DOUBLE_EQ(result.config.playout_fixed_target_ms, ms)
             << "毫秒必须原样进入 config";
-        EXPECT_TRUE(result.config.playout_adaptive_target) << "CLI 不写旧布尔";
         const auto mode = aqua::runtime::resolve_playout_target_mode(result.config);
         EXPECT_TRUE(mode.fixed);
-        EXPECT_FALSE(mode.legacy_four_slots);
         EXPECT_DOUBLE_EQ(mode.fixed_ms, ms);
         EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(result.config));
     }

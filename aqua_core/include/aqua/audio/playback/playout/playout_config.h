@@ -15,8 +15,7 @@ namespace aqua::audio {
 enum class EstimatorStallGateSource : std::uint8_t {
     Auto = 0, // auto = max(5 × packet_ms, 15ms)
     Exact = 1, // 显式毫秒 >0（不套 15ms 下限）
-    Disabled = 2, // 显式 0 或旧包周期 0
-    LegacyPackets = 3, // C ABI/GUI 旧包周期字段（>0 且非默认 5.0）
+    Disabled = 2, // 显式 0
 };
 
 inline constexpr const char* estimator_stall_gate_source_name(
@@ -26,7 +25,6 @@ inline constexpr const char* estimator_stall_gate_source_name(
     case EstimatorStallGateSource::Auto: return "auto";
     case EstimatorStallGateSource::Exact: return "exact";
     case EstimatorStallGateSource::Disabled: return "disabled";
-    case EstimatorStallGateSource::LegacyPackets: return "legacy_packets";
     }
     return "auto";
 }

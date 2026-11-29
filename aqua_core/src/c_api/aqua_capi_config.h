@@ -89,21 +89,14 @@ inline aqua::runtime::ClientRuntimeConfig build_runtime_config(
     cfg.request_packet_ms = config.request_packet_ms;
     cfg.request_opus_bitrate_kbps = config.request_opus_kbps;
 
-    // ---- 播放窗口（毫秒是唯一口径；槽字段不再由 C API 写入）----
+    // ---- 播放窗口（毫秒是唯一口径）----
     cfg.playout_capacity_ms = config.capacity_ms;
-    cfg.playout_capacity_slots = 0;
     cfg.playout_startup_target_ms = config.startup_target_ms;
-    cfg.playout_startup_target_slots = 0;
     cfg.playout_fixed_target_ms = config.fixed_target_ms;
-    // 有效自适应 = fixed_target_ms <= 0 && playout_adaptive_target；旧布尔只为
-    // 兼容 GUI/C++ 直接装配保留，C API 这里显式压成“毫秒字段说了算”。
-    cfg.playout_adaptive_target = !(config.fixed_target_ms > 0.0);
     cfg.playout_floor_target_ms = config.floor_target_ms;
     cfg.playout_stall_peak_cap_ms = config.stall_peak_cap_ms;
-    cfg.playout_stall_peak_cap_slots = -1.0;
     cfg.estimator_stall_peak_decay_ms_per_sec = config.stall_peak_decay_ms_per_sec;
     cfg.estimator_stall_threshold_ms = config.stall_threshold_ms;
-    cfg.estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     cfg.event_eval_stall_peak_ms = config.stall_event_eval_threshold_ms;
     cfg.playout_event_eval_min_interval_ms = config.stall_event_eval_interval_ms;
 

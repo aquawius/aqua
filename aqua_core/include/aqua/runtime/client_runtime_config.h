@@ -26,9 +26,7 @@ namespace aqua::runtime {
 struct ClientRuntimeConfig {
     // 容量/硬下限的**权威单位是毫秒**：槽不是无量纲的，同一个 3 槽在
     // PCM F=175 是 10.9ms、在 Opus F=480 是 30ms。
-    // 下面的 *_slots 字段保留给 C API / 显式覆盖：非 0 时优先，0 = 由 ms 推导。
     double playout_capacity_ms = config::PLAYOUT_DEFAULT_CAPACITY_MS;
-    std::uint32_t playout_capacity_slots = 0;
     std::chrono::milliseconds heartbeat_handshake_interval { aqua::config::HEARTBEAT_HANDSHAKE_INTERVAL };
     audio::AudioPlaybackConfig playback;
     // 固定 target（**毫秒是权威口径**）= `--fixed-target-ms`。
@@ -41,13 +39,6 @@ struct ClientRuntimeConfig {
     // 与 playout_floor_target_ms 互斥：固定模式不评估 floor，静默忽略不可接受。
     // 连接属性（播放窗口构造时确定），运行期不可切换。
     double playout_fixed_target_ms = 0.0;
-    // 旧自适应布尔（历史字段，**CLI 不再写**）：C API v3 无对应字段，装配时由
-    // playout_fixed_target_ms 推导；GUI 仅在旧设置迁移兼容路径写入。
-    // 语义已收窄为"历史固定 4 槽模式"：false 且 playout_fixed_target_ms <= 0 时，
-    // 起步取 PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS（4 槽，不是毫秒映射，也不套 T_max
-    // 的毫秒校验）。有效自适应 = playout_fixed_target_ms <= 0 && playout_adaptive_target；
-    // 生产/CLI/C API v3 的权威开关是上面的毫秒字段。
-    bool playout_adaptive_target = true;
     // ---- 现场调优旋钮（仅自适应 target 开时生效）----
     // 未暴露的：评估节奏与涨跌票数、几何地板算法、掩盖/重锚/速率常量——
     // 它们只有很窄的合理区间，要改直接改 playout_policy.h / playout_config.h
@@ -72,19 +63,11 @@ struct ClientRuntimeConfig {
     bool playout_rate_control = true;
     // 速率环参数当前没有前端写入（CLI/GUI/C API 均未暴露），保留为后续对齐入口。
     audio::RateActuatorConfig playout_rate_actuator { };
-    std::uint32_t playout_startup_target_slots = 0;
     // stall 峰值项的上限（毫秒）= `--stall-peak-cap-ms`。stall 是"已经发生的
     // 恢复风险信号"，不是新的稳态延迟要求；本值决定一次孤立大 stall 最多把 target
     // 推多高。毫秒口径与 ptime 解耦：12 在 2ms/5ms 包时长下都是 12ms。
     // >= 0 = 直接采用（**0 = 关闭 stall 峰值项**）；<0 = 用策略默认 44ms。
     double playout_stall_peak_cap_ms = -1.0;
-    // 旧槽口径（Core 内部兼容字段）——CLI、GUI 与 C API v3 均不再暴露；
-    // C API v3 装配时固定为 -1，只读上面的毫秒字段。
-    // 仅当 `playout_stall_peak_cap_ms < 0` 时回退到这里：>0 = 槽覆盖（× packet_ms
-    // 换算成 ms），0 = 关闭 stall 峰值项，<0 = 策略默认 44ms
-    // （= 旧 12 槽 @3.65ms 的物理值）。该回退只服务直接装配 ClientRuntimeConfig 的
-    // 内部/C++ 调用方，不构成 C API v3 字段。
-    double playout_stall_peak_cap_slots = -1.0;
     // stall 峰值的衰减速度（ms/s）= `--stall-decay-ms-per-s`。"峰值记多久"：
     // **0 = 峰值永久保持**（把"近期最坏间隙"变成"历史最坏间隙"，极值实验）。
     // 取值理由见 config::ESTIMATOR_STALL_PEAK_DECAY_MS_PER_SEC。
@@ -92,19 +75,10 @@ struct ClientRuntimeConfig {
     // stall 门阈值（**毫秒口径，权威**）= `--stall-threshold-ms`。
     // `>= 0` 直接生效：**0 = 关检测**（每个到达间隔都进 J，回到裸 RFC 3550——
     // 验证"stall 剔除到底有没有用"的唯一 A/B 手段），`>0` = 精确物理门
-    // （**不套 15ms 下限**，10ms 就是 10ms）。`< 0` = auto 哨兵：先回退下面的
-    // 旧包周期字段（C ABI/GUI 显式配置时），否则 auto = max(5 × packet_ms, 15ms)。
-    // 默认 -1；auto 与旧的"5 包周期 + 15ms 地板"逐位等价，默认行为不变。
+    // （**不套 15ms 下限**，10ms 就是 10ms）。`< 0` = auto = max(5 × packet_ms, 15ms)。
+    // 默认 -1；auto 与历史"5 包周期 + 15ms 地板"逐位等价，默认行为不变。
     // 非有限值由 validate_client_playout_config 拒绝。
     double estimator_stall_threshold_ms = config::ESTIMATOR_STALL_THRESHOLD_AUTO_MS;
-    // 旧包周期口径（Core 内部兼容字段）——CLI、GUI 与 C API v3 均不再暴露；
-    // C API v3 装配时固定为默认 5.0，只读上面的毫秒字段。该字段仅服务直接装配
-    // ClientRuntimeConfig 的内部/C++ 调用方。仅在 `estimator_stall_threshold_ms < 0`
-    // 时参与解析：>0 且非默认 5.0 = 包周期门（× packet_ms，仍套 15ms 地板），0 = 关检测，
-    // 其余（含默认 5.0 与负值）= auto。默认 5.0 与 auto 公式完全一致，所以
-    // 未配置的内部/C++ 调用方行为不变。取值理由见
-    // config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS。
-    double estimator_stall_threshold_packets = config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS;
     // stall 事件触发评估（仅 u64 生产路径、仅自适应 target）：
     // `--stall-event-eval-threshold-ms`：一次 push 的 stall_peak_ms 超过它时立即
     // 评估 target（不等 5s 网格）。默认 30ms；**0 = 关闭事件触发**；负值无效。
@@ -202,8 +176,7 @@ struct ClientRuntimeConfig {
 [[nodiscard]] std::optional<std::string> validate_client_playout_config(const ClientRuntimeConfig& config);
 
 // 解析播放策略的 stall 峰值项上限（毫秒），单一来源：`playout_stall_peak_cap_ms`
-// >= 0（含 0 = 关闭）时直接采用；< 0 时回退旧槽口径 `playout_stall_peak_cap_slots`
-// （只由 C ABI / GUI 写入），按会话 packet_ms 换算，保持旧前端行为不变。
+// >= 0（含 0 = 关闭）时直接采用；< 0 时直接使用策略默认值。
 [[nodiscard]] double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept;
 
 // stall 门的最终解析结果（Core 唯一实现；CLI / C API / GUI / embedder 共用）。
@@ -211,7 +184,7 @@ struct EstimatorStallGate {
     double threshold_ms = 0.0; // 最终物理门（ms）；0 = 关检测
     aqua::audio::EstimatorStallGateSource source = aqua::audio::EstimatorStallGateSource::Auto;
     // `0 < threshold_ms < ESTIMATOR_STALL_FLOOR_MS`：只有"显式毫秒门"会出现这种
-    // 组合（auto 与旧包周期口径自身带 15ms 地板）。正常采集块（约 7~11ms）内
+    // 组合（auto 自身带 15ms 地板）。正常采集块（约 7~11ms）内
     // 多包成串到达，低于地板会把稳态发送误判成 stall；启动期打一次 warn，
     // 但**不拒绝**（显式就是显式，A/B 需要 10ms 这类精确门）。
     bool below_floor = false;
@@ -220,10 +193,7 @@ struct EstimatorStallGate {
 // 解析 stall 门（毫秒），单一来源。优先级：
 //   1. `estimator_stall_threshold_ms >= 0` 权威胜出：0 = 关，>0 = 精确毫秒
 //      （**不套 15ms 下限**）；
-//   2. 否则（auto 哨兵 `< 0`）回退旧包周期字段：>0 且非默认 = max(packets ×
-//      packet_ms, 15ms)，== 0 = 关，其余 = auto；
-//   3. 最后 auto = max(5 × packet_ms, 15ms)。
-// 旧字段默认 5.0 与 auto 公式完全一致，所以未配置的 C ABI/GUI 行为不变。
+//   2. 否则（auto 哨兵 `< 0`）auto = max(5 × packet_ms, 15ms)。
 // packet_ms 由会话几何（F / sample_rate）给出；非正时乘出 0，最终仍落到 15ms 地板。
 [[nodiscard]] EstimatorStallGate resolve_estimator_stall_gate(
     const ClientRuntimeConfig& config, double packet_ms) noexcept;
@@ -258,16 +228,12 @@ struct EstimatorStallGate {
     double packet_ms = 0.0);
 
 // 播放 target 模式（Core 单一实现：runtime / 诊断 / 前端共用）。
-//   - playout_fixed_target_ms > 0        → 固定毫秒 target（fixed=true, fixed_ms>0）
-//   - 否则 playout_adaptive_target=false → 历史固定 4 槽（legacy_four_slots=true，
-//     C ABI `jb_fixed_target` / GUI 的兼容路径，**不是**毫秒映射）
-//   - 其余                               → 自适应（默认）
+//   - playout_fixed_target_ms > 0 → 固定毫秒 target（fixed=true, fixed_ms>0）
+//   - 其余                      → 自适应（默认）
 // 固定**毫秒**模式下 startup_target_ms 与 test-only 强制槽钩子都不会被使用；两个
-// 布尔只用于启动期各打一次 warn（显式配置不能静默失效），不参与任何播放决策。旧布尔
-// 4 槽兼容路径保持既有静默语义（不新增 C ABI/GUI 日志噪声）。
+// 布尔只用于启动期各打一次 warn（显式配置不能静默失效），不参与任何播放决策。
 struct PlayoutTargetMode {
     bool fixed = false;
-    bool legacy_four_slots = false;
     double fixed_ms = 0.0;
     bool startup_target_ignored = false;
     bool test_force_hook_inert = false;
@@ -282,8 +248,7 @@ struct PlayoutTargetMode {
 // 固定 target 在**会话几何边界**的解析（唯一的 fixed_ms → 槽换算点）。
 // 仅 fixed_ms > 0 时有结果：slots = slots_for_ms_ceil(fixed_ms, F, sample_rate)，
 // 再按**结构性容量**（capacity−1，target 必须留在窗口内）夹一次；不套自适应起步的
-// capacity×2/3 比例，也不借用 2/3 的 floor 目标。legacy 4 槽模式返回 slots=0
-// （由旧的起步逻辑处理，保持 C ABI/GUI 逐位行为）。
+// capacity×2/3 比例，也不借用 2/3 的 floor 目标。fixed_ms <= 0 时返回 slots=0。
 // below_geometric_floor = 固定槽数低于会话几何地板：只是连接期 warn 一次的依据，
 // **不拒绝、也不抬升**（固定就是固定）。
 struct PlayoutFixedTargetGeometry {

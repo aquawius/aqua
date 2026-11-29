@@ -178,14 +178,11 @@ TEST(AquaCapiTest, ConfigMappingCarriesEveryField)
     EXPECT_EQ(core.request_opus_bitrate_kbps, 96U);
 
     EXPECT_DOUBLE_EQ(core.playout_capacity_ms, 219.0);
-    EXPECT_EQ(core.playout_capacity_slots, 0U);
     EXPECT_DOUBLE_EQ(core.playout_startup_target_ms, 44.0);
-    EXPECT_EQ(core.playout_startup_target_slots, 0U);
     EXPECT_DOUBLE_EQ(core.playout_fixed_target_ms, 40.0);
-    EXPECT_FALSE(core.playout_adaptive_target);
+    EXPECT_TRUE(aqua::runtime::resolve_playout_target_mode(core).fixed);
     EXPECT_DOUBLE_EQ(core.playout_floor_target_ms, 0.0);
     EXPECT_DOUBLE_EQ(core.playout_stall_peak_cap_ms, 58.0);
-    EXPECT_DOUBLE_EQ(core.playout_stall_peak_cap_slots, -1.0);
     EXPECT_DOUBLE_EQ(core.estimator_stall_peak_decay_ms_per_sec, 5.0);
     EXPECT_DOUBLE_EQ(core.estimator_stall_threshold_ms, 25.0);
     EXPECT_DOUBLE_EQ(core.event_eval_stall_peak_ms, 40.0);

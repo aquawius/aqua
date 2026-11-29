@@ -11,9 +11,6 @@ namespace aqua::config {
 
 // ==================== 产品默认值 ====================
 
-// 历史固定 target 模式下的起步槽数；自适应模式由几何地板 + startup-target 注入。
-inline constexpr std::uint32_t PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS = 4;
-
 // PlayoutPolicyConfig 的默认值（controller 单独使用/测试未显式给值时）。
 inline constexpr double PLAYOUT_DEFAULT_INITIAL_TARGET_MS = 30.0;
 inline constexpr std::uint32_t PLAYOUT_DEFAULT_REANCHOR_AFTER_REJECTS = 3;
@@ -76,9 +73,8 @@ inline constexpr std::uint32_t PLAYOUT_MAX_CAPACITY_SLOTS = 1024;
 // 64 = u64 位图一位一包，零成本；再大要换结构。
 inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 
-// stall 判定阈值（**包周期**的倍数）。只保留两个用途：auto 公式的乘数，以及
-// C ABI / GUI 旧字段 `estimator_stall_threshold_packets` 的默认值；CLI 自
-// ms-unit 清理 P3 起改用毫秒口径 `--stall-threshold-ms`，不再暴露本项。
+// stall 判定阈值（**包周期**的倍数），只用于 auto 公式的乘数；
+// CLI/C API/GUI 的权威输入始终是毫秒字段 `--stall-threshold-ms`。
 // 到达间隔超过阈值即判为 stall（时间断流），该间隔**不计入** RFC 3550 的 J，
 // 只记 stall_events。
 // 为什么必须剔除：一次 100ms 的瞬断会把均值型 J 顶高好几毫秒，之后十几秒
@@ -92,7 +88,7 @@ inline constexpr std::uint64_t ESTIMATOR_REORDER_WINDOW_PACKETS = 64;
 // stall 门的**物理下限**（ms）。auto 阈值按"包周期倍数"推导，但包周期本身是
 // 派生的：2ms 槽下 5 个包周期只有 10ms，而一次采集块（约 7~11ms）内多个包是
 // 成串到达的——正常发包的块间空档会被误判成断流，stall 峰值把 target 白白抬高
-// 10ms。auto 与旧包周期口径都取 max(倍数 × packet_ms, 本值)；**显式毫秒门 >0
+// 10ms。auto 取 max(倍数 × packet_ms, 本值)；**显式毫秒门 >0
 // 时不再套这个下限**（显式就是显式，10ms 就是 10ms），只在启动期打一次
 // event=client.stall_gate_below_floor 警告（本值以下会与采集块成串间隔重叠）。
 inline constexpr double ESTIMATOR_STALL_FLOOR_MS = 15.0;

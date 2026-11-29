@@ -284,7 +284,7 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     if (resolve_playout_target_mode(config).fixed && config.playout_floor_target_ms > 0.0) {
         return std::string {
             "playout_floor_target_ms must be 0 when the fixed target is active "
-            "(--fixed-target-ms > 0 or a frontend fixed target): the fixed target "
+            "(--fixed-target-ms > 0): the fixed target "
             "skips every adaptive evaluation, so the floor would never be evaluated"
         };
     }
@@ -293,19 +293,11 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
         return error;
     }
     if (const auto error = require_finite(
-            "playout_stall_peak_cap_slots", config.playout_stall_peak_cap_slots)) {
-        return error;
-    }
-    if (const auto error = require_finite(
             "estimator_stall_peak_decay_ms_per_sec", config.estimator_stall_peak_decay_ms_per_sec)) {
         return error;
     }
     if (const auto error = require_finite(
             "estimator_stall_threshold_ms", config.estimator_stall_threshold_ms)) {
-        return error;
-    }
-    if (const auto error = require_finite(
-            "estimator_stall_threshold_packets", config.estimator_stall_threshold_packets)) {
         return error;
     }
     if (const auto error = require_finite(
@@ -353,9 +345,8 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
     return std::nullopt;
 }
 
-// 见 client.config.h：stall 门毫秒口径是权威，旧包周期字段只为
-// C ABI/GUI 兼容保留。auto/旧口径的 15ms 地板只在这里合成一次；JitterEstimator
-// 只收最终毫秒门，不在组件内部重新推导。
+// 见 client_runtime_config.h：stall 门毫秒口径是唯一输入。auto 的 15ms 地板只在
+// 这里合成一次；JitterEstimator 只收最终毫秒门，不在组件内部重新推导。
 namespace {
 
 double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
@@ -369,23 +360,10 @@ double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
 aqua::audio::EstimatorStallGateSource resolve_estimator_stall_gate_source(
     const ClientRuntimeConfig& config) noexcept
 {
-    // 显式毫秒字段（CLI 唯一写入的口径）优先：0 = 关，>0 = 精确门。
     if (config.estimator_stall_threshold_ms >= 0.0) {
         return config.estimator_stall_threshold_ms > 0.0
             ? aqua::audio::EstimatorStallGateSource::Exact
             : aqua::audio::EstimatorStallGateSource::Disabled;
-    }
-    // auto 哨兵：旧包周期字段显式配置时保留其原语义（>0 = 周期门，0 = 关）。
-    // 旧字段默认 5.0 与 auto 公式等价，因此未配置前端仍走 auto。
-    const double legacy_packets = config.estimator_stall_threshold_packets;
-    if (legacy_packets == config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS) {
-        return aqua::audio::EstimatorStallGateSource::Auto;
-    }
-    if (legacy_packets > 0.0) {
-        return aqua::audio::EstimatorStallGateSource::LegacyPackets;
-    }
-    if (legacy_packets == 0.0) {
-        return aqua::audio::EstimatorStallGateSource::Disabled;
     }
     return aqua::audio::EstimatorStallGateSource::Auto;
 }
@@ -399,11 +377,6 @@ EstimatorStallGate resolve_estimator_stall_gate(
     case aqua::audio::EstimatorStallGateSource::Exact:
         gate.threshold_ms = config.estimator_stall_threshold_ms;
         gate.below_floor = gate.threshold_ms < config::ESTIMATOR_STALL_FLOOR_MS;
-        break;
-    case aqua::audio::EstimatorStallGateSource::LegacyPackets:
-        gate.threshold_ms = std::max(
-            config.estimator_stall_threshold_packets * packet_ms,
-            config::ESTIMATOR_STALL_FLOOR_MS);
         break;
     case aqua::audio::EstimatorStallGateSource::Disabled:
         gate.threshold_ms = 0.0;
@@ -421,19 +394,12 @@ double resolve_estimator_stall_threshold_ms(
     return resolve_estimator_stall_gate(config, packet_ms).threshold_ms;
 }
 
-// 见 client.config.h：毫秒字段是权威口径（CLI 写它），槽字段只为
-// C ABI/GUI 的兼容路径保留。策略默认值从 PlayoutPolicyConfig 自身取（44ms），
-// 不在 runtime 再写一份字面量。
-double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double packet_ms) noexcept
+// 见 client_runtime_config.h：毫秒字段是唯一口径。策略默认值从 PlayoutPolicyConfig
+// 自身取（44ms），不在 runtime 再写一份字面量。
+double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double /*packet_ms*/) noexcept
 {
     if (config.playout_stall_peak_cap_ms >= 0.0) {
         return config.playout_stall_peak_cap_ms;
-    }
-    if (config.playout_stall_peak_cap_slots > 0.0) {
-        return config.playout_stall_peak_cap_slots * packet_ms;
-    }
-    if (config.playout_stall_peak_cap_slots == 0.0) {
-        return 0.0;
     }
     return audio::PlayoutPolicyConfig { }.stall_cap_ms;
 }
@@ -464,11 +430,6 @@ PlayoutTargetCeiling playout_target_ceiling(const ClientRuntimeConfig& config,
             : 1u;
         ceiling.t_max_ms = static_cast<double>(max_slots) * packet_ms;
         ceiling.capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
-    } else if (config.playout_capacity_slots != 0) {
-        // 显式槽覆盖优先于毫秒容量；会话几何未知时不能按毫秒容量误拒，
-        // 连接期会用实际 capacity_slots/packet_ms 再验一次。
-        ceiling.t_max_ms = std::numeric_limits<double>::infinity();
-        ceiling.capacity_ms = config.playout_capacity_ms;
     } else {
         // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
         // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
@@ -533,20 +494,15 @@ std::optional<std::string> validate_playout_fixed_target(
 PlayoutTargetMode resolve_playout_target_mode(const ClientRuntimeConfig& config) noexcept
 {
     PlayoutTargetMode mode;
-    // 毫秒字段是权威口径；旧布尔只在毫秒字段关闭时表达"历史固定 4 槽"。
+    // 固定 target 只由毫秒字段决定；0 或负值都表示自适应。
     if (config.playout_fixed_target_ms > 0.0 && std::isfinite(config.playout_fixed_target_ms)) {
         mode.fixed = true;
         mode.fixed_ms = config.playout_fixed_target_ms;
-    } else if (!config.playout_adaptive_target) {
-        mode.fixed = true;
-        mode.legacy_four_slots = true;
     }
-    if (mode.fixed_ms > 0.0) {
+    if (mode.fixed) {
         // 这两个旋钮只服务自适应评估/起步抬升；固定毫秒模式下没有评估、也不抬起步，
-        // 显式配置了却在暗中失效是最糟的体验，启动期各警告一次。旧布尔（C ABI/GUI
-        // 的 4 槽兼容路径）保持既有静默语义，不新增日志噪声。
-        mode.startup_target_ignored = config.startup_target_explicit
-            || config.playout_startup_target_slots != 0;
+        // 显式配置了却在暗中失效是最糟的体验，启动期各警告一次。
+        mode.startup_target_ignored = config.startup_target_explicit;
         mode.test_force_hook_inert = config.playout_test_force_target_slots != 0;
     }
     return mode;
@@ -564,7 +520,7 @@ PlayoutFixedTargetGeometry resolve_playout_fixed_target_geometry(
     PlayoutFixedTargetGeometry geometry;
     if (!(config.playout_fixed_target_ms > 0.0)
         || !std::isfinite(config.playout_fixed_target_ms)) {
-        return geometry; // legacy 4 槽 / 自适应：槽数由旧的起步逻辑处理
+        return geometry; // 自适应：槽数由起步逻辑处理
     }
     // 唯一 fixed_ms → 槽换算点：向上取整守住"不低于请求值"。
     auto slots = aqua::audio::slots_for_ms_ceil(
@@ -621,9 +577,8 @@ bool ClientRuntime::start()
     {
         const auto target_mode = resolve_playout_target_mode(config_);
         if (target_mode.startup_target_ignored) {
-            log_warn_fmt("event=client.fixed_target_startup_ignored fixed_target_ms={:g} startup_target_ms={:g} startup_target_slots={} note=\"fixed target mode does not use the startup target; it only applies to the adaptive starting target\"",
-                target_mode.fixed_ms, config_.playout_startup_target_ms,
-                config_.playout_startup_target_slots);
+            log_warn_fmt("event=client.fixed_target_startup_ignored fixed_target_ms={:g} startup_target_ms={:g} note=\"fixed target mode does not use the startup target; it only applies to the adaptive starting target\"",
+                target_mode.fixed_ms, config_.playout_startup_target_ms);
         }
         if (target_mode.test_force_hook_inert) {
             log_warn_fmt("event=client.fixed_target_force_hook_ignored fixed_target_ms={:g} force_target_slots={} note=\"the forced-target test hook runs inside the adaptive evaluation, which fixed target mode skips\"",
@@ -638,14 +593,6 @@ bool ClientRuntime::start()
             aqua::log_quote(*playout_error));
         return fail("播放参数无效：" + *playout_error);
     }
-    if (config_.playout_capacity_slots != 0
-        && (config_.playout_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
-            || config_.playout_capacity_slots > config::PLAYOUT_MAX_CAPACITY_SLOTS)) {
-        log_error_fmt("event=client.config_rejected reason=capacity_slots_out_of_range min_slots={} max_slots={}",
-            config::PLAYOUT_MIN_CAPACITY_SLOTS, config::PLAYOUT_MAX_CAPACITY_SLOTS);
-        return fail("缓冲容量超出允许范围");
-    }
-
     if (config_.heartbeat_handshake_interval <= std::chrono::milliseconds(0)) {
         log_error_fmt("event=client.config_rejected reason=invalid_heartbeat_interval heartbeat_handshake_interval_ms={}",
             config_.heartbeat_handshake_interval.count());
@@ -653,9 +600,9 @@ bool ClientRuntime::start()
     }
 
     const auto pb_requested = config_.playback.route.endpoint_request();
-    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} capacity_slots_override={} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} output_device=\"{}\" device_buffer_frames={} playback_low_latency={} prefer_current={}",
+    log_debug_fmt("event=client.config server={} client_name=\"{}\" capacity_ms={:g} startup_target_ms={:g} heartbeat_handshake_interval_ms={} playback_route={} output_device=\"{}\" device_buffer_frames={} playback_low_latency={} prefer_current={}",
         aqua::net::format_host_port(config_.server_ip, config_.server_port), aqua::log_quote(config_.client_name),
-        config_.playout_capacity_ms, config_.playout_capacity_slots, config_.playout_startup_target_ms,
+        config_.playout_capacity_ms, config_.playout_startup_target_ms,
         config_.heartbeat_handshake_interval.count(),
         audio::audio_route_authority_name(config_.playback.route.authority),
         aqua::log_quote(pb_requested ? pb_requested->value() : std::string("system")),
@@ -759,7 +706,7 @@ bool ClientRuntime::start()
         frame_count_, frame_bytes_, playout_capacity_slots_);
     {
         // 请求是意图、回复是事实。放在 setup_playback 之后：此时毫秒容量已按会话
-        // F 换算成槽（之前读 playout_capacity_slots_ 只会得到 0）。
+        // F 换算成槽。
         const auto packet_us = connect_result_.packet_us != 0
             ? connect_result_.packet_us
             : audio::duration_us_for_frames(
@@ -1119,15 +1066,13 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
         return std::unexpected("无法创建音频解码器");
     }
     lead_trend_.reset();
-    // 毫秒口径 → 槽：*_slots 非 0 时是显式覆盖（C API），否则用毫秒值换算。
+    // 毫秒口径 → 槽：容量与起步 target 始终按会话 F 换算。
     // 换算结果随会话 ptime 变化（110ms 在 2ms 槽上是 55 槽、5ms 槽上是 22 槽），
     // 所以下面必须按换算后的槽值做边界检查。
-    const auto resolved_capacity_slots = config_.playout_capacity_slots != 0
-        ? config_.playout_capacity_slots
-        : aqua::audio::slots_for_ms(config_.playout_capacity_ms, frame_count, format.sample_rate);
-    const auto resolved_startup_target_slots = config_.playout_startup_target_slots != 0
-        ? config_.playout_startup_target_slots
-        : aqua::audio::slots_for_ms_ceil(config_.playout_startup_target_ms, frame_count, format.sample_rate);
+    const auto resolved_capacity_slots = aqua::audio::slots_for_ms(
+        config_.playout_capacity_ms, frame_count, format.sample_rate);
+    const auto resolved_startup_target_slots = aqua::audio::slots_for_ms_ceil(
+        config_.playout_startup_target_ms, frame_count, format.sample_rate);
     // 毫秒是权威单位，但一个槽值多少毫秒由会话 F 决定：4ms 容量在 Opus 10ms
     // 槽上只有 1 槽。换算后必须落在结构边界内，否则开局就会退化。
     if (resolved_capacity_slots < config::PLAYOUT_MIN_CAPACITY_SLOTS
@@ -1199,7 +1144,6 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
     //   - 固定毫秒：ceil(fixed_ms / 槽) 槽（slots_for_ms_ceil 守住"不低于请求值"），
     //     只受结构容量（capacity−1）约束；固定目标**不套** capacity×2/3 的产品比例，
     //     也不被几何地板抬高（低于地板只 warn，见下）。
-    //   - 旧固定 4 槽（C ABI/GUI 兼容）：历史值 + 同一条 2/3 钳制，行为逐位不变。
     //   - 自适应（默认）：max(startup, 几何地板 + 1)，钳到 2/3 上限（留抖动吸收）。
     const auto target_mode = resolve_playout_target_mode(config_);
     const auto fixed_geometry = resolve_playout_fixed_target_geometry(config_,
@@ -1208,10 +1152,7 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
         static_cast<std::uint32_t>(static_cast<double>(resolved_capacity_slots)
             * config::PLAYOUT_TARGET_CAPACITY_RATIO));
     std::uint32_t initial_target_slots = 0;
-    if (target_mode.legacy_four_slots) {
-        initial_target_slots = std::clamp(
-            config::PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS, 1u, target_cap);
-    } else if (target_mode.fixed) {
+    if (target_mode.fixed) {
         initial_target_slots = fixed_geometry.slots;
     } else {
         initial_target_slots = std::max(resolved_startup_target_slots,
@@ -1219,8 +1160,7 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
         initial_target_slots = std::clamp(initial_target_slots, 1u, target_cap);
     }
     if (target_mode.fixed) {
-        log_info_fmt("event=client.playout_fixed_target source={} fixed_target_ms={:g} fixed_target_slots={} t_max_ms={:.3f} max_target_slots={} initial_target_slots={}",
-            target_mode.legacy_four_slots ? "legacy_four_slots" : "ms",
+        log_info_fmt("event=client.playout_fixed_target source=ms fixed_target_ms={:g} fixed_target_slots={} t_max_ms={:.3f} max_target_slots={} initial_target_slots={}",
             target_mode.fixed_ms, initial_target_slots,
             static_cast<double>(max_target_slots) * packet_ms, max_target_slots,
             initial_target_slots);
@@ -1271,11 +1211,9 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
     audio::PlayoutPolicyConfig policy;
     policy.initial_target_ms = playout_initial_target_ms_;
     // 固定毫秒 target：把**已解析的槽数**交给策略，起步/prefill/reset 都直接用它，
-    // 避免 ms→槽 ceil 在浮点往返里漂成别的槽数。legacy 4 槽/自适应不写（走
-    // initial_target_ms 的既有路径，行为逐位不变）。
-    policy.fixed_initial_target_slots = (target_mode.fixed && !target_mode.legacy_four_slots)
-        ? initial_target_slots
-        : 0u;
+    // 避免 ms→槽 ceil 在浮点往返里漂成别的槽数。自适应不写（走 initial_target_ms
+    // 的既有路径，行为逐位不变）。
+    policy.fixed_initial_target_slots = target_mode.fixed ? initial_target_slots : 0u;
     policy.target_floor_ms = static_cast<double>(geometric_floor) * packet_ms;
     // 手工 target 硬下限（0 = 关闭，默认 → 策略行为逐位不变）。controller 在每次
     // 评估里把它并进 effective_floor，并在构造/reset/prefill 时抬起步 target。
@@ -1285,7 +1223,7 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
     //   --disable-concealment：全局关闭 PCM 渲染器与 Opus decode_plc
     //   --disable-splice ：关掉接缝淡化（身份路径 A/B）
     //   --stall-peak-cap-ms：毫秒口径，>=0（含 0 = 关闭）直接生效；
-    //   <0 时回退旧的槽口径（C ABI/GUI），保持旧前端行为不变
+    //   <0 时直接使用策略默认值
     policy.concealment = config_.playout_concealment;
     policy.splice = config_.playout_splice_enabled;
     policy.stall_cap_ms = resolve_playout_stall_cap_ms(config_, packet_ms);
@@ -1333,10 +1271,10 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
     }
     // estimator 与播放窗口同几何构造（timestamp_rate = sample_rate）。
     // controller 与 estimator 同寿（自适应开时）。
-    // stall 门在 Core 解析成最终毫秒值（--stall-threshold-ms；旧包周期
-    // 字段只服务 C ABI/GUI）：0 = 关检测（"stall 剔除到底有没有用"的唯一 A/B
-    // 手段），>0 = 精确门（不再套 15ms 下限），<0 = auto。峰值衰减速度决定
-    // "峰值记多久"（0 = 永久保持）。语义与极值含义见 playout_config.h。
+    // stall 门在 Core 解析成最终毫秒值（--stall-threshold-ms）：0 = 关检测
+    // （"stall 剔除到底有没有用"的唯一 A/B 手段），>0 = 精确门（不再套 15ms 下限），
+    // <0 = auto。峰值衰减速度决定"峰值记多久"（0 = 永久保持）。语义与极值含义见
+    // playout_config.h。
     const auto stall_gate = resolve_estimator_stall_gate(config_, packet_ms);
     if (stall_gate.below_floor) {
         // 显式门低于采集块成串间隔（实测 7~11ms）时只警告一次：正常发包的块间

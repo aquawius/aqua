@@ -454,7 +454,7 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         // 控制面日志：峰值刷新前→后必须可见，否则"峰值为什么挂这么久"
         // 只能靠倒推。threshold_ms 是权威口径；threshold_packets 纯展示
         // （按本流 packet_ms 现算，便于对照旧文档里的包周期经验值）；
-        // threshold_source = auto|exact|legacy_packets|disabled。
+        // threshold_source = auto|exact|disabled。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         const double peak_before_ms = stall_peak_ms_;
 #endif

@@ -180,9 +180,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             }
             config.request_opus_bitrate_kbps = result["request-opus-kbps"].as<std::uint32_t>();
         }
-        // 固定 target（毫秒权威口径）：0 = 自适应（默认）；>0 = 关闭自适应评估并把
-        // 起步/prefill/reset 固定到 ceil(ms/槽)。CLI **不再写**旧布尔
-        // playout_adaptive_target（那是 C ABI/GUI 的 4 槽兼容路径）。
+        // 固定 target（毫秒唯一口径）：0 = 自适应（默认）；>0 = 关闭自适应评估并把
+        // 起步/prefill/reset 固定到 ceil(ms/槽)。
         // 合法性由 Core 的 validate_playout_fixed_target 统一给出（有限 / >=0 /
         // 严格 < T_max）；连接期 Core 还会按会话实际几何再验一次。
         config.playout_fixed_target_ms = result["fixed-target-ms"].as<double>();
@@ -216,9 +215,8 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
             return ParseOutcome::Error;
         }
         // stall-peak-cap-ms / stall-decay-ms-per-s 不做区间检查：0 = 关闭该机制、负值 = 退回默认，
-        // 区间检查会把极值实验的唯一入口砍掉。stall 门是毫秒权威口径：<0 = auto、
+        // 区间检查会把极值实验的唯一入口砍掉。stall 门是毫秒唯一口径：<0 = auto、
         // 0 = 关检测、>0 = 精确物理门（不套 15ms 下限，低于 15ms 只警告不拒绝）。
-        // 旧包周期字段 estimator_stall_threshold_packets 只服务 C ABI/GUI，CLI 不写。
         config.playout_stall_peak_cap_ms = result["stall-peak-cap-ms"].as<double>();
         config.estimator_stall_peak_decay_ms_per_sec = result["stall-decay-ms-per-s"].as<double>();
         config.estimator_stall_threshold_ms = result["stall-threshold-ms"].as<double>();

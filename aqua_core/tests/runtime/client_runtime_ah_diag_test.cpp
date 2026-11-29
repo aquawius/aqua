@@ -55,7 +55,7 @@ constexpr std::uint32_t kF = 480;
 constexpr std::uint32_t kRate = 48000;
 constexpr std::uint32_t kPayloadBytes = kF * 2;
 constexpr std::uint32_t kSsrc = 0x5A5A5A5Au;
-constexpr std::uint32_t kCapacitySlots = 30; // 显式窗口：OOW 判据确定（不依赖默认 ms 推导）
+constexpr double kCapacityMs = 300.0; // 10ms 槽 × 30：OOW 判据确定（不依赖默认容量）
 
 std::uint64_t now_ns()
 {
@@ -225,7 +225,7 @@ runtime::ClientRuntimeConfig make_runtime_config(std::uint16_t port)
     cfg.server_port = port;
     cfg.client_name = "ah-diag-test";
     cfg.heartbeat_handshake_interval = 50ms; // 关联快速建立
-    cfg.playout_capacity_slots = kCapacitySlots;
+    cfg.playout_capacity_ms = kCapacityMs;
     // 确定性回调几何：480 帧/拍 → 几何地板 3 槽、初始 T=4 槽。
     cfg.playback.frames_per_buffer = kF;
     return cfg;

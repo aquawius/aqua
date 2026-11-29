@@ -32,30 +32,16 @@ const PlayoutNumericField kPlayoutNumericFields[] {
     { "playout_floor_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_floor_target_ms },
     { "playout_fixed_target_ms", &aqua::runtime::ClientRuntimeConfig::playout_fixed_target_ms },
     { "playout_stall_peak_cap_ms", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_ms },
-    { "playout_stall_peak_cap_slots", &aqua::runtime::ClientRuntimeConfig::playout_stall_peak_cap_slots },
     { "estimator_stall_peak_decay_ms_per_sec",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_peak_decay_ms_per_sec },
     { "estimator_stall_threshold_ms",
         &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_ms },
-    { "estimator_stall_threshold_packets",
-        &aqua::runtime::ClientRuntimeConfig::estimator_stall_threshold_packets },
     { "event_eval_stall_peak_ms",
         &aqua::runtime::ClientRuntimeConfig::event_eval_stall_peak_ms },
     { "playout_event_eval_min_interval_ms",
         &aqua::runtime::ClientRuntimeConfig::playout_event_eval_min_interval_ms },
     { "drop_audio_percent", &aqua::runtime::ClientRuntimeConfig::drop_audio_percent },
 };
-
-TEST(ClientRuntimeConfigTest, RejectsOversizedJitterBuffer)
-{
-    asio::io_context io;
-    auto cfg = make_valid_config();
-    cfg.playout_capacity_slots = aqua::config::PLAYOUT_MAX_CAPACITY_SLOTS + 1;
-
-    aqua::runtime::ClientRuntime runtime(io, cfg);
-    EXPECT_FALSE(runtime.start());
-    EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
-}
 
 TEST(ClientRuntimeConfigTest, RejectsInvalidServerAddress)
 {
@@ -235,27 +221,6 @@ TEST(ClientRuntimeConfigTest, FloorTargetValidatorRejectsInvalidAndAtOrAboveTMax
     EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
 }
 
-// 连接期精确几何：capacity 55 槽 × 2ms = 110ms，headroom 20ms 折 10 槽，
-// T_max = 45 槽 × 2ms = 90ms。floor 必须严格小于它；这里是 Core 在
-// configure_playback 里做的那次校验的单一实现。
-TEST(ClientRuntimeConfigTest, ExplicitSlotsDeferTargetCeilingUntilSessionGeometryIsKnown)
-{
-    auto cfg = make_valid_config();
-    cfg.playout_capacity_slots = 200;
-    cfg.playout_capacity_ms = 110.0;
-    cfg.playout_fixed_target_ms = 100.0;
-    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg).has_value());
-    EXPECT_FALSE(aqua::runtime::validate_playout_fixed_target(cfg, 200, 2.0).has_value());
-
-    cfg.playout_fixed_target_ms = 0.0;
-    cfg.playout_floor_target_ms = 100.0;
-    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg).has_value());
-    EXPECT_FALSE(aqua::runtime::validate_playout_floor_target(cfg, 200, 2.0).has_value());
-
-    cfg.playout_floor_target_ms = 380.0;
-    EXPECT_TRUE(aqua::runtime::validate_playout_floor_target(cfg, 200, 2.0).has_value());
-}
-
 TEST(ClientRuntimeConfigTest, FloorTargetValidatorUsesExactSessionGeometry)
 {
     auto cfg = make_valid_config();
@@ -375,19 +340,11 @@ TEST(ClientRuntimeConfigTest, FixedAndFloorTargetsAreMutuallyExclusive)
     EXPECT_NE(error->find("playout_floor_target_ms"), std::string::npos) << *error;
     EXPECT_NE(error->find("fixed target"), std::string::npos) << *error;
 
-    // 旧布尔固定模式（C ABI/GUI 的 4 槽路径）同样不评估 floor：一并拒绝。
-    auto legacy = make_valid_config();
-    legacy.playout_adaptive_target = false;
-    legacy.playout_floor_target_ms = 20.0;
-    EXPECT_TRUE(aqua::runtime::validate_client_playout_config(legacy).has_value());
-
     // 只有其中一个时合法。
     cfg.playout_floor_target_ms = 0.0;
     EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
-    legacy.playout_adaptive_target = true;
-    legacy.playout_floor_target_ms = 0.0;
-    legacy.playout_fixed_target_ms = 20.0;
-    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(legacy).has_value());
+    cfg.playout_fixed_target_ms = 0.0;
+    EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
 }
 
 // start() 侧端到端：非法固定 target 在碰设备/网络前拒绝，状态回 Stopped。
@@ -413,42 +370,23 @@ TEST(ClientRuntimeConfigTest, StartRejectsInvalidFixedTarget)
     EXPECT_EQ(runtime.state(), aqua::runtime::RuntimeState::Stopped);
 }
 
-// target 模式解析（Core 单一实现）：毫秒字段是权威；旧布尔只表达历史 4 槽；
+// target 模式解析（Core 单一实现）：fixed target 只由毫秒字段 >0 决定；
 // 固定模式下 startup target 与 test-only 强制槽钩子的"将被忽略"标记置位。
-TEST(ClientRuntimeConfigTest, TargetModeResolutionIsMillisecondsAuthoritative)
+TEST(ClientRuntimeConfigTest, TargetModeResolutionIsMillisecondsOnly)
 {
     auto cfg = make_valid_config();
     auto mode = aqua::runtime::resolve_playout_target_mode(cfg);
     EXPECT_FALSE(mode.fixed) << "默认自适应";
-    EXPECT_FALSE(mode.legacy_four_slots);
     EXPECT_DOUBLE_EQ(mode.fixed_ms, 0.0);
     EXPECT_FALSE(mode.startup_target_ignored);
     EXPECT_FALSE(mode.test_force_hook_inert);
     EXPECT_TRUE(aqua::runtime::playout_target_is_adaptive(cfg));
 
-    // 毫秒固定：fixed/legacy 互斥，CLI 的默认布尔保持 true。
     cfg.playout_fixed_target_ms = 20.0;
     mode = aqua::runtime::resolve_playout_target_mode(cfg);
     EXPECT_TRUE(mode.fixed);
-    EXPECT_FALSE(mode.legacy_four_slots);
     EXPECT_DOUBLE_EQ(mode.fixed_ms, 20.0);
     EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(cfg));
-
-    // 旧布尔 false + 毫秒 0：历史固定 4 槽（C ABI `jb_fixed_target != 0`）。
-    auto legacy = make_valid_config();
-    legacy.playout_adaptive_target = false;
-    mode = aqua::runtime::resolve_playout_target_mode(legacy);
-    EXPECT_TRUE(mode.fixed);
-    EXPECT_TRUE(mode.legacy_four_slots);
-    EXPECT_DOUBLE_EQ(mode.fixed_ms, 0.0);
-    EXPECT_FALSE(aqua::runtime::playout_target_is_adaptive(legacy));
-
-    // 毫秒字段压过旧布尔（CLI 写毫秒，C ABI/GUI 写布尔）。
-    legacy.playout_fixed_target_ms = 15.0;
-    mode = aqua::runtime::resolve_playout_target_mode(legacy);
-    EXPECT_TRUE(mode.fixed);
-    EXPECT_FALSE(mode.legacy_four_slots);
-    EXPECT_DOUBLE_EQ(mode.fixed_ms, 15.0);
 
     // 固定模式下 startup target 显式配置 / 强制槽钩子 = 启动期 warn 的依据。
     cfg.startup_target_explicit = true;
@@ -500,14 +438,9 @@ TEST(ClientRuntimeConfigTest, FixedTargetGeometryUsesCeilAndStructuralCapacityOn
                   .slots,
         7u);
 
-    // 0 = 自适应 / 旧 4 槽模式：不产生 fixed 槽数（走旧路径）。
+    // 0 = 自适应：不产生 fixed 槽数。
     cfg.playout_fixed_target_ms = 0.0;
     EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(cfg, kFrames, kRate, 3, 55)
-                  .slots,
-        0u);
-    auto legacy = make_valid_config();
-    legacy.playout_adaptive_target = false;
-    EXPECT_EQ(aqua::runtime::resolve_playout_fixed_target_geometry(legacy, kFrames, kRate, 3, 55)
                   .slots,
         0u);
 }
@@ -524,7 +457,6 @@ TEST(ClientRuntimeConfigTest, ZeroFixedTargetIsBitIdenticalToAdaptiveBaseline)
     const auto baseline_mode = aqua::runtime::resolve_playout_target_mode(baseline);
     const auto zero_mode = aqua::runtime::resolve_playout_target_mode(explicit_zero);
     EXPECT_EQ(baseline_mode.fixed, zero_mode.fixed);
-    EXPECT_EQ(baseline_mode.legacy_four_slots, zero_mode.legacy_four_slots);
     EXPECT_DOUBLE_EQ(baseline_mode.fixed_ms, zero_mode.fixed_ms);
     EXPECT_EQ(aqua::runtime::playout_target_is_adaptive(baseline),
         aqua::runtime::playout_target_is_adaptive(explicit_zero));
@@ -552,10 +484,8 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentin
     cfg.playout_startup_target_ms = 22.0;
     cfg.playout_floor_target_ms = 20.0;
     cfg.playout_stall_peak_cap_ms = 0.0; // 0 = 关闭 stall 峰值项
-    cfg.playout_stall_peak_cap_slots = -1.0; // 旧槽口径：回落策略默认
     cfg.estimator_stall_peak_decay_ms_per_sec = 0.0; // 0 = 峰值永久保持
     cfg.estimator_stall_threshold_ms = 0.0; // 0 = 关检测
-    cfg.estimator_stall_threshold_packets = 0.0; // 旧包周期字段 0 也保持原义（合法）
     cfg.event_eval_stall_peak_ms = 0.0; // 0 = 关闭事件触发
     cfg.playout_event_eval_min_interval_ms = 0.0; // 阈值 0 时间隔可任意（含 0）
     cfg.drop_audio_percent = 100.0;
@@ -564,7 +494,6 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorAcceptsDefaultsAndDocumentedSentin
     cfg.playout_stall_peak_cap_ms = -5.0; // <0 = 策略默认
     cfg.estimator_stall_peak_decay_ms_per_sec = -1.0; // <0 = 策略默认
     cfg.estimator_stall_threshold_ms = -5.0; // <0 = auto 哨兵
-    cfg.estimator_stall_threshold_packets = -1.0; // 旧口径 <0 = auto（合法）
     cfg.drop_audio_percent = 0.0;
     EXPECT_FALSE(aqua::runtime::validate_client_playout_config(cfg).has_value());
 }
@@ -575,7 +504,6 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverAutoScalesWithPacketDura
 {
     auto cfg = make_valid_config();
     EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_ms, -1.0) << "默认 auto 哨兵";
-    EXPECT_DOUBLE_EQ(cfg.estimator_stall_threshold_packets, 5.0) << "旧字段默认值";
 
     struct Case {
         double packet_ms;
@@ -611,7 +539,6 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverExplicitMillisecondsWin)
     for (const double ms : { 0.0, 10.0, 15.0, 50.0 }) {
         SCOPED_TRACE(ms);
         cfg.estimator_stall_threshold_ms = ms;
-        cfg.estimator_stall_threshold_packets = 12.0; // 显式毫秒必须压过旧字段
         const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
         EXPECT_DOUBLE_EQ(gate.threshold_ms, ms);
         EXPECT_EQ(gate.source, ms > 0.0 ? aqua::audio::EstimatorStallGateSource::Exact
@@ -623,41 +550,23 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverExplicitMillisecondsWin)
     }
 }
 
-// auto 哨兵（<0）下回退 C ABI/GUI 的旧包周期字段，保持其原语义：
-// >0 且非默认 = max(packets × packet_ms, 15ms)；0 = 关；其余 = auto。
-// 旧字段默认 5.0 与 auto 公式等价，所以未配置前端行为不变。
-TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverFallsBackToLegacyPackets)
+// stall cap 只认毫秒：任意负值直接取策略默认，0 = 关闭，正值原样保留。
+TEST(ClientRuntimeConfigTest, StallCapResolverUsesMillisecondsAndPolicyDefault)
 {
     auto cfg = make_valid_config();
-    cfg.estimator_stall_threshold_packets = 12.0;
-    auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
-    EXPECT_DOUBLE_EQ(gate.threshold_ms, 24.0);
-    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::LegacyPackets);
-    EXPECT_FALSE(gate.below_floor);
-    EXPECT_DOUBLE_EQ(
-        aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 5.0), 60.0);
-
-    // 旧口径同样套 15ms 地板：3 包 @2ms = 6ms → 15ms。
-    cfg.estimator_stall_threshold_packets = 3.0;
-    EXPECT_DOUBLE_EQ(aqua::runtime::resolve_estimator_stall_threshold_ms(cfg, 2.0), 15.0);
-
-    // 0 = 关检测（旧 GUI 显式关的语义；预设通常先把 0 归一到 5）。
-    cfg.estimator_stall_threshold_packets = 0.0;
-    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
-    EXPECT_DOUBLE_EQ(gate.threshold_ms, 0.0);
-    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Disabled);
-
-    // <0 = auto。
-    cfg.estimator_stall_threshold_packets = -1.0;
-    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
-    EXPECT_DOUBLE_EQ(gate.threshold_ms, 15.0);
-    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Auto);
-
-    // 默认 5.0 走 auto（公式等价），而不是 legacy 分支。
-    cfg.estimator_stall_threshold_packets = 5.0;
-    gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 5.0);
-    EXPECT_DOUBLE_EQ(gate.threshold_ms, 25.0);
-    EXPECT_EQ(gate.source, aqua::audio::EstimatorStallGateSource::Auto);
+    for (const double packet_ms : { 2.0, 5.0, 10.0 }) {
+        SCOPED_TRACE(packet_ms);
+        cfg.playout_stall_peak_cap_ms = -1.0;
+        EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, packet_ms),
+            aqua::audio::PlayoutPolicyConfig { }.stall_cap_ms);
+        cfg.playout_stall_peak_cap_ms = -5.0;
+        EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, packet_ms),
+            aqua::audio::PlayoutPolicyConfig { }.stall_cap_ms);
+        cfg.playout_stall_peak_cap_ms = 0.0;
+        EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, packet_ms), 0.0);
+        cfg.playout_stall_peak_cap_ms = 12.0;
+        EXPECT_DOUBLE_EQ(aqua::runtime::resolve_playout_stall_cap_ms(cfg, packet_ms), 12.0);
+    }
 }
 
 // 每个暴露字段的非有限值都必须在 Core 被拒（C API / JNI / GUI 不经过 CLI）。
