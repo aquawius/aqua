@@ -15,6 +15,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/config/audio_config.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -190,6 +191,26 @@ inline void signal_start_state(
         state->completed = true;
     }
     state->cv.notify_one();
+}
+
+inline void finalize_audio_thread_failure(const std::shared_ptr<StreamStartState>& start_state,
+    std::atomic<bool>& running, std::atomic<AudioError>& pending_error,
+    HANDLE error_event) noexcept
+{
+    bool startup_pending = false;
+    {
+        std::lock_guard lock(start_state->mutex);
+        startup_pending = !start_state->completed;
+    }
+    if (startup_pending) {
+        signal_start_state(start_state, AudioError::BackendFailed);
+        return;
+    }
+    running.store(false, std::memory_order_release);
+    pending_error.store(AudioError::BackendFailed, std::memory_order_release);
+    if (error_event != nullptr) {
+        ::SetEvent(error_event);
+    }
 }
 
 // 启动握手的等待上限。

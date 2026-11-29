@@ -391,36 +391,12 @@ void WasapiAudioCapture::audio_thread_main(
         audio_thread_main_impl(std::move(device_id), std::move(config), start_state);
     } catch (const std::exception& e) {
         log_error_fmt("event=capture.error backend=wasapi thread=audio err=\"{}\"", aqua::log_quote(format_exception_message(e)));
-        bool startup_pending = false;
-        {
-            std::lock_guard lock(start_state->mutex);
-            startup_pending = !start_state->completed;
-        }
-        if (startup_pending) {
-            signal_start_state(start_state, AudioError::BackendFailed);
-        } else {
-            running_.store(false, std::memory_order_release);
-            pending_error_.store(AudioError::BackendFailed, std::memory_order_release);
-            if (error_event_ != nullptr) {
-                ::SetEvent(error_event_);
-            }
-        }
+        finalize_audio_thread_failure(
+            start_state, running_, pending_error_, error_event_);
     } catch (...) {
         log_error("event=capture.error backend=wasapi thread=audio reason=unknown_exception");
-        bool startup_pending = false;
-        {
-            std::lock_guard lock(start_state->mutex);
-            startup_pending = !start_state->completed;
-        }
-        if (startup_pending) {
-            signal_start_state(start_state, AudioError::BackendFailed);
-        } else {
-            running_.store(false, std::memory_order_release);
-            pending_error_.store(AudioError::BackendFailed, std::memory_order_release);
-            if (error_event_ != nullptr) {
-                ::SetEvent(error_event_);
-            }
-        }
+        finalize_audio_thread_failure(
+            start_state, running_, pending_error_, error_event_);
     }
 }
 

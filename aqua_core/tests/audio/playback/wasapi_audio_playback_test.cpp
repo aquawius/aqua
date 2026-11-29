@@ -662,6 +662,52 @@ TEST(WasapiAudioPlaybackTest, EndpointPaddingWriteFollowsContract)
 }
 
 
+TEST(WasapiLifecycleTest, StartupFailureOnlyCompletesHandshake)
+{
+    using aqua::audio::AudioError;
+    using aqua::audio::wasapi::StreamStartState;
+    using aqua::audio::wasapi::finalize_audio_thread_failure;
+
+    auto start = std::make_shared<StreamStartState>();
+    start->result = AudioError::None;
+    std::atomic<bool> running { true };
+    std::atomic<AudioError> pending_error { AudioError::None };
+    aqua::audio::wasapi::ScopedHandle event(
+        ::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    ASSERT_TRUE(static_cast<bool>(event));
+
+    finalize_audio_thread_failure(start, running, pending_error, event.get());
+
+    EXPECT_TRUE(start->completed);
+    EXPECT_EQ(start->result, AudioError::BackendFailed);
+    EXPECT_TRUE(running.load(std::memory_order_acquire));
+    EXPECT_EQ(pending_error.load(std::memory_order_acquire), AudioError::None);
+    EXPECT_EQ(::WaitForSingleObject(event.get(), 0), WAIT_TIMEOUT);
+}
+
+TEST(WasapiLifecycleTest, RuntimeFailureStopsAndSignalsEvent)
+{
+    using aqua::audio::AudioError;
+    using aqua::audio::wasapi::StreamStartState;
+    using aqua::audio::wasapi::finalize_audio_thread_failure;
+
+    auto start = std::make_shared<StreamStartState>();
+    start->completed = true;
+    start->result = AudioError::None;
+    std::atomic<bool> running { true };
+    std::atomic<AudioError> pending_error { AudioError::None };
+    aqua::audio::wasapi::ScopedHandle event(
+        ::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    ASSERT_TRUE(static_cast<bool>(event));
+
+    finalize_audio_thread_failure(start, running, pending_error, event.get());
+
+    EXPECT_FALSE(running.load(std::memory_order_acquire));
+    EXPECT_EQ(pending_error.load(std::memory_order_acquire), AudioError::BackendFailed);
+    EXPECT_EQ(start->result, AudioError::None);
+    EXPECT_EQ(::WaitForSingleObject(event.get(), 0), WAIT_OBJECT_0);
+}
+
 // ---- MMCSS 两级降级链（wasapi_lifecycle.h 的 ScopedMmcssTask）----
 // 本机无法自然构造 MMCSS 注册失败，所以注入假注册器覆盖三条路径。断言的重点是
 // **调用顺序**：只断言最终 outcome() 的话，一个"只注册首选档、失败即放弃"的实现也
