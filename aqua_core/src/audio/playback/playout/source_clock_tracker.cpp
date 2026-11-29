@@ -1,6 +1,7 @@
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 
 #include "aqua/audio/playback/playout/playout_config.h"
+#include "aqua/util/rtp_counter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,22 +18,12 @@ SourceClockTracker::SourceClockTracker(std::uint32_t nominal_rate_hz) noexcept
 
 std::uint64_t SourceClockTracker::unwrap_ts(std::uint32_t raw) noexcept
 {
-    constexpr std::uint64_t kPeriod = 0x1'0000'0000ull;
-    constexpr std::uint32_t kHalf = 0x8000'0000u;
     if (!have_ts_ext_) {
         have_ts_ext_ = true;
         last_ts_ext_ = raw;
         return raw;
     }
-    const std::uint64_t base = (last_ts_ext_ & ~(kPeriod - 1)) | raw;
-    const auto last_raw = static_cast<std::uint32_t>(last_ts_ext_ & (kPeriod - 1));
-    std::uint64_t ext = base;
-    if (raw < last_raw && static_cast<std::uint32_t>(last_raw - raw) > kHalf) {
-        ext = base + kPeriod; // 前向回绕
-    } else if (raw > last_raw && static_cast<std::uint32_t>(raw - last_raw) > kHalf
-               && base >= kPeriod) {
-        ext = base - kPeriod; // 回绕边界附近的迟到乱序
-    }
+    const auto ext = util::extend_rtp_timestamp(last_ts_ext_, raw);
     // 基准只前进：迟到包不得把它写小（与 FrameAssembler 同纪律）。
     if (ext > last_ts_ext_) {
         last_ts_ext_ = ext;

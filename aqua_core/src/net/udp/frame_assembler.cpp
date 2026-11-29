@@ -1,36 +1,12 @@
 #include "aqua/net/udp/frame_assembler.h"
 
 #include "aqua/config/network_config.h"
+#include "aqua/util/rtp_counter.h"
 
 #include <algorithm>
 #include <cstring>
 
 namespace aqua::net {
-namespace {
-
-    // 32 位 timestamp 展开，算法与 extend_rtp_sequence 相同（半窗 0x80000000）。
-    // 媒体时钟每帧前进 frame_count，回绕前足够判出方向。
-    [[nodiscard]] std::uint64_t extend_rtp_timestamp(
-        std::optional<std::uint64_t> last_ext, std::uint32_t raw) noexcept
-    {
-        constexpr std::uint64_t kPeriod = 0x1'0000'0000ull;
-        constexpr std::uint32_t kHalf = 0x8000'0000u;
-        if (!last_ext.has_value()) {
-            return raw;
-        }
-        const std::uint64_t base = (*last_ext & ~(kPeriod - 1)) | raw;
-        const auto last_raw = static_cast<std::uint32_t>(*last_ext & (kPeriod - 1));
-        if (raw < last_raw && static_cast<std::uint32_t>(last_raw - raw) > kHalf) {
-            return base + kPeriod; // 前向回绕
-        }
-        if (raw > last_raw && static_cast<std::uint32_t>(raw - last_raw) > kHalf
-            && base >= kPeriod) {
-            return base - kPeriod;
-        }
-        return base;
-    }
-
-} // namespace
 
 FrameAssembler::FrameAssembler(const FrameAssemblerConfig& config)
     : config_(config)
@@ -108,7 +84,7 @@ bool FrameAssembler::mark_received(Slot& slot, std::uint8_t index) noexcept
 std::optional<FrameAssembler::FramePosition> FrameAssembler::frame_position_for(
     std::uint32_t timestamp) noexcept
 {
-    const std::uint64_t ext = extend_rtp_timestamp(last_timestamp_ext_, timestamp);
+    const std::uint64_t ext = util::extend_rtp_timestamp(last_timestamp_ext_, timestamp);
     // 展开基准只前进：迟到包不得把它写小。否则回绕边界附近的一个迟到包会让
     // **下一帧**失去周期信息（raw 看起来只是小倒退），被映射到错误的周期。
     if (!last_timestamp_ext_.has_value() || ext > *last_timestamp_ext_) {
