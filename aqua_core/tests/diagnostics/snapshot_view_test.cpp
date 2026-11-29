@@ -95,6 +95,17 @@ TEST(SnapshotViewServerTest, StateBlockIncludesUdpPort)
     EXPECT_NE(rendered.find("udp_port=9000"), std::string::npos);
 }
 
+TEST(SnapshotViewDiagnosticFormatTest, ClientAndServerStateRenderSchemaV1)
+{
+    ClientDiagnosticsSnapshot client { };
+    ClientSnapshotView client_view;
+    EXPECT_NE(client_view.render_state(client).find("diag_format=1"), std::string::npos);
+
+    ServerDiagnosticsSnapshot server { };
+    ServerSnapshotView server_view(AudioCaptureSource::OUTPUT_LOOPBACK);
+    EXPECT_NE(server_view.render_state(server, 50000).find("diag_format=1"), std::string::npos);
+}
+
 // capture 1s 行必须渲染时间线空洞（此前只有快照字段，1s 行看不到）：
 // timeline_gap_ms = CaptureTimeline 按 QPC 补进时间戳的空洞时长；
 // timeline_skipped_frames = 同一事件跳过的采样帧数。与 resume_gap_frames 不同源，不能相加。

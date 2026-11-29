@@ -23,7 +23,7 @@ class AquaDiagnostics(
     val playout: AquaPlayoutDiag,
     val ledger: AquaLedgerDiag,
 ) {
-    /** 五组都通过长度校验才可用（旧 core + 新 UI 时显示“正在收集数据”）。 */
+    /** 五组都通过严格长度与字段数校验才可用。 */
     val isUsable: Boolean
         get() = stateGroup.isUsable && stream.isUsable && net.isUsable &&
             playout.isUsable && ledger.isUsable

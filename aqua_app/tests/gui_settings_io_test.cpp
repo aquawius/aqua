@@ -348,21 +348,22 @@ protected:
         remove_tree(root_);
     }
 
-    void write_capture_settings(int saved_source)
+    void write_text(std::string_view value)
     {
-        const std::string text = "capture_source=" + std::to_string(saved_source)
-            + "\npin_device=1\npinned_device_id=saved-device\n";
         std::string error;
         ASSERT_TRUE(aqua::gui::write_settings_atomic(
-            aqua::gui::settings_file_path("aqua-server"), text, &error)) << error;
+            aqua::gui::settings_file_path("aqua-server"), std::string(value), &error)) << error;
+    }
+
+    void write_capture_settings(int saved_source)
+    {
+        write_text("settings_version=1\ncapture_source=" + std::to_string(saved_source)
+            + "\npin_device=1\npinned_device_id=saved-device\n");
     }
 
     void write_log_capacity(std::string_view value)
     {
-        const std::string text = "log_capacity=" + std::string(value) + "\n";
-        std::string error;
-        ASSERT_TRUE(aqua::gui::write_settings_atomic(
-            aqua::gui::settings_file_path("aqua-server"), text, &error)) << error;
+        write_text("settings_version=1\nlog_capacity=" + std::string(value) + "\n");
     }
 
     static std::filesystem::path root_;
@@ -472,7 +473,7 @@ TEST_F(ServerSettingsPersistenceTest, MissingLogCapacityUsesServerDefault)
     using aqua::gui::ServerUiState;
     using aqua::runtime::ServerRuntimeConfig;
 
-    write_capture_settings(0); // 旧配置：没有 log_capacity
+    write_text("settings_version=1\n");
     ServerUiState state;
     state.log_capacity = 7777;
     ServerRuntimeConfig cli;
@@ -481,6 +482,39 @@ TEST_F(ServerSettingsPersistenceTest, MissingLogCapacityUsesServerDefault)
 
     EXPECT_EQ(state.log_capacity, 2000);
     EXPECT_EQ(aqua::gui::kLogCapacityDefault, 2000);
+}
+
+TEST_F(ServerSettingsPersistenceTest, SaveWritesSchemaV1)
+{
+    aqua::gui::ServerUiState state;
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    EXPECT_NE(read_file(aqua::gui::settings_file_path("aqua-server"))
+                  .find("settings_version=1\n"),
+        std::string::npos);
+}
+
+TEST_F(ServerSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
+{
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    const std::string saved = "udp_port=50123\ncapture_source=1\npin_device=1\n"
+        "pinned_device_id=saved-device\nlog_capacity=9000\nlog_file=saved.log\n";
+    for (const std::string& version : { std::string {}, std::string("settings_version=0\n"),
+             std::string("settings_version=2\n"), std::string("settings_version=3\n"),
+             std::string("settings_version=4\n"), std::string("settings_version=invalid\n") }) {
+        write_text(version + saved);
+        ServerUiState state;
+        ServerRuntimeConfig cli;
+        aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+        EXPECT_EQ(std::string(state.udp_port),
+            std::to_string(aqua::config::DEFAULT_UDP_PORT)) << version;
+        EXPECT_EQ(state.capture_source, 0) << version;
+        EXPECT_FALSE(state.pin_device) << version;
+        EXPECT_TRUE(state.pinned_device_id.empty()) << version;
+        EXPECT_EQ(state.log_capacity, aqua::gui::kLogCapacityDefault) << version;
+        EXPECT_TRUE(aqua::gui::server_log_file_setting().empty()) << version;
+    }
 }
 
 TEST_F(ServerSettingsPersistenceTest, LogCapacityRoundTrip)

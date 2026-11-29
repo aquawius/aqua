@@ -74,12 +74,16 @@ protected:
         remove_tree(root_);
     }
 
-    void write_capacity(std::string_view value)
+    void write_text(std::string_view value)
     {
-        const std::string text = "log_capacity=" + std::string(value) + "\n";
         std::string error;
         ASSERT_TRUE(aqua::gui::write_settings_atomic(
-            aqua::gui::settings_file_path("aqua-client"), text, &error)) << error;
+            aqua::gui::settings_file_path("aqua-client"), std::string(value), &error)) << error;
+    }
+
+    void write_capacity(std::string_view value)
+    {
+        write_text("settings_version=1\nlog_capacity=" + std::string(value) + "\n");
     }
 
     static std::string read_file()
@@ -104,14 +108,47 @@ std::unique_ptr<ScopedEnvironment> ClientSettingsPersistenceTest::environment_;
 
 TEST_F(ClientSettingsPersistenceTest, MissingLogCapacityUsesSharedDefault)
 {
-    std::string error;
-    ASSERT_TRUE(aqua::gui::write_settings_atomic(
-        aqua::gui::settings_file_path("aqua-client"), "theme=0\n", &error)) << error;
+    write_text("settings_version=1\n");
 
     aqua::gui::UiState state;
     state.log_capacity = 7777;
     aqua::gui::load_settings(state);
     EXPECT_EQ(state.log_capacity, aqua::gui::kLogCapacityDefault);
+}
+
+TEST_F(ClientSettingsPersistenceTest, SaveWritesSchemaV1)
+{
+    aqua::gui::UiState state;
+    ASSERT_TRUE(aqua::gui::save_settings(state));
+    EXPECT_NE(read_file().find("settings_version=1\n"), std::string::npos);
+}
+
+TEST_F(ClientSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
+{
+    const std::string saved = "server_ip=192.0.2.50\npreset=8\n"
+        "playout_concealment=0\nplayout_splice=0\nlog_capacity=9000\n";
+    for (const std::string& version : { std::string {}, std::string("settings_version=0\n"),
+             std::string("settings_version=2\n"), std::string("settings_version=3\n"),
+             std::string("settings_version=4\n"), std::string("settings_version=invalid\n") }) {
+        write_text(version + saved);
+        aqua::gui::UiState state;
+        aqua::gui::load_settings(state);
+        EXPECT_EQ(std::string(state.server_ip), aqua::config::DEFAULT_SERVER_IP) << version;
+        EXPECT_EQ(state.preset_index, 2) << version;
+        EXPECT_TRUE(state.playout_concealment) << version;
+        EXPECT_TRUE(state.playout_splice) << version;
+        EXPECT_EQ(state.log_capacity, aqua::gui::kLogCapacityDefault) << version;
+    }
+}
+
+TEST_F(ClientSettingsPersistenceTest, SchemaV1DoesNotUseLegacyPresetOrPlayoutFallbacks)
+{
+    write_text("settings_version=1\npreset=8\njb_conceal=0\njb_splice=0\n");
+    aqua::gui::UiState state;
+    aqua::gui::load_settings(state);
+    EXPECT_EQ(state.preset_index, 8);
+    EXPECT_TRUE(state.playout_concealment);
+    EXPECT_TRUE(state.playout_splice);
 }
 
 TEST_F(ClientSettingsPersistenceTest, LogCapacityClampsLoadBoundaries)

@@ -148,7 +148,7 @@ const char* aqua_audio_error_name(int error) AQUA_C_API_NOEXCEPT;
 // ---- 配置 ----
 
 // 结构体契约版本。与 aqua_client_abi_version() 返回值一致。
-#define AQUA_CAPI_ABI_VERSION 3u
+#define AQUA_CAPI_ABI_VERSION 1u
 
 // 创建 client 的完整配置。所有字段显式给定，没有 zero-init 默认哨兵；
 // “策略默认值”只用于少数可选旋钮，并以负值显式表达（见字段注释）。

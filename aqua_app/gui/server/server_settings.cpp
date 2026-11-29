@@ -1,5 +1,6 @@
 #include "server_settings.h"
 
+#include "log_buffer.h"
 #include "server_ui_state.h"
 #include "settings_io.h"
 #include "ui_prefs.h"
@@ -21,6 +22,13 @@ namespace aqua::gui {
 namespace {
 
 constexpr const char* kAppId = "aqua-server";
+
+bool has_current_settings_version(const std::vector<SettingEntry>& entries)
+{
+    const std::string* value = find_setting(entries, "settings_version");
+    long version = 0;
+    return value != nullptr && parse_setting_int(*value, version) && version == 1;
+}
 
 void appendf(std::string& out, const char* fmt, ...)
 {
@@ -140,6 +148,9 @@ std::string server_data_dir()
 std::string server_log_file_setting()
 {
     const auto entries = read_settings(settings_file_path(kAppId));
+    if (!has_current_settings_version(entries)) {
+        return {};
+    }
     if (const std::string* v = find_setting(entries, "log_file"); v != nullptr) {
         return *v;
     }
@@ -160,6 +171,11 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     }
     const std::vector<SettingEntry> entries = read_settings(settings_file_path(kAppId));
     if (entries.empty()) {
+        return;
+    }
+    if (!has_current_settings_version(entries)) {
+        log_buffer().append(kLogWarn,
+            "settings: unsupported or missing settings_version; using defaults");
         return;
     }
     const auto find = [&entries](const char* key) -> const std::string* {
@@ -349,9 +365,7 @@ bool save_server_settings(ServerUiState& s)
     std::string text;
     text.reserve(768);
     appendf(text, "# aqua_server_gui settings (auto-generated; safe to edit by hand)\n");
-    // 3 = GUI 打包参数全面改为毫秒（F 不再持久化）。读取端当前不按版本分支——
-    // 旧 packet_frames 键直接忽略；保留这一行只为将来需要判代际时有据可依。
-    appendf(text, "settings_version=3\n");
+    appendf(text, "settings_version=1\n");
     appendf(text, "theme=%d\n", static_cast<int>(s.theme));
     appendf(text, "density=%d\n", static_cast<int>(s.density));
     appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));

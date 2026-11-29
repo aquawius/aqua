@@ -6,12 +6,13 @@ import kotlin.math.roundToInt
 /**
  * 应用偏好的读写（单一 schema）。
  *
- * 旧版播放窗口的槽位键（`jb_*`）与 `config_version` 已随 C API 代际切换删除；
- * 连接身份与应用设置的旧键只做一次性回退读取。读取全部走容错类型转换，
- * 手改坏类型不会让 App 启动崩溃。
+ * 只接受 `config_version=1`；缺失或版本不匹配时全部使用默认值，不迁移旧键。
+ * 读取全部走容错类型转换，手改坏类型不会让 App 启动崩溃。
  */
 object SettingsStore {
     const val PREFS_NAME = "aqua"
+    const val CONFIG_VERSION = 1
+    const val KEY_CONFIG_VERSION = "config_version"
 
     const val KEY_SERVER_IP = "server_ip"
     const val KEY_SERVER_PORT = "server_port"
@@ -62,21 +63,42 @@ object SettingsStore {
         val keepScreenOn: Boolean,
         val allowSimultaneousPlayback: Boolean,
         val lowLatency: Boolean,
+        val configVersionCurrent: Boolean,
+    )
+
+    private fun defaults(defaultClientName: String) = Stored(
+        serverIp = DEFAULT_SERVER_IP,
+        serverPort = DEFAULT_SERVER_PORT,
+        clientName = AquaController.truncateJniUtf8(
+            defaultClientName,
+            AquaController.CORE_MAX_CLIENT_NAME_BYTES,
+        ),
+        udpPortOverride = "",
+        logLevel = -1,
+        stream = StreamSettings(),
+        playback = PlaybackPreset.DEFAULT.applyTo(PlaybackSettings()),
+        preset = PlaybackPreset.DEFAULT,
+        custom = false,
+        autoReconnect = false,
+        keepScreenOn = false,
+        allowSimultaneousPlayback = false,
+        lowLatency = true,
+        configVersionCurrent = false,
     )
 
     fun load(prefs: SharedPreferences, defaultClientName: String): Stored {
         // 容错读取：类型不符 / 手改坏值返回 fallback，而不是抛 ClassCastException。
         val all = prefs.all
+        if ((all[KEY_CONFIG_VERSION] as? Int) != CONFIG_VERSION) {
+            return defaults(defaultClientName)
+        }
         fun raw(key: String): Any? = all[key]
 
-        fun text(key: String, fallback: String, legacy: String? = null): String {
-            (raw(key) as? String)?.let { return it }
-            if (legacy != null) (raw(legacy) as? String)?.let { return it }
-            return fallback
-        }
+        fun text(key: String, fallback: String): String =
+            (raw(key) as? String) ?: fallback
 
-        fun number(key: String, fallback: Int, legacy: String? = null): Int {
-            val value = raw(key) ?: legacy?.let(::raw) ?: return fallback
+        fun number(key: String, fallback: Int): Int {
+            val value = raw(key) ?: return fallback
             return when (value) {
                 is Int -> value
                 is Long -> value.toInt()
@@ -87,8 +109,8 @@ object SettingsStore {
             }
         }
 
-        fun flag(key: String, fallback: Boolean, legacy: String? = null): Boolean {
-            val value = raw(key) ?: legacy?.let(::raw) ?: return fallback
+        fun flag(key: String, fallback: Boolean): Boolean {
+            val value = raw(key) ?: return fallback
             return when (value) {
                 is Boolean -> value
                 is String -> value.toBooleanStrictOrNull() ?: fallback
@@ -154,31 +176,28 @@ object SettingsStore {
         }
         val storedOpus = number(KEY_OPUS_KBPS, 0)
         val opusKbps = if (storedOpus in StreamSettings.OPUS_BITRATES) storedOpus else 0
-        val storedLogLevel = number(KEY_LOG_LEVEL, -1, legacy = "log_level")
+        val storedLogLevel = number(KEY_LOG_LEVEL, -1)
 
         return Stored(
             serverIp = text(KEY_SERVER_IP, DEFAULT_SERVER_IP)
                 .ifBlank { DEFAULT_SERVER_IP },
             serverPort = text(KEY_SERVER_PORT, DEFAULT_SERVER_PORT).ifBlank { DEFAULT_SERVER_PORT },
             clientName = AquaController.truncateJniUtf8(
-                text(KEY_CLIENT_NAME, defaultClientName, legacy = "client_name")
+                text(KEY_CLIENT_NAME, defaultClientName)
                     .ifBlank { defaultClientName },
                 AquaController.CORE_MAX_CLIENT_NAME_BYTES,
             ),
-            udpPortOverride = text(KEY_UDP_PORT_OVERRIDE, "", legacy = "udp_force_port"),
+            udpPortOverride = text(KEY_UDP_PORT_OVERRIDE, ""),
             logLevel = storedLogLevel.takeIf { it in -1..5 } ?: -1,
             stream = StreamSettings(codec = codec, packet = packet, opusKbps = opusKbps),
             playback = playback,
             preset = preset,
             custom = custom,
-            autoReconnect = flag(KEY_AUTO_RECONNECT, false, legacy = "auto_reconnect"),
-            keepScreenOn = flag(KEY_KEEP_SCREEN_ON, false, legacy = "keep_screen_on"),
-            allowSimultaneousPlayback = flag(
-                KEY_ALLOW_SIMULTANEOUS,
-                false,
-                legacy = "allow_simultaneous_playback",
-            ),
-            lowLatency = flag(KEY_LOW_LATENCY, true, legacy = "playback_low_latency"),
+            autoReconnect = flag(KEY_AUTO_RECONNECT, false),
+            keepScreenOn = flag(KEY_KEEP_SCREEN_ON, false),
+            allowSimultaneousPlayback = flag(KEY_ALLOW_SIMULTANEOUS, false),
+            lowLatency = flag(KEY_LOW_LATENCY, true),
+            configVersionCurrent = true,
         )
     }
 
@@ -187,6 +206,7 @@ object SettingsStore {
         val playback = controller.playback
         val stream = controller.stream
         return editor
+            .putInt(KEY_CONFIG_VERSION, CONFIG_VERSION)
             .putString(KEY_SERVER_IP, controller.serverIp.trim())
             .putString(KEY_SERVER_PORT, controller.serverPort.trim())
             .putString(KEY_CLIENT_NAME, controller.clientName.trim())

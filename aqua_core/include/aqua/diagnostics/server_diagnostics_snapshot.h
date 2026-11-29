@@ -30,6 +30,9 @@
 namespace aqua::diagnostics {
 
 struct ServerDiagnosticsSnapshot {
+    // 诊断字段格式版本：字段改名/语义调整时递增。
+    static constexpr int kDiagFormat = 1;
+
     // ---- 生命周期 ----
     runtime::RuntimeState state = runtime::RuntimeState::Created;
     audio::AudioError last_audio_error = audio::AudioError::None;

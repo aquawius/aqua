@@ -9,21 +9,17 @@ package com.aquawius.aqua.native
  * 分组边界就是 C 结构体的声明顺序；加字段只影响本组与这里的解码。
  */
 abstract class DiagGroup(private val raw: LongArray, private val expected: Int) {
-    val isUsable: Boolean = raw.size >= expected && raw[0].toInt() == expected
+    val isUsable: Boolean = raw.size == expected && raw[0].toInt() == expected
 
-    protected fun intAt(index: Int): Int =
-        if (index < raw.size) raw[index].toInt() else 0
+    protected fun intAt(index: Int): Int = raw[index].toInt()
 
-    protected fun longAt(index: Int): Long =
-        if (index < raw.size) raw[index] else 0L
+    protected fun longAt(index: Int): Long = raw[index]
 
     /** 毫秒（线上微秒）。 */
-    protected fun msAt(index: Int): Double =
-        if (index < raw.size) raw[index].toDouble() / 1000.0 else 0.0
+    protected fun msAt(index: Int): Double = raw[index].toDouble() / 1000.0
 
     /** 比值（线上 ×1e6）。 */
-    protected fun ratioAt(index: Int): Double =
-        if (index < raw.size) raw[index].toDouble() / 1_000_000.0 else 0.0
+    protected fun ratioAt(index: Int): Double = raw[index].toDouble() / 1_000_000.0
 
     companion object {
         fun empty(): LongArray = LongArray(0)

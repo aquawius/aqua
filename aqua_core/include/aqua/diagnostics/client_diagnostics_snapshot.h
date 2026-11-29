@@ -26,7 +26,7 @@ namespace aqua::diagnostics {
 
 struct ClientDiagnosticsSnapshot {
     // 诊断字段格式版本：字段改名/语义调整时递增（改名表见 doc/diagnostics.md）。
-    static constexpr int kDiagFormat = 3;
+    static constexpr int kDiagFormat = 1;
     // ---- 生命周期 ----
     // 注：音频错误不是诊断快照字段（快照 = 组件状态，不承担错误传递）。
     // 错误经 ClientRuntime::last_audio_error()/audio_error_epoch() 独立

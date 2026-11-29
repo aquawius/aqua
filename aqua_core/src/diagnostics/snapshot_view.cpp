@@ -45,7 +45,8 @@ std::string ServerSnapshotView::render_state(const ServerDiagnosticsSnapshot& s,
     FieldBlock b;
     b.field("state", std::string_view(runtime::runtime_state_name(s.state)))
         .field("sessions", s.session.active)
-        .field("udp_port", udp_port);
+        .field("udp_port", udp_port)
+        .field("diag_format", ServerDiagnosticsSnapshot::kDiagFormat);
     return b.str();
 }
 

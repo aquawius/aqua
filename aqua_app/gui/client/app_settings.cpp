@@ -92,16 +92,12 @@ void load_settings(UiState& s)
         return v != nullptr && parse_setting_bool(*v, out);
     };
 
-    // settings_version：v3 起播放参数全部是显式毫秒值；v4 起网络预设与 Android
-    // 同名同值。旧 v3 桌面预设按下表映射到 Android 档位，避免索引沿用造成静默换档。
-    long settings_version = 1;
-    (void)as_int("settings_version", settings_version);
-    if (settings_version < 3) {
-        log_buffer().append(kLogInfo,
-            "settings: migrating to explicit millisecond playout values (settings_version=4)");
-    } else if (settings_version < 4) {
-        log_buffer().append(kLogInfo,
-            "settings: aligning network presets with Android (settings_version=4)");
+    // Schema v1 is a hard boundary: files without the current version are ignored.
+    long settings_version = 0;
+    if (!as_int("settings_version", settings_version) || settings_version != 1) {
+        log_buffer().append(kLogWarn,
+            "settings: unsupported or missing settings_version; using defaults");
+        return;
     }
 
     // ---- 外观 ----
@@ -138,16 +134,7 @@ void load_settings(UiState& s)
     }
     as_bool("client_name_explicit", s.client_name_explicit);
     if (long v = 0; as_int("preset", v)) {
-        if (settings_version < 4) {
-            // 旧桌面 11 档 → Android 10 档；50/100 ms 没有对应档，归入公网。
-            constexpr int kLegacyToAndroid[] = { 0, 1, 2, 3, 4, 5, 5, 5, 6, 7, 8 };
-            s.preset_index = (v >= 0
-                && v < static_cast<long>(std::size(kLegacyToAndroid)))
-                ? kLegacyToAndroid[v]
-                : 2;
-        } else {
-            s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
-        }
+        s.preset_index = static_cast<int>(std::clamp<long>(v, 0, kPlayoutPresetCount - 1));
     }
     as_bool("custom_config", s.custom_config);
     as_bool("auto_reconnect", s.auto_reconnect);
@@ -173,18 +160,12 @@ void load_settings(UiState& s)
         s.request_opus_kbps = allowed ? static_cast<int>(v) : 0;
     }
 
-    // ---- 播放参数（显式毫秒值；v2 的 0 = 取默认按旧语义迁移）----
+    // ---- 播放参数（显式毫秒值）----
     {
         const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
         double v = 0.0;
         for (int i = 0; i < kPlayoutParamCount; ++i) {
             if (as_double(kPlayoutKeys[i], v)) {
-                // v2 的 0 在 capacity / startup / stall cap / decay 上表示"取默认"，
-                // 不是显式的 0 哨兵；v3 起 0 有明确语义。
-                if (settings_version < 3
-                    && (i == 0 || i == 1 || i == 2 || i == 3) && v == 0.0) {
-                    v = specs[i].default_value;
-                }
                 if (!std::isfinite(v) || v < specs[i].min || v > specs[i].max) {
                     v = specs[i].default_value;
                 }
@@ -193,12 +174,8 @@ void load_settings(UiState& s)
         }
     }
     as_bool("playout_rate_control", s.playout_rate_control);
-    if (!as_bool("playout_concealment", s.playout_concealment) && settings_version < 3) {
-        as_bool("jb_conceal", s.playout_concealment);
-    }
-    if (!as_bool("playout_splice", s.playout_splice) && settings_version < 3) {
-        as_bool("jb_splice", s.playout_splice);
-    }
+    as_bool("playout_concealment", s.playout_concealment);
+    as_bool("playout_splice", s.playout_splice);
     if (double v = 0.0; as_double("endpoint_padding_periods", v)) {
         s.endpoint_padding_periods = std::isfinite(v) ? v : 1.5;
     }
@@ -229,7 +206,7 @@ bool save_settings(UiState& s)
     std::string text;
     text.reserve(1400);
     appendf(text, "# aqua_client_gui settings (auto-generated; safe to edit by hand)\n");
-    appendf(text, "settings_version=4\n");
+    appendf(text, "settings_version=1\n");
     appendf(text, "theme=%d\n", static_cast<int>(s.theme));
     appendf(text, "density=%d\n", static_cast<int>(s.density));
     appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));

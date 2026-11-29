@@ -137,13 +137,21 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val savedStyle = remember {
-                (prefs.all[SettingsStore.KEY_THEME_STYLE] as? String)
-                    ?.let { name -> AquaThemeStyle.entries.firstOrNull { it.name == name } }
+            val savedStyle = remember(stored.configVersionCurrent) {
+                if (stored.configVersionCurrent) {
+                    (prefs.all[SettingsStore.KEY_THEME_STYLE] as? String)
+                        ?.let { name -> AquaThemeStyle.entries.firstOrNull { it.name == name } }
+                } else {
+                    null
+                }
             } ?: AquaThemeStyle.AQUA
-            val savedMode = remember {
-                (prefs.all[SettingsStore.KEY_THEME_MODE] as? String)
-                    ?.let { name -> AquaThemeMode.entries.firstOrNull { it.name == name } }
+            val savedMode = remember(stored.configVersionCurrent) {
+                if (stored.configVersionCurrent) {
+                    (prefs.all[SettingsStore.KEY_THEME_MODE] as? String)
+                        ?.let { name -> AquaThemeMode.entries.firstOrNull { it.name == name } }
+                } else {
+                    null
+                }
             } ?: AquaThemeMode.MATERIAL
             var themeStyle by remember { mutableStateOf(savedStyle) }
             var themeMode by remember { mutableStateOf(savedMode) }

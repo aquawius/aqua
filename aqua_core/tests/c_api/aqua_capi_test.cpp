@@ -131,7 +131,8 @@ TEST(AquaCapiTest, VersionGitHashAndEnumNames)
     EXPECT_NE(aqua_git_hash(), nullptr);
     EXPECT_STRNE(aqua_git_hash(), "");
     EXPECT_STREQ(aqua_git_hash(), AQUA_CORE_GIT_HASH);
-    EXPECT_EQ(aqua_client_abi_version(), AQUA_CAPI_ABI_VERSION);
+    EXPECT_EQ(AQUA_CAPI_ABI_VERSION, 1u);
+    EXPECT_EQ(aqua_client_abi_version(), 1u);
 
     EXPECT_STREQ(aqua_runtime_state_name(AQUA_STATE_CREATED), "created");
     EXPECT_STREQ(aqua_runtime_state_name(AQUA_STATE_RUNNING), "running");

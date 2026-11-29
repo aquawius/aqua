@@ -1,5 +1,6 @@
 package com.aquawius.aqua
 
+import com.aquawius.aqua.native.AquaStateDiag
 import org.junit.Test
 
 /**
@@ -59,6 +60,15 @@ fun main() {
         PlaybackSettings(floorTargetMs = -5).sanitized().floorTargetMs)
     equal("floor above capacity retained for Core", 500,
         PlaybackSettings(capacityMs = 15, floorTargetMs = 500).sanitized().floorTargetMs)
+
+    val exactDiag = LongArray(AquaStateDiag.COUNT).also { it[0] = AquaStateDiag.COUNT.toLong() }
+    equal("diagnostic exact length accepted", true, AquaStateDiag.fromArray(exactDiag).isUsable)
+    equal("diagnostic short length rejected", false,
+        AquaStateDiag.fromArray(exactDiag.copyOf(AquaStateDiag.COUNT - 1)).isUsable)
+    equal("diagnostic long length rejected", false,
+        AquaStateDiag.fromArray(exactDiag.copyOf(AquaStateDiag.COUNT + 1)).isUsable)
+    equal("diagnostic wrong field count rejected", false,
+        AquaStateDiag.fromArray(LongArray(AquaStateDiag.COUNT)).isUsable)
 
     equal("active Wi-Fi holds lock", true,
         shouldHoldWifiLock(activeNetworkPresent = true, activeNetworkIsWifi = true,
