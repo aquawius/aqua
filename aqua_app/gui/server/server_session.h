@@ -20,7 +20,7 @@
 
 #include <aqua/diagnostics/server_diagnostics_snapshot.h>
 #include <aqua/net/address/ip_family.h>
-#include <aqua/runtime/server_runtime.h>
+#include <aqua/runtime/server_runtime_config.h>
 
 #include <atomic>
 #include <chrono>

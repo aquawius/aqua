@@ -5,7 +5,7 @@
 #include "settings_io.h"
 #include "ui_prefs.h"
 
-#include <aqua/runtime/server_runtime.h>
+#include <aqua/runtime/server_runtime_config.h>
 
 #include <algorithm>
 #include <cmath>

@@ -1,7 +1,7 @@
 #ifndef AQUA_CLI_PARSER_SERVER_H
 #define AQUA_CLI_PARSER_SERVER_H
 
-#include "aqua/runtime/server_runtime.h"
+#include "aqua/runtime/server_runtime_config.h"
 #include "cli_common.h"
 
 namespace aqua::cli {

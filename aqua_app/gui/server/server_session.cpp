@@ -3,6 +3,7 @@
 #include <asio.hpp>
 
 #include <aqua/logger/logger.h>
+#include <aqua/runtime/server_runtime.h>
 #include <ui_format.h>
 
 #include <algorithm>

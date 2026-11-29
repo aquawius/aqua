@@ -23,7 +23,7 @@
 #include <aqua/config/audio_config.h>
 #include <aqua/config/runtime_config.h>
 #include <aqua/logger/logger.h>
-#include <aqua/runtime/server_runtime.h>
+#include <aqua/runtime/server_runtime_config.h>
 
 #include <imgui.h>
 

@@ -73,6 +73,7 @@ if (AQUA_BUILD_SERVER_CORE)
             src/audio/capture/audio_capture_factory.cpp
             src/audio/capture/capture_manager.cpp
             src/runtime/audio_network_dispatcher.cpp
+            src/runtime/server_runtime_config.cpp
             src/runtime/server_runtime.cpp
     )
     if (WIN32)

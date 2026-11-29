@@ -2,6 +2,8 @@
 
 #include <aqua_app/cli/cli_version.h>
 
+#include "aqua/audio/audio_error.h"
+#include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/config/control_config.h"
 #include "aqua/config/network_config.h"
 
