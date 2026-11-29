@@ -210,7 +210,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `aqua_core/include/aqua/runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 固定 target 起步 | 由 `--fixed-target-ms` 换算 | `playout_config.h` / `client_runtime.cpp` |
+| 固定 target 起步 | 由 `--fixed-target-ms` 换算 | `playout_config.h` / `client_runtime_config.cpp` |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |

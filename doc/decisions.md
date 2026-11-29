@@ -123,8 +123,8 @@ OutOfWindow，触发重锚/越窗自激；上 1/3 必须留给抖动吸收。hea
 ## 7. 前向重锚与高水位判据
 
 **决策**：窗口锁死时用**前向重锚**逃生：谓词为 frontier 为空且到达前沿超过窗口，
-落点取 `max(H, A_frames) − T_frames`，前跳分支绕过 H clamp，重锚后重新 prefill
-（`started_=false`）。高水位判据用 `bl_ewma + max(10ms, gap_p99)`，连续两拍才
+落点取 `max(H, A_frames) − T_frames`，前跳分支绕过 H clamp，重锚后按当前动态 T 重新
+prefill（`started_=false`）。高水位判据用 `bl_ewma + max(10ms, gap_p99)`，连续两拍才
 DropToTarget，避免干净段因采集突发误触发。
 
 **为什么**：当 `A−H > cap` 时，H 冻结、A 继续前进，任何“向后重锚”都落在窗口外；

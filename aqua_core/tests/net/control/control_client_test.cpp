@@ -466,6 +466,40 @@ TEST(ControlClientTest, KeepaliveHandlerReentrantStartStopCannotDeadlock)
     client.stop_keepalive();
 }
 
+TEST(ControlClientTest, ExternalStopWaitsForActiveKeepaliveHandler)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    const auto result = client.connect("client-probe", 0);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(client.disconnect(result->session_id));
+
+    auto entered = std::make_shared<std::promise<void>>();
+    auto entered_future = entered->get_future();
+    auto release = std::make_shared<std::promise<void>>();
+    auto release_future = release->get_future();
+    client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+        [entered, release_future = std::move(release_future)](net::ControlClient::KeepaliveStatus) mutable {
+            entered->set_value();
+            release_future.wait();
+        });
+    ASSERT_EQ(entered_future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
+
+    std::atomic<bool> stop_returned { false };
+    std::jthread stopper([&] {
+        client.stop_keepalive();
+        stop_returned.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
+    EXPECT_FALSE(stop_returned.load(std::memory_order_acquire));
+    release->set_value();
+    stopper.join();
+    EXPECT_TRUE(stop_returned.load(std::memory_order_acquire));
+}
+
 TEST(ControlClientTest, ThrowingSystemErrorHandlerIsNormalizedAndCannotEscapeWorkerThread)
 {
     Fixture fixture;
@@ -495,8 +529,7 @@ TEST(ControlClientTest, ThrowingSystemErrorHandlerIsNormalizedAndCannotEscapeWor
             });
 
         ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
-        // 离开作用域后 jthread 成员析构会 join；此时读取捕获流才没有数据竞争，
-        // 也覆盖 handler_active 尚未清零时 stop_keepalive() 故意 no-op 的窗口。
+        // 离开作用域后 jthread 成员析构会 join；此时读取捕获流才没有数据竞争。
     }
 
     const auto output = log.str();

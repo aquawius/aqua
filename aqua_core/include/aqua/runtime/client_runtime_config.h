@@ -4,7 +4,7 @@
 // ClientRuntime 的配置聚合：CLI / GUI / C API 解析装配的产物，runtime 的输入。
 // 从 client_runtime.h 抽出——"产出一份 config"是前端（尤其是 CLI）的职责终点，
 // 不必为此解析整个 ClientRuntime 类声明。两条 validate_client_* 随本结构同迁：
-// 它们只读配置字段、不触碰 runtime（定义仍在 src/runtime/client_runtime.cpp）。
+// 它们只读配置字段、不触碰 runtime（定义在 src/runtime/client_runtime_config.cpp）。
 // 容量单位（毫秒 vs 槽）与播放旋钮默认值来源约定见下方字段注释。
 
 #include "aqua/audio/codec/media_codec.h"

@@ -153,6 +153,8 @@ Estimator 只做网络观测，不驱动播放；实例在 push strand 上更新
 - `diff_ms = 到达间隔 − (Δtimestamp × 1000 / sample_rate)`。
 - **timeline gap（源跳变/源暂停）**：跳变前收到过 marker（`source_skip`），或到达间隔超过
   stall 门且 `seq` 连续且 `|diff| ≤ 2 × ptime`（源暂停按墙钟前跳）。不计 gap/loss/stall。
+  待决 marker 由下一个内容包消费；首包建立基线时也会消费，因此冷启动静默的 marker 不会被
+  第二包继承并误佐证真实网络缺口。
   注意计数口径：只有带 marker 的 **seq 缺口**会累加 `timeline_gap_events`/
   `timeline_gap_packets`；`seq` 连续的源暂停只按 timeline 从 stall/J 中排除，不增加该计数。
 - **stall（网络延迟断流）**：`diff > stall_threshold` 且非 timeline。计 `stall_events`，刷新
@@ -367,16 +369,17 @@ floor_ms = geometric_floor_ms                                                   
 
 ### 5.4 开播预填充与动态 T 的区别
 
-开播/重锚后的 prefill 门槛用**策略初始目标**（构造时由
+首次开播的 prefill 门槛用**策略初始目标**（构造时由
 `max(startup_target, 几何地板+1)` 决定，固定槽数；固定 target 模式直接用
-`slots_for_ms_ceil(fixed_ms)`），不是运行中动态变化的 T。动态 T 用于稳态
-目标（速率环的 target）、高水位判据、hold 预算与重锚落点。两者是不同量，快照里
-`target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；不要把 prefill 深度当成动态 T。
+`slots_for_ms_ceil(fixed_ms)`）。前向重锚后的 re-prefill 则使用**当前动态 T**，避免恢复时
+仍按旧 startup 深度开播。动态 T 用于稳态目标（速率环的 target）、高水位判据、hold 预算与
+重锚落点。快照里 `target_slots`/`target_ms` 是当前动态 T，`desired` 是公式输出；首次开播的
+prefill 深度不应误解成当前动态 T。
 固定 target 模式下 prefill 深度与动态 T **恒相等**（reset 也重播种回固定槽数），
 这是与自适应模式最直观的区别。
-手工下限 `--floor-target-ms`（仅 u64）同时作用于两者：u64 起步/prefill/reset 都取
-`max(策略初始目标, ceil(floor_ms / packet_ms))`，因此不会出现“开播低于请求下限”的窗口；
-u16 冻结路径不读它。它不改变“prefill 深度 ≠ 稳态动态 T”这条区分，且与固定 target 互斥。
+手工下限 `--floor-target-ms`（仅 u64）同时作用于首次起步、reset 与目标评估：首次起步/reset
+取 `max(策略初始目标, ceil(floor_ms / packet_ms))`，因此不会出现“开播低于请求下限”的窗口；
+u16 冻结路径不读它。前向重锚 re-prefill 使用已受 floor 约束的当前 T，且与固定 target 互斥。
 
 开播后的第一条 Info 行
 `event=client.playout_start play_slot=… skipped_slots=… skipped_ms=… init_target_slots=<策略初始目标> target_slots=<实际动态 T> target_generation=<T 代次>`
@@ -608,7 +611,7 @@ P_target = forward ? A_frames − T_frames : H − T_frames
 - 谓词用**加法**写，避免 `A−H` 下溢；`frontier_empty` 已包含 u64 + started。
 - 落点先 clamp 到 `first_available_media`（只上抬）；**前向分支不得执行 `P_target > H` 的 H
   clamp**，否则锁死时 `A−T > H` 会被压回 H，前向重锚归零。
-- 前向重锚后 `started=false`，**不 fast_start**：等新包到达、BL 达到初始预填充深度后按正常
+- 前向重锚后 `started=false`，**不 fast_start**：等新包到达、BL 达到当前动态 T 后按正常
   开播路径重新 prefill，避免落点深度 0 连续 underrun。
 - 这是“丢音频换恢复”的硬动作：epoch++、`drop_frames` 计实际跳跃、`forward_reanchors` 单独
   计数、`last_drop_reason=ForwardReanchor`。不变式：落点后窗上界
@@ -763,12 +766,14 @@ Stopping
 | 网络估计与六分类/延迟承诺 | `aqua_core/include/aqua/audio/playback/playout/jitter_estimator.h`、`aqua_core/src/audio/playback/playout/jitter_estimator.cpp` |
 | 源时钟/漂移/generation | `aqua_core/include/aqua/audio/playback/playout/source_clock_tracker.h`、`aqua_core/src/audio/playback/playout/source_clock_tracker.cpp` |
 | 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout/playout_policy.h` |
-| 播放头/Recover/重锚/掩盖/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
+| 播放头/Recover/重锚/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
+| PCM 时间域掩盖器 | `aqua_core/src/audio/playback/playout/pcm_concealer.h` |
 | 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
 | 速率执行器（u64 ±300ppm，PI + 漂移前馈；u16 ±1% 纯 P） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
 | 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
 | store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
 | Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
+| Client 配置校验与 target 解析 | `aqua_core/src/runtime/client_runtime_config.cpp`、`aqua_core/include/aqua/runtime/client_runtime_config.h` |
 | 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
 | 缓冲/评估/漂移常量 | `../aqua_core/include/aqua/config/playout_config.h` |

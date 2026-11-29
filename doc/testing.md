@@ -8,14 +8,14 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1258/1258**（Debug/Release 各 1258 个注册用例） |
+| 用例数 | **1262/1262**（Debug/Release 各 1262 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过 |
-| 记录时点 | 生命周期与工具边界加固（错误投递 fence、AAudio 保活、设备枚举、可中断 Keepalive、损伤代理有界化，+36 = 1258），2026-11-29 |
+| 记录时点 | 生命周期与工具边界加固（错误投递 fence、AAudio 保活、设备枚举、可中断 Keepalive、损伤代理有界化，+36 = 1258；随后新增冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界回归，+4 = 1262），2026-11-30 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1258 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1262 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -98,7 +98,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_wasapi_capture_tests` | WASAPI 采集 loopback/input、格式/生命周期 | 仅 Windows；无设备时 SKIP |
 | `aqua_wasapi_playback_tests` | WASAPI 回放、引擎周期、端点水位、MMCSS、stop/start | 仅 Windows；无设备时 SKIP |
 | `aqua_capi_header_c` | 用 C11 编译并链接公共 C API 头，验证纯 C 调用方可访问版本、hash 与 ABI 查询 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
-| `aqua_capi_test` | C API 版本/枚举名、单一 config 的校验与字段装配、JNI 数值负载（长度/整数/范围/设备 id）、生命周期与 last_error、5 组快照 field_count、null handle 防护 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
+| `aqua_capi_test` | C API 版本/枚举名、单一 config 的校验与字段装配、JNI 数值负载（长度/整数/范围/设备 id）与有界浮点转整数、生命周期与 last_error、5 组快照 field_count、null handle 防护 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
 | `aqua_cli_contract_tests` | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项 | `AQUA_BUILD_APPS=ON` |
 | `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件、内容未变时周期保存 no-op、主表单变化持久化、设备枚举异常边界、capture 参数组覆盖、包长序列化往返、终态错误归因 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
 | `aqua_playout_preset_contract` | 比较桌面 C++ 与 Android Kotlin 的 10 档播放预设全部参数、三端 Opus 码率菜单，以及 C++/Kotlin JNI 负载索引与赋值，防止跨语言静默漂移 | `AQUA_BUILD_APPS=ON` |
@@ -119,7 +119,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 - **loss 不驱动上涨**：`loss_events` 不抬 T；快攻只由 `desired` 的 gap 驱动，且受速率/上界
   约束。
 - **前向重锚**：只在“前沿为空且到达头不可达”时触发，落点用到达头而非被冻结的 H，重锚后
-  重新 prefill；高水位判据只认 `bl_ewma` + 2 拍，不被单次突发误触发。
+  按当前动态 T 重新 prefill；高水位判据只认 `bl_ewma` + 2 拍，不被单次突发误触发。
 - **headroom 与 ptime 解耦**：`PlayoutHeadroomPtimeTest` 对 2ms/5ms/10ms 等 ptime 参数化，
   验证 20ms 前向余量与 `T_max` 不随 ptime 改变语义；u16 冻结用例逐位锁定 `cap−2`。
 - **手工 floor target 仅 u64**：u64 用例锁定 clean 保持、起步/prefill/reset 抬升、
@@ -207,6 +207,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   每个字段都落到 `ClientRuntimeConfig`（含 codec/ptime/Opus 码率偏好、floor、
   event eval、三个播放开关、初始设备）；
 - JNI 数值负载：长度、整数精度、区间、布尔位、设备 id 编码；未给设备 = 跟随系统；
+  时间/比值/drift 的浮点转整数统一拒绝 NaN、Inf 与 int64 越界；
 - 数值的 finite/range 与 fixed+floor 互斥由 Core 的
   `validate_client_playout_config` 拒绝（C API 不复制规则）；capacity=0 的 create
   成功 + start 失败 + last_error 非空，验证了这条分工；

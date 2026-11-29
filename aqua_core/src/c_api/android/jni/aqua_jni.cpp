@@ -19,6 +19,7 @@
 
 #include "../../aqua_capi_internal.h"
 #include "../../aqua_capi_jni_config.h"
+#include "../../aqua_capi_jni_number.h"
 #include "../../aqua_capi_jni_string.h"
 
 #include <android/log.h>
@@ -95,28 +96,18 @@ aqua_client_t* as_client(jlong handle) noexcept
 
 constexpr jlong ms_to_us(double ms) noexcept
 {
-    const double us = ms * 1000.0;
-    // jlong 是有符号 64 位；上界必须用排他比较，避免 double(INT64_MAX)
-    // 舍入到 2^63 后仍通过 <= 检查，导致浮点转整数未定义。
-    constexpr double kLimit = 0x1p63; // 2^63
-    if (!std::isfinite(ms) || !std::isfinite(us) || us < -kLimit || us >= kLimit) {
-        return 0;
-    }
-    return static_cast<jlong>(us);
+    return aqua::capi::detail::scaled_i64(ms, 1000.0).value_or(0);
 }
 
 constexpr jlong ratio_scale(double value) noexcept
 {
-    const double scaled = value * 1'000'000.0;
-    // 与 ms_to_us 同款防边界：NaN/Inf 或越界乘积不投向 native（浮点转整数越界
-    // 是 UB）；非法回退中性默认 1.0（×1e6 = 1'000'000），并留一条 warn 供排查。
-    constexpr double kLimit = 0x1p63; // 2^63
-    if (!std::isfinite(value) || !std::isfinite(scaled) || scaled < -kLimit || scaled >= kLimit) {
+    const auto scaled = aqua::capi::detail::scaled_i64(value, 1'000'000.0);
+    if (!scaled) {
         __android_log_print(ANDROID_LOG_WARN, kTagAqua,
             "event=jni.ratio_scale_fallback reason=non_finite");
         return 1'000'000;
     }
-    return static_cast<jlong>(scaled);
+    return static_cast<jlong>(*scaled);
 }
 
 template <typename Array>
@@ -326,7 +317,7 @@ constexpr PlayoutBuild build_playout(const aqua_playout_snapshot_t& s) noexcept
     put(out.values, i, ratio_scale(s.rate_ratio));
     put(out.values, i, ms_to_us(s.bl_ewma_ms));
     // ppm 是小数（典型 ±10.5）；×1000 保到 0.001 ppm，Kotlin 除回 1000。
-    put(out.values, i, static_cast<jlong>(s.drift_ppm * 1000.0));
+    put(out.values, i, aqua::capi::detail::scaled_i64(s.drift_ppm, 1000.0).value_or(0));
     put(out.values, i, s.drift_valid);
     put(out.values, i, static_cast<jlong>(s.playout_state));
     put(out.values, i, ms_to_us(s.arrival_ahead_ms));

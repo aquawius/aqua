@@ -9,6 +9,7 @@
 #include "aqua_capi_config.h"
 // JNI DoubleArray 负载的装配实现：Android 的 nativeCreate 与 host 测试共用。
 #include "aqua_capi_jni_config.h"
+#include "aqua_capi_jni_number.h"
 // JNI 字符串边界转换：与 Android nativeCreate 共用同一份实现。
 #include "aqua_capi_jni_string.h"
 
@@ -37,6 +38,26 @@ using aqua::capi::detail::read_index;
 constexpr std::size_t index(ConfigPayloadIndex value) noexcept
 {
     return static_cast<std::size_t>(value);
+}
+
+static_assert(aqua::capi::detail::scaled_i64(1.5, 1000.0).value() == 1500);
+static_assert(!aqua::capi::detail::scaled_i64(
+    std::numeric_limits<double>::quiet_NaN(), 1000.0));
+
+TEST(AquaCapiJniNumberTest, ScaledI64RejectsNonFiniteAndOutOfRangeValues)
+{
+    using aqua::capi::detail::scaled_i64;
+    const auto normal = scaled_i64(1.5, 1000.0);
+    ASSERT_TRUE(normal.has_value());
+    EXPECT_EQ(*normal, 1500);
+    EXPECT_FALSE(scaled_i64(std::numeric_limits<double>::quiet_NaN(), 1000.0));
+    EXPECT_FALSE(scaled_i64(std::numeric_limits<double>::infinity(), 1000.0));
+    EXPECT_FALSE(scaled_i64(1e100, 1.0));
+    EXPECT_FALSE(scaled_i64(0x1p63, 1.0));
+
+    const auto minimum = scaled_i64(-0x1p63, 1.0);
+    ASSERT_TRUE(minimum.has_value());
+    EXPECT_EQ(*minimum, std::numeric_limits<std::int64_t>::min());
 }
 
 aqua_client_config_t make_config(const char* server_ip, uint16_t server_port)

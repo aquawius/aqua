@@ -185,7 +185,8 @@ UDP datagram（transport strand）
    Opus 用解码器 PLC；两者由同一个全局开关门控。
 6. **源断档 vs 网络丢包在缺槽分类上分开**：marker 确认的源静默、或播放头尚未越过
    `source_gap_until` 的缺口 → 源断档（静音），计入 `conceal_src`；其余缺槽 → 网络侧，
-   计入 `conceal_loss`（PLC/填充）。两者都算 miss，但归因不同。
+   计入 `conceal_loss`（PLC/填充）。两者都算 miss，但归因不同。estimator 的待决 marker
+   由下一个内容包消费，首包建立基线时也消费，不能继承到第二包。
 7. **自适应目标水位**：5s 网格评估；单次 push 的 stall 峰值超过 30ms 时另有一次 stall
    事件触发评估（≥1s 限速、相等时间戳合并、与网格同拍合并、不重排网格）。输入是
    tail P99、stall 峰值、实测 block、几何/漂移地板、丢包基线（只用于 clean 窗）。输出是
@@ -193,7 +194,7 @@ UDP datagram（transport strand）
    [playback_tuning.md](playback_tuning.md)。
 8. **重锚/丢弃**：连续越窗，或迟到占比持续偏高且填充增长（卡死判定）→ DropToTarget；
    H 冻结且到达前沿不可达（`A−H > cap−T`）→ 前向重锚（落点 `max(H, A_frames) − T`，
-   re-prefill）；高水位由 `bl_ewma` + 2 拍确认，避免采集突发误触发。u16 旧路径另有
+   按当前动态 T re-prefill）；高水位由 `bl_ewma` + 2 拍确认，避免采集突发误触发。u16 旧路径另有
    “连续 Late 到阈值后退重锚”的冻结行为，不属于当前产品路径。
 9. **resync**：generation/SSRC 变化 → 控制线程编排：push 门 Quiescing → recv strand drain
    确认 → 停止播放（join RT）→ store reset + Prebuffer → estimator reset → 重启播放。
@@ -385,7 +386,8 @@ Stopping
 `stop_requested()`，析构 auto-join 兜底。**阻塞型线程必须在线程体内注册 `stop_callback`
 主动打断**（条件等待、pacing 等待、io_context.run、WASAPI event、信号 ioc），否则
 `request_stop()` 唤不醒、析构 join 永久挂住。线程若被自身要求停止（WASAPI 自连接、
-ping 线程内调 `stop_keepalive()`），必须跳过对自身的 join。
+ping 线程内调 `stop_keepalive()`），必须跳过对自身的 join；外部调用则必须等待 handler 与
+线程退出，不能在 handler 活跃时提前返回。
 
 两段式 Ctrl+C：第一次信号走优雅退出；第二次经独立 `signal_ioc` 派发后直接
 `_Exit(128+signo)`（SIGINT→130、SIGBREAK→149）。复用主 ioc 会让第二次信号永不派发。

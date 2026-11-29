@@ -242,6 +242,9 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
         last_arrival_ns_ = arrival_ns;
         anchor_timestamp_ = timestamp;
         anchor_arrival_ns_ = arrival_ns;
+        // 启动静默期的 marker 由首个内容包消费；否则下一包会继承旧 marker，
+        // 把真实网络缺口误判成源时间线跳变。
+        marker_pending_ = false;
         // 控制面日志：开局窗口期的第一块拼图——锚点建立时刻。
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
         log_debug_fmt(

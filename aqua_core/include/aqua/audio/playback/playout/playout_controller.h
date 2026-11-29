@@ -692,6 +692,8 @@ private:
     // ---- 消费者独占 ----
     PlayoutClock clock_;
     bool started_ = false;
+    // 前向重锚后的 re-prefill 使用当前自适应 target；首次开播仍使用 startup target。
+    bool reprefill_pending_ = false;
     // Recover 状态机骨架（pull 线程独占）。
     PlayoutState state_ = PlayoutState::Prebuffer;
     // tracker generation 跟踪（pull 独占）；变化→Resync。SSRC 变化由
@@ -851,7 +853,7 @@ private:
     MediaDecoder* decoder_ = nullptr;
     // 源时钟观测器（只读快照；消费者 pull 线程读，控制线程 set_source_clock 写）。
     const SourceClockTracker* source_clock_ = nullptr;
-    // lead 分布：1 槽/格，63 = >=63；over_double_target 计"超过 2 倍 target"的拍数。
+    // lead 分布：1 ms 一桶，末桶为 >=255ms；over_double_target 计"超过 2 倍 target"的拍数。
     static constexpr std::size_t kLeadBuckets = 256; // 1 ms 一桶，覆盖 256 ms
     mutable std::array<std::atomic<std::uint32_t>, kLeadBuckets> lead_hist_ { };
     mutable std::atomic<std::uint64_t> lead_samples_ { 0 };

@@ -24,9 +24,11 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + 生命周期与工具边界加固，2026-11-29）**：Debug 与 Release 各 1258 个用例
+- **当前基线（0.5.0 + 生命周期与工具边界加固，2026-11-30）**：Debug 与 Release 各 1262 个用例
   全绿、0 disabled；并行与串行运行通过。新增错误投递 fence、AAudio 回调保活、设备枚举失败、
-  可中断 Keepalive、真实 reaper 与损伤代理有界化回归；Android JVM 测试与两种 APK 构建通过。
+  可中断 Keepalive、真实 reaper 与损伤代理有界化回归；随后补充冷启动 marker 消费、前向重锚
+  re-prefill 当前 target、Keepalive 外部停止等待与 JNI 数值边界回归；Android JVM 测试与两种
+  APK 构建通过。
 - Android/C API 旧代际重构（2026-11-24）：C API 从双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +

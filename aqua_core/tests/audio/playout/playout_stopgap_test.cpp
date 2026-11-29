@@ -262,6 +262,45 @@ TEST(PlayoutStopgapTest, ForwardReanchorRePrefillsBeforePlaying)
     EXPECT_EQ(c->start_lead_frames(), 576u) << "开播深度 == T（不 fast_start）";
 }
 
+TEST(PlayoutStopgapTest, ForwardReanchorRePrefillUsesCurrentAdaptiveTarget)
+{
+    auto c = make_stopgap_controller(12.0); // 初始 6 槽
+    ASSERT_NE(c, nullptr);
+    push_stopgap_packet(*c, 0, 1);
+    std::uint64_t now = kSecond;
+    evaluate(*c, now, 500.0, 1);
+    const auto current_target = c->target_slots();
+    ASSERT_GT(current_target, 6u);
+
+    for (std::uint64_t s = 1; s < current_target; ++s) {
+        push_stopgap_packet(*c, s, 2 + s);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFB * current_target);
+    (void)c->pull(out, 0);
+    ASSERT_GE(c->playhead_media(), static_cast<std::uint64_t>(current_target) * kF);
+
+    constexpr std::uint64_t kResumeSeq = 1000;
+    constexpr std::uint64_t kResumeMedia = kResumeSeq * kF;
+    EXPECT_EQ(c->push(kResumeSeq, kResumeMedia, static_cast<std::uint32_t>(kResumeMedia),
+                  0x1u, aqua::net::kRtpPayloadTypePcm, stopgap_payload(kResumeSeq), 100),
+        aqua::net::PacketStorePushResult::OutOfWindow);
+    std::vector<std::byte> empty;
+    const auto dropped = c->pull(empty, 0);
+    ASSERT_EQ(dropped.state, PlayoutState::DropToTarget);
+    ASSERT_EQ(c->last_drop_reason(), DropReason::ForwardReanchor);
+    ASSERT_EQ(c->playhead_media(), kResumeMedia - static_cast<std::uint64_t>(current_target) * kF);
+
+    for (std::uint64_t s = kResumeSeq; s < kResumeSeq + current_target; ++s) {
+        push_stopgap_packet(*c, s, 200 + s);
+    }
+    auto slot = one_slot();
+    const auto resumed = c->pull(slot, 0);
+    EXPECT_FALSE(resumed.holding);
+    EXPECT_EQ(resumed.silence_frames, 0u);
+    EXPECT_EQ(c->start_lead_frames(), static_cast<std::uint64_t>(current_target) * kF);
+    EXPECT_EQ(c->playhead_media(), kResumeMedia + kF);
+}
+
 // 场景 5：u64 T_max = cap − headroom = 45 槽（90ms）。tail/stall 再高也钳在 45；
 // floor 优先于 T_max（hi=max(lo,hi)）。旧 hi=cap−2=53 → 本测试旧代码下必失败。
 TEST(PlayoutStopgapTest, TargetMaxClampsToCapacityMinusHeadroom)

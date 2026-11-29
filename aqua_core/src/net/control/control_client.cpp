@@ -127,8 +127,13 @@ namespace {
     }
 
     void invoke_keepalive_handler(ControlClient::KeepaliveHandler& handler,
-        ControlClient::KeepaliveStatus status, std::atomic<bool>& handler_active) noexcept
+        ControlClient::KeepaliveStatus status, std::atomic<bool>& handler_active,
+        std::mutex& handler_mutex, std::thread::id& handler_thread) noexcept
     {
+        {
+            std::lock_guard lock(handler_mutex);
+            handler_thread = std::this_thread::get_id();
+        }
         handler_active.store(true, std::memory_order_release);
         try {
             handler(status);
@@ -138,6 +143,8 @@ namespace {
             log_error_fmt("event=control.keepalive_handler_failed err=\"unknown\"");
         }
         handler_active.store(false, std::memory_order_release);
+        std::lock_guard lock(handler_mutex);
+        handler_thread = { };
     }
 
 } // namespace
@@ -428,7 +435,8 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                         if (++misses >= config::CONTROL_KEEPALIVE_MISS_THRESHOLD) {
                             log_warn_fmt("event=control.keepalive_dead misses={}", misses);
                             invoke_keepalive_handler(on_failure, KeepaliveStatus::TransportDead,
-                                keepalive_handler_active_);
+                                keepalive_handler_active_, keepalive_handler_mutex_,
+                                keepalive_handler_thread_);
                             return true;
                         }
                         return false;
@@ -458,7 +466,8 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
                     if (!ack.session_valid) {
                         log_warn("event=control.keepalive_session_gone");
                         invoke_keepalive_handler(on_failure, KeepaliveStatus::SessionGone,
-                            keepalive_handler_active_);
+                            keepalive_handler_active_, keepalive_handler_mutex_,
+                            keepalive_handler_thread_);
                         return;
                     }
                     misses = 0;
@@ -475,8 +484,12 @@ void ControlClient::start_keepalive(std::uint32_t session_id, std::chrono::milli
 
 void ControlClient::stop_keepalive() noexcept
 {
-    if (keepalive_handler_active_.load(std::memory_order_acquire)) {
-        return;
+    // handler 自身不能 join 自己；外部调用则必须等待 handler 与线程退出。
+    {
+        std::lock_guard handler_lock(keepalive_handler_mutex_);
+        if (keepalive_handler_thread_ == std::this_thread::get_id()) {
+            return;
+        }
     }
     const std::lock_guard lock(keepalive_mutex_);
     if (!keepalive_thread_.joinable()) {

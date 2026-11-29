@@ -186,7 +186,7 @@ public:
     void start_keepalive(std::uint32_t session_id, std::chrono::milliseconds interval,
         KeepaliveHandler on_failure);
 
-    // 停止探活并 join（幂等、noexcept）；handler 内调用是 no-op，当前循环随后自然退出。
+    // 停止探活并 join（幂等、noexcept）；仅 handler 自身调用是 no-op，外部调用等待退出。
     void stop_keepalive() noexcept;
 
     [[nodiscard]] bool is_connected() const noexcept;
@@ -207,6 +207,8 @@ private:
     // ClientRuntime::stop() 在拿 lifecycle_mutex_ 之前调用 stop_keepalive()，监督线程与
     // UI 线程可能同时进入；持锁可避免对 joinable 线程重复 join 或并发赋值。
     mutable std::mutex keepalive_mutex_;
+    std::mutex keepalive_handler_mutex_;
+    std::thread::id keepalive_handler_thread_;
     std::atomic<bool> keepalive_handler_active_ { false };
     // 最近一次 Connect 被服务端拒绝的结构化现场；只在控制线程读写。
     RejectionInfo last_rejection_;

@@ -191,6 +191,24 @@ TEST(JitterEstimatorTest, MarkerFlagIsConsumedByTheNextNormalPacket)
     EXPECT_EQ(e.marker_heuristic_only_skips, 1u);
 }
 
+TEST(JitterEstimatorTest, MarkerBeforeFirstPacketIsConsumedByBaseline)
+{
+    JitterEstimator estimator(kRate, kFrames);
+    Feeder feeder { estimator };
+    estimator.note_marker(feeder.timestamp, kSsrcA, feeder.arrival_ns);
+    feeder.packet(); // 首包只建立基线，但必须消费启动静默 marker
+    feeder.skip(5);
+    feeder.packet(); // 之后的真实网络缺口不能再被旧 marker 佐证
+
+    const auto e = estimator.estimates();
+    EXPECT_EQ(e.markers_noted, 1u);
+    EXPECT_EQ(e.timeline_gap_events, 0u);
+    EXPECT_EQ(e.gap_events, 1u);
+    EXPECT_EQ(e.missing_packets, 5u);
+    EXPECT_EQ(e.marker_confirmed_skips, 0u);
+    EXPECT_EQ(e.marker_heuristic_only_skips, 1u);
+}
+
 // P4b marker 权威：非成比例缺口（seq 跳 5 槽但 ts 只前进 1 槽）有 marker 佐证 →
 // 判源跳变（影子启发式会漏判成丢包，mk_only 记下）。
 TEST(JitterEstimatorTest, MarkerAuthoritativeForNonProportionalSkip)
