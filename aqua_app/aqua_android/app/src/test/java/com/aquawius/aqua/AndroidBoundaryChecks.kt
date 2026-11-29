@@ -1,5 +1,7 @@
 package com.aquawius.aqua
 
+import org.junit.Test
+
 /**
  * Dependency-free JVM checks for the audited Android boundary rules.
  * Run main() from the module's unit-test runtime classpath; no Android object is created.
@@ -78,4 +80,11 @@ fun main() {
             connectedWifiAvailable = false))
 
     println("AndroidBoundaryChecks: $checks checks passed")
+}
+
+class AndroidBoundaryChecks {
+    @Test
+    fun boundaryRules() {
+        main()
+    }
 }

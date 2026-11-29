@@ -130,7 +130,7 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 |---|---|---|
 | 采集 | AAudio 采集未实现；C API 只有 client 播放侧 | Android 不能当 server；需要时单独立项 |
 | 设备发现 | 由 Kotlin 推送设备全集，core 不做注册表；`DeviceSetPoller` 在 Android 上因合成空 id 返回“无信息”，轮询是 no-op | 跟随/回退完全依赖推送；重开条件是 JNI 透传更多设备类型/路由信息 |
-| 测试 | `app/src/test` 与 `app/src/androidTest` 不存在；预设阶梯与滑块合法区间没有机器守护，非法值由 core 在 start 前拒绝并经 `last_error` 回传 | 调参期接受；重开条件是预设稳定一个发布周期，或再次出现靠人工比对才发现的事故 |
+| 测试 | `app/src/test` 的 JVM 边界检查已接入 `testDebugUnitTest` 与 CI；预设阶梯与 JNI 负载索引有跨语言契约门禁。仍无 `app/src/androidTest`，真机 smoke 未覆盖 | 调参期接受；重开条件是再次出现靠人工比对才发现的事故 |
 | Android v3 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
 | 前台服务 | 自动重连会再次请求启动 FGS；不再自动重连时服务 `stopSelf` 并移除通知；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |

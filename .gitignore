@@ -5,6 +5,7 @@ cmake-build-*/
 cmake_build/
 /release/
 .workbuddy/
+.qoder/
 CMakeFiles/
 CMakeCache.txt
 Makefile
@@ -19,6 +20,7 @@ vcpkg_installed/
 
 # IDE / editor
 .idea/
+.kotlin/
 .vscode/
 .vs/
 *.user
