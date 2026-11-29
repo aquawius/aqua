@@ -100,12 +100,15 @@ AAudio 端点是设备 buffer。低延迟开关现在同时收紧流性能模式
   output 并返回实际写入帧数。运行时错误只返回 `AAUDIO_CALLBACK_RESULT_STOP`，由控制线程
   执行真正的 close/restart。
 - **error callback**：发布 pending error 并**即时投递事件**，事件携带 **stream
-  generation**；`PlaybackManager` 按 generation 过滤旧流的迟到事件。
+  generation**；`PlaybackManager` 按 generation 过滤旧流的迟到事件。data callback 的 RT
+  兜底只锁存错误，控制线程每拍通过 `dispatch_pending_error()` 领取，不依赖平台保证再发
+  error callback。
 - **流身份**：`user_data` 指向 per-stream `StreamSlot`（含 generation），不把
   `AAudioStream*` 指针当身份令牌。
-- **close 同步性**：error callback 不与 `AAudioStream_close()` 同步，事件回调函数对象用
-  `shared_ptr` 保活，`stop()` 只移出成员；`StreamSlot` user data 只保留一个 retired 世代，
-  播放器析构后的迟到 error callback 窗口仍是已知残余；data callback 内绝不 close。
+- **close 同步性**：error callback 不与 `AAudioStream_close()` 同步，但其 `user_data` 只是
+  generation 令牌；回调通过 `(stream, generation)` 注册表取得 `shared_ptr<StreamState>`，
+  不访问 `StreamSlot` 或裸 `self`。stop 先 retire/注销再 close，迟到回调查不到状态或被
+  active 门控静默丢弃；data callback 内绝不 close。
 
 ### 3.4 设备路由
 

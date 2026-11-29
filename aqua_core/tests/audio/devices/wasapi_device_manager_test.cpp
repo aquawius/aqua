@@ -271,6 +271,9 @@ TEST(WasapiAudioDeviceManagerTest, NoneDirectionIsRejected)
     ASSERT_NE(manager, nullptr);
 
     EXPECT_TRUE(manager->enumerate(AudioDeviceDirection::NONE).empty());
+    const auto enumeration = manager->enumerate_checked(AudioDeviceDirection::NONE);
+    ASSERT_FALSE(enumeration.has_value());
+    EXPECT_EQ(enumeration.error(), AudioError::InvalidArgument);
     EXPECT_FALSE(manager->default_device(AudioDeviceDirection::NONE).has_value());
 
     const auto result = manager->resolve(AudioDeviceDirection::NONE, std::nullopt);

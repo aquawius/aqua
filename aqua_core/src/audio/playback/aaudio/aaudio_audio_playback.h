@@ -17,19 +17,20 @@
 //
 // 流归属（generation）：本实例被 PlaybackManager 复用跨越多次 stop/start，
 // 而 AAudio 的 error callback **不与 close() 同步**（close 只保证 data
-// callback 已返回），所以「上一条流的迟到讣告」是真实存在的。回调只拿到
-// AAudioStream* 与 user_data，指针本身不能当身份令牌——close 之后新流完全
-// 可能分配到同一地址（ABA）。因此 user_data 指向 per-stream 的 StreamSlot，
-// 由本类持有并携带 generation：迟到回调据此被判为旧流并丢弃，绝不触碰
-// running_ / pending_error_ / event_callback_。
-// 槽位保留策略见 retired_slot_ 的注释。
+// callback 已返回），所以「上一条流的迟到讣告」是真实存在的。
+// data callback 的 user_data 指向 per-stream StreamSlot，close 返回后即可释放；
+// error callback 的 user_data 只是 generation 整数令牌，绝不解引用 StreamSlot。
+// 它用 (AAudioStream*, generation) 从注册表取 shared_ptr<StreamState>，从而
+// 既不访问裸 self，也不受 slot 或播放器析构影响。注册表项在 stop 前撤销，
+// 已取到状态的在线回调靠 active 门控静默丢弃。
 //
 // 线程模型：AAudio 内部 realtime 线程驱动 data callback（本类不创建音频
-// 线程）；stop() 保证回调退出后才返回（AAudioStream_requestStop +
-// AAudioStream_close 的同步语义）。
+// 线程）；stop() 保证 data callback 退出后才返回。error callback 是非 RT 线程，
+// 只访问 shared state，不拿播放器锁、不调用 stop/close。
 
 #include "aqua/audio/audio_stream_event.h"
 #include "aqua/audio/playback/audio_playback.h"
+#include "audio/playback/aaudio/aaudio_stream_state.h"
 
 #include <aaudio/AAudio.h>
 
@@ -56,12 +57,27 @@ public:
 
     [[nodiscard]] bool is_running() const noexcept override;
 
+    [[nodiscard]] bool has_pending_error() const noexcept override
+    {
+        std::lock_guard lock(state_mutex_);
+        return current_state_ != nullptr
+            && (current_state_->pending_error.load(std::memory_order_acquire) != AudioError::None
+                || current_state_->error_dispatch_pending.load(std::memory_order_acquire));
+    }
+
+    [[nodiscard]] bool dispatch_pending_error() noexcept override
+    {
+        std::shared_ptr<detail::StreamState> state;
+        {
+            std::lock_guard lock(state_mutex_);
+            state = current_state_;
+        }
+        return state != nullptr && state->dispatch_pending_error();
+    }
+
     [[nodiscard]] AudioStreamInfo stream_info() const noexcept override;
 
-    [[nodiscard]] StreamGeneration generation() const noexcept override
-    {
-        return live_generation_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] StreamGeneration generation() const noexcept override;
 
     void stop() noexcept override;
 
@@ -75,11 +91,13 @@ private:
         std::byte silence_byte { 0 };
     };
 
-    // 每条流的身份载体，作为 AAudio 的 user_data。回调只信任自己拿到的槽位，
-    // 不从 this 上读「当前」状态——那正是流身份丢失的来源。
+    // 每条流的 data callback 上下文；error callback 不使用该槽位。
     struct StreamSlot {
+        // self 只供 data callback 使用；AAudioStream_close 同步等待 data callback，
+        // 因此 close 返回后释放 slot 不晚于任何 self 访问。error callback 不使用它。
         AAudioAudioPlayback* self = nullptr;
         StreamGeneration generation = kNoStreamGeneration;
+        detail::StreamState* state = nullptr;
         std::shared_ptr<CallbackContext> context;
     };
 
@@ -89,22 +107,8 @@ private:
     static void on_error_callback(
         AAudioStream* stream, void* user_data, aaudio_result_t error) noexcept;
 
-    void publish_error(AudioError error) noexcept;
-
-    // 运行期致命错误的一次性上报（**仅 error callback 线程 / 控制线程**调用）：
-    // 发布 pending error（data callback 观察后返回 STOP）、将 running_ 置 false
-    // （is_running 如实反映流已死）、并即时调用 event_callback_ 进入错误驱动恢复。
-    // fatal_reported_ 保证每次 start 生命周期内只投递一次；stop() 据此跳过重复投递。
-    //
-    // slot->generation 与 live_generation_ 不符时直接返回：那是已退役流的
-    // 迟到讣告，绝不能让它把复用了本实例的新流标记为已死。
-    void report_fatal_once(const StreamSlot& slot, AudioError error) noexcept;
-
-    // data callback（RT）兜底路径的致命错误上报——**只做原子操作**
-    // （generation 校验 + publish_error + running_=false），不拿 mutex、不同步回调、
-    // 不打日志、不分配。事件投递交由 error callback 线程的 report_fatal_once 或
-    // stop() 的 pending_error 投递路径完成（fatal_reported_ 的派发权不在 RT 抢占，
-    // 否则 stop() 会因 claimed==false 跳过投递，事件永久丢失）。RT 侧随后返回 STOP。
+    // data callback（RT）兜底：只操作 slot 所属 state 的原子字段，不拿锁、
+    // 不分配、不派发事件。事件由 error callback 或控制线程 stop() 投递。
     void report_fatal_rt(const StreamSlot& slot, AudioError error) noexcept;
 
     AudioDeviceManager& device_manager_;
@@ -112,55 +116,13 @@ private:
     AAudioStream* stream_ = nullptr;
 
     // ---- 流身份 ----
-    // generation_counter_ 单调递增，永不回绕复用；live_generation_ 是「当前
-    // 被认领的流」，无流时为 kNoStreamGeneration。stop() 的**第一件事**就是
-    // 把 live_generation_ 清零，此后任何迟到回调都在 generation 检查处被挡下，
-    // 不会碰到下面即将被清空的 event_callback_（TOCTOU）。
+    // generation_counter_ 单调递增，永不回绕复用。current_state_ 由控制线程
+    // 与查询线程通过 state_mutex_ 访问；RT/error callback 只持有 StreamState，
+    // 不访问本播放器。stop() 先 retire + 移除注册表项，再 close data stream。
     std::atomic<StreamGeneration> generation_counter_ { kNoStreamGeneration };
-    std::atomic<StreamGeneration> live_generation_ { kNoStreamGeneration };
-    // 当前流的槽位（user_data 指向它）。start() 创建，stop() 在 close 返回后
-    // 降级为 retired。
     std::unique_ptr<StreamSlot> current_slot_;
-    // 上一条流的槽位，保留到下一次 stop()。
-    // 为什么必须保留：AAudio 的 error callback 不与 close() 同步，close 返回后
-    // 仍可能有一次迟到投递，其 user_data 指向这块内存。保留一个世代即可覆盖
-    // ——要出现「隔两代的迟到回调」，得跨过两次完整的 close()，而 close() 已经
-    // 完成了流的销毁。有界（恒为 1 个槽位）且无 ABA。
-    std::unique_ptr<StreamSlot> retired_slot_;
-    // 迟到讣告计数（诊断）：非零即证明 provenance 过滤真的拦下了东西。
-    std::atomic<std::uint64_t> stale_events_dropped_ { 0 };
-
-    // 运行期事件回调：以 shared_ptr 持有，mutex 只保护指针本身。
-    //
-    // 为什么不能裸持一个 MoveOnlyFunction（原先的写法）：AAudio 的 error
-    // callback **不与 AAudioStream_close 同步**——这正是 retired_slot_ 存在的
-    // 前提。于是原先"先清 live_generation_ 挡住迟到回调，再清空回调"的论证是
-    // 错的：一个已越过 generation 校验、并已在 fatal_reported_.exchange 上赢得
-    // 派发权的回调，可能正执行在 event_callback_(...) 内部（目标是
-    // ClientRuntime::on_playback_event，含日志写入与 asio::post，不是纳秒级），
-    // 此时 stop() 清空成员就是在派发进行中析构它 —— UAF。
-    //
-    // 改成 shared_ptr：派发方在锁内拷一份引用、锁外调用；stop() 只把成员移出，
-    // 目标在最后一个引用消失时才析构，必然晚于在途派发结束。锁只覆盖指针拷贝
-    // （纳秒级）。改造后派发方只剩 error callback 线程与控制线程
-    // （stop()）——data callback（RT）兜底改走 report_fatal_rt（纯原子），不再
-    // 在 RT 上获取本 mutex / 同步调用回调。
-    std::shared_ptr<AudioPlaybackEventCallback> event_callback_;
-    mutable std::mutex event_callback_mutex_;
-
-    // event_callback_ 的三个唯一入口（见上方注释：锁只保护指针，不覆盖调用）。
-    void set_event_callback(AudioPlaybackEventCallback callback) noexcept;
-    void clear_event_callback() noexcept;
-    void dispatch_event(const AudioStreamEvent& event) noexcept;
-
-    std::atomic<AudioError> pending_error_ { AudioError::None };
-    // 本次 start 生命周期内致命错误是否已即时投递。**两侧都必须用 exchange 抢**：
-    // report_fatal_once 用 exchange，stop() 若用 load()+store() 就不是原子声明，
-    // 两个线程可以同时看到 false 并各投递一次（一次物理错误产生两个事件，上层
-    // 据此做两次恢复）。
-    std::atomic<bool> fatal_reported_ { false };
-
-    std::atomic<bool> running_ { false };
+    std::shared_ptr<detail::StreamState> current_state_;
+    mutable std::mutex state_mutex_;
 
     // stream_info() 原子缓存：start() 在控制线程写入（open 后回读一次），
     // stop() 清零；任意线程 relaxed 读，近似一致性满足诊断用途。

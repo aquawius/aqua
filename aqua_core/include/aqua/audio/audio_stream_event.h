@@ -14,8 +14,8 @@
 //
 // 各 backend 的 generation 来源：
 //   AAudio  —— error callback 与 close() 不同步，迟到的路由断开事件是真实
-//              存在的；generation 由 per-stream 槽位携带（见
-//              aaudio_audio_playback.h 的 StreamSlot）。
+//              存在的；user_data 只携带 generation 整数令牌，回调经
+//              (stream, generation) 注册表取得共享状态，不访问 StreamSlot。
 //   WASAPI —— 事件线程由 backend 自己持有并 join，天然不会跨流；仍然照契约
 //              打戳，让 manager 侧的判别逻辑与平台无关。
 

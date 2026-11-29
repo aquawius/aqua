@@ -134,7 +134,6 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | Android v1 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
 | 前台服务 | 自动重连会再次请求启动 FGS；不再自动重连时服务 `stopSelf` 并移除通知；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |
-| 析构 | `AAudioAudioPlayback` 析构不等待“迟到 error callback 窗口” | NDK 文档说明 stop/close 不触发 error callback；重开条件是实机崩溃/ASan 报告 |
 | 分发 | 明确不上架 Google Play；电池优化白名单用直接授权框 | 重开条件是决定上架/改用 App Bundle |
 
 ## 8. 已关闭项（附录）
@@ -168,3 +167,4 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | 已移除：`settings_version=1` 只持久化显式毫秒字段，旧槽/包周期键、旧布尔与旧档位映射全部删除 | 旧配置不迁移，按默认值启动；不涉及 C ABI/JNI/wire |
 | Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v1：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |
 | server `UdpTransport` 与 `State` 的 shared_ptr 环 | `State` 改为弱引用 transport，`UdpServer` 独占两条 transport 的强所有权 | 异步回调不再形成 `State → transport → State` 引用环；关闭/析构后由各自 shared_ptr 生命周期收口 |
+| AAudio 析构后迟到 error callback 的 UAF 窗口 | error callback 改用 generation 令牌 + `shared_ptr<StreamState>` 注册表；stop 先 retire/注销再 close | 回调不访问 `StreamSlot` 或裸 `self`；host 生命周期测试通过，真机 AAudio 时序仍待 smoke |

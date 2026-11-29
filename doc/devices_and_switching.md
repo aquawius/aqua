@@ -44,7 +44,9 @@ WASAPI/AAudio 后端契约、采集与播放切换的差异、预算与重试、
 - 枚举/默认设备走 `IMMDeviceEnumerator`；`resolve` 会把显式 id 转成 `IMMDevice` 并校验方向。
 - `default_format` 返回端点的 shared-mode **混音格式**（`GetMixFormat`）对应的 `AudioFormat`。
   它不启动音频流，仅用于启动期格式探测与诊断。
-- 设备 id 是 WASAPI endpoint id；`enumerate` 成功路径日志为 trace，避免 500ms 轮询淹掉 debug。
+- 设备 id 是 WASAPI endpoint id；控制面使用 `enumerate_checked()`，COM 初始化、enumerator
+  创建、`EnumAudioEndpoints` 或 `GetCount` 失败返回 `AudioError`，按“本次无信息”处理；
+  成功返回的零设备列表仍是有效空集。`enumerate()` 保留给展示/CLI，失败时返回空列表。
 - 桌面 client GUI 每 5 s 枚举一次；枚举失败时保留上次成功快照和用户选择，不向 core
   推送空集，并在界面显示节流后的错误。
 
@@ -368,9 +370,10 @@ Switching
 - 打开后回读 format/channels/sample_rate：encoding/channels 必须精确匹配，sample_rate
   允许系统 SRC；`device_id` 回读为空表示 `UNSPECIFIED`（跟随系统），不能作为钉住 id。
 - AAudio 的 `frames_per_buffer` 只作为容量上限；实际 buffer size 由 AAudio 决定，本后端不设置。
-- error callback 与 `close()` 不同步：事件回调函数对象用 `shared_ptr` 保活，`stop()` 只移出
-  成员，不 join error callback；`StreamSlot` 仅保留一个 retired 世代，播放器析构后的迟到
-  error callback 窗口仍是已知残余。致命错误经事件回调投递到控制线程。
+- error callback 与 `close()` 不同步：回调 `user_data` 只携带 generation，通过
+  `(AAudioStream*, generation)` 注册表取得 `shared_ptr<StreamState>`，不访问 `StreamSlot`
+  或裸 `self`。stop 先 retire 状态并移除注册项，再关闭 data stream；已取到状态的迟到回调
+  由 active 门控静默丢弃。致命错误经事件回调投递到控制线程。
 
 ## 9. 已知残余与边界
 

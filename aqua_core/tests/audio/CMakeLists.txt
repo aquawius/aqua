@@ -18,7 +18,13 @@ add_executable(aqua_audio_tests
         playback/playback_format_stage_test.cpp
         playback/fill_silence_test.cpp
         devices/route_policy_test.cpp
+        playback/aaudio_stream_state_test.cpp
         playout/playout_config_test.cpp
+)
+
+# AAudio 共享状态是纯 host 可测头实现，不需要 NDK/真机。
+target_include_directories(aqua_audio_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src
 )
 
 target_link_libraries(aqua_audio_tests PRIVATE

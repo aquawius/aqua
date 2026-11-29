@@ -2,8 +2,8 @@
 //
 // 覆盖两条来自实现事实的约束（见 device_set_poller.h 头注释）：
 //   1. 单次采样不可信 —— 变化必须连续两次一致才上报；
-//   2. 有些平台没有可枚举集合 —— 空 id / 空集合 / 抛异常一律按无信息处理，
-//      既不上报也不冲掉已有基线（Android 的合成条目就是这一类）。
+//   2. 有些平台没有可枚举集合 —— 空 id / 枚举失败 / 抛异常按无信息处理，
+//      既不上报也不冲掉已有基线；只有成功返回的原始空列表才是有效空集。
 
 #include "aqua/audio/devices/device_set_poller.h"
 
@@ -42,6 +42,7 @@ namespace {
         }
 
         void set_throws(bool value) noexcept { throws_ = value; }
+        void set_error(AudioError value) noexcept { error_ = value; }
 
         [[nodiscard]] std::vector<AudioDevice>
         enumerate(AudioDeviceDirection) const override
@@ -72,9 +73,19 @@ namespace {
             return std::unexpected(AudioError::NotSupported);
         }
 
+        [[nodiscard]] std::expected<std::vector<AudioDevice>, AudioError>
+        enumerate_checked(AudioDeviceDirection direction) const override
+        {
+            if (error_ != AudioError::None) {
+                return std::unexpected(error_);
+            }
+            return enumerate(direction);
+        }
+
     private:
         std::vector<AudioDevice> devices_;
         bool throws_ = false;
+        AudioError error_ = AudioError::None;
     };
 
     std::vector<std::string> ids(const std::vector<AudioDeviceId>& in)
@@ -133,6 +144,45 @@ namespace {
         ASSERT_TRUE(change.has_value());
         EXPECT_TRUE(change->present.empty());
         EXPECT_EQ(ids(change->removed), (StrVec { "a" }));
+    }
+
+    TEST(DeviceSetPollerTest, EnumerationErrorIsNotInformation)
+    {
+        for (const AudioError error : { AudioError::BackendFailed, AudioError::PermissionDenied }) {
+            StubDeviceManager devices;
+            devices.set_ids({ "a" });
+            DeviceSetPoller poller(devices, AudioDeviceDirection::OUTPUT);
+            ASSERT_FALSE(poller.poll().has_value());
+            ASSERT_TRUE(poller.poll().has_value()); // 基线 [a]
+
+            // COM / EnumAudioEndpoints 失败必须保持“无信息”，不能变成 present=[]
+            // 而误报 a 被拔出。
+            devices.set_error(error);
+            EXPECT_FALSE(poller.poll().has_value());
+            EXPECT_FALSE(poller.poll().has_value());
+
+            // 恢复后同一集合仍无变化，证明失败没有冲掉已上报基线。
+            devices.set_error(AudioError::None);
+            EXPECT_FALSE(poller.poll().has_value());
+            EXPECT_FALSE(poller.poll().has_value());
+        }
+    }
+
+    TEST(DeviceSetPollerTest, EnumerationErrorDoesNotCreateEmptyBaseline)
+    {
+        StubDeviceManager devices;
+        devices.set_error(AudioError::BackendFailed);
+        DeviceSetPoller poller(devices, AudioDeviceDirection::OUTPUT);
+        EXPECT_FALSE(poller.poll().has_value());
+        EXPECT_FALSE(poller.poll().has_value());
+
+        devices.set_error(AudioError::None);
+        devices.set_ids({ "a" });
+        EXPECT_FALSE(poller.poll().has_value()); // 仍是去抖第 1 次
+        const auto change = poller.poll();
+        ASSERT_TRUE(change.has_value());
+        EXPECT_EQ(ids(change->present), (StrVec { "a" }));
+        EXPECT_TRUE(change->removed.empty()); // 从未建立过空集基线
     }
 
     TEST(DeviceSetPollerTest, EnumerationThrowingIsNotInformation)

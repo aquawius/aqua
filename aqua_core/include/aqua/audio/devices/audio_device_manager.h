@@ -39,6 +39,16 @@ public:
     [[nodiscard]] virtual std::expected<AudioDevice, AudioError>
     resolve(AudioDeviceDirection direction,
         const std::optional<AudioDeviceId>& requested) const = 0;
+
+    // 控制面枚举入口：成功时即使设备数为零也表示“有效空集”；失败返回
+    // AudioError，调用方不得把它解释为设备全部消失。默认实现兼容只提供
+    // enumerate() 的平台；WASAPI 必须 override，以保留 COM/EnumAudioEndpoints
+    // 的失败信息。该虚函数故意追加在既有虚函数之后，避免改变已有 vtable 槽位。
+    [[nodiscard]] virtual std::expected<std::vector<AudioDevice>, AudioError>
+    enumerate_checked(AudioDeviceDirection direction) const
+    {
+        return enumerate(direction);
+    }
 };
 
 // 工厂：创建当前平台的设备管理器（如 WASAPI）。该平台尚未实现时返回 nullptr。

@@ -23,7 +23,13 @@ std::string format_device_ids(const std::vector<AudioDeviceId>& ids)
 std::optional<std::vector<AudioDeviceId>> DeviceSetPoller::enumerate_ids() const noexcept
 {
     try {
-        const auto devices = devices_->enumerate(direction_);
+        auto enumeration = devices_->enumerate_checked(direction_);
+        if (!enumeration) {
+            log_debug_fmt("event=device.poll_failed component=poller reason=enumeration err={}",
+                audio_error_name(enumeration.error()));
+            return std::nullopt;
+        }
+        auto devices = std::move(*enumeration);
         bool has_empty = false;
         std::vector<AudioDeviceId> ids;
         ids.reserve(devices.size());
@@ -57,8 +63,8 @@ std::optional<DeviceSetChange> DeviceSetPoller::poll() noexcept
 {
     auto sampled_opt = enumerate_ids();
     if (!sampled_opt) {
-        // 无信息：Android 合成条目 / 枚举抛异常。不得冲掉已有基线与去抖——
-        // 否则 Android 上每个 tick 都会重置确认计数，永远确认不了变化。
+        // 无信息：Android 合成条目 / 枚举失败或抛异常。不得冲掉已有基线与
+        // 去抖——否则一次瞬时失败就会重置确认计数，破坏轮询稳定性。
         return std::nullopt;
     }
     auto sampled = std::move(*sampled_opt);

@@ -23,6 +23,9 @@ public:
     [[nodiscard]] std::expected<AudioDevice, AudioError>
     resolve(AudioDeviceDirection direction,
         const std::optional<AudioDeviceId>& requested) const override;
+
+    [[nodiscard]] std::expected<std::vector<AudioDevice>, AudioError>
+    enumerate_checked(AudioDeviceDirection direction) const override;
 };
 
 } // namespace aqua::audio::wasapi

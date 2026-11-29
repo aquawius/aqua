@@ -71,13 +71,16 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         config.format.channels, config.format.sample_rate, static_cast<int>(config.format.encoding),
         config.frames_per_buffer, config.low_latency);
 
-    // 半死流防护：report_fatal_once() 把 running_ 置 false 但不 close
+    // 半死流防护：error callback 把共享 state 的 running 置 false 但不 close
     // （close 留给控制线程 stop()，避免在回调线程内关流死锁）。若不经 stop()
     // 直接 start()，旧 stream_ 会被覆盖泄漏且旧 data 回调仍在飞。
-    // 对齐 WASAPI 两后端的 `running_ || thread.joinable()` 门禁。
-    if (running_.load(std::memory_order_acquire) || stream_ != nullptr) {
-        log_error("event=playback.start_rejected backend=aaudio reason=already_running");
-        return std::unexpected(AudioError::AlreadyRunning);
+    {
+        std::lock_guard lock(state_mutex_);
+        if (stream_ != nullptr
+            || (current_state_ && current_state_->running.load(std::memory_order_acquire))) {
+            log_error("event=playback.start_rejected backend=aaudio reason=already_running");
+            return std::unexpected(AudioError::AlreadyRunning);
+        }
     }
     if (!callback) {
         log_error("event=playback.start_rejected backend=aaudio reason=callback_empty");
@@ -116,26 +119,34 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         }
     };
 
-    // ---- 流身份槽位（user_data）----
-    // 必须在 setDataCallback 之前建好：AAudio 只透传 user_data，回调靠它拿到
-    // 自己那条流的 generation 与上下文。槽位由本类持有（current -> retired），
-    // 生命周期覆盖迟到回调窗口，详见头文件 StreamSlot / retired_slot_ 注释。
-    // 位置提前到 open 之前：下面两条 open 路径共用同一个槽位与 generation。
+    // ---- 流身份槽位与共享状态 ----
+    // data callback 使用 StreamSlot；error callback 只拿 generation 令牌，并从
+    // 注册表取 shared_ptr<StreamState>。两条 open 路径共用同一 slot/state/generation。
+    std::shared_ptr<detail::StreamState> state;
     try {
+        state = std::make_shared<detail::StreamState>(
+            generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1);
         auto slot = std::make_unique<StreamSlot>();
         slot->self = this;
-        slot->generation = generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        slot->generation = state->generation;
+        slot->state = state.get();
         slot->context = std::make_shared<CallbackContext>();
         slot->context->callback = std::move(callback);
         current_slot_ = std::move(slot);
+        {
+            std::lock_guard lock(state_mutex_);
+            current_state_ = state;
+        }
     } catch (...) {
         current_slot_.reset();
+        {
+            std::lock_guard lock(state_mutex_);
+            current_state_.reset();
+        }
         return std::unexpected(AudioError::BackendFailed);
     }
 
-    set_event_callback(std::move(event_callback));
-    pending_error_.store(AudioError::None, std::memory_order_release);
-    fatal_reported_.store(false, std::memory_order_release);
+    state->set_event_callback(std::move(event_callback));
 
     // 播放设备路由（doc/devices_and_switching.md §8.4）：Application 权威下把
     // "android:N" 编码的显式设备映射为 setDeviceId；System 权威**不设**——
@@ -198,11 +209,13 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
                 raw_builder, frames_per_buffer_as_int32(config.frames_per_buffer));
         }
 
-        // data / error 回调绑定当前槽位（两条 open 路径共用，generation 不变）。
+        // data callback 绑定 slot；error callback 只接收 generation 整数令牌。
+        // 两条 open 路径共用同一 slot/state/generation。
         AAudioStreamBuilder_setDataCallback(
             raw_builder, &AAudioAudioPlayback::on_data_callback, current_slot_.get());
         AAudioStreamBuilder_setErrorCallback(
-            raw_builder, &AAudioAudioPlayback::on_error_callback, current_slot_.get());
+            raw_builder, &AAudioAudioPlayback::on_error_callback,
+            reinterpret_cast<void*>(static_cast<std::uintptr_t>(state->generation)));
 
         return AAudioStreamBuilder_openStream(raw_builder, out_stream);
     };
@@ -239,9 +252,13 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
             log_error_fmt("event=playback.start_failed backend=aaudio stage=create_builder aaudio_result={} code={}",
                 aaudio_result_name(result), static_cast<int>(result));
         }
-        // 流从未存在，不可能有回调绑定到它：槽位可直接释放。
+        // open 未成功，注册表项尚未建立；slot 可直接释放。
         current_slot_.reset();
-        clear_event_callback();
+        {
+            std::lock_guard lock(state_mutex_);
+            current_state_.reset();
+        }
+        state->clear_event_callback();
         return std::unexpected(map_aaudio_error(result));
     }
 
@@ -259,20 +276,34 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     // 非 const：下面 requestStart 成功后要 release() 移交成员。
     std::unique_ptr<AAudioStream, StreamDeleter> opened_stream { raw_stream };
 
-    // 失败清理：**先关流，再把槽位降级为 retired**，绝不直接释放。
-    // 两个回调都绑定在 current_slot_.get() 上，而 AAudio 的 error callback 不与
-    // AAudioStream_close 同步（retired_slot_ 存在的前提）。若先释放槽位，一次
-    // 在途或排队的派发会在 on_error_callback 里解引用已释放内存——它连读
-    // slot->generation 做归属校验都得先解引用 slot，校验本身救不了它。
-    // opened_stream 的 deleter 要到作用域退出才跑，所以这里必须显式 reset 把
-    // close 提前；槽位则移交 retired_slot_ 覆盖迟到窗口，与 stop() 同构。
-    const auto abandon = [this, &opened_stream]() noexcept {
-        live_generation_.store(kNoStreamGeneration, std::memory_order_release);
-        opened_stream.reset(); // AAudioStream_close
-        if (current_slot_) {
-            retired_slot_ = std::move(current_slot_);
+    // open 成功后、requestStart 前注册 error callback 状态。注册表按
+    // (stream, generation) 索引，close 后指针复用也不会把旧事件认作新流。
+    try {
+        detail::error_callback_registry().add(raw_stream, state);
+    } catch (...) {
+        opened_stream.reset();
+        current_slot_.reset();
+        {
+            std::lock_guard lock(state_mutex_);
+            current_state_.reset();
         }
-        clear_event_callback();
+        state->clear_event_callback();
+        return std::unexpected(AudioError::BackendFailed);
+    }
+
+    // 失败清理：先撤销 error 注册并 retire 共享状态，再 close data stream。
+    // error callback 可能已拷贝 shared_ptr，retire 会让它在锁外静默返回；
+    // close 返回后 data callback 不再使用 slot/self，此时释放二者才安全。
+    const auto abandon = [this, &opened_stream, &state, raw_stream]() noexcept {
+        state->retire();
+        detail::error_callback_registry().remove(raw_stream, state->generation);
+        opened_stream.reset(); // AAudioStream_close，同步等待 data callback
+        current_slot_.reset();
+        {
+            std::lock_guard lock(state_mutex_);
+            current_state_.reset();
+        }
+        state->clear_event_callback();
     };
 
     // ---- 回读实际 stream 配置并做字节契约硬校验（设计决议 §3.1）----
@@ -307,10 +338,6 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
         return std::unexpected(AudioError::InvalidArgument);
     }
 
-    // 认领这条流：必须在 requestStart **之前**发布，失败/断开回调可能与状态
-    // 迁移竞争。此后只有携带该 generation 的回调能修改共享状态，任何旧流的
-    // 迟到讣告都在 report_fatal_once 的 generation 检查处被挡下。
-    live_generation_.store(current_slot_->generation, std::memory_order_release);
     // 新流 = 新时间轴：写入帧数与设备已播位置必须一起归零，否则上一条流的累计值
     // 会与新流的设备位置（从 0 起）相减，算出荒谬的"缓冲帧数"。**必须在
     // requestStart 之前**清——回调一旦开始投递，写入计数就只增不减。
@@ -320,27 +347,27 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     if (result != AAUDIO_OK) {
         log_error_fmt("event=playback.start_failed backend=aaudio stage=request_start aaudio_result={} code={}",
             aaudio_result_name(result), static_cast<int>(result));
-        abandon(); // 内含 live_generation_ 清零
+        abandon(); // 内含注册表撤销与 state retire
         return std::unexpected(map_aaudio_error(result));
     }
 
     // ---- requestStart 返回成功 ≠ 流还活着 ----
     // 设备可能在 requestStart 与下面两行之间就被摘掉，error callback 已经跑完
-    // report_fatal_once（publish_error + running_=false + 派发 + 置
-    // fatal_reported_）。此时若照常 running_.store(true)，三重后果叠加：
+    // report_fatal_once（pending_error + running=false + 派发 + 置
+    // fatal_reported）。此时若照常 state->running.store(true)，三重后果叠加：
     //   1. is_running() 说谎 -> 上层 silent-death 兜底（Running && !is_running）
     //      永不触发；
-    //   2. fatal_reported_ 已置位 -> 不会再有第二次上报；
+    //   2. fatal_reported 已置位 -> 不会再有第二次上报；
     //   3. 那次派发携带的 generation 尚未被 manager 认领（PlaybackManager 是在
     //      start() **返回之后**才 store active_generation_），因此被 provenance
     //      过滤当成旧流讣告丢弃。
     // 合起来 = 流已死、无人知晓、会话看起来健康：永久静音。
     // 实测形态见 temp/android_switch.log：requestStart 成功而 DISCONNECTED 在
-    // +17ms 到达。两个标志都查，因为 publish_error 先于 fatal_reported_ 置位。
-    if (fatal_reported_.load(std::memory_order_acquire)
-        || pending_error_.load(std::memory_order_acquire) != AudioError::None) {
+    // +17ms 到达。两个标志都查，因为 pending_error 先于 fatal_reported 置位。
+    if (state->fatal_reported.load(std::memory_order_acquire)
+        || state->pending_error.load(std::memory_order_acquire) != AudioError::None) {
         const AudioError error
-            = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
+            = state->pending_error.exchange(AudioError::None, std::memory_order_acq_rel);
         log_warn_fmt(
             "event=playback.start_failed backend=aaudio stage=request_start_died err={}",
             audio_error_name(error));
@@ -396,12 +423,12 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
     }
 
     // requestStart 成功才把所有权移交成员（此后 stop() 负责 requestStop+close）。
-    running_.store(true, std::memory_order_release);
-    if (fatal_reported_.load(std::memory_order_acquire)
-        || pending_error_.load(std::memory_order_acquire) != AudioError::None) {
+    state->running.store(true, std::memory_order_release);
+    if (state->fatal_reported.load(std::memory_order_acquire)
+        || state->pending_error.load(std::memory_order_acquire) != AudioError::None) {
         const AudioError error
-            = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
-        running_.store(false, std::memory_order_release);
+            = state->pending_error.exchange(AudioError::None, std::memory_order_acq_rel);
+        state->running.store(false, std::memory_order_release);
         log_warn_fmt(
             "event=playback.start_failed backend=aaudio stage=startup_finalize_died err={}",
             audio_error_name(error));
@@ -467,7 +494,15 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
 
 bool AAudioAudioPlayback::is_running() const noexcept
 {
-    return running_.load(std::memory_order_acquire);
+    std::lock_guard lock(state_mutex_);
+    return current_state_
+        && current_state_->running.load(std::memory_order_acquire);
+}
+
+StreamGeneration AAudioAudioPlayback::generation() const noexcept
+{
+    std::lock_guard lock(state_mutex_);
+    return current_state_ ? current_state_->generation : kNoStreamGeneration;
 }
 
 AudioStreamInfo AAudioAudioPlayback::stream_info() const noexcept
@@ -505,66 +540,46 @@ AudioStreamInfo AAudioAudioPlayback::stream_info() const noexcept
 void AAudioAudioPlayback::stop() noexcept
 {
     log_debug("event=playback.stop_requested backend=aaudio");
-    if (!running_.load(std::memory_order_acquire) && stream_ == nullptr) {
-        return;
+
+    std::shared_ptr<detail::StreamState> state;
+    StreamGeneration stopping_generation = kNoStreamGeneration;
+    {
+        std::lock_guard lock(state_mutex_);
+        state = current_state_;
+        if (!state && stream_ == nullptr) {
+            return;
+        }
+        if (state) {
+            stopping_generation = state->generation;
+            // 先撤销 error 注册与 active 门控。此后才到达的迟到事件既查不到
+            // 状态，也会在已取到状态的 report_fatal_once 中被静默丢弃。
+            state->retire();
+            if (stream_ != nullptr) {
+                detail::error_callback_registry().remove(stream_, stopping_generation);
+            }
+            current_state_.reset();
+        }
     }
 
-    // 撤销认领是**第一件事**：此后迟到回调会在 report_fatal_once 的 generation
-    // 校验处被挡下，不再修改共享状态。
-    // 注意这**不足以**保护 event_callback_——error callback 不与 close 同步，
-    // 一个已经越过校验并赢得 fatal_reported_ 派发权的回调可能正在调用中；那道
-    // 保护由 event_callback_ 的 shared_ptr 持有方式提供（见头文件注释）。
-    // 记下被停掉的世代，供 stop 路径投递 pending error 时打戳（manager 会把
-    // 它与自己已撤销的认领比对后丢弃——teardown 期间的事件由事务自己负责）。
-    const StreamGeneration stopping_generation
-        = live_generation_.exchange(kNoStreamGeneration, std::memory_order_acq_rel);
-
     if (stream_ != nullptr) {
-        // requestStop 停止 data callback 调度；close 隐含 stop 并等待在途的
-        // **data** callback 返回。**error** callback 不在此列——它不与 close
-        // 同步，这正是 retired_slot_ 与 event_callback_ 的 shared_ptr 持有方式
-        // 存在的原因。回调内不做任何 close——死锁约束由本控制线程独占执行
-        // （设计决议 §3.3）。
+        // close 同步等待 data callback 返回；error callback 不在此列，但它只
+        // 持有 shared_ptr<StreamState>，不解引用 slot/self。回调内不做 close。
         (void)AAudioStream_requestStop(stream_);
         AAudioStream_close(stream_);
         stream_ = nullptr;
     }
+    current_slot_.reset();
 
-    // close 已返回，data callback 不再使用 current_slot_。降级为 retired，
-    // 覆盖 error callback 与 close 不同步的迟到窗口；上一代 retired 在此释放。
-    // （start 失败路径下 current_slot_ 为空，此时不能动 retired——它可能还在
-    // 为上一条流的迟到回调兜底。）
-    if (current_slot_) {
-        retired_slot_ = std::move(current_slot_);
+    if (state) {
+        // close 后 RT 回调已停止，此时领取 pending error 不会与 RT 发布竞争。
+        if (state->dispatch_pending_error()) {
+            log_debug_fmt("event=playback.stopped_with_error backend=aaudio stream_generation={}",
+                stopping_generation);
+        }
+        state->clear_event_callback();
+        log_debug_fmt("event=playback.stopped backend=aaudio stale_events_dropped={}",
+            state->stale_events_dropped.load(std::memory_order_relaxed));
     }
-
-    // error callback 发布的 pending error（若有）在此投递：stop 路径的
-    // event_callback_ 调用发生在控制线程，满足"不在回调线程内调 stop"契约。
-    // data callback（RT）兜底经 report_fatal_rt 只发布
-    // pending_error_（不抢派发权），其事件也在这里投递。
-    // 已即时投递过的错误（report_fatal_once）不重复投递，避免一次错误触发
-    // 两次错误驱动恢复（多余的 stop/start 会拉长静音窗口）。
-    const AudioError error = pending_error_.exchange(AudioError::None, std::memory_order_acq_rel);
-    // exchange 抢占派发权（与 report_fatal_once 用的是同一个原子）：只有一方能
-    // 拿到 claimed == true，因此一次物理错误至多投递一次。原先这里是
-    // load() + store(true)，两者不构成原子声明——与 error 回调的 exchange 并发
-    // 时，双方都可能看到 false 并各投递一次。
-    const bool claimed = !fatal_reported_.exchange(true, std::memory_order_acq_rel);
-    if (error != AudioError::None && claimed) {
-        log_debug_fmt("event=playback.stopped_with_error backend=aaudio err={} stream_generation={}",
-            audio_error_name(error), stopping_generation);
-        dispatch_event(AudioStreamEvent { error, stopping_generation });
-    }
-
-    // 是"移出成员"而不是"清空后即安全"：dispatch_event 的在途调用方持有自己的
-    // shared_ptr 引用，回调目标在最后一个引用消失时才析构，必然晚于在途派发
-    // 结束（这正是原先裸持 MoveOnlyFunction 时的 UAF 来源）。
-    clear_event_callback();
-    // 回调已交出，此时才解除致命错误上报的占用，供下一次 start() 使用。
-    // 迟到回调不会因此误投递：live_generation_ 已在函数最前面清零，而任何槽位
-    // 的 generation 都非零，它在 report_fatal_once 的归属校验处就被挡下。
-    fatal_reported_.store(false, std::memory_order_release);
-    running_.store(false, std::memory_order_release);
 
     // 诊断缓存清零：stream_info() 回到 backend=None。
     info_sample_rate_.store(0, std::memory_order_relaxed);
@@ -585,133 +600,33 @@ void AAudioAudioPlayback::stop() noexcept
         std::lock_guard lock(info_device_mutex_);
         info_device_id_.clear();
     }
-
-    log_debug_fmt("event=playback.stopped backend=aaudio stale_events_dropped={}",
-        stale_events_dropped_.load(std::memory_order_relaxed));
-}
-
-void AAudioAudioPlayback::set_event_callback(AudioPlaybackEventCallback callback) noexcept
-{
-    std::lock_guard lock(event_callback_mutex_);
-    event_callback_ = callback
-        ? std::make_shared<AudioPlaybackEventCallback>(std::move(callback))
-        : nullptr;
-}
-
-void AAudioAudioPlayback::clear_event_callback() noexcept
-{
-    std::lock_guard lock(event_callback_mutex_);
-    event_callback_.reset();
-}
-
-void AAudioAudioPlayback::dispatch_event(const AudioStreamEvent& event) noexcept
-{
-    // 锁内只拷引用，锁外调用：持有本地引用期间，即使 stop() 把成员清空，
-    // 回调目标也不会被析构（见头文件 event_callback_ 注释）。
-    std::shared_ptr<AudioPlaybackEventCallback> callback;
-    {
-        std::lock_guard lock(event_callback_mutex_);
-        callback = event_callback_;
-    }
-    if (!callback) {
-        return;
-    }
-    try {
-        (*callback)(event);
-    } catch (...) {
-        // 改造后调用方只剩 error callback 线程 / 控制线程（stop()），非 RT；
-        // 日志门控保留作离线排查开关。
-#if AQUA_CLIENT_RT_DEBUG_LOG
-        log_error("event=playback.event_callback_exception backend=aaudio");
-#endif
-    }
-}
-
-void AAudioAudioPlayback::publish_error(AudioError error) noexcept
-{
-    if (error == AudioError::None) {
-        return;
-    }
-    pending_error_.store(error, std::memory_order_release);
 }
 
 void AAudioAudioPlayback::report_fatal_rt(const StreamSlot& slot, AudioError error) noexcept
 {
-    // RT（data callback）兜底路径——只置原子标志，不做事件投递。
-    // 旧实现经 report_fatal_once → dispatch_event 在 RT 上拿 event_callback_mutex_
-    // 并同步调用回调（spdlog 锁/IO + asio::post 分配），违反 RT 契约。
-    // 投递留给 error callback 线程（report_fatal_once）或 stop() 的 pending_error
-    // 路径；**不在这里抢 fatal_reported_ 派发权**——否则 stop() 会因 claimed==false
-    // 跳过投递，一次物理错误的事件永久丢失。data callback 随后返回 STOP。
-    if (error == AudioError::None) {
+    // RT 路径只操作 slot 所属共享状态的原子字段；不拿锁、不分配、不派发事件。
+    if (slot.state == nullptr) {
         return;
     }
-    // 流归属边界与 report_fatal_once 相同：退役流的迟到兜底不得触碰新流状态。
-    if (slot.generation != live_generation_.load(std::memory_order_acquire)) {
-        stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    publish_error(error);
-    // 流已死（即将被 data callback STOP）：is_running 必须如实反映，
-    // 否则诊断/监督看到 Running 的假阳性，静默死流无法被兜底检测。
-    running_.store(false, std::memory_order_release);
-}
-
-void AAudioAudioPlayback::report_fatal_once(const StreamSlot& slot, AudioError error) noexcept
-{
-    if (error == AudioError::None) {
-        return;
-    }
-    // ---- 流归属边界 ----
-    // 只有当前被认领的流才允许修改共享状态。AAudio 的 error callback 不与
-    // close() 同步，已退役流的迟到讣告真实存在；一旦放行，它会把复用了本
-    // 实例的新流标记为已死（running_ = false + 投递事件），上层据此拆掉一条
-    // 健康的流。令牌是 slot 自带的 generation 而非 AAudioStream* 指针——
-    // 指针在 close 之后可能被新流复用（ABA），不能当身份。
-    if (slot.generation != live_generation_.load(std::memory_order_acquire)) {
-        stale_events_dropped_.fetch_add(1, std::memory_order_relaxed);
-        // 本函数由 error callback 线程调用（非 RT）；日志门控保留作离线排查开关。
-#if AQUA_CLIENT_RT_DEBUG_LOG
-        log_debug_fmt("event=playback.stale_event_dropped backend=aaudio err={} stream_generation={}",
-            audio_error_name(error), slot.generation);
-#endif
-        return;
-    }
-    publish_error(error);
-    // 流已死（或即将被 data callback STOP）：is_running 必须如实反映，
-    // 否则诊断/监督看到 Running 的假阳性，静默死流无法被兜底检测。
-    running_.store(false, std::memory_order_release);
-    // 与 WASAPI 事件线程对等的即时投递：运行期错误立刻进入 ClientRuntime
-    // 的错误驱动恢复（asio::post 到 ioc），不等 stop() 才投递。
-    //
-    // exchange 抢占派发权：stop() 侧也必须用 exchange。原先 stop() 用
-    // load()+store(true)，那不是原子声明——两线程可以同时看到 false，于是一次
-    // 物理错误被投递两次，上层据此做两次恢复。RT 兜底（report_fatal_rt）不抢
-    // 派发权，只发布 pending_error_，由本路径或 stop() 完成投递。
-    if (fatal_reported_.exchange(true, std::memory_order_acq_rel)) {
-        return; // 另一路径已投递过本次错误
-    }
-    // 本函数由 error callback 线程调用（非 RT）；fatal_reported_ 保证每条流至多
-    // 投递一次。日志门控保留作离线排查开关。
-#if AQUA_CLIENT_RT_DEBUG_LOG
-    log_debug_fmt("event=playback.error_dispatch backend=aaudio err={} stream_generation={}",
-        audio_error_name(error), slot.generation);
-#endif
-    dispatch_event(AudioStreamEvent { error, slot.generation });
+    slot.state->report_fatal_rt(error);
 }
 
 aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
     AAudioStream* stream, void* user_data, void* audio_data, int32_t num_frames) noexcept
 {
-    // user_data 是**本条流**的 StreamSlot（start() 时传入，由 backend 持有到
-    // retired 世代为止）。回调只信任自己拿到的槽位，不从 self 上读"当前"
-    // 上下文——那正是流身份丢失的来源。上下文经 shared_ptr 持有：即使 close
-    // 与本回调竞争，callback 对象依然保活。
+    // 只有 data callback 使用 StreamSlot；close 同步等待它返回，所以 slot/self
+    // 的生命周期由控制线程的 close->reset 顺序保证。stop 先 retire state，随后
+    // 才到达的 data callback 在访问 self 前即可静默退出。
     auto* slot = static_cast<StreamSlot*>(user_data);
-    if (slot == nullptr || slot->self == nullptr || num_frames <= 0) {
+    if (slot == nullptr || slot->state == nullptr || num_frames <= 0
+        || !slot->state->active.load(std::memory_order_acquire)) {
         return AAUDIO_CALLBACK_RESULT_STOP;
     }
     auto* self = slot->self;
+    if (self == nullptr) {
+        return AAUDIO_CALLBACK_RESULT_STOP;
+    }
+    auto* state = slot->state;
     const auto context = slot->context;
     if (context == nullptr) {
         return AAUDIO_CALLBACK_RESULT_STOP;
@@ -812,7 +727,7 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
         }
     }
 
-    if (self->pending_error_.load(std::memory_order_acquire) != AudioError::None) {
+    if (state->pending_error.load(std::memory_order_acquire) != AudioError::None) {
         // error callback 已通过 report_fatal_once 即时上报；这里只停流。
         return AAUDIO_CALLBACK_RESULT_STOP;
     }
@@ -822,26 +737,29 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
 void AAudioAudioPlayback::on_error_callback(
     AAudioStream* stream, void* user_data, aaudio_result_t error) noexcept
 {
-    // 身份来自 slot 携带的 generation，而非 stream 指针：指针在 close 之后
-    // 可能被新流复用（ABA），不能当令牌。
-    (void)stream;
-    auto* slot = static_cast<StreamSlot*>(user_data);
-    if (slot == nullptr || slot->self == nullptr) {
+    // user_data 只是 generation 整数令牌，绝不是 StreamSlot*。AAudio 的
+    // error callback 可能晚于 close 甚至播放器析构，因此这里不得解引用 slot，
+    // 也不得读取裸 self。按 (stream, generation) 取共享状态；查不到即旧流/已停。
+    const auto token = reinterpret_cast<std::uintptr_t>(user_data);
+    if (token == 0) {
+        return;
+    }
+    const auto generation = static_cast<StreamGeneration>(token);
+    auto state = detail::error_callback_registry().find(stream, generation);
+    if (!state) {
         return;
     }
     const AudioError mapped = map_aaudio_error(error);
-    // 两个 generation 都打出来：本次 Android 断连之所以难定位，正是因为日志
-    // 无法回答"这条 DISCONNECTED 属于哪条流"。
-    log_warn_fmt("event=playback.error_callback backend=aaudio aaudio_result={} code={} err={} stream_generation={} live_generation={}",
+    if (mapped == AudioError::None) {
+        return;
+    }
+    log_warn_fmt("event=playback.error_callback backend=aaudio aaudio_result={} code={} err={} stream_generation={}",
         aaudio_result_name(error), static_cast<int>(error), audio_error_name(mapped),
-        slot->generation, slot->self->generation());
+        generation);
 
-    // 发布 pending error 并即时投递事件（不 close/stop，设计决议 §3.3）：
-    // data callback 随后观察到 pending_error_ 自行返回 STOP；event 投递
-    // 驱动 ClientRuntime 立即在 ioc 线程执行 restart 事务（与 WASAPI
-    // 事件线程对等）。若只在 stop() 投递，流死后 runtime 无从感知——
-    // 表现为 JB 被网络侧打满、输出永久静音。
-    slot->self->report_fatal_once(*slot, mapped);
+    // 发布 pending error 并即时投递事件；state 的 active/fatal_reported 门控
+    // 保证 stop 后的迟到讣告静默丢弃，shared_ptr 保证在途派递不访问已析构对象。
+    state->report_fatal_once(mapped);
 }
 
 } // namespace aqua::audio::aaudio
