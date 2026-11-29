@@ -32,6 +32,13 @@ configure_file(include/aqua/version.h.in
         @ONLY
 )
 
+# ---- 公共契约：只传播头文件与生成版本头，不拥有实现 ----
+add_library(aqua_core_contracts INTERFACE)
+target_include_directories(aqua_core_contracts INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_BINARY_DIR}/include
+)
+
 # ---- 公共核心：两端共享的领域与基础设施 ----
 add_library(aqua_core_base STATIC
         src/logger/logger.cpp
@@ -53,6 +60,7 @@ add_library(aqua_core_base STATIC
         src/net/control/control_protocol.cpp
         src/net/control/stream_table.cpp
 )
+target_link_libraries(aqua_core_base PUBLIC aqua_core_contracts)
 
 if (WIN32)
     target_sources(aqua_core_base PRIVATE
