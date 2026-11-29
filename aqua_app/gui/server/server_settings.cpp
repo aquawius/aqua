@@ -9,9 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdarg>
 #include <cstddef>
-#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -28,25 +26,6 @@ bool has_current_settings_version(const std::vector<SettingEntry>& entries)
     const std::string* value = find_setting(entries, "settings_version");
     long version = 0;
     return value != nullptr && parse_setting_int(*value, version) && version == 1;
-}
-
-void appendf(std::string& out, const char* fmt, ...)
-{
-    // 先量长度再按需要扩容：固定 256 字节缓冲会把长 device id / 主机地址悄悄
-    // 截断（vsnprintf 截断时仍返回"本该写多长"，旧代码没看返回值）。
-    va_list args;
-    va_start(args, fmt);
-    va_list measure;
-    va_copy(measure, args);
-    const int need = std::vsnprintf(nullptr, 0, fmt, measure);
-    va_end(measure);
-    if (need > 0) {
-        const std::size_t at = out.size();
-        out.resize(at + static_cast<std::size_t>(need) + 1);
-        std::vsnprintf(out.data() + at, static_cast<std::size_t>(need) + 1, fmt, args);
-        out.resize(at + static_cast<std::size_t>(need));
-    }
-    va_end(args);
 }
 
 // GUI 的 5 档过滤级别 → 命令行参数的级别。Trace 在 GUI 里不存在，夹到 Debug。

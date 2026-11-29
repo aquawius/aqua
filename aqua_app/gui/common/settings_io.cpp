@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -263,6 +265,23 @@ void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src)
     }
     std::memcpy(dst, src.data(), n);
     dst[n] = '\0';
+}
+
+void appendf(std::string& out, const char* fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    va_list measure;
+    va_copy(measure, args);
+    const int need = std::vsnprintf(nullptr, 0, fmt, measure);
+    va_end(measure);
+    if (need > 0) {
+        const std::size_t at = out.size();
+        out.resize(at + static_cast<std::size_t>(need) + 1);
+        std::vsnprintf(out.data() + at, static_cast<std::size_t>(need) + 1, fmt, args);
+        out.resize(at + static_cast<std::size_t>(need));
+    }
+    va_end(args);
 }
 
 bool settings_file_content_equals(const std::string& path, std::string_view content)

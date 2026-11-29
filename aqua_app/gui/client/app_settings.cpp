@@ -7,9 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdarg>
 #include <cstddef>
-#include <cstdio>
 #include <iterator>
 #include <string>
 
@@ -20,29 +18,6 @@
 // 本文件只负责 "UiState ↔ 键值表" 的映射与非法值回退。
 
 namespace aqua::gui {
-namespace {
-
-void appendf(std::string& out, const char* fmt, ...)
-{
-    // 先量长度再按需扩容：固定 256 字节缓冲会静默截断长值（client_name / 设备 id
-    // 都在这个文件里写），截断时行尾的 \n 也会一起丢掉，下一行就被粘上来。
-    va_list args;
-    va_start(args, fmt);
-    va_list measure;
-    va_copy(measure, args);
-    const int need = std::vsnprintf(nullptr, 0, fmt, measure);
-    va_end(measure);
-    if (need > 0) {
-        const std::size_t at = out.size();
-        out.resize(at + static_cast<std::size_t>(need) + 1);
-        std::vsnprintf(out.data() + at, static_cast<std::size_t>(need) + 1, fmt, args);
-        out.resize(at + static_cast<std::size_t>(need));
-    }
-    va_end(args);
-}
-
-} // namespace
-
 namespace {
 // 播放参数的持久化键（顺序与 playout_param_specs() 一一对应）。键名是格式，
 // 不随 C++ 标识符改名。

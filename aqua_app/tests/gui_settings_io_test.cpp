@@ -647,6 +647,18 @@ TEST_F(ServerSettingsPersistenceTest, PacketDurationRoundTripPreservesResolvedFr
     EXPECT_EQ(resolve_packet_geometry(format, MediaCodecKind::Pcm, 0, 2.5).frames, 120u);
 }
 
+TEST(GuiSettingsIoTest, AppendfHandlesLongValuesAndEmbeddedNewlines)
+{
+    std::string value(2048, 'x');
+    value += "\nsecond=line";
+    std::string out = "prefix\n";
+
+    aqua::gui::appendf(out, "value=%s\ncount=%d\nratio=%.2f\n",
+        value.c_str(), 7, 1.25);
+
+    EXPECT_EQ(out, "prefix\nvalue=" + value + "\ncount=7\nratio=1.25\n");
+}
+
 TEST(GuiSettingsIoTest, ParseUint32CoversFullCliRangeWithoutSilentClamping)
 {
     std::uint32_t value = 0;
