@@ -229,6 +229,11 @@ SessionStartResult ClientSession::connect(const SessionConfig& config)
         worker_.join(); // 上一轮已结束，回收线程
     }
     stop_requested_.store(false, std::memory_order_release);
+    control_failed_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(mutex_);
+        terminal_phase_published_ = false;
+    }
     active_.store(true, std::memory_order_release);
     publish(UiPhase::Connecting, "正在连接 " + endpoint_text(config));
     // 不再额外写 "client: connecting"：core 自己会打
@@ -244,12 +249,12 @@ SessionStartResult ClientSession::connect(const SessionConfig& config)
         // Windows 的 std::system_error::what() 可能是 ACP 窄字符；先归一化，
         // 再同时交给状态栏与 spdlog，避免 GUI buffer 收到乱码字节。
         const std::string message = aqua::format_exception_message(e);
-        publish(UiPhase::Failed, std::string("无法创建会话线程：") + message);
+        publish_terminal(UiPhase::Failed, std::string("无法创建会话线程：") + message);
         aqua::log_error_fmt("event=gui.session_start_failed err=\"{}\"", aqua::log_quote(message));
         return SessionStartResult::ThreadStartFailed;
     } catch (...) {
         active_.store(false, std::memory_order_release);
-        publish(UiPhase::Failed, "无法创建会话线程（未知原因，详见运行日志）");
+        publish_terminal(UiPhase::Failed, "无法创建会话线程（未知原因，详见运行日志）");
         aqua::log_error("event=gui.session_start_failed err=unknown_exception");
         return SessionStartResult::ThreadStartFailed;
     }
@@ -258,19 +263,19 @@ SessionStartResult ClientSession::connect(const SessionConfig& config)
 
 void ClientSession::disconnect()
 {
-    // 没有 worker 在跑（从未连接 / 已收尾 / 连接失败后）→ 什么都不做。
-    // 早先这里无条件 publish(Disconnecting)，失败后再点断开会把阶段永久卡在
-    // "断开中…"（探针实测），因为没有任何线程会再发布 Idle。
-    if (!active_.load(std::memory_order_acquire)) {
-        return;
-    }
-    stop_requested_.store(true, std::memory_order_release);
     std::shared_ptr<aqua::runtime::ClientRuntime> runtime;
     std::shared_ptr<asio::io_context> ioc;
     {
         std::lock_guard lock(mutex_);
+        // 终态发布与 Disconnecting 发布共用同一把锁：worker 若已先发布
+        // Idle/Failed，UI 不能再用较晚的 Disconnecting 覆盖它。
+        if (!active_.load(std::memory_order_acquire) || terminal_phase_published_) {
+            return;
+        }
+        stop_requested_.store(true, std::memory_order_release);
         runtime = runtime_;
         ioc = io_context_;
+        publish_locked(UiPhase::Disconnecting, "正在断开…");
     }
     // UI 只发停止意图；runtime->stop() 可能等待控制线程的设备事务，必须由
     // worker 在 join control 线程后执行，不能阻塞 UI。
@@ -280,7 +285,6 @@ void ClientSession::disconnect()
     if (ioc != nullptr) {
         ioc->stop();
     }
-    publish(UiPhase::Disconnecting, "正在断开…");
 }
 
 SessionSnapshot ClientSession::poll() const
@@ -338,7 +342,7 @@ void ClientSession::notify_devices_changed(std::vector<aqua::audio::AudioDeviceI
     runtime->notify_devices_changed(std::move(present));
 }
 
-void ClientSession::worker_main(SessionConfig config)
+void ClientSession::worker_main(const SessionConfig& config)
 {
     // **异常绝不能逃出线程函数**：std::thread 里未捕获的异常 = std::terminate，
     // 进程直接消失、没有任何提示。bad_alloc（重建 ClientRuntime / 拼接状态串）与
@@ -392,7 +396,7 @@ void ClientSession::worker_main(SessionConfig config)
 
     for (;;) {
         if (stop_requested_.load(std::memory_order_acquire)) {
-            publish(UiPhase::Idle, "已断开");
+            publish_terminal(UiPhase::Idle, "已断开");
             break;
         }
 
@@ -402,7 +406,7 @@ void ClientSession::worker_main(SessionConfig config)
             // 而 UI 在那个阶段既停不下来也改不了地址（只能杀进程）。20 次 ×
             // 退避（3/6/12/15…）≈ 4 分钟，之后停在 Failed 让用户自己决定。
             if (reconnect_attempt > kMaxReconnectAttempts) {
-                publish(UiPhase::Failed,
+                publish_terminal(UiPhase::Failed,
                     "自动重连已停止（" + std::to_string(kMaxReconnectAttempts) + " 次均失败）"
                         + (last_failure.empty() ? "：" : "：" + last_failure + "；")
                         + "请检查服务器地址 / 网络后手动重试");
@@ -411,14 +415,17 @@ void ClientSession::worker_main(SessionConfig config)
                 break;
             }
             const int delay_s = reconnect_backoff_seconds(config.reconnect_delay_s, reconnect_attempt);
-            publish(UiPhase::Reconnecting,
+            if (!publish_nonterminal(UiPhase::Reconnecting,
                 "会话中断" + (last_failure.empty() ? std::string() : "（" + last_failure + "）")
                     + "，" + std::to_string(delay_s) + " 秒后重连（第 "
                     + std::to_string(reconnect_attempt) + "/" + std::to_string(kMaxReconnectAttempts)
-                    + " 次）");
+                    + " 次）")) {
+                publish_terminal(UiPhase::Idle, "已断开");
+                break;
+            }
             sleep_interruptible(stop_requested_, std::chrono::seconds(delay_s));
             if (stop_requested_.load(std::memory_order_acquire)) {
-                publish(UiPhase::Idle, "已断开");
+                publish_terminal(UiPhase::Idle, "已断开");
                 break;
             }
         }
@@ -431,10 +438,28 @@ void ClientSession::worker_main(SessionConfig config)
         rx_rate_ema_ = 0.0;
         auto ioc = std::make_shared<asio::io_context>();
         auto runtime = std::make_shared<aqua::runtime::ClientRuntime>(*ioc, runtime_config);
+        std::optional<std::string> reconnect_detail;
+        if (reconnect_attempt > 0) {
+            reconnect_detail = "正在重连 " + endpoint_text(config) + "（第 "
+                + std::to_string(reconnect_attempt) + "/"
+                + std::to_string(kMaxReconnectAttempts) + " 次）";
+        }
+        bool cancelled = false;
         {
             std::lock_guard lock(mutex_);
-            runtime_ = runtime;
-            io_context_ = ioc;
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                publish_terminal_locked(UiPhase::Idle, "已断开");
+                cancelled = true;
+            } else {
+                runtime_ = runtime;
+                io_context_ = ioc;
+                if (reconnect_detail) {
+                    publish_locked(UiPhase::Connecting, *reconnect_detail);
+                }
+            }
+        }
+        if (cancelled) {
+            break;
         }
         {
             std::lock_guard lock(switch_mutex_);
@@ -446,22 +471,27 @@ void ClientSession::worker_main(SessionConfig config)
         }
 
         // 首次连接的"正在连接 …"由 connect() 立即发布（UI 要立刻有反馈）；
-        // 重连场景在这里补一条，带上第几次。
-        if (reconnect_attempt > 0) {
-            publish(UiPhase::Connecting,
-                "正在重连 " + endpoint_text(config) + "（第 "
-                    + std::to_string(reconnect_attempt) + "/"
-                    + std::to_string(kMaxReconnectAttempts) + " 次）");
+        // 重连场景在锁内补一条，带上第几次。
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            runtime->stop();
+            clear_runtime_handles();
+            publish_terminal(UiPhase::Idle, "已断开");
+            break;
         }
-
         const bool started = runtime->start();
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            runtime->stop();
+            clear_runtime_handles();
+            publish_terminal(UiPhase::Idle, "已断开");
+            break;
+        }
 
         if (!started) {
             // 用户在这轮握手期间点了取消：按"已断开"收尾，不要报"连接失败"
             // （那是我们把人家要连的东西掐了，不是服务器的问题）。
             if (stop_requested_.load(std::memory_order_acquire)) {
                 clear_runtime_handles();
-                publish(UiPhase::Idle, "已断开");
+                publish_terminal(UiPhase::Idle, "已断开");
                 break;
             }
             if (reconnect_attempt == 0) {
@@ -469,7 +499,7 @@ void ClientSession::worker_main(SessionConfig config)
                 // 或参数问题，自动重试只会让用户莫名等待。
                 const std::string why = runtime->last_start_error();
                 last_failure = why;
-                publish(UiPhase::Failed,
+                publish_terminal(UiPhase::Failed,
                     why.empty()
                         ? "连接失败：" + endpoint_text(config) + "（详见运行日志）"
                         : "连接失败：" + endpoint_text(config) + "：" + why);
@@ -487,46 +517,50 @@ void ClientSession::worker_main(SessionConfig config)
         }
 
         last_failure.clear();
-        // 连接成功但用户在握手期间已请求断开 → 直接收尾。
-        if (stop_requested_.load(std::memory_order_acquire)) {
-            runtime->stop();
-            clear_runtime_handles();
-            publish(UiPhase::Idle, "已断开");
-            break;
-        }
-
-        // 会话固定信息先落到快照里（遥测面板直接读，不从 status_detail 反解析），
-        // 再发布 Connected —— 同一条线程，UI 不可能看到半份状态。
         const aqua::net::ConnectResult result = runtime->connect_result();
         const std::string plane = result.udp_address.empty()
             ? std::string()
             : aqua::net::format_host_port(result.udp_address, result.udp_port);
+        const std::string connected_detail = connected_text(config, result);
+        bool connected_cancelled = false;
         {
             const aqua::audio::AudioFormat& f = result.audio_format;
             std::lock_guard lock(mutex_);
-            snapshot_.session_id = result.session_id;
-            snapshot_.data_plane = plane;
-            snapshot_.audio_format = audio_format_text(result);
-            snapshot_.codec = codec_label(result.codec);
-            snapshot_.sample_rate = static_cast<int>(f.sample_rate);
-            snapshot_.channels = static_cast<int>(f.channels);
-            snapshot_.encoding = encoding_label(f.encoding);
-            snapshot_.bitrate_kbps = result.codec == aqua::audio::MediaCodecKind::Opus
-                ? static_cast<int>(result.opus_bitrate_kbps)
-                : (f.bytes_per_sample() > 0
-                          ? static_cast<int>(f.bytes_per_sample() * f.channels * f.sample_rate * 8
-                                / 1000)
-                          : 0);
-            snapshot_.stream_id = result.stream_id;
-            snapshot_.ssrc = result.ssrc;
-            snapshot_.packet_ms = result.packet_us > 0
-                ? static_cast<double>(result.packet_us) / 1000.0
-                : (f.sample_rate > 0
-                          ? static_cast<double>(result.frame_count) * 1000.0 / f.sample_rate
-                          : 0.0);
-            snapshot_.rate_control_active = runtime->rate_control_active();
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                publish_terminal_locked(UiPhase::Idle, "已断开");
+                connected_cancelled = true;
+            } else {
+                // 会话固定信息与 Connected 必须在同一临界区发布；UI 的
+                // Disconnecting 也持同一把锁并清空这些字段。
+                snapshot_.session_id = result.session_id;
+                snapshot_.data_plane = plane;
+                snapshot_.audio_format = audio_format_text(result);
+                snapshot_.codec = codec_label(result.codec);
+                snapshot_.sample_rate = static_cast<int>(f.sample_rate);
+                snapshot_.channels = static_cast<int>(f.channels);
+                snapshot_.encoding = encoding_label(f.encoding);
+                snapshot_.bitrate_kbps = result.codec == aqua::audio::MediaCodecKind::Opus
+                    ? static_cast<int>(result.opus_bitrate_kbps)
+                    : (f.bytes_per_sample() > 0
+                              ? static_cast<int>(f.bytes_per_sample() * f.channels * f.sample_rate * 8
+                                    / 1000)
+                              : 0);
+                snapshot_.stream_id = result.stream_id;
+                snapshot_.ssrc = result.ssrc;
+                snapshot_.packet_ms = result.packet_us > 0
+                    ? static_cast<double>(result.packet_us) / 1000.0
+                    : (f.sample_rate > 0
+                              ? static_cast<double>(result.frame_count) * 1000.0 / f.sample_rate
+                              : 0.0);
+                snapshot_.rate_control_active = runtime->rate_control_active();
+                publish_locked(UiPhase::Connected, connected_detail);
+            }
         }
-        publish(UiPhase::Connected, connected_text(config, result));
+        if (connected_cancelled) {
+            runtime->stop();
+            clear_runtime_handles();
+            break;
+        }
         // 只补一条 core 不会打的信息（数据面地址）；会话号 / 采样率 core 的
         // `event=client.started` 行里都有，重复一遍只是噪音。
         if (!plane.empty()) {
@@ -536,8 +570,7 @@ void ClientSession::worker_main(SessionConfig config)
         // ---- 控制循环：独立线程，设备事务不得阻塞网络 io_context ----
         auto terminal = aqua::runtime::ClientRuntime::ControlPoll::Continue;
         const auto session_started = std::chrono::steady_clock::now();
-        std::atomic<bool> control_failed { false };
-        std::jthread control_thread([this, runtime, ioc, &terminal, &control_failed](std::stop_token st) {
+        std::jthread control_thread([this, runtime, ioc, &terminal](std::stop_token st) {
             // jthread 不捕获线程函数异常；设备事务、诊断格式化或日志失败都必须
             // 在这里收口。catch 内的日志/UI 也可能抛，不能让它逃出线程边界。
             try {
@@ -638,12 +671,12 @@ void ClientSession::worker_main(SessionConfig config)
                     }
                 }
             } catch (const std::exception& e) {
-                control_failed.store(true, std::memory_order_release);
+                control_failed_.store(true, std::memory_order_release);
                 try {
                     const std::string message = aqua::format_exception_message(e);
                     aqua::log_error_fmt("event=gui.client_control_thread_failed err=\"{}\"",
                         aqua::log_quote(message));
-                    publish(UiPhase::Failed,
+                    publish_terminal(UiPhase::Failed,
                         "客户端控制线程异常终止，会话已停止；详见运行日志");
                 } catch (...) {
                     // 日志/UI 自身失败不能再次逃出 jthread。
@@ -651,10 +684,10 @@ void ClientSession::worker_main(SessionConfig config)
                 runtime->stop();
                 ioc->stop();
             } catch (...) {
-                control_failed.store(true, std::memory_order_release);
+                control_failed_.store(true, std::memory_order_release);
                 try {
                     aqua::log_error("event=gui.client_control_thread_failed err=unknown_exception");
-                    publish(UiPhase::Failed,
+                    publish_terminal(UiPhase::Failed,
                         "客户端控制线程异常终止（未知原因），会话已停止；详见运行日志");
                 } catch (...) {
                 }
@@ -671,8 +704,14 @@ void ClientSession::worker_main(SessionConfig config)
         runtime->stop(); // 幂等：终态裁决已经停过也不会重复做事
         clear_runtime_handles();
 
-        // 控制线程异常不是一次可重连的会话失败；保留 Failed UI，禁止自动重连。
-        if (control_failed.load(std::memory_order_acquire)) {
+        // 控制线程异常不是一次可重连的会话失败；禁止自动重连。若用户已
+        // 在收尾前点击断开，仍必须把 UI 从 Disconnecting 收回 Idle。
+        if (control_failed_.load(std::memory_order_acquire)) {
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                publish_terminal(UiPhase::Idle, "已断开");
+            } else {
+                publish_terminal(UiPhase::Failed, "客户端控制线程异常终止，会话已停止；详见运行日志");
+            }
             break;
         }
 
@@ -685,7 +724,7 @@ void ClientSession::worker_main(SessionConfig config)
         }
 
         if (stop_requested_.load(std::memory_order_acquire)) {
-            publish(UiPhase::Idle, "已断开");
+            publish_terminal(UiPhase::Idle, "已断开");
             break;
         }
 
@@ -693,7 +732,7 @@ void ClientSession::worker_main(SessionConfig config)
             terminal == aqua::runtime::ClientRuntime::ControlPoll::StopFatal,
             runtime->last_audio_error(), runtime->last_terminal_error());
         if (!config.auto_reconnect) {
-            publish(UiPhase::Failed, terminal_detail);
+            publish_terminal(UiPhase::Failed, terminal_detail);
             break;
         }
         last_failure = terminal_detail;
@@ -705,15 +744,17 @@ void ClientSession::worker_main(SessionConfig config)
         try {
             const std::string message = aqua::format_exception_message(e);
             aqua::log_error_fmt("event=gui.session_thread_failed err=\"{}\"", aqua::log_quote(message));
-            publish(UiPhase::Failed, std::string("会话线程异常终止：") + message);
+            publish_terminal(UiPhase::Failed, std::string("会话线程异常终止：") + message);
         } catch (...) {
+            publish_terminal_noexcept(UiPhase::Failed);
         }
         clear_runtime_handles();
     } catch (...) {
         try {
             aqua::log_error("event=gui.session_thread_failed err=unknown_exception");
-            publish(UiPhase::Failed, "会话线程异常终止（未知原因，详见运行日志）");
+            publish_terminal(UiPhase::Failed, "会话线程异常终止（未知原因，详见运行日志）");
         } catch (...) {
+            publish_terminal_noexcept(UiPhase::Failed);
         }
         clear_runtime_handles();
     }
@@ -723,23 +764,72 @@ void ClientSession::worker_main(SessionConfig config)
 
 void ClientSession::publish(UiPhase phase, std::string detail)
 {
-    {
-        std::lock_guard lock(mutex_);
-        snapshot_.phase = phase;
-        snapshot_.status_detail = detail;
-        ++snapshot_.snapshot_seq; // UI 趋势缓冲据此判断"有新的一帧"
-        // 离开 Connected 就丢掉诊断与会话固定信息：指标条显示 "-"、音频格式行显示
-        // "—"，而不是停在断线前那一场会话的数字 / 格式串（用户 2026-10-18 反馈：
-        // "音频格式连接后再断开不会清空"）。
-        if (phase != UiPhase::Connected) {
-            snapshot_.has_diagnostics = false;
-            snapshot_.diagnostics = {};
-            clear_session_facts(snapshot_);
-        }
+    std::lock_guard lock(mutex_);
+    publish_locked(phase, std::move(detail));
+}
+
+void ClientSession::publish_locked(UiPhase phase, std::string detail)
+{
+    if (phase == UiPhase::Idle || phase == UiPhase::Failed) {
+        terminal_phase_published_ = true;
+    }
+    snapshot_.phase = phase;
+    snapshot_.status_detail = detail;
+    ++snapshot_.snapshot_seq; // UI 趋势缓冲据此判断"有新的一帧"
+    // 离开 Connected 就丢掉诊断与会话固定信息：指标条显示 "-"、音频格式行显示
+    // "—"，而不是停在断线前那一场会话的数字 / 格式串（用户 2026-10-18 反馈：
+    // "音频格式连接后再断开不会清空"）。
+    if (phase != UiPhase::Connected) {
+        snapshot_.has_diagnostics = false;
+        snapshot_.diagnostics = {};
+        clear_session_facts(snapshot_);
     }
     // 注意：这里**不写日志**。detail 是给人和状态栏看的中文，而运行日志面板要
     // 呈现的是与终端一致的 spdlog 输出（英文、统一格式）。会话层的关键事件在
     // 各转换点单独写英文行（见 worker_main / connect / disconnect）。
+}
+
+bool ClientSession::publish_nonterminal(UiPhase phase, std::string detail)
+{
+    std::lock_guard lock(mutex_);
+    if (stop_requested_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    publish_locked(phase, std::move(detail));
+    return true;
+}
+
+void ClientSession::publish_terminal_locked(UiPhase phase, std::string detail)
+{
+    if (stop_requested_.load(std::memory_order_acquire)) {
+        phase = UiPhase::Idle;
+        detail = "已断开";
+    }
+    publish_locked(phase, std::move(detail));
+}
+
+void ClientSession::publish_terminal(UiPhase phase, std::string detail)
+{
+    std::lock_guard lock(mutex_);
+    publish_terminal_locked(phase, std::move(detail));
+}
+
+void ClientSession::publish_terminal_noexcept(UiPhase phase) noexcept
+{
+    try {
+        std::lock_guard lock(mutex_);
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            phase = UiPhase::Idle;
+        }
+        terminal_phase_published_ = true;
+        snapshot_.phase = phase;
+        snapshot_.status_detail.clear();
+        ++snapshot_.snapshot_seq;
+        snapshot_.has_diagnostics = false;
+        snapshot_.diagnostics = {};
+        clear_session_facts(snapshot_);
+    } catch (...) {
+    }
 }
 
 void ClientSession::publish_diagnostics(

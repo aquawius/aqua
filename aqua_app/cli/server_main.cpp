@@ -257,11 +257,17 @@ int main(int argc, char** argv)
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         // signal_thread 的 join 由 jthread 析构完成。
         signal_ioc.stop();
+        // 返回值读取 terminal_failure 前必须 join 控制线程，否则异常/终态
+        // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
+        control_thread.request_stop();
+        if (control_thread.joinable()) {
+            control_thread.join();
+        }
 
         aqua::log_info_fmt("event=cli.stopped frames_encoded={} frames_broadcast={} sessions={}",
             server->frames_encoded(), server->frames_broadcast(),
             server->sessions_snapshot().size());
-        return terminal_failure.load(std::memory_order_relaxed) ? 1 : 0;
+        return terminal_failure.load(std::memory_order_acquire) ? 1 : 0;
     } catch (const std::exception& e) {
         aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::log_quote(aqua::format_exception_message(e)));
         return 1;

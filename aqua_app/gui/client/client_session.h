@@ -139,13 +139,19 @@ public:
     [[nodiscard]] bool active() const noexcept { return active_.load(std::memory_order_acquire); }
 
 private:
-    void worker_main(SessionConfig config);
+    void worker_main(const SessionConfig& config);
     void publish(UiPhase phase, std::string detail);
+    void publish_locked(UiPhase phase, std::string detail);
+    [[nodiscard]] bool publish_nonterminal(UiPhase phase, std::string detail);
+    void publish_terminal_locked(UiPhase phase, std::string detail);
+    void publish_terminal(UiPhase phase, std::string detail);
+    void publish_terminal_noexcept(UiPhase phase) noexcept;
     void publish_diagnostics(const aqua::diagnostics::ClientDiagnosticsSnapshot& snapshot);
     void clear_runtime_handles();
 
     mutable std::mutex mutex_;
     SessionSnapshot snapshot_;
+    bool terminal_phase_published_ = false;
     // worker 发布、UI 线程 stop 用的句柄。shared_ptr 保证 disconnect() 与
     // worker 收尾并发时对象不会被就地析构（core 的 stop() 声明可跨线程调用）。
     std::shared_ptr<aqua::runtime::ClientRuntime> runtime_;
@@ -154,6 +160,7 @@ private:
     std::thread worker_;
     std::atomic<bool> active_ { false };
     std::atomic<bool> stop_requested_ { false };
+    std::atomic<bool> control_failed_ { false };
     std::mutex switch_mutex_;
     std::optional<aqua::audio::AudioDeviceId> pending_switch_;
     bool switch_pending_ = false;
