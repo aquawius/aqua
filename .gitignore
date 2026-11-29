@@ -57,8 +57,12 @@ log/
 
 # Android release signing（密钥与凭据，绝不提交）
 aqua_app/aqua_android/keystore.properties
+keystore.properties
 *.jks
 *.keystore
+
+# 发布资源目录（不入库）
+release-assets/
 
 # Python 工具缓存（scripts/analyze_cli_log.py 的 py_compile）
 __pycache__/
