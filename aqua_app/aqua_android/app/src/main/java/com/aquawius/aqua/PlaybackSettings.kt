@@ -72,7 +72,7 @@ enum class PlaybackPreset(
     val stallPeakCapMs: Int,
     val stallPeakDecayMsPerSec: Double,
     /** 该预设的 target 持续下限；0 = 不强制。弱网档必须显式钉住，避免好网络下掉回低延迟。 */
-    val floorTargetMs: Int = 0,
+    val floorTargetMs: Int,
 ) {
     ULTRA_LOW(
         label = "极低延迟",
@@ -81,6 +81,7 @@ enum class PlaybackPreset(
         startupTargetMs = 11,
         stallPeakCapMs = 15,
         stallPeakDecayMsPerSec = 10.0,
+        floorTargetMs = 0,
     ),
     LAN(
         label = "LAN",
@@ -89,6 +90,7 @@ enum class PlaybackPreset(
         startupTargetMs = 18,
         stallPeakCapMs = 29,
         stallPeakDecayMsPerSec = 10.0,
+        floorTargetMs = 0,
     ),
     WIFI_5G_LATENCY(
         label = "WiFi 5GHz 延迟优先",
@@ -97,6 +99,7 @@ enum class PlaybackPreset(
         startupTargetMs = 26,
         stallPeakCapMs = 36,
         stallPeakDecayMsPerSec = 10.0,
+        floorTargetMs = 0,
     ),
     WIFI_5G_STABLE(
         label = "WiFi 5GHz 稳定优先",
@@ -105,6 +108,7 @@ enum class PlaybackPreset(
         startupTargetMs = 50,
         stallPeakCapMs = 58,
         stallPeakDecayMsPerSec = 5.0,
+        floorTargetMs = 0,
     ),
     WIFI_24G_STABLE(
         label = "WiFi 2.4GHz 稳定优先",
@@ -113,6 +117,7 @@ enum class PlaybackPreset(
         startupTargetMs = 90,
         stallPeakCapMs = 60,
         stallPeakDecayMsPerSec = 5.0,
+        floorTargetMs = 0,
     ),
     WAN(
         label = "公网",
@@ -121,6 +126,7 @@ enum class PlaybackPreset(
         startupTargetMs = 110,
         stallPeakCapMs = 65,
         stallPeakDecayMsPerSec = 5.0,
+        floorTargetMs = 0,
     ),
     WEAK(
         label = "弱网",
