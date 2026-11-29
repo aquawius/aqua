@@ -13,14 +13,13 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/audio_switch_result.h"
 #include "aqua/audio/capture/audio_capture.h"
+#include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/route_policy.h"
-#include "aqua/audio/capture/capture_manager.h"
 #include "aqua/diagnostics/latency_ledger.h"
 #include "aqua/net/address/ip_family.h"
 #include "aqua/net/udp/udp_transport.h"
 #include "aqua/runtime/runtime_state.h"
-#include "aqua/session/session_manager.h"
 
 #include <algorithm>
 #include <cstddef>

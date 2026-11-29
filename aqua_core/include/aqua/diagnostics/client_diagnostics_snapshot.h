@@ -10,9 +10,10 @@
 // ClientRuntime::take_diagnostics_snapshot() 采集，可在任意线程调用。
 
 #include "aqua/audio/audio_error.h"
+#include "aqua/audio/audio_switch_result.h"
+#include "aqua/audio/devices/audio_device.h"
 #include "aqua/audio/devices/route_policy.h"
 #include "aqua/audio/playback/audio_playback.h"
-#include "aqua/audio/playback/playback_manager.h"
 #include "aqua/audio/playback/playback_state.h"
 #include "aqua/diagnostics/latency_ledger.h"
 #include "aqua/diagnostics/lead_trend.h"
