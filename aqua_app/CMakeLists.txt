@@ -181,6 +181,9 @@ if (AQUA_BUILD_GUI)
             gui/server/server_session.cpp
             gui/server/server_settings.cpp
             gui/server/ui_server.cpp
+            gui/server/ui_server_cards.cpp
+            gui/server/ui_server_form.cpp
+            gui/server/ui_server_settings.cpp
     )
     target_link_libraries(aqua_server_gui PRIVATE
             aqua_gui_common
