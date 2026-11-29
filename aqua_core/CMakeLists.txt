@@ -51,16 +51,24 @@ target_link_libraries(aqua_core_foundation PUBLIC
         spdlog::spdlog
 )
 
+# ---- Media：编解码、块环、切分与重采样 ----
+add_library(aqua_core_media STATIC
+        src/audio/codec/media_codec.cpp
+        src/audio/buffer/audio_block_ring.cpp
+        src/audio/buffer/stream_packetizer.cpp
+        src/audio/format/sample_rate_converter.cpp
+)
+target_link_libraries(aqua_core_media
+        PUBLIC  aqua_core_contracts aqua_core_foundation
+        PRIVATE Opus::opus SpeexDSP::speexdsp
+)
+
 # ---- 公共核心：两端共享的领域与基础设施 ----
 add_library(aqua_core_base STATIC
         src/diagnostics/snapshot_line.cpp
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
         src/session/session_manager.cpp
-        src/audio/codec/media_codec.cpp
-        src/audio/buffer/audio_block_ring.cpp
-        src/audio/buffer/stream_packetizer.cpp
-        src/audio/format/sample_rate_converter.cpp
         src/audio/devices/audio_device_manager_factory.cpp
         src/audio/devices/device_set_poller.cpp
         src/net/udp/udp_transport.cpp
@@ -72,10 +80,9 @@ add_library(aqua_core_base STATIC
 target_link_libraries(aqua_core_base PUBLIC
         aqua_core_contracts
         aqua_core_foundation
+        aqua_core_media
         asio::asio
         spdlog::spdlog
-        Opus::opus
-        SpeexDSP::speexdsp
 )
 if (WIN32)
     target_link_libraries(aqua_core_base PUBLIC
@@ -150,7 +157,7 @@ if (AQUA_BUILD_CLIENT_CORE)
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----
-foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_server_core aqua_client_core)
+foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()
