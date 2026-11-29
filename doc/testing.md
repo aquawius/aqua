@@ -8,14 +8,14 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1207/1207**（Debug/Release 各 1207 个注册用例） |
+| 用例数 | **1214/1214**（Debug/Release 各 1214 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过 |
-| 记录时点 | 全仓库代码审查（C11 ABI、握手超时、P99 小样本，+3 = 1207），2026-11-29；此前版本/反馈/跨端契约整改后为 1204；更早基线见 [status.md](status.md) |
+| 记录时点 | 生命周期与诊断收口（receive tap 排空、控制线程异常边界、GUI 终态竞态、长洞 miss、编码均值、SRC 丢弃、主表单定期落盘，+7 = 1214），2026-11-29；此前代码审查基线为 1207 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API v3 用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1207 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1214 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -84,11 +84,11 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 |---|---|---|
 | `aqua_tests` | logger | 全平台 |
 | `aqua_diagnostics_tests` | SnapshotLine / FieldBlock / SnapshotView / LeadTrend / LatencyLedger | 全平台 |
-| `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、网络帧与重组、控制协议与 loopback server/client、stream table | 全平台 |
-| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴、固定毫秒 target 的连接期解析/无评估回归 | 全平台；链接 server + client 两个 core |
+| `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、网络帧与重组、控制协议与 loopback server/client、stream table、stop 排空已过门 receive handler | 全平台 |
+| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher 加权编码均值、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴、固定毫秒 target 的连接期解析/无评估回归、receive tap 停止排空 | 全平台；链接 server + client 两个 core |
 | `aqua_session_tests` | SessionManager 状态机/收割/endpoint 漫游、StreamProfile 合法性 | 全平台；链接 `aqua_core_base` |
 | `aqua_audio_tests` | AudioFormat、EncodedFrameQueue、packet sizing、MediaCodec、SRC、AudioBlockRing、路由策略、设备集合轮询、播放格式映射 | 全平台 |
-| `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |
+| `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、长洞跳转缺槽计数、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |
 | `aqua_playback_manager_tests` | PlaybackManager 切换事务、settle 预算、设备丢失/跟随预算、provenance 过滤 | mock 后端，无真实设备 |
 | `aqua_capture_timeline_tests` | CaptureTimeline 的墙钟/媒体帧对账、跳变、stop | 全平台 |
 | `aqua_capture_manager_tests` | CaptureManager 切换事务、候选链、重试预算、generation 过滤 | mock 后端，无真实设备 |
@@ -98,7 +98,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_capi_header_c` | 用 C11 编译并链接公共 C API 头，验证纯 C 调用方可访问版本、hash 与 ABI 查询 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
 | `aqua_capi_test` | C API 版本/枚举名、单一 config 的校验与字段装配、JNI 数值负载（长度/整数/范围/设备 id）、生命周期与 last_error、5 组快照 field_count、null handle 防护 | `AQUA_BUILD_C_API=ON`（Windows 两配置） |
 | `aqua_cli_contract_tests` | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项 | `AQUA_BUILD_APPS=ON` |
-| `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件、设备枚举异常边界、capture 参数组覆盖、包长序列化往返、终态错误归因 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
+| `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件、内容未变时周期保存 no-op、主表单变化持久化、设备枚举异常边界、capture 参数组覆盖、包长序列化往返、终态错误归因 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
 | `aqua_playout_preset_contract` | 比较桌面 C++ 与 Android Kotlin 的 10 档播放预设全部参数、三端 Opus 码率菜单，以及 C++/Kotlin JNI 负载索引与赋值，防止跨语言静默漂移 | `AQUA_BUILD_APPS=ON` |
 | `aqua_udp_impair_test` | 损伤引擎确定性、控制命令解析、relay 集成 | host-only；需 `AQUA_BUILD_APPS=ON` |
 
