@@ -39,7 +39,8 @@ struct ServerDiagnosticsSnapshot {
     // audio_format 是**会话格式**（编码器输入：PCM 时就是线上格式；Opus 时是
     // Opus 编码器的 PCM 输入）。capture_format 是采集后端实际打开的格式，两者
     // 在 Opus 会话 / 采集侧重采样时可能不同（设备 44.1kHz → 会话 48kHz）。
-    // 采集统计里的块/端点/时间线帧数属于 capture_format，不是会话格式。
+    // 采集块/端点/恢复欠账属于 capture_format；时间线跳帧属于会话格式
+    // （effective_format_），重采样丢弃属于采集输入格式。
     audio::AudioFormat audio_format { };
     audio::AudioFormat capture_format { };
     // 会话默认/主 codec（服务端自己的流与未表态客户端的下发值）。
@@ -70,8 +71,10 @@ struct ServerDiagnosticsSnapshot {
         // 采集重启（换设备）时后端计数可能仍是 0，而时间线确实跳了 100 ms，
         // 客户端因此会听到一次拼接。两个数分开报才看得出是哪一类。
         double last_timeline_gap_ms = 0.0;
-        // 时间线累计跳过的源内容帧数（切歌缺口 + 停采 tick）：媒体时钟为此前进了多少。
+        // 时间线累计跳过的源内容帧数（切歌缺口 + 停采 tick）：属于会话格式。
         std::uint64_t timeline_skipped_frames = 0;
+        // 重采样器未整块消费的采集输入帧；正常为 0，非 0 表示输出 scratch 跟不上块大小。
+        std::uint64_t resample_dropped_frames = 0;
 
         // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"；仅真实 packet）----
         std::uint64_t captured_frames = 0;

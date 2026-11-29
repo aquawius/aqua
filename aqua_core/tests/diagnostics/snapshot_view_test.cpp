@@ -103,10 +103,12 @@ TEST(SnapshotViewServerTest, CaptureBlockRendersTimelineGaps)
     ServerDiagnosticsSnapshot s { };
     s.capture.last_timeline_gap_ms = 23.4;
     s.capture.timeline_skipped_frames = 1123;
+    s.capture.resample_dropped_frames = 77;
     ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
     const auto block = view.render_capture(s);
     EXPECT_NE(block.find("timeline_gap_ms=23.4"), std::string::npos) << block;
     EXPECT_NE(block.find("timeline_skipped_frames=1123"), std::string::npos) << block;
+    EXPECT_NE(block.find("resample_dropped_frames=77"), std::string::npos) << block;
 }
 
 } // namespace

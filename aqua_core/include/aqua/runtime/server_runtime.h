@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -173,6 +174,12 @@ public:
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
+    // TEST ONLY：直接驱动重采样进度记账，避免依赖真实 44.1kHz 设备。
+    void test_record_resample_progress(std::span<const std::byte> input,
+        std::size_t input_frame_bytes, audio::SampleRateConverter::Progress progress) noexcept
+    {
+        record_resample_progress(input, input_frame_bytes, progress);
+    }
     [[nodiscard]] const audio::AudioFormat& audio_format() const noexcept { return effective_format_; }
     [[nodiscard]] std::uint32_t packet_frames() const noexcept { return effective_packet_frames_; }
 
@@ -212,6 +219,8 @@ private:
     struct ReapState;
 
     void on_capture_block(const audio::AudioBlock& block) noexcept;
+    void record_resample_progress(std::span<const std::byte> input,
+        std::size_t input_frame_bytes, audio::SampleRateConverter::Progress progress) noexcept;
     void on_capture_event(const audio::AudioStreamEvent& event) noexcept;
     // 时间线状态（Quiescent / Resumed）从 backend 实时线程到达：只允许原子写，
     // 不得记录日志/加锁/分配（RT 契约）。
@@ -250,10 +259,11 @@ private:
     // 块是变长的，所以按"最大块 + 换算余量"预留。
     std::vector<std::byte> resample_scratch_;
     double resample_latency_ms_ = 0.0;
-    // 转换器"只吃了一部分输入"的累计丢弃帧数 + 首次告警计数（其余保持静默，
-    // 避免每块都刷日志）。正常应为 0；不为 0 就说明输出 scratch 跟不上块大小。
+    // 转换器"只吃了一部分输入"的累计丢弃帧数；正常应为 0，不为 0 就说明
+    // 输出 scratch 跟不上块大小。RT 只做原子计数，告警由控制线程节流。
     std::atomic<std::uint64_t> resample_short_consumed_ { 0 };
-    mutable std::atomic<std::uint64_t> resample_warn_count_ { 0 };
+    std::uint64_t resample_warned_frames_ = 0;
+    std::chrono::steady_clock::time_point last_resample_warn_at_ { };
     std::uint32_t effective_packet_frames_ = 0;
     std::string disabled_codec_detail_;
     // RTP 发送流身份（每 run 一组，构造期随机）：ssrc 供 client 钉住流身份

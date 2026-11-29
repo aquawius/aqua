@@ -3,6 +3,10 @@
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <span>
+#include <vector>
+
 namespace {
 
 aqua::runtime::ServerRuntimeConfig make_valid_config()
@@ -34,6 +38,7 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.capture.callbacks, 0U);
     EXPECT_EQ(snapshot.packetizer.input_blocks, 0U);
     EXPECT_EQ(snapshot.packetizer.frames_emitted, 0U);
+    EXPECT_EQ(snapshot.capture.resample_dropped_frames, 0U);
     EXPECT_EQ(snapshot.ring.written_frames, 0U);
     EXPECT_DOUBLE_EQ(snapshot.ring.backlog_ms, 0.0);
     EXPECT_EQ(snapshot.dispatcher.frames_encoded, 0U);
@@ -52,6 +57,30 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.frame_count, 144U);
     EXPECT_FALSE(snapshot.allow_pcm_connection) << "未 start 前没有实际协商能力";
     EXPECT_FALSE(snapshot.allow_opus_connection);
+}
+
+TEST(ServerRuntimeDiagnosticsTest, ResampleDroppedFramesAreCountedAndPublished)
+{
+    asio::io_context io;
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, make_valid_config());
+
+    constexpr std::size_t frame_bytes = 8; // stereo F32
+    std::vector<std::byte> input(100 * frame_bytes);
+    const auto full = std::span<const std::byte>(input);
+    const auto partial = full.first(40 * frame_bytes);
+
+    runtime->test_record_resample_progress(full, frame_bytes, { 100, 100 });
+    EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 0U);
+
+    runtime->test_record_resample_progress(partial, frame_bytes, { 40, 100 });
+    EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 0U);
+
+    runtime->test_record_resample_progress(full, frame_bytes, { 40, 100 });
+    EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 60U);
+
+    runtime->test_record_resample_progress(full, frame_bytes, { 100, 100 });
+    runtime->test_record_resample_progress(full, frame_bytes, { 0, 100 });
+    EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 160U);
 }
 
 // 启动失败（绑定地址非法）后：快照状态与 state() 一致（Stopped），

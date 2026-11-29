@@ -912,6 +912,8 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.packetizer.frames_emitted = block_ring_ ? block_ring_->written_frames() : 0;
     snapshot.packetizer.rejected_unaligned_blocks = timeline_.rejected_unaligned_blocks();
     snapshot.capture.timeline_skipped_frames = timeline_.skipped_frames();
+    snapshot.capture.resample_dropped_frames
+        = resample_short_consumed_.load(std::memory_order_relaxed);
 
     if (block_ring_.has_value()) {
         snapshot.ring.written_frames = block_ring_->written_frames();
@@ -1049,6 +1051,20 @@ void ServerRuntime::stop_locked() noexcept
     log_info("event=server.stopped");
 }
 
+void ServerRuntime::record_resample_progress(std::span<const std::byte> input,
+    std::size_t input_frame_bytes, audio::SampleRateConverter::Progress progress) noexcept
+{
+    if (input_frame_bytes == 0) {
+        return;
+    }
+    const auto expected_frames = input.size() / input_frame_bytes;
+    if (progress.consumed_frames >= expected_frames) {
+        return;
+    }
+    resample_short_consumed_.fetch_add(
+        expected_frames - progress.consumed_frames, std::memory_order_relaxed);
+}
+
 void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
 {
     const auto state = state_.load(std::memory_order_acquire);
@@ -1117,19 +1133,8 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
         const auto progress = resampler_->process(block.data,
             std::span(resample_scratch_).first(capacity_frames * out_frame_bytes));
         // 输入必须被整块消费：speexdsp 在输出空间不足时会只吃一部分，
-        // 剩下的会随本次回调的视图一起消失（没有任何记账 = 静默丢音频）。
-        // 输出按 100 ms 预留，正常情况下永远吃得下；一旦不吃满就是配置/几何问题，
-        // 必须留痕而不是当没事发生。
-        if (progress.consumed_frames < block.frames) {
-            const auto dropped = block.frames - progress.consumed_frames;
-            resample_short_consumed_.fetch_add(dropped, std::memory_order_relaxed);
-#if AQUA_SERVER_RT_DEBUG_LOG
-            if (resample_warn_count_.fetch_add(1, std::memory_order_relaxed) == 0) {
-                log_warn_fmt("event=server.resampler_underrun consumed_frames={} expected_frames={} dropped_frames={}",
-                    progress.consumed_frames, block.frames, dropped);
-            }
-#endif
-        }
+        // 剩下的会随本次回调的视图一起消失。RT 只计数，控制线程节流告警。
+        record_resample_progress(block.data, in_frame_bytes, progress);
         if (progress.produced_frames > capacity_frames) {
             // 不可能：process 不会写出超过 span。防御性。
             return;
@@ -1257,6 +1262,18 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
     // Starting 由 start() 自身负责首次打开。
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
         return CaptureServiceAction::None;
+    }
+
+    const auto resample_dropped = resample_short_consumed_.load(std::memory_order_relaxed);
+    if (resample_dropped > resample_warned_frames_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (resample_warned_frames_ == 0
+            || now - last_resample_warn_at_ >= std::chrono::seconds { 5 }) {
+            log_warn_fmt("event=server.resampler_underrun dropped_frames={} total_dropped_frames={}",
+                resample_dropped - resample_warned_frames_, resample_dropped);
+            resample_warned_frames_ = resample_dropped;
+            last_resample_warn_at_ = now;
+        }
     }
 
     // 时间线状态迁移的日志落点：backend 的 state 回调运行在实时线程，只做原子

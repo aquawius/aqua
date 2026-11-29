@@ -1001,7 +1001,7 @@ void draw_runtime_card(ServerUiState& s)
     }
 
     // ---- 采集读数（四行；不设小标题，行名自己说得清）----
-    // capture_rate 是**设备格式**采样率；采集块/端点/时间线都是设备帧，不是会话帧。
+    // 采集块/端点/恢复欠账/重采样丢弃属于设备格式；时间线跳帧属于会话格式。
     const std::uint32_t capture_rate = capture_rate_of(d);
     std::string state = capture_state_text(d.capture.state);
     state += " / " + format_rate(r.capture_fps) + " 帧/秒";
@@ -1019,6 +1019,9 @@ void draw_runtime_card(ServerUiState& s)
     // 块/端点缓冲内部都是帧，这里换算成毫秒给用户看（用采集设备采样率，
     // 不是 Opus 会话固定的 48 kHz）。
     const std::uint32_t sample_rate = capture_rate;
+    const std::uint32_t session_rate = d.audio_format.sample_rate != 0
+        ? d.audio_format.sample_rate
+        : capture_rate;
     std::string blocks;
     if (d.capture.packet_frames_last > 0) {
         const std::string last_ms = ms_from_frames(d.capture.packet_frames_last, sample_rate);
@@ -1098,12 +1101,22 @@ void draw_runtime_card(ServerUiState& s)
     }
     timeline += " / 时间线缺口 " + format_span_ms(d.capture.last_timeline_gap_ms);
     if (d.capture.timeline_skipped_frames > 0) {
-        if (sample_rate > 0) {
+        if (session_rate > 0) {
             timeline += " / 跳过 "
                 + format_span_ms(static_cast<double>(d.capture.timeline_skipped_frames) * 1000.0
-                    / static_cast<double>(sample_rate));
+                    / static_cast<double>(session_rate));
         } else {
             timeline += fmt_text(" / 跳过 %llu 帧", d.capture.timeline_skipped_frames);
+        }
+    }
+    if (d.capture.resample_dropped_frames > 0) {
+        if (sample_rate > 0) {
+            timeline += " / 重采样丢弃 "
+                + format_span_ms(static_cast<double>(d.capture.resample_dropped_frames) * 1000.0
+                    / static_cast<double>(sample_rate));
+        } else {
+            timeline += fmt_text(" / 重采样丢弃 %llu 帧",
+                d.capture.resample_dropped_frames);
         }
     }
     timeline += fmt_text(" / 不连续 %llu",
@@ -1280,8 +1293,11 @@ void draw_stats_tab(ServerUiState& s)
     const bool live = snap.diagnostics_live;
     const auto& d = snap.diag;
     const auto& r = snap.rates;
-    // 采集侧帧 → ms 必须用设备格式；会话格式另算（Opus 会话固定 48 kHz）。
+    // 采集侧帧 → ms 必须用设备格式；时间线跳帧 → ms 用会话格式。
     const std::uint32_t sample_rate = capture_rate_of(d);
+    const std::uint32_t session_rate = d.audio_format.sample_rate != 0
+        ? d.audio_format.sample_rate
+        : sample_rate;
 
     const auto text = [live](std::string value) {
         return (live && !value.empty()) ? std::move(value) : std::string(kDash);
@@ -1305,6 +1321,13 @@ void draw_stats_tab(ServerUiState& s)
         }
         return format_span_ms(static_cast<double>(frames) * 1000.0
             / static_cast<double>(sample_rate));
+    };
+    const auto session_frames_span_text = [session_rate](std::uint64_t frames) {
+        if (session_rate == 0) {
+            return fmt_text("%llu 帧", static_cast<unsigned long long>(frames));
+        }
+        return format_span_ms(static_cast<double>(frames) * 1000.0
+            / static_cast<double>(session_rate));
     };
 
     if (snap.phase == ServerPhase::Running && !snap.diagnostics_live) {
@@ -1446,7 +1469,10 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "时间线", text(fmt_text("恢复欠账 %s / 时间线缺口 %s / 跳过 %s",
                                 frames_span_text(d.capture.last_resume_gap_frames).c_str(),
                                 format_span_ms(d.capture.last_timeline_gap_ms).c_str(),
-                                frames_span_text(d.capture.timeline_skipped_frames).c_str())));
+                                session_frames_span_text(d.capture.timeline_skipped_frames).c_str())));
+        stat_row(s, "重采样丢弃",
+            text(frames_span_text(d.capture.resample_dropped_frames)),
+            tone(d.capture.resample_dropped_frames > 0, tone_warn()));
         stat_row(s, "事件归属", text(fmt_text("丢弃 %llu / 状态丢弃 %llu / 不连续 %llu / 位置无效 %llu",
                                   ull(d.capture.stale_events_dropped),
                                   ull(d.capture.stale_state_events_dropped),

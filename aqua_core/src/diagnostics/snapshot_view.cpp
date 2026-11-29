@@ -110,6 +110,7 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         // 与 resume_gap_frames 不同源（那个是采集后端自报的恢复欠账），不能相加。
         .field("timeline_gap_ms", c.last_timeline_gap_ms, 1)
         .field("timeline_skipped_frames", c.timeline_skipped_frames)
+        .field("resample_dropped_frames", c.resample_dropped_frames)
         // WASAPI clock probe: endpoints are valid only within the same generation/epoch.
         .field("stream_generation", c.stream_generation)
         .field("position_epoch", c.position_epoch)

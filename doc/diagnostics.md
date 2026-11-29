@@ -285,6 +285,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 | capture 计数 | `audio_events`、`packet_queries`、`packet_empty`、`packets_ready`、`get_buffer_success`、`callbacks`、`silent_callbacks` |
 | 事件饥饿 | `quiescent_events`、`quiescent_ms`、`state`、`current_quiescent_ms`、`max_quiescent_ms` |
 | 时间线缺口 | `last_resume_gap_frames`、`last_timeline_gap_ms`、`timeline_skipped_frames` |
+| 重采样丢弃 | `resample_dropped_frames`（采集输入帧；正常为 0，控制线程按 5 秒节流告警） |
 | 吞吐 | `captured_frames`、`captured_bytes` |
 | packet 形状 | `packet_frames_last`、`packet_frames_min`、`packet_frames_max` |
 | 端点几何 | `endpoint_buffer_frames`、`stream_generation`、`position_epoch`、`pos_valid`、`position_invalid_events` |
@@ -299,8 +300,9 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 
 `audio_format` 是会话格式（PCM 时就是线上格式；Opus 时是编码器的 PCM 输入），
 `capture_format` 是采集设备实际打开的格式。Opus 会话固定 48kHz，但设备可能是
-44.1kHz，此时采集统计里的块/端点/时间线帧数应按 `capture_format` 换算毫秒；
-把两者混用会得到约 8.8% 的偏差。`codec` 是会话主 codec（服务端自己的流与未表态
+44.1kHz：采集块、端点、恢复欠账与重采样丢弃按 `capture_format` 换算毫秒；
+`timeline_skipped_frames` 属于重采样后的会话时间线，按 `audio_format` 换算。
+把这两类帧混用会得到约 8.8% 的偏差。`codec` 是会话主 codec（服务端自己的流与未表态
 客户端的默认），不是每个客户端流的最终 codec。
 
 ### 3.2 `capture_switch`
@@ -329,6 +331,8 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 唤醒拖旧；停采/静默后的首个真实块（与上一个真实块间隔 >100ms 或带
 `DATA_DISCONTINUITY`）只作为新的连续性基准，不计入；超过 1s 的秒级离群值直接
 丢弃。否则“没有应用播放”或“静默 → 播放”切换时会出现虚假的百毫秒/秒级块龄。
+`encode_mean_us` 按各流编码帧数加权；`encode_p99_us` / `encode_max_us` 是各流
+对应值的最大值，不是合并样本的分位数。
 
 `dropped_frames` 是编码→发送交接队列满丢，按流合计；`catchup_drains` 计补发
 总帧数，不是 episode 数；`phase_resets` 才是晚醒超追赶上限的真丢拍证据，正常为 0。
@@ -359,7 +363,8 @@ capture: audio_events packet_queries packet_empty packets_ready get_buffer_ok
          callbacks silent_callbacks quiescent_events quiescent_ms captured_frames
          captured_bytes endpoint_buffer_frames stale_events stale_state_events
          discontinuity_events position_invalid_events resume_gap_frames
-         timeline_gap_ms timeline_skipped_frames stream_generation position_epoch
+         timeline_gap_ms timeline_skipped_frames resample_dropped_frames
+         stream_generation position_epoch
          position_valid device_position_frames qpc_ns position_frames steady_ns
 pktz:    input_blocks input_bytes frames_emitted unaligned_blocks
 ring:    backlog_ms written_frames skipped_frames
@@ -628,7 +633,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=server.udp_bind_failed` / `event=server.family_degraded` / `event=server.udp_start_failed` / `event=server.udp_ready` | Error / Warn / Info | 逐族绑定结果：pin 地址失败致命、通配族失败降级；`udp_ready`=数据面就绪（`served`/`port`/`v4_bind`/`v6_bind`） |
 | `event=server.control_start_failed` / `event=server.control_thread_start_failed` / `event=server.session_reap_failed` | Error | 控制面启动、worker 线程与会话 reaper 装配失败 |
 | `event=server.capture_start_failed` / `event=server.capture_format_mismatch` / `event=server.capture_error` / `event=server.capture_event_ignored` / `event=server.degraded` | Error / Warn / Debug | 采集启动失败、后端自选格式与期望不符、设备错误（`recovery=switch_pending`）、Switching 事务窗口内忽略的事件（`reason=switching`）、非设备类错误 → Degraded（`err=`） |
-| `event=server.capture_quiescent` / `event=server.capture_resumed` / `event=server.capture_recovery_start` / `event=server.resampler_underrun` | Info / Warn | 采集源停采（`reason=no_real_data`）/恢复（`gap_frames`）/恢复事务起点（`trigger`）/重采样器未整块消费（`consumed_frames`/`expected_frames`/`dropped_frames`） |
+| `event=server.capture_quiescent` / `event=server.capture_resumed` / `event=server.capture_recovery_start` / `event=server.resampler_underrun` | Info / Warn | 采集源停采（`reason=no_real_data`）/恢复（`gap_frames`）/恢复事务起点（`trigger`）/重采样器未整块消费（`dropped_frames`/`total_dropped_frames`，控制线程 5 秒节流） |
 | `event=capture.block` / `event=capture.written` / `event=capture.block_dropped` | Trace，`AQUA_SERVER_RT_DEBUG_LOG` | 采集块交付/写环/停止切换窗口内仍交付但被丢弃（需宏 + trace） |
 | `event=capture.discontinuity` / `event=capture.quiescent` | Debug，`AQUA_SERVER_RT_DEBUG_LOG` | `CaptureTimeline` 补时间线缺口 / 停采跳帧：`gap_ms`、`skipped_frames`（`reason=timeline_gap`） |
 | `event=server.dispatch_config` / `event=server.dispatch_started` / `event=server.dispatch_start_rejected` / `event=server.dispatch_start_failed` / `event=server.dispatch_stopped` / `event=server.dispatch_worker` / `event=server.dispatch_pacing` | Debug / Info / Warn / Error | dispatcher 编/发线程生命周期与 pacing 模式（`thread=encode/send`、`state=entered/exited`、`mode=high_res_timer/time_begin_period/sleep_until_default`） |
