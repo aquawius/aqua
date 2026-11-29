@@ -268,6 +268,53 @@ TEST(PlayoutControllerTest, MissingSlotBecomesSilenceAndTimelineAdvances)
     EXPECT_EQ(controller->play_sequence(), 3u);
 }
 
+// 跳到目标深度后，落点所在槽仍由后续 Missing 计数；长洞补计不得把该槽重复计入。
+TEST(PlayoutControllerTest, LongHoleJumpDoesNotDoubleCountLandingMissingSlot)
+{
+    constexpr std::uint32_t kF = 96; // 2 ms @ 48k
+    constexpr std::uint32_t kBytesPerFrame = 4;
+    constexpr std::uint64_t kNextSlot = 26;
+    constexpr std::uint32_t kOutputSlots = 25;
+
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 0.0;
+    policy.reanchor_after_rejects = 1000;
+    policy.max_plc_ms = 10.0;
+    policy.pcm_fill_ms = 0.0;
+    auto created = PlayoutController::create(32, kF, kBytesPerFrame,
+        std::byte { 0 }, policy, AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto& controller = **created;
+
+    auto payload = [](std::uint64_t slot) {
+        return std::vector<std::byte>(static_cast<std::size_t>(kF) * kBytesPerFrame,
+            static_cast<std::byte>(slot + 1));
+    };
+    ASSERT_EQ(controller.push(0ull, 0ull, 0u, 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, payload(0), 0),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    std::vector<std::byte> out(static_cast<std::size_t>(kF) * kBytesPerFrame);
+    (void)controller.pull(out, 1'000'000'000ull); // slot 0，P=1 槽
+    ASSERT_EQ(controller.playhead_media(), kF);
+
+    // 开播后再把 T 钉到 1 槽，避免起步 prefill 改变锚点。
+    controller.set_test_forced_target_slots(1);
+    controller.update_target({ }, 1'000'000'000ull);
+    ASSERT_EQ(controller.target_slots(), 1u);
+
+    ASSERT_EQ(controller.push(kNextSlot, kNextSlot * kF,
+                  static_cast<std::uint32_t>(kNextSlot * kF), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm, payload(kNextSlot), 0),
+        aqua::net::PacketStorePushResult::Accepted);
+
+    out.resize(static_cast<std::size_t>(kOutputSlots) * kF * kBytesPerFrame);
+    const auto result = controller.pull(out, 1'002'000'000ull);
+    EXPECT_EQ(result.silence_frames, kOutputSlots * kF);
+    EXPECT_EQ(result.missing_slots, kOutputSlots);
+    EXPECT_EQ(controller.playhead_media(), kNextSlot * kF);
+}
+
 // marker：与缺包一样填静音，但归到 marker 计数——线上语义不同，不可混计。
 TEST(PlayoutControllerTest, PartialTrailingBytesAreFilledNotCounted)
 {
@@ -1298,6 +1345,7 @@ TEST(PlayoutControllerTest, MissingLongHoleJumpsToNextMinusTarget)
     std::vector<std::byte> out2(2304 * FB);
     const auto r = c->pull(out2, 0);
     EXPECT_EQ(r.silence_frames, 2304u);
+    EXPECT_EQ(r.missing_slots, 24u) << "2304 帧静音跨 24 个 96 帧槽，不能只计一次 Missing";
     EXPECT_EQ(c->playhead_media(), 2688u) << "P=m_next−T=2688";
     EXPECT_EQ(2880u - c->playhead_media(), 192u) << "跳后深度==T";
 }

@@ -2375,6 +2375,13 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                         result.silence_frames += n;
                         produced += n;
                         const auto newP = P + n;
+                        // 当前 Missing 槽已在上面 switch 计数；长洞这次实际输出静音
+                        // 可能跨多个槽，只补计其余槽，避免把首槽重复计入。落点之后
+                        // 若仍是 Missing，由后续 load_next_slot 按原语义单独计数。
+                        const auto first_slot = P / frame_count_;
+                        const auto last_slot = (newP - 1) / frame_count_;
+                        const auto slots_touched = last_slot - first_slot + 1;
+                        result.missing_slots += static_cast<std::uint32_t>(slots_touched - 1);
                         clock_.jump_to_media(newP, newP / frame_count_);
                         current_slot_valid_ = false;
                         continue;
