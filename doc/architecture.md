@@ -304,8 +304,8 @@ stop()          → 等待回调不可能再运行（join 音频线程）→ 返
 因此 runtime teardown 可以安全销毁/重建音频组件。**禁止在 block/event 回调内调用
 stop()/start()**：`stop()` 会 join 当前线程导致自死锁；运行期错误必须走 event 回调置标志，
 由控制线程执行事务。例外：AAudio 的 error callback 不与 `close()` 同步，`stop()` 不 join
-它——事件回调函数对象用 `shared_ptr` 保活，`stop()` 只移出成员；回调的 `StreamSlot`
-user data 只保留一个 retired 世代，播放器析构后的迟到 error callback 窗口仍是已知残余。
+它——回调只携带 generation，并经注册表取得 `shared_ptr<StreamState>`；stop 先 retire/注销
+再 close data stream，迟到回调查不到状态或被 active 门控静默丢弃，不访问已析构的 slot/self。
 
 ## 8. 所有权与生命周期
 
@@ -465,6 +465,11 @@ RT 线程”的设计。
 事务清零；`RetryPending` 不算成功，不清零。错误与事件纪元打包进同一个 64 位原子，
 轮询方一次读取即可得到“新错误 + 新 epoch”，不会读到新错误配旧 epoch。服务端对应
 `last_audio_error` 与采集 `quiescent/last_gap` 状态。
+
+后端用 `has_pending_error()` 覆盖“错误已锁存 → event callback 返回”的投递窗口；监督线程
+在该窗口内不得把已停止消费的流当成 silent death 重启。WASAPI 与 AAudio 都实现该 fence；
+未提供 fence 的后端由 runtime 的一拍错误投递握手兜底。旧 generation 的迟到事件仍由
+PlaybackManager/CaptureManager 的 provenance 检查丢弃。
 
 ### 10.5 终态裁决
 
