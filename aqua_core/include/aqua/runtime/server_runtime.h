@@ -183,6 +183,13 @@ public:
     [[nodiscard]] const audio::AudioFormat& audio_format() const noexcept { return effective_format_; }
     [[nodiscard]] std::uint32_t packet_frames() const noexcept { return effective_packet_frames_; }
 
+    // TEST ONLY：注入 mock CaptureManager，跳过真实设备解析/后端创建。
+    // 仅在 start() 前调用；配置仍需显式提供合法会话格式。
+    void set_test_capture(std::unique_ptr<audio::CaptureManager> capture) noexcept
+    {
+        test_capture_ = std::move(capture);
+    }
+
     [[nodiscard]] bool capture_running() const noexcept
     {
         return capture_manager_ != nullptr && capture_manager_->is_running();
@@ -241,6 +248,8 @@ private:
     // 默认设备变化时按候选链重建采集端点，会话与时间线不受影响。
     // start() 内创建（晚于 device_mgr_）；stop_locked 停止。
     std::unique_ptr<audio::CaptureManager> capture_manager_;
+    // TEST ONLY：start() 前注入，move 进 capture_manager_ 后为空。
+    std::unique_ptr<audio::CaptureManager> test_capture_;
     // Capture device is resolved exactly once during construction, but ONLY for
     // format probing (packetizer/queue geometry must be fixed before start).
     // The runtime capture route derives from config.capture (FollowSystem /
@@ -310,6 +319,9 @@ private:
     // service_capture_switching（CLI 专用 control 线程）执行——stop/join/start
     // 不得在回调线程执行。
     std::atomic<bool> capture_device_error_pending_ { false };
+    // 控制线程私有：死流首拍只建立握手，给当前 generation 的错误事件一个
+    // supervision tick 投递窗口；第二拍仍无错误才走 silent-death restart。
+    bool capture_silent_death_pending_ = false;
     // capture 时间线状态（backend 实时线程写，快照/控制面读）：Quiescent 是
     // "源没有数据"的事实，不是错误；last gap 是最近一次恢复时的时间线欠账。
     std::atomic<bool> capture_quiescent_ { false };

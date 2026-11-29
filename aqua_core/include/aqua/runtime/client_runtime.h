@@ -444,6 +444,9 @@ private:
     // 在 service_playback_recovery() 中消费。回调线程不执行 restart
     // （stop/join/start 必须在控制线程，doc/architecture.md §7.3）。
     std::atomic<bool> playback_device_error_pending_ { false };
+    // 控制线程私有：backend 已停消费但当前 generation 的错误事件尚未投递时，
+    // silent-death 首拍只建立握手；下一拍仍无错误/后端 pending 标志才恢复。
+    bool playback_silent_death_pending_ = false;
     // 控制面死亡 latch（ping 线程置位；stop 时跳过必超时的 Disconnect）。
     std::atomic<bool> control_plane_dead_ { false };
     std::atomic<std::uint64_t> playback_pull_calls_ { 0 };

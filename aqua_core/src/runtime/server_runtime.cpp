@@ -555,17 +555,21 @@ bool ServerRuntime::start()
         static_cast<int>(config_.capture.source),
         aqua::log_quote(effective_capture_device_ ? effective_capture_device_->value() : std::string("unresolved")));
 
-    if (!device_mgr_) {
-        log_error("event=server.start_failed reason=audio_device_manager_unavailable");
-        stop_locked();
-        return false;
+    if (test_capture_) {
+        capture_manager_ = std::move(test_capture_);
+    } else {
+        if (!device_mgr_) {
+            log_error("event=server.start_failed reason=audio_device_manager_unavailable");
+            stop_locked();
+            return false;
+        }
+        if (!effective_capture_device_) {
+            log_error("event=server.start_failed reason=capture_device_unresolved");
+            stop_locked();
+            return false;
+        }
+        capture_manager_ = std::make_unique<audio::CaptureManager>(*device_mgr_);
     }
-    if (!effective_capture_device_) {
-        log_error("event=server.start_failed reason=capture_device_unresolved");
-        stop_locked();
-        return false;
-    }
-    capture_manager_ = std::make_unique<audio::CaptureManager>(*device_mgr_);
     log_debug("event=server.capture_manager_created");
     if (!capture_manager_->available()) {
         log_error("event=server.start_failed reason=capture_backend_unavailable");
@@ -1025,6 +1029,10 @@ void ServerRuntime::stop_locked() noexcept
     if (control_thread_.joinable()) {
         control_thread_.join();
     }
+    // shutdown() 只停 acceptor/io_context；已握手 Connection 仍由控制 ioc 的
+    // 排队 handler 持有。线程 join 后销毁 ControlServer（含其 ioc/handler），
+    // 才能关闭已连接 socket/FD，而不是等到 ServerRuntime 析构。
+    control_.reset();
     if (reap_state_ != nullptr) {
         const auto reap = reap_state_;
         try {
@@ -1260,6 +1268,7 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
     // 仅会话运行中服务：Stopping/Stopped/Degraded 交给既有终止路径；
     // Starting 由 start() 自身负责首次打开。
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+        capture_silent_death_pending_ = false;
         return CaptureServiceAction::None;
     }
 
@@ -1302,7 +1311,20 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
     // 因此与设备错误同等对待，走同一 restart 事务（同样受重试预算约束）。
     const bool silent_death = !had_error
         && capture_manager_->state() == audio::CaptureSwitchState::Running
-        && !capture_manager_->is_running();
+        && !capture_manager_->is_running()
+        && !capture_manager_->has_pending_error();
+
+    if (silent_death && !capture_silent_death_pending_) {
+        // backend 先停消费、错误事件随后经 event thread -> manager -> runtime
+        // 投递。首拍若立刻 restart，会在 manager 撤销 generation 后把真实错误
+        // 当旧世代丢掉，再用“restart 成功”清掉错误通道。用一拍确定性握手：
+        // 先只记录候选，错误到达则走 had_error/Degraded；下一拍仍死且无错误
+        // 才允许 silent-death 恢复。
+        capture_silent_death_pending_ = true;
+        log_info("event=server.capture_recovery_deferred reason=awaiting_error_event");
+        return CaptureServiceAction::None;
+    }
+    capture_silent_death_pending_ = false;
 
     if (had_error || silent_death) {
         log_info_fmt("event=server.capture_recovery_start trigger={}",

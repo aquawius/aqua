@@ -164,6 +164,17 @@ public:
         return playback_ != nullptr && playback_->is_running();
     }
 
+    // 当前 generation 的后端错误是否仍在投递窗口内。只读原子，不触设备事务。
+    [[nodiscard]] bool has_pending_error() const noexcept
+    {
+        return playback_ != nullptr && playback_->has_pending_error();
+    }
+
+    [[nodiscard]] bool dispatch_pending_error() noexcept
+    {
+        return playback_ != nullptr && playback_->dispatch_pending_error();
+    }
+
     [[nodiscard]] PlaybackState state() const noexcept
     {
         return state_.load(std::memory_order_acquire);

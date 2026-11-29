@@ -135,6 +135,9 @@ public:
         bool threaded = false;
         std::chrono::milliseconds pull_interval { 1 };
         std::uint32_t frames_per_callback = kF;
+        // false exercises ClientRuntime's one-tick handshake; true exercises
+        // the backend pending-error fence used by WASAPI.
+        bool report_pending_error = true;
     };
 
     explicit MockPlayback(Behavior behavior)
@@ -193,6 +196,33 @@ public:
         return generation_.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] bool has_pending_error() const noexcept override
+    {
+        return (behavior_.report_pending_error
+                && error_dispatch_pending_.load(std::memory_order_acquire))
+            || rt_pending_error_.load(std::memory_order_acquire) != audio::AudioError::None;
+    }
+
+    [[nodiscard]] bool dispatch_pending_error() noexcept override
+    {
+        const auto error = rt_pending_error_.exchange(audio::AudioError::None,
+            std::memory_order_acq_rel);
+        if (error == audio::AudioError::None) {
+            return false;
+        }
+        if (event_callback_) {
+            event_callback_(audio::AudioStreamEvent { error,
+                generation_.load(std::memory_order_acquire) });
+        }
+        return true;
+    }
+
+    void report_rt_error(audio::AudioError error) noexcept
+    {
+        rt_pending_error_.store(error, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+    }
+
     [[nodiscard]] audio::AudioStreamInfo stream_info() const noexcept override
     {
         if (!running_.load(std::memory_order_acquire)) {
@@ -215,6 +245,9 @@ public:
         stop_flag_.store(true, std::memory_order_release);
         if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) {
             thread_.join();
+        }
+        if (event_thread_.joinable() && event_thread_.get_id() != std::this_thread::get_id()) {
+            event_thread_.join();
         }
         const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
         generation_.store(audio::kNoStreamGeneration, std::memory_order_release);
@@ -244,11 +277,34 @@ public:
     // （settle 分类以 is_running()==false 为"真的死过"的判据）。
     void simulate_stream_death(audio::AudioError error) noexcept
     {
+        error_dispatch_pending_.store(true, std::memory_order_release);
         running_.store(false, std::memory_order_release);
         if (event_callback_) {
             event_callback_(audio::AudioStreamEvent { error,
                 generation_.load(std::memory_order_acquire) });
         }
+        error_dispatch_pending_.store(false, std::memory_order_release);
+    }
+
+    // Deterministic event/tick race: the backend has stopped consuming, but its
+    // current-generation error callback is held before manager dispatch. stop()
+    // owns/joins this thread, so a premature silent-death restart is observable
+    // as a blocked supervision call rather than a use-after-free.
+    void defer_stream_death(audio::AudioError error, std::promise<void>& entered,
+        std::shared_future<void> release) noexcept
+    {
+        const auto generation = generation_.load(std::memory_order_acquire);
+        error_dispatch_pending_.store(true, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        event_thread_ = std::jthread([this, error, generation, &entered,
+                                         release = std::move(release)] {
+            entered.set_value();
+            release.wait();
+            if (event_callback_) {
+                event_callback_(audio::AudioStreamEvent { error, generation });
+            }
+            error_dispatch_pending_.store(false, std::memory_order_release);
+        });
     }
 
     [[nodiscard]] std::uint64_t start_calls() const noexcept
@@ -289,7 +345,10 @@ private:
     audio::AudioPlaybackEventCallback event_callback_;
     std::vector<std::byte> output_;
     std::jthread thread_;
+    std::jthread event_thread_;
     std::atomic<bool> running_ { false };
+    std::atomic<bool> error_dispatch_pending_ { false };
+    std::atomic<audio::AudioError> rt_pending_error_ { audio::AudioError::None };
     std::atomic<audio::StreamGeneration> generation_counter_ { audio::kNoStreamGeneration };
     std::atomic<audio::StreamGeneration> generation_ { audio::kNoStreamGeneration };
     std::atomic<bool> stop_flag_ { false };
@@ -937,6 +996,93 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     rt.stop();
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
     EXPECT_TRUE(gate->allows_push());
+}
+
+// ---- 5. silent-death / delayed backend-error handshake ----
+
+void exercise_delayed_playback_error(bool report_pending_error)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    MockPlayback::Behavior behavior;
+    behavior.report_pending_error = report_pending_error;
+    auto mock_owned = std::make_unique<MockPlayback>(behavior);
+    auto* mock = mock_owned.get();
+    runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    ASSERT_TRUE(rt.start());
+
+    std::promise<void> entered;
+    auto entered_future = entered.get_future();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    mock->defer_stream_death(audio::AudioError::BackendFailed, entered, released);
+    const bool event_entered = entered_future.wait_for(3s) == std::future_status::ready;
+    if (!event_entered) {
+        release.set_value(); // unblock backend teardown before ASSERT early-return
+    }
+    ASSERT_TRUE(event_entered);
+
+    // The error is deliberately later than this supervision tick. A premature
+    // restart enters mock.stop() and blocks joining the held event thread.
+    auto poll = std::async(std::launch::async, [&] { return rt.poll_control(); });
+    const auto poll_status = poll.wait_for(1000ms);
+    if (report_pending_error) {
+        auto second = std::async(std::launch::async, [&] { return rt.poll_control(); });
+        const auto second_status = second.wait_for(1000ms);
+        release.set_value();
+        EXPECT_NE(second_status, std::future_status::timeout)
+            << "pending-error fence must survive more than one supervision tick";
+        EXPECT_EQ(second.get(), runtime::ClientRuntime::ControlPoll::Continue);
+    } else {
+        release.set_value();
+    }
+    const auto poll_result = poll.get();
+
+    EXPECT_NE(poll_status, std::future_status::timeout)
+        << "silent-death supervision ran ahead of the backend error callback";
+    EXPECT_EQ(poll_result, runtime::ClientRuntime::ControlPoll::Continue);
+    EXPECT_EQ(mock->start_calls(), 1u) << "the held error must not be misclassified as silent death";
+    ASSERT_TRUE(wait_for([&] {
+        return rt.state() == runtime::RuntimeState::Degraded
+            && rt.last_audio_error() == audio::AudioError::BackendFailed;
+    })) << "the original current-generation error was swallowed";
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Degraded);
+    EXPECT_EQ(rt.poll_control(), runtime::ClientRuntime::ControlPoll::StopDegraded);
+    EXPECT_EQ(mock->start_calls(), 1u);
+
+    rt.stop();
+    EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
+}
+
+TEST(ClientRuntimeErrorHandshakeTest, DelayedBackendErrorWinsOverSilentDeathTick)
+{
+    exercise_delayed_playback_error(false);
+}
+
+TEST(ClientRuntimeErrorHandshakeTest, PendingBackendErrorFencesSilentDeath)
+{
+    exercise_delayed_playback_error(true);
+}
+
+TEST(ClientRuntimeErrorHandshakeTest, ControlTickDispatchesRtPendingError)
+{
+    ResyncServerFixture fixture;
+    ASSERT_TRUE(fixture.start());
+    auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
+    auto* mock = mock_owned.get();
+    runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
+    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    ASSERT_TRUE(rt.start());
+
+    mock->report_rt_error(audio::AudioError::BackendFailed);
+    (void)rt.poll_control();
+    ASSERT_TRUE(wait_for([&] {
+        return rt.state() == runtime::RuntimeState::Degraded
+            && rt.last_audio_error() == audio::AudioError::BackendFailed;
+    })) << "control tick must deliver an RT error even without a platform error callback";
+    EXPECT_EQ(mock->start_calls(), 1u);
+    rt.stop();
 }
 
 // ---- 3. 干净起步 ----

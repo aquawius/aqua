@@ -1,17 +1,31 @@
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/capture/audio_capture.h"
+#include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/duration.h"
 #include "aqua/runtime/server_runtime.h"
+#include "aqua/net/control/control_protocol.h"
+#include "support/io_thread.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
+
+using namespace std::chrono_literals;
 
 // 一份"能走到 bind 之前"的合法配置：每个用例只改坏它自己那一项，失败因此可归因。
 aqua::runtime::ServerRuntimeConfig make_valid_config()
@@ -48,6 +62,213 @@ bool has_capture_endpoint_for_valid_config()
     auto manager = aqua::audio::create_device_manager();
     return manager
         && manager->resolve(aqua::audio::AudioDeviceDirection::OUTPUT, std::nullopt).has_value();
+}
+
+// Device-free capture backend for ServerRuntime lifecycle/error-order tests.
+// The event thread is owned by the backend: stop() joins it, matching WASAPI's
+// callback lifecycle and exposing a premature restart as a blocked tick.
+class MockCapture final : public aqua::audio::AudioCapture {
+public:
+    explicit MockCapture(bool report_pending_error = true)
+        : report_pending_error_(report_pending_error)
+    {
+    }
+
+    ~MockCapture() override { stop(); }
+
+    std::expected<void, aqua::audio::AudioError> start(
+        const aqua::audio::AudioCaptureConfig& config,
+        aqua::audio::AudioCaptureCallback block,
+        aqua::audio::AudioCaptureEventCallback event,
+        aqua::audio::AudioCaptureStateCallback state) noexcept override
+    {
+        if (running_.load(std::memory_order_acquire) || !block) {
+            return std::unexpected(aqua::audio::AudioError::InvalidArgument);
+        }
+        config_ = config;
+        block_ = std::move(block);
+        event_ = std::move(event);
+        state_ = std::move(state);
+        info_.format = config.format.value_or(aqua::audio::AudioFormat {
+            aqua::audio::AudioEncoding::PCM_S16LE, 1, 48000 });
+        info_.frames_per_buffer = config.frames_per_buffer;
+        generation_.store(generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1,
+            std::memory_order_release);
+        running_.store(true, std::memory_order_release);
+        start_calls_.fetch_add(1, std::memory_order_relaxed);
+        return { };
+    }
+
+    [[nodiscard]] aqua::audio::AudioCaptureInfo info() const noexcept override { return info_; }
+    [[nodiscard]] bool is_running() const noexcept override
+    {
+        return running_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool has_pending_error() const noexcept override
+    {
+        return report_pending_error_ && error_dispatch_pending_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] aqua::audio::StreamGeneration generation() const noexcept override
+    {
+        return generation_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] aqua::audio::AudioCaptureStats stats() const noexcept override
+    {
+        aqua::audio::AudioCaptureStats stats;
+        stats.stream_generation = generation_.load(std::memory_order_relaxed);
+        return stats;
+    }
+
+    void stop() noexcept override
+    {
+        if (event_thread_.joinable() && event_thread_.get_id() != std::this_thread::get_id()) {
+            event_thread_.join();
+        }
+        const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
+        generation_.store(aqua::audio::kNoStreamGeneration, std::memory_order_release);
+        if (was_running) {
+            stop_calls_.fetch_add(1, std::memory_order_relaxed);
+        }
+        block_ = nullptr;
+        event_ = nullptr;
+        state_ = nullptr;
+    }
+
+    void defer_stream_death(aqua::audio::AudioError error, std::promise<void>& entered,
+        std::shared_future<void> release) noexcept
+    {
+        const auto generation = generation_.load(std::memory_order_acquire);
+        error_dispatch_pending_.store(true, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        event_thread_ = std::jthread([this, error, generation, &entered,
+                                         release = std::move(release)] {
+            entered.set_value();
+            release.wait();
+            if (event_) {
+                event_(aqua::audio::AudioStreamEvent { error, generation });
+            }
+            error_dispatch_pending_.store(false, std::memory_order_release);
+        });
+    }
+
+    [[nodiscard]] std::uint64_t start_calls() const noexcept
+    {
+        return start_calls_.load(std::memory_order_relaxed);
+    }
+
+private:
+    aqua::audio::AudioCaptureConfig config_;
+    aqua::audio::AudioCaptureInfo info_;
+    aqua::audio::AudioCaptureCallback block_;
+    aqua::audio::AudioCaptureEventCallback event_;
+    aqua::audio::AudioCaptureStateCallback state_;
+    std::jthread event_thread_;
+    std::atomic<bool> running_ { false };
+    std::atomic<bool> error_dispatch_pending_ { false };
+    const bool report_pending_error_;
+    std::atomic<aqua::audio::StreamGeneration> generation_counter_ {
+        aqua::audio::kNoStreamGeneration };
+    std::atomic<aqua::audio::StreamGeneration> generation_ {
+        aqua::audio::kNoStreamGeneration };
+    std::atomic<std::uint64_t> start_calls_ { 0 };
+    std::atomic<std::uint64_t> stop_calls_ { 0 };
+};
+
+std::uint16_t find_free_tcp_port()
+{
+    asio::io_context io;
+    asio::ip::tcp::acceptor probe(io);
+    std::error_code ec;
+    probe.open(asio::ip::tcp::v4(), ec);
+    if (!ec) {
+        probe.bind(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0), ec);
+    }
+    return ec ? 0 : probe.local_endpoint(ec).port();
+}
+
+template <typename Pred>
+bool wait_for(Pred pred, std::chrono::milliseconds timeout = std::chrono::milliseconds(3000))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    return pred();
+}
+
+aqua::runtime::ServerRuntimeConfig make_injected_runtime_config()
+{
+    auto cfg = make_valid_config();
+    cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_S16LE, 1, 48000 };
+    cfg.packet_frames = 480;
+    cfg.default_pcm_packet_duration_ms = 10.0;
+    cfg.allow_opus_connection = false;
+    cfg.ipv4 = "127.0.0.1";
+    cfg.ipv6.clear();
+    cfg.udp_port = find_free_udp_port();
+    cfg.tcp_port = find_free_tcp_port();
+    return cfg;
+}
+
+std::unique_ptr<aqua::audio::CaptureManager> make_mock_capture_manager(MockCapture*& mock,
+    bool report_pending_error = true)
+{
+    auto capture = std::make_unique<MockCapture>(report_pending_error);
+    mock = capture.get();
+    return std::make_unique<aqua::audio::CaptureManager>(std::move(capture), nullptr);
+}
+
+std::expected<aqua::net::ConnectAck, std::string> connect_control(
+    asio::ip::tcp::socket& client, std::uint16_t port)
+{
+    const asio::ip::tcp::endpoint endpoint(asio::ip::address_v4::loopback(), port);
+    std::error_code ec;
+    client.connect(endpoint, ec);
+    if (ec) {
+        return std::unexpected(ec.message());
+    }
+    aqua::net::ConnectRequest request;
+    request.client_name = "server-runtime-test";
+    const auto wire = aqua::net::encode_message(request);
+    if (wire.empty()) {
+        return std::unexpected("empty Connect frame");
+    }
+    asio::write(client, asio::buffer(wire), ec);
+    if (ec) {
+        return std::unexpected(ec.message());
+    }
+    std::array<std::byte, aqua::net::kFrameHeaderBytes> header { };
+    asio::read(client, asio::buffer(header), ec);
+    if (ec) {
+        return std::unexpected(ec.message());
+    }
+    const auto parsed = aqua::net::parse_header(std::span<const std::byte,
+        aqua::net::kFrameHeaderBytes>(header));
+    if (!parsed) {
+        return std::unexpected("invalid ConnectAck header");
+    }
+    std::vector<std::byte> body(parsed->body_len);
+    if (!body.empty()) {
+        asio::read(client, asio::buffer(body), ec);
+        if (ec) {
+            return std::unexpected(ec.message());
+        }
+    }
+    std::vector<std::byte> reply(header.begin(), header.end());
+    reply.insert(reply.end(), body.begin(), body.end());
+    const auto decoded = aqua::net::split_frame(reply);
+    if (!decoded || decoded->type != aqua::net::MessageType::ConnectAck) {
+        return std::unexpected("invalid ConnectAck frame");
+    }
+    aqua::net::ConnectAck ack;
+    if (!aqua::net::decode_message(decoded->body, ack)) {
+        return std::unexpected("invalid ConnectAck body");
+    }
+    return ack;
 }
 
 } // namespace
@@ -408,4 +629,159 @@ TEST(ServerRuntimeConfigTest, RejectsStartWhenBothPinnedBindsFail)
     EXPECT_FALSE(runtime->start());
     EXPECT_FALSE(runtime->udp_served_families().v4);
     EXPECT_FALSE(runtime->udp_served_families().v6);
+}
+
+void exercise_delayed_capture_error(bool report_pending_error)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    ASSERT_NE(cfg.tcp_port, 0u);
+    ASSERT_NE(cfg.udp_port, 0u);
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    runtime->set_test_capture(make_mock_capture_manager(mock, report_pending_error));
+    ASSERT_NE(mock, nullptr);
+    ASSERT_TRUE(runtime->start());
+    ASSERT_EQ(mock->start_calls(), 1u);
+
+    std::promise<void> entered;
+    auto entered_future = entered.get_future();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    mock->defer_stream_death(aqua::audio::AudioError::BackendFailed, entered, released);
+    const bool event_entered = entered_future.wait_for(3s) == std::future_status::ready;
+    if (!event_entered) {
+        release.set_value();
+    }
+    ASSERT_TRUE(event_entered);
+
+    // First dead-stream observation is only a handshake: wait one supervision
+    // tick for the already-started backend error delivery to win the race.
+    auto service = std::async(std::launch::async, [&] {
+        return runtime->service_capture_switching();
+    });
+    const auto service_status = service.wait_for(std::chrono::seconds(1));
+    if (report_pending_error) {
+        auto second = std::async(std::launch::async, [&] {
+            return runtime->service_capture_switching();
+        });
+        const auto second_status = second.wait_for(std::chrono::seconds(1));
+        release.set_value();
+        EXPECT_NE(second_status, std::future_status::timeout)
+            << "pending-error fence must survive more than one supervision tick";
+        EXPECT_EQ(second.get(), aqua::runtime::ServerRuntime::CaptureServiceAction::None);
+    } else {
+        release.set_value();
+    }
+    const auto action = service.get();
+
+    EXPECT_NE(service_status, std::future_status::timeout)
+        << "silent-death restart ran ahead of the capture error callback";
+    EXPECT_EQ(action, aqua::runtime::ServerRuntime::CaptureServiceAction::None);
+    EXPECT_EQ(mock->start_calls(), 1u);
+    ASSERT_TRUE(wait_for([&] {
+        return runtime->state() == aqua::runtime::RuntimeState::Degraded
+            && runtime->last_audio_error() == aqua::audio::AudioError::BackendFailed;
+    })) << "the original current-generation capture error was swallowed";
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Degraded);
+    EXPECT_EQ(runtime->service_capture_switching(),
+        aqua::runtime::ServerRuntime::CaptureServiceAction::None);
+    EXPECT_EQ(mock->start_calls(), 1u);
+
+    runtime->stop();
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+TEST(ServerRuntimeErrorHandshakeTest, DelayedCaptureErrorWinsOverSilentDeathTick)
+{
+    exercise_delayed_capture_error(false);
+}
+
+TEST(ServerRuntimeErrorHandshakeTest, PendingCaptureErrorFencesSilentDeath)
+{
+    exercise_delayed_capture_error(true);
+}
+
+TEST(ServerRuntimeLifecycleTest, StopClosesHandshakenControlConnection)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    ASSERT_NE(cfg.tcp_port, 0u);
+    ASSERT_NE(cfg.udp_port, 0u);
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    runtime->set_test_capture(make_mock_capture_manager(mock));
+    ASSERT_NE(mock, nullptr);
+    ASSERT_TRUE(runtime->start());
+
+    asio::io_context client_io;
+    asio::ip::tcp::socket client(client_io);
+    const auto ack = connect_control(client, cfg.tcp_port);
+    ASSERT_TRUE(ack.has_value()) << ack.error();
+    EXPECT_EQ(ack->status, aqua::net::StatusCode::Ok);
+    ASSERT_NE(ack->session_id, 0u);
+    EXPECT_EQ(runtime->session_count(), 1u);
+
+    runtime->stop();
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+    EXPECT_EQ(runtime->session_count(), 0u);
+
+    // The established server-side socket/FD must be destroyed by stop(), not
+    // retained until ServerRuntime destruction. A bounded async read distinguishes
+    // FIN/EOF from the old behaviour (no response and a full IO timeout).
+    std::array<std::byte, 1> byte { };
+    std::error_code read_ec;
+    std::size_t read_count = 0;
+    asio::steady_timer deadline(client_io);
+    deadline.expires_after(500ms);
+    client.async_read_some(asio::buffer(byte),
+        [&](std::error_code error, std::size_t count) {
+            read_ec = error;
+            read_count = count;
+            std::error_code ignored;
+            deadline.cancel(ignored);
+        });
+    deadline.async_wait([&](std::error_code error) {
+        if (!error) {
+            std::error_code ignored;
+            client.cancel(ignored);
+        }
+    });
+    client_io.restart();
+    client_io.run();
+    EXPECT_TRUE(read_ec == asio::error::eof || read_ec == asio::error::connection_reset);
+    EXPECT_EQ(read_count, 0u);
+
+    runtime->stop(); // idempotent after control_ release
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+TEST(ServerRuntimeLifecycleTest, ReaperTimerRemovesIdleSession)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    cfg.session_timeout = std::chrono::milliseconds { 50 };
+    cfg.session_reap_interval = std::chrono::milliseconds { 20 };
+    ASSERT_NE(cfg.tcp_port, 0u);
+    ASSERT_NE(cfg.udp_port, 0u);
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    runtime->set_test_capture(make_mock_capture_manager(mock));
+    ASSERT_TRUE(runtime->start());
+
+    asio::io_context client_io;
+    asio::ip::tcp::socket client(client_io);
+    const auto ack = connect_control(client, cfg.tcp_port);
+    ASSERT_TRUE(ack.has_value()) << ack.error();
+    ASSERT_NE(ack->session_id, 0u);
+    EXPECT_EQ(runtime->session_count(), 1u);
+
+    // 不发 Keepalive：真实 reaper timer 必须按短超时删除会话，而不是只靠
+    // SessionManager 的手工 remove 或 pre-bind hook。
+    ASSERT_TRUE(wait_for([&] { return runtime->session_count() == 0; }, 3s));
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Running);
+    runtime->stop();
 }

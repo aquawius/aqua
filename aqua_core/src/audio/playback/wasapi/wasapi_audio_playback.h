@@ -29,6 +29,12 @@ public:
 
     [[nodiscard]] bool is_running() const noexcept override;
 
+    [[nodiscard]] bool has_pending_error() const noexcept override
+    {
+        return pending_error_.load(std::memory_order_acquire) != AudioError::None
+            || error_dispatch_pending_.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] AudioStreamInfo stream_info() const noexcept override;
 
     [[nodiscard]] StreamGeneration generation() const noexcept override
@@ -65,6 +71,9 @@ private:
 
     std::atomic<bool> running_ = false;
     std::atomic<AudioError> pending_error_ = AudioError::None;
+    // 覆盖 pending_error_ 已被 event thread 取走、callback 尚未返回的窗口。
+    // 只由 event thread 写 true/false，控制线程 acquire 读；RT 回调不碰它。
+    std::atomic<bool> error_dispatch_pending_ = false;
     // 世代号必须是**单调**的：generation_counter_ 只增不减，generation_ 是
     // 「当前生效世代」（stop() 归零表示无流）。若共用一个原子并在 stop() 归零，
     // 下一次 start() 会重新发出同一个号，旧流的迟到事件就能冒充新流——正是

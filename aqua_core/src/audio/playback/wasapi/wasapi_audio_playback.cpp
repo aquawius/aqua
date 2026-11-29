@@ -113,6 +113,7 @@ std::expected<void, AudioError> WasapiAudioPlayback::start(
     frame_callback_ = std::move(callback);
     event_callback_ = std::move(event_callback);
     pending_error_.store(AudioError::None, std::memory_order_release);
+    error_dispatch_pending_.store(false, std::memory_order_release);
     // 认领新流：事件线程按值捕获这个代号，manager 据此判别事件归属。
     // 代号取自单调计数器，stop() 的归零不会让它重号（见头文件注释）。
     const StreamGeneration this_generation
@@ -275,6 +276,7 @@ void WasapiAudioPlayback::stop() noexcept
     frame_callback_ = nullptr;
     event_callback_ = nullptr;
     pending_error_.store(AudioError::None, std::memory_order_release);
+    error_dispatch_pending_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     // 撤销认领：此后 manager 的 provenance 过滤会丢弃本世代的任何迟到事件。
     generation_.store(kNoStreamGeneration, std::memory_order_release);
@@ -976,9 +978,13 @@ void WasapiAudioPlayback::event_thread_main(StreamGeneration generation) noexcep
             return;
         }
 
+        // 先建立投递 fence，再取走 pending_error_：监督线程在二者之间看不到
+        // “错误已消失但 callback 尚未执行”的空窗。callback 返回后才清 fence。
+        error_dispatch_pending_.store(true, std::memory_order_release);
         const AudioError error = pending_error_.exchange(
             AudioError::None, std::memory_order_acq_rel);
         if (error == AudioError::None) {
+            error_dispatch_pending_.store(false, std::memory_order_release);
             continue;
         }
         log_debug_fmt("event=playback.event backend=wasapi err={} stream_generation={}",
@@ -992,6 +998,7 @@ void WasapiAudioPlayback::event_thread_main(StreamGeneration generation) noexcep
         } else {
             log_warn_fmt("event=playback.error backend=wasapi err={}", audio::audio_error_name(error));
         }
+        error_dispatch_pending_.store(false, std::memory_order_release);
         return;
     }
 }

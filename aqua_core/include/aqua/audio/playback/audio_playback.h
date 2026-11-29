@@ -202,6 +202,17 @@ public:
     // 当前是否已经进入运行状态。
     [[nodiscard]] virtual bool is_running() const noexcept = 0;
 
+    // True from the backend's runtime-error latch until its event callback has
+    // returned. Supervision uses this fence to avoid replacing a stopped stream
+    // before the current-generation error reaches PlaybackManager. Backends that
+    // cannot expose the delivery window keep the default false; runtime still
+    // applies its one-tick error handshake.
+    [[nodiscard]] virtual bool has_pending_error() const noexcept { return false; }
+
+    // Control-thread escape hatch for backends whose RT error path cannot rely
+    // on a later platform error callback. Returns true when an event was dispatched.
+    [[nodiscard]] virtual bool dispatch_pending_error() noexcept { return false; }
+
     // 当前流的代号（每次成功 start() 递增；无流时为 kNoStreamGeneration）。
     // manager 用它判别 event 的归属，也用它把「刚起的流立刻死掉」识别为
     // 路由未稳定而非设备丢失。纯虚：漏实现会让所有事件被判为无归属而丢弃，

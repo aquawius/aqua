@@ -1572,12 +1572,29 @@ void ClientRuntime::service_playback_recovery() noexcept
     if (!playback_) {
         return;
     }
+    if (state_.load(std::memory_order_acquire) == RuntimeState::Running) {
+        // AAudio RT 兜底只锁存错误，平台不保证随后再发 error callback；控制线程
+        // 每拍领取一次，避免 pending fence 永久阻止 silent-death/错误恢复。
+        (void)playback_->dispatch_pending_error();
+        flagged = flagged || playback_device_error_pending_.load(std::memory_order_acquire);
+    }
     // 静默死流兜底：PlaybackState 认为 Running 但 backend 已停止消费
     // （如回调线程因未投递的错误退出）。播放窗口只进不出会被打满且永久静音，
     // 与设备错误同等对待，走同一 restart 事务（受重试预算约束）。
     const bool silent_death = !flagged
         && playback_->state() == audio::PlaybackState::Running
-        && !playback_->is_running();
+        && !playback_->is_running()
+        && !playback_->has_pending_error();
+    if (silent_death && !playback_silent_death_pending_
+        && last_audio_error() == audio::AudioError::None) {
+        // backend 停止消费与错误事件投递不是同一原子动作。首拍只建立握手，
+        // 让当前 generation 的真实错误先进入 latch/恢复路径；下一拍仍无错误
+        // 且后端没有 pending fence 时，才认定为真正的 silent death。
+        playback_silent_death_pending_ = true;
+        log_info("event=client.recovery_deferred reason=awaiting_error_event");
+        return;
+    }
+    playback_silent_death_pending_ = false;
     if (!flagged && !silent_death) {
         return;
     }
@@ -1585,6 +1602,7 @@ void ClientRuntime::service_playback_recovery() noexcept
     const bool had_flag = playback_device_error_pending_.exchange(false, std::memory_order_acq_rel);
     // 仅会话运行中恢复：Stopping/Stopped/Degraded 交给既有终止路径。
     if (state_.load(std::memory_order_acquire) != RuntimeState::Running) {
+        playback_silent_death_pending_ = false;
         return;
     }
     if (!playback_) {
@@ -1592,7 +1610,8 @@ void ClientRuntime::service_playback_recovery() noexcept
     }
     // 锁内双检查：既无标志也不再处于死流状态（可能已被并发恢复），则无事可做。
     if (!had_flag
-        && (playback_->state() != audio::PlaybackState::Running || playback_->is_running())) {
+        && (playback_->state() != audio::PlaybackState::Running
+            || playback_->is_running() || playback_->has_pending_error())) {
         return;
     }
     // 旧流的迟到错误：设备错误往往由 backend 的错误线程**异步**投递，可能在我
@@ -1602,7 +1621,7 @@ void ClientRuntime::service_playback_recovery() noexcept
     // 整条连接断了）。真正的"正在用的设备出事"一定伴随后端停止消费
     // （is_running() == false），因此不会误吞真阳性。
     if (had_flag && playback_->state() == audio::PlaybackState::Running
-        && playback_->is_running()) {
+        && playback_->is_running() && !playback_->has_pending_error()) {
         log_info_fmt("event=client.device_error_ignored reason=stale_replaced_stream trigger=device_error");
         clear_audio_error();
         return;
