@@ -173,12 +173,21 @@ aqua/
 
 | 目标 | 内容 | 说明 |
 |---|---|---|
-| `aqua_core_base` | logger / diagnostics / session / address / UDP transport / frame / control protocol / stream table / codec / block ring / packetizer / SRC / 设备枚举 | 静态库；采集与播放共用 |
+| `aqua_core_contracts` | 公共头与生成版本头 | INTERFACE；不拥有实现 |
+| `aqua_core_foundation` | logger / address | 静态库；只依赖 contracts、Asio、spdlog |
+| `aqua_core_media` | codec / block ring / packetizer / SRC | 静态库；Opus/SpeexDSP 为私有依赖 |
+| `aqua_core_session` | SessionManager / StreamProfile | 静态库；依赖 foundation/media |
+| `aqua_core_net` | UDP transport / frame / assembler / control protocol / stream table | 静态库；依赖 foundation/media/session |
+| `aqua_core_devices` | 设备枚举、轮询、WASAPI/AAudio manager | 静态库；按平台加入后端 |
+| `aqua_core_diagnostics` | snapshot / field block / compact renderer | 静态库；依赖 foundation/media/session/net |
+| `aqua_core_base` | 上述窄目标的兼容聚合 | INTERFACE 门面；存量消费者逐步迁移 |
 | `aqua_server_core` | ControlServer / UdpServer / capture / CaptureManager / dispatcher / ServerRuntime | 只在 `AQUA_BUILD_SERVER_CORE=ON` 时定义 |
 | `aqua_client_core` | ControlClient / UdpClient / PacketStore / PlayoutController / playback / PlaybackManager / ClientRuntime | 只在 `AQUA_BUILD_CLIENT_CORE=ON` 时定义；Android 额外链 `aaudio` |
+| `aqua_cli_parser_client` / `aqua_cli_parser_server` | 两端 CLI 参数解析 | 静态库；分别只依赖对应 core |
+| `aqua_gui_common` | 窗口、主题、日志、设置 IO、格式化 | 静态库；两个桌面 GUI 与测试共用 |
 | `aqua_capi` | client 侧稳定 C API 共享库 + Android JNI 动态注册 | 产物 `aqua.dll` / `libaqua.so`；`AQUA_BUILD_C_API=ON` 时定义 |
 | `aqua_server_cli` / `aqua_client_cli` | 控制台前端 | `AQUA_BUILD_APPS=ON` 时构建 |
-| `aqua_client_gui` / `aqua_server_gui` | 桌面 GUI | `AQUA_BUILD_GUI=ON` 且 `aqua_app` 被加入时构建；直链 core |
+| `aqua_client_gui` / `aqua_server_gui` | 桌面 GUI | `AQUA_BUILD_GUI=ON` 且 `aqua_app` 被加入时构建；直链 core 与 `aqua_gui_common` |
 | `aqua_udp_impair` | UDP 损伤代理工具 | host-only；`NOT ANDROID` 且 `AQUA_BUILD_APPS` 打开时构建；独立静态库，不链 core |
 | 各 `aqua_*_tests` / `aqua_capi_test` / `aqua_cli_contract_tests` / `aqua_udp_impair_test` | GTest 可执行 | 由 `AQUA_BUILD_TEST` 控制；C API 测试另需 `AQUA_BUILD_C_API` |
 
