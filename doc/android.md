@@ -103,8 +103,9 @@ AAudio 端点是设备 buffer。低延迟开关现在同时收紧流性能模式
   generation**；`PlaybackManager` 按 generation 过滤旧流的迟到事件。
 - **流身份**：`user_data` 指向 per-stream `StreamSlot`（含 generation），不把
   `AAudioStream*` 指针当身份令牌。
-- **close 同步性**：error callback 不与 `AAudioStream_close()` 同步，回调对象用
-  `shared_ptr` 保活，`stop()` 只移出成员；data callback 内绝不 close。
+- **close 同步性**：error callback 不与 `AAudioStream_close()` 同步，事件回调函数对象用
+  `shared_ptr` 保活，`stop()` 只移出成员；`StreamSlot` user data 只保留一个 retired 世代，
+  播放器析构后的迟到 error callback 窗口仍是已知残余；data callback 内绝不 close。
 
 ### 3.4 设备路由
 

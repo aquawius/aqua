@@ -171,8 +171,9 @@ UDP datagram（transport strand）
    生命门并排空已过门 tap，返回后三个 tap 不再更新 estimator/tracker/store；resync
    编排期间则由 `PushGate` 整体跳过（瞬态包丢弃，不缓冲）。
 2. **PacketStore 是唯一的持时窗口**：固定容量、SPSC、按扩展序号落槽；窗口
-   `[play_floor, play_floor+capacity)`，`Late` 在 floor 之前，`OutOfWindow` 在窗口之外，
-   `SlotConflict` 只可能是消费者正在拷贝的重复包。store 只做排序与有界存储，不等待、
+   `[play_floor, play_floor+capacity)`，`Late` 在 floor 之前，`OutOfWindow` 在窗口之外。
+   同序号重复包直接判 `Duplicate`，不改变 `Ready` 槽；`SlotConflict` 表示消费者正在读该槽或
+   不同序号竞争同一模槽。store 只做排序与有界存储，不等待、
    不重锚、不掩盖、不调度。
 3. **播放头只由消费者推进**：`pull(expected)` 命中后一次 memcpy 到调用方缓冲，拷贝完成
    才推进 floor；重锚只动消费者 floor/播放头，不 reset 生产者状态。
@@ -303,7 +304,8 @@ stop()          → 等待回调不可能再运行（join 音频线程）→ 返
 因此 runtime teardown 可以安全销毁/重建音频组件。**禁止在 block/event 回调内调用
 stop()/start()**：`stop()` 会 join 当前线程导致自死锁；运行期错误必须走 event 回调置标志，
 由控制线程执行事务。例外：AAudio 的 error callback 不与 `close()` 同步，`stop()` 不 join
-它——回调对象用 `shared_ptr` 保活，`stop()` 只移出成员。
+它——事件回调函数对象用 `shared_ptr` 保活，`stop()` 只移出成员；回调的 `StreamSlot`
+user data 只保留一个 retired 世代，播放器析构后的迟到 error callback 窗口仍是已知残余。
 
 ## 8. 所有权与生命周期
 

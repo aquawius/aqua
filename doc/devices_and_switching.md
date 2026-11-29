@@ -368,8 +368,9 @@ Switching
 - 打开后回读 format/channels/sample_rate：encoding/channels 必须精确匹配，sample_rate
   允许系统 SRC；`device_id` 回读为空表示 `UNSPECIFIED`（跟随系统），不能作为钉住 id。
 - AAudio 的 `frames_per_buffer` 只作为容量上限；实际 buffer size 由 AAudio 决定，本后端不设置。
-- error callback 与 `close()` 不同步：回调对象用 `shared_ptr` 保活，`stop()` 只移出成员，不
-  join error callback；致命错误经事件回调投递到控制线程。
+- error callback 与 `close()` 不同步：事件回调函数对象用 `shared_ptr` 保活，`stop()` 只移出
+  成员，不 join error callback；`StreamSlot` 仅保留一个 retired 世代，播放器析构后的迟到
+  error callback 窗口仍是已知残余。致命错误经事件回调投递到控制线程。
 
 ## 9. 已知残余与边界
 
