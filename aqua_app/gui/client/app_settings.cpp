@@ -268,6 +268,10 @@ bool save_settings(UiState& s)
     appendf(text, "log_file=%s\n", s.log_file);
 
     const std::string path = settings_path();
+    if (settings_file_content_equals(path, text)) {
+        s.settings_error.clear();
+        return true;
+    }
     std::string error;
     if (!write_settings_atomic(path, text, &error)) {
         s.settings_error = "设置保存失败：" + error + "\n路径：" + path;

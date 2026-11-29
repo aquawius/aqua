@@ -47,6 +47,10 @@ bool parse_setting_bool(const std::string& text, bool& out);
 // 按 **UTF-8 码点边界**截断后拷贝到定长缓冲（协议字段 / 设备名可能带中文）。
 void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src);
 
+// 按字节比较现有文件与待保存内容；文件不存在或读取失败时返回 false。
+// 用于周期保存快速跳过未变化的设置，避免无意义地改写文件时间戳。
+bool settings_file_content_equals(const std::string& path, std::string_view content);
+
 // 原子写：先写 <path>.tmp.<唯一后缀>，再替换目标。失败返回 false（已清理临时文件）；
 // error 非空时接收可直接展示给用户的原因。
 bool write_settings_atomic(const std::string& path, const std::string& content,

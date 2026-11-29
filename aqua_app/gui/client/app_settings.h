@@ -32,8 +32,9 @@ struct UiState;
 // 重置为两端共享默认值，非法值夹到共享边界。文件不存在是正常情况（首次启动），不报错。
 void load_settings(UiState& s);
 
-// 把可持久化的字段写盘。先写 .tmp 再原子替换，避免写到一半被强杀时留下半份文件。
-// 失败原因写入 UiState::settings_error，同时记录到运行日志。
+// 把可持久化的字段写盘。序列化内容与现有文件相同时 no-op；否则先写 .tmp 再原子
+// 替换，避免写到一半被强杀时留下半份文件。失败原因写入 UiState::settings_error，
+// 同时记录到运行日志。
 bool save_settings(UiState& s);
 
 } // namespace aqua::gui

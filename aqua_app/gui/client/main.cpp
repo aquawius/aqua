@@ -396,16 +396,16 @@ int main(int, char**)
         if (ui.quit_requested) {
             done = true; // 菜单栏 文件→退出（只置位，不覆盖事件循环的退出标记）
         }
-        // 设置落盘：关框时立刻存一次；**框开着时每 2 s 也存一次**（debounce）——
-        // 以前只在关窗/退出时写，改完主题直接崩掉就丢了。文件不到 1 KB，2 s 一次的
-        // 写盘成本可以忽略，换来的是"随时崩都不会丢超过 2 秒的改动"。
+        // 设置落盘：关框时立刻存一次；无论设置框是否打开，每 2 s 都检查一次
+        // （debounce）——主界面的连接卡修改也会及时落盘。save_settings 会在序列化
+        // 后比较文件内容，未变化时 no-op，因此不会每 2 s 无意义地改写文件。
         const Uint64 now_save_ns = SDL_GetTicksNS();
         if (settings_open_last && !ui.show_settings) {
             if (!aqua::gui::save_settings(ui)) {
                 ui.show_settings = true;
             }
             last_settings_save_ns = now_save_ns;
-        } else if (ui.show_settings && now_save_ns - last_settings_save_ns >= 2000000000ull) {
+        } else if (now_save_ns - last_settings_save_ns >= 2000000000ull) {
             aqua::gui::save_settings(ui);
             last_settings_save_ns = now_save_ns;
         }

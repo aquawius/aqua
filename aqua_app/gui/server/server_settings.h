@@ -65,6 +65,7 @@ struct ServerCliOverrides {
 // cli = 命令行解析出的配置；overrides = 哪些字段是命令行显式给的（优先于存档）。
 void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& cli,
     const ServerCliOverrides& overrides, aqua::LogLevel cli_log_level);
+// 序列化内容与现有文件相同时 no-op；否则原子替换。失败原因写入 settings_error 并记日志。
 bool save_server_settings(ServerUiState& s);
 
 } // namespace aqua::gui

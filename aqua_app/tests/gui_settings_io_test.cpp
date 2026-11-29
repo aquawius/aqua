@@ -522,6 +522,38 @@ TEST_F(ServerSettingsPersistenceTest, LogCapacityClampsLoadAndSaveBoundaries)
     EXPECT_EQ(text.find("log_capacity=10001\n"), std::string::npos);
 }
 
+TEST_F(ServerSettingsPersistenceTest, PeriodicSaveSkipsUnchangedContentAndPersistsMainFormChanges)
+{
+    using aqua::gui::ServerUiState;
+
+    ServerUiState state;
+    aqua::gui::copy_cstr_utf8(state.udp_port, sizeof(state.udp_port), "50100");
+    state.pinned_device_id = "采集设备-甲";
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+
+    const auto path = std::filesystem::path(
+        aqua::gui::settings_file_path("aqua-server"));
+    const auto old_time = std::filesystem::file_time_type::clock::now()
+        - std::chrono::hours(24);
+    std::filesystem::last_write_time(path, old_time);
+    const auto unchanged_time = std::filesystem::last_write_time(path);
+    const std::string unchanged_content = read_file(path);
+    state.settings_error = "previous save failure";
+
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    EXPECT_TRUE(state.settings_error.empty());
+    EXPECT_EQ(read_file(path), unchanged_content);
+    EXPECT_TRUE(std::filesystem::last_write_time(path) == unchanged_time);
+
+    aqua::gui::copy_cstr_utf8(state.udp_port, sizeof(state.udp_port), "50101");
+    state.pinned_device_id = "采集设备-乙";
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    EXPECT_NE(read_file(path), unchanged_content);
+    EXPECT_TRUE(std::filesystem::last_write_time(path) != unchanged_time);
+    EXPECT_NE(read_file(path).find("udp_port=50101\n"), std::string::npos);
+    EXPECT_NE(read_file(path).find("pinned_device_id=采集设备-乙\n"), std::string::npos);
+}
+
 TEST(GuiLogBufferCapacityTest, SharedDefaultsAndBoundaries)
 {
     auto& buffer = aqua::gui::log_buffer();
@@ -595,9 +627,16 @@ TEST(GuiSettingsIoTest, AtomicWriteCreatesParentsAndReplacesExistingFile)
     ASSERT_EQ(first.size(), 1u);
     EXPECT_EQ(first[0].value, "first");
 
-    ASSERT_TRUE(aqua::gui::write_settings_atomic(utf8_text(path), "key=second\n", &error)) << error;
+    const std::string unicode_content
+        = "key=second\nvalue=\xE9\x9F\xB3\xE9\xA2\x91\n"; // value=音频
+    ASSERT_TRUE(aqua::gui::write_settings_atomic(
+        utf8_text(path), unicode_content, &error)) << error;
     EXPECT_TRUE(error.empty());
-    EXPECT_EQ(read_file(path), "key=second\n");
+    EXPECT_EQ(read_file(path), unicode_content);
+    const auto second = aqua::gui::read_settings(utf8_text(path));
+    ASSERT_EQ(second.size(), 2u);
+    EXPECT_EQ(second[1].value, "音频");
+    EXPECT_FALSE(has_temporary_file(root));
 
     remove_tree(root.parent_path());
 }

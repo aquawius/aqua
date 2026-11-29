@@ -249,7 +249,7 @@ int main(int argc, char** argv)
     int applied_log_level = -1;
     int applied_log_capacity = -1;
     bool settings_open_last = false;
-    Uint64 last_settings_save_ns = 0;
+    Uint64 last_settings_save_ns = SDL_GetTicksNS();
 
     while (!done) {
         frame_start_ns = SDL_GetTicksNS();
@@ -316,13 +316,15 @@ int main(int argc, char** argv)
 
         aqua::gui::draw_server_window(ui);
 
+        // 主界面的服务参数卡也每 2 s 检查保存（debounce），不必先打开设置框。
+        // save_server_settings 对序列化后的内容做字节比较，未变化时 no-op。
         const Uint64 now_save_ns = SDL_GetTicksNS();
         if (settings_open_last && !ui.show_settings) {
             if (!aqua::gui::save_server_settings(ui)) {
                 ui.show_settings = true;
             }
             last_settings_save_ns = now_save_ns;
-        } else if (ui.show_settings && now_save_ns - last_settings_save_ns >= 2000000000ull) {
+        } else if (now_save_ns - last_settings_save_ns >= 2000000000ull) {
             aqua::gui::save_server_settings(ui);
             last_settings_save_ns = now_save_ns;
         }

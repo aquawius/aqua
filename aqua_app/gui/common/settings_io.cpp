@@ -265,6 +265,20 @@ void copy_cstr_utf8(char* dst, std::size_t cap, const std::string& src)
     dst[n] = '\0';
 }
 
+bool settings_file_content_equals(const std::string& path, std::string_view content)
+{
+    std::size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (data == nullptr) {
+        return false;
+    }
+    const bool equal = size == content.size()
+        && (content.empty()
+            || std::memcmp(data, content.data(), content.size()) == 0);
+    SDL_free(data);
+    return equal;
+}
+
 bool write_settings_atomic(const std::string& path, const std::string& content,
     std::string* error)
 {

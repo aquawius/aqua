@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -137,6 +138,42 @@ TEST_F(ClientSettingsPersistenceTest, SaveClampsLogCapacityBoundaries)
     const std::string text = read_file();
     EXPECT_NE(text.find("log_capacity=10000\n"), std::string::npos);
     EXPECT_EQ(text.find("log_capacity=10001\n"), std::string::npos);
+}
+
+TEST_F(ClientSettingsPersistenceTest, PeriodicSaveSkipsUnchangedContentAndPersistsMainFormChanges)
+{
+    aqua::gui::UiState state;
+    aqua::gui::copy_cstr_utf8(
+        state.server_ip, sizeof(state.server_ip), "192.168.1.20");
+    aqua::gui::copy_cstr_utf8(
+        state.client_name, sizeof(state.client_name), "客户端-甲");
+    ASSERT_TRUE(aqua::gui::save_settings(state));
+
+    const auto path = std::filesystem::path(aqua::gui::settings_path());
+    const auto old_time = std::filesystem::file_time_type::clock::now()
+        - std::chrono::hours(24);
+    std::filesystem::last_write_time(path, old_time);
+    const auto unchanged_time = std::filesystem::last_write_time(path);
+    const std::string unchanged_content = read_file();
+    state.settings_error = "previous save failure";
+
+    ASSERT_TRUE(aqua::gui::save_settings(state));
+    EXPECT_TRUE(state.settings_error.empty());
+    EXPECT_EQ(read_file(), unchanged_content);
+    EXPECT_TRUE(std::filesystem::last_write_time(path) == unchanged_time);
+
+    aqua::gui::copy_cstr_utf8(
+        state.server_ip, sizeof(state.server_ip), "192.168.1.21");
+    aqua::gui::copy_cstr_utf8(
+        state.client_name, sizeof(state.client_name), "客户端-乙");
+    ASSERT_TRUE(aqua::gui::save_settings(state));
+    EXPECT_NE(read_file(), unchanged_content);
+    EXPECT_TRUE(std::filesystem::last_write_time(path) != unchanged_time);
+
+    aqua::gui::UiState loaded;
+    aqua::gui::load_settings(loaded);
+    EXPECT_STREQ(loaded.server_ip, "192.168.1.21");
+    EXPECT_STREQ(loaded.client_name, "客户端-乙");
 }
 
 } // namespace
