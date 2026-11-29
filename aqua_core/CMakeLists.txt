@@ -73,6 +73,24 @@ target_link_libraries(aqua_core_session PUBLIC
         aqua_core_media
 )
 
+# ---- Net：UDP 数据面与控制协议 ----
+add_library(aqua_core_net STATIC
+        src/net/udp/udp_transport.cpp
+        src/net/udp/network_frame.cpp
+        src/net/udp/frame_assembler.cpp
+        src/net/control/control_protocol.cpp
+        src/net/control/stream_table.cpp
+)
+target_link_libraries(aqua_core_net PUBLIC
+        aqua_core_contracts
+        aqua_core_foundation
+        aqua_core_media
+        aqua_core_session
+)
+if (WIN32)
+    target_link_libraries(aqua_core_net PUBLIC ws2_32)
+endif ()
+
 # ---- 公共核心：两端共享的领域与基础设施 ----
 add_library(aqua_core_base STATIC
         src/diagnostics/snapshot_line.cpp
@@ -80,17 +98,13 @@ add_library(aqua_core_base STATIC
         src/diagnostics/snapshot_view.cpp
         src/audio/devices/audio_device_manager_factory.cpp
         src/audio/devices/device_set_poller.cpp
-        src/net/udp/udp_transport.cpp
-        src/net/udp/network_frame.cpp
-        src/net/udp/frame_assembler.cpp
-        src/net/control/control_protocol.cpp
-        src/net/control/stream_table.cpp
 )
 target_link_libraries(aqua_core_base PUBLIC
         aqua_core_contracts
         aqua_core_foundation
         aqua_core_media
         aqua_core_session
+        aqua_core_net
         asio::asio
         spdlog::spdlog
 )
@@ -167,7 +181,7 @@ if (AQUA_BUILD_CLIENT_CORE)
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----
-foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_core_session aqua_server_core aqua_client_core)
+foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()
