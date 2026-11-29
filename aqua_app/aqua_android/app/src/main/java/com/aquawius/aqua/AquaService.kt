@@ -68,9 +68,10 @@ class AquaService : Service() {
     // 播放期间的 CPU/Wi-Fi 电源锁；主线程更新循环唯一持有者。
     private val powerLocks by lazy { PlaybackPowerLocks(this) }
 
-    // 上次已发出的通知内容；内容未变化时跳过重发，避免空转。
+    // 上次通知内容与权限状态；均未变化时跳过重发，避免空转。
     private var lastNotifiedText: String? = null
     private var lastNotifiedRunning: Boolean? = null
+    private var lastCanPostNotifications: Boolean? = null
 
     private lateinit var mediaSession: MediaSessionCompat
 
@@ -257,7 +258,7 @@ class AquaService : Service() {
     }
 
     /**
-     * 状态变化时同步 MediaSession（播放态 + 元数据）与通知；内容未变化则跳过。
+     * 状态或通知权限变化时同步 MediaSession（播放态 + 元数据）与通知；两者均未变化则跳过。
      *
      * MediaSession 供锁屏 / 系统媒体面板 / 蓝牙耳机按键使用，与通知权限无关，必须始终刷新；
      * 仅通知的 notify() 需要 POST_NOTIFICATIONS，故在此单独做权限门禁。
@@ -269,12 +270,18 @@ class AquaService : Service() {
         val ctrl = controller
         val running = ctrl?.isRunning == true
         val text = notificationText(ctrl, running)
-        if (text == lastNotifiedText && running == lastNotifiedRunning) return
+        val canPostNotifications = canPostNotifications()
+        if (text == lastNotifiedText && running == lastNotifiedRunning &&
+            canPostNotifications == lastCanPostNotifications
+        ) {
+            return
+        }
         lastNotifiedText = text
         lastNotifiedRunning = running
+        lastCanPostNotifications = canPostNotifications
         updatePlaybackState(running)
         updateMetadata(ctrl, running)
-        if (canPostNotifications()) {
+        if (canPostNotifications) {
             NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
         }
     }

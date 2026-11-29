@@ -333,7 +333,7 @@ void ServerSession::worker_main_impl()
             if (st.stop_requested()) {
                 return;
             }
-            next += period;
+            next = std::chrono::steady_clock::now() + period;
             const auto rt = weak_runtime.lock();
             if (!rt) {
                 return;

@@ -154,7 +154,7 @@ int main(int argc, char** argv)
                 if (st.stop_requested()) {
                     return;
                 }
-                next += period;
+                next = std::chrono::steady_clock::now() + period;
                 if (aqua::log_level_enabled(aqua::LogLevel::Trace)) {
                     aqua::log_trace_fmt("event=cli.control_poll_tick state={}",
                         aqua::runtime::runtime_state_name(server->state()));

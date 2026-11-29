@@ -596,7 +596,11 @@ void draw_connection_card(UiState& s)
                 ok ? "playback device: pin state change requested"
                    : "playback device: pin state change request rejected");
             if (!ok) {
+                s.pin_device = !s.pin_device;
                 s.action_error = "设备切换请求被拒绝：无法应用固定设备状态";
+            } else if (!s.pin_device) {
+                s.device_index = 0;
+                s.device_id.clear();
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
