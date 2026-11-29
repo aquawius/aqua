@@ -91,13 +91,32 @@ if (WIN32)
     target_link_libraries(aqua_core_net PUBLIC ws2_32)
 endif ()
 
+# ---- Devices：设备枚举、轮询与平台后端 ----
+add_library(aqua_core_devices STATIC
+        src/audio/devices/audio_device_manager_factory.cpp
+        src/audio/devices/device_set_poller.cpp
+)
+target_link_libraries(aqua_core_devices PUBLIC
+        aqua_core_contracts
+        aqua_core_foundation
+)
+if (WIN32)
+    target_sources(aqua_core_devices PRIVATE
+            src/audio/devices/wasapi/wasapi_device_manager.cpp
+    )
+    target_link_libraries(aqua_core_devices PUBLIC ole32)
+endif ()
+if (ANDROID)
+    target_sources(aqua_core_devices PRIVATE
+            src/audio/devices/aaudio/aaudio_device_manager.cpp
+    )
+endif ()
+
 # ---- 公共核心：两端共享的领域与基础设施 ----
 add_library(aqua_core_base STATIC
         src/diagnostics/snapshot_line.cpp
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
-        src/audio/devices/audio_device_manager_factory.cpp
-        src/audio/devices/device_set_poller.cpp
 )
 target_link_libraries(aqua_core_base PUBLIC
         aqua_core_contracts
@@ -105,28 +124,10 @@ target_link_libraries(aqua_core_base PUBLIC
         aqua_core_media
         aqua_core_session
         aqua_core_net
+        aqua_core_devices
         asio::asio
         spdlog::spdlog
 )
-if (WIN32)
-    target_link_libraries(aqua_core_base PUBLIC
-            ole32    # COM support
-            avrt     # MMCSS audio thread support
-            winmm    # Windows multimedia support
-            ws2_32   # Winsock support
-    )
-endif ()
-
-if (WIN32)
-    target_sources(aqua_core_base PRIVATE
-            src/audio/devices/wasapi/wasapi_device_manager.cpp
-    )
-endif ()
-if (ANDROID)
-    target_sources(aqua_core_base PRIVATE
-            src/audio/devices/aaudio/aaudio_device_manager.cpp
-    )
-endif ()
 
 # ---- 服务端核心（音频源：采集 -> UDP 广播；开关 AQUA_BUILD_SERVER_CORE）----
 if (AQUA_BUILD_SERVER_CORE)
@@ -143,6 +144,7 @@ if (AQUA_BUILD_SERVER_CORE)
         target_sources(aqua_server_core PRIVATE
                 src/audio/capture/wasapi/wasapi_audio_capture.cpp
         )
+        target_link_libraries(aqua_server_core PUBLIC ole32 avrt winmm)
     endif ()
     target_link_libraries(aqua_server_core PUBLIC aqua_core_base)
 endif ()
@@ -169,6 +171,7 @@ if (AQUA_BUILD_CLIENT_CORE)
         target_sources(aqua_client_core PRIVATE
                 src/audio/playback/wasapi/wasapi_audio_playback.cpp
         )
+        target_link_libraries(aqua_client_core PUBLIC ole32 avrt winmm)
     endif ()
     if (ANDROID)
         target_sources(aqua_client_core PRIVATE
@@ -181,7 +184,7 @@ if (AQUA_BUILD_CLIENT_CORE)
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----
-foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_server_core aqua_client_core)
+foreach (core_target IN ITEMS aqua_core_base aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_core_devices aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()
