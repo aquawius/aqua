@@ -70,6 +70,11 @@ public:
 
     // ---- 诊断（ServerRuntime 快照直读）----
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept { return frames_encoded_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t stream_context_generation() const noexcept
+    {
+        const std::lock_guard lock(contexts_mutex_);
+        return contexts_generation_;
+    }
     [[nodiscard]] std::uint64_t frames_broadcast() const noexcept { return frames_broadcast_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t frames_without_clients() const noexcept { return frames_without_clients_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t encode_failures() const noexcept { return encode_failures_.load(std::memory_order_relaxed); }

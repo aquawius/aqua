@@ -50,9 +50,8 @@ namespace {
     // 需要的计数口径（pull_calls / pull_frames / silence / used_slots / fill）。
     class TestBuffer final {
     public:
-        static std::shared_ptr<TestBuffer> create()
+        static std::shared_ptr<TestBuffer> create(PlayoutPolicyConfig policy = { })
         {
-            PlayoutPolicyConfig policy;
             // 起步门槛与旧 JB 的 prefill 对齐：预推 kPrePushSlots 槽后第一拍即可出声。
             const double packet_ms = static_cast<double>(kFrameCount) * 1000.0 / 48000.0;
             policy.initial_target_ms = static_cast<double>(kPrePushSlots - 1) * packet_ms;
@@ -539,7 +538,10 @@ namespace {
 
     TEST(PlaybackManagerRestartTest, RestartWhileCallbackActiveIsSafe)
     {
-        auto jb = TestBuffer::create();
+        PlayoutPolicyConfig policy;
+        policy.late_reanchor_ms = 0.0;
+        policy.reanchor_after_rejects = 1000;
+        auto jb = TestBuffer::create(policy);
         ASSERT_NE(jb, nullptr);
         // 本用例只验证 restart 的线程交接；宿主负载造成的停顿不应触发独立的断流重锚。
         jb->set_render_gap_threshold_ns(10'000'000'000ull);

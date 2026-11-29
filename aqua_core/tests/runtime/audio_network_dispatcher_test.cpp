@@ -109,6 +109,13 @@ public:
         return received_.size();
     }
 
+    [[nodiscard]] std::size_t count_first_byte(std::uint8_t value)
+    {
+        std::lock_guard lock(mutex_);
+        return static_cast<std::size_t>(std::count_if(received_.begin(), received_.end(),
+            [value](const ReceivedDatagram& packet) { return packet.first_byte == value; }));
+    }
+
     [[nodiscard]] std::vector<ReceivedDatagram> take()
     {
         std::lock_guard lock(mutex_);
@@ -389,10 +396,11 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     ASSERT_EQ(join_a.reject, aqua::net::StreamReject::None);
     ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
     dispatcher.publish_from_realtime(true);
-    // 让线程先刷新拓扑（新流从"当前写入位置"开始）：否则它会与下面的
-    // 写入竞争，起点可能落在新数据之后。给足调度余量：CI/满负载机器上
-    // 30ms 可能不够一次 wake+重建。
-    ioc.run_for(std::chrono::milliseconds(150));
+    const auto expected_generation_a = table.generation();
+    ASSERT_TRUE(pump_until(ioc, [&] {
+        return dispatcher.stream_context_generation() == expected_generation_a;
+    }, std::chrono::milliseconds(5000)))
+        << "流 A 上下文没有在写入基线批次前建立";
 
     // 再写 64 帧：流 A 应切出 8 包，序号从 32/8=4 起。
     // pump 以 sink 实收为准：frames_broadcast 在入发送队列时就计数，
@@ -430,33 +438,71 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
         EXPECT_EQ(got, want);
     }
     dispatcher.publish_from_realtime(true);
+    const auto expected_generation = table.generation();
+    ASSERT_TRUE(pump_until(ioc, [&] {
+        return dispatcher.stream_context_generation() == expected_generation;
+    }, std::chrono::milliseconds(5000)))
+        << "新流上下文没有在写入基线批次前建立";
 
-    // 新流从"它被建立时的写入位置"开始：先写一批让它建立并越过，再写下一批
-    // 作为它真正要发的内容（这也是生产语义：加入前的音频不回放）。
+    // 先确认新流拓扑已激活，再用独立字节批次同步；迟到旧批次不会污染计数断言。
     write_frames(ring, 128, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
-    ioc.run_for(std::chrono::milliseconds(30));
-    (void)sink_a.take();
-    (void)sink_b.take();
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_b.count() >= 1; },
+        std::chrono::milliseconds(5000)))
+        << "新流没有进入发送拓扑";
+
+    write_frames(ring, 128, std::byte { 0x66 });
+    dispatcher.publish_from_realtime(true);
+    ASSERT_TRUE(pump_until(ioc, [&] {
+        return sink_a.count_first_byte(0x66) >= 16 && sink_b.count_first_byte(0x66) >= 4;
+    }, std::chrono::milliseconds(5000)))
+        << "两条流没有完成独立基线批次";
+    const auto warmup_b = sink_b.take();
+    std::vector<ReceivedDatagram> warmup_b_packets;
+    for (const auto& packet : warmup_b) {
+        if (packet.first_byte == 0x66) {
+            warmup_b_packets.push_back(packet);
+        }
+    }
+    ASSERT_EQ(warmup_b_packets.size(), 4u);
+    const auto warmup_a = sink_a.take();
+    EXPECT_EQ(static_cast<std::size_t>(std::count_if(warmup_a.begin(), warmup_a.end(),
+                  [](const ReceivedDatagram& packet) { return packet.first_byte == 0x66; })),
+        16u);
 
     write_frames(ring, 128, std::byte { 0x44 });
     dispatcher.publish_from_realtime(true);
-    EXPECT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 16 && sink_b.count() >= 4; },
-        std::chrono::milliseconds(5000)))
+    EXPECT_TRUE(pump_until(ioc, [&] {
+        return sink_a.count_first_byte(0x44) >= 16 && sink_b.count_first_byte(0x44) >= 4;
+    }, std::chrono::milliseconds(5000)))
         << "两条流没有各自按自己的帧长发送: a=" << sink_a.count()
         << " b=" << sink_b.count()
         << " enc_fail=" << dispatcher.encode_failures()
         << " no_clients=" << dispatcher.frames_without_clients();
 
-    const auto b_packets = sink_b.take();
+    const auto b_received = sink_b.take();
+    std::vector<ReceivedDatagram> b_packets;
+    for (const auto& packet : b_received) {
+        if (packet.first_byte == 0x44) {
+            b_packets.push_back(packet);
+        }
+    }
     ASSERT_EQ(b_packets.size(), 4u);
     for (std::size_t i = 0; i < b_packets.size(); ++i) {
         EXPECT_EQ(b_packets[i].ssrc, join_b.entry.ssrc);
-        EXPECT_EQ(b_packets[i].sequence, 7 + i) << "同一段 PCM 的另一种切法";
+        EXPECT_EQ(b_packets[i].sequence,
+            static_cast<std::uint16_t>(warmup_b_packets.back().sequence + 1 + i))
+            << "同一段 PCM 的另一种切法，序号跨批次继续递增";
         EXPECT_EQ(b_packets[i].payload_bytes, 128u);
         EXPECT_EQ(b_packets[i].first_byte, 0x44u);
     }
-    const auto a_more = sink_a.take();
+    const auto a_received = sink_a.take();
+    std::vector<ReceivedDatagram> a_more;
+    for (const auto& packet : a_received) {
+        if (packet.first_byte == 0x44) {
+            a_more.push_back(packet);
+        }
+    }
     EXPECT_EQ(a_more.size(), 16u) << "同一条共享 PCM 同时供两条不同帧长的流";
     EXPECT_NE(join_a.entry.ssrc, join_b.entry.ssrc) << "两条流必须是不同流身份";
     // 环侧不应有掉队丢帧。phase_resets 不在这里断言：本用例的流周期是
