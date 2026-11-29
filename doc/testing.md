@@ -8,14 +8,14 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1214/1214**（Debug/Release 各 1214 个注册用例） |
+| 用例数 | **1218/1218**（Debug/Release 各 1218 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过 |
-| 记录时点 | 生命周期与诊断收口（receive tap 排空、控制线程异常边界、GUI 终态竞态、长洞 miss、编码均值、SRC 丢弃、主表单定期落盘，+7 = 1214），2026-11-29；此前代码审查基线为 1207 |
-| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API v2（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI v2 毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API v3 用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
+| 记录时点 | 内部版本统一与发布前收口（C11 头文件、握手超时、服务端设置版本、内部版本契约等，+4 = 1218），2026-11-29；此前生命周期与诊断基线为 1214 |
+| 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1214 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1218 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -69,7 +69,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 |---|---|---|---|
 | 单元/领域 | `aqua_tests`、`aqua_diagnostics_tests`、`aqua_audio_tests` 的领域部分、`aqua_net_tests` 的协议/地址/帧部分 | 纯函数/对象契约：格式校验、字节/帧对齐、队列语义、snapshot 渲染、线格式编解码 | 不碰真实 socket/设备 |
 | 组件/进程内集成 | `aqua_net_tests` 的 loopback、`aqua_runtime_tests`、`aqua_playout_tests`、`aqua_playback_manager_tests`、`aqua_capture_manager_tests`、`aqua_capture_timeline_tests`、`aqua_audio_tests` 的设备管理部分 | 真实组件在环回/受控时间下的组合：UDP 环回、控制面握手、PacketStore + controller、设备事务、时间线 | 仍在单进程、合成/环回环境 |
-| 契约/冻结 | `aqua_playout_tests` 中的冻结与回归、`aqua_cli_contract_tests`、`aqua_capi_test` | 不允许被重构改变的边界：u16 冻结路径、CLI↔Core 校验一致性、C API v3 单一 config 与 5 组快照契约、JNI 编译期字段条数 | 不证明平台运行期行为 |
+| 契约/冻结 | `aqua_playout_tests` 中的冻结与回归、`aqua_cli_contract_tests`、`aqua_capi_test` | 不允许被重构改变的边界：u16 冻结路径、CLI↔Core 校验一致性、C API v1 单一 config 与 5 组快照契约、JNI 编译期字段条数 | 不证明平台运行期行为 |
 | 确定性仿真 | `aqua_playout_tests` 中的 sim/golden/acceptance 用例 | 闭环控制轨迹、到达噪声口径、乱序回填与丢失分账、阶跃/回落/突发/乱序的可重复轨迹 | 模型是虚拟时钟/合成网络，不是实网 |
 | 平台后端 | `aqua_wasapi_*_tests`（仅 Windows） | WASAPI COM/事件/缓冲/格式/MMCSS 与真实回调生命周期 | 依赖真实端点；无设备时 SKIP |
 | 工具 | `aqua_udp_impair_test` | 损伤引擎、控制行协议、relay 集成 | 只测工具，不进产品路径 |
@@ -100,6 +100,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_cli_contract_tests` | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项 | `AQUA_BUILD_APPS=ON` |
 | `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件、内容未变时周期保存 no-op、主表单变化持久化、设备枚举异常边界、capture 参数组覆盖、包长序列化往返、终态错误归因 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
 | `aqua_playout_preset_contract` | 比较桌面 C++ 与 Android Kotlin 的 10 档播放预设全部参数、三端 Opus 码率菜单，以及 C++/Kotlin JNI 负载索引与赋值，防止跨语言静默漂移 | `AQUA_BUILD_APPS=ON` |
+| `aqua_internal_version_contract` | 锁定 TCP/C API/诊断/GUI/Android 内部 schema 均为 v1，并拒绝退休 TCP 媒体、旧播放配置字段与设置迁移残留 | `AQUA_BUILD_APPS=ON` |
 | `aqua_udp_impair_test` | 损伤引擎确定性、控制命令解析、relay 集成 | host-only；需 `AQUA_BUILD_APPS=ON` |
 
 所有测试目标都经 `gtest_discover_tests` 注册。目标之间各自独立进程；除 logger tee 回归用的
@@ -164,7 +165,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；`aqua_runtime_tests` 的真实
   ClientRuntime 用例锁定连接期解析（`init_target_ms`/`target_ms` = 固定值）、
   `target_generation`/`target_changes`/`event_eval_count` 恒 0（自适应评估从未运行）、
-  旧布尔仍是 4 槽、低于几何地板不拒绝/不抬升、强制槽钩子 inert。
+  低于几何地板不拒绝/不抬升、强制槽钩子 inert。
 - **forced-T 测试钩子**：`--test-force-target-slots` 把 T 钉到“旧窗口几何”的
   `capacity−2`，只改设定值，不动播放头/窗口/掩盖；用于确定性地复现前向重锚几何。
 - **stall 事件触发评估**：`stall_peak_ms > 30ms` 且 `now_ns` 严格晚于上次事件评估、距离 ≥1s
@@ -349,7 +350,7 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
   `aqua_client_gui` 自维护表单与设置映射。GUI 的会话线程、控制 tick、渲染与设备交互仍没有
   自动化覆盖；服务端会话列表的“流格式”列与外观页“日志行数”需用截图/真机连接复核。
   两端的控制 tick 都已移到专用 jthread；客户端 GUI 的设备切换请求也由该线程执行。
-  客户端 GUI 的服务端/播放参数在 `settings_version=4` 中全部为显式毫秒值，10 档网络预设与 Android
+  客户端 GUI 的服务端/播放参数在 `settings_version=1` 中全部为显式毫秒值，10 档网络预设与 Android
   同名同值（F 不进入 GUI）；验证方式是 Debug/Release 构建 `aqua_client_gui`，用
   `AQUA_GUI_DEMO=1` + `AQUA_GUI_SCREENSHOT` 预览「连接 / 统计 / 高级」，再用真实
   `aqua_server_cli` + `AQUA_GUI_AUTOCONNECT=1` 验证连接/协商/播放。服务端 GUI 的毫秒口径
@@ -411,7 +412,7 @@ seed 固定时损伤序列可复现；`reset` 清计数与队列。退出码：0
 - **无 link-local 端到端**：地址解析/族逻辑有用例，但没有真实 link-local 网卡 + 对端的
   端到端测试。
 - **无重连/会话恢复测试**：core 不做重连；resync 是合成回归，生产没有触发器。
-- **不测未实现能力**：FEC/NACK/RTX、自适应码率、100ms 级弹性容量、协议 v4 字段都没有实现，
+- **不测未实现能力**：FEC/NACK/RTX、自适应码率、100ms 级弹性容量、`capture_block_frames` 都没有实现，
   因此没有对应测试，也不应写成“待补测试”。
 - **平台覆盖有条件**：WASAPI 依赖真实端点；Linux/macOS 无音频后端；Android 只构建 APK。
 

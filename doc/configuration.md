@@ -150,8 +150,8 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 | 项 | 值 | 定义位置 |
 |---|---|---|
-| magic | `0x4151`（`'A''Q'`） | `aqua_core/include/aqua/net/control/control_protocol.h` |
-| 版本 | 3 | `control_protocol.h` `kProtocolVersion` |
+| magic | `0x4152`（`'A''R'`） | `aqua_core/include/aqua/net/control/control_protocol.h` |
+| 版本 | 1 | `control_protocol.h` `kProtocolVersion` |
 | 帧头 | 8 字节（magic u16 + version u8 + type u8 + body_len u32） | 同上 |
 | body 上限 | 4096 字节 | `kMaxBodyBytes` |
 | client 名上限 | 128 字节 | `kMaxClientNameBytes` |
@@ -160,7 +160,6 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | 候选流上限 | 4 | `kMaxStreamCandidates` |
 | `server_can` 条目上限 | 4 × 96 字节 | `kMaxServerCanEntries` / `kMaxCapabilityEntryBytes` |
 | 消息类型 | Connect 1、ConnectAck 2、Disconnect 3、DisconnectAck 4、Keepalive 5、KeepaliveAck 6、Error 7 | `MessageType` |
-| 已退休类型 | MediaSubscribe 8、MediaReady 9、Media 10（永不重用） | 同上 |
 | 连接模型 | 一 TCP 连接一客户端；请求/响应严格交替；不支持服务端主动推送 | 同上 |
 
 ### 2.4 UDP 音频 wire 固定值
@@ -211,7 +210,7 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 | target 起步下限默认 | 11 ms | `playout_config.h` `PLAYOUT_DEFAULT_STARTUP_TARGET_MS` |
 | 手工 target 硬下限默认 | 0 ms（off） | `playout_policy.h` `target_floor_min_ms`；CLI `--floor-target-ms`；仅 u64 路径、仅自适应模式 |
 | 固定 target 默认 | 0 ms（自适应） | `aqua_core/include/aqua/runtime/client_runtime_config.h` `playout_fixed_target_ms`；CLI `--fixed-target-ms` |
-| 旧固定 target 起步槽数 | 4 槽 | `playout_config.h` `PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`（仅 core 内部 C++ 旧布尔 `playout_adaptive_target=false` 使用，不是毫秒映射；CLI/C API/GUI 均改用固定毫秒目标） |
+| 固定 target 起步 | 由 `--fixed-target-ms` 换算 | `playout_config.h` / `client_runtime.cpp` |
 | 起步 target 结构上限 | `capacity × 2/3`（手工 floor 更高时放宽到 floor 本身） | `playout_config.h` `PLAYOUT_TARGET_CAPACITY_RATIO` |
 | target 评估周期 | 5 s | `playout_config.h` `PLAYOUT_TARGET_EVAL_PERIOD_NS` |
 | 事件评估 stall 阈值 | 30 ms（0 = 关） | `playout_config.h` `PLAYOUT_EVENT_EVAL_STALL_PEAK_MS` |
@@ -220,13 +219,13 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 - 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..1024 槽，
   否则连接失败。C API 只有毫秒容量，没有槽覆盖入口。
-- 起步 target = `max(startup_target_slots, 几何地板 + 1)`，再钳到
-  `[1, floor(capacity × 2/3)]`；core 的旧固定布尔取 4 槽并走同一条 2/3 钳制。
+- 起步 target = `max(slots_for_ms_ceil(startup_target_ms), 几何地板 + 1)`，再钳到
+  `[1, floor(capacity × 2/3)]`。
 - `--fixed-target-ms`（默认 0 = 自适应）是**毫秒权威**的固定 target：
   `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`，
   **只**受结构容量 `capacity−1` 约束（不套 2/3 比例），低于几何地板只 warn 不抬升；
   必须 `< T_max`，负值/非有限值拒绝，且与 `--floor-target-ms` 互斥。
-  它替换的是旧的布尔 `--playback-fixed-target`（固定 4 槽）——旧拼写已硬切为未知选项。
+  它替换的是旧的布尔 `--playback-fixed-target`——旧拼写已硬切为未知选项。
 - `--startup-target-ms` 只抬高**起步** target，运行期地板由几何地板与漂移地板
   合成；毫秒→槽用 `slots_for_ms_ceil`（向上取整，保证不低于指定值）。
   不是持续生效的硬下限。固定 target 模式下本项不参与（显式传入时启动期 warn 一次）。
@@ -298,10 +297,8 @@ initial_target = prefill_target = reset_target = fixed_slots
 
 固定值必须 `< T_max`（启动/连接期各验一次；越界拒绝而不是钳制），但**不再**受
 `capacity × 2/3` 起步比例约束；低于几何地板时只打一次
-`event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与
-`--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
-core 内部 C++ 兼容布尔 `playout_adaptive_target=false` 是**历史 4 槽**模式，
-不是毫秒映射；CLI、C API v3 与 GUI（`settings_version=3`）都不写这个布尔。
+`event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与 `--floor-target-ms > 0` 互斥（floor 只在评估里生效，配置了也永远不会被评估）。
+CLI、C API v1 与 GUI（`settings_version=1`）都只使用毫秒固定目标。
 
 **raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，
 不是网络干净判据；`udp_impair` 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
@@ -387,8 +384,8 @@ target 阶跃瞬态也在听阈下；u16 冻结路径仍为 ±1%。速率控制�
 | 常量 | 值 | 定义位置 |
 |---|---:|---|
 | `ESTIMATOR_REORDER_WINDOW_PACKETS` | 64 | `playout_config.h` |
-| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；auto 公式乘数 + core 内部 C++ 兼容字段默认值（CLI/C API 均不暴露包周期） |
-| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto/旧包周期口径的物理下限，显式毫秒门不套 |
+| `ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS` | 5.0 包周期 | `playout_config.h`；仅作为 auto 公式乘数（CLI/C API 均不暴露包周期） |
+| `ESTIMATOR_STALL_FLOOR_MS` | 15 ms | `playout_config.h`；auto 口径的物理下限，显式毫秒门不套 |
 | `ESTIMATOR_STALL_THRESHOLD_AUTO_MS` | -1 | `playout_config.h`；配置/CLI 的 auto 哨兵 |
 | `ESTIMATOR_COMPONENT_DEFAULT_STALL_THRESHOLD_MS` | 50 ms | `playout_config.h`；组件单独使用且不传门时的默认值（生产总是传解析值） |
 | stall 门解析 | `max(5×packet_ms, 15ms)`（auto） | `runtime::resolve_estimator_stall_threshold_ms` |
@@ -522,7 +519,7 @@ error/settle 两套窗口，不动跟随额度。
 | `--version` / `--help` | — | 打印后退出 |
 
 已移除的历史 client 槽覆盖参数：**`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。
-现在 CLI 与 C API 都只提供毫秒口径（C API v3 没有槽覆盖字段）。
+现在 CLI 与 C API 都只提供毫秒口径（C API v1 没有槽覆盖字段）。
 
 ### 7.3 数值语义与优先级
 
@@ -538,9 +535,6 @@ error/settle 两套窗口，不动跟随额度。
   （约 7–11ms）重叠，会按原值生效但启动期打一次
   `event=client.stall_gate_below_floor`。旧拼写 `--playback-stall-threshold`（包周期）
   **已硬切移除**，按未知选项失败。
-- core 内部 C++ 兼容字段 `estimator_stall_threshold_packets` 仍保留：毫秒字段 `>= 0` 时它被忽略；
-  毫秒字段为 auto 哨兵时才回退，`>0` = `max(packets × packet_ms, 15ms)`、`0` = 关、
-  其余 = auto。默认 5.0 与 auto 公式等价，所以未配置前端行为不变（见 §7.3）。
 - 所有浮点数值项（`--request-packet-ms`、播放参数的毫秒/百分比项、
   `--test-drop-audio-percent`、`--endpoint-padding-periods`）必须有限：
   `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义
@@ -565,9 +559,7 @@ error/settle 两套窗口，不动跟随额度。
     （`event=client.fixed_target_force_hook_ignored`，它只在评估里生效）。
   - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；
     低于几何地板只打一次 `event=client.fixed_target_below_floor`，不拒绝、不抬升。
-  - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败；
-    core 的旧布尔 `playout_adaptive_target=false` 仍保留 4 槽语义（不是毫秒映射，
-    只作 core 内部 C++ 兼容；CLI、C API v3 与 GUI v3 都不写它）。
+  - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽）**已硬切移除**，按未知选项失败。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
   `[1 个引擎周期, 端点缓冲]`，所以 (0,1) 实际是 1 个周期（零余量）。
 - `--packet-trace` 打开但日志级别不到 trace 时，启动期会打一条 warn；建议同时用
@@ -577,8 +569,8 @@ error/settle 两套窗口，不动跟随额度。
 ## 8. C API 默认值（Android）
 
 `aqua_capi` 是 Android/JNI 专用的 client 播放侧 C 边界（[decisions.md](decisions.md) §14），
-当前是**单一代际 v3**：只有一个 `aqua_client_config_t` + `aqua_client_create()`，没有
-v1/v2 结构体、`present` 位图或兼容入口。`libaqua.so` 与 APK 始终一起重建，
+当前是**单一代际 v1**：只有一个 `aqua_client_config_t` + `aqua_client_create()`，没有
+旧结构体、`present` 位图或兼容入口。`libaqua.so` 与 APK 始终一起重建，
 `struct_size` 必须等于本库 sizeof；不匹配直接拒绝（构建产物错配，不是可兼容场景）。
 
 配置字段全部显式给定，与 `ClientRuntimeConfig` / CLI 同义；只有少数可选旋钮用负值
@@ -643,11 +635,11 @@ C API 只暴露 5 组有真实来源的字段：
 
 ## 9. 不能通过 CLI/C API 修改的协议固定项
 
-- 控制面 v3、8 字节帧头、4096 字节 body 上限、消息类型编号与退休编号。
+- 控制面 v1、8 字节帧头、4096 字节 body 上限、当前消息类型编号。
 - Audio wire：12B RTP + 2B 分片头、PT 96/97/98、u16 seq、u32 timestamp/SSRC、
   Heartbeat 5 字节小端、单 datagram 1414B 协议上界。
-- 一个会话一套采样率/声道/位深；协议**不携带** `capture_block_frames`（没有 v4，
-  该字段未上线）。客户端几何地板用观测到的到达 P99，未建立时用 10ms 名义值。
+- 一个会话一套采样率/声道/位深；协议**不携带** `capture_block_frames`，该字段未上线。
+  客户端几何地板用观测到的到达 P99，未建立时用 10ms 名义值。
 - 会话内 `AudioFormat` 与 `F` 固定；设备可运行期切换，格式不可热切换。
 - 每个内容 datagram 的 wire seq 严格 +1；同一帧的各分片共享 timestamp；
   时钟 marker 不占内容 seq。
@@ -667,14 +659,14 @@ C API 只暴露 5 组有真实来源的字段：
    1400，`validate_stream_key()` 也不读它。实际单 datagram 预算恒为
    `UDP_AUDIO_PAYLOAD_BYTES = 1400`。不要把它写成“客户端可协商的 MTU”。
 3. **capabilities 只记录、不门控**：客户端当前以 `capabilities = 0` 连接；
-   服务端把原始 bits 打进 debug 日志，但协商不看 `kOpus` / `kKnownMask`。
+   服务端把原始 bits 打进 debug 日志，但协商不看能力位。
    能力位不是当前的功能开关。
 4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为
    静音样本、线上不再有零负载标记”，但当前代码仍发送 PT=98 marker（零负载、不占
    内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
-5. **（已删除）扁平 JNI 诊断数组**：C API v3 只有 5 组模块化快照，不再有
+5. **（已删除）扁平 JNI 诊断数组**：C API v1 只有 5 组模块化快照，不再有
    `aqua_client_diagnostics_t` / `AQUA_DIAGNOSTICS_FIELD_COUNT` 或扁平数组下标契约。
-6. **（已删除）C API 槽/包周期字段**：`jb_*` 字段、v1/v2 结构体与 `present` 位图全部
+6. **（已删除）C API 槽/包周期字段**：`jb_*` 字段、旧结构体与 `present` 位图全部
    移除；配置与快照的时间量都是毫秒（见 §8）。
 7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致。
@@ -690,7 +682,7 @@ C API 只暴露 5 组有真实来源的字段：
     （由 NS 常量派生），不再有 5000.0 字面量。
 13. **（已删除）旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
     `aqua_client_jitter_control_stats_t` 的无来源字段（`desired_slots`、水位带、
-    episode、`push_*` 等）已随 v3 删除；诊断只输出有真实来源的 5 组，避免把
+    episode、`push_*` 等）已删除；诊断只输出有真实来源的 5 组，避免把
     “没有数据”读成“闭环在工作”。
 14. **（已删除）`jb_underrun_penalty_slots`**：该字段没有实现，已随 v1 一起删除；
     不要恢复成“可调旋钮”。

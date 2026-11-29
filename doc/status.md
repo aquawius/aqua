@@ -4,7 +4,7 @@
 `CLOSED`（声明的验收项都有证据）、`OPEN`（仍有未达成项，写明性质）、`未启动`（设计/实现/验收均未开始）。
 
 基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag
-`0.5.0-alpha6`（修复 pre-hole PCM 的子槽掩盖），自适应分支。控制面协议为 v3。
+`0.5.0-alpha6`（修复 pre-hole PCM 的子槽掩盖），自适应分支。控制面协议为 v1。
 
 文档迁移已完成：正式文档集中在仓库根 `doc/`（17 份），旧文档树、根构建指南与设计草稿已删除。
 
@@ -24,10 +24,9 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + 生命周期与诊断收口，2026-11-29）**：Debug 与 Release 各 1214 个用例
-  全绿、0 disabled；并行与串行运行通过。新增 receive tap 停止排空、控制线程异常边界、
-  GUI 终态竞态、长洞 miss、编码均值、SRC 丢弃与主表单定期落盘回归。
-- Android/C API v3 重构（2026-11-24）：C API 从 v1/v2 双代际（槽字段、`present`
+- **当前基线（0.5.0 + 内部版本统一与发布前收口，2026-11-29）**：Debug 与 Release 各 1218 个用例
+  全绿、0 disabled；并行与串行运行通过。新增 C11 头文件、握手超时、服务端设置版本与内部版本契约回归。
+- Android/C API 旧代际重构（2026-11-24）：C API 从双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +
   `last_error` 原因串；新增 codec/ptime/Opus 码率协商、掩盖/拼接/速率控制开关、
@@ -84,19 +83,17 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   覆盖解析期与连接期两套 `T_max`；controller 覆盖 `fixed_initial_target_slots` 的
   起步/prefill/reset 播种与 `capacity−1` 结构钳制；真实 ClientRuntime 用例覆盖
   `init_target_ms`/`target_ms` = 固定值、`target_generation`/`target_changes`/
-  `event_eval_count` 恒 0、core 内部 C++ 旧布尔仍是 4 槽、低于几何地板不拒绝/不抬升。
-  **本项未改 C ABI/JNI/wire**：core 的旧布尔仍表达历史 4 槽，不映射毫秒。
-- （历史）C API v2（`aqua_client_ms_config_t` + `create_ex`，ABI 2）已被 v3 硬切替换：
-  单一 config + 5 组快照；旧结构体/present 位图/扁平数组不再存在。
-- GUI client 参数口径（2026-11-27，`settings_version=3`）：播放参数改为 9 个
+  `event_eval_count` 恒 0、低于几何地板不拒绝/不抬升。
+  **本项未改 C ABI/JNI/wire**；固定目标只由毫秒字段表达。
+- （历史）C API 旧代际已硬切替换：单一 config + 5 组快照；旧结构体/present 位图/扁平数组不再存在。
+- GUI client 参数口径（2026-11-27，`settings_version=1`）：播放参数改为 9 个
   **显式毫秒值**（容量 / 起步 / stall 上限与衰减 / stall 门 / 固定目标 / 手工硬下限 /
   事件评估阈值与间隔），补齐流请求（编码 / 打包时长 / Opus 码率）、速率控制、
   WASAPI 端点水位；统计页覆盖 `ClientDiagnosticsSnapshot` 全部组，
   F 不再出现在 GUI（只由 core 派生并显示为每包毫秒）；连接失败时状态栏直接显示
   `ClientRuntime::last_start_error()`（TCP 不可达 / 服务器拒绝格式等），不再只写
-  "详见运行日志"。旧 `jb_*` 迁移与
-  `playout_adaptive_target=false` 的 GUI 兼容路径已删除；core 内部 C++ 旧布尔语义
-  不由 GUI/CLI/C API 写入。`aqua_client_gui` Debug/Release 构建通过；GUI 设置 IO 已有
+  "详见运行日志"。旧 `jb_*` 迁移与旧布尔兼容路径已删除；core 不再保留旧槽/包周期
+  配置字段。`aqua_client_gui` Debug/Release 构建通过；GUI 设置 IO 已有
   `aqua_gui_settings_tests` host 回归，会话、渲染与设备交互仍无自动化覆盖。
 - GUI server 参数口径（2026-11-27）：服务端 GUI 的打包参数从帧数 F 全面改为毫秒
   （`--default-pcm/opus-packet-duration-ms`、会话超时/清理），并补齐默认编码、
@@ -112,7 +109,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
   stream_id、SSRC；Created 会话也显示已协商流，流释放或快照间消失时显示“-”，不猜默认格式。
   Client/Server 的“日志行数”共用 2000 默认值与 200–10000 边界，服务端补齐持久化、即时应用与
   恢复默认。新增 core/GUI host 回归；真机渲染与 Android logcat/Compose 仍按既有边界手动验收。
-- （历史）Android/JNI v2 毫秒迁移已被 v3 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
+- （历史）Android/JNI 旧毫秒迁移已被单一代际 v1 替换（见 §2）；旧 `.so` 回退与旧 `jb_*`
   偏好迁移已删除，两个 native flavor 与两个 APK 重新构建。
 - 文档迁移本身是**纯文档变更**，没有改代码/测试/CMake；本次命名整理已重跑
   Debug/Release ctest 并更新上表。
@@ -261,7 +258,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 | P4 采集侧稳定化 | 未启动（接受残余） | 需先定位根因，换路径/硬件前不投入 |
 | P5 输出侧 headline | 未启动 | 与 miss 无关；clean 段 arr2spk ≤25ms |
 | P6 会话韧性 | 可选，未启动 | App/GUI 层新建会话 + 重连编排 |
-| Android v3 真机验收 | 未启动 | 流协商接受度、PCM/Opus、重连、设备切换只能真机确认；见 [known_issues.md](known_issues.md) §7 |
+| Android v1 真机验收 | 未启动 | 流协商接受度、PCM/Opus、重连、设备切换只能真机确认；见 [known_issues.md](known_issues.md) §7 |
 | 文档迁移 | 已完成 | 本目录 17 份文档；旧文档树、根构建指南与设计草稿已删除 |
 | 根文档收薄 | 已完成 | 根 README/README_zh 收薄为入口页，AGENT.md 指向本目录 |
 
@@ -279,7 +276,7 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 ## 11. 2026-11 Core+CLI 代码整理（已收口）
 
 范围仅 `aqua_core` + `aqua_app/cli` + core/CLI 测试与文档；`aqua_app/aqua_android/`、
-JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行为/控制律/语义零改动**，
+JNI 契约、C ABI、wire v1 与 u16 冻结路径零改动。硬约束是**行为/控制律/语义零改动**，
 每片用 Debug/Release 964/964 + 逐字节搬运证明或注册用例名集合 diff 做门禁。
 
 - **提交**：31 个（`8e98394`…`16a06d1`）+ 3 个收口（两个审计修复与本节记录）。
@@ -290,8 +287,8 @@ JNI 契约、C ABI、wire v3 与 u16 冻结路径零改动。硬约束是**行�
   `AQUA_DEBUG` 死开关、与 `audio/buffer/` 撞名的 `buffer_config.h`、临时 trace 哨兵。
 - **命名**：内部 `jb_*` → `playout_*` / `estimator_*`；CLI 12 个 `--jb-*` 硬切为
   无别名的播放旋钮（P5 再整理为 `--capacity-ms` / `--stall-threshold-ms` 等短名）；
-  测试文件按被测类归位。核心/CLI 的 `jb` 已归零；C ABI/JNI 已切 v3 单一代际，
-  旧槽/包周期字段删除；GUI 播放参数的旧槽/包周期键已在 `settings_version=3` 硬切。
+  测试文件按被测类归位。核心/CLI 的 `jb` 已归零；C ABI/JNI 已切 v1 单一代际，
+  旧槽/包周期字段删除；GUI 播放参数的旧槽/包周期键已在 `settings_version=1` 硬切。
 - **常量**：21 个常量去 JB 化并分层（`ESTIMATOR_*` / `PLAYOUT_*`），日志节奏归
   `diagnostics_config.h`；三份帧→微秒算式、两个死控制面常量、`steady_now_ns`
   与 CLI log-level 解析收编。

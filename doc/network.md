@@ -1,6 +1,6 @@
 # Aqua 网络
 
-本文件是网络域的唯一说明：控制面（TCP，自有二进制协议 v3）、UDP 数据面的 wire 格式与
+本文件是网络域的唯一说明：控制面（TCP，自有二进制协议 v1）、UDP 数据面的 wire 格式与
 分片/重组、会话与流表、地址族、存活判定、传输队列与安全边界。系统级线程/所有权见
 [architecture.md](architecture.md)；服务端采集、切帧、编码与 pacing 见
 [server_audio_path.md](server_audio_path.md)；客户端收包后的窗口、控制与掩盖见
@@ -16,8 +16,8 @@
 | 控制面 | TCP，每客户端一条连接 | 建立/断开会话、协商流、下发会话参数、Keepalive 存活判定 | 音频、服务端主动推送 |
 | 数据面 | UDP，每族一条 socket | 音频 datagram（RTP 风格 + 分片）、Heartbeat/HeartbeatAck | 会话状态、路由表 |
 
-- **音频恒走 UDP，TCP 只承载信令。** 历史上存在过的 TCP 媒体通道已退役，消息号保留但永不重用
-  （见 §2.2）。
+- **音频恒走 UDP，TCP 只承载信令。** 协议不定义 TCP 媒体通道；未知消息类型统一按
+  `Error(InvalidArgument)` 拒绝。
 - 服务端按**地址族**分别绑定：每个启用的族一条 TCP acceptor、一条 UDP socket，同一族的两条面共用
   同一个绑定地址；TCP 与 UDP 的端口分别配置（默认同号，因为两者属于不同的协议空间）。
 - 数据面地址**不由服务端下发**：客户端把控制连接对端的地址作为 UDP 目标，只使用 `ConnectAck`
@@ -33,16 +33,16 @@
 
 地址族的完整规则见 §7。
 
-## 2. 控制面 wire（v3）
+## 2. 控制面 wire（v1）
 
 ### 2.1 帧格式
 
-控制面是**自有二进制协议**，不是 gRPC；当前唯一线上版本是 **v3**。
+控制面是**自有二进制协议**，不是 gRPC；当前唯一线上版本是 **v1**。
 
 ```text
 帧 = 8 字节帧头 + body
-  [0..1] magic      0x4151（'A''Q'，小端）
-  [2]    version    3
+  [0..1] magic      0x4152（'A''R'，小端）
+  [2]    version    1
   [3]    type       MessageType
   [4..7] body_len   小端 u32，不含 8 字节帧头，上限 4096
   [8..]  body
@@ -64,17 +64,12 @@
 | type | 名称 | 方向 | body（按线上顺序） | 状态 |
 |---:|---|---|---|---|
 | 1 | Connect | C→S | `client_name(str)` + `capabilities(u32)` + `desired(WireStreamKey)` + `acceptable_count(u8)` + `acceptable[WireStreamKey]` + `max_datagram_bytes(u32)` | 当前 |
-| 2 | ConnectAck | S→C | `status(u8)` + `session_id(u32)` + `udp_port(u16)` + `format` + `frame_count(u32)` + `codec(u8)` + `timeline_filler(u8)` + `detail(str)` + `stream_id(u32)` + `ssrc(u32)` + `packet_us(u32)` + `opus_bitrate_kbps(u32)` + `reject_reason(u8)` + `server_can_count(u8)` + `server_can[str]` | 当前 |
+| 2 | ConnectAck | S→C | `status(u8)` + `session_id(u32)` + `udp_port(u16)` + `format` + `frame_count(u32)` + `codec(u8)` + `detail(str)` + `stream_id(u32)` + `ssrc(u32)` + `packet_us(u32)` + `opus_bitrate_kbps(u32)` + `reject_reason(u8)` + `server_can_count(u8)` + `server_can[str]` | 当前 |
 | 3 | Disconnect | C→S | `session_id(u32)` | 当前 |
 | 4 | DisconnectAck | S→C | `status(u8)` | 当前 |
 | 5 | Keepalive | C→S | `session_id(u32)` | 当前 |
 | 6 | KeepaliveAck | S→C | `status(u8)` + `session_valid(u8)` | 当前 |
 | 7 | Error | S→C | `status(u8)` + `detail(str)` | 当前（通用拒绝） |
-| 8 | MediaSubscribe | C→S | `session_id(u32)` | **已退役**：服务端回 9 + `InvalidArgument` |
-| 9 | MediaReady | S→C | `status(u8)` + `max_frame_bytes(u16，历史恒 0)` + `detail(str)` | **已退役**：只用于拒绝 8 |
-| 10 | Media | 双向 | 裸媒体字节 | **已退役**：永不发送 |
-
-- 8/9/10 的编号**永不重用**：旧对端仍可能发 8，服务端必须能明确区分“功能退役”与“网络失败”。
 - `format` 的线上布局 = `encoding(u8)` + `channels(u16)` + `sample_rate(u32)`，共 7 字节。
 - `WireStreamKey` 共 18 字节：`codec(u8，枚举值 +1，0 = 不指定)` + `encoding(u8)` +
   `sample_rate(u32)` + `channels(u32)` + `packet_us(u32)` + `opus_bitrate_kbps(u32)`。
@@ -82,12 +77,10 @@
   `acceptable` 最多 4 条。超限在编码端失败或在解码端拒绝，不静默截断。
 - `ConnectAck` 同时用于成功和失败：失败时 `status != Ok`，用 `reject_reason`、`detail`、
   `server_can` 说明原因；失败响应不构成可用的数据面参数。
-- `capabilities` 是前向兼容位图：当前只定义 `kOpus = 1<<0`；`1<<1`（TCP 媒体）与
-  `1<<2`（旧时间线标记位）已退休且不复用。未知位原样传输，但**当前服务端只记录该字段，不读取
-  `kKnownMask` 来裁剪或拒绝**（见 §10.2）。
+- `capabilities` 当前只定义 `kOpus = 1<<0`，服务端仅记录该字段，不用于裁剪或拒绝；
+  codec 选择由 `WireStreamKey` 协商与双方 profile 校验决定。
 - `max_datagram_bytes` 线上存在，但当前服务端协商不使用该值；服务端按自己的 datagram/帧上限处理
   （见 §10.2）。
-- `timeline_filler` 是历史字段，恒 `false`，保留在 v3 body 里以维持布局。
 
 状态码：
 
@@ -95,10 +88,7 @@
 |---:|---|---|---|
 | 0 | Ok | 是 | 成功 |
 | 1 | InvalidArgument | 是 | 字段/请求非法、协商拒绝、空 `client_name`、连接已有会话等 |
-| 2 | PreconditionFailed | 否（保留） | 早期“该族数据面不服务”的族准入；现在由“控制面只为已绑定族开监听”在构造上排除 |
-| 3 | SessionNotFound | 否（保留） | 旧语义；现在 Keepalive 用 `session_valid=false` 表达 |
-| 4 | Internal | 是 | 服务端内部错误（如 session id 空间耗尽） |
-| 5 | UnsupportedVersion | 否（保留） | 帧头版本不匹配时 `parse_header` 直接拒绝并断连，没有代码发出该状态 |
+| 2 | Internal | 是 | 服务端内部错误（如 session id 空间耗尽） |
 
 ### 2.3 服务端解析与连接
 
@@ -573,15 +563,15 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 
 ## 10. 当前限制与实现口径
 
-### 10.1 协议 v4 / 采集块通告未上线
+### 10.1 采集块通告未上线
 
-- 控制面当前是 **v3**；`ConnectAck` **没有** `capture_block_frames` 字段，服务端也不通告采集块
+- 控制面当前是 **v1**；`ConnectAck` **没有** `capture_block_frames` 字段，服务端也不通告采集块
   大小。
 - 客户端计算播放几何地板时，用观测到的到达间隔 P99 估计采集块上界；估计未建立时退回 10 ms
   名义值（服务端/客户端细节见 [architecture.md](architecture.md) 与
   [client_playback.md](client_playback.md)）。
-- 带该字段的协议 v4 方案**没有上线，也不在当前路线图**；不要按 v4 字段/版本编写客户端或测试。
-  当前代码/测试/文档都按 v3 工作。
+- 该字段**没有上线，也不在当前路线图**；不要编写依赖它的客户端或测试。
+  当前代码/测试/文档都按 v1 工作。
 
 ### 10.2 注释/旧口径与实现不一致之处
 
@@ -589,13 +579,11 @@ Aqua 的网络协议按**可信局域网**设计，当前代码没有以下任�
 
 | 项 | 当前实现 | 差异/说明 |
 |---|---|---|
-| PT=98 时钟 marker | UDP 侧确实存在：服务端在源跳变时发零负载 marker，客户端按 PT 分流并观测 | `control_protocol.h` 的能力位注释称“源静默改为静音样本、线上不再有零负载标记”，且旧协议说明只列 96/97；这些文字与当前 UDP 实现不一致。能力位 `1<<2` 仍是退休位，marker 是独立的 UDP 注解，不依赖该位 |
+| PT=98 时钟 marker | UDP 侧确实存在：服务端在源跳变时发零负载 marker，客户端按 PT 分流并观测 | marker 是独立的 UDP 注解，不依赖控制面能力位 |
 | 源内容缺口的时间语义 | 采集侧 `skip()` 让媒体时钟前跳；dispatcher 用 PT=98 marker 注解“源时钟到这里、此处无内容” | 旧协议说明称“正常路径不产生时间戳跳变、短停顿补静音样本”；当前实现不补假样本，缺口就是 timestamp 跳变（§5.4 / §5.7） |
-| `capabilities` 的用途 | 服务端只记录 `ConnectRequest.capabilities`，不读取 `kKnownMask` 做裁剪/拒绝；客户端 runtime 恒传 0 | 头注释称服务端用能力位裁剪 `StreamProfile`；实际 codec 选择由 `WireStreamKey` 协商与双方 profile 校验决定 |
+| `capabilities` 的用途 | 服务端只记录 `ConnectRequest.capabilities`，不用于裁剪或拒绝；客户端 runtime 恒传 0 | codec 选择由 `WireStreamKey` 协商与双方 profile 校验决定 |
 | 控制面 Keepalive 判死阈值 | 客户端连续 **3** 次 Keepalive 请求失败即 `TransportDead`；阈值来自 `control_config.h` 的 `CONTROL_KEEPALIVE_MISS_THRESHOLD = 3`，`control_client.cpp` 直接使用 | 旧口径是“常量 5 + 局部 3”两份数字；现已收编为单一定义（值 3），不再有差异 |
 | `max_datagram_bytes` | 线上字段存在、严格编解码；服务端协商不使用它 | 客户端 `ControlClient` 当前恒留 0；服务端按 1400/8192 自己的上限处理 |
-| 保留状态码 | 服务端只发 `Ok` / `InvalidArgument` / `Internal` | `PreconditionFailed` / `SessionNotFound` / `UnsupportedVersion` 是保留值；版本不匹配直接断连，没有错误帧 |
-| `timeline_filler` | 恒 `false`，仅保留字段布局 | 历史字段，不表示当前存在 filler 机制 |
 | `stream_id=0` 的扇出 | `broadcast_to` 精确匹配 `stream_id`，未绑定会话不接收该流；只有未配置流表的旧路径走全广播 | `UdpServer::broadcast_to` 头注释仍写“0 也参与发送”，与实现不符；生产始终有流表，会话在 Connect 时即绑定 |
 | 生产协商函数 | `ControlServer` 使用内部 `negotiate_session_stream()` | `stream_table.h` 的通用 `negotiate()` 当前只有测试调用；生产协商在 `per_stream_packet_duration=true` 时允许逐流 codec/duration，只给 codec 时用该 codec 的默认时长 |
 

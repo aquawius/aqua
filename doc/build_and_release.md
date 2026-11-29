@@ -48,7 +48,7 @@ $env:ANDROID_NDK_HOME = "<ndk-root>"
 
 关键事实：
 
-- **没有 gRPC / protobuf / abseil 依赖。** 控制面是项目自有的 TCP 二进制协议（v3），
+- **没有 gRPC / protobuf / abseil 依赖。** 控制面是项目自有的 TCP 二进制协议（v1），
   `aqua_core/CMakeLists.txt` 里没有 proto 生成，也没有 `aqua_proto` target。
 - `speexdsp` 的 vcpkg port 不导出 CMake config，项目在 `aqua_core/cmake/FindSpeexDSP.cmake`
   里自带 Find 模块；因此 `find_package(SpeexDSP REQUIRED)` 走模块模式。

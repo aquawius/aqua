@@ -412,11 +412,8 @@ initial_target = prefill_target = reset_target = fixed_slots
     （`event=client.fixed_target_force_hook_ignored`）。
 - 诊断/provenance：快照 `playout_decision.adaptive=false`、`fixed_target_ms=<请求值>`；
   `init_target_ms` 与 `target_ms` 都显示解析后的固定值；连接期 `event=client.playout_fixed_target`
-  记录 `source=ms|legacy_four_slots` 与槽数。
-- **core 的旧布尔不是这条路径**：`playout_adaptive_target=false` 仅是 core 内部 C++ 兼容路径，
-  仍是历史**固定 4 槽**（`PLAYOUT_DEFAULT_INITIAL_TARGET_SLOTS`，走原 2/3 起步钳制），
-  不映射到毫秒值；CLI、C API v3 与 GUI v3 都不写这个布尔。旧 CLI 拼写
-  `--playback-fixed-target` 已硬切为未知选项。
+  记录 `source=ms` 与槽数。
+- 旧 CLI 拼写 `--playback-fixed-target` 已硬切为未知选项；core 不再保留旧布尔四槽路径。
 
 ## 6. 播放 RT：pull 的硬动作
 

@@ -199,10 +199,10 @@ PT=98。
 **不要重新引入**：会话格式热切换；用静音/能量推断设备故障；切换时重置 seq/
 时间线；playback 失败直接 Fatal（候选链应先降级）。
 
-## 11. 控制面自有 TCP v3；无 TCP 媒体；无 v4 字段
+## 11. 控制面自有 TCP v1；无 TCP 媒体
 
-**决策**：控制面是自有二进制 TCP 协议，当前 v3；音频恒走 UDP。没有 gRPC/protobuf，
-没有 TCP 媒体通道，没有协议 v4 的 `capture_block_frames`。
+**决策**：控制面是自有二进制 TCP 协议，当前 v1；音频恒走 UDP。没有 gRPC/protobuf，
+没有 TCP 媒体通道，也没有 `capture_block_frames` 字段。
 
 **为什么**：控制面只有三个请求/响应，gRPC 的构建重量与 Android 交叉编译成本
 不值得；TCP 媒体会把丢包/重传语义带进实时音频；`capture_block_frames` 需要
@@ -259,16 +259,15 @@ FEC/ARQ；把“更大的缓冲”当采集断档的修复。
 `src/c_api/aqua_capi.cpp`、`src/c_api/aqua_capi_config.h`、
 `src/c_api/android/jni/aqua_jni.cpp`。
 
-**ABI 代际策略（v3，硬切）**：C API 只有 Android 一个调用方，`libaqua.so` 始终随
-APK 一起重建，因此不保留旧结构体或旧入口。v3 把 v1/v2 双代际（槽字段、`present`
-位图、9 元 `DoubleArray`）合并为**一个** `aqua_client_config_t`（`struct_size` 必须
-等于本库 sizeof）+ 一个 `aqua_client_create()`；诊断从“扁平 151 项 + 8 组”收敛为
+**ABI 代际策略（v1，硬切）**：C API 只有 Android 一个调用方，`libaqua.so` 始终随
+APK 一起重建，因此不保留旧结构体或旧入口。当前只有一个 `aqua_client_config_t`
+（`struct_size` 必须等于本库 sizeof）+ 一个 `aqua_client_create()`；诊断只保留
 5 组有真实来源的快照。`struct_size` 不匹配 = 构建产物错配，直接拒绝。数值的
 finite/range 仍由 Core 的 `validate_client_*` 在 `start()` 前统一拒绝，不在 C 边界
 复制第二套规则。
 
 **不要重新引入**：把 C API 当通用 SDK；为 GUI 预造 C 镜像；在 C API 里新增
-server 侧能力而不走独立设计；恢复 v1/v2 结构体、`present` 位图或旧 `.so` 回退；
+server 侧能力而不走独立设计；恢复旧结构体、`present` 位图或旧 `.so` 回退；
 恢复无来源的诊断字段；在 C API 复制客户端数值校验。
 
 ## 15. 控制线程拥有设备事务；RT 线程无锁/无分配/无日志

@@ -1,6 +1,6 @@
 name: Release
 
-# 推送 v* tag（例如 v0.4.0）自动发版；也可以手动指定一个已存在的 tag 重跑。
+# 推送 v* tag（例如 v0.5.0）自动发版；也可以手动指定一个已存在的 tag 重跑。
 # 构建前验证 checked-out HEAD 与 tag commit 一致，并校验 CMake/vcpkg/tag 三方版本。
 # 正式 Android 资产必须使用 release 签名；缺失签名 secrets 时失败，不发布 debug-signed 回退。
 on:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and publish (e.g. v0.4.0)"
+        description: "Existing tag to build and publish (e.g. v0.5.0)"
         required: true
         type: string
 
@@ -33,7 +33,7 @@ jobs:
     steps:
       # tag push 时 github.sha 就是 tag 指向的 commit；workflow_dispatch 时它是
       # "Use workflow from" 所选分支的 HEAD。构建必须用 github.sha 而不是 tag：
-      # 已有 tag 可能早于本 workflow 落地（例如 v0.4.0），checkout 该 tag 会拿不到
+      # 已有 tag 可能早于本 workflow 落地（例如 v0.5.0），checkout 该 tag 会拿不到
       # ./.github/actions/setup-vcpkg。版本与 tag commit 一致性由接下来两步校验。
       - name: Checkout
         uses: actions/checkout@v7.0.1

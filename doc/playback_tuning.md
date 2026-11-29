@@ -143,14 +143,11 @@ auto 取值：
 | 2ms（PCM 默认） | 8ms | `--fixed-target-ms 8` |
 | 2.5ms | 10ms | `--fixed-target-ms 10` |
 | 3.65ms（旧 master） | 14.6ms | 旧 4 槽 ≈ 14.58ms，取 15ms 更保守 |
-| 10ms（Opus 默认） | 20ms | `--fixed-target-ms 20` |
-| 10ms | 40ms | `--fixed-target-ms 40` |
+| 10ms（Opus 默认） | 40ms | `--fixed-target-ms 40` |
 | 20ms | 80ms | `--fixed-target-ms 80` |
 
-注意旧 4 槽模式在 core 里仍有一个兼容布尔（`playout_adaptive_target=false`），它**不是**毫秒映射；
-GUI 的 `settings_version=3` 已不再写这个字段（也不再保留 `jb_adaptive=0` 迁移），只写毫秒固定目标；
-它现在只作为 core 内部 C++ 兼容路径存在。CLI 也只有毫秒口径。做"自适应到底有没有用"的 A/B 时，
-建议选与当前 clean T 接近的固定值，否则差异会混入延迟档位变化。
+GUI 的 `settings_version=1` 只写毫秒固定目标；CLI 与 C API v1 也只有毫秒口径。
+做"自适应到底有没有用"的 A/B 时，建议选与当前 clean T 接近的固定值，否则差异会混入延迟档位变化。
 
 ### stall 门（`--stall-threshold-ms`）
 
@@ -159,8 +156,8 @@ GUI 的 `settings_version=3` 已不再写这个字段（也不再保留 `jb_adap
 - 精确 `>0` 只在明确知道该链路的物理到达间隙时使用；`10` 这类低于 15ms 的值
   会按原值生效，但会与正常采集块成串间隔重叠，启动期有
   `event=client.stall_gate_below_floor` 警告，稳态发送可能被误判成 stall；
-- C API 只暴露毫秒门；GUI 已改用毫秒门，CLI 没有包周期入口。core 内部 C++ 兼容字段
-  只在毫秒字段为 auto 哨兵时回退。
+- C API 只暴露毫秒门；GUI 已改用毫秒门，CLI 没有包周期入口。Core 仅接受解析后的
+  毫秒值，不再保留包周期兼容字段。
 
 ### stall cap
 

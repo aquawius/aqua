@@ -116,7 +116,7 @@ secrets，不发布 debug 签名回退产物。Android 当前功能集、构建�
 | [doc/server_audio_path.md](doc/server_audio_path.md) | 采集后端 → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出，含 SRC 与 codec 约束 |
 | [doc/client_playback.md](doc/client_playback.md) | 收包/重组 → PacketStore → 目标水位/估计/时钟跟踪 → 解码/掩盖/速率 → 设备；含 u16 冻结路径 |
 | [doc/playback_tuning.md](doc/playback_tuning.md) | 调参顺序、profile 梯度（容量/起步 target/stall cap/事件触发）、参数取舍与日志判读 |
-| [doc/network.md](doc/network.md) | 控制面 v3、UDP wire/分片/marker、会话、存活、地址族、安全边界 |
+| [doc/network.md](doc/network.md) | 控制面 v1、UDP wire/分片/marker、会话、存活、地址族、安全边界 |
 | [doc/devices_and_switching.md](doc/devices_and_switching.md) | 设备模型、路由轴、切换事务、重试/结算预算、轮询、WASAPI/AAudio 契约 |
 | [doc/diagnostics.md](doc/diagnostics.md) | 快照分组/字段、渲染键、决策输入、日志点位与调试宏 |
 | [doc/operations.md](doc/operations.md) | 症状→检查→动作手册、延迟/抖动归因、设备与终态区分、部署限制 |

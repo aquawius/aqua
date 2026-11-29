@@ -90,6 +90,9 @@ object SettingsStore {
         // 容错读取：类型不符 / 手改坏值返回 fallback，而不是抛 ClassCastException。
         val all = prefs.all
         if ((all[KEY_CONFIG_VERSION] as? Int) != CONFIG_VERSION) {
+            // 版本不符时连同旧主题等旁路键一起清除，并立即建立 v1，避免旧键复活或
+            // 首次连接前选择的主题在重启后丢失。
+            prefs.edit().clear().putInt(KEY_CONFIG_VERSION, CONFIG_VERSION).commit()
             return defaults(defaultClientName)
         }
         fun raw(key: String): Any? = all[key]

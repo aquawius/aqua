@@ -86,7 +86,6 @@ struct JitterEstimates {
     double last_stall_gap_ms = 0.0; // 最近一次 stall 的到达间隔（RAW legacy 口径，诊断）
     double last_stall_excess_ms = 0.0; // 最近一次 stall 超出发送时间轴的量（诊断）
     // 构造时传入的最终 stall 门（ms；0 = 关检测）与来源。**毫秒是唯一权威口径**：
-    // 旧"包周期倍数"字段只存在于 ClientRuntimeConfig 的 C ABI/GUI 兼容路径，
     // auto 解析在 Core 完成（resolve_estimator_stall_threshold_ms），组件不重算。
     // 需要包周期对照时按 packet_ms 现算（纯显示，不是配置口径）。
     double stall_threshold_ms = 0.0;
@@ -152,9 +151,8 @@ public:
     // frames_per_packet = 每包媒体帧数（决定包周期，用于 stall/台阶/回填窗）。
     // stall_threshold_ms：**最终毫秒门**（超出发送时间轴的量严格超过它即判 stall，
     // 并从 J 中剔除；0 = 关闭检测，回到裸 RFC 3550）。auto 解析（max(5 ×
-    // packet_ms, 15ms)）与 C ABI/GUI 旧包周期字段的换算都在 Core 完成
-    // （runtime::resolve_estimator_stall_threshold_ms）：组件只收可直接比较的
-    // 毫秒值，不再自己做乘法或套 15ms 地板。默认值只服务单独使用组件的
+    // packet_ms, 15ms)）在 Core 完成（runtime::resolve_estimator_stall_threshold_ms）：
+    // 组件只收可直接比较的毫秒值，不再自己做乘法或套 15ms 地板。默认值只服务单独使用组件的
     // 测试/嵌入方（历史参考几何 10ms/包 → 50ms）。
     // stall_peak_decay_ms_per_sec：stall 峰值的衰减速度（ms/s）。**0 = 峰值永久
     // 保持**（极值实验：把"近期最坏间隙"变成"历史最坏间隙"）；负值 = 默认值。

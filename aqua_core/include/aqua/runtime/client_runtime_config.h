@@ -91,7 +91,7 @@ struct ClientRuntimeConfig {
     // CLI 是否显式指定 startup target；fixed-target 模式下用于警告该旋钮会被忽略。
     // 其余播放旋钮不参与运行时决策，不记录来源。
     bool startup_target_explicit = false;
-    // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API v3 正向字段
+    // 掩盖总开关（产品默认开，CLI `--disable-concealment`，C API v1 正向字段
     // `concealment`）。开 = 缺槽由 PCM 时间域渲染器或 Opus
     // 解码器 PLC 顶替；关 = **两种**掩盖都不执行，缺帧直接静音（v1 行为）。
     // 连接属性，运行期不可切换。

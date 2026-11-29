@@ -70,7 +70,7 @@ CLI 只对实际控制台设置 UTF-8 代码页；重定向到文件/管道时�
 ## 2. Client 快照分组
 
 字段契约在 `aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h`，
-`kDiagFormat = 3`（`state{fmt=3}`）。下面按子结构列字段与读法。
+`kDiagFormat = 1`（`state{diag_format=1}`）；Server 快照使用同一格式版本。下面按子结构列字段与读法。
 
 ### 2.1 生命周期与路由
 
@@ -191,9 +191,8 @@ target trace（末尾追加，只观察）：
 `playout_decision`（回答"target 为什么是这个值"）：
 `adaptive`、`fixed_target_ms`、`geometric_floor_slots`、`tail_p99_ms`、`tail_samples`、
 `stall_events`、`stall_peak_ms`、`last_stall_gap_ms`、`arrival_interval_ms`。
-`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0`，GUI 的毫秒固定目标，
-或 core 内部 C++ 兼容布尔 `playout_adaptive_target=false`）；此时 `fixed_target_ms` 是请求的
-毫秒值（旧 4 槽模式为 0），自适应评估不运行。
+`adaptive=false` 表示固定 target 模式（`--fixed-target-ms > 0` 或 GUI 的毫秒固定目标）；
+此时 `fixed_target_ms` 是请求的毫秒值，自适应评估不运行。
 **`desired` 与 `reserve` 不在快照里**：它们只出现在控制面日志
 `event=playout.target_eval` / `event=playout.target_chg` 行（见 §8；
 `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` 门控，**不需要**打开 RT 日志宏）。`playout_decision` 组本身仍不由
@@ -355,7 +354,7 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 ### 3.5 Server 渲染键
 
 ```text
-state:   state sessions udp_port
+state:   state sessions udp_port diag_format
 audio:   capture_running err codec fmt capture_fmt frame_count allow_pcm allow_opus src capture_state switch_state route
          [dev] switch_outcome switch_duration_ms captured_frames_total
          captured_bytes_total packet_frames quiescent_window_ms
@@ -458,7 +457,7 @@ led:     ep_ms blk_ms lag_ms enc_ms sum_ms tot_ms un_ms
 形状示例（值为占位，不要逐字对照现场）：
 
 ```text
-Client diag: state{state=running route=follow_system switch_outcome=none switch_duration_ms=0 switch_seq=0 diag_format=3}
+Client diag: state{state=running route=follow_system switch_outcome=none switch_duration_ms=0 switch_seq=0 diag_format=1}
   net{rx_pkts=... estimator_jitter_ms=0.40 ... estimator_loss_pure_events=... estimator_loss_early_events=... estimator_loss_delay_events=...}
   po{enabled=true anchored=true capacity_slots=55 lead_slots=6 lead_ms=12.0 target_slots=6 target_ms=12.0
      lead_slope_ms_per_min=+0.2 slope_samples=240 lead_span_ms=10.0..14.0 play_sequence=1234 epoch=0
@@ -524,7 +523,7 @@ C API（`aqua_core/include/aqua/c_api/aqua_capi.h`）只服务 Android/JNI；
 
 ### 7.2 单一契约：五组模块化快照
 
-C API v3 已删除扁平 `aqua_client_diagnostics_t`、旧的 `jc` / `playback` / `store`
+C API v1 已删除扁平 `aqua_client_diagnostics_t`、旧的 `jc` / `playback` / `store`
 冗余组，以及所有无来源字段；只保留有真实来源的 5 组：
 
 | 分组 | 字段数（含 `[0]`） | C getter | JNI | Kotlin |
@@ -609,7 +608,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `event=client.disconnect` / `event=client.disconnect_failed` | Debug | 退出时控制面 Disconnect 的结果 |
 | `event=client.playback_format` / `event=client.device_mix` / `event=client.playback_device_fallback` | Info / Warn | 会话→端点格式映射、设备混音几何、钉住设备起步失败回退 |
 | `event=client.playout_floor_target` | Info，无宏 | 仅 `--floor-target-ms > 0` 时连接期打一行（u64 生产路径）：`floor_target_ms`、按会话几何算出的 `t_max_ms`/`max_target_slots`、抬升后的 `initial_target_slots` |
-| `event=client.playout_fixed_target` | Info，无宏 | 固定 target 模式连接期打一行：`source=ms|legacy_four_slots`、`fixed_target_ms`、解析后的 `fixed_target_slots`、`t_max_ms`/`max_target_slots`/`initial_target_slots` |
+| `event=client.playout_fixed_target` | Info，无宏 | 固定 target 模式连接期打一行：`source=ms`、`fixed_target_ms`、解析后的 `fixed_target_slots`、`t_max_ms`/`max_target_slots`/`initial_target_slots` |
 | `event=client.fixed_target_below_floor` | Warn，无宏，每会话最多一次 | 固定槽数低于会话几何地板时打一行：`fixed_target_ms`/`fixed_target_slots`/`geometric_floor_slots`。**不拒绝、不抬升**（固定就是固定，欠载是预期代价） |
 | `event=client.fixed_target_startup_ignored` / `event=client.fixed_target_force_hook_ignored` | Warn，无宏，启动期各至多一次 | 固定 target 模式下显式配置了 `--startup-target-ms` / test-only `--test-force-target-slots`：它们不会生效（startup 只服务自适应起步；强制槽钩子位于 `update_target()` 内），只 warn 不拒绝 |
 | `event=client.stall_gate_below_floor` | Warn，无宏，每会话最多一次 | 显式 `--stall-threshold-ms` 在 `(0, 15ms)` 时打一行：`threshold_ms`/`floor_ms`/`threshold_source=exact`。值**不拒绝、不钳制**；提示正常采集块成串间隔约 7–11ms，稳态发送可能被判成 stall |
@@ -721,7 +720,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | `device.` | enumerated, enumerate_completed, default_resolved, resolved, default_format, *_failed, poll_failed, backend_selected | `backend=`（poller 用 `component=poller`）/`direction`/`id`/`name`/`default` |
 | `playout.` | target_eval, target_chg, pot, pof, reanchor(_posted), stall, source_skip, timeline_gap, drop, conceal_*, estimator_* | `t_ns`/`seq`/`target_generation`/`*_slots`/`*_ms`/`threshold_source`/`reason` |
 | `diag.` | line_created, source_registered, assembled, source_failed | `component`/`source`/`sources`；快照正文行（`Client diag:`/`Server diag:`）不在自由文本 schema 内 |
-| `capi.` | handle_created, config_rejected, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed, get_connect_result_failed | `device`/`reason`/`err`/`struct_size`；单一代际 v3，无 v1/v2/present 日志 |
+| `capi.` | handle_created, config_rejected, handle_destroyed, start, start_rejected, start_failed, stop, stop_failed, destroy_rejected, set_playback_device(_failed), diagnostics_failed, get_connect_result_failed | `device`/`reason`/`err`/`struct_size`；单一代际 v1，无旧结构体或 present 日志 |
 | `codec.` | encoder_created, decoder_created, encoder_rejected, decoder_rejected, create_failed | `kind=pcm|opus`/`channels`/`sample_rate_hz`/`encoding`/`frame_count`/`bitrate_kbps`/`err` |
 | `log.` | init, file_open_failed, level_set | `file`/`err`；日志系统自身，初始化前的引导行不套 schema |
 | `gui.` | started, form_rejected, start_requested, stop_requested, data_plane, connect_failed, session_*_failed, diagnostics_thread_failed, worker_failed, reconnect_exhausted | `mode=demo|waiting|server`/`plane`/`peer`/`attempts`/`err` |
@@ -793,13 +792,13 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 ## 11. 已知的显示层偏差（按行为记录，不改代码）
 
-1. **（已删除）扁平 JNI 数组**：C API v3 只有 5 组模块化快照，不再有
+1. **（已删除）扁平 JNI 数组**：C API v1 只有 5 组模块化快照，不再有
    `aqua_client_diagnostics_t` / `AQUA_DIAGNOSTICS_FIELD_COUNT` 或扁平数组下标契约。
 2. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
    `prov.capacity` / `prov.startup_target` 显式赋值，显式传 `--capacity-ms` /
    `--startup-target-ms` 时后缀为 `cli`。
 3. **（已删除）旧 `jitter_control` 组**：TargetController 已删除，该组多数字段无来源；
-   v3 已整体删除，不再输出 `desired_slots` / 上下限 / 水位带 / 欠载补偿 / 收敛路径。
+   已整体删除，不再输出 `desired_slots` / 上下限 / 水位带 / 欠载补偿 / 收敛路径。
    真正的 desired 只在 `event=playout.target_eval` 行；快照只保留有来源的
    adaptive / tail / stall / 实际 target 与真实 T_max。
 4. **`control_protocol.h` 的能力位注释过期**：注释称源静默改为静音样本、线上不再

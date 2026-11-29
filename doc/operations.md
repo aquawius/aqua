@@ -529,7 +529,7 @@ heartbeat 改写 endpoint；音频包没有逐包 MAC。**不要把控制端口/
 - 系统边界、线程、错误与终态模型：[architecture.md](architecture.md)
 - 服务端采集/发送与队列/pacing：[server_audio_path.md](server_audio_path.md)
 - 客户端窗口/目标/掩盖/重锚：[client_playback.md](client_playback.md)
-- 控制面 v3、UDP wire、存活、地址族与安全边界：[network.md](network.md)
+- 控制面 v1、UDP wire、存活、地址族与安全边界：[network.md](network.md)
 - 设备模型、切换事务与预算：[devices_and_switching.md](devices_and_switching.md)
 - 诊断字段、渲染键与日志点位：[diagnostics.md](diagnostics.md)
 - 数值/默认值与 CLI 参数：[configuration.md](configuration.md)

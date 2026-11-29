@@ -37,10 +37,10 @@ Jetpack Compose（连接 / 高级 / 设置 / 关于）
     │  主线程状态 + 500ms 轮询
 Kotlin Controller（配置、会话编排、自动重连、设备事件转发）
     │  JNI（动态注册，单线程 executor 串行）
-C ABI v3（aqua_capi.h：一个 config 结构 + 5 组快照 + opaque handle）
+C ABI v1（aqua_capi.h：一个 config 结构 + 5 组快照 + opaque handle）
     │
 ClientRuntime
-    ├─ ControlClient（TCP v3 控制面）
+    ├─ ControlClient（TCP v1 控制面）
     ├─ UdpClient（UDP 音频 + heartbeat）
     ├─ PacketStore + PlayoutController（唯一播放路径）
     └─ AAudioAudioPlayback（AAudio）
@@ -135,10 +135,10 @@ AAudio 在路由切换/设备转换期间可能向**当前、活着**的流投�
 ### 4.1 定位与代际
 
 `aqua_capi` 是 **Android/JNI 专用的 client 播放侧 ABI**，不是通用 SDK，也不是第二个
-runtime（[decisions.md](decisions.md) §14）。当前是**单一代际 v3**：
+runtime（[decisions.md](decisions.md) §14）。当前是**单一代际 v1**：
 
 - opaque `aqua_client_t` 句柄 + 纯 C 类型；不泄漏 C++ STL；
-- **只有一个** `aqua_client_config_t` 与 `aqua_client_create()`；没有 v1/v2 结构体、
+- **只有一个** `aqua_client_config_t` 与 `aqua_client_create()`；没有旧结构体、
   `present` 位图、`aqua_client_create_ex` 或旧 `.so` 回退；
 - `struct_size` 必须等于 `sizeof(aqua_client_config_t)`；不匹配 = 构建产物错配，直接
   返回 NULL；
@@ -238,11 +238,10 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   可读原因时保守 fail-fast，不对确定性拒绝每 3 秒重试；已经建立会话后的重连仍保留
   退避重试。只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续
   轮询；退避期间可取消重连，取消会清除 `willAutoReconnect`。
-- 偏好是**单一 schema**（`SettingsStore`，SharedPreferences 名 `aqua`）：连接参数、
-  流协商、播放窗口、开关、日志级别、主题。连接身份与应用设置（`server_ip` /
-  `client_name` / `udp_force_port` / `log_level` / 自动重连 / 屏幕常亮 / 同时播放 /
-  低延迟）在旧键缺失时回退读取一次；旧版播放窗口的槽/包周期键（`jb_*`）属于被删除
-  的口径，**不迁移**，升级后回到默认预设（Wi-Fi）。
+- 偏好是**单一 schema v1**（`SettingsStore`，SharedPreferences 名 `aqua`，
+  `config_version=1`）：连接参数、流协商、播放窗口、开关、日志级别、主题。版本缺失或
+  不等于 1 的旧配置不迁移，按默认值启动；旧槽/包周期键（`jb_*`）与旧应用设置键
+  都不再读取。
 - 主页的连接表单把服务器地址、控制端口、音频编码、打包时长、Opus 码率放在同一个卡片里：
   地址/端口是输入框，后三项是设置页样式的无边框选择行（标题+说明在左、当前值在右、
   无下三角）；控制端口与音频编码之间有分割线。连接后整体锁定。Opus 码率在选择 PCM
@@ -373,10 +372,11 @@ cd aqua_app/aqua_android
   1/2/3/4 字节边界、生命周期与错误字符串、5 组快照的 `field_count` 契约。
   `aqua_gui_log_encoding_tests` 还在 host 上直接覆盖 JNI 返回边界使用的 UTF-16/标准 UTF-8
   双向转换与非法字节替换；它不替代 Android 上的 `nativeGetLastError`/Compose 真机验证。
-- `app/src/test` 有不依赖第三方测试框架的可执行纯 Kotlin 边界检查，覆盖标准 UTF-8
-  截断（NUL 1 字节、补充平面 4 字节、码点不拆分）、非法 floor 原样保留，以及
-  active 蜂窝/VPN + 旁路 Wi-Fi 不持锁。它不实例化 Android framework 对象；入口为
-  `main()`，需用模块单元测试运行时 classpath 执行，不会被 Gradle 默认 test task 发现。
+- `app/src/test` 有不依赖第三方测试框架的 39 项纯 Kotlin 边界检查，覆盖标准 UTF-8
+  截断（NUL 1 字节、补充平面 4 字节、码点不拆分）、非法 floor 原样保留、诊断数组
+  长度/版本严格校验，以及 active 蜂窝/VPN + 旁路 Wi-Fi 不持锁。它不实例化 Android
+  framework 对象；`AndroidBoundaryChecks` 提供 JUnit wrapper，可由
+  `testDebugUnitTest` 发现并执行。
 - 现有公开 C ABI 没有异常/资源耗尽可能靠注入的测试钩子，因此 host 测试不能稳定覆盖
   `aqua_client_start()` 的 C++ 异常与 IO/control 线程创建失败分支；这两条路径只能做
   代码审计，不能声称已由故障注入验证。JNI 函数体本身只在 Android 交叉编译时编译，
@@ -405,9 +405,8 @@ cd aqua_app/aqua_android
    4..1024 槽；很小的容量（例如 15 ms）在 10/20 ms 包长的会话上仍可能被拒绝。失败原因
    经 `last_error` 返回，App 不做第二套硬校验。
 8. **只支持 arm64-v8a**：没有 32 位或 x86_64 APK；模拟器需要 arm64 镜像或自行改 ABI。
-9. **旧播放窗口偏好不迁移**：这是有意的硬切。旧版本留下的 `jb_*` / `config_version`
-   键不再被读取，升级后播放窗口回到 App 默认预设（Wi-Fi）；连接身份/应用设置的旧键
-   仍会一次性回退读取（见 §5.1）。
+9. **旧播放窗口偏好不迁移**：这是有意的硬切。旧版本留下的 `jb_*`、旧应用设置键或
+   `config_version != 1` 的配置不会被读取，升级后按 App 默认值启动。
 
 ## 8. 关联文档
 

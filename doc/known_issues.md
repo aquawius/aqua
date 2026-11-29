@@ -68,7 +68,7 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 6 | 生产 codec 不做丢包恢复 | 接受 | 没有 FEC / NACK / RTX；Opus PLC 与 PCM 时间域掩盖只是掩盖，不是恢复原始样本 | 随机丢包被实测为 miss 主因，且确认非拥塞 |
 | 7 | 输出侧系统 SRC 不在账本 | 接受 | WASAPI 端点混音格式与会话不同时由引擎重采样，那段延迟账本看不到；输出侧 headline 瓶颈在端点 + callback，不在 T | P5 输出侧专项启动 |
 | 8 | u16 旧路径冻结 | 冻结 | 槽状态、纯 P、`cap−2`、2/6 票、无帧控制态/漂移地板/reserve；只有冻结回归覆盖 | u16 legacy 需要再次服务生产（当前无此计划） |
-| 9 | 协议 v4 / `capture_block_frames` 未上线 | 未上线 | 控制面仍是 v3，wire 没有该字段；客户端几何地板用观测到达 P99，未建立时 10ms 名义值 | 需要把采集块帧数作为协议能力下发时，单独立项 |
+| 9 | `capture_block_frames` 未上线 | 未上线 | 控制面为 v1，wire 没有该字段；客户端几何地板用观测到达 P99，未建立时 10ms 名义值 | 需要把采集块帧数作为协议能力下发时，单独立项 |
 | 10 | 设备切换后 lead 冲高 | 接受 | 切换空档约 70–85ms 的音频堆在 store；u64 连续速率权限仅 ±300ppm，不能快速吐 lead；高水位由 DropToTarget 处理，可能出现一次离散 drop | “切换后延迟必须不变”成为明确需求 |
 | 11 | liveness 检测偏慢、无 transport 快路径 | 接受 | UDP 稳态 5s+reap；TCP 控制面为 3 次失败，最坏约 3×(1s 间隔 + 2s IO 超时)≈9s；拔网线/杀服务端只能等下一轮超时 | 现场把 3–9s 的终止延迟当故障 |
 | 12 | session_id 非 CSPRNG | 接受 | `thread_local mt19937_64` 播种一次，输出可逆；威胁模型只有局域网被动观察者 | 公网/主动攻击者进入威胁模型 |
@@ -81,7 +81,7 @@ P2 控制/播放的验收证据（与产品 miss 预算分开）：
 | 21 | PCM 掩盖第一版没有瞬态处理 | 接受（P2 再评估） | 合成只是"最近 10ms 真实模板循环 + 时间包络"（40ms 历史只做上下文/能量）：持续和弦/稳定音色的调制、电平与 ptime 不变性已按 P0 指标验收；鼓点/瞬态会被重复与涂抹。没有 WSOLA/FFT/phase vocoder，也没有 transient detector | P2 瞬态检测/更优合成立项，或现场把鼓点涂抹当缺陷 |
 
 原 #18（GUI 播放参数以槽/包周期覆盖）已在 GUI 毫秒迁移中关闭；Android 的同类问题与
-C API 双代际已在 v3 重构中关闭（见 §8）；编号保留不复用。
+C API 旧代际已关闭（见 §8）；编号保留不复用。
 
 CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 
@@ -114,9 +114,9 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 **重开条件**：u16 legacy 路径出现双信号仍漏判的新几何，或 u64 状态机复现同类
 锁相杂音。不要为了“统一代码”顺手删除冻结分支。
 
-## 6. 协议 v4 / `capture_block_frames`（未上线）
+## 6. `capture_block_frames`（未上线）
 
-- 控制面仍是 **v3**；wire 上没有 `capture_block_frames`，也没有 v4 的其他字段。
+- 控制面为 **v1**；wire 上没有 `capture_block_frames`。
 - 客户端计算几何地板时，`capture_block` 优先用 estimator 的实测到达间隔 P99
   折帧；未建立时退回 10ms 名义值。这是本地观测，不依赖控制面下发。
 - 块仍是固定的 10ms 采集块语义，不存在“按会话协商采集块帧数”的能力。
@@ -131,7 +131,7 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 采集 | AAudio 采集未实现；C API 只有 client 播放侧 | Android 不能当 server；需要时单独立项 |
 | 设备发现 | 由 Kotlin 推送设备全集，core 不做注册表；`DeviceSetPoller` 在 Android 上因合成空 id 返回“无信息”，轮询是 no-op | 跟随/回退完全依赖推送；重开条件是 JNI 透传更多设备类型/路由信息 |
 | 测试 | `app/src/test` 的 JVM 边界检查已接入 `testDebugUnitTest` 与 CI；预设阶梯与 JNI 负载索引有跨语言契约门禁。仍无 `app/src/androidTest`，真机 smoke 未覆盖 | 调参期接受；重开条件是再次出现靠人工比对才发现的事故 |
-| Android v3 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
+| Android v1 重构 | C API/JNI/App 已切单一代际、毫秒口径、流协商与播放开关；两个 native flavor 与两个 APK 构建通过；**无真机 smoke**：流协商是否被服务端接受、PCM/Opus、重连、设备切换、旧播放窗口偏好（不迁移，回默认预设）未验证 | 重开条件是实机出现参数不生效、首启错位或音质异常；验证清单见 [android.md](android.md) §7 |
 | 前台服务 | 自动重连会再次请求启动 FGS；不再自动重连时服务 `stopSelf` 并移除通知；后台启动限制的豁免未实机证实 | 重开条件是实机 FC 或系统回收 |
 | 错误分类 | 运行期 `AAUDIO_ERROR_UNAVAILABLE` 归 `BackendFailed`（不可恢复）；启动路径已加一次 `PERFORMANCE_MODE_NONE` 重开 | 重开条件是抓到该码对应可恢复场景 |
 | 析构 | `AAudioAudioPlayback` 析构不等待“迟到 error callback 窗口” | NDK 文档说明 stop/close 不触发 error callback；重开条件是实机崩溃/ASan 报告 |
@@ -142,14 +142,14 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 旧问题 | 关闭方式 | 当前行为 |
 |---|---|---|
 | dispatcher 重建的 generation TOCTOU（新流可能永不出声） | `generation()` 改在 `snapshot()` 之前读并保存（`4cbcb86`） | 拓扑变更不会丢；最坏一次多余重建（幸存 ctx 复用） |
-| 12 个 `--jb-*` CLI flag 与内部 `jb_*` 命名 | 内部按职责改名 + CLI 播放旋钮改名；GUI 持久化键保留迁移 | 旧 flag 报未知选项；C API 在 v3 硬切为毫秒字段（无槽字段） |
+| 12 个 `--jb-*` CLI flag 与内部 `jb_*` 命名 | 内部按职责改名 + CLI 播放旋钮改名；GUI 持久化键保留迁移 | 旧 flag 报未知选项；C API 在 v1 硬切为毫秒字段（无槽字段） |
 | 快照行短键双义（`cap`/`miss`/`cb`/`late`/`lead` 与单位混在值里） | 全名 + 单位后缀 + 固定键序（`15f2fd6`） | 键唯一、单位在键上；块名、前缀、T/D/R 形状不变 |
 | 自由文本日志 9 种风格、散文漂移 | 统一 `event=<domain>.<action> key=value`（`7219cdf`…`389d431`） | 678 个带字面量调用点全部 `event=`；旧日志仍可分析 |
 | 临时 trace 哨兵 | 删除哨兵，基线回到 964 | bit-level 门禁已完成使命；golden 语料留在 `temp/` |
 | server 运行期终态失败退出码为 0 | 控制线程观察 Degraded / capture Fatal 时置失败，main 返回 1 | 与 client 对齐：脚本 `aqua_server_cli && ...` 能判出服务端失败 |
 | `slots_for_ms` 对下界也四舍五入 | 新增 `slots_for_ms_ceil`，起步 target 用它（容量仍四舍五入） | 11ms 在 5ms 槽上不再落到 10ms；Opus 5ms 槽的起步 target 10→15ms（历史） |
 | 自由文本日志值不转义 | 新增 `log_quote()`，所有 `key="..."` 的自由文本值统一转义 | 值内 `"`/`\` 不再破坏 k=v 解析 |
-| 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改诊断字段语义（v3 已删除扁平数组） |
+| 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改诊断字段语义（扁平数组已删除） |
 | `event=cli.playback_options` 来源恒 default | parser 显式置位 `prov.capacity` / `prov.startup_target` | 显式传参打印 `cli` |
 | 切换链末同步重试阻塞 ioc 最长 2s | 改为 500ms tick 驱动 `drive_pending_rollback()` | 事务期间 state=Switching；UDP/心跳不被阻塞；代价只剩恢复延迟 |
 | 跟随与错误恢复共享 10s/3 预算 | 拆成独立 `kFollowWindow/kMaxFollows` 与 `kRetryWindow/kMaxErrorRestarts` | 跟随耗尽只暂停跟随、不 Fatal；显式选择只重置 error/settle |
@@ -165,6 +165,6 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | loss 快攻导致 T 棘轮 | 删除 loss 驱动 rise，只保留 clean 窗用途 | loss 不抬 T；快攻由 desired gap 驱动，且有界/衰减/干净门控 |
 | `--server-ip` pin 地址时不校验控制面覆盖 | Core 启动期校验 | 不会出现“控制面通、数据面没人服务”的静默全拒 |
 | loss → clean 窗 → 漂移地板的间接路径（旧） | 地板只信任 30s 干净收敛档；raw `drift_ppm` 任何情况下不进地板 | valid 未收敛/random delay/reorder 恒用 400ppm 冷启界；loss 只重置收敛票，不再抬高地板 |
-| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | GUI v3（`settings_version=3`）持久化显式毫秒字段；v4（`settings_version=4`）网络预设与 Android 同名同值，旧 11 档按语义映射到 10 档 | v3 硬切旧槽/包周期与 `jb_adaptive=0` 语义；v4 将旧 50/100 ms 档归入公网，弱网/200/恶劣映射到 Android 对应档；三个播放开关继续保留；不涉及 C ABI/JNI/wire |
-| Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v3：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |
+| GUI 播放参数以槽/包周期覆盖、固定 target 只有旧布尔（原 §3 #18） | 已移除：`settings_version=1` 只持久化显式毫秒字段，旧槽/包周期键、旧布尔与旧档位映射全部删除 | 旧配置不迁移，按默认值启动；不涉及 C ABI/JNI/wire |
+| Android 以槽/包周期传播放参数、缺流协商与播放开关、诊断含大量无来源字段 | v1：C API/JNI 单一代际（一个 config + 5 组快照），App 全部毫秒；新增 codec/ptime/Opus 码率协商与掩盖/拼接/速率开关；删除旧槽迁移、stale `.so` 回退与 8 个旧解码器 | 旧偏好 `jb_*` / `config_version` 不再读取，升级回默认预设；C API 字段见 [configuration.md](configuration.md) §8 |
 | server `UdpTransport` 与 `State` 的 shared_ptr 环 | `State` 改为弱引用 transport，`UdpServer` 独占两条 transport 的强所有权 | 异步回调不再形成 `State → transport → State` 引用环；关闭/析构后由各自 shared_ptr 生命周期收口 |

@@ -39,6 +39,11 @@ add_test(NAME aqua_playout_preset_contract
             -DROOT=${CMAKE_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_playout_contract.cmake)
 
+add_test(NAME aqua_internal_version_contract
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_version_contract.cmake)
+
 if (AQUA_BUILD_GUI)
     add_executable(aqua_gui_log_encoding_tests
             gui_log_encoding_test.cpp
