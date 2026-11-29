@@ -174,8 +174,10 @@ void draw_log_panel(LogView& view)
         log_buffer().clear();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("清空面板里的缓冲（内存中最多 2000 行）。\n"
-                          "不影响已经「导出…」到磁盘的文件。");
+        // 容量可配（kLogCapacityMin..Max）：文案按当前生效值生成，不写死。
+        ImGui::SetTooltip("清空面板里的缓冲（内存中最多 %d 行）。\n"
+                          "不影响已经「导出…」到磁盘的文件。",
+            static_cast<int>(log_buffer().capacity()));
     }
 
     // ---- 日志列表 ----

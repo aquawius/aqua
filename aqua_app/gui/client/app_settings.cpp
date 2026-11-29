@@ -224,17 +224,19 @@ bool save_settings(UiState& s)
     appendf(text, "reconnect_delay=%d\n", s.reconnect_delay_s);
 
     appendf(text, "request_codec_index=%d\n", s.request_codec_index);
-    appendf(text, "request_packet_ms=%g\n", s.request_packet_ms);
+    // double 的 round-trip 精度：%g 只保证 6 位有效数字，保存/加载后值可能漂移；
+    // 统一 %.17g（对齐 server_settings.cpp 的同一做法）。
+    appendf(text, "request_packet_ms=%.17g\n", s.request_packet_ms);
     appendf(text, "request_opus_kbps=%d\n", s.request_opus_kbps);
 
     // 9 个显式毫秒播放参数（0/-1 是 core 的真实哨兵，不再表示"取默认"）。
     for (int i = 0; i < kPlayoutParamCount; ++i) {
-        appendf(text, "%s=%g\n", kPlayoutKeys[i], playout_param_get(s.playout_custom, i));
+        appendf(text, "%s=%.17g\n", kPlayoutKeys[i], playout_param_get(s.playout_custom, i));
     }
     appendf(text, "playout_rate_control=%d\n", s.playout_rate_control ? 1 : 0);
     appendf(text, "playout_concealment=%d\n", s.playout_concealment ? 1 : 0);
     appendf(text, "playout_splice=%d\n", s.playout_splice ? 1 : 0);
-    appendf(text, "endpoint_padding_periods=%g\n", s.endpoint_padding_periods);
+    appendf(text, "endpoint_padding_periods=%.17g\n", s.endpoint_padding_periods);
     appendf(text, "playback_buffer_frames=%d\n", s.playback_buffer_frames);
 
     appendf(text, "log_level=%d\n", s.log_min_level);

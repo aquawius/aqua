@@ -319,7 +319,8 @@ public:
         } else {
             SDL_UnsetEnvironmentVariable(environment_, name_.c_str());
         }
-        SDL_DestroyEnvironment(environment_);
+        // 不调用 SDL_DestroyEnvironment：environment_ 是进程全局共享环境
+        // （SDL_GetEnvironment），销毁会殃及后续用例与 SDL 自身，这里只恢复键值。
     }
 
 private:

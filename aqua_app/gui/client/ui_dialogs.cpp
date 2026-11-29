@@ -7,6 +7,7 @@
 #include "ui_layout.h"
 #include "ui_state.h"
 
+#include <aqua/config/playout_config.h>
 #include <aqua_app/cli/cli_version.h>
 
 #include <imgui.h>
@@ -541,14 +542,15 @@ void draw_advanced_tab(UiState& s)
         const double cap_ms = effective.capacity_ms;
         const double fixed_ms = effective.fixed_target_ms;
         const double floor_ms = effective.floor_target_ms;
-        const double limit_ms = cap_ms - 20.0;
+        const double limit_ms = cap_ms - aqua::config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS;
         if (fixed_ms > 0.0 && floor_ms > 0.0) {
             ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
             ImGui::TextWrapped("「固定目标」与「手工硬下限」互斥：固定模式不评估 floor，二者只能开一个。");
             ImGui::PopStyleColor();
         }
         if (fixed_ms > 0.0) {
-            ImGui::TextDisabled("固定目标上限：容量 %g ms 减去 20 ms，得到 %g ms。", cap_ms, limit_ms);
+            ImGui::TextDisabled("固定目标上限：容量 %g ms 减去 %g ms，得到 %g ms。", cap_ms,
+                aqua::config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS, limit_ms);
             if (!(fixed_ms < limit_ms)) {
                 ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
                 ImGui::TextWrapped("固定目标 %g ms 必须严格小于 %g ms。", fixed_ms, limit_ms);
@@ -556,7 +558,8 @@ void draw_advanced_tab(UiState& s)
             }
         }
         if (floor_ms > 0.0) {
-            ImGui::TextDisabled("手工硬下限上限：容量 %g ms 减去 20 ms，得到 %g ms。", cap_ms, limit_ms);
+            ImGui::TextDisabled("手工硬下限上限：容量 %g ms 减去 %g ms，得到 %g ms。", cap_ms,
+                aqua::config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS, limit_ms);
             if (!(floor_ms < limit_ms)) {
                 ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
                 ImGui::TextWrapped("手工硬下限 %g ms 必须严格小于 %g ms。", floor_ms, limit_ms);

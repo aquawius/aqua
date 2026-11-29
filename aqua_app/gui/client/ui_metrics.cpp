@@ -8,6 +8,7 @@
 #include <aqua/audio/playback/playback_state.h>
 #include <aqua/audio/playback/playout/playout_policy.h>
 #include <aqua/audio/playback/playout/playout_types.h>
+#include <aqua/audio/playback/playout/rate_actuator.h>
 #include <aqua/audio/playback/playout/source_clock_tracker.h>
 #include <aqua/config/network_config.h>
 
@@ -536,10 +537,11 @@ void draw_stats_tab(const UiState& s)
         }
     };
     const auto rate_state_text = [](std::uint32_t state) -> const char* {
-        switch (state) {
-        case 1:  return "冻结";
-        case 2:  return "复位";
-        default: return "正常";
+        switch (static_cast<aqua::audio::RateLoopState>(state)) {
+        case aqua::audio::RateLoopState::Freeze: return "冻结";
+        case aqua::audio::RateLoopState::Reset:  return "复位";
+        case aqua::audio::RateLoopState::Normal:
+        default:                                 return "正常";
         }
     };
     const auto stream_backend_text = [](aqua::audio::AudioStreamInfo::Backend backend) -> const char* {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <string>
 
 namespace aqua::gui {
@@ -60,11 +61,19 @@ const PlayoutPresetRow& preset_row(int index)
 
 // 参数规格表（定义见 playout_presets.h 的 PlayoutParamSpec）。
 // 文案对齐 core 注释与 CLI help；改语义时三处一起改。
-constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
-    { "缓冲容量", "ms",
-      "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
-      "自动 target 的运行期上限是 T_max，取 capacity − ceil(20ms / ptime)。\n"
-      "容量按会话 ptime 换算成槽后必须落在 4..1024 槽；毫秒口径与 ptime 解耦。",
+// headroom 数值引用 core 常量并格式化进文案：core 改值后 GUI 文案/数值不漂移；
+// 依赖运行期 std::format，表本体因此是 const 而非 constexpr。
+const std::string kCapacityDesc = std::format(
+    "环形缓冲的「容量」（吸收抖动与断流的本钱），不等于实际延迟；\n"
+    "自动 target 的运行期上限是 T_max，取 capacity − ceil({:g}ms / ptime)。\n"
+    "容量按会话 ptime 换算成槽后必须落在 4..1024 槽；毫秒口径与 ptime 解耦。",
+    aqua::config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS);
+const std::string kFixedTargetDesc = std::format(
+    "0 表示 自适应。>0 表示 固定 target：关闭全部自适应评估，按该毫秒值起步并保持。\n"
+    "必须小于「容量 − {:g} ms」；固定模式下「起步目标」不参与。",
+    aqua::config::PLAYOUT_DEFAULT_TARGET_HEADROOM_MS);
+const PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
+    { "缓冲容量", "ms", kCapacityDesc.c_str(),
       kPlayoutDefaultCapacityMs, 1.0, 2000.0, true },
     { "起步目标", "ms",
       "开播时 target 至少抬到这里（再与会话几何地板取大）。\n"
@@ -82,9 +91,7 @@ constexpr PlayoutParamSpec kParamSpecs[kPlayoutParamCount] = {
       "到达间隔超过该值判为断流，该间隙不计入 J。\n"
       "-1 表示 自动（max(5 × 包时长, 15 ms)）；0 表示 关检测；>0 表示 精确毫秒门。",
       kPlayoutDefaultStallThresholdMs, -1.0, 300.0, true },
-    { "固定目标", "ms",
-      "0 表示 自适应。>0 表示 固定 target：关闭全部自适应评估，按该毫秒值起步并保持。\n"
-      "必须小于「容量 − 20 ms」；固定模式下「起步目标」不参与。",
+    { "固定目标", "ms", kFixedTargetDesc.c_str(),
       kPlayoutDefaultFixedTargetMs, 0.0, 1000.0, true },
     { "手工硬下限", "ms",
       "仅 u64 生产路径的持续 target 硬下限；0 表示 关闭。\n"

@@ -1220,7 +1220,7 @@ void draw_sessions(const ServerUiState& s)
                 ImGui::TableNextColumn();
                 const std::string stream = session_stream_summary(row);
                 if (!row.stream_known) {
-                    ImGui::TextDisabled(kDash);
+                    ImGui::TextDisabled("%s", kDash);
                 } else {
                     ImGui::TextUnformatted(stream.c_str());
                 }
@@ -2082,9 +2082,6 @@ void draw_advanced_tab(ServerUiState& s)
     const std::uint32_t timeout_step_fast = 1000;
     ImGui::InputScalar("##session_timeout_ms", ImGuiDataType_U32, &s.session_timeout_ms,
         &timeout_step, &timeout_step_fast, "%u");
-    if (s.session_timeout_ms == 0) {
-        s.session_timeout_ms = 1;
-    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("客户端多久没有控制面 Keepalive 就判为掉线。\n"
                           "应明显大于客户端 1s 的 Keepalive 间隔。");
@@ -2100,9 +2097,6 @@ void draw_advanced_tab(ServerUiState& s)
     const std::uint32_t reap_step_fast = 100;
     ImGui::InputScalar("##session_reap_interval_ms", ImGuiDataType_U32,
         &s.session_reap_interval_ms, &reap_step, &reap_step_fast, "%u");
-    if (s.session_reap_interval_ms == 0) {
-        s.session_reap_interval_ms = 1;
-    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("多久扫描一次超时会话。只影响清理的及时性，不影响音频路径。\n"
                           "建议不大于「会话超时」，否则死会话会多留一段时间。");
