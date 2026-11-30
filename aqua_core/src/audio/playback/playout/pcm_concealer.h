@@ -38,6 +38,11 @@ namespace aqua::audio {
 // 只衰减不放大（clamp 到 [0.5, 1.0]；静音门内保持 1.0）。
 namespace {
 
+int silence_byte_value(std::byte value) noexcept
+{
+    return static_cast<int>(std::to_integer<unsigned int>(value));
+}
+
 constexpr double kPcmHistoryMs = config::PLAYOUT_PCM_HISTORY_MS;
 constexpr double kPcmTemplateMs = config::PLAYOUT_PCM_TEMPLATE_MS; // 重播模板 = 最近 10ms
 constexpr double kPcmExponentialMs = config::PLAYOUT_PCM_EXPONENTIAL_MS; // 2^(-0.5·t/10ms)
