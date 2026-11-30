@@ -408,8 +408,10 @@ private:
     std::atomic<std::uint32_t> switch_seq_ { 0 };
 
     // 设备丢失重试窗口（仅控制线程访问，与生命周期方法同线程串行）：
-    // 错误驱动 restart 与内部自动跟随（tick/快照/自动切回）在窗口内合计
-    // 最多 kMaxErrorRestarts 次；用户显式 set_playback_device 重置窗口。
+    // **错误驱动 restart**（含 settle 耗尽后的降级重试）与**钉住设备回归的
+    // 自动切回**在窗口内合计最多 kMaxErrorRestarts 次；用户显式
+    // set_playback_device 重置窗口。默认设备跟随不在此列——它有下面那套
+    // 独立额度（旧注释写成"跟随也共享"，与实现相反，已按代码修正）。
     static constexpr auto kRetryWindow = config::PLAYBACK_RETRY_WINDOW;
     static constexpr unsigned kMaxErrorRestarts = config::PLAYBACK_MAX_ERROR_RESTARTS;
     std::chrono::steady_clock::time_point window_start_

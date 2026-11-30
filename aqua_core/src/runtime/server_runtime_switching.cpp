@@ -31,13 +31,17 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
         return;
     }
 
-    // 触发源白名单（doc/devices_and_switching.md §5.3）：仅 DeviceDisconnected
+    // 触发源白名单（doc/devices_and_switching.md §5.3）：仅"设备丢失"类错误
     // 驱动切换——记录待处理标志，restart 由 service_capture_switching
     // （CLI 专用 control 线程）执行；本回调运行在 backend event 线程，
     // stop/join/start 不得在此执行。设备错误不再迁移 Degraded（纯 capture
     // 设备错误不误杀会话）。禁止用 silence/low energy 等音频特征推断设备
     // 失效——"活着但无声"是 loopback 合法稳态。
-    if (error == audio::AudioError::DeviceDisconnected) {
+    //
+    // 判据用 event.is_device_loss()（Disconnected / Unavailable / NotFound），
+    // 与客户端 on_playback_event 同一集合：两端对"什么算设备丢失"必须一致，
+    // 否则同一个后端错误在 server 走 Degraded、在 client 走恢复。
+    if (event.is_device_loss()) {
         capture_device_error_pending_.store(true, std::memory_order_release);
         log_warn_fmt("event=server.capture_error error={} recovery=switch_pending",
             audio::audio_error_name(error));
