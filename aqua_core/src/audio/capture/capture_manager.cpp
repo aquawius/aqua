@@ -487,11 +487,15 @@ bool CaptureManager::tick() noexcept
         // "retry budget exhausted on default-device follow" 之后 server 退出。
         //
         // 新语义：跟随限速触发 = **这次不跟了**，会话继续跑在当前设备上；
-        // 窗口重置，等用户真正切到可用设备时下一个窗口还能跟上。
+        // 预算保持已耗尽状态，等本窗口自然过期（consume_restart_budget 在
+        // 下一个 10s 窗口清零）后再给 3 次机会。
+        //
+        // 不要在这里重置窗口：window_start_ = now + 计数清零会让下一拍 tick
+        // 立刻又拿到 3 次额度，于是“默认设备打不开 + 回滚到旧设备成功”的
+        // 组合会变成每 500ms 一次 stop/start 的自持循环（旧的限速根本不生效，
+        // 只是把 10s/3 摊成了 2s/3）。
         last_switch_result_.store(
             SwitchResult { SwitchOutcome::RolledBack, AudioError::BackendFailed }, std::memory_order_release);
-        auto_restarts_in_window_ = 0;
-        window_start_ = std::chrono::steady_clock::now();
         log_warn("event=capture.follow_rate_limited action=stay");
         return false;
     }
