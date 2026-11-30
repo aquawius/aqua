@@ -3,12 +3,14 @@
 #include "app_style.h"
 #include "ui_demo.h"
 #include "ui_state.h"
+#include "ui_strings.h"
 
 #include <imgui.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <string>
 
 // 遥测面板：连接页的下半屏（连接卡片之下，吃满剩余高度）。
@@ -139,11 +141,12 @@ void draw_buffer_card(const TelemetryState& v, UiState& s, ImVec2 p0, ImVec2 siz
 
     // ---- 标题行：左"缓冲"，右警戒线图例（虚线色标 + 文字，红色 = 与水里的虚线同色）
     const float title_y = inner_t;
-    dl->AddText(ImVec2(inner_l, title_y), ImGui::GetColorU32(ImGuiCol_Text), "缓冲");
+    dl->AddText(ImVec2(inner_l, title_y), ImGui::GetColorU32(ImGuiCol_Text),
+        ui_text(UiStringId::TelemetryBufferTitle).data());
     {
         ImVec4 warn = semantic_error();
         warn.w = 0.85f;
-        const char* legend = "警戒 12 %";
+        const char* legend = ui_text(UiStringId::TelemetryBufferLegend).data();
         const float legend_w = ImGui::CalcTextSize(legend).x;
         const float swatch_w = 14.0f * k;
         const float right = inner_r;
@@ -221,7 +224,7 @@ void draw_buffer_card(const TelemetryState& v, UiState& s, ImVec2 p0, ImVec2 siz
     std::snprintf(span_text, sizeof(span_text),
         (shown_span < 9.95f) ? "-%.1f s" : "-%.0f s", shown_span);
     dl->AddText(ImVec2(g0.x, cap_y), dim, span_text);
-    const char* now_text = "现在";
+    const char* now_text = ui_text(UiStringId::TelemetryNow).data();
     dl->AddText(ImVec2(g1.x - ImGui::CalcTextSize(now_text).x, cap_y), dim, now_text);
 
     if (v.count < 2) {
@@ -302,7 +305,8 @@ void draw_link_card(const UiState& s, ImVec2 p0, ImVec2 size, float k)
     // 标题行："链路"。与左卡标题同一基线、同一颜色。
     // 注：卡片标题叫"链路"，但内容不限于链路——心跳存活、播放状态、收发量都属于
     // "不看曲线也要随时可见"的东西（用户 2026-10-18：这张卡是面板的第二个信息位）。
-    dl->AddText(ImVec2(inner_l, inner_t), ImGui::GetColorU32(ImGuiCol_Text), "链路");
+    dl->AddText(ImVec2(inner_l, inner_t), ImGui::GetColorU32(ImGuiCol_Text),
+        ui_text(UiStringId::TelemetryLinkTitle).data());
 
     // 行序 = 重要度：抖动 / 缺口率 / 到达速率 / 心跳 / 播放状态是判断"链路还在不在、
     // 有没有拖后腿"的必需品；乱序·迟到与收发量是明细（统计页都有完整一份）。
@@ -435,14 +439,14 @@ void draw_format_row(UiState& s)
 
     // 行内既有文字又有按钮：文字按 frame 高度居中，否则会比按钮高一截（贴顶）。
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("音频格式");
+    ImGui::TextDisabled(ui_text(UiStringId::TelemetryFormatTitle).data());
     const ImGuiStyle& st = ImGui::GetStyle();
     // SameLine 收窗口内坐标：标签右缘 = 上一件 item 的**屏幕右缘** - 窗口原点。
     // 不能用 GetCursorPosX()——提交完文本后光标已经在新一行的行首了。
     const float value_x = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x
         + 14.0f; // 标签与格式串之间留 14px：贴太近会读成"音频格式48 kHz…"（用户 2026-10-19）
 
-    const char* entry = "统计…";
+    const char* entry = ui_text(UiStringId::MenuStats).data();
     const float entry_w = ImGui::CalcTextSize(entry).x + st.FramePadding.x * 2.0f;
     const float entry_x = ImGui::GetWindowContentRegionMax().x - entry_w;
     const float avail = entry_x - value_x - st.ItemSpacing.x * 2.0f;
@@ -486,9 +490,8 @@ void draw_format_row(UiState& s)
             ImGui::PopClipRect();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("音频格式：编码 / 采样率 / 声道 / 编码输入 / 码率 / 每包时长\n%s\n"
-                              "由服务器在连接应答里通告，本次会话内不变。",
-                full.c_str());
+            ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::TelemetryFormatTooltip),
+                std::make_format_args(full)).c_str());
         }
     }
 
@@ -498,7 +501,7 @@ void draw_format_row(UiState& s)
         s.show_settings = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("打开设置 → 统计（全部指标口径与 core 诊断明细）");
+        ImGui::SetTooltip("%s", ui_text(UiStringId::TelemetryStatsTooltip).data());
     }
 }
 
@@ -591,13 +594,13 @@ void draw_telemetry_panel(UiState& s)
     const float buffer_w = std::max(total_w - gap - side_w, 160.0f * k);
 
     // 曲线没有数据时卡里居中显示的那句话（按阶段给，卡片几何不变）。
-    const char* empty_hint = "等待第一帧诊断数据…";
+    const char* empty_hint = ui_text(UiStringId::TelemetryEmptyWait).data();
     switch (s.phase) {
-    case UiPhase::Idle:          empty_hint = "连接后开始绘制"; break;
-    case UiPhase::Connecting:    empty_hint = "正在连接…"; break;
-    case UiPhase::Reconnecting:  empty_hint = "正在重连…"; break;
-    case UiPhase::Disconnecting: empty_hint = "正在断开…"; break;
-    case UiPhase::Failed:        empty_hint = "连接失败，原因见底部状态栏"; break;
+    case UiPhase::Idle:          empty_hint = ui_text(UiStringId::TelemetryEmptyIdle).data(); break;
+    case UiPhase::Connecting:    empty_hint = ui_text(UiStringId::TelemetryEmptyConnecting).data(); break;
+    case UiPhase::Reconnecting:  empty_hint = ui_text(UiStringId::TelemetryEmptyReconnecting).data(); break;
+    case UiPhase::Disconnecting: empty_hint = ui_text(UiStringId::TelemetryEmptyDisconnecting).data(); break;
+    case UiPhase::Failed:        empty_hint = ui_text(UiStringId::TelemetryEmptyFailed).data(); break;
     case UiPhase::Connected:
     default:                     break;
     }

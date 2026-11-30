@@ -23,7 +23,7 @@ struct LogView {
     ImFont* mono_font = nullptr;   // 等宽字体；空 = 用当前字体
     std::string export_dir;        // 导出目录（带尾分隔符）；空 = 不可导出
     const char* export_prefix = "aqua"; // 导出文件名：<prefix>-YYYYMMDD-HHMMSS.log
-    const char* empty_hint = "（暂无日志）";
+    const char* empty_hint = nullptr; // 空 = 面板回退目录文案 LogPanelEmptyHint
 };
 
 // 一行日志的渲染文本：面板显示与剪贴板共用同一格式

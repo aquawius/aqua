@@ -5,10 +5,12 @@
 #include "ui_layout.h"
 #include "ui_panels.h"
 #include "ui_state.h"
+#include "ui_strings.h"
 
 #include <imgui.h>
 
 #include <cstdio>
+#include <format>
 #include <string>
 
 namespace aqua::gui {
@@ -17,13 +19,13 @@ namespace {
 const char* phase_text(UiPhase phase)
 {
     switch (phase) {
-    case UiPhase::Connecting:    return "连接中…";
-    case UiPhase::Connected:     return "已连接";
-    case UiPhase::Disconnecting: return "断开中…";
-    case UiPhase::Reconnecting:  return "重连中…";
-    case UiPhase::Failed:        return "连接失败";
+    case UiPhase::Connecting:    return ui_text(UiStringId::PhaseConnecting).data();
+    case UiPhase::Connected:     return ui_text(UiStringId::PhaseConnected).data();
+    case UiPhase::Disconnecting: return ui_text(UiStringId::PhaseDisconnecting).data();
+    case UiPhase::Reconnecting:  return ui_text(UiStringId::PhaseReconnecting).data();
+    case UiPhase::Failed:        return ui_text(UiStringId::PhaseFailed).data();
     case UiPhase::Idle:
-    default:                     return "未连接";
+    default:                     return ui_text(UiStringId::PhaseIdle).data();
     }
 }
 
@@ -68,7 +70,7 @@ void draw_status_bar(const UiState& s)
     // 演示模式给标记而不是跑秒——那里的"会话"是拟真的，跑秒没有意义。
     std::string right;
     if (s.demo) {
-        right = "演示模式";
+        right = ui_text(UiStringId::StatusDemo);
     } else if (s.phase == UiPhase::Connected) {
         right = format_duration(ImGui::GetTime() - s.connected_at);
     }
@@ -80,23 +82,26 @@ void draw_status_bar(const UiState& s)
     // 说明在做什么，再拼一遍 phase_text 就成了"连接失败 / 连接失败: …"。
     std::string left;
     if (s.phase == UiPhase::Connected) {
-        const std::string control = "已连接 / 控制 " + std::string(s.server_ip) + ":" + s.server_port;
+        const std::string ip = s.server_ip;
+        const std::string port = s.server_port;
+        const std::string control = std::vformat(ui_text(UiStringId::StatusConnectedControl),
+            std::make_format_args(ip, port));
         std::string full = control;
         if (!s.session.data_plane.empty()) {
-            full += " / 数据 " + s.session.data_plane;
+            const std::string data_plane = s.session.data_plane;
+            full += std::vformat(ui_text(UiStringId::StatusDataPlane),
+                std::make_format_args(data_plane));
         }
         std::string with_session = full;
         if (s.session.session_id != 0) {
-            char sid[24];
-            std::snprintf(sid, sizeof(sid), " / 会话 0x%08X",
-                static_cast<unsigned>(s.session.session_id));
-            with_session += sid;
+            const auto session_id = static_cast<unsigned>(s.session.session_id);
+            with_session += std::vformat(ui_text(UiStringId::StatusSession),
+                std::make_format_args(session_id));
         }
         // 协商结果：这条客户端被放在哪条流上、实际打包多长。同配置的两个客户端
         // 会显示同一个 stream/ssrc——排障时一眼能看出"共享一条流"。
         if (s.session.stream_id != 0) {
-            // 用整数算术拼两位小数：这条路径不引入 <format>，也不想再跟 snprintf 的
-            // 变参诊断纠缠（同一文件里它把两个实参当成了一个）。
+            // 用整数算术拼两位小数（避免浮点格式化差异）；整行模板走目录 + vformat。
             const auto hundredths = static_cast<long long>(s.session.packet_ms * 100.0 + 0.5);
             std::string dur = std::to_string(hundredths / 100) + ".";
             const auto frac = hundredths % 100;
@@ -104,7 +109,9 @@ void draw_status_bar(const UiState& s)
                 dur += "0";
             }
             dur += std::to_string(frac);
-            with_session += " / 流 #" + std::to_string(s.session.stream_id) + " " + dur + " ms";
+            const auto stream_id = s.session.stream_id;
+            with_session += std::vformat(ui_text(UiStringId::StatusStream),
+                std::make_format_args(stream_id, dur));
         }
         // 可用宽度：内容右缘 - 当前行起点 - 右段 - 间隔。
         const float avail = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX()
@@ -176,13 +183,13 @@ void draw_page_tabs(UiState& s)
     if (ImGui::BeginTabBar("##pages")) {
         const ImGuiTabItemFlags connect_flags = (request == 0) ? ImGuiTabItemFlags_SetSelected : 0;
         const ImGuiTabItemFlags log_flags = (request == 1) ? ImGuiTabItemFlags_SetSelected : 0;
-        if (ImGui::BeginTabItem("连接", nullptr, connect_flags)) {
+        if (ImGui::BeginTabItem(ui_text(UiStringId::TabConnect).data(), nullptr, connect_flags)) {
             // 上半：连接卡片（AutoResizeY，自然高度）；下半：遥测面板吃满剩余。
             draw_connection_card(s);
             draw_telemetry_panel(s);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("运行日志", nullptr, log_flags)) {
+        if (ImGui::BeginTabItem(ui_text(UiStringId::TabLogs).data(), nullptr, log_flags)) {
             draw_log_panel(s);
             ImGui::EndTabItem();
         }

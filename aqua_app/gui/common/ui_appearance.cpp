@@ -9,6 +9,8 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <format>
+#include <string>
 
 namespace aqua::gui {
 
@@ -138,13 +140,13 @@ void draw_appearance_controls(AppearancePrefs& prefs, float dpi_scale, float ren
         ImGui::SetTooltip("%s", text(refresh_rate_tooltip));
     }
     {
-        char fps_text[32];
-        std::snprintf(fps_text, sizeof(fps_text), "当前 %d fps",
-            static_cast<int>(render_fps + 0.5f));
-        same_line_right(ImGui::CalcTextSize(fps_text).x);
-        ImGui::TextDisabled("%s", fps_text);
+        const int fps_int = static_cast<int>(render_fps + 0.5f);
+        const std::string fps_text = std::vformat(ui_text(UiStringId::AppearanceCurrentFps),
+            std::make_format_args(fps_int));
+        same_line_right(ImGui::CalcTextSize(fps_text.c_str()).x);
+        ImGui::TextDisabled("%s", fps_text.c_str());
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("最近 0.5 秒的实际渲染帧率（含静止降频）。");
+            ImGui::SetTooltip("%s", ui_text(UiStringId::AppearanceFpsTooltip).data());
         }
     }
 

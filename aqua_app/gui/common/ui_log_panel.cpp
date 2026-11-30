@@ -2,6 +2,7 @@
 
 #include "app_style.h"
 #include "ui_layout.h"
+#include "ui_strings.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -202,7 +203,7 @@ void draw_log_panel(LogView& view)
         view.min_level = kLogError;
     }
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("级别");
+    ImGui::TextUnformatted(ui_text(UiStringId::LogPanelLevelLabel).data());
     ImGui::SameLine();
     ImGui::SetNextItemWidth(96.0f);
     if (ImGui::BeginCombo("##log_level", kLevelNames[view.min_level - kGuiMinLogLevel])) {
@@ -218,40 +219,37 @@ void draw_log_panel(LogView& view)
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("低于此级别的日志不显示。\n"
-                          "它同时驱动 core 的日志级别；GUI 最低 Debug，\n"
-                          "逐包 trace 只在 CLI（--log-level trace）里提供。");
+        ImGui::SetTooltip("%s", ui_text(UiStringId::LogPanelLevelTooltip).data());
     }
     ImGui::SameLine(0.0f, 18.0f);
-    ImGui::Checkbox("自动滚动", &view.autoscroll);
+    ImGui::Checkbox(ui_text(UiStringId::LogPanelAutoscroll).data(), &view.autoscroll);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("跟随尾部：有新日志且你正停在底部时才自动滚到底。\n"
-                          "手动向上滚会暂停跟随（不再被拽回去），滚回底部即恢复。");
+        ImGui::SetTooltip("%s", ui_text(UiStringId::LogPanelAutoscrollTooltip).data());
     }
 
     // 右侧：导出… + 清空（右对齐，与工具栏同一行；导出在左、清空贴右缘）。
     const ImGuiStyle& st = ImGui::GetStyle();
-    const float cw = ImGui::CalcTextSize("清空").x + st.FramePadding.x * 2.0f;
-    const float ew = ImGui::CalcTextSize("导出…").x + st.FramePadding.x * 2.0f;
+    const float cw = ImGui::CalcTextSize(ui_text(UiStringId::LogPanelClear).data()).x + st.FramePadding.x * 2.0f;
+    const float ew = ImGui::CalcTextSize(ui_text(UiStringId::LogPanelExport).data()).x + st.FramePadding.x * 2.0f;
     same_line_right(cw + st.ItemSpacing.x + ew);
-    if (ImGui::Button("导出…")) {
+    if (ImGui::Button(ui_text(UiStringId::LogPanelExport).data())) {
         export_log(view);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("把当前日志缓冲写入用户数据目录下的\n"
-                          "%s-YYYYMMDD-HHMMSS.log（CLI 的 --log-file）。",
-            view.export_prefix != nullptr ? view.export_prefix : "aqua");
+        const std::string prefix = (view.export_prefix != nullptr ? view.export_prefix : "aqua");
+        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelExportTooltip),
+            std::make_format_args(prefix)).c_str());
     }
     ImGui::SameLine(0.0f, st.ItemSpacing.x);
-    if (ImGui::Button("清空")) {
+    if (ImGui::Button(ui_text(UiStringId::LogPanelClear).data())) {
         log_buffer().clear();
         log_panel_state().selection.clear(); // 序号全部失效，选择不能留
     }
     if (ImGui::IsItemHovered()) {
         // 容量可配（kLogCapacityMin..Max）：文案按当前生效值生成，不写死。
-        ImGui::SetTooltip("清空面板里的缓冲（内存中最多 %d 行）。\n"
-                          "不影响已经「导出…」到磁盘的文件。",
-            static_cast<int>(log_buffer().capacity()));
+        const int cap = static_cast<int>(log_buffer().capacity());
+        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelClearTooltip),
+            std::make_format_args(cap)).c_str());
     }
 
     // ---- 日志列表 ----
@@ -279,7 +277,8 @@ void draw_log_panel(LogView& view)
             ImGuiChildFlags_AlwaysUseWindowPadding)) {
         ImGui::PushFont(view.mono_font, static_cast<float>(view.font_size));
         if (visible_count == 0) {
-            ImGui::TextDisabled("%s", view.empty_hint != nullptr ? view.empty_hint : "（暂无日志）");
+            ImGui::TextDisabled("%s", view.empty_hint != nullptr
+                ? view.empty_hint : ui_text(UiStringId::LogPanelEmptyHint).data());
         } else {
             // 只画视口里的行：2000 行缓冲也只提交几十个 Text，而且**只拷这几十行**
             // （下标在 collect_indices 里一次扫完，字符串拷贝按需）。
@@ -362,17 +361,19 @@ void draw_log_panel(LogView& view)
         }
         if (ImGui::BeginPopup("##log_ctx")) {
             const bool has_sel = !state.selection.empty();
-            if (ImGui::MenuItem("复制选中行", nullptr, false, has_sel)) {
+            if (ImGui::MenuItem(ui_text(UiStringId::LogPanelCopySelected).data(), nullptr, false, has_sel)) {
                 const int copied = copy_sequence_range(log, state.indices,
                     state.selection.begin(), state.selection.end());
                 log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
             }
-            if (ImGui::MenuItem(std::format("复制全部过滤行（{}）", visible_count).c_str(),
+            const int shown = visible_count;
+            if (ImGui::MenuItem(std::vformat(ui_text(UiStringId::LogPanelCopyAll),
+                    std::make_format_args(shown)).c_str(),
                     nullptr, false, visible_count > 0)) {
                 const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
                 log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
             }
-            if (ImGui::MenuItem("清除选择", nullptr, false, has_sel)) {
+            if (ImGui::MenuItem(ui_text(UiStringId::LogPanelClearSelection).data(), nullptr, false, has_sel)) {
                 state.selection.clear();
             }
             ImGui::EndPopup();

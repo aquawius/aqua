@@ -10,6 +10,7 @@
 #include "app_settings.h"
 #include "ui_log_panel.h"
 #include "ui_state.h"
+#include "ui_strings.h"
 
 namespace aqua::gui {
 
@@ -22,7 +23,7 @@ void draw_log_panel(UiState& s)
     view.mono_font = s.font_mono;
     view.export_dir = data_dir();
     view.export_prefix = "aqua-client";
-    view.empty_hint = "（暂无日志：连接服务器后这里会实时输出 core 的日志）";
+    view.empty_hint = ui_text(UiStringId::ClientLogEmptyHint).data();
 
     draw_log_panel(view);
 

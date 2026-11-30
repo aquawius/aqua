@@ -2,6 +2,7 @@
 
 #include "ui_main.h"
 #include "ui_state.h"
+#include "ui_strings.h"
 
 #include <imgui.h>
 
@@ -18,46 +19,46 @@ void draw_menu_bar(UiState& s)
     if (!ImGui::BeginMainMenuBar()) {
         return;
     }
-    if (ImGui::BeginMenu("文件")) {
+    if (ImGui::BeginMenu(ui_text(UiStringId::MenuFile).data())) {
         const bool can_connect = (s.phase == UiPhase::Idle || s.phase == UiPhase::Failed);
-        if (ImGui::MenuItem("连接", nullptr, false, can_connect)) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuConnect).data(), nullptr, false, can_connect)) {
             toggle_connection(s);
         }
         // 断开对"已连接 / 连接中 / 重连中"都可用：后两者等于"取消"。
         // 曾经只允许 Connected —— 重连一个不可达的地址时，菜单里也没有出路。
         const bool can_disconnect = (s.phase == UiPhase::Connected
             || s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting);
-        if (ImGui::MenuItem("断开", nullptr, false, can_disconnect)) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuDisconnect).data(), nullptr, false, can_disconnect)) {
             toggle_connection(s);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("退出")) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuQuit).data())) {
             s.quit_requested = true;
         }
         ImGui::EndMenu();
     }
     // 四个入口都打开同一个设置框，只是落在不同 tab（settings_tab 请求位）。
-    if (ImGui::BeginMenu("设置")) {
-        if (ImGui::MenuItem("外观设置…")) {
+    if (ImGui::BeginMenu(ui_text(UiStringId::MenuSettings).data())) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuAppearance).data())) {
             s.settings_tab = kSettingsAppearance;
             s.show_settings = true;
         }
-        if (ImGui::MenuItem("连接设置…")) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuConnectionSettings).data())) {
             s.settings_tab = kSettingsConnection;
             s.show_settings = true;
         }
-        if (ImGui::MenuItem("统计…")) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuStats).data())) {
             s.settings_tab = kSettingsStats;
             s.show_settings = true;
         }
-        if (ImGui::MenuItem("高级设置…")) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuAdvanced).data())) {
             s.settings_tab = kSettingsAdvanced;
             s.show_settings = true;
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("帮助")) {
-        if (ImGui::MenuItem("关于 Aqua Client")) {
+    if (ImGui::BeginMenu(ui_text(UiStringId::MenuHelp).data())) {
+        if (ImGui::MenuItem(ui_text(UiStringId::MenuAbout).data())) {
             s.show_about = true;
         }
         ImGui::EndMenu();
