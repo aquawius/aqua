@@ -147,6 +147,7 @@ if (AQUA_BUILD_SERVER_CORE)
             src/runtime/audio_network_dispatcher.cpp
             src/runtime/server_runtime_config.cpp
             src/runtime/server_runtime.cpp
+            src/runtime/server_runtime_diagnostics.cpp
     )
     if (WIN32)
         target_sources(aqua_server_core PRIVATE
@@ -174,6 +175,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/playback/playout/stream_resampler.cpp
             src/runtime/client_runtime_config.cpp
             src/runtime/client_runtime.cpp
+            src/runtime/client_runtime_diagnostics.cpp
     )
     if (WIN32)
         target_sources(aqua_client_core PRIVATE
