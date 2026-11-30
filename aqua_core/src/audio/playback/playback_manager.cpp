@@ -330,7 +330,7 @@ std::optional<AudioDeviceId> PlaybackManager::previous_active_device() const noe
 }
 
 std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
-    std::optional<AudioDeviceId> target) noexcept
+    std::optional<AudioDeviceId> target, bool settle_degrade) noexcept
 {
     // 事务耗时（诊断）：stop + 候选链 + start 的墙钟总时长。
     const auto switch_started = std::chrono::steady_clock::now();
@@ -411,27 +411,35 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
             audio_error_name(last_error));
     }
 
-    // ---- 链末兜底：重试刚关闭的上一设备（仅瞬时失败）----
+    // ---- 链末兜底：重试同一目标（仅瞬时失败）----
     // 见本文件顶部 kSwitchRetry* 的说明：这是"换设备别把整条连接带崩"的
-    // 最后一道保险。回到上一设备 = RolledBack（会话继续），回不去才 Fatal。
+    // 最后一道保险。回到上一设备 = RolledBack，落回系统默认 = FellBackToSystem
+    // （会话继续），两者都回不去才 Fatal。
     //
-    // 只对**显式 target** 的事务生效：nullopt（自动跟随 / 用户跟随）的语义是
-    // "旧设备正是要离开的那个"，回滚它只会延迟失败并引发横跳（§5），那条路径
-    // 保持"单候选直达、失败即 Fatal"。
-    if (target.has_value() && previous.has_value()
-        && is_transient_switch_error(last_error)) {
-        // tick pacing：这里**不再 sleep**。挂起 pending rollback，由
+    // 只对两类事务生效：
+    //   · 显式 target：回滚到 previous（§5 的链末兜底）；
+    //   · settle 降级（target = nullopt 且上一拍刚从 settle 预算降级）：重试
+    //     系统默认。普通跟随（自动跟随 / 用户跟随）不在此列——它的语义是
+    //     "旧设备正是要离开的那个"，回滚只会延迟失败并引发横跳（§5），保持
+    //     "单候选直达、失败即 Fatal"。
+    const bool retry_previous = target.has_value() && previous.has_value();
+    const bool retry_degrade_target = !target.has_value() && settle_degrade;
+    if ((retry_previous || retry_degrade_target) && is_transient_switch_error(last_error)) {
+        // tick pacing：这里**不再 sleep**。挂起 pending retry，由
         // tick()（500ms supervision）按 next_attempt_at 分次驱动。state_ 保持
         // Switching（旧流已停、新流未成）：silent-death 兜底（Running &&
         // !is_running）不会触发，on_playback_event 的 Switching gate 也不派发
         // 恢复——重试的驱动权唯一归属 tick，不会双重尝试。入口打一行 info，
         // 否则日志上表现为"switch begin 之后长时间沉默然后突然 RolledBack/Fatal"。
+        const auto retry_target = retry_previous
+            ? std::optional<AudioDeviceId> { *previous }
+            : std::optional<AudioDeviceId> { };
         log_info_fmt("event=playback.switch_retry_scheduled device=\"{}\" err={} max_attempts={} backoff_ms={}",
-            aqua::log_quote(previous->value()), audio_error_name(last_error),
-            kSwitchRetryAttempts, kSwitchRetryBackoffMs);
+            aqua::log_quote(retry_target ? retry_target->value() : std::string("system_default")),
+            audio_error_name(last_error), kSwitchRetryAttempts, kSwitchRetryBackoffMs);
         pending_rollback_ = PendingRollbackRetry {
             .active = true,
-            .previous = *previous,
+            .target = retry_target,
             .attempt = 1,
             .next_attempt_at = std::chrono::steady_clock::now()
                 + std::chrono::milliseconds(kSwitchRetryBackoffMs),
@@ -439,7 +447,8 @@ std::expected<SwitchResult, AudioError> PlaybackManager::switch_to(
             .switch_started = switch_started,
         };
         // 中间态结果：不是成功也不是终态。调用方（ClientRuntime）据此不清错误
-        // 通道；终态（RolledBack/Fatal）由 tick 写入 last_switch_result_。
+        // 通道；终态（RolledBack/FellBackToSystem/Fatal）由 tick 写入
+        // last_switch_result_。
         const SwitchResult switch_result {
             SwitchOutcome::RetryPending, last_error, switch_duration_ms(switch_started)
         };
@@ -701,7 +710,9 @@ std::expected<SwitchResult, AudioError> PlaybackManager::restart_on_error() noex
     }
 
     // 不改变路由策略：fallback 是临时降级，用户意图不动。
-    return switch_to(std::move(target));
+    // settle_degrade 透传给 switch_to：链耗尽时它决定"挂起重试系统默认"还是
+    // "单候选直达即 Fatal"（普通错误驱动的跟随仍走后者）。
+    return switch_to(std::move(target), settle_degrade);
 }
 
 void PlaybackManager::stop() noexcept
@@ -723,23 +734,38 @@ bool PlaybackManager::drive_pending_rollback() noexcept
     if (now < pending_rollback_.next_attempt_at) {
         return false; // 未到期：空操作，等下一拍 tick。
     }
-    const auto previous = pending_rollback_.previous;
+    const auto target = pending_rollback_.target;
     const unsigned attempt = pending_rollback_.attempt;
+    const auto target_label = target ? aqua::log_quote(target->value())
+                                     : std::string("system_default");
+    // settle 降级的重试按**设备丢失预算**计费（doc/devices_and_switching.md
+    // §5.4：降级消费一次预算，两级都耗尽才 Fatal）。显式 target 的链末回滚
+    // 不取额度：它是"回到刚关闭的上一设备"，由 kSwitchRetryAttempts 单独限次。
+    if (!target.has_value() && !consume_restart_budget()) {
+        // 预算耗尽：consume_restart_budget 已落 Fatal 并写过
+        // restart_budget_exhausted。清掉挂起态，终态由 tick 上报。
+        pending_rollback_ = { };
+        return true;
+    }
     auto cfg = active_config_;
-    cfg.route = candidate_route(previous);
+    cfg.route = candidate_route(target);
     const auto retry = start_stream(cfg, callbacks_);
     if (retry.has_value()) {
         active_config_ = cfg;
-        cache_active_device(previous);
-        const SwitchResult switch_result { SwitchOutcome::RolledBack,
+        cache_active_device(target);
+        // 落点决定结果：回到上一设备 = RolledBack；落到系统默认（settle 降级
+        // 的重试目标）= FellBackToSystem。两者都让会话继续。
+        const auto outcome = target ? SwitchOutcome::RolledBack : SwitchOutcome::FellBackToSystem;
+        const SwitchResult switch_result { outcome,
             AudioError::None, switch_duration_ms(pending_rollback_.switch_started) };
         last_switch_result_.store(switch_result, std::memory_order_release);
         state_.store(PlaybackState::Running, std::memory_order_release);
         // 回滚落定是一笔独立的事务落点（switch_to 入口已计过一次"挂起"）：
         // 序号再递增，诊断/UI 能区分"挂起"与"落定"两个时刻。
         switch_seq_.fetch_add(1, std::memory_order_acq_rel);
-        log_info_fmt("event=playback.switch_retry_recovered device=\"{}\" attempt={} max_attempts={} duration_ms={}",
-            aqua::log_quote(previous.value()), attempt, kSwitchRetryAttempts, switch_result.duration_ms);
+        log_info_fmt("event=playback.switch_retry_recovered device=\"{}\" outcome={} attempt={} max_attempts={} duration_ms={}",
+            target_label, switch_outcome_name(outcome), attempt, kSwitchRetryAttempts,
+            switch_result.duration_ms);
         pending_rollback_ = { };
         return true;
     }
@@ -748,7 +774,7 @@ bool PlaybackManager::drive_pending_rollback() noexcept
     active_generation_.store(kNoStreamGeneration, std::memory_order_release);
     pending_rollback_.last_error = last_error;
     log_warn_fmt("event=playback.switch_retry_failed attempt={} device=\"{}\" err={}",
-        attempt, aqua::log_quote(previous.value()), audio_error_name(last_error));
+        attempt, target_label, audio_error_name(last_error));
     if (is_transient_switch_error(last_error) && attempt < kSwitchRetryAttempts) {
         // 仍瞬时且未超限：排下一次。backoff 随 attempt 线性增长，实际间隔
         // 由 tick 周期（500ms）兜底取大——见文件顶部计时口径说明。

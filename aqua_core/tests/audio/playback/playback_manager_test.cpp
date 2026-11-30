@@ -1777,6 +1777,83 @@ namespace {
         manager.stop();
     }
 
+    // 降级目标（系统默认）自身也可能"打不开"：它是瞬时错误，不能一次失败就
+    // Fatal。doc/devices_and_switching.md §5.4/§6.3 要求"两级预算都耗尽才
+    // Fatal"，而单候选直达的实现让系统默认的**第一次**失败就落终态，只烧掉
+    // 1/3 设备预算。新行为：链耗尽时挂起"重试同一目标"的 pending 态，由 tick
+    // 按 backoff 驱动，每次尝试取一 unit 设备丢失预算，第三次尝试被拒即 Fatal。
+    TEST(PlaybackManagerSettleTest, SettleDegradeRetriesSystemDefaultBeforeFatal)
+    {
+        auto mock = std::make_unique<MockAudioPlayback>(
+            MockAudioPlayback::Behavior { .threaded = false });
+        auto* mock_ptr = mock.get();
+        PlaybackManager manager(std::move(mock));
+
+        auto config = make_playback_config();
+        config.route = AudioRoute::pin(AudioDeviceId("dac"));
+        ASSERT_TRUE(manager
+                .start(config, [](std::span<std::byte>) noexcept { return 0U; })
+                .has_value());
+
+        // 系统默认永久瞬时不可用：降级尝试必然失败，但每次都是"瞬时"类错误，
+        // 因此有资格重试（格式/权限类错误不该重试）。
+        mock_ptr->fail_device(std::nullopt, AudioError::DeviceDisconnected);
+
+        // 烧满 settle 预算：先睡 210ms 再杀（躲开 200ms 节流，同时把流龄钉在
+        // kRouteSettleWindow 以内，保证被分类成"路由未稳定"）。
+        for (unsigned i = 0; i < 8; ++i) {
+            if (i > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(210));
+            }
+            mock_ptr->simulate_stream_death(AudioError::DeviceDisconnected);
+            ASSERT_TRUE(manager.restart_on_error().has_value()) << "settle restart #" << (i + 1);
+        }
+        const auto attempts_before_degrade = mock_ptr->start_attempts();
+
+        // 第 9 次：settle 耗尽 -> 降级，但系统默认打不开 -> 挂起重试而不是 Fatal。
+        std::this_thread::sleep_for(std::chrono::milliseconds(210));
+        mock_ptr->simulate_stream_death(AudioError::DeviceDisconnected);
+        const auto degrade = manager.restart_on_error();
+        ASSERT_TRUE(degrade.has_value()) << "degrade attempt must be retried, not fatal";
+        EXPECT_EQ(degrade->outcome, SwitchOutcome::RetryPending);
+        EXPECT_EQ(degrade->last_error, AudioError::DeviceDisconnected);
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_FALSE(manager.is_running());
+        EXPECT_EQ(mock_ptr->start_attempts(), attempts_before_degrade + 1);
+        EXPECT_EQ(mock_ptr->start_requests().back(), std::nullopt)
+            << "the retried target must be the system default, not the broken pinned route";
+
+        // 未到期（backoff 200ms）：tick 空操作，不触后端。
+        EXPECT_FALSE(manager.tick());
+        EXPECT_EQ(mock_ptr->start_attempts(), attempts_before_degrade + 1);
+
+        // 第一次重试（设备预算 2/3）仍失败 -> 继续挂起。
+        std::this_thread::sleep_for(std::chrono::milliseconds(210));
+        EXPECT_TRUE(manager.tick());
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_FALSE(manager.is_running());
+        EXPECT_EQ(mock_ptr->start_requests().back(), std::nullopt);
+        ASSERT_TRUE(manager.last_switch_result().has_value());
+        EXPECT_EQ(manager.last_switch_result()->outcome, SwitchOutcome::RetryPending);
+
+        // 第二次重试（设备预算 3/3）仍失败 -> 继续挂起。
+        std::this_thread::sleep_for(std::chrono::milliseconds(410));
+        EXPECT_TRUE(manager.tick());
+        EXPECT_EQ(manager.state(), PlaybackState::Switching);
+        EXPECT_EQ(mock_ptr->start_requests().back(), std::nullopt);
+
+        // 第三次重试取不到额度（10s/3 已耗尽）-> Fatal，且不再触后端。
+        std::this_thread::sleep_for(std::chrono::milliseconds(610));
+        const auto attempts_before_exhaustion = mock_ptr->start_attempts();
+        EXPECT_TRUE(manager.tick());
+        EXPECT_EQ(manager.state(), PlaybackState::Fatal);
+        EXPECT_FALSE(manager.is_running());
+        EXPECT_EQ(mock_ptr->start_attempts(), attempts_before_exhaustion)
+            << "budget exhaustion must fail without another backend start";
+
+        manager.stop();
+    }
+
     // ---- 事件归属（provenance）契约 ----
     // backend 事件必须带 stream generation，manager 只放行当前世代。没有这层
     // 契约，「我刚起的流死了」与「上一条流的迟到讣告」在上层不可判别。

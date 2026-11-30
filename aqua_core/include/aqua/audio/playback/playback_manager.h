@@ -315,11 +315,14 @@ private:
     // 候选链形态由 target 决定：显式 target 走完整 fallback 链
     // [target, previous, system_default]；nullopt（自动/用户跟随）单候选
     // 直达当前默认，不回滚 previous（跟随语义下旧设备正是要离开的）。
+    // settle_degrade = 本次 nullopt 目标来自 settle 预算耗尽后的降级（而不是
+    // 普通跟随）：链耗尽且错误瞬时 → 挂起"重试同一目标（系统默认）"的 pending
+    // 态，按设备丢失预算计费；普通跟随仍保持单候选直达、失败即 Fatal。
     std::expected<SwitchResult, AudioError>
-    switch_to(std::optional<AudioDeviceId> target) noexcept;
+    switch_to(std::optional<AudioDeviceId> target, bool settle_degrade = false) noexcept;
 
-    // 驱动挂起的回滚重试（tick 第 0 步，唯一驱动者）。到期即对 previous 发起
-    // 一次 start_stream：成功 -> RolledBack + Running；仍瞬时失败且未超限 ->
+    // 驱动挂起的重试（tick 第 0 步，唯一驱动者）。到期即对 pending 目标发起
+    // 一次 start_stream：成功 -> RolledBack / FellBackToSystem + Running；
     // 排下一次（attempt+1，next_attempt_at = now + backoff*attempt）；超限或
     // 非瞬时错误 -> Fatal。返回 true = 本次执行了一次重试尝试（事务），供
     // ClientRuntime 吸收待处理设备错误标志；未到期返回 false（空操作）。
@@ -455,13 +458,22 @@ private:
     // switch_to 链耗尽（显式 target + previous + 瞬时错误）时挂起，tick() 按
     // next_attempt_at 分次驱动，取代原先在调用线程（ioc）上最长 2s 的 sleep
     // 重试循环。仅控制线程串行路径读写（lifecycle_mutex_ 内）；start()/stop()
-    // 与新事务（switch_to 入口）重置，终态（RolledBack/Fatal）清空。
+    // 与新事务（switch_to 入口）重置，终态（RolledBack/FellBackToSystem/Fatal）清空。
     // 挂起期间 state_ 保持 Switching：silent-death 兜底（Running && !is_running）
     // 不会触发，on_playback_event 的 Switching gate 也不派发恢复——驱动权唯一
     // 归属 tick，不会与错误恢复 post 双重尝试。
+    //
+    // 两种挂起来源，同一个状态机：
+    //   · 显式 target 的链末兜底 → target = previous（回滚），失败按
+    //     kSwitchRetryAttempts 记次，不额外消耗设备丢失预算；
+    //   · settle 预算耗尽后的降级 → target = nullopt（系统默认），每次尝试都
+    //     从设备丢失预算取额度（10s/3），耗尽即 Fatal。这条分支存在的理由：
+    //     doc/devices_and_switching.md §5.4/§6.3 承诺"两级预算都耗尽才 Fatal"，
+    //     而单候选直达的实现让系统默认的**第一次**失败就落 Fatal，只剩 1/3 预算。
     struct PendingRollbackRetry {
         bool active = false;
-        AudioDeviceId previous; // 回滚目标（链耗尽前捕获的实际设备）
+        // 重试目标：nullopt = 系统默认（settle 降级路径），有值 = 回滚到该设备。
+        std::optional<AudioDeviceId> target;
         unsigned attempt = 0; // 下一次要执行的尝试序号（1..kSwitchRetryAttempts）
         std::chrono::steady_clock::time_point next_attempt_at { };
         AudioError last_error = AudioError::None; // 最近一次失败原因
