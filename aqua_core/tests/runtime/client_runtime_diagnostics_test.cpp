@@ -1,9 +1,13 @@
 #include "aqua/runtime/client_runtime.h"
 
+#include "support/runtime_test_access.h"
+
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
 namespace {
+
+using aqua::runtime::ClientRuntimeTestAccess;
 
 aqua::runtime::ClientRuntimeConfig make_valid_config()
 {
@@ -83,17 +87,17 @@ TEST(ClientRuntimeDiagnosticsTest, PlayoutAgeP99UsesNearestRankForSmallSamples)
 {
     asio::io_context single_io;
     aqua::runtime::ClientRuntime single(single_io, make_valid_config());
-    single.test_accumulate_playout_age(50'000'000);
-    EXPECT_DOUBLE_EQ(single.test_playout_age_p99_ms(), 50.5);
+    ClientRuntimeTestAccess::accumulate_playout_age(single, 50'000'000);
+    EXPECT_DOUBLE_EQ(ClientRuntimeTestAccess::playout_age_p99_ms(single), 50.5);
 
     asio::io_context ranked_io;
     aqua::runtime::ClientRuntime ranked(ranked_io, make_valid_config());
     for (int i = 0; i < 99; ++i) {
-        ranked.test_accumulate_playout_age(1'000'000);
+        ClientRuntimeTestAccess::accumulate_playout_age(ranked, 1'000'000);
     }
-    ranked.test_accumulate_playout_age(50'000'000);
-    ranked.test_accumulate_playout_age(50'000'000);
-    EXPECT_DOUBLE_EQ(ranked.test_playout_age_p99_ms(), 50.5);
+    ClientRuntimeTestAccess::accumulate_playout_age(ranked, 50'000'000);
+    ClientRuntimeTestAccess::accumulate_playout_age(ranked, 50'000'000);
+    EXPECT_DOUBLE_EQ(ClientRuntimeTestAccess::playout_age_p99_ms(ranked), 50.5);
 }
 
 // 错误驱动恢复在非 Running 状态为 no-op：不崩溃、不改变状态。

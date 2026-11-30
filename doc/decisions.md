@@ -327,7 +327,8 @@ u16 冻结分支都是 test-only/冻结路径；不得成为生产默认，也�
 u16 路径如果被当成产品行为，会让文档与代码分叉。
 
 **当前落点**：`cli_parser_client.cpp` 的 TEST ONLY 注释、
-`client_runtime.h` 的 `playout_test_force_target_slots` / `drop_audio_percent`、
+`client_runtime_config.h` 的 `drop_audio_percent` / `playout_test_force_target_slots`、
+`tests/support/runtime_test_access.h`（Runtime 私有注入/访问器）、
 `tests/audio/playout/playout_sim_harness.h`。
 
 **不要重新引入**：把测试钩子写进产品默认；用 0 值在 C API 上静默关闭保护机制

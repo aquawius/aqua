@@ -8,15 +8,15 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1283/1283**（Debug/Release 各 1283 个注册用例） |
+| 用例数 | **1284/1284**（Debug/Release 各 1284 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过；CLI SignalGuard 子进程用例 Debug 20 轮、Release 10 轮通过 |
 | 测试隔离 | `ClientSettingsPersistenceTest` / `ServerSettingsPersistenceTest` 通过 CTest `RESOURCE_LOCK` 串行访问固定回归目录，避免 `-j4` 下 `remove_all` 与原子写竞态 |
-| 记录时点 | 生命周期与工具边界加固（+36 = 1258；冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界 +4 = 1262）；clean-refactor 新增 RTP counter、WASAPI 生命周期、GUI appendf、UI 字符串与 Core include 边界契约（+10 = 1272）；CR-7 Playout 拆分新增 trace golden 与 marker 丢失后 HoldTimeout 回归（+2 = 1274）；CR-9 共享 SignalGuard 新增首次/第二次信号子进程回归（+2 = 1276）；CR-10 GUI 外观公共件新增默认值/归一化、序列化、主题度量、headless 控件与两端 round-trip（+7 = 1283），2026-11-30 |
+| 记录时点 | 生命周期与工具边界加固（+36 = 1258；冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界 +4 = 1262）；clean-refactor 新增 RTP counter、WASAPI 生命周期、GUI appendf、UI 字符串与 Core include 边界契约（+10 = 1272）；CR-7 Playout 拆分新增 trace golden 与 marker 丢失后 HoldTimeout 回归（+2 = 1274）；CR-9 共享 SignalGuard 新增首次/第二次信号子进程回归（+2 = 1276）；CR-10 GUI 外观公共件新增默认值/归一化、序列化、主题度量、headless 控件与两端 round-trip（+7 = 1283）；CR-11 Runtime 公共 TEST ONLY 访问器迁移并新增编译期公共 API 契约（+1 = 1284），2026-11-30 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1283 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1284 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -88,7 +88,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_tests` | logger | 全平台 |
 | `aqua_diagnostics_tests` | SnapshotLine / FieldBlock / SnapshotView / LeadTrend / LatencyLedger | 全平台 |
 | `aqua_net_tests` | 地址/族、UDP loopback/edge/dual-stack/fragment、网络帧与重组、控制协议与 loopback server/client、stream table、stop 排空已过门 receive handler | 全平台 |
-| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher 加权编码均值、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴、固定毫秒 target 的连接期解析/无评估回归、receive tap 停止排空 | 全平台；链接 server + client 两个 core |
+| `aqua_runtime_tests` | ServerRuntime / ClientRuntime 配置与诊断、AudioNetworkDispatcher 加权编码均值、packet geometry、runtime 状态机、timeline jump、PushGate/resync、控制面死亡与设备切换不重置时间轴、固定毫秒 target 的连接期解析/无评估回归、receive tap 停止排空、Runtime 公共 TEST ONLY API 编译期契约 | 全平台；链接 server + client 两个 core |
 | `aqua_session_tests` | SessionManager 状态机/收割/endpoint 漫游、StreamProfile 合法性 | 全平台；链接 `aqua_core_base` |
 | `aqua_audio_tests` | AudioFormat、EncodedFrameQueue、packet sizing、MediaCodec、SRC、AudioBlockRing、路由策略、设备集合轮询、播放格式映射 | 全平台 |
 | `aqua_playout_tests` | PacketStore/StoreStage、PlayoutController、目标策略、重锚/停止、长洞跳转缺槽计数、PCM 填充与 PLC、解码、速率执行、估计器、源时钟、u16 冻结、ptime/headroom、仿真 harness/golden/acceptance | 全平台；链接 `aqua_client_core` |

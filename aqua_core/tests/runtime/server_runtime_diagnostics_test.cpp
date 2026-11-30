@@ -1,5 +1,7 @@
 #include "aqua/runtime/server_runtime.h"
 
+#include "support/runtime_test_access.h"
+
 #include <asio.hpp>
 #include <gtest/gtest.h>
 
@@ -8,6 +10,8 @@
 #include <vector>
 
 namespace {
+
+using aqua::runtime::ServerRuntimeTestAccess;
 
 aqua::runtime::ServerRuntimeConfig make_valid_config()
 {
@@ -69,17 +73,17 @@ TEST(ServerRuntimeDiagnosticsTest, ResampleDroppedFramesAreCountedAndPublished)
     const auto full = std::span<const std::byte>(input);
     const auto partial = full.first(40 * frame_bytes);
 
-    runtime->test_record_resample_progress(full, frame_bytes, { 100, 100 });
+    ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 100, 100 });
     EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 0U);
 
-    runtime->test_record_resample_progress(partial, frame_bytes, { 40, 100 });
+    ServerRuntimeTestAccess::record_resample_progress(*runtime, partial, frame_bytes, { 40, 100 });
     EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 0U);
 
-    runtime->test_record_resample_progress(full, frame_bytes, { 40, 100 });
+    ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 40, 100 });
     EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 60U);
 
-    runtime->test_record_resample_progress(full, frame_bytes, { 100, 100 });
-    runtime->test_record_resample_progress(full, frame_bytes, { 0, 100 });
+    ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 100, 100 });
+    ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 0, 100 });
     EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 160U);
 }
 

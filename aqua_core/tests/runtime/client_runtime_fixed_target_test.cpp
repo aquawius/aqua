@@ -30,6 +30,7 @@
 #include "aqua/session/stream_profile.h"
 
 #include "support/io_thread.h"
+#include "support/runtime_test_access.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
@@ -264,7 +265,7 @@ TEST(ClientRuntimeFixedTargetTest, PollControlReturnsStopDegradedForHeartbeatFai
     auto cfg = make_runtime_config(fixture.tcp_port);
     cfg.heartbeat_handshake_interval = 10ms;
     runtime::ClientRuntime rt(fixture.io, cfg);
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     // 不建立 UDP association：握手 miss 会锁存 heartbeat_failed，且没有可用的
     // UDP 会话。poll_control 必须直接返回 StopDegraded（异步初始化失败与 miss
     // 失败共用该锁存信号）。
@@ -285,9 +286,9 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetMsResolvesAtGeometryAndSkipsAdapti
     auto cfg = make_runtime_config(fixture.tcp_port);
     cfg.playout_fixed_target_ms = 40.0; // 10ms 槽 → 4 槽；高于几何地板 3
     runtime::ClientRuntime rt(fixture.io, cfg);
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -354,7 +355,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     cfg.playout_startup_target_ms = 22.0;
     cfg.playout_test_force_target_slots = 20;
     runtime::ClientRuntime rt(fixture.io, cfg);
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
 
     // 日志捕获（once per process；gtest_discover_tests 每个 TEST 独立进程）：
     // 三条 warn 的**发射**本身是行为的一部分——显式配置不能被静默忽略。
@@ -366,7 +367,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetBelowFloorIsKeptAndIgnoredKnobsAre
     aqua::set_log_level(aqua::LogLevel::Warn);
 
     ASSERT_TRUE(rt.start()) << "低于几何地板只警告，不得拒绝启动";
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -414,7 +415,7 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         auto cfg = make_runtime_config(fixture.tcp_port);
         cfg.playout_fixed_target_ms = 88.0;
         runtime::ClientRuntime rt(fixture.io, cfg);
-        rt.set_test_playback(
+        runtime::ClientRuntimeTestAccess::set_playback(rt,
             std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
         EXPECT_FALSE(rt.start()) << "连接期 T_max（87.5ms）以下才合法，88ms 必须拒绝";
         EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -426,10 +427,10 @@ TEST(ClientRuntimeFixedTargetTest, FixedTargetIsRevalidatedAgainstSessionGeometr
         auto cfg = make_runtime_config(fixture.tcp_port);
         cfg.playout_fixed_target_ms = 87.0;
         runtime::ClientRuntime rt(fixture.io, cfg);
-        rt.set_test_playback(
+        runtime::ClientRuntimeTestAccess::set_playback(rt,
             std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
         ASSERT_TRUE(rt.start()) << "87ms < 连接期 T_max 87.5ms，必须接受";
-        auto* store = rt.test_playout_controller();
+        auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
         ASSERT_NE(store, nullptr);
         EXPECT_EQ(store->target_slots(), 24u)
             << "ceil(87 / 3.6458) = 24 槽（毫秒值仍严格小于 T_max）";

@@ -26,6 +26,7 @@
 #include "aqua/session/stream_profile.h"
 
 #include "support/io_thread.h"
+#include "support/runtime_test_access.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
@@ -276,9 +277,9 @@ TEST(ClientRuntimeAhDiagTest, U64SteadyStateAhIsMinusOne)
     auto mock_owned = std::make_unique<ManualMockPlayback>();
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -309,9 +310,9 @@ TEST(ClientRuntimeAhDiagTest, U64ArrivalAheadAhIsLeadMinusOne)
     auto mock_owned = std::make_unique<ManualMockPlayback>();
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 
@@ -338,7 +339,7 @@ TEST(ClientRuntimeAhDiagTest, U64ArrivalAheadAhIsLeadMinusOne)
 }
 
 // ---- ③ u16 路径：media_frontier≡0、ah 无意义 → 0 哨兵（has_u64_media 门控）----
-// 生产 recv 路径恒走 u64 push；u16 store 状态经 test_playout_controller() 直接驱动
+// 生产 recv 路径恒走 u64 push；u16 store 状态经 ClientRuntimeTestAccess::playout_controller() 直接驱动
 // （此刻 recv strand 无音频到达，测试线程是唯一 push 生产者——SPSC 契约成立，
 // 范式同 resync_resilience 的 push_new_stream）。判别力：frontier=4 而
 // media_frontier=0，旧式会输出 4，新式必须输出 0 哨兵。
@@ -348,9 +349,9 @@ TEST(ClientRuntimeAhDiagTest, U16PathAhIsZeroSentinel)
     ASSERT_TRUE(fixture.start());
     auto mock_owned = std::make_unique<ManualMockPlayback>();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_for([&] { return rt.heartbeat_ack_count() >= 1; }));
 

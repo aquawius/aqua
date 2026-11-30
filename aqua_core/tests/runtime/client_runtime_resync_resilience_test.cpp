@@ -9,7 +9,7 @@
 //      即说明事务误走了 service_resync/reset 路径（旧实现会失败）。
 //   2. ClientRuntime 级合成 resync e2e（test-only）：真实控制面
 //      （ControlServer）+ 真实 UDP 数据面（UdpServer.broadcast）+ 注入的
-//      mock PlaybackManager（set_test_playback 缝）。旧流走真实 recv strand
+//      mock PlaybackManager（ClientRuntimeTestAccess 注入缝）。旧流走真实 recv strand
 //      （SSRC pinning / 组装 / 三个 gated tap 全在生产路径上）；新流身份
 //      （generation++）直接驱动 tracker（生产重发起 = 全新 runtime，
 //      generation→Resync 路径在生产是死代码，不做 SSRC pass-through）。
@@ -43,6 +43,7 @@
 #include "aqua/session/stream_profile.h"
 
 #include "support/io_thread.h"
+#include "support/runtime_test_access.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
@@ -478,7 +479,7 @@ public:
         entered_future_ = entered->get_future();
         release_ = std::make_shared<std::promise<void>>();
         auto released = release_->get_future().share();
-        posted_ = rt.test_post_on_receive_strand(
+        posted_ = runtime::ClientRuntimeTestAccess::post_on_receive_strand(rt,
             [entered = std::move(entered), released = std::move(released)] {
                 entered->set_value();
                 released.wait();
@@ -707,12 +708,12 @@ TEST(ClientRuntimeResyncTest, FullOrchestrationQuiescesResetsAndRecoversCleanly)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
     ASSERT_EQ(rt.state(), runtime::RuntimeState::Running);
-    auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_controller();
-    auto* tracker = rt.test_source_clock();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
+    auto* tracker = runtime::ClientRuntimeTestAccess::source_clock(rt);
     ASSERT_NE(gate, nullptr);
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
@@ -814,11 +815,11 @@ TEST(ClientRuntimeResyncTest, FailedSameDeviceRestartStopsSupervision)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_controller();
-    auto* tracker = rt.test_source_clock();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
+    auto* tracker = runtime::ClientRuntimeTestAccess::source_clock(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
     ASSERT_TRUE(wait_associated(rt));
@@ -867,11 +868,11 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
     auto mock_owned = std::make_unique<MockPlayback>(behavior);
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_controller();
-    auto* tracker = rt.test_source_clock();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
+    auto* tracker = runtime::ClientRuntimeTestAccess::source_clock(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
     ASSERT_TRUE(wait_associated(rt));
@@ -931,10 +932,10 @@ TEST(ClientRuntimeResyncTest, DeviceSwitchNeverQuiescesOrResets)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_controller();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
     ASSERT_TRUE(seed_old_stream(fixture, *store, 8));
@@ -1009,7 +1010,7 @@ void exercise_delayed_playback_error(bool report_pending_error)
     auto mock_owned = std::make_unique<MockPlayback>(behavior);
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
 
     std::promise<void> entered;
@@ -1072,7 +1073,7 @@ TEST(ClientRuntimeErrorHandshakeTest, ControlTickDispatchesRtPendingError)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
 
     mock->report_rt_error(audio::AudioError::BackendFailed);
@@ -1099,7 +1100,7 @@ TEST(ClientRuntimeCleanStartTest, HandshakeGeometryFailureKeepsSpecificStartErro
     cfg.playout_capacity_ms = 34.0; // 10ms 槽四舍五入为 3 槽，低于 PLAYOUT_MIN_CAPACITY_SLOTS
     runtime::ClientRuntime rt(fixture.io, cfg);
     auto mock = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock), nullptr));
 
     EXPECT_FALSE(rt.start());
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -1127,8 +1128,8 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         EXPECT_EQ(snap.source_clock.generation, 0u);
         EXPECT_EQ(snap.playout.playout_state, 0u); // Prebuffer
         EXPECT_TRUE(snap.playback_running);
-        EXPECT_TRUE(rt.test_push_gate()->allows_push());
-        EXPECT_FALSE(rt.test_playout_controller()->resync_pending());
+        EXPECT_TRUE(runtime::ClientRuntimeTestAccess::push_gate(rt)->allows_push());
+        EXPECT_FALSE(runtime::ClientRuntimeTestAccess::playout_controller(rt)->resync_pending());
         EXPECT_EQ(rt.last_audio_error(), audio::AudioError::None);
     };
 
@@ -1136,11 +1137,11 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
         auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
         auto* mock = mock_owned.get();
         runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-        rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+        runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
         ASSERT_TRUE(rt.start());
         expect_clean(rt);
         ASSERT_TRUE(wait_associated(rt));
-        ASSERT_TRUE(seed_old_stream(fixture, *rt.test_playout_controller(), 3));
+        ASSERT_TRUE(seed_old_stream(fixture, *runtime::ClientRuntimeTestAccess::playout_controller(rt), 3));
         mock->invoke_callback(); // 留下"用过"的痕迹（frontier/estimator/generation 非零）
         rt.stop();
         EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
@@ -1150,12 +1151,12 @@ TEST(ClientRuntimeCleanStartTest, FreshStartCarriesNoResidue)
     // 全新 ClientRuntime（同一 server fixture）——无任何上一会话残留。
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     runtime::ClientRuntime rt2(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt2.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt2, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt2.start());
     expect_clean(rt2);
     rt2.stop();
     EXPECT_EQ(rt2.state(), runtime::RuntimeState::Stopped);
-    EXPECT_TRUE(rt2.test_push_gate()->allows_push());
+    EXPECT_TRUE(runtime::ClientRuntimeTestAccess::push_gate(rt2)->allows_push());
 }
 
 // ---- 4. 干净死亡 ----
@@ -1170,9 +1171,9 @@ TEST(ClientRuntimeCleanDeathTest, ControlPlaneDeathDegradesAndTearsDownCleanly)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
     ASSERT_TRUE(wait_associated(rt));
 
     fixture.kill_control_plane();
@@ -1206,9 +1207,9 @@ TEST(ClientRuntimeCleanDeathTest, PlaybackChainExhaustionFatalStopsCleanly)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
 
     // 跟随系统候选（nullopt）恒败：单候选链 → 非瞬时错误 → 立即 Fatal。
     mock->fail_device(std::nullopt, audio::AudioError::FormatUnsupported);
@@ -1240,11 +1241,11 @@ TEST(ClientRuntimeCleanDeathTest, StopDuringQuiesceRestoresGateAndTearsDown)
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto* mock = mock_owned.get();
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto gate = rt.test_push_gate();
-    auto* store = rt.test_playout_controller();
-    auto* tracker = rt.test_source_clock();
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
+    auto* tracker = runtime::ClientRuntimeTestAccess::source_clock(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_NE(tracker, nullptr);
     ASSERT_TRUE(wait_associated(rt));
@@ -1282,19 +1283,19 @@ TEST(ClientRuntimeCleanDeathTest, StopDrainsArrivalObserverThatPassedLifetimeGat
     ASSERT_TRUE(fixture.start());
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
 
     std::promise<void> entered;
     auto entered_future = entered.get_future();
     std::promise<void> release;
     auto release_future = release.get_future().share();
-    rt.set_test_arrival_observer_hook([&entered, release_future] {
+    runtime::ClientRuntimeTestAccess::set_arrival_observer_hook(rt, [&entered, release_future] {
         entered.set_value();
         release_future.wait();
     });
 
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
     ASSERT_TRUE(broadcast_audio(fixture, 0, 0, kSsrcOld));
@@ -1314,11 +1315,11 @@ TEST(ClientRuntimeCleanDeathTest, StopDrainsArrivalObserverThatPassedLifetimeGat
     } release_guard { release };
 
     const auto gate_deadline = std::chrono::steady_clock::now() + 1s;
-    while (rt.test_receive_lifetime_allows_receive()
+    while (runtime::ClientRuntimeTestAccess::receive_lifetime_allows_receive(rt)
         && std::chrono::steady_clock::now() < gate_deadline) {
         std::this_thread::sleep_for(1ms);
     }
-    EXPECT_FALSE(rt.test_receive_lifetime_allows_receive())
+    EXPECT_FALSE(runtime::ClientRuntimeTestAccess::receive_lifetime_allows_receive(rt))
         << "stop must close the lifetime gate before waiting for the observer";
     EXPECT_EQ(stopping.wait_for(0ms), std::future_status::timeout)
         << "stop must wait for the admitted observer";
@@ -1355,10 +1356,10 @@ TEST(ClientRuntimeCleanDeathTest, StopKeepsPostStopAudioAndMarkerTapsFrozen)
     ASSERT_TRUE(fixture.start());
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     runtime::ClientRuntime rt(fixture.io, make_runtime_config(fixture.tcp_port));
-    rt.set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt.start());
-    auto* store = rt.test_playout_controller();
-    auto gate = rt.test_push_gate();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(rt);
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(rt));
     ASSERT_TRUE(seed_old_stream(fixture, *store, 4));
@@ -1443,15 +1444,15 @@ TEST(ClientRuntimeCleanDeathTest, RuntimeDestructionWithQueuedDatagramsReleasesS
     auto mock_owned = std::make_unique<MockPlayback>(MockPlayback::Behavior { });
     auto rt = std::make_unique<runtime::ClientRuntime>(
         fixture.io, make_runtime_config(fixture.tcp_port));
-    rt->set_test_playback(std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
+    runtime::ClientRuntimeTestAccess::set_playback(*rt, std::make_unique<audio::PlaybackManager>(std::move(mock_owned), nullptr));
     ASSERT_TRUE(rt->start());
-    auto* store = rt->test_playout_controller();
-    auto gate = rt->test_push_gate();
+    auto* store = runtime::ClientRuntimeTestAccess::playout_controller(*rt);
+    auto gate = runtime::ClientRuntimeTestAccess::push_gate(*rt);
     ASSERT_NE(store, nullptr);
     ASSERT_TRUE(wait_associated(*rt));
     ASSERT_TRUE(seed_old_stream(fixture, *store, 2));
-    const auto controller_weak = rt->test_playout_controller_weak();
-    const auto tracker_weak = rt->test_source_clock_weak();
+    const auto controller_weak = runtime::ClientRuntimeTestAccess::playout_controller_weak(*rt);
+    const auto tracker_weak = runtime::ClientRuntimeTestAccess::source_clock_weak(*rt);
     ASSERT_FALSE(controller_weak.expired());
     ASSERT_FALSE(tracker_weak.expired());
 

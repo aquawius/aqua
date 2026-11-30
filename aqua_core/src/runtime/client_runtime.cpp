@@ -615,22 +615,4 @@ std::uint64_t ClientRuntime::playback_pull_calls() const noexcept { return playb
 std::uint64_t ClientRuntime::playback_pull_frames() const noexcept { return playback_pull_frames_.load(std::memory_order_relaxed); }
 std::uint64_t ClientRuntime::playback_pull_silence_frames() const noexcept { return playback_pull_silence_frames_.load(std::memory_order_relaxed); }
 
-// ---- TEST ONLY：合成 resync e2e 回归的注入缝 ----
-void ClientRuntime::set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept
-{
-    test_playback_ = std::move(playback);
-}
-
-audio::PlayoutController* ClientRuntime::test_playout_controller() noexcept { return playout_controller_.get(); }
-audio::SourceClockTracker* ClientRuntime::test_source_clock() noexcept { return source_clock_.get(); }
-std::shared_ptr<PushGate> ClientRuntime::test_push_gate() noexcept { return push_gate_; }
-std::weak_ptr<audio::PlayoutController> ClientRuntime::test_playout_controller_weak() noexcept { return playout_controller_; }
-std::weak_ptr<audio::SourceClockTracker> ClientRuntime::test_source_clock_weak() noexcept { return source_clock_; }
-bool ClientRuntime::test_post_on_receive_strand(std::function<void()> task)
-{
-    return udp_.post_on_receive_strand(std::move(task));
-}
-
-
-
 } // namespace aqua::runtime

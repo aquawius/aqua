@@ -5,6 +5,7 @@
 #include "aqua/runtime/server_runtime.h"
 #include "aqua/net/control/control_protocol.h"
 #include "support/io_thread.h"
+#include "support/runtime_test_access.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
@@ -24,6 +25,8 @@
 #include <vector>
 
 namespace {
+
+using aqua::runtime::ServerRuntimeTestAccess;
 
 using namespace std::chrono_literals;
 
@@ -640,7 +643,7 @@ void exercise_delayed_capture_error(bool report_pending_error)
     ASSERT_NE(cfg.udp_port, 0u);
     auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
     MockCapture* mock = nullptr;
-    runtime->set_test_capture(make_mock_capture_manager(mock, report_pending_error));
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock, report_pending_error));
     ASSERT_NE(mock, nullptr);
     ASSERT_TRUE(runtime->start());
     ASSERT_EQ(mock->start_calls(), 1u);
@@ -712,7 +715,7 @@ TEST(ServerRuntimeLifecycleTest, StopClosesHandshakenControlConnection)
     ASSERT_NE(cfg.udp_port, 0u);
     auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
     MockCapture* mock = nullptr;
-    runtime->set_test_capture(make_mock_capture_manager(mock));
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
     ASSERT_NE(mock, nullptr);
     ASSERT_TRUE(runtime->start());
 
@@ -769,7 +772,7 @@ TEST(ServerRuntimeLifecycleTest, ReaperTimerRemovesIdleSession)
     ASSERT_NE(cfg.udp_port, 0u);
     auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
     MockCapture* mock = nullptr;
-    runtime->set_test_capture(make_mock_capture_manager(mock));
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
     ASSERT_TRUE(runtime->start());
 
     asio::io_context client_io;

@@ -2,7 +2,7 @@
 //
 // PushGate / ResyncQuiescence 的单元与真实 strand 集成见 runtime/gating/；
 // 合成 resync e2e 回归见 client_runtime_resync_resilience_test.cpp
-// （真实 ControlServer/UdpServer + set_test_playback 注入缝）。
+// （真实 ControlServer/UdpServer + ClientRuntimeTestAccess 注入缝）。
 
 #include "aqua/runtime/client_runtime.h"
 

@@ -87,21 +87,8 @@ public:
     {
         return capture_manager_ ? capture_manager_->stats() : audio::AudioCaptureStats { };
     }
-    // TEST ONLY：直接驱动重采样进度记账，避免依赖真实 44.1kHz 设备。
-    void test_record_resample_progress(std::span<const std::byte> input,
-        std::size_t input_frame_bytes, audio::SampleRateConverter::Progress progress) noexcept
-    {
-        record_resample_progress(input, input_frame_bytes, progress);
-    }
     [[nodiscard]] const audio::AudioFormat& audio_format() const noexcept { return effective_format_; }
     [[nodiscard]] std::uint32_t packet_frames() const noexcept { return effective_packet_frames_; }
-
-    // TEST ONLY：注入 mock CaptureManager，跳过真实设备解析/后端创建。
-    // 仅在 start() 前调用；配置仍需显式提供合法会话格式。
-    void set_test_capture(std::unique_ptr<audio::CaptureManager> capture) noexcept
-    {
-        test_capture_ = std::move(capture);
-    }
 
     [[nodiscard]] bool capture_running() const noexcept
     {
@@ -136,6 +123,8 @@ public:
     [[nodiscard]] aqua::diagnostics::ServerDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 
 private:
+    friend class ServerRuntimeTestAccess;
+
     struct ReapState;
 
     void on_capture_block(const audio::AudioBlock& block) noexcept;
@@ -161,7 +150,7 @@ private:
     // 默认设备变化时按候选链重建采集端点，会话与时间线不受影响。
     // start() 内创建（晚于 device_mgr_）；stop_locked 停止。
     std::unique_ptr<audio::CaptureManager> capture_manager_;
-    // TEST ONLY：start() 前注入，move 进 capture_manager_ 后为空。
+    // TEST ONLY：由 tests/support/runtime_test_access.h 在 start() 前注入，move 进 capture_manager_ 后为空。
     std::unique_ptr<audio::CaptureManager> test_capture_;
     // Capture device is resolved exactly once during construction, but ONLY for
     // format probing (packetizer/queue geometry must be fixed before start).

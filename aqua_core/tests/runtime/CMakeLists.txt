@@ -31,6 +31,7 @@ set(AQUA_RUNTIME_TEST_SOURCES
         client_runtime_resync_resilience_test.cpp
         client_runtime_ah_diag_test.cpp
         client_runtime_fixed_target_test.cpp
+        runtime_public_api_test.cpp
         packet_geometry_test.cpp
         runtime_state_test.cpp
 )

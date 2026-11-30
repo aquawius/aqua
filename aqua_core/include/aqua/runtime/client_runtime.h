@@ -229,47 +229,9 @@ public:
     // io_context 必须仍在运行；未启动/调度失败返回 false。
     bool drain_receive_strand(std::chrono::milliseconds timeout);
 
-    // ---- TEST ONLY ----
-    // ClientRuntime 级合成 resync e2e 回归的注入缝：start() 前注入携带
-    // mock backend 的 PlaybackManager，则跳过真实 create_device_manager()
-    // （device_mgr_ 保持 nullptr → 无 WASAPI 端点查询，测试不依赖声卡；
-    // setup_playback / PlaybackManager::tick 均有 null 守护）。生产路径
-    // 不设置此成员，行为逐行不变。仅在 start() 前调用。
-    void set_test_playback(std::unique_ptr<audio::PlaybackManager> playback) noexcept;
-    // 以下访问器仅供测试在**控制/测试线程**（驱动 start() 与 poll_control()
-    // 的同一线程）读取：playout_controller_/source_clock_ 在 start() 成功后创建，
-    // runtime 释放所有权后仍可能被残留收包 handler 共享持有；stop 的生命门
-    // 屏障排空已过门 tap，返回后不再被更新；push_gate_ 恒存活。weak 访问器
-    // 用于验证残留 handler 的共享依赖最终释放，调用方不得用 weak 解引用访问对象。
-    [[nodiscard]] audio::PlayoutController* test_playout_controller() noexcept;
-    [[nodiscard]] audio::SourceClockTracker* test_source_clock() noexcept;
-    [[nodiscard]] std::shared_ptr<PushGate> test_push_gate() noexcept;
-    [[nodiscard]] std::weak_ptr<audio::PlayoutController> test_playout_controller_weak() noexcept;
-    [[nodiscard]] std::weak_ptr<audio::SourceClockTracker> test_source_clock_weak() noexcept;
-    // TEST ONLY：在真实 recv strand 上投递哨兵/阻塞任务，确定性覆盖停止与
-    // runtime 析构时已排队的成功收包 handler。任务禁止阻塞超过测试所需时间。
-    bool test_post_on_receive_strand(std::function<void()> task);
-    // TEST ONLY：arrival observer 已取得 lifetime lease、更新 estimator 前调用。
-    // 仅 start() 前配置，用于确定性阻塞 observer 并验证 stop 的排空屏障。
-    void set_test_arrival_observer_hook(std::function<void()> hook) noexcept
-    {
-        test_arrival_observer_hook_ = std::move(hook);
-    }
-    // TEST ONLY：观察 stop 是否已关闭 receive 生命门。
-    [[nodiscard]] bool test_receive_lifetime_allows_receive() const noexcept
-    {
-        return receive_lifetime_gate_->allows_receive();
-    }
-    void test_accumulate_playout_age(std::uint64_t age_ns) noexcept
-    {
-        accumulate_playout_age(age_ns);
-    }
-    [[nodiscard]] double test_playout_age_p99_ms() const noexcept
-    {
-        return playout_age_p99_ms();
-    }
-
 private:
+    friend class ClientRuntimeTestAccess;
+
     struct CallbackGate {
         explicit CallbackGate(ClientRuntime* owner) noexcept
             : owner(owner)
@@ -336,7 +298,7 @@ private:
     // 播放管理边界：ClientRuntime -> PlaybackManager -> AudioPlayback
     // （doc/devices_and_switching.md §5.4；PlaybackState 由 manager 维护）。
     std::unique_ptr<audio::PlaybackManager> playback_;
-    // TEST ONLY：set_test_playback 注入的 mock PlaybackManager，
+    // TEST ONLY：由 tests/support/runtime_test_access.h 注入的 mock PlaybackManager，
     // start() 内 move 进 playback_（一次性）；生产路径恒为空。
     std::unique_ptr<audio::PlaybackManager> test_playback_;
     // Preconfigured session PCM -> endpoint PCM boundary. Identity is direct passthrough;
