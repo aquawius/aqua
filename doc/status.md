@@ -4,7 +4,7 @@
 `CLOSED`（声明的验收项都有证据）、`OPEN`（仍有未达成项，写明性质）、`未启动`（设计/实现/验收均未开始）。
 
 基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag
-`0.5.0-alpha6`（修复 pre-hole PCM 的子槽掩盖），自适应分支。控制面协议为 v1。
+`0.5.0-alpha7`，`clean-refactor` 分支。控制面协议为 v1。
 
 文档迁移已完成：正式文档集中在仓库根 `doc/`（17 份），旧文档树、根构建指南与设计草稿已删除。
 
@@ -24,11 +24,11 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + 生命周期与工具边界加固，2026-11-30）**：Debug 与 Release 各 1262 个用例
+- **当前基线（0.5.0 + clean-refactor CR-0～CR-6，2026-11-30）**：Debug 与 Release 各 1272 个用例
   全绿、0 disabled；并行与串行运行通过。新增错误投递 fence、AAudio 回调保活、设备枚举失败、
-  可中断 Keepalive、真实 reaper 与损伤代理有界化回归；随后补充冷启动 marker 消费、前向重锚
-  re-prefill 当前 target、Keepalive 外部停止等待与 JNI 数值边界回归；Android JVM 测试与两种
-  APK 构建通过。
+  可中断 Keepalive、真实 reaper、损伤代理有界化、冷启动 marker、重预缓冲 target、JNI 数值边界，
+  以及 RTP counter、WASAPI 生命周期、GUI 公共件、UI 字符串、Core include 边界与 Runtime 职责拆分回归；
+  Android JVM 测试与两种 APK 构建通过。
 - Android/C API 旧代际重构（2026-11-24）：C API 从双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个
   `aqua_client_config_t`（`struct_size` + 显式毫秒字段）+ 5 组有真实来源的快照 +

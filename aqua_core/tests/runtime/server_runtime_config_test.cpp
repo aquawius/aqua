@@ -782,6 +782,7 @@ TEST(ServerRuntimeLifecycleTest, ReaperTimerRemovesIdleSession)
     // 不发 Keepalive：真实 reaper timer 必须按短超时删除会话，而不是只靠
     // SessionManager 的手工 remove 或 pre-bind hook。
     ASSERT_TRUE(wait_for([&] { return runtime->session_count() == 0; }, 3s));
+    EXPECT_EQ(runtime->stream_snapshot(ack->stream_id), std::nullopt);
     EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Running);
     runtime->stop();
 }

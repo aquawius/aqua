@@ -17,3 +17,8 @@ add_subdirectory(session)
 
 # Header/domain tests that do not require platform audio backends.
 add_subdirectory(audio)
+
+add_test(NAME aqua_include_boundary_contract
+        COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/check_include_boundaries.cmake)

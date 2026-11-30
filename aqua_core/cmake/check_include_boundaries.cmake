@@ -1,0 +1,43 @@
+if(NOT DEFINED ROOT)
+    message(FATAL_ERROR "ROOT is required")
+endif()
+
+file(GLOB_RECURSE core_sources LIST_DIRECTORIES false
+        "${ROOT}/aqua_core/include/aqua/*.h"
+        "${ROOT}/aqua_core/src/*.cpp"
+        "${ROOT}/aqua_core/src/*.h")
+
+set(violations)
+foreach(source IN LISTS core_sources)
+    file(RELATIVE_PATH relative "${ROOT}/aqua_core" "${source}")
+    set(forbidden)
+    if(relative MATCHES "^(include/aqua|src)/audio/")
+        set(forbidden aqua/runtime/ aqua/c_api/)
+    elseif(relative MATCHES "^(include/aqua|src)/net/")
+        set(forbidden aqua/runtime/ aqua/c_api/)
+    elseif(relative MATCHES "^(include/aqua|src)/session/")
+        set(forbidden aqua/runtime/ aqua/c_api/)
+    elseif(relative MATCHES "^(include/aqua|src)/runtime/")
+        set(forbidden aqua/c_api/)
+    endif()
+
+    if(forbidden)
+        file(READ "${source}" content)
+        string(REGEX MATCHALL "#[ \t]*include[ \t]*[<\"]([^>\"]+)[>\"]" includes "${content}")
+        foreach(include IN LISTS includes)
+            string(REGEX REPLACE "^#[ \t]*include[ \t]*[<\"]" "" include "${include}")
+            string(REGEX REPLACE "[>\"]$" "" include "${include}")
+            foreach(prefix IN LISTS forbidden)
+                string(FIND "${include}" "${prefix}" position)
+                if(position EQUAL 0)
+                    list(APPEND violations "${relative} -> ${include}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+endforeach()
+
+if(violations)
+    list(JOIN violations "\n  " violation_text)
+    message(FATAL_ERROR "core include boundary violations:\n  ${violation_text}")
+endif()
