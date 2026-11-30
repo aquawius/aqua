@@ -175,6 +175,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/playback/playout/stream_resampler.cpp
             src/runtime/client_runtime_config.cpp
             src/runtime/client_runtime.cpp
+            src/runtime/client_runtime_control.cpp
             src/runtime/client_runtime_diagnostics.cpp
             src/runtime/client_runtime_pull.cpp
             src/runtime/client_runtime_setup.cpp
