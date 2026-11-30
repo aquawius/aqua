@@ -147,6 +147,7 @@ if (AQUA_BUILD_SERVER_CORE)
             src/runtime/audio_network_dispatcher.cpp
             src/runtime/server_runtime_config.cpp
             src/runtime/server_runtime.cpp
+            src/runtime/server_runtime_capture.cpp
             src/runtime/server_runtime_diagnostics.cpp
     )
     if (WIN32)
