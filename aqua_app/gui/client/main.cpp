@@ -32,6 +32,7 @@
 #include "client_session.h"
 #include "log_buffer.h"
 #include "log_sink.h"
+#include "sdl_log_bridge.h"
 #include "ui_main.h"
 #include "ui_panels.h"
 
@@ -181,6 +182,10 @@ void apply_default_client_name(aqua::gui::UiState& s)
 
 int main(int, char**)
 {
+    // 窗口程序没有控制台：SDL_Log 默认写的 stderr 双击启动时谁也不看。最先装桥，
+    // 此后 SDL 的话进调试器输出字符串，logger 就绪后补进日志文件与「运行日志」页。
+    aqua::gui::install_sdl_log_bridge();
+
     // 窗口程序没有自己的控制台：双击启动时这里是无操作（不会出现黑框）；从终端
     // 启动时把 stdout/stderr 接回父控制台，日志与报错在终端里照常可见。
     aqua::gui::attach_parent_console();
@@ -195,6 +200,8 @@ int main(int, char**)
     // 整只替换默认 logger，先挂 sink 会被丢掉）。
     aqua::init_logger(ui.log_file);
     aqua::gui::install_gui_log_sink();
+    // 桥就绪：安装到此刻之间的 SDL 日志按原序补进 logger，之后直接转发。
+    aqua::gui::drain_sdl_log_bridge();
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         // 窗口程序没有控制台：这里必须弹框，否则用户看到的就是"双击没反应"。

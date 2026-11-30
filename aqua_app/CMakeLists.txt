@@ -120,6 +120,7 @@ if (AQUA_BUILD_GUI)
     #   app_style.cpp    主题与间距度量
     #   log_buffer.cpp   运行日志缓冲
     #   log_sink.cpp     core 日志（spdlog）→ 日志面板的桥
+    #   sdl_log_bridge.cpp SDL3 日志流 → aqua logger / 调试器输出字符串的桥
     #   ui_log_panel.cpp 日志面板（认 LogView，不认 UiState）
     #   ui_format.cpp    字节 / 时长 / 采样率 / 声道 / 等宽基线
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
@@ -128,6 +129,7 @@ if (AQUA_BUILD_GUI)
             gui/common/app_window.cpp
             gui/common/log_buffer.cpp
             gui/common/log_sink.cpp
+            gui/common/sdl_log_bridge.cpp
             gui/common/settings_io.cpp
             gui/common/ui_format.cpp
             gui/common/ui_appearance.cpp

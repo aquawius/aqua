@@ -146,6 +146,19 @@ if (AQUA_BUILD_GUI)
     endif()
     aqua_discover_tests(aqua_gui_settings_tests)
 
+    add_executable(aqua_gui_sdl_log_bridge_tests
+            sdl_log_bridge_test.cpp
+    )
+    target_link_libraries(aqua_gui_sdl_log_bridge_tests PRIVATE
+            aqua_gui_common
+            GTest::gtest_main
+            Threads::Threads
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_sdl_log_bridge_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    aqua_discover_tests(aqua_gui_sdl_log_bridge_tests)
+
     get_property(aqua_gui_tests DIRECTORY PROPERTY TESTS)
     foreach(test_name IN LISTS aqua_gui_tests)
         if(test_name MATCHES "^(Client|Server)SettingsPersistenceTest\\.")

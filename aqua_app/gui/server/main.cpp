@@ -22,6 +22,7 @@
 #include "app_style.h"
 #include "app_window.h"
 #include "log_sink.h"
+#include "sdl_log_bridge.h"
 #include "server_session.h"
 #include "server_settings.h"
 #include "server_ui_state.h"
@@ -103,6 +104,10 @@ int main(int argc, char** argv)
     };
     const LogDrain log_drain;
 
+    // 窗口程序没有控制台：SDL_Log 默认写的 stderr 双击启动时谁也不看。最先装桥，
+    // 此后 SDL 的话进调试器输出字符串，logger 就绪后补进日志文件与「运行日志」页。
+    aqua::gui::install_sdl_log_bridge();
+
     // 窗口程序没有自己的控制台：双击启动时这里是无操作（不会出现黑框）；从终端
     // 启动时把 stdout/stderr 接回父控制台，--help / --version / 日志才看得见。
     // 必须在参数解析之前——解析器把 usage 打进 stdout。
@@ -134,6 +139,8 @@ int main(int argc, char** argv)
     }
     aqua::set_log_level(log_level);
     aqua::gui::install_gui_log_sink();
+    // 桥就绪：安装到此刻之间的 SDL 日志按原序补进 logger，之后直接转发。
+    aqua::gui::drain_sdl_log_bridge();
     aqua::log_info("event=gui.started mode=server");
     if (cli_overrides.audio_packet_frames) {
         // --audio-packet-frames 是 CLI 的开发/AB 入口，GUI 的输入全部是毫秒；
