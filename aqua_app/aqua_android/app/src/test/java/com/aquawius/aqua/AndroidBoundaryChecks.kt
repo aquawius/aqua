@@ -14,7 +14,7 @@ fun main() {
         check(expected == actual) { "$name: expected <$expected>, got <$actual>" }
     }
 
-    val truncate = AquaController.Companion::truncateJniUtf8
+    val truncate = ::truncateJniUtf8
     equal("empty budget", "", truncate("abc", 0))
     equal("negative budget", "", truncate("abc", -1))
     equal("ascii exact", "abc", truncate("abc", 3))
@@ -88,6 +88,59 @@ fun main() {
     equal("no active network and no Wi-Fi releases lock", false,
         shouldHoldWifiLock(activeNetworkPresent = false, activeNetworkIsWifi = false,
             connectedWifiAvailable = false))
+
+    // PlaybackWindowModel：容量/起步/target 下限的联动 coerce（与 core 约束同口径）。
+    val narrowed = PlaybackWindowModel.updateCapacity(
+        PlaybackSettings(capacityMs = 500, startupTargetMs = 300, floorTargetMs = 200), 60)
+    equal("capacity coerced", 60, narrowed.capacityMs)
+    equal("startup narrowed to 2/3 of capacity", 40, narrowed.startupTargetMs)
+    equal("floor narrowed below T_max", 39, narrowed.floorTargetMs)
+    val raised = PlaybackWindowModel.updateStartupTarget(PlaybackSettings(capacityMs = 100), 400)
+    equal("startup raises capacity to 1.5x", 600, raised.capacityMs)
+    equal("startup kept within 2/3 of raised capacity", 400, raised.startupTargetMs)
+    val floored = PlaybackWindowModel.updateFloorTarget(PlaybackSettings(capacityMs = 50), 100)
+    equal("floor raises capacity with headroom", 121, floored.capacityMs)
+    equal("floor kept below T_max of raised capacity", 100, floored.floorTargetMs)
+    equal("floor zero clears without touching capacity", 0,
+        PlaybackWindowModel.updateFloorTarget(PlaybackSettings(capacityMs = 50, floorTargetMs = 30), 0).floorTargetMs)
+    equal("preset apply overrides window values", 110,
+        PlaybackWindowModel.applyPreset(PlaybackPreset.DEFAULT, PlaybackSettings(capacityMs = 15)).capacityMs)
+
+    // PollWatchers：切换结果 / 音频错误 epoch / 横幅 TTL / 日志环的纯状态机。
+    val switchWatcher = SwitchOutcomeWatcher()
+    equal("first snapshot sets baseline without notice", null,
+        switchWatcher.observe(7, AquaSwitchOutcome.SWITCHED, isRunning = true))
+    equal("changed outcome while running notices", "播放设备已切换",
+        switchWatcher.observe(8, AquaSwitchOutcome.SWITCHED, isRunning = true))
+    equal("unchanged seq/outcome stays silent", null,
+        switchWatcher.observe(8, AquaSwitchOutcome.SWITCHED, isRunning = true))
+    equal("changed outcome while stopped stays silent", null,
+        switchWatcher.observe(9, AquaSwitchOutcome.ROLLED_BACK, isRunning = false))
+    equal("rolled back wording", "切换失败，已恢复原设备",
+        switchWatcher.observe(10, AquaSwitchOutcome.ROLLED_BACK, isRunning = true))
+    switchWatcher.reset()
+    equal("reset clears baseline", null,
+        switchWatcher.observe(10, AquaSwitchOutcome.ROLLED_BACK, isRunning = true))
+
+    val audioWatcher = AudioErrorWatcher()
+    equal("audio error raised on new epoch", AudioErrorWatcher.Event.Raised("设备不可用"),
+        audioWatcher.observe(1, AquaAudioError.DEVICE_UNAVAILABLE))
+    equal("same epoch repeats nothing", null, audioWatcher.observe(1, AquaAudioError.DEVICE_UNAVAILABLE))
+    equal("recovery clears with previous text", AudioErrorWatcher.Event.Cleared("设备不可用"),
+        audioWatcher.observe(2, AquaAudioError.NONE))
+    equal("recovery without prior error is silent", null,
+        AudioErrorWatcher().observe(1, AquaAudioError.NONE))
+
+    val notice = SwitchNoticeState(ttlMs = 5000)
+    notice.show("横幅", 1000)
+    equal("notice visible inside ttl", "横幅", notice.text)
+    equal("notice not expired at ttl boundary", false, notice.expire(6000))
+    equal("notice expired past ttl", true, notice.expire(6001))
+    equal("notice cleared after expiry", null, notice.text)
+
+    val ring = UiLogRing(capacity = 3)
+    listOf("a", "b", "c", "d").forEach(ring::append)
+    equal("log ring trims oldest", listOf("b", "c", "d"), ring.lines.toList())
 
     println("AndroidBoundaryChecks: $checks checks passed")
 }

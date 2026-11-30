@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.aquawius.aqua.AquaController
 import com.aquawius.aqua.PlaybackPreset
 import com.aquawius.aqua.PlaybackSettings
+import com.aquawius.aqua.truncateJniUtf8
 import com.aquawius.aqua.ui.theme.AquaTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -212,7 +213,7 @@ fun AdvancedScreen(controller: AquaController, modifier: Modifier = Modifier) {
                 OutlinedTextField(
                     value = controller.clientName,
                     onValueChange = {
-                        controller.clientName = AquaController.truncateJniUtf8(
+                        controller.clientName = truncateJniUtf8(
                             it,
                             AquaController.CORE_MAX_CLIENT_NAME_BYTES,
                         )

@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.aquawius.aqua.AquaController.Companion.FOLLOW_SYSTEM_DEVICE_ID
@@ -156,19 +155,17 @@ class AquaController(
     @Volatile
     private var lastFullDeviceIds: IntArray = IntArray(0)
 
-    // 切换/错误事件检测基准（主线程独占）。
-    private var lastSwitchSeq = -1
-    private var lastSwitchOutcome: AquaSwitchOutcome? = null
-    private var lastAudioErrorEpoch = -1L
-    private var playbackErrorActive = false
-    private var audioErrorText = ""
+    // 切换/错误事件检测基准（主线程独占）：状态机见 PollWatchers.kt。
+    private val switchWatcher = SwitchOutcomeWatcher()
+    private val audioErrorWatcher = AudioErrorWatcher()
+    private val noticeState = SwitchNoticeState(SWITCH_NOTICE_MS)
     private var absorbNextDeviceChange = false
-    private var switchNoticeShownAtMs = 0L
     private var pollTickCount = 0
     private val rateSampler = RateSampler()
 
     // ---- 简要日志 ----
-    val log = mutableStateListOf<String>()
+    private val logRing = UiLogRing()
+    val log: List<String> get() = logRing.lines
 
     /** 连接前置动作（MainActivity 注入）：请求通知授权、启动前台服务。 */
     var onConnectRequested: (() -> Unit)? = null
@@ -188,7 +185,7 @@ class AquaController(
     fun applyPlaybackPreset(preset: PlaybackPreset) {
         playbackPreset = preset
         playbackCustom = false
-        playback = preset.applyTo(playback)
+        playback = PlaybackWindowModel.applyPreset(preset, playback)
         appendLog("套用预设「${preset.label}」（下次连接生效）")
     }
 
@@ -199,7 +196,7 @@ class AquaController(
             playbackCustom = true
             return
         }
-        playback = playbackPreset.applyTo(playback)
+        playback = PlaybackWindowModel.applyPreset(playbackPreset, playback)
         playbackCustom = false
         appendLog("已切回预设「${playbackPreset.label}」（下次连接生效）")
     }
@@ -210,62 +207,20 @@ class AquaController(
         playback = transform(playback)
     }
 
-    /**
-     * 容量是窗口的物理上限；改小它时必须同时收窄依赖它的两项：
-     * - 起步目标不能超过容量的 2/3（core 的起步上限）；
-     * - target 下限必须严格小于容量 − 20 ms。
-     * 这里主动收窄，而不是等连接时被 core 拒绝。
-     */
     fun updateCapacityMs(value: Int) {
         if (!playbackCustom) return
-        val capacity = value.coerceIn(MIN_CAPACITY_MS, MAX_CAPACITY_MS)
-        val maxStartup = capacity * 2 / 3
-        val maxTarget = maxTargetFor(capacity)
-        playback = playback.copy(
-            capacityMs = capacity,
-            startupTargetMs = playback.startupTargetMs.coerceAtMost(maxStartup),
-            floorTargetMs = playback.floorTargetMs.coerceIn(0, maxTarget),
-        )
+        playback = PlaybackWindowModel.updateCapacity(playback, value)
     }
 
-    /**
-     * 起步目标只能落在容量的 2/3 以内。把它调大时容量自动跟上（至少 1.5×），
-     * 这就是界面上“起步变大、容量跟着动”的那条联动。
-     */
     fun updateStartupTargetMs(value: Int) {
         if (!playbackCustom) return
-        val startup = value.coerceIn(0, MAX_STARTUP_TARGET_MS)
-        val neededCapacity = ((startup * 3 + 1) / 2).coerceAtMost(MAX_CAPACITY_MS)
-        val capacity = maxOf(playback.capacityMs, neededCapacity)
-        val maxStartup = capacity * 2 / 3
-        playback = playback.copy(
-            startupTargetMs = startup.coerceAtMost(maxStartup),
-            capacityMs = capacity,
-        )
+        playback = PlaybackWindowModel.updateStartupTarget(playback, value)
     }
 
-    /**
-     * 手工 target 下限必须严格小于 T_max；调大时容量自动跟上，
-     * 避免用户先填一个必然被拒绝的值。
-     */
     fun updateFloorTargetMs(value: Int) {
         if (!playbackCustom) return
-        val floor = value.coerceAtLeast(0)
-        if (floor == 0) {
-            playback = playback.copy(floorTargetMs = 0)
-            return
-        }
-        val capacity = maxOf(playback.capacityMs, (floor + TARGET_HEADROOM_MS + 1)
-            .coerceAtMost(MAX_CAPACITY_MS))
-        val maxTarget = maxTargetFor(capacity)
-        playback = playback.copy(
-            capacityMs = capacity,
-            floorTargetMs = floor.coerceAtMost(maxTarget),
-        )
+        playback = PlaybackWindowModel.updateFloorTarget(playback, value)
     }
-
-    private fun maxTargetFor(capacityMs: Int): Int =
-        (capacityMs - TARGET_HEADROOM_MS - 1).coerceAtLeast(0)
 
     fun updateStream(transform: (StreamSettings) -> StreamSettings) {
         stream = transform(stream)
@@ -324,6 +279,7 @@ class AquaController(
         }
         // 先清掉上一次的瞬时提示，再触发 onConnectRequested；这样前台服务启动
         // 失败时 reportExternalNotice() 写入的提示不会被后面的初始化覆盖。
+        noticeState.clear()
         switchNotice = null
         onConnectRequested?.invoke()
 
@@ -348,7 +304,7 @@ class AquaController(
         reconnectAllowed = true
         clientTerminal = false
         lastError = ""
-        audioErrorText = ""
+        audioErrorWatcher.forgetActiveText()
         userDisconnected = false
         stopDetectedAtMs = 0L
         sessionStartMs = 0L
@@ -509,7 +465,7 @@ class AquaController(
         diagnosticsRefreshed: Boolean,
     ) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (switchNotice != null && now - switchNoticeShownAtMs > SWITCH_NOTICE_MS) {
+        if (noticeState.expire(now)) {
             switchNotice = null
         }
 
@@ -554,12 +510,11 @@ class AquaController(
             rateSampler.reset()
             requestedPlaybackDeviceId = ""
             streamPlaybackDeviceId = ""
+            noticeState.clear()
             switchNotice = null
-            lastSwitchSeq = -1
-            lastSwitchOutcome = null
+            switchWatcher.reset()
             absorbNextDeviceChange = false
-            lastAudioErrorEpoch = -1L
-            playbackErrorActive = false
+            audioErrorWatcher.reset()
             // 没有安排自动重连时，这个句柄不会再产生需要轮询的变化；有重连
             // 计划时必须继续 poll，否则 3s 退避永远不会被触发。
             if (!connecting && !willAutoReconnect) {
@@ -568,21 +523,20 @@ class AquaController(
             return
         }
 
-        if (epoch != lastAudioErrorEpoch) {
-            lastAudioErrorEpoch = epoch
-            if (audioError != AquaAudioError.NONE) {
-                playbackErrorActive = true
-                audioErrorText = audioError.label
+        when (val audioEvent = audioErrorWatcher.observe(epoch, audioError)) {
+            is AudioErrorWatcher.Event.Raised -> {
                 // 不只弹 5 秒横幅：状态横幅保留错误，直到错误 epoch 显示已恢复。
-                lastError = audioError.label
-                showSwitchNotice(audioError.label)
-                appendLog("错误: ${audioError.label}")
-            } else if (playbackErrorActive) {
-                playbackErrorActive = false
-                if (lastError == audioErrorText) lastError = ""
-                audioErrorText = ""
+                lastError = audioEvent.text
+                showSwitchNotice(audioEvent.text)
+                appendLog("错误: ${audioEvent.text}")
+            }
+
+            is AudioErrorWatcher.Event.Cleared -> {
+                if (lastError == audioEvent.text) lastError = ""
                 appendLog("音频错误已恢复")
             }
+
+            null -> {}
         }
 
         if (snapshot != null) {
@@ -590,7 +544,10 @@ class AquaController(
             diagnosticsError = ""
             rates = rateSampler.sample(snapshot, now)
             connectResult = connection
-            val notified = detectSwitchDegradation(snapshot)
+            val degradationNotice = switchWatcher.observe(
+                snapshot.switchSeq, snapshot.switchOutcome, isRunning)
+            val notified = degradationNotice != null
+            degradationNotice?.let { showSwitchNotice(it) }
             deviceIds?.let { (requested, streamDevice) ->
                 requestedPlaybackDeviceId = requested
                 val changed = streamPlaybackDeviceId.isNotEmpty() && streamDevice.isNotEmpty() &&
@@ -653,8 +610,7 @@ class AquaController(
                 // 记录当前序号，后续 poll 用最终 switch_seq/outcome 通知用户。
                 val diag = current.diagnostics()
                 onMain {
-                    diag?.switchSeq?.let { lastSwitchSeq = it }
-                    lastSwitchOutcome = diag?.switchOutcome
+                    switchWatcher.noteBaseline(diag?.switchSeq, diag?.switchOutcome)
                     showSwitchNotice("设备切换重试中")
                     appendLog("播放设备切换：重试中")
                 }
@@ -667,8 +623,7 @@ class AquaController(
             val diag = current.diagnostics()
             val outcome = diag?.switchOutcome
             onMain {
-                diag?.switchSeq?.let { lastSwitchSeq = it }
-                lastSwitchOutcome = outcome
+                switchWatcher.noteBaseline(diag?.switchSeq, outcome)
                 // 只有真正换了输出才压掉一次设备变化通知；失败/回滚没有
                 // 设备变化，不能把下一次真实的插拔事件误吞掉。
                 absorbNextDeviceChange = outcome == AquaSwitchOutcome.SWITCHED ||
@@ -687,40 +642,9 @@ class AquaController(
         }
     }
 
-    private fun detectSwitchDegradation(snapshot: AquaDiagnostics): Boolean {
-        val changed = lastSwitchSeq >= 0 &&
-            (snapshot.switchSeq != lastSwitchSeq || snapshot.switchOutcome != lastSwitchOutcome)
-        lastSwitchSeq = snapshot.switchSeq
-        lastSwitchOutcome = snapshot.switchOutcome
-        if (!isRunning || !changed) return false
-        return when (snapshot.switchOutcome) {
-            AquaSwitchOutcome.SWITCHED -> {
-                showSwitchNotice("播放设备已切换")
-                true
-            }
-
-            AquaSwitchOutcome.ROLLED_BACK -> {
-                showSwitchNotice("切换失败，已恢复原设备")
-                true
-            }
-
-            AquaSwitchOutcome.FELL_BACK_TO_SYSTEM -> {
-                showSwitchNotice("设备已断开，已回退系统输出")
-                true
-            }
-
-            AquaSwitchOutcome.FATAL -> {
-                showSwitchNotice("切换失败：所有候选设备都打不开，播放已停止")
-                true
-            }
-
-            else -> false
-        }
-    }
-
     private fun showSwitchNotice(text: String) {
+        noticeState.show(text, android.os.SystemClock.elapsedRealtime())
         switchNotice = text
-        switchNoticeShownAtMs = android.os.SystemClock.elapsedRealtime()
     }
 
     // ---- 生命周期 ----
@@ -739,10 +663,7 @@ class AquaController(
     }
 
     private fun appendLog(line: String) {
-        onMain {
-            log.add(line)
-            if (log.size > 500) log.removeRange(0, log.size - 500)
-        }
+        onMain { logRing.append(line) }
     }
 
     private fun releaseClient() {
@@ -762,12 +683,6 @@ class AquaController(
     }
 
     companion object {
-        /** 播放窗口滑块的结构边界（毫秒）。 */
-        private const val MIN_CAPACITY_MS = 15
-        private const val MAX_CAPACITY_MS = 2000
-        private const val MAX_STARTUP_TARGET_MS = 600
-        private const val TARGET_HEADROOM_MS = 20
-
         /** 自动重连延迟（停止检出起算）：停止期可见 + 失败重试退避。 */
         private const val RECONNECT_DELAY_MS = 3000L
 
@@ -779,47 +694,6 @@ class AquaController(
 
         /** 服务端 Connect 对 client_name 的硬上限（core 同值）。 */
         const val CORE_MAX_CLIENT_NAME_BYTES = 128
-
-        /**
-         * 按标准 UTF-8 字节数截断，且不拆开码点：ASCII/NUL 1 字节、补充平面 4 字节。
-         * JNI 显式把 UTF-16 转标准 UTF-8，不再使用 GetStringUTFChars 的 Modified UTF-8。
-         * 孤立代理项由 JNI 替换为 U+FFFD（3 字节），这里按同样的 3 字节预算。
-         */
-        fun truncateJniUtf8(value: String, maxBytes: Int): String {
-            if (maxBytes <= 0) return ""
-            if (utf8Bytes(value) <= maxBytes) return value
-            val builder = StringBuilder()
-            var used = 0
-            var index = 0
-            while (index < value.length) {
-                val codePoint = value.codePointAt(index)
-                val bytes = utf8CodePointBytes(codePoint)
-                if (used + bytes > maxBytes) break
-                builder.appendCodePoint(codePoint)
-                used += bytes
-                index += Character.charCount(codePoint)
-            }
-            return builder.toString()
-        }
-
-        private fun utf8Bytes(value: String): Int {
-            var bytes = 0
-            var index = 0
-            while (index < value.length) {
-                val codePoint = value.codePointAt(index)
-                bytes += utf8CodePointBytes(codePoint)
-                index += Character.charCount(codePoint)
-            }
-            return bytes
-        }
-
-        private fun utf8CodePointBytes(codePoint: Int): Int = when (codePoint) {
-            0 -> 1
-            in 1..0x7F -> 1
-            in 0x80..0x7FF -> 2
-            in 0x800..0xFFFF -> 3
-            else -> 4
-        }
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */
         const val FOLLOW_SYSTEM_DEVICE_ID = -1
