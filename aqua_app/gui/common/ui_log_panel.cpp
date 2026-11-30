@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -20,7 +21,8 @@
 //   · 一行日志 = 一次 Text（级别决定颜色），不拆段、不折叠；
 //   · 用 ImGuiListClipper 只画视口里那几十行（这是性能的关键）；
 //   · 快照仍带缓存：LogBuffer 的 version / 级别变了才重新拷贝。
-// 功能保留五项：级别过滤、自动滚动（跟随尾部）、导出落盘、清空、等宽字号。
+// 功能保留：级别过滤、自动滚动（跟随尾部）、导出落盘、清空、等宽字号、
+// 行级选择 + 右键菜单 / Ctrl+C 复制（选择存稳定序号，见 ui_log_panel.h）。
 //
 // client / server 共用：唯一的前端差异（导出目录 / 前缀 / 空列表文案）都在
 // LogView 里，行为与排版完全一致。
@@ -66,6 +68,7 @@ struct LogPanelState {
     float last_y = 0.0f;             // 上一帧结束时的滚动位置
     float last_max_y = 0.0f;         // 上一帧结束时的最大滚动量
     bool autoscroll_last = true;     // 上一帧的勾选状态
+    LogSelection selection;          // 行级选择（稳定序号口径）
 };
 
 LogPanelState& log_panel_state()
@@ -103,7 +106,77 @@ void export_log(const LogView& view)
     }
 }
 
+// 把序号落在 [first, last] 区间（序号升序）的行按渲染格式拷进剪贴板；
+// 返回实际复制行数（已被环形挤出 / 被过滤的序号不计）。
+int copy_sequence_range(LogBuffer& log, const std::vector<std::uint64_t>& indices,
+    std::uint64_t first, std::uint64_t last)
+{
+    std::string out;
+    int copied = 0;
+    for (const auto seq : indices) {
+        if (seq < first) {
+            continue;
+        }
+        if (seq > last) {
+            break;
+        }
+        LogLine line;
+        if (!log.line_at(seq, line)) {
+            continue;
+        }
+        if (copied != 0) {
+            out += '\n';
+        }
+        out += format_log_line(line);
+        ++copied;
+    }
+    ImGui::SetClipboardText(out.c_str());
+    return copied;
+}
+
 } // namespace
+
+std::string format_log_line(const LogLine& line)
+{
+    return std::format("[{}] [{}] [{}] {}", line.stamp, line.logger, line.level_text, line.text);
+}
+
+void LogSelection::mouse_down(std::uint64_t seq) noexcept
+{
+    anchor = seq;
+    current = seq;
+    active = true;
+    dragging = true;
+}
+
+void LogSelection::mouse_drag(std::uint64_t seq) noexcept
+{
+    if (dragging) {
+        current = seq;
+    }
+}
+
+void LogSelection::mouse_up() noexcept
+{
+    dragging = false;
+}
+
+void LogSelection::select_only(std::uint64_t seq) noexcept
+{
+    if (!contains(seq)) {
+        anchor = seq;
+        current = seq;
+        active = true;
+    }
+}
+
+void LogSelection::clear() noexcept
+{
+    anchor = 0;
+    current = 0;
+    active = false;
+    dragging = false;
+}
 
 // ---- 运行日志面板 ----
 // 结构：Borders 盒子内自上而下 = 工具栏一行 + 日志列表（吃满剩余高度）。
@@ -172,6 +245,7 @@ void draw_log_panel(LogView& view)
     ImGui::SameLine(0.0f, st.ItemSpacing.x);
     if (ImGui::Button("清空")) {
         log_buffer().clear();
+        log_panel_state().selection.clear(); // 序号全部失效，选择不能留
     }
     if (ImGui::IsItemHovered()) {
         // 容量可配（kLogCapacityMin..Max）：文案按当前生效值生成，不写死。
@@ -211,18 +285,29 @@ void draw_log_panel(LogView& view)
             // （下标在 collect_indices 里一次扫完，字符串拷贝按需）。
             // 行高固定 = 单行（不换行），所以 clipper 的等高分块是准的；
             // 超宽的行按窗口裁剪（日志正文基本都在一屏内）。
+            const float line_h = ImGui::GetTextLineHeightWithSpacing();
+            // 首行顶部的屏幕坐标（已含当前滚动量）：固定行高下 mouse Y → 行号的换算原点。
+            const ImVec2 list_origin = ImGui::GetCursorScreenPos();
             ImGuiListClipper clipper;
             // 显式给行高（日志是固定单行、不换行）。不传的话 clipper 会用"第一项
             // 提交后光标下移的距离"反推行高；而视口第一行可能刚被环形缓冲挤出
             // （line_at 返回 false，下面的 continue 不提交任何控件），clipper 就会
             // 报 "Failed to calculate item height" 并在 Debug 下断言 / abort。
             // Trace 级别每秒数千行、缓冲一满就几乎必现（server/client 共用本文件）。
-            clipper.Begin(visible_count, ImGui::GetTextLineHeightWithSpacing());
+            clipper.Begin(visible_count, line_h);
+            const ImU32 sel_bg = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
             while (clipper.Step()) {
                 for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
                     LogLine line;
                     if (!log.line_at(state.indices[static_cast<std::size_t>(i)], line)) {
                         continue; // 收集序号与读取之间这行已被挤出（极罕见）
+                    }
+                    // 选中高亮：背景必须在 Text 之前画，否则盖住字形。
+                    if (state.selection.contains(state.indices[static_cast<std::size_t>(i)])) {
+                        const ImVec2 p = ImGui::GetCursorScreenPos();
+                        ImGui::GetWindowDrawList()->AddRectFilled(p,
+                            ImVec2(p.x + ImGui::GetContentRegionAvail().x, p.y + line_h),
+                            sel_bg);
                     }
                     ImGui::TextColored(level_color(line.level), "[%s] [%s] [%s] %s",
                         line.stamp.c_str(), line.logger.c_str(), line.level_text.c_str(),
@@ -233,6 +318,43 @@ void draw_log_panel(LogView& view)
                         ImGui::SetTooltip("%s", line.text.c_str());
                     }
                 }
+            }
+
+            // ---- 行级选择：悬停行号按固定行高反算 ----
+            // 不用逐行 IsItemHovered：item 矩形只有文本体，跨行距 / 列表下方空白
+            // 拖动时悬停会断，选择会卡住。行高固定，mouse Y → 行号是精确换算，
+            // 空白处也能把选择延伸到最后一行。
+            int hover_pos = -1;
+            if (ImGui::IsWindowHovered()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+                const float dy = ImGui::GetMousePos().y - list_origin.y;
+                if (dy >= 0.0f) {
+                    hover_pos = static_cast<int>(dy / line_h);
+                    if (hover_pos >= visible_count) {
+                        hover_pos = visible_count - 1;
+                    }
+                }
+            }
+            if (hover_pos >= 0) {
+                const std::uint64_t hover_seq = state.indices[static_cast<std::size_t>(hover_pos)];
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    state.selection.mouse_down(hover_seq);
+                }
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    state.selection.mouse_drag(hover_seq);
+                }
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                    state.selection.select_only(hover_seq);
+                }
+            }
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                state.selection.mouse_up();
+            }
+            if (!state.selection.empty() && ImGui::IsWindowHovered()
+                && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) {
+                const int copied = copy_sequence_range(log, state.indices,
+                    state.selection.begin(), state.selection.end());
+                log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
             }
         }
         ImGui::PopFont();
@@ -260,6 +382,26 @@ void draw_log_panel(LogView& view)
 
     ImGui::EndChild();
     ImGui::PopStyleVar();
+
+    // 右键菜单：BeginPopupContextItem 绑定刚 EndChild 的外层 child——面板内任意
+    // 位置右键都开（落在行上时 select_only 已先把选择钉到那一行）。
+    if (ImGui::BeginPopupContextItem("##log_ctx")) {
+        const bool has_sel = !state.selection.empty();
+        if (ImGui::MenuItem("复制选中行", nullptr, false, has_sel)) {
+            const int copied = copy_sequence_range(log, state.indices,
+                state.selection.begin(), state.selection.end());
+            log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
+        }
+        if (ImGui::MenuItem(std::format("复制全部过滤行（{}）", visible_count).c_str(),
+                nullptr, false, visible_count > 0)) {
+            const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
+            log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
+        }
+        if (ImGui::MenuItem("清除选择", nullptr, false, has_sel)) {
+            state.selection.clear();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 } // namespace aqua::gui

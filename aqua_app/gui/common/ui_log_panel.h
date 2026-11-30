@@ -11,6 +11,7 @@
 
 #include <imgui.h>
 
+#include <cstdint>
 #include <string>
 
 namespace aqua::gui {
@@ -23,6 +24,34 @@ struct LogView {
     std::string export_dir;        // 导出目录（带尾分隔符）；空 = 不可导出
     const char* export_prefix = "aqua"; // 导出文件名：<prefix>-YYYYMMDD-HHMMSS.log
     const char* empty_hint = "（暂无日志）";
+};
+
+// 一行日志的渲染文本：面板显示与剪贴板共用同一格式
+// （`[stamp] [logger] [level] text`，与终端 spdlog 行字段一致）。
+[[nodiscard]] std::string format_log_line(const LogLine& line);
+
+// 行级选择（右键复制 / Ctrl+C 的数据源）。存**稳定序号**（LogBuffer 的 sequence，
+// 不是可见行号）：追加新行与环形挤出让选择继续有效；只有「清空」重置它。
+// 纯逻辑、不依赖 ImGui，可单测；拖动/命中判定由面板按固定行高换算后喂进来。
+struct LogSelection {
+    std::uint64_t anchor = 0;  // 拖动起点行
+    std::uint64_t current = 0; // 拖动终点行（未拖动时与起点同行）
+    bool active = false;       // 是否存在选择
+    bool dragging = false;     // 左键按住、随悬停扩展中
+
+    void mouse_down(std::uint64_t seq) noexcept;
+    void mouse_drag(std::uint64_t seq) noexcept;
+    void mouse_up() noexcept;
+    // 右键落在选择外：把选择改成那一行；落在选择内：保持原选择（方便整段复制）。
+    void select_only(std::uint64_t seq) noexcept;
+    void clear() noexcept;
+    [[nodiscard]] bool empty() const noexcept { return !active; }
+    [[nodiscard]] std::uint64_t begin() const noexcept { return anchor < current ? anchor : current; }
+    [[nodiscard]] std::uint64_t end() const noexcept { return anchor < current ? current : anchor; }
+    [[nodiscard]] bool contains(std::uint64_t seq) const noexcept
+    {
+        return active && seq >= begin() && seq <= end();
+    }
 };
 
 // 在"窗口内容区"里画一个吃满剩余高度的日志面板（自带边框与工具栏）。
