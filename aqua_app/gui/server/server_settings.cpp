@@ -3,6 +3,7 @@
 #include "log_buffer.h"
 #include "server_ui_state.h"
 #include "settings_io.h"
+#include "ui_appearance_settings.h"
 #include "ui_prefs.h"
 
 #include <aqua/runtime/server_runtime_config.h>
@@ -177,21 +178,7 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
         return v != nullptr && parse_setting_bool(*v, out);
     };
 
-    if (long v = 0; as_int("theme", v)) {
-        s.theme = static_cast<Theme>(std::clamp<long>(v, 0, 2));
-    }
-    if (long v = 0; as_int("density", v)) {
-        s.density = static_cast<Density>(std::clamp<long>(v, 0, 2));
-    }
-    if (double v = 0.0; as_double("rounding", v)) {
-        s.rounding = static_cast<float>(std::clamp(v, 0.0, 10.0));
-    }
-    if (long v = 0; as_int("font_size", v)) {
-        s.font_size = static_cast<int>(std::clamp<long>(v, 12, 24));
-    }
-    if (long v = 0; as_int("frame_rate", v)) {
-        s.frame_rate_mode = static_cast<int>(std::clamp<long>(v, 0, kFrameRateModeCount - 1));
-    }
+    load_appearance(entries, s.appearance);
 
     // ---- 日志面板 ----
     if (!overrides.log_level) {
@@ -345,11 +332,7 @@ bool save_server_settings(ServerUiState& s)
     text.reserve(768);
     appendf(text, "# aqua_server_gui settings (auto-generated; safe to edit by hand)\n");
     appendf(text, "settings_version=1\n");
-    appendf(text, "theme=%d\n", static_cast<int>(s.theme));
-    appendf(text, "density=%d\n", static_cast<int>(s.density));
-    appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));
-    appendf(text, "font_size=%d\n", s.font_size);
-    appendf(text, "frame_rate=%d\n", s.frame_rate_mode);
+    append_appearance(text, s.appearance);
     // 一次性的命令行 --log-level 不写回：否则下次不带参数启动会继承这次的级别。
     if (!s.log_level_from_cli) {
         appendf(text, "log_level=%d\n", s.log.min_level);

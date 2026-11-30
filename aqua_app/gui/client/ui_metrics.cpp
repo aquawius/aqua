@@ -28,7 +28,7 @@ namespace {
 
 // 等宽字号 = UI 基准字号 × 0.875（16 → 14，与早期手工调校值一致）。
 // 注意 PushFont 接收的是"未缩放"基准值：style.FontScaleDpi 会统一再乘，
-// 所以这里直接用 UiState.font_size 推导，不掺 DPI。
+// 所以这里直接用 UiState.appearance.font_size 推导，不掺 DPI。
 
 // 全部指标的单一口径表：按 MetricId 的顺序排列（缓冲组 6 + 链路组 6）。
 // 面板卡片、设置→统计的详表、tooltip 都从这里取，改口径只改这一处。
@@ -92,7 +92,7 @@ DemoMetrics demo_metrics()
 float mono_size(const UiState& s)
 {
     // 比例与基线补偿都在 common/ui_format（server 端用同一份，数值列才对得齐）。
-    return mono_size_for(s.font_size);
+    return mono_size_for(s.appearance.font_size);
 }
 
 float mono_baseline_dy(const UiState& s)

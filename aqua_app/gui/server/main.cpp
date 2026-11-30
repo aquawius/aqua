@@ -191,7 +191,7 @@ int main(int argc, char** argv)
     aqua::gui::normalize_form_for_codec(ui, cli_overrides.audio_format);
     if (const std::string theme_override = env_or_empty("AQUA_GUI_THEME");
         !theme_override.empty()) {
-        ui.theme = theme_from_name(theme_override);
+        ui.appearance.theme = theme_from_name(theme_override);
     }
     ui.page_request = page_from_name(env_or_empty("AQUA_GUI_PAGE"));
     // "关于"（about）直接开关于窗；其余名字落到设置框的某个 tab（与 client 一致）。
@@ -208,12 +208,14 @@ int main(int argc, char** argv)
     ui.log.export_prefix = "aqua-server";
     ui.log.empty_hint = "（暂无日志：服务端启动后这里会实时输出 core 的日志）";
 
-    aqua::gui::apply_theme(ui.theme, main_scale, ui.density, ui.rounding);
+    aqua::gui::apply_theme(ui.appearance.theme, main_scale,
+        ui.appearance.density, ui.appearance.rounding);
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontScaleDpi = main_scale;
 
     const aqua::gui::Fonts fonts = aqua::gui::load_fonts(
-        static_cast<float>(ui.font_size), static_cast<float>(ui.font_size) * aqua::gui::kMonoRatio);
+        static_cast<float>(ui.appearance.font_size),
+        static_cast<float>(ui.appearance.font_size) * aqua::gui::kMonoRatio);
     ui.font_mono = fonts.mono;
     ui.log.mono_font = fonts.mono;
 
@@ -243,9 +245,9 @@ int main(int argc, char** argv)
     int fps_window_frames = 0;
 
     // 主题 / 密度 / 圆角 / 字号 / 日志级别：只在变化时下发。
-    aqua::gui::Theme applied_theme = ui.theme;
-    aqua::gui::Density applied_density = ui.density;
-    float applied_rounding = ui.rounding;
+    aqua::gui::Theme applied_theme = ui.appearance.theme;
+    aqua::gui::Density applied_density = ui.appearance.density;
+    float applied_rounding = ui.appearance.rounding;
     int applied_log_level = -1;
     int applied_log_capacity = -1;
     bool settings_open_last = false;
@@ -274,15 +276,17 @@ int main(int argc, char** argv)
             continue;
         }
 
-        if (ui.theme != applied_theme || ui.density != applied_density
-            || ui.rounding != applied_rounding) {
-            applied_theme = ui.theme;
-            applied_density = ui.density;
-            applied_rounding = ui.rounding;
-            aqua::gui::apply_theme(ui.theme, main_scale, ui.density, ui.rounding);
+        if (ui.appearance.theme != applied_theme
+            || ui.appearance.density != applied_density
+            || ui.appearance.rounding != applied_rounding) {
+            applied_theme = ui.appearance.theme;
+            applied_density = ui.appearance.density;
+            applied_rounding = ui.appearance.rounding;
+            aqua::gui::apply_theme(ui.appearance.theme, main_scale,
+        ui.appearance.density, ui.appearance.rounding);
             style.FontScaleDpi = main_scale;
         }
-        style.FontSizeBase = static_cast<float>(ui.font_size) / main_scale;
+        style.FontSizeBase = static_cast<float>(ui.appearance.font_size) / main_scale;
 
         // GUI 不提供 Trace：即使旧 ini 或别的入口写进 0，也夹到 Debug 再下发。
         const int gui_level = std::max(ui.log.min_level, aqua::gui::kGuiMinLogLevel);
@@ -370,7 +374,7 @@ int main(int argc, char** argv)
         // ---- 帧率节流（与服务端无关：这只是个看数字的窗口）----
         if (!done && screenshot_warmup <= 0) {
             int target_fps = 0;
-            switch (ui.frame_rate_mode) {
+            switch (ui.appearance.frame_rate_mode) {
             case 1:  target_fps = 60; break;
             case 2:  target_fps = 30; break;
             case 3:  target_fps = 15; break;

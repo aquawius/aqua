@@ -237,14 +237,15 @@ int main(int, char**)
     ui.demo = env_enabled("AQUA_GUI_DEMO");
     if (const std::string theme_override = env_or_empty("AQUA_GUI_THEME");
         !theme_override.empty()) {
-        ui.theme = theme_from_name(theme_override);
+        ui.appearance.theme = theme_from_name(theme_override);
     }
     ui.dpi_scale = main_scale;
     // 启动行：日志面板在连接前也有内容，顺便验证 core 日志 → 面板的桥是通的。
     // 走 core 的 spdlog（而不是直接写 LogBuffer），面板里这一行才和终端同格式。
     aqua::log_info(ui.demo ? "event=gui.started mode=demo"
                            : "event=gui.started mode=waiting");
-    aqua::gui::apply_theme(ui.theme, main_scale, ui.density, ui.rounding);
+    aqua::gui::apply_theme(ui.appearance.theme, main_scale,
+        ui.appearance.density, ui.appearance.rounding);
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontScaleDpi = main_scale; // 字体随 DPI 缩放（不重新烘焙图集）
 
@@ -252,8 +253,8 @@ int main(int, char**)
     // 取更舒适的字号）；等宽 = 基准 × 0.875（日志 / 指标数值，与 UI 字号
     // 接近保证可读）。设置窗口改字号时不重载字体：1.92 按 size 惰性烘焙、
     // 纹理自动上传，主循环每帧写 style.FontSizeBase 即可（见下）。
-    const Fonts fonts = load_fonts(static_cast<float>(ui.font_size),
-        static_cast<float>(ui.font_size) * 0.875f);
+    const Fonts fonts = load_fonts(static_cast<float>(ui.appearance.font_size),
+        static_cast<float>(ui.appearance.font_size) * 0.875f);
     ui.font_mono = fonts.mono;
 
     const bool autoconnect = env_enabled("AQUA_GUI_AUTOCONNECT");
@@ -333,7 +334,7 @@ int main(int, char**)
         // 字号：每帧把目标字号写进 FontSizeBase（ImGui 1.92 惰性烘焙 + 纹理
         // 自动上传，设置窗口拖动滑条即改，无需重载字体 / 重启）。
         // 除以 dpi_scale 让滑条读数 = 实际渲染像素（FontScaleDpi 会再乘回去）。
-        style.FontSizeBase = static_cast<float>(ui.font_size) / main_scale;
+        style.FontSizeBase = static_cast<float>(ui.appearance.font_size) / main_scale;
 
         // 日志级别：设置里的「级别」同时驱动 core 的 spdlog 级别——面板只收到
         // 这一级以上的日志（否则选 Debug 也看不到 core 的 debug 行）。改了就
@@ -481,7 +482,7 @@ int main(int, char**)
         // 截图模式不节流：它按帧数预热 + 计数，节流会把 150 帧拖成十几秒。
         if (!done && screenshot_warmup <= 0) {
             int target_fps = 0; // 0 = 不节流
-            switch (ui.frame_rate_mode) {
+            switch (ui.appearance.frame_rate_mode) {
             case 1:  target_fps = 60; break;
             case 2:  target_fps = 30; break;
             case 3:  target_fps = 15; break;
@@ -491,7 +492,7 @@ int main(int, char**)
             }
             // 自适应档且本帧判为"静止"：鼠标一动就缩短这一帧的等待（否则第一下移动
             // 还要等满 66 ms 才看到 hover 反馈），但不会因此突破 60 fps。
-            const bool adaptive_idle = (ui.frame_rate_mode == 0 && target_fps == 15);
+            const bool adaptive_idle = (ui.appearance.frame_rate_mode == 0 && target_fps == 15);
             if (target_fps > 0) {
                 const Uint64 budget_ns = 1000000000ull / static_cast<Uint64>(target_fps);
                 Uint64 deadline_ns = frame_start_ns + budget_ns;

@@ -3,6 +3,7 @@
 #include "playout_presets.h"
 #include "log_buffer.h"
 #include "settings_io.h"
+#include "ui_appearance_settings.h"
 #include "ui_state.h"
 
 #include <algorithm>
@@ -76,21 +77,7 @@ void load_settings(UiState& s)
     }
 
     // ---- 外观 ----
-    if (long v = 0; as_int("theme", v)) {
-        s.theme = static_cast<Theme>(std::clamp<long>(v, 0, 2));
-    }
-    if (long v = 0; as_int("density", v)) {
-        s.density = static_cast<Density>(std::clamp<long>(v, 0, 2));
-    }
-    if (double v = 0.0; as_double("rounding", v)) {
-        s.rounding = static_cast<float>(std::clamp(v, 0.0, 10.0));
-    }
-    if (long v = 0; as_int("font_size", v)) {
-        s.font_size = static_cast<int>(std::clamp<long>(v, 12, 24));
-    }
-    if (long v = 0; as_int("frame_rate", v)) {
-        s.frame_rate_mode = static_cast<int>(std::clamp<long>(v, 0, kFrameRateModeCount - 1));
-    }
+    load_appearance(entries, s.appearance);
 
     // ---- 连接参数 ----
     // 设备选择刻意不持久化：WASAPI / AAudio 的 endpoint id 跨进程不稳定，
@@ -182,11 +169,7 @@ bool save_settings(UiState& s)
     text.reserve(1400);
     appendf(text, "# aqua_client_gui settings (auto-generated; safe to edit by hand)\n");
     appendf(text, "settings_version=1\n");
-    appendf(text, "theme=%d\n", static_cast<int>(s.theme));
-    appendf(text, "density=%d\n", static_cast<int>(s.density));
-    appendf(text, "rounding=%.1f\n", static_cast<double>(s.rounding));
-    appendf(text, "font_size=%d\n", s.font_size);
-    appendf(text, "frame_rate=%d\n", s.frame_rate_mode);
+    append_appearance(text, s.appearance);
 
     appendf(text, "server_ip=%s\n", s.server_ip);
     appendf(text, "server_port=%s\n", s.server_port);

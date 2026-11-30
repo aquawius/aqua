@@ -64,6 +64,19 @@ add_test(NAME aqua_internal_version_contract
             -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_version_contract.cmake)
 
 if (AQUA_BUILD_GUI)
+    add_executable(aqua_gui_appearance_tests
+            ui_appearance_test.cpp
+    )
+    target_link_libraries(aqua_gui_appearance_tests PRIVATE
+            aqua_gui_common
+            GTest::gtest_main
+            Threads::Threads
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_appearance_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    aqua_discover_tests(aqua_gui_appearance_tests)
+
     add_executable(aqua_gui_log_encoding_tests
             gui_log_encoding_test.cpp
     )
@@ -132,4 +145,12 @@ if (AQUA_BUILD_GUI)
         target_compile_definitions(aqua_gui_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
     aqua_discover_tests(aqua_gui_settings_tests)
+
+    get_property(aqua_gui_tests DIRECTORY PROPERTY TESTS)
+    foreach(test_name IN LISTS aqua_gui_tests)
+        if(test_name MATCHES "^(Client|Server)SettingsPersistenceTest\\.")
+            set_tests_properties(${test_name} PROPERTIES
+                    RESOURCE_LOCK aqua_gui_settings_persistence)
+        endif()
+    endforeach()
 endif()

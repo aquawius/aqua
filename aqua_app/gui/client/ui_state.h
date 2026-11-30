@@ -7,6 +7,7 @@
 
 #include "app_style.h"
 #include "playout_presets.h"
+#include "ui_appearance.h"
 #include "ui_prefs.h"
 
 #include <aqua/config/control_config.h>
@@ -107,12 +108,8 @@ struct UiState {
     ImFont* font_mono = nullptr; // 等宽字体（日志 / 指标区）；空 = 回退默认字体
 
     // ---- 外观（设置窗口实时切换；main.cpp 每帧应用，ImGui 1.92 惰性烘焙即时生效）----
-    Theme theme = Theme::Dark;     // 主题（深色 / 浅色 / 经典）
-    Density density = Density::Normal; // 界面密度（紧凑 / 标准 / 宽松）
-    float rounding = 5.0f;          // 圆角像素（默认 5 = ImGui 原生观感；0 表示 方角，0–10）
-    int font_size = 16;            // UI 基准字号（px，12–24；指标条等宽 = ×0.875）
+    AppearancePrefs appearance;
     float dpi_scale = 1.0f;        // 显示内容缩放，main.cpp 启动时写入
-    int frame_rate_mode = 0;       // 刷新率模式（见 kFrameRateModeNames；持久化）
     float render_fps = 0.0f;       // 实测帧率（设置→外观的读数；运行期值，不持久化）
 
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----

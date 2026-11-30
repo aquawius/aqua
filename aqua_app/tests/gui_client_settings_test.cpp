@@ -123,6 +123,33 @@ TEST_F(ClientSettingsPersistenceTest, SaveWritesSchemaV1)
     EXPECT_NE(read_file().find("settings_version=1\n"), std::string::npos);
 }
 
+TEST_F(ClientSettingsPersistenceTest, AppearanceRoundTripAndClamp)
+{
+    write_text("settings_version=1\ntheme=1\ndensity=2\nrounding=7.5\n"
+        "font_size=20\nframe_rate=3\n");
+    aqua::gui::UiState state;
+    aqua::gui::load_settings(state);
+    EXPECT_EQ(state.appearance.theme, aqua::gui::Theme::Light);
+    EXPECT_EQ(state.appearance.density, aqua::gui::Density::Roomy);
+    EXPECT_FLOAT_EQ(state.appearance.rounding, 7.5f);
+    EXPECT_EQ(state.appearance.font_size, 20);
+    EXPECT_EQ(state.appearance.frame_rate_mode, 3);
+
+    state.appearance.theme = aqua::gui::Theme::Classic;
+    state.appearance.density = aqua::gui::Density::Compact;
+    state.appearance.rounding = 2.5f;
+    state.appearance.font_size = 18;
+    state.appearance.frame_rate_mode = 2;
+    ASSERT_TRUE(aqua::gui::save_settings(state));
+    aqua::gui::UiState loaded;
+    aqua::gui::load_settings(loaded);
+    EXPECT_EQ(loaded.appearance.theme, aqua::gui::Theme::Classic);
+    EXPECT_EQ(loaded.appearance.density, aqua::gui::Density::Compact);
+    EXPECT_FLOAT_EQ(loaded.appearance.rounding, 2.5f);
+    EXPECT_EQ(loaded.appearance.font_size, 18);
+    EXPECT_EQ(loaded.appearance.frame_rate_mode, 2);
+}
+
 TEST_F(ClientSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
 {
     const std::string saved = "server_ip=192.0.2.50\npreset=8\n"

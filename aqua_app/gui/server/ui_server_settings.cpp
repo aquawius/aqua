@@ -3,6 +3,7 @@
 #include "app_style.h"
 #include "log_buffer.h"
 #include "server_settings.h"
+#include "ui_appearance.h"
 #include "ui_layout.h"
 #include "ui_strings.h"
 
@@ -25,95 +26,8 @@ constexpr const char* kSettingsTitle = "设置";
 
 void draw_appearance_tab(ServerUiState& s)
 {
-    const auto text = [](UiStringId id) { return ui_text(id).data(); };
-    ImGui::SeparatorText(text(UiStringId::ThemeSection));
-    const Theme themes[] = { Theme::Dark, Theme::Light, Theme::Classic };
-    for (int i = 0; i < 3; ++i) {
-        if (i > 0) {
-            ImGui::SameLine(0.0f, 24.0f);
-        }
-        if (ImGui::RadioButton(theme_name(themes[i]), s.theme == themes[i])) {
-            s.theme = themes[i];
-            apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
-        }
-    }
-
-    ImGui::SeparatorText(text(UiStringId::InterfaceSection));
-    const Density densities[] = { Density::Compact, Density::Normal, Density::Roomy };
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(text(UiStringId::Density));
-    ImGui::SameLine(0.0f, 20.0f);
-    for (int i = 0; i < 3; ++i) {
-        if (i > 0) {
-            ImGui::SameLine(0.0f, 18.0f);
-        }
-        if (ImGui::RadioButton(density_name(densities[i]), s.density == densities[i])) {
-            s.density = densities[i];
-            apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
-        }
-        // tooltip 挂在**每一项**上：放在循环外时 IsItemHovered 只指最后一个
-        // RadioButton，前两项悬停没有任何说明。
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", text(UiStringId::DensityTooltip));
-        }
-    }
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(text(UiStringId::Rounding));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    int rounding = static_cast<int>(std::lround(s.rounding));
-    if (ImGui::SliderInt("##rounding", &rounding, 0, 10,
-            rounding == 0 ? text(UiStringId::SquareCorner) : "%d px")) {
-        s.rounding = static_cast<float>(rounding);
-        apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", text(UiStringId::RoundingTooltipServer));
-    }
-
-    // 刷新率：main.cpp 的帧率节流直接读这个值（即时生效）。
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(text(UiStringId::RefreshRate));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::BeginCombo("##frame_rate", kFrameRateModeNames[s.frame_rate_mode])) {
-        for (int i = 0; i < kFrameRateModeCount; ++i) {
-            const bool selected = (i == s.frame_rate_mode);
-            if (ImGui::Selectable(kFrameRateModeNames[i], selected)) {
-                s.frame_rate_mode = i;
-            }
-            if (selected) {
-                ImGui::SetItemDefaultFocus();
-            }
-        }
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", text(UiStringId::RefreshRateTooltipServer));
-    }
-    // 实测帧率摆在右端：设置到底生效没有，一眼可见（不然只能凭"感觉顺不顺"）。
-    {
-        char fps_text[32];
-        std::snprintf(fps_text, sizeof(fps_text), "当前 %d fps",
-            static_cast<int>(s.render_fps + 0.5f));
-        same_line_right(ImGui::CalcTextSize(fps_text).x);
-        ImGui::TextDisabled("%s", fps_text);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("最近 0.5 秒的实际渲染帧率（含静止降频）。");
-        }
-    }
-
-    ImGui::SeparatorText(text(UiStringId::FontSection));
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(text(UiStringId::FontSize));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::SliderInt("##font_size", &s.font_size, 12, 24, "%d px");
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", text(UiStringId::FontSizeTooltip));
-    }
-    ImGui::TextDisabled("%s", text(UiStringId::FontSizeRange));
+    draw_appearance_controls(s.appearance, s.dpi_scale, s.render_fps,
+        UiStringId::RoundingTooltipServer, UiStringId::RefreshRateTooltipServer);
 
     ImGui::SeparatorText("运行日志");
     // GUI 不提供 Trace（kGuiMinLogLevel）；下标 = 级别 - 下限。
@@ -183,18 +97,15 @@ void draw_appearance_tab(ServerUiState& s)
 
     ImGui::SeparatorText("其他");
     if (ImGui::Button("恢复默认", ImVec2(120.0f, 0.0f))) {
-        s.theme = Theme::Dark;
-        s.density = Density::Normal;
-        s.rounding = 5.0f;
-        s.font_size = 16;
+        s.appearance = AppearancePrefs {};
         s.log.min_level = kLogInfo;
         s.log_level_from_cli = false;
         s.log.autoscroll = true;
         s.log.font_size = 14;
         s.log_capacity = kLogCapacityDefault;
         s.log_file[0] = '\0';
-        s.frame_rate_mode = 0;
-        apply_theme(s.theme, s.dpi_scale, s.density, s.rounding);
+        apply_theme(s.appearance.theme, s.dpi_scale, s.appearance.density,
+            s.appearance.rounding);
         save_server_settings(s); // 重置也要落盘，否则下次启动又回到旧值
     }
     if (ImGui::IsItemHovered()) {

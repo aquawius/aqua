@@ -184,7 +184,7 @@ aqua/
 | `aqua_server_core` | ControlServer / UdpServer / capture / CaptureManager / dispatcher / ServerRuntime | 只在 `AQUA_BUILD_SERVER_CORE=ON` 时定义 |
 | `aqua_client_core` | ControlClient / UdpClient / PacketStore / PlayoutController / playback / PlaybackManager / ClientRuntime | 只在 `AQUA_BUILD_CLIENT_CORE=ON` 时定义；Android 额外链 `aaudio` |
 | `aqua_cli_parser_client` / `aqua_cli_parser_server` | 两端 CLI 参数解析 | 静态库；分别只依赖对应 core |
-| `aqua_gui_common` | 窗口、主题、日志、设置 IO、格式化 | 静态库；两个桌面 GUI 与测试共用 |
+| `aqua_gui_common` | 窗口、主题、外观控件、日志、设置 IO、格式化 | 静态库；两个桌面 GUI 与测试共用 |
 | `aqua_capi` | client 侧稳定 C API 共享库 + Android JNI 动态注册 | 产物 `aqua.dll` / `libaqua.so`；`AQUA_BUILD_C_API=ON` 时定义 |
 | `aqua_server_cli` / `aqua_client_cli` | 控制台前端 | `AQUA_BUILD_APPS=ON` 时构建 |
 | `aqua_client_gui` / `aqua_server_gui` | 桌面 GUI | `AQUA_BUILD_GUI=ON` 且 `aqua_app` 被加入时构建；直链 core 与 `aqua_gui_common` |

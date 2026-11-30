@@ -135,7 +135,7 @@ void draw_buffer_card(const TelemetryState& v, UiState& s, ImVec2 p0, ImVec2 siz
     const float inner_t = p0.y + 1.0f + pad;
     const float inner_w = inner_r - inner_l;
 
-    begin_card(p0, b1, s.rounding);
+    begin_card(p0, b1, s.appearance.rounding);
 
     // ---- 标题行：左"缓冲"，右警戒线图例（虚线色标 + 文字，红色 = 与水里的虚线同色）
     const float title_y = inner_t;
@@ -297,7 +297,7 @@ void draw_link_card(const UiState& s, ImVec2 p0, ImVec2 size, float k)
     const float inner_t = p0.y + 1.0f + pad;
     const float inner_b = b1.y - 1.0f - pad;
 
-    begin_card(p0, b1, s.rounding);
+    begin_card(p0, b1, s.appearance.rounding);
 
     // 标题行："链路"。与左卡标题同一基线、同一颜色。
     // 注：卡片标题叫"链路"，但内容不限于链路——心跳存活、播放状态、收发量都属于

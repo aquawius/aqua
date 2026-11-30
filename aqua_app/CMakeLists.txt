@@ -130,6 +130,7 @@ if (AQUA_BUILD_GUI)
             gui/common/log_sink.cpp
             gui/common/settings_io.cpp
             gui/common/ui_format.cpp
+            gui/common/ui_appearance.cpp
             gui/common/ui_log_panel.cpp
             gui/common/ui_strings.cpp
     )

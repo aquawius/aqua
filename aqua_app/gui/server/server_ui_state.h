@@ -14,6 +14,7 @@
 
 #include "app_style.h"
 #include "server_session.h"
+#include "ui_appearance.h"
 #include "ui_log_panel.h"
 #include "ui_prefs.h"
 
@@ -66,12 +67,8 @@ struct ServerUiState {
     ImFont* font_mono = nullptr; // 等宽字体（日志 / 数值）
 
     // ---- 外观（视图菜单实时切换）----
-    Theme theme = Theme::Dark;
-    Density density = Density::Normal;
-    float rounding = 5.0f; // 圆角像素（0–10）
-    int font_size = 16;    // UI 基准字号（px，12–24）
+    AppearancePrefs appearance;
     float dpi_scale = 1.0f;
-    int frame_rate_mode = 0;  // 见 ui_prefs.h
     float render_fps = 0.0f;  // 实测渲染帧率（设置 → 外观显示"当前 N fps"）
     // true = 当前日志级别来自一次性的命令行 --log-level；退出时不写回存档，
     // 避免"用 --log-level error 跑一次"永久改掉 GUI 的默认级别。用户在界面里

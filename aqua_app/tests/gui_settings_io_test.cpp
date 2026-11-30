@@ -529,6 +529,37 @@ TEST_F(ServerSettingsPersistenceTest, SaveWritesSchemaV1)
         std::string::npos);
 }
 
+TEST_F(ServerSettingsPersistenceTest, AppearanceRoundTripAndClamp)
+{
+    using aqua::gui::ServerUiState;
+    using aqua::runtime::ServerRuntimeConfig;
+
+    write_text("settings_version=1\ntheme=99\ndensity=-4\nrounding=99\n"
+        "font_size=1\nframe_rate=99\n");
+    ServerUiState state;
+    ServerRuntimeConfig cli;
+    aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+    EXPECT_EQ(state.appearance.theme, aqua::gui::Theme::Classic);
+    EXPECT_EQ(state.appearance.density, aqua::gui::Density::Compact);
+    EXPECT_FLOAT_EQ(state.appearance.rounding, 10.0f);
+    EXPECT_EQ(state.appearance.font_size, 12);
+    EXPECT_EQ(state.appearance.frame_rate_mode, 4);
+
+    state.appearance.theme = aqua::gui::Theme::Light;
+    state.appearance.density = aqua::gui::Density::Roomy;
+    state.appearance.rounding = 3.5f;
+    state.appearance.font_size = 22;
+    state.appearance.frame_rate_mode = 1;
+    ASSERT_TRUE(aqua::gui::save_server_settings(state));
+    ServerUiState loaded;
+    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    EXPECT_EQ(loaded.appearance.theme, aqua::gui::Theme::Light);
+    EXPECT_EQ(loaded.appearance.density, aqua::gui::Density::Roomy);
+    EXPECT_FLOAT_EQ(loaded.appearance.rounding, 3.5f);
+    EXPECT_EQ(loaded.appearance.font_size, 22);
+    EXPECT_EQ(loaded.appearance.frame_rate_mode, 1);
+}
+
 TEST_F(ServerSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
 {
     using aqua::gui::ServerUiState;

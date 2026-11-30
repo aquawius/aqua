@@ -213,7 +213,7 @@ void stat_row(const ServerUiState& s, const char* key, const std::string& value,
     ImGui::TableNextColumn();
     ImGui::TextUnformatted(key);
     ImGui::TableNextColumn();
-    const float mono_px = mono_size_for(s.font_size);
+    const float mono_px = mono_size_for(s.appearance.font_size);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + mono_baseline_dy_for(s.font_mono, mono_px));
     ImGui::PushFont(s.font_mono, mono_px);
     if (color != nullptr) {
@@ -242,7 +242,7 @@ void draw_format_line(const ServerUiState& s, const std::string& value)
     ImGui::TextDisabled("会话格式");
     const float avail = std::max(48.0f, ImGui::GetWindowContentRegionMax().x - kValueX);
 
-    const float mono_px = mono_size_for(s.font_size);
+    const float mono_px = mono_size_for(s.appearance.font_size);
     const float dy = mono_baseline_dy_for(s.font_mono, mono_px);
 
     ImGui::SameLine(kValueX);
@@ -279,7 +279,7 @@ void draw_format_line(const ServerUiState& s, const std::string& value)
 void stat_line(const ServerUiState& s, const char* label, const std::string& value,
     const ImVec4* color = nullptr, const char* tip = nullptr)
 {
-    const float mono_px = mono_size_for(s.font_size);
+    const float mono_px = mono_size_for(s.appearance.font_size);
     const float dy = mono_baseline_dy_for(s.font_mono, mono_px);
 
     ImGui::TextDisabled("%s", label);
