@@ -20,9 +20,9 @@ require_pattern("aqua_core/include/aqua/net/control/control_protocol.h"
         "kProtocolMagic = 0x4152;" "TCP protocol magic must be 0x4152")
 require_pattern("aqua_core/include/aqua/c_api/aqua_capi.h"
         "AQUA_CAPI_ABI_VERSION 1u" "C API ABI version must be 1")
-require_pattern("aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h"
+require_pattern("aqua_core/include/aqua/runtime/client_diagnostics_snapshot.h"
         "kDiagFormat = 1;" "client diagnostic format must be 1")
-require_pattern("aqua_core/include/aqua/diagnostics/server_diagnostics_snapshot.h"
+require_pattern("aqua_core/include/aqua/runtime/server_diagnostics_snapshot.h"
         "kDiagFormat = 1;" "server diagnostic format must be 1")
 require_pattern("aqua_app/gui/client/app_settings.cpp"
         "settings_version=1" "client settings version must be 1")

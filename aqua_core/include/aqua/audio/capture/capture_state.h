@@ -5,7 +5,7 @@
 // （doc/diagnostics.md §3.2，对称 playback 侧 playback_state.h）。
 //
 // 两个正交状态维度，独立观测：
-//   - 流级 AudioCaptureState（Active/Silent/Quiescent，audio_capture.h）：
+//   - 流级 AudioCaptureState（Active/Silent/Quiescent，本文件）：
 //     backend 内部时间轴状态，描述采集时间轴是否在推进；
 //   - 管理级 CaptureSwitchState（本文件）：描述 ServerRuntime 内 capture
 //     流的管理状态，由 CaptureManager 维护。
@@ -24,6 +24,36 @@
 #include <cstdint>
 
 namespace aqua::audio {
+
+enum class AudioCaptureSource {
+    INPUT_DEVICE,
+    OUTPUT_LOOPBACK,
+};
+
+// Capture 状态（时间线事实，不是错误）：
+//   Active    —— 最近一次真实 packet 非 SILENT；
+//   Silent    —— 最近一次真实 packet 带 SILENT flag，engine 时间轴仍在推进；
+//   Quiescent —— 超过阈值没有真实 packet（loopback quiescence 等）。
+// Quiescent 不是故障：backend 与 CaptureTimeline 都不合成样本；TimelineTick 只把
+// 无内容墙钟段折算为媒体时钟跳变，接收端欠载由播放侧 concealment 负责。
+enum class AudioCaptureState : std::uint8_t {
+    Active,
+    Silent,
+    Quiescent,
+};
+
+[[nodiscard]] constexpr const char* capture_state_name(AudioCaptureState state) noexcept
+{
+    switch (state) {
+    case AudioCaptureState::Active:
+        return "active";
+    case AudioCaptureState::Silent:
+        return "silent";
+    case AudioCaptureState::Quiescent:
+        return "quiescent";
+    }
+    return "unknown";
+}
 
 enum class CaptureSwitchState : std::uint8_t {
     Inactive, // 未启动 / 已停止

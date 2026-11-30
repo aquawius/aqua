@@ -1,4 +1,4 @@
-#include "aqua/diagnostics/lead_trend.h"
+#include "aqua/runtime/lead_trend.h"
 
 #include <gtest/gtest.h>
 

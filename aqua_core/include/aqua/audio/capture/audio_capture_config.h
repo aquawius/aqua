@@ -4,6 +4,7 @@
 // 采集模块的结构定义。默认值/常量仍在 aqua/config/capture_config.h。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/audio/capture/capture_state.h"
 #include "aqua/audio/devices/audio_route.h"
 #include "aqua/config/audio_config.h"
 #include "aqua/config/capture_config.h"
@@ -12,11 +13,6 @@
 #include <optional>
 
 namespace aqua::audio {
-
-enum class AudioCaptureSource {
-    INPUT_DEVICE,
-    OUTPUT_LOOPBACK,
-};
 
 struct AudioCaptureConfig {
     // 输入设备采集，或输出设备的系统混音（loopback）。

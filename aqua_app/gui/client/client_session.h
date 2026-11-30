@@ -22,7 +22,7 @@
 #include "ui_state.h"
 
 #include <aqua/audio/devices/audio_device.h>
-#include <aqua/diagnostics/client_diagnostics_snapshot.h>
+#include <aqua/runtime/client_diagnostics_snapshot.h>
 
 #include <atomic>
 #include <chrono>

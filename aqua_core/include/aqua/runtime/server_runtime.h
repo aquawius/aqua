@@ -10,7 +10,7 @@
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/format/sample_rate_converter.h"
 #include "aqua/audio/buffer/audio_block_ring.h"
-#include "aqua/diagnostics/server_diagnostics_snapshot.h"
+#include "aqua/runtime/server_diagnostics_snapshot.h"
 #include "aqua/config/control_config.h"
 #include "aqua/net/control/control_server.h"
 #include "aqua/net/control/stream_table.h"
@@ -118,7 +118,7 @@ public:
     // 无生产者，client 感知为一次普通网络抖动（JB 饥饿路径吸收）。
     CaptureServiceAction service_capture_switching() noexcept;
 
-    // 一次性聚合诊断快照（字段契约见 aqua/diagnostics/server_diagnostics_snapshot.h）。
+    // 一次性聚合诊断快照（字段契约见 aqua/runtime/server_diagnostics_snapshot.h）。
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ServerDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 

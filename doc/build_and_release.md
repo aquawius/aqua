@@ -173,13 +173,14 @@ aqua/
 
 | 目标 | 内容 | 说明 |
 |---|---|---|
-| `aqua_core_contracts` | 公共头与生成版本头 | INTERFACE；不拥有实现 |
-| `aqua_core_foundation` | logger / address | 静态库；只依赖 contracts、Asio、spdlog |
-| `aqua_core_media` | codec / block ring / packetizer / SRC | 静态库；Opus/SpeexDSP 为私有依赖 |
+| `aqua_core_contracts` | 公共 include 根与生成版本头 | INTERFACE；不拥有实现；物理根保持 `<aqua/...>` 源码兼容 |
+| `aqua_core_*_headers` | audio_base / foundation / media / devices / audio_stream / session / net / runtime / server / client / diagnostics 模块头 | INTERFACE；显式声明单向 DAG，模块边界由 include boundary 契约约束 |
+| `aqua_core_foundation` | logger / address | 静态库；链接 `aqua_core_foundation_headers`、Asio、spdlog |
+| `aqua_core_media` | codec / block ring / packetizer / SRC | 静态库；链接 `aqua_core_media_headers`；Opus/SpeexDSP 为私有依赖 |
 | `aqua_core_session` | SessionManager / StreamProfile | 静态库；依赖 foundation/media |
 | `aqua_core_net` | UDP transport / frame / assembler / control protocol / stream table | 静态库；依赖 foundation/media/session |
 | `aqua_core_devices` | 设备枚举、轮询、WASAPI/AAudio manager | 静态库；按平台加入后端 |
-| `aqua_core_diagnostics` | snapshot / field block / compact renderer | 静态库；依赖 foundation/media/session/net |
+| `aqua_core_diagnostics` | snapshot / field block / compact renderer | 静态库；头目标依赖 runtime/common，渲染实现私有依赖 client 头 |
 | `aqua_core_base` | 上述窄目标的兼容聚合 | INTERFACE 门面；存量消费者逐步迁移 |
 | `aqua_server_core` | ControlServer / UdpServer / capture / CaptureManager / dispatcher / ServerRuntime | 只在 `AQUA_BUILD_SERVER_CORE=ON` 时定义 |
 | `aqua_client_core` | ControlClient / UdpClient / PacketStore / PlayoutController / playback / PlaybackManager / ClientRuntime | 只在 `AQUA_BUILD_CLIENT_CORE=ON` 时定义；Android 额外链 `aaudio` |

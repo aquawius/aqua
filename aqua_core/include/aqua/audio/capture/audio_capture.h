@@ -28,6 +28,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_stream_event.h"
 #include "aqua/audio/capture/audio_capture_config.h"
+#include "aqua/audio/capture/capture_state.h"
 #include "aqua/compat/move_only_function.h"
 
 #include <cstdint>
@@ -55,31 +56,6 @@ struct AudioCaptureInfo {
     AudioFormat format;
     std::uint32_t frames_per_buffer = 0;
 };
-
-// Capture 状态（时间线事实，不是错误）：
-//   Active    —— 最近一次真实 packet 非 SILENT；
-//   Silent    —— 最近一次真实 packet 带 SILENT flag，engine 时间轴仍在推进；
-//   Quiescent —— 超过阈值没有真实 packet（loopback quiescence 等）。
-// Quiescent 不是故障：backend 与 CaptureTimeline 都不合成样本；TimelineTick 只把
-// 无内容墙钟段折算为媒体时钟跳变，接收端欠载由播放侧 concealment 负责。
-enum class AudioCaptureState : std::uint8_t {
-    Active,
-    Silent,
-    Quiescent,
-};
-
-[[nodiscard]] constexpr const char* capture_state_name(AudioCaptureState state) noexcept
-{
-    switch (state) {
-    case AudioCaptureState::Active:
-        return "active";
-    case AudioCaptureState::Silent:
-        return "silent";
-    case AudioCaptureState::Quiescent:
-        return "quiescent";
-    }
-    return "unknown";
-}
 
 // 时间线状态事件（与错误事件分离：state 不是 error）。
 //   state == Quiescent —— 刚进入无数据状态；

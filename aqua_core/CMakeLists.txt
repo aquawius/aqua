@@ -38,6 +38,115 @@ target_include_directories(aqua_core_contracts INTERFACE
         ${CMAKE_BINARY_DIR}/include
 )
 
+# ---- 模块公共头目标：显式声明依赖 DAG ----
+# 物理 include 根仍保持 include/，以兼容既有 <aqua/...> 源码路径；模块边界由
+# 头目标图 + aqua_include_boundary_contract 共同约束，避免“所有目标可见所有头”。
+set(AQUA_PUBLIC_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include/aqua)
+
+file(GLOB AQUA_AUDIO_BASE_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/audio_*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/duration.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/playback/playback_state.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/capture/capture_state.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/config/*.h)
+file(GLOB AQUA_FOUNDATION_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/logger/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/net/address/*.h)
+file(GLOB AQUA_MEDIA_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/codec/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/buffer/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/format/*.h)
+file(GLOB AQUA_DEVICE_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/devices/*.h)
+file(GLOB AQUA_SESSION_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/session/*.h)
+file(GLOB AQUA_NET_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/net/udp/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/net/control/*.h)
+file(GLOB AQUA_RUNTIME_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/gating/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/runtime_state.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/packet_geometry.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/client_diagnostics_snapshot.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/server_diagnostics_snapshot.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/lead_trend.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/latency_ledger.h)
+file(GLOB AQUA_SERVER_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/capture/*.h)
+list(FILTER AQUA_SERVER_HEADERS EXCLUDE REGEX "/capture_state\\.h$")
+list(APPEND AQUA_SERVER_HEADERS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/server_runtime.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/server_runtime_config.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/audio_network_dispatcher.h)
+file(GLOB AQUA_CLIENT_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/playback/*.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/playback/playout/*.h)
+list(FILTER AQUA_CLIENT_HEADERS EXCLUDE REGEX "/(playback_state|audio_stream_info)\\.h$")
+list(APPEND AQUA_CLIENT_HEADERS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/client_runtime.h
+        ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/client_runtime_config.h)
+file(GLOB AQUA_DIAGNOSTICS_HEADERS CONFIGURE_DEPENDS
+        ${AQUA_PUBLIC_INCLUDE_DIR}/diagnostics/*.h)
+
+add_library(aqua_core_audio_base_headers INTERFACE)
+target_link_libraries(aqua_core_audio_base_headers INTERFACE aqua_core_contracts)
+target_sources(aqua_core_audio_base_headers INTERFACE ${AQUA_AUDIO_BASE_HEADERS})
+
+add_library(aqua_core_foundation_headers INTERFACE)
+target_link_libraries(aqua_core_foundation_headers INTERFACE aqua_core_contracts)
+target_sources(aqua_core_foundation_headers INTERFACE ${AQUA_FOUNDATION_HEADERS})
+
+add_library(aqua_core_media_headers INTERFACE)
+target_link_libraries(aqua_core_media_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_foundation_headers)
+target_sources(aqua_core_media_headers INTERFACE ${AQUA_MEDIA_HEADERS})
+
+add_library(aqua_core_devices_headers INTERFACE)
+target_link_libraries(aqua_core_devices_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_foundation_headers)
+target_sources(aqua_core_devices_headers INTERFACE ${AQUA_DEVICE_HEADERS})
+
+add_library(aqua_core_audio_stream_headers INTERFACE)
+target_link_libraries(aqua_core_audio_stream_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_devices_headers)
+target_sources(aqua_core_audio_stream_headers INTERFACE
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/playback/audio_stream_info.h)
+
+add_library(aqua_core_session_headers INTERFACE)
+target_link_libraries(aqua_core_session_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_foundation_headers aqua_core_media_headers)
+target_sources(aqua_core_session_headers INTERFACE ${AQUA_SESSION_HEADERS})
+
+add_library(aqua_core_net_headers INTERFACE)
+target_link_libraries(aqua_core_net_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_foundation_headers
+        aqua_core_media_headers aqua_core_session_headers)
+target_sources(aqua_core_net_headers INTERFACE ${AQUA_NET_HEADERS})
+
+add_library(aqua_core_runtime_headers INTERFACE)
+target_link_libraries(aqua_core_runtime_headers INTERFACE
+        aqua_core_audio_base_headers aqua_core_foundation_headers
+        aqua_core_media_headers aqua_core_session_headers aqua_core_net_headers
+        aqua_core_devices_headers aqua_core_audio_stream_headers)
+target_sources(aqua_core_runtime_headers INTERFACE ${AQUA_RUNTIME_HEADERS})
+
+add_library(aqua_core_server_headers INTERFACE)
+target_link_libraries(aqua_core_server_headers INTERFACE
+        aqua_core_runtime_headers aqua_core_audio_base_headers
+        aqua_core_media_headers aqua_core_devices_headers)
+target_sources(aqua_core_server_headers INTERFACE ${AQUA_SERVER_HEADERS})
+
+add_library(aqua_core_client_headers INTERFACE)
+target_link_libraries(aqua_core_client_headers INTERFACE
+        aqua_core_runtime_headers aqua_core_audio_base_headers
+        aqua_core_media_headers aqua_core_devices_headers aqua_core_audio_stream_headers)
+target_sources(aqua_core_client_headers INTERFACE ${AQUA_CLIENT_HEADERS})
+
+add_library(aqua_core_diagnostics_headers INTERFACE)
+target_link_libraries(aqua_core_diagnostics_headers INTERFACE
+        aqua_core_runtime_headers aqua_core_audio_base_headers)
+target_sources(aqua_core_diagnostics_headers INTERFACE ${AQUA_DIAGNOSTICS_HEADERS})
+
 # ---- Foundation：日志与地址基础设施 ----
 add_library(aqua_core_foundation STATIC
         src/logger/logger.cpp
@@ -45,7 +154,7 @@ add_library(aqua_core_foundation STATIC
         src/net/address/ip_family.cpp
 )
 target_link_libraries(aqua_core_foundation PUBLIC
-        aqua_core_contracts
+        aqua_core_foundation_headers
         asio::asio
         spdlog::spdlog
 )
@@ -58,8 +167,8 @@ add_library(aqua_core_media STATIC
         src/audio/format/sample_rate_converter.cpp
 )
 target_link_libraries(aqua_core_media
-        PUBLIC  aqua_core_contracts aqua_core_foundation
-        PRIVATE Opus::opus SpeexDSP::speexdsp
+        PUBLIC  aqua_core_media_headers
+        PRIVATE aqua_core_foundation Opus::opus SpeexDSP::speexdsp
 )
 
 # ---- Session：会话身份、状态与流配置 ----
@@ -67,7 +176,7 @@ add_library(aqua_core_session STATIC
         src/session/session_manager.cpp
 )
 target_link_libraries(aqua_core_session PUBLIC
-        aqua_core_contracts
+        aqua_core_session_headers
         aqua_core_foundation
         aqua_core_media
 )
@@ -81,7 +190,7 @@ add_library(aqua_core_net STATIC
         src/net/control/stream_table.cpp
 )
 target_link_libraries(aqua_core_net PUBLIC
-        aqua_core_contracts
+        aqua_core_net_headers
         aqua_core_foundation
         aqua_core_media
         aqua_core_session
@@ -96,7 +205,7 @@ add_library(aqua_core_devices STATIC
         src/audio/devices/device_set_poller.cpp
 )
 target_link_libraries(aqua_core_devices PUBLIC
-        aqua_core_contracts
+        aqua_core_devices_headers
         aqua_core_foundation
 )
 if (WIN32)
@@ -117,8 +226,9 @@ add_library(aqua_core_diagnostics STATIC
         src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
 )
-target_link_libraries(aqua_core_diagnostics PUBLIC
-        aqua_core_contracts
+target_link_libraries(aqua_core_diagnostics
+        PUBLIC  aqua_core_diagnostics_headers
+        PRIVATE aqua_core_client_headers
         aqua_core_foundation
         aqua_core_media
         aqua_core_session
@@ -128,7 +238,16 @@ target_link_libraries(aqua_core_diagnostics PUBLIC
 # ---- 公共核心门面：兼容既有消费者，逐步迁移到窄目标 ----
 add_library(aqua_core_base INTERFACE)
 target_link_libraries(aqua_core_base INTERFACE
-        aqua_core_contracts
+        aqua_core_audio_base_headers
+        aqua_core_foundation_headers
+        aqua_core_media_headers
+        aqua_core_devices_headers
+        aqua_core_session_headers
+        aqua_core_net_headers
+        aqua_core_runtime_headers
+        aqua_core_server_headers
+        aqua_core_client_headers
+        aqua_core_diagnostics_headers
         aqua_core_foundation
         aqua_core_media
         aqua_core_session
@@ -158,7 +277,15 @@ if (AQUA_BUILD_SERVER_CORE)
         )
         target_link_libraries(aqua_server_core PUBLIC ole32 avrt winmm)
     endif ()
-    target_link_libraries(aqua_server_core PUBLIC aqua_core_base)
+    target_link_libraries(aqua_server_core PUBLIC
+            aqua_core_server_headers
+            aqua_core_foundation
+            aqua_core_media
+            aqua_core_session
+            aqua_core_net
+            aqua_core_devices
+            aqua_core_diagnostics
+    )
 endif ()
 
 # ---- 客户端核心（音频汇：UDP 接收 -> 回放；开关 AQUA_BUILD_CLIENT_CORE）----
@@ -200,7 +327,15 @@ if (AQUA_BUILD_CLIENT_CORE)
         # AAudio playback backend 直接链 libaaudio（低延迟 native audio API）。
         target_link_libraries(aqua_client_core PUBLIC aaudio)
     endif ()
-    target_link_libraries(aqua_client_core PUBLIC aqua_core_base)
+    target_link_libraries(aqua_client_core PUBLIC
+            aqua_core_client_headers
+            aqua_core_foundation
+            aqua_core_media
+            aqua_core_session
+            aqua_core_net
+            aqua_core_devices
+            aqua_core_diagnostics
+    )
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----

@@ -16,10 +16,10 @@
 //
 // 读法见 doc/diagnostics.md §1.2。
 
-#include "aqua/audio/capture/audio_capture_config.h"
-#include "aqua/diagnostics/client_diagnostics_snapshot.h"
+#include "aqua/audio/capture/capture_state.h"
 #include "aqua/diagnostics/field_block.h"
-#include "aqua/diagnostics/server_diagnostics_snapshot.h"
+#include "aqua/runtime/client_diagnostics_snapshot.h"
+#include "aqua/runtime/server_diagnostics_snapshot.h"
 
 #include <cstdint>
 #include <string>

@@ -18,7 +18,7 @@
 // 生命周期：ServerRuntime 的 start/stop 是一次性的，但本类允许"停掉再启动"——
 // 每次 start() 新建一个 ServerRuntime（配置沿用启动参数）。
 
-#include <aqua/diagnostics/server_diagnostics_snapshot.h>
+#include <aqua/runtime/server_diagnostics_snapshot.h>
 #include <aqua/net/address/ip_family.h>
 #include <aqua/net/control/stream_table.h>
 #include <aqua/runtime/server_runtime_config.h>

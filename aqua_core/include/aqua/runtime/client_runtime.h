@@ -9,7 +9,7 @@
 
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/audio_format.h"
-#include "aqua/diagnostics/lead_trend.h"
+#include "aqua/runtime/lead_trend.h"
 #include "aqua/audio/playback/playout/jitter_estimator.h"
 #include "aqua/audio/playback/playout/source_clock_tracker.h"
 #include "aqua/audio/codec/media_codec.h"
@@ -17,7 +17,7 @@
 #include "aqua/audio/playback/playback_format_stage.h"
 #include "aqua/audio/playback/playback_manager.h"
 #include "aqua/audio/playback/playout/playout_store_stage.h"
-#include "aqua/diagnostics/client_diagnostics_snapshot.h"
+#include "aqua/runtime/client_diagnostics_snapshot.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/control/control_client.h"
 #include "aqua/net/udp/udp_client.h"
@@ -221,7 +221,7 @@ public:
     std::expected<audio::SwitchResult, audio::AudioError>
     set_playback_device(std::optional<audio::AudioDeviceId> target) noexcept;
 
-    // 一次性聚合诊断快照（字段契约见 aqua/diagnostics/client_diagnostics_snapshot.h）。
+    // 一次性聚合诊断快照（字段契约见 aqua/runtime/client_diagnostics_snapshot.h）。
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ClientDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
 

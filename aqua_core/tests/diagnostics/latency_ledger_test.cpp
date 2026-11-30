@@ -5,7 +5,7 @@
 //   - 未埋点（—）不计入 sum，否则"不知道"会被当成"零延迟"，让未归因假性变小；
 //   - 没有独立总和时 total 就是 sum，且 unaccounted 必须为 0（此时不该报"未归因"）。
 
-#include "aqua/diagnostics/latency_ledger.h"
+#include "aqua/runtime/latency_ledger.h"
 
 #include <gtest/gtest.h>
 

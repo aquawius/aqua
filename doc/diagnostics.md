@@ -69,7 +69,7 @@ CLI 只对实际控制台设置 UTF-8 代码页；重定向到文件/管道时�
 
 ## 2. Client 快照分组
 
-字段契约在 `aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h`，
+字段契约在 `aqua_core/include/aqua/runtime/client_diagnostics_snapshot.h`，
 `kDiagFormat = 1`（`state{diag_format=1}`）；Server 快照使用同一格式版本。下面按子结构列字段与读法。
 
 ### 2.1 生命周期与路由
@@ -273,7 +273,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 
 ## 3. Server 快照分组
 
-字段契约在 `aqua_core/include/aqua/diagnostics/server_diagnostics_snapshot.h`。
+字段契约在 `aqua_core/include/aqua/runtime/server_diagnostics_snapshot.h`。
 
 ### 3.1 生命周期、格式、采集
 
@@ -777,13 +777,13 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 
 | 内容 | 权威位置 |
 |---|---|
-| Client 快照字段 | `aqua_core/include/aqua/diagnostics/client_diagnostics_snapshot.h` |
-| Server 快照字段 | `aqua_core/include/aqua/diagnostics/server_diagnostics_snapshot.h` |
+| Client 快照字段 | `aqua_core/include/aqua/runtime/client_diagnostics_snapshot.h` |
+| Server 快照字段 | `aqua_core/include/aqua/runtime/server_diagnostics_snapshot.h` |
 | 渲染键/精度/块名 | `aqua_core/src/diagnostics/snapshot_view.cpp`、`snapshot_view.h` |
 | `k=v` 与 `T/D/R` | `aqua_core/include/aqua/diagnostics/field_block.h`、`src/diagnostics/field_block.cpp` |
 | 一行组装与块过滤 | `aqua_core/src/diagnostics/snapshot_line.cpp` |
-| 账本语义 | `aqua_core/include/aqua/diagnostics/latency_ledger.h` |
-| 趋势观测 | `aqua_core/include/aqua/diagnostics/lead_trend.h` |
+| 账本语义 | `aqua_core/include/aqua/runtime/latency_ledger.h` |
+| 趋势观测 | `aqua_core/include/aqua/runtime/lead_trend.h` |
 | 节奏常量 | `../aqua_core/include/aqua/config/diagnostics_config.h`、`runtime/runtime_state.h` |
 | C API 字段清单 | `aqua_core/include/aqua/c_api/aqua_capi.h`、`src/c_api/aqua_capi.cpp` |
 | JNI 写入序 | `aqua_core/src/c_api/android/jni/aqua_jni.cpp` |

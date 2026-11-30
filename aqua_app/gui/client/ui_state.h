@@ -11,7 +11,7 @@
 #include "ui_prefs.h"
 
 #include <aqua/config/control_config.h>
-#include <aqua/diagnostics/client_diagnostics_snapshot.h>
+#include <aqua/runtime/client_diagnostics_snapshot.h>
 
 #include <imgui.h>
 
