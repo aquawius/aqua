@@ -89,10 +89,12 @@ TEST(GuiStringsTest, AppearanceCatalogIsCompleteAndPreservesWording)
     }
     EXPECT_EQ(ui_text(UiStringId::ThemeDark), "深色");
     EXPECT_EQ(ui_text(UiStringId::DensityNormal), "标准");
+    // 两端 tooltip 除了"client/server"一词应当完全一致：
+    // 旧版 client 文本多一个空格（“表示 方角”），这里按正确文案钉住统一值。
     EXPECT_EQ(ui_text(UiStringId::RoundingTooltipClient),
-        "默认 5 px；拖到 0 表示 方角。调大后输入框 / tab / 弹窗一起变圆。");
-    EXPECT_EQ(ui_text(UiStringId::RoundingTooltipServer),
         "默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。");
+    EXPECT_EQ(ui_text(UiStringId::RoundingTooltipClient),
+        ui_text(UiStringId::RoundingTooltipServer));
 }
 
 TEST(ServerCaptureDeviceSnapshotTest, SuccessReplacesSnapshotAndClearsError)

@@ -67,14 +67,6 @@ void draw_appearance_tab(ServerUiState& s)
     }
 
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("日志字号");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::SliderInt("##log_font_size", &s.log.font_size, 10, 20, "%d px");
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
-    }
-    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("日志行数");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -84,6 +76,14 @@ void draw_appearance_tab(ServerUiState& s)
         ImGui::SetTooltip("运行日志最多保留多少行（环形缓冲，旧的自动挤出）。\n"
                           "日志量大时（例如 Debug 级别）建议 ≥ 5000，否则很快被冲掉。\n"
                           "Ctrl + 点击滑条可以直接输入数值。");
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("日志字号");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SliderInt("##log_font_size", &s.log.font_size, 10, 20, "%d px");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("只作用于运行日志的输出框，与上面的 UI 字号相互独立。");
     }
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("日志文件");
@@ -396,7 +396,7 @@ void draw_settings_window(ServerUiState& s)
     const float max_h = std::max(320.0f, work.y - 40.0f);
     // 600×680：统计页现在覆盖 core 的全部诊断组，560 高只能看到最上面两组；
     // 首屏给足高度，内容仍可滚动，窗口也可拖大。
-    ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(680.0f, max_h)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(600.0f, std::min(700.0f, max_h)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 320.0f), ImVec2(920.0f, max_h));
     if (ImGui::BeginPopupModal(kSettingsTitle, &s.show_settings, ImGuiWindowFlags_NoCollapse)) {
         if (!s.settings_error.empty()) {

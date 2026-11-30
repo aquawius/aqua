@@ -81,7 +81,7 @@ constexpr int kScreenshotWarmupFrames = 3;
 // 自动连接截图时，连上之后还要再采这么多帧——水位曲线 500ms 一拍，少于 1 秒
 // 的历史画出来只有一两个点（看起来像没数据）。
 constexpr int kScreenshotSettleFrames = 150;
-// 等连接建立的上限帧数（服务器不在时不要挂死）。
+// 等连接建立的上限帧数（服务端不在时不要挂死）。
 constexpr int kScreenshotWaitFrames = 600;
 // 截图模式的硬上限帧数：超过就直接截，避免任何情况下窗口一直开着不退出。
 constexpr int kScreenshotMaxFrames = 3000;
@@ -132,7 +132,7 @@ aqua::gui::Theme theme_from_name(const std::string& name)
 //
 // 为什么放在 GUI 侧而不是 core：`client_name` 是协议字段（服务端日志里用来识别
 // "哪台机器在播"），但"默认填什么"是前端的选择。CLI 保持 aqua-client（脚本里
-// 可预期），桌面端用主机名才符合直觉——两台机器连同一个服务器时，日志里一眼能
+// 可预期），桌面端用主机名才符合直觉——两台机器连同一个服务端时，日志里一眼能
 // 分出是谁。
 //
 // 取法：这一版 SDL3 没有主机名 API，用环境变量——Windows 的 COMPUTERNAME 每个
@@ -454,7 +454,7 @@ int main(int, char**)
 
         if (screenshot_warmup > 0) {
             // 自动连接时先等连接真的建立（异步，3 帧预热远不够），再让曲线
-            // 采够点；服务器不在时按帧数上限放弃，不至于挂死。
+            // 采够点；服务端不在时按帧数上限放弃，不至于挂死。
             if (autoconnect && ui.phase != aqua::gui::UiPhase::Connected) {
                 ++screenshot_wait;
                 if (screenshot_wait > kScreenshotWaitFrames) {

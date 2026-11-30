@@ -13,7 +13,7 @@
 //   ui_log.cpp        运行日志面板（工具栏含导出 / 清空）
 //   ui_dialogs.cpp    设置 / 关于窗
 //   ui_menu.cpp       菜单栏
-//   ui_demo.*         演示数据（AQUA_GUI_DEMO：不连服务器预览界面 / 截图评审用）
+//   ui_demo.*         演示数据（AQUA_GUI_DEMO：不连服务端预览界面 / 截图评审用）
 //   ui_main.cpp       编排：draw_main_window（菜单栏 + 页面 tab + 状态栏）
 //
 // 会话层（ClientRuntime）接入入口：读 UiState「连接设置」段、写「会话状态」段、

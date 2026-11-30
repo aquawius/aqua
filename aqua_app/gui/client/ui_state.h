@@ -113,9 +113,9 @@ struct UiState {
     float render_fps = 0.0f;       // 实测帧率（设置→外观的读数；运行期值，不持久化）
 
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----
-    char server_ip[64] = {}; // 控制面（TCP）服务器地址，构造时取 config::DEFAULT_SERVER_IP
+    char server_ip[64] = {}; // 控制面（TCP）服务端地址，构造时取 config::DEFAULT_SERVER_IP
     char server_port[8] = {}; // 控制面（TCP）端口，构造时取 config::DEFAULT_TCP_PORT
-    char udp_port[8] = "";         // 空 = 采用 Server 通告（CLI 的 --udp-port-override）
+    char udp_port[8] = "";         // 空 = 采用服务端通告（CLI 的 --udp-port-override）
     // 客户端名称（CLI 的 --client-name）：服务端 Connect 会硬拒空名与 >128 字节的
     // 名字，所以缓冲区长 129（输入框天然截到 128），空值在 build_session_config 里
     // 被拦下并给出原因。

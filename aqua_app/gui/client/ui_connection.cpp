@@ -132,7 +132,7 @@ bool build_session_config(const UiState& s, const DeviceCache& devices,
     if (s.udp_port[0] != '\0') {
         const long udp_port = std::strtol(s.udp_port, &end, 10);
         if (end == s.udp_port || *end != '\0' || udp_port <= 0 || udp_port > 65535) {
-            error = "UDP 端口非法（留空表示跟随 Server，或 1–65535）";
+            error = "UDP 端口非法（留空表示跟随服务端，或 1–65535）";
             return false;
         }
         out.udp_force_port = static_cast<std::uint16_t>(udp_port);
@@ -306,7 +306,7 @@ void poll_audio_devices(UiState& s)
 // ---- 连接 / 断开 ----
 // 连接大按钮与菜单 文件→连接/断开共用本函数，避免两处状态机漂移。
 // 两条路：
-//   演示模式（AQUA_GUI_DEMO）  —— 不碰 core，只切一个假 phase，用于无服务器预览界面；
+//   演示模式（AQUA_GUI_DEMO）  —— 不碰 core，只切一个假 phase，用于无服务端预览界面；
 //   真实模式                   —— 交给 ClientSession（worker 线程跑 ClientRuntime）。
 // 阶段本身由会话层快照驱动（main 循环每帧 apply_session_snapshot），本函数只在
 // 演示路径下手动改 phase —— 单一事实来源，不两头写。
@@ -395,7 +395,7 @@ void draw_connection_card(UiState& s)
             || s.phase == UiPhase::Connected);
     ImGui::BeginDisabled(locked);
 
-    // ---- 服务器地址 + 控制端口 + UDP 端口（标签一行、输入框一行）----
+    // ---- 服务端地址 + 控制端口 + UDP 端口（标签一行、输入框一行）----
     // 两行三列：第一行三个标签、第二行三个输入框；列宽 3:1:1.3 等距拉伸，
     // IP 列最宽、端口列收窄。
     // 为什么拆两行而不是"每格 标签+输入框"的单行：imgui 表格会把单元格里
@@ -408,7 +408,7 @@ void draw_connection_card(UiState& s)
     // 三列自然对齐（指标条表格本就是这结构，所以从不错位）。
     if (ImGui::BeginTable("##addr", 3, ImGuiTableFlags_SizingStretchProp)) {
         // 列宽比例 2.4 : 1 : 1.4（原 3 : 1 : 1.3）。双栏后卡片内宽从 564 降到 392，
-        // 按 3:1:1.3 分只剩 224/75/97——UDP 列的占位提示 "留空 = 跟随 Server"
+        // 按 3:1:1.3 分只剩 224/75/97——UDP 列的占位提示 "留空 = 跟随服务端"
         // 被裁成 "留空 = 跟随 Se…"（2026-10-18 截图实测）。IP 列 224 对
         // "192.168.1.10"（≈96px）本就富余，匀 20px 给 UDP 列即恢复完整提示。
         ImGui::TableSetupColumn("ip", ImGuiTableColumnFlags_WidthStretch, 2.4f);
@@ -417,7 +417,7 @@ void draw_connection_card(UiState& s)
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::Text("服务器地址");
+        ImGui::Text("服务端地址");
         ImGui::TableNextColumn();
         ImGui::Text("控制端口");
         ImGui::TableNextColumn();
@@ -445,15 +445,15 @@ void draw_connection_card(UiState& s)
         }
         ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        // 占位提示从 "留空 = 跟随 Server" 缩成 "跟随 Server"：双栏后 UDP 列只有
+        // 占位提示从 "留空 = 跟随服务端" 缩成 "跟随服务端"：双栏后 UDP 列只有
         // ~103px 可用，原提示 ≈145px 被裁成 "留空 = 跟随 Se…"（截图实测）。
         // 完整规则挪进 tooltip，语义不丢。
-        if (ImGui::InputTextWithHint("##udp_port", "跟随 Server", s.udp_port, sizeof(s.udp_port),
+        if (ImGui::InputTextWithHint("##udp_port", "跟随服务端", s.udp_port, sizeof(s.udp_port),
                 ImGuiInputTextFlags_CharsDecimal)) {
             s.action_error.clear();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("留空表示采用 Server 通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
+            ImGui::SetTooltip("留空表示采用服务端通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
         }
 
         ImGui::EndTable();
@@ -475,7 +475,7 @@ void draw_connection_card(UiState& s)
         s.action_error.clear();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("服务器日志里显示本机的名字（CLI 的 --client-name）。\n"
+        ImGui::SetTooltip("服务端日志里显示本机的名字（CLI 的 --client-name）。\n"
                           "默认取系统主机名，可改成任何便于分辨的名字；\n"
                           "不能为空、最长 128 字节，改动于下次连接生效。");
     }

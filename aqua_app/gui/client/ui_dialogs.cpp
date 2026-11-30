@@ -147,7 +147,7 @@ void draw_connection_tab(UiState& s)
     ImGui::Checkbox("断线自动重连", &s.auto_reconnect);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("会话异常终止（网络中断 / 播放故障）后自动重建连接。\n"
-                          "连接根本没建立起来（服务器不可达）时不重试。");
+                          "连接根本没建立起来（服务端不可达）时不重试。");
     }
 
     ImGui::BeginDisabled(!s.auto_reconnect);
@@ -173,7 +173,7 @@ void draw_connection_tab(UiState& s)
         + st.ItemInnerSpacing.x * 2.0f;
     char endpoint[96];
     std::snprintf(endpoint, sizeof(endpoint), "%s:%s", s.server_ip, s.server_port);
-    const char* const keys[3] = { "服务器", "客户端名称", "网络预设" };
+    const char* const keys[3] = { "服务端", "客户端名称", "网络预设" };
     const char* const values[3] = {
         endpoint,
         s.client_name,
@@ -272,7 +272,7 @@ void draw_advanced_tab(UiState& s)
                           "PCM 可用 2 ms；Opus 只接受 2.5 / 5 / 10 / 20 ms。\n"
                           "服务端仍按 per-stream 能力裁决，实际值以会话信息为准。");
     }
-    ImGui::TextDisabled("自动表示不指定，由服务器默认值决定；PCM 可选 2 ms，Opus 仅 2.5/5/10/20 ms。");
+    ImGui::TextDisabled("自动表示不指定，由服务端默认值决定；PCM 可选 2 ms，Opus 仅 2.5/5/10/20 ms。");
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("请求 Opus 码率");
@@ -311,7 +311,7 @@ void draw_advanced_tab(UiState& s)
                 ? "自动表示不指定，由服务端默认值决定；仅请求 Opus 时有意义。"
                 : "请求编码为 PCM 时 Opus 码率不生效。");
     }
-    ImGui::TextDisabled(opus_rate_meaningful ? "kbps（自动表示不指定，由服务器默认值决定）"
+    ImGui::TextDisabled(opus_rate_meaningful ? "kbps（自动表示不指定，由服务端默认值决定）"
                                              : "PCM 请求下不生效");
 
     if (locked) {

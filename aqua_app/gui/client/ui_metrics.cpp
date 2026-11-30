@@ -383,7 +383,7 @@ bool begin_stat_table(const char* id)
                 | ImGuiTableFlags_SizingStretchSame)) {
         return false;
     }
-    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, 148.0f);
+    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, 112.0f);
     ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     return true;
 }
@@ -590,7 +590,7 @@ void draw_stats_tab(const UiState& s)
                 (has_fmt && packet_ms > 0.0) ? format_ms(packet_ms) : "-");
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("由服务端在握手时下发，整场不变；改服务器配置后需重新连接。");
+        ImGui::TextDisabled("由服务端在握手时下发，整场不变；改服务端配置后需重新连接。");
     }
 
     // ---- 实时指标（主面板 14 项的同口径全表）----
@@ -880,7 +880,7 @@ void draw_stats_tab(const UiState& s)
                 if (label == "dec") {
                     label = "解码";
                 } else if (label == "store") {
-                    label = "存店等待";
+                    label = "存储等待";
                 } else if (label == "ep") {
                     label = "端点缓冲";
                 }

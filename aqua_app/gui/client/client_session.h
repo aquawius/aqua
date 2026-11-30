@@ -13,7 +13,7 @@
 // 自动重连（UiState::auto_reconnect）也在这里：会话非用户主动终止后按
 // SessionConfig::reconnect_delay_s 的**基础间隔**重试（默认 3 秒，指数退避）；
 // 重建 ClientRuntime（与 Android 策略一致）；连接根本没建立起来（start 失败）
-// 不重试——那是配置/服务器不可达，重试只会让用户莫名等待。
+// 不重试——那是配置/服务端不可达，重试只会让用户莫名等待。
 //
 // 日志：core 的 spdlog 输出由 log_sink 转发进运行日志面板，本类只补充少量
 // 用户视角的状态行（"正在连接 1.2.3.4:50051" 等）。
@@ -48,7 +48,7 @@ namespace aqua::gui {
 struct SessionConfig {
     std::string server_ip;
     std::uint16_t server_port = 0;
-    std::optional<std::uint16_t> udp_force_port; // 空 = 采用 Server 通告
+    std::optional<std::uint16_t> udp_force_port; // 空 = 采用服务端通告
     // 客户端显示名（CLI --client-name；服务端 Connect 的协议约束：非空、≤128 字节）。
     std::string client_name = "aqua-client";
     bool pin_device = false;

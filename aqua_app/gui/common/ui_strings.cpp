@@ -30,7 +30,7 @@ std::string_view ui_text(UiStringId id) noexcept
     case UiStringId::SquareCorner:
         return "方角";
     case UiStringId::RoundingTooltipClient:
-        return "默认 5 px；拖到 0 表示 方角。调大后输入框 / tab / 弹窗一起变圆。";
+        return "默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。";
     case UiStringId::RoundingTooltipServer:
         return "默认 5 px；拖到 0 表示方角。调大后输入框 / tab / 弹窗一起变圆。";
     case UiStringId::RefreshRate:
@@ -141,7 +141,7 @@ std::string_view ui_text(UiStringId id) noexcept
     case UiStringId::TabLogs:
         return "运行日志";
     case UiStringId::ClientLogEmptyHint:
-        return "（暂无日志：连接服务器后这里会实时输出 core 的日志）";
+        return "（暂无日志：连接服务端后这里会实时输出 core 的日志）";
     case UiStringId::TelemetryBufferTitle:
         return "缓冲";
     case UiStringId::TelemetryBufferLegend:
@@ -154,7 +154,7 @@ std::string_view ui_text(UiStringId id) noexcept
         return "音频格式";
     case UiStringId::TelemetryFormatTooltip:
         return "音频格式：编码 / 采样率 / 声道 / 编码输入 / 码率 / 每包时长\n{}\n"
-               "由服务器在连接应答里通告，本次会话内不变。";
+               "由服务端在连接应答里通告，本次会话内不变。";
     case UiStringId::TelemetryStatsTooltip:
         return "打开设置 → 统计（全部指标口径与 core 诊断明细）";
     case UiStringId::TelemetryEmptyWait:

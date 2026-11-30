@@ -546,8 +546,9 @@ void draw_config_card(ServerUiState& s)
     const bool running = (live || snap.phase == ServerPhase::Starting);
     const char* action = running ? "停止服务" : "启动服务";
     ImGui::BeginDisabled(snap.phase == ServerPhase::Stopping);
+    ImGui::Dummy(ImVec2(0.0f, 4.0f)); // 与 client 连接按钮同一个前置留白
     ImGui::PushFont(ImGui::GetFont(), ImGui::GetFontSize() * 1.25f);
-    if (ImGui::Button(action, ImVec2(-FLT_MIN, 46.0f))) {
+    if (ImGui::Button(action, ImVec2(-FLT_MIN, 50.0f))) {
         toggle_server(s);
     }
     ImGui::PopFont();

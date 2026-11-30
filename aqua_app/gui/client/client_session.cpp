@@ -27,7 +27,7 @@ using namespace std::chrono_literals;
 // 连接，1–10 秒，默认 3 秒——与 Android 侧同口径）；实际等待按次数指数退避。
 constexpr int kMaxReconnectAttempts = 20; // 超过就停在 Failed，不再无限重试
 // 会话跑够这么久才算"健康"：断开时把重连计数清零。
-// **不能一连上就清零**：服务器在连上 1 秒后崩掉会变成"每次都从第 1 次退避重来"，
+// **不能一连上就清零**：服务端在连上 1 秒后崩掉会变成"每次都从第 1 次退避重来"，
 // 退避不递增（连打 20 次也不给它 4 分钟的机会）；反过来完全不清零，则是
 // "二十次各自健康的会话之后，第 21 次断开就永久放弃重连"——两种情况都错。
 constexpr auto kStableSessionDuration = std::chrono::seconds(10);
@@ -101,15 +101,6 @@ const char* codec_label(aqua::audio::MediaCodecKind codec)
     return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
 }
 
-const char* channels_label(std::uint32_t channels)
-{
-    switch (channels) {
-    case 1:  return "单声道";
-    case 2:  return "立体声";
-    default: return "多声道";
-    }
-}
-
 // 音频格式摘要（遥测面板第一行）。字段顺序：编码 / 采样率 / 声道 / 编码输入 /
 // 实际码率 / 打包时长（毫秒）。F 只在 core 内部，不进入摘要。
 std::string audio_format_text(const aqua::net::ConnectResult& result)
@@ -123,10 +114,10 @@ std::string audio_format_text(const aqua::net::ConnectResult& result)
 
     std::string text = codec_label(result.codec);
     text += " / ";
-    text += (rate % 1000 == 0)
-        ? std::to_string(rate / 1000) + " kHz"
-        : std::to_string(rate) + " Hz";
-    text += std::string(" / ") + channels_label(ch);
+    // 格式化只走 ui_format：后者已经是婁托首行与统计页的唯一实现；
+    // 自带一套会让同一台服务端在两处显示不同的单位。
+    text += format_sample_rate(static_cast<int>(rate));
+    text += std::string(" / ") + format_channels(static_cast<int>(ch));
     text += std::string(" / ") + encoding_label(f.encoding);
     // 码率：Opus 用服务端回传的编码码率；PCM 由字节率算出。
     const std::uint32_t kbps = (result.codec == aqua::audio::MediaCodecKind::Opus)
@@ -141,9 +132,7 @@ std::string audio_format_text(const aqua::net::ConnectResult& result)
         ? static_cast<double>(result.packet_us) / 1000.0
         : (rate > 0 ? static_cast<double>(result.frame_count) * 1000.0 / rate : 0.0);
     if (packet_ms > 0.0) {
-        char tail[32];
-        std::snprintf(tail, sizeof(tail), " / 每包 %.2f ms", packet_ms);
-        text += tail;
+        text += " / 每包 " + format_ms(packet_ms);
     }
     return text;
 }
@@ -402,14 +391,14 @@ void ClientSession::worker_main(const SessionConfig& config)
 
         // 上一次会话异常终止 → 等一个间隔再重建（期间仍可被 disconnect 打断）。
         if (reconnect_attempt > 0) {
-            // 封顶：以前这里是无上限的 for(;;)，服务器一直不可达就会一直重试，
+            // 封顶：以前这里是无上限的 for(;;)，服务端一直不可达就会一直重试，
             // 而 UI 在那个阶段既停不下来也改不了地址（只能杀进程）。20 次 ×
             // 退避（3/6/12/15…）≈ 4 分钟，之后停在 Failed 让用户自己决定。
             if (reconnect_attempt > kMaxReconnectAttempts) {
                 publish_terminal(UiPhase::Failed,
                     "自动重连已停止（" + std::to_string(kMaxReconnectAttempts) + " 次均失败）"
                         + (last_failure.empty() ? "：" : "：" + last_failure + "；")
-                        + "请检查服务器地址 / 网络后手动重试");
+                        + "请检查服务端地址 / 网络后手动重试");
                 aqua::log_error_fmt("event=gui.reconnect_exhausted attempts={}",
                     kMaxReconnectAttempts);
                 break;
@@ -488,14 +477,14 @@ void ClientSession::worker_main(const SessionConfig& config)
 
         if (!started) {
             // 用户在这轮握手期间点了取消：按"已断开"收尾，不要报"连接失败"
-            // （那是我们把人家要连的东西掐了，不是服务器的问题）。
+            // （那是我们把人家要连的东西掐了，不是服务端的问题）。
             if (stop_requested_.load(std::memory_order_acquire)) {
                 clear_runtime_handles();
                 publish_terminal(UiPhase::Idle, "已断开");
                 break;
             }
             if (reconnect_attempt == 0) {
-                // 首次连接失败（拒绝 / 超时 / 配置被拒）不重试：这是服务器不可达
+                // 首次连接失败（拒绝 / 超时 / 配置被拒）不重试：这是服务端不可达
                 // 或参数问题，自动重试只会让用户莫名等待。
                 const std::string why = runtime->last_start_error();
                 last_failure = why;
@@ -508,7 +497,7 @@ void ClientSession::worker_main(const SessionConfig& config)
                 clear_runtime_handles();
                 break;
             }
-            // 自动重连中的一次失败：服务器多半还没回来（重启 / 网络恢复中）。
+            // 自动重连中的一次失败：服务端多半还没回来（重启 / 网络恢复中）。
             // 继续按间隔重试——用户随时可以点"断开"终止；放弃才是最差的选择。
             last_failure = runtime->last_start_error();
             clear_runtime_handles();
