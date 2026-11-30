@@ -1651,6 +1651,38 @@ TEST(PlayoutControllerTest, SourceSilenceMarkerLossExtrapolatesThenStarves)
     EXPECT_EQ(c->playhead_media(), 13152u - kSilenceT) << "Starved hold P 仍不动";
 }
 
+TEST(PlayoutControllerTest, SourceSilenceMarkerLossHoldTimeoutDropsToTarget)
+{
+    SourceClockTracker tracker(48000);
+    auto c = make_silence_controller();
+    ASSERT_NE(c, nullptr);
+    c->set_source_clock(&tracker);
+    seed_content(*c, tracker, 12);
+    drain_to_frontier(*c);
+    c->note_source_gap(0);
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    const std::uint64_t now = 2'000'000'000ull;
+    feed_marker(*c, tracker, 5952, now);
+    (void)c->pull(out, now);
+    (void)c->pull(out, now + 150'000'000ull);
+    const auto starved = c->pull(out, now + 250'000'000ull);
+    ASSERT_EQ(starved.state, PlayoutState::Starved);
+
+    aqua::audio::PlayoutPullResult dropped;
+    for (int i = 0; i < 60; ++i) {
+        dropped = c->pull(out, now + 260'000'000ull + static_cast<std::uint64_t>(i) * 1'000'000ull);
+        if (dropped.state == PlayoutState::DropToTarget) {
+            break;
+        }
+    }
+    ASSERT_EQ(dropped.state, PlayoutState::DropToTarget);
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->playhead_media(), 1152u - kSilenceT);
+    EXPECT_EQ(dropped.drop_frames, 13152u - 1152u);
+    EXPECT_FALSE(dropped.fast_start);
+}
+
 // BL>0（前沿有内容）时收到 marker 仍走 Content，不 ratchet（避免有声时拨头跳变）。
 TEST(PlayoutControllerTest, SourceSilenceMarkerWithContentAheadStaysContent)
 {
