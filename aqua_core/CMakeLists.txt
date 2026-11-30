@@ -149,6 +149,7 @@ if (AQUA_BUILD_SERVER_CORE)
             src/runtime/server_runtime.cpp
             src/runtime/server_runtime_capture.cpp
             src/runtime/server_runtime_diagnostics.cpp
+            src/runtime/server_runtime_switching.cpp
     )
     if (WIN32)
         target_sources(aqua_server_core PRIVATE
