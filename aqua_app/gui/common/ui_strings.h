@@ -79,6 +79,12 @@ enum class UiStringId {
     TelemetryEmptyReconnecting,
     TelemetryEmptyDisconnecting,
     TelemetryEmptyFailed,
+    FatalCreateWindow,
+    FatalCreateRenderer,
+    FatalImGuiContext,
+    FatalImGuiBackend,
+    FatalSdlInit,
+    ServerLogEmptyHint,
 };
 
 [[nodiscard]] std::string_view ui_text(UiStringId id) noexcept;

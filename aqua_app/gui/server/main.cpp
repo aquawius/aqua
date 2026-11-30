@@ -28,6 +28,7 @@
 #include "server_ui_state.h"
 #include "ui_format.h"
 #include "ui_server.h"
+#include "ui_strings.h"
 
 #include "cli_parser/cli_parser_server.h"
 
@@ -39,6 +40,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
+#include <format>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -151,7 +153,9 @@ int main(int argc, char** argv)
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         // 窗口程序没有控制台：这里必须弹框，否则用户看到的就是"双击没反应"。
-        aqua::gui::report_fatal(std::string("SDL 初始化失败：") + SDL_GetError());
+        const std::string err = SDL_GetError();
+        aqua::gui::report_fatal(std::vformat(aqua::gui::ui_text(aqua::gui::UiStringId::FatalSdlInit),
+            std::make_format_args(err)));
         return 1;
     }
 
@@ -213,7 +217,7 @@ int main(int argc, char** argv)
     // 日志面板的前端差异只有三处：导出目录 / 文件名前缀 / 空列表文案。
     ui.log.export_dir = aqua::gui::server_data_dir();
     ui.log.export_prefix = "aqua-server";
-    ui.log.empty_hint = "（暂无日志：服务端启动后这里会实时输出 core 的日志）";
+    ui.log.empty_hint = aqua::gui::ui_text(aqua::gui::UiStringId::ServerLogEmptyHint).data();
 
     aqua::gui::apply_theme(ui.appearance.theme, main_scale,
         ui.appearance.density, ui.appearance.rounding);

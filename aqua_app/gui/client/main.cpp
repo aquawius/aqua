@@ -33,6 +33,7 @@
 #include "log_buffer.h"
 #include "log_sink.h"
 #include "sdl_log_bridge.h"
+#include "ui_strings.h"
 #include "ui_main.h"
 #include "ui_panels.h"
 
@@ -48,6 +49,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <string>
 
 namespace {
@@ -205,7 +207,9 @@ int main(int, char**)
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         // 窗口程序没有控制台：这里必须弹框，否则用户看到的就是"双击没反应"。
-        aqua::gui::report_fatal(std::string("SDL 初始化失败：") + SDL_GetError());
+        const std::string err = SDL_GetError();
+        aqua::gui::report_fatal(std::vformat(aqua::gui::ui_text(aqua::gui::UiStringId::FatalSdlInit),
+            std::make_format_args(err)));
         return 1;
     }
 

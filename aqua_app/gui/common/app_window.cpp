@@ -1,5 +1,7 @@
 #include "app_window.h"
 
+#include "ui_strings.h"
+
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
 
@@ -8,6 +10,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <format>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -130,7 +133,7 @@ Fonts load_fonts(float ui_size, float mono_size)
     // 所以这里必须显式装内置 ProggyClean：界面变英文能看，但不会起不来。
     if (fonts.ui == nullptr) {
         fonts.ui = io.Fonts->AddFontDefault();
-        SDL_Log("字体：未找到任何候选字体，退回 ImGui 内置字体（中文将显示为 '?'）");
+        SDL_Log("font: no candidate font found, falling back to ImGui built-in (CJK renders as '?')");
     }
     if (fonts.mono == nullptr) {
         fonts.mono = fonts.ui; // 等宽降级为 UI 字体：日志可读，只是不对齐
@@ -142,13 +145,13 @@ void dump_framebuffer(SDL_Renderer* renderer, const std::string& dir)
 {
     SDL_Surface* shot = SDL_RenderReadPixels(renderer, nullptr);
     if (shot == nullptr) {
-        SDL_Log("screenshot: SDL_RenderReadPixels 失败: %s", SDL_GetError());
+        SDL_Log("screenshot: SDL_RenderReadPixels failed: %s", SDL_GetError());
         return;
     }
     SDL_Surface* rgba = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_RGBA32);
     SDL_DestroySurface(shot);
     if (rgba == nullptr) {
-        SDL_Log("screenshot: SDL_ConvertSurface 失败: %s", SDL_GetError());
+        SDL_Log("screenshot: SDL_ConvertSurface failed: %s", SDL_GetError());
         return;
     }
 
@@ -172,9 +175,9 @@ void dump_framebuffer(SDL_Renderer* renderer, const std::string& dir)
             std::fprintf(m, "%d %d\n", rgba->w, rgba->h);
             std::fclose(m);
         }
-        SDL_Log("screenshot: 已写入 %s（%dx%d）", raw_path.c_str(), rgba->w, rgba->h);
+        SDL_Log("screenshot: written %s (%dx%d)", raw_path.c_str(), rgba->w, rgba->h);
     } else {
-        SDL_Log("screenshot: 写入 %s 失败", raw_path.c_str());
+        SDL_Log("screenshot: write failed %s", raw_path.c_str());
     }
     SDL_DestroySurface(rgba);
 }
@@ -259,13 +262,17 @@ bool create_app_window(AppWindow& out, const WindowOptions& options)
         out.window = SDL_CreateWindow(options.title, win_w, win_h, window_flags);
     }
     if (out.window == nullptr) {
-        report_fatal(std::string("无法创建窗口：") + SDL_GetError());
+        const std::string err = SDL_GetError();
+        report_fatal(std::vformat(ui_text(UiStringId::FatalCreateWindow),
+            std::make_format_args(err)));
         return false;
     }
 
     out.renderer = SDL_CreateRenderer(out.window, nullptr);
     if (out.renderer == nullptr) {
-        report_fatal(std::string("无法创建渲染器：") + SDL_GetError());
+        const std::string err = SDL_GetError();
+        report_fatal(std::vformat(ui_text(UiStringId::FatalCreateRenderer),
+            std::make_format_args(err)));
         SDL_DestroyWindow(out.window);
         out.window = nullptr;
         return false;
@@ -293,7 +300,7 @@ bool init_imgui(AppWindow& w)
 {
     IMGUI_CHECKVERSION();
     if (ImGui::CreateContext() == nullptr) {
-        report_fatal("ImGui 上下文创建失败（内存不足）");
+        report_fatal(std::string(ui_text(UiStringId::FatalImGuiContext)));
         return false;
     }
     ImGuiIO& io = ImGui::GetIO();
@@ -304,7 +311,7 @@ bool init_imgui(AppWindow& w)
     const bool sdl3_backend_ok = ImGui_ImplSDL3_InitForSDLRenderer(w.window, w.renderer);
     const bool renderer_backend_ok = sdl3_backend_ok && ImGui_ImplSDLRenderer3_Init(w.renderer);
     if (!renderer_backend_ok) {
-        report_fatal("ImGui 后端初始化失败（SDL3 / SDLRenderer3）");
+        report_fatal(std::string(ui_text(UiStringId::FatalImGuiBackend)));
         if (sdl3_backend_ok) {
             ImGui_ImplSDL3_Shutdown();
         }

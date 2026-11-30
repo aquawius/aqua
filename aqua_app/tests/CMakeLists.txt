@@ -63,6 +63,15 @@ add_test(NAME aqua_internal_version_contract
             -DROOT=${CMAKE_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_version_contract.cmake)
 
+# ---- UI 字符串契约（i18n 预处理防回归）----
+# 去注释后 CJK 字面量只允许存在于目录本体与棘轮白名单（只准减少不准增加），
+# 其余 gui 源必须走 UiStringId 目录；白名单与基线见脚本头部注释。
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME aqua_ui_strings_contract
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/verify_ui_strings_contract.py
+            ${CMAKE_SOURCE_DIR})
+
 if (AQUA_BUILD_GUI)
     add_executable(aqua_gui_appearance_tests
             ui_appearance_test.cpp

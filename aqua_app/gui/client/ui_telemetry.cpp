@@ -316,7 +316,7 @@ void draw_link_card(const UiState& s, ImVec2 p0, ImVec2 size, float k)
         MetricId::Playback, MetricId::ReorderLate, MetricId::RxBytes, MetricId::TxBytes,
     };
     static_assert(static_cast<int>(sizeof(link_ids) / sizeof(link_ids[0])) == kLinkMetricCount,
-        "右侧卡的指标数必须与 MetricId 链路组一致");
+        "right card metric count must match the MetricId link group");
     constexpr int kLinkRows = static_cast<int>(sizeof(link_ids) / sizeof(link_ids[0]));
 
     const float rows_top = inner_t + text_h + 6.0f * k;

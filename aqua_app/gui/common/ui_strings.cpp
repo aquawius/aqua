@@ -161,6 +161,18 @@ std::string_view ui_text(UiStringId id) noexcept
         return "正在断开…";
     case UiStringId::TelemetryEmptyFailed:
         return "连接失败，原因见底部状态栏";
+    case UiStringId::FatalCreateWindow:
+        return "无法创建窗口：{}";
+    case UiStringId::FatalCreateRenderer:
+        return "无法创建渲染器：{}";
+    case UiStringId::FatalImGuiContext:
+        return "ImGui 上下文创建失败（内存不足）";
+    case UiStringId::FatalImGuiBackend:
+        return "ImGui 后端初始化失败（SDL3 / SDLRenderer3）";
+    case UiStringId::FatalSdlInit:
+        return "SDL 初始化失败：{}";
+    case UiStringId::ServerLogEmptyHint:
+        return "（暂无日志：服务端启动后这里会实时输出 core 的日志）";
     }
     return { };
 }
