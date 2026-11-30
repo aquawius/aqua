@@ -81,6 +81,16 @@ public:
     {
         return runtime.playout_age_p99_ms();
     }
+
+    // 模拟"控制面已死"：stop() 会跳过 best-effort Disconnect，服务端会话因此
+    // 保留到 reaper 超时。停止路径上仍有数据投递的用例需要这个前置状态——
+    // 它们验证的是"服务端认为会话还活着时继续发包，客户端三个 tap 必须冻结"。
+    // 不设这个标志的话，正常 stop 会真的发出 Disconnect、服务端当场删会话，
+    // 用例的投递路径就不存在了（依赖"Disconnect 发不出去"才是错的）。
+    static void set_control_plane_dead(ClientRuntime& runtime, bool dead) noexcept
+    {
+        runtime.control_plane_dead_.store(dead, std::memory_order_release);
+    }
 };
 
 class ServerRuntimeTestAccess {

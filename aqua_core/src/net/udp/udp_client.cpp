@@ -136,10 +136,14 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
                     {
                         // 与 account_ack_miss() 同一把锁：ACK 到达与清零/失败提交
                         // 不能交错，否则陈旧的无 ACK 判断会制造假 miss。
+                        //
+                        // 这里**只递增 generation**，不写 generation_seen：seen 是
+                        // tick 侧的"上次已观测到哪一代"游标，由 account_ack_miss
+                        // 独占推进。若 ACK 自己把 seen 推到当前代，下一拍 tick 看到
+                        // generation == seen 就会把"本周期收到过 ACK"记成一次 miss
+                        // （健康链路每周期虚增一次，判死阈值实际少算一拍）。
                         std::lock_guard lock(st->ack_mutex);
                         st->heartbeat_ack_generation.fetch_add(1, std::memory_order_acq_rel);
-                        st->heartbeat_ack_generation_seen = st->heartbeat_ack_generation.load(
-                            std::memory_order_acquire);
                         st->heartbeat_ack_misses = 0;
                     }
                     st->heartbeat_ack_count.fetch_add(1, std::memory_order_relaxed);

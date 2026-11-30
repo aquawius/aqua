@@ -499,10 +499,17 @@ void ControlClient::stop_keepalive() noexcept
     keepalive_thread_.request_stop();
     if (keepalive_thread_.get_id() == std::this_thread::get_id()) {
         // 自 join 会抛 system_error；detach 后由当前线程自然退出，成员不再 joinable。
+        // abort 保持置位：当前线程可能仍卡在自己的 request() 里，需要它退出。
         keepalive_thread_.detach();
         return;
     }
     keepalive_thread_.join();
+    // join 之后已没有调用方需要 abort 打断：复位，否则同一实例上的后续请求
+    // （典型是 ClientRuntime::stop() 的 best-effort Disconnect）会在进入
+    // write_all_deadline/read_exact_deadline 时立刻看到 abort 而直接失败，
+    // 服务端只能等 reaper 超时才回收会话。abort 是"打断在途等待"的瞬时信号，
+    // 不是"连接已废弃"的锁存位；连接废弃由 close() 负责（它会重新置位）。
+    abort_request_.store(false, std::memory_order_relaxed);
 }
 
 } // namespace aqua::net

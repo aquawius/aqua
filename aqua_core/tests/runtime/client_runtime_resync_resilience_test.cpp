@@ -1302,6 +1302,9 @@ TEST(ClientRuntimeCleanDeathTest, StopDrainsArrivalObserverThatPassedLifetimeGat
     ASSERT_EQ(entered_future.wait_for(3s), std::future_status::ready)
         << "arrival observer must be parked after passing the lifetime gate";
 
+    // 服务端必须仍认为会话存活，stop 后的投递路径才存在：把控制面标成已死，
+    // stop() 跳过 best-effort Disconnect（正常 stop 会真的断开并让服务端删会话）。
+    runtime::ClientRuntimeTestAccess::set_control_plane_dead(rt, true);
     auto stopping = std::async(std::launch::async, [&rt] { rt.stop(); });
     struct ReleaseGuard {
         std::promise<void>& promise;
@@ -1387,6 +1390,9 @@ TEST(ClientRuntimeCleanDeathTest, StopKeepsPostStopAudioAndMarkerTapsFrozen)
     }
     std::this_thread::sleep_for(30ms); // 给 loopback/IOCP completion 入队时间
 
+    // 同 StopDrainsArrivalObserverThatPassedLifetimeGate：让服务端保留会话，
+    // 否则正常 stop 发出的 Disconnect 会立刻删掉投递目标。
+    runtime::ClientRuntimeTestAccess::set_control_plane_dead(rt, true);
     rt.stop();
     EXPECT_EQ(rt.state(), runtime::RuntimeState::Stopped);
     EXPECT_TRUE(gate->allows_push()) << "existing post-stop PushGate contract must stay unchanged";
