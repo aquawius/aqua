@@ -17,28 +17,6 @@
 #include <string>
 
 namespace aqua::cli {
-namespace {
-
-    void print_output_devices(const aqua::audio::AudioDeviceManager& manager)
-    {
-        const auto devices = manager.enumerate(aqua::audio::AudioDeviceDirection::OUTPUT);
-        std::cout << "[OUTPUT] devices (" << devices.size() << ")\n";
-        for (const auto& device : devices) {
-            std::cout << "  " << (device.is_default ? "* " : "  ")
-                      << device.name << "\n"
-                      << "      id: " << device.id.value() << "\n";
-            const auto format = manager.default_format(aqua::audio::AudioDeviceDirection::OUTPUT, device.id);
-            if (format) {
-                std::cout << "      default format: " << format->channels << "ch/"
-                          << format->sample_rate << "Hz/" << audio_encoding_name(format->encoding) << "\n";
-            } else {
-                std::cout << "      default format: unavailable ("
-                          << aqua::audio::audio_error_name(format.error()) << ")\n";
-            }
-        }
-    }
-
-} // namespace
 
 ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfig& config,
     LogLevel& log_level, std::string& log_file)
@@ -141,7 +119,7 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
                 std::cerr << "audio device enumeration is unavailable on this platform\n";
                 return ParseOutcome::Error;
             }
-            print_output_devices(*manager);
+            print_device_list(*manager, aqua::audio::AudioDeviceDirection::OUTPUT);
             return ParseOutcome::ListDevices;
         }
 

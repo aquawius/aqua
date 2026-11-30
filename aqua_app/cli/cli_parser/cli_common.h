@@ -4,6 +4,7 @@
 // CLI parser 共用：音频参数解析、F 推导、解析结果枚举。
 
 #include "aqua/audio/audio_format.h"
+#include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include "aqua/net/address/ip_family.h"
@@ -173,6 +174,30 @@ inline std::string_view audio_encoding_name(audio::AudioEncoding encoding) noexc
     return "invalid";
 }
 inline constexpr std::uint32_t kMinPacketFrames = aqua::config::MIN_FRAMES_PER_SLOT;
+
+// --list-devices 的表格化输出（client / server 共用一份）：两端此前各有一份
+// 逐字相同的实现，server 版只是多了 direction 参数——同一事实两处维护，
+// 一端改格式另一端就漂移。这里以 server 的通用形式为准，client 传 OUTPUT。
+inline void print_device_list(const audio::AudioDeviceManager& manager,
+    audio::AudioDeviceDirection direction)
+{
+    const auto devices = manager.enumerate(direction);
+    const char* label = direction == audio::AudioDeviceDirection::INPUT ? "INPUT" : "OUTPUT";
+    std::cout << "[" << label << "] devices (" << devices.size() << ")\n";
+    for (const auto& device : devices) {
+        std::cout << "  " << (device.is_default ? "* " : "  ")
+                  << device.name << "\n"
+                  << "      id: " << device.id.value() << "\n";
+        const auto format = manager.default_format(direction, device.id);
+        if (format) {
+            std::cout << "      default format: " << format->channels << "ch/"
+                      << format->sample_rate << "Hz/" << audio_encoding_name(format->encoding) << "\n";
+        } else {
+            std::cout << "      default format: unavailable ("
+                      << audio::audio_error_name(format.error()) << ")\n";
+        }
+    }
+}
 
 inline const char* family_option_hint(::aqua::net::IpFamily family) noexcept
 {

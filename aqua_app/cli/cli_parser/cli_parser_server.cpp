@@ -20,26 +20,6 @@
 namespace aqua::cli {
 namespace {
 
-    void print_devices(const aqua::audio::AudioDeviceManager& manager, aqua::audio::AudioDeviceDirection direction)
-    {
-        const auto devices = manager.enumerate(direction);
-        const char* label = direction == aqua::audio::AudioDeviceDirection::INPUT ? "INPUT" : "OUTPUT";
-        std::cout << "[" << label << "] devices (" << devices.size() << ")\n";
-        for (const auto& device : devices) {
-            std::cout << "  " << (device.is_default ? "* " : "  ")
-                      << device.name << "\n"
-                      << "      id: " << device.id.value() << "\n";
-            const auto format = manager.default_format(direction, device.id);
-            if (format) {
-                std::cout << "      default format: " << format->channels << "ch/"
-                          << format->sample_rate << "Hz/" << audio_encoding_name(format->encoding) << "\n";
-            } else {
-                std::cout << "      default format: unavailable ("
-                          << aqua::audio::audio_error_name(format.error()) << ")\n";
-            }
-        }
-    }
-
     // 默认时长用字符串接收后自己解析：这样 "nan"/"inf"/尾部垃圾都能给出
     // 带选项名的错误，而不是 cxxopts 的 "Argument 'nan' failed to parse"。
     [[nodiscard]] std::optional<double> parse_milliseconds(const std::string& text)
@@ -139,8 +119,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
                 std::cerr << "audio device enumeration is unavailable on this platform\n";
                 return ParseOutcome::Error;
             }
-            print_devices(*manager, aqua::audio::AudioDeviceDirection::INPUT);
-            print_devices(*manager, aqua::audio::AudioDeviceDirection::OUTPUT);
+            print_device_list(*manager, aqua::audio::AudioDeviceDirection::INPUT);
+            print_device_list(*manager, aqua::audio::AudioDeviceDirection::OUTPUT);
             return ParseOutcome::ListDevices;
         }
 
