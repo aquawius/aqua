@@ -91,6 +91,25 @@ StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
     result.decode_fail_slots = pulled.decode_fail_slots;
     result.reanchor = pulled.reanchor;
     result.play_age_ns = pulled.play_age_ns;
+
+    // 直通路径也必须喂高水位判据。`bl_ewma` 原本只由速率环维护，于是
+    // `--disable-rate-control`、s24/s32/u8 会话（setup 强制关环）以及单拍帧数
+    // 超过重采样器上限的设备上它恒为 0，`high_water` 判据静默失效——而那是
+    // 唯一常规的硬着陆（DropToTarget）触发源。这里用同一个滤波器（同一 τ、
+    // 同一份 ewma 状态）只跑滤波，不改 ratio/积分器。
+    if (config_.sample_rate != 0) {
+        const std::uint64_t now = now_ns != 0 ? now_ns : util::steady_now_ns();
+        double dt_ms = config_.packet_ms > 0.0 ? config_.packet_ms : 10.0;
+        if (last_pull_ns_ != 0 && now > last_pull_ns_) {
+            dt_ms = std::clamp(static_cast<double>(now - last_pull_ns_) / 1e6, 0.1, 100.0);
+        }
+        last_pull_ns_ = now;
+        const double lead_ms = static_cast<double>(controller_->lead_frames()) * 1000.0
+            / static_cast<double>(config_.sample_rate);
+        actuator_.observe_bl(lead_ms, dt_ms);
+        controller_->note_bl_ewma_ms(actuator_.bl_ewma());
+        diag_bl_ewma_.store(actuator_.bl_ewma(), std::memory_order_relaxed);
+    }
     return result;
 }
 
