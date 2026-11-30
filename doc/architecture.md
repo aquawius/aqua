@@ -258,7 +258,7 @@ UDP datagram（transport strand）
 | Control worker | `ControlServer` + jthread | TCP 连接/协商/keepalive/会话 | `stop_callback` → `shutdown()` |
 | Control poll | CLI 专用 jthread（500ms） | 采集切换/默认设备跟随/诊断边沿 | 分片 sleep + `stop_requested` |
 | Diagnostics | CLI 专用 jthread（1s） | 聚合快照 + 紧凑行 | 分片 sleep |
-| Signal | 独立 `signal_ioc` + jthread | 两段式 Ctrl+C | `signal_ioc.stop()` |
+| Signal | `SignalGuard`（独立 `signal_ioc` + jthread） | 两段式 Ctrl+C | `SignalGuard.stop()` |
 
 ### 7.2 客户端（CLI，典型）
 
@@ -270,7 +270,7 @@ UDP datagram（transport strand）
 | Backend event | 后端 | 运行期错误投递（只置标志 + 唤醒） | join |
 | Control keepalive | `ControlClient` jthread | 1s Keepalive + 失败判定 | `stop_keepalive()` join（锁外） |
 | Diagnostics | CLI 专用 jthread（1s） | 聚合快照 + 紧凑行 | 分片 sleep |
-| Signal | 独立 `signal_ioc` + jthread | 两段式 Ctrl+C | `signal_ioc.stop()` |
+| Signal | `SignalGuard`（独立 `signal_ioc` + jthread） | 两段式 Ctrl+C | `SignalGuard.stop()` |
 
 C API：库内 `io_thread`（跑 io_context 与 UDP/timer）+ `control_thread`（500ms 监督 tick），
 调用方线程可随时取快照；线程在 runtime 之前声明、逆序 join。GUI server：runtime io_context

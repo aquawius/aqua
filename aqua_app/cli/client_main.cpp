@@ -8,14 +8,13 @@
 #include "aqua/runtime/client_runtime.h"
 
 #include "cli_parser/cli_parser_client.h"
+#include "signal_guard.h"
 
-#include <asio.hpp>
+#include <asio/io_context.hpp>
 
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <format>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <stop_token>
@@ -244,50 +243,11 @@ int main(int argc, char** argv)
             }
         });
 
-#ifdef _WIN32
-        asio::io_context signal_ioc;
-        asio::signal_set signals(signal_ioc, SIGINT, SIGTERM, SIGBREAK);
-#else
-        asio::io_context signal_ioc;
-        asio::signal_set signals(signal_ioc, SIGINT, SIGTERM);
-#endif
-        // 两段式关闭（与 server_main 对称）：第一次优雅停止，第二次强制退出。
-        // 此前这里是 one-shot：第二次 Ctrl+C 走默认处置直接杀进程，
-        // 正好落在 teardown 的 join 空窗里，关机尾部断行。重挂后第二次信号
-        // 可控：先排空日志再 _Exit，不断行。
-        //
-        // 必须用**独立的 signal_ioc + 专用线程**收信号，不能复用主 ioc：
-        // 第一次信号的分支里就调了 ioc.stop()，主 ioc 一停，重挂的
-        // async_wait 完成永不被派发，第二个信号到不了 handler —— 强制退出
-        // 路径形同虚设。而 asio 已接管 SIGINT 的 OS 处置，也不会回落成
-        // “默认杀进程”，对用户表现就是“第二次按了没反应”。
-        static std::atomic<int> signal_count { 0 };
-        std::function<void(const asio::error_code&, int)> on_signal;
-        on_signal = [&](const asio::error_code& ec, int signal_number) {
-            if (ec) {
-                return;
-            }
-            signals.async_wait(on_signal);
-            const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (n == 1) {
-                aqua::log_info_fmt("event=cli.shutdown signal={}", signal_number);
-                aqua::log_info("event=cli.shutdown_force_hint");
-                client.stop();
-                ioc.stop();
-                return;
-            }
-            aqua::log_error_fmt("event=cli.shutdown_forced signal={} cleanup=skipped",
-                signal_number);
-            aqua::shutdown_logger();
-            ::_Exit(128 + signal_number);
-        };
-        signals.async_wait(on_signal);
-
-        // std::jthread + stop_callback：stop 请求自动 signal_ioc.stop()，
-        // 析构自动 join（signal_ioc 声明在线程之前，析构顺序安全）。
-        std::jthread signal_thread([&](std::stop_token st) {
-            std::stop_callback cb(st, [&] { signal_ioc.stop(); });
-            signal_ioc.run();
+        // 两段式关闭由共享 SignalGuard 处理：第一次 callback 负责 client.stop() + ioc.stop()，
+        // 第二次强制退出；独立 signal_ioc 保证主 ioc 停止后仍能收到再次信号。
+        aqua::cli::SignalGuard signal_guard([&] {
+            client.stop();
+            ioc.stop();
         });
 
         ioc.run();
@@ -296,8 +256,7 @@ int main(int argc, char** argv)
         control_thread.request_stop();
         client.stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
-        // signal_thread 的 join 由 jthread 析构完成。
-        signal_ioc.stop();
+        signal_guard.stop();
         // 返回值读取 exit_failure 前必须 join 所有写线程，否则诊断/控制异常
         // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
         diag_thread.request_stop();

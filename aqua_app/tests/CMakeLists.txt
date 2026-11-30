@@ -10,6 +10,33 @@
 
 find_package(Threads REQUIRED)
 
+# ---- CLI SignalGuard 子进程回归 ----
+# 测试通过就绪管道等待 probe 完成安装，再发真实进程信号；首信号输出证明
+# handler 已完成重挂，第二信号不会被启动/退出竞态吞掉。
+add_executable(aqua_signal_guard_probe
+        ../cli/signal_guard_probe.cpp
+)
+target_link_libraries(aqua_signal_guard_probe PRIVATE
+        aqua_cli_signal_guard
+        aqua_core_foundation
+)
+
+add_executable(aqua_cli_signal_tests
+        cli_signal_guard_test.cpp
+)
+target_link_libraries(aqua_cli_signal_tests PRIVATE
+        aqua_cli_signal_guard
+        GTest::gtest_main
+)
+target_compile_definitions(aqua_cli_signal_tests PRIVATE
+        AQUA_SIGNAL_GUARD_PROBE="$<TARGET_FILE:aqua_signal_guard_probe>"
+)
+if (MSVC)
+    target_compile_definitions(aqua_cli_signal_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif ()
+
+aqua_discover_tests(aqua_cli_signal_tests)
+
 add_executable(aqua_cli_contract_tests
         cli_endpoint_contract_test.cpp
         cli_client_options_contract_test.cpp

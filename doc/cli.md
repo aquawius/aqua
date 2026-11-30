@@ -58,10 +58,10 @@ init_logger(log_file); set_log_level(log_level)
 runtime.start() 失败 ──> log_fatal + return 1
 启动诊断 jthread（1s 一行 info）
 启动控制 jthread（500ms tick；client 另有事件唤醒）
-启动独立 signal_ioc + signal jthread（两段式 Ctrl+C）
+构造共享 `SignalGuard`（独立 signal_ioc + jthread，两段式 Ctrl+C）
 ioc.run()
 runtime.stop()
-停止 signal_ioc；worker 由 jthread 析构 join
+`SignalGuard.stop()`；worker 由 jthread 析构 join
 return 退出码（见 §6.1）
 ```
 
@@ -73,9 +73,10 @@ return 退出码（见 §6.1）
   保证 worker join 之后同步排空日志。第二次信号走 `_Exit`，不经过它（by design）。
 - **诊断与控制在专用线程**：两者都可能做格式化写控制台或同步设备枚举/切换，不能占用
   网络 ioc；网络 ioc 只留收包、发包、heartbeat/ACK、transport strand。
-- **信号用独立 `signal_ioc`**：第一次信号 `runtime.stop()` + `ioc.stop()`；第二次信号
-  同步排空日志后 `_Exit(128 + signal_number)`（SIGINT→130、SIGTERM→143、Windows
-  SIGBREAK→149）。复用主 ioc 会让第二次信号永远派发不到。
+- **信号用共享 `SignalGuard`**（`aqua_app/cli/signal_guard.{h,cpp}`）：第一次信号由本地
+  callback 执行 `runtime.stop()` + `ioc.stop()`；第二次信号同步排空日志后
+  `_Exit(128 + signal_number)`（SIGINT→130、SIGTERM→143、Windows SIGBREAK→149）。
+  独立 `signal_ioc` 保证第二次信号仍能派发；子进程回归覆盖优雅停止与强制退出。
 
 ## 3. 解析契约
 
@@ -174,7 +175,7 @@ main ioc（单线程）
 诊断 jthread（1000ms）
   └─ take_diagnostics_snapshot() → 一行紧凑 Server 诊断（9 个块）
 
-信号 jthread（signal_ioc）
+SignalGuard 信号线程（独立 signal_ioc）
   └─ 第一次优雅停止；第二次 _Exit
 ```
 
@@ -199,7 +200,7 @@ main ioc（单线程）
 诊断 jthread（1000ms）
   └─ take_diagnostics_snapshot() → 一行紧凑 Client 诊断（state/net/po/pb/stream/led）
 
-信号 jthread（signal_ioc）
+SignalGuard 信号线程（独立 signal_ioc）
   └─ 第一次优雅停止；第二次 _Exit
 ```
 

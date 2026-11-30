@@ -8,15 +8,14 @@
 #include "aqua/runtime/server_runtime.h"
 
 #include "cli_parser/cli_parser_server.h"
+#include "signal_guard.h"
 
-#include <asio.hpp>
+#include <asio/io_context.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <format>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <stop_token>
@@ -25,7 +24,7 @@
 int main(int argc, char** argv)
 {
     // LogDrain 必须最先声明：按逆序析构，它在所有 worker（diag_thread /
-    // signal_thread / runtime）join 之后最后执行同步排空，保证关机尾部不断行。
+    // signal_guard / runtime）join 之后最后执行同步排空，保证关机尾部不断行。
     // 第二次信号的 ::_Exit 强制路径不经过这里（by design：不做清理，
     // 但强退分支里会显式排空一次）。
     struct LogDrain {
@@ -226,59 +225,18 @@ int main(int argc, char** argv)
         });
         aqua::log_debug("event=cli.control_poll_config interval_ms=500 dedicated_thread=true");
 
-#ifdef _WIN32
-        asio::io_context signal_ioc;
-        asio::signal_set signals(signal_ioc, SIGINT, SIGTERM, SIGBREAK);
-#else
-        asio::io_context signal_ioc;
-        asio::signal_set signals(signal_ioc, SIGINT, SIGTERM);
-#endif
-        // 两段式关闭：第一次信号优雅停止（通知订阅者 + 完整 teardown），
-        // 第二次信号强制退出（_Exit，不做清理——优雅停止卡住时的逃生舱）。
-        // 注意：必须用独立的 signal_ioc 线程收信号；若复用主 ioc，第一次
-        // stop() 阻塞期间第二个信号永远得不到派发，强制退出也就永远触发不了。
-        static std::atomic<int> signal_count { 0 };
-        std::function<void(const asio::error_code&, int)> on_signal;
-        on_signal = [&](const asio::error_code& ec, int signal_number) {
-            if (ec) {
-                return;
-            }
-            // 单次触发语义：先重挂，保证优雅停止卡住时第二个信号仍能送达
-            // （不重挂则强制退出路径永远不可达）。
-            signals.async_wait(on_signal);
-            const int n = signal_count.fetch_add(1, std::memory_order_acq_rel) + 1;
-            if (n == 1) {
-                aqua::log_info_fmt("event=cli.shutdown signal={}", signal_number);
-                aqua::log_info("event=cli.shutdown_force_hint");
-                server->stop();
-                ioc.stop();
-                return;
-            }
-            aqua::log_error_fmt("event=cli.shutdown_forced signal={} cleanup=skipped",
-                signal_number);
-            // 强退前同步排空日志：否则正写到一半被杀，关机尾部断行。
-            // 排空只等本地 sink 写完，不做任何 join/cleanup，
-            // force-quit 语义不变。
-            aqua::shutdown_logger();
-            // 全局 ::_Exit（C99 + MSVC 均有；比 std::_Exit 可移植性更稳）：
-            // 立即终止进程，不跑析构/OS 句柄由系统回收。
-            ::_Exit(128 + signal_number);
-        };
-        signals.async_wait(on_signal);
-
-        // std::jthread + stop_callback：stop 请求自动 signal_ioc.stop()，
-        // 析构自动 join（signal_ioc 声明在线程之前，析构顺序安全）。
-        std::jthread signal_thread([&](std::stop_token st) {
-            std::stop_callback cb(st, [&] { signal_ioc.stop(); });
-            signal_ioc.run();
+        // 两段式关闭由共享 SignalGuard 处理：第一次 callback 负责 server->stop() + ioc.stop()，
+        // 第二次强制退出；独立 signal_ioc 保证主 ioc 停止后仍能收到再次信号。
+        aqua::cli::SignalGuard signal_guard([&] {
+            server->stop();
+            ioc.stop();
         });
 
         ioc.run();
 
         server->stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
-        // signal_thread 的 join 由 jthread 析构完成。
-        signal_ioc.stop();
+        signal_guard.stop();
         // 返回值读取 terminal_failure 前必须 join 所有写线程，否则诊断/控制异常
         // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
         diag_thread.request_stop();

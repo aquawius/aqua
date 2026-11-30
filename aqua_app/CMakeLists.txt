@@ -6,6 +6,8 @@
 #   Android 等移动端由独立工程（gradle 等）构建，不参与本 CMake。
 
 find_package(cxxopts CONFIG REQUIRED)
+find_package(asio CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 # CLI 版本头：模板在 cli/cli_version.h.in，生成到构建目录的镜像路径。
 # 各 CLI 目标把 ${CMAKE_BINARY_DIR} 加入 include 路径，
@@ -42,6 +44,19 @@ target_link_libraries(aqua_cli_parser_server
         PRIVATE cxxopts::cxxopts
 )
 
+# ---- CLI 两段式信号关闭（不依赖 runtime / RT）----
+
+add_library(aqua_cli_signal_guard STATIC
+        cli/signal_guard.cpp
+)
+target_include_directories(aqua_cli_signal_guard PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/cli
+)
+target_link_libraries(aqua_cli_signal_guard
+        PUBLIC  asio::asio Threads::Threads
+        PRIVATE aqua_core_foundation
+)
+
 # ---- CLI 前端 ----
 
 add_executable(aqua_server_cli
@@ -49,6 +64,7 @@ add_executable(aqua_server_cli
 )
 target_link_libraries(aqua_server_cli PRIVATE
         aqua_cli_parser_server
+        aqua_cli_signal_guard
         aqua_server_core
 )
 
@@ -57,6 +73,7 @@ add_executable(aqua_client_cli
 )
 target_link_libraries(aqua_client_cli PRIVATE
         aqua_cli_parser_client
+        aqua_cli_signal_guard
         aqua_client_core
 )
 
