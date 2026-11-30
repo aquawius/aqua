@@ -44,7 +44,17 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
     cxxopts::Options options(program_name_from_argv(argc, argv, "aqua_server"),
         "Aqua audio server (TCP control + UDP data plane)");
     // clang-format off: cxxopts 选项链刻意一选项一行；formatter 的 BinPack 输出不可读。
-    options.add_options()
+    options.add_options("General")
+        ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal. The one-second diagnostics snapshot is logged at info level; 'debug' adds the effective startup configuration.",
+            cxxopts::value<std::string>()->default_value(aqua::log_level_name(aqua::default_log_level())))
+        ("log-file", "Tee all log output to this file as well as the console (created/truncated at startup: one file per run). The file receives exactly the same stream as the console, so verbosity is still controlled by --log-level; to keep the console quiet while capturing everything, redirect stdout (e.g. `> NUL`).",
+            cxxopts::value<std::string>())
+        ("list-devices", "List available INPUT and OUTPUT audio devices with their IDs and default formats, then exit.",
+            cxxopts::value<bool>()->default_value("false"))
+        ("h,help", "Print this help text and exit.")
+        ("version", "Print the server version and git commit hash, then exit.",
+            cxxopts::value<bool>()->default_value("false"));
+    options.add_options("Network")
         ("bind-ipv4", "IPv4 address the server binds to. The same address serves both planes: the TCP control plane (--tcp-port) and the UDP data plane (--udp-port). Use 'none' to disable IPv4 entirely (both planes). Default 0.0.0.0 (all IPv4 interfaces).",
             cxxopts::value<std::string>()->default_value(aqua::config::DEFAULT_UDP_IPV4))
         ("bind-ipv6", "IPv6 address the server binds to, shared by both planes. Use 'none' to disable IPv6 entirely. Default :: (all IPv6 interfaces); the socket is IPv6-only, so ::ffff: addresses never enter the system. A link-local address needs its own zone id (e.g. fe80::1%24).",
@@ -52,7 +62,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         ("tcp-port", "TCP port (1..65535) of the control plane, where clients connect to start and stop sessions. Both families share it. Default 50051.",
             cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultTcpPort)))
         ("udp-port", "UDP port (1..65535) of the audio data plane, shared by the IPv4 and IPv6 sockets. It carries audio frames and the Heartbeat keepalive; clients learn it from the handshake. Default 50051, the same number as --tcp-port (TCP and UDP are different protocol spaces, so one number can serve both).",
-            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)))
+            cxxopts::value<std::uint16_t>()->default_value(std::to_string(kDefaultUdpPort)));
+    options.add_options("Session")
         ("default-codec", "Session/primary codec: pcm|opus. This is the server's own stream, the default for clients that state no codec preference, and it fixes the session format (Opus requires 48 kHz) and the session default packet duration (taken from the matching --default-*-packet-duration-ms). Clients may still negotiate the other codec as a per-stream codec when that codec is allowed. Default pcm.",
             cxxopts::value<std::string>()->default_value("pcm"))
         ("request-audio-encoding", "Request the exact session format: PCM sample encoding, one of s16|s24|s32|f32|u8. Must be set together with --request-audio-channels and --request-audio-sample-rate; omit all three to use the capture device's default format.",
@@ -73,23 +84,15 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
             cxxopts::value<bool>()->default_value(aqua::config::DEFAULT_ALLOW_OPUS_CONNECTION ? "true" : "false"))
         ("audio-packet-frames", "Explicit session sample-frame count F, for dev/AB runs; 0 = derive F from the session default packet duration (the --default-*-packet-duration-ms of --default-codec). Overrides only the session F; per-stream clients still resolve their own codec's default duration unless they request one. Must be 16 or more and fit the 8 KiB frame ceiling (a frame may span several datagrams). With --default-codec=opus only the product counts 120/240/480/960 are accepted. F is the latency/packet-rate trade-off: it is both the playout window's slot granularity and how often the server sends - halving F halves per-packet latency but doubles packets/s and makes the stream more sensitive to loss. F is fixed for the lifetime of the server.",
             cxxopts::value<std::uint32_t>()->default_value("0"))
-        ("capture-source", "Capture direction; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device resolves in.",
-            cxxopts::value<std::string>()->default_value("loopback"))
-        ("capture-device", "Pin capture to this device ID instead of following the system default. Must match the --capture-source direction (an OUTPUT device for loopback, an INPUT device for input); list available IDs with --list-devices. Unlike the client, a pinned capture source is strict: if it becomes unavailable the server stops rather than silently substituting another source.",
-            cxxopts::value<std::string>())
         ("session-timeout-ms", "How long a client may stay silent (no proto Keepalive) before the server considers its session gone and removes it. Value in milliseconds, must be greater than 0. Default 5000ms. Should be several times the client keepalive interval (1000ms) so a single lost ping does not drop the session.",
             cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_TIMEOUT.count())))
         ("session-reap-interval-ms", "How often the server scans for sessions that have been silent longer than --session-timeout-ms. Value in milliseconds, must be greater than 0. Default 200ms. It only controls how promptly an already-dead session is reclaimed, so keep it at or below --session-timeout-ms.",
-            cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_REAP_INTERVAL.count())))
-        ("log-level", "Verbosity of log output; allowed values: trace|debug|info|warn|error|fatal. The one-second diagnostics snapshot is logged at info level; 'debug' adds the effective startup configuration.",
-            cxxopts::value<std::string>()->default_value(aqua::log_level_name(aqua::default_log_level())))
-        ("log-file", "Tee all log output to this file as well as the console (created/truncated at startup: one file per run). The file receives exactly the same stream as the console, so verbosity is still controlled by --log-level; to keep the console quiet while capturing everything, redirect stdout (e.g. `> NUL`).",
-            cxxopts::value<std::string>())
-        ("list-devices", "List available INPUT and OUTPUT audio devices with their IDs and default formats, then exit.",
-            cxxopts::value<bool>()->default_value("false"))
-        ("h,help", "Print this help text and exit.")
-        ("version", "Print the server version and git commit hash, then exit.",
-            cxxopts::value<bool>()->default_value("false"));
+            cxxopts::value<std::uint32_t>()->default_value(std::to_string(aqua::config::SESSION_REAP_INTERVAL.count())));
+    options.add_options("Capture")
+        ("capture-source", "Capture direction; allowed values: loopback|input. loopback (default) records the system OUTPUT mix, so it needs an OUTPUT device; input records from a microphone or INPUT device. The choice also fixes which direction --capture-device resolves in.",
+            cxxopts::value<std::string>()->default_value("loopback"))
+        ("capture-device", "Pin capture to this device ID instead of following the system default. Must match the --capture-source direction (an OUTPUT device for loopback, an INPUT device for input); list available IDs with --list-devices. Unlike the client, a pinned capture source is strict: if it becomes unavailable the server stops rather than silently substituting another source.",
+            cxxopts::value<std::string>());
     // clang-format on
 
     try {

@@ -710,7 +710,7 @@ C API 用 `log_level`（-1 = 保持当前）或进程级 setter。`--log-file` �
 | domain | 主要 action | 主要键 / 说明 |
 |---|---|---|
 | `client.` | created, state, config, started, control_connect(_failed), stream_negotiated, playback_*, timeline_jump, network_stall, stall_gate_below_floor, degraded, resync, disconnect, set_playback_device(_done/_failed) | `session`/`codec`/`channels`/`sample_rate_hz`/`reason`/`err`/`threshold_ms`；runtime 与 CLI 的边界事实 |
-| `cli.` | logging, config, playback_options, trace_filtered, session_ready, diag_tick, control_poll_*(_slow/_terminal), shutdown*, start_failed, fatal, network_degraded, playback_fatal, stopped | CLI 入口自己的事实；`file`/`flag`/`signal`/`reason`/`err` |
+| `cli.` | logging, config, playback_options, trace_filtered, started, diag_tick, control_poll_config, control_poll_*(_slow/_terminal), shutdown*, start_failed, fatal, network_degraded, playback_fatal, stopped | CLI 入口自己的事实；`file`/`flag`/`signal`/`reason`/`err`/`packet_ms` |
 | `server.` | created, state, config, started, udp_ready, capture_*, dispatch_*, stream_ready, udp_health, degraded, stop* | `bind_v4`/`bind_v6`/`tcp_port`/`udp_port`/`served`/`family`/`silent_ticks` |
 | `udp.` | created, bind(_failed), bind_outcome, send_*, recv_*, heartbeat*, session_established, association_established, datagram, malformed_dropped, audio_ignored, broadcast* | `local`/`peer`/`sender`/`bytes`/`queue_depth`/`consecutive`/`threshold` |
 | `control.` | listening, connected, accept(_failed), connect_rejected, session_created, session_ready, keepalive_*, config_rejected, handshake_failed, disconnect_*, io_stopped | `peer`/`address`/`session`/`family`/`reason`/`detail`/`server_can`/`misses` |

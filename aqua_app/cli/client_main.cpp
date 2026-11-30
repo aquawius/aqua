@@ -12,6 +12,7 @@
 
 #include <asio/io_context.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <format>
@@ -79,11 +80,13 @@ int main(int argc, char** argv)
         }
 
         const auto cr = client.connect_result();
-        aqua::log_info_fmt("event=cli.session_ready session=0x{:08X} server={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_us={}",
+        // 与 server 的 cli.started 同一事件名与同一单位（packet_ms）：
+        // 旧名 session_ready/packet_us 让同一个值在两端有两种写法，脚本无法通用。
+        aqua::log_info_fmt("event=cli.started session=0x{:08X} server={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f}",
             cr.session_id, aqua::net::format_host_port(cr.udp_address, cr.udp_port),
             aqua::audio::media_codec_kind_name(cr.codec), cr.audio_format.channels,
             cr.audio_format.sample_rate, static_cast<int>(cr.audio_format.encoding),
-            cr.frame_count, cr.packet_us);
+            cr.frame_count, static_cast<double>(cr.packet_us) / 1000.0);
 
         // 诊断源统一读聚合快照（aqua::diagnostics::ClientDiagnosticsSnapshot）：diag tick
         // 先刷新一次，保证同一行内 state/net/jb/playback 各分组来自同一份近似读值。
@@ -112,7 +115,7 @@ int main(int argc, char** argv)
         // atomic<bool> 停止旗 + 手写 DiagThreadJoin RAII。
         // 声明顺序保证 diag_thread 先于其引用的 client / snapshot / diag 析构。
         // 终态与诊断/控制线程异常都置失败；主线程 join 后再读退出码。
-        std::atomic<bool> exit_failure { false };
+        std::atomic<bool> terminal_failure { false };
         std::jthread diag_thread([&](std::stop_token st) {
             // 与 GUI client 同构：诊断线程异常不得逃出 jthread（逃出 = std::terminate）。
             // catch 中的诊断日志也允许失败，但 graceful stop 必须始终执行。
@@ -128,7 +131,7 @@ int main(int argc, char** argv)
                     }
                 }
             } catch (const std::exception& e) {
-                exit_failure.store(true, std::memory_order_relaxed);
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error_fmt("event=cli.diag_thread_failed err=\"{}\"",
                         aqua::log_quote(aqua::format_exception_message(e)));
@@ -137,7 +140,7 @@ int main(int argc, char** argv)
                 client.stop();
                 ioc.stop();
             } catch (...) {
-                exit_failure.store(true, std::memory_order_relaxed);
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error("event=cli.diag_thread_failed err=unknown_exception");
                 } catch (...) {
@@ -157,7 +160,7 @@ int main(int argc, char** argv)
         // ioc）。等待用 wait_control_wake 分片（≤50ms）：周期 500ms tick 节奏
         // 不变；设备错误/快照通知经 condvar 立即唤醒（恢复延迟不等 tick）；
         // stop 请求至多晚一个分片被观察到。
-        std::jthread control_thread([&client, &ioc, &exit_failure](std::stop_token st) {
+        std::jthread control_thread([&client, &ioc, &terminal_failure](std::stop_token st) {
             // 与 GUI client / server_main 同构：控制线程异常不得逃出 jthread（逃出 =
             // std::terminate）。catch 中的诊断日志也允许失败，但 graceful stop 必须执行。
             try {
@@ -185,7 +188,7 @@ int main(int argc, char** argv)
                             aqua::runtime::runtime_state_name(client.state()),
                             client.udp_heartbeat_failed(),
                             aqua::audio::playback_state_name(client.playback_state()));
-                        exit_failure.store(true, std::memory_order_relaxed);
+                        terminal_failure.store(true, std::memory_order_relaxed);
                         if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
                             aqua::log_info("event=cli.network_degraded");
                         } else {
@@ -224,7 +227,7 @@ int main(int argc, char** argv)
                     }
                 }
             } catch (const std::exception& e) {
-                exit_failure.store(true, std::memory_order_relaxed);
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error_fmt("event=cli.control_thread_failed err=\"{}\"",
                         aqua::log_quote(aqua::format_exception_message(e)));
@@ -233,7 +236,7 @@ int main(int argc, char** argv)
                 client.stop();
                 ioc.stop();
             } catch (...) {
-                exit_failure.store(true, std::memory_order_relaxed);
+                terminal_failure.store(true, std::memory_order_relaxed);
                 try {
                     aqua::log_error("event=cli.control_thread_failed err=unknown_exception");
                 } catch (...) {
@@ -243,6 +246,8 @@ int main(int argc, char** argv)
             }
         });
 
+        aqua::log_debug_fmt("event=cli.control_poll_config interval_ms={} dedicated_thread=true",
+            aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL.count());
         // 两段式关闭由共享 SignalGuard 处理：第一次 callback 负责 client.stop() + ioc.stop()，
         // 第二次强制退出；独立 signal_ioc 保证主 ioc 停止后仍能收到再次信号。
         aqua::cli::SignalGuard signal_guard([&] {
@@ -257,7 +262,7 @@ int main(int argc, char** argv)
         client.stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         signal_guard.stop();
-        // 返回值读取 exit_failure 前必须 join 所有写线程，否则诊断/控制异常
+        // 返回值读取 terminal_failure 前必须 join 所有写线程，否则诊断/控制异常
         // 可能在线程析构阶段才写入，主线程已按 false 返回 0。
         diag_thread.request_stop();
         if (diag_thread.joinable()) {
@@ -267,8 +272,9 @@ int main(int argc, char** argv)
             control_thread.join();
         }
 
-        aqua::log_info("event=cli.stopped");
-        return exit_failure.load(std::memory_order_acquire) ? 1 : 0;
+        aqua::log_info_fmt("event=cli.stopped frames_received={} frames_pulled={}",
+            client.udp_audio_frames_accepted(), client.playback_pull_frames());
+        return terminal_failure.load(std::memory_order_acquire) ? 1 : 0;
     } catch (const std::exception& e) {
         aqua::log_fatal_fmt("event=cli.fatal err=\"{}\"", aqua::log_quote(aqua::format_exception_message(e)));
         return 1;

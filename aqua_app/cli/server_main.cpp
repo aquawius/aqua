@@ -48,8 +48,8 @@ int main(int argc, char** argv)
         }
         aqua::log_debug_fmt("event=cli.config log_level={} bind_v4={} bind_v6={} tcp_port={} udp_port={} channels={} sample_rate_hz={} encoding={} frame_count={} default_codec={} default_pcm_ms={:.3f} default_opus_ms={:.3f} allow_pcm={} allow_opus={} capture_source={} capture_device=\"{}\"",
             aqua::log_level_name(log_level),
-            cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
-            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6,
+            cfg.ipv4.empty() ? std::string { "<none>" } : cfg.ipv4,
+            cfg.ipv6.empty() ? std::string { "<none>" } : cfg.ipv6,
             cfg.tcp_port, cfg.udp_port,
             cfg.format ? cfg.format->channels : 0, cfg.format ? cfg.format->sample_rate : 0,
             cfg.format ? static_cast<int>(cfg.format->encoding) : static_cast<int>(aqua::audio::AudioEncoding::INVALID),
@@ -71,8 +71,8 @@ int main(int argc, char** argv)
         // 所以没有"两个面族不同"这回事了。
         const auto served_families = server->udp_served_families();
         aqua::log_info_fmt("event=cli.started bind_v4={} bind_v6={} tcp_port={} udp_port={} served={} codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f}",
-            cfg.ipv4.empty() ? std::string { "none" } : cfg.ipv4,
-            cfg.ipv6.empty() ? std::string { "none" } : cfg.ipv6, cfg.tcp_port,
+            cfg.ipv4.empty() ? std::string { "<none>" } : cfg.ipv4,
+            cfg.ipv6.empty() ? std::string { "<none>" } : cfg.ipv6, cfg.tcp_port,
             server->udp_port(), served_families.to_string(),
             aqua::audio::media_codec_kind_name(cfg.default_codec), server->audio_format().channels,
             server->audio_format().sample_rate,
@@ -116,7 +116,7 @@ int main(int argc, char** argv)
             try {
                 while (!st.stop_requested()) {
                     *snapshot = server->take_diagnostics_snapshot();
-                    // 每秒一行、8 个块：info 级是长跑唯一的观测面（服务端同样要有，
+                    // 每秒一行、9 个块：info 级是长跑唯一的观测面（服务端同样要有，
                     // 否则脚本里的 swait / p99 / 队列积压永远是 `--`）。
                     // debug 留给逐包 trace——那类输出会淹掉日志、拖慢收发。
                     line.log_info();
@@ -145,7 +145,8 @@ int main(int argc, char** argv)
                 ioc.stop();
             }
         });
-        aqua::log_debug("event=cli.diag_tick interval_ms=1000 dedicated_thread=true");
+        aqua::log_debug_fmt("event=cli.diag_tick interval_ms={} dedicated_thread=true",
+            aqua::config::DIAGNOSTICS_SNAPSHOT_INTERVAL.count());
 
         // 控制 tick 必须**离开主 io_context 线程**（对称 client_main 9739fa4）：
         // service_capture_switching → CaptureManager::tick → DeviceSetPoller::poll
@@ -195,7 +196,17 @@ int main(int argc, char** argv)
                     // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
                     // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
                     // 是唯一新增终止条件——无 capture 的会话无意义。
+                    // 设备枚举/切换事务是同步 WASAPI 调用（实测 9~15ms）。
+                    // 它已不在网络线程上，但仍要有可观测的慢拍记录
+                    // （与 client 的 cli.control_poll_slow 对称）。
+                    const auto poll_started = std::chrono::steady_clock::now();
                     const auto action = server->service_capture_switching();
+                    if (const auto poll_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - poll_started)
+                            .count();
+                        poll_us >= 5000) {
+                        aqua::log_debug_fmt("event=cli.control_poll_slow elapsed_us={}", poll_us);
+                    }
                     if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
                         terminal_failure.store(true, std::memory_order_relaxed);
                         aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
@@ -223,7 +234,8 @@ int main(int argc, char** argv)
                 ioc.stop();
             }
         });
-        aqua::log_debug("event=cli.control_poll_config interval_ms=500 dedicated_thread=true");
+        aqua::log_debug_fmt("event=cli.control_poll_config interval_ms={} dedicated_thread=true",
+            aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL.count());
 
         // 两段式关闭由共享 SignalGuard 处理：第一次 callback 负责 server->stop() + ioc.stop()，
         // 第二次强制退出；独立 signal_ioc 保证主 ioc 停止后仍能收到再次信号。
@@ -234,6 +246,10 @@ int main(int argc, char** argv)
 
         ioc.run();
 
+        // 先请求控制线程退出，再拆 runtime：与 client_main 同一顺序。
+        // 反过来的话，正在设备事务里的控制线程会先被 stop() 的 lifecycle 锁挡住，
+        // 主线程干等一个几百毫秒的枚举/切换，且期间无法响应第二次 Ctrl+C。
+        control_thread.request_stop();
         server->stop();
         // 主 ioc 已停：停掉信号循环（优雅路径必达；强制路径 _Exit 不经过这里）。
         signal_guard.stop();
@@ -243,7 +259,6 @@ int main(int argc, char** argv)
         if (diag_thread.joinable()) {
             diag_thread.join();
         }
-        control_thread.request_stop();
         if (control_thread.joinable()) {
             control_thread.join();
         }

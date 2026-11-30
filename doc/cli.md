@@ -60,8 +60,9 @@ runtime.start() 失败 ──> log_fatal + return 1
 启动控制 jthread（500ms tick；client 另有事件唤醒）
 构造共享 `SignalGuard`（独立 signal_ioc + jthread，两段式 Ctrl+C）
 ioc.run()
+control jthread.request_stop()（先请求退出，再拆 runtime：设备事务可能正持 lifecycle 锁）
 runtime.stop()
-`SignalGuard.stop()`；worker 由 jthread 析构 join
+`SignalGuard.stop()`；diag/control 线程显式 `request_stop()` + `join()` 后再读终态标志
 return 退出码（见 §6.1）
 ```
 
@@ -138,7 +139,7 @@ return 退出码（见 §6.1）
 
 ### 3.5 设备列表输出
 
-`--list-devices` 的格式由两个 parser 内的 `print_devices` 决定：
+`--list-devices` 的格式由 `cli_common.h` 的 `print_device_list()` 统一决定（两端共用一个实现）：
 
 ```text
 [INPUT] devices (<n>)
