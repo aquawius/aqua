@@ -177,6 +177,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/runtime/client_runtime.cpp
             src/runtime/client_runtime_diagnostics.cpp
             src/runtime/client_runtime_pull.cpp
+            src/runtime/client_runtime_setup.cpp
     )
     if (WIN32)
         target_sources(aqua_client_core PRIVATE
