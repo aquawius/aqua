@@ -266,6 +266,8 @@ struct HarnessConfig {
     // own event_due path run (no eval-clock shift, 5s grid phase untouched).
     double production_event_eval_stall_threshold_ms = 0.0;
     double production_event_eval_min_interval_ms = 0.0;
+    // TEST-ONLY: hash every pulled PCM buffer for pre/post-refactor output traces.
+    bool record_output_digest = false;
     std::uint32_t ssrc = 0x51A0u;
     std::uint32_t ts_base = 1000; // wire RTP timestamp offset
     std::vector<Phase> phases;
@@ -278,7 +280,12 @@ struct SimSnapshot {
     std::uint64_t t_ns = 0; // virtual time relative to run start
     // control state (production published values)
     std::uint32_t cur_slots = 0;
+    std::uint64_t target_frames = 0;
     double cur_ms = 0.0;
+    std::uint64_t play_sequence = 0;
+    std::uint64_t playhead_media = 0;
+    audio::DropReason drop_reason = audio::DropReason::None;
+    audio::PlayoutReanchorReason reanchor_reason = audio::PlayoutReanchorReason::None;
     // diagnostic recomputation (exact at eval snapshots, see header comment)
     std::uint32_t desired_slots = 0;
     double desired_ms = 0.0;
@@ -343,6 +350,7 @@ struct SimRun {
     std::uint64_t packets_delivered = 0;
     std::uint64_t packets_lost = 0;
     std::uint64_t pulls = 0;
+    std::uint64_t output_digest = 0; // FNV-1a over pulled PCM when enabled
     double last_dt_ms = 0.0; // stage PI dt of the last pull (virtual-clock proof)
     audio::JitterEstimates final_estimates;
     // Event-eval experiment observability (0 for the default/disabled config).
@@ -371,6 +379,9 @@ public:
     [[nodiscard]] SimRun run()
     {
         SimRun result;
+        if (config_.record_output_digest) {
+            result.output_digest = 0xCBF29CE484222325ull;
+        }
         const auto& geo = config_;
         packet_ms_ = static_cast<double>(geo.frame_count) * 1000.0
             / static_cast<double>(geo.sample_rate);
@@ -767,6 +778,12 @@ private:
     void on_pull(std::uint64_t now_ns, SimRun& result)
     {
         const auto r = stage_.pull(std::span<std::byte>(out_), now_ns);
+        if (config_.record_output_digest) {
+            for (const auto byte : out_) {
+                result.output_digest ^= std::to_integer<unsigned char>(byte);
+                result.output_digest *= 0x100000001B3ull;
+            }
+        }
         ++result.pulls;
         missing_total_ += r.missing_slots;
         fill_total_ += r.fill_slots;
@@ -811,7 +828,12 @@ private:
         SimSnapshot s;
         s.t_ns = rel_ns;
         s.cur_slots = controller_->target_slots();
+        s.target_frames = controller_->target_frames();
         s.cur_ms = static_cast<double>(s.cur_slots) * packet_ms_;
+        s.play_sequence = controller_->play_sequence();
+        s.playhead_media = controller_->playhead_media();
+        s.drop_reason = controller_->last_drop_reason();
+        s.reanchor_reason = controller_->last_reanchor_reason();
         const auto [desired, desired_ms] = desired_diag();
         s.desired_slots = desired;
         s.desired_ms = desired_ms;

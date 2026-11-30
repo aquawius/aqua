@@ -37,7 +37,11 @@
 
 #include <gtest/gtest.h>
 
+#include <bit>
+#include <cstdint>
 #include <cstdio>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace aqua::sim {
@@ -345,6 +349,140 @@ TEST(PlayoutSimControlGolden, ReorderBackfillsLossAccountingButNotPlayback)
     for (std::size_t s = 56; s <= 120; ++s) {
         EXPECT_EQ(run.at_sec(s).cur_slots, 5u) << "second " << s;
     }
+}
+
+namespace {
+
+constexpr std::uint64_t kFnvOffset = 0xCBF29CE484222325ull;
+constexpr std::uint64_t kFnvPrime = 0x100000001B3ull;
+
+void mix_u64(std::uint64_t& hash, std::uint64_t value) noexcept
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        hash ^= (value >> (i * 8u)) & 0xFFu;
+        hash *= kFnvPrime;
+    }
+}
+
+void mix_double(std::uint64_t& hash, double value) noexcept
+{
+    mix_u64(hash, std::bit_cast<std::uint64_t>(value));
+}
+
+template <typename Enum>
+void mix_enum(std::uint64_t& hash, Enum value) noexcept
+{
+    mix_u64(hash, std::to_underlying(value));
+}
+
+void mix_snapshot(std::uint64_t& hash, const SimSnapshot& s) noexcept
+{
+    mix_u64(hash, s.t_ns);
+    mix_u64(hash, s.cur_slots);
+    mix_u64(hash, s.target_frames);
+    mix_double(hash, s.cur_ms);
+    mix_u64(hash, s.play_sequence);
+    mix_u64(hash, s.playhead_media);
+    mix_enum(hash, s.drop_reason);
+    mix_enum(hash, s.reanchor_reason);
+    mix_u64(hash, s.desired_slots);
+    mix_double(hash, s.desired_ms);
+    mix_double(hash, s.tail_p99_ms);
+    mix_double(hash, s.stall_peak_ms);
+    mix_double(hash, s.arrival_gap_p99_ms);
+    mix_double(hash, s.drift_floor_ms);
+    mix_double(hash, s.geometric_floor_ms);
+    mix_double(hash, s.reserve_ms);
+    mix_u64(hash, s.lead_frames);
+    mix_double(hash, s.lead_ms);
+    mix_double(hash, s.bl_ewma_ms);
+    mix_double(hash, s.ratio);
+    mix_u64(hash, s.loss_events_fed);
+    mix_u64(hash, s.gap_events);
+    mix_u64(hash, s.loss_gap_events);
+    mix_u64(hash, s.loss_gap_packets);
+    mix_u64(hash, s.missing_packets);
+    mix_u64(hash, s.stall_events);
+    mix_u64(hash, s.reordered);
+    mix_u64(hash, s.est_late);
+    mix_u64(hash, s.tail_samples);
+    mix_u64(hash, s.conceal_loss_slots);
+    mix_u64(hash, s.conceal_source_slots);
+    mix_u64(hash, s.missing_slots);
+    mix_u64(hash, s.fill_slots);
+    mix_u64(hash, s.plc_slots);
+    mix_u64(hash, s.silence_frames);
+    mix_u64(hash, s.late_rejects);
+    mix_u64(hash, s.oow_rejects);
+    mix_u64(hash, s.drop_events);
+    mix_u64(hash, s.drop_frames);
+    mix_u64(hash, s.reanchors);
+    mix_u64(hash, s.epoch);
+    mix_u64(hash, s.target_changes);
+    mix_u64(hash, s.event_eval_count);
+    mix_u64(hash, s.rise_count);
+    mix_u64(hash, s.fall_count);
+    mix_enum(hash, s.state);
+    mix_u64(hash, s.evaluated ? 1u : 0u);
+}
+
+[[nodiscard]] std::uint64_t trace_digest(const SimRun& run)
+{
+    std::uint64_t hash = kFnvOffset;
+    mix_u64(hash, run.per_second.size());
+    for (const auto& snapshot : run.per_second) {
+        mix_snapshot(hash, snapshot);
+    }
+    mix_u64(hash, run.evals.size());
+    for (const auto& snapshot : run.evals) {
+        mix_snapshot(hash, snapshot);
+    }
+    mix_snapshot(hash, run.final);
+    mix_u64(hash, run.packets_sent);
+    mix_u64(hash, run.packets_delivered);
+    mix_u64(hash, run.packets_lost);
+    mix_u64(hash, run.pulls);
+    mix_u64(hash, run.output_digest);
+    mix_double(hash, run.last_dt_ms);
+    mix_u64(hash, run.event_evals_requested);
+    mix_u64(hash, run.event_threshold_crossings);
+    mix_double(hash, run.max_stall_peak_ms);
+    return hash;
+}
+
+} // namespace
+
+TEST(PlayoutSimRefactorGolden, RecordedControlAndPlaybackTraceIsStable)
+{
+    const auto expect_trace = [](const char* name, HarnessConfig config,
+                                 std::uint64_t expected) {
+        config.record_output_digest = true;
+        const auto run = ClosedLoopHarness(std::move(config)).run();
+        ASSERT_FALSE(run.per_second.empty());
+        const auto actual = trace_digest(run);
+        std::printf("[sim-digest] %s=%016llx\n", name,
+            static_cast<unsigned long long>(actual));
+        SCOPED_TRACE(name);
+        EXPECT_EQ(actual, expected);
+    };
+
+    expect_trace("clean", loss_wiring_config(clean_scenario(20.0)),
+        0x71186ECF3EBF0DE5ull);
+    expect_trace("delay-recovery",
+        loss_wiring_config(delay_step_scenario(20.0, 30.0, 20.0)),
+        0x1797716804EDC2FFull);
+    expect_trace("burst-loss",
+        loss_wiring_config(burst_loss_scenario(10.0, 20.0, 10, 5000)),
+        0x53C6EAB7005974F2ull);
+    expect_trace("reorder",
+        loss_wiring_config(reorder_scenario(10.0, 20.0, 7, 6.0)),
+        0x0B8C3E11A146DE18ull);
+    expect_trace("congestion-burst",
+        loss_wiring_config(congestion_burst_scenario(10.0, 5.0, 15.0)),
+        0x034F79D3A1DED475ull);
+    expect_trace("delay-plateau",
+        loss_wiring_config(delay_plateau_scenario(10.0, 5.0, 15.0)),
+        0x90942FFF188FF321ull);
 }
 
 } // namespace
