@@ -2,7 +2,10 @@
 
 #include "aqua/runtime/client_runtime.h"
 #include "aqua/runtime/server_runtime.h"
+#include "aqua/net/udp/udp_server.h"
+#include "aqua/session/session_manager.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -93,6 +96,29 @@ public:
         audio::SampleRateConverter::Progress progress) noexcept
     {
         runtime.record_resample_progress(input, input_frame_bytes, progress);
+    }
+
+    using ReapState = ServerRuntime::ReapState;
+
+    [[nodiscard]] static ReapState make_reap_state(asio::io_context& io)
+    {
+        return ReapState(io);
+    }
+
+    static void check_udp_receive_health(ServerRuntime& runtime, ReapState& reap,
+        std::chrono::milliseconds interval)
+    {
+        runtime.check_udp_receive_health(reap, interval);
+    }
+
+    [[nodiscard]] static session::SessionManager& sessions(ServerRuntime& runtime) noexcept
+    {
+        return *runtime.sessions_;
+    }
+
+    [[nodiscard]] static net::UdpServer& udp(ServerRuntime& runtime) noexcept
+    {
+        return runtime.udp_;
     }
 };
 

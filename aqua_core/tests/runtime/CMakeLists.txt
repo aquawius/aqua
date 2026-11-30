@@ -18,6 +18,7 @@ find_package(Threads REQUIRED) # std::jthread / std::thread（Linux 需 -pthread
 set(AQUA_RUNTIME_TEST_SOURCES
         server_runtime_config_test.cpp
         server_runtime_diagnostics_test.cpp
+        server_runtime_udp_health_test.cpp
         audio_network_dispatcher_test.cpp
         timeline_jump_test.cpp
         client_runtime_config_test.cpp

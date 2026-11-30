@@ -88,6 +88,10 @@ public:
         if (running_.load(std::memory_order_acquire) || !block) {
             return std::unexpected(aqua::audio::AudioError::InvalidArgument);
         }
+        if (fail_next_start_) {
+            fail_next_start_ = false;
+            return std::unexpected(aqua::audio::AudioError::BackendFailed);
+        }
         config_ = config;
         block_ = std::move(block);
         event_ = std::move(event);
@@ -155,6 +159,16 @@ public:
         });
     }
 
+    void fail_next_start() noexcept { fail_next_start_ = true; }
+
+    void fire_event(aqua::audio::AudioError error) noexcept
+    {
+        if (event_) {
+            event_(aqua::audio::AudioStreamEvent {
+                error, generation_.load(std::memory_order_acquire) });
+        }
+    }
+
     [[nodiscard]] std::uint64_t start_calls() const noexcept
     {
         return start_calls_.load(std::memory_order_relaxed);
@@ -170,6 +184,7 @@ private:
     std::atomic<bool> running_ { false };
     std::atomic<bool> error_dispatch_pending_ { false };
     const bool report_pending_error_;
+    bool fail_next_start_ = false;
     std::atomic<aqua::audio::StreamGeneration> generation_counter_ {
         aqua::audio::kNoStreamGeneration };
     std::atomic<aqua::audio::StreamGeneration> generation_ {
@@ -694,6 +709,55 @@ void exercise_delayed_capture_error(bool report_pending_error)
 
     runtime->stop();
     EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+void exercise_direct_capture_restart(bool fail_restart)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    ASSERT_NE(cfg.tcp_port, 0u);
+    ASSERT_NE(cfg.udp_port, 0u);
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
+    ASSERT_NE(mock, nullptr);
+    ASSERT_TRUE(runtime->start());
+    ASSERT_EQ(mock->start_calls(), 1u);
+
+    if (fail_restart) {
+        mock->fail_next_start();
+    }
+    mock->fire_event(aqua::audio::AudioError::DeviceDisconnected);
+    const auto action = runtime->service_capture_switching();
+    const auto snapshot = runtime->take_diagnostics_snapshot();
+
+    if (fail_restart) {
+        EXPECT_EQ(action, aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal);
+        EXPECT_EQ(snapshot.capture_switch.state, aqua::audio::CaptureSwitchState::Fatal);
+        EXPECT_EQ(snapshot.capture_switch.last_outcome, aqua::audio::SwitchOutcome::Fatal);
+        EXPECT_EQ(snapshot.capture_switch.last_switch_error, aqua::audio::AudioError::BackendFailed);
+    } else {
+        EXPECT_EQ(action, aqua::runtime::ServerRuntime::CaptureServiceAction::Restarted);
+        EXPECT_EQ(mock->start_calls(), 2u);
+        EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Running);
+        EXPECT_EQ(runtime->last_audio_error(), aqua::audio::AudioError::None);
+        EXPECT_EQ(snapshot.capture_switch.state, aqua::audio::CaptureSwitchState::Running);
+        EXPECT_EQ(snapshot.capture_switch.last_outcome, aqua::audio::SwitchOutcome::Switched);
+    }
+
+    runtime->stop();
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+}
+
+TEST(ServerRuntimeCaptureSwitchingTest, DeviceErrorRestartReturnsRestartedAndPublishesSnapshot)
+{
+    exercise_direct_capture_restart(false);
+}
+
+TEST(ServerRuntimeCaptureSwitchingTest, ExhaustedRestartReturnsFatalAndPublishesSnapshot)
+{
+    exercise_direct_capture_restart(true);
 }
 
 TEST(ServerRuntimeErrorHandshakeTest, DelayedCaptureErrorWinsOverSilentDeathTick)
