@@ -138,6 +138,10 @@ private:
         const std::weak_ptr<ServerRuntime>& weak_self,
         std::chrono::milliseconds interval, std::chrono::milliseconds timeout);
     void check_udp_receive_health(ReapState& reap, std::chrono::milliseconds interval) const;
+    // start() 的本体（持 lifecycle_mutex_）。public 的 start() 只负责把异常
+    // 收口成"返回 false + 回 Stopped"——启动路径上有多处可能抛的分配，异常
+    // 穿透会让对象停在 Starting（见 server_runtime.cpp 的 start 包装）。
+    bool start_impl();
     void stop_locked() noexcept;
     bool enter_starting() noexcept;
     bool enter_stopping() noexcept;

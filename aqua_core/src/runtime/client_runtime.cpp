@@ -178,6 +178,47 @@ void ClientRuntime::enter_stopped() noexcept
 // 拨号目标，因此必须是**具体**的 IP 字面量（INV-8）。C API / JNI 也走这里。
 bool ClientRuntime::start()
 {
+    // 契约：启动失败返回 false、写 start_error_、回 Stopped。start_impl() 里
+    // 有多处可能抛的分配（PacketStore/PlayoutController/PlaybackManager 的构造、
+    // 配置拷贝、格式化），异常穿透会把对象留在 Starting 且让 bool API 失效
+    // （C API 侧有兜底，CLI/GUI 没有）。先回滚再记日志：日志也可能抛。
+    try {
+        return start_impl();
+    } catch (const std::exception& e) {
+        const char* what = e.what(); // noexcept
+        {
+            std::lock_guard lock(lifecycle_mutex_);
+            stop_locked();
+            try {
+                start_error_ = std::string("启动异常：") + (what != nullptr ? what : "unknown");
+            } catch (...) {
+            }
+        }
+        try {
+            log_error_fmt("event=client.start_failed reason=exception err=\"{}\"",
+                aqua::log_quote(what != nullptr ? what : "unknown"));
+        } catch (...) {
+        }
+        return false;
+    } catch (...) {
+        {
+            std::lock_guard lock(lifecycle_mutex_);
+            stop_locked();
+            try {
+                start_error_ = "启动异常：unknown";
+            } catch (...) {
+            }
+        }
+        try {
+            log_error("event=client.start_failed reason=unknown_exception");
+        } catch (...) {
+        }
+        return false;
+    }
+}
+
+bool ClientRuntime::start_impl()
+{
     std::lock_guard lock(lifecycle_mutex_);
     start_error_.clear();
     terminal_reason_.store(TerminalReason::None, std::memory_order_release);

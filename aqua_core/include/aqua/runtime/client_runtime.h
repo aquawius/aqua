@@ -269,6 +269,9 @@ private:
     std::expected<void, std::string> setup_playback(
         const audio::AudioFormat& format, std::uint32_t frame_count);
     void stop_locked() noexcept;
+    // start() 的本体（持 lifecycle_mutex_）。public 的 start() 只负责把异常
+    // 收口成"返回 false + 回 Stopped + 写 start_error_"，见 client_runtime.cpp。
+    bool start_impl();
     std::uint32_t pull_playback(std::span<std::byte> output) noexcept;
     std::uint32_t pull_session_playback(std::span<std::byte> output) noexcept;
     // 几何地板校正：用 pull_playback 观测到的实际 callback 帧数（而非 start

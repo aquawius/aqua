@@ -233,6 +233,42 @@ void ServerRuntime::enter_stopped() noexcept
 
 bool ServerRuntime::start()
 {
+    // 契约（doc/architecture.md §10.1）：启动失败写可操作日志、回 Stopped、返回
+    // false。start_impl() 里有多处可能抛的分配（块环/流表/控制服务器/回调
+    // std::function 的拷贝、格式化），异常一旦穿透就会把对象留在 Starting，
+    // 而 bool 返回的 API 让调用方无从处置（只会析构，析构再走一遍 stop）。
+    // 这里把异常收口成失败：锁在 start_impl 内，展开时已释放，重新取锁回滚。
+    // 顺序是"先回滚、再记日志"：日志本身也可能因分配失败再抛，不能让它挡住
+    // 状态恢复；日志段因此单独 try 兜底。
+    try {
+        return start_impl();
+    } catch (const std::exception& e) {
+        const char* what = e.what(); // noexcept；下面构造日志串时才可能抛
+        {
+            std::lock_guard lock(lifecycle_mutex_);
+            stop_locked();
+        }
+        try {
+            log_error_fmt("event=server.start_failed reason=exception err=\"{}\"",
+                aqua::log_quote(what != nullptr ? what : "unknown"));
+        } catch (...) {
+        }
+        return false;
+    } catch (...) {
+        {
+            std::lock_guard lock(lifecycle_mutex_);
+            stop_locked();
+        }
+        try {
+            log_error("event=server.start_failed reason=unknown_exception");
+        } catch (...) {
+        }
+        return false;
+    }
+}
+
+bool ServerRuntime::start_impl()
+{
     std::lock_guard lock(lifecycle_mutex_);
     if (!enter_starting()) {
         return false;

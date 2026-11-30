@@ -1,6 +1,0 @@
-#ifndef AQUA_DIAGNOSTICS_LATENCY_LEDGER_H
-#define AQUA_DIAGNOSTICS_LATENCY_LEDGER_H
-
-#include "aqua/runtime/latency_ledger.h"
-
-#endif // AQUA_DIAGNOSTICS_LATENCY_LEDGER_H
