@@ -94,7 +94,7 @@ datagram 严格 +1；同一帧的各分片共享 timestamp。时钟 marker（PT=
 播放头冻结 → 越窗自激”。删掉 loss 快攻后，T 的上涨只由“实测抖动 + 地板/block
 gap”驱动；loss 只影响“是否允许下降”，不再制造延迟棘轮。
 
-**当前落点**：`playout_controller.cpp` 的 `update_target()`、
+**当前落点**：`playout_target.cpp` 的 `update_target()`、
 `playout_policy.h` 的 `max_rise_rate_ms_per_s` / `max_fall_step_ms` /
 `target_reserve_decay_ms`、`rate_actuator.{h,cpp}`。
 
@@ -115,7 +115,7 @@ OutOfWindow，触发重锚/越窗自激；上 1/3 必须留给抖动吸收。hea
 
 **当前落点**：`playout_policy.h` `target_headroom_ms`、
 `playout_controller.h` `max_target_slots()` / `target_headroom_slots()`、
-`playout_controller.cpp` 的漂移地板钳制。
+`playout_target.cpp` 的漂移地板钳制。
 
 **不要重新引入**：固定槽数的 headroom（例如“10 槽 = 20ms”只对 2ms 成立）；
 让 target 顶到 capacity；把 T_max 当产品常数而不是安全帽。

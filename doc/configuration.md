@@ -698,7 +698,7 @@ C API 只暴露 5 组有真实来源的字段：
 | UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`network_config.h` |
 | 控制/UDP 默认值 | `control_config.h`、`network_config.h` |
 | server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime_config.h`、`runtime/client_runtime_config.h` |
-| 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
+| 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_target.cpp`、`src/audio/playback/playout/playout_recovery.cpp` |
 | 估计器/源时钟常量 | `aqua/config/playout_config.h` |
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |
 | 设备切换预算 | `audio/playback/playback_manager.h`、`src/audio/playback/playback_manager.cpp` |

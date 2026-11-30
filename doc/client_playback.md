@@ -766,8 +766,11 @@ Stopping
 | 网络估计与六分类/延迟承诺 | `aqua_core/include/aqua/audio/playback/playout/jitter_estimator.h`、`aqua_core/src/audio/playback/playout/jitter_estimator.cpp` |
 | 源时钟/漂移/generation | `aqua_core/include/aqua/audio/playback/playout/source_clock_tracker.h`、`aqua_core/src/audio/playback/playout/source_clock_tracker.cpp` |
 | 播放策略常量/公式 | `aqua_core/include/aqua/audio/playback/playout/playout_policy.h` |
-| 播放头/Recover/重锚/目标控制 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
-| PCM 时间域掩盖器 | `aqua_core/src/audio/playback/playout/pcm_concealer.h` |
+| 播放头与 `pull` 门面 | `aqua_core/include/aqua/audio/playback/playout/playout_controller.h`、`aqua_core/src/audio/playback/playout/playout_controller.cpp` |
+| target 播种/评估/reserve/floor | `aqua_core/src/audio/playback/playout/playout_target.cpp` |
+| Recover/reanchor/resync | `aqua_core/src/audio/playback/playout/playout_recovery.cpp` |
+| PCM/Opus conceal、sample DSP 与 splice | `aqua_core/src/audio/playback/playout/playout_conceal.cpp`、`aqua_core/src/audio/playback/playout/pcm_concealer.h` |
+| lead 直方图读取与百分位 | `aqua_core/src/audio/playback/playout/playout_diagnostics.cpp` |
 | 播放头精确媒体坐标 | `aqua_core/include/aqua/audio/playback/playout/playout_clock.h` |
 | 速率执行器（u64 ±300ppm，PI + 漂移前馈；u16 ±1% 纯 P） | `aqua_core/include/aqua/audio/playback/playout/rate_actuator.h`、`aqua_core/src/audio/playback/playout/rate_actuator.cpp` |
 | 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
