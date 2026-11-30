@@ -323,8 +323,8 @@ void PlayoutController::service_resync() noexcept
 
 PlayoutController::RecoveryDecision PlayoutController::evaluate_recovery(
     std::uint64_t now_ns, std::uint32_t complete_frames, bool u64_media,
-    std::uint64_t content_head, std::uint64_t t_frames, std::uint64_t p_entry,
-    bool frontier_empty, double high_water_ms) noexcept
+    std::uint64_t t_frames, std::uint64_t p_entry, bool frontier_empty,
+    double high_water_ms) noexcept
 {
     RecoveryDecision decision;
     // 高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍

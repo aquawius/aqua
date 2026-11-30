@@ -580,9 +580,8 @@ private:
         DropReason drop_reason = DropReason::None;
     };
     [[nodiscard]] RecoveryDecision evaluate_recovery(std::uint64_t now_ns,
-        std::uint32_t complete_frames, bool u64_media, std::uint64_t content_head,
-        std::uint64_t t_frames, std::uint64_t p_entry, bool frontier_empty,
-        double high_water_ms) noexcept;
+        std::uint32_t complete_frames, bool u64_media, std::uint64_t t_frames,
+        std::uint64_t p_entry, bool frontier_empty, double high_water_ms) noexcept;
     void apply_drop_to_target(bool frontier_empty, std::uint64_t content_head,
         std::uint64_t p_entry, std::uint64_t t_frames, DropReason& drop_reason,
         std::uint64_t& dropped_frames, bool& fast_start) noexcept;

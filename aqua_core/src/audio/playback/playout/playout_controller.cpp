@@ -713,7 +713,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const auto p_entry = clock_.media_frames();
     const auto high_water_ms = std::max(10.0, arrival_gap_p99_ms_.load(std::memory_order_relaxed));
     const auto recovery = evaluate_recovery(now_ns, complete_frames, u64_media,
-        content_head, t_frames, p_entry, frontier_empty, high_water_ms);
+        t_frames, p_entry, frontier_empty, high_water_ms);
     const bool hold_beat = recovery.hold;
     const bool ss_beat = recovery.source_silence;
     const bool drop_beat = recovery.drop;
