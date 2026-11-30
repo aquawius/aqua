@@ -72,7 +72,7 @@ datagram 严格 +1；同一帧的各分片共享 timestamp。时钟 marker（PT=
 坐标。把 M 位或 marker 当带外信令会让“源断档”与“网络丢失”两类失败混在一起。
 
 **当前落点**：`net/udp/network_frame.h`、`net/udp/frame_assembler.{h,cpp}`、
-`client_runtime.cpp` 的 arrival/marker tap、`jitter_estimator.{h,cpp}`。
+`client_runtime_setup.cpp` 的 arrival/marker tap、`jitter_estimator.{h,cpp}`。
 
 **不要重新引入**：用 seq 做帧身份；用 M 位做断流/静默信令；把 marker 计入内容
 缺口或播放窗口。
@@ -171,7 +171,7 @@ EWMA 后干净段不再误 drop。
 当前做法让两类失败在客户端可区分，也让“采集侧 54% / 网络侧 46%”的分账成立。
 
 **当前落点**：`audio/capture/capture_timeline.h`、`audio/buffer/audio_block_ring.h`
-的 `skip()`、`server_runtime.cpp` 的 `on_capture_block()`、`network_frame.h` 的
+的 `skip()`、`server_runtime_capture.cpp` 的 `on_capture_block()`、`network_frame.h` 的
 PT=98。
 
 **不要重新引入**：用静音样本代替时间线跳变；在服务端补样本；让 marker 不占
@@ -225,7 +225,7 @@ runtime = 新会话；这属于 App/GUI 层的会话编排，不属于 core。
 resync 路径只用于合成回归/身份变化，生产没有触发器。
 
 **当前落点**：`runtime/client_runtime.h` 的生命周期注释、
-`client_runtime.cpp` 的 resync/PushGate、`server_runtime.cpp` 的一次性启动。
+`client_runtime_control.cpp` 的 resync/PushGate、`server_runtime.cpp` 的一次性启动。
 
 **不要重新引入**：core 内自动重连；`Stopped` 后复用 runtime；会话内格式热切换；
 把 resync 当生产恢复主路径。
@@ -279,8 +279,8 @@ server 侧能力而不走独立设计；恢复旧结构体、`present` 位图或
 **为什么**：设备事务可能阻塞数百毫秒到数秒；把它放在 ioc 上会直接停掉 UDP 心跳/
 发送泵。RT 线程上的锁/分配/同步日志会造成音频欠载，测量装置会污染测量对象。
 
-**当前落点**：`runtime/client_runtime.cpp` 的 `poll_control()`、
-`audio/playback/playback_manager.cpp` 的 tick 驱动、`runtime/server_runtime.cpp`
+**当前落点**：`runtime/client_runtime_control.cpp` 的 `poll_control()`、
+`audio/playback/playback_manager.cpp` 的 tick 驱动、`runtime/server_runtime_switching.cpp`
 的采集 RT 路径、`runtime/audio_network_dispatcher.cpp` 的两条 worker。
 
 **不要重新引入**：在 ioc/RT 上做设备重启或同步重试；在 RT 上打无门控日志；
@@ -313,7 +313,7 @@ v6_only，`::ffff:` 永不进入系统。诊断、绑定、统计、收包健康
 
 **当前落点**：`net/udp/udp_server.{h,cpp}`、`udp_transport.{h,cpp}`、
 `server_diagnostics_snapshot.h` 的 `PerFamilyTransport`、
-`server_runtime.cpp` 的 `check_udp_receive_health()`。
+`server_runtime_reap.cpp` 的 `check_udp_receive_health()`。
 
 **不要重新引入**：单 socket 双栈混跑；把 v4-mapped 当地址归一化；只报合计心跳。
 

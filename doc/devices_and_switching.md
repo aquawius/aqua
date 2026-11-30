@@ -421,5 +421,5 @@ Switching
 | WASAPI 采集后端 | `aqua_core/src/audio/capture/wasapi/wasapi_audio_capture.cpp` |
 | WASAPI 播放后端 | `aqua_core/src/audio/playback/wasapi/wasapi_audio_playback.cpp` |
 | AAudio 播放后端 | `aqua_core/src/audio/playback/aaudio/aaudio_audio_playback.cpp` |
-| 播放设备事件/恢复编排 | `aqua_core/src/runtime/client_runtime.cpp`（`notify_devices_changed`/`poll_control`/`service_*`） |
-| 采集切换服务 | `aqua_core/src/runtime/server_runtime.cpp`（`service_capture_switching`） |
+| 播放设备事件/恢复编排 | `aqua_core/src/runtime/client_runtime_control.cpp`（`notify_devices_changed`/`poll_control`/`service_*`） |
+| 采集错误与切换服务 | `aqua_core/src/runtime/server_runtime_switching.cpp`（`on_capture_event`/`service_capture_switching`） |

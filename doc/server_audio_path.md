@@ -382,7 +382,11 @@ Stopping
 
 | 职责 | 入口 |
 |---|---|
-| Server 总装、启动/停止、采集回调、格式/SRC、采集切换服务 | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/include/aqua/runtime/server_runtime.h` |
+| Server 总装、启动/停止 | `aqua_core/src/runtime/server_runtime.cpp`、`aqua_core/include/aqua/runtime/server_runtime.h` |
+| Server 采集回调、SRC 与块龄记账 | `aqua_core/src/runtime/server_runtime_capture.cpp` |
+| Server 采集错误与设备切换服务 | `aqua_core/src/runtime/server_runtime_switching.cpp` |
+| Server reaper、逐族 UDP 健康与 stream 释放 | `aqua_core/src/runtime/server_runtime_reap.cpp` |
+| Server 诊断快照 | `aqua_core/src/runtime/server_runtime_diagnostics.cpp` |
 | 编码/发送两个 worker、流上下文、marker、分片、扇出 | `aqua_core/src/runtime/audio_network_dispatcher.cpp`、`aqua_core/include/aqua/runtime/audio_network_dispatcher.h` |
 | 采集时间线、QPC 缺口、静默 tick | `aqua_core/include/aqua/audio/capture/capture_timeline.h` |
 | 块环、跳变历史、媒体时钟 | `aqua_core/include/aqua/audio/buffer/audio_block_ring.h`、`aqua_core/src/audio/buffer/audio_block_ring.cpp` |

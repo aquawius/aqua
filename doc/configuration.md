@@ -21,7 +21,7 @@
 
 | 项 | 默认 / 限制 | 定义位置 |
 |---|---|---|
-| 会话 codec | `pcm`（server 默认；也是未表态客户端的默认） | `aqua_app/cli/cli_parser/cli_parser_server.cpp`、`runtime/server_runtime.h` |
+| 会话 codec | `pcm`（server 默认；也是未表态客户端的默认） | `aqua_app/cli/cli_parser/cli_parser_server.cpp`、`runtime/server_runtime_config.h` |
 | PCM 编码 | `s16` / `s24` / `s32` / `f32` / `u8` | `aqua_core/include/aqua/audio/audio_format.h` |
 | 最大声道 | 64 | `audio_format.h` `AUDIO_FORMAT_MAX_CHANNELS` |
 | 最大采样率 | 768000 Hz | `audio_format.h` `AUDIO_FORMAT_MAX_SAMPLE_RATE` |
@@ -253,10 +253,10 @@ T_max_slots_u16 = capacity - 2                                // u16 冻结
 | headroom | 20 ms（时间量） | `audio/playback/playout/playout_policy.h` `target_headroom_ms` |
 | T_max | `capacity − headroom_slots`；2ms 槽下 55−10=45 槽（90ms） | `playout_controller.h` `max_target_slots()` |
 | u16 headroom | 恒 2 槽 | `playout_controller.h` `target_headroom_slots()` |
-| callback 权威输入 | 实际 callback 帧数；未建立时用引擎周期/名义 10ms | `runtime/client_runtime.cpp` `sync_geometric_floor()` |
+| callback 权威输入 | 实际 callback 帧数；未建立时用引擎周期/名义 10ms | `runtime/client_runtime_control.cpp` `sync_geometric_floor()` |
 | capture_block | 实测到达间隔 P99 折帧；未建立时 10ms | 同上、`playout_policy.h` `capture_block_ms` |
 | 粗槽 | `packet_ms ≥ 9ms` 时 +1 槽 | `playout_policy.h` `geometric_floor_slots()` |
-| 构造期夹取 | `capacity − 1` | `client_runtime.cpp` |
+| 构造期夹取 | `capacity − 1` | `runtime/client_runtime_setup.cpp` |
 
 T_max 是**安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都
 必须先被 T_max 夹住；地板若超过 T_max 也要先钳到 T_max，不能让 clamp 反转。
@@ -697,7 +697,7 @@ C API 只暴露 5 组有真实来源的字段：
 | 控制协议固定值 | `aqua_core/include/aqua/net/control/control_protocol.h` |
 | UDP wire 固定值 | `aqua_core/include/aqua/net/udp/network_frame.h`、`network_config.h` |
 | 控制/UDP 默认值 | `control_config.h`、`network_config.h` |
-| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime.h`、`runtime/client_runtime_config.h` |
+| server/client runtime 默认 | `runtime/runtime_config.h`、`runtime/server_runtime_config.h`、`runtime/client_runtime_config.h` |
 | 播放策略/控制律 | `audio/playback/playout/playout_policy.h`、`src/audio/playback/playout/playout_controller.cpp` |
 | 估计器/源时钟常量 | `aqua/config/playout_config.h` |
 | 速率执行器 | `audio/playback/playout/rate_actuator.h`、`src/audio/playback/playout/rate_actuator.cpp` |

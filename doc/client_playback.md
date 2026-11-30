@@ -773,7 +773,11 @@ Stopping
 | 流式分数重采样 | `aqua_core/include/aqua/audio/playback/playout/stream_resampler.h`、`aqua_core/src/audio/playback/playout/stream_resampler.cpp` |
 | store 播放分支 + 速率路径 | `aqua_core/include/aqua/audio/playback/playout/playout_store_stage.h`、`aqua_core/src/audio/playback/playout/playout_store_stage.cpp` |
 | 会话→端点格式映射 | `aqua_core/include/aqua/audio/playback/playback_format_stage.h` |
-| Client 总装、observe/push/pull、resync、停止顺序 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
+| Client 总装、启动/停止 | `aqua_core/src/runtime/client_runtime.cpp`、`aqua_core/include/aqua/runtime/client_runtime.h` |
+| Client 播放装配与 arrival/marker tap | `aqua_core/src/runtime/client_runtime_setup.cpp` |
+| Client RT pull、格式映射与年龄统计 | `aqua_core/src/runtime/client_runtime_pull.cpp` |
+| Client 恢复、resync、设备事务与控制终态 | `aqua_core/src/runtime/client_runtime_control.cpp` |
+| Client 诊断快照 | `aqua_core/src/runtime/client_runtime_diagnostics.cpp` |
 | Client 配置校验与 target 解析 | `aqua_core/src/runtime/client_runtime_config.cpp`、`aqua_core/include/aqua/runtime/client_runtime_config.h` |
 | 播放设备管理/切换 | `aqua_core/src/audio/playback/playback_manager.cpp` |
 | 缓冲/评估/漂移常量 | `../aqua_core/include/aqua/config/playout_config.h` |
