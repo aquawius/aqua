@@ -139,9 +139,15 @@ private fun audioFormatMetrics(f: AquaConnectResult): List<MetricEntry> = listOf
     MetricEntry("码率", if (f.bitrateKbps > 0) "${f.bitrateKbps} kbps" else "—"),
     MetricEntry(
         "打包时长",
-        if (f.packetMs > 0) "${f.frameCount} 帧 / ${f.packetMs.formatOneDecimal()} ms" else "—",
+        // F 是 core 内部的切片单位，桌面只暴露毫秒（桌面端与 CLI 同一口径）。
+        if (f.packetMs > 0) "${f.packetMs.formatOneDecimal()} ms" else "—",
     ),
-    MetricEntry("流 / SSRC", "${f.streamId} / ${f.ssrc}", fullRow = true),
+    // 与桌面端同一十六进制写法（0x + 大写）。
+    MetricEntry(
+        "流 / SSRC",
+        String.format(Locale.US, "0x%08X / 0x%08X", f.streamId, f.ssrc),
+        fullRow = true,
+    ),
 )
 
 private fun sessionMetrics(
@@ -161,7 +167,7 @@ private fun sessionMetrics(
     return listOf(
         MetricEntry("运行状态", d.state.label),
         MetricEntry("播放状态", d.playbackState.label),
-        MetricEntry("会话 ID", String.format(Locale.US, "%08x", f.sessionId)),
+        MetricEntry("会话 ID", String.format(Locale.US, "0x%08X", f.sessionId)),
         MetricEntry("时长", durationMs?.let { formatDuration(it) } ?: "—"),
         MetricEntry("播放路由", d.routeMode.label),
         MetricEntry("最近切换", switch, fullRow = true),
