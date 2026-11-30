@@ -171,6 +171,7 @@ if (AQUA_BUILD_CLIENT_CORE)
             src/audio/playback/playback_manager.cpp
 
             src/audio/playback/playout/playout_controller.cpp
+            src/audio/playback/playout/playout_target.cpp
             src/audio/playback/playout/source_clock_tracker.cpp
             src/audio/playback/playout/playout_store_stage.cpp
             src/audio/playback/playout/jitter_estimator.cpp
