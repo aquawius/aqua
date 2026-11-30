@@ -1,4 +1,6 @@
 #include "aqua/audio/playback/playout/playout_controller.h"
+#include "aqua/audio/playback/playout/source_clock_tracker.h"
+#include "aqua/config/runtime_config.h"
 #include "aqua/logger/logger.h"
 
 #include <algorithm>
@@ -6,6 +8,15 @@
 #include <cstdint>
 
 namespace aqua::audio {
+
+namespace {
+
+// 源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
+// SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
+constexpr std::uint64_t kSourceMarkerPeriodNs
+    = static_cast<std::uint64_t>(config::CLOCK_MARKER_THROTTLE.count()) * 1'000'000ull;
+
+} // namespace
 
 // 播放实时线程日志：只在"掩盖 episode / 重锚 / target 变更"这类低频事件打，
 // 默认关；Debug preset 打开。宏关闭时分支被预处理掉，RT 路径零成本。
@@ -308,6 +319,158 @@ void PlayoutController::service_resync() noexcept
     have_generation_ = false;
     resync_pending_.store(false, std::memory_order_release);
     resync_events_.fetch_add(1, std::memory_order_relaxed);
+}
+
+PlayoutController::RecoveryDecision PlayoutController::evaluate_recovery(
+    std::uint64_t now_ns, std::uint32_t complete_frames, bool u64_media,
+    std::uint64_t content_head, std::uint64_t t_frames, std::uint64_t p_entry,
+    bool frontier_empty, double high_water_ms) noexcept
+{
+    RecoveryDecision decision;
+    // 高水位判据改用速率环 bl_ewma（τ=75ms EWMA，stage 每拍
+    // actuator_.update 后喂入），替代 raw BL——滤掉采集突发与 T 阶跃的 PI 滞后；
+    // hold/ratchet 冻结、Reset 重播种为 T → 锁死/静默期不误火。1 拍滞后由 2 拍判据覆盖。
+    // high_water_ms 仍 max(10ms, arrival_gap_p99)；持续≥2 拍 → DropToTarget。
+    const auto target_ms = static_cast<double>(
+        current_target_slots_.load(std::memory_order_relaxed)) * packet_ms();
+    const bool high_water = u64_media && started_
+        && bl_ewma_ms_.load(std::memory_order_relaxed) > target_ms + high_water_ms;
+    high_water_beats_ = high_water ? high_water_beats_ + 1 : 0;
+
+    const bool src_silence = source_silence_.load(std::memory_order_relaxed);
+    if (frontier_empty && src_silence && source_clock_ != nullptr) {
+        const auto sc = source_clock_->snapshot();
+        // marker 丢失：>2×周期无 marker → 转 Starved（P 完全不动）。
+        const bool marker_lost = now_ns != 0 && sc.marker_arrival_ns != 0
+            && now_ns > sc.marker_arrival_ns
+            && now_ns - sc.marker_arrival_ns > 2 * kSourceMarkerPeriodNs;
+        if (marker_lost) {
+            if (hold_frames_ < hold_cap_frames()) {
+                decision.hold = true;
+                hold_frames_ += complete_frames;
+            } else {
+                decision.drop = true; // hold 预算耗尽兜底
+                decision.drop_reason = DropReason::HoldTimeout;
+            }
+        } else {
+            decision.source_silence = true;
+            hold_frames_ = 0;
+            // 末次 marker + 名义率外推：超 1 周期未到的 marker 用名义率补 S（两 marker 间
+            // elapsed≤周期 → 不外推，P 不动）。v0 不引入时钟估计器。
+            std::uint64_t s_est = sc.marker_media;
+            if (now_ns != 0 && sc.marker_arrival_ns != 0 && now_ns > sc.marker_arrival_ns) {
+                const auto elapsed = now_ns - sc.marker_arrival_ns;
+                if (elapsed > kSourceMarkerPeriodNs) {
+                    s_est += static_cast<std::uint64_t>(sample_rate_) * elapsed / 1'000'000'000ull;
+                }
+            }
+            const std::uint64_t target = s_est >= t_frames ? s_est - t_frames : 0ull;
+            if (target > p_entry) { // 单调只前进、不回拨（回拨会让已输出时间线倒流）
+                const auto k = target / frame_count_;
+                store_->reanchor_play_floor_to(k); // floor 同步
+                clock_.jump_to_media(target, k);   // ratchet 非时间线断裂：不 bump epoch
+                current_slot_valid_ = false;       // m 由恢复后 load_next_slot 喂真实值
+                real_slot_history_pending_ = false;
+            }
+        }
+    } else if (frontier_empty && !src_silence) {
+        // Starved 几何（无 marker）：卡死/OOW/hold 超时 → DropToTarget；瞬时 dip → hold。
+        const bool oow = consecutive_out_of_window_.load(std::memory_order_relaxed) != 0;
+        const bool stuck = late_fraction_pct_.load(std::memory_order_relaxed) > 50
+            && fill_growing_.load(std::memory_order_relaxed);
+        if (oow || stuck || hold_frames_ >= hold_cap_frames()) {
+            decision.drop = true; // 退出改 DropToTarget（不 legacy 自由前进）
+            decision.drop_reason = oow ? DropReason::StarvedOow
+                : stuck ? DropReason::StarvedStuck
+                        : DropReason::HoldTimeout;
+        } else {
+            decision.hold = true;
+            hold_frames_ += complete_frames;
+        }
+    } else if (high_water_beats_ >= 2) {
+        decision.drop = true; // 高水位积压 → DropToTarget
+        decision.drop_reason = DropReason::HighWater;
+    } else {
+        hold_frames_ = 0; // 有内容/源静默无观测器/prefill：下次饥饿是新 episode
+    }
+    return decision;
+}
+
+void PlayoutController::apply_drop_to_target(bool frontier_empty,
+    std::uint64_t content_head, std::uint64_t p_entry, std::uint64_t t_frames,
+    DropReason& drop_reason, std::uint64_t& dropped_frames, bool& fast_start) noexcept
+{
+    // DropToTarget 动作：正常支 P=clamp(H−T, first_available_media, H)，
+    // 永远减 T 不落 H；可用内容<T 落最早可用 + fast_start。floor 推 P 槽、清槽淡入、计 drop。
+    // frontier 抽干且 A 不可达（A−H > 前向余量 (cap−T)×F）时
+    // 前向重锚 P=A−T，绕过 H clamp（锁死时 A−T>H，旧 clamp 会把前向重锚压回 H 归零），
+    // re-prefill（started_=false，不 fast_start）打破"H 冻结→OOW 自激"。
+    hold_frames_ = 0;
+    const auto t_slots = current_target_slots_.load(std::memory_order_relaxed);
+    const auto a_frames = last_seen_extended_.load(std::memory_order_relaxed) * frame_count_;
+    // 加法防下溢：不先做 A_frames−H。frontier_empty 已含 u64 && started_。
+    const bool forward = frontier_empty && t_slots < capacity_slots_
+        && a_frames > content_head + (capacity_slots_ - t_slots) * frame_count_;
+    std::uint64_t p_target = forward
+        ? (a_frames >= t_frames ? a_frames - t_frames : 0ull)
+        : (content_head >= t_frames ? content_head - t_frames : 0ull);
+    const auto fam = store_->first_available_media();
+    if (fam && p_target < *fam) {
+        p_target = *fam; // clamp 到最早可用（只上抬；锁死期 store 空 → 不 clamp）
+    }
+    if (!forward && p_target > content_head) {
+        p_target = content_head; // 仅非 forward 保留 H clamp（forward 必须绕过）
+    }
+    if (forward) {
+        drop_reason = DropReason::ForwardReanchor; // 覆盖触发源初值
+        forward_reanchor_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+    // target trace：把这次硬动作的现场发布给诊断线程（低频，仅 drop 拍写原子）。
+    // lead 取**动作前**的 BL（H−P），槽值向上取整，与 po.lead 同口径：
+    // 它回答"动作为什么发生/是什么水位触发的"，不是落点后的 depth。
+    {
+        const auto lead_before_frames = content_head > p_entry ? content_head - p_entry : 0ull;
+        last_drop_target_slots_.store(t_slots, std::memory_order_relaxed);
+        last_drop_target_gen_.store(target_generation_.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        last_drop_lead_slots_.store(static_cast<std::uint32_t>(
+                (lead_before_frames + frame_count_ - 1) / frame_count_),
+            std::memory_order_relaxed);
+    }
+    const auto k = p_target / frame_count_;
+    store_->reanchor_play_floor_to(k);
+    clock_.reanchor_to_media(p_target, k); // 真跳变（丢音频）：epoch++
+    current_slot_valid_ = false;
+    current_slot_arrival_ns_ = 0;
+    real_slot_history_pending_ = false;
+    continuity_pending_ = true;
+    std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
+    const auto depth = content_head > p_target ? content_head - p_target : 0ull;
+    // forward：re-prefill 不 fast_start（下一拍 ready 要求 BL≥T，新包到达后
+    // 走 !started_ 的 P=H_new−T 开播）；正常支保持"drop 后立即播"。
+    fast_start_ = !forward && depth < t_frames;
+    const auto jumped = p_target > p_entry ? p_target - p_entry : p_entry - p_target;
+    drop_events_.fetch_add(1, std::memory_order_relaxed);
+    drop_frames_.fetch_add(jumped, std::memory_order_relaxed);
+    dropped_frames = jumped;
+    fast_start = fast_start_;
+    consecutive_out_of_window_.store(0, std::memory_order_relaxed);
+    reset_conceal_state(true);
+    last_drop_reason_.store(static_cast<std::uint8_t>(drop_reason),
+        std::memory_order_relaxed);
+    if (forward) {
+        started_ = false; // re-prefill：等够 T 再开播，避免落点深度 0 连续 underrun
+        reprefill_pending_ = true;
+    }
+#if AQUA_CLIENT_RT_DEBUG_LOG
+    log_debug_fmt(
+        "event=playout.drop reason={} content_head_frames={} play_entry_frames={} "
+        "first_available_frame={} play_target_frames={} arrival_head_frames={} "
+        "target_frames={} epoch={}",
+        playout_drop_reason_name(drop_reason), content_head, p_entry,
+        fam ? static_cast<std::int64_t>(*fam) : -1, p_target, a_frames, t_frames,
+        clock_.epoch());
+#endif
 }
 
 } // namespace aqua::audio

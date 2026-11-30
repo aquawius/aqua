@@ -573,6 +573,19 @@ private:
 
     // 消费者侧：应用挂起的重锚（在 pull 入口调用）。
     bool apply_pending_reanchor(std::uint64_t now_ns) noexcept;
+    struct RecoveryDecision {
+        bool hold = false;
+        bool source_silence = false;
+        bool drop = false;
+        DropReason drop_reason = DropReason::None;
+    };
+    [[nodiscard]] RecoveryDecision evaluate_recovery(std::uint64_t now_ns,
+        std::uint32_t complete_frames, bool u64_media, std::uint64_t content_head,
+        std::uint64_t t_frames, std::uint64_t p_entry, bool frontier_empty,
+        double high_water_ms) noexcept;
+    void apply_drop_to_target(bool frontier_empty, std::uint64_t content_head,
+        std::uint64_t p_entry, std::uint64_t t_frames, DropReason& drop_reason,
+        std::uint64_t& dropped_frames, bool& fast_start) noexcept;
     // 消费者侧：取下一槽到 current_slot_；返回这一槽的类别。
     [[nodiscard]] std::uint64_t restart_threshold_ns() const noexcept;
     SlotKind load_next_slot() noexcept;
