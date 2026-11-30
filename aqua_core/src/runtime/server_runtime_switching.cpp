@@ -64,11 +64,15 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
 {
     // 快速路径：无待处理错误时仍需 tick（FollowSystem 默认跟随轮询），
     // 但 manager 未创建（未 start）时无事可做。
+    //
+    // 判空必须在锁内：capture_manager_ 是 start() 在 lifecycle_mutex_ 下
+    // make_unique 的 unique_ptr，锁外读它与 start()/stop() 并发是数据竞争
+    // （嵌入方可以在 start() 未返回时就轮询控制 tick）。空指针检查本身很便宜，
+    // 不值得为它放弃锁纪律。
+    std::lock_guard lock(lifecycle_mutex_);
     if (capture_manager_ == nullptr) {
         return CaptureServiceAction::None;
     }
-
-    std::lock_guard lock(lifecycle_mutex_);
 
     // 仅会话运行中服务：Stopping/Stopped/Degraded 交给既有终止路径；
     // Starting 由 start() 自身负责首次打开。
@@ -144,6 +148,14 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
             // 时序安全：旧流临终错误在事务 stop() 阶段 latch（join 保证
             // 先于事务返回），清零必在其后（对称 client 侧修复，见
             // doc/devices_and_switching.md §5.1）。
+            //
+            // 同时吸收待处理标志：exchange(false) 到 manager 进入 Switching
+            // 之间还有一个窗口（预算检查/日志/路由推导），旧流若在该窗口再
+            // 投递一次 DeviceDisconnected 会把标志重新置位。不吸收的话，下一
+            // control tick 会对**已经恢复健康**的流再执行一次完整 restart，
+            // 既制造可闻空档，也白烧 10s/3 的重试预算。对称分支见下方 tick
+            // 成功路径（capture_device_error_pending_.store(false)）。
+            capture_device_error_pending_.store(false, std::memory_order_release);
             last_audio_error_.store(audio::AudioError::None, std::memory_order_release);
             return CaptureServiceAction::Restarted;
         }

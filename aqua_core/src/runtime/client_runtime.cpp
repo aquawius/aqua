@@ -490,7 +490,8 @@ bool ClientRuntime::start()
             playout_capacity_slots_);
         // playback 已启动：若首 callback 已带出实际帧数，立即校正几何地板；
         // 否则（首回调未达）由 poll_control 的 500ms tick 兜底。
-        sync_geometric_floor();
+        // start() 全程持 lifecycle_mutex_，这里必须用 _locked 版本。
+        sync_geometric_floor_locked();
         return true;
     }
     return fail("启动未完成");

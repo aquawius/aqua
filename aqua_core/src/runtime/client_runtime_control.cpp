@@ -329,6 +329,15 @@ void ClientRuntime::service_default_device_follow() noexcept
 
 void ClientRuntime::sync_geometric_floor() noexcept
 {
+    // 控制线程路径：playback_ / playout_controller_ 由 start()/stop() 在
+    // lifecycle_mutex_ 下创建与销毁，这里必须取同一把锁（与 start() 内部
+    // 调用 _locked 版本对称；两者不可互相嵌套，锁是非递归的）。
+    std::lock_guard lock(lifecycle_mutex_);
+    sync_geometric_floor_locked();
+}
+
+void ClientRuntime::sync_geometric_floor_locked() noexcept
+{
     if (playout_controller_ == nullptr) {
         return;
     }

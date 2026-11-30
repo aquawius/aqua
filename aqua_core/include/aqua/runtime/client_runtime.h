@@ -276,7 +276,12 @@ private:
     // backend 自选时）重算 floor 并更新 controller。幂等（值未变不更新），
     // 在控制线程调用（start 末尾 + 每次 poll_control），覆盖设备切换事务后
     // callback 几何变化的情况。
+    //
+    // 锁纪律：`_locked` 版本要求调用方已持 lifecycle_mutex_（start() 内部就是
+    // 这样调的）；对外版本自己取锁。playback_ / playout_controller_ 由
+    // start()/stop() 在锁内创建销毁，锁外读它们是与 teardown 的数据竞争。
     void sync_geometric_floor() noexcept;
+    void sync_geometric_floor_locked() noexcept;
     bool enter_starting() noexcept;
     bool enter_stopping() noexcept;
     void enter_stopped() noexcept;
