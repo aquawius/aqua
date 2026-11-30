@@ -271,6 +271,14 @@ PacketStorePullResult PacketStore::pull(std::uint64_t expected_sequence,
     if (have_floor && expected_sequence < floor) {
         return result; // caller attempted to move the playout cursor backward
     }
+    // 越窗上界同样拒收：expected 超出 [floor, floor+capacity) 时，模槽里躺着的
+    // 可能是一个**在窗**包；若继续按模槽处理，下面的"槽内序号 < expected"分支
+    // 会把它清掉并把 floor 一次推到 expected —— 整段窗口被静默作废且不计任何
+    // 计数。生产路径的 expected 恒由 PlayoutClock 给出（永远在窗内），这里是
+    // 给 pull_sequence 直通口与未来跳槽路径的护栏：越界只报 Missing，不改状态。
+    if (have_floor && expected_sequence - floor >= capacity_slots_) {
+        return result;
+    }
 
     Slot& slot = slots_[static_cast<std::size_t>(expected_sequence % capacity_slots_)];
     auto state = SlotState::Ready;

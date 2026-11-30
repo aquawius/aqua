@@ -190,12 +190,21 @@ void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, d
     // 输入耗尽时用最后一个样本补齐（正常情况下不会发生：调用方按 frames_needed 推）。
     // 注意：这里保持的是"最后一个样本的直流"，不是淡出——改成淡出会改变
     // PlayoutBenchTest 的偏斜收敛曲线（该测试以此为基线），需要单独评估。
-    if (produced < out_frames && size_ != 0) {
-        const auto last = static_cast<std::size_t>(size_ - 1) * channels_;
-        for (auto i = produced; i < out_frames; ++i) {
-            for (std::uint32_t ch = 0; ch < channels_; ++ch) {
-                out[static_cast<std::size_t>(i) * channels_ + ch] = buffer_[last + ch];
+    if (produced < out_frames) {
+        if (size_ != 0) {
+            const auto last = static_cast<std::size_t>(size_ - 1) * channels_;
+            for (auto i = produced; i < out_frames; ++i) {
+                for (std::uint32_t ch = 0; ch < channels_; ++ch) {
+                    out[static_cast<std::size_t>(i) * channels_ + ch] = buffer_[last + ch];
+                }
             }
+        } else {
+            // primed_ 但缓冲已空：既没有 p0/p1 也没有"最后样本"可补。此时
+            // 输出必须显式写静音——out 是设备回调给的缓冲，不写就是上一轮的
+            // 残留数据（可闻的垃圾音）。音频回调契约要求未填满部分为静音，
+            // 不能依赖"调用方每拍必先 push"这一外部时序假设。
+            std::fill_n(out.begin() + static_cast<std::ptrdiff_t>(produced) * channels_,
+                static_cast<std::size_t>(out_frames - produced) * channels_, 0.0F);
         }
     }
     compact();
