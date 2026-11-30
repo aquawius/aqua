@@ -181,8 +181,6 @@ public:
     // 所以停止请求必须让 io_context 继续跑，把关闭任务和收尾都排空后 run() 自然返回。
     void stop();
 
-    [[nodiscard]] bool active() const { return active_.load(std::memory_order_acquire); }
-
     // 等 worker 收尾（退出时用；毫秒上限）。
     void wait_for_stop(int max_ms);
 

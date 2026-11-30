@@ -46,14 +46,14 @@ std::filesystem::path utf8_path(const std::string& text)
 
 std::string environment_value(const char* name)
 {
-    SDL_Environment* environment = SDL_GetEnvironment();
-    if (environment == nullptr) {
-        return {};
-    }
-    const char* value = SDL_GetEnvironmentVariable(environment, name);
-    const std::string result = value != nullptr ? value : "";
-    SDL_DestroyEnvironment(environment);
-    return result;
+    // SDL_getenv 与 GUI 其它 9 处读取环境变量保持一致：它直接读进程环境，
+    // 不需要（也不能）取得 SDL_GetEnvironment 返回的**进程级单例**再释放。
+    // 旧实现调用 SDL_DestroyEnvironment(SDL_GetEnvironment())：所有权契约里
+    // SDL_DestroyEnvironment 只配对 SDL_CreateEnvironment，进程环境不属于
+    // 调用方；当前 SDL 版本靠 "env == 全局对象就直接 return" 的守卫兜住了，
+    // 但那是实现细节，不该被依赖。
+    const char* value = SDL_getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
 }
 
 bool ensure_directory(const std::filesystem::path& dir, std::string& error)

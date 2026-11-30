@@ -80,6 +80,14 @@ std::string_view ui_text(UiStringId id) noexcept
         return "复制全部过滤行（{}）";
     case UiStringId::LogPanelClearSelection:
         return "清除选择";
+    case UiStringId::LogPanelCopiedCount:
+        return "已复制 {} 行到剪贴板";
+    case UiStringId::LogPanelExportOk:
+        return "日志已导出：{}";
+    case UiStringId::LogPanelExportNoDir:
+        return "日志导出失败：用户数据目录不可用";
+    case UiStringId::LogPanelExportWriteFailed:
+        return "日志导出失败（无法写入 {}）";
     case UiStringId::AppearanceCurrentFps:
         return "当前 {} fps";
     case UiStringId::AppearanceFpsTooltip:

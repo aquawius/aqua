@@ -69,8 +69,6 @@ public:
     // version —— 面板的缓存下标因此失效重取，不会指向错误的行。
     void set_capacity(std::size_t lines);
     [[nodiscard]] std::size_t capacity() const;
-    // 行数（含被级别过滤掉的）——行下标空间的上界。
-    [[nodiscard]] std::size_t size() const;
     // 把"通过级别过滤的行的**稳定序号**"写进 out（先 clear，容量保留）。一次持锁
     // 扫一遍、只比较 level，**不做任何字符串拷贝**：面板每帧只需要视口里那几十行，
     // 以前 snapshot() 却把整条缓冲（2000 行 × 4 个 std::string）全拷一遍，

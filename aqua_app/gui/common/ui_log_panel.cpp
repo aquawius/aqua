@@ -84,7 +84,7 @@ LogPanelState& log_panel_state()
 void export_log(const LogView& view)
 {
     if (view.export_dir.empty()) {
-        log_buffer().append(kLogError, "log export failed: user data directory unavailable");
+        log_buffer().append(kLogError, std::string(ui_text(UiStringId::LogPanelExportNoDir)));
         return;
     }
     const std::time_t now = std::time(nullptr);
@@ -101,9 +101,11 @@ void export_log(const LogView& view)
     const std::string path = view.export_dir + name;
     // 先写盘再回日志行：写进去的内容不含"已导出"这行本身（否则文件比自己多一行）。
     if (log_buffer().save_to_file(path)) {
-        log_buffer().append(kLogInfo, "log exported: " + path);
+        log_buffer().append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelExportOk),
+                                      std::make_format_args(path)));
     } else {
-        log_buffer().append(kLogError, "log export failed (cannot write " + path + ")");
+        log_buffer().append(kLogError, std::vformat(ui_text(UiStringId::LogPanelExportWriteFailed),
+                                        std::make_format_args(path)));
     }
 }
 
@@ -273,8 +275,15 @@ void draw_log_panel(LogView& view)
     // 压到 1px 日志会挤成一片反而难读。
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
     const float list_h = ImGui::GetContentRegionAvail().y;
-    if (list_h > 24.0f && ImGui::BeginChild("##log_lines", ImVec2(0.0f, list_h),
-            ImGuiChildFlags_AlwaysUseWindowPadding)) {
+    // BeginChild 只有在 list_h > 24 时才会被调用（短路求值），因此 EndChild
+    // 的配对条件就是同一个 list_h 判断，而**不是** BeginChild 的返回值：
+    // ImGui 要求 BeginChild/EndChild 无条件成对（imgui.h: "Begin and BeginChild
+    // are the only odd ones out"）。被子窗口裁剪掉时 BeginChild 返回 false，
+    // 若把 EndChild 写在 if 内就会漏掉一次 → Debug 断言 Mismatched
+    // BeginChild/EndChild，Release 下窗口栈错位、整页 UI 失配且不自愈。
+    const bool list_open = list_h > 24.0f && ImGui::BeginChild("##log_lines",
+        ImVec2(0.0f, list_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    if (list_open) {
         ImGui::PushFont(view.mono_font, static_cast<float>(view.font_size));
         if (visible_count == 0) {
             ImGui::TextDisabled("%s", view.empty_hint != nullptr
@@ -364,14 +373,16 @@ void draw_log_panel(LogView& view)
             if (ImGui::MenuItem(ui_text(UiStringId::LogPanelCopySelected).data(), nullptr, false, has_sel)) {
                 const int copied = copy_sequence_range(log, state.indices,
                     state.selection.begin(), state.selection.end());
-                log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
+                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount),
+                                              std::make_format_args(copied)));
             }
             const int shown = visible_count;
             if (ImGui::MenuItem(std::vformat(ui_text(UiStringId::LogPanelCopyAll),
                     std::make_format_args(shown)).c_str(),
                     nullptr, false, visible_count > 0)) {
                 const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
-                log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
+                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount),
+                                              std::make_format_args(copied)));
             }
             if (ImGui::MenuItem(ui_text(UiStringId::LogPanelClearSelection).data(), nullptr, false, has_sel)) {
                 state.selection.clear();
@@ -394,8 +405,9 @@ void draw_log_panel(LogView& view)
         state.last_max_y = ImGui::GetScrollMaxY();
         state.shown_version = ver;
         state.autoscroll_last = view.autoscroll;
-
-        ImGui::EndChild();
+    }
+    if (list_h > 24.0f) {
+        ImGui::EndChild(); // 与上面的 BeginChild 严格配对（不看返回值）
     }
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();

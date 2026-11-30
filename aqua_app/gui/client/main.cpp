@@ -33,6 +33,7 @@
 #include "log_buffer.h"
 #include "log_sink.h"
 #include "sdl_log_bridge.h"
+#include "ui_format.h"
 #include "ui_strings.h"
 #include "ui_main.h"
 #include "ui_panels.h"
@@ -59,6 +60,7 @@ namespace {
 using aqua::gui::env_enabled;
 using aqua::gui::env_or_empty;
 using aqua::gui::Fonts;
+using aqua::gui::kMonoRatio;
 using aqua::gui::load_fonts;
 
 // 默认窗口尺寸（逻辑点；SDL 建窗用物理像素 = 点 × 内容缩放）。
@@ -261,11 +263,11 @@ int main(int, char**)
     style.FontScaleDpi = main_scale; // 字体随 DPI 缩放（不重新烘焙图集）
 
     // 字体：UI 基准字号取 UiState 默认（16px；原生默认 13px 偏小，表单场景
-    // 取更舒适的字号）；等宽 = 基准 × 0.875（日志 / 指标数值，与 UI 字号
+    // 取更舒适的字号）；等宽 = 基准 × kMonoRatio（日志 / 指标数值，与 UI 字号
     // 接近保证可读）。设置窗口改字号时不重载字体：1.92 按 size 惰性烘焙、
     // 纹理自动上传，主循环每帧写 style.FontSizeBase 即可（见下）。
     const Fonts fonts = load_fonts(static_cast<float>(ui.appearance.font_size),
-        static_cast<float>(ui.appearance.font_size) * 0.875f);
+        static_cast<float>(ui.appearance.font_size) * kMonoRatio);
     ui.font_mono = fonts.mono;
 
     const bool autoconnect = env_enabled("AQUA_GUI_AUTOCONNECT");

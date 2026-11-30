@@ -106,12 +106,6 @@ std::size_t LogBuffer::capacity() const
     return capacity_;
 }
 
-std::size_t LogBuffer::size() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return lines_.size();
-}
-
 void LogBuffer::collect_indices(int min_level, std::vector<std::uint64_t>& out) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
