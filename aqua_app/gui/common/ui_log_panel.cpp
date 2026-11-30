@@ -22,7 +22,7 @@
 //   · 用 ImGuiListClipper 只画视口里那几十行（这是性能的关键）；
 //   · 快照仍带缓存：LogBuffer 的 version / 级别变了才重新拷贝。
 // 功能保留：级别过滤、自动滚动（跟随尾部）、导出落盘、清空、等宽字号、
-// 行级选择 + 右键菜单 / Ctrl+C 复制（选择存稳定序号，见 ui_log_panel.h）。
+// 行级选择 + 右键菜单复制（选择存稳定序号，见 ui_log_panel.h）。
 //
 // client / server 共用：唯一的前端差异（导出目录 / 前缀 / 空列表文案）都在
 // LogView 里，行为与排版完全一致。
@@ -350,14 +350,33 @@ void draw_log_panel(LogView& view)
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
                 state.selection.mouse_up();
             }
-            if (!state.selection.empty() && ImGui::IsWindowHovered()
-                && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) {
+        }
+        ImGui::PopFont();
+
+        // 右键菜单：OpenPopup 与 BeginPopup 必须在同一 ID 栈（本内层 child）里，
+        // 否则弹窗 ID 对不上、永远打不开。不用外层 EndChild 之后的
+        // BeginPopupContextItem：嵌套 child 下"外层 child 作为 item"的悬停判定
+        // 不可靠，实测菜单弹不出来。面板不设任何键盘快捷键（与全 GUI 一致）。
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsWindowHovered()) {
+            ImGui::OpenPopup("##log_ctx");
+        }
+        if (ImGui::BeginPopup("##log_ctx")) {
+            const bool has_sel = !state.selection.empty();
+            if (ImGui::MenuItem("复制选中行", nullptr, false, has_sel)) {
                 const int copied = copy_sequence_range(log, state.indices,
                     state.selection.begin(), state.selection.end());
                 log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
             }
+            if (ImGui::MenuItem(std::format("复制全部过滤行（{}）", visible_count).c_str(),
+                    nullptr, false, visible_count > 0)) {
+                const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
+                log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
+            }
+            if (ImGui::MenuItem("清除选择", nullptr, false, has_sel)) {
+                state.selection.clear();
+            }
+            ImGui::EndPopup();
         }
-        ImGui::PopFont();
 
         // 跟随尾部：见 LogPanelState 的注释。
         const bool grew = (ver != state.shown_version);
@@ -382,26 +401,6 @@ void draw_log_panel(LogView& view)
 
     ImGui::EndChild();
     ImGui::PopStyleVar();
-
-    // 右键菜单：BeginPopupContextItem 绑定刚 EndChild 的外层 child——面板内任意
-    // 位置右键都开（落在行上时 select_only 已先把选择钉到那一行）。
-    if (ImGui::BeginPopupContextItem("##log_ctx")) {
-        const bool has_sel = !state.selection.empty();
-        if (ImGui::MenuItem("复制选中行", nullptr, false, has_sel)) {
-            const int copied = copy_sequence_range(log, state.indices,
-                state.selection.begin(), state.selection.end());
-            log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
-        }
-        if (ImGui::MenuItem(std::format("复制全部过滤行（{}）", visible_count).c_str(),
-                nullptr, false, visible_count > 0)) {
-            const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
-            log.append(kLogInfo, std::format("copied: {} lines to clipboard", copied));
-        }
-        if (ImGui::MenuItem("清除选择", nullptr, false, has_sel)) {
-            state.selection.clear();
-        }
-        ImGui::EndPopup();
-    }
 }
 
 } // namespace aqua::gui

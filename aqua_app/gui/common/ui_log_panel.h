@@ -30,7 +30,7 @@ struct LogView {
 // （`[stamp] [logger] [level] text`，与终端 spdlog 行字段一致）。
 [[nodiscard]] std::string format_log_line(const LogLine& line);
 
-// 行级选择（右键复制 / Ctrl+C 的数据源）。存**稳定序号**（LogBuffer 的 sequence，
+// 行级选择（右键复制的数据源）。存**稳定序号**（LogBuffer 的 sequence，
 // 不是可见行号）：追加新行与环形挤出让选择继续有效；只有「清空」重置它。
 // 纯逻辑、不依赖 ImGui，可单测；拖动/命中判定由面板按固定行高换算后喂进来。
 struct LogSelection {
