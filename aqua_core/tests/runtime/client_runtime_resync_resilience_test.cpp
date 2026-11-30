@@ -885,6 +885,13 @@ TEST(ClientRuntimeResyncTest, ThreadedBackendResyncJoinsPullAndRecovers)
     ASSERT_TRUE(wait_for([&] { return store->frontier() >= 11; }, 5000ms));
     ASSERT_TRUE(wait_for([&] { return store->play_sequence() > 0; }, 5000ms));
 
+    // 先确认 tracker 已有**有效快照**，并给 1ms 节拍的 RT pull 一拍时间消费它。
+    // pull 只在 sc.valid 时记录 last_generation_；若 generation 在首个有效快照
+    // 之前变化，那一次会被当作"启动基线"吞掉（生产语义上正确：启动即新流），
+    // 但会让本用例偶发（实测 Release 1/55）等不到 resync_pending。
+    ASSERT_TRUE(wait_for([&] { return tracker->snapshot().valid; }, 5000ms))
+        << "tracker must publish a valid snapshot before the generation bump";
+    std::this_thread::sleep_for(20ms);
     bump_source_generation(*tracker);
     ASSERT_TRUE(wait_for([&] { return store->resync_pending(); }, 5000ms))
         << "RT pull must detect the generation change";
