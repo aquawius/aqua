@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 
 #include <memory>
 #include <system_error>
@@ -61,6 +63,10 @@ public:
         if (!timer_) {
             period_raised_ = (::timeBeginPeriod(1) == TIMERR_NOERROR);
         }
+        // 手动复位的取消事件：stop_callback 置位后 wait_until 立即返回。
+        // 没有它，dispatcher.stop() 要等满当前 pacing 间隔（合法 ptime 上限
+        // 100ms）才能 join 发送线程，关窗/Ctrl+C 的收尾时间不可控。
+        cancel_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     }
     PaceWaiter(const PaceWaiter&) = delete;
     PaceWaiter& operator=(const PaceWaiter&) = delete;
@@ -68,6 +74,9 @@ public:
     {
         if (timer_) {
             ::CloseHandle(timer_);
+        }
+        if (cancel_) {
+            ::CloseHandle(cancel_);
         }
         if (period_raised_) {
             ::timeEndPeriod(1);
@@ -80,10 +89,29 @@ public:
                       : (period_raised_ ? "time_begin_period" : "sleep_until_default");
     }
 
+    // 唤醒正在 wait_until 的线程（另一线程调用）。幂等、noexcept。
+    void interrupt() noexcept
+    {
+        if (cancel_) {
+            ::SetEvent(cancel_);
+        }
+    }
+
     void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
     {
         if (!timer_) {
-            std::this_thread::sleep_until(deadline);
+            if (!cancel_) {
+                std::this_thread::sleep_until(deadline);
+                return;
+            }
+            const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now())
+                                          .count();
+            if (remaining_ms <= 0) {
+                return;
+            }
+            // 退化路径也走可中断等待：WAIT_OBJECT_0 + 1 = 取消。
+            (void)::WaitForSingleObject(cancel_, static_cast<DWORD>(remaining_ms));
             return;
         }
         // 可等待定时器的时间基准与 steady_clock 不同 → 用相对超时（负的 100ns
@@ -101,16 +129,30 @@ public:
                 std::this_thread::sleep_until(deadline);
                 return;
             }
-            ::WaitForSingleObject(timer_, INFINITE);
+            if (cancel_) {
+                const HANDLE handles[2] = { timer_, cancel_ };
+                const DWORD signalled = ::WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                if (signalled == WAIT_OBJECT_0 + 1) {
+                    return; // 被 interrupt() 唤醒
+                }
+                if (signalled == WAIT_FAILED) {
+                    std::this_thread::sleep_until(deadline);
+                    return;
+                }
+            } else {
+                ::WaitForSingleObject(timer_, INFINITE);
+            }
         }
     }
 
 private:
     HANDLE timer_ = nullptr;
+    HANDLE cancel_ = nullptr;
     bool period_raised_ = false;
 };
 #else
 // Linux/Android 的睡眠精度（hrtimer）足够覆盖 ms 级 pacing，无需特殊处理。
+// 但同样要可被 stop 打断：用 condition_variable 的 timed wait 代替裸 sleep。
 class PaceWaiter final {
 public:
     [[nodiscard]] const char* mode() const noexcept
@@ -118,10 +160,25 @@ public:
         return "sleep_until";
     }
 
+    void interrupt() noexcept
+    {
+        {
+            const std::lock_guard lock(mutex_);
+            cancelled_ = true;
+        }
+        cv_.notify_all();
+    }
+
     void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
     {
-        std::this_thread::sleep_until(deadline);
+        std::unique_lock lock(mutex_);
+        (void)cv_.wait_until(lock, deadline, [this] { return cancelled_; });
     }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool cancelled_ = false;
 };
 #endif
 
@@ -541,6 +598,12 @@ void AudioNetworkDispatcher::send_run(std::stop_token st) noexcept
         audio::wasapi::kMmcssTaskProAudio, audio::wasapi::kMmcssTaskPlayback);
 #endif
     PaceWaiter pace_waiter;
+    // stop 打断：阻塞型线程必须能主动唤醒自己（AGENT.md §5 / architecture §8.5）。
+    // 没有这个 callback，dispatcher.stop() 要等满当前 pacing 间隔（合法 ptime
+    // 上限 100ms）才能 join；有了它，request_stop() 立刻让 wait_until 返回，
+    // 循环顶部的 stop_requested() 随即退出。声明在 pace_waiter 之后 ⇒ 先于它
+    // 析构，回调不会碰已销毁的等待器。
+    std::stop_callback pace_interrupt(st, [&pace_waiter] { pace_waiter.interrupt(); });
     log_debug_fmt("event=server.dispatch_pacing mode={}", pace_waiter.mode());
     // 每流周期由自己的帧长派生（多流打包时长不同）。格式在 set_stream_context
     // 里校验过（is_valid ⇒ sample_rate != 0），这里无需兜底。
