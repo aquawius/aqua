@@ -51,7 +51,6 @@ constexpr int kGuiMinLogLevel = kLogDebug;
 // 客户端设置页、服务端设置页、日志面板工具栏三处下拉框共用这一份，
 // 此前各有一份一模一样的数组。
 inline constexpr const char* const kLogLevelNames[] = { "Debug", "Info", "Warn", "Error" };
-inline constexpr int kLogLevelNameCount = 4;
 
 inline constexpr int kLogCapacityDefault = 2000;
 inline constexpr int kLogCapacityMin = 200;

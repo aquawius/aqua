@@ -99,7 +99,7 @@ struct ServerUiState {
     bool follow_format = true;  // true = 用采集设备默认格式（config.format = nullopt）
     int sample_rate = static_cast<int>(aqua::config::DEFAULT_AUDIO_SAMPLE_RATE);
     int channels = static_cast<int>(aqua::config::DEFAULT_AUDIO_CHANNELS);
-    int encoding_index = 2;     // kEncodings 下标（2 = PCM F32LE）
+    int encoding_index = 2;     // aqua::gui::kEncodingChoices 下标（2 = PCM F32LE）
     int codec_index = 0;        // 0 = PCM（默认）/ 1 = Opus（--default-codec）
     // 是否允许客户端按流协商该编码（--allow-pcm/opus-connection）。默认编码
     // 必须始终被允许；界面会把默认编码那一项锁成勾选。

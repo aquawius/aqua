@@ -122,6 +122,9 @@ if (AQUA_BUILD_GUI)
     #   log_sink.cpp     core 日志（spdlog）→ 日志面板的桥
     #   sdl_log_bridge.cpp SDL3 日志流 → aqua logger / 调试器输出字符串的桥
     #   ui_log_panel.cpp 日志面板（认 LogView，不认 UiState）
+    #   ui_about.cpp     两端共用的关于窗正文（产品名/版本/致谢/安全说明）
+    #   ui_appearance.cpp 外观偏好公共件（主题/密度/圆角/帧率/字号 + 控件）
+    #   ui_strings.cpp   桌面语义字符串目录（i18n 预处理的唯一 choke point）
     #   ui_format.cpp    字节 / 时长 / 采样率 / 声道 / 等宽基线
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
     #   app_frame_loop.cpp 帧率节流 / fps 滑窗 / 设置 debounce（两端主循环骨架）

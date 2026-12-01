@@ -276,9 +276,9 @@ bool CaptureManager::consume_restart_budget() noexcept
     return true;
 }
 
-bool CaptureManager::consume_follow_budget(
-    std::chrono::steady_clock::time_point now) noexcept
+bool CaptureManager::consume_follow_budget() noexcept
 {
+    const auto now = std::chrono::steady_clock::now();
     // 对称 PlaybackManager::consume_follow_budget：跟随是用户操作，不是设备丢失，
     // 所以独立计额；耗尽只"本窗口内不再跟随"，绝不 Fatal。
     if (now - follow_window_start_ >= kFollowWindow) {
@@ -509,7 +509,7 @@ bool CaptureManager::tick() noexcept
     // 默认变化驱动的自动 restart（§6 路径 2）：走**独立的跟随额度**，目标 nullopt = 跟随新默认；不改变路由策略。
     // 与错误预算分开的理由和 playback 完全一致：用户连拨三次系统默认输出设备，不该把采集侧 10s/3 的
     // 错误预算烧光——那样之后任意一次真实的采集设备错误都会直接 Fatal，整条会话掉线。
-    if (!consume_follow_budget(std::chrono::steady_clock::now())) {
+    if (!consume_follow_budget()) {
         // 跟随限速：**这次不跟了**，会话继续跑在当前设备上；
         // 额度在本窗口内保持耗尽，窗口滚过后自动恢复。
         // 这里是唯一的"跟随失败"出口：不落 Fatal、不动错误预算，也**不写

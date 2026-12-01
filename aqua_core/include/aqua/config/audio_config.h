@@ -15,6 +15,7 @@
 #include "aqua/audio/audio_format.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 namespace aqua::config {
@@ -40,7 +41,7 @@ inline constexpr std::uint32_t OPUS_MAX_BITRATE_KBPS = 512;
 // 历史上有 5 份 C++ 拷贝 + 1 份 Kotlin，类型还分 int/long/uint32_t。
 inline constexpr std::uint32_t OPUS_BITRATE_MENU[]
     = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
-inline constexpr int OPUS_BITRATE_MENU_COUNT = 9;
+inline constexpr int OPUS_BITRATE_MENU_COUNT = static_cast<int>(std::size(OPUS_BITRATE_MENU));
 
 // libopus 编码复杂度（0..10）。5 是质量/CPU 的默认平衡点。
 inline constexpr int DEFAULT_OPUS_COMPLEXITY = 5;

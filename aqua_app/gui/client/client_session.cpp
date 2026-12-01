@@ -85,15 +85,6 @@ void clear_session_facts(SessionSnapshot& snapshot)
 
 // 编码 / codec 标签走 common/ui_format：两端同一张表（Android 的 AquaEncoding
 // 也是同一组名字），兜底统一为 "-"。
-const char* encoding_label(aqua::audio::AudioEncoding enc)
-{
-    return encoding_display_name(enc);
-}
-
-const char* codec_label(aqua::audio::MediaCodecKind codec)
-{
-    return codec_display_name(codec);
-}
 
 // 音频格式摘要（遥测面板第一行）。字段顺序：编码 / 采样率 / 声道 / 编码输入 /
 // 实际码率 / 打包时长（毫秒）。F 只在 core 内部，不进入摘要。
@@ -106,13 +97,13 @@ std::string audio_format_text(const aqua::net::ConnectResult& result)
     const std::uint32_t rate = f.sample_rate;
     const std::uint32_t ch = f.channels;
 
-    std::string text = codec_label(result.codec);
+    std::string text = codec_display_name(result.codec);
     text += " / ";
     // 格式化只走 ui_format：后者已经是婁托首行与统计页的唯一实现；
     // 自带一套会让同一台服务端在两处显示不同的单位。
     text += format_sample_rate(static_cast<int>(rate));
     text += std::string(" / ") + format_channels(static_cast<int>(ch));
-    text += std::string(" / ") + encoding_label(f.encoding);
+    text += std::string(" / ") + encoding_display_name(f.encoding);
     // 码率：Opus 用服务端回传的编码码率；PCM 由字节率算出。
     const std::uint32_t kbps = (result.codec == aqua::audio::MediaCodecKind::Opus)
         ? result.opus_bitrate_kbps
@@ -518,10 +509,10 @@ void ClientSession::worker_main(const SessionConfig& config)
                 snapshot_.session_id = result.session_id;
                 snapshot_.data_plane = plane;
                 snapshot_.audio_format = audio_format_text(result);
-                snapshot_.codec = codec_label(result.codec);
+                snapshot_.codec = codec_display_name(result.codec);
                 snapshot_.sample_rate = static_cast<int>(f.sample_rate);
                 snapshot_.channels = static_cast<int>(f.channels);
-                snapshot_.encoding = encoding_label(f.encoding);
+                snapshot_.encoding = encoding_display_name(f.encoding);
                 snapshot_.bitrate_kbps = result.codec == aqua::audio::MediaCodecKind::Opus
                     ? static_cast<int>(result.opus_bitrate_kbps)
                     : (f.bytes_per_sample() > 0

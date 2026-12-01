@@ -26,6 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 参数校验不在 App 复制：数值非法时 native start 返回失败，原因经
  * [AquaClient.lastError] 读回（core 的 validate_client_*）。
  */
+/**
+ * 旧档位（-1 默认 / 0 Trace / 5 Fatal）收敛到 [1,4]（Debug..Error）：
+ * 档位集已与桌面一致，非法值落到 Info。Controller 与 SettingsStore 共用单一实现。
+ */
+internal fun normalizeLogLevel(value: Int): Int =
+    if (value in 1..4) value else 2
+
 class AquaController(
     initialServerIp: String = SettingsStore.DEFAULT_SERVER_IP,
     initialServerPort: String = SettingsStore.DEFAULT_SERVER_PORT,
@@ -65,14 +72,8 @@ class AquaController(
      */
     private val logLevelState = mutableIntStateOf(normalizeLogLevel(initialLogLevel))
 
-    /**
-     * 进程级日志级别（aqua_log_level 编码），**即时生效**——改一下就下发给 core，
-     * 不必重连（与桌面 GUI 的每帧下发同一语义）。
-     *
-     * 档位与桌面一致：Debug/Info/Warn/Error。不提供 Trace（桌面 GUI 同样不提供，
-     * trace 只留给 CLI），也不提供「默认 / 不覆盖」——即时生效下那会变成
-     * 「不改但显示改了」。
-     */
+    /** 进程级日志级别（aqua_log_level 编码），**即时生效**——改一下就下发给 core，
+     * 不必重连（与桌面 GUI 的每帧下发同一语义）。口径见 [normalizeLogLevel]。 */
     var logLevel: Int
         get() = logLevelState.intValue
         set(value) {
@@ -745,7 +746,7 @@ class AquaController(
          * 第 [attempt] 次重连（从 1 开始）前要等多久：base、2×base、4×base… 封顶 15s。
          * 与桌面 reconnect_backoff_seconds 同一算法。
          */
-        private fun reconnectBackoffMs(attempt: Int): Long {
+        internal fun reconnectBackoffMs(attempt: Int): Long {
             var delay = RECONNECT_BASE_DELAY_MS
             var i = 1
             while (i < attempt && delay < RECONNECT_MAX_DELAY_MS) {
@@ -766,12 +767,5 @@ class AquaController(
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */
         const val FOLLOW_SYSTEM_DEVICE_ID = -1
-
-        /**
-         * 旧档位（-1 默认 / 0 Trace / 5 Fatal）收敛到 [1,4]（Debug..Error）：
-         * 档位集已与桌面一致，非法值落到 Info。
-         */
-        private fun normalizeLogLevel(value: Int): Int =
-            if (value in 1..4) value else 2
     }
 }

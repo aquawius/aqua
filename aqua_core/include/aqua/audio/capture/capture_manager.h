@@ -262,7 +262,8 @@ private:
     [[nodiscard]] bool consume_restart_budget() noexcept;
     // 默认设备跟随额度（独立于上面的错误预算）：
     // 对称 PlaybackManager。耗尽只限速跟随，不落 Fatal、不消耗错误预算。
-    [[nodiscard]] bool consume_follow_budget(std::chrono::steady_clock::time_point now) noexcept;
+    // 时钟自采（与 consume_restart_budget 同口径），调用方不传 now。
+    [[nodiscard]] bool consume_follow_budget() noexcept;
 
     // 写入路由策略并同步跨线程诊断投影（唯一写者）。
     void set_policy(RoutePolicy policy) noexcept;

@@ -358,16 +358,6 @@ void draw_metric_grid(const UiState& s, const MetricId* ids, int count, int pair
     ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(rows)));
 }
 
-namespace {
-
-// 编码枚举 → 显示名（common/ui_format 唯一定义）。
-std::string remote_encoding_name(int enc)
-{
-    return encoding_display_name(static_cast<aqua::audio::AudioEncoding>(enc));
-}
-
-} // namespace
-
 // ---- 设置 → 统计 ----
 // 覆盖 ClientDiagnosticsSnapshot 的全部字段组：会话/路由、网络、播放窗口、
 // 源时钟、决策、播放消费、输出流、lead 趋势、延迟账本。GUI 只搬运与格式化，
@@ -593,7 +583,7 @@ void draw_stats_tab(const UiState& s)
         // 远端格式：一行一指标（与上面的格式六元组同构）。
         const bool has_remote = d.remote.sample_rate > 0;
         stat_row(s, "远端编码", text(has_remote
-                ? std::string(remote_encoding_name(d.remote.encoding))
+                ? std::string(encoding_display_name(static_cast<aqua::audio::AudioEncoding>(d.remote.encoding)))
                 : std::string("-")));
         stat_row(s, "远端采样率", text(has_remote
                 ? format_sample_rate(static_cast<int>(d.remote.sample_rate))

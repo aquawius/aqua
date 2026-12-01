@@ -106,6 +106,7 @@ if (AQUA_BUILD_GUI)
     )
     target_link_libraries(aqua_gui_server_encoding_tests PRIVATE
             aqua_core_base
+            aqua_gui_common
             imgui::imgui
             SDL3::SDL3
             GTest::gtest_main

@@ -33,8 +33,8 @@ namespace server_ui_detail {
 
 int encoding_index_of(aqua::audio::AudioEncoding encoding)
 {
-    for (int i = 0; i < kEncodingCount; ++i) {
-        if (kEncodings[i].encoding == encoding) {
+    for (int i = 0; i < aqua::gui::kEncodingChoiceCount; ++i) {
+        if (aqua::gui::kEncodingChoices[i].encoding == encoding) {
             return i;
         }
     }
@@ -43,7 +43,7 @@ int encoding_index_of(aqua::audio::AudioEncoding encoding)
 
 const char* encoding_name_of(aqua::audio::AudioEncoding encoding)
 {
-    return kEncodings[encoding_index_of(encoding)].name;
+    return aqua::gui::kEncodingChoices[encoding_index_of(encoding)].name;
 }
 
 } // namespace server_ui_detail
@@ -208,7 +208,7 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         out.format.reset();
     } else {
         aqua::audio::AudioFormat format;
-        format.encoding = kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding;
+        format.encoding = aqua::gui::kEncodingChoices[std::clamp(s.encoding_index, 0, aqua::gui::kEncodingChoiceCount - 1)].encoding;
         format.channels = static_cast<std::uint32_t>(std::clamp(s.channels, 1, 64));
         format.sample_rate = static_cast<std::uint32_t>(std::clamp(s.sample_rate, 1, 768000));
         if (!format.is_valid()) {
@@ -269,8 +269,6 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
 
 } // namespace server_ui_detail
 
-using server_ui_detail::kEncodings;
-using server_ui_detail::kEncodingCount;
 
 void normalize_form_for_codec(ServerUiState& s, bool format_explicit)
 {
@@ -279,7 +277,7 @@ void normalize_form_for_codec(ServerUiState& s, bool format_explicit)
         if (!s.follow_format && !format_explicit) {
             s.channels = std::clamp(s.channels, 1, 2);
             const auto encoding
-                = kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].encoding;
+                = aqua::gui::kEncodingChoices[std::clamp(s.encoding_index, 0, aqua::gui::kEncodingChoiceCount - 1)].encoding;
             if (encoding != aqua::audio::AudioEncoding::PCM_S16LE
                 && encoding != aqua::audio::AudioEncoding::PCM_F32LE) {
                 s.encoding_index = 2; // PCM F32LE

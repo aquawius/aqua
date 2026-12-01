@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -162,17 +163,28 @@ public:
 
     void interrupt() noexcept
     {
-        {
+        try {
             const std::lock_guard lock(mutex_);
             cancelled_ = true;
+            cv_.notify_all();
+        } catch (...) {
+            cancelled_ = true; // 锁失败也要置取消位（plain bool 写，退化路径）
         }
-        cv_.notify_all();
     }
 
     void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
     {
-        std::unique_lock lock(mutex_);
-        (void)cv_.wait_until(lock, deadline, [this] { return cancelled_; });
+        try {
+            std::unique_lock lock(mutex_);
+            (void)cv_.wait_until(lock, deadline, [this] { return cancelled_; });
+        } catch (...) {
+            // cv/锁不可用（system_error）：退化为普通 sleep；noexcept 边界内吞掉，
+            // 不让 pacing 线程因等待原语异常而 terminate。
+            try {
+                std::this_thread::sleep_until(deadline);
+            } catch (...) {
+            }
+        }
     }
 
 private:

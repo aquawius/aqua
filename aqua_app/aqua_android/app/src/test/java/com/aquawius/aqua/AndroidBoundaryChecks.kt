@@ -106,6 +106,15 @@ fun main() {
     equal("preset apply overrides window values", 110,
         PlaybackWindowModel.applyPreset(PlaybackPreset.DEFAULT, PlaybackSettings(capacityMs = 15)).capacityMs)
 
+    // 重连退避阶梯：base 3s 翻倍、封顶 15s（与桌面 reconnect_backoff_seconds 同算法）。
+    equal("backoff attempt 1 = base", 3000L, AquaController.reconnectBackoffMs(1))
+    equal("backoff attempt 2 doubles", 6000L, AquaController.reconnectBackoffMs(2))
+    equal("backoff attempt 3 doubles", 12000L, AquaController.reconnectBackoffMs(3))
+    equal("backoff attempt 4 caps", 15000L, AquaController.reconnectBackoffMs(4))
+    equal("backoff stays capped", 15000L, AquaController.reconnectBackoffMs(20))
+    equal("log level clamps to Debug..Error", 2, normalizeLogLevel(0))
+    equal("log level keeps valid", 4, normalizeLogLevel(4))
+
     // PollWatchers：切换结果 / 音频错误 epoch / 横幅 TTL / 日志环的纯状态机。
     val switchWatcher = SwitchOutcomeWatcher()
     equal("first snapshot sets baseline without notice", null,

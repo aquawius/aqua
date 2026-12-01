@@ -309,15 +309,15 @@ void draw_advanced_tab(ServerUiState& s)
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
             if (ImGui::BeginCombo("##adv_enc",
-                    kEncodings[std::clamp(s.encoding_index, 0, kEncodingCount - 1)].name)) {
-                for (int i = 0; i < kEncodingCount; ++i) {
+                    aqua::gui::kEncodingChoices[std::clamp(s.encoding_index, 0, aqua::gui::kEncodingChoiceCount - 1)].name)) {
+                for (int i = 0; i < aqua::gui::kEncodingChoiceCount; ++i) {
                     // Opus 编码器只接受 s16/f32（s32/s24/u8 会直接建不出编码器），
                     // 所以收窄可选项而不是禁用整行——采集格式仍然可以自己选。
                     const bool allowed = (s.codec_index != 1)
-                        || kEncodings[i].encoding == aqua::audio::AudioEncoding::PCM_S16LE
-                        || kEncodings[i].encoding == aqua::audio::AudioEncoding::PCM_F32LE;
+                        || aqua::gui::kEncodingChoices[i].encoding == aqua::audio::AudioEncoding::PCM_S16LE
+                        || aqua::gui::kEncodingChoices[i].encoding == aqua::audio::AudioEncoding::PCM_F32LE;
                     ImGui::BeginDisabled(!allowed);
-                    if (ImGui::Selectable(kEncodings[i].name, s.encoding_index == i) && allowed) {
+                    if (ImGui::Selectable(aqua::gui::kEncodingChoices[i].name, s.encoding_index == i) && allowed) {
                         s.encoding_index = i;
                     }
                     ImGui::EndDisabled();
