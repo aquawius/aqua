@@ -1013,20 +1013,23 @@ void draw_stats_tab(ServerUiState& s)
         ImGui::EndTable();
     }
 
-    // ---- 会话与心跳 ----
-    ImGui::SeparatorText("会话与心跳");
+    // ---- 会话（对称 client 的「会话与路由」：一行一指标）----
+    ImGui::SeparatorText("会话");
     if (begin_stat_table("##st_sess", 112.0f)) {
-        stat_row(s, "存活会话", text(format_printf("%zu 个", d.session.active)));
-        stat_row(s, "累计建立", text(format_printf("%llu 个（已连接 %llu）",
-                                  ull(d.session.created), ull(d.session.connected))));
-        stat_row(s, "续命 / 移除", text(format_printf("%llu / %llu",
-                                    ull(d.session.refreshed), ull(d.session.removed))));
-        stat_row(s, "过期 / 清空", text(format_printf("%llu / %llu",
-                                    ull(d.session.expired), ull(d.session.removed_by_clear))));
-        stat_row(s, "活跃年龄", text(d.session.activity_count > 0
-                ? format_printf("%zu 个 / 最新 %llu ms", d.session.activity_count,
-                      ull(d.session.activity_newest_age_ms))
-                : std::string()));
+        stat_row(s, "存活会话", text(format_printf("%zu", d.session.active)));
+        stat_row(s, "累计建立", text(format_printf("%llu", ull(d.session.created))));
+        stat_row(s, "已连接", text(format_printf("%llu", ull(d.session.connected))));
+        stat_row(s, "续命", text(format_printf("%llu", ull(d.session.refreshed))));
+        stat_row(s, "移除", text(format_printf("%llu", ull(d.session.removed))));
+        stat_row(s, "过期", text(format_printf("%llu", ull(d.session.expired))));
+        stat_row(s, "清空移除", text(format_printf("%llu", ull(d.session.removed_by_clear))));
+        stat_row(s, "活跃会话数", text(d.session.activity_count > 0
+                ? format_printf("%zu", d.session.activity_count)
+                : std::string(kDash)));
+        stat_row(s, "最新活跃年龄", text(d.session.activity_count > 0
+                ? format_printf("%llu ms", ull(d.session.activity_newest_age_ms))
+                : std::string(kDash)));
+        // 最久未动 + 超时阈值：两个量强相关（读数的意义全靠阈值）。
         const double timeout_ms = static_cast<double>(
             std::max<std::uint32_t>(1U, s.session_timeout_ms));
         stat_row(s, "最久未动", text(d.session.activity_count > 0
@@ -1039,40 +1042,27 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "最老会话", text(d.session.session_age_ms > 0
                 ? format_duration(static_cast<double>(d.session.session_age_ms) / 1000.0)
                 : std::string(kDash)));
-        stat_row(s, "心跳", text(format_printf("%llu 收 / %llu 拒 / %s 每秒",
-                              ull(d.net.heartbeat_received), ull(d.net.heartbeat_rejected),
-                              format_rate(r.heartbeat_ps).c_str())));
-        stat_row(s, "心跳 v4 / v6", text(format_printf("%llu / %llu 收 / %llu / %llu 拒",
-                                          ull(d.net.heartbeat_received_v4),
-                                          ull(d.net.heartbeat_received_v6),
-                                          ull(d.net.heartbeat_rejected_v4),
-                                          ull(d.net.heartbeat_rejected_v6))));
-        stat_row(s, "建立 / 续命 / ACK", text(format_printf("%llu / %llu / %llu",
-                                            ull(d.net.sessions_established),
-                                            ull(d.net.sessions_refreshed),
-                                            ull(d.net.heartbeat_ack_attempts))));
-        stat_row(s, "报文分类", text(format_printf("格式错误 %llu / 非心跳 %llu",
-                                  ull(d.net.malformed_datagrams),
-                                  ull(d.net.non_heartbeat_datagrams))));
         ImGui::EndTable();
     }
-
-    // ---- 采集 ----
+    // ---- 采集（server 独有：数据处理流程第一段）----
     ImGui::SeparatorText("采集");
     if (begin_stat_table("##st_cap", 112.0f)) {
         const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
             || (d.capture.current_quiescent_ms > 0);
-        stat_row(s, "状态", text(format_printf("%s / %s 帧/秒", capture_state_text(d.capture.state),
-                              format_rate(r.capture_fps).c_str())),
+        stat_row(s, "状态", text(std::string(capture_state_text(d.capture.state))),
             tone(quiescent, tone_error()));
-        stat_row(s, "回调", text(format_printf("%llu 次（静音 %llu）",
-                              ull(d.capture.callbacks), ull(d.capture.silent_callbacks))));
-        stat_row(s, "事件计数", text(format_printf("事件 %llu / 查询 %llu / 空包 %llu / 就绪 %llu / 取缓冲 %llu",
-                                  ull(d.capture.audio_events), ull(d.capture.packet_queries),
-                                  ull(d.capture.packet_empty), ull(d.capture.packets_ready),
-                                  ull(d.capture.get_buffer_success))));
-        stat_row(s, "已采", text(format_printf("%llu 帧 / %s", ull(d.capture.captured_frames),
-                              format_bytes(d.capture.captured_bytes).c_str())));
+        stat_row(s, "采集速率", text(format_rate(r.capture_fps)));
+        stat_row(s, "回调次数", text(format_printf("%llu", ull(d.capture.callbacks))));
+        stat_row(s, "静音回调", text(format_printf("%llu", ull(d.capture.silent_callbacks))));
+        // 事件计数：五个量分列（此前一行 5 段 / 拼接，读不出哪个涨了）。
+        stat_row(s, "音频事件", text(format_printf("%llu", ull(d.capture.audio_events))));
+        stat_row(s, "包查询", text(format_printf("%llu", ull(d.capture.packet_queries))));
+        stat_row(s, "空包", text(format_printf("%llu", ull(d.capture.packet_empty))));
+        stat_row(s, "包就绪", text(format_printf("%llu", ull(d.capture.packets_ready))));
+        stat_row(s, "取缓冲成功", text(format_printf("%llu", ull(d.capture.get_buffer_success))));
+        stat_row(s, "已采帧", text(format_printf("%llu", ull(d.capture.captured_frames))));
+        stat_row(s, "已采字节", text(format_bytes(d.capture.captured_bytes)));
+        // 数据块几何：最近/最小/最大是同一量的三个统计面，强相关放一行。
         stat_row(s, "数据块", text(format_printf("最近 %s / 最小 %s / 最大 %s",
                                 frames_text(d.capture.packet_frames_last).c_str(),
                                 (d.capture.packet_frames_min > 0
@@ -1085,6 +1075,7 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "端点缓冲", text(endpoint.empty()
                 ? format_printf("%u 帧", d.capture.endpoint_buffer_frames)
                 : format_printf("%s（%u 帧）", endpoint.c_str(), d.capture.endpoint_buffer_frames)));
+        // 断流：次数 + 时长统计面是同一现象的计数/时长，强相关放一行。
         stat_row(s, "断流", text(format_printf("%llu 次 / 累计 %s（当前 %s / 最长 %s）",
                               ull(d.capture.quiescent_events),
                               format_span_ms(static_cast<double>(d.capture.quiescent_ms)).c_str(),
@@ -1094,21 +1085,24 @@ void draw_stats_tab(ServerUiState& s)
                                   d.capture.current_quiescent_ms,
                                   d.capture.max_quiescent_ms))).c_str())),
             tone(quiescent, tone_warn()));
-        stat_row(s, "时间线", text(format_printf("恢复欠账 %s / 时间线缺口 %s / 跳过 %s",
-                                frames_span_text(d.capture.last_resume_gap_frames).c_str(),
-                                format_span_ms(d.capture.last_timeline_gap_ms).c_str(),
-                                session_frames_span_text(d.capture.timeline_skipped_frames).c_str())));
+        stat_row(s, "恢复欠账", text(frames_span_text(d.capture.last_resume_gap_frames)));
+        stat_row(s, "时间线缺口", text(format_span_ms(d.capture.last_timeline_gap_ms)));
+        stat_row(s, "跳过帧", text(session_frames_span_text(d.capture.timeline_skipped_frames)));
         stat_row(s, "重采样丢弃",
             text(frames_span_text(d.capture.resample_dropped_frames)),
             tone(d.capture.resample_dropped_frames > 0, tone_warn()));
-        stat_row(s, "事件归属", text(format_printf("丢弃 %llu / 状态丢弃 %llu / 不连续 %llu / 位置无效 %llu",
-                                  ull(d.capture.stale_events_dropped),
-                                  ull(d.capture.stale_state_events_dropped),
-                                  ull(d.capture.data_discontinuity_events),
-                                  ull(d.capture.position_invalid_events))));
+        // 事件归属：四个量分列。
+        stat_row(s, "陈旧事件丢弃", text(format_printf("%llu", ull(d.capture.stale_events_dropped))));
+        stat_row(s, "陈旧状态丢弃", text(format_printf("%llu",
+            ull(d.capture.stale_state_events_dropped))));
+        stat_row(s, "不连续", text(format_printf("%llu", ull(d.capture.data_discontinuity_events))));
+        stat_row(s, "位置无效", text(format_printf("%llu", ull(d.capture.position_invalid_events))));
+        // 时钟代次：stream_generation / position_epoch / pos_valid 是一次
+        // 时钟建立的三个面，强相关放一行。
         stat_row(s, "时钟代次", text(format_printf("%llu / %llu / 位置%s",
                                   ull(d.capture.stream_generation), ull(d.capture.position_epoch),
                                   d.capture.pos_valid ? "有效" : "未建立")));
+        // 时钟探针：first : last 是同一量的两个端点，强相关放一行。
         stat_row(s, "设备位置", text(format_printf("%llu : %llu",
                                   ull(d.capture.first_device_position),
                                   ull(d.capture.last_device_position))));
@@ -1122,18 +1116,17 @@ void draw_stats_tab(ServerUiState& s)
                                   ull(d.capture.last_position_steady_ns))));
         ImGui::EndTable();
     }
-
-    // ---- 采集切换 ----
+    // ---- 采集切换（server 独有）----
     ImGui::SeparatorText("采集切换");
     if (begin_stat_table("##st_switch", 112.0f)) {
+        // 状态与结果是一笔事务的两个面，强相关放一行。
         stat_row(s, "状态 / 结果", text(format_printf("%s / %s",
                                       aqua::audio::capture_switch_state_name(
                                           d.capture_switch.state),
                                       aqua::audio::switch_outcome_name(
                                           d.capture_switch.last_outcome))));
-        stat_row(s, "路由 / 来源", text(format_printf("%s / %s",
-                                      route_owner_text(d.capture_switch.route),
-                                      capture_source_text(d.capture_switch.source))));
+        stat_row(s, "路由归属", text(std::string(route_owner_text(d.capture_switch.route))));
+        stat_row(s, "采集来源", text(std::string(capture_source_text(d.capture_switch.source))));
         stat_row(s, "实际设备",
             text(d.capture_switch.active_device_id.empty()
                     ? std::string(kDash)
@@ -1142,6 +1135,7 @@ void draw_stats_tab(ServerUiState& s)
             text(d.capture_switch.requested_device_id.empty()
                     ? std::string("跟随系统")
                     : d.capture_switch.requested_device_id));
+        // 最近切换：原因 + 耗时是一笔事务的两个面，强相关放一行。
         stat_row(s, "最近切换", text(format_printf("%s / %llu ms",
                                    audio_error_text(d.capture_switch.last_switch_error),
                                    ull(d.capture_switch.last_switch_duration_ms))),
@@ -1149,92 +1143,100 @@ void draw_stats_tab(ServerUiState& s)
                 tone_warn()));
         ImGui::EndTable();
     }
-
-    // ---- 分帧与环 ----
+    // ---- 分帧与环（server 独有：数据处理流程中段）----
     ImGui::SeparatorText("分帧与环");
     if (begin_stat_table("##st_ring", 112.0f)) {
-        stat_row(s, "分帧", text(format_printf("输入 %llu 块 / %s / 输出 %llu 帧",
-                              ull(d.packetizer.input_blocks),
-                              format_bytes(d.packetizer.input_bytes).c_str(),
-                              ull(d.packetizer.frames_emitted))));
+        stat_row(s, "输入块", text(format_printf("%llu", ull(d.packetizer.input_blocks))));
+        stat_row(s, "输入字节", text(format_bytes(d.packetizer.input_bytes)));
+        stat_row(s, "输出帧", text(format_printf("%llu", ull(d.packetizer.frames_emitted))));
         stat_row(s, "未对齐丢弃", text(format_printf("%llu 块",
                                     ull(d.packetizer.rejected_unaligned_blocks))),
             tone(d.packetizer.rejected_unaligned_blocks > 0, tone_warn()));
         stat_row(s, "环积压", text(format_ms(d.ring.backlog_ms)));
-        stat_row(s, "环写入 / 跳过", text(format_printf("%llu / %llu 帧",
-                                        ull(d.ring.written_frames), ull(d.ring.skipped_frames))),
+        stat_row(s, "环写入", text(format_printf("%llu 帧", ull(d.ring.written_frames))));
+        stat_row(s, "环跳过", text(format_printf("%llu 帧", ull(d.ring.skipped_frames))),
             tone(d.ring.skipped_frames > 0, tone_warn()));
         ImGui::EndTable();
     }
 
-    // ---- 分发（编码 + 广播）----
+    // ---- 分发（server 独有：编码 + 广播）----
     ImGui::SeparatorText("分发");
     if (begin_stat_table("##st_disp", 112.0f)) {
-        stat_row(s, "编码 / 广播", text(format_printf("%llu 帧（%s/秒）/ 广播 %llu 帧（%s/秒）",
+        // 帧数与速率是同一计数的两种口径，强相关放一行。
+        stat_row(s, "编码帧", text(format_printf("%llu（%s/秒）",
                                    ull(d.dispatcher.frames_encoded),
-                                   format_rate(r.encoded_fps).c_str(),
+                                   format_rate(r.encoded_fps).c_str())));
+        stat_row(s, "广播帧", text(format_printf("%llu（%s/秒）",
                                    ull(d.dispatcher.frames_broadcast),
                                    format_rate(r.broadcast_fps).c_str())));
-        stat_row(s, "无客户端", text(format_printf("%llu 帧（%s/秒）",
+        stat_row(s, "无客户端帧", text(format_printf("%llu（%s/秒）",
                                 ull(d.dispatcher.frames_without_clients),
                                 format_rate(r.no_client_fps).c_str())));
-        stat_row(s, "失败", text(format_printf("编码 %llu / 分发 %llu / 交接丢弃 %llu",
-                              ull(d.dispatcher.encode_failures),
-                              ull(d.dispatcher.dispatch_failures),
-                              ull(d.dispatcher.dropped_frames))),
-            tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0
-                    || d.dispatcher.dropped_frames > 0,
-                tone_warn()));
-        stat_row(s, "唤醒", text(format_printf("发布 %llu / 唤醒 %llu",
-                              ull(d.dispatcher.published_frames),
-                              ull(d.dispatcher.worker_wakeups))));
-        stat_row(s, "节拍", text(format_printf("发送 %llu / 追赶补发 %llu 帧",
-                              ull(d.dispatcher.paced_sends),
-                              ull(d.dispatcher.catchup_drains))));
-        stat_row(s, "追赶证据", text(format_printf("晚醒 %llu 次 / 单次最多 %u 帧 / 丢拍 %llu",
-                                  ull(d.dispatcher.catchup_bursts), d.dispatcher.max_burst,
-                                  ull(d.dispatcher.phase_resets))),
+        stat_row(s, "编码失败", text(format_printf("%llu", ull(d.dispatcher.encode_failures))),
+            tone(d.dispatcher.encode_failures > 0, tone_warn()));
+        stat_row(s, "分发失败", text(format_printf("%llu", ull(d.dispatcher.dispatch_failures))),
+            tone(d.dispatcher.dispatch_failures > 0, tone_warn()));
+        stat_row(s, "交接丢弃", text(format_printf("%llu 帧", ull(d.dispatcher.dropped_frames))),
+            tone(d.dispatcher.dropped_frames > 0, tone_warn()));
+        stat_row(s, "发布帧", text(format_printf("%llu", ull(d.dispatcher.published_frames))));
+        stat_row(s, "唤醒次数", text(format_printf("%llu", ull(d.dispatcher.worker_wakeups))));
+        stat_row(s, "实发帧", text(format_printf("%llu", ull(d.dispatcher.paced_sends))));
+        stat_row(s, "追赶补发", text(format_printf("%llu 帧", ull(d.dispatcher.catchup_drains))));
+        stat_row(s, "追赶唤醒", text(format_printf("%llu 次", ull(d.dispatcher.catchup_bursts))));
+        stat_row(s, "单次最大实发", text(format_printf("%u 帧", d.dispatcher.max_burst)));
+        stat_row(s, "丢拍", text(format_printf("%llu", ull(d.dispatcher.phase_resets))),
             tone(d.dispatcher.phase_resets > 0, tone_warn()));
-        stat_row(s, "块龄", text(format_printf("均值 %s / P99 %s",
-                              format_ms(d.dispatcher.block_age_ms).c_str(),
-                              format_ms(d.dispatcher.block_age_p99_ms).c_str())));
-        stat_row(s, "编码耗时", text(format_printf("均值 %.1f / P99 %.1f / 最大 %.1f µs",
-                                  d.dispatcher.encode_mean_us,
-                                  d.dispatcher.encode_p99_us,
-                                  d.dispatcher.encode_max_us)));
+        stat_row(s, "块龄均值", text(format_ms(d.dispatcher.block_age_ms)));
+        stat_row(s, "块龄 P99", text(format_ms(d.dispatcher.block_age_p99_ms)));
+        stat_row(s, "编码均值", text(format_printf("%.1f µs", d.dispatcher.encode_mean_us)));
+        stat_row(s, "编码 P99", text(format_printf("%.1f µs", d.dispatcher.encode_p99_us)));
+        stat_row(s, "编码最大", text(format_printf("%.1f µs", d.dispatcher.encode_max_us)));
         ImGui::EndTable();
     }
-
-    // ---- 网络：合计 + 逐族 ----
-    ImGui::SeparatorText("数据面（合计）");
-    if (begin_stat_table("##st_net_all", 96.0f)) {
+    // ---- 网络（对称 client 的「网络」段：一行一指标，传输计数顺序两端一致）----
+    ImGui::SeparatorText("网络");
+    if (begin_stat_table("##st_net_all", 112.0f)) {
         const auto total = d.net.transport.total();
         stat_row(s, "服务族", text(d.net.transport.served().to_string()));
         stat_row(s, "实际端口", text(snap.udp_port != 0
                 ? format_printf("%u", static_cast<unsigned>(snap.udp_port))
                 : std::string()));
-        stat_row(s, "收", text(format_printf("%s 包/秒 / %s",
-                              format_rate(r.rx_pps_v4 + r.rx_pps_v6).c_str(),
-                              format_bytes(total.rx_bytes).c_str())));
-        stat_row(s, "发", text(format_printf("%s 包/秒 / %s",
-                              format_rate(r.tx_pps_total()).c_str(),
-                              format_bytes(total.tx_bytes).c_str())));
-        stat_row(s, "错误", text(format_printf("收 %llu / 发 %llu / 不可达 %llu",
-                              ull(total.rx_errors), ull(total.tx_errors),
-                              ull(total.rx_unreachable))),
-            tone(total.rx_errors > 0 || total.tx_errors > 0, tone_warn()));
-        stat_row(s, "丢弃", text(format_printf("发送 %llu / 入队失败 %llu",
-                              ull(total.tx_dropped), ull(total.tx_enqueue_failures))),
+        // 传输计数：与 client 的「网络」段同一组名字、同一顺序。
+        stat_row(s, "收包", text(format_printf("%llu", ull(total.rx_packets))));
+        stat_row(s, "收字节", text(format_bytes(total.rx_bytes)));
+        stat_row(s, "收错误", text(format_printf("%llu", ull(total.rx_errors))),
+            tone(total.rx_errors > 0, tone_warn()));
+        stat_row(s, "不可达", text(format_printf("%llu", ull(total.rx_unreachable))));
+        stat_row(s, "发包", text(format_printf("%llu", ull(total.tx_packets))));
+        stat_row(s, "发字节", text(format_bytes(total.tx_bytes)));
+        stat_row(s, "发错误", text(format_printf("%llu", ull(total.tx_errors))),
+            tone(total.tx_errors > 0, tone_warn()));
+        stat_row(s, "发丢弃", text(format_printf("%llu", ull(total.tx_dropped))),
             tone(total.tx_dropped > 0, tone_warn()));
-        stat_row(s, "发送队列", text(format_printf("%zu 深度", total.tx_queue_depth)));
+        stat_row(s, "入队失败", text(format_printf("%llu", ull(total.tx_enqueue_failures))));
+        stat_row(s, "发送队列深度", text(format_printf("%zu", total.tx_queue_depth)));
+        // 接收退避：两个量强相关（退避阶梯的控制变量 + 最近一次错误码）。
         stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
                                   total.rx_consecutive_errors,
                                   total.rx_last_error_code)),
             tone(total.rx_consecutive_errors > 0 || total.rx_last_error_code != 0,
                 tone_warn()));
+        // 心跳（服务端是接收方：client→server 唯一包型）。
+        stat_row(s, "心跳收", text(format_printf("%llu", ull(d.net.heartbeat_received))));
+        stat_row(s, "心跳拒", text(format_printf("%llu", ull(d.net.heartbeat_rejected))));
+        stat_row(s, "心跳速率", text(format_rate(r.heartbeat_ps)));
+        stat_row(s, "心跳 v4 收", text(format_printf("%llu", ull(d.net.heartbeat_received_v4))));
+        stat_row(s, "心跳 v6 收", text(format_printf("%llu", ull(d.net.heartbeat_received_v6))));
+        stat_row(s, "心跳 v4 拒", text(format_printf("%llu", ull(d.net.heartbeat_rejected_v4))));
+        stat_row(s, "心跳 v6 拒", text(format_printf("%llu", ull(d.net.heartbeat_rejected_v6))));
+        // 协议分类。
+        stat_row(s, "会话建立", text(format_printf("%llu", ull(d.net.sessions_established))));
+        stat_row(s, "会话续命", text(format_printf("%llu", ull(d.net.sessions_refreshed))));
+        stat_row(s, "ACK 尝试", text(format_printf("%llu", ull(d.net.heartbeat_ack_attempts))));
+        stat_row(s, "格式错误", text(format_printf("%llu", ull(d.net.malformed_datagrams))));
+        stat_row(s, "非心跳", text(format_printf("%llu", ull(d.net.non_heartbeat_datagrams))));
         ImGui::EndTable();
     }
-
     // 未服务的族照样出表（值全是 "-"），标题上标注"未服务"——不拿一句话顶替表体。
     const auto draw_family = [&s, &text, &tone, &ull, live](const char* title,
                                    const char* table_id,
