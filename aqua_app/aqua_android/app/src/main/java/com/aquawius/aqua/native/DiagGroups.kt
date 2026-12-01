@@ -57,6 +57,7 @@ class AquaStreamDiag private constructor(raw: LongArray) : DiagGroup(raw, COUNT)
     val bufferCapacityFrames: Int get() = intAt(6)
     val bufferSizeFrames: Int get() = intAt(7)
     val outputBufferingFrames: Int get() = intAt(8)
+
     /** 输出侧延迟（ms）。 */
     val outputBufferingMs: Double get() = msAt(9)
     val currentPaddingFrames: Int get() = intAt(10)
@@ -188,6 +189,7 @@ class AquaPlayoutDiag private constructor(raw: LongArray) : DiagGroup(raw, COUNT
     val decodeP99Us: Double get() = longAt(56).toDouble()
     val rateRatio: Double get() = ratioAt(57)
     val blEwmaMs: Double get() = msAt(58)
+
     /** 源时钟漂移（ppm）；线上是毫 ppm（×1000）。 */
     val driftPpm: Double get() = longAt(59) / 1000.0
     val driftValid: Boolean get() = intAt(60) != 0

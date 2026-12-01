@@ -20,55 +20,55 @@
 namespace aqua::gui {
 namespace {
 
-std::string trim(std::string text)
-{
-    const auto is_space = [](char c) { return c == ' ' || c == '\t'; };
-    std::size_t begin = 0;
-    while (begin < text.size() && is_space(text[begin])) {
-        ++begin;
+    std::string trim(std::string text)
+    {
+        const auto is_space = [](char c) { return c == ' ' || c == '\t'; };
+        std::size_t begin = 0;
+        while (begin < text.size() && is_space(text[begin])) {
+            ++begin;
+        }
+        std::size_t end = text.size();
+        while (end > begin && is_space(text[end - 1])) {
+            --end;
+        }
+        return text.substr(begin, end - begin);
     }
-    std::size_t end = text.size();
-    while (end > begin && is_space(text[end - 1])) {
-        --end;
-    }
-    return text.substr(begin, end - begin);
-}
 
-std::filesystem::path utf8_path(const std::string& text)
-{
-    std::u8string converted;
-    converted.reserve(text.size());
-    for (const char c : text) {
-        converted.push_back(static_cast<char8_t>(c));
+    std::filesystem::path utf8_path(const std::string& text)
+    {
+        std::u8string converted;
+        converted.reserve(text.size());
+        for (const char c : text) {
+            converted.push_back(static_cast<char8_t>(c));
+        }
+        return std::filesystem::path(converted);
     }
-    return std::filesystem::path(converted);
-}
 
-std::string environment_value(const char* name)
-{
+    std::string environment_value(const char* name)
+    {
     // SDL_getenv 与 GUI 其它 9 处读取环境变量保持一致：它直接读进程环境，
     // 不需要（也不能）取得 SDL_GetEnvironment 返回的**进程级单例**再释放。
     // 旧实现调用 SDL_DestroyEnvironment(SDL_GetEnvironment())：所有权契约里
     // SDL_DestroyEnvironment 只配对 SDL_CreateEnvironment，进程环境不属于
     // 调用方；当前 SDL 版本靠 "env == 全局对象就直接 return" 的守卫兜住了，
     // 但那是实现细节，不该被依赖。
-    const char* value = SDL_getenv(name);
-    return value != nullptr ? std::string(value) : std::string();
-}
+        const char* value = SDL_getenv(name);
+        return value != nullptr ? std::string(value) : std::string();
+    }
 
-bool ensure_directory(const std::filesystem::path& dir, std::string& error)
-{
-    if (dir.empty()) {
+    bool ensure_directory(const std::filesystem::path& dir, std::string& error)
+    {
+        if (dir.empty()) {
+            return true;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            error = "无法创建设置目录：" + aqua::format_system_error_message(ec);
+            return false;
+        }
         return true;
     }
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
-        error = "无法创建设置目录：" + aqua::format_system_error_message(ec);
-        return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -201,7 +201,7 @@ bool parse_setting_uint32(const std::string& text, std::uint32_t& out)
     const char* const begin = text.data();
     const char* const end = begin + text.size();
     const auto result = std::from_chars(begin, end, value, 10);
-    if (result.ec != std::errc {} || result.ptr != end) {
+    if (result.ec != std::errc { } || result.ptr != end) {
         return false;
     }
     out = value;

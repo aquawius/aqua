@@ -206,7 +206,8 @@ TEST(StorePlaybackStageTest, EightThousandOneHundredNinetyTwoFramesDoNotOverflow
     StorePlaybackStage stage;
     ASSERT_TRUE(stage.configure(**created, config_for(true, kMaxFrames)));
     const auto expected = static_cast<std::size_t>(
-        std::ceil(static_cast<double>(kMaxFrames) * 1.01)) + 2u;
+                              std::ceil(static_cast<double>(kMaxFrames) * 1.01))
+        + 2u;
     EXPECT_GE(stage.scratch_capacity_frames(), expected)
         << "scratch 必须覆盖 k x (1 + max_ratio) 的最坏需求";
 
@@ -228,8 +229,7 @@ TEST(StorePlaybackStageTest, RuntimeCallbackAboveResamplerLimitUsesFullPassthrou
     feed(**created, 0, 64);
 
     StorePlaybackStage stage;
-    ASSERT_TRUE(stage.configure(**created, config_for(true,
-        aqua::audio::StreamResampler::kMaxFramesPerProcess)));
+    ASSERT_TRUE(stage.configure(**created, config_for(true, aqua::audio::StreamResampler::kMaxFramesPerProcess)));
     std::vector<std::byte> out(static_cast<std::size_t>(kFrames) * kFrameBytes,
         std::byte { 0x5A });
     const auto result = stage.pull(out, 1'000'000'000ull);
@@ -293,7 +293,8 @@ TEST(StorePlaybackStageTest, U64MediaRoutesToPiPathAndDeliversFrames)
         const auto mf = seq * kFrameCount;
         ASSERT_EQ(c.push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
                       aqua::net::kRtpPayloadTypePcm, payload, seq * 3'645'833ull),
-            aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+            aqua::net::PacketStorePushResult::Accepted)
+            << "seq=" << seq;
     }
     EXPECT_TRUE(c.has_u64_media()) << "u64 push 后标志置位";
 
@@ -438,7 +439,8 @@ struct VirtualClockPi {
             const auto mf = seq * kFrameCount;
             EXPECT_EQ(controller->push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
                           aqua::net::kRtpPayloadTypePcm, payload, now),
-                aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+                aqua::net::PacketStorePushResult::Accepted)
+                << "seq=" << seq;
         }
     }
 
@@ -579,7 +581,8 @@ TEST(StorePlaybackStageTest, ZeroNowNsFallsBackToSteadyClockInNanoseconds)
     ASSERT_GT(std::abs(lead_before - bl_before), 1.0);
     const auto steady_ns = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
     const auto r = rig.stage.pull(rig.out, steady_ns + 10'000'000ull);
     EXPECT_EQ(r.frames_filled, kPiPullFrames);
     const double alpha = (rig.stage.bl_ewma() - bl_before) / (lead_before - bl_before);

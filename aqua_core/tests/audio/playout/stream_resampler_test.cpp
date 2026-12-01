@@ -428,7 +428,8 @@ TEST(StreamResamplerTest, PreallocatedOverflowFallsBackWithoutGrowing)
     resampler.pull_s16(out, 1000, 1.0);
     EXPECT_EQ(resampler.capacity_overflows(), 2u);
     EXPECT_TRUE(std::all_of(out.begin(), out.end(),
-        [](std::int16_t v) { return v == 0; })) << "容量不足必须输出静音";
+        [](std::int16_t v) { return v == 0; }))
+        << "容量不足必须输出静音";
 }
 
 // 逐位对照优化前的 cubic 实现，覆盖 primed、compact、输入不足、末样本直流和

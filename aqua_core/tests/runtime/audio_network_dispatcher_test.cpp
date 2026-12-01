@@ -56,7 +56,10 @@ using aqua::runtime::AudioNetworkDispatcher;
 
 class FixedTimingEncoder final : public aqua::audio::MediaEncoder {
 public:
-    explicit FixedTimingEncoder(aqua::audio::CodecTimingStats stats) : stats_(stats) { }
+    explicit FixedTimingEncoder(aqua::audio::CodecTimingStats stats)
+        : stats_(stats)
+    {
+    }
 
     [[nodiscard]] aqua::audio::MediaCodecKind codec() const noexcept override
     {
@@ -315,12 +318,8 @@ void AudioNetworkDispatcherTimingTest::Exercise()
         contexts->push_back(std::move(ctx));
     };
 
-    add_stream(1, aqua::audio::CodecTimingStats {
-        .mean_us = 100.0, .p50_us = 100.0, .p99_us = 120.0, .max_us = 150.0,
-        .count = 1 });
-    add_stream(2, aqua::audio::CodecTimingStats {
-        .mean_us = 20.0, .p50_us = 20.0, .p99_us = 30.0, .max_us = 40.0,
-        .count = 3 });
+    add_stream(1, aqua::audio::CodecTimingStats { .mean_us = 100.0, .p50_us = 100.0, .p99_us = 120.0, .max_us = 150.0, .count = 1 });
+    add_stream(2, aqua::audio::CodecTimingStats { .mean_us = 20.0, .p50_us = 20.0, .p99_us = 30.0, .max_us = 40.0, .count = 3 });
     dispatcher.contexts_ = std::move(contexts);
 
     const auto aggregate = dispatcher.take_encode_timing();
@@ -397,19 +396,14 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     ASSERT_TRUE(sessions->set_session_stream(*session_a, join_a.entry.stream_id));
     dispatcher.publish_from_realtime(true);
     const auto expected_generation_a = table.generation();
-    ASSERT_TRUE(pump_until(ioc, [&] {
-        return dispatcher.stream_context_generation() == expected_generation_a;
-    }, std::chrono::milliseconds(5000)))
-        << "流 A 上下文没有在写入基线批次前建立";
+    ASSERT_TRUE(pump_until(ioc, [&] { return dispatcher.stream_context_generation() == expected_generation_a; }, std::chrono::milliseconds(5000))) << "流 A 上下文没有在写入基线批次前建立";
 
     // 再写 64 帧：流 A 应切出 8 包，序号从 32/8=4 起。
     // pump 以 sink 实收为准：frames_broadcast 在入发送队列时就计数，
     // 最后几包可能还在 ioc 的发送泵里没上线。
     write_frames(ring, 64, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 8; },
-        std::chrono::milliseconds(5000)))
-        << "流 A 没有按 8 帧切出 8 个包";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 8; }, std::chrono::milliseconds(5000))) << "流 A 没有按 8 帧切出 8 个包";
 
     const auto a_packets = sink_a.take();
     ASSERT_EQ(a_packets.size(), 8u);
@@ -439,24 +433,16 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
     }
     dispatcher.publish_from_realtime(true);
     const auto expected_generation = table.generation();
-    ASSERT_TRUE(pump_until(ioc, [&] {
-        return dispatcher.stream_context_generation() == expected_generation;
-    }, std::chrono::milliseconds(5000)))
-        << "新流上下文没有在写入基线批次前建立";
+    ASSERT_TRUE(pump_until(ioc, [&] { return dispatcher.stream_context_generation() == expected_generation; }, std::chrono::milliseconds(5000))) << "新流上下文没有在写入基线批次前建立";
 
     // 先确认新流拓扑已激活，再用独立字节批次同步；迟到旧批次不会污染计数断言。
     write_frames(ring, 128, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink_b.count() >= 1; },
-        std::chrono::milliseconds(5000)))
-        << "新流没有进入发送拓扑";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_b.count() >= 1; }, std::chrono::milliseconds(5000))) << "新流没有进入发送拓扑";
 
     write_frames(ring, 128, std::byte { 0x66 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] {
-        return sink_a.count_first_byte(0x66) >= 16 && sink_b.count_first_byte(0x66) >= 4;
-    }, std::chrono::milliseconds(5000)))
-        << "两条流没有完成独立基线批次";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count_first_byte(0x66) >= 16 && sink_b.count_first_byte(0x66) >= 4; }, std::chrono::milliseconds(5000))) << "两条流没有完成独立基线批次";
     const auto warmup_b = sink_b.take();
     std::vector<ReceivedDatagram> warmup_b_packets;
     for (const auto& packet : warmup_b) {
@@ -472,13 +458,7 @@ TEST(AudioNetworkDispatcherRingTest, EachStreamSlicesAndSendsTheSharedRing)
 
     write_frames(ring, 128, std::byte { 0x44 });
     dispatcher.publish_from_realtime(true);
-    EXPECT_TRUE(pump_until(ioc, [&] {
-        return sink_a.count_first_byte(0x44) >= 16 && sink_b.count_first_byte(0x44) >= 4;
-    }, std::chrono::milliseconds(5000)))
-        << "两条流没有各自按自己的帧长发送: a=" << sink_a.count()
-        << " b=" << sink_b.count()
-        << " enc_fail=" << dispatcher.encode_failures()
-        << " no_clients=" << dispatcher.frames_without_clients();
+    EXPECT_TRUE(pump_until(ioc, [&] { return sink_a.count_first_byte(0x44) >= 16 && sink_b.count_first_byte(0x44) >= 4; }, std::chrono::milliseconds(5000))) << "两条流没有各自按自己的帧长发送: a=" << sink_a.count() << " b=" << sink_b.count() << " enc_fail=" << dispatcher.encode_failures() << " no_clients=" << dispatcher.frames_without_clients();
 
     const auto b_received = sink_b.take();
     std::vector<ReceivedDatagram> b_packets;
@@ -592,11 +572,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoCodecsShareTheRingThroughTheirOwnEncoder
     // 240 帧：PCM 流 10 包（24 帧/包），Opus 流 2 包（120 帧/包）。
     write_frames(ring, 240, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] {
-        return pcm_sink.count() >= 10 && opus_sink.count() >= 2;
-    }, std::chrono::milliseconds(5000)))
-        << "两条流的帧没有全部发出: pcm=" << pcm_sink.count()
-        << " opus=" << opus_sink.count();
+    ASSERT_TRUE(pump_until(ioc, [&] { return pcm_sink.count() >= 10 && opus_sink.count() >= 2; }, std::chrono::milliseconds(5000))) << "两条流的帧没有全部发出: pcm=" << pcm_sink.count() << " opus=" << opus_sink.count();
 
     const auto pcm_packets = pcm_sink.take();
     ASSERT_EQ(pcm_packets.size(), 10u);
@@ -676,9 +652,7 @@ TEST(AudioNetworkDispatcherRingTest, QuiescentSkipEmitsClockMarker)
     // 停采：只推进媒体时钟，不写 PCM。
     ring.skip(64);
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; },
-        std::chrono::milliseconds(5000)))
-        << "停采跳变没有产生时钟 marker";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; }, std::chrono::milliseconds(5000))) << "停采跳变没有产生时钟 marker";
 
     const auto packets = sink.take();
     ASSERT_FALSE(packets.empty());
@@ -743,9 +717,7 @@ TEST(AudioNetworkDispatcherRingTest, SkipThenContentFlushesMarkerBeforeAudio)
     ring.skip(64);
     write_frames(ring, 64, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 2; },
-        std::chrono::milliseconds(5000)))
-        << "跳变后没有同时收到 marker 与音频";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 2; }, std::chrono::milliseconds(5000))) << "跳变后没有同时收到 marker 与音频";
 
     const auto packets = sink.take();
     ASSERT_GE(packets.size(), 2u);
@@ -815,9 +787,7 @@ TEST(AudioNetworkDispatcherRingTest, TwoFragmentFramesKeepWireSeqStrictlyMonoton
     // 5 帧内容 → 10 个 datagram。
     write_frames(ring, 960, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 10; },
-        std::chrono::milliseconds(5000)))
-        << "2 分片流没有发出 10 个 datagram";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 10; }, std::chrono::milliseconds(5000))) << "2 分片流没有发出 10 个 datagram";
 
     const auto packets = sink.take();
     ASSERT_EQ(packets.size(), 10u);
@@ -895,9 +865,7 @@ TEST(AudioNetworkDispatcherRingTest, ThreeFragmentFramesKeepWireSeqStrictlyMonot
     // 5 帧内容 → 15 个 datagram。
     write_frames(ring, 480, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 15; },
-        std::chrono::milliseconds(5000)))
-        << "3 分片流没有发出 15 个 datagram";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 15; }, std::chrono::milliseconds(5000))) << "3 分片流没有发出 15 个 datagram";
 
     const auto packets = sink.take();
     ASSERT_EQ(packets.size(), 15u);
@@ -976,8 +944,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     // 第一批内容：8 包，seq 4..11（锚点 32/8=4），ts 32..88。
     write_frames(ring, 64, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; },
-        std::chrono::milliseconds(5000)));
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; }, std::chrono::milliseconds(5000)));
     const auto first_batch = sink.take();
     ASSERT_EQ(first_batch.size(), 8u);
     for (std::size_t i = 0; i < first_batch.size(); ++i) {
@@ -990,9 +957,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     // （媒体量化口径，仅注解;不占内容 seq 空间）。
     ring.skip(64);
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; },
-        std::chrono::milliseconds(5000)))
-        << "停采跳变没有产生时钟 marker";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 1; }, std::chrono::milliseconds(5000))) << "停采跳变没有产生时钟 marker";
     const auto markers = sink.take();
     ASSERT_FALSE(markers.empty());
     for (const auto& m : markers) {
@@ -1005,9 +970,7 @@ TEST(AudioNetworkDispatcherRingTest, SingleFragmentSeqDoesNotReanchorAcrossMedia
     // 恢复内容：媒体帧序号跳到 20..27，但 wire seq 必须从游标继续 12..19。
     write_frames(ring, 64, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; },
-        std::chrono::milliseconds(5000)))
-        << "跳变恢复后没有发出 8 个内容包";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink.count() >= 8; }, std::chrono::milliseconds(5000))) << "跳变恢复后没有发出 8 个内容包";
     const auto resumed = sink.take();
     ASSERT_EQ(resumed.size(), 8u);
     for (std::size_t i = 0; i < resumed.size(); ++i) {
@@ -1079,8 +1042,7 @@ TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
     // 3 帧 → 6 datagram，seq 2..7;游标停在 8，而下一帧的媒体帧序号是 5。
     write_frames(ring, 576, std::byte { 0x22 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 6; },
-        std::chrono::milliseconds(5000)));
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 6; }, std::chrono::milliseconds(5000)));
     const auto before = sink_a.take();
     ASSERT_EQ(before.size(), 6u);
     for (std::size_t i = 0; i < before.size(); ++i) {
@@ -1099,9 +1061,7 @@ TEST(AudioNetworkDispatcherRingTest, WireSeqCursorSurvivesTopologyRebuild)
     // 再写 2 帧（流 A 视角）：seq 必须从 8 续增，不得回锚到媒体帧序号 5。
     write_frames(ring, 384, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; },
-        std::chrono::milliseconds(5000)))
-        << "拓扑重建后流 A 没有继续发送";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; }, std::chrono::milliseconds(5000))) << "拓扑重建后流 A 没有继续发送";
     const auto after = sink_a.take();
     ASSERT_EQ(after.size(), 4u);
     for (std::size_t i = 0; i < after.size(); ++i) {
@@ -1182,9 +1142,7 @@ TEST(AudioNetworkDispatcherRingTest, SurvivingStreamKeepsEncodedBacklogAcrossTop
     dispatcher.publish_from_realtime(true);
     // 见到 2 帧上线 = 编码已跑在发送前面，队列必有未发帧;此刻立刻 join，
     // rebuild 在 ms 级落地，远早于积压排空——丢失窗口确定存在。
-    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; },
-        std::chrono::milliseconds(5000)))
-        << "burst 没有开始发送，无法构造已编码未发积压";
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= 4; }, std::chrono::milliseconds(5000))) << "burst 没有开始发送，无法构造已编码未发积压";
 
     const auto join_b = table.join(pcm_key(2000, /*channels=*/2)); // F=96 → 单分片
     ASSERT_EQ(join_b.reject, aqua::net::StreamReject::None);
@@ -1197,12 +1155,7 @@ TEST(AudioNetworkDispatcherRingTest, SurvivingStreamKeepsEncodedBacklogAcrossTop
     write_frames(ring, burst2_frames * 192, std::byte { 0x33 });
     dispatcher.publish_from_realtime(true);
     constexpr std::size_t expected_a = (burst1_frames + burst2_frames) * 2; // 2 分片/帧
-    ASSERT_TRUE(pump_until(ioc, [&] {
-        return sink_a.count() >= expected_a && sink_b.count() >= 1;
-    }, std::chrono::milliseconds(5000)))
-        << "幸存流 A 内容不完整: a=" << sink_a.count() << "/" << expected_a
-        << " b=" << sink_b.count()
-        << " dropped=" << dispatcher.dropped_frames();
+    ASSERT_TRUE(pump_until(ioc, [&] { return sink_a.count() >= expected_a && sink_b.count() >= 1; }, std::chrono::milliseconds(5000))) << "幸存流 A 内容不完整: a=" << sink_a.count() << "/" << expected_a << " b=" << sink_b.count() << " dropped=" << dispatcher.dropped_frames();
 
     // 队列从未溢出：ts 缺口只可能来自 rebuild 丢积压，而非容量丢帧。
     EXPECT_EQ(dispatcher.dropped_frames(), 0u);

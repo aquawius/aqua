@@ -308,9 +308,7 @@ namespace {
 
     std::string describe_session_key(const StreamKey& key)
     {
-        return std::format("{} {} Hz {}ch {} ms", key.codec == audio::MediaCodecKind::Opus
-                ? "opus"
-                : "pcm",
+        return std::format("{} {} Hz {}ch {} ms", key.codec == audio::MediaCodecKind::Opus ? "opus" : "pcm",
             key.sample_rate, key.channels, static_cast<double>(key.packet_us) / 1000.0);
     }
 

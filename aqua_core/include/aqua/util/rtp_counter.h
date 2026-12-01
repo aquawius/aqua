@@ -16,7 +16,7 @@ namespace aqua::util {
     }
     const std::uint64_t base = (*last_ext & ~(kPeriod - 1)) | raw;
     const auto last_raw = static_cast<std::uint32_t>(*last_ext & (kPeriod - 1));
-    if (raw < last_raw && static_cast<std::uint32_t>(last_raw - raw) > kHalf) {
+    if (raw<last_raw&& static_cast<std::uint32_t>(last_raw - raw)> kHalf) {
         return base + kPeriod;
     }
     if (raw > last_raw && static_cast<std::uint32_t>(raw - last_raw) > kHalf

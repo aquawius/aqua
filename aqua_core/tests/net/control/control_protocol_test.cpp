@@ -296,17 +296,45 @@ TEST(ControlProtocolTest, ConnectAckHasPinnedBodyWithoutTimelineFiller)
     // reject_reason(1) server_can_count(1)。codec 后直接是 detail，没有历史 filler 字节。
     Bytes body = to_bytes({
         0x02, // Internal
-        0x78, 0x56, 0x34, 0x12, // session_id = 0x12345678
-        0x50, 0xC3, // udp_port = 50000
-        0x03, 0x02, 0x00, 0x80, 0xBB, 0x00, 0x00, // PCM_F32LE, 2ch, 48000Hz
-        0xAF, 0x00, 0x00, 0x00, // frame_count = 175
+        0x78,
+        0x56,
+        0x34,
+        0x12, // session_id = 0x12345678
+        0x50,
+        0xC3, // udp_port = 50000
+        0x03,
+        0x02,
+        0x00,
+        0x80,
+        0xBB,
+        0x00,
+        0x00, // PCM_F32LE, 2ch, 48000Hz
+        0xAF,
+        0x00,
+        0x00,
+        0x00, // frame_count = 175
         0x01, // codec
-        0x01, 0x00, 'x', // detail = "x"
-        0x03, 0x00, 0x00, 0x00, // stream_id
-        0xDD, 0xCC, 0xBB, 0xAA, // ssrc
-        0xD0, 0x07, 0x00, 0x00, // packet_us = 2000
-        0x40, 0x00, 0x00, 0x00, // opus_bitrate_kbps = 64
-        0x00, 0x00, // accepted, no server_can entries
+        0x01,
+        0x00,
+        'x', // detail = "x"
+        0x03,
+        0x00,
+        0x00,
+        0x00, // stream_id
+        0xDD,
+        0xCC,
+        0xBB,
+        0xAA, // ssrc
+        0xD0,
+        0x07,
+        0x00,
+        0x00, // packet_us = 2000
+        0x40,
+        0x00,
+        0x00,
+        0x00, // opus_bitrate_kbps = 64
+        0x00,
+        0x00, // accepted, no server_can entries
     });
     ASSERT_EQ(body.size(), 40u);
 

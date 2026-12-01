@@ -79,22 +79,32 @@ std::string format_sample_rate(int hz)
 std::string format_channels(int channels)
 {
     switch (channels) {
-    case 0: return "-";
-    case 1: return "单声道";
-    case 2: return "立体声";
-    default: return format_printf("%d 声道", channels);
+    case 0:
+        return "-";
+    case 1:
+        return "单声道";
+    case 2:
+        return "立体声";
+    default:
+        return format_printf("%d 声道", channels);
     }
 }
 
 const char* encoding_display_name(aqua::audio::AudioEncoding enc) noexcept
 {
     switch (enc) {
-    case aqua::audio::AudioEncoding::PCM_S16LE: return "PCM S16LE";
-    case aqua::audio::AudioEncoding::PCM_S32LE: return "PCM S32LE";
-    case aqua::audio::AudioEncoding::PCM_F32LE: return "PCM F32LE";
-    case aqua::audio::AudioEncoding::PCM_S24LE: return "PCM S24LE";
-    case aqua::audio::AudioEncoding::PCM_U8:    return "PCM U8";
-    case aqua::audio::AudioEncoding::INVALID:    break;
+    case aqua::audio::AudioEncoding::PCM_S16LE:
+        return "PCM S16LE";
+    case aqua::audio::AudioEncoding::PCM_S32LE:
+        return "PCM S32LE";
+    case aqua::audio::AudioEncoding::PCM_F32LE:
+        return "PCM F32LE";
+    case aqua::audio::AudioEncoding::PCM_S24LE:
+        return "PCM S24LE";
+    case aqua::audio::AudioEncoding::PCM_U8:
+        return "PCM U8";
+    case aqua::audio::AudioEncoding::INVALID:
+        break;
     }
     return "-";
 }

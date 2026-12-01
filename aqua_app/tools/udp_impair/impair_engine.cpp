@@ -9,26 +9,26 @@ namespace aqua::impair {
 
 namespace {
 
-double clamp_delay(double ms)
-{
-    if (!std::isfinite(ms)) {
-        return ms == std::numeric_limits<double>::infinity() ? kMaxDelayMs : 0.0;
+    double clamp_delay(double ms)
+    {
+        if (!std::isfinite(ms)) {
+            return ms == std::numeric_limits<double>::infinity() ? kMaxDelayMs : 0.0;
+        }
+        return std::clamp(ms, 0.0, kMaxDelayMs);
     }
-    return std::clamp(ms, 0.0, kMaxDelayMs);
-}
 
-double clamp_rate(double bps)
-{
-    if (!std::isfinite(bps)) {
-        return bps == std::numeric_limits<double>::infinity() ? kMaxRateBytesPerSec : kMinRateBytesPerSec;
+    double clamp_rate(double bps)
+    {
+        if (!std::isfinite(bps)) {
+            return bps == std::numeric_limits<double>::infinity() ? kMaxRateBytesPerSec : kMinRateBytesPerSec;
+        }
+        return std::clamp(bps, kMinRateBytesPerSec, kMaxRateBytesPerSec);
     }
-    return std::clamp(bps, kMinRateBytesPerSec, kMaxRateBytesPerSec);
-}
 
-double add_delay(double base, double extra)
-{
-    return clamp_delay(base + extra);
-}
+    double add_delay(double base, double extra)
+    {
+        return clamp_delay(base + extra);
+    }
 
 } // namespace
 
@@ -112,7 +112,8 @@ std::vector<Event> ImpairEngine::finish(Direction dir, std::uint64_t id, bool du
     }
     // 即便是直接调用 engine 的极大有限时间戳，也不能产生 inf 交给 chrono 转换。
     const double due = delay > std::numeric_limits<double>::max() - now_ms
-        ? std::numeric_limits<double>::max() : now_ms + delay;
+        ? std::numeric_limits<double>::max()
+        : now_ms + delay;
     if (due > now_ms) {
         ++s.cnt.delayed;
     }
@@ -203,7 +204,7 @@ std::vector<Event> ImpairEngine::drain(Direction dir, double now_ms)
 {
     auto& s = st(dir);
     if (!s.cfg.rate || s.cfg.rate_bytes_per_sec <= 0.0) {
-        return {};
+        return { };
     }
     refill(s, now_ms);
     return drain_ready(dir, now_ms);
@@ -235,7 +236,8 @@ void ImpairEngine::set_burst(Direction dir, double p, double mean_ms, double now
     s.cfg.burst = true;
     s.cfg.burst_p = p;
     s.cfg.burst_mean_ms = std::isfinite(mean_ms)
-        ? std::max(std::numeric_limits<double>::min(), mean_ms) : kMaxDelayMs;
+        ? std::max(std::numeric_limits<double>::min(), mean_ms)
+        : kMaxDelayMs;
     s.ge_bad = false;
     s.ge_last_ms = now_ms;
 }
@@ -255,7 +257,8 @@ void ImpairEngine::set_ramp(Direction dir, double from_ms, double to_ms, double 
     cfg.ramp_from_ms = clamp_delay(from_ms);
     cfg.ramp_to_ms = clamp_delay(to_ms);
     cfg.ramp_dur_s = std::isfinite(dur_s)
-        ? std::clamp(dur_s, 0.001, kMaxRampDurationS) : kMaxRampDurationS;
+        ? std::clamp(dur_s, 0.001, kMaxRampDurationS)
+        : kMaxRampDurationS;
     cfg.ramp_start_ms = now_ms;
 }
 
@@ -287,7 +290,7 @@ std::vector<std::uint64_t> ImpairEngine::clear(Direction dir)
 {
     auto& s = st(dir);
     auto discarded = flush_queue(s);
-    s.cfg = DirectionConfig {};
+    s.cfg = DirectionConfig { };
     s.ge_bad = false;
     s.ge_last_ms = 0.0;
     s.reorder_seq = 0;
@@ -302,7 +305,7 @@ std::vector<std::uint64_t> ImpairEngine::reset()
     auto up_ids = clear(Direction::Up);
     discarded.insert(discarded.end(), up_ids.begin(), up_ids.end());
     for (std::size_t i = 0; i < dirs_.size(); ++i) {
-        dirs_[i].cnt = Counters {};
+        dirs_[i].cnt = Counters { };
         seed_stream(dirs_[i], static_cast<Direction>(i));
     }
     return discarded;

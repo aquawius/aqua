@@ -62,8 +62,10 @@ object PlaybackWindowModel {
         if (floor == 0) {
             return current.copy(floorTargetMs = 0)
         }
-        val capacity = maxOf(current.capacityMs, (floor + TARGET_HEADROOM_MS + 1)
-            .coerceAtMost(MAX_CAPACITY_MS))
+        val capacity = maxOf(
+            current.capacityMs, (floor + TARGET_HEADROOM_MS + 1)
+                .coerceAtMost(MAX_CAPACITY_MS)
+        )
         val maxTarget = maxTargetFor(capacity)
         return current.copy(
             capacityMs = capacity,

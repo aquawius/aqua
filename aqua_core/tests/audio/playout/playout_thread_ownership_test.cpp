@@ -21,11 +21,12 @@
 
 using aqua::audio::PlayoutController;
 
-namespace { aqua::test::PlayoutTestClock g_clock; }
+namespace {
+aqua::test::PlayoutTestClock g_clock;
+}
 using aqua::audio::PlayoutPolicyConfig;
 
 using aqua::audio::PlayoutReanchorReason;
-
 
 namespace {
 

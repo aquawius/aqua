@@ -77,13 +77,13 @@ void print_help()
 bool parse_double(std::string_view tok, double& out)
 {
     const auto res = std::from_chars(tok.data(), tok.data() + tok.size(), out);
-    return res.ec == std::errc {} && res.ptr == tok.data() + tok.size() && std::isfinite(out);
+    return res.ec == std::errc { } && res.ptr == tok.data() + tok.size() && std::isfinite(out);
 }
 
 bool parse_u64(std::string_view tok, std::uint64_t& out)
 {
     const auto res = std::from_chars(tok.data(), tok.data() + tok.size(), out);
-    return res.ec == std::errc {} && res.ptr == tok.data() + tok.size();
+    return res.ec == std::errc { } && res.ptr == tok.data() + tok.size();
 }
 
 struct Options {
@@ -332,10 +332,7 @@ int main(int argc, char** argv)
         }
 
         Relay relay(io, engine, clock, upstream, opt.listen_port);
-        CommandHandler handler(engine,
-            [&relay](const std::vector<std::uint64_t>& ids) { relay.discard(ids); },
-            [&relay] { relay.clear_pending(); },
-            [&relay](Direction dir) { relay.clear_direction(dir); });
+        CommandHandler handler(engine, [&relay](const std::vector<std::uint64_t>& ids) { relay.discard(ids); }, [&relay] { relay.clear_pending(); }, [&relay](Direction dir) { relay.clear_direction(dir); });
         ControlServer control(io, handler, clock, opt.ctl_port);
 
         spdlog::info("aqua_udp_impair listen=0.0.0.0:{} upstream={}:{} ctl=127.0.0.1:{} seed={}",

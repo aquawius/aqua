@@ -9,15 +9,15 @@ namespace aqua::net {
 namespace {
 
 // 解析成 asio 地址；失败返回 false（调用方负责给出更可读的消息）。
-bool try_parse(const std::string_view text, asio::ip::address& out)
-{
-    try {
-        out = parse_ip_address(std::string { text });
-        return true;
-    } catch (const std::exception&) {
-        return false;
+    bool try_parse(const std::string_view text, asio::ip::address& out)
+    {
+        try {
+            out = parse_ip_address(std::string { text });
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
     }
-}
 
 } // namespace
 

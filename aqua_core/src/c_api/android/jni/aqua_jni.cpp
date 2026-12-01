@@ -36,11 +36,11 @@ namespace {
 
 constexpr char kTagAqua[] = "aqua";
 
-using aqua::capi::detail::ConfigPayloadCheck;
 using aqua::capi::detail::config_payload_check_name;
+using aqua::capi::detail::ConfigPayloadCheck;
 using aqua::capi::detail::kConfigPayloadSize;
-using aqua::capi::detail::ParsedConfig;
 using aqua::capi::detail::parse_config_payload;
+using aqua::capi::detail::ParsedConfig;
 
 // GetStringChars / ReleaseStringChars 的 RAII：拿到 Java 的 UTF-16 码元，显式转
 // 标准 UTF-8 后再交给 C API。任何退出路径都 Release。

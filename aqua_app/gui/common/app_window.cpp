@@ -36,23 +36,23 @@ namespace {
 
 // 中文字体候选（按优先级）。msyh.ttc 是 font collection——imgui 1.92 的 stb
 // 前端支持（默认取第 0 个 face）。全部落空时用内置字体（仅拉丁字形）。
-constexpr const char* kUiFontCandidates[] = {
-    "C:\\Windows\\Fonts\\msyh.ttc",
-    "C:\\Windows\\Fonts\\Deng.ttf",
-    "C:\\Windows\\Fonts\\simhei.ttf",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/Supplemental/Songti.ttc",
-};
+    constexpr const char* kUiFontCandidates[] = {
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\Deng.ttf",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Supplemental/Songti.ttc",
+    };
 
 // 等宽字体（日志面板）。与 UI 字体分开加载：日志区 PushFont 使用。
 // 注意：等宽字体不含中文字形，加载后必须把中文字体合并进来（见 load_fonts）。
-constexpr const char* kMonoFontCandidates[] = {
-    "C:\\Windows\\Fonts\\consola.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
-};
+    constexpr const char* kMonoFontCandidates[] = {
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+    };
 
 } // namespace
 
@@ -239,7 +239,7 @@ bool create_app_window(AppWindow& out, const WindowOptions& options)
     // 再留原生标题栏（Win11 约 33px，随 DPI 缩放所以在点口径下近似恒定）+ 8px。
     int win_w = options.width;
     int win_h = options.height;
-    SDL_Rect usable{};
+    SDL_Rect usable { };
     const bool have_usable = SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable);
     if (have_usable && main_scale > 0.0f) {
         const int avail_w = static_cast<int>(static_cast<float>(usable.w) / main_scale) - 40;

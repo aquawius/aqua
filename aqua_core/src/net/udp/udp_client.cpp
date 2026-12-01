@@ -195,9 +195,9 @@ std::expected<void, NetError> UdpClient::start_receive(std::size_t expected_payl
             const bool payload_ok = frame->is_clock_marker()
                 || frame->fragment_count() > 1
                 || (exact_payload
-                    ? frame->payload().size() == expected_payload_bytes
-                    : !frame->payload().empty()
-                        && frame->payload().size() <= expected_payload_bytes);
+                        ? frame->payload().size() == expected_payload_bytes
+                        : !frame->payload().empty()
+                            && frame->payload().size() <= expected_payload_bytes);
             if (!payload_ok) {
                 st->audio_payload_mismatches.fetch_add(1, std::memory_order_relaxed);
                 // 尺寸 mismatch 是配置错误（一旦错则每包都错）：首条即时，

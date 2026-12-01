@@ -22,7 +22,8 @@ namespace {
 class ScopedEnvironment {
 public:
     ScopedEnvironment(const char* name, const std::string& value)
-        : environment_(SDL_GetEnvironment()), name_(name)
+        : environment_(SDL_GetEnvironment())
+        , name_(name)
     {
         if (environment_ == nullptr) {
             return;
@@ -78,7 +79,8 @@ protected:
     {
         std::string error;
         ASSERT_TRUE(aqua::gui::write_settings_atomic(
-            aqua::gui::settings_file_path("aqua-client"), std::string(value), &error)) << error;
+            aqua::gui::settings_file_path("aqua-client"), std::string(value), &error))
+            << error;
     }
 
     void write_capacity(std::string_view value)
@@ -126,7 +128,7 @@ TEST_F(ClientSettingsPersistenceTest, SaveWritesSchemaV1)
 TEST_F(ClientSettingsPersistenceTest, AppearanceRoundTripAndClamp)
 {
     write_text("settings_version=1\ntheme=1\ndensity=2\nrounding=7.5\n"
-        "font_size=20\nframe_rate=3\n");
+               "font_size=20\nframe_rate=3\n");
     aqua::gui::UiState state;
     aqua::gui::load_settings(state);
     EXPECT_EQ(state.appearance.theme, aqua::gui::Theme::Light);
@@ -153,8 +155,8 @@ TEST_F(ClientSettingsPersistenceTest, AppearanceRoundTripAndClamp)
 TEST_F(ClientSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
 {
     const std::string saved = "server_ip=192.0.2.50\npreset=8\n"
-        "playout_concealment=0\nplayout_splice=0\nlog_capacity=9000\n";
-    for (const std::string& version : { std::string {}, std::string("settings_version=0\n"),
+                              "playout_concealment=0\nplayout_splice=0\nlog_capacity=9000\n";
+    for (const std::string& version : { std::string { }, std::string("settings_version=0\n"),
              std::string("settings_version=2\n"), std::string("settings_version=3\n"),
              std::string("settings_version=4\n"), std::string("settings_version=invalid\n") }) {
         write_text(version + saved);

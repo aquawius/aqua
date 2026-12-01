@@ -47,8 +47,7 @@ std::vector<std::byte> pcm_for(std::uint64_t slot)
     auto* samples = reinterpret_cast<float*>(data.data());
     for (std::uint32_t i = 0; i < kF; ++i) {
         const double n = static_cast<double>(slot * kF + i);
-        samples[i] = 0.3f * static_cast<float>(
-            std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
+        samples[i] = 0.3f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
     }
     return data;
 }
@@ -115,12 +114,10 @@ Outcome run_restart(double pause_ms, bool rate_control, bool opus)
     for (std::uint64_t slot = 0; slot < total_slots; ++slot) {
         const auto pcm = pcm_for(slot);
         if (opus) {
-            const AudioFrame frame { .sequence = slot, .frame_count = kF,
-                .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+            const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
             const auto payload = encoder->encode(frame);
             payloads[slot].assign(payload.begin(), payload.end());
-        }
-        else {
+        } else {
             payloads[slot] = pcm;
         }
     }
@@ -264,8 +261,7 @@ TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
 
     for (const std::uint64_t slot : { 0ull, 1ull, 3ull }) {
         const auto pcm = pcm_for(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         std::vector<std::byte> bytes(payload.begin(), payload.end());
         ASSERT_EQ(controller.push(static_cast<std::uint16_t>(slot), 0, 0,
@@ -282,8 +278,7 @@ TEST(PlayoutRestartTest, StallResetsTheConsecutivePlcCounter)
     // 中断期间生产者继续收包 → lead 被推高，重启重锚才会触发（它才负责清零计数）。
     for (std::uint64_t slot = 4; slot < 30; ++slot) {
         const auto pcm = pcm_for(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         std::vector<std::byte> bytes(payload.begin(), payload.end());
         (void)controller.push(static_cast<std::uint16_t>(slot), 0, 0,
@@ -332,7 +327,9 @@ std::uint32_t restart_reanchors_for_buffered_packets(std::uint32_t packets)
     policy.initial_target_ms = 2 * 5; // prefill=2：第一拍真的播出去，playhead=1
     policy.reanchor_after_rejects = 1000;
     auto created = PlayoutController::create(kCapacity, kF, kFrameBytes, std::byte { 0 }, policy);
-    if (!created) { return 0; }
+    if (!created) {
+        return 0;
+    }
     PlayoutController& controller = **created;
     aqua::test::PlayoutTestClock clock(kF, 48000);
     std::vector<std::byte> out(static_cast<std::size_t>(kF) * kFrameBytes);

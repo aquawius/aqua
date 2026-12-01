@@ -60,7 +60,8 @@ private:
     aqua::audio::AudioCaptureInfo info_;
     std::atomic<bool> running_ { false };
     std::atomic<aqua::audio::StreamGeneration> generation_ {
-        aqua::audio::kNoStreamGeneration };
+        aqua::audio::kNoStreamGeneration
+    };
 };
 
 template <typename Pred>

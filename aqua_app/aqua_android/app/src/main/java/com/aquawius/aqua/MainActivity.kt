@@ -230,12 +230,22 @@ class MainActivity : ComponentActivity() {
                                         themeStyle = themeStyle,
                                         onThemeStyleChange = { style ->
                                             themeStyle = style
-                                            prefs.edit { putString(SettingsStore.KEY_THEME_STYLE, style.name) }
+                                            prefs.edit {
+                                                putString(
+                                                    SettingsStore.KEY_THEME_STYLE,
+                                                    style.name
+                                                )
+                                            }
                                         },
                                         themeMode = themeMode,
                                         onThemeModeChange = { mode ->
                                             themeMode = mode
-                                            prefs.edit { putString(SettingsStore.KEY_THEME_MODE, mode.name) }
+                                            prefs.edit {
+                                                putString(
+                                                    SettingsStore.KEY_THEME_MODE,
+                                                    mode.name
+                                                )
+                                            }
                                         },
                                         onAboutClick = { showAbout = true },
                                         modifier = contentModifier,

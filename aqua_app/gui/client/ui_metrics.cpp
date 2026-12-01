@@ -14,7 +14,6 @@
 
 #include <imgui.h>
 
-
 #include <algorithm>
 #include <cfloat>
 #include <cstdarg>
@@ -32,60 +31,60 @@ namespace {
 
 // 全部指标的单一口径表：按 MetricId 的顺序排列（缓冲组 6 + 链路组 6）。
 // 面板卡片、设置→统计的详表、tooltip 都从这里取，改口径只改这一处。
-struct MetricSpec {
-    const char* label;
-    const char* desc;
-};
+    struct MetricSpec {
+        const char* label;
+        const char* desc;
+    };
 
-constexpr MetricSpec kMetricSpecs[kMetricIdCount] = {
-    { "缓冲水位", "lead p50 / 当前 target（1.0 表示 正好压在目标上；用 p50 不跟瞬时抖动）" },
-    { "占用", "lead p50 / target（槽）；「缓冲水位」百分比就是同一比值的百分比形式" },
-    { "领先", "音频领先播放头的毫秒数（lead_ms；槽数在统计页）" },
-    { "目标", "当前 target（自适应驱动，或固定模式的钉住值），毫秒" },
-    { "欠载", "播放头拿不到真实音频的比例（missing frames / pull frames）" },
-    { "重锚/掩盖", "恢复事件（重锚/DropToTarget/Resync）/ 被 PLC 或 fill 顶替的槽数；非零不直接等同于可听中断" },
-    { "网络抖动", "到达抖动的平滑估计（RFC 3550 interarrival，只观测不驱动水位）" },
-    { "缺口率", "接收序列缺口率（乱序与丢包都计入，不叫丢包率）" },
-    { "到达速率", "UDP 收包速率（含音频与 ACK 等；两次快照差值 / 实际间隔，平滑后）" },
-    { "接收量", "本次会话累计收到的 UDP 字节（音频 + ACK 等）" },
-    { "发送量", "本次会话累计发送的心跳字节" },
-    { "乱序/迟到", "乱序到达的包 / 到达太晚已被跳过的包（迟到会直接造成掩盖）" },
-    { "心跳", "链路存活：心跳 ACK 正常 / 连续未回应的次数。原始毫秒数在设置→统计" },
-    { "播放", "本机播放是否在跑（PlaybackManager 状态）。连接正常但播放停了就听不到声音" },
-};
+    constexpr MetricSpec kMetricSpecs[kMetricIdCount] = {
+        { "缓冲水位", "lead p50 / 当前 target（1.0 表示 正好压在目标上；用 p50 不跟瞬时抖动）" },
+        { "占用", "lead p50 / target（槽）；「缓冲水位」百分比就是同一比值的百分比形式" },
+        { "领先", "音频领先播放头的毫秒数（lead_ms；槽数在统计页）" },
+        { "目标", "当前 target（自适应驱动，或固定模式的钉住值），毫秒" },
+        { "欠载", "播放头拿不到真实音频的比例（missing frames / pull frames）" },
+        { "重锚/掩盖", "恢复事件（重锚/DropToTarget/Resync）/ 被 PLC 或 fill 顶替的槽数；非零不直接等同于可听中断" },
+        { "网络抖动", "到达抖动的平滑估计（RFC 3550 interarrival，只观测不驱动水位）" },
+        { "缺口率", "接收序列缺口率（乱序与丢包都计入，不叫丢包率）" },
+        { "到达速率", "UDP 收包速率（含音频与 ACK 等；两次快照差值 / 实际间隔，平滑后）" },
+        { "接收量", "本次会话累计收到的 UDP 字节（音频 + ACK 等）" },
+        { "发送量", "本次会话累计发送的心跳字节" },
+        { "乱序/迟到", "乱序到达的包 / 到达太晚已被跳过的包（迟到会直接造成掩盖）" },
+        { "心跳", "链路存活：心跳 ACK 正常 / 连续未回应的次数。原始毫秒数在设置→统计" },
+        { "播放", "本机播放是否在跑（PlaybackManager 状态）。连接正常但播放停了就听不到声音" },
+    };
 
 // 口径表下标越界保护：enum 与表必须一一对应，编译期已由数组长度保证；
 // 这里只把 id 转下标。
-constexpr int metric_index(MetricId id)
-{
-    return static_cast<int>(id);
-}
+    constexpr int metric_index(MetricId id)
+    {
+        return static_cast<int>(id);
+    }
 
 // 健康色阈值（水位与欠载共用；曲线也用它）。
-ImVec4 underrun_color(double ratio)
-{
-    if (ratio > 0.05) {
-        return semantic_error();
+    ImVec4 underrun_color(double ratio)
+    {
+        if (ratio > 0.05) {
+            return semantic_error();
+        }
+        if (ratio > 0.02) {
+            return semantic_warn();
+        }
+        return ImGui::GetStyleColorVec4(ImGuiCol_Text);
     }
-    if (ratio > 0.02) {
-        return semantic_warn();
-    }
-    return ImGui::GetStyleColorVec4(ImGuiCol_Text);
-}
 
 // 演示模式下 14 个指标的拟真值（水面数据 + 链路数据两套公式拼起来）。
-struct DemoMetrics {
-    double tiles[6]; // water% / lead / target / jitter / gap% / underrun
-    double link[kDemoLinkCount];
-};
+    struct DemoMetrics {
+        double tiles[6]; // water% / lead / target / jitter / gap% / underrun
+        double link[kDemoLinkCount];
+    };
 
-DemoMetrics demo_metrics()
-{
-    DemoMetrics d;
-    fill_demo_tiles(d.tiles);
-    fill_demo_link(d.link);
-    return d;
-}
+    DemoMetrics demo_metrics()
+    {
+        DemoMetrics d;
+        fill_demo_tiles(d.tiles);
+        fill_demo_link(d.link);
+        return d;
+    }
 
 } // namespace
 
@@ -255,10 +254,14 @@ ImVec4 metric_color(const UiState& s, MetricId id)
     if (s.demo) {
         const DemoMetrics demo = demo_metrics();
         switch (id) {
-        case MetricId::WaterPct: return water_color(demo.tiles[0]);
-        case MetricId::Slots:    return water_color(demo.link[1] > 0.0 ? demo.link[0] / demo.link[1] : 0.0);
-        case MetricId::Underrun: return underrun_color(demo.tiles[5]);
-        default:                 return normal;
+        case MetricId::WaterPct:
+            return water_color(demo.tiles[0]);
+        case MetricId::Slots:
+            return water_color(demo.link[1] > 0.0 ? demo.link[0] / demo.link[1] : 0.0);
+        case MetricId::Underrun:
+            return underrun_color(demo.tiles[5]);
+        default:
+            return normal;
         }
     }
 
@@ -277,7 +280,8 @@ ImVec4 metric_color(const UiState& s, MetricId id)
         const std::uint64_t concealed = po.plc_slots + po.fill_slots;
         return (po.reanchor_count > 0 || po.drop_events > 0 || po.resync_events > 0
                    || concealed > 0 || po.plc_fail_slots > 0 || po.decode_fail_slots > 0)
-            ? red : normal;
+            ? red
+            : normal;
     }
     case MetricId::RxRate:
         return (s.session.rx_rate < 1.0) ? red : normal;
@@ -329,8 +333,7 @@ void draw_metric_grid(const UiState& s, const MetricId* ids, int count, int pair
         // 先提交隐形按钮拿 hover（tooltip 用），再用 draw list 精确落字。
         ImGui::SetCursorScreenPos(ImVec2(pair_x, row_top));
         ImGui::PushID(i);
-        ImGui::InvisibleButton("##metric", ImVec2(std::max(pair_w - right_gap, 1.0f),
-            ImGui::GetTextLineHeight()));
+        ImGui::InvisibleButton("##metric", ImVec2(std::max(pair_w - right_gap, 1.0f), ImGui::GetTextLineHeight()));
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", metric_desc(ids[i]));
         }
@@ -387,109 +390,159 @@ void draw_stats_tab(const UiState& s)
     const auto runtime_state_text = [](aqua::runtime::RuntimeState state) -> const char* {
         using aqua::runtime::RuntimeState;
         switch (state) {
-        case RuntimeState::Created:  return "已创建";
-        case RuntimeState::Starting: return "启动中";
-        case RuntimeState::Running:  return "运行中";
-        case RuntimeState::Degraded: return "已降级";
-        case RuntimeState::Stopping: return "停止中";
-        case RuntimeState::Stopped:  return "已停止";
+        case RuntimeState::Created:
+            return "已创建";
+        case RuntimeState::Starting:
+            return "启动中";
+        case RuntimeState::Running:
+            return "运行中";
+        case RuntimeState::Degraded:
+            return "已降级";
+        case RuntimeState::Stopping:
+            return "停止中";
+        case RuntimeState::Stopped:
+            return "已停止";
         }
         return "未知";
     };
     const auto playback_state_text = [](aqua::audio::PlaybackState state) -> const char* {
         using aqua::audio::PlaybackState;
         switch (state) {
-        case PlaybackState::Inactive:  return "未启动";
-        case PlaybackState::Starting:  return "启动中";
-        case PlaybackState::Running:   return "运行中";
-        case PlaybackState::Switching: return "切换中";
-        case PlaybackState::Fatal:     return "终态失败";
+        case PlaybackState::Inactive:
+            return "未启动";
+        case PlaybackState::Starting:
+            return "启动中";
+        case PlaybackState::Running:
+            return "运行中";
+        case PlaybackState::Switching:
+            return "切换中";
+        case PlaybackState::Fatal:
+            return "终态失败";
         }
         return "未知";
     };
     const auto playout_state_text = [](std::uint32_t state) -> const char* {
         switch (static_cast<aqua::audio::PlayoutState>(state)) {
-        case aqua::audio::PlayoutState::Prebuffer:     return "预缓冲";
-        case aqua::audio::PlayoutState::Content:       return "常规播放";
-        case aqua::audio::PlayoutState::Conceal:       return "掩盖中";
-        case aqua::audio::PlayoutState::Starved:       return "无内容";
-        case aqua::audio::PlayoutState::SourceSilence: return "源静默";
-        case aqua::audio::PlayoutState::DropToTarget:  return "降档";
-        case aqua::audio::PlayoutState::Resync:        return "重同步";
+        case aqua::audio::PlayoutState::Prebuffer:
+            return "预缓冲";
+        case aqua::audio::PlayoutState::Content:
+            return "常规播放";
+        case aqua::audio::PlayoutState::Conceal:
+            return "掩盖中";
+        case aqua::audio::PlayoutState::Starved:
+            return "无内容";
+        case aqua::audio::PlayoutState::SourceSilence:
+            return "源静默";
+        case aqua::audio::PlayoutState::DropToTarget:
+            return "降档";
+        case aqua::audio::PlayoutState::Resync:
+            return "重同步";
         }
         return "未知";
     };
     const auto route_text = [](aqua::audio::RouteIntentOwner owner) -> const char* {
         switch (owner) {
-        case aqua::audio::RouteIntentOwner::None:        return "跟随系统";
-        case aqua::audio::RouteIntentOwner::Application: return "应用钉住";
-        case aqua::audio::RouteIntentOwner::User:        return "用户钉住";
+        case aqua::audio::RouteIntentOwner::None:
+            return "跟随系统";
+        case aqua::audio::RouteIntentOwner::Application:
+            return "应用钉住";
+        case aqua::audio::RouteIntentOwner::User:
+            return "用户钉住";
         }
         return "未知";
     };
     const auto switch_outcome_text = [](aqua::audio::SwitchOutcome outcome) -> const char* {
         switch (outcome) {
-        case aqua::audio::SwitchOutcome::None:             return "未切换";
-        case aqua::audio::SwitchOutcome::Switched:         return "已切换";
-        case aqua::audio::SwitchOutcome::RolledBack:       return "已回滚";
-        case aqua::audio::SwitchOutcome::FellBackToSystem: return "降级到系统默认";
-        case aqua::audio::SwitchOutcome::Fatal:            return "终态失败";
-        case aqua::audio::SwitchOutcome::RetryPending:     return "回滚重试挂起";
+        case aqua::audio::SwitchOutcome::None:
+            return "未切换";
+        case aqua::audio::SwitchOutcome::Switched:
+            return "已切换";
+        case aqua::audio::SwitchOutcome::RolledBack:
+            return "已回滚";
+        case aqua::audio::SwitchOutcome::FellBackToSystem:
+            return "降级到系统默认";
+        case aqua::audio::SwitchOutcome::Fatal:
+            return "终态失败";
+        case aqua::audio::SwitchOutcome::RetryPending:
+            return "回滚重试挂起";
         }
         return "未知";
     };
     const auto drop_reason_text = [](std::uint32_t reason) -> const char* {
         switch (static_cast<aqua::audio::DropReason>(reason)) {
-        case aqua::audio::DropReason::None:            return "无";
-        case aqua::audio::DropReason::HighWater:       return "高水位";
-        case aqua::audio::DropReason::StarvedOow:      return "越窗";
-        case aqua::audio::DropReason::StarvedStuck:    return "卡死";
-        case aqua::audio::DropReason::HoldTimeout:     return "hold 超时";
-        case aqua::audio::DropReason::ForwardReanchor: return "前向重锚";
+        case aqua::audio::DropReason::None:
+            return "无";
+        case aqua::audio::DropReason::HighWater:
+            return "高水位";
+        case aqua::audio::DropReason::StarvedOow:
+            return "越窗";
+        case aqua::audio::DropReason::StarvedStuck:
+            return "卡死";
+        case aqua::audio::DropReason::HoldTimeout:
+            return "hold 超时";
+        case aqua::audio::DropReason::ForwardReanchor:
+            return "前向重锚";
         }
         return "未知";
     };
     const auto reanchor_reason_text = [](std::int32_t reason) -> const char* {
         switch (static_cast<aqua::audio::PlayoutReanchorReason>(reason)) {
-        case aqua::audio::PlayoutReanchorReason::None:              return "无";
-        case aqua::audio::PlayoutReanchorReason::OutOfWindowBurst:  return "越窗突发";
-        case aqua::audio::PlayoutReanchorReason::TimestampJump:     return "时间戳跳变";
-        case aqua::audio::PlayoutReanchorReason::LateBurst:         return "迟到突发";
+        case aqua::audio::PlayoutReanchorReason::None:
+            return "无";
+        case aqua::audio::PlayoutReanchorReason::OutOfWindowBurst:
+            return "越窗突发";
+        case aqua::audio::PlayoutReanchorReason::TimestampJump:
+            return "时间戳跳变";
+        case aqua::audio::PlayoutReanchorReason::LateBurst:
+            return "迟到突发";
         }
         return "未知";
     };
     const auto gap_cause_text = [](std::int32_t cause) -> const char* {
         switch (static_cast<aqua::audio::GapCause>(cause)) {
-        case aqua::audio::GapCause::Source:  return "源断档";
-        case aqua::audio::GapCause::Network: return "网络";
+        case aqua::audio::GapCause::Source:
+            return "源断档";
+        case aqua::audio::GapCause::Network:
+            return "网络";
         case aqua::audio::GapCause::Unknown:
-        default:                             return "未知";
+        default:
+            return "未知";
         }
     };
     const auto rate_state_text = [](std::uint32_t state) -> const char* {
         switch (static_cast<aqua::audio::RateLoopState>(state)) {
-        case aqua::audio::RateLoopState::Freeze: return "冻结";
-        case aqua::audio::RateLoopState::Reset:  return "复位";
+        case aqua::audio::RateLoopState::Freeze:
+            return "冻结";
+        case aqua::audio::RateLoopState::Reset:
+            return "复位";
         case aqua::audio::RateLoopState::Normal:
-        default:                                 return "正常";
+        default:
+            return "正常";
         }
     };
     const auto stream_backend_text = [](aqua::audio::AudioStreamInfo::Backend backend) -> const char* {
         using aqua::audio::AudioStreamInfo;
         switch (backend) {
-        case AudioStreamInfo::Backend::AAudio: return "AAudio";
-        case AudioStreamInfo::Backend::Wasapi: return "WASAPI";
+        case AudioStreamInfo::Backend::AAudio:
+            return "AAudio";
+        case AudioStreamInfo::Backend::Wasapi:
+            return "WASAPI";
         case AudioStreamInfo::Backend::None:
-        default:                               return "未运行";
+        default:
+            return "未运行";
         }
     };
     const auto performance_text = [](std::int32_t mode) -> const char* {
         using aqua::audio::AudioStreamInfo;
         switch (mode) {
-        case AudioStreamInfo::kPerformanceLowLatency:  return "低延迟";
-        case AudioStreamInfo::kPerformancePowerSaving: return "省电";
-        case AudioStreamInfo::kPerformanceNone:        return "无";
-        default:                                       return "-";
+        case AudioStreamInfo::kPerformanceLowLatency:
+            return "低延迟";
+        case AudioStreamInfo::kPerformancePowerSaving:
+            return "省电";
+        case AudioStreamInfo::kPerformanceNone:
+            return "无";
+        default:
+            return "-";
         }
     };
     const auto remote_packet_ms = [&d]() -> double {
@@ -514,10 +567,8 @@ void draw_stats_tab(const UiState& s)
         if (begin_stat_table("##stats_format")) {
             // 运行时状态（对称 server 同序）。
             stat_row(s, "运行时", text(std::string(runtime_state_text(d.state))));
-            stat_row(s, "音频错误", text(std::string(aqua::audio::audio_error_name(
-                d.switch_result.last_error))));
-            stat_row(s, "诊断格式", text(format_printf("%d",
-                aqua::diagnostics::ClientDiagnosticsSnapshot::kDiagFormat)));
+            stat_row(s, "音频错误", text(std::string(aqua::audio::audio_error_name(d.switch_result.last_error))));
+            stat_row(s, "诊断格式", text(format_printf("%d", aqua::diagnostics::ClientDiagnosticsSnapshot::kDiagFormat)));
             stat_row(s, "播放运行", text(std::string(d.playback_running ? "是" : "否")));
             stat_row(s, "播放状态", text(std::string(playback_state_text(d.playback_state))));
             // 格式六元组：一行一指标。
@@ -526,8 +577,7 @@ void draw_stats_tab(const UiState& s)
             stat_row(s, "声道", text(has_fmt ? format_channels(ch) : "-"));
             stat_row(s, "编码输入", text(has_fmt ? encoding : "-"));
             stat_row(s, "码率", text((has_fmt && kbps > 0) ? format_printf("%d kbps", kbps) : "-"));
-            stat_row(s, "每包时长", text((has_fmt && packet_ms > 0.0)
-                ? format_ms(packet_ms) : "-"));
+            stat_row(s, "每包时长", text((has_fmt && packet_ms > 0.0) ? format_ms(packet_ms) : "-"));
             ImGui::EndTable();
         }
         ImGui::TextDisabled("由服务端在握手时下发，整场不变；改服务端配置后需重新连接。");
@@ -546,14 +596,9 @@ void draw_stats_tab(const UiState& s)
     // ---- 会话（对称 server 的「会话」段：一行一指标）----
     ImGui::SeparatorText("会话");
     if (begin_stat_table("##stats_session")) {
-        stat_row(s, "会话号", text(s.session.session_id != 0
-                ? format_printf("0x%08X", static_cast<unsigned>(s.session.session_id))
-                : std::string()));
+        stat_row(s, "会话号", text(s.session.session_id != 0 ? format_printf("0x%08X", static_cast<unsigned>(s.session.session_id)) : std::string()));
         // 流号与 SSRC 同属一条流的身份，强相关放一行。
-        stat_row(s, "流 / SSRC", text(s.session.stream_id != 0
-                ? format_printf("#%u / 0x%08X", s.session.stream_id,
-                      static_cast<unsigned>(s.session.ssrc))
-                : std::string()));
+        stat_row(s, "流 / SSRC", text(s.session.stream_id != 0 ? format_printf("#%u / 0x%08X", s.session.stream_id, static_cast<unsigned>(s.session.ssrc)) : std::string()));
         stat_row(s, "数据面", text(s.session.data_plane));
         stat_row(s, "路由", text(std::string(route_text(d.route_mode))));
         const std::string requested = d.requested_device_id.value();
@@ -562,40 +607,24 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "实际设备", text(actual.empty() ? std::string("-") : actual));
         stat_row(s, "切换序号", text(format_printf("%u", d.switch_seq)));
         // 最近切换：结果 + 原因 + 耗时是一笔事务的三个面，强相关放一行。
-        stat_row(s, "最近切换", text(d.switch_result.outcome
-                == aqua::audio::SwitchOutcome::None
-            ? std::string("尚无")
-            : format_printf("%s / %s / %u ms",
-                  switch_outcome_text(d.switch_result.outcome),
-                  aqua::audio::audio_error_name(d.switch_result.last_error),
-                  d.switch_result.duration_ms)));
+        stat_row(s, "最近切换", text(d.switch_result.outcome == aqua::audio::SwitchOutcome::None ? std::string("尚无") : format_printf("%s / %s / %u ms", switch_outcome_text(d.switch_result.outcome), aqua::audio::audio_error_name(d.switch_result.last_error), d.switch_result.duration_ms)));
         // 请求参数：codec / 打包 / Opus 码率是一次请求的三个面，强相关放一行。
         const char* request_codec = s.request_codec_index == 1 ? "PCM"
-            : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
+                                                               : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
         const std::string request_packet = s.request_packet_ms > 0.0
             ? format_ms(s.request_packet_ms)
             : std::string("自动");
         const std::string request_opus = s.request_opus_kbps > 0
             ? std::to_string(s.request_opus_kbps) + " kbps"
             : std::string("自动");
-        stat_row(s, "请求", text(format_printf("%s / 打包 %s / Opus %s",
-            request_codec, request_packet.c_str(), request_opus.c_str())));
+        stat_row(s, "请求", text(format_printf("%s / 打包 %s / Opus %s", request_codec, request_packet.c_str(), request_opus.c_str())));
         // 远端格式：一行一指标（与上面的格式六元组同构）。
         const bool has_remote = d.remote.sample_rate > 0;
-        stat_row(s, "远端编码", text(has_remote
-                ? std::string(encoding_display_name(static_cast<aqua::audio::AudioEncoding>(d.remote.encoding)))
-                : std::string("-")));
-        stat_row(s, "远端采样率", text(has_remote
-                ? format_sample_rate(static_cast<int>(d.remote.sample_rate))
-                : std::string("-")));
-        stat_row(s, "远端声道", text(has_remote
-                ? format_channels(static_cast<int>(d.remote.channels))
-                : std::string("-")));
-        stat_row(s, "远端码率", text(has_remote && d.remote.bitrate_kbps > 0
-                ? format_printf("%u kbps", d.remote.bitrate_kbps)
-                : std::string("-")));
-        stat_row(s, "远端每包", text(has_remote ? format_ms(remote_packet_ms())
-                : std::string("-")));
+        stat_row(s, "远端编码", text(has_remote ? std::string(encoding_display_name(static_cast<aqua::audio::AudioEncoding>(d.remote.encoding))) : std::string("-")));
+        stat_row(s, "远端采样率", text(has_remote ? format_sample_rate(static_cast<int>(d.remote.sample_rate)) : std::string("-")));
+        stat_row(s, "远端声道", text(has_remote ? format_channels(static_cast<int>(d.remote.channels)) : std::string("-")));
+        stat_row(s, "远端码率", text(has_remote && d.remote.bitrate_kbps > 0 ? format_printf("%u kbps", d.remote.bitrate_kbps) : std::string("-")));
+        stat_row(s, "远端每包", text(has_remote ? format_ms(remote_packet_ms()) : std::string("-")));
         ImGui::EndTable();
     }
     // ---- 网络（对称 server 的「网络」段：一行一指标，传输计数顺序两端一致）----
@@ -614,72 +643,50 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "入队失败", text(format_printf("%llu", u64(t.tx_enqueue_failures))));
         stat_row(s, "发送队列深度", text(format_printf("%zu", t.tx_queue_depth)));
         // 接收退避：两个量强相关（退避阶梯的控制变量 + 最近一次错误码）。
-        stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
-            d.net_ex.rx_consecutive_errors, d.net_ex.rx_last_error_code)));
+        stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d", d.net_ex.rx_consecutive_errors, d.net_ex.rx_last_error_code)));
         // 心跳（客户端是发送方：建连 + 稳态探活）。
         stat_row(s, "心跳 ACK", text(format_printf("%llu", u64(d.net.heartbeat_ack_count))));
         stat_row(s, "连续 miss", text(format_printf("%u", d.net.heartbeat_ack_misses)));
-        stat_row(s, "距上次 ACK", text(format_printf("%lld ms",
-            static_cast<long long>(d.net.heartbeat_ack_age_ms))));
+        stat_row(s, "距上次 ACK", text(format_printf("%lld ms", static_cast<long long>(d.net.heartbeat_ack_age_ms))));
         stat_row(s, "心跳失败", text(std::string(d.net.heartbeat_failed ? "是" : "否")));
-        stat_row(s, "握手发送", text(format_printf("%llu",
-            u64(d.net.heartbeat_handshake_send_attempts))));
-        stat_row(s, "miss 事件", text(format_printf("%llu",
-            u64(d.net.heartbeat_ack_miss_events))));
+        stat_row(s, "握手发送", text(format_printf("%llu", u64(d.net.heartbeat_handshake_send_attempts))));
+        stat_row(s, "miss 事件", text(format_printf("%llu", u64(d.net.heartbeat_ack_miss_events))));
         // datagram 分类。
         stat_row(s, "音频帧", text(format_printf("%llu", u64(d.net.audio_frames_accepted))));
-        stat_row(s, "缺口事件", text(format_printf("%llu",
-            u64(d.net.rx_audio_sequence_gap_events))));
-        stat_row(s, "缺帧", text(format_printf("%llu",
-            u64(d.net.rx_audio_sequence_missing_frames))));
+        stat_row(s, "缺口事件", text(format_printf("%llu", u64(d.net.rx_audio_sequence_gap_events))));
+        stat_row(s, "缺帧", text(format_printf("%llu", u64(d.net.rx_audio_sequence_missing_frames))));
         stat_row(s, "格式错误", text(format_printf("%llu", u64(d.net.malformed_datagrams))));
-        stat_row(s, "未知发送者", text(format_printf("%llu",
-            u64(d.net.unexpected_sender_datagrams))));
+        stat_row(s, "未知发送者", text(format_printf("%llu", u64(d.net.unexpected_sender_datagrams))));
         stat_row(s, "错会话 ACK", text(format_printf("%llu", u64(d.net.wrong_session_acks))));
-        stat_row(s, "载荷不符", text(format_printf("%llu",
-            u64(d.net.audio_payload_mismatches))));
+        stat_row(s, "载荷不符", text(format_printf("%llu", u64(d.net.audio_payload_mismatches))));
         stat_row(s, "非音频", text(format_printf("%llu", u64(d.net.non_audio_datagrams))));
         // estimator（纯观测）。
         stat_row(s, "est 包", text(format_printf("%llu", u64(d.net_ex.estimator_packets))));
         stat_row(s, "est 缺口", text(format_printf("%llu", u64(d.net_ex.estimator_gap_events))));
-        stat_row(s, "est 缺包", text(format_printf("%llu",
-            u64(d.net_ex.estimator_missing_packets))));
-        stat_row(s, "est 时间线跳变", text(format_printf("%llu",
-            u64(d.net_ex.estimator_timeline_gap_events))));
-        stat_row(s, "est 跳帧", text(format_printf("%llu",
-            u64(d.net_ex.estimator_timeline_gap_packets))));
+        stat_row(s, "est 缺包", text(format_printf("%llu", u64(d.net_ex.estimator_missing_packets))));
+        stat_row(s, "est 时间线跳变", text(format_printf("%llu", u64(d.net_ex.estimator_timeline_gap_events))));
+        stat_row(s, "est 跳帧", text(format_printf("%llu", u64(d.net_ex.estimator_timeline_gap_packets))));
         stat_row(s, "est jitter", text(format_ms(d.net.estimator_jitter_ms)));
         stat_row(s, "est base delay", text(format_ms(d.net.estimator_base_delay_ms)));
         stat_row(s, "est transit", text(format_ms(d.net.estimator_transit_ms)));
         stat_row(s, "est transit level", text(format_ms(d.net.estimator_transit_level_ms)));
-        stat_row(s, "est 台阶事件", text(format_printf("%llu",
-            u64(d.net.estimator_transit_step_events))));
+        stat_row(s, "est 台阶事件", text(format_printf("%llu", u64(d.net.estimator_transit_step_events))));
         stat_row(s, "est 最近台阶", text(format_ms(d.net.estimator_last_transit_step_ms)));
         stat_row(s, "乱序", text(format_printf("%llu", u64(d.net.estimator_reordered_packets))));
         stat_row(s, "重复", text(format_printf("%llu", u64(d.net.estimator_duplicate_packets))));
         stat_row(s, "迟到", text(format_printf("%llu", u64(d.net.estimator_late_packets))));
         // marker。
-        stat_row(s, "marker 收到", text(format_printf("%llu",
-            u64(d.net_ex.markers_received))));
-        stat_row(s, "marker 记录", text(format_printf("%llu",
-            u64(d.net_ex.estimator_markers_noted))));
-        stat_row(s, "marker 确认跳变", text(format_printf("%llu",
-            u64(d.net_ex.estimator_marker_confirmed_skips))));
-        stat_row(s, "marker 仅启发式", text(format_printf("%llu",
-            u64(d.net_ex.estimator_marker_heuristic_only_skips))));
-        stat_row(s, "marker 仅 marker", text(format_printf("%llu",
-            u64(d.net_ex.estimator_marker_only_skips))));
+        stat_row(s, "marker 收到", text(format_printf("%llu", u64(d.net_ex.markers_received))));
+        stat_row(s, "marker 记录", text(format_printf("%llu", u64(d.net_ex.estimator_markers_noted))));
+        stat_row(s, "marker 确认跳变", text(format_printf("%llu", u64(d.net_ex.estimator_marker_confirmed_skips))));
+        stat_row(s, "marker 仅启发式", text(format_printf("%llu", u64(d.net_ex.estimator_marker_heuristic_only_skips))));
+        stat_row(s, "marker 仅 marker", text(format_printf("%llu", u64(d.net_ex.estimator_marker_only_skips))));
         // loss 分账。
-        stat_row(s, "纯丢", text(format_printf("%llu",
-            u64(d.net_ex.estimator_loss_pure_events))));
-        stat_row(s, "早到", text(format_printf("%llu",
-            u64(d.net_ex.estimator_loss_early_events))));
-        stat_row(s, "迟到丢失", text(format_printf("%llu",
-            u64(d.net_ex.estimator_loss_delay_events))));
+        stat_row(s, "纯丢", text(format_printf("%llu", u64(d.net_ex.estimator_loss_pure_events))));
+        stat_row(s, "早到", text(format_printf("%llu", u64(d.net_ex.estimator_loss_early_events))));
+        stat_row(s, "迟到丢失", text(format_printf("%llu", u64(d.net_ex.estimator_loss_delay_events))));
         // 对端。
-        stat_row(s, "对端", text(d.net_ex.learned_peer_endpoint.empty()
-                ? std::string("-")
-                : d.net_ex.learned_peer_endpoint));
+        stat_row(s, "对端", text(d.net_ex.learned_peer_endpoint.empty() ? std::string("-") : d.net_ex.learned_peer_endpoint));
         stat_row(s, "IP 族", text(format_printf("%d", d.net_ex.udp_family)));
         stat_row(s, "base 已定", text(std::string(d.net_ex.estimator_base_set ? "是" : "否")));
         ImGui::EndTable();
@@ -695,8 +702,8 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "epoch", text(format_printf("%llu", u64(po.epoch))));
         // 策略开关。
         const char* rate_state = s.demo ? (s.playout_rate_control ? "开" : "关")
-            : (s.session.rate_control_active ? "开"
-                : (s.playout_rate_control ? "关（编码不支持）" : "关"));
+                                        : (s.session.rate_control_active ? "开"
+                                                                         : (s.playout_rate_control ? "关（编码不支持）" : "关"));
         stat_row(s, "速率控制", text(std::string(rate_state)));
         stat_row(s, "掩盖", text(std::string(s.playout_concealment ? "开" : "关")));
         stat_row(s, "拼接", text(std::string(s.playout_splice ? "开" : "关")));
@@ -706,17 +713,14 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "容量时长", text(format_ms(po.capacity_slots * po.packet_ms)));
         stat_row(s, "每槽", text(format_ms(po.packet_ms)));
         // 前沿：frontier 与 media_frontier 是同一前沿的两种口径，强相关放一行。
-        stat_row(s, "前沿", text(format_printf("%llu / media %llu",
-            u64(po.frontier), u64(po.media_frontier))));
+        stat_row(s, "前沿", text(format_printf("%llu / media %llu", u64(po.frontier), u64(po.media_frontier))));
         // lead：槽/毫秒是同一量的两种单位，强相关放一行；p50/p99/超双目标各一行。
-        stat_row(s, "lead", text(format_printf("%u 槽 / %.2f ms",
-            po.lead_slots, po.lead_ms)));
+        stat_row(s, "lead", text(format_printf("%u 槽 / %.2f ms", po.lead_slots, po.lead_ms)));
         stat_row(s, "lead p50", text(format_ms(po.lead_p50_ms)));
         stat_row(s, "lead p99", text(format_ms(po.lead_p99_ms)));
         stat_row(s, "超双目标", text(format_printf("%llu", u64(po.lead_over_double_target))));
         // target：槽/毫秒同一量两种单位。
-        stat_row(s, "target", text(format_printf("%u 槽 / %.2f ms",
-            po.target_slots, po.target_ms)));
+        stat_row(s, "target", text(format_printf("%u 槽 / %.2f ms", po.target_slots, po.target_ms)));
         stat_row(s, "初始 target", text(format_ms(po.init_target_ms)));
         stat_row(s, "target 变更", text(format_printf("%llu", u64(po.target_changes))));
         // 开播。
@@ -745,15 +749,12 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "gap p99", text(format_ms(po.arrival_gap_p99_ms)));
         // 锁死几何。
         stat_row(s, "play_floor", text(format_printf("%llu", u64(po.play_floor_slot))));
-        stat_row(s, "arrival ahead", text(format_printf("%lld",
-            static_cast<long long>(po.arrival_ahead_slots))));
+        stat_row(s, "arrival ahead", text(format_printf("%lld", static_cast<long long>(po.arrival_ahead_slots))));
         stat_row(s, "连续 OOW", text(format_printf("%u", po.consecutive_oow)));
         stat_row(s, "T_max", text(format_printf("%u 槽", po.max_target_slots)));
         stat_row(s, "headroom", text(format_printf("%u 槽", po.target_headroom_slots)));
         // 最近 Drop：一笔事务的四个面，强相关放一行。
-        stat_row(s, "最近 Drop", text(format_printf("%s / T %u 槽 / gen %llu / lead %u 槽",
-            drop_reason_text(po.last_drop_reason), po.last_drop_target_slots,
-            u64(po.last_drop_target_gen), po.last_drop_lead_slots)));
+        stat_row(s, "最近 Drop", text(format_printf("%s / T %u 槽 / gen %llu / lead %u 槽", drop_reason_text(po.last_drop_reason), po.last_drop_target_slots, u64(po.last_drop_target_gen), po.last_drop_lead_slots)));
         // 延迟。
         stat_row(s, "播放年龄", text(format_ms(po.playout_age_ms)));
         stat_row(s, "年龄 p99", text(format_ms(po.playout_age_p99_ms)));
@@ -787,8 +788,7 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "resync 次数", text(format_printf("%llu", u64(po.resync_events))));
         // 观测。
         stat_row(s, "rate 饱和", text(format_printf("%llu", u64(po.obs_rate_saturated))));
-        stat_row(s, "late deficit", text(format_printf("%lld",
-            static_cast<long long>(po.obs_late_deficit))));
+        stat_row(s, "late deficit", text(format_printf("%lld", static_cast<long long>(po.obs_late_deficit))));
         stat_row(s, "target 代次", text(format_printf("%llu", u64(po.target_generation))));
         stat_row(s, "rate 状态", text(std::string(rate_state_text(po.rate_state))));
         stat_row(s, "已饱和", text(std::string(po.rate_saturated ? "是" : "否")));
@@ -807,20 +807,16 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "播放头媒体", text(format_printf("%llu", u64(sc.playhead_media))));
         stat_row(s, "marker 媒体", text(format_printf("%llu", u64(sc.marker_media))));
         stat_row(s, "loss 事件", text(format_printf("%llu", u64(sc.loss_events))));
-        stat_row(s, "late deficit", text(format_printf("%lld",
-            static_cast<long long>(sc.late_deficit))));
+        stat_row(s, "late deficit", text(format_printf("%lld", static_cast<long long>(sc.late_deficit))));
         ImGui::EndTable();
     }
     // ---- 决策（client 独有）----
     ImGui::SeparatorText("决策");
     if (begin_stat_table("##stats_decision")) {
         const auto& pd = d.playout_decision;
-        stat_row(s, "模式", text(pd.adaptive
-                ? std::string("自适应")
-                : format_printf("固定 %.2f ms", pd.fixed_target_ms)));
+        stat_row(s, "模式", text(pd.adaptive ? std::string("自适应") : format_printf("固定 %.2f ms", pd.fixed_target_ms)));
         // 几何地板：槽/毫秒同一量两种单位，强相关放一行。
-        stat_row(s, "几何地板", text(format_printf("%u 槽 / %.1f ms",
-            pd.geometric_floor_slots, pd.geometric_floor_slots * d.playout.packet_ms)));
+        stat_row(s, "几何地板", text(format_printf("%u 槽 / %.1f ms", pd.geometric_floor_slots, pd.geometric_floor_slots * d.playout.packet_ms)));
         stat_row(s, "尾部 p99", text(format_ms(pd.tail_p99_ms)));
         stat_row(s, "尾部样本", text(format_printf("%llu", u64(pd.tail_samples))));
         stat_row(s, "stall 次数", text(format_printf("%llu", u64(pd.stall_events))));
@@ -844,10 +840,8 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "catchup 最大", text(format_printf("%u", pe.catchup_frames_max)));
         stat_row(s, "回调请求帧", text(format_printf("%u", pe.callback_frames)));
         stat_row(s, "系统改采样率", text(std::string(pe.sample_rate_adjusted ? "是" : "否")));
-        stat_row(s, "回调耗时", text(format_printf("%.1f µs",
-            static_cast<double>(pe.callback_cost_ns) / 1000.0)));
-        stat_row(s, "回调耗时最大", text(format_printf("%.1f µs",
-            static_cast<double>(pe.callback_cost_max_ns) / 1000.0)));
+        stat_row(s, "回调耗时", text(format_printf("%.1f µs", static_cast<double>(pe.callback_cost_ns) / 1000.0)));
+        stat_row(s, "回调耗时最大", text(format_printf("%.1f µs", static_cast<double>(pe.callback_cost_max_ns) / 1000.0)));
         stat_row(s, "回调超时", text(format_printf("%llu", u64(pe.callback_overruns))));
         ImGui::EndTable();
     }
@@ -865,15 +859,11 @@ void draw_stats_tab(const UiState& s)
         stat_row(s, "缓冲大小", text(format_printf("%u 帧", st.buffer_size_frames)));
         stat_row(s, "输出压帧", text(format_printf("%u 帧", st.output_buffering_frames)));
         // 引擎周期：五个几何值是同一配置面，强相关放一行。
-        stat_row(s, "引擎周期", text(format_printf("选定 %u / 默认 %u / 基本 %u / 最小 %u / 最大 %u",
-            ex.engine_period_frames, ex.engine_period_default_frames,
-            ex.engine_period_fundamental_frames, ex.engine_period_min_frames,
-            ex.engine_period_max_frames)));
+        stat_row(s, "引擎周期", text(format_printf("选定 %u / 默认 %u / 基本 %u / 最小 %u / 最大 %u", ex.engine_period_frames, ex.engine_period_default_frames, ex.engine_period_fundamental_frames, ex.engine_period_min_frames, ex.engine_period_max_frames)));
         stat_row(s, "引擎重采样", text(std::string(ex.engine_resampling ? "是" : "否")));
         stat_row(s, "mix 采样率", text(format_printf("%u Hz", ex.mix_sample_rate)));
         stat_row(s, "mix 声道", text(format_printf("%u", ex.mix_channels)));
-        stat_row(s, "端点延迟", text(format_printf("%.1f µs",
-            static_cast<double>(ex.endpoint_latency_ns) / 1000.0)));
+        stat_row(s, "端点延迟", text(format_printf("%.1f µs", static_cast<double>(ex.endpoint_latency_ns) / 1000.0)));
         stat_row(s, "时钟位置", text(format_printf("%llu", u64(ex.clock_position_ticks))));
         stat_row(s, "时钟频率", text(format_printf("%llu Hz", u64(ex.clock_frequency_hz))));
         stat_row(s, "回调次数", text(format_printf("%llu", u64(st.callback_count))));
@@ -923,9 +913,7 @@ void draw_stats_tab(const UiState& s)
                     stage.known ? format_ms(stage.ms) : std::string("未埋点"));
             }
             stat_row(s, "各段之和", format_ms(d.ledger.sum_ms()));
-            stat_row(s, "总延迟", d.ledger.total_measured()
-                    ? format_ms(d.ledger.total_ms())
-                    : format_ms(d.ledger.sum_ms()) + "（无独立测量，等于各段之和）");
+            stat_row(s, "总延迟", d.ledger.total_measured() ? format_ms(d.ledger.total_ms()) : format_ms(d.ledger.sum_ms()) + "（无独立测量，等于各段之和）");
             stat_row(s, "未归因", format_ms(d.ledger.unaccounted_ms()));
         }
         ImGui::EndTable();
@@ -934,6 +922,5 @@ void draw_stats_tab(const UiState& s)
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
     ImGui::TextDisabled("字段口径与 CLI / Android / C API 一致（同一份 ClientDiagnosticsSnapshot）。");
 }
-
 
 } // namespace aqua::gui

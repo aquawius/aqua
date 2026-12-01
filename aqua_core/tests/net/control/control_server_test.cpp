@@ -797,7 +797,8 @@ TEST(ControlServerTest, StartFailureLogsUtf8Error)
     const auto suffix = std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count());
     const auto path = (std::filesystem::current_path()
-        / ("aqua_control_server_encoding_" + suffix + ".log")).string();
+        / ("aqua_control_server_encoding_" + suffix + ".log"))
+                          .string();
     std::error_code cleanup_ec;
     std::filesystem::remove(path, cleanup_ec);
 
@@ -992,7 +993,8 @@ TEST(ControlServerTest, AnotherCodecWithoutDurationGetsThatCodecsDefaultDuration
     EXPECT_EQ(ack.packet_us, 5000u);
     ASSERT_EQ(fixture.streams->size(), 1u);
     EXPECT_EQ(fixture.streams->snapshot().front().key.opus_bitrate_kbps,
-        aqua::config::DEFAULT_OPUS_BITRATE_KBPS) << "Opus 默认码率来自 aqua::config";
+        aqua::config::DEFAULT_OPUS_BITRATE_KBPS)
+        << "Opus 默认码率来自 aqua::config";
 }
 
 // 与会话同 codec、未表态时长：必须沿用**会话实际时长**（会话可能被显式 F 覆盖），
@@ -1213,7 +1215,7 @@ TEST(ControlServerTest, UnknownFrameDoesNotCancelHandshakeTimeout)
 
     Probe probe(fixture.server->bound_port(), false);
     ASSERT_TRUE(probe.connected());
-    const auto unknown = net::make_frame(static_cast<net::MessageType>(0x7F), {});
+    const auto unknown = net::make_frame(static_cast<net::MessageType>(0x7F), { });
     ASSERT_TRUE(probe.send_raw(unknown));
     ASSERT_FALSE(probe.receive().empty()) << "未知消息必须先收到明确错误";
 

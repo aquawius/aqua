@@ -76,8 +76,8 @@ struct Fixture {
 class CapturedLog {
 public:
     CapturedLog()
-        : sink_(std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_)),
-          previous_(spdlog::default_logger())
+        : sink_(std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_))
+        , previous_(spdlog::default_logger())
     {
         auto logger = std::make_shared<spdlog::logger>("control-client-test", sink_);
         logger->set_level(spdlog::level::trace);

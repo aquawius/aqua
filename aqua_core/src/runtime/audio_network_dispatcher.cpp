@@ -36,162 +36,162 @@ namespace aqua::runtime {
 namespace {
 
 // 单调取最大值：只用来观测"最长等了多久"，不参与任何判断。
-void note_max_ns(std::atomic<std::uint64_t>& slot, std::chrono::steady_clock::duration d) noexcept
-{
-    if (d <= std::chrono::steady_clock::duration::zero()) {
-        return;
+    void note_max_ns(std::atomic<std::uint64_t>& slot, std::chrono::steady_clock::duration d) noexcept
+    {
+        if (d <= std::chrono::steady_clock::duration::zero()) {
+            return;
+        }
+        const auto ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+        auto prev = slot.load(std::memory_order_relaxed);
+        while (ns > prev
+            && !slot.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+        }
     }
-    const auto ns = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
-    auto prev = slot.load(std::memory_order_relaxed);
-    while (ns > prev
-        && !slot.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
-    }
-}
 
 #ifdef _WIN32
 // Windows 默认定时器粒度 15.6ms：sleep_until(几 ms) 会被向上量化，pacing 间隔
 // （典型 1~10ms）完全失效——发送线程一觉睡 15.6ms，接收端看到周期性空隙。
 // 优先用 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION（Win10 1809+，亚毫秒精度、无
 // 系统级副作用）；创建失败的老系统退化为 timeBeginPeriod(1) + sleep_until。
-class PaceWaiter final {
-public:
-    PaceWaiter() noexcept
-    {
-        timer_ = ::CreateWaitableTimerExW(nullptr, nullptr,
-            CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS);
-        if (!timer_) {
-            period_raised_ = (::timeBeginPeriod(1) == TIMERR_NOERROR);
-        }
+    class PaceWaiter final {
+    public:
+        PaceWaiter() noexcept
+        {
+            timer_ = ::CreateWaitableTimerExW(nullptr, nullptr,
+                CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS);
+            if (!timer_) {
+                period_raised_ = (::timeBeginPeriod(1) == TIMERR_NOERROR);
+            }
         // 手动复位的取消事件：stop_callback 置位后 wait_until 立即返回。
         // 没有它，dispatcher.stop() 要等满当前 pacing 间隔（合法 ptime 上限
         // 100ms）才能 join 发送线程，关窗/Ctrl+C 的收尾时间不可控。
-        cancel_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    }
-    PaceWaiter(const PaceWaiter&) = delete;
-    PaceWaiter& operator=(const PaceWaiter&) = delete;
-    ~PaceWaiter()
-    {
-        if (timer_) {
-            ::CloseHandle(timer_);
+            cancel_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         }
-        if (cancel_) {
-            ::CloseHandle(cancel_);
-        }
-        if (period_raised_) {
-            ::timeEndPeriod(1);
-        }
-    }
-
-    [[nodiscard]] const char* mode() const noexcept
-    {
-        return timer_ ? "high_res_timer"
-                      : (period_raised_ ? "time_begin_period" : "sleep_until_default");
-    }
-
-    // 唤醒正在 wait_until 的线程（另一线程调用）。幂等、noexcept。
-    void interrupt() noexcept
-    {
-        if (cancel_) {
-            ::SetEvent(cancel_);
-        }
-    }
-
-    void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
-    {
-        if (!timer_) {
-            if (!cancel_) {
-                std::this_thread::sleep_until(deadline);
-                return;
-            }
-            const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now())
-                                          .count();
-            if (remaining_ms <= 0) {
-                return;
-            }
-            // 退化路径也走可中断等待：WAIT_OBJECT_0 + 1 = 取消。
-            (void)::WaitForSingleObject(cancel_, static_cast<DWORD>(remaining_ms));
-            return;
-        }
-        // 可等待定时器的时间基准与 steady_clock 不同 → 用相对超时（负的 100ns
-        // 计数）。允许晚醒（下一拍重算），不允许早于 deadline 空转，故循环兜底。
-        for (;;) {
-            const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                deadline - std::chrono::steady_clock::now())
-                                       .count();
-            if (remaining <= 0) {
-                return;
-            }
-            LARGE_INTEGER due;
-            due.QuadPart = -(remaining / 100);
-            if (!::SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
-                std::this_thread::sleep_until(deadline);
-                return;
+        PaceWaiter(const PaceWaiter&) = delete;
+        PaceWaiter& operator=(const PaceWaiter&) = delete;
+        ~PaceWaiter()
+        {
+            if (timer_) {
+                ::CloseHandle(timer_);
             }
             if (cancel_) {
-                const HANDLE handles[2] = { timer_, cancel_ };
-                const DWORD signalled = ::WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                if (signalled == WAIT_OBJECT_0 + 1) {
-                    return; // 被 interrupt() 唤醒
-                }
-                if (signalled == WAIT_FAILED) {
+                ::CloseHandle(cancel_);
+            }
+            if (period_raised_) {
+                ::timeEndPeriod(1);
+            }
+        }
+
+        [[nodiscard]] const char* mode() const noexcept
+        {
+            return timer_ ? "high_res_timer"
+                          : (period_raised_ ? "time_begin_period" : "sleep_until_default");
+        }
+
+    // 唤醒正在 wait_until 的线程（另一线程调用）。幂等、noexcept。
+        void interrupt() noexcept
+        {
+            if (cancel_) {
+                ::SetEvent(cancel_);
+            }
+        }
+
+        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+        {
+            if (!timer_) {
+                if (!cancel_) {
                     std::this_thread::sleep_until(deadline);
                     return;
                 }
-            } else {
-                ::WaitForSingleObject(timer_, INFINITE);
+                const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now())
+                                              .count();
+                if (remaining_ms <= 0) {
+                    return;
+                }
+            // 退化路径也走可中断等待：WAIT_OBJECT_0 + 1 = 取消。
+                (void)::WaitForSingleObject(cancel_, static_cast<DWORD>(remaining_ms));
+                return;
+            }
+        // 可等待定时器的时间基准与 steady_clock 不同 → 用相对超时（负的 100ns
+        // 计数）。允许晚醒（下一拍重算），不允许早于 deadline 空转，故循环兜底。
+            for (;;) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    deadline - std::chrono::steady_clock::now())
+                                           .count();
+                if (remaining <= 0) {
+                    return;
+                }
+                LARGE_INTEGER due;
+                due.QuadPart = -(remaining / 100);
+                if (!::SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
+                    std::this_thread::sleep_until(deadline);
+                    return;
+                }
+                if (cancel_) {
+                    const HANDLE handles[2] = { timer_, cancel_ };
+                    const DWORD signalled = ::WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                    if (signalled == WAIT_OBJECT_0 + 1) {
+                        return; // 被 interrupt() 唤醒
+                    }
+                    if (signalled == WAIT_FAILED) {
+                        std::this_thread::sleep_until(deadline);
+                        return;
+                    }
+                } else {
+                    ::WaitForSingleObject(timer_, INFINITE);
+                }
             }
         }
-    }
 
-private:
-    HANDLE timer_ = nullptr;
-    HANDLE cancel_ = nullptr;
-    bool period_raised_ = false;
-};
+    private:
+        HANDLE timer_ = nullptr;
+        HANDLE cancel_ = nullptr;
+        bool period_raised_ = false;
+    };
 #else
 // Linux/Android 的睡眠精度（hrtimer）足够覆盖 ms 级 pacing，无需特殊处理。
 // 但同样要可被 stop 打断：用 condition_variable 的 timed wait 代替裸 sleep。
-class PaceWaiter final {
-public:
-    [[nodiscard]] const char* mode() const noexcept
-    {
-        return "sleep_until";
-    }
-
-    void interrupt() noexcept
-    {
-        try {
-            const std::lock_guard lock(mutex_);
-            cancelled_ = true;
-            cv_.notify_all();
-        } catch (...) {
-            cancelled_ = true; // 锁失败也要置取消位（plain bool 写，退化路径）
+    class PaceWaiter final {
+    public:
+        [[nodiscard]] const char* mode() const noexcept
+        {
+            return "sleep_until";
         }
-    }
 
-    void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
-    {
-        try {
-            std::unique_lock lock(mutex_);
-            (void)cv_.wait_until(lock, deadline, [this] { return cancelled_; });
-        } catch (...) {
-            // cv/锁不可用（system_error）：退化为普通 sleep；noexcept 边界内吞掉，
-            // 不让 pacing 线程因等待原语异常而 terminate。
+        void interrupt() noexcept
+        {
             try {
-                std::this_thread::sleep_until(deadline);
+                const std::lock_guard lock(mutex_);
+                cancelled_ = true;
+                cv_.notify_all();
             } catch (...) {
+                cancelled_ = true; // 锁失败也要置取消位（plain bool 写，退化路径）
             }
         }
-    }
 
-private:
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool cancelled_ = false;
-};
+        void wait_until(std::chrono::steady_clock::time_point deadline) noexcept
+        {
+            try {
+                std::unique_lock lock(mutex_);
+                (void)cv_.wait_until(lock, deadline, [this] { return cancelled_; });
+            } catch (...) {
+            // cv/锁不可用（system_error）：退化为普通 sleep；noexcept 边界内吞掉，
+            // 不让 pacing 线程因等待原语异常而 terminate。
+                try {
+                    std::this_thread::sleep_until(deadline);
+                } catch (...) {
+                }
+            }
+        }
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        bool cancelled_ = false;
+    };
 #endif
 
 } // namespace
@@ -509,7 +509,8 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         ctx.sequence_initialized.store(true, std::memory_order_relaxed);
     }
     const auto payload_type = ctx.codec == audio::MediaCodecKind::Opus
-        ? net::kRtpPayloadTypeOpus : net::kRtpPayloadTypePcm;
+        ? net::kRtpPayloadTypeOpus
+        : net::kRtpPayloadTypePcm;
     const auto budget = config::UDP_AUDIO_PAYLOAD_BYTES;
     const auto fragment_count = static_cast<std::uint8_t>((payload.size() + budget - 1) / budget);
     // wire seq 纯游标单调——每 datagram 严格 +1，跨分片、跨帧都不回锚。
@@ -523,7 +524,8 @@ void AudioNetworkDispatcher::emit_encoded(StreamContext& ctx,
         const auto piece = payload.subspan(begin, take);
         const auto seq = ctx.next_sequence.fetch_add(1, std::memory_order_relaxed);
         auto wire = net::NetworkFrame::audio(seq, timestamp, ctx.ssrc, piece, payload_type,
-            fragment_count == 1 ? std::uint8_t { 0 } : index, fragment_count).encode();
+            fragment_count == 1 ? std::uint8_t { 0 } : index, fragment_count)
+                        .encode();
         if (wire.empty()) {
             dispatch_failures_.fetch_add(1, std::memory_order_relaxed);
             if (should_log_send_error()) {
@@ -732,9 +734,11 @@ AudioNetworkDispatcher::take_block_age_stats() const noexcept
     stats.samples = count;
     if (count != 0) {
         stats.mean_ms = static_cast<double>(
-            block_age_sum_ns_.load(std::memory_order_relaxed)) / count / 1e6;
+                            block_age_sum_ns_.load(std::memory_order_relaxed))
+            / count / 1e6;
         stats.p99_ms = static_cast<double>(
-            block_age_max_ns_.load(std::memory_order_relaxed)) / 1e6;
+                           block_age_max_ns_.load(std::memory_order_relaxed))
+            / 1e6;
     }
     return stats;
 }

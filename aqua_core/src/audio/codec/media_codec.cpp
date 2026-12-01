@@ -109,7 +109,7 @@ namespace {
             }
             const opus_int32 bitrate = static_cast<opus_int32>(
                 (bitrate_kbps != 0 ? bitrate_kbps : config::DEFAULT_OPUS_BITRATE_KBPS)
-                    * 1000u);
+                * 1000u);
             (void)opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(bitrate));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(config::DEFAULT_OPUS_COMPLEXITY));
             (void)opus_encoder_ctl(encoder_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
@@ -151,8 +151,7 @@ namespace {
             if (produced <= 0) {
                 return { };
             }
-            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
-                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - encode_started).count()));
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - encode_started).count()));
             return std::span<const std::byte>(
                 reinterpret_cast<const std::byte*>(payload_.data()),
                 static_cast<std::size_t>(produced));
@@ -221,8 +220,7 @@ namespace {
             if (produced != static_cast<int>(frame_count_)) {
                 return { };
             }
-            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
-                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count()));
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count()));
             return std::span<const std::byte>(pcm_.data(), frame_bytes_);
         }
 
@@ -249,8 +247,7 @@ namespace {
                 // 送进 JB 会让槽几何与时间轴同时错位。
                 return { };
             }
-            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast
-                <std::chrono::nanoseconds>(std::chrono::steady_clock::now() - decode_started).count()));
+            timing_.note(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - decode_started).count()));
             return std::span<const std::byte>(pcm_.data(), frame_bytes_);
         }
 

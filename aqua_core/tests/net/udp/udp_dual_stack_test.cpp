@@ -94,8 +94,7 @@ TEST(UdpDualStackTest, BindsBothFamiliesOnOnePortAndRoutesByFamily)
     plan.port = 0; // OS 选一次端口，两族共用
     const auto outcome = server.bind(plan);
     ASSERT_TRUE(outcome.served.v4) << "IPv4 bind failed: " << error_text(outcome.v4_error);
-    ASSERT_TRUE(outcome.served.v6) << "IPv6 bind failed: " << error_text(outcome.v6_error
-        );
+    ASSERT_TRUE(outcome.served.v6) << "IPv6 bind failed: " << error_text(outcome.v6_error);
     EXPECT_EQ(server.served_families().to_string(), "v4+v6");
     ASSERT_TRUE(server.start());
 

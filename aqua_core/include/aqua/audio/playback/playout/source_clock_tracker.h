@@ -25,7 +25,9 @@
 namespace aqua::audio {
 
 // gap 单一分类（取代旧的源静默/丢包双信号）。仅观测记录，不驱动掩盖选型。
-enum class GapCause : std::uint8_t { Unknown, Source, Network };
+enum class GapCause : std::uint8_t { Unknown,
+    Source,
+    Network };
 
 // 漂移前馈/静默外推锚点（PI/Recover 消费）：某时刻的精确源媒体 + 到达 + 名义率。
 struct RateAnchor {
@@ -149,7 +151,10 @@ private:
     // ---- 固定槽发布（push 写空闲槽，原子翻 index；读者 pin 槽直到拷贝完成）----
     static constexpr std::size_t kSnapshotSlotCount = 4;
     struct SnapshotSlot {
-        enum class State : std::uint8_t { Free, Writing, Published, Reading };
+        enum class State : std::uint8_t { Free,
+            Writing,
+            Published,
+            Reading };
         SourceClockSnapshot data { };
         std::atomic<State> state { State::Free };
     };

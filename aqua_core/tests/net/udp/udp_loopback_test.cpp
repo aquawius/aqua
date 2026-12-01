@@ -46,28 +46,31 @@ TEST(UdpClientStopTest, StopWaitsForAdmittedFrameHandler)
     ASSERT_TRUE(sender.bind("127.0.0.1", 0).has_value());
     ASSERT_TRUE(receiver.set_remote("127.0.0.1", sender.local_endpoint().port()).has_value());
     ASSERT_TRUE(sender.set_remote(asio::ip::udp::endpoint(
-        asio::ip::address_v4::loopback(), receiver.local_endpoint().port())).has_value());
+                                      asio::ip::address_v4::loopback(), receiver.local_endpoint().port()))
+            .has_value());
 
     std::promise<void> entered;
     auto entered_future = entered.get_future();
     std::promise<void> release;
     auto release_future = release.get_future().share();
     ASSERT_TRUE(receiver.start_heartbeat(0x12345678, 1h,
-        [](std::uint32_t) {}));
+        [](std::uint32_t) { }));
     // Audio 只接受已通过 HeartbeatAck 学到的 endpoint；回一个 ACK 建立关联。
     std::atomic<bool> acked { false };
     ASSERT_TRUE(sender.start_receive([&acked, &sender](const auto&, std::span<const std::byte> data) {
-        const auto frame = aqua::net::NetworkFrame::decode(data);
-        if (frame && frame->type() == aqua::net::PacketType::Heartbeat && !acked.exchange(true)) {
-            sender.send(aqua::net::NetworkFrame::heartbeat_ack(frame->session_id()).encode());
-        }
-    }).has_value());
+                          const auto frame = aqua::net::NetworkFrame::decode(data);
+                          if (frame && frame->type() == aqua::net::PacketType::Heartbeat && !acked.exchange(true)) {
+                              sender.send(aqua::net::NetworkFrame::heartbeat_ack(frame->session_id()).encode());
+                          }
+                      })
+            .has_value());
     ASSERT_TRUE(receiver.start_receive(4,
-        [&entered, release_future](std::uint64_t, std::uint64_t, std::uint32_t,
-            std::uint32_t, std::span<const std::byte>) {
-            entered.set_value();
-            release_future.wait();
-        }).has_value());
+                            [&entered, release_future](std::uint64_t, std::uint64_t, std::uint32_t,
+                                std::uint32_t, std::span<const std::byte>) {
+                                entered.set_value();
+                                release_future.wait();
+                            })
+            .has_value());
     IoThread thread(io);
     const auto ack_deadline = std::chrono::steady_clock::now() + 3s;
     while (receiver.heartbeat_ack_count() == 0 && std::chrono::steady_clock::now() < ack_deadline) {

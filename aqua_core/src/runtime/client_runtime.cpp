@@ -41,69 +41,69 @@ namespace {
 // 保证回调生命周期内不产生悬空访问。marker / 解码 / 几何校验只有这一份。
 // 确定性丢弃判据：splitmix32 把序号打散，无锁、无状态，同一 F 与比例两次运行
 // 丢的包完全相同（便于对账）。返回 true 表示"这一包被测试注入丢弃"。
-bool should_inject_drop(std::uint64_t sequence, std::uint32_t basis_points) noexcept
-{
-    std::uint32_t x = static_cast<std::uint32_t>(sequence) + 0x9E3779B9u;
-    x ^= x >> 16;
-    x *= 0x7FEB352Du;
-    x ^= x >> 15;
-    x *= 0x846CA68Bu;
-    x ^= x >> 16;
-    return (x % 10000u) < basis_points;
-}
+    bool should_inject_drop(std::uint64_t sequence, std::uint32_t basis_points) noexcept
+    {
+        std::uint32_t x = static_cast<std::uint32_t>(sequence) + 0x9E3779B9u;
+        x ^= x >> 16;
+        x *= 0x7FEB352Du;
+        x ^= x >> 15;
+        x *= 0x846CA68Bu;
+        x ^= x >> 16;
+        return (x % 10000u) < basis_points;
+    }
 
-void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
-    std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload,
-    audio::PlayoutController* playout_controller, std::uint8_t payload_type,
-    std::uint32_t drop_basis_points,
-    const std::shared_ptr<std::atomic<std::uint64_t>>& injected_drops) noexcept
-{
+    void push_received_frame(std::uint64_t sequence, std::uint64_t media_frame,
+        std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload,
+        audio::PlayoutController* playout_controller, std::uint8_t payload_type,
+        std::uint32_t drop_basis_points,
+        const std::shared_ptr<std::atomic<std::uint64_t>>& injected_drops) noexcept
+    {
     // --test-drop-audio-percent（测试专用）：先判零，关闭时零开销。
     // **注入点故意放在这里**（arrival observer 之后）：estimator 已经看见这个包，
     // 自适应 target 不会因为注入而抬高。目的只是隔离"播放侧对缺口的反应"，
     // 不等价于真实丢包（真实丢包对 estimator 是可见的）。
-    if (drop_basis_points != 0) {
-        if (!payload.empty() && should_inject_drop(sequence, drop_basis_points)) {
-            if (injected_drops != nullptr) {
-                injected_drops->fetch_add(1, std::memory_order_relaxed);
+        if (drop_basis_points != 0) {
+            if (!payload.empty() && should_inject_drop(sequence, drop_basis_points)) {
+                if (injected_drops != nullptr) {
+                    injected_drops->fetch_add(1, std::memory_order_relaxed);
+                }
+                return;
             }
-            return;
+        }
+        if (playout_controller != nullptr && !payload.empty()) {
+        // u64 直通（不再截 u16）；media_frame 只存不用（采样级播放头消费）。
+            (void)playout_controller->push(sequence, media_frame, timestamp, ssrc,
+                payload_type, payload, util::steady_now_ns());
         }
     }
-    if (playout_controller != nullptr && !payload.empty()) {
-        // u64 直通（不再截 u16）；media_frame 只存不用（采样级播放头消费）。
-        (void)playout_controller->push(sequence, media_frame, timestamp, ssrc,
-            payload_type, payload, util::steady_now_ns());
-    }
-}
 
 } // namespace
 
 namespace {
 
 // 服务端结构化拒绝 → UI 一行短文案。detail/server_can 只进日志，不塞主页。
-std::string rejection_summary(const net::ControlClient::RejectionInfo& rejection)
-{
-    switch (rejection.reason) {
-    case net::StreamReject::CodecUnsupported:
-        return "服务器不支持所选编码";
-    case net::StreamReject::RateUnsupported:
-        return "服务器不支持该采样率";
-    case net::StreamReject::ChannelsUnsupported:
-        return "服务器不支持该声道数";
-    case net::StreamReject::PacketDurationUnsupported:
-        return "服务器不支持该打包时长";
-    case net::StreamReject::BitrateUnsupported:
-        return "服务器不支持该码率";
-    case net::StreamReject::FrameTooLarge:
-        return "服务器拒绝：音频帧过大";
-    case net::StreamReject::StreamLimitReached:
-        return "服务器连接数已满";
-    case net::StreamReject::None:
+    std::string rejection_summary(const net::ControlClient::RejectionInfo& rejection)
+    {
+        switch (rejection.reason) {
+        case net::StreamReject::CodecUnsupported:
+            return "服务器不支持所选编码";
+        case net::StreamReject::RateUnsupported:
+            return "服务器不支持该采样率";
+        case net::StreamReject::ChannelsUnsupported:
+            return "服务器不支持该声道数";
+        case net::StreamReject::PacketDurationUnsupported:
+            return "服务器不支持该打包时长";
+        case net::StreamReject::BitrateUnsupported:
+            return "服务器不支持该码率";
+        case net::StreamReject::FrameTooLarge:
+            return "服务器拒绝：音频帧过大";
+        case net::StreamReject::StreamLimitReached:
+            return "服务器连接数已满";
+        case net::StreamReject::None:
+            return "服务器拒绝连接参数";
+        }
         return "服务器拒绝连接参数";
     }
-    return "服务器拒绝连接参数";
-}
 
 } // namespace
 
@@ -390,7 +390,7 @@ bool ClientRuntime::start_impl()
         const auto packet_us = connect_result_.packet_us != 0
             ? connect_result_.packet_us
             : audio::duration_us_for_frames(
-                connect_result_.frame_count, connect_result_.audio_format.sample_rate);
+                  connect_result_.frame_count, connect_result_.audio_format.sample_rate);
         log_info_fmt("event=client.stream_negotiated requested_codec={} requested_packet_ms={:.3f} requested_opus_bitrate_kbps={} codec={} frame_count={} packet_ms={:.3f} packet_us={} opus_bitrate_kbps={} stream=0x{:08X} ssrc=0x{:08X} payload_bytes={} capacity_slots={}",
             config_.request_codec.has_value()
                 ? audio::media_codec_kind_name(*config_.request_codec)
@@ -438,14 +438,7 @@ bool ClientRuntime::start_impl()
         const auto payload_type = connect_result_.codec == audio::MediaCodecKind::Opus
             ? net::kRtpPayloadTypeOpus
             : net::kRtpPayloadTypePcm;
-        if (const auto started = udp_.start_receive(expected_payload_bytes,
-                [playout_controller = playout_controller_, payload_type,
-                    drop_basis_points = drop_basis_points_, injected = injected_drops_,
-                    push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_,
-                    packet_trace = config_.playout_packet_trace](
-                    std::uint64_t sequence, std::uint64_t media_frame,
-                    std::uint32_t timestamp, std::uint32_t ssrc,
-                    std::span<const std::byte> payload) {
+        if (const auto started = udp_.start_receive(expected_payload_bytes, [playout_controller = playout_controller_, payload_type, drop_basis_points = drop_basis_points_, injected = injected_drops_, push_gate = push_gate_, receive_lifetime = receive_lifetime_gate_, packet_trace = config_.playout_packet_trace](std::uint64_t sequence, std::uint64_t media_frame, std::uint32_t timestamp, std::uint32_t ssrc, std::span<const std::byte> payload) {
                     auto lifetime = receive_lifetime->try_acquire();
                     // 生命门先于 resync 门：stop 后 PushGate 会被 finish 恢复
                     // Running，但收包生命不可恢复。检查失败不访问任何捕获依赖。
@@ -459,10 +452,7 @@ bool ClientRuntime::start_impl()
                             sequence, media_frame, timestamp, ssrc);
                     }
                     push_received_frame(sequence, media_frame, timestamp, ssrc, payload,
-                        playout_controller.get(), payload_type, drop_basis_points, injected);
-                },
-                exact_payload, connect_result_.ssrc, payload_type);
-            !started) {
+                        playout_controller.get(), payload_type, drop_basis_points, injected); }, exact_payload, connect_result_.ssrc, payload_type); !started) {
             log_error_fmt("event=client.udp_start_failed error={}",
                 aqua::net::net_error_name(started.error()));
             return fail("UDP 数据面启动失败");
@@ -486,11 +476,9 @@ bool ClientRuntime::start_impl()
     pb_cfg.format = playback_endpoint_format_;
     // 路由起步（连接属性）：prefer_current（C API `playback_prefer_current`；安卓侧恒 false）。
     playback_->set_prefer_current_on_start(config_.playback_prefer_current);
-    auto playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept {
-        gate->invoke([event](ClientRuntime& owner) noexcept {
-            owner.on_playback_event(event);
-        });
-    });
+    auto playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept { gate->invoke([event](ClientRuntime& owner) noexcept {
+                                                                                                                                                                                                                owner.on_playback_event(event);
+                                                                                                                                                                                                            }); });
     if (!playback_start && pb_cfg.route.is_pinned()) {
         // 起步指定设备失效（连接间隙被拔 / 格式不兼容）：回退系统默认重试
         // 一次（"永不主动静音"），连接不因此失败；回退成功后补装 sticky 意图，
@@ -499,11 +487,9 @@ bool ClientRuntime::start_impl()
         log_warn_fmt("event=client.playback_device_fallback device=\"{}\" error={} fallback=system",
             aqua::log_quote(pinned_id.value()), audio::audio_error_name(playback_start.error()));
         pb_cfg.route = audio::AudioRoute::follow_system();
-        playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept {
-            gate->invoke([event](ClientRuntime& owner) noexcept {
-                owner.on_playback_event(event);
-            });
-        });
+        playback_start = playback_->start(pb_cfg, [this](std::span<std::byte> output) noexcept { return pull_playback(output); }, [gate = callback_gate_](const audio::AudioStreamEvent& event) noexcept { gate->invoke([event](ClientRuntime& owner) noexcept {
+                                                                                                                                                                                                               owner.on_playback_event(event);
+                                                                                                                                                                                                           }); });
         if (playback_start) {
             playback_->adopt_user_intent(pinned_id);
         }

@@ -297,7 +297,7 @@ int main(int argc, char** argv)
             applied_density = ui.appearance.density;
             applied_rounding = ui.appearance.rounding;
             aqua::gui::apply_theme(ui.appearance.theme, main_scale,
-        ui.appearance.density, ui.appearance.rounding);
+                ui.appearance.density, ui.appearance.rounding);
             style.FontScaleDpi = main_scale;
         }
         style.FontSizeBase = static_cast<float>(ui.appearance.font_size) / main_scale;

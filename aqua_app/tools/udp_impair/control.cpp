@@ -14,50 +14,50 @@ namespace aqua::impair {
 
 namespace {
 
-bool parse_double(const std::string& tok, double& out)
-{
-    const auto* first = tok.data();
-    const auto* last = tok.data() + tok.size();
-    const auto res = std::from_chars(first, last, out);
-    return res.ec == std::errc {} && res.ptr == last && std::isfinite(out);
-}
-
-bool parse_u64(const std::string& tok, std::uint64_t& out)
-{
-    const auto* first = tok.data();
-    const auto* last = tok.data() + tok.size();
-    const auto res = std::from_chars(first, last, out);
-    return res.ec == std::errc {} && res.ptr == last;
-}
-
-bool parse_dir(const std::string& tok, Direction& dir)
-{
-    if (tok == "down") {
-        dir = Direction::Down;
-        return true;
+    bool parse_double(const std::string& tok, double& out)
+    {
+        const auto* first = tok.data();
+        const auto* last = tok.data() + tok.size();
+        const auto res = std::from_chars(first, last, out);
+        return res.ec == std::errc { } && res.ptr == last && std::isfinite(out);
     }
-    if (tok == "up") {
-        dir = Direction::Up;
-        return true;
-    }
-    return false;
-}
 
-std::vector<std::string> tokenize(const std::string& line)
-{
-    std::istringstream is(line);
-    std::vector<std::string> tok;
-    std::string word;
-    while (is >> word) {
-        tok.push_back(word);
+    bool parse_u64(const std::string& tok, std::uint64_t& out)
+    {
+        const auto* first = tok.data();
+        const auto* last = tok.data() + tok.size();
+        const auto res = std::from_chars(first, last, out);
+        return res.ec == std::errc { } && res.ptr == last;
     }
-    return tok;
-}
 
-std::string err(const std::string& reason)
-{
-    return "ERR " + reason;
-}
+    bool parse_dir(const std::string& tok, Direction& dir)
+    {
+        if (tok == "down") {
+            dir = Direction::Down;
+            return true;
+        }
+        if (tok == "up") {
+            dir = Direction::Up;
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<std::string> tokenize(const std::string& line)
+    {
+        std::istringstream is(line);
+        std::vector<std::string> tok;
+        std::string word;
+        while (is >> word) {
+            tok.push_back(word);
+        }
+        return tok;
+    }
+
+    std::string err(const std::string& reason)
+    {
+        return "ERR " + reason;
+    }
 
 } // namespace
 
@@ -148,7 +148,7 @@ std::vector<std::string> CommandHandler::handle(const std::string& line, double 
     }
     const auto tok = tokenize(line);
     if (tok.empty()) {
-        return {};
+        return { };
     }
     const std::string& cmd = tok[0];
 

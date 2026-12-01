@@ -35,9 +35,9 @@
 
 namespace {
 
+using aqua::gui::LogLine;
 using aqua::util::utf16_to_utf8;
 using aqua::util::utf8_to_utf16;
-using aqua::gui::LogLine;
 
 bool is_valid_utf8(std::string_view text)
 {
@@ -116,7 +116,7 @@ protected:
         aqua::gui::log_buffer().collect_indices(aqua::gui::kLogTrace, sequences);
         EXPECT_EQ(sequences.size(), 1u);
         if (sequences.size() != 1u) {
-            return {};
+            return { };
         }
         LogLine line;
         EXPECT_TRUE(aqua::gui::log_buffer().line_at(sequences.front(), line));

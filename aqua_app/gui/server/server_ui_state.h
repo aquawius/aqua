@@ -83,16 +83,15 @@ struct ServerUiState {
     // 初始值来自命令行（parse_server_cli），所以"用参数启动"和"在界面里改"是同一套
     // 配置，不存在两套默认值。运行中整块禁用。
 
-
-    char tcp_port[8] = {};
+    char tcp_port[8] = { };
     // 控制面与 UDP 数据面逐族开关：勾选框 = 是否服务该族（等价 CLI 的
     // --bind-ipv4/--bind-ipv6 none）。
     // 地址框始终保留一个可编辑的默认值，取消勾选再勾回来不用重新输入。
     bool ipv4_enabled = true;
     bool ipv6_enabled = true;
-    char ipv4[64] = {};
-    char ipv6[64] = {};
-    char udp_port[8] = {};
+    char ipv4[64] = { };
+    char ipv6[64] = { };
+    char udp_port[8] = { };
     // ---- 高级设置（默认编码 / 打包时长 / 音频格式 / 会话）----
     // 所有输入都是毫秒或普通数值；F 只由 core 在启动时从「默认编码 + 默认打包
     // 时长 + 会话采样率」派生，GUI 不显示、不接受帧数。
@@ -118,7 +117,7 @@ struct ServerUiState {
     std::string pinned_device_id;
     std::string form_error;     // 启动前的本地校验失败原因（红字）
     // 持续日志文件（空 = 不写文件）；启动时由 init_logger 建立 sink，改动下次生效。
-    char log_file[512] = {};
+    char log_file[512] = { };
 
     // 采集设备下拉的数据源（停止时每 3s 刷新一次；运行中不枚举）。
     struct DeviceItem {

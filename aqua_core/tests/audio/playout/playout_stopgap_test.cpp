@@ -60,7 +60,8 @@ void push_stopgap_packet(PlayoutController& c, std::uint64_t s, std::uint64_t ar
     const auto mf = s * kF;
     EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
                   aqua::net::kRtpPayloadTypePcm, stopgap_payload(s), arr),
-        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
 }
 
 std::vector<std::byte> one_slot()
@@ -115,7 +116,8 @@ TEST(PlayoutStopgapTest, ForwardReanchorUsesArrivalHeadAndBypassesHClamp)
     // 不变式：floor+cap = 147+55 = 202 > A=200 → A 入窗；后续包随消费滑窗入窗。
     EXPECT_EQ(c->push(200ull, 19200ull, 19200u, 0x1u, aqua::net::kRtpPayloadTypePcm,
                   stopgap_payload(200), 201),
-        aqua::net::PacketStorePushResult::Accepted) << "锁死解除：原 OOW 包必须入窗";
+        aqua::net::PacketStorePushResult::Accepted)
+        << "锁死解除：原 OOW 包必须入窗";
     // re-prefill：H_new=19296，BL=H_new−P=5184=54 槽 ≥ T=53 → 本拍即开播
     // P=H_new−T=14208（!started_ 路径，不 fast_start）。落点在洞内（148..199 从未
     // 到达，真丢音频）：先按拍消费洞（静音），P 到达 A=200 后出真实音频。
@@ -166,7 +168,8 @@ TEST(PlayoutStopgapTest, StoreWindowAtTEqualsCapMinusTwoRejectsBurst)
     for (std::uint64_t s = 57; s <= 59; ++s) {
         EXPECT_EQ(st.push_u64(s, s * kF, stopgap_payload(s), aqua::net::kRtpPayloadTypePcm,
                       62 + s, ext),
-            aqua::net::PacketStorePushResult::OutOfWindow) << "seq=" << s;
+            aqua::net::PacketStorePushResult::OutOfWindow)
+            << "seq=" << s;
         EXPECT_EQ(ext, s) << "A（extended）继续前进";
     }
     // H 冻结：OOW 不推进 exact media 前沿（停在最后一个被接受包）。

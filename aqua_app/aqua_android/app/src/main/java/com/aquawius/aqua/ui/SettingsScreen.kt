@@ -286,7 +286,11 @@ private fun BatteryCard() {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(end = 16.dp)
+            ) {
                 Text("忽略电池优化", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     if (ignoring) {
@@ -380,7 +384,11 @@ private fun DropdownRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 16.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 subtitle,
@@ -435,7 +443,11 @@ private fun SettingSwitch(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 16.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 subtitle,

@@ -89,7 +89,7 @@ UdpBindOutcome UdpServer::bind(const UdpBindPlan& plan)
 
 std::expected<void, NetError> UdpServer::bind(const std::string& bind_ip, std::uint16_t port)
 {
-    asio::ip::address address {};
+    asio::ip::address address { };
     try {
         address = ::aqua::net::parse_ip_address(bind_ip);
     } catch (const std::exception& e) {

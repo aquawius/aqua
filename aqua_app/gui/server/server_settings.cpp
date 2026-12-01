@@ -21,48 +21,48 @@
 namespace aqua::gui {
 namespace {
 
-constexpr const char* kAppId = "aqua-server";
+    constexpr const char* kAppId = "aqua-server";
 
-bool has_current_settings_version(const std::vector<SettingEntry>& entries)
-{
-    const std::string* value = find_setting(entries, "settings_version");
-    long version = 0;
-    return value != nullptr && parse_setting_int(*value, version) && version == 1;
-}
+    bool has_current_settings_version(const std::vector<SettingEntry>& entries)
+    {
+        const std::string* value = find_setting(entries, "settings_version");
+        long version = 0;
+        return value != nullptr && parse_setting_int(*value, version) && version == 1;
+    }
 
 // GUI 的 5 档过滤级别 → 命令行参数的级别。Trace 在 GUI 里不存在，夹到 Debug。
-int gui_log_level_of(aqua::LogLevel level)
-{
-    switch (level) {
-    case aqua::LogLevel::Trace:
-    case aqua::LogLevel::Debug:
-        return kLogDebug;
-    case aqua::LogLevel::Info:
-        return kLogInfo;
-    case aqua::LogLevel::Warn:
-        return kLogWarn;
-    default:
-        return kLogError;
+    int gui_log_level_of(aqua::LogLevel level)
+    {
+        switch (level) {
+        case aqua::LogLevel::Trace:
+        case aqua::LogLevel::Debug:
+            return kLogDebug;
+        case aqua::LogLevel::Info:
+            return kLogInfo;
+        case aqua::LogLevel::Warn:
+            return kLogWarn;
+        default:
+            return kLogError;
+        }
     }
-}
 
 // Opus 的产品档位（与 core 的 is_product_opus_packet_duration_ms 同一条菜单）。
 // 存档/手改出现菜单外的值时落到最近档位，避免把非法值带进启动路径。
-constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
+    constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
 
-double snap_opus_packet_ms(double value)
-{
-    double best = kOpusPacketMsMenu[0];
-    double best_distance = std::fabs(value - best);
-    for (const double candidate : kOpusPacketMsMenu) {
-        const double distance = std::fabs(value - candidate);
-        if (distance < best_distance) {
-            best = candidate;
-            best_distance = distance;
+    double snap_opus_packet_ms(double value)
+    {
+        double best = kOpusPacketMsMenu[0];
+        double best_distance = std::fabs(value - best);
+        for (const double candidate : kOpusPacketMsMenu) {
+            const double distance = std::fabs(value - candidate);
+            if (distance < best_distance) {
+                best = candidate;
+                best_distance = distance;
+            }
         }
+        return best;
     }
-    return best;
-}
 
 } // namespace
 
@@ -71,7 +71,8 @@ ServerCliOverrides detect_server_cli_overrides(int argc, char** argv)
     ServerCliOverrides out;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = (argv[i] != nullptr)
-            ? std::string_view(argv[i]) : std::string_view {};
+            ? std::string_view(argv[i])
+            : std::string_view { };
         if (arg.size() < 3 || arg.substr(0, 2) != "--") {
             continue;
         }
@@ -130,12 +131,12 @@ std::string server_log_file_setting()
 {
     const auto entries = read_settings(settings_file_path(kAppId));
     if (!has_current_settings_version(entries)) {
-        return {};
+        return { };
     }
     if (const std::string* v = find_setting(entries, "log_file"); v != nullptr) {
         return *v;
     }
-    return {};
+    return { };
 }
 
 void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeConfig& cli,
@@ -339,8 +340,7 @@ bool save_server_settings(ServerUiState& s)
     }
     appendf(text, "log_autoscroll=%d\n", s.log.autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log.font_size);
-    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(
-        s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
+    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
     appendf(text, "log_file=%s\n", s.log_file);
 
     // ---- 服务参数表单（"上次的表单"；优先级见文件头）----

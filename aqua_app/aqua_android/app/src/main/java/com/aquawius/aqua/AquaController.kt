@@ -6,8 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.aquawius.aqua.AquaController.Companion.FOLLOW_SYSTEM_DEVICE_ID
-
+import com.aquawius.aqua.AquaController.Companion.MAX_RECONNECT_ATTEMPTS
 import com.aquawius.aqua.native.AquaNative
 import com.aquawius.aqua.native.AquaNativeConfig
 import java.util.concurrent.ExecutorService
@@ -62,6 +61,7 @@ class AquaController(
         truncateJniUtf8(initialClientName, CORE_MAX_CLIENT_NAME_BYTES),
     )
     var udpPortOverride by mutableStateOf(initialUdpPortOverride)
+
     /**
      * 进程级日志级别（aqua_log_level 编码），**即时生效**——改一下就下发给 core，
      * 不必重连（与桌面 GUI 的每帧下发同一语义）。
@@ -136,6 +136,7 @@ class AquaController(
         private set
     var diagnostics by mutableStateOf<AquaDiagnostics?>(null)
         private set
+
     /** 已连接但诊断快照不可用时的可读原因；空串 = 正常/尚未刷新。 */
     var diagnosticsError by mutableStateOf("")
         private set
@@ -161,11 +162,13 @@ class AquaController(
 
     private var hasEverPlayed = false
     private var connectAttempted = false
+
     /** 本次失败是否值得自动重试（配置类失败 = false）。 */
     @Volatile
     private var reconnectAllowed = true
     private var stopDetectedAtMs = 0L
     private var sessionStartMs = 0L
+
     /** 已执行的自动重连次数（0 = 还没重试过）。超 [MAX_RECONNECT_ATTEMPTS] 停止自动重连。 */
     private var reconnectAttempt = 0
 
@@ -209,7 +212,7 @@ class AquaController(
     /** 首次连接未成功即停止：用于“连接失败”横幅。 */
     val connectionFailed: Boolean
         get() = !userDisconnected && connectAttempted && !hasEverPlayed && !connecting && !stopping &&
-            (state == AquaRuntimeState.STOPPED || state == AquaRuntimeState.CREATED)
+                (state == AquaRuntimeState.STOPPED || state == AquaRuntimeState.CREATED)
 
     // ---- 配置编辑（只在自定义模式下由 UI 调用）----
 
@@ -350,15 +353,22 @@ class AquaController(
         requestedPlaybackDeviceId = ""
         streamPlaybackDeviceId = ""
         state = AquaRuntimeState.STARTING
-        appendLog(if (reconnect) "自动重连 ${snapshot.serverIp}" else "连接 ${formatHostPort(snapshot.serverIp, snapshot.serverPort)}")
+        appendLog(
+            if (reconnect) "自动重连 ${snapshot.serverIp}" else "连接 ${
+                formatHostPort(
+                    snapshot.serverIp,
+                    snapshot.serverPort
+                )
+            }"
+        )
         appendLog(
             "流协商：${stream.codec.label} / ${stream.packet.label} / " +
-                StreamSettings.opusBitrateLabel(stream.opusKbps),
+                    StreamSettings.opusBitrateLabel(stream.opusKbps),
         )
         appendLog(
             "播放参数：容量 ${playback.capacityMs} ms / 起步 ${playback.startupTargetMs} ms / " +
-                "target下限 ${playback.floorTargetMs} ms / 断流上限 ${playback.stallPeakCapMs} ms / " +
-                "衰减 ${playback.stallPeakDecayMsPerSec} ms/s",
+                    "target下限 ${playback.floorTargetMs} ms / 断流上限 ${playback.stallPeakCapMs} ms / " +
+                    "衰减 ${playback.stallPeakDecayMsPerSec} ms/s",
         )
 
         hasEverPlayed = false
@@ -386,15 +396,20 @@ class AquaController(
                     // 确定性拒绝/配置错误不每 3 秒重试。已经建立过会话后的重连
                     // 仍保留退避重试，避免服务器重启期间一次失败就永久放弃。
                     reconnectAllowed = reconnect || (
-                        nativeReason.isBlank() &&
-                            newClient.state() != AquaRuntimeState.CREATED
-                        )
+                            nativeReason.isBlank() &&
+                                    newClient.state() != AquaRuntimeState.CREATED
+                            )
                     val reason = nativeReason.ifBlank {
                         val err = newClient.lastAudioError()
                         if (err != AquaAudioError.NONE) {
                             err.label
                         } else {
-                            "无法连接服务器 ${formatHostPort(snapshot.serverIp, snapshot.serverPort)}"
+                            "无法连接服务器 ${
+                                formatHostPort(
+                                    snapshot.serverIp,
+                                    snapshot.serverPort
+                                )
+                            }"
                         }
                     }
                     onMain {
@@ -523,7 +538,7 @@ class AquaController(
         }
 
         val running = runtimeState == AquaRuntimeState.RUNNING ||
-            runtimeState == AquaRuntimeState.DEGRADED
+                runtimeState == AquaRuntimeState.DEGRADED
         if (running != isRunning && !stopping) isRunning = running
         if (running && sessionStartMs != 0L) sessionDurationMs = now - sessionStartMs
 
@@ -595,13 +610,14 @@ class AquaController(
             rates = rateSampler.sample(snapshot, now)
             connectResult = connection
             val degradationNotice = switchWatcher.observe(
-                snapshot.switchSeq, snapshot.switchOutcome, isRunning)
+                snapshot.switchSeq, snapshot.switchOutcome, isRunning
+            )
             val notified = degradationNotice != null
             degradationNotice?.let { showSwitchNotice(it) }
             deviceIds?.let { (requested, streamDevice) ->
                 requestedPlaybackDeviceId = requested
                 val changed = streamPlaybackDeviceId.isNotEmpty() && streamDevice.isNotEmpty() &&
-                    streamDevice != streamPlaybackDeviceId
+                        streamDevice != streamPlaybackDeviceId
                 if (changed && !notified && !absorbNextDeviceChange && isRunning) {
                     showSwitchNotice("播放设备已切换")
                     appendLog("播放设备已切换: $streamPlaybackDeviceId -> $streamDevice")
@@ -677,7 +693,7 @@ class AquaController(
                 // 只有真正换了输出才压掉一次设备变化通知；失败/回滚没有
                 // 设备变化，不能把下一次真实的插拔事件误吞掉。
                 absorbNextDeviceChange = outcome == AquaSwitchOutcome.SWITCHED ||
-                    outcome == AquaSwitchOutcome.FELL_BACK_TO_SYSTEM
+                        outcome == AquaSwitchOutcome.FELL_BACK_TO_SYSTEM
                 appendLog("播放设备切换：${outcome?.label ?: "未知"}")
                 when (outcome) {
                     AquaSwitchOutcome.SWITCHED -> showSwitchNotice("已切换播放设备")
@@ -735,10 +751,13 @@ class AquaController(
     companion object {
         /** 自动重连**基础**延迟（第 1 次重试前等待）：与桌面 SessionConfig 同口径。 */
         private const val RECONNECT_BASE_DELAY_MS = 3000L
+
         /** 退避上限（桌面 kMaxReconnectDelaySeconds = 15s）。 */
         private const val RECONNECT_MAX_DELAY_MS = 15_000L
+
         /** 最多重试次数（桌面 kMaxReconnectAttempts = 20）。 */
         private const val MAX_RECONNECT_ATTEMPTS = 20
+
         /** 会话跑够这么久才算健康：断开时把重连计数清零（桌面同口径）。 */
         private const val STABLE_SESSION_MS = 10_000L
 

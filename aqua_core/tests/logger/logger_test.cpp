@@ -224,7 +224,8 @@ TEST(LogTest, ExceptionMessageEscapesUndecodableBytes)
     constexpr char raw[] = "prefix\xFF suffix\xC0\xAF end";
 #ifdef _WIN32
     if (::MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, raw,
-            static_cast<int>(sizeof(raw) - 1), nullptr, 0) > 0) {
+            static_cast<int>(sizeof(raw) - 1), nullptr, 0)
+        > 0) {
         GTEST_SKIP() << "current Windows ANSI code page can decode every test byte";
     }
 #endif

@@ -89,7 +89,6 @@ void stat_row(const State& s, const char* key, const std::string& value,
     ImGui::PopFont();
 }
 
-
 // 字节数 → "512 B" / "1.5 KB" / "12.34 MB"（裸数字读不出量级）。
 std::string format_bytes(std::uint64_t bytes);
 

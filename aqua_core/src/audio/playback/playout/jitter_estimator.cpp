@@ -422,9 +422,9 @@ void JitterEstimator::observe(std::uint64_t seq, std::uint32_t timestamp, std::u
                 // 0=pure,1=early,2=delay,3=unclassified（stall 检测关闭时三类皆
                 // false 但 is_loss_gap 仍真——与总账口径一致，只计总账不分账）。
                 const std::uint8_t loss_class = is_pure_loss ? 0
-                    : is_loss_early                                  ? 1
-                    : is_loss_delay                                  ? 2
-                                                                     : 3;
+                    : is_loss_early                          ? 1
+                    : is_loss_delay                          ? 2
+                                                             : 3;
                 enqueue_pending_gap(ext - seq_gap + 1, seq_gap - 1,
                     arrival_ns + reorder_backfill_ns_, loss_class);
             }

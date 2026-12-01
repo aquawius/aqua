@@ -123,7 +123,7 @@ inline std::u16string utf8_to_utf16(std::string_view text)
         const std::uint32_t minimum = length == 1 ? 0u
             : length == 2                         ? 0x80u
             : length == 3                         ? 0x800u
-                                                 : 0x10000u;
+                                                  : 0x10000u;
         if (!valid || cp < minimum || cp > 0x10FFFFu
             || (cp >= 0xD800u && cp <= 0xDFFFu)) {
             out.push_back(u'\uFFFD');

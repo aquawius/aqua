@@ -576,7 +576,7 @@ TEST(PlayoutPcmConcealQualityTest, StartOfStreamHistoryAndOverCapAccounting)
 
     std::uint64_t over_cap_nonzero = 0;
     for (std::size_t i = static_cast<std::size_t>(cap);
-         i < captured.size(); ++i) {
+        i < captured.size(); ++i) {
         if (captured[i] != 0.0f) {
             ++over_cap_nonzero;
         }

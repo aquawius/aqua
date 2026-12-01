@@ -490,7 +490,8 @@ TEST(UdpEdgeTest, SteadyStatePumpDoesNotStrandDatagrams)
                 client.send(payload);
                 // 50/200/500µs 交替间隙：泵（loopback 完成极快）在包间排空
                 // 退出，下一笔入队恰好与空退复查竞争调度标志。
-                const auto gap = (i % 3 == 0) ? 50us : (i % 3 == 1) ? 200us : 500us;
+                const auto gap = (i % 3 == 0) ? 50us : (i % 3 == 1) ? 200us
+                                                                    : 500us;
                 const auto until = std::chrono::steady_clock::now() + gap;
                 while (std::chrono::steady_clock::now() < until) {
                 }

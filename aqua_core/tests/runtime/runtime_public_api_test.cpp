@@ -14,7 +14,7 @@ namespace {
 
 template <typename T>
 concept ExposesClientTestApi = requires(T& value,
-    std::unique_ptr<aqua::audio::PlaybackManager> playback, std::function<void()> task) {
+                                   std::unique_ptr<aqua::audio::PlaybackManager> playback, std::function<void()> task) {
     value.set_test_playback(std::move(playback));
 } || requires(T& value) {
     value.test_playout_controller();
@@ -40,10 +40,9 @@ concept ExposesClientTestApi = requires(T& value,
 
 template <typename T>
 concept ExposesServerTestApi = requires(T& value,
-    std::unique_ptr<aqua::audio::CaptureManager> capture) {
+                                   std::unique_ptr<aqua::audio::CaptureManager> capture) {
     value.set_test_capture(std::move(capture));
-} || requires(T& value, std::span<const std::byte> input, std::size_t frame_bytes,
-    aqua::audio::SampleRateConverter::Progress progress) {
+} || requires(T& value, std::span<const std::byte> input, std::size_t frame_bytes, aqua::audio::SampleRateConverter::Progress progress) {
     value.test_record_resample_progress(input, frame_bytes, progress);
 };
 

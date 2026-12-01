@@ -125,7 +125,7 @@ namespace {
             return plane;
         }
 
-        asio::ip::address bind_addr {};
+        asio::ip::address bind_addr { };
         try {
             bind_addr = ::aqua::net::parse_ip_address(bind_address);
         } catch (const std::exception& e) {
@@ -603,10 +603,7 @@ bool ServerRuntime::start_impl()
     // 只用于格式探测（packetizer 几何），不再钉给运行期流——设备故障/默认变化
     // 由 CaptureManager 候选链重建端点。首流若恰遇默认设备在探测与启动之间
     // 变化，下方格式校验会以明确错误拒绝（而非静默改变流几何）。
-    const auto capture_start = capture_manager_->start(capture_cfg,
-        [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); },
-        [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); },
-        [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
+    const auto capture_start = capture_manager_->start(capture_cfg, [this](const audio::AudioBlock& block) noexcept { on_capture_block(block); }, [this](const audio::AudioStreamEvent& event) noexcept { on_capture_event(event); }, [this](const audio::AudioCaptureStateEvent& event) noexcept { on_capture_state(event); });
     if (!capture_start) {
         log_error_fmt("event=server.capture_start_failed err={}",
             audio::audio_error_name(capture_start.error()));
@@ -735,7 +732,6 @@ std::optional<net::StreamEntry> ServerRuntime::stream_snapshot(std::uint32_t str
     }
     return stream_table_->find(stream_id);
 }
-
 
 void ServerRuntime::stop_locked() noexcept
 {

@@ -23,17 +23,17 @@ namespace aqua::gui {
 namespace {
 // 播放参数的持久化键（顺序与 playout_param_specs() 一一对应）。键名是格式，
 // 不随 C++ 标识符改名。
-constexpr const char* kPlayoutKeys[kPlayoutParamCount] = {
-    "playout_capacity_ms",
-    "playout_startup_target_ms",
-    "playout_stall_peak_cap_ms",
-    "playout_stall_peak_decay_ms_per_sec",
-    "playout_stall_threshold_ms",
-    "playout_fixed_target_ms",
-    "playout_floor_target_ms",
-    "playout_event_eval_threshold_ms",
-    "playout_event_eval_interval_ms",
-};
+    constexpr const char* kPlayoutKeys[kPlayoutParamCount] = {
+        "playout_capacity_ms",
+        "playout_startup_target_ms",
+        "playout_stall_peak_cap_ms",
+        "playout_stall_peak_decay_ms_per_sec",
+        "playout_stall_threshold_ms",
+        "playout_fixed_target_ms",
+        "playout_floor_target_ms",
+        "playout_event_eval_threshold_ms",
+        "playout_event_eval_interval_ms",
+    };
 } // namespace
 
 std::string data_dir()
@@ -118,18 +118,15 @@ void load_settings(UiState& s)
     if (long v = 0; as_int("request_opus_kbps", v)) {
         // 0 = 自动（客户端独有语义）+ config::OPUS_BITRATE_MENU；
         // 菜单外的旧值/手改值回到自动。
-        const bool allowed = v == 0 || std::any_of(
-            std::begin(aqua::config::OPUS_BITRATE_MENU),
-            std::end(aqua::config::OPUS_BITRATE_MENU),
-            [v](std::uint32_t candidate) {
-                return v == static_cast<long>(candidate);
-            });
+        const bool allowed = v == 0 || std::any_of(std::begin(aqua::config::OPUS_BITRATE_MENU), std::end(aqua::config::OPUS_BITRATE_MENU), [v](std::uint32_t candidate) {
+            return v == static_cast<long>(candidate);
+        });
         s.request_opus_kbps = allowed ? static_cast<int>(v) : 0;
     }
 
     // ---- 播放参数（显式毫秒值）----
     {
-        const PlayoutParamSpec (&specs)[kPlayoutParamCount] = playout_param_specs();
+        const PlayoutParamSpec(&specs)[kPlayoutParamCount] = playout_param_specs();
         double v = 0.0;
         for (int i = 0; i < kPlayoutParamCount; ++i) {
             if (as_double(kPlayoutKeys[i], v)) {
@@ -205,8 +202,7 @@ bool save_settings(UiState& s)
     appendf(text, "log_level=%d\n", s.log_min_level);
     appendf(text, "log_autoscroll=%d\n", s.log_autoscroll ? 1 : 0);
     appendf(text, "log_font_size=%d\n", s.log_font_size);
-    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(
-        s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
+    appendf(text, "log_capacity=%d\n", static_cast<int>(std::clamp(s.log_capacity, kLogCapacityMin, kLogCapacityMax)));
     appendf(text, "log_file=%s\n", s.log_file);
 
     const std::string path = settings_path();

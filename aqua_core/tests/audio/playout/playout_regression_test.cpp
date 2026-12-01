@@ -139,7 +139,7 @@ TEST(PlayoutRegressionTest, TimestampAndSsrcSurviveTheStore)
         aqua::net::PacketStorePushResult::Accepted);
 
     // pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
-    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
+    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf { };
     const auto pulled = controller->pull_sequence(7, buf);
     ASSERT_EQ(pulled.kind, aqua::net::PacketStorePullKind::Packet);
     EXPECT_EQ(pulled.timestamp, 0x11223344u);

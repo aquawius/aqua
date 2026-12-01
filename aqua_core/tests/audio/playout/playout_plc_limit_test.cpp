@@ -35,8 +35,7 @@ std::vector<std::byte> sine_pcm(std::uint64_t slot)
     auto* samples = reinterpret_cast<float*>(data.data());
     for (std::uint32_t i = 0; i < kF; ++i) {
         const double n = static_cast<double>(slot * kF + i);
-        samples[i] = 0.3f * static_cast<float>(
-            std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
+        samples[i] = 0.3f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
     }
     return data;
 }
@@ -51,8 +50,7 @@ std::vector<std::vector<std::byte>> encode_slots(std::uint32_t count)
     }
     for (std::uint32_t slot = 0; slot < count; ++slot) {
         const auto pcm = sine_pcm(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         out.emplace_back(payload.begin(), payload.end());
     }

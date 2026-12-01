@@ -66,7 +66,12 @@ class PcmConcealer;      // 时间域 PCM 掩盖渲染器（controller.cpp 内�
 class PlayoutController final {
 public:
     // 样本布局（从 AudioEncoding 推导；INVALID 时用 frame_bytes 兼容单声道测试）。
-    enum class SampleFormat : std::uint8_t { Unknown, U8, S16, S24, S32, F32 };
+    enum class SampleFormat : std::uint8_t { Unknown,
+        U8,
+        S16,
+        S24,
+        S32,
+        F32 };
     PlayoutController(const PlayoutController&) = delete;
     PlayoutController& operator=(const PlayoutController&) = delete;
     PlayoutController(PlayoutController&&) = delete;
@@ -562,7 +567,11 @@ public:
 
 private:
     // 当前槽的来源：决定静音时该记 missing 还是 marker。
-    enum class SlotKind : std::uint8_t { Valid, Missing, WrongSize, Plc, Fill };
+    enum class SlotKind : std::uint8_t { Valid,
+        Missing,
+        WrongSize,
+        Plc,
+        Fill };
 
     PlayoutController(std::unique_ptr<net::PacketStore> store,
         std::uint32_t frame_count, std::uint32_t frame_bytes, std::byte silence_byte,

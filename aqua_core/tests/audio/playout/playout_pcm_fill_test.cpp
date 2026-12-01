@@ -45,8 +45,7 @@ std::vector<std::byte> sine_slot(std::uint64_t slot)
     auto* s = reinterpret_cast<float*>(data.data());
     for (std::uint32_t i = 0; i < kF; ++i) {
         const double n = static_cast<double>(slot * kF + i);
-        s[i] = kAmplitude * static_cast<float>(
-            std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
+        s[i] = kAmplitude * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
     }
     return data;
 }
@@ -365,8 +364,7 @@ TEST(PlayoutPcmFillTest, OpusStillUsesDecoderPlc)
     std::vector<std::vector<std::byte>> payloads;
     for (std::uint64_t s = 0; s < 4; ++s) {
         const auto pcm = sine_slot(s);
-        const AudioFrame frame { .sequence = s, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = s * kF };
+        const AudioFrame frame { .sequence = s, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = s * kF };
         const auto payload = encoder->encode(frame);
         payloads.emplace_back(payload.begin(), payload.end());
     }
@@ -494,15 +492,12 @@ constexpr std::uint32_t kStereoBytes = 8;
 
 float stereo_left(std::uint64_t n)
 {
-    return 0.30f * static_cast<float>(
-        std::sin(2.0 * 3.14159265358979323846 * 330.0 * static_cast<double>(n) / 48000.0));
+    return 0.30f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 330.0 * static_cast<double>(n) / 48000.0));
 }
 
 float stereo_right(std::uint64_t n)
 {
-    return 0.18f * static_cast<float>(
-        std::sin(2.0 * 3.14159265358979323846 * 470.0 * static_cast<double>(n) / 48000.0
-            + 0.4));
+    return 0.18f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 470.0 * static_cast<double>(n) / 48000.0 + 0.4));
 }
 
 std::vector<std::byte> stereo_slot(std::uint64_t slot)
@@ -585,7 +580,10 @@ namespace {
 struct CountingPlcDecoder final : aqua::audio::MediaDecoder {
     std::vector<std::byte> plc_buf;
     std::uint32_t plc_calls = 0;
-    explicit CountingPlcDecoder(std::size_t slot_bytes) : plc_buf(slot_bytes, std::byte { 0x7F }) { }
+    explicit CountingPlcDecoder(std::size_t slot_bytes)
+        : plc_buf(slot_bytes, std::byte { 0x7F })
+    {
+    }
     aqua::audio::MediaCodecKind codec() const noexcept override
     {
         return aqua::audio::MediaCodecKind::Opus;

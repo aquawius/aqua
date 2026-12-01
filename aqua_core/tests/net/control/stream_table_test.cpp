@@ -349,11 +349,14 @@ TEST(StreamKeyValidationTest, PcmRejectsSubMinimumPacketDurationsAfterFrameRound
         EXPECT_EQ(out.packet_frames, item.frames);
         EXPECT_EQ(out.actual_packet_us, item.actual_us);
         EXPECT_NE(out.detail.find(std::format("requested {} us", item.requested_us)),
-            std::string::npos) << out.detail;
+            std::string::npos)
+            << out.detail;
         EXPECT_NE(out.detail.find(std::format("actual {} us", item.actual_us)),
-            std::string::npos) << out.detail;
+            std::string::npos)
+            << out.detail;
         EXPECT_NE(out.detail.find(std::format("{}..{} us", min_us, max_us)),
-            std::string::npos) << out.detail;
+            std::string::npos)
+            << out.detail;
     }
 }
 

@@ -74,7 +74,7 @@ struct SessionSnapshot {
     UiPhase phase = UiPhase::Idle;
     std::string status_detail; // 最近一次状态变化 / 错误（人话，展示 + 入日志）
     bool has_diagnostics = false;
-    aqua::diagnostics::ClientDiagnosticsSnapshot diagnostics {};
+    aqua::diagnostics::ClientDiagnosticsSnapshot diagnostics { };
 
     // ---- 会话建立时确定的固定信息（连接成功那一次写，**离开 Connected 时清空**）----
     // 遥测面板直接渲染这几个字段；status_detail 里也有一份，但那是给人和日志看的
@@ -170,7 +170,7 @@ private:
     aqua::audio::SwitchOutcome last_switch_outcome_ = aqua::audio::SwitchOutcome::None;
     // 到达速率的基线（只在 publish_diagnostics 里用，control 线程独占）。
     std::uint64_t rx_rate_last_packets_ = 0;
-    std::chrono::steady_clock::time_point rx_rate_last_at_ {};
+    std::chrono::steady_clock::time_point rx_rate_last_at_ { };
     bool rx_rate_has_base_ = false;
     double rx_rate_ema_ = 0.0;
 };

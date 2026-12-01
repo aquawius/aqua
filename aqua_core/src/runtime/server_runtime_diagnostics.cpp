@@ -42,8 +42,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture.quiescent_ms = cap.quiescent_ms;
     snapshot.capture.state = cap.state;
     snapshot.capture.last_resume_gap_frames = cap.last_resume_gap_frames;
-    snapshot.capture.last_timeline_gap_ms =
-        static_cast<double>(timeline_.last_gap_ns()) / 1'000'000.0;
+    snapshot.capture.last_timeline_gap_ms = static_cast<double>(timeline_.last_gap_ns()) / 1'000'000.0;
     snapshot.capture.captured_frames = cap.captured_frames;
     snapshot.capture.captured_bytes = cap.captured_bytes;
     snapshot.capture.packet_frames_last = cap.packet_frames_last;
@@ -132,8 +131,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         // 猜出来的；端点不提供缓冲大小时如实标未埋点。
         if (snapshot.capture.endpoint_buffer_frames > 0
             && snapshot.capture_format.sample_rate > 0) {
-            ledger.add("ep", snapshot.capture.endpoint_buffer_frames * 1000.0
-                    / snapshot.capture_format.sample_rate);
+            ledger.add("ep", snapshot.capture.endpoint_buffer_frames * 1000.0 / snapshot.capture_format.sample_rate);
         } else {
             ledger.add_unknown("ep");
         }

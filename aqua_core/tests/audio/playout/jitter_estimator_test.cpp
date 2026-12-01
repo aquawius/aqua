@@ -1564,7 +1564,6 @@ TEST(JitterEstimatorTest, ZeroGateDisablesStallEventsAndPeak)
     EXPECT_GT(e.jitter_ms, 0.0) << "关检测时大间隙进裸 RFC 3550 J";
 }
 
-
 // 佐证的源跳变仍是 timeline——tail/J/arrival/stall_peak 全不动，只计 timeline_gap。
 TEST(JitterEstimatorSixWayTest, TimelineMarkerSkipExcludedFromAllConsumers)
 {
@@ -1821,13 +1820,15 @@ TEST(JitterEstimatorSixWayTest, SubAccountSumsEqualLossGapTotalsAndResetClears)
     EXPECT_EQ(e.loss_delay_events, 1u);
     EXPECT_EQ(e.loss_gap_events, 3u);
     EXPECT_EQ(e.loss_pure_events + e.loss_early_events + e.loss_delay_events,
-        e.loss_gap_events) << "分账事件和 = 总账";
+        e.loss_gap_events)
+        << "分账事件和 = 总账";
     EXPECT_EQ(e.loss_pure_packets, 3u);
     EXPECT_EQ(e.loss_early_packets, 2u);
     EXPECT_EQ(e.loss_delay_packets, 4u);
     EXPECT_EQ(e.loss_gap_packets, 9u);
     EXPECT_EQ(e.loss_pure_packets + e.loss_early_packets + e.loss_delay_packets,
-        e.loss_gap_packets) << "分账包数和 = 总账";
+        e.loss_gap_packets)
+        << "分账包数和 = 总账";
     EXPECT_EQ(e.gap_events, 4u) << "gap 全量：含 stall 伴随缺口";
     EXPECT_EQ(e.missing_packets, 14u);
     EXPECT_EQ(e.stall_events, 1u);
@@ -1867,7 +1868,8 @@ TEST(JitterEstimatorSixWayTest, LossGapTotalBitwiseEquivalentToCurrentPredicate)
         EXPECT_EQ(e.gap_events, 1u) << "gap 全量与 diff 无关";
         EXPECT_EQ(e.missing_packets, 5u);
         EXPECT_EQ(e.loss_pure_events + e.loss_early_events + e.loss_delay_events,
-            e.loss_gap_events) << "任何 diff 下分账和=总账";
+            e.loss_gap_events)
+            << "任何 diff 下分账和=总账";
     }
 }
 

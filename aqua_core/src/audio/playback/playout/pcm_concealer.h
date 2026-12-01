@@ -38,41 +38,41 @@ namespace aqua::audio {
 // 只衰减不放大（clamp 到 [0.5, 1.0]；静音门内保持 1.0）。
 namespace {
 
-int silence_byte_value(std::byte value) noexcept
-{
-    return static_cast<int>(std::to_integer<unsigned int>(value));
-}
+    int silence_byte_value(std::byte value) noexcept
+    {
+        return static_cast<int>(std::to_integer<unsigned int>(value));
+    }
 
-constexpr double kPcmHistoryMs = config::PLAYOUT_PCM_HISTORY_MS;
-constexpr double kPcmTemplateMs = config::PLAYOUT_PCM_TEMPLATE_MS; // 重播模板 = 最近 10ms
-constexpr double kPcmExponentialMs = config::PLAYOUT_PCM_EXPONENTIAL_MS; // 2^(-0.5·t/10ms)
-constexpr double kPcmEnergyTauMs = config::PLAYOUT_PCM_ENERGY_TAU_MS;
-constexpr double kPcmSilenceMsq = config::PLAYOUT_PCM_SILENCE_MSQ; // 约 -80dBFS
+    constexpr double kPcmHistoryMs = config::PLAYOUT_PCM_HISTORY_MS;
+    constexpr double kPcmTemplateMs = config::PLAYOUT_PCM_TEMPLATE_MS; // 重播模板 = 最近 10ms
+    constexpr double kPcmExponentialMs = config::PLAYOUT_PCM_EXPONENTIAL_MS; // 2^(-0.5·t/10ms)
+    constexpr double kPcmEnergyTauMs = config::PLAYOUT_PCM_ENERGY_TAU_MS;
+    constexpr double kPcmSilenceMsq = config::PLAYOUT_PCM_SILENCE_MSQ; // 约 -80dBFS
 
 // 历史环容量只由毫秒决定：ceil(40ms × rate / 1000) 帧，至少 1 帧。上限沿用
 // 会话格式的 AUDIO_FORMAT_MAX_SAMPLE_RATE（768k），避免异常 rate 直接放大
 // 一次分配；合法会话在格式校验阶段已被同一个上限拒绝，因此不会截断 40ms。
-std::uint32_t pcm_history_capacity_for_rate(std::uint32_t rate) noexcept
-{
-    if (rate == 0) {
-        return 1;
+    std::uint32_t pcm_history_capacity_for_rate(std::uint32_t rate) noexcept
+    {
+        if (rate == 0) {
+            return 1;
+        }
+        const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
+        const double frames = std::ceil(kPcmHistoryMs * static_cast<double>(bounded_rate) / 1000.0);
+        return static_cast<std::uint32_t>(std::max(1.0, frames));
     }
-    const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
-    const double frames = std::ceil(kPcmHistoryMs * static_cast<double>(bounded_rate) / 1000.0);
-    return static_cast<std::uint32_t>(std::max(1.0, frames));
-}
 
 // 模板容量 = ceil(10ms × rate / 1000) 帧，至少 1 帧；与历史容量同一个 rate 上限，
 // 且 ceil 保证 10ms 不会被取整偷短（48k=480、96k=960、192k=1920）。
-std::uint32_t pcm_template_frames_for_rate(std::uint32_t rate) noexcept
-{
-    if (rate == 0) {
-        return 1;
+    std::uint32_t pcm_template_frames_for_rate(std::uint32_t rate) noexcept
+    {
+        if (rate == 0) {
+            return 1;
+        }
+        const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
+        const double frames = std::ceil(kPcmTemplateMs * static_cast<double>(bounded_rate) / 1000.0);
+        return static_cast<std::uint32_t>(std::max(1.0, frames));
     }
-    const auto bounded_rate = std::min(rate, AUDIO_FORMAT_MAX_SAMPLE_RATE);
-    const double frames = std::ceil(kPcmTemplateMs * static_cast<double>(bounded_rate) / 1000.0);
-    return static_cast<std::uint32_t>(std::max(1.0, frames));
-}
 
 } // namespace
 
@@ -87,7 +87,8 @@ public:
         , fade_frames_cap_(fade_frames)
         , history_capacity_frames_(pcm_history_capacity_for_rate(sample_rate))
         , history_(static_cast<std::size_t>(history_capacity_frames_)
-              * std::max(1u, channels), 0.0f)
+                  * std::max(1u, channels),
+              0.0f)
         , last_output_(std::max(1u, channels), 0.0f)
         , splice_from_(std::max(1u, channels), 0.0f)
     {

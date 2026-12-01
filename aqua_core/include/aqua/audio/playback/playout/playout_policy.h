@@ -16,7 +16,6 @@
 
 namespace aqua::audio {
 
-
 // 一次 playback callback 的几何地板（槽）：callback 帧数 + 一个采集块，折成槽后
 // 向上取整。target 低于它必然每拍抽空，所以它是策略层无条件的下限。采集块默认
 // 10ms（sample_rate/100）；当前可由 capture_block_frames 传入实测到达节奏上界

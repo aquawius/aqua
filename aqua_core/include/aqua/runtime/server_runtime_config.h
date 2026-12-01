@@ -77,8 +77,7 @@ struct ServerRuntimeConfig {
     // 这样构造期不会把 NaN/inf 喂进帧几何算式。
     [[nodiscard]] double session_packet_duration_ms() const noexcept
     {
-        if (packet_frames != 0 || !net::is_valid_packet_duration_ms(
-                default_packet_duration_ms(default_codec))) {
+        if (packet_frames != 0 || !net::is_valid_packet_duration_ms(default_packet_duration_ms(default_codec))) {
             return 0.0;
         }
         return default_packet_duration_ms(default_codec);

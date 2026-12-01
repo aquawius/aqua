@@ -34,108 +34,106 @@ namespace {
 // 显示色：与终端的观感对齐——trace 灰、debug 蓝、info 正文色、warn 黄、error 红。
 // 面板整行染色，但**必须把这几个级别区分开**：trace/debug/info 全用正文色时，
 // 扫日志分不出轻重。
-ImVec4 level_color(int level)
-{
+    ImVec4 level_color(int level)
+    {
     // 语义色跟随主题：浅色底上写死亮黄 / 亮红会糊成一片（对比度不足）。
-    switch (level) {
-    case kLogTrace:
-        return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    case kLogDebug:
+        switch (level) {
+        case kLogTrace:
+            return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        case kLogDebug:
         // 用链接色（主题里就是"次级强调"的蓝），比写死 #6BA6FF 更稳。
-        return ImGui::GetStyleColorVec4(ImGuiCol_TextLink);
-    case kLogWarn:
-        return semantic_warn();
-    case kLogError:
-        return semantic_error();
-    default:
-        return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            return ImGui::GetStyleColorVec4(ImGuiCol_TextLink);
+        case kLogWarn:
+            return semantic_warn();
+        case kLogError:
+            return semantic_error();
+        default:
+            return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        }
     }
-}
 
 // 日志面板的 UI 线程私有状态。
-struct LogPanelState {
+    struct LogPanelState {
     // 缓存的**稳定序号**：通过级别过滤的行（collect_indices 填充）。只存序号，
     // 内容按需取（line_at），见 log_buffer.h 的说明。不能用 deque 下标：缓冲
     // 满了会 pop_front，两次加锁之间下标就全错位了。
-    std::vector<std::uint64_t> indices;
-    std::uint64_t version = 0;
-    int level = -1;
+        std::vector<std::uint64_t> indices;
+        std::uint64_t version = 0;
+        int level = -1;
 
     // ---- 跟随尾部（不是"每帧无脑滚到底"）----
     // 只在**来了新行**且**上一帧还在底部**时才吸底：手动上滚去看历史时不会被
     // 拽回去。stick 用上一帧的滚动位置判定（不用本帧的，否则内容一增长就会
     // 误判成"用户滚走了"而脱钩）。重新勾选时吸底一次 = "回到现在"。
-    std::uint64_t shown_version = 0; // 上一帧渲染时的日志版本
-    float last_y = 0.0f;             // 上一帧结束时的滚动位置
-    float last_max_y = 0.0f;         // 上一帧结束时的最大滚动量
-    bool autoscroll_last = true;     // 上一帧的勾选状态
-    LogSelection selection;          // 行级选择（稳定序号口径）
-};
+        std::uint64_t shown_version = 0; // 上一帧渲染时的日志版本
+        float last_y = 0.0f;             // 上一帧结束时的滚动位置
+        float last_max_y = 0.0f;         // 上一帧结束时的最大滚动量
+        bool autoscroll_last = true;     // 上一帧的勾选状态
+        LogSelection selection;          // 行级选择（稳定序号口径）
+    };
 
-LogPanelState& log_panel_state()
-{
-    static LogPanelState state;
-    return state;
-}
+    LogPanelState& log_panel_state()
+    {
+        static LogPanelState state;
+        return state;
+    }
 
 // 导出：当前缓冲整份写进前端给的"用户数据目录"下带时间戳的 .log。
 // 面板里的缓冲是有界环形（2000 行），要留档就得落盘——这就是 CLI --log-file 的
 // GUI 版。写完在面板里回一行写明完整路径：不然用户不知道导出成功了没有、存在哪。
-void export_log(const LogView& view)
-{
-    if (view.export_dir.empty()) {
-        log_buffer().append(kLogError, std::string(ui_text(UiStringId::LogPanelExportNoDir)));
-        return;
-    }
-    const std::time_t now = std::time(nullptr);
-    std::tm tm{};
+    void export_log(const LogView& view)
+    {
+        if (view.export_dir.empty()) {
+            log_buffer().append(kLogError, std::string(ui_text(UiStringId::LogPanelExportNoDir)));
+            return;
+        }
+        const std::time_t now = std::time(nullptr);
+        std::tm tm { };
 #ifdef _WIN32
-    localtime_s(&tm, &now);
+        localtime_s(&tm, &now);
 #else
-    localtime_r(&now, &tm);
+        localtime_r(&now, &tm);
 #endif
-    char name[96];
-    std::snprintf(name, sizeof(name), "%s-%04d%02d%02d-%02d%02d%02d.log",
-        view.export_prefix != nullptr ? view.export_prefix : "aqua",
-        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    const std::string path = view.export_dir + name;
+        char name[96];
+        std::snprintf(name, sizeof(name), "%s-%04d%02d%02d-%02d%02d%02d.log",
+            view.export_prefix != nullptr ? view.export_prefix : "aqua",
+            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        const std::string path = view.export_dir + name;
     // 先写盘再回日志行：写进去的内容不含"已导出"这行本身（否则文件比自己多一行）。
-    if (log_buffer().save_to_file(path)) {
-        log_buffer().append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelExportOk),
-                                      std::make_format_args(path)));
-    } else {
-        log_buffer().append(kLogError, std::vformat(ui_text(UiStringId::LogPanelExportWriteFailed),
-                                        std::make_format_args(path)));
+        if (log_buffer().save_to_file(path)) {
+            log_buffer().append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelExportOk), std::make_format_args(path)));
+        } else {
+            log_buffer().append(kLogError, std::vformat(ui_text(UiStringId::LogPanelExportWriteFailed), std::make_format_args(path)));
+        }
     }
-}
 
 // 把序号落在 [first, last] 区间（序号升序）的行按渲染格式拷进剪贴板；
 // 返回实际复制行数（已被环形挤出 / 被过滤的序号不计）。
-int copy_sequence_range(LogBuffer& log, const std::vector<std::uint64_t>& indices,
-    std::uint64_t first, std::uint64_t last)
-{
-    std::string out;
-    int copied = 0;
-    for (const auto seq : indices) {
-        if (seq < first) {
-            continue;
+    int copy_sequence_range(LogBuffer& log, const std::vector<std::uint64_t>& indices,
+        std::uint64_t first, std::uint64_t last)
+    {
+        std::string out;
+        int copied = 0;
+        for (const auto seq : indices) {
+            if (seq < first) {
+                continue;
+            }
+            if (seq > last) {
+                break;
+            }
+            LogLine line;
+            if (!log.line_at(seq, line)) {
+                continue;
+            }
+            if (copied != 0) {
+                out += '\n';
+            }
+            out += format_log_line(line);
+            ++copied;
         }
-        if (seq > last) {
-            break;
-        }
-        LogLine line;
-        if (!log.line_at(seq, line)) {
-            continue;
-        }
-        if (copied != 0) {
-            out += '\n';
-        }
-        out += format_log_line(line);
-        ++copied;
+        ImGui::SetClipboardText(out.c_str());
+        return copied;
     }
-    ImGui::SetClipboardText(out.c_str());
-    return copied;
-}
 
 } // namespace
 
@@ -239,8 +237,7 @@ void draw_log_panel(LogView& view)
     }
     if (ImGui::IsItemHovered()) {
         const std::string prefix = (view.export_prefix != nullptr ? view.export_prefix : "aqua");
-        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelExportTooltip),
-            std::make_format_args(prefix)).c_str());
+        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelExportTooltip), std::make_format_args(prefix)).c_str());
     }
     ImGui::SameLine(0.0f, st.ItemSpacing.x);
     if (ImGui::Button(ui_text(UiStringId::LogPanelClear).data())) {
@@ -250,8 +247,7 @@ void draw_log_panel(LogView& view)
     if (ImGui::IsItemHovered()) {
         // 容量可配（kLogCapacityMin..Max）：文案按当前生效值生成，不写死。
         const int cap = static_cast<int>(log_buffer().capacity());
-        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelClearTooltip),
-            std::make_format_args(cap)).c_str());
+        ImGui::SetTooltip("%s", std::vformat(ui_text(UiStringId::LogPanelClearTooltip), std::make_format_args(cap)).c_str());
     }
 
     // ---- 日志列表 ----
@@ -281,13 +277,11 @@ void draw_log_panel(LogView& view)
     // are the only odd ones out"）。被子窗口裁剪掉时 BeginChild 返回 false，
     // 若把 EndChild 写在 if 内就会漏掉一次 → Debug 断言 Mismatched
     // BeginChild/EndChild，Release 下窗口栈错位、整页 UI 失配且不自愈。
-    const bool list_open = list_h > 24.0f && ImGui::BeginChild("##log_lines",
-        ImVec2(0.0f, list_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    const bool list_open = list_h > 24.0f && ImGui::BeginChild("##log_lines", ImVec2(0.0f, list_h), ImGuiChildFlags_AlwaysUseWindowPadding);
     if (list_open) {
         ImGui::PushFont(view.mono_font, static_cast<float>(view.font_size));
         if (visible_count == 0) {
-            ImGui::TextDisabled("%s", view.empty_hint != nullptr
-                ? view.empty_hint : ui_text(UiStringId::LogPanelEmptyHint).data());
+            ImGui::TextDisabled("%s", view.empty_hint != nullptr ? view.empty_hint : ui_text(UiStringId::LogPanelEmptyHint).data());
         } else {
             // 只画视口里的行：2000 行缓冲也只提交几十个 Text，而且**只拷这几十行**
             // （下标在 collect_indices 里一次扫完，字符串拷贝按需）。
@@ -373,16 +367,15 @@ void draw_log_panel(LogView& view)
             if (ImGui::MenuItem(ui_text(UiStringId::LogPanelCopySelected).data(), nullptr, false, has_sel)) {
                 const int copied = copy_sequence_range(log, state.indices,
                     state.selection.begin(), state.selection.end());
-                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount),
-                                              std::make_format_args(copied)));
+                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount), std::make_format_args(copied)));
             }
             const int shown = visible_count;
             if (ImGui::MenuItem(std::vformat(ui_text(UiStringId::LogPanelCopyAll),
-                    std::make_format_args(shown)).c_str(),
+                                    std::make_format_args(shown))
+                                    .c_str(),
                     nullptr, false, visible_count > 0)) {
                 const int copied = copy_sequence_range(log, state.indices, 0, UINT64_MAX);
-                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount),
-                                              std::make_format_args(copied)));
+                log.append(kLogInfo, std::vformat(ui_text(UiStringId::LogPanelCopiedCount), std::make_format_args(copied)));
             }
             if (ImGui::MenuItem(ui_text(UiStringId::LogPanelClearSelection).data(), nullptr, false, has_sel)) {
                 state.selection.clear();

@@ -23,8 +23,8 @@
 namespace {
 
 using namespace aqua::impair;
-using asio::ip::udp;
 using asio::ip::tcp;
+using asio::ip::udp;
 using namespace std::chrono_literals;
 
 // 与 aqua_core/tests/net/io_thread.h 同款：work_guard 保活 + stop_callback 退出。
@@ -109,7 +109,7 @@ struct ProxyFixture : ::testing::Test {
     {
         s.non_blocking(false);
         set_recv_timeout(s, static_cast<unsigned>(timeout.count()));
-        std::array<std::uint8_t, 65536> buf {};
+        std::array<std::uint8_t, 65536> buf { };
         udp::endpoint sender;
         asio::error_code ec;
         const std::size_t n = s.receive_from(asio::buffer(buf), sender, 0, ec);
@@ -146,12 +146,12 @@ struct ProxyFixture : ::testing::Test {
         asio::error_code ec;
         asio::write(s, asio::buffer(line + "\n"), ec);
         if (ec) {
-            return {};
+            return { };
         }
         set_recv_timeout(s, 3000);
         std::string acc;
         while (std::count(acc.begin(), acc.end(), '\n') < static_cast<long long>(expected_lines)) {
-            std::array<char, 4096> buf {};
+            std::array<char, 4096> buf { };
             ec.clear();
             const std::size_t n = s.read_some(asio::buffer(buf), ec);
             if (ec) {
@@ -181,7 +181,7 @@ struct ProxyFixture : ::testing::Test {
                 return l;
             }
         }
-        return {};
+        return { };
     }
 
     bool wait_rx(const std::string& dir, std::uint64_t target, std::chrono::milliseconds timeout = 5s)

@@ -18,29 +18,35 @@
 namespace aqua::gui {
 namespace {
 
-const char* phase_text(UiPhase phase)
-{
-    switch (phase) {
-    case UiPhase::Connecting:    return ui_text(UiStringId::PhaseConnecting).data();
-    case UiPhase::Connected:     return ui_text(UiStringId::PhaseConnected).data();
-    case UiPhase::Disconnecting: return ui_text(UiStringId::PhaseDisconnecting).data();
-    case UiPhase::Reconnecting:  return ui_text(UiStringId::PhaseReconnecting).data();
-    case UiPhase::Failed:        return ui_text(UiStringId::PhaseFailed).data();
-    case UiPhase::Idle:
-    default:                     return ui_text(UiStringId::PhaseIdle).data();
+    const char* phase_text(UiPhase phase)
+    {
+        switch (phase) {
+        case UiPhase::Connecting:
+            return ui_text(UiStringId::PhaseConnecting).data();
+        case UiPhase::Connected:
+            return ui_text(UiStringId::PhaseConnected).data();
+        case UiPhase::Disconnecting:
+            return ui_text(UiStringId::PhaseDisconnecting).data();
+        case UiPhase::Reconnecting:
+            return ui_text(UiStringId::PhaseReconnecting).data();
+        case UiPhase::Failed:
+            return ui_text(UiStringId::PhaseFailed).data();
+        case UiPhase::Idle:
+        default:
+            return ui_text(UiStringId::PhaseIdle).data();
+        }
     }
-}
 
 // ---- 主窗口编排的 UI 线程私有状态 ----
-struct MainWindowState {
-    bool demo_seeded = false; // 演示日志只 seed 一次（进程生命周期）
-};
+    struct MainWindowState {
+        bool demo_seeded = false; // 演示日志只 seed 一次（进程生命周期）
+    };
 
-MainWindowState& main_window_state()
-{
-    static MainWindowState state;
-    return state;
-}
+    MainWindowState& main_window_state()
+    {
+        static MainWindowState state;
+        return state;
+    }
 
 // ---- 底部状态栏 ----
 // 只放"现在正在做什么 / 连在哪里 / 是哪一场会话"这类常驻信息（主题与版本不重要，
@@ -53,102 +59,102 @@ MainWindowState& main_window_state()
 // 2026-10-18：状态栏不要和面板重复）。
 // 左段按"信息量从多到少"排好候选，放不下就降级——窄窗口时先丢会话号，再丢数据面，
 // 保证最关键的"连到哪、在做什么"永远看得见。
-void draw_status_bar(const UiState& s)
-{
+    void draw_status_bar(const UiState& s)
+    {
     // 状态点：复用原生色（CheckMark = 绿），不写死色值，三个主题自适应。
-    ImVec4 dot_col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    if (s.phase == UiPhase::Connected) {
-        dot_col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
-    } else if (s.phase == UiPhase::Failed) {
-        dot_col = semantic_error();
-    } else if (s.phase == UiPhase::Connecting || s.phase == UiPhase::Disconnecting
-        || s.phase == UiPhase::Reconnecting) {
-        dot_col = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    }
+        ImVec4 dot_col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        if (s.phase == UiPhase::Connected) {
+            dot_col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
+        } else if (s.phase == UiPhase::Failed) {
+            dot_col = semantic_error();
+        } else if (s.phase == UiPhase::Connecting || s.phase == UiPhase::Disconnecting
+            || s.phase == UiPhase::Reconnecting) {
+            dot_col = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        }
 
-    const ImGuiStyle& st = ImGui::GetStyle();
+        const ImGuiStyle& st = ImGui::GetStyle();
 
     // 右段先定：运行时长（连接后）/ 演示模式标记。它的宽度决定左段能用多少。
     // 演示模式给标记而不是跑秒——那里的"会话"是拟真的，跑秒没有意义。
-    std::string right;
-    if (s.demo) {
-        right = ui_text(UiStringId::StatusDemo);
-    } else if (s.phase == UiPhase::Connected) {
-        right = format_duration(ImGui::GetTime() - s.connected_at);
-    }
-    const float right_w = right.empty() ? 0.0f : ImGui::CalcTextSize(right.c_str()).x;
-    const float gap = st.ItemSpacing.x * 2.0f;
+        std::string right;
+        if (s.demo) {
+            right = ui_text(UiStringId::StatusDemo);
+        } else if (s.phase == UiPhase::Connected) {
+            right = format_duration(ImGui::GetTime() - s.connected_at);
+        }
+        const float right_w = right.empty() ? 0.0f : ImGui::CalcTextSize(right.c_str()).x;
+        const float gap = st.ItemSpacing.x * 2.0f;
 
     // 左段：阶段 + 正在做的事。非 Connected 阶段直接采用会话层的最新说明——"正在
     // 连接 …" / "连接失败：…" / "会话中断，3 秒后自动重连（第 1 次）"本身已经
     // 说明在做什么，再拼一遍 phase_text 就成了"连接失败 / 连接失败: …"。
-    std::string left;
-    if (s.phase == UiPhase::Connected) {
-        const std::string ip = s.server_ip;
-        const std::string port = s.server_port;
-        const std::string control = std::vformat(ui_text(UiStringId::StatusConnectedControl),
-            std::make_format_args(ip, port));
-        std::string full = control;
-        if (!s.session.data_plane.empty()) {
-            const std::string data_plane = s.session.data_plane;
-            full += std::vformat(ui_text(UiStringId::StatusDataPlane),
-                std::make_format_args(data_plane));
-        }
-        std::string with_session = full;
-        if (s.session.session_id != 0) {
-            const auto session_id = static_cast<unsigned>(s.session.session_id);
-            with_session += std::vformat(ui_text(UiStringId::StatusSession),
-                std::make_format_args(session_id));
-        }
+        std::string left;
+        if (s.phase == UiPhase::Connected) {
+            const std::string ip = s.server_ip;
+            const std::string port = s.server_port;
+            const std::string control = std::vformat(ui_text(UiStringId::StatusConnectedControl),
+                std::make_format_args(ip, port));
+            std::string full = control;
+            if (!s.session.data_plane.empty()) {
+                const std::string data_plane = s.session.data_plane;
+                full += std::vformat(ui_text(UiStringId::StatusDataPlane),
+                    std::make_format_args(data_plane));
+            }
+            std::string with_session = full;
+            if (s.session.session_id != 0) {
+                const auto session_id = static_cast<unsigned>(s.session.session_id);
+                with_session += std::vformat(ui_text(UiStringId::StatusSession),
+                    std::make_format_args(session_id));
+            }
         // 协商结果：这条客户端被放在哪条流上、实际打包多长。同配置的两个客户端
         // 会显示同一个 stream/ssrc——排障时一眼能看出"共享一条流"。
-        if (s.session.stream_id != 0) {
+            if (s.session.stream_id != 0) {
             // 用整数算术拼两位小数（避免浮点格式化差异）；整行模板走目录 + vformat。
-            const auto hundredths = static_cast<long long>(s.session.packet_ms * 100.0 + 0.5);
-            std::string dur = std::to_string(hundredths / 100) + ".";
-            const auto frac = hundredths % 100;
-            if (frac < 10) {
-                dur += "0";
+                const auto hundredths = static_cast<long long>(s.session.packet_ms * 100.0 + 0.5);
+                std::string dur = std::to_string(hundredths / 100) + ".";
+                const auto frac = hundredths % 100;
+                if (frac < 10) {
+                    dur += "0";
+                }
+                dur += std::to_string(frac);
+                const auto stream_id = s.session.stream_id;
+                with_session += std::vformat(ui_text(UiStringId::StatusStream),
+                    std::make_format_args(stream_id, dur));
             }
-            dur += std::to_string(frac);
-            const auto stream_id = s.session.stream_id;
-            with_session += std::vformat(ui_text(UiStringId::StatusStream),
-                std::make_format_args(stream_id, dur));
-        }
         // 可用宽度：内容右缘 - 当前行起点 - 右段 - 间隔。
-        const float avail = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX()
-            - right_w - gap;
+            const float avail = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX()
+                - right_w - gap;
         // "● " 前缀也占宽，一起算进来。
-        const float dot_w = ImGui::CalcTextSize("● ").x;
-        if (ImGui::CalcTextSize(with_session.c_str()).x <= avail - dot_w) {
-            left = with_session;
-        } else if (ImGui::CalcTextSize(full.c_str()).x <= avail - dot_w) {
-            left = full;
+            const float dot_w = ImGui::CalcTextSize("● ").x;
+            if (ImGui::CalcTextSize(with_session.c_str()).x <= avail - dot_w) {
+                left = with_session;
+            } else if (ImGui::CalcTextSize(full.c_str()).x <= avail - dot_w) {
+                left = full;
+            } else {
+                left = control;
+            }
+        } else if (s.phase != UiPhase::Idle && !s.session.status_detail.empty()) {
+            left = s.session.status_detail;
         } else {
-            left = control;
+            left = phase_text(s.phase);
         }
-    } else if (s.phase != UiPhase::Idle && !s.session.status_detail.empty()) {
-        left = s.session.status_detail;
-    } else {
-        left = phase_text(s.phase);
-    }
-    if (s.phase == UiPhase::Failed) {
-        ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
-        ImGui::Text("● %s", left.c_str());
-        ImGui::PopStyleColor();
-    } else {
-        ImGui::TextColored(dot_col, "● %s", left.c_str());
-    }
+        if (s.phase == UiPhase::Failed) {
+            ImGui::PushStyleColor(ImGuiCol_Text, semantic_error());
+            ImGui::Text("● %s", left.c_str());
+            ImGui::PopStyleColor();
+        } else {
+            ImGui::TextColored(dot_col, "● %s", left.c_str());
+        }
     // 悬停看完整说明（连接失败原因 / 重连第几次 / 本次会话的固定信息）。
-    if (!s.session.status_detail.empty() && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", s.session.status_detail.c_str());
-    }
+        if (!s.session.status_detail.empty() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", s.session.status_detail.c_str());
+        }
 
-    if (!right.empty()) {
-        same_line_right(right_w);
-        ImGui::TextDisabled("%s", right.c_str());
+        if (!right.empty()) {
+            same_line_right(right_w);
+            ImGui::TextDisabled("%s", right.c_str());
+        }
     }
-}
 
 // ---- 主窗口定位 ----
 // 主窗口贴在菜单栏下缘、撑满剩余工作区。关键根因：imgui 的主视口工作区
@@ -160,14 +166,14 @@ void draw_status_bar(const UiState& s)
 // 两次，主窗顶比菜单栏底缘低一整个 FrameHeight（26px 全黑空隙，用户截图实测
 // "菜单栏和 tab 之间有一个空行"），窗口还顺带矮 26px。首帧扣除尚未生效
 // （WorkPos.y 还是 0），取 max 兼容两种状态。
-void setup_main_window_rect()
-{
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float menu_bar_h = ImGui::GetFrameHeight();
-    const float top = (vp->WorkPos.y > menu_bar_h) ? vp->WorkPos.y : menu_bar_h;
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, top));
-    ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y - top));
-}
+    void setup_main_window_rect()
+    {
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        const float menu_bar_h = ImGui::GetFrameHeight();
+        const float top = (vp->WorkPos.y > menu_bar_h) ? vp->WorkPos.y : menu_bar_h;
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, top));
+        ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y - top));
+    }
 
 // ---- 顶部页面 tab：连接 / 运行日志 ----
 // 样式与设置框的 tab 完全一致（用户 2026-10-18：主页不要"方角 tab + 顶部强调横条
@@ -176,28 +182,28 @@ void setup_main_window_rect()
 // 观感因此天然一致，改圆角时一起变。
 // 两个页面互斥：一个 BeginTabItem 命中才绘制，另一个完全不提交——运行日志的
 // 滚动位置 / 快照缓存因此可以保持，切回来还是原样。
-void draw_page_tabs(UiState& s)
-{
+    void draw_page_tabs(UiState& s)
+    {
     // 请求位（AQUA_GUI_PAGE）：命中一次即消耗，之后用户点哪页就是哪页。
-    const int request = s.page_request;
-    s.page_request = -1;
+        const int request = s.page_request;
+        s.page_request = -1;
 
-    if (ImGui::BeginTabBar("##pages")) {
-        const ImGuiTabItemFlags connect_flags = (request == 0) ? ImGuiTabItemFlags_SetSelected : 0;
-        const ImGuiTabItemFlags log_flags = (request == 1) ? ImGuiTabItemFlags_SetSelected : 0;
-        if (ImGui::BeginTabItem(ui_text(UiStringId::TabConnect).data(), nullptr, connect_flags)) {
+        if (ImGui::BeginTabBar("##pages")) {
+            const ImGuiTabItemFlags connect_flags = (request == 0) ? ImGuiTabItemFlags_SetSelected : 0;
+            const ImGuiTabItemFlags log_flags = (request == 1) ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem(ui_text(UiStringId::TabConnect).data(), nullptr, connect_flags)) {
             // 上半：连接卡片（AutoResizeY，自然高度）；下半：遥测面板吃满剩余。
-            draw_connection_card(s);
-            draw_telemetry_panel(s);
-            ImGui::EndTabItem();
+                draw_connection_card(s);
+                draw_telemetry_panel(s);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(ui_text(UiStringId::TabLogs).data(), nullptr, log_flags)) {
+                draw_log_panel(s);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
-        if (ImGui::BeginTabItem(ui_text(UiStringId::TabLogs).data(), nullptr, log_flags)) {
-            draw_log_panel(s);
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
     }
-}
 
 } // namespace
 // 日志面板适配层（UiState -> LogView）：面板只认 LogView（见 common/ui_log_panel.h），

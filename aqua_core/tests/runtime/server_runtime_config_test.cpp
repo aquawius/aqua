@@ -186,9 +186,11 @@ private:
     const bool report_pending_error_;
     bool fail_next_start_ = false;
     std::atomic<aqua::audio::StreamGeneration> generation_counter_ {
-        aqua::audio::kNoStreamGeneration };
+        aqua::audio::kNoStreamGeneration
+    };
     std::atomic<aqua::audio::StreamGeneration> generation_ {
-        aqua::audio::kNoStreamGeneration };
+        aqua::audio::kNoStreamGeneration
+    };
     std::atomic<std::uint64_t> start_calls_ { 0 };
     std::atomic<std::uint64_t> stop_calls_ { 0 };
 };

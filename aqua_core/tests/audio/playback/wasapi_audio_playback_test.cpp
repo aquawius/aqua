@@ -661,12 +661,11 @@ TEST(WasapiAudioPlaybackTest, EndpointPaddingWriteFollowsContract)
     EXPECT_EQ(padding_write_frames(738u, 0u, 738u), 738u);
 }
 
-
 TEST(WasapiLifecycleTest, StartupFailureOnlyCompletesHandshake)
 {
     using aqua::audio::AudioError;
-    using aqua::audio::wasapi::StreamStartState;
     using aqua::audio::wasapi::finalize_audio_thread_failure;
+    using aqua::audio::wasapi::StreamStartState;
 
     auto start = std::make_shared<StreamStartState>();
     start->result = AudioError::None;
@@ -688,8 +687,8 @@ TEST(WasapiLifecycleTest, StartupFailureOnlyCompletesHandshake)
 TEST(WasapiLifecycleTest, RuntimeFailureStopsAndSignalsEvent)
 {
     using aqua::audio::AudioError;
-    using aqua::audio::wasapi::StreamStartState;
     using aqua::audio::wasapi::finalize_audio_thread_failure;
+    using aqua::audio::wasapi::StreamStartState;
 
     auto start = std::make_shared<StreamStartState>();
     start->completed = true;

@@ -149,7 +149,6 @@ TEST(SnapshotViewClientTest, PlayoutCountersRenderAsTotals)
     EXPECT_NE(second.find("missing_slots=7/"), std::string::npos) << second;
 }
 
-
 // 播放窗口块必须把"锚定 / 容量 / lead / target / 重锚 / 倍率 / 解码 / 分类计数"
 // 全部渲染出来；退役的 marker 计数（恒 0）不再出现——它只会让读者找不存在的信号。
 TEST(SnapshotViewClientTest, PlayoutBlockRendersTheWindowState)

@@ -90,7 +90,7 @@ TEST(DeviceEventMergeWindowTest, EmptySnapshotIsDistinctFromNoEvent)
     DeviceEventMergeWindow window;
     const auto t0 = std::chrono::steady_clock::now();
 
-    window.record({}, t0);
+    window.record({ }, t0);
     auto due = window.take_due(t0 + 1000ms);
     ASSERT_TRUE(due.has_value());
     EXPECT_TRUE(due->empty());

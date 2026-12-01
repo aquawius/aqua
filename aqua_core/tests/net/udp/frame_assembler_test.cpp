@@ -63,7 +63,7 @@ TEST(FrameAssemblerTest, TwoFragmentsAssembleInOrder)
     const std::uint32_t ts = 960;
 
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(11, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 100u)
-                     .has_value());
+            .has_value());
     auto out = assembler.push(
         NetworkFrame::audio(12, ts, 7u, second, aqua::net::kRtpPayloadTypePcm, 1, 2), 200u);
 
@@ -83,7 +83,7 @@ TEST(FrameAssemblerTest, OutOfOrderFragmentsStillAssemble)
     const std::uint32_t ts = 1440;
 
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(21, ts, 7u, second, aqua::net::kRtpPayloadTypePcm, 1, 2), 100u)
-                     .has_value());
+            .has_value());
     auto out = assembler.push(
         NetworkFrame::audio(20, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 200u);
     ASSERT_TRUE(out.has_value());
@@ -97,7 +97,7 @@ TEST(FrameAssemblerTest, MissingFragmentYieldsNoFrameAndExpiresAsOneDrop)
     const std::uint32_t ts = 1920;
 
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(30, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 1'000u)
-                     .has_value());
+            .has_value());
     EXPECT_EQ(assembler.in_flight(), 1u);
     // 未到超时：不丢。
     EXPECT_EQ(assembler.expire(5'000'000u), 0u);
@@ -139,7 +139,7 @@ TEST(FrameAssemblerTest, DuplicateFragmentIsIgnored)
     (void)assembler.push(NetworkFrame::audio(40, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 100u);
     // 重复第 0 片：不应推进完成度。
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(40, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 150u)
-                     .has_value());
+            .has_value());
     auto out = assembler.push(
         NetworkFrame::audio(41, ts, 7u, second, aqua::net::kRtpPayloadTypePcm, 1, 2), 200u);
     ASSERT_TRUE(out.has_value());
@@ -155,7 +155,7 @@ TEST(FrameAssemblerTest, ConflictingFragmentCountDiscardsTheFrame)
     (void)assembler.push(NetworkFrame::audio(50, ts, 7u, payload, aqua::net::kRtpPayloadTypePcm, 0, 2), 100u);
     // 同一 (ssrc, timestamp) 却声称有 3 片：矛盾，不能拼。
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(51, ts, 7u, payload, aqua::net::kRtpPayloadTypePcm, 1, 3), 200u)
-                     .has_value());
+            .has_value());
 }
 
 // 传输层协议要求：除最后一片外，其余分片必须发满一个 datagram 的 payload 预算。
@@ -168,17 +168,17 @@ TEST(FrameAssemblerTest, NonFinalShortFragmentIsRejectedInsteadOfLeavingAHole)
     const std::uint32_t ts = 3840;
 
     EXPECT_FALSE(assembler.push(
-                     NetworkFrame::audio(60, ts, 7u, short_piece,
-                         aqua::net::kRtpPayloadTypePcm, 0, 2),
-                     100u)
-                     .has_value());
+                              NetworkFrame::audio(60, ts, 7u, short_piece,
+                                  aqua::net::kRtpPayloadTypePcm, 0, 2),
+                              100u)
+            .has_value());
     EXPECT_EQ(assembler.in_flight(), 0u) << "短的非末片必须整帧作废";
     // 后续分片会开始一个新的（永远补不齐的）槽，但绝不会把空洞当成数据交付。
     EXPECT_FALSE(assembler.push(
-                     NetworkFrame::audio(61, ts, 7u, last_piece,
-                         aqua::net::kRtpPayloadTypePcm, 1, 2),
-                     200u)
-                     .has_value());
+                              NetworkFrame::audio(61, ts, 7u, last_piece,
+                                  aqua::net::kRtpPayloadTypePcm, 1, 2),
+                              200u)
+            .has_value());
 }
 
 // 早于"本流首帧"的迟到包没有有效下标：无符号相减会得到天文数字，看起来像
@@ -297,7 +297,7 @@ TEST(FrameAssemblerTest, MultiFragmentFrameCarriesMediaFrame)
     EXPECT_EQ(f0->media_frame, 0u);
     const std::uint32_t ts = 480 + kFrameCount;
     EXPECT_FALSE(assembler.push(NetworkFrame::audio(2, ts, 7u, first, aqua::net::kRtpPayloadTypePcm, 0, 2), 10u)
-                     .has_value());
+            .has_value());
     const auto f1 = assembler.push(
         NetworkFrame::audio(3, ts, 7u, second, aqua::net::kRtpPayloadTypePcm, 1, 2), 20u);
     ASSERT_TRUE(f1.has_value());

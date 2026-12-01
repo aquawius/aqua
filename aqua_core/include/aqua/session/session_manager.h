@@ -125,7 +125,7 @@ public:
     // name = 客户端在 Connect 里自报的显示名（可空：测试/内部调用不关心名字）。
     // 仅仅是为了让上层（GUI 会话表 / 排障）能显示"这是谁"——不参与任何决策。
     std::optional<session_id_t> create_session(net::IpFamily expected_family = net::IpFamily::Unknown,
-        std::string name = {});
+        std::string name = { });
 
     // 原子删除 session 并返回其完整信息；不存在返回 nullopt。
     // 调用方必须只在返回有值时释放该会话绑定的流，避免与 reaper 双重 leave。

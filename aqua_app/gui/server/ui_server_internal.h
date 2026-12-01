@@ -14,8 +14,6 @@
 
 namespace aqua::gui::server_ui_detail {
 
-
-
 // 编码下拉顺序表：唯一定义在 common/ui_format（kEncodingChoices，顺序即下拉
 // 编码表唯一定义在 common/ui_format（kEncodingChoices）；调用点直接用
 // aqua::gui::kEncodingChoices / kEncodingChoiceCount，不再保留第三个别名。

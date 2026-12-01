@@ -106,7 +106,6 @@ void draw_stats_tab(const UiState& s);
 // 阈值与曲线上的"欠载警戒线"一致——看数字和看形状能直接对上。
 ImVec4 water_color(double level);
 
-
 } // namespace aqua::gui
 
 #endif // AQUA_APP_GUI_UI_PANELS_H

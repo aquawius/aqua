@@ -30,7 +30,9 @@ namespace aqua::audio {
 //            ratio 保持上一拍，不喂新 lead（修正 3：不再喂 target，避免静默结束首拍反向修正）。
 //   Reset  — DropToTarget/Resync/渲染断流：I=0、ratio=1、bl_ewma 重播种为落点 BL(=T)。
 // 用 actuator 本地枚举而非 PlayoutState，避免 buffer 层反向依赖 playback 层。
-enum class RateLoopState : std::uint8_t { Normal, Freeze, Reset };
+enum class RateLoopState : std::uint8_t { Normal,
+    Freeze,
+    Reset };
 
 // 稳定短名（诊断渲染/日志用；不要改成数字码）。
 [[nodiscard]] constexpr const char* rate_loop_state_name(RateLoopState state) noexcept

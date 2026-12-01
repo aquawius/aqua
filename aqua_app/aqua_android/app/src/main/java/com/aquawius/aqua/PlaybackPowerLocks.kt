@@ -3,9 +3,9 @@ package com.aquawius.aqua
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
-import android.net.wifi.WifiManager
 import android.util.Log
 
 /**
@@ -25,6 +25,7 @@ internal class PlaybackPowerLocks(context: Context) {
         private const val TAG = "AquaPowerLocks"
         private const val WAKE_TAG = "aqua:playback"
         private const val WIFI_TAG = "aqua:wifi"
+
         // 有期限的租约：Service 泄漏/卡死时 OS 最多 10 分钟后自动回收；
         // 正常播放时 500ms 更新循环会在到期后立即续租。
         private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
@@ -141,8 +142,8 @@ internal class PlaybackPowerLocks(context: Context) {
         return try {
             val active = connectivityManager.activeNetwork
             val activeIsWifi = active != null &&
-                connectivityManager.getNetworkCapabilities(active)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    connectivityManager.getNetworkCapabilities(active)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             // 非空 activeNetwork 是权威：VPN/蜂窝/未知都直接判 false，即使
             // allNetworks 里仍有已连接 Wi-Fi，也不能为蜂窝流量持 WifiLock。
             // 仅在系统没有 activeNetwork 时回退扫描已连接 Wi-Fi。

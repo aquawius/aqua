@@ -27,8 +27,7 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
     // 3s ≈ 3×心跳周期：容得起身旁两次丢心跳的抖动，又早于 SESSION_TIMEOUT(5s) 预警。
     constexpr auto silent_warn_duration = config::SERVER_SILENT_WARN_DURATION;
     constexpr auto silent_repeat_duration = config::SERVER_SILENT_WARN_REPEAT_INTERVAL;
-    const std::int64_t tick_ms =
-        interval.count() > 0 ? static_cast<std::int64_t>(interval.count()) : 1;
+    const std::int64_t tick_ms = interval.count() > 0 ? static_cast<std::int64_t>(interval.count()) : 1;
     const auto ceil_div = [](std::int64_t num, std::int64_t den) { return (num + den - 1) / den; };
     std::int64_t warn_ticks = ceil_div(silent_warn_duration.count(), tick_ms);
     if (warn_ticks < 1) {
@@ -113,8 +112,8 @@ void ServerRuntime::check_udp_receive_health(ReapState& reap, std::chrono::milli
                 probe.label, ticks, probe.waiting, probe.label, probe.heartbeats, served.to_string(),
                 v4_stats.rx_packets, v6_stats.rx_packets, waiting_v4, waiting_v6,
                 aqua::log_quote(pending.unknown > 0
-                    ? std::format(" waiting(family-undetermined)={}", pending.unknown)
-                    : std::string { }));
+                        ? std::format(" waiting(family-undetermined)={}", pending.unknown)
+                        : std::string { }));
         }
     }
 }

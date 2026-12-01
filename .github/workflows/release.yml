@@ -5,7 +5,7 @@ name: Release
 # 正式 Android 资产必须使用 release 签名；缺失签名 secrets 时失败，不发布 debug-signed 回退。
 on:
   push:
-    tags: ["v*"]
+    tags: [ "v*" ]
   workflow_dispatch:
     inputs:
       tag:
@@ -435,7 +435,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [windows, android]
+    needs: [ windows, android ]
     runs-on: ubuntu-latest
     permissions:
       contents: write

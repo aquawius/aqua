@@ -74,7 +74,7 @@ struct SessionData {
     // 完整诊断快照的透传（设置→统计的详表用）。live=false 时内容是上次会话
     // 的残留或全零，**不得显示**——统计页以 live 为门。UiState 不解释字段，
     // 只负责搬运；字段口径见 client_diagnostics_snapshot.h。
-    aqua::diagnostics::ClientDiagnosticsSnapshot diag {};
+    aqua::diagnostics::ClientDiagnosticsSnapshot diag { };
 };
 
 // 设置窗口的 tab。当作"请求位"用：菜单项 / 卡片「高级参数…」按钮置位后打开
@@ -113,8 +113,8 @@ struct UiState {
     float render_fps = 0.0f;       // 实测帧率（设置→外观的读数；运行期值，不持久化）
 
     // ---- 连接设置（会话层读取 → ClientRuntimeConfig）----
-    char server_ip[64] = {}; // 控制面（TCP）服务端地址，构造时取 config::DEFAULT_SERVER_IP
-    char server_port[8] = {}; // 控制面（TCP）端口，构造时取 config::DEFAULT_TCP_PORT
+    char server_ip[64] = { }; // 控制面（TCP）服务端地址，构造时取 config::DEFAULT_SERVER_IP
+    char server_port[8] = { }; // 控制面（TCP）端口，构造时取 config::DEFAULT_TCP_PORT
     char udp_port[8] = "";         // 空 = 采用服务端通告（CLI 的 --udp-port-override）
     // 客户端名称（CLI 的 --client-name）：服务端 Connect 会硬拒空名与 >128 字节的
     // 名字，所以缓冲区长 129（输入框天然截到 128），空值在 build_session_config 里
@@ -175,7 +175,7 @@ struct UiState {
     int log_font_size = 14;       // 日志输出框字号（px，10–20；设置里调，独立于 UI 字号）
     int log_capacity = kLogCapacityDefault; // 日志缓冲行数上限（200–10000；设置里调，持久化）
     // 持续落盘路径（空 = 不写文件）。与 CLI --log-file 同义；启动时生效。
-    char log_file[512] = {};
+    char log_file[512] = { };
 };
 
 // 开 / 关「自定义配置」的唯一入口（连接卡片的勾选框与设置→高级都走它）。

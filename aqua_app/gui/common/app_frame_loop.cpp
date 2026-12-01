@@ -11,12 +11,22 @@ void pace_frame(Uint64 frame_start_ns, Uint64& last_input_ms,
 {
     int target_fps = 0;
     switch (frame_rate_mode) {
-    case 1:  target_fps = 60; break;
-    case 2:  target_fps = 30; break;
-    case 3:  target_fps = 15; break;
-    case 4:  target_fps = 0; break;
+    case 1:
+        target_fps = 60;
+        break;
+    case 2:
+        target_fps = 30;
+        break;
+    case 3:
+        target_fps = 15;
+        break;
+    case 4:
+        target_fps = 0;
+        break;
     case 0:
-    default: target_fps = (SDL_GetTicks() - last_input_ms < 1500) ? 60 : 15; break;
+    default:
+        target_fps = (SDL_GetTicks() - last_input_ms < 1500) ? 60 : 15;
+        break;
     }
     if (target_fps <= 0) {
         return;

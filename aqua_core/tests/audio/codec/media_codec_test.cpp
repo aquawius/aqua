@@ -35,8 +35,7 @@ TEST(MediaCodecTest, PcmEncoderIsZeroCopyPassthrough)
 
     std::array<std::byte, kFrames * 8> pcm { };
     pcm.fill(std::byte { 0x3C });
-    const AudioFrame frame { .sequence = 7, .frame_count = kFrames,
-        .data = pcm, .timestamp = 1234 };
+    const AudioFrame frame { .sequence = 7, .frame_count = kFrames, .data = pcm, .timestamp = 1234 };
 
     const auto payload = encoder->encode(frame);
     ASSERT_EQ(payload.size(), pcm.size());
@@ -53,8 +52,8 @@ TEST(MediaCodecTest, PcmEncoderRejectsGeometryMismatch)
     EXPECT_TRUE(encoder->encode(AudioFrame { 1, kFrames - 1, pcm }).empty())
         << "frame_count 与构造期 F 不符";
     EXPECT_TRUE(encoder->encode(AudioFrame { 1, kFrames,
-                                   std::span<const std::byte>(pcm).first(pcm.size() - 1) })
-                    .empty())
+                                    std::span<const std::byte>(pcm).first(pcm.size() - 1) })
+            .empty())
         << "字节数不是 F × frame_bytes";
 }
 
@@ -125,8 +124,7 @@ TEST(MediaCodecTest, OpusRoundTripsAFrameOfAudio)
     for (std::uint32_t frame_index = 0; frame_index < 10; ++frame_index) {
         for (std::uint32_t i = 0; i < kOpusFrames; ++i) {
             const auto n = frame_index * kOpusFrames + i;
-            const float v = 0.5F * std::sin(2.0F * 3.14159265F * 1000.0F
-                * static_cast<float>(n) / 48000.0F);
+            const float v = 0.5F * std::sin(2.0F * 3.14159265F * 1000.0F * static_cast<float>(n) / 48000.0F);
             samples[2 * i] = v;
             samples[2 * i + 1] = v;
         }
@@ -164,8 +162,7 @@ TEST(MediaCodecTest, OpusSupportsS16AsWellAsF32)
     std::vector<std::byte> pcm(s16.bytes_for_frames(960), std::byte { 0 });
     auto* samples = reinterpret_cast<std::int16_t*>(pcm.data());
     for (std::uint32_t i = 0; i < 960; ++i) {
-        const auto v = static_cast<std::int16_t>(8000.0 * std::sin(
-            2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 48000.0));
+        const auto v = static_cast<std::int16_t>(8000.0 * std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 48000.0));
         samples[2 * i] = v;
         samples[2 * i + 1] = v;
     }

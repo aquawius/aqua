@@ -90,12 +90,12 @@ inline constexpr std::size_t kMaxIpDatagramBytes = 1500;
 inline constexpr std::size_t kIpv6HeaderBytes = 40;
 inline constexpr std::size_t kUdpHeaderBytes = 8;
 static_assert(kAudioHeaderBytes + aqua::config::UDP_AUDIO_PAYLOAD_BYTES + kUdpHeaderBytes
-        + kIpv6HeaderBytes
-    <= kMaxIpDatagramBytes,
+            + kIpv6HeaderBytes
+        <= kMaxIpDatagramBytes,
     "UDP audio payload + RTP/UDP/IPv6 headers exceed the path MTU: audio datagrams would be fragmented");
 static_assert(kPacketTypeBytes + kHeartbeatSessionIdOffset + sizeof(std::uint32_t)
-        + kUdpHeaderBytes + kIpv6HeaderBytes
-    <= kMaxIpDatagramBytes,
+            + kUdpHeaderBytes + kIpv6HeaderBytes
+        <= kMaxIpDatagramBytes,
     "heartbeat datagram exceeds the path MTU");
 
 // wire 16-bit sequence → u64 extended sequence（RFC 3550 附录 A）。

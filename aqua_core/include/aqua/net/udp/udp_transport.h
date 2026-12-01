@@ -217,7 +217,8 @@ private:
     struct TxLane {
         asio::ip::udp::endpoint target { };
         std::array<std::shared_ptr<const std::vector<std::byte>>,
-            config::UDP_MAX_QUEUED_DATAGRAMS> ring { };
+            config::UDP_MAX_QUEUED_DATAGRAMS>
+            ring { };
         // head/tail 各占一条缓存行，避免生产者/消费者伪共享。
         alignas(64) std::atomic<std::size_t> head { 0 };
         alignas(64) std::atomic<std::size_t> tail { 0 };

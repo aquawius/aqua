@@ -17,54 +17,54 @@
 namespace aqua::gui {
 namespace {
 
-using Clock = std::chrono::steady_clock;
+    using Clock = std::chrono::steady_clock;
 
-double delta_per_second(std::uint64_t now, std::uint64_t prev, double seconds)
-{
-    if (seconds <= 0.0 || now < prev) {
-        return 0.0;
+    double delta_per_second(std::uint64_t now, std::uint64_t prev, double seconds)
+    {
+        if (seconds <= 0.0 || now < prev) {
+            return 0.0;
+        }
+        return static_cast<double>(now - prev) / seconds;
     }
-    return static_cast<double>(now - prev) / seconds;
-}
 
 // 状态栏上"数据面到底绑在哪"的一行文本：地址 + 实际端口（不是配置端口——端口
 // 传 0 时由系统分配，"0" 对排障没有意义）。多族用 / 分隔，与 client 的口径一致。
-std::string build_udp_bind(const aqua::runtime::ServerRuntimeConfig& config, std::uint16_t port,
-    aqua::net::FamilySet served)
-{
-    const std::string port_text = std::to_string(port);
-    std::string text;
-    if (served.v4 && !config.ipv4.empty()) {
-        text += config.ipv4 + ":" + port_text;
-    }
-    if (served.v6 && !config.ipv6.empty()) {
-        if (!text.empty()) {
-            text += " / ";
+    std::string build_udp_bind(const aqua::runtime::ServerRuntimeConfig& config, std::uint16_t port,
+        aqua::net::FamilySet served)
+    {
+        const std::string port_text = std::to_string(port);
+        std::string text;
+        if (served.v4 && !config.ipv4.empty()) {
+            text += config.ipv4 + ":" + port_text;
         }
-        text += "[" + config.ipv6 + "]:" + port_text;
+        if (served.v6 && !config.ipv6.empty()) {
+            if (!text.empty()) {
+                text += " / ";
+            }
+            text += "[" + config.ipv6 + "]:" + port_text;
+        }
+        return text.empty() ? std::string("关闭") : text;
     }
-    return text.empty() ? std::string("关闭") : text;
-}
 
 // 控制面实际监听端点：与数据面共用逐族绑定地址，但端口是自己的。只列出
 // 真正服务起来的族——通配族可能在启动时降级（例如主机没开 IPv6），此时状态栏
 // 不能还显示一个并不存在的 [::]:port。
-std::string build_control_endpoint(const aqua::runtime::ServerRuntimeConfig& config,
-    aqua::net::FamilySet served)
-{
-    const std::string port_text = std::to_string(config.tcp_port);
-    std::string text;
-    if (served.v4 && !config.ipv4.empty()) {
-        text += config.ipv4 + ":" + port_text;
-    }
-    if (served.v6 && !config.ipv6.empty()) {
-        if (!text.empty()) {
-            text += " / ";
+    std::string build_control_endpoint(const aqua::runtime::ServerRuntimeConfig& config,
+        aqua::net::FamilySet served)
+    {
+        const std::string port_text = std::to_string(config.tcp_port);
+        std::string text;
+        if (served.v4 && !config.ipv4.empty()) {
+            text += config.ipv4 + ":" + port_text;
         }
-        text += "[" + config.ipv6 + "]:" + port_text;
+        if (served.v6 && !config.ipv6.empty()) {
+            if (!text.empty()) {
+                text += " / ";
+            }
+            text += "[" + config.ipv6 + "]:" + port_text;
+        }
+        return text.empty() ? std::string("关闭") : text;
     }
-    return text.empty() ? std::string("关闭") : text;
-}
 
 } // namespace
 
@@ -319,47 +319,47 @@ void ServerSession::worker_main_impl()
         // 控制线程也没有外层异常边界：jthread 里逃出的异常会 std::terminate。
         // 设备事务/日志/字符串拼接都可能抛，必须收在这里并停机。
         try {
-        const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
-        auto next = std::chrono::steady_clock::now() + period;
-        while (!st.stop_requested()) {
-            while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
-                std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        next - std::chrono::steady_clock::now()),
-                    std::chrono::milliseconds { 50 }));
-            }
-            if (st.stop_requested()) {
-                return;
-            }
-            next = std::chrono::steady_clock::now() + period;
-            const auto rt = weak_runtime.lock();
-            if (!rt) {
-                return;
-            }
+            const auto period = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
+            auto next = std::chrono::steady_clock::now() + period;
+            while (!st.stop_requested()) {
+                while (!st.stop_requested() && std::chrono::steady_clock::now() < next) {
+                    std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            next - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds { 50 }));
+                }
+                if (st.stop_requested()) {
+                    return;
+                }
+                next = std::chrono::steady_clock::now() + period;
+                const auto rt = weak_runtime.lock();
+                if (!rt) {
+                    return;
+                }
             // 一拍控制事务 + 终态裁决（poll_control，与 CLI 同一张决策表）：
             // Degraded（后端内部错误）与 capture Fatal 是仅有的两个终止条件。
-            const auto verdict = rt->poll_control();
-            if (verdict != ServerRuntime::ControlPoll::Continue) {
-                aqua::log_debug_fmt("event=gui.control_poll_terminal state={} reason={}",
-                    aqua::runtime::runtime_state_name(rt->state()), rt->last_terminal_error());
+                const auto verdict = rt->poll_control();
+                if (verdict != ServerRuntime::ControlPoll::Continue) {
+                    aqua::log_debug_fmt("event=gui.control_poll_terminal state={} reason={}",
+                        aqua::runtime::runtime_state_name(rt->state()), rt->last_terminal_error());
                 // 终态必须让界面看见原因：只在日志里写一行、界面却翻回"已停止"，
                 // 用户会以为是自己点错了。publish 后 worker 的收尾会保留 Failed。
-                publish(ServerPhase::Failed,
-                    verdict == ServerRuntime::ControlPoll::StopDegraded
-                        ? server_degraded_status(rt->last_audio_error())
+                    publish(ServerPhase::Failed,
+                        verdict == ServerRuntime::ControlPoll::StopDegraded
+                            ? server_degraded_status(rt->last_audio_error())
                         // 单条模板串：ui_strings 契约按 CJK 字面量计数，拼接会把
                         // 一条文案拆成两条（ratchet 只准减少不准增加）。
-                        : std::format("采集设备不可恢复（{}），服务已停止；详见运行日志",
-                            rt->last_terminal_error()));
+                            : std::format("采集设备不可恢复（{}），服务已停止；详见运行日志",
+                                  rt->last_terminal_error()));
                 // 让 run() 继续跑：shutdown_on_io 会 join 本线程、停 runtime，并把
                 // UdpTransport::stop() posted 的 socket close 排空。直接 ioc->stop()
                 // 会让这些 close 任务永远不执行。
-                if (ioc) {
-                    asio::post(*ioc, [this] { shutdown_on_io(); });
+                    if (ioc) {
+                        asio::post(*ioc, [this] { shutdown_on_io(); });
+                    }
+                    return;
                 }
-                return;
             }
-        }
         } catch (const std::exception& e) {
             try {
                 const std::string message = aqua::format_exception_message(e);
@@ -410,78 +410,78 @@ void ServerSession::worker_main_impl()
             // sessions_snapshot / 字符串拼接 / vector 扩容都可能抛，jthread 不
             // 捕获，一旦逃出 lambda 就是 std::terminate（整个进程消失）。
             try {
-            aqua::diagnostics::ServerDiagnosticsSnapshot prev { };
-            Clock::time_point prev_at { };
-            bool have_prev = false;
-            while (!st.stop_requested()) {
-                const auto rt = weak_runtime.lock();
-                if (!rt) {
-                    break;
-                }
-                const auto current = rt->take_diagnostics_snapshot();
-                const auto now = Clock::now();
+                aqua::diagnostics::ServerDiagnosticsSnapshot prev { };
+                Clock::time_point prev_at { };
+                bool have_prev = false;
+                while (!st.stop_requested()) {
+                    const auto rt = weak_runtime.lock();
+                    if (!rt) {
+                        break;
+                    }
+                    const auto current = rt->take_diagnostics_snapshot();
+                    const auto now = Clock::now();
                 // 连接列表：SessionManager 的一致性快照 + 每条 session 当前绑定的
                 // StreamEntry → 纯显示行。Created 只是没收到首包，不代表没协商流；
                 // 流已释放 / 两次快照之间消失时保留会话行，但格式显示“-”。
-                std::vector<SessionRow> session_rows;
-                {
-                    const auto sessions = rt->sessions_snapshot();
-                    session_rows.reserve(sessions.size());
-                    for (const auto& info : sessions) {
-                        const auto stream = rt->stream_snapshot(info.stream_id);
-                        session_rows.push_back(make_session_row(info, stream, now));
+                    std::vector<SessionRow> session_rows;
+                    {
+                        const auto sessions = rt->sessions_snapshot();
+                        session_rows.reserve(sessions.size());
+                        for (const auto& info : sessions) {
+                            const auto stream = rt->stream_snapshot(info.stream_id);
+                            session_rows.push_back(make_session_row(info, stream, now));
+                        }
                     }
-                }
-                ServerRates rates { };
-                if (have_prev) {
-                    const double seconds = std::chrono::duration<double>(now - prev_at).count();
-                    rates.capture_fps = delta_per_second(current.capture.captured_frames,
-                        prev.capture.captured_frames, seconds);
-                    rates.encoded_fps = delta_per_second(current.dispatcher.frames_encoded,
-                        prev.dispatcher.frames_encoded, seconds);
-                    rates.broadcast_fps = delta_per_second(current.dispatcher.frames_broadcast,
-                        prev.dispatcher.frames_broadcast, seconds);
-                    rates.no_client_fps = delta_per_second(current.dispatcher.frames_without_clients,
-                        prev.dispatcher.frames_without_clients, seconds);
-                    rates.rx_pps_v4 = delta_per_second(current.net.transport.v4.rx_packets,
-                        prev.net.transport.v4.rx_packets, seconds);
-                    rates.tx_pps_v4 = delta_per_second(current.net.transport.v4.tx_packets,
-                        prev.net.transport.v4.tx_packets, seconds);
-                    rates.rx_pps_v6 = delta_per_second(current.net.transport.v6.rx_packets,
-                        prev.net.transport.v6.rx_packets, seconds);
-                    rates.tx_pps_v6 = delta_per_second(current.net.transport.v6.tx_packets,
-                        prev.net.transport.v6.tx_packets, seconds);
+                    ServerRates rates { };
+                    if (have_prev) {
+                        const double seconds = std::chrono::duration<double>(now - prev_at).count();
+                        rates.capture_fps = delta_per_second(current.capture.captured_frames,
+                            prev.capture.captured_frames, seconds);
+                        rates.encoded_fps = delta_per_second(current.dispatcher.frames_encoded,
+                            prev.dispatcher.frames_encoded, seconds);
+                        rates.broadcast_fps = delta_per_second(current.dispatcher.frames_broadcast,
+                            prev.dispatcher.frames_broadcast, seconds);
+                        rates.no_client_fps = delta_per_second(current.dispatcher.frames_without_clients,
+                            prev.dispatcher.frames_without_clients, seconds);
+                        rates.rx_pps_v4 = delta_per_second(current.net.transport.v4.rx_packets,
+                            prev.net.transport.v4.rx_packets, seconds);
+                        rates.tx_pps_v4 = delta_per_second(current.net.transport.v4.tx_packets,
+                            prev.net.transport.v4.tx_packets, seconds);
+                        rates.rx_pps_v6 = delta_per_second(current.net.transport.v6.rx_packets,
+                            prev.net.transport.v6.rx_packets, seconds);
+                        rates.tx_pps_v6 = delta_per_second(current.net.transport.v6.tx_packets,
+                            prev.net.transport.v6.tx_packets, seconds);
                     // 两族合计的发送字节速率（tx_bytes 是累计值，两族相加后再差分）。
-                    rates.tx_bytes_per_s = delta_per_second(
-                        current.net.transport.v4.tx_bytes + current.net.transport.v6.tx_bytes,
-                        prev.net.transport.v4.tx_bytes + prev.net.transport.v6.tx_bytes,
-                        seconds);
-                    rates.heartbeat_ps = delta_per_second(current.net.heartbeat_received,
-                        prev.net.heartbeat_received, seconds);
-                }
-                {
-                    std::lock_guard lock(mutex_);
-                    if (snapshot_.phase == ServerPhase::Running) {
-                        snapshot_.diag = current;
-                        // 错误通道与快照分开发（core 契约：错误不进 diag）。
-                        snapshot_.audio_error = rt->last_audio_error();
-                        snapshot_.rates = rates;
-                        snapshot_.sessions = session_rows;
-                        snapshot_.uptime_s = std::chrono::duration<double>(now - started_at).count();
-                        snapshot_.diagnostics_live = true;
-                        snapshot_.diagnostics_error.clear();
+                        rates.tx_bytes_per_s = delta_per_second(
+                            current.net.transport.v4.tx_bytes + current.net.transport.v6.tx_bytes,
+                            prev.net.transport.v4.tx_bytes + prev.net.transport.v6.tx_bytes,
+                            seconds);
+                        rates.heartbeat_ps = delta_per_second(current.net.heartbeat_received,
+                            prev.net.heartbeat_received, seconds);
                     }
-                }
-                prev = current;
-                prev_at = now;
-                have_prev = true;
+                    {
+                        std::lock_guard lock(mutex_);
+                        if (snapshot_.phase == ServerPhase::Running) {
+                            snapshot_.diag = current;
+                        // 错误通道与快照分开发（core 契约：错误不进 diag）。
+                            snapshot_.audio_error = rt->last_audio_error();
+                            snapshot_.rates = rates;
+                            snapshot_.sessions = session_rows;
+                            snapshot_.uptime_s = std::chrono::duration<double>(now - started_at).count();
+                            snapshot_.diagnostics_live = true;
+                            snapshot_.diagnostics_error.clear();
+                        }
+                    }
+                    prev = current;
+                    prev_at = now;
+                    have_prev = true;
                 // 分片睡眠：停止请求至多晚 50ms 被观察到。
                 // 10 × 50 = 500ms 一拍：与 client 的诊断节奏对齐（两端同一份读数
                 // 手感，速率也更稳——250ms 的差分对调度抖动太敏感）。
-                for (int i = 0; i < 10 && !st.stop_requested(); ++i) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    for (int i = 0; i < 10 && !st.stop_requested(); ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    }
                 }
-            }
             } catch (const std::exception& e) {
                 try {
                     const std::string detail = aqua::format_exception_message(e);
@@ -521,7 +521,8 @@ void ServerSession::worker_main_impl()
         // 先声明 signals，再定义 on_signal（lambda 内部会引用 signals）。
         asio::signal_set signals(signal_ioc, SIGINT, SIGTERM
 #ifdef _WIN32
-            , SIGBREAK
+            ,
+            SIGBREAK
 #endif
         );
         std::function<void(const asio::error_code&, int)> on_signal;

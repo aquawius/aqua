@@ -399,8 +399,7 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
                     log_info_fmt(
                         "event=playback.low_latency_buffer backend=aaudio requested_frames={} actual_frames={} default_frames={} burst_frames={} capacity_frames={}",
                         requested, adjusted, default_frames, burst, capacity);
-                }
-                else {
+                } else {
                     // 系统拒绝、返回 0/负值，或实际没有变低：显式恢复默认。
                     const auto restored
                         = AAudioStream_setBufferSizeInFrames(raw_stream, default_frames);
@@ -408,14 +407,12 @@ std::expected<void, AudioError> AAudioAudioPlayback::start(
                         "event=playback.low_latency_buffer backend=aaudio fallback=default requested_frames={} adjusted={} default_frames={} restored={} burst_frames={} capacity_frames={}",
                         requested, adjusted, default_frames, restored, burst, capacity);
                 }
-            }
-            else {
+            } else {
                 log_info_fmt(
                     "event=playback.low_latency_buffer backend=aaudio fallback=already_min requested_frames={} default_frames={} burst_frames={} capacity_frames={}",
                     requested, default_frames, burst, capacity);
             }
-        }
-        else {
+        } else {
             log_warn_fmt(
                 "event=playback.low_latency_buffer backend=aaudio fallback=unavailable default_frames={} burst_frames={} capacity_frames={}",
                 default_frames, burst, capacity);
@@ -702,7 +699,8 @@ aaudio_data_callback_result_t AAudioAudioPlayback::on_data_callback(
     // （= 输出侧延迟地板，单位与采样率同一条时间轴，无需时钟标定）。
     // 一次 relaxed 原子加，RT 路径可忽略。
     const auto total_written = self->stats_frames_written_.fetch_add(
-        written_frames, std::memory_order_relaxed) + written_frames;
+                                   written_frames, std::memory_order_relaxed)
+        + written_frames;
 
     // 设备已播位置（诊断）：**只在回调里取**——回调拿到的 stream 指针按契约是
     // 有效的，而诊断线程读裸指针有 ABA 风险（流被 close 后指针可能被新流复用）。

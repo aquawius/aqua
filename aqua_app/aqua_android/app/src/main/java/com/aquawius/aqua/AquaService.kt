@@ -65,6 +65,7 @@ class AquaService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loopStarted = false
+
     // 播放期间的 CPU/Wi-Fi 电源锁；主线程更新循环唯一持有者。
     private val powerLocks by lazy { PlaybackPowerLocks(this) }
 

@@ -21,12 +21,10 @@ void RateActuator::filter_bl(double lead_ms, double dt_ms) noexcept
     if (!have_bl_) {
         bl_ewma_ = lead_ms;
         have_bl_ = true;
-    }
-    else if (config_.bl_ewma_tau_ms > 0.0) {
+    } else if (config_.bl_ewma_tau_ms > 0.0) {
         const double alpha = 1.0 - std::exp(-dt_ms / config_.bl_ewma_tau_ms);
         bl_ewma_ += (lead_ms - bl_ewma_) * alpha;
-    }
-    else {
+    } else {
         bl_ewma_ = lead_ms;
     }
 }

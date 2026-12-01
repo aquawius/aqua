@@ -87,7 +87,7 @@ public:
     {
 #ifdef _WIN32
         const auto deadline = Clock::now() + kTimeout;
-        std::array<char, 64> buffer {};
+        std::array<char, 64> buffer { };
         DWORD available = 0;
         while (Clock::now() < deadline) {
             if (::PeekNamedPipe(ready_read_, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
@@ -109,10 +109,11 @@ public:
         while (Clock::now() < deadline) {
             pollfd fd { ready_pipe_[0], POLLIN, 0 };
             const int remaining = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - Clock::now()).count());
+                deadline - Clock::now())
+                    .count());
             const int ready = ::poll(&fd, 1, remaining);
             if (ready > 0 && (fd.revents & POLLIN) != 0) {
-                std::array<char, 64> buffer {};
+                std::array<char, 64> buffer { };
                 const ssize_t read = ::read(ready_pipe_[0], buffer.data(), buffer.size());
                 if (read > 0) {
                     ready_text_.append(buffer.data(), static_cast<std::size_t>(read));
@@ -144,7 +145,7 @@ public:
             DWORD available = 0;
             if (::PeekNamedPipe(ready_read_, nullptr, 0, nullptr, &available, nullptr)
                 && available > 0) {
-                std::array<char, 256> buffer {};
+                std::array<char, 256> buffer { };
                 const DWORD requested = static_cast<DWORD>(
                     std::min<std::size_t>(available, buffer.size()));
                 DWORD read = 0;
@@ -163,7 +164,7 @@ public:
             pollfd fd { ready_pipe_[0], POLLIN, 0 };
             const int ready = ::poll(&fd, 1, 50);
             if (ready > 0 && (fd.revents & POLLIN) != 0) {
-                std::array<char, 256> buffer {};
+                std::array<char, 256> buffer { };
                 const ssize_t read = ::read(ready_pipe_[0], buffer.data(), buffer.size());
                 if (read > 0) {
                     output_text_.append(buffer.data(), static_cast<std::size_t>(read));
@@ -203,7 +204,8 @@ public:
 #ifdef _WIN32
         for (;;) {
             const auto remaining_count = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - Clock::now()).count();
+                deadline - Clock::now())
+                                             .count();
             const DWORD remaining = remaining_count > 0 ? static_cast<DWORD>(remaining_count) : 0;
             const DWORD waited = ::WaitForSingleObject(process_, remaining);
             if (waited == WAIT_OBJECT_0) {
@@ -247,7 +249,7 @@ public:
     std::string drain_output()
     {
 #ifdef _WIN32
-        std::array<char, 4096> buffer {};
+        std::array<char, 4096> buffer { };
         for (;;) {
             DWORD available = 0;
             if (!::PeekNamedPipe(ready_read_, nullptr, 0, nullptr, &available, nullptr)
@@ -268,7 +270,7 @@ public:
             if (ready <= 0 || (fd.revents & POLLIN) == 0) {
                 break;
             }
-            std::array<char, 256> buffer {};
+            std::array<char, 256> buffer { };
             const ssize_t read = ::read(ready_pipe_[0], buffer.data(), buffer.size());
             if (read <= 0) {
                 break;
@@ -306,12 +308,12 @@ private:
     std::wstring wide(std::string_view value) const
     {
         if (value.empty()) {
-            return {};
+            return { };
         }
         const int size = ::MultiByteToWideChar(CP_UTF8, 0, value.data(),
             static_cast<int>(value.size()), nullptr, 0);
         if (size <= 0) {
-            return {};
+            return { };
         }
         std::wstring result(static_cast<std::size_t>(size), L'\0');
         ::MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
@@ -342,14 +344,14 @@ private:
         std::wstring command = mode == "forced"
             ? L"aqua_signal_guard_probe forced"
             : L"aqua_signal_guard_probe graceful";
-        STARTUPINFOW startup {};
+        STARTUPINFOW startup { };
         startup.cb = sizeof(startup);
         startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         startup.wShowWindow = SW_HIDE;
         startup.hStdInput = command_read_;
         startup.hStdOutput = ready_write_;
         startup.hStdError = ready_write_;
-        PROCESS_INFORMATION info {};
+        PROCESS_INFORMATION info { };
         const BOOL started = ::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
             TRUE, CREATE_NEW_PROCESS_GROUP | CREATE_NEW_CONSOLE, nullptr,
             nullptr, &startup, &info);
@@ -362,7 +364,7 @@ private:
         ::CloseHandle(info.hThread);
         job_ = ::CreateJobObjectW(nullptr, nullptr);
         if (job_ != nullptr) {
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits { };
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if (!::SetInformationJobObject(job_, JobObjectExtendedLimitInformation,
                     &limits, sizeof(limits))

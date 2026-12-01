@@ -60,8 +60,11 @@ TEST(UiAppearanceTest, LoadClampsBoundariesAndPreservesMissingValues)
 {
     using aqua::gui::AppearancePrefs;
     const std::vector<aqua::gui::SettingEntry> entries {
-        { "theme", "99" }, { "density", "-4" }, { "rounding", "99" },
-        { "font_size", "1" }, { "frame_rate", "99" },
+        { "theme", "99" },
+        { "density", "-4" },
+        { "rounding", "99" },
+        { "font_size", "1" },
+        { "frame_rate", "99" },
     };
     AppearancePrefs prefs;
     aqua::gui::load_appearance(entries, prefs);

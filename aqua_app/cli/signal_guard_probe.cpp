@@ -23,7 +23,8 @@ namespace {
 
 bool write_first_signal_marker()
 {
-    std::cout << "signal-guard-first\n" << std::flush;
+    std::cout << "signal-guard-first\n"
+              << std::flush;
     return static_cast<bool>(std::cout);
 }
 
@@ -95,7 +96,8 @@ int main(int argc, char** argv)
         run_windows_signal_commands(main_ioc, stop);
     });
 #endif
-    std::cout << "signal-guard-ready\n" << std::flush;
+    std::cout << "signal-guard-ready\n"
+              << std::flush;
     main_ioc.run();
     aqua::log_info("event=cli.signal_probe_main_returned");
     guard.stop();

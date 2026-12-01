@@ -13,8 +13,8 @@ namespace {
 
 // 源时钟 marker 发射周期（与服务端 config::CLOCK_MARKER_THROTTLE 同一线上契约）。
 // SourceSilence ratchet 用它判 marker 丢失（>2×周期转 Starved）与名义率外推门。
-constexpr std::uint64_t kSourceMarkerPeriodNs
-    = static_cast<std::uint64_t>(config::CLOCK_MARKER_THROTTLE.count()) * 1'000'000ull;
+    constexpr std::uint64_t kSourceMarkerPeriodNs
+        = static_cast<std::uint64_t>(config::CLOCK_MARKER_THROTTLE.count()) * 1'000'000ull;
 
 } // namespace
 
@@ -67,7 +67,8 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
     }
     const auto lead = published_lead_frames_.load(std::memory_order_relaxed);
     const auto target_frames = static_cast<std::uint64_t>(
-        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
+                                   current_target_slots_.load(std::memory_order_relaxed))
+        * frame_count_;
     const bool starving = lead < target_frames;
 
     // Accepted 渐衰（-3）只在 lead>=target（健康）时生效。卡死态（lead<target）
@@ -127,7 +128,8 @@ void PlayoutController::update_late_deficit(bool accepted, std::uint64_t arrival
             && starving && fill_growing;
         // 发布窗内 late 分数 / fill 增长给 pull 线程卡死判据（口径复用）。
         late_fraction_pct_.store(late_win_count_ >= kLateWinMinSamples
-                ? static_cast<std::uint32_t>(late_win_lates_ * 100 / late_win_count_) : 0u,
+                ? static_cast<std::uint32_t>(late_win_lates_ * 100 / late_win_count_)
+                : 0u,
             std::memory_order_relaxed);
         fill_growing_.store(fill_growing, std::memory_order_relaxed);
     }
@@ -194,7 +196,8 @@ bool PlayoutController::apply_pending_reanchor(std::uint64_t now_ns) noexcept
         && now_ns >= last_reanchor_ns_
         && (now_ns - last_reanchor_ns_) < static_cast<std::uint64_t>(
                policy_.config().effective_cooldown_ms(
-                   pull_interval_ewma_ms_.load(std::memory_order_relaxed)) * 1'000'000.0)) {
+                   pull_interval_ewma_ms_.load(std::memory_order_relaxed))
+               * 1'000'000.0)) {
         reanchor_suppressed_.fetch_add(1, std::memory_order_relaxed);
         reanchor_suppressed_cooldown_.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -312,7 +315,8 @@ std::uint64_t PlayoutController::hold_cap_frames() const noexcept
     // DegenerateGeometryHoldStillHoldsOneBeat 钉住）。
     const auto pm = packet_ms();
     const auto target_ms = static_cast<double>(
-        current_target_slots_.load(std::memory_order_relaxed)) * pm;
+                               current_target_slots_.load(std::memory_order_relaxed))
+        * pm;
     const auto cap_ms = std::min(std::max(pm, capacity_ms() - target_ms - pm), 200.0);
     return static_cast<std::uint64_t>(cap_ms * static_cast<double>(sample_rate_) / 1000.0);
 }
@@ -340,7 +344,8 @@ PlayoutController::RecoveryDecision PlayoutController::evaluate_recovery(
     // hold/ratchet 冻结、Reset 重播种为 T → 锁死/静默期不误火。1 拍滞后由 2 拍判据覆盖。
     // high_water_ms 仍 max(10ms, arrival_gap_p99)；持续≥2 拍 → DropToTarget。
     const auto target_ms = static_cast<double>(
-        current_target_slots_.load(std::memory_order_relaxed)) * packet_ms();
+                               current_target_slots_.load(std::memory_order_relaxed))
+        * packet_ms();
     const bool high_water = u64_media && started_
         && bl_ewma_ms_.load(std::memory_order_relaxed) > target_ms + high_water_ms;
     high_water_beats_ = high_water ? high_water_beats_ + 1 : 0;
@@ -389,8 +394,8 @@ PlayoutController::RecoveryDecision PlayoutController::evaluate_recovery(
         if (oow || stuck || hold_frames_ >= hold_cap_frames()) {
             decision.drop = true; // 退出改 DropToTarget（不 legacy 自由前进）
             decision.drop_reason = oow ? DropReason::StarvedOow
-                : stuck ? DropReason::StarvedStuck
-                        : DropReason::HoldTimeout;
+                : stuck                ? DropReason::StarvedStuck
+                                       : DropReason::HoldTimeout;
         } else {
             decision.hold = true;
             hold_frames_ += complete_frames;
@@ -442,7 +447,7 @@ void PlayoutController::apply_drop_to_target(bool frontier_empty,
         last_drop_target_gen_.store(target_generation_.load(std::memory_order_relaxed),
             std::memory_order_relaxed);
         last_drop_lead_slots_.store(static_cast<std::uint32_t>(
-                (lead_before_frames + frame_count_ - 1) / frame_count_),
+                                        (lead_before_frames + frame_count_ - 1) / frame_count_),
             std::memory_order_relaxed);
     }
     const auto k = p_target / frame_count_;

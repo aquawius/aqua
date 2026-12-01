@@ -258,7 +258,7 @@ std::vector<SessionManager::SessionInfo> SessionManager::remove_expired_sessions
     } else {
         log_trace("event=session.expired removed=0");
     }
-    std::ranges::sort(removed, {}, &SessionInfo::session_id);
+    std::ranges::sort(removed, { }, &SessionInfo::session_id);
     return removed;
 }
 

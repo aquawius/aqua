@@ -16,11 +16,11 @@
 #include <vector>
 
 using aqua::audio::AudioEncoding;
-using aqua::audio::PlayoutReanchorReason;
 using aqua::audio::AudioError;
 using aqua::audio::AudioFormat;
-using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutController;
+using aqua::audio::PlayoutPolicyConfig;
+using aqua::audio::PlayoutReanchorReason;
 using aqua::audio::PlayoutState;
 using aqua::audio::SourceClockTracker;
 
@@ -65,7 +65,6 @@ void push_audio(PlayoutController& c, std::uint64_t seq)
                   aqua::net::kRtpPayloadTypePcm, payload, seq),
         aqua::net::PacketStorePushResult::Accepted);
 }
-
 
 } // namespace
 
@@ -593,10 +592,16 @@ TEST(PlayoutControllerTest, LateRateHighButBufferFull_NoReanchor)
         return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(seq), now);
     };
-    for (std::uint16_t s = 0; s <= 50; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint16_t s = 0; s <= 50; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now); // playhead ~44
     // 窗口内 burst 51..98（98−44=54 < capacity 55 → Accepted），把前沿真正推到 98。
-    for (std::uint16_t s = 51; s <= 98; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint16_t s = 51; s <= 98; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now); // 更新 published lead（不是 stale 值）
     ASSERT_GT(c->lead_slots(), c->target_slots()) << "buffer 必须真正充足";
     const auto supp_before = c->reanchor_suppressed();
@@ -637,7 +642,10 @@ TEST(PlayoutControllerTest, SourceSilenceDoesNotTriggerDeficit)
     }
     (void)c->pull(out, now);
     c->note_source_gap(40 * F); // 源静默
-    for (int i = 0; i < 30; ++i) { now += 2'000'000ull; (void)c->pull(out, now); }
+    for (int i = 0; i < 30; ++i) {
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    }
     EXPECT_EQ(c->reanchor_count(), 0u) << "源断档是 Missing 不是 Late，不触发 deficit";
     EXPECT_GT(c->conceal_source_slots(), 0u);
     EXPECT_EQ(c->consecutive_late(), 0u);
@@ -664,12 +672,19 @@ TEST(PlayoutControllerTest, NormalAcceptedLateRatioNoTrigger)
         return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(seq), now);
     };
-    for (std::uint16_t s = 0; s <= 20; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint16_t s = 0; s <= 20; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now);
     // 正常播放：连续 Accepted（deficit 每个 -3），偶发 1 个 Late（+1）→ deficit 恒 0。
     std::uint16_t seq = 21;
     for (int cycle = 0; cycle < 40; ++cycle) {
-        for (int i = 0; i < 5; ++i) { push(seq++); now += 2'000'000ull; (void)c->pull(out, now); }
+        for (int i = 0; i < 5; ++i) {
+            push(seq++);
+            now += 2'000'000ull;
+            (void)c->pull(out, now);
+        }
         push(static_cast<std::uint16_t>(seq - 30)); // 偶发 Late（落后）
         now += 2'000'000ull;
         (void)c->pull(out, now);
@@ -698,12 +713,22 @@ TEST(PlayoutControllerTest, LateReanchorDisabledNoDeficitTrigger)
         return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(seq), now);
     };
-    for (std::uint16_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint16_t s = 0; s <= 15; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now);
-    for (int i = 0; i < 11; ++i) { now += 2'000'000ull; (void)c->pull(out, now); } // stall
+    for (int i = 0; i < 11; ++i) {
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    } // stall
     std::uint16_t content = 16;
     for (int cycle = 0; cycle < 60; ++cycle) {
-        for (int i = 0; i < 5; ++i) { push(content++); now += 2'000'000ull; (void)c->pull(out, now); }
+        for (int i = 0; i < 5; ++i) {
+            push(content++);
+            now += 2'000'000ull;
+            (void)c->pull(out, now);
+        }
         const auto ph = static_cast<std::uint16_t>(c->play_sequence());
         push(static_cast<std::uint16_t>(ph + 1));
         now += 2'000'000ull;
@@ -733,12 +758,21 @@ TEST(PlayoutControllerTest, RealConsecutiveLateBurstFiresOnce)
         return c->push(seq, static_cast<std::uint32_t>(seq) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(seq), now);
     };
-    for (std::uint16_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint16_t s = 0; s <= 15; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now);
-    for (int i = 0; i < 11; ++i) { now += 2'000'000ull; (void)c->pull(out, now); } // playhead ~20
+    for (int i = 0; i < 11; ++i) {
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+    } // playhead ~20
     // 60 个连续 Late（seq<floor，无 Accepted 穿插）→ 原 late_burst 与 deficit 同阈值，
     // 但只应重锚一次（request 互斥 + 重锚后 deficit 清零）。
-    for (int i = 0; i < 60; ++i) { push(static_cast<std::uint16_t>(i % 20)); now += 2'000'000ull; }
+    for (int i = 0; i < 60; ++i) {
+        push(static_cast<std::uint16_t>(i % 20));
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now); // 应用重锚
     EXPECT_EQ(c->reanchor_count(), 1u) << "连续 Late burst 只重锚一次，新 detector 不重复";
 }
@@ -863,7 +897,7 @@ TEST(PlayoutControllerTest, U64PushStoresExactMediaAndFullMetadata)
                   aqua::net::kRtpPayloadTypePcm, payload_for(4), 1),
         aqua::net::PacketStorePushResult::Accepted);
     // pull_sequence 直拷调用方缓冲（瘦结果 + 元数据）。
-    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
+    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf { };
     const auto pulled = c->pull_sequence(4, buf);
     ASSERT_EQ(pulled.kind, aqua::net::PacketStorePullKind::Packet);
     EXPECT_EQ(pulled.extended_sequence, 4u);
@@ -889,7 +923,8 @@ TEST(PlayoutControllerTest, U64PushPlaysAcrossTheU16Wrap)
     for (std::uint64_t seq = 65534; seq <= 65537; ++seq) {
         ASSERT_EQ(c->push(seq, seq * kFrameCount, static_cast<std::uint32_t>(seq * kFrameCount),
                       0x1234u, aqua::net::kRtpPayloadTypePcm, payload_for(seq), seq),
-            aqua::net::PacketStorePushResult::Accepted) << "seq=" << seq;
+            aqua::net::PacketStorePushResult::Accepted)
+            << "seq=" << seq;
     }
     std::vector<std::byte> out(static_cast<std::size_t>(kFrameCount) * kFrameBytes * 4);
     const auto r = c->pull(out, 0);
@@ -930,7 +965,10 @@ TEST(PlayoutControllerTest, LateFractionLockPhaseReanchorsWithinWindow)
     };
     // 建立播放头：推 0..15，一次消费 16 槽 → play 领先、lead=0、store 后方空。
     // （T=6 会 startup jump-to-target，play 落点动态取，不写死。）
-    for (std::uint64_t s = 0; s <= 15; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint64_t s = 0; s <= 15; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     std::vector<std::byte> out16(static_cast<std::size_t>(F) * FB * 16);
     (void)c->pull(out16, now);
     const std::uint64_t P0 = c->play_sequence();
@@ -942,8 +980,12 @@ TEST(PlayoutControllerTest, LateFractionLockPhaseReanchorsWithinWindow)
     std::vector<std::byte> out4(static_cast<std::size_t>(F) * FB * 4);
     std::uint64_t P = P0;
     for (int cycle = 0; cycle < 60; ++cycle) {
-        for (int i = 3; i >= 1; --i) { push(P - i); now += 2'000'000ull; }
-        push(P); now += 2'000'000ull;
+        for (int i = 3; i >= 1; --i) {
+            push(P - i);
+            now += 2'000'000ull;
+        }
+        push(P);
+        now += 2'000'000ull;
         (void)c->pull(out4, now);
         P += 4;
     }
@@ -982,7 +1024,10 @@ TEST(PlayoutControllerTest, LateFractionFiresFirstAtLowRate)
             aqua::net::kRtpPayloadTypePcm, payload(s), now);
     };
     // 建立播放头领先、store 后方空（长流回收低位槽）。
-    for (std::uint64_t s = 0; s <= 70; ++s) { push(s); now += 5'000'000ull; }
+    for (std::uint64_t s = 0; s <= 70; ++s) {
+        push(s);
+        now += 5'000'000ull;
+    }
     std::vector<std::byte> out71(static_cast<std::size_t>(F) * FB * 71);
     (void)c->pull(out71, now);
     std::uint64_t P = c->play_sequence();
@@ -993,8 +1038,14 @@ TEST(PlayoutControllerTest, LateFractionFiresFirstAtLowRate)
     // 5ms/包 → 200pps；fraction 50 样本=250ms，deficit 50 late≈454ms。
     std::vector<std::byte> out20(static_cast<std::size_t>(F) * FB * 20);
     for (int cycle = 0; cycle < 6; ++cycle) {
-        for (int i = 11; i >= 1; --i) { push(P - i); now += 5'000'000ull; }
-        for (int i = 0; i < 9; ++i) { push(P + i); now += 5'000'000ull; }
+        for (int i = 11; i >= 1; --i) {
+            push(P - i);
+            now += 5'000'000ull;
+        }
+        for (int i = 0; i < 9; ++i) {
+            push(P + i);
+            now += 5'000'000ull;
+        }
         (void)c->pull(out20, now);
         P += 20;
     }
@@ -1104,14 +1155,25 @@ TEST(PlayoutControllerTest, NormalThinLeadJitterDoesNotTriggerFraction)
         return c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(s), now);
     };
-    for (std::uint64_t s = 0; s <= 20; ++s) { push(s); now += 2'000'000ull; }
+    for (std::uint64_t s = 0; s <= 20; ++s) {
+        push(s);
+        now += 2'000'000ull;
+    }
     (void)c->pull(out, now);
     // 每周期 8 Accepted + 2 Late（20%），lead 在 target 附近波动。
     std::uint64_t seq = 21;
     for (int cycle = 0; cycle < 80; ++cycle) {
-        for (int i = 0; i < 8; ++i) { push(seq++); now += 2'000'000ull; (void)c->pull(out, now); }
-        push(seq - 40); now += 2'000'000ull; (void)c->pull(out, now);
-        push(seq - 38); now += 2'000'000ull; (void)c->pull(out, now);
+        for (int i = 0; i < 8; ++i) {
+            push(seq++);
+            now += 2'000'000ull;
+            (void)c->pull(out, now);
+        }
+        push(seq - 40);
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
+        push(seq - 38);
+        now += 2'000'000ull;
+        (void)c->pull(out, now);
     }
     EXPECT_EQ(c->reanchor_count(), 0u) << "正常薄 lead 偶发 Late（20%）不应触发后退重锚";
 }
@@ -1369,7 +1431,8 @@ TEST(PlayoutControllerTest, NoQuantizationLateBurstOnSubSlotStream)
     std::uint64_t mf = 0;
     std::vector<std::byte> out(static_cast<std::size_t>(481) * FB);
     for (int i = 0; i < 40; ++i) {
-        const std::uint32_t step = (i % 3 == 0) ? 479 : (i % 3 == 1) ? 480 : 481;
+        const std::uint32_t step = (i % 3 == 0) ? 479 : (i % 3 == 1) ? 480
+                                                                     : 481;
         mf += step;
         const auto seq = mf / F;
         ASSERT_EQ(c->push(seq, mf, static_cast<std::uint32_t>(mf), 0x1u,
@@ -1417,7 +1480,8 @@ void push_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arrival)
     const auto mf = s * kHoldF;
     EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
                   aqua::net::kRtpPayloadTypePcm, hold_payload(s), arrival),
-        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
 }
 
 } // namespace
@@ -1609,7 +1673,8 @@ TEST(PlayoutControllerTest, SourceSilenceRatchetPinsPlayheadAndRecoversZeroReanc
     const auto seq = S / kHoldF;
     ASSERT_EQ(c->push(seq, S, static_cast<std::uint32_t>(S), 0x1u,
                   aqua::net::kRtpPayloadTypePcm, hold_payload(seq), now),
-        aqua::net::PacketStorePushResult::Accepted) << "floor 同步：恢复包必须 Accepted 非 OOW";
+        aqua::net::PacketStorePushResult::Accepted)
+        << "floor 同步：恢复包必须 Accepted 非 OOW";
     tracker.observe(seq, static_cast<std::uint32_t>(S), 0x1u, static_cast<std::int64_t>(now));
     tracker.publish(c->play_sequence() * kHoldF, 0, 0, 0);
     const auto r = c->pull(out, now); // 播 T 深度洞首 96 帧（源静音），P 前进 96
@@ -1717,7 +1782,8 @@ void push_u64_aligned(PlayoutController& c, std::uint64_t s, std::uint64_t arr)
     const auto mf = s * kHoldF;
     EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
                   aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
-        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
 }
 
 } // namespace
@@ -1834,10 +1900,10 @@ TEST(PlayoutControllerTest, DegenerateGeometryHoldStillHoldsOneBeat)
     for (std::uint64_t s = 0; s <= 3; ++s) {
         const auto mf = s * kDegF;
         ASSERT_EQ(c->push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
-                  aqua::net::kRtpPayloadTypePcm,
-                  std::vector<std::byte>(static_cast<std::size_t>(kDegF) * kDegFB,
-                      static_cast<std::byte>((s + 1) & 0xFF)),
-                  s + 1),
+                      aqua::net::kRtpPayloadTypePcm,
+                      std::vector<std::byte>(static_cast<std::size_t>(kDegF) * kDegFB,
+                          static_cast<std::byte>((s + 1) & 0xFF)),
+                      s + 1),
             aqua::net::PacketStorePushResult::Accepted);
     }
     std::vector<std::byte> out(static_cast<std::size_t>(kDegF) * kDegFB);
@@ -1964,7 +2030,8 @@ void push_ssrc(PlayoutController& c, SourceClockTracker& tracker, std::uint64_t 
     const auto mf = s * kHoldF;
     EXPECT_EQ(c.push(s, mf, static_cast<std::uint32_t>(mf), ssrc,
                   aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
-        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
     tracker.observe(s, static_cast<std::uint32_t>(mf), ssrc, static_cast<std::int64_t>(arr));
     tracker.publish(s * kHoldF, 0, 0, 0);
 }
@@ -2066,7 +2133,8 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
             1000 + std::llround(static_cast<double>(mf) * 1.0001));
         const auto arr = s * 2'000'000ull;
         EXPECT_EQ(c->push(s, mf, ts, 0x1u, aqua::net::kRtpPayloadTypePcm, hold_payload(s), arr),
-            aqua::net::PacketStorePushResult::Accepted) << "old seq=" << s;
+            aqua::net::PacketStorePushResult::Accepted)
+            << "old seq=" << s;
         tracker.observe(s, ts, 0x1u, static_cast<std::int64_t>(arr));
         tracker.publish(mf, 0, 0, 0);
     };
@@ -3397,7 +3465,8 @@ void push_u16_aligned(PlayoutController& c, std::uint64_t s)
         static_cast<std::size_t>(kDriftF) * kDriftFB, static_cast<std::byte>(1));
     EXPECT_EQ(c.push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s * kDriftF),
                   0x1u, aqua::net::kRtpPayloadTypePcm, payload, s * kDriftPktNs),
-        aqua::net::PacketStorePushResult::Accepted) << "seq=" << s;
+        aqua::net::PacketStorePushResult::Accepted)
+        << "seq=" << s;
 }
 
 } // namespace
@@ -3712,7 +3781,10 @@ TEST(PlayoutControllerTest, InitialTargetAndPrefillFollowFirstSessionSampleRate)
         std::uint32_t target_slots;
     };
     constexpr Case cases[] = {
-        { 44100, 14 }, { 96000, 30 }, { 192000, 60 }, { 48000, 15 },
+        { 44100, 14 },
+        { 96000, 30 },
+        { 192000, 60 },
+        { 48000, 15 },
     };
 
     for (const auto& test : cases) {

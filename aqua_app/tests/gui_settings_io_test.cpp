@@ -72,17 +72,30 @@ TEST(GuiTerminalStatusTest, ServerDistinguishesCaptureBackendFromNetworkFailure)
 
 TEST(GuiStringsTest, AppearanceCatalogIsCompleteAndPreservesWording)
 {
-    using aqua::gui::UiStringId;
     using aqua::gui::ui_text;
+    using aqua::gui::UiStringId;
     constexpr UiStringId ids[] = {
-        UiStringId::ThemeSection, UiStringId::ThemeDark, UiStringId::ThemeLight,
-        UiStringId::ThemeClassic, UiStringId::InterfaceSection, UiStringId::Density,
-        UiStringId::DensityCompact, UiStringId::DensityNormal, UiStringId::DensityRoomy,
-        UiStringId::DensityTooltip, UiStringId::Rounding, UiStringId::SquareCorner,
-        UiStringId::RoundingTooltipClient, UiStringId::RoundingTooltipServer,
-        UiStringId::RefreshRate, UiStringId::RefreshRateTooltipClient,
-        UiStringId::RefreshRateTooltipServer, UiStringId::FontSection,
-        UiStringId::FontSize, UiStringId::FontSizeTooltip, UiStringId::FontSizeRange,
+        UiStringId::ThemeSection,
+        UiStringId::ThemeDark,
+        UiStringId::ThemeLight,
+        UiStringId::ThemeClassic,
+        UiStringId::InterfaceSection,
+        UiStringId::Density,
+        UiStringId::DensityCompact,
+        UiStringId::DensityNormal,
+        UiStringId::DensityRoomy,
+        UiStringId::DensityTooltip,
+        UiStringId::Rounding,
+        UiStringId::SquareCorner,
+        UiStringId::RoundingTooltipClient,
+        UiStringId::RoundingTooltipServer,
+        UiStringId::RefreshRate,
+        UiStringId::RefreshRateTooltipClient,
+        UiStringId::RefreshRateTooltipServer,
+        UiStringId::FontSection,
+        UiStringId::FontSize,
+        UiStringId::FontSizeTooltip,
+        UiStringId::FontSizeRange,
     };
     for (const auto id : ids) {
         EXPECT_FALSE(ui_text(id).empty()) << static_cast<int>(id);
@@ -109,8 +122,7 @@ TEST(ServerCaptureDeviceSnapshotTest, SuccessReplacesSnapshotAndClearsError)
     state.devices.push_back({ "old", "old device", false });
     state.enumeration_error = "previous failure";
 
-    const bool refreshed = refresh_capture_device_snapshot(state, []()
-        -> std::optional<std::vector<AudioDevice>> {
+    const bool refreshed = refresh_capture_device_snapshot(state, []() -> std::optional<std::vector<AudioDevice>> {
         return std::vector<AudioDevice> {
             { AudioDeviceId("new-input"), "new microphone", AudioDeviceDirection::INPUT, true },
         };
@@ -265,7 +277,7 @@ TEST(ServerSessionStreamSnapshotTest, MissingReleasedOrMismatchedStreamStaysUnkn
     info.stream_id = 43;
 
     for (const std::optional<StreamEntry> stream : {
-             std::optional<StreamEntry> {}, std::optional<StreamEntry> { StreamEntry {} } }) {
+             std::optional<StreamEntry> { }, std::optional<StreamEntry> { StreamEntry { } } }) {
         const auto row = make_session_row(info, stream, now);
         EXPECT_EQ(row.stream_id, 43u); // 保留 session 的绑定 id 供排障
         EXPECT_FALSE(row.stream_known); // 但格式字段不能被默认值冒充
@@ -325,7 +337,8 @@ bool has_temporary_file(const std::filesystem::path& path)
 class ScopedEnvironment {
 public:
     ScopedEnvironment(const char* name, const std::string& value)
-        : environment_(SDL_GetEnvironment()), name_(name)
+        : environment_(SDL_GetEnvironment())
+        , name_(name)
     {
         if (environment_ == nullptr) {
             return;
@@ -381,7 +394,8 @@ protected:
     {
         std::string error;
         ASSERT_TRUE(aqua::gui::write_settings_atomic(
-            aqua::gui::settings_file_path("aqua-server"), std::string(value), &error)) << error;
+            aqua::gui::settings_file_path("aqua-server"), std::string(value), &error))
+            << error;
     }
 
     void write_capture_settings(int saved_source)
@@ -516,7 +530,7 @@ TEST_F(ServerSettingsPersistenceTest, MissingLogCapacityUsesServerDefault)
     state.log_capacity = 7777;
     ServerRuntimeConfig cli;
 
-    aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+    aqua::gui::load_server_settings(state, cli, { }, aqua::LogLevel::Info);
 
     EXPECT_EQ(state.log_capacity, 2000);
     EXPECT_EQ(aqua::gui::kLogCapacityDefault, 2000);
@@ -537,10 +551,10 @@ TEST_F(ServerSettingsPersistenceTest, AppearanceRoundTripAndClamp)
     using aqua::runtime::ServerRuntimeConfig;
 
     write_text("settings_version=1\ntheme=99\ndensity=-4\nrounding=99\n"
-        "font_size=1\nframe_rate=99\n");
+               "font_size=1\nframe_rate=99\n");
     ServerUiState state;
     ServerRuntimeConfig cli;
-    aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+    aqua::gui::load_server_settings(state, cli, { }, aqua::LogLevel::Info);
     EXPECT_EQ(state.appearance.theme, aqua::gui::Theme::Classic);
     EXPECT_EQ(state.appearance.density, aqua::gui::Density::Compact);
     EXPECT_FLOAT_EQ(state.appearance.rounding, 10.0f);
@@ -554,7 +568,7 @@ TEST_F(ServerSettingsPersistenceTest, AppearanceRoundTripAndClamp)
     state.appearance.frame_rate_mode = 1;
     ASSERT_TRUE(aqua::gui::save_server_settings(state));
     ServerUiState loaded;
-    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    aqua::gui::load_server_settings(loaded, cli, { }, aqua::LogLevel::Info);
     EXPECT_EQ(loaded.appearance.theme, aqua::gui::Theme::Light);
     EXPECT_EQ(loaded.appearance.density, aqua::gui::Density::Roomy);
     EXPECT_FLOAT_EQ(loaded.appearance.rounding, 3.5f);
@@ -568,16 +582,17 @@ TEST_F(ServerSettingsPersistenceTest, MissingOrUnsupportedVersionUsesDefaults)
     using aqua::runtime::ServerRuntimeConfig;
 
     const std::string saved = "udp_port=50123\ncapture_source=1\npin_device=1\n"
-        "pinned_device_id=saved-device\nlog_capacity=9000\nlog_file=saved.log\n";
-    for (const std::string& version : { std::string {}, std::string("settings_version=0\n"),
+                              "pinned_device_id=saved-device\nlog_capacity=9000\nlog_file=saved.log\n";
+    for (const std::string& version : { std::string { }, std::string("settings_version=0\n"),
              std::string("settings_version=2\n"), std::string("settings_version=3\n"),
              std::string("settings_version=4\n"), std::string("settings_version=invalid\n") }) {
         write_text(version + saved);
         ServerUiState state;
         ServerRuntimeConfig cli;
-        aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+        aqua::gui::load_server_settings(state, cli, { }, aqua::LogLevel::Info);
         EXPECT_EQ(std::string(state.udp_port),
-            std::to_string(aqua::config::DEFAULT_UDP_PORT)) << version;
+            std::to_string(aqua::config::DEFAULT_UDP_PORT))
+            << version;
         EXPECT_EQ(state.capture_source, 0) << version;
         EXPECT_FALSE(state.pin_device) << version;
         EXPECT_TRUE(state.pinned_device_id.empty()) << version;
@@ -599,7 +614,7 @@ TEST_F(ServerSettingsPersistenceTest, LogCapacityRoundTrip)
 
     ServerUiState loaded;
     ServerRuntimeConfig cli;
-    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    aqua::gui::load_server_settings(loaded, cli, { }, aqua::LogLevel::Info);
     EXPECT_EQ(loaded.log_capacity, 5000);
 }
 
@@ -614,7 +629,7 @@ TEST_F(ServerSettingsPersistenceTest, LogCapacityClampsLoadAndSaveBoundaries)
              { "199", 200 }, { "10001", 10000 }, { "200", 200 }, { "10000", 10000 },
              { "invalid", 2000 } }) {
         write_log_capacity(saved);
-        aqua::gui::load_server_settings(state, cli, {}, aqua::LogLevel::Info);
+        aqua::gui::load_server_settings(state, cli, { }, aqua::LogLevel::Info);
         EXPECT_EQ(state.log_capacity, expected) << saved;
     }
 
@@ -690,7 +705,7 @@ TEST_F(ServerSettingsPersistenceTest, PacketDurationRoundTripPreservesResolvedFr
 
     ServerUiState loaded;
     ServerRuntimeConfig cli;
-    aqua::gui::load_server_settings(loaded, cli, {}, aqua::LogLevel::Info);
+    aqua::gui::load_server_settings(loaded, cli, { }, aqua::LogLevel::Info);
     EXPECT_DOUBLE_EQ(loaded.default_pcm_packet_ms, 2.4999);
     EXPECT_DOUBLE_EQ(loaded.default_opus_packet_ms, 5.0);
 
@@ -745,7 +760,8 @@ TEST(GuiSettingsIoTest, AtomicWriteCreatesParentsAndReplacesExistingFile)
     const std::string unicode_content
         = "key=second\nvalue=\xE9\x9F\xB3\xE9\xA2\x91\n"; // value=音频
     ASSERT_TRUE(aqua::gui::write_settings_atomic(
-        utf8_text(path), unicode_content, &error)) << error;
+        utf8_text(path), unicode_content, &error))
+        << error;
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(read_file(path), unicode_content);
     const auto second = aqua::gui::read_settings(utf8_text(path));

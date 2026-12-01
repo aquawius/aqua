@@ -29,7 +29,8 @@ void StreamResampler::configure(std::uint32_t channels, std::uint32_t max_frames
     const auto bound_frames = max_frames != 0 ? max_frames : kMaxFramesPerProcess;
     const auto ratio = max_ratio > 0.0 ? max_ratio : 0.0;
     const auto worst = static_cast<std::size_t>(
-        std::ceil(static_cast<double>(bound_frames) * (1.0 + ratio))) + 8u;
+                           std::ceil(static_cast<double>(bound_frames) * (1.0 + ratio)))
+        + 8u;
     buffer_.reserve(worst * channels_);
     float_scratch_.reserve(worst * channels_);
     preallocated_ = true;
@@ -70,7 +71,8 @@ std::uint32_t StreamResampler::frames_needed(
     const double speed = ratio > 0.0 ? ratio : 1.0;
     // 需要的源帧数（向上取整）+ 3 帧历史/前瞻，再扣掉缓冲里还没消费的。
     const auto wanted = static_cast<std::uint32_t>(
-        std::ceil(static_cast<double>(out_frames) / speed)) + 3u;
+                            std::ceil(static_cast<double>(out_frames) / speed))
+        + 3u;
     const auto have = usable_frames();
     return wanted > have ? wanted - have : 0;
 }

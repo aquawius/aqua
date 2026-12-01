@@ -174,11 +174,11 @@ std::optional<std::string> validate_client_playout_config(const ClientRuntimeCon
 // 这里合成一次；JitterEstimator 只收最终毫秒门，不在组件内部重新推导。
 namespace {
 
-double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
-{
-    return std::max(config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS * packet_ms,
-        config::ESTIMATOR_STALL_FLOOR_MS);
-}
+    double auto_estimator_stall_threshold_ms(double packet_ms) noexcept
+    {
+        return std::max(config::ESTIMATOR_DEFAULT_STALL_THRESHOLD_PACKETS * packet_ms,
+            config::ESTIMATOR_STALL_FLOOR_MS);
+    }
 
 } // namespace
 
@@ -236,33 +236,33 @@ double resolve_playout_stall_cap_ms(const ClientRuntimeConfig& config, double /*
 // 击穿，所以必须拒绝。两种字段共用这一个口径，避免两份 T_max 各自漂移。
 namespace {
 
-struct PlayoutTargetCeiling {
-    double t_max_ms = 0.0;
-    double capacity_ms = 0.0;
-};
+    struct PlayoutTargetCeiling {
+        double t_max_ms = 0.0;
+        double capacity_ms = 0.0;
+    };
 
-PlayoutTargetCeiling playout_target_ceiling(const ClientRuntimeConfig& config,
-    std::uint32_t capacity_slots, double packet_ms) noexcept
-{
-    const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
-    PlayoutTargetCeiling ceiling;
-    ceiling.capacity_ms = config.playout_capacity_ms;
-    if (capacity_slots != 0 && packet_ms > 0.0) {
-        const auto headroom_slots = static_cast<std::uint32_t>(
-            std::ceil(headroom_ms / packet_ms));
-        const auto max_slots = capacity_slots > headroom_slots
-            ? capacity_slots - headroom_slots
-            : 1u;
-        ceiling.t_max_ms = static_cast<double>(max_slots) * packet_ms;
-        ceiling.capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
-    } else {
+    PlayoutTargetCeiling playout_target_ceiling(const ClientRuntimeConfig& config,
+        std::uint32_t capacity_slots, double packet_ms) noexcept
+    {
+        const auto headroom_ms = audio::PlayoutPolicyConfig { }.target_headroom_ms;
+        PlayoutTargetCeiling ceiling;
+        ceiling.capacity_ms = config.playout_capacity_ms;
+        if (capacity_slots != 0 && packet_ms > 0.0) {
+            const auto headroom_slots = static_cast<std::uint32_t>(
+                std::ceil(headroom_ms / packet_ms));
+            const auto max_slots = capacity_slots > headroom_slots
+                ? capacity_slots - headroom_slots
+                : 1u;
+            ceiling.t_max_ms = static_cast<double>(max_slots) * packet_ms;
+            ceiling.capacity_ms = static_cast<double>(capacity_slots) * packet_ms;
+        } else {
         // 尚无会话几何（CLI/start 期）：用毫秒容量近似。连接期会按换算后的实际
         // 槽数再验一次，槽取整造成的 T_max 偏差由那一次兜住。
-        ceiling.t_max_ms = config.playout_capacity_ms - headroom_ms;
-        ceiling.capacity_ms = config.playout_capacity_ms;
+            ceiling.t_max_ms = config.playout_capacity_ms - headroom_ms;
+            ceiling.capacity_ms = config.playout_capacity_ms;
+        }
+        return ceiling;
     }
-    return ceiling;
-}
 
 } // namespace
 

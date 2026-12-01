@@ -6,12 +6,12 @@
 
 namespace {
 
+using aqua::net::apply_link_local_scope;
 using aqua::net::effective_family;
-using aqua::net::is_native_family;
 using aqua::net::FamilySet;
 using aqua::net::ip_family_name;
 using aqua::net::IpFamily;
-using aqua::net::apply_link_local_scope;
+using aqua::net::is_native_family;
 
 // ---- effective_family ----
 

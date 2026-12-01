@@ -31,8 +31,8 @@ namespace {
 using aqua::capi::detail::ConfigPayloadCheck;
 using aqua::capi::detail::ConfigPayloadIndex;
 using aqua::capi::detail::kConfigPayloadSize;
-using aqua::capi::detail::ParsedConfig;
 using aqua::capi::detail::parse_config_payload;
+using aqua::capi::detail::ParsedConfig;
 using aqua::capi::detail::read_index;
 
 constexpr std::size_t index(ConfigPayloadIndex value) noexcept
@@ -340,7 +340,10 @@ TEST(AquaCapiTest, JniReadIndexRejectsValuesBeforeSizeTCast)
     }
 
     const std::array<double, 4> not_integer {
-        -1.0, 1.5, std::numeric_limits<double>::infinity(), std::nan(""),
+        -1.0,
+        1.5,
+        std::numeric_limits<double>::infinity(),
+        std::nan(""),
     };
     for (const double value : not_integer) {
         values[index(field)] = value;
@@ -411,15 +414,17 @@ TEST(AquaCapiTest, JniUtf16ConversionReplacesUnpairedSurrogates)
     std::string output;
     ASSERT_TRUE(aqua::util::utf16_to_utf8(
         input.data(), input.size(), output));
-    EXPECT_EQ(output, std::string("A\xEF\xBF\xBD" "B\xEF\xBF\xBD" "C", 9));
+    EXPECT_EQ(output, std::string("A\xEF\xBF\xBD"
+                                  "B\xEF\xBF\xBD"
+                                  "C",
+                          9));
 }
 
 TEST(AquaCapiTest, JniUtf8ConversionRoundTripsSupplementaryCharacters)
 {
     const std::string utf8 = "A\xE4\xB8\xAD\xF0\x9F\x98\x80";
     const auto utf16 = aqua::util::utf8_to_utf16(utf8);
-    EXPECT_EQ(utf16, (std::u16string { u'A', u'\u4E2D',
-        static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) }));
+    EXPECT_EQ(utf16, (std::u16string { u'A', u'\u4E2D', static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) }));
 }
 
 TEST(AquaCapiTest, JniUtf16ConversionMatchesStandardUtf8Boundaries)
@@ -563,7 +568,10 @@ TEST(AquaCapiTest, InvalidConfigReportsReason)
 TEST(AquaCapiTest, InvalidFloorIsRejectedByCoreWithLastError)
 {
     const std::array<double, 4> invalid_floors {
-        -1.0, 90.0, std::numeric_limits<double>::infinity(), std::nan(""),
+        -1.0,
+        90.0,
+        std::numeric_limits<double>::infinity(),
+        std::nan(""),
     };
     for (const double floor : invalid_floors) {
         auto config = make_config("127.0.0.1", 59999);

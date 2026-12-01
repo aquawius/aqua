@@ -34,52 +34,52 @@ namespace {
 // 由编码（首选）或 frame_bytes（单声道测试的旧口径）推出样本布局。
 // 返回 false = 无法解释这块内存：不做任何样本级 DSP（宁可"没有淡化"，也不能按
 // 错误宽度改写音频）。
-bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encoding,
-    std::uint32_t& bytes_per_sample, std::uint32_t& channels,
-    PlayoutController::SampleFormat& format) noexcept
-{
-    using audio::AudioEncoding;
-    std::uint32_t bytes = 0;
-    if (encoding == AudioEncoding::PCM_U8) {
-        bytes = 1;
-        format = PlayoutController::SampleFormat::U8;
-    } else if (encoding == AudioEncoding::PCM_S16LE) {
-        bytes = 2;
-        format = PlayoutController::SampleFormat::S16;
-    } else if (encoding == AudioEncoding::PCM_S24LE) {
-        bytes = 3;
-        format = PlayoutController::SampleFormat::S24;
-    } else if (encoding == AudioEncoding::PCM_S32LE) {
-        bytes = 4;
-        format = PlayoutController::SampleFormat::S32;
-    } else if (encoding == AudioEncoding::PCM_F32LE) {
-        bytes = 4;
-        format = PlayoutController::SampleFormat::F32;
-    } else {
-        // INVALID：兼容旧口径（单声道 s16 / f32），只从 frame_bytes 推。
-        if (frame_bytes == 2) {
+    bool derive_sample_layout(std::uint32_t frame_bytes, audio::AudioEncoding encoding,
+        std::uint32_t& bytes_per_sample, std::uint32_t& channels,
+        PlayoutController::SampleFormat& format) noexcept
+    {
+        using audio::AudioEncoding;
+        std::uint32_t bytes = 0;
+        if (encoding == AudioEncoding::PCM_U8) {
+            bytes = 1;
+            format = PlayoutController::SampleFormat::U8;
+        } else if (encoding == AudioEncoding::PCM_S16LE) {
             bytes = 2;
             format = PlayoutController::SampleFormat::S16;
-        } else if (frame_bytes == 4) {
+        } else if (encoding == AudioEncoding::PCM_S24LE) {
+            bytes = 3;
+            format = PlayoutController::SampleFormat::S24;
+        } else if (encoding == AudioEncoding::PCM_S32LE) {
+            bytes = 4;
+            format = PlayoutController::SampleFormat::S32;
+        } else if (encoding == AudioEncoding::PCM_F32LE) {
             bytes = 4;
             format = PlayoutController::SampleFormat::F32;
         } else {
+        // INVALID：兼容旧口径（单声道 s16 / f32），只从 frame_bytes 推。
+            if (frame_bytes == 2) {
+                bytes = 2;
+                format = PlayoutController::SampleFormat::S16;
+            } else if (frame_bytes == 4) {
+                bytes = 4;
+                format = PlayoutController::SampleFormat::F32;
+            } else {
+                return false;
+            }
+            channels = 1;
+            bytes_per_sample = bytes;
+            return true;
+        }
+        if (bytes == 0 || frame_bytes == 0 || frame_bytes % bytes != 0) {
             return false;
         }
-        channels = 1;
+        channels = frame_bytes / bytes;
+        if (channels == 0) {
+            return false;
+        }
         bytes_per_sample = bytes;
         return true;
     }
-    if (bytes == 0 || frame_bytes == 0 || frame_bytes % bytes != 0) {
-        return false;
-    }
-    channels = frame_bytes / bytes;
-    if (channels == 0) {
-        return false;
-    }
-    bytes_per_sample = bytes;
-    return true;
-}
 
 } // namespace
 
@@ -217,8 +217,9 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
             // 亚槽洞分类用恢复包的**精确媒体起点**（含余数），不用槽×F（会漏判
             // 槽内亚槽洞为网络）。u16 legacy media_frame=0 回退 extended×F。
             source_gap_until_media_.store(input.media_frame != 0
-                ? input.media_frame
-                : extended * frame_count_, std::memory_order_relaxed);
+                    ? input.media_frame
+                    : extended * frame_count_,
+                std::memory_order_relaxed);
             source_silence_.store(false, std::memory_order_relaxed);
         }
         update_late_deficit(true, arrival_ns);
@@ -246,8 +247,7 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
         consecutive_out_of_window_.fetch_add(1, std::memory_order_relaxed);
         reason = policy_.reanchor_reason(
             consecutive_out_of_window_.load(std::memory_order_relaxed));
-    }
-    else if (result == net::PacketStorePushResult::Late) {
+    } else if (result == net::PacketStorePushResult::Late) {
         rejected_late_.fetch_add(1, std::memory_order_relaxed);
         consecutive_out_of_window_.store(0, std::memory_order_relaxed);
         // 连续 Late = 播放头结构性领先：发送端在长停顿后从原媒体时钟继续了
@@ -255,8 +255,7 @@ net::PacketStorePushResult PlayoutController::push_impl(const net::PacketStoreIn
         const auto late = consecutive_late_.fetch_add(1, std::memory_order_relaxed) + 1;
         reason = policy_.late_reanchor_reason(late, packet_ms());
         update_late_deficit(false, arrival_ns);
-    }
-    else {
+    } else {
         return result;
     }
 
@@ -369,8 +368,8 @@ PlayoutController::SlotKind PlayoutController::load_next_slot() noexcept
         // u16 legacy 路径 media_frame 默认 0（对齐网格）；u64 帧 0 的 m=0 也==k×F；
         // k>0 的 u64 包 media_frame≥F>0，故 0 唯一对应 u16/帧0，回退安全。
         clock_.set_packet_start(pulled.media_frame != 0
-            ? pulled.media_frame
-            : expected * frame_count_);
+                ? pulled.media_frame
+                : expected * frame_count_);
         const auto payload = std::span<const std::byte>(
             current_slot_.data(), pulled.copied_size);
         if (decoder_ != nullptr) {
@@ -709,7 +708,8 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     const bool frontier_empty = u64_media && started_
         && content_head <= clock_.media_frames();
     const auto t_frames = static_cast<std::uint64_t>(
-        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
+                              current_target_slots_.load(std::memory_order_relaxed))
+        * frame_count_;
     const auto p_entry = clock_.media_frames();
     const auto high_water_ms = std::max(10.0, arrival_gap_p99_ms_.load(std::memory_order_relaxed));
     const auto recovery = evaluate_recovery(now_ns, complete_frames, u64_media,
@@ -785,10 +785,12 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
         if (current_slot_kind_ == SlotKind::Missing && !current_slot_valid_) {
             if (const auto m_next = store_->first_available_media(); m_next && *m_next > P) {
                 const auto cap_frames = static_cast<std::uint64_t>(
-                    policy_.config().max_plc_slots(packet_ms())) * frame_count_;
+                                            policy_.config().max_plc_slots(packet_ms()))
+                    * frame_count_;
                 if (*m_next - P > cap_frames) {
                     const auto target_frames = static_cast<std::uint64_t>(
-                        current_target_slots_.load(std::memory_order_relaxed)) * frame_count_;
+                                                   current_target_slots_.load(std::memory_order_relaxed))
+                        * frame_count_;
                     const auto jump_to = *m_next >= target_frames ? *m_next - target_frames : P;
                     if (jump_to > P) {
                         const auto n = static_cast<std::uint32_t>(
@@ -981,8 +983,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
                 && now_ns > current_slot_arrival_ns_) {
                 result.play_age_ns = now_ns - current_slot_arrival_ns_;
             }
-        }
-        else {
+        } else {
             std::memset(dst, silence_byte_value(silence_byte_),
                 static_cast<std::size_t>(want) * frame_bytes_);
             result.silence_frames += want;
@@ -1037,8 +1038,7 @@ PlayoutPullResult PlayoutController::pull(std::span<std::byte> output,
     // 抽干时 lead 就是 0，不是回绕。
     if (!clock_.seeded()) {
         result.lead_frames = 0;
-    }
-    else {
+    } else {
         // exact BL = H − P（u64 H=media_frontier+F 亚槽；u16 H=(highest+1)×F
         // 与旧槽口径等价）。卡死检测的 starving/late_burst/fraction 读此值，随 exact 量纲。
         const std::uint64_t media = clock_.media_frames();

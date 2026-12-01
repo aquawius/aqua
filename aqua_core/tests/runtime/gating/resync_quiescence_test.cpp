@@ -14,9 +14,9 @@
 
 namespace {
 
+using aqua::runtime::make_gate;
 using aqua::runtime::PushGate;
 using aqua::runtime::ResyncQuiescence;
-using aqua::runtime::make_gate;
 using namespace std::chrono_literals;
 
 } // namespace

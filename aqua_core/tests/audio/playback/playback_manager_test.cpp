@@ -1868,11 +1868,7 @@ namespace {
 
         std::vector<AudioError> events;
         ASSERT_TRUE(manager
-                .start(make_playback_config(),
-                    [](std::span<std::byte>) noexcept { return 0U; },
-                    [&events](const AudioStreamEvent& event) noexcept {
-                        events.push_back(event.error);
-                    })
+                .start(make_playback_config(), [](std::span<std::byte>) noexcept { return 0U; }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); })
                 .has_value());
 
         ASSERT_EQ(events.size(), 1U);
@@ -1895,11 +1891,7 @@ namespace {
 
         std::vector<AudioError> events;
         ASSERT_TRUE(manager
-                .start(make_playback_config(),
-                    [](std::span<std::byte>) noexcept { return 0U; },
-                    [&events](const AudioStreamEvent& event) noexcept {
-                        events.push_back(event.error);
-                    })
+                .start(make_playback_config(), [](std::span<std::byte>) noexcept { return 0U; }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); })
                 .has_value());
 
         EXPECT_TRUE(events.empty());
@@ -1919,11 +1911,7 @@ namespace {
 
         std::vector<AudioError> events;
         ASSERT_TRUE(manager
-                .start(make_playback_config(),
-                    [](std::span<std::byte>) noexcept { return 0U; },
-                    [&events](const AudioStreamEvent& event) noexcept {
-                        events.push_back(event.error);
-                    })
+                .start(make_playback_config(), [](std::span<std::byte>) noexcept { return 0U; }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); })
                 .has_value());
 
         const auto live = mock_ptr->generation();
@@ -1958,11 +1946,7 @@ namespace {
 
         std::vector<AudioError> events;
         ASSERT_TRUE(manager
-                .start(make_playback_config(),
-                    [](std::span<std::byte>) noexcept { return 0U; },
-                    [&events](const AudioStreamEvent& event) noexcept {
-                        events.push_back(event.error);
-                    })
+                .start(make_playback_config(), [](std::span<std::byte>) noexcept { return 0U; }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); })
                 .has_value());
         const auto first_generation = mock_ptr->generation();
 

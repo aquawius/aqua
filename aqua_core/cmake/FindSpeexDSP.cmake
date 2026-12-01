@@ -17,28 +17,28 @@
 find_package(PkgConfig QUIET)
 if (PkgConfig_FOUND)
     pkg_check_modules(PC_SPEEXDSP QUIET speexdsp)
-endif()
+endif ()
 
 find_path(SPEEXDSP_INCLUDE_DIR
-    NAMES speex/speex_resampler.h
-    HINTS ${PC_SPEEXDSP_INCLUDE_DIRS}
-    PATH_SUFFIXES include)
+        NAMES speex/speex_resampler.h
+        HINTS ${PC_SPEEXDSP_INCLUDE_DIRS}
+        PATH_SUFFIXES include)
 
 find_library(SPEEXDSP_LIBRARY
-    NAMES speexdsp libspeexdsp
-    HINTS ${PC_SPEEXDSP_LIBRARY_DIRS}
-    PATH_SUFFIXES lib lib64)
+        NAMES speexdsp libspeexdsp
+        HINTS ${PC_SPEEXDSP_LIBRARY_DIRS}
+        PATH_SUFFIXES lib lib64)
 
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(SpeexDSP
-    REQUIRED_VARS SPEEXDSP_LIBRARY SPEEXDSP_INCLUDE_DIR
-    VERSION_VAR PC_SPEEXDSP_VERSION)
+        REQUIRED_VARS SPEEXDSP_LIBRARY SPEEXDSP_INCLUDE_DIR
+        VERSION_VAR PC_SPEEXDSP_VERSION)
 
 if (SpeexDSP_FOUND AND NOT TARGET SpeexDSP::speexdsp)
     add_library(SpeexDSP::speexdsp UNKNOWN IMPORTED)
     set_target_properties(SpeexDSP::speexdsp PROPERTIES
-        IMPORTED_LOCATION "${SPEEXDSP_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${SPEEXDSP_INCLUDE_DIR}")
-endif()
+            IMPORTED_LOCATION "${SPEEXDSP_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${SPEEXDSP_INCLUDE_DIR}")
+endif ()
 
 mark_as_advanced(SPEEXDSP_INCLUDE_DIR SPEEXDSP_LIBRARY)

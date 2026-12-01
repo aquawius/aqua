@@ -154,8 +154,8 @@ struct ServerSnapshot {
     // 诊断线程每拍从 runtime->last_audio_error() 抄一份过来。
     aqua::audio::AudioError audio_error = aqua::audio::AudioError::None;
 
-    aqua::diagnostics::ServerDiagnosticsSnapshot diag {};
-    ServerRates rates {};
+    aqua::diagnostics::ServerDiagnosticsSnapshot diag { };
+    ServerRates rates { };
 
     // 启动时确定的固定信息（停止后清空，UI 不显示上一轮的残留）
     std::string control_endpoint;    // "0.0.0.0:50051"
@@ -214,8 +214,8 @@ private:
         aqua::net::FamilySet served);
 
     mutable std::mutex mutex_;
-    ServerSnapshot snapshot_ {};
-    aqua::runtime::ServerRuntimeConfig config_ {};
+    ServerSnapshot snapshot_ { };
+    aqua::runtime::ServerRuntimeConfig config_ { };
     std::shared_ptr<asio::io_context> io_context_;
     std::shared_ptr<aqua::runtime::ServerRuntime> runtime_;
     // 控制 tick 专用线程（与 CLI server 对称）：service_capture_switching() 里的

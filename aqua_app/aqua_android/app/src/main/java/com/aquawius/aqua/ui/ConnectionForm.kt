@@ -144,7 +144,11 @@ private fun <T> ChoiceRow(
             .alpha(if (enabled) 1f else 0.45f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 16.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 subtitle,

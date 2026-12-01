@@ -516,7 +516,7 @@ public:
                 if (phase.delay_burst_period_ms > 0.0 && phase.delay_burst_window_ms > 0.0) {
                     const double phase_pos_ms
                         = std::fmod(static_cast<double>(idx) * packet_ms_,
-                              phase.delay_burst_period_ms);
+                            phase.delay_burst_period_ms);
                     if (phase_pos_ms < phase.delay_burst_window_ms) {
                         // Hold until the window closes, then release in send order.
                         // The pos*1us/ms term models serialization inside the flush:
@@ -565,7 +565,8 @@ public:
         // snapshot grid. The 500ms grid is aligned
         // with the 1s grid: every second floor sync coincides with a snapshot.
         const std::uint64_t floor_period_ns = static_cast<std::uint64_t>(
-            runtime::RUNTIME_CONTROL_POLL_INTERVAL.count()) * kNsPerMs;
+                                                  runtime::RUNTIME_CONTROL_POLL_INTERVAL.count())
+            * kNsPerMs;
         std::uint64_t next_floor = t0 + floor_period_ns;
         const std::uint64_t end_ns = t0 + duration_ns;
         // Per-second snapshots capture the state JUST BEFORE each boundary
@@ -586,8 +587,7 @@ public:
                 if (floor_due && (!sec_due || next_floor <= next_sec)) {
                     sync_geometric_floor(); // 500ms control-thread emulation
                     next_floor += floor_period_ns;
-                }
-                else {
+                } else {
                     result.per_second.push_back(make_snapshot(next_sec - t0, false));
                     next_sec += kNsPerSecond;
                 }
@@ -601,8 +601,7 @@ public:
             if (arrival_next) {
                 const auto& d = deliveries[ai++];
                 on_arrival(d.seq, d.arrival_ns, loss_delay_ns, result);
-            }
-            else {
+            } else {
                 on_pull(next_pull, result);
                 next_pull += pull_period_ns;
             }
@@ -734,8 +733,7 @@ private:
                 return;
             }
             event_episode_fired_ = true;
-        }
-        else {
+        } else {
             const auto min_interval_ns = static_cast<std::uint64_t>(
                 std::llround(ev.min_interval_ms * kNsPerMs));
             if (last_event_eval_arrival_ns_ != 0
@@ -769,8 +767,7 @@ private:
         const auto after = controller_->target_slots();
         if (after > before) {
             ++rise_total_;
-        }
-        else if (after < before) {
+        } else if (after < before) {
             ++fall_total_;
         }
     }

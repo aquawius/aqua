@@ -71,7 +71,11 @@ internal fun MetricsSection(
         return
     }
 
-    MetricGroupCard("会话", Icons.Filled.Code, sessionMetrics(d, format, sessionDurationMs, requestedDevice, streamDevice))
+    MetricGroupCard(
+        "会话",
+        Icons.Filled.Code,
+        sessionMetrics(d, format, sessionDurationMs, requestedDevice, streamDevice)
+    )
     MetricGroupCard("音频输出", Icons.Filled.SpeakerGroup, outputStreamMetrics(d, rates))
     MetricGroupCard("网络", Icons.Filled.SettingsEthernet, networkMetrics(d, rates))
     MetricGroupCard(
@@ -298,10 +302,18 @@ private fun networkMetrics(
     MetricEntry("发送错误", d.txErrors.f0()),
     MetricEntry("不可达", d.rxUnreachable.f0(), rate = r.count(AquaCounter.RxUnreachable)),
     MetricEntry("发送丢弃", d.txDropped.f0(), rate = r.count(AquaCounter.TxDropped)),
-    MetricEntry("入队失败", d.txEnqueueFailures.f0(), rate = r.count(AquaCounter.TxEnqueueFailures)),
+    MetricEntry(
+        "入队失败",
+        d.txEnqueueFailures.f0(),
+        rate = r.count(AquaCounter.TxEnqueueFailures)
+    ),
     MetricEntry("发送队列", d.txQueueDepth.f0()),
     MetricEntry("接收缺口", d.audioGapEvents.f0(), rate = r.count(AquaCounter.AudioGaps)),
-    MetricEntry("缺口缺失帧", d.audioMissingFrames.f0(), rate = r.count(AquaCounter.AudioMissingFrames)),
+    MetricEntry(
+        "缺口缺失帧",
+        d.audioMissingFrames.f0(),
+        rate = r.count(AquaCounter.AudioMissingFrames)
+    ),
     MetricEntry("格式错误包", d.malformedDatagrams.f0()),
     MetricEntry("来源异常包", d.unexpectedSenderDatagrams.f0()),
     MetricEntry("会话不符包", d.wrongSessionAcks.f0()),
@@ -358,7 +370,10 @@ private fun bufferMetrics(d: AquaDiagnostics, r: AquaRates?): List<MetricEntry> 
     MetricEntry("已锚定", if (d.anchored) "是" else "否"),
     MetricEntry("起始深度", "${d.startLeadMs.formatOneDecimal()} ms"),
     MetricEntry("开播跳过", "${d.startSkipMs.formatOneDecimal()} ms"),
-    MetricEntry("lead p50 / p99", "${d.leadP50Ms.formatOneDecimal()} / ${d.leadP99Ms.formatOneDecimal()} ms"),
+    MetricEntry(
+        "lead p50 / p99",
+        "${d.leadP50Ms.formatOneDecimal()} / ${d.leadP99Ms.formatOneDecimal()} ms"
+    ),
     MetricEntry("播放速率比", String.format(Locale.US, "%.5f", d.rateRatio)),
     MetricEntry("水位 EWMA", "${d.blEwmaMs.formatOneDecimal()} ms"),
     MetricEntry(
@@ -394,8 +409,16 @@ private fun qualityMetrics(
         ),
         MetricEntry("静音占比", "${(d.silenceRatio * 100).f3()}%"),
         MetricEntry("拉取调用", d.pullCalls.f0()),
-        MetricEntry("缺帧", "${(d.missingSlots * packetMs).formatOneDecimal()} ms", rate = r.ms(AquaCounter.MissingSlots, packetMs)),
-        MetricEntry("掩盖", "${(d.concealedSlots * packetMs).formatOneDecimal()} ms", rate = r.ms(AquaCounter.Concealed, packetMs)),
+        MetricEntry(
+            "缺帧",
+            "${(d.missingSlots * packetMs).formatOneDecimal()} ms",
+            rate = r.ms(AquaCounter.MissingSlots, packetMs)
+        ),
+        MetricEntry(
+            "掩盖",
+            "${(d.concealedSlots * packetMs).formatOneDecimal()} ms",
+            rate = r.ms(AquaCounter.Concealed, packetMs)
+        ),
         MetricEntry(
             "掩盖转静音",
             "${(d.saturatedSlots * packetMs).formatOneDecimal()} ms",
@@ -410,7 +433,11 @@ private fun qualityMetrics(
         MetricEntry("降水位次数", d.dropEvents.f0(), rate = r.count(AquaCounter.DropEvents)),
         MetricEntry("降水位跳过", "${(d.dropFrames * 1000.0 / sampleRate).formatOneDecimal()} ms"),
         MetricEntry("重锚次数", d.reanchorCount.f0(), rate = r.count(AquaCounter.Reanchor)),
-        MetricEntry("前向重锚", d.forwardReanchors.f0(), rate = r.count(AquaCounter.ForwardReanchor)),
+        MetricEntry(
+            "前向重锚",
+            d.forwardReanchors.f0(),
+            rate = r.count(AquaCounter.ForwardReanchor)
+        ),
         MetricEntry("重启重锚", d.streamRestartReanchors.f0()),
         MetricEntry("最近重锚原因", d.reanchorReasonLabel, fullRow = true),
         MetricEntry("迟到", d.late.f0()),
@@ -440,7 +467,11 @@ private fun latencyMetrics(d: AquaDiagnostics): List<MetricEntry> = listOf(
     MetricEntry("解码", "${d.ledgerDecodeMs.f2()} ms"),
     MetricEntry("存储等待", "${d.ledgerStoreMs.f2()} ms"),
     MetricEntry("端点", "${d.ledgerEndpointMs.f2()} ms"),
-    MetricEntry("播放年龄 p50 / p99", "${d.playoutAgeMs.formatOneDecimal()} / ${d.playoutAgeP99Ms.formatOneDecimal()} ms", fullRow = true),
+    MetricEntry(
+        "播放年龄 p50 / p99",
+        "${d.playoutAgeMs.formatOneDecimal()} / ${d.playoutAgeP99Ms.formatOneDecimal()} ms",
+        fullRow = true
+    ),
     MetricEntry("端到端", "${d.e2eMs.formatOneDecimal()} ms"),
 )
 

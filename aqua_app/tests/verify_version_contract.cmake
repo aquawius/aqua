@@ -2,16 +2,16 @@ set(ROOT "${ROOT}")
 
 function(require_pattern path pattern description)
     file(READ "${ROOT}/${path}" text)
-    if(NOT text MATCHES "${pattern}")
+    if (NOT text MATCHES "${pattern}")
         message(FATAL_ERROR "${description} (${path})")
-    endif()
+    endif ()
 endfunction()
 
 function(forbid_pattern path pattern description)
     file(READ "${ROOT}/${path}" text)
-    if(text MATCHES "${pattern}")
+    if (text MATCHES "${pattern}")
         message(FATAL_ERROR "${description} (${path})")
-    endif()
+    endif ()
 endfunction()
 
 require_pattern("aqua_core/include/aqua/net/control/control_protocol.h"

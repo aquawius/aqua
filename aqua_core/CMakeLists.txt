@@ -167,7 +167,7 @@ add_library(aqua_core_media STATIC
         src/audio/format/sample_rate_converter.cpp
 )
 target_link_libraries(aqua_core_media
-        PUBLIC  aqua_core_media_headers
+        PUBLIC aqua_core_media_headers
         PRIVATE aqua_core_foundation Opus::opus SpeexDSP::speexdsp
 )
 
@@ -226,7 +226,7 @@ add_library(aqua_core_diagnostics STATIC
         src/diagnostics/snapshot_view.cpp
 )
 target_link_libraries(aqua_core_diagnostics
-        PUBLIC  aqua_core_diagnostics_headers
+        PUBLIC aqua_core_diagnostics_headers
         PRIVATE aqua_core_client_headers
         aqua_core_foundation
         aqua_core_media
@@ -291,7 +291,7 @@ endif ()
 if (AQUA_BUILD_CLIENT_CORE)
     add_library(aqua_client_core STATIC
             src/net/control/control_client.cpp
-                src/net/udp/udp_client.cpp
+            src/net/udp/udp_client.cpp
             src/audio/playback/playout/packet_store.cpp
             src/audio/playback/audio_playback_factory.cpp
             src/audio/playback/playback_manager.cpp

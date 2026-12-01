@@ -112,7 +112,8 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         po.target_slots = playout_controller_->target_slots();
         po.target_ms = static_cast<double>(po.target_slots) * packet_ms;
         po.init_target_ms = static_cast<double>(
-            playout_controller_->policy().config().initial_target_slots(packet_ms)) * packet_ms;
+                                playout_controller_->policy().config().initial_target_slots(packet_ms))
+            * packet_ms;
         po.target_changes = playout_controller_->target_changes();
         po.start_lead_ms = static_cast<double>(playout_controller_->start_lead_frames()) * packet_ms
             / static_cast<double>(frame_count_);
@@ -192,8 +193,7 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
                 last_reanchor_dropped_ = dropped;
             }
         }
-        po.last_reanchor_reason =
-            static_cast<std::int32_t>(playout_controller_->last_reanchor_reason());
+        po.last_reanchor_reason = static_cast<std::int32_t>(playout_controller_->last_reanchor_reason());
         po.rate_ratio = store_stage_.last_ratio();
         po.bl_ewma_ms = store_stage_.bl_ewma();
         po.rate_integral = store_stage_.integral();

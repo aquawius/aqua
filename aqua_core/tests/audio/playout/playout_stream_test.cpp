@@ -194,7 +194,8 @@ TEST(PlayoutStreamTest, ClassificationMatchesCurrentSemantics)
     // 尺寸不符
     std::vector<std::byte> short_payload(4, std::byte { 9 });
     EXPECT_EQ(controller->push(2, 0, 0, aqua::net::kRtpPayloadTypePcm, short_payload, 0),
-        aqua::net::PacketStorePushResult::Accepted) << "store 只校验 PT 与 MTU，不校验帧几何";
+        aqua::net::PacketStorePushResult::Accepted)
+        << "store 只校验 PT 与 MTU，不校验帧几何";
 
     std::vector<std::byte> out(static_cast<std::size_t>(5) * kFrameCount * kFrameBytes);
     const auto result = controller->pull(out, 1000);
@@ -223,7 +224,7 @@ TEST(PlayoutStreamTest, StartPathWithPrefillIsByteExact)
         std::vector<std::byte> first_out(static_cast<std::size_t>(callback_frames) * kFrameBytes);
         const auto first = controller->pull(first_out);
         // start_lead 与 lead_slots 同口径（highest+1），此前少算一包
-    EXPECT_EQ(first.start_lead_slots, kPrefill + 1) << "开播 lead 应等于 target";
+        EXPECT_EQ(first.start_lead_slots, kPrefill + 1) << "开播 lead 应等于 target";
         EXPECT_EQ(first.start_skip_slots, 0u) << "lead 恰好等于 target 时不应跳过任何槽";
 
         // 补齐其余槽，然后按 callback 尺寸继续拉，整体与参考流比对。

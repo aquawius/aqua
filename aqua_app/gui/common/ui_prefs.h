@@ -14,7 +14,11 @@ namespace aqua::gui {
 //   4 不限：只靠 vsync（高刷屏上会跑满刷新率，最耗电）
 inline constexpr int kFrameRateModeCount = 5;
 inline constexpr const char* kFrameRateModeNames[kFrameRateModeCount] = {
-    "自适应（60 / 15）", "固定 60 fps", "固定 30 fps", "固定 15 fps", "不限（跟随显示器）",
+    "自适应（60 / 15）",
+    "固定 60 fps",
+    "固定 30 fps",
+    "固定 15 fps",
+    "不限（跟随显示器）",
 };
 
 } // namespace aqua::gui

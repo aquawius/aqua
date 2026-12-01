@@ -36,7 +36,7 @@ namespace {
             }
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now())
-                                      .count();
+                                       .count();
             const int timeout = static_cast<int>(std::clamp<std::int64_t>(remaining, 1, kPollSliceMs));
 #ifdef _WIN32
             WSAPOLLFD descriptor { };

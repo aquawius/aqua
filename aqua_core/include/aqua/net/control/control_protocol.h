@@ -109,7 +109,7 @@ enum class StatusCode : std::uint8_t {
 
 // 客户端在 ConnectRequest.capabilities 中通告的能力位；当前不参与服务端 StreamProfile 裁剪。
 namespace capability {
-inline constexpr std::uint32_t kOpus = 1U << 0; // 能解 Opus 包
+    inline constexpr std::uint32_t kOpus = 1U << 0; // 能解 Opus 包
 } // namespace capability
 
 // 握手用的流配置（wire 表示）。与 aqua::net::StreamKey 同构，但不引用它：

@@ -129,7 +129,7 @@ TEST(CliEndpointContractTest, AcceptsConcreteLiteralsAndFillsConfig)
 // --server-ip 是必填项；缺失时不该落到"空串"那条规则上（消息不同，指向也不同）。
 TEST(CliEndpointContractTest, MissingRpcIpIsReportedAsMissing)
 {
-    const auto result = run_client_cli({});
+    const auto result = run_client_cli({ });
     EXPECT_EQ(result.outcome, aqua::cli::ParseOutcome::Error);
     EXPECT_NE(result.stderr_text.find("missing required option --server-ip"), std::string::npos)
         << "stderr: " << result.stderr_text;

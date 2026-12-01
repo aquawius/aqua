@@ -11,12 +11,12 @@
 #include <utility>
 #include <vector>
 
+using aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
 using aqua::net::PacketStore;
 using aqua::net::PacketStoreCreateError;
 using aqua::net::PacketStoreInput;
 using aqua::net::PacketStorePullKind;
 using aqua::net::PacketStorePushResult;
-using aqua::config::UDP_AUDIO_PAYLOAD_BYTES;
 
 namespace {
 
@@ -41,7 +41,7 @@ PacketStoreInput make_input(std::uint16_t seq, std::span<const std::byte> payloa
 
 // pull 直拷调用方缓冲。本文件的用例串行运行（gtest 默认），
 // 共用一个帧上限大小的接收缓冲；payload 断言都对着它读。
-std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buf {};
+std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> pull_buf { };
 
 // 一个 push 的内容必须原样出现在 pull 的结果里——包括 raw/ext 双序号。
 void expect_same_packet(const PacketStoreInput& in, std::uint64_t expected_ext,
@@ -87,7 +87,7 @@ TEST(PacketStoreTest, PayloadGeometryIsValidatedPerPayloadType)
     const auto payload = make_payload(16, std::byte { 1 });
 
     // 音频不带负载、未知 PT 都是 Invalid，且不占槽。
-    EXPECT_EQ((*store)->push(make_input(1, {}, aqua::net::kRtpPayloadTypePcm)),
+    EXPECT_EQ((*store)->push(make_input(1, { }, aqua::net::kRtpPayloadTypePcm)),
         PacketStorePushResult::Invalid);
     EXPECT_EQ((*store)->push(make_input(2, payload, 0x55)),
         PacketStorePushResult::Invalid);
@@ -175,7 +175,7 @@ TEST(PacketStoreTest, UndersizedOutBufferStillConsumesSlot)
     const auto payload = make_payload(64, std::byte { 0x77 });
     ASSERT_EQ((*store)->push(make_input(0, payload)), PacketStorePushResult::Accepted);
 
-    std::array<std::byte, 16> small {};
+    std::array<std::byte, 16> small { };
     const auto pulled = (*store)->pull(0, small);
     ASSERT_EQ(pulled.kind, PacketStorePullKind::Packet);
     EXPECT_EQ(pulled.payload_size, 64u);
@@ -421,8 +421,7 @@ TEST(PacketStoreTest, FirstAvailableMediaWithoutFloorUsesSequenceOrder)
     ASSERT_TRUE(store.has_value());
     const auto payload = make_payload(8, std::byte { 0x68 });
     std::uint64_t ext = 0;
-    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { {
-        { 9, 900 }, { 5, 700 }, { 7, 100 } } };
+    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { { { 9, 900 }, { 5, 700 }, { 7, 100 } } };
     for (const auto [seq, media] : entries) {
         ASSERT_EQ((*store)->push_u64(seq, media, payload,
                       aqua::net::kRtpPayloadTypePcm, seq, ext),
@@ -441,8 +440,7 @@ TEST(PacketStoreTest, FirstAvailableMediaWithFloorChecksLogicalSequenceFromFloor
     ASSERT_TRUE(store.has_value());
     const auto payload = make_payload(8, std::byte { 0x69 });
     std::uint64_t ext = 0;
-    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { {
-        { 9, 900 }, { 12, 1200 }, { 14, 1400 } } };
+    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { { { 9, 900 }, { 12, 1200 }, { 14, 1400 } } };
     for (const auto [seq, media] : entries) {
         ASSERT_EQ((*store)->push_u64(seq, media, payload,
                       aqua::net::kRtpPayloadTypePcm, seq, ext),

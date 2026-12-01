@@ -445,8 +445,7 @@ void WasapiAudioPlayback::audio_thread_main_impl(
     // 混音格式在上面的 GetMixFormat 处已经拿到，这里只是把它接进诊断。
     //
     // （赋值放在下面变量声明之后——C++ 不允许用未声明的名字。）
-    const bool mix_differs_from_request =
-        (mix_format->nSamplesPerSec != stream_format->nSamplesPerSec)
+    const bool mix_differs_from_request = (mix_format->nSamplesPerSec != stream_format->nSamplesPerSec)
         || (mix_format->nChannels != stream_format->nChannels);
 
     ComPtr<IAudioClient3> audio_client3;

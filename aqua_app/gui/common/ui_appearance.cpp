@@ -25,7 +25,8 @@ void normalize_appearance(AppearancePrefs& prefs) noexcept
         prefs.density = Density::Normal;
     }
     prefs.rounding = std::isfinite(prefs.rounding)
-        ? std::clamp(prefs.rounding, 0.0f, 10.0f) : 5.0f;
+        ? std::clamp(prefs.rounding, 0.0f, 10.0f)
+        : 5.0f;
     prefs.font_size = std::clamp(prefs.font_size, 12, 24);
     prefs.frame_rate_mode = std::clamp(prefs.frame_rate_mode, 0, kFrameRateModeCount - 1);
 }

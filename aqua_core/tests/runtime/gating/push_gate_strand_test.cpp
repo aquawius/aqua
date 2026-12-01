@@ -26,9 +26,9 @@
 namespace {
 
 using aqua::net::UdpTransport;
+using aqua::runtime::make_gate;
 using aqua::runtime::PushGate;
 using aqua::runtime::ResyncQuiescence;
-using aqua::runtime::make_gate;
 using aqua::test::IoThread;
 using namespace std::chrono_literals;
 
@@ -95,12 +95,13 @@ TEST(PushGateStrandTest, DrainOrdersAfterInFlightPushAndGatesTransient)
     std::atomic<int> received { 0 };
     std::atomic<int> pushed { 0 };
     ASSERT_TRUE(receiver.start_receive(
-        [&received, &pushed, gate](const auto&, std::span<const std::byte>) {
-            received.fetch_add(1, std::memory_order_release);
-            if (gate->allows_push()) {
-                pushed.fetch_add(1, std::memory_order_release);
-            }
-        }).has_value());
+                            [&received, &pushed, gate](const auto&, std::span<const std::byte>) {
+                                received.fetch_add(1, std::memory_order_release);
+                                if (gate->allows_push()) {
+                                    pushed.fetch_add(1, std::memory_order_release);
+                                }
+                            })
+            .has_value());
     IoThread thread(io);
 
     const auto payload = payload_bytes();
@@ -156,13 +157,14 @@ TEST(PushGateStrandTest, StalledStrandTimesOutWithoutHalfAlive)
     std::atomic<bool> entered { false };
     std::atomic<int> pushed { 0 };
     ASSERT_TRUE(receiver.start_receive(
-        [&entered, &pushed, gate, release_future](const auto&, std::span<const std::byte>) {
-            entered.store(true, std::memory_order_release);
-            release_future.wait(); // 模拟病态停摆的 push handler
-            if (gate->allows_push()) {
-                pushed.fetch_add(1, std::memory_order_release);
-            }
-        }).has_value());
+                            [&entered, &pushed, gate, release_future](const auto&, std::span<const std::byte>) {
+                                entered.store(true, std::memory_order_release);
+                                release_future.wait(); // 模拟病态停摆的 push handler
+                                if (gate->allows_push()) {
+                                    pushed.fetch_add(1, std::memory_order_release);
+                                }
+                            })
+            .has_value());
     IoThread thread(io);
     PromiseReleaseGuard release_guard(release);
 
@@ -227,7 +229,7 @@ TEST(UdpClientStrandPostTest, PostsToReceiveStrandAndRejectsAfterStop)
     EXPECT_TRUE(udp.post_on_receive_strand([ran] { ran->set_value(); }));
     ASSERT_EQ(ran_future.wait_for(3s), std::future_status::ready);
 
-    EXPECT_FALSE(udp.post_on_receive_strand({})); // 空任务
+    EXPECT_FALSE(udp.post_on_receive_strand({ })); // 空任务
     udp.stop();
     EXPECT_FALSE(udp.post_on_receive_strand([] { })); // 已 stop
 }

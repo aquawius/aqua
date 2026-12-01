@@ -35,85 +35,85 @@
 namespace aqua::gui {
 namespace {
 
-struct EarlyLine {
-    aqua::LogLevel level = aqua::LogLevel::Info;
-    std::string text;
-};
+    struct EarlyLine {
+        aqua::LogLevel level = aqua::LogLevel::Info;
+        std::string text;
+    };
 
 // 早环上限只是防"logger 永远没就绪 yet SDL 狂刷"把内存吃满；启动窗口极短，
 // 实际只攒几条，满了丢最旧（与 LogBuffer 的环形语义一致）。
-constexpr std::size_t kMaxEarlyLines = 128;
+    constexpr std::size_t kMaxEarlyLines = 128;
 
-std::mutex g_mutex;
-bool g_active = false; // drain 之后：直接转发 logger
-std::deque<EarlyLine> g_early;
+    std::mutex g_mutex;
+    bool g_active = false; // drain 之后：直接转发 logger
+    std::deque<EarlyLine> g_early;
 
-aqua::LogLevel map_priority(SDL_LogPriority priority) noexcept
-{
-    switch (priority) {
-    case SDL_LOG_PRIORITY_VERBOSE:
-    case SDL_LOG_PRIORITY_DEBUG:
-        return aqua::LogLevel::Debug;
-    case SDL_LOG_PRIORITY_WARN:
-        return aqua::LogLevel::Warn;
-    case SDL_LOG_PRIORITY_ERROR:
-    case SDL_LOG_PRIORITY_CRITICAL:
-        return aqua::LogLevel::Error;
-    case SDL_LOG_PRIORITY_INFO:
-    default:
-        return aqua::LogLevel::Info;
-    }
-}
-
-void forward(aqua::LogLevel level, const std::string& text)
-{
-    switch (level) {
-    case aqua::LogLevel::Trace:
-    case aqua::LogLevel::Debug:
-        aqua::log_debug(text);
-        break;
-    case aqua::LogLevel::Info:
-        aqua::log_info(text);
-        break;
-    case aqua::LogLevel::Warn:
-        aqua::log_warn(text);
-        break;
-    case aqua::LogLevel::Error:
-    case aqua::LogLevel::Fatal:
-        aqua::log_error(text);
-        break;
-    }
-}
-
-void SDLCALL sdl_log_output(void* userdata, int category, SDL_LogPriority priority,
-    const char* message)
-{
-    (void)userdata;
-    (void)category;
-    if (message == nullptr) {
-        return;
-    }
-    const aqua::LogLevel level = map_priority(priority);
-    const std::string text = "sdl: " + std::string(message);
-#ifdef _WIN32
-    // 双击启动没有控制台、logger 就绪前也没有文件：这条流是唯一始终在场的观察者。
-    ::OutputDebugStringA((text + "\n").c_str());
-#endif
-    bool active = false;
+    aqua::LogLevel map_priority(SDL_LogPriority priority) noexcept
     {
-        std::lock_guard lock(g_mutex);
-        active = g_active;
-        if (!active) {
-            if (g_early.size() >= kMaxEarlyLines) {
-                g_early.pop_front();
-            }
-            g_early.push_back(EarlyLine { level, text });
+        switch (priority) {
+        case SDL_LOG_PRIORITY_VERBOSE:
+        case SDL_LOG_PRIORITY_DEBUG:
+            return aqua::LogLevel::Debug;
+        case SDL_LOG_PRIORITY_WARN:
+            return aqua::LogLevel::Warn;
+        case SDL_LOG_PRIORITY_ERROR:
+        case SDL_LOG_PRIORITY_CRITICAL:
+            return aqua::LogLevel::Error;
+        case SDL_LOG_PRIORITY_INFO:
+        default:
+            return aqua::LogLevel::Info;
         }
     }
-    if (active) {
-        forward(level, text);
+
+    void forward(aqua::LogLevel level, const std::string& text)
+    {
+        switch (level) {
+        case aqua::LogLevel::Trace:
+        case aqua::LogLevel::Debug:
+            aqua::log_debug(text);
+            break;
+        case aqua::LogLevel::Info:
+            aqua::log_info(text);
+            break;
+        case aqua::LogLevel::Warn:
+            aqua::log_warn(text);
+            break;
+        case aqua::LogLevel::Error:
+        case aqua::LogLevel::Fatal:
+            aqua::log_error(text);
+            break;
+        }
     }
-}
+
+    void SDLCALL sdl_log_output(void* userdata, int category, SDL_LogPriority priority,
+        const char* message)
+    {
+        (void)userdata;
+        (void)category;
+        if (message == nullptr) {
+            return;
+        }
+        const aqua::LogLevel level = map_priority(priority);
+        const std::string text = "sdl: " + std::string(message);
+#ifdef _WIN32
+    // 双击启动没有控制台、logger 就绪前也没有文件：这条流是唯一始终在场的观察者。
+        ::OutputDebugStringA((text + "\n").c_str());
+#endif
+        bool active = false;
+        {
+            std::lock_guard lock(g_mutex);
+            active = g_active;
+            if (!active) {
+                if (g_early.size() >= kMaxEarlyLines) {
+                    g_early.pop_front();
+                }
+                g_early.push_back(EarlyLine { level, text });
+            }
+        }
+        if (active) {
+            forward(level, text);
+        }
+    }
 
 } // namespace
 

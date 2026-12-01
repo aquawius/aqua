@@ -2,11 +2,11 @@ package com.aquawius.aqua
 
 import com.aquawius.aqua.native.AquaLedgerDiag
 import com.aquawius.aqua.native.AquaNative
+import com.aquawius.aqua.native.AquaNativeConfig
 import com.aquawius.aqua.native.AquaNetDiag
 import com.aquawius.aqua.native.AquaPlayoutDiag
 import com.aquawius.aqua.native.AquaStateDiag
 import com.aquawius.aqua.native.AquaStreamDiag
-import com.aquawius.aqua.native.AquaNativeConfig
 
 /**
  * 客户端运行状态，对应 C 侧 RuntimeState（aqua_runtime_state 枚举镜像）。
@@ -171,6 +171,7 @@ data class AquaConnectResult(
 class AquaClient(private val config: AquaNativeConfig) {
     private var handle: Long = 0
     private var createError: String = ""
+
     /** start 失败并销毁句柄后保留的终态，供 Controller 判断是否可以自动重连。 */
     private var retainedTerminalState: AquaRuntimeState? = null
 

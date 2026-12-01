@@ -1,12 +1,12 @@
 package com.aquawius.aqua
 
 import androidx.compose.runtime.Immutable
-import kotlin.math.abs
 import com.aquawius.aqua.native.AquaLedgerDiag
 import com.aquawius.aqua.native.AquaNetDiag
 import com.aquawius.aqua.native.AquaPlayoutDiag
 import com.aquawius.aqua.native.AquaStateDiag
 import com.aquawius.aqua.native.AquaStreamDiag
+import kotlin.math.abs
 
 /**
  * 客户端诊断快照：五个模块分组的组合视图（state / stream / net / playout / ledger）。
@@ -26,7 +26,7 @@ class AquaDiagnostics(
     /** 五组都通过严格长度与字段数校验才可用。 */
     val isUsable: Boolean
         get() = stateGroup.isUsable && stream.isUsable && net.isUsable &&
-            playout.isUsable && ledger.isUsable
+                playout.isUsable && ledger.isUsable
 
     // ---- 状态 / 路由 ----
     val state: AquaRuntimeState get() = AquaRuntimeState.fromCode(stateGroup.runtimeState)
@@ -117,6 +117,7 @@ class AquaDiagnostics(
     val blEwmaMs: Double get() = playout.blEwmaMs
     val driftPpm: Double get() = playout.driftPpm
     val driftValid: Boolean get() = playout.driftValid
+
     /** 晶振漂移不可能超过 0.5%；超出即网络队列/阶跃污染，不能当真实漂移展示。 */
     val driftPlausible: Boolean get() = abs(driftPpm) <= 5000.0
 
@@ -209,48 +210,53 @@ class AquaDiagnostics(
         }
 
     /** 播放后端文案。 */
-    val backendLabel: String get() = when (streamBackend) {
-        1 -> "AAudio"
-        2 -> "WASAPI"
-        else -> "未运行"
-    }
+    val backendLabel: String
+        get() = when (streamBackend) {
+            1 -> "AAudio"
+            2 -> "WASAPI"
+            else -> "未运行"
+        }
 
     /** AAudio 性能模式文案。 */
-    val performanceLabel: String get() = when (streamPerformanceMode) {
-        12 -> "低延迟"
-        11 -> "省电"
-        10 -> if (streamBackend == 2) "标准" else "普通"
-        else -> "—"
-    }
+    val performanceLabel: String
+        get() = when (streamPerformanceMode) {
+            12 -> "低延迟"
+            11 -> "省电"
+            10 -> if (streamBackend == 2) "标准" else "普通"
+            else -> "—"
+        }
 
     /** 恢复动作 / 掉帧原因枚举文案。 */
-    val dropReasonLabel: String get() = when (lastDropReason) {
-        1 -> "高水位"
-        2 -> "饥饿 + 越窗"
-        3 -> "饥饿 + 卡死"
-        4 -> "Hold 超时"
-        5 -> "前向重锚"
-        else -> "—"
-    }
+    val dropReasonLabel: String
+        get() = when (lastDropReason) {
+            1 -> "高水位"
+            2 -> "饥饿 + 越窗"
+            3 -> "饥饿 + 卡死"
+            4 -> "Hold 超时"
+            5 -> "前向重锚"
+            else -> "—"
+        }
 
-    val reanchorReasonLabel: String get() = when (reanchorReason) {
-        1 -> "越窗突发"
-        2 -> "时间戳跳变"
-        3 -> "迟到突发"
-        else -> "—"
-    }
+    val reanchorReasonLabel: String
+        get() = when (reanchorReason) {
+            1 -> "越窗突发"
+            2 -> "时间戳跳变"
+            3 -> "迟到突发"
+            else -> "—"
+        }
 
     /** audio::PlayoutState 的展示名（0–6）。 */
-    val playoutStateLabel: String get() = when (playoutState) {
-        0 -> "预缓冲"
-        1 -> "播放中"
-        2 -> "掩盖中"
-        3 -> "饥饿"
-        4 -> "源静默"
-        5 -> "降水位"
-        6 -> "重同步"
-        else -> "—"
-    }
+    val playoutStateLabel: String
+        get() = when (playoutState) {
+            0 -> "预缓冲"
+            1 -> "播放中"
+            2 -> "掩盖中"
+            3 -> "饥饿"
+            4 -> "源静默"
+            5 -> "降水位"
+            6 -> "重同步"
+            else -> "—"
+        }
 
     /** 本会话生效的三个播放开关（C API state 分组回读）。 */
     val playbackSwitchesLabel: String

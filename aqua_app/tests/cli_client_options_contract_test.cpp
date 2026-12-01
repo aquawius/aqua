@@ -83,7 +83,7 @@ aqua::cli::ParseOutcome run_server_help(const char* program, std::string& stdout
     return outcome;
 }
 
-CliOutcome run_with_defaults(std::vector<std::string> extra = {})
+CliOutcome run_with_defaults(std::vector<std::string> extra = { })
 {
     std::vector<std::string> args { "--server-ip", "127.0.0.1" };
     args.insert(args.end(), extra.begin(), extra.end());
@@ -173,7 +173,8 @@ TEST(CliClientOptionsContractTest, NonFiniteNumericOptionsAreRejected)
         "--stall-peak-cap-ms",
         "--stall-decay-ms-per-s",
         "--stall-threshold-ms",
-        "--stall-event-eval-threshold-ms", "--stall-event-eval-interval-ms",
+        "--stall-event-eval-threshold-ms",
+        "--stall-event-eval-interval-ms",
         "--fixed-target-ms",
         "--test-drop-audio-percent",
         "--endpoint-padding-periods",
@@ -401,7 +402,7 @@ TEST(CliClientOptionsContractTest, FloorTargetIsOptInAndMustStayBelowTMax)
 
     // 显式 capacity 同样影响 T_max：160ms capacity => 140ms 起拒绝。
     expect_error(run_with_defaults({ "--capacity-ms", "160",
-                                      "--floor-target-ms", "140" }),
+                     "--floor-target-ms", "140" }),
         "T_max");
     const auto big = run_with_defaults(
         { "--capacity-ms", "160", "--floor-target-ms", "139.9" });

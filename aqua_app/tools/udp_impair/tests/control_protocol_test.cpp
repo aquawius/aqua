@@ -80,8 +80,7 @@ bool send_all_native(tcp::socket::native_handle_type socket, const char* data, s
 {
     while (size != 0) {
 #ifdef _WIN32
-        const int count = ::send(socket, data, static_cast<int>(std::min<std::size_t>(
-                size, std::numeric_limits<int>::max())), 0);
+        const int count = ::send(socket, data, static_cast<int>(std::min<std::size_t>(size, std::numeric_limits<int>::max())), 0);
         if (count > 0) {
             data += count;
             size -= static_cast<std::size_t>(count);
@@ -116,11 +115,11 @@ bool is_peer_close(const asio::error_code& ec)
 std::wstring wide_arg(std::string_view value)
 {
     if (value.empty()) {
-        return {};
+        return { };
     }
     const int size = ::MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
     if (size <= 0) {
-        return {};
+        return { };
     }
     std::wstring result(static_cast<std::size_t>(size), L'\0');
     ::MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size);
@@ -189,13 +188,13 @@ std::optional<int> run_process(const std::string& executable, const std::vector<
         return std::nullopt;
     }
     ::SetHandleInformation(handles.nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-    STARTUPINFOW si {};
+    STARTUPINFOW si { };
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = handles.nul;
     si.hStdOutput = handles.nul;
     si.hStdError = handles.nul;
-    PROCESS_INFORMATION pi {};
+    PROCESS_INFORMATION pi { };
     if (!::CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
             nullptr, nullptr, &si, &pi)) {
         return std::nullopt;
@@ -275,7 +274,8 @@ struct ControlFixture : ::testing::Test {
             ++resets;
             std::lock_guard lock(reset_mutex);
             reset_cv.notify_all();
-        }, { } };
+        },
+        { } };
     ControlServer ctl { io, handler, clock, 0 };
     IoThread thread { io };
 
@@ -294,7 +294,7 @@ struct ControlFixture : ::testing::Test {
     bool read_lines(tcp::socket& socket, std::size_t expected, std::string& acc)
     {
         set_recv_timeout(socket, 3000);
-        std::array<char, 4096> buf {};
+        std::array<char, 4096> buf { };
         while (std::count(acc.begin(), acc.end(), '\n') < static_cast<std::ptrdiff_t>(expected)) {
             asio::error_code ec;
             const std::size_t n = socket.read_some(asio::buffer(buf), ec);
@@ -309,7 +309,7 @@ struct ControlFixture : ::testing::Test {
     bool read_until_peer_close(tcp::socket& socket, std::string& acc)
     {
         set_recv_timeout(socket, 3000);
-        std::array<char, 4096> buf {};
+        std::array<char, 4096> buf { };
         for (;;) {
             asio::error_code ec;
             const std::size_t n = socket.read_some(asio::buffer(buf), ec);
@@ -329,11 +329,11 @@ struct ControlFixture : ::testing::Test {
         asio::error_code ec;
         asio::write(socket, asio::buffer(line + "\n"), ec);
         if (ec) {
-            return {};
+            return { };
         }
         std::string acc;
         if (!read_lines(socket, expected_lines, acc)) {
-            return {};
+            return { };
         }
         std::vector<std::string> lines;
         std::size_t start = 0;
@@ -662,7 +662,7 @@ TEST_F(ControlFixture, SlowReaderPausesCommandsThenResumesBelowLowWater)
 
     std::string acc;
     set_recv_timeout(socket, 15000);
-    std::array<char, 4096> buf {};
+    std::array<char, 4096> buf { };
     const auto deadline = std::chrono::steady_clock::now() + 15s;
     std::size_t received_lines = 0;
     bool read_ok = true;

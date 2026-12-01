@@ -33,11 +33,20 @@ function Build-Native([string]$Preset)
     # 原生命令的退出码不会触发 $ErrorActionPreference='Stop'，必须显式检查，
     # 否则 configure/build 失败后仍会去拷贝一个不存在（或过期的）libaqua.so。
     $configureArgs = @('--preset', $Preset)
-    if ($CleanVcpkg) { $configureArgs += '-DVCPKG_INSTALL_OPTIONS=--clean-after-build' }
+    if ($CleanVcpkg)
+    {
+        $configureArgs += '-DVCPKG_INSTALL_OPTIONS=--clean-after-build'
+    }
     cmake @configureArgs
-    if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for preset '$Preset' (exit $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "cmake configure failed for preset '$Preset' (exit $LASTEXITCODE)"
+    }
     cmake --build "$root/cmake_build/$Preset" --target aqua_capi
-    if ($LASTEXITCODE -ne 0) { throw "cmake build failed for preset '$Preset' (exit $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "cmake build failed for preset '$Preset' (exit $LASTEXITCODE)"
+    }
 }
 
 function Strip-Native([string]$Lib)
@@ -48,7 +57,8 @@ function Strip-Native([string]$Lib)
         if (Test-Path $llvmStrip)
         {
             & $llvmStrip --strip-debug $Lib
-            if ($LASTEXITCODE -ne 0) {
+            if ($LASTEXITCODE -ne 0)
+            {
                 throw "llvm-strip failed for '$Lib' (exit $LASTEXITCODE)"
             }
         }
@@ -63,10 +73,12 @@ function Strip-Native([string]$Lib)
 # 符号：Kotlin 侧新增的 native 方法在旧 .so 里不存在，装机后第一次调用就是
 # UnsatisfiedLinkError（整进程崩溃，不是可捕获的返回值）。所以只要动过 JNI 接口，
 # 打包前必须两个 flavor 都重建。
-if ($SkipRelease) {
+if ($SkipRelease)
+{
     Write-Warning "跳过 release：src/release/jniLibs 里的 libaqua.so 保持旧版本。改过 JNI 接口后打包 release 会因找不到 native 方法而崩溃，请重新运行本脚本（不带 -SkipRelease）。"
 }
-if ($SkipDebug) {
+if ($SkipDebug)
+{
     Write-Warning "跳过 debug：src/debug/jniLibs 里的 libaqua.so 保持旧版本。同上，改过 JNI 接口后不要用旧的 debug 库装机。"
 }
 

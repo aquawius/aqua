@@ -308,7 +308,7 @@ private fun PresetCard(controller: AquaController) {
                 Text(
                     if (controller.playbackCustom) {
                         "自定义配置：下方滑块逐项覆盖预设，改动于下次连接生效；关闭「自定义配置」会回到" +
-                            "「${controller.playbackPreset.label}」的整组值。"
+                                "「${controller.playbackPreset.label}」的整组值。"
                     } else {
                         selected.description
                     },
@@ -343,7 +343,11 @@ private fun ToggleRow(
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 16.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 subtitle,

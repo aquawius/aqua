@@ -172,7 +172,9 @@ void apply_default_client_name(aqua::gui::UiState& s)
     }
     if (lead > 0) {
         const unsigned char first = static_cast<unsigned char>(name[lead - 1]);
-        const std::size_t need = (first >= 0xF0) ? 4 : (first >= 0xE0) ? 3 : (first >= 0xC0) ? 2 : 1;
+        const std::size_t need = (first >= 0xF0) ? 4 : (first >= 0xE0) ? 3
+            : (first >= 0xC0)                                          ? 2
+                                                                       : 1;
         if (name.size() - (lead - 1) != need) {
             name.resize(lead - 1);
         }

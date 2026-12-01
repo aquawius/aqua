@@ -113,7 +113,7 @@ TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
 
     std::thread consumer([&] {
         // 消费者独占的接收缓冲（pull 直拷这里，不再按值返回 8KB）。
-        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
+        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf { };
         std::uint64_t expected = 0;
         while (expected < kTotal) {
             // 等 producer 至少领先 kLag 个，保证该序号已经发布。
@@ -127,8 +127,7 @@ TEST(PacketStoreConcurrencyTest, LaggedConsumerNeverLosesOrMixesPackets)
                 if (!payload_matches(result, buf, expected)) {
                     record_mismatch(mismatch, expected);
                 }
-            }
-            else {
+            } else {
                 misfires.fetch_add(1, std::memory_order_relaxed);
             }
             consumer_expected.store(expected + 1, std::memory_order_release);
@@ -182,7 +181,7 @@ TEST(PacketStoreConcurrencyTest, ConcurrentAccessAcrossWrapKeepsPayloadsIntact)
     });
 
     std::thread consumer([&] {
-        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
+        std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf { };
         std::uint64_t expected = kBase;
         const auto last = kBase + kTotal;
         while (expected < last) {
@@ -195,8 +194,7 @@ TEST(PacketStoreConcurrencyTest, ConcurrentAccessAcrossWrapKeepsPayloadsIntact)
                 if (!payload_matches(result, buf, expected)) {
                     record_mismatch(mismatch, expected);
                 }
-            }
-            else {
+            } else {
                 misfires.fetch_add(1, std::memory_order_relaxed);
             }
             consumer_expected.store(expected + 1, std::memory_order_release);
@@ -226,7 +224,7 @@ TEST(PacketStoreConcurrencyTest, FastConsumerSeesOnlyConsistentPackets)
     std::atomic<std::uint64_t> delivered { 0 };
     std::atomic<std::uint64_t> missed { 0 };
     PayloadMismatch mismatch;
-    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf {};
+    std::array<std::byte, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES> buf { };
 
     // 先确定制造一段缺口，再预发布一个可校验的包；避免调度器让某一方跑完后
     // 出现“零命中”或“零缺口”，使内容校验空跑或误红。
@@ -268,8 +266,7 @@ TEST(PacketStoreConcurrencyTest, FastConsumerSeesOnlyConsistentPackets)
                     record_mismatch(mismatch, expected);
                 }
                 delivered.fetch_add(1, std::memory_order_relaxed);
-            }
-            else {
+            } else {
                 missed.fetch_add(1, std::memory_order_relaxed);
             }
             ++expected;
@@ -413,7 +410,7 @@ TEST(PacketStoreConcurrencyTest, FirstAvailableNeverMixesReusedSlotGenerations)
         floor.store(wave_floor, std::memory_order_release);
         std::thread producer([&, wave_floor] {
             for (std::uint64_t sequence = wave_floor;
-                 sequence < wave_floor + kCapacity; ++sequence) {
+                sequence < wave_floor + kCapacity; ++sequence) {
                 std::uint64_t extended = 0;
                 if (store.push_u64(sequence, sequence * kFramesPerSlot, payload,
                         aqua::net::kRtpPayloadTypePcm, sequence, extended)

@@ -117,7 +117,8 @@ TEST(CaptureTimelineTest, DiscontinuityFlagDoesNotSuppressQpcGap)
     timeline.push(block_of(4, qpc0, storage), sink);
     const std::uint64_t next_qpc = qpc0 + frames_to_ns(4) + frames_to_ns(480);
     timeline.push(block_of(4, next_qpc, storage,
-        static_cast<std::uint32_t>(AudioBlockFlag::DataDiscontinuity)), sink);
+                      static_cast<std::uint32_t>(AudioBlockFlag::DataDiscontinuity)),
+        sink);
 
     EXPECT_EQ(timeline.discontinuities(), 1u);
     EXPECT_EQ(sink.skipped_frames, 480u);

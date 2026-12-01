@@ -74,7 +74,7 @@ void expect_rejected(const std::vector<std::string>& args, const char* expected_
 
 TEST(ServerCliContractTest, DefaultsAreTwoFamiliesAndTwoPorts)
 {
-    const auto result = run_server_cli({});
+    const auto result = run_server_cli({ });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << "stderr: " << result.stderr_text;
     EXPECT_EQ(result.config.ipv4, aqua::config::DEFAULT_UDP_IPV4);
     EXPECT_EQ(result.config.ipv6, aqua::config::DEFAULT_UDP_IPV6);
@@ -180,7 +180,7 @@ TEST(ServerCliContractTest, RemovedAmbiguousServerFlagsAreRejected)
 
 TEST(ServerCliContractTest, DefaultCodecOptionIsParsedAndValidated)
 {
-    const auto pcm = run_server_cli({});
+    const auto pcm = run_server_cli({ });
     ASSERT_EQ(pcm.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_EQ(pcm.config.default_codec, aqua::audio::MediaCodecKind::Pcm);
 
@@ -226,7 +226,7 @@ TEST(ServerCliContractTest, OpusDefaultDurationStaysOnTheProductMenu)
 
 TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
 {
-    const auto defaults = run_server_cli({});
+    const auto defaults = run_server_cli({ });
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_DOUBLE_EQ(defaults.config.default_pcm_packet_duration_ms, 2.0);
     EXPECT_DOUBLE_EQ(defaults.config.default_opus_packet_duration_ms, 5.0);
@@ -251,7 +251,7 @@ TEST(ServerCliContractTest, PerCodecDefaultDurationsAreParsedAndValidated)
 
 TEST(ServerCliContractTest, DefaultOpusBitrateIsParsedAndValidated)
 {
-    const auto defaults = run_server_cli({});
+    const auto defaults = run_server_cli({ });
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_EQ(defaults.config.default_opus_bitrate_kbps, 160u);
 
@@ -278,7 +278,7 @@ TEST(ServerCliContractTest, ExplicitFramesOverrideOnlyTheSessionDuration)
 
 TEST(ServerCliContractTest, AllowConnectionFlagsDefaultTrueAndAreEnforced)
 {
-    const auto defaults = run_server_cli({});
+    const auto defaults = run_server_cli({ });
     ASSERT_EQ(defaults.outcome, aqua::cli::ParseOutcome::Run);
     EXPECT_TRUE(defaults.config.allow_pcm_connection);
     EXPECT_TRUE(defaults.config.allow_opus_connection);
@@ -330,7 +330,7 @@ TEST(ServerCliContractTest, RemovedGrpcOptionsAreRejected)
 
 TEST(ServerCliContractTest, AudioDefaultsComeFromTheSelectedDefaultCodec)
 {
-    const auto result = run_server_cli({});
+    const auto result = run_server_cli({ });
     ASSERT_EQ(result.outcome, aqua::cli::ParseOutcome::Run) << result.stderr_text;
     EXPECT_EQ(result.config.default_codec, aqua::audio::MediaCodecKind::Pcm);
     EXPECT_EQ(result.config.packet_frames, 0u);

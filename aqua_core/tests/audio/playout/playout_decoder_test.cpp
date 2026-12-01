@@ -22,7 +22,9 @@
 
 using aqua::audio::AudioEncoding;
 
-namespace { aqua::test::PlayoutTestClock g_clock; }
+namespace {
+aqua::test::PlayoutTestClock g_clock;
+}
 using aqua::audio::AudioFormat;
 
 using aqua::audio::AudioFrame;
@@ -34,7 +36,6 @@ using aqua::audio::MediaCodecKind;
 using aqua::audio::PlayoutController;
 
 using aqua::audio::PlayoutPolicyConfig;
-
 
 namespace {
 
@@ -74,8 +75,7 @@ Encoded encode_slots()
     }
     for (std::uint64_t slot = 0; slot < kSlots; ++slot) {
         const auto pcm = pcm_for(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         out.payloads.emplace_back(payload.begin(), payload.end());
         const auto decoded = decoder->decode(out.payloads.back(), kF);
@@ -297,8 +297,7 @@ TEST(PlayoutDecoderTest, DecodeBudgetOverManyPackets)
     payloads.reserve(kPackets);
     for (std::uint32_t slot = 0; slot < kPackets; ++slot) {
         const auto pcm = pcm_for(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         payloads.emplace_back(payload.begin(), payload.end());
     }
@@ -325,7 +324,10 @@ namespace {
 // 用 F=8 小槽确定性地验证帧内偏移与 PLC 帧切（不依赖真实 Opus 编解码）。
 struct MockDecoder final : public aqua::audio::MediaDecoder {
     std::vector<std::byte> plc_buf;
-    explicit MockDecoder(std::size_t slot_bytes) : plc_buf(slot_bytes, std::byte { 0x7F }) { }
+    explicit MockDecoder(std::size_t slot_bytes)
+        : plc_buf(slot_bytes, std::byte { 0x7F })
+    {
+    }
     MediaCodecKind codec() const noexcept override { return MediaCodecKind::Opus; }
     std::span<const std::byte> decode(std::span<const std::byte> payload, std::uint32_t) noexcept override
     {

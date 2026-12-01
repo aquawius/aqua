@@ -352,7 +352,9 @@ private:
     //                是坏的**，继续用同一目标重试没有意义。调用方据此降级到系统
     //                默认（kLossAction = FallbackToSystem 承诺的正是降级而非 Fatal），
     //                并从设备丢失预算取额度以约束降级次数——两级预算都耗尽才 Fatal。
-    enum class SettleBudget { Granted, Throttled, Exhausted };
+    enum class SettleBudget { Granted,
+        Throttled,
+        Exhausted };
     SettleBudget consume_settle_budget() noexcept;
 
     // 写入路由策略并同步跨线程诊断投影（唯一写者）。

@@ -226,7 +226,7 @@ private:
         std::atomic<std::uint64_t> arrival_ns { 0 };
         std::atomic<std::uint16_t> payload_size { 0 };
         // 一槽存一整帧（可能来自多个 datagram 的重组）。定长数组让 pull() 不分配。
-        std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload {};
+        std::array<std::byte, config::UDP_AUDIO_MAX_FRAME_BYTES> payload { };
     };
 
     explicit PacketStore(std::size_t capacity_slots);

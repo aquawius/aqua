@@ -14,9 +14,9 @@
 
 namespace {
 
+using aqua::net::kRtpPayloadTypeClockMarker;
 using aqua::net::kRtpPayloadTypeOpus;
 using aqua::net::kRtpPayloadTypePcm;
-using aqua::net::kRtpPayloadTypeClockMarker;
 using aqua::net::NetworkFrame;
 using aqua::net::PacketType;
 
@@ -266,11 +266,11 @@ TEST(NetworkFrameTest, EncodingAnUnknownPayloadTypeIsRefused)
             << "PT=" << static_cast<int>(pt) << " 未定义，不应能编码上线";
     }
     EXPECT_FALSE(NetworkFrame::audio(1, 2, 3, payload, aqua::net::kRtpPayloadTypePcm)
-                     .encode()
-                     .empty());
+            .encode()
+            .empty());
     EXPECT_FALSE(NetworkFrame::audio(1, 2, 3, payload, aqua::net::kRtpPayloadTypeOpus)
-                     .encode()
-                     .empty());
+            .encode()
+            .empty());
 }
 
 // ---- 时钟 marker（PT=98，零负载时钟注解）----

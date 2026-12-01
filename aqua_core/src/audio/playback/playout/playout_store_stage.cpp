@@ -12,22 +12,22 @@ namespace aqua::audio {
 namespace {
 
 // Recover 状态 → 速率环控制动作（一拍内 {PI,Drop,hold} 最多一个）。
-[[nodiscard]] RateLoopState rate_loop_state_for(PlayoutState s) noexcept
-{
-    switch (s) {
-    case PlayoutState::Starved:
-    case PlayoutState::Prebuffer:
-    case PlayoutState::SourceSilence:
-        return RateLoopState::Freeze; // hold/ratchet：冻结 ewma/I，ratio 保持
-    case PlayoutState::DropToTarget:
-    case PlayoutState::Resync:
-        return RateLoopState::Reset; // 落点/reset：I=0、ratio=1、ewma 重播种为 T
-    case PlayoutState::Content:
-    case PlayoutState::Conceal:
-    default:
-        return RateLoopState::Normal; // PI 正常收敛
+    [[nodiscard]] RateLoopState rate_loop_state_for(PlayoutState s) noexcept
+    {
+        switch (s) {
+        case PlayoutState::Starved:
+        case PlayoutState::Prebuffer:
+        case PlayoutState::SourceSilence:
+            return RateLoopState::Freeze; // hold/ratchet：冻结 ewma/I，ratio 保持
+        case PlayoutState::DropToTarget:
+        case PlayoutState::Resync:
+            return RateLoopState::Reset; // 落点/reset：I=0、ratio=1、ewma 重播种为 T
+        case PlayoutState::Content:
+        case PlayoutState::Conceal:
+        default:
+            return RateLoopState::Normal; // PI 正常收敛
+        }
     }
-}
 
 } // namespace
 
@@ -68,7 +68,8 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
     // 永久退回直通——速率控制静默失效。
     const auto max_frames = static_cast<std::size_t>(config_.max_frames);
     const auto worst = static_cast<std::size_t>(
-        std::ceil(static_cast<double>(max_frames) * (1.0 + config_.actuator.max_ratio))) + 2u;
+                           std::ceil(static_cast<double>(max_frames) * (1.0 + config_.actuator.max_ratio)))
+        + 2u;
     scratch_frames_ = worst;
     scratch_.assign(worst * config_.frame_bytes, std::byte { 0 });
     return true;
@@ -130,7 +131,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         // 否则 resampler 会静默截断尾部，而 stage 仍报告满帧。
         // 本路径速率环不跑：高水位 EWMA 由 passthrough 喂（门控口径与速率环一致）。
         const auto loop_state = controller_->no_content() ? RateLoopState::Freeze
-            : rate_loop_state_for(controller_->state());
+                                                          : rate_loop_state_for(controller_->state());
         return passthrough(output, now_ns, true, loop_state);
     }
 
@@ -181,8 +182,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         const double drift_ff = std::clamp(controller_->source_drift(),
             -ff_limit, ff_limit);
         ratio = actuator_.update(lead_ms, target_ms, dt_ms, drift_ff, loop_state);
-    }
-    else {
+    } else {
         const double effective_lead_ms = no_content ? target_ms : lead_ms;
         ratio = actuator_.update(effective_lead_ms, target_ms, dt_ms);
     }
@@ -246,8 +246,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
                 std::span<const float>(reinterpret_cast<const float*>(scratch_.data()),
                     static_cast<std::size_t>(want) * config_.channels),
                 want);
-        }
-        else {
+        } else {
             resampler_.push_s16(
                 std::span<const std::int16_t>(
                     reinterpret_cast<const std::int16_t*>(scratch_.data()),
@@ -260,8 +259,7 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
             std::span<float>(reinterpret_cast<float*>(output.data()),
                 static_cast<std::size_t>(k) * config_.channels),
             k, ratio);
-    }
-    else {
+    } else {
         resampler_.pull_s16(
             std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
                 static_cast<std::size_t>(k) * config_.channels),

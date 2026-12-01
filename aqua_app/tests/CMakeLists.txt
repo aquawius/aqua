@@ -55,13 +55,13 @@ aqua_discover_tests(aqua_cli_contract_tests)
 
 add_test(NAME aqua_playout_preset_contract
         COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CMAKE_SOURCE_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_playout_contract.cmake)
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_playout_contract.cmake)
 
 add_test(NAME aqua_internal_version_contract
         COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CMAKE_SOURCE_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_version_contract.cmake)
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_version_contract.cmake)
 
 # ---- UI 字符串契约（i18n 预处理防回归）----
 # 去注释后 CJK 字面量只允许存在于目录本体与棘轮白名单（只准减少不准增加），
@@ -69,8 +69,8 @@ add_test(NAME aqua_internal_version_contract
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME aqua_ui_strings_contract
         COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/verify_ui_strings_contract.py
-            ${CMAKE_SOURCE_DIR})
+        ${CMAKE_CURRENT_SOURCE_DIR}/verify_ui_strings_contract.py
+        ${CMAKE_SOURCE_DIR})
 
 if (AQUA_BUILD_GUI)
     add_executable(aqua_gui_appearance_tests
@@ -83,7 +83,7 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_appearance_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_appearance_tests)
 
     add_executable(aqua_gui_log_encoding_tests
@@ -98,7 +98,7 @@ if (AQUA_BUILD_GUI)
 
     if (MSVC)
         target_compile_definitions(aqua_gui_log_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_log_encoding_tests)
 
     add_executable(aqua_gui_server_encoding_tests
@@ -118,7 +118,7 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_server_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_server_encoding_tests)
 
     add_executable(aqua_gui_client_settings_tests
@@ -136,7 +136,7 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_client_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_client_settings_tests)
 
     add_executable(aqua_gui_settings_tests
@@ -152,7 +152,7 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_settings_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_settings_tests)
 
     add_executable(aqua_gui_sdl_log_bridge_tests
@@ -165,7 +165,7 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_sdl_log_bridge_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_sdl_log_bridge_tests)
 
     add_executable(aqua_gui_log_panel_tests
@@ -178,14 +178,14 @@ if (AQUA_BUILD_GUI)
     )
     if (MSVC)
         target_compile_definitions(aqua_gui_log_panel_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    endif ()
     aqua_discover_tests(aqua_gui_log_panel_tests)
 
     get_property(aqua_gui_tests DIRECTORY PROPERTY TESTS)
-    foreach(test_name IN LISTS aqua_gui_tests)
-        if(test_name MATCHES "^(Client|Server)SettingsPersistenceTest\\.")
+    foreach (test_name IN LISTS aqua_gui_tests)
+        if (test_name MATCHES "^(Client|Server)SettingsPersistenceTest\\.")
             set_tests_properties(${test_name} PROPERTIES
                     RESOURCE_LOCK aqua_gui_settings_persistence)
-        endif()
-    endforeach()
-endif()
+        endif ()
+    endforeach ()
+endif ()

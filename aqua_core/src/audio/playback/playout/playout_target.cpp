@@ -28,15 +28,15 @@ namespace {
 //   now == last  → **不**到期。同一到达时间戳的多个包共享一拍：相等即到期会
 //                  让每个包各评估一次，从而绕过 1s 事件限速 / 5s 周期网格。
 // 即每次评估都必须消费一个严格更新的时间戳，与推流路径的单调到达时钟一致。
-bool eval_interval_due(
-    std::uint64_t now_ns, std::uint64_t last_ns, double interval_ns) noexcept
-{
-    if (last_ns == 0 || now_ns < last_ns) {
-        return true;
+    bool eval_interval_due(
+        std::uint64_t now_ns, std::uint64_t last_ns, double interval_ns) noexcept
+    {
+        if (last_ns == 0 || now_ns < last_ns) {
+            return true;
+        }
+        return now_ns > last_ns
+            && static_cast<double>(now_ns - last_ns) >= interval_ns;
     }
-    return now_ns > last_ns
-        && static_cast<double>(now_ns - last_ns) >= interval_ns;
-}
 
 } // namespace
 
@@ -224,8 +224,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
             if (++drift_floor_clean_votes_ >= 6) {
                 drift_floor_converged_ = true;
             }
-        }
-        else {
+        } else {
             drift_floor_clean_votes_ = 0;
             drift_floor_converged_ = false;
         }
@@ -257,8 +256,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         drift_floor_ms_.store(std::min(drift_floor, max_target_ms), std::memory_order_relaxed);
         effective_floor_ms = std::min(
             std::max(std::max(geometric_floor_ms, drift_floor), floor_min_ms), max_target_ms);
-    }
-    else {
+    } else {
         drift_floor_ms_.store(0.0, std::memory_order_relaxed);
         drift_floor_clean_votes_ = 0;
         drift_floor_converged_ = false;
@@ -285,8 +283,6 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
     if (has_u64_media()) {
         desired = std::min(desired, max_target_slots());
     }
-
-
 
     // 控制律：u64 control state single truth = FRAMES. Rise/fall
     // steps come from the ms gap -> frames exact accumulation (no per-beat whole-slot
@@ -328,20 +324,19 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
         // Independent reserve decay: linear to 0 over the clean
         // window. Shares the clean PREDICATE, NOT drift_floor_clean_votes_. Non-clean
         // resets the votes (reserve held at base) -> sustained 30s clean drives it to 0.
-        const auto reserve_evals = std::max(1u, static_cast<std::uint32_t>(
-            std::llround(cfg.target_reserve_decay_ms / config::PLAYOUT_TARGET_EVAL_PERIOD_MS)));
+        const auto reserve_evals = std::max(1u, static_cast<std::uint32_t>(std::llround(cfg.target_reserve_decay_ms / config::PLAYOUT_TARGET_EVAL_PERIOD_MS)));
         if (clean_window) {
             if (target_reserve_clean_votes_ < reserve_evals) {
                 ++target_reserve_clean_votes_;
             }
-        }
-        else {
+        } else {
             target_reserve_clean_votes_ = 0;
         }
         const std::uint64_t reserve_frames = target_reserve_base_frames_
             * (reserve_evals - target_reserve_clean_votes_) / reserve_evals;
         target_reserve_ms_.store(rate > 0.0
-                ? static_cast<double>(reserve_frames) * 1000.0 / rate : 0.0,
+                ? static_cast<double>(reserve_frames) * 1000.0 / rate
+                : 0.0,
             std::memory_order_relaxed);
         // Per-eval frame step caps from the ms policy constants (ptime-decoupled):
         // rise 5ms/s * 5s = 25ms; fall 20ms cap (effective 4ms/s headline).
@@ -370,8 +365,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             eval_decision = risen != cur_frames ? "rise" : "rise_capped";
 #endif
-        }
-        else if (desired_frames < cur_frames) {
+        } else if (desired_frames < cur_frames) {
             target_rise_votes_ = 0;
             // Clean-gated fall: descent only on clean evidence (loss_clean &&
             // stall_clean && state_clean). No clean window -> hold T (no fall), even
@@ -381,8 +375,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                 eval_decision = "wait_fall";
 #endif
-            }
-            else {
+            } else {
                 // Fall target = max(desired, floor+reserve): the reserve holds the bought
                 // cushion during the clean window and decays to the floor over 30s.
                 const std::uint64_t fall_target = std::max(desired_frames, floor_frames + reserve_frames);
@@ -405,8 +398,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                         eval_decision = "fall_floor";
 #endif
-                    }
-                    else {
+                    } else {
                         // Jitter-driven fall keeps the anti-sawtooth slow release:
                         // 6 votes / 30s, -1 slot (F frames), never below fall_target.
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
@@ -428,21 +420,18 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
 #endif
                         }
                     }
-                }
-                else {
+                } else {
                     target_fall_votes_ = 0; // at/below fall target (reserve hold): no fall
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
                     eval_decision = "reserve_hold";
 #endif
                 }
             }
-        }
-        else {
+        } else {
             target_rise_votes_ = 0;
             target_fall_votes_ = 0;
         }
-    }
-    else {
+    } else {
         // ---- u16 FROZEN path (bit-exact): slot state + pure P, cap-2, ----
         // ---- 2-vote rise / 6-vote fall, no floor channel, no frames/reserve. ----
         if (desired > current) {
@@ -464,8 +453,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 eval_decision = "rise";
 #endif
             }
-        }
-        else if (desired < current) {
+        } else if (desired < current) {
             target_rise_votes_ = 0;
 #if AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG
             eval_decision = "wait_fall";
@@ -482,8 +470,7 @@ void PlayoutController::update_target(const TargetInput& input, std::uint64_t no
                 eval_decision = "fall_jitter";
 #endif
             }
-        }
-        else {
+        } else {
             target_rise_votes_ = 0;
             target_fall_votes_ = 0;
         }

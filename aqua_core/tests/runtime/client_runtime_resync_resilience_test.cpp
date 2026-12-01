@@ -200,7 +200,7 @@ public:
     [[nodiscard]] bool has_pending_error() const noexcept override
     {
         return (behavior_.report_pending_error
-                && error_dispatch_pending_.load(std::memory_order_acquire))
+                   && error_dispatch_pending_.load(std::memory_order_acquire))
             || rt_pending_error_.load(std::memory_order_acquire) != audio::AudioError::None;
     }
 
@@ -601,11 +601,7 @@ TEST(DeviceSwitchNoResetTest, RestartTransactionsPreserveControllerTimeline)
     auto* mock = mock_owned.get();
     audio::PlaybackManager manager(std::move(mock_owned), nullptr);
     auto& store_ref = *store;
-    ASSERT_TRUE(manager.start(make_playback_config(),
-        [&store_ref](std::span<std::byte> output) noexcept {
-            return store_ref.pull(output, static_cast<std::uint64_t>(now_ns())).frames_filled;
-        },
-        [](const audio::AudioStreamEvent&) noexcept { }).has_value());
+    ASSERT_TRUE(manager.start(make_playback_config(), [&store_ref](std::span<std::byte> output) noexcept { return store_ref.pull(output, static_cast<std::uint64_t>(now_ns())).frames_filled; }, [](const audio::AudioStreamEvent&) noexcept { }).has_value());
 
     // 时间轴快照：reset 的每一个可观测代理都在内。
     struct Timeline {
@@ -1491,7 +1487,9 @@ TEST(ClientRuntimeCleanDeathTest, RuntimeDestructionWithQueuedDatagramsReleasesS
     pause.release();
     ASSERT_TRUE(wait_for([&] {
         return controller_weak.expired() && tracker_weak.expired();
-    }, 5000ms)) << "receive strand must drain and release captured dependencies";
+    },
+        5000ms))
+        << "receive strand must drain and release captured dependencies";
 }
 
 } // namespace

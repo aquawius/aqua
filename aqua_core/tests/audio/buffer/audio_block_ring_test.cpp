@@ -132,5 +132,4 @@ TEST(AudioBlockRingTest, SampleBelowMediaFloorHasNoMapping)
     EXPECT_TRUE(ring.media_frame_at(ring.readable_from_frame()).has_value());
 }
 
-
 } // namespace

@@ -24,11 +24,11 @@ add_library(aqua_cli_parser_client STATIC
         cli/cli_parser/cli_parser_client.cpp
 )
 target_include_directories(aqua_cli_parser_client
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
         PRIVATE ${CMAKE_BINARY_DIR}
 )
 target_link_libraries(aqua_cli_parser_client
-        PUBLIC  aqua_client_core
+        PUBLIC aqua_client_core
         PRIVATE cxxopts::cxxopts
 )
 
@@ -36,11 +36,11 @@ add_library(aqua_cli_parser_server STATIC
         cli/cli_parser/cli_parser_server.cpp
 )
 target_include_directories(aqua_cli_parser_server
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_parser
         PRIVATE ${CMAKE_BINARY_DIR}
 )
 target_link_libraries(aqua_cli_parser_server
-        PUBLIC  aqua_server_core
+        PUBLIC aqua_server_core
         PRIVATE cxxopts::cxxopts
 )
 
@@ -53,7 +53,7 @@ target_include_directories(aqua_cli_signal_guard PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/cli
 )
 target_link_libraries(aqua_cli_signal_guard
-        PUBLIC  asio::asio Threads::Threads
+        PUBLIC asio::asio Threads::Threads
         PRIVATE aqua_core_foundation
 )
 
@@ -96,7 +96,7 @@ if (AQUA_BUILD_GUI)
                 "AQUA_BUILD_GUI=ON 但未找到 imgui/SDL3。二者声明在 vcpkg manifest "
                 "feature \"gui\" 中：请确认 VCPKG_MANIFEST_FEATURES 含 \"gui\""
                 "（桌面 preset 默认含），或改用 -DAQUA_BUILD_GUI=OFF 跳过 GUI。")
-    endif()
+    endif ()
 
     # spdlog 必须在本目录再 find_package 一次：find_package 生成的 IMPORTED
     # target 只在调用它的目录作用域里可见，而 aqua_core 是 aqua_app 的兄弟
@@ -146,7 +146,7 @@ if (AQUA_BUILD_GUI)
             ${CMAKE_CURRENT_SOURCE_DIR}/gui/common
     )
     target_link_libraries(aqua_gui_common
-            PUBLIC  aqua_core_base imgui::imgui SDL3::SDL3
+            PUBLIC aqua_core_base imgui::imgui SDL3::SDL3
             PRIVATE spdlog::spdlog
     )
     if (MSVC)

@@ -222,7 +222,7 @@ private:
     // (conservative: counts loss early rather than dropping accounting) — a
     // pathological batch-arrival guard, never hit on sane links.
     static constexpr std::size_t kMaxPendingGaps = 32;
-    PendingGap pending_gaps_[kMaxPendingGaps] = {};
+    PendingGap pending_gaps_[kMaxPendingGaps] = { };
     std::size_t pending_count_ = 0;
     // Flush every pending whose deadline <= now_ns: unfilled>0 commits loss_gap_*
     // (+ class sub-account) for the unfilled count; unfilled==0 (fully backfilled)

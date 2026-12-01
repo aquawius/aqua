@@ -22,9 +22,12 @@ inline constexpr const char* estimator_stall_gate_source_name(
     EstimatorStallGateSource source) noexcept
 {
     switch (source) {
-    case EstimatorStallGateSource::Auto: return "auto";
-    case EstimatorStallGateSource::Exact: return "exact";
-    case EstimatorStallGateSource::Disabled: return "disabled";
+    case EstimatorStallGateSource::Auto:
+        return "auto";
+    case EstimatorStallGateSource::Exact:
+        return "exact";
+    case EstimatorStallGateSource::Disabled:
+        return "disabled";
     }
     return "auto";
 }

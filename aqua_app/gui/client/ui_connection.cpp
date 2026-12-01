@@ -34,204 +34,204 @@ namespace {
 // 不持久化；index 0 固定"系统默认（跟随）"。每 5s 刷新一次（设备枚举自带 COM
 // 初始化、任意线程可调；这里就在 UI 线程做，频次很低）。
 // ids 与 names 一一对应：names 给下拉显示，ids 给连接配置（AudioRoute::pin）。
-struct DeviceCache {
-    std::unique_ptr<aqua::audio::AudioDeviceManager> manager;
+    struct DeviceCache {
+        std::unique_ptr<aqua::audio::AudioDeviceManager> manager;
     // 首帧就有占位项：枚举被挪到 Present 之后（见 main.cpp 的说明），第一帧绘制
     // 时列表还是空的，下拉框的下标访问必须有东西可指。
-    std::vector<std::string> names { "系统默认（跟随）" };
-    std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
-    bool platform_supported = true;
+        std::vector<std::string> names { "系统默认（跟随）" };
+        std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
+        bool platform_supported = true;
     // 枚举失败不能伪装成“设备全没了”：保留上次成功快照与用户选择，只报告错误。
-    std::string enumeration_error;
-    double last_error_log_at = -1000.0;
-    double last_refresh = -1000.0;
+        std::string enumeration_error;
+        double last_error_log_at = -1000.0;
+        double last_refresh = -1000.0;
     // 上一次推给 core 的 id 集合（热插拔检测；不含 index 0 的"系统默认"占位）。
     // has_notified = false 时只记基线、不推送——否则首次枚举就会被当成"变化"。
-    std::vector<std::string> notified_ids;
-    bool has_notified = false;
-};
+        std::vector<std::string> notified_ids;
+        bool has_notified = false;
+    };
 
-bool refresh_devices(DeviceCache& cache)
-{
-    const double now = ImGui::GetTime();
+    bool refresh_devices(DeviceCache& cache)
+    {
+        const double now = ImGui::GetTime();
     // 5 s：设备枚举走 COM + WASAPI endpoint 遍历，本身不是零成本（每次都是几十个
     // 属性的跨进程查询），2 s 一次在空闲界面上就是可测的周期性尖峰。插拔设备的
     // 感知延迟从 2 s 变成 5 s 没有实际影响。
-    if (now - cache.last_refresh < 5.0) {
-        return false;
-    }
-    cache.last_refresh = now;
-
-    try {
-        if (cache.manager == nullptr) {
-            cache.manager = aqua::audio::create_device_manager();
-        }
-        if (cache.manager == nullptr) {
-            cache.platform_supported = false;
-            cache.enumeration_error.clear();
+        if (now - cache.last_refresh < 5.0) {
             return false;
         }
-        std::vector<std::string> names { "系统默认（跟随）" };
-        std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
-        for (const aqua::audio::AudioDevice& dev : cache.manager->enumerate(aqua::audio::AudioDeviceDirection::OUTPUT)) {
-            names.push_back(dev.name);
-            ids.push_back(dev.id);
-        }
+        cache.last_refresh = now;
+
+        try {
+            if (cache.manager == nullptr) {
+                cache.manager = aqua::audio::create_device_manager();
+            }
+            if (cache.manager == nullptr) {
+                cache.platform_supported = false;
+                cache.enumeration_error.clear();
+                return false;
+            }
+            std::vector<std::string> names { "系统默认（跟随）" };
+            std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
+            for (const aqua::audio::AudioDevice& dev : cache.manager->enumerate(aqua::audio::AudioDeviceDirection::OUTPUT)) {
+                names.push_back(dev.name);
+                ids.push_back(dev.id);
+            }
         // 只有完整成功才替换快照；失败路径不得清空列表或用户选择。
-        cache.names = std::move(names);
-        cache.ids = std::move(ids);
-        cache.platform_supported = true;
-        cache.enumeration_error.clear();
-        return true;
-    } catch (const std::exception& e) {
+            cache.names = std::move(names);
+            cache.ids = std::move(ids);
+            cache.platform_supported = true;
+            cache.enumeration_error.clear();
+            return true;
+        } catch (const std::exception& e) {
         // 设备后端可能抛 Windows system_error（ACP what()）；UI 与运行日志
         // 必须拿到同一份 UTF-8，不能在这里把原始窄字符直接塞进 ImGui/buffer。
-        const std::string message = aqua::format_exception_message(e);
-        cache.enumeration_error = message;
-        if (now - cache.last_error_log_at >= 5.0) {
-            cache.last_error_log_at = now;
-            log_buffer().append(kLogWarn,
-                std::string("audio device enumeration failed; keeping last snapshot: ")
-                + message);
+            const std::string message = aqua::format_exception_message(e);
+            cache.enumeration_error = message;
+            if (now - cache.last_error_log_at >= 5.0) {
+                cache.last_error_log_at = now;
+                log_buffer().append(kLogWarn,
+                    std::string("audio device enumeration failed; keeping last snapshot: ")
+                        + message);
+            }
+            return false;
         }
-        return false;
     }
-}
 
 // ---- 连接面板的 UI 线程私有状态 ----
 // 派生/缓存性质，不属于 UiState（丢了重建即可）。集中具名放这里，而不是散落
 // 成函数内 static——接线的人改这个文件时能一眼看全本面板的全部隐藏状态。
-struct ConnectionPanelState {
-    DeviceCache devices;
-};
+    struct ConnectionPanelState {
+        DeviceCache devices;
+    };
 
-ConnectionPanelState& conn_panel_state()
-{
-    static ConnectionPanelState state;
-    return state;
-}
+    ConnectionPanelState& conn_panel_state()
+    {
+        static ConnectionPanelState state;
+        return state;
+    }
 
 // ---- 从 UI 状态组装一次连接配置 ----
 // 端口解析在这里，端点自洽性交给 core 的 validate_client_endpoint——通配地址、
 // v4/v6 族不匹配这类判定只有 core 有权威口径（CLI 也只做消息转译，不另写一套）。
 // 失败返回 false 并给出可直接展示给用户的原因。
-bool build_session_config(const UiState& s, const DeviceCache& devices,
-    SessionConfig& out, std::string& error)
-{
-    char* end = nullptr;
-    const long server_port = std::strtol(s.server_port, &end, 10);
-    if (end == s.server_port || *end != '\0' || server_port <= 0 || server_port > 65535) {
-        error = "控制端口非法（应为 1–65535）";
-        return false;
-    }
-    out.server_ip = s.server_ip;
-    out.server_port = static_cast<std::uint16_t>(server_port);
-    out.client_name = s.client_name;
-
-    out.udp_force_port.reset();
-    if (s.udp_port[0] != '\0') {
-        const long udp_port = std::strtol(s.udp_port, &end, 10);
-        if (end == s.udp_port || *end != '\0' || udp_port <= 0 || udp_port > 65535) {
-            error = "UDP 端口非法（留空表示跟随服务端，或 1–65535）";
+    bool build_session_config(const UiState& s, const DeviceCache& devices,
+        SessionConfig& out, std::string& error)
+    {
+        char* end = nullptr;
+        const long server_port = std::strtol(s.server_port, &end, 10);
+        if (end == s.server_port || *end != '\0' || server_port <= 0 || server_port > 65535) {
+            error = "控制端口非法（应为 1–65535）";
             return false;
         }
-        out.udp_force_port = static_cast<std::uint16_t>(udp_port);
-    }
+        out.server_ip = s.server_ip;
+        out.server_port = static_cast<std::uint16_t>(server_port);
+        out.client_name = s.client_name;
 
-    aqua::runtime::ClientRuntimeConfig probe; // 只为跑 core 的两条校验，不用于连接
-    probe.server_ip = out.server_ip;
-    probe.server_port = out.server_port;
-    if (auto why = aqua::runtime::validate_client_endpoint(probe); why.has_value()) {
-        error = *why;
-        return false;
-    }
+        out.udp_force_port.reset();
+        if (s.udp_port[0] != '\0') {
+            const long udp_port = std::strtol(s.udp_port, &end, 10);
+            if (end == s.udp_port || *end != '\0' || udp_port <= 0 || udp_port > 65535) {
+                error = "UDP 端口非法（留空表示跟随服务端，或 1–65535）";
+                return false;
+            }
+            out.udp_force_port = static_cast<std::uint16_t>(udp_port);
+        }
+
+        aqua::runtime::ClientRuntimeConfig probe; // 只为跑 core 的两条校验，不用于连接
+        probe.server_ip = out.server_ip;
+        probe.server_port = out.server_port;
+        if (auto why = aqua::runtime::validate_client_endpoint(probe); why.has_value()) {
+            error = *why;
+            return false;
+        }
     // 客户端名同理：服务端 Connect 会硬拒空名与超长名，协议约束只有 core 有权威口径。
-    probe.client_name = out.client_name;
-    if (auto why = aqua::runtime::validate_client_identity(probe); why.has_value()) {
-        error = *why;
-        return false;
-    }
+        probe.client_name = out.client_name;
+        if (auto why = aqua::runtime::validate_client_identity(probe); why.has_value()) {
+            error = *why;
+            return false;
+        }
 
     // 设备钉住：按 ID 校验存在性；空 ID = 跟随系统默认。设备枚举顺序不稳定，
     // 不能用下拉下标当身份。
-    out.pin_device = s.pin_device && !s.device_id.empty();
-    if (out.pin_device) {
-        const bool known = std::any_of(devices.ids.begin(), devices.ids.end(),
-            [&s](const aqua::audio::AudioDeviceId& id) { return id.value() == s.device_id; });
-        if (!known) {
-            error = "所选播放设备已不可用；请重新选择（或取消「固定使用此设备」）";
-            return false;
+        out.pin_device = s.pin_device && !s.device_id.empty();
+        if (out.pin_device) {
+            const bool known = std::any_of(devices.ids.begin(), devices.ids.end(),
+                [&s](const aqua::audio::AudioDeviceId& id) { return id.value() == s.device_id; });
+            if (!known) {
+                error = "所选播放设备已不可用；请重新选择（或取消「固定使用此设备」）";
+                return false;
+            }
         }
-    }
-    out.device_id = out.pin_device ? aqua::audio::AudioDeviceId(s.device_id)
-                                   : aqua::audio::AudioDeviceId {};
+        out.device_id = out.pin_device ? aqua::audio::AudioDeviceId(s.device_id)
+                                       : aqua::audio::AudioDeviceId { };
 
-    out.auto_reconnect = s.auto_reconnect;
-    out.reconnect_delay_s = std::clamp(s.reconnect_delay_s, 1, 10);
+        out.auto_reconnect = s.auto_reconnect;
+        out.reconnect_delay_s = std::clamp(s.reconnect_delay_s, 1, 10);
     // 播放窗口参数：自定义预设参数（显式毫秒值）或预设档位解析，两者殊途同归
     // —— playout_effective 只做范围收敛；会话层拿到的永远是完整的 9 个毫秒值。
     // GUI 只写毫秒字段，不再写槽/包周期覆盖。
-    out.playout = s.custom_config ? playout_effective(s.playout_custom) : playout_resolve(s.preset_index);
-    out.request_codec_index = std::clamp(s.request_codec_index, 0, 2);
-    out.request_packet_ms = s.request_packet_ms;
-    out.request_opus_kbps = static_cast<std::uint32_t>(std::max(0, s.request_opus_kbps));
-    out.playout_rate_control = s.playout_rate_control;
-    out.playout_concealment = s.playout_concealment;
-    out.playout_splice = s.playout_splice;
-    out.playback_buffer_frames = s.playback_buffer_frames;
-    out.endpoint_padding_periods = s.endpoint_padding_periods;
+        out.playout = s.custom_config ? playout_effective(s.playout_custom) : playout_resolve(s.preset_index);
+        out.request_codec_index = std::clamp(s.request_codec_index, 0, 2);
+        out.request_packet_ms = s.request_packet_ms;
+        out.request_opus_kbps = static_cast<std::uint32_t>(std::max(0, s.request_opus_kbps));
+        out.playout_rate_control = s.playout_rate_control;
+        out.playout_concealment = s.playout_concealment;
+        out.playout_splice = s.playout_splice;
+        out.playback_buffer_frames = s.playback_buffer_frames;
+        out.endpoint_padding_periods = s.endpoint_padding_periods;
 
     // 播放参数在本地先验一遍：与 core 的 validate_client_playout_config 同一条规则，
     // 把最常见的坑当场显示成中文错误，不必等握手失败才看到英文 core 日志。
-    probe.playout_capacity_ms = out.playout.capacity_ms;
-    probe.playout_startup_target_ms = out.playout.startup_target_ms;
-    probe.playout_stall_peak_cap_ms = out.playout.stall_peak_cap_ms;
-    probe.estimator_stall_peak_decay_ms_per_sec = out.playout.stall_peak_decay_ms_per_sec;
-    probe.estimator_stall_threshold_ms = out.playout.stall_threshold_ms;
-    probe.playout_fixed_target_ms = out.playout.fixed_target_ms;
-    probe.playout_floor_target_ms = out.playout.floor_target_ms;
-    probe.event_eval_stall_peak_ms = out.playout.event_eval_threshold_ms;
-    probe.playout_event_eval_min_interval_ms = out.playout.event_eval_interval_ms;
-    probe.request_packet_ms = out.request_packet_ms;
-    probe.request_opus_bitrate_kbps = out.request_opus_kbps;
-    probe.playback.endpoint_padding_periods = out.endpoint_padding_periods;
-    if (!(probe.playout_capacity_ms > 0.0)) {
-        error = "缓冲容量必须大于 0 ms";
-        return false;
-    }
-    if (out.request_packet_ms != 0.0) {
-        const bool allowed = out.request_packet_ms == 2.5 || out.request_packet_ms == 5.0
-            || out.request_packet_ms == 10.0 || out.request_packet_ms == 20.0
-            || (out.request_packet_ms == 2.0 && out.request_codec_index == 1);
-        if (!allowed) {
-            error = out.request_packet_ms == 2.0
-                ? "2 ms 只允许显式请求 PCM 编码"
-                : "请求打包时长可选 2.5 / 5 / 10 / 20 ms（PCM 额外支持 2 ms）";
+        probe.playout_capacity_ms = out.playout.capacity_ms;
+        probe.playout_startup_target_ms = out.playout.startup_target_ms;
+        probe.playout_stall_peak_cap_ms = out.playout.stall_peak_cap_ms;
+        probe.estimator_stall_peak_decay_ms_per_sec = out.playout.stall_peak_decay_ms_per_sec;
+        probe.estimator_stall_threshold_ms = out.playout.stall_threshold_ms;
+        probe.playout_fixed_target_ms = out.playout.fixed_target_ms;
+        probe.playout_floor_target_ms = out.playout.floor_target_ms;
+        probe.event_eval_stall_peak_ms = out.playout.event_eval_threshold_ms;
+        probe.playout_event_eval_min_interval_ms = out.playout.event_eval_interval_ms;
+        probe.request_packet_ms = out.request_packet_ms;
+        probe.request_opus_bitrate_kbps = out.request_opus_kbps;
+        probe.playback.endpoint_padding_periods = out.endpoint_padding_periods;
+        if (!(probe.playout_capacity_ms > 0.0)) {
+            error = "缓冲容量必须大于 0 ms";
             return false;
         }
-    }
-    if (out.playout.fixed_target_ms > 0.0 && out.playout.floor_target_ms > 0.0) {
-        error = "固定目标与手工硬下限互斥：二者只能开一个";
-        return false;
-    }
-    if (out.playout.fixed_target_ms > 0.0) {
-        if (auto why = aqua::runtime::validate_playout_fixed_target(probe); why.has_value()) {
-            error = "固定目标非法：" + *why;
+        if (out.request_packet_ms != 0.0) {
+            const bool allowed = out.request_packet_ms == 2.5 || out.request_packet_ms == 5.0
+                || out.request_packet_ms == 10.0 || out.request_packet_ms == 20.0
+                || (out.request_packet_ms == 2.0 && out.request_codec_index == 1);
+            if (!allowed) {
+                error = out.request_packet_ms == 2.0
+                    ? "2 ms 只允许显式请求 PCM 编码"
+                    : "请求打包时长可选 2.5 / 5 / 10 / 20 ms（PCM 额外支持 2 ms）";
+                return false;
+            }
+        }
+        if (out.playout.fixed_target_ms > 0.0 && out.playout.floor_target_ms > 0.0) {
+            error = "固定目标与手工硬下限互斥：二者只能开一个";
             return false;
         }
-    }
-    if (out.playout.floor_target_ms > 0.0) {
-        if (auto why = aqua::runtime::validate_playout_floor_target(probe); why.has_value()) {
-            error = "手工硬下限非法：" + *why;
+        if (out.playout.fixed_target_ms > 0.0) {
+            if (auto why = aqua::runtime::validate_playout_fixed_target(probe); why.has_value()) {
+                error = "固定目标非法：" + *why;
+                return false;
+            }
+        }
+        if (out.playout.floor_target_ms > 0.0) {
+            if (auto why = aqua::runtime::validate_playout_floor_target(probe); why.has_value()) {
+                error = "手工硬下限非法：" + *why;
+                return false;
+            }
+        }
+        if (auto why = aqua::runtime::validate_client_playout_config(probe); why.has_value()) {
+            error = "播放参数非法：" + *why;
             return false;
         }
+        return true;
     }
-    if (auto why = aqua::runtime::validate_client_playout_config(probe); why.has_value()) {
-        error = "播放参数非法：" + *why;
-        return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -715,7 +715,7 @@ void draw_connection_card(UiState& s)
     // 设置就知道下一次连接会请求什么。
     {
         const char* requested_codec = s.request_codec_index == 1 ? "PCM"
-            : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
+                                                                 : (s.request_codec_index == 2 ? "Opus" : "跟随服务端");
         const std::string packet = s.request_packet_ms > 0.0
             ? format_ms(s.request_packet_ms)
             : std::string("跟随服务端");

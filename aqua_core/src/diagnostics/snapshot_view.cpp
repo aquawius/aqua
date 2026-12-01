@@ -118,10 +118,8 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .field("position_valid", c.pos_valid)
         .field("device_position_frames", std::format("{}:{}", c.first_device_position, c.last_device_position))
         .field("qpc_ns", std::format("{}:{}", c.first_qpc_ns, c.last_qpc_ns))
-        .field("position_frames", std::format("{}:{}", c.first_position_captured_frames,
-            c.last_position_captured_frames))
-        .field("steady_ns", std::format("{}:{}", c.first_position_steady_ns,
-            c.last_position_steady_ns));
+        .field("position_frames", std::format("{}:{}", c.first_position_captured_frames, c.last_position_captured_frames))
+        .field("steady_ns", std::format("{}:{}", c.first_position_steady_ns, c.last_position_steady_ns));
     return b.str();
 }
 
@@ -432,10 +430,8 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
         .field("frontier", po.frontier)
         .field("media_frontier", po.media_frontier)
         // 后退重锚触发源 deficit/consecutive/fraction 与压制原因 cooldown/gate。
-        .field("reanchor_src", std::format("{}/{}/{}", po.reanchor_deficit_posts,
-            po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
-        .field("reanchor_suppressed", std::format("{}/{}", po.reanchor_suppressed_cooldown,
-            po.reanchor_suppressed_gate))
+        .field("reanchor_src", std::format("{}/{}/{}", po.reanchor_deficit_posts, po.reanchor_consecutive_posts, po.reanchor_fraction_posts))
+        .field("reanchor_suppressed", std::format("{}/{}", po.reanchor_suppressed_cooldown, po.reanchor_suppressed_gate))
         // 状态机恢复计数（u64 走 DropToTarget/Resync，reanchors/reanchor_src 趋零）。
         .field("drop_events", po.drop_events)
         .field("drop_frames", po.drop_frames)
@@ -460,16 +456,14 @@ std::string ClientSnapshotView::render_playout(const ClientDiagnosticsSnapshot& 
     // <1 槽量化误差；仅 u64 有效，u16=0 哨兵；稳态 −1，>0=到达领先内容前沿，
     // 锁死最早期指标）。
     FieldBlock tail;
-    tail.field("playout_state", std::string_view(audio::playout_state_name(
-            static_cast<audio::PlayoutState>(po.playout_state))))
+    tail.field("playout_state", std::string_view(audio::playout_state_name(static_cast<audio::PlayoutState>(po.playout_state))))
         .field("play_floor_slot", po.play_floor_slot)
         .field("arrival_ahead_slots", po.arrival_ahead_slots)
         .field("consecutive_oow", po.consecutive_oow)
         .field("max_target_slots", po.max_target_slots)
         .field("target_headroom_slots", po.target_headroom_slots)
         .field("forward_reanchors", po.forward_reanchors)
-        .field("last_drop_reason", std::string_view(audio::playout_drop_reason_name(
-            static_cast<audio::DropReason>(po.last_drop_reason))))
+        .field("last_drop_reason", std::string_view(audio::playout_drop_reason_name(static_cast<audio::DropReason>(po.last_drop_reason))))
         // observe-only（只记录不进 T）：饱和累计 / late deficit 快照。
         .field("obs_rate_saturated", po.obs_rate_saturated)
         .field("obs_late_deficit", po.obs_late_deficit);

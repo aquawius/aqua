@@ -13,7 +13,8 @@
 
 namespace aqua::impair {
 
-enum class Direction : std::size_t { Down = 0, Up = 1 };
+enum class Direction : std::size_t { Down = 0,
+    Up = 1 };
 
 // 有界实验参数：1 分钟足以覆盖音频端到端延迟实验；1B/s..1GB/s 覆盖极宽速率范围，
 // 同时避免接近 double 极值导致计时/容量计算溢出。每方向队列最多 8192 包/8MiB：
@@ -75,7 +76,9 @@ struct Counters {
     std::uint64_t reordered = 0;
 };
 
-enum class EventKind : std::uint8_t { Send, DropLoss, DropRate };
+enum class EventKind : std::uint8_t { Send,
+    DropLoss,
+    DropRate };
 
 struct Event {
     std::uint64_t id = 0;

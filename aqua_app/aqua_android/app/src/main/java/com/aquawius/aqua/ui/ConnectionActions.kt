@@ -116,7 +116,7 @@ internal fun StatusBanner(controller: AquaController) {
 @Composable
 internal fun ConnectButton(controller: AquaController, modifier: Modifier = Modifier) {
     val cancelReconnect = !controller.isRunning &&
-        controller.state == AquaRuntimeState.STOPPED && controller.willAutoReconnect
+            controller.state == AquaRuntimeState.STOPPED && controller.willAutoReconnect
     if (controller.isRunning || cancelReconnect) {
         FilledTonalButton(
             onClick = { controller.disconnect() },

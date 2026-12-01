@@ -50,8 +50,7 @@ std::vector<std::byte> sine_pcm(std::uint64_t slot)
     auto* samples = reinterpret_cast<float*>(data.data());
     for (std::uint32_t i = 0; i < kF; ++i) {
         const double n = static_cast<double>(slot * kF + i);
-        samples[i] = 0.3f * static_cast<float>(
-            std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
+        samples[i] = 0.3f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 330.0 * n / 48000.0));
     }
     return data;
 }
@@ -95,8 +94,7 @@ Result run_profile(bool gaps)
     const auto drop_3 = static_cast<std::uint64_t>(30000.0 / kSlotMs);
     for (std::uint64_t slot = 0; slot < total_slots; ++slot) {
         const auto pcm = sine_pcm(slot);
-        const AudioFrame frame { .sequence = slot, .frame_count = kF,
-            .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+        const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
         const auto payload = encoder->encode(frame);
         payloads[slot].assign(payload.begin(), payload.end());
         if (gaps) {
@@ -159,8 +157,7 @@ Result run_profile(bool gaps)
         }
         if (r.plc_slots != 0) {
             result.step_plc = std::max(result.step_plc, step);
-        }
-        else {
+        } else {
             result.step_normal = std::max(result.step_normal, step);
         }
         next_pull_ns += static_cast<std::uint64_t>(kPullMs * kNsPerMs);
@@ -229,8 +226,7 @@ TEST(PlayoutOpusBenchTest, PlcQualityVersusGapLength)
         ASSERT_NE(ref_decoder, nullptr);
         for (std::uint32_t slot = 0; slot < kSlots; ++slot) {
             const auto pcm = sine_pcm(slot);
-            const AudioFrame frame { .sequence = slot, .frame_count = kF,
-                .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
+            const AudioFrame frame { .sequence = slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = slot * kF };
             const auto payload = encoder->encode(frame);
             payloads[slot].assign(payload.begin(), payload.end());
             const auto decoded = ref_decoder->decode(payloads[slot], kF);
@@ -326,14 +322,12 @@ TEST(PlayoutOpusBenchTest, TenMinuteRunKeepsDepthStable)
                 && static_cast<double>(next_slot) * kSlotMs * kNsPerMs <= static_cast<double>(next_pull_ns)) {
                 const auto pcm = sine_pcm(next_slot);
                 if (opus) {
-                    const AudioFrame frame { .sequence = next_slot, .frame_count = kF,
-                        .data = std::span<const std::byte>(pcm), .timestamp = next_slot * kF };
+                    const AudioFrame frame { .sequence = next_slot, .frame_count = kF, .data = std::span<const std::byte>(pcm), .timestamp = next_slot * kF };
                     const auto payload = encoder->encode(frame);
                     std::vector<std::byte> bytes(payload.begin(), payload.end());
                     (void)controller.push(static_cast<std::uint16_t>(next_slot & 0xFFFF), 0, 0,
                         aqua::net::kRtpPayloadTypeOpus, bytes, next_pull_ns);
-                }
-                else {
+                } else {
                     (void)controller.push(static_cast<std::uint16_t>(next_slot & 0xFFFF), 0, 0,
                         aqua::net::kRtpPayloadTypePcm, pcm, next_pull_ns);
                 }

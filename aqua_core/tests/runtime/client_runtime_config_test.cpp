@@ -541,8 +541,7 @@ TEST(ClientRuntimeConfigTest, EstimatorStallGateResolverExplicitMillisecondsWin)
         cfg.estimator_stall_threshold_ms = ms;
         const auto gate = aqua::runtime::resolve_estimator_stall_gate(cfg, 2.0);
         EXPECT_DOUBLE_EQ(gate.threshold_ms, ms);
-        EXPECT_EQ(gate.source, ms > 0.0 ? aqua::audio::EstimatorStallGateSource::Exact
-                                        : aqua::audio::EstimatorStallGateSource::Disabled);
+        EXPECT_EQ(gate.source, ms > 0.0 ? aqua::audio::EstimatorStallGateSource::Exact : aqua::audio::EstimatorStallGateSource::Disabled);
         EXPECT_EQ(gate.below_floor, ms == 10.0)
             << "只有 0 < ms < 15 的显式门需要启动期警告";
         EXPECT_DOUBLE_EQ(
@@ -682,7 +681,8 @@ TEST(ClientRuntimeConfigTest, PlayoutValidatorEnforcesResamplerFrameLimit)
     ASSERT_TRUE(error.has_value());
     EXPECT_NE(error->find("playback.frames_per_buffer"), std::string::npos) << *error;
     EXPECT_NE(error->find(std::to_string(aqua::audio::StreamResampler::kMaxFramesPerProcess)),
-        std::string::npos) << *error;
+        std::string::npos)
+        << *error;
 }
 
 TEST(ClientRuntimeConfigTest, StartRejectsOversizedPlaybackFramesPerBuffer)

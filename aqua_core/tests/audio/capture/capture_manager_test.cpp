@@ -950,11 +950,7 @@ namespace {
         CaptureManager manager(std::move(mock));
 
         std::vector<AudioError> events;
-        ASSERT_TRUE(manager.start(make_capture_config(),
-            [](const AudioBlock&) noexcept { },
-            [&events](const AudioStreamEvent& event) noexcept {
-                events.push_back(event.error);
-            }).has_value());
+        ASSERT_TRUE(manager.start(make_capture_config(), [](const AudioBlock&) noexcept { }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); }).has_value());
 
         ASSERT_EQ(events.size(), 1U);
         EXPECT_EQ(events.front(), AudioError::DeviceDisconnected);
@@ -982,9 +978,7 @@ namespace {
         int max_active_callbacks = 0;
 
         auto start_future = std::async(std::launch::async, [&] {
-            return manager.start(make_capture_config(),
-                [](const AudioBlock&) noexcept { },
-                [&](const AudioStreamEvent& event) noexcept {
+            return manager.start(make_capture_config(), [](const AudioBlock&) noexcept { }, [&](const AudioStreamEvent& event) noexcept {
                     {
                         std::lock_guard lock(events_mutex);
                         ++active_callbacks;
@@ -998,8 +992,7 @@ namespace {
                         std::lock_guard lock(events_mutex);
                         events.push_back(event.error);
                         --active_callbacks;
-                    }
-                });
+                    } });
         });
 
         if (first_entered_future.wait_for(std::chrono::seconds { 3 })
@@ -1034,11 +1027,7 @@ namespace {
         CaptureManager manager(std::move(mock));
 
         std::vector<AudioError> events;
-        ASSERT_TRUE(manager.start(make_capture_config(),
-            [](const AudioBlock&) noexcept { },
-            [&events](const AudioStreamEvent& event) noexcept {
-                events.push_back(event.error);
-            }).has_value());
+        ASSERT_TRUE(manager.start(make_capture_config(), [](const AudioBlock&) noexcept { }, [&events](const AudioStreamEvent& event) noexcept { events.push_back(event.error); }).has_value());
 
         EXPECT_TRUE(events.empty());
         EXPECT_EQ(manager.stale_events_dropped(), 1U);

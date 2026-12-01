@@ -150,7 +150,10 @@ private:
 
         StreamContext(std::uint32_t id, std::uint32_t ssrc_value, std::uint32_t frames_per_packet,
             audio::MediaCodecKind c, std::uint32_t queue_capacity, std::uint32_t max_payload)
-            : stream_id(id), ssrc(ssrc_value), packet_frames(frames_per_packet), codec(c)
+            : stream_id(id)
+            , ssrc(ssrc_value)
+            , packet_frames(frames_per_packet)
+            , codec(c)
             , queue(queue_capacity, max_payload)
         {
         }

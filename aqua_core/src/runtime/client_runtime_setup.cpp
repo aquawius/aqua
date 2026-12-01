@@ -113,7 +113,8 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
             endpoint_format->sample_rate, format.sample_rate);
     }
     const auto stage_max_frames = static_cast<std::size_t>(std::max<std::uint32_t>(
-        config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess)) + 8u;
+                                      config_.playback.frames_per_buffer, audio::StreamResampler::kMaxFramesPerProcess))
+        + 8u;
     const auto stage_result = playback_format_stage_.configure(
         format, playback_endpoint_format_, stage_max_frames);
     if (!stage_result) {
@@ -475,26 +476,26 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
             receive_lifetime = receive_lifetime_gate_](
             std::uint32_t timestamp, std::uint32_t ssrc, std::int64_t arrival_ns) mutable {
         // 与 arrival/frame 同一顺序：终身门先于可恢复的 resync 门。
-        auto lifetime = receive_lifetime->try_acquire();
-        if (!lifetime || !push_gate->allows_push()) {
-            return;
-        }
-        estimator->note_marker(timestamp, ssrc, arrival_ns);
+            auto lifetime = receive_lifetime->try_acquire();
+            if (!lifetime || !push_gate->allows_push()) {
+                return;
+            }
+            estimator->note_marker(timestamp, ssrc, arrival_ns);
         // marker 喂源时钟观测（源静默/marker 媒体位置）。
-        if (tracker != nullptr) {
-            tracker->note_marker(timestamp, ssrc, arrival_ns);
+            if (tracker != nullptr) {
+                tracker->note_marker(timestamp, ssrc, arrival_ns);
             // 静默期只有 marker 无音频，arrival observer 的 publish 不会触发；
             // 这里补 publish，pull 线程才能读到新鲜 marker_media 做 SourceSilence ratchet。
-            tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
-                0, estimator->estimates().gap_events,
-                store != nullptr ? store->late_deficit() : 0);
-        }
+                tracker->publish(store != nullptr ? store->play_sequence() * frame_count : 0,
+                    0, estimator->estimates().gap_events,
+                    store != nullptr ? store->late_deficit() : 0);
+            }
         // 把源断档位置交给播放窗口，Missing 槽据此区分源断档（静音）与丢包（PLC）。
-        if (store != nullptr) {
-            store->note_source_gap(timestamp);
-        }
-    });
-    return {};
+            if (store != nullptr) {
+                store->note_source_gap(timestamp);
+            }
+        });
+    return { };
 }
 
 } // namespace aqua::runtime

@@ -207,7 +207,10 @@ object SettingsStore {
     }
 
     /** 把当前控制器状态写进调用方已有的 editor（与其它偏好同一个事务落盘）。 */
-    fun write(editor: SharedPreferences.Editor, controller: AquaController): SharedPreferences.Editor {
+    fun write(
+        editor: SharedPreferences.Editor,
+        controller: AquaController
+    ): SharedPreferences.Editor {
         val playback = controller.playback
         val stream = controller.stream
         return editor
