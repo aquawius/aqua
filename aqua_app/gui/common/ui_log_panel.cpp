@@ -197,7 +197,7 @@ void draw_log_panel(LogView& view)
 
     // ---- 工具栏：级别过滤 / 自动滚动 / ……… / 导出 / 清空 ----
     // GUI 不提供 Trace（kGuiMinLogLevel）：下拉项从 Debug 开始，下标 = 级别 - 下限。
-    static const char* const kLevelNames[] = { "Debug", "Info", "Warn", "Error" };
+
     if (view.min_level < kGuiMinLogLevel) {
         view.min_level = kGuiMinLogLevel;
     }
@@ -208,10 +208,10 @@ void draw_log_panel(LogView& view)
     ImGui::TextUnformatted(ui_text(UiStringId::LogPanelLevelLabel).data());
     ImGui::SameLine();
     ImGui::SetNextItemWidth(96.0f);
-    if (ImGui::BeginCombo("##log_level", kLevelNames[view.min_level - kGuiMinLogLevel])) {
+    if (ImGui::BeginCombo("##log_level", kLogLevelNames[view.min_level - kGuiMinLogLevel])) {
         for (int i = kGuiMinLogLevel; i <= kLogError; ++i) {
             const bool selected = (i == view.min_level);
-            if (ImGui::Selectable(kLevelNames[i - kGuiMinLogLevel], selected)) {
+            if (ImGui::Selectable(kLogLevelNames[i - kGuiMinLogLevel], selected)) {
                 view.min_level = i;
             }
             if (selected) {

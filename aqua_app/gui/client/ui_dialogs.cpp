@@ -36,7 +36,7 @@ void draw_appearance_tab(UiState& s)
 
     ImGui::SeparatorText("运行日志");
     // GUI 不提供 Trace（kGuiMinLogLevel）；下标 = 级别 - 下限。
-    static const char* const kLevelNames[] = { "Debug", "Info", "Warn", "Error" };
+
     if (s.log_min_level < kGuiMinLogLevel) {
         s.log_min_level = kGuiMinLogLevel;
     }
@@ -47,10 +47,10 @@ void draw_appearance_tab(UiState& s)
     ImGui::TextUnformatted("级别");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120.0f);
-    if (ImGui::BeginCombo("##set_log_level", kLevelNames[s.log_min_level - kGuiMinLogLevel])) {
+    if (ImGui::BeginCombo("##set_log_level", kLogLevelNames[s.log_min_level - kGuiMinLogLevel])) {
         for (int i = kGuiMinLogLevel; i <= kLogError; ++i) {
             const bool selected = (i == s.log_min_level);
-            if (ImGui::Selectable(kLevelNames[i - kGuiMinLogLevel], selected)) {
+            if (ImGui::Selectable(kLogLevelNames[i - kGuiMinLogLevel], selected)) {
                 s.log_min_level = i;
             }
             if (selected) {

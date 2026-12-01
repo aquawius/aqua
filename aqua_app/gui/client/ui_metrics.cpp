@@ -401,17 +401,10 @@ void stat_row_text(const UiState& s, const char* key, const std::string& text)
     ImGui::PopFont();
 }
 
-// 编码枚举 → 显示名（与 client_session 的 encoding_label 同口径）。
+// 编码枚举 → 显示名（common/ui_format 唯一定义）。
 std::string remote_encoding_name(int enc)
 {
-    switch (static_cast<aqua::audio::AudioEncoding>(enc)) {
-    case aqua::audio::AudioEncoding::PCM_S16LE: return "PCM S16LE";
-    case aqua::audio::AudioEncoding::PCM_S32LE: return "PCM S32LE";
-    case aqua::audio::AudioEncoding::PCM_F32LE: return "PCM F32LE";
-    case aqua::audio::AudioEncoding::PCM_S24LE: return "PCM S24LE";
-    case aqua::audio::AudioEncoding::PCM_U8:    return "PCM U8";
-    default:                                    return "-";
-    }
+    return encoding_display_name(static_cast<aqua::audio::AudioEncoding>(enc));
 }
 
 // printf → std::string：统计行里"先判断再格式化"的值（窗口未满 / 固定模式…）

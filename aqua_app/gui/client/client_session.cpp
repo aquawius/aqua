@@ -83,22 +83,16 @@ void clear_session_facts(SessionSnapshot& snapshot)
     snapshot.rx_rate = 0.0;
 }
 
-// 编码标签，与 Android 的 AquaEncoding 保持一致（PCM_F32LE → "PCM F32LE"）。
+// 编码 / codec 标签走 common/ui_format：两端同一张表（Android 的 AquaEncoding
+// 也是同一组名字），兜底统一为 "-"。
 const char* encoding_label(aqua::audio::AudioEncoding enc)
 {
-    switch (enc) {
-    case aqua::audio::AudioEncoding::PCM_S16LE: return "PCM S16LE";
-    case aqua::audio::AudioEncoding::PCM_S32LE: return "PCM S32LE";
-    case aqua::audio::AudioEncoding::PCM_F32LE: return "PCM F32LE";
-    case aqua::audio::AudioEncoding::PCM_S24LE: return "PCM S24LE";
-    case aqua::audio::AudioEncoding::PCM_U8:    return "PCM U8";
-    default:                                    return "—";
-    }
+    return encoding_display_name(enc);
 }
 
 const char* codec_label(aqua::audio::MediaCodecKind codec)
 {
-    return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
+    return codec_display_name(codec);
 }
 
 // 音频格式摘要（遥测面板第一行）。字段顺序：编码 / 采样率 / 声道 / 编码输入 /

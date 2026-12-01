@@ -87,6 +87,23 @@ std::string format_channels(int channels)
     }
 }
 
+const char* encoding_display_name(aqua::audio::AudioEncoding enc) noexcept
+{
+    switch (enc) {
+    case aqua::audio::AudioEncoding::PCM_S16LE: return "PCM S16LE";
+    case aqua::audio::AudioEncoding::PCM_S32LE: return "PCM S32LE";
+    case aqua::audio::AudioEncoding::PCM_F32LE: return "PCM F32LE";
+    case aqua::audio::AudioEncoding::PCM_S24LE: return "PCM S24LE";
+    case aqua::audio::AudioEncoding::PCM_U8:    return "PCM U8";
+    case aqua::audio::AudioEncoding::INVALID:    break;
+    }
+    return "-";
+}
+
+const char* codec_display_name(aqua::audio::MediaCodecKind codec) noexcept
+{
+    return codec == aqua::audio::MediaCodecKind::Opus ? "Opus" : "PCM";
+}
 std::string format_ms(double ms)
 {
     if (!std::isfinite(ms)) {

@@ -8,6 +8,8 @@
 // 派生，UI 不各自定义一套换算。
 
 #include <aqua/audio/audio_error.h>
+#include <aqua/audio/audio_format.h>
+#include <aqua/audio/codec/media_codec.h>
 #include <imgui.h>
 
 #include <cstdint>
@@ -40,6 +42,28 @@ std::string format_sample_rate(int hz);
 
 // 声道数 → "立体声" / "单声道" / "N 声道"。
 std::string format_channels(int channels);
+
+// 编码显示名（"PCM S16LE" … "PCM U8"）；未知返回 "-"。两端（遥测首行、统计页、
+// 服务端表单/卡片）此前各有一份 switch，兜底值还分成 "—" 和 "-"，同一编码会在
+// 两个窗口里显示成两种写法。这里是唯一定义。
+const char* encoding_display_name(aqua::audio::AudioEncoding enc) noexcept;
+// codec 显示名（"PCM" / "Opus"）。
+const char* codec_display_name(aqua::audio::MediaCodecKind codec) noexcept;
+
+// 编码下拉/表格的顺序表（顺序即 UI 顺序；默认下标 2 = PCM F32LE，core 的默认编码）。
+struct EncodingChoice {
+    aqua::audio::AudioEncoding encoding;
+    const char* name;
+};
+inline constexpr EncodingChoice kEncodingChoices[] = {
+    { aqua::audio::AudioEncoding::PCM_S16LE, "PCM S16LE" },
+    { aqua::audio::AudioEncoding::PCM_S32LE, "PCM S32LE" },
+    { aqua::audio::AudioEncoding::PCM_F32LE, "PCM F32LE" },
+    { aqua::audio::AudioEncoding::PCM_S24LE, "PCM S24LE" },
+    { aqua::audio::AudioEncoding::PCM_U8, "PCM U8" },
+};
+inline constexpr int kEncodingChoiceCount
+    = static_cast<int>(sizeof(kEncodingChoices) / sizeof(kEncodingChoices[0]));
 
 // 毫秒：< 10 ms 给两位小数，否则一位。诊断读数用——"0.0 ms" 这种没有信息量的
 // 显示比不显示更糟（回调耗时常态就是 0.02 ms）。

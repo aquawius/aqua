@@ -3,6 +3,7 @@
 
 // ui_server_*.cpp 之间真正需要共享的助手；公开入口仍只由 ui_server.h 声明。
 #include "ui_server.h"
+#include "ui_format.h"
 
 #include <aqua/audio/audio_format.h>
 #include <aqua/runtime/runtime_state.h>
@@ -14,21 +15,13 @@ namespace aqua::gui::server_ui_detail {
 
 std::string fmt_text(const char* fmt, ...);
 
-struct EncodingChoice {
-    aqua::audio::AudioEncoding encoding;
-    const char* name;
-};
-
-// 顺序即下拉框顺序；默认下标 2 = PCM F32LE（core 的默认编码）。
-constexpr EncodingChoice kEncodings[] = {
-    { aqua::audio::AudioEncoding::PCM_S16LE, "PCM S16LE" },
-    { aqua::audio::AudioEncoding::PCM_S32LE, "PCM S32LE" },
-    { aqua::audio::AudioEncoding::PCM_F32LE, "PCM F32LE" },
-    { aqua::audio::AudioEncoding::PCM_S24LE, "PCM S24LE" },
-    { aqua::audio::AudioEncoding::PCM_U8, "PCM U8" },
-};
-constexpr int kEncodingCount
-    = static_cast<int>(sizeof(kEncodings) / sizeof(kEncodings[0]));
+// 编码下拉顺序表：唯一定义在 common/ui_format（kEncodingChoices，顺序即下拉
+// 顺序；默认下标 2 = PCM F32LE，core 的默认编码）。这里只保留 server_ui_detail
+// 的旧名字，调用点不用改——此前本文件、client_session、ui_metrics 各有一份
+// 逐字相同的表，兜底值还分 "—" 和 "-"。
+using EncodingChoice = aqua::gui::EncodingChoice;
+inline constexpr const EncodingChoice* kEncodings = aqua::gui::kEncodingChoices;
+inline constexpr int kEncodingCount = aqua::gui::kEncodingChoiceCount;
 
 // Opus 的产品档位（与 core 的 is_product_opus_packet_duration_ms 同一条菜单）。
 // GUI 用下拉框而不是自由输入：菜单外的值在核心里本来就会被拒绝。
