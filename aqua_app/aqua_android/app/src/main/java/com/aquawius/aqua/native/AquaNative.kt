@@ -35,6 +35,9 @@ object AquaNative {
 
     external fun nativeGetVersion(): String?
 
+    /** 进程级日志级别，立即生效（对应 C API aqua_set_log_level）。 */
+    external fun nativeSetLogLevel(level: Int)
+
     /** 构建时的 Git commit hash（全局，无需句柄）；JNI OOM 时可能为 null。 */
     external fun nativeGetGitHash(): String?
 

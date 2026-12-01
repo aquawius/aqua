@@ -474,6 +474,12 @@ jstring nativeGetVersion(JNIEnv* env, jobject)
     return new_string_utf8(env, aqua_version());
 }
 
+// 进程级日志级别，立即生效（对应 aqua_set_log_level）。
+void nativeSetLogLevel(JNIEnv*, jobject, jint level)
+{
+    aqua_set_log_level(level);
+}
+
 jstring nativeGetGitHash(JNIEnv* env, jobject)
 {
     return new_string_utf8(env, aqua_git_hash());
@@ -716,6 +722,8 @@ const JNINativeMethod kMethods[] = {
         reinterpret_cast<void*>(&nativeGetLastError) },
     { "nativeGetVersion", "()Ljava/lang/String;",
         reinterpret_cast<void*>(&nativeGetVersion) },
+    { "nativeSetLogLevel", "(I)V",
+        reinterpret_cast<void*>(&nativeSetLogLevel) },
     { "nativeGetGitHash", "()Ljava/lang/String;",
         reinterpret_cast<void*>(&nativeGetGitHash) },
     { "nativeGetConnectResult", "(J)[J",

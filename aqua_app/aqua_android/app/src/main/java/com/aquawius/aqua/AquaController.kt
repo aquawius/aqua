@@ -7,7 +7,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.aquawius.aqua.AquaController.Companion.FOLLOW_SYSTEM_DEVICE_ID
-import com.aquawius.aqua.AquaController.Companion.RECONNECT_DELAY_MS
+
+import com.aquawius.aqua.native.AquaNative
 import com.aquawius.aqua.native.AquaNativeConfig
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -54,7 +55,31 @@ class AquaController(
         truncateJniUtf8(initialClientName, CORE_MAX_CLIENT_NAME_BYTES),
     )
     var udpPortOverride by mutableStateOf(initialUdpPortOverride)
-    var logLevel by mutableIntStateOf(initialLogLevel)
+    /**
+     * 进程级日志级别（aqua_log_level 编码），**即时生效**——改一下就下发给 core，
+     * 不必重连（与桌面 GUI 的每帧下发同一语义）。
+     *
+     * 档位与桌面一致：Debug/Info/Warn/Error。不提供 Trace（桌面 GUI 同样不提供，
+     * trace 只留给 CLI），也不提供「默认 / 不覆盖」——即时生效下那会变成
+     * 「不改但显示改了」。
+     */
+    private val logLevelState = mutableIntStateOf(normalizeLogLevel(initialLogLevel))
+
+    /**
+     * 进程级日志级别（aqua_log_level 编码），**即时生效**——改一下就下发给 core，
+     * 不必重连（与桌面 GUI 的每帧下发同一语义）。
+     *
+     * 档位与桌面一致：Debug/Info/Warn/Error。不提供 Trace（桌面 GUI 同样不提供，
+     * trace 只留给 CLI），也不提供「默认 / 不覆盖」——即时生效下那会变成
+     * 「不改但显示改了」。
+     */
+    var logLevel: Int
+        get() = logLevelState.intValue
+        set(value) {
+            val v = normalizeLogLevel(value)
+            logLevelState.intValue = v
+            AquaNative.nativeSetLogLevel(v)
+        }
 
     private val factoryClientName: String = initialClientName
 
@@ -136,6 +161,8 @@ class AquaController(
     private var reconnectAllowed = true
     private var stopDetectedAtMs = 0L
     private var sessionStartMs = 0L
+    /** 已执行的自动重连次数（0 = 还没重试过）。超 [MAX_RECONNECT_ATTEMPTS] 停止自动重连。 */
+    private var reconnectAttempt = 0
 
     @Volatile
     private var userDisconnected = false
@@ -245,7 +272,7 @@ class AquaController(
         serverPort = SettingsStore.DEFAULT_SERVER_PORT
         clientName = factoryClientName
         udpPortOverride = ""
-        logLevel = -1
+        logLevel = 2 // Info：与桌面默认同档
         stream = StreamSettings()
         playbackPreset = PlaybackPreset.DEFAULT
         playbackCustom = false
@@ -302,6 +329,7 @@ class AquaController(
         reconnecting = reconnect
         connectAttempted = true
         reconnectAllowed = true
+        if (!reconnect) reconnectAttempt = 0 // 手动连接重新起算
         clientTerminal = false
         lastError = ""
         audioErrorWatcher.forgetActiveText()
@@ -494,12 +522,29 @@ class AquaController(
         if (running != isRunning && !stopping) isRunning = running
         if (running && sessionStartMs != 0L) sessionDurationMs = now - sessionStartMs
 
-        if (runtimeState == AquaRuntimeState.STOPPED && willAutoReconnect && !connecting &&
-            stopDetectedAtMs != 0L &&
-            now - stopDetectedAtMs >= RECONNECT_DELAY_MS
+        // 健康会话（跑了 ≥10s）在断开时把重连计数清零：服务端重启一次不算失败累积。
+        val lastSessionMs = sessionDurationMs
+        if (runtimeState == AquaRuntimeState.STOPPED &&
+            lastSessionMs != null && lastSessionMs >= STABLE_SESSION_MS &&
+            reconnectAttempt != 0
         ) {
-            stopDetectedAtMs = 0L
-            connect(reconnect = true)
+            reconnectAttempt = 0
+        }
+        if (runtimeState == AquaRuntimeState.STOPPED && willAutoReconnect && !connecting &&
+            stopDetectedAtMs != 0L
+        ) {
+            val nextAttempt = reconnectAttempt + 1
+            if (nextAttempt > MAX_RECONNECT_ATTEMPTS) {
+                stopDetectedAtMs = 0L
+                reconnectAllowed = false
+                lastError = "自动重连已停止（$MAX_RECONNECT_ATTEMPTS 次均失败）"
+                appendLog("自动重连已停止（$MAX_RECONNECT_ATTEMPTS 次均失败）")
+            } else if (now - stopDetectedAtMs >= reconnectBackoffMs(nextAttempt)) {
+                stopDetectedAtMs = 0L
+                reconnectAttempt = nextAttempt
+                appendLog("自动重连（第 $reconnectAttempt/$MAX_RECONNECT_ATTEMPTS 次）")
+                connect(reconnect = true)
+            }
         }
 
         if (runtimeState == AquaRuntimeState.STOPPED) {
@@ -683,8 +728,28 @@ class AquaController(
     }
 
     companion object {
-        /** 自动重连延迟（停止检出起算）：停止期可见 + 失败重试退避。 */
-        private const val RECONNECT_DELAY_MS = 3000L
+        /** 自动重连**基础**延迟（第 1 次重试前等待）：与桌面 SessionConfig 同口径。 */
+        private const val RECONNECT_BASE_DELAY_MS = 3000L
+        /** 退避上限（桌面 kMaxReconnectDelaySeconds = 15s）。 */
+        private const val RECONNECT_MAX_DELAY_MS = 15_000L
+        /** 最多重试次数（桌面 kMaxReconnectAttempts = 20）。 */
+        private const val MAX_RECONNECT_ATTEMPTS = 20
+        /** 会话跑够这么久才算健康：断开时把重连计数清零（桌面同口径）。 */
+        private const val STABLE_SESSION_MS = 10_000L
+
+        /**
+         * 第 [attempt] 次重连（从 1 开始）前要等多久：base、2×base、4×base… 封顶 15s。
+         * 与桌面 reconnect_backoff_seconds 同一算法。
+         */
+        private fun reconnectBackoffMs(attempt: Int): Long {
+            var delay = RECONNECT_BASE_DELAY_MS
+            var i = 1
+            while (i < attempt && delay < RECONNECT_MAX_DELAY_MS) {
+                delay *= 2
+                i++
+            }
+            return minOf(delay, RECONNECT_MAX_DELAY_MS)
+        }
 
         /** 诊断刷新节流：每 N 个 poll tick（500ms）刷新一次（1s）。 */
         private const val POLL_TICKS_PER_DIAG = 2
@@ -697,5 +762,12 @@ class AquaController(
 
         /** “跟随系统”设备 id（JNI 契约：负值 = 跟随系统）。 */
         const val FOLLOW_SYSTEM_DEVICE_ID = -1
+
+        /**
+         * 旧档位（-1 默认 / 0 Trace / 5 Fatal）收敛到 [1,4]（Debug..Error）：
+         * 档位集已与桌面一致，非法值落到 Info。
+         */
+        private fun normalizeLogLevel(value: Int): Int =
+            if (value in 1..4) value else 2
     }
 }

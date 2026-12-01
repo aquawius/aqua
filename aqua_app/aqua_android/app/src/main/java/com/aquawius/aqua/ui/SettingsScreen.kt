@@ -144,7 +144,7 @@ fun SettingsScreen(
             Column {
                 DropdownRow(
                     title = "日志级别",
-                    subtitle = "系统日志输出级别，下次连接生效",
+                    subtitle = "系统日志输出级别，改了立即生效",
                     currentLabel = logLevelLabel(controller.logLevel),
                     options = logLevelOptions(),
                     isSelected = { it == controller.logLevel },
@@ -344,27 +344,21 @@ private fun AquaThemeStyle.displayLabel(): String = paletteOptions()
 /**
  * 系统日志级别可选项（C API AQUA_LOG_*）。
  *
- * 用法是**先在设置里选好级别、再连接**：级别是连接参数，`aqua_client_create` 时才生效；
- * 提前选好 Trace / Debug 再点连接，core（spdlog）的日志就是好的。
+ * 档位与桌面 GUI 完全一致：Debug/Info/Warn/Error。**即时生效**——改一下就经
+ * `aqua_set_log_level` 下发给 core（spdlog），不必重连。
  *
- * 「默认」= `-1` = **不指定级别（什么都不做）**：C API 只在 `log_level >= 0` 时才调
- * `set_log_level`，所以本项就是"不覆盖进程当前级别"——首次连接时进程刚起来、即为
- * spdlog 的 Info 默认。这是**刻意的设计**，别改成"重置为 Info"或别的名字：
- * 进程级 logger 的级别一旦被 set 过就没有"重置"入口，也不需要——想换级别就再选一次、
- * 重连即可。
+ * 不提供 Trace（桌面 GUI 同样不提供；trace 只留给 CLI 的 `--log-level trace`），
+ * 也不提供 Fatal（桌面把 critical 归到 Error，过滤粒度不需要 6 档）。
  */
 private fun logLevelOptions(): List<DropdownOption> = listOf(
-    DropdownOption("默认", -1),
-    DropdownOption("Trace", 0),
     DropdownOption("Debug", 1),
     DropdownOption("Info", 2),
     DropdownOption("Warn", 3),
     DropdownOption("Error", 4),
-    DropdownOption("Fatal", 5),
 )
 
 private fun logLevelLabel(code: Int): String =
-    logLevelOptions().firstOrNull { it.value == code }?.label ?: "默认"
+    logLevelOptions().firstOrNull { it.value == code }?.label ?: "Info"
 
 /** 设置行 + 右侧当前值：M3 官方 ExposedDropdownMenuBox，锚点为右侧“当前值”
  *  区域（菜单宽度与位置随锚点，贴其正下方）。 */

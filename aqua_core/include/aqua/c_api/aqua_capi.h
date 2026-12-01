@@ -145,6 +145,11 @@ enum aqua_codec {
 const char* aqua_runtime_state_name(int state) AQUA_C_API_NOEXCEPT;
 const char* aqua_audio_error_name(int error) AQUA_C_API_NOEXCEPT;
 
+// 进程级日志级别，立即生效（与桌面 GUI 的每帧下发同一入口）。
+// 级别不在 create 时冻结：设置页改一下就换。level 用 aqua_log_level，
+// 越界时夹到 [AQUA_LOG_TRACE, AQUA_LOG_FATAL]。
+void aqua_set_log_level(int level) AQUA_C_API_NOEXCEPT;
+
 // ---- 配置 ----
 
 // 结构体契约版本。与 aqua_client_abi_version() 返回值一致。

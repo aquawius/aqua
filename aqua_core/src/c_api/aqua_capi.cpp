@@ -105,6 +105,12 @@ aqua::LogLevel capi_log_level(int32_t level)
 }
 
 // 帧 -> 毫秒（采样率未知时 0）。诊断的 ms 口径只在这里换算一次。
+void aqua_set_log_level(int level) noexcept
+{
+    // 与 config 里的 log_level 同一条映射（capi_log_level）。
+    aqua::set_log_level(capi_log_level(level));
+}
+
 double frames_to_ms(std::uint32_t frames, std::uint32_t sample_rate) noexcept
 {
     if (sample_rate == 0) {

@@ -74,7 +74,7 @@ object SettingsStore {
             AquaController.CORE_MAX_CLIENT_NAME_BYTES,
         ),
         udpPortOverride = "",
-        logLevel = -1,
+        logLevel = 2, // Info
         stream = StreamSettings(),
         playback = PlaybackPreset.DEFAULT.applyTo(PlaybackSettings()),
         preset = PlaybackPreset.DEFAULT,
@@ -191,7 +191,9 @@ object SettingsStore {
                 AquaController.CORE_MAX_CLIENT_NAME_BYTES,
             ),
             udpPortOverride = text(KEY_UDP_PORT_OVERRIDE, ""),
-            logLevel = storedLogLevel.takeIf { it in -1..5 } ?: -1,
+            // 旧档位（-1 默认 / 0 Trace / 5 Fatal）映射到 Info：档位集已收敛为
+            // 与桌面一致的 Debug/Info/Warn/Error。
+            logLevel = storedLogLevel.takeIf { it in 1..4 } ?: 2,
             stream = StreamSettings(codec = codec, packet = packet, opusKbps = opusKbps),
             playback = playback,
             preset = preset,
