@@ -72,6 +72,12 @@ std::string format_ms(double ms);
 // 每秒速率：< 1000 给一位小数，否则 "12.4k" 这种紧凑写法。
 std::string format_rate(double per_second);
 
+// printf 风格 → std::string。全部 GUI/CLI 统计行格式化的唯一入口。
+// 1024 缓冲（服务端统计行会拼多段计数）；vsnprintf 保证不越界，超长截尾。
+// 历史上有三份拷贝（format_via 64B / text_of 512B / fmt_text 1024B），
+// 其中 64B 那份会静默截掉长行。
+std::string format_printf(const char* fmt, ...);
+
 // 终态原因：音频错误优先于网络归因，None 才显示终止短原因（由 ClientRuntime 提供）。
 std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error,
     std::string_view terminal_reason);

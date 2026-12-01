@@ -5,6 +5,7 @@
 #include "aqua/audio/audio_error.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/config/control_config.h"
+#include "aqua/config/audio_config.h"
 #include "aqua/config/network_config.h"
 
 #include <cxxopts.hpp>
@@ -186,9 +187,9 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
         config.default_opus_packet_duration_ms = *default_opus_ms;
 
         const auto default_opus_kbps = result["default-opus-bitrate-kbps"].as<std::uint32_t>();
-        constexpr std::uint32_t kOpusKbpsMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
-        const bool opus_kbps_ok = std::any_of(std::begin(kOpusKbpsMenu),
-            std::end(kOpusKbpsMenu),
+        const bool opus_kbps_ok = std::any_of(
+            std::begin(aqua::config::OPUS_BITRATE_MENU),
+            std::end(aqua::config::OPUS_BITRATE_MENU),
             [&](std::uint32_t candidate) { return default_opus_kbps == candidate; });
         if (!opus_kbps_ok) {
             std::cerr << "invalid --default-opus-bitrate-kbps: the product offers "

@@ -6,20 +6,19 @@
 #include <cstdio>
 
 namespace aqua::gui {
-namespace {
 
-// 统一走 snprintf 再转 string：与仓库里既有的显示代码同一条路径（locale 无关）。
-std::string format_via(const char* fmt, ...)
+std::string format_printf(const char* fmt, ...)
 {
-    char buf[64];
+    // 1024：服务端统计页个别行会拼多段计数（采集事件 + 时间线 + 端点）。
+    // 更长的行截尾（vsnprintf 保证不越界），但不会像旧 format_via 的 64B
+    // 那样把正常行腰斩。
+    char buf[1024];
     va_list args;
     va_start(args, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     return buf;
 }
-
-} // namespace
 
 float mono_size_for(int ui_font_size)
 {
@@ -43,12 +42,12 @@ float mono_baseline_dy_for(ImFont* mono, float mono_px)
 std::string format_bytes(std::uint64_t bytes)
 {
     if (bytes < 1024) {
-        return format_via("%llu B", static_cast<unsigned long long>(bytes));
+        return format_printf("%llu B", static_cast<unsigned long long>(bytes));
     }
     if (bytes < 1024 * 1024) {
-        return format_via("%.1f KB", static_cast<double>(bytes) / 1024.0);
+        return format_printf("%.1f KB", static_cast<double>(bytes) / 1024.0);
     }
-    return format_via("%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return format_printf("%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
 }
 
 std::string format_duration(double seconds)
@@ -61,9 +60,9 @@ std::string format_duration(double seconds)
     // 上限一年：再大也不该溢出 int（"%d" 是 32 位小时数）。
     const int total = static_cast<int>(std::min(seconds, 86400.0 * 365.0));
     if (total < 3600) {
-        return format_via("%02d:%02d", total / 60, total % 60);
+        return format_printf("%02d:%02d", total / 60, total % 60);
     }
-    return format_via("%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60);
+    return format_printf("%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60);
 }
 
 std::string format_sample_rate(int hz)
@@ -72,9 +71,9 @@ std::string format_sample_rate(int hz)
         return "-";
     }
     if (hz % 1000 == 0) {
-        return format_via("%d kHz", hz / 1000);
+        return format_printf("%d kHz", hz / 1000);
     }
-    return format_via("%.1f kHz", static_cast<double>(hz) / 1000.0);
+    return format_printf("%.1f kHz", static_cast<double>(hz) / 1000.0);
 }
 
 std::string format_channels(int channels)
@@ -83,7 +82,7 @@ std::string format_channels(int channels)
     case 0: return "-";
     case 1: return "单声道";
     case 2: return "立体声";
-    default: return format_via("%d 声道", channels);
+    default: return format_printf("%d 声道", channels);
     }
 }
 
@@ -110,9 +109,9 @@ std::string format_ms(double ms)
         return "-";
     }
     if (std::fabs(ms) < 10.0) {
-        return format_via("%.2f ms", ms);
+        return format_printf("%.2f ms", ms);
     }
-    return format_via("%.1f ms", ms);
+    return format_printf("%.1f ms", ms);
 }
 
 std::string format_rate(double per_second)
@@ -121,15 +120,15 @@ std::string format_rate(double per_second)
         return "-";
     }
     if (per_second >= 10000.0) {
-        return format_via("%.1fk", per_second / 1000.0);
+        return format_printf("%.1fk", per_second / 1000.0);
     }
     if (per_second >= 1000.0) {
-        return format_via("%.2fk", per_second / 1000.0);
+        return format_printf("%.2fk", per_second / 1000.0);
     }
     if (per_second >= 100.0) {
-        return format_via("%.0f", per_second);
+        return format_printf("%.0f", per_second);
     }
-    return format_via("%.1f", per_second);
+    return format_printf("%.1f", per_second);
 }
 
 std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error,

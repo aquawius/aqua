@@ -6,6 +6,7 @@
 #include "ui_format.h"
 
 #include <aqua/audio/audio_format.h>
+#include <aqua/config/audio_config.h>
 #include <aqua/runtime/runtime_state.h>
 
 #include <cstdint>
@@ -13,7 +14,7 @@
 
 namespace aqua::gui::server_ui_detail {
 
-std::string fmt_text(const char* fmt, ...);
+
 
 // 编码下拉顺序表：唯一定义在 common/ui_format（kEncodingChoices，顺序即下拉
 // 顺序；默认下标 2 = PCM F32LE，core 的默认编码）。这里只保留 server_ui_detail
@@ -28,11 +29,11 @@ inline constexpr int kEncodingCount = aqua::gui::kEncodingChoiceCount;
 constexpr double kOpusPacketMsMenu[] = { 2.5, 5.0, 10.0, 20.0 };
 constexpr int kOpusPacketMsCount
     = static_cast<int>(sizeof(kOpusPacketMsMenu) / sizeof(kOpusPacketMsMenu[0]));
-// 与 Android 客户端同一组 Opus 码率档位；服务端默认值不能是"自动"，必须给客户端
-// 一个确定的码率。
-constexpr std::uint32_t kOpusBitrateMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
-constexpr int kOpusBitrateCount
-    = static_cast<int>(sizeof(kOpusBitrateMenu) / sizeof(kOpusBitrateMenu[0]));
+// Opus 码率档位：唯一定义在 config/audio_config.h（OPUS_BITRATE_MENU）。
+// 服务端默认值不能是"自动"，必须给客户端一个确定的码率——所以这里没有 0。
+// 引用而非指针：std::begin/end 与 range-for 才能作用在数组上。
+inline constexpr const auto& kOpusBitrateMenu = aqua::config::OPUS_BITRATE_MENU;
+inline constexpr int kOpusBitrateCount = aqua::config::OPUS_BITRATE_MENU_COUNT;
 
 constexpr const char* kCaptureSources[] = { "系统输出（loopback）", "输入设备（麦克风）" };
 constexpr int kCaptureSourceCount = 2;

@@ -21,16 +21,7 @@
 namespace aqua::gui {
 namespace server_ui_detail {
 
-std::string fmt_text(const char* fmt, ...)
-{
-    // 1024：统计页个别行会拼多段计数（采集事件 + 时间线 + 端点），512 可能截尾。
-    char buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    return buf;
-}
+
 
 } // namespace server_ui_detail
 
@@ -128,7 +119,7 @@ void draw_status_bar(const ServerUiState& s)
     std::string clients;
     if (live && snap.diagnostics_live) {
         right = format_duration(snap.uptime_s);
-        clients = fmt_text("%zu 个客户端", snap.sessions.size());
+        clients = format_printf("%zu 个客户端", snap.sessions.size());
     }
     const float dur_w = right.empty() ? 0.0f : ImGui::CalcTextSize(right.c_str()).x;
     const float clients_w = clients.empty()

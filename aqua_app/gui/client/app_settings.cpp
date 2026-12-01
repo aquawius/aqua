@@ -6,6 +6,7 @@
 #include "ui_appearance_settings.h"
 #include "ui_state.h"
 
+#include <aqua/config/audio_config.h>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -115,10 +116,14 @@ void load_settings(UiState& s)
         s.request_packet_ms = allowed ? v : 0.0;
     }
     if (long v = 0; as_int("request_opus_kbps", v)) {
-        // 与 Android 客户端同一组档位；菜单外的旧值/手改值回到自动。
-        constexpr long kMenu[] = { 0, 32, 64, 80, 96, 128, 160, 192, 256, 320 };
-        const bool allowed = std::any_of(std::begin(kMenu), std::end(kMenu),
-            [v](long candidate) { return v == candidate; });
+        // 0 = 自动（客户端独有语义）+ config::OPUS_BITRATE_MENU；
+        // 菜单外的旧值/手改值回到自动。
+        const bool allowed = v == 0 || std::any_of(
+            std::begin(aqua::config::OPUS_BITRATE_MENU),
+            std::end(aqua::config::OPUS_BITRATE_MENU),
+            [v](std::uint32_t candidate) {
+                return v == static_cast<long>(candidate);
+            });
         s.request_opus_kbps = allowed ? static_cast<int>(v) : 0;
     }
 

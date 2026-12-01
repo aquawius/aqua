@@ -34,6 +34,14 @@ inline constexpr std::uint32_t DEFAULT_OPUS_BITRATE_KBPS = 160;
 inline constexpr std::uint32_t OPUS_MIN_BITRATE_KBPS = 6;
 inline constexpr std::uint32_t OPUS_MAX_BITRATE_KBPS = 512;
 
+// UI/CLI 展示的 Opus 码率档位（不含 0 = 自动）。这是产品档位，不是合法范围——
+// 合法范围是上面的 MIN/MAX。客户端"请求码率"下拉在此之上前置 0；服务端
+// 默认码率与 CLI 校验直接用本表。Android 的 StreamSettings.OPUS_BITRATES 同组。
+// 历史上有 5 份 C++ 拷贝 + 1 份 Kotlin，类型还分 int/long/uint32_t。
+inline constexpr std::uint32_t OPUS_BITRATE_MENU[]
+    = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+inline constexpr int OPUS_BITRATE_MENU_COUNT = 9;
+
 // libopus 编码复杂度（0..10）。5 是质量/CPU 的默认平衡点。
 inline constexpr int DEFAULT_OPUS_COMPLEXITY = 5;
 // 固定包契约下不能开 DTX；FEC 暂不启用（见 doc/configuration.md §1.2）。

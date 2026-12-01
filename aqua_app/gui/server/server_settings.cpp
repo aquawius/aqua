@@ -7,6 +7,7 @@
 #include "ui_prefs.h"
 
 #include <aqua/runtime/server_runtime_config.h>
+#include <aqua/config/audio_config.h>
 
 #include <algorithm>
 #include <cmath>
@@ -286,11 +287,10 @@ void load_server_settings(ServerUiState& s, const aqua::runtime::ServerRuntimeCo
     }
     if (!overrides.opus_bitrate) {
         if (long v = 0; as_int("default_opus_kbps", v)) {
-            // GUI 与 Android 客户端同一组 Opus 码率档位；非法旧值落到最近档位。
-            constexpr std::uint32_t kMenu[] = { 32, 64, 80, 96, 128, 160, 192, 256, 320 };
+            // 档位表在 config/audio_config.h；非法旧值落到最近档位。
             std::uint32_t best = 160;
             long long best_gap = std::numeric_limits<long long>::max();
-            for (std::uint32_t candidate : kMenu) {
+            for (std::uint32_t candidate : aqua::config::OPUS_BITRATE_MENU) {
                 // 先 widened 再相减：LONG_MIN 等极端旧值不能触发有符号溢出。
                 const long long gap = std::abs(
                     static_cast<long long>(v) - static_cast<long long>(candidate));

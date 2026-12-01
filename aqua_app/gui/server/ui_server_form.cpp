@@ -175,7 +175,7 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
     // ---- 默认打包时长（毫秒）----
     if (!std::isfinite(s.default_pcm_packet_ms) || s.default_pcm_packet_ms <= 0.0
         || s.default_pcm_packet_ms > aqua::config::UDP_AUDIO_MAX_PACKET_MS) {
-        return fail(fmt_text("PCM 默认打包时长必须在 0–%g ms 之间（不含 0）",
+        return fail(format_printf("PCM 默认打包时长必须在 0–%g ms 之间（不含 0）",
             aqua::config::UDP_AUDIO_MAX_PACKET_MS));
     }
     const bool opus_ms_ok = std::any_of(std::begin(kOpusPacketMsMenu), std::end(kOpusPacketMsMenu),
@@ -239,12 +239,12 @@ bool build_config_from_form(ServerUiState& s, aqua::runtime::ServerRuntimeConfig
         const std::uint32_t frames = aqua::audio::frame_count_for_duration(
             geometry_format, duration_ms);
         if (frames < aqua::config::MIN_FRAMES_PER_SLOT) {
-            return fail(fmt_text("默认打包时长 %g ms 在当前格式下不足 %u 个采样帧；"
+            return fail(format_printf("默认打包时长 %g ms 在当前格式下不足 %u 个采样帧；"
                                  "请加大时长或提高采样率",
                 duration_ms, aqua::config::MIN_FRAMES_PER_SLOT));
         }
         if (format.bytes_for_frames(frames) > aqua::config::UDP_AUDIO_MAX_FRAME_BYTES) {
-            return fail(fmt_text("默认打包时长 %g ms 在当前格式下单帧超过 %zu 字节上限；"
+            return fail(format_printf("默认打包时长 %g ms 在当前格式下单帧超过 %zu 字节上限；"
                                  "请减小时长、采样率或声道数",
                 duration_ms, aqua::config::UDP_AUDIO_MAX_FRAME_BYTES));
         }

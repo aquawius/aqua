@@ -54,7 +54,7 @@ std::string session_stream_summary(const SessionRow& row)
     }
     if (row.codec == aqua::audio::MediaCodecKind::Opus
         && row.opus_bitrate_kbps != 0) {
-        value += fmt_text(" / %u kbps", row.opus_bitrate_kbps);
+        value += format_printf(" / %u kbps", row.opus_bitrate_kbps);
     }
     return value;
 }
@@ -135,7 +135,7 @@ std::string format_span_ms(double ms)
         return "-";
     }
     if (std::fabs(ms) >= 1000.0) {
-        return fmt_text("%.1f s", ms / 1000.0);
+        return format_printf("%.1f s", ms / 1000.0);
     }
     return format_ms(ms);
 }
@@ -641,7 +641,7 @@ void draw_runtime_card(ServerUiState& s)
         if (!opus) {
             const std::uint32_t bytes_per_frame = d.audio_format.frame_bytes();
             if (bytes_per_frame > 0) {
-                format_line += fmt_text(" / %u kbps",
+                format_line += format_printf(" / %u kbps",
                     bytes_per_frame * d.audio_format.sample_rate * 8 / 1000);
             }
         }
@@ -651,7 +651,7 @@ void draw_runtime_card(ServerUiState& s)
     }
     draw_format_line(s, text(format_line));
     if (live && !d.disabled_codec_detail.empty()) {
-        stat_line(s, "协商能力", text(fmt_text("PCM %s / Opus %s",
+        stat_line(s, "协商能力", text(format_printf("PCM %s / Opus %s",
             d.allow_pcm_connection ? "开" : "关", d.allow_opus_connection ? "开" : "关")),
             tone(!d.allow_opus_connection, tone_warn()),
             d.disabled_codec_detail.c_str());
@@ -682,7 +682,7 @@ void draw_runtime_card(ServerUiState& s)
     std::string blocks;
     if (d.capture.packet_frames_last > 0) {
         const std::string last_ms = ms_from_frames(d.capture.packet_frames_last, sample_rate);
-        blocks = last_ms.empty() ? fmt_text("块 %u 帧", d.capture.packet_frames_last)
+        blocks = last_ms.empty() ? format_printf("块 %u 帧", d.capture.packet_frames_last)
                                  : "块 " + last_ms;
         if (d.capture.packet_frames_min > 0) {
             const std::string min_ms = ms_from_frames(d.capture.packet_frames_min, sample_rate);
@@ -690,7 +690,7 @@ void draw_runtime_card(ServerUiState& s)
             if (!min_ms.empty() && !max_ms.empty()) {
                 blocks += "（" + min_ms + " – " + max_ms + "）";
             } else {
-                blocks += fmt_text("（%u–%u 帧）", d.capture.packet_frames_min,
+                blocks += format_printf("（%u–%u 帧）", d.capture.packet_frames_min,
                     d.capture.packet_frames_max);
             }
         }
@@ -701,7 +701,7 @@ void draw_runtime_card(ServerUiState& s)
         }
         const std::string endpoint_ms
             = ms_from_frames(d.capture.endpoint_buffer_frames, sample_rate);
-        blocks += endpoint_ms.empty() ? fmt_text("端点 %u 帧", d.capture.endpoint_buffer_frames)
+        blocks += endpoint_ms.empty() ? format_printf("端点 %u 帧", d.capture.endpoint_buffer_frames)
                                       : "端点 " + endpoint_ms;
     }
     stat_line(s, "块 / 端点", text(blocks), nullptr,
@@ -722,8 +722,8 @@ void draw_runtime_card(ServerUiState& s)
             + format_rate(r.tx_pps_total()) + " 包/秒";
         const double kbps = r.tx_bytes_per_s * 8.0 / 1000.0;
         if (kbps > 0.0) {
-            dispatch += (kbps >= 1000.0) ? " / " + fmt_text("%.1f Mbps", kbps / 1000.0)
-                                         : " / " + fmt_text("%.0f kbps", kbps);
+            dispatch += (kbps >= 1000.0) ? " / " + format_printf("%.1f Mbps", kbps / 1000.0)
+                                         : " / " + format_printf("%.0f kbps", kbps);
         }
         if (connected_clients == 0) {
             dispatch += "（无客户端）";
@@ -739,7 +739,7 @@ void draw_runtime_card(ServerUiState& s)
 
     const auto worst = std::max(d.capture.current_quiescent_ms, d.capture.max_quiescent_ms);
     stat_line(s, "断流",
-        text(fmt_text("%llu 次 / 当前 %s / 最长 %s",
+        text(format_printf("%llu 次 / 当前 %s / 最长 %s",
             static_cast<unsigned long long>(d.capture.quiescent_events),
             format_span_ms(static_cast<double>(d.capture.current_quiescent_ms)).c_str(),
             format_span_ms(static_cast<double>(worst)).c_str())),
@@ -754,7 +754,7 @@ void draw_runtime_card(ServerUiState& s)
             + format_span_ms(static_cast<double>(d.capture.last_resume_gap_frames) * 1000.0
                 / static_cast<double>(sample_rate));
     } else {
-        timeline = fmt_text("恢复欠账 %llu 帧", d.capture.last_resume_gap_frames);
+        timeline = format_printf("恢复欠账 %llu 帧", d.capture.last_resume_gap_frames);
     }
     timeline += " / 时间线缺口 " + format_span_ms(d.capture.last_timeline_gap_ms);
     if (d.capture.timeline_skipped_frames > 0) {
@@ -763,7 +763,7 @@ void draw_runtime_card(ServerUiState& s)
                 + format_span_ms(static_cast<double>(d.capture.timeline_skipped_frames) * 1000.0
                     / static_cast<double>(session_rate));
         } else {
-            timeline += fmt_text(" / 跳过 %llu 帧", d.capture.timeline_skipped_frames);
+            timeline += format_printf(" / 跳过 %llu 帧", d.capture.timeline_skipped_frames);
         }
     }
     if (d.capture.resample_dropped_frames > 0) {
@@ -772,11 +772,11 @@ void draw_runtime_card(ServerUiState& s)
                 + format_span_ms(static_cast<double>(d.capture.resample_dropped_frames) * 1000.0
                     / static_cast<double>(sample_rate));
         } else {
-            timeline += fmt_text(" / 重采样丢弃 %llu 帧",
+            timeline += format_printf(" / 重采样丢弃 %llu 帧",
                 d.capture.resample_dropped_frames);
         }
     }
-    timeline += fmt_text(" / 不连续 %llu",
+    timeline += format_printf(" / 不连续 %llu",
         static_cast<unsigned long long>(d.capture.data_discontinuity_events));
     stat_line(s, "时间线", text(timeline), nullptr,
         "恢复欠账：采集后端报的「源停顿后时间线前进了多少」（已换算成毫秒）；\n"
@@ -809,7 +809,7 @@ void draw_sessions(const ServerUiState& s)
 
     // 标题行：左「会话」，右数量。数量是"此刻有多少条"，与表里的行一一对应。
     // 会话列表也来自诊断线程；线程异常时不能把旧列表冒充实时会话。
-    const std::string count = snap.diagnostics_live ? fmt_text("%zu 个", rows.size())
+    const std::string count = snap.diagnostics_live ? format_printf("%zu 个", rows.size())
                                                     : std::string(kDash);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("会话");
@@ -936,21 +936,21 @@ void draw_stats_tab(ServerUiState& s)
     // 帧 → 毫秒；采样率未知时回退到帧原文。只用于诊断展示，不参与任何决策。
     const auto frames_text = [sample_rate](std::uint64_t frames) {
         const std::string ms = ms_from_frames(frames, sample_rate);
-        return ms.empty() ? fmt_text("%llu 帧", static_cast<unsigned long long>(frames))
+        return ms.empty() ? format_printf("%llu 帧", static_cast<unsigned long long>(frames))
                           : ms;
     };
     // 时间线/断流可能累积到几十秒；超过 1 秒改秒显示，避免"20478 ms"这种
     // 看着像故障的读数。
     const auto frames_span_text = [sample_rate](std::uint64_t frames) {
         if (sample_rate == 0) {
-            return fmt_text("%llu 帧", static_cast<unsigned long long>(frames));
+            return format_printf("%llu 帧", static_cast<unsigned long long>(frames));
         }
         return format_span_ms(static_cast<double>(frames) * 1000.0
             / static_cast<double>(sample_rate));
     };
     const auto session_frames_span_text = [session_rate](std::uint64_t frames) {
         if (session_rate == 0) {
-            return fmt_text("%llu 帧", static_cast<unsigned long long>(frames));
+            return format_printf("%llu 帧", static_cast<unsigned long long>(frames));
         }
         return format_span_ms(static_cast<double>(frames) * 1000.0
             / static_cast<double>(session_rate));
@@ -989,7 +989,7 @@ void draw_stats_tab(ServerUiState& s)
             if (!opus) {
                 const std::uint32_t bytes_per_frame = d.audio_format.frame_bytes();
                 if (bytes_per_frame > 0) {
-                    format += fmt_text(" / %u kbps",
+                    format += format_printf(" / %u kbps",
                         bytes_per_frame * d.audio_format.sample_rate * 8 / 1000);
                 }
             }
@@ -1004,7 +1004,7 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "采集格式", text(capture_format));
         const double packet_ms = packet_ms_of(d);
         stat_row(s, "每包时长", text(packet_ms > 0.0 ? format_ms(packet_ms) : std::string()));
-        stat_row(s, "协商能力", text(fmt_text("PCM %s / Opus %s",
+        stat_row(s, "协商能力", text(format_printf("PCM %s / Opus %s",
             d.allow_pcm_connection ? "开" : "关", d.allow_opus_connection ? "开" : "关")));
         if (!d.disabled_codec_detail.empty()) {
             stat_row(s, "能力限制", text(d.disabled_codec_detail),
@@ -1016,21 +1016,21 @@ void draw_stats_tab(ServerUiState& s)
     // ---- 会话与心跳 ----
     ImGui::SeparatorText("会话与心跳");
     if (begin_stat_table("##st_sess", 112.0f)) {
-        stat_row(s, "存活会话", text(fmt_text("%zu 个", d.session.active)));
-        stat_row(s, "累计建立", text(fmt_text("%llu 个（已连接 %llu）",
+        stat_row(s, "存活会话", text(format_printf("%zu 个", d.session.active)));
+        stat_row(s, "累计建立", text(format_printf("%llu 个（已连接 %llu）",
                                   ull(d.session.created), ull(d.session.connected))));
-        stat_row(s, "续命 / 移除", text(fmt_text("%llu / %llu",
+        stat_row(s, "续命 / 移除", text(format_printf("%llu / %llu",
                                     ull(d.session.refreshed), ull(d.session.removed))));
-        stat_row(s, "过期 / 清空", text(fmt_text("%llu / %llu",
+        stat_row(s, "过期 / 清空", text(format_printf("%llu / %llu",
                                     ull(d.session.expired), ull(d.session.removed_by_clear))));
         stat_row(s, "活跃年龄", text(d.session.activity_count > 0
-                ? fmt_text("%zu 个 / 最新 %llu ms", d.session.activity_count,
+                ? format_printf("%zu 个 / 最新 %llu ms", d.session.activity_count,
                       ull(d.session.activity_newest_age_ms))
                 : std::string()));
         const double timeout_ms = static_cast<double>(
             std::max<std::uint32_t>(1U, s.session_timeout_ms));
         stat_row(s, "最久未动", text(d.session.activity_count > 0
-                ? fmt_text("%llu ms（超时 %.0f ms）",
+                ? format_printf("%llu ms（超时 %.0f ms）",
                       ull(d.session.activity_oldest_age_ms), timeout_ms)
                 : std::string(kDash)),
             tone(d.session.activity_count > 0
@@ -1039,19 +1039,19 @@ void draw_stats_tab(ServerUiState& s)
         stat_row(s, "最老会话", text(d.session.session_age_ms > 0
                 ? format_duration(static_cast<double>(d.session.session_age_ms) / 1000.0)
                 : std::string(kDash)));
-        stat_row(s, "心跳", text(fmt_text("%llu 收 / %llu 拒 / %s 每秒",
+        stat_row(s, "心跳", text(format_printf("%llu 收 / %llu 拒 / %s 每秒",
                               ull(d.net.heartbeat_received), ull(d.net.heartbeat_rejected),
                               format_rate(r.heartbeat_ps).c_str())));
-        stat_row(s, "心跳 v4 / v6", text(fmt_text("%llu / %llu 收 / %llu / %llu 拒",
+        stat_row(s, "心跳 v4 / v6", text(format_printf("%llu / %llu 收 / %llu / %llu 拒",
                                           ull(d.net.heartbeat_received_v4),
                                           ull(d.net.heartbeat_received_v6),
                                           ull(d.net.heartbeat_rejected_v4),
                                           ull(d.net.heartbeat_rejected_v6))));
-        stat_row(s, "建立 / 续命 / ACK", text(fmt_text("%llu / %llu / %llu",
+        stat_row(s, "建立 / 续命 / ACK", text(format_printf("%llu / %llu / %llu",
                                             ull(d.net.sessions_established),
                                             ull(d.net.sessions_refreshed),
                                             ull(d.net.heartbeat_ack_attempts))));
-        stat_row(s, "报文分类", text(fmt_text("格式错误 %llu / 非心跳 %llu",
+        stat_row(s, "报文分类", text(format_printf("格式错误 %llu / 非心跳 %llu",
                                   ull(d.net.malformed_datagrams),
                                   ull(d.net.non_heartbeat_datagrams))));
         ImGui::EndTable();
@@ -1062,18 +1062,18 @@ void draw_stats_tab(ServerUiState& s)
     if (begin_stat_table("##st_cap", 112.0f)) {
         const bool quiescent = (d.capture.state == aqua::audio::AudioCaptureState::Quiescent)
             || (d.capture.current_quiescent_ms > 0);
-        stat_row(s, "状态", text(fmt_text("%s / %s 帧/秒", capture_state_text(d.capture.state),
+        stat_row(s, "状态", text(format_printf("%s / %s 帧/秒", capture_state_text(d.capture.state),
                               format_rate(r.capture_fps).c_str())),
             tone(quiescent, tone_error()));
-        stat_row(s, "回调", text(fmt_text("%llu 次（静音 %llu）",
+        stat_row(s, "回调", text(format_printf("%llu 次（静音 %llu）",
                               ull(d.capture.callbacks), ull(d.capture.silent_callbacks))));
-        stat_row(s, "事件计数", text(fmt_text("事件 %llu / 查询 %llu / 空包 %llu / 就绪 %llu / 取缓冲 %llu",
+        stat_row(s, "事件计数", text(format_printf("事件 %llu / 查询 %llu / 空包 %llu / 就绪 %llu / 取缓冲 %llu",
                                   ull(d.capture.audio_events), ull(d.capture.packet_queries),
                                   ull(d.capture.packet_empty), ull(d.capture.packets_ready),
                                   ull(d.capture.get_buffer_success))));
-        stat_row(s, "已采", text(fmt_text("%llu 帧 / %s", ull(d.capture.captured_frames),
+        stat_row(s, "已采", text(format_printf("%llu 帧 / %s", ull(d.capture.captured_frames),
                               format_bytes(d.capture.captured_bytes).c_str())));
-        stat_row(s, "数据块", text(fmt_text("最近 %s / 最小 %s / 最大 %s",
+        stat_row(s, "数据块", text(format_printf("最近 %s / 最小 %s / 最大 %s",
                                 frames_text(d.capture.packet_frames_last).c_str(),
                                 (d.capture.packet_frames_min > 0
                                         ? frames_text(d.capture.packet_frames_min)
@@ -1083,9 +1083,9 @@ void draw_stats_tab(ServerUiState& s)
                                         : std::string("—")).c_str())));
         const std::string endpoint = ms_from_frames(d.capture.endpoint_buffer_frames, sample_rate);
         stat_row(s, "端点缓冲", text(endpoint.empty()
-                ? fmt_text("%u 帧", d.capture.endpoint_buffer_frames)
-                : fmt_text("%s（%u 帧）", endpoint.c_str(), d.capture.endpoint_buffer_frames)));
-        stat_row(s, "断流", text(fmt_text("%llu 次 / 累计 %s（当前 %s / 最长 %s）",
+                ? format_printf("%u 帧", d.capture.endpoint_buffer_frames)
+                : format_printf("%s（%u 帧）", endpoint.c_str(), d.capture.endpoint_buffer_frames)));
+        stat_row(s, "断流", text(format_printf("%llu 次 / 累计 %s（当前 %s / 最长 %s）",
                               ull(d.capture.quiescent_events),
                               format_span_ms(static_cast<double>(d.capture.quiescent_ms)).c_str(),
                               format_span_ms(static_cast<double>(d.capture.current_quiescent_ms))
@@ -1094,30 +1094,30 @@ void draw_stats_tab(ServerUiState& s)
                                   d.capture.current_quiescent_ms,
                                   d.capture.max_quiescent_ms))).c_str())),
             tone(quiescent, tone_warn()));
-        stat_row(s, "时间线", text(fmt_text("恢复欠账 %s / 时间线缺口 %s / 跳过 %s",
+        stat_row(s, "时间线", text(format_printf("恢复欠账 %s / 时间线缺口 %s / 跳过 %s",
                                 frames_span_text(d.capture.last_resume_gap_frames).c_str(),
                                 format_span_ms(d.capture.last_timeline_gap_ms).c_str(),
                                 session_frames_span_text(d.capture.timeline_skipped_frames).c_str())));
         stat_row(s, "重采样丢弃",
             text(frames_span_text(d.capture.resample_dropped_frames)),
             tone(d.capture.resample_dropped_frames > 0, tone_warn()));
-        stat_row(s, "事件归属", text(fmt_text("丢弃 %llu / 状态丢弃 %llu / 不连续 %llu / 位置无效 %llu",
+        stat_row(s, "事件归属", text(format_printf("丢弃 %llu / 状态丢弃 %llu / 不连续 %llu / 位置无效 %llu",
                                   ull(d.capture.stale_events_dropped),
                                   ull(d.capture.stale_state_events_dropped),
                                   ull(d.capture.data_discontinuity_events),
                                   ull(d.capture.position_invalid_events))));
-        stat_row(s, "时钟代次", text(fmt_text("%llu / %llu / 位置%s",
+        stat_row(s, "时钟代次", text(format_printf("%llu / %llu / 位置%s",
                                   ull(d.capture.stream_generation), ull(d.capture.position_epoch),
                                   d.capture.pos_valid ? "有效" : "未建立")));
-        stat_row(s, "设备位置", text(fmt_text("%llu : %llu",
+        stat_row(s, "设备位置", text(format_printf("%llu : %llu",
                                   ull(d.capture.first_device_position),
                                   ull(d.capture.last_device_position))));
-        stat_row(s, "QPC", text(fmt_text("%llu : %llu ns", ull(d.capture.first_qpc_ns),
+        stat_row(s, "QPC", text(format_printf("%llu : %llu ns", ull(d.capture.first_qpc_ns),
                               ull(d.capture.last_qpc_ns))));
-        stat_row(s, "位置帧", text(fmt_text("%llu : %llu",
+        stat_row(s, "位置帧", text(format_printf("%llu : %llu",
                                 ull(d.capture.first_position_captured_frames),
                                 ull(d.capture.last_position_captured_frames))));
-        stat_row(s, "稳定时钟", text(fmt_text("%llu : %llu ns",
+        stat_row(s, "稳定时钟", text(format_printf("%llu : %llu ns",
                                   ull(d.capture.first_position_steady_ns),
                                   ull(d.capture.last_position_steady_ns))));
         ImGui::EndTable();
@@ -1126,12 +1126,12 @@ void draw_stats_tab(ServerUiState& s)
     // ---- 采集切换 ----
     ImGui::SeparatorText("采集切换");
     if (begin_stat_table("##st_switch", 112.0f)) {
-        stat_row(s, "状态 / 结果", text(fmt_text("%s / %s",
+        stat_row(s, "状态 / 结果", text(format_printf("%s / %s",
                                       aqua::audio::capture_switch_state_name(
                                           d.capture_switch.state),
                                       aqua::audio::switch_outcome_name(
                                           d.capture_switch.last_outcome))));
-        stat_row(s, "路由 / 来源", text(fmt_text("%s / %s",
+        stat_row(s, "路由 / 来源", text(format_printf("%s / %s",
                                       route_owner_text(d.capture_switch.route),
                                       capture_source_text(d.capture_switch.source))));
         stat_row(s, "实际设备",
@@ -1142,7 +1142,7 @@ void draw_stats_tab(ServerUiState& s)
             text(d.capture_switch.requested_device_id.empty()
                     ? std::string("跟随系统")
                     : d.capture_switch.requested_device_id));
-        stat_row(s, "最近切换", text(fmt_text("%s / %llu ms",
+        stat_row(s, "最近切换", text(format_printf("%s / %llu ms",
                                    audio_error_text(d.capture_switch.last_switch_error),
                                    ull(d.capture_switch.last_switch_duration_ms))),
             tone(d.capture_switch.last_switch_error != aqua::audio::AudioError::None,
@@ -1153,15 +1153,15 @@ void draw_stats_tab(ServerUiState& s)
     // ---- 分帧与环 ----
     ImGui::SeparatorText("分帧与环");
     if (begin_stat_table("##st_ring", 112.0f)) {
-        stat_row(s, "分帧", text(fmt_text("输入 %llu 块 / %s / 输出 %llu 帧",
+        stat_row(s, "分帧", text(format_printf("输入 %llu 块 / %s / 输出 %llu 帧",
                               ull(d.packetizer.input_blocks),
                               format_bytes(d.packetizer.input_bytes).c_str(),
                               ull(d.packetizer.frames_emitted))));
-        stat_row(s, "未对齐丢弃", text(fmt_text("%llu 块",
+        stat_row(s, "未对齐丢弃", text(format_printf("%llu 块",
                                     ull(d.packetizer.rejected_unaligned_blocks))),
             tone(d.packetizer.rejected_unaligned_blocks > 0, tone_warn()));
         stat_row(s, "环积压", text(format_ms(d.ring.backlog_ms)));
-        stat_row(s, "环写入 / 跳过", text(fmt_text("%llu / %llu 帧",
+        stat_row(s, "环写入 / 跳过", text(format_printf("%llu / %llu 帧",
                                         ull(d.ring.written_frames), ull(d.ring.skipped_frames))),
             tone(d.ring.skipped_frames > 0, tone_warn()));
         ImGui::EndTable();
@@ -1170,35 +1170,35 @@ void draw_stats_tab(ServerUiState& s)
     // ---- 分发（编码 + 广播）----
     ImGui::SeparatorText("分发");
     if (begin_stat_table("##st_disp", 112.0f)) {
-        stat_row(s, "编码 / 广播", text(fmt_text("%llu 帧（%s/秒）/ 广播 %llu 帧（%s/秒）",
+        stat_row(s, "编码 / 广播", text(format_printf("%llu 帧（%s/秒）/ 广播 %llu 帧（%s/秒）",
                                    ull(d.dispatcher.frames_encoded),
                                    format_rate(r.encoded_fps).c_str(),
                                    ull(d.dispatcher.frames_broadcast),
                                    format_rate(r.broadcast_fps).c_str())));
-        stat_row(s, "无客户端", text(fmt_text("%llu 帧（%s/秒）",
+        stat_row(s, "无客户端", text(format_printf("%llu 帧（%s/秒）",
                                 ull(d.dispatcher.frames_without_clients),
                                 format_rate(r.no_client_fps).c_str())));
-        stat_row(s, "失败", text(fmt_text("编码 %llu / 分发 %llu / 交接丢弃 %llu",
+        stat_row(s, "失败", text(format_printf("编码 %llu / 分发 %llu / 交接丢弃 %llu",
                               ull(d.dispatcher.encode_failures),
                               ull(d.dispatcher.dispatch_failures),
                               ull(d.dispatcher.dropped_frames))),
             tone(d.dispatcher.encode_failures > 0 || d.dispatcher.dispatch_failures > 0
                     || d.dispatcher.dropped_frames > 0,
                 tone_warn()));
-        stat_row(s, "唤醒", text(fmt_text("发布 %llu / 唤醒 %llu",
+        stat_row(s, "唤醒", text(format_printf("发布 %llu / 唤醒 %llu",
                               ull(d.dispatcher.published_frames),
                               ull(d.dispatcher.worker_wakeups))));
-        stat_row(s, "节拍", text(fmt_text("发送 %llu / 追赶补发 %llu 帧",
+        stat_row(s, "节拍", text(format_printf("发送 %llu / 追赶补发 %llu 帧",
                               ull(d.dispatcher.paced_sends),
                               ull(d.dispatcher.catchup_drains))));
-        stat_row(s, "追赶证据", text(fmt_text("晚醒 %llu 次 / 单次最多 %u 帧 / 丢拍 %llu",
+        stat_row(s, "追赶证据", text(format_printf("晚醒 %llu 次 / 单次最多 %u 帧 / 丢拍 %llu",
                                   ull(d.dispatcher.catchup_bursts), d.dispatcher.max_burst,
                                   ull(d.dispatcher.phase_resets))),
             tone(d.dispatcher.phase_resets > 0, tone_warn()));
-        stat_row(s, "块龄", text(fmt_text("均值 %s / P99 %s",
+        stat_row(s, "块龄", text(format_printf("均值 %s / P99 %s",
                               format_ms(d.dispatcher.block_age_ms).c_str(),
                               format_ms(d.dispatcher.block_age_p99_ms).c_str())));
-        stat_row(s, "编码耗时", text(fmt_text("均值 %.1f / P99 %.1f / 最大 %.1f µs",
+        stat_row(s, "编码耗时", text(format_printf("均值 %.1f / P99 %.1f / 最大 %.1f µs",
                                   d.dispatcher.encode_mean_us,
                                   d.dispatcher.encode_p99_us,
                                   d.dispatcher.encode_max_us)));
@@ -1211,23 +1211,23 @@ void draw_stats_tab(ServerUiState& s)
         const auto total = d.net.transport.total();
         stat_row(s, "服务族", text(d.net.transport.served().to_string()));
         stat_row(s, "实际端口", text(snap.udp_port != 0
-                ? fmt_text("%u", static_cast<unsigned>(snap.udp_port))
+                ? format_printf("%u", static_cast<unsigned>(snap.udp_port))
                 : std::string()));
-        stat_row(s, "收", text(fmt_text("%s 包/秒 / %s",
+        stat_row(s, "收", text(format_printf("%s 包/秒 / %s",
                               format_rate(r.rx_pps_v4 + r.rx_pps_v6).c_str(),
                               format_bytes(total.rx_bytes).c_str())));
-        stat_row(s, "发", text(fmt_text("%s 包/秒 / %s",
+        stat_row(s, "发", text(format_printf("%s 包/秒 / %s",
                               format_rate(r.tx_pps_total()).c_str(),
                               format_bytes(total.tx_bytes).c_str())));
-        stat_row(s, "错误", text(fmt_text("收 %llu / 发 %llu / 不可达 %llu",
+        stat_row(s, "错误", text(format_printf("收 %llu / 发 %llu / 不可达 %llu",
                               ull(total.rx_errors), ull(total.tx_errors),
                               ull(total.rx_unreachable))),
             tone(total.rx_errors > 0 || total.tx_errors > 0, tone_warn()));
-        stat_row(s, "丢弃", text(fmt_text("发送 %llu / 入队失败 %llu",
+        stat_row(s, "丢弃", text(format_printf("发送 %llu / 入队失败 %llu",
                               ull(total.tx_dropped), ull(total.tx_enqueue_failures))),
             tone(total.tx_dropped > 0, tone_warn()));
-        stat_row(s, "发送队列", text(fmt_text("%zu 深度", total.tx_queue_depth)));
-        stat_row(s, "接收退避", text(fmt_text("连续 %u 次 / 错误码 %d",
+        stat_row(s, "发送队列", text(format_printf("%zu 深度", total.tx_queue_depth)));
+        stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
                                   total.rx_consecutive_errors,
                                   total.rx_last_error_code)),
             tone(total.rx_consecutive_errors > 0 || total.rx_last_error_code != 0,
@@ -1246,20 +1246,20 @@ void draw_stats_tab(ServerUiState& s)
         if (!begin_stat_table(table_id, 96.0f)) {
             return;
         }
-        stat_row(s, "收", text(fmt_text("%s 包/秒 / %llu 包 / %s",
+        stat_row(s, "收", text(format_printf("%s 包/秒 / %llu 包 / %s",
                               format_rate(rx_pps).c_str(), ull(t.rx_packets),
                               format_bytes(t.rx_bytes).c_str())));
-        stat_row(s, "发", text(fmt_text("%s 包/秒 / %llu 包 / %s",
+        stat_row(s, "发", text(format_printf("%s 包/秒 / %llu 包 / %s",
                               format_rate(tx_pps).c_str(), ull(t.tx_packets),
                               format_bytes(t.tx_bytes).c_str())));
-        stat_row(s, "错误", text(fmt_text("收 %llu / 发 %llu / 不可达 %llu",
+        stat_row(s, "错误", text(format_printf("收 %llu / 发 %llu / 不可达 %llu",
                               ull(t.rx_errors), ull(t.tx_errors), ull(t.rx_unreachable))),
             tone(t.rx_errors > 0 || t.tx_errors > 0, tone_warn()));
-        stat_row(s, "丢弃", text(fmt_text("发送 %llu / 入队失败 %llu",
+        stat_row(s, "丢弃", text(format_printf("发送 %llu / 入队失败 %llu",
                               ull(t.tx_dropped), ull(t.tx_enqueue_failures))),
             tone(t.tx_dropped > 0, tone_warn()));
-        stat_row(s, "发送队列", text(fmt_text("%zu 深度", t.tx_queue_depth)));
-        stat_row(s, "接收退避", text(fmt_text("连续 %u 次 / 错误码 %d",
+        stat_row(s, "发送队列", text(format_printf("%zu 深度", t.tx_queue_depth)));
+        stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
                                   t.rx_consecutive_errors, t.rx_last_error_code)),
             tone(t.rx_consecutive_errors > 0 || t.rx_last_error_code != 0, tone_warn()));
         ImGui::EndTable();

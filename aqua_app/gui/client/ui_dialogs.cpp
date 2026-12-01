@@ -11,6 +11,7 @@
 #include "ui_strings.h"
 
 #include <aqua/config/playout_config.h>
+#include <aqua/config/audio_config.h>
 #include <aqua_app/cli/cli_version.h>
 
 #include <imgui.h>
@@ -280,7 +281,6 @@ void draw_advanced_tab(UiState& s)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140.0f);
     const bool opus_rate_meaningful = s.request_codec_index != 1;
-    constexpr int kOpusKbpsMenu[] = { 0, 32, 64, 80, 96, 128, 160, 192, 256, 320 };
     char kbps_label[32];
     if (s.request_opus_kbps <= 0) {
         std::snprintf(kbps_label, sizeof(kbps_label), "%s", "自动");
@@ -289,16 +289,16 @@ void draw_advanced_tab(UiState& s)
     }
     ImGui::BeginDisabled(!opus_rate_meaningful);
     if (ImGui::BeginCombo("##request_opus_kbps", kbps_label)) {
-        for (int candidate : kOpusKbpsMenu) {
-            const bool selected = s.request_opus_kbps == candidate;
-            const char* item = candidate == 0 ? "自动" : nullptr;
+        // 0 = 自动（客户端独有语义），随后是 config::OPUS_BITRATE_MENU 共享档位。
+        if (ImGui::Selectable("自动", s.request_opus_kbps == 0)) {
+            s.request_opus_kbps = 0;
+        }
+        for (std::uint32_t candidate : aqua::config::OPUS_BITRATE_MENU) {
             char item_buf[32];
-            if (item == nullptr) {
-                std::snprintf(item_buf, sizeof(item_buf), "%d kbps", candidate);
-                item = item_buf;
-            }
-            if (ImGui::Selectable(item, selected)) {
-                s.request_opus_kbps = candidate;
+            std::snprintf(item_buf, sizeof(item_buf), "%u kbps", candidate);
+            const bool selected = s.request_opus_kbps == static_cast<int>(candidate);
+            if (ImGui::Selectable(item_buf, selected)) {
+                s.request_opus_kbps = static_cast<int>(candidate);
             }
             if (selected) {
                 ImGui::SetItemDefaultFocus();
