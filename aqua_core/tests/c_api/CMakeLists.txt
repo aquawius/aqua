@@ -19,6 +19,7 @@ target_include_directories(aqua_capi_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_BINARY_DIR}/include
         # 私有测试缝：C API 配置装配（纯函数）与生产路径同源；src 不进安装头。
+        # UTF-8/UTF-16 转换已迁到 include/aqua/util/utf8_utf16.h，不再需要这里的它。
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/c_api
 )
 set_target_properties(aqua_capi_test PROPERTIES

@@ -3,7 +3,7 @@
 
 #include <aqua/logger/logger.h>
 
-#include "aqua_capi_jni_string.h"
+#include "aqua/util/utf8_utf16.h"
 
 #include <spdlog/details/log_msg.h>
 #include <spdlog/logger.h>
@@ -35,8 +35,8 @@
 
 namespace {
 
-using aqua::capi::detail::utf16_to_utf8;
-using aqua::capi::detail::utf8_to_utf16;
+using aqua::util::utf16_to_utf8;
+using aqua::util::utf8_to_utf16;
 using aqua::gui::LogLine;
 
 bool is_valid_utf8(std::string_view text)

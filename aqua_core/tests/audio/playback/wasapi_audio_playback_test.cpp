@@ -1,8 +1,8 @@
 #include "aqua/audio/audio_format.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/playback/audio_playback.h"
-#include "audio/public/wasapi/wasapi_engine_period.h"
-#include "audio/public/wasapi/wasapi_endpoint_padding.h"
+#include "aqua/audio/wasapi_engine_period.h"
+#include "aqua/audio/wasapi_endpoint_padding.h"
 #include "audio/public/wasapi/wasapi_lifecycle.h"
 
 #include <audioclient.h>

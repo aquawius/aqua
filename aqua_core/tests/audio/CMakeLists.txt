@@ -162,9 +162,10 @@ if (WIN32)
     add_executable(aqua_wasapi_playback_tests
             playback/wasapi_audio_playback_test.cpp
     )
-    # 直测后端内部公共头（audio/public/wasapi/*）：aqua_client_core 把 src/ 设为 PRIVATE，
-    # 测试要看到它必须自带这一条。目前用于 wasapi_engine_period.h 的周期折算单测 ——
-    # 那段四边界算术被回放与采集共用，直测它比覆盖两条完整流便宜。
+    # 直测后端内部公共头（src/audio/public/wasapi/*）：aqua_client_core 把 src/ 设为
+    # PRIVATE，测试要看到它必须自带这一条。目前只剩 wasapi_lifecycle.h（RAII 助手）
+    # ——周期折算与水位算术已迁到 include/aqua/audio/wasapi_{engine_period,
+    # endpoint_padding}.h，走公开路径。
     target_include_directories(aqua_wasapi_playback_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/../../src
     )

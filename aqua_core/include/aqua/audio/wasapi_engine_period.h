@@ -2,6 +2,9 @@
 #define AQUA_AUDIO_PUBLIC_WASAPI_WASAPI_ENGINE_PERIOD_H
 
 // WASAPI 共享模式"引擎周期"折算，shared by the playback and capture backends.
+//
+// 契约算术（有意不依赖 Windows SDK），故放在 include/ 而非后端实现目录：
+// audio_playback_config.h / audio_capture_config.h 点名本文件为语义出处。
 // 两条链路此前各自只会"要最小周期"或"完全不请求周期"，把同一份算术放在这里
 // 是为了：① 回放/采集取到同一个语义；② 这段四边界折算有取整与钳制，
 // 单测覆盖它比覆盖两条完整流便宜得多（无需音频设备）。

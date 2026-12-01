@@ -5,7 +5,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/util/steady_time.h"
 #include "audio/public/wasapi/wasapi_com.h"
-#include "audio/public/wasapi/wasapi_engine_period.h"
+#include "aqua/audio/wasapi_engine_period.h"
 #include "audio/public/wasapi/wasapi_error.h"
 #include "audio/public/wasapi/wasapi_format.h"
 #include "audio/public/wasapi/wasapi_lifecycle.h"

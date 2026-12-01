@@ -3,6 +3,9 @@
 
 // WASAPI 共享模式端点缓冲的"水位"折算（仅回放使用）。
 //
+// 契约算术（有意不依赖 Windows SDK），故放在 include/ 而非后端实现目录：
+// audio_playback_config.h 点名本文件为水位语义出处。
+//
 // 背景：事件驱动共享模式下，旧实现每个回调都把端点缓冲**灌满**
 // （available = buffer_frames − padding，整块写回）。这会让端点里永远排着
 // `buffer_frames − 一个周期` 的帧，输出延迟被钉在上限。实测一台 48kHz 设备：

@@ -1,7 +1,11 @@
-#ifndef AQUA_CAPI_JNI_STRING_H
-#define AQUA_CAPI_JNI_STRING_H
+#ifndef AQUA_UTIL_UTF8_UTF16_H
+#define AQUA_UTIL_UTF8_UTF16_H
 
-// JNI 字符串边界转换：Java String 是 UTF-16，C API 需要标准 UTF-8。
+// UTF-8 <-> UTF-16 通用转换。
+//
+// 起源是 JNI 字符串边界（Java String 是 UTF-16，C API 需要标准 UTF-8），但转换
+// 本身与 JNI / C API 无关，故放 util/ 而非 src/c_api/。Windows GUI 侧（日志编码
+// 往返测试）同样需要它。
 // GetStringUTFChars 返回的是 Modified UTF-8（NUL 编成 C0 80、补充平面字符编成
 // 两个代理项），不能直接当标准 UTF-8 使用。这里显式转换，并让 host 测试覆盖
 // NUL、代理对与非法码元；本头不依赖 jni.h。
@@ -12,7 +16,7 @@
 #include <string_view>
 #include <system_error>
 
-namespace aqua::capi::detail {
+namespace aqua::util {
 
 inline void append_utf8(std::string& out, std::uint32_t cp)
 {
@@ -139,6 +143,6 @@ inline std::u16string utf8_to_utf16(std::string_view text)
     return out;
 }
 
-} // namespace aqua::capi::detail
+} // namespace aqua::util
 
-#endif // AQUA_CAPI_JNI_STRING_H
+#endif // AQUA_UTIL_UTF8_UTF16_H

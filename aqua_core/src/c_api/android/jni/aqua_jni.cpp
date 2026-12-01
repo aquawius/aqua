@@ -20,7 +20,7 @@
 #include "../../aqua_capi_internal.h"
 #include "../../aqua_capi_jni_config.h"
 #include "../../aqua_capi_jni_number.h"
-#include "../../aqua_capi_jni_string.h"
+#include "aqua/util/utf8_utf16.h"
 
 #include <android/log.h>
 
@@ -76,7 +76,7 @@ private:
 jstring new_string_utf8(JNIEnv* env, std::string_view text)
 {
     try {
-        const auto utf16 = aqua::capi::detail::utf8_to_utf16(text);
+        const auto utf16 = aqua::util::utf8_to_utf16(text);
         std::vector<jchar> chars(utf16.begin(), utf16.end());
         if (chars.empty()) {
             return env->NewStringUTF(""); // 空串不存在 Modified UTF-8 歧义
@@ -367,7 +367,7 @@ jlong nativeCreate(JNIEnv* env, jobject, jstring server_ip, jstring client_name,
             return 0; // OOM 已抛出
         }
         std::string server_ip_utf8;
-        if (!aqua::capi::detail::utf16_to_utf8(server_ip_utf.get(),
+        if (!aqua::util::utf16_to_utf8(server_ip_utf.get(),
                 static_cast<std::size_t>(server_ip_utf.length()), server_ip_utf8)) {
             __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
                 "event=jni.config_rejected reason=server_ip_nul");
@@ -381,7 +381,7 @@ jlong nativeCreate(JNIEnv* env, jobject, jstring server_ip, jstring client_name,
             if (!client_name_utf) {
                 return 0;
             }
-            if (!aqua::capi::detail::utf16_to_utf8(client_name_utf.get(),
+            if (!aqua::util::utf16_to_utf8(client_name_utf.get(),
                     static_cast<std::size_t>(client_name_utf.length()), client_name_utf8)) {
                 __android_log_print(ANDROID_LOG_ERROR, kTagAqua,
                     "event=jni.config_rejected reason=client_name_nul");

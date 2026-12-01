@@ -11,7 +11,7 @@
 #include "aqua_capi_jni_config.h"
 #include "aqua_capi_jni_number.h"
 // JNI 字符串边界转换：与 Android nativeCreate 共用同一份实现。
-#include "aqua_capi_jni_string.h"
+#include "aqua/util/utf8_utf16.h"
 
 #include "aqua/audio/codec/media_codec.h"
 #include "aqua/audio/devices/audio_route.h"
@@ -390,7 +390,7 @@ TEST(AquaCapiTest, JniUtf16ConversionUsesStandardUtf8)
     const std::u16string input = { u'A', u'\u4E2D',
         static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) };
     std::string output;
-    ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+    ASSERT_TRUE(aqua::util::utf16_to_utf8(
         input.data(), input.size(), output));
     EXPECT_EQ(output, std::string("A\xE4\xB8\xAD\xF0\x9F\x98\x80", 8));
 }
@@ -399,7 +399,7 @@ TEST(AquaCapiTest, JniUtf16ConversionRejectsEmbeddedNul)
 {
     const std::u16string input = { u'a', u'b', u'\0', u'c', u'd' };
     std::string output = "old";
-    EXPECT_FALSE(aqua::capi::detail::utf16_to_utf8(
+    EXPECT_FALSE(aqua::util::utf16_to_utf8(
         input.data(), input.size(), output));
     EXPECT_TRUE(output.empty());
 }
@@ -409,7 +409,7 @@ TEST(AquaCapiTest, JniUtf16ConversionReplacesUnpairedSurrogates)
     const std::u16string input = { u'A', static_cast<char16_t>(0xD800), u'B',
         static_cast<char16_t>(0xDC00), u'C' };
     std::string output;
-    ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+    ASSERT_TRUE(aqua::util::utf16_to_utf8(
         input.data(), input.size(), output));
     EXPECT_EQ(output, std::string("A\xEF\xBF\xBD" "B\xEF\xBF\xBD" "C", 9));
 }
@@ -417,7 +417,7 @@ TEST(AquaCapiTest, JniUtf16ConversionReplacesUnpairedSurrogates)
 TEST(AquaCapiTest, JniUtf8ConversionRoundTripsSupplementaryCharacters)
 {
     const std::string utf8 = "A\xE4\xB8\xAD\xF0\x9F\x98\x80";
-    const auto utf16 = aqua::capi::detail::utf8_to_utf16(utf8);
+    const auto utf16 = aqua::util::utf8_to_utf16(utf8);
     EXPECT_EQ(utf16, (std::u16string { u'A', u'\u4E2D',
         static_cast<char16_t>(0xD83D), static_cast<char16_t>(0xDE00) }));
 }
@@ -442,7 +442,7 @@ TEST(AquaCapiTest, JniUtf16ConversionMatchesStandardUtf8Boundaries)
     };
     for (const auto& test_case : cases) {
         std::string output;
-        ASSERT_TRUE(aqua::capi::detail::utf16_to_utf8(
+        ASSERT_TRUE(aqua::util::utf16_to_utf8(
             test_case.utf16.data(), test_case.utf16.size(), output));
         EXPECT_EQ(output, test_case.utf8);
     }

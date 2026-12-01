@@ -94,9 +94,8 @@ if (AQUA_BUILD_GUI)
             GTest::gtest_main
             Threads::Threads
     )
-    target_include_directories(aqua_gui_log_encoding_tests PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/../../aqua_core/src/c_api
-    )
+    # UTF-8/UTF-16 转换已进 include/aqua/util/utf8_utf16.h，不再需要 core 的 src/。
+
     if (MSVC)
         target_compile_definitions(aqua_gui_log_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
