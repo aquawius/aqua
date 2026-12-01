@@ -1,5 +1,6 @@
 #include "ui_server_internal.h"
 
+#include "ui_about.h"
 #include "app_style.h"
 #include "log_buffer.h"
 #include "server_session.h"
@@ -255,50 +256,8 @@ void draw_about_window(ServerUiState& s)
             s.show_about = false;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::Text("Aqua Server");
-        ImGui::TextDisabled("v%s（%s）", AQUA_SERVER_CLI_VERSION, AQUA_GIT_HASH);
-        ImGui::TextDisabled("音频流共享服务端");
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
-
-        // 与 client 的关于窗同一份清单、同一种排法（两列等宽、只列组件名）：
-        // 两端是同一个仓库的产物，用的库本来就该一样。
-        ImGui::SeparatorText("开源组件");
-        struct Credit {
-            const char* name;
-            const char* url;
-        };
-        const Credit credits[] = {
-            { "Dear ImGui", "https://github.com/ocornut/imgui" },
-            { "SDL3", "https://github.com/libsdl-org/SDL" },
-            { "spdlog", "https://github.com/gabime/spdlog" },
-            { "Asio", "https://github.com/chriskohlhoff/asio" },
-            { "vcpkg", "https://github.com/microsoft/vcpkg" },
-        };
-        constexpr int kCreditCount = static_cast<int>(sizeof(credits) / sizeof(credits[0]));
-        if (ImGui::BeginTable("##credits", 2, ImGuiTableFlags_SizingStretchSame)) {
-            for (int i = 0; i < kCreditCount; i += 2) {
-                ImGui::TableNextRow();
-                for (int c = 0; c < 2; ++c) {
-                    ImGui::TableNextColumn();
-                    const int idx = i + c;
-                    if (idx < kCreditCount) {
-                        ImGui::TextLinkOpenURL(credits[idx].name, credits[idx].url);
-                    }
-                }
-            }
-            ImGui::EndTable();
-        }
-
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        ImGui::SeparatorText("项目");
-        ImGui::TextLinkOpenURL("GitHub", "https://github.com/aquawius/aqua");
-        ImGui::SameLine();
-        ImGui::TextLinkOpenURL("问题反馈", "https://github.com/aquawius/aqua/issues");
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        ImGui::TextWrapped("安全提示：Aqua 的 UDP 心跳没有认证，音频也未加密；"
-                           "请勿将服务端直接暴露到公网。");
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        if (ImGui::Button("关闭", ImVec2(-FLT_MIN, 0.0f))) {
+        if (draw_about_body({ "Aqua Server", AQUA_SERVER_CLI_VERSION, AQUA_GIT_HASH,
+                "音频流共享服务端" })) {
             s.show_about = false;
             ImGui::CloseCurrentPopup();
         }

@@ -19,12 +19,12 @@ GUI = ROOT / "aqua_app" / "gui"
 # （main.cpp 的 AQUA_GUI_* 环境变量中文别名，属输入解析而非显示文案）+ 设置解析日志。
 BASELINE = {
     "client/app_settings.cpp": 2,
-    "client/client_session.cpp": 43,
+    "client/client_session.cpp": 40,
     "client/main.cpp": 10,
     "client/playout_presets.cpp": 58,
     "client/ui_connection.cpp": 65,
     "client/ui_demo.cpp": 1,
-    "client/ui_dialogs.cpp": 114,
+    "client/ui_dialogs.cpp": 108,
     "client/ui_metrics.cpp": 267,
     "common/settings_io.cpp": 8,
     "common/ui_format.cpp": 10,
@@ -33,7 +33,7 @@ BASELINE = {
     "server/server_session.cpp": 23,
     "server/server_settings.cpp": 2,
     "server/server_ui_state.h": 3,
-    "server/ui_server.cpp": 34,
+    "server/ui_server.cpp": 28,
     "server/ui_server_cards.cpp": 277,
     "server/ui_server_form.cpp": 25,
     "server/ui_server_internal.h": 3,

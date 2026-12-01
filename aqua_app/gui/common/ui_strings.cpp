@@ -86,6 +86,16 @@ std::string_view ui_text(UiStringId id) noexcept
         return "日志已导出：{}";
     case UiStringId::LogPanelExportNoDir:
         return "日志导出失败：用户数据目录不可用";
+    case UiStringId::AboutCredits:
+        return "开源组件";
+    case UiStringId::AboutIssues:
+        return "问题反馈";
+    case UiStringId::AboutProject:
+        return "项目";
+    case UiStringId::AboutSecurityNote:
+        return "安全提示：Aqua 的 UDP 心跳没有认证，音频也未加密；请勿将服务端直接暴露到公网。";
+    case UiStringId::AboutClose:
+        return "关闭";
     case UiStringId::LogPanelExportWriteFailed:
         return "日志导出失败（无法写入 {}）";
     case UiStringId::AppearanceCurrentFps:

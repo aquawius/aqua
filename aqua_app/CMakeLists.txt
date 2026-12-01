@@ -126,6 +126,7 @@ if (AQUA_BUILD_GUI)
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
     add_library(aqua_gui_common STATIC
             gui/common/app_style.cpp
+            gui/common/ui_about.cpp
             gui/common/app_window.cpp
             gui/common/log_buffer.cpp
             gui/common/log_sink.cpp
